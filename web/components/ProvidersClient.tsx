@@ -21,6 +21,7 @@ export default function ProvidersClient() {
   const locale = useLocale();
   const otherLocale = locale === 'en' ? 'vi' : 'en';
   const [token, setToken] = useState('');
+  const [tokenInput, setTokenInput] = useState('');
   const [providers, setProviders] = useState<Provider[]>([]);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
@@ -65,7 +66,10 @@ export default function ProvidersClient() {
 
   useEffect(() => {
     const saved = window.localStorage.getItem('rt_token');
-    if (saved) setToken(saved);
+    if (saved) {
+      setToken(saved);
+      setTokenInput(saved);
+    }
   }, []);
 
   useEffect(() => {
@@ -73,10 +77,10 @@ export default function ProvidersClient() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [token]);
 
-  async function saveToken(e: React.FormEvent) {
+  function saveToken(e: React.FormEvent) {
     e.preventDefault();
-    window.localStorage.setItem('rt_token', token);
-    await refresh();
+    window.localStorage.setItem('rt_token', tokenInput);
+    setToken(tokenInput);
   }
 
   async function createProvider(e: React.FormEvent) {
@@ -119,7 +123,7 @@ export default function ProvidersClient() {
       </header>
 
       <form onSubmit={saveToken} style={{display: 'flex', gap: 8, marginBottom: 16}}>
-        <input value={token} onChange={(e) => setToken(e.target.value)} placeholder={t('token')} style={{flex: 1}} />
+        <input value={tokenInput} onChange={(e) => setTokenInput(e.target.value)} placeholder={t('token')} style={{flex: 1}} />
         <button type="submit">{t('saveToken')}</button>
       </form>
 
