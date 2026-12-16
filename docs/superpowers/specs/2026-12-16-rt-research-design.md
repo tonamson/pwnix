@@ -13,9 +13,9 @@
 
 Xây dựng harness cho AI Agent chuyên **săn tìm lỗ hổng bảo mật (bug bounty/kiểm thử được cấp phép bằng hợp đồng)** và mô phỏng/đánh giá APT, vận hành bởi một operator trên máy local:
 
-- Backend Go (`rtd` control-plane + `rtw` worker), frontend Next.js.
+- Backend Go (`rtd` control-plane + `rtw` worker + `rtguard`), frontend Next.js — **toàn bộ build/test/runtime chạy trong Docker container**; host chỉ cần Docker Engine/Compose, không cài/dùng Go, Node, red-team tool hay binary nào trên host.
 - UI/UX thân thiện, song ngữ EN/VI.
-- Sandbox an toàn cho AI: mọi tool chạy trong Docker container cô lập, scope-guard kiểm soát egress, phòng chống RCE/prompt injection ngược.
+- Sandbox an toàn cho AI: mọi tool chạy trong Docker container cô lập (trong DinD daemon riêng), scope-guard kiểm soát egress, phòng chống RCE/prompt injection ngược.
 - AI agent harness điều phối nhiều agent cộng tác: Coordinator, Recon, Analyst, Exploit (PoC), Verifier, Writer; blackboard + graph công việc có thể theo dõi trực tiếp.
 - Ghi lại quá trình kiểm thử và sinh writeup + PoC dễ hiểu (EN/VI): **đã tìm thấy gì, đã khai thác được gì, đã duy trì/ẩn mình trong hệ thống như thế nào** (chỉ dựa trên hành động thực tế trong event/audit, map MITRE ATT&CK, kèm cleanup/rollback & detection notes).
 - Graph realtime, pause/resume, crash recovery, kill switch.
@@ -30,12 +30,13 @@ Xây dựng harness cho AI Agent chuyên **săn tìm lỗ hổng bảo mật (bu
 | Hạng mục | Quyết định |
 |---|---|
 | Ngữ cảnh | Bug bounty/kiểm thử có authorization bằng hợp đồng; scope guard + audit bắt buộc |
-| Backend | Go: `rtd` (control-plane), `rtw` (worker), `rtguard` (container scope-guard); worker tách ngay từ đầu |
+| Backend | Go: `rtd` (control-plane), `rtw` (worker), `rtguard` (scope-guard); build/run hoàn toàn trong Docker, worker tách ngay từ đầu |
+| Môi trường | **100% Docker**: `gotool` container cho Go build/test, Node container cho Next build; host chỉ cần Docker Engine/Compose; không cài/dùng Go, Node, npm, tool red-team trên host; không mount host docker.sock; sandbox + rtguard chạy trong `dind` container riêng |
 | Frontend | Next.js App Router + TypeScript + Tailwind/shadcn + next-intl (EN/VI) |
-| Mô hình vận hành | Single-operator local (macOS/Linux) + Docker local |
-| Storage | SQLite WAL `modernc.org/sqlite` (pure Go) |
+| Mô hình vận hành | Single-operator local (macOS/Linux) + Docker Compose |
+| Storage | SQLite WAL `modernc.org/sqlite` (pure Go), named Docker volume `rt-data` |
 | Queue | Thử River (MPL-2.0) cho job queue; fallback queue SQLite nội bộ |
-| Sandbox | Docker container ephemeral mỗi tool call + central scope-guard proxy + network policy |
+| Sandbox | Docker container ephemeral mỗi tool call trong `dind` daemon + central scope-guard proxy + network policy |
 | Provider protocols | `anthropic_messages`, `openai_responses`, `openai_chat` |
 | Approval | Mặc định risk-based (low passive auto khi đã bật nguồn passive; medium/high luôn duyệt); có mode strict |
 | Rate limit | Global `Settings → Rate Limits` theo domain (default 5 req/min, burst 2, concurrency 1); shared token bucket trong `rtguard` xuyên mọi task; wrapper clamp args |
@@ -46,6 +47,7 @@ Xây dựng harness cho AI Agent chuyên **săn tìm lỗ hổng bảo mật (bu
 
 ### 1.3 Không nằm trong phạm vi v1
 
+- Chạy trực tiếp trên host không qua Docker (không hỗ trợ cài Go/Node/tool lên host).
 - Multi-user/RBAC, deploy cloud/server dùng chung (schema vẫn tách operator/audit fields để nâng cấp sau).
 - Windows runner cho binary Windows-native (SharpHound, Rubeus, Mimikatz): phase 3.
 - Tự động thực thi ngoài catalog tool đã duyệt hoặc ngoài scope.
@@ -54,28 +56,31 @@ Xây dựng harness cho AI Agent chuyên **săn tìm lỗ hổng bảo mật (bu
 
 ## 2. Kiến trúc tổng thể
 
-### 2.1 Process model
+### 2.1 Process model (tất cả trong Docker)
 
-- **`rtd` (control-plane)**: REST API + SSE, serve UI static export, local auth single-operator, CRUD engagement/scope/provider/settings/rate-limits/intel-providers/curator-settings, nhận approval, nhận pause/resume/stop, serve artifacts/reports, phát config snapshot nội bộ cho scope-guard. Không gọi LLM, không chạy Docker tool.
-- **`rtw` (worker)**: claim job từ queue (lease + heartbeat), chạy engine DAG, gọi provider gateway, yêu cầu Docker sandbox exec, **chạy intel service (CVE/web research)** và **CVE Curator job**, ghi events/usage/checkpoints, xử lý pause/resume/recovery. Nhiều run song song; mỗi run một owner.
+- **`rtd` (control-plane container)**: REST API + SSE, serve UI static export (build từ Node container, nhúng vào image `rtd`), local auth single-operator, CRUD engagement/scope/provider/settings/rate-limits/intel-providers/curator-settings, nhận approval, nhận pause/resume/stop, serve artifacts/reports. Không gọi LLM, không chạy Docker tool, không mount docker.sock.
+- **`rtw` (worker container)**: claim job từ queue (lease + heartbeat), chạy engine DAG, gọi provider gateway, nói chuyện với Docker Engine API của `dind` qua private compose network để tạo container sandbox ephemeral + quản lý container `rtguard` bên trong `dind`, **chạy intel service (CVE/web research)** và **CVE Curator job**, ghi events/usage/checkpoints, xử lý pause/resume/recovery. Nhiều run song song; mỗi run một owner.
+- **`dind` (Docker-in-Docker daemon container)**: compose service riêng (`docker:29-dind`, ưu tiên rootless nếu host hỗ trợ), chỉ nằm trên private compose network, API không publish ra host, dữ liệu ở named volume `dind-data`. Đây là nơi duy nhất chứa image sandbox/rtguard, networks nội bộ và các container sandbox. Chỉ `rtw` được kết nối API của `dind`; **host docker.sock không bao giờ được mount vào bất kỳ container nào**.
 - **CVE Curator agent (built-in trong `rtw`)**: system agent không thuộc run DAG; chạy job `cve_curate` theo lịch + manual trigger, model routing/budget riêng, ghi `usage_records` với `agent_role=curator`. Thu thập CVE mới → lọc có writeup/PoC → fetch (untrusted) → LLM trích xuất JSON → dedupe/index vào KB SQLite. Trạng thái/quota/logs riêng; không đụng target scope.
-- **`rtguard` (central scope-guard)**: container Go do harness quản lý, gắn vào mọi internal network của engagement + network ra ngoài + network control tới `rtd`. Là egress duy nhất của sandbox: kiểm tra scope, chống DNS rebinding/SSRF, **rate limit theo domain dùng chung toàn cục**, ghi audit request. Nhận policy snapshot từ `rtd` qua internal API có token; bucket rate limit giữ trong bộ nhớ `rtguard`.
-- **`web`**: Next.js App Router + TS. Dev chạy riêng proxy `/api` sang `rtd`; production `next build` static export nhúng vào `rtd` qua `embed.FS`.
+- **`rtguard` (central scope-guard container, chạy bên trong `dind`)**: do `rtw` tạo/quản lý (long-lived, image load vào `dind`), gắn vào network egress + mọi internal network của engagement. Là egress duy nhất của sandbox: kiểm tra scope, chống DNS rebinding/SSRF, **rate limit theo domain dùng chung toàn cục**, ghi audit request. Admin API có token chỉ listen trên interface nội bộ của `dind`; `rtw` push policy snapshot (version hoá) và poll audit/rate events để ghi DB. Bucket rate limit giữ trong bộ nhớ `rtguard`.
+- **`web`**: Next.js App Router + TS. Dev dùng container `web-dev` (Node) proxy `/api` sang `rtd`; production build static export trong Node build stage, copy vào image `rtd` (không cài Node trên host).
 
 ### 2.2 Giao tiếp & lưu trữ
 
-- Cùng host: `rtd`, `rtw`, `rtguard` dùng chung SQLite WAL `rt.db` (trừ `rtguard` chỉ đọc policy snapshot qua API `rtd`, không ghi DB). Mọi đồng bộ control ↔ worker qua DB (queue, trạng thái run, cờ pause/stop, approvals, curator settings). `rtguard` poll config version từ `rtd` (≤1s) và push audit/rate events về `rtd`.
-- Data dir `~/.rt-research/`: `rt.db`, `artifacts/`, `kb/` (raw writeup/PoC text artifacts), `logs/`, `master.key` (0600) hoặc OS keychain.
+- `rtd` và `rtw` chạy trong container, dùng chung SQLite WAL `rt.db` trên named volume `rt-data` (mount tại `/data`); `rtguard` không ghi DB. Mọi đồng bộ control ↔ worker qua DB (queue, trạng thái run, cờ pause/stop, approvals, curator settings); `rtw` relay policy snapshot xuống `rtguard` và ghi audit events nhận từ `rtguard` vào DB.
+- Data dir trong container `/data` (named volume): `rt.db`, `artifacts/`, `kb/` (raw writeup/PoC text artifacts), `logs/`, `master.key` (0600). Compose networks: `control` (rtd ↔ rtw, chỉ publish API `127.0.0.1:8787` ra host) và `dind-net` (rtw ↔ dind API `tcp://dind:2375`, internal). Không có bind mount binary/tool của host.
 - SSE cho UI: tail bảng `events` theo seq, reconnect với `Last-Event-ID`.
 
 ### 2.3 Repo layout
 
 ```
-cmd/rtd, cmd/rtw, cmd/rtguard
+compose.yaml, compose.dev.yaml
+cmd/{rtd,rtw,rtguard}
 internal/{domain,store,queue,engine,providers,sandbox,scope,policy,
           toolcatalog,agents,report,api,events,secrets,logging,ratelimit,intel,cve,kb,curator}
 web/
-docker/{sandbox,rt-poc,rtguard}
+docker/{gotool.Dockerfile,rtd.Dockerfile,rtw.Dockerfile,rtguard.Dockerfile,web.Dockerfile,
+        sandbox/,rt-poc/}
 docs/research/, docs/superpowers/specs/
 ```
 
@@ -88,6 +93,16 @@ docs/research/, docs/superpowers/specs/
 5. Mỗi atomic step ghi event + checkpoint; UI cập nhật qua SSE; token usage ghi `usage_records`.
 6. Kết thúc: verifier reproduce, writer sinh writeup + PoC (found/exploited/persistence-evasion); operator export.
 7. **Song song nền**: CVE Curator chạy theo lịch/manual, cập nhật dataset SQLite FTS5. Trong run, agent ưu tiên tra KB local (`kb_tech_lookup`, `kb_search`, `kb_get`) trước; chỉ fallback sang `cve_fresh`/`cve_search`/`web_search`/`web_fetch` khi KB thiếu/cũ hoặc cần CVE vừa công bố.
+
+### 2.5 Môi trường phát triển & build 100% Docker
+
+- Host chỉ cần Docker Engine + Docker Compose; không cần/dùng Go, Node, npm, compiler hay tool bảo mật cài trên host. Mọi lệnh build/test/dev chạy qua container.
+- `gotool` service (profile dev, `docker/gotool.Dockerfile`, base `golang:1.26-alpine` + git/ca-certificates, pin digest): mount source repo (chỉ source code) vào `/src`, named volumes cache `go-mod`/`go-build`; chạy `docker compose run --rm gotool go test ./...`, `go build ./...`, lint... Version Go cố định trong image, không phụ thuộc Go trên host.
+- `web`/`web-dev` container (`node:24-alpine`, pin digest) chạy `npm ci`, `npm run build`, `npm test`; production build multi-stage `docker/web.Dockerfile` sinh static export rồi copy vào image `rtd` (Go `embed.FS`). Không dùng Node/npm trên host.
+- `rtd`/`rtw`/`rtguard` là image multi-stage (`golang:1.26-alpine` build stage → runtime base tối giản non-root, binary tĩnh); build bằng `docker compose build`; không cài binary lên host.
+- Sandbox/tool images (`docker/sandbox`, `docker/rt-poc`, `rtguard`) được build/load **vào trong `dind`** (job `ensure-images` của `rtw` stream build context qua Docker Engine API hoặc load tar từ volume `dind-data`), không dùng Docker daemon host của operator để chạy tool; base image pin digest + checksum.
+- Runtime dùng named volumes (`rt-data`, `dind-data`, cache) — không bind mount thư mục nhạy cảm của host vào container; project source chỉ bind mount trong dev service `gotool`/`web-dev`.
+- Workflow: `docker compose build`, `docker compose run --rm gotool go test ./...`, `docker compose up rtd rtw dind`; không bước nào gọi Go/Node/tool của host.
 
 ## 3. Domain model (SQLite)
 
@@ -185,16 +200,18 @@ docs/research/, docs/superpowers/specs/
 
 ### 6.2 Container hardening
 
-- Image build từ Dockerfile review, pin binary version + sha256; pull theo digest, không `latest`; agent không chọn image lúc run.
+- Image build từ Dockerfile review trong `dind` build context, pin binary version + sha256; pull theo digest, không `latest`; agent không chọn image lúc run.
 - Non-root (65532), `--cap-drop=ALL`, `--security-opt no-new-privileges`, seccomp mặc định, read-only rootfs + tmpfs, pids/mem/cpu limit, timeout cứng.
-- Không mount Docker socket/host network/PID/IPC/home; chỉ mount workdir `/work` và volume tool/wordlist read-only.
-- Khuyến nghị `--runtime=runsc` (gVisor) nếu host hỗ trợ; fallback runc hardened.
+- Không mount Docker socket/host network/PID/IPC/home; chỉ mount workdir `/work` và volume tool/wordlist read-only. Host docker.sock **không được mount** vào bất kỳ container nào (kể cả `rtd`/`rtw`); `rtw` chỉ nói chuyện với Docker API của `dind` qua private network.
+- `dind` là compose service riêng, API không publish ra host, chỉ `rtw` truy cập trên `dind-net`; ưu tiên rootless dind nếu host hỗ trợ, nếu không dùng dind privileged được cô lập trong Docker VM/network riêng, named volume `dind-data`, giới hạn CPU/mem; dind chỉ chứa sandbox/rtguard containers, không share image hay socket của host.
+- Khuyến nghị `--runtime=runsc` (gVisor) bên trong `dind` nếu daemon hỗ trợ; fallback runc hardened.
 - PoC chạy trong image tối giản `rt-poc` (chỉ interpreter), ephemeral, cùng hardening.
-- `rtguard` là egress duy nhất; không có secret/provider key/DB trong sandbox.
+- `rtguard` là egress duy nhất của sandbox; không có secret/provider key/DB trong sandbox.
 
 ### 6.3 Scope-guard (`rtguard`)
 
-- Mỗi engagement có Docker network `internal` (không route ra ngoài); sandbox env `HTTP_PROXY/HTTPS_PROXY/ALL_PROXY` trỏ tới `rtguard` kèm proxy credential theo engagement (token ngắn hạn, chỉ dùng cho scope đã định). DNS đi qua `rtguard`.
+- Mỗi engagement có Docker network `internal` **bên trong `dind`** (không route ra ngoài); sandbox env `HTTP_PROXY/HTTPS_PROXY/ALL_PROXY` trỏ tới `rtguard` kèm proxy credential theo engagement (token ngắn hạn, chỉ dùng cho scope đã định). DNS đi qua `rtguard`.
+- `rtguard` chạy như container long-lived bên trong `dind`, gắn vào egress network + mọi internal network của engagement; admin API (token) chỉ listen trên interface nội bộ của `dind`, `rtw` push policy snapshot và poll audit/rate events. Bucket rate limit toàn cục nằm trong bộ nhớ `rtguard`.
 - `rtguard` xác thực request theo engagement → resolve host + IP → check allow/exclude/port theo scope snapshot → chặn private/link-local/metadata IP nếu không nằm trong scope; resolve-then-connect tới IP đã validate (chống DNS rebinding); exclude thắng allow; hỗ trợ passive-source allowlist tường minh; **fail-closed** (thiếu policy snapshot → deny mọi egress). Ghi audit mọi allow/deny/429.
 - Tool proxy-aware dùng proxy env; tool raw-socket (nmap SYN, naabu SYN) phase 2 qua **L3 scope gateway mode** trong `rtguard` (nftables allowlist theo scope, packet rate cap) + approval riêng.
 - Tool research CLI (vulnx, trivy, osv-scanner, cve-bin-tool) dùng **research egress profile** trong `rtguard` (allowlist nguồn intel) hoặc offline; không được route tới target ngoài scope.
@@ -356,6 +373,7 @@ docs/research/, docs/superpowers/specs/
 
 ## 12. Testing
 
+- Mọi lệnh test/build chạy trong container: `docker compose run --rm gotool go test ./...`, `docker compose run --rm web npm test`; integration test dùng Docker API của `dind` (`DOCKER_HOST=tcp://dind:2375`) — không dùng Docker daemon/socket host. Không yêu cầu Go/Node/tool trên host ngoài Docker Engine/Compose để chạy compose.
 - Go unit: scope matcher (wildcard/exclude/port/CIDR/DNS rebinding), policy risk/approval, rate limiter (token bucket, rule precedence, shared bucket across runs, 429/queue, reload), 3 provider adapters (golden SSE fixtures + usage normalization), queue lease/reclaim, engine DAG + checkpoint pause/resume (fake provider/sandbox), untrusted delimiter escaping, manifest validation/parser fuzz.
 - CVE/intel tests: fixture NVD/CVE List/KEV/EPSS/OSV/GitHub Advisory/Exploit-DB; cache TTL + quota backoff + stale fallback; `cve_fresh` date-window mapping + observed-tech matching + dedupe; CPE/version-range matcher (incl. ambiguous/malformed); query sanitizer strip hostname/IP/token; research allowlist + SSRF guard + redirect re-check + size cap; web_fetch extraction sanitize; API key không xuất hiện log/artifact.
 - **Curator/KB tests**: pipeline với fixture sources (CVE mới có PoC/writeup, CVE chưa có → pending + recheck); strict schema validation extraction; dedupe/content_hash; FTS5 search + filter + ranking + pagination; `kb_tech_lookup` version match; `kb_poc_get` sanitize/cap; curator không bao giờ thực thi PoC (test assert); curator budget/pause/resume; FTS rebuild; provenance/license fields; KB tools không network.
@@ -367,8 +385,8 @@ docs/research/, docs/superpowers/specs/
 
 ## 13. Milestones (làm hết theo phase)
 
-- **M1 — Nền tảng + Provider Gateway**: repo skeleton, 2 binary + migrations + store/queue (River thử + fallback), secrets encryption, 3 provider adapters streaming/tool/usage, provider profiles UI, auth local, tests nền.
-- **M2 — Engagement/Scope + Policy + Sandbox + rtguard + Rate Limits + Web MVP + CVE Research**: engagement/authorization/scope, policy/approval, Docker sandbox images + rt-poc + central rtguard (scope + shared token-bucket rate limit + audit), Settings → Rate Limits, 10 tool Web MVP + internal tools + manifest/parser, **CVE Research pack** (intel wrappers + web research + CLI tools + cache/quota + Settings → CVE Research + CVE watch), approval inbox, audit logs.
+- **M1 — Nền tảng Docker + Provider Gateway**: `compose.yaml` + `gotool`/`web` dev containers + multi-stage Dockerfiles `rtd`/`rtw` + `dind` service (không host tool/socket), migrations + store/queue (River thử + fallback), secrets encryption, 3 provider adapters streaming/tool/usage, provider profiles UI, auth local, tests nền (chạy qua container).
+- **M2 — Engagement/Scope + Policy + Sandbox + rtguard + Rate Limits + Web MVP + CVE Research**: engagement/authorization/scope, policy/approval, sandbox images + rt-poc + job `ensure-images` vào `dind`, central `rtguard` container trong `dind` (scope + shared token-bucket rate limit + audit; `rtw` đẩy policy snapshot/poll events), Settings → Rate Limits, 10 tool Web MVP + internal tools + manifest/parser, **CVE Research pack** (intel wrappers + web research + CLI tools + cache/quota + Settings → CVE Research + CVE watch), approval inbox, audit logs.
 - **M3 — Engine + Agents + Graph + Pause/Resume**: DAG engine, 6 agent roles, blackboard/case items, structured outputs, checkpoints/pause/resume/recovery/kill switch/budget, SSE + live graph UI + node inspector + timeline + CVE candidates tab.
 - **M4 — CVE Curator agent + Knowledge Base**: KB schema `kb_*` + FTS5 + artifacts, curator pipeline (discover/enrich/PoC-writeup discovery/fetch/extract/dedupe/index), schedule + manual trigger + pause/resume + budget, `kb_*` tools + KB-first prompt, CVE Library UI + Curator dashboard + tests.
 - **M5 — Writeup/PoC + Stats + Logs + i18n + Hardening**: report/PoC generator (found/exploited/persistence-evasion; per-run + engagement rollup), token stats dashboards (gồm curator), log viewer/export, EN/VI parity, full test suite (unit/integration/security/e2e), docs.
@@ -399,3 +417,5 @@ docs/research/, docs/superpowers/specs/
 | Scan lâu do rate thấp | UI ước tính thời gian, operator chỉnh rule/xem approval, pause/resume |
 | SQLite concurrency | WAL + busy_timeout + retry; single host, 1 writer tại một thời điểm |
 | FTS5 availability trong modernc build | Kiểm tra ở M1 (test query FTS5); nếu thiếu dùng bảng token/trigram + LIKE index làm fallback, giữ nguyên interface `kb_search` |
+| Dind privileged/elevated | dind service riêng, API không publish, chỉ rtw trên dind-net; ưu tiên rootless dind; không mount host docker.sock; named volume + giới hạn tài nguyên; nếu host không chạy được dind → yêu cầu bật, không fallback sang socket host |
+| Host toolchain lệch/không cài gì | Mọi build/test/runtime trong image pin Go 1.26/Node 24; host chỉ Docker Engine/Compose; CI dùng cùng image; dev source bind mount, runtime named volume |
