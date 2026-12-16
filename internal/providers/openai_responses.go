@@ -182,6 +182,9 @@ func parseResponsesStream(r io.Reader, out chan<- StreamEvent, ctx context.Conte
 				if args == "" && st != nil {
 					args = st.args.String()
 				}
+				if args == "" {
+					args = "{}"
+				}
 				id := e.Item.CallID
 				if id == "" && st != nil {
 					id = st.id

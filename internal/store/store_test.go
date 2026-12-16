@@ -35,3 +35,19 @@ func TestOpenIdempotent(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, st2.Close())
 }
+
+func TestFTS5Available(t *testing.T) {
+	ctx := context.Background()
+	st, err := Open(ctx, filepath.Join(t.TempDir(), "rt.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, st.Close()) })
+
+	_, err = st.DB().ExecContext(ctx, `CREATE VIRTUAL TABLE docs_fts USING fts5(content)`)
+	require.NoError(t, err, "sqlite build should include FTS5")
+	_, err = st.DB().ExecContext(ctx, `INSERT INTO docs_fts(content) VALUES (?)`, "hello sqlite fts5")
+	require.NoError(t, err)
+
+	var content string
+	require.NoError(t, st.DB().QueryRowContext(ctx, `SELECT content FROM docs_fts WHERE docs_fts MATCH ?`, "sqlite").Scan(&content))
+	require.Equal(t, "hello sqlite fts5", content)
+}

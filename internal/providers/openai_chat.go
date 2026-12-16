@@ -190,7 +190,11 @@ func parseChatStream(r io.Reader, out chan<- StreamEvent, ctx context.Context) {
 			if id == "" {
 				id = fmt.Sprintf("call_%d", k)
 			}
-			send(StreamEvent{Type: EventToolCall, ToolCall: &ToolCall{ID: id, Name: st.name.String(), Arguments: st.args.String()}})
+			args := st.args.String()
+			if args == "" {
+				args = "{}"
+			}
+			send(StreamEvent{Type: EventToolCall, ToolCall: &ToolCall{ID: id, Name: st.name.String(), Arguments: args}})
 			delete(tools, k)
 		}
 	}

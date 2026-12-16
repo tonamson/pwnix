@@ -2,13 +2,31 @@ package providers
 
 import (
 	"io"
+	"net"
 	"net/http"
 	"strings"
+	"time"
 
 	"rtresearch/internal/domain"
 )
 
 const maxErrorBody = 4096
+
+var providerHTTPClient = func() *http.Client {
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.DialContext = (&net.Dialer{
+		Timeout:   10 * time.Second,
+		KeepAlive: 30 * time.Second,
+	}).DialContext
+	transport.TLSHandshakeTimeout = 10 * time.Second
+	transport.ResponseHeaderTimeout = 30 * time.Second
+	return &http.Client{
+		Transport: transport,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+}()
 
 func joinEndpoint(baseURL, path string) string {
 	return strings.TrimRight(baseURL, "/") + "/" + strings.TrimLeft(path, "/")
@@ -47,7 +65,7 @@ func applyExtraHeaders(h http.Header, creds Credentials) {
 }
 
 func doRequest(req *http.Request) (*http.Response, error) {
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := providerHTTPClient.Do(req)
 	if err != nil {
 		return nil, err
 	}

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"rtresearch/internal/domain"
 )
@@ -38,6 +39,8 @@ func (r *Registry) Adapter(p domain.Protocol) (Adapter, error) {
 }
 
 func (r *Registry) TestConnection(ctx context.Context, profile domain.ProviderProfile, creds Credentials, model string) (Usage, error) {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
 	adapter, err := r.Adapter(profile.Protocol)
 	if err != nil {
 		return Usage{}, err

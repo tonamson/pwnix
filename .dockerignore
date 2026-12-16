@@ -1,7 +1,15 @@
 .git
 .code-review-graph
+.superpowers
+.claude
+.commandcode
+docs
 web/node_modules
 web/.next
 web/out
 data
 *.db
+*.env
+.env*
+master.key
+auth.token

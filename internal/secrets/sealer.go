@@ -41,14 +41,8 @@ func LoadOrCreate(path string) (*Sealer, error) {
 		if !errors.Is(err, os.ErrNotExist) {
 			return nil, err
 		}
-		key = make([]byte, 32)
-		if _, err := io.ReadFull(rand.Reader, key); err != nil {
-			return nil, err
-		}
-		if err := os.WriteFile(path, key, 0o600); err != nil {
-			return nil, err
-		}
-		if err := os.Chmod(path, 0o600); err != nil {
+		key, err = createKeyFile(path)
+		if err != nil {
 			return nil, err
 		}
 	}
@@ -60,6 +54,41 @@ func LoadOrCreate(path string) (*Sealer, error) {
 		return nil, fmt.Errorf("master key file %s has insecure permissions %o", path, info.Mode().Perm())
 	}
 	return New(key)
+}
+
+// createKeyFile generates a new master key and atomically publishes it at
+// path. If another process created the file first, the existing key is read
+// instead of overwriting it.
+func createKeyFile(path string) ([]byte, error) {
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".master.key-*")
+	if err != nil {
+		return nil, err
+	}
+	tmpName := tmp.Name()
+	defer os.Remove(tmpName)
+	if err := tmp.Chmod(0o600); err != nil {
+		_ = tmp.Close()
+		return nil, err
+	}
+	key := make([]byte, 32)
+	if _, err := io.ReadFull(rand.Reader, key); err != nil {
+		_ = tmp.Close()
+		return nil, err
+	}
+	if _, err := tmp.Write(key); err != nil {
+		_ = tmp.Close()
+		return nil, err
+	}
+	if err := tmp.Close(); err != nil {
+		return nil, err
+	}
+	if err := os.Link(tmpName, path); err != nil {
+		if errors.Is(err, os.ErrExist) {
+			return os.ReadFile(path)
+		}
+		return nil, err
+	}
+	return key, nil
 }
 
 func (s *Sealer) Seal(plaintext []byte) ([]byte, error) {
