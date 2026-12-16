@@ -36,3 +36,30 @@ func TestInsertAndAggregateUsage(t *testing.T) {
 	require.Len(t, agg, 1)
 	require.Equal(t, "analyst", agg[0].AgentRole)
 }
+
+func TestAggregateUsageOrdersBySummedTotalTokens(t *testing.T) {
+	ctx := context.Background()
+	st := newTestStore(t)
+	now := time.Date(2026, 12, 16, 10, 0, 0, 0, time.UTC)
+	// "ranked" has two rows of 50 summing to 100, while "single" has one row
+	// of 90. Ordering must use each group's summed total (ranked before
+	// single), not an arbitrary single-row value from the group.
+	rows := []domain.UsageRecord{
+		{AgentRole: "analyst", ProviderProfileID: "p1", Protocol: domain.ProtocolOpenAIChat, Model: "ranked", InputTokens: 40, OutputTokens: 10, TotalTokens: 50, CreatedAt: now},
+		{AgentRole: "analyst", ProviderProfileID: "p1", Protocol: domain.ProtocolOpenAIChat, Model: "ranked", InputTokens: 40, OutputTokens: 10, TotalTokens: 50, CreatedAt: now.Add(time.Minute)},
+		{AgentRole: "analyst", ProviderProfileID: "p2", Protocol: domain.ProtocolOpenAIChat, Model: "single", InputTokens: 70, OutputTokens: 20, TotalTokens: 90, CreatedAt: now},
+		{AgentRole: "analyst", ProviderProfileID: "p3", Protocol: domain.ProtocolOpenAIChat, Model: "small", InputTokens: 5, OutputTokens: 5, TotalTokens: 10, CreatedAt: now},
+	}
+	for _, r := range rows {
+		_, err := st.InsertUsage(ctx, r)
+		require.NoError(t, err)
+	}
+	agg, err := st.AggregateUsage(ctx, UsageFilter{})
+	require.NoError(t, err)
+	require.Len(t, agg, 3)
+	require.Equal(t, []string{"ranked", "single", "small"}, []string{agg[0].Model, agg[1].Model, agg[2].Model})
+	require.Equal(t, 100, agg[0].TotalTokens)
+	require.Equal(t, 2, agg[0].Requests)
+	require.Equal(t, 90, agg[1].TotalTokens)
+	require.Equal(t, 10, agg[2].TotalTokens)
+}

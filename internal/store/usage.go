@@ -63,7 +63,7 @@ func (s *Store) AggregateUsage(ctx context.Context, f UsageFilter) ([]domain.Usa
 		q += ` AND created_at <= ?`
 		args = append(args, formatTime(*f.Until))
 	}
-	q += ` GROUP BY model, provider_profile_id, agent_role ORDER BY total_tokens DESC, model ASC`
+	q += ` GROUP BY model, provider_profile_id, agent_role ORDER BY COALESCE(SUM(total_tokens),0) DESC, model ASC`
 	rows, err := s.db.QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, err
