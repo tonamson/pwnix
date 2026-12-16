@@ -16,7 +16,7 @@ Xây dựng harness cho AI Agent chuyên **săn tìm lỗ hổng bảo mật (bu
 - Backend Go (`rtd` control-plane + `rtw` worker + `rtguard`), frontend Next.js — **toàn bộ build/test/runtime chạy trong Docker container**; host chỉ cần Docker Engine/Compose, không cài/dùng Go, Node, red-team tool hay binary nào trên host.
 - UI/UX thân thiện, song ngữ EN/VI.
 - Sandbox an toàn cho AI: mọi tool chạy trong Docker container cô lập (trong DinD daemon riêng), scope-guard kiểm soát egress, phòng chống RCE/prompt injection ngược.
-- AI agent harness điều phối nhiều agent cộng tác: Coordinator, Recon, Analyst, Exploit (PoC), Verifier, Writer; blackboard + graph công việc có thể theo dõi trực tiếp.
+- AI agent harness theo mô hình **Supervisor chat**: operator chat với **Supervisor agent** (ví dụ "thực hiện kiểm tra site URL này") → Supervisor giao **Planner agent** lập kế hoạch chi tiết từng bước (DAG) → **worker agents** (`recon`, `analyst`, `exploit`, `verifier`) thực thi tool call theo vai trò → **Reporter agent** tổng hợp báo cáo đã kiểm tra/khai thác được gì, lưu graph snapshot sạch để trình bày cho operator. Blackboard + graph realtime + supervisor chat thread.
 - Ghi lại quá trình kiểm thử và sinh writeup + PoC dễ hiểu (EN/VI): **đã tìm thấy gì, đã khai thác được gì, đã duy trì/ẩn mình trong hệ thống như thế nào** (chỉ dựa trên hành động thực tế trong event/audit, map MITRE ATT&CK, kèm cleanup/rollback & detection notes).
 - Graph realtime, pause/resume, crash recovery, kill switch.
 - Provider gateway gắn API key cho các provider theo chuẩn Anthropic Messages API, OpenAI Responses API (Codex) và OpenAI Chat Completions.
@@ -38,6 +38,7 @@ Xây dựng harness cho AI Agent chuyên **săn tìm lỗ hổng bảo mật (bu
 | Queue | Thử River (MPL-2.0) cho job queue; fallback queue SQLite nội bộ |
 | Sandbox | Docker container ephemeral mỗi tool call trong `dind` daemon + central scope-guard proxy + network policy |
 | Provider protocols | `anthropic_messages`, `openai_responses`, `openai_chat` |
+| Orchestration | **Supervisor chat agent** → **Planner** (DAG chi tiết từng bước) → **worker agents** (`recon`/`analyst`/`exploit`/`verifier`, tool call theo role) → **Reporter** (tổng hợp báo cáo + lưu graph snapshot sạch); Supervisor không gọi trực tiếp tool sandbox |
 | Approval | Mặc định risk-based (low passive auto khi đã bật nguồn passive; medium/high luôn duyệt); có mode strict |
 | Rate limit | Global `Settings → Rate Limits` theo domain (default 5 req/min, burst 2, concurrency 1); shared token bucket trong `rtguard` xuyên mọi task; wrapper clamp args |
 | CVE Research | Pack bổ sung: intel wrappers (`tech_to_cve`, `cve_search`, `cve_fresh`, `cve_enrich`, `advisory_search`), web research (`web_search`, `web_fetch`), CLI sandbox (`vulnx`, `cve-bin-tool`, `trivy`, `osv-scanner`) |
@@ -58,8 +59,9 @@ Xây dựng harness cho AI Agent chuyên **săn tìm lỗ hổng bảo mật (bu
 
 ### 2.1 Process model (tất cả trong Docker)
 
-- **`rtd` (control-plane container)**: REST API + SSE, serve UI static export (build từ Node container, nhúng vào image `rtd`), local auth single-operator, CRUD engagement/scope/provider/settings/rate-limits/intel-providers/curator-settings, nhận approval, nhận pause/resume/stop, serve artifacts/reports. Không gọi LLM, không chạy Docker tool, không mount docker.sock.
+- **`rtd` (control-plane container)**: REST API + SSE, serve UI static export (build từ Node container, nhúng vào image `rtd`), local auth single-operator, CRUD engagement/scope/provider/settings/rate-limits/intel-providers/curator-settings, supervisor chat endpoints, nhận approval, nhận pause/resume/stop, serve artifacts/reports/graph snapshots. Không gọi LLM, không chạy Docker tool, không mount docker.sock.
 - **`rtw` (worker container)**: claim job từ queue (lease + heartbeat), chạy engine DAG, gọi provider gateway, nói chuyện với Docker Engine API của `dind` qua private compose network để tạo container sandbox ephemeral + quản lý container `rtguard` bên trong `dind`, **chạy intel service (CVE/web research)** và **CVE Curator job**, ghi events/usage/checkpoints, xử lý pause/resume/recovery. Nhiều run song song; mỗi run một owner.
+- **Agent runtime trong `rtw`**: các role `supervisor`, `planner`, worker agents (`recon`, `analyst`, `exploit`, `verifier`), `reporter` chạy qua provider gateway; supervisor chat turn được enqueue thành job `supervisor_turn` (thread theo engagement), planner/worker/reporter chạy như node trong DAG. Token usage ghi theo `agent_role`.
 - **`dind` (Docker-in-Docker daemon container)**: compose service riêng (`docker:29-dind`, ưu tiên rootless nếu host hỗ trợ), chỉ nằm trên private compose network, API không publish ra host, dữ liệu ở named volume `dind-data`. Đây là nơi duy nhất chứa image sandbox/rtguard, networks nội bộ và các container sandbox. Chỉ `rtw` được kết nối API của `dind`; **host docker.sock không bao giờ được mount vào bất kỳ container nào**.
 - **CVE Curator agent (built-in trong `rtw`)**: system agent không thuộc run DAG; chạy job `cve_curate` theo lịch + manual trigger, model routing/budget riêng, ghi `usage_records` với `agent_role=curator`. Thu thập CVE mới → lọc có writeup/PoC → fetch (untrusted) → LLM trích xuất JSON → dedupe/index vào KB SQLite. Trạng thái/quota/logs riêng; không đụng target scope.
 - **`rtguard` (central scope-guard container, chạy bên trong `dind`)**: do `rtw` tạo/quản lý (long-lived, image load vào `dind`), gắn vào network egress + mọi internal network của engagement. Là egress duy nhất của sandbox: kiểm tra scope, chống DNS rebinding/SSRF, **rate limit theo domain dùng chung toàn cục**, ghi audit request. Admin API có token chỉ listen trên interface nội bộ của `dind`; `rtw` push policy snapshot (version hoá) và poll audit/rate events để ghi DB. Bucket rate limit giữ trong bộ nhớ `rtguard`.
@@ -67,9 +69,9 @@ Xây dựng harness cho AI Agent chuyên **săn tìm lỗ hổng bảo mật (bu
 
 ### 2.2 Giao tiếp & lưu trữ
 
-- `rtd` và `rtw` chạy trong container, dùng chung SQLite WAL `rt.db` trên named volume `rt-data` (mount tại `/data`); `rtguard` không ghi DB. Mọi đồng bộ control ↔ worker qua DB (queue, trạng thái run, cờ pause/stop, approvals, curator settings); `rtw` relay policy snapshot xuống `rtguard` và ghi audit events nhận từ `rtguard` vào DB.
-- Data dir trong container `/data` (named volume): `rt.db`, `artifacts/`, `kb/` (raw writeup/PoC text artifacts), `logs/`, `master.key` (0600). Compose networks: `control` (rtd ↔ rtw, chỉ publish API `127.0.0.1:8787` ra host) và `dind-net` (rtw ↔ dind API `tcp://dind:2375`, internal). Không có bind mount binary/tool của host.
-- SSE cho UI: tail bảng `events` theo seq, reconnect với `Last-Event-ID`.
+- `rtd` và `rtw` chạy trong container, dùng chung SQLite WAL `rt.db` trên named volume `rt-data` (mount tại `/data`); `rtguard` không ghi DB. Mọi đồng bộ control ↔ worker qua DB (queue, trạng thái run, cờ pause/stop, approvals, supervisor thread, curator settings); `rtw` relay policy snapshot xuống `rtguard` và ghi audit events nhận từ `rtguard` vào DB.
+- Data dir trong container `/data` (named volume): `rt.db`, `artifacts/`, `kb/` (raw writeup/PoC text artifacts), `logs/`, `master.key` (0600). Compose networks: `control` (rtd ↔ rtw, chỉ publish API `127.0.0.1:8787` ra host) và `dind-net` (rtw ↔ dind API `tcp://dind:2375`, private). Không có bind mount binary/tool của host.
+- SSE cho UI: tail bảng `events` theo seq, reconnect với `Last-Event-ID` (bao gồm event của supervisor thread/graph snapshot).
 
 ### 2.3 Repo layout
 
@@ -84,14 +86,14 @@ docker/{gotool.Dockerfile,rtd.Dockerfile,rtw.Dockerfile,rtguard.Dockerfile,web.D
 docs/research/, docs/superpowers/specs/
 ```
 
-### 2.4 Data flow một run
+### 2.4 Data flow một run (Supervisor → Planner → Workers → Reporter)
 
-1. Operator tạo engagement (contract/authorization + scope + policy + passive sources + research settings), xác nhận kích hoạt.
-2. Operator tạo run (goal, provider routing theo role, budget token); API validate authorization còn hiệu lực + scope hợp lệ → enqueue job.
-3. `rtw` claim job → engine chạy node `plan` → Coordinator sinh JSON plan → scheduler mở rộng DAG.
-4. Agent node chạy vòng LLM/tool: mỗi tool call qua schema → scope matcher → risk policy → approval (nếu cần) → `rtw` tạo container ephemeral gọi tool → egress qua `rtguard` (scope + rate limit) → parse output untrusted → case item/artifact → LLM bước tiếp. Intel tool (CVE/web research) chạy qua Go intel service với research egress allowlist riêng.
-5. Mỗi atomic step ghi event + checkpoint; UI cập nhật qua SSE; token usage ghi `usage_records`.
-6. Kết thúc: verifier reproduce, writer sinh writeup + PoC (found/exploited/persistence-evasion); operator export.
+1. Operator tạo engagement (contract/authorization + scope + policy + passive sources + research settings), xác nhận kích hoạt; mở **Supervisor chat** của engagement.
+2. Operator nhắn Supervisor ví dụ "thực hiện kiểm tra URL `https://app.abc.com`". Supervisor validate engagement active + authorization còn hiệu lực + URL thuộc scope; nếu ngoài scope/thiếu thông tin → trả lời từ chối/hỏi lại, không tạo run. Nếu hợp lệ → tạo run (goal, provider routing, budget) và trả lời kèm plan/run id.
+3. `rtw` claim job → engine chạy node `plan` → **Planner** nhận goal + supervisor context + case digest + frontier → sinh JSON plan chi tiết từng bước (step, role, instructions, tool intent, success criteria, dependencies) → scheduler mở rộng DAG; plan hiển thị trong chat + graph.
+4. **Worker agent** theo role (`recon`/`analyst`/`exploit`/`verifier`) nhận task từ plan, chạy vòng LLM/tool: mỗi tool call qua schema → scope matcher → risk policy → approval (nếu cần) → `rtw` tạo container ephemeral trong `dind` gọi tool → egress qua `rtguard` (scope + rate limit) → parse output untrusted → case item/artifact/graph → ghi `AgentReport` (đã làm gì, kết quả, finding, đề xuất) → LLM bước tiếp. Intel tool (CVE/web research) chạy qua Go intel service với research egress allowlist riêng; KB tools local.
+5. Mỗi atomic step ghi event + checkpoint; UI/chat cập nhật qua SSE; token usage ghi `usage_records` (role supervisor/planner/worker/reporter/curator).
+6. Verifier reproduce; khi plan xong (hoặc operator/Supervisor yêu cầu) node `report` → **Reporter** tổng hợp tất cả `AgentReport`, verified finding, evidence, event timeline → sinh report (found/exploited/persistence-evasion) + PoC + **lưu `graph_snapshots` sạch** (bản đồ plan → worker → verification → report, tool call collapse) → Supervisor trả lời operator kèm link graph/report; operator export.
 7. **Song song nền**: CVE Curator chạy theo lịch/manual, cập nhật dataset SQLite FTS5. Trong run, agent ưu tiên tra KB local (`kb_tech_lookup`, `kb_search`, `kb_get`) trước; chỉ fallback sang `cve_fresh`/`cve_search`/`web_search`/`web_fetch` khi KB thiếu/cũ hoặc cần CVE vừa công bố.
 
 ### 2.5 Môi trường phát triển & build 100% Docker
@@ -109,19 +111,22 @@ docs/research/, docs/superpowers/specs/
 - `engagements`: id, name, client, contract_ref, authorized_by, valid_from, valid_to, status (`draft|active|archived`), notes, timestamps.
 - `scope_rules`: id, engagement_id, type (`domain|wildcard|url|ip|cidr|port|exclude`), value, ports, note. Exclude luôn thắng allow.
 - `engagement_policies`: engagement_id, approval_mode (`risk_based|strict`), passive_sources_enabled (list nguồn passive được phép), allowed_packs/tools, max_rate_per_min override (chỉ được thấp hơn global), auto_web_research (default false), cve_watch_enabled (default false), optional token budget mặc định.
-- `runs`: id, engagement_id, goal, status (`queued|running|pausing|paused|stopping|stopped|completed|failed`), pause_requested, stop_requested, checkpoint_id, budget_tokens, model_routing JSON, created/started/ended, error.
+- `runs`: id, engagement_id, goal, origin (`api|supervisor`), status (`queued|running|pausing|paused|stopping|stopped|completed|failed`), pause_requested, stop_requested, checkpoint_id, budget_tokens, model_routing JSON, created/started/ended, error.
 - `nodes`: id, run_id, type (`plan|agent|tool|approval_gate|report`), agent_role, status (`pending|ready|running|waiting_approval|paused|done|failed|skipped|cancelled`), title, input/output JSON, attempts, timestamps.
 - `node_edges`: from_node, to_node, kind (`depends_on|handoff|evidence`).
-- `events`: seq autoincrement, run_id nullable, ts, kind, actor_type (`operator|agent|tool|system|worker|curator`), actor_id, node_id, payload JSON, prev_hash, hash (hash-chain).
+- `events`: seq autoincrement, run_id nullable, ts, kind, actor_type (`operator|supervisor|agent|tool|system|worker|curator`), actor_id, node_id, payload JSON, prev_hash, hash (hash-chain).
 - `agent_threads` + `agent_messages`: conversation/loop state theo node, taint flag, token usage ref.
-- `case_items`: blackboard (kind `observation|hypothesis|finding|question|note`, trust `untrusted|derived|verified`, status, title, content JSON, provenance agent/node/source, artifact refs). CVE candidate lưu dạng observation/hypothesis có `cve_id`, `match_confidence`, `kb_entry_id` optional, trạng thái verify.
+- `supervisor_threads`: id, engagement_id, title, created_at, updated_at.
+- `supervisor_messages`: id, thread_id, role (`operator|supervisor|system`), content JSON (text + structured cards: plan/run/approval/report refs), agent_run_id nullable, usage_record_id nullable, created_at.
+- `graph_snapshots`: id, run_id, seq, label (`planned|milestone|final`), nodes JSON, edges JSON (clean presentation graph), artifact_id nullable, created_at.
+- `case_items`: blackboard (kind `observation|hypothesis|finding|question|note`, trust `untrusted|derived|verified`, status, title, content JSON, provenance agent/node/source, artifact refs). CVE candidate lưu dạng observation/hypothesis có `cve_id`, `match_confidence`, `kb_entry_id` optional, trạng thái verify. **AgentReport** của worker lưu dạng case item loại `note`/`observation` có `report_kind=agent_report`.
 - `tool_invocations`: id, run_id, node_id, tool_name, args JSON, normalized_argv JSON, status (`queued|needs_approval|approved|denied|running|done|failed|interrupted`), container_id nullable, exit_code, stdout/stderr artifact refs, duration_ms, scope_check JSON, risk, approval_id, rate_limit_snapshot JSON.
 - `approvals`: id, run_id, node_id, tool_invocation_id, description, risk, proposed_action JSON (argv, targets, egress, image digest, script hash), invocation_hash, status (`pending|approved|denied|expired`), reason, requested_at, expires_at, decided_at.
 - `artifacts`: id, run_id nullable, path, media_type, size, sha256, provenance, trust (`trusted|untrusted|generated`).
 - `checkpoints`: id, run_id, seq, state JSON, created_at.
-- `jobs`: id, run_id nullable, type (`run|resume|cve_watch|cve_curate`), status (`queued|leased|done|failed`), lease_owner, lease_expires_at, attempts, available_at (River hoặc fallback).
+- `jobs`: id, run_id nullable, type (`run|resume|supervisor_turn|cve_watch|cve_curate`), status (`queued|leased|done|failed`), lease_owner, lease_expires_at, attempts, available_at (River hoặc fallback).
 - `provider_profiles`: id, name, protocol (`anthropic_messages|openai_responses|openai_chat`), base_url, api_key_encrypted, auth_style, extra_headers_encrypted, default_model, model_list JSON, price_table JSON optional, status (`active|invalid`), timestamps.
-- `usage_records`: id, run_id nullable, node_id nullable, agent_role (gồm `curator`), provider_profile_id, protocol, model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens, total_tokens, estimated flag, latency_ms, provider_request_id, created_at.
+- `usage_records`: id, run_id nullable, node_id nullable, agent_role (gồm `supervisor|planner|recon|analyst|exploit|verifier|reporter|curator`), provider_profile_id, protocol, model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens, total_tokens, estimated flag, latency_ms, provider_request_id, created_at.
 - `rate_limit_settings` (singleton `id=1`): default_requests_per_minute, default_burst, default_max_concurrent, default_dns_queries_per_minute, default_max_requests_per_run_per_domain, updated_at, updated_by.
 - `rate_limit_rules`: id, pattern, requests_per_minute, burst, max_concurrent, dns_queries_per_minute, max_requests_per_run_per_domain, enabled, note, updated_at.
 - `intel_providers`: id, kind (`nvd|osv|cisa_kev|first_epss|cveorg|github_advisory|vulners|search_provider|exploitdb`), enabled, base_url, api_key_encrypted nullable, config JSON (quota, cache_ttl, search provider type), status (`active|invalid`), timestamps.
@@ -144,35 +149,36 @@ docs/research/, docs/superpowers/specs/
 - Interface nội bộ thống nhất `Request`/`StreamEvent` (`TextDelta`, `ToolCall`, `Usage`, `Done`, `Error`) để engine không phụ thuộc protocol.
 - 3 adapter: `anthropic_messages` (Claude Messages API, `x-api-key` + `anthropic-version`, SSE, tool_use, cache usage), `openai_responses` (chuẩn Codex, SSE, function calls, reasoning/instructions), `openai_chat` (Chat Completions, tool_calls, `stream_options.include_usage` cho gateway tương thích OpenAI).
 - Mỗi profile cấu hình protocol, base URL, API key mã hoá AES-256-GCM bằng `master.key` (0600), auth style (x-api-key/bearer/custom), extra headers, model mặc định, danh sách model, bảng giá optional. API trả key đã mask; endpoint test connection. Worker decrypt key chỉ lúc gọi API; key không vào sandbox/prompt/artifact/log.
-- Model routing theo role (run-level override); Curator có model routing riêng (`curator_settings.model_routing`). UI cho chọn profile+model cho từng role khi tạo run.
+- Model routing theo role (run-level override); Supervisor/Planner/Workers/Reporter dùng routing theo role, Curator có model routing riêng (`curator_settings.model_routing`). UI cho chọn profile+model cho từng role khi tạo run/engagement.
 - Retry: 429/5xx/network → exponential backoff + jitter, respect `Retry-After`, max attempts; 4xx cấu hình fail node rõ ràng; stream đứt giữa call retry nếu chưa commit output.
-- Usage: normalize input/output/cache/reasoning tokens; nếu provider không trả usage thì estimate có cờ `estimated=true`. Ghi `usage_records` theo từng request (gồm curator). Stats API aggregate theo model/profile/agent/run/ngày; UI bảng + chart + panel token của run; budget vượt → run `paused` kèm event `budget_exceeded`; curator vượt budget → dừng curation run, đánh dấu `paused/failed` + event.
+- Usage: normalize input/output/cache/reasoning tokens; nếu provider không trả usage thì estimate có cờ `estimated=true`. Ghi `usage_records` theo từng request (gồm supervisor/planner/workers/reporter/curator). Stats API aggregate theo model/profile/agent/run/ngày; UI bảng + chart + panel token của run; budget vượt → run `paused` kèm event `budget_exceeded`; curator vượt budget → dừng curation run, đánh dấu `paused/failed` + event.
 
 ## 5. Agent Harness & Orchestration
 
 ### 5.1 Run lifecycle & DAG
 
 - Engine là DAG scheduler + durable state machine; node types:
-  - `plan`: Coordinator nhận goal + digest case file + frontier; **bắt buộc trả JSON schema** (`rationale`, `add_nodes[]`, `cancel_node_ids[]`, `edges[]`); engine validate schema + policy rồi mutate graph.
-  - `agent`: specialist agent chạy vòng lặp LLM/tool tới khi trả `AgentOutput` JSON hợp lệ (observations, hypotheses, findings, artifacts, proposed_next). Mỗi tool call là atomic step có checkpoint + policy gate; không có shell tự do.
+  - `plan`: **Planner** nhận goal + supervisor context + digest case file + frontier; **bắt buộc trả JSON schema** (`rationale`, `add_nodes[]` với `{title, agent_role, instructions, tool_intent[], expected_output, success_criteria, depends_on_node_ids[]}`, `cancel_node_ids[]`, `edges[]`); engine validate schema + policy rồi mutate graph. Planner có thể chạy lại để cập nhật plan khi worker báo kết quả/lỗi.
+  - `agent`: worker agent (`recon|analyst|exploit|verifier`) chạy vòng lặp LLM/tool tới khi trả `AgentOutput`/`AgentReport` JSON hợp lệ (status, summary việc đã làm, observations, hypotheses, findings, artifacts, proposed_next). Mỗi tool call là atomic step có checkpoint + policy gate; không có shell tự do.
   - `tool`: gọi tool tường minh theo plan (cùng pipeline policy/sandbox).
   - `approval_gate`: chờ operator duyệt/từ chối; deny trả lý do có cấu trúc cho agent.
-  - `report`: Writer tổng hợp writeup/PoC từ finding đã verify + event timeline.
+  - `report`: **Reporter** tổng hợp writeup/PoC từ AgentReport của workers + finding đã verify + event timeline + lưu graph snapshot sạch.
 - Graph hiển thị node/edge + trạng thái; mỗi tool call là child node của agent node (UI có thể collapse/expand) để trace dễ.
 
 ### 5.2 Roles mặc định (prompt versioned + tool allowlist riêng)
 
-- `coordinator`: lập/cập nhật kế hoạch, phân rã công việc, không gọi trực tiếp tool sandbox.
-- `recon`: subfinder, dnsx, httpx, katana, gau, http_fetch, `tech_to_cve`, `kb_tech_lookup`, `kb_search`, case/artifact tools.
-- `analyst`: phân tích observation, đặt hypothesis, `kb_tech_lookup`, `kb_search`, `kb_get`, `kb_recent`, `kb_related`, `kb_poc_get`, `tech_to_cve`, `cve_search`, `cve_fresh`, `cve_enrich`, `advisory_search`, `web_search`, `web_fetch`, http_fetch/case tools; có thể đề xuất tool call.
-- `exploit`: ffuf, nuclei, sqlmap, poc_runner, `kb_get`, `kb_poc_get`, `cve_enrich`, `vulnx_query`, `vulnx_scan`, `cve_bin_scan`, `trivy_scan`, `osv_scanner`; tạo PoC.
-- `verifier`: reproduce finding bằng tool/http_fetch/poc_runner/`cve_enrich`, chuyển finding sang verified/rejected.
-- `writer`: sinh report/PoC explanation, đọc case/artifact + KB references.
+- **`supervisor`** (top-level, chat): nhận yêu cầu operator qua supervisor thread; kiểm tra engagement/authorization/scope (ví dụ URL có trong scope không); quyết định tạo run + giao Planner hoặc trả lời/hỏi lại; đọc trạng thái run, graph snapshot, case summary, findings; yêu cầu Reporter tạo report; trả lời operator kèm plan/approval/report/graph link. **Chỉ có internal orchestration tools** (không gọi sandbox tool): `start_run_plan`, `get_run_status`, `get_graph_summary`, `list_case_items`, `request_report`, `propose_run_control` (pause/resume/stop phải qua API + operator xác nhận/audit). Token usage `agent_role=supervisor`; thread lưu DB.
+- **`planner`**: từ goal + supervisor context + case digest + frontier sinh **JSON plan chi tiết từng bước** (step, role, instructions, tool intent, success criteria, dependencies), có rationale; validate schema; cập nhật plan/DAG khi có kết quả worker hoặc khi Supervisor yêu cầu. Không gọi trực tiếp tool sandbox. `agent_role=planner`.
+- **`recon`** (worker): subfinder, dnsx, httpx, katana, gau, http_fetch, `tech_to_cve`, `kb_tech_lookup`, `kb_search`, case/artifact tools.
+- **`analyst`** (worker): phân tích observation, đặt hypothesis, `kb_tech_lookup`, `kb_search`, `kb_get`, `kb_recent`, `kb_related`, `kb_poc_get`, `tech_to_cve`, `cve_search`, `cve_fresh`, `cve_enrich`, `advisory_search`, `web_search`, `web_fetch`, http_fetch/case tools; có thể đề xuất tool call.
+- **`exploit`** (worker): ffuf, nuclei, sqlmap, poc_runner, `kb_get`, `kb_poc_get`, `cve_enrich`, `vulnx_query`, `vulnx_scan`, `cve_bin_scan`, `trivy_scan`, `osv_scanner`; tạo PoC.
+- **`verifier`** (worker): reproduce finding bằng tool/http_fetch/poc_runner/`cve_enrich`, chuyển finding sang verified/rejected.
+- **`reporter`**: tổng hợp AgentReport của workers + case/evidence/timeline; viết report + PoC explanation (EN/VI) + graph snapshot sạch; chỉ đọc case/artifact/graph, không gọi sandbox tool. `agent_role=reporter`.
 - **Built-in system agent `curator`** (không thuộc run DAG): pipeline ingestion CVE → KB; JSON schema extraction; model routing + budget riêng; chạy job `cve_curate` theo lịch/manual.
 
 ### 5.3 Cộng tác qua blackboard
 
-- Agent không đọc trực tiếp transcript của nhau; đọc/ghi `case_items` có provenance + trust level. Coordinator điều phối node kế tiếp; handoff qua node edges. Điều này giảm lan truyền prompt injection và giữ context gọn.
+- Agent không đọc trực tiếp transcript của nhau; đọc/ghi `case_items` có provenance + trust level. Planner điều phối node kế tiếp; Supervisor điều phối giữa operator ↔ planner/workers/reporter; handoff qua node edges. Điều này giảm lan truyền prompt injection và giữ context gọn.
 - Untrusted output luôn lưu artifact + case item `untrusted`; khi vào prompt được wrap trong delimiter sinh nonce mỗi run + escape; system prompt không bao giờ chứa dữ liệu untrusted. Nội dung CVE/web research và KB lookup cũng là untrusted reference.
 
 ### 5.4 Pause / Resume / Stop / Crash recovery
@@ -183,7 +189,16 @@ docs/research/, docs/superpowers/specs/
 - **Stop (kill switch)**: cancel context, kill container đang chạy, run `stopped` (không resume). Mọi thao tác ghi audit.
 - **Budget**: vượt budget token → `paused` + event `budget_exceeded`; operator tăng budget rồi resume.
 - **Curator** có pause/resume/trigger riêng (`curator_settings.paused`, job `cve_curate`); crash giữa chừng resume từ `kb_cursors` + `kb_curation_runs` (item-level idempotent theo `cve_id`/content hash).
+- **Supervisor chat** vẫn hoạt động khi run paused (đọc trạng thái, trả lời operator); thao tác pause/resume/stop do operator xác nhận qua UI/API và ghi audit.
 - Engine state và DB writes trong cùng transaction; tool execution at-least-once với trạng thái `interrupted` tường minh.
+
+### 5.5 Supervisor → Planner → Workers → Reporter flow (chi tiết)
+
+- **Chat flow ví dụ**: operator gõ "thực hiện kiểm tra site `https://app.abc.com`". Supervisor: (1) xác định engagement đang active + authorization hiệu lực; (2) scope matcher kiểm tra URL/host/port (out-of-scope → từ chối rõ ràng, không tạo run); (3) nếu thiếu URL/mục tiêu/scope → hỏi lại; (4) hợp lệ → tạo run (`origin=supervisor`) + enqueue plan node; (5) trả lời kèm tom tắt vì sao tạo plan, link run/graph; mọi plan update/approval/report được đẩy vào supervisor_messages (cards có structured refs).
+- **Planner plan chi tiết**: mỗi step nêu rõ: mục tiêu, agent role thực hiện, hướng dẫn/nsuccess criteria, tool dự kiến (không phải tool call thật — worker vẫn qua policy), dependencies; plan lưu JSON + materialize thành graph nodes/edges; khi worker fail/trả kết quả mới, Planner có thể thêm/sửa/hủy step (chỉ node pending) với reasons; mọi thay đổi plan ghi event/version.
+- **Worker dispatch**: scheduler chọn node ready, gọi worker theo role; worker chỉ nhận task + case items/artifacts liên quan (untrusted wrapped) + KB hits; tool allowlist theo role; kết quả trả `AgentReport` structured (đã thực hiện gì, kết quả, bằng chứng, finding/hypothesis, việc đề xuất) và ghi vào blackboard/graph; không có quyền sửa plan policy/scope.
+- **Reporter & graph presentation**: Reporter chạy khi plan done hoặc theo yêu cầu operator/Supervisor; tổng hợp AgentReport + verified findings + evidence + event timeline; sinh report với đầy đủ mục (found/exploited/persistence-evasion), PoC summary, citations; lưu **`graph_snapshots`** với graph sạch chỉ gồm plan steps → worker tasks (status/kết quả tóm tắt) → verification → report (tool calls chi tiết collapse, raw output để appendix); xuất kèm report `graph.json` + Mermaid diagram + ảnh/JSON cho UI trình bày; Supervisor trả lời operator bằng tóm tắt + link. Graph dashboard vẫn xem được graph chi tiết live.
+- **Supervisor safety**: Supervisor không bao giờ gọi tool sandbox/target; các thao tác điều phối (`start_run_plan`, `request_report`, `propose_run_control`) đi qua API nội bộ có validation authorization/scope + audit. Hành động pause/resume/stop, đổi scope/policy, duyệt tool luôn cần operator xác nhận. Nội dung từ case target đưa vào supervisor context phải wrap untrusted + truncate/digest; supervisor không thể nâng quyền/scope/rate limit/approval.
 
 ## 6. Sandbox, Scope-guard, Approval, Rate Limit, CVE Research & Knowledge Base
 
@@ -249,6 +264,7 @@ docs/research/, docs/superpowers/specs/
 | Approval bypass / replay | Approval gắn invocation hash, expiry 15m, one-time; worker kiểm tra lại hash trước exec |
 | Prompt injection từ web/CVE advisory/writeup/PoC | Research & KB content là untrusted artifact; wrap delimiter nonce; không ảnh hưởng policy/scope/approval/tool enable; sanitize trước khi vào prompt; curator chỉ trích xuất JSON schema, không thực thi |
 | Malicious PoC code trong KB | Curator lưu text-only, không chạy; `kb_poc_get` trả text sanitized untrusted; muốn chạy phải qua `poc_runner` + approval (hash script) |
+| Supervisor/Planner bị thao túng bởi case data | Supervisor chỉ có orchestration tools (không sandbox tool); case digest wrap untrusted; policy/approval/scope ngoài model; plan schema validate + chỉ node pending được sửa; audit toàn bộ |
 
 ### 6.6 CVE Research & Web Research an toàn
 
@@ -314,7 +330,11 @@ docs/research/, docs/superpowers/specs/
   - **Web phase 2/data**: naabu, dalfox, interactsh, gobuster, feroxbuster, gowitness, WhatWeb, nikto, amass, proxify, gitleaks, trufflehog; SecLists + PayloadsAllTheThings là data curated.
   - **Phase 3 C2/emulation/Windows-native**: Metasploit, Sliver, Caldera, Atomic Red Team, Rubeus, Mimikatz, Responder, chisel, ligolo-ng, hashcat, Mythic, Empire.
   - **Loại mặc định**: danh sách trong `redteam-tool-inventory.md` (masscan, RustScan, Arjun, waybackurls, reconftw, osmedeus, rengine, Hydra, Havoc, kiterunner, dirsearch, XSStrike, commix, WPScan, mitm6).
-- Internal tools (no sandbox/network, auto): `case_add`, `case_search`, `artifact_read`; plan mutation chỉ qua Coordinator JSON schema.
+- **Internal tools (no sandbox/network, auto)**:
+  - Case/artifact: `case_add`, `case_search`, `artifact_read`.
+  - Supervisor orchestration (validated + audit, no sandbox tools): `start_run_plan`, `get_run_status`, `get_graph_summary`, `list_case_items`, `request_report`, `propose_run_control` (pause/resume/stop cần operator xác nhận qua API).
+  - Planner: `plan_update` chỉ qua structured JSON schema, validate rồi mới mutate graph (chỉ node pending).
+  - Reporter: chỉ đọc case/artifact/graph + ghi report/graph snapshot.
 - Chi tiết tool call spec từng tool: `docs/research/tool-library-approval-matrix.md` mục 3 + inventory mục 8.
 - License compliance (GPL/AGPL/MPL/Nmap/WPScan license) ghi chú khi đóng gói/phân phối image; ưu tiên dùng nội bộ; subfinder ban đầu chỉ keyless sources, không đưa API key vào sandbox.
 
@@ -322,7 +342,8 @@ docs/research/, docs/superpowers/specs/
 
 - Finding schema: title, severity, affected asset (in-scope), summary, reproduction steps gắn evidence (tool invocation + artifact refs), impact, remediation, references (CVE/advisory URLs + KB citations), PoC artifact, MITRE ATT&CK technique IDs (nếu có hành vi tương ứng), verification status (`unverified|verified|rejected`).
 - Verifier agent (hoặc operator) phải reproduce trước khi vào báo cáo chính; finding chưa verify nằm appendix. Finding dựa trên CVE match phải ghi rõ CVE id, version evidence, confidence; nếu chỉ match CPE chưa reproduce thì đánh dấu candidate/unverified.
-- **Cấu trúc report bắt buộc** (Writer sinh theo `report_language` EN/VI, độc lập ngôn ngữ UI):
+- **Reporter** (agent_role=reporter) tổng hợp từ AgentReport của worker, case items, evidence, event timeline và graph snapshots; không bịa hành động ngoài event log.
+- **Cấu trúc report bắt buộc** (Reporter sinh theo `report_language` EN/VI, độc lập ngôn ngữ UI):
   1. Executive Summary.
   2. Scope & Authorization (hợp đồng, scope, thời gian).
   3. Recon & Attack Surface (asset, tech/version, CVE match từ KB/intel).
@@ -330,41 +351,45 @@ docs/research/, docs/superpowers/specs/
   5. Exploitation Results — **đã khai thác được gì** (hành động/tool call thực tế, command evidence, kết quả, PoC dễ hiểu + hướng dẫn chạy an toàn).
   6. Persistence & Evasion Timeline — **đã duy trì/ẩn mình trong hệ thống như thế nào**: chỉ ghi hành động thực tế có trong events/audit/tool_invocations (ví dụ account/service/tunnel đã tạo, kỹ thuật né detection đã dùng), map MITRE ATT&CK technique ID, timestamp, trạng thái cleanup/rollback, detection guidance; nếu không thực hiện hành vi persistence/evasion nào thì ghi rõ "not performed".
   7. Impact, Remediation & Detection.
-  8. Appendix: evidence artifacts, PoC, CVE/KB references (citation + fetched_at).
-- Phạm vi report: **per-run** và **per-engagement rollup** (tổng hợp mọi verified finding + timeline exploit/persistence/evasion của engagement). Export ZIP `report.md + poc/ + evidence/`; preview UI; PoC chạy lại qua `poc_runner` (approval).
-- Mọi nội dung từ target/web research/KB trong report được escape/sanitize, gắn nguồn untrusted + citation; Writer không bịa hành động ngoài event log.
+  8. Attack Graph Snapshot — **graph sạch** (plan steps → worker tasks/status → verification → report) kèm `graph.json` + Mermaid diagram; tool call chi tiết collapse/để appendix.
+  9. Appendix: evidence artifacts, PoC, CVE/KB references (citation + fetched_at).
+- Phạm vi report: **per-run** và **per-engagement rollup** (tổng hợp mọi verified finding + timeline exploit/persistence/evasion của engagement). Export ZIP `report.md + graph.json + graph.mmd + poc/ + evidence/`; preview UI; PoC chạy lại qua `poc_runner` (approval).
+- Mọi nội dung từ target/web research/KB trong report được escape/sanitize, gắn nguồn untrusted + citation; Supervisor trả lời operator bằng tóm tắt report + link graph/report trong supervisor thread.
 
 ## 9. UI/UX & i18n
 
-- Routes: Dashboard; Engagements (authorization/scope/policy); Run view (React Flow graph + node inspector + timeline + CVE candidates tab + approvals inbox + pause/resume/stop + mini token panel); **CVE Library** (KB search/filters + entry detail + PoC preview + provenance); **Curator dashboard** (schedule, last run, stats, pending, Update now, pause/resume); Providers; Stats; Logs; Reports (per-run/engagement); Settings (General, Rate Limits, Tools, CVE Research).
-- Graph realtime qua SSE (Last-Event-ID reconnect); node màu theo type/status, badge waiting approval/paused/failed; edge dependency/handoff; collapsible tool-call children.
+- Routes: Dashboard; Engagements (authorization/scope/policy + **Supervisor chat**); Supervisor chat panel (gửi yêu cầu "kiểm tra URL ...", xem câu trả lời, plan card từng bước, approval inline, link run/graph/report); Run view (React Flow graph + node inspector + timeline + CVE candidates tab + approvals inbox + pause/resume/stop + mini token panel); **CVE Library** (KB search/filters + entry detail + PoC preview + provenance); **Curator dashboard** (schedule, last run, stats, pending, Update now, pause/resume); Providers; Stats; Logs; Reports (per-run/engagement, interactive graph snapshot); Settings (General, Rate Limits, Tools, CVE Research).
+- Supervisor chat: history lưu server (`supervisor_threads/messages`), hiển thị plan/task progress cập nhật realtime qua SSE; card structured (plan, approval, run status, report) render an toàn; lịch sử không chứa secret/raw untrusted chưa sanitize.
+- Graph realtime qua SSE (Last-Event-ID reconnect); node màu theo type/status, badge waiting approval/paused/failed; edge dependency/handoff; collapsible tool-call children. Report/graph snapshot view hiển thị graph sạch (plan/worker/verification/report) dễ trình bày, có thể mở chi tiết.
 - Approval UI: exact argv, scope match rule, egress list, effective rate limit + estimated duration, image digest, risk reason, PoC script/hash; approve/deny kèm lý do; expiry countdown.
 - Settings → Rate Limits: xem mục 6.4; form thêm/sửa rule domain (`abc.com`, `5 req/min`...), preview effective limit, cảnh báo thời lượng.
 - Settings → CVE Research: bật/tắt nguồn intel (NVD, OSV, CISA KEV, EPSS, GitHub Advisory, Exploit-DB, Vulners); nhập API key NVD/Vulners/search provider (masked, mã hoá); chọn search provider (Brave/Tavily/Serper/SearXNG + base URL); cấu hình cache TTL, quota, `fresh_since_days`, `auto_web_research`, `watch_interval_hours`, research allowlist; **curator settings** (enabled, interval, initial backfill, pending recheck, max items/run, model routing, token budget/run); test connection từng nguồn.
 - CVE Library: search full-text + filter (vendor/product/CVE/severity/CVSS/EPSS/KEV/has_poc/has_writeup/date), entry detail (summary, affected versions/CPE, prerequisites, exploitation summary, writeup summary, PoC list + code read-only text, provenance/citations/license, curation status/stale), nút trigger re-check fresh CVE.
 - Run view CVE tab: danh sách CVE candidates khớp tech đã quan sát (source KB/intel, version match, confidence, CVSS, EPSS, KEV, PoC refs, recency), nút "re-check fresh CVE", trạng thái verified/rejected, citation links.
-- Provider page: thêm/sửa profile, test connection, key masked, model routing theo role.
-- Stats: chart + bảng token theo model/provider/agent/run/ngày (gồm curator); filter thời gian; dataset stats (số KB entries, có PoC/writeup, pending).
+- Provider page: thêm/sửa profile, test connection, key masked, model routing theo role (supervisor/planner/recon/analyst/exploit/verifier/reporter/curator).
+- Stats: chart + bảng token theo model/provider/agent/run/ngày (gồm supervisor/planner/reporter/curator); filter thời gian; dataset stats (số KB entries, có PoC/writeup, pending).
 - Logs: timeline sự kiện, audit hash-chain, system logs; filter/export.
 - `next-intl` message files `en`/`vi`, switcher lưu cookie; test parity key. Light/dark, loading/empty/error states, xác nhận hành động phá huỷ (stop/delete).
 - Rendering an toàn: không raw HTML từ untrusted; artifact download `text/plain` + Content-Disposition; CSP; link research mở ngoài chỉ hiển thị citation, không auto-fetch.
 
 ## 10. Logs, Audit & Token Stats
 
-- **Run timeline**: semantic events (plan, LLM message summary, tool call/result, CVE candidate/fresh match, KB hit, approval, rate-limit wait/429, checkpoint) → SSE + UI.
+- **Run timeline**: semantic events (supervisor request, planner plan update, LLM message summary, worker AgentReport, tool call/result, CVE candidate/fresh match, KB hit, approval, rate-limit wait/429, graph snapshot, checkpoint) → SSE + UI.
+- **Supervisor timeline**: supervisor_messages (operator/supervisor), orchestration tool calls + decisions, audit.
 - **Curator timeline**: `kb_curation_runs` events (discover/enrich/ready/pending/skipped/errors, token usage, last cursor).
-- **Audit log**: append-only hash-chain trong `events` (auth/config key changes, scope/rate-limit/research-settings/curator-settings changes, approvals, scope allow/deny, tool exec, intel queries/web searches + fetched URLs, KB read/export, pause/resume/stop, provider calls metadata); redaction secrets; export JSONL.
-- **System logs**: `log/slog` JSON, request_id/run_id/worker_id, stdout + rotating JSONL trong `~/.rt-research/logs/`; UI đọc tail/export.
-- **Token stats**: từ `usage_records`; API aggregate model/provider/agent/run/ngày (agent gồm `curator`); hiển thị tổng + breakdown; budget check dựa trên total_tokens.
+- **Audit log**: append-only hash-chain trong `events` (auth/config key changes, scope/rate-limit/research-settings/curator-settings changes, approvals, scope allow/deny, tool exec, intel queries/web searches + fetched URLs, KB read/export, supervisor orchestration actions, pause/resume/stop, provider calls metadata); redaction secrets; export JSONL.
+- **System logs**: `log/slog` JSON, request_id/run_id/worker_id, stdout + rotating JSONL trong `/data/logs/` (container volume); UI đọc tail/export.
+- **Token stats**: từ `usage_records`; API aggregate model/provider/agent/run/ngày (agent gồm supervisor/planner/reporter/curator); hiển thị tổng + breakdown; budget check dựa trên total_tokens.
 - **Rate-limit & intel logs**: mỗi request allow/delay/429 ghi audit kèm bucket key, rpm, thời gian chờ; mỗi lần gọi intel ghi source, cache hit/miss, quota/stale flag; web search ghi query đã sanitize + result count.
 
 ## 11. Error handling
 
 - Fail-closed: thiếu scope snapshot, `rtguard` không khả dụng, Docker không chạy → từ chối run/tool với thông báo rõ + event.
-- Authorization hết hạn/không hợp lệ → chặn tạo run và chặn tool call tại thời điểm chạy.
+- Authorization hết hạn/không hợp lệ → chặn tạo run và chặn tool call tại thời điểm chạy; Supervisor trả lời lý do cho operator.
 - Provider errors phân loại (config 4xx fail ngay; 429/5xx retry backoff; stream interrupt retry nếu chưa commit); UI hiển thị lỗi + provider profile invalid.
 - Tool exit != 0 → trả kết quả lỗi có cấu trúc cho agent, không crash run; sandbox crash → recreate với backoff; validation args fail → reject trước exec.
 - Rate-limit 429 → wrapper backoff/partial result + event; long scan với limit thấp → hiển thị estimated duration, operator có thể pause/stop hoặc chỉnh rule.
+- Supervisor/Planner/Reporter errors: LLM lỗi/JSON plan sai schema → retry có giới hạn rồi fail node/run kèm lý do trong chat; Supervisor từ chối yêu cầu out-of-scope/thiếu authorization; Planner không được sửa node đã chạy; Reporter lỗi đọc evidence → retry, nếu vẫn lỗi giữ graph snapshot + thông báo operator.
 - Intel/web research errors: nguồn 429/5xx → backoff, trả cache stale có cờ; thiếu API key → dùng rate giới hạn của nguồn; URL ngoài research allowlist hoặc fail SSRF guard → deny; query sanitizer chặn → trả lý do; không có kết quả → trả rỗng kèm nguồn đã query; CPE match ambiguous → confidence thấp + cần verify.
 - Curator errors: nguồn lỗi → bỏ qua item, đánh dấu `failed`/`pending`, chạy tiếp item khác; LLM output sai schema → retry N lần rồi `needs_review`; fetch vượt size/timeout/allowlist → skip + ghi lý do; quota cạn → dừng curation run, hẹn lần sau; token budget vượt → `paused/failed` + event; FTS rebuild nếu index lệch.
 - Worker crash → lease reclaim + checkpoint recovery; tool `interrupted` cần xác nhận lại.
@@ -375,21 +400,22 @@ docs/research/, docs/superpowers/specs/
 
 - Mọi lệnh test/build chạy trong container: `docker compose run --rm gotool go test ./...`, `docker compose run --rm web npm test`; integration test dùng Docker API của `dind` (`DOCKER_HOST=tcp://dind:2375`) — không dùng Docker daemon/socket host. Không yêu cầu Go/Node/tool trên host ngoài Docker Engine/Compose để chạy compose.
 - Go unit: scope matcher (wildcard/exclude/port/CIDR/DNS rebinding), policy risk/approval, rate limiter (token bucket, rule precedence, shared bucket across runs, 429/queue, reload), 3 provider adapters (golden SSE fixtures + usage normalization), queue lease/reclaim, engine DAG + checkpoint pause/resume (fake provider/sandbox), untrusted delimiter escaping, manifest validation/parser fuzz.
+- **Supervisor/Planner/Reporter tests**: fake LLM supervisor nhận "kiểm tra URL in-scope" → scope OK → tạo run → planner JSON plan chi tiết (schema validate) → scheduler dispatch worker mock tool calls → AgentReport → verifier → reporter report + graph snapshot saved; URL out-of-scope/authorization hết hạn → supervisor từ chối, không tạo run; supervisor gọi sandbox tool bị reject; pause/resume giữa worker loop; planner không sửa node đã chạy; report chỉ chứa dữ liệu từ event/case; graph snapshot có nodes/edges sạch (plan → worker → verification → report).
 - CVE/intel tests: fixture NVD/CVE List/KEV/EPSS/OSV/GitHub Advisory/Exploit-DB; cache TTL + quota backoff + stale fallback; `cve_fresh` date-window mapping + observed-tech matching + dedupe; CPE/version-range matcher (incl. ambiguous/malformed); query sanitizer strip hostname/IP/token; research allowlist + SSRF guard + redirect re-check + size cap; web_fetch extraction sanitize; API key không xuất hiện log/artifact.
 - **Curator/KB tests**: pipeline với fixture sources (CVE mới có PoC/writeup, CVE chưa có → pending + recheck); strict schema validation extraction; dedupe/content_hash; FTS5 search + filter + ranking + pagination; `kb_tech_lookup` version match; `kb_poc_get` sanitize/cap; curator không bao giờ thực thi PoC (test assert); curator budget/pause/resume; FTS rebuild; provenance/license fields; KB tools không network.
 - Integration: httptest mock provider SSE; SQLite temp DB; testcontainers-go cho sandbox/rtguard (network isolation, scope allow/deny, rate limit enforcement, cleanup); e2e fake LLM + tool run có pause/resume giữa agent loop; crash recovery; approval flow; kill switch; CVE watch job; curator e2e (mock sources + fake LLM → KB entry → agent query KB).
 - Security tests: key không xuất hiện trong log/artifact/env/sandbox; scope mismatch deny; approval hash mismatch reject; prompt-injection fixture từ tool output/web content/writeup/PoC không thể đổi policy; container config assertions (cap-drop, non-root, readonly, network).
-- Frontend: Vitest/RTL cho graph/timeline/approval/rate-limit settings/CVE tab/CVE Library/Curator dashboard; Playwright e2e (mock API/seed DB); i18n key parity EN/VI.
+- Frontend: Vitest/RTL cho supervisor chat/graph/timeline/approval/rate-limit settings/CVE tab/CVE Library/Curator dashboard; Playwright e2e (mock API/seed DB); i18n key parity EN/VI.
 - Rate-limit test: rule `abc.com` 5 rpm → 10 request liên tiếp từ 2 run song song chỉ được gửi theo đúng bucket (tổng ≤ cấu hình), 429/queue đúng, DNS/HTTP cùng policy.
-- Report test: report sinh đủ sections (found/exploited/persistence-evasion), chỉ trích hành động có trong event log, không bịa; nếu không có persistence ghi "not performed".
+- Report test: report sinh đủ sections (found/exploited/persistence-evasion + graph snapshot), chỉ trích hành động có trong event log, không bịa; nếu không có persistence ghi "not performed".
 
 ## 13. Milestones (làm hết theo phase)
 
-- **M1 — Nền tảng Docker + Provider Gateway**: `compose.yaml` + `gotool`/`web` dev containers + multi-stage Dockerfiles `rtd`/`rtw` + `dind` service (không host tool/socket), migrations + store/queue (River thử + fallback), secrets encryption, 3 provider adapters streaming/tool/usage, provider profiles UI, auth local, tests nền (chạy qua container).
+- **M1 — Nền tảng Docker + Provider Gateway**: `compose.yaml` + `gotool`/`web` dev containers + multi-stage Dockerfiles `rtd`/`rtw` + `dind` service (không host tool/socket), migrations + store/queue SQLite fallback (queue interface swappable; River adapter thử ở M3), secrets encryption, 3 provider adapters streaming/tool/usage, provider profiles UI, auth local, tests nền (chạy qua container).
 - **M2 — Engagement/Scope + Policy + Sandbox + rtguard + Rate Limits + Web MVP + CVE Research**: engagement/authorization/scope, policy/approval, sandbox images + rt-poc + job `ensure-images` vào `dind`, central `rtguard` container trong `dind` (scope + shared token-bucket rate limit + audit; `rtw` đẩy policy snapshot/poll events), Settings → Rate Limits, 10 tool Web MVP + internal tools + manifest/parser, **CVE Research pack** (intel wrappers + web research + CLI tools + cache/quota + Settings → CVE Research + CVE watch), approval inbox, audit logs.
-- **M3 — Engine + Agents + Graph + Pause/Resume**: DAG engine, 6 agent roles, blackboard/case items, structured outputs, checkpoints/pause/resume/recovery/kill switch/budget, SSE + live graph UI + node inspector + timeline + CVE candidates tab.
+- **M3 — Engine + Supervisor chat + Planner/Workers/Reporter + Graph + Pause/Resume**: DAG engine, supervisor thread/chat job, roles supervisor/planner/recon/analyst/exploit/verifier/reporter, `AgentReport`, plan chi tiết từng bước, reporter + `graph_snapshots`, blackboard/case items, structured outputs, checkpoints/pause/resume/recovery/kill switch/budget, thử River adapter cho queue khi worker loop dùng queue, SSE + live graph UI + node inspector + timeline + supervisor chat UI + CVE candidates tab.
 - **M4 — CVE Curator agent + Knowledge Base**: KB schema `kb_*` + FTS5 + artifacts, curator pipeline (discover/enrich/PoC-writeup discovery/fetch/extract/dedupe/index), schedule + manual trigger + pause/resume + budget, `kb_*` tools + KB-first prompt, CVE Library UI + Curator dashboard + tests.
-- **M5 — Writeup/PoC + Stats + Logs + i18n + Hardening**: report/PoC generator (found/exploited/persistence-evasion; per-run + engagement rollup), token stats dashboards (gồm curator), log viewer/export, EN/VI parity, full test suite (unit/integration/security/e2e), docs.
+- **M5 — Writeup/PoC + Stats + Logs + i18n + Hardening**: Reporter report/PoC generator (found/exploited/persistence-evasion + graph snapshot; per-run + engagement rollup), token stats dashboards (gồm supervisor/planner/reporter/curator), log viewer/export, EN/VI parity, full test suite (unit/integration/security/e2e), docs.
 - **M6 — APT pack + L3 gateway + Web phase 2/data**: nmap/NetExec/Impacket/BloodHound.py/Certipy/Kerbrute/evil-winrm (+ NSE vulners/vulscan optional), L3 scope gateway + packet rate cap, naabu/dalfox/interactsh/... + SecLists/PayloadsAllTheThings curated.
 - **M7 — Cloud pack + Phase 3**: Prowler/ScoutSuite/Pacu/Stratus Red Team/cloud_enum; C2/emulation/pivoting/Windows-native (Sliver, Caldera, Atomic Red Team, Metasploit, Responder, Rubeus, Mimikatz, chisel/ligolo-ng, hashcat, Mythic, Empire) + Windows runner.
 
@@ -400,6 +426,8 @@ docs/research/, docs/superpowers/specs/
 | Prompt injection từ target | Data/instruction separation, untrusted delimiter+nonce, policy ngoài model, sandbox, approval, không secret trong sandbox |
 | Prompt injection từ web/CVE advisory/writeup/PoC | Research & KB content untrusted artifact + delimiter nonce, allowlist, sanitize, không đổi policy/scope/approval/tool enable; curator chỉ extract JSON, không exec |
 | Malicious PoC code trong KB | Chỉ lưu text-only, không auto-run; chạy qua `poc_runner` + approval có hash; sanitize khi trả `kb_poc_get` |
+| Supervisor/Planner bị thao túng | Supervisor chỉ có orchestration tools, không sandbox tool; case digest wrap untrusted; plan JSON schema validate; policy/approval/scope ngoài model; audit toàn bộ; operator xác nhận pause/resume/stop |
+| Graph/report nhiễu hoặc chứa raw untrusted | Reporter tổng hợp từ case/evidence/event; graph snapshot sạch + collapse tool children; report sanitize + citation; raw evidence để appendix |
 | RCE/container escape | Ephemeral container, hardening, image digest pin, optional gVisor, không mount host/docker socket |
 | Out-of-scope | Scope matcher + rtguard fail-closed + audit; research egress allowlist riêng |
 | IP bị ban/vượt rate | Global per-domain shared token bucket trong rtguard + wrapper clamp args + Settings page; default 5 req/min |
