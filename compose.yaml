@@ -38,6 +38,38 @@ services:
       timeout: 3s
       retries: 20
 
+  rtd:
+    build:
+      context: .
+      dockerfile: docker/rtd.Dockerfile
+    environment:
+      RT_DATA_DIR: /data
+      RT_HTTP_ADDR: 0.0.0.0:8787
+    ports:
+      - "127.0.0.1:8787:8787"
+    volumes:
+      - rt-data:/data
+    networks: [control]
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8787/api/v1/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  rtw:
+    build:
+      context: .
+      dockerfile: docker/rtw.Dockerfile
+    environment:
+      RT_DATA_DIR: /data
+      DOCKER_HOST: tcp://dind:2375
+    volumes:
+      - rt-data:/data
+    networks: [control, dind-net]
+    depends_on:
+      dind:
+        condition: service_healthy
+
 networks:
   control: {}
   dind-net: {}
