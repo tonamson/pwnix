@@ -1,0 +1,21 @@
+{
+  "Nav": {"providers": "Nhà cung cấp", "language": "Ngôn ngữ"},
+  "Providers": {
+    "title": "Hồ sơ nhà cung cấp AI",
+    "token": "Token vận hành",
+    "saveToken": "Lưu token",
+    "loading": "Đang tải...",
+    "empty": "Chưa có hồ sơ nhà cung cấp.",
+    "name": "Tên",
+    "protocol": "Giao thức",
+    "baseURL": "Base URL",
+    "apiKey": "API key",
+    "defaultModel": "Model mặc định",
+    "create": "Tạo nhà cung cấp",
+    "test": "Kiểm tra kết nối",
+    "delete": "Xoá",
+    "created": "Đã lưu nhà cung cấp",
+    "testOk": "Kết nối OK",
+    "error": "Yêu cầu thất bại"
+  }
+}

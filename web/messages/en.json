@@ -1,0 +1,21 @@
+{
+  "Nav": {"providers": "Providers", "language": "Language"},
+  "Providers": {
+    "title": "AI Provider Profiles",
+    "token": "Operator token",
+    "saveToken": "Save token",
+    "loading": "Loading...",
+    "empty": "No provider profiles yet.",
+    "name": "Name",
+    "protocol": "Protocol",
+    "baseURL": "Base URL",
+    "apiKey": "API key",
+    "defaultModel": "Default model",
+    "create": "Create provider",
+    "test": "Test connection",
+    "delete": "Delete",
+    "created": "Provider saved",
+    "testOk": "Connection OK",
+    "error": "Request failed"
+  }
+}
