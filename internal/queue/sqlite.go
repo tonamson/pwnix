@@ -1,0 +1,112 @@
+package queue
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"time"
+
+	"github.com/google/uuid"
+)
+
+const timeLayout = "2006-01-02T15:04:05.000000000Z"
+
+type SQLiteQueue struct {
+	db  *sql.DB
+	now func() time.Time
+}
+
+type Option func(*SQLiteQueue)
+
+func WithClock(now func() time.Time) Option {
+	return func(q *SQLiteQueue) { q.now = now }
+}
+
+func NewSQLite(db *sql.DB, opts ...Option) *SQLiteQueue {
+	q := &SQLiteQueue{db: db, now: time.Now}
+	for _, opt := range opts {
+		opt(q)
+	}
+	return q
+}
+
+func ts(t time.Time) string { return t.UTC().Format(timeLayout) }
+
+func parseTS(v string) time.Time {
+	t, _ := time.Parse(timeLayout, v)
+	return t
+}
+
+func (q *SQLiteQueue) Enqueue(ctx context.Context, kind string, payload []byte, runAt time.Time) (string, error) {
+	now := q.now().UTC()
+	id := uuid.NewString()
+	_, err := q.db.ExecContext(ctx, `INSERT INTO jobs (id, kind, payload, status, run_at, created_at, updated_at) VALUES (?,?,?,?,?,?,?)`,
+		id, kind, payload, "queued", ts(runAt), ts(now), ts(now))
+	return id, err
+}
+
+func (q *SQLiteQueue) Claim(ctx context.Context, owner string, leaseTTL time.Duration) (*Job, error) {
+	now := q.now().UTC()
+	expires := now.Add(leaseTTL)
+	row := q.db.QueryRowContext(ctx, `UPDATE jobs SET status='leased', lease_owner=?, lease_expires_at=?, attempts=attempts+1, updated_at=? WHERE id=(SELECT id FROM jobs WHERE status='queued' AND run_at <= ? ORDER BY run_at, id LIMIT 1) AND status='queued' RETURNING id, kind, payload, attempts, run_at`,
+		owner, ts(expires), ts(now), ts(now))
+	var j Job
+	var runAt string
+	err := row.Scan(&j.ID, &j.Kind, &j.Payload, &j.Attempts, &runAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	j.LeaseOwner = owner
+	j.LeaseExpiresAt = expires
+	j.RunAt = parseTS(runAt)
+	return &j, nil
+}
+
+func (q *SQLiteQueue) Heartbeat(ctx context.Context, id, owner string, leaseTTL time.Duration) error {
+	now := q.now().UTC()
+	res, err := q.db.ExecContext(ctx, `UPDATE jobs SET lease_expires_at=?, updated_at=? WHERE id=? AND status='leased' AND lease_owner=?`,
+		ts(now.Add(leaseTTL)), ts(now), id, owner)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrLeaseLost
+	}
+	return nil
+}
+
+func (q *SQLiteQueue) Complete(ctx context.Context, id, owner string) error {
+	now := q.now().UTC()
+	res, err := q.db.ExecContext(ctx, `UPDATE jobs SET status='done', lease_owner='', lease_expires_at='', updated_at=? WHERE id=? AND status='leased' AND lease_owner=?`, ts(now), id, owner)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrLeaseLost
+	}
+	return nil
+}
+
+func (q *SQLiteQueue) Fail(ctx context.Context, id, owner, reason string) error {
+	now := q.now().UTC()
+	res, err := q.db.ExecContext(ctx, `UPDATE jobs SET status='failed', last_error=?, lease_owner='', lease_expires_at='', updated_at=? WHERE id=? AND status='leased' AND lease_owner=?`, reason, ts(now), id, owner)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrLeaseLost
+	}
+	return nil
+}
+
+func (q *SQLiteQueue) ReclaimExpired(ctx context.Context) (int64, error) {
+	now := q.now().UTC()
+	res, err := q.db.ExecContext(ctx, `UPDATE jobs SET status='queued', lease_owner='', lease_expires_at='', updated_at=? WHERE status='leased' AND lease_expires_at <= ?`, ts(now), ts(now))
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}
