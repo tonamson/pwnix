@@ -1,0 +1,24 @@
+{
+  "permissions": {
+    "allow": [
+      "Shell(ls -la ~/.commandcode/ 2>/dev/null; echo \"--- skills?\"; ls ~/.commandcode/skills 2>/dev/null; echo \"--- agents skills detail\"; ls -la ~/.agents/skills/using-superpowers/ ~/.agents/skills/writing-skills/ 2>/dev/null; echo \"--- repo dotdirs\"; ls -la /Volumes/Code/Opensource/rt-research; echo \"--- superpowers refs\"; find ~/.agents - discriminators 2>/dev/null | head -1)",
+      "Shell(python3 - <<'EOF' import json d=json.load(open('/Users/tonamson/.agents/.skill-lock.json')) for k,v in d.get('skills',{}).items(): print(k, '|', v.get('source'), '|', v.get('sourceType')) EOF)",
+      "Shell(cmd:*)",
+      "Shell(npx --yes skills add --help 2 >& 1)",
+      "Shell(ls:*)",
+      "Shell(ls -la ~/.claude/skills | head -15; echo \"---\"; readlink ~/.claude/skills/brainstorming 2>/dev/null; readlink ~/.claude/skills/systematic-debugging 2>/dev/null; echo \"--- clone\"; rm -rf \"$COMMANDCODE_SCRATCHPAD/superpowers\" 2>/dev/null; git clone --depth 1 https://github.com/obra/superpowers.git \"$COMMANDCODE_SCRATCHPAD/superpowers\" 2>&1 | tail -2; ls \"$COMMANDCODE_SCRATCHPAD/superpowers/skills\")",
+      "Shell(echo \"jq: $(command -v jq || echo missing)\"; echo \"gh: $(command -v gh || echo missing)\"; command -v gh >/dev/null && (gh auth status 2>&1 | head -5); curl -s https://api.github.com/rate_limit | jq -r '.rate | \"rate: \\(.remaining)/\\(.limit) reset: \\(.reset)\"' 2>/dev/null || curl -s https://api.github.com/rate_limit | head -20)",
+      "Shell(for r in pressly/goose lucide-icons/lucide modelcontextprotocol/go-sdk sqlmapproject/sqlmap nmap/nmap sullo/nikto urbanadventurer/WhatWeb fortra/impacket rapid7/metasploit-framework owasp-amass/amass tomnomnom/waybackurls; do out=$(gh api \"repos/$r/license\" --jq '.license.name + \" | \" + .license.spdx_id' 2>/dev/null || echo \"NO_LICENSE_FILE\") printf '%-40s %s\\n' \"$r\" \"$out\" done echo \"--- sqlite alternatives ---\" gh api repos/mattn/go-sqlite3 --jq '[.full_name, (.stargazers_count|tostring), (.forks_count|tostring), (.license.spdx_id // \"none\"), (.pushed_at|split(\"T\")[0])] | @tsv' 2>/dev/null gh api repos/ncruces/go-sqlite3 --jq '[.full_name, (.stargazers_count|tostring), (.forks_count|tostring), (.license.spdx_id // \"none\"), (.pushed_at|split(\"T\")[0])] | @tsv' 2>/dev/null echo \"--- updated river note ---\" gh api repos/riverqueue/river --jq '.description' 2>/dev/null)",
+      "Shell(for:*)",
+      "Shell(do:*)",
+      "Shell(done:*)",
+      "Shell(SCRATCH=\"$COMMANDCODE_SCRATCHPAD\" cat > \"$SCRATCH/cve_candidates.txt\" <<'EOF' cve projectdiscovery/vulnx cve intel/cve-bin-tool cve aquasecurity/trivy cve anchore/grype cve anchore/syft cve google/osv-scanner cve cve-search/cve-search cve CVEProject/cvelistV5 cve nomi-sec/PoC-in-GitHub cve trickest/cve cve ARPSyndicate/cvemon cve vulnerscom/nmap-vulners cve scipag/vulscan cve offensive-security/exploitdb cve exploitdb/exploitdb EOF awk '{print $1\"|\"$2}' \"$SCRATCH/cve_candidates.txt\" | xargs -P 6 -n 1 \"$SCRATCH/fetch_repo.sh\" | sort echo \"--- license probes ---\" for r in CVEProject/cvelistV5 nomi-sec/PoC-in-GitHub trickest/cve ARPSyndicate/cvemon scipag/vulscan; do echo \"== $r ==\" gh api -H \"Accept: application/vnd.github.raw\" \"repos/$r/license\" 2>/dev/null | head -3 done)",
+      "Shell(echo \"== toolchain ==\"; go version 2>&1; node -v 2>&1; npm -v 2>&1; pnpm -v 2>&1; docker --version 2>&1 echo \"== river readme sqlite ==\"; gh api -H \"Accept: application/vnd.github.raw\" repos/riverqueue/river/readme 2>/dev/null | grep -i -n -A3 -B2 'sqlite' | head -40 echo \"== anthropic sdk streaming snippet ==\"; gh api -H \"Accept: application/vnd.github.raw\" repos/anthropics/anthropic-sdk-go/readme 2>/dev/null | grep -n -i -A12 'Messages.NewStreaming\\|streaming' | head -60 echo \"== openai sdk responses snippet ==\"; gh api -H \"Accept: application/vnd.github.raw\" repos/openai/openai-go/readme 2>/dev/null | grep -n -i -A10 'Responses.New\\|streaming' | head -50)",
+      "Shell(gh:*)",
+      "Shell(grep:*)",
+      "Shell(git:*)"
+    ],
+    "deny": [],
+    "defaultMode": "default"
+  }
+}
