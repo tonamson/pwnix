@@ -1,0 +1,51 @@
+services:
+  gotool:
+    build:
+      context: .
+      dockerfile: docker/gotool.Dockerfile
+    profiles: ["dev"]
+    working_dir: /src
+    environment:
+      CGO_ENABLED: "0"
+    volumes:
+      - .:/src
+      - go-mod:/go/pkg/mod
+      - go-build:/root/.cache/go-build
+    networks: [control]
+
+  web:
+    image: node:24-alpine
+    profiles: ["dev"]
+    working_dir: /src/web
+    volumes:
+      - ./web:/src/web
+      - web-node-modules:/src/web/node_modules
+      - npm-cache:/root/.npm
+    command: ["tail", "-f", "/dev/null"]
+    networks: [control]
+
+  dind:
+    image: docker:29-dind
+    privileged: true
+    environment:
+      DOCKER_TLS_CERTDIR: ""
+    networks: [dind-net]
+    volumes:
+      - dind-data:/var/lib/docker
+    healthcheck:
+      test: ["CMD", "docker", "info"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+networks:
+  control: {}
+  dind-net: {}
+
+volumes:
+  go-mod:
+  go-build:
+  web-node-modules:
+  npm-cache:
+  rt-data:
+  dind-data:
