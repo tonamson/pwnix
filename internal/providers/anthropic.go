@@ -189,7 +189,11 @@ func parseAnthropicStream(r io.Reader, out chan<- StreamEvent, ctx context.Conte
 			}
 		case "content_block_stop":
 			if st := tools[e.Index]; st != nil {
-				send(StreamEvent{Type: EventToolCall, ToolCall: &ToolCall{ID: st.id, Name: st.name, Arguments: string(st.args)}})
+				args := string(st.args)
+				if len(st.args) == 0 {
+					args = "{}"
+				}
+				send(StreamEvent{Type: EventToolCall, ToolCall: &ToolCall{ID: st.id, Name: st.name, Arguments: args}})
 				delete(tools, e.Index)
 			}
 		case "message_delta":

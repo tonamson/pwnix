@@ -102,6 +102,52 @@ func TestAnthropicAdapterStreamsTextToolAndUsage(t *testing.T) {
 	require.Equal(t, "tool_use", done.StopReason)
 }
 
+func TestAnthropicAdapterZeroArgumentToolCall(t *testing.T) {
+	fixture := strings.Join([]string{
+		`event: message_start`,
+		`data: {"type":"message_start","message":{"usage":{"input_tokens":10,"output_tokens":1}}}`,
+		``,
+		`event: content_block_start`,
+		`data: {"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"toolu_0","name":"noop","input":{}}}`,
+		``,
+		`event: content_block_stop`,
+		`data: {"type":"content_block_stop","index":0}`,
+		``,
+		`event: message_delta`,
+		`data: {"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":20}}`,
+		``,
+		`event: message_stop`,
+		`data: {"type":"message_stop"}`,
+	}, "\n") + "\n\n"
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, fixture)
+	}))
+	defer srv.Close()
+
+	ch, err := NewAnthropicAdapter().Stream(context.Background(),
+		domain.ProviderProfile{Protocol: domain.ProtocolAnthropicMessages, BaseURL: srv.URL + "/v1"},
+		Credentials{APIKey: "k-test"},
+		Request{Model: "claude-test", MaxTokens: 100, Messages: []Message{{Role: RoleUser, Content: []ContentPart{{Type: "text", Text: "hi"}}}}})
+	require.NoError(t, err)
+	events := collectEvents(ch)
+
+	var tool *ToolCall
+	for _, ev := range events {
+		switch ev.Type {
+		case EventToolCall:
+			tool = ev.ToolCall
+		case EventError:
+			t.Fatalf("unexpected error event: %s", ev.Error)
+		}
+	}
+	require.NotNil(t, tool)
+	require.Equal(t, "toolu_0", tool.ID)
+	require.Equal(t, "noop", tool.Name)
+	require.Equal(t, "{}", tool.Arguments)
+}
+
 func TestAnthropicAdapterReturnsHTTPError(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, `{"error":"rate limited"}`, http.StatusTooManyRequests)
