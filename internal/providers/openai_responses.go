@@ -133,6 +133,7 @@ type responsesWireEvent struct {
 	Error *struct {
 		Message string `json:"message"`
 	} `json:"error"`
+	Message string `json:"message"`
 }
 
 func parseResponsesStream(r io.Reader, out chan<- StreamEvent, ctx context.Context) {
@@ -205,10 +206,12 @@ func parseResponsesStream(r io.Reader, out chan<- StreamEvent, ctx context.Conte
 			send(StreamEvent{Type: EventDone})
 		case "response.failed", "error":
 			msg := "response failed"
-			if e.Response != nil && e.Response.Error != nil && e.Response.Error.Message != "" {
+			switch {
+			case e.Response != nil && e.Response.Error != nil && e.Response.Error.Message != "":
 				msg = e.Response.Error.Message
-			}
-			if e.Error != nil && e.Error.Message != "" {
+			case e.Message != "":
+				msg = e.Message
+			case e.Error != nil && e.Error.Message != "":
 				msg = e.Error.Message
 			}
 			send(StreamEvent{Type: EventError, Error: msg})
