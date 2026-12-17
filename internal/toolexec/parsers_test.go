@@ -200,10 +200,16 @@ func TestParseToolOutputRejectsInvalidAndForeignOutput(t *testing.T) {
 		{"osv-json", `not json`},
 		{"osv-json", `{"unexpected":true}`},
 		{"osv-json", `{"results": [}`},
+		{"osv-json", `{"results":null}`},
+		{"osv-json", `{"results":{}}`},
 		{"trivy-json", `{}`},
 		{"trivy-json", `{"Results":"nope"}`},
+		{"trivy-json", `{"Results":null}`},
+		{"trivy-json", `{"Results":{}}`},
 		{"vulnx-json", `{"foo":"bar"}`},
 		{"vulnx-json", `{"results":"bad"}`},
+		{"vulnx-json", `{"results":null}`},
+		{"vulnx-json", `{"items":null}`},
 		{"fetch-json", `{}`},
 		{"", `{}`},
 	}
@@ -212,6 +218,27 @@ func TestParseToolOutputRejectsInvalidAndForeignOutput(t *testing.T) {
 		require.False(t, ok, "parser=%q raw=%q", tc.parser, tc.raw)
 		require.Empty(t, out)
 	}
+}
+
+func TestBoundedPartialJSONAlwaysValidForTinyCaps(t *testing.T) {
+	encoded := strings.Repeat(`{"k":"v"}`, 40)
+	for _, maxBytes := range []int{2, 8, 16, 17, 24, 32, 48, 64, 96, 128} {
+		out := boundedPartialJSON("trivy-json", encoded, maxBytes)
+		require.True(t, json.Valid([]byte(out)), "maxBytes=%d out=%q", maxBytes, out)
+		require.True(t, strings.HasPrefix(strings.TrimSpace(out), "{"), "maxBytes=%d out=%q", maxBytes, out)
+		if maxBytes >= 2 {
+			require.LessOrEqual(t, len(out), maxBytes, "maxBytes=%d out=%q", maxBytes, out)
+		}
+	}
+	var tiny map[string]any
+	out := boundedPartialJSON("trivy-json", encoded, 16)
+	require.Equal(t, "{}", out)
+	require.NoError(t, json.Unmarshal([]byte(out), &tiny))
+	require.Empty(t, tiny)
+	var obj map[string]any
+	out = boundedPartialJSON("trivy-json", encoded, 24)
+	require.NoError(t, json.Unmarshal([]byte(out), &obj))
+	require.Equal(t, true, obj["truncated"])
 }
 
 func TestOutputParserForTool(t *testing.T) {

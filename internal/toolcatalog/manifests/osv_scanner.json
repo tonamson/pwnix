@@ -1,24 +1,33 @@
 {
   "name": "osv_scanner",
-  "description": "Scan a /work dependency lockfile or source directory with pinned osv-scanner against the OSV.dev database. Fixed flags only; returns normalized JSON findings stored as untrusted output.",
+  "description": "Scan a staged /work/input dependency lockfile, SBOM, or source file (loaded from an artifacts.Store artifact) with pinned osv-scanner against the OSV.dev database. Fixed flags only; returns normalized JSON findings stored as untrusted output.",
   "pack": "cve-research",
   "class": "intel",
   "image": "rt-intel-tools:local",
   "binary": "/usr/local/bin/osv-scanner",
-  "argv_prefix": ["/usr/local/bin/osv-scanner", "scan", "source", "--format", "json"],
+  "argv_prefix": [
+    "/usr/local/bin/osv-scanner",
+    "scan",
+    "source",
+    "--format",
+    "json"
+  ],
   "input_schema": {
     "type": "object",
     "additionalProperties": false,
     "properties": {
-      "path": {
+      "input_artifact_id": {
         "type": "string",
-        "minLength": 5,
-        "maxLength": 512,
-        "pattern": "^/work(/[A-Za-z0-9._+@=,-]+)*$"
+        "minLength": 1,
+        "maxLength": 128,
+        "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$"
       },
       "kind": {
         "type": "string",
-        "enum": ["source", "lockfile"],
+        "enum": [
+          "source",
+          "lockfile"
+        ],
         "default": "source"
       },
       "recursive": {
@@ -26,15 +35,22 @@
         "default": false
       }
     },
-    "required": ["path"]
+    "required": [
+      "input_artifact_id"
+    ]
   },
   "risk": "medium",
   "network_mode": "research",
   "output_parser": "osv-json",
-  "allowed_roles": ["recon", "analyst", "exploit", "verifier"],
+  "allowed_roles": [
+    "recon",
+    "analyst",
+    "exploit",
+    "verifier"
+  ],
   "timeout_max_s": 180,
   "max_output_bytes": 262144,
   "requires_approval": true,
   "version": "1",
-  "checksum": "sha256:5897d12767c1c0e2b493efdf352c2fae1327b8a14532f4531923904cfcc9f66b"
+  "checksum": "sha256:b6722027dc52324eff3b15d04b0ec1f972902ceda80715e7ec424252091e41f1"
 }

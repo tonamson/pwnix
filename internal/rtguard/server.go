@@ -38,7 +38,19 @@ const (
 
 	actionAllow = "allow"
 	actionDeny  = "deny"
+
+	// ResearchPrincipalPrefix separates the research egress guard principal
+	// from engagement target scope principals. A target principal can never
+	// inherit research allowlist rules, and a research principal can only use
+	// the research profile credentials and rate buckets.
+	ResearchPrincipalPrefix = "research_"
 )
+
+// ResearchPrincipal returns the distinct rtguard proxy username for
+// research-mode egress for an engagement.
+func ResearchPrincipal(engagementID string) string {
+	return ResearchPrincipalPrefix + engagementID
+}
 
 // Resolver resolves a hostname to candidate IP addresses.
 type Resolver interface {
@@ -66,6 +78,10 @@ type Config struct {
 type PolicySnapshot struct {
 	Version     int64                      `json:"version"`
 	Engagements map[string]EngagementGuard `json:"engagements"`
+	// Research maps engagement IDs to isolated research-egress profiles
+	// (research allowlist scope, separate secret, separate rate buckets).
+	// Research requests authenticate with username "research_<engagementID>".
+	Research map[string]EngagementGuard `json:"research,omitempty"`
 }
 
 // EngagementGuard holds the egress policy for one engagement.
@@ -148,15 +164,27 @@ func ValidateSnapshot(snapshot PolicySnapshot) error {
 		return errors.New("snapshot version must not be negative")
 	}
 	for engagementID, guard := range snapshot.Engagements {
-		if strings.TrimSpace(engagementID) == "" {
-			return errors.New("engagement id must not be empty")
+		if err := validateSnapshotGuard(engagementID, guard); err != nil {
+			return err
 		}
-		if strings.TrimSpace(guard.ProxySecret) == "" {
-			return fmt.Errorf("engagement %q: proxy secret is required", engagementID)
+	}
+	for engagementID, guard := range snapshot.Research {
+		if err := validateSnapshotGuard(ResearchPrincipal(engagementID), guard); err != nil {
+			return err
 		}
-		if _, _, err := compileScopeMatchers(effectiveScopeRules(guard), engagementID); err != nil {
-			return fmt.Errorf("engagement %q: %w", engagementID, err)
-		}
+	}
+	return nil
+}
+
+func validateSnapshotGuard(principal string, guard EngagementGuard) error {
+	if strings.TrimSpace(principal) == "" {
+		return errors.New("engagement id must not be empty")
+	}
+	if strings.TrimSpace(guard.ProxySecret) == "" {
+		return fmt.Errorf("engagement %q: proxy secret is required", principal)
+	}
+	if _, _, err := compileScopeMatchers(effectiveScopeRules(guard), principal); err != nil {
+		return fmt.Errorf("engagement %q: %w", principal, err)
 	}
 	return nil
 }
@@ -171,6 +199,7 @@ type compiledEngagement struct {
 type runtimeSnapshot struct {
 	version     int64
 	engagements map[string]*compiledEngagement
+	research    map[string]*compiledEngagement
 }
 
 type auditLog struct {
@@ -338,25 +367,40 @@ func (s *Server) replaceSnapshot(snapshot PolicySnapshot) (int64, error) {
 		matcher   *scope.Matcher
 		ipMatcher *scope.Matcher
 	}
-	preparedEngagements := make([]prepared, 0, len(snapshot.Engagements))
-	for engagementID, rawGuard := range snapshot.Engagements {
-		guard := normalizeGuard(rawGuard)
-		if strings.TrimSpace(engagementID) == "" {
-			return 0, errors.New("engagement id must not be empty")
+	prepare := func(entries map[string]EngagementGuard, research bool) ([]prepared, error) {
+		out := make([]prepared, 0, len(entries))
+		for id, rawGuard := range entries {
+			guard := normalizeGuard(rawGuard)
+			principal := id
+			if research {
+				principal = ResearchPrincipal(id)
+			}
+			if strings.TrimSpace(principal) == "" {
+				return nil, errors.New("engagement id must not be empty")
+			}
+			if strings.TrimSpace(guard.ProxySecret) == "" {
+				return nil, fmt.Errorf("engagement %q: proxy secret is required", principal)
+			}
+			matcher, ipMatcher, err := compileScopeMatchers(guard.ScopeRules, principal)
+			if err != nil {
+				return nil, fmt.Errorf("engagement %q: %w", principal, err)
+			}
+			out = append(out, prepared{
+				id:        id,
+				guard:     guard,
+				matcher:   matcher,
+				ipMatcher: ipMatcher,
+			})
 		}
-		if strings.TrimSpace(guard.ProxySecret) == "" {
-			return 0, fmt.Errorf("engagement %q: proxy secret is required", engagementID)
-		}
-		matcher, ipMatcher, err := compileScopeMatchers(guard.ScopeRules, engagementID)
-		if err != nil {
-			return 0, fmt.Errorf("engagement %q: %w", engagementID, err)
-		}
-		preparedEngagements = append(preparedEngagements, prepared{
-			id:        engagementID,
-			guard:     guard,
-			matcher:   matcher,
-			ipMatcher: ipMatcher,
-		})
+		return out, nil
+	}
+	preparedEngagements, err := prepare(snapshot.Engagements, false)
+	if err != nil {
+		return 0, err
+	}
+	preparedResearch, err := prepare(snapshot.Research, true)
+	if err != nil {
+		return 0, err
 	}
 
 	previous := s.snap
@@ -372,25 +416,38 @@ func (s *Server) replaceSnapshot(snapshot PolicySnapshot) (int64, error) {
 	next := &runtimeSnapshot{
 		version:     version,
 		engagements: make(map[string]*compiledEngagement, len(preparedEngagements)),
+		research:    make(map[string]*compiledEngagement, len(preparedResearch)),
 	}
-	for _, p := range preparedEngagements {
+	// Build a compiled guard, preserving limiter state per isolated principal
+	// across snapshots. Research principals only ever reuse research limiters
+	// and never target engagement limiter/buckets.
+	build := func(prev map[string]*compiledEngagement, p prepared) *compiledEngagement {
 		rateSettings := normalizeRateSettings(p.guard.RateSettings)
 		var limiter *ratelimit.Limiter
-		if previous != nil {
-			if old := previous.engagements[p.id]; old != nil {
-				old.limiter.Update(rateSettings, p.guard.RateRules)
-				limiter = old.limiter
-			}
+		if old := prev[p.id]; old != nil {
+			old.limiter.Update(rateSettings, p.guard.RateRules)
+			limiter = old.limiter
 		}
 		if limiter == nil {
 			limiter = ratelimit.New(rateSettings, p.guard.RateRules, s.now)
 		}
-		next.engagements[p.id] = &compiledEngagement{
+		return &compiledEngagement{
 			guard:     p.guard,
 			matcher:   p.matcher,
 			ipMatcher: p.ipMatcher,
 			limiter:   limiter,
 		}
+	}
+	var prevEngagements, prevResearch map[string]*compiledEngagement
+	if previous != nil {
+		prevEngagements = previous.engagements
+		prevResearch = previous.research
+	}
+	for _, p := range preparedEngagements {
+		next.engagements[p.id] = build(prevEngagements, p)
+	}
+	for _, p := range preparedResearch {
+		next.research[p.id] = build(prevResearch, p)
 	}
 	s.snap = next
 	return version, nil
@@ -780,7 +837,12 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	engagement := snapshot.engagements[creds.user]
+	var engagement *compiledEngagement
+	if strings.HasPrefix(creds.user, ResearchPrincipalPrefix) {
+		engagement = snapshot.research[strings.TrimPrefix(creds.user, ResearchPrincipalPrefix)]
+	} else {
+		engagement = snapshot.engagements[creds.user]
+	}
 	if engagement == nil {
 		status := http.StatusProxyAuthRequired
 		reason := "unknown engagement"

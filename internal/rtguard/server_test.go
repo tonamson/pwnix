@@ -1328,3 +1328,170 @@ func TestPolicyLegacyRulesAliasAccepted(t *testing.T) {
 // Compile-time check that test settings type stays compatible with the public
 // snapshot field type.
 var _ ratelimit.Settings = rtguard.EngagementGuard{}.RateSettings
+
+func TestProxyResearchProfileIsolation(t *testing.T) {
+	var hits atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		_, _ = io.WriteString(w, "upstream-ok")
+	}))
+	defer upstream.Close()
+	_, _, portStr := splitHostPort(t, upstream.Listener.Addr().String())
+
+	// Resolve all test hostnames to a public IP; the test dialer redirects the
+	// actual TCP connection to the local upstream.
+	resolver := &testResolver{ips: map[string][]net.IP{
+		"osv.dev":     {net.ParseIP("93.184.216.34")},
+		"api.osv.dev": {net.ParseIP("93.184.216.34")},
+		"target.test": {net.ParseIP("93.184.216.34")},
+		"evil.test":   {net.ParseIP("93.184.216.34")},
+	}}
+	upstreamAddr := upstream.Listener.Addr().String()
+	baseDialer := (&net.Dialer{Timeout: 2 * time.Second}).DialContext
+	dialer := func(ctx context.Context, network, addr string) (net.Conn, error) {
+		return baseDialer(ctx, network, upstreamAddr)
+	}
+	_, proxy, admin := startServers(t, rtguard.Config{
+		AdminToken: "secret-admin", Resolver: resolver, Dialer: dialer,
+	})
+	status, _, raw := pushPolicy(t, admin.URL, "secret-admin", rtguard.PolicySnapshot{
+		Version: 1,
+		Engagements: map[string]rtguard.EngagementGuard{
+			"eng": {
+				ProxySecret: "target-secret",
+				ScopeRules:  []rtguard.ScopeRule{{Type: "domain", Value: "target.test"}},
+				RateSettings: ratelimit.Settings{
+					DefaultRequestsPerMinute:   1,
+					DefaultBurst:               2,
+					DefaultMaxConcurrent:       2,
+					DefaultDNSQueriesPerMinute: 1,
+				},
+			},
+		},
+		Research: map[string]rtguard.EngagementGuard{
+			"eng": {
+				ProxySecret:  "research-secret",
+				ScopeRules:   []rtguard.ScopeRule{{Type: "domain", Value: "osv.dev"}},
+				RateSettings: permissiveSettings(),
+			},
+		},
+	})
+	require.Equal(t, http.StatusOK, status, raw)
+
+	research := proxyClient(t, proxy.URL, "research_eng", "research-secret")
+	target := proxyClient(t, proxy.URL, "eng", "target-secret")
+
+	// Research principal can reach its allowlisted host (including subdomain
+	// suffix matching by scope rules) and nothing else.
+	resp, err := research.Get("http://osv.dev:" + portStr + "/allow")
+	require.NoError(t, err)
+	body := closeResp(t, resp)
+	require.Equal(t, http.StatusOK, resp.StatusCode, body)
+	require.Equal(t, "upstream-ok", body)
+
+	resp, err = research.Get("http://api.osv.dev:" + portStr + "/subdomain")
+	require.NoError(t, err)
+	_ = closeResp(t, resp)
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+
+	resp, err = research.Get("http://target.test:" + portStr + "/deny")
+	require.NoError(t, err)
+	_ = closeResp(t, resp)
+	require.Equal(t, http.StatusForbidden, resp.StatusCode)
+
+	resp, err = research.Get("http://evil.test:" + portStr + "/deny")
+	require.NoError(t, err)
+	_ = closeResp(t, resp)
+	require.Equal(t, http.StatusForbidden, resp.StatusCode)
+
+	// Target principal reaches target scope only; research allowance is not
+	// available to it.
+	resp, err = target.Get("http://target.test:" + portStr + "/target")
+	require.NoError(t, err)
+	_ = closeResp(t, resp)
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+
+	resp, err = target.Get("http://osv.dev:" + portStr + "/deny")
+	require.NoError(t, err)
+	_ = closeResp(t, resp)
+	require.Equal(t, http.StatusForbidden, resp.StatusCode)
+
+	// Credentials are not interchangeable between principals.
+	wrong := proxyClient(t, proxy.URL, "research_eng", "target-secret")
+	resp, err = wrong.Get("http://osv.dev:" + portStr + "/deny")
+	require.NoError(t, err)
+	_ = closeResp(t, resp)
+	require.Equal(t, http.StatusProxyAuthRequired, resp.StatusCode)
+
+	wrong = proxyClient(t, proxy.URL, "eng", "research-secret")
+	resp, err = wrong.Get("http://target.test:" + portStr + "/deny")
+	require.NoError(t, err)
+	_ = closeResp(t, resp)
+	require.Equal(t, http.StatusProxyAuthRequired, resp.StatusCode)
+
+	// Research traffic must not consume target rate-limit buckets. The target
+	// bucket has burst=2/rpm=1 and one target request already consumed a token;
+	// several research requests (permissive research profile) still leave the
+	// target token available for one more target request.
+	for i := 0; i < 3; i++ {
+		reqCtx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+		req, reqErr := http.NewRequestWithContext(reqCtx, http.MethodGet, "http://osv.dev:"+portStr+"/again", nil)
+		require.NoError(t, reqErr)
+		resp, err = research.Do(req)
+		cancel()
+		require.NoError(t, err)
+		_ = closeResp(t, resp)
+		require.Equal(t, http.StatusOK, resp.StatusCode)
+	}
+	reqCtx, cancel := context.WithTimeout(context.Background(), time.Second)
+	req, reqErr := http.NewRequestWithContext(reqCtx, http.MethodGet, "http://target.test:"+portStr+"/still-allowed", nil)
+	require.NoError(t, reqErr)
+	resp, err = target.Do(req)
+	cancel()
+	require.NoError(t, err)
+	_ = closeResp(t, resp)
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+
+	// Audit must not leak either secret.
+	respAudit := getAudit(t, admin.URL, "secret-admin", 0)
+	for _, entry := range respAudit.Entries {
+		require.NotContains(t, entry.Reason, "research-secret")
+		require.NotContains(t, entry.Reason, "target-secret")
+	}
+}
+
+func TestProxyResearchProfileValidation(t *testing.T) {
+	_, proxy, admin := startServers(t, rtguard.Config{AdminToken: "secret-admin", Resolver: &testResolver{}})
+	status, _, raw := pushPolicy(t, admin.URL, "secret-admin", rtguard.PolicySnapshot{
+		Version: 1,
+		Research: map[string]rtguard.EngagementGuard{
+			"eng": {ProxySecret: "", ScopeRules: []rtguard.ScopeRule{{Type: "domain", Value: "osv.dev"}}},
+		},
+	})
+	require.Equal(t, http.StatusBadRequest, status, raw)
+	require.Contains(t, raw, "research_eng")
+
+	status, _, raw = pushPolicy(t, admin.URL, "secret-admin", rtguard.PolicySnapshot{
+		Version: 1,
+		Research: map[string]rtguard.EngagementGuard{
+			"eng": {ProxySecret: "sec", ScopeRules: []rtguard.ScopeRule{{Type: "bogus", Value: "osv.dev"}}},
+		},
+	})
+	require.Equal(t, http.StatusBadRequest, status, raw)
+
+	// A target engagement id that looks like a research username cannot grant
+	// research access; research profiles use the dedicated map + prefix.
+	status, _, raw = pushPolicy(t, admin.URL, "secret-admin", rtguard.PolicySnapshot{
+		Version: 2,
+		Engagements: map[string]rtguard.EngagementGuard{
+			"research_eng": {ProxySecret: "sec", ScopeRules: []rtguard.ScopeRule{{Type: "domain", Value: "osv.dev"}}, RateSettings: permissiveSettings()},
+		},
+	})
+	require.Equal(t, http.StatusOK, status, raw)
+	client := proxyClient(t, proxy.URL, "research_eng", "sec")
+	resp, err := client.Get("http://osv.dev:80/deny")
+	require.NoError(t, err)
+	_ = closeResp(t, resp)
+	require.Equal(t, http.StatusProxyAuthRequired, resp.StatusCode,
+		"principal lookup must use the research map, not Engagements")
+}

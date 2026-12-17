@@ -186,6 +186,20 @@ func (e *Engine) sanitizeInternalToolCallMessage(ctx context.Context, run *domai
 	return cp
 }
 
+// safeInternalHistoryArgs returns canonical sanitized args for internal tool
+// call history; non-internal calls are returned unchanged. Any sanitization or
+// validation failure yields "{}" so raw secrets are never echoed to the model.
+func (e *Engine) safeInternalHistoryArgs(ctx context.Context, run *domain.Run, call providers.ToolCall) string {
+	if run == nil || !inteltools.IsInternalTool(call.Name) {
+		return call.Arguments
+	}
+	sanitized, err := e.sanitizeInternalCallArgs(ctx, run.EngagementID, call.Name, call.Arguments)
+	if err != nil {
+		return "{}"
+	}
+	return sanitized
+}
+
 func computeInternalInvocationHash(engagementID, toolName, canonicalArgs string) string {
 	sum := sha256.Sum256([]byte(engagementID + "\n" + toolName + "\n" + canonicalArgs))
 	return hex.EncodeToString(sum[:])
@@ -220,6 +234,7 @@ func (e *Engine) appendInternalToolResult(ctx context.Context, runID, nodeID, to
 func (e *Engine) executeInternalToolCall(ctx context.Context, run *domain.Run, node *domain.Node, call providers.ToolCall, nonce, approvalID string, approved bool) (agents.ToolCallOutcome, error) {
 	_ = nonce
 	var outcome agents.ToolCallOutcome
+	outcome.SanitizedArguments = "{}"
 	spec, ok := inteltools.Get(call.Name)
 	if !ok {
 		return outcome, fmt.Errorf("engine: unknown internal tool %q", call.Name)
@@ -259,10 +274,12 @@ func (e *Engine) executeInternalToolCall(ctx context.Context, run *domain.Run, n
 	}
 
 	if !spec.AllowsRole(node.AgentRole) {
+		outcome.SanitizedArguments = e.safeInternalHistoryArgs(ctx, run, call)
 		return deny(fmt.Sprintf("tool %q is not allowed for role %q", call.Name, node.AgentRole))
 	}
 	canonicalArgs, verr := inteltools.ValidateArgs(call.Name, json.RawMessage(call.Arguments))
 	if verr != nil {
+		outcome.SanitizedArguments = "{}"
 		return fail(fmt.Sprintf("invalid arguments for %s: %v", call.Name, verr))
 	}
 	eng, err := e.Store.GetEngagement(ctx, run.EngagementID)
@@ -279,16 +296,19 @@ func (e *Engine) executeInternalToolCall(ctx context.Context, run *domain.Run, n
 	}
 	canonicalArgs, serr := inteltools.SanitizeArgsForExecution(call.Name, canonicalArgs, *eng, scopeRules, nil)
 	if serr != nil {
+		outcome.SanitizedArguments = "{}"
 		return fail(fmt.Sprintf("invalid arguments for %s: %v", call.Name, serr))
 	}
 	// Re-validate the sanitized canonical args so any call that can be
 	// approved also passes re-validation on resume (secrets can expand up to
 	// maxLength constraints). Raw input was already validated above.
 	if validatedArgs, verr := inteltools.ValidateArgs(call.Name, canonicalArgs); verr != nil {
+		outcome.SanitizedArguments = "{}"
 		return fail(fmt.Sprintf("invalid arguments for %s after sanitization: %v", call.Name, verr))
 	} else {
 		canonicalArgs = validatedArgs
 	}
+	outcome.SanitizedArguments = string(canonicalArgs)
 	now := e.now()
 	decision := policy.Evaluate(*eng, pol, spec.PolicyMeta(), now)
 	switch decision.Kind {
@@ -1073,6 +1093,9 @@ func (e *Engine) executeWorkerNode(ctx context.Context, run *domain.Run, node *d
 		MaxIterations:   8,
 		ExecuteTool: func(callCtx context.Context, call providers.ToolCall) (agents.ToolCallOutcome, error) {
 			return e.executeToolCall(callCtx, run, node, call, nonce, "")
+		},
+		SanitizeToolCallArguments: func(callCtx context.Context, call providers.ToolCall) (string, error) {
+			return e.safeInternalHistoryArgs(callCtx, run, call), nil
 		},
 		OnMessage: func(mctx context.Context, msg providers.Message) error {
 			return appendPersisted(mctx, msg)

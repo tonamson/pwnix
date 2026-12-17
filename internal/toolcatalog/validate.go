@@ -44,6 +44,7 @@ var (
 		"gateway":  true,
 		"research": true,
 		"local":    true,
+		"offline":  true,
 	}
 	validRoles = map[string]bool{
 		"supervisor": true,
@@ -89,7 +90,7 @@ func Validate(m Manifest) error {
 		return fmt.Errorf("risk must be one of low, medium, high; got %q", m.Risk)
 	}
 	if !validNetworkModes[m.NetworkMode] {
-		return fmt.Errorf("network_mode must be one of none, proxy, gateway, research, local; got %q", m.NetworkMode)
+		return fmt.Errorf("network_mode must be one of none, proxy, gateway, research, local, offline; got %q", m.NetworkMode)
 	}
 	if m.TimeoutMaxS <= 0 {
 		return fmt.Errorf("timeout_max_s must be positive; got %d", m.TimeoutMaxS)

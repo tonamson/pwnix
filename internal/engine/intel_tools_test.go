@@ -1142,3 +1142,39 @@ func TestInternalToolApprovedInvocationNotFoundIsDenied(t *testing.T) {
 	require.Contains(t, outcome.Error, "not found")
 	require.Empty(t, fake.snapshot())
 }
+
+func TestInternalToolOutcomeSanitizedArgumentsOnApprovalAndFailure(t *testing.T) {
+	h := newHarness(t)
+	seedIntelPolicy(t, h, nil)
+	fake := &fakeInternalTools{}
+	h.eng.InternalTools = fake
+	run, node := newInternalRunNode(h, agents.RoleRecon)
+
+	// Approval path: outcome carries canonical sanitized args (no target host).
+	outcome, err := h.eng.executeToolCall(h.ctx, run, node, internalToolCall(inteltools.ToolWebSearch, `{"query":"example.com Apache 2.4.49"}`), "nonce", "")
+	require.NoError(t, err)
+	require.Equal(t, agents.ToolStatusNeedsApproval, outcome.Status)
+	require.NotEmpty(t, outcome.ApprovalID)
+	require.NotEmpty(t, outcome.SanitizedArguments)
+	require.NotContains(t, outcome.SanitizedArguments, "example.com")
+	require.Contains(t, outcome.SanitizedArguments, "Apache")
+
+	// Invalid JSON args fail closed with an empty object placeholder.
+	outcome, err = h.eng.executeToolCall(h.ctx, run, node, internalToolCall(inteltools.ToolWebSearch, `{"query":"unterminated`), "nonce", "")
+	require.NoError(t, err)
+	require.Equal(t, agents.ToolStatusFailed, outcome.Status)
+	require.Equal(t, "{}", outcome.SanitizedArguments)
+
+	// Args that sanitize to empty fail closed with an empty object placeholder.
+	outcome, err = h.eng.executeToolCall(h.ctx, run, node, internalToolCall(inteltools.ToolWebSearch, `{"query":"example.com"}`), "nonce", "")
+	require.NoError(t, err)
+	require.Equal(t, agents.ToolStatusFailed, outcome.Status)
+	require.Equal(t, "{}", outcome.SanitizedArguments)
+
+	// Role-denied path still returns sanitized canonical args, never raw secrets.
+	outcome, err = h.eng.executeToolCall(h.ctx, run, node, internalToolCall(inteltools.ToolTechToCVE, `{"technologies":[{"name":"Apache HTTP Server","vendor":"Apache","version":"2.4.49"}]}`), "nonce", "")
+	require.NoError(t, err)
+	require.Equal(t, agents.ToolStatusDone, outcome.Status)
+	require.Contains(t, outcome.SanitizedArguments, "Apache HTTP Server")
+	require.NotContains(t, outcome.SanitizedArguments, "password")
+}

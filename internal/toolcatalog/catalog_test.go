@@ -401,6 +401,18 @@ func TestCLIIntelManifestsContract(t *testing.T) {
 			for _, p := range m.ArgvPrefix[1:] {
 				require.NotContains(t, []string{"/bin/sh", "sh", "bash", "python3", "-c"}, p)
 			}
+			var schema map[string]any
+			require.NoError(t, json.Unmarshal(m.InputSchema, &schema))
+			props := schema["properties"].(map[string]any)
+			if name == "vulnx_query" {
+				require.Contains(t, props, "query")
+				_, hasPath := props["path"]
+				require.False(t, hasPath)
+			} else {
+				require.Contains(t, props, "input_artifact_id")
+				_, hasPath := props["path"]
+				require.False(t, hasPath, "scan manifests must not accept arbitrary /work paths")
+			}
 		})
 	}
 }
@@ -409,33 +421,37 @@ func TestBuildArgsOSVScanner(t *testing.T) {
 	m, ok := Get("osv_scanner")
 	require.True(t, ok)
 
-	got, err := m.BuildArgs(json.RawMessage(`{"path":"/work"}`))
+	got, err := m.BuildArgs(json.RawMessage(`{"input_artifact_id":"art-1"}`))
 	require.NoError(t, err)
 	require.Equal(t, []string{
-		"/usr/local/bin/osv-scanner", "scan", "source", "--format", "json", "/work",
+		"/usr/local/bin/osv-scanner", "scan", "source", "--format", "json", "/work/input",
 	}, got)
 
-	got, err = m.BuildArgs(json.RawMessage(`{"path":"/work/app","kind":"source","recursive":true}`))
+	got, err = m.BuildArgs(json.RawMessage(`{"input_artifact_id":"art-1","kind":"source","recursive":true}`))
 	require.NoError(t, err)
 	require.Equal(t, []string{
-		"/usr/local/bin/osv-scanner", "scan", "source", "--format", "json", "--recursive", "/work/app",
+		"/usr/local/bin/osv-scanner", "scan", "source", "--format", "json", "--recursive", "/work/input",
 	}, got)
 
-	got, err = m.BuildArgs(json.RawMessage(`{"path":"/work/package-lock.json","kind":"lockfile"}`))
+	got, err = m.BuildArgs(json.RawMessage(`{"input_artifact_id":"art-1","kind":"lockfile"}`))
 	require.NoError(t, err)
 	require.Equal(t, []string{
-		"/usr/local/bin/osv-scanner", "scan", "source", "--format", "json", "--lockfile", "/work/package-lock.json",
+		"/usr/local/bin/osv-scanner", "scan", "source", "--format", "json", "--lockfile", "/work/input",
 	}, got)
 
 	invalid := []json.RawMessage{
 		json.RawMessage(`{}`),
-		json.RawMessage(`{"path":"/etc/passwd"}`),
-		json.RawMessage(`{"path":"/work/../etc/passwd"}`),
-		json.RawMessage(`{"path":"/work/package-lock.json;touch /tmp/x"}`),
-		json.RawMessage(`{"path":"/work/app","kind":"lockfile","recursive":true}`),
-		json.RawMessage(`{"path":"/work/app","kind":"image"}`),
-		json.RawMessage(`{"path":"/work/app","recursive":"yes"}`),
-		json.RawMessage(`{"path":"/work/app","extra":"--offline"}`),
+		json.RawMessage(`{"input_artifact_id":""}`),
+		json.RawMessage(`{"input_artifact_id":"../etc/passwd"}`),
+		json.RawMessage(`{"input_artifact_id":"/etc/passwd"}`),
+		json.RawMessage(`{"input_artifact_id":"art 1"}`),
+		json.RawMessage(`{"input_artifact_id":"art-1;touch /tmp/x"}`),
+		json.RawMessage(`{"path":"/work/package-lock.json"}`),
+		json.RawMessage(`{"input_artifact_id":"art-1","path":"/etc/passwd"}`),
+		json.RawMessage(`{"input_artifact_id":"art-1","kind":"lockfile","recursive":true}`),
+		json.RawMessage(`{"input_artifact_id":"art-1","kind":"image"}`),
+		json.RawMessage(`{"input_artifact_id":"art-1","recursive":"yes"}`),
+		json.RawMessage(`{"input_artifact_id":"art-1","extra":"--offline"}`),
 	}
 	for _, args := range invalid {
 		got, err := m.BuildArgs(args)
@@ -448,22 +464,23 @@ func TestBuildArgsTrivyScan(t *testing.T) {
 	m, ok := Get("trivy_scan")
 	require.True(t, ok)
 
-	got, err := m.BuildArgs(json.RawMessage(`{"path":"/work/app"}`))
+	got, err := m.BuildArgs(json.RawMessage(`{"input_artifact_id":"art-1"}`))
 	require.NoError(t, err)
-	require.Equal(t, append(append([]string(nil), m.ArgvPrefix...), "/work/app"), got)
+	require.Equal(t, append(append([]string(nil), m.ArgvPrefix...), "/work/input"), got)
 
-	got, err = m.BuildArgs(json.RawMessage(`{"path":"/work/app","severity":"high","ignore_unfixed":true}`))
+	got, err = m.BuildArgs(json.RawMessage(`{"input_artifact_id":"art-1","severity":"high","ignore_unfixed":true}`))
 	require.NoError(t, err)
-	require.Equal(t, append(append([]string(nil), m.ArgvPrefix...), "--severity", "high", "--ignore-unfixed", "/work/app"), got)
+	require.Equal(t, append(append([]string(nil), m.ArgvPrefix...), "--severity", "high", "--ignore-unfixed", "/work/input"), got)
 
 	invalid := []json.RawMessage{
 		json.RawMessage(`{}`),
-		json.RawMessage(`{"path":"/work/../etc"}`),
-		json.RawMessage(`{"path":"/tmp/app"}`),
-		json.RawMessage(`{"path":"/work/app","severity":"critical,high"}`),
-		json.RawMessage(`{"path":"/work/app","severity":"informational"}`),
-		json.RawMessage(`{"path":"/work/app","ignore_unfixed":"true"}`),
-		json.RawMessage(`{"path":"/work/app","scanners":"secret"}`),
+		json.RawMessage(`{"path":"/work/app"}`),
+		json.RawMessage(`{"input_artifact_id":"art-1","path":"/work/app"}`),
+		json.RawMessage(`{"input_artifact_id":"../etc"}`),
+		json.RawMessage(`{"input_artifact_id":"art-1","severity":"critical,high"}`),
+		json.RawMessage(`{"input_artifact_id":"art-1","severity":"informational"}`),
+		json.RawMessage(`{"input_artifact_id":"art-1","ignore_unfixed":"true"}`),
+		json.RawMessage(`{"input_artifact_id":"art-1","scanners":"secret"}`),
 	}
 	for _, args := range invalid {
 		got, err := m.BuildArgs(args)
@@ -497,6 +514,9 @@ func TestBuildArgsVulnxQuery(t *testing.T) {
 		json.RawMessage(`{"query":"--severity critical"}`),
 		json.RawMessage(`{"query":"-rf"}`),
 		json.RawMessage(`{"query":"apache\nrm -rf"}`),
+		json.RawMessage(`{"query":"apache\t2.4.49"}`),
+		json.RawMessage(`{"query":"apache\u00072.4.49"}`),
+		json.RawMessage(`{"query":"apache\u001b[31m"}`),
 		json.RawMessage(`{"query":"apache","severity":"none"}`),
 		json.RawMessage(`{"query":"apache","limit":0}`),
 		json.RawMessage(`{"query":"apache","limit":26}`),
@@ -514,17 +534,18 @@ func TestBuildArgsVulnxScan(t *testing.T) {
 	m, ok := Get("vulnx_scan")
 	require.True(t, ok)
 
-	got, err := m.BuildArgs(json.RawMessage(`{"path":"/work/proj"}`))
+	got, err := m.BuildArgs(json.RawMessage(`{"input_artifact_id":"art-1"}`))
 	require.NoError(t, err)
-	require.Equal(t, append(append([]string(nil), m.ArgvPrefix...), "/work/proj"), got)
+	require.Equal(t, append(append([]string(nil), m.ArgvPrefix...), "/work/input"), got)
 
 	invalid := []json.RawMessage{
 		json.RawMessage(`{}`),
-		json.RawMessage(`{"path":"/work/../secret"}`),
-		json.RawMessage(`{"path":"/home/rt"}`),
-		json.RawMessage(`{"path":"/work/proj;id"}`),
-		json.RawMessage(`{"path":"/work/proj","image":"debian:12"}`),
-		json.RawMessage(`{"path":"/work/proj","offline":"--resolve"}`),
+		json.RawMessage(`{"path":"/work/proj"}`),
+		json.RawMessage(`{"input_artifact_id":"../secret"}`),
+		json.RawMessage(`{"input_artifact_id":"art-1;id"}`),
+		json.RawMessage(`{"input_artifact_id":"art-1","path":"/home/rt"}`),
+		json.RawMessage(`{"input_artifact_id":"art-1","image":"debian:12"}`),
+		json.RawMessage(`{"input_artifact_id":"art-1","offline":"--resolve"}`),
 	}
 	for _, args := range invalid {
 		got, err := m.BuildArgs(args)

@@ -434,7 +434,7 @@ func waitForE2EJobs(t *testing.T, ctx context.Context, st *store.Store) {
 	}
 }
 
-func seedE2EStore(t *testing.T, ctx context.Context, now time.Time, upstream *e2eUpstream, client *intel.Client, sealer *secrets.Sealer) *store.Store {
+func seedE2EStore(t *testing.T, ctx context.Context, now time.Time, upstream *e2eUpstream, sealer *secrets.Sealer) *store.Store {
 	t.Helper()
 	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "e2e.db"))
 	require.NoError(t, err)
@@ -573,7 +573,7 @@ func TestCVEResearchE2ESecurityFlow(t *testing.T) {
 	require.NoError(t, err)
 	upstream := newE2EUpstream(t, start)
 	client := newE2EIntelClient(t, upstream)
-	st := seedE2EStore(t, ctx, start, upstream, client, sealer)
+	st := seedE2EStore(t, ctx, start, upstream, sealer)
 
 	artStore := &artifacts.Store{
 		Records: st,
@@ -883,24 +883,16 @@ func TestCVEResearchE2ESecurityFlow(t *testing.T) {
 
 	// --- Secret leak checks: logs, prompts, events, artifacts, DB, providers
 	dbText := dumpDBText(t, ctx, st)
-	for _, key := range []string{e2eNVDKey, e2eBraveKey, e2eLLMKey} {
-		require.NotContains(t, logBuf.String(), key, "log leaked key")
-		require.NotContains(t, msgText, key, "agent messages leaked key")
-		require.NotContains(t, dbText, key, "database text leaked key")
-		// LLM prompts must never contain intel provider keys.
-		for _, req := range llm.snapshot() {
-			require.NotContains(t, string(req.Body), key)
-		}
-	}
-	// Target identifiers and query secrets must not leak into persisted
-	// messages or audit events after query sanitization.
-	for _, forbidden := range []string{e2eTargetHost, e2eTargetIP, e2eTargetEmail, e2ePassword, e2eQueryToken} {
-		require.NotContains(t, msgText, forbidden)
-		for _, ev := range events {
-			require.NotContains(t, ev.PayloadJSON, forbidden, "event %s leaked %q", ev.Kind, forbidden)
-		}
-	}
-	// Artifact content/files must not contain provider keys.
+	// Scope/target authorization config legitimately stores the target
+	// hostname/IP; all runtime/audit/message/invocation tables must not.
+	runtimeDBText := dumpDBTextExcluding(t, ctx, st, map[string]bool{
+		"engagements":         true,
+		"scope_rules":         true,
+		"engagement_policies": true,
+	})
+	// Artifact content/files must not contain provider keys or target/query
+	// identifiers.
+	var allArtifacts []string
 	require.NoError(t, filepath.WalkDir(artStore.Dir, func(path string, d os.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
 			return err
@@ -909,11 +901,33 @@ func TestCVEResearchE2ESecurityFlow(t *testing.T) {
 		if rerr != nil {
 			return rerr
 		}
-		for _, key := range []string{e2eNVDKey, e2eBraveKey, e2eLLMKey} {
-			require.NotContains(t, string(data), key, "artifact %s leaked key", path)
-		}
+		allArtifacts = append(allArtifacts, string(data))
 		return nil
 	}))
+	secretsAndTarget := []string{
+		e2eNVDKey, e2eBraveKey, e2eLLMKey,
+		e2eTargetHost, e2eTargetIP, e2eTargetEmail, e2ePassword, e2eQueryToken,
+	}
+	for _, forbidden := range secretsAndTarget {
+		require.NotContains(t, logBuf.String(), forbidden, "log leaked %q", forbidden)
+		require.NotContains(t, msgText, forbidden, "agent messages leaked %q", forbidden)
+		require.NotContains(t, runtimeDBText, forbidden, "database runtime text leaked %q", forbidden)
+		for _, req := range llm.snapshot() {
+			require.NotContains(t, string(req.Body), forbidden, "LLM request body leaked %q", forbidden)
+		}
+		for _, ev := range events {
+			require.NotContains(t, ev.PayloadJSON, forbidden, "event %s leaked %q", ev.Kind, forbidden)
+		}
+		for _, art := range allArtifacts {
+			require.NotContains(t, art, forbidden, "artifact content leaked %q", forbidden)
+		}
+	}
+	// Provider keys plus query credentials/email must not appear anywhere in
+	// the DB, including config; target hostname/IP only appear in the
+	// legitimate engagement scope configuration checked separately above.
+	for _, key := range []string{e2eNVDKey, e2eBraveKey, e2eLLMKey, e2eTargetEmail, e2ePassword, e2eQueryToken} {
+		require.NotContains(t, dbText, key, "database text leaked %q", key)
+	}
 
 	// Provider keys are encrypted at rest and decryptable with the sealer.
 	for _, tc := range []struct {
@@ -939,6 +953,11 @@ func TestCVEResearchE2ESecurityFlow(t *testing.T) {
 // plaintext secret landed in any persisted column.
 func dumpDBText(t *testing.T, ctx context.Context, st *store.Store) string {
 	t.Helper()
+	return dumpDBTextExcluding(t, ctx, st, nil)
+}
+
+func dumpDBTextExcluding(t *testing.T, ctx context.Context, st *store.Store, skip map[string]bool) string {
+	t.Helper()
 	rows, err := st.DB().QueryContext(ctx, `SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE 'goose_%'`)
 	require.NoError(t, err)
 	var tables []string
@@ -952,6 +971,9 @@ func dumpDBText(t *testing.T, ctx context.Context, st *store.Store) string {
 
 	var out strings.Builder
 	for _, table := range tables {
+		if skip[table] {
+			continue
+		}
 		quoted := `"` + strings.ReplaceAll(table, `"`, `""`) + `"`
 		data, err := st.DB().QueryContext(ctx, `SELECT * FROM `+quoted)
 		require.NoError(t, err)

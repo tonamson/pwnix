@@ -82,9 +82,10 @@ func boundedPartialJSON(parserName, encoded string, maxBytes int) string {
 	const emptyWrapper = `{"parser":%q,"truncated":true,"partial":""}`
 	empty := fmt.Sprintf(emptyWrapper, parserName)
 	if len(empty) > maxBytes {
-		// Even the wrapper cannot fit; return a minimal valid JSON object.
-		if maxBytes >= 16 {
-			return `{"truncated":t}`
+		// Even the full wrapper cannot fit; always return a valid JSON object.
+		const minimal = `{"truncated":true}`
+		if len(minimal) <= maxBytes {
+			return minimal
 		}
 		return "{}"
 	}
@@ -219,8 +220,12 @@ func parseOSVOutput(raw []byte) (parsedOSVOutput, error) {
 	if err := json.Unmarshal(raw, &top); err != nil {
 		return parsedOSVOutput{}, err
 	}
-	if _, ok := top["results"]; !ok {
+	resultsRaw, ok := top["results"]
+	if !ok {
 		return parsedOSVOutput{}, fmt.Errorf("missing results")
+	}
+	if trimmed := bytes.TrimSpace(resultsRaw); len(trimmed) == 0 || trimmed[0] != '[' {
+		return parsedOSVOutput{}, fmt.Errorf("results must be an array")
 	}
 	var in struct {
 		Results []struct {
@@ -349,8 +354,12 @@ func parseTrivyOutput(raw []byte) (parsedTrivyOutput, error) {
 	if err := json.Unmarshal(raw, &top); err != nil {
 		return parsedTrivyOutput{}, err
 	}
-	if _, ok := top["Results"]; !ok {
+	resultsRaw, ok := top["Results"]
+	if !ok {
 		return parsedTrivyOutput{}, fmt.Errorf("missing Results")
+	}
+	if trimmed := bytes.TrimSpace(resultsRaw); len(trimmed) == 0 || trimmed[0] != '[' {
+		return parsedTrivyOutput{}, fmt.Errorf("Results must be an array")
 	}
 	var in struct {
 		SchemaVersion int `json:"SchemaVersion"`
@@ -607,6 +616,9 @@ func parseVulnxOutput(raw []byte) (parsedVulnxOutput, error) {
 		return parsedVulnxOutput{}, err
 	}
 	if resultsRaw, ok := top["results"]; ok {
+		if trimmed := bytes.TrimSpace(resultsRaw); len(trimmed) == 0 || trimmed[0] != '[' {
+			return parsedVulnxOutput{}, fmt.Errorf("results must be an array")
+		}
 		var env struct {
 			Count   int               `json:"count"`
 			Total   int               `json:"total"`
@@ -615,7 +627,7 @@ func parseVulnxOutput(raw []byte) (parsedVulnxOutput, error) {
 		if err := json.Unmarshal(raw, &env); err != nil {
 			return parsedVulnxOutput{}, err
 		}
-		if len(env.Results) == 0 && string(bytes.TrimSpace(resultsRaw)) != "[]" && string(bytes.TrimSpace(resultsRaw)) != "null" {
+		if len(env.Results) == 0 && string(bytes.TrimSpace(resultsRaw)) != "[]" {
 			return parsedVulnxOutput{}, fmt.Errorf("invalid results array")
 		}
 		total := env.Total
@@ -645,6 +657,9 @@ func parseVulnxOutput(raw []byte) (parsedVulnxOutput, error) {
 		return out, nil
 	}
 	if itemsRaw, ok := top["items"]; ok {
+		if trimmed := bytes.TrimSpace(itemsRaw); len(trimmed) == 0 || trimmed[0] != '[' {
+			return parsedVulnxOutput{}, fmt.Errorf("items must be an array")
+		}
 		var in struct {
 			Total   int `json:"total"`
 			Summary struct {

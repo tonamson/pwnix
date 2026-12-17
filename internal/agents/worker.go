@@ -2,6 +2,7 @@ package agents
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -25,6 +26,23 @@ type ToolCallOutcome struct {
 	Error       string
 	ApprovalID  string
 	ArtifactIDs []string
+	// SanitizedArguments, when non-empty, replaces the assistant tool_call
+	// arguments in conversation history and pending approval state so raw
+	// arguments (for example internal tool query secrets) are never sent back
+	// to a model or persisted.
+	SanitizedArguments string
+}
+
+func replaceAssistantToolCallArguments(msg *providers.Message, callID, args string) {
+	if msg == nil {
+		return
+	}
+	for i := range msg.Content {
+		if msg.Content[i].Type == "tool_call" && msg.Content[i].ToolCallID == callID {
+			msg.Content[i].Arguments = args
+			return
+		}
+	}
 }
 
 // WorkerRequest is the input to one worker agent run.
@@ -44,6 +62,11 @@ type WorkerRequest struct {
 	InitialMessages  []providers.Message
 	MaxIterations    int
 	ExecuteTool      func(ctx context.Context, call providers.ToolCall) (ToolCallOutcome, error)
+	// SanitizeToolCallArguments, when non-nil, maps a model tool call to the
+	// safe canonical arguments echoed back in assistant history before the
+	// tool executes. Any error or empty result falls back to "{}" (never the
+	// raw arguments).
+	SanitizeToolCallArguments func(ctx context.Context, call providers.ToolCall) (string, error)
 	// OnMessage, when non-nil, is called immediately after each new message is
 	// appended to the conversation (initial user prompt, assistant turns and
 	// tool results). Preloaded InitialMessages are not reported again. A
@@ -266,10 +289,23 @@ func (s *Set) RunWorker(ctx context.Context, req WorkerRequest) (WorkerResult, e
 		}
 
 		if len(res.ToolCalls) > 0 {
-			if err := appendMessage(assistantToolCallsMessage(res.Text, res.ToolCalls)); err != nil {
+			assistantCalls := make([]providers.ToolCall, len(res.ToolCalls))
+			copy(assistantCalls, res.ToolCalls)
+			for i, call := range res.ToolCalls {
+				if req.SanitizeToolCallArguments == nil {
+					continue
+				}
+				safeArgs, sanErr := req.SanitizeToolCallArguments(ctx, call)
+				if sanErr != nil || strings.TrimSpace(safeArgs) == "" || !json.Valid([]byte(safeArgs)) {
+					safeArgs = "{}"
+				}
+				assistantCalls[i].Arguments = safeArgs
+			}
+			if err := appendMessage(assistantToolCallsMessage(res.Text, assistantCalls)); err != nil {
 				return result, err
 			}
-			for _, call := range res.ToolCalls {
+			assistantMsgIndex := len(messages) - 1
+			for i, call := range res.ToolCalls {
 				if req.ExecuteTool == nil {
 					result.Messages = messages
 					return result, fmt.Errorf("worker: no tool executor configured for tool %q", sanitizeToken(call.Name, "unknown"))
@@ -279,15 +315,25 @@ func (s *Set) RunWorker(ctx context.Context, req WorkerRequest) (WorkerResult, e
 					result.Messages = messages
 					return result, fmt.Errorf("worker: execute tool %q: %w", sanitizeToken(call.Name, "unknown"), execErr)
 				}
+				if outcome.SanitizedArguments != "" && outcome.SanitizedArguments != assistantCalls[i].Arguments {
+					if json.Valid([]byte(outcome.SanitizedArguments)) {
+						assistantCalls[i].Arguments = outcome.SanitizedArguments
+						replaceAssistantToolCallArguments(&messages[assistantMsgIndex], call.ID, outcome.SanitizedArguments)
+					}
+				}
 				switch outcome.Status {
 				case ToolStatusNeedsApproval:
 					if strings.TrimSpace(outcome.ApprovalID) == "" {
 						result.Messages = messages
 						return result, fmt.Errorf("worker: tool %q requires approval but callback returned no approval_id", sanitizeToken(call.Name, "unknown"))
 					}
+					pendingCall := call
+					if i < len(assistantCalls) {
+						pendingCall.Arguments = assistantCalls[i].Arguments
+					}
 					result.Messages = messages
 					result.RawText = res.Text
-					return result, &ToolApprovalPendingError{ApprovalID: outcome.ApprovalID, ToolCall: call}
+					return result, &ToolApprovalPendingError{ApprovalID: outcome.ApprovalID, ToolCall: pendingCall}
 				case ToolStatusDenied:
 					msg := outcome.Error
 					if strings.TrimSpace(msg) == "" {

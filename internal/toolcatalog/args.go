@@ -8,6 +8,7 @@ import (
 	"path"
 	"strconv"
 	"strings"
+	"unicode"
 )
 
 const (
@@ -18,6 +19,7 @@ const (
 	vulnxDefaultLimit        = 10
 	vulnxMaxLimit            = 25
 	maxWorkPathLen           = 512
+	workInputPath            = "/work/input"
 )
 
 // BuildArgs validates args against the manifest's strict JSON schema and
@@ -146,13 +148,29 @@ func (m Manifest) buildPocRunnerArgs(obj map[string]any) ([]string, error) {
 	return argv, nil
 }
 
-func (m Manifest) buildOSVScannerArgs(obj map[string]any) ([]string, error) {
-	rawPath, ok := obj["path"].(string)
-	if !ok {
-		return nil, fmt.Errorf("path is required")
+func validateArtifactIDField(obj map[string]any) (string, error) {
+	rawID, ok := obj["input_artifact_id"].(string)
+	if !ok || strings.TrimSpace(rawID) == "" {
+		return "", fmt.Errorf("input_artifact_id is required")
 	}
-	cleanPath, err := validateWorkPath(rawPath)
-	if err != nil {
+	if rawID != strings.TrimSpace(rawID) {
+		return "", fmt.Errorf("input_artifact_id must not contain leading or trailing whitespace")
+	}
+	for _, r := range rawID {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '_', r == '-':
+		default:
+			return "", fmt.Errorf("input_artifact_id contains unsupported character %q", r)
+		}
+	}
+	if len(rawID) > 128 {
+		return "", fmt.Errorf("input_artifact_id exceeds 128 characters")
+	}
+	return rawID, nil
+}
+
+func (m Manifest) buildOSVScannerArgs(obj map[string]any) ([]string, error) {
+	if _, err := validateArtifactIDField(obj); err != nil {
 		return nil, err
 	}
 	kind := "source"
@@ -186,20 +204,15 @@ func (m Manifest) buildOSVScannerArgs(obj map[string]any) ([]string, error) {
 		argv = append(argv, "--recursive")
 	}
 	if kind == "lockfile" {
-		argv = append(argv, "--lockfile", cleanPath)
+		argv = append(argv, "--lockfile", workInputPath)
 	} else {
-		argv = append(argv, cleanPath)
+		argv = append(argv, workInputPath)
 	}
 	return argv, nil
 }
 
 func (m Manifest) buildTrivyScanArgs(obj map[string]any) ([]string, error) {
-	rawPath, ok := obj["path"].(string)
-	if !ok {
-		return nil, fmt.Errorf("path is required")
-	}
-	cleanPath, err := validateWorkPath(rawPath)
-	if err != nil {
+	if _, err := validateArtifactIDField(obj); err != nil {
 		return nil, err
 	}
 	argv := make([]string, 0, len(m.ArgvPrefix)+5)
@@ -225,7 +238,7 @@ func (m Manifest) buildTrivyScanArgs(obj map[string]any) ([]string, error) {
 			argv = append(argv, "--ignore-unfixed")
 		}
 	}
-	argv = append(argv, cleanPath)
+	argv = append(argv, workInputPath)
 	return argv, nil
 }
 
@@ -234,8 +247,10 @@ func (m Manifest) buildVulnxQueryArgs(obj map[string]any) ([]string, error) {
 	if !ok || strings.TrimSpace(query) == "" {
 		return nil, fmt.Errorf("query is required")
 	}
-	if strings.ContainsAny(query, "\r\n\x00") {
-		return nil, fmt.Errorf("query must not contain control characters")
+	for _, r := range query {
+		if unicode.IsControl(r) {
+			return nil, fmt.Errorf("query must not contain control characters")
+		}
 	}
 	if strings.HasPrefix(query, "-") || strings.HasPrefix(strings.TrimSpace(query), "-") {
 		return nil, fmt.Errorf("query must not start with %q", "-")
@@ -280,17 +295,12 @@ func (m Manifest) buildVulnxQueryArgs(obj map[string]any) ([]string, error) {
 }
 
 func (m Manifest) buildVulnxScanArgs(obj map[string]any) ([]string, error) {
-	rawPath, ok := obj["path"].(string)
-	if !ok {
-		return nil, fmt.Errorf("path is required")
-	}
-	cleanPath, err := validateWorkPath(rawPath)
-	if err != nil {
+	if _, err := validateArtifactIDField(obj); err != nil {
 		return nil, err
 	}
 	argv := make([]string, 0, len(m.ArgvPrefix)+1)
 	argv = append(argv, m.ArgvPrefix...)
-	argv = append(argv, cleanPath)
+	argv = append(argv, workInputPath)
 	return argv, nil
 }
 

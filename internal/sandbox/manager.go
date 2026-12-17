@@ -20,9 +20,11 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"rtresearch/internal/dind"
+	"rtresearch/internal/rtguard"
 )
 
 const (
@@ -49,6 +51,8 @@ const (
 	logConfigDriver       = "json-file"
 	workMountTarget       = "/work"
 	workArchivePrefix     = "/work/"
+	researchNetPrefix     = "rt-research-"
+	offlineNetPrefix      = "rt-offline-"
 
 	defaultGuardReadyTimeout  = 15 * time.Second
 	defaultHealthPollInterval = 250 * time.Millisecond
@@ -121,6 +125,9 @@ type ToolRunSpec struct {
 	Timeout        time.Duration
 	Files          map[string][]byte
 	MaxOutputBytes int64
+	// Offline marks a tool run on an internal network with no egress proxy.
+	// ProxyURL must be empty when Offline is true.
+	Offline bool
 }
 
 // ToolRunResult reports the outcome of an ephemeral tool container.
@@ -155,6 +162,7 @@ type Manager struct {
 	guardReadyTimeout  time.Duration
 	healthClient       *http.Client
 	lookupHost         func(ctx context.Context, host string) ([]string, error)
+	toolImageMu        sync.Mutex
 }
 
 // NewManager returns a Manager with default image names, guard naming, and
@@ -325,11 +333,11 @@ func (m *Manager) ImageID(ctx context.Context, imageRef string) (string, error) 
 	return engine.ImageID(ctx, imageRef)
 }
 
-// EnsureImages verifies that the guard, sandbox and pinned CLI intel-tools
-// images exist inside dind, pulling pinned base images and building missing
-// images from in-memory tar contexts. The intel-tools image is built from the
-// embedded Dockerfile (digest-pinned base + sha256-verified tool releases) and
-// verified to exist after the build.
+// EnsureImages verifies that the guard and sandbox images exist inside dind,
+// pulling the pinned base image and building missing images from in-memory
+// tar contexts. The optional pinned CLI intel-tools image is NOT built here:
+// it is built lazily by EnsureToolImage when a CLI intel tool is first used,
+// so worker startup and offline deployments do not depend on it.
 func (m *Manager) EnsureImages(ctx context.Context) error {
 	engine, err := m.requireEngine()
 	if err != nil {
@@ -337,7 +345,6 @@ func (m *Manager) EnsureImages(ctx context.Context) error {
 	}
 	guardImage := m.guardImage()
 	sandboxImage := m.sandboxImage()
-	intelImage := m.intelToolsImage()
 
 	guardPresent, err := engine.ImageInspect(ctx, guardImage)
 	if err != nil {
@@ -347,11 +354,7 @@ func (m *Manager) EnsureImages(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("inspect sandbox image %q: %w", sandboxImage, err)
 	}
-	intelPresent, err := engine.ImageInspect(ctx, intelImage)
-	if err != nil {
-		return fmt.Errorf("inspect intel tools image %q: %w", intelImage, err)
-	}
-	if guardPresent && sandboxPresent && intelPresent {
+	if guardPresent && sandboxPresent {
 		return nil
 	}
 
@@ -373,26 +376,13 @@ func (m *Manager) EnsureImages(ctx context.Context) error {
 		fetchBinary = data
 	}
 
-	if !guardPresent || !sandboxPresent {
-		basePresent, err := engine.ImageInspect(ctx, baseImageRef)
-		if err != nil {
-			return fmt.Errorf("inspect base image %q: %w", baseImageRef, err)
-		}
-		if !basePresent {
-			if err := engine.PullImage(ctx, baseImageRef); err != nil {
-				return fmt.Errorf("pull base image %q: %w", baseImageRef, err)
-			}
-		}
+	basePresent, err := engine.ImageInspect(ctx, baseImageRef)
+	if err != nil {
+		return fmt.Errorf("inspect base image %q: %w", baseImageRef, err)
 	}
-	if !intelPresent {
-		intelBasePresent, err := engine.ImageInspect(ctx, intelToolsBaseImageRef)
-		if err != nil {
-			return fmt.Errorf("inspect intel tools base image %q: %w", intelToolsBaseImageRef, err)
-		}
-		if !intelBasePresent {
-			if err := engine.PullImage(ctx, intelToolsBaseImageRef); err != nil {
-				return fmt.Errorf("pull intel tools base image %q: %w", intelToolsBaseImageRef, err)
-			}
+	if !basePresent {
+		if err := engine.PullImage(ctx, baseImageRef); err != nil {
+			return fmt.Errorf("pull base image %q: %w", baseImageRef, err)
 		}
 	}
 
@@ -420,23 +410,77 @@ func (m *Manager) EnsureImages(ctx context.Context) error {
 			return fmt.Errorf("build sandbox image %q: %w", sandboxImage, err)
 		}
 	}
-	if !intelPresent {
-		contextTar, err := buildContextTar([]tarFile{
-			{name: "Dockerfile", data: []byte(intelToolsDockerfile), mode: 0o644},
-		})
-		if err != nil {
-			return fmt.Errorf("build intel tools image context: %w", err)
+	return nil
+}
+
+// EnsureIntelToolsImage lazily builds/ensures the optional pinned CLI intel
+// tools image.
+func (m *Manager) EnsureIntelToolsImage(ctx context.Context) error {
+	return m.EnsureToolImage(ctx, m.intelToolsImage())
+}
+
+// EnsureToolImage ensures imageRef exists in dind before a tool run. The
+// pinned CLI intel-tools image is built on demand from the embedded
+// Dockerfile (digest-pinned base + sha256-verified tool releases). Other
+// images must already exist; failures return a clear per-image error and do
+// not affect worker startup.
+func (m *Manager) EnsureToolImage(ctx context.Context, imageRef string) error {
+	engine, err := m.requireEngine()
+	if err != nil {
+		return err
+	}
+	ref := strings.TrimSpace(imageRef)
+	if ref == "" {
+		return errors.New("sandbox: tool image is required")
+	}
+	present, err := engine.ImageInspect(ctx, ref)
+	if err != nil {
+		return fmt.Errorf("inspect tool image %q: %w", ref, err)
+	}
+	if present {
+		return nil
+	}
+	if ref != m.intelToolsImage() {
+		return fmt.Errorf("tool image %q is not available; no lazy builder is configured for it", ref)
+	}
+	return m.ensureIntelToolsImage(ctx, engine, ref)
+}
+
+func (m *Manager) ensureIntelToolsImage(ctx context.Context, engine *dind.Client, ref string) error {
+	m.toolImageMu.Lock()
+	defer m.toolImageMu.Unlock()
+	// Re-check under the build lock so concurrent first uses share one build.
+	present, err := engine.ImageInspect(ctx, ref)
+	if err != nil {
+		return fmt.Errorf("inspect tool image %q: %w", ref, err)
+	}
+	if present {
+		return nil
+	}
+	basePresent, err := engine.ImageInspect(ctx, intelToolsBaseImageRef)
+	if err != nil {
+		return fmt.Errorf("ensure tool image %q: inspect base image %q: %w", ref, intelToolsBaseImageRef, err)
+	}
+	if !basePresent {
+		if err := engine.PullImage(ctx, intelToolsBaseImageRef); err != nil {
+			return fmt.Errorf("ensure tool image %q: pull base image %q: %w", ref, intelToolsBaseImageRef, err)
 		}
-		if err := engine.BuildImage(ctx, bytes.NewReader(contextTar), intelImage); err != nil {
-			return fmt.Errorf("build intel tools image %q: %w", intelImage, err)
-		}
-		built, err := engine.ImageInspect(ctx, intelImage)
-		if err != nil {
-			return fmt.Errorf("verify intel tools image %q: %w", intelImage, err)
-		}
-		if !built {
-			return fmt.Errorf("verify intel tools image %q: image missing after build", intelImage)
-		}
+	}
+	contextTar, err := buildContextTar([]tarFile{
+		{name: "Dockerfile", data: []byte(intelToolsDockerfile), mode: 0o644},
+	})
+	if err != nil {
+		return fmt.Errorf("ensure tool image %q: build context: %w", ref, err)
+	}
+	if err := engine.BuildImage(ctx, bytes.NewReader(contextTar), ref); err != nil {
+		return fmt.Errorf("ensure tool image %q: build failed: %w", ref, err)
+	}
+	built, err := engine.ImageInspect(ctx, ref)
+	if err != nil {
+		return fmt.Errorf("ensure tool image %q: verify after build: %w", ref, err)
+	}
+	if !built {
+		return fmt.Errorf("ensure tool image %q: image missing after build", ref)
 	}
 	return nil
 }
@@ -630,7 +674,7 @@ func hasASCIIDigitOrLetter(s string) bool {
 	return false
 }
 
-func engagementNetworkName(engagementID string) (string, error) {
+func prefixedNetworkName(prefix, engagementID string) (string, error) {
 	sanitized := sanitizeEngagementID(engagementID)
 	if !hasASCIIDigitOrLetter(sanitized) {
 		return "", fmt.Errorf("sandbox: engagement id %q has no usable characters", engagementID)
@@ -638,7 +682,19 @@ func engagementNetworkName(engagementID string) (string, error) {
 	if len(sanitized) > 12 {
 		sanitized = sanitized[:12]
 	}
-	return "rt-eng-" + sanitized, nil
+	return prefix + sanitized, nil
+}
+
+func engagementNetworkName(engagementID string) (string, error) {
+	return prefixedNetworkName("rt-eng-", engagementID)
+}
+
+func researchNetworkName(engagementID string) (string, error) {
+	return prefixedNetworkName(researchNetPrefix, engagementID)
+}
+
+func offlineNetworkName(engagementID string) (string, error) {
+	return prefixedNetworkName(offlineNetPrefix, engagementID)
 }
 
 func isAlreadyConnectedError(err error) bool {
@@ -686,6 +742,67 @@ func (m *Manager) EnsureEngagementNetwork(ctx context.Context, engagementID, pro
 	return NetworkInfo{Name: name, ProxyURL: proxyURL}, nil
 }
 
+// EnsureResearchNetwork ensures a separate internal per-engagement research
+// network exists, attaches rtguard, and returns proxy credentials for the
+// distinct research guard principal ("research_<engagementID>"). Research
+// containers never join the target engagement network.
+func (m *Manager) EnsureResearchNetwork(ctx context.Context, engagementID, proxySecret string) (NetworkInfo, error) {
+	engine, err := m.requireEngine()
+	if err != nil {
+		return NetworkInfo{}, err
+	}
+	if strings.TrimSpace(proxySecret) == "" {
+		return NetworkInfo{}, errors.New("sandbox: research proxy secret is required")
+	}
+	if strings.TrimSpace(m.GuardContainerID) == "" {
+		return NetworkInfo{}, fmt.Errorf("%w: call EnsureGuard before EnsureResearchNetwork", ErrNoGuardContainer)
+	}
+	name, err := researchNetworkName(engagementID)
+	if err != nil {
+		return NetworkInfo{}, err
+	}
+	exists, err := engine.NetworkInspect(ctx, name)
+	if err != nil {
+		return NetworkInfo{}, fmt.Errorf("inspect research network %q: %w", name, err)
+	}
+	if !exists {
+		if _, err := engine.NetworkCreate(ctx, name, true, "", map[string]string{"rt.research": engagementID}); err != nil {
+			return NetworkInfo{}, fmt.Errorf("create research network %q: %w", name, err)
+		}
+	}
+	if err := engine.NetworkConnect(ctx, name, m.GuardContainerID, []string{guardNetworkAlias}); err != nil {
+		if !isAlreadyConnectedError(err) {
+			return NetworkInfo{}, fmt.Errorf("connect guard to research network %q: %w", name, err)
+		}
+	}
+	userinfo := url.UserPassword(rtguard.ResearchPrincipal(engagementID), proxySecret).String()
+	proxyURL := "http://" + userinfo + "@" + proxyDNSName + ":" + strconv.Itoa(proxyListenPort)
+	return NetworkInfo{Name: name, ProxyURL: proxyURL}, nil
+}
+
+// EnsureOfflineNetwork ensures an internal per-engagement network with no
+// guard attachment and no gateway/proxy for offline tool runs.
+func (m *Manager) EnsureOfflineNetwork(ctx context.Context, engagementID string) (NetworkInfo, error) {
+	engine, err := m.requireEngine()
+	if err != nil {
+		return NetworkInfo{}, err
+	}
+	name, err := offlineNetworkName(engagementID)
+	if err != nil {
+		return NetworkInfo{}, err
+	}
+	exists, err := engine.NetworkInspect(ctx, name)
+	if err != nil {
+		return NetworkInfo{}, fmt.Errorf("inspect offline network %q: %w", name, err)
+	}
+	if !exists {
+		if _, err := engine.NetworkCreate(ctx, name, true, "", map[string]string{"rt.offline": engagementID}); err != nil {
+			return NetworkInfo{}, fmt.Errorf("create offline network %q: %w", name, err)
+		}
+	}
+	return NetworkInfo{Name: name}, nil
+}
+
 func validateArchivePath(p string) error {
 	if p == "" {
 		return errors.New("sandbox: archive path is required")
@@ -722,9 +839,13 @@ func isSensitiveEnvKey(key string) bool {
 	if upper == "" {
 		return true
 	}
+	if strings.HasPrefix(upper, "RT_GUARD_") {
+		return true
+	}
 	for _, marker := range []string{
 		"API_KEY", "APIKEY", "SECRET", "TOKEN", "PASSWORD", "PASSWD",
-		"CREDENTIAL", "PRIVATE_KEY", "ACCESS_KEY", "AUTH",
+		"CREDENTIAL", "PRIVATE_KEY", "ACCESS_KEY", "AUTHORIZATION",
+		"AUTH_HEADER", "AUTH_TOKEN", "BEARER",
 	} {
 		if strings.Contains(upper, marker) {
 			return true
@@ -744,11 +865,20 @@ func buildToolEnv(base map[string]string, proxyURL string) []string {
 		}
 		merged[k] = v
 	}
-	for _, key := range proxyEnvKeys {
-		merged[key] = proxyURL
-	}
-	for _, key := range noProxyEnvKeys {
-		delete(merged, key)
+	if strings.TrimSpace(proxyURL) == "" {
+		for _, key := range proxyEnvKeys {
+			delete(merged, key)
+		}
+		for _, key := range noProxyEnvKeys {
+			delete(merged, key)
+		}
+	} else {
+		for _, key := range proxyEnvKeys {
+			merged[key] = proxyURL
+		}
+		for _, key := range noProxyEnvKeys {
+			delete(merged, key)
+		}
 	}
 	keys := make([]string, 0, len(merged))
 	for k := range merged {
@@ -784,7 +914,11 @@ func (m *Manager) RunTool(ctx context.Context, spec ToolRunSpec) (ToolRunResult,
 	if strings.TrimSpace(spec.NetworkName) == "" {
 		return ToolRunResult{}, errors.New("sandbox: tool network is required")
 	}
-	if strings.TrimSpace(spec.ProxyURL) == "" {
+	if spec.Offline {
+		if strings.TrimSpace(spec.ProxyURL) != "" {
+			return ToolRunResult{}, errors.New("sandbox: offline tool must not have a proxy URL")
+		}
+	} else if strings.TrimSpace(spec.ProxyURL) == "" {
 		return ToolRunResult{}, errors.New("sandbox: tool proxy URL is required")
 	}
 	if len(spec.Cmd) == 0 || strings.TrimSpace(spec.Cmd[0]) == "" {

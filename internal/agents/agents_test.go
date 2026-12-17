@@ -1811,3 +1811,96 @@ func TestWorkerOnMessageCallback(t *testing.T) {
 		assert.Equal(t, providers.RoleUser, res.Messages[0].Role)
 	})
 }
+
+func TestWorkerSanitizesToolCallArgumentsInHistory(t *testing.T) {
+	reportRaw := `{"status":"done","summary":"ok"}`
+	safeArgs := `{"query":"Apache 2.4.49"}`
+	rawArgs := `{"query":"target.example.com admin@target.example.com password=hunter2"}`
+
+	t.Run("hook and outcome sanitize assistant message before next model call", func(t *testing.T) {
+		gw := &fakeGateway{results: []gateway.CallResult{
+			{ToolCalls: []providers.ToolCall{{ID: "call-s", Name: "web_search", Arguments: rawArgs}}},
+			{Text: reportRaw},
+		}}
+		s := NewSet(gw)
+		var emitted []providers.Message
+		var executedArgs string
+		res, err := s.RunWorker(context.Background(), WorkerRequest{
+			Call: testCallContext(), Role: RoleRecon, Goal: "g", Instructions: "i", Nonce: "n", MaxIterations: 3,
+			SanitizeToolCallArguments: func(_ context.Context, call providers.ToolCall) (string, error) {
+				require.Equal(t, rawArgs, call.Arguments, "hook receives the model's raw call")
+				return safeArgs, nil
+			},
+			ExecuteTool: func(_ context.Context, call providers.ToolCall) (ToolCallOutcome, error) {
+				executedArgs = call.Arguments
+				return ToolCallOutcome{Status: ToolStatusDone, Output: "safe output", SanitizedArguments: safeArgs}, nil
+			},
+			OnMessage: func(_ context.Context, m providers.Message) error {
+				emitted = append(emitted, m)
+				return nil
+			},
+		})
+		require.NoError(t, err)
+		require.Equal(t, rawArgs, executedArgs, "executor still receives raw model args for engine validation")
+		require.Len(t, gw.calls, 2)
+		secondMoves := gw.calls[1].Req.Messages
+		body := messageTexts(secondMoves)
+		require.NotContains(t, body, "target.example.com")
+		require.NotContains(t, body, "hunter2")
+		require.Contains(t, body, "Apache 2.4.49")
+		var assistant *providers.Message
+		for i := range secondMoves {
+			if secondMoves[i].Role == providers.RoleAssistant {
+				assistant = &secondMoves[i]
+				break
+			}
+		}
+		require.NotNil(t, assistant)
+		require.Equal(t, "tool_call", assistant.Content[0].Type)
+		require.Equal(t, safeArgs, assistant.Content[0].Arguments)
+		require.Equal(t, safeArgs, emitted[1].Content[0].Arguments)
+		require.NotContains(t, messageTexts(res.Messages), "target.example.com")
+	})
+
+	t.Run("sanitization error falls back to empty object placeholder", func(t *testing.T) {
+		gw := &fakeGateway{results: []gateway.CallResult{
+			{ToolCalls: []providers.ToolCall{{ID: "call-e", Name: "web_search", Arguments: rawArgs}}},
+			{Text: reportRaw},
+		}}
+		s := NewSet(gw)
+		_, err := s.RunWorker(context.Background(), WorkerRequest{
+			Call: testCallContext(), Role: RoleRecon, Goal: "g", Instructions: "i", Nonce: "n", MaxIterations: 3,
+			SanitizeToolCallArguments: func(context.Context, providers.ToolCall) (string, error) {
+				return rawArgs, errors.New("sanitize failed")
+			},
+			ExecuteTool: func(context.Context, providers.ToolCall) (ToolCallOutcome, error) {
+				return ToolCallOutcome{Status: ToolStatusFailed, Error: "invalid args", SanitizedArguments: "{}"}, nil
+			},
+		})
+		require.NoError(t, err)
+		require.Len(t, gw.calls, 2)
+		body := messageTexts(gw.calls[1].Req.Messages)
+		require.NotContains(t, body, "hunter2")
+		require.NotContains(t, body, "target.example.com")
+		require.Contains(t, body, `{}`)
+	})
+
+	t.Run("approval pending carries sanitized arguments", func(t *testing.T) {
+		gw := &fakeGateway{results: []gateway.CallResult{
+			{ToolCalls: []providers.ToolCall{{ID: "call-a", Name: "web_search", Arguments: rawArgs}}},
+		}}
+		s := NewSet(gw)
+		_, err := s.RunWorker(context.Background(), WorkerRequest{
+			Call: testCallContext(), Role: RoleRecon, Goal: "g", Instructions: "i", Nonce: "n", MaxIterations: 3,
+			SanitizeToolCallArguments: func(context.Context, providers.ToolCall) (string, error) { return safeArgs, nil },
+			ExecuteTool: func(context.Context, providers.ToolCall) (ToolCallOutcome, error) {
+				return ToolCallOutcome{Status: ToolStatusNeedsApproval, ApprovalID: "appr-1", SanitizedArguments: safeArgs}, nil
+			},
+		})
+		require.Error(t, err)
+		var pending *ToolApprovalPendingError
+		require.ErrorAs(t, err, &pending)
+		require.Equal(t, safeArgs, pending.ToolCall.Arguments)
+		require.NotContains(t, pending.ToolCall.Arguments, "hunter2")
+	})
+}

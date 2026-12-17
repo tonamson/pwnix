@@ -55,16 +55,20 @@ type networkCall struct {
 }
 
 type fakeSandbox struct {
-	mu           sync.Mutex
-	imageID      string
-	imageErr     error
-	imageRefs    []string
-	networkInfo  sandbox.NetworkInfo
-	networkErr   error
-	networkCalls []networkCall
-	runResult    sandbox.ToolRunResult
-	runErr       error
-	runSpecs     []sandbox.ToolRunSpec
+	mu                   sync.Mutex
+	imageID              string
+	imageErr             error
+	imageRefs            []string
+	ensureImageErr       error
+	ensureImageRefs      []string
+	networkInfo          sandbox.NetworkInfo
+	networkErr           error
+	networkCalls         []networkCall
+	researchNetworkCalls []networkCall
+	offlineNetworkCalls  []string
+	runResult            sandbox.ToolRunResult
+	runErr               error
+	runSpecs             []sandbox.ToolRunSpec
 }
 
 func (f *fakeSandbox) ImageID(_ context.Context, imageRef string) (string, error) {
@@ -78,6 +82,13 @@ func (f *fakeSandbox) ImageID(_ context.Context, imageRef string) (string, error
 		return f.imageID, nil
 	}
 	return "sha256:default-image", nil
+}
+
+func (f *fakeSandbox) EnsureToolImage(_ context.Context, imageRef string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.ensureImageRefs = append(f.ensureImageRefs, imageRef)
+	return f.ensureImageErr
 }
 
 func (f *fakeSandbox) EnsureEngagementNetwork(_ context.Context, engagementID, proxySecret string) (sandbox.NetworkInfo, error) {
@@ -94,6 +105,29 @@ func (f *fakeSandbox) EnsureEngagementNetwork(_ context.Context, engagementID, p
 		Name:     "rt-eng-" + engagementID,
 		ProxyURL: "http://" + engagementID + ":" + proxySecret + "@rtguard:8080",
 	}, nil
+}
+
+func (f *fakeSandbox) EnsureResearchNetwork(_ context.Context, engagementID, proxySecret string) (sandbox.NetworkInfo, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.researchNetworkCalls = append(f.researchNetworkCalls, networkCall{EngagementID: engagementID, ProxySecret: proxySecret})
+	if f.networkErr != nil {
+		return sandbox.NetworkInfo{}, f.networkErr
+	}
+	return sandbox.NetworkInfo{
+		Name:     "rt-research-" + engagementID,
+		ProxyURL: "http://research_" + engagementID + ":" + proxySecret + "@rtguard:8080",
+	}, nil
+}
+
+func (f *fakeSandbox) EnsureOfflineNetwork(_ context.Context, engagementID string) (sandbox.NetworkInfo, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.offlineNetworkCalls = append(f.offlineNetworkCalls, engagementID)
+	if f.networkErr != nil {
+		return sandbox.NetworkInfo{}, f.networkErr
+	}
+	return sandbox.NetworkInfo{Name: "rt-offline-" + engagementID}, nil
 }
 
 func (f *fakeSandbox) RunTool(_ context.Context, spec sandbox.ToolRunSpec) (sandbox.ToolRunResult, error) {
@@ -125,6 +159,24 @@ func (f *fakeSandbox) setImageError(err error) {
 	f.mu.Lock()
 	f.imageErr = err
 	f.mu.Unlock()
+}
+
+func (f *fakeSandbox) setEnsureImageError(err error) {
+	f.mu.Lock()
+	f.ensureImageErr = err
+	f.mu.Unlock()
+}
+
+func (f *fakeSandbox) getEnsureImageRefs() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.ensureImageRefs...)
+}
+
+func (f *fakeSandbox) getResearchNetworkCalls() []networkCall {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]networkCall(nil), f.researchNetworkCalls...)
 }
 
 func (f *fakeSandbox) getImageRefs() []string {
@@ -162,9 +214,13 @@ func (f *fakeGuard) PushPolicy(_ context.Context, snapshot rtguard.PolicySnapsho
 	copied := rtguard.PolicySnapshot{
 		Version:     snapshot.Version,
 		Engagements: make(map[string]rtguard.EngagementGuard, len(snapshot.Engagements)),
+		Research:    make(map[string]rtguard.EngagementGuard, len(snapshot.Research)),
 	}
 	for id, guard := range snapshot.Engagements {
 		copied.Engagements[id] = guard
+	}
+	for id, guard := range snapshot.Research {
+		copied.Research[id] = guard
 	}
 	f.snapshots = append(f.snapshots, copied)
 	return snapshot.Version, nil
@@ -1332,4 +1388,286 @@ func TestExecutePushesSnapshotWithAllKnownEngagements(t *testing.T) {
 	require.Equal(t, "http://eng-2:proxy-secret-eng-2@rtguard:8080", specs[1].ProxyURL)
 	require.Equal(t, "rt-eng-eng-2", specs[1].NetworkName)
 	require.Equal(t, "run-2", specs[1].RunID)
+}
+
+func (h *harness) scanRequest(approvalID, toolName, artifactID string, extra map[string]any) ExecuteRequest {
+	args := map[string]any{"input_artifact_id": artifactID}
+	for k, v := range extra {
+		args[k] = v
+	}
+	raw, err := json.Marshal(args)
+	require.NoError(h.t, err)
+	return ExecuteRequest{
+		Engagement:   h.engagement,
+		Policy:       h.policy,
+		ScopeRules:   append([]domain.ScopeRule(nil), h.scopeRules...),
+		RateRules:    append([]domain.RateLimitRule(nil), h.rateRules...),
+		RateSettings: h.rateSettings,
+		RunID:        testRunID,
+		NodeID:       testNodeID,
+		ToolName:     toolName,
+		Args:         raw,
+		ApprovalID:   approvalID,
+	}
+}
+
+func TestExecuteCLIScanStagesInputArtifactAndUsesResearchProfile(t *testing.T) {
+	cases := []struct {
+		toolName       string
+		fixture        string
+		extra          map[string]any
+		wantArgvSuffix []string
+	}{
+		{
+			toolName: "osv_scanner",
+			fixture:  "osv.json",
+			extra:    map[string]any{"kind": "lockfile"},
+			wantArgvSuffix: []string{
+				"/usr/local/bin/osv-scanner", "scan", "source", "--format", "json", "--lockfile", "/work/input",
+			},
+		},
+		{
+			toolName: "trivy_scan",
+			fixture:  "trivy.json",
+			extra:    map[string]any{"severity": "high"},
+			wantArgvSuffix: []string{
+				"/usr/local/bin/trivy", "fs", "--config=", "--format", "json", "--scanners", "vuln",
+				"--no-progress", "--quiet", "--disable-telemetry", "--skip-version-check",
+				"--cache-dir", "/tmp/trivy-cache", "--timeout", "2m", "--severity", "high", "/work/input",
+			},
+		},
+		{
+			toolName:       "vulnx_scan",
+			fixture:        "vulnx_scan.json",
+			wantArgvSuffix: []string{"/usr/local/bin/vulnx", "--disable-update-check", "--silent", "--json", "scan", "--wait", "120s", "/work/input"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.toolName, func(t *testing.T) {
+			h := newHarness(t)
+			require.NoError(t, h.records.UpsertIntelSettings(h.ctx, domain.IntelSettings{
+				EnabledSourcesJSON:    "[]",
+				ResearchAllowlistJSON: `["osv.dev","api.securitycontext.com"]`,
+				UpdatedAt:             h.clock.Now(),
+			}))
+			input := []byte("lockfile-content")
+			art, err := h.art.Put(h.ctx, testRunID, "agent:lockfile", domain.ArtifactGenerated, "text/plain", input)
+			require.NoError(t, err)
+
+			req := h.scanRequest("", tc.toolName, art.ID, tc.extra)
+			are := h.requireApproval(req)
+			h.approve(are.ApprovalID)
+			h.sb.setRunResult(sandbox.ToolRunResult{
+				ContainerID: "cid-scan", ExitCode: 0, Stdout: readTestFixture(t, tc.fixture),
+			})
+			req.ApprovalID = are.ApprovalID
+			res, err := h.ex.Execute(h.ctx, req)
+			require.NoError(t, err)
+			require.Equal(t, domain.InvocationDone, res.Invocation.Status)
+			require.Contains(t, res.Output, `"parser":`)
+
+			// Lazily ensure the pinned intel image before resolving ImageID on
+			// each Execute call (approval request + approved execution).
+			ensureRefs := h.sb.getEnsureImageRefs()
+			require.NotEmpty(t, ensureRefs)
+			for _, ref := range ensureRefs {
+				require.Equal(t, "rt-intel-tools:local", ref)
+			}
+			imageRefs := h.sb.getImageRefs()
+			require.NotEmpty(t, imageRefs)
+			for _, ref := range imageRefs {
+				require.Equal(t, "rt-intel-tools:local", ref)
+			}
+
+			specs := h.sb.getRunSpecs()
+			require.Len(t, specs, 1)
+			spec := specs[0]
+			require.Equal(t, tc.wantArgvSuffix, spec.Cmd)
+			require.Equal(t, map[string][]byte{"/work/input": input}, spec.Files)
+			require.False(t, spec.Offline)
+			require.Equal(t, "http://research_"+testEngagementID+":", spec.ProxyURL[:len("http://research_"+testEngagementID+":")])
+			require.Contains(t, spec.ProxyURL, "@rtguard:8080")
+			require.Equal(t, "rt-research-"+testEngagementID, spec.NetworkName)
+
+			// Target network is untouched; research network/credentials are distinct.
+			require.Empty(t, h.sb.getNetworkCalls())
+			calls := h.sb.getResearchNetworkCalls()
+			require.Len(t, calls, 1)
+			require.Equal(t, testEngagementID, calls[0].EngagementID)
+			require.NotEqual(t, "proxy-secret-"+testEngagementID, calls[0].ProxySecret)
+			require.NotEmpty(t, calls[0].ProxySecret)
+
+			snaps := h.guard.getSnapshots()
+			require.Len(t, snaps, 1)
+			snap := snaps[0]
+			require.Empty(t, snap.Engagements, "research tool must not push target scope")
+			require.Contains(t, snap.Research, testEngagementID)
+			rg := snap.Research[testEngagementID]
+			require.Equal(t, calls[0].ProxySecret, rg.ProxySecret)
+			require.NotEqual(t, "proxy-secret-"+testEngagementID, rg.ProxySecret)
+			require.Empty(t, rg.RateRules)
+			require.Equal(t, researchDefaultRPM, rg.RateSettings.DefaultRequestsPerMinute)
+			require.Equal(t, []rtguard.ScopeRule{
+				{Type: "domain", Value: "api.securitycontext.com"},
+				{Type: "domain", Value: "osv.dev"},
+			}, rg.ScopeRules)
+			for _, rule := range rg.ScopeRules {
+				require.NotEqual(t, "example.com", rule.Value, "research allowlist must not include target scope")
+			}
+		})
+	}
+}
+
+func TestExecuteResearchAndTargetSnapshotsStayIsolated(t *testing.T) {
+	h := newHarness(t)
+	require.NoError(t, h.records.UpsertIntelSettings(h.ctx, domain.IntelSettings{
+		EnabledSourcesJSON:    "[]",
+		ResearchAllowlistJSON: `[]`,
+		UpdatedAt:             h.clock.Now(),
+	}))
+	// Target tool first.
+	are := h.requireApproval(h.httpRequest(""))
+	h.approve(are.ApprovalID)
+	h.sb.setRunResult(httpFetchResult("body", false, 0))
+	req := h.httpRequest(are.ApprovalID)
+	_, err := h.ex.Execute(h.ctx, req)
+	require.NoError(t, err)
+	// Research tool second.
+	art, err := h.art.Put(h.ctx, testRunID, "agent:lockfile", domain.ArtifactGenerated, "text/plain", []byte("deps"))
+	require.NoError(t, err)
+	scanReq := h.scanRequest("", "vulnx_scan", art.ID, nil)
+	sare := h.requireApproval(scanReq)
+	h.approve(sare.ApprovalID)
+	h.sb.setRunResult(sandbox.ToolRunResult{ContainerID: "cid-scan", ExitCode: 0, Stdout: readTestFixture(t, "vulnx_scan.json")})
+	scanReq.ApprovalID = sare.ApprovalID
+	res, err := h.ex.Execute(h.ctx, scanReq)
+	require.NoError(t, err)
+	require.Equal(t, domain.InvocationDone, res.Invocation.Status)
+
+	snaps := h.guard.getSnapshots()
+	require.Len(t, snaps, 2)
+	last := snaps[len(snaps)-1]
+	require.Contains(t, last.Engagements, testEngagementID)
+	require.Contains(t, last.Research, testEngagementID)
+	target := last.Engagements[testEngagementID]
+	research := last.Research[testEngagementID]
+	require.Equal(t, "proxy-secret-"+testEngagementID, target.ProxySecret)
+	require.NotEqual(t, target.ProxySecret, research.ProxySecret)
+	require.Equal(t, []rtguard.ScopeRule{{Type: "domain", Value: "example.com"}}, target.ScopeRules)
+	for _, rule := range research.ScopeRules {
+		require.NotEqual(t, "example.com", rule.Value)
+	}
+	require.NotEmpty(t, research.ScopeRules)
+	require.Contains(t, researchScopeValues(research.ScopeRules), "osv.dev")
+	require.Contains(t, researchScopeValues(research.ScopeRules), "api.securitycontext.com")
+	// Target rate rules/settings are never copied to the research profile.
+	require.Len(t, target.RateRules, 2)
+	require.Empty(t, research.RateRules)
+	require.NotEqual(t, target.RateSettings.DefaultRequestsPerMinute, research.RateSettings.DefaultRequestsPerMinute)
+}
+
+func researchScopeValues(rules []rtguard.ScopeRule) []string {
+	out := make([]string, 0, len(rules))
+	for _, r := range rules {
+		out = append(out, r.Value)
+	}
+	return out
+}
+
+func TestExecuteScanInputArtifactValidationFailsClosed(t *testing.T) {
+	t.Run("unknown artifact is rejected without running container", func(t *testing.T) {
+		h := newHarness(t)
+		req := h.scanRequest("", "osv_scanner", "missing-artifact", nil)
+		are := h.requireApproval(req)
+		h.approve(are.ApprovalID)
+		req.ApprovalID = are.ApprovalID
+		res, err := h.ex.Execute(h.ctx, req)
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "load input artifact")
+		require.Equal(t, domain.InvocationFailed, res.Invocation.Status)
+		require.Empty(t, h.sb.getRunSpecs())
+		require.Empty(t, h.sb.getResearchNetworkCalls())
+		require.Empty(t, h.guard.getSnapshots())
+	})
+
+	t.Run("empty artifact is rejected without running container", func(t *testing.T) {
+		h := newHarness(t)
+		art, err := h.art.Put(h.ctx, testRunID, "agent:lockfile", domain.ArtifactGenerated, "text/plain", nil)
+		require.NoError(t, err)
+		req := h.scanRequest("", "trivy_scan", art.ID, nil)
+		are := h.requireApproval(req)
+		h.approve(are.ApprovalID)
+		req.ApprovalID = are.ApprovalID
+		res, err := h.ex.Execute(h.ctx, req)
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "is empty")
+		require.Equal(t, domain.InvocationFailed, res.Invocation.Status)
+		require.Empty(t, h.sb.getRunSpecs())
+	})
+
+	t.Run("oversized artifact is rejected without running container", func(t *testing.T) {
+		h := newHarness(t)
+		big := make([]byte, maxScanArtifactSize+1)
+		art, err := h.art.Put(h.ctx, testRunID, "agent:lockfile", domain.ArtifactGenerated, "text/plain", big)
+		require.NoError(t, err)
+		req := h.scanRequest("", "vulnx_scan", art.ID, nil)
+		are := h.requireApproval(req)
+		h.approve(are.ApprovalID)
+		req.ApprovalID = are.ApprovalID
+		res, err := h.ex.Execute(h.ctx, req)
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "exceeds")
+		require.Equal(t, domain.InvocationFailed, res.Invocation.Status)
+		require.Empty(t, h.sb.getRunSpecs())
+		require.Empty(t, h.sb.getResearchNetworkCalls())
+	})
+
+	t.Run("path arg and malformed artifact id fail argument validation", func(t *testing.T) {
+		h := newHarness(t)
+		for _, raw := range []string{`{"path":"/work/input"}`, `{"input_artifact_id":"../escape"}`, `{"input_artifact_id":"art-1;id"}`} {
+			req := h.scanRequest("", "osv_scanner", "", nil)
+			req.Args = json.RawMessage(raw)
+			_, err := h.ex.Execute(h.ctx, req)
+			require.Error(t, err)
+			require.Contains(t, err.Error(), "invalid args")
+			require.Empty(t, h.sb.getRunSpecs())
+			require.Empty(t, h.sb.getEnsureImageRefs())
+		}
+	})
+}
+
+func TestExecuteEnsureToolImageFailureFailsBeforeApproval(t *testing.T) {
+	h := newHarness(t)
+	h.sb.setEnsureImageError(errors.New("dind registry unreachable"))
+	art, err := h.art.Put(h.ctx, testRunID, "agent:lockfile", domain.ArtifactGenerated, "text/plain", []byte("deps"))
+	require.NoError(t, err)
+	_, err = h.ex.Execute(h.ctx, h.scanRequest("", "osv_scanner", art.ID, nil))
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "ensure image for tool osv_scanner")
+	require.Contains(t, err.Error(), "dind registry unreachable")
+	require.Equal(t, []string{"rt-intel-tools:local"}, h.sb.getEnsureImageRefs())
+	require.Empty(t, h.sb.getImageRefs())
+	approvals, err := h.records.ListApprovalsByRun(h.ctx, testRunID)
+	require.NoError(t, err)
+	require.Empty(t, approvals)
+	invs, err := h.records.ListToolInvocationsByRun(h.ctx, testRunID)
+	require.NoError(t, err)
+	require.Empty(t, invs)
+	require.Empty(t, h.sb.getRunSpecs())
+}
+
+func TestExecuteResearchNetworkFailureFailsClosed(t *testing.T) {
+	h := newHarness(t)
+	req := h.scanRequest("", "vulnx_query", "", nil)
+	req.Args = json.RawMessage(`{"query":"apache 2.4.49"}`)
+	are := h.requireApproval(req)
+	h.approve(are.ApprovalID)
+	req.ApprovalID = are.ApprovalID
+	h.sb.setNetworkError(errors.New("research network boom"))
+	res, err := h.ex.Execute(h.ctx, req)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "ensure research network")
+	require.Equal(t, domain.InvocationFailed, res.Invocation.Status)
+	require.Empty(t, h.sb.getRunSpecs())
+	require.Empty(t, h.guard.getSnapshots())
 }

@@ -867,12 +867,12 @@ func TestEnsureImagesBuildsMissingImages(t *testing.T) {
 	require.True(t, fe.imagePresent("alpine:3.22"))
 	require.True(t, fe.imagePresent("rtguard:local"))
 	require.True(t, fe.imagePresent("rt-sandbox-web:local"))
-	require.True(t, fe.imagePresent("rt-intel-tools:local"))
-	require.True(t, fe.imagePresent(intelToolsBaseImageRef))
+	require.False(t, fe.imagePresent("rt-intel-tools:local"), "optional intel tools image must not be built at startup")
+	require.False(t, fe.imagePresent(intelToolsBaseImageRef))
 
-	// 3 initial presence checks + 2 base checks + 1 post-build verification.
+	// 2 initial presence checks + 1 base check.
 	inspectReqs := fe.requestsFor("image-inspect")
-	require.Len(t, inspectReqs, 6)
+	require.Len(t, inspectReqs, 3)
 	for _, req := range inspectReqs {
 		require.Equal(t, http.MethodGet, req.Method)
 		require.True(t, strings.HasPrefix(req.Path, "/images/"))
@@ -880,23 +880,18 @@ func TestEnsureImagesBuildsMissingImages(t *testing.T) {
 	}
 
 	pulls := fe.pullCalls()
-	require.Len(t, pulls, 2)
+	require.Len(t, pulls, 1)
 	require.Equal(t, "alpine", pulls[0].FromImage)
 	require.Equal(t, "3.22", pulls[0].Tag)
-	require.Equal(t, intelToolsBaseImageRef, pulls[1].FromImage)
-	require.Empty(t, pulls[1].Tag)
 	pullReqs := fe.requestsFor("image-pull")
-	require.Len(t, pullReqs, 2)
-	for _, req := range pullReqs {
-		require.Equal(t, http.MethodPost, req.Method)
-		require.Equal(t, "/images/create", req.Path)
-	}
+	require.Len(t, pullReqs, 1)
+	require.Equal(t, http.MethodPost, pullReqs[0].Method)
+	require.Equal(t, "/images/create", pullReqs[0].Path)
 
 	builds := fe.buildCalls()
-	require.Len(t, builds, 3)
+	require.Len(t, builds, 2)
 	require.Equal(t, "rtguard:local", builds[0].Tag)
 	require.Equal(t, "rt-sandbox-web:local", builds[1].Tag)
-	require.Equal(t, "rt-intel-tools:local", builds[2].Tag)
 	for i := range builds {
 		require.Equal(t, "application/x-tar", builds[i].ContentType)
 		require.Equal(t, int64(len(builds[i].Tar)), builds[i].ContentLength)
@@ -904,7 +899,7 @@ func TestEnsureImagesBuildsMissingImages(t *testing.T) {
 	require.NotZero(t, builds[0].ContentLength)
 
 	buildReqs := fe.requestsFor("image-build")
-	require.Len(t, buildReqs, 3)
+	require.Len(t, buildReqs, 2)
 	for i, req := range buildReqs {
 		require.Equal(t, http.MethodPost, req.Method)
 		require.Equal(t, "/build", req.Path)
@@ -948,7 +943,90 @@ func TestEnsureImagesBuildsMissingImages(t *testing.T) {
 	require.Equal(t, fetchBin, sandboxEntries["rt-fetch"].Data)
 	require.Equal(t, int64(0o755), sandboxEntries["rt-fetch"].Mode)
 
-	intelEntries := tarEntriesMap(t, builds[2].Tar)
+	fe.requireBefore(t, "image-inspect", "image-pull")
+	fe.requireBefore(t, "image-pull", "image-build")
+
+	// A second call skips everything because both required images are present.
+	require.NoError(t, m.EnsureImages(context.Background()))
+	require.Len(t, fe.pullCalls(), 1)
+	require.Len(t, fe.buildCalls(), 2)
+}
+
+func TestIntelToolsDockerfileMatchesRepoFile(t *testing.T) {
+	repoFile, err := os.ReadFile(filepath.Join("..", "..", "docker", "intel-tools.Dockerfile"))
+	require.NoError(t, err)
+	require.Equal(t, string(repoFile), intelToolsDockerfile,
+		"docker/intel-tools.Dockerfile and internal/sandbox/inteltools.go must stay in sync")
+	require.Contains(t, intelToolsDockerfile, "FROM alpine:3.22@"+strings.TrimPrefix(intelToolsBaseImageRef, "alpine@"))
+	for _, want := range []string{
+		"mkdir -p /work /tmp/trivy-cache /tmp/cache /home/rt/.cache",
+		"chown -R 65532:65532 /work /tmp/trivy-cache /tmp/cache /home/rt",
+		"chmod 0755 /tmp/trivy-cache /tmp/cache",
+		"ENV HOME=/tmp XDG_CACHE_HOME=/tmp/cache",
+	} {
+		require.Contains(t, intelToolsDockerfile, want)
+	}
+}
+
+func TestBuildToolEnvStripsSensitiveKeys(t *testing.T) {
+	proxyURL := "http://eng:secret@rtguard:8080"
+	env := buildToolEnv(map[string]string{
+		"SAFE":                 "ok",
+		"GIT_AUTHOR_NAME":      "Dev",
+		"GIT_AUTHOR_EMAIL":     "dev@example.com",
+		"NVD_API_KEY":          "nvd-secret",
+		"BRAVE_API_KEY":        "brave-secret",
+		"GITHUB_TOKEN":         "ghp_secret",
+		"DB_PASSWORD":          "pw",
+		"AWS_SECRET_ACCESS":    "x",
+		"APIKEY":               "y",
+		"AUTH_TOKEN":           "auth-secret",
+		"AUTHORIZATION":        "Bearer z",
+		"RT_GUARD_ADMIN_TOKEN": "admin-secret",
+	}, proxyURL)
+	joined := strings.Join(env, "\n")
+	for _, secret := range []string{"nvd-secret", "brave-secret", "ghp_secret", "pw", "admin-secret", "=x", "=y", "auth-secret", "Bearer z"} {
+		require.NotContains(t, joined, secret)
+	}
+	require.Contains(t, joined, "SAFE=ok")
+	require.Contains(t, joined, "GIT_AUTHOR_NAME=Dev")
+	require.Contains(t, joined, "GIT_AUTHOR_EMAIL=dev@example.com")
+	for _, key := range proxyEnvKeys {
+		require.Contains(t, joined, key+"="+proxyURL)
+	}
+}
+
+func TestEnsureImagesSkipsPresentImages(t *testing.T) {
+	fe := newFakeEngine(t)
+	fe.markImage("rtguard:local")
+	fe.markImage("rt-sandbox-web:local")
+	m := NewManager(fe.client(t), filepath.Join(t.TempDir(), "missing-assets"))
+
+	require.NoError(t, m.EnsureImages(context.Background()))
+	require.Empty(t, fe.pullCalls())
+	require.Empty(t, fe.buildCalls())
+	require.Len(t, fe.requestsFor("image-inspect"), 2)
+}
+
+func TestEnsureIntelToolsImageIsLazyAndNonFatalAtStartup(t *testing.T) {
+	fe := newFakeEngine(t)
+	fe.markImage("rtguard:local")
+	fe.markImage("rt-sandbox-web:local")
+	fe.markImage(intelToolsBaseImageRef)
+	m := NewManager(fe.client(t), filepath.Join(t.TempDir(), "missing-assets"))
+
+	// Startup succeeds without the optional image and never builds it.
+	require.NoError(t, m.EnsureImages(context.Background()))
+	require.False(t, fe.imagePresent("rt-intel-tools:local"))
+	require.Empty(t, fe.pullCalls())
+	require.Empty(t, fe.buildCalls())
+
+	// First actual CLI intel tool use builds the image on demand.
+	require.NoError(t, m.EnsureToolImage(context.Background(), "rt-intel-tools:local"))
+	require.True(t, fe.imagePresent("rt-intel-tools:local"))
+	require.Len(t, fe.buildCalls(), 1)
+	require.Equal(t, "rt-intel-tools:local", fe.buildCalls()[0].Tag)
+	intelEntries := tarEntriesMap(t, fe.buildCalls()[0].Tar)
 	require.ElementsMatch(t, []string{"Dockerfile"}, tarEntryNames(intelEntries))
 	intelDockerfile := string(intelEntries["Dockerfile"].Data)
 	for _, want := range []string{
@@ -963,82 +1041,39 @@ func TestEnsureImagesBuildsMissingImages(t *testing.T) {
 	}
 	require.Equal(t, intelToolsDockerfile, intelDockerfile)
 
-	fe.requireBefore(t, "image-inspect", "image-pull")
-	fe.requireBefore(t, "image-pull", "image-build")
-
-	// A second call skips everything because all target images are present.
-	require.NoError(t, m.EnsureImages(context.Background()))
-	require.Len(t, fe.pullCalls(), 2)
-	require.Len(t, fe.buildCalls(), 3)
-}
-
-func TestIntelToolsDockerfileMatchesRepoFile(t *testing.T) {
-	repoFile, err := os.ReadFile(filepath.Join("..", "..", "docker", "intel-tools.Dockerfile"))
-	require.NoError(t, err)
-	require.Equal(t, string(repoFile), intelToolsDockerfile,
-		"docker/intel-tools.Dockerfile and internal/sandbox/inteltools.go must stay in sync")
-	require.Contains(t, intelToolsDockerfile, "FROM alpine:3.22@"+strings.TrimPrefix(intelToolsBaseImageRef, "alpine@"))
-}
-
-func TestBuildToolEnvStripsSensitiveKeys(t *testing.T) {
-	proxyURL := "http://eng:secret@rtguard:8080"
-	env := buildToolEnv(map[string]string{
-		"SAFE":                 "ok",
-		"NVD_API_KEY":          "nvd-secret",
-		"BRAVE_API_KEY":        "brave-secret",
-		"GITHUB_TOKEN":         "ghp_secret",
-		"DB_PASSWORD":          "pw",
-		"AWS_SECRET_ACCESS":    "x",
-		"APIKEY":               "y",
-		"RT_GUARD_ADMIN_TOKEN": "admin-secret",
-	}, proxyURL)
-	joined := strings.Join(env, "\n")
-	for _, secret := range []string{"nvd-secret", "brave-secret", "ghp_secret", "pw", "admin-secret", "=x", "=y"} {
-		require.NotContains(t, joined, secret)
-	}
-	require.Contains(t, joined, "SAFE=ok")
-	for _, key := range proxyEnvKeys {
-		require.Contains(t, joined, key+"="+proxyURL)
-	}
-}
-
-func TestEnsureImagesSkipsPresentImages(t *testing.T) {
-	fe := newFakeEngine(t)
-	fe.markImage("rtguard:local")
-	fe.markImage("rt-sandbox-web:local")
-	fe.markImage("rt-intel-tools:local")
-	m := NewManager(fe.client(t), filepath.Join(t.TempDir(), "missing-assets"))
-
-	require.NoError(t, m.EnsureImages(context.Background()))
-	require.Empty(t, fe.pullCalls())
-	require.Empty(t, fe.buildCalls())
-	require.Len(t, fe.requestsFor("image-inspect"), 3)
-}
-
-func TestEnsureImagesBuildsOnlyMissingIntelToolsImage(t *testing.T) {
-	fe := newFakeEngine(t)
-	fe.markImage("rtguard:local")
-	fe.markImage("rt-sandbox-web:local")
-	fe.markImage(intelToolsBaseImageRef)
-	m := NewManager(fe.client(t), filepath.Join(t.TempDir(), "missing-assets"))
-
-	require.NoError(t, m.EnsureImages(context.Background()))
-	require.True(t, fe.imagePresent("rt-intel-tools:local"))
-	require.Empty(t, fe.pullCalls(), "guard/sandbox base pull is skipped when only intel tools is missing")
+	// Subsequent calls are no-ops.
+	require.NoError(t, m.EnsureIntelToolsImage(context.Background()))
 	require.Len(t, fe.buildCalls(), 1)
-	require.Equal(t, "rt-intel-tools:local", fe.buildCalls()[0].Tag)
 }
 
-func TestEnsureImagesIntelToolsBuildFailureAndVerification(t *testing.T) {
+func TestEnsureToolImageFailureDoesNotBreakStartup(t *testing.T) {
+	t.Run("startup ignores intel build failure until tool use", func(t *testing.T) {
+		fe := newFakeEngine(t)
+		fe.markImage("rtguard:local")
+		fe.markImage("rt-sandbox-web:local")
+		fe.fail("image-pull", http.StatusInternalServerError)
+		m := NewManager(fe.client(t), filepath.Join(t.TempDir(), "missing-assets"))
+
+		require.NoError(t, m.EnsureImages(context.Background()), "worker startup must not depend on optional intel image")
+		require.False(t, fe.imagePresent("rt-intel-tools:local"))
+		require.Empty(t, fe.buildCalls())
+
+		err := m.EnsureIntelToolsImage(context.Background())
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "ensure tool image")
+		require.Contains(t, err.Error(), "pull base image")
+	})
+
 	t.Run("pull intel base error", func(t *testing.T) {
 		fe := newFakeEngine(t)
 		fe.markImage("rtguard:local")
 		fe.markImage("rt-sandbox-web:local")
 		fe.fail("image-pull", http.StatusInternalServerError)
 		m := NewManager(fe.client(t), t.TempDir())
-		err := m.EnsureImages(context.Background())
+		require.NoError(t, m.EnsureImages(context.Background()))
+		err := m.EnsureToolImage(context.Background(), "rt-intel-tools:local")
 		require.Error(t, err)
-		require.Contains(t, err.Error(), "pull intel tools base image")
+		require.Contains(t, err.Error(), "pull base image")
 	})
 
 	t.Run("build error", func(t *testing.T) {
@@ -1048,9 +1083,10 @@ func TestEnsureImagesIntelToolsBuildFailureAndVerification(t *testing.T) {
 		fe.markImage(intelToolsBaseImageRef)
 		fe.fail("image-build", http.StatusInternalServerError)
 		m := NewManager(fe.client(t), t.TempDir())
-		err := m.EnsureImages(context.Background())
+		require.NoError(t, m.EnsureImages(context.Background()))
+		err := m.EnsureToolImage(context.Background(), "rt-intel-tools:local")
 		require.Error(t, err)
-		require.Contains(t, err.Error(), "build intel tools image")
+		require.Contains(t, err.Error(), "build failed")
 	})
 
 	t.Run("image missing after successful build", func(t *testing.T) {
@@ -1060,9 +1096,34 @@ func TestEnsureImagesIntelToolsBuildFailureAndVerification(t *testing.T) {
 		fe.markImage(intelToolsBaseImageRef)
 		fe.dropBuiltTag = "rt-intel-tools:local"
 		m := NewManager(fe.client(t), t.TempDir())
-		err := m.EnsureImages(context.Background())
+		require.NoError(t, m.EnsureImages(context.Background()))
+		err := m.EnsureToolImage(context.Background(), "rt-intel-tools:local")
 		require.Error(t, err)
 		require.Contains(t, err.Error(), "image missing after build")
+	})
+
+	t.Run("non-intel image must already exist", func(t *testing.T) {
+		fe := newFakeEngine(t)
+		m := NewManager(fe.client(t), t.TempDir())
+		err := m.EnsureToolImage(context.Background(), "other:local")
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "no lazy builder")
+		require.Empty(t, fe.buildCalls())
+	})
+
+	t.Run("existing image is a no-op", func(t *testing.T) {
+		fe := newFakeEngine(t)
+		fe.markImage("rt-intel-tools:local")
+		m := NewManager(fe.client(t), t.TempDir())
+		require.NoError(t, m.EnsureToolImage(context.Background(), "rt-intel-tools:local"))
+		require.Empty(t, fe.pullCalls())
+		require.Empty(t, fe.buildCalls())
+	})
+
+	t.Run("empty image ref rejected", func(t *testing.T) {
+		fe := newFakeEngine(t)
+		m := NewManager(fe.client(t), t.TempDir())
+		require.Error(t, m.EnsureToolImage(context.Background(), "  "))
 	})
 }
 
@@ -1685,6 +1746,89 @@ func TestEnsureEngagementNetworkErrors(t *testing.T) {
 	})
 }
 
+func TestEnsureResearchNetworkIsolated(t *testing.T) {
+	fe := newFakeEngine(t)
+	m := NewManager(fe.client(t), t.TempDir())
+	m.GuardContainerID = "guard-cid-1"
+	engagementID := "12345678-1234-5678-9abc-def012345678"
+	secret := "research-secret"
+
+	info, err := m.EnsureResearchNetwork(context.Background(), engagementID, secret)
+	require.NoError(t, err)
+	require.Equal(t, "rt-research-12345678-123", info.Name)
+	require.Equal(t, "http://research_"+engagementID+":"+secret+"@rtguard:8080", info.ProxyURL)
+
+	createReqs := fe.requestsFor("network-create")
+	require.Len(t, createReqs, 1)
+	body := decodeBodyMap(t, createReqs[0].Body)
+	require.Equal(t, "rt-research-12345678-123", body["Name"])
+	require.Equal(t, true, body["Internal"])
+	require.Equal(t, map[string]any{"rt.research": engagementID}, body["Labels"])
+
+	connected := fe.networkConnected(info.Name)
+	require.Len(t, connected, 1)
+	require.Equal(t, "guard-cid-1", connected[0].Container)
+	require.Equal(t, []string{"rtguard"}, connected[0].Aliases)
+
+	// Reuse is idempotent and empty secrets/missing guard fail closed.
+	info2, err := m.EnsureResearchNetwork(context.Background(), engagementID, secret)
+	require.NoError(t, err)
+	require.Equal(t, info, info2)
+	require.Len(t, fe.requestsFor("network-create"), 1)
+
+	_, err = m.EnsureResearchNetwork(context.Background(), engagementID, "  ")
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "research proxy secret")
+
+	m2 := NewManager(fe.client(t), t.TempDir())
+	_, err = m2.EnsureResearchNetwork(context.Background(), engagementID, secret)
+	require.ErrorIs(t, err, ErrNoGuardContainer)
+}
+
+func TestEnsureOfflineNetworkHasNoGuardOrEgress(t *testing.T) {
+	fe := newFakeEngine(t)
+	m := NewManager(fe.client(t), t.TempDir())
+	engagementID := "12345678-1234-5678-9abc-def012345678"
+
+	info, err := m.EnsureOfflineNetwork(context.Background(), engagementID)
+	require.NoError(t, err)
+	require.Equal(t, "rt-offline-12345678-123", info.Name)
+	require.Empty(t, info.ProxyURL)
+
+	createReqs := fe.requestsFor("network-create")
+	require.Len(t, createReqs, 1)
+	body := decodeBodyMap(t, createReqs[0].Body)
+	require.Equal(t, true, body["Internal"])
+	require.Equal(t, map[string]any{"rt.offline": engagementID}, body["Labels"])
+	require.Empty(t, fe.requestsFor("network-connect"), "offline network must not attach rtguard")
+
+	info2, err := m.EnsureOfflineNetwork(context.Background(), engagementID)
+	require.NoError(t, err)
+	require.Equal(t, info, info2)
+	require.Len(t, fe.requestsFor("network-create"), 1)
+}
+
+func TestRunToolOfflineHasNoProxyEnv(t *testing.T) {
+	fe := newFakeEngine(t)
+	m := NewManager(fe.client(t), t.TempDir())
+	spec := validToolSpec()
+	spec.Offline = true
+	spec.ProxyURL = ""
+	spec.NetworkName = "rt-offline-12345678-123"
+	spec.Env = map[string]string{
+		"FOO":         "bar",
+		"HTTP_PROXY":  "http://evil:8080",
+		"https_proxy": "http://evil:443",
+	}
+	_, err := m.RunTool(context.Background(), spec)
+	require.NoError(t, err)
+	body := decodeBodyMap(t, fe.requestsFor("container-create")[0].Body)
+	env := envMap(t, body["Env"])
+	require.Equal(t, map[string]string{"FOO": "bar"}, env)
+	hc := hostConfigOf(t, body)
+	require.Equal(t, "rt-offline-12345678-123", hc["NetworkMode"])
+}
+
 func TestEngagementNetworkNameSanitization(t *testing.T) {
 	tests := []struct {
 		name    string
@@ -1913,6 +2057,7 @@ func TestRunToolSpecValidation(t *testing.T) {
 		{name: "missing image", mutate: func(s *ToolRunSpec) { s.Image = "" }},
 		{name: "missing network", mutate: func(s *ToolRunSpec) { s.NetworkName = "  " }},
 		{name: "missing proxy url", mutate: func(s *ToolRunSpec) { s.ProxyURL = " " }},
+		{name: "offline with proxy url", mutate: func(s *ToolRunSpec) { s.Offline = true }},
 		{name: "empty cmd", mutate: func(s *ToolRunSpec) { s.Cmd = nil }},
 		{name: "blank cmd", mutate: func(s *ToolRunSpec) { s.Cmd = []string{"  "} }},
 		{name: "relative file path", mutate: func(s *ToolRunSpec) { s.Files = map[string][]byte{"work/poc": []byte("x")} }},

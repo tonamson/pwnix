@@ -64,13 +64,15 @@ RUN set -eux; \
     install -m 0755 vulnx-extract/vulnx /usr/local/bin/vulnx; \
     rm -rf /tmp/*; \
     adduser -D -u 65532 rt; \
-    mkdir -p /work /tmp/trivy-cache /home/rt/.cache; \
-    chown -R 65532:65532 /work /home/rt; \
+    mkdir -p /work /tmp/trivy-cache /tmp/cache /home/rt/.cache; \
+    chown -R 65532:65532 /work /tmp/trivy-cache /tmp/cache /home/rt; \
+    chmod 0755 /tmp/trivy-cache /tmp/cache; \
     chmod 1777 /tmp; \
     osv-scanner --version; \
     trivy --version; \
     vulnx --disable-update-check --silent version
 
 WORKDIR /work
+ENV HOME=/tmp XDG_CACHE_HOME=/tmp/cache
 USER 65532:65532
 `

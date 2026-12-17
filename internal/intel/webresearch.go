@@ -45,10 +45,17 @@ var defaultResearchAllowlist = []string{
 	"cisa.gov",
 	"first.org",
 	"osv.dev",
+	"api.osv.dev",
 	"github.com",
 	"raw.githubusercontent.com",
 	"api.github.com",
 	"gitlab.com",
+	// Pinned CLI intel tool endpoints: Trivy vulnerability DB OCI registry
+	// mirrors and vulnx SecurityContext API.
+	"ghcr.io",
+	"mirror.gcr.io",
+	"gcr.io",
+	"api.securitycontext.com",
 }
 
 // DefaultResearchAllowlist returns a copy of the built-in research fetch
@@ -916,6 +923,14 @@ func (s *WebResearchService) researchAllowlist(ctx context.Context) ([]string, e
 		return normalizeAllowlistEntries(s.Allowlist), nil
 	}
 	st := s.storeRef()
+	return LoadResearchAllowlist(ctx, st)
+}
+
+// LoadResearchAllowlist resolves the research host allowlist from
+// IntelSettings.ResearchAllowlistJSON (falling back to built-in research
+// defaults when unset/empty). It is shared by web_fetch and the research
+// egress profile used by sandboxed CLI intel tools.
+func LoadResearchAllowlist(ctx context.Context, st *store.Store) ([]string, error) {
 	if st != nil {
 		settings, err := st.GetIntelSettings(ctx)
 		if err == nil {

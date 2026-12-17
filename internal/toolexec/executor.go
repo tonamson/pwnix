@@ -21,6 +21,7 @@ import (
 
 	"rtresearch/internal/artifacts"
 	"rtresearch/internal/domain"
+	"rtresearch/internal/intel"
 	"rtresearch/internal/policy"
 	"rtresearch/internal/ratelimit"
 	"rtresearch/internal/rtguard"
@@ -36,7 +37,15 @@ const (
 
 	snippetMaxChars       = 2000
 	maxScriptArtifactSize = 1 << 20
+	maxScanArtifactSize   = 8 << 20
 	defaultToolTimeout    = 30 * time.Second
+	workInputFile         = "/work/input"
+	// Separate defaults for the research egress principal so research tools
+	// never consume target-domain rate-limit buckets.
+	researchDefaultRPM        = 120
+	researchDefaultBurst      = 20
+	researchDefaultMaxConc    = 4
+	researchDefaultDNSQueries = 120
 )
 
 var (
@@ -56,7 +65,16 @@ var (
 type SandboxRunner interface {
 	ImageID(ctx context.Context, imageRef string) (string, error)
 	EnsureEngagementNetwork(ctx context.Context, engagementID, proxySecret string) (sandbox.NetworkInfo, error)
+	EnsureResearchNetwork(ctx context.Context, engagementID, proxySecret string) (sandbox.NetworkInfo, error)
+	EnsureOfflineNetwork(ctx context.Context, engagementID string) (sandbox.NetworkInfo, error)
 	RunTool(ctx context.Context, spec sandbox.ToolRunSpec) (sandbox.ToolRunResult, error)
+}
+
+// ToolImageEnsurer is implemented by sandbox managers that can lazily build
+// optional tool images (for example the pinned CLI intel-tools image) before
+// resolving the runtime ImageID used in approval hashes.
+type ToolImageEnsurer interface {
+	EnsureToolImage(ctx context.Context, imageRef string) error
 }
 
 // GuardPusher abstracts the rtguard admin client for testability.
@@ -115,9 +133,10 @@ type Executor struct {
 	Now         func() time.Time
 	ProxySecret func(engagementID string) string
 
-	mu      sync.Mutex
-	known   map[string]rtguard.EngagementGuard
-	version int64
+	mu            sync.Mutex
+	known         map[string]rtguard.EngagementGuard
+	knownResearch map[string]rtguard.EngagementGuard
+	version       int64
 }
 
 func (e *Executor) now() time.Time {
@@ -209,6 +228,11 @@ func (e *Executor) Execute(ctx context.Context, req ExecuteRequest) (ExecuteResu
 		return ExecuteResult{}, fmt.Errorf("%w: unknown policy decision %q", ErrDenied, decision.Kind)
 	}
 
+	if ensurer, ok := e.Sandbox.(ToolImageEnsurer); ok {
+		if err := ensurer.EnsureToolImage(ctx, manifest.Image); err != nil {
+			return ExecuteResult{}, fmt.Errorf("toolexec: ensure image for tool %s: %w", manifest.Name, err)
+		}
+	}
 	imageID, err := e.Sandbox.ImageID(ctx, manifest.Image)
 	if err != nil {
 		return ExecuteResult{}, fmt.Errorf("toolexec: resolve image id for %q: %w", manifest.Image, err)
@@ -258,23 +282,81 @@ func (e *Executor) Execute(ctx context.Context, req ExecuteRequest) (ExecuteResu
 		return ExecuteResult{Invocation: failedInv}, err
 	}
 
-	guard := rtguard.EngagementGuard{
-		ScopeRules:   rtguard.ScopeRulesFromDomain(req.ScopeRules),
-		ProxySecret:  secret,
-		RateSettings: rateSettingsFromDomain(req.RateSettings),
-		RateRules:    rateRulesFromDomain(req.RateRules),
-	}
-	network, err := e.Sandbox.EnsureEngagementNetwork(ctx, req.Engagement.ID, secret)
-	if err != nil {
-		failedInv, updErr := e.markFailed(ctx, inv)
-		wrapped := fmt.Errorf("toolexec: ensure engagement network: %w", err)
-		if updErr != nil {
-			wrapped = errors.Join(wrapped, updErr)
+	var (
+		network sandbox.NetworkInfo
+		offline bool
+	)
+	networkMode := strings.ToLower(strings.TrimSpace(manifest.NetworkMode))
+	switch networkMode {
+	case "research":
+		allowlist, allowErr := intel.LoadResearchAllowlist(ctx, e.Store)
+		if allowErr != nil {
+			failedInv, updErr := e.markFailed(ctx, inv)
+			wrapped := fmt.Errorf("toolexec: load research allowlist: %w", allowErr)
+			if updErr != nil {
+				wrapped = errors.Join(wrapped, updErr)
+			}
+			return ExecuteResult{Invocation: failedInv}, wrapped
 		}
-		return ExecuteResult{Invocation: failedInv}, wrapped
-	}
-	if err := e.pushSnapshot(ctx, req.Engagement.ID, guard); err != nil {
+		researchSecret := deriveResearchProxySecret(req.Engagement.ID, secret)
+		researchGuard := rtguard.EngagementGuard{
+			ScopeRules:   researchScopeRules(allowlist),
+			ProxySecret:  researchSecret,
+			RateSettings: researchRateSettings(),
+		}
+		network, err = e.Sandbox.EnsureResearchNetwork(ctx, req.Engagement.ID, researchSecret)
+		if err != nil {
+			failedInv, updErr := e.markFailed(ctx, inv)
+			wrapped := fmt.Errorf("toolexec: ensure research network: %w", err)
+			if updErr != nil {
+				wrapped = errors.Join(wrapped, updErr)
+			}
+			return ExecuteResult{Invocation: failedInv}, wrapped
+		}
+		if err := e.pushResearchSnapshot(ctx, req.Engagement.ID, researchGuard); err != nil {
+			failedInv, updErr := e.markFailed(ctx, inv)
+			if updErr != nil {
+				err = errors.Join(err, updErr)
+			}
+			return ExecuteResult{Invocation: failedInv}, err
+		}
+	case "none", "offline":
+		offline = true
+		network, err = e.Sandbox.EnsureOfflineNetwork(ctx, req.Engagement.ID)
+		if err != nil {
+			failedInv, updErr := e.markFailed(ctx, inv)
+			wrapped := fmt.Errorf("toolexec: ensure offline network: %w", err)
+			if updErr != nil {
+				wrapped = errors.Join(wrapped, updErr)
+			}
+			return ExecuteResult{Invocation: failedInv}, wrapped
+		}
+	case "proxy", "gateway", "local":
+		guard := rtguard.EngagementGuard{
+			ScopeRules:   rtguard.ScopeRulesFromDomain(req.ScopeRules),
+			ProxySecret:  secret,
+			RateSettings: rateSettingsFromDomain(req.RateSettings),
+			RateRules:    rateRulesFromDomain(req.RateRules),
+		}
+		network, err = e.Sandbox.EnsureEngagementNetwork(ctx, req.Engagement.ID, secret)
+		if err != nil {
+			failedInv, updErr := e.markFailed(ctx, inv)
+			wrapped := fmt.Errorf("toolexec: ensure engagement network: %w", err)
+			if updErr != nil {
+				wrapped = errors.Join(wrapped, updErr)
+			}
+			return ExecuteResult{Invocation: failedInv}, wrapped
+		}
+		if err := e.pushSnapshot(ctx, req.Engagement.ID, guard); err != nil {
+			failedInv, updErr := e.markFailed(ctx, inv)
+			if updErr != nil {
+				err = errors.Join(err, updErr)
+			}
+			return ExecuteResult{Invocation: failedInv}, err
+		}
+	default:
 		failedInv, updErr := e.markFailed(ctx, inv)
+		err := fmt.Errorf("toolexec: unsupported network mode %q for tool %s", manifest.NetworkMode, manifest.Name)
 		if updErr != nil {
 			err = errors.Join(err, updErr)
 		}
@@ -304,6 +386,7 @@ func (e *Executor) Execute(ctx context.Context, req ExecuteRequest) (ExecuteResu
 		MaxOutputBytes: int64(manifest.MaxOutputBytes),
 		Timeout:        timeout,
 		Files:          files,
+		Offline:        offline,
 	}
 	started := e.now()
 	result, runErr := e.Sandbox.RunTool(ctx, spec)
@@ -534,6 +617,9 @@ func (e *Executor) prepareRun(ctx context.Context, manifest toolcatalog.Manifest
 		}
 	}
 	if manifest.Name != "poc_runner" {
+		if isCLIScanTool(manifest.Name) {
+			return e.prepareScanInput(ctx, argsObj, timeout)
+		}
 		return nil, timeout, nil
 	}
 	artifactID, ok := argsObj["script_artifact_id"].(string)
@@ -550,6 +636,32 @@ func (e *Executor) prepareRun(ctx context.Context, manifest toolcatalog.Manifest
 	return map[string][]byte{"/work/poc": data}, timeout, nil
 }
 
+func isCLIScanTool(name string) bool {
+	switch name {
+	case "osv_scanner", "trivy_scan", "vulnx_scan":
+		return true
+	}
+	return false
+}
+
+func (e *Executor) prepareScanInput(ctx context.Context, argsObj map[string]any, timeout time.Duration) (map[string][]byte, time.Duration, error) {
+	artifactID, ok := argsObj["input_artifact_id"].(string)
+	if !ok || strings.TrimSpace(artifactID) == "" {
+		return nil, 0, errors.New("toolexec: input_artifact_id is required")
+	}
+	data, rec, err := e.Artifacts.Read(ctx, artifactID, maxScanArtifactSize)
+	if err != nil {
+		return nil, 0, fmt.Errorf("toolexec: load input artifact %q: %w", artifactID, err)
+	}
+	if rec.Size > maxScanArtifactSize || int64(len(data)) != rec.Size {
+		return nil, 0, fmt.Errorf("toolexec: input artifact %q exceeds %d bytes", artifactID, maxScanArtifactSize)
+	}
+	if len(data) == 0 {
+		return nil, 0, fmt.Errorf("toolexec: input artifact %q is empty", artifactID)
+	}
+	return map[string][]byte{workInputFile: data}, timeout, nil
+}
+
 func (e *Executor) pushSnapshot(ctx context.Context, engagementID string, guard rtguard.EngagementGuard) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -562,7 +674,11 @@ func (e *Executor) pushSnapshot(ctx context.Context, engagementID string, guard 
 		engagements[id] = knownGuard
 	}
 	engagements[engagementID] = guard
-	snapshot := rtguard.PolicySnapshot{Version: nextVersion, Engagements: engagements}
+	research := make(map[string]rtguard.EngagementGuard, len(e.knownResearch))
+	for id, knownGuard := range e.knownResearch {
+		research[id] = knownGuard
+	}
+	snapshot := rtguard.PolicySnapshot{Version: nextVersion, Engagements: engagements, Research: research}
 	returnedVersion, err := e.Guard.PushPolicy(ctx, snapshot)
 	if err != nil {
 		return fmt.Errorf("toolexec: push guard policy snapshot: %w", err)
@@ -573,6 +689,66 @@ func (e *Executor) pushSnapshot(ctx context.Context, engagementID string, guard 
 		e.version = returnedVersion
 	}
 	return nil
+}
+
+func (e *Executor) pushResearchSnapshot(ctx context.Context, engagementID string, guard rtguard.EngagementGuard) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.knownResearch == nil {
+		e.knownResearch = make(map[string]rtguard.EngagementGuard)
+	}
+	nextVersion := e.version + 1
+	engagements := make(map[string]rtguard.EngagementGuard, len(e.known))
+	for id, knownGuard := range e.known {
+		engagements[id] = knownGuard
+	}
+	research := make(map[string]rtguard.EngagementGuard, len(e.knownResearch)+1)
+	for id, knownGuard := range e.knownResearch {
+		research[id] = knownGuard
+	}
+	research[engagementID] = guard
+	snapshot := rtguard.PolicySnapshot{Version: nextVersion, Engagements: engagements, Research: research}
+	returnedVersion, err := e.Guard.PushPolicy(ctx, snapshot)
+	if err != nil {
+		return fmt.Errorf("toolexec: push research guard policy snapshot: %w", err)
+	}
+	e.knownResearch[engagementID] = guard
+	e.version = nextVersion
+	if returnedVersion > e.version {
+		e.version = returnedVersion
+	}
+	return nil
+}
+
+func deriveResearchProxySecret(engagementID, targetSecret string) string {
+	sum := sha256.Sum256([]byte("rtguard-research-v1\n" + engagementID + "\n" + targetSecret))
+	return hex.EncodeToString(sum[:])
+}
+
+func researchScopeRules(allowlist []string) []rtguard.ScopeRule {
+	seen := make(map[string]bool, len(allowlist))
+	rules := make([]rtguard.ScopeRule, 0, len(allowlist))
+	for _, raw := range allowlist {
+		host := strings.ToLower(strings.TrimSpace(raw))
+		host = strings.TrimPrefix(host, "*.")
+		host = strings.TrimSuffix(host, ".")
+		if host == "" || seen[host] {
+			continue
+		}
+		seen[host] = true
+		rules = append(rules, rtguard.ScopeRule{Type: string(domain.ScopeDomain), Value: host})
+	}
+	sort.Slice(rules, func(i, j int) bool { return rules[i].Value < rules[j].Value })
+	return rules
+}
+
+func researchRateSettings() ratelimit.Settings {
+	return ratelimit.Settings{
+		DefaultRequestsPerMinute:   researchDefaultRPM,
+		DefaultBurst:               researchDefaultBurst,
+		DefaultMaxConcurrent:       researchDefaultMaxConc,
+		DefaultDNSQueriesPerMinute: researchDefaultDNSQueries,
+	}
 }
 
 func (e *Executor) markFailed(ctx context.Context, inv domain.ToolInvocation) (domain.ToolInvocation, error) {
