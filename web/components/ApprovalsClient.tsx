@@ -1,80 +1,653 @@
 'use client';
 
-import {useCallback, useEffect, useState} from 'react';
-import {useTranslations} from 'next-intl';
+import {useCallback, useEffect, useMemo, useRef, useState} from 'react';
+import {useLocale, useTranslations} from 'next-intl';
 import ApprovalList from '@/components/ApprovalList';
-import {apiFetch, apiPaths} from '@/lib/api';
+import {Link} from '@/i18n/navigation';
+import {
+  Badge,
+  Button,
+  Card,
+  CardContent,
+  CardHeader,
+  ConfirmDialog,
+  EmptyState,
+  ErrorState,
+  Input,
+  Skeleton,
+  Tabs,
+  TabsList,
+  TabsTrigger,
+  useToast,
+} from '@/components/ui';
+import {approveApproval, denyApproval, listApprovals} from '@/lib/api';
+import {
+  formatDateTimeLocal,
+  severityTone,
+  statusTone,
+  truncate,
+} from '@/lib/format';
+import {errorMessage, prettyJSON} from '@/lib/run';
 import {useToken} from '@/lib/token';
-import type {Approval, ListResponse} from '@/lib/types';
+import type {Approval, ApprovalStatus} from '@/lib/types';
+
+const STATUSES: ApprovalStatus[] = ['pending', 'approved', 'denied', 'expired'];
+const POLL_INTERVAL_MS = 12000;
+
+type ApprovalsByStatus = Record<ApprovalStatus, Approval[]>;
+type DecisionAction = 'approve' | 'deny';
+
+function emptyByStatus(): ApprovalsByStatus {
+  return {pending: [], approved: [], denied: [], expired: []};
+}
+
+function hasExpiry(value: string | null | undefined): boolean {
+  if (!value) return false;
+  return !value.startsWith('0001-01-01') && !Number.isNaN(Date.parse(value));
+}
+
+function formatRemaining(ms: number): string {
+  const totalSeconds = Math.max(0, Math.floor(ms / 1000));
+  const hours = Math.floor(totalSeconds / 3600);
+  const minutes = Math.floor((totalSeconds % 3600) / 60);
+  const seconds = totalSeconds % 60;
+  const pad = (value: number) => String(value).padStart(2, '0');
+  return hours > 0
+    ? `${hours}:${pad(minutes)}:${pad(seconds)}`
+    : `${pad(minutes)}:${pad(seconds)}`;
+}
+
+const RISK_KEYS: Record<string, string> = {
+  low: 'riskLow',
+  medium: 'riskMedium',
+  high: 'riskHigh',
+  critical: 'riskCritical',
+};
+
+function ApprovalsSkeleton({label}: {label: string}) {
+  return (
+    <div className="space-y-4" aria-busy="true">
+      <p role="status" className="sr-only">
+        {label}
+      </p>
+      <Skeleton className="h-12 w-72 max-w-full" />
+      <Skeleton className="h-20" />
+      <Skeleton className="h-32" />
+      <Skeleton className="h-32" />
+    </div>
+  );
+}
 
 export default function ApprovalsClient() {
   const t = useTranslations('Approvals');
+  const locale = useLocale();
   const {token, ready} = useToken();
-  const [statusFilter, setStatusFilter] = useState('pending');
-  const [approvals, setApprovals] = useState<Approval[]>([]);
+  const {toast} = useToast();
+
+  const [activeTab, setActiveTab] = useState<ApprovalStatus>('pending');
+  const [byStatus, setByStatus] = useState<ApprovalsByStatus>(emptyByStatus);
+  const [loaded, setLoaded] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState('');
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [reason, setReason] = useState('');
+  const [confirmAction, setConfirmAction] = useState<DecisionAction | null>(null);
+  const [pendingAction, setPendingAction] = useState<{
+    id: string;
+    action: DecisionAction;
+  } | null>(null);
+  const [now, setNow] = useState(() => Date.now());
 
-  const statusOptions = [
-    {value: 'pending', label: t('statusPending')},
-    {value: 'approved', label: t('statusApproved')},
-    {value: 'denied', label: t('statusDenied')},
-    {value: 'expired', label: t('statusExpired')},
-  ];
+  const controllerRef = useRef<AbortController | null>(null);
+  const seqRef = useRef(0);
+  const loadedRef = useRef(false);
+  const detailRef = useRef<HTMLElement | null>(null);
 
-  const load = useCallback(async () => {
-    if (!token) {
-      setApprovals([]);
-      return;
-    }
-    setLoading(true);
-    try {
-      const body = await apiFetch<ListResponse<Approval>>(apiPaths.approvals(statusFilter));
-      setApprovals(body.data ?? []);
-      setError('');
-    } catch (err) {
-      setError((err as Error).message);
-    } finally {
-      setLoading(false);
-    }
-  }, [token, statusFilter]);
+  const statusLabels: Record<string, string> = {
+    pending: t('statusPending'),
+    approved: t('statusApproved'),
+    denied: t('statusDenied'),
+    expired: t('statusExpired'),
+  };
+  const statusText = (status: string) => statusLabels[status] ?? status;
+  const riskText = (risk: string) => {
+    const key = RISK_KEYS[risk.trim().toLowerCase()];
+    return key ? t(key) : risk || '—';
+  };
+
+  const load = useCallback(
+    async (showLoading: boolean) => {
+      if (!token) return;
+      controllerRef.current?.abort();
+      const controller = new AbortController();
+      controllerRef.current = controller;
+      const requestId = seqRef.current + 1;
+      seqRef.current = requestId;
+      const {signal} = controller;
+      const initial = showLoading || !loadedRef.current;
+      if (initial) setLoading(true);
+      else setRefreshing(true);
+      try {
+        const pending = await listApprovals('pending', {signal});
+        if (signal.aborted || requestId !== seqRef.current) return;
+        const [approved, denied, expired] = await Promise.all([
+          listApprovals('approved', {signal}),
+          listApprovals('denied', {signal}),
+          listApprovals('expired', {signal}),
+        ]);
+        if (signal.aborted || requestId !== seqRef.current) return;
+        setByStatus({pending, approved, denied, expired});
+        loadedRef.current = true;
+        setLoaded(true);
+        setError('');
+      } catch (err) {
+        if (signal.aborted || requestId !== seqRef.current) return;
+        setError(errorMessage(err));
+      } finally {
+        if (requestId === seqRef.current) {
+          if (controllerRef.current === controller) controllerRef.current = null;
+          setLoading(false);
+          setRefreshing(false);
+        }
+      }
+    },
+    [token],
+  );
 
   useEffect(() => {
     if (!ready) return;
-    void load();
-  }, [ready, load]);
+    if (!token) {
+      controllerRef.current?.abort();
+      controllerRef.current = null;
+      seqRef.current += 1;
+      loadedRef.current = false;
+      setByStatus(emptyByStatus());
+      setLoaded(false);
+      setLoading(false);
+      setRefreshing(false);
+      setError('');
+      setSelectedId(null);
+      setReason('');
+      setConfirmAction(null);
+      setPendingAction(null);
+      return;
+    }
+    void load(true);
+    return () => {
+      controllerRef.current?.abort();
+      controllerRef.current = null;
+      seqRef.current += 1;
+    };
+  }, [ready, token, load]);
+
+  useEffect(() => {
+    if (!ready || !token) return;
+    const id = setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      void load(false);
+    }, POLL_INTERVAL_MS);
+    return () => clearInterval(id);
+  }, [ready, token, load]);
+
+  const allApprovals = useMemo(
+    () => STATUSES.flatMap((status) => byStatus[status]),
+    [byStatus],
+  );
+  const selected = useMemo(
+    () => allApprovals.find((approval) => approval.id === selectedId) ?? null,
+    [allApprovals, selectedId],
+  );
+  const selectedExpiring =
+    !!selected && selected.status === 'pending' && hasExpiry(selected.expires_at);
+
+  useEffect(() => {
+    if (!selectedExpiring) return;
+    setNow(Date.now());
+    const id = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(id);
+  }, [selectedExpiring, selected?.id, selected?.expires_at]);
+
+  useEffect(() => {
+    if (!selectedId) return;
+    if (
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(max-width: 1023px)').matches
+    ) {
+      detailRef.current?.scrollIntoView({behavior: 'smooth', block: 'start'});
+    }
+  }, [selectedId]);
+
+  const counts = useMemo(() => {
+    const next: Record<ApprovalStatus, number> = {
+      pending: 0,
+      approved: 0,
+      denied: 0,
+      expired: 0,
+    };
+    for (const status of STATUSES) next[status] = byStatus[status].length;
+    return next;
+  }, [byStatus]);
+
+  async function decide(action: DecisionAction) {
+    if (!selected || pendingAction !== null) return;
+    const id = selected.id;
+    setPendingAction({id, action});
+    try {
+      const trimmedReason = reason.trim();
+      if (action === 'approve') {
+        await approveApproval(id, trimmedReason);
+      } else {
+        await denyApproval(id, trimmedReason);
+      }
+      toast({
+        title: t(action === 'approve' ? 'approved' : 'denied'),
+        tone: 'success',
+      });
+      setReason('');
+      setSelectedId(null);
+      void load(false);
+    } catch (err) {
+      toast({
+        title: t('decisionError'),
+        description: errorMessage(err),
+        tone: 'danger',
+      });
+    } finally {
+      setPendingAction(null);
+      setConfirmAction(null);
+    }
+  }
+
+  async function copyHash(hash: string) {
+    try {
+      if (typeof navigator === 'undefined' || !navigator.clipboard) {
+        throw new Error('clipboard unavailable');
+      }
+      await navigator.clipboard.writeText(hash);
+      toast({title: t('copied'), tone: 'success'});
+    } catch (err) {
+      toast({title: t('copyError'), description: errorMessage(err), tone: 'danger'});
+    }
+  }
+
+  const header = (
+    <header className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+      <div className="space-y-1">
+        <h1 className="text-2xl font-semibold tracking-tight text-text">{t('title')}</h1>
+        <p className="text-sm text-muted">{t('subtitle')}</p>
+      </div>
+      {ready && token ? (
+        <Button
+          variant="secondary"
+          size="sm"
+          loading={loading || refreshing}
+          onClick={() => {
+            void load(true);
+          }}
+        >
+          {t('refresh')}
+        </Button>
+      ) : null}
+    </header>
+  );
+
+  if (!ready) {
+    return (
+      <div className="space-y-6">
+        {header}
+        <ApprovalsSkeleton label={t('loading')} />
+      </div>
+    );
+  }
+
+  if (!token) {
+    return (
+      <div className="space-y-6">
+        {header}
+        <EmptyState title={t('tokenRequiredTitle')} description={t('tokenRequired')} />
+      </div>
+    );
+  }
+
+  if (loading && !loaded) {
+    return (
+      <div className="space-y-6">
+        {header}
+        <ApprovalsSkeleton label={t('loading')} />
+      </div>
+    );
+  }
+
+  if (error && !loaded) {
+    return (
+      <div className="space-y-6">
+        {header}
+        <ErrorState
+          title={t('loadError')}
+          message={error}
+          onRetry={() => {
+            void load(true);
+          }}
+          retryLabel={t('retry')}
+        />
+      </div>
+    );
+  }
+
+  const activeList = byStatus[activeTab];
+  const proposedText = selected
+    ? selected.proposed_action_json
+      ? prettyJSON(selected.proposed_action_json) || selected.proposed_action_json
+      : '—'
+    : '';
+  const remainingMs = selected ? Date.parse(selected.expires_at) - now : 0;
+  const hasDecided = selected
+    ? !!selected.decided_at && !selected.decided_at.startsWith('0001-01-01')
+    : false;
 
   return (
-    <div style={{maxWidth: 1100, margin: '0 auto', padding: 24}}>
-      <header>
-        <h1>{t('title')}</h1>
-      </header>
+    <div className="space-y-6">
+      {header}
 
-      {error && (
-        <p role="alert" style={{color: '#ff9c9c'}}>
-          {error}
-        </p>
-      )}
-      {ready && !token && <p>{t('tokenRequired')}</p>}
+      <div
+        className={
+          selected
+            ? 'grid gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(20rem,27rem)] lg:items-start'
+            : undefined
+        }
+      >
+        <Card className="min-w-0">
+          <CardHeader>
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <Tabs
+                value={activeTab}
+                onValueChange={(value) => {
+                  setActiveTab(value as ApprovalStatus);
+                  setSelectedId(null);
+                  setReason('');
+                  setConfirmAction(null);
+                }}
+              >
+                <TabsList aria-label={t('statusFilter')}>
+                  {STATUSES.map((status) => (
+                    <TabsTrigger key={status} value={status}>
+                      {statusText(status)}
+                      {loaded ? (
+                        <span className="ml-1 text-xs text-muted tabular-nums">
+                          ({counts[status]})
+                        </span>
+                      ) : null}
+                    </TabsTrigger>
+                  ))}
+                </TabsList>
+              </Tabs>
+              {refreshing ? (
+                <span role="status" className="text-xs text-muted">
+                  {t('loading')}
+                </span>
+              ) : null}
+            </div>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            {error ? (
+              <div
+                role="alert"
+                className="flex flex-wrap items-center justify-between gap-2 rounded-card border border-danger/40 bg-danger/10 px-3 py-2 text-sm text-danger"
+              >
+                <span className="min-w-0 break-words">{error}</span>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => {
+                    void load(true);
+                  }}
+                >
+                  {t('retry')}
+                </Button>
+              </div>
+            ) : null}
+            {activeList.length === 0 ? (
+              <EmptyState title={t('empty')} className="py-8" />
+            ) : (
+              <ApprovalList
+                approvals={activeList}
+                selectable
+                selectedId={selectedId}
+                onSelect={(approval) => {
+                  if (selectedId !== approval.id) {
+                    setSelectedId(approval.id);
+                    setReason('');
+                    setConfirmAction(null);
+                  }
+                }}
+                showRunLink
+              />
+            )}
+          </CardContent>
+        </Card>
 
-      <label>
-        {t('statusFilter')}{' '}
-        <select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}>
-          {statusOptions.map((option) => (
-            <option key={option.value} value={option.value}>
-              {option.label}
-            </option>
-          ))}
-        </select>
-      </label>
+        {selected ? (
+          <aside
+            ref={detailRef}
+            aria-label={t('detailTitle')}
+            className="min-w-0 space-y-4 rounded-card border border-border bg-surface p-4 shadow-sm lg:sticky lg:top-20"
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div className="min-w-0 space-y-1">
+                <h2 className="text-base font-semibold text-text">{t('detailTitle')}</h2>
+                <p className="break-words text-sm font-medium text-text">
+                  {selected.description || '—'}
+                </p>
+              </div>
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => {
+                  setSelectedId(null);
+                  setReason('');
+                  setConfirmAction(null);
+                }}
+              >
+                {t('close')}
+              </Button>
+            </div>
 
-      {loading && <p>{t('loading')}</p>}
+            <div className="flex flex-wrap items-center gap-2">
+              <Badge tone={severityTone(selected.risk)}>
+                {t('risk')}: {riskText(selected.risk)}
+              </Badge>
+              <Badge tone={statusTone(selected.status)}>
+                {t('status')}: {statusText(selected.status)}
+              </Badge>
+            </div>
 
-      {!loading && (
-        <div style={{marginTop: 16}}>
-          <ApprovalList approvals={approvals} onDecided={load} showRunLink />
-        </div>
-      )}
+            <dl className="grid gap-x-4 gap-y-2 text-xs">
+              <div className="min-w-0">
+                <dt className="font-medium uppercase tracking-wide text-muted">{t('id')}</dt>
+                <dd className="mt-0.5 break-all font-mono text-text">{selected.id || '—'}</dd>
+              </div>
+              <div className="min-w-0">
+                <dt className="font-medium uppercase tracking-wide text-muted">{t('run')}</dt>
+                <dd className="mt-0.5 break-all font-mono text-text">
+                  {selected.run_id ? (
+                    <Link
+                      href={{pathname: '/runs', query: {id: selected.run_id}}}
+                      className="text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    >
+                      {selected.run_id}
+                    </Link>
+                  ) : (
+                    '—'
+                  )}
+                </dd>
+              </div>
+              <div className="min-w-0">
+                <dt className="font-medium uppercase tracking-wide text-muted">{t('node')}</dt>
+                <dd className="mt-0.5 break-all font-mono text-text">
+                  {selected.node_id || '—'}
+                </dd>
+              </div>
+              {selected.tool_invocation_id ? (
+                <div className="min-w-0">
+                  <dt className="font-medium uppercase tracking-wide text-muted">
+                    {t('toolInvocation')}
+                  </dt>
+                  <dd className="mt-0.5 break-all font-mono text-text">
+                    {selected.tool_invocation_id}
+                  </dd>
+                </div>
+              ) : null}
+              <div className="min-w-0">
+                <dt className="font-medium uppercase tracking-wide text-muted">
+                  {t('requestedAt')}
+                </dt>
+                <dd className="mt-0.5 break-words text-text">
+                  {formatDateTimeLocal(selected.requested_at, locale)}
+                </dd>
+              </div>
+              <div className="min-w-0">
+                <dt className="font-medium uppercase tracking-wide text-muted">
+                  {t('expiresAt')}
+                </dt>
+                <dd className="mt-0.5 break-words text-text">
+                  {formatDateTimeLocal(selected.expires_at, locale)}
+                  {selected.status === 'pending' ? (
+                    <span
+                      className={
+                        hasExpiry(selected.expires_at) && remainingMs > 0
+                          ? 'mt-0.5 block font-medium text-warning'
+                          : 'mt-0.5 block font-medium text-danger'
+                      }
+                    >
+                      {!hasExpiry(selected.expires_at)
+                        ? t('noExpiry')
+                        : remainingMs > 0
+                          ? t('expiresIn', {time: formatRemaining(remainingMs)})
+                          : t('expiredCountdown')}
+                    </span>
+                  ) : null}
+                </dd>
+              </div>
+              {hasDecided ? (
+                <div className="min-w-0">
+                  <dt className="font-medium uppercase tracking-wide text-muted">
+                    {t('decidedAt')}
+                  </dt>
+                  <dd className="mt-0.5 break-words text-text">
+                    {formatDateTimeLocal(selected.decided_at, locale)}
+                  </dd>
+                </div>
+              ) : null}
+            </dl>
+
+            {selected.invocation_hash ? (
+              <div className="space-y-1">
+                <div className="text-xs font-medium uppercase tracking-wide text-muted">
+                  {t('invocationHash')}
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <code
+                    title={selected.invocation_hash}
+                    className="break-all rounded-card border border-border bg-surface-2 px-2 py-1 font-mono text-xs text-text"
+                  >
+                    {truncate(selected.invocation_hash, 24)}
+                  </code>
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => {
+                      void copyHash(selected.invocation_hash);
+                    }}
+                  >
+                    {t('copy')}
+                  </Button>
+                </div>
+              </div>
+            ) : null}
+
+            <div>
+              <div className="text-xs font-medium uppercase tracking-wide text-muted">
+                {t('proposedAction')}
+              </div>
+              <pre className="mt-1 max-h-64 overflow-auto whitespace-pre-wrap break-words rounded-card border border-border bg-surface-2 p-2.5 font-mono text-xs text-text">
+                {proposedText}
+              </pre>
+            </div>
+
+            {selected.status === 'pending' ? (
+              <div className="space-y-3 border-t border-border pt-4">
+                <div className="space-y-1">
+                  <label
+                    htmlFor="approval-decision-reason"
+                    className="block text-xs font-medium text-muted"
+                  >
+                    {t('reasonExisting')}
+                  </label>
+                  <Input
+                    id="approval-decision-reason"
+                    value={reason}
+                    onChange={(event) => setReason(event.target.value)}
+                    placeholder={t('reasonPlaceholder')}
+                    disabled={pendingAction !== null}
+                  />
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <Button
+                    size="sm"
+                    disabled={pendingAction !== null}
+                    loading={pendingAction?.action === 'approve'}
+                    onClick={() => setConfirmAction('approve')}
+                  >
+                    {t('approve')}
+                  </Button>
+                  <Button
+                    variant="danger"
+                    size="sm"
+                    disabled={pendingAction !== null}
+                    loading={pendingAction?.action === 'deny'}
+                    onClick={() => setConfirmAction('deny')}
+                  >
+                    {t('deny')}
+                  </Button>
+                </div>
+              </div>
+            ) : (
+              <div className="border-t border-border pt-4">
+                <div className="text-xs font-medium uppercase tracking-wide text-muted">
+                  {t('reason')}
+                </div>
+                <p className="mt-1 whitespace-pre-wrap break-words text-sm text-text">
+                  {selected.reason || '—'}
+                </p>
+              </div>
+            )}
+          </aside>
+        ) : null}
+      </div>
+
+      <ConfirmDialog
+        open={confirmAction !== null}
+        title={
+          confirmAction === 'deny'
+            ? t('confirmDenyTitle')
+            : t('confirmApproveTitle')
+        }
+        description={
+          confirmAction === 'deny' ? t('confirmDeny') : t('confirmApprove')
+        }
+        confirmLabel={confirmAction === 'deny' ? t('deny') : t('approve')}
+        cancelLabel={t('cancel')}
+        tone={confirmAction === 'deny' ? 'danger' : 'primary'}
+        loading={pendingAction !== null}
+        onConfirm={() => {
+          if (confirmAction) void decide(confirmAction);
+        }}
+        onCancel={() => {
+          if (pendingAction === null) setConfirmAction(null);
+        }}
+      />
     </div>
   );
 }

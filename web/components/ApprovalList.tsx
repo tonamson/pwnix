@@ -5,7 +5,7 @@ import {useLocale, useTranslations} from 'next-intl';
 import {Link} from '@/i18n/navigation';
 import {Badge, Button, Input} from '@/components/ui';
 import {approveApproval, denyApproval} from '@/lib/api';
-import {formatDateTimeLocal, severityTone, statusTone} from '@/lib/format';
+import {formatDateTimeLocal, severityTone, statusTone, truncate} from '@/lib/format';
 import {errorMessage, prettyJSON} from '@/lib/run';
 import type {Approval} from '@/lib/types';
 
@@ -14,6 +14,17 @@ export type ApprovalListProps = {
   onDecided?: () => void | Promise<void>;
   emptyLabel?: string;
   showRunLink?: boolean;
+  /** When provided, cards become selectable buttons for a master/detail layout. */
+  selectable?: boolean;
+  selectedId?: string | null;
+  onSelect?: (approval: Approval) => void;
+};
+
+const RISK_KEYS: Record<string, string> = {
+  low: 'riskLow',
+  medium: 'riskMedium',
+  high: 'riskHigh',
+  critical: 'riskCritical',
 };
 
 export default function ApprovalList({
@@ -21,6 +32,9 @@ export default function ApprovalList({
   onDecided,
   emptyLabel,
   showRunLink = false,
+  selectable,
+  selectedId = null,
+  onSelect,
 }: ApprovalListProps) {
   const t = useTranslations('Approvals');
   const locale = useLocale();
@@ -29,6 +43,8 @@ export default function ApprovalList({
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
 
+  const isSelectable = selectable ?? onSelect !== undefined;
+
   const statusLabels: Record<string, string> = {
     pending: t('statusPending'),
     approved: t('statusApproved'),
@@ -36,6 +52,10 @@ export default function ApprovalList({
     expired: t('statusExpired'),
   };
   const statusText = (status: string) => statusLabels[status] ?? status;
+  const riskText = (risk: string) => {
+    const key = RISK_KEYS[risk.trim().toLowerCase()];
+    return key ? t(key) : risk || '—';
+  };
 
   async function decide(id: string, action: 'approve' | 'deny') {
     setDeciding({id, action});
@@ -68,15 +88,71 @@ export default function ApprovalList({
     return <p className="text-sm text-muted">{emptyLabel ?? t('empty')}</p>;
   }
 
+  if (isSelectable) {
+    return (
+      <ul className="space-y-3" aria-label={t('listAriaLabel')}>
+        {approvals.map((approval) => {
+          const selected = selectedId === approval.id;
+          return (
+            <li key={approval.id}>
+              <button
+                type="button"
+                aria-pressed={selected}
+                onClick={() => onSelect?.(approval)}
+                className={
+                  'w-full space-y-2.5 rounded-card border p-4 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-surface ' +
+                  (selected
+                    ? 'border-primary bg-primary/10'
+                    : 'border-border bg-surface hover:bg-surface-2/60')
+                }
+              >
+                <span className="flex flex-wrap items-start justify-between gap-2">
+                  <span className="min-w-0 break-words text-sm font-semibold text-text">
+                    {approval.description || '—'}
+                  </span>
+                  <span className="flex flex-wrap items-center gap-1.5">
+                    <Badge tone={severityTone(approval.risk)}>
+                      {t('risk')}: {riskText(approval.risk)}
+                    </Badge>
+                    <Badge tone={statusTone(approval.status)}>{statusText(approval.status)}</Badge>
+                  </span>
+                </span>
+                <span className="block space-y-1 text-xs text-muted">
+                  <span className="block break-all font-mono">
+                    {t('id')}: {approval.id || '—'}
+                  </span>
+                  <span className="block">
+                    {t('requestedAt')}: {formatDateTimeLocal(approval.requested_at, locale)}
+                  </span>
+                  {approval.expires_at && !approval.expires_at.startsWith('0001-01-01') ? (
+                    <span className="block">
+                      {t('expiresAt')}: {formatDateTimeLocal(approval.expires_at, locale)}
+                    </span>
+                  ) : null}
+                </span>
+              </button>
+            </li>
+          );
+        })}
+      </ul>
+    );
+  }
+
   return (
     <div className="space-y-3">
       {error && (
-        <p role="alert" className="rounded-card border border-danger/40 bg-danger/10 px-3 py-2 text-sm text-danger">
+        <p
+          role="alert"
+          className="rounded-card border border-danger/40 bg-danger/10 px-3 py-2 text-sm text-danger"
+        >
           {error}
         </p>
       )}
       {notice && (
-        <p role="status" className="rounded-card border border-success/40 bg-success/10 px-3 py-2 text-sm text-success">
+        <p
+          role="status"
+          className="rounded-card border border-success/40 bg-success/10 px-3 py-2 text-sm text-success"
+        >
           {notice}
         </p>
       )}
@@ -95,7 +171,7 @@ export default function ApprovalList({
                 </strong>
                 <div className="flex flex-wrap items-center gap-2">
                   <Badge tone={severityTone(approval.risk)}>
-                    {t('risk')}: {approval.risk || '—'}
+                    {t('risk')}: {riskText(approval.risk)}
                   </Badge>
                   <Badge tone={statusTone(approval.status)}>
                     {t('status')}: {statusText(approval.status)}
@@ -137,6 +213,17 @@ export default function ApprovalList({
                     <dd className="inline font-mono text-text">{approval.tool_invocation_id}</dd>
                   </div>
                 ) : null}
+                {approval.invocation_hash ? (
+                  <div className="min-w-0 break-all">
+                    <dt className="inline">{t('invocationHash')}: </dt>
+                    <dd
+                      className="inline font-mono text-text"
+                      title={approval.invocation_hash}
+                    >
+                      {truncate(approval.invocation_hash, 24)}
+                    </dd>
+                  </div>
+                ) : null}
               </dl>
 
               <div>
@@ -144,7 +231,7 @@ export default function ApprovalList({
                   {t('proposedAction')}
                 </div>
                 <pre className="mt-1 max-h-64 overflow-auto whitespace-pre-wrap break-words rounded-card border border-border bg-surface-2 p-2.5 font-mono text-xs text-text">
-                  {proposed || '—'}
+                  {proposed || approval.proposed_action_json || '—'}
                 </pre>
               </div>
 
@@ -166,7 +253,9 @@ export default function ApprovalList({
                 <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center">
                   <Input
                     value={reasons[approval.id] ?? ''}
-                    onChange={(event) => setReasons({...reasons, [approval.id]: event.target.value})}
+                    onChange={(event) =>
+                      setReasons({...reasons, [approval.id]: event.target.value})
+                    }
                     placeholder={t('reasonPlaceholder')}
                     aria-label={t('reasonExisting')}
                     className="h-9 sm:min-w-56 sm:flex-1"
