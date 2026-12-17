@@ -18,3 +18,16 @@ func TestGenerateAdminToken(t *testing.T) {
 	require.NoError(t, err)
 	require.NotEqual(t, token, other)
 }
+
+func TestProxySecretStoreStablePerEngagement(t *testing.T) {
+	store := &proxySecretStore{}
+	first := store.get("eng-1")
+	require.Len(t, first, proxySecretBytes*2)
+	for _, r := range first {
+		require.Contains(t, "0123456789abcdef", string(r))
+	}
+	require.Equal(t, first, store.get("eng-1"))
+	other := store.get("eng-2")
+	require.Len(t, other, proxySecretBytes*2)
+	require.NotEqual(t, first, other)
+}

@@ -7,18 +7,30 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"path/filepath"
+	"sync"
 	"syscall"
 
+	"rtresearch/internal/agents"
+	"rtresearch/internal/artifacts"
 	"rtresearch/internal/config"
 	"rtresearch/internal/dind"
+	"rtresearch/internal/engine"
+	"rtresearch/internal/gateway"
 	"rtresearch/internal/logging"
+	"rtresearch/internal/providers"
+	"rtresearch/internal/queue"
 	"rtresearch/internal/rtguard"
 	"rtresearch/internal/sandbox"
 	"rtresearch/internal/secrets"
 	"rtresearch/internal/store"
+	"rtresearch/internal/toolexec"
 )
 
-const adminTokenBytes = 32
+const (
+	adminTokenBytes  = 32
+	proxySecretBytes = 32
+)
 
 // workerRuntime holds the provisioned sandbox state for the M3 worker loop.
 type workerRuntime struct {
@@ -32,6 +44,32 @@ type workerRuntime struct {
 // runtime is populated only after provisioning succeeds and before "rtw ready"
 // is logged. The guard admin token lives inside admin (in memory only).
 var runtime *workerRuntime
+
+// proxySecretStore issues one stable random secret per engagement for the
+// lifetime of this worker process. Secrets are kept in memory only and never
+// logged; a generation failure returns "" so toolexec fails closed.
+type proxySecretStore struct {
+	mu      sync.Mutex
+	secrets map[string]string
+}
+
+func (p *proxySecretStore) get(engagementID string) string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.secrets == nil {
+		p.secrets = make(map[string]string)
+	}
+	if secret, ok := p.secrets[engagementID]; ok {
+		return secret
+	}
+	buf := make([]byte, proxySecretBytes)
+	if _, err := rand.Read(buf); err != nil {
+		return ""
+	}
+	secret := hex.EncodeToString(buf)
+	p.secrets[engagementID] = secret
+	return secret
+}
 
 func main() {
 	if err := run(); err != nil {
@@ -57,17 +95,18 @@ func run() error {
 		return err
 	}
 	defer st.Close()
-	if _, err := secrets.LoadOrCreate(cfg.MasterKeyPath); err != nil {
+	sealer, err := secrets.LoadOrCreate(cfg.MasterKeyPath)
+	if err != nil {
 		logger.Error("load master key", "error", err)
 		return err
 	}
 
-	engine, err := dind.New(cfg.DockerHost, nil)
+	dindClient, err := dind.New(cfg.DockerHost, nil)
 	if err != nil {
 		logger.Error("create dind client", "error", err)
 		return err
 	}
-	manager := sandbox.NewManager(engine, cfg.AssetsDir)
+	manager := sandbox.NewManager(dindClient, cfg.AssetsDir)
 	if err := manager.EnsureImages(ctx); err != nil {
 		logger.Error("ensure sandbox images", "error", err)
 		return err
@@ -88,6 +127,28 @@ func run() error {
 		return err
 	}
 
+	q := queue.NewSQLite(st.DB())
+	gwClient := gateway.New(providers.NewRegistry(), st)
+	agentSet := agents.NewSet(gwClient)
+	artStore := &artifacts.Store{Records: st, Dir: filepath.Join(cfg.DataDir, "artifacts")}
+	proxySecrets := &proxySecretStore{}
+	tools := &toolexec.Executor{
+		Store:       st,
+		Artifacts:   artStore,
+		Sandbox:     manager,
+		Guard:       adminClient,
+		ProxySecret: proxySecrets.get,
+	}
+	router := &engine.StoreRouter{Store: st, Sealer: sealer}
+	eng := engine.New(engine.Config{
+		Store:    st,
+		Queue:    q,
+		Agents:   agentSet,
+		Tools:    tools,
+		Router:   router,
+		WorkerID: cfg.WorkerID,
+	})
+
 	runtime = &workerRuntime{
 		cfg:     cfg,
 		store:   st,
@@ -97,8 +158,29 @@ func run() error {
 	}
 	logger.Info("rtguard ready", "admin_url", guard.AdminURL, "container_id", guard.ContainerID)
 	logger.Info("rtw ready", "worker_id", cfg.WorkerID)
-	<-ctx.Done()
-	logger.Info("rtw stopping", "worker_id", cfg.WorkerID)
+
+	loop := engine.NewWorkerLoop(eng, logger)
+	loopErr := make(chan error, 1)
+	go func() {
+		loopErr <- loop.Run(ctx)
+	}()
+	var runErr error
+	received := false
+	select {
+	case runErr = <-loopErr:
+		received = true
+	case <-ctx.Done():
+	}
+	if ctx.Err() != nil {
+		logger.Info("rtw stopping", "worker_id", cfg.WorkerID)
+	}
+	if !received {
+		runErr = <-loopErr
+	}
+	if runErr != nil {
+		logger.Error("worker loop stopped", "error", runErr)
+		return runErr
+	}
 	return nil
 }
 
