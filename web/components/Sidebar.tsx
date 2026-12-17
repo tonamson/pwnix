@@ -55,7 +55,7 @@ export const NAV_GROUPS: NavGroup[] = [
     items: [
       {href: '/providers', labelKey: 'providers', icon: 'providers'},
       {
-        href: '/settings/rate-limits',
+        href: '/settings/general',
         labelKey: 'settings',
         icon: 'settings',
         matchPrefix: '/settings',

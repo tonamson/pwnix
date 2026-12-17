@@ -1,32 +1,46 @@
 'use client';
 
-import {useCallback, useEffect, useState} from 'react';
-import {useTranslations} from 'next-intl';
-import {apiFetch} from '@/lib/api';
+import {useCallback, useEffect, useState, type FormEvent} from 'react';
+import {useLocale, useTranslations} from 'next-intl';
+import {
+  Badge,
+  Button,
+  Card,
+  CardContent,
+  CardHeader,
+  CardTitle,
+  ConfirmDialog,
+  EmptyState,
+  ErrorState,
+  Input,
+  Modal,
+  Skeleton,
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+  Textarea,
+  useToast,
+} from '@/components/ui';
+import {
+  createRateLimitRule,
+  deleteRateLimitRule,
+  getRateLimitSettings,
+  listRateLimitRules,
+  updateRateLimitRule,
+  updateRateLimitSettings,
+} from '@/lib/api';
+import {formatDateTimeLocal} from '@/lib/format';
+import {errorMessage} from '@/lib/run';
 import {useToken} from '@/lib/token';
-
-type RateLimitSettings = {
-  default_requests_per_minute: number;
-  default_burst: number;
-  default_max_concurrent: number;
-  default_dns_queries_per_minute: number;
-  default_max_requests_per_run_per_domain: number;
-  updated_at: string;
-  updated_by: string;
-};
-
-type RateLimitRule = {
-  id: string;
-  pattern: string;
-  requests_per_minute: number;
-  burst: number;
-  max_concurrent: number;
-  dns_queries_per_minute: number;
-  max_requests_per_run_per_domain: number;
-  enabled: boolean;
-  note: string;
-  updated_at: string;
-};
+import type {
+  RateLimitRule,
+  RateLimitRuleInput,
+  RateLimitSettings,
+  RateLimitSettingsInput,
+} from '@/lib/types';
 
 type SettingsForm = {
   default_requests_per_minute: string;
@@ -72,7 +86,9 @@ function settingsToForm(settings: RateLimitSettings): SettingsForm {
     default_burst: String(settings.default_burst ?? 0),
     default_max_concurrent: String(settings.default_max_concurrent ?? 0),
     default_dns_queries_per_minute: String(settings.default_dns_queries_per_minute ?? 0),
-    default_max_requests_per_run_per_domain: String(settings.default_max_requests_per_run_per_domain ?? 0),
+    default_max_requests_per_run_per_domain: String(
+      settings.default_max_requests_per_run_per_domain ?? 0,
+    ),
   };
 }
 
@@ -89,351 +105,687 @@ function ruleToForm(rule: RateLimitRule): RuleForm {
   };
 }
 
-function intValue(value: string): number {
-  const parsed = Number(value);
-  return Number.isFinite(parsed) ? Math.trunc(parsed) : 0;
+function parseWholeNumber(value: string): number | null {
+  const trimmed = value.trim();
+  if (!/^-?\d+$/.test(trimmed)) return null;
+  const parsed = Number(trimmed);
+  return Number.isSafeInteger(parsed) ? parsed : null;
+}
+
+function positive(value: string): number | null {
+  const parsed = parseWholeNumber(value);
+  return parsed !== null && parsed >= 1 ? parsed : null;
+}
+
+function nonNegative(value: string): number | null {
+  const parsed = parseWholeNumber(value);
+  return parsed !== null && parsed >= 0 ? parsed : null;
+}
+
+function RateLimitsSkeleton({label}: {label: string}) {
+  return (
+    <div className="space-y-4" aria-busy="true">
+      <p role="status" className="sr-only">
+        {label}
+      </p>
+      <Skeleton className="h-64" />
+      <Skeleton className="h-56" />
+    </div>
+  );
 }
 
 export default function RateLimitsClient() {
   const t = useTranslations('RateLimits');
+  const locale = useLocale();
   const {token, ready} = useToken();
+  const {toast} = useToast();
+
   const [settingsForm, setSettingsForm] = useState<SettingsForm>(EMPTY_SETTINGS_FORM);
+  const [settingsMeta, setSettingsMeta] = useState<{updated_at: string; updated_by: string} | null>(
+    null,
+  );
+  const [settingsError, setSettingsError] = useState('');
+  const [savingSettings, setSavingSettings] = useState(false);
   const [rules, setRules] = useState<RateLimitRule[]>([]);
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState('');
-  const [notice, setNotice] = useState('');
-  const [savingSettings, setSavingSettings] = useState(false);
-  const [ruleForm, setRuleForm] = useState<RuleForm>(EMPTY_RULE_FORM);
+  const [loaded, setLoaded] = useState(false);
+  const [loadError, setLoadError] = useState('');
+  const [retryTick, setRetryTick] = useState(0);
+
+  const [ruleModalOpen, setRuleModalOpen] = useState(false);
   const [editingRuleId, setEditingRuleId] = useState<string | null>(null);
+  const [ruleForm, setRuleForm] = useState<RuleForm>(EMPTY_RULE_FORM);
+  const [ruleError, setRuleError] = useState('');
   const [savingRule, setSavingRule] = useState(false);
-
-  const refreshRules = useCallback(async () => {
-    if (!token) {
-      setRules([]);
-      return;
-    }
-    try {
-      const body = await apiFetch<{data: RateLimitRule[]}>('/api/v1/settings/rate-limits/rules');
-      setRules(body.data ?? []);
-    } catch (err) {
-      setError((err as Error).message);
-    }
-  }, [token]);
-
-  const loadAll = useCallback(async () => {
-    if (!token) {
-      setRules([]);
-      return;
-    }
-    setLoading(true);
-    try {
-      const [settings, ruleBody] = await Promise.all([
-        apiFetch<RateLimitSettings>('/api/v1/settings/rate-limits'),
-        apiFetch<{data: RateLimitRule[]}>('/api/v1/settings/rate-limits/rules'),
-      ]);
-      setSettingsForm(settingsToForm(settings));
-      setRules(ruleBody.data ?? []);
-      setError('');
-    } catch (err) {
-      setError((err as Error).message);
-    } finally {
-      setLoading(false);
-    }
-  }, [token]);
+  const [deletingRule, setDeletingRule] = useState<RateLimitRule | null>(null);
+  const [deletePending, setDeletePending] = useState(false);
 
   useEffect(() => {
     if (!ready) return;
-    void loadAll();
-  }, [ready, loadAll]);
+    if (!token) {
+      setRules([]);
+      setLoading(false);
+      setLoaded(false);
+      setLoadError('');
+      return;
+    }
+    const controller = new AbortController();
+    const {signal} = controller;
+    async function load() {
+      setLoading(true);
+      setLoadError('');
+      try {
+        const [settings, ruleList] = await Promise.all([
+          getRateLimitSettings({signal}),
+          listRateLimitRules({signal}),
+        ]);
+        if (signal.aborted) return;
+        setSettingsForm(settingsToForm(settings));
+        setSettingsMeta({updated_at: settings.updated_at, updated_by: settings.updated_by});
+        setRules(ruleList);
+        setLoaded(true);
+      } catch (err) {
+        if (signal.aborted) return;
+        if (typeof err === 'object' && err !== null && (err as {name?: unknown}).name === 'AbortError') {
+          return;
+        }
+        setLoadError(errorMessage(err));
+        setLoaded(true);
+      } finally {
+        if (!signal.aborted) setLoading(false);
+      }
+    }
+    void load();
+    return () => controller.abort();
+  }, [ready, token, retryTick]);
 
-  async function saveSettings(event: React.FormEvent) {
+  const refreshRules = useCallback(async () => {
+    const ruleList = await listRateLimitRules();
+    setRules(ruleList);
+  }, []);
+
+  async function saveSettings(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    const payload: RateLimitSettingsInput = {
+      default_requests_per_minute: positive(settingsForm.default_requests_per_minute) ?? -1,
+      default_burst: positive(settingsForm.default_burst) ?? -1,
+      default_max_concurrent: positive(settingsForm.default_max_concurrent) ?? -1,
+      default_dns_queries_per_minute:
+        nonNegative(settingsForm.default_dns_queries_per_minute) ?? -1,
+      default_max_requests_per_run_per_domain:
+        nonNegative(settingsForm.default_max_requests_per_run_per_domain) ?? -1,
+    };
+    if (
+      payload.default_requests_per_minute < 1 ||
+      payload.default_burst < 1 ||
+      payload.default_max_concurrent < 1
+    ) {
+      setSettingsError(t('positiveInteger'));
+      return;
+    }
+    if (
+      payload.default_dns_queries_per_minute < 0 ||
+      payload.default_max_requests_per_run_per_domain < 0
+    ) {
+      setSettingsError(t('nonNegativeInteger'));
+      return;
+    }
+    setSettingsError('');
     setSavingSettings(true);
     try {
-      const saved = await apiFetch<RateLimitSettings>('/api/v1/settings/rate-limits', {
-        method: 'PUT',
-        body: JSON.stringify({
-          default_requests_per_minute: intValue(settingsForm.default_requests_per_minute),
-          default_burst: intValue(settingsForm.default_burst),
-          default_max_concurrent: intValue(settingsForm.default_max_concurrent),
-          default_dns_queries_per_minute: intValue(settingsForm.default_dns_queries_per_minute),
-          default_max_requests_per_run_per_domain: intValue(settingsForm.default_max_requests_per_run_per_domain),
-        }),
-      });
+      const saved = await updateRateLimitSettings(payload);
       setSettingsForm(settingsToForm(saved));
-      setError('');
-      setNotice(t('saved'));
+      setSettingsMeta({updated_at: saved.updated_at, updated_by: saved.updated_by});
+      toast({title: t('saved'), tone: 'success'});
     } catch (err) {
-      setNotice('');
-      setError((err as Error).message);
+      const message = errorMessage(err);
+      setSettingsError(message);
+      toast({title: t('saveError'), description: message, tone: 'danger'});
     } finally {
       setSavingSettings(false);
     }
   }
 
-  async function submitRule(event: React.FormEvent) {
+  function openAddRule() {
+    setEditingRuleId(null);
+    setRuleForm(EMPTY_RULE_FORM);
+    setRuleError('');
+    setRuleModalOpen(true);
+  }
+
+  function openEditRule(rule: RateLimitRule) {
+    setEditingRuleId(rule.id);
+    setRuleForm(ruleToForm(rule));
+    setRuleError('');
+    setRuleModalOpen(true);
+  }
+
+  function closeRuleModal() {
+    if (savingRule) return;
+    setRuleModalOpen(false);
+    setEditingRuleId(null);
+    setRuleForm(EMPTY_RULE_FORM);
+    setRuleError('');
+  }
+
+  async function submitRule(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    const pattern = ruleForm.pattern.trim();
+    if (pattern === '') {
+      setRuleError(t('patternRequired'));
+      return;
+    }
+    if (/\s/.test(pattern)) {
+      setRuleError(t('patternWhitespace'));
+      return;
+    }
+    const rpm = positive(ruleForm.requests_per_minute);
+    const burst = positive(ruleForm.burst);
+    const maxConcurrent = positive(ruleForm.max_concurrent);
+    const dnsPerMinute = nonNegative(ruleForm.dns_queries_per_minute);
+    const maxPerDomain = nonNegative(ruleForm.max_requests_per_run_per_domain);
+    if (rpm === null || burst === null || maxConcurrent === null) {
+      setRuleError(t('positiveInteger'));
+      return;
+    }
+    if (dnsPerMinute === null || maxPerDomain === null) {
+      setRuleError(t('nonNegativeInteger'));
+      return;
+    }
+    const payload: RateLimitRuleInput = {
+      pattern,
+      requests_per_minute: rpm,
+      burst,
+      max_concurrent: maxConcurrent,
+      dns_queries_per_minute: dnsPerMinute,
+      max_requests_per_run_per_domain: maxPerDomain,
+      enabled: ruleForm.enabled,
+      note: ruleForm.note,
+    };
+    setRuleError('');
     setSavingRule(true);
     try {
-      const payload = {
-        pattern: ruleForm.pattern,
-        requests_per_minute: intValue(ruleForm.requests_per_minute),
-        burst: intValue(ruleForm.burst),
-        max_concurrent: intValue(ruleForm.max_concurrent),
-        dns_queries_per_minute: intValue(ruleForm.dns_queries_per_minute),
-        max_requests_per_run_per_domain: intValue(ruleForm.max_requests_per_run_per_domain),
-        enabled: ruleForm.enabled,
-        note: ruleForm.note,
-      };
       if (editingRuleId) {
-        await apiFetch(`/api/v1/settings/rate-limits/rules/${encodeURIComponent(editingRuleId)}`, {
-          method: 'PUT',
-          body: JSON.stringify(payload),
-        });
-        setNotice(t('updated'));
+        await updateRateLimitRule(editingRuleId, payload);
+        toast({title: t('updated'), tone: 'success'});
       } else {
-        await apiFetch('/api/v1/settings/rate-limits/rules', {
-          method: 'POST',
-          body: JSON.stringify(payload),
-        });
-        setNotice(t('created'));
+        await createRateLimitRule(payload);
+        toast({title: t('created'), tone: 'success'});
       }
-      setRuleForm(EMPTY_RULE_FORM);
+      setRuleModalOpen(false);
       setEditingRuleId(null);
-      setError('');
+      setRuleForm(EMPTY_RULE_FORM);
       await refreshRules();
     } catch (err) {
-      setNotice('');
-      setError((err as Error).message);
+      const message = errorMessage(err);
+      setRuleError(message);
+      toast({title: t('ruleSaveError'), description: message, tone: 'danger'});
     } finally {
       setSavingRule(false);
     }
   }
 
-  function startEdit(rule: RateLimitRule) {
-    setEditingRuleId(rule.id);
-    setRuleForm(ruleToForm(rule));
-  }
-
-  function cancelEdit() {
-    setEditingRuleId(null);
-    setRuleForm(EMPTY_RULE_FORM);
-  }
-
-  async function deleteRule(id: string) {
-    if (typeof window !== 'undefined' && !window.confirm(t('confirmDelete'))) return;
+  async function confirmDeleteRule() {
+    const target = deletingRule;
+    if (!target) return;
+    setDeletePending(true);
     try {
-      await apiFetch(`/api/v1/settings/rate-limits/rules/${encodeURIComponent(id)}`, {method: 'DELETE'});
-      if (editingRuleId === id) cancelEdit();
-      setNotice(t('deleted'));
-      setError('');
+      await deleteRateLimitRule(target.id);
+      if (editingRuleId === target.id) {
+        setRuleModalOpen(false);
+        setEditingRuleId(null);
+        setRuleForm(EMPTY_RULE_FORM);
+      }
+      setDeletingRule(null);
+      toast({title: t('deleted'), tone: 'success'});
       await refreshRules();
     } catch (err) {
-      setNotice('');
-      setError((err as Error).message);
+      const message = errorMessage(err);
+      toast({title: t('ruleDeleteError'), description: message, tone: 'danger'});
+    } finally {
+      setDeletePending(false);
     }
   }
 
+  const header = (
+    <header className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+      <div className="space-y-1">
+        <h2 className="text-lg font-semibold text-text">{t('title')}</h2>
+        <p className="text-sm text-muted">{t('subtitle')}</p>
+      </div>
+      {ready && token ? (
+        <Button
+          variant="secondary"
+          size="sm"
+          loading={loading}
+          onClick={() => setRetryTick((value) => value + 1)}
+        >
+          {t('refresh')}
+        </Button>
+      ) : null}
+    </header>
+  );
+
+  if (!ready) {
+    return (
+      <div className="space-y-6">
+        {header}
+        <RateLimitsSkeleton label={t('loading')} />
+      </div>
+    );
+  }
+
+  if (!token) {
+    return (
+      <div className="space-y-6">
+        {header}
+        <EmptyState title={t('tokenRequiredTitle')} description={t('tokenRequired')} />
+      </div>
+    );
+  }
+
   return (
-    <div style={{maxWidth: 1100, margin: '0 auto', padding: 24}}>
-      <header>
-        <h1>{t('title')}</h1>
-      </header>
+    <div className="space-y-6">
+      {header}
 
-      {error && (
-        <p role="alert" style={{color: '#ff9c9c'}}>
-          {error}
-        </p>
+      {loadError ? (
+        <ErrorState
+          title={t('loadErrorTitle')}
+          message={loadError}
+          onRetry={() => setRetryTick((value) => value + 1)}
+          retryLabel={t('retry')}
+        />
+      ) : !loaded || (loading && rules.length === 0 && !settingsMeta) ? (
+        <RateLimitsSkeleton label={t('loading')} />
+      ) : (
+        <>
+          <Card>
+            <CardHeader>
+              <CardTitle>{t('defaultsTitle')}</CardTitle>
+              <p className="text-xs text-muted">{t('defaultsHint')}</p>
+              {settingsMeta ? (
+                <p className="text-xs text-muted">
+                  {t('updatedMeta', {
+                    time: formatDateTimeLocal(settingsMeta.updated_at, locale),
+                    by: settingsMeta.updated_by || '—',
+                  })}
+                </p>
+              ) : null}
+            </CardHeader>
+            <CardContent>
+              <form className="space-y-4" onSubmit={saveSettings}>
+                <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
+                  <div className="space-y-1">
+                    <label
+                      htmlFor="rate-default-rpm"
+                      className="block text-xs font-medium text-muted"
+                    >
+                      {t('defaultRequestsPerMinute')}
+                    </label>
+                    <Input
+                      id="rate-default-rpm"
+                      type="number"
+                      min={1}
+                      step={1}
+                      required
+                      value={settingsForm.default_requests_per_minute}
+                      onChange={(event) =>
+                        setSettingsForm({
+                          ...settingsForm,
+                          default_requests_per_minute: event.target.value,
+                        })
+                      }
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label
+                      htmlFor="rate-default-burst"
+                      className="block text-xs font-medium text-muted"
+                    >
+                      {t('defaultBurst')}
+                    </label>
+                    <Input
+                      id="rate-default-burst"
+                      type="number"
+                      min={1}
+                      step={1}
+                      required
+                      value={settingsForm.default_burst}
+                      onChange={(event) =>
+                        setSettingsForm({...settingsForm, default_burst: event.target.value})
+                      }
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label
+                      htmlFor="rate-default-concurrent"
+                      className="block text-xs font-medium text-muted"
+                    >
+                      {t('defaultMaxConcurrent')}
+                    </label>
+                    <Input
+                      id="rate-default-concurrent"
+                      type="number"
+                      min={1}
+                      step={1}
+                      required
+                      value={settingsForm.default_max_concurrent}
+                      onChange={(event) =>
+                        setSettingsForm({
+                          ...settingsForm,
+                          default_max_concurrent: event.target.value,
+                        })
+                      }
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label
+                      htmlFor="rate-default-dns"
+                      className="block text-xs font-medium text-muted"
+                    >
+                      {t('defaultDNSQueriesPerMinute')}
+                    </label>
+                    <Input
+                      id="rate-default-dns"
+                      type="number"
+                      min={0}
+                      step={1}
+                      required
+                      value={settingsForm.default_dns_queries_per_minute}
+                      onChange={(event) =>
+                        setSettingsForm({
+                          ...settingsForm,
+                          default_dns_queries_per_minute: event.target.value,
+                        })
+                      }
+                    />
+                  </div>
+                  <div className="space-y-1 sm:col-span-2">
+                    <label
+                      htmlFor="rate-default-run-domain"
+                      className="block text-xs font-medium text-muted"
+                    >
+                      {t('defaultMaxRequestsPerRunPerDomain')}
+                    </label>
+                    <Input
+                      id="rate-default-run-domain"
+                      type="number"
+                      min={0}
+                      step={1}
+                      required
+                      value={settingsForm.default_max_requests_per_run_per_domain}
+                      onChange={(event) =>
+                        setSettingsForm({
+                          ...settingsForm,
+                          default_max_requests_per_run_per_domain: event.target.value,
+                        })
+                      }
+                    />
+                    <p className="text-xs text-muted">{t('unlimitedHint')}</p>
+                  </div>
+                </div>
+                {settingsError ? (
+                  <p role="alert" className="text-sm text-danger">
+                    {settingsError}
+                  </p>
+                ) : null}
+                <div>
+                  <Button type="submit" size="sm" loading={savingSettings}>
+                    {t('saveDefaults')}
+                  </Button>
+                </div>
+              </form>
+            </CardContent>
+          </Card>
+
+          <Card>
+            <CardHeader>
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div className="space-y-1">
+                  <CardTitle>{t('rulesTitle')}</CardTitle>
+                  <p className="text-xs text-muted">{t('rulesHint')}</p>
+                </div>
+                <Button size="sm" onClick={openAddRule}>
+                  {t('addRule')}
+                </Button>
+              </div>
+            </CardHeader>
+            <CardContent>
+              {rules.length === 0 ? (
+                <EmptyState
+                  title={t('empty')}
+                  description={t('emptyHint')}
+                  action={
+                    <Button size="sm" onClick={openAddRule}>
+                      {t('addRule')}
+                    </Button>
+                  }
+                  className="py-8"
+                />
+              ) : (
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>{t('pattern')}</TableHead>
+                      <TableHead className="text-right">{t('requestsPerMinute')}</TableHead>
+                      <TableHead className="text-right">{t('burst')}</TableHead>
+                      <TableHead className="text-right">{t('maxConcurrent')}</TableHead>
+                      <TableHead className="text-right">{t('dnsQueriesPerMinute')}</TableHead>
+                      <TableHead className="text-right">{t('maxRequestsPerRunPerDomain')}</TableHead>
+                      <TableHead>{t('status')}</TableHead>
+                      <TableHead>{t('note')}</TableHead>
+                      <TableHead>{t('actions')}</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {rules.map((rule) => (
+                      <TableRow key={rule.id}>
+                        <TableCell className="break-all font-mono text-xs">{rule.pattern}</TableCell>
+                        <TableCell className="text-right tabular-nums">
+                          {rule.requests_per_minute}
+                        </TableCell>
+                        <TableCell className="text-right tabular-nums">{rule.burst}</TableCell>
+                        <TableCell className="text-right tabular-nums">
+                          {rule.max_concurrent}
+                        </TableCell>
+                        <TableCell className="text-right tabular-nums">
+                          {rule.dns_queries_per_minute}
+                        </TableCell>
+                        <TableCell className="text-right tabular-nums">
+                          {rule.max_requests_per_run_per_domain}
+                        </TableCell>
+                        <TableCell>
+                          <Badge tone={rule.enabled ? 'success' : 'neutral'}>
+                            {rule.enabled ? t('enabled') : t('disabled')}
+                          </Badge>
+                        </TableCell>
+                        <TableCell className="max-w-xs break-words text-xs text-muted">
+                          {rule.note || '—'}
+                        </TableCell>
+                        <TableCell>
+                          <div className="flex flex-wrap gap-1.5">
+                            <Button variant="secondary" size="sm" onClick={() => openEditRule(rule)}>
+                              {t('edit')}
+                            </Button>
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              className="text-danger hover:bg-danger/10"
+                              onClick={() => setDeletingRule(rule)}
+                            >
+                              {t('delete')}
+                            </Button>
+                          </div>
+                        </TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              )}
+            </CardContent>
+          </Card>
+        </>
       )}
-      {notice && (
-        <p role="status" style={{color: '#9fe3a8'}}>
-          {notice}
-        </p>
-      )}
-      {ready && !token && <p>{t('tokenRequired')}</p>}
-      {loading && <p>{t('loading')}</p>}
 
-      <section style={{marginBottom: 32}}>
-        <h2>{t('defaultsTitle')}</h2>
-        <form onSubmit={saveSettings} style={{display: 'grid', gap: 8, maxWidth: 520}}>
-          <label>
-            {t('defaultRequestsPerMinute')}{' '}
-            <input
-              type="number"
-              min={1}
-              required
-              value={settingsForm.default_requests_per_minute}
-              onChange={(e) => setSettingsForm({...settingsForm, default_requests_per_minute: e.target.value})}
-            />
-          </label>
-          <label>
-            {t('defaultBurst')}{' '}
-            <input
-              type="number"
-              min={1}
-              required
-              value={settingsForm.default_burst}
-              onChange={(e) => setSettingsForm({...settingsForm, default_burst: e.target.value})}
-            />
-          </label>
-          <label>
-            {t('defaultMaxConcurrent')}{' '}
-            <input
-              type="number"
-              min={1}
-              required
-              value={settingsForm.default_max_concurrent}
-              onChange={(e) => setSettingsForm({...settingsForm, default_max_concurrent: e.target.value})}
-            />
-          </label>
-          <label>
-            {t('defaultDNSQueriesPerMinute')}{' '}
-            <input
-              type="number"
-              min={0}
-              required
-              value={settingsForm.default_dns_queries_per_minute}
-              onChange={(e) => setSettingsForm({...settingsForm, default_dns_queries_per_minute: e.target.value})}
-            />
-          </label>
-          <label>
-            {t('defaultMaxRequestsPerRunPerDomain')}{' '}
-            <input
-              type="number"
-              min={0}
-              required
-              value={settingsForm.default_max_requests_per_run_per_domain}
-              onChange={(e) =>
-                setSettingsForm({...settingsForm, default_max_requests_per_run_per_domain: e.target.value})
-              }
-            />
-          </label>
-          <button type="submit" disabled={savingSettings || !token}>
-            {t('saveDefaults')}
-          </button>
-        </form>
-      </section>
-
-      <section>
-        <h2>{t('rulesTitle')}</h2>
-        {rules.length === 0 && !loading ? (
-          <p>{t('empty')}</p>
-        ) : (
-          <table style={{width: '100%', borderCollapse: 'collapse'}}>
-            <thead>
-              <tr>
-                <th align="left">{t('pattern')}</th>
-                <th align="left">{t('requestsPerMinute')}</th>
-                <th align="left">{t('burst')}</th>
-                <th align="left">{t('maxConcurrent')}</th>
-                <th align="left">{t('dnsQueriesPerMinute')}</th>
-                <th align="left">{t('maxRequestsPerRunPerDomain')}</th>
-                <th align="left">{t('enabled')}</th>
-                <th align="left">{t('note')}</th>
-                <th />
-              </tr>
-            </thead>
-            <tbody>
-              {rules.map((rule) => (
-                <tr key={rule.id}>
-                  <td>{rule.pattern}</td>
-                  <td>{rule.requests_per_minute}</td>
-                  <td>{rule.burst}</td>
-                  <td>{rule.max_concurrent}</td>
-                  <td>{rule.dns_queries_per_minute}</td>
-                  <td>{rule.max_requests_per_run_per_domain}</td>
-                  <td>{rule.enabled ? t('enabled') : '—'}</td>
-                  <td>{rule.note || '—'}</td>
-                  <td>
-                    <button type="button" onClick={() => startEdit(rule)}>
-                      {t('edit')}
-                    </button>{' '}
-                    <button type="button" onClick={() => deleteRule(rule.id)}>
-                      {t('delete')}
-                    </button>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        )}
-
-        <h3>{editingRuleId ? t('updateRule') : t('addRule')}</h3>
-        <form onSubmit={submitRule} style={{display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: 8, maxWidth: 900}}>
-          <input
-            value={ruleForm.pattern}
-            onChange={(e) => setRuleForm({...ruleForm, pattern: e.target.value})}
-            placeholder={t('pattern')}
-            aria-label={t('pattern')}
-            required
-          />
-          <input
-            type="number"
-            min={1}
-            required
-            value={ruleForm.requests_per_minute}
-            onChange={(e) => setRuleForm({...ruleForm, requests_per_minute: e.target.value})}
-            placeholder={t('requestsPerMinute')}
-            aria-label={t('requestsPerMinute')}
-          />
-          <input
-            type="number"
-            min={1}
-            required
-            value={ruleForm.burst}
-            onChange={(e) => setRuleForm({...ruleForm, burst: e.target.value})}
-            placeholder={t('burst')}
-            aria-label={t('burst')}
-          />
-          <input
-            type="number"
-            min={1}
-            required
-            value={ruleForm.max_concurrent}
-            onChange={(e) => setRuleForm({...ruleForm, max_concurrent: e.target.value})}
-            placeholder={t('maxConcurrent')}
-            aria-label={t('maxConcurrent')}
-          />
-          <input
-            type="number"
-            min={0}
-            value={ruleForm.dns_queries_per_minute}
-            onChange={(e) => setRuleForm({...ruleForm, dns_queries_per_minute: e.target.value})}
-            placeholder={t('dnsQueriesPerMinute')}
-            aria-label={t('dnsQueriesPerMinute')}
-          />
-          <input
-            type="number"
-            min={0}
-            value={ruleForm.max_requests_per_run_per_domain}
-            onChange={(e) => setRuleForm({...ruleForm, max_requests_per_run_per_domain: e.target.value})}
-            placeholder={t('maxRequestsPerRunPerDomain')}
-            aria-label={t('maxRequestsPerRunPerDomain')}
-          />
-          <label>
-            <input
-              type="checkbox"
-              checked={ruleForm.enabled}
-              onChange={(e) => setRuleForm({...ruleForm, enabled: e.target.checked})}
-            />{' '}
-            {t('enabled')}
-          </label>
-          <input
-            value={ruleForm.note}
-            onChange={(e) => setRuleForm({...ruleForm, note: e.target.value})}
-            placeholder={t('note')}
-            aria-label={t('note')}
-          />
-          <button type="submit" disabled={savingRule || !token}>
-            {editingRuleId ? t('updateRule') : t('addRule')}
-          </button>
-          {editingRuleId && (
-            <button type="button" onClick={cancelEdit}>
+      <Modal
+        open={ruleModalOpen}
+        onClose={closeRuleModal}
+        title={editingRuleId ? t('editRuleTitle') : t('addRuleTitle')}
+        description={t('ruleFormHint')}
+        size="lg"
+        closeLabel={t('close')}
+        footer={
+          <>
+            <Button variant="secondary" onClick={closeRuleModal} disabled={savingRule}>
               {t('cancel')}
-            </button>
-          )}
+            </Button>
+            <Button type="submit" form="rate-limit-rule-form" loading={savingRule}>
+              {editingRuleId ? t('updateRule') : t('addRule')}
+            </Button>
+          </>
+        }
+      >
+        <form id="rate-limit-rule-form" className="space-y-4" onSubmit={submitRule}>
+          <div className="space-y-1">
+            <label htmlFor="rule-pattern" className="block text-xs font-medium text-muted">
+              {t('pattern')}
+            </label>
+            <Input
+              id="rule-pattern"
+              value={ruleForm.pattern}
+              onChange={(event) => setRuleForm({...ruleForm, pattern: event.target.value})}
+              placeholder={t('patternPlaceholder')}
+              required
+            />
+          </div>
+          <div className="grid gap-4 sm:grid-cols-2">
+            <div className="space-y-1">
+              <label htmlFor="rule-rpm" className="block text-xs font-medium text-muted">
+                {t('requestsPerMinute')}
+              </label>
+              <Input
+                id="rule-rpm"
+                type="number"
+                min={1}
+                step={1}
+                required
+                value={ruleForm.requests_per_minute}
+                onChange={(event) =>
+                  setRuleForm({...ruleForm, requests_per_minute: event.target.value})
+                }
+              />
+            </div>
+            <div className="space-y-1">
+              <label htmlFor="rule-burst" className="block text-xs font-medium text-muted">
+                {t('burst')}
+              </label>
+              <Input
+                id="rule-burst"
+                type="number"
+                min={1}
+                step={1}
+                required
+                value={ruleForm.burst}
+                onChange={(event) => setRuleForm({...ruleForm, burst: event.target.value})}
+              />
+            </div>
+            <div className="space-y-1">
+              <label htmlFor="rule-concurrent" className="block text-xs font-medium text-muted">
+                {t('maxConcurrent')}
+              </label>
+              <Input
+                id="rule-concurrent"
+                type="number"
+                min={1}
+                step={1}
+                required
+                value={ruleForm.max_concurrent}
+                onChange={(event) => setRuleForm({...ruleForm, max_concurrent: event.target.value})}
+              />
+            </div>
+            <div className="space-y-1">
+              <label htmlFor="rule-dns" className="block text-xs font-medium text-muted">
+                {t('dnsQueriesPerMinute')}
+              </label>
+              <Input
+                id="rule-dns"
+                type="number"
+                min={0}
+                step={1}
+                required
+                value={ruleForm.dns_queries_per_minute}
+                onChange={(event) =>
+                  setRuleForm({...ruleForm, dns_queries_per_minute: event.target.value})
+                }
+              />
+            </div>
+            <div className="space-y-1 sm:col-span-2">
+              <label htmlFor="rule-run-domain" className="block text-xs font-medium text-muted">
+                {t('maxRequestsPerRunPerDomain')}
+              </label>
+              <Input
+                id="rule-run-domain"
+                type="number"
+                min={0}
+                step={1}
+                required
+                value={ruleForm.max_requests_per_run_per_domain}
+                onChange={(event) =>
+                  setRuleForm({...ruleForm, max_requests_per_run_per_domain: event.target.value})
+                }
+              />
+              <p className="text-xs text-muted">{t('unlimitedHint')}</p>
+            </div>
+          </div>
+          <div className="flex items-center gap-2">
+            <input
+              id="rule-enabled"
+              type="checkbox"
+              className="h-4 w-4 rounded border-border"
+              checked={ruleForm.enabled}
+              onChange={(event) => setRuleForm({...ruleForm, enabled: event.target.checked})}
+            />
+            <label htmlFor="rule-enabled" className="text-sm text-text">
+              {t('enabled')}
+            </label>
+          </div>
+          <div className="space-y-1">
+            <label htmlFor="rule-note" className="block text-xs font-medium text-muted">
+              {t('note')}
+            </label>
+            <Textarea
+              id="rule-note"
+              value={ruleForm.note}
+              onChange={(event) => setRuleForm({...ruleForm, note: event.target.value})}
+              placeholder={t('notePlaceholder')}
+            />
+          </div>
+          {ruleError ? (
+            <p role="alert" className="text-sm text-danger">
+              {ruleError}
+            </p>
+          ) : null}
         </form>
-      </section>
+      </Modal>
+
+      <ConfirmDialog
+        open={deletingRule !== null}
+        title={t('confirmDeleteTitle')}
+        description={
+          deletingRule
+            ? t('confirmDeleteDescription', {pattern: deletingRule.pattern})
+            : undefined
+        }
+        confirmLabel={t('delete')}
+        cancelLabel={t('cancel')}
+        loading={deletePending}
+        onConfirm={() => void confirmDeleteRule()}
+        onCancel={() => {
+          if (!deletePending) setDeletingRule(null);
+        }}
+      >
+        <p className="text-sm text-muted">{t('confirmDelete')}</p>
+      </ConfirmDialog>
     </div>
   );
 }

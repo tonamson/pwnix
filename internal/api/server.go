@@ -117,6 +117,7 @@ func New(deps Deps) *Server {
 			pr.Post("/{id}/deny", s.denyApproval)
 		})
 		pr.Get("/api/v1/tools", s.listTools)
+		pr.Get("/api/v1/logs/events", s.listLogEvents)
 		pr.Route("/api/v1/artifacts", func(pr chi.Router) {
 			pr.Get("/{id}", s.getArtifact)
 			pr.Get("/{id}/content", s.getArtifactContent)
