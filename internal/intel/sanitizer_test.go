@@ -1,0 +1,167 @@
+package intel
+
+import (
+	"errors"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+
+	"rtresearch/internal/domain"
+)
+
+func scopeRule(typ domain.ScopeRuleType, value string) domain.ScopeRule {
+	return domain.ScopeRule{Type: typ, Value: value}
+}
+
+func TestSanitizeQueryStripsTargetEmailsURLsCredentials(t *testing.T) {
+	eng := domain.Engagement{Name: "Acme Engagement", Client: "Acme Corp", AuthorizedBy: "Tester"}
+	rules := []domain.ScopeRule{
+		scopeRule(domain.ScopeDomain, "example.com"),
+		scopeRule(domain.ScopeCIDR, "10.10.0.0/24"),
+	}
+	query := "CVE-2024-1234 apache 2.4.49 exploit https://target.example.com foo@example.com password=abc"
+
+	sanitized, kinds, err := SanitizeQuery(query, eng, rules, nil)
+	require.NoError(t, err)
+	require.Equal(t, "CVE-2024-1234 apache 2.4.49 exploit", sanitized)
+	require.NotContains(t, sanitized, "target")
+	require.NotContains(t, sanitized, "example")
+	require.NotContains(t, sanitized, "foo@")
+	require.NotContains(t, sanitized, "http")
+	require.NotContains(t, sanitized, "password")
+	require.NotContains(t, sanitized, "abc")
+	require.Contains(t, sanitized, "CVE-2024-1234")
+	require.Contains(t, sanitized, "apache")
+	require.Contains(t, sanitized, "2.4.49")
+	require.Equal(t, []string{"credential", "email", "target", "url"}, kinds)
+
+	// Deterministic across repeated calls.
+	sanitized2, kinds2, err := SanitizeQuery(query, eng, rules, nil)
+	require.NoError(t, err)
+	require.Equal(t, sanitized, sanitized2)
+	require.Equal(t, kinds, kinds2)
+}
+
+func TestSanitizeQueryWildcardIPCIDRAndURLScope(t *testing.T) {
+	eng := domain.Engagement{ID: "eng-1"}
+	rules := []domain.ScopeRule{
+		scopeRule(domain.ScopeWildcard, "*.example.com"),
+		scopeRule(domain.ScopeIP, "10.10.0.5"),
+		scopeRule(domain.ScopeCIDR, "192.168.1.0/24"),
+		scopeRule(domain.ScopeURL, "https://app.target.test/login"),
+		scopeRule(domain.ScopeDomain, "internal.local"),
+	}
+	query := "CVE-2025-9999 api.example.com example.com 10.10.0.5 192.168.1.7 10.10.0.0/24 app.target.test internal.local nginx 1.24.0"
+
+	sanitized, kinds, err := SanitizeQuery(query, eng, rules, nil)
+	require.NoError(t, err)
+	require.Equal(t, "CVE-2025-9999 nginx 1.24.0", sanitized)
+	require.Contains(t, kinds, "hostname")
+	require.Contains(t, kinds, "ip")
+	require.Contains(t, kinds, "target")
+	require.NotContains(t, sanitized, "example.com")
+	require.NotContains(t, sanitized, "10.10.0")
+	require.NotContains(t, sanitized, "192.168.1")
+	require.NotContains(t, sanitized, "internal.local")
+	require.NotContains(t, sanitized, "app.target.test")
+}
+
+func TestSanitizeQueryExtraSecretsTokensAndTargetPhrases(t *testing.T) {
+	eng := domain.Engagement{Name: "Acme Rocket", Client: "Acme Client", AuthorizedBy: "Jane Doe"}
+	rules := []domain.ScopeRule{scopeRule(domain.ScopeDomain, "example.com")}
+	query := "Acme Rocket Acme Client Jane Doe CVE-2024-0001 2.4.49 my-secret-phrase " +
+		"sk-abc123456789 ghp_abcdefghijklmnopqrstuvwxyz github_pat_abcdefghijklmnop AKIAABCDEFGHIJKLMNOP " +
+		"password=hunter2 Authorization: Bearer tok.abc.def Cookie: session=xyz; other=1"
+
+	sanitized, kinds, err := SanitizeQuery(query, eng, rules, []string{"my-secret-phrase"})
+	require.NoError(t, err)
+	require.Equal(t, "CVE-2024-0001 2.4.49", sanitized)
+	require.Contains(t, kinds, "secret")
+	require.Contains(t, kinds, "credential")
+	require.Contains(t, kinds, "target")
+	require.NotContains(t, sanitized, "Acme")
+	require.NotContains(t, sanitized, "Jane")
+	require.NotContains(t, sanitized, "hunter2")
+	require.NotContains(t, sanitized, "sk-")
+	require.NotContains(t, sanitized, "ghp_")
+	require.NotContains(t, sanitized, "github_pat_")
+	require.NotContains(t, sanitized, "AKIA")
+	require.NotContains(t, sanitized, "Authorization")
+	require.NotContains(t, sanitized, "Bearer")
+}
+
+func TestSanitizeQueryGenericEmailsURLsDomainsIPs(t *testing.T) {
+	eng := domain.Engagement{ID: "eng-generic"}
+	query := "apache 2.4.49 CVE-2024-1234 exploit https://evil.test/a?token=x user@example.com admin.example.org 203.0.113.9"
+
+	sanitized, kinds, err := SanitizeQuery(query, eng, nil, nil)
+	require.NoError(t, err)
+	require.Equal(t, "apache 2.4.49 CVE-2024-1234 exploit", sanitized)
+	require.Equal(t, []string{"email", "hostname", "ip", "url"}, kinds)
+}
+
+func TestSanitizeQueryPreservesCVEsProductsVersions(t *testing.T) {
+	eng := domain.Engagement{}
+	query := "CVE-2024-1234 CVE-2023-12345 cve-2021-44228 nginx 1.24.0 OpenSSL 3.0.7 log4j 2.17.1 apache-2.4.49"
+	sanitized, kinds, err := SanitizeQuery(query, eng, nil, nil)
+	require.NoError(t, err)
+	require.Equal(t, query, sanitized)
+	require.Empty(t, kinds)
+}
+
+func TestSanitizeQueryEmptyResultErrors(t *testing.T) {
+	eng := domain.Engagement{Name: "Acme Engagement"}
+	rules := []domain.ScopeRule{scopeRule(domain.ScopeDomain, "example.com")}
+
+	for _, q := range []string{"", "   ", "https://target.example.com", "foo@example.com password=abc", "target.example.com"} {
+		sanitized, _, err := SanitizeQuery(q, eng, rules, nil)
+		require.Error(t, err, "query %q", q)
+		require.True(t, errors.Is(err, ErrEmptyQuery), "query %q: %v", q, err)
+		require.Empty(t, sanitized)
+	}
+
+	sanitized, kinds, err := SanitizeQuery("https://target.example.com foo@example.com", eng, rules, nil)
+	require.ErrorIs(t, err, ErrEmptyQuery)
+	require.Empty(t, sanitized)
+	require.Contains(t, kinds, "url")
+	require.Contains(t, kinds, "email")
+	require.Contains(t, kinds, "target")
+}
+
+func TestRedactSecretsBuiltInPatterns(t *testing.T) {
+	known := "known-secret-xyz"
+	input := "Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.sig123456 sk-live-abcdef123456 " +
+		"ghp_abcdefghijklmnopqrstuvwxyz github_pat_abcdefghijklmnop AKIAABCDEFGHIJKLMNOP " +
+		"password=hunter2 password: \"two words\" token=abc123 secret=s3cr3t " +
+		"Authorization: Basic dXNlcjpwYXNz Cookie: session=abcdef; other=1 " +
+		"email admin@example.com known-secret-xyz CVE-2024-1234 2.4.49"
+
+	out := RedactSecrets(input, []string{known})
+	for _, secret := range []string{
+		"eyJhbGciOiJIUzI1NiJ9", "sk-live-abcdef123456", "ghp_abcdefghijklmnopqrstuvwxyz",
+		"github_pat_abcdefghijklmnop", "AKIAABCDEFGHIJKLMNOP", "hunter2", "two words",
+		"abc123", "s3cr3t", "dXNlcjpwYXNz", "session=abcdef", "admin@example.com", known,
+	} {
+		require.NotContains(t, out, secret)
+	}
+	require.Contains(t, out, "[REDACTED]")
+	require.Contains(t, out, "CVE-2024-1234")
+	require.Contains(t, out, "2.4.49")
+}
+
+func TestSanitizeQueryDeterministicKindsOrderAndCase(t *testing.T) {
+	eng := domain.Engagement{}
+	query := "nginx https://A.Example.COM/Path Foo@Example.COM password=Secret 10.0.0.1"
+	a, kindsA, err := SanitizeQuery(query, eng, []domain.ScopeRule{scopeRule(domain.ScopeDomain, "a.example.com")}, nil)
+	require.NoError(t, err)
+	require.Equal(t, "nginx", a)
+	for i := 1; i < len(kindsA); i++ {
+		require.Less(t, kindsA[i-1], kindsA[i], "kinds must be sorted unique")
+	}
+	b, kindsB, err := SanitizeQuery(query, eng, []domain.ScopeRule{scopeRule(domain.ScopeDomain, "a.example.com")}, nil)
+	require.NoError(t, err)
+	require.Equal(t, a, b)
+	require.Equal(t, kindsA, kindsB)
+	require.True(t, strings.Contains(strings.Join(kindsA, ","), "credential"))
+}

@@ -9,12 +9,16 @@ import (
 	"time"
 )
 
-// Citation identifies where a record came from and its license note.
+// Citation identifies where a record came from and its license note. Web
+// research citations populate FetchedAt and SHA256 (of the fetched content or
+// result URL).
 type Citation struct {
-	Source      string `json:"source"`
-	URL         string `json:"url,omitempty"`
-	RefID       string `json:"ref_id,omitempty"`
-	LicenseNote string `json:"license_note,omitempty"`
+	Source      string    `json:"source"`
+	URL         string    `json:"url,omitempty"`
+	RefID       string    `json:"ref_id,omitempty"`
+	LicenseNote string    `json:"license_note,omitempty"`
+	FetchedAt   time.Time `json:"fetched_at,omitempty"`
+	SHA256      string    `json:"sha256,omitempty"`
 }
 
 // TechRequest is the input to Service.TechToCVE.
