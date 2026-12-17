@@ -17,6 +17,8 @@ import (
 	"rtresearch/internal/dind"
 	"rtresearch/internal/engine"
 	"rtresearch/internal/gateway"
+	"rtresearch/internal/intel"
+	"rtresearch/internal/inteltools"
 	"rtresearch/internal/logging"
 	"rtresearch/internal/providers"
 	"rtresearch/internal/queue"
@@ -139,14 +141,24 @@ func run() error {
 		Guard:       adminClient,
 		ProxySecret: proxySecrets.get,
 	}
+	intelClient := &intel.Client{}
+	intelSvc := intel.NewService(st, sealer, intelClient, nil)
+	webResearchSvc := &intel.WebResearchService{
+		Intel:     intelSvc,
+		Store:     st,
+		Artifacts: artStore,
+		Client:    intelClient,
+	}
+	internalTools := inteltools.NewInternalTools(intelSvc, webResearchSvc)
 	router := &engine.StoreRouter{Store: st, Sealer: sealer}
 	eng := engine.New(engine.Config{
-		Store:    st,
-		Queue:    q,
-		Agents:   agentSet,
-		Tools:    tools,
-		Router:   router,
-		WorkerID: cfg.WorkerID,
+		Store:         st,
+		Queue:         q,
+		Agents:        agentSet,
+		Tools:         tools,
+		Router:        router,
+		WorkerID:      cfg.WorkerID,
+		InternalTools: internalTools,
 	})
 
 	runtime = &workerRuntime{

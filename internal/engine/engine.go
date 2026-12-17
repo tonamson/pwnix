@@ -22,6 +22,7 @@ import (
 	"rtresearch/internal/agents"
 	"rtresearch/internal/domain"
 	"rtresearch/internal/gateway"
+	"rtresearch/internal/inteltools"
 	"rtresearch/internal/providers"
 	"rtresearch/internal/queue"
 	"rtresearch/internal/store"
@@ -84,17 +85,22 @@ type Config struct {
 	Router   Router
 	Now      func() time.Time
 	WorkerID string
+	// InternalTools executes built-in intel/web-research tools inside the
+	// control plane before any sandbox dispatch. Nil disables internal tool
+	// execution (calls fail without touching the sandbox).
+	InternalTools inteltools.Executor
 }
 
 // Engine is the durable run engine.
 type Engine struct {
-	Store    *store.Store
-	Queue    queue.Queue
-	Agents   *agents.Set
-	Tools    ToolRunner
-	Router   Router
-	Now      func() time.Time
-	WorkerID string
+	Store         *store.Store
+	Queue         queue.Queue
+	Agents        *agents.Set
+	Tools         ToolRunner
+	Router        Router
+	Now           func() time.Time
+	WorkerID      string
+	InternalTools inteltools.Executor
 
 	// HeartbeatInterval and LeaseTTL are optional overrides used by HandleJob
 	// when it heartbeats a leased job and by ExecuteRun when it holds a run
@@ -115,13 +121,14 @@ type Engine struct {
 // New constructs an Engine with production clock/worker defaults.
 func New(cfg Config) *Engine {
 	e := &Engine{
-		Store:    cfg.Store,
-		Queue:    cfg.Queue,
-		Agents:   cfg.Agents,
-		Tools:    cfg.Tools,
-		Router:   cfg.Router,
-		Now:      cfg.Now,
-		WorkerID: cfg.WorkerID,
+		Store:         cfg.Store,
+		Queue:         cfg.Queue,
+		Agents:        cfg.Agents,
+		Tools:         cfg.Tools,
+		Router:        cfg.Router,
+		Now:           cfg.Now,
+		WorkerID:      cfg.WorkerID,
+		InternalTools: cfg.InternalTools,
 	}
 	if e.Now == nil {
 		e.Now = time.Now

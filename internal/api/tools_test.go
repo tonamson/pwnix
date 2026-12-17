@@ -24,15 +24,25 @@ func TestListTools(t *testing.T) {
 		Data []map[string]any `json:"data"`
 	}
 	require.NoError(t, json.Unmarshal(data, &body))
-	require.Len(t, body.Data, 2)
+	require.Len(t, body.Data, 9)
 
 	byName := map[string]map[string]any{}
 	for _, tool := range body.Data {
-		require.ElementsMatch(t, []string{
-			"name", "description", "pack", "class", "image", "risk", "network_mode",
-			"input_schema", "requires_approval", "allowed_roles",
-			"timeout_max_s", "max_output_bytes", "version",
-		}, mapKeys(tool))
+		keys := mapKeys(tool)
+		internal, _ := tool["internal"].(bool)
+		if internal {
+			require.ElementsMatch(t, []string{
+				"name", "description", "pack", "class", "image", "risk", "network_mode",
+				"input_schema", "requires_approval", "allowed_roles",
+				"timeout_max_s", "max_output_bytes", "version", "internal",
+			}, keys)
+		} else {
+			require.ElementsMatch(t, []string{
+				"name", "description", "pack", "class", "image", "risk", "network_mode",
+				"input_schema", "requires_approval", "allowed_roles",
+				"timeout_max_s", "max_output_bytes", "version",
+			}, keys)
+		}
 		name, _ := tool["name"].(string)
 		byName[name] = tool
 	}
@@ -68,4 +78,34 @@ func TestListTools(t *testing.T) {
 	require.Equal(t, float64(120), poc["timeout_max_s"])
 	require.Equal(t, float64(262144), poc["max_output_bytes"])
 	require.Equal(t, "1", poc["version"])
+
+	internalNames := map[string]string{
+		"tech_to_cve":     "low",
+		"cve_search":      "low",
+		"cve_fresh":       "low",
+		"cve_enrich":      "low",
+		"advisory_search": "low",
+		"web_search":      "medium",
+		"web_fetch":       "medium",
+	}
+	for name, risk := range internalNames {
+		tool, ok := byName[name]
+		require.True(t, ok, "missing internal tool %s", name)
+		require.Equal(t, true, tool["internal"])
+		require.Equal(t, "cve-research", tool["pack"])
+		require.Equal(t, risk, tool["risk"])
+		require.Equal(t, "research", tool["network_mode"])
+		require.Equal(t, "", tool["image"])
+		require.Equal(t, float64(0), tool["timeout_max_s"])
+		require.Equal(t, float64(0), tool["max_output_bytes"])
+		require.NotEmpty(t, tool["description"])
+		require.NotEmpty(t, tool["allowed_roles"])
+		schema, ok := tool["input_schema"].(map[string]any)
+		require.True(t, ok)
+		require.Equal(t, "object", schema["type"])
+		require.Equal(t, false, schema["additionalProperties"])
+	}
+	require.ElementsMatch(t, []any{"analyst", "exploit", "recon"}, byName["web_search"]["allowed_roles"])
+	require.ElementsMatch(t, []any{"analyst", "recon", "exploit", "verifier"}, byName["web_fetch"]["allowed_roles"])
+	require.ElementsMatch(t, []any{"recon", "analyst", "exploit", "verifier"}, byName["tech_to_cve"]["allowed_roles"])
 }

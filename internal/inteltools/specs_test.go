@@ -1,0 +1,319 @@
+package inteltools
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+
+	"rtresearch/internal/domain"
+	"rtresearch/internal/intel"
+)
+
+func TestBuiltInSpecsMetadata(t *testing.T) {
+	specs := List()
+	require.Len(t, specs, 7)
+	byName := map[string]Spec{}
+	for _, s := range specs {
+		byName[s.Name] = s
+		require.Equal(t, "cve-research", s.Pack)
+		require.NotEmpty(t, s.Description)
+		require.NotEmpty(t, s.InputSchema)
+		require.Equal(t, "research", s.NetworkMode)
+	}
+	want := map[string]struct {
+		risk  string
+		class string
+		roles []string
+	}{
+		ToolTechToCVE:      {"low", ClassIntel, []string{"recon", "analyst", "exploit", "verifier"}},
+		ToolCVESearch:      {"low", ClassIntel, []string{"recon", "analyst", "exploit", "verifier"}},
+		ToolCVEFresh:       {"low", ClassIntel, []string{"recon", "analyst", "exploit", "verifier"}},
+		ToolCVEEnrich:      {"low", ClassIntel, []string{"recon", "analyst", "exploit", "verifier"}},
+		ToolAdvisorySearch: {"low", ClassIntel, []string{"recon", "analyst", "exploit", "verifier"}},
+		ToolWebSearch:      {"medium", ClassWebResearch, []string{"analyst", "exploit", "recon"}},
+		ToolWebFetch:       {"medium", ClassWebResearch, []string{"analyst", "recon", "exploit", "verifier"}},
+	}
+	for name, w := range want {
+		spec, ok := byName[name]
+		require.True(t, ok, name)
+		require.Equal(t, w.risk, spec.Risk, name)
+		require.Equal(t, w.class, spec.Class, name)
+		require.ElementsMatch(t, w.roles, spec.AllowedRoles, name)
+	}
+}
+
+func TestToolSpecsForRole(t *testing.T) {
+	names := func(role string) []string {
+		var out []string
+		for _, s := range ToolSpecsForRole(role) {
+			out = append(out, s.Name)
+			require.NotEmpty(t, s.Description)
+			require.NotEmpty(t, s.InputSchema)
+		}
+		return out
+	}
+	require.ElementsMatch(t, []string{
+		ToolTechToCVE, ToolCVESearch, ToolCVEFresh, ToolCVEEnrich, ToolAdvisorySearch, ToolWebSearch, ToolWebFetch,
+	}, names("recon"))
+	require.ElementsMatch(t, []string{
+		ToolTechToCVE, ToolCVESearch, ToolCVEFresh, ToolCVEEnrich, ToolAdvisorySearch, ToolWebSearch, ToolWebFetch,
+	}, names("analyst"))
+	require.ElementsMatch(t, []string{
+		ToolTechToCVE, ToolCVESearch, ToolCVEFresh, ToolCVEEnrich, ToolAdvisorySearch, ToolWebSearch, ToolWebFetch,
+	}, names("exploit"))
+	require.ElementsMatch(t, []string{
+		ToolTechToCVE, ToolCVESearch, ToolCVEFresh, ToolCVEEnrich, ToolAdvisorySearch, ToolWebFetch,
+	}, names("verifier"))
+	require.Empty(t, names("reporter"))
+	require.Empty(t, names("planner"))
+	require.Empty(t, names("supervisor"))
+	require.Empty(t, names("curator"))
+}
+
+func TestValidateArgs(t *testing.T) {
+	valid := []struct {
+		name string
+		args string
+	}{
+		{ToolTechToCVE, `{"technologies":[{"name":"apache","version":"2.4.49","vendor":"apache"}]}`},
+		{ToolCVESearch, `{"query":"CVE-2021-41773"}`},
+		{ToolCVESearch, `{"product":"httpd","severity_min":"HIGH","limit":10}`},
+		{ToolCVEFresh, `{}`},
+		{ToolCVEFresh, `{"since_days":7,"products":["httpd"],"observed_tech":[{"name":"nginx"}]}`},
+		{ToolCVEEnrich, `{"cve_ids":["CVE-2021-41773","cve-2024-0001"]}`},
+		{ToolAdvisorySearch, `{"ecosystem":"npm","package":"lodash","version":"4.17.20"}`},
+		{ToolAdvisorySearch, `{"query":"ghsa"}`},
+		{ToolWebSearch, `{"query":"apache 2.4.49 CVE-2021-41773","recency_days":30,"max_results":5}`},
+		{ToolWebFetch, `{"url":"https://nvd.nist.gov/vuln/detail/CVE-2021-41773"}`},
+	}
+	for _, tc := range valid {
+		t.Run("valid/"+tc.name+"/"+tc.args, func(t *testing.T) {
+			got, err := ValidateArgs(tc.name, json.RawMessage(tc.args))
+			require.NoError(t, err)
+			require.True(t, json.Valid(got))
+		})
+	}
+
+	invalid := []struct {
+		name string
+		args string
+	}{
+		{ToolTechToCVE, `{}`},
+		{ToolTechToCVE, `{"technologies":[]}`},
+		{ToolTechToCVE, `{"technologies":[{"name":"apache","unknown":true}]}`},
+		{ToolTechToCVE, `{"technologies":[{"name":""}]}`},
+		{ToolCVESearch, `{}`},
+		{ToolCVESearch, `{"query":"x","extra":1}`},
+		{ToolCVESearch, `{"query":"x","severity_min":"bogus"}`},
+		{ToolCVEFresh, `{"since_days":31}`},
+		{ToolCVEFresh, `{"products":"not-array"}`},
+		{ToolCVEEnrich, `{"cve_ids":[]}`},
+		{ToolCVEEnrich, `{"cve_ids":["NOT-A-CVE"]}`},
+		{ToolAdvisorySearch, `{}`},
+		{ToolAdvisorySearch, `{"ecosystem":"npm","version":"1.0.0"}`},
+		{ToolWebSearch, `{"query":""}`},
+		{ToolWebSearch, `{"query":"apache","max_results":11}`},
+		{ToolWebSearch, `{"query":"apache","engagement_id":"other"}`},
+		{ToolWebFetch, `{"url":"ftp://nvd.nist.gov/x"}`},
+		{ToolWebFetch, `{"url":"https://nvd.nist.gov/x","engagement_id":"other"}`},
+		{ToolWebFetch, `[]`},
+		{ToolWebFetch, `{"url":"https://nvd.nist.gov/x"} trailing`},
+		{ToolWebFetch, `{"url":`},
+		{"unknown_tool", `{}`},
+	}
+	for _, tc := range invalid {
+		t.Run("invalid/"+tc.name+"/"+tc.args, func(t *testing.T) {
+			_, err := ValidateArgs(tc.name, json.RawMessage(tc.args))
+			require.Error(t, err)
+		})
+	}
+}
+
+func TestSanitizeArgsForProposalWebSearch(t *testing.T) {
+	now := time.Date(2026, 12, 18, 0, 0, 0, 0, time.UTC)
+	eng := domain.Engagement{
+		ID: "eng-1", Name: "Acme Secret Engagement", Client: "Acme Corp",
+		Status: domain.EngagementActive, ValidFrom: now.Add(-time.Hour), ValidTo: now.Add(time.Hour),
+	}
+	rules := []domain.ScopeRule{{ID: "s1", EngagementID: "eng-1", Type: domain.ScopeDomain, Value: "target.example.com"}}
+	args := json.RawMessage(`{"query":"target.example.com apache 2.4.49 CVE-2021-41773 password=supersecret sk-live-abcdef123456","max_results":3}`)
+	out := SanitizeArgsForProposal(ToolWebSearch, args, eng, rules, nil)
+	require.True(t, json.Valid(out))
+	s := string(out)
+	require.NotContains(t, s, "target.example.com")
+	require.NotContains(t, s, "supersecret")
+	require.NotContains(t, s, "sk-live")
+	require.Contains(t, s, "apache")
+	require.Contains(t, s, "CVE-2021-41773")
+	// Non-web tools still get secret values redacted.
+	fetchArgs := json.RawMessage(`{"url":"https://nvd.nist.gov/x?token=abc123secretvalue"}`)
+	fetchOut := string(SanitizeArgsForProposal(ToolWebFetch, fetchArgs, eng, rules, nil))
+	require.NotContains(t, fetchOut, "abc123secretvalue")
+}
+
+type fakeIntelService struct {
+	calls        []any
+	err          error
+	techResult   intel.TechResult
+	searchResult intel.SearchResult
+}
+
+func (f *fakeIntelService) TechToCVE(ctx context.Context, req intel.TechRequest) (intel.TechResult, error) {
+	f.calls = append(f.calls, req)
+	if f.err != nil {
+		return intel.TechResult{}, f.err
+	}
+	return f.techResult, nil
+}
+func (f *fakeIntelService) CVESearch(ctx context.Context, req intel.SearchRequest) (intel.SearchResult, error) {
+	f.calls = append(f.calls, req)
+	if f.err != nil {
+		return intel.SearchResult{}, f.err
+	}
+	return f.searchResult, nil
+}
+func (f *fakeIntelService) CVEFresh(ctx context.Context, req intel.FreshRequest) (intel.FreshResult, error) {
+	f.calls = append(f.calls, req)
+	if f.err != nil {
+		return intel.FreshResult{}, f.err
+	}
+	return intel.FreshResult{}, nil
+}
+func (f *fakeIntelService) CVEEnrich(ctx context.Context, ids []string) (intel.EnrichResult, error) {
+	f.calls = append(f.calls, ids)
+	if f.err != nil {
+		return intel.EnrichResult{}, f.err
+	}
+	return intel.EnrichResult{}, nil
+}
+func (f *fakeIntelService) AdvisorySearch(ctx context.Context, req intel.AdvisoryRequest) (intel.AdvisoryResult, error) {
+	f.calls = append(f.calls, req)
+	if f.err != nil {
+		return intel.AdvisoryResult{}, f.err
+	}
+	return intel.AdvisoryResult{}, nil
+}
+
+type fakeWebService struct {
+	searchInputs []intel.SearchInput
+	fetchInputs  []intel.FetchInput
+	err          error
+	searchOut    intel.SearchOutput
+	fetchOut     intel.FetchOutput
+}
+
+func (f *fakeWebService) WebSearch(ctx context.Context, in intel.SearchInput) (intel.SearchOutput, error) {
+	f.searchInputs = append(f.searchInputs, in)
+	if f.err != nil {
+		return intel.SearchOutput{}, f.err
+	}
+	return f.searchOut, nil
+}
+func (f *fakeWebService) WebFetch(ctx context.Context, in intel.FetchInput) (intel.FetchOutput, error) {
+	f.fetchInputs = append(f.fetchInputs, in)
+	if f.err != nil {
+		return intel.FetchOutput{}, f.err
+	}
+	return f.fetchOut, nil
+}
+
+func TestDefaultExecuteDispatchAndRedaction(t *testing.T) {
+	now := time.Date(2026, 12, 18, 0, 0, 0, 0, time.UTC)
+	intelSvc := &fakeIntelService{
+		techResult: intel.TechResult{
+			Candidates: []intel.CVECandidate{{
+				CVEID:       "CVE-2021-41773",
+				Confidence:  "high",
+				MatchReason: "sk-live-secret123456 matched",
+			}},
+			Total:     1,
+			Stale:     true,
+			Citations: []intel.Citation{{Source: "nvd", URL: "https://nvd.nist.gov/vuln/detail/CVE-2021-41773"}},
+			QueriedAt: now,
+		},
+	}
+	webSvc := &fakeWebService{
+		searchOut: intel.SearchOutput{
+			Results:        []intel.SearchResultItem{{Title: "Advisory", URL: "https://example.org/advisory", Snippet: "password=supersecret"}},
+			SanitizedQuery: "apache 2.4.49",
+			RemovedKinds:   []string{"hostname"},
+			Citations:      []intel.Citation{{Source: "search:brave", URL: "https://example.org/advisory", FetchedAt: now, SHA256: "abc"}},
+		},
+		fetchOut: intel.FetchOutput{
+			URL: "https://nvd.nist.gov/x", Title: "NVD", Snippet: "text",
+			FetchedAt: now, SHA256: "abc", ArtifactID: "art-1",
+			Citation: intel.Citation{Source: "web_fetch", URL: "https://nvd.nist.gov/x", FetchedAt: now, SHA256: "abc"},
+		},
+	}
+	d := &Default{Intel: intelSvc, Web: webSvc, Now: func() time.Time { return now }}
+	require.True(t, d.IsInternalTool(ToolTechToCVE))
+	require.False(t, d.IsInternalTool("http_fetch"))
+
+	res, err := d.Execute(context.Background(), Request{
+		ToolName: ToolTechToCVE, EngagementID: "eng-1",
+		Args: json.RawMessage(`{"technologies":[{"name":"apache","version":"2.4.49"}]}`),
+	})
+	require.NoError(t, err)
+	require.NotContains(t, res.Output, "sk-live-secret123456")
+	require.Contains(t, res.Output, "[REDACTED]")
+	var tech intel.TechResult
+	require.NoError(t, json.Unmarshal([]byte(res.Output), &tech))
+	require.True(t, tech.Stale)
+	require.Len(t, tech.Candidates, 1)
+	require.Len(t, tech.Citations, 1)
+
+	res, err = d.Execute(context.Background(), Request{
+		ToolName: ToolWebSearch, EngagementID: "eng-1",
+		Args: json.RawMessage(`{"query":"apache 2.4.49","max_results":3}`),
+	})
+	require.NoError(t, err)
+	require.Len(t, webSvc.searchInputs, 1)
+	require.Equal(t, "eng-1", webSvc.searchInputs[0].EngagementID)
+	require.Equal(t, "apache 2.4.49", webSvc.searchInputs[0].Query)
+	require.Equal(t, 3, webSvc.searchInputs[0].MaxResults)
+	require.NotContains(t, res.Output, "supersecret")
+	require.Contains(t, res.Output, "citations")
+
+	res, err = d.Execute(context.Background(), Request{
+		ToolName: ToolWebFetch, EngagementID: "eng-1",
+		Args: json.RawMessage(`{"url":"https://nvd.nist.gov/x"}`),
+	})
+	require.NoError(t, err)
+	require.Equal(t, []string{"art-1"}, res.ArtifactIDs)
+	require.Len(t, webSvc.fetchInputs, 1)
+	require.Equal(t, "eng-1", webSvc.fetchInputs[0].EngagementID)
+	require.Equal(t, "https://nvd.nist.gov/x", webSvc.fetchInputs[0].URL)
+
+	intelSvc.err = errors.New("intel: source disabled: nvd sk-live-secret123456")
+	_, err = d.Execute(context.Background(), Request{
+		ToolName: ToolCVESearch, EngagementID: "eng-1",
+		Args: json.RawMessage(`{"query":"apache"}`),
+	})
+	require.Error(t, err)
+	require.NotContains(t, err.Error(), "sk-live-secret123456")
+	require.Contains(t, err.Error(), "[REDACTED]")
+
+	// Output cap is enforced.
+	intelSvc.err = nil
+	d.MaxOutputBytes = 64
+	res, err = d.Execute(context.Background(), Request{
+		ToolName: ToolTechToCVE, EngagementID: "eng-1",
+		Args: json.RawMessage(`{"technologies":[{"name":"apache"}]}`),
+	})
+	require.NoError(t, err)
+	require.True(t, strings.HasSuffix(res.Output, "..."))
+	require.LessOrEqual(t, len(res.Output), 64)
+}
+
+func TestRedactAndCapPreservesValidJSON(t *testing.T) {
+	in := `{"query":"apache","snippet":"password=supersecret token=abc123"}`
+	out := RedactAndCap(in, 0)
+	require.True(t, json.Valid([]byte(out)), out)
+	require.NotContains(t, out, "supersecret")
+	require.NotContains(t, out, "abc123")
+}

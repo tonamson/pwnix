@@ -21,6 +21,13 @@ const (
 	ClassKB          ToolClass = "kb"
 )
 
+// PackCVEResearch is the pack name for the built-in CVE/web research tool
+// pack. Low-risk intel tools in this pack are auto-allowed under risk_based
+// policy, and medium-risk web_research tools in this pack are auto-allowed
+// when the engagement enables AutoWebResearch; strict mode still requires
+// approval for every tool.
+const PackCVEResearch = "cve-research"
+
 // ToolMeta is the policy-relevant metadata of a tool invocation.
 type ToolMeta struct {
 	Name             string
@@ -55,12 +62,15 @@ type Decision struct {
 //   - deny when AllowedPacksTools is non-empty and neither the tool name nor
 //     its pack is listed (denial always wins over approval requirements);
 //   - "strict" mode requires approval for every tool (including unknown risk);
-//   - "risk_based" mode: high and medium risk require approval; low risk is
-//     allowed for internal/kb tools, allowed for passive tools only when
-//     PassiveSourcesEnabled is non-empty, allowed for web_research tools only
-//     when AutoWebResearch is true (otherwise approval), and requires approval
-//     for active/intel tools or unknown classes; unknown risk levels are
-//     denied;
+//   - "risk_based" mode: high and medium risk require approval (except
+//     medium-risk web_research tools in the cve-research pack, which are
+//     allowed when AutoWebResearch is true); low risk is allowed for
+//     internal/kb tools, allowed for passive tools only when
+//     PassiveSourcesEnabled is non-empty, allowed for low-risk intel tools in
+//     the cve-research pack (otherwise intel requires approval), allowed for
+//     web_research tools only when AutoWebResearch is true (otherwise
+//     approval), and requires approval for active/intel tools or unknown
+//     classes; unknown risk levels are denied;
 //   - an unknown/empty approval mode is denied (fail closed);
 //   - RequiresApproval upgrades an allow to require_approval, but never
 //     overrides a denial.
@@ -91,7 +101,12 @@ func Evaluate(engagement domain.Engagement, p domain.EngagementPolicy, tool Tool
 func evaluateRiskBased(p domain.EngagementPolicy, tool ToolMeta) Decision {
 	risk := strings.ToLower(strings.TrimSpace(tool.Risk))
 	switch risk {
-	case "high", "medium":
+	case "high":
+		return Decision{Kind: DecisionRequireApproval, Reason: fmt.Sprintf("%s-risk tools require approval under risk_based policy", risk)}
+	case "medium":
+		if tool.Class == ClassWebResearch && tool.Pack == PackCVEResearch && p.AutoWebResearch {
+			return Decision{Kind: DecisionAllow, Reason: "medium-risk web_research tool allowed: auto web research is enabled"}
+		}
 		return Decision{Kind: DecisionRequireApproval, Reason: fmt.Sprintf("%s-risk tools require approval under risk_based policy", risk)}
 	case "low":
 		switch tool.Class {
@@ -110,6 +125,9 @@ func evaluateRiskBased(p domain.EngagementPolicy, tool ToolMeta) Decision {
 		case ClassActive:
 			return Decision{Kind: DecisionRequireApproval, Reason: "active tools require approval under risk_based policy"}
 		case ClassIntel:
+			if tool.Pack == PackCVEResearch {
+				return Decision{Kind: DecisionAllow, Reason: "low-risk intel tool allowed under risk_based policy: CVE research pack"}
+			}
 			return Decision{Kind: DecisionRequireApproval, Reason: "intel tools require approval under risk_based policy"}
 		default:
 			return Decision{Kind: DecisionDeny, Reason: fmt.Sprintf("tool class %q is not permitted under risk_based policy", tool.Class)}

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 
+	"rtresearch/internal/inteltools"
 	"rtresearch/internal/toolcatalog"
 )
 
@@ -21,6 +22,7 @@ type toolManifestResponse struct {
 	TimeoutMaxS      int             `json:"timeout_max_s"`
 	MaxOutputBytes   int             `json:"max_output_bytes"`
 	Version          string          `json:"version"`
+	Internal         bool            `json:"internal,omitempty"`
 }
 
 func (s *Server) listTools(w http.ResponseWriter, r *http.Request) {
@@ -29,7 +31,8 @@ func (s *Server) listTools(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal_error", err.Error())
 		return
 	}
-	out := make([]toolManifestResponse, 0, len(manifests))
+	internalSpecs := inteltools.List()
+	out := make([]toolManifestResponse, 0, len(manifests)+len(internalSpecs))
 	for _, m := range manifests {
 		roles := m.AllowedRoles
 		if roles == nil {
@@ -49,6 +52,28 @@ func (s *Server) listTools(w http.ResponseWriter, r *http.Request) {
 			TimeoutMaxS:      m.TimeoutMaxS,
 			MaxOutputBytes:   m.MaxOutputBytes,
 			Version:          m.Version,
+		})
+	}
+	for _, s := range internalSpecs {
+		roles := append([]string(nil), s.AllowedRoles...)
+		if roles == nil {
+			roles = []string{}
+		}
+		out = append(out, toolManifestResponse{
+			Name:             s.Name,
+			Description:      s.Description,
+			Pack:             s.Pack,
+			Class:            s.Class,
+			Image:            "",
+			Risk:             s.Risk,
+			NetworkMode:      s.NetworkMode,
+			InputSchema:      s.InputSchema,
+			RequiresApproval: false,
+			AllowedRoles:     roles,
+			TimeoutMaxS:      0,
+			MaxOutputBytes:   0,
+			Version:          "1",
+			Internal:         true,
 		})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"data": out})
