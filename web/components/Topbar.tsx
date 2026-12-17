@@ -1,58 +1,40 @@
 'use client';
 
-import {useEffect, useState} from 'react';
 import {useLocale, useTranslations} from 'next-intl';
-import {Link, usePathname} from '@/i18n/navigation';
+import {usePathname} from '@/i18n/navigation';
 import {routing} from '@/i18n/routing';
 import {cn} from '@/lib/cn';
+import {buildLocalePath} from '@/lib/locale.mjs';
 import {useToken} from '@/lib/token';
 import ThemeToggle from './ThemeToggle';
 import {matchNavItem} from './Sidebar';
 
-function searchToQuery(search: string): Record<string, string | string[]> {
-  const query: Record<string, string | string[]> = {};
-  const params = new URLSearchParams(search);
-  for (const [key, value] of params.entries()) {
-    const existing = query[key];
-    if (existing === undefined) {
-      query[key] = value;
-    } else if (Array.isArray(existing)) {
-      existing.push(value);
-    } else {
-      query[key] = [existing, value];
-    }
-  }
-  return query;
-}
-
 function LocaleSwitch() {
   const t = useTranslations('Shell');
   const locale = useLocale();
-  const pathname = usePathname() ?? '/';
-  const [search, setSearch] = useState('');
-
-  useEffect(() => {
-    const sync = () => setSearch(window.location.search);
-    sync();
-    window.addEventListener('popstate', sync);
-    return () => window.removeEventListener('popstate', sync);
-  }, [pathname]);
 
   const otherLocale = routing.locales.find((item) => item !== locale) ?? routing.defaultLocale;
   const currentLabel = locale === 'vi' ? t('languageVi') : t('languageEn');
   const otherLabel = otherLocale === 'vi' ? t('languageVi') : t('languageEn');
   const label = t('languageSwitchTo', {current: currentLabel, other: otherLabel});
-  const query = searchToQuery(search);
-  const href =
-    Object.keys(query).length > 0
-      ? {pathname: pathname || '/', query}
-      : pathname || '/';
+
+  function switchLocale() {
+    // Read the live location at click time: detail views update the query
+    // string with history.replaceState, which does not trigger popstate.
+    const target = buildLocalePath(
+      window.location.pathname,
+      otherLocale,
+      window.location.search,
+      window.location.hash,
+    );
+    window.location.assign(target);
+  }
 
   return (
-    <Link
-      href={href}
-      locale={otherLocale}
-      hrefLang={otherLocale}
+    <button
+      type="button"
+      onClick={switchLocale}
+      lang={otherLocale}
       aria-label={label}
       title={t('languageSwitchTitle', {language: otherLabel})}
       className="inline-flex h-9 items-center gap-2 rounded-card border border-border bg-surface px-2.5 text-sm font-medium text-text transition-colors hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
@@ -73,7 +55,7 @@ function LocaleSwitch() {
       <span aria-hidden="true" className="text-xs font-semibold">
         {otherLocale.toUpperCase()}
       </span>
-    </Link>
+    </button>
   );
 }
 

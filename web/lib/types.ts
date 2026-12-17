@@ -106,6 +106,7 @@ export type ProviderInput = {
   auth_style?: ProviderAuthStyle | string;
   auth_header_name?: string;
   extra_headers?: Record<string, string>;
+  clear_extra_headers?: boolean;
   default_model: string;
   models: string[];
   price_table_json?: string;

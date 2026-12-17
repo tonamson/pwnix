@@ -296,7 +296,12 @@ export default function RunsClient() {
     desiredRunIdRef.current = null;
     setSelectedRunId(null);
     selectedRunIdRef.current = null;
-    setSelectedEngagementId(value === '' ? null : value);
+    if (value === '') {
+      updateQuery('', null);
+      setSelectedEngagementId(null);
+    } else {
+      setSelectedEngagementId(value);
+    }
   }, []);
 
   function selectRun(id: string) {

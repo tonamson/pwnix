@@ -1,5 +1,7 @@
 import {Fragment, type ReactNode} from 'react';
 import {
+  clampHeadingLevel,
+  headingTagName,
   isSafeUrl,
   parseMarkdown,
   type MarkdownBlock,
@@ -64,11 +66,11 @@ function renderInline(nodes: MarkdownInline[]): ReactNode {
   });
 }
 
-function renderBlock(block: MarkdownBlock, index: number): ReactNode {
+function renderBlock(block: MarkdownBlock, index: number, headingLevel?: number): ReactNode {
   switch (block.type) {
     case 'heading': {
-      const level = Math.min(6, Math.max(1, block.level));
-      const Tag = `h${level}` as 'h1' | 'h2' | 'h3' | 'h4' | 'h5' | 'h6';
+      const level = headingLevel ?? clampHeadingLevel(block.level);
+      const Tag = headingTagName(level) as 'h1' | 'h2' | 'h3' | 'h4' | 'h5' | 'h6';
       return (
         <Tag
           key={index}
@@ -125,12 +127,28 @@ function renderBlock(block: MarkdownBlock, index: number): ReactNode {
 export default function SafeMarkdown({
   markdown,
   className,
+  headingBase = 1,
 }: {
   markdown: string;
   className?: string;
+  headingBase?: number;
 }) {
   const blocks = parseMarkdown(typeof markdown === 'string' ? markdown : '');
+  const base = clampHeadingLevel(1, headingBase);
+  let previousLevel = base > 1 ? base - 1 : 0;
   return (
-    <div className={cn('break-words text-text', className)}>{blocks.map(renderBlock)}</div>
+    <div className={cn('break-words text-text', className)}>
+      {blocks.map((block, index) => {
+        if (block.type !== 'heading') return renderBlock(block, index);
+        let level = clampHeadingLevel(block.level, base);
+        if (base > 1) {
+          // Keep rendered headings monotonic and avoid skips inside a card
+          // whose surrounding hierarchy already starts at `base`.
+          level = Math.min(level, Math.min(6, previousLevel + 1));
+        }
+        previousLevel = level;
+        return renderBlock(block, index, level);
+      })}
+    </div>
   );
 }

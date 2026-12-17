@@ -210,6 +210,24 @@ export function parseInline(source, allowLinks = true) {
   return parseInlineInternal(source.replace(/\r\n?/g, '\n'), allowLinks);
 }
 
+function clampInt(value, min, max, fallback) {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return fallback;
+  return Math.min(max, Math.max(min, Math.trunc(value)));
+}
+
+// Map a markdown heading level (1-6) onto a document heading level starting
+// at `base`. Deeper headings clamp to h6. With the default base of 1 this is
+// the identity mapping used by earlier callers.
+export function clampHeadingLevel(level, base = 1) {
+  const baseLevel = clampInt(base, 1, 6, 1);
+  const markdownLevel = clampInt(level, 1, 6, 1);
+  return Math.min(6, baseLevel + markdownLevel - 1);
+}
+
+export function headingTagName(level, base = 1) {
+  return `h${clampHeadingLevel(level, base)}`;
+}
+
 const FENCE_RE = /^\s{0,3}```(.*)$/;
 const FENCE_CLOSE_RE = /^\s{0,3}```\s*$/;
 const HEADING_RE = /^(#{1,6})[ \t]+(.*)$/;

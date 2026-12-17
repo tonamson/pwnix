@@ -34,7 +34,7 @@ import {
   truncateText,
 } from '@/lib/run';
 import {useToken} from '@/lib/token';
-import type {LogEvent} from '@/lib/types';
+import type {LogEvent, LogEventsResponse} from '@/lib/types';
 
 type DraftFilters = {
   run_id: string;
@@ -85,7 +85,7 @@ export default function LogsClient() {
   const [applied, setApplied] = useState<LogEventsQuery>({limit: Number(DEFAULT_LIMIT)});
   const [formError, setFormError] = useState('');
   const [events, setEvents] = useState<LogEvent[]>([]);
-  const [verifyOk, setVerifyOk] = useState<boolean | null>(null);
+  const [verify, setVerify] = useState<LogEventsResponse['verify'] | null>(null);
   const [loading, setLoading] = useState(false);
   const [loaded, setLoaded] = useState(false);
   const [error, setError] = useState('');
@@ -104,7 +104,7 @@ export default function LogsClient() {
     if (!ready) return;
     if (!token) {
       setEvents([]);
-      setVerifyOk(null);
+      setVerify(null);
       setLoading(false);
       setLoaded(false);
       setError('');
@@ -119,8 +119,13 @@ export default function LogsClient() {
         const body = await getLogEvents(applied, {signal});
         if (signal.aborted) return;
         setEvents(Array.isArray(body?.data) ? body.data : []);
-        setVerifyOk(
-          body?.verify && typeof body.verify.ok === 'boolean' ? body.verify.ok : null,
+        const rawVerify = body?.verify;
+        setVerify(
+          rawVerify && typeof rawVerify.ok === 'boolean'
+            ? typeof rawVerify.error === 'string' && rawVerify.error !== ''
+              ? {ok: rawVerify.ok, error: rawVerify.error}
+              : {ok: rawVerify.ok}
+            : null,
         );
         setLoaded(true);
       } catch (err) {
@@ -182,7 +187,7 @@ export default function LogsClient() {
     downloadJSON('logs-events.json', {
       exported_at: new Date().toISOString(),
       query: applied,
-      verify: {ok: verifyOk === true},
+      verify: verify ?? null,
       data: events,
     });
     toast({title: t('exported'), tone: 'success'});
@@ -229,6 +234,7 @@ export default function LogsClient() {
   const actorTypeText = (actorType: string) =>
     actorTypeLabels[actorType] ?? humanizeEnum(actorType);
 
+  const verifyOk = verify ? verify.ok : null;
   const verifyTone = verifyOk === true ? 'success' : verifyOk === false ? 'danger' : 'neutral';
   const verifyLabel =
     verifyOk === true
@@ -330,7 +336,7 @@ export default function LogsClient() {
       ) : (
         <>
           <Card>
-            <CardContent className="flex flex-col gap-3 p-5 sm:flex-row sm:items-center sm:justify-between">
+            <CardContent className="flex flex-wrap flex-col gap-3 p-5 sm:flex-row sm:items-center sm:justify-between">
               <div className="space-y-1">
                 <div aria-live="polite" className="flex flex-wrap items-center gap-2">
                   <span className="text-sm font-semibold text-text">{t('verifyTitle')}</span>
@@ -349,6 +355,7 @@ export default function LogsClient() {
                   {t('exportJson')}
                 </Button>
               </div>
+              <p className="text-xs text-muted sm:basis-full">{t('exportCurrentPageHint')}</p>
             </CardContent>
           </Card>
 

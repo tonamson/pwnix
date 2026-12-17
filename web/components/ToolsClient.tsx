@@ -27,6 +27,17 @@ const RISK_KEYS: Record<string, string> = {
   critical: 'riskCritical',
 };
 
+const ROLE_KEYS: Record<string, string> = {
+  supervisor: 'roleSupervisor',
+  planner: 'rolePlanner',
+  recon: 'roleRecon',
+  analyst: 'roleAnalyst',
+  exploit: 'roleExploit',
+  verifier: 'roleVerifier',
+  reporter: 'roleReporter',
+  curator: 'roleCurator',
+};
+
 function riskTone(risk: string): BadgeTone {
   return severityTone(risk);
 }
@@ -48,6 +59,7 @@ function ToolsSkeleton({label}: {label: string}) {
 
 export default function ToolsClient() {
   const t = useTranslations('Tools');
+  const tRoles = useTranslations('Runs');
   const locale = useLocale();
   const {token, ready} = useToken();
   const [tools, setTools] = useState<Tool[]>([]);
@@ -130,6 +142,10 @@ export default function ToolsClient() {
   const riskLabel = (risk: string) => {
     const key = RISK_KEYS[risk.trim().toLowerCase()];
     return key ? t(key) : humanizeEnum(risk);
+  };
+  const roleLabel = (role: string) => {
+    const key = ROLE_KEYS[role.trim().toLowerCase()];
+    return key ? tRoles(key) : humanizeEnum(role);
   };
 
   return (
@@ -219,7 +235,7 @@ export default function ToolsClient() {
                           {tool.allowed_roles && tool.allowed_roles.length > 0 ? (
                             tool.allowed_roles.map((role) => (
                               <Badge key={role} tone="info">
-                                {role}
+                                {roleLabel(role)}
                               </Badge>
                             ))
                           ) : (

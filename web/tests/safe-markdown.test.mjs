@@ -1,7 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {isSafeUrl, parseInline, parseMarkdown} from '../lib/safeMarkdown.mjs';
+import {
+  clampHeadingLevel,
+  headingTagName,
+  isSafeUrl,
+  parseInline,
+  parseMarkdown,
+} from '../lib/safeMarkdown.mjs';
 
 const ALLOWED_BLOCK_TYPES = new Set(['heading', 'paragraph', 'code', 'list']);
 const ALLOWED_INLINE_TYPES = new Set(['text', 'strong', 'em', 'inlineCode', 'link']);
@@ -195,4 +201,37 @@ test('SafeMarkdown component never uses dangerouslySetInnerHTML', () => {
   assert.ok(source.includes('rel="noopener noreferrer"'));
   assert.ok(source.includes('target="_blank"'));
   assert.ok(source.includes('isSafeUrl'));
+});
+
+test('heading mapping defaults to markdown levels and supports a base level', () => {
+  assert.equal(clampHeadingLevel(1), 1);
+  assert.equal(headingTagName(1), 'h1');
+  assert.equal(headingTagName(3), 'h3');
+  assert.equal(headingTagName(6), 'h6');
+
+  assert.equal(clampHeadingLevel(1, 3), 3);
+  assert.equal(clampHeadingLevel(2, 3), 4);
+  assert.equal(clampHeadingLevel(3, 3), 5);
+  assert.equal(clampHeadingLevel(4, 3), 6);
+  assert.equal(clampHeadingLevel(5, 3), 6);
+  assert.equal(clampHeadingLevel(6, 3), 6);
+  assert.equal(headingTagName(1, 3), 'h3');
+  assert.equal(headingTagName(4, 3), 'h6');
+  assert.equal(clampHeadingLevel(1, 99), 6);
+  assert.equal(clampHeadingLevel(1, 0), 1);
+});
+
+test('report previews pass headingBase=3 and SafeMarkdown defaults to base 1', () => {
+  const safeMarkdown = readFileSync(
+    new URL('../components/SafeMarkdown.tsx', import.meta.url),
+    'utf8',
+  );
+  assert.ok(safeMarkdown.includes('headingBase = 1'));
+  assert.ok(safeMarkdown.includes('headingBase?: number'));
+  assert.ok(safeMarkdown.includes('clampHeadingLevel'));
+  assert.ok(safeMarkdown.includes('headingTagName'));
+  const reports = readFileSync(new URL('../components/ReportsClient.tsx', import.meta.url), 'utf8');
+  assert.ok(reports.includes('<SafeMarkdown markdown={reportContent.markdown} headingBase={3} />'));
+  const runView = readFileSync(new URL('../components/RunView.tsx', import.meta.url), 'utf8');
+  assert.ok(runView.includes('<SafeMarkdown markdown={reportContent.markdown} headingBase={3} />'));
 });

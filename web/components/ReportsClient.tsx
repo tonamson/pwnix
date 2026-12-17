@@ -764,7 +764,7 @@ export default function ReportsClient() {
                             {t('markdownLabel')}
                           </h3>
                           <div className="rounded-card border border-border bg-surface-2/40 p-4">
-                            <SafeMarkdown markdown={reportContent.markdown} />
+                            <SafeMarkdown markdown={reportContent.markdown} headingBase={3} />
                           </div>
                         </div>
                       ) : !reportContent.summary ? (

@@ -14,3 +14,5 @@ export type MarkdownBlock =
 export function parseMarkdown(source: string): MarkdownBlock[];
 export function parseInline(source: string, allowLinks?: boolean): MarkdownInline[];
 export function isSafeUrl(raw: unknown): raw is string;
+export function clampHeadingLevel(level: number, base?: number): number;
+export function headingTagName(level: number, base?: number): `h${1 | 2 | 3 | 4 | 5 | 6}`;

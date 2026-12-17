@@ -62,6 +62,7 @@ type ProviderFormValues = {
   default_model: string;
   modelsText: string;
   headers: HeaderRow[];
+  clearHeaders: boolean;
 };
 
 type FieldErrors = Partial<
@@ -117,6 +118,7 @@ function emptyForm(): ProviderFormValues {
     default_model: '',
     modelsText: '',
     headers: [],
+    clearHeaders: false,
   };
 }
 
@@ -133,6 +135,7 @@ function providerToForm(provider: ProviderProfile): ProviderFormValues {
     default_model: provider.default_model ?? '',
     modelsText: Array.isArray(provider.models) ? provider.models.join(', ') : '',
     headers: [],
+    clearHeaders: false,
   };
 }
 
@@ -174,7 +177,7 @@ function ProviderFormModal({
   }, [open, mode, initial]);
 
   function updateField(
-    field: Exclude<keyof ProviderFormValues, 'headers'>,
+    field: Exclude<keyof ProviderFormValues, 'headers' | 'clearHeaders'>,
     value: string,
   ) {
     setForm((current) => ({...current, [field]: value}));
@@ -256,8 +259,12 @@ function ProviderFormModal({
     if (!(AUTH_STYLES as readonly string[]).includes(form.auth_style)) {
       nextErrors.auth_style = t('authStyleInvalid');
     }
-    if (form.auth_style === 'custom' && authHeaderName === '') {
-      nextErrors.auth_header_name = t('authHeaderNameRequired');
+    if (form.auth_style === 'custom') {
+      if (authHeaderName === '') {
+        nextErrors.auth_header_name = t('authHeaderNameRequired');
+      } else if (!HEADER_NAME_RE.test(authHeaderName)) {
+        nextErrors.auth_header_name = t('authHeaderNameInvalid');
+      }
     }
 
     const extraHeaders: Record<string, string> = {};
@@ -301,9 +308,14 @@ function ProviderFormModal({
     // API key is write-only: on edit, blank means "keep the existing key", so
     // the field is omitted entirely rather than sent as an empty value.
     if (apiKey !== '') input.api_key = apiKey;
-    // Extra headers are write-only too. On edit, omitted rows leave the stored
-    // header set untouched; on create an entry replaces/adds to nothing.
-    if (Object.keys(extraHeaders).length > 0) input.extra_headers = extraHeaders;
+    // Extra headers are write-only too. On edit, rows are merged with the
+    // stored header set unless the operator explicitly clears it first.
+    if (mode === 'edit' && form.clearHeaders) {
+      input.clear_extra_headers = true;
+      input.extra_headers = extraHeaders;
+    } else if (Object.keys(extraHeaders).length > 0) {
+      input.extra_headers = extraHeaders;
+    }
     if (mode === 'create' && form.auth_style !== 'custom') {
       input.auth_header_name = '';
     }
@@ -513,6 +525,19 @@ function ProviderFormModal({
               {t('extraHeadersExisting', {names: existingHeaders})}
             </p>
           ) : null}
+          {mode === 'edit' ? (
+            <label className="flex items-center gap-2 text-xs text-text">
+              <input
+                type="checkbox"
+                className="h-4 w-4 rounded border border-border accent-[var(--primary)]"
+                checked={form.clearHeaders}
+                onChange={(event) =>
+                  setForm((current) => ({...current, clearHeaders: event.target.checked}))
+                }
+              />
+              {t('clearExistingHeaders')}
+            </label>
+          ) : null}
           {form.headers.map((row, index) => (
             <div key={index} className="grid gap-2 sm:grid-cols-[1fr_1fr_auto]">
               <Input
@@ -659,8 +684,15 @@ export default function ProvidersClient() {
     setSavingEdit(true);
     setEditError('');
     try {
-      await updateProvider(editTarget.id, input);
+      const editedId = editTarget.id;
+      await updateProvider(editedId, input);
       setEditTarget(null);
+      setTestResults((current) => {
+        if (!(editedId in current)) return current;
+        const next = {...current};
+        delete next[editedId];
+        return next;
+      });
       toast({title: t('saved'), tone: 'success'});
       await loadList();
     } catch (err) {
