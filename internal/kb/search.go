@@ -62,7 +62,7 @@ type Hit struct {
 	LastCheckedAt time.Time       `json:"last_checked_at,omitempty"`
 	Stale         bool            `json:"stale"`
 	FreshnessNote string          `json:"freshness_note,omitempty"`
-	Citations     []Citation      `json:"citations,omitempty"`
+	Citations     []Citation      `json:"citations"`
 }
 
 // SearchResult is the compact result of kb_search.
@@ -422,7 +422,7 @@ func (s *Service) buildHit(ctx context.Context, h store.KBSearchHit) (Hit, error
 		summary = c.Description
 	}
 	return Hit{
-		CVEID:         c.CVEID,
+		CVEID:         sanitizeID(c.CVEID),
 		Title:         sanitizeInline(c.Title, maxTitleRunes),
 		Summary:       sanitizeInline(summary, maxSummaryRunes),
 		Severity:      sanitizeInline(c.Severity, 32),
@@ -621,7 +621,7 @@ type RelatedResult struct {
 	LastCheckedAt       time.Time     `json:"last_checked_at,omitempty"`
 	FreshnessNote       string        `json:"freshness_note"`
 	FallbackRecommended bool          `json:"fallback_recommended"`
-	Citations           []Citation    `json:"citations,omitempty"`
+	Citations           []Citation    `json:"citations"`
 	Untrusted           bool          `json:"untrusted"`
 	Trust               string        `json:"trust"`
 }
@@ -786,7 +786,7 @@ func (s *Service) Related(ctx context.Context, cveID string, limit int) (Related
 		allCitations = allCitations[:20]
 	}
 	return RelatedResult{
-		CVEID:               base.CVE.CVEID,
+		CVEID:               sanitizeID(base.CVE.CVEID),
 		Items:               items,
 		Total:               total,
 		Limit:               limit,
@@ -882,7 +882,7 @@ type TechMatch struct {
 	LastCheckedAt   time.Time       `json:"last_checked_at,omitempty"`
 	Stale           bool            `json:"stale"`
 	FreshnessNote   string          `json:"freshness_note,omitempty"`
-	Citations       []Citation      `json:"citations,omitempty"`
+	Citations       []Citation      `json:"citations"`
 	Score           float64         `json:"score"`
 }
 
@@ -897,7 +897,7 @@ type TechLookupResult struct {
 	FallbackRecommended bool        `json:"fallback_recommended"`
 	CandidateNote       string      `json:"candidate_note"`
 	QueriedAt           time.Time   `json:"queried_at"`
-	Citations           []Citation  `json:"citations,omitempty"`
+	Citations           []Citation  `json:"citations"`
 	Untrusted           bool        `json:"untrusted"`
 	Trust               string      `json:"trust"`
 	Warnings            []string    `json:"warnings,omitempty"`
@@ -1052,7 +1052,7 @@ func (s *Service) TechLookup(ctx context.Context, technologies []TechSpec) (Tech
 			summary = acc.cve.Description
 		}
 		candidates = append(candidates, TechMatch{
-			CVEID:           acc.cve.CVEID,
+			CVEID:           sanitizeID(acc.cve.CVEID),
 			Title:           sanitizeInline(acc.cve.Title, maxTitleRunes),
 			Summary:         sanitizeInline(summary, maxSummaryRunes),
 			Severity:        sanitizeInline(acc.cve.Severity, 32),

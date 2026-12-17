@@ -40,20 +40,36 @@ const (
 	// MaxTechCandidates bounds kb_tech_lookup candidates returned per call.
 	MaxTechCandidates = 50
 
-	maxSummaryRunes     = 240
-	maxTitleRunes       = 160
-	maxCompactProducts  = 4
-	maxCompactTags      = 6
-	maxCompactCitations = 3
-	maxCompactURLRunes  = 300
-	maxCompactLicense   = 80
-	maxFullSources      = 20
-	maxFullWriteups     = 10
-	maxFullPOCs         = 20
-	maxFullCitations    = 30
-	maxQueryRunes       = 1000
-	maxDescriptionBytes = 16 * 1024
-	maxSummaryFullRunes = 4000
+	maxSummaryRunes      = 240
+	maxTitleRunes        = 160
+	maxCompactProducts   = 4
+	maxCompactTags       = 6
+	maxCompactCitations  = 3
+	maxCompactURLRunes   = 300
+	maxCompactLicense    = 80
+	maxInlineIDRunes     = 128
+	maxURLRunes          = 512
+	maxEntryJSONBytes    = 60 * 1024
+	maxFullSources       = 8
+	maxFullWriteups      = 5
+	maxFullPOCs          = 5
+	maxFullProducts      = 8
+	maxFullReferences    = 8
+	maxFullCitations     = 12
+	maxFullTags          = 16
+	maxFullTagRunes      = 32
+	maxFullPrereqs       = 8
+	maxFullPrereqRunes   = 160
+	maxFullSteps         = 8
+	maxFullStepRunes     = 250
+	maxQueryRunes        = 1000
+	maxDescriptionRunes  = 1500
+	maxSummaryFullRunes  = 400
+	maxShortTextRunes    = 300
+	maxProductVersions   = 8
+	maxProductVersionLen = 64
+	maxProductCPEs       = 8
+	maxProductCPELength  = 128
 )
 
 var (
@@ -311,10 +327,10 @@ func (s *Service) buildEntry(ke *store.KBEntry) Entry {
 	fresh := s.CheckFreshness(c)
 	entry := Entry{
 		KBCVE:               sanitizeKBCVE(c),
-		Tags:                sanitizeList(decodeStringList(c.TagsJSON), "", 32, 64),
-		Prerequisites:       sanitizeList(decodeStringList(c.PrerequisitesJSON), "", 1000, 30),
-		ExploitationSteps:   sanitizeList(decodeStringList(c.ExploitationStepsJSON), "", 2000, 30),
-		References:          sanitizeURLList(decodeStringList(c.ReferencesJSON), maxFullCitations),
+		Tags:                sanitizeList(decodeStringList(c.TagsJSON), "", maxFullTagRunes, maxFullTags),
+		Prerequisites:       sanitizeList(decodeStringList(c.PrerequisitesJSON), "", maxFullPrereqRunes, maxFullPrereqs),
+		ExploitationSteps:   sanitizeList(decodeStringList(c.ExploitationStepsJSON), "", maxFullStepRunes, maxFullSteps),
+		References:          sanitizeURLList(decodeStringList(c.ReferencesJSON), maxFullReferences),
 		Products:            []Product{},
 		Sources:             []Source{},
 		Writeups:            []Writeup{},
@@ -336,16 +352,16 @@ func (s *Service) buildEntry(ke *store.KBEntry) Entry {
 			break
 		}
 		s := Source{
-			ID:          src.ID,
-			CVEID:       src.CVEID,
+			ID:          sanitizeID(src.ID),
+			CVEID:       normalizeCVEID(src.CVEID),
 			Kind:        sanitizeInline(src.Kind, 32),
-			URL:         sanitizeURL(src.URL),
+			URL:         sanitizeEntryURL(src.URL),
 			Title:       sanitizeInline(src.Title, maxTitleRunes),
 			FetchedAt:   src.FetchedAt,
-			ArtifactID:  src.ArtifactID,
+			ArtifactID:  sanitizeID(src.ArtifactID),
 			SHA256:      sanitizeInline(src.SHA256, 64),
 			LicenseNote: sanitizeInline(src.LicenseNote, maxCompactLicense),
-			Trust:       src.Trust,
+			Trust:       sanitizeInline(src.Trust, 16),
 		}
 		entry.Sources = append(entry.Sources, s)
 		sourceByID[src.ID] = src
@@ -372,16 +388,16 @@ func (s *Service) buildEntry(ke *store.KBEntry) Entry {
 	}
 
 	for _, p := range ke.Products {
-		if len(entry.Products) >= 50 {
+		if len(entry.Products) >= maxFullProducts {
 			break
 		}
 		entry.Products = append(entry.Products, Product{
-			ID:       p.ID,
-			CVEID:    p.CVEID,
+			ID:       sanitizeID(p.ID),
+			CVEID:    normalizeCVEID(p.CVEID),
 			Vendor:   sanitizeInline(p.Vendor, 128),
 			Product:  sanitizeInline(p.Product, 128),
-			Versions: sanitizeList(decodeStringList(p.VersionsJSON), "", 256, 50),
-			CPEs:     sanitizeList(decodeStringList(p.CPEEntriesJSON), "", 256, 50),
+			Versions: sanitizeList(decodeStringList(p.VersionsJSON), "", maxProductVersionLen, maxProductVersions),
+			CPEs:     sanitizeList(decodeStringList(p.CPEEntriesJSON), "", maxProductCPELength, maxProductCPEs),
 			Source:   sanitizeInline(p.Source, 32),
 		})
 	}
@@ -391,33 +407,33 @@ func (s *Service) buildEntry(ke *store.KBEntry) Entry {
 			break
 		}
 		wo := Writeup{
-			ID:             w.ID,
-			CVEID:          w.CVEID,
-			SourceID:       w.SourceID,
+			ID:             sanitizeID(w.ID),
+			CVEID:          normalizeCVEID(w.CVEID),
+			SourceID:       sanitizeID(w.SourceID),
 			Title:          sanitizeInline(w.Title, maxTitleRunes),
 			Summary:        sanitizeMultilineCapped(w.Summary, maxSummaryFullRunes),
 			Language:       sanitizeInline(w.Language, 32),
-			ExtractedSteps: sanitizeList(decodeStringList(w.ExtractedStepsJSON), "", 1000, 30),
-			ArtifactID:     w.ArtifactID,
+			ExtractedSteps: sanitizeList(decodeStringList(w.ExtractedStepsJSON), "", maxFullStepRunes, maxFullSteps),
+			ArtifactID:     sanitizeID(w.ArtifactID),
 			SHA256:         sanitizeInline(w.SHA256, 64),
 			CreatedAt:      w.CreatedAt,
 			Trust:          domain.ArtifactUntrusted,
 		}
 		if src, ok := sourceByID[w.SourceID]; ok {
-			wo.SourceURL = sanitizeURL(src.URL)
+			wo.SourceURL = sanitizeEntryURL(src.URL)
 			wo.LicenseNote = sanitizeInline(src.LicenseNote, maxCompactLicense)
-			wo.Trust = src.Trust
+			wo.Trust = sanitizeInline(src.Trust, 16)
 			cit := Citation{
-				Source:      src.Kind,
-				Kind:        src.Kind,
+				Source:      sanitizeInline(src.Kind, 32),
+				Kind:        sanitizeInline(src.Kind, 32),
 				URL:         wo.SourceURL,
 				Title:       sanitizeInline(src.Title, maxTitleRunes),
-				RefID:       src.ID,
+				RefID:       sanitizeID(src.ID),
 				FetchedAt:   src.FetchedAt,
 				SHA256:      wo.SHA256,
 				ArtifactID:  wo.ArtifactID,
 				LicenseNote: wo.LicenseNote,
-				Trust:       src.Trust,
+				Trust:       sanitizeInline(src.Trust, 16),
 			}
 			wo.Citation = &cit
 			entry.Citations = appendCitation(entry.Citations, cit)
@@ -438,16 +454,16 @@ func (s *Service) buildEntry(ke *store.KBEntry) Entry {
 		cit := Citation{
 			Source:      "poc",
 			Kind:        "poc",
-			URL:         sanitizeURL(firstNonEmpty(p.FileURL, p.RepoURL)),
-			RefID:       p.ID,
+			URL:         sanitizeEntryURL(firstNonEmpty(p.FileURL, p.RepoURL)),
+			RefID:       sanitizeID(p.ID),
 			FetchedAt:   p.CreatedAt,
 			SHA256:      sanitizeInline(p.SHA256, 64),
-			ArtifactID:  p.ArtifactID,
+			ArtifactID:  info.ArtifactID,
 			LicenseNote: sanitizeInline(p.LicenseNote, maxCompactLicense),
 			Trust:       domain.ArtifactUntrusted,
 		}
 		if src, ok := sourceByID[p.SourceID]; ok {
-			info.SourceURL = sanitizeURL(src.URL)
+			info.SourceURL = sanitizeEntryURL(src.URL)
 			if cit.URL == "" {
 				cit.URL = info.SourceURL
 			}
@@ -455,7 +471,11 @@ func (s *Service) buildEntry(ke *store.KBEntry) Entry {
 				cit.LicenseNote = sanitizeInline(src.LicenseNote, maxCompactLicense)
 			}
 			if cit.Kind == "poc" && src.Kind != "" {
-				cit.Kind = src.Kind
+				cit.Kind = sanitizeInline(src.Kind, 32)
+				cit.Source = cit.Kind
+			}
+			if cit.Title == "" {
+				cit.Title = sanitizeInline(src.Title, maxTitleRunes)
 			}
 		}
 		info.Citation = &cit
@@ -465,6 +485,7 @@ func (s *Service) buildEntry(ke *store.KBEntry) Entry {
 	if len(entry.Citations) > maxFullCitations {
 		entry.Citations = entry.Citations[:maxFullCitations]
 	}
+	fitEntryBudget(&entry, maxEntryJSONBytes)
 	return entry
 }
 
@@ -543,7 +564,7 @@ func (s *Service) POCGet(ctx context.Context, pocID string) (POCResult, error) {
 		Source:      "poc",
 		Kind:        "poc",
 		URL:         sanitizeURL(firstNonEmpty(meta.FileURL, meta.RepoURL)),
-		RefID:       poc.ID,
+		RefID:       sanitizeID(poc.ID),
 		FetchedAt:   poc.CreatedAt,
 		SHA256:      meta.SHA256,
 		ArtifactID:  meta.ArtifactID,
@@ -602,30 +623,60 @@ func (s *Service) POCGet(ctx context.Context, pocID string) (POCResult, error) {
 }
 
 // sanitizeKBCVE returns a copy with untrusted text fields sanitized/capped.
+// Raw DB JSON columns and the internal content hash are cleared from the
+// service copy so they can never leak through kb_get; parsed, sanitized lists
+// are exposed instead.
 func sanitizeKBCVE(c domain.KBCVE) domain.KBCVE {
+	c.ID = sanitizeID(c.ID)
 	c.CVEID = normalizeCVEID(c.CVEID)
 	c.Title = sanitizeInline(c.Title, maxTitleRunes)
-	c.Summary = sanitizeMultilineCapped(c.Summary, maxSummaryRunes*4)
-	c.Description = truncateBytesUTF8(sanitizePOCString(c.Description), maxDescriptionBytes)
+	c.Summary = sanitizeMultilineCapped(c.Summary, maxSummaryFullRunes)
+	c.Description = sanitizeMultilineCapped(c.Description, maxDescriptionRunes)
 	c.CVSSVector = sanitizeInline(c.CVSSVector, 128)
 	c.Severity = sanitizeInline(c.Severity, 32)
 	c.VulnClass = sanitizeInline(c.VulnClass, 128)
-	c.POCSummary = sanitizeMultilineCapped(c.POCSummary, 2000)
-	c.Detection = sanitizeMultilineCapped(c.Detection, 2000)
-	c.Remediation = sanitizeMultilineCapped(c.Remediation, 2000)
+	c.POCSummary = sanitizeMultilineCapped(c.POCSummary, maxShortTextRunes)
+	c.Detection = sanitizeMultilineCapped(c.Detection, maxShortTextRunes)
+	c.Remediation = sanitizeMultilineCapped(c.Remediation, maxShortTextRunes)
 	c.SourcePrimary = sanitizeInline(c.SourcePrimary, 64)
+	c.ContentHash = ""
+	c.TagsJSON = ""
+	c.PrerequisitesJSON = ""
+	c.ExploitationStepsJSON = ""
+	c.ReferencesJSON = ""
 	return c
 }
 
 func sanitizeKBPOC(p domain.KBPOC) domain.KBPOC {
+	p.ID = sanitizeID(p.ID)
 	p.CVEID = normalizeCVEID(p.CVEID)
+	p.SourceID = sanitizeID(p.SourceID)
 	p.RepoURL = sanitizeURL(p.RepoURL)
 	p.FileURL = sanitizeURL(p.FileURL)
 	p.Language = sanitizeInline(p.Language, 32)
+	p.ArtifactID = sanitizeID(p.ArtifactID)
 	p.LicenseNote = sanitizeInline(p.LicenseNote, maxCompactLicense)
-	p.Summary = sanitizeMultilineCapped(p.Summary, 1000)
+	p.Summary = sanitizeMultilineCapped(p.Summary, maxShortTextRunes)
 	p.SHA256 = sanitizeInline(p.SHA256, 64)
 	return p
+}
+
+// MarshalJSON omits raw DB JSON columns and internal hashes from kb_get output;
+// callers get only the parsed, sanitized and bounded fields on Entry.
+func (e Entry) MarshalJSON() ([]byte, error) {
+	type entryAlias Entry
+	raw, err := json.Marshal(entryAlias(e))
+	if err != nil {
+		return nil, err
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		return nil, err
+	}
+	for _, key := range []string{"tags_json", "prerequisites_json", "exploitation_steps_json", "references_json", "content_hash"} {
+		delete(fields, key)
+	}
+	return json.Marshal(fields)
 }
 
 func normalizeCVEID(id string) string {
@@ -707,10 +758,23 @@ func sanitizeURLList(in []string, maxItems int) []string {
 	return out
 }
 
+func sanitizeID(raw string) string {
+	return sanitizeInline(raw, maxInlineIDRunes)
+}
+
+func sanitizeEntryURL(raw string) string {
+	return capRunes(sanitizeURL(raw), maxCompactURLRunes)
+}
+
 func sanitizeURL(raw string) string {
-	s := sanitizeInline(raw, 2048)
-	if strings.HasPrefix(strings.ToLower(s), "javascript:") || strings.HasPrefix(strings.ToLower(s), "data:") {
-		return ""
+	s := sanitizeInline(raw, maxURLRunes)
+	lower := strings.ToLower(s)
+	for _, scheme := range []string{
+		"javascript:", "data:", "vbscript:", "file:", "blob:", "filesystem:", "jar:", "ms-its:", "mhtml:",
+	} {
+		if strings.HasPrefix(lower, scheme) {
+			return ""
+		}
 	}
 	return s
 }
@@ -747,7 +811,7 @@ func capRunes(s string, maxRunes int) string {
 }
 
 // sanitizePOCString converts to valid UTF-8, normalizes newlines and removes
-// control characters except newline and tab.
+// control and Unicode format/bidi (Cf) characters except newline and tab.
 func sanitizePOCString(s string) string {
 	s = strings.ToValidUTF8(s, "\uFFFD")
 	s = strings.ReplaceAll(s, "\r\n", "\n")
@@ -759,7 +823,7 @@ func sanitizePOCString(s string) string {
 			b.WriteRune(r)
 			continue
 		}
-		if unicode.IsControl(r) {
+		if unicode.In(r, unicode.Cc, unicode.Cf) {
 			continue
 		}
 		b.WriteRune(r)
@@ -825,4 +889,232 @@ func compactCitation(c Citation) Citation {
 		LicenseNote: sanitizeInline(c.LicenseNote, maxCompactLicense),
 		Trust:       sanitizeInline(c.Trust, 16),
 	}
+}
+
+// fitEntryBudget guarantees a bounded kb_get JSON payload even when all list
+// and text fields are simultaneously filled to their per-field caps. It
+// deterministically shrinks long text, collections and item fields until the
+// marshaled entry fits within maxBytes.
+func fitEntryBudget(e *Entry, maxBytes int) {
+	if e == nil || maxBytes <= 0 {
+		return
+	}
+	for {
+		raw, err := json.Marshal(e)
+		if err != nil || len(raw) <= maxBytes {
+			return
+		}
+		if !shrinkEntryOnce(e) {
+			return
+		}
+	}
+}
+
+func shrinkEntryOnce(e *Entry) bool {
+	for _, f := range []struct {
+		field *string
+		floor int
+	}{
+		{&e.Description, 400},
+		{&e.Summary, 240},
+		{&e.POCSummary, 160},
+		{&e.Detection, 160},
+		{&e.Remediation, 160},
+		{&e.Title, 120},
+	} {
+		if shrinkRunes(f.field, f.floor) {
+			return true
+		}
+	}
+	if s, ok := shrinkSlice(e.Citations); ok {
+		e.Citations = s
+		return true
+	}
+	if s, ok := shrinkSlice(e.Writeups); ok {
+		e.Writeups = s
+		return true
+	}
+	if s, ok := shrinkSlice(e.POCs); ok {
+		e.POCs = s
+		return true
+	}
+	if s, ok := shrinkSlice(e.Sources); ok {
+		e.Sources = s
+		return true
+	}
+	if s, ok := shrinkSlice(e.Products); ok {
+		e.Products = s
+		return true
+	}
+	if s, ok := shrinkSlice(e.References); ok {
+		e.References = s
+		return true
+	}
+	if s, ok := shrinkSlice(e.ExploitationSteps); ok {
+		e.ExploitationSteps = s
+		return true
+	}
+	if s, ok := shrinkSlice(e.Prerequisites); ok {
+		e.Prerequisites = s
+		return true
+	}
+	if s, ok := shrinkSlice(e.Tags); ok {
+		e.Tags = s
+		return true
+	}
+	for i := range e.Citations {
+		c := &e.Citations[i]
+		if shrinkRunes(&c.URL, 64) || shrinkRunes(&c.Title, 60) || shrinkRunes(&c.LicenseNote, 40) {
+			return true
+		}
+	}
+	for i := range e.Sources {
+		src := &e.Sources[i]
+		if shrinkRunes(&src.URL, 80) || shrinkRunes(&src.Title, 60) || shrinkRunes(&src.LicenseNote, 40) {
+			return true
+		}
+	}
+	for i := range e.Products {
+		pr := &e.Products[i]
+		if s, ok := shrinkSlice(pr.Versions); ok {
+			pr.Versions = s
+			return true
+		}
+		if s, ok := shrinkSlice(pr.CPEs); ok {
+			pr.CPEs = s
+			return true
+		}
+		for j := range pr.Versions {
+			if shrinkRunes(&pr.Versions[j], 40) {
+				return true
+			}
+		}
+		for j := range pr.CPEs {
+			if shrinkRunes(&pr.CPEs[j], 64) {
+				return true
+			}
+		}
+	}
+	for i := range e.Writeups {
+		w := &e.Writeups[i]
+		if s, ok := shrinkSlice(w.ExtractedSteps); ok {
+			w.ExtractedSteps = s
+			return true
+		}
+		for j := range w.ExtractedSteps {
+			if shrinkRunes(&w.ExtractedSteps[j], 80) {
+				return true
+			}
+		}
+		if shrinkRunes(&w.Summary, 120) || shrinkRunes(&w.Title, 80) || shrinkRunes(&w.SourceURL, 80) || shrinkRunes(&w.LicenseNote, 40) {
+			return true
+		}
+		if w.Citation != nil {
+			if shrinkRunes(&w.Citation.URL, 64) || shrinkRunes(&w.Citation.Title, 60) || shrinkRunes(&w.Citation.LicenseNote, 40) {
+				return true
+			}
+		}
+	}
+	for i := range e.POCs {
+		p := &e.POCs[i]
+		if shrinkRunes(&p.Summary, 100) || shrinkRunes(&p.RepoURL, 80) || shrinkRunes(&p.FileURL, 80) || shrinkRunes(&p.LicenseNote, 40) {
+			return true
+		}
+		if p.Citation != nil {
+			if shrinkRunes(&p.Citation.URL, 64) || shrinkRunes(&p.Citation.Title, 60) || shrinkRunes(&p.Citation.LicenseNote, 40) {
+				return true
+			}
+		}
+	}
+	for i := range e.Tags {
+		if shrinkRunes(&e.Tags[i], 24) {
+			return true
+		}
+	}
+	for i := range e.Prerequisites {
+		if shrinkRunes(&e.Prerequisites[i], 80) {
+			return true
+		}
+	}
+	for i := range e.ExploitationSteps {
+		if shrinkRunes(&e.ExploitationSteps[i], 100) {
+			return true
+		}
+	}
+	for i := range e.References {
+		if shrinkRunes(&e.References[i], 64) {
+			return true
+		}
+	}
+	if shrinkRunes(&e.CVSSVector, 64) || shrinkRunes(&e.VulnClass, 64) {
+		return true
+	}
+	// Last-resort clearing of optional collections (normally unreachable).
+	if len(e.Citations) > 0 {
+		e.Citations = []Citation{}
+		return true
+	}
+	if len(e.Writeups) > 0 {
+		e.Writeups = []Writeup{}
+		return true
+	}
+	if len(e.POCs) > 0 {
+		e.POCs = []POCInfo{}
+		return true
+	}
+	if len(e.Sources) > 0 {
+		e.Sources = []Source{}
+		return true
+	}
+	if len(e.Products) > 0 {
+		e.Products = []Product{}
+		return true
+	}
+	if len(e.References) > 0 {
+		e.References = []string{}
+		return true
+	}
+	if len(e.ExploitationSteps) > 0 {
+		e.ExploitationSteps = []string{}
+		return true
+	}
+	if len(e.Prerequisites) > 0 {
+		e.Prerequisites = []string{}
+		return true
+	}
+	if len(e.Tags) > 0 {
+		e.Tags = []string{}
+		return true
+	}
+	return false
+}
+
+func shrinkRunes(field *string, floor int) bool {
+	if field == nil {
+		return false
+	}
+	n := utf8.RuneCountInString(*field)
+	if n <= floor {
+		return false
+	}
+	target := n * 3 / 4
+	if target < floor {
+		target = floor
+	}
+	if target >= n {
+		target = n - 1
+	}
+	*field = capRunes(*field, target)
+	return true
+}
+
+func shrinkSlice[T any](items []T) ([]T, bool) {
+	if len(items) <= 1 {
+		return items, false
+	}
+	n := len(items) * 3 / 4
+	if n < 1 {
+		n = 1
+	}
+	return items[:n], true
 }

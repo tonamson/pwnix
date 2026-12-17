@@ -16,6 +16,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"unicode"
 
 	"github.com/santhosh-tekuri/jsonschema/v5"
 
@@ -446,7 +447,7 @@ func sanitizeControlChars(s string) string {
 			b.WriteRune(r)
 			continue
 		}
-		if r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) {
+		if r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) || unicode.Is(unicode.Cf, r) {
 			continue
 		}
 		b.WriteRune(r)
@@ -481,16 +482,6 @@ func SanitizeArgsForExecution(toolName string, canonicalArgs json.RawMessage, re
 		return nil, fmt.Errorf("encode args: %w", err)
 	}
 	return json.RawMessage(b), nil
-}
-
-// SanitizeArgsForProposal returns a sanitized JSON preview of args; falls back
-// to {} when sanitization fails.
-func SanitizeArgsForProposal(toolName string, canonicalArgs json.RawMessage, redactor intel.Redactor) json.RawMessage {
-	sanitized, err := SanitizeArgsForExecution(toolName, canonicalArgs, redactor)
-	if err != nil {
-		return json.RawMessage(`{}`)
-	}
-	return sanitized
 }
 
 func sanitizeValue(v any, redactor intel.Redactor) any {

@@ -100,12 +100,12 @@ func TestKBSearchFiltersRankingPaginationAndCompact(t *testing.T) {
 		Source:         "nvd",
 	})
 	seedKBSource(t, st, domain.KBSource{
-		CVEID: a.CVEID, Kind: "nvd", URL: "https://nvd.nist.gov/vuln/detail/CVE-2024-1001",
+		ID: "src-nvd", CVEID: a.CVEID, Kind: "nvd", URL: "https://nvd.nist.gov/vuln/detail/CVE-2024-1001",
 		Title: "NVD entry", FetchedAt: recent, ArtifactID: "art-nvd", SHA256: "sha-nvd",
 		LicenseNote: "public-domain",
 	})
 	seedKBSource(t, st, domain.KBSource{
-		CVEID: a.CVEID, Kind: "writeup", URL: "https://example.invalid/writeup/CVE-2024-1001",
+		ID: "src-writeup", CVEID: a.CVEID, Kind: "writeup", URL: "https://example.invalid/writeup/CVE-2024-1001",
 		Title: "Writeup", FetchedAt: recent, ArtifactID: "art-wr", SHA256: "sha-wr", LicenseNote: "CC-BY-4.0",
 	})
 	seedKBWriteup(t, st, domain.KBWriteup{
@@ -296,6 +296,15 @@ func TestKBSearchFiltersRankingPaginationAndCompact(t *testing.T) {
 		require.ErrorIs(t, err, ErrInvalidArgument)
 	})
 
+	t.Run("hit citations key is always explicit", func(t *testing.T) {
+		res, err := svc.Search(ctx, SearchQuery{CVEID: "CVE-2024-1002"})
+		require.NoError(t, err)
+		require.Len(t, res.Items, 1)
+		encoded, err := json.Marshal(res.Items[0])
+		require.NoError(t, err)
+		require.Contains(t, string(encoded), `"citations":[]`)
+	})
+
 	t.Run("compact output stays bounded with many entries", func(t *testing.T) {
 		for i := 0; i < 24; i++ {
 			cveID := "CVE-2025-" + []string{"0001", "0002", "0003", "0004", "0005", "0006", "0007", "0008", "0009", "0010", "0011", "0012", "0013", "0014", "0015", "0016", "0017", "0018", "0019", "0020", "0021", "0022", "0023", "0024"}[i]
@@ -325,6 +334,9 @@ func TestKBSearchFiltersRankingPaginationAndCompact(t *testing.T) {
 		encoded, err := json.Marshal(res)
 		require.NoError(t, err)
 		require.Less(t, len(encoded), 64*1024)
+		for _, rawKey := range []string{"tags_json", "prerequisites_json", "exploitation_steps_json", "references_json", "versions_json", "cpe_entries_json", "extracted_steps_json", "content_hash"} {
+			require.NotContains(t, string(encoded), `"`+rawKey+`"`)
+		}
 		require.LessOrEqual(t, utf8.RuneCountInString(res.Items[0].Title), maxTitleRunes)
 	})
 }
@@ -436,6 +448,14 @@ func TestKBGetFullEntryAndNotFound(t *testing.T) {
 	encoded, err := json.Marshal(entry)
 	require.NoError(t, err)
 	require.NotContains(t, string(encoded), "code_text")
+	for _, rawKey := range []string{"tags_json", "prerequisites_json", "exploitation_steps_json", "references_json", "content_hash"} {
+		require.NotContains(t, string(encoded), `"`+rawKey+`"`)
+	}
+	require.Empty(t, entry.KBCVE.TagsJSON)
+	require.Empty(t, entry.KBCVE.PrerequisitesJSON)
+	require.Empty(t, entry.KBCVE.ExploitationStepsJSON)
+	require.Empty(t, entry.KBCVE.ReferencesJSON)
+	require.Empty(t, entry.KBCVE.ContentHash)
 	require.Contains(t, string(encoded), "citations")
 	require.Contains(t, string(encoded), "license_note")
 	require.Contains(t, string(encoded), "artifact_id")
@@ -469,7 +489,7 @@ func TestKBPOCGetSanitizeCapNoExecutionAndErrors(t *testing.T) {
 		Title: "PoC repo", FetchedAt: now, LicenseNote: "MIT",
 	})
 	marker := filepath.Join(t.TempDir(), "kb-poc-executed")
-	raw := []byte("#!/bin/sh\r\n" + "sh -c 'touch " + marker + "'\x00\x07\r\n" + "echo \"ok\"\tend\n" + "bad:\xff:utf8")
+	raw := []byte("#!/bin/sh\r\n" + "sh -c 'touch " + marker + "'\x00\x07\u202e\r\n" + "echo \"ok\"\tend\n" + "bad:\xff:utf8")
 	art, err := arts.Put(ctx, "", "kb-poc", domain.ArtifactUntrusted, "text/plain; charset=utf-8", raw)
 	require.NoError(t, err)
 	seedKBPOC(t, st, domain.KBPOC{
@@ -502,6 +522,7 @@ func TestKBPOCGetSanitizeCapNoExecutionAndErrors(t *testing.T) {
 	require.Equal(t, art.ID, res.Citation.ArtifactID)
 	require.NotContains(t, res.CodeText, "\x00")
 	require.NotContains(t, res.CodeText, "\x07")
+	require.NotContains(t, res.CodeText, "\u202e")
 	require.NotContains(t, res.CodeText, "\r")
 	require.Contains(t, res.CodeText, "\n")
 	require.Contains(t, res.CodeText, "\t")
@@ -803,7 +824,7 @@ func TestKBRecentRelatedAndFreshnessThreshold(t *testing.T) {
 			require.NotEqual(t, "CVE-2024-3001", it.CVEID)
 			require.NotEmpty(t, it.Reasons)
 			require.NotEmpty(t, it.Citations)
-			require.True(t, it.Stale || !it.Stale) // field present in item
+			require.True(t, it.Stale)
 		}
 		require.Equal(t, "CVE-2024-3004", res.Items[0].CVEID)
 		require.Contains(t, res.Items[0].Reasons, "shared_product:Acme/Widget")
@@ -846,4 +867,229 @@ func TestKBRecentRelatedAndFreshnessThreshold(t *testing.T) {
 		require.True(t, fReview.Stale)
 		require.Contains(t, fReview.Note, "needs_review")
 	})
+}
+
+func TestKBGetSanitizesRawFieldsIDsSchemesAndBoundsOutput(t *testing.T) {
+	now := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
+	svc, st, _ := newKBTestEnv(t, now)
+	ctx := context.Background()
+
+	jsonList := func(items []string) string {
+		b, err := json.Marshal(items)
+		require.NoError(t, err)
+		return string(b)
+	}
+	hugeList := func(prefix string, n int, size int) []string {
+		out := make([]string, 0, n)
+		for i := 0; i < n; i++ {
+			out = append(out, prefix+strings.Repeat("A", size)+"\x07\u202e")
+		}
+		return out
+	}
+	hugeURL := "https://example.invalid/" + strings.Repeat("path-", 400)
+	refs := []string{
+		"javascript:alert(1)",
+		"JaVaScRiPt:alert(2)",
+		"data:text/html,<script>alert(1)</script>",
+		"vbscript:msgbox(1)",
+		"file:///etc/passwd",
+		"blob:https://example.invalid/id",
+		"filesystem:https://example.invalid/temporary",
+		"https://example.invalid/safe",
+	}
+	refs = append(refs, hugeURL)
+	for i := 0; i < 200; i++ {
+		refs = append(refs, "https://example.invalid/ref/"+strings.Repeat("x", 200))
+	}
+
+	cve := domain.KBCVE{
+		CVEID:                 "CVE-2026-7001",
+		Title:                 "Raw\x07title\u202e",
+		Summary:               strings.Repeat("Summary\x07\u202e", 200),
+		Description:           strings.Repeat("Description\u202e", 2000),
+		CVSSScore:             9.0,
+		CVSSVector:            "CVSS:3.1/" + strings.Repeat("A", 500),
+		Severity:              "critical\x07",
+		CISAKEV:               true,
+		EPSSScore:             0.5,
+		PublishedAt:           now.Add(-48 * time.Hour),
+		UpdatedAt:             now.Add(-time.Hour),
+		Status:                domain.KBStatusReady,
+		Confidence:            0.9,
+		LastCheckedAt:         now.Add(-time.Hour),
+		CreatedAt:             now.Add(-48 * time.Hour),
+		VulnClass:             "rce\u202e",
+		TagsJSON:              jsonList(hugeList("tag", 100, 100)),
+		PrerequisitesJSON:     jsonList(hugeList("prereq", 100, 300)),
+		ExploitationStepsJSON: jsonList(hugeList("step", 100, 500)),
+		ReferencesJSON:        jsonList(refs),
+		POCSummary:            strings.Repeat("POC\x07\u202e", 1000),
+		Detection:             strings.Repeat("Detect\u202e", 1000),
+		Remediation:           strings.Repeat("Remediate\x07", 1000),
+		HasPOC:                true,
+		HasWriteup:            true,
+		SourcePrimary:         "nvd\x07",
+		ContentHash:           "secret-internal-content-hash",
+	}
+	seedKBEntry(t, st, cve)
+
+	badSrcID := "src-\x07\u202e-" + strings.Repeat("i", 300)
+	seedKBSource(t, st, domain.KBSource{
+		ID: badSrcID, CVEID: cve.CVEID, Kind: "writeup\x07", URL: "https://example.invalid/ok",
+		Title: "ok\u202e", FetchedAt: now, ArtifactID: "art-\x07\u202e", SHA256: "sha\x07",
+		LicenseNote: "CC-BY-4.0\u202e",
+	})
+	for i := 0; i < 30; i++ {
+		seedKBSource(t, st, domain.KBSource{
+			CVEID: cve.CVEID, Kind: "nvd", URL: "file:///etc/passwd\u202e",
+			Title: strings.Repeat("src title ", 50), FetchedAt: now.Add(time.Duration(i) * time.Second),
+			ArtifactID: strings.Repeat("art", 100), SHA256: strings.Repeat("b", 64),
+			LicenseNote: strings.Repeat("license ", 50),
+		})
+	}
+	for i := 0; i < 30; i++ {
+		seedKBProduct(t, st, domain.KBProduct{
+			CVEID: cve.CVEID, Vendor: "Vendor\x07\u202e", Product: strings.Repeat("product", 50),
+			VersionsJSON:   jsonList(hugeList("ver", 30, 100)),
+			CPEEntriesJSON: jsonList(hugeList("cpe", 30, 150)),
+			Source:         "nvd\u202e",
+		})
+	}
+	seedKBWriteup(t, st, domain.KBWriteup{
+		CVEID: cve.CVEID, SourceID: badSrcID, Title: "Writeup\x07\u202e",
+		Summary: strings.Repeat("Writeup summary\u202e", 1000), Language: "en\x07",
+		ExtractedStepsJSON: jsonList(hugeList("wstep", 50, 300)),
+		ArtifactID:         "wart-\x07\u202e", SHA256: "wsha\x07", CreatedAt: now,
+	})
+	for i := 0; i < 20; i++ {
+		seedKBWriteup(t, st, domain.KBWriteup{
+			CVEID: cve.CVEID, Title: strings.Repeat("writeup title ", 50),
+			Summary: strings.Repeat("long writeup summary ", 200), Language: "en",
+			ExtractedStepsJSON: jsonList(hugeList("step", 20, 200)), CreatedAt: now.Add(time.Duration(i) * time.Second),
+		})
+	}
+	seedKBPOC(t, st, domain.KBPOC{
+		ID: "poc-\x07\u202e-id", CVEID: cve.CVEID, SourceID: badSrcID,
+		RepoURL: "file:///etc/passwd", FileURL: "javascript:alert(1)", Language: "bash\x07",
+		ArtifactID: "part-\x07\u202e", SHA256: "psha\x07", LicenseNote: "MIT\u202e",
+		Summary: strings.Repeat("POC summary\u202e", 1000), CreatedAt: now,
+	})
+	for i := 0; i < 20; i++ {
+		seedKBPOC(t, st, domain.KBPOC{
+			CVEID: cve.CVEID, RepoURL: "vbscript:msgbox(1)", FileURL: hugeURL,
+			Language: "python", Summary: strings.Repeat("poc summary ", 200), CreatedAt: now.Add(time.Duration(i) * time.Second),
+		})
+	}
+
+	entry, err := svc.Get(ctx, cve.CVEID)
+	require.NoError(t, err)
+	encoded, err := json.Marshal(entry)
+	require.NoError(t, err)
+	require.LessOrEqual(t, len(encoded), maxEntryJSONBytes)
+
+	var decoded map[string]any
+	require.NoError(t, json.Unmarshal(encoded, &decoded))
+	for _, rawKey := range []string{"tags_json", "prerequisites_json", "exploitation_steps_json", "references_json", "content_hash"} {
+		_, exists := decoded[rawKey]
+		require.False(t, exists, "raw key %s must not be serialized", rawKey)
+	}
+	require.Empty(t, entry.KBCVE.TagsJSON)
+	require.Empty(t, entry.KBCVE.PrerequisitesJSON)
+	require.Empty(t, entry.KBCVE.ExploitationStepsJSON)
+	require.Empty(t, entry.KBCVE.ReferencesJSON)
+	require.Empty(t, entry.KBCVE.ContentHash)
+	require.NotContains(t, string(encoded), "secret-internal-content-hash")
+	require.NotContains(t, string(encoded), "\x07")
+	require.NotContains(t, string(encoded), "\u0007")
+	require.NotContains(t, string(encoded), "\u202e")
+	require.NotContains(t, string(encoded), "\u202E")
+
+	// Parsed lists are sanitized and capped.
+	require.LessOrEqual(t, len(entry.Tags), maxFullTags)
+	require.LessOrEqual(t, len(entry.Prerequisites), maxFullPrereqs)
+	require.LessOrEqual(t, len(entry.ExploitationSteps), maxFullSteps)
+	require.LessOrEqual(t, len(entry.References), maxFullReferences)
+	require.LessOrEqual(t, len(entry.Products), maxFullProducts)
+	require.LessOrEqual(t, len(entry.Sources), maxFullSources)
+	require.LessOrEqual(t, len(entry.Writeups), maxFullWriteups)
+	require.LessOrEqual(t, len(entry.POCs), maxFullPOCs)
+	require.LessOrEqual(t, len(entry.Citations), maxFullCitations)
+	require.LessOrEqual(t, utf8.RuneCountInString(entry.Title), maxTitleRunes)
+	require.LessOrEqual(t, utf8.RuneCountInString(entry.Description), maxDescriptionRunes)
+
+	// Dangerous URL schemes are stripped from references, sources and PoCs.
+	require.Contains(t, entry.References, "https://example.invalid/safe")
+	for _, ref := range entry.References {
+		require.False(t, isUnsafeSchemeForTest(ref), "unsafe reference leaked: %q", ref)
+	}
+	for _, src := range entry.Sources {
+		require.False(t, isUnsafeSchemeForTest(src.URL), "unsafe source URL leaked: %q", src.URL)
+		require.LessOrEqual(t, utf8.RuneCountInString(src.ID), maxInlineIDRunes)
+		require.NotContains(t, src.ID, "\u202e")
+		require.NotContains(t, src.ID, "\x07")
+		require.NotContains(t, src.ArtifactID, "\u202e")
+	}
+	for _, p := range entry.POCs {
+		require.False(t, isUnsafeSchemeForTest(p.RepoURL), "unsafe repo URL leaked: %q", p.RepoURL)
+		require.False(t, isUnsafeSchemeForTest(p.FileURL), "unsafe file URL leaked: %q", p.FileURL)
+		require.NotContains(t, p.ID, "\u202e")
+		require.NotContains(t, p.ID, "\x07")
+		require.NotContains(t, p.SourceID, "\u202e")
+	}
+	for _, cit := range entry.Citations {
+		require.False(t, isUnsafeSchemeForTest(cit.URL), "unsafe citation URL leaked: %q", cit.URL)
+		require.NotContains(t, cit.RefID, "\u202e")
+		require.NotContains(t, cit.ArtifactID, "\u202e")
+	}
+	for _, w := range entry.Writeups {
+		require.NotContains(t, w.ID, "\u202e")
+		require.NotContains(t, w.SourceID, "\u202e")
+		require.NotContains(t, w.ArtifactID, "\u202e")
+	}
+	for _, p := range entry.Products {
+		require.NotContains(t, p.Vendor, "\u202e")
+		require.NotContains(t, p.Source, "\u202e")
+		require.LessOrEqual(t, len(p.Versions), maxProductVersions)
+		require.LessOrEqual(t, len(p.CPEs), maxProductCPEs)
+	}
+}
+
+func isUnsafeSchemeForTest(raw string) bool {
+	lower := strings.ToLower(strings.TrimSpace(raw))
+	for _, scheme := range []string{"javascript:", "data:", "vbscript:", "file:", "blob:", "filesystem:"} {
+		if strings.HasPrefix(lower, scheme) {
+			return true
+		}
+	}
+	return false
+}
+
+func TestSanitizeURLAndPOCStringMinors(t *testing.T) {
+	for _, raw := range []string{
+		"javascript:alert(1)",
+		"JaVaScRiPt:alert(1)",
+		"data:text/html,<script>alert(1)</script>",
+		"DATA:text/plain,hi",
+		"vbscript:msgbox(1)",
+		"VBScript:msgbox(1)",
+		"file:///etc/passwd",
+		"FILE://C:/Windows/win.ini",
+		"blob:https://example.invalid/id",
+		"filesystem:https://example.invalid/temporary",
+	} {
+		require.Empty(t, sanitizeURL(raw), raw)
+	}
+	for _, raw := range []string{
+		"https://example.invalid/advisory",
+		"http://example.invalid/path?a=1",
+		"mailto:security@example.invalid",
+	} {
+		require.Equal(t, raw, sanitizeURL(raw))
+	}
+
+	cleaned := sanitizePOCString("a\u202eb\u200fc\x07d\x1be\n\tf\r\ng")
+	require.Equal(t, "abcde\n\tf\ng", cleaned)
+	require.NotContains(t, cleaned, "\u202e")
+	require.NotContains(t, cleaned, "\u200f")
+	require.True(t, utf8.ValidString(cleaned))
 }
