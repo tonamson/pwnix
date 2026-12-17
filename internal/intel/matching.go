@@ -105,10 +105,98 @@ func compareParsedVersions(a, b parsedVersion) int {
 	case b.pre == "":
 		return -1
 	}
-	if a.pre < b.pre {
+	return comparePrerelease(a.pre, b.pre)
+}
+
+func splitPrereleaseTokens(s string) []string {
+	var tokens []string
+	var cur strings.Builder
+	curDigit := false
+	hasCur := false
+	flush := func() {
+		if cur.Len() > 0 {
+			tokens = append(tokens, cur.String())
+			cur.Reset()
+		}
+		hasCur = false
+	}
+	for i := 0; i < len(s); i++ {
+		ch := s[i]
+		if (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') {
+			digit := ch >= '0' && ch <= '9'
+			if hasCur && digit != curDigit {
+				flush()
+			}
+			if !hasCur {
+				curDigit = digit
+				hasCur = true
+			}
+			cur.WriteByte(ch)
+			continue
+		}
+		flush()
+	}
+	flush()
+	return tokens
+}
+
+func compareDigitStrings(a, b string) int {
+	trim := func(s string) string {
+		s = strings.TrimLeft(s, "0")
+		if s == "" {
+			return "0"
+		}
+		return s
+	}
+	a, b = trim(a), trim(b)
+	if len(a) < len(b) {
 		return -1
 	}
-	if a.pre > b.pre {
+	if len(a) > len(b) {
+		return 1
+	}
+	if a < b {
+		return -1
+	}
+	if a > b {
+		return 1
+	}
+	return 0
+}
+
+// comparePrerelease compares pre-release identifiers semver-style: numeric
+// runs compare numerically (beta2 < beta10) and numeric identifiers sort
+// before alphanumeric ones.
+func comparePrerelease(a, b string) int {
+	if a == b {
+		return 0
+	}
+	ta, tb := splitPrereleaseTokens(a), splitPrereleaseTokens(b)
+	for i := 0; i < len(ta) && i < len(tb); i++ {
+		ad := ta[i][0] >= '0' && ta[i][0] <= '9'
+		bd := tb[i][0] >= '0' && tb[i][0] <= '9'
+		switch {
+		case ad && bd:
+			if c := compareDigitStrings(ta[i], tb[i]); c != 0 {
+				return c
+			}
+		case ad && !bd:
+			return -1
+		case !ad && bd:
+			return 1
+		default:
+			if ta[i] < tb[i] {
+				return -1
+			}
+			if ta[i] > tb[i] {
+				return 1
+			}
+		}
+	}
+	if len(ta) < len(tb) {
+		return -1
+	}
+	if len(ta) > len(tb) {
 		return 1
 	}
 	return 0
@@ -296,6 +384,38 @@ func unescapeCPE(s string) string {
 // parseCPE23 parses "cpe:2.3:a:vendor:product:version:..." and the legacy
 // "cpe:/a:vendor:product:version" form. Malformed strings return fields < 4 so
 // callers treat them as non-matching rather than erroring.
+// splitCPEEscaped splits on unescaped ':' characters, preserving backslash
+// escapes (e.g. "1\\:2") in the component for unescapeCPE.
+func splitCPEEscaped(s string) []string {
+	var parts []string
+	var cur strings.Builder
+	escaped := false
+	for i := 0; i < len(s); i++ {
+		ch := s[i]
+		if escaped {
+			cur.WriteByte('\\')
+			cur.WriteByte(ch)
+			escaped = false
+			continue
+		}
+		if ch == '\\' {
+			escaped = true
+			continue
+		}
+		if ch == ':' {
+			parts = append(parts, cur.String())
+			cur.Reset()
+			continue
+		}
+		cur.WriteByte(ch)
+	}
+	if escaped {
+		cur.WriteByte('\\')
+	}
+	parts = append(parts, cur.String())
+	return parts
+}
+
 func parseCPE23(raw string) cpeParts {
 	s := strings.TrimSpace(raw)
 	if s == "" {
@@ -303,10 +423,10 @@ func parseCPE23(raw string) cpeParts {
 	}
 	var parts []string
 	if strings.HasPrefix(strings.ToLower(s), "cpe:2.3:") {
-		parts = strings.Split(s, ":")
+		parts = splitCPEEscaped(s)
 	} else if strings.HasPrefix(strings.ToLower(s), "cpe:/") {
 		rest := s[len("cpe:/"):]
-		parts = append([]string{"cpe", "2.2"}, strings.Split(rest, ":")...)
+		parts = append([]string{"cpe", "2.2"}, splitCPEEscaped(rest)...)
 	} else {
 		return cpeParts{}
 	}

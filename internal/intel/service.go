@@ -22,6 +22,13 @@ const (
 	maxInlineRetryWait    = 10 * time.Second
 	defaultRetryBackoff   = 250 * time.Millisecond
 	maxCVEEnrichIDs       = 100
+	// nvdDefaultPageSize is NVD API 2.0's maximum resultsPerPage.
+	nvdDefaultPageSize = 2000
+	// nvdDefaultMaxPages bounds NVD pagination (5 * 2000 = 10,000 records).
+	nvdDefaultMaxPages = 5
+	// flightLoadTimeout bounds detached single-flight loaders so a leader
+	// cancellation cannot leave a loader running forever.
+	flightLoadTimeout = 2 * time.Minute
 )
 
 // ErrSourceDisabled is wrapped by errors returned when a source is disabled
@@ -78,7 +85,15 @@ type Service struct {
 	Sleep     func(ctx context.Context, d time.Duration) error
 
 	mu       sync.Mutex
+	quotaMu  sync.Mutex
 	inflight map[string]*flight
+
+	// Test knobs (zero values use production defaults).
+	nvdPageSize int
+	nvdMaxPages int
+	// flightJoinHook is called (without holding mu) whenever a caller joins an
+	// existing in-flight load; tests use it to synchronize follower joins.
+	flightJoinHook func(key string)
 }
 
 type flight struct {
@@ -222,14 +237,18 @@ func (s *Service) prepareSource(ctx context.Context, source string) (*preparedSo
 		return nil, errors.New("intel: load intel providers failed")
 	}
 	kind := providerKindForSource(source)
-	var prov *domain.IntelProvider
+	// Duplicate provider rows of the same kind are not supported by the schema;
+	// consistently use the first matching row for enablement, key material, and
+	// base URL overrides.
+	firstByKind := map[domain.IntelProviderKind]*domain.IntelProvider{}
 	for i := range providers {
-		if providers[i].Kind == kind {
-			p := providers[i]
-			prov = &p
-			break
+		p := providers[i]
+		if _, exists := firstByKind[p.Kind]; !exists {
+			cp := p
+			firstByKind[p.Kind] = &cp
 		}
 	}
+	prov := firstByKind[kind]
 	if prov != nil && !prov.Enabled {
 		return nil, fmt.Errorf("%w: %s", ErrSourceDisabled, source)
 	}
@@ -243,7 +262,7 @@ func (s *Service) prepareSource(ctx context.Context, source string) (*preparedSo
 			return nil, fmt.Errorf("intel: source %s requires an HTTP client", source)
 		}
 		src := NewSources(s.Client)
-		for _, p := range providers {
+		for _, p := range firstByKind {
 			if strings.TrimSpace(p.BaseURL) == "" {
 				continue
 			}
@@ -345,7 +364,31 @@ func callSourceValue[T any](s *Service, ctx context.Context, ps *preparedSource,
 	now := s.now()
 	if limit > 0 {
 		ws := truncateWindow(now, window)
-		count, err := s.Store.IncrementIntelQuota(ctx, ps.source, ws)
+		// Serialize check+increment in-process so rejected quota attempts do
+		// not keep incrementing the counter past the limit while concurrent
+		// callers still cannot both slip under the limit.
+		s.quotaMu.Lock()
+		count, err := s.Store.GetIntelQuota(ctx, ps.source, ws)
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			s.quotaMu.Unlock()
+			return zero, errors.New("intel: quota counter unavailable")
+		}
+		if count >= limit {
+			s.quotaMu.Unlock()
+			retryAfter := ws.Add(window).Sub(now)
+			if retryAfter < 0 {
+				retryAfter = 0
+			}
+			return zero, &QuotaError{
+				Source:      ps.source,
+				Limit:       limit,
+				Window:      window,
+				RetryAfter:  retryAfter,
+				WindowStart: ws,
+			}
+		}
+		count, err = s.Store.IncrementIntelQuota(ctx, ps.source, ws)
+		s.quotaMu.Unlock()
 		if err != nil {
 			return zero, errors.New("intel: quota counter unavailable")
 		}
@@ -410,24 +453,45 @@ func (s *Service) getCachedValidated(ctx context.Context, source, key string, tt
 	}
 	if f, ok := s.inflight[flightKey]; ok {
 		s.mu.Unlock()
-		select {
-		case <-f.done:
-			return f.res, f.err
-		case <-ctx.Done():
-			return cachedResult{}, ctx.Err()
+		if hook := s.flightJoinHook; hook != nil {
+			hook(flightKey)
 		}
+		return waitFlight(ctx, f)
 	}
 	f := &flight{done: make(chan struct{})}
 	s.inflight[flightKey] = f
 	s.mu.Unlock()
 
-	res, err := s.getCachedLeader(ctx, source, key, ttl, valid, loader)
-	f.res, f.err = res, err
-	s.mu.Lock()
-	delete(s.inflight, flightKey)
-	s.mu.Unlock()
-	close(f.done)
-	return res, err
+	// Run the loader with a context decoupled from the leader's cancellation
+	// (bounded by flightLoadTimeout). If the leader cancels, it returns its own
+	// context error promptly while the loader finishes for live followers and
+	// populates the cache.
+	go func() {
+		loadCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), flightLoadTimeout)
+		defer cancel()
+		res, err := s.getCachedLeader(loadCtx, source, key, ttl, valid, loader)
+		f.res, f.err = res, err
+		s.mu.Lock()
+		delete(s.inflight, flightKey)
+		s.mu.Unlock()
+		close(f.done)
+	}()
+	return waitFlight(ctx, f)
+}
+
+func waitFlight(ctx context.Context, f *flight) (cachedResult, error) {
+	select {
+	case <-f.done:
+		return f.res, f.err
+	case <-ctx.Done():
+		// Prefer a result that completed concurrently with cancellation.
+		select {
+		case <-f.done:
+			return f.res, f.err
+		default:
+			return cachedResult{}, ctx.Err()
+		}
+	}
 }
 
 func (s *Service) getCachedLeader(ctx context.Context, source, key string, ttl time.Duration, valid func([]byte) bool, loader func(context.Context) ([]byte, error)) (cachedResult, error) {
@@ -520,6 +584,20 @@ func cachedJSON[T any](s *Service, ctx context.Context, source, key string, ttl 
 		return zero, false, fmt.Errorf("intel: decode cached %s data failed", source)
 	}
 	return out, res.Stale, nil
+}
+
+func (s *Service) nvdPageSizeValue() int {
+	if s != nil && s.nvdPageSize > 0 {
+		return s.nvdPageSize
+	}
+	return nvdDefaultPageSize
+}
+
+func (s *Service) nvdMaxPagesValue() int {
+	if s != nil && s.nvdMaxPages > 0 {
+		return s.nvdMaxPages
+	}
+	return nvdDefaultMaxPages
 }
 
 func hashKey(prefix string, value any) string {

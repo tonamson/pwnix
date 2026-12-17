@@ -364,7 +364,7 @@ func TestServiceCacheCorruptAndNoCacheFailure(t *testing.T) {
 	}
 
 	// Fresh but corrupt cache payload is treated as a cache miss and refetched.
-	q := NVDQuery{Keyword: "nginx", ResultsPerPage: 100}
+	q := NVDQuery{Keyword: "nginx", ResultsPerPage: env.svc.nvdPageSizeValue()}
 	key := nvdQueryCacheKey(q)
 	require.NoError(t, env.st.PutIntelCache(ctx, domain.IntelCacheEntry{
 		Source: sourceNVD, CacheKey: key, PayloadJSON: "{not-json",
@@ -377,7 +377,7 @@ func TestServiceCacheCorruptAndNoCacheFailure(t *testing.T) {
 	require.Equal(t, 1, env.adapter.count("SearchNVD"))
 
 	// Expired corrupt cache is not used as stale fallback; source failure errors.
-	q2 := NVDQuery{Keyword: "redis", ResultsPerPage: 100}
+	q2 := NVDQuery{Keyword: "redis", ResultsPerPage: env.svc.nvdPageSizeValue()}
 	require.NoError(t, env.st.PutIntelCache(ctx, domain.IntelCacheEntry{
 		Source: sourceNVD, CacheKey: nvdQueryCacheKey(q2), PayloadJSON: "{bad",
 		FetchedAt: env.clock.Now().Add(-2 * time.Hour), ExpiresAt: env.clock.Now().Add(-time.Hour),
@@ -466,6 +466,8 @@ func TestServiceSingleFlightDedupe(t *testing.T) {
 		res SearchResult
 		err error
 	}
+	joined := make(chan string, 1)
+	env.svc.flightJoinHook = func(key string) { joined <- key }
 	results := make(chan outcome, 2)
 	go func() {
 		r, e := env.svc.CVESearch(ctx, SearchRequest{Query: "nginx"})
@@ -476,8 +478,11 @@ func TestServiceSingleFlightDedupe(t *testing.T) {
 		r, e := env.svc.CVESearch(ctx, SearchRequest{Query: "nginx"})
 		results <- outcome{r, e}
 	}()
-	// Give the second caller time to join the in-flight entry.
-	time.Sleep(50 * time.Millisecond)
+	select {
+	case <-joined:
+	case <-time.After(2 * time.Second):
+		t.Fatal("follower did not join in-flight load")
+	}
 	close(release)
 
 	first, second := <-results, <-results
@@ -522,7 +527,7 @@ func TestServiceQuotaExhaustionStaleAndRetryAfter(t *testing.T) {
 			t.Fatal("adapter must not be called when quota is exhausted")
 			return nil, 0, nil
 		}
-		q := NVDQuery{Keyword: "nginx", ResultsPerPage: 100}
+		q := NVDQuery{Keyword: "nginx", ResultsPerPage: env.svc.nvdPageSizeValue()}
 		payload, err := json.Marshal(nvdSearchPayload{
 			Records: []CVERecord{nginxRecord("CVE-2026-0001")},
 			Total:   1,
@@ -1053,9 +1058,16 @@ func TestServiceCVEEnrichMergeAndBatch(t *testing.T) {
 		CVEID: "CVE-2026-0002", ID: "CVE-2026-0002", Description: "Second issue",
 		CVSSScore: 6.1, Severity: "MEDIUM", Source: sourceNVD,
 	}
-	env.adapter.nvdBatchFn = func(ctx context.Context, ids []string, apiKey string) ([]CVERecord, error) {
-		require.Equal(t, []string{"CVE-2026-0001", "CVE-2026-0002"}, ids)
-		return []CVERecord{rec1, rec2}, nil
+	var nvdIDs []string
+	env.adapter.nvdSearchFn = func(ctx context.Context, q NVDQuery, apiKey string) ([]CVERecord, int, error) {
+		nvdIDs = append(nvdIDs, q.CVEID)
+		switch q.CVEID {
+		case "CVE-2026-0001":
+			return []CVERecord{rec1}, 1, nil
+		case "CVE-2026-0002":
+			return []CVERecord{rec2}, 1, nil
+		}
+		return nil, 0, nil
 	}
 	var epssBatchIDs []string
 	env.adapter.epssFn = func(ctx context.Context, ids []string) ([]EPSSEntry, error) {
@@ -1080,7 +1092,9 @@ func TestServiceCVEEnrichMergeAndBatch(t *testing.T) {
 	require.False(t, res.Stale)
 	require.Empty(t, res.Warnings)
 	require.Len(t, res.Entries, 2)
-	require.Equal(t, 1, env.adapter.count("GetNVDBatch"))
+	require.Equal(t, 0, env.adapter.count("GetNVDBatch"))
+	require.Equal(t, 2, env.adapter.count("SearchNVD"), "one NVD request per CVE id")
+	require.Equal(t, []string{"CVE-2026-0001", "CVE-2026-0002"}, nvdIDs)
 	require.Equal(t, 1, env.adapter.count("FetchEPSSBatch"))
 	require.Equal(t, []string{"CVE-2026-0001", "CVE-2026-0002"}, epssBatchIDs)
 
@@ -1133,8 +1147,9 @@ func TestServiceCVEEnrichValidationAndPartialFailures(t *testing.T) {
 
 	t.Run("optional KEV and ExploitDB failures yield warnings and partial data", func(t *testing.T) {
 		env := newTestEnv(t)
-		env.adapter.nvdBatchFn = func(ctx context.Context, ids []string, apiKey string) ([]CVERecord, error) {
-			return []CVERecord{{CVEID: "CVE-2026-0001", ID: "CVE-2026-0001", Description: "Issue", Source: sourceNVD}}, nil
+		env.adapter.nvdSearchFn = func(ctx context.Context, q NVDQuery, apiKey string) ([]CVERecord, int, error) {
+			require.Equal(t, "CVE-2026-0001", q.CVEID)
+			return []CVERecord{{CVEID: "CVE-2026-0001", ID: "CVE-2026-0001", Description: "Issue", Source: sourceNVD}}, 1, nil
 		}
 		env.adapter.epssFn = func(ctx context.Context, ids []string) ([]EPSSEntry, error) {
 			return []EPSSEntry{{CVEID: "CVE-2026-0001", EPSS: 0.5, Percentile: 0.8}}, nil
@@ -1159,16 +1174,16 @@ func TestServiceCVEEnrichValidationAndPartialFailures(t *testing.T) {
 
 	t.Run("required NVD and EPSS failures return errors", func(t *testing.T) {
 		env := newTestEnv(t)
-		env.adapter.nvdBatchFn = func(ctx context.Context, ids []string, apiKey string) ([]CVERecord, error) {
-			return nil, &HTTPError{StatusCode: 500}
+		env.adapter.nvdSearchFn = func(ctx context.Context, q NVDQuery, apiKey string) ([]CVERecord, int, error) {
+			return nil, 0, &HTTPError{StatusCode: 500}
 		}
 		_, err := env.svc.CVEEnrich(ctx, []string{"CVE-2026-0001"})
 		require.Error(t, err)
 		require.Contains(t, err.Error(), "http 500")
 
 		env2 := newTestEnv(t)
-		env2.adapter.nvdBatchFn = func(ctx context.Context, ids []string, apiKey string) ([]CVERecord, error) {
-			return []CVERecord{{CVEID: "CVE-2026-0001", ID: "CVE-2026-0001", Source: sourceNVD}}, nil
+		env2.adapter.nvdSearchFn = func(ctx context.Context, q NVDQuery, apiKey string) ([]CVERecord, int, error) {
+			return []CVERecord{{CVEID: "CVE-2026-0001", ID: "CVE-2026-0001", Source: sourceNVD}}, 1, nil
 		}
 		env2.adapter.epssFn = func(ctx context.Context, ids []string) ([]EPSSEntry, error) {
 			return nil, &HTTPError{StatusCode: 503}
@@ -1180,8 +1195,8 @@ func TestServiceCVEEnrichValidationAndPartialFailures(t *testing.T) {
 
 	t.Run("stale cached NVD batch marks result and entries stale", func(t *testing.T) {
 		env := newTestEnv(t)
-		env.adapter.nvdBatchFn = func(ctx context.Context, ids []string, apiKey string) ([]CVERecord, error) {
-			return []CVERecord{{CVEID: "CVE-2026-0001", ID: "CVE-2026-0001", Description: "Issue", Source: sourceNVD}}, nil
+		env.adapter.nvdSearchFn = func(ctx context.Context, q NVDQuery, apiKey string) ([]CVERecord, int, error) {
+			return []CVERecord{{CVEID: "CVE-2026-0001", ID: "CVE-2026-0001", Description: "Issue", Source: sourceNVD}}, 1, nil
 		}
 		env.adapter.epssFn = func(ctx context.Context, ids []string) ([]EPSSEntry, error) {
 			return []EPSSEntry{{CVEID: "CVE-2026-0001", EPSS: 0.4}}, nil
@@ -1193,8 +1208,8 @@ func TestServiceCVEEnrichValidationAndPartialFailures(t *testing.T) {
 		require.NoError(t, err)
 
 		env.clock.Advance(2 * time.Hour)
-		env.adapter.nvdBatchFn = func(ctx context.Context, ids []string, apiKey string) ([]CVERecord, error) {
-			return nil, &HTTPError{StatusCode: 500}
+		env.adapter.nvdSearchFn = func(ctx context.Context, q NVDQuery, apiKey string) ([]CVERecord, int, error) {
+			return nil, 0, &HTTPError{StatusCode: 500}
 		}
 		res, err := env.svc.CVEEnrich(ctx, []string{"CVE-2026-0001"})
 		require.NoError(t, err)
@@ -1238,7 +1253,9 @@ func TestServiceAdvisorySearchMergeDedupe(t *testing.T) {
 	}
 	ghsa1 := CVERecord{
 		ID: "GHSA-aaaa-bbbb-cccc", CVEID: "CVE-2026-1000", Description: "GHSA issue one",
-		Severity: "HIGH", CVSSScore: 8.1, Source: sourceGitHub, LicenseNote: licenseGitHub,
+		Severity: "HIGH", CVSSScore: 8.1, CVSSVersion: "3.1",
+		CVSSVector: "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H",
+		Source:     sourceGitHub, LicenseNote: licenseGitHub,
 		References: []string{"https://github.com/advisories/GHSA-aaaa-bbbb-cccc"},
 	}
 	ghsa2 := CVERecord{
@@ -1282,7 +1299,9 @@ func TestServiceAdvisorySearchMergeDedupe(t *testing.T) {
 	require.Equal(t, "OSV issue one", merged.Description)
 	require.Contains(t, merged.Aliases, "GHSA-aaaa-bbbb-cccc")
 	require.Contains(t, merged.References, "https://github.com/advisories/GHSA-aaaa-bbbb-cccc")
-	require.Equal(t, 7.5, merged.CVSSScore, "base advisory fields are preserved on merge")
+	require.Equal(t, 8.1, merged.CVSSScore, "higher CVSS from the merged advisory is kept")
+	require.Equal(t, ghsa1.CVSSVector, merged.CVSSVector)
+	require.Equal(t, "3.1", merged.CVSSVersion)
 	require.Contains(t, byKey, "CVE-2026-1001")
 	require.Contains(t, byKey, "GHSA-DDDD-EEEE-FFFF")
 
@@ -1326,4 +1345,528 @@ func TestServiceAdvisorySearchQueryOnlyAndValidation(t *testing.T) {
 	require.Error(t, err)
 	require.ErrorIs(t, err, ErrSourceDisabled)
 	require.Equal(t, 0, env2.adapter.count("QueryOSV"))
+}
+
+// ---------------------------------------------------------------------------
+// Fix round 1 coverage
+// ---------------------------------------------------------------------------
+
+func freshFixtureRecord(id string) CVERecord {
+	return CVERecord{
+		CVEID: id, ID: id, Description: "fresh issue " + id,
+		CVSSScore: 7.5, Severity: "HIGH", Published: time.Date(2026, 12, 17, 0, 0, 0, 0, time.UTC),
+		Source: sourceNVD, LicenseNote: licenseNVD,
+	}
+}
+
+func TestServiceCVEFreshPaginationAndTruncationWarning(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
+
+	t.Run("paginates NVD published window pages", func(t *testing.T) {
+		env := newTestEnvAt(t, now)
+		env.svc.nvdPageSize = 2
+		env.svc.nvdMaxPages = 5
+		all := []CVERecord{
+			freshFixtureRecord("CVE-2026-0001"),
+			freshFixtureRecord("CVE-2026-0002"),
+			freshFixtureRecord("CVE-2026-0003"),
+			freshFixtureRecord("CVE-2026-0004"),
+			freshFixtureRecord("CVE-2026-0005"),
+		}
+		env.adapter.nvdSearchFn = func(ctx context.Context, q NVDQuery, apiKey string) ([]CVERecord, int, error) {
+			require.Equal(t, 2, q.ResultsPerPage)
+			if q.PubStartDate.IsZero() {
+				return nil, 0, nil
+			}
+			start := q.StartIndex
+			if start >= len(all) {
+				return nil, len(all), nil
+			}
+			end := start + q.ResultsPerPage
+			if end > len(all) {
+				end = len(all)
+			}
+			return append([]CVERecord{}, all[start:end]...), len(all), nil
+		}
+		env.adapter.kevFn = func(ctx context.Context) ([]KEVEntry, error) { return nil, nil }
+
+		res, err := env.svc.CVEFresh(ctx, FreshRequest{})
+		require.NoError(t, err)
+		require.Equal(t, 5, res.Total)
+		require.Len(t, res.Candidates, 5)
+		require.Empty(t, res.Warnings)
+
+		env.adapter.mu.Lock()
+		var starts []int
+		for _, q := range env.adapter.nvdQs {
+			if !q.PubStartDate.IsZero() {
+				starts = append(starts, q.StartIndex)
+			}
+		}
+		env.adapter.mu.Unlock()
+		require.Equal(t, []int{0, 2, 4}, starts)
+	})
+
+	t.Run("caps pages and surfaces truncation warning", func(t *testing.T) {
+		env := newTestEnvAt(t, now)
+		env.svc.nvdPageSize = 2
+		env.svc.nvdMaxPages = 2
+		all := []CVERecord{
+			freshFixtureRecord("CVE-2026-0011"),
+			freshFixtureRecord("CVE-2026-0012"),
+			freshFixtureRecord("CVE-2026-0013"),
+			freshFixtureRecord("CVE-2026-0014"),
+			freshFixtureRecord("CVE-2026-0015"),
+		}
+		env.adapter.nvdSearchFn = func(ctx context.Context, q NVDQuery, apiKey string) ([]CVERecord, int, error) {
+			if q.PubStartDate.IsZero() {
+				return nil, 0, nil
+			}
+			start := q.StartIndex
+			end := start + q.ResultsPerPage
+			if end > len(all) {
+				end = len(all)
+			}
+			return append([]CVERecord{}, all[start:end]...), len(all), nil
+		}
+		env.adapter.kevFn = func(ctx context.Context) ([]KEVEntry, error) { return nil, nil }
+
+		res, err := env.svc.CVEFresh(ctx, FreshRequest{})
+		require.NoError(t, err)
+		require.Len(t, res.Candidates, 4)
+		joined := strings.Join(res.Warnings, " | ")
+		require.Contains(t, joined, "nvd results truncated")
+		require.Contains(t, joined, "4 of 5")
+	})
+}
+
+func TestServiceCVESearchPaginationAndTruncationWarning(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("paginates keyword search", func(t *testing.T) {
+		env := newTestEnv(t)
+		env.svc.nvdPageSize = 2
+		env.svc.nvdMaxPages = 4
+		all := []CVERecord{
+			nginxRecord("CVE-2026-0001"),
+			nginxRecord("CVE-2026-0002"),
+			nginxRecord("CVE-2026-0003"),
+		}
+		env.adapter.nvdSearchFn = func(ctx context.Context, q NVDQuery, apiKey string) ([]CVERecord, int, error) {
+			start := q.StartIndex
+			if start >= len(all) {
+				return nil, len(all), nil
+			}
+			end := start + q.ResultsPerPage
+			if end > len(all) {
+				end = len(all)
+			}
+			return append([]CVERecord{}, all[start:end]...), len(all), nil
+		}
+		res, err := env.svc.CVESearch(ctx, SearchRequest{Query: "nginx"})
+		require.NoError(t, err)
+		require.Len(t, res.CVEs, 3)
+		require.Equal(t, 3, res.Total)
+		require.Empty(t, res.Warnings)
+		env.adapter.mu.Lock()
+		var starts []int
+		for _, q := range env.adapter.nvdQs {
+			starts = append(starts, q.StartIndex)
+		}
+		env.adapter.mu.Unlock()
+		require.Equal(t, []int{0, 2}, starts)
+	})
+
+	t.Run("capped keyword search warns", func(t *testing.T) {
+		env := newTestEnv(t)
+		env.svc.nvdPageSize = 2
+		env.svc.nvdMaxPages = 1
+		env.adapter.nvdSearchFn = func(ctx context.Context, q NVDQuery, apiKey string) ([]CVERecord, int, error) {
+			return []CVERecord{nginxRecord("CVE-2026-0001"), nginxRecord("CVE-2026-0002")}, 3, nil
+		}
+		res, err := env.svc.CVESearch(ctx, SearchRequest{Query: "nginx"})
+		require.NoError(t, err)
+		require.Len(t, res.CVEs, 2)
+		joined := strings.Join(res.Warnings, " | ")
+		require.Contains(t, joined, "nvd results truncated")
+		require.Contains(t, joined, "2 of 3")
+	})
+}
+
+func TestServiceCVEEnrichBatchQuotaAccounting(t *testing.T) {
+	ctx := context.Background()
+
+	makeIDs := func(n int) []string {
+		out := make([]string, n)
+		for i := range out {
+			out[i] = "CVE-2026-" + formNumber(1000+i)
+		}
+		return out
+	}
+	recordFn := func(ctx context.Context, q NVDQuery, apiKey string) ([]CVERecord, int, error) {
+		return []CVERecord{{CVEID: q.CVEID, ID: q.CVEID, Description: "record " + q.CVEID, Source: sourceNVD}}, 1, nil
+	}
+
+	t.Run("keyless 5 ids consume 5 quota units then next uncached id hits quota", func(t *testing.T) {
+		env := newTestEnvAt(t, time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC))
+		env.adapter.nvdSearchFn = recordFn
+		env.adapter.epssFn = func(ctx context.Context, ids []string) ([]EPSSEntry, error) { return nil, nil }
+		env.adapter.kevFn = func(ctx context.Context) ([]KEVEntry, error) { return nil, nil }
+		env.adapter.exploitDBFn = func(ctx context.Context, q ExploitDBQuery) ([]ExploitRef, error) { return nil, nil }
+
+		ids5 := makeIDs(5)
+		res, err := env.svc.CVEEnrich(ctx, ids5)
+		require.NoError(t, err)
+		require.Len(t, res.Entries, 5)
+		require.Equal(t, 5, env.adapter.count("SearchNVD"))
+		require.Equal(t, 0, env.adapter.count("GetNVDBatch"))
+		ws := truncateWindow(env.clock.Now(), 30*time.Second)
+		count, err := env.st.GetIntelQuota(ctx, sourceNVD, ws)
+		require.NoError(t, err)
+		require.Equal(t, 5, count)
+
+		// Cached IDs do not consume quota; one new ID exceeds the 5/30s limit.
+		ids6 := append(append([]string{}, ids5...), "CVE-2026-1099")
+		_, err = env.svc.CVEEnrich(ctx, ids6)
+		require.Error(t, err)
+		var qe *QuotaError
+		require.ErrorAs(t, err, &qe)
+		require.Equal(t, 5, qe.Limit)
+		require.Equal(t, 5, env.adapter.count("SearchNVD"), "adapter must not be called past quota")
+		count, err = env.st.GetIntelQuota(ctx, sourceNVD, ws)
+		require.NoError(t, err)
+		require.Equal(t, 5, count, "rejected quota attempt must not increment the counter")
+	})
+
+	t.Run("keyed 100 ids hits the 50 request NVD quota", func(t *testing.T) {
+		env := newTestEnvAt(t, time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC))
+		env.createProvider("ip-nvd", domain.IntelProviderNVD, "nvd-key-for-quota-test", true)
+		env.adapter.nvdSearchFn = recordFn
+		env.adapter.epssFn = func(ctx context.Context, ids []string) ([]EPSSEntry, error) { return nil, nil }
+		env.adapter.kevFn = func(ctx context.Context) ([]KEVEntry, error) { return nil, nil }
+		env.adapter.exploitDBFn = func(ctx context.Context, q ExploitDBQuery) ([]ExploitRef, error) { return nil, nil }
+
+		_, err := env.svc.CVEEnrich(ctx, makeIDs(100))
+		require.Error(t, err)
+		var qe *QuotaError
+		require.ErrorAs(t, err, &qe)
+		require.Equal(t, 50, qe.Limit)
+		require.Equal(t, 50, env.adapter.count("SearchNVD"), "one quota unit/request per CVE id")
+		ws := truncateWindow(env.clock.Now(), 30*time.Second)
+		count, err := env.st.GetIntelQuota(ctx, sourceNVD, ws)
+		require.NoError(t, err)
+		require.Equal(t, 50, count)
+	})
+}
+
+func TestServiceAdvisorySearchVersionFilter(t *testing.T) {
+	ctx := context.Background()
+	env := newTestEnv(t)
+	ghsaRec := func(id, cve string, versions []string) CVERecord {
+		rec := CVERecord{ID: id, CVEID: cve, Description: "advisory " + id, Source: sourceGitHub, LicenseNote: licenseGitHub}
+		if versions != nil {
+			rec.AffectedProducts = []AffectedProduct{{
+				Package: "lodash", Ecosystem: "npm", Versions: versions,
+			}}
+		}
+		return rec
+	}
+	env.adapter.osvFn = func(ctx context.Context, ecosystem, pkg, version string) ([]CVERecord, error) {
+		return nil, nil
+	}
+	env.adapter.ghsaFn = func(ctx context.Context, q GHSAQuery, token string) ([]CVERecord, error) {
+		return []CVERecord{
+			ghsaRec("GHSA-0001-0001-0001", "CVE-2026-2000", []string{">=4.0.0 <4.17.21"}),
+			ghsaRec("GHSA-0002-0002-0002", "CVE-2026-2001", []string{"< 5.0.0"}),
+			ghsaRec("GHSA-0003-0003-0003", "CVE-2026-2002", []string{">=5.0.0 <5.1.0"}),
+			ghsaRec("GHSA-0004-0004-0004", "CVE-2026-2003", nil),
+			ghsaRec("GHSA-0005-0005-0005", "CVE-2026-2004", []string{"not-a-range"}),
+			ghsaRec("GHSA-0006-0006-0006", "CVE-2026-2005", []string{"4.17.20-4.17.21"}),
+		}, nil
+	}
+
+	res, err := env.svc.AdvisorySearch(ctx, AdvisoryRequest{
+		Ecosystem: "npm", Package: "lodash", Version: "4.17.20", Limit: 50,
+	})
+	require.NoError(t, err)
+	ids := map[string]bool{}
+	for _, a := range res.Advisories {
+		ids[cveRecordKey(a)] = true
+	}
+	require.True(t, ids["CVE-2026-2000"])
+	require.True(t, ids["CVE-2026-2001"])
+	require.True(t, ids["CVE-2026-2003"], "unversioned advisory kept with warning")
+	require.True(t, ids["CVE-2026-2004"], "ambiguous range kept as candidate with warning")
+	require.True(t, ids["CVE-2026-2005"])
+	require.False(t, ids["CVE-2026-2002"], "GHSA advisory for non-matching version excluded")
+	joined := strings.Join(res.Warnings, " | ")
+	require.Contains(t, joined, "lacked affected version ranges")
+	require.Contains(t, joined, "ambiguous version ranges")
+
+	_, err = env.svc.AdvisorySearch(ctx, AdvisoryRequest{Ecosystem: "npm", Package: "lodash", Version: "not-a-version"})
+	require.Error(t, err)
+}
+
+func TestServiceSingleFlightLeaderCancelKeepsFollower(t *testing.T) {
+	ctx := context.Background()
+	env := newTestEnv(t)
+	entered := make(chan struct{}, 1)
+	release := make(chan struct{})
+	loaderCtxCh := make(chan context.Context, 1)
+	env.adapter.nvdSearchFn = func(ctx context.Context, q NVDQuery, key string) ([]CVERecord, int, error) {
+		select {
+		case loaderCtxCh <- ctx:
+		default:
+		}
+		select {
+		case entered <- struct{}{}:
+		default:
+		}
+		<-release
+		return []CVERecord{nginxRecord("CVE-2026-0001")}, 1, nil
+	}
+	joined := make(chan string, 1)
+	env.svc.flightJoinHook = func(key string) { joined <- key }
+
+	type outcome struct {
+		res SearchResult
+		err error
+	}
+	leaderCh := make(chan outcome, 1)
+	leaderCtx, cancelLeader := context.WithCancel(ctx)
+	defer cancelLeader()
+	go func() {
+		r, e := env.svc.CVESearch(leaderCtx, SearchRequest{Query: "nginx"})
+		leaderCh <- outcome{r, e}
+	}()
+	<-entered
+	loaderCtx := <-loaderCtxCh
+
+	followerCh := make(chan outcome, 1)
+	go func() {
+		r, e := env.svc.CVESearch(ctx, SearchRequest{Query: "nginx"})
+		followerCh <- outcome{r, e}
+	}()
+	select {
+	case <-joined:
+	case <-time.After(2 * time.Second):
+		t.Fatal("follower did not join in-flight load")
+	}
+
+	cancelLeader()
+	select {
+	case lo := <-leaderCh:
+		require.Error(t, lo.err)
+		require.ErrorIs(t, lo.err, context.Canceled)
+	case <-time.After(2 * time.Second):
+		t.Fatal("leader did not return promptly on cancellation")
+	}
+	require.NoError(t, loaderCtx.Err(), "loader context must not inherit leader cancellation")
+	select {
+	case fo := <-followerCh:
+		t.Fatalf("follower returned before loader released: %+v", fo)
+	default:
+	}
+
+	close(release)
+	select {
+	case fo := <-followerCh:
+		require.NoError(t, fo.err)
+		require.Len(t, fo.res.CVEs, 1)
+		require.Equal(t, "CVE-2026-0001", fo.res.CVEs[0].CVEID)
+	case <-time.After(2 * time.Second):
+		t.Fatal("follower did not receive shared result")
+	}
+	require.Equal(t, 1, env.adapter.count("SearchNVD"))
+}
+
+func TestServiceCVEFreshKEVOnlyEntryObservedTechAndFutureBound(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
+	env := newTestEnvAt(t, now)
+	env.adapter.nvdSearchFn = func(ctx context.Context, q NVDQuery, apiKey string) ([]CVERecord, int, error) {
+		return nil, 0, nil
+	}
+	env.adapter.kevFn = func(ctx context.Context) ([]KEVEntry, error) {
+		return []KEVEntry{
+			{
+				CVEID: "CVE-2026-3001", Vendor: "acme", Product: "Widget Pro",
+				DateAdded: "2026-12-16", Name: "Widget Pro flaw", Description: "Flaw in Widget Pro",
+			},
+			{
+				CVEID: "CVE-2026-3002", Vendor: "acme", Product: "Widget Pro",
+				DateAdded: "2026-12-25", Name: "Future dated KEV entry", Description: "Should be ignored as future",
+			},
+		}, nil
+	}
+
+	res, err := env.svc.CVEFresh(ctx, FreshRequest{
+		MatchObservedTech: true,
+		ObservedTech:      []TechSpec{{Name: "Widget Pro", Vendor: "acme"}},
+	})
+	require.NoError(t, err)
+	require.Len(t, res.Candidates, 1)
+	cand := res.Candidates[0]
+	require.Equal(t, "CVE-2026-3001", cand.CVEID)
+	require.Equal(t, ConfidenceMedium, cand.Confidence)
+	require.Equal(t, []string{"Widget Pro"}, cand.MatchedTech)
+	require.Contains(t, cand.MatchReason, "CISA KEV added 2026-12-16")
+	require.Contains(t, cand.MatchReason, "product match")
+	require.Equal(t, []string{sourceKEV}, cand.Sources)
+	require.NotNil(t, cand.KEV)
+	require.NotEmpty(t, cand.CVE.AffectedProducts)
+	require.Equal(t, "acme", cand.CVE.AffectedProducts[0].Vendor)
+	require.Equal(t, "Widget Pro", cand.CVE.AffectedProducts[0].Product)
+
+	// With a version provided, KEV has no version range so the product match
+	// remains a low-confidence candidate.
+	withVersion, err := env.svc.CVEFresh(ctx, FreshRequest{
+		MatchObservedTech: true,
+		ObservedTech:      []TechSpec{{Name: "Widget Pro", Vendor: "acme", Version: "2.0.0"}},
+	})
+	require.NoError(t, err)
+	require.Len(t, withVersion.Candidates, 1)
+	require.Equal(t, "CVE-2026-3001", withVersion.Candidates[0].CVEID)
+	require.Equal(t, ConfidenceMedium, withVersion.Candidates[0].Confidence)
+	require.Contains(t, withVersion.Candidates[0].MatchReason, "no affected version range")
+}
+
+func TestServiceCVEFreshStaleFallback(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
+	env := newTestEnvAt(t, now)
+	st, err := env.st.GetIntelSettings(ctx)
+	require.NoError(t, err)
+	st.CacheTTLSec = 10
+	require.NoError(t, env.st.UpsertIntelSettings(ctx, *st))
+
+	rec := freshFixtureRecord("CVE-2026-0100")
+	env.adapter.nvdSearchFn = func(ctx context.Context, q NVDQuery, apiKey string) ([]CVERecord, int, error) {
+		if !q.PubStartDate.IsZero() {
+			return []CVERecord{rec}, 1, nil
+		}
+		return nil, 0, nil
+	}
+	env.adapter.kevFn = func(ctx context.Context) ([]KEVEntry, error) {
+		return []KEVEntry{{CVEID: "CVE-2026-0100", Vendor: "nginx", Product: "nginx", DateAdded: "2026-12-17"}}, nil
+	}
+	first, err := env.svc.CVEFresh(ctx, FreshRequest{})
+	require.NoError(t, err)
+	require.False(t, first.Stale)
+	require.Len(t, first.Candidates, 1)
+
+	// Expire caches while staying in the same rounded NVD window hour.
+	env.clock.Advance(30 * time.Second)
+	env.adapter.nvdSearchFn = func(ctx context.Context, q NVDQuery, apiKey string) ([]CVERecord, int, error) {
+		return nil, 0, &HTTPError{StatusCode: 500}
+	}
+	env.adapter.kevFn = func(ctx context.Context) ([]KEVEntry, error) {
+		return nil, &HTTPError{StatusCode: 503}
+	}
+	second, err := env.svc.CVEFresh(ctx, FreshRequest{})
+	require.NoError(t, err)
+	require.True(t, second.Stale)
+	require.Len(t, second.Candidates, 1)
+	require.Equal(t, "CVE-2026-0100", second.Candidates[0].CVEID)
+}
+
+func TestServiceAdvisorySearchGitHubTokenRedacted(t *testing.T) {
+	ctx := context.Background()
+	env := newTestEnv(t)
+	const token = "ghp_secretToken1234567890"
+	env.createProvider("ip-github", domain.IntelProviderGitHub, token, true)
+	var gotToken string
+	env.adapter.ghsaFn = func(ctx context.Context, q GHSAQuery, tok string) ([]CVERecord, error) {
+		gotToken = tok
+		return nil, errors.New("github auth rejected token " + tok + " (Authorization: Bearer " + tok + ")")
+	}
+	_, err := env.svc.AdvisorySearch(ctx, AdvisoryRequest{Query: "CVE-2026-1001"})
+	require.Error(t, err)
+	require.Equal(t, token, gotToken)
+	require.NotContains(t, err.Error(), token)
+	require.Contains(t, err.Error(), "[REDACTED]")
+}
+
+func TestServiceRejectedQuotaDoesNotIncrementCounter(t *testing.T) {
+	ctx := context.Background()
+	env := newTestEnvAt(t, time.Date(2026, 12, 18, 10, 0, 5, 0, time.UTC))
+	env.adapter.nvdSearchFn = func(ctx context.Context, q NVDQuery, apiKey string) ([]CVERecord, int, error) {
+		t.Fatal("adapter must not be called when quota is exhausted")
+		return nil, 0, nil
+	}
+	ws := truncateWindow(env.clock.Now(), 30*time.Second)
+	for i := 0; i < 5; i++ {
+		_, err := env.st.IncrementIntelQuota(ctx, sourceNVD, ws)
+		require.NoError(t, err)
+	}
+	for i := 0; i < 3; i++ {
+		_, err := env.svc.CVESearch(ctx, SearchRequest{Query: "nginx"})
+		require.Error(t, err)
+	}
+	count, err := env.st.GetIntelQuota(ctx, sourceNVD, ws)
+	require.NoError(t, err)
+	require.Equal(t, 5, count)
+}
+
+func TestServiceDuplicateProviderRowsUseFirstRowConsistently(t *testing.T) {
+	ctx := context.Background()
+	env := newTestEnv(t)
+	env.svc.Providers = nil
+	env.svc.Client = localTestClient()
+
+	seal := func(key string) []byte {
+		b, err := env.sealer.Seal([]byte(key))
+		require.NoError(t, err)
+		return b
+	}
+	now := env.clock.Now()
+	require.NoError(t, env.st.CreateIntelProvider(ctx, domain.IntelProvider{
+		ID: "a-first", Kind: domain.IntelProviderNVD, BaseURL: "https://first.example/rest/json/cves/2.0",
+		APIKeyEncrypted: seal("key-first"), Enabled: true, ConfigJSON: "{}", CreatedAt: now, UpdatedAt: now,
+	}))
+	require.NoError(t, env.st.CreateIntelProvider(ctx, domain.IntelProvider{
+		ID: "b-second", Kind: domain.IntelProviderNVD, BaseURL: "https://second.example/rest/json/cves/2.0",
+		APIKeyEncrypted: seal("key-second"), Enabled: false, ConfigJSON: "{}", CreatedAt: now.Add(time.Second), UpdatedAt: now.Add(time.Second),
+	}))
+	ps, err := env.svc.prepareSource(ctx, sourceNVD)
+	require.NoError(t, err)
+	require.Equal(t, "a-first", ps.provider.ID)
+	key, err := ps.apiKey(env.sealer)
+	require.NoError(t, err)
+	require.Equal(t, "key-first", key)
+	src, ok := ps.adapter.(*Sources)
+	require.True(t, ok)
+	require.Equal(t, "https://first.example/rest/json/cves/2.0", src.NVDBaseURL)
+
+	// If the first row is disabled, the duplicate enabled row is not used.
+	env2 := newTestEnv(t)
+	env2.svc.Providers = nil
+	env2.svc.Client = localTestClient()
+	now2 := env2.clock.Now()
+	sealed, err := env2.sealer.Seal([]byte("key-first"))
+	require.NoError(t, err)
+	require.NoError(t, env2.st.CreateIntelProvider(ctx, domain.IntelProvider{
+		ID: "a-first", Kind: domain.IntelProviderNVD, APIKeyEncrypted: sealed, Enabled: false,
+		ConfigJSON: "{}", CreatedAt: now2, UpdatedAt: now2,
+	}))
+	require.NoError(t, env2.st.CreateIntelProvider(ctx, domain.IntelProvider{
+		ID: "b-second", Kind: domain.IntelProviderNVD, APIKeyEncrypted: sealed, Enabled: true,
+		ConfigJSON: "{}", CreatedAt: now2.Add(time.Second), UpdatedAt: now2.Add(time.Second),
+	}))
+	_, err = env2.svc.prepareSource(ctx, sourceNVD)
+	require.ErrorIs(t, err, ErrSourceDisabled)
+}
+
+func TestServiceCacheKeyKeywordCaseNormalized(t *testing.T) {
+	ctx := context.Background()
+	env := newTestEnv(t)
+	env.adapter.nvdSearchFn = func(ctx context.Context, q NVDQuery, apiKey string) ([]CVERecord, int, error) {
+		return []CVERecord{nginxRecord("CVE-2026-0001")}, 1, nil
+	}
+	_, err := env.svc.CVESearch(ctx, SearchRequest{Query: "NGINX"})
+	require.NoError(t, err)
+	_, err = env.svc.CVESearch(ctx, SearchRequest{Query: "nginx"})
+	require.NoError(t, err)
+	require.Equal(t, 1, env.adapter.count("SearchNVD"), "keyword case differences share cache entry")
 }

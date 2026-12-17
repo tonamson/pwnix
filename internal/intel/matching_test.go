@@ -19,6 +19,10 @@ func TestParseVersionAndCompare(t *testing.T) {
 		{"2.0.0", "2.0.0-rc1", 1},
 		{"1.2.3", "1.2.4", -1},
 		{"version 1.2.3", "1.2.3", 0},
+		{"2.0.0-beta2", "2.0.0-beta10", -1},
+		{"2.0.0-beta10", "2.0.0-beta2", 1},
+		{"1.0.0-alpha", "1.0.0-alpha.1", -1},
+		{"1.0.0-rc.2", "1.0.0-rc.10", -1},
 	}
 	for _, tc := range cases {
 		va, err := parseVersion(tc.a)
@@ -88,6 +92,33 @@ func TestParseCPE23(t *testing.T) {
 	require.Equal(t, "1.2.3", legacy.version)
 
 	require.Less(t, parseCPE23("garbage").fields, 6)
+
+	escaped := parseCPE23(`cpe:2.3:a:vendor:prod:1\:2:update:*:*:*:*:*:*`)
+	require.Equal(t, 13, escaped.fields)
+	require.Equal(t, "vendor", escaped.vendor)
+	require.Equal(t, "prod", escaped.product)
+	require.Equal(t, "1:2", escaped.version)
+}
+
+func TestMergeCVERecordPrefersHigherCVSSAndSeverity(t *testing.T) {
+	base := CVERecord{
+		CVEID: "CVE-2026-7777", CVSSScore: 5.3, CVSSVector: "CVSS:3.1/base", CVSSVersion: "3.1",
+		Severity: "MEDIUM",
+	}
+	extra := CVERecord{
+		CVEID: "CVE-2026-7777", CVSSScore: 9.8, CVSSVector: "CVSS:3.1/extra", CVSSVersion: "3.1",
+		Severity: "CRITICAL",
+	}
+	merged := mergeCVERecord(base, extra)
+	require.Equal(t, 9.8, merged.CVSSScore)
+	require.Equal(t, "CVSS:3.1/extra", merged.CVSSVector)
+	require.Equal(t, "CRITICAL", merged.Severity)
+
+	// Lower-scored extra does not downgrade the base.
+	merged = mergeCVERecord(extra, base)
+	require.Equal(t, 9.8, merged.CVSSScore)
+	require.Equal(t, "CRITICAL", merged.Severity)
+	require.Equal(t, "CVSS:3.1/extra", merged.CVSSVector)
 }
 
 func TestMatchTechProductAndVersionRanges(t *testing.T) {

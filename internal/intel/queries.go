@@ -181,13 +181,17 @@ func nvdQueryCacheKey(q NVDQuery) string {
 		if t.IsZero() {
 			return ""
 		}
-		// Round date bounds to the hour so fresh queries share cache entries
-		// across calls within the same hour.
+		// Tradeoff: round date bounds to the hour so fresh queries share cache
+		// entries (and TTL) across calls within the same hour. This can delay
+		// newly published CVEs by at most one cache bucket, bounded by TTL.
 		return t.UTC().Truncate(time.Hour).Format(time.RFC3339)
 	}
+	// Keywords are case-folded and whitespace-normalized so equivalent NVD
+	// keyword searches share one cache entry.
+	keyword := strings.ToLower(strings.Join(strings.Fields(q.Keyword), " "))
 	return hashKey("v1:nvd:search", keyStruct{
 		CVEID:              strings.ToUpper(strings.TrimSpace(q.CVEID)),
-		Keyword:            strings.TrimSpace(q.Keyword),
+		Keyword:            keyword,
 		CPEName:            strings.TrimSpace(q.CPEName),
 		VirtualMatchString: strings.TrimSpace(q.VirtualMatchString),
 		PubStart:           round(q.PubStartDate),
@@ -239,34 +243,114 @@ func sortedUniqueIDs(ids []string) []string {
 	return out
 }
 
-type nvdBatchPayload struct {
-	Records []CVERecord `json:"records"`
+type nvdSearchAllResult struct {
+	Records   []CVERecord
+	Total     int
+	Stale     bool
+	Truncated bool
+	Warnings  []string
 }
 
-func (s *Service) nvdBatch(ctx context.Context, ids []string) ([]CVERecord, bool, error) {
-	ps, err := s.prepareSource(ctx, sourceNVD)
-	if err != nil {
-		return nil, false, err
+// nvdSearchAll paginates an NVD query with StartIndex until the reported total
+// is covered or the bounded page cap is hit. Truncation or mid-pagination
+// failures are surfaced as warnings instead of silently dropping records.
+func (s *Service) nvdSearchAll(ctx context.Context, base NVDQuery) (nvdSearchAllResult, error) {
+	pageSize := s.nvdPageSizeValue()
+	maxPages := s.nvdMaxPagesValue()
+	if maxPages <= 0 {
+		maxPages = 1
 	}
-	norm := sortedUniqueIDs(ids)
-	key := hashKey("v1:nvd:batch", norm)
-	val, stale, err := cachedJSON(s, ctx, sourceNVD, key, 0, func(ctx context.Context) (nvdBatchPayload, error) {
-		apiKey, err := ps.apiKey(s.Sealer)
-		if err != nil {
-			return nvdBatchPayload{}, err
-		}
-		return callSourceValue(s, ctx, ps, apiKey, func(ctx context.Context) (nvdBatchPayload, error) {
-			recs, err := ps.adapter.GetNVDBatch(ctx, norm, apiKey)
-			if err != nil {
-				return nvdBatchPayload{}, err
+	var out nvdSearchAllResult
+	start := base.StartIndex
+	if start < 0 {
+		start = 0
+	}
+	done := false
+	for page := 0; page < maxPages; page++ {
+		if err := ctx.Err(); err != nil {
+			if page == 0 {
+				return nvdSearchAllResult{}, err
 			}
-			return nvdBatchPayload{Records: recs}, nil
-		})
-	})
-	if err != nil {
-		return nil, false, err
+			out.Truncated = true
+			out.Warnings = append(out.Warnings, fmt.Sprintf("nvd pagination stopped after %d records: %v", len(out.Records), err))
+			return out, nil
+		}
+		q := base
+		q.ResultsPerPage = pageSize
+		q.StartIndex = start
+		recs, total, stale, err := s.nvdSearch(ctx, q)
+		if stale {
+			out.Stale = true
+		}
+		if err != nil {
+			if page == 0 {
+				return nvdSearchAllResult{}, err
+			}
+			out.Truncated = true
+			out.Warnings = append(out.Warnings, fmt.Sprintf("nvd pagination stopped after %d records: %v", len(out.Records), err))
+			return out, nil
+		}
+		if total > out.Total {
+			out.Total = total
+		}
+		out.Records = append(out.Records, recs...)
+		start += len(recs)
+		if len(recs) == 0 {
+			done = true
+			break
+		}
+		if out.Total > 0 && start >= out.Total {
+			done = true
+			break
+		}
+		if out.Total <= 0 && len(recs) < pageSize {
+			done = true
+			break
+		}
 	}
-	return val.Records, stale, nil
+	if !done {
+		out.Truncated = true
+		if out.Total > len(out.Records) {
+			out.Warnings = append(out.Warnings, fmt.Sprintf("nvd results truncated: returned %d of %d records (page size %d, max pages %d)", len(out.Records), out.Total, pageSize, maxPages))
+		} else {
+			out.Warnings = append(out.Warnings, fmt.Sprintf("nvd results truncated after %d records (page size %d, max pages %d)", len(out.Records), pageSize, maxPages))
+		}
+	}
+	return out, nil
+}
+
+// nvdBatch fetches each unique CVE ID through the quota-aware cached NVD
+// search path so every upstream per-ID request consumes one quota unit (NVD
+// has no multi-CVE batch endpoint). Results are deduplicated by CVE ID.
+func (s *Service) nvdBatch(ctx context.Context, ids []string) ([]CVERecord, bool, error) {
+	norm := sortedUniqueIDs(ids)
+	out := make([]CVERecord, 0, len(norm))
+	stale := false
+	emitted := map[string]bool{}
+	for _, id := range norm {
+		if err := ctx.Err(); err != nil {
+			return nil, stale, err
+		}
+		recs, _, st, err := s.nvdSearch(ctx, NVDQuery{CVEID: id, ResultsPerPage: 20})
+		if err != nil {
+			return nil, stale, err
+		}
+		if st {
+			stale = true
+		}
+		for _, rec := range recs {
+			key := cveRecordKey(rec)
+			if key == "" || emitted[key] {
+				continue
+			}
+			if key != id {
+				continue
+			}
+			emitted[key] = true
+			out = append(out, rec)
+		}
+	}
+	return out, stale, nil
 }
 
 type cveListPayload struct {
@@ -635,14 +719,23 @@ func mergeCVERecord(base, extra CVERecord) CVERecord {
 	if out.Description == "" {
 		out.Description = extra.Description
 	}
-	if out.CVSSScore == 0 && extra.CVSSScore > 0 {
+	if extra.CVSSScore > out.CVSSScore {
 		out.CVSSScore = extra.CVSSScore
+		if extra.CVSSVector != "" {
+			out.CVSSVector = extra.CVSSVector
+		}
+		if extra.CVSSVersion != "" {
+			out.CVSSVersion = extra.CVSSVersion
+		}
 	}
 	if out.CVSSVector == "" {
 		out.CVSSVector = extra.CVSSVector
 	}
 	if out.CVSSVersion == "" {
 		out.CVSSVersion = extra.CVSSVersion
+	}
+	if severityStringRank(extra.Severity) > severityStringRank(out.Severity) {
+		out.Severity = extra.Severity
 	}
 	if out.Severity == "" {
 		out.Severity = extra.Severity
@@ -669,6 +762,20 @@ func mergeCVERecord(base, extra CVERecord) CVERecord {
 		out.LicenseNote = extra.LicenseNote
 	}
 	return out
+}
+
+func severityStringRank(s string) int {
+	switch normalizeSeverity(s) {
+	case "CRITICAL":
+		return 4
+	case "HIGH":
+		return 3
+	case "MEDIUM":
+		return 2
+	case "LOW":
+		return 1
+	}
+	return 0
 }
 
 func severityNameForRecord(rec CVERecord) string {
@@ -944,7 +1051,7 @@ func buildNVDCPEField(raw string) (cpeName, virtualMatch string, err error) {
 		return "", "", errors.New("intel: invalid CPE value (expected cpe:2.3:... or cpe:/...)")
 	}
 	if strings.HasPrefix(lower, "cpe:2.3:") {
-		parts := strings.Split(c, ":")
+		parts := splitCPEEscaped(c)
 		if len(parts) == 13 {
 			ver := strings.TrimSpace(parts[5])
 			if ver != "" && ver != "*" && ver != "-" {
@@ -987,14 +1094,15 @@ func (s *Service) CVESearch(ctx context.Context, req SearchRequest) (SearchResul
 		Keyword:            keyword,
 		CPEName:            cpeName,
 		VirtualMatchString: virtualMatch,
-		ResultsPerPage:     100,
 	}
-	recs, _, stale, err := s.nvdSearch(ctx, q)
+	discovered, err := s.nvdSearchAll(ctx, q)
 	if err != nil {
 		return SearchResult{}, err
 	}
+	recs := discovered.Records
+	stale := discovered.Stale
 	sourceSet := map[string]bool{sourceNVD: true}
-	var warnings []string
+	warnings := append([]string{}, discovered.Warnings...)
 
 	byKey := map[string]CVERecord{}
 	order := make([]string, 0, len(recs))
@@ -1179,6 +1287,7 @@ func (s *Service) CVEFresh(ctx context.Context, req FreshRequest) (FreshResult, 
 	now := s.now().UTC()
 	since := now.Add(-time.Duration(days) * 24 * time.Hour)
 	sinceDay := since.Format("2006-01-02")
+	nowDay := now.Format("2006-01-02")
 	res.Since = since.Format(time.RFC3339)
 
 	sourceSet := map[string]bool{}
@@ -1208,11 +1317,11 @@ func (s *Service) CVEFresh(ctx context.Context, req FreshRequest) (FreshResult, 
 		return a
 	}
 
-	// NVD published and last-modified windows.
-	qPub := NVDQuery{PubStartDate: since, PubEndDate: now, ResultsPerPage: 100}
-	qMod := NVDQuery{LastModStartDate: since, LastModEndDate: now, ResultsPerPage: 100}
-	pubRecs, _, pubStale, pubErr := s.nvdSearch(ctx, qPub)
-	modRecs, _, modStale, modErr := s.nvdSearch(ctx, qMod)
+	// NVD published and last-modified windows (paginated with a bounded cap).
+	qPub := NVDQuery{PubStartDate: since, PubEndDate: now}
+	qMod := NVDQuery{LastModStartDate: since, LastModEndDate: now}
+	pubRes, pubErr := s.nvdSearchAll(ctx, qPub)
+	modRes, modErr := s.nvdSearchAll(ctx, qMod)
 	if pubErr != nil && modErr != nil {
 		return FreshResult{}, pubErr
 	}
@@ -1223,10 +1332,11 @@ func (s *Service) CVEFresh(ctx context.Context, req FreshRequest) (FreshResult, 
 		warnings = append(warnings, "nvd published window unavailable: "+pubErr.Error())
 	} else {
 		sourceSet[sourceNVD] = true
-		if pubStale {
+		if pubRes.Stale {
 			stale = true
 		}
-		for _, rec := range pubRecs {
+		warnings = append(warnings, pubRes.Warnings...)
+		for _, rec := range pubRes.Records {
 			mergeInto(rec)
 		}
 	}
@@ -1237,10 +1347,11 @@ func (s *Service) CVEFresh(ctx context.Context, req FreshRequest) (FreshResult, 
 		warnings = append(warnings, "nvd modified window unavailable: "+modErr.Error())
 	} else {
 		sourceSet[sourceNVD] = true
-		if modStale {
+		if modRes.Stale {
 			stale = true
 		}
-		for _, rec := range modRecs {
+		warnings = append(warnings, modRes.Warnings...)
+		for _, rec := range modRes.Records {
 			mergeInto(rec)
 		}
 	}
@@ -1260,18 +1371,26 @@ func (s *Service) CVEFresh(ctx context.Context, req FreshRequest) (FreshResult, 
 			}
 			kevByID[id] = k
 			addedDay := kevAddedDay(k.DateAdded)
-			if addedDay == "" || addedDay < sinceDay {
+			if addedDay == "" || addedDay < sinceDay || addedDay > nowDay {
 				continue
 			}
 			kcopy := k
 			a := byID[id]
 			if a == nil {
+				var affected []AffectedProduct
+				if strings.TrimSpace(k.Vendor) != "" || strings.TrimSpace(k.Product) != "" {
+					affected = []AffectedProduct{{
+						Vendor:  strings.TrimSpace(k.Vendor),
+						Product: strings.TrimSpace(k.Product),
+					}}
+				}
 				rec := CVERecord{
-					CVEID:       id,
-					ID:          id,
-					Description: firstNonEmpty(k.Description, k.Name),
-					Source:      sourceKEV,
-					LicenseNote: licenseKEV,
+					CVEID:            id,
+					ID:               id,
+					Description:      firstNonEmpty(k.Description, k.Name),
+					AffectedProducts: affected,
+					Source:           sourceKEV,
+					LicenseNote:      licenseKEV,
 				}
 				if t, ok := parseDayTime(k.DateAdded); ok {
 					rec.Published = t
@@ -1646,9 +1765,58 @@ func (s *Service) CVEEnrich(ctx context.Context, cveIDs []string) (EnrichResult,
 // AdvisorySearch
 // ---------------------------------------------------------------------------
 
+// filterAdvisoriesByVersion filters GitHub Advisory records locally against
+// their affected version ranges when a version was supplied (GitHub's search
+// API has no version parameter). Records without ranges are kept with a
+// warning; records with only ambiguous/malformed ranges are kept as candidates.
+func filterAdvisoriesByVersion(recs []CVERecord, version parsedVersion) (kept []CVERecord, unversioned, ambiguous int) {
+	for _, rec := range recs {
+		if len(rec.AffectedProducts) == 0 {
+			unversioned++
+			kept = append(kept, rec)
+			continue
+		}
+		anyConstraint := false
+		matched := false
+		malformed := false
+		for _, ap := range rec.AffectedProducts {
+			for _, raw := range ap.Versions {
+				raw = strings.TrimSpace(raw)
+				if raw == "" {
+					continue
+				}
+				anyConstraint = true
+				c, err := parseConstraint(raw)
+				if err != nil {
+					malformed = true
+					continue
+				}
+				if c.matches(version) {
+					matched = true
+				}
+			}
+		}
+		if matched {
+			kept = append(kept, rec)
+			continue
+		}
+		if !anyConstraint {
+			unversioned++
+			kept = append(kept, rec)
+			continue
+		}
+		if malformed {
+			ambiguous++
+			kept = append(kept, rec)
+		}
+	}
+	return kept, unversioned, ambiguous
+}
+
 // AdvisorySearch queries OSV.dev (when ecosystem+package are provided) and the
 // GitHub Advisory Database, merging and deduplicating results by CVE ID (or
-// advisory ID when no CVE is assigned).
+// advisory ID when no CVE is assigned). Version filtering is performed by OSV
+// upstream and locally for GHSA affected version ranges.
 func (s *Service) AdvisorySearch(ctx context.Context, req AdvisoryRequest) (AdvisoryResult, error) {
 	res := AdvisoryResult{
 		Advisories: []CVERecord{},
@@ -1665,6 +1833,14 @@ func (s *Service) AdvisorySearch(ctx context.Context, req AdvisoryRequest) (Advi
 	useOSV := ecosystem != "" && pkg != ""
 	if version != "" && !useOSV {
 		return AdvisoryResult{}, errors.New("intel: advisory_search version requires ecosystem and package")
+	}
+	var versionParsed parsedVersion
+	if version != "" {
+		pv, err := parseVersion(version)
+		if err != nil {
+			return AdvisoryResult{}, fmt.Errorf("intel: invalid advisory version %q", version)
+		}
+		versionParsed = pv
 	}
 	limit := clampLimit(req.Limit, 20, 100)
 
@@ -1721,6 +1897,16 @@ func (s *Service) AdvisorySearch(ctx context.Context, req AdvisoryRequest) (Advi
 		sourceSet[sourceGitHub] = true
 		if ghsaStale {
 			stale = true
+		}
+		if version != "" {
+			var unversioned, ambiguous int
+			ghsaRecs, unversioned, ambiguous = filterAdvisoriesByVersion(ghsaRecs, versionParsed)
+			if unversioned > 0 {
+				warnings = append(warnings, fmt.Sprintf("%d github_advisory record(s) lacked affected version ranges; version filter not applied", unversioned))
+			}
+			if ambiguous > 0 {
+				warnings = append(warnings, fmt.Sprintf("%d github_advisory record(s) had ambiguous version ranges and were kept as candidates", ambiguous))
+			}
 		}
 		records = append(records, ghsaRecs...)
 	}
