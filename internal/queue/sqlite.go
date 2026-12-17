@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -14,6 +15,9 @@ const timeLayout = "2006-01-02T15:04:05.000000000Z"
 type SQLiteQueue struct {
 	db  *sql.DB
 	now func() time.Time
+	// enqueueMu serializes in-process conditional enqueue transactions; the
+	// BEGIN IMMEDIATE transaction provides cross-process serialization.
+	enqueueMu sync.Mutex
 }
 
 type Option func(*SQLiteQueue)
@@ -43,6 +47,80 @@ func (q *SQLiteQueue) Enqueue(ctx context.Context, kind string, payload []byte, 
 	_, err := q.db.ExecContext(ctx, `INSERT INTO jobs (id, kind, payload, status, run_at, created_at, updated_at) VALUES (?,?,?,?,?,?,?)`,
 		id, kind, payload, "queued", ts(runAt), ts(now), ts(now))
 	return id, err
+}
+
+// EnqueueIfAbsent atomically checks for an active (queued or leased) job of
+// kind whose payload satisfies same, and inserts payload only when none
+// matches. It returns the existing or new job ID and whether a new job was
+// created. The check and insert run inside one BEGIN IMMEDIATE SQLite
+// transaction so concurrent callers (including other processes sharing the
+// database) cannot both enqueue the same work.
+func (q *SQLiteQueue) EnqueueIfAbsent(ctx context.Context, kind string, payload []byte, runAt time.Time, same func([]byte) bool) (string, bool, error) {
+	if same == nil {
+		same = func([]byte) bool { return false }
+	}
+	q.enqueueMu.Lock()
+	defer q.enqueueMu.Unlock()
+
+	conn, err := q.db.Conn(ctx)
+	if err != nil {
+		return "", false, err
+	}
+	defer conn.Close()
+	if _, err := conn.ExecContext(ctx, `BEGIN IMMEDIATE`); err != nil {
+		return "", false, err
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			_, _ = conn.ExecContext(context.Background(), `ROLLBACK`)
+		}
+	}()
+
+	rows, err := conn.QueryContext(ctx, `SELECT id, payload FROM jobs
+		WHERE kind=? AND status IN ('queued','leased') ORDER BY created_at, id`, kind)
+	if err != nil {
+		return "", false, err
+	}
+	existingID := ""
+	for rows.Next() {
+		var id string
+		var raw []byte
+		if err := rows.Scan(&id, &raw); err != nil {
+			_ = rows.Close()
+			return "", false, err
+		}
+		if same(raw) {
+			existingID = id
+			break
+		}
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return "", false, err
+	}
+	if err := rows.Close(); err != nil {
+		return "", false, err
+	}
+	if existingID != "" {
+		if _, err := conn.ExecContext(ctx, `COMMIT`); err != nil {
+			return "", false, err
+		}
+		committed = true
+		return existingID, false, nil
+	}
+
+	now := q.now().UTC()
+	id := uuid.NewString()
+	if _, err := conn.ExecContext(ctx, `INSERT INTO jobs (id, kind, payload, status, run_at, created_at, updated_at) VALUES (?,?,?,?,?,?,?)`,
+		id, kind, payload, "queued", ts(runAt), ts(now), ts(now)); err != nil {
+		return "", false, err
+	}
+	if _, err := conn.ExecContext(ctx, `COMMIT`); err != nil {
+		return "", false, err
+	}
+	committed = true
+	return id, true, nil
 }
 
 func (q *SQLiteQueue) Claim(ctx context.Context, owner string, leaseTTL time.Duration) (*Job, error) {

@@ -14,6 +14,7 @@ import (
 
 	"rtresearch/internal/agents"
 	"rtresearch/internal/domain"
+	"rtresearch/internal/intel"
 	"rtresearch/internal/inteltools"
 	"rtresearch/internal/policy"
 	"rtresearch/internal/providers"
@@ -509,6 +510,9 @@ func (e *Engine) runInternalToolExecution(
 	outcome.Status = agents.ToolStatusDone
 	outcome.Output = inteltools.RedactAndCap(res.Output, maxInternalToolOutputBytes)
 	outcome.ArtifactIDs = append([]string(nil), res.ArtifactIDs...)
+	if err := e.appendObservedTechFromInternalTool(ctx, run.ID, node.ID, toolName, canonicalArgs); err != nil {
+		return *outcome, err
+	}
 	return finish(inv.ID, "")
 }
 
@@ -1112,7 +1116,7 @@ func (e *Engine) executeWorkerNode(ctx context.Context, run *domain.Run, node *d
 	if err := e.Store.CompleteAgentNode(ctx, node.ID, string(outputJSON), items, now); err != nil {
 		return fmt.Errorf("engine: complete worker node transactionally: %w", err)
 	}
-	if err := e.appendEvent(ctx, &run.ID, node.ID, "node_done", domain.EventActorSystem, "", map[string]any{
+	nodeDonePayload := map[string]any{
 		"node_id":      node.ID,
 		"role":         node.AgentRole,
 		"title":        node.Title,
@@ -1120,7 +1124,11 @@ func (e *Engine) executeWorkerNode(ctx context.Context, run *domain.Run, node *d
 		"observations": len(report.Observations),
 		"hypotheses":   len(report.Hypotheses),
 		"findings":     len(report.Findings),
-	}); err != nil {
+	}
+	if observedTech := sanitizeObservedTech(agentObservedTechSpecs(report.ObservedTech)); len(observedTech) > 0 {
+		nodeDonePayload["observed_tech"] = observedTech
+	}
+	if err := e.appendEvent(ctx, &run.ID, node.ID, "node_done", domain.EventActorSystem, "", nodeDonePayload); err != nil {
 		return err
 	}
 	return e.saveCheckpoint(ctx, run, "node_done", map[string]any{"node_id": node.ID})
@@ -1205,5 +1213,25 @@ func (e *Engine) caseItemsFromReport(ctx context.Context, runID string, node *do
 		}
 		items = append(items, makeItem(domain.CaseFinding, truncateRunes(title, 120), string(content)))
 	}
+	if observedTech := sanitizeObservedTech(agentObservedTechSpecs(report.ObservedTech)); len(observedTech) > 0 {
+		content, err := json.Marshal(map[string]any{
+			"text":          "structured observed technologies",
+			"role":          node.AgentRole,
+			"node_id":       node.ID,
+			"observed_tech": observedTech,
+		})
+		if err != nil {
+			return nil, err
+		}
+		items = append(items, makeItem(domain.CaseObservation, "Observed technologies", string(content)))
+	}
 	return items, nil
+}
+
+func agentObservedTechSpecs(in []agents.AgentObservedTech) []intel.TechSpec {
+	out := make([]intel.TechSpec, 0, len(in))
+	for _, ot := range in {
+		out = append(out, intel.TechSpec{Name: ot.Name, Vendor: ot.Vendor, Version: ot.Version})
+	}
+	return out
 }

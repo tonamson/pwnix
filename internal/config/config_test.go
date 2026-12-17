@@ -36,6 +36,7 @@ func TestLoadDockerHostAndAssetsDirFromEnv(t *testing.T) {
 	t.Setenv("RT_DATA_DIR", filepath.Join(dir, "data"))
 	t.Setenv("RT_DOCKER_HOST", "tcp://127.0.0.1:2375")
 	t.Setenv("RT_ASSETS_DIR", "/srv/rt-assets")
+	t.Setenv("RT_CVE_WATCH_TICK_SECONDS", "")
 
 	cfg, err := Load()
 	require.NoError(t, err)
@@ -65,4 +66,9 @@ func TestLoadCVEWatchTickSecondsFromEnv(t *testing.T) {
 	t.Setenv("RT_CVE_WATCH_TICK_SECONDS", "abc")
 	_, err = Load()
 	require.Error(t, err)
+
+	t.Setenv("RT_CVE_WATCH_TICK_SECONDS", "9223372036854775807")
+	_, err = Load()
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "RT_CVE_WATCH_TICK_SECONDS")
 }

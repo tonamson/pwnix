@@ -113,3 +113,52 @@ func TestListCaseItemsByEngagementAndEventsByKindActor(t *testing.T) {
 	require.Len(t, other, 1)
 	require.Equal(t, int64(2), other[0].Seq)
 }
+
+func TestListRecentEventsReturnsNewestInSequenceOrder(t *testing.T) {
+	ctx := context.Background()
+	st := newTestStore(t)
+	now := time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
+	runID := "run-recent"
+	for i := 0; i < 250; i++ {
+		_, err := st.AppendEvent(ctx, domain.Event{
+			RunID: &runID, Ts: now, Kind: "tool_result",
+			ActorType: domain.EventActorTool, ActorID: "http_fetch",
+			PayloadJSON: `{"seq_marker":` + itoa(i) + `}`,
+		})
+		require.NoError(t, err)
+	}
+	recent, err := st.ListRecentEvents(ctx, &runID, 200)
+	require.NoError(t, err)
+	require.Len(t, recent, 200)
+	require.Equal(t, int64(51), recent[0].Seq)
+	require.Equal(t, int64(250), recent[len(recent)-1].Seq)
+	for i := 1; i < len(recent); i++ {
+		require.Greater(t, recent[i].Seq, recent[i-1].Seq)
+	}
+	otherRun := "run-other"
+	_, err = st.AppendEvent(ctx, domain.Event{
+		RunID: &otherRun, Ts: now, Kind: "tool_result",
+		ActorType: domain.EventActorTool, ActorID: "other-run",
+		PayloadJSON: `{}`,
+	})
+	require.NoError(t, err)
+	recent, err = st.ListRecentEvents(ctx, &runID, 3)
+	require.NoError(t, err)
+	require.Len(t, recent, 3)
+	require.Equal(t, int64(248), recent[0].Seq)
+	require.Equal(t, int64(250), recent[2].Seq)
+}
+
+func itoa(n int) string {
+	if n == 0 {
+		return "0"
+	}
+	var b [20]byte
+	i := len(b)
+	for n > 0 {
+		i--
+		b[i] = byte('0' + n%10)
+		n /= 10
+	}
+	return string(b[i:])
+}

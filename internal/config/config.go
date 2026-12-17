@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -61,8 +62,9 @@ func envSeconds(key string, fallback time.Duration) (time.Duration, error) {
 	if raw == "" {
 		return fallback, nil
 	}
-	secs, err := strconv.Atoi(raw)
-	if err != nil || secs < 0 {
+	secs, err := strconv.ParseInt(raw, 10, 64)
+	maxSecs := int64(math.MaxInt64 / int64(time.Second))
+	if err != nil || secs < 0 || secs > maxSecs {
 		return 0, fmt.Errorf("%s must be a non-negative integer number of seconds", key)
 	}
 	return time.Duration(secs) * time.Second, nil

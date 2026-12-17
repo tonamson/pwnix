@@ -4,13 +4,17 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
 
+	"rtresearch/internal/agents"
 	"rtresearch/internal/domain"
+	"rtresearch/internal/gateway"
 	"rtresearch/internal/intel"
 	"rtresearch/internal/queue"
 	"rtresearch/internal/store"
@@ -334,8 +338,23 @@ func TestCVEWatchSkipsDisabledUnauthorizedAndNoTech(t *testing.T) {
 		require.Len(t, skips, 1)
 		require.Equal(t, "no_observed_tech", parseWatchEventPayload(t, skips[0])["reason"])
 		require.Empty(t, watchEventsByKind(t, h, EventCVEWatchMatch))
-		_, err := h.st.GetSetting(h.ctx, cveWatchStateKey(testEngagementID))
-		require.ErrorIs(t, err, store.ErrNotFound)
+		state := h.eng.loadCVEWatchState(h.ctx, testEngagementID)
+		require.True(t, state.LastAttemptAt.Equal(*h.now))
+		require.True(t, state.LastRunAt.IsZero())
+		require.Equal(t, "skipped:no_observed_tech", state.LastStatus)
+		require.True(t, state.NextDueAt.Equal(h.now.Add(24*time.Hour)))
+		// Scheduler respects watch_interval_hours for skipped/no-tech runs.
+		n, err := h.eng.ScheduleCVEWatches(h.ctx)
+		require.NoError(t, err)
+		require.Equal(t, 0, n)
+		eng, err := h.st.GetEngagement(h.ctx, testEngagementID)
+		require.NoError(t, err)
+		eng.ValidTo = h.now.Add(72 * time.Hour)
+		require.NoError(t, h.st.UpdateEngagement(h.ctx, *eng))
+		*h.now = h.now.Add(25 * time.Hour)
+		n, err = h.eng.ScheduleCVEWatches(h.ctx)
+		require.NoError(t, err)
+		require.Equal(t, 1, n)
 	})
 
 	t.Run("nil watch intel configuration errors", func(t *testing.T) {
@@ -555,14 +574,16 @@ func TestCVEWatchIntelErrorAndStaleWarnings(t *testing.T) {
 		seedWatchEngagement(t, h, true)
 		seedWatchRun(t, h, "run-err-1")
 		seedWatchCaseItem(t, h, "case-err-1", "run-err-1", `{"technologies":[{"name":"apache","version":"2.4.49"}]}`, *h.now)
+		sentinel := errors.New("intel nvd unavailable")
 		fake := &fakeWatchIntel{
 			fn: func(ctx context.Context, req intel.FreshRequest, _ int) (intel.FreshResult, error) {
-				return intel.FreshResult{}, errors.New("nvd unavailable password=supersecret")
+				return intel.FreshResult{}, fmt.Errorf("%w password=supersecret", sentinel)
 			},
 		}
 		h.eng.WatchIntel = fake
 		err := h.eng.ExecuteCVEWatch(h.ctx, testEngagementID)
 		require.Error(t, err)
+		require.ErrorIs(t, err, sentinel)
 		require.Contains(t, err.Error(), "nvd unavailable")
 		require.NotContains(t, err.Error(), "supersecret")
 		failed := watchEventsByKind(t, h, EventCVEWatchFailed)
@@ -570,24 +591,40 @@ func TestCVEWatchIntelErrorAndStaleWarnings(t *testing.T) {
 		require.NotContains(t, failed[0].PayloadJSON, "supersecret")
 		require.Empty(t, watchEventsByKind(t, h, EventCVEWatchMatch))
 		require.Empty(t, watchEventsByKind(t, h, EventCVEWatchRun))
-		_, err = h.st.GetSetting(h.ctx, cveWatchStateKey(testEngagementID))
-		require.ErrorIs(t, err, store.ErrNotFound)
+		state := h.eng.loadCVEWatchState(h.ctx, testEngagementID)
+		require.True(t, state.LastRunAt.IsZero(), "cursor must not advance on failure")
+		require.True(t, state.LastAttemptAt.Equal(*h.now))
+		require.Equal(t, "failed", state.LastStatus)
+		require.Equal(t, 1, state.Failures)
+		require.True(t, state.NextDueAt.Equal(h.now.Add(24*time.Hour)))
+		// Scheduler honors watch_interval_hours for failed engagements so
+		// failing targets do not re-enqueue on every tick.
+		n, err := h.eng.ScheduleCVEWatches(h.ctx)
+		require.NoError(t, err)
+		require.Equal(t, 0, n)
 		items, err := h.st.ListCaseItemsByEngagement(h.ctx, testEngagementID)
 		require.NoError(t, err)
 		require.Len(t, items, 1)
 		require.NoError(t, h.st.VerifyEventChain(h.ctx))
 	})
 
-	t.Run("stale result processed with warnings", func(t *testing.T) {
+	t.Run("stale result processed with warnings and cursor retained", func(t *testing.T) {
 		h := newHarness(t)
 		seedWatchEngagement(t, h, true)
 		seedWatchRun(t, h, "run-stale-1")
 		seedWatchCaseItem(t, h, "case-stale-1", "run-stale-1", `{"technologies":[{"name":"apache","version":"2.4.49"}]}`, *h.now)
+		priorCursor := h.now.Add(-5 * time.Hour)
+		h.eng.saveCVEWatchState(h.ctx, testEngagementID, cveWatchState{
+			LastRunAt:     priorCursor,
+			LastSince:     "2026-12-01T00:00:00Z",
+			LastSinceDays: 5,
+		})
 		fake := &fakeWatchIntel{
 			fn: func(ctx context.Context, req intel.FreshRequest, _ int) (intel.FreshResult, error) {
 				return intel.FreshResult{
 					Total:          1,
 					Stale:          true,
+					Since:          "stale-window",
 					SourcesQueried: []string{"nvd"},
 					Warnings:       []string{"nvd partial", "kev timeout"},
 					Candidates: []intel.FreshCandidate{
@@ -603,11 +640,22 @@ func TestCVEWatchIntelErrorAndStaleWarnings(t *testing.T) {
 		require.Len(t, runs, 1)
 		payload := parseWatchEventPayload(t, runs[0])
 		require.Equal(t, true, payload["stale"])
+		require.Equal(t, false, payload["cursor_advanced"])
 		warnings, ok := payload["warnings"].([]any)
 		require.True(t, ok)
 		require.Equal(t, []any{"nvd partial", "kev timeout"}, warnings)
 		state := h.eng.loadCVEWatchState(h.ctx, testEngagementID)
-		require.True(t, state.LastRunAt.Equal(*h.now))
+		require.True(t, state.LastRunAt.Equal(priorCursor), "stale results must not advance success cursor")
+		require.Equal(t, "2026-12-01T00:00:00Z", state.LastSince)
+		require.Equal(t, "stale", state.LastStatus)
+		require.True(t, state.LastAttemptAt.Equal(*h.now))
+		require.True(t, state.NextDueAt.Equal(h.now.Add(24*time.Hour)))
+		// The next run still computes its window from the retained cursor.
+		*h.now = h.now.Add(time.Hour)
+		require.NoError(t, h.eng.ExecuteCVEWatch(h.ctx, testEngagementID))
+		reqs := fake.snapshot()
+		require.Len(t, reqs, 2)
+		require.Equal(t, 1, reqs[1].SinceDays, "6h since retained cursor rounds up to 1 day")
 	})
 }
 
@@ -708,5 +756,354 @@ func TestRunCVEWatchSchedulerStopsOnCancel(t *testing.T) {
 	case <-done:
 	case <-time.After(2 * time.Second):
 		t.Fatal("scheduler did not stop on context cancellation")
+	}
+}
+
+func TestCVEWatchConcurrentExecutionProducesSingleSet(t *testing.T) {
+	h := newHarness(t)
+	seedWatchEngagement(t, h, true)
+	seedWatchRun(t, h, "run-concurrent-1")
+	seedWatchCaseItem(t, h, "case-concurrent-1", "run-concurrent-1",
+		`{"technologies":[{"name":"apache","version":"2.4.49"}]}`, *h.now)
+
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var once sync.Once
+	h.eng.WatchIntel = &fakeWatchIntel{
+		fn: func(ctx context.Context, req intel.FreshRequest, _ int) (intel.FreshResult, error) {
+			once.Do(func() { close(started) })
+			<-release
+			return intel.FreshResult{
+				Total: 1,
+				Candidates: []intel.FreshCandidate{
+					makeFreshCandidate("CVE-2021-41773", intel.ConfidenceHigh, "version match", "CRITICAL", 9.8, []string{"apache"}),
+				},
+			}, nil
+		},
+	}
+	var hookMu sync.Mutex
+	hookCalls := 0
+	h.eng.NotifyCVEWatch = func(ctx context.Context, engagementID string, matches []WatchMatch) error {
+		hookMu.Lock()
+		hookCalls++
+		hookMu.Unlock()
+		return nil
+	}
+
+	firstErr := make(chan error, 1)
+	go func() { firstErr <- h.eng.ExecuteCVEWatch(h.ctx, testEngagementID) }()
+	<-started
+	secondErr := make(chan error, 1)
+	go func() { secondErr <- h.eng.ExecuteCVEWatch(h.ctx, testEngagementID) }()
+	var err2 error
+	select {
+	case err2 = <-secondErr:
+	case <-time.After(2 * time.Second):
+		close(release)
+		t.Fatal("second concurrent watch did not fail fast as busy")
+	}
+	close(release)
+	require.ErrorIs(t, err2, ErrCVEWatchBusy)
+	require.NoError(t, <-firstErr)
+
+	require.Len(t, watchEventsByKind(t, h, EventCVEWatchMatch), 1)
+	require.Len(t, watchEventsByKind(t, h, EventCVEWatchRun), 1)
+	hookMu.Lock()
+	require.Equal(t, 1, hookCalls)
+	hookMu.Unlock()
+	items, err := h.st.ListCaseItemsByEngagement(h.ctx, testEngagementID)
+	require.NoError(t, err)
+	watchItems := 0
+	for _, it := range items {
+		if it.ProvenanceSource == "cve_watch" {
+			watchItems++
+		}
+	}
+	require.Equal(t, 1, watchItems)
+}
+
+func TestEnqueueCVEWatchConcurrentIsAtomic(t *testing.T) {
+	h := newHarness(t)
+	seedWatchEngagement(t, h, true)
+
+	const workers = 16
+	ids := make([]string, workers)
+	errs := make([]error, workers)
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			<-start
+			ids[i], errs[i] = h.eng.EnqueueCVEWatch(h.ctx, testEngagementID)
+		}(i)
+	}
+	close(start)
+	wg.Wait()
+	for i := 0; i < workers; i++ {
+		require.NoError(t, errs[i])
+		require.NotEmpty(t, ids[i])
+		require.Equal(t, ids[0], ids[i], "all concurrent enqueues must return the same job id")
+	}
+	jobs, err := h.st.ListActiveJobsByKind(h.ctx, JobKindCVEWatch)
+	require.NoError(t, err)
+	require.Len(t, jobs, 1)
+}
+
+func TestObservedTechUsesLatestEventsBeyondScanWindow(t *testing.T) {
+	h := newHarness(t)
+	seedWatchEngagement(t, h, true)
+	seedWatchRun(t, h, "run-many-events")
+	runID := "run-many-events"
+	for i := 0; i < 250; i++ {
+		payload := `{"node_id":"n1","tool_name":"http_fetch","status":"done"}`
+		switch i {
+		case 0:
+			payload = `{"observed_tech":[{"name":"Old Tech","version":"1.0.0"}]}`
+		case 249:
+			payload = `{"observed_tech":[{"name":"Latest Tech","version":"9.9.9"}]}`
+		}
+		_, err := h.st.AppendEvent(h.ctx, domain.Event{
+			RunID:       &runID,
+			Ts:          *h.now,
+			Kind:        "tool_result",
+			ActorType:   domain.EventActorTool,
+			ActorID:     "http_fetch",
+			PayloadJSON: payload,
+		})
+		require.NoError(t, err)
+	}
+
+	fake := &fakeWatchIntel{
+		fn: func(ctx context.Context, req intel.FreshRequest, _ int) (intel.FreshResult, error) {
+			return intel.FreshResult{SourcesQueried: []string{}}, nil
+		},
+	}
+	h.eng.WatchIntel = fake
+	require.NoError(t, h.eng.ExecuteCVEWatch(h.ctx, testEngagementID))
+	reqs := fake.snapshot()
+	require.Len(t, reqs, 1)
+	require.Equal(t, []intel.TechSpec{{Name: "Latest Tech", Version: "9.9.9"}}, reqs[0].ObservedTech)
+}
+
+func TestObservedTechExtractionProductionShapes(t *testing.T) {
+	t.Run("free-text observation finding report are not parsed, structured field is", func(t *testing.T) {
+		h := newHarness(t)
+		seedWatchEngagement(t, h, true)
+		seedWatchRun(t, h, "run-shapes-1")
+		seedWatchCaseItem(t, h, "case-obs", "run-shapes-1",
+			`{"text":"nginx 1.18.1 served by Apache 2.4.49","role":"recon","node_id":"node-1"}`, *h.now)
+		require.NoError(t, h.st.CreateCaseItem(h.ctx, domain.CaseItem{
+			ID: "case-finding", RunID: "run-shapes-1", Kind: domain.CaseFinding,
+			Trust: domain.CaseTrustDerived, Status: domain.CaseStatusOpen, Title: "Finding",
+			ContentJSON:     `{"title":"Exposed nginx 1.18.1","severity":"high","evidence":"Apache 2.4.49 banner","impact":"impact","remediation":"patch","confidence":"high"}`,
+			ProvenanceAgent: "recon", ProvenanceSource: "agent_report", ArtifactRefsJSON: "[]",
+			CreatedAt: h.now.Add(time.Second), UpdatedAt: h.now.Add(time.Second),
+		}))
+		require.NoError(t, h.st.CreateCaseItem(h.ctx, domain.CaseItem{
+			ID: "case-report", RunID: "run-shapes-1", Kind: domain.CaseNote,
+			Trust: domain.CaseTrustDerived, Status: domain.CaseStatusOpen, Title: "Report",
+			ContentJSON:     `{"report_kind":"report","markdown":"Ran nginx 1.18.1 and Apache 2.4.49","summary":"found nginx"}`,
+			ProvenanceAgent: "reporter", ProvenanceSource: "reporter", ArtifactRefsJSON: "[]",
+			CreatedAt: h.now.Add(2 * time.Second), UpdatedAt: h.now.Add(2 * time.Second),
+		}))
+		fake := &fakeWatchIntel{}
+		h.eng.WatchIntel = fake
+		require.NoError(t, h.eng.ExecuteCVEWatch(h.ctx, testEngagementID))
+		require.Empty(t, fake.snapshot(), "free-text observations/findings/reports must not produce tech specs")
+		skips := watchEventsByKind(t, h, EventCVEWatchSkipped)
+		require.Len(t, skips, 1)
+		require.Equal(t, "no_observed_tech", parseWatchEventPayload(t, skips[0])["reason"])
+
+		// Production-shaped observation case item with structured observed_tech.
+		require.NoError(t, h.st.CreateCaseItem(h.ctx, domain.CaseItem{
+			ID: "case-structured", RunID: "run-shapes-1", Kind: domain.CaseObservation,
+			Trust: domain.CaseTrustDerived, Status: domain.CaseStatusOpen, Title: "Observed technologies",
+			ContentJSON:     `{"text":"structured observed technologies","role":"recon","node_id":"node-2","observed_tech":[{"name":"OpenSSL","version":"1.1.1"}]}`,
+			ProvenanceAgent: "recon", ProvenanceSource: "agent_report", ArtifactRefsJSON: "[]",
+			CreatedAt: h.now.Add(3 * time.Second), UpdatedAt: h.now.Add(3 * time.Second),
+		}))
+		*h.now = h.now.Add(time.Hour)
+		require.NoError(t, h.eng.ExecuteCVEWatch(h.ctx, testEngagementID))
+		reqs := fake.snapshot()
+		require.Len(t, reqs, 1)
+		require.Equal(t, []intel.TechSpec{{Name: "OpenSSL", Version: "1.1.1"}}, reqs[0].ObservedTech)
+	})
+
+	t.Run("tool invocation args and graph snapshot nodes", func(t *testing.T) {
+		h := newHarness(t)
+		seedWatchEngagement(t, h, true)
+		seedWatchRun(t, h, "run-shapes-2")
+		require.NoError(t, h.st.CreateToolInvocation(h.ctx, domain.ToolInvocation{
+			ID: "inv-1", RunID: "run-shapes-2", NodeID: "node-recon", ToolName: "tech_to_cve",
+			ArgsJSON: `{"technologies":[{"name":"nginx","version":"1.18.1"}]}`,
+			Status:   domain.InvocationDone, CreatedAt: *h.now, UpdatedAt: *h.now,
+		}))
+		// Production domain.Node JSON uses PascalCase OutputJSON containing the
+		// AgentReport JSON with structured observed_tech.
+		nodesJSON := `[{"ID":"node-1","RunID":"run-shapes-2","Type":"agent","AgentRole":"recon","Status":"done","Title":"Recon","InputJSON":"{}","OutputJSON":"{\"status\":\"done\",\"summary\":\"s\",\"observations\":[\"saw nginx\"],\"observed_tech\":[{\"name\":\"Apache HTTP Server\",\"vendor\":\"Apache\",\"version\":\"2.4.49\"}],\"hypotheses\":[],\"findings\":[],\"artifacts\":[],\"proposed_next\":[]}","Attempts":1}]`
+		require.NoError(t, h.st.CreateGraphSnapshot(h.ctx, domain.GraphSnapshot{
+			ID: "snap-1", RunID: "run-shapes-2", Seq: 1, Label: "final", NodesJSON: nodesJSON, EdgesJSON: "[]", CreatedAt: *h.now,
+		}))
+		fake := &fakeWatchIntel{}
+		h.eng.WatchIntel = fake
+		require.NoError(t, h.eng.ExecuteCVEWatch(h.ctx, testEngagementID))
+		reqs := fake.snapshot()
+		require.Len(t, reqs, 1)
+		require.Equal(t, []intel.TechSpec{
+			{Name: "Apache HTTP Server", Vendor: "Apache", Version: "2.4.49"},
+			{Name: "nginx", Version: "1.18.1"},
+		}, reqs[0].ObservedTech)
+	})
+
+	t.Run("real engine worker report emits structured observed_tech", func(t *testing.T) {
+		h := newHarness(t)
+		h.seedAll(50000)
+		pol, err := h.st.GetEngagementPolicy(h.ctx, testEngagementID)
+		require.NoError(t, err)
+		pol.CVEWatchEnabled = true
+		require.NoError(t, h.st.UpsertEngagementPolicy(h.ctx, *pol))
+
+		plan := planJSON(t, []agents.PlanNode{{
+			Title: "Recon step", AgentRole: "recon", Instructions: "enumerate web app",
+			ToolIntent: []string{"http_fetch"}, ExpectedOutput: "observations", SuccessCriteria: "identified",
+		}})
+		reportRaw, err := json.Marshal(agents.AgentReport{
+			Status:       agents.ReportStatusDone,
+			Summary:      "recon complete",
+			Observations: []string{"free text mentions nginx 1.18.1 but is not structured"},
+			ObservedTech: []agents.AgentObservedTech{{Name: "Apache HTTP Server", Vendor: "Apache", Version: "2.4.49"}},
+			Findings:     []agents.AgentFinding{},
+		})
+		require.NoError(t, err)
+		h.gw.script = func(req gateway.CallRequest, _ int) (gateway.CallResult, error) {
+			switch req.AgentRole {
+			case agents.RolePlanner:
+				return gateway.CallResult{Text: plan}, nil
+			case agents.RoleRecon:
+				return gateway.CallResult{Text: string(reportRaw)}, nil
+			case agents.RoleReporter:
+				return gateway.CallResult{Text: "# Report\n\nnginx 1.18.1 escaped in prose"}, nil
+			default:
+				return gateway.CallResult{}, fmt.Errorf("unexpected role %q", req.AgentRole)
+			}
+		}
+		run, err := h.eng.StartRun(h.ctx, testEngagementID, "production shape run", "", "")
+		require.NoError(t, err)
+		require.NoError(t, h.eng.ExecuteRun(h.ctx, run.ID))
+
+		// The real run persisted the structured tech in a case item, a
+		// node_done event, and the final graph snapshot's node output.
+		fake := &fakeWatchIntel{}
+		h.eng.WatchIntel = fake
+		require.NoError(t, h.eng.ExecuteCVEWatch(h.ctx, testEngagementID))
+		reqs := fake.snapshot()
+		require.Len(t, reqs, 1)
+		require.Equal(t, []intel.TechSpec{
+			{Name: "Apache HTTP Server", Vendor: "Apache", Version: "2.4.49"},
+		}, reqs[0].ObservedTech)
+	})
+}
+
+func TestComputeWatchSinceDaysClockRollback(t *testing.T) {
+	now := time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
+	require.Equal(t, 7, computeWatchSinceDays(now, time.Time{}, 7))
+	require.Equal(t, 7, computeWatchSinceDays(now, now, 7), "zero delta uses full window")
+	require.Equal(t, 7, computeWatchSinceDays(now, now.Add(time.Hour), 7), "clock rollback uses full window")
+	require.Equal(t, 2, computeWatchSinceDays(now, now.Add(-25*time.Hour), 30))
+	require.Equal(t, 30, computeWatchSinceDays(now, now.Add(-90*24*time.Hour), 30))
+	require.Equal(t, 30, computeWatchSinceDays(now, now.Add(time.Hour), 90), "maxDays clamps to 30")
+}
+
+type selectiveFailQueue struct {
+	mu       sync.Mutex
+	failEng  string
+	enqueued []string
+}
+
+func (q *selectiveFailQueue) Enqueue(ctx context.Context, kind string, payload []byte, runAt time.Time) (string, error) {
+	var p CVEWatchJobPayload
+	_ = json.Unmarshal(payload, &p)
+	if p.EngagementID == q.failEng {
+		return "", errors.New("queue down for " + p.EngagementID)
+	}
+	q.mu.Lock()
+	q.enqueued = append(q.enqueued, p.EngagementID)
+	q.mu.Unlock()
+	return "job-" + p.EngagementID, nil
+}
+func (q *selectiveFailQueue) Claim(ctx context.Context, owner string, leaseTTL time.Duration) (*queue.Job, error) {
+	return nil, nil
+}
+func (q *selectiveFailQueue) Heartbeat(ctx context.Context, id, owner string, leaseTTL time.Duration) error {
+	return nil
+}
+func (q *selectiveFailQueue) Complete(ctx context.Context, id, owner string) error { return nil }
+func (q *selectiveFailQueue) Fail(ctx context.Context, id, owner, reason string) error {
+	return nil
+}
+func (q *selectiveFailQueue) ReclaimExpired(ctx context.Context) (int64, error) { return 0, nil }
+
+func TestScheduleCVEWatchesContinuesAfterPerEngagementError(t *testing.T) {
+	h := newHarness(t)
+	now := *h.now
+	for _, id := range []string{"eng-a", "eng-b"} {
+		require.NoError(t, h.st.CreateEngagement(h.ctx, domain.Engagement{
+			ID: id, Name: id, Status: domain.EngagementActive,
+			ValidFrom: now.Add(-time.Hour), ValidTo: now.Add(time.Hour),
+			CreatedAt: now, UpdatedAt: now,
+		}))
+		require.NoError(t, h.st.UpsertEngagementPolicy(h.ctx, domain.EngagementPolicy{
+			EngagementID: id, ApprovalMode: domain.ApprovalModeRiskBased, CVEWatchEnabled: true, UpdatedAt: now,
+		}))
+	}
+	q := &selectiveFailQueue{failEng: "eng-a"}
+	h.eng.Queue = q
+	n, err := h.eng.ScheduleCVEWatches(h.ctx)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "eng-a")
+	require.Equal(t, 1, n)
+	require.Equal(t, []string{"eng-b"}, q.enqueued)
+}
+
+func TestCVEWatchRedactsMatchFields(t *testing.T) {
+	h := newHarness(t)
+	seedWatchEngagement(t, h, true)
+	seedWatchRun(t, h, "run-redact-1")
+	seedWatchCaseItem(t, h, "case-redact-1", "run-redact-1", `{"technologies":[{"name":"apache","version":"2.4.49"}]}`, *h.now)
+	h.eng.WatchIntel = &fakeWatchIntel{
+		fn: func(ctx context.Context, req intel.FreshRequest, _ int) (intel.FreshResult, error) {
+			cand := makeFreshCandidate("CVE-2021-41773", intel.ConfidenceHigh,
+				"match api_key=supersecret", "CRITICAL", 9.8, []string{"apache token=supersecret"})
+			cand.Sources = []string{"nvd password=supersecret"}
+			cand.Citations = []intel.Citation{{
+				Source: "nvd", URL: "https://example.test/?token=supersecret", RefID: "CVE-2021-41773", LicenseNote: "license token=supersecret",
+			}}
+			return intel.FreshResult{Total: 1, Candidates: []intel.FreshCandidate{cand}}, nil
+		},
+	}
+	var hookMatches []WatchMatch
+	h.eng.NotifyCVEWatch = func(ctx context.Context, engagementID string, matches []WatchMatch) error {
+		hookMatches = append(hookMatches, matches...)
+		return nil
+	}
+	require.NoError(t, h.eng.ExecuteCVEWatch(h.ctx, testEngagementID))
+	require.Len(t, hookMatches, 1)
+	require.NotContains(t, hookMatches[0].MatchReason, "supersecret")
+	require.NotContains(t, strings.Join(hookMatches[0].MatchedTech, ","), "supersecret")
+	require.NotContains(t, strings.Join(hookMatches[0].Sources, ","), "supersecret")
+	require.NotContains(t, hookMatches[0].Citations[0].URL, "supersecret")
+	require.NotContains(t, hookMatches[0].Citations[0].LicenseNote, "supersecret")
+
+	events, err := h.st.ListEvents(h.ctx, nil, 0, 1000)
+	require.NoError(t, err)
+	for _, ev := range events {
+		require.NotContains(t, ev.PayloadJSON, "supersecret", "event %s leaked secret", ev.Kind)
+	}
+	items, err := h.st.ListCaseItemsByEngagement(h.ctx, testEngagementID)
+	require.NoError(t, err)
+	for _, it := range items {
+		require.NotContains(t, it.ContentJSON, "supersecret")
 	}
 }

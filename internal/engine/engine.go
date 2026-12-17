@@ -51,6 +51,11 @@ var ErrLeaseLost = errors.New("engine: run lease lost")
 // lease. It wraps ErrLeaseLost so callers can match either sentinel.
 var ErrRunBusy = fmt.Errorf("%w: run is busy", ErrLeaseLost)
 
+// ErrCVEWatchBusy is returned when a CVE watch pass for the same engagement is
+// already running in this Engine process. Callers should treat it as
+// duplicate work already in flight, not as a watch failure.
+var ErrCVEWatchBusy = errors.New("engine: cve watch is busy")
+
 // Limit for untrusted/audit text embedded in events and prompts.
 const maxEventTextRunes = 500
 
@@ -126,6 +131,14 @@ type Engine struct {
 	// lease which guards across workers/processes).
 	activeMu   sync.Mutex
 	activeRuns map[string]struct{}
+
+	// activeWatchMu/activeWatches guard against two goroutines in the same
+	// Engine executing a CVE watch pass for the same engagement concurrently.
+	// watchEnqueueMu serializes the fallback non-atomic enqueue check+insert
+	// (the SQLite queue additionally provides an atomic transaction).
+	activeWatchMu  sync.Mutex
+	activeWatches  map[string]struct{}
+	watchEnqueueMu sync.Mutex
 }
 
 // New constructs an Engine with production clock/worker defaults.

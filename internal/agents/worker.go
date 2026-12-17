@@ -61,15 +61,25 @@ type AgentFinding struct {
 	Confidence  string `json:"confidence"`
 }
 
+// AgentObservedTech is one structured technology/version observation reported
+// by a worker. It is optional and must only be populated from technologies
+// actually observed in tool results.
+type AgentObservedTech struct {
+	Name    string `json:"name"`
+	Vendor  string `json:"vendor,omitempty"`
+	Version string `json:"version,omitempty"`
+}
+
 // AgentReport is the strict JSON final answer workers must return.
 type AgentReport struct {
-	Status       string         `json:"status"`
-	Summary      string         `json:"summary"`
-	Observations []string       `json:"observations"`
-	Hypotheses   []string       `json:"hypotheses"`
-	Findings     []AgentFinding `json:"findings"`
-	Artifacts    []string       `json:"artifacts"`
-	ProposedNext []string       `json:"proposed_next"`
+	Status       string              `json:"status"`
+	Summary      string              `json:"summary"`
+	Observations []string            `json:"observations"`
+	ObservedTech []AgentObservedTech `json:"observed_tech,omitempty"`
+	Hypotheses   []string            `json:"hypotheses"`
+	Findings     []AgentFinding      `json:"findings"`
+	Artifacts    []string            `json:"artifacts"`
+	ProposedNext []string            `json:"proposed_next"`
 }
 
 // AgentReport status values.
@@ -124,6 +134,7 @@ Tool rules:
 - You may receive a message that a tool call requires approval; the harness pauses and resumes you when a decision exists. A denied tool call returns an error result; adapt your plan without attempting to bypass it.
 - Never include credentials, API keys, tokens or secrets in tool arguments or your final report.
 - Only report actions actually performed and observations actually received; do not fabricate findings or evidence.
+- Populate observed_tech only with technologies and versions actually observed in tool results; use an empty array when none were observed. Never guess a version.
 
 Final answer:
 - When finished, respond with ONLY a single JSON object (no markdown fences and no surrounding text) matching:
@@ -131,6 +142,9 @@ Final answer:
   "status": "done|failed|blocked",
   "summary": "short summary of what was done and observed",
   "observations": ["fact observed from tool results"],
+  "observed_tech": [
+    {"name": "product or technology name", "vendor": "optional vendor", "version": "optional observed version"}
+  ],
   "hypotheses": ["unverified hypothesis"],
   "findings": [
     {

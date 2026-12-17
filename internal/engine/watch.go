@@ -28,6 +28,11 @@ const (
 	EventCVEWatchSkipped      = "cve_watch_skipped"
 	EventCVEWatchFailed       = "cve_watch_failed"
 	EventCVEWatchNotifyFailed = "cve_watch_notify_failed"
+	// EventObservedTech is emitted by real recon/analysis flows (worker
+	// observed_tech report field and tech_to_cve/cve_fresh tool calls) so the
+	// CVE watch can consume structured observed technology data instead of
+	// parsing free text.
+	EventObservedTech = "observed_tech"
 )
 
 const (
@@ -37,10 +42,17 @@ const (
 	cveWatchMaxSinceDays        = 30
 	cveWatchFreshLimit          = 50
 	maxObservedTechSpecs        = 20
+	maxCollectedTechSpecs       = 256
 	maxWatchDescriptionRunes    = 2000
 	maxWatchWarnings            = 20
 	maxWatchRunsScanned         = 20
 	maxWatchEventsPerRunScanned = 200
+	maxWatchCaseItemsScanned    = 500
+	maxWatchSnapshotsPerRun     = 3
+	maxWatchInvocationsPerRun   = 200
+	maxWatchJSONBytes           = 1 << 20
+	maxWatchSnapshotJSONBytes   = 4 << 20
+	maxWatchTechFieldRunes      = 256
 )
 
 // WatchIntel is the narrow intel dependency needed by the CVE watch job.
@@ -71,9 +83,38 @@ type WatchMatch struct {
 }
 
 type cveWatchState struct {
-	LastRunAt     time.Time `json:"last_run_at"`
+	// LastRunAt is the last fresh successful watch completion and is used as
+	// the CVEFresh since_days cursor. It is never advanced by stale results,
+	// skips or failures.
+	LastRunAt time.Time `json:"last_run_at,omitempty"`
+	// LastAttemptAt/NextDueAt track every attempt (fresh, stale, skipped or
+	// failed) separately so the scheduler honors watch_interval_hours even for
+	// engagements that skip or fail.
+	LastAttemptAt time.Time `json:"last_attempt_at,omitempty"`
+	NextDueAt     time.Time `json:"next_due_at,omitempty"`
+	LastStatus    string    `json:"last_status,omitempty"`
+	Failures      int       `json:"consecutive_failures,omitempty"`
 	LastSince     string    `json:"last_since,omitempty"`
 	LastSinceDays int       `json:"last_since_days,omitempty"`
+}
+
+type redactedWatchError struct {
+	msg   string
+	cause error
+}
+
+func (e *redactedWatchError) Error() string {
+	if e == nil {
+		return ""
+	}
+	return e.msg
+}
+
+func (e *redactedWatchError) Unwrap() error {
+	if e == nil {
+		return nil
+	}
+	return e.cause
 }
 
 func cveWatchStateKey(engagementID string) string {
@@ -127,7 +168,7 @@ func computeWatchSinceDays(now time.Time, lastRun time.Time, maxDays int) int {
 	}
 	delta := now.Sub(lastRun)
 	if delta <= 0 {
-		return 1
+		return maxDays
 	}
 	days := int(math.Ceil(delta.Hours() / 24.0))
 	if days < 1 {
@@ -165,12 +206,66 @@ func (e *Engine) saveCVEWatchState(ctx context.Context, engagementID string, sta
 	return nil
 }
 
+func (e *Engine) recordCVEWatchAttempt(ctx context.Context, engagementID string, state cveWatchState, now time.Time, interval time.Duration, status string, failed bool) error {
+	if interval <= 0 {
+		interval = time.Duration(defaultWatchIntervalHours) * time.Hour
+	}
+	state.LastAttemptAt = now
+	state.NextDueAt = now.Add(interval)
+	state.LastStatus = status
+	if failed {
+		state.Failures++
+	} else {
+		state.Failures = 0
+	}
+	return e.saveCVEWatchState(ctx, engagementID, state)
+}
+
+func (e *Engine) cveWatchSettings(ctx context.Context) (freshDays, intervalHours int, err error) {
+	freshDays = defaultFreshSinceDays
+	intervalHours = defaultWatchIntervalHours
+	settings, err := e.Store.GetIntelSettings(ctx)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		return 0, 0, fmt.Errorf("engine: load intel settings: %w", err)
+	}
+	if settings != nil {
+		if settings.FreshSinceDays > 0 {
+			freshDays = settings.FreshSinceDays
+		}
+		if settings.WatchIntervalHours > 0 {
+			intervalHours = settings.WatchIntervalHours
+		}
+	}
+	return freshDays, intervalHours, nil
+}
+
+func (e *Engine) acquireActiveWatch(engagementID string) bool {
+	e.activeWatchMu.Lock()
+	defer e.activeWatchMu.Unlock()
+	if e.activeWatches == nil {
+		e.activeWatches = map[string]struct{}{}
+	}
+	if _, ok := e.activeWatches[engagementID]; ok {
+		return false
+	}
+	e.activeWatches[engagementID] = struct{}{}
+	return true
+}
+
+func (e *Engine) releaseActiveWatch(engagementID string) {
+	e.activeWatchMu.Lock()
+	defer e.activeWatchMu.Unlock()
+	delete(e.activeWatches, engagementID)
+}
+
 // ExecuteCVEWatch runs one CVE watch pass for engagementID. It skips (returning
 // nil and recording a cve_watch_skipped event) when the engagement is not
 // authorized, its policy has CVEWatchEnabled=false, or no observed technology
 // is available. A missing WatchIntel configuration or a CVEFresh failure
-// returns an error so the queue job fails and can be retried; the watch cursor
-// is only advanced after a successful pass.
+// returns an error so the queue job fails and can be retried; the successful
+// cursor is only advanced after a fresh (non-stale) successful pass. Every
+// attempt still records LastAttemptAt/NextDueAt so the scheduler respects
+// watch_interval_hours for skips, stale results and failures.
 func (e *Engine) ExecuteCVEWatch(ctx context.Context, engagementID string) error {
 	if e == nil || e.Store == nil {
 		return errors.New("engine: store is not configured")
@@ -179,20 +274,40 @@ func (e *Engine) ExecuteCVEWatch(ctx context.Context, engagementID string) error
 	if engagementID == "" {
 		return errors.New("engine: engagement_id is required")
 	}
-	eng, err := e.Store.GetEngagement(ctx, engagementID)
-	if err != nil {
+	if _, err := e.Store.GetEngagement(ctx, engagementID); err != nil {
 		return err
 	}
+	if !e.acquireActiveWatch(engagementID) {
+		return ErrCVEWatchBusy
+	}
+	defer e.releaseActiveWatch(engagementID)
+
 	policy, err := e.loadPolicy(ctx, engagementID)
 	if err != nil {
 		return err
 	}
 	now := e.now()
+	freshDays, intervalHours, err := e.cveWatchSettings(ctx)
+	if err != nil {
+		return err
+	}
+	interval := time.Duration(intervalHours) * time.Hour
+	state := e.loadCVEWatchState(ctx, engagementID)
+	skip := func(reason string, details map[string]any) error {
+		if err := e.skipCVEWatch(ctx, engagementID, reason, details); err != nil {
+			return err
+		}
+		return e.recordCVEWatchAttempt(ctx, engagementID, state, now, interval, "skipped:"+reason, false)
+	}
 	if !policy.CVEWatchEnabled {
-		return e.skipCVEWatch(ctx, engagementID, "policy_disabled", nil)
+		return skip("policy_disabled", nil)
+	}
+	eng, err := e.Store.GetEngagement(ctx, engagementID)
+	if err != nil {
+		return err
 	}
 	if !eng.Authorized(now) {
-		return e.skipCVEWatch(ctx, engagementID, "engagement_not_authorized", map[string]any{
+		return skip("engagement_not_authorized", map[string]any{
 			"engagement_status": string(eng.Status),
 			"valid_from":        formatWatchTime(eng.ValidFrom),
 			"valid_to":          formatWatchTime(eng.ValidTo),
@@ -207,18 +322,9 @@ func (e *Engine) ExecuteCVEWatch(ctx context.Context, engagementID string) error
 		return err
 	}
 	if len(specs) == 0 {
-		return e.skipCVEWatch(ctx, engagementID, "no_observed_tech", nil)
+		return skip("no_observed_tech", nil)
 	}
 
-	intelSettings, err := e.Store.GetIntelSettings(ctx)
-	if err != nil && !errors.Is(err, store.ErrNotFound) {
-		return fmt.Errorf("engine: load intel settings: %w", err)
-	}
-	freshDays := defaultFreshSinceDays
-	if intelSettings != nil && intelSettings.FreshSinceDays > 0 {
-		freshDays = intelSettings.FreshSinceDays
-	}
-	state := e.loadCVEWatchState(ctx, engagementID)
 	sinceDays := computeWatchSinceDays(now, state.LastRunAt, freshDays)
 
 	res, ferr := e.WatchIntel.CVEFresh(ctx, intel.FreshRequest{
@@ -241,9 +347,19 @@ func (e *Engine) ExecuteCVEWatch(ctx context.Context, engagementID string) error
 		if redacted == "" {
 			redacted = "cve_fresh failed"
 		}
-		return fmt.Errorf("engine: cve watch: %s", redacted)
+		watchErr := fmt.Errorf("engine: cve watch: %w", &redactedWatchError{
+			msg:   redacted,
+			cause: ferr,
+		})
+		if serr := e.recordCVEWatchAttempt(ctx, engagementID, state, now, interval, "failed", true); serr != nil {
+			return errors.Join(watchErr, serr)
+		}
+		return watchErr
 	}
 
+	// Dedupe state is loaded inside this engagement's exclusive in-process
+	// watch guard immediately before any case item/event is created, so a
+	// racing duplicate job or reclaimed lease cannot duplicate matches.
 	existing, err := e.existingWatchCVEIDs(ctx, engagementID)
 	if err != nil {
 		return err
@@ -272,20 +388,14 @@ func (e *Engine) ExecuteCVEWatch(ctx context.Context, engagementID string) error
 		if status == "" {
 			status = intel.CandidateStatus
 		}
-		matchedTech := append([]string{}, cand.MatchedTech...)
-		if matchedTech == nil {
-			matchedTech = []string{}
-		}
-		sources := append([]string{}, cand.Sources...)
-		if sources == nil {
-			sources = []string{}
-		}
-		citations := append([]intel.Citation{}, cand.Citations...)
-		if citations == nil {
-			citations = []intel.Citation{}
-		}
-		severity := strings.TrimSpace(cand.CVE.Severity)
-		matchReason := truncateRunes(strings.TrimSpace(cand.MatchReason), maxEventTextRunes)
+		matchedTech := redactWatchStrings(cand.MatchedTech)
+		sources := redactWatchStrings(cand.Sources)
+		citations := redactWatchCitations(cand.Citations)
+		severity := redactWatchText(cand.CVE.Severity)
+		matchReason := redactWatchText(cand.MatchReason)
+		description := truncateRunes(redactWatchText(cand.CVE.Description), maxWatchDescriptionRunes)
+		licenseNote := truncateRunes(redactWatchText(cand.CVE.LicenseNote), maxWatchTechFieldRunes)
+		cvssVector := truncateRunes(redactWatchText(cand.CVE.CVSSVector), maxWatchTechFieldRunes)
 
 		itemID := uuid.NewString()
 		itemContent := map[string]any{
@@ -300,13 +410,13 @@ func (e *Engine) ExecuteCVEWatch(ctx context.Context, engagementID string) error
 			"matched_tech":     matchedTech,
 			"severity":         severity,
 			"cvss_score":       cand.CVE.CVSSScore,
-			"cvss_vector":      cand.CVE.CVSSVector,
-			"description":      truncateRunes(cand.CVE.Description, maxWatchDescriptionRunes),
+			"cvss_vector":      cvssVector,
+			"description":      description,
 			"published":        cand.CVE.Published,
 			"updated":          cand.CVE.Updated,
 			"sources":          sources,
 			"citations":        citations,
-			"license_note":     cand.CVE.LicenseNote,
+			"license_note":     licenseNote,
 			"candidate":        true,
 			"auto_verified":    false,
 			"verified":         false,
@@ -321,6 +431,10 @@ func (e *Engine) ExecuteCVEWatch(ctx context.Context, engagementID string) error
 		if jerr != nil {
 			return fmt.Errorf("engine: encode cve_watch case item: %w", jerr)
 		}
+		// Watch items attach to the latest engagement run when one exists;
+		// if the engagement has no runs yet the run_id is left empty (the
+		// schema allows this without a FK, but per-run case item listings will
+		// not include it; the match event still records it for the engagement).
 		item := domain.CaseItem{
 			ID:               itemID,
 			RunID:            latestRunID,
@@ -408,7 +522,7 @@ func (e *Engine) ExecuteCVEWatch(ctx context.Context, engagementID string) error
 		}
 	}
 
-	sourcesQueried := append([]string{}, res.SourcesQueried...)
+	sourcesQueried := redactWatchStrings(res.SourcesQueried)
 	if sourcesQueried == nil {
 		sourcesQueried = []string{}
 	}
@@ -423,6 +537,7 @@ func (e *Engine) ExecuteCVEWatch(ctx context.Context, engagementID string) error
 		"since":               res.Since,
 		"since_days":          sinceDays,
 		"stale":               res.Stale,
+		"cursor_advanced":     !res.Stale,
 		"sources_queried":     sourcesQueried,
 		"observed_tech_count": len(specs),
 		"warnings":            warnings,
@@ -430,15 +545,81 @@ func (e *Engine) ExecuteCVEWatch(ctx context.Context, engagementID string) error
 	if err := e.appendWatchEvent(ctx, EventCVEWatchRun, engagementID, summary); err != nil {
 		return err
 	}
-	nextState := cveWatchState{
-		LastRunAt:     now,
-		LastSince:     res.Since,
-		LastSinceDays: sinceDays,
+	nextState := state
+	nextState.LastAttemptAt = now
+	nextState.NextDueAt = now.Add(interval)
+	nextState.Failures = 0
+	if res.Stale {
+		// Stale results are processed (candidates still stored), but the
+		// successful cursor is retained so the next fresh run re-covers the
+		// gap instead of permanently skipping CVEs updated during staleness.
+		nextState.LastStatus = "stale"
+	} else {
+		nextState.LastStatus = "completed"
+		nextState.LastRunAt = now
+		nextState.LastSince = res.Since
+		nextState.LastSinceDays = sinceDays
 	}
 	if err := e.saveCVEWatchState(ctx, engagementID, nextState); err != nil {
 		return err
 	}
 	return nil
+}
+
+func redactWatchStrings(in []string) []string {
+	out := make([]string, 0, len(in))
+	for _, s := range in {
+		if r := redactWatchText(s); r != "" {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+func redactWatchCitations(in []intel.Citation) []intel.Citation {
+	out := make([]intel.Citation, 0, len(in))
+	for _, c := range in {
+		c.Source = redactWatchText(c.Source)
+		c.URL = redactWatchText(c.URL)
+		c.RefID = redactWatchText(c.RefID)
+		c.LicenseNote = redactWatchText(c.LicenseNote)
+		out = append(out, c)
+	}
+	return out
+}
+
+// sanitizeObservedTech trims, redacts and caps structured observed tech specs.
+func sanitizeObservedTech(in []intel.TechSpec) []intel.TechSpec {
+	out := []intel.TechSpec{}
+	seen := map[string]bool{}
+	add := techAddFunc(&out, seen)
+	for _, spec := range in {
+		add(spec)
+	}
+	return out
+}
+
+func (e *Engine) appendObservedTechFromInternalTool(ctx context.Context, runID, nodeID, toolName, canonicalArgs string) error {
+	if toolName != inteltools.ToolTechToCVE && toolName != inteltools.ToolCVEFresh {
+		return nil
+	}
+	var args struct {
+		Technologies []intel.TechSpec `json:"technologies"`
+		ObservedTech []intel.TechSpec `json:"observed_tech"`
+	}
+	if err := json.Unmarshal([]byte(canonicalArgs), &args); err != nil {
+		return nil
+	}
+	specs := append(append([]intel.TechSpec{}, args.Technologies...), args.ObservedTech...)
+	specs = sanitizeObservedTech(specs)
+	if len(specs) == 0 {
+		return nil
+	}
+	return e.appendEvent(ctx, &runID, nodeID, EventObservedTech, domain.EventActorSystem, "", map[string]any{
+		"node_id":       nodeID,
+		"tool_name":     toolName,
+		"observed_tech": specs,
+	})
 }
 
 // existingWatchCVEIDs collects CVE IDs already known for the engagement from
@@ -494,10 +675,34 @@ func (e *Engine) latestEngagementRunID(ctx context.Context, engagementID string)
 	return latest.ID, nil
 }
 
-func isTechContainerKey(k string) bool {
-	switch k {
-	case "technologies", "observed_tech", "observed_technologies", "tech", "tech_stack",
-		"technology", "technology_stack", "fingerprints":
+func normalizeTechKey(k string) string {
+	k = strings.ToLower(strings.TrimSpace(k))
+	k = strings.ReplaceAll(k, "_", "")
+	k = strings.ReplaceAll(k, "-", "")
+	return k
+}
+
+func isTechContainerKey(normalizedKey string) bool {
+	switch normalizedKey {
+	case "technologies", "observedtech", "observedtechnologies", "tech", "techstack",
+		"technology", "technologystack", "fingerprints", "fingerprint",
+		"components", "libraries":
+		return true
+	}
+	return false
+}
+
+func isGenericTechContainerKey(normalizedKey string) bool {
+	switch normalizedKey {
+	case "services", "assets", "topology", "nodes", "hosts", "endpoints", "inventory":
+		return true
+	}
+	return false
+}
+
+func isJSONPayloadKey(normalizedKey string) bool {
+	switch normalizedKey {
+	case "outputjson", "inputjson", "contentjson", "payloadjson", "argsjson":
 		return true
 	}
 	return false
@@ -505,12 +710,18 @@ func isTechContainerKey(k string) bool {
 
 func techAddFunc(specs *[]intel.TechSpec, seen map[string]bool) func(intel.TechSpec) {
 	return func(spec intel.TechSpec) {
-		spec.Name = strings.TrimSpace(spec.Name)
-		spec.Vendor = strings.TrimSpace(spec.Vendor)
-		spec.Version = strings.TrimSpace(spec.Version)
-		if spec.Name == "" {
+		if len(*specs) >= maxCollectedTechSpecs {
 			return
 		}
+		name := truncateRunes(redactWatchText(spec.Name), maxWatchTechFieldRunes)
+		vendor := truncateRunes(redactWatchText(spec.Vendor), maxWatchTechFieldRunes)
+		version := truncateRunes(redactWatchText(spec.Version), maxWatchTechFieldRunes)
+		if name == "" {
+			return
+		}
+		spec.Name = name
+		spec.Vendor = vendor
+		spec.Version = version
 		key := strings.ToLower(spec.Name) + "\x00" + strings.ToLower(spec.Vendor) + "\x00" + strings.ToLower(spec.Version)
 		if seen[key] {
 			return
@@ -520,73 +731,95 @@ func techAddFunc(specs *[]intel.TechSpec, seen map[string]bool) func(intel.TechS
 	}
 }
 
-func extractTechFromMap(m map[string]any, add func(intel.TechSpec)) bool {
-	lower := make(map[string]string, len(m))
-	for k, v := range m {
-		if s, ok := v.(string); ok {
-			lower[strings.ToLower(strings.TrimSpace(k))] = strings.TrimSpace(s)
+func stringField(m map[string]any, keys ...string) string {
+	for _, key := range keys {
+		if v, ok := m[normalizeTechKey(key)]; ok {
+			if s, ok := v.(string); ok {
+				if trimmed := strings.TrimSpace(s); trimmed != "" {
+					return trimmed
+				}
+			}
 		}
 	}
+	return ""
+}
+
+func normalizedStringMap(m map[string]any) map[string]any {
+	out := make(map[string]any, len(m))
+	for k, v := range m {
+		out[normalizeTechKey(k)] = v
+	}
+	return out
+}
+
+func extractTechFromMap(m map[string]any, add func(intel.TechSpec), allowName bool) bool {
+	norm := normalizedStringMap(m)
 	pick := func(keys ...string) string {
 		for _, k := range keys {
-			if v := lower[k]; v != "" {
-				return v
+			if v, ok := norm[normalizeTechKey(k)]; ok {
+				if s, ok := v.(string); ok {
+					if trimmed := strings.TrimSpace(s); trimmed != "" {
+						return trimmed
+					}
+				}
 			}
 		}
 		return ""
 	}
-	name := pick("name", "product", "technology", "tech", "software", "component")
+	nameKeys := []string{"product", "technology", "tech", "software", "component", "library", "framework"}
+	if allowName {
+		nameKeys = append([]string{"name"}, nameKeys...)
+	}
+	name := pick(nameKeys...)
 	if name == "" {
 		return false
 	}
 	add(intel.TechSpec{
 		Name:    name,
-		Vendor:  pick("vendor", "manufacturer", "publisher", "org"),
-		Version: pick("version", "observed_version", "v"),
+		Vendor:  pick("vendor", "manufacturer", "publisher", "org", "organization", "company"),
+		Version: pick("version", "observed_version", "product_version", "v"),
 	})
 	return true
 }
 
-func extractTechValue(v any, add func(intel.TechSpec), depth int) {
+func extractTechValue(v any, add func(intel.TechSpec), depth int, allowName bool) {
 	if depth > 10 {
 		return
 	}
 	switch tv := v.(type) {
 	case string:
-		add(intel.TechSpec{Name: tv})
+		if allowName {
+			add(intel.TechSpec{Name: tv})
+		}
 	case []any:
 		for _, el := range tv {
-			extractTechValue(el, add, depth+1)
+			extractTechValue(el, add, depth+1, allowName)
 		}
 	case map[string]any:
-		if extractTechFromMap(tv, add) {
+		if extractTechFromMap(tv, add, allowName) {
+			if !allowName {
+				walkTechNode(tv, add, depth+1)
+			}
 			return
 		}
-		// Handle a map keyed by technology name: {"apache": {"version":"2.4.49"}}.
-		handled := false
-		for k, val := range tv {
-			sub, ok := val.(map[string]any)
-			if !ok {
-				continue
-			}
-			lower := make(map[string]string, len(sub))
-			for sk, sv := range sub {
-				if s, ok := sv.(string); ok {
-					lower[strings.ToLower(strings.TrimSpace(sk))] = strings.TrimSpace(s)
+		if allowName {
+			// Handle a map keyed by technology name: {"apache": {"version":"2.4.49"}}.
+			handled := false
+			for k, val := range tv {
+				sub, ok := val.(map[string]any)
+				if !ok {
+					continue
+				}
+				version := stringField(sub, "version", "observed_version", "v")
+				vendor := stringField(sub, "vendor", "manufacturer", "publisher")
+				if version != "" || vendor != "" {
+					add(intel.TechSpec{Name: k, Vendor: vendor, Version: version})
+					handled = true
 				}
 			}
-			version := lower["version"]
-			if version == "" {
-				version = lower["observed_version"]
+			if handled {
+				return
 			}
-			vendor := lower["vendor"]
-			if version != "" || vendor != "" {
-				add(intel.TechSpec{Name: k, Vendor: vendor, Version: version})
-				handled = true
-			}
-		}
-		if handled {
-			return
 		}
 		walkTechNode(tv, add, depth+1)
 	}
@@ -598,10 +831,22 @@ func walkTechNode(node any, add func(intel.TechSpec), depth int) {
 	}
 	switch v := node.(type) {
 	case map[string]any:
+		// Explicit technology fields on a service/asset/root object.
+		extractTechFromMap(v, add, false)
 		for k, val := range v {
-			lk := strings.ToLower(strings.TrimSpace(k))
-			if isTechContainerKey(lk) {
-				extractTechValue(val, add, depth+1)
+			nk := normalizeTechKey(k)
+			if isTechContainerKey(nk) {
+				extractTechValue(val, add, depth+1, true)
+				continue
+			}
+			if isGenericTechContainerKey(nk) {
+				extractTechValue(val, add, depth+1, false)
+				continue
+			}
+			if isJSONPayloadKey(nk) {
+				if s, ok := val.(string); ok {
+					extractStructuredTechLimited([]byte(s), maxWatchJSONBytes, add)
+				}
 				continue
 			}
 			switch val.(type) {
@@ -616,9 +861,9 @@ func walkTechNode(node any, add func(intel.TechSpec), depth int) {
 	}
 }
 
-func extractStructuredTech(raw []byte, add func(intel.TechSpec)) {
+func extractStructuredTechLimited(raw []byte, maxBytes int, add func(intel.TechSpec)) {
 	raw = bytes.TrimSpace(raw)
-	if len(raw) == 0 || raw[0] != '{' && raw[0] != '[' {
+	if len(raw) == 0 || len(raw) > maxBytes || raw[0] != '{' && raw[0] != '[' {
 		return
 	}
 	dec := json.NewDecoder(bytes.NewReader(raw))
@@ -630,17 +875,12 @@ func extractStructuredTech(raw []byte, add func(intel.TechSpec)) {
 	walkTechNode(root, add, 0)
 }
 
-func isReconEventKind(kind string) bool {
-	kind = strings.ToLower(strings.TrimSpace(kind))
-	if kind == "" || strings.HasPrefix(kind, "cve_watch") {
-		return false
-	}
-	for _, marker := range []string{"recon", "topology", "asset", "technology", "tech", "observation", "fingerprint", "inventory", "scan"} {
-		if strings.Contains(kind, marker) {
-			return true
-		}
-	}
-	return false
+func extractStructuredTech(raw []byte, add func(intel.TechSpec)) {
+	extractStructuredTechLimited(raw, maxWatchJSONBytes, add)
+}
+
+func isCVEInternalEvent(kind string) bool {
+	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(kind)), "cve_watch")
 }
 
 func (e *Engine) gatherObservedTech(ctx context.Context, engagementID string) ([]intel.TechSpec, error) {
@@ -652,7 +892,13 @@ func (e *Engine) gatherObservedTech(ctx context.Context, engagementID string) ([
 	if err != nil {
 		return nil, fmt.Errorf("engine: list engagement case items: %w", err)
 	}
+	if len(items) > maxWatchCaseItemsScanned {
+		items = items[len(items)-maxWatchCaseItemsScanned:]
+	}
 	for _, item := range items {
+		if item.ProvenanceSource == "cve_watch" {
+			continue
+		}
 		extractStructuredTech([]byte(item.ContentJSON), add)
 	}
 
@@ -664,15 +910,43 @@ func (e *Engine) gatherObservedTech(ctx context.Context, engagementID string) ([
 		runs = runs[len(runs)-maxWatchRunsScanned:]
 	}
 	for _, run := range runs {
-		events, lerr := e.Store.ListEvents(ctx, &run.ID, 0, maxWatchEventsPerRunScanned)
+		events, lerr := e.Store.ListRecentEvents(ctx, &run.ID, maxWatchEventsPerRunScanned)
 		if lerr != nil {
-			return nil, fmt.Errorf("engine: list engagement run events: %w", lerr)
+			return nil, fmt.Errorf("engine: list recent engagement run events: %w", lerr)
 		}
 		for _, ev := range events {
-			if !isReconEventKind(ev.Kind) {
+			if isCVEInternalEvent(ev.Kind) {
 				continue
 			}
 			extractStructuredTech([]byte(ev.PayloadJSON), add)
+		}
+
+		snaps, serr := e.Store.ListGraphSnapshotsByRun(ctx, run.ID)
+		if serr != nil {
+			return nil, fmt.Errorf("engine: list run graph snapshots: %w", serr)
+		}
+		if len(snaps) > maxWatchSnapshotsPerRun {
+			snaps = snaps[len(snaps)-maxWatchSnapshotsPerRun:]
+		}
+		for _, snap := range snaps {
+			extractStructuredTechLimited([]byte(snap.NodesJSON), maxWatchSnapshotJSONBytes, add)
+		}
+
+		invs, ierr := e.Store.ListToolInvocationsByRun(ctx, run.ID)
+		if ierr != nil {
+			return nil, fmt.Errorf("engine: list run tool invocations: %w", ierr)
+		}
+		if len(invs) > maxWatchInvocationsPerRun {
+			invs = invs[len(invs)-maxWatchInvocationsPerRun:]
+		}
+		for _, inv := range invs {
+			if inv.Status != domain.InvocationDone {
+				continue
+			}
+			if inv.ToolName != inteltools.ToolTechToCVE && inv.ToolName != inteltools.ToolCVEFresh {
+				continue
+			}
+			extractStructuredTech([]byte(inv.ArgsJSON), add)
 		}
 	}
 
@@ -710,6 +984,20 @@ func (e *Engine) activeCVEWatchJobID(ctx context.Context, engagementID string) (
 	return "", nil
 }
 
+type watchAtomicEnqueuer interface {
+	EnqueueIfAbsent(ctx context.Context, kind string, payload []byte, runAt time.Time, same func([]byte) bool) (string, bool, error)
+}
+
+func sameCVEWatchEngagement(engagementID string) func([]byte) bool {
+	return func(raw []byte) bool {
+		var p CVEWatchJobPayload
+		if err := json.Unmarshal(raw, &p); err != nil {
+			return false
+		}
+		return strings.TrimSpace(p.EngagementID) == engagementID
+	}
+}
+
 func (e *Engine) enqueueCVEWatch(ctx context.Context, engagementID string) (string, bool, error) {
 	if e == nil || e.Store == nil {
 		return "", false, errors.New("engine: store is not configured")
@@ -724,14 +1012,25 @@ func (e *Engine) enqueueCVEWatch(ctx context.Context, engagementID string) (stri
 	if _, err := e.Store.GetEngagement(ctx, engagementID); err != nil {
 		return "", false, err
 	}
+	payload, err := json.Marshal(CVEWatchJobPayload{EngagementID: engagementID})
+	if err != nil {
+		return "", false, fmt.Errorf("engine: encode cve_watch job payload: %w", err)
+	}
+	same := sameCVEWatchEngagement(engagementID)
+
+	e.watchEnqueueMu.Lock()
+	defer e.watchEnqueueMu.Unlock()
+	if atomicQ, ok := e.Queue.(watchAtomicEnqueuer); ok {
+		id, created, qerr := atomicQ.EnqueueIfAbsent(ctx, JobKindCVEWatch, payload, e.now(), same)
+		if qerr != nil {
+			return "", false, fmt.Errorf("engine: enqueue cve_watch job: %w", qerr)
+		}
+		return id, created, nil
+	}
 	if existingID, err := e.activeCVEWatchJobID(ctx, engagementID); err != nil {
 		return "", false, err
 	} else if existingID != "" {
 		return existingID, false, nil
-	}
-	payload, err := json.Marshal(CVEWatchJobPayload{EngagementID: engagementID})
-	if err != nil {
-		return "", false, fmt.Errorf("engine: encode cve_watch job payload: %w", err)
 	}
 	id, err := e.Queue.Enqueue(ctx, JobKindCVEWatch, payload, e.now())
 	if err != nil {
@@ -755,10 +1054,11 @@ func (e *Engine) ScheduleCVEWatch(ctx context.Context, engagementID string) (str
 }
 
 // ScheduleCVEWatches scans engagements and enqueues cve_watch jobs for those
-// that are authorized, have CVEWatchEnabled policy, and whose last successful
-// watch cursor is older than the configured watch_interval_hours (default 24).
-// Active queued/leased cve_watch jobs are never duplicated. It returns the
-// number of newly enqueued jobs.
+// that are authorized, have CVEWatchEnabled policy, and whose last attempt
+// (success, stale, skip or failure) is at least watch_interval_hours ago
+// (default 24). Active queued/leased cve_watch jobs are never duplicated. It
+// returns the number of newly enqueued jobs; per-engagement errors are joined
+// after scanning the remaining engagements.
 func (e *Engine) ScheduleCVEWatches(ctx context.Context) (int, error) {
 	if e == nil || e.Store == nil {
 		return 0, errors.New("engine: store is not configured")
@@ -771,16 +1071,13 @@ func (e *Engine) ScheduleCVEWatches(ctx context.Context) (int, error) {
 	if err != nil {
 		return 0, fmt.Errorf("engine: list engagements for cve watch: %w", err)
 	}
-	intervalHours := defaultWatchIntervalHours
-	settings, err := e.Store.GetIntelSettings(ctx)
-	if err != nil && !errors.Is(err, store.ErrNotFound) {
-		return 0, fmt.Errorf("engine: load intel settings: %w", err)
-	}
-	if settings != nil && settings.WatchIntervalHours > 0 {
-		intervalHours = settings.WatchIntervalHours
+	_, intervalHours, err := e.cveWatchSettings(ctx)
+	if err != nil {
+		return 0, err
 	}
 	interval := time.Duration(intervalHours) * time.Hour
 	enqueued := 0
+	var errs []error
 	for _, eng := range engagements {
 		if err := ctx.Err(); err != nil {
 			return enqueued, err
@@ -790,24 +1087,30 @@ func (e *Engine) ScheduleCVEWatches(ctx context.Context) (int, error) {
 		}
 		policy, perr := e.loadPolicy(ctx, eng.ID)
 		if perr != nil {
-			return enqueued, perr
+			errs = append(errs, fmt.Errorf("engagement %s: %w", eng.ID, perr))
+			continue
 		}
 		if !policy.CVEWatchEnabled {
 			continue
 		}
 		state := e.loadCVEWatchState(ctx, eng.ID)
-		if !state.LastRunAt.IsZero() && now.Before(state.LastRunAt.Add(interval)) {
+		last := state.LastAttemptAt
+		if state.LastRunAt.After(last) {
+			last = state.LastRunAt
+		}
+		if !last.IsZero() && now.Before(last.Add(interval)) {
 			continue
 		}
 		_, created, qerr := e.enqueueCVEWatch(ctx, eng.ID)
 		if qerr != nil {
-			return enqueued, qerr
+			errs = append(errs, fmt.Errorf("engagement %s: %w", eng.ID, qerr))
+			continue
 		}
 		if created {
 			enqueued++
 		}
 	}
-	return enqueued, nil
+	return enqueued, errors.Join(errs...)
 }
 
 // RunCVEWatchScheduler runs ScheduleCVEWatches immediately and then every

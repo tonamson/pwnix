@@ -142,6 +142,48 @@ func (s *Store) ListEvents(ctx context.Context, runID *string, afterSeq int64, l
 	return out, rows.Err()
 }
 
+// ListRecentEvents returns up to limit of the most recent events (optionally
+// for runID), returned in ascending sequence order. Use this instead of
+// ListEvents when long runs have more events than the scan window: ListEvents
+// returns the oldest events first, while ListRecentEvents keeps the newest.
+func (s *Store) ListRecentEvents(ctx context.Context, runID *string, limit int) ([]domain.Event, error) {
+	if limit <= 0 {
+		limit = defaultEventListLimit
+	}
+	if limit > maxEventListLimit {
+		limit = maxEventListLimit
+	}
+	q := `SELECT ` + eventCols + ` FROM events WHERE 1=1`
+	var args []any
+	if runID != nil {
+		q += ` AND run_id = ?`
+		args = append(args, *runID)
+	}
+	q += ` ORDER BY seq DESC LIMIT ?`
+	args = append(args, limit)
+
+	rows, err := s.db.QueryContext(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []domain.Event{}
+	for rows.Next() {
+		e, err := scanEvent(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, e)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	for i, j := 0, len(out)-1; i < j; i, j = i+1, j-1 {
+		out[i], out[j] = out[j], out[i]
+	}
+	return out, nil
+}
+
 // ListEventsByKindAndActor returns all events of kind emitted for actorID in
 // sequence order. Engagement-scoped non-run events use the engagement ID as
 // actor ID.
