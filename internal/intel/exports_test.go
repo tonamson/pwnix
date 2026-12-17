@@ -148,4 +148,10 @@ func TestGHSACacheKeyIncludesUpdatedSince(t *testing.T) {
 	_, _, err = env.svc.GHSAAdvisories(ctx, GHSAQuery{PerPage: 10, UpdatedSince: t2})
 	require.NoError(t, err)
 	require.Equal(t, 2, calls)
+	// Sub-second differences normalize to the same RFC3339-second upstream
+	// value and must share the cache entry.
+	t3 := t2.Add(500 * time.Millisecond)
+	_, _, err = env.svc.GHSAAdvisories(ctx, GHSAQuery{PerPage: 10, UpdatedSince: t3})
+	require.NoError(t, err)
+	require.Equal(t, 2, calls, "sub-second UpdatedSince differences must share the cache entry")
 }

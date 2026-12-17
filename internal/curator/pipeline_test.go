@@ -2179,6 +2179,54 @@ func TestPipelineInlineContentCappedAndContentHashStableWithoutTimestamps(t *tes
 	assert.Equal(t, entry1.CVE.ContentHash, entry2.CVE.ContentHash, "fallback updated=now must not destabilize content_hash")
 }
 
+func TestPipelineMidItemQuotaPauseResumeCountersAccurate(t *testing.T) {
+	env := newTestEnv(t)
+	ctx := context.Background()
+	now := env.clock.Now()
+	env.settings.EnabledSourcesJSON = `["nvd_published"]`
+	rec := testRecord(now, "CVE-2026-25001", nil)
+	rec.Published = now.Add(-time.Hour)
+	rec.Updated = rec.Published
+	env.adapter.nvdFn = func(ctx context.Context, q intel.NVDQuery, apiKey string) ([]intel.CVERecord, int, error) {
+		return []intel.CVERecord{rec}, 1, nil
+	}
+	var mu sync.Mutex
+	failQuota := true
+	env.adapter.exploitDBFn = func(ctx context.Context, q intel.ExploitDBQuery) ([]intel.ExploitRef, error) {
+		mu.Lock()
+		fail := failQuota
+		mu.Unlock()
+		if fail {
+			return nil, &intel.QuotaError{Source: "exploitdb", Limit: 1, Window: time.Minute, RetryAfter: 45 * time.Second}
+		}
+		return nil, nil
+	}
+	run1, err := env.p.Run(ctx, "", "manual")
+	require.NoError(t, err)
+	require.Equal(t, domain.KBCurationStatusPaused, run1.Status)
+	c1 := parseCounters(t, run1)
+	assert.Equal(t, 1, c1.Enriched, "paused run still reports partial item progress")
+	assert.Equal(t, 0, c1.Processed)
+	u1 := parseUsage(t, run1)
+	require.NotNil(t, u1.InProgress, "in-progress counter snapshot must be persisted for resume reconciliation")
+
+	mu.Lock()
+	failQuota = false
+	mu.Unlock()
+	resumed, err := env.p.Run(ctx, run1.ID, "")
+	require.NoError(t, err)
+	require.Equal(t, domain.KBCurationStatusCompleted, resumed.Status, resumed.Error)
+	c2 := parseCounters(t, resumed)
+	assert.Equal(t, 1, c2.Discovered)
+	assert.Equal(t, 1, c2.New, "partial New counter from aborted item must not be double-counted")
+	assert.Equal(t, 1, c2.Enriched, "partial Enriched counter from aborted item must not be double-counted")
+	assert.Equal(t, 1, c2.Processed)
+	u2 := parseUsage(t, resumed)
+	assert.Nil(t, u2.InProgress)
+	_, gerr := env.st.GetKBEntry(ctx, "CVE-2026-25001")
+	require.NoError(t, gerr)
+}
+
 func TestPipelineUnknownEnabledSourceErrors(t *testing.T) {
 	env := newTestEnv(t)
 	env.settings.EnabledSourcesJSON = `["nvd","not-a-source"]`
@@ -2188,4 +2236,431 @@ func TestPipelineUnknownEnabledSourceErrors(t *testing.T) {
 	stored, gerr := env.st.GetKBCurationRun(context.Background(), run.ID)
 	require.NoError(t, gerr)
 	assert.Equal(t, domain.KBCurationStatusFailed, stored.Status)
+}
+
+// ---------------------------------------------------------------------------
+// Tests: backlog > maxBacklogIDs drains without livelock, truncated-source
+// continuation, CVE List completed filtering, GHSA cache key normalization
+// ---------------------------------------------------------------------------
+
+func TestPipelineLargeBacklogDrainsWithoutLivelock(t *testing.T) {
+	env := newTestEnv(t)
+	ctx := context.Background()
+	now := env.clock.Now()
+	env.settings.EnabledSourcesJSON = `["nvd_published"]`
+	env.settings.MaxItemsPerRun = 500
+	ist, ierr := env.st.GetIntelSettings(ctx)
+	require.NoError(t, ierr)
+	ist.DefaultQuotaPerMinute = 10000
+	require.NoError(t, env.st.UpsertIntelSettings(ctx, *ist))
+	const total = 2600 // > previous maxBacklogIDs(2000) + maxItemsPerRun(500)
+	recs := make([]intel.CVERecord, 0, total)
+	for i := 0; i < total; i++ {
+		id := fmt.Sprintf("CVE-2026-%05d", 10000+i)
+		rec := testRecord(now, id, nil)
+		rec.Published = now.Add(-time.Duration(i) * time.Minute)
+		rec.Updated = rec.Published
+		recs = append(recs, rec)
+	}
+	env.adapter.nvdFn = func(ctx context.Context, q intel.NVDQuery, apiKey string) ([]intel.CVERecord, int, error) {
+		return recs, len(recs), nil
+	}
+
+	sumProcessed, sumNew, sumUpdated := 0, 0, 0
+	runCount := 0
+	for {
+		runCount++
+		run, err := env.p.Run(ctx, "", "manual")
+		require.NoError(t, err)
+		require.Equal(t, domain.KBCurationStatusCompleted, run.Status)
+		counters := parseCounters(t, run)
+		sumProcessed += counters.Processed
+		sumNew += counters.New
+		sumUpdated += counters.Updated
+		if runCount < 6 {
+			_, cerr := env.st.GetKBCursor(ctx, SourceNVDPublished)
+			assert.ErrorIs(t, cerr, store.ErrNotFound, "cursor must not advance until drain (run %d)", runCount)
+			cur, cerr := env.st.GetKBCursor(ctx, sourceBacklog)
+			require.NoError(t, cerr)
+			var bl DiscoveryBacklog
+			require.NoError(t, json.Unmarshal([]byte(cur.CursorJSON), &bl))
+			state, ok := bl.Sources[SourceNVDPublished]
+			require.True(t, ok)
+			assert.Equal(t, total-runCount*500, len(state.Pending), "all unprocessed IDs must be retained (run %d)", runCount)
+		}
+		if sumProcessed >= total {
+			break
+		}
+		require.Less(t, runCount, 10, "backlog must drain in bounded runs")
+	}
+	assert.Equal(t, 6, runCount)
+	assert.Equal(t, total, sumProcessed)
+	assert.Equal(t, total, sumNew)
+	assert.Equal(t, 0, sumUpdated, "already-completed backlog IDs must not be reprocessed")
+	_, _, kbTotal, err := countKVEs(env)
+	require.NoError(t, err)
+	assert.Equal(t, total, kbTotal)
+	cur, err := env.st.GetKBCursor(ctx, SourceNVDPublished)
+	require.NoError(t, err)
+	var st SourceCursorState
+	require.NoError(t, json.Unmarshal([]byte(cur.CursorJSON), &st))
+	assert.Equal(t, now, st.Watermark)
+	_, err = env.st.GetKBCursor(ctx, sourceBacklog)
+	assert.ErrorIs(t, err, store.ErrNotFound)
+}
+
+func TestPipelineGHSAContinuationAcrossRuns(t *testing.T) {
+	env := newTestEnv(t)
+	ctx := context.Background()
+	now := env.clock.Now()
+	env.settings.EnabledSourcesJSON = `["ghsa"]`
+	env.settings.MaxItemsPerRun = 500
+	ist, ierr := env.st.GetIntelSettings(ctx)
+	require.NoError(t, ierr)
+	ist.DefaultQuotaPerMinute = 10000
+	require.NoError(t, env.st.UpsertIntelSettings(ctx, *ist))
+	makeRec := func(n int) intel.CVERecord {
+		rec := testRecord(now, fmt.Sprintf("CVE-2026-%05d", 20000+n), nil)
+		rec.Source = "github_advisory"
+		rec.ID = fmt.Sprintf("GHSA-%04d-aaaa-bbbb", n)
+		rec.Published = now.Add(-2 * time.Hour)
+		rec.Updated = now.Add(-time.Hour)
+		return rec
+	}
+	env.adapter.ghsaFn = func(ctx context.Context, q intel.GHSAQuery, token string) ([]intel.CVERecord, error) {
+		if q.Page < 1 || q.Page > 6 {
+			return nil, nil
+		}
+		out := make([]intel.CVERecord, 0, ghsaPerPage)
+		for i := 0; i < ghsaPerPage; i++ {
+			out = append(out, makeRec((q.Page-1)*ghsaPerPage+i))
+		}
+		return out, nil
+	}
+
+	run1, err := env.p.Run(ctx, "", "manual")
+	require.NoError(t, err)
+	require.Equal(t, domain.KBCurationStatusCompleted, run1.Status)
+	c1 := parseCounters(t, run1)
+	assert.Equal(t, 500, c1.Discovered)
+	assert.Equal(t, 500, c1.Processed)
+	summary := parseCursorSummary(t, run1)
+	assert.Equal(t, "truncated", summary[SourceGHSA].LastStatus)
+	_, err = env.st.GetKBCursor(ctx, SourceGHSA)
+	assert.ErrorIs(t, err, store.ErrNotFound)
+	cur, err := env.st.GetKBCursor(ctx, sourceBacklog)
+	require.NoError(t, err)
+	var bl DiscoveryBacklog
+	require.NoError(t, json.Unmarshal([]byte(cur.CursorJSON), &bl))
+	state := bl.Sources[SourceGHSA]
+	assert.Equal(t, 6, state.NextPage)
+	assert.Empty(t, state.Pending)
+
+	env.adapter.mu.Lock()
+	run2QueryStart := len(env.adapter.ghsaQueries)
+	env.adapter.mu.Unlock()
+	run2, err := env.p.Run(ctx, "", "manual")
+	require.NoError(t, err)
+	require.Equal(t, domain.KBCurationStatusCompleted, run2.Status)
+	c2 := parseCounters(t, run2)
+	assert.Equal(t, 100, c2.Discovered)
+	assert.Equal(t, 100, c2.Processed)
+	env.adapter.mu.Lock()
+	run2Pages := make([]int, 0, 5)
+	for _, q := range env.adapter.ghsaQueries[run2QueryStart:] {
+		run2Pages = append(run2Pages, q.Page)
+	}
+	env.adapter.mu.Unlock()
+	require.NotEmpty(t, run2Pages)
+	assert.Equal(t, 6, run2Pages[0], "continuation must resume at page 6, not page 1")
+	assert.NotContains(t, run2Pages, 1)
+	cur, err = env.st.GetKBCursor(ctx, SourceGHSA)
+	require.NoError(t, err)
+	var st SourceCursorState
+	require.NoError(t, json.Unmarshal([]byte(cur.CursorJSON), &st))
+	assert.Equal(t, now, st.Watermark)
+	_, _, total, err := countKVEs(env)
+	require.NoError(t, err)
+	assert.Equal(t, 600, total)
+	_, err = env.st.GetKBCursor(ctx, sourceBacklog)
+	assert.ErrorIs(t, err, store.ErrNotFound)
+}
+
+func TestPipelineGHSALaterPageFailureRecoveryAndAbandon(t *testing.T) {
+	makeRec := func(now time.Time, n int) intel.CVERecord {
+		rec := testRecord(now, fmt.Sprintf("CVE-2026-%05d", 22000+n), nil)
+		rec.Source = "github_advisory"
+		rec.Published = now.Add(-2 * time.Hour)
+		rec.Updated = now.Add(-time.Hour)
+		return rec
+	}
+	t.Run("transient", func(t *testing.T) {
+		env := newTestEnv(t)
+		ctx := context.Background()
+		now := env.clock.Now()
+		env.settings.EnabledSourcesJSON = `["ghsa"]`
+		env.settings.MaxItemsPerRun = 500
+		ist, ierr := env.st.GetIntelSettings(ctx)
+		require.NoError(t, ierr)
+		ist.DefaultQuotaPerMinute = 10000
+		require.NoError(t, env.st.UpsertIntelSettings(ctx, *ist))
+		var mu sync.Mutex
+		failPage2 := true
+		env.adapter.ghsaFn = func(ctx context.Context, q intel.GHSAQuery, token string) ([]intel.CVERecord, error) {
+			switch q.Page {
+			case 1:
+				out := make([]intel.CVERecord, 0, ghsaPerPage)
+				for i := 0; i < ghsaPerPage; i++ {
+					out = append(out, makeRec(now, i))
+				}
+				return out, nil
+			case 2:
+				mu.Lock()
+				fail := failPage2
+				mu.Unlock()
+				if fail {
+					return nil, &intel.HTTPError{StatusCode: 503, Body: "unavailable"}
+				}
+				out := make([]intel.CVERecord, 0, ghsaPerPage)
+				for i := 0; i < ghsaPerPage; i++ {
+					out = append(out, makeRec(now, ghsaPerPage+i))
+				}
+				return out, nil
+			default:
+				return nil, nil
+			}
+		}
+		run1, err := env.p.Run(ctx, "", "manual")
+		require.NoError(t, err)
+		assert.Equal(t, 100, parseCounters(t, run1).Processed)
+		assert.Equal(t, "truncated", parseCursorSummary(t, run1)[SourceGHSA].LastStatus)
+		_, err = env.st.GetKBCursor(ctx, SourceGHSA)
+		assert.ErrorIs(t, err, store.ErrNotFound)
+		mu.Lock()
+		failPage2 = false
+		mu.Unlock()
+		run2, err := env.p.Run(ctx, "", "manual")
+		require.NoError(t, err)
+		require.Equal(t, domain.KBCurationStatusCompleted, run2.Status)
+		assert.Equal(t, 100, parseCounters(t, run2).Processed)
+		cur, err := env.st.GetKBCursor(ctx, SourceGHSA)
+		require.NoError(t, err)
+		var st SourceCursorState
+		require.NoError(t, json.Unmarshal([]byte(cur.CursorJSON), &st))
+		assert.Equal(t, now, st.Watermark)
+		_, _, total, err := countKVEs(env)
+		require.NoError(t, err)
+		assert.Equal(t, 200, total)
+	})
+	t.Run("permanent-abandons-with-warning", func(t *testing.T) {
+		env := newTestEnv(t)
+		ctx := context.Background()
+		now := env.clock.Now()
+		env.settings.EnabledSourcesJSON = `["ghsa"]`
+		env.settings.MaxItemsPerRun = 500
+		ist, ierr := env.st.GetIntelSettings(ctx)
+		require.NoError(t, ierr)
+		ist.DefaultQuotaPerMinute = 10000
+		require.NoError(t, env.st.UpsertIntelSettings(ctx, *ist))
+		env.adapter.ghsaFn = func(ctx context.Context, q intel.GHSAQuery, token string) ([]intel.CVERecord, error) {
+			if q.Page == 1 {
+				out := make([]intel.CVERecord, 0, ghsaPerPage)
+				for i := 0; i < ghsaPerPage; i++ {
+					out = append(out, makeRec(now, i))
+				}
+				return out, nil
+			}
+			return nil, &intel.HTTPError{StatusCode: 503, Body: "unavailable"}
+		}
+		for i := 1; i <= maxContinuationFailures; i++ {
+			run, err := env.p.Run(ctx, "", "manual")
+			require.NoError(t, err)
+			require.Equal(t, domain.KBCurationStatusCompleted, run.Status)
+			if i < maxContinuationFailures {
+				_, cerr := env.st.GetKBCursor(ctx, SourceGHSA)
+				assert.ErrorIs(t, cerr, store.ErrNotFound, "cursor must stay held before failure bound")
+			} else {
+				counters := parseCounters(t, run)
+				assert.Contains(t, strings.Join(counters.WarningDetails, "\n"), "abandoned incomplete window")
+			}
+		}
+		cur, err := env.st.GetKBCursor(ctx, SourceGHSA)
+		require.NoError(t, err)
+		var st SourceCursorState
+		require.NoError(t, json.Unmarshal([]byte(cur.CursorJSON), &st))
+		assert.Equal(t, now, st.Watermark, "permanent continuation failure must not stall the cursor forever")
+		_, err = env.st.GetKBCursor(ctx, sourceBacklog)
+		assert.ErrorIs(t, err, store.ErrNotFound)
+	})
+}
+
+func TestPipelineNVDTruncatedContinuationAcrossRuns(t *testing.T) {
+	env := newTestEnv(t)
+	ctx := context.Background()
+	now := env.clock.Now()
+	env.settings.EnabledSourcesJSON = `["nvd_published"]`
+	env.settings.MaxItemsPerRun = 100
+	sealedKey, serr := env.sealer.Seal([]byte("test-nvd-key"))
+	require.NoError(t, serr)
+	require.NoError(t, env.st.CreateIntelProvider(ctx, domain.IntelProvider{
+		ID: "nvd-key", Kind: domain.IntelProviderNVD, APIKeyEncrypted: sealedKey, Enabled: true,
+		CreatedAt: now, UpdatedAt: now,
+	}))
+	const total = 15
+	recs := make([]intel.CVERecord, 0, total)
+	for i := 0; i < total; i++ {
+		id := fmt.Sprintf("CVE-2026-%05d", 21000+i)
+		rec := testRecord(now, id, nil)
+		rec.Published = now.Add(-time.Duration(i+1) * time.Minute)
+		rec.Updated = rec.Published
+		recs = append(recs, rec)
+	}
+	env.adapter.nvdFn = func(ctx context.Context, q intel.NVDQuery, apiKey string) ([]intel.CVERecord, int, error) {
+		start := q.StartIndex
+		if start < 0 {
+			start = 0
+		}
+		if start >= len(recs) {
+			return []intel.CVERecord{}, len(recs), nil
+		}
+		end := start + 2
+		if end > len(recs) {
+			end = len(recs)
+		}
+		return append([]intel.CVERecord(nil), recs[start:end]...), len(recs), nil
+	}
+
+	run1, err := env.p.Run(ctx, "", "manual")
+	require.NoError(t, err)
+	require.Equal(t, domain.KBCurationStatusCompleted, run1.Status)
+	assert.Equal(t, 10, parseCounters(t, run1).Processed)
+	assert.Equal(t, "truncated", parseCursorSummary(t, run1)[SourceNVDPublished].LastStatus)
+	cur, err := env.st.GetKBCursor(ctx, sourceBacklog)
+	require.NoError(t, err)
+	var bl DiscoveryBacklog
+	require.NoError(t, json.Unmarshal([]byte(cur.CursorJSON), &bl))
+	state := bl.Sources[SourceNVDPublished]
+	assert.Equal(t, 10, state.NextStartIndex)
+	assert.Empty(t, state.Pending)
+
+	env.adapter.mu.Lock()
+	qStart := len(env.adapter.nvdQueries)
+	env.adapter.mu.Unlock()
+	run2, err := env.p.Run(ctx, "", "manual")
+	require.NoError(t, err)
+	require.Equal(t, domain.KBCurationStatusCompleted, run2.Status, run2.Error)
+	assert.Equal(t, 5, parseCounters(t, run2).Processed)
+	env.adapter.mu.Lock()
+	run2Starts := make([]int, 0, 5)
+	for _, q := range env.adapter.nvdQueries[qStart:] {
+		run2Starts = append(run2Starts, q.StartIndex)
+	}
+	env.adapter.mu.Unlock()
+	require.NotEmpty(t, run2Starts)
+	assert.Equal(t, 10, run2Starts[0], "continuation must resume at the saved NVD offset")
+	_, _, kbTotal, err := countKVEs(env)
+	require.NoError(t, err)
+	assert.Equal(t, total, kbTotal)
+	cur, err = env.st.GetKBCursor(ctx, SourceNVDPublished)
+	require.NoError(t, err)
+	var st SourceCursorState
+	require.NoError(t, json.Unmarshal([]byte(cur.CursorJSON), &st))
+	assert.Equal(t, now, st.Watermark)
+	_, err = env.st.GetKBCursor(ctx, sourceBacklog)
+	assert.ErrorIs(t, err, store.ErrNotFound)
+}
+
+func TestPipelineNVDPermanentLaterPageFailureDoesNotStall(t *testing.T) {
+	env := newTestEnv(t)
+	ctx := context.Background()
+	now := env.clock.Now()
+	env.settings.EnabledSourcesJSON = `["nvd_published"]`
+	sealedKey, serr := env.sealer.Seal([]byte("test-nvd-key"))
+	require.NoError(t, serr)
+	require.NoError(t, env.st.CreateIntelProvider(ctx, domain.IntelProvider{
+		ID: "nvd-key", Kind: domain.IntelProviderNVD, APIKeyEncrypted: sealedKey, Enabled: true,
+		CreatedAt: now, UpdatedAt: now,
+	}))
+	rec := testRecord(now, "CVE-2026-23001", nil)
+	rec.Published = now.Add(-time.Hour)
+	rec.Updated = rec.Published
+	env.adapter.nvdFn = func(ctx context.Context, q intel.NVDQuery, apiKey string) ([]intel.CVERecord, int, error) {
+		if q.StartIndex > 0 {
+			return nil, 0, errors.New("pagination failed")
+		}
+		return []intel.CVERecord{rec}, 10, nil
+	}
+	totalRuns := 1 + maxContinuationFailures
+	for i := 1; i <= totalRuns; i++ {
+		run, err := env.p.Run(ctx, "", "manual")
+		require.NoError(t, err)
+		require.Equal(t, domain.KBCurationStatusCompleted, run.Status)
+		if i < totalRuns {
+			_, cerr := env.st.GetKBCursor(ctx, SourceNVDPublished)
+			assert.ErrorIs(t, cerr, store.ErrNotFound, "cursor must stay held before failure bound")
+		} else {
+			counters := parseCounters(t, run)
+			assert.Contains(t, strings.Join(counters.WarningDetails, "\n"), "abandoned incomplete window")
+		}
+	}
+	cur, err := env.st.GetKBCursor(ctx, SourceNVDPublished)
+	require.NoError(t, err)
+	var st SourceCursorState
+	require.NoError(t, json.Unmarshal([]byte(cur.CursorJSON), &st))
+	assert.Equal(t, now, st.Watermark)
+	_, err = env.st.GetKBCursor(ctx, sourceBacklog)
+	assert.ErrorIs(t, err, store.ErrNotFound)
+}
+
+func TestPipelineCVEListSkipsCompletedBeforeMaxItemsCap(t *testing.T) {
+	env := newTestEnv(t)
+	ctx := context.Background()
+	now := env.clock.Now()
+	env.settings.EnabledSourcesJSON = `["nvd_published","cve_list"]`
+	env.settings.MaxItemsPerRun = 1
+	ist, ierr := env.st.GetIntelSettings(ctx)
+	require.NoError(t, ierr)
+	ist.DefaultQuotaPerMinute = 10000
+	require.NoError(t, env.st.UpsertIntelSettings(ctx, *ist))
+	recA := testRecord(now, "CVE-2026-24001", nil)
+	recA.Published = now.Add(-time.Hour)
+	recA.Updated = recA.Published
+	recB := testRecord(now, "CVE-2026-24002", nil)
+	recB.Published = now.Add(-2 * time.Hour)
+	recB.Updated = recB.Published
+	env.adapter.nvdFn = func(ctx context.Context, q intel.NVDQuery, apiKey string) ([]intel.CVERecord, int, error) {
+		return []intel.CVERecord{recA, recB}, 2, nil
+	}
+	env.adapter.cveListFn = func(ctx context.Context, ids []string) ([]intel.CVERecord, error) {
+		out := make([]intel.CVERecord, 0, len(ids))
+		for _, id := range ids {
+			rec := testRecord(now, id, nil)
+			rec.Source = "cvelistv5"
+			rec.Published = now
+			rec.Updated = now
+			rec.References = []string{"https://www.cve.org/CVERecord?id=" + id}
+			out = append(out, rec)
+		}
+		return out, nil
+	}
+	run1, err := env.p.Run(ctx, "", "manual")
+	require.NoError(t, err)
+	require.Equal(t, domain.KBCurationStatusCompleted, run1.Status)
+	assert.Equal(t, 1, parseCounters(t, run1).Processed)
+	run2, err := env.p.Run(ctx, "", "manual")
+	require.NoError(t, err)
+	require.Equal(t, domain.KBCurationStatusCompleted, run2.Status, "run2: %s", run2.Error)
+	assert.Equal(t, 1, parseCounters(t, run2).Processed)
+	env.adapter.mu.Lock()
+	calls := make([][]string, len(env.adapter.cveListCalls))
+	for i := range env.adapter.cveListCalls {
+		calls[i] = append([]string(nil), env.adapter.cveListCalls[i]...)
+	}
+	env.adapter.mu.Unlock()
+	require.Len(t, calls, 2)
+	assert.Equal(t, []string{"CVE-2026-24001"}, calls[0])
+	assert.Equal(t, []string{"CVE-2026-24002"}, calls[1], "completed backlog ID must not consume the CVE List maxItems cap")
+	entryB, err := env.st.GetKBEntry(ctx, "CVE-2026-24002")
+	require.NoError(t, err)
+	assert.Contains(t, entryB.CVE.ReferencesJSON, "CVE-2026-24002")
 }

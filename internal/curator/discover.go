@@ -30,14 +30,17 @@ const (
 	SourceKEV          = "kev"
 
 	// sourceBacklog is an internal cursor key holding uncommitted discovery
-	// batch progress (bounded CVE ID lists) so deferred candidates drain across
-	// runs without advancing the public source cursor early.
+	// batch progress (pending CVE IDs and pagination continuation) so deferred
+	// candidates drain across runs without advancing the public source cursor
+	// early.
 	sourceBacklog = "_curator_backlog"
 
-	ghsaPerPage   = 100
-	ghsaMaxPages  = 5
-	maxBacklogIDs = 2000
-	backlogWindow = 500
+	ghsaPerPage  = 100
+	ghsaMaxPages = 5
+	// maxContinuationFailures bounds consecutive failures while resuming a
+	// truncated source window before the remaining pages are abandoned with a
+	// warning and the cursor is allowed to advance.
+	maxContinuationFailures = 3
 )
 
 var (
@@ -45,21 +48,27 @@ var (
 	kevDateLayouts = []string{"2006-01-02", time.RFC3339, "2006-01-02T15:04:05Z"}
 )
 
-// DiscoveryBacklog persists bounded deferred/processed CVE ID state for
-// uncommitted discovery batches in kb_cursors under an internal key. Per-run
+// DiscoveryBacklog persists uncommitted discovery batch progress (pending CVE
+// IDs and pagination continuation) in kb_cursors under an internal key. Per-run
 // cursor_json sources remain the public watermark view.
 type DiscoveryBacklog struct {
 	Sources map[string]SourceBacklogState `json:"sources,omitempty"`
 }
 
 // SourceBacklogState is the persisted progress for one source's uncommitted
-// discovery batch.
+// discovery batch. Only pending (not-yet-processed) CVE IDs are persisted and
+// IDs are removed as they complete, so large batches never drop deferred work.
+// Pagination continuation fields let truncated source windows resume where the
+// previous run stopped instead of stalling on the same fixed window forever.
 type SourceBacklogState struct {
-	WindowStart     time.Time `json:"window_start,omitempty"`
-	WindowEnd       time.Time `json:"window_end,omitempty"`
-	InitialBackfill bool      `json:"initial_backfill,omitempty"`
-	Completed       []string  `json:"completed,omitempty"`
-	Pending         []string  `json:"pending,omitempty"`
+	WindowStart          time.Time `json:"window_start,omitempty"`
+	WindowEnd            time.Time `json:"window_end,omitempty"`
+	InitialBackfill      bool      `json:"initial_backfill,omitempty"`
+	Pending              []string  `json:"pending,omitempty"`
+	NextPage             int       `json:"next_page,omitempty"`
+	NextStartIndex       int       `json:"next_start_index,omitempty"`
+	ContinuationFailures int       `json:"continuation_failures,omitempty"`
+	FetchedComplete      bool      `json:"fetched_complete,omitempty"`
 }
 
 type discoveryResult struct {
@@ -71,19 +80,26 @@ type discoveryResult struct {
 }
 
 type discoverySource struct {
-	Name            string
-	Since           time.Time
-	WindowEnd       time.Time
-	InitialBackfill bool
-	OK              bool
-	Disabled        bool
-	Truncated       bool
-	Stale           bool
-	Err             string
-	Cursor          SourceCursorState
-	CursorExists    bool
-	CandidateIDs    map[string]bool
-	CompletedIDs    map[string]bool
+	Name                 string
+	Since                time.Time
+	WindowEnd            time.Time
+	InitialBackfill      bool
+	OK                   bool
+	Disabled             bool
+	Truncated            bool
+	Stale                bool
+	Err                  string
+	Cursor               SourceCursorState
+	CursorExists         bool
+	CandidateIDs         map[string]bool
+	CompletedIDs         map[string]bool
+	ResumedBacklog       bool
+	PendingSet           map[string]bool
+	NextPage             int
+	NextStartIndex       int
+	ContinuationFailures int
+	FetchedComplete      bool
+	ContinuationStarted  bool
 }
 
 type discoveryCandidate struct {
@@ -180,9 +196,14 @@ func (s *pipelineRun) discover(ctx context.Context, maxItems int) (*discoveryRes
 			}
 		}
 		since, initial := intel.WindowSince(now, state.Watermark, backfill)
+		var backlogEntry SourceBacklogState
+		hasBacklog := false
 		if b, ok := backlog.Sources[name]; ok && !b.WindowEnd.IsZero() && b.WindowEnd.After(state.Watermark) {
 			// Resume the same uncommitted window so deferred candidates drain
 			// deterministically and new arrivals cannot starve them.
+			hasBacklog = true
+			backlogEntry = b
+			src.ResumedBacklog = true
 			src.WindowEnd = b.WindowEnd
 			if !b.WindowStart.IsZero() {
 				since = b.WindowStart
@@ -190,11 +211,17 @@ func (s *pipelineRun) discover(ctx context.Context, maxItems int) (*discoveryRes
 			} else {
 				since, initial = intel.WindowSince(b.WindowEnd, state.Watermark, backfill)
 			}
-			for _, id := range b.Completed {
+			src.PendingSet = map[string]bool{}
+			for _, id := range b.Pending {
+				id = strings.ToUpper(strings.TrimSpace(id))
 				if id != "" {
-					src.CompletedIDs[id] = true
+					src.PendingSet[id] = true
 				}
 			}
+			src.NextPage = b.NextPage
+			src.NextStartIndex = b.NextStartIndex
+			src.ContinuationFailures = b.ContinuationFailures
+			src.FetchedComplete = b.FetchedComplete
 		}
 		src.Since = since
 		src.InitialBackfill = initial
@@ -224,22 +251,35 @@ func (s *pipelineRun) discover(ctx context.Context, maxItems int) (*discoveryRes
 		if out != nil {
 			return disc, out, nil
 		}
-		// Re-hydrate any persisted deferred IDs that the source no longer
-		// returns (e.g., changed upstream result) so deferred work never
-		// vanishes; processItem's CVEEnrich fallback enriches them by ID.
-		if b, ok := backlog.Sources[name]; ok && src.OK && !src.Stale && !src.Disabled {
-			for _, id := range b.Pending {
-				id = strings.ToUpper(strings.TrimSpace(id))
-				if id == "" || src.CompletedIDs[id] || !cveIDPattern.MatchString(id) {
-					continue
+		if src.OK && !src.Stale && !src.Disabled {
+			if src.ResumedBacklog && !src.ContinuationStarted && !src.FetchedComplete {
+				// A resumed batch re-queried from the start of the window: any
+				// candidate returned by the source but absent from the persisted
+				// pending set was already processed by an earlier run.
+				for id := range src.CandidateIDs {
+					if !src.PendingSet[id] {
+						src.CompletedIDs[id] = true
+					}
 				}
-				if existing, exists := disc.ByID[id]; exists {
-					existing.Sources[name] = true
-					src.CandidateIDs[id] = true
-					continue
+			}
+			// Re-hydrate any persisted deferred IDs that the source no longer
+			// returns (e.g., changed upstream result, continuation skipped) so
+			// deferred work never vanishes; processItem's CVEEnrich fallback
+			// enriches them by ID.
+			if hasBacklog {
+				for _, rawID := range backlogEntry.Pending {
+					id := strings.ToUpper(strings.TrimSpace(rawID))
+					if id == "" || src.CompletedIDs[id] || !cveIDPattern.MatchString(id) {
+						continue
+					}
+					if existing, exists := disc.ByID[id]; exists {
+						existing.Sources[name] = true
+						src.CandidateIDs[id] = true
+						continue
+					}
+					rec := intel.CVERecord{CVEID: id, ID: id}
+					s.mergeDiscovered(disc, src, rec)
 				}
-				rec := intel.CVERecord{CVEID: id, ID: id}
-				s.mergeDiscovered(disc, src, rec)
 			}
 		}
 	}
@@ -345,17 +385,21 @@ func (s *pipelineRun) discoverySourceError(src *discoverySource, err error) *con
 	return nil
 }
 
-func (s *pipelineRun) candidateAlreadyDone(cand *discoveryCandidate) bool {
-	if cand == nil || s.disc == nil || len(cand.Sources) == 0 {
+func candidateCompleted(disc *discoveryResult, cand *discoveryCandidate) bool {
+	if cand == nil || disc == nil || len(cand.Sources) == 0 {
 		return false
 	}
 	for name := range cand.Sources {
-		src := s.disc.Sources[name]
+		src := disc.Sources[name]
 		if src == nil || !src.CompletedIDs[cand.CVEID] {
 			return false
 		}
 	}
 	return true
+}
+
+func (s *pipelineRun) candidateAlreadyDone(cand *discoveryCandidate) bool {
+	return candidateCompleted(s.disc, cand)
 }
 
 func (s *pipelineRun) markCandidateProcessed(cand *discoveryCandidate) {
@@ -451,7 +495,19 @@ func canonicalCVEID(rec intel.CVERecord) string {
 }
 
 func (s *pipelineRun) discoverNVD(ctx context.Context, disc *discoveryResult, src *discoverySource, published bool, maxItems int) (*controlOutcome, error) {
+	if src.FetchedComplete {
+		// The fixed window was fully fetched in an earlier run; only drain the
+		// persisted pending candidates (rehydrated by the caller).
+		src.OK = true
+		return nil, nil
+	}
 	q := intel.NVDQuery{ExactTimeBounds: true}
+	startIndex := 0
+	if src.ResumedBacklog && src.NextStartIndex > 0 {
+		startIndex = src.NextStartIndex
+		src.ContinuationStarted = true
+		q.StartIndex = startIndex
+	}
 	if published {
 		q.PubStartDate = src.Since
 		q.PubEndDate = src.WindowEnd
@@ -461,6 +517,29 @@ func (s *pipelineRun) discoverNVD(ctx context.Context, disc *discoveryResult, sr
 	}
 	res, err := s.p.Intel.NVDWindow(ctx, q)
 	if err != nil {
+		if out := s.quotaOutcome(err); out != nil {
+			return out, nil
+		}
+		if startIndex > 0 {
+			// A failed continuation request must not rewind the window or
+			// livelock forever: retry a bounded number of times, then abandon
+			// the incomplete remainder with a warning so the cursor can move.
+			failures := src.ContinuationFailures + 1
+			s.addWarning("source %s continuation at offset %d failed: %s", src.Name, startIndex, sanitizeMessage(err.Error(), 200))
+			src.OK = true
+			if failures >= maxContinuationFailures {
+				s.addWarning("source %s abandoned incomplete window after %d consecutive continuation failures", src.Name, maxContinuationFailures)
+				src.Truncated = false
+				src.NextStartIndex = 0
+				src.ContinuationFailures = 0
+				src.FetchedComplete = true
+			} else {
+				src.Truncated = true
+				src.NextStartIndex = startIndex
+				src.ContinuationFailures = failures
+			}
+			return nil, nil
+		}
 		if out := s.discoverySourceError(src, err); out != nil {
 			return out, nil
 		}
@@ -468,6 +547,32 @@ func (s *pipelineRun) discoverNVD(ctx context.Context, disc *discoveryResult, sr
 	}
 	src.OK = true
 	src.Truncated = res.Truncated
+	if res.Truncated {
+		failures := src.ContinuationFailures
+		if len(res.Records) == 0 {
+			failures++
+		} else {
+			failures = 0
+		}
+		if failures >= maxContinuationFailures {
+			s.addWarning("source %s abandoned incomplete window after %d consecutive continuation failures", src.Name, maxContinuationFailures)
+			src.Truncated = false
+			src.NextStartIndex = 0
+			src.ContinuationFailures = 0
+			src.FetchedComplete = true
+		} else {
+			src.NextStartIndex = startIndex + len(res.Records)
+			src.ContinuationFailures = failures
+		}
+	} else {
+		src.NextStartIndex = 0
+		src.ContinuationFailures = 0
+		if startIndex > 0 {
+			// All remaining pages were fetched; if deferred items remain, the
+			// next run only drains them without re-querying.
+			src.FetchedComplete = true
+		}
+	}
 	if res.Stale {
 		src.Stale = true
 		s.counters.Stale++
@@ -567,26 +672,57 @@ func kevDateDay(raw string) string {
 }
 
 func (s *pipelineRun) discoverGHSA(ctx context.Context, disc *discoveryResult, src *discoverySource, maxItems int) (*controlOutcome, error) {
+	if src.FetchedComplete {
+		// All pages of the fixed window were fetched in an earlier run; only
+		// drain the persisted pending candidates (rehydrated by the caller).
+		src.OK = true
+		return nil, nil
+	}
+	startPage := 1
+	if src.ResumedBacklog && src.NextPage > 1 {
+		startPage = src.NextPage
+		src.ContinuationStarted = true
+	}
+	lastPage := startPage + ghsaMaxPages - 1
+	failures := src.ContinuationFailures
+	nextPage := 0
+	truncated := false
+	abandoned := false
+	fetchedComplete := false
 	var all []intel.CVERecord
 	staleAny := false
-	truncated := false
-	for page := 1; page <= ghsaMaxPages; page++ {
+	for page := startPage; page <= lastPage; page++ {
 		recs, stale, err := s.p.Intel.GHSAAdvisories(ctx, intel.GHSAQuery{
 			PerPage:      ghsaPerPage,
 			Page:         page,
 			UpdatedSince: src.Since,
 		})
 		if err != nil {
-			if page == 1 {
+			if out := s.quotaOutcome(err); out != nil {
+				return out, nil
+			}
+			if page == startPage && !src.ContinuationStarted {
+				// First page of the window failed before any progress/fetch
+				// continuation existed.
 				if out := s.discoverySourceError(src, err); out != nil {
 					return out, nil
 				}
 				return nil, nil
 			}
-			// A later-page failure means the window is incomplete; do not
-			// advance the cursor over the gap.
-			truncated = true
+			failures++
 			s.addWarning("source %s page %d failed: %s", src.Name, page, sanitizeMessage(err.Error(), 200))
+			if failures >= maxContinuationFailures {
+				abandoned = true
+				truncated = false
+				nextPage = 0
+				failures = 0
+				s.addWarning("source %s abandoned incomplete window after %d consecutive continuation failures", src.Name, maxContinuationFailures)
+			} else {
+				// The window is incomplete; hold the cursor and resume from
+				// this page next run.
+				truncated = true
+				nextPage = page
+			}
 			break
 		}
 		if stale {
@@ -594,15 +730,39 @@ func (s *pipelineRun) discoverGHSA(ctx context.Context, disc *discoveryResult, s
 		}
 		all = append(all, recs...)
 		if len(recs) < ghsaPerPage {
+			// End of the window reached.
+			truncated = false
+			nextPage = 0
+			failures = 0
+			if src.ContinuationStarted {
+				fetchedComplete = true
+			}
 			break
 		}
-		if page == ghsaMaxPages {
+		if page == lastPage {
 			truncated = true
-			s.addWarning("source %s truncated after %d pages", src.Name, ghsaMaxPages)
+			nextPage = page + 1
+			failures = 0
+			s.addWarning("source %s truncated after %d pages (continuing from page %d)", src.Name, ghsaMaxPages, nextPage)
 		}
 	}
 	src.OK = true
 	src.Truncated = truncated
+	if abandoned {
+		src.Truncated = false
+		src.NextPage = 0
+		src.ContinuationFailures = 0
+		src.FetchedComplete = true
+	} else if truncated {
+		src.NextPage = nextPage
+		src.ContinuationFailures = failures
+	} else {
+		src.NextPage = 0
+		src.ContinuationFailures = 0
+		if fetchedComplete {
+			src.FetchedComplete = true
+		}
+	}
 	if staleAny {
 		src.Stale = true
 		s.counters.Stale++
@@ -669,11 +829,16 @@ func (s *pipelineRun) discoverOSV(ctx context.Context, disc *discoveryResult, sr
 func (s *pipelineRun) discoverCVEList(ctx context.Context, disc *discoveryResult, src *discoverySource, maxItems int) (*controlOutcome, error) {
 	// Sort before capping so the CVE List subset is the same priority order as
 	// candidate processing (newest/highest-CVSS), not source discovery order.
+	// Completed backlog candidates are excluded before applying the cap so
+	// deferred items beyond maxItems still get CVE List enrichment.
 	sortDiscoveredCandidates(disc)
-	ids := make([]string, 0, len(disc.Candidates))
+	ids := make([]string, 0, maxItems)
 	for _, cand := range disc.Candidates {
 		if len(ids) >= maxItems {
 			break
+		}
+		if src.CompletedIDs[cand.CVEID] || candidateCompleted(disc, cand) {
+			continue
 		}
 		ids = append(ids, cand.CVEID)
 	}
@@ -878,7 +1043,7 @@ func (s *pipelineRun) persistDiscoveryBacklog(ctx context.Context, backlog *Disc
 	return nil
 }
 
-func boundedIDs(set map[string]bool) []string {
+func sortedIDSet(set map[string]bool) []string {
 	out := make([]string, 0, len(set))
 	for id := range set {
 		if id != "" {
@@ -886,9 +1051,6 @@ func boundedIDs(set map[string]bool) []string {
 		}
 	}
 	sort.Strings(out)
-	if len(out) > maxBacklogIDs {
-		out = out[:maxBacklogIDs]
-	}
 	return out
 }
 
@@ -946,21 +1108,22 @@ func (s *pipelineRun) commitCursors(ctx context.Context, processed map[string]bo
 			}
 			state.LastError = ""
 			s.cursors[name] = state
-			completed := map[string]bool{}
 			remaining := map[string]bool{}
 			for id := range src.CandidateIDs {
 				if src.CompletedIDs[id] || processed[id] {
-					completed[id] = true
-				} else {
-					remaining[id] = true
+					continue
 				}
+				remaining[id] = true
 			}
 			backlog.Sources[name] = SourceBacklogState{
-				WindowStart:     src.Since,
-				WindowEnd:       src.WindowEnd,
-				InitialBackfill: src.InitialBackfill,
-				Completed:       boundedIDs(completed),
-				Pending:         boundedIDs(remaining),
+				WindowStart:          src.Since,
+				WindowEnd:            src.WindowEnd,
+				InitialBackfill:      src.InitialBackfill,
+				Pending:              sortedIDSet(remaining),
+				NextPage:             src.NextPage,
+				NextStartIndex:       src.NextStartIndex,
+				ContinuationFailures: src.ContinuationFailures,
+				FetchedComplete:      src.FetchedComplete,
 			}
 			continue
 		}

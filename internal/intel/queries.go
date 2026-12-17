@@ -446,7 +446,9 @@ func (s *Service) ghsaSearch(ctx context.Context, q GHSAQuery) ([]CVERecord, boo
 	}
 	updatedSince := ""
 	if !q.UpdatedSince.IsZero() {
-		updatedSince = q.UpdatedSince.UTC().Format(time.RFC3339Nano)
+		// Match the RFC3339 (seconds precision) value sent upstream so
+		// sub-second window differences share the same cache entry.
+		updatedSince = q.UpdatedSince.UTC().Format(time.RFC3339)
 	}
 	key := hashKey("v1:github:advisories", keyStruct{
 		Ecosystem:    strings.TrimSpace(q.Ecosystem),

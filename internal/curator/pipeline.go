@@ -140,6 +140,14 @@ type RunItemAttempt struct {
 	UsageRecordID int64  `json:"usage_record_id,omitempty"`
 }
 
+// RunInProgress records the counters snapshot taken at the start of the item
+// currently being processed so a paused/crashed item can be reconciled on
+// resume without double-counting partial counters.
+type RunInProgress struct {
+	CVEID    string      `json:"cve_id"`
+	Counters RunCounters `json:"counters"`
+}
+
 // RunUsage is the usage_json payload persisted on each curation run.
 type RunUsage struct {
 	Tokens             int64            `json:"tokens"`
@@ -149,6 +157,7 @@ type RunUsage struct {
 	ExtractionFailures int              `json:"extraction_failures"`
 	ExtractionRetries  int              `json:"extraction_retries"`
 	ItemAttempts       []RunItemAttempt `json:"item_attempts,omitempty"`
+	InProgress         *RunInProgress   `json:"in_progress,omitempty"`
 }
 
 // SourceCursorState is the JSON stored in kb_cursors.cursor_json and summarized
@@ -243,6 +252,12 @@ func (p *Pipeline) Run(ctx context.Context, runID string, trigger string) (domai
 		if strings.TrimSpace(run.UsageJSON) != "" && run.UsageJSON != "{}" {
 			_ = json.Unmarshal([]byte(run.UsageJSON), &state.usage)
 		}
+		if state.usage.InProgress != nil {
+			// The previous execution was aborted mid-item; discard partial
+			// counter increments so reprocessing the item remains accurate.
+			state.counters = state.usage.InProgress.Counters
+			state.usage.InProgress = nil
+		}
 		if strings.TrimSpace(run.CursorJSON) != "" && run.CursorJSON != "{}" {
 			_ = json.Unmarshal([]byte(run.CursorJSON), &state.cursors)
 		}
@@ -329,6 +344,21 @@ func (p *Pipeline) Run(ctx context.Context, runID string, trigger string) (domai
 			break
 		}
 
+		// Snapshot counters at item start and persist it so a mid-item
+		// pause/quota/context abort can reconcile counters on resume without
+		// double-counting the partially processed item.
+		itemStartCounters := cloneCounters(state.counters)
+		state.usage.InProgress = &RunInProgress{CVEID: cand.CVEID, Counters: itemStartCounters}
+		if err := state.persist(ctx, domain.KBCurationStatusRunning, "", false); err != nil {
+			if ctx.Err() != nil {
+				state.usage.InProgress = nil
+				outcome = &controlOutcome{status: domain.KBCurationStatusPaused, errMsg: "context canceled", retErr: ctx.Err()}
+				break
+			}
+			_ = state.persistDetached(ctx, domain.KBCurationStatusFailed, sanitizeMessage(err.Error(), 500), true)
+			return *state.run, err
+		}
+
 		itemErr := state.processItem(ctx, cand)
 		if itemErr != nil {
 			if ctx.Err() != nil {
@@ -351,11 +381,15 @@ func (p *Pipeline) Run(ctx context.Context, runID string, trigger string) (domai
 				_ = state.persistDetached(ctx, domain.KBCurationStatusFailed, sanitizeMessage(itemErr.Error(), 500), true)
 				return *state.run, itemErr
 			}
-			// Non-fatal item error: mark failed, record a warning, skip the item
-			// and continue processing other items.
+			// Non-fatal item error: roll back partial counters, mark failed,
+			// record a warning, skip the item and continue processing others.
+			state.counters = cloneCounters(itemStartCounters)
+			state.usage.InProgress = nil
 			state.counters.Failed++
 			state.counters.Skipped++
 			state.addWarning("item %s failed: %s", cand.CVEID, itemErr.Error())
+		} else {
+			state.usage.InProgress = nil
 		}
 		processed[cand.CVEID] = true
 		state.markCandidateProcessed(cand)
@@ -634,6 +668,14 @@ func (s *pipelineRun) addWarning(format string, args ...any) {
 	if len(s.counters.WarningDetails) < maxWarningDetails {
 		s.counters.WarningDetails = append(s.counters.WarningDetails, msg)
 	}
+}
+
+func cloneCounters(c RunCounters) RunCounters {
+	out := c
+	if c.WarningDetails != nil {
+		out.WarningDetails = append([]string(nil), c.WarningDetails...)
+	}
+	return out
 }
 
 func (s *pipelineRun) quotaOutcome(err error) *controlOutcome {
