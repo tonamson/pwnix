@@ -79,6 +79,7 @@ Mục tiêu: lưu toàn bộ dữ liệu thực thi của LLM/harness (teacher) 
 - Capture không được làm hỏng run: lỗi capture ghi log/event nhưng không chặn LLM call (best-effort) trừ khi bật strict mode cho lab; secret redaction phải luôn chạy trước khi ghi blob/DB.
 - Quyền truy cập dataset: chung auth operator; endpoint/API xuất dataset chỉ trả redacted artifacts; không trả plaintext secrets; audit mọi export.
 - Training scripts/eval nằm ngoài runtime harness (thư mục `training/` hoặc repo riêng); harness chỉ cung cấp dataset + rlenv API + eval hooks.
+- **Provider Test nâng cấp thành Format Probe:** nút Test provider gọi `POST /api/v1/providers/{id}/probe` (hoặc mở rộng test) thực hiện: streaming SSE + usage, phát hiện `content` vs `reasoning_content`, `delta.tool_calls` (id/name/arguments JSON parse được), `finish_reason`, strict JSON output, độ dài reasoning tokens; trả capability report sanitized (không bao giờ trả key; preview đã redact) + cảnh báo nếu reasoning chiếm hết budget hoặc thiếu field adapter cần. Probe call được đánh dấu `kind=probe`, không đưa vào trajectory/dataset huấn luyện. Nếu provider không phù hợp, operator sửa adapter/proxy rồi test lại.
 
 ## 5. Acceptance & metrics
 
