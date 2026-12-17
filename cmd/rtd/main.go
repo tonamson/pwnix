@@ -7,17 +7,22 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
 
 	"rtresearch/internal/api"
+	"rtresearch/internal/artifacts"
 	"rtresearch/internal/config"
+	"rtresearch/internal/engine"
 	"rtresearch/internal/logging"
 	"rtresearch/internal/providers"
+	"rtresearch/internal/queue"
 	"rtresearch/internal/secrets"
 	"rtresearch/internal/store"
 )
@@ -57,7 +62,7 @@ func run(cfg config.Config, logger *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-	apiSrv := api.New(api.Deps{Store: st, Sealer: sealer, Auth: api.NewAuth(token), Tester: providers.NewRegistry()})
+	apiSrv := api.New(buildAPIDeps(cfg, st, sealer, token))
 	webFS, err := fs.Sub(webDistFS, "webdist")
 	if err != nil {
 		return err
@@ -71,7 +76,12 @@ func run(cfg config.Config, logger *slog.Logger) error {
 		}
 		static.ServeHTTP(w, r)
 	})
-	httpSrv := &http.Server{Addr: cfg.HTTPAddr, Handler: root, ReadHeaderTimeout: 5 * time.Second}
+	// Server-lifetime base context: request contexts derive from it, and the
+	// shutdown hook cancels it so long-lived streams (SSE) exit promptly when
+	// graceful shutdown begins instead of blocking http.Server.Shutdown.
+	baseCtx, cancelBase := context.WithCancel(context.Background())
+	defer cancelBase()
+	httpSrv := newHTTPServer(cfg.HTTPAddr, root, baseCtx, cancelBase)
 	errCh := make(chan error, 1)
 	go func() {
 		logger.Info("rtd listening", "addr", cfg.HTTPAddr)
@@ -87,4 +97,37 @@ func run(cfg config.Config, logger *slog.Logger) error {
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	return httpSrv.Shutdown(shutdownCtx)
+}
+
+// newHTTPServer builds the rtd HTTP server with BaseContext bound to the
+// server-lifetime context and a shutdown hook that cancels it. Request
+// contexts derive from baseCtx, so active SSE streams observe cancellation as
+// soon as Shutdown starts and no longer hold graceful shutdown open.
+func newHTTPServer(addr string, handler http.Handler, baseCtx context.Context, cancelBase context.CancelFunc) *http.Server {
+	srv := &http.Server{Addr: addr, Handler: handler, ReadHeaderTimeout: 5 * time.Second}
+	srv.BaseContext = func(net.Listener) context.Context { return baseCtx }
+	if cancelBase != nil {
+		srv.RegisterOnShutdown(cancelBase)
+	}
+	return srv
+}
+
+// buildAPIDeps assembles the API dependencies used by rtd, including the
+// artifact store rooted inside the configured data directory and a lightweight
+// engine used for API-only run control (start/pause/resume/stop) and supervisor
+// chat job enqueueing. The worker loop in rtw owns job execution.
+func buildAPIDeps(cfg config.Config, st *store.Store, sealer *secrets.Sealer, token string) api.Deps {
+	runEngine := engine.New(engine.Config{
+		Store:    st,
+		Queue:    queue.NewSQLite(st.DB()),
+		WorkerID: "rtd",
+	})
+	return api.Deps{
+		Store:     st,
+		Sealer:    sealer,
+		Auth:      api.NewAuth(token),
+		Tester:    providers.NewRegistry(),
+		Artifacts: &artifacts.Store{Records: st, Dir: filepath.Join(cfg.DataDir, "artifacts")},
+		Engine:    runEngine,
+	}
 }

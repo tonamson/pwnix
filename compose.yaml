@@ -29,7 +29,9 @@ services:
     privileged: true
     environment:
       DOCKER_TLS_CERTDIR: ""
-    networks: [dind-net]
+    sysctls:
+      net.ipv4.ip_forward: "1"
+    networks: [dind-net, lab-net]
     volumes:
       - dind-data:/var/lib/docker
     healthcheck:
@@ -63,6 +65,8 @@ services:
     environment:
       RT_DATA_DIR: /data
       DOCKER_HOST: tcp://dind:2375
+      RT_DOCKER_HOST: tcp://dind:2375
+      RT_ASSETS_DIR: /opt/rt-assets
     volumes:
       - rt-data:/data
     networks: [control, dind-net]
@@ -70,9 +74,40 @@ services:
       dind:
         condition: service_healthy
 
+  # OWASP Juice Shop lab target. Pinned by digest:
+  # bkimminich/juice-shop@sha256:4ad6595d7d2163136f8e54aaf6a38dea37aa1d470f46cd4da1160e659f6ccccd
+  # (pulled 2026-12-17 from docker.io/bkimminich/juice-shop:latest).
+  # Only enabled with `--profile lab`; never attached to control or dind-net.
+  # lab-net defaults to the spec subnet/IP (172.31.240.0/24, 172.31.240.10).
+  # RT_LAB_SUBNET / RT_LAB_IP are optional overrides for hosts where another
+  # running Docker stack already occupies 172.31.0.0/16 (Docker IPAM rejects
+  # overlapping bridge pools); both must be set together.
+  lab:
+    image: bkimminich/juice-shop@sha256:4ad6595d7d2163136f8e54aaf6a38dea37aa1d470f46cd4da1160e659f6ccccd
+    profiles: ["lab"]
+    networks:
+      lab-net:
+        ipv4_address: "${RT_LAB_IP:-172.31.240.10}"
+    ports:
+      - "127.0.0.1:3000:3000"
+    healthcheck:
+      test:
+        - CMD
+        - /nodejs/bin/node
+        - -e
+        - "fetch('http://127.0.0.1:3000/').then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 15s
+
 networks:
   control: {}
   dind-net: {}
+  lab-net:
+    ipam:
+      config:
+        - subnet: "${RT_LAB_SUBNET:-172.31.240.0/24}"
 
 volumes:
   go-mod:

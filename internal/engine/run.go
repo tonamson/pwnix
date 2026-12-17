@@ -1,0 +1,419 @@
+package engine
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+
+	"rtresearch/internal/agents"
+	"rtresearch/internal/domain"
+	"rtresearch/internal/store"
+)
+
+// ErrEngagementNotAuthorized is returned by StartRun when the engagement
+// exists but is not active or falls outside its authorization window.
+var ErrEngagementNotAuthorized = errors.New("engine: engagement is not active or authorization is invalid")
+
+// validateModelRoutingObject verifies modelRouting is a JSON object (it may be
+// decoded strictly later by the router, but obviously malformed input is
+// rejected before creating a run).
+func validateModelRoutingObject(raw string) error {
+	dec := json.NewDecoder(strings.NewReader(raw))
+	var obj map[string]json.RawMessage
+	if err := dec.Decode(&obj); err != nil {
+		return fmt.Errorf("engine: model routing must be a valid JSON object: %w", err)
+	}
+	if obj == nil {
+		return errors.New("engine: model routing must be a JSON object")
+	}
+	var trailing any
+	if err := dec.Decode(&trailing); err != io.EOF {
+		if err == nil {
+			return errors.New("engine: model routing has unexpected trailing JSON")
+		}
+		return fmt.Errorf("engine: model routing has unexpected trailing data: %w", err)
+	}
+	return nil
+}
+
+// StartRun validates the engagement authorization, creates a queued run with
+// an initial ready plan node, appends the run_created event and enqueues the
+// run job. On enqueue failure the run is marked failed with an event.
+func (e *Engine) StartRun(ctx context.Context, engagementID, goal, origin, modelRouting string) (*domain.Run, error) {
+	if e == nil || e.Store == nil {
+		return nil, errors.New("engine: store is not configured")
+	}
+	engagementID = strings.TrimSpace(engagementID)
+	goal = strings.TrimSpace(goal)
+	if goal == "" {
+		return nil, errors.New("engine: goal is required")
+	}
+	origin = strings.TrimSpace(origin)
+	if origin == "" {
+		origin = domain.OriginAPI
+	}
+	if origin != domain.OriginAPI && origin != domain.OriginSupervisor {
+		return nil, fmt.Errorf("engine: invalid origin %q; must be %q or %q", origin, domain.OriginAPI, domain.OriginSupervisor)
+	}
+	modelRouting = strings.TrimSpace(modelRouting)
+	if modelRouting == "" {
+		modelRouting = "{}"
+	}
+	if err := validateModelRoutingObject(modelRouting); err != nil {
+		return nil, err
+	}
+	eng, err := e.Store.GetEngagement(ctx, engagementID)
+	if err != nil {
+		return nil, err
+	}
+	now := e.now()
+	if !eng.Authorized(now) {
+		return nil, fmt.Errorf("%w: %q", ErrEngagementNotAuthorized, engagementID)
+	}
+
+	policy, err := e.loadPolicy(ctx, engagementID)
+	if err != nil {
+		return nil, err
+	}
+
+	run := &domain.Run{
+		ID:               uuid.NewString(),
+		EngagementID:     engagementID,
+		Goal:             goal,
+		Origin:           origin,
+		Status:           domain.RunQueued,
+		BudgetTokens:     policy.DefaultBudgetTokens,
+		ModelRoutingJSON: modelRouting,
+		CreatedAt:        now,
+	}
+	if err := e.Store.CreateRun(ctx, *run); err != nil {
+		return nil, fmt.Errorf("engine: create run: %w", err)
+	}
+
+	planInput, err := json.Marshal(map[string]any{"goal": goal})
+	if err != nil {
+		return nil, fmt.Errorf("engine: encode plan input: %w", err)
+	}
+	planNode := domain.Node{
+		ID:         uuid.NewString(),
+		RunID:      run.ID,
+		Type:       domain.NodePlan,
+		AgentRole:  agents.RolePlanner,
+		Status:     domain.NodeReady,
+		Title:      "Plan",
+		InputJSON:  string(planInput),
+		OutputJSON: "{}",
+		CreatedAt:  now,
+		UpdatedAt:  now,
+	}
+	if err := e.Store.CreateNode(ctx, planNode); err != nil {
+		return nil, fmt.Errorf("engine: create plan node: %w", err)
+	}
+	if err := e.appendEvent(ctx, &run.ID, planNode.ID, "run_created", domain.EventActorSystem, "", map[string]any{
+		"run_id":        run.ID,
+		"engagement_id": run.EngagementID,
+		"goal":          run.Goal,
+		"origin":        run.Origin,
+		"plan_node_id":  planNode.ID,
+	}); err != nil {
+		return nil, err
+	}
+
+	if e.Queue == nil {
+		enqueueErr := errors.New("engine: queue is not configured")
+		if err := e.failStartRun(ctx, run, enqueueErr); err != nil {
+			return nil, errors.Join(enqueueErr, err)
+		}
+		return nil, enqueueErr
+	}
+	payload, err := json.Marshal(RunJobPayload{RunID: run.ID, EngagementID: run.EngagementID})
+	if err != nil {
+		return nil, fmt.Errorf("engine: encode run job payload: %w", err)
+	}
+	if _, err := e.Queue.Enqueue(ctx, JobKindRun, payload, now); err != nil {
+		enqueueErr := fmt.Errorf("engine: enqueue run job: %w", err)
+		if failErr := e.failStartRun(ctx, run, enqueueErr); failErr != nil {
+			return nil, errors.Join(enqueueErr, failErr)
+		}
+		return nil, enqueueErr
+	}
+	return run, nil
+}
+
+func (e *Engine) failStartRun(ctx context.Context, run *domain.Run, cause error) error {
+	now := e.now()
+	run.Status = domain.RunFailed
+	run.Error = cause.Error()
+	run.EndedAt = now
+	if err := e.Store.UpdateRun(ctx, *run); err != nil {
+		return err
+	}
+	return e.appendEvent(ctx, &run.ID, "", "run_failed", domain.EventActorSystem, "", map[string]any{
+		"run_id": run.ID,
+		"error":  cause.Error(),
+	})
+}
+
+// markStopped transitions run to stopped, cancels stale running nodes and
+// emits run_stopped. Idempotent when already stopped.
+func (e *Engine) markStopped(ctx context.Context, run *domain.Run) error {
+	if run == nil {
+		return errors.New("engine: run is nil")
+	}
+	fresh, err := e.reloadRun(ctx, run)
+	if err != nil {
+		return err
+	}
+	run = fresh
+	if run.Status == domain.RunStopped {
+		return nil
+	}
+	if err := e.resetRunningNodes(ctx, run.ID, domain.NodeCancelled); err != nil {
+		return err
+	}
+	run.Status = domain.RunStopped
+	run.EndedAt = e.now()
+	if err := e.Store.UpdateRun(ctx, *run); err != nil {
+		return fmt.Errorf("engine: update run stopped: %w", err)
+	}
+	if err := e.saveCheckpoint(ctx, run, "stopped", map[string]any{
+		"reason": "stop_requested",
+	}); err != nil {
+		return err
+	}
+	return e.appendEvent(ctx, &run.ID, "", "run_stopped", domain.EventActorSystem, "", map[string]any{
+		"run_id": run.ID,
+		"status": string(domain.RunStopped),
+	})
+}
+
+// markPaused transitions run to paused, resets stale running nodes to ready,
+// saves a checkpoint and emits run_paused. Idempotent when already paused.
+func (e *Engine) markPaused(ctx context.Context, run *domain.Run, reason string) error {
+	if run == nil {
+		return errors.New("engine: run is nil")
+	}
+	fresh, err := e.reloadRun(ctx, run)
+	if err != nil {
+		return err
+	}
+	run = fresh
+	if run.Status == domain.RunPaused {
+		return nil
+	}
+	if err := e.resetRunningNodes(ctx, run.ID, domain.NodeReady); err != nil {
+		return err
+	}
+	run.Status = domain.RunPaused
+	if err := e.Store.UpdateRun(ctx, *run); err != nil {
+		return fmt.Errorf("engine: update run paused: %w", err)
+	}
+	if err := e.saveCheckpoint(ctx, run, "paused", map[string]any{"reason": reason}); err != nil {
+		return err
+	}
+	return e.appendEvent(ctx, &run.ID, "", "run_paused", domain.EventActorSystem, "", map[string]any{
+		"run_id": run.ID,
+		"reason": reason,
+	})
+}
+
+// markBudgetExceeded pauses the run with a budget_exceeded event and checkpoint.
+func (e *Engine) markBudgetExceeded(ctx context.Context, run *domain.Run, used int64) error {
+	if run == nil {
+		return errors.New("engine: run is nil")
+	}
+	fresh, err := e.reloadRun(ctx, run)
+	if err != nil {
+		return err
+	}
+	run = fresh
+	if run.Status == domain.RunPaused {
+		return nil
+	}
+	if err := e.resetRunningNodes(ctx, run.ID, domain.NodeReady); err != nil {
+		return err
+	}
+	run.Status = domain.RunPaused
+	if err := e.Store.UpdateRun(ctx, *run); err != nil {
+		return fmt.Errorf("engine: update run budget paused: %w", err)
+	}
+	payload := map[string]any{
+		"run_id":        run.ID,
+		"budget_tokens": run.BudgetTokens,
+		"used_tokens":   used,
+	}
+	if err := e.saveCheckpoint(ctx, run, "budget_exceeded", payload); err != nil {
+		return err
+	}
+	return e.appendEvent(ctx, &run.ID, "", "budget_exceeded", domain.EventActorSystem, "", payload)
+}
+
+// failRun marks a node (when nodeID non-empty) and the run failed, records
+// node_failed/run_failed events and a failed checkpoint, and returns cause.
+func (e *Engine) failRun(ctx context.Context, run *domain.Run, nodeID string, cause error) error {
+	if cause == nil {
+		cause = errors.New("engine: run failed")
+	}
+	if run == nil {
+		return cause
+	}
+	var errs []error
+	if fresh, err := e.reloadRun(ctx, run); err != nil {
+		errs = append(errs, err)
+	} else {
+		run = fresh
+	}
+	now := e.now()
+	if nodeID != "" {
+		if n, err := e.Store.GetNode(ctx, nodeID); err == nil {
+			n.Status = domain.NodeFailed
+			n.UpdatedAt = now
+			if err := e.Store.UpdateNode(ctx, *n); err != nil {
+				errs = append(errs, err)
+			}
+		} else if !errors.Is(err, store.ErrNotFound) {
+			errs = append(errs, err)
+		}
+		if err := e.appendEvent(ctx, &run.ID, nodeID, "node_failed", domain.EventActorSystem, "", map[string]any{
+			"node_id": nodeID,
+			"error":   cause.Error(),
+		}); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if err := e.ensureFinalGraphSnapshot(ctx, run.ID); err != nil {
+		errs = append(errs, err)
+	}
+	run.Status = domain.RunFailed
+	run.Error = cause.Error()
+	run.EndedAt = now
+	if err := e.Store.UpdateRun(ctx, *run); err != nil {
+		errs = append(errs, err)
+	}
+	if err := e.saveCheckpoint(ctx, run, "failed", map[string]any{
+		"node_id": nodeID,
+		"error":   cause.Error(),
+	}); err != nil {
+		errs = append(errs, err)
+	}
+	if err := e.appendEvent(ctx, &run.ID, nodeID, "run_failed", domain.EventActorSystem, "", map[string]any{
+		"error": cause.Error(),
+	}); err != nil {
+		errs = append(errs, err)
+	}
+	if len(errs) > 0 {
+		return errors.Join(append([]error{cause}, errs...)...)
+	}
+	return cause
+}
+
+// PauseRun requests a pause. Running runs observe the flag at the next step
+// boundary; queued runs pause immediately.
+func (e *Engine) PauseRun(ctx context.Context, runID string) error {
+	run, err := e.Store.GetRun(ctx, runID)
+	if err != nil {
+		return err
+	}
+	switch run.Status {
+	case domain.RunCompleted, domain.RunStopped, domain.RunFailed:
+		return fmt.Errorf("%w: run %s is %s and cannot be paused", store.ErrConflict, runID, run.Status)
+	case domain.RunPaused:
+		return fmt.Errorf("%w: run %s is already paused", store.ErrConflict, runID)
+	}
+	if run.PauseRequested {
+		return nil
+	}
+	run.PauseRequested = true
+	if err := e.Store.UpdateRun(ctx, *run); err != nil {
+		return fmt.Errorf("engine: update run pause request: %w", err)
+	}
+	if err := e.appendEvent(ctx, &run.ID, "", "pause_requested", domain.EventActorOperator, "", map[string]any{
+		"run_id": run.ID,
+	}); err != nil {
+		return err
+	}
+	if run.Status == domain.RunQueued {
+		return e.markPaused(ctx, run, "pause_requested")
+	}
+	return nil
+}
+
+// ResumeRun clears the pause flag and re-queues only paused runs, appending
+// run_resume_requested and enqueueing exactly one resume job. Queued/running
+// runs only clear a pending PauseRequested without enqueueing; terminal runs
+// and runs with a pending stop request conflict.
+func (e *Engine) ResumeRun(ctx context.Context, runID string) error {
+	run, err := e.Store.GetRun(ctx, runID)
+	if err != nil {
+		return err
+	}
+	switch run.Status {
+	case domain.RunCompleted, domain.RunStopped, domain.RunFailed:
+		return fmt.Errorf("%w: run %s is %s and cannot be resumed", store.ErrConflict, runID, run.Status)
+	}
+	if run.StopRequested {
+		return fmt.Errorf("%w: run %s has a pending stop request and cannot be resumed", store.ErrConflict, runID)
+	}
+	switch run.Status {
+	case domain.RunPaused:
+		run.PauseRequested = false
+		run.Status = domain.RunQueued
+		run.EndedAt = time.Time{}
+		if err := e.Store.UpdateRun(ctx, *run); err != nil {
+			return fmt.Errorf("engine: update run resume: %w", err)
+		}
+		if err := e.appendEvent(ctx, &run.ID, "", "run_resume_requested", domain.EventActorOperator, "", map[string]any{
+			"run_id": run.ID,
+		}); err != nil {
+			return err
+		}
+		_, err = e.EnqueueResume(ctx, run.ID)
+		return err
+	default:
+		// queued/running (or transient pausing/stopping): only clear a pending
+		// pause request; scheduling is already active or a stop is pending.
+		if run.PauseRequested {
+			run.PauseRequested = false
+			if err := e.Store.UpdateRun(ctx, *run); err != nil {
+				return fmt.Errorf("engine: update run resume: %w", err)
+			}
+		}
+		return nil
+	}
+}
+
+// StopRun requests a stop. Running runs observe the flag at the next step
+// boundary; queued/paused runs stop immediately.
+func (e *Engine) StopRun(ctx context.Context, runID string) error {
+	run, err := e.Store.GetRun(ctx, runID)
+	if err != nil {
+		return err
+	}
+	switch run.Status {
+	case domain.RunStopped:
+		return nil
+	case domain.RunCompleted, domain.RunFailed:
+		return fmt.Errorf("%w: run %s is %s and cannot be stopped", store.ErrConflict, runID, run.Status)
+	}
+	if !run.StopRequested {
+		run.StopRequested = true
+		if err := e.Store.UpdateRun(ctx, *run); err != nil {
+			return fmt.Errorf("engine: update run stop request: %w", err)
+		}
+		if err := e.appendEvent(ctx, &run.ID, "", "stop_requested", domain.EventActorOperator, "", map[string]any{
+			"run_id": run.ID,
+		}); err != nil {
+			return err
+		}
+	}
+	if run.Status == domain.RunQueued || run.Status == domain.RunPaused {
+		return e.markStopped(ctx, run)
+	}
+	return nil
+}

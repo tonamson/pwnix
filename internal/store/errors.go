@@ -1,0 +1,33 @@
+package store
+
+import (
+	"errors"
+	"fmt"
+	"strings"
+
+	"modernc.org/sqlite"
+)
+
+// ErrConflict is returned for duplicate records and illegal state transitions.
+var ErrConflict = errors.New("conflict")
+
+// mapConstraintErr maps SQLite UNIQUE/PRIMARY KEY constraint failures to
+// ErrConflict while leaving other errors (including foreign key violations)
+// untouched.
+func mapConstraintErr(err error) error {
+	if err == nil {
+		return nil
+	}
+	var se *sqlite.Error
+	if errors.As(err, &se) {
+		code := se.Code()
+		if code == 1555 || code == 2067 {
+			return fmt.Errorf("%w: %v", ErrConflict, err)
+		}
+	}
+	msg := err.Error()
+	if strings.Contains(msg, "UNIQUE constraint failed") || strings.Contains(msg, "PRIMARY KEY constraint failed") {
+		return fmt.Errorf("%w: %v", ErrConflict, err)
+	}
+	return err
+}

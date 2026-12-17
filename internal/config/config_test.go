@@ -13,6 +13,8 @@ func TestLoadUsesEnvAndDefaults(t *testing.T) {
 	t.Setenv("RT_HTTP_ADDR", "")
 	t.Setenv("RT_LOG_LEVEL", "")
 	t.Setenv("RT_WORKER_ID", "w-test")
+	t.Setenv("RT_DOCKER_HOST", "")
+	t.Setenv("RT_ASSETS_DIR", "")
 
 	cfg, err := Load()
 	require.NoError(t, err)
@@ -22,4 +24,18 @@ func TestLoadUsesEnvAndDefaults(t *testing.T) {
 	require.Equal(t, "127.0.0.1:8787", cfg.HTTPAddr)
 	require.Equal(t, "info", cfg.LogLevel)
 	require.Equal(t, "w-test", cfg.WorkerID)
+	require.Equal(t, "tcp://dind:2375", cfg.DockerHost)
+	require.Equal(t, "/opt/rt-assets", cfg.AssetsDir)
+}
+
+func TestLoadDockerHostAndAssetsDirFromEnv(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("RT_DATA_DIR", filepath.Join(dir, "data"))
+	t.Setenv("RT_DOCKER_HOST", "tcp://127.0.0.1:2375")
+	t.Setenv("RT_ASSETS_DIR", "/srv/rt-assets")
+
+	cfg, err := Load()
+	require.NoError(t, err)
+	require.Equal(t, "tcp://127.0.0.1:2375", cfg.DockerHost)
+	require.Equal(t, "/srv/rt-assets", cfg.AssetsDir)
 }

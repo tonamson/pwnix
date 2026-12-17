@@ -2,11 +2,14 @@ package api
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"rtresearch/internal/artifacts"
 	"rtresearch/internal/domain"
+	"rtresearch/internal/engine"
 	"rtresearch/internal/providers"
 	"rtresearch/internal/secrets"
 	"rtresearch/internal/store"
@@ -16,12 +19,26 @@ type Tester interface {
 	TestConnection(ctx context.Context, profile domain.ProviderProfile, creds providers.Credentials, model string) (providers.Usage, error)
 }
 
+// RunController is the subset of the run engine used by the M3 API handlers.
+// It creates runs, controls run lifecycle and enqueues supervisor chat turns.
+// Read-only graph/case/event/message routes read from the store directly so
+// they work even when no engine is wired.
+type RunController interface {
+	StartRun(ctx context.Context, engagementID, goal, origin, modelRouting string) (*domain.Run, error)
+	PauseRun(ctx context.Context, runID string) error
+	ResumeRun(ctx context.Context, runID string) error
+	StopRun(ctx context.Context, runID string) error
+	EnqueueSupervisorTurn(ctx context.Context, threadID, messageID string) (string, error)
+}
+
 type Deps struct {
-	Store  *store.Store
-	Sealer *secrets.Sealer
-	Auth   *Auth
-	Tester Tester
-	Now    func() time.Time
+	Store     *store.Store
+	Sealer    *secrets.Sealer
+	Auth      *Auth
+	Tester    Tester
+	Artifacts *artifacts.Store
+	Engine    RunController
+	Now       func() time.Time
 }
 
 type Server struct {
@@ -49,6 +66,61 @@ func New(deps Deps) *Server {
 			pr.Post("/{id}/test", s.testProvider)
 		})
 		pr.Get("/api/v1/stats/usage", s.usageStats)
+		pr.Route("/api/v1/engagements", func(pr chi.Router) {
+			pr.Get("/", s.listEngagements)
+			pr.Post("/", s.createEngagement)
+			pr.Get("/{id}", s.getEngagement)
+			pr.Put("/{id}", s.updateEngagement)
+			pr.Delete("/{id}", s.deleteEngagement)
+			pr.Post("/{id}/activate", s.activateEngagement)
+			pr.Post("/{id}/archive", s.archiveEngagement)
+			pr.Get("/{id}/scope-rules", s.listScopeRules)
+			pr.Post("/{id}/scope-rules", s.createScopeRule)
+			pr.Delete("/{id}/scope-rules/{ruleID}", s.deleteScopeRule)
+			pr.Get("/{id}/policy", s.getPolicy)
+			pr.Put("/{id}/policy", s.updatePolicy)
+			pr.Post("/{id}/threads", s.createSupervisorThread)
+			pr.Get("/{id}/threads", s.listSupervisorThreads)
+			pr.Post("/{id}/runs", s.createRun)
+		})
+		pr.Route("/api/v1/supervisor/threads", func(pr chi.Router) {
+			pr.Post("/", s.createSupervisorThreadFromBody)
+			pr.Get("/{id}/messages", s.listSupervisorMessages)
+			pr.Post("/{id}/messages", s.postSupervisorMessage)
+			pr.Get("/{id}/events", s.supervisorThreadEvents)
+		})
+		pr.Route("/api/v1/runs", func(pr chi.Router) {
+			pr.Get("/", s.listRuns)
+			pr.Get("/{id}", s.getRun)
+			pr.Post("/{id}/pause", s.pauseRun)
+			pr.Post("/{id}/resume", s.resumeRun)
+			pr.Post("/{id}/stop", s.stopRun)
+			pr.Get("/{id}/nodes", s.listRunNodes)
+			pr.Get("/{id}/edges", s.listRunEdges)
+			pr.Get("/{id}/graph", s.getRunGraph)
+			pr.Get("/{id}/graph-snapshots", s.listGraphSnapshots)
+			pr.Get("/{id}/case-items", s.listCaseItems)
+			pr.Get("/{id}/report", s.getRunReport)
+			pr.Get("/{id}/events", s.runEvents)
+		})
+		pr.Route("/api/v1/settings/rate-limits", func(pr chi.Router) {
+			pr.Get("/", s.getRateLimitSettings)
+			pr.Put("/", s.updateRateLimitSettings)
+			pr.Get("/rules", s.listRateLimitRules)
+			pr.Post("/rules", s.createRateLimitRule)
+			pr.Put("/rules/{id}", s.updateRateLimitRule)
+			pr.Delete("/rules/{id}", s.deleteRateLimitRule)
+		})
+		pr.Route("/api/v1/approvals", func(pr chi.Router) {
+			pr.Get("/", s.listApprovals)
+			pr.Post("/{id}/approve", s.approveApproval)
+			pr.Post("/{id}/deny", s.denyApproval)
+		})
+		pr.Get("/api/v1/tools", s.listTools)
+		pr.Route("/api/v1/artifacts", func(pr chi.Router) {
+			pr.Get("/{id}", s.getArtifact)
+			pr.Get("/{id}/content", s.getArtifactContent)
+		})
 	})
 	s.router = r
 	return s
@@ -58,4 +130,32 @@ func (s *Server) Handler() http.Handler { return s.router }
 
 func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+}
+
+// requireEngine writes a 503 error and returns false when no engine is wired.
+// Used by the start/control/message routes that need job enqueueing; read-only
+// routes still work from the store when Engine is nil.
+func (s *Server) requireEngine(w http.ResponseWriter) bool {
+	if s.deps.Engine == nil {
+		writeError(w, http.StatusServiceUnavailable, "unavailable", "engine is not configured")
+		return false
+	}
+	return true
+}
+
+// writeStoreErr maps store/engine sentinel errors to the JSON error envelope:
+// engine.ErrEngagementNotAuthorized -> 409 engagement_not_authorized,
+// ErrNotFound -> 404, ErrConflict -> 409, anything else -> 500 with a static
+// generic message (raw internal errors are never echoed to clients).
+func writeStoreErr(w http.ResponseWriter, err error, notFoundMsg string) {
+	switch {
+	case errors.Is(err, engine.ErrEngagementNotAuthorized):
+		writeError(w, http.StatusConflict, "engagement_not_authorized", "engagement is not active or authorization is invalid")
+	case errors.Is(err, store.ErrNotFound):
+		writeError(w, http.StatusNotFound, "not_found", notFoundMsg)
+	case errors.Is(err, store.ErrConflict):
+		writeError(w, http.StatusConflict, "conflict", err.Error())
+	default:
+		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+	}
 }

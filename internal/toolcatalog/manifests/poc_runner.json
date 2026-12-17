@@ -1,0 +1,43 @@
+{
+  "name": "poc_runner",
+  "description": "Run a stored proof-of-concept script artifact with python3 or bash in an ephemeral sandbox container; the sandbox injects the script at /work/poc.",
+  "pack": "web-mvp",
+  "class": "active",
+  "image": "rt-sandbox-web:local",
+  "binary": "/work/poc",
+  "argv_prefix": [],
+  "input_schema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "script_artifact_id": {
+        "type": "string",
+        "minLength": 1
+      },
+      "interpreter": {
+        "type": "string",
+        "enum": ["python3", "bash"]
+      },
+      "args": {
+        "type": "array",
+        "items": {"type": "string"},
+        "maxItems": 10,
+        "default": []
+      },
+      "timeout_s": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 120
+      }
+    },
+    "required": ["script_artifact_id", "interpreter"]
+  },
+  "risk": "high",
+  "network_mode": "proxy",
+  "output_parser": "poc-text",
+  "allowed_roles": ["exploit", "verifier"],
+  "timeout_max_s": 120,
+  "max_output_bytes": 262144,
+  "requires_approval": true,
+  "version": "1"
+}

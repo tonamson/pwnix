@@ -95,6 +95,7 @@ type Adapter interface {
 type HTTPError struct {
 	StatusCode int
 	Body       string
+	RetryAfter string
 }
 
 func (e *HTTPError) Error() string {

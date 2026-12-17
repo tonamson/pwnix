@@ -1,0 +1,375 @@
+// Package agents implements the LLM-backed agent roles of the RT Research
+// harness: Supervisor, Planner, worker agents (recon/analyst/exploit/verifier)
+// and Reporter. All model calls go through the provider gateway. Untrusted
+// content (tool output, case data, target/web data) is wrapped with per-run
+// nonce delimiters and never placed in system prompts, and all model JSON
+// output is parsed strictly (unknown fields and trailing data rejected).
+package agents
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"rtresearch/internal/domain"
+	"rtresearch/internal/gateway"
+	"rtresearch/internal/providers"
+	"rtresearch/internal/store"
+)
+
+// Agent role names used for prompts and usage attribution.
+const (
+	RoleSupervisor = "supervisor"
+	RolePlanner    = "planner"
+	RoleRecon      = "recon"
+	RoleAnalyst    = "analyst"
+	RoleExploit    = "exploit"
+	RoleVerifier   = "verifier"
+	RoleReporter   = "reporter"
+)
+
+const (
+	// maxUntrustedBytes caps untrusted content embedded in prompts.
+	maxUntrustedBytes = 64 * 1024
+
+	defaultMaxTokens    = 2048
+	plannerMaxTokens    = 2048
+	workerMaxTokens     = 1024
+	reporterMaxTokens   = 4096
+	supervisorMaxTokens = 1024
+
+	defaultWorkerMaxIterations     = 8
+	defaultSupervisorMaxIterations = 4
+)
+
+// Gateway is the provider call surface used by the agents. The runtime passes
+// profile, credentials and routed model via CallContext; gateway.Client.Call
+// implements this interface directly.
+type Gateway interface {
+	Call(ctx context.Context, req gateway.CallRequest) (gateway.CallResult, error)
+}
+
+var _ Gateway = (*gateway.Client)(nil)
+
+// CallContext carries the provider/profile/call attribution needed for one
+// agent LLM call. Engine/runtime code resolves the profile, decrypted
+// credentials and role-routed model and passes them per request; nothing here
+// is ever written into prompts or logs by the agents.
+type CallContext struct {
+	Profile     domain.ProviderProfile
+	Creds       providers.Credentials
+	RunID       string
+	NodeID      string
+	AgentRole   string
+	Model       string
+	MaxTokens   int
+	MaxAttempts int
+}
+
+// Set holds shared agent dependencies. Store is reserved for callers/runtime
+// services that persist threads, usage or reports; the agents themselves only
+// invoke Gateway and never touch the database directly.
+type Set struct {
+	Gateway Gateway
+	Store   *store.Store
+	Now     func() time.Time
+	Nonce   func() string
+}
+
+// NewSet constructs a Set with production defaults for clock and nonce.
+func NewSet(gw Gateway) *Set {
+	return &Set{Gateway: gw, Now: time.Now, Nonce: newNonce}
+}
+
+func newNonce() string {
+	var buf [16]byte
+	if _, err := rand.Read(buf[:]); err != nil {
+		// Without a secure random source we cannot produce a safe per-run
+		// delimiter nonce; fail closed rather than weakening isolation.
+		panic(fmt.Sprintf("agents: crypto/rand failed: %v", err))
+	}
+	return hex.EncodeToString(buf[:])
+}
+
+func (s *Set) now() time.Time {
+	if s != nil && s.Now != nil {
+		return s.Now()
+	}
+	return time.Now()
+}
+
+func (s *Set) newNonce() string {
+	if s != nil && s.Nonce != nil {
+		return s.Nonce()
+	}
+	return newNonce()
+}
+
+// ValidWorkerRole reports whether role is one of the running worker roles.
+func ValidWorkerRole(role string) bool {
+	switch role {
+	case RoleRecon, RoleAnalyst, RoleExploit, RoleVerifier:
+		return true
+	}
+	return false
+}
+
+func workerRolesList() string { return "recon|analyst|exploit|verifier" }
+
+// WrapUntrusted wraps untrusted content in per-run nonce delimiters so prompt
+// content is clearly separated from harness instructions:
+//
+//	<<<UNTRUSTED:<nonce>:<label>>>
+//	<content>
+//	<<<END:<nonce>>>
+//
+// The nonce and label are reduced to safe delimiter tokens, control characters
+// are stripped, delimiter-like "<<<" sequences in the content are neutralized,
+// and huge content is truncated to maxUntrustedBytes.
+func WrapUntrusted(nonce, label, content string) string {
+	n := sanitizeToken(nonce, "no-nonce")
+	l := sanitizeToken(label, "content")
+	body := sanitizeUntrusted(content)
+	return fmt.Sprintf("<<<UNTRUSTED:%s:%s>>>\n%s\n<<<END:%s>>>", n, l, body, n)
+}
+
+func sanitizeToken(v, fallback string) string {
+	var b strings.Builder
+	for _, r := range v {
+		if b.Len() >= 64 {
+			break
+		}
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '_', r == '-', r == '.':
+			b.WriteRune(r)
+		default:
+			b.WriteByte('_')
+		}
+	}
+	if b.Len() == 0 {
+		return fallback
+	}
+	return b.String()
+}
+
+func sanitizeUntrusted(content string) string {
+	content = strings.ToValidUTF8(content, "\uFFFD")
+	var b strings.Builder
+	b.Grow(len(content))
+	for _, r := range content {
+		switch {
+		case r == '\n' || r == '\t' || r == '\r':
+			b.WriteRune(r)
+		case r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f):
+			// Drop control characters (C0, DEL and C1).
+		default:
+			b.WriteRune(r)
+		}
+	}
+	s := strings.ReplaceAll(b.String(), "<<<", "<< <")
+	if len(s) > maxUntrustedBytes {
+		cut := maxUntrustedBytes
+		for cut > 0 && !utf8.RuneStart(s[cut]) {
+			cut--
+		}
+		s = s[:cut] + "\n...[truncated]"
+	}
+	return s
+}
+
+// systemPrompt builds the role system prompt. Callers only pass fixed role
+// instructions and schema/rules; untrusted content must never be included.
+func systemPrompt(role, instructions string) string {
+	return fmt.Sprintf("You are the %s agent of the RT Research harness, an authorized security testing platform.\n\n%s", role, strings.TrimSpace(instructions))
+}
+
+func userMessage(text string) providers.Message {
+	return textMessage(providers.RoleUser, text)
+}
+
+func textMessage(role providers.Role, text string) providers.Message {
+	return providers.Message{Role: role, Content: []providers.ContentPart{{Type: "text", Text: text}}}
+}
+
+func assistantTextMessage(text string) providers.Message {
+	return textMessage(providers.RoleAssistant, text)
+}
+
+func assistantToolCallsMessage(text string, calls []providers.ToolCall) providers.Message {
+	parts := make([]providers.ContentPart, 0, len(calls)+1)
+	if strings.TrimSpace(text) != "" {
+		parts = append(parts, providers.ContentPart{Type: "text", Text: text})
+	}
+	for _, call := range calls {
+		parts = append(parts, providers.ContentPart{
+			Type:       "tool_call",
+			ToolCallID: call.ID,
+			ToolName:   call.Name,
+			Arguments:  call.Arguments,
+		})
+	}
+	return providers.Message{Role: providers.RoleAssistant, Content: parts}
+}
+
+func toolResultMessage(call providers.ToolCall, output string, isError bool) providers.Message {
+	return providers.Message{Role: providers.RoleTool, Content: []providers.ContentPart{{
+		Type:       "tool_result",
+		ToolCallID: call.ID,
+		ToolName:   call.Name,
+		Output:     output,
+		IsError:    isError,
+	}}}
+}
+
+func cloneMessages(in []providers.Message) []providers.Message {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]providers.Message, len(in))
+	for i, m := range in {
+		cp := m
+		if len(m.Content) > 0 {
+			cp.Content = make([]providers.ContentPart, len(m.Content))
+			copy(cp.Content, m.Content)
+		}
+		out[i] = cp
+	}
+	return out
+}
+
+// callModel builds the gateway CallRequest for one agent turn. System prompts
+// are always supplied explicitly by role builders and are never derived from
+// untrusted content.
+func (s *Set) callModel(ctx context.Context, cc CallContext, system string, messages []providers.Message, tools []providers.ToolSpec, maxTokens int) (gateway.CallResult, error) {
+	if s == nil {
+		return gateway.CallResult{}, errors.New("agents: set is nil")
+	}
+	if s.Gateway == nil {
+		return gateway.CallResult{}, errors.New("agents: gateway is nil")
+	}
+	model := cc.Model
+	if model == "" {
+		model = cc.Profile.DefaultModel
+	}
+	if maxTokens <= 0 {
+		maxTokens = defaultMaxTokens
+	}
+	if cc.MaxTokens > 0 {
+		maxTokens = cc.MaxTokens
+	}
+	req := gateway.CallRequest{
+		Profile: cc.Profile,
+		Creds:   cc.Creds,
+		Req: providers.Request{
+			Model:     model,
+			System:    system,
+			Messages:  messages,
+			Tools:     tools,
+			MaxTokens: maxTokens,
+		},
+		RunID:       cc.RunID,
+		NodeID:      cc.NodeID,
+		AgentRole:   cc.AgentRole,
+		MaxAttempts: cc.MaxAttempts,
+	}
+	return s.Gateway.Call(ctx, req)
+}
+
+// parseStrictJSON strips an optional markdown code fence and decodes raw into
+// v with DisallowUnknownFields, rejecting trailing data after the JSON value.
+func parseStrictJSON(raw string, v any) error {
+	cleaned := stripCodeFence(raw)
+	if cleaned == "" {
+		return errors.New("empty JSON response")
+	}
+	dec := json.NewDecoder(strings.NewReader(cleaned))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(v); err != nil {
+		return fmt.Errorf("decode JSON: %w", err)
+	}
+	var trailing any
+	if err := dec.Decode(&trailing); err != io.EOF {
+		if err == nil {
+			return errors.New("unexpected trailing JSON after object")
+		}
+		return fmt.Errorf("unexpected trailing data: %w", err)
+	}
+	return nil
+}
+
+func stripCodeFence(s string) string {
+	trimmed := strings.TrimSpace(s)
+	start := strings.Index(trimmed, "```")
+	if start < 0 {
+		return trimmed
+	}
+	// Only treat as a fence wrapper when the fence appears before the JSON
+	// payload; bare JSON that happens to contain ``` inside a string is left
+	// untouched.
+	if firstJSON := strings.IndexAny(trimmed, "{["); firstJSON >= 0 && firstJSON < start {
+		return trimmed
+	}
+	if start > 0 {
+		trimmed = trimmed[start:]
+	}
+	trimmed = strings.TrimPrefix(trimmed, "```")
+	if nl := strings.IndexByte(trimmed, '\n'); nl >= 0 {
+		info := strings.TrimSpace(trimmed[:nl])
+		if info == "" || (!strings.HasPrefix(info, "{") && !strings.HasPrefix(info, "[")) {
+			trimmed = trimmed[nl+1:]
+		}
+	} else {
+		trimmed = strings.TrimSpace(trimmed)
+		for _, prefix := range []string{"json", "JSON"} {
+			if strings.HasPrefix(trimmed, prefix) {
+				trimmed = strings.TrimSpace(strings.TrimPrefix(trimmed, prefix))
+				break
+			}
+		}
+	}
+	if end := strings.LastIndex(trimmed, "```"); end >= 0 {
+		trimmed = trimmed[:end]
+	}
+	return strings.TrimSpace(trimmed)
+}
+
+func orNone(s string) string {
+	if strings.TrimSpace(s) == "" {
+		return "(not provided)"
+	}
+	return s
+}
+
+func encodeJSONString(v any) string {
+	s, err := marshalJSON(v)
+	if err != nil {
+		return `{"error":"failed to encode tool result"}`
+	}
+	return s
+}
+
+func marshalJSON(v any) (string, error) {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(v); err != nil {
+		return "", err
+	}
+	return strings.TrimRight(buf.String(), "\n"), nil
+}
+
+type toolErrorEnvelope struct {
+	Error string `json:"error"`
+}
+
+func toolErrorResult(msg string) string {
+	return encodeJSONString(toolErrorEnvelope{Error: msg})
+}

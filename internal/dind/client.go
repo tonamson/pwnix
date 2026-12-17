@@ -1,0 +1,972 @@
+// Package dind is a narrow Docker Engine REST client built on the standard
+// net/http stack. It talks only to a remote Docker Engine API endpoint (the
+// compose "dind" service) and never to a host Docker socket.
+package dind
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/binary"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"path"
+	"strings"
+)
+
+const (
+	defaultDockerHost    = "tcp://dind:2375"
+	defaultDockerTCPPort = "2375"
+	contentTypeJSON      = "application/json"
+	contentTypeTar       = "application/x-tar"
+	maxErrorBody         = 4096
+	// DefaultLogLimitBytes bounds ContainerLogs output by default.
+	DefaultLogLimitBytes int64 = 1 << 20
+)
+
+var (
+	// ErrConflict is wrapped when Docker reports a 409 conflict (for example,
+	// creating a container whose name is already in use).
+	ErrConflict = errors.New("dind: conflict")
+	// ErrNotFound is wrapped when a requested Docker object does not exist.
+	ErrNotFound = errors.New("dind: not found")
+)
+
+// APIError reports a non-success HTTP response from the Docker Engine API.
+type APIError struct {
+	Method     string
+	Path       string
+	StatusCode int
+	Body       string
+}
+
+func (e *APIError) Error() string {
+	if e.Body != "" {
+		return fmt.Sprintf("dind: %s %s: status %d: %s", e.Method, e.Path, e.StatusCode, e.Body)
+	}
+	return fmt.Sprintf("dind: %s %s: status %d", e.Method, e.Path, e.StatusCode)
+}
+
+// Client is a minimal Docker Engine API client.
+type Client struct {
+	baseURL string
+	hc      *http.Client
+}
+
+// New creates a client for a Docker Engine base URL. http:// and https://
+// URLs are used as-is; tcp://host[:port] URLs are normalized to
+// http://host:port with port 2375 when omitted. unix:// and npipe:// endpoints
+// and other schemes are rejected. If hc is nil a default client is used.
+func New(baseURL string, hc *http.Client) (*Client, error) {
+	raw := strings.TrimSpace(baseURL)
+	if raw == "" {
+		return nil, errors.New("dind: base URL is required")
+	}
+	normalized, err := normalizeBaseURL(raw)
+	if err != nil {
+		return nil, err
+	}
+	if hc == nil {
+		hc = &http.Client{}
+	}
+	return &Client{
+		baseURL: strings.TrimRight(normalized, "/"),
+		hc:      hc,
+	}, nil
+}
+
+func normalizeBaseURL(raw string) (string, error) {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return "", fmt.Errorf("dind: parse base URL %q: %w", raw, err)
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "http", "https":
+		if u.Host == "" {
+			return "", fmt.Errorf("dind: base URL %q must include a host", raw)
+		}
+		return raw, nil
+	case "tcp":
+		if u.Hostname() == "" {
+			return "", fmt.Errorf("dind: base URL %q must include a host (tcp://host[:port])", raw)
+		}
+		if u.Path != "" && u.Path != "/" {
+			return "", fmt.Errorf("dind: base URL %q must not include a path", raw)
+		}
+		if u.RawQuery != "" || u.Fragment != "" {
+			return "", fmt.Errorf("dind: base URL %q must not include a query or fragment", raw)
+		}
+		port := u.Port()
+		if port == "" {
+			port = defaultDockerTCPPort
+		}
+		return "http://" + net.JoinHostPort(u.Hostname(), port), nil
+	default:
+		return "", fmt.Errorf("dind: unsupported base URL scheme %q: use tcp://, http://, or https://", u.Scheme)
+	}
+}
+
+// NewFromEnv creates a client from DOCKER_HOST (falling back to RT_DOCKER_HOST
+// and then tcp://dind:2375). It accepts tcp:// (normalized to http:// with
+// default port 2375 when omitted) as well as http:// and https://; unix:// and
+// npipe:// endpoints and other schemes are rejected.
+func NewFromEnv() (*Client, error) {
+	host := strings.TrimSpace(os.Getenv("DOCKER_HOST"))
+	if host == "" {
+		host = strings.TrimSpace(os.Getenv("RT_DOCKER_HOST"))
+	}
+	if host == "" {
+		host = defaultDockerHost
+	}
+	return New(host, nil)
+}
+
+func (c *Client) newRequest(ctx context.Context, method, path string, query url.Values, body io.Reader, contentType string) (*http.Request, error) {
+	target := c.baseURL + path
+	if len(query) > 0 {
+		target += "?" + query.Encode()
+	}
+	req, err := http.NewRequestWithContext(ctx, method, target, body)
+	if err != nil {
+		return nil, fmt.Errorf("dind: build %s %s request: %w", method, path, err)
+	}
+	if contentType != "" {
+		req.Header.Set("Content-Type", contentType)
+	}
+	return req, nil
+}
+
+func (c *Client) doRequest(ctx context.Context, method, path string, query url.Values, body io.Reader, contentType string) (*http.Response, error) {
+	req, err := c.newRequest(ctx, method, path, query, body, contentType)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := c.hc.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("dind: %s %s: %w", method, path, err)
+	}
+	return resp, nil
+}
+
+func drain(body io.ReadCloser) {
+	_, _ = io.Copy(io.Discard, io.LimitReader(body, maxErrorBody))
+}
+
+func apiError(resp *http.Response) error {
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrorBody))
+	apiErr := &APIError{
+		StatusCode: resp.StatusCode,
+		Body:       strings.TrimSpace(string(body)),
+	}
+	if resp.Request != nil {
+		apiErr.Method = resp.Request.Method
+		apiErr.Path = resp.Request.URL.RequestURI()
+	}
+	return apiErr
+}
+
+func isSuccess(status int) bool {
+	return status >= 200 && status < 300
+}
+
+func containerPath(id, suffix string) (string, error) {
+	if strings.TrimSpace(id) == "" {
+		return "", errors.New("dind: container id is required")
+	}
+	return "/containers/" + url.PathEscape(id) + suffix, nil
+}
+
+// Ping checks that the Docker Engine API is reachable.
+func (c *Client) Ping(ctx context.Context) error {
+	resp, err := c.doRequest(ctx, http.MethodGet, "/_ping", nil, nil, "")
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return apiError(resp)
+	}
+	drain(resp.Body)
+	return nil
+}
+
+// ImageInspect reports whether the image reference exists locally.
+func (c *Client) ImageInspect(ctx context.Context, ref string) (bool, error) {
+	if strings.TrimSpace(ref) == "" {
+		return false, errors.New("dind: image reference is required")
+	}
+	path := "/images/" + url.PathEscape(ref) + "/json"
+	resp, err := c.doRequest(ctx, http.MethodGet, path, nil, nil, "")
+	if err != nil {
+		return false, err
+	}
+	defer resp.Body.Close()
+	switch resp.StatusCode {
+	case http.StatusOK:
+		drain(resp.Body)
+		return true, nil
+	case http.StatusNotFound:
+		drain(resp.Body)
+		return false, nil
+	default:
+		return false, apiError(resp)
+	}
+}
+
+// ImageID returns the Docker image ID (sha256:...) for an existing image.
+func (c *Client) ImageID(ctx context.Context, ref string) (string, error) {
+	if strings.TrimSpace(ref) == "" {
+		return "", errors.New("dind: image reference is required")
+	}
+	path := "/images/" + url.PathEscape(ref) + "/json"
+	resp, err := c.doRequest(ctx, http.MethodGet, path, nil, nil, "")
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	switch resp.StatusCode {
+	case http.StatusOK:
+	case http.StatusNotFound:
+		return "", fmt.Errorf("%w: image %q", ErrNotFound, ref)
+	default:
+		return "", apiError(resp)
+	}
+	var out struct {
+		ID string `json:"Id"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		return "", fmt.Errorf("dind: decode image inspect %q response: %w", ref, err)
+	}
+	if out.ID == "" {
+		return "", fmt.Errorf("dind: image inspect %q response missing Id", ref)
+	}
+	return out.ID, nil
+}
+
+func splitImageRef(ref string) (fromImage, tag string) {
+	if strings.Contains(ref, "@") {
+		return ref, ""
+	}
+	lastSlash := strings.LastIndex(ref, "/")
+	lastColon := strings.LastIndex(ref, ":")
+	if lastColon > lastSlash {
+		return ref[:lastColon], ref[lastColon+1:]
+	}
+	return ref, "latest"
+}
+
+// PullImage pulls an image from its registry and consumes the progress stream,
+// returning an error if the stream reports an engine error.
+func (c *Client) PullImage(ctx context.Context, ref string) error {
+	if strings.TrimSpace(ref) == "" {
+		return errors.New("dind: image reference is required")
+	}
+	fromImage, tag := splitImageRef(ref)
+	query := url.Values{"fromImage": {fromImage}}
+	if tag != "" {
+		query.Set("tag", tag)
+	}
+	resp, err := c.doRequest(ctx, http.MethodPost, "/images/create", query, nil, "")
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if !isSuccess(resp.StatusCode) {
+		return apiError(resp)
+	}
+	return consumeJSONStream(resp.Body)
+}
+
+// BuildImage builds an image from a tar build context stream. The Docker
+// progress stream is consumed and any stream error is returned.
+func (c *Client) BuildImage(ctx context.Context, contextTar io.Reader, tag string) error {
+	if strings.TrimSpace(tag) == "" {
+		return errors.New("dind: build tag is required")
+	}
+	if contextTar == nil {
+		return errors.New("dind: build context is required")
+	}
+	query := url.Values{"t": {tag}}
+	resp, err := c.doRequest(ctx, http.MethodPost, "/build", query, contextTar, contentTypeTar)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if !isSuccess(resp.StatusCode) {
+		return apiError(resp)
+	}
+	return consumeJSONStream(resp.Body)
+}
+
+func consumeJSONStream(r io.Reader) error {
+	dec := json.NewDecoder(r)
+	for {
+		var msg struct {
+			Stream      string `json:"stream"`
+			Status      string `json:"status"`
+			Error       string `json:"error"`
+			ErrorDetail *struct {
+				Message string `json:"message"`
+			} `json:"errorDetail"`
+		}
+		if err := dec.Decode(&msg); err != nil {
+			if errors.Is(err, io.EOF) {
+				return nil
+			}
+			return fmt.Errorf("dind: decode engine event stream: %w", err)
+		}
+		if msg.ErrorDetail != nil && strings.TrimSpace(msg.ErrorDetail.Message) != "" {
+			return fmt.Errorf("dind: engine error: %s", strings.TrimSpace(msg.ErrorDetail.Message))
+		}
+		if strings.TrimSpace(msg.Error) != "" {
+			return fmt.Errorf("dind: engine error: %s", strings.TrimSpace(msg.Error))
+		}
+	}
+}
+
+// NetworkInspect reports whether the named Docker network exists.
+func (c *Client) NetworkInspect(ctx context.Context, name string) (bool, error) {
+	if strings.TrimSpace(name) == "" {
+		return false, errors.New("dind: network name is required")
+	}
+	path := "/networks/" + url.PathEscape(name)
+	resp, err := c.doRequest(ctx, http.MethodGet, path, nil, nil, "")
+	if err != nil {
+		return false, err
+	}
+	defer resp.Body.Close()
+	switch resp.StatusCode {
+	case http.StatusOK:
+		drain(resp.Body)
+		return true, nil
+	case http.StatusNotFound:
+		drain(resp.Body)
+		return false, nil
+	default:
+		return false, apiError(resp)
+	}
+}
+
+type networkCreateRequest struct {
+	Name     string            `json:"Name"`
+	Driver   string            `json:"Driver"`
+	Internal bool              `json:"Internal"`
+	Labels   map[string]string `json:"Labels,omitempty"`
+	IPAM     *networkIPAM      `json:"IPAM,omitempty"`
+}
+
+type networkIPAM struct {
+	Driver string            `json:"Driver,omitempty"`
+	Config []networkIPAMConf `json:"Config,omitempty"`
+}
+
+type networkIPAMConf struct {
+	Subnet string `json:"Subnet"`
+}
+
+// NetworkCreate creates a bridge network and returns its ID. When subnet is
+// non-empty an IPAM config with that subnet is attached.
+func (c *Client) NetworkCreate(ctx context.Context, name string, internal bool, subnet string, labels map[string]string) (string, error) {
+	if strings.TrimSpace(name) == "" {
+		return "", errors.New("dind: network name is required")
+	}
+	payload := networkCreateRequest{
+		Name:     name,
+		Driver:   "bridge",
+		Internal: internal,
+		Labels:   labels,
+	}
+	if strings.TrimSpace(subnet) != "" {
+		payload.IPAM = &networkIPAM{
+			Driver: "default",
+			Config: []networkIPAMConf{{Subnet: subnet}},
+		}
+	}
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return "", fmt.Errorf("dind: encode network create request: %w", err)
+	}
+	resp, err := c.doRequest(ctx, http.MethodPost, "/networks/create", nil, bytes.NewReader(body), contentTypeJSON)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	if !isSuccess(resp.StatusCode) {
+		return "", apiError(resp)
+	}
+	var out struct {
+		ID string `json:"Id"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		return "", fmt.Errorf("dind: decode network create response: %w", err)
+	}
+	if out.ID == "" {
+		return "", errors.New("dind: network create response missing Id")
+	}
+	return out.ID, nil
+}
+
+// NetworkRemove removes a Docker network.
+func (c *Client) NetworkRemove(ctx context.Context, name string) error {
+	if strings.TrimSpace(name) == "" {
+		return errors.New("dind: network name is required")
+	}
+	path := "/networks/" + url.PathEscape(name)
+	resp, err := c.doRequest(ctx, http.MethodDelete, path, nil, nil, "")
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if !isSuccess(resp.StatusCode) {
+		return apiError(resp)
+	}
+	drain(resp.Body)
+	return nil
+}
+
+type networkConnectRequest struct {
+	Container      string                 `json:"Container"`
+	EndpointConfig *networkEndpointConfig `json:"EndpointConfig,omitempty"`
+}
+
+type networkEndpointConfig struct {
+	Aliases []string `json:"Aliases,omitempty"`
+}
+
+// NetworkConnect connects a container to a Docker network, optionally with
+// network aliases.
+func (c *Client) NetworkConnect(ctx context.Context, network, containerID string, aliases []string) error {
+	if strings.TrimSpace(network) == "" {
+		return errors.New("dind: network name is required")
+	}
+	if strings.TrimSpace(containerID) == "" {
+		return errors.New("dind: container id is required")
+	}
+	payload := networkConnectRequest{Container: containerID}
+	if len(aliases) > 0 {
+		payload.EndpointConfig = &networkEndpointConfig{Aliases: aliases}
+	}
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return fmt.Errorf("dind: encode network connect request: %w", err)
+	}
+	path := "/networks/" + url.PathEscape(network) + "/connect"
+	resp, err := c.doRequest(ctx, http.MethodPost, path, nil, bytes.NewReader(body), contentTypeJSON)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if !isSuccess(resp.StatusCode) {
+		return apiError(resp)
+	}
+	drain(resp.Body)
+	return nil
+}
+
+// PortBinding publishes a container port onto the Docker host interface.
+type PortBinding struct {
+	HostIP   string
+	HostPort string
+}
+
+// Mount describes an anonymous volume or tmpfs mount. Bind mounts are not
+// supported; Mount has no host source field.
+type Mount struct {
+	Type     string `json:"Type"`
+	Target   string `json:"Target"`
+	ReadOnly bool   `json:"ReadOnly,omitempty"`
+}
+
+// LogConfig configures the container log driver and its options.
+type LogConfig struct {
+	Type   string            `json:"Type,omitempty"`
+	Config map[string]string `json:"Config,omitempty"`
+}
+
+// ContainerSpec describes a container to create. There is intentionally no
+// field for host bind mounts. Mounts may only use anonymous volumes or tmpfs,
+// and NetworkStaticIP assigns a fixed address on NetworkMode.
+type ContainerSpec struct {
+	Image           string
+	Cmd             []string
+	Env             []string
+	User            string
+	WorkingDir      string
+	Entrypoint      []string
+	ExposedPorts    map[string]struct{}
+	ReadOnlyRootfs  bool
+	Tmpfs           map[string]string
+	Mounts          []Mount
+	LogConfig       *LogConfig
+	NetworkStaticIP string
+	Memory          int64
+	PidsLimit       *int64
+	NanoCPUs        int64
+	CapDrop         []string
+	SecurityOpt     []string
+	NetworkMode     string
+	PortBindings    map[string][]PortBinding
+	AutoRemove      bool
+}
+
+type containerCreateRequest struct {
+	Image            string              `json:"Image"`
+	Cmd              []string            `json:"Cmd,omitempty"`
+	Env              []string            `json:"Env,omitempty"`
+	User             string              `json:"User,omitempty"`
+	WorkingDir       string              `json:"WorkingDir,omitempty"`
+	Entrypoint       []string            `json:"Entrypoint,omitempty"`
+	ExposedPorts     map[string]struct{} `json:"ExposedPorts,omitempty"`
+	HostConfig       hostConfig          `json:"HostConfig"`
+	NetworkingConfig *networkingConfig   `json:"NetworkingConfig,omitempty"`
+}
+
+type hostConfig struct {
+	ReadonlyRootfs bool                     `json:"ReadonlyRootfs"`
+	Tmpfs          map[string]string        `json:"Tmpfs,omitempty"`
+	Mounts         []Mount                  `json:"Mounts,omitempty"`
+	LogConfig      *LogConfig               `json:"LogConfig,omitempty"`
+	Memory         int64                    `json:"Memory,omitempty"`
+	PidsLimit      *int64                   `json:"PidsLimit,omitempty"`
+	NanoCpus       int64                    `json:"NanoCpus,omitempty"`
+	CapDrop        []string                 `json:"CapDrop,omitempty"`
+	SecurityOpt    []string                 `json:"SecurityOpt,omitempty"`
+	NetworkMode    string                   `json:"NetworkMode,omitempty"`
+	PortBindings   map[string][]portBinding `json:"PortBindings,omitempty"`
+	AutoRemove     bool                     `json:"AutoRemove"`
+}
+
+type networkingConfig struct {
+	EndpointsConfig map[string]endpointSettings `json:"EndpointsConfig,omitempty"`
+}
+
+type endpointSettings struct {
+	IPAMConfig *endpointIPAMConfig `json:"IPAMConfig,omitempty"`
+}
+
+type endpointIPAMConfig struct {
+	IPv4Address string `json:"IPv4Address,omitempty"`
+}
+
+type portBinding struct {
+	HostIP   string `json:"HostIp,omitempty"`
+	HostPort string `json:"HostPort,omitempty"`
+}
+
+func validateContainerSpec(spec ContainerSpec) error {
+	for _, m := range spec.Mounts {
+		switch strings.ToLower(strings.TrimSpace(m.Type)) {
+		case "volume", "tmpfs":
+		case "bind":
+			return errors.New("dind: bind mounts are not supported")
+		default:
+			return fmt.Errorf("dind: unsupported mount type %q", m.Type)
+		}
+		if strings.TrimSpace(m.Target) == "" || !strings.HasPrefix(m.Target, "/") {
+			return fmt.Errorf("dind: mount target %q must be an absolute path", m.Target)
+		}
+		if path.Clean(m.Target) != m.Target || m.Target == "/" {
+			return fmt.Errorf("dind: mount target %q must be a clean non-root path", m.Target)
+		}
+	}
+	if spec.NetworkStaticIP != "" {
+		if strings.TrimSpace(spec.NetworkMode) == "" {
+			return errors.New("dind: network static IP requires a network mode")
+		}
+		if net.ParseIP(spec.NetworkStaticIP) == nil {
+			return fmt.Errorf("dind: invalid network static IP %q", spec.NetworkStaticIP)
+		}
+	}
+	return nil
+}
+
+func containerCreatePayload(spec ContainerSpec) containerCreateRequest {
+	payload := containerCreateRequest{
+		Image:        spec.Image,
+		Cmd:          spec.Cmd,
+		Env:          spec.Env,
+		User:         spec.User,
+		WorkingDir:   spec.WorkingDir,
+		Entrypoint:   spec.Entrypoint,
+		ExposedPorts: spec.ExposedPorts,
+		HostConfig: hostConfig{
+			ReadonlyRootfs: spec.ReadOnlyRootfs,
+			Tmpfs:          spec.Tmpfs,
+			Memory:         spec.Memory,
+			NanoCpus:       spec.NanoCPUs,
+			CapDrop:        spec.CapDrop,
+			SecurityOpt:    spec.SecurityOpt,
+			NetworkMode:    spec.NetworkMode,
+			AutoRemove:     spec.AutoRemove,
+		},
+	}
+	if len(spec.Mounts) > 0 {
+		payload.HostConfig.Mounts = append([]Mount(nil), spec.Mounts...)
+	}
+	if spec.LogConfig != nil {
+		lc := LogConfig{Type: spec.LogConfig.Type}
+		if spec.LogConfig.Config != nil {
+			lc.Config = make(map[string]string, len(spec.LogConfig.Config))
+			for k, v := range spec.LogConfig.Config {
+				lc.Config[k] = v
+			}
+		}
+		payload.HostConfig.LogConfig = &lc
+	}
+	if spec.NetworkStaticIP != "" {
+		payload.NetworkingConfig = &networkingConfig{
+			EndpointsConfig: map[string]endpointSettings{
+				spec.NetworkMode: {
+					IPAMConfig: &endpointIPAMConfig{IPv4Address: spec.NetworkStaticIP},
+				},
+			},
+		}
+	}
+	if spec.PidsLimit != nil {
+		pids := *spec.PidsLimit
+		payload.HostConfig.PidsLimit = &pids
+	}
+	if len(spec.PortBindings) > 0 {
+		payload.HostConfig.PortBindings = make(map[string][]portBinding, len(spec.PortBindings))
+		for port, bindings := range spec.PortBindings {
+			out := make([]portBinding, 0, len(bindings))
+			for _, b := range bindings {
+				out = append(out, portBinding{HostIP: b.HostIP, HostPort: b.HostPort})
+			}
+			payload.HostConfig.PortBindings[port] = out
+		}
+	}
+	return payload
+}
+
+// ContainerCreate creates a container and returns its ID. A 409 conflict error
+// wraps ErrConflict.
+func (c *Client) ContainerCreate(ctx context.Context, name string, spec ContainerSpec) (string, error) {
+	if strings.TrimSpace(spec.Image) == "" {
+		return "", errors.New("dind: container image is required")
+	}
+	if err := validateContainerSpec(spec); err != nil {
+		return "", err
+	}
+	query := url.Values{}
+	if strings.TrimSpace(name) != "" {
+		query.Set("name", name)
+	}
+	body, err := json.Marshal(containerCreatePayload(spec))
+	if err != nil {
+		return "", fmt.Errorf("dind: encode container create request: %w", err)
+	}
+	resp, err := c.doRequest(ctx, http.MethodPost, "/containers/create", query, bytes.NewReader(body), contentTypeJSON)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusConflict {
+		apiErr := apiError(resp)
+		return "", fmt.Errorf("%w: create container %q: %w", ErrConflict, name, apiErr)
+	}
+	if !isSuccess(resp.StatusCode) {
+		return "", apiError(resp)
+	}
+	var out struct {
+		ID string `json:"Id"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		return "", fmt.Errorf("dind: decode container create response: %w", err)
+	}
+	if out.ID == "" {
+		return "", errors.New("dind: container create response missing Id")
+	}
+	return out.ID, nil
+}
+
+// ContainerStart starts a created container. Docker's 204 and 304 responses are
+// treated as success.
+func (c *Client) ContainerStart(ctx context.Context, id string) error {
+	path, err := containerPath(id, "/start")
+	if err != nil {
+		return err
+	}
+	resp, err := c.doRequest(ctx, http.MethodPost, path, nil, nil, "")
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if isSuccess(resp.StatusCode) || resp.StatusCode == http.StatusNotModified {
+		drain(resp.Body)
+		return nil
+	}
+	return apiError(resp)
+}
+
+// ContainerWait waits for the container to stop and returns its exit status.
+func (c *Client) ContainerWait(ctx context.Context, id string) (int, error) {
+	path, err := containerPath(id, "/wait")
+	if err != nil {
+		return 0, err
+	}
+	query := url.Values{"condition": {"not-running"}}
+	resp, err := c.doRequest(ctx, http.MethodPost, path, query, nil, "")
+	if err != nil {
+		return 0, err
+	}
+	defer resp.Body.Close()
+	if !isSuccess(resp.StatusCode) {
+		return 0, apiError(resp)
+	}
+	var out struct {
+		StatusCode int `json:"StatusCode"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		return 0, fmt.Errorf("dind: decode container wait response: %w", err)
+	}
+	return out.StatusCode, nil
+}
+
+// ContainerLogs fetches a container's logs and demultiplexes Docker's
+// multiplexed stream format into stdout and stderr, bounded by
+// DefaultLogLimitBytes. A non-multiplexed payload is returned as stdout.
+func (c *Client) ContainerLogs(ctx context.Context, id string) (stdout, stderr []byte, err error) {
+	stdout, stderr, _, err = c.ContainerLogsLimited(ctx, id, DefaultLogLimitBytes)
+	return stdout, stderr, err
+}
+
+func validLogHeader(header []byte) bool {
+	if len(header) < 8 {
+		return false
+	}
+	if header[0] != 1 && header[0] != 2 {
+		return false
+	}
+	return header[1] == 0 && header[2] == 0 && header[3] == 0
+}
+
+func readBoundedRaw(r io.Reader, maxBytes int64) (stdout []byte, truncated bool, err error) {
+	data, err := io.ReadAll(io.LimitReader(r, maxBytes+1))
+	if err != nil {
+		return nil, false, fmt.Errorf("dind: read container logs: %w", err)
+	}
+	if int64(len(data)) > maxBytes {
+		return data[:maxBytes], true, nil
+	}
+	if len(data) == 0 {
+		return nil, false, nil
+	}
+	return data, false, nil
+}
+
+// ContainerLogsLimited fetches a container's logs while bounding captured
+// output to maxBytes across stdout and stderr. Multiplexed frames are decoded
+// incrementally so a large declared frame size never causes an unbounded
+// allocation. A non-multiplexed payload is returned as stdout. truncated is
+// true when output was cut off or more output remained after maxBytes.
+func (c *Client) ContainerLogsLimited(ctx context.Context, id string, maxBytes int64) (stdout, stderr []byte, truncated bool, err error) {
+	path, err := containerPath(id, "/logs")
+	if err != nil {
+		return nil, nil, false, err
+	}
+	if maxBytes <= 0 {
+		maxBytes = DefaultLogLimitBytes
+	}
+	resp, err := c.doRequest(ctx, http.MethodGet, path+"?stdout=1&stderr=1&follow=0", nil, nil, "")
+	if err != nil {
+		return nil, nil, false, err
+	}
+	defer resp.Body.Close()
+	if !isSuccess(resp.StatusCode) {
+		return nil, nil, false, apiError(resp)
+	}
+
+	br := bufio.NewReaderSize(resp.Body, 32*1024)
+	header, peekErr := br.Peek(8)
+	if peekErr != nil || !validLogHeader(header) {
+		stdout, truncated, err = readBoundedRaw(br, maxBytes)
+		return stdout, nil, truncated, err
+	}
+
+	budget := maxBytes
+	var chunk [32 * 1024]byte
+frames:
+	for {
+		var h [8]byte
+		if _, err := io.ReadFull(br, h[:]); err != nil {
+			if err == io.EOF {
+				break
+			}
+			if err == io.ErrUnexpectedEOF {
+				truncated = true
+				break
+			}
+			return nil, nil, truncated, fmt.Errorf("dind: read container logs: %w", err)
+		}
+		if !validLogHeader(h[:]) {
+			return nil, nil, truncated, errors.New("dind: malformed container log stream")
+		}
+		size := int64(binary.BigEndian.Uint32(h[4:8]))
+		if size == 0 {
+			continue
+		}
+		if budget == 0 {
+			truncated = true
+			break frames
+		}
+		captureLeft := size
+		if captureLeft > budget {
+			captureLeft = budget
+		}
+		remaining := size
+		for remaining > 0 {
+			if captureLeft == 0 {
+				truncated = true
+				break frames
+			}
+			readLen := remaining
+			if readLen > int64(len(chunk)) {
+				readLen = int64(len(chunk))
+			}
+			n, readErr := io.ReadFull(br, chunk[:readLen])
+			if n > 0 {
+				capture := int64(n)
+				discarded := false
+				if capture > captureLeft {
+					capture = captureLeft
+					discarded = true
+				}
+				if capture > 0 {
+					if h[0] == 1 {
+						stdout = append(stdout, chunk[:capture]...)
+					} else {
+						stderr = append(stderr, chunk[:capture]...)
+					}
+					budget -= capture
+					captureLeft -= capture
+				}
+				remaining -= int64(n)
+				if discarded {
+					truncated = true
+					break frames
+				}
+			}
+			if readErr != nil {
+				if readErr == io.EOF || readErr == io.ErrUnexpectedEOF {
+					truncated = true
+					break frames
+				}
+				return nil, nil, truncated, fmt.Errorf("dind: read container logs: %w", readErr)
+			}
+		}
+	}
+	return stdout, stderr, truncated, nil
+}
+
+// demuxLogs decodes Docker's 8-byte multiplexed stream header
+// [streamType, 0, 0, 0, size uint32 big-endian] followed by the payload.
+// It reports multiplexed=false when the payload is not a complete valid
+// multiplexed stream so callers can fall back to raw output.
+func demuxLogs(data []byte) (stdout, stderr []byte, multiplexed bool) {
+	if len(data) == 0 {
+		return nil, nil, true
+	}
+	// First pass: validate the whole payload as a sequence of frames.
+	offset := 0
+	for offset < len(data) {
+		if len(data)-offset < 8 {
+			return nil, nil, false
+		}
+		header := data[offset : offset+8]
+		streamType := header[0]
+		if (streamType != 1 && streamType != 2) || header[1] != 0 || header[2] != 0 || header[3] != 0 {
+			return nil, nil, false
+		}
+		size := uint64(binary.BigEndian.Uint32(header[4:8]))
+		remaining := uint64(len(data) - offset - 8)
+		if size > remaining {
+			return nil, nil, false
+		}
+		offset += 8 + int(size)
+	}
+	// Second pass: copy stdout/stderr payloads.
+	offset = 0
+	for offset < len(data) {
+		streamType := data[offset]
+		size := int(binary.BigEndian.Uint32(data[offset+4 : offset+8]))
+		payload := data[offset+8 : offset+8+size]
+		if streamType == 1 {
+			stdout = append(stdout, payload...)
+		} else {
+			stderr = append(stderr, payload...)
+		}
+		offset += 8 + size
+	}
+	return stdout, stderr, true
+}
+
+// ContainerKill sends SIGKILL to a container. 404 and 409 responses are treated
+// as success because the container is already gone or not running.
+func (c *Client) ContainerKill(ctx context.Context, id string) error {
+	path, err := containerPath(id, "/kill")
+	if err != nil {
+		return err
+	}
+	resp, err := c.doRequest(ctx, http.MethodPost, path, nil, nil, "")
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if isSuccess(resp.StatusCode) || resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusConflict {
+		drain(resp.Body)
+		return nil
+	}
+	return apiError(resp)
+}
+
+// ContainerRemove removes a container. When force is true Docker is asked to
+// kill it first. A 404 response is treated as success.
+func (c *Client) ContainerRemove(ctx context.Context, id string, force bool) error {
+	path, err := containerPath(id, "")
+	if err != nil {
+		return err
+	}
+	query := url.Values{}
+	if force {
+		query.Set("force", "1")
+	}
+	resp, err := c.doRequest(ctx, http.MethodDelete, path, query, nil, "")
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if isSuccess(resp.StatusCode) || resp.StatusCode == http.StatusNotFound {
+		drain(resp.Body)
+		return nil
+	}
+	return apiError(resp)
+}
+
+// ContainerPutArchive copies a tar archive into a container filesystem path.
+func (c *Client) ContainerPutArchive(ctx context.Context, id, path string, tarBytes []byte) error {
+	if strings.TrimSpace(path) == "" {
+		return errors.New("dind: archive path is required")
+	}
+	endpointPath, err := containerPath(id, "/archive")
+	if err != nil {
+		return err
+	}
+	query := url.Values{"path": {path}}
+	resp, err := c.doRequest(ctx, http.MethodPut, endpointPath, query, bytes.NewReader(tarBytes), contentTypeTar)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if !isSuccess(resp.StatusCode) {
+		return apiError(resp)
+	}
+	drain(resp.Body)
+	return nil
+}

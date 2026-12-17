@@ -15,6 +15,8 @@ type Config struct {
 	HTTPAddr      string
 	LogLevel      string
 	WorkerID      string
+	DockerHost    string
+	AssetsDir     string
 }
 
 func Load() (Config, error) {
@@ -38,6 +40,8 @@ func Load() (Config, error) {
 		HTTPAddr:      envOr("RT_HTTP_ADDR", "127.0.0.1:8787"),
 		LogLevel:      envOr("RT_LOG_LEVEL", "info"),
 		WorkerID:      envOr("RT_WORKER_ID", defaultWorkerID()),
+		DockerHost:    envOr("RT_DOCKER_HOST", "tcp://dind:2375"),
+		AssetsDir:     envOr("RT_ASSETS_DIR", "/opt/rt-assets"),
 	}, nil
 }
 

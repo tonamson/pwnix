@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"embed"
 	"fmt"
+	"sync"
 	"time"
 
 	"github.com/pressly/goose/v3"
@@ -16,7 +17,13 @@ var migrationsFS embed.FS
 
 const timeLayout = "2006-01-02T15:04:05.000000000Z"
 
-type Store struct{ db *sql.DB }
+type Store struct {
+	db *sql.DB
+	// eventMu serializes in-process hash-chain appends so concurrent callers
+	// observe a single linear chain (cross-process safety comes from the
+	// BEGIN IMMEDIATE transaction in AppendEvent).
+	eventMu sync.Mutex
+}
 
 func Open(ctx context.Context, path string) (*Store, error) {
 	dsn := fmt.Sprintf("file:%s?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)", path)
@@ -48,6 +55,9 @@ func (s *Store) DB() *sql.DB  { return s.db }
 func formatTime(t time.Time) string { return t.UTC().Format(timeLayout) }
 
 func parseTime(v string) time.Time {
-	t, _ := time.Parse(timeLayout, v)
+	t, err := time.Parse(timeLayout, v)
+	if err != nil || t.IsZero() {
+		return time.Time{}
+	}
 	return t
 }

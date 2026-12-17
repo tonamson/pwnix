@@ -1,0 +1,176 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+
+	"rtresearch/internal/api"
+	"rtresearch/internal/config"
+	"rtresearch/internal/domain"
+	"rtresearch/internal/queue"
+	"rtresearch/internal/secrets"
+	"rtresearch/internal/store"
+)
+
+func TestBuildAPIDepsWiresArtifactStore(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	cfg := config.Config{DataDir: dir}
+	st, err := store.Open(ctx, filepath.Join(dir, "rt.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, st.Close()) })
+	sealer, err := secrets.New(bytes.Repeat([]byte{9}, 32))
+	require.NoError(t, err)
+
+	const token = "wiring-test-token"
+	deps := buildAPIDeps(cfg, st, sealer, token)
+	require.NotNil(t, deps.Artifacts)
+	require.NotNil(t, deps.Engine)
+	require.Same(t, st, deps.Artifacts.Records)
+	require.Equal(t, filepath.Join(dir, "artifacts"), deps.Artifacts.Dir)
+
+	rec, err := deps.Artifacts.Put(ctx, "run-wire", "wiring-test", domain.ArtifactUntrusted, "text/plain", []byte("wired artifact"))
+	require.NoError(t, err)
+	require.True(t, strings.HasPrefix(rec.Path, filepath.Join(dir, "artifacts")+string(filepath.Separator)))
+	require.DirExists(t, filepath.Join(dir, "artifacts"))
+
+	ts := httptest.NewServer(api.New(deps).Handler())
+	t.Cleanup(ts.Close)
+	req, err := http.NewRequest(http.MethodGet, ts.URL+"/api/v1/artifacts/"+rec.ID+"/content", nil)
+	require.NoError(t, err)
+	req.Header.Set("Authorization", "Bearer "+token)
+	resp, err := http.DefaultClient.Do(req)
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	require.NoError(t, err)
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(body))
+	require.Equal(t, "text/plain; charset=utf-8", resp.Header.Get("Content-Type"))
+	require.Equal(t, "wired artifact", string(body))
+
+	// Sanity: the artifact directory is inside the configured data dir.
+	info, err := os.Stat(filepath.Join(dir, "artifacts"))
+	require.NoError(t, err)
+	require.True(t, info.IsDir())
+}
+
+func TestBuildAPIDepsWiresEngineRunControl(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	cfg := config.Config{DataDir: dir}
+	st, err := store.Open(ctx, filepath.Join(dir, "rt.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, st.Close()) })
+	sealer, err := secrets.New(bytes.Repeat([]byte{9}, 32))
+	require.NoError(t, err)
+	const token = "wiring-engine-token"
+
+	now := time.Now().UTC()
+	engagement := domain.Engagement{
+		ID: "eng-wired", Name: "Wired engagement", Status: domain.EngagementActive,
+		ValidFrom: now.Add(-time.Hour), ValidTo: now.Add(time.Hour), CreatedAt: now, UpdatedAt: now,
+	}
+	require.NoError(t, st.CreateEngagement(ctx, engagement))
+
+	deps := buildAPIDeps(cfg, st, sealer, token)
+	require.NotNil(t, deps.Engine)
+	ts := httptest.NewServer(api.New(deps).Handler())
+	t.Cleanup(ts.Close)
+
+	body := strings.NewReader(`{"goal":"wired run"}`)
+	req, err := http.NewRequest(http.MethodPost, ts.URL+"/api/v1/engagements/"+engagement.ID+"/runs", body)
+	require.NoError(t, err)
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	data, err := io.ReadAll(resp.Body)
+	require.NoError(t, err)
+	require.Equal(t, http.StatusCreated, resp.StatusCode, string(data))
+
+	var created map[string]any
+	require.NoError(t, json.Unmarshal(data, &created))
+	runID, _ := created["id"].(string)
+	require.NotEmpty(t, runID)
+	require.Equal(t, "queued", created["status"])
+	require.Equal(t, engagement.ID, created["engagement_id"])
+	stored, err := st.GetRun(ctx, runID)
+	require.NoError(t, err)
+	require.Equal(t, domain.RunQueued, stored.Status)
+
+	// The real SQLite queue behind the wired engine received the run job.
+	q := queue.NewSQLite(st.DB())
+	job, err := q.Claim(ctx, "wiring-test", time.Minute)
+	require.NoError(t, err)
+	require.NotNil(t, job)
+	require.Equal(t, "run", job.Kind)
+	var payload map[string]string
+	require.NoError(t, json.Unmarshal(job.Payload, &payload))
+	require.Equal(t, runID, payload["run_id"])
+	require.Equal(t, engagement.ID, payload["engagement_id"])
+}
+
+func TestHTTPServerShutdownCancelsActiveSSEStream(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	cfg := config.Config{DataDir: dir}
+	st, err := store.Open(ctx, filepath.Join(dir, "rt.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, st.Close()) })
+	sealer, err := secrets.New(bytes.Repeat([]byte{9}, 32))
+	require.NoError(t, err)
+	const token = "shutdown-sse-token"
+	deps := buildAPIDeps(cfg, st, sealer, token)
+
+	now := time.Now().UTC()
+	require.NoError(t, st.CreateEngagement(ctx, domain.Engagement{
+		ID: "eng-sse", Name: "SSE shutdown engagement", Status: domain.EngagementActive,
+		ValidFrom: now.Add(-time.Hour), ValidTo: now.Add(time.Hour), CreatedAt: now, UpdatedAt: now,
+	}))
+	require.NoError(t, st.CreateRun(ctx, domain.Run{
+		ID: "run-sse", EngagementID: "eng-sse", Goal: "stream until shutdown",
+		Origin: domain.OriginAPI, Status: domain.RunQueued, ModelRoutingJSON: "{}", CreatedAt: now,
+	}))
+
+	baseCtx, cancelBase := context.WithCancel(context.Background())
+	srv := newHTTPServer("127.0.0.1:0", api.New(deps).Handler(), baseCtx, cancelBase)
+	ln, err := net.Listen("tcp", srv.Addr)
+	require.NoError(t, err)
+	serveErr := make(chan error, 1)
+	go func() { serveErr <- srv.Serve(ln) }()
+	t.Cleanup(cancelBase)
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+ln.Addr().String()+"/api/v1/runs/run-sse/events", nil)
+	require.NoError(t, err)
+	req.Header.Set("Authorization", "Bearer "+token)
+	resp, err := http.DefaultClient.Do(req)
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	require.Equal(t, "text/event-stream", resp.Header.Get("Content-Type"))
+
+	shutdownCtx, cancelShutdown := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancelShutdown()
+	start := time.Now()
+	require.NoError(t, srv.Shutdown(shutdownCtx), "shutdown should return promptly with an active SSE client")
+	require.Less(t, time.Since(start), time.Second, "Shutdown must cancel the SSE stream context instead of waiting for the deadline")
+	select {
+	case err := <-serveErr:
+		require.ErrorIs(t, err, http.ErrServerClosed)
+	case <-time.After(time.Second):
+		t.Fatal("Serve did not return after Shutdown")
+	}
+}

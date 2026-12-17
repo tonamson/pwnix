@@ -37,6 +37,39 @@ func TestInsertAndAggregateUsage(t *testing.T) {
 	require.Equal(t, "analyst", agg[0].AgentRole)
 }
 
+func TestSumUsageTokensByRun(t *testing.T) {
+	ctx := context.Background()
+	st := newTestStore(t)
+	now := time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC)
+
+	total, err := st.SumUsageTokensByRun(ctx, "run-1")
+	require.NoError(t, err)
+	require.EqualValues(t, 0, total)
+
+	rows := []domain.UsageRecord{
+		{RunID: "run-1", AgentRole: "planner", ProviderProfileID: "p1", Protocol: domain.ProtocolOpenAIChat, Model: "m1", InputTokens: 90, OutputTokens: 30, TotalTokens: 120, CreatedAt: now},
+		{RunID: "run-1", AgentRole: "recon", ProviderProfileID: "p1", Protocol: domain.ProtocolOpenAIChat, Model: "m1", InputTokens: 10, OutputTokens: 5, TotalTokens: 15, CreatedAt: now.Add(time.Minute)},
+		{RunID: "run-2", AgentRole: "recon", ProviderProfileID: "p1", Protocol: domain.ProtocolOpenAIChat, Model: "m1", InputTokens: 50, OutputTokens: 20, TotalTokens: 70, CreatedAt: now},
+		{AgentRole: "supervisor", ProviderProfileID: "p1", Protocol: domain.ProtocolOpenAIChat, Model: "m1", InputTokens: 7, OutputTokens: 3, TotalTokens: 10, CreatedAt: now},
+	}
+	for _, r := range rows {
+		_, err := st.InsertUsage(ctx, r)
+		require.NoError(t, err)
+	}
+
+	total, err = st.SumUsageTokensByRun(ctx, "run-1")
+	require.NoError(t, err)
+	require.EqualValues(t, 135, total)
+
+	total, err = st.SumUsageTokensByRun(ctx, "run-2")
+	require.NoError(t, err)
+	require.EqualValues(t, 70, total)
+
+	total, err = st.SumUsageTokensByRun(ctx, "missing")
+	require.NoError(t, err)
+	require.EqualValues(t, 0, total)
+}
+
 func TestAggregateUsageOrdersBySummedTotalTokens(t *testing.T) {
 	ctx := context.Background()
 	st := newTestStore(t)

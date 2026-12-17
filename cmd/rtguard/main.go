@@ -1,0 +1,110 @@
+// Command rtguard is the egress guard service: it runs the authenticated HTTP
+// proxy/CONNECT listener and the bearer-authenticated admin policy API.
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"os"
+	"os/signal"
+	"strings"
+	"syscall"
+	"time"
+
+	"rtresearch/internal/logging"
+	"rtresearch/internal/rtguard"
+)
+
+const (
+	envAdminToken = "RT_GUARD_ADMIN_TOKEN"
+	envProxyAddr  = "RT_GUARD_PROXY_ADDR"
+	envAdminAddr  = "RT_GUARD_ADMIN_ADDR"
+
+	defaultProxyAddr = ":8080"
+	defaultAdminAddr = ":18080"
+
+	readHeaderTimeout = 5 * time.Second
+	shutdownTimeout   = 5 * time.Second
+)
+
+func main() {
+	logger := logging.New(os.Getenv("RT_LOG_LEVEL"), os.Stdout)
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	if err := run(ctx, logger, os.Getenv); err != nil {
+		logger.Error("rtguard exited", "error", err)
+		os.Exit(1)
+	}
+}
+
+func loadConfig(getenv func(string) string) (rtguard.Config, string, string, error) {
+	adminToken := strings.TrimSpace(getenv(envAdminToken))
+	if adminToken == "" {
+		return rtguard.Config{}, "", "", fmt.Errorf("%s is required", envAdminToken)
+	}
+	proxyAddr := strings.TrimSpace(getenv(envProxyAddr))
+	if proxyAddr == "" {
+		proxyAddr = defaultProxyAddr
+	}
+	adminAddr := strings.TrimSpace(getenv(envAdminAddr))
+	if adminAddr == "" {
+		adminAddr = defaultAdminAddr
+	}
+	return rtguard.Config{AdminToken: adminToken}, proxyAddr, adminAddr, nil
+}
+
+func run(ctx context.Context, logger *slog.Logger, getenv func(string) string) error {
+	cfg, proxyAddr, adminAddr, err := loadConfig(getenv)
+	if err != nil {
+		return err
+	}
+	if logger == nil {
+		logger = logging.New("info", os.Stdout)
+	}
+
+	server := rtguard.New(cfg)
+	proxyServer := &http.Server{
+		Addr:              proxyAddr,
+		Handler:           server.ProxyHandler(),
+		ReadHeaderTimeout: readHeaderTimeout,
+	}
+	adminServer := &http.Server{
+		Addr:              adminAddr,
+		Handler:           server.AdminHandler(),
+		ReadHeaderTimeout: readHeaderTimeout,
+	}
+
+	errCh := make(chan error, 2)
+	go func() {
+		logger.Info("rtguard proxy listening", "addr", proxyAddr)
+		if serveErr := proxyServer.ListenAndServe(); serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) {
+			errCh <- fmt.Errorf("proxy server: %w", serveErr)
+		}
+	}()
+	go func() {
+		logger.Info("rtguard admin listening", "addr", adminAddr)
+		if serveErr := adminServer.ListenAndServe(); serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) {
+			errCh <- fmt.Errorf("admin server: %w", serveErr)
+		}
+	}()
+
+	shutdown := func() error {
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
+		defer cancel()
+		proxyErr := proxyServer.Shutdown(shutdownCtx)
+		adminErr := adminServer.Shutdown(shutdownCtx)
+		return errors.Join(proxyErr, adminErr)
+	}
+
+	select {
+	case serveErr := <-errCh:
+		_ = shutdown()
+		return serveErr
+	case <-ctx.Done():
+		logger.Info("rtguard shutting down")
+		return shutdown()
+	}
+}

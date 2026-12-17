@@ -1,0 +1,192 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+
+	"rtresearch/internal/domain"
+)
+
+const engagementCols = `id, name, client, contract_ref, authorized_by, notes, valid_from, valid_to, status, created_at, updated_at`
+
+func (s *Store) CreateEngagement(ctx context.Context, e domain.Engagement) error {
+	_, err := s.db.ExecContext(ctx, `INSERT INTO engagements (`+engagementCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
+		e.ID, e.Name, e.Client, e.ContractRef, e.AuthorizedBy, e.Notes,
+		formatTime(e.ValidFrom), formatTime(e.ValidTo), string(e.Status),
+		formatTime(e.CreatedAt), formatTime(e.UpdatedAt))
+	return mapConstraintErr(err)
+}
+
+func scanEngagement(sc interface{ Scan(...any) error }) (domain.Engagement, error) {
+	var e domain.Engagement
+	var validFrom, validTo, status, createdAt, updatedAt string
+	err := sc.Scan(&e.ID, &e.Name, &e.Client, &e.ContractRef, &e.AuthorizedBy, &e.Notes,
+		&validFrom, &validTo, &status, &createdAt, &updatedAt)
+	if err != nil {
+		return e, err
+	}
+	e.ValidFrom = parseTime(validFrom)
+	e.ValidTo = parseTime(validTo)
+	e.Status = domain.EngagementStatus(status)
+	e.CreatedAt = parseTime(createdAt)
+	e.UpdatedAt = parseTime(updatedAt)
+	return e, nil
+}
+
+func (s *Store) GetEngagement(ctx context.Context, id string) (*domain.Engagement, error) {
+	row := s.db.QueryRowContext(ctx, `SELECT `+engagementCols+` FROM engagements WHERE id=?`, id)
+	e, err := scanEngagement(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &e, nil
+}
+
+func (s *Store) ListEngagements(ctx context.Context) ([]domain.Engagement, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT `+engagementCols+` FROM engagements ORDER BY created_at, id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []domain.Engagement{}
+	for rows.Next() {
+		e, err := scanEngagement(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, e)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) UpdateEngagement(ctx context.Context, e domain.Engagement) error {
+	res, err := s.db.ExecContext(ctx, `UPDATE engagements SET name=?, client=?, contract_ref=?, authorized_by=?, notes=?, valid_from=?, valid_to=?, status=?, updated_at=? WHERE id=?`,
+		e.Name, e.Client, e.ContractRef, e.AuthorizedBy, e.Notes,
+		formatTime(e.ValidFrom), formatTime(e.ValidTo), string(e.Status),
+		formatTime(e.UpdatedAt), e.ID)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (s *Store) DeleteEngagement(ctx context.Context, id string) error {
+	res, err := s.db.ExecContext(ctx, `DELETE FROM engagements WHERE id=?`, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+const scopeRuleCols = `id, engagement_id, type, value, ports, note, created_at`
+
+func (s *Store) AddScopeRule(ctx context.Context, r domain.ScopeRule) error {
+	_, err := s.db.ExecContext(ctx, `INSERT INTO scope_rules (`+scopeRuleCols+`) VALUES (?,?,?,?,?,?,?)`,
+		r.ID, r.EngagementID, string(r.Type), r.Value, r.Ports, r.Note, formatTime(r.CreatedAt))
+	return mapConstraintErr(err)
+}
+
+func scanScopeRule(sc interface{ Scan(...any) error }) (domain.ScopeRule, error) {
+	var r domain.ScopeRule
+	var typ, createdAt string
+	err := sc.Scan(&r.ID, &r.EngagementID, &typ, &r.Value, &r.Ports, &r.Note, &createdAt)
+	if err != nil {
+		return r, err
+	}
+	r.Type = domain.ScopeRuleType(typ)
+	r.CreatedAt = parseTime(createdAt)
+	return r, nil
+}
+
+func (s *Store) ListScopeRules(ctx context.Context, engagementID string) ([]domain.ScopeRule, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT `+scopeRuleCols+` FROM scope_rules WHERE engagement_id=? ORDER BY created_at, id`, engagementID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []domain.ScopeRule{}
+	for rows.Next() {
+		r, err := scanScopeRule(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) DeleteScopeRule(ctx context.Context, id string) error {
+	res, err := s.db.ExecContext(ctx, `DELETE FROM scope_rules WHERE id=?`, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func marshalStringList(v []string) (string, error) {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return "", err
+	}
+	return string(b), nil
+}
+
+func (s *Store) UpsertEngagementPolicy(ctx context.Context, p domain.EngagementPolicy) error {
+	passive, err := marshalStringList(p.PassiveSourcesEnabled)
+	if err != nil {
+		return err
+	}
+	allowed, err := marshalStringList(p.AllowedPacksTools)
+	if err != nil {
+		return err
+	}
+	_, err = s.db.ExecContext(ctx, `INSERT INTO engagement_policies (engagement_id, approval_mode, passive_sources_enabled, allowed_packs_tools, max_rate_per_min, auto_web_research, cve_watch_enabled, default_budget_tokens, updated_at)
+		VALUES (?,?,?,?,?,?,?,?,?)
+		ON CONFLICT(engagement_id) DO UPDATE SET
+		  approval_mode=excluded.approval_mode,
+		  passive_sources_enabled=excluded.passive_sources_enabled,
+		  allowed_packs_tools=excluded.allowed_packs_tools,
+		  max_rate_per_min=excluded.max_rate_per_min,
+		  auto_web_research=excluded.auto_web_research,
+		  cve_watch_enabled=excluded.cve_watch_enabled,
+		  default_budget_tokens=excluded.default_budget_tokens,
+		  updated_at=excluded.updated_at`,
+		p.EngagementID, string(p.ApprovalMode), passive, allowed, p.MaxRatePerMin,
+		boolInt(p.AutoWebResearch), boolInt(p.CVEWatchEnabled), p.DefaultBudgetTokens, formatTime(p.UpdatedAt))
+	return err
+}
+
+func (s *Store) GetEngagementPolicy(ctx context.Context, engagementID string) (*domain.EngagementPolicy, error) {
+	var p domain.EngagementPolicy
+	var mode, passiveJSON, allowedJSON, updatedAt string
+	var auto, cve int
+	err := s.db.QueryRowContext(ctx, `SELECT engagement_id, approval_mode, passive_sources_enabled, allowed_packs_tools, max_rate_per_min, auto_web_research, cve_watch_enabled, default_budget_tokens, updated_at FROM engagement_policies WHERE engagement_id=?`, engagementID).
+		Scan(&p.EngagementID, &mode, &passiveJSON, &allowedJSON, &p.MaxRatePerMin, &auto, &cve, &p.DefaultBudgetTokens, &updatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	p.ApprovalMode = domain.ApprovalMode(mode)
+	_ = json.Unmarshal([]byte(passiveJSON), &p.PassiveSourcesEnabled)
+	_ = json.Unmarshal([]byte(allowedJSON), &p.AllowedPacksTools)
+	p.AutoWebResearch = auto != 0
+	p.CVEWatchEnabled = cve != 0
+	p.UpdatedAt = parseTime(updatedAt)
+	return &p, nil
+}

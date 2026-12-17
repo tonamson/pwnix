@@ -1,0 +1,41 @@
+{
+  "name": "http_fetch",
+  "description": "Fetch an in-scope HTTP(S) URL with the sandboxed rt-fetch wrapper, enforcing a response byte cap and returning JSON status, content type, body, and truncation flag.",
+  "pack": "web-mvp",
+  "class": "active",
+  "image": "rt-sandbox-web:local",
+  "binary": "/usr/local/bin/rt-fetch",
+  "argv_prefix": ["/usr/local/bin/rt-fetch"],
+  "input_schema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "method": {
+        "type": "string",
+        "enum": ["GET", "HEAD"],
+        "default": "GET"
+      },
+      "url": {
+        "type": "string",
+        "format": "uri",
+        "pattern": "(?i)^https?://",
+        "minLength": 1
+      },
+      "max_bytes": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 2097152,
+        "default": 1048576
+      }
+    },
+    "required": ["url"]
+  },
+  "risk": "medium",
+  "network_mode": "proxy",
+  "output_parser": "fetch-json",
+  "allowed_roles": ["recon", "analyst", "exploit", "verifier"],
+  "timeout_max_s": 30,
+  "max_output_bytes": 262144,
+  "requires_approval": true,
+  "version": "1"
+}
