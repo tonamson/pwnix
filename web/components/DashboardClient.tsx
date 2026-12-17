@@ -23,7 +23,6 @@ import {useToken} from '@/lib/token';
 import type {Approval, Engagement, Health, Run, UsageStats} from '@/lib/types';
 import {
   Badge,
-  Button,
   Card,
   CardContent,
   CardHeader,
@@ -79,9 +78,12 @@ const PRIMARY_LINK_CLASS =
 const SECONDARY_LINK_CLASS =
   'inline-flex h-8 items-center justify-center gap-2 rounded-card border border-border bg-surface-2 px-3 text-xs font-medium text-text transition-colors hover:bg-surface-2/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-bg';
 
-function DashboardSkeleton() {
+function DashboardSkeleton({label}: {label: string}) {
   return (
     <div className="space-y-6" aria-busy="true">
+      <p role="status" className="sr-only">
+        {label}
+      </p>
       <div className="space-y-2">
         <Skeleton className="h-8 w-48" />
         <Skeleton className="h-4 w-80 max-w-full" />
@@ -324,7 +326,7 @@ export default function DashboardClient() {
   }
 
   if (!ready || (loading && token)) {
-    return <DashboardSkeleton />;
+    return <DashboardSkeleton label={t('loading')} />;
   }
 
   if (!token) {
@@ -369,8 +371,13 @@ export default function DashboardClient() {
         <div className="flex shrink-0 items-center gap-2">{healthBadge()}</div>
       </header>
 
-      <h2 className="sr-only">{t('summaryLabel')}</h2>
-      <section aria-label={t('summaryLabel')} className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+      <h2 id="dashboard-summary-heading" className="sr-only">
+        {t('summaryLabel')}
+      </h2>
+      <section
+        aria-labelledby="dashboard-summary-heading"
+        className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4"
+      >
         <StatCard
           label={t('statActiveEngagements')}
           value={formatNumber(activeEngagementCount, locale)}
@@ -423,7 +430,7 @@ export default function DashboardClient() {
                 />
               ) : null}
 
-              {engagements.length === 0 ? (
+              {engagements.length === 0 && !runsError ? (
                 <EmptyState
                   title={t('noEngagementsTitle')}
                   description={t('noEngagementsDescription')}
@@ -433,7 +440,7 @@ export default function DashboardClient() {
                     </Link>
                   }
                 />
-              ) : recentRuns.length === 0 ? (
+              ) : recentRuns.length === 0 && !runsError ? (
                 <EmptyState
                   title={t('recentRunsEmptyTitle')}
                   description={t('recentRunsEmptyDescription')}
@@ -443,7 +450,7 @@ export default function DashboardClient() {
                     </Link>
                   }
                 />
-              ) : (
+              ) : recentRuns.length === 0 ? null : (
                 <Table>
                   <TableCaption className="sr-only">{t('recentRunsTitle')}</TableCaption>
                   <TableHeader>
