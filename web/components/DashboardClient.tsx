@@ -479,7 +479,10 @@ export default function DashboardClient() {
                           </TableCell>
                           <TableCell className="min-w-[12rem] max-w-md">
                             <Link
-                              href={`/runs/${run.id}`}
+                              href={{
+                                pathname: '/runs',
+                                query: {engagement_id: run.engagement_id, id: run.id},
+                              }}
                               title={run.goal || undefined}
                               className="font-medium text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                             >
@@ -497,7 +500,10 @@ export default function DashboardClient() {
                           </TableCell>
                           <TableCell className="whitespace-nowrap">
                             <Link
-                              href={`/runs/${run.id}`}
+                              href={{
+                                pathname: '/runs',
+                                query: {engagement_id: run.engagement_id, id: run.id},
+                              }}
                               aria-label={`${t('viewRun')}: ${goalText}`}
                               className="text-xs font-medium text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                             >

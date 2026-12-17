@@ -1,12 +1,17 @@
 'use client';
 
 import {useTranslations} from 'next-intl';
+import {Badge} from '@/components/ui';
+import {cn} from '@/lib/cn';
+import {statusTone} from '@/lib/format';
 import type {Node, NodeEdge} from '@/lib/types';
 
 type GraphViewProps = {
   nodes: Node[];
   edges: NodeEdge[];
   ariaLabel?: string;
+  selectedNodeId?: string | null;
+  onSelectNode?: (nodeId: string) => void;
 };
 
 type NodePosition = {
@@ -22,30 +27,33 @@ type Layout = {
   height: number;
 };
 
-const CARD_WIDTH = 210;
-const CARD_HEIGHT = 82;
-const GAP_X = 90;
-const GAP_Y = 20;
-const PADDING = 12;
+const CARD_WIDTH = 216;
+const CARD_HEIGHT = 92;
+const GAP_X = 88;
+const GAP_Y = 22;
+const PADDING = 14;
 
-const DEFAULT_NODE_STYLE = {border: '#3a4560', background: '#12192b', color: '#a9b7d6'};
+const NODE_TYPES = ['plan', 'agent', 'tool', 'approval_gate', 'report'] as const;
+const EDGE_KINDS = ['depends_on', 'handoff', 'evidence'] as const;
 
-const NODE_STATUS_STYLES: Record<string, {border: string; background: string; color: string}> = {
-  pending: DEFAULT_NODE_STYLE,
-  ready: {border: '#4b6b9c', background: '#12203a', color: '#b7d1ff'},
-  running: {border: '#3b82f6', background: '#0f1f3d', color: '#bcd7ff'},
-  waiting_approval: {border: '#d99a2b', background: '#2a2110', color: '#ffd88a'},
-  paused: {border: '#8b5cf6', background: '#1b1433', color: '#d9c8ff'},
-  done: {border: '#2f9e6b', background: '#10251c', color: '#9fe3b8'},
-  failed: {border: '#dc4c4c', background: '#2a1212', color: '#ffadad'},
-  skipped: DEFAULT_NODE_STYLE,
-  cancelled: DEFAULT_NODE_STYLE,
+const TYPE_ACCENT: Record<string, string> = {
+  plan: 'border-l-primary',
+  agent: 'border-l-success',
+  tool: 'border-l-warning',
+  approval_gate: 'border-l-danger',
+  report: 'border-l-primary',
 };
 
-const EDGE_COLORS: Record<string, string> = {
-  depends_on: '#6b86b8',
-  handoff: '#8b5cf6',
-  evidence: '#2f9e6b',
+const EDGE_STROKE: Record<string, string> = {
+  depends_on: 'var(--muted)',
+  handoff: 'var(--primary)',
+  evidence: 'var(--success)',
+};
+
+const EDGE_DASH: Record<string, string | undefined> = {
+  depends_on: undefined,
+  handoff: '6 4',
+  evidence: '2 4',
 };
 
 function computeLayout(nodes: Node[], edges: NodeEdge[]): Layout {
@@ -115,7 +123,13 @@ function computeLayout(nodes: Node[], edges: NodeEdge[]): Layout {
   return {positions, width, height};
 }
 
-export default function GraphView({nodes, edges, ariaLabel}: GraphViewProps) {
+export default function GraphView({
+  nodes,
+  edges,
+  ariaLabel,
+  selectedNodeId = null,
+  onSelectNode,
+}: GraphViewProps) {
   const t = useTranslations('Runs');
 
   const typeLabels: Record<string, string> = {
@@ -147,30 +161,67 @@ export default function GraphView({nodes, edges, ariaLabel}: GraphViewProps) {
   const edgeText = (value: string) => edgeLabels[value] ?? value;
 
   if (nodes.length === 0) {
-    return <p>{t('graphEmpty')}</p>;
+    return <p className="text-sm text-muted">{t('graphEmpty')}</p>;
   }
 
   const {positions, width, height} = computeLayout(nodes, edges);
   const nodeTitles = new Map(nodes.map((node) => [node.id, node.title || node.id]));
 
   return (
-    <div>
+    <div className="space-y-3">
+      <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-xs text-muted">
+        <span className="font-medium text-text">{t('graphLegendTitle')}:</span>
+        <span className="inline-flex flex-wrap items-center gap-3">
+          {NODE_TYPES.map((type) => (
+            <span key={type} className="inline-flex items-center gap-1.5">
+              <span
+                aria-hidden="true"
+                className={cn(
+                  'inline-block h-2.5 w-2.5 rounded-sm border-l-4 bg-surface-2',
+                  TYPE_ACCENT[type],
+                )}
+              />
+              {typeText(type)}
+            </span>
+          ))}
+        </span>
+        <span className="inline-flex flex-wrap items-center gap-3">
+          {EDGE_KINDS.map((kind) => (
+            <span key={kind} className="inline-flex items-center gap-1.5">
+              <svg width="22" height="8" viewBox="0 0 22 8" aria-hidden="true">
+                <line
+                  x1="0"
+                  y1="4"
+                  x2="22"
+                  y2="4"
+                  strokeWidth="1.75"
+                  strokeDasharray={EDGE_DASH[kind]}
+                  style={{stroke: EDGE_STROKE[kind]}}
+                />
+              </svg>
+              {edgeText(kind)}
+            </span>
+          ))}
+        </span>
+      </div>
+      {onSelectNode ? <p className="text-xs text-muted">{t('graphHint')}</p> : null}
+
       <div
         role="group"
         aria-label={ariaLabel ?? t('graphAriaLabel')}
-        style={{overflowX: 'auto', border: '1px solid #22304d', borderRadius: 8, padding: 4, background: '#0a0f1d'}}
+        className="overflow-x-auto rounded-card border border-border bg-surface-2/50 p-2"
       >
-        <div style={{position: 'relative', width, height, minWidth: width}}>
+        <div className="relative min-w-fit" style={{width, height}}>
           <svg
             width={width}
             height={height}
             viewBox={`0 0 ${width} ${height}`}
             aria-hidden="true"
-            style={{position: 'absolute', left: 0, top: 0}}
+            className="absolute left-0 top-0"
           >
             <defs>
               <marker id="graph-arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto">
-                <path d="M0,0 L8,4 L0,8 z" fill="#8ba3cc" />
+                <path d="M0,0 L8,4 L0,8 z" style={{fill: 'var(--muted)'}} />
               </marker>
             </defs>
             {edges.map((edge, index) => {
@@ -181,8 +232,8 @@ export default function GraphView({nodes, edges, ariaLabel}: GraphViewProps) {
               const y1 = from.y + CARD_HEIGHT / 2;
               const x2 = to.x;
               const y2 = to.y + CARD_HEIGHT / 2;
-              const stroke = EDGE_COLORS[edge.kind] ?? '#6b86b8';
-              const dash = edge.kind === 'depends_on' ? undefined : edge.kind === 'handoff' ? '6 4' : '2 4';
+              const stroke = EDGE_STROKE[edge.kind] ?? 'var(--muted)';
+              const dash = EDGE_DASH[edge.kind];
               return (
                 <line
                   key={`${edge.from_node}-${edge.to_node}-${edge.kind}-${index}`}
@@ -190,10 +241,10 @@ export default function GraphView({nodes, edges, ariaLabel}: GraphViewProps) {
                   y1={y1}
                   x2={x2}
                   y2={y2}
-                  stroke={stroke}
                   strokeWidth={1.5}
                   strokeDasharray={dash}
                   markerEnd="url(#graph-arrow)"
+                  style={{stroke}}
                 />
               );
             })}
@@ -202,48 +253,44 @@ export default function GraphView({nodes, edges, ariaLabel}: GraphViewProps) {
             {nodes.map((node) => {
               const position = positions.get(node.id);
               if (!position) return null;
-              const style = NODE_STATUS_STYLES[node.status] ?? DEFAULT_NODE_STYLE;
+              const selected = selectedNodeId === node.id;
+              const accent = TYPE_ACCENT[node.type] ?? 'border-l-border';
               return (
                 <div
                   key={node.id}
                   role="listitem"
-                  style={{
-                    position: 'absolute',
-                    left: position.x,
-                    top: position.y,
-                    width: CARD_WIDTH,
-                    height: CARD_HEIGHT,
-                    boxSizing: 'border-box',
-                    border: `1px solid ${style.border}`,
-                    borderRadius: 8,
-                    padding: '8px 10px',
-                    background: style.background,
-                    color: style.color,
-                    overflow: 'hidden',
-                  }}
+                  className="absolute"
+                  style={{left: position.x, top: position.y, width: CARD_WIDTH, height: CARD_HEIGHT}}
                 >
-                  <div
-                    title={node.title}
-                    style={{fontSize: 13, fontWeight: 600, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis'}}
+                  <button
+                    type="button"
+                    onClick={() => onSelectNode?.(node.id)}
+                    aria-pressed={selected}
+                    className={cn(
+                      'flex h-full w-full flex-col overflow-hidden rounded-card border border-l-4 border-border bg-surface p-2.5 text-left text-text shadow-sm transition-colors hover:bg-surface-2',
+                      'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-surface-2',
+                      accent,
+                      selected && 'ring-2 ring-primary',
+                    )}
                   >
-                    {node.title || t('nodeUntitled')}
-                  </div>
-                  <div style={{fontSize: 11, marginTop: 2, opacity: 0.85}}>
-                    {typeText(node.type)} · {node.agent_role || '—'}
-                  </div>
-                  <div style={{fontSize: 11, marginTop: 6}}>
                     <span
-                      style={{
-                        display: 'inline-block',
-                        padding: '1px 6px',
-                        borderRadius: 999,
-                        border: `1px solid ${style.border}`,
-                        background: 'rgba(0, 0, 0, 0.25)',
-                      }}
+                      title={node.title}
+                      className="w-full truncate text-[13px] font-semibold text-text"
                     >
-                      {statusText(node.status)}
+                      {node.title || t('nodeUntitled')}
                     </span>
-                  </div>
+                    <span className="mt-0.5 w-full truncate text-[11px] text-muted">
+                      {typeText(node.type)} · {node.agent_role || '—'}
+                    </span>
+                    <span className="mt-auto flex items-center gap-1.5">
+                      <Badge tone={statusTone(node.status)} className="px-1.5 py-0 text-[11px]">
+                        {statusText(node.status)}
+                      </Badge>
+                      <span className="text-[11px] text-muted">
+                        {t('nodeAttempts')}: {node.attempts}
+                      </span>
+                    </span>
+                  </button>
                 </div>
               );
             })}
@@ -251,31 +298,41 @@ export default function GraphView({nodes, edges, ariaLabel}: GraphViewProps) {
         </div>
       </div>
 
-      <details style={{marginTop: 8}}>
-        <summary>{t('graphTextList')}</summary>
-        <div style={{marginTop: 8}}>
-          <div style={{fontSize: 12, color: '#8fa2c8', marginBottom: 4}}>{t('graphNodesLabel')}</div>
-          <ul style={{margin: 0, paddingLeft: 20, fontSize: 13}}>
-            {nodes.map((node) => (
-              <li key={node.id}>
-                {node.title || t('nodeUntitled')} — {typeText(node.type)} · {node.agent_role || '—'} ·{' '}
-                {statusText(node.status)}
-              </li>
-            ))}
-          </ul>
-          <div style={{fontSize: 12, color: '#8fa2c8', margin: '8px 0 4px'}}>{t('graphEdgesLabel')}</div>
-          {edges.length === 0 ? (
-            <p style={{margin: 0}}>{t('graphNoEdges')}</p>
-          ) : (
-            <ul style={{margin: 0, paddingLeft: 20, fontSize: 13}}>
-              {edges.map((edge, index) => (
-                <li key={`${edge.from_node}-${edge.to_node}-${index}`}>
-                  {nodeTitles.get(edge.from_node) ?? edge.from_node} → {nodeTitles.get(edge.to_node) ?? edge.to_node}{' '}
-                  ({edgeText(edge.kind)})
+      <details className="rounded-card border border-border bg-surface p-3">
+        <summary className="cursor-pointer text-xs font-medium text-text">
+          {t('graphTextList')}
+        </summary>
+        <div className="mt-3 space-y-3">
+          <div>
+            <div className="mb-1 text-xs font-medium uppercase tracking-wide text-muted">
+              {t('graphNodesLabel')}
+            </div>
+            <ul className="list-disc space-y-1 pl-5 text-xs text-text">
+              {nodes.map((node) => (
+                <li key={node.id}>
+                  {node.title || t('nodeUntitled')} — {typeText(node.type)} · {node.agent_role || '—'} ·{' '}
+                  {statusText(node.status)}
                 </li>
               ))}
             </ul>
-          )}
+          </div>
+          <div>
+            <div className="mb-1 text-xs font-medium uppercase tracking-wide text-muted">
+              {t('graphEdgesLabel')}
+            </div>
+            {edges.length === 0 ? (
+              <p className="text-xs text-muted">{t('graphNoEdges')}</p>
+            ) : (
+              <ul className="list-disc space-y-1 pl-5 text-xs text-text">
+                {edges.map((edge, index) => (
+                  <li key={`${edge.from_node}-${edge.to_node}-${index}`}>
+                    {nodeTitles.get(edge.from_node) ?? edge.from_node} →{' '}
+                    {nodeTitles.get(edge.to_node) ?? edge.to_node} ({edgeText(edge.kind)})
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
         </div>
       </details>
     </div>

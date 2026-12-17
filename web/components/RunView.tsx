@@ -1,11 +1,54 @@
 'use client';
 
-import {useCallback, useEffect, useState} from 'react';
-import type {CSSProperties} from 'react';
-import {useTranslations} from 'next-intl';
+import {useCallback, useEffect, useMemo, useRef, useState} from 'react';
+import {useLocale, useTranslations} from 'next-intl';
 import ApprovalList from '@/components/ApprovalList';
 import GraphView from '@/components/GraphView';
-import {apiFetch, apiPaths, getRunReportOrNull, listApprovals} from '@/lib/api';
+import SafeMarkdown from '@/components/SafeMarkdown';
+import {Link} from '@/i18n/navigation';
+import {
+  Badge,
+  Button,
+  Card,
+  CardContent,
+  CardHeader,
+  CardTitle,
+  ConfirmDialog,
+  EmptyState,
+  ErrorState,
+  Select,
+  Skeleton,
+  useToast,
+  type BadgeTone,
+} from '@/components/ui';
+import {
+  apiPaths,
+  getRun,
+  getRunReportOrNull,
+  listApprovals,
+  listCaseItems,
+  listGraphSnapshots,
+  listRunEdges,
+  listRunNodes,
+  pauseRun,
+  resumeRun,
+  stopRun,
+} from '@/lib/api';
+import {formatDateTimeLocal, formatTokens, statusTone} from '@/lib/format';
+import {
+  downloadJSON,
+  errorMessage,
+  groupCaseItems,
+  parseMaybeJSON,
+  prettyJSON,
+  reportFields,
+  runOriginKey,
+  runStatusKey,
+  snapshotEdgeCount,
+  snapshotNodeCount,
+  textValue,
+  truncateText,
+} from '@/lib/run';
 import {subscribeSSE} from '@/lib/sse';
 import {useToken} from '@/lib/token';
 import type {
@@ -13,7 +56,6 @@ import type {
   CaseItem,
   EventRecord,
   GraphSnapshot,
-  ListResponse,
   Node,
   NodeEdge,
   Run,
@@ -23,155 +65,50 @@ type RunViewProps = {
   runId: string;
 };
 
-type BadgeColors = {
-  border: string;
-  background: string;
-  color: string;
+type LiveState = 'connecting' | 'live' | 'reconnecting' | 'error';
+
+const CASE_KIND_TONES: Record<string, BadgeTone> = {
+  observation: 'neutral',
+  hypothesis: 'info',
+  finding: 'warning',
+  question: 'info',
+  note: 'neutral',
 };
 
-const DEFAULT_BADGE: BadgeColors = {border: '#3a4560', background: '#12192b', color: '#a9b7d6'};
-
-const BADGE_STYLES: Record<string, BadgeColors> = {
-  // Run statuses.
-  queued: DEFAULT_BADGE,
-  running: {border: '#3b82f6', background: '#0f1f3d', color: '#bcd7ff'},
-  pausing: {border: '#d99a2b', background: '#2a2110', color: '#ffd88a'},
-  paused: {border: '#8b5cf6', background: '#1b1433', color: '#d9c8ff'},
-  stopping: {border: '#d99a2b', background: '#2a2110', color: '#ffd88a'},
-  stopped: {border: '#56617a', background: '#121722', color: '#98a3b8'},
-  completed: {border: '#2f9e6b', background: '#10251c', color: '#9fe3b8'},
-  failed: {border: '#dc4c4c', background: '#2a1212', color: '#ffadad'},
-  // Node statuses.
-  pending: DEFAULT_BADGE,
-  ready: {border: '#4b6b9c', background: '#12203a', color: '#b7d1ff'},
-  waiting_approval: {border: '#d99a2b', background: '#2a2110', color: '#ffd88a'},
-  done: {border: '#2f9e6b', background: '#10251c', color: '#9fe3b8'},
-  skipped: {border: '#56617a', background: '#121722', color: '#98a3b8'},
-  cancelled: {border: '#56617a', background: '#121722', color: '#98a3b8'},
-  // Trust levels.
-  untrusted: {border: '#d99a2b', background: '#2a2110', color: '#ffd88a'},
-  derived: {border: '#4b6b9c', background: '#12203a', color: '#b7d1ff'},
-  verified: {border: '#2f9e6b', background: '#10251c', color: '#9fe3b8'},
-  // Case kinds.
-  observation: DEFAULT_BADGE,
-  hypothesis: {border: '#8b5cf6', background: '#1b1433', color: '#d9c8ff'},
-  finding: {border: '#c9a227', background: '#2a2410', color: '#ffe08a'},
-  question: {border: '#4b6b9c', background: '#12203a', color: '#b7d1ff'},
-  note: DEFAULT_BADGE,
-};
-
-const PRE_STYLE: CSSProperties = {
-  whiteSpace: 'pre-wrap',
-  wordBreak: 'break-word',
-  margin: '4px 0 0',
-  padding: 8,
-  background: '#0b1020',
-  border: '1px solid #1c2944',
-  borderRadius: 6,
-  fontSize: 12,
-};
-
-const badgeStyle = (value: string): BadgeColors => BADGE_STYLES[value] ?? DEFAULT_BADGE;
-
-function badgeCSS(value: string): CSSProperties {
-  const colors = badgeStyle(value);
-  return {
-    display: 'inline-block',
-    padding: '1px 6px',
-    borderRadius: 999,
-    border: `1px solid ${colors.border}`,
-    background: colors.background,
-    color: colors.color,
-    fontSize: 12,
-  };
+function trustTone(trust: string): BadgeTone {
+  if (trust === 'verified') return 'success';
+  if (trust === 'derived') return 'info';
+  if (trust === 'untrusted') return 'warning';
+  return 'neutral';
 }
 
-function displayDate(value: string): string {
-  if (!value || value.startsWith('0001-01-01')) return '—';
-  return value;
+function RunSkeleton({label}: {label: string}) {
+  return (
+    <div className="space-y-4" aria-busy="true">
+      <p role="status" className="sr-only">
+        {label}
+      </p>
+      <Skeleton className="h-36" />
+      <Skeleton className="h-72" />
+      <Skeleton className="h-48" />
+    </div>
+  );
 }
 
-function truncate(value: string, maxLen: number): string {
-  if (value.length <= maxLen) return value;
-  return `${value.slice(0, maxLen)}\n…`;
-}
-
-function asRecord(value: unknown): Record<string, unknown> | null {
-  if (value !== null && typeof value === 'object' && !Array.isArray(value)) {
-    return value as Record<string, unknown>;
-  }
-  return null;
-}
-
-function parseMaybeJSON(value: unknown): unknown {
-  if (typeof value !== 'string') return value;
-  const trimmed = value.trim();
-  if (!trimmed.startsWith('{') && !trimmed.startsWith('[')) return value;
-  try {
-    return JSON.parse(trimmed);
-  } catch {
-    return value;
-  }
-}
-
-function prettyJSON(value: unknown): string {
-  if (value === null || value === undefined) return '';
-  let current: unknown = value;
-  if (typeof value === 'string') {
-    const trimmed = value.trim();
-    if (trimmed === '') return '';
-    try {
-      current = JSON.parse(trimmed);
-    } catch {
-      return value;
-    }
-  }
-  try {
-    const text = JSON.stringify(current, null, 2);
-    if (!text || text === '{}' || text === '[]' || text === 'null') return '';
-    return text;
-  } catch {
-    return '';
-  }
-}
-
-function textValue(value: unknown, maxLen = 600): string {
-  const current = parseMaybeJSON(value);
-  if (current === null || current === undefined) return '';
-  if (typeof current === 'string') return truncate(current, maxLen);
-  if (typeof current === 'number' || typeof current === 'boolean') return String(current);
-  if (Array.isArray(current)) {
-    return truncate(
-      current
-        .map((item) => textValue(item, maxLen))
-        .filter((item) => item !== '')
-        .join('\n'),
-      maxLen,
-    );
-  }
-  const record = asRecord(current);
-  if (!record) return '';
-  for (const key of ['text', 'summary', 'markdown', 'message', 'title', 'content', 'description']) {
-    const candidate = record[key];
-    if (typeof candidate === 'string' && candidate.trim() !== '') {
-      return truncate(candidate, maxLen);
-    }
-  }
-  return truncate(prettyJSON(record), maxLen);
-}
-
-function reportFields(report: CaseItem): {summary: string; markdown: string} {
-  const content = parseMaybeJSON(report.content_json);
-  const record = asRecord(content);
-  const summary = record && typeof record.summary === 'string' ? record.summary : '';
-  const markdown =
-    record && typeof record.markdown === 'string' ? record.markdown : textValue(content, 200000);
-  return {summary, markdown};
+function DetailItem({label, children}: {label: string; children: React.ReactNode}) {
+  return (
+    <div className="min-w-0">
+      <dt className="text-xs font-medium uppercase tracking-wide text-muted">{label}</dt>
+      <dd className="mt-0.5 whitespace-pre-wrap break-words text-sm text-text">{children}</dd>
+    </div>
+  );
 }
 
 export default function RunView({runId}: RunViewProps) {
   const t = useTranslations('Runs');
+  const locale = useLocale();
   const {token, ready} = useToken();
+  const {toast} = useToast();
 
   const [run, setRun] = useState<Run | null>(null);
   const [nodes, setNodes] = useState<Node[]>([]);
@@ -184,9 +121,12 @@ export default function RunView({runId}: RunViewProps) {
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState('');
   const [liveError, setLiveError] = useState('');
-  const [actionError, setActionError] = useState('');
-  const [notice, setNotice] = useState('');
+  const [liveState, setLiveState] = useState<LiveState>('connecting');
   const [controlAction, setControlAction] = useState<'pause' | 'resume' | 'stop' | null>(null);
+  const [confirmStopOpen, setConfirmStopOpen] = useState(false);
+  const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
+  const [eventKindFilter, setEventKindFilter] = useState('all');
+  const lastSeqRef = useRef(0);
 
   const statusLabels: Record<string, string> = {
     queued: t('statusQueued'),
@@ -233,33 +173,40 @@ export default function RunView({runId}: RunViewProps) {
   const nodeStatusText = (value: string) => nodeStatusLabels[value] ?? value;
   const trustText = (value: string) => trustLabels[value] ?? value;
   const kindText = (value: string) => kindLabels[value] ?? value;
+  const originLabel = (origin: string) => {
+    const key = runOriginKey(origin);
+    return key ? t(key) : origin || '—';
+  };
+  const dateText = (value: string) => formatDateTimeLocal(value, locale);
 
   const loadAll = useCallback(
-    async (showLoading: boolean) => {
+    async (showLoading: boolean, signal?: AbortSignal) => {
       if (!token) return;
       if (showLoading) setLoading(true);
       try {
-        const [runData, nodesBody, edgesBody, caseBody, snapshotsBody, approvals] = await Promise.all([
-          apiFetch<Run>(apiPaths.run(runId)),
-          apiFetch<ListResponse<Node>>(apiPaths.runNodes(runId)),
-          apiFetch<ListResponse<NodeEdge>>(apiPaths.runEdges(runId)),
-          apiFetch<ListResponse<CaseItem>>(apiPaths.runCaseItems(runId)),
-          apiFetch<ListResponse<GraphSnapshot>>(apiPaths.runGraphSnapshots(runId)),
-          listApprovals('pending'),
+        const [runData, nodeList, edgeList, caseList, snapshotList, approvals] = await Promise.all([
+          getRun(runId, {signal}),
+          listRunNodes(runId, {signal}),
+          listRunEdges(runId, {signal}),
+          listCaseItems(runId, {signal}),
+          listGraphSnapshots(runId, {signal}),
+          listApprovals('pending', {signal}),
         ]);
-        const reportData = await getRunReportOrNull(runId);
+        const reportData = await getRunReportOrNull(runId, {signal});
+        if (signal?.aborted) return;
         setRun(runData);
-        setNodes(nodesBody.data ?? []);
-        setEdges(edgesBody.data ?? []);
-        setCaseItems(caseBody.data ?? []);
-        setSnapshots(snapshotsBody.data ?? []);
+        setNodes(nodeList);
+        setEdges(edgeList);
+        setCaseItems(caseList);
+        setSnapshots(snapshotList);
         setRunApprovals(approvals.filter((approval) => approval.run_id === runId));
         setReport(reportData);
         setLoadError('');
       } catch (err) {
-        setLoadError((err as Error).message);
+        if (signal?.aborted) return;
+        setLoadError(errorMessage(err));
       } finally {
-        if (showLoading) setLoading(false);
+        if (!signal?.aborted && showLoading) setLoading(false);
       }
     },
     [runId, token],
@@ -279,26 +226,44 @@ export default function RunView({runId}: RunViewProps) {
       setLoading(false);
       setLoadError('');
       setLiveError('');
-      setActionError('');
-      setNotice('');
+      setControlAction(null);
+      setConfirmStopOpen(false);
+      setSelectedNodeId(null);
+      setEventKindFilter('all');
+      lastSeqRef.current = 0;
       return;
     }
+    const controller = new AbortController();
+    lastSeqRef.current = 0;
     setEvents([]);
     setLiveError('');
-    setActionError('');
-    setNotice('');
-    void loadAll(true);
+    setLiveState('connecting');
+    setSelectedNodeId(null);
+    setEventKindFilter('all');
+    void loadAll(true, controller.signal);
+    return () => controller.abort();
   }, [ready, token, loadAll]);
 
   // Run events SSE: collect the latest events for the timeline and trigger a
-  // debounced refresh of the run snapshot, nodes and case items.
+  // debounced refresh of the run snapshot, nodes, case items, approvals and
+  // report. subscribeSSE handles reconnect backoff with Last-Event-ID /
+  // after_seq using the cursor it tracks internally; lastSeqRef keeps the
+  // starting cursor when this effect re-subscribes for a new run.
   useEffect(() => {
     if (!ready || !token) return;
     let cancelled = false;
     let timer: ReturnType<typeof setTimeout> | null = null;
     const subscription = subscribeSSE(apiPaths.runEvents(runId), {
-      afterSeq: 0,
-      onEvent: (data) => {
+      afterSeq: lastSeqRef.current,
+      onOpen: () => {
+        if (cancelled) return;
+        setLiveError('');
+        setLiveState('live');
+      },
+      onReconnect: () => {
+        if (!cancelled) setLiveState('reconnecting');
+      },
+      onEvent: (data, id) => {
         if (cancelled) return;
         setLiveError('');
         let parsed: EventRecord | null = null;
@@ -308,16 +273,22 @@ export default function RunView({runId}: RunViewProps) {
             parsed = candidate;
           }
         } catch {
-          // Ignore malformed event payloads.
+          // Ignore malformed event payloads; still advance a numeric id cursor.
         }
         if (parsed) {
           const record = parsed;
+          lastSeqRef.current = Math.max(lastSeqRef.current, record.seq);
           setEvents((previous) => {
             const next = previous.filter((item) => item.seq !== record.seq);
             next.push(record);
             next.sort((a, b) => a.seq - b.seq);
             return next.slice(-50);
           });
+        } else if (id !== undefined) {
+          const numeric = Number(id);
+          if (Number.isFinite(numeric)) {
+            lastSeqRef.current = Math.max(lastSeqRef.current, numeric);
+          }
         }
         if (timer) clearTimeout(timer);
         timer = setTimeout(() => {
@@ -328,7 +299,9 @@ export default function RunView({runId}: RunViewProps) {
         }, 400);
       },
       onError: (err) => {
-        if (!cancelled) setLiveError(err.message);
+        if (cancelled) return;
+        setLiveError(err.message);
+        setLiveState('error');
       },
     });
     return () => {
@@ -339,25 +312,51 @@ export default function RunView({runId}: RunViewProps) {
   }, [ready, token, runId, loadAll]);
 
   async function controlRun(action: 'pause' | 'resume' | 'stop') {
-    if (action === 'stop' && typeof window !== 'undefined' && !window.confirm(t('confirmStop'))) {
-      return;
-    }
     setControlAction(action);
-    setActionError('');
-    setNotice('');
     try {
-      const updated = await apiFetch<Run>(apiPaths.runAction(runId, action), {method: 'POST'});
+      const updated =
+        action === 'pause'
+          ? await pauseRun(runId)
+          : action === 'resume'
+            ? await resumeRun(runId)
+            : await stopRun(runId);
       setRun(updated);
-      setNotice(
-        t(action === 'pause' ? 'pauseRequested' : action === 'resume' ? 'resumeRequested' : 'stopRequested'),
-      );
+      toast({
+        title: t(
+          action === 'pause'
+            ? 'pauseRequested'
+            : action === 'resume'
+              ? 'resumeRequested'
+              : 'stopRequested',
+        ),
+        tone: 'success',
+      });
       void loadAll(false);
     } catch (err) {
-      setActionError((err as Error).message);
+      toast({title: t('actionError'), description: errorMessage(err), tone: 'danger'});
     } finally {
       setControlAction(null);
+      setConfirmStopOpen(false);
     }
   }
+
+  const selectedNode = useMemo(
+    () => nodes.find((node) => node.id === selectedNodeId) ?? null,
+    [nodes, selectedNodeId],
+  );
+  const caseGroups = useMemo(() => groupCaseItems(caseItems), [caseItems]);
+  const sortedSnapshots = useMemo(
+    () => [...snapshots].sort((a, b) => b.seq - a.seq),
+    [snapshots],
+  );
+  const eventKinds = useMemo(
+    () => Array.from(new Set(events.map((event) => event.kind))).sort(),
+    [events],
+  );
+  const filteredEvents = useMemo(
+    () => (eventKindFilter === 'all' ? events : events.filter((event) => event.kind === eventKindFilter)),
+    [events, eventKindFilter],
+  );
 
   const currentStatus = run?.status ?? '';
   const isTerminal =
@@ -377,286 +376,637 @@ export default function RunView({runId}: RunViewProps) {
   const controlsBusy = controlAction !== null || loading;
   const reportContent = report ? reportFields(report) : null;
 
+  if (!ready) {
+    return <RunSkeleton label={t('runLoading')} />;
+  }
+
+  if (!token) {
+    return <EmptyState title={t('tokenRequiredTitle')} description={t('tokenRequired')} />;
+  }
+
+  if (loading && !run) {
+    return <RunSkeleton label={t('runLoading')} />;
+  }
+
+  if (loadError && !run) {
+    return (
+      <ErrorState
+        title={t('runErrorTitle')}
+        message={loadError}
+        onRetry={() => {
+          void loadAll(true);
+        }}
+        retryLabel={t('retry')}
+      />
+    );
+  }
+
+  if (!run) {
+    return <EmptyState title={t('runEmpty')} />;
+  }
+
+  const liveTone: BadgeTone =
+    liveState === 'live'
+      ? 'success'
+      : liveState === 'reconnecting'
+        ? 'warning'
+        : liveState === 'error'
+          ? 'danger'
+          : 'neutral';
+  const liveLabel =
+    liveState === 'live'
+      ? t('timelineLive')
+      : liveState === 'reconnecting'
+        ? t('timelineReconnecting')
+        : liveState === 'error'
+          ? t('timelineDisconnected')
+          : t('timelineConnecting');
+
   return (
-    <section>
-      {ready && !token && <p>{t('tokenRequired')}</p>}
-      {loading && !run && <p>{t('runLoading')}</p>}
-      {loadError && (
-        <p role="alert" style={{color: '#ff9c9c'}}>
-          {loadError}{' '}
-          <button type="button" onClick={() => void loadAll(true)}>
-            {t('retry')}
-          </button>
-        </p>
-      )}
-      {!token ? null : !run ? (
-        loading || loadError ? null : <p>{t('runEmpty')}</p>
-      ) : (
-        <div>
-          <div
-            style={{
-              display: 'flex',
-              flexWrap: 'wrap',
-              gap: 12,
-              justifyContent: 'space-between',
-              alignItems: 'center',
-            }}
-          >
-            <div>
-              <h2 style={{margin: 0}}>{t('runHeading')}</h2>
-              <div style={{fontSize: 12, color: '#8fa2c8'}}>
-                {t('runId')}: {run.id}
+    <div className="space-y-6">
+      {loadError ? (
+        <ErrorState
+          title={t('runErrorTitle')}
+          message={loadError}
+          onRetry={() => {
+            void loadAll(true);
+          }}
+          retryLabel={t('retry')}
+          className="py-4"
+        />
+      ) : null}
+
+      <Card>
+        <CardHeader>
+          <div className="flex flex-col gap-3 lg:flex-row lg:items-start lg:justify-between">
+            <div className="min-w-0 space-y-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <CardTitle className="text-lg">{t('runHeading')}</CardTitle>
+                <Badge tone={statusTone(run.status)}>{statusText(run.status)}</Badge>
+                {run.pause_requested ? (
+                  <Badge tone="warning">{t('pausePending')}</Badge>
+                ) : null}
+                {run.stop_requested ? (
+                  <Badge tone="warning">{t('stopPending')}</Badge>
+                ) : null}
               </div>
+              <p className="break-all font-mono text-xs text-muted">
+                {t('runId')}: {run.id}
+              </p>
+              <p className="whitespace-pre-wrap break-words text-sm text-text">{run.goal || '—'}</p>
             </div>
-            <div style={{display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap'}}>
-              <span style={badgeCSS(run.status)}>{statusText(run.status)}</span>
-              <button
-                type="button"
+            <div className="flex shrink-0 flex-wrap items-center gap-2">
+              <Button
+                variant="secondary"
+                size="sm"
+                loading={loading}
+                onClick={() => {
+                  void loadAll(true);
+                }}
+              >
+                {t('refresh')}
+              </Button>
+              <Button
+                size="sm"
+                loading={controlAction === 'pause'}
                 disabled={!canPause || controlsBusy}
-                onClick={() => void controlRun('pause')}
+                onClick={() => {
+                  void controlRun('pause');
+                }}
               >
                 {t('pause')}
-              </button>
-              <button
-                type="button"
+              </Button>
+              <Button
+                variant="secondary"
+                size="sm"
+                loading={controlAction === 'resume'}
                 disabled={!canResume || controlsBusy}
-                onClick={() => void controlRun('resume')}
+                onClick={() => {
+                  void controlRun('resume');
+                }}
               >
                 {t('resume')}
-              </button>
-              <button
-                type="button"
+              </Button>
+              <Button
+                variant="danger"
+                size="sm"
+                loading={controlAction === 'stop'}
                 disabled={!canStop || controlsBusy}
-                onClick={() => void controlRun('stop')}
+                onClick={() => setConfirmStopOpen(true)}
               >
                 {t('stop')}
-              </button>
-              {controlAction && <span style={{fontSize: 12}}>{t('working')}</span>}
+              </Button>
             </div>
           </div>
-
-          {actionError && (
-            <p role="alert" style={{color: '#ff9c9c'}}>
-              {actionError}
+        </CardHeader>
+        <CardContent className="space-y-4">
+          {run.error ? (
+            <p
+              role="alert"
+              className="rounded-card border border-danger/40 bg-danger/10 px-3 py-2 text-sm text-danger"
+            >
+              <span className="font-medium">{t('runErrorLabel')}: </span>
+              <span className="break-words">{run.error}</span>
             </p>
-          )}
-          {notice && (
-            <p role="status" style={{color: '#9fe3a8'}}>
-              {notice}
-            </p>
-          )}
-          {run.error && (
-            <p role="alert" style={{color: '#ff9c9c'}}>
-              {t('runErrorLabel')}: {run.error}
-            </p>
-          )}
-          <div style={{display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 4}}>
-            {run.pause_requested && <span style={badgeCSS('pausing')}>{t('pausePending')}</span>}
-            {run.stop_requested && <span style={badgeCSS('stopping')}>{t('stopPending')}</span>}
-          </div>
-
-          <dl style={{display: 'grid', gridTemplateColumns: 'max-content 1fr', gap: '4px 12px', marginTop: 12}}>
-            <dt>{t('goal')}</dt>
-            <dd style={{whiteSpace: 'pre-wrap', wordBreak: 'break-word'}}>{run.goal || '—'}</dd>
-            <dt>{t('engagementId')}</dt>
-            <dd>{run.engagement_id || '—'}</dd>
-            <dt>{t('origin')}</dt>
-            <dd>{run.origin || '—'}</dd>
-            <dt>{t('createdAt')}</dt>
-            <dd>{displayDate(run.created_at)}</dd>
-            <dt>{t('startedAt')}</dt>
-            <dd>{displayDate(run.started_at)}</dd>
-            <dt>{t('endedAt')}</dt>
-            <dd>{displayDate(run.ended_at)}</dd>
-            <dt>{t('budgetTokens')}</dt>
-            <dd>{run.budget_tokens}</dd>
+          ) : null}
+          <dl className="grid gap-x-6 gap-y-4 sm:grid-cols-2 xl:grid-cols-3">
+            <DetailItem label={t('engagementId')}>
+              {run.engagement_id ? (
+                <Link
+                  href={{pathname: '/engagements', query: {id: run.engagement_id}}}
+                  className="break-all font-mono text-xs text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                >
+                  {run.engagement_id}
+                </Link>
+              ) : (
+                '—'
+              )}
+            </DetailItem>
+            <DetailItem label={t('origin')}>{originLabel(run.origin)}</DetailItem>
+            <DetailItem label={t('budgetTokens')}>
+              {formatTokens(run.budget_tokens, locale)}
+            </DetailItem>
+            <DetailItem label={t('createdAt')}>{dateText(run.created_at)}</DetailItem>
+            <DetailItem label={t('startedAt')}>{dateText(run.started_at)}</DetailItem>
+            <DetailItem label={t('endedAt')}>{dateText(run.ended_at)}</DetailItem>
           </dl>
+        </CardContent>
+      </Card>
 
-          <section style={{marginTop: 20}}>
-            <h3>{t('graphTitle')}</h3>
-            <GraphView nodes={nodes} edges={edges} />
-          </section>
-
-          <section style={{marginTop: 20}}>
-            <h3>{t('nodesTitle')}</h3>
-            {nodes.length === 0 ? (
-              <p>{t('nodesEmpty')}</p>
-            ) : (
-              <div style={{display: 'grid', gap: 8}}>
-                {nodes.map((node) => (
-                  <article
-                    key={node.id}
-                    style={{border: '1px solid #22304d', borderRadius: 8, padding: 10, background: '#0e1526'}}
+      <Card>
+        <CardHeader>
+          <CardTitle>{t('graphTitle')}</CardTitle>
+        </CardHeader>
+        <CardContent>
+          <div
+            className={
+              selectedNode
+                ? 'grid gap-4 xl:grid-cols-[minmax(0,1fr)_22rem] xl:items-start'
+                : undefined
+            }
+          >
+            <GraphView
+              nodes={nodes}
+              edges={edges}
+              selectedNodeId={selectedNodeId}
+              onSelectNode={(nodeId) => setSelectedNodeId(nodeId)}
+            />
+            {selectedNode ? (
+              <aside
+                aria-label={t('nodeInspector')}
+                className="min-w-0 space-y-3 rounded-card border border-border bg-surface-2/60 p-4"
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <h4 className="text-xs font-medium uppercase tracking-wide text-muted">
+                      {t('nodeInspector')}
+                    </h4>
+                    <p className="mt-1 break-words text-sm font-semibold text-text">
+                      {selectedNode.title || t('nodeUntitled')}
+                    </p>
+                  </div>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => setSelectedNodeId(null)}
+                    aria-label={t('close')}
                   >
-                    <div style={{display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center'}}>
-                      <span style={badgeCSS(node.status)}>{nodeStatusText(node.status)}</span>
-                      <strong>{node.title || t('nodeUntitled')}</strong>
-                      <span style={{fontSize: 12, color: '#8fa2c8'}}>
-                        {nodeTypeText(node.type)} · {node.agent_role || '—'} · {t('nodeAttempts')}:{' '}
-                        {node.attempts}
-                      </span>
-                    </div>
-                    <div style={{fontSize: 12, color: '#8fa2c8', marginTop: 4}}>
-                      {t('id')}: {node.id} · {t('nodeUpdated')}: {displayDate(node.updated_at)}
-                    </div>
-                    <details style={{marginTop: 4}}>
-                      <summary style={{fontSize: 12}}>{t('nodeDetails')}</summary>
-                      <div style={{fontSize: 12, color: '#8fa2c8', marginTop: 4}}>{t('nodeInput')}</div>
-                      <pre style={PRE_STYLE}>{prettyJSON(node.input_json) || '—'}</pre>
-                      <div style={{fontSize: 12, color: '#8fa2c8'}}>{t('nodeOutput')}</div>
-                      <pre style={PRE_STYLE}>{prettyJSON(node.output_json) || '—'}</pre>
-                    </details>
-                  </article>
-                ))}
-              </div>
-            )}
-          </section>
+                    {t('close')}
+                  </Button>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <Badge tone={statusTone(selectedNode.status)}>
+                    {nodeStatusText(selectedNode.status)}
+                  </Badge>
+                  <Badge tone="neutral">{nodeTypeText(selectedNode.type)}</Badge>
+                </div>
+                <dl className="grid gap-x-4 gap-y-2 text-xs sm:grid-cols-2">
+                  <div className="min-w-0">
+                    <dt className="font-medium uppercase tracking-wide text-muted">
+                      {t('nodeRole')}
+                    </dt>
+                    <dd className="break-words text-text">{selectedNode.agent_role || '—'}</dd>
+                  </div>
+                  <div className="min-w-0">
+                    <dt className="font-medium uppercase tracking-wide text-muted">
+                      {t('nodeAttempts')}
+                    </dt>
+                    <dd className="text-text">{selectedNode.attempts}</dd>
+                  </div>
+                  <div className="min-w-0">
+                    <dt className="font-medium uppercase tracking-wide text-muted">
+                      {t('nodeUpdated')}
+                    </dt>
+                    <dd className="break-words text-text">{dateText(selectedNode.updated_at)}</dd>
+                  </div>
+                  <div className="min-w-0">
+                    <dt className="font-medium uppercase tracking-wide text-muted">
+                      {t('nodeCreated')}
+                    </dt>
+                    <dd className="break-words text-text">{dateText(selectedNode.created_at)}</dd>
+                  </div>
+                  <div className="min-w-0 sm:col-span-2">
+                    <dt className="font-medium uppercase tracking-wide text-muted">{t('nodeId')}</dt>
+                    <dd className="break-all font-mono text-text">{selectedNode.id}</dd>
+                  </div>
+                </dl>
+                <div>
+                  <div className="text-xs font-medium uppercase tracking-wide text-muted">
+                    {t('nodeInput')}
+                  </div>
+                  <pre className="mt-1 max-h-56 overflow-auto whitespace-pre-wrap break-words rounded-card border border-border bg-surface p-2.5 font-mono text-xs text-text">
+                    {prettyJSON(selectedNode.input_json) || '—'}
+                  </pre>
+                </div>
+                <div>
+                  <div className="text-xs font-medium uppercase tracking-wide text-muted">
+                    {t('nodeOutput')}
+                  </div>
+                  <pre className="mt-1 max-h-56 overflow-auto whitespace-pre-wrap break-words rounded-card border border-border bg-surface p-2.5 font-mono text-xs text-text">
+                    {prettyJSON(selectedNode.output_json) || '—'}
+                  </pre>
+                </div>
+              </aside>
+            ) : null}
+          </div>
+        </CardContent>
+      </Card>
 
-          <section style={{marginTop: 20}}>
-            <h3>{t('timelineTitle')}</h3>
-            {liveError && (
-              <p style={{color: '#e3b98f', fontSize: 13}}>
-                {t('liveErrorPrefix')}: {liveError}
-              </p>
-            )}
-            {events.length === 0 ? (
-              <p>{t('timelineEmpty')}</p>
-            ) : (
-              <>
-                <p style={{fontSize: 12, color: '#8fa2c8'}}>{t('timelineHint')}</p>
-                <ul style={{listStyle: 'none', padding: 0, margin: 0, display: 'grid', gap: 6}}>
-                  {[...events].reverse().map((event) => {
+      <Card>
+        <CardHeader>
+          <CardTitle>{t('nodesTitle')}</CardTitle>
+        </CardHeader>
+        <CardContent>
+          {nodes.length === 0 ? (
+            <EmptyState title={t('nodesEmpty')} className="py-6" />
+          ) : (
+            <div className="grid gap-3 md:grid-cols-2">
+              {nodes.map((node) => (
+                <article
+                  key={node.id}
+                  className="space-y-2 rounded-card border border-border bg-surface p-3 shadow-sm"
+                >
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Badge tone={statusTone(node.status)}>{nodeStatusText(node.status)}</Badge>
+                    <Badge tone="neutral">{nodeTypeText(node.type)}</Badge>
+                    <strong className="min-w-0 break-words text-sm font-semibold text-text">
+                      {node.title || t('nodeUntitled')}
+                    </strong>
+                  </div>
+                  <p className="text-xs text-muted">
+                    {node.agent_role || '—'} · {t('nodeAttempts')}: {node.attempts}
+                  </p>
+                  <p className="break-all font-mono text-[11px] text-muted">
+                    {t('id')}: {node.id} · {t('nodeUpdated')}: {dateText(node.updated_at)}
+                  </p>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    className="-ml-2"
+                    onClick={() => setSelectedNodeId(node.id)}
+                  >
+                    {t('nodeInspector')}
+                  </Button>
+                  <details>
+                    <summary className="cursor-pointer text-xs font-medium text-text">
+                      {t('nodeDetails')}
+                    </summary>
+                    <div className="mt-2 space-y-2">
+                      <div>
+                        <div className="text-xs font-medium uppercase tracking-wide text-muted">
+                          {t('nodeInput')}
+                        </div>
+                        <pre className="mt-1 max-h-56 overflow-auto whitespace-pre-wrap break-words rounded-card border border-border bg-surface-2 p-2.5 font-mono text-xs text-text">
+                          {prettyJSON(node.input_json) || '—'}
+                        </pre>
+                      </div>
+                      <div>
+                        <div className="text-xs font-medium uppercase tracking-wide text-muted">
+                          {t('nodeOutput')}
+                        </div>
+                        <pre className="mt-1 max-h-56 overflow-auto whitespace-pre-wrap break-words rounded-card border border-border bg-surface-2 p-2.5 font-mono text-xs text-text">
+                          {prettyJSON(node.output_json) || '—'}
+                        </pre>
+                      </div>
+                    </div>
+                  </details>
+                </article>
+              ))}
+            </div>
+          )}
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <CardTitle>{t('timelineTitle')}</CardTitle>
+              <Badge tone={liveTone}>{liveLabel}</Badge>
+            </div>
+            <div className="flex items-center gap-2">
+              <label htmlFor="timeline-kind-filter" className="text-xs font-medium text-muted">
+                {t('timelineFilterKind')}
+              </label>
+              <Select
+                id="timeline-kind-filter"
+                value={eventKindFilter}
+                onChange={(event) => setEventKindFilter(event.target.value)}
+                className="h-8 w-auto py-0 text-xs"
+              >
+                <option value="all">{t('timelineAllKinds')}</option>
+                {eventKinds.map((kind) => (
+                  <option key={kind} value={kind}>
+                    {kind}
+                  </option>
+                ))}
+              </Select>
+            </div>
+          </div>
+        </CardHeader>
+        <CardContent className="space-y-3">
+          {liveError ? (
+            <p className="text-xs text-warning">
+              {t('liveErrorPrefix')}: {liveError}
+            </p>
+          ) : null}
+          {events.length === 0 ? (
+            <EmptyState title={t('timelineEmpty')} className="py-6" />
+          ) : (
+            <>
+              <p className="text-xs text-muted">{t('timelineHint')}</p>
+              {filteredEvents.length === 0 ? (
+                <EmptyState title={t('timelineEmpty')} className="py-6" />
+              ) : (
+                <ul className="space-y-2">
+                  {[...filteredEvents].reverse().map((event) => {
                     const payload = prettyJSON(event.payload_json);
                     return (
                       <li
                         key={event.seq}
-                        style={{border: '1px solid #22304d', borderRadius: 6, padding: 8, background: '#0e1526'}}
+                        className="space-y-1.5 rounded-card border border-border bg-surface p-3"
                       >
-                        <div style={{fontSize: 12, display: 'flex', gap: 8, flexWrap: 'wrap'}}>
-                          <span>#{event.seq}</span>
-                          <span>{event.kind}</span>
-                          <span style={{color: '#8fa2c8'}}>
+                        <div className="flex flex-wrap items-center gap-2 text-xs">
+                          <span className="font-mono text-muted">#{event.seq}</span>
+                          <Badge tone="neutral">{event.kind}</Badge>
+                          <span className="text-muted">
                             {event.actor_type}
                             {event.actor_id ? `:${event.actor_id}` : ''}
                           </span>
-                          {event.node_id && <span style={{color: '#8fa2c8'}}>{event.node_id}</span>}
-                          <span style={{color: '#8fa2c8'}}>{displayDate(event.ts)}</span>
+                          {event.node_id ? (
+                            <span className="break-all font-mono text-muted">{event.node_id}</span>
+                          ) : null}
+                          <span className="text-muted">{dateText(event.ts)}</span>
                         </div>
-                        {payload && (
-                          <details style={{marginTop: 4}}>
-                            <summary style={{fontSize: 12}}>{t('timelinePayload')}</summary>
-                            <pre style={PRE_STYLE}>{truncate(payload, 4000)}</pre>
-                          </details>
-                        )}
+                        {payload ? (
+                          <>
+                            <p className="break-words font-mono text-xs text-muted">
+                              {truncateText(payload.replace(/\s+/g, ' '), 160)}
+                            </p>
+                            <details>
+                              <summary className="cursor-pointer text-xs font-medium text-text">
+                                {t('timelinePayload')}
+                              </summary>
+                              <pre className="mt-1 max-h-72 overflow-auto whitespace-pre-wrap break-words rounded-card border border-border bg-surface-2 p-2.5 font-mono text-xs text-text">
+                                {truncateText(payload, 4000)}
+                              </pre>
+                            </details>
+                          </>
+                        ) : null}
                       </li>
                     );
                   })}
                 </ul>
-              </>
-            )}
-          </section>
+              )}
+            </>
+          )}
+        </CardContent>
+      </Card>
 
-          <section style={{marginTop: 20}}>
-            <h3>{t('caseTitle')}</h3>
-            {caseItems.length === 0 ? (
-              <p>{t('caseEmpty')}</p>
-            ) : (
-              <div style={{display: 'grid', gap: 8}}>
-                {caseItems.map((item) => {
-                  const isFinding = item.kind === 'finding';
-                  return (
+      <Card>
+        <CardHeader>
+          <CardTitle>{t('caseTitle')}</CardTitle>
+        </CardHeader>
+        <CardContent className="space-y-5">
+          {caseItems.length === 0 ? (
+            <EmptyState title={t('caseEmpty')} className="py-6" />
+          ) : (
+            caseGroups.map((group) => (
+              <section key={group.kind} className="space-y-2">
+                <div className="flex items-center gap-2">
+                  <Badge tone={CASE_KIND_TONES[group.kind] ?? 'neutral'}>
+                    {kindText(group.kind)}
+                  </Badge>
+                  <span className="text-xs text-muted">{group.items.length}</span>
+                </div>
+                <div className="space-y-2">
+                  {group.items.map((item) => (
                     <article
                       key={item.id}
-                      style={{
-                        border: isFinding ? '1px solid #c9a227' : '1px solid #22304d',
-                        borderRadius: 8,
-                        padding: 10,
-                        background: isFinding ? '#1b170a' : '#0e1526',
-                      }}
+                      className="space-y-2 rounded-card border border-border bg-surface p-3 shadow-sm"
                     >
-                      <div style={{display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center'}}>
-                        <span style={badgeCSS(item.trust)}>{trustText(item.trust)}</span>
-                        <span style={badgeCSS(item.kind)}>{kindText(item.kind)}</span>
-                        <strong>{item.title || '—'}</strong>
-                        <span style={{fontSize: 12, color: '#8fa2c8'}}>
-                          {t('caseStatus')}: {item.status || '—'}
-                        </span>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Badge tone={trustTone(item.trust)}>{trustText(item.trust)}</Badge>
+                        <Badge tone={statusTone(item.status)}>{item.status || '—'}</Badge>
+                        <strong className="min-w-0 break-words text-sm font-semibold text-text">
+                          {item.title || '—'}
+                        </strong>
                       </div>
-                      <div style={{whiteSpace: 'pre-wrap', wordBreak: 'break-word', marginTop: 6}}>
+                      <p className="whitespace-pre-wrap break-words text-sm text-text">
                         {textValue(item.content_json, 600) || '—'}
-                      </div>
-                      <div style={{fontSize: 12, color: '#8fa2c8', marginTop: 4}}>
+                      </p>
+                      <p className="text-xs text-muted">
                         {t('caseProvenance')}: {item.provenance_agent || '—'} ·{' '}
                         {item.provenance_node || '—'} · {item.provenance_source || '—'}
-                      </div>
+                      </p>
+                      <p className="text-xs text-muted">
+                        {t('caseUpdated')}: {dateText(item.updated_at)}
+                      </p>
                     </article>
-                  );
-                })}
-              </div>
-            )}
-          </section>
-
-          <section style={{marginTop: 20}}>
-            <h3>{t('approvalsTitle')}</h3>
-            <ApprovalList
-              approvals={runApprovals}
-              onDecided={() => loadAll(false)}
-              emptyLabel={t('approvalsEmpty')}
-            />
-          </section>
-
-          <section style={{marginTop: 20}}>
-            <h3>{t('reportTitle')}</h3>
-            {report && reportContent ? (
-              <div>
-                {reportContent.summary && (
-                  <p style={{whiteSpace: 'pre-wrap', wordBreak: 'break-word'}}>{reportContent.summary}</p>
-                )}
-                <details>
-                  <summary>{t('reportBody')}</summary>
-                  <pre style={PRE_STYLE}>{reportContent.markdown || '—'}</pre>
-                </details>
-                <div style={{fontSize: 12, color: '#8fa2c8', marginTop: 4}}>
-                  {t('caseStatus')}: {report.status || '—'} · {t('caseTrust')}: {trustText(report.trust)} ·{' '}
-                  {t('caseKind')}: {kindText(report.kind)}
+                  ))}
                 </div>
-              </div>
-            ) : (
-              <p>{t('reportEmpty')}</p>
-            )}
-          </section>
+              </section>
+            ))
+          )}
+        </CardContent>
+      </Card>
 
-          <section style={{marginTop: 20}}>
-            <h3>{t('snapshotsTitle')}</h3>
-            {snapshots.length === 0 ? (
-              <p>{t('snapshotsEmpty')}</p>
-            ) : (
-              <div style={{display: 'grid', gap: 8}}>
-                {[...snapshots]
-                  .sort((a, b) => b.seq - a.seq)
-                  .map((snapshot) => {
-                    const snapshotJSON = prettyJSON({nodes: snapshot.nodes, edges: snapshot.edges});
-                    return (
-                      <details
-                        key={snapshot.id}
-                        style={{border: '1px solid #22304d', borderRadius: 6, padding: 8, background: '#0e1526'}}
-                      >
-                        <summary style={{fontSize: 13}}>
-                          {snapshot.label || '—'} · #{snapshot.seq} · {displayDate(snapshot.created_at)}
-                        </summary>
-                        <div style={{fontSize: 12, color: '#8fa2c8', marginTop: 4}}>
-                          {t('id')}: {snapshot.id}
-                          {snapshot.artifact_id ? ` · ${snapshot.artifact_id}` : ''}
-                        </div>
-                        <pre style={PRE_STYLE}>{truncate(snapshotJSON || '—', 8000)}</pre>
-                      </details>
-                    );
-                  })}
+      <Card>
+        <CardHeader>
+          <CardTitle>{t('approvalsTitle')}</CardTitle>
+        </CardHeader>
+        <CardContent>
+          <ApprovalList
+            approvals={runApprovals}
+            onDecided={() => loadAll(false)}
+            emptyLabel={t('approvalsEmpty')}
+          />
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>{t('reportTitle')}</CardTitle>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          {report && reportContent ? (
+            <>
+              <div className="flex flex-wrap items-center gap-2">
+                {report.status ? (
+                  <Badge tone={statusTone(report.status)}>
+                    {t('caseStatus')}: {report.status}
+                  </Badge>
+                ) : null}
+                <Badge tone={trustTone(report.trust)}>
+                  {t('caseTrust')}: {trustText(report.trust)}
+                </Badge>
+                <Badge tone="neutral">
+                  {t('caseKind')}: {kindText(report.kind)}
+                </Badge>
+                <span className="text-xs text-muted">
+                  {t('caseUpdated')}: {dateText(report.updated_at)}
+                </span>
               </div>
-            )}
-          </section>
-        </div>
-      )}
-    </section>
+              {reportContent.summary ? (
+                <p className="whitespace-pre-wrap break-words text-sm text-text">
+                  {reportContent.summary}
+                </p>
+              ) : null}
+              {reportContent.markdown || reportContent.summary ? (
+                <div>
+                  <div className="mb-1 text-xs font-medium uppercase tracking-wide text-muted">
+                    {t('reportPreview')}
+                  </div>
+                  <div className="max-h-[32rem] overflow-auto rounded-card border border-border bg-surface-2/40 p-4">
+                    <SafeMarkdown markdown={reportContent.markdown || reportContent.summary} />
+                  </div>
+                </div>
+              ) : (
+                <p className="text-sm text-muted">—</p>
+              )}
+              <div className="rounded-card border border-border bg-surface p-4">
+                <h4 className="text-sm font-semibold text-text">{t('tokenBudgetPanelTitle')}</h4>
+                <dl className="mt-3 grid gap-x-6 gap-y-3 sm:grid-cols-2">
+                  <DetailItem label={t('budgetTokens')}>
+                    {formatTokens(run.budget_tokens, locale)}
+                  </DetailItem>
+                  <DetailItem label={t('checkpoint')}>
+                    <span className="break-all font-mono text-xs">
+                      {run.checkpoint_id || '—'}
+                    </span>
+                  </DetailItem>
+                </dl>
+                {prettyJSON(run.model_routing) ? (
+                  <div className="mt-3">
+                    <div className="text-xs font-medium uppercase tracking-wide text-muted">
+                      {t('modelRouting')}
+                    </div>
+                    <pre className="mt-1 max-h-48 overflow-auto whitespace-pre-wrap break-words rounded-card border border-border bg-surface-2 p-2.5 font-mono text-xs text-text">
+                      {prettyJSON(run.model_routing)}
+                    </pre>
+                  </div>
+                ) : null}
+                <p className="mt-2 text-xs text-muted">{t('tokenBudgetHint')}</p>
+              </div>
+            </>
+          ) : (
+            <EmptyState title={t('reportEmpty')} className="py-6" />
+          )}
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>{t('snapshotsTitle')}</CardTitle>
+        </CardHeader>
+        <CardContent>
+          {sortedSnapshots.length === 0 ? (
+            <EmptyState title={t('snapshotsEmpty')} className="py-6" />
+          ) : (
+            <div className="space-y-3">
+              {sortedSnapshots.map((snapshot) => {
+                const snapshotJSON = prettyJSON({
+                  nodes: parseMaybeJSON(snapshot.nodes),
+                  edges: parseMaybeJSON(snapshot.edges),
+                });
+                const nodeCount = snapshotNodeCount(snapshot);
+                const edgeCount = snapshotEdgeCount(snapshot);
+                return (
+                  <article
+                    key={snapshot.id}
+                    className="space-y-2 rounded-card border border-border bg-surface p-3 shadow-sm"
+                  >
+                    <div className="flex flex-wrap items-start justify-between gap-2">
+                      <div className="min-w-0 space-y-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <strong className="break-words text-sm font-semibold text-text">
+                            {snapshot.label || '—'}
+                          </strong>
+                          <Badge tone="neutral">#{snapshot.seq}</Badge>
+                          {nodeCount !== null ? (
+                            <Badge tone="neutral">
+                              {t('graphNodesLabel')}: {nodeCount}
+                            </Badge>
+                          ) : null}
+                          {edgeCount !== null ? (
+                            <Badge tone="neutral">
+                              {t('graphEdgesLabel')}: {edgeCount}
+                            </Badge>
+                          ) : null}
+                        </div>
+                        <p className="break-all font-mono text-[11px] text-muted">
+                          {t('id')}: {snapshot.id}
+                          {snapshot.artifact_id ? ` · ${snapshot.artifact_id}` : ''} ·{' '}
+                          {dateText(snapshot.created_at)}
+                        </p>
+                      </div>
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        onClick={() =>
+                          downloadJSON(`run-${runId}-snapshot-${snapshot.seq}.json`, {
+                            id: snapshot.id,
+                            run_id: snapshot.run_id,
+                            seq: snapshot.seq,
+                            label: snapshot.label,
+                            artifact_id: snapshot.artifact_id,
+                            created_at: snapshot.created_at,
+                            nodes: parseMaybeJSON(snapshot.nodes),
+                            edges: parseMaybeJSON(snapshot.edges),
+                          })
+                        }
+                      >
+                        {t('snapshotsDownload')}
+                      </Button>
+                    </div>
+                    <details>
+                      <summary className="cursor-pointer text-xs font-medium text-text">
+                        {t('snapshotsJson')}
+                      </summary>
+                      <pre className="mt-1 max-h-80 overflow-auto whitespace-pre-wrap break-words rounded-card border border-border bg-surface-2 p-2.5 font-mono text-xs text-text">
+                        {truncateText(snapshotJSON || '—', 8000)}
+                      </pre>
+                    </details>
+                  </article>
+                );
+              })}
+            </div>
+          )}
+        </CardContent>
+      </Card>
+
+      <ConfirmDialog
+        open={confirmStopOpen}
+        title={t('confirmStopTitle')}
+        description={t('confirmStop')}
+        confirmLabel={t('stop')}
+        cancelLabel={t('cancel')}
+        loading={controlAction === 'stop'}
+        onConfirm={() => {
+          void controlRun('stop');
+        }}
+        onCancel={() => setConfirmStopOpen(false)}
+      />
+    </div>
   );
 }
