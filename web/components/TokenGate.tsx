@@ -1,6 +1,6 @@
 'use client';
 
-import {useEffect, useId, useState} from 'react';
+import {useEffect, useId, useRef, useState} from 'react';
 import {useTranslations} from 'next-intl';
 import {Button, Input, Modal, useToast} from '@/components/ui';
 import {useToken} from '@/lib/token';
@@ -56,6 +56,7 @@ export function TokenModal({open, onClose}: {open: boolean; onClose: () => void}
   const inputId = useId();
   const statusId = useId();
   const errorId = useId();
+  const inputRef = useRef<HTMLInputElement>(null);
   const [value, setValue] = useState('');
   const [error, setError] = useState('');
 
@@ -94,6 +95,7 @@ export function TokenModal({open, onClose}: {open: boolean; onClose: () => void}
       description={t('tokenModalDescription')}
       closeLabel={t('tokenClose')}
       size="sm"
+      initialFocusRef={inputRef}
     >
       <form onSubmit={handleSubmit} className="space-y-4">
         <div>
@@ -101,6 +103,7 @@ export function TokenModal({open, onClose}: {open: boolean; onClose: () => void}
             {t('tokenInputLabel')}
           </label>
           <Input
+            ref={inputRef}
             id={inputId}
             type="password"
             value={value}

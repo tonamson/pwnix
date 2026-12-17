@@ -10,6 +10,7 @@ import {
   type ReactNode,
 } from 'react';
 import {createPortal} from 'react-dom';
+import {useTranslations} from 'next-intl';
 import {cn} from '@/lib/cn';
 
 export type ToastTone = 'info' | 'success' | 'warning' | 'danger';
@@ -50,6 +51,7 @@ const ACCENT_CLASS: Record<ToastTone, string> = {
 };
 
 export function ToastProvider({children}: {children: ReactNode}) {
+  const t = useTranslations('Common');
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const [mounted, setMounted] = useState(false);
   const counterRef = useRef(0);
@@ -123,7 +125,7 @@ export function ToastProvider({children}: {children: ReactNode}) {
           </div>
           <button
             type="button"
-            aria-label="Dismiss notification"
+            aria-label={t('dismissNotification')}
             onClick={() => dismiss(item.id)}
             className="rounded px-1 text-sm leading-none text-muted hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >

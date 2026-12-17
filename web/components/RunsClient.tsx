@@ -17,7 +17,7 @@ import {
   Skeleton,
 } from '@/components/ui';
 import {getRun, listEngagements, listRunsByEngagement} from '@/lib/api';
-import {formatDateTimeLocal, statusTone} from '@/lib/format';
+import {formatDateTimeLocal, humanizeEnum, statusTone} from '@/lib/format';
 import {errorMessage, runOriginKey, runStatusKey, truncateText} from '@/lib/run';
 import {useToken} from '@/lib/token';
 import type {Engagement, Run} from '@/lib/types';
@@ -114,18 +114,19 @@ export default function RunsClient() {
     completed: t('statusCompleted'),
     failed: t('statusFailed'),
   };
-  const statusText = (status: string) => statusLabels[status] ?? status;
+  const statusText = (status: string) => statusLabels[status] ?? humanizeEnum(status);
 
   const engagementStatusLabels: Record<string, string> = {
     draft: tEngagements('statusDraft'),
     active: tEngagements('statusActive'),
     archived: tEngagements('statusArchived'),
   };
-  const engagementStatusText = (status: string) => engagementStatusLabels[status] ?? status;
+  const engagementStatusText = (status: string) =>
+    engagementStatusLabels[status] ?? humanizeEnum(status);
 
   const originLabel = (origin: string) => {
     const key = runOriginKey(origin);
-    return key ? t(key) : origin || '—';
+    return key ? t(key) : humanizeEnum(origin);
   };
 
   // Resolve the engagement list and the deep-linked engagement/run query

@@ -1,16 +1,16 @@
 'use client';
 
-import {useCallback, useEffect, useId, useState} from 'react';
+import {useCallback, useEffect, useId, useRef, useState} from 'react';
 import {useLocale, useTranslations} from 'next-intl';
 import {
-  ApiError,
   createProvider,
   deleteProvider,
   listProviders,
   testProvider,
   updateProvider,
 } from '@/lib/api';
-import {formatDateTimeLocal, formatTokens, statusTone} from '@/lib/format';
+import {formatDateTimeLocal, formatTokens, humanizeEnum, statusTone} from '@/lib/format';
+import {errorMessage} from '@/lib/run';
 import {useToken} from '@/lib/token';
 import type {
   ProviderInput,
@@ -73,14 +73,6 @@ type TestResult = {
   message?: string;
   usage?: ProviderUsage;
 };
-
-function errorMessage(err: unknown): string {
-  if (err instanceof ApiError) {
-    return err.code ? `${err.message} (${err.code})` : err.message;
-  }
-  if (err instanceof Error) return err.message;
-  return String(err);
-}
 
 function defaultAuthStyle(protocol: string): AuthStyle {
   return protocol === 'anthropic_messages' ? 'x_api_key' : 'bearer';
@@ -166,6 +158,7 @@ function ProviderFormModal({
   const t = useTranslations('Providers');
   const baseId = useId();
   const formId = `${baseId}-form`;
+  const nameInputRef = useRef<HTMLInputElement>(null);
   const [form, setForm] = useState<ProviderFormValues>(emptyForm);
   const [errors, setErrors] = useState<FieldErrors>({});
 
@@ -350,6 +343,7 @@ function ProviderFormModal({
       title={mode === 'create' ? t('createTitle') : t('editTitle')}
       closeLabel={t('close')}
       size="lg"
+      initialFocusRef={nameInputRef}
       footer={
         <>
           <Button variant="secondary" onClick={onClose} disabled={submitting}>
@@ -376,12 +370,12 @@ function ProviderFormModal({
             {t('name')}
           </label>
           <Input
+            ref={nameInputRef}
             id={`${baseId}-name`}
             value={form.name}
             onChange={(event) => updateField('name', event.target.value)}
             aria-invalid={errors.name ? true : undefined}
             aria-describedby={errors.name ? `${baseId}-name-error` : undefined}
-            autoFocus
           />
           {fieldError(`${baseId}-name-error`, errors.name)}
         </div>
@@ -526,12 +520,16 @@ function ProviderFormModal({
                 onChange={(event) => updateHeader(index, 'key', event.target.value)}
                 placeholder={t('headerKey')}
                 aria-label={`${t('headerKey')} ${index + 1}`}
+                aria-invalid={errors.headers ? true : undefined}
+                aria-describedby={errors.headers ? `${baseId}-headers-error` : undefined}
               />
               <Input
                 value={row.value}
                 onChange={(event) => updateHeader(index, 'value', event.target.value)}
                 placeholder={t('headerValue')}
                 aria-label={`${t('headerValue')} ${index + 1}`}
+                aria-invalid={errors.headers ? true : undefined}
+                aria-describedby={errors.headers ? `${baseId}-headers-error` : undefined}
                 type="password"
                 autoComplete="off"
               />
@@ -613,10 +611,24 @@ export default function ProvidersClient() {
     return () => controller.abort();
   }, [ready, loadList, retryTick]);
 
+  const protocolLabels: Record<string, string> = {
+    anthropic_messages: t('protocolAnthropic'),
+    openai_responses: t('protocolOpenAIResponses'),
+    openai_chat: t('protocolOpenAIChat'),
+  };
+  const authStyleLabels: Record<string, string> = {
+    x_api_key: t('authStyleXApiKey'),
+    bearer: t('authStyleBearer'),
+    custom: t('authStyleCustom'),
+  };
   const statusLabels: Record<string, string> = {
     active: t('statusActive'),
+    disabled: t('statusDisabled'),
   };
-  const statusText = (status: string) => statusLabels[status] ?? status;
+  const protocolText = (protocol: string) =>
+    protocolLabels[protocol] ?? humanizeEnum(protocol);
+  const authStyleText = (style: string) => authStyleLabels[style] ?? humanizeEnum(style);
+  const statusText = (status: string) => statusLabels[status] ?? humanizeEnum(status);
 
   function usageSummary(usage: ProviderUsage): string {
     const base = t('testUsage', {
@@ -808,7 +820,7 @@ export default function ProvidersClient() {
                   <div className="flex flex-wrap items-start justify-between gap-2">
                     <CardTitle className="break-words">{provider.name}</CardTitle>
                     <div className="flex flex-wrap items-center gap-1.5">
-                      <Badge tone="info">{provider.protocol}</Badge>
+                      <Badge tone="info">{protocolText(provider.protocol)}</Badge>
                       <Badge tone={statusTone(provider.status)}>
                         {statusText(provider.status)}
                       </Badge>
@@ -837,7 +849,7 @@ export default function ProvidersClient() {
                     <div className="min-w-0">
                       <dt className="text-xs font-medium text-muted">{t('authStyle')}</dt>
                       <dd className="break-words text-sm text-text">
-                        {provider.auth_style || '—'}
+                        {provider.auth_style ? authStyleText(provider.auth_style) : '—'}
                         {provider.auth_style === 'custom' && provider.auth_header_name
                           ? ` (${provider.auth_header_name})`
                           : ''}

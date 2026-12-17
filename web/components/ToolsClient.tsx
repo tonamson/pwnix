@@ -15,7 +15,7 @@ import {
   type BadgeTone,
 } from '@/components/ui';
 import {listTools} from '@/lib/api';
-import {formatBytes, formatNumber, severityTone} from '@/lib/format';
+import {formatBytes, formatNumber, humanizeEnum, severityTone} from '@/lib/format';
 import {errorMessage, prettyJSON} from '@/lib/run';
 import {useToken} from '@/lib/token';
 import type {Tool} from '@/lib/types';
@@ -129,7 +129,7 @@ export default function ToolsClient() {
 
   const riskLabel = (risk: string) => {
     const key = RISK_KEYS[risk.trim().toLowerCase()];
-    return key ? t(key) : risk || '—';
+    return key ? t(key) : humanizeEnum(risk);
   };
 
   return (

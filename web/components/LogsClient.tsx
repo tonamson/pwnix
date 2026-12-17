@@ -23,8 +23,16 @@ import {
 } from '@/components/ui';
 import {getLogEvents} from '@/lib/api';
 import type {LogEventsQuery} from '@/lib/api';
-import {formatDateTimeLocal, formatNumber} from '@/lib/format';
-import {downloadJSON, errorMessage, prettyJSON, truncateText} from '@/lib/run';
+import {formatDateTimeLocal, formatNumber, humanizeEnum} from '@/lib/format';
+import {
+  EVENT_ACTOR_LABEL_KEYS,
+  EVENT_KIND_LABEL_KEYS,
+  downloadJSON,
+  errorMessage,
+  prettyJSON,
+  translatedLabels,
+  truncateText,
+} from '@/lib/run';
 import {useToken} from '@/lib/token';
 import type {LogEvent} from '@/lib/types';
 
@@ -68,6 +76,7 @@ function payloadPreview(payload: string): string {
 
 export default function LogsClient() {
   const t = useTranslations('Logs');
+  const tEvents = useTranslations('Events');
   const locale = useLocale();
   const {token, ready} = useToken();
   const {toast} = useToast();
@@ -207,6 +216,12 @@ export default function LogsClient() {
     );
   }
 
+  const eventKindLabels = translatedLabels(EVENT_KIND_LABEL_KEYS, tEvents);
+  const actorTypeLabels = translatedLabels(EVENT_ACTOR_LABEL_KEYS, tEvents);
+  const eventKindText = (kind: string) => eventKindLabels[kind] ?? humanizeEnum(kind);
+  const actorTypeText = (actorType: string) =>
+    actorTypeLabels[actorType] ?? humanizeEnum(actorType);
+
   const verifyTone = verifyOk === true ? 'success' : verifyOk === false ? 'danger' : 'neutral';
   const verifyLabel =
     verifyOk === true
@@ -310,7 +325,7 @@ export default function LogsClient() {
           <Card>
             <CardContent className="flex flex-col gap-3 p-5 sm:flex-row sm:items-center sm:justify-between">
               <div className="space-y-1">
-                <div className="flex flex-wrap items-center gap-2">
+                <div aria-live="polite" className="flex flex-wrap items-center gap-2">
                   <span className="text-sm font-semibold text-text">{t('verifyTitle')}</span>
                   <Badge tone={verifyTone}>{verifyLabel}</Badge>
                 </div>
@@ -369,11 +384,13 @@ export default function LogsClient() {
                           </TableCell>
                           <TableCell>
                             <code className="break-all rounded bg-surface-2 px-1.5 py-0.5 font-mono text-xs text-text">
-                              {ev.kind || '—'}
+                              {ev.kind ? eventKindText(ev.kind) : '—'}
                             </code>
                           </TableCell>
                           <TableCell className="text-xs">
-                            <div className="text-text">{ev.actor_type || '—'}</div>
+                            <div className="text-text">
+                              {ev.actor_type ? actorTypeText(ev.actor_type) : '—'}
+                            </div>
                             <div className="break-all font-mono text-muted">
                               {ev.actor_id || '—'}
                             </div>

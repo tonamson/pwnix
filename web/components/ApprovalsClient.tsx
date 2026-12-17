@@ -24,6 +24,7 @@ import {
 import {approveApproval, denyApproval, listApprovals} from '@/lib/api';
 import {
   formatDateTimeLocal,
+  humanizeEnum,
   severityTone,
   statusTone,
   truncate,
@@ -111,10 +112,10 @@ export default function ApprovalsClient() {
     denied: t('statusDenied'),
     expired: t('statusExpired'),
   };
-  const statusText = (status: string) => statusLabels[status] ?? status;
+  const statusText = (status: string) => statusLabels[status] ?? humanizeEnum(status);
   const riskText = (risk: string) => {
     const key = RISK_KEYS[risk.trim().toLowerCase()];
-    return key ? t(key) : risk || '—';
+    return key ? t(key) : humanizeEnum(risk);
   };
 
   const load = useCallback(

@@ -13,7 +13,7 @@ import {
   Skeleton,
 } from '@/components/ui';
 import {API_BASE, getHealth} from '@/lib/api';
-import {formatDateTimeLocal, statusTone} from '@/lib/format';
+import {formatDateTimeLocal, humanizeEnum, statusTone} from '@/lib/format';
 import {errorMessage} from '@/lib/run';
 import {useToken} from '@/lib/token';
 import type {Health} from '@/lib/types';
@@ -52,13 +52,18 @@ export default function GeneralClient() {
     return () => controller.abort();
   }, [healthTick]);
 
-  const healthStatus = health.kind === 'ok' ? (health.health.status ?? '') : '';
-  const healthTone = statusTone(healthStatus) === 'neutral' ? 'neutral' : statusTone(healthStatus);
+  const healthStatus = health.kind === 'ok' ? (health.health.status ?? '').trim() : '';
+  const healthTone = statusTone(healthStatus);
+  function healthStatusLabel(status: string): string {
+    const normalized = status.toLowerCase();
+    if (['ok', 'healthy', 'up'].includes(normalized)) return t('healthHealthy');
+    if (normalized === 'degraded') return t('healthDegraded');
+    if (['unhealthy', 'down', 'error', 'offline'].includes(normalized)) return t('healthUnhealthy');
+    return status ? humanizeEnum(status) : t('healthUnknown');
+  }
   const healthLabel =
     health.kind === 'ok'
-      ? healthStatus === 'ok'
-        ? t('healthHealthy')
-        : healthStatus || t('healthUnknown')
+      ? healthStatusLabel(healthStatus)
       : health.kind === 'error'
         ? t('healthError')
         : t('loading');
@@ -97,13 +102,8 @@ export default function GeneralClient() {
                 </p>
               </div>
             ) : (
-              <div className="flex flex-wrap items-center gap-2">
+              <div aria-live="polite" className="flex flex-wrap items-center gap-2">
                 <Badge tone={health.kind === 'error' ? 'danger' : healthTone}>{healthLabel}</Badge>
-                {health.kind === 'ok' && healthStatus ? (
-                  <code className="rounded bg-surface-2 px-1.5 py-0.5 font-mono text-xs text-muted">
-                    {healthStatus}
-                  </code>
-                ) : null}
               </div>
             )}
             {health.kind === 'error' ? (

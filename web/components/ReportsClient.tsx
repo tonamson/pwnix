@@ -20,16 +20,17 @@ import {
 } from '@/components/ui';
 import {
   getRun,
-  getRunReportOrNull,
+  listCaseItems,
   listEngagements,
   listGraphSnapshots,
   listRunsByEngagement,
 } from '@/lib/api';
-import {formatDateTimeLocal, statusTone} from '@/lib/format';
+import {formatDateTimeLocal, humanizeEnum, statusTone} from '@/lib/format';
 import {
   downloadJSON,
   errorMessage,
   parseMaybeJSON,
+  pickReportFromCaseItems,
   prettyJSON,
   reportFields,
   snapshotEdgeCount,
@@ -157,7 +158,7 @@ export default function ReportsClient() {
     completed: tRuns('statusCompleted'),
     failed: tRuns('statusFailed'),
   };
-  const runStatusText = (status: string) => runStatusLabels[status] ?? (status || '—');
+  const runStatusText = (status: string) => runStatusLabels[status] ?? humanizeEnum(status);
 
   const engagementStatusLabels: Record<string, string> = {
     draft: tEngagements('statusDraft'),
@@ -165,7 +166,7 @@ export default function ReportsClient() {
     archived: tEngagements('statusArchived'),
   };
   const engagementStatusText = (status: string) =>
-    engagementStatusLabels[status] ?? (status || '—');
+    engagementStatusLabels[status] ?? humanizeEnum(status);
 
   const trustLabels: Record<string, string> = {
     untrusted: t('trustUntrusted'),
@@ -186,9 +187,9 @@ export default function ReportsClient() {
     note: t('kindNote'),
     report: t('kindReport'),
   };
-  const trustText = (value: string) => trustLabels[value] ?? (value || '—');
-  const statusText = (value: string) => statusLabels[value] ?? (value || '—');
-  const kindText = (value: string) => kindLabels[value] ?? (value || '—');
+  const trustText = (value: string) => trustLabels[value] ?? humanizeEnum(value);
+  const statusText = (value: string) => statusLabels[value] ?? humanizeEnum(value);
+  const kindText = (value: string) => kindLabels[value] ?? humanizeEnum(value);
 
   // Resolve the engagement list and any deep-linked engagement/run query
   // parameters. `?id=<runId>` alone is resolved to its engagement via GET run.
@@ -347,9 +348,9 @@ export default function ReportsClient() {
     async function loadReportData() {
       const reportTask = (async () => {
         try {
-          const reportData = await getRunReportOrNull(runId, {signal});
+          const caseList = await listCaseItems(runId, {signal});
           if (signal.aborted) return;
-          setReport(reportData);
+          setReport(pickReportFromCaseItems(caseList));
           setReportError('');
         } catch (err) {
           if (signal.aborted || isAbortError(err)) return;

@@ -4,7 +4,6 @@ import {useCallback, useEffect, useState} from 'react';
 import {useLocale, useTranslations} from 'next-intl';
 import {Link} from '@/i18n/navigation';
 import {
-  ApiError,
   activateEngagement,
   archiveEngagement,
   createEngagement,
@@ -12,7 +11,8 @@ import {
   listEngagements,
   updateEngagement,
 } from '@/lib/api';
-import {formatDateTimeLocal, statusTone} from '@/lib/format';
+import {formatDateTimeLocal, humanizeEnum, statusTone} from '@/lib/format';
+import {errorMessage} from '@/lib/run';
 import {useToken} from '@/lib/token';
 import type {Engagement} from '@/lib/types';
 import {
@@ -35,14 +35,6 @@ import {
 } from '@/components/ui';
 import EngagementFormModal from '@/components/EngagementFormModal';
 import EngagementDetail from '@/components/EngagementDetail';
-
-function errorMessage(err: unknown): string {
-  if (err instanceof ApiError) {
-    return err.code ? `${err.message} (${err.code})` : err.message;
-  }
-  if (err instanceof Error) return err.message;
-  return String(err);
-}
 
 function readIdFromLocation(): string | null {
   if (typeof window === 'undefined') return null;
@@ -134,7 +126,7 @@ export default function EngagementsClient() {
     active: t('statusActive'),
     archived: t('statusArchived'),
   };
-  const statusText = (status: string) => statusLabels[status] ?? status;
+  const statusText = (status: string) => statusLabels[status] ?? humanizeEnum(status);
 
   function boundaryText(value: string): string {
     if (!value || value.startsWith('0001-01-01')) return t('unbounded');

@@ -3,7 +3,7 @@
 import {useTranslations} from 'next-intl';
 import {Badge} from '@/components/ui';
 import {cn} from '@/lib/cn';
-import {statusTone} from '@/lib/format';
+import {humanizeEnum, statusTone} from '@/lib/format';
 import type {Node, NodeEdge} from '@/lib/types';
 
 type GraphViewProps = {
@@ -155,10 +155,21 @@ export default function GraphView({
     handoff: t('graphEdgeHandoff'),
     evidence: t('graphEdgeEvidence'),
   };
+  const roleLabels: Record<string, string> = {
+    supervisor: t('roleSupervisor'),
+    planner: t('rolePlanner'),
+    recon: t('roleRecon'),
+    analyst: t('roleAnalyst'),
+    exploit: t('roleExploit'),
+    verifier: t('roleVerifier'),
+    reporter: t('roleReporter'),
+    curator: t('roleCurator'),
+  };
 
-  const typeText = (value: string) => typeLabels[value] ?? value;
-  const statusText = (value: string) => statusLabels[value] ?? value;
-  const edgeText = (value: string) => edgeLabels[value] ?? value;
+  const typeText = (value: string) => typeLabels[value] ?? humanizeEnum(value);
+  const statusText = (value: string) => statusLabels[value] ?? humanizeEnum(value);
+  const edgeText = (value: string) => edgeLabels[value] ?? humanizeEnum(value);
+  const roleText = (value: string) => roleLabels[value] ?? humanizeEnum(value);
 
   if (nodes.length === 0) {
     return <p className="text-sm text-muted">{t('graphEmpty')}</p>;
@@ -280,7 +291,7 @@ export default function GraphView({
                       {node.title || t('nodeUntitled')}
                     </span>
                     <span className="mt-0.5 w-full truncate text-[11px] text-muted">
-                      {typeText(node.type)} · {node.agent_role || '—'}
+                      {typeText(node.type)} · {node.agent_role ? roleText(node.agent_role) : '—'}
                     </span>
                     <span className="mt-auto flex items-center gap-1.5">
                       <Badge tone={statusTone(node.status)} className="px-1.5 py-0 text-[11px]">
@@ -310,7 +321,8 @@ export default function GraphView({
             <ul className="list-disc space-y-1 pl-5 text-xs text-text">
               {nodes.map((node) => (
                 <li key={node.id}>
-                  {node.title || t('nodeUntitled')} — {typeText(node.type)} · {node.agent_role || '—'} ·{' '}
+                  {node.title || t('nodeUntitled')} — {typeText(node.type)} ·{' '}
+                  {node.agent_role ? roleText(node.agent_role) : '—'} ·{' '}
                   {statusText(node.status)}
                 </li>
               ))}

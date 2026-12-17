@@ -24,7 +24,7 @@ import {
 } from '@/components/ui';
 import {getUsageStats} from '@/lib/api';
 import type {UsageStatsQuery} from '@/lib/api';
-import {formatNumber} from '@/lib/format';
+import {formatNumber, humanizeEnum} from '@/lib/format';
 import {errorMessage, truncateText} from '@/lib/run';
 import {useToken} from '@/lib/token';
 import type {UsageStats} from '@/lib/types';
@@ -228,7 +228,7 @@ export default function StatsClient() {
 
   const roleText = (role: string) => {
     const key = ROLE_KEYS[role];
-    return key ? t(key) : role || '—';
+    return key ? t(key) : humanizeEnum(role);
   };
 
   function handleApply(event: FormEvent<HTMLFormElement>) {

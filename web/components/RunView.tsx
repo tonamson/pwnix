@@ -24,7 +24,6 @@ import {
 import {
   apiPaths,
   getRun,
-  getRunReportOrNull,
   listApprovals,
   listCaseItems,
   listGraphSnapshots,
@@ -34,12 +33,15 @@ import {
   resumeRun,
   stopRun,
 } from '@/lib/api';
-import {formatDateTimeLocal, formatTokens, statusTone} from '@/lib/format';
+import {formatDateTimeLocal, formatTokens, humanizeEnum, statusTone} from '@/lib/format';
 import {
+  EVENT_ACTOR_LABEL_KEYS,
+  EVENT_KIND_LABEL_KEYS,
   downloadJSON,
   errorMessage,
   groupCaseItems,
   parseMaybeJSON,
+  pickReportFromCaseItems,
   prettyJSON,
   reportFields,
   runOriginKey,
@@ -47,6 +49,7 @@ import {
   snapshotEdgeCount,
   snapshotNodeCount,
   textValue,
+  translatedLabels,
   truncateText,
 } from '@/lib/run';
 import {subscribeSSE} from '@/lib/sse';
@@ -106,6 +109,7 @@ function DetailItem({label, children}: {label: string; children: React.ReactNode
 
 export default function RunView({runId}: RunViewProps) {
   const t = useTranslations('Runs');
+  const tEvents = useTranslations('Events');
   const locale = useLocale();
   const {token, ready} = useToken();
   const {toast} = useToast();
@@ -170,15 +174,38 @@ export default function RunView({runId}: RunViewProps) {
     finding: t('kindFinding'),
     question: t('kindQuestion'),
     note: t('kindNote'),
+    report: t('reportTitle'),
   };
-  const statusText = (value: string) => statusLabels[value] ?? value;
-  const nodeTypeText = (value: string) => nodeTypeLabels[value] ?? value;
-  const nodeStatusText = (value: string) => nodeStatusLabels[value] ?? value;
-  const trustText = (value: string) => trustLabels[value] ?? value;
-  const kindText = (value: string) => kindLabels[value] ?? value;
+  const caseStatusLabels: Record<string, string> = {
+    open: t('statusOpen'),
+    verified: t('statusVerified'),
+    rejected: t('statusRejected'),
+    closed: t('statusClosed'),
+  };
+  const roleLabels: Record<string, string> = {
+    supervisor: t('roleSupervisor'),
+    planner: t('rolePlanner'),
+    recon: t('roleRecon'),
+    analyst: t('roleAnalyst'),
+    exploit: t('roleExploit'),
+    verifier: t('roleVerifier'),
+    reporter: t('roleReporter'),
+    curator: t('roleCurator'),
+  };
+  const eventKindLabels = translatedLabels(EVENT_KIND_LABEL_KEYS, tEvents);
+  const actorLabels = translatedLabels(EVENT_ACTOR_LABEL_KEYS, tEvents);
+  const statusText = (value: string) => statusLabels[value] ?? humanizeEnum(value);
+  const nodeTypeText = (value: string) => nodeTypeLabels[value] ?? humanizeEnum(value);
+  const nodeStatusText = (value: string) => nodeStatusLabels[value] ?? humanizeEnum(value);
+  const trustText = (value: string) => trustLabels[value] ?? humanizeEnum(value);
+  const kindText = (value: string) => kindLabels[value] ?? humanizeEnum(value);
+  const caseStatusText = (value: string) => caseStatusLabels[value] ?? humanizeEnum(value);
+  const roleText = (value: string) => roleLabels[value] ?? humanizeEnum(value);
+  const eventKindText = (value: string) => eventKindLabels[value] ?? humanizeEnum(value);
+  const actorText = (value: string) => actorLabels[value] ?? humanizeEnum(value);
   const originLabel = (origin: string) => {
     const key = runOriginKey(origin);
-    return key ? t(key) : origin || '—';
+    return key ? t(key) : humanizeEnum(origin);
   };
   const dateText = (value: string) => formatDateTimeLocal(value, locale);
 
@@ -207,7 +234,6 @@ export default function RunView({runId}: RunViewProps) {
           listGraphSnapshots(runId, {signal}),
           listApprovals('pending', {signal}),
         ]);
-        const reportData = await getRunReportOrNull(runId, {signal});
         if (signal.aborted || requestId !== refreshSeqRef.current) return;
         setRun(runData);
         setNodes(nodeList);
@@ -215,7 +241,7 @@ export default function RunView({runId}: RunViewProps) {
         setCaseItems(caseList);
         setSnapshots(snapshotList);
         setRunApprovals(approvals.filter((approval) => approval.run_id === runId));
-        setReport(reportData);
+        setReport(pickReportFromCaseItems(caseList));
         setLoadError('');
       } catch (err) {
         if (signal.aborted || requestId !== refreshSeqRef.current) return;
@@ -571,6 +597,13 @@ export default function RunView({runId}: RunViewProps) {
                 : undefined
             }
           >
+            <p role="status" className="sr-only">
+              {selectedNode
+                ? t('nodeInspectorAnnouncement', {
+                    title: selectedNode.title || t('nodeUntitled'),
+                  })
+                : ''}
+            </p>
             <GraphView
               nodes={nodes}
               edges={edges}
@@ -611,7 +644,9 @@ export default function RunView({runId}: RunViewProps) {
                     <dt className="font-medium uppercase tracking-wide text-muted">
                       {t('nodeRole')}
                     </dt>
-                    <dd className="break-words text-text">{selectedNode.agent_role || '—'}</dd>
+                    <dd className="break-words text-text">
+                      {selectedNode.agent_role ? roleText(selectedNode.agent_role) : '—'}
+                    </dd>
                   </div>
                   <div className="min-w-0">
                     <dt className="font-medium uppercase tracking-wide text-muted">
@@ -680,7 +715,8 @@ export default function RunView({runId}: RunViewProps) {
                     </strong>
                   </div>
                   <p className="text-xs text-muted">
-                    {node.agent_role || '—'} · {t('nodeAttempts')}: {node.attempts}
+                    {node.agent_role ? roleText(node.agent_role) : '—'} · {t('nodeAttempts')}:{' '}
+                    {node.attempts}
                   </p>
                   <p className="break-all font-mono text-[11px] text-muted">
                     {t('id')}: {node.id} · {t('nodeUpdated')}: {dateText(node.updated_at)}
@@ -743,7 +779,7 @@ export default function RunView({runId}: RunViewProps) {
                 <option value="all">{t('timelineAllKinds')}</option>
                 {eventKinds.map((kind) => (
                   <option key={kind} value={kind}>
-                    {kind}
+                    {eventKindText(kind)}
                   </option>
                 ))}
               </Select>
@@ -774,9 +810,9 @@ export default function RunView({runId}: RunViewProps) {
                       >
                         <div className="flex flex-wrap items-center gap-2 text-xs">
                           <span className="font-mono text-muted">#{event.seq}</span>
-                          <Badge tone="neutral">{event.kind}</Badge>
+                          <Badge tone="neutral">{eventKindText(event.kind)}</Badge>
                           <span className="text-muted">
-                            {event.actor_type}
+                            {event.actor_type ? actorText(event.actor_type) : '—'}
                             {event.actor_id ? `:${event.actor_id}` : ''}
                           </span>
                           {event.node_id ? (
@@ -833,7 +869,7 @@ export default function RunView({runId}: RunViewProps) {
                     >
                       <div className="flex flex-wrap items-center gap-2">
                         <Badge tone={trustTone(item.trust)}>{trustText(item.trust)}</Badge>
-                        <Badge tone={statusTone(item.status)}>{item.status || '—'}</Badge>
+                        <Badge tone={statusTone(item.status)}>{caseStatusText(item.status)}</Badge>
                         <strong className="min-w-0 break-words text-sm font-semibold text-text">
                           {item.title || '—'}
                         </strong>
@@ -880,7 +916,7 @@ export default function RunView({runId}: RunViewProps) {
               <div className="flex flex-wrap items-center gap-2">
                 {report.status ? (
                   <Badge tone={statusTone(report.status)}>
-                    {t('caseStatus')}: {report.status}
+                    {t('caseStatus')}: {caseStatusText(report.status)}
                   </Badge>
                 ) : null}
                 <Badge tone={trustTone(report.trust)}>

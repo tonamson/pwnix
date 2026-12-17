@@ -1,4 +1,7 @@
+'use client';
+
 import type {ReactNode} from 'react';
+import {useTranslations} from 'next-intl';
 import {cn} from '@/lib/cn';
 import {Button} from './Button';
 
@@ -11,12 +14,15 @@ export interface ErrorStateProps {
 }
 
 export function ErrorState({
-  title = 'Something went wrong',
+  title,
   message,
   onRetry,
-  retryLabel = 'Retry',
+  retryLabel,
   className,
 }: ErrorStateProps) {
+  const t = useTranslations('Common');
+  const resolvedTitle = title ?? t('errorTitle');
+  const resolvedRetryLabel = retryLabel ?? t('retry');
   return (
     <div
       role="alert"
@@ -25,11 +31,11 @@ export function ErrorState({
         className,
       )}
     >
-      <div className="text-sm font-semibold text-danger">{title}</div>
+      <div className="text-sm font-semibold text-danger">{resolvedTitle}</div>
       {message ? <p className="max-w-md break-words text-sm text-muted">{message}</p> : null}
       {onRetry ? (
         <Button variant="secondary" size="sm" className="mt-2" onClick={onRetry}>
-          {retryLabel}
+          {resolvedRetryLabel}
         </Button>
       ) : null}
     </div>

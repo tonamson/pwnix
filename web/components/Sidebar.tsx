@@ -186,12 +186,12 @@ function SidebarNav({
           const headingId = `${idPrefix}-${group.key}`;
           return (
             <div key={group.key} role="group" aria-labelledby={headingId}>
-              <h2
+              <span
                 id={headingId}
-                className="mb-2 px-3 text-[0.6875rem] font-semibold uppercase tracking-wider text-muted"
+                className="mb-2 block px-3 text-[0.6875rem] font-semibold uppercase tracking-wider text-muted"
               >
                 {t(group.key)}
-              </h2>
+              </span>
               <ul className="space-y-1">
                 {group.items.map((item) => {
                   const active = isNavItemActive(pathname, item);

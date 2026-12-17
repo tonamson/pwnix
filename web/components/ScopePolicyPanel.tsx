@@ -24,13 +24,14 @@ import {
   useToast,
 } from '@/components/ui';
 import {
-  ApiError,
   createScopeRule,
   deleteScopeRule,
   getPolicy,
   listScopeRules,
   updatePolicy,
 } from '@/lib/api';
+import {humanizeEnum} from '@/lib/format';
+import {errorMessage} from '@/lib/run';
 import type {Policy, ScopeRule} from '@/lib/types';
 import {useToken} from '@/lib/token';
 
@@ -56,14 +57,6 @@ type PolicyForm = {
 };
 
 type PolicyErrors = Partial<Record<'max_rate_per_min' | 'default_budget_tokens', string>>;
-
-function errorMessage(err: unknown): string {
-  if (err instanceof ApiError) {
-    return err.code ? `${err.message} (${err.code})` : err.message;
-  }
-  if (err instanceof Error) return err.message;
-  return String(err);
-}
 
 function policyToForm(policy: Policy): PolicyForm {
   return {
@@ -141,6 +134,17 @@ export default function ScopePolicyPanel({engagementId}: ScopePolicyPanelProps) 
   });
   const [policyErrors, setPolicyErrors] = useState<PolicyErrors>({});
   const [savingPolicy, setSavingPolicy] = useState(false);
+
+  const scopeTypeLabels: Record<string, string> = {
+    domain: t('scopeTypeDomain'),
+    wildcard: t('scopeTypeWildcard'),
+    url: t('scopeTypeUrl'),
+    ip: t('scopeTypeIp'),
+    cidr: t('scopeTypeCidr'),
+    port: t('scopeTypePort'),
+    exclude: t('scopeTypeExclude'),
+  };
+  const scopeTypeText = (type: string) => scopeTypeLabels[type] ?? humanizeEnum(type);
 
   const load = useCallback(
     async (signal?: AbortSignal) => {
@@ -317,7 +321,7 @@ export default function ScopePolicyPanel({engagementId}: ScopePolicyPanelProps) 
                 {rules.map((rule) => (
                   <TableRow key={rule.id}>
                     <TableCell>
-                      <Badge tone="neutral">{rule.type}</Badge>
+                      <Badge tone="neutral">{scopeTypeText(rule.type)}</Badge>
                     </TableCell>
                     <TableCell className="break-all font-medium">{rule.value}</TableCell>
                     <TableCell className="break-all text-muted">{rule.ports || '—'}</TableCell>
@@ -349,14 +353,19 @@ export default function ScopePolicyPanel({engagementId}: ScopePolicyPanelProps) 
                   value={ruleForm.type}
                   onChange={(event) => setRuleForm({...ruleForm, type: event.target.value})}
                   aria-invalid={ruleErrors.type ? true : undefined}
+                  aria-describedby={ruleErrors.type ? `${baseId}-rule-type-error` : undefined}
                 >
                   {SCOPE_RULE_TYPES.map((type) => (
                     <option key={type} value={type}>
-                      {type}
+                      {scopeTypeText(type)}
                     </option>
                   ))}
                 </Select>
-                {ruleErrors.type ? <p className="text-xs text-danger">{ruleErrors.type}</p> : null}
+                {ruleErrors.type ? (
+                  <p id={`${baseId}-rule-type-error`} className="text-xs text-danger">
+                    {ruleErrors.type}
+                  </p>
+                ) : null}
               </div>
               <div className="space-y-1">
                 <label htmlFor={`${baseId}-rule-value`} className="text-xs font-medium text-muted">
@@ -551,7 +560,7 @@ export default function ScopePolicyPanel({engagementId}: ScopePolicyPanelProps) 
         description={
           confirmingRule
             ? t('scopeDeleteConfirmDescription', {
-                type: confirmingRule.type,
+                type: scopeTypeText(confirmingRule.type),
                 value: confirmingRule.value,
               })
             : undefined

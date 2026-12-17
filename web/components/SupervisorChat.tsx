@@ -5,7 +5,6 @@ import type {FormEvent} from 'react';
 import {useLocale, useTranslations} from 'next-intl';
 import {Link} from '@/i18n/navigation';
 import {
-  ApiError,
   apiPaths,
   createEngagementThread,
   listRunsByEngagement,
@@ -13,7 +12,8 @@ import {
   listSupervisorThreads,
   postSupervisorMessage,
 } from '@/lib/api';
-import {formatDateTimeLocal, statusTone} from '@/lib/format';
+import {formatDateTimeLocal, humanizeEnum, statusTone} from '@/lib/format';
+import {errorMessage} from '@/lib/run';
 import {subscribeSSE} from '@/lib/sse';
 import {useToken} from '@/lib/token';
 import type {Run, SupervisorMessage, SupervisorThread} from '@/lib/types';
@@ -56,13 +56,7 @@ function prettyJSON(value: unknown): string {
   }
 }
 
-function errorMessage(err: unknown): string {
-  if (err instanceof ApiError) {
-    return err.code ? `${err.message} (${err.code})` : err.message;
-  }
-  if (err instanceof Error) return err.message;
-  return String(err);
-}
+
 
 function parseContent(value: unknown): ParsedContent {
   let current: unknown = value;
@@ -144,7 +138,6 @@ function SupervisorCard({card, engagementId}: {card: unknown; engagementId: stri
     <div className="mt-2 rounded-card border border-border bg-surface p-3">
       <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted">
         <Badge tone={cardType === 'approval' ? 'warning' : 'info'}>{label}</Badge>
-        {cardType !== '' ? <span className="break-all">{cardType}</span> : null}
       </div>
       {text !== '' ? (
         <div className="mt-2 whitespace-pre-wrap break-words text-sm text-text">{text}</div>
@@ -210,7 +203,7 @@ export default function SupervisorChat({engagementId}: SupervisorChatProps) {
     completed: tRuns('statusCompleted'),
     failed: tRuns('statusFailed'),
   };
-  const statusText = (status: string) => statusLabels[status] ?? status;
+  const statusText = (status: string) => statusLabels[status] ?? humanizeEnum(status);
 
   useEffect(() => {
     if (!ready) return;
@@ -455,7 +448,7 @@ export default function SupervisorChat({engagementId}: SupervisorChatProps) {
                         ? t('roleSupervisor')
                         : message.role === 'system'
                           ? t('roleSystem')
-                          : message.role;
+                          : humanizeEnum(message.role);
                   const isOperator = message.role === 'operator';
                   const isPending = message.id.startsWith('pending-');
                   return (

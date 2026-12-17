@@ -4,7 +4,6 @@ import {useEffect, useMemo, useState} from 'react';
 import {useLocale, useTranslations} from 'next-intl';
 import {Link} from '@/i18n/navigation';
 import {
-  ApiError,
   getHealth,
   getUsageStats,
   listApprovals,
@@ -15,10 +14,12 @@ import {
   formatDateTimeLocal,
   formatNumber,
   formatTokens,
+  humanizeEnum,
   severityTone,
   statusTone,
   truncate,
 } from '@/lib/format';
+import {errorMessage} from '@/lib/run';
 import {useToken} from '@/lib/token';
 import type {Approval, Engagement, Health, Run, UsageStats} from '@/lib/types';
 import {
@@ -43,14 +44,6 @@ import {
 const ACTIVE_RUN_STATUSES = new Set(['queued', 'running', 'pausing', 'paused', 'stopping']);
 const RECENT_RUNS_LIMIT = 10;
 const RECENT_APPROVALS_LIMIT = 5;
-
-function errorMessage(err: unknown): string {
-  if (err instanceof ApiError) {
-    return err.code ? `${err.message} (${err.code})` : err.message;
-  }
-  if (err instanceof Error) return err.message;
-  return String(err);
-}
 
 function runStatusKey(status: string): string {
   const map: Record<string, string> = {
@@ -288,7 +281,7 @@ export default function DashboardClient() {
     if (!health) return null;
     const status = (health.status ?? '').trim();
     const normalized = status.toLowerCase();
-    let label = status || t('healthUnknown');
+    let label = status ? humanizeEnum(status) : t('healthUnknown');
     if (['ok', 'healthy', 'up'].includes(normalized)) label = t('healthHealthy');
     else if (normalized === 'degraded') label = t('healthDegraded');
     else if (['unhealthy', 'down', 'error', 'offline'].includes(normalized)) {
@@ -315,14 +308,14 @@ export default function DashboardClient() {
       case 'critical':
         return t('riskCritical');
       default:
-        return risk || '—';
+        return humanizeEnum(risk);
     }
   }
 
   function originLabel(origin: string): string {
     if (origin === 'api') return t('originApi');
     if (origin === 'supervisor') return t('originSupervisor');
-    return origin || '—';
+    return humanizeEnum(origin);
   }
 
   if (!ready || (loading && token)) {
@@ -406,7 +399,10 @@ export default function DashboardClient() {
       </section>
 
       <div className="grid gap-6 lg:grid-cols-3">
-        <section className="lg:col-span-2" aria-labelledby="dashboard-recent-runs-heading">
+        <section
+          className="min-w-0 lg:col-span-2"
+          aria-labelledby="dashboard-recent-runs-heading"
+        >
           <Card>
             <CardHeader>
               <div className="flex flex-wrap items-start justify-between gap-3">
@@ -468,7 +464,7 @@ export default function DashboardClient() {
                   <TableBody>
                     {recentRuns.map((run) => {
                       const statusKey = runStatusKey(run.status);
-                      const statusLabel = statusKey ? tRuns(statusKey) : run.status;
+                      const statusLabel = statusKey ? tRuns(statusKey) : humanizeEnum(run.status);
                       const goalText = truncate(run.goal || t('untitled'), 80);
                       const engagementName =
                         engagementNames.get(run.engagement_id) ?? run.engagement_id;
@@ -520,7 +516,7 @@ export default function DashboardClient() {
           </Card>
         </section>
 
-        <aside className="space-y-6">
+        <aside className="min-w-0 space-y-6">
           <section aria-labelledby="dashboard-quick-actions-heading">
             <Card>
               <CardHeader>

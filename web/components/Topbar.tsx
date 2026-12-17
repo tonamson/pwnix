@@ -109,7 +109,7 @@ export default function Topbar({
             type="button"
             onClick={onOpenMenu}
             aria-label={tNav('openMenu')}
-            aria-controls="app-sidebar-mobile"
+            aria-controls={menuOpen ? 'app-sidebar-mobile' : undefined}
             aria-expanded={menuOpen}
             className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-card border border-border bg-surface text-text transition-colors hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring lg:hidden"
           >

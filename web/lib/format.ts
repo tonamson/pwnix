@@ -108,6 +108,17 @@ export function truncate(value: string | null | undefined, maxLength = 80): stri
   return `${value.slice(0, maxLength - 1)}…`;
 }
 
+// Readable fallback for enum-like values that have no translation entry yet:
+// replaces machine separators with spaces and capitalizes the first letter so
+// the UI never shows a bare snake_case/dotted token.
+export function humanizeEnum(value: string | null | undefined): string {
+  const text = (value ?? '').trim();
+  if (!text) return '—';
+  const spaced = text.replace(/[._-]+/g, ' ').replace(/\s+/g, ' ').trim();
+  if (!spaced) return text;
+  return spaced.charAt(0).toUpperCase() + spaced.slice(1);
+}
+
 export function statusTone(status: string | null | undefined): Tone {
   const key = (status ?? '').trim().toLowerCase();
   switch (key) {

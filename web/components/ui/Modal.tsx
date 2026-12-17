@@ -1,7 +1,8 @@
 'use client';
 
-import {useEffect, useId, useRef, type ReactNode} from 'react';
+import {useEffect, useId, useRef, type ReactNode, type RefObject} from 'react';
 import {createPortal} from 'react-dom';
+import {useTranslations} from 'next-intl';
 import {cn} from '@/lib/cn';
 
 export type ModalSize = 'sm' | 'md' | 'lg';
@@ -17,6 +18,8 @@ export interface ModalProps {
   className?: string;
   closeLabel?: string;
   showCloseButton?: boolean;
+  /** Element to focus when the dialog opens instead of the first focusable control. */
+  initialFocusRef?: RefObject<HTMLElement | null>;
 }
 
 const SIZE_CLASS: Record<ModalSize, string> = {
@@ -37,22 +40,26 @@ export function Modal({
   footer,
   size = 'md',
   className,
-  closeLabel = 'Close',
+  closeLabel,
   showCloseButton = true,
+  initialFocusRef,
 }: ModalProps) {
+  const t = useTranslations('Common');
   const titleId = useId();
   const descriptionId = useId();
   const dialogRef = useRef<HTMLDivElement>(null);
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
+  const resolvedCloseLabel = closeLabel ?? t('close');
 
   useEffect(() => {
     if (!open) return;
     const previouslyFocused = document.activeElement as HTMLElement | null;
     const dialog = dialogRef.current;
     if (dialog) {
-      const focusable = dialog.querySelector<HTMLElement>(FOCUSABLE_SELECTOR);
-      (focusable ?? dialog).focus();
+      const preferred =
+        initialFocusRef?.current ?? dialog.querySelector<HTMLElement>(FOCUSABLE_SELECTOR);
+      (preferred ?? dialog).focus();
     }
 
     function handleKeyDown(event: KeyboardEvent) {
@@ -134,7 +141,7 @@ export function Modal({
             {showCloseButton ? (
               <button
                 type="button"
-                aria-label={closeLabel}
+                aria-label={resolvedCloseLabel}
                 onClick={onClose}
                 className="rounded-card px-2 py-1 text-lg leading-none text-muted transition-colors hover:bg-surface-2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               >

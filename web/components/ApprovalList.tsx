@@ -5,7 +5,7 @@ import {useLocale, useTranslations} from 'next-intl';
 import {Link} from '@/i18n/navigation';
 import {Badge, Button, Input} from '@/components/ui';
 import {approveApproval, denyApproval} from '@/lib/api';
-import {formatDateTimeLocal, severityTone, statusTone, truncate} from '@/lib/format';
+import {formatDateTimeLocal, humanizeEnum, severityTone, statusTone, truncate} from '@/lib/format';
 import {errorMessage, prettyJSON} from '@/lib/run';
 import type {Approval} from '@/lib/types';
 
@@ -51,10 +51,10 @@ export default function ApprovalList({
     denied: t('statusDenied'),
     expired: t('statusExpired'),
   };
-  const statusText = (status: string) => statusLabels[status] ?? status;
+  const statusText = (status: string) => statusLabels[status] ?? humanizeEnum(status);
   const riskText = (risk: string) => {
     const key = RISK_KEYS[risk.trim().toLowerCase()];
-    return key ? t(key) : risk || '—';
+    return key ? t(key) : humanizeEnum(risk);
   };
 
   async function decide(id: string, action: 'approve' | 'deny') {

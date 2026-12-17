@@ -4,7 +4,6 @@ import {useCallback, useEffect, useId, useState} from 'react';
 import {useLocale, useTranslations} from 'next-intl';
 import {Link} from '@/i18n/navigation';
 import {
-  ApiError,
   activateEngagement,
   archiveEngagement,
   createRun,
@@ -13,7 +12,8 @@ import {
   listRunsByEngagement,
   updateEngagement,
 } from '@/lib/api';
-import {formatDateTimeLocal, statusTone} from '@/lib/format';
+import {formatDateTimeLocal, humanizeEnum, statusTone} from '@/lib/format';
+import {errorMessage} from '@/lib/run';
 import {useToken} from '@/lib/token';
 import type {Engagement, EngagementInput, Run} from '@/lib/types';
 import {
@@ -53,14 +53,6 @@ type EngagementDetailProps = {
 };
 
 type RunFormErrors = Partial<Record<'goal' | 'routing', string>>;
-
-function errorMessage(err: unknown): string {
-  if (err instanceof ApiError) {
-    return err.code ? `${err.message} (${err.code})` : err.message;
-  }
-  if (err instanceof Error) return err.message;
-  return String(err);
-}
 
 function isUnsetDate(value: string): boolean {
   return !value || value.startsWith('0001-01-01');
@@ -152,13 +144,13 @@ function EngagementRunsPanel({engagementId}: {engagementId: string}) {
 
   const statusText = (status: string) => {
     const key = runStatusKey(status);
-    return key ? tRuns(key) : status;
+    return key ? tRuns(key) : humanizeEnum(status);
   };
 
   const originLabel = (origin: string) => {
     if (origin === 'api') return t('originApi');
     if (origin === 'supervisor') return t('originSupervisor');
-    return origin || '—';
+    return humanizeEnum(origin);
   };
 
   async function startRun(event: React.FormEvent<HTMLFormElement>) {
@@ -429,7 +421,7 @@ export default function EngagementDetail({
     active: t('statusActive'),
     archived: t('statusArchived'),
   };
-  const statusText = (status: string) => statusLabels[status] ?? status;
+  const statusText = (status: string) => statusLabels[status] ?? humanizeEnum(status);
 
   function boundaryText(value: string): string {
     if (isUnsetDate(value)) return t('unbounded');

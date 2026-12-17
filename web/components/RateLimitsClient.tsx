@@ -1,6 +1,6 @@
 'use client';
 
-import {useCallback, useEffect, useState, type FormEvent} from 'react';
+import {useCallback, useEffect, useRef, useState, type FormEvent} from 'react';
 import {useLocale, useTranslations} from 'next-intl';
 import {
   Badge,
@@ -159,6 +159,7 @@ export default function RateLimitsClient() {
   const [savingRule, setSavingRule] = useState(false);
   const [deletingRule, setDeletingRule] = useState<RateLimitRule | null>(null);
   const [deletePending, setDeletePending] = useState(false);
+  const patternInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     if (!ready) return;
@@ -642,6 +643,7 @@ export default function RateLimitsClient() {
         description={t('ruleFormHint')}
         size="lg"
         closeLabel={t('close')}
+        initialFocusRef={patternInputRef}
         footer={
           <>
             <Button variant="secondary" onClick={closeRuleModal} disabled={savingRule}>
@@ -659,6 +661,7 @@ export default function RateLimitsClient() {
               {t('pattern')}
             </label>
             <Input
+              ref={patternInputRef}
               id="rule-pattern"
               value={ruleForm.pattern}
               onChange={(event) => setRuleForm({...ruleForm, pattern: event.target.value})}
@@ -791,9 +794,7 @@ export default function RateLimitsClient() {
         onCancel={() => {
           if (!deletePending) setDeletingRule(null);
         }}
-      >
-        <p className="text-sm text-muted">{t('confirmDelete')}</p>
-      </ConfirmDialog>
+      />
     </div>
   );
 }

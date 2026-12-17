@@ -1,6 +1,6 @@
 'use client';
 
-import {useEffect, useId, useState} from 'react';
+import {useEffect, useId, useRef, useState} from 'react';
 import {useTranslations} from 'next-intl';
 import {Button, Input, Modal, Textarea} from '@/components/ui';
 import type {Engagement, EngagementInput} from '@/lib/types';
@@ -73,6 +73,7 @@ export default function EngagementFormModal({
   const t = useTranslations('Engagements');
   const baseId = useId();
   const formId = `${baseId}-form`;
+  const nameInputRef = useRef<HTMLInputElement>(null);
   const [form, setForm] = useState<EngagementFormValues>(EMPTY_FORM);
   const [errors, setErrors] = useState<FieldErrors>({});
 
@@ -146,6 +147,7 @@ export default function EngagementFormModal({
       title={mode === 'create' ? t('createTitle') : t('editTitle')}
       closeLabel={t('close')}
       size="lg"
+      initialFocusRef={nameInputRef}
       footer={
         <>
           <Button variant="secondary" onClick={onClose} disabled={submitting}>
@@ -172,12 +174,12 @@ export default function EngagementFormModal({
             {t('name')}
           </label>
           <Input
+            ref={nameInputRef}
             id={`${baseId}-name`}
             value={form.name}
             onChange={(event) => update('name', event.target.value)}
             aria-invalid={errors.name ? true : undefined}
             aria-describedby={errors.name ? `${baseId}-name-error` : undefined}
-            autoFocus
           />
           {fieldError('name')}
         </div>

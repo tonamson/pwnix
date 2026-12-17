@@ -34,6 +34,83 @@ export function runOriginKey(origin: string): string {
   return '';
 }
 
+// Maps stored event kind / actor identifiers (both the canonical dotted
+// constants in internal/domain/event.go and the snake_case kinds emitted by the
+// engine) to message keys under the `Events` namespace. Unknown values fall
+// back to humanizeEnum in the UI.
+export const EVENT_KIND_LABEL_KEYS: Record<string, string> = {
+  'run.created': 'kindRunCreated',
+  run_created: 'kindRunCreated',
+  'run.status': 'kindRunStatus',
+  run_started: 'kindRunStarted',
+  run_completed: 'kindRunCompleted',
+  run_failed: 'kindRunFailed',
+  'run.paused': 'kindRunPaused',
+  run_paused: 'kindRunPaused',
+  'run.resumed': 'kindRunResumed',
+  run_resume_requested: 'kindResumeRequested',
+  pause_requested: 'kindPauseRequested',
+  stop_requested: 'kindStopRequested',
+  budget_exceeded: 'kindBudgetExceeded',
+  'run.stopped': 'kindRunStopped',
+  run_stopped: 'kindRunStopped',
+  'plan.updated': 'kindPlanUpdated',
+  plan_created: 'kindPlanCreated',
+  'node.status': 'kindNodeStatus',
+  node_started: 'kindNodeStarted',
+  node_done: 'kindNodeDone',
+  node_failed: 'kindNodeFailed',
+  'tool.call': 'kindToolCall',
+  tool_call: 'kindToolCall',
+  'tool.result': 'kindToolResult',
+  tool_result: 'kindToolResult',
+  approval: 'kindApproval',
+  approval_requested: 'kindApprovalRequested',
+  approval_decided: 'kindApprovalDecided',
+  'supervisor.turn': 'kindSupervisorTurn',
+  supervisor_turn: 'kindSupervisorTurn',
+  supervisor_reply: 'kindSupervisorReply',
+  supervisor_message: 'kindSupervisorMessage',
+  supervisor_tool_denied: 'kindSupervisorToolDenied',
+  run_control_proposed: 'kindRunControlProposed',
+  'worker.report': 'kindWorkerReport',
+  'case.item': 'kindCaseItem',
+  'graph.snapshot': 'kindGraphSnapshot',
+  graph_snapshot: 'kindGraphSnapshot',
+  report_created: 'kindReportCreated',
+  checkpoint: 'kindCheckpoint',
+  'provider.call': 'kindProviderCall',
+  rate_limit: 'kindRateLimit',
+  rate_limit_exceeded: 'kindRateLimitExceeded',
+  'cve.candidate': 'kindCVECandidate',
+  'kb.hit': 'kindKnowledgeBaseHit',
+  'system.boot': 'kindSystemBoot',
+  system_boot: 'kindSystemBoot',
+  'operator.action': 'kindOperatorAction',
+  'operator.note': 'kindOperatorNote',
+};
+
+export const EVENT_ACTOR_LABEL_KEYS: Record<string, string> = {
+  operator: 'actorOperator',
+  supervisor: 'actorSupervisor',
+  agent: 'actorAgent',
+  tool: 'actorTool',
+  system: 'actorSystem',
+  worker: 'actorWorker',
+  curator: 'actorCurator',
+};
+
+export function translatedLabels(
+  keys: Record<string, string>,
+  t: (key: string) => string,
+): Record<string, string> {
+  const labels: Record<string, string> = {};
+  for (const [value, key] of Object.entries(keys)) {
+    labels[value] = t(key);
+  }
+  return labels;
+}
+
 export function asRecord(value: unknown): Record<string, unknown> | null {
   if (value !== null && typeof value === 'object' && !Array.isArray(value)) {
     return value as Record<string, unknown>;
@@ -101,6 +178,18 @@ export function textValue(value: unknown, maxLen = 600): string {
     }
   }
   return truncateText(prettyJSON(record), maxLen);
+}
+
+// Mirrors the API's GET /runs/{id}/report lookup: the latest case item whose
+// content carries report_kind="report". Deriving it from an already-loaded
+// case-item list avoids a guaranteed 404 request when a run has no report.
+export function pickReportFromCaseItems(items: CaseItem[]): CaseItem | null {
+  for (let i = items.length - 1; i >= 0; i -= 1) {
+    const item = items[i];
+    const record = asRecord(parseMaybeJSON(item.content_json));
+    if (record && record.report_kind === 'report') return item;
+  }
+  return null;
 }
 
 export function reportFields(report: CaseItem): {summary: string; markdown: string} {
