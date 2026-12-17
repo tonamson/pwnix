@@ -45,7 +45,7 @@ Vai trò: Bản đồ điều phối toàn bộ công việc còn lại. Mỗi m
 
 ### 3. M4 — CVE Curator + Knowledge Base
 - Spec: base spec §6.7.
-- Plan cần viết trước khi thực thi (`...-m4-cve-curator-kb.md`).
+- Plan: `docs/superpowers/plans/2026-12-17-rt-research-m4-cve-curator-kb.md` (7 task; đã viết, chờ thực thi sau M2b).
 - Scope dự kiến: schema `kb_*` + FTS5 + artifacts + FTS rebuild test; curator pipeline discover (cursor/window/backfill) → enrich (CVSS/CPE/EPSS/KEV) → writeup/PoC discovery (PoC-in-GitHub, trickest/cve, Exploit-DB, GHSA refs, GitHub API token) → fetch allowlist/SSRF/size → LLM extract strict schema (retry N → needs_review) → normalize/dedupe/index (kb_cves/products/sources/writeups/pocs/fts) → publish event; scheduler `cve_curate` job + interval + manual "Update now" + pause/resume/kill + max items/run + token budget; `kb_search`, `kb_get`, `kb_poc_get`, `kb_tech_lookup`, `kb_recent`, `kb_related` local low-auto tools; KB-first prompts; CVE Library + Curator dashboard UI; tests fixtures/pending recheck/dedupe/FTS/ranking/no-exec/secret/license; EN/VI parity.
 - Exit: curator e2e fixtures + KB tools tests; CVE Library/Curator UI; KB-first agent integration; settings.
 
