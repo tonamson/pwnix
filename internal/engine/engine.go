@@ -23,6 +23,7 @@ import (
 	"rtresearch/internal/domain"
 	"rtresearch/internal/gateway"
 	"rtresearch/internal/inteltools"
+	"rtresearch/internal/kbtools"
 	"rtresearch/internal/providers"
 	"rtresearch/internal/queue"
 	"rtresearch/internal/store"
@@ -94,6 +95,10 @@ type Config struct {
 	// control plane before any sandbox dispatch. Nil disables internal tool
 	// execution (calls fail without touching the sandbox).
 	InternalTools inteltools.Executor
+	// KBTools executes built-in local kb_* tools inside the control plane
+	// before any sandbox dispatch. Nil disables KB tool execution (calls fail
+	// as a structured tool failure without touching the sandbox/network).
+	KBTools kbtools.Executor
 	// WatchIntel supplies the CVE freshness query used by ExecuteCVEWatch.
 	// Production wires the shared *intel.Service; nil causes cve_watch jobs
 	// to fail with a clear configuration error.
@@ -114,6 +119,7 @@ type Engine struct {
 	Now            func() time.Time
 	WorkerID       string
 	InternalTools  inteltools.Executor
+	KBTools        kbtools.Executor
 	WatchIntel     WatchIntel
 	NotifyCVEWatch func(ctx context.Context, engagementID string, matches []WatchMatch) error
 
@@ -152,6 +158,7 @@ func New(cfg Config) *Engine {
 		Now:            cfg.Now,
 		WorkerID:       cfg.WorkerID,
 		InternalTools:  cfg.InternalTools,
+		KBTools:        cfg.KBTools,
 		WatchIntel:     cfg.WatchIntel,
 		NotifyCVEWatch: cfg.NotifyCVEWatch,
 	}

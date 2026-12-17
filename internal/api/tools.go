@@ -5,6 +5,7 @@ import (
 	"net/http"
 
 	"rtresearch/internal/inteltools"
+	"rtresearch/internal/kbtools"
 	"rtresearch/internal/toolcatalog"
 )
 
@@ -32,7 +33,8 @@ func (s *Server) listTools(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	internalSpecs := inteltools.List()
-	out := make([]toolManifestResponse, 0, len(manifests)+len(internalSpecs))
+	kbSpecs := kbtools.List()
+	out := make([]toolManifestResponse, 0, len(manifests)+len(internalSpecs)+len(kbSpecs))
 	for _, m := range manifests {
 		roles := m.AllowedRoles
 		if roles == nil {
@@ -72,6 +74,28 @@ func (s *Server) listTools(w http.ResponseWriter, r *http.Request) {
 			AllowedRoles:     roles,
 			TimeoutMaxS:      inteltools.DefaultTimeoutMaxS,
 			MaxOutputBytes:   inteltools.MaxOutputBytes,
+			Version:          "1",
+			Internal:         true,
+		})
+	}
+	for _, s := range kbSpecs {
+		roles := append([]string(nil), s.AllowedRoles...)
+		if roles == nil {
+			roles = []string{}
+		}
+		out = append(out, toolManifestResponse{
+			Name:             s.Name,
+			Description:      s.Description,
+			Pack:             s.Pack,
+			Class:            s.Class,
+			Image:            "",
+			Risk:             s.Risk,
+			NetworkMode:      s.NetworkMode,
+			InputSchema:      s.InputSchema,
+			RequiresApproval: false,
+			AllowedRoles:     roles,
+			TimeoutMaxS:      kbtools.DefaultTimeoutMaxS,
+			MaxOutputBytes:   kbtools.MaxOutputBytes,
 			Version:          "1",
 			Internal:         true,
 		})

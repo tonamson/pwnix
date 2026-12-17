@@ -126,6 +126,14 @@ func ValidWorkerRole(role string) bool {
 
 func workerRolesList() string { return "recon|analyst|exploit|verifier" }
 
+// KBToolRoles returns the worker roles allowed to call local kb_* tools.
+// Supervisor, planner, reporter and curator are intentionally excluded: the
+// planner only references kb_* names in plan tool_intent and does not execute
+// tools; workers execute them through the policy-gated tool loop.
+func KBToolRoles() []string {
+	return []string{RoleRecon, RoleAnalyst, RoleExploit, RoleVerifier}
+}
+
 // WrapUntrusted wraps untrusted content in per-run nonce delimiters so prompt
 // content is clearly separated from harness instructions:
 //

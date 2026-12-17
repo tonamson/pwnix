@@ -16,6 +16,7 @@ import (
 	"rtresearch/internal/domain"
 	"rtresearch/internal/intel"
 	"rtresearch/internal/inteltools"
+	"rtresearch/internal/kbtools"
 	"rtresearch/internal/policy"
 	"rtresearch/internal/providers"
 	"rtresearch/internal/store"
@@ -75,6 +76,7 @@ func toolSpecsForRole(role string) []providers.ToolSpec {
 		})
 	}
 	specs = append(specs, inteltools.ToolSpecsForRole(role)...)
+	specs = append(specs, kbtools.ToolSpecsForRole(role)...)
 	return specs
 }
 
@@ -123,7 +125,10 @@ func (e *Engine) isInternalTool(name string) bool {
 	if e != nil && e.InternalTools != nil && e.InternalTools.IsInternalTool(name) {
 		return true
 	}
-	return inteltools.IsInternalTool(name)
+	if e != nil && e.KBTools != nil && e.KBTools.IsInternalTool(name) {
+		return true
+	}
+	return isInternalToolName(name)
 }
 
 // sanitizeInternalCallArgs validates and returns the canonical sanitized args
@@ -131,7 +136,7 @@ func (e *Engine) isInternalTool(name string) bool {
 // or use a safe placeholder rather than persisting raw or partially redacted
 // args when validation/sanitization fails.
 func (e *Engine) sanitizeInternalCallArgs(ctx context.Context, engagementID, toolName, rawArgs string) (string, error) {
-	canonical, err := inteltools.ValidateArgs(toolName, json.RawMessage(rawArgs))
+	canonical, err := validateInternalArgs(toolName, json.RawMessage(rawArgs))
 	if err != nil {
 		return "", err
 	}
@@ -143,11 +148,11 @@ func (e *Engine) sanitizeInternalCallArgs(ctx context.Context, engagementID, too
 	if err != nil {
 		return "", err
 	}
-	sanitized, err := inteltools.SanitizeArgsForExecution(toolName, canonical, *eng, scopeRules, nil)
+	sanitized, err := sanitizeInternalArgs(toolName, canonical, *eng, scopeRules, nil)
 	if err != nil {
 		return "", err
 	}
-	if _, err := inteltools.ValidateArgs(toolName, sanitized); err != nil {
+	if _, err := validateInternalArgs(toolName, sanitized); err != nil {
 		return "", err
 	}
 	return string(sanitized), nil
@@ -163,7 +168,7 @@ func (e *Engine) sanitizeInternalToolCallMessage(ctx context.Context, run *domai
 	}
 	needs := false
 	for _, p := range msg.Content {
-		if p.Type == "tool_call" && inteltools.IsInternalTool(p.ToolName) {
+		if p.Type == "tool_call" && isInternalToolName(p.ToolName) {
 			needs = true
 			break
 		}
@@ -175,7 +180,7 @@ func (e *Engine) sanitizeInternalToolCallMessage(ctx context.Context, run *domai
 	cp.Content = append([]providers.ContentPart(nil), msg.Content...)
 	for i := range cp.Content {
 		p := &cp.Content[i]
-		if p.Type == "tool_call" && inteltools.IsInternalTool(p.ToolName) {
+		if p.Type == "tool_call" && isInternalToolName(p.ToolName) {
 			if args, err := e.sanitizeInternalCallArgs(ctx, run.EngagementID, p.ToolName, p.Arguments); err == nil {
 				p.Arguments = args
 			} else {
@@ -190,7 +195,7 @@ func (e *Engine) sanitizeInternalToolCallMessage(ctx context.Context, run *domai
 // call history; non-internal calls are returned unchanged. Any sanitization or
 // validation failure yields "{}" so raw secrets are never echoed to the model.
 func (e *Engine) safeInternalHistoryArgs(ctx context.Context, run *domain.Run, call providers.ToolCall) string {
-	if run == nil || !inteltools.IsInternalTool(call.Name) {
+	if run == nil || !isInternalToolName(call.Name) {
 		return call.Arguments
 	}
 	sanitized, err := e.sanitizeInternalCallArgs(ctx, run.EngagementID, call.Name, call.Arguments)
@@ -235,7 +240,7 @@ func (e *Engine) executeInternalToolCall(ctx context.Context, run *domain.Run, n
 	_ = nonce
 	var outcome agents.ToolCallOutcome
 	outcome.SanitizedArguments = "{}"
-	spec, ok := inteltools.Get(call.Name)
+	spec, ok := lookupInternalTool(call.Name)
 	if !ok {
 		return outcome, fmt.Errorf("engine: unknown internal tool %q", call.Name)
 	}
@@ -277,7 +282,7 @@ func (e *Engine) executeInternalToolCall(ctx context.Context, run *domain.Run, n
 		outcome.SanitizedArguments = e.safeInternalHistoryArgs(ctx, run, call)
 		return deny(fmt.Sprintf("tool %q is not allowed for role %q", call.Name, node.AgentRole))
 	}
-	canonicalArgs, verr := inteltools.ValidateArgs(call.Name, json.RawMessage(call.Arguments))
+	canonicalArgs, verr := validateInternalArgs(call.Name, json.RawMessage(call.Arguments))
 	if verr != nil {
 		outcome.SanitizedArguments = "{}"
 		return fail(fmt.Sprintf("invalid arguments for %s: %v", call.Name, verr))
@@ -294,7 +299,7 @@ func (e *Engine) executeInternalToolCall(ctx context.Context, run *domain.Run, n
 	if err != nil {
 		return outcome, fmt.Errorf("engine: load scope rules for internal tool call: %w", err)
 	}
-	canonicalArgs, serr := inteltools.SanitizeArgsForExecution(call.Name, canonicalArgs, *eng, scopeRules, nil)
+	canonicalArgs, serr := sanitizeInternalArgs(call.Name, canonicalArgs, *eng, scopeRules, nil)
 	if serr != nil {
 		outcome.SanitizedArguments = "{}"
 		return fail(fmt.Sprintf("invalid arguments for %s: %v", call.Name, serr))
@@ -302,7 +307,7 @@ func (e *Engine) executeInternalToolCall(ctx context.Context, run *domain.Run, n
 	// Re-validate the sanitized canonical args so any call that can be
 	// approved also passes re-validation on resume (secrets can expand up to
 	// maxLength constraints). Raw input was already validated above.
-	if validatedArgs, verr := inteltools.ValidateArgs(call.Name, canonicalArgs); verr != nil {
+	if validatedArgs, verr := validateInternalArgs(call.Name, canonicalArgs); verr != nil {
 		outcome.SanitizedArguments = "{}"
 		return fail(fmt.Sprintf("invalid arguments for %s after sanitization: %v", call.Name, verr))
 	} else {
@@ -310,7 +315,7 @@ func (e *Engine) executeInternalToolCall(ctx context.Context, run *domain.Run, n
 	}
 	outcome.SanitizedArguments = string(canonicalArgs)
 	now := e.now()
-	decision := policy.Evaluate(*eng, pol, spec.PolicyMeta(), now)
+	decision := policy.Evaluate(*eng, pol, spec.PolicyMeta, now)
 	switch decision.Kind {
 	case policy.DecisionDeny:
 		return deny(decision.Reason)
@@ -471,36 +476,20 @@ func (e *Engine) runInternalToolExecution(
 	ctx context.Context,
 	run *domain.Run,
 	node *domain.Node,
-	spec inteltools.Spec,
+	spec internalToolSpec,
 	toolName, canonicalArgs string,
 	inv domain.ToolInvocation,
 	approvalID string,
 	outcome *agents.ToolCallOutcome,
 	finish func(invocationID, errText string) (agents.ToolCallOutcome, error),
 ) (agents.ToolCallOutcome, error) {
-	if e.InternalTools == nil {
-		msg := "engine: internal tool runner is not configured"
-		inv.Status = domain.InvocationFailed
-		inv.UpdatedAt = e.now()
-		if uerr := e.Store.UpdateToolInvocation(ctx, inv); uerr != nil {
-			return *outcome, fmt.Errorf("engine: mark internal tool invocation failed: %w", uerr)
-		}
-		outcome.Status = agents.ToolStatusFailed
-		outcome.Error = msg
-		outcome.Output = internalErrorOutput(toolName, msg)
-		return finish(inv.ID, msg)
-	}
 	started := e.now()
 	inv.Status = domain.InvocationRunning
 	inv.UpdatedAt = started
 	if err := e.Store.UpdateToolInvocation(ctx, inv); err != nil {
 		return *outcome, fmt.Errorf("engine: mark internal tool invocation running: %w", err)
 	}
-	res, execErr := e.InternalTools.Execute(ctx, inteltools.Request{
-		ToolName:     toolName,
-		EngagementID: run.EngagementID,
-		Args:         json.RawMessage(canonicalArgs),
-	})
+	output, artifactIDs, execErr := e.executeRegisteredInternalTool(ctx, spec, toolName, run.EngagementID, canonicalArgs)
 	ended := e.now()
 	inv.UpdatedAt = ended
 	if d := ended.Sub(started); d > 0 {
@@ -521,15 +510,15 @@ func (e *Engine) runInternalToolExecution(
 		return finish(inv.ID, msg)
 	}
 	inv.Status = domain.InvocationDone
-	if len(res.ArtifactIDs) > 0 {
-		inv.StdoutArtifactID = res.ArtifactIDs[0]
+	if len(artifactIDs) > 0 {
+		inv.StdoutArtifactID = artifactIDs[0]
 	}
 	if err := e.Store.UpdateToolInvocation(ctx, inv); err != nil {
 		return *outcome, fmt.Errorf("engine: update internal tool invocation: %w", err)
 	}
 	outcome.Status = agents.ToolStatusDone
-	outcome.Output = inteltools.RedactAndCap(res.Output, maxInternalToolOutputBytes)
-	outcome.ArtifactIDs = append([]string(nil), res.ArtifactIDs...)
+	outcome.Output = inteltools.RedactAndCap(output, maxInternalToolOutputBytes)
+	outcome.ArtifactIDs = append([]string(nil), artifactIDs...)
 	if err := e.appendObservedTechFromInternalTool(ctx, run.ID, node.ID, toolName, canonicalArgs); err != nil {
 		return *outcome, err
 	}
@@ -758,7 +747,7 @@ func nextDanglingToolCall(messages []providers.Message) (providers.ToolCall, boo
 
 func (e *Engine) saveAwaitingApproval(ctx context.Context, engagementID string, node *domain.Node, call providers.ToolCall, approvalID, nonce string) error {
 	args := call.Arguments
-	if inteltools.IsInternalTool(call.Name) {
+	if isInternalToolName(call.Name) {
 		sanitized, err := e.sanitizeInternalCallArgs(ctx, engagementID, call.Name, call.Arguments)
 		if err != nil {
 			return fmt.Errorf("engine: sanitize internal tool args for awaiting approval: %w", err)

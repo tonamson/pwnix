@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"sync"
 	"syscall"
+	"time"
 
 	"rtresearch/internal/agents"
 	"rtresearch/internal/artifacts"
@@ -19,6 +20,8 @@ import (
 	"rtresearch/internal/gateway"
 	"rtresearch/internal/intel"
 	"rtresearch/internal/inteltools"
+	"rtresearch/internal/kb"
+	"rtresearch/internal/kbtools"
 	"rtresearch/internal/logging"
 	"rtresearch/internal/providers"
 	"rtresearch/internal/queue"
@@ -150,6 +153,8 @@ func run() error {
 		Client:    intelClient,
 	}
 	internalTools := inteltools.NewInternalTools(intelSvc, webResearchSvc)
+	kbSvc := kb.NewService(st, artStore, time.Now)
+	kbTools := kbtools.New(kbSvc)
 	router := &engine.StoreRouter{Store: st, Sealer: sealer}
 	eng := engine.New(engine.Config{
 		Store:         st,
@@ -159,6 +164,7 @@ func run() error {
 		Router:        router,
 		WorkerID:      cfg.WorkerID,
 		InternalTools: internalTools,
+		KBTools:       kbTools,
 		WatchIntel:    intelSvc,
 	})
 

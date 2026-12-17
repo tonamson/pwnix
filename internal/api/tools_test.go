@@ -24,7 +24,7 @@ func TestListTools(t *testing.T) {
 		Data []map[string]any `json:"data"`
 	}
 	require.NoError(t, json.Unmarshal(data, &body))
-	require.Len(t, body.Data, 13)
+	require.Len(t, body.Data, 19)
 
 	byName := map[string]map[string]any{}
 	for _, tool := range body.Data {
@@ -109,6 +109,27 @@ func TestListTools(t *testing.T) {
 	require.ElementsMatch(t, []any{"analyst", "exploit", "recon"}, byName["web_search"]["allowed_roles"])
 	require.ElementsMatch(t, []any{"analyst", "recon", "exploit", "verifier"}, byName["web_fetch"]["allowed_roles"])
 	require.ElementsMatch(t, []any{"recon", "analyst", "exploit", "verifier"}, byName["tech_to_cve"]["allowed_roles"])
+
+	kbNames := []string{"kb_search", "kb_get", "kb_poc_get", "kb_tech_lookup", "kb_recent", "kb_related"}
+	for _, name := range kbNames {
+		tool, ok := byName[name]
+		require.True(t, ok, "missing KB tool %s", name)
+		require.Equal(t, true, tool["internal"])
+		require.Equal(t, "cve-kb", tool["pack"])
+		require.Equal(t, "kb", tool["class"])
+		require.Equal(t, "low", tool["risk"])
+		require.Equal(t, "local", tool["network_mode"])
+		require.Equal(t, "", tool["image"])
+		require.Equal(t, false, tool["requires_approval"])
+		require.Equal(t, float64(30), tool["timeout_max_s"])
+		require.Equal(t, float64(65536), tool["max_output_bytes"])
+		require.NotEmpty(t, tool["description"])
+		require.ElementsMatch(t, []any{"recon", "analyst", "exploit", "verifier"}, tool["allowed_roles"])
+		schema, ok := tool["input_schema"].(map[string]any)
+		require.True(t, ok)
+		require.Equal(t, "object", schema["type"])
+		require.Equal(t, false, schema["additionalProperties"])
+	}
 
 	for _, name := range []string{"osv_scanner", "trivy_scan", "vulnx_query", "vulnx_scan"} {
 		tool, ok := byName[name]

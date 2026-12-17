@@ -28,6 +28,11 @@ const (
 // approval for every tool.
 const PackCVEResearch = "cve-research"
 
+// PackCVEKnowledgeBase is the pack name for the local CVE Knowledge Base
+// tools (kb_*). They are local-only, low risk, class kb, and auto-allowed
+// under risk_based policy; strict mode still requires approval.
+const PackCVEKnowledgeBase = "cve-kb"
+
 // ToolMeta is the policy-relevant metadata of a tool invocation.
 type ToolMeta struct {
 	Name             string
