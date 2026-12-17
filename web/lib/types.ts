@@ -344,6 +344,70 @@ export type RateLimitRuleInput = {
   note?: string;
 };
 
+export type IntelProviderKind =
+  | 'nvd'
+  | 'osv'
+  | 'github'
+  | 'kev'
+  | 'epss'
+  | 'exploitdb'
+  | 'search:brave'
+  | 'search:tavily'
+  | 'search:serper'
+  | 'search:searxng';
+
+export type IntelProvider = {
+  id: string;
+  kind: IntelProviderKind | string;
+  name: string;
+  base_url: string;
+  enabled: boolean;
+  api_key_set: boolean;
+  api_key_masked: string;
+  extra_headers: Record<string, string>;
+  extra_header_names: string[];
+  created_at: string;
+  updated_at: string;
+};
+
+export type IntelProviderInput = {
+  kind?: IntelProviderKind | string;
+  name?: string;
+  base_url?: string;
+  api_key?: string;
+  enabled?: boolean;
+  extra_headers?: Record<string, string>;
+  clear_extra_headers?: boolean;
+  clear_api_key?: boolean;
+};
+
+export type IntelProviderTestResponse = {
+  ok: boolean;
+  detail?: string;
+};
+
+export type IntelSettings = {
+  enabled_sources: string[];
+  cache_ttl_sec: number;
+  fresh_since_days: number;
+  auto_web_research: boolean;
+  watch_interval_hours: number;
+  research_allowlist: string[];
+  default_quota_per_minute: number;
+  updated_at: string;
+  providers: IntelProvider[];
+};
+
+export type IntelSettingsInput = {
+  enabled_sources?: string[];
+  cache_ttl_sec?: number;
+  fresh_since_days?: number;
+  auto_web_research?: boolean;
+  watch_interval_hours?: number;
+  research_allowlist?: string[];
+  default_quota_per_minute?: number;
+};
+
 export type Tool = {
   name: string;
   description: string;

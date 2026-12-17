@@ -32,13 +32,14 @@ type RunController interface {
 }
 
 type Deps struct {
-	Store     *store.Store
-	Sealer    *secrets.Sealer
-	Auth      *Auth
-	Tester    Tester
-	Artifacts *artifacts.Store
-	Engine    RunController
-	Now       func() time.Time
+	Store       *store.Store
+	Sealer      *secrets.Sealer
+	Auth        *Auth
+	Tester      Tester
+	IntelTester IntelConnectivityTester
+	Artifacts   *artifacts.Store
+	Engine      RunController
+	Now         func() time.Time
 }
 
 type Server struct {
@@ -82,6 +83,7 @@ func New(deps Deps) *Server {
 			pr.Post("/{id}/threads", s.createSupervisorThread)
 			pr.Get("/{id}/threads", s.listSupervisorThreads)
 			pr.Post("/{id}/runs", s.createRun)
+			pr.Post("/{id}/cve-watch/run", s.runCVEWatch)
 		})
 		pr.Route("/api/v1/supervisor/threads", func(pr chi.Router) {
 			pr.Post("/", s.createSupervisorThreadFromBody)
@@ -110,6 +112,15 @@ func New(deps Deps) *Server {
 			pr.Post("/rules", s.createRateLimitRule)
 			pr.Put("/rules/{id}", s.updateRateLimitRule)
 			pr.Delete("/rules/{id}", s.deleteRateLimitRule)
+		})
+		pr.Route("/api/v1/settings/cve-research", func(pr chi.Router) {
+			pr.Get("/", s.getIntelSettings)
+			pr.Put("/", s.updateIntelSettings)
+			pr.Get("/providers", s.listIntelProviders)
+			pr.Post("/providers", s.createIntelProvider)
+			pr.Put("/providers/{id}", s.updateIntelProvider)
+			pr.Delete("/providers/{id}", s.deleteIntelProvider)
+			pr.Post("/providers/{id}/test", s.testIntelProvider)
 		})
 		pr.Route("/api/v1/approvals", func(pr chi.Router) {
 			pr.Get("/", s.listApprovals)

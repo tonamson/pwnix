@@ -27,6 +27,12 @@ const TABS: SettingsTab[] = [
       pathname === '/settings/rate-limits' || pathname.startsWith('/settings/rate-limits/'),
   },
   {
+    href: '/settings/cve-research',
+    labelKey: 'tabCveResearch',
+    matches: (pathname) =>
+      pathname === '/settings/cve-research' || pathname.startsWith('/settings/cve-research/'),
+  },
+  {
     href: '/settings/tools',
     labelKey: 'tabTools',
     matches: (pathname) => pathname === '/settings/tools' || pathname.startsWith('/settings/tools/'),

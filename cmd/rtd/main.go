@@ -123,11 +123,12 @@ func buildAPIDeps(cfg config.Config, st *store.Store, sealer *secrets.Sealer, to
 		WorkerID: "rtd",
 	})
 	return api.Deps{
-		Store:     st,
-		Sealer:    sealer,
-		Auth:      api.NewAuth(token),
-		Tester:    providers.NewRegistry(),
-		Artifacts: &artifacts.Store{Records: st, Dir: filepath.Join(cfg.DataDir, "artifacts")},
-		Engine:    runEngine,
+		Store:       st,
+		Sealer:      sealer,
+		Auth:        api.NewAuth(token),
+		Tester:      providers.NewRegistry(),
+		IntelTester: api.NewIntelConnectivityTester(nil),
+		Artifacts:   &artifacts.Store{Records: st, Dir: filepath.Join(cfg.DataDir, "artifacts")},
+		Engine:      runEngine,
 	}
 }

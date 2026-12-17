@@ -1,0 +1,1089 @@
+'use client';
+
+import {useEffect, useId, useRef, useState, type FormEvent} from 'react';
+import {useLocale, useTranslations} from 'next-intl';
+import {
+  Badge,
+  Button,
+  Card,
+  CardContent,
+  CardHeader,
+  CardTitle,
+  ConfirmDialog,
+  EmptyState,
+  ErrorState,
+  Input,
+  Modal,
+  Select,
+  Skeleton,
+  Textarea,
+  useToast,
+} from '@/components/ui';
+import {
+  createIntelProvider,
+  deleteIntelProvider,
+  getIntelSettings,
+  testIntelProvider,
+  updateIntelProvider,
+  updateIntelSettings,
+} from '@/lib/api';
+import {formatDateTimeLocal} from '@/lib/format';
+import {errorMessage} from '@/lib/run';
+import {useToken} from '@/lib/token';
+import type {
+  IntelProvider,
+  IntelProviderInput,
+  IntelSettings,
+  IntelSettingsInput,
+} from '@/lib/types';
+
+const SOURCE_OPTIONS = [
+  {value: 'nvd', labelKey: 'sourceNvd'},
+  {value: 'cvelistv5', labelKey: 'sourceCveList'},
+  {value: 'osv', labelKey: 'sourceOsv'},
+  {value: 'github_advisory', labelKey: 'sourceGithub'},
+  {value: 'kev', labelKey: 'sourceKev'},
+  {value: 'epss', labelKey: 'sourceEpss'},
+  {value: 'exploitdb', labelKey: 'sourceExploitdb'},
+] as const;
+
+const PROVIDER_KINDS = [
+  'nvd',
+  'osv',
+  'github',
+  'kev',
+  'epss',
+  'exploitdb',
+  'search:brave',
+  'search:tavily',
+  'search:serper',
+  'search:searxng',
+] as const;
+
+const KIND_LABEL_KEYS: Record<string, string> = {
+  nvd: 'kindNvd',
+  osv: 'kindOsv',
+  github: 'kindGithub',
+  kev: 'kindKev',
+  epss: 'kindEpss',
+  exploitdb: 'kindExploitdb',
+  'search:brave': 'kindSearchBrave',
+  'search:tavily': 'kindSearchTavily',
+  'search:serper': 'kindSearchSerper',
+  'search:searxng': 'kindSearchSearxng',
+};
+
+const DEFAULT_BASE_URLS: Record<string, string> = {
+  nvd: 'https://services.nvd.nist.gov/rest/json/cves/2.0',
+  osv: 'https://api.osv.dev',
+  github: 'https://api.github.com',
+  kev: 'https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json',
+  epss: 'https://api.first.org/data/v1/epss',
+  exploitdb: 'https://gitlab.com/exploit-database/exploitdb/-/raw/main/files_exploits.csv',
+  'search:brave': 'https://api.search.brave.com',
+  'search:tavily': 'https://api.tavily.com',
+  'search:serper': 'https://google.serper.dev',
+};
+
+const HOSTNAME_RE =
+  /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/;
+
+type SettingsForm = {
+  enabled_sources: string[];
+  cache_ttl_sec: string;
+  fresh_since_days: string;
+  watch_interval_hours: string;
+  default_quota_per_minute: string;
+  auto_web_research: boolean;
+  allowlistText: string;
+};
+
+const EMPTY_SETTINGS_FORM: SettingsForm = {
+  enabled_sources: SOURCE_OPTIONS.map((option) => option.value),
+  cache_ttl_sec: '3600',
+  fresh_since_days: '7',
+  watch_interval_hours: '24',
+  default_quota_per_minute: '30',
+  auto_web_research: false,
+  allowlistText: '',
+};
+
+type ProviderFormValues = {
+  kind: string;
+  name: string;
+  base_url: string;
+  api_key: string;
+  enabled: boolean;
+};
+
+type ProviderFieldErrors = Partial<Record<'kind' | 'name' | 'base_url', string>>;
+
+type ProviderTestState = {
+  ok: boolean;
+  text: string;
+};
+
+function settingsToForm(settings: IntelSettings): SettingsForm {
+  const sources = Array.isArray(settings.enabled_sources)
+    ? settings.enabled_sources.filter((value) =>
+        SOURCE_OPTIONS.some((option) => option.value === value),
+      )
+    : [];
+  return {
+    enabled_sources: sources,
+    cache_ttl_sec: String(settings.cache_ttl_sec ?? 0),
+    fresh_since_days: String(settings.fresh_since_days ?? 0),
+    watch_interval_hours: String(settings.watch_interval_hours ?? 0),
+    default_quota_per_minute: String(settings.default_quota_per_minute ?? 0),
+    auto_web_research: Boolean(settings.auto_web_research),
+    allowlistText: Array.isArray(settings.research_allowlist)
+      ? settings.research_allowlist.join('\n')
+      : '',
+  };
+}
+
+function parseWholeNumber(value: string): number | null {
+  const trimmed = value.trim();
+  if (!/^\d+$/.test(trimmed)) return null;
+  const parsed = Number(trimmed);
+  return Number.isSafeInteger(parsed) ? parsed : null;
+}
+
+function parseInRange(value: string, min: number, max: number): number | null {
+  const parsed = parseWholeNumber(value);
+  if (parsed === null || parsed < min || parsed > max) return null;
+  return parsed;
+}
+
+function parseAllowlistText(text: string): string[] | null {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const part of text.split(/[\n,]+/)) {
+    let entry = part.trim().toLowerCase();
+    if (entry === '') continue;
+    if (entry.includes('://') || /[/?#@\\\s]/.test(entry)) return null;
+    entry = entry.replace(/^\*\./, '').replace(/\.$/, '');
+    if (entry === '' || entry === '*' || entry.length > 253) return null;
+    if (entry.includes(':') || !HOSTNAME_RE.test(entry)) return null;
+    if (seen.has(entry)) continue;
+    seen.add(entry);
+    out.push(entry);
+  }
+  return out;
+}
+
+function isValidHttpsUrl(value: string): boolean {
+  try {
+    const url = new URL(value);
+    if (url.protocol !== 'https:' || url.hostname === '') return false;
+    if (url.username !== '' || url.password !== '') return false;
+    if (url.search !== '' || url.hash !== '') return false;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function kindLabel(kind: string, t: (key: string) => string): string {
+  const key = KIND_LABEL_KEYS[kind];
+  return key ? t(key) : kind;
+}
+
+function ProviderModal({
+  open,
+  mode,
+  initial,
+  submitting,
+  serverError,
+  onClose,
+  onSubmit,
+}: {
+  open: boolean;
+  mode: 'create' | 'edit';
+  initial: IntelProvider | null;
+  submitting: boolean;
+  serverError: string;
+  onClose: () => void;
+  onSubmit: (input: IntelProviderInput) => void;
+}) {
+  const t = useTranslations('CveResearch');
+  const baseId = useId();
+  const formId = `${baseId}-provider-form`;
+  const nameInputRef = useRef<HTMLInputElement>(null);
+  const [form, setForm] = useState<ProviderFormValues>({
+    kind: 'nvd',
+    name: '',
+    base_url: '',
+    api_key: '',
+    enabled: true,
+  });
+  const [errors, setErrors] = useState<ProviderFieldErrors>({});
+
+  useEffect(() => {
+    if (!open) {
+      setForm({kind: 'nvd', name: '', base_url: '', api_key: '', enabled: true});
+      setErrors({});
+      return;
+    }
+    if (mode === 'edit' && initial) {
+      setForm({
+        kind: PROVIDER_KINDS.includes(initial.kind as (typeof PROVIDER_KINDS)[number])
+          ? initial.kind
+          : 'nvd',
+        name: initial.name ?? '',
+        base_url: initial.base_url ?? '',
+        api_key: '',
+        enabled: Boolean(initial.enabled),
+      });
+    } else {
+      setForm({kind: 'nvd', name: '', base_url: '', api_key: '', enabled: true});
+    }
+    setErrors({});
+  }, [open, mode, initial]);
+
+  function updateField(field: 'kind' | 'name' | 'base_url' | 'api_key', value: string) {
+    setForm((current) => ({...current, [field]: value}));
+    setErrors((current) => {
+      if (field === 'api_key' || !current[field]) return current;
+      const next = {...current};
+      delete next[field];
+      return next;
+    });
+  }
+
+  function handleSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const nextErrors: ProviderFieldErrors = {};
+    const kind = form.kind.trim();
+    const name = form.name.trim();
+    const baseUrl = form.base_url.trim();
+    if (!PROVIDER_KINDS.includes(kind as (typeof PROVIDER_KINDS)[number])) {
+      nextErrors.kind = t('validationKind');
+    }
+    if (name.length > 120) nextErrors.name = t('validationName');
+    if (baseUrl === '') {
+      if (kind === 'search:searxng') nextErrors.base_url = t('validationSearxBaseUrl');
+    } else if (!isValidHttpsUrl(baseUrl)) {
+      nextErrors.base_url = t('validationBaseUrl');
+    }
+    setErrors(nextErrors);
+    if (Object.keys(nextErrors).length > 0) return;
+    const input: IntelProviderInput = {
+      kind,
+      base_url: baseUrl,
+      enabled: form.enabled,
+    };
+    if (name !== '') input.name = name;
+    const apiKey = form.api_key.trim();
+    if (apiKey !== '') input.api_key = apiKey;
+    onSubmit(input);
+  }
+
+  const fieldError = (id: string, message?: string) =>
+    message ? (
+      <p id={id} className="text-xs text-danger">
+        {message}
+      </p>
+    ) : null;
+
+  const initialKeySet = mode === 'edit' && Boolean(initial?.api_key_set);
+  const initialHeaders =
+    mode === 'edit' && Array.isArray(initial?.extra_header_names) && initial.extra_header_names.length > 0
+      ? initial.extra_header_names.join(', ')
+      : '';
+
+  return (
+    <Modal
+      open={open}
+      onClose={submitting ? () => undefined : onClose}
+      title={mode === 'create' ? t('createProviderTitle') : t('editProviderTitle')}
+      description={t('providerFormHint')}
+      closeLabel={t('close')}
+      size="lg"
+      initialFocusRef={nameInputRef}
+      footer={
+        <>
+          <Button variant="secondary" onClick={onClose} disabled={submitting}>
+            {t('cancel')}
+          </Button>
+          <Button type="submit" form={formId} loading={submitting}>
+            {mode === 'create' ? t('createProvider') : t('saveProvider')}
+          </Button>
+        </>
+      }
+    >
+      <form id={formId} className="space-y-4" onSubmit={handleSubmit} noValidate>
+        {serverError ? (
+          <div
+            role="alert"
+            className="rounded-card border border-danger/40 bg-danger/10 px-3 py-2 text-sm text-danger"
+          >
+            {serverError}
+          </div>
+        ) : null}
+        <div className="grid gap-4 sm:grid-cols-2">
+          <div className="space-y-1">
+            <label htmlFor={`${baseId}-kind`} className="block text-xs font-medium text-muted">
+              {t('providerKind')}
+            </label>
+            <Select
+              id={`${baseId}-kind`}
+              value={form.kind}
+              onChange={(event) => updateField('kind', event.target.value)}
+              aria-invalid={errors.kind ? true : undefined}
+              aria-describedby={errors.kind ? `${baseId}-kind-error` : undefined}
+            >
+              {PROVIDER_KINDS.map((kind) => (
+                <option key={kind} value={kind}>
+                  {kindLabel(kind, t)}
+                </option>
+              ))}
+            </Select>
+            {fieldError(`${baseId}-kind-error`, errors.kind)}
+          </div>
+          <div className="space-y-1">
+            <label htmlFor={`${baseId}-name`} className="block text-xs font-medium text-muted">
+              {t('providerName')}
+            </label>
+            <Input
+              ref={nameInputRef}
+              id={`${baseId}-name`}
+              value={form.name}
+              onChange={(event) => updateField('name', event.target.value)}
+              placeholder={t('providerNamePlaceholder')}
+              aria-invalid={errors.name ? true : undefined}
+              aria-describedby={errors.name ? `${baseId}-name-error` : undefined}
+            />
+            {fieldError(`${baseId}-name-error`, errors.name)}
+          </div>
+        </div>
+
+        <div className="space-y-1">
+          <label htmlFor={`${baseId}-base-url`} className="block text-xs font-medium text-muted">
+            {t('providerBaseUrl')}
+          </label>
+          <Input
+            id={`${baseId}-base-url`}
+            value={form.base_url}
+            onChange={(event) => updateField('base_url', event.target.value)}
+            placeholder={DEFAULT_BASE_URLS[form.kind] ?? 'https://example.com'}
+            aria-invalid={errors.base_url ? true : undefined}
+            aria-describedby={
+              errors.base_url ? `${baseId}-base-url-error` : `${baseId}-base-url-hint`
+            }
+          />
+          <p id={`${baseId}-base-url-hint`} className="text-xs text-muted">
+            {t('providerBaseUrlHint')}
+          </p>
+          {fieldError(`${baseId}-base-url-error`, errors.base_url)}
+        </div>
+
+        <div className="space-y-1">
+          <label htmlFor={`${baseId}-api-key`} className="block text-xs font-medium text-muted">
+            {t('providerApiKey')}
+          </label>
+          <Input
+            id={`${baseId}-api-key`}
+            type="password"
+            autoComplete="off"
+            value={form.api_key}
+            onChange={(event) => updateField('api_key', event.target.value)}
+            placeholder={
+              mode === 'edit'
+                ? t('providerApiKeyPlaceholderEdit')
+                : t('providerApiKeyPlaceholderCreate')
+            }
+            aria-describedby={`${baseId}-api-key-hint`}
+          />
+          <p id={`${baseId}-api-key-hint`} className="text-xs text-muted">
+            {mode === 'edit' ? t('providerApiKeyHintEdit') : t('providerApiKeyHintCreate')}
+          </p>
+          {initialKeySet ? (
+            <p className="text-xs text-muted">
+              {t('providerKeySet')} ({initial?.api_key_masked || '****'})
+            </p>
+          ) : null}
+        </div>
+
+        {initialHeaders ? (
+          <p className="break-words text-xs text-muted">
+            {t('providerHeaders')}: {initialHeaders}
+          </p>
+        ) : null}
+
+        <label className="flex items-center gap-2 text-sm text-text">
+          <input
+            id={`${baseId}-enabled`}
+            type="checkbox"
+            className="h-4 w-4 rounded border-border"
+            checked={form.enabled}
+            onChange={(event) =>
+              setForm((current) => ({...current, enabled: event.target.checked}))
+            }
+          />
+          {t('providerEnabled')}
+        </label>
+      </form>
+    </Modal>
+  );
+}
+
+function CveResearchSkeleton({label}: {label: string}) {
+  return (
+    <div className="space-y-4" aria-busy="true">
+      <p role="status" className="sr-only">
+        {label}
+      </p>
+      <Skeleton className="h-72" />
+      <Skeleton className="h-64" />
+    </div>
+  );
+}
+
+export default function CveResearchClient() {
+  const t = useTranslations('CveResearch');
+  const locale = useLocale();
+  const {token, ready} = useToken();
+  const {toast} = useToast();
+
+  const [form, setForm] = useState<SettingsForm>(EMPTY_SETTINGS_FORM);
+  const [providers, setProviders] = useState<IntelProvider[]>([]);
+  const [updatedAt, setUpdatedAt] = useState('');
+  const [settingsError, setSettingsError] = useState('');
+  const [savingSettings, setSavingSettings] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [loaded, setLoaded] = useState(false);
+  const [loadError, setLoadError] = useState('');
+  const [retryTick, setRetryTick] = useState(0);
+
+  const [providerModalOpen, setProviderModalOpen] = useState(false);
+  const [editingProvider, setEditingProvider] = useState<IntelProvider | null>(null);
+  const [savingProvider, setSavingProvider] = useState(false);
+  const [providerFormError, setProviderFormError] = useState('');
+  const [deletingProvider, setDeletingProvider] = useState<IntelProvider | null>(null);
+  const [deletePending, setDeletePending] = useState(false);
+  const [testingId, setTestingId] = useState<string | null>(null);
+  const [togglingId, setTogglingId] = useState<string | null>(null);
+  const [testResults, setTestResults] = useState<Record<string, ProviderTestState>>({});
+
+  function applySettings(settings: IntelSettings) {
+    setForm(settingsToForm(settings));
+    setProviders(Array.isArray(settings.providers) ? settings.providers : []);
+    setUpdatedAt(settings.updated_at ?? '');
+  }
+
+  useEffect(() => {
+    if (!ready) return;
+    if (!token) {
+      setProviders([]);
+      setLoading(false);
+      setLoaded(false);
+      setLoadError('');
+      return;
+    }
+    const controller = new AbortController();
+    const {signal} = controller;
+    async function load() {
+      setLoading(true);
+      setLoadError('');
+      try {
+        const settings = await getIntelSettings({signal});
+        if (signal.aborted) return;
+        applySettings(settings);
+        setLoaded(true);
+      } catch (err) {
+        if (signal.aborted) return;
+        if (typeof err === 'object' && err !== null && (err as {name?: unknown}).name === 'AbortError') {
+          return;
+        }
+        setLoadError(errorMessage(err));
+        setLoaded(true);
+      } finally {
+        if (!signal.aborted) setLoading(false);
+      }
+    }
+    void load();
+    return () => controller.abort();
+  }, [ready, token, retryTick]);
+
+  function toggleSource(value: string) {
+    setForm((current) => ({
+      ...current,
+      enabled_sources: current.enabled_sources.includes(value)
+        ? current.enabled_sources.filter((item) => item !== value)
+        : [...current.enabled_sources, value],
+    }));
+  }
+
+  async function saveSettings(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const cacheTtl = parseInRange(form.cache_ttl_sec, 0, 86400);
+    const freshDays = parseInRange(form.fresh_since_days, 1, 30);
+    const watchHours = parseInRange(form.watch_interval_hours, 1, 168);
+    const quota = parseInRange(form.default_quota_per_minute, 1, 600);
+    if (cacheTtl === null || freshDays === null || watchHours === null || quota === null) {
+      setSettingsError(t('validationIntegerRange'));
+      return;
+    }
+    const allowlist = parseAllowlistText(form.allowlistText);
+    if (allowlist === null) {
+      setSettingsError(t('validationAllowlist'));
+      return;
+    }
+    const payload: IntelSettingsInput = {
+      enabled_sources: form.enabled_sources,
+      cache_ttl_sec: cacheTtl,
+      fresh_since_days: freshDays,
+      watch_interval_hours: watchHours,
+      default_quota_per_minute: quota,
+      auto_web_research: form.auto_web_research,
+      research_allowlist: allowlist,
+    };
+    setSettingsError('');
+    setSavingSettings(true);
+    try {
+      const saved = await updateIntelSettings(payload);
+      applySettings(saved);
+      toast({title: t('settingsSaved'), tone: 'success'});
+    } catch (err) {
+      const message = errorMessage(err);
+      setSettingsError(message);
+      toast({title: t('settingsSaveError'), description: message, tone: 'danger'});
+    } finally {
+      setSavingSettings(false);
+    }
+  }
+
+  function openCreateProvider() {
+    setEditingProvider(null);
+    setProviderFormError('');
+    setProviderModalOpen(true);
+  }
+
+  function openEditProvider(provider: IntelProvider) {
+    setEditingProvider(provider);
+    setProviderFormError('');
+    setProviderModalOpen(true);
+  }
+
+  function closeProviderModal() {
+    if (savingProvider) return;
+    setProviderModalOpen(false);
+    setEditingProvider(null);
+    setProviderFormError('');
+  }
+
+  async function submitProvider(input: IntelProviderInput) {
+    setSavingProvider(true);
+    setProviderFormError('');
+    try {
+      if (editingProvider) {
+        const updated = await updateIntelProvider(editingProvider.id, input);
+        setProviders((current) =>
+          current.map((provider) => (provider.id === updated.id ? updated : provider)),
+        );
+        setTestResults((current) => {
+          const next = {...current};
+          delete next[updated.id];
+          return next;
+        });
+        toast({title: t('providerUpdated'), tone: 'success'});
+      } else {
+        const created = await createIntelProvider(input);
+        setProviders((current) => [...current, created]);
+        toast({title: t('providerCreated'), tone: 'success'});
+      }
+      setProviderModalOpen(false);
+      setEditingProvider(null);
+    } catch (err) {
+      const message = errorMessage(err);
+      setProviderFormError(message);
+      toast({title: t('providerSaveError'), description: message, tone: 'danger'});
+    } finally {
+      setSavingProvider(false);
+    }
+  }
+
+  async function toggleProviderEnabled(provider: IntelProvider) {
+    setTogglingId(provider.id);
+    try {
+      const updated = await updateIntelProvider(provider.id, {enabled: !provider.enabled});
+      setProviders((current) =>
+        current.map((item) => (item.id === updated.id ? updated : item)),
+      );
+      toast({title: t('providerUpdated'), tone: 'success'});
+    } catch (err) {
+      const message = errorMessage(err);
+      toast({title: t('providerSaveError'), description: message, tone: 'danger'});
+    } finally {
+      setTogglingId(null);
+    }
+  }
+
+  async function confirmDeleteProvider() {
+    const target = deletingProvider;
+    if (!target) return;
+    setDeletePending(true);
+    try {
+      await deleteIntelProvider(target.id);
+      setProviders((current) => current.filter((provider) => provider.id !== target.id));
+      setTestResults((current) => {
+        const next = {...current};
+        delete next[target.id];
+        return next;
+      });
+      if (editingProvider?.id === target.id) {
+        setProviderModalOpen(false);
+        setEditingProvider(null);
+      }
+      setDeletingProvider(null);
+      toast({title: t('providerDeleted'), tone: 'success'});
+    } catch (err) {
+      const message = errorMessage(err);
+      toast({title: t('providerDeleteError'), description: message, tone: 'danger'});
+    } finally {
+      setDeletePending(false);
+    }
+  }
+
+  async function runProviderTest(provider: IntelProvider) {
+    setTestingId(provider.id);
+    try {
+      const result = await testIntelProvider(provider.id);
+      const detail = (result.detail ?? '').trim() || t('testSuccess');
+      setTestResults((current) => ({...current, [provider.id]: {ok: true, text: detail}}));
+      toast({title: t('testSuccess'), description: detail, tone: 'success'});
+    } catch (err) {
+      const message = errorMessage(err);
+      setTestResults((current) => ({...current, [provider.id]: {ok: false, text: message}}));
+      toast({title: t('testError'), description: message, tone: 'danger'});
+    } finally {
+      setTestingId(null);
+    }
+  }
+
+  const header = (
+    <header className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+      <div className="space-y-1">
+        <h2 className="text-lg font-semibold text-text">{t('title')}</h2>
+        <p className="text-sm text-muted">{t('subtitle')}</p>
+      </div>
+      {ready && token ? (
+        <Button
+          variant="secondary"
+          size="sm"
+          loading={loading}
+          onClick={() => setRetryTick((value) => value + 1)}
+        >
+          {t('refresh')}
+        </Button>
+      ) : null}
+    </header>
+  );
+
+  if (!ready) {
+    return (
+      <div className="space-y-6">
+        {header}
+        <CveResearchSkeleton label={t('loading')} />
+      </div>
+    );
+  }
+
+  if (!token) {
+    return (
+      <div className="space-y-6">
+        {header}
+        <EmptyState title={t('tokenRequiredTitle')} description={t('tokenRequired')} />
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-6">
+      {header}
+
+      {loadError ? (
+        <ErrorState
+          title={t('loadErrorTitle')}
+          message={loadError}
+          onRetry={() => setRetryTick((value) => value + 1)}
+          retryLabel={t('retry')}
+        />
+      ) : !loaded || (loading && providers.length === 0 && !updatedAt) ? (
+        <CveResearchSkeleton label={t('loading')} />
+      ) : (
+        <>
+          <Card>
+            <CardHeader>
+              <CardTitle as="h3">{t('generalTitle')}</CardTitle>
+              <p className="text-xs text-muted">{t('generalHint')}</p>
+              {updatedAt ? (
+                <p className="text-xs text-muted">
+                  {t('providerUpdatedMeta', {
+                    time: formatDateTimeLocal(updatedAt, locale),
+                  })}
+                </p>
+              ) : null}
+            </CardHeader>
+            <CardContent>
+              <form className="space-y-5" onSubmit={saveSettings}>
+                <fieldset className="space-y-2">
+                  <legend className="text-xs font-medium text-muted">{t('sourcesLabel')}</legend>
+                  <p className="text-xs text-muted">{t('sourcesHint')}</p>
+                  <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-3">
+                    {SOURCE_OPTIONS.map((option) => {
+                      const checked = form.enabled_sources.includes(option.value);
+                      const inputId = `cve-source-${option.value}`;
+                      return (
+                        <label
+                          key={option.value}
+                          htmlFor={inputId}
+                          className="flex items-center gap-2 rounded-card border border-border px-3 py-2 text-sm text-text"
+                        >
+                          <input
+                            id={inputId}
+                            type="checkbox"
+                            className="h-4 w-4 rounded border-border"
+                            checked={checked}
+                            onChange={() => toggleSource(option.value)}
+                          />
+                          {t(option.labelKey)}
+                        </label>
+                      );
+                    })}
+                  </div>
+                </fieldset>
+
+                <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+                  <div className="space-y-1">
+                    <label
+                      htmlFor="cve-cache-ttl"
+                      className="block text-xs font-medium text-muted"
+                    >
+                      {t('cacheTtl')}
+                    </label>
+                    <Input
+                      id="cve-cache-ttl"
+                      type="number"
+                      min={0}
+                      max={86400}
+                      step={1}
+                      value={form.cache_ttl_sec}
+                      onChange={(event) =>
+                        setForm((current) => ({...current, cache_ttl_sec: event.target.value}))
+                      }
+                      aria-describedby="cve-cache-ttl-hint"
+                    />
+                    <p id="cve-cache-ttl-hint" className="text-xs text-muted">
+                      {t('cacheTtlHint')}
+                    </p>
+                  </div>
+                  <div className="space-y-1">
+                    <label
+                      htmlFor="cve-fresh-days"
+                      className="block text-xs font-medium text-muted"
+                    >
+                      {t('freshSinceDays')}
+                    </label>
+                    <Input
+                      id="cve-fresh-days"
+                      type="number"
+                      min={1}
+                      max={30}
+                      step={1}
+                      value={form.fresh_since_days}
+                      onChange={(event) =>
+                        setForm((current) => ({...current, fresh_since_days: event.target.value}))
+                      }
+                      aria-describedby="cve-fresh-days-hint"
+                    />
+                    <p id="cve-fresh-days-hint" className="text-xs text-muted">
+                      {t('freshSinceDaysHint')}
+                    </p>
+                  </div>
+                  <div className="space-y-1">
+                    <label
+                      htmlFor="cve-watch-hours"
+                      className="block text-xs font-medium text-muted"
+                    >
+                      {t('watchIntervalHours')}
+                    </label>
+                    <Input
+                      id="cve-watch-hours"
+                      type="number"
+                      min={1}
+                      max={168}
+                      step={1}
+                      value={form.watch_interval_hours}
+                      onChange={(event) =>
+                        setForm((current) => ({
+                          ...current,
+                          watch_interval_hours: event.target.value,
+                        }))
+                      }
+                      aria-describedby="cve-watch-hours-hint"
+                    />
+                    <p id="cve-watch-hours-hint" className="text-xs text-muted">
+                      {t('watchIntervalHoursHint')}
+                    </p>
+                  </div>
+                  <div className="space-y-1">
+                    <label
+                      htmlFor="cve-quota-per-minute"
+                      className="block text-xs font-medium text-muted"
+                    >
+                      {t('defaultQuotaPerMinute')}
+                    </label>
+                    <Input
+                      id="cve-quota-per-minute"
+                      type="number"
+                      min={1}
+                      max={600}
+                      step={1}
+                      value={form.default_quota_per_minute}
+                      onChange={(event) =>
+                        setForm((current) => ({
+                          ...current,
+                          default_quota_per_minute: event.target.value,
+                        }))
+                      }
+                      aria-describedby="cve-quota-per-minute-hint"
+                    />
+                    <p id="cve-quota-per-minute-hint" className="text-xs text-muted">
+                      {t('defaultQuotaPerMinuteHint')}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="space-y-1">
+                  <label className="flex items-center gap-2 text-sm text-text">
+                    <input
+                      id="cve-auto-web-research"
+                      type="checkbox"
+                      className="h-4 w-4 rounded border-border"
+                      checked={form.auto_web_research}
+                      onChange={(event) =>
+                        setForm((current) => ({
+                          ...current,
+                          auto_web_research: event.target.checked,
+                        }))
+                      }
+                      aria-describedby="cve-auto-web-research-hint"
+                    />
+                    {t('autoWebResearch')}
+                  </label>
+                  <p id="cve-auto-web-research-hint" className="text-xs text-muted">
+                    {t('autoWebResearchHint')}
+                  </p>
+                </div>
+
+                <div className="space-y-1">
+                  <label
+                    htmlFor="cve-allowlist"
+                    className="block text-xs font-medium text-muted"
+                  >
+                    {t('allowlist')}
+                  </label>
+                  <Textarea
+                    id="cve-allowlist"
+                    rows={4}
+                    value={form.allowlistText}
+                    onChange={(event) =>
+                      setForm((current) => ({...current, allowlistText: event.target.value}))
+                    }
+                    placeholder={t('allowlistPlaceholder')}
+                    aria-describedby="cve-allowlist-hint"
+                  />
+                  <p id="cve-allowlist-hint" className="text-xs text-muted">
+                    {t('allowlistHint')}
+                  </p>
+                </div>
+
+                {settingsError ? (
+                  <p role="alert" className="text-sm text-danger">
+                    {settingsError}
+                  </p>
+                ) : null}
+                <div>
+                  <Button type="submit" size="sm" loading={savingSettings}>
+                    {savingSettings ? t('saving') : t('saveSettings')}
+                  </Button>
+                </div>
+              </form>
+            </CardContent>
+          </Card>
+
+          <Card>
+            <CardHeader>
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div className="space-y-1">
+                  <CardTitle as="h3">{t('providersTitle')}</CardTitle>
+                  <p className="text-xs text-muted">{t('providersHint')}</p>
+                </div>
+                <Button size="sm" onClick={openCreateProvider}>
+                  {t('addProvider')}
+                </Button>
+              </div>
+            </CardHeader>
+            <CardContent>
+              {providers.length === 0 ? (
+                <EmptyState
+                  title={t('emptyProviders')}
+                  description={t('emptyProvidersHint')}
+                  action={
+                    <Button size="sm" onClick={openCreateProvider}>
+                      {t('addProvider')}
+                    </Button>
+                  }
+                  className="py-8"
+                />
+              ) : (
+                <div className="grid gap-4 lg:grid-cols-2">
+                  {providers.map((provider) => {
+                    const testState = testResults[provider.id];
+                    const toggleId = `cve-provider-enabled-${provider.id}`;
+                    const headerNames = Array.isArray(provider.extra_header_names)
+                      ? provider.extra_header_names
+                      : [];
+                    return (
+                      <div
+                        key={provider.id}
+                        className="min-w-0 space-y-3 rounded-card border border-border bg-surface-2/40 p-4"
+                      >
+                        <div className="flex flex-wrap items-start justify-between gap-2">
+                          <div className="min-w-0 space-y-1">
+                            <p className="break-words text-sm font-semibold text-text">
+                              {provider.name || provider.kind}
+                            </p>
+                            <p className="break-all text-xs text-muted">
+                              {provider.base_url ||
+                                DEFAULT_BASE_URLS[provider.kind] ||
+                                t('providerBaseUrl')}
+                            </p>
+                          </div>
+                          <div className="flex flex-wrap gap-1.5">
+                            <Badge tone="info">{kindLabel(provider.kind, t)}</Badge>
+                            <Badge tone={provider.enabled ? 'success' : 'neutral'}>
+                              {provider.enabled ? t('providerEnabled') : t('providerDisabled')}
+                            </Badge>
+                            <Badge tone={provider.api_key_set ? 'success' : 'neutral'}>
+                              {provider.api_key_set ? t('providerKeySet') : t('providerKeyNotSet')}
+                            </Badge>
+                          </div>
+                        </div>
+
+                        <dl className="grid gap-1 text-xs sm:grid-cols-2">
+                          <div>
+                            <dt className="font-medium text-muted">{t('providerApiKey')}</dt>
+                            <dd className="break-all font-mono text-text">
+                              {provider.api_key_set ? provider.api_key_masked || '****' : '—'}
+                            </dd>
+                          </div>
+                          <div>
+                            <dt className="font-medium text-muted">{t('providerHeaders')}</dt>
+                            <dd className="break-all text-text">
+                              {headerNames.length > 0
+                                ? headerNames.join(', ')
+                                : t('providerHeadersNone')}
+                            </dd>
+                          </div>
+                        </dl>
+
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <label
+                            htmlFor={toggleId}
+                            className="flex items-center gap-2 text-xs text-text"
+                          >
+                            <input
+                              id={toggleId}
+                              type="checkbox"
+                              className="h-4 w-4 rounded border-border"
+                              checked={provider.enabled}
+                              disabled={togglingId === provider.id}
+                              onChange={() => void toggleProviderEnabled(provider)}
+                            />
+                            {t('providerEnabled')}
+                          </label>
+                          <span className="text-xs text-muted">
+                            {t('providerUpdatedMeta', {
+                              time: formatDateTimeLocal(provider.updated_at, locale),
+                            })}
+                          </span>
+                        </div>
+
+                        {testState ? (
+                          <p
+                            role="status"
+                            aria-live="polite"
+                            className={
+                              testState.ok
+                                ? 'break-words text-xs text-success'
+                                : 'break-words text-xs text-danger'
+                            }
+                          >
+                            {testState.text}
+                          </p>
+                        ) : null}
+
+                        <div className="flex flex-wrap gap-1.5">
+                          <Button
+                            variant="secondary"
+                            size="sm"
+                            loading={testingId === provider.id}
+                            disabled={testingId !== null && testingId !== provider.id}
+                            onClick={() => void runProviderTest(provider)}
+                          >
+                            {testingId === provider.id ? t('testing') : t('test')}
+                          </Button>
+                          <Button
+                            variant="secondary"
+                            size="sm"
+                            onClick={() => openEditProvider(provider)}
+                          >
+                            {t('edit')}
+                          </Button>
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            className="text-danger hover:bg-danger/10"
+                            onClick={() => setDeletingProvider(provider)}
+                          >
+                            {t('delete')}
+                          </Button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </CardContent>
+          </Card>
+        </>
+      )}
+
+      <ProviderModal
+        open={providerModalOpen}
+        mode={editingProvider ? 'edit' : 'create'}
+        initial={editingProvider}
+        submitting={savingProvider}
+        serverError={providerFormError}
+        onClose={closeProviderModal}
+        onSubmit={(input) => void submitProvider(input)}
+      />
+
+      <ConfirmDialog
+        open={deletingProvider !== null}
+        title={t('confirmDeleteTitle')}
+        description={t('confirmDeleteDescription', {name: deletingProvider?.name ?? ''})}
+        confirmLabel={t('delete')}
+        cancelLabel={t('cancel')}
+        loading={deletePending}
+        onConfirm={() => void confirmDeleteProvider()}
+        onCancel={() => {
+          if (!deletePending) setDeletingProvider(null);
+        }}
+      />
+    </div>
+  );
+}

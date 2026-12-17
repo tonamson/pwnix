@@ -23,6 +23,11 @@ import type {
   RateLimitRuleInput,
   RateLimitSettings,
   RateLimitSettingsInput,
+  IntelProvider,
+  IntelProviderInput,
+  IntelProviderTestResponse,
+  IntelSettings,
+  IntelSettingsInput,
   ReportResponse,
   Run,
   RunCreateInput,
@@ -437,6 +442,49 @@ export function updateRateLimitRule(
   input: RateLimitRuleInput,
 ): Promise<RateLimitRule> {
   return apiFetch<RateLimitRule>(apiPaths.rateLimitRule(id), jsonInit('PUT', input));
+}
+
+// ---------------------------------------------------------------------------
+// CVE research settings and intel providers
+// ---------------------------------------------------------------------------
+
+export function getIntelSettings(options: ApiRequestOptions = {}): Promise<IntelSettings> {
+  return apiFetch<IntelSettings>(apiPaths.cveResearchSettings(), {signal: options.signal});
+}
+
+export function updateIntelSettings(input: IntelSettingsInput): Promise<IntelSettings> {
+  return apiFetch<IntelSettings>(apiPaths.cveResearchSettings(), jsonInit('PUT', input));
+}
+
+export function listIntelProviders(options: ApiRequestOptions = {}): Promise<IntelProvider[]> {
+  return apiList<IntelProvider>(apiPaths.cveResearchProviders(), options);
+}
+
+export function createIntelProvider(input: IntelProviderInput): Promise<IntelProvider> {
+  return apiFetch<IntelProvider>(apiPaths.cveResearchProviders(), jsonInit('POST', input));
+}
+
+export function updateIntelProvider(
+  id: string,
+  input: IntelProviderInput,
+): Promise<IntelProvider> {
+  return apiFetch<IntelProvider>(apiPaths.cveResearchProvider(id), jsonInit('PUT', input));
+}
+
+export async function deleteIntelProvider(id: string): Promise<void> {
+  await apiFetch<null>(apiPaths.cveResearchProvider(id), {method: 'DELETE'});
+}
+
+export function testIntelProvider(id: string): Promise<IntelProviderTestResponse> {
+  return apiFetch<IntelProviderTestResponse>(apiPaths.cveResearchProviderTest(id), {
+    method: 'POST',
+  });
+}
+
+export function runEngagementCVEWatch(id: string): Promise<{job_id: string; status: string}> {
+  return apiFetch<{job_id: string; status: string}>(apiPaths.engagementCVEWatchRun(id), {
+    method: 'POST',
+  });
 }
 
 export async function deleteRateLimitRule(id: string): Promise<void> {

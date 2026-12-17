@@ -38,6 +38,7 @@ export const apiPaths = {
   engagementPolicy: (id) => `/api/v1/engagements/${encodeId(id)}/policy`,
   engagementThreads: (id) => `/api/v1/engagements/${encodeId(id)}/threads`,
   engagementRuns: (id) => `/api/v1/engagements/${encodeId(id)}/runs`,
+  engagementCVEWatchRun: (id) => `/api/v1/engagements/${encodeId(id)}/cve-watch/run`,
 
   // Supervisor threads.
   supervisorThreads: () => '/api/v1/supervisor/threads',
@@ -69,6 +70,13 @@ export const apiPaths = {
   rateLimitSettings: () => '/api/v1/settings/rate-limits',
   rateLimitRules: () => '/api/v1/settings/rate-limits/rules',
   rateLimitRule: (id) => `/api/v1/settings/rate-limits/rules/${encodeId(id)}`,
+
+  // CVE research settings and intel providers.
+  cveResearchSettings: () => '/api/v1/settings/cve-research',
+  cveResearchProviders: () => '/api/v1/settings/cve-research/providers',
+  cveResearchProvider: (id) => `/api/v1/settings/cve-research/providers/${encodeId(id)}`,
+  cveResearchProviderTest: (id) =>
+    `/api/v1/settings/cve-research/providers/${encodeId(id)}/test`,
 
   // Tools, artifacts, stats, logs.
   tools: () => '/api/v1/tools',
