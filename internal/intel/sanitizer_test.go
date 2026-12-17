@@ -1,6 +1,7 @@
 package intel
 
 import (
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -256,6 +257,72 @@ func TestSanitizeQueryPreservesDottedProductsAndVersions(t *testing.T) {
 	require.Equal(t, "apache 2.4.49", sanitized)
 	require.Contains(t, kinds, "url")
 	require.Contains(t, kinds, "email")
+}
+
+func TestRedactSecretsIdempotent(t *testing.T) {
+	cases := []struct {
+		name  string
+		input string
+	}{
+		{"unquoted kv", "apache password=supersecret token=abc123 secret=s3cr3t"},
+		{"quoted kv", `password: "two words" token: 'abc123'`},
+		{"json quoted", `{"password":"json-one","api_key":"json-two"}`},
+		{"json auth", `{"Authorization":"Basic dXNlcjpwYXNz"}`},
+		{"json cookie", `{"cookie":"sessionid","cookies":"choc"}`},
+		{"cookie header", "Cookie: session=abcdef; other=1"},
+		{"set cookie", "Set-Cookie: sid=abc; Path=/; HttpOnly"},
+		{"authorization basic", "Authorization: Basic dXNlcjpwYXNz"},
+		{"authorization bearer", "Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.sig123456"},
+		{"tokens", "sk-live-abcdef123456 ghp_abcdefghijklmnopqrstuvwxyz AKIAABCDEFGHIJKLMNOP"},
+		{"email", "admin@example.com CVE-2024-1234 2.4.49"},
+		{"plain marker", "password=[REDACTED] token=[REDACTED]"},
+		{"quoted marker", `password="[REDACTED]" {'token': '[REDACTED]'}`},
+		{"encoded marker", "https://x/p?password=%5BREDACTED%5D&token=%5bREDACTED%5d"},
+		{"encoded upper marker", "url=https%3A%2F%2Fx%2Fp%3Fpassword%3D%5BREDACTED%5D"},
+		{"marker cookie auth", "Cookie: [REDACTED] Authorization: [REDACTED]"},
+		{"double marker legacy", "password=[REDACTED]]"},
+		{"json marker", `{"password":"[REDACTED]","token":"[REDACTED]"}`},
+		{"mixed", `{"password":"json-one"} password=supersecret Cookie: a=b; c=d Authorization: Bearer abc.def.ghi CVE-2024-1234`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			first := RedactSecrets(tc.input, nil)
+			second := RedactSecrets(first, nil)
+			require.Equal(t, first, second, "first=%q second=%q", first, second)
+			require.NotContains(t, first, "supersecret")
+			if json.Valid([]byte(tc.input)) {
+				require.True(t, json.Valid([]byte(first)), "JSON redaction must stay valid: %q", first)
+			}
+		})
+	}
+
+	require.Equal(t, `{"password":"[REDACTED]","api_key":"[REDACTED]"}`, RedactSecrets(`{"password":"json-one","api_key":"json-two"}`, nil))
+	// Known secrets replace with the same marker and stay stable.
+	knownFirst := RedactSecrets("token=known-secret-xyz and known-secret-xyz", []string{"known-secret-xyz"})
+	require.NotContains(t, knownFirst, "known-secret-xyz")
+	require.Equal(t, knownFirst, RedactSecrets(knownFirst, []string{"known-secret-xyz"}))
+}
+
+func TestSanitizeQueryIdempotent(t *testing.T) {
+	eng := domain.Engagement{ID: "eng-1", Name: "Acme Engagement", Client: "Acme Corp"}
+	rules := []domain.ScopeRule{
+		scopeRule(domain.ScopeDomain, "example.com"),
+		scopeRule(domain.ScopeCIDR, "10.10.0.0/24"),
+	}
+	queries := []string{
+		"CVE-2024-1234 apache 2.4.49 exploit https://target.example.com foo@example.com password=abc",
+		"apache 2.4.49 password=supersecret token=abc123 sk-live-abcdef123456",
+		`{"password":"json-one"} apache 2.4.49`,
+		"apache 2.4.49 password=[REDACTED] token=%5BREDACTED%5D",
+		"apache 2.4.49 Cookie: session=abcdef; other=1 Authorization: Basic dXNlcjpwYXNz",
+	}
+	for _, q := range queries {
+		first, _, err := SanitizeQuery(q, eng, rules, nil)
+		require.NoError(t, err, q)
+		second, _, err := SanitizeQuery(first, eng, rules, nil)
+		require.NoError(t, err, first)
+		require.Equal(t, first, second, "query %q", q)
+	}
 }
 
 func TestSanitizeQueryDeterministicKindsOrderAndCase(t *testing.T) {

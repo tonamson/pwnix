@@ -190,11 +190,14 @@ func TestSanitizeArgsForExecutionAndProposal(t *testing.T) {
 	require.NoError(t, err)
 	require.JSONEq(t, string(fetchOut), string(fetchOut2))
 
-	// Non-https and userinfo URLs are rejected by the sanitizer.
+	// Non-https, userinfo and engagement-scope hosts are rejected by the sanitizer.
 	_, err = SanitizeArgsForExecution(ToolWebFetch, json.RawMessage(`{"url":"http://nvd.nist.gov/x"}`), eng, rules, nil)
 	require.Error(t, err)
 	_, err = SanitizeArgsForExecution(ToolWebFetch, json.RawMessage(`{"url":"https://user:pass@nvd.nist.gov/x"}`), eng, rules, nil)
 	require.Error(t, err)
+	_, err = SanitizeArgsForExecution(ToolWebFetch, json.RawMessage(`{"url":"https://target.example.com/x"}`), eng, rules, nil)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "engagement scope")
 
 	// Non-web tool string values still get secret values redacted.
 	searchArgs := json.RawMessage(`{"query":"apache password=supersecret sk-live-abcdef123456"}`)
@@ -203,6 +206,55 @@ func TestSanitizeArgsForExecutionAndProposal(t *testing.T) {
 	require.NotContains(t, string(searchOut), "supersecret")
 	require.NotContains(t, string(searchOut), "sk-live")
 	require.Contains(t, string(searchOut), "apache")
+}
+
+func TestSanitizeArgsForExecutionIdempotentAllTools(t *testing.T) {
+	now := time.Date(2026, 12, 18, 0, 0, 0, 0, time.UTC)
+	eng := domain.Engagement{
+		ID: "eng-1", Name: "Acme Secret Engagement", Client: "Acme Corp",
+		Status: domain.EngagementActive, ValidFrom: now.Add(-time.Hour), ValidTo: now.Add(time.Hour),
+	}
+	rules := []domain.ScopeRule{
+		{ID: "s1", EngagementID: "eng-1", Type: domain.ScopeDomain, Value: "target.example.com"},
+		{ID: "s2", EngagementID: "eng-1", Type: domain.ScopeIP, Value: "2001:db8::1"},
+	}
+	cases := []struct {
+		name string
+		tool string
+		args string
+	}{
+		{"cve_search unquoted kv", ToolCVESearch, `{"query":"apache password=supersecret token=abc123 secret=s3cr3t"}`},
+		{"cve_search quoted kv", ToolCVESearch, `{"query":"apache password: \"two words\" token: 'abc123'"}`},
+		{"cve_search json", ToolCVESearch, `{"query":"{\"password\":\"json-one\",\"api_key\":\"json-two\"} apache"}`},
+		{"cve_search auth", ToolCVESearch, `{"query":"apache Authorization: Basic dXNlcjpwYXNz"}`},
+		{"cve_search bearer", ToolCVESearch, `{"query":"apache Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.sig123456"}`},
+		{"cve_search cookie", ToolCVESearch, `{"query":"apache Cookie: session=abcdef; other=1"}`},
+		{"cve_search tokens", ToolCVESearch, `{"query":"apache sk-live-abcdef123456 ghp_abcdefghijklmnopqrstuvwxyz"}`},
+		{"cve_search marker variants", ToolCVESearch, `{"query":"apache password=[REDACTED] token=%5BREDACTED%5D"}`},
+		{"cve_fresh keywords", ToolCVEFresh, `{"keywords":["password=supersecret","token=abc123","sk-live-abcdef123456"]}`},
+		{"advisory query", ToolAdvisorySearch, `{"query":"apache password=supersecret sk-live-abcdef123456"}`},
+		{"tech_to_cve vendor", ToolTechToCVE, `{"technologies":[{"name":"apache","vendor":"password=supersecret","version":"2.4.49"}]}`},
+		{"web_search host and kv", ToolWebSearch, `{"query":"target.example.com apache 2.4.49 password=supersecret token=abc123 sk-live-abcdef123456"}`},
+		{"web_search marker", ToolWebSearch, `{"query":"apache 2.4.49 password=[REDACTED] token=%5BREDACTED%5D"}`},
+		{"web_fetch path kv", ToolWebFetch, `{"url":"https://nvd.nist.gov/password=supersecret/x"}`},
+		{"web_fetch query kv", ToolWebFetch, `{"url":"https://nvd.nist.gov/x?token=supersecret&password=abc123&cve=CVE-2021-41773"}`},
+		{"web_fetch encoded marker", ToolWebFetch, `{"url":"https://nvd.nist.gov/x?token=%5BREDACTED%5D&password=%5BREDACTED%5D"}`},
+		{"web_fetch path marker", ToolWebFetch, `{"url":"https://nvd.nist.gov/password=%5BREDACTED%5D/x"}`},
+		{"web_fetch target query", ToolWebFetch, `{"url":"https://nvd.nist.gov/x?host=target.example.com&cve=CVE-2021-41773"}`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			first, err := SanitizeArgsForExecution(tc.tool, json.RawMessage(tc.args), eng, rules, nil)
+			require.NoError(t, err)
+			require.True(t, json.Valid(first), string(first))
+			second, err := SanitizeArgsForExecution(tc.tool, first, eng, rules, nil)
+			require.NoError(t, err)
+			require.JSONEq(t, string(first), string(second), "first=%s second=%s", first, second)
+			require.NotContains(t, string(first), "supersecret")
+			require.NotContains(t, string(first), "json-one")
+			require.NotContains(t, string(first), "target.example.com")
+		})
+	}
 }
 
 type fakeIntelService struct {

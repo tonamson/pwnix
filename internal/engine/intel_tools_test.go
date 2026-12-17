@@ -765,6 +765,309 @@ func TestInternalToolWebFetchArgsSanitizedForApprovalAndExecution(t *testing.T) 
 	require.NoError(t, h.st.VerifyEventChain(h.ctx))
 }
 
+func TestInternalToolStrictCVESearchApprovalResumeSanitized(t *testing.T) {
+	h := newHarness(t)
+	seedIntelPolicy(t, h, func(p *domain.EngagementPolicy) {
+		p.ApprovalMode = domain.ApprovalModeStrict
+	})
+	fake := &fakeInternalTools{}
+	h.eng.InternalTools = fake
+	h.tools.fn = func(ctx context.Context, req toolexec.ExecuteRequest, _ int) (toolexec.ExecuteResult, error) {
+		return toolexec.ExecuteResult{}, errors.New("sandbox must not be called for internal tools")
+	}
+
+	plan := planJSON(t, []agents.PlanNode{
+		{Title: "Recon step", AgentRole: "recon", Instructions: "search CVE", SuccessCriteria: "searched"},
+	})
+	reconCalls := 0
+	h.gw.script = func(req gateway.CallRequest, _ int) (gateway.CallResult, error) {
+		switch req.AgentRole {
+		case agents.RolePlanner:
+			return gateway.CallResult{Text: plan}, nil
+		case agents.RoleRecon:
+			reconCalls++
+			if reconCalls == 1 {
+				return gateway.CallResult{ToolCalls: []providers.ToolCall{{
+					ID: "call-cve-1", Name: inteltools.ToolCVESearch, Arguments: `{"query":"apache password=supersecret"}`,
+				}}}, nil
+			}
+			return gateway.CallResult{Text: reportJSON(t, "search done", []string{"cve result received"}, nil, nil)}, nil
+		case agents.RoleReporter:
+			return gateway.CallResult{Text: "# Report"}, nil
+		default:
+			return gateway.CallResult{}, fmt.Errorf("unexpected role %q", req.AgentRole)
+		}
+	}
+
+	run, err := h.eng.StartRun(h.ctx, testEngagementID, "strict cve search", "", "")
+	require.NoError(t, err)
+	require.NoError(t, h.eng.HandleJob(h.ctx, *h.claimJob("test-worker")))
+	h.requireRunStatus(run.ID, domain.RunPaused)
+	reconNode := h.nodeByRole(run.ID, "recon")
+	var state workerNodeState
+	require.NoError(t, json.Unmarshal([]byte(reconNode.OutputJSON), &state))
+	require.NotNil(t, state.ToolCall)
+	require.NotEmpty(t, state.ApprovalID)
+	require.Equal(t, inteltools.ToolCVESearch, state.ToolCall.Name)
+	require.NotContains(t, reconNode.OutputJSON, "supersecret")
+	require.Contains(t, state.ToolCall.Arguments, "password=[REDACTED]")
+	require.Empty(t, fake.snapshot())
+
+	approval, err := h.st.GetApproval(h.ctx, state.ApprovalID)
+	require.NoError(t, err)
+	require.Equal(t, domain.ApprovalPending, approval.Status)
+	require.NotContains(t, approval.ProposedActionJSON, "supersecret")
+	require.Contains(t, approval.ProposedActionJSON, "password=[REDACTED]")
+	invocation, err := h.st.GetToolInvocation(h.ctx, approval.ToolInvocationID)
+	require.NoError(t, err)
+	require.Equal(t, domain.InvocationNeedsApproval, invocation.Status)
+	require.NotContains(t, invocation.ArgsJSON, "supersecret")
+	require.JSONEq(t, invocation.ArgsJSON, state.ToolCall.Arguments)
+	// Hash above is bound to the sanitized args currently in state/invocation.
+	require.Equal(t, computeInternalInvocationHash(testEngagementID, inteltools.ToolCVESearch, invocation.ArgsJSON), approval.InvocationHash)
+
+	thread, err := h.st.GetOrCreateAgentThread(h.ctx, run.ID, reconNode.ID)
+	require.NoError(t, err)
+	msgs, err := h.st.ListAgentMessages(h.ctx, thread.ID)
+	require.NoError(t, err)
+	for _, m := range msgs {
+		require.NotContains(t, m.ContentJSON, "supersecret")
+	}
+
+	require.NoError(t, h.st.DecideApproval(h.ctx, approval.ID, domain.ApprovalApproved, "", *h.now))
+	_, err = h.enqueueResumeAndCheck(run.ID)
+	require.NoError(t, err)
+	require.NoError(t, h.eng.HandleJob(h.ctx, *h.claimJob("test-worker")))
+	h.requireRunStatus(run.ID, domain.RunCompleted)
+	require.Equal(t, 2, reconCalls)
+	require.Len(t, fake.snapshot(), 1)
+	req := fake.snapshot()[0]
+	require.JSONEq(t, invocation.ArgsJSON, string(req.Args))
+	require.NotContains(t, string(req.Args), "supersecret")
+	require.Contains(t, string(req.Args), "password=[REDACTED]")
+	invDone, err := h.st.GetToolInvocation(h.ctx, invocation.ID)
+	require.NoError(t, err)
+	require.Equal(t, domain.InvocationDone, invDone.Status)
+	for _, ev := range h.events(run.ID) {
+		require.NotContains(t, ev.PayloadJSON, "supersecret")
+	}
+	require.NoError(t, h.st.VerifyEventChain(h.ctx))
+}
+
+func TestInternalToolWebFetchStrictApprovalResumeSanitized(t *testing.T) {
+	h := newHarness(t)
+	seedIntelPolicy(t, h, nil)
+	fake := &fakeInternalTools{}
+	h.eng.InternalTools = fake
+	h.tools.fn = func(ctx context.Context, req toolexec.ExecuteRequest, _ int) (toolexec.ExecuteResult, error) {
+		return toolexec.ExecuteResult{}, errors.New("sandbox must not be called for internal tools")
+	}
+
+	plan := planJSON(t, []agents.PlanNode{
+		{Title: "Recon step", AgentRole: "recon", Instructions: "fetch advisory", SuccessCriteria: "fetched"},
+	})
+	rawArgs := `{"url":"https://nvd.nist.gov/password=supersecret/x?token=querysecret&cve=CVE-2021-41773"}`
+	reconCalls := 0
+	h.gw.script = func(req gateway.CallRequest, _ int) (gateway.CallResult, error) {
+		switch req.AgentRole {
+		case agents.RolePlanner:
+			return gateway.CallResult{Text: plan}, nil
+		case agents.RoleRecon:
+			reconCalls++
+			if reconCalls == 1 {
+				return gateway.CallResult{ToolCalls: []providers.ToolCall{{
+					ID: "call-fetch-1", Name: inteltools.ToolWebFetch, Arguments: rawArgs,
+				}}}, nil
+			}
+			return gateway.CallResult{Text: reportJSON(t, "fetch done", []string{"advisory fetched"}, nil, nil)}, nil
+		case agents.RoleReporter:
+			return gateway.CallResult{Text: "# Report"}, nil
+		default:
+			return gateway.CallResult{}, fmt.Errorf("unexpected role %q", req.AgentRole)
+		}
+	}
+
+	run, err := h.eng.StartRun(h.ctx, testEngagementID, "web fetch approval", "", "")
+	require.NoError(t, err)
+	require.NoError(t, h.eng.HandleJob(h.ctx, *h.claimJob("test-worker")))
+	h.requireRunStatus(run.ID, domain.RunPaused)
+	reconNode := h.nodeByRole(run.ID, "recon")
+	var state workerNodeState
+	require.NoError(t, json.Unmarshal([]byte(reconNode.OutputJSON), &state))
+	require.NotNil(t, state.ToolCall)
+	require.NotEmpty(t, state.ApprovalID)
+	require.Equal(t, inteltools.ToolWebFetch, state.ToolCall.Name)
+	for _, secret := range []string{"supersecret", "querysecret"} {
+		require.NotContains(t, reconNode.OutputJSON, secret)
+	}
+	require.Contains(t, state.ToolCall.Arguments, "CVE-2021-41773")
+
+	approval, err := h.st.GetApproval(h.ctx, state.ApprovalID)
+	require.NoError(t, err)
+	for _, secret := range []string{"supersecret", "querysecret"} {
+		require.NotContains(t, approval.ProposedActionJSON, secret)
+	}
+	require.Contains(t, approval.ProposedActionJSON, "CVE-2021-41773")
+	invocation, err := h.st.GetToolInvocation(h.ctx, approval.ToolInvocationID)
+	require.NoError(t, err)
+	require.NotContains(t, invocation.ArgsJSON, "supersecret")
+	require.NotContains(t, invocation.ArgsJSON, "querysecret")
+	require.JSONEq(t, invocation.ArgsJSON, state.ToolCall.Arguments)
+	require.Equal(t, computeInternalInvocationHash(testEngagementID, inteltools.ToolWebFetch, invocation.ArgsJSON), approval.InvocationHash)
+
+	var stored struct {
+		URL string `json:"url"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(invocation.ArgsJSON), &stored))
+	u, err := url.Parse(stored.URL)
+	require.NoError(t, err)
+	require.Equal(t, "https", u.Scheme)
+	require.Equal(t, "nvd.nist.gov", u.Host)
+	require.Contains(t, u.Path, "[REDACTED]")
+	require.Equal(t, "[REDACTED]", u.Query().Get("token"))
+	require.Equal(t, "CVE-2021-41773", u.Query().Get("cve"))
+
+	thread, err := h.st.GetOrCreateAgentThread(h.ctx, run.ID, reconNode.ID)
+	require.NoError(t, err)
+	msgs, err := h.st.ListAgentMessages(h.ctx, thread.ID)
+	require.NoError(t, err)
+	for _, m := range msgs {
+		require.NotContains(t, m.ContentJSON, "supersecret")
+		require.NotContains(t, m.ContentJSON, "querysecret")
+	}
+
+	require.NoError(t, h.st.DecideApproval(h.ctx, approval.ID, domain.ApprovalApproved, "", *h.now))
+	_, err = h.enqueueResumeAndCheck(run.ID)
+	require.NoError(t, err)
+	require.NoError(t, h.eng.HandleJob(h.ctx, *h.claimJob("test-worker")))
+	h.requireRunStatus(run.ID, domain.RunCompleted)
+	require.Equal(t, 2, reconCalls)
+	require.Len(t, fake.snapshot(), 1)
+	req := fake.snapshot()[0]
+	require.JSONEq(t, invocation.ArgsJSON, string(req.Args))
+	require.NotContains(t, string(req.Args), "supersecret")
+	require.NotContains(t, string(req.Args), "querysecret")
+	invDone, err := h.st.GetToolInvocation(h.ctx, invocation.ID)
+	require.NoError(t, err)
+	require.Equal(t, domain.InvocationDone, invDone.Status)
+	require.NoError(t, h.st.VerifyEventChain(h.ctx))
+}
+
+func TestInternalToolMaxLengthSanitizeExpansion(t *testing.T) {
+	const maxLen = 1000
+	expansion := len("password=[REDACTED]") - len("password=x")
+	require.Positive(t, expansion)
+
+	t.Run("near maxLength with secret expansion approve/resume succeeds", func(t *testing.T) {
+		h := newHarness(t)
+		seedIntelPolicy(t, h, func(p *domain.EngagementPolicy) { p.ApprovalMode = domain.ApprovalModeStrict })
+		fake := &fakeInternalTools{}
+		h.eng.InternalTools = fake
+		run, node := newInternalRunNode(h, agents.RoleRecon)
+		fitsSuffix := " password=x"
+		// Raw length stays within schema maxLength; sanitized length also fits
+		// (997..1000) so approve/resume re-validation must succeed.
+		rawLen := maxLen - expansion - 1
+		query := strings.Repeat("a", rawLen-len(fitsSuffix)) + fitsSuffix
+		require.Equal(t, rawLen, len(query))
+		rawArgs, err := json.Marshal(map[string]string{"query": query})
+		require.NoError(t, err)
+		outcome, err := h.eng.executeToolCall(h.ctx, run, node, internalToolCall(inteltools.ToolCVESearch, string(rawArgs)), "nonce", "")
+		require.NoError(t, err)
+		require.Equal(t, agents.ToolStatusNeedsApproval, outcome.Status)
+		approval, err := h.st.GetApproval(h.ctx, outcome.ApprovalID)
+		require.NoError(t, err)
+		invocation, err := h.st.GetToolInvocation(h.ctx, approval.ToolInvocationID)
+		require.NoError(t, err)
+		require.NotContains(t, invocation.ArgsJSON, "supersecret")
+		var stored struct {
+			Query string `json:"query"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(invocation.ArgsJSON), &stored))
+		require.Equal(t, rawLen+expansion, len(stored.Query))
+		require.LessOrEqual(t, len(stored.Query), maxLen)
+		require.Contains(t, stored.Query, "password=[REDACTED]")
+		require.NoError(t, h.st.DecideApproval(h.ctx, approval.ID, domain.ApprovalApproved, "", *h.now))
+		// Resume uses the persisted sanitized args, exactly like node state.
+		resumedCall := internalToolCall(inteltools.ToolCVESearch, invocation.ArgsJSON)
+		outcome, err = h.eng.executeApprovedToolCall(h.ctx, run, node, resumedCall, approval.ID)
+		require.NoError(t, err)
+		require.Equal(t, agents.ToolStatusDone, outcome.Status, outcome.Error)
+		require.Len(t, fake.snapshot(), 1)
+		require.JSONEq(t, invocation.ArgsJSON, string(fake.snapshot()[0].Args))
+	})
+
+	t.Run("sanitized expansion beyond maxLength is rejected before approval", func(t *testing.T) {
+		h := newHarness(t)
+		seedIntelPolicy(t, h, nil)
+		fake := &fakeInternalTools{}
+		h.eng.InternalTools = fake
+		run, node := newInternalRunNode(h, agents.RoleRecon)
+		suffix := " password=x"
+		query := strings.Repeat("a", maxLen-len(suffix)) + suffix
+		require.Equal(t, maxLen, len(query))
+		rawArgs, err := json.Marshal(map[string]string{"query": query})
+		require.NoError(t, err)
+		outcome, err := h.eng.executeToolCall(h.ctx, run, node, internalToolCall(inteltools.ToolCVESearch, string(rawArgs)), "nonce", "")
+		require.NoError(t, err)
+		require.Equal(t, agents.ToolStatusFailed, outcome.Status)
+		require.Contains(t, outcome.Error, "after sanitization")
+		require.Empty(t, fake.snapshot())
+		approvals, err := h.st.ListApprovalsByRun(h.ctx, run.ID)
+		require.NoError(t, err)
+		require.Empty(t, approvals)
+		invocations, err := h.st.ListToolInvocationsByRun(h.ctx, run.ID)
+		require.NoError(t, err)
+		require.Empty(t, invocations)
+	})
+}
+
+func TestInternalToolSanitizationFailClosed(t *testing.T) {
+	h := newHarness(t)
+	seedIntelPolicy(t, h, nil)
+	fake := &fakeInternalTools{}
+	h.eng.InternalTools = fake
+
+	// Invalid internal tool_call message args are replaced by a safe placeholder
+	// (never persisted raw).
+	run, node := newInternalRunNode(h, agents.RoleRecon)
+	msg := h.eng.sanitizeInternalToolCallMessage(h.ctx, run, providers.Message{
+		Role: providers.RoleAssistant,
+		Content: []providers.ContentPart{{
+			Type: "tool_call", ToolCallID: "c1", ToolName: inteltools.ToolWebSearch,
+			Arguments: `{"query":"malformed supersecret`,
+		}},
+	})
+	require.Equal(t, "{}", msg.Content[0].Arguments)
+	require.NotContains(t, msg.Content[0].Arguments, "supersecret")
+
+	// saveAwaitingApproval fails closed on sanitize failure and leaves state untouched.
+	node.OutputJSON = "{}"
+	err := h.eng.saveAwaitingApproval(h.ctx, testEngagementID, node, providers.ToolCall{
+		ID: "c2", Name: inteltools.ToolWebSearch, Arguments: `{"query":"malformed supersecret`,
+	}, "approval-x", "nonce")
+	require.Error(t, err)
+	require.Equal(t, "{}", node.OutputJSON)
+
+	// A web_search query that is empty after sanitization fails without approval.
+	outcome, err := h.eng.executeToolCall(h.ctx, run, node, internalToolCall(inteltools.ToolWebSearch, `{"query":"example.com"}`), "nonce", "")
+	require.NoError(t, err)
+	require.Equal(t, agents.ToolStatusFailed, outcome.Status)
+	require.Contains(t, outcome.Error, "empty after sanitization")
+	require.Empty(t, fake.snapshot())
+	approvals, err := h.st.ListApprovalsByRun(h.ctx, run.ID)
+	require.NoError(t, err)
+	require.Empty(t, approvals)
+
+	// web_fetch URLs whose host is the engagement target are rejected.
+	outcome, err = h.eng.executeToolCall(h.ctx, run, node, internalToolCall(inteltools.ToolWebFetch, `{"url":"https://example.com/advisory"}`), "nonce", "")
+	require.NoError(t, err)
+	require.Equal(t, agents.ToolStatusFailed, outcome.Status)
+	require.Contains(t, outcome.Error, "engagement scope")
+	require.NotContains(t, outcome.Error, "example.com")
+	require.Empty(t, fake.snapshot())
+}
+
 func TestInternalToolOutputCapJSONSafe(t *testing.T) {
 	h := newHarness(t)
 	seedIntelPolicy(t, h, nil)

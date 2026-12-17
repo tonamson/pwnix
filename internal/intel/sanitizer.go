@@ -46,11 +46,17 @@ var (
 	}
 )
 
+const redactedMarker = "[REDACTED]"
+
 var (
-	redactAuthRe   = regexp.MustCompile(`(?i)((?:^|[^a-z0-9_])["']?(?:proxy-?)?authorization["']?\s*[:=]\s*)(?:(?:bearer|basic|token|digest|negotiate)\s+)?(?:"[^"]*"|'[^']*'|[^\s"'&,;}\]]+)`)
-	redactCookieRe = regexp.MustCompile(`(?i)((?:^|[^a-z0-9_])["']?(?:set-)?cookie["']?\s*:\s*)[^\s;]+(?:;\s*[^\s;]+)*`)
+	encodedRedactedMarkerRe = regexp.MustCompile(`(?i)^%5BREDACTED%5D$`)
+	// The fixed marker (plain and URL-encoded) is matched before the generic
+	// value alternatives so redaction is idempotent: re-sanitizing an already
+	// redacted value preserves it instead of growing trailing brackets.
+	redactAuthRe   = regexp.MustCompile(`(?i)((?:^|[^a-z0-9_])["']?(?:proxy-?)?authorization["']?\s*[:=]\s*)(?:(?:bearer|basic|token|digest|negotiate)\s+)?((?:\[REDACTED\]|%5BREDACTED%5D|"[^"]*"|'[^']*'|[^\s"'&,;}\]]+))`)
+	redactCookieRe = regexp.MustCompile(`(?i)((?:^|[^a-z0-9_])["']?(?:set-)?cookie["']?\s*:\s*)((?:\[REDACTED\]|%5BREDACTED%5D|"[^"]*"|'[^']*'|[^\s;]+)(?:;\s*[^\s;]+)*)`)
 	redactBearerRe = regexp.MustCompile(`(?i)\b(bearer\s+)[A-Za-z0-9._~+/=-]+`)
-	redactCredKVRe = regexp.MustCompile(`(?i)((?:^|[^a-z0-9_])["']?(?:` + credentialKeyPattern + `)["']?\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s"'&,;}\]]+)`)
+	redactCredKVRe = regexp.MustCompile(`(?i)((?:^|[^a-z0-9_])["']?(?:` + credentialKeyPattern + `)["']?\s*[:=]\s*)((?:\[REDACTED\]|%5BREDACTED%5D|"[^"]*"|'[^']*'|[^\s"'&,;}\]]+))`)
 	redactEmailRe  = regexp.MustCompile(`(?i)\b[A-Z0-9._%+\-]+@[A-Z0-9.\-]+\.[A-Z]{2,24}\b`)
 	redactTokenRes = []*regexp.Regexp{
 		regexp.MustCompile(`(?i)\b(?:sk|pk|rk)-[A-Za-z0-9_-]{6,}\b`),
@@ -780,38 +786,100 @@ func redactSecretsWithKinds(text string, known []string) (string, []string) {
 		return secrets[i] < secrets[j]
 	})
 	for _, s := range secrets {
+		// Avoid matching inside the redaction marker itself, which would make
+		// repeated sanitization non-idempotent for pathological known values.
+		if strings.Contains(redactedMarker, s) || strings.Contains(s, redactedMarker) {
+			continue
+		}
 		re := regexp.MustCompile(`(?i)` + regexp.QuoteMeta(s))
 		if re.MatchString(out) {
-			out = re.ReplaceAllString(out, "[REDACTED]")
+			out = re.ReplaceAllString(out, redactedMarker)
 			kinds["secret"] = true
 		}
 	}
 
-	if redactAuthRe.MatchString(out) {
-		out = redactAuthRe.ReplaceAllString(out, "${1}[REDACTED]")
+	if updated, changed := replaceRedactedGroup(redactAuthRe, out, 1, 2); changed {
+		out = updated
 		kinds["credential"] = true
 	}
-	if redactCookieRe.MatchString(out) {
-		out = redactCookieRe.ReplaceAllString(out, "${1}[REDACTED]")
+	if updated, changed := replaceRedactedGroup(redactCookieRe, out, 1, 2); changed {
+		out = updated
 		kinds["credential"] = true
 	}
 	if redactBearerRe.MatchString(out) {
-		out = redactBearerRe.ReplaceAllString(out, "${1}[REDACTED]")
+		out = redactBearerRe.ReplaceAllString(out, "${1}"+redactedMarker)
 		kinds["credential"] = true
 	}
-	if redactCredKVRe.MatchString(out) {
-		out = redactCredKVRe.ReplaceAllString(out, "${1}[REDACTED]")
+	if updated, changed := replaceRedactedGroup(redactCredKVRe, out, 1, 2); changed {
+		out = updated
 		kinds["credential"] = true
 	}
 	for _, re := range redactTokenRes {
 		if re.MatchString(out) {
-			out = re.ReplaceAllString(out, "[REDACTED]")
+			out = re.ReplaceAllString(out, redactedMarker)
 			kinds["credential"] = true
 		}
 	}
 	if redactEmailRe.MatchString(out) {
-		out = redactEmailRe.ReplaceAllString(out, "[REDACTED]")
+		out = redactEmailRe.ReplaceAllString(out, redactedMarker)
 		kinds["email"] = true
 	}
 	return out, sortedKindList(kinds)
+}
+
+func isRedactedValue(v string) bool {
+	trimmed := strings.TrimSpace(v)
+	inner := trimmed
+	if len(trimmed) >= 2 {
+		if (trimmed[0] == '"' && trimmed[len(trimmed)-1] == '"') || (trimmed[0] == '\'' && trimmed[len(trimmed)-1] == '\'') {
+			inner = strings.TrimSpace(trimmed[1 : len(trimmed)-1])
+		}
+	}
+	if inner == redactedMarker {
+		return true
+	}
+	return encodedRedactedMarkerRe.MatchString(inner)
+}
+
+func redactedValueReplacement(prefix, value string) string {
+	if isRedactedValue(value) {
+		return prefix + value
+	}
+	if len(value) >= 2 {
+		q := value[0]
+		if (q == '"' || q == '\'') && value[len(value)-1] == q {
+			return prefix + string(q) + redactedMarker + string(q)
+		}
+	}
+	return prefix + redactedMarker
+}
+
+// replaceRedactedGroup applies replacement using the capture groups
+// prefixGroup and valueGroup. Already-redacted values (plain, quoted or
+// percent-encoded) are preserved verbatim so the transformation is idempotent.
+func replaceRedactedGroup(re *regexp.Regexp, s string, prefixGroup, valueGroup int) (string, bool) {
+	idxs := re.FindAllStringSubmatchIndex(s, -1)
+	if len(idxs) == 0 {
+		return s, false
+	}
+	var b strings.Builder
+	last := 0
+	changed := false
+	for _, idx := range idxs {
+		b.WriteString(s[last:idx[0]])
+		sub := func(group int) string {
+			if group*2+1 >= len(idx) || idx[group*2] < 0 {
+				return ""
+			}
+			return s[idx[group*2]:idx[group*2+1]]
+		}
+		rep := redactedValueReplacement(sub(prefixGroup), sub(valueGroup))
+		if rep != s[idx[0]:idx[1]] {
+			changed = true
+		}
+		b.WriteString(rep)
+		last = idx[1]
+	}
+	b.WriteString(s[last:])
+	return b.String(), changed
 }

@@ -125,34 +125,37 @@ func (e *Engine) isInternalTool(name string) bool {
 	return inteltools.IsInternalTool(name)
 }
 
-// sanitizeInternalCallArgs returns the canonical sanitized args string for an
-// internal tool call. It is used for messages, awaiting-approval node state and
-// any persisted/executed representation so raw secrets and engagement target
-// identifiers never land in SQLite. On unexpected sanitization failure it
-// falls back to secret-redacted text rather than persisting raw args.
-func (e *Engine) sanitizeInternalCallArgs(ctx context.Context, engagementID, toolName, rawArgs string) string {
+// sanitizeInternalCallArgs validates and returns the canonical sanitized args
+// string for an internal tool call. It fails closed: callers must reject/deny
+// or use a safe placeholder rather than persisting raw or partially redacted
+// args when validation/sanitization fails.
+func (e *Engine) sanitizeInternalCallArgs(ctx context.Context, engagementID, toolName, rawArgs string) (string, error) {
 	canonical, err := inteltools.ValidateArgs(toolName, json.RawMessage(rawArgs))
 	if err != nil {
-		return inteltools.RedactText(rawArgs)
+		return "", err
 	}
 	eng, err := e.Store.GetEngagement(ctx, engagementID)
 	if err != nil {
-		return inteltools.RedactText(string(canonical))
+		return "", err
 	}
 	scopeRules, err := e.Store.ListScopeRules(ctx, engagementID)
 	if err != nil {
-		return inteltools.RedactText(string(canonical))
+		return "", err
 	}
 	sanitized, err := inteltools.SanitizeArgsForExecution(toolName, canonical, *eng, scopeRules, nil)
 	if err != nil {
-		return inteltools.RedactText(string(canonical))
+		return "", err
 	}
-	return string(sanitized)
+	if _, err := inteltools.ValidateArgs(toolName, sanitized); err != nil {
+		return "", err
+	}
+	return string(sanitized), nil
 }
 
 // sanitizeInternalToolCallMessage replaces internal tool call arguments in an
 // assistant tool_call message with their sanitized canonical form before the
-// message is persisted or sent back to a model.
+// message is persisted or sent back to a model. On sanitization failure the
+// arguments are replaced with an empty object placeholder (never raw args).
 func (e *Engine) sanitizeInternalToolCallMessage(ctx context.Context, run *domain.Run, msg providers.Message) providers.Message {
 	if msg.Role != providers.RoleAssistant || run == nil {
 		return msg
@@ -172,7 +175,11 @@ func (e *Engine) sanitizeInternalToolCallMessage(ctx context.Context, run *domai
 	for i := range cp.Content {
 		p := &cp.Content[i]
 		if p.Type == "tool_call" && inteltools.IsInternalTool(p.ToolName) {
-			p.Arguments = e.sanitizeInternalCallArgs(ctx, run.EngagementID, p.ToolName, p.Arguments)
+			if args, err := e.sanitizeInternalCallArgs(ctx, run.EngagementID, p.ToolName, p.Arguments); err == nil {
+				p.Arguments = args
+			} else {
+				p.Arguments = "{}"
+			}
 		}
 	}
 	return cp
@@ -272,6 +279,14 @@ func (e *Engine) executeInternalToolCall(ctx context.Context, run *domain.Run, n
 	canonicalArgs, serr := inteltools.SanitizeArgsForExecution(call.Name, canonicalArgs, *eng, scopeRules, nil)
 	if serr != nil {
 		return fail(fmt.Sprintf("invalid arguments for %s: %v", call.Name, serr))
+	}
+	// Re-validate the sanitized canonical args so any call that can be
+	// approved also passes re-validation on resume (secrets can expand up to
+	// maxLength constraints). Raw input was already validated above.
+	if validatedArgs, verr := inteltools.ValidateArgs(call.Name, canonicalArgs); verr != nil {
+		return fail(fmt.Sprintf("invalid arguments for %s after sanitization: %v", call.Name, verr))
+	} else {
+		canonicalArgs = validatedArgs
 	}
 	now := e.now()
 	decision := policy.Evaluate(*eng, pol, spec.PolicyMeta(), now)
@@ -720,7 +735,11 @@ func nextDanglingToolCall(messages []providers.Message) (providers.ToolCall, boo
 func (e *Engine) saveAwaitingApproval(ctx context.Context, engagementID string, node *domain.Node, call providers.ToolCall, approvalID, nonce string) error {
 	args := call.Arguments
 	if inteltools.IsInternalTool(call.Name) {
-		args = e.sanitizeInternalCallArgs(ctx, engagementID, call.Name, call.Arguments)
+		sanitized, err := e.sanitizeInternalCallArgs(ctx, engagementID, call.Name, call.Arguments)
+		if err != nil {
+			return fmt.Errorf("engine: sanitize internal tool args for awaiting approval: %w", err)
+		}
+		args = sanitized
 	}
 	st := workerNodeState{
 		Phase:      "awaiting_approval",

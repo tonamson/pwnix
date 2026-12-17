@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/url"
 	"sort"
 	"strings"
@@ -694,6 +695,73 @@ func sensitiveURLKey(key string) bool {
 	return false
 }
 
+func normalizeScopeHost(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	if strings.Contains(s, "://") {
+		if u, err := url.Parse(s); err == nil && u.Hostname() != "" {
+			s = u.Hostname()
+		}
+	}
+	s = strings.TrimPrefix(s, "*.")
+	s = strings.TrimPrefix(s, "//")
+	if i := strings.IndexAny(s, "/?#"); i >= 0 {
+		s = s[:i]
+	}
+	bracketed := strings.Trim(s, "[]")
+	if ip := net.ParseIP(bracketed); ip != nil {
+		return strings.ToLower(ip.String())
+	}
+	if host, _, err := net.SplitHostPort(s); err == nil {
+		s = host
+	}
+	return strings.ToLower(strings.TrimSuffix(strings.Trim(s, "[]"), "."))
+}
+
+func hostInEngagementScope(host string, scopeRules []domain.ScopeRule) bool {
+	h := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
+	if h == "" {
+		return false
+	}
+	ip := net.ParseIP(strings.Trim(h, "[]"))
+	for _, r := range scopeRules {
+		if r.Type == domain.ScopePort || r.Type == domain.ScopeExclude {
+			continue
+		}
+		raw := strings.TrimSpace(r.Value)
+		if raw == "" {
+			continue
+		}
+		switch r.Type {
+		case domain.ScopeDomain, domain.ScopeWildcard:
+			v := normalizeScopeHost(raw)
+			if v != "" && (h == v || strings.HasSuffix(h, "."+v)) {
+				return true
+			}
+		case domain.ScopeURL:
+			if u, err := url.Parse(raw); err == nil {
+				if v := strings.ToLower(strings.TrimSuffix(u.Hostname(), ".")); v != "" && v == h {
+					return true
+				}
+			}
+		case domain.ScopeIP:
+			scopeIP := net.ParseIP(strings.Trim(raw, "[]"))
+			if ip != nil && scopeIP != nil && ip.Equal(scopeIP) {
+				return true
+			}
+		case domain.ScopeCIDR:
+			if ip != nil {
+				if _, cidr, err := net.ParseCIDR(strings.Trim(raw, "[]")); err == nil && cidr.Contains(ip) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
 func sanitizeFetchURL(raw string, eng domain.Engagement, scopeRules []domain.ScopeRule, redactor intel.Redactor) (string, error) {
 	trimmed := strings.TrimSpace(raw)
 	u, err := url.Parse(trimmed)
@@ -705,6 +773,9 @@ func sanitizeFetchURL(raw string, eng domain.Engagement, scopeRules []domain.Sco
 	}
 	if u.User != nil {
 		return "", errors.New("web_fetch url must not include userinfo")
+	}
+	if hostInEngagementScope(u.Hostname(), scopeRules) {
+		return "", errors.New("web_fetch url host must not be in engagement scope")
 	}
 	u.Scheme = "https"
 	u.Fragment = ""
