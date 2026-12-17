@@ -143,6 +143,7 @@ type RunItemAttempt struct {
 // RunUsage is the usage_json payload persisted on each curation run.
 type RunUsage struct {
 	Tokens             int64            `json:"tokens"`
+	BudgetBaseline     int64            `json:"budget_baseline,omitempty"`
 	UsageRecordIDs     []int64          `json:"usage_record_ids"`
 	ExtractionAttempts int              `json:"extraction_attempts"`
 	ExtractionFailures int              `json:"extraction_failures"`
@@ -245,27 +246,36 @@ func (p *Pipeline) Run(ctx context.Context, runID string, trigger string) (domai
 		if strings.TrimSpace(run.CursorJSON) != "" && run.CursorJSON != "{}" {
 			_ = json.Unmarshal([]byte(run.CursorJSON), &state.cursors)
 		}
+		// A manual resume gets a fresh token-budget window while cumulative
+		// usage counters/tokens are preserved. BudgetBaseline records the
+		// cumulative token total at the start of this resume.
+		if tokens, terr := state.sumUsageTokens(ctx); terr == nil {
+			state.usage.Tokens = tokens
+			state.usage.BudgetBaseline = tokens
+		} else if state.usage.Tokens > 0 {
+			state.usage.BudgetBaseline = state.usage.Tokens
+		}
 	}
 
 	settings, serr := p.loadSettings(ctx)
 	if serr != nil {
 		msg := sanitizeMessage("load curator settings: "+serr.Error(), 500)
-		_ = state.persist(ctx, domain.KBCurationStatusFailed, msg, true)
+		_ = state.persistDetached(ctx, domain.KBCurationStatusFailed, msg, true)
 		return *state.run, fmt.Errorf("curator: load settings: %w", serr)
 	}
 	state.settings = *settings
 
 	if !state.settings.Enabled {
-		_ = state.persist(ctx, domain.KBCurationStatusStopped, "curator disabled", true)
+		_ = state.persistDetached(ctx, domain.KBCurationStatusStopped, "curator disabled", true)
 		return *state.run, ErrCuratorDisabled
 	}
 	if state.settings.Paused {
-		_ = state.persist(ctx, domain.KBCurationStatusPaused, "curator paused", false)
+		_ = state.persistDetached(ctx, domain.KBCurationStatusPaused, "curator paused", false)
 		return *state.run, nil
 	}
 	if p.Intel == nil {
 		msg := "curator: intel service is not configured"
-		_ = state.persist(ctx, domain.KBCurationStatusFailed, msg, true)
+		_ = state.persistDetached(ctx, domain.KBCurationStatusFailed, msg, true)
 		return *state.run, errors.New(msg)
 	}
 	if err := state.persist(ctx, domain.KBCurationStatusRunning, "", false); err != nil {
@@ -276,11 +286,7 @@ func (p *Pipeline) Run(ctx context.Context, runID string, trigger string) (domai
 
 	disc, abort, derr := state.discover(ctx, maxItems)
 	if derr != nil {
-		if isStoreError(derr) {
-			_ = state.persist(ctx, domain.KBCurationStatusFailed, sanitizeMessage(derr.Error(), 500), true)
-			return *state.run, derr
-		}
-		_ = state.persist(ctx, domain.KBCurationStatusFailed, sanitizeMessage(derr.Error(), 500), true)
+		_ = state.persistDetached(ctx, domain.KBCurationStatusFailed, sanitizeMessage(derr.Error(), 500), true)
 		return *state.run, derr
 	}
 	state.disc = disc
@@ -293,7 +299,7 @@ func (p *Pipeline) Run(ctx context.Context, runID string, trigger string) (domai
 
 	enrich, eabort, eerr := state.prefetchEnrichment(ctx, disc, maxItems)
 	if eerr != nil {
-		_ = state.persist(ctx, domain.KBCurationStatusFailed, sanitizeMessage(eerr.Error(), 500), true)
+		_ = state.persistDetached(ctx, domain.KBCurationStatusFailed, sanitizeMessage(eerr.Error(), 500), true)
 		return *state.run, eerr
 	}
 	state.enrich = enrich
@@ -302,14 +308,21 @@ func (p *Pipeline) Run(ctx context.Context, runID string, trigger string) (domai
 	}
 
 	processed := map[string]bool{}
+	processedThisRun := 0
 	var outcome *controlOutcome
-	for idx, cand := range disc.Candidates {
-		if idx >= maxItems {
-			state.counters.CandidatesDeferred += len(disc.Candidates) - idx
-			break
+	for _, cand := range disc.Candidates {
+		// Candidates already completed in this uncommitted discovery batch
+		// (persisted backlog from a prior run or a paused run) are skipped
+		// without consuming the per-run item quota or counters.
+		if state.candidateAlreadyDone(cand) {
+			continue
+		}
+		if processedThisRun >= maxItems {
+			state.counters.CandidatesDeferred++
+			continue
 		}
 		if out, cerr := state.checkControl(ctx); cerr != nil {
-			_ = state.persist(ctx, domain.KBCurationStatusFailed, sanitizeMessage(cerr.Error(), 500), true)
+			_ = state.persistDetached(ctx, domain.KBCurationStatusFailed, sanitizeMessage(cerr.Error(), 500), true)
 			return *state.run, cerr
 		} else if out != nil {
 			outcome = out
@@ -318,16 +331,24 @@ func (p *Pipeline) Run(ctx context.Context, runID string, trigger string) (domai
 
 		itemErr := state.processItem(ctx, cand)
 		if itemErr != nil {
+			if ctx.Err() != nil {
+				outcome = &controlOutcome{status: domain.KBCurationStatusPaused, errMsg: "context canceled", retErr: ctx.Err()}
+				break
+			}
 			if out := state.quotaOutcome(itemErr); out != nil {
 				outcome = out
 				break
 			}
 			if errors.Is(itemErr, context.Canceled) || errors.Is(itemErr, context.DeadlineExceeded) {
-				outcome = &controlOutcome{status: domain.KBCurationStatusPaused, errMsg: "context canceled", retErr: itemErr}
+				retErr := itemErr
+				if ctx.Err() != nil {
+					retErr = ctx.Err()
+				}
+				outcome = &controlOutcome{status: domain.KBCurationStatusPaused, errMsg: "context canceled", retErr: retErr}
 				break
 			}
 			if isStoreError(itemErr) {
-				_ = state.persist(ctx, domain.KBCurationStatusFailed, sanitizeMessage(itemErr.Error(), 500), true)
+				_ = state.persistDetached(ctx, domain.KBCurationStatusFailed, sanitizeMessage(itemErr.Error(), 500), true)
 				return *state.run, itemErr
 			}
 			// Non-fatal item error: mark failed, record a warning, skip the item
@@ -335,49 +356,51 @@ func (p *Pipeline) Run(ctx context.Context, runID string, trigger string) (domai
 			state.counters.Failed++
 			state.counters.Skipped++
 			state.addWarning("item %s failed: %s", cand.CVEID, itemErr.Error())
-			processed[cand.CVEID] = true
-			state.counters.Processed++
-		} else {
-			processed[cand.CVEID] = true
-			state.counters.Processed++
 		}
+		processed[cand.CVEID] = true
+		state.markCandidateProcessed(cand)
+		processedThisRun++
+		state.counters.Processed++
 
+		if ctx.Err() != nil {
+			outcome = &controlOutcome{status: domain.KBCurationStatusPaused, errMsg: "context canceled", retErr: ctx.Err()}
+			break
+		}
 		if err := state.refreshTokens(ctx); err != nil {
-			_ = state.persist(ctx, domain.KBCurationStatusFailed, sanitizeMessage(err.Error(), 500), true)
+			if ctx.Err() != nil {
+				outcome = &controlOutcome{status: domain.KBCurationStatusPaused, errMsg: "context canceled", retErr: ctx.Err()}
+				break
+			}
+			_ = state.persistDetached(ctx, domain.KBCurationStatusFailed, sanitizeMessage(err.Error(), 500), true)
 			return *state.run, err
 		}
 		state.updateCursorSummaryPending(processed)
 		if err := state.persist(ctx, domain.KBCurationStatusRunning, "", false); err != nil {
+			if ctx.Err() != nil {
+				outcome = &controlOutcome{status: domain.KBCurationStatusPaused, errMsg: "context canceled", retErr: ctx.Err()}
+				break
+			}
 			return *state.run, err
 		}
 		if state.run.Status == domain.KBCurationStatusStopped || state.run.Status == domain.KBCurationStatusPaused {
 			outcome = &controlOutcome{status: state.run.Status, errMsg: state.run.Error}
 			break
 		}
-		if exceeded, tokens, berr := state.budgetCheck(ctx); berr != nil {
-			_ = state.persist(ctx, domain.KBCurationStatusFailed, sanitizeMessage(berr.Error(), 500), true)
-			return *state.run, berr
-		} else if exceeded {
-			outcome = &controlOutcome{
-				status:       domain.KBCurationStatusPaused,
-				errMsg:       "token budget exceeded",
-				eventKind:    "budget_exceeded",
-				eventPayload: map[string]any{"run_id": state.run.ID, "tokens": tokens, "budget": state.settings.TokenBudgetPerRun},
-			}
-			break
-		}
 	}
 
+	if outcome == nil && ctx.Err() != nil {
+		outcome = &controlOutcome{status: domain.KBCurationStatusPaused, errMsg: "context canceled", retErr: ctx.Err()}
+	}
 	if outcome != nil {
 		return state.finishAbort(ctx, outcome, processed)
 	}
 
 	if err := state.commitCursors(ctx, processed); err != nil {
-		_ = state.persist(ctx, domain.KBCurationStatusFailed, sanitizeMessage(err.Error(), 500), true)
+		_ = state.persistDetached(ctx, domain.KBCurationStatusFailed, sanitizeMessage(err.Error(), 500), true)
 		return *state.run, err
 	}
 	if err := state.refreshTokens(ctx); err != nil {
-		_ = state.persist(ctx, domain.KBCurationStatusFailed, sanitizeMessage(err.Error(), 500), true)
+		_ = state.persistDetached(ctx, domain.KBCurationStatusFailed, sanitizeMessage(err.Error(), 500), true)
 		return *state.run, err
 	}
 	if err := state.persist(ctx, domain.KBCurationStatusCompleted, "", true); err != nil {
@@ -489,6 +512,7 @@ type pipelineRun struct {
 	cursors  RunCursorSummary
 	disc     *discoveryResult
 	enrich   *enrichmentData
+	backlog  *DiscoveryBacklog
 	nowFn    func() time.Time
 
 	persistErr            error
@@ -541,18 +565,29 @@ func (s *pipelineRun) persist(ctx context.Context, status domain.KBCurationStatu
 	return nil
 }
 
+func (s *pipelineRun) persistDetached(ctx context.Context, status domain.KBCurationStatus, errMsg string, ended bool) error {
+	pctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	return s.persist(pctx, status, errMsg, ended)
+}
+
 func (s *pipelineRun) finishAbort(ctx context.Context, out *controlOutcome, processed map[string]bool) (domain.KBCurationRun, error) {
-	if err := s.commitCursors(ctx, processed); err != nil {
+	// Final abort bookkeeping must complete even when the caller's context was
+	// canceled or its deadline elapsed; use a detached bounded context and
+	// still return the original context error to the caller.
+	pctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	if err := s.commitCursors(pctx, processed); err != nil {
 		// Preserve the abort outcome status if possible; surface fatal store error.
-		_ = s.persist(ctx, domain.KBCurationStatusFailed, sanitizeMessage(err.Error(), 500), true)
+		_ = s.persist(pctx, domain.KBCurationStatusFailed, sanitizeMessage(err.Error(), 500), true)
 		return *s.run, err
 	}
-	if err := s.refreshTokens(ctx); err != nil {
-		_ = s.persist(ctx, domain.KBCurationStatusFailed, sanitizeMessage(err.Error(), 500), true)
+	if err := s.refreshTokens(pctx); err != nil {
+		_ = s.persist(pctx, domain.KBCurationStatusFailed, sanitizeMessage(err.Error(), 500), true)
 		return *s.run, err
 	}
 	ended := out.status != domain.KBCurationStatusPaused
-	if err := s.persist(ctx, out.status, out.errMsg, ended); err != nil {
+	if err := s.persist(pctx, out.status, out.errMsg, ended); err != nil {
 		return *s.run, err
 	}
 	if out.eventKind != "" {
@@ -563,7 +598,7 @@ func (s *pipelineRun) finishAbort(ctx context.Context, out *controlOutcome, proc
 			}
 			payload = m
 		}
-		if err := s.appendEvent(ctx, out.eventKind, payload); err != nil {
+		if err := s.appendEvent(pctx, out.eventKind, payload); err != nil {
 			return *s.run, err
 		}
 	}
@@ -671,16 +706,17 @@ func (s *pipelineRun) checkControl(ctx context.Context) (*controlOutcome, error)
 
 func (s *pipelineRun) budgetCheck(ctx context.Context) (bool, int64, error) {
 	budget := s.settings.TokenBudgetPerRun
-	if budget <= 0 {
-		if err := s.refreshTokens(ctx); err != nil {
-			return false, 0, err
-		}
-		return false, s.usage.Tokens, nil
-	}
 	if err := s.refreshTokens(ctx); err != nil {
 		return false, 0, err
 	}
-	return s.usage.Tokens >= int64(budget), s.usage.Tokens, nil
+	consumed := s.usage.Tokens - s.usage.BudgetBaseline
+	if consumed < 0 {
+		consumed = 0
+	}
+	if budget <= 0 {
+		return false, consumed, nil
+	}
+	return consumed >= int64(budget), consumed, nil
 }
 
 func (s *pipelineRun) refreshTokens(ctx context.Context) error {
@@ -860,7 +896,7 @@ func (s *pipelineRun) processItem(ctx context.Context, cand *discoveryCandidate)
 	// (e.g. a KEV-only or minimal record). CVEEnrich is cached/quota-aware and
 	// batch-limited to one ID here; richer discovery records avoid redundant
 	// NVD per-ID calls and quota use.
-	if rec.CVSSScore == 0 && len(rec.CPEs) == 0 {
+	if rec.CVSSScore == 0 || len(rec.CPEs) == 0 {
 		res, err := s.p.Intel.CVEEnrich(ctx, []string{cveID})
 		if err != nil {
 			if out := s.quotaOutcome(err); out != nil {
@@ -1421,7 +1457,13 @@ func (s *pipelineRun) publishEntry(ctx context.Context, cveID string, status dom
 		entry.CreatedAt = existing.CVE.CreatedAt
 	}
 
-	baseHash := computeContentHash(entry, products, fetched)
+	hashEntry := entry
+	if rec.Updated.IsZero() && rec.Published.IsZero() {
+		// The stored fallback updated=now timestamp must not make content_hash
+		// unstable across re-runs when upstream has no timestamps.
+		hashEntry.UpdatedAt = time.Time{}
+	}
+	baseHash := computeContentHash(hashEntry, products, fetched)
 	hash, herr := s.assignUniqueContentHash(ctx, &entry, baseHash)
 	if herr != nil {
 		return herr
@@ -1437,32 +1479,56 @@ func (s *pipelineRun) publishEntry(ctx context.Context, cveID string, status dom
 	existingSources := map[string]domain.KBSource{}
 	existingWriteups := map[string]domain.KBWriteup{}
 	existingPOCs := map[string]domain.KBPOC{}
+	oldArtifactIDs := map[string]bool{}
 	if existed && existing != nil {
 		for _, p := range existing.Products {
-			existingProducts[normalizeProductKey(p.Vendor)+"\x00"+normalizeProductKey(p.Product)] = p
+			key := normalizeProductKey(p.Vendor) + "\x00" + normalizeProductKey(p.Product)
+			if _, ok := existingProducts[key]; !ok {
+				existingProducts[key] = p
+			}
 		}
 		for _, src := range existing.Sources {
-			existingSources[normalizeURLKey(src.URL)] = src
+			key := normalizeURLKey(src.URL)
+			if _, ok := existingSources[key]; !ok {
+				existingSources[key] = src
+			}
+			if src.ArtifactID != "" {
+				oldArtifactIDs[src.ArtifactID] = true
+			}
 		}
 		for _, w := range existing.Writeups {
 			if w.SourceID != "" {
-				existingWriteups[w.SourceID] = w
+				if _, ok := existingWriteups[w.SourceID]; !ok {
+					existingWriteups[w.SourceID] = w
+				}
+			}
+			if w.ArtifactID != "" {
+				oldArtifactIDs[w.ArtifactID] = true
 			}
 		}
 		for _, p := range existing.POCs {
 			if p.SourceID != "" {
-				existingPOCs[p.SourceID] = p
+				if _, ok := existingPOCs[p.SourceID]; !ok {
+					existingPOCs[p.SourceID] = p
+				}
+			}
+			if p.ArtifactID != "" {
+				oldArtifactIDs[p.ArtifactID] = true
 			}
 		}
 	}
 
+	retainedProductIDs := map[string]bool{}
+	retainedSourceIDs := map[string]bool{}
+	retainedWriteupIDs := map[string]bool{}
+	retainedPOCIDs := map[string]bool{}
 	for _, p := range products {
 		key := normalizeProductKey(p.Vendor) + "\x00" + normalizeProductKey(p.Product)
 		id := ""
 		if old, ok := existingProducts[key]; ok {
 			id = old.ID
 		}
-		if _, err := s.p.Store.UpsertKBProduct(ctx, domain.KBProduct{
+		savedProduct, err := s.p.Store.UpsertKBProduct(ctx, domain.KBProduct{
 			ID:             id,
 			CVEID:          cveID,
 			Vendor:         p.Vendor,
@@ -1470,9 +1536,11 @@ func (s *pipelineRun) publishEntry(ctx context.Context, cveID string, status dom
 			VersionsJSON:   marshalStringList(p.Versions),
 			CPEEntriesJSON: marshalStringList(p.CPEs),
 			Source:         p.Source,
-		}); err != nil {
+		})
+		if err != nil {
 			return &storeError{err: fmt.Errorf("curator: upsert kb product for %s: %w", cveID, err)}
 		}
+		retainedProductIDs[savedProduct.ID] = true
 	}
 
 	hasPOC := false
@@ -1497,6 +1565,7 @@ func (s *pipelineRun) publishEntry(ctx context.Context, cveID string, status dom
 		if err != nil {
 			return &storeError{err: fmt.Errorf("curator: upsert kb source for %s: %w", cveID, err)}
 		}
+		retainedSourceIDs[srcSaved.ID] = true
 		s.counters.KBSources++
 		summaryText := childSummary(ext, fs.Text)
 		if fs.Kind == "poc" {
@@ -1505,7 +1574,7 @@ func (s *pipelineRun) publishEntry(ctx context.Context, cveID string, status dom
 			if old, ok := existingPOCs[srcSaved.ID]; ok {
 				id = old.ID
 			}
-			if _, err := s.p.Store.UpsertKBPOC(ctx, domain.KBPOC{
+			savedPOC, err := s.p.Store.UpsertKBPOC(ctx, domain.KBPOC{
 				ID:          id,
 				CVEID:       cveID,
 				SourceID:    srcSaved.ID,
@@ -1517,9 +1586,11 @@ func (s *pipelineRun) publishEntry(ctx context.Context, cveID string, status dom
 				LicenseNote: fs.LicenseNote,
 				Summary:     summaryText,
 				CreatedAt:   now,
-			}); err != nil {
+			})
+			if err != nil {
 				return &storeError{err: fmt.Errorf("curator: upsert kb poc for %s: %w", cveID, err)}
 			}
+			retainedPOCIDs[savedPOC.ID] = true
 			s.counters.POCs++
 		} else {
 			hasWriteup = true
@@ -1527,7 +1598,7 @@ func (s *pipelineRun) publishEntry(ctx context.Context, cveID string, status dom
 			if old, ok := existingWriteups[srcSaved.ID]; ok {
 				id = old.ID
 			}
-			if _, err := s.p.Store.UpsertKBWriteup(ctx, domain.KBWriteup{
+			savedWriteup, err := s.p.Store.UpsertKBWriteup(ctx, domain.KBWriteup{
 				ID:                 id,
 				CVEID:              cveID,
 				SourceID:           srcSaved.ID,
@@ -1538,10 +1609,50 @@ func (s *pipelineRun) publishEntry(ctx context.Context, cveID string, status dom
 				ArtifactID:         fs.Artifact.ID,
 				SHA256:             fs.SHA256,
 				CreatedAt:          now,
-			}); err != nil {
+			})
+			if err != nil {
 				return &storeError{err: fmt.Errorf("curator: upsert kb writeup for %s: %w", cveID, err)}
 			}
+			retainedWriteupIDs[savedWriteup.ID] = true
 			s.counters.Writeups++
+		}
+	}
+
+	// Reconcile children on re-run: remove any old child rows not produced by
+	// the current result so pending entries cannot retain stale sources,
+	// writeups, PoCs or products, and flags/FTS reflect only current children.
+	if existed && existing != nil {
+		for _, old := range existing.Writeups {
+			if retainedWriteupIDs[old.ID] {
+				continue
+			}
+			if err := s.p.Store.DeleteKBWriteup(ctx, old.ID); err != nil && !errors.Is(err, store.ErrNotFound) {
+				return &storeError{err: fmt.Errorf("curator: delete stale kb writeup for %s: %w", cveID, err)}
+			}
+		}
+		for _, old := range existing.POCs {
+			if retainedPOCIDs[old.ID] {
+				continue
+			}
+			if err := s.p.Store.DeleteKBPOC(ctx, old.ID); err != nil && !errors.Is(err, store.ErrNotFound) {
+				return &storeError{err: fmt.Errorf("curator: delete stale kb poc for %s: %w", cveID, err)}
+			}
+		}
+		for _, old := range existing.Sources {
+			if retainedSourceIDs[old.ID] {
+				continue
+			}
+			if err := s.p.Store.DeleteKBSource(ctx, old.ID); err != nil && !errors.Is(err, store.ErrNotFound) {
+				return &storeError{err: fmt.Errorf("curator: delete stale kb source for %s: %w", cveID, err)}
+			}
+		}
+		for _, old := range existing.Products {
+			if retainedProductIDs[old.ID] {
+				continue
+			}
+			if err := s.p.Store.DeleteKBProduct(ctx, old.ID); err != nil && !errors.Is(err, store.ErrNotFound) {
+				return &storeError{err: fmt.Errorf("curator: delete stale kb product for %s: %w", cveID, err)}
+			}
 		}
 	}
 
@@ -1552,6 +1663,21 @@ func (s *pipelineRun) publishEntry(ctx context.Context, cveID string, status dom
 		return &storeError{err: fmt.Errorf("curator: finalize kb cve %s: %w", cveID, ferr)}
 	}
 	entry = *finalSaved
+
+	// Clean up artifact metadata/files that are no longer referenced by any
+	// KB child or external owner after the child reconciliation above.
+	if s.p.Artifacts != nil && len(oldArtifactIDs) > 0 {
+		ids := make([]string, 0, len(oldArtifactIDs))
+		for id := range oldArtifactIDs {
+			ids = append(ids, id)
+		}
+		sort.Strings(ids)
+		for _, id := range ids {
+			if _, err := s.p.Artifacts.DeleteIfUnreferenced(ctx, id); err != nil {
+				return &storeError{err: fmt.Errorf("curator: cleanup artifact %s for %s: %w", id, cveID, err)}
+			}
+		}
+	}
 
 	recheckAfter := ""
 	if status == domain.KBStatusPending {

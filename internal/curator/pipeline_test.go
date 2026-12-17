@@ -1598,3 +1598,594 @@ func TestPipelineMessagesMatchCanonicalExtraction(t *testing.T) {
 	assert.Equal(t, domain.KBCurationStatusCompleted, run.Status)
 	assert.NotNil(t, parsed)
 }
+
+// ---------------------------------------------------------------------------
+// Tests: review fixes (deferred drain, stale/cache windows, pagination, OSV,
+// re-run reconciliation/artifacts, budget resume, cancellation, public GitHub)
+// ---------------------------------------------------------------------------
+
+func TestPipelineMaxItemsDrainsAcrossRuns(t *testing.T) {
+	env := newTestEnv(t)
+	now := env.clock.Now()
+	env.settings.EnabledSourcesJSON = `["nvd_published"]`
+	env.settings.MaxItemsPerRun = 1
+	recs := []intel.CVERecord{
+		testRecord(now, "CVE-2026-9101", nil),
+		testRecord(now, "CVE-2026-9102", nil),
+		testRecord(now, "CVE-2026-9103", nil),
+	}
+	recs[0].Published = now.Add(-3 * time.Hour)
+	recs[1].Published = now.Add(-2 * time.Hour)
+	recs[2].Published = now.Add(-1 * time.Hour)
+	env.adapter.nvdFn = func(ctx context.Context, q intel.NVDQuery, apiKey string) ([]intel.CVERecord, int, error) {
+		return recs, len(recs), nil
+	}
+
+	for i := 0; i < 3; i++ {
+		run, err := env.p.Run(context.Background(), "", "manual")
+		require.NoError(t, err)
+		require.Equal(t, domain.KBCurationStatusCompleted, run.Status)
+		counters := parseCounters(t, run)
+		assert.Equal(t, 1, counters.Processed, "run %d", i+1)
+		if i < 2 {
+			_, err = env.st.GetKBCursor(context.Background(), SourceNVDPublished)
+			assert.ErrorIs(t, err, store.ErrNotFound, "cursor must not advance before deferred drain")
+			assert.Equal(t, 2-i, counters.CandidatesDeferred)
+		}
+	}
+	_, _, total, err := countKVEs(env)
+	require.NoError(t, err)
+	assert.Equal(t, 3, total, "each run must process a distinct deferred CVE")
+	for _, id := range []string{"CVE-2026-9101", "CVE-2026-9102", "CVE-2026-9103"} {
+		_, err := env.st.GetKBEntry(context.Background(), id)
+		require.NoError(t, err, id)
+	}
+	cur, err := env.st.GetKBCursor(context.Background(), SourceNVDPublished)
+	require.NoError(t, err)
+	var st SourceCursorState
+	require.NoError(t, json.Unmarshal([]byte(cur.CursorJSON), &st))
+	assert.Equal(t, now, st.Watermark)
+	// Internal backlog cursor is cleared after the drain.
+	_, err = env.st.GetKBCursor(context.Background(), sourceBacklog)
+	assert.ErrorIs(t, err, store.ErrNotFound)
+}
+
+func TestPipelineNVDExactWindowWithinHourNoSkippedInterval(t *testing.T) {
+	base := time.Date(2026, 12, 18, 12, 10, 0, 0, time.UTC)
+	env := newTestEnvAt(t, base)
+	ctx := context.Background()
+	env.settings.EnabledSourcesJSON = `["nvd_published"]`
+	oldWatermark := base.Add(-5 * time.Minute)
+	oldCursor, _ := json.Marshal(SourceCursorState{Watermark: oldWatermark, LastCheckedAt: oldWatermark, LastStatus: "ok"})
+	require.NoError(t, env.st.UpsertKBCursor(ctx, domain.KBCursor{
+		Source: SourceNVDPublished, CursorJSON: string(oldCursor), UpdatedAt: oldWatermark,
+	}))
+	recNew := testRecord(base.Add(30*time.Minute), "CVE-2026-9201", nil)
+	recNew.Published = base.Add(28 * time.Minute)
+	recNew.Updated = base.Add(29 * time.Minute)
+	var mu sync.Mutex
+	calls := 0
+	env.adapter.nvdFn = func(ctx context.Context, q intel.NVDQuery, apiKey string) ([]intel.CVERecord, int, error) {
+		mu.Lock()
+		calls++
+		call := calls
+		mu.Unlock()
+		if call >= 3 {
+			return []intel.CVERecord{recNew}, 1, nil
+		}
+		return []intel.CVERecord{}, 0, nil
+	}
+
+	run1, err := env.p.Run(ctx, "", "manual") // window 12:05..12:10
+	require.NoError(t, err)
+	require.Equal(t, domain.KBCurationStatusCompleted, run1.Status)
+	env.clock.Set(time.Date(2026, 12, 18, 12, 35, 0, 0, time.UTC))
+	run2, err := env.p.Run(ctx, "", "manual") // 12:10..12:35
+	require.NoError(t, err)
+	require.Equal(t, domain.KBCurationStatusCompleted, run2.Status)
+	env.clock.Set(time.Date(2026, 12, 18, 12, 40, 0, 0, time.UTC))
+	run3, err := env.p.Run(ctx, "", "manual") // 12:35..12:40 same hour bucket as run2 if rounded
+	require.NoError(t, err)
+	require.Equal(t, domain.KBCurationStatusCompleted, run3.Status)
+	mu.Lock()
+	gotCalls := calls
+	mu.Unlock()
+	assert.Equal(t, 3, gotCalls, "distinct exact window bounds within the same hour must re-query upstream")
+	_, err = env.st.GetKBEntry(ctx, "CVE-2026-9201")
+	require.NoError(t, err, "record published inside the elapsed interval must not be skipped")
+	cur, err := env.st.GetKBCursor(ctx, SourceNVDPublished)
+	require.NoError(t, err)
+	var st SourceCursorState
+	require.NoError(t, json.Unmarshal([]byte(cur.CursorJSON), &st))
+	assert.Equal(t, time.Date(2026, 12, 18, 12, 40, 0, 0, time.UTC), st.Watermark)
+}
+
+func TestPipelineStaleSourceDoesNotAdvanceCursor(t *testing.T) {
+	env := newTestEnv(t)
+	ctx := context.Background()
+	now := env.clock.Now()
+	env.settings.EnabledSourcesJSON = `["nvd_published"]`
+	oldWatermark := now.Add(-time.Hour)
+	oldCursor, _ := json.Marshal(SourceCursorState{Watermark: oldWatermark, LastCheckedAt: oldWatermark, LastStatus: "ok"})
+	require.NoError(t, env.st.UpsertKBCursor(ctx, domain.KBCursor{
+		Source: SourceNVDPublished, CursorJSON: string(oldCursor), UpdatedAt: oldWatermark,
+	}))
+	staleRec := testRecord(now, "CVE-2026-9301", nil)
+	staleRec.Published = oldWatermark.Add(10 * time.Minute)
+	staleRec.Updated = now.Add(-5 * time.Minute)
+	var mu sync.Mutex
+	fail := false
+	calls := 0
+	env.adapter.nvdFn = func(ctx context.Context, q intel.NVDQuery, apiKey string) ([]intel.CVERecord, int, error) {
+		mu.Lock()
+		calls++
+		shouldFail := fail
+		mu.Unlock()
+		if shouldFail {
+			return nil, 0, &intel.HTTPError{StatusCode: 500, Body: "boom"}
+		}
+		return []intel.CVERecord{staleRec}, 1, nil
+	}
+	// Populate the exact pipeline query cache, then expire it so the source
+	// falls back to stale data when the upstream fails.
+	_, err := env.intel.NVDWindow(ctx, intel.NVDQuery{PubStartDate: oldWatermark, PubEndDate: now, ExactTimeBounds: true})
+	require.NoError(t, err)
+	_, err = env.st.DB().ExecContext(ctx, `UPDATE intel_cache SET expires_at='2000-01-01T00:00:00.000000000Z' WHERE source='nvd'`)
+	require.NoError(t, err)
+	mu.Lock()
+	fail = true
+	callsBeforeStale := calls
+	mu.Unlock()
+
+	run, err := env.p.Run(ctx, "", "manual")
+	require.NoError(t, err)
+	require.Equal(t, domain.KBCurationStatusCompleted, run.Status)
+	counters := parseCounters(t, run)
+	assert.GreaterOrEqual(t, counters.Stale, 1)
+	summary := parseCursorSummary(t, run)
+	assert.Equal(t, "stale", summary[SourceNVDPublished].LastStatus)
+	cur, err := env.st.GetKBCursor(ctx, SourceNVDPublished)
+	require.NoError(t, err)
+	var stored SourceCursorState
+	require.NoError(t, json.Unmarshal([]byte(cur.CursorJSON), &stored))
+	assert.Equal(t, oldWatermark, stored.Watermark, "stale fallback must not advance watermark")
+
+	// Next run with a healthy upstream re-queries the full window and advances.
+	env.clock.Advance(10 * time.Minute)
+	mu.Lock()
+	fail = false
+	callsBeforeNext := calls
+	callsBeforeStale = callsBeforeNext - callsBeforeStale
+	mu.Unlock()
+	run2, err := env.p.Run(ctx, "", "manual")
+	require.NoError(t, err)
+	require.Equal(t, domain.KBCurationStatusCompleted, run2.Status)
+	mu.Lock()
+	delta := calls - callsBeforeNext
+	mu.Unlock()
+	assert.GreaterOrEqual(t, delta, 1, "next run must issue a fresh window query")
+	cur, err = env.st.GetKBCursor(ctx, SourceNVDPublished)
+	require.NoError(t, err)
+	stored = SourceCursorState{}
+	require.NoError(t, json.Unmarshal([]byte(cur.CursorJSON), &stored))
+	assert.Equal(t, env.clock.Now(), stored.Watermark)
+	_ = callsBeforeStale
+}
+
+func TestPipelineGHSAPaginationAndTruncation(t *testing.T) {
+	makeRec := func(now time.Time, n int) intel.CVERecord {
+		id := fmt.Sprintf("CVE-2026-%04d", 10000+n)
+		rec := testRecord(now, id, nil)
+		rec.Source = "github_advisory"
+		rec.Published = now.Add(-2 * time.Hour)
+		rec.Updated = now.Add(-time.Hour)
+		return rec
+	}
+	t.Run("multi-page", func(t *testing.T) {
+		env := newTestEnv(t)
+		now := env.clock.Now()
+		env.settings.EnabledSourcesJSON = `["ghsa"]`
+		env.settings.MaxItemsPerRun = 500
+		ist, ierr := env.st.GetIntelSettings(context.Background())
+		require.NoError(t, ierr)
+		ist.DefaultQuotaPerMinute = 10000
+		require.NoError(t, env.st.UpsertIntelSettings(context.Background(), *ist))
+		env.adapter.ghsaFn = func(ctx context.Context, q intel.GHSAQuery, token string) ([]intel.CVERecord, error) {
+			switch q.Page {
+			case 1:
+				out := make([]intel.CVERecord, 0, ghsaPerPage)
+				for i := 0; i < ghsaPerPage; i++ {
+					out = append(out, makeRec(now, i))
+				}
+				return out, nil
+			case 2:
+				return []intel.CVERecord{makeRec(now, 100), makeRec(now, 101)}, nil
+			default:
+				return nil, nil
+			}
+		}
+		run, err := env.p.Run(context.Background(), "", "manual")
+		require.NoError(t, err)
+		require.Equal(t, domain.KBCurationStatusCompleted, run.Status)
+		counters := parseCounters(t, run)
+		assert.Equal(t, ghsaPerPage+2, counters.Discovered)
+		assert.Equal(t, ghsaPerPage+2, counters.Processed)
+		env.adapter.mu.Lock()
+		pages := make([]int, 0, len(env.adapter.ghsaQueries))
+		for _, q := range env.adapter.ghsaQueries {
+			pages = append(pages, q.Page)
+		}
+		env.adapter.mu.Unlock()
+		assert.Contains(t, pages, 1)
+		assert.Contains(t, pages, 2)
+		cur, err := env.st.GetKBCursor(context.Background(), SourceGHSA)
+		require.NoError(t, err)
+		var st SourceCursorState
+		require.NoError(t, json.Unmarshal([]byte(cur.CursorJSON), &st))
+		assert.Equal(t, now, st.Watermark)
+	})
+	t.Run("truncated-holds-cursor", func(t *testing.T) {
+		env := newTestEnv(t)
+		now := env.clock.Now()
+		env.settings.EnabledSourcesJSON = `["ghsa"]`
+		env.settings.MaxItemsPerRun = 1
+		env.adapter.ghsaFn = func(ctx context.Context, q intel.GHSAQuery, token string) ([]intel.CVERecord, error) {
+			out := make([]intel.CVERecord, 0, ghsaPerPage)
+			for i := 0; i < ghsaPerPage; i++ {
+				out = append(out, makeRec(now, (q.Page-1)*ghsaPerPage+i))
+			}
+			return out, nil
+		}
+		run, err := env.p.Run(context.Background(), "", "manual")
+		require.NoError(t, err)
+		require.Equal(t, domain.KBCurationStatusCompleted, run.Status)
+		summary := parseCursorSummary(t, run)
+		assert.Equal(t, "truncated", summary[SourceGHSA].LastStatus)
+		assert.Greater(t, summary[SourceGHSA].Pending, 0)
+		_, err = env.st.GetKBCursor(context.Background(), SourceGHSA)
+		assert.ErrorIs(t, err, store.ErrNotFound)
+		env.adapter.mu.Lock()
+		pages := len(env.adapter.ghsaQueries)
+		env.adapter.mu.Unlock()
+		assert.Equal(t, ghsaMaxPages, pages)
+	})
+}
+
+func TestPipelineOSVIncrementalFilter(t *testing.T) {
+	env := newTestEnv(t)
+	ctx := context.Background()
+	now := env.clock.Now()
+	env.settings.EnabledSourcesJSON = `["osv"]`
+	env.p.OSVPackages = []OSVPackage{{Ecosystem: "npm", Name: "acme-pkg", Version: "1.0.0"}}
+	oldRec := testRecord(now, "CVE-2026-9501", nil)
+	oldRec.Source = "osv"
+	oldRec.ID = "OSV-1"
+	oldRec.Published = now.Add(-60 * 24 * time.Hour)
+	oldRec.Updated = now.Add(-60 * 24 * time.Hour)
+	newRec := testRecord(now, "CVE-2026-9502", nil)
+	newRec.Source = "osv"
+	newRec.ID = "OSV-2"
+	newRec.Published = now.Add(-2 * time.Hour)
+	newRec.Updated = now.Add(-time.Hour)
+	env.adapter.osvFn = func(ctx context.Context, ecosystem, pkg, version string) ([]intel.CVERecord, error) {
+		return []intel.CVERecord{oldRec, newRec}, nil
+	}
+	run, err := env.p.Run(ctx, "", "manual")
+	require.NoError(t, err)
+	require.Equal(t, domain.KBCurationStatusCompleted, run.Status)
+	counters := parseCounters(t, run)
+	assert.Equal(t, 1, counters.Discovered)
+	assert.Equal(t, 1, counters.Processed)
+	_, err = env.st.GetKBEntry(ctx, "CVE-2026-9501")
+	assert.ErrorIs(t, err, store.ErrNotFound)
+	_, err = env.st.GetKBEntry(ctx, "CVE-2026-9502")
+	require.NoError(t, err)
+	cur, err := env.st.GetKBCursor(ctx, SourceOSV)
+	require.NoError(t, err)
+	var st SourceCursorState
+	require.NoError(t, json.Unmarshal([]byte(cur.CursorJSON), &st))
+	assert.Equal(t, now, st.Watermark)
+}
+
+func TestPipelineRerunReconcilesChildrenAndArtifacts(t *testing.T) {
+	env := newTestEnv(t)
+	ctx := context.Background()
+	now := env.clock.Now()
+	env.settings.EnabledSourcesJSON = `["nvd_published"]`
+	srv := startWebServer(t, map[string]http.HandlerFunc{
+		"/writeup": htmlHandler("<html><head><title>uniquewriteupmarker</title></head><body><p>Writeup body content</p></body></html>"),
+		"/poc.py":  textHandler("print('unique-poc-marker')\n"),
+	})
+	var mu sync.Mutex
+	current := testRecord(now, "CVE-2026-9601", []string{srv.URL + "/writeup", srv.URL + "/poc.py"})
+	current.Published = now.Add(-time.Hour)
+	current.Updated = now.Add(-time.Hour)
+	env.adapter.nvdFn = func(ctx context.Context, q intel.NVDQuery, apiKey string) ([]intel.CVERecord, int, error) {
+		mu.Lock()
+		rec := current
+		mu.Unlock()
+		return []intel.CVERecord{rec}, 1, nil
+	}
+
+	run1, err := env.p.Run(ctx, "", "manual")
+	require.NoError(t, err)
+	require.Equal(t, domain.KBCurationStatusCompleted, run1.Status)
+	entry1, err := env.st.GetKBEntry(ctx, "CVE-2026-9601")
+	require.NoError(t, err)
+	require.Len(t, entry1.Sources, 2)
+	require.Len(t, entry1.Writeups, 1)
+	require.Len(t, entry1.POCs, 1)
+	require.Len(t, entry1.Products, 1)
+	assert.True(t, entry1.CVE.HasPOC)
+	assert.True(t, entry1.CVE.HasWriteup)
+	artifacts1, err := env.st.ListArtifactsByRun(ctx, run1.ID)
+	require.NoError(t, err)
+	require.Len(t, artifacts1, 2)
+	origArtifactIDs := map[string]bool{}
+	origPaths := []string{}
+	for _, a := range artifacts1 {
+		origArtifactIDs[a.ID] = true
+		origPaths = append(origPaths, a.Path)
+	}
+	search, err := env.st.SearchKB(ctx, store.SearchQuery{Query: "uniquewriteupmarker"})
+	require.NoError(t, err)
+	require.Equal(t, 1, search.Total)
+
+	// Re-run unchanged: artifact metadata is reused, not multiplied.
+	env.clock.Advance(10 * time.Minute)
+	now2 := env.clock.Now()
+	rec2 := testRecord(now2, "CVE-2026-9601", []string{srv.URL + "/writeup", srv.URL + "/poc.py"})
+	rec2.Published = now2.Add(-time.Minute)
+	rec2.Updated = now2.Add(-time.Minute)
+	mu.Lock()
+	current = rec2
+	mu.Unlock()
+	run2, err := env.p.Run(ctx, "", "manual")
+	require.NoError(t, err)
+	require.Equal(t, domain.KBCurationStatusCompleted, run2.Status)
+	entry2, err := env.st.GetKBEntry(ctx, "CVE-2026-9601")
+	require.NoError(t, err)
+	require.Len(t, entry2.Sources, 2)
+	require.Len(t, entry2.Writeups, 1)
+	require.Len(t, entry2.POCs, 1)
+	for _, src := range entry2.Sources {
+		assert.True(t, origArtifactIDs[src.ArtifactID], "artifact ID should be reused: %s", src.ArtifactID)
+	}
+	var artCount int
+	require.NoError(t, env.st.DB().QueryRow(`SELECT COUNT(*) FROM artifacts`).Scan(&artCount))
+	assert.Equal(t, 2, artCount, "re-run must not multiply artifact metadata rows")
+
+	// Ready -> pending re-run with no fetched sources/products clears stale
+	// children/flags and makes old writeup content unsearchable.
+	env.clock.Advance(10 * time.Minute)
+	now3 := env.clock.Now()
+	rec3 := testRecord(now3, "CVE-2026-9601", nil)
+	rec3.CPEs = nil
+	rec3.AffectedProducts = nil
+	rec3.Published = now3.Add(-time.Minute)
+	rec3.Updated = now3.Add(-time.Minute)
+	mu.Lock()
+	current = rec3
+	mu.Unlock()
+	run3, err := env.p.Run(ctx, "", "manual")
+	require.NoError(t, err)
+	require.Equal(t, domain.KBCurationStatusCompleted, run3.Status)
+	entry3, err := env.st.GetKBEntry(ctx, "CVE-2026-9601")
+	require.NoError(t, err)
+	assert.Equal(t, domain.KBStatusPending, entry3.CVE.Status)
+	assert.Empty(t, entry3.Sources)
+	assert.Empty(t, entry3.Writeups)
+	assert.Empty(t, entry3.POCs)
+	assert.Empty(t, entry3.Products)
+	assert.False(t, entry3.CVE.HasPOC)
+	assert.False(t, entry3.CVE.HasWriteup)
+	search, err = env.st.SearchKB(ctx, store.SearchQuery{Query: "uniquewriteupmarker"})
+	require.NoError(t, err)
+	assert.Zero(t, search.Total)
+	require.NoError(t, env.st.DB().QueryRow(`SELECT COUNT(*) FROM artifacts`).Scan(&artCount))
+	assert.Zero(t, artCount, "unreferenced artifacts must be cleaned up on re-run")
+	for _, path := range origPaths {
+		_, statErr := os.Stat(path)
+		assert.True(t, os.IsNotExist(statErr), "orphan artifact file should be removed: %s", path)
+	}
+}
+
+func TestPipelineBudgetPauseResumeCompletesWithAccurateCounters(t *testing.T) {
+	env := newTestEnv(t)
+	ctx := context.Background()
+	now := env.clock.Now()
+	env.settings.EnabledSourcesJSON = `["nvd_published"]`
+	env.settings.TokenBudgetPerRun = 50
+	srv := startWebServer(t, map[string]http.HandlerFunc{
+		"/writeup": htmlHandler("<html><head><title>W</title></head><body><p>Writeup content</p></body></html>"),
+	})
+	recA := testRecord(now, "CVE-2026-9701", []string{srv.URL + "/writeup"})
+	recB := testRecord(now, "CVE-2026-9702", []string{srv.URL + "/writeup"})
+	recB.Description = "Second distinct CVE description for budget resume."
+	env.adapter.nvdFn = func(ctx context.Context, q intel.NVDQuery, apiKey string) ([]intel.CVERecord, int, error) {
+		return []intel.CVERecord{recA, recB}, 2, nil
+	}
+	env.gateway.recordUsage = true
+	env.gateway.tokensPerCall = 100
+
+	run1, err := env.p.Run(ctx, "", "manual")
+	require.NoError(t, err)
+	require.Equal(t, domain.KBCurationStatusPaused, run1.Status)
+	assert.Equal(t, 1, parseCounters(t, run1).Processed)
+	assert.Equal(t, int64(100), parseUsage(t, run1).Tokens)
+
+	resumed, err := env.p.Run(ctx, run1.ID, "")
+	require.NoError(t, err)
+	require.Equal(t, domain.KBCurationStatusCompleted, resumed.Status)
+	counters := parseCounters(t, resumed)
+	assert.Equal(t, 2, counters.Discovered)
+	assert.Equal(t, 2, counters.New)
+	assert.Equal(t, 2, counters.Processed)
+	assert.Equal(t, 2, counters.Ready)
+	assert.Equal(t, 2, counters.Enriched)
+	usage := parseUsage(t, resumed)
+	assert.Equal(t, int64(200), usage.Tokens)
+	assert.Equal(t, int64(100), usage.BudgetBaseline)
+	assert.Equal(t, 2, usage.ExtractionAttempts)
+	for _, id := range []string{"CVE-2026-9701", "CVE-2026-9702"} {
+		entry, gerr := env.st.GetKBEntry(ctx, id)
+		require.NoError(t, gerr)
+		assert.Equal(t, domain.KBStatusReady, entry.CVE.Status)
+	}
+	cur, err := env.st.GetKBCursor(ctx, SourceNVDPublished)
+	require.NoError(t, err)
+	var st SourceCursorState
+	require.NoError(t, json.Unmarshal([]byte(cur.CursorJSON), &st))
+	assert.Equal(t, now, st.Watermark)
+}
+
+func TestPipelineContextCancellationPersistsPaused(t *testing.T) {
+	env := newTestEnv(t)
+	now := env.clock.Now()
+	env.settings.EnabledSourcesJSON = `["nvd_published"]`
+	srv := startWebServer(t, map[string]http.HandlerFunc{
+		"/writeup": htmlHandler("<html><body><p>Writeup content</p></body></html>"),
+	})
+	env.adapter.nvdFn = func(ctx context.Context, q intel.NVDQuery, apiKey string) ([]intel.CVERecord, int, error) {
+		return []intel.CVERecord{testRecord(now, "CVE-2026-9801", []string{srv.URL + "/writeup"})}, 1, nil
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	env.gateway.handler = func(callCtx context.Context, req gateway.CallRequest) (gateway.CallResult, error) {
+		cancel()
+		return gateway.CallResult{}, callCtx.Err()
+	}
+	run, err := env.p.Run(ctx, "", "manual")
+	require.ErrorIs(t, err, context.Canceled)
+	require.NotEmpty(t, run.ID)
+	stored, gerr := env.st.GetKBCurationRun(context.Background(), run.ID)
+	require.NoError(t, gerr)
+	assert.Equal(t, domain.KBCurationStatusPaused, stored.Status)
+	assert.True(t, stored.EndedAt.IsZero())
+	assert.Contains(t, stored.Error, "canceled")
+	counters := parseCounters(t, *stored)
+	assert.Equal(t, 1, counters.Discovered)
+	assert.Equal(t, 1, counters.Enriched)
+	assert.Equal(t, 1, counters.Fetched)
+	assert.Equal(t, 0, counters.Processed)
+	_, gerr = env.st.GetKBEntry(context.Background(), "CVE-2026-9801")
+	assert.ErrorIs(t, gerr, store.ErrNotFound)
+}
+
+func TestPipelineGitHubPublicDiscoveryWithoutToken(t *testing.T) {
+	env := newTestEnv(t)
+	now := env.clock.Now()
+	var mu sync.Mutex
+	sawAuth := false
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if strings.TrimSpace(r.Header.Get("Authorization")) != "" {
+			mu.Lock()
+			sawAuth = true
+			mu.Unlock()
+		}
+		switch {
+		case strings.HasPrefix(r.URL.Path, "/search/repositories"):
+			_, _ = fmt.Fprintf(w, `{"items":[{"full_name":"researcher/CVE-2026-9901-poc","html_url":"%s/repo","description":"Proof of concept exploit repo","license":{"spdx_id":"MIT"}}]}`, srv.URL)
+		case r.URL.Path == "/repos/trickest/cve/contents/2026/CVE-2026-9901.md":
+			content := base64.StdEncoding.EncodeToString([]byte("# Public Trickest writeup\n\nDetailed public analysis."))
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"html_url": srv.URL + "/trickest.md", "encoding": "base64", "content": content,
+			})
+		case r.URL.Path == "/repos/nomi-sec/PoC-in-GitHub/contents/2026/CVE-2026-9901.json":
+			payload := fmt.Sprintf(`[{"html_url":"%s/poc_github.py"}]`, srv.URL)
+			content := base64.StdEncoding.EncodeToString([]byte(payload))
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"html_url": srv.URL + "/poc_list.json", "encoding": "base64", "content": content,
+			})
+		case r.URL.Path == "/poc_github.py":
+			w.Header().Set("Content-Type", "text/plain")
+			_, _ = w.Write([]byte("#!/usr/bin/env python3\nprint('public github poc')\n"))
+		case r.URL.Path == "/repo":
+			w.Header().Set("Content-Type", "text/plain")
+			_, _ = w.Write([]byte("#!/usr/bin/env bash\necho repo-poc\n"))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	require.NoError(t, env.st.CreateIntelProvider(context.Background(), domain.IntelProvider{
+		ID: "github-public", Kind: domain.IntelProviderGitHub, BaseURL: srv.URL,
+		Enabled: true, CreatedAt: now, UpdatedAt: now,
+	}))
+	env.settings.EnabledSourcesJSON = `["nvd_published"]`
+	env.adapter.nvdFn = func(ctx context.Context, q intel.NVDQuery, apiKey string) ([]intel.CVERecord, int, error) {
+		return []intel.CVERecord{testRecord(now, "CVE-2026-9901", nil)}, 1, nil
+	}
+	run, err := env.p.Run(context.Background(), "", "manual")
+	require.NoError(t, err)
+	require.Equal(t, domain.KBCurationStatusCompleted, run.Status)
+	mu.Lock()
+	authSeen := sawAuth
+	mu.Unlock()
+	assert.False(t, authSeen, "unauthenticated public GitHub discovery must not send Authorization")
+	counters := parseCounters(t, run)
+	assert.Equal(t, 1, counters.Ready)
+	entry, err := env.st.GetKBEntry(context.Background(), "CVE-2026-9901")
+	require.NoError(t, err)
+	require.NotEmpty(t, entry.Writeups)
+	require.NotEmpty(t, entry.POCs)
+}
+
+func TestPipelineInlineContentCappedAndContentHashStableWithoutTimestamps(t *testing.T) {
+	env := newTestEnv(t)
+	ctx := context.Background()
+	now := env.clock.Now()
+	env.settings.EnabledSourcesJSON = `["nvd_published"]`
+	env.p.FetchMaxBytes = 1024
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/repos/trickest/cve/contents/2026/CVE-2026-9911.md" {
+			content := base64.StdEncoding.EncodeToString([]byte(strings.Repeat("A", 4096)))
+			_ = json.NewEncoder(w).Encode(map[string]any{"html_url": srv.URL + "/big.md", "encoding": "base64", "content": content})
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+	require.NoError(t, env.st.CreateIntelProvider(ctx, domain.IntelProvider{
+		ID: "github-inline", Kind: domain.IntelProviderGitHub, BaseURL: srv.URL, Enabled: true, CreatedAt: now, UpdatedAt: now,
+	}))
+	rec := testRecord(now, "CVE-2026-9911", nil)
+	rec.Published = time.Time{}
+	rec.Updated = time.Time{}
+	env.adapter.nvdFn = func(ctx context.Context, q intel.NVDQuery, apiKey string) ([]intel.CVERecord, int, error) {
+		return []intel.CVERecord{rec}, 1, nil
+	}
+	run1, err := env.p.Run(ctx, "", "manual")
+	require.NoError(t, err)
+	require.Equal(t, domain.KBCurationStatusCompleted, run1.Status)
+	entry1, err := env.st.GetKBEntry(ctx, "CVE-2026-9911")
+	require.NoError(t, err)
+	require.NotEmpty(t, entry1.Sources)
+	for _, src := range entry1.Sources {
+		art, gerr := env.st.GetArtifact(ctx, src.ArtifactID)
+		require.NoError(t, gerr)
+		assert.LessOrEqual(t, art.Size, int64(1024))
+	}
+	env.clock.Advance(10 * time.Minute)
+	run2, err := env.p.Run(ctx, "", "manual")
+	require.NoError(t, err)
+	require.Equal(t, domain.KBCurationStatusCompleted, run2.Status)
+	entry2, err := env.st.GetKBEntry(ctx, "CVE-2026-9911")
+	require.NoError(t, err)
+	assert.Equal(t, entry1.CVE.ContentHash, entry2.CVE.ContentHash, "fallback updated=now must not destabilize content_hash")
+}
+
+func TestPipelineUnknownEnabledSourceErrors(t *testing.T) {
+	env := newTestEnv(t)
+	env.settings.EnabledSourcesJSON = `["nvd","not-a-source"]`
+	run, err := env.p.Run(context.Background(), "", "manual")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "unknown discovery source")
+	stored, gerr := env.st.GetKBCurationRun(context.Background(), run.ID)
+	require.NoError(t, gerr)
+	assert.Equal(t, domain.KBCurationStatusFailed, stored.Status)
+}

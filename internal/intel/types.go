@@ -112,6 +112,9 @@ type NVDQuery struct {
 	LastModEndDate     time.Time
 	ResultsPerPage     int
 	StartIndex         int
+	// ExactTimeBounds disables hourly cache-key rounding for time-window
+	// queries so incremental watermarks always match the exact covered window.
+	ExactTimeBounds bool
 }
 
 // GHSAQuery is the parameter set for GitHub Advisory Database searches.

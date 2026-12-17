@@ -108,6 +108,12 @@ func (s *Store) GetKBCursor(ctx context.Context, source string) (*domain.KBCurso
 	return &c, nil
 }
 
+// DeleteKBCursor removes a persisted cursor row. Missing rows are ignored.
+func (s *Store) DeleteKBCursor(ctx context.Context, source string) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM kb_cursors WHERE source=?`, strings.TrimSpace(source))
+	return err
+}
+
 func (s *Store) ListKBCursors(ctx context.Context) ([]domain.KBCursor, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT `+kbCursorCols+` FROM kb_cursors ORDER BY source`)
 	if err != nil {

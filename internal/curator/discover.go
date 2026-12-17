@@ -28,12 +28,39 @@ const (
 	SourceOSV          = "osv"
 	SourceGHSA         = "ghsa"
 	SourceKEV          = "kev"
+
+	// sourceBacklog is an internal cursor key holding uncommitted discovery
+	// batch progress (bounded CVE ID lists) so deferred candidates drain across
+	// runs without advancing the public source cursor early.
+	sourceBacklog = "_curator_backlog"
+
+	ghsaPerPage   = 100
+	ghsaMaxPages  = 5
+	maxBacklogIDs = 2000
+	backlogWindow = 500
 )
 
 var (
 	cveIDPattern   = regexp.MustCompile(`^CVE-[0-9]{4}-[0-9]{4,}$`)
 	kevDateLayouts = []string{"2006-01-02", time.RFC3339, "2006-01-02T15:04:05Z"}
 )
+
+// DiscoveryBacklog persists bounded deferred/processed CVE ID state for
+// uncommitted discovery batches in kb_cursors under an internal key. Per-run
+// cursor_json sources remain the public watermark view.
+type DiscoveryBacklog struct {
+	Sources map[string]SourceBacklogState `json:"sources,omitempty"`
+}
+
+// SourceBacklogState is the persisted progress for one source's uncommitted
+// discovery batch.
+type SourceBacklogState struct {
+	WindowStart     time.Time `json:"window_start,omitempty"`
+	WindowEnd       time.Time `json:"window_end,omitempty"`
+	InitialBackfill bool      `json:"initial_backfill,omitempty"`
+	Completed       []string  `json:"completed,omitempty"`
+	Pending         []string  `json:"pending,omitempty"`
+}
 
 type discoveryResult struct {
 	Candidates  []*discoveryCandidate
@@ -51,10 +78,12 @@ type discoverySource struct {
 	OK              bool
 	Disabled        bool
 	Truncated       bool
+	Stale           bool
 	Err             string
 	Cursor          SourceCursorState
 	CursorExists    bool
 	CandidateIDs    map[string]bool
+	CompletedIDs    map[string]bool
 }
 
 type discoveryCandidate struct {
@@ -73,6 +102,26 @@ type enrichmentData struct {
 	warnings []string
 }
 
+func (s *pipelineRun) loadDiscoveryBacklog(ctx context.Context) (*DiscoveryBacklog, error) {
+	backlog := &DiscoveryBacklog{Sources: map[string]SourceBacklogState{}}
+	cur, err := s.p.Store.GetKBCursor(ctx, sourceBacklog)
+	if errors.Is(err, store.ErrNotFound) {
+		return backlog, nil
+	}
+	if err != nil {
+		return nil, &storeError{err: fmt.Errorf("curator: load discovery backlog: %w", err)}
+	}
+	if cur != nil && strings.TrimSpace(cur.CursorJSON) != "" && strings.TrimSpace(cur.CursorJSON) != "{}" {
+		if uerr := json.Unmarshal([]byte(cur.CursorJSON), backlog); uerr != nil {
+			return nil, &storeError{err: fmt.Errorf("curator: decode discovery backlog: %w", uerr)}
+		}
+	}
+	if backlog.Sources == nil {
+		backlog.Sources = map[string]SourceBacklogState{}
+	}
+	return backlog, nil
+}
+
 func (s *pipelineRun) discover(ctx context.Context, maxItems int) (*discoveryResult, *controlOutcome, error) {
 	now := s.now()
 	disc := &discoveryResult{
@@ -80,10 +129,24 @@ func (s *pipelineRun) discover(ctx context.Context, maxItems int) (*discoveryRes
 		Sources: map[string]*discoverySource{},
 		KEVByID: map[string]intel.KEVEntry{},
 	}
+	defer func() {
+		s.counters.Discovered = len(disc.Candidates)
+		s.counters.Sources = 0
+		for _, src := range disc.Sources {
+			if src.OK && !src.Stale && !src.Disabled {
+				s.counters.Sources++
+			}
+		}
+	}()
 	enabled, err := parseEnabledDiscoverySources(s.settings.EnabledSourcesJSON)
 	if err != nil {
 		return nil, nil, fmt.Errorf("curator: invalid enabled_sources_json: %w", err)
 	}
+	backlog, berr := s.loadDiscoveryBacklog(ctx)
+	if berr != nil {
+		return nil, nil, berr
+	}
+	s.backlog = backlog
 	backfill := s.settings.InitialBackfillDays
 	if backfill <= 0 {
 		backfill = defaultBackfillDays
@@ -97,6 +160,7 @@ func (s *pipelineRun) discover(ctx context.Context, maxItems int) (*discoveryRes
 			Name:         name,
 			WindowEnd:    now,
 			CandidateIDs: map[string]bool{},
+			CompletedIDs: map[string]bool{},
 		}
 		cur, cerr := s.p.Store.GetKBCursor(ctx, name)
 		if cerr != nil && !errors.Is(cerr, store.ErrNotFound) {
@@ -116,6 +180,22 @@ func (s *pipelineRun) discover(ctx context.Context, maxItems int) (*discoveryRes
 			}
 		}
 		since, initial := intel.WindowSince(now, state.Watermark, backfill)
+		if b, ok := backlog.Sources[name]; ok && !b.WindowEnd.IsZero() && b.WindowEnd.After(state.Watermark) {
+			// Resume the same uncommitted window so deferred candidates drain
+			// deterministically and new arrivals cannot starve them.
+			src.WindowEnd = b.WindowEnd
+			if !b.WindowStart.IsZero() {
+				since = b.WindowStart
+				initial = b.InitialBackfill
+			} else {
+				since, initial = intel.WindowSince(b.WindowEnd, state.Watermark, backfill)
+			}
+			for _, id := range b.Completed {
+				if id != "" {
+					src.CompletedIDs[id] = true
+				}
+			}
+		}
 		src.Since = since
 		src.InitialBackfill = initial
 		src.Cursor = state
@@ -144,13 +224,26 @@ func (s *pipelineRun) discover(ctx context.Context, maxItems int) (*discoveryRes
 		if out != nil {
 			return disc, out, nil
 		}
-	}
-	sortDiscoveredCandidates(disc)
-	for _, src := range disc.Sources {
-		if src.OK {
-			s.counters.Sources++
+		// Re-hydrate any persisted deferred IDs that the source no longer
+		// returns (e.g., changed upstream result) so deferred work never
+		// vanishes; processItem's CVEEnrich fallback enriches them by ID.
+		if b, ok := backlog.Sources[name]; ok && src.OK && !src.Stale && !src.Disabled {
+			for _, id := range b.Pending {
+				id = strings.ToUpper(strings.TrimSpace(id))
+				if id == "" || src.CompletedIDs[id] || !cveIDPattern.MatchString(id) {
+					continue
+				}
+				if existing, exists := disc.ByID[id]; exists {
+					existing.Sources[name] = true
+					src.CandidateIDs[id] = true
+					continue
+				}
+				rec := intel.CVERecord{CVEID: id, ID: id}
+				s.mergeDiscovered(disc, src, rec)
+			}
 		}
 	}
+	sortDiscoveredCandidates(disc)
 	return disc, nil, nil
 }
 
@@ -201,8 +294,12 @@ func parseEnabledDiscoverySources(raw string) (map[string]bool, error) {
 		return nil, nil
 	}
 	out := map[string]bool{}
-	for _, item := range list {
-		switch strings.ToLower(strings.TrimSpace(item)) {
+	for _, rawItem := range list {
+		item := strings.ToLower(strings.TrimSpace(rawItem))
+		if item == "" {
+			continue
+		}
+		switch item {
 		case "nvd":
 			out[SourceNVDPublished] = true
 			out[SourceNVDModified] = true
@@ -218,6 +315,8 @@ func parseEnabledDiscoverySources(raw string) (map[string]bool, error) {
 			out[SourceGHSA] = true
 		case "kev", "cisa_kev", "cisa-kev":
 			out[SourceKEV] = true
+		default:
+			return nil, fmt.Errorf("unknown discovery source %q", rawItem)
 		}
 	}
 	return out, nil
@@ -244,6 +343,35 @@ func (s *pipelineRun) discoverySourceError(src *discoverySource, err error) *con
 	s.counters.SourceErrors++
 	s.addWarning("source %s failed: %s", src.Name, msg)
 	return nil
+}
+
+func (s *pipelineRun) candidateAlreadyDone(cand *discoveryCandidate) bool {
+	if cand == nil || s.disc == nil || len(cand.Sources) == 0 {
+		return false
+	}
+	for name := range cand.Sources {
+		src := s.disc.Sources[name]
+		if src == nil || !src.CompletedIDs[cand.CVEID] {
+			return false
+		}
+	}
+	return true
+}
+
+func (s *pipelineRun) markCandidateProcessed(cand *discoveryCandidate) {
+	if cand == nil || s.disc == nil {
+		return
+	}
+	for name := range cand.Sources {
+		src := s.disc.Sources[name]
+		if src == nil {
+			continue
+		}
+		if src.CompletedIDs == nil {
+			src.CompletedIDs = map[string]bool{}
+		}
+		src.CompletedIDs[cand.CVEID] = true
+	}
 }
 
 func (s *pipelineRun) mergeDiscovered(disc *discoveryResult, src *discoverySource, rec intel.CVERecord) *discoveryCandidate {
@@ -279,7 +407,6 @@ func (s *pipelineRun) mergeDiscovered(disc *discoveryResult, src *discoverySourc
 		cand = &discoveryCandidate{CVEID: id, Record: rec, Sources: map[string]bool{}}
 		disc.ByID[id] = cand
 		disc.Candidates = append(disc.Candidates, cand)
-		s.counters.Discovered++
 	} else {
 		cand.Record = mergeCVERecords(cand.Record, rec)
 	}
@@ -324,7 +451,7 @@ func canonicalCVEID(rec intel.CVERecord) string {
 }
 
 func (s *pipelineRun) discoverNVD(ctx context.Context, disc *discoveryResult, src *discoverySource, published bool, maxItems int) (*controlOutcome, error) {
-	q := intel.NVDQuery{}
+	q := intel.NVDQuery{ExactTimeBounds: true}
 	if published {
 		q.PubStartDate = src.Since
 		q.PubEndDate = src.WindowEnd
@@ -342,6 +469,7 @@ func (s *pipelineRun) discoverNVD(ctx context.Context, disc *discoveryResult, sr
 	src.OK = true
 	src.Truncated = res.Truncated
 	if res.Stale {
+		src.Stale = true
 		s.counters.Stale++
 		s.addWarning("source %s returned stale data", src.Name)
 	}
@@ -382,6 +510,7 @@ func (s *pipelineRun) discoverKEV(ctx context.Context, disc *discoveryResult, sr
 	}
 	src.OK = true
 	if stale {
+		src.Stale = true
 		s.counters.Stale++
 		s.addWarning("source %s returned stale data", src.Name)
 	}
@@ -438,19 +567,48 @@ func kevDateDay(raw string) string {
 }
 
 func (s *pipelineRun) discoverGHSA(ctx context.Context, disc *discoveryResult, src *discoverySource, maxItems int) (*controlOutcome, error) {
-	recs, stale, err := s.p.Intel.GHSAAdvisories(ctx, intel.GHSAQuery{PerPage: 100, UpdatedSince: src.Since})
-	if err != nil {
-		if out := s.discoverySourceError(src, err); out != nil {
-			return out, nil
+	var all []intel.CVERecord
+	staleAny := false
+	truncated := false
+	for page := 1; page <= ghsaMaxPages; page++ {
+		recs, stale, err := s.p.Intel.GHSAAdvisories(ctx, intel.GHSAQuery{
+			PerPage:      ghsaPerPage,
+			Page:         page,
+			UpdatedSince: src.Since,
+		})
+		if err != nil {
+			if page == 1 {
+				if out := s.discoverySourceError(src, err); out != nil {
+					return out, nil
+				}
+				return nil, nil
+			}
+			// A later-page failure means the window is incomplete; do not
+			// advance the cursor over the gap.
+			truncated = true
+			s.addWarning("source %s page %d failed: %s", src.Name, page, sanitizeMessage(err.Error(), 200))
+			break
 		}
-		return nil, nil
+		if stale {
+			staleAny = true
+		}
+		all = append(all, recs...)
+		if len(recs) < ghsaPerPage {
+			break
+		}
+		if page == ghsaMaxPages {
+			truncated = true
+			s.addWarning("source %s truncated after %d pages", src.Name, ghsaMaxPages)
+		}
 	}
 	src.OK = true
-	if stale {
+	src.Truncated = truncated
+	if staleAny {
+		src.Stale = true
 		s.counters.Stale++
 		s.addWarning("source %s returned stale data", src.Name)
 	}
-	for _, rec := range recs {
+	for _, rec := range all {
 		if !rec.Updated.IsZero() && rec.Updated.Before(src.Since) {
 			continue
 		}
@@ -462,11 +620,25 @@ func (s *pipelineRun) discoverGHSA(ctx context.Context, disc *discoveryResult, s
 	return nil, nil
 }
 
+func recordSinceFilter(rec intel.CVERecord, since time.Time) bool {
+	if since.IsZero() {
+		return true
+	}
+	if !rec.Updated.IsZero() {
+		return !rec.Updated.Before(since)
+	}
+	if !rec.Published.IsZero() {
+		return !rec.Published.Before(since)
+	}
+	return true
+}
+
 func (s *pipelineRun) discoverOSV(ctx context.Context, disc *discoveryResult, src *discoverySource, maxItems int) (*controlOutcome, error) {
 	if len(s.p.OSVPackages) == 0 {
 		src.OK = true
 		return nil, nil
 	}
+	staleAny := false
 	for _, pkg := range s.p.OSVPackages {
 		recs, stale, err := s.p.Intel.QueryOSV(ctx, pkg.Ecosystem, pkg.Name, pkg.Version)
 		if err != nil {
@@ -476,18 +648,28 @@ func (s *pipelineRun) discoverOSV(ctx context.Context, disc *discoveryResult, sr
 			return nil, nil
 		}
 		if stale {
-			s.counters.Stale++
-			s.addWarning("source %s returned stale data", src.Name)
+			staleAny = true
 		}
 		for _, rec := range recs {
+			if !recordSinceFilter(rec, src.Since) {
+				continue
+			}
 			s.mergeDiscovered(disc, src, rec)
 		}
 	}
 	src.OK = true
+	if staleAny {
+		src.Stale = true
+		s.counters.Stale++
+		s.addWarning("source %s returned stale data", src.Name)
+	}
 	return nil, nil
 }
 
 func (s *pipelineRun) discoverCVEList(ctx context.Context, disc *discoveryResult, src *discoverySource, maxItems int) (*controlOutcome, error) {
+	// Sort before capping so the CVE List subset is the same priority order as
+	// candidate processing (newest/highest-CVSS), not source discovery order.
+	sortDiscoveredCandidates(disc)
 	ids := make([]string, 0, len(disc.Candidates))
 	for _, cand := range disc.Candidates {
 		if len(ids) >= maxItems {
@@ -508,6 +690,7 @@ func (s *pipelineRun) discoverCVEList(ctx context.Context, disc *discoveryResult
 	}
 	src.OK = true
 	if stale {
+		src.Stale = true
 		s.counters.Stale++
 		s.addWarning("source %s returned stale data", src.Name)
 	}
@@ -594,6 +777,20 @@ func (s *pipelineRun) prefetchEnrichment(ctx context.Context, disc *discoveryRes
 	return enrich, nil, nil
 }
 
+func (s *pipelineRun) sourcePending(src *discoverySource, processed map[string]bool) int {
+	if src == nil {
+		return 0
+	}
+	pending := 0
+	for id := range src.CandidateIDs {
+		if src.CompletedIDs[id] || processed[id] {
+			continue
+		}
+		pending++
+	}
+	return pending
+}
+
 func (s *pipelineRun) initCursorSummary() {
 	if s.disc == nil {
 		return
@@ -607,10 +804,14 @@ func (s *pipelineRun) initCursorSummary() {
 		state.WindowStart = src.Since
 		state.WindowEnd = src.WindowEnd
 		state.InitialBackfill = src.InitialBackfill
-		state.Pending = len(src.CandidateIDs)
+		state.Pending = s.sourcePending(src, nil)
 		switch {
+		case src.Stale:
+			state.LastStatus = "stale"
 		case src.OK && src.Truncated:
 			state.LastStatus = "truncated"
+		case src.OK && state.Pending > 0:
+			state.LastStatus = "partial"
 		case src.OK:
 			state.LastStatus = "pending_commit"
 		case src.Disabled:
@@ -633,25 +834,76 @@ func (s *pipelineRun) updateCursorSummaryPending(processed map[string]bool) {
 			continue
 		}
 		state := s.cursors[name]
-		pending := 0
-		for id := range src.CandidateIDs {
-			if !processed[id] {
-				pending++
-			}
-		}
-		if src.OK && !src.Truncated && pending == 0 {
-			state.LastStatus = "ready_to_commit"
-		} else if src.OK && !src.Truncated && pending > 0 {
+		pending := s.sourcePending(src, processed)
+		state.WindowStart = src.Since
+		state.WindowEnd = src.WindowEnd
+		state.InitialBackfill = src.InitialBackfill
+		state.Pending = pending
+		switch {
+		case src.Stale:
+			state.LastStatus = "stale"
+		case src.OK && src.Truncated:
+			state.LastStatus = "truncated"
+		case src.OK && pending > 0:
 			state.LastStatus = "partial"
-			state.Pending = pending
+		case src.OK:
+			state.LastStatus = "ready_to_commit"
+			state.Pending = 0
 		}
 		s.cursors[name] = state
 	}
 }
 
+func (s *pipelineRun) persistDiscoveryBacklog(ctx context.Context, backlog *DiscoveryBacklog) error {
+	if backlog == nil {
+		return nil
+	}
+	if len(backlog.Sources) == 0 {
+		if err := s.p.Store.DeleteKBCursor(ctx, sourceBacklog); err != nil {
+			return &storeError{err: fmt.Errorf("curator: clear discovery backlog: %w", err)}
+		}
+		return nil
+	}
+	raw, err := json.Marshal(backlog)
+	if err != nil {
+		return &storeError{err: fmt.Errorf("curator: encode discovery backlog: %w", err)}
+	}
+	if err := s.p.Store.UpsertKBCursor(ctx, domain.KBCursor{
+		Source:     sourceBacklog,
+		CursorJSON: string(raw),
+		UpdatedAt:  s.now(),
+	}); err != nil {
+		return &storeError{err: fmt.Errorf("curator: persist discovery backlog: %w", err)}
+	}
+	return nil
+}
+
+func boundedIDs(set map[string]bool) []string {
+	out := make([]string, 0, len(set))
+	for id := range set {
+		if id != "" {
+			out = append(out, id)
+		}
+	}
+	sort.Strings(out)
+	if len(out) > maxBacklogIDs {
+		out = out[:maxBacklogIDs]
+	}
+	return out
+}
+
 func (s *pipelineRun) commitCursors(ctx context.Context, processed map[string]bool) error {
 	if s.disc == nil {
 		return nil
+	}
+	backlog := s.backlog
+	if backlog == nil {
+		loaded, err := s.loadDiscoveryBacklog(ctx)
+		if err != nil {
+			return err
+		}
+		backlog = loaded
+		s.backlog = backlog
 	}
 	now := s.now()
 	for _, name := range s.disc.SourceOrder {
@@ -663,9 +915,12 @@ func (s *pipelineRun) commitCursors(ctx context.Context, processed map[string]bo
 		state.WindowStart = src.Since
 		state.WindowEnd = src.WindowEnd
 		state.InitialBackfill = src.InitialBackfill
+		pending := s.sourcePending(src, processed)
+		state.Pending = pending
 		if !src.OK {
 			if src.Disabled {
 				state.LastStatus = "disabled"
+				state.LastError = ""
 			} else {
 				state.LastStatus = "error"
 				state.LastError = src.Err
@@ -673,14 +928,17 @@ func (s *pipelineRun) commitCursors(ctx context.Context, processed map[string]bo
 			s.cursors[name] = state
 			continue
 		}
-		pending := 0
-		for id := range src.CandidateIDs {
-			if !processed[id] {
-				pending++
+		if src.Stale {
+			// Stale fallback data must not advance the watermark; preserve the
+			// old cursor/backlog so the next run re-queries the full window.
+			state.LastStatus = "stale"
+			if state.LastError == "" {
+				state.LastError = "stale data"
 			}
+			s.cursors[name] = state
+			continue
 		}
 		if pending > 0 || src.Truncated {
-			state.Pending = pending
 			if src.Truncated {
 				state.LastStatus = "truncated"
 			} else {
@@ -688,6 +946,22 @@ func (s *pipelineRun) commitCursors(ctx context.Context, processed map[string]bo
 			}
 			state.LastError = ""
 			s.cursors[name] = state
+			completed := map[string]bool{}
+			remaining := map[string]bool{}
+			for id := range src.CandidateIDs {
+				if src.CompletedIDs[id] || processed[id] {
+					completed[id] = true
+				} else {
+					remaining[id] = true
+				}
+			}
+			backlog.Sources[name] = SourceBacklogState{
+				WindowStart:     src.Since,
+				WindowEnd:       src.WindowEnd,
+				InitialBackfill: src.InitialBackfill,
+				Completed:       boundedIDs(completed),
+				Pending:         boundedIDs(remaining),
+			}
 			continue
 		}
 		newState := SourceCursorState{
@@ -708,6 +982,10 @@ func (s *pipelineRun) commitCursors(ctx context.Context, processed map[string]bo
 			return &storeError{err: fmt.Errorf("curator: checkpoint cursor %s: %w", name, err)}
 		}
 		s.cursors[name] = newState
+		delete(backlog.Sources, name)
+	}
+	if err := s.persistDiscoveryBacklog(ctx, backlog); err != nil {
+		return err
 	}
 	return nil
 }
@@ -1126,13 +1404,20 @@ type gitHubDiscoveryConfig struct {
 	Token   string
 }
 
-func (p *Pipeline) githubDiscoveryConfig(ctx context.Context) (*gitHubDiscoveryConfig, string) {
+func (p *Pipeline) githubDiscoveryConfig(ctx context.Context) (*gitHubDiscoveryConfig, []string) {
+	base := intel.DefaultGitHubBaseURL
+	token := ""
+	var warnings []string
 	if p.Store == nil {
-		return nil, ""
+		return nil, nil
 	}
 	providers, err := p.Store.ListIntelProviders(ctx)
 	if err != nil {
-		return nil, "github discovery: load intel providers failed"
+		if ctx.Err() != nil {
+			return nil, []string{"github discovery: load intel providers failed"}
+		}
+		warnings = append(warnings, "github discovery: load intel providers failed")
+		return nil, warnings
 	}
 	var prov *domain.IntelProvider
 	for i := range providers {
@@ -1142,64 +1427,67 @@ func (p *Pipeline) githubDiscoveryConfig(ctx context.Context) (*gitHubDiscoveryC
 			break
 		}
 	}
-	if prov == nil || len(prov.APIKeyEncrypted) == 0 {
-		return nil, ""
+	if prov == nil {
+		// No GitHub provider configured: skip public GitHub API discovery.
+		return nil, nil
 	}
-	sealer := p.Sealer
-	if sealer == nil && p.Intel != nil {
-		sealer = p.Intel.Sealer
+	if b := strings.TrimSpace(prov.BaseURL); b != "" {
+		base = b
 	}
-	if sealer == nil {
-		return nil, "github discovery skipped: sealer not configured to decrypt API token"
-	}
-	plain, err := sealer.Open(prov.APIKeyEncrypted)
-	if err != nil {
-		return nil, "github discovery skipped: API token decryption failed"
-	}
-	token := strings.TrimSpace(string(plain))
-	if token == "" {
-		return nil, ""
-	}
-	base := strings.TrimSpace(prov.BaseURL)
-	if base == "" {
-		base = intel.DefaultGitHubBaseURL
+	if len(prov.APIKeyEncrypted) > 0 {
+		sealer := p.Sealer
+		if sealer == nil && p.Intel != nil {
+			sealer = p.Intel.Sealer
+		}
+		switch {
+		case sealer == nil:
+			warnings = append(warnings, "github discovery: sealer not configured; using unauthenticated public requests")
+		default:
+			plain, derr := sealer.Open(prov.APIKeyEncrypted)
+			if derr != nil {
+				warnings = append(warnings, "github discovery: API token decryption failed; using unauthenticated public requests")
+			} else {
+				token = strings.TrimSpace(string(plain))
+			}
+		}
 	}
 	base = strings.TrimRight(base, "/")
 	u, err := url.Parse(base)
 	if err != nil || u.Hostname() == "" || (u.Scheme != "http" && u.Scheme != "https") {
-		return nil, "github discovery skipped: invalid provider base URL"
+		warnings = append(warnings, "github discovery skipped: invalid provider base URL")
+		return nil, warnings
 	}
-	return &gitHubDiscoveryConfig{BaseURL: base, Token: token}, ""
+	// Public GitHub endpoints work without a token; the optional token is only
+	// ever placed in the Authorization header.
+	return &gitHubDiscoveryConfig{BaseURL: base, Token: token}, warnings
 }
 
 func (p *Pipeline) discoverGitHubCandidates(ctx context.Context, cveID string, now time.Time) ([]sourceCandidate, []string, error) {
-	cfg, warn := p.githubDiscoveryConfig(ctx)
-	if warn != "" {
-		return nil, []string{warn}, nil
-	}
+	cfg, warnings := p.githubDiscoveryConfig(ctx)
 	if cfg == nil {
-		return nil, nil, nil
+		return nil, warnings, nil
 	}
 	client := p.httpClient()
 	if client == nil {
-		return nil, []string{"github discovery skipped: HTTP client not configured"}, nil
+		return nil, append(warnings, "github discovery skipped: HTTP client not configured"), nil
 	}
 	baseURL, err := url.Parse(cfg.BaseURL)
 	if err != nil {
-		return nil, []string{"github discovery skipped: invalid base URL"}, nil
+		return nil, append(warnings, "github discovery skipped: invalid base URL"), nil
 	}
 	allowHosts := []string{baseURL.Hostname()}
 	opts := intel.RequestOptions{
-		APIKey:       cfg.Token,
-		APIKeyHeader: "Authorization",
-		APIKeyPrefix: "Bearer ",
 		Headers: map[string]string{
 			"Accept":               "application/vnd.github+json",
 			"X-GitHub-Api-Version": "2022-11-28",
 		},
 	}
+	if cfg.Token != "" {
+		opts.APIKey = cfg.Token
+		opts.APIKeyHeader = "Authorization"
+		opts.APIKeyPrefix = "Bearer "
+	}
 	var out []sourceCandidate
-	var warnings []string
 
 	// Repository search for CVE-specific PoC/writeup repos.
 	searchURL := cfg.BaseURL + "/search/repositories?q=" + url.QueryEscape(cveID)

@@ -106,6 +106,13 @@ func (p *Pipeline) fetchCandidate(ctx context.Context, runID string, cand source
 	var raw []byte
 	if len(cand.InlineContent) > 0 {
 		raw = append([]byte(nil), cand.InlineContent...)
+		maxInline := client.MaxBytes
+		if maxInline <= 0 {
+			maxInline = defaultFetchMaxBytes
+		}
+		if int64(len(raw)) > maxInline {
+			raw = raw[:maxInline]
+		}
 	} else {
 		data, derr := client.DoRaw(ctx, http.MethodGet, norm, allowHosts, nil, intel.RequestOptions{
 			Headers: map[string]string{
@@ -185,7 +192,7 @@ func (p *Pipeline) fetchCandidate(ctx context.Context, runID string, cand source
 	if p.Artifacts == nil {
 		return nil, "", fmt.Errorf("curator: artifacts store is not configured")
 	}
-	art, perr := p.Artifacts.Put(ctx, runID, "curator_fetch:"+host, domain.ArtifactUntrusted, mediaType, storeData)
+	art, perr := p.Artifacts.PutOrReuse(ctx, runID, "curator_fetch:"+host, domain.ArtifactUntrusted, mediaType, storeData)
 	if perr != nil {
 		return nil, "", &storeError{err: fmt.Errorf("curator: store fetched artifact: %w", perr)}
 	}

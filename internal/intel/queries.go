@@ -180,10 +180,17 @@ func nvdQueryCacheKey(q NVDQuery) string {
 		LastModEnd         string `json:"mod_end,omitempty"`
 		ResultsPerPage     int    `json:"results_per_page,omitempty"`
 		StartIndex         int    `json:"start_index,omitempty"`
+		ExactTimeBounds    bool   `json:"exact_time_bounds,omitempty"`
 	}
-	round := func(t time.Time) string {
+	formatBound := func(t time.Time) string {
 		if t.IsZero() {
 			return ""
+		}
+		if q.ExactTimeBounds {
+			// Exact millisecond-precision bounds matching the upstream request
+			// timestamp; used by incremental window discovery so cursors never
+			// advance past an interval the cached query did not cover.
+			return t.UTC().Format(nvdTimestampFmt)
 		}
 		// Tradeoff: round date bounds to the hour so fresh queries share cache
 		// entries (and TTL) across calls within the same hour. This can delay
@@ -198,12 +205,13 @@ func nvdQueryCacheKey(q NVDQuery) string {
 		Keyword:            keyword,
 		CPEName:            strings.TrimSpace(q.CPEName),
 		VirtualMatchString: strings.TrimSpace(q.VirtualMatchString),
-		PubStart:           round(q.PubStartDate),
-		PubEnd:             round(q.PubEndDate),
-		LastModStart:       round(q.LastModStartDate),
-		LastModEnd:         round(q.LastModEndDate),
+		PubStart:           formatBound(q.PubStartDate),
+		PubEnd:             formatBound(q.PubEndDate),
+		LastModStart:       formatBound(q.LastModStartDate),
+		LastModEnd:         formatBound(q.LastModEndDate),
 		ResultsPerPage:     q.ResultsPerPage,
 		StartIndex:         q.StartIndex,
+		ExactTimeBounds:    q.ExactTimeBounds,
 	})
 }
 
@@ -427,22 +435,28 @@ func (s *Service) ghsaSearch(ctx context.Context, q GHSAQuery) ([]CVERecord, boo
 		return nil, false, err
 	}
 	type keyStruct struct {
-		Ecosystem string `json:"ecosystem,omitempty"`
-		Affects   string `json:"affects,omitempty"`
-		Severity  string `json:"severity,omitempty"`
-		CVEID     string `json:"cve_id,omitempty"`
-		Type      string `json:"type,omitempty"`
-		PerPage   int    `json:"per_page,omitempty"`
-		Page      int    `json:"page,omitempty"`
+		Ecosystem    string `json:"ecosystem,omitempty"`
+		Affects      string `json:"affects,omitempty"`
+		Severity     string `json:"severity,omitempty"`
+		CVEID        string `json:"cve_id,omitempty"`
+		Type         string `json:"type,omitempty"`
+		PerPage      int    `json:"per_page,omitempty"`
+		Page         int    `json:"page,omitempty"`
+		UpdatedSince string `json:"updated_since,omitempty"`
+	}
+	updatedSince := ""
+	if !q.UpdatedSince.IsZero() {
+		updatedSince = q.UpdatedSince.UTC().Format(time.RFC3339Nano)
 	}
 	key := hashKey("v1:github:advisories", keyStruct{
-		Ecosystem: strings.TrimSpace(q.Ecosystem),
-		Affects:   strings.TrimSpace(q.Affects),
-		Severity:  strings.TrimSpace(q.Severity),
-		CVEID:     strings.ToUpper(strings.TrimSpace(q.CVEID)),
-		Type:      strings.TrimSpace(q.Type),
-		PerPage:   q.PerPage,
-		Page:      q.Page,
+		Ecosystem:    strings.TrimSpace(q.Ecosystem),
+		Affects:      strings.TrimSpace(q.Affects),
+		Severity:     strings.TrimSpace(q.Severity),
+		CVEID:        strings.ToUpper(strings.TrimSpace(q.CVEID)),
+		Type:         strings.TrimSpace(q.Type),
+		PerPage:      q.PerPage,
+		Page:         q.Page,
+		UpdatedSince: updatedSince,
 	})
 	val, stale, err := cachedJSON(s, ctx, sourceGitHub, key, 0, func(ctx context.Context) (ghsaPayload, error) {
 		token, err := ps.apiKey(s.Sealer)

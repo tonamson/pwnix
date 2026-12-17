@@ -116,3 +116,36 @@ func TestGHSAQueryUpdatedSinceSendsQueryParam(t *testing.T) {
 	require.Empty(t, recs)
 	require.Equal(t, "2026-12-01T00:00:00Z", got)
 }
+
+func TestNVDQueryCacheKeyExactWindowBounds(t *testing.T) {
+	start := time.Date(2026, 12, 18, 12, 5, 0, 0, time.UTC)
+	end1 := time.Date(2026, 12, 18, 12, 10, 0, 0, time.UTC)
+	end2 := time.Date(2026, 12, 18, 12, 35, 0, 0, time.UTC)
+	q1 := NVDQuery{PubStartDate: start, PubEndDate: end1, ExactTimeBounds: true}
+	q2 := NVDQuery{PubStartDate: start, PubEndDate: end2, ExactTimeBounds: true}
+	require.NotEqual(t, nvdQueryCacheKey(q1), nvdQueryCacheKey(q2))
+	q3 := NVDQuery{LastModStartDate: start, LastModEndDate: end1, ExactTimeBounds: true}
+	q4 := NVDQuery{LastModStartDate: start, LastModEndDate: end2, ExactTimeBounds: true}
+	require.NotEqual(t, nvdQueryCacheKey(q3), nvdQueryCacheKey(q4))
+}
+
+func TestGHSACacheKeyIncludesUpdatedSince(t *testing.T) {
+	env := newTestEnv(t)
+	ctx := context.Background()
+	calls := 0
+	env.adapter.ghsaFn = func(ctx context.Context, q GHSAQuery, token string) ([]CVERecord, error) {
+		calls++
+		return []CVERecord{{CVEID: "CVE-2026-1111", ID: "GHSA-aaaa-bbbb-cccc"}}, nil
+	}
+	t1 := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	t2 := time.Date(2026, 12, 2, 0, 0, 0, 0, time.UTC)
+	_, _, err := env.svc.GHSAAdvisories(ctx, GHSAQuery{PerPage: 10, UpdatedSince: t1})
+	require.NoError(t, err)
+	_, _, err = env.svc.GHSAAdvisories(ctx, GHSAQuery{PerPage: 10, UpdatedSince: t2})
+	require.NoError(t, err)
+	require.Equal(t, 2, calls, "changed UpdatedSince must not reuse cached results")
+	// Same window is still cached within TTL.
+	_, _, err = env.svc.GHSAAdvisories(ctx, GHSAQuery{PerPage: 10, UpdatedSince: t2})
+	require.NoError(t, err)
+	require.Equal(t, 2, calls)
+}

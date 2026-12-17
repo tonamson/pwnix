@@ -122,6 +122,66 @@ func (s *Store) Put(ctx context.Context, runID, provenance, trust, mediaType str
 	return &rec, nil
 }
 
+// PutOrReuse stores data like Put, but first reuses an existing artifact
+// metadata row with the same content hash, provenance, trust, and media type
+// when its file is still readable. Re-runs of unchanged fetches therefore do
+// not multiply artifact metadata rows; callers remain responsible for
+// unreferenced cleanup through DeleteIfUnreferenced.
+func (s *Store) PutOrReuse(ctx context.Context, runID, provenance, trust, mediaType string, data []byte) (*domain.Artifact, error) {
+	if s == nil || s.Records == nil {
+		return nil, errors.New("artifacts: records store is not configured")
+	}
+	sum := sha256.Sum256(data)
+	sha := hex.EncodeToString(sum[:])
+	if existing, err := s.Records.FindArtifactByContent(ctx, sha, provenance, trust, mediaType); err == nil && existing != nil {
+		if path, perr := s.resolvePath(existing.Path); perr == nil {
+			if fi, serr := os.Stat(path); serr == nil && !fi.IsDir() && fi.Size() == int64(len(data)) {
+				return existing, nil
+			}
+		}
+	}
+	return s.Put(ctx, runID, provenance, trust, mediaType, data)
+}
+
+// DeleteIfUnreferenced removes artifact metadata through the store's
+// ownership-aware helper and, when no other artifact metadata row shares the
+// content hash, removes the physical file confined to the artifact directory.
+func (s *Store) DeleteIfUnreferenced(ctx context.Context, id string) (bool, error) {
+	if s == nil || s.Records == nil {
+		return false, errors.New("artifacts: records store is not configured")
+	}
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return false, nil
+	}
+	rec, err := s.Records.GetArtifact(ctx, id)
+	if errors.Is(err, store.ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	deleted, err := s.Records.DeleteArtifactIfUnreferenced(ctx, id)
+	if err != nil || !deleted {
+		return deleted, err
+	}
+	remaining, err := s.Records.CountArtifactsBySHA(ctx, rec.SHA256)
+	if err != nil {
+		return true, nil
+	}
+	if remaining > 0 {
+		return true, nil
+	}
+	if strings.TrimSpace(s.Dir) != "" {
+		if path, perr := s.resolvePath(rec.Path); perr == nil {
+			if rerr := os.Remove(path); rerr != nil && !os.IsNotExist(rerr) {
+				return true, nil
+			}
+		}
+	}
+	return true, nil
+}
+
 // Read returns the artifact metadata and at most maxBytes bytes of its
 // content. maxBytes <= 0 uses a default limit of 4 MiB. The record's Path is
 // verified to resolve inside Dir before the file is opened; truncation is
