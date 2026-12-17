@@ -2,8 +2,10 @@ package store
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/stretchr/testify/require"
 
@@ -338,6 +340,279 @@ func TestKBChildrenRoundTripCascadeAndDeleteArtifacts(t *testing.T) {
 	}
 }
 
+func TestKBDeleteEntryArtifactRetentionAndTransaction(t *testing.T) {
+	ctx := context.Background()
+	st := newTestStore(t)
+	now := time.Date(2026, 12, 17, 11, 0, 0, 0, time.UTC)
+	m3SeedEngagement(t, st, "eng-1")
+	m3SeedRun(t, st, "run-1", "eng-1")
+
+	for _, id := range []string{
+		"art-only", "art-case", "art-kb-shared", "art-inv-out", "art-inv-err",
+		"art-inv-args", "art-graph", "art-b-only", "art-rollback",
+	} {
+		seedKBArtifact(t, st, id)
+	}
+
+	_, err := st.UpsertKBCVE(ctx, domain.KBCVE{CVEID: "CVE-2026-6001", Description: "entry a", Status: domain.KBStatusReady, UpdatedAt: now})
+	require.NoError(t, err)
+	_, err = st.UpsertKBCVE(ctx, domain.KBCVE{CVEID: "CVE-2026-6002", Description: "entry b", Status: domain.KBStatusReady, UpdatedAt: now})
+	require.NoError(t, err)
+
+	// Entry A references: one KB-only artifact, one shared with entry B, one
+	// shared with a case item, tool invocation, args JSON and graph snapshot.
+	for _, art := range []string{"art-case", "art-kb-shared", "art-inv-args"} {
+		_, err = st.UpsertKBSource(ctx, domain.KBSource{CVEID: "CVE-2026-6001", Kind: "nvd", URL: "https://example.invalid/" + art, ArtifactID: art})
+		require.NoError(t, err)
+	}
+	_, err = st.UpsertKBWriteup(ctx, domain.KBWriteup{CVEID: "CVE-2026-6001", Title: "w", ArtifactID: "art-inv-out"})
+	require.NoError(t, err)
+	_, err = st.UpsertKBWriteup(ctx, domain.KBWriteup{CVEID: "CVE-2026-6001", Title: "w2", ArtifactID: "art-graph"})
+	require.NoError(t, err)
+	_, err = st.UpsertKBPOC(ctx, domain.KBPOC{CVEID: "CVE-2026-6001", FileURL: "https://example.invalid/a", ArtifactID: "art-inv-err"})
+	require.NoError(t, err)
+	_, err = st.UpsertKBPOC(ctx, domain.KBPOC{CVEID: "CVE-2026-6001", FileURL: "https://example.invalid/b", ArtifactID: "art-only"})
+	require.NoError(t, err)
+
+	_, err = st.UpsertKBSource(ctx, domain.KBSource{CVEID: "CVE-2026-6002", Kind: "nvd", URL: "https://example.invalid/b-shared", ArtifactID: "art-kb-shared"})
+	require.NoError(t, err)
+	_, err = st.UpsertKBWriteup(ctx, domain.KBWriteup{CVEID: "CVE-2026-6002", Title: "b", ArtifactID: "art-b-only"})
+	require.NoError(t, err)
+
+	// External references across run/case/graph tables plus malformed JSON.
+	require.NoError(t, st.CreateCaseItem(ctx, domain.CaseItem{
+		ID: "case-1", RunID: "run-1", Kind: domain.CaseFinding, Trust: domain.CaseTrustUntrusted,
+		Status: domain.CaseStatusOpen, ArtifactRefsJSON: `["art-case"]`, CreatedAt: now, UpdatedAt: now,
+	}))
+	require.NoError(t, st.CreateCaseItem(ctx, domain.CaseItem{
+		ID: "case-malformed", RunID: "run-1", Kind: domain.CaseFinding, Trust: domain.CaseTrustUntrusted,
+		Status: domain.CaseStatusOpen, ArtifactRefsJSON: `{"broken": [`, CreatedAt: now, UpdatedAt: now,
+	}))
+	require.NoError(t, st.CreateToolInvocation(ctx, domain.ToolInvocation{
+		ID: "inv-1", RunID: "run-1", ToolName: "nmap", ArgsJSON: `{"input_artifact_id":"art-inv-args"}`,
+		NormalizedArgvJSON: "[]", Status: domain.InvocationDone,
+		StdoutArtifactID: "art-inv-out", StderrArtifactID: "art-inv-err",
+		ScopeCheckJSON: "{}", RateLimitSnapshotJSON: "{}", CreatedAt: now, UpdatedAt: now,
+	}))
+	require.NoError(t, st.CreateToolInvocation(ctx, domain.ToolInvocation{
+		ID: "inv-malformed", RunID: "run-1", ToolName: "nmap", ArgsJSON: `{bad`,
+		NormalizedArgvJSON: "[]", Status: domain.InvocationDone,
+		ScopeCheckJSON: "{}", RateLimitSnapshotJSON: "{}", CreatedAt: now, UpdatedAt: now,
+	}))
+	require.NoError(t, st.CreateGraphSnapshot(ctx, domain.GraphSnapshot{
+		ID: "gs-1", RunID: "run-1", Seq: 1, Label: "snap", NodesJSON: "[]", EdgesJSON: "[]",
+		ArtifactID: "art-graph", CreatedAt: now,
+	}))
+
+	// First delete removes entry A and only its unreferenced KB-only artifact.
+	require.NoError(t, st.DeleteKBEntry(ctx, "CVE-2026-6001"))
+	_, err = st.GetKBCVE(ctx, "CVE-2026-6001")
+	require.ErrorIs(t, err, ErrNotFound)
+	_, err = st.GetArtifact(ctx, "art-only")
+	require.ErrorIs(t, err, ErrNotFound, "KB-only artifact should be removed")
+	for _, id := range []string{"art-case", "art-kb-shared", "art-inv-out", "art-inv-err", "art-inv-args", "art-graph"} {
+		_, err = st.GetArtifact(ctx, id)
+		require.NoError(t, err, "shared/externally referenced artifact %s should survive", id)
+	}
+	// Entry B still exists and still owns art-kb-shared until its own delete.
+	_, err = st.GetKBCVE(ctx, "CVE-2026-6002")
+	require.NoError(t, err)
+
+	// Deleting the last KB entry removes only artifacts with no external ref.
+	require.NoError(t, st.DeleteKBEntry(ctx, "CVE-2026-6002"))
+	for _, id := range []string{"art-kb-shared", "art-b-only"} {
+		_, err = st.GetArtifact(ctx, id)
+		require.ErrorIs(t, err, ErrNotFound, "artifact %s should be removed after last owner delete", id)
+	}
+	for _, id := range []string{"art-case", "art-inv-out", "art-inv-err", "art-inv-args", "art-graph"} {
+		_, err = st.GetArtifact(ctx, id)
+		require.NoError(t, err, "externally referenced artifact %s should remain", id)
+	}
+
+	// Deletion is transactional: an artifact delete failure rolls back entry.
+	_, err = st.UpsertKBCVE(ctx, domain.KBCVE{CVEID: "CVE-2026-6003", Description: "rollback", Status: domain.KBStatusReady, UpdatedAt: now})
+	require.NoError(t, err)
+	_, err = st.UpsertKBPOC(ctx, domain.KBPOC{CVEID: "CVE-2026-6003", ArtifactID: "art-rollback"})
+	require.NoError(t, err)
+	_, err = st.DB().ExecContext(ctx, `CREATE TRIGGER kb_test_abort_artifact_delete
+		BEFORE DELETE ON artifacts WHEN OLD.id = 'art-rollback'
+		BEGIN SELECT RAISE(ABORT, 'blocked'); END;`)
+	require.NoError(t, err)
+	require.Error(t, st.DeleteKBEntry(ctx, "CVE-2026-6003"))
+	_, err = st.GetKBEntry(ctx, "CVE-2026-6003")
+	require.NoError(t, err, "entry must survive failed artifact cleanup")
+	_, err = st.GetArtifact(ctx, "art-rollback")
+	require.NoError(t, err)
+	var ftsN int
+	require.NoError(t, st.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM kb_fts WHERE cve_id='CVE-2026-6003'`).Scan(&ftsN))
+	require.Equal(t, 1, ftsN)
+	_, err = st.DB().ExecContext(ctx, `DROP TRIGGER kb_test_abort_artifact_delete`)
+	require.NoError(t, err)
+}
+
+func TestKBChildUpsertPreservesTimestamps(t *testing.T) {
+	ctx := context.Background()
+	st := newTestStore(t)
+	t1 := time.Date(2026, 12, 15, 8, 0, 0, 0, time.UTC)
+	t2 := time.Date(2026, 12, 17, 9, 0, 0, 0, time.UTC)
+	_, err := st.UpsertKBCVE(ctx, domain.KBCVE{CVEID: "CVE-2026-6100", Status: domain.KBStatusReady})
+	require.NoError(t, err)
+
+	src, err := st.UpsertKBSource(ctx, domain.KBSource{ID: "src-ts", CVEID: "CVE-2026-6100", URL: "https://example.invalid/a", FetchedAt: t1})
+	require.NoError(t, err)
+	require.True(t, t1.Equal(src.FetchedAt))
+	src, err = st.UpsertKBSource(ctx, domain.KBSource{ID: "src-ts", CVEID: "CVE-2026-6100", URL: "https://example.invalid/b"})
+	require.NoError(t, err)
+	require.True(t, t1.Equal(src.FetchedAt), "zero fetched_at on conflict must preserve existing")
+	src, err = st.UpsertKBSource(ctx, domain.KBSource{ID: "src-ts", CVEID: "CVE-2026-6100", URL: "https://example.invalid/c", FetchedAt: t2})
+	require.NoError(t, err)
+	require.True(t, t2.Equal(src.FetchedAt), "explicit fetched_at update should apply")
+
+	wr, err := st.UpsertKBWriteup(ctx, domain.KBWriteup{ID: "wr-ts", CVEID: "CVE-2026-6100", Title: "old", CreatedAt: t1})
+	require.NoError(t, err)
+	require.True(t, t1.Equal(wr.CreatedAt))
+	wr, err = st.UpsertKBWriteup(ctx, domain.KBWriteup{ID: "wr-ts", CVEID: "CVE-2026-6100", Title: "new", CreatedAt: t2})
+	require.NoError(t, err)
+	require.Equal(t, "new", wr.Title)
+	require.True(t, t1.Equal(wr.CreatedAt), "created_at must be preserved on conflict")
+
+	poc, err := st.UpsertKBPOC(ctx, domain.KBPOC{ID: "poc-ts", CVEID: "CVE-2026-6100", Summary: "old", CreatedAt: t1})
+	require.NoError(t, err)
+	require.True(t, t1.Equal(poc.CreatedAt))
+	poc, err = st.UpsertKBPOC(ctx, domain.KBPOC{ID: "poc-ts", CVEID: "CVE-2026-6100", Summary: "new"})
+	require.NoError(t, err)
+	require.Equal(t, "new", poc.Summary)
+	require.True(t, t1.Equal(poc.CreatedAt), "created_at must be preserved on conflict")
+}
+
+func TestKBDeleteChildRefreshFTSFiltersAndEscaping(t *testing.T) {
+	ctx := context.Background()
+	st := newTestStore(t)
+	now := time.Date(2026, 12, 18, 0, 0, 0, 0, time.UTC)
+
+	_, err := st.UpsertKBCVE(ctx, domain.KBCVE{
+		CVEID: "CVE-2026-6200", Title: "initialtoken", Description: "description initialtoken",
+		EPSSScore: 0.8, Status: domain.KBStatusReady, UpdatedAt: now,
+	})
+	require.NoError(t, err)
+	_, err = st.UpsertKBCVE(ctx, domain.KBCVE{
+		CVEID: "CVE-2026-6201", Title: "othertoken", Description: "description othertoken",
+		EPSSScore: 0.2, Status: domain.KBStatusReady, UpdatedAt: now,
+	})
+	require.NoError(t, err)
+
+	// CVE update refreshes FTS: old term gone, new term searchable.
+	_, err = st.UpsertKBCVE(ctx, domain.KBCVE{
+		CVEID: "CVE-2026-6200", Title: "updatedtoken", Description: "description updatedtoken",
+		EPSSScore: 0.8, Status: domain.KBStatusReady, UpdatedAt: now,
+	})
+	require.NoError(t, err)
+	res, err := st.SearchKB(ctx, SearchQuery{Query: "initialtoken", Now: now})
+	require.NoError(t, err)
+	require.Zero(t, res.Total)
+	res, err = st.SearchKB(ctx, SearchQuery{Query: "updatedtoken", Now: now})
+	require.NoError(t, err)
+	require.Equal(t, 1, res.Total)
+
+	// Product insert/delete refreshes parent FTS and row.
+	prod, err := st.UpsertKBProduct(ctx, domain.KBProduct{CVEID: "CVE-2026-6200", Vendor: "Contoso", Product: "GizmoUnique"})
+	require.NoError(t, err)
+	res, err = st.SearchKB(ctx, SearchQuery{Query: "GizmoUnique", Now: now})
+	require.NoError(t, err)
+	require.Equal(t, 1, res.Total)
+	require.NoError(t, st.DeleteKBProduct(ctx, prod.ID))
+	require.ErrorIs(t, st.DeleteKBProduct(ctx, prod.ID), ErrNotFound)
+	res, err = st.SearchKB(ctx, SearchQuery{Query: "GizmoUnique", Now: now})
+	require.NoError(t, err)
+	require.Zero(t, res.Total)
+	products, err := st.ListKBProducts(ctx, "CVE-2026-6200")
+	require.NoError(t, err)
+	require.Empty(t, products)
+
+	// Writeup insert sets flag/FTS; delete clears flag/FTS.
+	wr, err := st.UpsertKBWriteup(ctx, domain.KBWriteup{CVEID: "CVE-2026-6200", Title: "Writeup", Summary: "exploitwriteupterm"})
+	require.NoError(t, err)
+	res, err = st.SearchKB(ctx, SearchQuery{Query: "exploitwriteupterm", HasWriteup: true, Now: now})
+	require.NoError(t, err)
+	require.Equal(t, 1, res.Total)
+	require.True(t, res.Items[0].CVE.HasWriteup)
+	require.NoError(t, st.DeleteKBWriteup(ctx, wr.ID))
+	require.ErrorIs(t, st.DeleteKBWriteup(ctx, wr.ID), ErrNotFound)
+	res, err = st.SearchKB(ctx, SearchQuery{Query: "exploitwriteupterm", Now: now})
+	require.NoError(t, err)
+	require.Zero(t, res.Total)
+	res, err = st.SearchKB(ctx, SearchQuery{Query: "updatedtoken", HasWriteup: true, Now: now})
+	require.NoError(t, err)
+	require.Zero(t, res.Total)
+	cve, err := st.GetKBCVE(ctx, "CVE-2026-6200")
+	require.NoError(t, err)
+	require.False(t, cve.HasWriteup)
+
+	// PoC insert/delete refreshes has_poc flag.
+	poc, err := st.UpsertKBPOC(ctx, domain.KBPOC{CVEID: "CVE-2026-6200", Summary: "poc"})
+	require.NoError(t, err)
+	res, err = st.SearchKB(ctx, SearchQuery{Query: "updatedtoken", HasPOC: true, Now: now})
+	require.NoError(t, err)
+	require.Equal(t, 1, res.Total)
+	require.NoError(t, st.DeleteKBPOC(ctx, poc.ID))
+	require.ErrorIs(t, st.DeleteKBPOC(ctx, poc.ID), ErrNotFound)
+	res, err = st.SearchKB(ctx, SearchQuery{Query: "updatedtoken", HasPOC: true, Now: now})
+	require.NoError(t, err)
+	require.Zero(t, res.Total)
+	cve, err = st.GetKBCVE(ctx, "CVE-2026-6200")
+	require.NoError(t, err)
+	require.False(t, cve.HasPOC)
+
+	// EPSSMin positive filter.
+	res, err = st.SearchKB(ctx, SearchQuery{EPSSMin: 0.5, Now: now})
+	require.NoError(t, err)
+	require.Equal(t, 1, res.Total)
+	require.Equal(t, "CVE-2026-6200", res.Items[0].CVE.CVEID)
+
+	// LIKE escaping for literal % and _ in vendor/product.
+	_, err = st.UpsertKBCVE(ctx, domain.KBCVE{CVEID: "CVE-2026-6202", Title: "percent", Status: domain.KBStatusReady, UpdatedAt: now})
+	require.NoError(t, err)
+	_, err = st.UpsertKBProduct(ctx, domain.KBProduct{CVEID: "CVE-2026-6202", Vendor: "100%Real", Product: "foo_bar"})
+	require.NoError(t, err)
+	_, err = st.UpsertKBCVE(ctx, domain.KBCVE{CVEID: "CVE-2026-6203", Title: "no percent", Status: domain.KBStatusReady, UpdatedAt: now})
+	require.NoError(t, err)
+	_, err = st.UpsertKBProduct(ctx, domain.KBProduct{CVEID: "CVE-2026-6203", Vendor: "100XReal", Product: "fooXbar"})
+	require.NoError(t, err)
+
+	res, err = st.SearchKB(ctx, SearchQuery{Product: "foo_bar", Now: now})
+	require.NoError(t, err)
+	require.Equal(t, 1, res.Total)
+	require.Equal(t, "CVE-2026-6202", res.Items[0].CVE.CVEID)
+	res, err = st.SearchKB(ctx, SearchQuery{Vendor: "%", Now: now})
+	require.NoError(t, err)
+	require.Equal(t, 1, res.Total)
+	require.Equal(t, "CVE-2026-6202", res.Items[0].CVE.CVEID)
+	res, err = st.SearchKB(ctx, SearchQuery{Vendor: "_", Now: now})
+	require.NoError(t, err)
+	require.Zero(t, res.Total)
+	res, err = st.SearchKB(ctx, SearchQuery{Vendor: "100%", Now: now})
+	require.NoError(t, err)
+	require.Equal(t, 1, res.Total)
+	require.Equal(t, "CVE-2026-6202", res.Items[0].CVE.CVEID)
+}
+
+func TestKBFTSQueryRuneSafeTruncation(t *testing.T) {
+	ctx := context.Background()
+	st := newTestStore(t)
+
+	long := strings.Repeat("é", 70)
+	q := buildKBFTSQuery(long + "*")
+	require.True(t, utf8.ValidString(q), "FTS query must remain valid UTF-8")
+	require.Equal(t, `"`+strings.Repeat("é", 64)+`"*`, q)
+	_, err := st.UpsertKBCVE(ctx, domain.KBCVE{
+		CVEID: "CVE-2026-6300", Title: "Unicode entry", Status: domain.KBStatusReady,
+	})
+	require.NoError(t, err)
+	res, err := st.SearchKB(ctx, SearchQuery{Query: long})
+	require.NoError(t, err)
+	require.NotNil(t, res.Items)
+}
+
 func TestKBSearchFiltersRankingAndPagination(t *testing.T) {
 	ctx := context.Background()
 	st := newTestStore(t)
@@ -602,12 +877,29 @@ func TestCuratorSettingsRunsAndCursorsCRUD(t *testing.T) {
 	require.True(t, want.LastRunAt.Equal(got.LastRunAt))
 	require.True(t, want.UpdatedAt.Equal(got.UpdatedAt))
 
-	// Empty JSON payloads normalize to defaults.
+	// Empty JSON payloads normalize to defaults; zero UpdatedAt defaults to now.
 	require.NoError(t, st.UpsertCuratorSettings(ctx, domain.CuratorSettings{UpdatedAt: now}))
 	got, err = st.GetCuratorSettings(ctx)
 	require.NoError(t, err)
 	require.Equal(t, "{}", got.ModelRoutingJSON)
 	require.Equal(t, "[]", got.EnabledSourcesJSON)
+	before := time.Now().Add(-time.Minute)
+	require.NoError(t, st.UpsertCuratorSettings(ctx, domain.CuratorSettings{IntervalMinutes: 5}))
+	got, err = st.GetCuratorSettings(ctx)
+	require.NoError(t, err)
+	require.False(t, got.UpdatedAt.IsZero())
+	require.True(t, got.UpdatedAt.After(before))
+
+	// Negative numeric settings are rejected.
+	for _, bad := range []domain.CuratorSettings{
+		{IntervalMinutes: -1},
+		{InitialBackfillDays: -1},
+		{PendingRecheckDays: -1},
+		{MaxItemsPerRun: -1},
+		{TokenBudgetPerRun: -1},
+	} {
+		require.Error(t, st.UpsertCuratorSettings(ctx, bad))
+	}
 
 	// Singleton enforcement.
 	_, err = st.DB().ExecContext(ctx, `INSERT INTO curator_settings (id, updated_at) VALUES (2, 'x')`)

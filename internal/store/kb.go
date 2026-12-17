@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 
@@ -313,8 +314,15 @@ func (s *Store) KBArtifactIDs(ctx context.Context, cveID string) ([]string, erro
 
 // DeleteKBEntry removes a KB entry and, via cascade, its products, sources,
 // writeups and PoCs. FTS sync runs through triggers. Artifact metadata rows in
-// the artifacts table that were referenced only by this entry are also deleted
-// (physical files are removed by the artifacts store layer).
+// the artifacts table are deleted only when they were referenced by this entry
+// and are no longer referenced by any remaining KB child row or external owner
+// (tool invocation stdout/stderr/args JSON, case item artifact_refs_json, or
+// graph snapshot artifact_id). Shared artifact metadata and all physical files
+// are retained. Physical cleanup is owned by the artifacts store/API layer:
+// callers should snapshot KBArtifactIDs before deleting, then remove a file
+// only when its metadata row is gone after DeleteKBEntry (ErrNotFound from
+// GetArtifact), preserving artifacts still referenced elsewhere. The entry
+// deletion and metadata cleanup are committed atomically in one transaction.
 func (s *Store) DeleteKBEntry(ctx context.Context, cveID string) error {
 	cveID = normalizeCVEID(cveID)
 	if cveID == "" {
@@ -338,21 +346,49 @@ func (s *Store) DeleteKBEntry(ctx context.Context, cveID string) error {
 		return ErrNotFound
 	}
 	for _, id := range artifactIDs {
-		var referenced int
-		err := tx.QueryRowContext(ctx, `SELECT EXISTS(
-			SELECT 1 FROM kb_sources WHERE artifact_id=?
-			UNION ALL SELECT 1 FROM kb_writeups WHERE artifact_id=?
-			UNION ALL SELECT 1 FROM kb_pocs WHERE artifact_id=?)`, id, id, id).Scan(&referenced)
+		referenced, err := kbArtifactReferencedTx(ctx, tx, id)
 		if err != nil {
 			return err
 		}
-		if referenced == 0 {
+		if !referenced {
 			if _, err := tx.ExecContext(ctx, `DELETE FROM artifacts WHERE id=?`, id); err != nil {
 				return err
 			}
 		}
 	}
 	return tx.Commit()
+}
+
+// kbArtifactReferencedTx reports whether an artifact ID is still referenced by
+// any remaining KB row or by an external run/case/graph table. JSON columns are
+// scanned only when json_valid() succeeds so malformed legacy JSON is treated
+// as no reference rather than aborting deletion.
+func kbArtifactReferencedTx(ctx context.Context, tx *sql.Tx, artifactID string) (bool, error) {
+	var referenced int
+	err := tx.QueryRowContext(ctx, `
+		SELECT
+			EXISTS(SELECT 1 FROM kb_sources WHERE artifact_id=?)
+			OR EXISTS(SELECT 1 FROM kb_writeups WHERE artifact_id=?)
+			OR EXISTS(SELECT 1 FROM kb_pocs WHERE artifact_id=?)
+			OR EXISTS(SELECT 1 FROM tool_invocations WHERE stdout_artifact_id=? OR stderr_artifact_id=?)
+			OR EXISTS(SELECT 1 FROM graph_snapshots WHERE artifact_id=?)
+			OR EXISTS(
+				SELECT 1 FROM case_items ci
+				WHERE CASE WHEN json_valid(ci.artifact_refs_json)
+					THEN EXISTS (SELECT 1 FROM json_tree(ci.artifact_refs_json) jt WHERE jt.type='text' AND jt.value=?)
+					ELSE 0 END
+			)
+			OR EXISTS(
+				SELECT 1 FROM tool_invocations ti
+				WHERE CASE WHEN json_valid(ti.args_json)
+					THEN EXISTS (SELECT 1 FROM json_tree(ti.args_json) jt WHERE jt.type='text' AND jt.value=?)
+					ELSE 0 END
+			)`,
+		artifactID, artifactID, artifactID, artifactID, artifactID, artifactID, artifactID, artifactID).Scan(&referenced)
+	if err != nil {
+		return false, err
+	}
+	return referenced != 0, nil
 }
 
 func kbArtifactIDsTx(ctx context.Context, tx *sql.Tx, cveID string) ([]string, error) {
@@ -468,14 +504,20 @@ func (s *Store) UpsertKBSource(ctx context.Context, src domain.KBSource) (domain
 	_, err := s.db.ExecContext(ctx, `INSERT INTO kb_sources (`+kbSourceCols+`) VALUES (?,?,?,?,?,?,?,?,?,?)
 		ON CONFLICT(id) DO UPDATE SET
 		  cve_id=excluded.cve_id, kind=excluded.kind, url=excluded.url, title=excluded.title,
-		  fetched_at=excluded.fetched_at, artifact_id=excluded.artifact_id, sha256=excluded.sha256,
+		  fetched_at=CASE WHEN excluded.fetched_at<>'' THEN excluded.fetched_at ELSE kb_sources.fetched_at END,
+		  artifact_id=excluded.artifact_id, sha256=excluded.sha256,
 		  license_note=excluded.license_note, trust=excluded.trust`,
 		src.ID, src.CVEID, src.Kind, src.URL, src.Title, formatOptionalTime(src.FetchedAt),
 		src.ArtifactID, src.SHA256, src.LicenseNote, src.Trust)
 	if err != nil {
 		return src, mapConstraintErr(err)
 	}
-	return src, nil
+	row := s.db.QueryRowContext(ctx, `SELECT `+kbSourceCols+` FROM kb_sources WHERE id=?`, src.ID)
+	saved, err := scanKBSource(row)
+	if err != nil {
+		return src, err
+	}
+	return saved, nil
 }
 
 func (s *Store) ListKBSources(ctx context.Context, cveID string) ([]domain.KBSource, error) {
@@ -554,13 +596,19 @@ func (s *Store) UpsertKBWriteup(ctx context.Context, w domain.KBWriteup) (domain
 		  cve_id=excluded.cve_id, source_id=excluded.source_id, title=excluded.title,
 		  summary=excluded.summary, language=excluded.language,
 		  extracted_steps_json=excluded.extracted_steps_json, artifact_id=excluded.artifact_id,
-		  sha256=excluded.sha256, created_at=excluded.created_at`,
+		  sha256=excluded.sha256,
+		  created_at=CASE WHEN kb_writeups.created_at<>'' THEN kb_writeups.created_at ELSE excluded.created_at END`,
 		w.ID, w.CVEID, nullString(w.SourceID), w.Title, w.Summary, w.Language, w.ExtractedStepsJSON,
 		w.ArtifactID, w.SHA256, formatOptionalTime(w.CreatedAt))
 	if err != nil {
 		return w, mapConstraintErr(err)
 	}
-	return w, nil
+	row := s.db.QueryRowContext(ctx, `SELECT `+kbWriteupCols+` FROM kb_writeups WHERE id=?`, w.ID)
+	saved, err := scanKBWriteup(row)
+	if err != nil {
+		return w, err
+	}
+	return saved, nil
 }
 
 func (s *Store) ListKBWriteups(ctx context.Context, cveID string) ([]domain.KBWriteup, error) {
@@ -621,13 +669,18 @@ func (s *Store) UpsertKBPOC(ctx context.Context, p domain.KBPOC) (domain.KBPOC, 
 		  cve_id=excluded.cve_id, source_id=excluded.source_id, repo_url=excluded.repo_url,
 		  file_url=excluded.file_url, language=excluded.language, artifact_id=excluded.artifact_id,
 		  sha256=excluded.sha256, license_note=excluded.license_note, summary=excluded.summary,
-		  created_at=excluded.created_at`,
+		  created_at=CASE WHEN kb_pocs.created_at<>'' THEN kb_pocs.created_at ELSE excluded.created_at END`,
 		p.ID, p.CVEID, nullString(p.SourceID), p.RepoURL, p.FileURL, p.Language, p.ArtifactID,
 		p.SHA256, p.LicenseNote, p.Summary, formatOptionalTime(p.CreatedAt))
 	if err != nil {
 		return p, mapConstraintErr(err)
 	}
-	return p, nil
+	row := s.db.QueryRowContext(ctx, `SELECT `+kbPOCCols+` FROM kb_pocs WHERE id=?`, p.ID)
+	saved, err := scanKBPOC(row)
+	if err != nil {
+		return p, err
+	}
+	return saved, nil
 }
 
 func (s *Store) GetKBPOC(ctx context.Context, id string) (*domain.KBPOC, error) {
@@ -725,8 +778,8 @@ func buildKBFTSQuery(raw string) string {
 			if tok == "" {
 				continue
 			}
-			if len(tok) > 64 {
-				tok = tok[:64]
+			if utf8.RuneCountInString(tok) > 64 {
+				tok = string([]rune(tok)[:64])
 			}
 			q := `"` + strings.ReplaceAll(tok, `"`, `""`) + `"`
 			if prefix {
@@ -913,6 +966,9 @@ func (s *Store) SearchKB(ctx context.Context, q SearchQuery) (SearchResult, erro
 
 // RebuildKBFTS clears and repopulates the FTS5 index from kb_cves plus its
 // products/writeups. Safe to run at any time; used after migration/import.
+// kb_fts.rowid mirrors kb_cves.rowid; SQLite VACUUM (or any operation that
+// renumbers implicit rowids) can break that pairing, so callers/maintenance
+// should invoke RebuildKBFTS after VACUUM or restore/import operations.
 func (s *Store) RebuildKBFTS(ctx context.Context) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {

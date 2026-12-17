@@ -39,6 +39,13 @@ func (s *Store) GetCuratorSettings(ctx context.Context) (*domain.CuratorSettings
 }
 
 func (s *Store) UpsertCuratorSettings(ctx context.Context, st domain.CuratorSettings) error {
+	if st.IntervalMinutes < 0 || st.InitialBackfillDays < 0 || st.PendingRecheckDays < 0 ||
+		st.MaxItemsPerRun < 0 || st.TokenBudgetPerRun < 0 {
+		return errors.New("curator settings numeric fields must be non-negative")
+	}
+	if st.UpdatedAt.IsZero() {
+		st.UpdatedAt = time.Now().UTC()
+	}
 	st.ModelRoutingJSON = defaultJSON(st.ModelRoutingJSON, "{}")
 	st.EnabledSourcesJSON = defaultJSON(st.EnabledSourcesJSON, "[]")
 	_, err := s.db.ExecContext(ctx, `INSERT INTO curator_settings (id, `+curatorSettingsCols+`) VALUES (1,?,?,?,?,?,?,?,?,?,?,?,?)

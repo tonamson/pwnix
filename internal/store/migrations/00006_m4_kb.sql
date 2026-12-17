@@ -96,7 +96,8 @@ CREATE INDEX idx_kb_pocs_cve_id ON kb_pocs(cve_id);
 CREATE INDEX idx_kb_pocs_source_id ON kb_pocs(source_id);
 
 -- FTS5 index kept in sync with kb_cves/kb_products/kb_writeups via triggers.
--- rowid is the kb_cves rowid. RebuildKBFTS can repopulate it at any time.
+-- rowid mirrors kb_cves.rowid. RebuildKBFTS can repopulate it at any time and
+-- should be run after VACUUM (which may renumber implicit rowids) or imports.
 CREATE VIRTUAL TABLE kb_fts USING fts5(
   cve_id,
   title,
