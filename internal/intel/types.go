@@ -123,6 +123,9 @@ type GHSAQuery struct {
 	Type      string
 	PerPage   int
 	Page      int
+	// UpdatedSince, when non-zero, is sent as the GitHub advisories "updated"
+	// query parameter (RFC3339) so discovery can request a time window.
+	UpdatedSince time.Time
 }
 
 // ExploitDBQuery filters exploit references returned by SearchExploitDB.
