@@ -1,0 +1,208 @@
+#!/usr/bin/env bash
+# End-to-end validation orchestration: start the RT Research stack plus the
+# OWASP Juice Shop lab profile, wait for rtw readiness and lab reachability,
+# then run cmd/rtval against rtd with the local OpenAI-compatible provider.
+#
+# Secrets are read from the environment or a gitignored env file and are
+# never echoed or written to disk by this script. Do not run with `set -x`.
+#
+# Environment:
+#   RT_LLM_API_KEY            Required (or place it in .env.validation / $RT_VALIDATION_ENV_FILE)
+#   RT_LLM_BASE_URL           default http://host.docker.internal:20128/v1
+#   RT_LLM_MODEL              default cmd/deepseek/deepseek-v4.1-flash
+#   RT_LLM_PROVIDER_NAME      default "Local OpenAI-compatible LLM (validation)"
+#   RT_LAB_SUBNET             default 172.31.240.0/24 (compose lab-net subnet)
+#   RT_LAB_IP                 default 172.31.240.10 (scope/lab static IP)
+#   RT_LAB_PORT               default 3000 (lab port inside compose network / scope)
+#   RT_LAB_HOST_PORT          default 3000 (host published lab port for reachability check)
+#   RT_API_URL                default http://rtd:8787 (used from the gotool container)
+#   RT_GOAL                   default "Test http://<RT_LAB_IP>:<RT_LAB_PORT> for OWASP Top 10 issues"
+#   RT_BUDGET_TOKENS          default 0 (unlimited)
+#   RT_VALIDATION_TIMEOUT     default 1800 (seconds or Go duration)
+#   RT_APPROVAL_POLL_INTERVAL default 1s
+#   RT_KEEP_RATE_RULE         default 0 (set 1 to keep the temporary rate rule)
+#   RT_VALIDATION_OUT         default .superpowers/validation/llm-validation-summary-<timestamp>.json
+#   RT_VALIDATION_ENV_FILE    default <repo>/.env.validation
+#   RT_STOP_STACK             default 0 (set 1 to `docker compose down` on exit, keeps data volumes)
+#   RTW_READY_TIMEOUT         default 180 (seconds to wait for "rtw ready" log)
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$ROOT"
+
+export COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME:-rt-research}"
+
+log() {
+  echo "[llm-validation] $*"
+}
+
+fail() {
+  echo "[llm-validation] ERROR: $*" >&2
+  exit 1
+}
+
+need_docker() {
+  if ! command -v docker >/dev/null 2>&1; then
+    fail "docker not found on PATH"
+  fi
+  if ! docker info >/dev/null 2>&1; then
+    fail "Docker daemon is not running (start Docker Desktop / dockerd)"
+  fi
+}
+
+compose() {
+  docker compose "$@"
+}
+
+ENV_FILE="${RT_VALIDATION_ENV_FILE:-$ROOT/.env.validation}"
+if [ -z "${RT_LLM_API_KEY:-}" ] && [ -f "$ENV_FILE" ]; then
+  log "loading validation environment from ${ENV_FILE} (secrets not echoed)"
+  set -a
+  # shellcheck disable=SC1090
+  . "$ENV_FILE"
+  set +a
+fi
+if [ -z "${RT_LLM_API_KEY:-}" ]; then
+  fail "RT_LLM_API_KEY is required (export it or set it in ${ENV_FILE})"
+fi
+export RT_LLM_API_KEY
+
+export RT_API_URL="${RT_API_URL:-http://rtd:8787}"
+export RT_LAB_SUBNET="${RT_LAB_SUBNET:-172.31.240.0/24}"
+export RT_LAB_IP="${RT_LAB_IP:-172.31.240.10}"
+export RT_LAB_PORT="${RT_LAB_PORT:-3000}"
+export RT_LAB_HOST_PORT="${RT_LAB_HOST_PORT:-3000}"
+export RT_LLM_BASE_URL="${RT_LLM_BASE_URL:-http://host.docker.internal:20128/v1}"
+export RT_LLM_MODEL="${RT_LLM_MODEL:-cmd/deepseek/deepseek-v4.1-flash}"
+export RT_LLM_PROVIDER_NAME="${RT_LLM_PROVIDER_NAME:-Local OpenAI-compatible LLM (validation)}"
+export RT_BUDGET_TOKENS="${RT_BUDGET_TOKENS:-0}"
+export RT_GOAL="${RT_GOAL:-Test http://${RT_LAB_IP}:${RT_LAB_PORT} for OWASP Top 10 issues}"
+export RT_VALIDATION_TIMEOUT="${RT_VALIDATION_TIMEOUT:-1800}"
+export RT_APPROVAL_POLL_INTERVAL="${RT_APPROVAL_POLL_INTERVAL:-1s}"
+export RT_KEEP_RATE_RULE="${RT_KEEP_RATE_RULE:-0}"
+export RT_STOP_STACK="${RT_STOP_STACK:-0}"
+RTW_READY_TIMEOUT="${RTW_READY_TIMEOUT:-180}"
+
+if [ -z "${RT_VALIDATION_OUT:-}" ]; then
+  RT_VALIDATION_OUT=".superpowers/validation/llm-validation-summary-$(date +%Y%m%d-%H%M%S).json"
+fi
+case "$RT_VALIDATION_OUT" in
+  /*)
+    case "$RT_VALIDATION_OUT" in
+      "$ROOT"/*) RT_VALIDATION_OUT="${RT_VALIDATION_OUT#"$ROOT"/}" ;;
+      *) fail "RT_VALIDATION_OUT must be relative to the repo or under ${ROOT} so the gotool container can write it" ;;
+    esac
+    ;;
+esac
+export RT_VALIDATION_OUT
+VALIDATION_OUT_HOST="$ROOT/$RT_VALIDATION_OUT"
+mkdir -p "$(dirname "$VALIDATION_OUT_HOST")"
+
+cleanup() {
+  if [ "${RT_STOP_STACK:-0}" = "1" ]; then
+    log "RT_STOP_STACK=1: stopping stack (data volumes preserved)"
+    compose --profile lab down --remove-orphans >/dev/null 2>&1 || true
+  fi
+}
+trap cleanup EXIT
+
+need_docker
+
+if [ -n "${RT_LAB_SUBNET:-}" ] || [ -n "${RT_LAB_IP:-}" ]; then
+  log "lab network config: subnet=${RT_LAB_SUBNET} ip=${RT_LAB_IP} port=${RT_LAB_PORT}"
+fi
+
+log "starting dind + rtd + rtw"
+if ! compose up -d --wait dind rtd rtw; then
+  compose logs --tail=100 rtw >&2 || true
+  fail "docker compose up -d --wait dind rtd rtw failed"
+fi
+
+log "starting OWASP Juice Shop lab (profile lab)"
+if ! compose --profile lab up -d --wait lab; then
+  compose logs --tail=100 lab >&2 || true
+  fail "docker compose --profile lab up -d --wait lab failed"
+fi
+
+log "waiting for rtw readiness (timeout ${RTW_READY_TIMEOUT}s)"
+rtw_id="$(compose ps -q rtw | head -n1)"
+[ -n "$rtw_id" ] || fail "rtw container not found after compose up"
+rtw_since="$(docker inspect -f '{{.State.StartedAt}}' "$rtw_id")"
+deadline=$((SECONDS + RTW_READY_TIMEOUT))
+ready=0
+while [ "$SECONDS" -lt "$deadline" ]; do
+  if docker logs --since "$rtw_since" "$rtw_id" 2>&1 | grep -q "rtw ready"; then
+    ready=1
+    break
+  fi
+  state="$(docker inspect -f '{{.State.Status}}' "$rtw_id" 2>/dev/null || true)"
+  if [ "$state" = "exited" ] || [ "$state" = "dead" ]; then
+    docker logs --since "$rtw_since" "$rtw_id" >&2 || true
+    fail "rtw exited before logging 'rtw ready' (state=${state})"
+  fi
+  sleep 1
+done
+if [ "$ready" -ne 1 ]; then
+  compose logs --tail=100 rtw >&2 || true
+  fail "timed out after ${RTW_READY_TIMEOUT}s waiting for 'rtw ready' in rtw logs"
+fi
+log "rtw is ready"
+
+LAB_HOST_URL="http://127.0.0.1:${RT_LAB_HOST_PORT}/"
+log "checking lab reachability at ${LAB_HOST_URL}"
+command -v curl >/dev/null 2>&1 || fail "curl is required on the host for the lab reachability check"
+lab_ok=0
+lab_code=""
+for _ in $(seq 1 15); do
+  lab_code="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 5 "$LAB_HOST_URL" 2>/dev/null || true)"
+  if [ "$lab_code" = "200" ]; then
+    lab_ok=1
+    break
+  fi
+  sleep 1
+done
+[ "$lab_ok" -eq 1 ] || fail "lab not reachable at ${LAB_HOST_URL} (last HTTP ${lab_code:-none})"
+log "lab reachable (HTTP 200 at ${LAB_HOST_URL})"
+
+if ! compose ps --status running --services | grep -qx "rtd"; then
+  fail "rtd service is not running"
+fi
+auth_token="$(compose exec -T rtd cat /data/auth.token 2>/dev/null | tr -d '[:space:]')"
+if [ -z "$auth_token" ]; then
+  fail "operator token /data/auth.token is empty or unreadable"
+fi
+export RT_AUTH_TOKEN="$auth_token"
+unset auth_token
+
+log "running rtval (model=${RT_LLM_MODEL}, target=http://${RT_LAB_IP}:${RT_LAB_PORT}, timeout=${RT_VALIDATION_TIMEOUT})"
+log "summary output (host): ${VALIDATION_OUT_HOST}"
+rc=0
+compose run --rm -T \
+  -e RT_API_URL \
+  -e RT_AUTH_TOKEN \
+  -e RT_LAB_IP \
+  -e RT_LAB_PORT \
+  -e RT_LLM_BASE_URL \
+  -e RT_LLM_MODEL \
+  -e RT_LLM_API_KEY \
+  -e RT_LLM_PROVIDER_NAME \
+  -e RT_BUDGET_TOKENS \
+  -e RT_GOAL \
+  -e RT_VALIDATION_TIMEOUT \
+  -e RT_APPROVAL_POLL_INTERVAL \
+  -e RT_KEEP_RATE_RULE \
+  -e RT_VALIDATION_OUT \
+  gotool go run ./cmd/rtval || rc=$?
+
+if [ -f "$VALIDATION_OUT_HOST" ]; then
+  log "summary file: ${VALIDATION_OUT_HOST}"
+else
+  echo "[llm-validation] WARN: summary file was not written: ${VALIDATION_OUT_HOST}" >&2
+fi
+
+if [ "$rc" -ne 0 ]; then
+  echo "[llm-validation] validation FAILED (exit code ${rc})" >&2
+  exit "$rc"
+fi
+log "validation completed successfully"
+log "summary file: ${VALIDATION_OUT_HOST}"
