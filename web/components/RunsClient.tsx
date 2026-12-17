@@ -3,7 +3,6 @@
 import {useEffect, useRef, useState} from 'react';
 import type {CSSProperties} from 'react';
 import {useTranslations} from 'next-intl';
-import AppNav from '@/components/AppNav';
 import RunView from '@/components/RunView';
 import {apiFetch, apiPaths, listRunsByEngagement} from '@/lib/api';
 import {useToken} from '@/lib/token';
@@ -198,12 +197,10 @@ export default function RunsClient() {
   }
 
   return (
-    <main style={{maxWidth: 1200, margin: '0 auto', padding: 24}}>
+    <div style={{maxWidth: 1200, margin: '0 auto', padding: 24}}>
       <header>
         <h1>{t('title')}</h1>
       </header>
-
-      <AppNav />
 
       {engagementsError && (
         <p role="alert" style={{color: '#ff9c9c'}}>
@@ -307,6 +304,6 @@ export default function RunsClient() {
           </section>
         </div>
       )}
-    </main>
+    </div>
   );
 }

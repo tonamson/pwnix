@@ -2,7 +2,6 @@
 
 import {useCallback, useEffect, useState} from 'react';
 import {useTranslations} from 'next-intl';
-import AppNav from '@/components/AppNav';
 import SupervisorChat from '@/components/SupervisorChat';
 import {apiFetch} from '@/lib/api';
 import {useToken} from '@/lib/token';
@@ -344,12 +343,10 @@ export default function EngagementsClient() {
   }
 
   return (
-    <main style={{maxWidth: 1100, margin: '0 auto', padding: 24}}>
+    <div style={{maxWidth: 1100, margin: '0 auto', padding: 24}}>
       <header>
         <h1>{t('title')}</h1>
       </header>
-
-      <AppNav />
 
       {listError && (
         <p role="alert" style={{color: '#ff9c9c'}}>
@@ -703,6 +700,6 @@ export default function EngagementsClient() {
           </div>
         ) : null}
       </section>
-    </main>
+    </div>
   );
 }

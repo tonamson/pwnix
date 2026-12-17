@@ -2,7 +2,6 @@
 
 import {useCallback, useEffect, useState} from 'react';
 import {useTranslations} from 'next-intl';
-import AppNav from '@/components/AppNav';
 import ApprovalList from '@/components/ApprovalList';
 import {apiFetch, apiPaths} from '@/lib/api';
 import {useToken} from '@/lib/token';
@@ -46,12 +45,10 @@ export default function ApprovalsClient() {
   }, [ready, load]);
 
   return (
-    <main style={{maxWidth: 1100, margin: '0 auto', padding: 24}}>
+    <div style={{maxWidth: 1100, margin: '0 auto', padding: 24}}>
       <header>
         <h1>{t('title')}</h1>
       </header>
-
-      <AppNav />
 
       {error && (
         <p role="alert" style={{color: '#ff9c9c'}}>
@@ -78,6 +75,6 @@ export default function ApprovalsClient() {
           <ApprovalList approvals={approvals} onDecided={load} showRunLink />
         </div>
       )}
-    </main>
+    </div>
   );
 }

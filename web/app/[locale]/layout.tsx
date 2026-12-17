@@ -4,6 +4,8 @@ import {NextIntlClientProvider, hasLocale} from 'next-intl';
 import {getMessages, setRequestLocale} from 'next-intl/server';
 import {notFound} from 'next/navigation';
 import {routing} from '@/i18n/routing';
+import {ToastProvider} from '@/components/ui';
+import AppShell from '@/components/AppShell';
 import '../globals.css';
 
 export const metadata: Metadata = { title: 'RT Research' };
@@ -26,8 +28,12 @@ export default async function LocaleLayout({children, params}: {children: ReactN
             the persisted theme before first paint; no user-supplied HTML. */}
         <script src="/theme-init.js" />
       </head>
-      <body>
-        <NextIntlClientProvider messages={messages}>{children}</NextIntlClientProvider>
+      <body className="min-h-screen bg-bg text-text antialiased">
+        <NextIntlClientProvider messages={messages}>
+          <ToastProvider>
+            <AppShell>{children}</AppShell>
+          </ToastProvider>
+        </NextIntlClientProvider>
       </body>
     </html>
   );

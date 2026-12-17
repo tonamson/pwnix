@@ -2,7 +2,6 @@
 
 import {useCallback, useEffect, useState} from 'react';
 import {useTranslations} from 'next-intl';
-import AppNav from '@/components/AppNav';
 import {apiFetch} from '@/lib/api';
 import {useToken} from '@/lib/token';
 
@@ -86,12 +85,10 @@ export default function ProvidersClient() {
   }
 
   return (
-    <main style={{maxWidth: 900, margin: '0 auto', padding: 24}}>
+    <div style={{maxWidth: 900, margin: '0 auto', padding: 24}}>
       <header style={{display: 'flex', justifyContent: 'space-between', alignItems: 'center'}}>
         <h1>{t('title')}</h1>
       </header>
-
-      <AppNav />
 
       {error && (
         <p role="alert" style={{color: '#ff9c9c'}}>
@@ -153,6 +150,6 @@ export default function ProvidersClient() {
           </tbody>
         </table>
       )}
-    </main>
+    </div>
   );
 }

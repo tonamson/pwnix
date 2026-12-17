@@ -29,7 +29,18 @@ export function setToken(token: string): void {
   window.dispatchEvent(new CustomEvent<string>(TOKEN_EVENT, {detail: normalized}));
 }
 
-export function useToken(): {token: string; ready: boolean; saveToken: (token: string) => void} {
+export function clearToken(): void {
+  setToken('');
+}
+
+export interface UseTokenResult {
+  token: string;
+  ready: boolean;
+  saveToken: (token: string) => void;
+  clearToken: () => void;
+}
+
+export function useToken(): UseTokenResult {
   const [token, setTokenState] = useState('');
   const [ready, setReady] = useState(false);
 
@@ -54,6 +65,7 @@ export function useToken(): {token: string; ready: boolean; saveToken: (token: s
   }, []);
 
   const saveToken = useCallback((value: string) => setToken(value), []);
+  const clear = useCallback(() => setToken(''), []);
 
-  return {token, ready, saveToken};
+  return {token, ready, saveToken, clearToken: clear};
 }
