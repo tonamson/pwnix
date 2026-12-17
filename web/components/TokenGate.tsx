@@ -140,12 +140,3 @@ export function TokenModal({open, onClose}: {open: boolean; onClose: () => void}
   );
 }
 
-export default function TokenGate() {
-  const [open, setOpen] = useState(false);
-  return (
-    <>
-      <TokenBanner onOpenToken={() => setOpen(true)} />
-      <TokenModal open={open} onClose={() => setOpen(false)} />
-    </>
-  );
-}

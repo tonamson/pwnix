@@ -12,6 +12,7 @@ import {
   setTheme,
   type Theme,
 } from '@/lib/theme';
+import {syncStoredTheme} from '@/lib/theme-sync.mjs';
 
 const NEXT_THEME: Record<Theme, Theme> = {
   light: 'dark',
@@ -64,15 +65,25 @@ export default function ThemeToggle() {
   const [theme, setThemeState] = useState<Theme>(DEFAULT_THEME);
 
   useEffect(() => {
-    const syncFromStorage = () => setThemeState(getStoredTheme());
+    const syncFromStorage = () =>
+      syncStoredTheme({
+        getStoredTheme,
+        applyTheme,
+        setThemeState,
+      });
     syncFromStorage();
 
     const onTheme = (event: Event) => {
       const detail = (event as CustomEvent<Theme>).detail;
-      setThemeState(isTheme(detail) ? detail : getStoredTheme());
+      if (isTheme(detail)) {
+        applyTheme(detail);
+        setThemeState(detail);
+      } else {
+        syncFromStorage();
+      }
     };
     const onStorage = (event: StorageEvent) => {
-      if (event.key === THEME_STORAGE_KEY) syncFromStorage();
+      if (event.key === THEME_STORAGE_KEY || event.key === null) syncFromStorage();
     };
 
     window.addEventListener(THEME_EVENT, onTheme);
