@@ -182,6 +182,8 @@ type webSearchAuditPayload struct {
 	EngagementID   string   `json:"engagement_id"`
 	Provider       string   `json:"provider"`
 	Query          string   `json:"query"`
+	Status         string   `json:"status,omitempty"`
+	Reason         string   `json:"reason,omitempty"`
 	RemovedKinds   []string `json:"removed_kinds"`
 	ResultCount    int      `json:"result_count"`
 	MaxResults     int      `json:"max_results"`
@@ -314,14 +316,25 @@ func (s *WebResearchService) WebSearch(ctx context.Context, input SearchInput) (
 	}
 	sanitized, removedKinds, err := SanitizeQuery(input.Query, *eng, rules, s.ExtraSecrets)
 	if err != nil {
+		reason := "invalid_query"
+		if errors.Is(err, ErrEmptyQuery) {
+			reason = "empty_query"
+		}
+		s.auditSearchFailure(ctx, eng.ID, "", "", removedKinds, reason, 0, input.RecencyDays)
 		return SearchOutput{}, err
 	}
 	prov, err := s.selectSearchProvider(ctx)
 	if err != nil {
+		reason := "provider_unavailable"
+		if errors.Is(err, ErrSourceDisabled) {
+			reason = "provider_disabled"
+		}
+		s.auditSearchFailure(ctx, eng.ID, sanitized, "", removedKinds, reason, 0, input.RecencyDays)
 		return SearchOutput{}, err
 	}
 	apiKey, err := s.providerAPIKey(prov)
 	if err != nil {
+		s.auditSearchFailure(ctx, eng.ID, sanitized, string(prov.Kind), removedKinds, "api_key_unavailable", 0, input.RecencyDays)
 		return SearchOutput{}, err
 	}
 	limit := s.searchLimit(input.MaxResults)
@@ -331,6 +344,7 @@ func (s *WebResearchService) WebSearch(ctx context.Context, input SearchInput) (
 	}
 	raw, err := s.executeSearch(ctx, prov, apiKey, sanitized, limit, recencyDays)
 	if err != nil {
+		s.auditSearchFailure(ctx, eng.ID, sanitized, string(prov.Kind), removedKinds, classifySearchFailure(err), limit, recencyDays)
 		return SearchOutput{}, err
 	}
 	now := s.now()
@@ -343,6 +357,7 @@ func (s *WebResearchService) WebSearch(ctx context.Context, input SearchInput) (
 		EngagementID:   eng.ID,
 		Provider:       string(prov.Kind),
 		Query:          sanitized,
+		Status:         "ok",
 		RemovedKinds:   removedKinds,
 		ResultCount:    len(results),
 		MaxResults:     limit,
@@ -359,6 +374,47 @@ func (s *WebResearchService) WebSearch(ctx context.Context, input SearchInput) (
 		Citations:      citations,
 		Stale:          false,
 	}, nil
+}
+
+func classifySearchFailure(err error) string {
+	switch {
+	case err == nil:
+		return ""
+	case errors.Is(err, context.Canceled):
+		return "canceled"
+	case errors.Is(err, context.DeadlineExceeded):
+		return "timeout"
+	case errors.Is(err, ErrBodyTooLarge):
+		return "too_large"
+	case errors.Is(err, ErrTooManyRedirects):
+		return "too_many_redirects"
+	case errors.Is(err, ErrBlocked):
+		return "blocked"
+	case errors.Is(err, ErrInvalidJSON):
+		return "invalid_json"
+	}
+	var he *HTTPError
+	if errors.As(err, &he) {
+		return fmt.Sprintf("http_%d", he.StatusCode)
+	}
+	return "request_failed"
+}
+
+func (s *WebResearchService) auditSearchFailure(ctx context.Context, engagementID, sanitizedQuery, provider string, removedKinds []string, reason string, maxResults, recencyDays int) {
+	if removedKinds == nil {
+		removedKinds = []string{}
+	}
+	_ = s.appendAudit(ctx, "web_search", webSearchAuditPayload{
+		EngagementID: engagementID,
+		Provider:     provider,
+		Query:        sanitizedQuery,
+		Status:       "denied",
+		Reason:       reason,
+		RemovedKinds: removedKinds,
+		ResultCount:  0,
+		MaxResults:   maxResults,
+		RecencyDays:  recencyDays,
+	})
 }
 
 func isSearchProviderKind(kind domain.IntelProviderKind) bool {
@@ -611,8 +667,11 @@ func (s *WebResearchService) normalizeSearchResults(raw []rawSearchResult, limit
 	citations := make([]Citation, 0, limit)
 	snippetCap := s.snippetBytes()
 	var known []string
+	var urlSecrets []string
+	urlSecrets = append(urlSecrets, s.ExtraSecrets...)
 	if apiKey != "" {
 		known = []string{apiKey}
+		urlSecrets = append(urlSecrets, apiKey)
 	}
 	for _, r := range raw {
 		if len(results) >= limit {
@@ -630,7 +689,7 @@ func (s *WebResearchService) normalizeSearchResults(raw []rawSearchResult, limit
 		if scheme != "http" && scheme != "https" {
 			continue
 		}
-		cleanURL := u.String()
+		cleanURL := RedactSecrets(u.String(), urlSecrets)
 		title := s.sanitizeInlineKnown(r.Title, maxWebTitleBytes, known)
 		snippet := s.sanitizeInlineKnown(r.Snippet, snippetCap, known)
 		published := s.sanitizeInlineKnown(r.PublishedAt, maxPublishedAtBytes, known)
@@ -664,6 +723,17 @@ func redactWebError(err error, apiKey string, known []string) error {
 	secrets := append([]string{}, known...)
 	if apiKey != "" {
 		secrets = append(secrets, apiKey, "Bearer "+apiKey, "X-SUBSCRIPTION-TOKEN: "+apiKey, "X-API-KEY: "+apiKey)
+	}
+	// Never return upstream response bodies (which may be raw/untrusted HTML):
+	// collapse HTTP status errors to a sanitized status/URL error.
+	var he *HTTPError
+	if errors.As(err, &he) {
+		safeURL := RedactSecrets(he.URL, secrets)
+		return &HTTPError{
+			StatusCode: he.StatusCode,
+			RetryAfter: he.RetryAfter,
+			URL:        safeURL,
+		}
 	}
 	msg := RedactSecrets(err.Error(), secrets)
 	if msg == err.Error() {
@@ -735,7 +805,7 @@ func (s *WebResearchService) WebFetch(ctx context.Context, input FetchInput) (Fe
 	rawInputURL := strings.TrimSpace(input.URL)
 	deny := func(reason string, err error) (FetchOutput, error) {
 		s.auditFetchDenied(ctx, eng.ID, rawInputURL, reason)
-		return FetchOutput{}, err
+		return FetchOutput{}, s.sanitizeWebFetchError(err)
 	}
 	if rawInputURL == "" {
 		return deny("empty_url", fmt.Errorf("%w: missing url", ErrBlocked))
@@ -780,7 +850,7 @@ func (s *WebResearchService) WebFetch(ctx context.Context, input FetchInput) (Fe
 	})
 	if ferr != nil {
 		s.auditFetchDenied(ctx, eng.ID, rawInputURL, fetchDenialReason(ferr))
-		return FetchOutput{}, sanitizeWebFetchError(ferr)
+		return FetchOutput{}, s.sanitizeWebFetchError(ferr)
 	}
 
 	now := s.now()
@@ -805,7 +875,7 @@ func (s *WebResearchService) WebFetch(ctx context.Context, input FetchInput) (Fe
 	}
 	payload := webFetchAuditPayload{
 		EngagementID:   eng.ID,
-		URL:            sanitizeURLForAudit(fetchURL),
+		URL:            s.sanitizeURLForAudit(fetchURL),
 		Status:         "ok",
 		RemovedKinds:   removedKinds,
 		ArtifactID:     art.ID,
@@ -921,7 +991,7 @@ func fetchDenialReason(err error) string {
 	return "request_failed"
 }
 
-func sanitizeWebFetchError(err error) error {
+func (s *WebResearchService) sanitizeWebFetchError(err error) error {
 	if err == nil {
 		return nil
 	}
@@ -932,7 +1002,11 @@ func sanitizeWebFetchError(err error) error {
 		return context.DeadlineExceeded
 	}
 	if errors.Is(err, ErrBlocked) || errors.Is(err, ErrBodyTooLarge) || errors.Is(err, ErrTooManyRedirects) {
-		msg := RedactSecrets(err.Error(), nil)
+		var known []string
+		if s != nil {
+			known = s.ExtraSecrets
+		}
+		msg := RedactSecrets(err.Error(), known)
 		if msg == err.Error() {
 			return err
 		}
@@ -986,18 +1060,22 @@ func extractTitleAndText(raw []byte) (string, string) {
 func (s *WebResearchService) auditFetchDenied(ctx context.Context, engagementID, rawURL, reason string) {
 	_ = s.appendAudit(ctx, "web_fetch", webFetchAuditPayload{
 		EngagementID: engagementID,
-		URL:          sanitizeURLForAudit(rawURL),
+		URL:          s.sanitizeURLForAudit(rawURL),
 		Status:       "denied",
 		Reason:       reason,
 		RemovedKinds: []string{},
 	})
 }
 
-func sanitizeURLForAudit(raw string) string {
+func (s *WebResearchService) sanitizeURLForAudit(raw string) string {
+	var known []string
+	if s != nil {
+		known = s.ExtraSecrets
+	}
 	raw = strings.TrimSpace(raw)
 	u, err := url.Parse(raw)
 	if err != nil || u.Scheme == "" || u.Host == "" {
-		return RedactSecrets(raw, nil)
+		return RedactSecrets(raw, known)
 	}
 	clean := *u
 	clean.User = nil
@@ -1013,7 +1091,7 @@ func sanitizeURLForAudit(raw string) string {
 		}
 	}
 	clean.RawQuery = q.Encode()
-	return RedactSecrets(clean.String(), nil)
+	return RedactSecrets(clean.String(), known)
 }
 
 func (s *WebResearchService) appendAudit(ctx context.Context, kind string, payload any) error {

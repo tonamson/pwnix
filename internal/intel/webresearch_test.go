@@ -481,6 +481,8 @@ func TestWebSearchErrorsSanitizedAndNoProviderCall(t *testing.T) {
 		var he *HTTPError
 		require.True(t, errors.As(err, &he))
 		require.Equal(t, http.StatusInternalServerError, he.StatusCode)
+		require.Empty(t, he.Body)
+		require.NotContains(t, err.Error(), "upstream failed")
 	})
 }
 
@@ -793,6 +795,256 @@ func TestWebFetchSizeCapEnforced(t *testing.T) {
 	events := env.events()
 	require.NotEmpty(t, events)
 	require.Contains(t, events[len(events)-1].PayloadJSON, `"reason":"too_large"`)
+}
+
+func TestWebSearchHTTPErrorHTMLBodySanitizedAndAudited(t *testing.T) {
+	now := time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC)
+	const htmlBody = `<html><body><h1>secret-html-error-page</h1><script>evil()</script></body></html>`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = w.Write([]byte(htmlBody))
+	}))
+	defer srv.Close()
+	env := newWebTestEnv(t, now)
+	const key = "tavily-secret-key-html"
+	env.createProvider("prov-html-error", domain.IntelProviderSearchTavily, srv.URL, key, true)
+
+	_, err := env.svc.WebSearch(env.ctx, SearchInput{
+		EngagementID: webTestEngagementID,
+		Query:        "CVE-2024-1234 https://target.example.com password=hunter2",
+	})
+	require.Error(t, err)
+	for _, forbidden := range []string{"secret-html-error-page", "<html", "<script", htmlBody, "hunter2", "target.example.com", key} {
+		require.NotContains(t, err.Error(), forbidden)
+	}
+	var he *HTTPError
+	require.True(t, errors.As(err, &he))
+	require.Equal(t, http.StatusServiceUnavailable, he.StatusCode)
+	require.Empty(t, he.Body)
+
+	// Denied search attempts are audited with sanitized query/reason only.
+	events := env.events()
+	var denied *domain.Event
+	for i := range events {
+		if events[i].Kind == "web_search" {
+			var p map[string]any
+			require.NoError(t, json.Unmarshal([]byte(events[i].PayloadJSON), &p))
+			if p["status"] == "denied" {
+				denied = &events[i]
+				break
+			}
+		}
+	}
+	require.NotNil(t, denied)
+	for _, forbidden := range []string{"secret-html-error-page", "<html", "hunter2", "target.example.com", key} {
+		require.NotContains(t, denied.PayloadJSON, forbidden)
+	}
+	var payload map[string]any
+	require.NoError(t, json.Unmarshal([]byte(denied.PayloadJSON), &payload))
+	require.Equal(t, "denied", payload["status"])
+	require.Equal(t, "CVE-2024-1234", payload["query"])
+	require.Equal(t, "http_503", payload["reason"])
+	require.Equal(t, "search:tavily", payload["provider"])
+	kinds, ok := payload["removed_kinds"].([]any)
+	require.True(t, ok)
+	require.NotEmpty(t, kinds)
+}
+
+func TestWebSearchDeniedAuditOnEmptySanitizedQuery(t *testing.T) {
+	now := time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC)
+	var calls int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&calls, 1)
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	defer srv.Close()
+	env := newWebTestEnv(t, now)
+	env.createProvider("prov-empty-audit", domain.IntelProviderSearchBrave, srv.URL, "key-empty-audit", true)
+	_, err := env.svc.WebSearch(env.ctx, SearchInput{
+		EngagementID: webTestEngagementID,
+		Query:        "https://target.example.com password=hunter2",
+	})
+	require.ErrorIs(t, err, ErrEmptyQuery)
+	require.Equal(t, int32(0), atomic.LoadInt32(&calls))
+	events := env.events()
+	var found bool
+	for _, ev := range events {
+		if ev.Kind != "web_search" {
+			continue
+		}
+		found = true
+		for _, forbidden := range []string{"target.example.com", "hunter2", "password", "key-empty-audit"} {
+			require.NotContains(t, ev.PayloadJSON, forbidden)
+		}
+		var payload map[string]any
+		require.NoError(t, json.Unmarshal([]byte(ev.PayloadJSON), &payload))
+		require.Equal(t, "denied", payload["status"])
+		require.Equal(t, "empty_query", payload["reason"])
+		require.Equal(t, "", payload["query"])
+		require.NotEmpty(t, payload["removed_kinds"])
+	}
+	require.True(t, found)
+}
+
+func TestWebSearchRedactsResultURLsBeforeReturnAndHash(t *testing.T) {
+	now := time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC)
+	const key = "brave-url-redact-key"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"web":{"results":[{"title":"Advisory","url":"https://github.com/advisories/GHSA-9999?token=URLSECRET&api_key=APILEAK&k=` + key + `","description":"ok"}]}}`))
+	}))
+	defer srv.Close()
+	env := newWebTestEnv(t, now)
+	env.svc.ExtraSecrets = []string{"URLSECRET"}
+	env.createProvider("prov-url-redact", domain.IntelProviderSearchBrave, srv.URL, key, true)
+	out, err := env.svc.WebSearch(env.ctx, SearchInput{
+		EngagementID: webTestEngagementID,
+		Query:        "CVE-2024-1234 apache 2.4.49",
+	})
+	require.NoError(t, err)
+	require.Len(t, out.Results, 1)
+	require.Len(t, out.Citations, 1)
+	for _, secret := range []string{"URLSECRET", "APILEAK", key} {
+		require.NotContains(t, out.Results[0].URL, secret)
+		require.NotContains(t, out.Citations[0].URL, secret)
+	}
+	require.Equal(t, out.Results[0].URL, out.Citations[0].URL)
+	require.Equal(t, sha256HexString(out.Results[0].URL), out.Citations[0].SHA256)
+	require.Contains(t, out.Results[0].URL, "[REDACTED]")
+	events := env.events()
+	require.NotEmpty(t, events)
+	for _, ev := range events {
+		for _, secret := range []string{"URLSECRET", "APILEAK", key} {
+			require.NotContains(t, ev.PayloadJSON, secret)
+		}
+	}
+}
+
+func TestWebResearchRejectsUnauthorizedAndExpiredEngagements(t *testing.T) {
+	now := time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC)
+	var calls int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&calls, 1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(searchFixture(domain.IntelProviderSearchBrave, 1, ""))
+	}))
+	defer srv.Close()
+	env := newWebTestEnv(t, now)
+	env.createProvider("prov-auth", domain.IntelProviderSearchBrave, srv.URL, "key-auth-check", true)
+	env.svc.Allowlist = []string{"127.0.0.1"}
+
+	engagements := []domain.Engagement{
+		{ID: "eng-draft", Name: "Draft", Status: domain.EngagementDraft, CreatedAt: now, UpdatedAt: now},
+		{ID: "eng-expired", Name: "Expired", Status: domain.EngagementActive,
+			ValidFrom: now.Add(-48 * time.Hour), ValidTo: now.Add(-time.Hour), CreatedAt: now, UpdatedAt: now},
+		{ID: "eng-future", Name: "Future", Status: domain.EngagementActive,
+			ValidFrom: now.Add(time.Hour), CreatedAt: now, UpdatedAt: now},
+	}
+	for _, e := range engagements {
+		require.NoError(t, env.base.st.CreateEngagement(env.ctx, e))
+		_, err := env.svc.WebSearch(env.ctx, SearchInput{EngagementID: e.ID, Query: "CVE-2024-1234 nginx"})
+		require.Error(t, err, e.ID)
+		require.Contains(t, err.Error(), "not authorized", e.ID)
+		_, err = env.svc.WebFetch(env.ctx, FetchInput{EngagementID: e.ID, URL: srv.URL + "/advisory"})
+		require.Error(t, err, e.ID)
+		require.Contains(t, err.Error(), "not authorized", e.ID)
+	}
+	_, err := env.svc.WebSearch(env.ctx, SearchInput{EngagementID: "eng-missing", Query: "CVE-2024-1234 nginx"})
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "not found")
+	require.Equal(t, int32(0), atomic.LoadInt32(&calls))
+}
+
+type testRedactor struct {
+	called bool
+	from   string
+	to     string
+}
+
+func (r *testRedactor) RedactString(s string) string {
+	r.called = true
+	return strings.ReplaceAll(s, r.from, r.to)
+}
+
+func (r *testRedactor) RedactBytes(b []byte) []byte {
+	r.called = true
+	return []byte(strings.ReplaceAll(string(b), r.from, r.to))
+}
+
+func TestWebResearchRedactorHook(t *testing.T) {
+	now := time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC)
+
+	t.Run("web_fetch", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = w.Write([]byte("<html><head><title>CUSTOMTOKEN Title</title></head><body>CUSTOMTOKEN body</body></html>"))
+		}))
+		defer srv.Close()
+		env := newWebTestEnv(t, now)
+		env.svc.Allowlist = []string{"127.0.0.1"}
+		red := &testRedactor{from: "CUSTOMTOKEN", to: "[CUSTOM-REDACTED]"}
+		env.svc.Redactor = red
+		out, err := env.svc.WebFetch(env.ctx, FetchInput{EngagementID: webTestEngagementID, URL: srv.URL + "/hook"})
+		require.NoError(t, err)
+		require.True(t, red.called)
+		require.NotContains(t, out.Title, "CUSTOMTOKEN")
+		require.Contains(t, out.Title, "[CUSTOM-REDACTED]")
+		require.NotContains(t, out.Snippet, "CUSTOMTOKEN")
+		require.Contains(t, out.Snippet, "[CUSTOM-REDACTED]")
+	})
+
+	t.Run("web_search", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"web":{"results":[{"title":"CUSTOMTOKEN title","url":"https://github.com/advisories/GHSA-1","description":"CUSTOMTOKEN snippet"}]}}`))
+		}))
+		defer srv.Close()
+		env := newWebTestEnv(t, now)
+		env.createProvider("prov-redactor", domain.IntelProviderSearchBrave, srv.URL, "key-redactor", true)
+		red := &testRedactor{from: "CUSTOMTOKEN", to: "[CUSTOM-REDACTED]"}
+		env.svc.Redactor = red
+		out, err := env.svc.WebSearch(env.ctx, SearchInput{
+			EngagementID: webTestEngagementID,
+			Query:        "CVE-2024-1234 apache 2.4.49",
+		})
+		require.NoError(t, err)
+		require.True(t, red.called)
+		require.Len(t, out.Results, 1)
+		require.NotContains(t, out.Results[0].Title, "CUSTOMTOKEN")
+		require.Contains(t, out.Results[0].Title, "[CUSTOM-REDACTED]")
+		require.NotContains(t, out.Results[0].Snippet, "CUSTOMTOKEN")
+		require.Contains(t, out.Results[0].Snippet, "[CUSTOM-REDACTED]")
+	})
+}
+
+func TestWebFetchExtraSecretsRedactionInErrorsAndAudit(t *testing.T) {
+	now := time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC)
+
+	t.Run("denied audit url", func(t *testing.T) {
+		env := newWebTestEnv(t, now)
+		env.svc.Allowlist = []string{"allowed.example.com"}
+		env.svc.ExtraSecrets = []string{"customsecretvalue"}
+		_, err := env.svc.WebFetch(env.ctx, FetchInput{
+			EngagementID: webTestEngagementID,
+			URL:          "http://127.0.0.1:1/page?x=customsecretvalue",
+		})
+		require.ErrorIs(t, err, ErrBlocked)
+		require.NotContains(t, err.Error(), "customsecretvalue")
+		events := env.events()
+		require.NotEmpty(t, events)
+		require.NotContains(t, events[len(events)-1].PayloadJSON, "customsecretvalue")
+	})
+
+	t.Run("client error message", func(t *testing.T) {
+		env := newWebTestEnv(t, now)
+		env.svc.Allowlist = []string{"169.254.169.254"}
+		env.svc.ExtraSecrets = []string{"169.254.169.254"}
+		_, err := env.svc.WebFetch(env.ctx, FetchInput{
+			EngagementID: webTestEngagementID,
+			URL:          "http://169.254.169.254/latest/meta-data",
+		})
+		require.ErrorIs(t, err, ErrBlocked)
+		require.NotContains(t, err.Error(), "169.254.169.254")
+	})
 }
 
 func TestWebFetchAuditRedactsSensitiveQueryParams(t *testing.T) {

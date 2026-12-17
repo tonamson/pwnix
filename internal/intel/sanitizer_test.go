@@ -148,6 +148,114 @@ func TestRedactSecretsBuiltInPatterns(t *testing.T) {
 	require.Contains(t, out, "[REDACTED]")
 	require.Contains(t, out, "CVE-2024-1234")
 	require.Contains(t, out, "2.4.49")
+
+	quoted := `{"password":"json-one"} "api_key":"json-two" ` +
+		`"Authorization":"Basic dXNlcjpwYXNz" cookie=sessionid cookies=choc`
+	outQuoted := RedactSecrets(quoted, nil)
+	for _, secret := range []string{"json-one", "json-two", "dXNlcjpwYXNz", "sessionid", "choc"} {
+		require.NotContains(t, outQuoted, secret)
+	}
+	require.Contains(t, outQuoted, "[REDACTED]")
+}
+
+func TestSanitizeQueryEmbeddedAndEncodedTargetIdentifiers(t *testing.T) {
+	eng := domain.Engagement{ID: "eng-embedded"}
+	rules := []domain.ScopeRule{
+		scopeRule(domain.ScopeDomain, "example.com"),
+		scopeRule(domain.ScopeWildcard, "*.wild.example"),
+		scopeRule(domain.ScopeIP, "2001:db8::1"),
+		scopeRule(domain.ScopeCIDR, "10.10.0.0/24"),
+	}
+	wantQuery := "CVE-2024-1234 apache 2.4.49"
+	targetVariants := []string{
+		"site:target.example.com",
+		"host=target.example.com",
+		"domain=target.example.com",
+		"url=target.example.com",
+		"url=https://target.example.com/x",
+		"//target.example.com",
+		"/target.example.com",
+		"target.example.com:",
+		"target.example.com:8443",
+		"target.example.com/path",
+		"target%2Eexample%2Ecom",
+		"target%252Eexample%252Ecom",
+		"https%3A%2F%2Ftarget.example.com%2Fpath",
+		"foo%40target.example.com",
+		"api.wild.example",
+		"*.wild.example",
+		"[2001:db8::1]:8080",
+		"2001:db8::1",
+		"10.10.0.5",
+		"0x0a.0x0a.0x0.0x5",
+		"012.012.0.5",
+		"10.10.5",
+		"host=10.10.0.5",
+		"site:target.example.com,",
+	}
+	for _, variant := range targetVariants {
+		query := variant + " " + wantQuery
+		sanitized, kinds, err := SanitizeQuery(query, eng, rules, nil)
+		require.NoError(t, err, "variant %q", variant)
+		require.Equal(t, wantQuery, sanitized, "variant %q", variant)
+		require.Contains(t, kinds, "target", "variant %q kinds %v", variant, kinds)
+	}
+	ipVariants := []string{
+		"0x7f.0.0.1",
+		"0177.0.0.1",
+		"127.1",
+		"2130706433",
+		"0x7f000001",
+		"169.254.169.254",
+		"2852039166",
+		"127.0.0.1:8080",
+		"[::1]:8080",
+	}
+	for _, variant := range ipVariants {
+		query := variant + " " + wantQuery
+		sanitized, kinds, err := SanitizeQuery(query, eng, rules, nil)
+		require.NoError(t, err, "variant %q", variant)
+		require.Equal(t, wantQuery, sanitized, "variant %q", variant)
+		require.Contains(t, kinds, "ip", "variant %q kinds %v", variant, kinds)
+	}
+}
+
+func TestSanitizeQueryQuotedJSONAndCookieKV(t *testing.T) {
+	eng := domain.Engagement{}
+	query := `CVE-2024-1234 apache 2.4.49 {"password":"x-one"} "api_key":"x-two" ` +
+		`"Authorization":"Basic dXNlcjpwYXNz" cookie=sessionid cookies=choc apikey: "quoted two"`
+	sanitized, kinds, err := SanitizeQuery(query, eng, nil, nil)
+	require.NoError(t, err)
+	require.Equal(t, "CVE-2024-1234 apache 2.4.49", sanitized)
+	require.Contains(t, kinds, "credential")
+	for _, leaked := range []string{"x-one", "x-two", "dXNlcjpwYXNz", "sessionid", "choc", "quoted two"} {
+		require.NotContains(t, sanitized, leaked)
+	}
+}
+
+func TestSanitizeQueryPreservesDottedProductsAndVersions(t *testing.T) {
+	eng := domain.Engagement{}
+	query := "CVE-2024-1234 node.js vue.js next.js asp.net 1.2.rc 1.2.43 apache 2.4.49"
+	sanitized, kinds, err := SanitizeQuery(query, eng, nil, nil)
+	require.NoError(t, err)
+	require.Equal(t, query, sanitized)
+	require.Empty(t, kinds)
+
+	// Unknown-TLD target scope domains are still stripped explicitly.
+	rules := []domain.ScopeRule{scopeRule(domain.ScopeDomain, "target.corp-internal")}
+	sanitized, kinds, err = SanitizeQuery("target.corp-internal CVE-2024-1234", eng, rules, nil)
+	require.NoError(t, err)
+	require.Equal(t, "CVE-2024-1234", sanitized)
+	require.Contains(t, kinds, "target")
+	require.Contains(t, kinds, "hostname")
+
+	// Generic URLs and emails are stripped regardless of TLD.
+	sanitized, kinds, err = SanitizeQuery(
+		"apache 2.4.49 https://foo.unknowntld/x user@foo.unknowntld", eng, nil, nil)
+	require.NoError(t, err)
+	require.Equal(t, "apache 2.4.49", sanitized)
+	require.Contains(t, kinds, "url")
+	require.Contains(t, kinds, "email")
 }
 
 func TestSanitizeQueryDeterministicKindsOrderAndCase(t *testing.T) {
