@@ -7,6 +7,10 @@ export type DateTimeInput = string | number | Date | null | undefined;
 
 function toDate(value: DateTimeInput): Date | null {
   if (value === null || value === undefined || value === '') return null;
+  if (typeof value === 'string' && value.trim().startsWith('0001-01-01')) {
+    // Go zero time represents an unset timestamp in API responses.
+    return null;
+  }
   const date = value instanceof Date ? value : new Date(value);
   return Number.isNaN(date.getTime()) ? null : date;
 }
@@ -26,6 +30,14 @@ export function formatDateTime(
   } catch {
     return date.toISOString();
   }
+}
+
+export function formatDateTimeUTC(value: DateTimeInput, locale?: string): string {
+  return formatDateTime(value, {locale, timeZone: 'UTC'});
+}
+
+export function formatDateTimeLocal(value: DateTimeInput, locale?: string): string {
+  return formatDateTime(value, {locale});
 }
 
 export function formatDate(
@@ -103,6 +115,7 @@ export function statusTone(status: string | null | undefined): Tone {
     case 'approved':
     case 'completed':
     case 'complete':
+    case 'done':
     case 'succeeded':
     case 'success':
     case 'healthy':
@@ -115,8 +128,11 @@ export function statusTone(status: string | null | undefined): Tone {
     case 'pending':
     case 'draft':
     case 'paused':
+    case 'pausing':
+    case 'stopping':
     case 'queued':
     case 'waiting':
+    case 'waiting_approval':
     case 'expired':
     case 'warning':
     case 'medium':
@@ -132,6 +148,8 @@ export function statusTone(status: string | null | undefined): Tone {
     case 'unhealthy':
     case 'offline':
     case 'blocked':
+    case 'critical':
+    case 'high':
       return 'danger';
     case 'running':
     case 'in_progress':
@@ -140,6 +158,8 @@ export function statusTone(status: string | null | undefined): Tone {
     case 'new':
     case 'low':
     case 'info':
+    case 'ready':
+    case 'open':
       return 'info';
     default:
       return 'neutral';

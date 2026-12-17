@@ -268,7 +268,7 @@ export default function SupervisorChat({engagementId}: SupervisorChatProps) {
     const threadId = thread.id;
     let cancelled = false;
     let timer: ReturnType<typeof setTimeout> | null = null;
-    const cleanup = subscribeSSE(apiPaths.supervisorThreadEvents(threadId), {
+    const subscription = subscribeSSE(apiPaths.supervisorThreadEvents(threadId), {
       onEvent: () => {
         if (cancelled) return;
         if (timer) clearTimeout(timer);
@@ -297,7 +297,7 @@ export default function SupervisorChat({engagementId}: SupervisorChatProps) {
     return () => {
       cancelled = true;
       if (timer) clearTimeout(timer);
-      cleanup();
+      subscription.close();
     };
   }, [thread?.id, engagementId, token, ready]);
 

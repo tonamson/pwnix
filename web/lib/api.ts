@@ -1,36 +1,46 @@
 import {getToken, setToken} from '@/lib/token';
-import type {Approval, CaseItem, ReportResponse, Run} from '@/lib/types';
+import {apiPaths} from '@/lib/apiPaths.mjs';
+import type {LogEventsQuery, UsageStatsQuery} from '@/lib/apiPaths.mjs';
+import type {
+  Approval,
+  Artifact,
+  CaseItem,
+  Engagement,
+  EngagementInput,
+  GraphSnapshot,
+  Health,
+  ListResponse,
+  LogEventsResponse,
+  Node,
+  NodeEdge,
+  Policy,
+  PolicyInput,
+  PostSupervisorMessageResponse,
+  ProviderInput,
+  ProviderProfile,
+  ProviderTestResponse,
+  RateLimitRule,
+  RateLimitRuleInput,
+  RateLimitSettings,
+  RateLimitSettingsInput,
+  ReportResponse,
+  Run,
+  RunCreateInput,
+  RunGraph,
+  ScopeRule,
+  ScopeRuleInput,
+  SupervisorMessage,
+  SupervisorThread,
+  Tool,
+  UsageStats,
+} from '@/lib/types';
 
 export {getToken, setToken};
+export {apiPaths};
+export type {LogEventsQuery, UsageStatsQuery};
+export type UsageStatsParams = UsageStatsQuery;
 
 export const API_BASE = process.env.NEXT_PUBLIC_API_BASE ?? '';
-
-// Centralized API route builders for the M3 endpoints so components never
-// hand-assemble paths or forget to encode identifiers.
-export const apiPaths = {
-  engagements: () => '/api/v1/engagements',
-  engagement: (id: string) => `/api/v1/engagements/${encodeURIComponent(id)}`,
-  engagementThreads: (id: string) => `/api/v1/engagements/${encodeURIComponent(id)}/threads`,
-  supervisorThreads: () => '/api/v1/supervisor/threads',
-  supervisorThreadMessages: (id: string) =>
-    `/api/v1/supervisor/threads/${encodeURIComponent(id)}/messages`,
-  supervisorThreadEvents: (id: string) =>
-    `/api/v1/supervisor/threads/${encodeURIComponent(id)}/events`,
-  runsForEngagement: (engagementId: string) =>
-    `/api/v1/runs?engagement_id=${encodeURIComponent(engagementId)}`,
-  run: (id: string) => `/api/v1/runs/${encodeURIComponent(id)}`,
-  runAction: (id: string, action: 'pause' | 'resume' | 'stop') =>
-    `/api/v1/runs/${encodeURIComponent(id)}/${action}`,
-  runNodes: (id: string) => `/api/v1/runs/${encodeURIComponent(id)}/nodes`,
-  runEdges: (id: string) => `/api/v1/runs/${encodeURIComponent(id)}/edges`,
-  runCaseItems: (id: string) => `/api/v1/runs/${encodeURIComponent(id)}/case-items`,
-  runGraphSnapshots: (id: string) => `/api/v1/runs/${encodeURIComponent(id)}/graph-snapshots`,
-  runReport: (id: string) => `/api/v1/runs/${encodeURIComponent(id)}/report`,
-  runEvents: (id: string) => `/api/v1/runs/${encodeURIComponent(id)}/events`,
-  approvals: (status: string) => `/api/v1/approvals?status=${encodeURIComponent(status)}`,
-  approvalDecision: (id: string, action: 'approve' | 'deny') =>
-    `/api/v1/approvals/${encodeURIComponent(id)}/${action}`,
-} as const;
 
 export class ApiError extends Error {
   status: number;
@@ -44,6 +54,51 @@ export class ApiError extends Error {
   }
 }
 
+export type ApiRequestOptions = {
+  signal?: AbortSignal;
+};
+
+function errorFallbackMessage(status: number): string {
+  return status === 401
+    ? 'Unauthorized: invalid or missing token'
+    : `Request failed with status ${status}`;
+}
+
+function parseErrorEnvelope(status: number, text: string): ApiError {
+  let code = '';
+  let message = errorFallbackMessage(status);
+  if (text.trim() !== '') {
+    try {
+      const body = JSON.parse(text) as unknown;
+      if (body !== null && typeof body === 'object') {
+        const error = (body as {error?: unknown}).error;
+        if (error !== null && typeof error === 'object') {
+          const record = error as {code?: unknown; message?: unknown};
+          if (typeof record.message === 'string' && record.message.trim() !== '') {
+            message = record.message;
+          }
+          if (typeof record.code === 'string') {
+            code = record.code;
+          }
+        }
+      }
+    } catch {
+      // Keep the status-based fallback when the error body is not JSON.
+    }
+  }
+  return new ApiError(status, code, message);
+}
+
+async function throwResponseError(response: Response): Promise<never> {
+  let text = '';
+  try {
+    text = await response.text();
+  } catch {
+    // Ignore unreadable error bodies and use the fallback message.
+  }
+  throw parseErrorEnvelope(response.status, text);
+}
+
 export async function apiFetch<T = unknown>(path: string, init: RequestInit = {}): Promise<T> {
   const token = getToken();
   const headers = new Headers(init.headers);
@@ -55,45 +110,268 @@ export async function apiFetch<T = unknown>(path: string, init: RequestInit = {}
   }
   const response = await fetch(`${API_BASE}${path}`, {...init, headers});
   if (!response.ok) {
-    let code = '';
-    let message =
-      response.status === 401
-        ? 'Unauthorized: invalid or missing token'
-        : `Request failed with status ${response.status}`;
-    try {
-      const body = (await response.json()) as {error?: {code?: string; message?: string}};
-      if (typeof body?.error?.message === 'string' && body.error.message.trim() !== '') {
-        message = body.error.message;
-      }
-      if (typeof body?.error?.code === 'string') {
-        code = body.error.code;
-      }
-    } catch {
-      // Keep the fallback message when the error body is not JSON.
-    }
-    throw new ApiError(response.status, code, message);
+    await throwResponseError(response);
   }
-  if (response.status === 204) {
+  if (response.status === 204 || response.status === 205) {
     return null as T;
   }
-  return (await response.json()) as T;
+  const text = await response.text();
+  if (text.trim() === '') {
+    return null as T;
+  }
+  try {
+    return JSON.parse(text) as T;
+  } catch {
+    throw new ApiError(response.status, 'invalid_response', 'Server returned invalid JSON');
+  }
 }
 
-export async function listApprovals(status = 'pending'): Promise<Approval[]> {
-  const body = await apiFetch<{data: Approval[]}>(apiPaths.approvals(status));
-  return body.data ?? [];
+function jsonInit(method: string, body?: unknown, options: ApiRequestOptions = {}): RequestInit {
+  const init: RequestInit = {method, signal: options.signal};
+  if (body !== undefined) {
+    init.body = JSON.stringify(body);
+  }
+  return init;
 }
 
-export async function listRunsByEngagement(engagementId: string): Promise<Run[]> {
-  const body = await apiFetch<{data: Run[]}>(apiPaths.runsForEngagement(engagementId));
-  return body.data ?? [];
+async function apiList<T>(path: string, options: ApiRequestOptions = {}): Promise<T[]> {
+  const body = await apiFetch<ListResponse<T>>(path, {signal: options.signal});
+  return Array.isArray(body?.data) ? body.data : [];
+}
+
+// ---------------------------------------------------------------------------
+// Health
+// ---------------------------------------------------------------------------
+
+export async function getHealth(options: ApiRequestOptions = {}): Promise<Health> {
+  return apiFetch<Health>(apiPaths.health(), {signal: options.signal});
+}
+
+// ---------------------------------------------------------------------------
+// Providers
+// ---------------------------------------------------------------------------
+
+export function listProviders(options: ApiRequestOptions = {}): Promise<ProviderProfile[]> {
+  return apiList<ProviderProfile>(apiPaths.providers(), options);
+}
+
+export function getProvider(id: string, options: ApiRequestOptions = {}): Promise<ProviderProfile> {
+  return apiFetch<ProviderProfile>(apiPaths.provider(id), {signal: options.signal});
+}
+
+export function createProvider(input: ProviderInput): Promise<ProviderProfile> {
+  return apiFetch<ProviderProfile>(apiPaths.providers(), jsonInit('POST', input));
+}
+
+export function updateProvider(id: string, input: ProviderInput): Promise<ProviderProfile> {
+  return apiFetch<ProviderProfile>(apiPaths.provider(id), jsonInit('PUT', input));
+}
+
+export async function deleteProvider(id: string): Promise<void> {
+  await apiFetch<null>(apiPaths.provider(id), {method: 'DELETE'});
+}
+
+export function testProvider(id: string): Promise<ProviderTestResponse> {
+  return apiFetch<ProviderTestResponse>(apiPaths.providerTest(id), {method: 'POST'});
+}
+
+// ---------------------------------------------------------------------------
+// Engagements, scope rules, policy
+// ---------------------------------------------------------------------------
+
+export function listEngagements(options: ApiRequestOptions = {}): Promise<Engagement[]> {
+  return apiList<Engagement>(apiPaths.engagements(), options);
+}
+
+export function getEngagement(id: string, options: ApiRequestOptions = {}): Promise<Engagement> {
+  return apiFetch<Engagement>(apiPaths.engagement(id), {signal: options.signal});
+}
+
+export function createEngagement(input: EngagementInput): Promise<Engagement> {
+  return apiFetch<Engagement>(apiPaths.engagements(), jsonInit('POST', input));
+}
+
+export function updateEngagement(id: string, input: EngagementInput): Promise<Engagement> {
+  return apiFetch<Engagement>(apiPaths.engagement(id), jsonInit('PUT', input));
+}
+
+export async function deleteEngagement(id: string): Promise<void> {
+  await apiFetch<null>(apiPaths.engagement(id), {method: 'DELETE'});
+}
+
+export function activateEngagement(id: string): Promise<Engagement> {
+  return apiFetch<Engagement>(apiPaths.engagementActivate(id), {method: 'POST'});
+}
+
+export function archiveEngagement(id: string): Promise<Engagement> {
+  return apiFetch<Engagement>(apiPaths.engagementArchive(id), {method: 'POST'});
+}
+
+export function listScopeRules(
+  engagementId: string,
+  options: ApiRequestOptions = {},
+): Promise<ScopeRule[]> {
+  return apiList<ScopeRule>(apiPaths.engagementScopeRules(engagementId), options);
+}
+
+export function createScopeRule(engagementId: string, input: ScopeRuleInput): Promise<ScopeRule> {
+  return apiFetch<ScopeRule>(apiPaths.engagementScopeRules(engagementId), jsonInit('POST', input));
+}
+
+export async function deleteScopeRule(engagementId: string, ruleId: string): Promise<void> {
+  await apiFetch<null>(apiPaths.engagementScopeRule(engagementId, ruleId), {method: 'DELETE'});
+}
+
+export function getPolicy(
+  engagementId: string,
+  options: ApiRequestOptions = {},
+): Promise<Policy> {
+  return apiFetch<Policy>(apiPaths.engagementPolicy(engagementId), {signal: options.signal});
+}
+
+export function updatePolicy(engagementId: string, input: PolicyInput): Promise<Policy> {
+  return apiFetch<Policy>(apiPaths.engagementPolicy(engagementId), jsonInit('PUT', input));
+}
+
+// ---------------------------------------------------------------------------
+// Supervisor threads and messages
+// ---------------------------------------------------------------------------
+
+export function listSupervisorThreads(
+  engagementId: string,
+  options: ApiRequestOptions = {},
+): Promise<SupervisorThread[]> {
+  return apiList<SupervisorThread>(apiPaths.engagementThreads(engagementId), options);
+}
+
+export function createEngagementThread(
+  engagementId: string,
+  title?: string,
+): Promise<SupervisorThread> {
+  return apiFetch<SupervisorThread>(
+    apiPaths.engagementThreads(engagementId),
+    jsonInit('POST', title === undefined ? {} : {title}),
+  );
+}
+
+export function createSupervisorThread(input: {
+  engagement_id: string;
+  title?: string;
+}): Promise<SupervisorThread> {
+  return apiFetch<SupervisorThread>(
+    apiPaths.supervisorThreads(),
+    jsonInit('POST', {engagement_id: input.engagement_id, title: input.title ?? ''}),
+  );
+}
+
+export function listSupervisorMessages(
+  threadId: string,
+  options: ApiRequestOptions = {},
+): Promise<SupervisorMessage[]> {
+  return apiList<SupervisorMessage>(apiPaths.supervisorThreadMessages(threadId), options);
+}
+
+export function postSupervisorMessage(
+  threadId: string,
+  content: string | {text: string},
+): Promise<PostSupervisorMessageResponse> {
+  const payload = typeof content === 'string' ? {text: content} : content;
+  return apiFetch<PostSupervisorMessageResponse>(
+    apiPaths.supervisorThreadMessages(threadId),
+    jsonInit('POST', {content: payload}),
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Runs, graph, nodes, cases, report
+// ---------------------------------------------------------------------------
+
+export function createRun(engagementId: string, input: RunCreateInput): Promise<Run> {
+  return apiFetch<Run>(apiPaths.engagementRuns(engagementId), jsonInit('POST', input));
+}
+
+export async function listRunsByEngagement(
+  engagementId: string,
+  options: ApiRequestOptions = {},
+): Promise<Run[]> {
+  return apiList<Run>(apiPaths.runsForEngagement(engagementId), options);
+}
+
+export function getRun(runId: string, options: ApiRequestOptions = {}): Promise<Run> {
+  return apiFetch<Run>(apiPaths.run(runId), {signal: options.signal});
+}
+
+export function runAction(runId: string, action: 'pause' | 'resume' | 'stop'): Promise<Run> {
+  return apiFetch<Run>(apiPaths.runAction(runId, action), {method: 'POST'});
+}
+
+export function pauseRun(runId: string): Promise<Run> {
+  return runAction(runId, 'pause');
+}
+
+export function resumeRun(runId: string): Promise<Run> {
+  return runAction(runId, 'resume');
+}
+
+export function stopRun(runId: string): Promise<Run> {
+  return runAction(runId, 'stop');
+}
+
+export function listRunNodes(runId: string, options: ApiRequestOptions = {}): Promise<Node[]> {
+  return apiList<Node>(apiPaths.runNodes(runId), options);
+}
+
+export function listRunEdges(
+  runId: string,
+  options: ApiRequestOptions = {},
+): Promise<NodeEdge[]> {
+  return apiList<NodeEdge>(apiPaths.runEdges(runId), options);
+}
+
+export async function getRunGraph(
+  runId: string,
+  options: ApiRequestOptions = {},
+): Promise<RunGraph> {
+  const body = await apiFetch<{data?: RunGraph}>(
+    apiPaths.runGraph(runId),
+    {signal: options.signal},
+  );
+  const graph = body?.data;
+  return {
+    nodes: Array.isArray(graph?.nodes) ? graph.nodes : [],
+    edges: Array.isArray(graph?.edges) ? graph.edges : [],
+  };
+}
+
+export function listGraphSnapshots(
+  runId: string,
+  options: ApiRequestOptions = {},
+): Promise<GraphSnapshot[]> {
+  return apiList<GraphSnapshot>(apiPaths.runGraphSnapshots(runId), options);
+}
+
+export function listCaseItems(
+  runId: string,
+  options: ApiRequestOptions = {},
+): Promise<CaseItem[]> {
+  return apiList<CaseItem>(apiPaths.runCaseItems(runId), options);
+}
+
+export function getRunReport(
+  runId: string,
+  options: ApiRequestOptions = {},
+): Promise<ReportResponse> {
+  return apiFetch<ReportResponse>(apiPaths.runReport(runId), {signal: options.signal});
 }
 
 // getRunReportOrNull treats the API's 404 (no report yet) as an expected state
 // and returns null; other transport errors still propagate to the caller.
-export async function getRunReportOrNull(runId: string): Promise<CaseItem | null> {
+export async function getRunReportOrNull(
+  runId: string,
+  options: ApiRequestOptions = {},
+): Promise<CaseItem | null> {
   try {
-    const body = await apiFetch<ReportResponse>(apiPaths.runReport(runId));
+    const body = await getRunReport(runId, options);
     return body.report ?? null;
   } catch (err) {
     if (err instanceof ApiError && err.status === 404) {
@@ -101,4 +379,115 @@ export async function getRunReportOrNull(runId: string): Promise<CaseItem | null
     }
     throw err;
   }
+}
+
+// ---------------------------------------------------------------------------
+// Approvals
+// ---------------------------------------------------------------------------
+
+export async function listApprovals(
+  status = 'pending',
+  options: ApiRequestOptions = {},
+): Promise<Approval[]> {
+  return apiList<Approval>(apiPaths.approvals(status), options);
+}
+
+export function decideApproval(
+  id: string,
+  action: 'approve' | 'deny',
+  reason = '',
+): Promise<Approval> {
+  return apiFetch<Approval>(apiPaths.approvalDecision(id, action), jsonInit('POST', {reason}));
+}
+
+export function approveApproval(id: string, reason = ''): Promise<Approval> {
+  return decideApproval(id, 'approve', reason);
+}
+
+export function denyApproval(id: string, reason = ''): Promise<Approval> {
+  return decideApproval(id, 'deny', reason);
+}
+
+// ---------------------------------------------------------------------------
+// Rate limits
+// ---------------------------------------------------------------------------
+
+export function getRateLimitSettings(
+  options: ApiRequestOptions = {},
+): Promise<RateLimitSettings> {
+  return apiFetch<RateLimitSettings>(apiPaths.rateLimitSettings(), {signal: options.signal});
+}
+
+export function updateRateLimitSettings(
+  input: RateLimitSettingsInput,
+): Promise<RateLimitSettings> {
+  return apiFetch<RateLimitSettings>(apiPaths.rateLimitSettings(), jsonInit('PUT', input));
+}
+
+export function listRateLimitRules(options: ApiRequestOptions = {}): Promise<RateLimitRule[]> {
+  return apiList<RateLimitRule>(apiPaths.rateLimitRules(), options);
+}
+
+export function createRateLimitRule(input: RateLimitRuleInput): Promise<RateLimitRule> {
+  return apiFetch<RateLimitRule>(apiPaths.rateLimitRules(), jsonInit('POST', input));
+}
+
+export function updateRateLimitRule(
+  id: string,
+  input: RateLimitRuleInput,
+): Promise<RateLimitRule> {
+  return apiFetch<RateLimitRule>(apiPaths.rateLimitRule(id), jsonInit('PUT', input));
+}
+
+export async function deleteRateLimitRule(id: string): Promise<void> {
+  await apiFetch<null>(apiPaths.rateLimitRule(id), {method: 'DELETE'});
+}
+
+// ---------------------------------------------------------------------------
+// Tools, artifacts, stats, logs
+// ---------------------------------------------------------------------------
+
+export function listTools(options: ApiRequestOptions = {}): Promise<Tool[]> {
+  return apiList<Tool>(apiPaths.tools(), options);
+}
+
+export function getArtifact(id: string, options: ApiRequestOptions = {}): Promise<Artifact> {
+  return apiFetch<Artifact>(apiPaths.artifact(id), {signal: options.signal});
+}
+
+// getArtifactContent fetches the artifact as text with the operator token. The
+// backend serves artifacts as text/plain with an attachment disposition.
+export async function getArtifactContent(
+  id: string,
+  options: ApiRequestOptions = {},
+): Promise<string> {
+  const token = getToken();
+  const headers = new Headers();
+  headers.set('Accept', 'text/plain');
+  if (token) {
+    headers.set('Authorization', `Bearer ${token}`);
+  }
+  const response = await fetch(`${API_BASE}${apiPaths.artifactContent(id)}`, {
+    method: 'GET',
+    headers,
+    signal: options.signal,
+  });
+  if (!response.ok) {
+    await throwResponseError(response);
+  }
+  return response.text();
+}
+
+export function getUsageStats(
+  params: UsageStatsQuery = {},
+  options: ApiRequestOptions = {},
+): Promise<UsageStats[]> {
+  return apiList<UsageStats>(apiPaths.statsUsage(params), options);
+}
+
+export function getLogEvents(
+  params: LogEventsQuery = {},
+  options: ApiRequestOptions = {},
+): Promise<LogEventsResponse> {
+  return apiFetch<LogEventsResponse>(apiPaths.logsEvents(params), {signal: options.signal});
 }

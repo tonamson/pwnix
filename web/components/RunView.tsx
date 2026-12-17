@@ -296,14 +296,14 @@ export default function RunView({runId}: RunViewProps) {
     if (!ready || !token) return;
     let cancelled = false;
     let timer: ReturnType<typeof setTimeout> | null = null;
-    const cleanup = subscribeSSE(apiPaths.runEvents(runId), {
+    const subscription = subscribeSSE(apiPaths.runEvents(runId), {
       afterSeq: 0,
-      onEvent: (event) => {
+      onEvent: (data) => {
         if (cancelled) return;
         setLiveError('');
         let parsed: EventRecord | null = null;
         try {
-          const candidate = JSON.parse(event.data) as EventRecord;
+          const candidate = JSON.parse(data) as EventRecord;
           if (candidate && typeof candidate.seq === 'number') {
             parsed = candidate;
           }
@@ -334,7 +334,7 @@ export default function RunView({runId}: RunViewProps) {
     return () => {
       cancelled = true;
       if (timer) clearTimeout(timer);
-      cleanup();
+      subscription.close();
     };
   }, [ready, token, runId, loadAll]);
 

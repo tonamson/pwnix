@@ -22,6 +22,16 @@ export type Engagement = {
   updated_at: string;
 };
 
+export type EngagementInput = {
+  name: string;
+  client?: string;
+  contract_ref?: string;
+  authorized_by?: string;
+  valid_from?: string;
+  valid_to?: string;
+  notes?: string;
+};
+
 export type ScopeRule = {
   id: string;
   engagement_id: string;
@@ -30,6 +40,13 @@ export type ScopeRule = {
   ports: string;
   note: string;
   created_at: string;
+};
+
+export type ScopeRuleInput = {
+  type: string;
+  value: string;
+  ports?: string;
+  note?: string;
 };
 
 export type Policy = {
@@ -42,6 +59,71 @@ export type Policy = {
   cve_watch_enabled: boolean;
   default_budget_tokens: number;
   updated_at: string;
+};
+
+export type PolicyInput = {
+  approval_mode: string;
+  passive_sources_enabled: string[];
+  allowed_packs_tools: string[];
+  max_rate_per_min: number;
+  auto_web_research: boolean;
+  cve_watch_enabled: boolean;
+  default_budget_tokens: number;
+};
+
+// Provider profiles. The raw API key is never returned by the API; only the
+// masked value and a boolean indicating whether one is stored are exposed.
+export type ProviderProtocol = 'anthropic_messages' | 'openai_responses' | 'openai_chat';
+
+export type ProviderAuthStyle = 'x_api_key' | 'bearer' | 'custom';
+
+export type ProviderProfile = {
+  id: string;
+  name: string;
+  protocol: ProviderProtocol | string;
+  base_url: string;
+  auth_style: ProviderAuthStyle | string;
+  auth_header_name: string;
+  default_model: string;
+  models: string[];
+  status: string;
+  api_key_set: boolean;
+  api_key_masked: string;
+  extra_header_names: string[];
+  created_at: string;
+  updated_at: string;
+};
+
+// Convenience alias used by callers that refer to the provider response as a
+// Provider.
+export type Provider = ProviderProfile;
+
+export type ProviderInput = {
+  name: string;
+  protocol: ProviderProtocol | string;
+  base_url: string;
+  api_key?: string;
+  auth_style?: ProviderAuthStyle | string;
+  auth_header_name?: string;
+  extra_headers?: Record<string, string>;
+  default_model: string;
+  models: string[];
+  price_table_json?: string;
+};
+
+export type ProviderUsage = {
+  input_tokens: number;
+  output_tokens: number;
+  cache_read_tokens: number;
+  cache_write_tokens: number;
+  reasoning_tokens: number;
+  total_tokens: number;
+  estimated: boolean;
+};
+
+export type ProviderTestResponse = {
+  ok: boolean;
+  usage: ProviderUsage;
 };
 
 export type RunStatus =
@@ -71,6 +153,11 @@ export type Run = {
   created_at: string;
   started_at: string;
   ended_at: string;
+};
+
+export type RunCreateInput = {
+  goal: string;
+  model_routing?: Record<string, unknown> | string | null;
 };
 
 export type NodeType = 'plan' | 'agent' | 'tool' | 'approval_gate' | 'report';
@@ -193,7 +280,7 @@ export type Approval = {
 
 export type EventRecord = {
   seq: number;
-  run_id?: string;
+  run_id?: string | null;
   ts: string;
   kind: string;
   actor_type: string;
@@ -202,4 +289,96 @@ export type EventRecord = {
   payload_json: unknown;
   prev_hash: string;
   hash: string;
+};
+
+export type LogEvent = EventRecord;
+
+export type LogEventsResponse = {
+  data: LogEvent[];
+  verify: {
+    ok: boolean;
+  };
+};
+
+export type RateLimitSettings = {
+  default_requests_per_minute: number;
+  default_burst: number;
+  default_max_concurrent: number;
+  default_dns_queries_per_minute: number;
+  default_max_requests_per_run_per_domain: number;
+  updated_at: string;
+  updated_by: string;
+};
+
+export type RateLimitSettingsInput = {
+  default_requests_per_minute: number;
+  default_burst: number;
+  default_max_concurrent: number;
+  default_dns_queries_per_minute: number;
+  default_max_requests_per_run_per_domain: number;
+};
+
+export type RateLimitRule = {
+  id: string;
+  pattern: string;
+  requests_per_minute: number;
+  burst: number;
+  max_concurrent: number;
+  dns_queries_per_minute: number;
+  max_requests_per_run_per_domain: number;
+  enabled: boolean;
+  note: string;
+  updated_at: string;
+};
+
+export type RateLimitRuleInput = {
+  pattern: string;
+  requests_per_minute: number;
+  burst: number;
+  max_concurrent: number;
+  dns_queries_per_minute: number;
+  max_requests_per_run_per_domain: number;
+  enabled?: boolean;
+  note?: string;
+};
+
+export type Tool = {
+  name: string;
+  description: string;
+  pack: string;
+  class: string;
+  risk: string;
+  network_mode: string;
+  input_schema: unknown;
+  requires_approval: boolean;
+  allowed_roles: string[];
+  timeout_max_s: number;
+  max_output_bytes: number;
+  version: string;
+};
+
+export type Artifact = {
+  id: string;
+  run_id: string;
+  path: string;
+  media_type: string;
+  size: number;
+  sha256: string;
+  provenance: string;
+  trust: string;
+  created_at: string;
+};
+
+export type UsageStats = {
+  model: string;
+  provider_profile_id: string;
+  agent_role: string;
+  input_tokens: number;
+  output_tokens: number;
+  total_tokens: number;
+  requests: number;
+};
+
+export type Health = {
+  status: string;
 };
