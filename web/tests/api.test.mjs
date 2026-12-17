@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
 import {apiPaths} from '../lib/apiPaths.mjs';
 import {
   ReconnectBackoff,
@@ -151,10 +152,18 @@ test('buildSSEReconnectRequest sends Last-Event-ID and after_seq fallback', () =
       headers: {'Last-Event-ID': '4'},
     },
   );
+  // An existing after_seq query value is overwritten by the current cursor.
   assert.deepEqual(
     buildSSEReconnectRequest('/api/v1/logs/events?after_seq=9', {cursor: '10'}),
     {
-      url: '/api/v1/logs/events?after_seq=9',
+      url: '/api/v1/logs/events?after_seq=10',
+      headers: {'Last-Event-ID': '10'},
+    },
+  );
+  assert.deepEqual(
+    buildSSEReconnectRequest('/api/v1/logs/events?limit=5&after_seq=9#frag', {cursor: 10}),
+    {
+      url: '/api/v1/logs/events?limit=5&after_seq=10#frag',
       headers: {'Last-Event-ID': '10'},
     },
   );
@@ -207,6 +216,46 @@ test('createSSEParser parses CRLF, LF, multiline data, comments, id and event fi
     {id: '3', data: 'lf'},
     {id: '4', data: 'cr'},
   ]);
+});
+
+test('an id line only commits to lastEventId when its frame is dispatched', () => {
+  const parser = createSSEParser();
+  let cursor;
+  // First chunk ends after the id line: the frame is incomplete and no event
+  // is emitted, so neither parser state nor the reconnect cursor advances.
+  const beforeDispatch = parser.feed('id: 7\n');
+  assert.deepEqual(beforeDispatch, []);
+  assert.equal(parser.lastEventId, undefined);
+  assert.deepEqual(buildSSEReconnectRequest('/api/v1/runs/r/events', {cursor}), {
+    url: '/api/v1/runs/r/events',
+    headers: {},
+  });
+  // Even a partial data line without the blank-line terminator stays pending.
+  assert.deepEqual(parser.feed('data: value\n'), []);
+  assert.equal(parser.lastEventId, undefined);
+  // Completing the frame dispatches the event and only then advances cursor.
+  const frames = parser.feed('\n');
+  assert.deepEqual(frames, [{id: '7', data: 'value'}]);
+  assert.equal(parser.lastEventId, '7');
+  cursor = updateSSECursor(cursor, frames[0].id);
+  assert.equal(cursor, '7');
+  assert.deepEqual(buildSSEReconnectRequest('/api/v1/runs/r/events', {cursor}), {
+    url: '/api/v1/runs/r/events?after_seq=7',
+    headers: {'Last-Event-ID': '7'},
+  });
+  // A later frame without an id inherits the last dispatched id.
+  const inherited = parser.feed('data: next\n\n');
+  assert.deepEqual(inherited, [{id: '7', data: 'next'}]);
+  assert.equal(parser.flush().length, 0);
+});
+
+test('subscribeSSE never copies parser.lastEventId into the reconnect cursor early', () => {
+  const source = readFileSync(new URL('../lib/sse.ts', import.meta.url), 'utf8');
+  assert.ok(source.includes('emitFrame(frame)'), 'frames should update cursor via emitFrame');
+  assert.ok(
+    !source.includes('parser.lastEventId'),
+    'cursor must only advance from dispatched frames, not parser state',
+  );
 });
 
 test('createSSEParser handles chunks split mid-line and mid-CRLF', () => {

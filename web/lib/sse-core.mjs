@@ -26,10 +26,12 @@ export function isSequenceCursor(cursor) {
 
 function appendAfterSeq(url, cursor) {
   if (!isSequenceCursor(cursor)) return url;
-  const value = String(cursor).trim();
-  if (/[?&]after_seq=/.test(url)) return url;
+  const value = encodeURIComponent(String(cursor).trim());
+  if (/[?&]after_seq=/.test(url)) {
+    return url.replace(/([?&])after_seq=[^&#]*/, `$1after_seq=${value}`);
+  }
   const separator = url.includes('?') ? '&' : '?';
-  return `${url}${separator}after_seq=${encodeURIComponent(value)}`;
+  return `${url}${separator}after_seq=${value}`;
 }
 
 // buildSSEReconnectRequest builds the URL and headers for an SSE request or
@@ -101,6 +103,7 @@ export function createSSEParser() {
   let buffer = '';
   let sawFirstChunk = false;
   let lastEventId;
+  let pendingEventId;
   let eventName = '';
   let dataLines = [];
 
@@ -108,6 +111,12 @@ export function createSSEParser() {
     if (dataLines.length === 0) {
       eventName = '';
       return;
+    }
+    // Commit the buffered id only when the event is actually dispatched so a
+    // reconnect cursor never advances past a frame that was not delivered.
+    if (pendingEventId !== undefined) {
+      lastEventId = pendingEventId === '' ? undefined : pendingEventId;
+      pendingEventId = undefined;
     }
     const event = {data: dataLines.join('\n')};
     if (lastEventId !== undefined && lastEventId !== '') event.id = lastEventId;
@@ -136,7 +145,7 @@ export function createSSEParser() {
         break;
       case 'id':
         if (!value.includes('\u0000')) {
-          lastEventId = value;
+          pendingEventId = value;
         }
         break;
       default:

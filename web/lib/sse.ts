@@ -248,18 +248,12 @@ export function subscribeSSE(path: string, handlers: SSEHandlers): SSESubscripti
         if (value) {
           const frames = parser.feed(decoder.decode(value, {stream: true}));
           for (const frame of frames) emitFrame(frame);
-          if (parser.lastEventId !== undefined) {
-            cursor = updateSSECursor(cursor, parser.lastEventId);
-          }
         }
       }
       if (closed) return;
       const tailFrames = parser.feed(decoder.decode());
       const flushedFrames = parser.flush();
       for (const frame of tailFrames.concat(flushedFrames)) emitFrame(frame);
-      if (parser.lastEventId !== undefined) {
-        cursor = updateSSECursor(cursor, parser.lastEventId);
-      }
       safeError(new Error('Event stream closed'));
       scheduleReconnect();
     } catch (err) {
