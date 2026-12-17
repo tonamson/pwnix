@@ -172,6 +172,7 @@ func parseChatStream(r io.Reader, out chan<- StreamEvent, ctx context.Context) {
 	usage := Usage{}
 	hasUsage := false
 	finished := false
+	stopReason := ""
 	send := func(ev StreamEvent) {
 		select {
 		case out <- ev:
@@ -208,7 +209,7 @@ func parseChatStream(r io.Reader, out chan<- StreamEvent, ctx context.Context) {
 			total := WithTotal(domain.ProtocolOpenAIChat, usage)
 			send(StreamEvent{Type: EventUsage, Usage: &total})
 		}
-		send(StreamEvent{Type: EventDone})
+		send(StreamEvent{Type: EventDone, StopReason: stopReason})
 	}
 	err := ReadSSE(r, func(ev SSEEvent) error {
 		data := strings.TrimSpace(ev.Data)
@@ -253,6 +254,7 @@ func parseChatStream(r io.Reader, out chan<- StreamEvent, ctx context.Context) {
 				st.args.WriteString(tc.Function.Arguments)
 			}
 			if choice.FinishReason != nil && *choice.FinishReason != "" {
+				stopReason = *choice.FinishReason
 				flushTools()
 			}
 		}

@@ -250,12 +250,13 @@ func TestPlannerCallOptions(t *testing.T) {
 
 func TestPlannerRejectsInvalidJSON(t *testing.T) {
 	cases := []struct {
-		name    string
-		text    string
-		wantSub string
+		name       string
+		text       string
+		stopReason string
+		wantSub    string
 	}{
-		{name: "not json", text: "this is not json", wantSub: "decode JSON"},
-		{name: "empty", text: "   ", wantSub: "empty JSON"},
+		{name: "not json", text: "this is not json", stopReason: "length", wantSub: "decode JSON"},
+		{name: "empty", text: "   ", stopReason: "length", wantSub: "empty JSON"},
 		{
 			name:    "unknown field",
 			text:    `{"rationale":"x","add_nodes":[{"title":"A","agent_role":"recon","instructions":"do","tool_intent":[],"expected_output":"","success_criteria":"","depends_on_node_ids":[],"bogus":1}],"cancel_node_ids":[],"edges":[]}`,
@@ -274,12 +275,20 @@ func TestPlannerRejectsInvalidJSON(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			gw := &fakeGateway{results: []gateway.CallResult{{Text: tc.text}}}
+			gw := &fakeGateway{results: []gateway.CallResult{{Text: tc.text, StopReason: tc.stopReason}}}
 			s := NewSet(gw)
 			_, err := s.Plan(context.Background(), PlannerRequest{Call: testCallContext(), Goal: "g", Nonce: "n"})
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), "planner")
 			assert.Contains(t, err.Error(), tc.wantSub)
+			assert.Contains(t, err.Error(), "text_len=")
+			assert.Contains(t, err.Error(), fmt.Sprintf("text_len=%d", len(tc.text)))
+			if tc.stopReason != "" {
+				assert.Contains(t, err.Error(), fmt.Sprintf("stop_reason=%q", tc.stopReason))
+			}
+			if strings.TrimSpace(tc.text) != "" {
+				assert.NotContains(t, err.Error(), tc.text, "response text must not be echoed in error")
+			}
 			require.Len(t, gw.calls, 1, "planner must not retry internally")
 		})
 	}
@@ -677,20 +686,22 @@ func TestWorkerInitialMessagesResume(t *testing.T) {
 
 func TestWorkerInvalidReportAndSchema(t *testing.T) {
 	cases := []struct {
-		name    string
-		text    string
-		wantSub string
+		name       string
+		text       string
+		stopReason string
+		wantSub    string
+		wantDiag   bool
 	}{
-		{name: "not json", text: "not a report", wantSub: "parse report JSON"},
-		{name: "unknown field", text: `{"status":"done","summary":"ok","bogus":1}`, wantSub: `unknown field "bogus"`},
+		{name: "not json", text: "not a report", stopReason: "length", wantSub: "parse report JSON", wantDiag: true},
+		{name: "unknown field", text: `{"status":"done","summary":"ok","bogus":1}`, stopReason: "stop", wantSub: `unknown field "bogus"`, wantDiag: true},
 		{name: "invalid status", text: `{"status":"weird","summary":"ok"}`, wantSub: "status"},
-		{name: "trailing json", text: `{"status":"done","summary":"ok"} {"x":1}`, wantSub: "trailing"},
-		{name: "empty response", text: "   ", wantSub: "empty response"},
+		{name: "trailing json", text: `{"status":"done","summary":"ok"} {"x":1}`, wantSub: "trailing", wantDiag: true},
+		{name: "empty response", text: "   ", stopReason: "length", wantSub: "empty response", wantDiag: true},
 		{name: "invalid finding field", text: `{"status":"done","summary":"ok","findings":[{"title":"t","severity":"high","extra":true}]}`, wantSub: `unknown field "extra"`},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			gw := &fakeGateway{results: []gateway.CallResult{{Text: tc.text, UsageRecordID: 7}}}
+			gw := &fakeGateway{results: []gateway.CallResult{{Text: tc.text, StopReason: tc.stopReason, UsageRecordID: 7}}}
 			s := NewSet(gw)
 			result, err := s.RunWorker(context.Background(), WorkerRequest{
 				Call:          testCallContext(),
@@ -703,12 +714,95 @@ func TestWorkerInvalidReportAndSchema(t *testing.T) {
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), "worker")
 			assert.Contains(t, err.Error(), tc.wantSub)
+			if tc.wantDiag {
+				assert.Contains(t, err.Error(), fmt.Sprintf("text_len=%d", len(tc.text)))
+				if tc.stopReason != "" {
+					assert.Contains(t, err.Error(), fmt.Sprintf("stop_reason=%q", tc.stopReason))
+				}
+			}
+			if strings.TrimSpace(tc.text) != "" {
+				assert.NotContains(t, err.Error(), tc.text, "response text must not be echoed in error")
+			}
 			assert.Equal(t, 1, result.Iterations)
 			assert.Equal(t, tc.text, result.RawText)
 			assert.Equal(t, []int64{7}, result.UsageRecordIDs)
 			require.Len(t, gw.calls, 1)
 		})
 	}
+}
+
+func TestReasoningModelTokenBudgets(t *testing.T) {
+	require.Equal(t, 4096, defaultMaxTokens)
+	require.Equal(t, 8192, plannerMaxTokens)
+	require.Equal(t, 8192, workerMaxTokens)
+	require.Equal(t, 8192, reporterMaxTokens)
+	require.Equal(t, 4096, supervisorMaxTokens)
+
+	planJSON := `{"rationale":"x","add_nodes":[{"title":"A","agent_role":"analyst","instructions":"do","tool_intent":[],"expected_output":"","success_criteria":"","depends_on_node_ids":[]}],"cancel_node_ids":[],"edges":[]}`
+	reportJSON := `{"status":"done","summary":"ok"}`
+	now := time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
+	gw := &fakeGateway{results: []gateway.CallResult{
+		{Text: planJSON},
+		{Text: reportJSON},
+		{Text: "# Report\nok"},
+		{Text: "supervisor ok"},
+	}}
+	s := NewSet(gw)
+	s.Now = func() time.Time { return now }
+	if _, err := s.Plan(context.Background(), PlannerRequest{Call: testCallContext(), Goal: "g", Nonce: "n"}); err != nil {
+		t.Fatalf("planner: %v", err)
+	}
+	if _, err := s.RunWorker(context.Background(), WorkerRequest{
+		Call: testCallContext(), Role: RoleRecon, Goal: "g", Instructions: "i", Nonce: "n", MaxIterations: 1,
+	}); err != nil {
+		t.Fatalf("worker: %v", err)
+	}
+	if _, err := s.Report(context.Background(), ReporterRequest{Call: testCallContext(), RunID: "run-1", Goal: "g", Nonce: "n"}); err != nil {
+		t.Fatalf("reporter: %v", err)
+	}
+	if _, err := s.SupervisorRespond(context.Background(), SupervisorRequest{
+		Call:       testCallContext(),
+		Thread:     domain.SupervisorThread{ID: "thread-1", EngagementID: "eng-1"},
+		Engagement: activeEngagement(now),
+		Policy:     testPolicy(),
+		Nonce:      "n",
+	}); err != nil {
+		t.Fatalf("supervisor: %v", err)
+	}
+	require.Len(t, gw.calls, 4)
+	assert.Equal(t, 8192, gw.calls[0].Req.MaxTokens, "planner budget")
+	assert.Equal(t, 8192, gw.calls[1].Req.MaxTokens, "worker budget")
+	assert.Equal(t, 8192, gw.calls[2].Req.MaxTokens, "reporter budget")
+	assert.Equal(t, 4096, gw.calls[3].Req.MaxTokens, "supervisor budget")
+}
+
+func TestAgentEmptyResponseDiagnostics(t *testing.T) {
+	t.Run("reporter", func(t *testing.T) {
+		gw := &fakeGateway{results: []gateway.CallResult{{Text: "   ", StopReason: "length"}}}
+		s := NewSet(gw)
+		_, err := s.Report(context.Background(), ReporterRequest{Call: testCallContext(), Goal: "g", Nonce: "n"})
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "reporter: empty report response")
+		assert.Contains(t, err.Error(), `stop_reason="length"`)
+		assert.Contains(t, err.Error(), "text_len=3")
+	})
+	t.Run("supervisor", func(t *testing.T) {
+		now := time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
+		gw := &fakeGateway{results: []gateway.CallResult{{Text: "", StopReason: "length"}}}
+		s := NewSet(gw)
+		s.Now = func() time.Time { return now }
+		_, err := s.SupervisorRespond(context.Background(), SupervisorRequest{
+			Call:       testCallContext(),
+			Thread:     domain.SupervisorThread{ID: "thread-1", EngagementID: "eng-1"},
+			Engagement: activeEngagement(now),
+			Policy:     testPolicy(),
+			Nonce:      "n",
+		})
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "supervisor: empty response at iteration 1")
+		assert.Contains(t, err.Error(), `stop_reason="length"`)
+		assert.Contains(t, err.Error(), "text_len=0")
+	})
 }
 
 func TestWorkerValidationAndErrors(t *testing.T) {

@@ -40,11 +40,13 @@ const (
 	// maxUntrustedBytes caps untrusted content embedded in prompts.
 	maxUntrustedBytes = 64 * 1024
 
-	defaultMaxTokens    = 2048
-	plannerMaxTokens    = 2048
-	workerMaxTokens     = 1024
-	reporterMaxTokens   = 4096
-	supervisorMaxTokens = 1024
+	// Token budgets are sized for reasoning models that spend output tokens on
+	// hidden reasoning before emitting the final content/JSON.
+	defaultMaxTokens    = 4096
+	plannerMaxTokens    = 8192
+	workerMaxTokens     = 8192
+	reporterMaxTokens   = 8192
+	supervisorMaxTokens = 4096
 
 	defaultWorkerMaxIterations     = 8
 	defaultSupervisorMaxIterations = 4
@@ -281,6 +283,12 @@ func (s *Set) callModel(ctx context.Context, cc CallContext, system string, mess
 		MaxAttempts: cc.MaxAttempts,
 	}
 	return s.Gateway.Call(ctx, req)
+}
+
+// responseDiagnostics formats safe, secret-free metadata about a model response
+// for error messages (never includes response text).
+func responseDiagnostics(stopReason, text string) string {
+	return fmt.Sprintf("stop_reason=%q, text_len=%d", stopReason, len(text))
 }
 
 // parseStrictJSON strips an optional markdown code fence and decodes raw into

@@ -323,12 +323,12 @@ func (s *Set) RunWorker(ctx context.Context, req WorkerRequest) (WorkerResult, e
 		result.RawText = res.Text
 		if raw == "" {
 			result.Messages = messages
-			return result, fmt.Errorf("worker: empty response at iteration %d", iteration)
+			return result, fmt.Errorf("worker: empty response at iteration %d (%s)", iteration, responseDiagnostics(res.StopReason, res.Text))
 		}
 		var report AgentReport
 		if err := parseStrictJSON(res.Text, &report); err != nil {
 			result.Messages = messages
-			return result, fmt.Errorf("worker: parse report JSON: %w", err)
+			return result, fmt.Errorf("worker: parse report JSON (%s): %w", responseDiagnostics(res.StopReason, res.Text), err)
 		}
 		if err := ValidateAgentReport(report); err != nil {
 			result.Messages = messages

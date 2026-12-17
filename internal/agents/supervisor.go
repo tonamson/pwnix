@@ -431,7 +431,7 @@ func (s *Set) SupervisorRespond(ctx context.Context, req SupervisorRequest) (Sup
 			text := strings.TrimSpace(res.Text)
 			if text == "" {
 				reply.Messages = messages
-				return reply, fmt.Errorf("supervisor: empty response at iteration %d", iteration)
+				return reply, fmt.Errorf("supervisor: empty response at iteration %d (%s)", iteration, responseDiagnostics(res.StopReason, res.Text))
 			}
 			messages = append(messages, assistantTextMessage(res.Text))
 			reply.Text = text

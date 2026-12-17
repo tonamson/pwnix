@@ -57,6 +57,8 @@ func TestOpenAIChatAdapterStreamsTextToolAndUsage(t *testing.T) {
 	var text strings.Builder
 	var tool *ToolCall
 	var usage *Usage
+	var doneStopReason string
+	doneCount := 0
 	for _, ev := range events {
 		switch ev.Type {
 		case EventTextDelta:
@@ -65,6 +67,9 @@ func TestOpenAIChatAdapterStreamsTextToolAndUsage(t *testing.T) {
 			tool = ev.ToolCall
 		case EventUsage:
 			usage = ev.Usage
+		case EventDone:
+			doneCount++
+			doneStopReason = ev.StopReason
 		case EventError:
 			t.Fatalf("unexpected error: %s", ev.Error)
 		}
@@ -80,4 +85,79 @@ func TestOpenAIChatAdapterStreamsTextToolAndUsage(t *testing.T) {
 	require.Equal(t, 2, usage.CacheReadTokens)
 	require.Equal(t, 1, usage.ReasoningTokens)
 	require.Equal(t, 18, usage.TotalTokens)
+	require.Equal(t, 1, doneCount)
+	require.Equal(t, "tool_calls", doneStopReason)
+}
+
+func TestOpenAIChatAdapterDoneStopReasonPropagation(t *testing.T) {
+	cases := []struct {
+		name    string
+		fixture string
+		want    string
+	}{
+		{
+			name: "length with empty content",
+			fixture: strings.Join([]string{
+				`data: {"choices":[{"delta":{"reasoning_content":"thinking only"}}]}`,
+				``,
+				`data: {"choices":[{"delta":{"content":""},"finish_reason":"length"}]}`,
+				``,
+				`data: {"choices":[],"usage":{"prompt_tokens":5,"completion_tokens":8,"completion_tokens_details":{"reasoning_tokens":8}}}`,
+				``,
+				`data: [DONE]`,
+			}, "\n") + "\n\n",
+			want: "length",
+		},
+		{
+			name: "stop after content",
+			fixture: strings.Join([]string{
+				`data: {"choices":[{"delta":{"content":"ok"}}]}`,
+				``,
+				`data: {"choices":[{"delta":{"content":""},"finish_reason":"stop"}]}`,
+				``,
+				`data: [DONE]`,
+			}, "\n") + "\n\n",
+			want: "stop",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = io.WriteString(w, tc.fixture)
+			}))
+			defer srv.Close()
+
+			ch, err := NewOpenAIChatAdapter().Stream(context.Background(),
+				domain.ProviderProfile{Protocol: domain.ProtocolOpenAIChat, BaseURL: srv.URL + "/v1"},
+				Credentials{APIKey: "sk-chat"},
+				Request{Model: "gpt-chat-test", Messages: []Message{{Role: RoleUser, Content: []ContentPart{{Type: "text", Text: "hi"}}}}})
+			require.NoError(t, err)
+			events := collectEvents(ch)
+			require.NotEmpty(t, events)
+
+			var done *StreamEvent
+			usageIdx, doneIdx := -1, -1
+			for i := range events {
+				ev := events[i]
+				if ev.Type == EventError {
+					t.Fatalf("unexpected error: %s", ev.Error)
+				}
+				if ev.Type == EventUsage {
+					usageIdx = i
+				}
+				if ev.Type == EventDone {
+					require.Nil(t, done, "expected exactly one EventDone")
+					done = &events[i]
+					doneIdx = i
+				}
+			}
+			require.NotNil(t, done)
+			require.Equal(t, tc.want, done.StopReason)
+			require.Equal(t, len(events)-1, doneIdx, "EventDone must be last")
+			if usageIdx >= 0 {
+				require.Less(t, usageIdx, doneIdx, "usage must precede EventDone")
+			}
+		})
+	}
 }

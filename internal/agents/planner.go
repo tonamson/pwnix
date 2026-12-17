@@ -136,7 +136,7 @@ func (s *Set) Plan(ctx context.Context, req PlannerRequest) (PlanResult, error) 
 	}
 	var plan PlanResult
 	if err := parseStrictJSON(res.Text, &plan); err != nil {
-		return zero, fmt.Errorf("planner: parse response JSON: %w", err)
+		return zero, fmt.Errorf("planner: parse response JSON (%s): %w", responseDiagnostics(res.StopReason, res.Text), err)
 	}
 	if err := ValidatePlan(plan); err != nil {
 		return zero, fmt.Errorf("planner: invalid plan: %w", err)

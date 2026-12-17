@@ -104,7 +104,7 @@ func (s *Set) Report(ctx context.Context, req ReporterRequest) (ReportResult, er
 	}
 	markdown := strings.TrimSpace(res.Text)
 	if markdown == "" {
-		return zero, errors.New("reporter: empty report response")
+		return zero, fmt.Errorf("reporter: empty report response (%s)", responseDiagnostics(res.StopReason, res.Text))
 	}
 	return ReportResult{Markdown: markdown, Summary: deriveSummary(markdown)}, nil
 }
