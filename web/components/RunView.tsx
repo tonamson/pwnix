@@ -127,6 +127,9 @@ export default function RunView({runId}: RunViewProps) {
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [eventKindFilter, setEventKindFilter] = useState('all');
   const lastSeqRef = useRef(0);
+  const refreshControllerRef = useRef<AbortController | null>(null);
+  const refreshSeqRef = useRef(0);
+  const loadingRef = useRef(false);
 
   const statusLabels: Record<string, string> = {
     queued: t('statusQueued'),
@@ -179,10 +182,22 @@ export default function RunView({runId}: RunViewProps) {
   };
   const dateText = (value: string) => formatDateTimeLocal(value, locale);
 
+  // Every refresh aborts any older in-flight request and carries a monotonic
+  // request id. Only the latest request may apply state, so overlapping SSE,
+  // manual and post-action refreshes can never overwrite newer data.
   const loadAll = useCallback(
-    async (showLoading: boolean, signal?: AbortSignal) => {
+    async (showLoading: boolean) => {
       if (!token) return;
-      if (showLoading) setLoading(true);
+      refreshControllerRef.current?.abort();
+      const controller = new AbortController();
+      refreshControllerRef.current = controller;
+      const requestId = refreshSeqRef.current + 1;
+      refreshSeqRef.current = requestId;
+      const {signal} = controller;
+      if (showLoading || loadingRef.current) {
+        loadingRef.current = true;
+        setLoading(true);
+      }
       try {
         const [runData, nodeList, edgeList, caseList, snapshotList, approvals] = await Promise.all([
           getRun(runId, {signal}),
@@ -193,7 +208,7 @@ export default function RunView({runId}: RunViewProps) {
           listApprovals('pending', {signal}),
         ]);
         const reportData = await getRunReportOrNull(runId, {signal});
-        if (signal?.aborted) return;
+        if (signal.aborted || requestId !== refreshSeqRef.current) return;
         setRun(runData);
         setNodes(nodeList);
         setEdges(edgeList);
@@ -203,10 +218,14 @@ export default function RunView({runId}: RunViewProps) {
         setReport(reportData);
         setLoadError('');
       } catch (err) {
-        if (signal?.aborted) return;
+        if (signal.aborted || requestId !== refreshSeqRef.current) return;
         setLoadError(errorMessage(err));
       } finally {
-        if (!signal?.aborted && showLoading) setLoading(false);
+        if (requestId === refreshSeqRef.current) {
+          if (refreshControllerRef.current === controller) refreshControllerRef.current = null;
+          loadingRef.current = false;
+          setLoading(false);
+        }
       }
     },
     [runId, token],
@@ -215,6 +234,9 @@ export default function RunView({runId}: RunViewProps) {
   useEffect(() => {
     if (!ready) return;
     if (!token) {
+      refreshControllerRef.current?.abort();
+      refreshControllerRef.current = null;
+      refreshSeqRef.current += 1;
       setRun(null);
       setNodes([]);
       setEdges([]);
@@ -223,6 +245,7 @@ export default function RunView({runId}: RunViewProps) {
       setReport(null);
       setRunApprovals([]);
       setEvents([]);
+      loadingRef.current = false;
       setLoading(false);
       setLoadError('');
       setLiveError('');
@@ -233,15 +256,18 @@ export default function RunView({runId}: RunViewProps) {
       lastSeqRef.current = 0;
       return;
     }
-    const controller = new AbortController();
     lastSeqRef.current = 0;
     setEvents([]);
     setLiveError('');
     setLiveState('connecting');
     setSelectedNodeId(null);
     setEventKindFilter('all');
-    void loadAll(true, controller.signal);
-    return () => controller.abort();
+    void loadAll(true);
+    return () => {
+      refreshControllerRef.current?.abort();
+      refreshControllerRef.current = null;
+      refreshSeqRef.current += 1;
+    };
   }, [ready, token, loadAll]);
 
   // Run events SSE: collect the latest events for the timeline and trigger a
@@ -867,18 +893,29 @@ export default function RunView({runId}: RunViewProps) {
                   {t('caseUpdated')}: {dateText(report.updated_at)}
                 </span>
               </div>
-              {reportContent.summary ? (
+              {reportContent.markdown && reportContent.summary ? (
                 <p className="whitespace-pre-wrap break-words text-sm text-text">
                   {reportContent.summary}
                 </p>
               ) : null}
-              {reportContent.markdown || reportContent.summary ? (
+              {reportContent.markdown ? (
                 <div>
                   <div className="mb-1 text-xs font-medium uppercase tracking-wide text-muted">
                     {t('reportPreview')}
                   </div>
                   <div className="max-h-[32rem] overflow-auto rounded-card border border-border bg-surface-2/40 p-4">
-                    <SafeMarkdown markdown={reportContent.markdown || reportContent.summary} />
+                    <SafeMarkdown markdown={reportContent.markdown} />
+                  </div>
+                </div>
+              ) : reportContent.summary ? (
+                <div>
+                  <div className="mb-1 text-xs font-medium uppercase tracking-wide text-muted">
+                    {t('reportPreview')}
+                  </div>
+                  <div className="rounded-card border border-border bg-surface-2/40 p-4">
+                    <p className="whitespace-pre-wrap break-words text-sm text-text">
+                      {reportContent.summary}
+                    </p>
                   </div>
                 </div>
               ) : (

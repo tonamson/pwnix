@@ -137,7 +137,8 @@ export function snapshotEdgeCount(snapshot: {edges: unknown}): number | null {
 }
 
 // Triggers a client-side download of a JSON document built from API data. The
-// Blob URL is revoked immediately after the click is dispatched.
+// Blob URL is revoked on a short delay so browsers that start the download
+// asynchronously (Firefox/Safari) can still read it after click() returns.
 export function downloadJSON(filename: string, value: unknown): void {
   if (typeof window === 'undefined' || typeof document === 'undefined') return;
   const text = JSON.stringify(value, null, 2) ?? '{}';
@@ -152,6 +153,6 @@ export function downloadJSON(filename: string, value: unknown): void {
     anchor.click();
     anchor.remove();
   } finally {
-    URL.revokeObjectURL(url);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 }

@@ -83,6 +83,7 @@ export default function RunsClient() {
 
   const [engagements, setEngagements] = useState<Engagement[]>([]);
   const [engagementsLoading, setEngagementsLoading] = useState(false);
+  const [engagementsLoaded, setEngagementsLoaded] = useState(false);
   const [engagementsError, setEngagementsError] = useState('');
   const [engagementsTick, setEngagementsTick] = useState(0);
   const [selectedEngagementId, setSelectedEngagementId] = useState<string | null>(null);
@@ -134,6 +135,7 @@ export default function RunsClient() {
     if (!token) {
       setEngagements([]);
       setEngagementsLoading(false);
+      setEngagementsLoaded(false);
       setEngagementsError('');
       setSelectedEngagementId(null);
       setRuns([]);
@@ -148,11 +150,13 @@ export default function RunsClient() {
     const {signal} = controller;
     async function init() {
       setEngagementsLoading(true);
+      setEngagementsLoaded(false);
       setEngagementsError('');
       try {
         const list = await listEngagements({signal});
         if (signal.aborted) return;
         setEngagements(list);
+        setEngagementsLoaded(true);
 
         const queryEngagement = parseExplicitEngagementParam();
         const queryRun = parseExplicitRunParam();
@@ -184,7 +188,10 @@ export default function RunsClient() {
         setSelectedRunId(null);
         setSelectedEngagementId(chosen);
       } catch (err) {
-        if (!signal.aborted) setEngagementsError(errorMessage(err));
+        if (!signal.aborted) {
+          setEngagementsError(errorMessage(err));
+          setEngagementsLoaded(true);
+        }
       } finally {
         if (!signal.aborted) setEngagementsLoading(false);
       }
@@ -339,7 +346,7 @@ export default function RunsClient() {
     );
   }
 
-  if (engagementsLoading && engagements.length === 0) {
+  if ((engagementsLoading || !engagementsLoaded) && engagements.length === 0) {
     return (
       <div className="space-y-6">
         <header className="space-y-1">
