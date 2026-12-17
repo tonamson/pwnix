@@ -1,18 +1,34 @@
 'use client';
 
-import {useCallback, useEffect, useRef, useState} from 'react';
+import {useEffect, useRef, useState} from 'react';
 import type {FormEvent} from 'react';
 import {useLocale, useTranslations} from 'next-intl';
-import {apiFetch, apiPaths, listRunsByEngagement} from '@/lib/api';
+import {Link} from '@/i18n/navigation';
+import {
+  ApiError,
+  apiPaths,
+  createEngagementThread,
+  listRunsByEngagement,
+  listSupervisorMessages,
+  listSupervisorThreads,
+  postSupervisorMessage,
+} from '@/lib/api';
+import {formatDateTimeLocal, statusTone} from '@/lib/format';
 import {subscribeSSE} from '@/lib/sse';
 import {useToken} from '@/lib/token';
-import type {
-  ListResponse,
-  PostSupervisorMessageResponse,
-  Run,
-  SupervisorMessage,
-  SupervisorThread,
-} from '@/lib/types';
+import type {Run, SupervisorMessage, SupervisorThread} from '@/lib/types';
+import {
+  Badge,
+  Button,
+  Card,
+  CardContent,
+  CardHeader,
+  CardTitle,
+  EmptyState,
+  ErrorState,
+  Skeleton,
+  Textarea,
+} from '@/components/ui';
 
 type SupervisorChatProps = {
   engagementId: string;
@@ -22,6 +38,8 @@ type ParsedContent = {
   text: string;
   cards: unknown[];
 };
+
+type LiveState = 'idle' | 'live' | 'reconnecting';
 
 function asRecord(value: unknown): Record<string, unknown> | null {
   if (value !== null && typeof value === 'object' && !Array.isArray(value)) {
@@ -36,6 +54,14 @@ function prettyJSON(value: unknown): string {
   } catch {
     return '';
   }
+}
+
+function errorMessage(err: unknown): string {
+  if (err instanceof ApiError) {
+    return err.code ? `${err.message} (${err.code})` : err.message;
+  }
+  if (err instanceof Error) return err.message;
+  return String(err);
 }
 
 function parseContent(value: unknown): ParsedContent {
@@ -71,14 +97,8 @@ function parseContent(value: unknown): ParsedContent {
   return {text, cards};
 }
 
-function displayDate(value: string): string {
-  if (!value || value.startsWith('0001-01-01')) return '—';
-  return value;
-}
-
-function SupervisorCard({card}: {card: unknown}) {
+function SupervisorCard({card, engagementId}: {card: unknown; engagementId: string}) {
   const t = useTranslations('Supervisor');
-  const locale = useLocale();
   const record = asRecord(card);
   const cardType = record && typeof record.type === 'string' ? record.type : '';
   const label =
@@ -121,53 +141,42 @@ function SupervisorCard({card}: {card: unknown}) {
   const showDetails = extra !== '' && (text === '' || hasUnhandledFields);
 
   return (
-    <div
-      style={{
-        marginTop: 8,
-        border: '1px solid #2a3755',
-        borderRadius: 6,
-        padding: 8,
-        background: '#0b1222',
-      }}
-    >
-      <div style={{fontSize: 12, color: '#8fa2c8'}}>
-        {label}
-        {cardType && cardType !== '' ? ` · ${cardType}` : ''}
+    <div className="mt-2 rounded-card border border-border bg-surface p-3">
+      <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted">
+        <Badge tone={cardType === 'approval' ? 'warning' : 'info'}>{label}</Badge>
+        {cardType !== '' ? <span className="break-all">{cardType}</span> : null}
       </div>
-      {text !== '' && (
-        <div style={{whiteSpace: 'pre-wrap', wordBreak: 'break-word', marginTop: 4}}>{text}</div>
-      )}
-      <div style={{display: 'flex', flexWrap: 'wrap', gap: 12, marginTop: 4}}>
-        {runId !== '' && (
-          <a href={`/${locale}/runs?id=${encodeURIComponent(runId)}`} style={{color: '#9cc2ff'}}>
-            {t('openRun')}: {runId}
-          </a>
-        )}
-        {(approvalId !== '' || cardType === 'approval') && (
-          <a href={`/${locale}/approvals`} style={{color: '#9cc2ff'}}>
-            {t('openApprovals')}
-          </a>
-        )}
-      </div>
-      {showDetails && (
-        <details style={{marginTop: 4}}>
-          <summary style={{fontSize: 12, color: '#8fa2c8'}}>{t('cardDetails')}</summary>
-          <pre
-            style={{
-              whiteSpace: 'pre-wrap',
-              wordBreak: 'break-word',
-              margin: '4px 0 0',
-              padding: 8,
-              background: '#0b1020',
-              border: '1px solid #1c2944',
-              borderRadius: 6,
-              fontSize: 12,
-            }}
+      {text !== '' ? (
+        <div className="mt-2 whitespace-pre-wrap break-words text-sm text-text">{text}</div>
+      ) : null}
+      <div className="mt-2 flex flex-wrap items-center gap-3 text-sm">
+        {runId !== '' ? (
+          <Link
+            href={{pathname: '/runs', query: {engagement_id: engagementId, id: runId}}}
+            className="break-all font-medium text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
+            {t('openRun')}: {runId}
+          </Link>
+        ) : null}
+        {approvalId !== '' || cardType === 'approval' ? (
+          <Link
+            href="/approvals"
+            className="font-medium text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            {t('openApprovals')}
+          </Link>
+        ) : null}
+      </div>
+      {showDetails ? (
+        <details className="mt-2">
+          <summary className="cursor-pointer text-xs font-medium text-muted hover:text-text">
+            {t('cardDetails')}
+          </summary>
+          <pre className="mt-2 overflow-x-auto whitespace-pre-wrap break-words rounded-card border border-border bg-surface-2 p-2 font-mono text-xs text-text">
             {extra}
           </pre>
         </details>
-      )}
+      ) : null}
     </div>
   );
 }
@@ -184,6 +193,7 @@ export default function SupervisorChat({engagementId}: SupervisorChatProps) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [liveError, setLiveError] = useState('');
+  const [liveState, setLiveState] = useState<LiveState>('idle');
   const [sendError, setSendError] = useState('');
   const [sending, setSending] = useState(false);
   const [input, setInput] = useState('');
@@ -211,6 +221,7 @@ export default function SupervisorChat({engagementId}: SupervisorChatProps) {
       setLoading(false);
       setError('');
       setLiveError('');
+      setLiveState('idle');
       return;
     }
     let cancelled = false;
@@ -222,18 +233,13 @@ export default function SupervisorChat({engagementId}: SupervisorChatProps) {
       setThread(null);
       setMessages([]);
       setRuns([]);
+      setLiveState('idle');
       try {
-        const threadsBody = await apiFetch<ListResponse<SupervisorThread>>(
-          apiPaths.engagementThreads(engagementId),
-        );
+        const existing = await listSupervisorThreads(engagementId);
         if (cancelled) return;
-        const existing = threadsBody.data ?? [];
         let current: SupervisorThread | undefined = existing[0];
         if (!current) {
-          current = await apiFetch<SupervisorThread>(apiPaths.engagementThreads(engagementId), {
-            method: 'POST',
-            body: JSON.stringify({}),
-          });
+          current = await createEngagementThread(engagementId);
           if (cancelled) return;
         }
         if (!current) {
@@ -241,15 +247,15 @@ export default function SupervisorChat({engagementId}: SupervisorChatProps) {
           return;
         }
         setThread(current);
-        const [messagesBody, runList] = await Promise.all([
-          apiFetch<ListResponse<SupervisorMessage>>(apiPaths.supervisorThreadMessages(current.id)),
+        const [messageList, runList] = await Promise.all([
+          listSupervisorMessages(current.id),
           listRunsByEngagement(engagementId),
         ]);
         if (cancelled) return;
-        setMessages(messagesBody.data ?? []);
+        setMessages(messageList);
         setRuns(runList);
       } catch (err) {
-        if (!cancelled) setError((err as Error).message);
+        if (!cancelled) setError(errorMessage(err));
       } finally {
         if (!cancelled) setLoading(false);
       }
@@ -258,7 +264,7 @@ export default function SupervisorChat({engagementId}: SupervisorChatProps) {
     return () => {
       cancelled = true;
     };
-  }, [engagementId, token, ready, reloadKey]);
+  }, [engagementId, token, ready, reloadKey, t]);
 
   // Subscribe to supervisor-thread SSE events once a thread exists. Incoming
   // events (operator message, supervisor reply, etc.) trigger a debounced
@@ -269,6 +275,14 @@ export default function SupervisorChat({engagementId}: SupervisorChatProps) {
     let cancelled = false;
     let timer: ReturnType<typeof setTimeout> | null = null;
     const subscription = subscribeSSE(apiPaths.supervisorThreadEvents(threadId), {
+      onOpen: () => {
+        if (cancelled) return;
+        setLiveState('live');
+        setLiveError('');
+      },
+      onReconnect: () => {
+        if (!cancelled) setLiveState('reconnecting');
+      },
       onEvent: () => {
         if (cancelled) return;
         if (timer) clearTimeout(timer);
@@ -276,22 +290,25 @@ export default function SupervisorChat({engagementId}: SupervisorChatProps) {
           timer = null;
           void (async () => {
             try {
-              const [messagesBody, runList] = await Promise.all([
-                apiFetch<ListResponse<SupervisorMessage>>(apiPaths.supervisorThreadMessages(threadId)),
+              const [messageList, runList] = await Promise.all([
+                listSupervisorMessages(threadId),
                 listRunsByEngagement(engagementId),
               ]);
               if (cancelled) return;
-              setMessages(messagesBody.data ?? []);
+              setMessages(messageList);
               setRuns(runList);
               setLiveError('');
             } catch (err) {
-              if (!cancelled) setLiveError((err as Error).message);
+              if (!cancelled) setLiveError(errorMessage(err));
             }
           })();
         }, 300);
       },
       onError: (err) => {
-        if (!cancelled) setLiveError(err.message);
+        if (!cancelled) {
+          setLiveError(err.message);
+          setLiveState('reconnecting');
+        }
       },
     });
     return () => {
@@ -313,167 +330,240 @@ export default function SupervisorChat({engagementId}: SupervisorChatProps) {
     if (!thread || sending) return;
     const text = input.trim();
     if (text === '') return;
+
+    const tempId = `pending-${Date.now()}`;
+    const optimistic: SupervisorMessage = {
+      id: tempId,
+      thread_id: thread.id,
+      role: 'operator',
+      content_json: {text},
+      agent_run_id: '',
+      usage_record_id: '',
+      created_at: new Date().toISOString(),
+    };
     setSending(true);
     setSendError('');
+    setInput('');
+    setMessages((current) => [...current, optimistic]);
     try {
-      const response = await apiFetch<PostSupervisorMessageResponse>(
-        apiPaths.supervisorThreadMessages(thread.id),
-        {
-          method: 'POST',
-          body: JSON.stringify({content: {text}}),
-        },
-      );
-      if (response?.message) {
-        const nextMessage = response.message;
-        setMessages((current) =>
-          current.some((message) => message.id === nextMessage.id)
-            ? current
-            : [...current, nextMessage],
-        );
-      }
-      setInput('');
+      const response = await postSupervisorMessage(thread.id, {text});
+      setMessages((current) => {
+        const withoutTemp = current.filter((message) => message.id !== tempId);
+        if (response?.message) {
+          const next = response.message;
+          return withoutTemp.some((message) => message.id === next.id)
+            ? withoutTemp
+            : [...withoutTemp, next];
+        }
+        return withoutTemp;
+      });
     } catch (err) {
-      setSendError((err as Error).message);
+      setMessages((current) => current.filter((message) => message.id !== tempId));
+      setInput(text);
+      setSendError(errorMessage(err));
     } finally {
       setSending(false);
     }
   }
 
-  return (
-    <section style={{marginTop: 24}}>
-      <h2>{t('title')}</h2>
-      {ready && !token && <p>{t('tokenRequired')}</p>}
-      {loading && <p>{t('loading')}</p>}
-      {error && (
-        <div>
-          <p role="alert" style={{color: '#ff9c9c'}}>
-            {error}
+  if (!ready || (loading && !thread)) {
+    return (
+      <Card aria-busy="true">
+        <CardHeader>
+          <CardTitle>{t('title')}</CardTitle>
+        </CardHeader>
+        <CardContent className="space-y-3">
+          <p role="status" className="sr-only">
+            {t('loading')}
           </p>
-          <button type="button" onClick={() => setReloadKey((value) => value + 1)}>
-            {t('retry')}
-          </button>
+          <Skeleton className="h-16" />
+          <Skeleton className="h-16" />
+          <Skeleton className="h-12" />
+        </CardContent>
+      </Card>
+    );
+  }
+
+  if (!token) {
+    return <EmptyState title={t('title')} description={t('tokenRequired')} />;
+  }
+
+  if (error && !thread) {
+    return (
+      <ErrorState
+        title={t('errorTitle')}
+        message={error}
+        onRetry={() => setReloadKey((value) => value + 1)}
+        retryLabel={t('retry')}
+      />
+    );
+  }
+
+  return (
+    <Card>
+      <CardHeader>
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          <div className="space-y-1">
+            <CardTitle>{t('title')}</CardTitle>
+            <p className="text-xs text-muted">{t('subtitle')}</p>
+          </div>
+          {thread ? (
+            <div aria-live="polite">
+              {liveState === 'live' ? (
+                <Badge tone="success">{t('liveConnected')}</Badge>
+              ) : liveState === 'reconnecting' ? (
+                <Badge tone="warning">{t('liveReconnecting')}</Badge>
+              ) : null}
+            </div>
+          ) : null}
         </div>
-      )}
+      </CardHeader>
+      <CardContent className="space-y-3">
+        {error ? (
+          <ErrorState
+            title={t('errorTitle')}
+            message={error}
+            onRetry={() => setReloadKey((value) => value + 1)}
+            retryLabel={t('retry')}
+          />
+        ) : null}
 
-      {thread && !error && !loading && (
-        <div>
-          {liveError && (
-            <p style={{color: '#e3b98f', fontSize: 13}}>
-              {t('liveErrorPrefix')}: {liveError}
-            </p>
-          )}
+        {thread && !error ? (
+          <>
+            {liveError ? (
+              <p role="status" className="text-xs text-warning">
+                {t('liveErrorPrefix')}: {liveError}
+              </p>
+            ) : null}
 
-          <div
-            ref={listRef}
-            style={{
-              maxHeight: 380,
-              overflowY: 'auto',
-              display: 'grid',
-              gap: 8,
-              padding: 8,
-              border: '1px solid #22304d',
-              borderRadius: 8,
-              background: '#0a0f1d',
-            }}
-          >
-            {messages.length === 0 ? (
-              <p style={{margin: 0}}>{t('noMessages')}</p>
-            ) : (
-              messages.map((message) => {
-                const content = parseContent(message.content_json);
-                const roleLabel =
-                  message.role === 'operator'
-                    ? t('roleOperator')
-                    : message.role === 'supervisor'
-                      ? t('roleSupervisor')
-                      : message.role === 'system'
-                        ? t('roleSystem')
-                        : message.role;
-                const isOperator = message.role === 'operator';
-                return (
-                  <article
-                    key={message.id}
-                    style={{
-                      border: '1px solid #2a3755',
-                      borderRadius: 8,
-                      padding: 10,
-                      background: isOperator ? '#101b33' : '#0e1526',
-                    }}
-                  >
-                    <div style={{display: 'flex', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap'}}>
-                      <strong>{roleLabel}</strong>
-                      <span style={{fontSize: 12, color: '#8fa2c8'}}>{displayDate(message.created_at)}</span>
-                    </div>
-                    {content.text !== '' && (
-                      <div style={{whiteSpace: 'pre-wrap', wordBreak: 'break-word', marginTop: 4}}>
-                        {content.text}
+            <div
+              ref={listRef}
+              role="log"
+              aria-label={t('messageListLabel')}
+              aria-live="polite"
+              className="flex max-h-[28rem] flex-col gap-2 overflow-y-auto rounded-card border border-border bg-surface-2/40 p-3"
+            >
+              {messages.length === 0 ? (
+                <p className="m-0 text-sm text-muted">{t('noMessages')}</p>
+              ) : (
+                messages.map((message) => {
+                  const content = parseContent(message.content_json);
+                  const roleLabel =
+                    message.role === 'operator'
+                      ? t('roleOperator')
+                      : message.role === 'supervisor'
+                        ? t('roleSupervisor')
+                        : message.role === 'system'
+                          ? t('roleSystem')
+                          : message.role;
+                  const isOperator = message.role === 'operator';
+                  const isPending = message.id.startsWith('pending-');
+                  return (
+                    <article
+                      key={message.id}
+                      aria-busy={isPending || undefined}
+                      className={[
+                        'rounded-card border p-3',
+                        isOperator
+                          ? 'border-primary/30 bg-primary/10'
+                          : 'border-border bg-surface',
+                        isPending ? 'opacity-70' : '',
+                      ].join(' ')}
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          <strong className="text-sm text-text">{roleLabel}</strong>
+                          {isPending ? <Badge tone="neutral">{t('pending')}</Badge> : null}
+                        </div>
+                        <span className="text-xs text-muted">
+                          {formatDateTimeLocal(message.created_at, locale)}
+                        </span>
                       </div>
-                    )}
-                    {content.cards.map((card, index) => (
-                      <SupervisorCard key={`${message.id}-card-${index}`} card={card} />
-                    ))}
-                    {content.text === '' && content.cards.length === 0 && (
-                      <div style={{color: '#8fa2c8', marginTop: 4}}>—</div>
-                    )}
-                  </article>
-                );
-              })
-            )}
-          </div>
+                      {content.text !== '' ? (
+                        <div className="mt-1.5 whitespace-pre-wrap break-words text-sm text-text">
+                          {content.text}
+                        </div>
+                      ) : null}
+                      {content.cards.map((card, index) => (
+                        <SupervisorCard
+                          key={`${message.id}-card-${index}`}
+                          card={card}
+                          engagementId={engagementId}
+                        />
+                      ))}
+                      {content.text === '' && content.cards.length === 0 ? (
+                        <div className="mt-1.5 text-sm text-muted">—</div>
+                      ) : null}
+                    </article>
+                  );
+                })
+              )}
+            </div>
 
-          {sendError && (
-            <p role="alert" style={{color: '#ff9c9c'}}>
-              {sendError}
-            </p>
-          )}
-          <form onSubmit={sendMessage} style={{display: 'flex', gap: 8, alignItems: 'flex-start', marginTop: 12}}>
-            <textarea
-              value={input}
-              onChange={(event) => setInput(event.target.value)}
-              placeholder={t('inputPlaceholder')}
-              aria-label={t('inputLabel')}
-              rows={2}
-              disabled={sending}
-              style={{flex: 1, minWidth: 200}}
-            />
-            <button type="submit" disabled={sending || input.trim() === ''}>
-              {sending ? t('sending') : t('send')}
-            </button>
-          </form>
+            {sendError ? (
+              <div
+                role="alert"
+                className="rounded-card border border-danger/40 bg-danger/10 px-3 py-2 text-sm text-danger"
+              >
+                <span className="font-medium">{t('sendError')}: </span>
+                <span className="break-words">{sendError}</span>
+              </div>
+            ) : null}
 
-          <div style={{marginTop: 16}}>
-            <h3>{t('runsTitle')}</h3>
-            {runs.length === 0 ? (
-              <p>{t('runsEmpty')}</p>
-            ) : (
-              <ul style={{listStyle: 'none', padding: 0, margin: 0, display: 'grid', gap: 6}}>
-                {runs.map((run) => (
-                  <li key={run.id} style={{display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center'}}>
-                    <span
-                      style={{
-                        display: 'inline-block',
-                        padding: '1px 6px',
-                        borderRadius: 999,
-                        border: '1px solid #3a4560',
-                        fontSize: 12,
-                      }}
+            <form onSubmit={sendMessage} className="space-y-1.5">
+              <label htmlFor={`supervisor-input-${engagementId}`} className="sr-only">
+                {t('inputLabel')}
+              </label>
+              <Textarea
+                id={`supervisor-input-${engagementId}`}
+                value={input}
+                onChange={(event) => setInput(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
+                    event.preventDefault();
+                    event.currentTarget.form?.requestSubmit();
+                  }
+                }}
+                placeholder={t('inputPlaceholder')}
+                rows={3}
+                disabled={sending}
+                className="min-h-20"
+              />
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-xs text-muted">{t('inputHint')}</p>
+                <Button type="submit" loading={sending} disabled={input.trim() === ''}>
+                  {sending ? t('sending') : t('send')}
+                </Button>
+              </div>
+            </form>
+
+            <div className="border-t border-border pt-4">
+              <h3 className="text-sm font-semibold text-text">{t('runsTitle')}</h3>
+              {runs.length === 0 ? (
+                <p className="mt-2 text-sm text-muted">{t('runsEmpty')}</p>
+              ) : (
+                <ul className="mt-2 grid gap-2">
+                  {runs.map((run) => (
+                    <li
+                      key={run.id}
+                      className="flex flex-wrap items-center gap-2 rounded-card border border-border bg-surface-2/40 px-3 py-2 text-sm"
                     >
-                      {statusText(run.status)}
-                    </span>
-                    <span style={{wordBreak: 'break-word'}}>{run.goal || '—'}</span>
-                    <a
-                      href={`/${locale}/runs?id=${encodeURIComponent(run.id)}`}
-                      style={{color: '#9cc2ff', fontSize: 13}}
-                    >
-                      {t('openRun')}: {run.id}
-                    </a>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </div>
-        </div>
-      )}
-    </section>
+                      <Badge tone={statusTone(run.status)}>{statusText(run.status)}</Badge>
+                      <span className="min-w-0 flex-1 break-words text-text">{run.goal || '—'}</span>
+                      <Link
+                        href={{pathname: '/runs', query: {engagement_id: engagementId, id: run.id}}}
+                        className="break-all text-xs font-medium text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                      >
+                        {t('openRun')}: {run.id}
+                      </Link>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          </>
+        ) : null}
+      </CardContent>
+    </Card>
   );
 }

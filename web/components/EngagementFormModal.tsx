@@ -1,0 +1,271 @@
+'use client';
+
+import {useEffect, useId, useState} from 'react';
+import {useTranslations} from 'next-intl';
+import {Button, Input, Modal, Textarea} from '@/components/ui';
+import type {Engagement, EngagementInput} from '@/lib/types';
+
+type EngagementFormValues = {
+  name: string;
+  client: string;
+  contract_ref: string;
+  authorized_by: string;
+  valid_from: string;
+  valid_to: string;
+  notes: string;
+};
+
+type FieldErrors = Partial<Record<keyof EngagementFormValues, string>>;
+
+const EMPTY_FORM: EngagementFormValues = {
+  name: '',
+  client: '',
+  contract_ref: '',
+  authorized_by: '',
+  valid_from: '',
+  valid_to: '',
+  notes: '',
+};
+
+const RFC3339_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/;
+
+function displayDateForInput(value: string): string {
+  if (!value || value.startsWith('0001-01-01')) return '';
+  return value;
+}
+
+function engagementToForm(engagement: Engagement): EngagementFormValues {
+  return {
+    name: engagement.name,
+    client: engagement.client,
+    contract_ref: engagement.contract_ref,
+    authorized_by: engagement.authorized_by,
+    valid_from: displayDateForInput(engagement.valid_from),
+    valid_to: displayDateForInput(engagement.valid_to),
+    notes: engagement.notes,
+  };
+}
+
+function isValidRFC3339(value: string): boolean {
+  if (!RFC3339_RE.test(value)) return false;
+  return !Number.isNaN(Date.parse(value));
+}
+
+export type EngagementFormModalProps = {
+  open: boolean;
+  mode: 'create' | 'edit';
+  initial?: Engagement | null;
+  submitting?: boolean;
+  serverError?: string;
+  onClose: () => void;
+  onSubmit: (input: EngagementInput) => void;
+};
+
+export default function EngagementFormModal({
+  open,
+  mode,
+  initial = null,
+  submitting = false,
+  serverError = '',
+  onClose,
+  onSubmit,
+}: EngagementFormModalProps) {
+  const t = useTranslations('Engagements');
+  const baseId = useId();
+  const formId = `${baseId}-form`;
+  const [form, setForm] = useState<EngagementFormValues>(EMPTY_FORM);
+  const [errors, setErrors] = useState<FieldErrors>({});
+
+  useEffect(() => {
+    if (!open) return;
+    setForm(mode === 'edit' && initial ? engagementToForm(initial) : EMPTY_FORM);
+    setErrors({});
+  }, [open, mode, initial]);
+
+  function update(field: keyof EngagementFormValues, value: string) {
+    setForm((current) => ({...current, [field]: value}));
+    setErrors((current) => {
+      const fields: (keyof EngagementFormValues)[] =
+        field === 'valid_from' || field === 'valid_to'
+          ? ['valid_from', 'valid_to']
+          : [field];
+      if (!fields.some((name) => current[name])) return current;
+      const next = {...current};
+      for (const name of fields) delete next[name];
+      return next;
+    });
+  }
+
+  function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const nextErrors: FieldErrors = {};
+    const name = form.name.trim();
+    const validFrom = form.valid_from.trim();
+    const validTo = form.valid_to.trim();
+
+    if (name === '') nextErrors.name = t('nameRequired');
+    if (validFrom !== '' && !isValidRFC3339(validFrom)) {
+      nextErrors.valid_from = t('validFromInvalid');
+    }
+    if (validTo !== '' && !isValidRFC3339(validTo)) {
+      nextErrors.valid_to = t('validToInvalid');
+    }
+    if (!nextErrors.valid_from && !nextErrors.valid_to && validFrom !== '' && validTo !== '') {
+      if (Date.parse(validTo) <= Date.parse(validFrom)) {
+        nextErrors.valid_to = t('validRangeInvalid');
+      }
+    }
+    setErrors(nextErrors);
+    if (Object.keys(nextErrors).length > 0) return;
+
+    onSubmit({
+      name,
+      client: form.client.trim(),
+      contract_ref: form.contract_ref.trim(),
+      authorized_by: form.authorized_by.trim(),
+      valid_from: validFrom,
+      valid_to: validTo,
+      notes: form.notes.trim(),
+    });
+  }
+
+  function fieldError(field: keyof EngagementFormValues) {
+    const message = errors[field];
+    if (!message) return null;
+    return (
+      <p id={`${baseId}-${field}-error`} className="text-xs text-danger">
+        {message}
+      </p>
+    );
+  }
+
+  return (
+    <Modal
+      open={open}
+      onClose={submitting ? () => undefined : onClose}
+      title={mode === 'create' ? t('createTitle') : t('editTitle')}
+      closeLabel={t('close')}
+      size="lg"
+      footer={
+        <>
+          <Button variant="secondary" onClick={onClose} disabled={submitting}>
+            {t('cancel')}
+          </Button>
+          <Button type="submit" form={formId} loading={submitting}>
+            {mode === 'create' ? t('create') : t('save')}
+          </Button>
+        </>
+      }
+    >
+      <form id={formId} onSubmit={handleSubmit} noValidate className="space-y-3">
+        {serverError ? (
+          <div
+            role="alert"
+            className="rounded-card border border-danger/40 bg-danger/10 px-3 py-2 text-sm text-danger"
+          >
+            {serverError}
+          </div>
+        ) : null}
+
+        <div className="space-y-1">
+          <label htmlFor={`${baseId}-name`} className="text-xs font-medium text-muted">
+            {t('name')}
+          </label>
+          <Input
+            id={`${baseId}-name`}
+            value={form.name}
+            onChange={(event) => update('name', event.target.value)}
+            aria-invalid={errors.name ? true : undefined}
+            aria-describedby={errors.name ? `${baseId}-name-error` : undefined}
+            autoFocus
+          />
+          {fieldError('name')}
+        </div>
+
+        <div className="grid gap-3 sm:grid-cols-2">
+          <div className="space-y-1">
+            <label htmlFor={`${baseId}-client`} className="text-xs font-medium text-muted">
+              {t('client')}
+            </label>
+            <Input
+              id={`${baseId}-client`}
+              value={form.client}
+              onChange={(event) => update('client', event.target.value)}
+            />
+          </div>
+          <div className="space-y-1">
+            <label htmlFor={`${baseId}-contract`} className="text-xs font-medium text-muted">
+              {t('contractRef')}
+            </label>
+            <Input
+              id={`${baseId}-contract`}
+              value={form.contract_ref}
+              onChange={(event) => update('contract_ref', event.target.value)}
+            />
+          </div>
+        </div>
+
+        <div className="space-y-1">
+          <label htmlFor={`${baseId}-authorized`} className="text-xs font-medium text-muted">
+            {t('authorizedBy')}
+          </label>
+          <Input
+            id={`${baseId}-authorized`}
+            value={form.authorized_by}
+            onChange={(event) => update('authorized_by', event.target.value)}
+          />
+        </div>
+
+        <div className="grid gap-3 sm:grid-cols-2">
+          <div className="space-y-1">
+            <label htmlFor={`${baseId}-from`} className="text-xs font-medium text-muted">
+              {t('validFrom')}
+            </label>
+            <Input
+              id={`${baseId}-from`}
+              value={form.valid_from}
+              onChange={(event) => update('valid_from', event.target.value)}
+              placeholder="2026-12-17T00:00:00Z"
+              aria-invalid={errors.valid_from ? true : undefined}
+              aria-describedby={
+                errors.valid_from
+                  ? `${baseId}-valid_from-error ${baseId}-dates-hint`
+                  : `${baseId}-dates-hint`
+              }
+            />
+            {fieldError('valid_from')}
+          </div>
+          <div className="space-y-1">
+            <label htmlFor={`${baseId}-to`} className="text-xs font-medium text-muted">
+              {t('validTo')}
+            </label>
+            <Input
+              id={`${baseId}-to`}
+              value={form.valid_to}
+              onChange={(event) => update('valid_to', event.target.value)}
+              placeholder="2026-12-31T23:59:59Z"
+              aria-invalid={errors.valid_to ? true : undefined}
+              aria-describedby={errors.valid_to ? `${baseId}-valid_to-error` : undefined}
+            />
+            {fieldError('valid_to')}
+          </div>
+        </div>
+        <p id={`${baseId}-dates-hint`} className="text-xs text-muted">
+          {t('datesHint')}
+        </p>
+
+        <div className="space-y-1">
+          <label htmlFor={`${baseId}-notes`} className="text-xs font-medium text-muted">
+            {t('notes')}
+          </label>
+          <Textarea
+            id={`${baseId}-notes`}
+            value={form.notes}
+            onChange={(event) => update('notes', event.target.value)}
+            rows={3}
+          />
+        </div>
+      </form>
+    </Modal>
+  );
+}
