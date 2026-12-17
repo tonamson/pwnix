@@ -26,6 +26,8 @@ Quyết định brainstorming đã chốt:
 
 Khi có xung đột giữa spec này và các spec/plan cũ trong phạm vi V2, spec này là binding authority; các milestone hiện tại giữ nguyên cho đến khi V2 phase tương ứng triển khai.
 
+Spec bao gồm 6 phase độc lập U1–U6; mỗi phase có implementation plan riêng (`docs/superpowers/plans/YYYY-MM-DD-rt-research-v2-uN-*.md`), bắt đầu với U1 sau khi hoàn tất roadmap cũ. Mỗi plan phải tạo ra phần mềm chạy/test được độc lập.
+
 ## 1. Mục tiêu & phạm vi
 
 ### 1.1 Mục tiêu
@@ -132,11 +134,11 @@ Migration mới 00005+ trên SQLite WAL hiện tại. Trường JSON dùng cho p
 
 ### 3.7 Policy / approval v2
 
-- `engagement_policies` bổ sung cột JSON hoặc bảng riêng:
-  - `campaign_rules`: danh sách rule `{action_class|tool, risk_min/risk_max, scope_constraint, environment, decision: auto_allow|step_up|deny, constraints}`.
-  - `caps_json`: `{max_hosts, max_accounts, max_sessions, max_vms, max_cloud_resources, max_actions, time_box_minutes, max_tokens}`.
-  - `step_up_classes`: mặc định gồm `c2_listener`, `credential_dump`, `persistence`, `destructive`, `cloud_write`, `l2_poisoning`, `pivot_tunnel`.
-- Bảng `approvals` hiện tại mở rộng thêm: `approval_kind` (`tool_invocation|session_action|batch|phase`), `session_id`, `session_action_id`, `plan_node_ids_json`, `blast_radius_json`, `cleanup_plan_json`, `expires_at` giữ nguyên 15 phút cho tool invocation, single-use hash.
+- `engagement_policies` bổ sung cột JSON (migration):
+  - `campaign_rules_json TEXT NOT NULL DEFAULT '[]'`: danh sách rule `{id, action_class|tool, risk_min/risk_max, scope_constraint, environment, decision: auto_allow|step_up|deny, constraints}`.
+  - `caps_json TEXT NOT NULL DEFAULT '{}'`: `{max_hosts, max_accounts, max_sessions, max_vms, max_cloud_resources, max_actions, time_box_minutes, max_tokens}`.
+  - `step_up_classes_json TEXT NOT NULL DEFAULT '["c2_listener","credential_dump","persistence","destructive","cloud_write","l2_poisoning","pivot_tunnel"]'`.
+- Bảng `approvals` hiện tại mở rộng thêm cột: `approval_kind` (`tool_invocation|session_action|batch|phase`, default `tool_invocation`), `session_id`, `session_action_id`, `plan_node_ids_json`, `blast_radius_json`, `cleanup_plan_json`; `expires_at` giữ nguyên 15 phút cho tool invocation/session_action; single-use hash.
 - Giữ tương thích API approvals hiện có; API v2 bổ sung trường.
 
 ### 3.8 Research/source
@@ -147,8 +149,8 @@ Migration mới 00005+ trên SQLite WAL hiện tại. Trường JSON dùng cho p
 - `source_findings`/FTS5 index cho code snippet; secrets chỉ lưu masked + finding, không plaintext.
 - `fuzz_campaigns`: `id`, `engagement_id`, `node_id`, `target_source_id`, `harness_artifact_id`, `engine` (`libfuzzer|aflpp|jazzer|atheris|go_fuzz`), `status`, `budget_json`, `corpus_artifact_id`, `coverage_json`, timestamps.
 - `fuzz_crashes`: `id`, `campaign_id`, `stack_hash`, `crash_input_artifact_id`, `minimized_input_artifact_id`, `triage_json`, `status` (`new|triaged|duplicate|converted_finding|rejected`), timestamps.
-- `experiments` (hoặc `case_items` kind `experiment` mở rộng): `id`, `run_id`, `node_id`, `hypothesis_id` (case item), `setup_json`, `result_json`, `evidence_ids_json`, `status`.
-- Hypothesis dùng `case_items.kind='hypothesis'` sẵn có, bổ sung liên kết cha/con qua cột `parent_id` hoặc bảng `case_links`.
+- `experiments`: `id`, `run_id`, `node_id`, `hypothesis_id` (case item), `setup_json`, `result_json`, `evidence_ids_json`, `status`.
+- Hypothesis dùng `case_items.kind='hypothesis'` sẵn có; liên kết cha/con và hypothesis↔experiment/evidence dùng bảng `case_links` (`id`, `from_case_id`, `to_case_id`, `kind` = `hypothesis_parent|hypothesis_experiment|evidence_for`, `created_at`).
 
 ### 3.9 Knowledge / playbooks / reports
 
@@ -160,12 +162,33 @@ Migration mới 00005+ trên SQLite WAL hiện tại. Trường JSON dùng cho p
 
 Tái sử dụng `events` hash-chain; thêm event kind cho: `session_created/started/stopped/cleaned`, `session_action`, `credential_added/used/revoked`, `network_flow_allowed/denied`, `research_source_indexed`, `fuzz_crash`, `finding_verified/rejected`, `cleanup_action/attestation`, `report_rendered`, `poc_replayed`, `policy_rule_changed`, `cap_reached`. Payload không bao giờ chứa secret plaintext.
 
+### 3.11 Giá trị mặc định (binding defaults)
+
+| Hạng mục | Mặc định |
+|---|---|
+| Session TTL | 60 phút; max 10 session/engagement (cấu hình được theo engagement) |
+| Caps mặc định | `max_hosts=50`, `max_accounts=20`, `max_sessions=10`, `max_vms=4`, `max_cloud_resources=50`, `max_actions=500`, `time_box_minutes=0` (không giới hạn trừ khi đặt), `max_tokens=0` (không giới hạn trừ khi đặt) |
+| Step-up classes | `c2_listener`, `credential_dump`, `persistence`, `destructive`, `cloud_write`, `l2_poisoning`, `pivot_tunnel` |
+| Approval expiry | 15 phút cho tool_invocation/session_action; 60 phút cho batch/phase |
+| L3 rate cap mặc định | 60 req/min, burst 10, max concurrent 2 per (host, port, protocol); DNS 60 q/min; fail-closed khi thiếu snapshot |
+| VM mặc định | 2 vCPU, 4 GiB RAM, TTL 60 phút, reset về base snapshot trước mỗi lần verify |
+| Fuzz budget mặc định | 10 phút wall-clock, 1 CPU, max 100 crash lưu, không gọi LLM trong lúc fuzz |
+| Cleanup | Luôn cleanup workload/persistence/cloud trừ khi có retention flag; retry 1 lần, sau đó đánh dấu `failed` + escalate event |
+| Reconcile orphan | Chạy lúc `rtw` startup và mỗi 60 giây |
+| Redaction | Vault exact-match secret + pattern (API key/token/password/hash) trước khi lưu artifact/prompt/event/report |
+
 ## 4. Network & runtime layer
 
 ### 4.1 Runtime interface
 
 ```go
 type WorkloadKind string // tool, session, vm, cloud
+
+type NetworkAttachment struct {
+    SegmentID string
+    Alias     string
+    IP        string
+}
 
 type WorkloadSpec struct {
     EngagementID, RunID, NodeID string
@@ -337,6 +360,13 @@ DAG parallel ordering + resource locks; per-node approval/step-up/caps; crash re
 - Cleanup attestation bắt buộc cho persistence/session/vm/cloud/account; fail → escalate + report.
 - Untrusted content không vào system prompt; nonce wrap; evidence grounding; test prompt-injection/SSRF/scope-bypass/secret-leak.
 - Authorization window enforced; source license/authorization attestation; research allowlist/robots; PoC license note.
+- **Error handling (fail-closed):** thiếu policy/scope/network snapshot hoặc guard unavailable → deny + event; QEMU/KVM/image thiếu → node fail với lỗi rõ ràng (không fallback chạy trên host); session mất kết nối → đánh dấu failed + cleanup; secret injection/vault unavailable → deny; cap vượt → pause + event `cap_reached` + chờ operator; cleanup fail → retry 1 lần rồi escalate + ghi report; build source fail → `build_failed` cho phép static-only; report citation validation fail → repair tối đa 2 lần rồi trả lỗi render (không publish report sai); fuzz crash triage lỗi → đánh dấu crash `new`/`triaged` và tiếp tục campaign.
+
+## 9.1 API & UI touchpoints (V2)
+
+- API (auth operator Bearer như hiện tại): mở rộng engagement (profile/environment); `/api/v1/engagements/{id}/assets`, `/segments`, `/topology`, `/credentials` (list masked, create, revoke), `/loot`; `/api/v1/sessions` (create/list/stop/exec action, logs); `/api/v1/findings`, `/evidence`, `/pocs`, `/poc-runs`; `/api/v1/reports` (render/list/export); `/api/v1/sources`, `/research/experiments`, `/fuzz-campaigns`, `/fuzz-crashes`; `/api/v1/playbooks`; `/api/v1/engagements/{id}/policy/campaign`; approvals mở rộng `approval_kind`/session fields. Never return raw secrets; audit mọi mutation.
+- UI (sau UI redesign hiện tại): Topology/Assets, Sessions/C2, Vault (masked), Findings/Reports, Research/Source, Playbooks, Policy/Approvals v2; dùng chung design system, EN/VI parity, SSE; report preview + download ZIP.
+- Tests API: 401/400/404, secret masking, approval step-up/caps, topology/session lifecycle, report grounding/redaction.
 
 ## 9. Labs, evaluation & testing
 
