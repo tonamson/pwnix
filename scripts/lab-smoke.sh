@@ -11,7 +11,8 @@ cd "$ROOT"
 export COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME:-rt-research}"
 
 LAB_IP="${RT_LAB_IP:-172.31.240.10}"
-LAB_HOST_URL="http://127.0.0.1:3000"
+LAB_HOST_PORT="${RT_LAB_HOST_PORT:-3000}"
+LAB_HOST_URL="http://127.0.0.1:${LAB_HOST_PORT}"
 LAB_SANDBOX_URL="http://${LAB_IP}:3000"
 RTW_READY_TIMEOUT="${RTW_READY_TIMEOUT:-180}"
 TMP_CONTAINER="rt-lab-smoke-$$"
@@ -65,7 +66,8 @@ rtw_since="$(docker inspect -f '{{.State.StartedAt}}' "$rtw_id")"
 deadline=$((SECONDS + RTW_READY_TIMEOUT))
 ready=0
 while [ "$SECONDS" -lt "$deadline" ]; do
-  if rtw_logs_since "$rtw_since" "$rtw_id" | grep -q "rtw ready"; then
+  rtw_logs="$(rtw_logs_since "$rtw_since" "$rtw_id")"
+  if grep -q "rtw ready" <<<"$rtw_logs"; then
     ready=1
     break
   fi

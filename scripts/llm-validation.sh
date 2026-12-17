@@ -3,11 +3,16 @@
 # OWASP Juice Shop lab profile, wait for rtw readiness and lab reachability,
 # then run cmd/rtval against rtd with the local OpenAI-compatible provider.
 #
-# Secrets are read from the environment or a gitignored env file and are
-# never echoed or written to disk by this script. Do not run with `set -x`.
+# The preferred setup stores the LLM API key only in the rtd SQLite database as
+# an encrypted provider profile (created via POST /api/v1/providers or the UI).
+# When a provider profile with RT_LLM_PROVIDER_NAME already exists, this script
+# needs no LLM key at all. RT_LLM_API_KEY (env or optional .env.validation) is
+# only used if rtval must create a missing provider profile; secrets are never
+# echoed or written to disk by this script. Do not run with `set -x`.
 #
 # Environment:
-#   RT_LLM_API_KEY            Required (or place it in .env.validation / $RT_VALIDATION_ENV_FILE)
+#   RT_LLM_API_KEY            Optional; only needed to create a missing provider profile
+#                             (preferred: store it in DB via API/UI; optional .env.validation)
 #   RT_LLM_BASE_URL           default http://host.docker.internal:20128/v1
 #   RT_LLM_MODEL              default cmd/deepseek/deepseek-v4.1-flash
 #   RT_LLM_PROVIDER_NAME      default "Local OpenAI-compatible LLM (validation)"
@@ -62,10 +67,8 @@ if [ -z "${RT_LLM_API_KEY:-}" ] && [ -f "$ENV_FILE" ]; then
   . "$ENV_FILE"
   set +a
 fi
-if [ -z "${RT_LLM_API_KEY:-}" ]; then
-  fail "RT_LLM_API_KEY is required (export it or set it in ${ENV_FILE})"
-fi
-export RT_LLM_API_KEY
+lab_subnet_override="${RT_LAB_SUBNET:-}"
+lab_ip_override="${RT_LAB_IP:-}"
 
 export RT_API_URL="${RT_API_URL:-http://rtd:8787}"
 export RT_LAB_SUBNET="${RT_LAB_SUBNET:-172.31.240.0/24}"
@@ -94,6 +97,9 @@ case "$RT_VALIDATION_OUT" in
     esac
     ;;
 esac
+case "/${RT_VALIDATION_OUT}/" in
+  */../*) fail "RT_VALIDATION_OUT must not contain '..' path segments" ;;
+esac
 export RT_VALIDATION_OUT
 VALIDATION_OUT_HOST="$ROOT/$RT_VALIDATION_OUT"
 mkdir -p "$(dirname "$VALIDATION_OUT_HOST")"
@@ -108,8 +114,8 @@ trap cleanup EXIT
 
 need_docker
 
-if [ -n "${RT_LAB_SUBNET:-}" ] || [ -n "${RT_LAB_IP:-}" ]; then
-  log "lab network config: subnet=${RT_LAB_SUBNET} ip=${RT_LAB_IP} port=${RT_LAB_PORT}"
+if [ -n "$lab_subnet_override" ] || [ -n "$lab_ip_override" ]; then
+  log "lab network override active: subnet=${RT_LAB_SUBNET} ip=${RT_LAB_IP} port=${RT_LAB_PORT}"
 fi
 
 log "starting dind + rtd + rtw"
@@ -131,7 +137,8 @@ rtw_since="$(docker inspect -f '{{.State.StartedAt}}' "$rtw_id")"
 deadline=$((SECONDS + RTW_READY_TIMEOUT))
 ready=0
 while [ "$SECONDS" -lt "$deadline" ]; do
-  if docker logs --since "$rtw_since" "$rtw_id" 2>&1 | grep -q "rtw ready"; then
+  rtw_logs="$(docker logs --since "$rtw_since" "$rtw_id" 2>&1 || true)"
+  if grep -q "rtw ready" <<<"$rtw_logs"; then
     ready=1
     break
   fi
@@ -174,24 +181,33 @@ fi
 export RT_AUTH_TOKEN="$auth_token"
 unset auth_token
 
+run_env_args=(
+  -e RT_API_URL
+  -e RT_AUTH_TOKEN
+  -e RT_LAB_IP
+  -e RT_LAB_PORT
+  -e RT_LLM_BASE_URL
+  -e RT_LLM_MODEL
+  -e RT_LLM_PROVIDER_NAME
+  -e RT_BUDGET_TOKENS
+  -e RT_GOAL
+  -e RT_VALIDATION_TIMEOUT
+  -e RT_APPROVAL_POLL_INTERVAL
+  -e RT_KEEP_RATE_RULE
+  -e RT_VALIDATION_OUT
+)
+if [ -n "${RT_LLM_API_KEY:-}" ]; then
+  export RT_LLM_API_KEY
+  run_env_args+=(-e RT_LLM_API_KEY)
+else
+  log "RT_LLM_API_KEY is not set: reusing an existing DB provider profile named \"${RT_LLM_PROVIDER_NAME}\" (store the key via POST /api/v1/providers or the UI; export RT_LLM_API_KEY only if no profile exists yet)"
+fi
+
 log "running rtval (model=${RT_LLM_MODEL}, target=http://${RT_LAB_IP}:${RT_LAB_PORT}, timeout=${RT_VALIDATION_TIMEOUT})"
 log "summary output (host): ${VALIDATION_OUT_HOST}"
 rc=0
 compose run --rm -T \
-  -e RT_API_URL \
-  -e RT_AUTH_TOKEN \
-  -e RT_LAB_IP \
-  -e RT_LAB_PORT \
-  -e RT_LLM_BASE_URL \
-  -e RT_LLM_MODEL \
-  -e RT_LLM_API_KEY \
-  -e RT_LLM_PROVIDER_NAME \
-  -e RT_BUDGET_TOKENS \
-  -e RT_GOAL \
-  -e RT_VALIDATION_TIMEOUT \
-  -e RT_APPROVAL_POLL_INTERVAL \
-  -e RT_KEEP_RATE_RULE \
-  -e RT_VALIDATION_OUT \
+  "${run_env_args[@]}" \
   gotool go run ./cmd/rtval || rc=$?
 
 if [ -f "$VALIDATION_OUT_HOST" ]; then

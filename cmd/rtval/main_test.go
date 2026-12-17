@@ -30,6 +30,7 @@ const (
 	modeFailed
 	modeNeverRun
 	modePaused
+	modeImmediateComplete
 )
 
 type mockAPI struct {
@@ -41,6 +42,8 @@ type mockAPI struct {
 	mu sync.Mutex
 
 	existingProvider    bool
+	existingBaseURL     string
+	existingModel       string
 	providerID          string
 	providerCreateCalls int
 	providerCreateBody  map[string]any
@@ -50,9 +53,10 @@ type mockAPI struct {
 	scopeRuleCalls        int
 	policy                policyRequest
 
-	rateRules           map[string]rateRuleResponse
-	rateRuleCreateCalls int
-	rateRuleDeleteCalls int
+	rateRules            map[string]rateRuleResponse
+	rateRuleCreateCalls  int
+	rateRuleDeleteCalls  int
+	rateRuleConflictOnce bool
 
 	threadCreateCalls int
 	messagePostCalls  int
@@ -60,14 +64,16 @@ type mockAPI struct {
 	threadMessages    []threadMessage
 	threadMessageGets int
 
-	listRunsCalls int
-	listRunsHook  func(calls int)
-	approvals     map[string]*approval
-	approved      map[string]bool
-	approveCalls  []string
-	approveReason map[string]string
-	unexpectedApp []string
-	conflictOK    bool
+	listRunsCalls    int
+	listRunsHook     func(calls int)
+	approvals        map[string]*approval
+	approved         map[string]bool
+	approveCalls     []string
+	approveReason    map[string]string
+	approveFailOnce  bool
+	approveFailCalls int
+	unexpectedApp    []string
+	conflictOK       bool
 
 	usageCalls int
 	artifacts  map[string]int
@@ -90,6 +96,8 @@ func newMockAPI(t *testing.T, mode mockMode, existingProvider bool) *mockAPI {
 	}
 	if existingProvider {
 		m.providerID = "prov-existing"
+		m.existingBaseURL = defaultLLMBaseURL
+		m.existingModel = defaultLLMModel
 	}
 	now := time.Now().UTC()
 	m.threadMessages = []threadMessage{
@@ -192,6 +200,10 @@ func (m *mockAPI) currentRunsLocked() []RunInfo {
 	case modePaused:
 		base.Status = "paused"
 		return []RunInfo{base}
+	case modeImmediateComplete:
+		base.Status = "completed"
+		base.EndedAt = now
+		return []RunInfo{base}
 	default:
 		return []RunInfo{}
 	}
@@ -225,10 +237,18 @@ func (m *mockAPI) handle(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodGet && path == "/api/v1/providers":
 		data := []providerProfile{}
 		if m.existingProvider {
+			baseURL := m.existingBaseURL
+			if baseURL == "" {
+				baseURL = defaultLLMBaseURL
+			}
+			model := m.existingModel
+			if model == "" {
+				model = defaultLLMModel
+			}
 			data = append(data, providerProfile{
 				ID: "prov-existing", Name: defaultProviderName, Protocol: "openai_chat",
-				BaseURL: defaultLLMBaseURL, DefaultModel: defaultLLMModel,
-				Models: []string{defaultLLMModel}, Status: "active",
+				BaseURL: baseURL, DefaultModel: model,
+				Models: []string{model}, Status: "active",
 			})
 		}
 		mockWriteJSON(w, http.StatusOK, map[string]any{"data": data})
@@ -291,6 +311,18 @@ func (m *mockAPI) handle(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodPost && path == "/api/v1/settings/rate-limits/rules":
 		var body rateRuleRequest
 		if !decode(&body) {
+			return
+		}
+		if m.rateRuleConflictOnce {
+			m.rateRuleConflictOnce = false
+			race := rateRuleResponse{
+				ID: "rule-race", Pattern: strings.ToLower(body.Pattern), RequestsPerMinute: body.RequestsPerMinute,
+				Burst: body.Burst, MaxConcurrent: body.MaxConcurrent, DNSQueriesPerMinute: body.DNSQueriesPerMinute,
+				MaxRequestsPerRunPerDomain: body.MaxRequestsPerRunPerDomain, Enabled: body.Enabled,
+				Note: tempRateRuleNote, UpdatedAt: now,
+			}
+			m.rateRules[race.ID] = race
+			mockWriteError(w, http.StatusConflict, "conflict", "rate limit rule pattern already exists")
 			return
 		}
 		for _, rule := range m.rateRules {
@@ -441,6 +473,12 @@ func (m *mockAPI) handle(w http.ResponseWriter, r *http.Request) {
 		}
 		m.approveCalls = append(m.approveCalls, id)
 		m.approveReason[id] = body.Reason
+		if m.approveFailOnce {
+			m.approveFailOnce = false
+			m.approveFailCalls++
+			mockWriteError(w, http.StatusInternalServerError, "internal_error", "temporary approval outage")
+			return
+		}
 		a, ok := m.approvals[id]
 		if !ok {
 			mockWriteError(w, http.StatusNotFound, "not_found", "approval not found")
@@ -605,17 +643,19 @@ func TestConfigDefaultsAndValidation(t *testing.T) {
 	}
 	assertNoSecret(t, "missing auth token error", err.Error(), testAPIKey)
 
-	// Missing LLM API key must not echo the auth token.
-	_, err = configFromEnv(func(k string) string {
+	// Missing LLM API key is allowed: an existing DB provider profile may be reused.
+	cfg, err = configFromEnv(func(k string) string {
 		if k == "RT_AUTH_TOKEN" {
 			return testAuthToken
 		}
 		return ""
 	})
-	if err == nil || !strings.Contains(err.Error(), "RT_LLM_API_KEY") {
-		t.Fatalf("expected RT_LLM_API_KEY error, got %v", err)
+	if err != nil {
+		t.Fatalf("configFromEnv without RT_LLM_API_KEY: %v", err)
 	}
-	assertNoSecret(t, "missing api key error", err.Error(), testAuthToken)
+	if cfg.LLMAPIKey != "" {
+		t.Fatalf("expected empty LLMAPIKey when env unset")
+	}
 
 	badCases := []map[string]string{
 		{"RT_BUDGET_TOKENS": "-1"},
@@ -765,8 +805,88 @@ func TestHappyPathExistingProviderReused(t *testing.T) {
 	if summary.ProviderProfileID != "prov-existing" || summary.ProviderCreated {
 		t.Fatalf("expected reuse of existing provider, got id=%q created=%v", summary.ProviderProfileID, summary.ProviderCreated)
 	}
+	if summary.ProviderReusedMismatch {
+		t.Fatalf("matching provider should not set provider_reused_mismatch")
+	}
 	if mock.providerCreateCalls != 0 {
 		t.Fatalf("provider should not be created when one with the same name exists")
+	}
+}
+
+func TestExistingProviderReusedWithEmptyAPIKey(t *testing.T) {
+	mock := newMockAPI(t, modeHappy, true)
+	outPath := filepath.Join(t.TempDir(), "summary.json")
+	var stderr, stdout bytes.Buffer
+	env := testEnv(mock.srv.URL, outPath, map[string]string{"RT_LLM_API_KEY": ""})
+	code := runMain([]string{"-out", outPath}, env, &stderr, &stdout)
+	if code != 0 {
+		t.Fatalf("exit code = %d, want 0; stderr=%s", code, stderr.String())
+	}
+	summary, raw := readSummaryFile(t, outPath)
+	assertNoSecret(t, "summary file", string(raw), testAuthToken)
+	assertNoSecret(t, "stderr log", stderr.String(), testAuthToken)
+	if summary.ProviderProfileID != "prov-existing" || summary.ProviderCreated {
+		t.Fatalf("expected existing provider reuse without key, got id=%q created=%v", summary.ProviderProfileID, summary.ProviderCreated)
+	}
+	if mock.providerCreateCalls != 0 {
+		t.Fatalf("provider create should not be called when profile exists")
+	}
+	if !strings.Contains(stderr.String(), "RT_LLM_API_KEY not provided") {
+		t.Fatalf("logs missing reuse-without-key notice")
+	}
+}
+
+func TestNoProviderAndEmptyAPIKeyFailsClearly(t *testing.T) {
+	mock := newMockAPI(t, modeHappy, false)
+	outPath := filepath.Join(t.TempDir(), "summary.json")
+	var stderr, stdout bytes.Buffer
+	env := testEnv(mock.srv.URL, outPath, map[string]string{"RT_LLM_API_KEY": ""})
+	code := runMain([]string{"-out", outPath}, env, &stderr, &stdout)
+	if code != 1 {
+		t.Fatalf("exit code = %d, want 1", code)
+	}
+	summary, raw := readSummaryFile(t, outPath)
+	assertNoSecret(t, "summary file", string(raw), testAuthToken)
+	assertNoSecret(t, "stderr log", stderr.String(), testAuthToken)
+	if summary.Completed || summary.Outcome != outcomeError {
+		t.Fatalf("outcome = %q completed=%v, want api_error", summary.Outcome, summary.Completed)
+	}
+	if !strings.Contains(summary.Error, "RT_LLM_API_KEY") || !strings.Contains(summary.Error, defaultProviderName) {
+		t.Fatalf("error should mention RT_LLM_API_KEY and provider name: %q", summary.Error)
+	}
+	if mock.providerCreateCalls != 0 {
+		t.Fatalf("provider create must not be attempted without a key")
+	}
+	if summary.EngagementID != "" || summary.RateRuleID != "" {
+		t.Fatalf("setup should stop after provider check failure")
+	}
+}
+
+func TestExistingProviderMismatchReportedInSummary(t *testing.T) {
+	mock := newMockAPI(t, modeHappy, true)
+	mock.existingBaseURL = "http://other-llm:9999/v1"
+	mock.existingModel = "other-model"
+	outPath := filepath.Join(t.TempDir(), "summary.json")
+	var stderr, stdout bytes.Buffer
+	env := testEnv(mock.srv.URL, outPath, map[string]string{"RT_LLM_API_KEY": ""})
+	code := runMain([]string{"-out", outPath}, env, &stderr, &stdout)
+	if code != 0 {
+		t.Fatalf("exit code = %d, want 0; stderr=%s", code, stderr.String())
+	}
+	summary, raw := readSummaryFile(t, outPath)
+	assertNoSecret(t, "summary file", string(raw), testAuthToken)
+	if !summary.ProviderReusedMismatch {
+		t.Fatalf("expected provider_reused_mismatch=true")
+	}
+	if len(summary.ProviderReusedMismatchDetails) == 0 {
+		t.Fatalf("expected provider_reused_mismatch_details")
+	}
+	joined := strings.Join(summary.ProviderReusedMismatchDetails, "; ")
+	if !strings.Contains(joined, "base_url") || !strings.Contains(joined, "other-model") {
+		t.Fatalf("mismatch details incomplete: %q", joined)
+	}
+	if !strings.Contains(stderr.String(), "configuration mismatch") {
+		t.Fatalf("stderr missing provider mismatch warning")
 	}
 }
 
@@ -954,6 +1074,131 @@ func TestKeepRateRuleSkipsDelete(t *testing.T) {
 	}
 	if !strings.Contains(logs.String(), "keeping temporary rate rule") {
 		t.Fatalf("logs missing keep notice")
+	}
+}
+
+func TestTransientApprovalFailureRetried(t *testing.T) {
+	mock := newMockAPI(t, modeHappy, false)
+	mock.approveFailOnce = true
+	cfg := testConfig(mock.srv.URL)
+	var logs bytes.Buffer
+	summary, err := execute(context.Background(), cfg, &logs)
+	if err != nil {
+		t.Fatalf("execute: %v", err)
+	}
+	if !summary.Completed || summary.Outcome != outcomeCompleted {
+		t.Fatalf("expected completion after transient approval failure, got %q", summary.Outcome)
+	}
+	if mock.approveFailCalls != 1 {
+		t.Fatalf("approve failure count = %d, want 1", mock.approveFailCalls)
+	}
+	if len(mock.approveCalls) != 2 || mock.approveCalls[0] != "appr-1" || mock.approveCalls[1] != "appr-1" {
+		t.Fatalf("approve calls = %v, want two attempts for appr-1", mock.approveCalls)
+	}
+	if len(summary.Approvals) != 2 {
+		t.Fatalf("approval audit entries = %d, want 2", len(summary.Approvals))
+	}
+	first, second := summary.Approvals[0], summary.Approvals[1]
+	if first.ID != "appr-1" || first.Result != "error" || !strings.Contains(first.Error, "500") {
+		t.Fatalf("first audit entry unexpected: %+v", first)
+	}
+	if second.ID != "appr-1" || second.Result != "approved" || second.Status != "approved" {
+		t.Fatalf("second audit entry unexpected: %+v", second)
+	}
+	if len(mock.unexpectedApp) != 0 {
+		t.Fatalf("unexpected approvals: %v", mock.unexpectedApp)
+	}
+}
+
+func TestPreExistingRateRuleReusedNotDeleted(t *testing.T) {
+	mock := newMockAPI(t, modeHappy, false)
+	mock.rateRules["rule-existing"] = rateRuleResponse{
+		ID: "rule-existing", Pattern: defaultLabIP, RequestsPerMinute: 30, Burst: 5,
+		MaxConcurrent: 1, DNSQueriesPerMinute: 30, Enabled: true,
+		Note: "operator managed rule", UpdatedAt: time.Now().UTC(),
+	}
+	cfg := testConfig(mock.srv.URL)
+	var logs bytes.Buffer
+	summary, err := execute(context.Background(), cfg, &logs)
+	if err != nil {
+		t.Fatalf("execute: %v", err)
+	}
+	if !summary.Completed {
+		t.Fatalf("expected completed validation")
+	}
+	if summary.RateRuleID != "rule-existing" || summary.RateRuleOwned {
+		t.Fatalf("rate rule reuse unexpected: id=%q owned=%v", summary.RateRuleID, summary.RateRuleOwned)
+	}
+	if summary.RateRuleDeleted || summary.RateRuleKept {
+		t.Fatalf("pre-existing rule flags deleted=%v kept=%v, want both false", summary.RateRuleDeleted, summary.RateRuleKept)
+	}
+	if mock.rateRuleCreateCalls != 0 {
+		t.Fatalf("rate rule create calls = %d, want 0", mock.rateRuleCreateCalls)
+	}
+	if mock.rateRuleDeleteCalls != 0 {
+		t.Fatalf("rate rule delete calls = %d, want 0", mock.rateRuleDeleteCalls)
+	}
+	if len(mock.rateRules) != 1 {
+		t.Fatalf("pre-existing rate rule should remain present")
+	}
+	if !strings.Contains(logs.String(), "reusing pre-existing rate rule") {
+		t.Fatalf("logs missing pre-existing rule reuse notice")
+	}
+	if !strings.Contains(logs.String(), "leaving pre-existing rate rule") {
+		t.Fatalf("logs missing pre-existing rule keep notice")
+	}
+}
+
+func TestRateRuleCreateConflictRaceReuse(t *testing.T) {
+	mock := newMockAPI(t, modeHappy, false)
+	mock.rateRuleConflictOnce = true
+	cfg := testConfig(mock.srv.URL)
+	var logs bytes.Buffer
+	summary, err := execute(context.Background(), cfg, &logs)
+	if err != nil {
+		t.Fatalf("execute: %v", err)
+	}
+	if !summary.Completed {
+		t.Fatalf("expected completed validation")
+	}
+	if mock.rateRuleCreateCalls != 0 {
+		t.Fatalf("rate rule create calls = %d, want 0 (race insert)", mock.rateRuleCreateCalls)
+	}
+	if summary.RateRuleID != "rule-race" || !summary.RateRuleOwned || !summary.RateRuleDeleted {
+		t.Fatalf("race rate rule handling unexpected: id=%q owned=%v deleted=%v", summary.RateRuleID, summary.RateRuleOwned, summary.RateRuleDeleted)
+	}
+	if mock.rateRuleDeleteCalls != 1 {
+		t.Fatalf("rate rule delete calls = %d, want 1", mock.rateRuleDeleteCalls)
+	}
+	if len(mock.rateRules) != 0 {
+		t.Fatalf("temporary race rule should have been deleted")
+	}
+}
+
+func TestTimeoutBoundaryCompletedRunDetected(t *testing.T) {
+	mock := newMockAPI(t, modeImmediateComplete, false)
+	cfg := testConfig(mock.srv.URL)
+	cfg.Timeout = time.Nanosecond
+	cfg.PollInterval = time.Millisecond
+	var logs bytes.Buffer
+	summary, err := execute(context.Background(), cfg, &logs)
+	if err != nil {
+		t.Fatalf("execute: %v", err)
+	}
+	if !summary.Completed || summary.Outcome != outcomeCompleted {
+		t.Fatalf("outcome = %q completed=%v, want completed from final run refresh", summary.Outcome, summary.Completed)
+	}
+	if summary.Error != "" {
+		t.Fatalf("completed summary error should be empty, got %q", summary.Error)
+	}
+	if mock.listRunsCalls < 1 {
+		t.Fatalf("final list runs was not called")
+	}
+	if len(summary.Runs) != 1 || summary.Runs[0].Detail.Status != "completed" {
+		t.Fatalf("completed run artifacts missing: %+v", summary.Runs)
+	}
+	if !strings.Contains(logs.String(), "detected during final run refresh") {
+		t.Fatalf("logs missing timeout-boundary completion notice")
 	}
 }
 

@@ -82,6 +82,7 @@ services:
   # RT_LAB_SUBNET / RT_LAB_IP are optional overrides for hosts where another
   # running Docker stack already occupies 172.31.0.0/16 (Docker IPAM rejects
   # overlapping bridge pools); both must be set together.
+  # RT_LAB_HOST_PORT overrides the host-side published port (default 3000).
   lab:
     image: bkimminich/juice-shop@sha256:4ad6595d7d2163136f8e54aaf6a38dea37aa1d470f46cd4da1160e659f6ccccd
     profiles: ["lab"]
@@ -89,7 +90,7 @@ services:
       lab-net:
         ipv4_address: "${RT_LAB_IP:-172.31.240.10}"
     ports:
-      - "127.0.0.1:3000:3000"
+      - "127.0.0.1:${RT_LAB_HOST_PORT:-3000}:3000"
     healthcheck:
       test:
         - CMD

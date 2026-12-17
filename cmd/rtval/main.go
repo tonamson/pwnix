@@ -7,6 +7,9 @@
 //
 // It never logs request bodies containing secrets and never writes the
 // provider API key or operator auth token to logs, errors, or the summary.
+// RT_LLM_API_KEY is optional: when a provider profile with the configured name
+// already exists (its key is stored encrypted in the DB), rtval reuses it; the
+// key is only needed to create a new provider profile.
 package main
 
 import (
@@ -126,9 +129,6 @@ func configFromEnv(getenv func(string) string) (Config, error) {
 	}
 	if cfg.AuthToken == "" {
 		return Config{}, errors.New("RT_AUTH_TOKEN is required")
-	}
-	if cfg.LLMAPIKey == "" {
-		return Config{}, errors.New("RT_LLM_API_KEY is required")
 	}
 	if u, err := url.Parse(cfg.APIURL); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 		return Config{}, errors.New("RT_API_URL must be an http(s) URL")
@@ -913,42 +913,44 @@ type RunArtifacts struct {
 
 // Summary is the machine-readable validation result written by rtval.
 type Summary struct {
-	StartedAt           time.Time              `json:"started_at"`
-	FinishedAt          time.Time              `json:"finished_at"`
-	DurationSeconds     float64                `json:"duration_seconds"`
-	APIURL              string                 `json:"api_url"`
-	LabIP               string                 `json:"lab_ip"`
-	LabPort             string                 `json:"lab_port"`
-	Goal                string                 `json:"goal"`
-	Model               string                 `json:"model"`
-	BudgetTokens        int                    `json:"budget_tokens"`
-	ProviderProfileName string                 `json:"provider_profile_name"`
-	ProviderProfileID   string                 `json:"provider_profile_id"`
-	ProviderCreated     bool                   `json:"provider_created"`
-	EngagementID        string                 `json:"engagement_id"`
-	EngagementName      string                 `json:"engagement_name"`
-	ScopeRuleID         string                 `json:"scope_rule_id"`
-	PolicyApplied       bool                   `json:"policy_applied"`
-	RateRuleID          string                 `json:"rate_rule_id"`
-	RateRuleOwned       bool                   `json:"rate_rule_owned_by_rtval"`
-	RateRuleKept        bool                   `json:"rate_rule_kept"`
-	RateRuleDeleted     bool                   `json:"rate_rule_deleted"`
-	RateRuleDeleteError string                 `json:"rate_rule_delete_error,omitempty"`
-	ThreadID            string                 `json:"thread_id"`
-	MessageID           string                 `json:"message_id"`
-	JobID               string                 `json:"job_id"`
-	MessagePostedAt     time.Time              `json:"message_posted_at"`
-	Outcome             string                 `json:"outcome"`
-	Completed           bool                   `json:"completed"`
-	Error               string                 `json:"error,omitempty"`
-	RunIDs              []string               `json:"run_ids"`
-	Runs                []RunArtifacts         `json:"runs"`
-	Approvals           []ApprovalAudit        `json:"approvals"`
-	ThreadMessages      []ThreadMessageSummary `json:"thread_messages"`
-	ThreadMessagesError string                 `json:"thread_messages_error,omitempty"`
-	Usage               []json.RawMessage      `json:"usage"`
-	UsageError          string                 `json:"usage_error,omitempty"`
-	CollectionWarnings  []string               `json:"collection_warnings,omitempty"`
+	StartedAt                     time.Time              `json:"started_at"`
+	FinishedAt                    time.Time              `json:"finished_at"`
+	DurationSeconds               float64                `json:"duration_seconds"`
+	APIURL                        string                 `json:"api_url"`
+	LabIP                         string                 `json:"lab_ip"`
+	LabPort                       string                 `json:"lab_port"`
+	Goal                          string                 `json:"goal"`
+	Model                         string                 `json:"model"`
+	BudgetTokens                  int                    `json:"budget_tokens"`
+	ProviderProfileName           string                 `json:"provider_profile_name"`
+	ProviderProfileID             string                 `json:"provider_profile_id"`
+	ProviderCreated               bool                   `json:"provider_created"`
+	ProviderReusedMismatch        bool                   `json:"provider_reused_mismatch"`
+	ProviderReusedMismatchDetails []string               `json:"provider_reused_mismatch_details,omitempty"`
+	EngagementID                  string                 `json:"engagement_id"`
+	EngagementName                string                 `json:"engagement_name"`
+	ScopeRuleID                   string                 `json:"scope_rule_id"`
+	PolicyApplied                 bool                   `json:"policy_applied"`
+	RateRuleID                    string                 `json:"rate_rule_id"`
+	RateRuleOwned                 bool                   `json:"rate_rule_owned_by_rtval"`
+	RateRuleKept                  bool                   `json:"rate_rule_kept"`
+	RateRuleDeleted               bool                   `json:"rate_rule_deleted"`
+	RateRuleDeleteError           string                 `json:"rate_rule_delete_error,omitempty"`
+	ThreadID                      string                 `json:"thread_id"`
+	MessageID                     string                 `json:"message_id"`
+	JobID                         string                 `json:"job_id"`
+	MessagePostedAt               time.Time              `json:"message_posted_at"`
+	Outcome                       string                 `json:"outcome"`
+	Completed                     bool                   `json:"completed"`
+	Error                         string                 `json:"error,omitempty"`
+	RunIDs                        []string               `json:"run_ids"`
+	Runs                          []RunArtifacts         `json:"runs"`
+	Approvals                     []ApprovalAudit        `json:"approvals"`
+	ThreadMessages                []ThreadMessageSummary `json:"thread_messages"`
+	ThreadMessagesError           string                 `json:"thread_messages_error,omitempty"`
+	Usage                         []json.RawMessage      `json:"usage"`
+	UsageError                    string                 `json:"usage_error,omitempty"`
+	CollectionWarnings            []string               `json:"collection_warnings,omitempty"`
 }
 
 func waitPoll(ctx context.Context, d time.Duration) {
@@ -1036,20 +1038,36 @@ func execute(ctx context.Context, cfg Config, logw io.Writer) (summary *Summary,
 		log.printf("listing providers failed")
 		return fail(outcomeError, err)
 	}
-	providerID := ""
 	for _, p := range providers {
 		if p.Name == cfg.ProviderName {
-			providerID = p.ID
 			summary.ProviderProfileID = p.ID
 			summary.ProviderCreated = false
-			if p.BaseURL != cfg.LLMBaseURL || p.DefaultModel != cfg.LLMModel {
-				log.printf("WARN: reusing existing provider profile %s whose base_url/default_model differ from requested values", p.ID)
+			var mismatch []string
+			if p.BaseURL != cfg.LLMBaseURL {
+				mismatch = append(mismatch, "existing provider profile base_url differs from requested RT_LLM_BASE_URL")
 			}
-			log.printf("reusing existing provider profile %s", p.ID)
+			if p.DefaultModel != cfg.LLMModel {
+				mismatch = append(mismatch, fmt.Sprintf("existing provider profile default_model %q differs from requested RT_LLM_MODEL %q", p.DefaultModel, cfg.LLMModel))
+			}
+			if len(mismatch) > 0 {
+				summary.ProviderReusedMismatch = true
+				summary.ProviderReusedMismatchDetails = mismatch
+				log.printf("WARN: reusing existing provider profile %s with configuration mismatch: %s", p.ID, strings.Join(mismatch, "; "))
+			}
+			if cfg.LLMAPIKey == "" {
+				log.printf("reusing existing provider profile %s (RT_LLM_API_KEY not provided; using the stored encrypted key)", p.ID)
+			} else {
+				log.printf("reusing existing provider profile %s", p.ID)
+			}
 			break
 		}
 	}
-	if providerID == "" {
+	if summary.ProviderProfileID == "" {
+		if cfg.LLMAPIKey == "" {
+			err := fmt.Errorf("no existing provider profile named %q and RT_LLM_API_KEY is not set; store the provider profile via the API/UI or set RT_LLM_API_KEY to create it", cfg.ProviderName)
+			log.printf("provider profile not found and RT_LLM_API_KEY is not set")
+			return fail(outcomeError, err)
+		}
 		created, err := client.createProvider(ctx, providerCreateRequest{
 			Name:         cfg.ProviderName,
 			Protocol:     "openai_chat",
@@ -1062,12 +1080,10 @@ func execute(ctx context.Context, cfg Config, logw io.Writer) (summary *Summary,
 			log.printf("creating provider profile failed")
 			return fail(outcomeError, err)
 		}
-		providerID = created.ID
 		summary.ProviderProfileID = created.ID
 		summary.ProviderCreated = true
 		log.printf("created provider profile %s", created.ID)
 	}
-	_ = providerID
 
 	// 2. Engagement, scope, policy, temporary rate rule.
 	now := time.Now().UTC()
@@ -1278,7 +1294,6 @@ pollLoop:
 				if seenApprovals[a.ID] {
 					continue
 				}
-				seenApprovals[a.ID] = true
 				reason := approvalReasonPrefix + eng.ID
 				entry := ApprovalAudit{
 					ID:                 a.ID,
@@ -1295,6 +1310,7 @@ pollLoop:
 				log.printf("approving pending approval %s for run %s (risk=%s)", a.ID, a.RunID, a.Risk)
 				decided, aerr := client.approveApproval(ctx, a.ID, reason)
 				if aerr == nil {
+					seenApprovals[a.ID] = true
 					entry.Result = "approved"
 					entry.Status = decided.Status
 					if entry.Status == "" {
@@ -1311,6 +1327,7 @@ pollLoop:
 					pendingForEngagement--
 					approvedThisIteration++
 				} else if statusCodeOf(aerr) == http.StatusConflict {
+					seenApprovals[a.ID] = true
 					entry.Result = "conflict"
 					entry.Status = "conflict"
 					entry.Error = red.String(aerr.Error())
@@ -1324,7 +1341,7 @@ pollLoop:
 					entry.Result = "error"
 					entry.Status = a.Status
 					entry.Error = red.String(aerr.Error())
-					log.printf("WARN: failed to approve approval %s: %s", a.ID, entry.Error)
+					log.printf("WARN: failed to approve approval %s (will retry next poll): %s", a.ID, entry.Error)
 				}
 				summary.Approvals = append(summary.Approvals, entry)
 			}
@@ -1443,6 +1460,13 @@ pollLoop:
 				knownRuns[r.ID] = true
 				summary.RunIDs = append(summary.RunIDs, r.ID)
 			}
+			if r.Status == "completed" && !summary.Completed &&
+				(summary.Outcome == outcomeTimeout || summary.Outcome == outcomeNoRun) {
+				summary.Outcome = outcomeCompleted
+				summary.Completed = true
+				summary.Error = ""
+				log.printf("run %s completed (detected during final run refresh at timeout boundary)", r.ID)
+			}
 		}
 	}
 
@@ -1518,13 +1542,12 @@ pollLoop:
 			}
 		}
 	}
-	if since := startedAt.Add(-time.Second); true {
-		if usage, err := client.usageStats(collectCtx, since); err != nil {
-			summary.UsageError = red.String(err.Error())
-			log.printf("WARN: collecting usage stats failed: %s", summary.UsageError)
-		} else if usage != nil {
-			summary.Usage = usage
-		}
+	since := startedAt.Add(-time.Second)
+	if usage, err := client.usageStats(collectCtx, since); err != nil {
+		summary.UsageError = red.String(err.Error())
+		log.printf("WARN: collecting usage stats failed: %s", summary.UsageError)
+	} else if usage != nil {
+		summary.Usage = usage
 	}
 
 	if summary.Completed {
