@@ -191,25 +191,37 @@ func normalizeOSV(v osvVulnerability) CVERecord {
 		versions := append([]string{}, aff.Versions...)
 		for _, rng := range aff.Ranges {
 			var parts []string
+			flush := func() {
+				if len(parts) > 0 {
+					versions = append(versions, strings.Join(parts, " "))
+					parts = nil
+				}
+			}
 			for _, ev := range rng.Events {
+				// Each OSV event object normally holds one key, but process in
+				// a fixed order so combined event maps stay deterministic.
 				if introduced := strings.TrimSpace(ev["introduced"]); introduced != "" {
+					// A new "introduced" starts a fresh interval; flush any
+					// previous interval that had no explicit end event.
+					flush()
 					if introduced != "0" {
 						parts = append(parts, ">="+introduced)
 					}
 				}
 				if fixed := strings.TrimSpace(ev["fixed"]); fixed != "" {
 					parts = append(parts, "<"+fixed)
+					flush()
 				}
 				if last := strings.TrimSpace(ev["last_affected"]); last != "" {
 					parts = append(parts, "<="+last)
+					flush()
 				}
 				if limit := strings.TrimSpace(ev["limit"]); limit != "" {
 					parts = append(parts, "<"+limit)
+					flush()
 				}
 			}
-			if len(parts) > 0 {
-				versions = append(versions, strings.Join(parts, " "))
-			}
+			flush()
 		}
 		rec.AffectedProducts = appendAffected(rec.AffectedProducts, AffectedProduct{
 			Package:   strings.TrimSpace(aff.Package.Name),

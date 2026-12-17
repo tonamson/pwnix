@@ -141,17 +141,20 @@ func (c *Client) GetJSON(ctx context.Context, rawURL string, allowHosts []string
 
 // DoJSON performs a guarded HTTP request with an optional JSON request body,
 // headers, and API key, then strictly decodes the JSON response into out.
+// Decode errors are passed through the same secret redaction as HTTP/transport
+// errors so API keys and tokens never leak through an error string.
 func (c *Client) DoJSON(ctx context.Context, method, rawURL string, allowHosts []string, body []byte, opts RequestOptions, out any) error {
 	if c == nil {
 		return errors.New("intel: nil client")
 	}
-	data, err := c.do(ctx, method, rawURL, allowHosts, body, opts)
+	sec := &secretSet{}
+	data, err := c.do(ctx, method, rawURL, allowHosts, body, opts, sec)
 	if err != nil {
 		return err
 	}
 	if out != nil {
 		if err := decodeStrict(data, out); err != nil {
-			return fmt.Errorf("intel: decode response: %w", err)
+			return sanitizeErr(fmt.Errorf("intel: decode response: %w", err), sec)
 		}
 	}
 	return nil
@@ -163,10 +166,10 @@ func (c *Client) DoRaw(ctx context.Context, method, rawURL string, allowHosts []
 	if c == nil {
 		return nil, errors.New("intel: nil client")
 	}
-	return c.do(ctx, method, rawURL, allowHosts, body, opts)
+	return c.do(ctx, method, rawURL, allowHosts, body, opts, nil)
 }
 
-func (c *Client) do(ctx context.Context, method, rawURL string, allowHosts []string, body []byte, opts RequestOptions) ([]byte, error) {
+func (c *Client) do(ctx context.Context, method, rawURL string, allowHosts []string, body []byte, opts RequestOptions, sec *secretSet) ([]byte, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -174,8 +177,14 @@ func (c *Client) do(ctx context.Context, method, rawURL string, allowHosts []str
 		method = http.MethodGet
 	}
 	method = strings.ToUpper(method)
+	if sec == nil {
+		sec = &secretSet{}
+	}
+	ua := c.userAgent()
+	if strings.ContainsAny(ua, "\r\n\x00") {
+		return nil, errors.New("intel: invalid User-Agent")
+	}
 
-	sec := &secretSet{}
 	headers, err := buildHeaders(opts, sec)
 	if err != nil {
 		return nil, err
@@ -223,7 +232,7 @@ func (c *Client) do(ctx context.Context, method, rawURL string, allowHosts []str
 		if err != nil {
 			return nil, sanitizeErr(fmt.Errorf("intel: build request: %w", err), sec)
 		}
-		req.Header.Set("User-Agent", c.userAgent())
+		req.Header.Set("User-Agent", ua)
 		for k, vals := range headers {
 			if stripSensitive && isSensitiveHeader(k, opts) {
 				continue
@@ -266,7 +275,7 @@ func (c *Client) do(ctx context.Context, method, rawURL string, allowHosts []str
 			if err != nil {
 				return nil, sanitizeErr(fmt.Errorf("intel: invalid redirect location: %w", err), sec)
 			}
-			if !strings.EqualFold(next.Hostname(), current.Hostname()) {
+			if !strings.EqualFold(next.Hostname(), current.Hostname()) || effectivePort(next) != effectivePort(current) {
 				stripSensitive = true
 			}
 			if resp.StatusCode == http.StatusSeeOther ||
@@ -564,6 +573,42 @@ func isBlockedIP(ip net.IP) bool {
 	if ip.Equal(net.ParseIP("fd00:ec2::254")) {
 		return true
 	}
+	if ip4 := ip.To4(); ip4 == nil {
+		if ip16 := ip.To16(); ip16 != nil {
+			// NAT64 well-known 64:ff9b::/96 and local-use 64:ff9b:1::/48.
+			if ip16[0] == 0x00 && ip16[1] == 0x64 && ip16[2] == 0xff && ip16[3] == 0x9b {
+				return true
+			}
+			// 6to4 2002::/16 embeds an IPv4 address.
+			if ip16[0] == 0x20 && ip16[1] == 0x02 {
+				return true
+			}
+			// Teredo 2001:0000::/32 embeds an obfuscated IPv4 address.
+			if ip16[0] == 0x20 && ip16[1] == 0x01 && ip16[2] == 0x00 && ip16[3] == 0x00 {
+				return true
+			}
+			// Deprecated IPv4-compatible ::/96 (IPv4-mapped ::ffff:0:0/96 was
+			// normalized by To4 above).
+			allZero := true
+			for _, b := range ip16[:12] {
+				if b != 0 {
+					allZero = false
+					break
+				}
+			}
+			if allZero {
+				return true
+			}
+			// Deprecated site-local fec0::/10.
+			if ip16[0] == 0xfe && (ip16[1]&0xc0) == 0xc0 {
+				return true
+			}
+			// Documentation prefix 2001:db8::/32 is non-routable.
+			if ip16[0] == 0x20 && ip16[1] == 0x01 && ip16[2] == 0x0d && ip16[3] == 0xb8 {
+				return true
+			}
+		}
+	}
 	return false
 }
 
@@ -588,6 +633,9 @@ func buildHeaders(opts RequestOptions, sec *secretSet) (http.Header, error) {
 	if opts.APIKey != "" {
 		if opts.APIKeyHeader == "" || !validHeaderName(opts.APIKeyHeader) {
 			return nil, errors.New("intel: invalid API key header name")
+		}
+		if strings.EqualFold(opts.APIKeyHeader, "Host") {
+			return nil, errors.New("intel: Host header override not allowed")
 		}
 		if strings.ContainsAny(opts.APIKey, "\r\n\x00") || strings.ContainsAny(opts.APIKeyPrefix, "\r\n\x00") {
 			return nil, errors.New("intel: invalid API key value")
@@ -704,6 +752,22 @@ func truncateUTF8(s string, max int) string {
 		b = b[:len(b)-1]
 	}
 	return string(b)
+}
+
+func effectivePort(u *url.URL) string {
+	if u == nil {
+		return ""
+	}
+	if p := u.Port(); p != "" {
+		return p
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "https":
+		return "443"
+	case "http":
+		return "80"
+	}
+	return ""
 }
 
 func displayURL(u *url.URL) string {

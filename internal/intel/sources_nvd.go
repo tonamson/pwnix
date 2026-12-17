@@ -145,6 +145,7 @@ type nvdCVE struct {
 		Value string `json:"value"`
 	} `json:"descriptions"`
 	Metrics struct {
+		CVSSMetricV40 []nvdMetric `json:"cvssMetricV40"`
 		CVSSMetricV31 []nvdMetric `json:"cvssMetricV31"`
 		CVSSMetricV30 []nvdMetric `json:"cvssMetricV30"`
 		CVSSMetricV2  []nvdMetric `json:"cvssMetricV2"`
@@ -215,7 +216,15 @@ func normalizeNVD(c nvdCVE) CVERecord {
 		}
 	}
 
-	if m, ok := pickNVDMetric(c.Metrics.CVSSMetricV31); ok {
+	if m, ok := pickNVDMetric(c.Metrics.CVSSMetricV40); ok {
+		rec.CVSSVersion = m.CVSSData.Version
+		if rec.CVSSVersion == "" {
+			rec.CVSSVersion = "4.0"
+		}
+		rec.CVSSScore = m.CVSSData.BaseScore
+		rec.CVSSVector = m.CVSSData.VectorString
+		rec.Severity = normalizeSeverity(firstNonEmpty(m.CVSSData.BaseSeverity, m.BaseSeverity))
+	} else if m, ok := pickNVDMetric(c.Metrics.CVSSMetricV31); ok {
 		rec.CVSSVersion = m.CVSSData.Version
 		if rec.CVSSVersion == "" {
 			rec.CVSSVersion = "3.1"

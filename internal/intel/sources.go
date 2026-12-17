@@ -16,9 +16,10 @@ const (
 	DefaultKEVURL         = "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json"
 	DefaultEPSSBaseURL    = "https://api.first.org/data/v1/epss"
 	// DefaultExploitDBBaseURL is the Exploit-DB CSV metadata dataset mirror.
-	// Its CSV is larger than the default 2 MiB body cap; production deployments
-	// should override this with a smaller allowlisted mirror or raise MaxBytes
-	// on the client used for this source.
+	// This CSV is multi-MB, so SearchExploitDB uses a source-specific 32 MiB
+	// response cap (ExploitDBMaxBytes) instead of the client's 2 MiB default;
+	// all other sources keep the strict 2 MiB default. Operators can still
+	// override this URL with a smaller allowlisted mirror.
 	DefaultExploitDBBaseURL = "https://gitlab.com/exploit-database/exploitdb/-/raw/main/files_exploits.csv"
 )
 
@@ -154,7 +155,13 @@ func severityFromScore(score float64) string {
 }
 
 func normalizeSeverity(s string) string {
-	return strings.ToUpper(strings.TrimSpace(s))
+	v := strings.ToUpper(strings.TrimSpace(s))
+	switch v {
+	case "MODERATE":
+		// GitHub Advisory uses "moderate"; normalize to the shared scale.
+		return "MEDIUM"
+	}
+	return v
 }
 
 func isExploitURL(raw string) bool {

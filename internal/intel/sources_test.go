@@ -13,7 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func newAdapterSources(srv *httptest.Server) *Sources {
+func newAdapterSources() *Sources {
 	return &Sources{Client: localTestClient()}
 }
 
@@ -72,18 +72,22 @@ func TestNVDAdapter(t *testing.T) {
 	}`
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		hits++
-		require.Equal(t, "/rest/json/cves/2.0", r.URL.Path)
+		if r.URL.Path != "/rest/json/cves/2.0" {
+			t.Errorf("unexpected NVD path %q", r.URL.Path)
+		}
 		gotQuery = r.Header.Clone()
 		gotQueryValues = map[string]string{}
 		for _, k := range []string{"keywordSearch", "virtualMatchString", "pubStartDate", "pubEndDate", "lastModStartDate", "lastModEndDate", "resultsPerPage", "startIndex", "cveId"} {
 			gotQueryValues[k] = r.URL.Query().Get(k)
 		}
-		require.NotContains(t, r.URL.RawQuery, apiKey)
+		if strings.Contains(r.URL.RawQuery, apiKey) {
+			t.Errorf("NVD api key leaked into URL query")
+		}
 		_, _ = w.Write([]byte(fixture))
 	}))
 	defer srv.Close()
 
-	s := newAdapterSources(srv)
+	s := newAdapterSources()
 	s.NVDBaseURL = srv.URL + "/rest/json/cves/2.0"
 	pubStart := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
 	pubEnd := time.Date(2024, 1, 7, 0, 0, 0, 0, time.UTC)
@@ -146,12 +150,14 @@ func TestNVDAPIKeyNeverLeaksInError(t *testing.T) {
 	var sawHeader bool
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		sawHeader = r.Header.Get("apiKey") == apiKey
-		require.NotContains(t, r.URL.RawQuery, apiKey)
+		if strings.Contains(r.URL.RawQuery, apiKey) {
+			t.Errorf("NVD api key leaked into URL query")
+		}
 		w.WriteHeader(http.StatusInternalServerError)
 		_, _ = fmt.Fprintf(w, "upstream error for apiKey=%s", apiKey)
 	}))
 	defer srv.Close()
-	s := newAdapterSources(srv)
+	s := newAdapterSources()
 	s.NVDBaseURL = srv.URL + "/rest/json/cves/2.0"
 	_, _, err := s.SearchNVD(context.Background(), NVDQuery{Keyword: "x"}, apiKey)
 	require.Error(t, err)
@@ -168,12 +174,14 @@ func TestNVDBatchAndQuota(t *testing.T) {
 	var calls int
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls++
-		require.Equal(t, apiKey, r.Header.Get("apiKey"))
+		if got := r.Header.Get("apiKey"); got != apiKey {
+			t.Errorf("NVD batch api key header = %q", got)
+		}
 		id := r.URL.Query().Get("cveId")
 		_, _ = fmt.Fprintf(w, `{"totalResults":1,"vulnerabilities":[{"cve":{"id":%q,"descriptions":[{"lang":"en","value":"desc %s"}]}}]}`, id, id)
 	}))
 	defer srv.Close()
-	s := newAdapterSources(srv)
+	s := newAdapterSources()
 	s.NVDBaseURL = srv.URL + "/rest/json/cves/2.0"
 	recs, err := s.GetNVDBatch(context.Background(), []string{"CVE-2024-0001", "cve-2024-0001", "CVE-2024-0002"}, apiKey)
 	require.NoError(t, err)
@@ -238,7 +246,7 @@ func TestCVEListAdapter(t *testing.T) {
 		_, _ = fmt.Fprintf(w, `{"cveMetadata":{"cveId":%q,"datePublished":"2024-02-01T00:00:00Z"},"containers":{"cna":{"descriptions":[{"lang":"en","value":"desc %s"}]}}}`, id, id)
 	}))
 	defer srv.Close()
-	s := newAdapterSources(srv)
+	s := newAdapterSources()
 	s.CVEListBaseURL = srv.URL
 
 	rec, err := s.GetCVE(context.Background(), "CVE-2024-1234")
@@ -311,8 +319,12 @@ func TestOSVAdapter(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.Method == http.MethodPost && r.URL.Path == "/v1/query":
-			require.Equal(t, "application/json", r.Header.Get("Content-Type"))
-			require.NoError(t, json.NewDecoder(r.Body).Decode(&queryBody))
+			if got := r.Header.Get("Content-Type"); got != "application/json" {
+				t.Errorf("OSV Content-Type = %q", got)
+			}
+			if err := json.NewDecoder(r.Body).Decode(&queryBody); err != nil {
+				t.Errorf("decode OSV query body: %v", err)
+			}
 			_, _ = w.Write([]byte(queryFixture))
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/vulns/OSV-2024-1":
 			_, _ = w.Write([]byte(vulnFixture))
@@ -321,7 +333,7 @@ func TestOSVAdapter(t *testing.T) {
 		}
 	}))
 	defer srv.Close()
-	s := newAdapterSources(srv)
+	s := newAdapterSources()
 	s.OSVBaseURL = srv.URL
 
 	recs, err := s.QueryOSV(context.Background(), "npm", "lodash", "4.17.20")
@@ -406,7 +418,9 @@ func TestGitHubAdvisoryAdapter(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		hits++
 		gotHeader = r.Header.Clone()
-		require.NotContains(t, r.URL.RawQuery, token)
+		if strings.Contains(r.URL.RawQuery, token) {
+			t.Errorf("GitHub token leaked into URL query")
+		}
 		gotQuery = map[string]string{}
 		for _, k := range []string{"ecosystem", "affects", "severity", "cve_id", "per_page", "page"} {
 			gotQuery[k] = r.URL.Query().Get(k)
@@ -416,11 +430,13 @@ func TestGitHubAdvisoryAdapter(t *testing.T) {
 			_, _ = w.Write([]byte(trimmed))
 			return
 		}
-		require.Equal(t, "/advisories", r.URL.Path)
+		if r.URL.Path != "/advisories" {
+			t.Errorf("unexpected GitHub path %q", r.URL.Path)
+		}
 		_, _ = w.Write([]byte(fixture))
 	}))
 	defer srv.Close()
-	s := newAdapterSources(srv)
+	s := newAdapterSources()
 	s.GitHubBaseURL = srv.URL
 
 	recs, err := s.SearchGHSA(context.Background(), GHSAQuery{
@@ -535,7 +551,7 @@ func TestKEVAdapter(t *testing.T) {
 		_, _ = w.Write([]byte(fixture))
 	}))
 	defer srv.Close()
-	s := newAdapterSources(srv)
+	s := newAdapterSources()
 	s.KEVURL = srv.URL + "/known_exploited_vulnerabilities.json"
 
 	entries, err := s.FetchKEV(context.Background())
@@ -577,12 +593,14 @@ func TestEPSSAdapter(t *testing.T) {
 	var hits int
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		hits++
-		require.Equal(t, "/data/v1/epss", r.URL.Path)
+		if r.URL.Path != "/data/v1/epss" {
+			t.Errorf("unexpected EPSS path %q", r.URL.Path)
+		}
 		gotCVE = r.URL.Query().Get("cve")
 		_, _ = w.Write([]byte(fixture))
 	}))
 	defer srv.Close()
-	s := newAdapterSources(srv)
+	s := newAdapterSources()
 	s.EPSSBaseURL = srv.URL + "/data/v1/epss"
 
 	entries, err := s.FetchEPSSBatch(context.Background(), []string{"cve-2024-0001", "CVE-2024-0002", "CVE-2024-0001"})
@@ -635,6 +653,17 @@ func TestExploitDBAdapter(t *testing.T) {
 	    "platform": "linux",
 	    "verified": "0",
 	    "tags": "mysql,sql"
+	  },
+	  {
+	    "id": 50004,
+	    "description": "Overlap CVE test",
+	    "codes": "CVE-2024-12345",
+	    "date_published": "2024-07-03",
+	    "author": "tester",
+	    "type": "local",
+	    "platform": "linux",
+	    "verified": 0,
+	    "tags": ["overlap"]
 	  }
 	]`
 	csvFixture := "id,file,description,date_published,author,type,platform,date_added,date_updated,verified,codes,tags\n" +
@@ -657,7 +686,7 @@ func TestExploitDBAdapter(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	s := newAdapterSources(srv)
+	s := newAdapterSources()
 	s.ExploitDBBaseURL = srv.URL + "/exploits.json"
 
 	refs, err := s.SearchExploitDB(context.Background(), ExploitDBQuery{Query: "apache"})
@@ -684,6 +713,16 @@ func TestExploitDBAdapter(t *testing.T) {
 	require.Len(t, refs, 1)
 	require.Equal(t, "50001", refs[0].ID)
 	require.Contains(t, lastQuery, "cve=CVE-2024-3334")
+
+	// CVE matching is exact token matching, not substring matching.
+	refs, err = s.SearchExploitDB(context.Background(), ExploitDBQuery{CVEID: "CVE-2024-1234"})
+	require.NoError(t, err)
+	require.Empty(t, refs)
+	refs, err = s.SearchExploitDB(context.Background(), ExploitDBQuery{CVEID: "CVE-2024-12345"})
+	require.NoError(t, err)
+	require.Len(t, refs, 1)
+	require.Equal(t, "50004", refs[0].ID)
+	require.Equal(t, "CVE-2024-12345", refs[0].CVEID)
 
 	refs, err = s.SearchExploitDB(context.Background(), ExploitDBQuery{Limit: 1})
 	require.NoError(t, err)
@@ -734,4 +773,165 @@ func TestSourcesRequireClientAndValidBase(t *testing.T) {
 	s = &Sources{Client: localTestClient(), NVDBaseURL: "://bad"}
 	_, _, err = s.SearchNVD(context.Background(), NVDQuery{}, "")
 	require.Error(t, err)
+}
+
+func TestNVDCVSS40Priority(t *testing.T) {
+	fixture := `{
+	  "totalResults": 1,
+	  "vulnerabilities": [{
+	    "cve": {
+	      "id": "CVE-2024-4000",
+	      "descriptions": [{"lang": "en", "value": "v4 issue"}],
+	      "metrics": {
+	        "cvssMetricV40": [
+	          {"source": "nvd@nist.gov", "type": "Secondary", "cvssData": {"version": "4.0", "baseScore": 5.1, "baseSeverity": "MEDIUM", "vectorString": "CVSS:4.0/AV:N/AC:H/AT:N/PR:N/UI:N/VC:L/VI:L/VA:L/SC:N/SI:N/SA:N"}},
+	          {"source": "nvd@nist.gov", "type": "Primary", "cvssData": {"version": "4.0", "baseScore": 9.3, "baseSeverity": "CRITICAL", "vectorString": "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:H/VA:H/SC:N/SI:N/SA:N"}}
+	        ],
+	        "cvssMetricV31": [
+	          {"source": "nvd@nist.gov", "type": "Primary", "cvssData": {"version": "3.1", "baseScore": 8.1, "baseSeverity": "HIGH", "vectorString": "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:U/C:H/I:H/A:H"}}
+	        ]
+	      }
+	    }
+	  }]
+	}`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(fixture))
+	}))
+	defer srv.Close()
+	s := newAdapterSources()
+	s.NVDBaseURL = srv.URL + "/rest/json/cves/2.0"
+
+	recs, total, err := s.SearchNVD(context.Background(), NVDQuery{CVEID: "CVE-2024-4000"}, "")
+	require.NoError(t, err)
+	require.Equal(t, 1, total)
+	require.Len(t, recs, 1)
+	rec := recs[0]
+	require.Equal(t, "CVE-2024-4000", rec.CVEID)
+	require.Equal(t, 9.3, rec.CVSSScore)
+	require.Equal(t, "4.0", rec.CVSSVersion)
+	require.Equal(t, "CRITICAL", rec.Severity)
+	require.Equal(t, "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:H/VA:H/SC:N/SI:N/SA:N", rec.CVSSVector)
+}
+
+func TestGHSAModerateSeverityNormalized(t *testing.T) {
+	require.Equal(t, "MEDIUM", normalizeSeverity("moderate"))
+	require.Equal(t, "MEDIUM", normalizeSeverity("MODERATE"))
+	require.Equal(t, "MEDIUM", normalizeSeverity("medium"))
+	require.Equal(t, "HIGH", normalizeSeverity("high"))
+	require.Equal(t, "CRITICAL", normalizeSeverity("critical"))
+
+	fixture := `[{
+	  "ghsa_id": "GHSA-mmmm-nnnn-oooo",
+	  "cve_id": "CVE-2024-6666",
+	  "summary": "moderate issue",
+	  "severity": "moderate",
+	  "vulnerabilities": []
+	}]`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(fixture))
+	}))
+	defer srv.Close()
+	s := newAdapterSources()
+	s.GitHubBaseURL = srv.URL
+	recs, err := s.SearchGHSA(context.Background(), GHSAQuery{Severity: "moderate"}, "")
+	require.NoError(t, err)
+	require.Len(t, recs, 1)
+	require.Equal(t, "MEDIUM", recs[0].Severity)
+	require.Equal(t, "CVE-2024-6666", recs[0].CVEID)
+}
+
+func TestOSVMultiIntervalRanges(t *testing.T) {
+	fixture := `{
+	  "id": "OSV-MULTI-1",
+	  "aliases": ["CVE-2024-7777"],
+	  "summary": "multi interval issue",
+	  "affected": [{
+	    "package": {"ecosystem": "PyPI", "name": "demo"},
+	    "ranges": [{
+	      "type": "ECOSYSTEM",
+	      "events": [
+	        {"introduced": "1.0.0"},
+	        {"fixed": "1.2.0"},
+	        {"introduced": "2.0.0"},
+	        {"fixed": "2.5.0"},
+	        {"introduced": "3.0.0"},
+	        {"last_affected": "3.1.0"}
+	      ]
+	    }]
+	  }]
+	}`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/vulns/OSV-MULTI-1" {
+			t.Errorf("unexpected OSV path %q", r.URL.Path)
+		}
+		_, _ = w.Write([]byte(fixture))
+	}))
+	defer srv.Close()
+	s := newAdapterSources()
+	s.OSVBaseURL = srv.URL
+
+	rec, err := s.GetOSVVuln(context.Background(), "OSV-MULTI-1")
+	require.NoError(t, err)
+	require.Equal(t, "CVE-2024-7777", rec.CVEID)
+	require.Len(t, rec.AffectedProducts, 1)
+	require.Equal(t, []string{
+		">=1.0.0 <1.2.0",
+		">=2.0.0 <2.5.0",
+		">=3.0.0 <=3.1.0",
+	}, rec.AffectedProducts[0].Versions)
+	for _, v := range rec.AffectedProducts[0].Versions {
+		require.NotContains(t, v, ">=2.0.0 <1.2.0")
+	}
+}
+
+func TestEPSSErrorStatusAndDecodeRedaction(t *testing.T) {
+	mode := "status"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch mode {
+		case "status":
+			_, _ = w.Write([]byte(`{"status":"ERROR","status-code":500,"data":[]}`))
+		case "badnum":
+			_, _ = w.Write([]byte(`{"status":"OK","data":[{"cve":"CVE-2024-0001","epss":"secret-epss-value-999","percentile":"0.5"}]}`))
+		}
+	}))
+	defer srv.Close()
+	s := newAdapterSources()
+	s.EPSSBaseURL = srv.URL + "/data/v1/epss"
+
+	_, err := s.FetchEPSSBatch(context.Background(), []string{"CVE-2024-0001"})
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "non-OK")
+	require.Contains(t, err.Error(), "ERROR")
+
+	mode = "badnum"
+	_, err = s.FetchEPSSBatch(context.Background(), []string{"CVE-2024-0001"})
+	require.Error(t, err)
+	require.ErrorIs(t, err, ErrInvalidJSON)
+	require.Contains(t, err.Error(), "invalid EPSS number")
+	require.NotContains(t, err.Error(), "secret-epss-value-999")
+}
+
+func TestExploitDBDefaultCapAllowsLargeDataset(t *testing.T) {
+	padding := strings.Repeat("a", (2<<20)+4096)
+	body := `[{"id":60001,"description":"Large dataset entry","codes":"CVE-2024-8888","padding":"` + padding + `"}]`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(body))
+	}))
+	defer srv.Close()
+
+	s := &Sources{
+		Client:           &Client{AllowHTTP: true, AllowPrivateHosts: []string{"127.0.0.1"}},
+		ExploitDBBaseURL: srv.URL + "/big.json",
+	}
+	require.Zero(t, s.Client.MaxBytes, "test must start from the 2 MiB default cap")
+	require.Equal(t, int64(2<<20), int64(defaultMaxBytes))
+	require.Greater(t, int64(len(body)), int64(defaultMaxBytes))
+	require.GreaterOrEqual(t, ExploitDBMaxBytes, int64(len(body)))
+
+	refs, err := s.SearchExploitDB(context.Background(), ExploitDBQuery{CVEID: "CVE-2024-8888"})
+	require.NoError(t, err)
+	require.Len(t, refs, 1)
+	require.Equal(t, "60001", refs[0].ID)
+	require.Equal(t, "CVE-2024-8888", refs[0].CVEID)
+	require.Zero(t, s.Client.MaxBytes, "Exploit-DB adapter must clone the client, not mutate its cap")
 }

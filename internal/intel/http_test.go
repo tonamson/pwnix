@@ -160,6 +160,14 @@ func TestSSRFGuardProductionDefaults(t *testing.T) {
 		"fc00::1",
 		"fe80::1",
 		"::ffff:127.0.0.1",
+		"64:ff9b::7f00:1",
+		"64:ff9b::a9fe:a9fe",
+		"64:ff9b:1::1",
+		"2002:7f00:1::1",
+		"2001::1",
+		"::7f00:1",
+		"fec0::1",
+		"2001:db8::1",
 	}
 	for _, ipStr := range privateIPs {
 		t.Run("private "+ipStr, func(t *testing.T) {
@@ -209,6 +217,12 @@ func TestHostAllowlistMatching(t *testing.T) {
 	require.True(t, hostAllowed("::1", []string{"[::1]"}))
 }
 
+func TestIsBlockedIPAllowsPublicAddresses(t *testing.T) {
+	for _, addr := range []string{"93.184.216.34", "8.8.8.8", "2001:4860:4860::8888", "2606:4700:4700::1111"} {
+		require.False(t, isBlockedIP(net.ParseIP(addr)), addr)
+	}
+}
+
 func TestResolverNotConsultedAgainForDial(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte(`{"ok":true}`))
@@ -249,6 +263,32 @@ func TestRedirectGuards(t *testing.T) {
 			RequestOptions{APIKey: "samehostkey", APIKeyHeader: "Authorization", APIKeyPrefix: "Bearer "}, &out)
 		require.NoError(t, err)
 		require.Equal(t, "Bearer samehostkey", finalAuth)
+	})
+
+	t.Run("redirect port change strips authorization and api key", func(t *testing.T) {
+		var finalAuth, finalAPIKey string
+		dest := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			finalAuth = r.Header.Get("Authorization")
+			finalAPIKey = r.Header.Get("apiKey")
+			_, _ = w.Write([]byte(`{"ok":true}`))
+		}))
+		defer dest.Close()
+		front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, dest.URL+"/final", http.StatusFound)
+		}))
+		defer front.Close()
+		opts := RequestOptions{
+			Headers:      map[string]string{"apiKey": "nvdheaderkey"},
+			APIKey:       "bearer-secret-token",
+			APIKeyHeader: "Authorization",
+			APIKeyPrefix: "Bearer ",
+		}
+		var out map[string]any
+		err := localTestClient().DoJSON(context.Background(), http.MethodGet, front.URL+"/start",
+			[]string{"127.0.0.1"}, nil, opts, &out)
+		require.NoError(t, err)
+		require.Empty(t, finalAuth)
+		require.Empty(t, finalAPIKey)
 	})
 
 	t.Run("redirect to non-allowlisted host rejected", func(t *testing.T) {
@@ -526,6 +566,8 @@ func TestRequestHeaderInjectionRejected(t *testing.T) {
 		{APIKey: "k\r\nX: y", APIKeyHeader: "apiKey"},
 		{APIKey: "k", APIKeyHeader: ""},
 		{APIKey: "k", APIKeyHeader: "Bad Header"},
+		{APIKey: "k", APIKeyHeader: "Host"},
+		{APIKey: "k", APIKeyHeader: "host"},
 	}
 	for i, opts := range badOpts {
 		var out map[string]any
@@ -534,6 +576,14 @@ func TestRequestHeaderInjectionRejected(t *testing.T) {
 	}
 	require.Equal(t, 0, hits, "invalid header options must fail before any request")
 
+	var out map[string]any
+	badUA := localTestClient()
+	badUA.UserAgent = "rt-research\r\nX-Injected: 1"
+	err := badUA.GetJSON(context.Background(), srv.URL, []string{"127.0.0.1"}, &out)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "User-Agent")
+	require.Equal(t, 0, hits, "invalid User-Agent must fail before any request")
+
 	// Sanity: valid custom headers reach the server.
 	var seen string
 	srv2 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -541,8 +591,8 @@ func TestRequestHeaderInjectionRejected(t *testing.T) {
 		_, _ = w.Write([]byte(`{}`))
 	}))
 	defer srv2.Close()
-	var out map[string]any
-	err := localTestClient().DoJSON(context.Background(), http.MethodGet, srv2.URL, []string{"127.0.0.1"}, nil,
+	out = map[string]any{}
+	err = localTestClient().DoJSON(context.Background(), http.MethodGet, srv2.URL, []string{"127.0.0.1"}, nil,
 		RequestOptions{APIKey: "valid-key", APIKeyHeader: "apiKey"}, &out)
 	require.NoError(t, err)
 	require.Equal(t, "valid-key", seen)
@@ -629,4 +679,27 @@ func TestClientNilSafety(t *testing.T) {
 	require.Error(t, cl.GetJSON(context.Background(), "https://example.com", []string{"example.com"}, &out))
 	_, err := cl.DoRaw(context.Background(), http.MethodGet, "https://example.com", []string{"example.com"}, nil, RequestOptions{})
 	require.Error(t, err)
+}
+
+type leakyJSON struct{}
+
+func (leakyJSON) UnmarshalJSON(data []byte) error {
+	return fmt.Errorf("bad value: %s", data)
+}
+
+func TestDecodeErrorRedactsSecrets(t *testing.T) {
+	secret := "decode-secret-token-42"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = fmt.Fprintf(w, `{"v":%q}`, secret)
+	}))
+	defer srv.Close()
+	var out struct {
+		V leakyJSON `json:"v"`
+	}
+	err := localTestClient().DoJSON(context.Background(), http.MethodGet, srv.URL, []string{"127.0.0.1"}, nil,
+		RequestOptions{APIKey: secret, APIKeyHeader: "apiKey"}, &out)
+	require.Error(t, err)
+	require.ErrorIs(t, err, ErrInvalidJSON)
+	require.NotContains(t, err.Error(), secret)
+	require.Contains(t, err.Error(), "[REDACTED]")
 }

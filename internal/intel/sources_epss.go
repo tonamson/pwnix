@@ -53,6 +53,9 @@ func (s *Sources) FetchEPSSBatch(ctx context.Context, cveIDs []string) ([]EPSSEn
 	if err := client.DoJSON(ctx, http.MethodGet, endpoint, allowHosts, nil, RequestOptions{}, &payload); err != nil {
 		return nil, err
 	}
+	if strings.TrimSpace(payload.Status) != "" && !strings.EqualFold(strings.TrimSpace(payload.Status), "OK") {
+		return nil, fmt.Errorf("intel: epss returned non-OK status %q", truncateUTF8(strings.TrimSpace(payload.Status), 64))
+	}
 	out := make([]EPSSEntry, 0, len(payload.Data))
 	for _, row := range payload.Data {
 		id := strings.ToUpper(strings.TrimSpace(row.CVE))
@@ -89,7 +92,9 @@ func (f *flexFloat) UnmarshalJSON(b []byte) error {
 	}
 	v, err := strconv.ParseFloat(s, 64)
 	if err != nil {
-		return fmt.Errorf("intel: invalid EPSS number %q", s)
+		// Never echo the raw upstream value; it may be attacker-controlled or
+		// accidentally secret-looking. DoJSON applies secret redaction too.
+		return fmt.Errorf("%w: invalid EPSS number", ErrInvalidJSON)
 	}
 	f.Float64 = v
 	return nil
