@@ -42,11 +42,11 @@ const (
 
 	// Token budgets are sized for reasoning models that spend output tokens on
 	// hidden reasoning before emitting the final content/JSON.
-	defaultMaxTokens    = 4096
-	plannerMaxTokens    = 8192
-	workerMaxTokens     = 8192
-	reporterMaxTokens   = 8192
-	supervisorMaxTokens = 4096
+	defaultMaxTokens    = 8192
+	plannerMaxTokens    = 16384
+	workerMaxTokens     = 32768
+	reporterMaxTokens   = 32768
+	supervisorMaxTokens = 8192
 
 	defaultWorkerMaxIterations     = 8
 	defaultSupervisorMaxIterations = 4
