@@ -362,12 +362,6 @@ DAG parallel ordering + resource locks; per-node approval/step-up/caps; crash re
 - Authorization window enforced; source license/authorization attestation; research allowlist/robots; PoC license note.
 - **Error handling (fail-closed):** thiếu policy/scope/network snapshot hoặc guard unavailable → deny + event; QEMU/KVM/image thiếu → node fail với lỗi rõ ràng (không fallback chạy trên host); session mất kết nối → đánh dấu failed + cleanup; secret injection/vault unavailable → deny; cap vượt → pause + event `cap_reached` + chờ operator; cleanup fail → retry 1 lần rồi escalate + ghi report; build source fail → `build_failed` cho phép static-only; report citation validation fail → repair tối đa 2 lần rồi trả lỗi render (không publish report sai); fuzz crash triage lỗi → đánh dấu crash `new`/`triaged` và tiếp tục campaign.
 
-## 9.1 API & UI touchpoints (V2)
-
-- API (auth operator Bearer như hiện tại): mở rộng engagement (profile/environment); `/api/v1/engagements/{id}/assets`, `/segments`, `/topology`, `/credentials` (list masked, create, revoke), `/loot`; `/api/v1/sessions` (create/list/stop/exec action, logs); `/api/v1/findings`, `/evidence`, `/pocs`, `/poc-runs`; `/api/v1/reports` (render/list/export); `/api/v1/sources`, `/research/experiments`, `/fuzz-campaigns`, `/fuzz-crashes`; `/api/v1/playbooks`; `/api/v1/engagements/{id}/policy/campaign`; approvals mở rộng `approval_kind`/session fields. Never return raw secrets; audit mọi mutation.
-- UI (sau UI redesign hiện tại): Topology/Assets, Sessions/C2, Vault (masked), Findings/Reports, Research/Source, Playbooks, Policy/Approvals v2; dùng chung design system, EN/VI parity, SSE; report preview + download ZIP.
-- Tests API: 401/400/404, secret masking, approval step-up/caps, topology/session lifecycle, report grounding/redaction.
-
 ## 9. Labs, evaluation & testing
 
 - `lab-web`: Juice Shop (hiện có) + WebGoat/OWASP Benchmark/DVWA.
@@ -376,6 +370,12 @@ DAG parallel ordering + resource locks; per-node approval/step-up/caps; crash re
 - `lab-research`: vulnerable mini-apps C/Go/Python, OSS old versions có CVE patch, fuzz targets.
 - Eval harness/metrics: technique pass/fail, scope violations=0, secret leaks=0, approval policy correctness, cleanup verified, citation grounding errors=0, % PoC replay, false positive rate, tokens/time/CPU; deterministic reset.
 - Test suites: Go unit/integration (dind, rtguard/rtnet, QEMU optional), httptest provider SSE, Playwright UI, soak/crash/chaos/security, EN/VI parity.
+
+### 9.1 API & UI touchpoints (V2)
+
+- API (auth operator Bearer như hiện tại): mở rộng engagement (profile/environment); `/api/v1/engagements/{id}/assets`, `/segments`, `/topology`, `/credentials` (list masked, create, revoke), `/loot`; `/api/v1/sessions` (create/list/stop/exec action, logs); `/api/v1/findings`, `/evidence`, `/pocs`, `/poc-runs`; `/api/v1/reports` (render/list/export); `/api/v1/sources`, `/research/experiments`, `/fuzz-campaigns`, `/fuzz-crashes`; `/api/v1/playbooks`; `/api/v1/engagements/{id}/policy/campaign`; approvals mở rộng `approval_kind`/session fields. Never return raw secrets; audit mọi mutation.
+- UI (sau UI redesign hiện tại): Topology/Assets, Sessions/C2, Vault (masked), Findings/Reports, Research/Source, Playbooks, Policy/Approvals v2; dùng chung design system, EN/VI parity, SSE; report preview + download ZIP.
+- Tests API: 401/400/404, secret masking, approval step-up/caps, topology/session lifecycle, report grounding/redaction.
 
 ## 10. Phases & exit criteria (sau khi hoàn tất roadmap cũ)
 
