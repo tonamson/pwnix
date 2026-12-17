@@ -34,6 +34,7 @@ const (
 	RoleExploit    = "exploit"
 	RoleVerifier   = "verifier"
 	RoleReporter   = "reporter"
+	RoleCurator    = "curator"
 )
 
 const (
