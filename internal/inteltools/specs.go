@@ -13,9 +13,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"sort"
 	"strings"
 	"sync"
+	"unicode/utf8"
 
 	"github.com/santhosh-tekuri/jsonschema/v5"
 
@@ -23,6 +25,13 @@ import (
 	"rtresearch/internal/intel"
 	"rtresearch/internal/policy"
 	"rtresearch/internal/providers"
+)
+
+const (
+	// MaxOutputBytes is the default cap for internal tool output (64 KiB).
+	MaxOutputBytes = 64 * 1024
+	// DefaultTimeoutMaxS is the nominal per-call timeout advertised in tool metadata.
+	DefaultTimeoutMaxS = 30
 )
 
 // Built-in internal tool names.
@@ -252,7 +261,7 @@ func loadSpecs() ([]Spec, error) {
   "type": "object",
   "additionalProperties": false,
   "properties": {
-    "url": {"type": "string", "minLength": 1, "maxLength": 2048, "pattern": "(?i)^https?://"}
+    "url": {"type": "string", "minLength": 1, "maxLength": 2048, "pattern": "(?i)^https://"}
   },
   "required": ["url"]
 }`,
@@ -484,19 +493,55 @@ func redactString(text string, redactor intel.Redactor, extraSecrets []string) s
 }
 
 // RedactAndCap redacts secrets in output text/JSON and caps it at maxBytes
-// bytes. JSON values are redacted structurally so the result remains valid
-// JSON whenever the input was valid JSON.
+// bytes on a UTF-8 rune boundary. JSON values are redacted structurally and
+// oversized JSON is replaced with a valid JSON truncated wrapper so callers
+// never receive a split rune or broken JSON.
 func RedactAndCap(output string, maxBytes int) string {
-	out := redactOutputText(output)
-	if maxBytes > 0 && len(out) > maxBytes {
-		if maxBytes > 3 {
-			out = out[:maxBytes-3]
-		} else {
-			out = out[:maxBytes]
-		}
-		out += "..."
+	return capOutput(redactOutputText(output), maxBytes)
+}
+
+func truncateUTF8Bytes(s string, maxBytes int) string {
+	if maxBytes <= 0 {
+		return ""
 	}
-	return out
+	if len(s) <= maxBytes {
+		return s
+	}
+	for maxBytes > 0 && !utf8.RuneStart(s[maxBytes]) {
+		maxBytes--
+	}
+	return s[:maxBytes]
+}
+
+func capOutput(out string, maxBytes int) string {
+	if maxBytes <= 0 || len(out) <= maxBytes {
+		return out
+	}
+	if json.Valid([]byte(out)) {
+		const emptyWrapper = `{"truncated":true,"partial":""}`
+		if len(emptyWrapper) <= maxBytes {
+			best := emptyWrapper
+			lo, hi := 0, maxBytes
+			for lo <= hi {
+				mid := (lo + hi) / 2
+				partial := truncateUTF8Bytes(out, mid)
+				b, err := json.Marshal(map[string]any{"truncated": true, "partial": partial})
+				if err == nil && len(b) <= maxBytes {
+					best = string(b)
+					lo = mid + 1
+				} else {
+					hi = mid - 1
+				}
+			}
+			return best
+		}
+		return truncateUTF8Bytes(out, maxBytes)
+	}
+	const marker = "...[truncated]"
+	if maxBytes <= len(marker) {
+		return truncateUTF8Bytes(out, maxBytes)
+	}
+	return truncateUTF8Bytes(out, maxBytes-len(marker)) + marker
 }
 
 func redactOutputText(output string) string {
@@ -532,43 +577,104 @@ func redactOutputText(output string) string {
 	return RedactText(output)
 }
 
-// SanitizeArgsForProposal returns a sanitized JSON object preview of tool args
-// for storage in an approval. String values are redacted with built-in secret
-// patterns (and optional redactor); for web_search the query is additionally
-// passed through intel.SanitizeQuery so target/engagement identifiers are
-// stripped before an operator sees the pending action. It never returns raw
-// secrets.
-func SanitizeArgsForProposal(toolName string, canonicalArgs json.RawMessage, eng domain.Engagement, scopeRules []domain.ScopeRule, redactor intel.Redactor) json.RawMessage {
-	dec := json.NewDecoder(bytes.NewReader(canonicalArgs))
+// SanitizeArgsForExecution returns canonical sanitized args for an internal
+// tool after schema validation. This is the single sanitization step whose
+// output is used for invocation hashing, approval proposals, persisted
+// invocation ArgsJSON, awaiting-approval node state and the executor call.
+//
+// web_search query strings go through intel.SanitizeQuery (stripping engagement
+// hostnames/IPs/emails/credentials while preserving product/version/CVE
+// tokens); web_fetch URLs must be https without userinfo and have sensitive
+// query params / target identifiers / secret patterns redacted while remaining
+// valid URLs for the allowlist/SSRF checks; all other string values are secret
+// redacted. The function is deterministic and idempotent.
+func SanitizeArgsForExecution(toolName string, canonicalArgs json.RawMessage, eng domain.Engagement, scopeRules []domain.ScopeRule, redactor intel.Redactor) (json.RawMessage, error) {
+	dec := json.NewDecoder(bytes.NewReader(bytes.TrimSpace(canonicalArgs)))
 	dec.UseNumber()
 	var value any
 	if err := dec.Decode(&value); err != nil {
-		return json.RawMessage(`{}`)
+		return nil, fmt.Errorf("args: %w", err)
+	}
+	var extra any
+	if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
+		return nil, errors.New("args must be a single JSON value")
 	}
 	obj, ok := value.(map[string]any)
 	if !ok {
-		return json.RawMessage(`{}`)
+		return nil, errors.New("args must be a JSON object")
 	}
-	out := sanitizeArgsObject(toolName, obj, eng, scopeRules, redactor)
+	out, err := sanitizeArgsObject(toolName, obj, eng, scopeRules, redactor)
+	if err != nil {
+		return nil, err
+	}
 	b, err := json.Marshal(out)
+	if err != nil {
+		return nil, fmt.Errorf("encode args: %w", err)
+	}
+	return json.RawMessage(b), nil
+}
+
+// SanitizeArgsForProposal returns a sanitized JSON object preview of tool args
+// for storage in an approval. It is idempotent with SanitizeArgsForExecution
+// and falls back to {} when args cannot be sanitized.
+func SanitizeArgsForProposal(toolName string, canonicalArgs json.RawMessage, eng domain.Engagement, scopeRules []domain.ScopeRule, redactor intel.Redactor) json.RawMessage {
+	sanitized, err := SanitizeArgsForExecution(toolName, canonicalArgs, eng, scopeRules, redactor)
 	if err != nil {
 		return json.RawMessage(`{}`)
 	}
-	return json.RawMessage(b)
+	return sanitized
 }
 
-func sanitizeValue(toolName string, v any, eng domain.Engagement, scopeRules []domain.ScopeRule, redactor intel.Redactor) any {
+func sanitizeArgsObject(toolName string, obj map[string]any, eng domain.Engagement, scopeRules []domain.ScopeRule, redactor intel.Redactor) (map[string]any, error) {
+	out := make(map[string]any, len(obj))
+	for k, val := range obj {
+		switch {
+		case toolName == ToolWebSearch && k == "query":
+			q, ok := val.(string)
+			if !ok {
+				return nil, errors.New("query must be a string")
+			}
+			sanitized, _, err := intel.SanitizeQuery(q, eng, scopeRules, nil)
+			if err != nil {
+				if errors.Is(err, intel.ErrEmptyQuery) {
+					return nil, errors.New("web_search query is empty after sanitization")
+				}
+				return nil, fmt.Errorf("sanitize web_search query: %w", err)
+			}
+			sanitized = redactString(sanitized, redactor, nil)
+			if strings.TrimSpace(sanitized) == "" {
+				return nil, errors.New("web_search query is empty after sanitization")
+			}
+			out[k] = sanitized
+		case toolName == ToolWebFetch && k == "url":
+			rawURL, ok := val.(string)
+			if !ok {
+				return nil, errors.New("url must be a string")
+			}
+			sanitized, err := sanitizeFetchURL(rawURL, eng, scopeRules, redactor)
+			if err != nil {
+				return nil, err
+			}
+			out[k] = sanitized
+		default:
+			out[k] = sanitizeValue(val, redactor)
+		}
+	}
+	return out, nil
+}
+
+func sanitizeValue(v any, redactor intel.Redactor) any {
 	switch x := v.(type) {
 	case map[string]any:
 		out := make(map[string]any, len(x))
 		for k, val := range x {
-			out[k] = sanitizeValue(toolName, val, eng, scopeRules, redactor)
+			out[k] = sanitizeValue(val, redactor)
 		}
 		return out
 	case []any:
 		out := make([]any, len(x))
 		for i, val := range x {
-			out[i] = sanitizeValue(toolName, val, eng, scopeRules, redactor)
+			out[i] = sanitizeValue(val, redactor)
 		}
 		return out
 	case string:
@@ -578,23 +684,59 @@ func sanitizeValue(toolName string, v any, eng domain.Engagement, scopeRules []d
 	}
 }
 
-// sanitizeArgsObject is a helper used by SanitizeArgsForProposal callers/tests
-// to sanitize the top-level web_search query with engagement scope context.
-func sanitizeArgsObject(toolName string, obj map[string]any, eng domain.Engagement, scopeRules []domain.ScopeRule, redactor intel.Redactor) map[string]any {
-	out := make(map[string]any, len(obj))
-	for k, val := range obj {
-		if toolName == ToolWebSearch && k == "query" {
-			if q, ok := val.(string); ok {
-				sanitized, _, err := intel.SanitizeQuery(q, eng, scopeRules, nil)
-				if err != nil || strings.TrimSpace(sanitized) == "" {
-					out[k] = "[REDACTED]"
-				} else {
-					out[k] = redactString(sanitized, redactor, nil)
-				}
-				continue
-			}
+func sensitiveURLKey(key string) bool {
+	lk := strings.ToLower(strings.TrimSpace(key))
+	for _, needle := range []string{"token", "key", "secret", "password", "passwd", "pwd", "auth", "session", "sig", "cookie", "credential"} {
+		if strings.Contains(lk, needle) {
+			return true
 		}
-		out[k] = sanitizeValue(toolName, val, eng, scopeRules, redactor)
 	}
-	return out
+	return false
+}
+
+func sanitizeFetchURL(raw string, eng domain.Engagement, scopeRules []domain.ScopeRule, redactor intel.Redactor) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	u, err := url.Parse(trimmed)
+	if err != nil || u.Scheme == "" || u.Host == "" || u.Opaque != "" {
+		return "", errors.New("invalid web_fetch url")
+	}
+	if strings.ToLower(u.Scheme) != "https" {
+		return "", errors.New("web_fetch url must use https")
+	}
+	if u.User != nil {
+		return "", errors.New("web_fetch url must not include userinfo")
+	}
+	u.Scheme = "https"
+	u.Fragment = ""
+	if u.RawQuery != "" {
+		q := u.Query()
+		for key, vals := range q {
+			for i, val := range vals {
+				qv := val
+				if sensitiveURLKey(key) {
+					qv = "[REDACTED]"
+				} else if strings.TrimSpace(qv) != "" {
+					sanitized, _, serr := intel.SanitizeQuery(qv, eng, scopeRules, nil)
+					if serr == nil && strings.TrimSpace(sanitized) != "" {
+						qv = sanitized
+					} else if errors.Is(serr, intel.ErrEmptyQuery) {
+						qv = "[REDACTED]"
+					}
+				}
+				vals[i] = redactString(qv, redactor, nil)
+			}
+			q[key] = vals
+		}
+		u.RawQuery = q.Encode()
+	}
+	redPath := redactString(u.Path, redactor, nil)
+	if redPath != u.Path {
+		u.Path = redPath
+		u.RawPath = ""
+	}
+	redHost := redactString(u.Host, redactor, nil)
+	if redHost != u.Host {
+		u.Host = redHost
+	}
+	return u.String(), nil
 }

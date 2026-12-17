@@ -22,7 +22,7 @@ import (
 	"rtresearch/internal/toolexec"
 )
 
-const maxInternalToolOutputBytes = 64 * 1024
+const maxInternalToolOutputBytes = inteltools.MaxOutputBytes
 
 type internalProposedAction struct {
 	Tool string          `json:"tool"`
@@ -118,6 +118,66 @@ func (e *Engine) loadToolContext(ctx context.Context, run *domain.Run, node *dom
 	}, nil
 }
 
+func (e *Engine) isInternalTool(name string) bool {
+	if e != nil && e.InternalTools != nil && e.InternalTools.IsInternalTool(name) {
+		return true
+	}
+	return inteltools.IsInternalTool(name)
+}
+
+// sanitizeInternalCallArgs returns the canonical sanitized args string for an
+// internal tool call. It is used for messages, awaiting-approval node state and
+// any persisted/executed representation so raw secrets and engagement target
+// identifiers never land in SQLite. On unexpected sanitization failure it
+// falls back to secret-redacted text rather than persisting raw args.
+func (e *Engine) sanitizeInternalCallArgs(ctx context.Context, engagementID, toolName, rawArgs string) string {
+	canonical, err := inteltools.ValidateArgs(toolName, json.RawMessage(rawArgs))
+	if err != nil {
+		return inteltools.RedactText(rawArgs)
+	}
+	eng, err := e.Store.GetEngagement(ctx, engagementID)
+	if err != nil {
+		return inteltools.RedactText(string(canonical))
+	}
+	scopeRules, err := e.Store.ListScopeRules(ctx, engagementID)
+	if err != nil {
+		return inteltools.RedactText(string(canonical))
+	}
+	sanitized, err := inteltools.SanitizeArgsForExecution(toolName, canonical, *eng, scopeRules, nil)
+	if err != nil {
+		return inteltools.RedactText(string(canonical))
+	}
+	return string(sanitized)
+}
+
+// sanitizeInternalToolCallMessage replaces internal tool call arguments in an
+// assistant tool_call message with their sanitized canonical form before the
+// message is persisted or sent back to a model.
+func (e *Engine) sanitizeInternalToolCallMessage(ctx context.Context, run *domain.Run, msg providers.Message) providers.Message {
+	if msg.Role != providers.RoleAssistant || run == nil {
+		return msg
+	}
+	needs := false
+	for _, p := range msg.Content {
+		if p.Type == "tool_call" && inteltools.IsInternalTool(p.ToolName) {
+			needs = true
+			break
+		}
+	}
+	if !needs {
+		return msg
+	}
+	cp := msg
+	cp.Content = append([]providers.ContentPart(nil), msg.Content...)
+	for i := range cp.Content {
+		p := &cp.Content[i]
+		if p.Type == "tool_call" && inteltools.IsInternalTool(p.ToolName) {
+			p.Arguments = e.sanitizeInternalCallArgs(ctx, run.EngagementID, p.ToolName, p.Arguments)
+		}
+	}
+	return cp
+}
+
 func computeInternalInvocationHash(engagementID, toolName, canonicalArgs string) string {
 	sum := sha256.Sum256([]byte(engagementID + "\n" + toolName + "\n" + canonicalArgs))
 	return hex.EncodeToString(sum[:])
@@ -177,11 +237,13 @@ func (e *Engine) executeInternalToolCall(ctx context.Context, run *domain.Run, n
 		return outcome, nil
 	}
 	deny := func(msg string) (agents.ToolCallOutcome, error) {
+		msg = inteltools.RedactText(msg)
 		outcome.Status = agents.ToolStatusDenied
 		outcome.Error = msg
 		return finish("", msg)
 	}
 	fail := func(msg string) (agents.ToolCallOutcome, error) {
+		msg = inteltools.RedactText(msg)
 		outcome.Status = agents.ToolStatusFailed
 		outcome.Error = msg
 		outcome.Output = internalErrorOutput(call.Name, msg)
@@ -202,6 +264,14 @@ func (e *Engine) executeInternalToolCall(ctx context.Context, run *domain.Run, n
 	pol, err := e.loadPolicy(ctx, eng.ID)
 	if err != nil {
 		return outcome, err
+	}
+	scopeRules, err := e.Store.ListScopeRules(ctx, eng.ID)
+	if err != nil {
+		return outcome, fmt.Errorf("engine: load scope rules for internal tool call: %w", err)
+	}
+	canonicalArgs, serr := inteltools.SanitizeArgsForExecution(call.Name, canonicalArgs, *eng, scopeRules, nil)
+	if serr != nil {
+		return fail(fmt.Sprintf("invalid arguments for %s: %v", call.Name, serr))
 	}
 	now := e.now()
 	decision := policy.Evaluate(*eng, pol, spec.PolicyMeta(), now)
@@ -225,15 +295,10 @@ func (e *Engine) executeInternalToolCall(ctx context.Context, run *domain.Run, n
 	}
 
 	if decision.Kind == policy.DecisionRequireApproval {
-		scopeRules, serr := e.Store.ListScopeRules(ctx, eng.ID)
-		if serr != nil {
-			return outcome, fmt.Errorf("engine: load scope rules for internal tool call: %w", serr)
-		}
 		invID := uuid.NewString()
 		newApprovalID := uuid.NewString()
 		hash := computeInternalInvocationHash(run.EngagementID, call.Name, string(canonicalArgs))
-		sanitizedArgs := inteltools.SanitizeArgsForProposal(call.Name, canonicalArgs, *eng, scopeRules, nil)
-		proposedJSON, merr := json.Marshal(internalProposedAction{Tool: call.Name, Args: sanitizedArgs})
+		proposedJSON, merr := json.Marshal(internalProposedAction{Tool: call.Name, Args: canonicalArgs})
 		if merr != nil {
 			return outcome, fmt.Errorf("engine: encode internal tool proposed action: %w", merr)
 		}
@@ -438,7 +503,7 @@ func (e *Engine) executeToolCall(ctx context.Context, run *domain.Run, node *dom
 	if err := e.guardBoundary(ctx, run.ID); err != nil {
 		return outcome, err
 	}
-	if inteltools.IsInternalTool(call.Name) {
+	if e.isInternalTool(call.Name) {
 		return e.executeInternalToolCall(ctx, run, node, call, nonce, approvalID, false)
 	}
 	if e.Tools == nil {
@@ -509,7 +574,7 @@ func (e *Engine) executeApprovedToolCall(ctx context.Context, run *domain.Run, n
 	if err := e.guardBoundary(ctx, run.ID); err != nil {
 		return outcome, err
 	}
-	if inteltools.IsInternalTool(call.Name) {
+	if e.isInternalTool(call.Name) {
 		return e.executeInternalToolCall(ctx, run, node, call, "", approvalID, true)
 	}
 	if e.Tools == nil {
@@ -652,14 +717,18 @@ func nextDanglingToolCall(messages []providers.Message) (providers.ToolCall, boo
 	return providers.ToolCall{}, false
 }
 
-func (e *Engine) saveAwaitingApproval(ctx context.Context, node *domain.Node, call providers.ToolCall, approvalID, nonce string) error {
+func (e *Engine) saveAwaitingApproval(ctx context.Context, engagementID string, node *domain.Node, call providers.ToolCall, approvalID, nonce string) error {
+	args := call.Arguments
+	if inteltools.IsInternalTool(call.Name) {
+		args = e.sanitizeInternalCallArgs(ctx, engagementID, call.Name, call.Arguments)
+	}
 	st := workerNodeState{
 		Phase:      "awaiting_approval",
 		ApprovalID: approvalID,
 		ToolCall: &workerStateToolCall{
 			ID:        call.ID,
 			Name:      call.Name,
-			Arguments: call.Arguments,
+			Arguments: args,
 		},
 		Nonce: nonce,
 	}
@@ -767,6 +836,7 @@ func (e *Engine) executeWorkerNode(ctx context.Context, run *domain.Run, node *d
 	}
 
 	appendPersisted := func(mctx context.Context, msg providers.Message) error {
+		msg = e.sanitizeInternalToolCallMessage(mctx, run, msg)
 		b, err := json.Marshal(msg)
 		if err != nil {
 			return fmt.Errorf("engine: encode agent message: %w", err)
@@ -912,7 +982,7 @@ func (e *Engine) executeWorkerNode(ctx context.Context, run *domain.Run, node *d
 			if strings.TrimSpace(outcome.ApprovalID) == "" {
 				return e.failRun(ctx, run, node.ID, fmt.Errorf("engine: tool %q requires approval but no approval id was returned", call.Name))
 			}
-			if err := e.saveAwaitingApproval(ctx, node, call, outcome.ApprovalID, nonce); err != nil {
+			if err := e.saveAwaitingApproval(ctx, run.EngagementID, node, call, outcome.ApprovalID, nonce); err != nil {
 				return err
 			}
 			return e.pauseForApproval(ctx, run, node.ID, outcome.ApprovalID, call.Name)
@@ -993,7 +1063,7 @@ func (e *Engine) executeWorkerNode(ctx context.Context, run *domain.Run, node *d
 			if strings.TrimSpace(pending.ApprovalID) == "" {
 				return e.failRun(ctx, run, node.ID, errors.New("engine: tool approval pending without approval id"))
 			}
-			if serr := e.saveAwaitingApproval(ctx, node, pending.ToolCall, pending.ApprovalID, nonce); serr != nil {
+			if serr := e.saveAwaitingApproval(ctx, run.EngagementID, node, pending.ToolCall, pending.ApprovalID, nonce); serr != nil {
 				return serr
 			}
 			return e.pauseForApproval(ctx, run, node.ID, pending.ApprovalID, pending.ToolCall.Name)

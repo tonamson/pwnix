@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/stretchr/testify/require"
 
@@ -90,6 +92,7 @@ func TestValidateArgs(t *testing.T) {
 		{ToolAdvisorySearch, `{"query":"ghsa"}`},
 		{ToolWebSearch, `{"query":"apache 2.4.49 CVE-2021-41773","recency_days":30,"max_results":5}`},
 		{ToolWebFetch, `{"url":"https://nvd.nist.gov/vuln/detail/CVE-2021-41773"}`},
+		{ToolWebFetch, `{"url":"https://nvd.nist.gov/x?cve=CVE-2021-41773"}`},
 	}
 	for _, tc := range valid {
 		t.Run("valid/"+tc.name+"/"+tc.args, func(t *testing.T) {
@@ -120,6 +123,7 @@ func TestValidateArgs(t *testing.T) {
 		{ToolWebSearch, `{"query":"apache","max_results":11}`},
 		{ToolWebSearch, `{"query":"apache","engagement_id":"other"}`},
 		{ToolWebFetch, `{"url":"ftp://nvd.nist.gov/x"}`},
+		{ToolWebFetch, `{"url":"http://nvd.nist.gov/x"}`},
 		{ToolWebFetch, `{"url":"https://nvd.nist.gov/x","engagement_id":"other"}`},
 		{ToolWebFetch, `[]`},
 		{ToolWebFetch, `{"url":"https://nvd.nist.gov/x"} trailing`},
@@ -134,7 +138,7 @@ func TestValidateArgs(t *testing.T) {
 	}
 }
 
-func TestSanitizeArgsForProposalWebSearch(t *testing.T) {
+func TestSanitizeArgsForExecutionAndProposal(t *testing.T) {
 	now := time.Date(2026, 12, 18, 0, 0, 0, 0, time.UTC)
 	eng := domain.Engagement{
 		ID: "eng-1", Name: "Acme Secret Engagement", Client: "Acme Corp",
@@ -142,7 +146,8 @@ func TestSanitizeArgsForProposalWebSearch(t *testing.T) {
 	}
 	rules := []domain.ScopeRule{{ID: "s1", EngagementID: "eng-1", Type: domain.ScopeDomain, Value: "target.example.com"}}
 	args := json.RawMessage(`{"query":"target.example.com apache 2.4.49 CVE-2021-41773 password=supersecret sk-live-abcdef123456","max_results":3}`)
-	out := SanitizeArgsForProposal(ToolWebSearch, args, eng, rules, nil)
+	out, err := SanitizeArgsForExecution(ToolWebSearch, args, eng, rules, nil)
+	require.NoError(t, err)
 	require.True(t, json.Valid(out))
 	s := string(out)
 	require.NotContains(t, s, "target.example.com")
@@ -150,10 +155,54 @@ func TestSanitizeArgsForProposalWebSearch(t *testing.T) {
 	require.NotContains(t, s, "sk-live")
 	require.Contains(t, s, "apache")
 	require.Contains(t, s, "CVE-2021-41773")
-	// Non-web tools still get secret values redacted.
-	fetchArgs := json.RawMessage(`{"url":"https://nvd.nist.gov/x?token=abc123secretvalue"}`)
-	fetchOut := string(SanitizeArgsForProposal(ToolWebFetch, fetchArgs, eng, rules, nil))
-	require.NotContains(t, fetchOut, "abc123secretvalue")
+	// Idempotent and matches proposal helper.
+	out2, err := SanitizeArgsForExecution(ToolWebSearch, out, eng, rules, nil)
+	require.NoError(t, err)
+	require.JSONEq(t, string(out), string(out2))
+	require.JSONEq(t, string(out), string(SanitizeArgsForProposal(ToolWebSearch, args, eng, rules, nil)))
+
+	// A web_search query containing only target/secret material is rejected.
+	_, err = SanitizeArgsForExecution(ToolWebSearch, json.RawMessage(`{"query":"target.example.com"}`), eng, rules, nil)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "empty after sanitization")
+
+	// web_fetch URL: sensitive query params, target identifiers and fragment
+	// are redacted/removed while preserving a valid https URL and CVE id.
+	fetchArgs := json.RawMessage(`{"url":"https://nvd.nist.gov/x?token=abc123secretvalue&target=target.example.com&cve=CVE-2021-41773#frag"}`)
+	fetchOut, err := SanitizeArgsForExecution(ToolWebFetch, fetchArgs, eng, rules, nil)
+	require.NoError(t, err)
+	require.True(t, json.Valid(fetchOut))
+	fs := string(fetchOut)
+	require.NotContains(t, fs, "abc123secretvalue")
+	require.NotContains(t, fs, "target.example.com")
+	require.NotContains(t, fs, "#frag")
+	require.Contains(t, fs, "CVE-2021-41773")
+	var decoded map[string]string
+	require.NoError(t, json.Unmarshal(fetchOut, &decoded))
+	u, err := url.Parse(decoded["url"])
+	require.NoError(t, err)
+	require.Equal(t, "https", u.Scheme)
+	require.Equal(t, "nvd.nist.gov", u.Host)
+	require.Equal(t, "CVE-2021-41773", u.Query().Get("cve"))
+	require.Equal(t, "[REDACTED]", u.Query().Get("token"))
+	require.Equal(t, "[REDACTED]", u.Query().Get("target"))
+	fetchOut2, err := SanitizeArgsForExecution(ToolWebFetch, fetchOut, eng, rules, nil)
+	require.NoError(t, err)
+	require.JSONEq(t, string(fetchOut), string(fetchOut2))
+
+	// Non-https and userinfo URLs are rejected by the sanitizer.
+	_, err = SanitizeArgsForExecution(ToolWebFetch, json.RawMessage(`{"url":"http://nvd.nist.gov/x"}`), eng, rules, nil)
+	require.Error(t, err)
+	_, err = SanitizeArgsForExecution(ToolWebFetch, json.RawMessage(`{"url":"https://user:pass@nvd.nist.gov/x"}`), eng, rules, nil)
+	require.Error(t, err)
+
+	// Non-web tool string values still get secret values redacted.
+	searchArgs := json.RawMessage(`{"query":"apache password=supersecret sk-live-abcdef123456"}`)
+	searchOut, err := SanitizeArgsForExecution(ToolCVESearch, searchArgs, eng, rules, nil)
+	require.NoError(t, err)
+	require.NotContains(t, string(searchOut), "supersecret")
+	require.NotContains(t, string(searchOut), "sk-live")
+	require.Contains(t, string(searchOut), "apache")
 }
 
 type fakeIntelService struct {
@@ -250,7 +299,7 @@ func TestDefaultExecuteDispatchAndRedaction(t *testing.T) {
 			Citation: intel.Citation{Source: "web_fetch", URL: "https://nvd.nist.gov/x", FetchedAt: now, SHA256: "abc"},
 		},
 	}
-	d := &Default{Intel: intelSvc, Web: webSvc, Now: func() time.Time { return now }}
+	d := &Default{Intel: intelSvc, Web: webSvc}
 	require.True(t, d.IsInternalTool(ToolTechToCVE))
 	require.False(t, d.IsInternalTool("http_fetch"))
 
@@ -306,14 +355,60 @@ func TestDefaultExecuteDispatchAndRedaction(t *testing.T) {
 		Args: json.RawMessage(`{"technologies":[{"name":"apache"}]}`),
 	})
 	require.NoError(t, err)
-	require.True(t, strings.HasSuffix(res.Output, "..."))
+	require.True(t, json.Valid([]byte(res.Output)), res.Output)
 	require.LessOrEqual(t, len(res.Output), 64)
+	require.Contains(t, res.Output, `"truncated":true`)
 }
 
-func TestRedactAndCapPreservesValidJSON(t *testing.T) {
+func TestRedactAndCapPreservesValidJSONAndUTF8(t *testing.T) {
 	in := `{"query":"apache","snippet":"password=supersecret token=abc123"}`
 	out := RedactAndCap(in, 0)
 	require.True(t, json.Valid([]byte(out)), out)
 	require.NotContains(t, out, "supersecret")
 	require.NotContains(t, out, "abc123")
+
+	bigJSON := `{"text":"` + strings.Repeat("é", 100) + `"}`
+	out = RedactAndCap(bigJSON, 64)
+	require.True(t, json.Valid([]byte(out)), out)
+	require.True(t, utf8.ValidString(out))
+	require.LessOrEqual(t, len(out), 64)
+	var wrapper struct {
+		Truncated bool   `json:"truncated"`
+		Partial   string `json:"partial"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(out), &wrapper))
+	require.True(t, wrapper.Truncated)
+	require.NotEmpty(t, wrapper.Partial)
+
+	plain := strings.Repeat("é", 100)
+	out = RedactAndCap(plain, 51)
+	require.True(t, utf8.ValidString(out))
+	require.LessOrEqual(t, len(out), 51)
+	require.True(t, strings.HasSuffix(out, "...[truncated]"))
+}
+
+type testRedactor struct{}
+
+func (testRedactor) RedactString(s string) string {
+	return strings.ReplaceAll(s, "CUSTOMSECRET", "[X]")
+}
+func (testRedactor) RedactBytes(b []byte) []byte {
+	return []byte(strings.ReplaceAll(string(b), "CUSTOMSECRET", "[X]"))
+}
+
+func TestNewInternalToolsOptions(t *testing.T) {
+	intelSvc := &intel.Service{}
+	webSvc := &intel.WebResearchService{}
+	d := NewInternalTools(intelSvc, webSvc,
+		WithRedactor(testRedactor{}),
+		WithMaxOutputBytes(128),
+		WithExtraSecrets("ENGAGESECRET"),
+	)
+	require.NotNil(t, d)
+	require.NotNil(t, d.Intel)
+	require.NotNil(t, d.Web)
+	require.NotNil(t, d.Redactor)
+	require.Equal(t, 128, d.MaxOutputBytes)
+	require.Equal(t, []string{"ENGAGESECRET"}, d.ExtraSecrets)
+	require.True(t, d.IsInternalTool(ToolWebSearch))
 }

@@ -5,10 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
@@ -16,6 +18,7 @@ import (
 	"rtresearch/internal/agents"
 	"rtresearch/internal/domain"
 	"rtresearch/internal/gateway"
+	"rtresearch/internal/intel"
 	"rtresearch/internal/inteltools"
 	"rtresearch/internal/policy"
 	"rtresearch/internal/providers"
@@ -389,6 +392,13 @@ func TestInternalToolWebSearchApprovalFlow(t *testing.T) {
 	require.NotEmpty(t, state.ApprovalID)
 	require.NotNil(t, state.ToolCall)
 	require.Equal(t, inteltools.ToolWebSearch, state.ToolCall.Name)
+	require.NotContains(t, state.ToolCall.Arguments, "supersecret")
+	require.NotContains(t, state.ToolCall.Arguments, "sk-live")
+	require.NotContains(t, state.ToolCall.Arguments, "example.com")
+	require.Contains(t, state.ToolCall.Arguments, "CVE-2021-41773")
+	require.NotContains(t, reconNode.OutputJSON, "supersecret")
+	require.NotContains(t, reconNode.OutputJSON, "sk-live")
+	require.NotContains(t, reconNode.OutputJSON, "example.com")
 	require.Empty(t, fake.snapshot(), "web_search must not execute before approval")
 	require.Empty(t, h.tools.snapshot())
 
@@ -422,13 +432,21 @@ func TestInternalToolWebSearchApprovalFlow(t *testing.T) {
 	require.Equal(t, approval.ID, invocation.ApprovalID)
 	require.Equal(t, inteltools.ToolWebSearch, invocation.ToolName)
 	require.Equal(t, "medium", invocation.Risk)
-
+	require.NotContains(t, invocation.ArgsJSON, "supersecret")
+	require.NotContains(t, invocation.ArgsJSON, "sk-live")
+	require.NotContains(t, invocation.ArgsJSON, "example.com")
+	require.Contains(t, invocation.ArgsJSON, "CVE-2021-41773")
+	require.JSONEq(t, invocation.ArgsJSON, state.ToolCall.Arguments)
+	proposedArgsJSON, err := json.Marshal(proposed.Args)
+	require.NoError(t, err)
+	require.JSONEq(t, invocation.ArgsJSON, string(proposedArgsJSON))
 	evs := h.events(run.ID)
 	require.True(t, hasEventKind(evs, "approval_requested"))
 	require.True(t, hasEventKind(evs, "run_paused"))
 	for _, ev := range evs {
 		require.NotContains(t, ev.PayloadJSON, "supersecret")
 		require.NotContains(t, ev.PayloadJSON, "sk-live")
+		require.NotContains(t, ev.PayloadJSON, "example.com")
 	}
 	// tool_call + tool_result(needs_approval) before the pause events.
 	require.Equal(t, 1, eventCount(evs, "tool_call"))
@@ -447,11 +465,17 @@ func TestInternalToolWebSearchApprovalFlow(t *testing.T) {
 	req := fake.snapshot()[0]
 	require.Equal(t, inteltools.ToolWebSearch, req.ToolName)
 	require.Equal(t, testEngagementID, req.EngagementID)
+	require.JSONEq(t, invocation.ArgsJSON, string(req.Args))
+	require.NotContains(t, string(req.Args), "supersecret")
+	require.NotContains(t, string(req.Args), "sk-live")
+	require.NotContains(t, string(req.Args), "example.com")
+	require.Contains(t, string(req.Args), "CVE-2021-41773")
 	require.Same(t, fake, h.eng.InternalTools)
 	require.Empty(t, h.tools.snapshot(), "approved internal tool must not hit the sandbox")
 	inv, err := h.st.GetToolInvocation(h.ctx, invocation.ID)
 	require.NoError(t, err)
 	require.Equal(t, domain.InvocationDone, inv.Status)
+	require.JSONEq(t, invocation.ArgsJSON, inv.ArgsJSON)
 
 	thread, err := h.st.GetOrCreateAgentThread(h.ctx, run.ID, reconNode.ID)
 	require.NoError(t, err)
@@ -459,6 +483,9 @@ func TestInternalToolWebSearchApprovalFlow(t *testing.T) {
 	require.NoError(t, err)
 	foundToolResult := false
 	for _, m := range msgs {
+		require.NotContains(t, m.ContentJSON, "supersecret")
+		require.NotContains(t, m.ContentJSON, "sk-live")
+		require.NotContains(t, m.ContentJSON, "example.com")
 		if m.Role != "tool" {
 			continue
 		}
@@ -466,7 +493,6 @@ func TestInternalToolWebSearchApprovalFlow(t *testing.T) {
 		require.Contains(t, m.ContentJSON, "UNTRUSTED")
 		require.Contains(t, m.ContentJSON, "citations")
 		require.Contains(t, m.ContentJSON, "sanitized_query")
-		require.NotContains(t, m.ContentJSON, "supersecret")
 	}
 	require.True(t, foundToolResult)
 
@@ -477,6 +503,7 @@ func TestInternalToolWebSearchApprovalFlow(t *testing.T) {
 	for _, ev := range evs {
 		require.NotContains(t, ev.PayloadJSON, "supersecret")
 		require.NotContains(t, ev.PayloadJSON, "sk-live")
+		require.NotContains(t, ev.PayloadJSON, "example.com")
 	}
 	require.NoError(t, h.st.VerifyEventChain(h.ctx))
 }
@@ -612,13 +639,14 @@ func TestInternalToolServiceErrorBecomesStructuredFailure(t *testing.T) {
 	seedIntelPolicy(t, h, nil)
 	fake := &fakeInternalTools{
 		fn: func(ctx context.Context, req inteltools.Request, _ int) (inteltools.Result, error) {
-			return inteltools.Result{}, errors.New("intel: source disabled: nvd sk-live-abcdef123456")
+			return inteltools.Result{}, fmt.Errorf("%w: nvd sk-live-abcdef123456", intel.ErrSourceDisabled)
 		},
 	}
 	h.eng.InternalTools = fake
 	run, node := newInternalRunNode(h, agents.RoleRecon)
 	outcome, err := h.eng.executeToolCall(h.ctx, run, node, internalToolCall(inteltools.ToolCVESearch, `{"query":"apache"}`), "nonce", "")
 	require.NoError(t, err, "service errors must not fail the run call")
+	// A disabled upstream source is a structured tool failure (not a policy deny).
 	require.Equal(t, agents.ToolStatusFailed, outcome.Status)
 	require.Contains(t, outcome.Error, "source disabled")
 	require.NotContains(t, outcome.Error, "sk-live")
@@ -655,6 +683,112 @@ func TestInternalToolServiceErrorBecomesStructuredFailure(t *testing.T) {
 	require.Equal(t, agents.ToolStatusFailed, outcome.Status)
 	require.Contains(t, outcome.Error, "not configured")
 	require.Empty(t, h.tools.snapshot())
+}
+
+func TestInternalToolLowRiskArgsRedactedBeforePersistAndExecution(t *testing.T) {
+	h := newHarness(t)
+	seedIntelPolicy(t, h, nil)
+	fake := &fakeInternalTools{}
+	h.eng.InternalTools = fake
+	run, node := newInternalRunNode(h, agents.RoleRecon)
+	call := internalToolCall(inteltools.ToolCVESearch, `{"query":"apache password=supersecret sk-live-abcdef123456"}`)
+	outcome, err := h.eng.executeToolCall(h.ctx, run, node, call, "nonce", "")
+	require.NoError(t, err)
+	require.Equal(t, agents.ToolStatusDone, outcome.Status)
+
+	require.Len(t, fake.snapshot(), 1)
+	req := fake.snapshot()[0]
+	require.NotContains(t, string(req.Args), "supersecret")
+	require.NotContains(t, string(req.Args), "sk-live")
+	require.Contains(t, string(req.Args), "apache")
+	invocations, err := h.st.ListToolInvocationsByRun(h.ctx, run.ID)
+	require.NoError(t, err)
+	require.Len(t, invocations, 1)
+	require.JSONEq(t, string(req.Args), invocations[0].ArgsJSON)
+	require.NotContains(t, invocations[0].ArgsJSON, "supersecret")
+	require.NotContains(t, invocations[0].ArgsJSON, "sk-live")
+}
+
+func TestInternalToolWebFetchArgsSanitizedForApprovalAndExecution(t *testing.T) {
+	h := newHarness(t)
+	seedIntelPolicy(t, h, nil)
+	fake := &fakeInternalTools{}
+	h.eng.InternalTools = fake
+	run, node := newInternalRunNode(h, agents.RoleRecon)
+	rawArgs := `{"url":"https://nvd.nist.gov/x?token=supersecret&target=example.com&cve=CVE-2021-41773#frag"}`
+	call := internalToolCall(inteltools.ToolWebFetch, rawArgs)
+	outcome, err := h.eng.executeToolCall(h.ctx, run, node, call, "nonce", "")
+	require.NoError(t, err)
+	require.Equal(t, agents.ToolStatusNeedsApproval, outcome.Status)
+	require.Empty(t, fake.snapshot())
+
+	approval, err := h.st.GetApproval(h.ctx, outcome.ApprovalID)
+	require.NoError(t, err)
+	require.NotContains(t, approval.ProposedActionJSON, "supersecret")
+	require.NotContains(t, approval.ProposedActionJSON, "example.com")
+	require.NotContains(t, approval.ProposedActionJSON, "frag")
+	require.Contains(t, approval.ProposedActionJSON, "CVE-2021-41773")
+	require.Contains(t, approval.ProposedActionJSON, "https")
+
+	invocation, err := h.st.GetToolInvocation(h.ctx, approval.ToolInvocationID)
+	require.NoError(t, err)
+	require.NotContains(t, invocation.ArgsJSON, "supersecret")
+	require.NotContains(t, invocation.ArgsJSON, "example.com")
+	require.NotContains(t, invocation.ArgsJSON, "frag")
+	require.Contains(t, invocation.ArgsJSON, "CVE-2021-41773")
+	var stored struct {
+		URL string `json:"url"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(invocation.ArgsJSON), &stored))
+	parsed, err := url.Parse(stored.URL)
+	require.NoError(t, err)
+	require.Equal(t, "https", parsed.Scheme)
+	require.Equal(t, "nvd.nist.gov", parsed.Host)
+	require.Equal(t, "[REDACTED]", parsed.Query().Get("token"))
+	require.Equal(t, "[REDACTED]", parsed.Query().Get("target"))
+	require.Equal(t, "CVE-2021-41773", parsed.Query().Get("cve"))
+
+	require.NoError(t, h.st.DecideApproval(h.ctx, approval.ID, domain.ApprovalApproved, "", *h.now))
+	// Execution receives the exact sanitized canonical args that were hashed.
+	outcome, err = h.eng.executeApprovedToolCall(h.ctx, run, node, call, approval.ID)
+	require.NoError(t, err)
+	require.Equal(t, agents.ToolStatusDone, outcome.Status)
+	require.Len(t, fake.snapshot(), 1)
+	req := fake.snapshot()[0]
+	require.JSONEq(t, invocation.ArgsJSON, string(req.Args))
+	require.NotContains(t, string(req.Args), "supersecret")
+	require.NotContains(t, string(req.Args), "example.com")
+	require.Contains(t, string(req.Args), "CVE-2021-41773")
+	invDone, err := h.st.GetToolInvocation(h.ctx, invocation.ID)
+	require.NoError(t, err)
+	require.Equal(t, domain.InvocationDone, invDone.Status)
+	require.NoError(t, h.st.VerifyEventChain(h.ctx))
+}
+
+func TestInternalToolOutputCapJSONSafe(t *testing.T) {
+	h := newHarness(t)
+	seedIntelPolicy(t, h, nil)
+	big := `{"candidates":[],"big":"` + strings.Repeat("é", 70000) + `"}`
+	fake := &fakeInternalTools{
+		fn: func(ctx context.Context, req inteltools.Request, _ int) (inteltools.Result, error) {
+			return inteltools.Result{Output: big}, nil
+		},
+	}
+	h.eng.InternalTools = fake
+	run, node := newInternalRunNode(h, agents.RoleRecon)
+	outcome, err := h.eng.executeToolCall(h.ctx, run, node, internalToolCall(inteltools.ToolTechToCVE, `{"technologies":[{"name":"apache"}]}`), "nonce", "")
+	require.NoError(t, err)
+	require.Equal(t, agents.ToolStatusDone, outcome.Status)
+	require.LessOrEqual(t, len(outcome.Output), inteltools.MaxOutputBytes)
+	require.True(t, utf8.ValidString(outcome.Output))
+	require.True(t, json.Valid([]byte(outcome.Output)), outcome.Output[:min(120, len(outcome.Output))])
+	var wrapper struct {
+		Truncated bool   `json:"truncated"`
+		Partial   string `json:"partial"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(outcome.Output), &wrapper))
+	require.True(t, wrapper.Truncated)
+	require.NotEmpty(t, wrapper.Partial)
 }
 
 func TestToolSpecsForRoleIncludesInternalTools(t *testing.T) {

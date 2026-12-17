@@ -68,10 +68,10 @@ func (s *Server) listTools(w http.ResponseWriter, r *http.Request) {
 			Risk:             s.Risk,
 			NetworkMode:      s.NetworkMode,
 			InputSchema:      s.InputSchema,
-			RequiresApproval: false,
+			RequiresApproval: s.Class == inteltools.ClassWebResearch,
 			AllowedRoles:     roles,
-			TimeoutMaxS:      0,
-			MaxOutputBytes:   0,
+			TimeoutMaxS:      inteltools.DefaultTimeoutMaxS,
+			MaxOutputBytes:   inteltools.MaxOutputBytes,
 			Version:          "1",
 			Internal:         true,
 		})

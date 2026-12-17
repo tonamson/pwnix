@@ -6,12 +6,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"time"
 
 	"rtresearch/internal/intel"
 )
-
-const defaultMaxOutputBytes = 64 * 1024
 
 // Request is one validated internal tool invocation dispatched by the engine.
 type Request struct {
@@ -57,7 +54,6 @@ type Default struct {
 	Intel          IntelService
 	Web            WebResearchService
 	Redactor       intel.Redactor
-	Now            func() time.Time
 	MaxOutputBytes int
 	ExtraSecrets   []string
 }
@@ -70,15 +66,6 @@ type Option func(*Default)
 // WithRedactor installs an optional redaction hook for output/errors.
 func WithRedactor(r intel.Redactor) Option {
 	return func(d *Default) { d.Redactor = r }
-}
-
-// WithNow overrides the clock (tests).
-func WithNow(now func() time.Time) Option {
-	return func(d *Default) {
-		if now != nil {
-			d.Now = now
-		}
-	}
 }
 
 // WithMaxOutputBytes overrides the output cap (default 64 KiB).
@@ -100,7 +87,7 @@ func WithExtraSecrets(secrets ...string) Option {
 // always injected by the engine from the run; tool args cannot override it.
 func NewInternalTools(intelSvc *intel.Service, webSvc *intel.WebResearchService, opts ...Option) *Default {
 	d := &Default{
-		MaxOutputBytes: defaultMaxOutputBytes,
+		MaxOutputBytes: MaxOutputBytes,
 	}
 	if intelSvc != nil {
 		d.Intel = intelSvc
@@ -125,7 +112,7 @@ func (d *Default) maxOutputBytes() int {
 	if d != nil && d.MaxOutputBytes > 0 {
 		return d.MaxOutputBytes
 	}
-	return defaultMaxOutputBytes
+	return MaxOutputBytes
 }
 
 func (d *Default) redact(text string) string {
@@ -318,16 +305,7 @@ func (d *Default) encodeOutput(v any) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	out := string(redacted)
-	if max := d.maxOutputBytes(); max > 0 && len(out) > max {
-		if max > 3 {
-			out = out[:max-3]
-		} else {
-			out = out[:max]
-		}
-		out += "..."
-	}
-	return out, nil
+	return capOutput(string(redacted), d.maxOutputBytes()), nil
 }
 
 func (d *Default) redactAny(v any) any {
