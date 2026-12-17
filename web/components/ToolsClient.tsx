@@ -159,7 +159,9 @@ export default function ToolsClient() {
                   <Card className="flex h-full flex-col">
                     <CardHeader className="space-y-2">
                       <div className="flex flex-wrap items-start justify-between gap-2">
-                        <CardTitle className="break-all font-mono text-sm">{tool.name}</CardTitle>
+                        <CardTitle as="h3" className="break-all font-mono text-sm">
+                          {tool.name}
+                        </CardTitle>
                         <div className="flex flex-wrap gap-1.5">
                           <Badge tone={riskTone(risk)}>{riskLabel(tool.risk)}</Badge>
                           <Badge tone={tool.requires_approval ? 'warning' : 'neutral'}>

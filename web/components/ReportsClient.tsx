@@ -323,9 +323,9 @@ export default function ReportsClient() {
     return () => controller.abort();
   }, [ready, token, selectedEngagementId, runsTick]);
 
-  // Load the selected run's report (404 = no report yet) and graph snapshots.
-  // The two requests fail independently so a snapshot error never hides a
-  // report (and vice versa).
+  // Load the selected run's case items (from which the latest report is
+  // derived) and graph snapshots. The two requests fail independently so a
+  // snapshot error never hides a report (and vice versa).
   useEffect(() => {
     if (!ready || !token || !selectedRunId) {
       setReport(null);
@@ -707,9 +707,9 @@ export default function ReportsClient() {
                       </div>
 
                       {report.title ? (
-                        <h4 className="break-words text-base font-semibold text-text">
+                        <h3 className="break-words text-base font-semibold text-text">
                           {report.title}
-                        </h4>
+                        </h3>
                       ) : null}
 
                       <dl className="grid gap-x-6 gap-y-2 text-xs sm:grid-cols-2">
@@ -749,9 +749,9 @@ export default function ReportsClient() {
 
                       {reportContent.summary ? (
                         <div className="space-y-1">
-                          <h4 className="text-xs font-medium uppercase tracking-wide text-muted">
+                          <h3 className="text-xs font-medium uppercase tracking-wide text-muted">
                             {t('summaryLabel')}
-                          </h4>
+                          </h3>
                           <p className="whitespace-pre-wrap break-words text-sm text-text">
                             {reportContent.summary}
                           </p>
@@ -760,9 +760,9 @@ export default function ReportsClient() {
 
                       {reportContent.markdown ? (
                         <div className="space-y-1">
-                          <h4 className="text-xs font-medium uppercase tracking-wide text-muted">
+                          <h3 className="text-xs font-medium uppercase tracking-wide text-muted">
                             {t('markdownLabel')}
-                          </h4>
+                          </h3>
                           <div className="rounded-card border border-border bg-surface-2/40 p-4">
                             <SafeMarkdown markdown={reportContent.markdown} />
                           </div>

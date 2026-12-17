@@ -26,10 +26,17 @@ export const CardHeader = forwardRef<HTMLDivElement, HTMLAttributes<HTMLDivEleme
   },
 );
 
-export const CardTitle = forwardRef<HTMLHeadingElement, HTMLAttributes<HTMLHeadingElement>>(
-  function CardTitle({className, ...rest}, ref) {
+export type CardTitleLevel = 'h2' | 'h3' | 'h4';
+
+export interface CardTitleProps extends HTMLAttributes<HTMLHeadingElement> {
+  /** Heading level for this card title. Defaults to h2 for direct page sections. */
+  as?: CardTitleLevel;
+}
+
+export const CardTitle = forwardRef<HTMLHeadingElement, CardTitleProps>(
+  function CardTitle({className, as: Tag = 'h2', ...rest}, ref) {
     return (
-      <h3
+      <Tag
         ref={ref}
         className={cn('text-base font-semibold text-text', className)}
         {...rest}

@@ -56,8 +56,6 @@ function prettyJSON(value: unknown): string {
   }
 }
 
-
-
 function parseContent(value: unknown): ParsedContent {
   let current: unknown = value;
   if (typeof value === 'string') {

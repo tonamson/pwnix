@@ -36,9 +36,9 @@ export function TokenBanner({onOpenToken}: {onOpenToken: () => void}) {
           </svg>
         </span>
         <div>
-          <h2 id={headingId} className="text-sm font-semibold text-text">
+          <p id={headingId} className="text-sm font-semibold text-text">
             {t('tokenBannerTitle')}
-          </h2>
+          </p>
           <p className="mt-1 text-sm text-muted">{t('tokenBannerBody')}</p>
         </div>
       </div>

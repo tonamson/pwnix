@@ -410,7 +410,7 @@ export default function RateLimitsClient() {
         <>
           <Card>
             <CardHeader>
-              <CardTitle>{t('defaultsTitle')}</CardTitle>
+              <CardTitle as="h3">{t('defaultsTitle')}</CardTitle>
               <p className="text-xs text-muted">{t('defaultsHint')}</p>
               {settingsMeta ? (
                 <p className="text-xs text-muted">
@@ -551,7 +551,7 @@ export default function RateLimitsClient() {
             <CardHeader>
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div className="space-y-1">
-                  <CardTitle>{t('rulesTitle')}</CardTitle>
+                  <CardTitle as="h3">{t('rulesTitle')}</CardTitle>
                   <p className="text-xs text-muted">{t('rulesHint')}</p>
                 </div>
                 <Button size="sm" onClick={openAddRule}>

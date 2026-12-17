@@ -1,6 +1,6 @@
 'use client';
 
-import {useEffect, useState, type FormEvent} from 'react';
+import {useEffect, useMemo, useState, type FormEvent} from 'react';
 import {useLocale, useTranslations} from 'next-intl';
 import {
   Badge,
@@ -90,6 +90,15 @@ export default function LogsClient() {
   const [loaded, setLoaded] = useState(false);
   const [error, setError] = useState('');
   const [retryTick, setRetryTick] = useState(0);
+
+  const eventKindLabels = useMemo(
+    () => translatedLabels(EVENT_KIND_LABEL_KEYS, tEvents),
+    [tEvents],
+  );
+  const actorTypeLabels = useMemo(
+    () => translatedLabels(EVENT_ACTOR_LABEL_KEYS, tEvents),
+    [tEvents],
+  );
 
   useEffect(() => {
     if (!ready) return;
@@ -216,8 +225,6 @@ export default function LogsClient() {
     );
   }
 
-  const eventKindLabels = translatedLabels(EVENT_KIND_LABEL_KEYS, tEvents);
-  const actorTypeLabels = translatedLabels(EVENT_ACTOR_LABEL_KEYS, tEvents);
   const eventKindText = (kind: string) => eventKindLabels[kind] ?? humanizeEnum(kind);
   const actorTypeText = (actorType: string) =>
     actorTypeLabels[actorType] ?? humanizeEnum(actorType);

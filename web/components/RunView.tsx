@@ -192,8 +192,14 @@ export default function RunView({runId}: RunViewProps) {
     reporter: t('roleReporter'),
     curator: t('roleCurator'),
   };
-  const eventKindLabels = translatedLabels(EVENT_KIND_LABEL_KEYS, tEvents);
-  const actorLabels = translatedLabels(EVENT_ACTOR_LABEL_KEYS, tEvents);
+  const eventKindLabels = useMemo(
+    () => translatedLabels(EVENT_KIND_LABEL_KEYS, tEvents),
+    [tEvents],
+  );
+  const actorLabels = useMemo(
+    () => translatedLabels(EVENT_ACTOR_LABEL_KEYS, tEvents),
+    [tEvents],
+  );
   const statusText = (value: string) => statusLabels[value] ?? humanizeEnum(value);
   const nodeTypeText = (value: string) => nodeTypeLabels[value] ?? humanizeEnum(value);
   const nodeStatusText = (value: string) => nodeStatusLabels[value] ?? humanizeEnum(value);
@@ -617,9 +623,9 @@ export default function RunView({runId}: RunViewProps) {
               >
                 <div className="flex items-start justify-between gap-2">
                   <div className="min-w-0">
-                    <h4 className="text-xs font-medium uppercase tracking-wide text-muted">
+                    <h3 className="text-xs font-medium uppercase tracking-wide text-muted">
                       {t('nodeInspector')}
-                    </h4>
+                    </h3>
                     <p className="mt-1 break-words text-sm font-semibold text-text">
                       {selectedNode.title || t('nodeUntitled')}
                     </p>
@@ -958,7 +964,7 @@ export default function RunView({runId}: RunViewProps) {
                 <p className="text-sm text-muted">—</p>
               )}
               <div className="rounded-card border border-border bg-surface p-4">
-                <h4 className="text-sm font-semibold text-text">{t('tokenBudgetPanelTitle')}</h4>
+                <h3 className="text-sm font-semibold text-text">{t('tokenBudgetPanelTitle')}</h3>
                 <dl className="mt-3 grid gap-x-6 gap-y-3 sm:grid-cols-2">
                   <DetailItem label={t('budgetTokens')}>
                     {formatTokens(run.budget_tokens, locale)}

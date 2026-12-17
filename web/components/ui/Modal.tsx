@@ -99,7 +99,7 @@ export function Modal({
         previouslyFocused.focus();
       }
     };
-  }, [open]);
+  }, [open, initialFocusRef]);
 
   if (!open || typeof document === 'undefined') return null;
 

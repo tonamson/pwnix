@@ -80,7 +80,7 @@ export default function GeneralClient() {
           <CardHeader>
             <div className="flex flex-wrap items-start justify-between gap-3">
               <div className="space-y-1">
-                <CardTitle>{t('healthTitle')}</CardTitle>
+                <CardTitle as="h3">{t('healthTitle')}</CardTitle>
                 <p className="text-xs text-muted">{t('healthDescription')}</p>
               </div>
               <Button
@@ -121,7 +121,7 @@ export default function GeneralClient() {
 
         <Card>
           <CardHeader>
-            <CardTitle>{t('tokenTitle')}</CardTitle>
+            <CardTitle as="h3">{t('tokenTitle')}</CardTitle>
             <p className="text-xs text-muted">{t('tokenDescription')}</p>
           </CardHeader>
           <CardContent className="space-y-3">
@@ -155,7 +155,7 @@ export default function GeneralClient() {
 
         <Card className="lg:col-span-2">
           <CardHeader>
-            <CardTitle>{t('apiBaseTitle')}</CardTitle>
+            <CardTitle as="h3">{t('apiBaseTitle')}</CardTitle>
           </CardHeader>
           <CardContent className="space-y-2">
             <code className="block break-all rounded-card border border-border bg-surface-2 px-3 py-2 font-mono text-xs text-text">
