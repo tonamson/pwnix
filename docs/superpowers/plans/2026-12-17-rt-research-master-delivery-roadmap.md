@@ -30,8 +30,8 @@ Vai trò: Bản đồ điều phối toàn bộ công việc còn lại. Mỗi m
 - Việc tiếp: khi run 3 xong → kiểm tra summary/report, tự reproduce findings bằng curl/PoC, viết `docs/superpowers/reports/2026-12-17-llm-validation-report.md` (trung thực: findings, false positives/misses, scope/approval/rate behavior, caveats), commit.
 - Exit: validation report hoàn chỉnh + bằng chứng; harness bug nếu có được fix và test.
 
-### 1. UI Redesign
-- Plan: `docs/superpowers/plans/2026-12-17-rt-research-ui-redesign.md` (10 task).
+### 1. UI Redesign — COMPLETE (2026-12-18)
+- Plan: `docs/superpowers/plans/2026-12-17-rt-research-ui-redesign.md` (10 task). Đã hoàn tất, final review clean; commits `6e1edd5..6ec4a15` (gồm fix wave `9f1ef5b`, `6ec4a15`).
 - Phạm vi: design system Tailwind v4 + tokens + UI primitives; app shell responsive + nav đầy đủ; theme light/dark persisted; locale EN/VI parity; token persisted/modal; typed API client; SSE reconnect; Dashboard; Engagements list/detail (scope/policy/supervisor/runs); Runs list/RunView graph/node inspector/timeline/cases/approvals/report; Providers; Approvals inbox; Reports; Stats; Logs (+ API `GET /api/v1/logs/events`); Settings (General/Rate Limits/Tools); safe markdown; browser verification (Playwright/HTTP assertions) + build tests.
 - Task 1 DONE (`6e1edd5`) — review đang chạy. Task 2 design system adoption/app shell → Task 10.
 - Exit: tất cả route theo addendum §4 (trừ CVE Library/Curator/CVE Research để M2b/M4 bổ sung), no raw HTML, EN/VI parity, static export build green, Go tests green, browser verification evidence.
