@@ -4,6 +4,7 @@ import {NextIntlClientProvider, hasLocale} from 'next-intl';
 import {getMessages, setRequestLocale} from 'next-intl/server';
 import {notFound} from 'next/navigation';
 import {routing} from '@/i18n/routing';
+import '../globals.css';
 
 export const metadata: Metadata = { title: 'RT Research' };
 
@@ -19,8 +20,13 @@ export default async function LocaleLayout({children, params}: {children: ReactN
   setRequestLocale(locale);
   const messages = await getMessages();
   return (
-    <html lang={locale}>
-      <body style={{margin: 0, fontFamily: 'system-ui, sans-serif', background: '#0b1020', color: '#e6ecff'}}>
+    <html lang={locale} data-theme="dark" suppressHydrationWarning>
+      <head>
+        {/* Static constant pre-hydration script (public/theme-init.js) applies
+            the persisted theme before first paint; no user-supplied HTML. */}
+        <script src="/theme-init.js" />
+      </head>
+      <body>
         <NextIntlClientProvider messages={messages}>{children}</NextIntlClientProvider>
       </body>
     </html>

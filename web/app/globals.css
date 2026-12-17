@@ -1,0 +1,81 @@
+@import "tailwindcss";
+
+/* Design tokens. Dark is the default theme; light overrides via
+   [data-theme="light"] set on <html> (see public/theme-init.js + lib/theme.ts). */
+:root,
+[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #0b1020;
+  --surface: #121a2e;
+  --surface-2: #1b2439;
+  --border: #2a3550;
+  --text: #e6ecff;
+  --muted: #a3afcd;
+  --primary: #7db3ff;
+  --primary-foreground: #07101f;
+  --success: #34d399;
+  --warning: #fbbf24;
+  --danger: #f87171;
+  --danger-foreground: #1f0808;
+  --ring: #93c5fd;
+  --overlay: rgba(2, 6, 23, 0.72);
+  --radius: 0.625rem;
+}
+
+[data-theme="light"] {
+  color-scheme: light;
+  --bg: #f5f7fb;
+  --surface: #ffffff;
+  --surface-2: #eef1f7;
+  --border: #d5dbe7;
+  --text: #111827;
+  --muted: #4b5563;
+  --primary: #1d4ed8;
+  --primary-foreground: #ffffff;
+  --success: #047857;
+  --warning: #b45309;
+  --danger: #b91c1c;
+  --danger-foreground: #ffffff;
+  --ring: #2563eb;
+  --overlay: rgba(15, 23, 42, 0.48);
+  --radius: 0.625rem;
+}
+
+@theme inline {
+  --color-bg: var(--bg);
+  --color-surface: var(--surface);
+  --color-surface-2: var(--surface-2);
+  --color-border: var(--border);
+  --color-text: var(--text);
+  --color-muted: var(--muted);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-success: var(--success);
+  --color-warning: var(--warning);
+  --color-danger: var(--danger);
+  --color-danger-foreground: var(--danger-foreground);
+  --color-ring: var(--ring);
+  --radius-card: var(--radius);
+  --font-sans: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+@layer base {
+  html {
+    background: var(--bg);
+  }
+
+  body {
+    margin: 0;
+    min-height: 100vh;
+    background: var(--bg);
+    color: var(--text);
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
+  }
+}

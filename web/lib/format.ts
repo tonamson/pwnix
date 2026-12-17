@@ -1,0 +1,170 @@
+// Pure formatting helpers. No HTML or unsafe rendering here: callers pass the
+// returned strings as React text nodes.
+
+export type Tone = 'success' | 'warning' | 'danger' | 'info' | 'neutral';
+
+export type DateTimeInput = string | number | Date | null | undefined;
+
+function toDate(value: DateTimeInput): Date | null {
+  if (value === null || value === undefined || value === '') return null;
+  const date = value instanceof Date ? value : new Date(value);
+  return Number.isNaN(date.getTime()) ? null : date;
+}
+
+export function formatDateTime(
+  value: DateTimeInput,
+  options: {locale?: string; timeZone?: string} = {},
+): string {
+  const date = toDate(value);
+  if (!date) return '—';
+  try {
+    return new Intl.DateTimeFormat(options.locale, {
+      dateStyle: 'medium',
+      timeStyle: 'short',
+      timeZone: options.timeZone,
+    }).format(date);
+  } catch {
+    return date.toISOString();
+  }
+}
+
+export function formatDate(
+  value: DateTimeInput,
+  options: {locale?: string; timeZone?: string} = {},
+): string {
+  const date = toDate(value);
+  if (!date) return '—';
+  try {
+    return new Intl.DateTimeFormat(options.locale, {
+      dateStyle: 'medium',
+      timeZone: options.timeZone,
+    }).format(date);
+  } catch {
+    return date.toISOString().slice(0, 10);
+  }
+}
+
+export function formatNumber(value: number | string | null | undefined, locale?: string): string {
+  if (value === null || value === undefined || value === '') return '—';
+  const numeric = typeof value === 'number' ? value : Number(value);
+  if (!Number.isFinite(numeric)) return '—';
+  try {
+    return new Intl.NumberFormat(locale).format(numeric);
+  } catch {
+    return String(numeric);
+  }
+}
+
+export function formatTokens(value: number | string | null | undefined, locale?: string): string {
+  return formatNumber(value, locale);
+}
+
+export function formatCompactNumber(
+  value: number | string | null | undefined,
+  locale?: string,
+): string {
+  if (value === null || value === undefined || value === '') return '—';
+  const numeric = typeof value === 'number' ? value : Number(value);
+  if (!Number.isFinite(numeric)) return '—';
+  try {
+    return new Intl.NumberFormat(locale, {notation: 'compact', maximumFractionDigits: 1}).format(
+      numeric,
+    );
+  } catch {
+    return String(numeric);
+  }
+}
+
+export function formatBytes(value: number | null | undefined, locale?: string): string {
+  if (value === null || value === undefined || !Number.isFinite(value) || value < 0) return '—';
+  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+  let size = value;
+  let unit = 0;
+  while (size >= 1024 && unit < units.length - 1) {
+    size /= 1024;
+    unit += 1;
+  }
+  const formatted = unit === 0 ? String(Math.round(size)) : formatNumber(Number(size.toFixed(1)), locale);
+  return `${formatted} ${units[unit]}`;
+}
+
+export function truncate(value: string | null | undefined, maxLength = 80): string {
+  if (!value) return '';
+  if (maxLength <= 0) return '';
+  if (value.length <= maxLength) return value;
+  if (maxLength === 1) return '…';
+  return `${value.slice(0, maxLength - 1)}…`;
+}
+
+export function statusTone(status: string | null | undefined): Tone {
+  const key = (status ?? '').trim().toLowerCase();
+  switch (key) {
+    case 'active':
+    case 'approved':
+    case 'completed':
+    case 'complete':
+    case 'succeeded':
+    case 'success':
+    case 'healthy':
+    case 'ok':
+    case 'connected':
+    case 'verified':
+    case 'passed':
+    case 'online':
+      return 'success';
+    case 'pending':
+    case 'draft':
+    case 'paused':
+    case 'queued':
+    case 'waiting':
+    case 'expired':
+    case 'warning':
+    case 'medium':
+      return 'warning';
+    case 'failed':
+    case 'failure':
+    case 'error':
+    case 'denied':
+    case 'rejected':
+    case 'stopped':
+    case 'cancelled':
+    case 'canceled':
+    case 'unhealthy':
+    case 'offline':
+    case 'blocked':
+      return 'danger';
+    case 'running':
+    case 'in_progress':
+    case 'processing':
+    case 'started':
+    case 'new':
+    case 'low':
+    case 'info':
+      return 'info';
+    default:
+      return 'neutral';
+  }
+}
+
+export function severityTone(severity: string | null | undefined): Tone {
+  const key = (severity ?? '').trim().toLowerCase();
+  switch (key) {
+    case 'critical':
+    case 'high':
+    case 'severe':
+      return 'danger';
+    case 'medium':
+    case 'moderate':
+    case 'warning':
+      return 'warning';
+    case 'low':
+    case 'info':
+    case 'informational':
+      return 'info';
+    case 'success':
+    case 'ok':
+      return 'success';
+    default:
+      return 'neutral';
+  }
+}
