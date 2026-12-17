@@ -4,17 +4,22 @@ import {
   createContext,
   useCallback,
   useContext,
+  useEffect,
   useId,
+  useMemo,
   useState,
   type HTMLAttributes,
   type KeyboardEvent,
   type ReactNode,
 } from 'react';
 import {cn} from '@/lib/cn';
+import {sanitizeTabId} from '@/lib/tabs.mjs';
 
 type TabsContextValue = {
   value: string;
   setValue: (value: string) => void;
+  selectDefault: (candidate: string) => void;
+  isControlled: boolean;
   baseId: string;
 };
 
@@ -37,10 +42,11 @@ export interface TabsProps {
 }
 
 export function Tabs({value, defaultValue, onValueChange, className, children}: TabsProps) {
-  const baseId = useId();
-  const [internalValue, setInternalValue] = useState(defaultValue ?? value ?? '');
+  const rawBaseId = useId();
+  const baseId = sanitizeTabId(rawBaseId);
   const isControlled = value !== undefined;
-  const currentValue = isControlled ? value : internalValue;
+  const [internalValue, setInternalValue] = useState<string | undefined>(defaultValue);
+  const currentValue = isControlled ? value : (internalValue ?? '');
 
   const setValue = useCallback(
     (next: string) => {
@@ -50,8 +56,19 @@ export function Tabs({value, defaultValue, onValueChange, className, children}: 
     [isControlled, onValueChange],
   );
 
+  // First mounted trigger claims selection when neither value nor defaultValue
+  // was provided (uncontrolled with no explicit default).
+  const selectDefault = useCallback((candidate: string) => {
+    setInternalValue((current) => (current === undefined ? candidate : current));
+  }, []);
+
+  const context = useMemo<TabsContextValue>(
+    () => ({value: currentValue, setValue, selectDefault, isControlled, baseId}),
+    [currentValue, setValue, selectDefault, isControlled, baseId],
+  );
+
   return (
-    <TabsContext.Provider value={{value: currentValue, setValue, baseId}}>
+    <TabsContext.Provider value={context}>
       <div className={className}>{children}</div>
     </TabsContext.Provider>
   );
@@ -68,11 +85,12 @@ export function TabsList({className, children, onKeyDown, ...rest}: HTMLAttribut
     );
     if (tabs.length === 0) return;
     const currentIndex = tabs.indexOf(document.activeElement as HTMLButtonElement);
-    let nextIndex = currentIndex;
+    let nextIndex: number;
     if (event.key === 'Home') nextIndex = 0;
     else if (event.key === 'End') nextIndex = tabs.length - 1;
-    else if (event.key === 'ArrowRight') nextIndex = (currentIndex + 1 + tabs.length) % tabs.length;
-    else if (event.key === 'ArrowLeft') nextIndex = (currentIndex - 1 + tabs.length) % tabs.length;
+    else if (currentIndex === -1) nextIndex = event.key === 'ArrowLeft' ? tabs.length - 1 : 0;
+    else if (event.key === 'ArrowRight') nextIndex = (currentIndex + 1) % tabs.length;
+    else nextIndex = (currentIndex - 1 + tabs.length) % tabs.length;
     event.preventDefault();
     tabs[nextIndex]?.focus();
     tabs[nextIndex]?.click();
@@ -101,13 +119,20 @@ export interface TabsTriggerProps extends Omit<HTMLAttributes<HTMLButtonElement>
 
 export function TabsTrigger({value, disabled, className, children, onClick, ...rest}: TabsTriggerProps) {
   const context = useTabsContext('TabsTrigger');
+  const {isControlled, selectDefault} = context;
   const selected = context.value === value;
+  const valueId = sanitizeTabId(value);
+
+  useEffect(() => {
+    if (!isControlled) selectDefault(value);
+  }, [isControlled, selectDefault, value]);
+
   return (
     <button
       type="button"
       role="tab"
-      id={`${context.baseId}-tab-${value}`}
-      aria-controls={`${context.baseId}-panel-${value}`}
+      id={`${context.baseId}-tab-${valueId}`}
+      aria-controls={`${context.baseId}-panel-${valueId}`}
       aria-selected={selected}
       tabIndex={selected ? 0 : -1}
       data-state={selected ? 'active' : 'inactive'}
@@ -138,12 +163,13 @@ export interface TabsContentProps extends HTMLAttributes<HTMLDivElement> {
 export function TabsContent({value, forceMount = false, className, children, ...rest}: TabsContentProps) {
   const context = useTabsContext('TabsContent');
   const selected = context.value === value;
+  const valueId = sanitizeTabId(value);
   if (!selected && !forceMount) return null;
   return (
     <div
       role="tabpanel"
-      id={`${context.baseId}-panel-${value}`}
-      aria-labelledby={`${context.baseId}-tab-${value}`}
+      id={`${context.baseId}-panel-${valueId}`}
+      aria-labelledby={`${context.baseId}-tab-${valueId}`}
       hidden={!selected}
       tabIndex={0}
       className={cn('mt-4 focus-visible:outline-none', className)}
