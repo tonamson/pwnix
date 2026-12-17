@@ -280,7 +280,15 @@ export default function StatsClient() {
     const map = new Map<string, number>();
     for (const row of rows) {
       const raw = groupBy === 'role' ? row.agent_role : row.model;
-      const label = raw && raw.trim() !== '' ? raw : t('unknown');
+      let label: string;
+      if (!raw || raw.trim() === '') {
+        label = t('unknown');
+      } else if (groupBy === 'role') {
+        const key = ROLE_KEYS[raw];
+        label = key ? t(key) : raw;
+      } else {
+        label = raw;
+      }
       map.set(label, (map.get(label) ?? 0) + toNumber(row.total_tokens));
     }
     return Array.from(map.entries())
@@ -417,7 +425,7 @@ export default function StatsClient() {
               </p>
             ) : null}
             <div className="flex flex-wrap gap-2">
-              <Button type="submit" size="sm" loading={loading && !loaded}>
+              <Button type="submit" size="sm" loading={loading && rows.length === 0}>
                 {t('apply')}
               </Button>
               <Button type="button" variant="secondary" size="sm" onClick={handleReset}>
@@ -428,16 +436,16 @@ export default function StatsClient() {
         </CardContent>
       </Card>
 
-      {loading && !loaded ? (
-        <StatsSkeleton label={t('loading')} />
-      ) : error ? (
+      {error ? (
         <ErrorState
           title={t('loadErrorTitle')}
           message={error}
           onRetry={() => setRetryTick((value) => value + 1)}
           retryLabel={t('retry')}
         />
-      ) : !loaded || rows.length === 0 ? (
+      ) : !loaded || (loading && rows.length === 0) ? (
+        <StatsSkeleton label={t('loading')} />
+      ) : rows.length === 0 ? (
         <EmptyState
           title={t('emptyTitle')}
           description={t('emptyDescription')}

@@ -90,6 +90,14 @@ function trustTone(trust: string): BadgeTone {
   return 'neutral';
 }
 
+function isAbortError(err: unknown): boolean {
+  return (
+    typeof err === 'object' &&
+    err !== null &&
+    (err as {name?: unknown}).name === 'AbortError'
+  );
+}
+
 function ReportSkeleton({label}: {label: string}) {
   return (
     <div className="space-y-4" aria-busy="true">
@@ -127,6 +135,8 @@ export default function ReportsClient() {
   const [snapshots, setSnapshots] = useState<GraphSnapshot[]>([]);
   const [reportLoading, setReportLoading] = useState(false);
   const [reportError, setReportError] = useState('');
+  const [snapshotsLoading, setSnapshotsLoading] = useState(false);
+  const [snapshotsError, setSnapshotsError] = useState('');
   const [reportTick, setReportTick] = useState(0);
 
   const desiredRunIdRef = useRef<string | null>(null);
@@ -198,6 +208,8 @@ export default function ReportsClient() {
       setSnapshots([]);
       setReportLoading(false);
       setReportError('');
+      setSnapshotsLoading(false);
+      setSnapshotsError('');
       desiredRunIdRef.current = null;
       loadedEngagementRef.current = null;
       return;
@@ -228,10 +240,12 @@ export default function ReportsClient() {
             ) {
               chosen = run.engagement_id;
             }
-          } catch {
+          } catch (err) {
+            if (signal.aborted || isAbortError(err)) return;
             // Unknown or inaccessible run id: fall back to engagement param / first engagement.
           }
         }
+        if (signal.aborted) return;
         if (
           chosen === null &&
           queryEngagement !== '' &&
@@ -242,6 +256,7 @@ export default function ReportsClient() {
         if (chosen === null && list.length > 0) {
           chosen = list[0].id;
         }
+        if (signal.aborted) return;
         desiredRunIdRef.current = queryRun !== '' ? queryRun : null;
         loadedEngagementRef.current = null;
         setSelectedRunId(null);
@@ -308,12 +323,16 @@ export default function ReportsClient() {
   }, [ready, token, selectedEngagementId, runsTick]);
 
   // Load the selected run's report (404 = no report yet) and graph snapshots.
+  // The two requests fail independently so a snapshot error never hides a
+  // report (and vice versa).
   useEffect(() => {
     if (!ready || !token || !selectedRunId) {
       setReport(null);
       setSnapshots([]);
       setReportLoading(false);
       setReportError('');
+      setSnapshotsLoading(false);
+      setSnapshotsError('');
       return;
     }
     const runId = selectedRunId;
@@ -322,24 +341,39 @@ export default function ReportsClient() {
     setReportLoading(true);
     setReportError('');
     setReport(null);
+    setSnapshotsLoading(true);
+    setSnapshotsError('');
     setSnapshots([]);
-    async function loadReport() {
-      try {
-        const [reportData, snapshotList] = await Promise.all([
-          getRunReportOrNull(runId, {signal}),
-          listGraphSnapshots(runId, {signal}),
-        ]);
-        if (signal.aborted) return;
-        setReport(reportData);
-        setSnapshots(snapshotList);
-      } catch (err) {
-        if (signal.aborted) return;
-        setReportError(errorMessage(err));
-      } finally {
-        if (!signal.aborted) setReportLoading(false);
-      }
+    async function loadReportData() {
+      const reportTask = (async () => {
+        try {
+          const reportData = await getRunReportOrNull(runId, {signal});
+          if (signal.aborted) return;
+          setReport(reportData);
+          setReportError('');
+        } catch (err) {
+          if (signal.aborted || isAbortError(err)) return;
+          setReportError(errorMessage(err));
+        } finally {
+          if (!signal.aborted) setReportLoading(false);
+        }
+      })();
+      const snapshotsTask = (async () => {
+        try {
+          const snapshotList = await listGraphSnapshots(runId, {signal});
+          if (signal.aborted) return;
+          setSnapshots(snapshotList);
+          setSnapshotsError('');
+        } catch (err) {
+          if (signal.aborted || isAbortError(err)) return;
+          setSnapshotsError(errorMessage(err));
+        } finally {
+          if (!signal.aborted) setSnapshotsLoading(false);
+        }
+      })();
+      await Promise.all([reportTask, snapshotsTask]);
     }
-    void loadReport();
+    void loadReportData();
     return () => controller.abort();
   }, [ready, token, selectedRunId, reportTick]);
 
@@ -359,7 +393,14 @@ export default function ReportsClient() {
     setSnapshots([]);
     setReportError('');
     setReportLoading(false);
-    setSelectedEngagementId(value === '' ? null : value);
+    setSnapshotsError('');
+    setSnapshotsLoading(false);
+    if (value === '') {
+      updateQuery('', null);
+      setSelectedEngagementId(null);
+    } else {
+      setSelectedEngagementId(value);
+    }
   }, []);
 
   function selectRun(id: string) {
@@ -369,6 +410,8 @@ export default function ReportsClient() {
       setSnapshots([]);
       setReportError('');
       setReportLoading(true);
+      setSnapshotsError('');
+      setSnapshotsLoading(true);
       setSelectedRunId(id);
       selectedRunIdRef.current = id;
     }
@@ -403,7 +446,7 @@ export default function ReportsClient() {
     const body =
       fields.markdown ||
       fields.summary ||
-      `# ${report.title || 'Report'}\n`;
+      `# ${report.title || t('reportTitle')}\n`;
     downloadTextFile(`report-${selectedRunId}.md`, body);
     toast({title: t('downloaded'), tone: 'success'});
   }
@@ -418,8 +461,8 @@ export default function ReportsClient() {
         <Button
           variant="secondary"
           size="sm"
-          loading={reportLoading}
-          disabled={!selectedRunId || reportLoading}
+          loading={reportLoading || snapshotsLoading}
+          disabled={!selectedRunId || reportLoading || snapshotsLoading}
           onClick={refreshReport}
         >
           {t('refresh')}
@@ -736,7 +779,7 @@ export default function ReportsClient() {
                   <CardTitle>{t('snapshotsTitle')}</CardTitle>
                 </CardHeader>
                 <CardContent>
-                  {reportLoading ? (
+                  {snapshotsLoading ? (
                     <div className="space-y-3" aria-busy="true">
                       <p role="status" className="sr-only">
                         {t('snapshotsLoading')}
@@ -744,6 +787,13 @@ export default function ReportsClient() {
                       <Skeleton className="h-20" />
                       <Skeleton className="h-20" />
                     </div>
+                  ) : snapshotsError ? (
+                    <ErrorState
+                      title={t('snapshotsLoadError')}
+                      message={snapshotsError}
+                      onRetry={refreshReport}
+                      retryLabel={t('retry')}
+                    />
                   ) : sortedSnapshots.length === 0 ? (
                     <EmptyState title={t('snapshotsEmpty')} className="py-6" />
                   ) : (

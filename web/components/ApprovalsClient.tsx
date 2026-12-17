@@ -16,6 +16,7 @@ import {
   Input,
   Skeleton,
   Tabs,
+  TabsContent,
   TabsList,
   TabsTrigger,
   useToast,
@@ -261,10 +262,15 @@ export default function ApprovalsClient() {
   }
 
   async function copyHash(hash: string) {
+    if (typeof navigator === 'undefined' || !navigator.clipboard) {
+      toast({
+        title: t('copyError'),
+        description: t('clipboardUnavailable'),
+        tone: 'danger',
+      });
+      return;
+    }
     try {
-      if (typeof navigator === 'undefined' || !navigator.clipboard) {
-        throw new Error('clipboard unavailable');
-      }
       await navigator.clipboard.writeText(hash);
       toast({title: t('copied'), tone: 'success'});
     } catch (err) {
@@ -311,15 +317,6 @@ export default function ApprovalsClient() {
     );
   }
 
-  if (loading && !loaded) {
-    return (
-      <div className="space-y-6">
-        {header}
-        <ApprovalsSkeleton label={t('loading')} />
-      </div>
-    );
-  }
-
   if (error && !loaded) {
     return (
       <div className="space-y-6">
@@ -332,6 +329,15 @@ export default function ApprovalsClient() {
           }}
           retryLabel={t('retry')}
         />
+      </div>
+    );
+  }
+
+  if (!loaded) {
+    return (
+      <div className="space-y-6">
+        {header}
+        <ApprovalsSkeleton label={t('loading')} />
       </div>
     );
   }
@@ -359,17 +365,17 @@ export default function ApprovalsClient() {
         }
       >
         <Card className="min-w-0">
-          <CardHeader>
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <Tabs
-                value={activeTab}
-                onValueChange={(value) => {
-                  setActiveTab(value as ApprovalStatus);
-                  setSelectedId(null);
-                  setReason('');
-                  setConfirmAction(null);
-                }}
-              >
+          <Tabs
+            value={activeTab}
+            onValueChange={(value) => {
+              setActiveTab(value as ApprovalStatus);
+              setSelectedId(null);
+              setReason('');
+              setConfirmAction(null);
+            }}
+          >
+            <CardHeader>
+              <div className="flex flex-wrap items-center justify-between gap-3">
                 <TabsList aria-label={t('statusFilter')}>
                   {STATUSES.map((status) => (
                     <TabsTrigger key={status} value={status}>
@@ -382,50 +388,52 @@ export default function ApprovalsClient() {
                     </TabsTrigger>
                   ))}
                 </TabsList>
-              </Tabs>
-              {refreshing ? (
-                <span role="status" className="text-xs text-muted">
-                  {t('loading')}
-                </span>
-              ) : null}
-            </div>
-          </CardHeader>
-          <CardContent className="space-y-4">
-            {error ? (
-              <div
-                role="alert"
-                className="flex flex-wrap items-center justify-between gap-2 rounded-card border border-danger/40 bg-danger/10 px-3 py-2 text-sm text-danger"
-              >
-                <span className="min-w-0 break-words">{error}</span>
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  onClick={() => {
-                    void load(true);
-                  }}
-                >
-                  {t('retry')}
-                </Button>
+                {refreshing ? (
+                  <span role="status" className="text-xs text-muted">
+                    {t('loading')}
+                  </span>
+                ) : null}
               </div>
-            ) : null}
-            {activeList.length === 0 ? (
-              <EmptyState title={t('empty')} className="py-8" />
-            ) : (
-              <ApprovalList
-                approvals={activeList}
-                selectable
-                selectedId={selectedId}
-                onSelect={(approval) => {
-                  if (selectedId !== approval.id) {
-                    setSelectedId(approval.id);
-                    setReason('');
-                    setConfirmAction(null);
-                  }
-                }}
-                showRunLink
-              />
-            )}
-          </CardContent>
+            </CardHeader>
+            <CardContent className="space-y-4">
+              {error ? (
+                <div
+                  role="alert"
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-card border border-danger/40 bg-danger/10 px-3 py-2 text-sm text-danger"
+                >
+                  <span className="min-w-0 break-words">{error}</span>
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => {
+                      void load(true);
+                    }}
+                  >
+                    {t('retry')}
+                  </Button>
+                </div>
+              ) : null}
+              <TabsContent value={activeTab} className="mt-0 space-y-4">
+                {activeList.length === 0 ? (
+                  <EmptyState title={t('empty')} className="py-8" />
+                ) : (
+                  <ApprovalList
+                    approvals={activeList}
+                    selectable
+                    selectedId={selectedId}
+                    onSelect={(approval) => {
+                      if (selectedId !== approval.id) {
+                        setSelectedId(approval.id);
+                        setReason('');
+                        setConfirmAction(null);
+                      }
+                    }}
+                    showRunLink
+                  />
+                )}
+              </TabsContent>
+            </CardContent>
+          </Tabs>
         </Card>
 
         {selected ? (
@@ -516,9 +524,11 @@ export default function ApprovalsClient() {
                   {selected.status === 'pending' ? (
                     <span
                       className={
-                        hasExpiry(selected.expires_at) && remainingMs > 0
-                          ? 'mt-0.5 block font-medium text-warning'
-                          : 'mt-0.5 block font-medium text-danger'
+                        !hasExpiry(selected.expires_at)
+                          ? 'mt-0.5 block font-medium text-muted'
+                          : remainingMs > 0
+                            ? 'mt-0.5 block font-medium text-warning'
+                            : 'mt-0.5 block font-medium text-danger'
                       }
                     >
                       {!hasExpiry(selected.expires_at)
