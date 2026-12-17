@@ -391,6 +391,8 @@ DAG parallel ordering + resource locks; per-node approval/step-up/caps; crash re
   Exit: PoC verified reproducible + root cause + writeup + fix suggestion trên benchmark; variant analysis hit fixture; metrics đo được.
 - **U6 — Hardening/certification:** digest pin mọi image, backup/retention, soak/chaos/security suite, docs/runbooks/SOP, metric dashboard.
   Exit: full CI suite xanh trong Docker; runbook vận hành; backup/restore test; zero known critical security finding.
+- **U7 — Trajectory Capture, Knowledge Lake & Teacher–Student Dataset** (xem addendum `2026-12-17-rt-research-training-knowledge-addendum.md`): capture toàn bộ LLM execution + reasoning visible; knowledge lake provenance/license/FTS5; reward labels từ verification/cleanup/grounding/scope; export SFT/DPO/RL/raw JSONL.gz; `rlenv` reset/step/reward cho lab; teacher DeepSeek V4.1 Flash 1214 → student open-weight SFT→DPO→RL; redaction/encryption/opt-in.
+  Exit: full trajectory capture + dataset export + rlenv tests pass; no secrets in dataset; teacher lab run captured; training/eval docs + metrics.
 
 ## 11. Rủi ro & giảm thiểu
 
