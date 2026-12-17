@@ -12,6 +12,7 @@ type toolManifestResponse struct {
 	Description      string          `json:"description"`
 	Pack             string          `json:"pack"`
 	Class            string          `json:"class"`
+	Image            string          `json:"image"`
 	Risk             string          `json:"risk"`
 	NetworkMode      string          `json:"network_mode"`
 	InputSchema      json.RawMessage `json:"input_schema"`
@@ -39,6 +40,7 @@ func (s *Server) listTools(w http.ResponseWriter, r *http.Request) {
 			Description:      m.Description,
 			Pack:             m.Pack,
 			Class:            m.Class,
+			Image:            m.Image,
 			Risk:             m.Risk,
 			NetworkMode:      m.NetworkMode,
 			InputSchema:      m.InputSchema,

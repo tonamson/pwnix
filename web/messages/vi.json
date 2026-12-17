@@ -327,7 +327,8 @@
     "confirmDeleteDescription": "Quy tắc cho {pattern} sẽ bị xoá vĩnh viễn.",
     "saveError": "Không thể lưu giới hạn mặc định",
     "ruleSaveError": "Không thể lưu quy tắc giới hạn tốc độ",
-    "ruleDeleteError": "Không thể xoá quy tắc giới hạn tốc độ"
+    "ruleDeleteError": "Không thể xoá quy tắc giới hạn tốc độ",
+    "rulesRefreshError": "Không thể làm mới quy tắc giới hạn tốc độ"
   },
   "Approvals": {
     "title": "Phê duyệt",
@@ -760,6 +761,7 @@
     "outputLabel": "Đầu ra tối đa",
     "rolesLabel": "Vai trò được phép",
     "noRoles": "Không có vai trò",
+    "imageLabel": "Ảnh sandbox",
     "schemaLabel": "Lược đồ đầu vào"
   },
   "Logs": {
@@ -769,7 +771,6 @@
     "loading": "Đang tải sự kiện...",
     "tokenRequiredTitle": "Cần token vận hành",
     "tokenRequired": "Nhập token vận hành trên thanh điều hướng để tải nhật ký.",
-    "apiNote": "API nhật ký hiện khả dụng tại GET /api/v1/logs/events.",
     "filtersTitle": "Bộ lọc",
     "runId": "Mã lượt chạy",
     "runIdPlaceholder": "Lọc theo mã lượt chạy",

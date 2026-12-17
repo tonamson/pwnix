@@ -297,6 +297,7 @@ export type LogEventsResponse = {
   data: LogEvent[];
   verify: {
     ok: boolean;
+    error?: string;
   };
 };
 
@@ -347,6 +348,7 @@ export type Tool = {
   description: string;
   pack: string;
   class: string;
+  image: string;
   risk: string;
   network_mode: string;
   input_schema: unknown;

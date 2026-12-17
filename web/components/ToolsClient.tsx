@@ -185,6 +185,12 @@ export default function ToolsClient() {
                             {tool.network_mode || '—'}
                           </dd>
                         </div>
+                        <div className="col-span-2">
+                          <dt className="text-muted">{t('imageLabel')}</dt>
+                          <dd className="mt-0.5 break-all font-mono text-text">
+                            {tool.image || '—'}
+                          </dd>
+                        </div>
                         <div>
                           <dt className="text-muted">{t('versionLabel')}</dt>
                           <dd className="mt-0.5 font-mono text-text">{tool.version || '—'}</dd>

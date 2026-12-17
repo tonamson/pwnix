@@ -29,7 +29,7 @@ func TestListTools(t *testing.T) {
 	byName := map[string]map[string]any{}
 	for _, tool := range body.Data {
 		require.ElementsMatch(t, []string{
-			"name", "description", "pack", "class", "risk", "network_mode",
+			"name", "description", "pack", "class", "image", "risk", "network_mode",
 			"input_schema", "requires_approval", "allowed_roles",
 			"timeout_max_s", "max_output_bytes", "version",
 		}, mapKeys(tool))
@@ -40,6 +40,7 @@ func TestListTools(t *testing.T) {
 	fetch, ok := byName["http_fetch"]
 	require.True(t, ok)
 	require.Equal(t, "web-mvp", fetch["pack"])
+	require.Equal(t, "rt-sandbox-web:local", fetch["image"])
 	require.Equal(t, "active", fetch["class"])
 	require.Equal(t, "medium", fetch["risk"])
 	require.Equal(t, "proxy", fetch["network_mode"])
@@ -60,6 +61,7 @@ func TestListTools(t *testing.T) {
 	poc, ok := byName["poc_runner"]
 	require.True(t, ok)
 	require.Equal(t, "high", poc["risk"])
+	require.Equal(t, "rt-sandbox-web:local", poc["image"])
 	require.Equal(t, "proxy", poc["network_mode"])
 	require.Equal(t, true, poc["requires_approval"])
 	require.ElementsMatch(t, []any{"exploit", "verifier"}, poc["allowed_roles"])

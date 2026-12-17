@@ -200,9 +200,17 @@ export default function RateLimitsClient() {
   }, [ready, token, retryTick]);
 
   const refreshRules = useCallback(async () => {
-    const ruleList = await listRateLimitRules();
-    setRules(ruleList);
-  }, []);
+    try {
+      const ruleList = await listRateLimitRules();
+      setRules(ruleList);
+    } catch (err) {
+      toast({
+        title: t('rulesRefreshError'),
+        description: errorMessage(err),
+        tone: 'danger',
+      });
+    }
+  }, [t, toast]);
 
   async function saveSettings(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();

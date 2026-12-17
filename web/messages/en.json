@@ -327,7 +327,8 @@
     "confirmDeleteDescription": "The rule for {pattern} will be permanently removed.",
     "saveError": "Could not save default limits",
     "ruleSaveError": "Could not save rate limit rule",
-    "ruleDeleteError": "Could not delete rate limit rule"
+    "ruleDeleteError": "Could not delete rate limit rule",
+    "rulesRefreshError": "Could not refresh rate limit rules"
   },
   "Approvals": {
     "title": "Approvals",
@@ -760,6 +761,7 @@
     "outputLabel": "Max output",
     "rolesLabel": "Allowed roles",
     "noRoles": "No roles",
+    "imageLabel": "Sandbox image",
     "schemaLabel": "Input schema"
   },
   "Logs": {
@@ -769,7 +771,6 @@
     "loading": "Loading events...",
     "tokenRequiredTitle": "Operator token required",
     "tokenRequired": "Enter the operator token in the navigation bar to load audit logs.",
-    "apiNote": "Audit logs API is available at GET /api/v1/logs/events.",
     "filtersTitle": "Filters",
     "runId": "Run ID",
     "runIdPlaceholder": "Filter by run ID",

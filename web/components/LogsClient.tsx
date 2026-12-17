@@ -225,8 +225,6 @@ export default function LogsClient() {
     <div className="space-y-6">
       {header}
 
-      <p className="text-xs text-muted">{t('apiNote')}</p>
-
       <Card>
         <CardHeader>
           <CardTitle>{t('filtersTitle')}</CardTitle>
