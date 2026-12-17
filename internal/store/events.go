@@ -142,6 +142,26 @@ func (s *Store) ListEvents(ctx context.Context, runID *string, afterSeq int64, l
 	return out, rows.Err()
 }
 
+// ListEventsByKindAndActor returns all events of kind emitted for actorID in
+// sequence order. Engagement-scoped non-run events use the engagement ID as
+// actor ID.
+func (s *Store) ListEventsByKindAndActor(ctx context.Context, kind, actorID string) ([]domain.Event, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT `+eventCols+` FROM events WHERE kind=? AND actor_id=? ORDER BY seq ASC`, kind, actorID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []domain.Event{}
+	for rows.Next() {
+		e, err := scanEvent(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, e)
+	}
+	return out, rows.Err()
+}
+
 // VerifyEventChain verifies sequential continuity and hash integrity of the
 // entire append-only events chain from genesis (seq 1, prev_hash "").
 func (s *Store) VerifyEventChain(ctx context.Context) error {

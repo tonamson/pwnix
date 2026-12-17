@@ -24,6 +24,7 @@ const (
 	JobKindResume         = "resume"
 	JobKindSupervisorTurn = "supervisor_turn"
 	JobKindReport         = "report"
+	JobKindCVEWatch       = "cve_watch"
 )
 
 // RunJobPayload is the payload of a "run" job.
@@ -46,6 +47,11 @@ type SupervisorTurnPayload struct {
 // ReportJobPayload is the payload of a "report" job.
 type ReportJobPayload struct {
 	RunID string `json:"run_id"`
+}
+
+// CVEWatchJobPayload is the payload of a "cve_watch" job.
+type CVEWatchJobPayload struct {
+	EngagementID string `json:"engagement_id"`
 }
 
 // EnqueueApprovalResume enqueues a resume job for the run linked to approvalID.
@@ -167,6 +173,15 @@ func (e *Engine) dispatchJob(ctx context.Context, job queue.Job) error {
 			return errors.New("engine: report job payload missing run_id")
 		}
 		return e.executeRun(ctx, p.RunID, owner)
+	case JobKindCVEWatch:
+		var p CVEWatchJobPayload
+		if err := json.Unmarshal(job.Payload, &p); err != nil {
+			return fmt.Errorf("engine: decode cve_watch job payload: %w", err)
+		}
+		if strings.TrimSpace(p.EngagementID) == "" {
+			return errors.New("engine: cve_watch job payload missing engagement_id")
+		}
+		return e.ExecuteCVEWatch(ctx, p.EngagementID)
 	default:
 		return fmt.Errorf("engine: unknown job kind %q", job.Kind)
 	}

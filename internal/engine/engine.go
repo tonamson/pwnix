@@ -89,18 +89,28 @@ type Config struct {
 	// control plane before any sandbox dispatch. Nil disables internal tool
 	// execution (calls fail without touching the sandbox).
 	InternalTools inteltools.Executor
+	// WatchIntel supplies the CVE freshness query used by ExecuteCVEWatch.
+	// Production wires the shared *intel.Service; nil causes cve_watch jobs
+	// to fail with a clear configuration error.
+	WatchIntel WatchIntel
+	// NotifyCVEWatch is an optional best-effort notification hook invoked
+	// only when a watch run creates at least one new match. Hook errors are
+	// recorded as warnings/events and do not fail the watch.
+	NotifyCVEWatch func(ctx context.Context, engagementID string, matches []WatchMatch) error
 }
 
 // Engine is the durable run engine.
 type Engine struct {
-	Store         *store.Store
-	Queue         queue.Queue
-	Agents        *agents.Set
-	Tools         ToolRunner
-	Router        Router
-	Now           func() time.Time
-	WorkerID      string
-	InternalTools inteltools.Executor
+	Store          *store.Store
+	Queue          queue.Queue
+	Agents         *agents.Set
+	Tools          ToolRunner
+	Router         Router
+	Now            func() time.Time
+	WorkerID       string
+	InternalTools  inteltools.Executor
+	WatchIntel     WatchIntel
+	NotifyCVEWatch func(ctx context.Context, engagementID string, matches []WatchMatch) error
 
 	// HeartbeatInterval and LeaseTTL are optional overrides used by HandleJob
 	// when it heartbeats a leased job and by ExecuteRun when it holds a run
@@ -121,14 +131,16 @@ type Engine struct {
 // New constructs an Engine with production clock/worker defaults.
 func New(cfg Config) *Engine {
 	e := &Engine{
-		Store:         cfg.Store,
-		Queue:         cfg.Queue,
-		Agents:        cfg.Agents,
-		Tools:         cfg.Tools,
-		Router:        cfg.Router,
-		Now:           cfg.Now,
-		WorkerID:      cfg.WorkerID,
-		InternalTools: cfg.InternalTools,
+		Store:          cfg.Store,
+		Queue:          cfg.Queue,
+		Agents:         cfg.Agents,
+		Tools:          cfg.Tools,
+		Router:         cfg.Router,
+		Now:            cfg.Now,
+		WorkerID:       cfg.WorkerID,
+		InternalTools:  cfg.InternalTools,
+		WatchIntel:     cfg.WatchIntel,
+		NotifyCVEWatch: cfg.NotifyCVEWatch,
 	}
 	if e.Now == nil {
 		e.Now = time.Now

@@ -159,6 +159,7 @@ func run() error {
 		Router:        router,
 		WorkerID:      cfg.WorkerID,
 		InternalTools: internalTools,
+		WatchIntel:    intelSvc,
 	})
 
 	runtime = &workerRuntime{
@@ -170,6 +171,18 @@ func run() error {
 	}
 	logger.Info("rtguard ready", "admin_url", guard.AdminURL, "container_id", guard.ContainerID)
 	logger.Info("rtw ready", "worker_id", cfg.WorkerID)
+
+	schedCtx, cancelSched := context.WithCancel(ctx)
+	defer cancelSched()
+	schedDone := make(chan struct{})
+	if cfg.CVEWatchTickInterval > 0 {
+		go func() {
+			defer close(schedDone)
+			eng.RunCVEWatchScheduler(schedCtx, cfg.CVEWatchTickInterval, logger)
+		}()
+	} else {
+		close(schedDone)
+	}
 
 	loop := engine.NewWorkerLoop(eng, logger)
 	loopErr := make(chan error, 1)
@@ -189,6 +202,8 @@ func run() error {
 	if !received {
 		runErr = <-loopErr
 	}
+	cancelSched()
+	<-schedDone
 	if runErr != nil {
 		logger.Error("worker loop stopped", "error", runErr)
 		return runErr

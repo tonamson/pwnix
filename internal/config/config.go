@@ -4,7 +4,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"time"
 )
 
 type Config struct {
@@ -17,6 +19,10 @@ type Config struct {
 	WorkerID      string
 	DockerHost    string
 	AssetsDir     string
+	// CVEWatchTickInterval controls how often the rtw worker scans for due
+	// CVE watch engagements. Zero disables periodic scheduling. Override with
+	// RT_CVE_WATCH_TICK_SECONDS (default 300).
+	CVEWatchTickInterval time.Duration
 }
 
 func Load() (Config, error) {
@@ -32,17 +38,34 @@ func Load() (Config, error) {
 	if err != nil {
 		return Config{}, fmt.Errorf("abs data dir: %w", err)
 	}
+	watchTick, err := envSeconds("RT_CVE_WATCH_TICK_SECONDS", 300*time.Second)
+	if err != nil {
+		return Config{}, err
+	}
 	return Config{
-		DataDir:       abs,
-		DBPath:        filepath.Join(abs, "rt.db"),
-		MasterKeyPath: filepath.Join(abs, "master.key"),
-		AuthTokenPath: filepath.Join(abs, "auth.token"),
-		HTTPAddr:      envOr("RT_HTTP_ADDR", "127.0.0.1:8787"),
-		LogLevel:      envOr("RT_LOG_LEVEL", "info"),
-		WorkerID:      envOr("RT_WORKER_ID", defaultWorkerID()),
-		DockerHost:    envOr("RT_DOCKER_HOST", "tcp://dind:2375"),
-		AssetsDir:     envOr("RT_ASSETS_DIR", "/opt/rt-assets"),
+		DataDir:              abs,
+		DBPath:               filepath.Join(abs, "rt.db"),
+		MasterKeyPath:        filepath.Join(abs, "master.key"),
+		AuthTokenPath:        filepath.Join(abs, "auth.token"),
+		HTTPAddr:             envOr("RT_HTTP_ADDR", "127.0.0.1:8787"),
+		LogLevel:             envOr("RT_LOG_LEVEL", "info"),
+		WorkerID:             envOr("RT_WORKER_ID", defaultWorkerID()),
+		DockerHost:           envOr("RT_DOCKER_HOST", "tcp://dind:2375"),
+		AssetsDir:            envOr("RT_ASSETS_DIR", "/opt/rt-assets"),
+		CVEWatchTickInterval: watchTick,
 	}, nil
+}
+
+func envSeconds(key string, fallback time.Duration) (time.Duration, error) {
+	raw := strings.TrimSpace(os.Getenv(key))
+	if raw == "" {
+		return fallback, nil
+	}
+	secs, err := strconv.Atoi(raw)
+	if err != nil || secs < 0 {
+		return 0, fmt.Errorf("%s must be a non-negative integer number of seconds", key)
+	}
+	return time.Duration(secs) * time.Second, nil
 }
 
 func envOr(key, fallback string) string {
