@@ -1,0 +1,41 @@
+{
+  "SchemaVersion": 2,
+  "Trivy": {"Version": "0.77.0"},
+  "ReportID": "01a285a3-02f0-7c2c-b964-fc2c9cae9e49",
+  "CreatedAt": "2026-12-17T20:14:04.755073173Z",
+  "ArtifactName": "/work",
+  "ArtifactType": "filesystem",
+  "Results": [
+    {
+      "Target": "requirements.txt",
+      "Class": "lang-pkgs",
+      "Type": "pip",
+      "Packages": [
+        {"Name": "requests", "Version": "2.25.0", "AnalyzedBy": "pip"}
+      ],
+      "Vulnerabilities": [
+        {
+          "VulnerabilityID": "CVE-2023-32681",
+          "VendorIDs": ["GHSA-j8r2-6x86-q33q"],
+          "PkgName": "requests",
+          "InstalledVersion": "2.25.0",
+          "FixedVersion": "2.31.0",
+          "Status": "fixed",
+          "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2023-32681",
+          "Title": "python-requests: Unintended leak of Proxy-Authorization header",
+          "Description": "description omitted from normalized output",
+          "Severity": "MEDIUM",
+          "CweIDs": ["CWE-200"],
+          "CVSS": {
+            "ghsa": {"V3Vector": "CVSS:3.1/AV:N/AC:H/PR:N/UI:R/S:C/C:H/I:N/A:N", "V3Score": 6.1},
+            "nvd": {"V3Vector": "CVSS:3.1/AV:N/AC:H/PR:N/UI:R/S:C/C:H/I:N/A:N", "V3Score": 6.1}
+          },
+          "References": [
+            "https://github.com/psf/requests/releases/tag/v2.31.0",
+            "https://github.com/psf/requests/commit/74ea7cf7a6a27a4eeb2ae24e162bcc942a6706d5"
+          ]
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,48 @@
+{
+  "count": 2,
+  "results": [
+    {
+      "cve_id": "CVE-2021-44228",
+      "age_in_days": 1833,
+      "cve_created_at": "2021-12-10T10:15:09Z",
+      "cve_updated_at": "2026-08-11T19:33:44Z",
+      "cvss_metrics": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:C/C:H/I:H/A:H",
+      "cvss_score": 10,
+      "epss_percentile": 1,
+      "epss_score": 0.99999,
+      "is_auth": false,
+      "is_kev": true,
+      "is_oss": true,
+      "is_poc": true,
+      "is_remote": true,
+      "is_template": true,
+      "name": "Apache Log4j2 JNDI RCE",
+      "description": "Apache Log4j2 JNDI remote code execution",
+      "severity": "critical",
+      "vuln_status": "analyzed",
+      "id": "CVE-2021-44228",
+      "poc_count": 2,
+      "pocs": [
+        {"added_at": "2021-12-10T00:00:00Z", "source": "nvd", "url": "https://example.org/poc-1"},
+        {"added_at": "2021-12-10T00:00:00Z", "source": "nvd", "url": "https://example.org/poc-2"}
+      ],
+      "citations": [
+        {"source": "nvd", "url": "https://logging.apache.org/log4j/2.x/security.html"}
+      ]
+    },
+    {
+      "cve_id": "CVE-2023-4966",
+      "cvss_score": 9.4,
+      "epss_score": 0.88,
+      "is_kev": true,
+      "is_poc": false,
+      "name": "Citrix Bleed",
+      "description": "Citrix NetScaler session token disclosure",
+      "severity": "critical",
+      "id": "CVE-2023-4966",
+      "vendor": "citrix",
+      "product": "netscaler_adc"
+    }
+  ],
+  "total": 1851
+}

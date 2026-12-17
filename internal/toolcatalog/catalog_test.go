@@ -1,7 +1,11 @@
 package toolcatalog
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -18,9 +22,10 @@ func validHTTPFetch(t *testing.T) Manifest {
 func TestLoadEmbeddedManifests(t *testing.T) {
 	ms, err := Load()
 	require.NoError(t, err)
-	require.Len(t, ms, 2)
-	require.Equal(t, "http_fetch", ms[0].Name)
-	require.Equal(t, "poc_runner", ms[1].Name)
+	require.Len(t, ms, 6)
+	require.Equal(t, []string{
+		"http_fetch", "osv_scanner", "poc_runner", "trivy_scan", "vulnx_query", "vulnx_scan",
+	}, []string{ms[0].Name, ms[1].Name, ms[2].Name, ms[3].Name, ms[4].Name, ms[5].Name})
 
 	hf := ms[0]
 	require.NotEmpty(t, hf.Description)
@@ -40,7 +45,7 @@ func TestLoadEmbeddedManifests(t *testing.T) {
 	require.Empty(t, hf.Checksum)
 	require.True(t, json.Valid(hf.InputSchema))
 
-	poc := ms[1]
+	poc := ms[2]
 	require.NotEmpty(t, poc.Description)
 	require.Equal(t, "web-mvp", poc.Pack)
 	require.Equal(t, "active", poc.Class)
@@ -78,13 +83,13 @@ func TestGetListAndCopySemantics(t *testing.T) {
 	require.Equal(t, byte('{'), again.InputSchema[0])
 
 	list := List()
-	require.Len(t, list, 2)
+	require.Len(t, list, 6)
 	list[0].Name = "tampered"
 	list[0].AllowedRoles[0] = "tampered"
 	list[0].ArgvPrefix[0] = "tampered"
 	list[0].InputSchema[0] = 'x'
 	fresh := List()
-	require.Len(t, fresh, 2)
+	require.Len(t, fresh, 6)
 	require.Equal(t, "http_fetch", fresh[0].Name)
 	require.Equal(t, "recon", fresh[0].AllowedRoles[0])
 	require.Equal(t, "/usr/local/bin/rt-fetch", fresh[0].ArgvPrefix[0])
@@ -366,6 +371,165 @@ func TestBuildArgsPocRunnerRejectsInvalid(t *testing.T) {
 				require.Contains(t, strings.ToLower(err.Error()), tc.want)
 			}
 		})
+	}
+}
+
+func TestCLIIntelManifestsContract(t *testing.T) {
+	dockerfile, err := os.ReadFile(filepath.Join("..", "..", "docker", "intel-tools.Dockerfile"))
+	require.NoError(t, err)
+	sum := sha256.Sum256(dockerfile)
+	wantChecksum := "sha256:" + hex.EncodeToString(sum[:])
+	for _, name := range []string{"osv_scanner", "trivy_scan", "vulnx_query", "vulnx_scan"} {
+		t.Run(name, func(t *testing.T) {
+			m, ok := Get(name)
+			require.True(t, ok)
+			require.NoError(t, Validate(m))
+			require.Equal(t, "cve-research", m.Pack)
+			require.Equal(t, "intel", m.Class)
+			require.Equal(t, "rt-intel-tools:local", m.Image)
+			require.Equal(t, "medium", m.Risk)
+			require.Equal(t, "research", m.NetworkMode)
+			require.True(t, m.RequiresApproval)
+			require.NotEmpty(t, m.Checksum)
+			require.True(t, checksumPattern.MatchString(m.Checksum))
+			require.Equal(t, wantChecksum, m.Checksum, "manifest checksum must match docker/intel-tools.Dockerfile")
+			require.Equal(t, m.Binary, m.ArgvPrefix[0])
+			require.NotEmpty(t, m.OutputParser)
+			require.NotEmpty(t, m.AllowedRoles)
+			// Every manifest in the cve-research pack must be an intel class
+			// manifest with no shell interpreter in its argv prefix.
+			for _, p := range m.ArgvPrefix[1:] {
+				require.NotContains(t, []string{"/bin/sh", "sh", "bash", "python3", "-c"}, p)
+			}
+		})
+	}
+}
+
+func TestBuildArgsOSVScanner(t *testing.T) {
+	m, ok := Get("osv_scanner")
+	require.True(t, ok)
+
+	got, err := m.BuildArgs(json.RawMessage(`{"path":"/work"}`))
+	require.NoError(t, err)
+	require.Equal(t, []string{
+		"/usr/local/bin/osv-scanner", "scan", "source", "--format", "json", "/work",
+	}, got)
+
+	got, err = m.BuildArgs(json.RawMessage(`{"path":"/work/app","kind":"source","recursive":true}`))
+	require.NoError(t, err)
+	require.Equal(t, []string{
+		"/usr/local/bin/osv-scanner", "scan", "source", "--format", "json", "--recursive", "/work/app",
+	}, got)
+
+	got, err = m.BuildArgs(json.RawMessage(`{"path":"/work/package-lock.json","kind":"lockfile"}`))
+	require.NoError(t, err)
+	require.Equal(t, []string{
+		"/usr/local/bin/osv-scanner", "scan", "source", "--format", "json", "--lockfile", "/work/package-lock.json",
+	}, got)
+
+	invalid := []json.RawMessage{
+		json.RawMessage(`{}`),
+		json.RawMessage(`{"path":"/etc/passwd"}`),
+		json.RawMessage(`{"path":"/work/../etc/passwd"}`),
+		json.RawMessage(`{"path":"/work/package-lock.json;touch /tmp/x"}`),
+		json.RawMessage(`{"path":"/work/app","kind":"lockfile","recursive":true}`),
+		json.RawMessage(`{"path":"/work/app","kind":"image"}`),
+		json.RawMessage(`{"path":"/work/app","recursive":"yes"}`),
+		json.RawMessage(`{"path":"/work/app","extra":"--offline"}`),
+	}
+	for _, args := range invalid {
+		got, err := m.BuildArgs(args)
+		require.Error(t, err, string(args))
+		require.Nil(t, got)
+	}
+}
+
+func TestBuildArgsTrivyScan(t *testing.T) {
+	m, ok := Get("trivy_scan")
+	require.True(t, ok)
+
+	got, err := m.BuildArgs(json.RawMessage(`{"path":"/work/app"}`))
+	require.NoError(t, err)
+	require.Equal(t, append(append([]string(nil), m.ArgvPrefix...), "/work/app"), got)
+
+	got, err = m.BuildArgs(json.RawMessage(`{"path":"/work/app","severity":"high","ignore_unfixed":true}`))
+	require.NoError(t, err)
+	require.Equal(t, append(append([]string(nil), m.ArgvPrefix...), "--severity", "high", "--ignore-unfixed", "/work/app"), got)
+
+	invalid := []json.RawMessage{
+		json.RawMessage(`{}`),
+		json.RawMessage(`{"path":"/work/../etc"}`),
+		json.RawMessage(`{"path":"/tmp/app"}`),
+		json.RawMessage(`{"path":"/work/app","severity":"critical,high"}`),
+		json.RawMessage(`{"path":"/work/app","severity":"informational"}`),
+		json.RawMessage(`{"path":"/work/app","ignore_unfixed":"true"}`),
+		json.RawMessage(`{"path":"/work/app","scanners":"secret"}`),
+	}
+	for _, args := range invalid {
+		got, err := m.BuildArgs(args)
+		require.Error(t, err, string(args))
+		require.Nil(t, got)
+	}
+}
+
+func TestBuildArgsVulnxQuery(t *testing.T) {
+	m, ok := Get("vulnx_query")
+	require.True(t, ok)
+
+	got, err := m.BuildArgs(json.RawMessage(`{"query":"apache 2.4.49"}`))
+	require.NoError(t, err)
+	require.Equal(t, []string{
+		"/usr/local/bin/vulnx", "--disable-update-check", "--silent", "--json",
+		"search", "--limit", "10", "apache 2.4.49",
+	}, got)
+
+	got, err = m.BuildArgs(json.RawMessage(`{"query":"is_kev:true","severity":"critical","kev_only":true,"limit":5}`))
+	require.NoError(t, err)
+	require.Equal(t, []string{
+		"/usr/local/bin/vulnx", "--disable-update-check", "--silent", "--json",
+		"search", "--limit", "5", "--severity", "critical", "--kev=true", "is_kev:true",
+	}, got)
+
+	invalid := []json.RawMessage{
+		json.RawMessage(`{}`),
+		json.RawMessage(`{"query":""}`),
+		json.RawMessage(`{"query":"   "}`),
+		json.RawMessage(`{"query":"--severity critical"}`),
+		json.RawMessage(`{"query":"-rf"}`),
+		json.RawMessage(`{"query":"apache\nrm -rf"}`),
+		json.RawMessage(`{"query":"apache","severity":"none"}`),
+		json.RawMessage(`{"query":"apache","limit":0}`),
+		json.RawMessage(`{"query":"apache","limit":26}`),
+		json.RawMessage(`{"query":"apache","limit":1.5}`),
+		json.RawMessage(`{"query":"apache","arbitrary":"--all"}`),
+	}
+	for _, args := range invalid {
+		got, err := m.BuildArgs(args)
+		require.Error(t, err, string(args))
+		require.Nil(t, got)
+	}
+}
+
+func TestBuildArgsVulnxScan(t *testing.T) {
+	m, ok := Get("vulnx_scan")
+	require.True(t, ok)
+
+	got, err := m.BuildArgs(json.RawMessage(`{"path":"/work/proj"}`))
+	require.NoError(t, err)
+	require.Equal(t, append(append([]string(nil), m.ArgvPrefix...), "/work/proj"), got)
+
+	invalid := []json.RawMessage{
+		json.RawMessage(`{}`),
+		json.RawMessage(`{"path":"/work/../secret"}`),
+		json.RawMessage(`{"path":"/home/rt"}`),
+		json.RawMessage(`{"path":"/work/proj;id"}`),
+		json.RawMessage(`{"path":"/work/proj","image":"debian:12"}`),
+		json.RawMessage(`{"path":"/work/proj","offline":"--resolve"}`),
+	}
+	for _, args := range invalid {
+		got, err := m.BuildArgs(args)
+		require.Error(t, err, string(args))
+		require.Nil(t, got)
 	}
 }
 

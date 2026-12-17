@@ -1,0 +1,40 @@
+{
+  "name": "osv_scanner",
+  "description": "Scan a /work dependency lockfile or source directory with pinned osv-scanner against the OSV.dev database. Fixed flags only; returns normalized JSON findings stored as untrusted output.",
+  "pack": "cve-research",
+  "class": "intel",
+  "image": "rt-intel-tools:local",
+  "binary": "/usr/local/bin/osv-scanner",
+  "argv_prefix": ["/usr/local/bin/osv-scanner", "scan", "source", "--format", "json"],
+  "input_schema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "path": {
+        "type": "string",
+        "minLength": 5,
+        "maxLength": 512,
+        "pattern": "^/work(/[A-Za-z0-9._+@=,-]+)*$"
+      },
+      "kind": {
+        "type": "string",
+        "enum": ["source", "lockfile"],
+        "default": "source"
+      },
+      "recursive": {
+        "type": "boolean",
+        "default": false
+      }
+    },
+    "required": ["path"]
+  },
+  "risk": "medium",
+  "network_mode": "research",
+  "output_parser": "osv-json",
+  "allowed_roles": ["recon", "analyst", "exploit", "verifier"],
+  "timeout_max_s": 180,
+  "max_output_bytes": 262144,
+  "requires_approval": true,
+  "version": "1",
+  "checksum": "sha256:5897d12767c1c0e2b493efdf352c2fae1327b8a14532f4531923904cfcc9f66b"
+}

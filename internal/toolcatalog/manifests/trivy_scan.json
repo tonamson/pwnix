@@ -1,0 +1,39 @@
+{
+  "name": "trivy_scan",
+  "description": "Scan a /work filesystem path for vulnerabilities with pinned Trivy (vuln scanner only, JSON output). Fixed flags only; DB updates use research egress; returns normalized JSON findings stored as untrusted output.",
+  "pack": "cve-research",
+  "class": "intel",
+  "image": "rt-intel-tools:local",
+  "binary": "/usr/local/bin/trivy",
+  "argv_prefix": ["/usr/local/bin/trivy", "fs", "--config=", "--format", "json", "--scanners", "vuln", "--no-progress", "--quiet", "--disable-telemetry", "--skip-version-check", "--cache-dir", "/tmp/trivy-cache", "--timeout", "2m"],
+  "input_schema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "path": {
+        "type": "string",
+        "minLength": 5,
+        "maxLength": 512,
+        "pattern": "^/work(/[A-Za-z0-9._+@=,-]+)*$"
+      },
+      "severity": {
+        "type": "string",
+        "enum": ["critical", "high", "medium", "low"]
+      },
+      "ignore_unfixed": {
+        "type": "boolean",
+        "default": false
+      }
+    },
+    "required": ["path"]
+  },
+  "risk": "medium",
+  "network_mode": "research",
+  "output_parser": "trivy-json",
+  "allowed_roles": ["recon", "analyst", "exploit", "verifier"],
+  "timeout_max_s": 180,
+  "max_output_bytes": 262144,
+  "requires_approval": true,
+  "version": "1",
+  "checksum": "sha256:5897d12767c1c0e2b493efdf352c2fae1327b8a14532f4531923904cfcc9f66b"
+}

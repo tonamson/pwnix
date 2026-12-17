@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"net/url"
+	"path"
 	"strconv"
 	"strings"
 )
@@ -14,6 +15,9 @@ const (
 	httpFetchDefaultMaxBytes = 1048576
 	httpFetchMaxBytesLimit   = 2097152
 	pocRunnerMaxArgs         = 10
+	vulnxDefaultLimit        = 10
+	vulnxMaxLimit            = 25
+	maxWorkPathLen           = 512
 )
 
 // BuildArgs validates args against the manifest's strict JSON schema and
@@ -44,6 +48,14 @@ func (m Manifest) BuildArgs(args json.RawMessage) ([]string, error) {
 		return m.buildHTTPFetchArgs(obj)
 	case toolPocRunner:
 		return m.buildPocRunnerArgs(obj)
+	case toolOSVScanner:
+		return m.buildOSVScannerArgs(obj)
+	case toolTrivyScan:
+		return m.buildTrivyScanArgs(obj)
+	case toolVulnxQuery:
+		return m.buildVulnxQueryArgs(obj)
+	case toolVulnxScan:
+		return m.buildVulnxScanArgs(obj)
 	default:
 		return nil, fmt.Errorf("no argument builder for tool %q", m.Name)
 	}
@@ -132,6 +144,184 @@ func (m Manifest) buildPocRunnerArgs(obj map[string]any) ([]string, error) {
 		}
 	}
 	return argv, nil
+}
+
+func (m Manifest) buildOSVScannerArgs(obj map[string]any) ([]string, error) {
+	rawPath, ok := obj["path"].(string)
+	if !ok {
+		return nil, fmt.Errorf("path is required")
+	}
+	cleanPath, err := validateWorkPath(rawPath)
+	if err != nil {
+		return nil, err
+	}
+	kind := "source"
+	if raw, ok := obj["kind"]; ok {
+		s, ok := raw.(string)
+		if !ok {
+			return nil, fmt.Errorf("kind must be a string")
+		}
+		switch s {
+		case "source", "lockfile":
+			kind = s
+		default:
+			return nil, fmt.Errorf("kind must be source or lockfile; got %q", s)
+		}
+	}
+	recursive := false
+	if raw, ok := obj["recursive"]; ok {
+		v, ok := raw.(bool)
+		if !ok {
+			return nil, fmt.Errorf("recursive must be a boolean")
+		}
+		recursive = v
+	}
+	if kind == "lockfile" && recursive {
+		return nil, fmt.Errorf("recursive is only valid for source scans")
+	}
+
+	argv := make([]string, 0, len(m.ArgvPrefix)+4)
+	argv = append(argv, m.ArgvPrefix...)
+	if recursive {
+		argv = append(argv, "--recursive")
+	}
+	if kind == "lockfile" {
+		argv = append(argv, "--lockfile", cleanPath)
+	} else {
+		argv = append(argv, cleanPath)
+	}
+	return argv, nil
+}
+
+func (m Manifest) buildTrivyScanArgs(obj map[string]any) ([]string, error) {
+	rawPath, ok := obj["path"].(string)
+	if !ok {
+		return nil, fmt.Errorf("path is required")
+	}
+	cleanPath, err := validateWorkPath(rawPath)
+	if err != nil {
+		return nil, err
+	}
+	argv := make([]string, 0, len(m.ArgvPrefix)+5)
+	argv = append(argv, m.ArgvPrefix...)
+	if raw, ok := obj["severity"]; ok {
+		s, ok := raw.(string)
+		if !ok {
+			return nil, fmt.Errorf("severity must be a string")
+		}
+		switch s {
+		case "critical", "high", "medium", "low":
+			argv = append(argv, "--severity", s)
+		default:
+			return nil, fmt.Errorf("severity must be critical, high, medium or low; got %q", s)
+		}
+	}
+	if raw, ok := obj["ignore_unfixed"]; ok {
+		v, ok := raw.(bool)
+		if !ok {
+			return nil, fmt.Errorf("ignore_unfixed must be a boolean")
+		}
+		if v {
+			argv = append(argv, "--ignore-unfixed")
+		}
+	}
+	argv = append(argv, cleanPath)
+	return argv, nil
+}
+
+func (m Manifest) buildVulnxQueryArgs(obj map[string]any) ([]string, error) {
+	query, ok := obj["query"].(string)
+	if !ok || strings.TrimSpace(query) == "" {
+		return nil, fmt.Errorf("query is required")
+	}
+	if strings.ContainsAny(query, "\r\n\x00") {
+		return nil, fmt.Errorf("query must not contain control characters")
+	}
+	if strings.HasPrefix(query, "-") || strings.HasPrefix(strings.TrimSpace(query), "-") {
+		return nil, fmt.Errorf("query must not start with %q", "-")
+	}
+	limit := vulnxDefaultLimit
+	if raw, ok := obj["limit"]; ok {
+		n, err := JSONIntValue(raw)
+		if err != nil {
+			return nil, fmt.Errorf("limit %w", err)
+		}
+		if n < 1 || n > vulnxMaxLimit {
+			return nil, fmt.Errorf("limit must be between 1 and %d; got %d", vulnxMaxLimit, n)
+		}
+		limit = n
+	}
+	argv := make([]string, 0, len(m.ArgvPrefix)+8)
+	argv = append(argv, m.ArgvPrefix...)
+	argv = append(argv, "search", "--limit", strconv.Itoa(limit))
+	if raw, ok := obj["severity"]; ok {
+		s, ok := raw.(string)
+		if !ok {
+			return nil, fmt.Errorf("severity must be a string")
+		}
+		switch s {
+		case "critical", "high", "medium", "low":
+			argv = append(argv, "--severity", s)
+		default:
+			return nil, fmt.Errorf("severity must be critical, high, medium or low; got %q", s)
+		}
+	}
+	if raw, ok := obj["kev_only"]; ok {
+		v, ok := raw.(bool)
+		if !ok {
+			return nil, fmt.Errorf("kev_only must be a boolean")
+		}
+		if v {
+			argv = append(argv, "--kev=true")
+		}
+	}
+	argv = append(argv, query)
+	return argv, nil
+}
+
+func (m Manifest) buildVulnxScanArgs(obj map[string]any) ([]string, error) {
+	rawPath, ok := obj["path"].(string)
+	if !ok {
+		return nil, fmt.Errorf("path is required")
+	}
+	cleanPath, err := validateWorkPath(rawPath)
+	if err != nil {
+		return nil, err
+	}
+	argv := make([]string, 0, len(m.ArgvPrefix)+1)
+	argv = append(argv, m.ArgvPrefix...)
+	argv = append(argv, cleanPath)
+	return argv, nil
+}
+
+// validateWorkPath ensures a scan path is a clean absolute path confined to
+// the sandbox /work volume and uses a conservative character set (matching the
+// manifest schema). It never performs shell interpolation.
+func validateWorkPath(raw string) (string, error) {
+	if raw == "" {
+		return "", fmt.Errorf("path is required")
+	}
+	if len(raw) > maxWorkPathLen {
+		return "", fmt.Errorf("path exceeds %d characters", maxWorkPathLen)
+	}
+	if strings.ContainsAny(raw, " \t\r\n\x00") {
+		return "", fmt.Errorf("path must not contain whitespace or control characters")
+	}
+	if path.Clean(raw) != raw {
+		return "", fmt.Errorf("path must be a clean absolute path")
+	}
+	if raw != workMountTarget && !strings.HasPrefix(raw, workMountTarget+"/") {
+		return "", fmt.Errorf("path must be under %s", workMountTarget)
+	}
+	for _, r := range raw {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9':
+		case r == '/' || r == '.' || r == '_' || r == '-' || r == '+' || r == '@' || r == '=' || r == ',':
+		default:
+			return "", fmt.Errorf("path contains unsupported character %q", r)
+		}
+	}
+	return raw, nil
 }
 
 func validateHTTPURL(raw string) error {

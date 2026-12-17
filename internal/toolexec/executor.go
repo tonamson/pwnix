@@ -613,6 +613,22 @@ func (e *Executor) formatOutput(
 	result sandbox.ToolRunResult,
 	inv *domain.ToolInvocation,
 ) (string, []domain.Artifact, error) {
+	if parserName := outputParserForTool(toolName); parserName != "" {
+		if result.ExitCode == 0 {
+			maxBytes := parsedOutputDefaultMaxBytes
+			if m, ok := toolcatalog.Get(toolName); ok && m.MaxOutputBytes > 0 && m.MaxOutputBytes < maxBytes {
+				maxBytes = m.MaxOutputBytes
+			}
+			if out, ok := ParseToolOutput(parserName, result.Stdout, maxBytes); ok {
+				return out, nil, nil
+			}
+		}
+		out := artifacts.SanitizeSnippet(result.Stdout, snippetMaxChars)
+		if len(bytes.TrimSpace(result.Stderr)) > 0 {
+			out += "\n" + artifacts.SanitizeSnippet(result.Stderr, snippetMaxChars)
+		}
+		return fmt.Sprintf("exit_code: %d\n%s", result.ExitCode, out), nil, nil
+	}
 	switch toolName {
 	case "http_fetch":
 		if parsed, ok := parseHTTPFetchOutput(result.Stdout); ok {

@@ -113,6 +113,7 @@ type fakeEngine struct {
 	failures         map[string]fakeFailure
 	buildStreamError string
 	pullStreamError  string
+	dropBuiltTag     string
 
 	waitBlock  bool
 	exitCode   int
@@ -416,7 +417,7 @@ func (fe *fakeEngine) handle(w http.ResponseWriter, r *http.Request) {
 			ContentType:   r.Header.Get("Content-Type"),
 			ContentLength: r.ContentLength,
 		})
-		if streamErr == "" {
+		if streamErr == "" && tag != fe.dropBuiltTag {
 			fe.images[tag] = true
 		}
 		fe.mu.Unlock()
@@ -833,6 +834,7 @@ func TestNewManagerDefaults(t *testing.T) {
 	require.Equal(t, "/assets", m.AssetsDir)
 	require.Equal(t, "rtguard:local", m.GuardImage)
 	require.Equal(t, "rt-sandbox-web:local", m.SandboxImage)
+	require.Equal(t, "rt-intel-tools:local", m.IntelToolsImage)
 	require.Equal(t, "rtguard", m.GuardName)
 	require.Empty(t, m.GuardAdminURL)
 	require.Equal(t, 18080, m.GuardAdminPort)
@@ -865,9 +867,12 @@ func TestEnsureImagesBuildsMissingImages(t *testing.T) {
 	require.True(t, fe.imagePresent("alpine:3.22"))
 	require.True(t, fe.imagePresent("rtguard:local"))
 	require.True(t, fe.imagePresent("rt-sandbox-web:local"))
+	require.True(t, fe.imagePresent("rt-intel-tools:local"))
+	require.True(t, fe.imagePresent(intelToolsBaseImageRef))
 
+	// 3 initial presence checks + 2 base checks + 1 post-build verification.
 	inspectReqs := fe.requestsFor("image-inspect")
-	require.Len(t, inspectReqs, 3)
+	require.Len(t, inspectReqs, 6)
 	for _, req := range inspectReqs {
 		require.Equal(t, http.MethodGet, req.Method)
 		require.True(t, strings.HasPrefix(req.Path, "/images/"))
@@ -875,26 +880,31 @@ func TestEnsureImagesBuildsMissingImages(t *testing.T) {
 	}
 
 	pulls := fe.pullCalls()
-	require.Len(t, pulls, 1)
+	require.Len(t, pulls, 2)
 	require.Equal(t, "alpine", pulls[0].FromImage)
 	require.Equal(t, "3.22", pulls[0].Tag)
+	require.Equal(t, intelToolsBaseImageRef, pulls[1].FromImage)
+	require.Empty(t, pulls[1].Tag)
 	pullReqs := fe.requestsFor("image-pull")
-	require.Len(t, pullReqs, 1)
-	require.Equal(t, http.MethodPost, pullReqs[0].Method)
-	require.Equal(t, "/images/create", pullReqs[0].Path)
+	require.Len(t, pullReqs, 2)
+	for _, req := range pullReqs {
+		require.Equal(t, http.MethodPost, req.Method)
+		require.Equal(t, "/images/create", req.Path)
+	}
 
 	builds := fe.buildCalls()
-	require.Len(t, builds, 2)
+	require.Len(t, builds, 3)
 	require.Equal(t, "rtguard:local", builds[0].Tag)
 	require.Equal(t, "rt-sandbox-web:local", builds[1].Tag)
-	require.Equal(t, "application/x-tar", builds[0].ContentType)
-	require.Equal(t, "application/x-tar", builds[1].ContentType)
-	require.Equal(t, int64(len(builds[0].Tar)), builds[0].ContentLength)
-	require.Equal(t, int64(len(builds[1].Tar)), builds[1].ContentLength)
+	require.Equal(t, "rt-intel-tools:local", builds[2].Tag)
+	for i := range builds {
+		require.Equal(t, "application/x-tar", builds[i].ContentType)
+		require.Equal(t, int64(len(builds[i].Tar)), builds[i].ContentLength)
+	}
 	require.NotZero(t, builds[0].ContentLength)
 
 	buildReqs := fe.requestsFor("image-build")
-	require.Len(t, buildReqs, 2)
+	require.Len(t, buildReqs, 3)
 	for i, req := range buildReqs {
 		require.Equal(t, http.MethodPost, req.Method)
 		require.Equal(t, "/build", req.Path)
@@ -938,25 +948,122 @@ func TestEnsureImagesBuildsMissingImages(t *testing.T) {
 	require.Equal(t, fetchBin, sandboxEntries["rt-fetch"].Data)
 	require.Equal(t, int64(0o755), sandboxEntries["rt-fetch"].Mode)
 
+	intelEntries := tarEntriesMap(t, builds[2].Tar)
+	require.ElementsMatch(t, []string{"Dockerfile"}, tarEntryNames(intelEntries))
+	intelDockerfile := string(intelEntries["Dockerfile"].Data)
+	for _, want := range []string{
+		"FROM alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f",
+		"osv-scanner",
+		"trivy",
+		"vulnx",
+		"sha256sum -c -",
+		"USER 65532:65532",
+	} {
+		require.Contains(t, intelDockerfile, want)
+	}
+	require.Equal(t, intelToolsDockerfile, intelDockerfile)
+
 	fe.requireBefore(t, "image-inspect", "image-pull")
 	fe.requireBefore(t, "image-pull", "image-build")
 
-	// A second call skips everything because both target images are present.
+	// A second call skips everything because all target images are present.
 	require.NoError(t, m.EnsureImages(context.Background()))
-	require.Len(t, fe.pullCalls(), 1)
-	require.Len(t, fe.buildCalls(), 2)
+	require.Len(t, fe.pullCalls(), 2)
+	require.Len(t, fe.buildCalls(), 3)
+}
+
+func TestIntelToolsDockerfileMatchesRepoFile(t *testing.T) {
+	repoFile, err := os.ReadFile(filepath.Join("..", "..", "docker", "intel-tools.Dockerfile"))
+	require.NoError(t, err)
+	require.Equal(t, string(repoFile), intelToolsDockerfile,
+		"docker/intel-tools.Dockerfile and internal/sandbox/inteltools.go must stay in sync")
+	require.Contains(t, intelToolsDockerfile, "FROM alpine:3.22@"+strings.TrimPrefix(intelToolsBaseImageRef, "alpine@"))
+}
+
+func TestBuildToolEnvStripsSensitiveKeys(t *testing.T) {
+	proxyURL := "http://eng:secret@rtguard:8080"
+	env := buildToolEnv(map[string]string{
+		"SAFE":                 "ok",
+		"NVD_API_KEY":          "nvd-secret",
+		"BRAVE_API_KEY":        "brave-secret",
+		"GITHUB_TOKEN":         "ghp_secret",
+		"DB_PASSWORD":          "pw",
+		"AWS_SECRET_ACCESS":    "x",
+		"APIKEY":               "y",
+		"RT_GUARD_ADMIN_TOKEN": "admin-secret",
+	}, proxyURL)
+	joined := strings.Join(env, "\n")
+	for _, secret := range []string{"nvd-secret", "brave-secret", "ghp_secret", "pw", "admin-secret", "=x", "=y"} {
+		require.NotContains(t, joined, secret)
+	}
+	require.Contains(t, joined, "SAFE=ok")
+	for _, key := range proxyEnvKeys {
+		require.Contains(t, joined, key+"="+proxyURL)
+	}
 }
 
 func TestEnsureImagesSkipsPresentImages(t *testing.T) {
 	fe := newFakeEngine(t)
 	fe.markImage("rtguard:local")
 	fe.markImage("rt-sandbox-web:local")
+	fe.markImage("rt-intel-tools:local")
 	m := NewManager(fe.client(t), filepath.Join(t.TempDir(), "missing-assets"))
 
 	require.NoError(t, m.EnsureImages(context.Background()))
 	require.Empty(t, fe.pullCalls())
 	require.Empty(t, fe.buildCalls())
-	require.Len(t, fe.requestsFor("image-inspect"), 2)
+	require.Len(t, fe.requestsFor("image-inspect"), 3)
+}
+
+func TestEnsureImagesBuildsOnlyMissingIntelToolsImage(t *testing.T) {
+	fe := newFakeEngine(t)
+	fe.markImage("rtguard:local")
+	fe.markImage("rt-sandbox-web:local")
+	fe.markImage(intelToolsBaseImageRef)
+	m := NewManager(fe.client(t), filepath.Join(t.TempDir(), "missing-assets"))
+
+	require.NoError(t, m.EnsureImages(context.Background()))
+	require.True(t, fe.imagePresent("rt-intel-tools:local"))
+	require.Empty(t, fe.pullCalls(), "guard/sandbox base pull is skipped when only intel tools is missing")
+	require.Len(t, fe.buildCalls(), 1)
+	require.Equal(t, "rt-intel-tools:local", fe.buildCalls()[0].Tag)
+}
+
+func TestEnsureImagesIntelToolsBuildFailureAndVerification(t *testing.T) {
+	t.Run("pull intel base error", func(t *testing.T) {
+		fe := newFakeEngine(t)
+		fe.markImage("rtguard:local")
+		fe.markImage("rt-sandbox-web:local")
+		fe.fail("image-pull", http.StatusInternalServerError)
+		m := NewManager(fe.client(t), t.TempDir())
+		err := m.EnsureImages(context.Background())
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "pull intel tools base image")
+	})
+
+	t.Run("build error", func(t *testing.T) {
+		fe := newFakeEngine(t)
+		fe.markImage("rtguard:local")
+		fe.markImage("rt-sandbox-web:local")
+		fe.markImage(intelToolsBaseImageRef)
+		fe.fail("image-build", http.StatusInternalServerError)
+		m := NewManager(fe.client(t), t.TempDir())
+		err := m.EnsureImages(context.Background())
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "build intel tools image")
+	})
+
+	t.Run("image missing after successful build", func(t *testing.T) {
+		fe := newFakeEngine(t)
+		fe.markImage("rtguard:local")
+		fe.markImage("rt-sandbox-web:local")
+		fe.markImage(intelToolsBaseImageRef)
+		fe.dropBuiltTag = "rt-intel-tools:local"
+		m := NewManager(fe.client(t), t.TempDir())
+		err := m.EnsureImages(context.Background())
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "image missing after build")
+	})
 }
 
 func TestEnsureImagesErrors(t *testing.T) {

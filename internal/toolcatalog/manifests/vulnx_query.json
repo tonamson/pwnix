@@ -1,0 +1,45 @@
+{
+  "name": "vulnx_query",
+  "description": "Search vulnerability intelligence with pinned vulnx (JSON output, no API key). Supports free-text/query-syntax searches plus fixed severity/KEV filters; returns normalized CVE JSON stored as untrusted output.",
+  "pack": "cve-research",
+  "class": "intel",
+  "image": "rt-intel-tools:local",
+  "binary": "/usr/local/bin/vulnx",
+  "argv_prefix": ["/usr/local/bin/vulnx", "--disable-update-check", "--silent", "--json"],
+  "input_schema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "query": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 512,
+        "pattern": "^[^-\\s].*$"
+      },
+      "severity": {
+        "type": "string",
+        "enum": ["critical", "high", "medium", "low"]
+      },
+      "kev_only": {
+        "type": "boolean",
+        "default": false
+      },
+      "limit": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 25,
+        "default": 10
+      }
+    },
+    "required": ["query"]
+  },
+  "risk": "medium",
+  "network_mode": "research",
+  "output_parser": "vulnx-json",
+  "allowed_roles": ["recon", "analyst", "exploit", "verifier"],
+  "timeout_max_s": 90,
+  "max_output_bytes": 262144,
+  "requires_approval": true,
+  "version": "1",
+  "checksum": "sha256:5897d12767c1c0e2b493efdf352c2fae1327b8a14532f4531923904cfcc9f66b"
+}

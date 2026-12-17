@@ -26,10 +26,11 @@ import (
 )
 
 const (
-	defaultGuardImage     = "rtguard:local"
-	defaultSandboxImage   = "rt-sandbox-web:local"
-	defaultGuardName      = "rtguard"
-	defaultGuardAdminPort = 18080
+	defaultGuardImage      = "rtguard:local"
+	defaultSandboxImage    = "rt-sandbox-web:local"
+	defaultIntelToolsImage = "rt-intel-tools:local"
+	defaultGuardName       = "rtguard"
+	defaultGuardAdminPort  = 18080
 
 	baseImageRef        = "alpine:3.22"
 	egressNetworkName   = "rt-egress"
@@ -139,6 +140,7 @@ type Manager struct {
 	AssetsDir        string
 	GuardImage       string
 	SandboxImage     string
+	IntelToolsImage  string
 	GuardName        string
 	GuardAdminURL    string
 	GuardAdminPort   int
@@ -163,6 +165,7 @@ func NewManager(engine *dind.Client, assetsDir string) *Manager {
 		AssetsDir:          assetsDir,
 		GuardImage:         defaultGuardImage,
 		SandboxImage:       defaultSandboxImage,
+		IntelToolsImage:    defaultIntelToolsImage,
 		GuardName:          defaultGuardName,
 		GuardAdminPort:     defaultGuardAdminPort,
 		GuardStaticIP:      defaultGuardStaticIP,
@@ -200,6 +203,13 @@ func (m *Manager) sandboxImage() string {
 		return m.SandboxImage
 	}
 	return defaultSandboxImage
+}
+
+func (m *Manager) intelToolsImage() string {
+	if m.IntelToolsImage != "" {
+		return m.IntelToolsImage
+	}
+	return defaultIntelToolsImage
 }
 
 func (m *Manager) guardName() string {
@@ -315,8 +325,11 @@ func (m *Manager) ImageID(ctx context.Context, imageRef string) (string, error) 
 	return engine.ImageID(ctx, imageRef)
 }
 
-// EnsureImages verifies that the guard and sandbox images exist inside dind,
-// pulling alpine:3.22 and building missing images from in-memory tar contexts.
+// EnsureImages verifies that the guard, sandbox and pinned CLI intel-tools
+// images exist inside dind, pulling pinned base images and building missing
+// images from in-memory tar contexts. The intel-tools image is built from the
+// embedded Dockerfile (digest-pinned base + sha256-verified tool releases) and
+// verified to exist after the build.
 func (m *Manager) EnsureImages(ctx context.Context) error {
 	engine, err := m.requireEngine()
 	if err != nil {
@@ -324,6 +337,7 @@ func (m *Manager) EnsureImages(ctx context.Context) error {
 	}
 	guardImage := m.guardImage()
 	sandboxImage := m.sandboxImage()
+	intelImage := m.intelToolsImage()
 
 	guardPresent, err := engine.ImageInspect(ctx, guardImage)
 	if err != nil {
@@ -333,7 +347,11 @@ func (m *Manager) EnsureImages(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("inspect sandbox image %q: %w", sandboxImage, err)
 	}
-	if guardPresent && sandboxPresent {
+	intelPresent, err := engine.ImageInspect(ctx, intelImage)
+	if err != nil {
+		return fmt.Errorf("inspect intel tools image %q: %w", intelImage, err)
+	}
+	if guardPresent && sandboxPresent && intelPresent {
 		return nil
 	}
 
@@ -355,13 +373,26 @@ func (m *Manager) EnsureImages(ctx context.Context) error {
 		fetchBinary = data
 	}
 
-	basePresent, err := engine.ImageInspect(ctx, baseImageRef)
-	if err != nil {
-		return fmt.Errorf("inspect base image %q: %w", baseImageRef, err)
+	if !guardPresent || !sandboxPresent {
+		basePresent, err := engine.ImageInspect(ctx, baseImageRef)
+		if err != nil {
+			return fmt.Errorf("inspect base image %q: %w", baseImageRef, err)
+		}
+		if !basePresent {
+			if err := engine.PullImage(ctx, baseImageRef); err != nil {
+				return fmt.Errorf("pull base image %q: %w", baseImageRef, err)
+			}
+		}
 	}
-	if !basePresent {
-		if err := engine.PullImage(ctx, baseImageRef); err != nil {
-			return fmt.Errorf("pull base image %q: %w", baseImageRef, err)
+	if !intelPresent {
+		intelBasePresent, err := engine.ImageInspect(ctx, intelToolsBaseImageRef)
+		if err != nil {
+			return fmt.Errorf("inspect intel tools base image %q: %w", intelToolsBaseImageRef, err)
+		}
+		if !intelBasePresent {
+			if err := engine.PullImage(ctx, intelToolsBaseImageRef); err != nil {
+				return fmt.Errorf("pull intel tools base image %q: %w", intelToolsBaseImageRef, err)
+			}
 		}
 	}
 
@@ -387,6 +418,24 @@ func (m *Manager) EnsureImages(ctx context.Context) error {
 		}
 		if err := engine.BuildImage(ctx, bytes.NewReader(contextTar), sandboxImage); err != nil {
 			return fmt.Errorf("build sandbox image %q: %w", sandboxImage, err)
+		}
+	}
+	if !intelPresent {
+		contextTar, err := buildContextTar([]tarFile{
+			{name: "Dockerfile", data: []byte(intelToolsDockerfile), mode: 0o644},
+		})
+		if err != nil {
+			return fmt.Errorf("build intel tools image context: %w", err)
+		}
+		if err := engine.BuildImage(ctx, bytes.NewReader(contextTar), intelImage); err != nil {
+			return fmt.Errorf("build intel tools image %q: %w", intelImage, err)
+		}
+		built, err := engine.ImageInspect(ctx, intelImage)
+		if err != nil {
+			return fmt.Errorf("verify intel tools image %q: %w", intelImage, err)
+		}
+		if !built {
+			return fmt.Errorf("verify intel tools image %q: image missing after build", intelImage)
 		}
 	}
 	return nil
@@ -664,10 +713,33 @@ func validateArchivePath(p string) error {
 	return nil
 }
 
+// isSensitiveEnvKey reports whether an environment variable name looks like
+// secret/credential material. Sandbox tool containers must never receive API
+// keys, tokens or passwords from the control plane, so these keys are dropped
+// defensively even if a caller populates ToolRunSpec.Env.
+func isSensitiveEnvKey(key string) bool {
+	upper := strings.ToUpper(strings.TrimSpace(key))
+	if upper == "" {
+		return true
+	}
+	for _, marker := range []string{
+		"API_KEY", "APIKEY", "SECRET", "TOKEN", "PASSWORD", "PASSWD",
+		"CREDENTIAL", "PRIVATE_KEY", "ACCESS_KEY", "AUTH",
+	} {
+		if strings.Contains(upper, marker) {
+			return true
+		}
+	}
+	return false
+}
+
 func buildToolEnv(base map[string]string, proxyURL string) []string {
 	merged := make(map[string]string, len(base)+len(proxyEnvKeys)+len(noProxyEnvKeys))
 	for k, v := range base {
-		if k == "" {
+		if k == "" || isSensitiveEnvKey(k) {
+			continue
+		}
+		if strings.HasPrefix(strings.ToUpper(k), "RT_GUARD_") {
 			continue
 		}
 		merged[k] = v

@@ -1,0 +1,31 @@
+{
+  "name": "vulnx_scan",
+  "description": "Scan a /work project folder, lockfile, or SBOM with pinned vulnx (JSON output). Only package names/versions are sent to the vuln API; returns normalized package/advisory JSON stored as untrusted output.",
+  "pack": "cve-research",
+  "class": "intel",
+  "image": "rt-intel-tools:local",
+  "binary": "/usr/local/bin/vulnx",
+  "argv_prefix": ["/usr/local/bin/vulnx", "--disable-update-check", "--silent", "--json", "scan", "--wait", "120s"],
+  "input_schema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "path": {
+        "type": "string",
+        "minLength": 5,
+        "maxLength": 512,
+        "pattern": "^/work(/[A-Za-z0-9._+@=,-]+)*$"
+      }
+    },
+    "required": ["path"]
+  },
+  "risk": "medium",
+  "network_mode": "research",
+  "output_parser": "vulnx-json",
+  "allowed_roles": ["recon", "analyst", "exploit", "verifier"],
+  "timeout_max_s": 180,
+  "max_output_bytes": 262144,
+  "requires_approval": true,
+  "version": "1",
+  "checksum": "sha256:5897d12767c1c0e2b493efdf352c2fae1327b8a14532f4531923904cfcc9f66b"
+}

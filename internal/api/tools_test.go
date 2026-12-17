@@ -24,7 +24,7 @@ func TestListTools(t *testing.T) {
 		Data []map[string]any `json:"data"`
 	}
 	require.NoError(t, json.Unmarshal(data, &body))
-	require.Len(t, body.Data, 9)
+	require.Len(t, body.Data, 13)
 
 	byName := map[string]map[string]any{}
 	for _, tool := range body.Data {
@@ -109,4 +109,22 @@ func TestListTools(t *testing.T) {
 	require.ElementsMatch(t, []any{"analyst", "exploit", "recon"}, byName["web_search"]["allowed_roles"])
 	require.ElementsMatch(t, []any{"analyst", "recon", "exploit", "verifier"}, byName["web_fetch"]["allowed_roles"])
 	require.ElementsMatch(t, []any{"recon", "analyst", "exploit", "verifier"}, byName["tech_to_cve"]["allowed_roles"])
+
+	for _, name := range []string{"osv_scanner", "trivy_scan", "vulnx_query", "vulnx_scan"} {
+		tool, ok := byName[name]
+		require.True(t, ok, "missing CLI intel tool %s", name)
+		require.Nil(t, tool["internal"])
+		require.Equal(t, "cve-research", tool["pack"])
+		require.Equal(t, "intel", tool["class"])
+		require.Equal(t, "medium", tool["risk"])
+		require.Equal(t, "research", tool["network_mode"])
+		require.Equal(t, "rt-intel-tools:local", tool["image"])
+		require.Equal(t, true, tool["requires_approval"])
+		require.NotEmpty(t, tool["description"])
+		require.NotEmpty(t, tool["allowed_roles"])
+		schema, ok := tool["input_schema"].(map[string]any)
+		require.True(t, ok)
+		require.Equal(t, "object", schema["type"])
+		require.Equal(t, false, schema["additionalProperties"])
+	}
 }

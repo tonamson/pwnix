@@ -12,9 +12,14 @@ import (
 )
 
 const (
-	toolHTTPFetch = "http_fetch"
-	toolPocRunner = "poc_runner"
-	pocBinaryPath = "/work/poc"
+	toolHTTPFetch   = "http_fetch"
+	toolPocRunner   = "poc_runner"
+	toolOSVScanner  = "osv_scanner"
+	toolTrivyScan   = "trivy_scan"
+	toolVulnxQuery  = "vulnx_query"
+	toolVulnxScan   = "vulnx_scan"
+	pocBinaryPath   = "/work/poc"
+	workMountTarget = "/work"
 )
 
 var checksumPattern = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)

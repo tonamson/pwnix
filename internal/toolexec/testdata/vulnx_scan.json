@@ -1,0 +1,46 @@
+{
+  "folder": {
+    "os": "",
+    "host_os": "linux"
+  },
+  "summary": {
+    "packages": 1,
+    "affected": 1,
+    "clean": 0,
+    "undetermined": 0,
+    "unseen": 0,
+    "known_exploited": 0,
+    "public_exploit": 1,
+    "malicious": 0,
+    "by_severity": {"critical": 0, "high": 1, "low": 0, "medium": 0, "unrated": 0}
+  },
+  "items": [
+    {
+      "input": "pkg:npm/lodash@4.17.20",
+      "package": "npm/lodash",
+      "version": "4.17.20",
+      "status": "affected",
+      "seen": "version",
+      "worst_severity": "high",
+      "advisories": 1,
+      "fixed_version": "4.18.0",
+      "known_exploited": [],
+      "advisory_rows": [
+        {
+          "advisory_id": "GHSA-r5fr-rjxr-66jc",
+          "cve": "CVE-2026-4800",
+          "name": "Lodash - Template Injection",
+          "severity": "high",
+          "cvss_score": 8.1,
+          "ranges": [">= 4.0.0, < 4.18.0"],
+          "fixed_in": ["4.18.0"],
+          "exploitation": {
+            "known_exploited": false,
+            "public_exploit": true
+          }
+        }
+      ]
+    }
+  ],
+  "total": 1
+}
