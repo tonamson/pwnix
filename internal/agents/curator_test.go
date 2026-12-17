@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -278,12 +279,52 @@ func TestParseCuratorExtractionStrictRejections(t *testing.T) {
 		{
 			name:    "unknown top-level field",
 			text:    strings.Replace(validCuratorResponse, `"confidence": 0.82`, `"confidence": 0.82, "bogus": true`, 1),
-			wantSub: `unknown field "bogus"`,
+			wantSub: "unknown field",
 		},
 		{
 			name:    "unknown nested field",
 			text:    strings.Replace(validCuratorResponse, `"vendor": "Acme"`, `"vendor": "Acme", "cpe": "x"`, 1),
-			wantSub: `unknown field "cpe"`,
+			wantSub: "unknown field",
+		},
+		{
+			name:    "duplicate top-level key",
+			text:    strings.Replace(validCuratorResponse, `"summary": "Unauthenticated remote code execution in Acme Example Server via a crafted request."`, `"summary": "first", "summary": "second"`, 1),
+			wantSub: "duplicate object key",
+		},
+		{
+			name:    "duplicate nested key",
+			text:    strings.Replace(validCuratorResponse, `"vendor": "Acme"`, `"vendor": "Acme", "vendor": "Other"`, 1),
+			wantSub: "duplicate object key",
+		},
+		{
+			name:    "fenced trailing json",
+			text:    "```json\n" + validCuratorResponse + ` {"extra":1}` + "\n```\n",
+			wantSub: "trailing",
+		},
+		{
+			name:    "fenced second object",
+			text:    "```json\n" + validCuratorResponse + "\n" + validCuratorResponse + "\n```\n",
+			wantSub: "trailing",
+		},
+		{
+			name:    "fenced prose before",
+			text:    "Here is the JSON:\n```json\n" + validCuratorResponse + "\n```\n",
+			wantSub: "decode JSON",
+		},
+		{
+			name:    "fenced prose after",
+			text:    "```json\n" + validCuratorResponse + "\n```\nSome trailing prose.",
+			wantSub: "malformed code fence",
+		},
+		{
+			name:    "fenced trailing json after closing fence",
+			text:    "```json\n" + validCuratorResponse + "\n```\n" + `{"extra":1}`,
+			wantSub: "malformed code fence",
+		},
+		{
+			name:    "fenced unknown info string",
+			text:    "```yaml\n" + validCuratorResponse + "\n```\n",
+			wantSub: "malformed code fence",
 		},
 		{
 			name:    "trailing json",
@@ -343,11 +384,171 @@ func TestParseCuratorExtractionStrictRejections(t *testing.T) {
 }
 
 func TestParseCuratorExtractionAcceptsFencedJSON(t *testing.T) {
-	raw := "Here is the extraction:\n```json\n" + validCuratorResponse + "\n```\n"
+	raw := "\n  ```json\n" + validCuratorResponse + "\n```\n  "
 	ext, err := parseCuratorExtraction(raw)
 	require.NoError(t, err)
 	assert.Equal(t, "RCE", ext.VulnClass)
 	assert.Equal(t, 0.82, ext.Confidence)
+
+	bareFence := "```\n" + validCuratorResponse + "\n```"
+	ext, err = parseCuratorExtraction(bareFence)
+	require.NoError(t, err)
+	assert.Equal(t, "RCE", ext.VulnClass)
+
+	upper := "```JSON\n" + validCuratorResponse + "\n```"
+	ext, err = parseCuratorExtraction(upper)
+	require.NoError(t, err)
+	assert.Equal(t, "RCE", ext.VulnClass)
+}
+
+func TestParseCuratorExtractionRejectsTooLargeResponse(t *testing.T) {
+	body := validCuratorResponse + strings.Repeat(" ", maxCuratorResponseBytes)
+	_, err := parseCuratorExtraction(body)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "too large")
+	assert.NotContains(t, err.Error(), "Unauthenticated remote code execution")
+}
+
+func TestParseCuratorExtractionMalformedUTF8(t *testing.T) {
+	// Raw invalid UTF-8 bytes inside a JSON string must not break parsing or
+	// survive into the normalized extraction.
+	raw := "{\"summary\":\"bad \xff utf8\",\"vuln_class\":\"RCE\",\"affected_products\":[{\"vendor\":\"Acme\",\"product\":\"P\",\"versions\":[]}],\"prerequisites\":[],\"exploitation_steps\":[],\"poc_summary\":\"\",\"detection\":\"\",\"remediation\":\"\",\"tags\":[],\"references\":[],\"confidence\":0.5}"
+	ext, err := parseCuratorExtraction(raw)
+	require.NoError(t, err)
+	assert.True(t, utf8.ValidString(ext.Summary))
+	assert.Contains(t, ext.Summary, "bad")
+}
+
+func TestExtractCuratorSecretUnknownFieldNeverLeaks(t *testing.T) {
+	secretField := `"SECRET_FROM_WRITEUP_FIELD": 1`
+	bad := strings.Replace(validCuratorResponse, `"confidence": 0.82`, `"confidence": 0.82, `+secretField, 1)
+	gw := &fakeGateway{results: []gateway.CallResult{
+		{Text: bad, UsageRecordID: 1, StopReason: "stop"},
+		{Text: bad, UsageRecordID: 2, StopReason: "length"},
+	}}
+	s := NewSet(gw)
+	var attempts []CuratorAttempt
+	_, err := s.ExtractCurator(context.Background(), CuratorRequest{
+		Call:       testCallContext(),
+		CVEData:    "cve",
+		Nonce:      "n",
+		MaxRetries: 1,
+		OnAttempt:  func(a CuratorAttempt) { attempts = append(attempts, a) },
+	})
+	require.Error(t, err)
+	assert.True(t, errors.Is(err, ErrExtractionNeedsReview))
+	var extErr *CuratorExtractionError
+	require.True(t, errors.As(err, &extErr))
+	require.Len(t, attempts, 2)
+	require.Len(t, extErr.Attempts, 2)
+	for _, a := range attempts {
+		assert.Contains(t, a.Error, "unknown field")
+		assert.NotContains(t, a.Error, "SECRET_FROM_WRITEUP_FIELD")
+	}
+	assert.NotContains(t, err.Error(), "SECRET_FROM_WRITEUP_FIELD")
+	assert.NotContains(t, extErr.LastError, "SECRET_FROM_WRITEUP_FIELD")
+}
+
+func TestExtractCuratorSanitizesStopReasonAndNormalizesReferences(t *testing.T) {
+	longSummary := strings.Repeat("s", maxCuratorSummaryRunes+5)
+	raw := strings.Replace(validCuratorResponse,
+		`"summary": "Unauthenticated remote code execution in Acme Example Server via a crafted request."`,
+		`"summary": "`+longSummary+`"`, 1)
+	raw = strings.Replace(raw,
+		`"references": ["https://example.test/advisory"]`,
+		`"references": ["javascript:alert(1)", "data:text/html,<script>alert(1)</script>", "https://example.test/advisory", "not a url"]`, 1)
+
+	gw := &fakeGateway{results: []gateway.CallResult{{
+		Text:          raw,
+		UsageRecordID: 9,
+		StopReason:    "stop\x00SECRET_STOP_REASON junk",
+	}}}
+	s := NewSet(gw)
+	var attempts []CuratorAttempt
+	ext, err := s.ExtractCurator(context.Background(), CuratorRequest{
+		Call:      testCallContext(),
+		CVEData:   "cve",
+		Nonce:     "n",
+		OnAttempt: func(a CuratorAttempt) { attempts = append(attempts, a) },
+	})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"https://example.test/advisory"}, ext.References)
+	require.Len(t, attempts, 1)
+	assert.True(t, attempts[0].Valid)
+	assert.Equal(t, "other", attempts[0].StopReason)
+	assert.NotEmpty(t, attempts[0].Warnings)
+}
+
+func TestExtractCuratorOversizedResponseSafeError(t *testing.T) {
+	secret := "OVERSIZED_RAW_SECRET_VALUE"
+	huge := `{"summary":"` + secret + `","pad":"` + strings.Repeat("x", maxCuratorResponseBytes) + `"}`
+	gw := &fakeGateway{onCall: func(_ gateway.CallRequest, _ int) (gateway.CallResult, error) {
+		return gateway.CallResult{Text: huge, UsageRecordID: 4, StopReason: "stop"}, nil
+	}}
+	s := NewSet(gw)
+	var attempts []CuratorAttempt
+	_, err := s.ExtractCurator(context.Background(), CuratorRequest{
+		Call:       testCallContext(),
+		CVEData:    "cve",
+		Nonce:      "n",
+		MaxRetries: 1,
+		OnAttempt:  func(a CuratorAttempt) { attempts = append(attempts, a) },
+	})
+	require.Error(t, err)
+	require.Len(t, attempts, 2)
+	for _, a := range attempts {
+		assert.Contains(t, a.Error, "too large")
+		assert.NotContains(t, a.Error, secret)
+		assert.NotContains(t, a.Error, "xxxx")
+	}
+	assert.NotContains(t, err.Error(), secret)
+}
+
+func TestExtractCuratorMaxRetriesClamped(t *testing.T) {
+	gw := &fakeGateway{onCall: func(_ gateway.CallRequest, _ int) (gateway.CallResult, error) {
+		return gateway.CallResult{Text: "not json", UsageRecordID: 1}, nil
+	}}
+	s := NewSet(gw)
+	_, err := s.ExtractCurator(context.Background(), CuratorRequest{
+		Call:       testCallContext(),
+		CVEData:    "cve",
+		Nonce:      "n",
+		MaxRetries: 1 << 30,
+	})
+	require.Error(t, err)
+	assert.Len(t, gw.calls, maxCuratorMaxRetries+1)
+	assert.Equal(t, 6, len(gw.calls))
+}
+
+func TestExtractCuratorDoesNotMutateRequestCallContext(t *testing.T) {
+	gw := &fakeGateway{results: []gateway.CallResult{{Text: validCuratorResponse}}}
+	s := NewSet(gw)
+	cc := testCallContext()
+	cc.AgentRole = ""
+	original := cc
+	req := CuratorRequest{
+		Call:    cc,
+		CVEData: "cve",
+		Nonce:   "n",
+	}
+	_, err := s.ExtractCurator(context.Background(), req)
+	require.NoError(t, err)
+	assert.Equal(t, "", cc.AgentRole)
+	assert.Equal(t, original, cc)
+	assert.Equal(t, original, req.Call)
+	require.Len(t, gw.calls, 1)
+	assert.Equal(t, RoleCurator, gw.calls[0].AgentRole)
+
+	// A caller-provided AgentRole must be honored without mutating CallContext.
+	gw2 := &fakeGateway{results: []gateway.CallResult{{Text: validCuratorResponse}}}
+	s2 := NewSet(gw2)
+	cc2 := testCallContext()
+	cc2.AgentRole = "custom-role"
+	_, err = s2.ExtractCurator(context.Background(), CuratorRequest{Call: cc2, CVEData: "cve"})
+	require.NoError(t, err)
+	assert.Equal(t, "custom-role", cc2.AgentRole)
+	require.Len(t, gw2.calls, 1)
+	assert.Equal(t, "custom-role", gw2.calls[0].AgentRole)
 }
 
 func TestExtractCuratorRejectsToolCalls(t *testing.T) {

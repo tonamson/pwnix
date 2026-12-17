@@ -17,6 +17,7 @@ import (
 	"io"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"rtresearch/internal/domain"
@@ -181,6 +182,8 @@ func sanitizeUntrusted(content string) string {
 			b.WriteRune(r)
 		case r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f):
 			// Drop control characters (C0, DEL and C1).
+		case unicode.Is(unicode.Cf, r):
+			// Drop Unicode format characters (bidi controls, zero-width).
 		default:
 			b.WriteRune(r)
 		}
@@ -294,10 +297,29 @@ func (s *Set) callModel(ctx context.Context, cc CallContext, system string, mess
 	return s.Gateway.Call(ctx, req)
 }
 
+// sanitizeStopReason maps provider stop reasons to a small whitelist of known
+// safe values so arbitrary provider/response strings never reach persisted
+// attempt records or error messages.
+func sanitizeStopReason(s string) string {
+	s = strings.ToLower(strings.TrimSpace(strings.ToValidUTF8(s, "")))
+	switch s {
+	case "":
+		return ""
+	case "stop", "length", "end_turn", "max_tokens", "stop_sequence",
+		"tool_use", "tool_calls", "function_call", "content_filter",
+		"refusal", "pause_turn", "model_context_window_exceeded",
+		"error", "cancelled", "canceled", "timeout", "complete",
+		"completed", "incomplete":
+		return s
+	default:
+		return "other"
+	}
+}
+
 // responseDiagnostics formats safe, secret-free metadata about a model response
 // for error messages (never includes response text).
 func responseDiagnostics(stopReason, text string) string {
-	return fmt.Sprintf("stop_reason=%q, text_len=%d", stopReason, len(text))
+	return fmt.Sprintf("stop_reason=%q, text_len=%d", sanitizeStopReason(stopReason), len(text))
 }
 
 // parseStrictJSON strips an optional markdown code fence and decodes raw into

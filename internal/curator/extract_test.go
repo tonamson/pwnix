@@ -164,7 +164,7 @@ func TestValidateExtractionCapsStringsAndLists(t *testing.T) {
 		ext.Prerequisites[i] = strings.Repeat("q", 700)
 		ext.ExploitationSteps[i] = strings.Repeat("e", 700)
 		ext.Tags[i] = strings.Repeat("t", 700)
-		ext.References[i] = strings.Repeat("u", 1200)
+		ext.References[i] = "https://example.test/" + strings.Repeat("u", 1200)
 	}
 
 	got, warnings, err := ValidateExtraction(ext)
@@ -245,4 +245,96 @@ func TestValidateExtractionBoundaryConfidence(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, c, got.Confidence)
 	}
+}
+
+func TestValidateExtractionNormalizesEmptyBeforeListCap(t *testing.T) {
+	ext := validExtraction()
+	ext.Tags = make([]string, 0, 40)
+	for i := 0; i < 30; i++ {
+		ext.Tags = append(ext.Tags, "", "  ", "\x00")
+		ext.Tags = append(ext.Tags, "tag")
+	}
+	got, warnings, err := ValidateExtraction(ext)
+	require.NoError(t, err)
+	require.Len(t, got.Tags, 20)
+	for _, tag := range got.Tags {
+		assert.Equal(t, "tag", tag)
+	}
+	joined := strings.Join(warnings, "\n")
+	assert.Contains(t, joined, "tags truncated from 30 to 20 items")
+
+	got2, warnings2, err := ValidateExtraction(got)
+	require.NoError(t, err)
+	assert.Empty(t, warnings2)
+	assert.Equal(t, got, got2)
+}
+
+func TestValidateExtractionIdempotentAtTruncationBoundary(t *testing.T) {
+	ext := validExtraction()
+	// The 2000th rune is a space followed by more content; truncation must
+	// trim that trailing whitespace so the result is stable on a second pass.
+	ext.Summary = strings.Repeat("a", maxSummaryRunesForTest-1) + " " + strings.Repeat("b", 100)
+	ext.Prerequisites = []string{strings.Repeat("p", 499) + " " + strings.Repeat("q", 100)}
+	got, warnings, err := ValidateExtraction(ext)
+	require.NoError(t, err)
+	require.NotEmpty(t, warnings)
+	assert.Equal(t, 1999, utf8.RuneCountInString(got.Summary))
+	assert.Equal(t, 499, utf8.RuneCountInString(got.Prerequisites[0]))
+	assert.Equal(t, 1999, utf8.RuneCountInString(strings.TrimSpace(got.Summary)))
+	assert.False(t, strings.HasSuffix(got.Summary, " "))
+
+	got2, warnings2, err := ValidateExtraction(got)
+	require.NoError(t, err)
+	assert.Empty(t, warnings2)
+	assert.Equal(t, got, got2)
+}
+
+const maxSummaryRunesForTest = 2000
+
+func TestValidateExtractionDropsInvalidReferences(t *testing.T) {
+	ext := validExtraction()
+	ext.References = []string{
+		"https://example.test/ok",
+		"javascript:alert(1)",
+		"data:text/html,<script>alert(1)</script>",
+		"ftp://example.test/file",
+		"//example.test/protocol-relative",
+		"not a url",
+		"HTTP://EXAMPLE.TEST/upper",
+		"",
+	}
+	got, warnings, err := ValidateExtraction(ext)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"https://example.test/ok", "HTTP://EXAMPLE.TEST/upper"}, got.References)
+	joined := strings.Join(warnings, "\n")
+	assert.Contains(t, joined, "references[1] dropped")
+	assert.Contains(t, joined, "references[2] dropped")
+	assert.NotContains(t, joined, "javascript")
+	assert.NotContains(t, joined, "alert(1)")
+
+	got2, warnings2, err := ValidateExtraction(got)
+	require.NoError(t, err)
+	assert.Empty(t, warnings2)
+	assert.Equal(t, got, got2)
+}
+
+func TestValidateExtractionStripsUnicodeFormatChars(t *testing.T) {
+	ext := validExtraction()
+	ext.Summary = "hello\u202e\u200b\u2066world\ufeff\n\tnext\r\u0085"
+	ext.Tags = []string{"tag\u00ad\u202c"}
+	got, _, err := ValidateExtraction(ext)
+	require.NoError(t, err)
+	assert.Equal(t, "helloworld\n\tnext", got.Summary)
+	assert.Equal(t, []string{"tag"}, got.Tags)
+}
+
+func TestValidateExtractionMalformedUTF8(t *testing.T) {
+	ext := validExtraction()
+	ext.Summary = "bad \xff utf8"
+	ext.Tags = []string{"tag\xfe"}
+	got, _, err := ValidateExtraction(ext)
+	require.NoError(t, err)
+	assert.True(t, utf8.ValidString(got.Summary))
+	assert.True(t, utf8.ValidString(got.Tags[0]))
+	assert.Contains(t, got.Summary, "\uFFFD")
 }

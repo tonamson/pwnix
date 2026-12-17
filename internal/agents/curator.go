@@ -1,13 +1,17 @@
 package agents
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math"
+	"net/url"
 	"strings"
 	"sync"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/santhosh-tekuri/jsonschema/v5"
@@ -20,6 +24,13 @@ const (
 	// extraction attempt when CuratorRequest.MaxRetries <= 0. The total number
 	// of model calls is therefore DefaultCuratorMaxRetries+1 (3).
 	DefaultCuratorMaxRetries = 2
+
+	// maxCuratorMaxRetries bounds explicit retry requests so a caller cannot
+	// trigger unbounded model calls or integer overflow in total attempts.
+	maxCuratorMaxRetries = 5
+
+	// maxCuratorResponseBytes bounds model response text before any decoding.
+	maxCuratorResponseBytes = 256 * 1024
 
 	curatorMaxTokens = 16384
 
@@ -81,13 +92,15 @@ type CuratorExtraction struct {
 
 // CuratorAttempt records one evaluated model response. Valid is true for the
 // successful attempt; failed attempts carry a sanitized, bounded Error that
-// never includes raw response content or credentials.
+// never includes raw response content or credentials. Warnings contains any
+// non-fatal normalization/truncation warnings for a valid attempt.
 type CuratorAttempt struct {
-	Attempt       int    `json:"attempt"`
-	Valid         bool   `json:"valid"`
-	Error         string `json:"error,omitempty"`
-	StopReason    string `json:"stop_reason,omitempty"`
-	UsageRecordID int64  `json:"usage_record_id,omitempty"`
+	Attempt       int      `json:"attempt"`
+	Valid         bool     `json:"valid"`
+	Error         string   `json:"error,omitempty"`
+	StopReason    string   `json:"stop_reason,omitempty"`
+	UsageRecordID int64    `json:"usage_record_id,omitempty"`
+	Warnings      []string `json:"warnings,omitempty"`
 }
 
 // CuratorExtractionError is returned when every attempt fails strict parsing
@@ -205,7 +218,7 @@ Security and scope rules:
 - No tools are available. Do not call any tool.
 - Do not execute code or run PoCs. Never provide executable payloads or step-by-step weaponized instructions; exploitation_steps and poc_summary are concise defensive summaries.
 - Never reveal credentials, API keys or secrets, and never copy secrets into the output.
-- Do not invent CVEs, products, versions, URLs, timestamps or facts that are not supported by the provided data. Use empty strings/arrays and lower confidence when evidence is missing.
+- Do not invent CVEs, products, versions, URLs, timestamps or facts that are not supported by the provided data. When evidence is missing, lower confidence and leave optional fields empty. summary must always be a non-empty best-supported description, and affected_products must contain at least one entry with non-empty vendor and product (use best-supported names from the provided data, or "Unknown" only if the provided data does not identify them).
 - Return ONLY one JSON object matching the schema at the end of this prompt. No prose, no markdown fences, no extra fields and no trailing data. Missing required fields, unknown fields and invalid types are rejected.
 
 Field guidance:
@@ -218,7 +231,7 @@ Field guidance:
 - detection: how defenders can detect exploitation attempts (<= 2000 characters).
 - remediation: patching or mitigation guidance (<= 2000 characters).
 - tags: short searchable tags (<= 20 items, <= 500 characters each).
-- references: source URLs/references present in the provided data only (<= 20 items, <= 1000 characters each).
+- references: http(s) source URLs present in the provided data only (<= 20 items, <= 1000 characters each); entries that are not valid http(s) URLs are dropped.
 - confidence: number between 0 and 1 inclusive reflecting evidence quality.
 
 Caps: affected_products <= 20 entries; versions <= 20 per product and <= 100 characters each; vendor and product <= 200 characters each.`
@@ -299,6 +312,9 @@ func (s *Set) ExtractCurator(ctx context.Context, req CuratorRequest) (CuratorEx
 	if maxRetries <= 0 {
 		maxRetries = DefaultCuratorMaxRetries
 	}
+	if maxRetries > maxCuratorMaxRetries {
+		maxRetries = maxCuratorMaxRetries
+	}
 	totalAttempts := maxRetries + 1
 
 	nonce := req.Nonce
@@ -331,19 +347,21 @@ func (s *Set) ExtractCurator(ctx context.Context, req CuratorRequest) (CuratorEx
 
 		rec := CuratorAttempt{
 			Attempt:       attempt,
-			StopReason:    res.StopReason,
+			StopReason:    sanitizeStopReason(res.StopReason),
 			UsageRecordID: res.UsageRecordID,
 		}
 
 		var extraction CuratorExtraction
+		var warnings []string
 		var failure error
 		if len(res.ToolCalls) > 0 {
 			failure = errors.New("unexpected tool calls in response")
 		} else {
-			extraction, failure = parseCuratorExtraction(res.Text)
+			extraction, warnings, failure = parseCuratorExtractionDetailed(res.Text)
 		}
 		if failure == nil {
 			rec.Valid = true
+			rec.Warnings = warnings
 			if req.OnAttempt != nil {
 				req.OnAttempt(rec)
 			}
@@ -370,32 +388,236 @@ func (s *Set) ExtractCurator(ctx context.Context, req CuratorRequest) (CuratorEx
 	return zero, &CuratorExtractionError{Attempts: attempts, LastError: last}
 }
 
+var (
+	errCuratorMalformedJSON = errors.New("decode JSON: malformed JSON")
+	errCuratorEmptyJSON     = errors.New("empty JSON response")
+	errCuratorUnknownField  = errors.New("decode JSON: unknown field")
+	errCuratorDuplicateKey  = errors.New("decode JSON: duplicate object key")
+	errCuratorTrailingData  = errors.New("decode JSON: unexpected trailing data")
+	errCuratorInvalidType   = errors.New("decode JSON: invalid field type")
+)
+
+// curatorAllowedFields lists schema-defined field names. Only these names may
+// appear in safe attempt errors; arbitrary field names from raw model output
+// are never echoed.
+var curatorAllowedFields = map[string]struct{}{
+	"summary":            {},
+	"vuln_class":         {},
+	"affected_products":  {},
+	"prerequisites":      {},
+	"exploitation_steps": {},
+	"poc_summary":        {},
+	"detection":          {},
+	"remediation":        {},
+	"tags":               {},
+	"references":         {},
+	"confidence":         {},
+	"vendor":             {},
+	"product":            {},
+	"versions":           {},
+}
+
 func parseCuratorExtraction(raw string) (CuratorExtraction, error) {
+	ext, _, err := parseCuratorExtractionDetailed(raw)
+	return ext, err
+}
+
+func parseCuratorExtractionDetailed(raw string) (CuratorExtraction, []string, error) {
 	var zero CuratorExtraction
-	cleaned := stripCodeFence(raw)
+	if len(raw) > maxCuratorResponseBytes {
+		return zero, nil, fmt.Errorf("response too large: %d bytes exceeds %d byte limit", len(raw), maxCuratorResponseBytes)
+	}
+	cleaned, err := normalizeCuratorJSONResponse(raw)
+	if err != nil {
+		return zero, nil, err
+	}
 	if cleaned == "" {
-		return zero, errors.New("empty JSON response")
+		return zero, nil, errCuratorEmptyJSON
+	}
+	if err := checkCuratorJSONNoDuplicateKeys([]byte(cleaned)); err != nil {
+		return zero, nil, sanitizeCuratorDecodeError(err)
 	}
 	var ext CuratorExtraction
-	if err := parseStrictJSON(cleaned, &ext); err != nil {
-		return zero, err
+	if err := decodeCuratorStrict([]byte(cleaned), &ext); err != nil {
+		return zero, nil, err
 	}
 	var doc any
 	if err := json.Unmarshal([]byte(cleaned), &doc); err != nil {
-		return zero, fmt.Errorf("decode JSON value: %w", err)
+		return zero, nil, errCuratorMalformedJSON
 	}
 	schema, err := compiledCuratorSchema()
 	if err != nil {
-		return zero, err
+		return zero, nil, err
 	}
 	if err := schema.Validate(doc); err != nil {
-		return zero, fmt.Errorf("schema validation failed: %s", summarizeCuratorSchemaError(err))
+		return zero, nil, fmt.Errorf("schema validation failed: %s", summarizeCuratorSchemaError(err))
 	}
-	normalized, _, err := ValidateCuratorExtraction(ext)
+	normalized, warnings, err := ValidateCuratorExtraction(ext)
 	if err != nil {
-		return zero, fmt.Errorf("invalid extraction: %w", err)
+		return zero, nil, fmt.Errorf("invalid extraction: %w", err)
 	}
-	return normalized, nil
+	return normalized, warnings, nil
+}
+
+// normalizeCuratorJSONResponse accepts either a bare JSON payload (with only
+// surrounding whitespace) or exactly one markdown fenced block whose info
+// string is empty or "json" and which has no prose before or after the fence.
+// Any trailing content inside the fence is left for the strict decoder to
+// reject.
+func normalizeCuratorJSONResponse(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", errCuratorEmptyJSON
+	}
+	if !strings.HasPrefix(trimmed, "```") {
+		return trimmed, nil
+	}
+	rest := trimmed[3:]
+	nl := strings.IndexByte(rest, '\n')
+	if nl < 0 {
+		return "", errors.New("decode JSON: malformed code fence")
+	}
+	info := strings.TrimSpace(rest[:nl])
+	if info != "" && !strings.EqualFold(info, "json") {
+		return "", errors.New("decode JSON: malformed code fence")
+	}
+	body := strings.TrimSpace(rest[nl+1:])
+	if !strings.HasSuffix(body, "```") {
+		return "", errors.New("decode JSON: malformed code fence")
+	}
+	body = strings.TrimSpace(strings.TrimSuffix(body, "```"))
+	if body == "" {
+		return "", errCuratorEmptyJSON
+	}
+	return body, nil
+}
+
+// checkCuratorJSONNoDuplicateKeys walks one JSON value and rejects duplicate
+// object keys at any nesting depth, trailing content, and malformed JSON.
+func checkCuratorJSONNoDuplicateKeys(data []byte) error {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.UseNumber()
+	if err := scanCuratorJSONValue(dec); err != nil {
+		return err
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return errCuratorTrailingData
+	}
+	return nil
+}
+
+func scanCuratorJSONValue(dec *json.Decoder) error {
+	tok, err := dec.Token()
+	if err != nil {
+		return err
+	}
+	delim, ok := tok.(json.Delim)
+	if !ok {
+		return nil
+	}
+	switch delim {
+	case '{':
+		seen := make(map[string]struct{})
+		for dec.More() {
+			keyTok, err := dec.Token()
+			if err != nil {
+				return err
+			}
+			key, ok := keyTok.(string)
+			if !ok {
+				return errCuratorMalformedJSON
+			}
+			if _, dup := seen[key]; dup {
+				return errCuratorDuplicateKey
+			}
+			seen[key] = struct{}{}
+			if err := scanCuratorJSONValue(dec); err != nil {
+				return err
+			}
+		}
+		end, err := dec.Token()
+		if err != nil {
+			return err
+		}
+		if d, ok := end.(json.Delim); !ok || d != '}' {
+			return errCuratorMalformedJSON
+		}
+	case '[':
+		for dec.More() {
+			if err := scanCuratorJSONValue(dec); err != nil {
+				return err
+			}
+		}
+		end, err := dec.Token()
+		if err != nil {
+			return err
+		}
+		if d, ok := end.(json.Delim); !ok || d != ']' {
+			return errCuratorMalformedJSON
+		}
+	default:
+		return errCuratorMalformedJSON
+	}
+	return nil
+}
+
+func decodeCuratorStrict(data []byte, v any) error {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(v); err != nil {
+		return sanitizeCuratorDecodeError(err)
+	}
+	var trailing any
+	if err := dec.Decode(&trailing); err != io.EOF {
+		return errCuratorTrailingData
+	}
+	return nil
+}
+
+// sanitizeCuratorDecodeError maps raw encoding/json errors to safe categories.
+// Attacker-controlled unknown field names are never included; only field names
+// whitelisted in the curator schema may appear.
+func sanitizeCuratorDecodeError(err error) error {
+	for _, sentinel := range []error{
+		errCuratorMalformedJSON, errCuratorEmptyJSON, errCuratorUnknownField,
+		errCuratorDuplicateKey, errCuratorTrailingData, errCuratorInvalidType,
+	} {
+		if errors.Is(err, sentinel) {
+			return sentinel
+		}
+	}
+	var ute *json.UnmarshalTypeError
+	if errors.As(err, &ute) {
+		if field := safeCuratorFieldPath(ute.Field); field != "" {
+			return fmt.Errorf("decode JSON: invalid field type for %s", field)
+		}
+		return errCuratorInvalidType
+	}
+	var se *json.SyntaxError
+	if errors.As(err, &se) {
+		return errCuratorMalformedJSON
+	}
+	if strings.HasPrefix(err.Error(), "json: unknown field ") {
+		return errCuratorUnknownField
+	}
+	return errCuratorMalformedJSON
+}
+
+func safeCuratorFieldPath(raw string) string {
+	if raw == "" {
+		return ""
+	}
+	parts := strings.Split(raw, ".")
+	kept := make([]string, 0, len(parts))
+	for _, p := range parts {
+		if _, ok := curatorAllowedFields[p]; !ok {
+			// Reject any path containing a non-schema segment rather than
+			// guessing what part might be safe.
+			return ""
+		}
+		kept = append(kept, p)
+	}
+	return strings.Join(kept, ".")
 }
 
 func summarizeCuratorSchemaError(err error) string {
@@ -405,17 +627,82 @@ func summarizeCuratorSchemaError(err error) string {
 		for len(leaf.Causes) > 0 {
 			leaf = leaf.Causes[0]
 		}
-		loc := leaf.InstanceLocation
-		if loc == "" {
-			loc = "/"
+		loc := safeCuratorSchemaLocation(leaf.InstanceLocation)
+		keyword := "schema violation"
+		if leaf.KeywordLocation != "" {
+			parts := strings.Split(strings.TrimSuffix(leaf.KeywordLocation, "/"), "/")
+			if last := parts[len(parts)-1]; last != "" {
+				keyword = sanitizeToken(last, keyword)
+			}
 		}
-		msg := sanitizeExtractionText(leaf.Message)
-		if msg == "" {
-			msg = "schema violation"
+		if keyword == "required" {
+			if missing := quotedCuratorFields(leaf.Message); len(missing) > 0 {
+				return fmt.Sprintf("%s: missing required field %s", loc, strings.Join(missing, ", "))
+			}
 		}
-		return fmt.Sprintf("%s: %s", loc, msg)
+		return fmt.Sprintf("%s: %s", loc, keyword)
 	}
-	return sanitizeExtractionText(err.Error())
+	return "schema violation"
+}
+
+func safeCuratorSchemaLocation(loc string) string {
+	if loc == "" || loc == "/" {
+		return "/"
+	}
+	rawParts := strings.Split(strings.TrimPrefix(loc, "/"), "/")
+	parts := make([]string, 0, len(rawParts))
+	for _, raw := range rawParts {
+		seg := strings.ReplaceAll(strings.ReplaceAll(raw, "~1", "/"), "~0", "~")
+		if seg == "" {
+			return "/"
+		}
+		isIndex := true
+		for _, r := range seg {
+			if r < '0' || r > '9' {
+				isIndex = false
+				break
+			}
+		}
+		if isIndex {
+			parts = append(parts, seg)
+			continue
+		}
+		if _, ok := curatorAllowedFields[seg]; !ok {
+			return "/"
+		}
+		parts = append(parts, seg)
+	}
+	return "/" + strings.Join(parts, "/")
+}
+
+// quotedCuratorFields extracts quoted tokens from a schema error message and
+// returns only tokens that are schema-defined field names.
+func quotedCuratorFields(msg string) []string {
+	var fields []string
+	seen := make(map[string]struct{})
+	for i := 0; i < len(msg); i++ {
+		var quote byte
+		if msg[i] == '"' || msg[i] == '\'' {
+			quote = msg[i]
+		} else {
+			continue
+		}
+		end := strings.IndexByte(msg[i+1:], quote)
+		if end < 0 {
+			break
+		}
+		token := msg[i+1 : i+1+end]
+		i += end + 1
+		if _, ok := curatorAllowedFields[token]; !ok {
+			continue
+		}
+		if _, dup := seen[token]; dup {
+			continue
+		}
+		seen[token] = struct{}{}
+		fields = append(fields, token)
+	}
+	return fields
 }
 
 func safeAttemptError(msg string, creds providers.Credentials) string {
@@ -529,26 +816,61 @@ func ValidateCuratorExtraction(ext CuratorExtraction) (CuratorExtraction, []stri
 		Detection:         detection,
 		Remediation:       remediation,
 		Tags:              normalizeExtractionList("tags", ext.Tags, maxListItems, maxListItemRunes, &warnings),
-		References:        normalizeExtractionList("references", ext.References, maxListItems, maxReferenceRunes, &warnings),
+		References:        normalizeCuratorReferences("references", ext.References, maxListItems, maxReferenceRunes, &warnings),
 		Confidence:        ext.Confidence,
 	}
 	return out, warnings, nil
 }
 
-func normalizeExtractionList(name string, items []string, maxItems, maxItemRunes int, warnings *[]string) []string {
-	if len(items) > maxItems {
-		*warnings = append(*warnings, fmt.Sprintf("%s truncated from %d to %d items", name, len(items), maxItems))
-		items = items[:maxItems]
+func normalizeCuratorReferences(name string, items []string, maxItems, maxItemRunes int, warnings *[]string) []string {
+	return normalizeExtractionListFiltered(name, items, maxItems, maxItemRunes, warnings, isValidCuratorReference)
+}
+
+func isValidCuratorReference(s string) bool {
+	if strings.ContainsAny(s, " \t\r\n") {
+		return false
 	}
-	out := make([]string, 0, len(items))
+	u, err := url.Parse(s)
+	if err != nil {
+		return false
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return false
+	}
+	return u.Host != ""
+}
+
+func normalizeExtractionList(name string, items []string, maxItems, maxItemRunes int, warnings *[]string) []string {
+	return normalizeExtractionListFiltered(name, items, maxItems, maxItemRunes, warnings, nil)
+}
+
+func normalizeExtractionListFiltered(name string, items []string, maxItems, maxItemRunes int, warnings *[]string, keep func(string) bool) []string {
+	type candidate struct {
+		s     string
+		index int
+	}
+	candidates := make([]candidate, 0, len(items))
 	for i, item := range items {
 		s := sanitizeExtractionText(item)
 		if s == "" {
 			continue
 		}
-		s, cut := capRunes(s, maxItemRunes)
+		if keep != nil && !keep(s) {
+			*warnings = append(*warnings, fmt.Sprintf("%s[%d] dropped: invalid entry", name, i))
+			continue
+		}
+		candidates = append(candidates, candidate{s: s, index: i})
+	}
+	if len(candidates) > maxItems {
+		*warnings = append(*warnings, fmt.Sprintf("%s truncated from %d to %d items", name, len(candidates), maxItems))
+		candidates = candidates[:maxItems]
+	}
+	out := make([]string, 0, len(candidates))
+	for _, c := range candidates {
+		s, cut := capRunes(c.s, maxItemRunes)
 		if cut {
-			*warnings = append(*warnings, fmt.Sprintf("%s[%d] truncated to %d characters", name, i, maxItemRunes))
+			*warnings = append(*warnings, fmt.Sprintf("%s[%d] truncated to %d characters", name, c.index, maxItemRunes))
 		}
 		out = append(out, s)
 	}
@@ -565,6 +887,8 @@ func sanitizeExtractionText(s string) string {
 			b.WriteRune(r)
 		case r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f):
 			// Drop control characters (C0, DEL and C1).
+		case unicode.Is(unicode.Cf, r):
+			// Drop Unicode format characters (bidi controls, zero-width).
 		default:
 			b.WriteRune(r)
 		}
@@ -576,5 +900,5 @@ func capRunes(s string, max int) (string, bool) {
 	if max <= 0 || utf8.RuneCountInString(s) <= max {
 		return s, false
 	}
-	return string([]rune(s)[:max]), true
+	return strings.TrimSpace(string([]rune(s)[:max])), true
 }
