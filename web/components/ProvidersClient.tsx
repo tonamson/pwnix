@@ -1,155 +1,993 @@
 'use client';
 
-import {useCallback, useEffect, useState} from 'react';
-import {useTranslations} from 'next-intl';
-import {apiFetch} from '@/lib/api';
+import {useCallback, useEffect, useId, useState} from 'react';
+import {useLocale, useTranslations} from 'next-intl';
+import {
+  ApiError,
+  createProvider,
+  deleteProvider,
+  listProviders,
+  testProvider,
+  updateProvider,
+} from '@/lib/api';
+import {formatDateTimeLocal, formatTokens, statusTone} from '@/lib/format';
 import {useToken} from '@/lib/token';
+import type {
+  ProviderInput,
+  ProviderProfile,
+  ProviderProtocol,
+  ProviderUsage,
+} from '@/lib/types';
+import {
+  Badge,
+  Button,
+  Card,
+  CardContent,
+  CardHeader,
+  CardTitle,
+  ConfirmDialog,
+  EmptyState,
+  ErrorState,
+  Input,
+  Modal,
+  Select,
+  Skeleton,
+  Textarea,
+  useToast,
+} from '@/components/ui';
 
-type Provider = {
-  id: string;
+const PROTOCOLS: ProviderProtocol[] = [
+  'anthropic_messages',
+  'openai_responses',
+  'openai_chat',
+];
+
+const AUTH_STYLES = ['x_api_key', 'bearer', 'custom'] as const;
+type AuthStyle = (typeof AUTH_STYLES)[number];
+
+const HEADER_NAME_RE = /^[A-Za-z0-9!#$%&'*+.^_`|~-]+$/;
+
+type HeaderRow = {
+  key: string;
+  value: string;
+};
+
+type ProviderFormValues = {
   name: string;
   protocol: string;
   base_url: string;
+  auth_style: string;
+  auth_header_name: string;
+  api_key: string;
   default_model: string;
-  api_key_set: boolean;
-  api_key_masked: string;
+  modelsText: string;
+  headers: HeaderRow[];
 };
 
-const EMPTY_FORM = {name: '', protocol: 'anthropic_messages', base_url: '', api_key: '', default_model: ''};
+type FieldErrors = Partial<
+  Record<'name' | 'protocol' | 'base_url' | 'auth_style' | 'auth_header_name' | 'headers', string>
+>;
+
+type TestResult = {
+  ok: boolean;
+  message?: string;
+  usage?: ProviderUsage;
+};
+
+function errorMessage(err: unknown): string {
+  if (err instanceof ApiError) {
+    return err.code ? `${err.message} (${err.code})` : err.message;
+  }
+  if (err instanceof Error) return err.message;
+  return String(err);
+}
+
+function defaultAuthStyle(protocol: string): AuthStyle {
+  return protocol === 'anthropic_messages' ? 'x_api_key' : 'bearer';
+}
+
+function normalizeAuthStyle(provider: ProviderProfile): string {
+  if ((AUTH_STYLES as readonly string[]).includes(provider.auth_style)) {
+    return provider.auth_style;
+  }
+  return defaultAuthStyle(provider.protocol);
+}
+
+function isValidHttpUrl(value: string): boolean {
+  try {
+    const url = new URL(value);
+    return (url.protocol === 'http:' || url.protocol === 'https:') && url.hostname !== '';
+  } catch {
+    return false;
+  }
+}
+
+function parseModels(value: string): string[] {
+  const seen = new Set<string>();
+  const models: string[] = [];
+  for (const part of value.split(/[,\n]/)) {
+    const model = part.trim();
+    if (model === '' || seen.has(model)) continue;
+    seen.add(model);
+    models.push(model);
+  }
+  return models;
+}
+
+function emptyForm(): ProviderFormValues {
+  return {
+    name: '',
+    protocol: 'anthropic_messages',
+    base_url: '',
+    auth_style: 'x_api_key',
+    auth_header_name: '',
+    api_key: '',
+    default_model: '',
+    modelsText: '',
+    headers: [],
+  };
+}
+
+function providerToForm(provider: ProviderProfile): ProviderFormValues {
+  return {
+    name: provider.name,
+    protocol: PROTOCOLS.includes(provider.protocol as ProviderProtocol)
+      ? provider.protocol
+      : 'anthropic_messages',
+    base_url: provider.base_url,
+    auth_style: normalizeAuthStyle(provider),
+    auth_header_name: provider.auth_header_name ?? '',
+    api_key: '',
+    default_model: provider.default_model ?? '',
+    modelsText: Array.isArray(provider.models) ? provider.models.join(', ') : '',
+    headers: [],
+  };
+}
+
+type ProviderFormModalProps = {
+  open: boolean;
+  mode: 'create' | 'edit';
+  initial?: ProviderProfile | null;
+  submitting?: boolean;
+  serverError?: string;
+  onClose: () => void;
+  onSubmit: (input: ProviderInput) => void;
+};
+
+function ProviderFormModal({
+  open,
+  mode,
+  initial = null,
+  submitting = false,
+  serverError = '',
+  onClose,
+  onSubmit,
+}: ProviderFormModalProps) {
+  const t = useTranslations('Providers');
+  const baseId = useId();
+  const formId = `${baseId}-form`;
+  const [form, setForm] = useState<ProviderFormValues>(emptyForm);
+  const [errors, setErrors] = useState<FieldErrors>({});
+
+  useEffect(() => {
+    if (!open) {
+      // Never keep a typed API key around after the modal closes.
+      setForm(emptyForm());
+      setErrors({});
+      return;
+    }
+    setForm(mode === 'edit' && initial ? providerToForm(initial) : emptyForm());
+    setErrors({});
+  }, [open, mode, initial]);
+
+  function updateField(
+    field: Exclude<keyof ProviderFormValues, 'headers'>,
+    value: string,
+  ) {
+    setForm((current) => ({...current, [field]: value}));
+    setErrors((current) => {
+      if (field === 'name' || field === 'protocol' || field === 'base_url') {
+        if (!current[field]) return current;
+        const next = {...current};
+        delete next[field];
+        return next;
+      }
+      if (field === 'auth_style' || field === 'auth_header_name') {
+        if (!current.auth_style && !current.auth_header_name) return current;
+        const next = {...current};
+        delete next.auth_style;
+        delete next.auth_header_name;
+        return next;
+      }
+      return current;
+    });
+  }
+
+  function changeProtocol(nextProtocol: string) {
+    setForm((current) => {
+      const previousDefault = defaultAuthStyle(current.protocol);
+      const nextDefault = defaultAuthStyle(nextProtocol);
+      return {
+        ...current,
+        protocol: nextProtocol,
+        auth_style: current.auth_style === previousDefault ? nextDefault : current.auth_style,
+      };
+    });
+    setErrors((current) => {
+      if (!current.protocol) return current;
+      const next = {...current};
+      delete next.protocol;
+      return next;
+    });
+  }
+
+  function updateHeader(index: number, field: keyof HeaderRow, value: string) {
+    setForm((current) => ({
+      ...current,
+      headers: current.headers.map((row, rowIndex) =>
+        rowIndex === index ? {...row, [field]: value} : row,
+      ),
+    }));
+    setErrors((current) => {
+      if (!current.headers) return current;
+      const next = {...current};
+      delete next.headers;
+      return next;
+    });
+  }
+
+  function addHeader() {
+    setForm((current) => ({...current, headers: [...current.headers, {key: '', value: ''}]}));
+  }
+
+  function removeHeader(index: number) {
+    setForm((current) => ({
+      ...current,
+      headers: current.headers.filter((_, rowIndex) => rowIndex !== index),
+    }));
+  }
+
+  function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const nextErrors: FieldErrors = {};
+
+    const name = form.name.trim();
+    const baseUrl = form.base_url.trim();
+    const authHeaderName = form.auth_header_name.trim();
+
+    if (name === '') nextErrors.name = t('nameRequired');
+    if (!PROTOCOLS.includes(form.protocol as ProviderProtocol)) {
+      nextErrors.protocol = t('protocolInvalid');
+    }
+    if (!isValidHttpUrl(baseUrl)) nextErrors.base_url = t('baseUrlInvalid');
+    if (!(AUTH_STYLES as readonly string[]).includes(form.auth_style)) {
+      nextErrors.auth_style = t('authStyleInvalid');
+    }
+    if (form.auth_style === 'custom' && authHeaderName === '') {
+      nextErrors.auth_header_name = t('authHeaderNameRequired');
+    }
+
+    const extraHeaders: Record<string, string> = {};
+    const seenKeys = new Set<string>();
+    let headerError = '';
+    for (const row of form.headers) {
+      const key = row.key.trim();
+      const value = row.value;
+      if (key === '' && value === '') continue;
+      if (key === '') {
+        headerError = t('headerKeyRequired');
+        break;
+      }
+      if (!HEADER_NAME_RE.test(key)) {
+        headerError = t('headerInvalid');
+        break;
+      }
+      const lowerKey = key.toLowerCase();
+      if (seenKeys.has(lowerKey)) {
+        headerError = t('headerDuplicate');
+        break;
+      }
+      seenKeys.add(lowerKey);
+      extraHeaders[key] = value;
+    }
+    if (headerError) nextErrors.headers = headerError;
+
+    setErrors(nextErrors);
+    if (Object.keys(nextErrors).length > 0) return;
+
+    const input: ProviderInput = {
+      name,
+      protocol: form.protocol,
+      base_url: baseUrl,
+      auth_style: form.auth_style,
+      auth_header_name: form.auth_style === 'custom' ? authHeaderName : '',
+      default_model: form.default_model.trim(),
+      models: parseModels(form.modelsText),
+    };
+    const apiKey = form.api_key.trim();
+    // API key is write-only: on edit, blank means "keep the existing key", so
+    // the field is omitted entirely rather than sent as an empty value.
+    if (apiKey !== '') input.api_key = apiKey;
+    // Extra headers are write-only too. On edit, omitted rows leave the stored
+    // header set untouched; on create an entry replaces/adds to nothing.
+    if (Object.keys(extraHeaders).length > 0) input.extra_headers = extraHeaders;
+    if (mode === 'create' && form.auth_style !== 'custom') {
+      input.auth_header_name = '';
+    }
+    onSubmit(input);
+  }
+
+  function fieldError(id: string, message?: string) {
+    if (!message) return null;
+    return (
+      <p id={id} className="text-xs text-danger">
+        {message}
+      </p>
+    );
+  }
+
+  const existingHeaders =
+    mode === 'edit' && initial && initial.extra_header_names.length > 0
+      ? initial.extra_header_names.join(', ')
+      : '';
+
+  const protocolLabels: Record<string, string> = {
+    anthropic_messages: t('protocolAnthropic'),
+    openai_responses: t('protocolOpenAIResponses'),
+    openai_chat: t('protocolOpenAIChat'),
+  };
+
+  const authStyleLabels: Record<string, string> = {
+    x_api_key: t('authStyleXApiKey'),
+    bearer: t('authStyleBearer'),
+    custom: t('authStyleCustom'),
+  };
+
+  return (
+    <Modal
+      open={open}
+      onClose={submitting ? () => undefined : onClose}
+      title={mode === 'create' ? t('createTitle') : t('editTitle')}
+      closeLabel={t('close')}
+      size="lg"
+      footer={
+        <>
+          <Button variant="secondary" onClick={onClose} disabled={submitting}>
+            {t('cancel')}
+          </Button>
+          <Button type="submit" form={formId} loading={submitting}>
+            {mode === 'create' ? t('create') : t('save')}
+          </Button>
+        </>
+      }
+    >
+      <form id={formId} onSubmit={handleSubmit} noValidate className="space-y-3">
+        {serverError ? (
+          <div
+            role="alert"
+            className="rounded-card border border-danger/40 bg-danger/10 px-3 py-2 text-sm text-danger"
+          >
+            {serverError}
+          </div>
+        ) : null}
+
+        <div className="space-y-1">
+          <label htmlFor={`${baseId}-name`} className="text-xs font-medium text-muted">
+            {t('name')}
+          </label>
+          <Input
+            id={`${baseId}-name`}
+            value={form.name}
+            onChange={(event) => updateField('name', event.target.value)}
+            aria-invalid={errors.name ? true : undefined}
+            aria-describedby={errors.name ? `${baseId}-name-error` : undefined}
+            autoFocus
+          />
+          {fieldError(`${baseId}-name-error`, errors.name)}
+        </div>
+
+        <div className="grid gap-3 sm:grid-cols-2">
+          <div className="space-y-1">
+            <label htmlFor={`${baseId}-protocol`} className="text-xs font-medium text-muted">
+              {t('protocol')}
+            </label>
+            <Select
+              id={`${baseId}-protocol`}
+              value={form.protocol}
+              onChange={(event) => changeProtocol(event.target.value)}
+              aria-invalid={errors.protocol ? true : undefined}
+              aria-describedby={errors.protocol ? `${baseId}-protocol-error` : undefined}
+            >
+              {PROTOCOLS.map((protocol) => (
+                <option key={protocol} value={protocol}>
+                  {protocolLabels[protocol]}
+                </option>
+              ))}
+            </Select>
+            {fieldError(`${baseId}-protocol-error`, errors.protocol)}
+          </div>
+          <div className="space-y-1">
+            <label htmlFor={`${baseId}-base-url`} className="text-xs font-medium text-muted">
+              {t('baseURL')}
+            </label>
+            <Input
+              id={`${baseId}-base-url`}
+              value={form.base_url}
+              onChange={(event) => updateField('base_url', event.target.value)}
+              placeholder="https://api.anthropic.com/v1"
+              aria-invalid={errors.base_url ? true : undefined}
+              aria-describedby={errors.base_url ? `${baseId}-base-url-error` : undefined}
+            />
+            {fieldError(`${baseId}-base-url-error`, errors.base_url)}
+          </div>
+        </div>
+
+        <div className="grid gap-3 sm:grid-cols-2">
+          <div className="space-y-1">
+            <label htmlFor={`${baseId}-auth-style`} className="text-xs font-medium text-muted">
+              {t('authStyle')}
+            </label>
+            <Select
+              id={`${baseId}-auth-style`}
+              value={form.auth_style}
+              onChange={(event) => updateField('auth_style', event.target.value)}
+              aria-invalid={errors.auth_style ? true : undefined}
+              aria-describedby={errors.auth_style ? `${baseId}-auth-style-error` : undefined}
+            >
+              {AUTH_STYLES.map((style) => (
+                <option key={style} value={style}>
+                  {authStyleLabels[style]}
+                </option>
+              ))}
+            </Select>
+            {fieldError(`${baseId}-auth-style-error`, errors.auth_style)}
+          </div>
+          {form.auth_style === 'custom' ? (
+            <div className="space-y-1">
+              <label htmlFor={`${baseId}-auth-header`} className="text-xs font-medium text-muted">
+                {t('authHeaderName')}
+              </label>
+              <Input
+                id={`${baseId}-auth-header`}
+                value={form.auth_header_name}
+                onChange={(event) => updateField('auth_header_name', event.target.value)}
+                placeholder="X-API-Key"
+                aria-invalid={errors.auth_header_name ? true : undefined}
+                aria-describedby={
+                  errors.auth_header_name ? `${baseId}-auth-header-error` : undefined
+                }
+              />
+              {fieldError(`${baseId}-auth-header-error`, errors.auth_header_name)}
+            </div>
+          ) : null}
+        </div>
+
+        <div className="space-y-1">
+          <label htmlFor={`${baseId}-api-key`} className="text-xs font-medium text-muted">
+            {t('apiKey')}
+          </label>
+          <Input
+            id={`${baseId}-api-key`}
+            type="password"
+            autoComplete="off"
+            value={form.api_key}
+            onChange={(event) => updateField('api_key', event.target.value)}
+            placeholder={mode === 'edit' ? t('apiKeyPlaceholderEdit') : t('apiKeyPlaceholderCreate')}
+            aria-describedby={`${baseId}-api-key-hint`}
+          />
+          <p id={`${baseId}-api-key-hint`} className="text-xs text-muted">
+            {mode === 'edit' ? t('apiKeyHintEdit') : t('apiKeyHintCreate')}
+          </p>
+        </div>
+
+        <div className="grid gap-3 sm:grid-cols-2">
+          <div className="space-y-1">
+            <label htmlFor={`${baseId}-default-model`} className="text-xs font-medium text-muted">
+              {t('defaultModel')}
+            </label>
+            <Input
+              id={`${baseId}-default-model`}
+              value={form.default_model}
+              onChange={(event) => updateField('default_model', event.target.value)}
+              placeholder="claude-sonnet-4-20250514"
+            />
+          </div>
+          <div className="space-y-1">
+            <label htmlFor={`${baseId}-models`} className="text-xs font-medium text-muted">
+              {t('models')}
+            </label>
+            <Textarea
+              id={`${baseId}-models`}
+              value={form.modelsText}
+              onChange={(event) => updateField('modelsText', event.target.value)}
+              rows={2}
+              placeholder={t('modelsPlaceholder')}
+              aria-describedby={`${baseId}-models-hint`}
+              className="min-h-16"
+            />
+            <p id={`${baseId}-models-hint`} className="text-xs text-muted">
+              {t('modelsHint')}
+            </p>
+          </div>
+        </div>
+
+        <fieldset className="space-y-2 rounded-card border border-border p-3">
+          <legend className="px-1 text-xs font-medium text-muted">{t('extraHeaders')}</legend>
+          <p className="text-xs text-muted">{t('extraHeadersHint')}</p>
+          {mode === 'edit' && existingHeaders ? (
+            <p className="break-words text-xs text-muted">
+              {t('extraHeadersExisting', {names: existingHeaders})}
+            </p>
+          ) : null}
+          {form.headers.map((row, index) => (
+            <div key={index} className="grid gap-2 sm:grid-cols-[1fr_1fr_auto]">
+              <Input
+                value={row.key}
+                onChange={(event) => updateHeader(index, 'key', event.target.value)}
+                placeholder={t('headerKey')}
+                aria-label={`${t('headerKey')} ${index + 1}`}
+              />
+              <Input
+                value={row.value}
+                onChange={(event) => updateHeader(index, 'value', event.target.value)}
+                placeholder={t('headerValue')}
+                aria-label={`${t('headerValue')} ${index + 1}`}
+                type="password"
+                autoComplete="off"
+              />
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => removeHeader(index)}
+                aria-label={`${t('removeHeader')} ${index + 1}`}
+              >
+                {t('removeHeader')}
+              </Button>
+            </div>
+          ))}
+          {fieldError(`${baseId}-headers-error`, errors.headers)}
+          <div>
+            <Button variant="secondary" size="sm" onClick={addHeader}>
+              {t('addHeader')}
+            </Button>
+          </div>
+        </fieldset>
+      </form>
+    </Modal>
+  );
+}
 
 export default function ProvidersClient() {
   const t = useTranslations('Providers');
+  const locale = useLocale();
+  const {toast} = useToast();
   const {token, ready} = useToken();
-  const [providers, setProviders] = useState<Provider[]>([]);
-  const [error, setError] = useState('');
-  const [notice, setNotice] = useState('');
-  const [loading, setLoading] = useState(false);
-  const [form, setForm] = useState(EMPTY_FORM);
 
-  const refresh = useCallback(async () => {
-    if (!token) {
-      setProviders([]);
-      return;
-    }
-    setLoading(true);
-    try {
-      const body = await apiFetch<{data: Provider[]}>('/api/v1/providers');
-      setProviders(body.data ?? []);
-      setError('');
-    } catch (err) {
-      setError((err as Error).message);
-    } finally {
-      setLoading(false);
-    }
-  }, [token]);
+  const [providers, setProviders] = useState<ProviderProfile[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  const [retryTick, setRetryTick] = useState(0);
+
+  const [createOpen, setCreateOpen] = useState(false);
+  const [creating, setCreating] = useState(false);
+  const [createError, setCreateError] = useState('');
+
+  const [editTarget, setEditTarget] = useState<ProviderProfile | null>(null);
+  const [savingEdit, setSavingEdit] = useState(false);
+  const [editError, setEditError] = useState('');
+
+  const [deleteTarget, setDeleteTarget] = useState<ProviderProfile | null>(null);
+  const [deleting, setDeleting] = useState(false);
+
+  const [testingId, setTestingId] = useState<string | null>(null);
+  const [testResults, setTestResults] = useState<Record<string, TestResult>>({});
+
+  const loadList = useCallback(
+    async (signal?: AbortSignal) => {
+      if (!token) {
+        setProviders([]);
+        setLoading(false);
+        setError('');
+        return;
+      }
+      setLoading(true);
+      try {
+        const list = await listProviders({signal});
+        if (signal?.aborted) return;
+        setProviders(list);
+        setError('');
+      } catch (err) {
+        if (signal?.aborted) return;
+        setError(errorMessage(err));
+      } finally {
+        if (!signal?.aborted) setLoading(false);
+      }
+    },
+    [token],
+  );
 
   useEffect(() => {
     if (!ready) return;
-    void refresh();
-  }, [ready, refresh]);
+    const controller = new AbortController();
+    void loadList(controller.signal);
+    return () => controller.abort();
+  }, [ready, loadList, retryTick]);
 
-  async function createProvider(event: React.FormEvent) {
-    event.preventDefault();
+  const statusLabels: Record<string, string> = {
+    active: t('statusActive'),
+  };
+  const statusText = (status: string) => statusLabels[status] ?? status;
+
+  function usageSummary(usage: ProviderUsage): string {
+    const base = t('testUsage', {
+      input: formatTokens(usage.input_tokens, locale),
+      output: formatTokens(usage.output_tokens, locale),
+      total: formatTokens(usage.total_tokens, locale),
+    });
+    return usage.estimated ? `${base} · ${t('estimated')}` : base;
+  }
+
+  async function handleCreate(input: ProviderInput) {
+    setCreating(true);
+    setCreateError('');
     try {
-      await apiFetch('/api/v1/providers', {method: 'POST', body: JSON.stringify(form)});
-      setForm({...EMPTY_FORM, protocol: form.protocol});
-      setError('');
-      setNotice(t('created'));
-      await refresh();
+      await createProvider(input);
+      setCreateOpen(false);
+      toast({title: t('created'), tone: 'success'});
+      await loadList();
     } catch (err) {
-      setNotice('');
-      setError((err as Error).message);
+      setCreateError(errorMessage(err));
+    } finally {
+      setCreating(false);
     }
   }
 
-  async function testProvider(id: string) {
+  async function handleEdit(input: ProviderInput) {
+    if (!editTarget) return;
+    setSavingEdit(true);
+    setEditError('');
     try {
-      await apiFetch(`/api/v1/providers/${encodeURIComponent(id)}/test`, {method: 'POST'});
-      setError('');
-      setNotice(t('testOk'));
+      await updateProvider(editTarget.id, input);
+      setEditTarget(null);
+      toast({title: t('saved'), tone: 'success'});
+      await loadList();
     } catch (err) {
-      setNotice('');
-      setError((err as Error).message);
+      setEditError(errorMessage(err));
+    } finally {
+      setSavingEdit(false);
     }
   }
 
-  async function deleteProvider(id: string) {
+  async function handleTest(provider: ProviderProfile) {
+    setTestingId(provider.id);
     try {
-      await apiFetch(`/api/v1/providers/${encodeURIComponent(id)}`, {method: 'DELETE'});
-      setNotice('');
-      await refresh();
+      const response = await testProvider(provider.id);
+      const usage = response?.usage;
+      setTestResults((current) => ({
+        ...current,
+        [provider.id]: {ok: true, usage},
+      }));
+      toast({
+        title: t('testOk'),
+        description: usage ? usageSummary(usage) : undefined,
+        tone: 'success',
+      });
     } catch (err) {
-      setNotice('');
-      setError((err as Error).message);
+      const message = errorMessage(err);
+      setTestResults((current) => ({
+        ...current,
+        [provider.id]: {ok: false, message},
+      }));
+      toast({title: t('testError'), description: message, tone: 'danger'});
+    } finally {
+      setTestingId((current) => (current === provider.id ? null : current));
     }
+  }
+
+  async function confirmDelete() {
+    if (!deleteTarget) return;
+    setDeleting(true);
+    try {
+      await deleteProvider(deleteTarget.id);
+      const deletedId = deleteTarget.id;
+      setDeleteTarget(null);
+      setTestResults((current) => {
+        const next = {...current};
+        delete next[deletedId];
+        return next;
+      });
+      toast({title: t('deleted'), tone: 'success'});
+      await loadList();
+    } catch (err) {
+      setDeleteTarget(null);
+      toast({title: t('deleteError'), description: errorMessage(err), tone: 'danger'});
+    } finally {
+      setDeleting(false);
+    }
+  }
+
+  const header = (
+    <header className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+      <div className="space-y-1">
+        <h1 className="text-2xl font-semibold tracking-tight text-text">{t('title')}</h1>
+        <p className="text-sm text-muted">{t('subtitle')}</p>
+      </div>
+      <div className="flex shrink-0 items-center gap-2">
+        <Button
+          variant="secondary"
+          onClick={() => setRetryTick((value) => value + 1)}
+          disabled={!token || loading}
+        >
+          {t('refresh')}
+        </Button>
+        <Button
+          onClick={() => {
+            setCreateError('');
+            setCreateOpen(true);
+          }}
+          disabled={!token}
+        >
+          {t('newProvider')}
+        </Button>
+      </div>
+    </header>
+  );
+
+  if (!ready) {
+    return (
+      <div className="space-y-6" aria-busy="true">
+        <p role="status" className="sr-only">
+          {t('loading')}
+        </p>
+        {header}
+        <div className="grid gap-4 lg:grid-cols-2">
+          <Skeleton className="h-48" />
+          <Skeleton className="h-48" />
+        </div>
+      </div>
+    );
+  }
+
+  if (!token) {
+    return (
+      <div className="space-y-6">
+        {header}
+        <EmptyState title={t('tokenRequiredTitle')} description={t('tokenRequired')} />
+      </div>
+    );
   }
 
   return (
-    <div style={{maxWidth: 900, margin: '0 auto', padding: 24}}>
-      <header style={{display: 'flex', justifyContent: 'space-between', alignItems: 'center'}}>
-        <h1>{t('title')}</h1>
-      </header>
+    <div className="space-y-6">
+      {header}
 
-      {error && (
-        <p role="alert" style={{color: '#ff9c9c'}}>
-          {error}
-        </p>
-      )}
-      {notice && (
-        <p role="status" style={{color: '#9fe3a8'}}>
-          {notice}
-        </p>
-      )}
-      {loading && <p>{t('loading')}</p>}
-
-      <form onSubmit={createProvider} style={{display: 'grid', gap: 8, marginBottom: 24}}>
-        <input value={form.name} onChange={(e) => setForm({...form, name: e.target.value})} placeholder={t('name')} required />
-        <select value={form.protocol} onChange={(e) => setForm({...form, protocol: e.target.value})}>
-          <option value="anthropic_messages">anthropic_messages (Claude)</option>
-          <option value="openai_responses">openai_responses (Codex wire)</option>
-          <option value="openai_chat">openai_chat (OpenAI-compatible)</option>
-        </select>
-        <input value={form.base_url} onChange={(e) => setForm({...form, base_url: e.target.value})} placeholder={`${t('baseURL')} (https://api.anthropic.com/v1)`} required />
-        <input type="password" value={form.api_key} onChange={(e) => setForm({...form, api_key: e.target.value})} placeholder={t('apiKey')} />
-        <input value={form.default_model} onChange={(e) => setForm({...form, default_model: e.target.value})} placeholder={t('defaultModel')} />
-        <button type="submit" disabled={!token}>
-          {t('create')}
-        </button>
-      </form>
-
-      {providers.length === 0 ? (
-        <p>{t('empty')}</p>
+      {error ? (
+        <ErrorState
+          title={t('loadError')}
+          message={error}
+          onRetry={() => setRetryTick((value) => value + 1)}
+          retryLabel={t('retry')}
+        />
+      ) : loading && providers.length === 0 ? (
+        <div className="grid gap-4 lg:grid-cols-2" aria-busy="true">
+          <p role="status" className="sr-only">
+            {t('loading')}
+          </p>
+          <Skeleton className="h-48" />
+          <Skeleton className="h-48" />
+          <Skeleton className="h-48" />
+          <Skeleton className="h-48" />
+        </div>
+      ) : providers.length === 0 ? (
+        <EmptyState
+          title={t('empty')}
+          description={t('emptyHint')}
+          action={
+            <Button
+              onClick={() => {
+                setCreateError('');
+                setCreateOpen(true);
+              }}
+            >
+              {t('newProvider')}
+            </Button>
+          }
+        />
       ) : (
-        <table style={{width: '100%', borderCollapse: 'collapse'}}>
-          <thead>
-            <tr>
-              <th align="left">{t('name')}</th>
-              <th align="left">{t('protocol')}</th>
-              <th align="left">{t('baseURL')}</th>
-              <th align="left">{t('apiKey')}</th>
-              <th />
-            </tr>
-          </thead>
-          <tbody>
-            {providers.map((p) => (
-              <tr key={p.id}>
-                <td>{p.name}</td>
-                <td>{p.protocol}</td>
-                <td>{p.base_url}</td>
-                <td>{p.api_key_set ? p.api_key_masked : '-'}</td>
-                <td>
-                  <button type="button" onClick={() => testProvider(p.id)}>
-                    {t('test')}
-                  </button>{' '}
-                  <button type="button" onClick={() => deleteProvider(p.id)}>
-                    {t('delete')}
-                  </button>
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
+        <section aria-label={t('listLabel')} className="grid gap-4 lg:grid-cols-2">
+          {providers.map((provider) => {
+            const testing = testingId === provider.id;
+            const result = testResults[provider.id];
+            const extraHeaders = Array.isArray(provider.extra_header_names)
+              ? provider.extra_header_names
+              : [];
+            const models = Array.isArray(provider.models) ? provider.models : [];
+            return (
+              <Card key={provider.id} className="flex flex-col">
+                <CardHeader>
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <CardTitle className="break-words">{provider.name}</CardTitle>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <Badge tone="info">{provider.protocol}</Badge>
+                      <Badge tone={statusTone(provider.status)}>
+                        {statusText(provider.status)}
+                      </Badge>
+                    </div>
+                  </div>
+                  <div className="break-all font-mono text-xs text-muted">{provider.id}</div>
+                </CardHeader>
+                <CardContent className="flex flex-1 flex-col gap-4">
+                  <dl className="grid grid-cols-1 gap-x-4 gap-y-2 sm:grid-cols-2">
+                    <div className="min-w-0 sm:col-span-2">
+                      <dt className="text-xs font-medium text-muted">{t('baseURL')}</dt>
+                      <dd className="break-all font-mono text-xs text-text">{provider.base_url}</dd>
+                    </div>
+                    <div className="min-w-0">
+                      <dt className="text-xs font-medium text-muted">{t('defaultModel')}</dt>
+                      <dd className="break-words text-sm text-text">
+                        {provider.default_model || '—'}
+                      </dd>
+                    </div>
+                    <div className="min-w-0">
+                      <dt className="text-xs font-medium text-muted">{t('apiKey')}</dt>
+                      <dd className="break-words font-mono text-xs text-text">
+                        {provider.api_key_set ? provider.api_key_masked : t('keyNotSet')}
+                      </dd>
+                    </div>
+                    <div className="min-w-0">
+                      <dt className="text-xs font-medium text-muted">{t('authStyle')}</dt>
+                      <dd className="break-words text-sm text-text">
+                        {provider.auth_style || '—'}
+                        {provider.auth_style === 'custom' && provider.auth_header_name
+                          ? ` (${provider.auth_header_name})`
+                          : ''}
+                      </dd>
+                    </div>
+                    <div className="min-w-0">
+                      <dt className="text-xs font-medium text-muted">{t('updatedAt')}</dt>
+                      <dd className="text-sm text-text">
+                        {formatDateTimeLocal(provider.updated_at, locale)}
+                      </dd>
+                    </div>
+                    <div className="min-w-0 sm:col-span-2">
+                      <dt className="text-xs font-medium text-muted">{t('models')}</dt>
+                      <dd className="mt-1 flex flex-wrap gap-1.5">
+                        {models.length === 0 ? (
+                          <span className="text-sm text-muted">{t('none')}</span>
+                        ) : (
+                          models.map((model) => (
+                            <Badge key={model} tone="neutral" className="font-mono">
+                              {model}
+                            </Badge>
+                          ))
+                        )}
+                      </dd>
+                    </div>
+                    <div className="min-w-0 sm:col-span-2">
+                      <dt className="text-xs font-medium text-muted">{t('extraHeaders')}</dt>
+                      <dd className="mt-1 flex flex-wrap gap-1.5">
+                        {extraHeaders.length === 0 ? (
+                          <span className="text-sm text-muted">{t('none')}</span>
+                        ) : (
+                          extraHeaders.map((name) => (
+                            <Badge key={name} tone="neutral" className="font-mono">
+                              {name}
+                            </Badge>
+                          ))
+                        )}
+                      </dd>
+                    </div>
+                  </dl>
+
+                  {result ? (
+                    <div
+                      role={result.ok ? 'status' : 'alert'}
+                      className={
+                        result.ok
+                          ? 'rounded-card border border-success/40 bg-success/10 px-3 py-2 text-xs text-success'
+                          : 'rounded-card border border-danger/40 bg-danger/10 px-3 py-2 text-xs text-danger'
+                      }
+                    >
+                      <div className="font-semibold">
+                        {result.ok ? t('testOk') : t('testError')}
+                      </div>
+                      <div className="mt-0.5 break-words">
+                        {result.ok
+                          ? result.usage
+                            ? usageSummary(result.usage)
+                            : ''
+                          : result.message}
+                      </div>
+                    </div>
+                  ) : null}
+
+                  <div className="mt-auto flex flex-wrap items-center justify-end gap-1.5 border-t border-border pt-3">
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      onClick={() => {
+                        void handleTest(provider);
+                      }}
+                      loading={testing}
+                      disabled={testingId !== null && !testing}
+                    >
+                      {testing ? t('testing') : t('test')}
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => {
+                        setEditError('');
+                        setEditTarget(provider);
+                      }}
+                      disabled={testing}
+                    >
+                      {t('edit')}
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      className="text-danger hover:bg-danger/10"
+                      onClick={() => setDeleteTarget(provider)}
+                      disabled={testing}
+                    >
+                      {t('delete')}
+                    </Button>
+                  </div>
+                </CardContent>
+              </Card>
+            );
+          })}
+        </section>
       )}
+
+      <ProviderFormModal
+        open={createOpen}
+        mode="create"
+        submitting={creating}
+        serverError={createError}
+        onClose={() => {
+          if (creating) return;
+          setCreateOpen(false);
+          setCreateError('');
+        }}
+        onSubmit={(input) => {
+          void handleCreate(input);
+        }}
+      />
+
+      <ProviderFormModal
+        open={editTarget !== null}
+        mode="edit"
+        initial={editTarget}
+        submitting={savingEdit}
+        serverError={editError}
+        onClose={() => {
+          if (savingEdit) return;
+          setEditTarget(null);
+          setEditError('');
+        }}
+        onSubmit={(input) => {
+          void handleEdit(input);
+        }}
+      />
+
+      <ConfirmDialog
+        open={deleteTarget !== null}
+        title={t('deleteConfirmTitle')}
+        description={
+          deleteTarget
+            ? t('confirmDelete', {name: deleteTarget.name})
+            : t('confirmDeleteGeneric')
+        }
+        confirmLabel={t('delete')}
+        cancelLabel={t('cancel')}
+        loading={deleting}
+        onConfirm={() => {
+          void confirmDelete();
+        }}
+        onCancel={() => setDeleteTarget(null)}
+      />
     </div>
   );
 }
