@@ -393,6 +393,8 @@ DAG parallel ordering + resource locks; per-node approval/step-up/caps; crash re
   Exit: full CI suite xanh trong Docker; runbook vận hành; backup/restore test; zero known critical security finding.
 - **U7 — Trajectory Capture, Knowledge Lake & Teacher–Student Dataset** (xem addendum `2026-12-17-rt-research-training-knowledge-addendum.md`): capture toàn bộ LLM execution + reasoning visible; knowledge lake provenance/license/FTS5; reward labels từ verification/cleanup/grounding/scope; export SFT/DPO/RL/raw JSONL.gz; `rlenv` reset/step/reward cho lab; teacher DeepSeek V4.1 Flash 1214 → student open-weight SFT→DPO→RL; redaction/encryption/opt-in.
   Exit: full trajectory capture + dataset export + rlenv tests pass; no secrets in dataset; teacher lab run captured; training/eval docs + metrics.
+- **U8 — Telegram Notifications & Gadget-Chain Composition** (xem addendum `2026-12-17-rt-research-telegram-notifications-chaining-addendum.md`): Telegram bot channel lưu token mã hoá trong DB + chat IDs + severity filter, thông báo async khi phát hiện finding (low→critical)/verified/chain; AI/playbook luôn cân nhắc kết hợp lỗi nhỏ thành gadget/exploit chain có kiểm chứng end-to-end, nâng severity theo impact thực tế; UI Settings→Notifications + hiển thị chain trong report/run; audit/redaction.
+  Exit: fake Telegram e2e tests + real test message; finding/chain notifications dedupe/retry/redaction pass; chain verified chỉ khi replay clean-state; EN/VI parity + build.
 
 ## 11. Rủi ro & giảm thiểu
 
