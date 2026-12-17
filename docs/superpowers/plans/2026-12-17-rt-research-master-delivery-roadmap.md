@@ -38,7 +38,8 @@ Vai trò: Bản đồ điều phối toàn bộ công việc còn lại. Mỗi m
 
 ### 2. M2b — CVE Research pack
 - Spec: base spec §6.6; tool inventory §8.
-- Plan cần viết trước khi thực thi (`docs/superpowers/plans/YYYY-MM-DD-rt-research-m2b-cve-research.md`).
+- Plan: `docs/superpowers/plans/2026-12-17-rt-research-m2b-cve-research.md` (8 task; đã viết, chờ thực thi sau UI redesign).
+- Lưu ý migration: M2b dùng `00005_m2b_intel.sql`; M4/M5 tiếp tục số kế tiếp; khi thực thi V2 U1/U7/U8 phải renumber migration prefix cho khớp thứ tự đã apply.
 - Scope dự kiến: intel service trong `rtw` (NVD 2.0, CVE.org/CVE List, OSV.dev, GHSA, CISA KEV, FIRST EPSS, Exploit-DB, optional Vulners); SSRF guard + TLS verify + timeout + size cap + redirect allowlist + strict JSON; SQLite `intel_cache` `(source, cache_key)` TTL + batch EPSS + Retry-After/backoff + stale flag; quota riêng không trừ bucket target; settings/API/UI Settings→CVE Research (providers keys mã hoá, source toggles, cache TTL, quota, fresh_since_days, auto_web_research, watch_interval_hours, research allowlist, test connection); tool wrappers `tech_to_cve`, `cve_search`, `cve_fresh`, `cve_enrich`, `advisory_search`, `web_search` (query sanitizer strip hostname/IP/email/token + approval/auto theo policy + audit), `web_fetch` (research allowlist + SSRF + readability extract + artifact untrusted + citation); CLI intel tools manifests/images (vulnx, cve-bin-scanner, trivy, osv-scanner) khi image pinned; CVE watch job + case item/notification; tests fixture/cache/quota/allowlist/query sanitizer/secret redaction; EN/VI UI.
 - Exit: mọi tool intel/web chạy trong lab fixtures + test; keys không lộ; API/UI cấu hình; docs cập nhật.
 
