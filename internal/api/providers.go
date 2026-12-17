@@ -17,16 +17,17 @@ import (
 )
 
 type providerRequest struct {
-	Name           string            `json:"name"`
-	Protocol       domain.Protocol   `json:"protocol"`
-	BaseURL        string            `json:"base_url"`
-	APIKey         string            `json:"api_key"`
-	AuthStyle      domain.AuthStyle  `json:"auth_style"`
-	AuthHeaderName string            `json:"auth_header_name"`
-	ExtraHeaders   map[string]string `json:"extra_headers"`
-	DefaultModel   string            `json:"default_model"`
-	Models         []string          `json:"models"`
-	PriceTableJSON string            `json:"price_table_json"`
+	Name              string            `json:"name"`
+	Protocol          domain.Protocol   `json:"protocol"`
+	BaseURL           string            `json:"base_url"`
+	APIKey            string            `json:"api_key"`
+	AuthStyle         domain.AuthStyle  `json:"auth_style"`
+	AuthHeaderName    string            `json:"auth_header_name"`
+	ExtraHeaders      map[string]string `json:"extra_headers"`
+	ClearExtraHeaders bool              `json:"clear_extra_headers"`
+	DefaultModel      string            `json:"default_model"`
+	Models            []string          `json:"models"`
+	PriceTableJSON    string            `json:"price_table_json"`
 }
 
 type providerResponse struct {
@@ -77,6 +78,26 @@ func (s *Server) sealHeaders(h map[string]string) ([]byte, error) {
 	return s.deps.Sealer.Seal(b)
 }
 
+func (s *Server) decryptHeaders(p domain.ProviderProfile) (map[string]string, error) {
+	headers := map[string]string{}
+	if len(p.ExtraHeadersEncrypted) == 0 {
+		return headers, nil
+	}
+	b, err := s.deps.Sealer.Open(p.ExtraHeadersEncrypted)
+	if err != nil {
+		return nil, err
+	}
+	if len(b) > 0 {
+		if err := json.Unmarshal(b, &headers); err != nil {
+			return nil, err
+		}
+	}
+	if headers == nil {
+		headers = map[string]string{}
+	}
+	return headers, nil
+}
+
 func (s *Server) decryptCreds(p domain.ProviderProfile) (providers.Credentials, error) {
 	var c providers.Credentials
 	if len(p.APIKeyEncrypted) > 0 {
@@ -86,16 +107,12 @@ func (s *Server) decryptCreds(p domain.ProviderProfile) (providers.Credentials, 
 		}
 		c.APIKey = string(b)
 	}
-	if len(p.ExtraHeadersEncrypted) > 0 {
-		b, err := s.deps.Sealer.Open(p.ExtraHeadersEncrypted)
-		if err != nil {
-			return c, err
-		}
-		if len(b) > 0 {
-			if err := json.Unmarshal(b, &c.ExtraHeaders); err != nil {
-				return c, err
-			}
-		}
+	headers, err := s.decryptHeaders(p)
+	if err != nil {
+		return c, err
+	}
+	if len(headers) > 0 {
+		c.ExtraHeaders = headers
 	}
 	return c, nil
 }
@@ -252,8 +269,27 @@ func (s *Server) updateProvider(w http.ResponseWriter, r *http.Request) {
 		}
 		existing.APIKeyEncrypted = b
 	}
-	if req.ExtraHeaders != nil {
-		b, err := s.sealHeaders(req.ExtraHeaders)
+	if req.ClearExtraHeaders || req.ExtraHeaders != nil {
+		merged := map[string]string{}
+		if !req.ClearExtraHeaders {
+			storedHeaders, err := s.decryptHeaders(*existing)
+			if err != nil {
+				writeError(w, http.StatusInternalServerError, "internal_error", err.Error())
+				return
+			}
+			for key, value := range storedHeaders {
+				merged[key] = value
+			}
+		}
+		for key, value := range req.ExtraHeaders {
+			for existingKey := range merged {
+				if existingKey != key && strings.EqualFold(existingKey, key) {
+					delete(merged, existingKey)
+				}
+			}
+			merged[key] = value
+		}
+		b, err := s.sealHeaders(merged)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "internal_error", err.Error())
 			return
@@ -262,7 +298,9 @@ func (s *Server) updateProvider(w http.ResponseWriter, r *http.Request) {
 	}
 	existing.DefaultModel = strings.TrimSpace(req.DefaultModel)
 	existing.Models = req.Models
-	existing.PriceTableJSON = req.PriceTableJSON
+	if req.PriceTableJSON != "" {
+		existing.PriceTableJSON = req.PriceTableJSON
+	}
 	existing.UpdatedAt = s.deps.Now().UTC()
 	if err := s.deps.Store.UpdateProviderProfile(r.Context(), *existing); err != nil {
 		writeError(w, http.StatusInternalServerError, "internal_error", err.Error())
