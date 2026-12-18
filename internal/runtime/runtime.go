@@ -133,6 +133,11 @@ type WorkloadRef struct {
 	Running      bool
 	ExpiresAt    time.Time
 	Timeout      time.Duration
+	// Cleanup captures the cleanup policy from WorkloadSpec.Cleanup so
+	// Stop/Cleanup can honor Cleanup.Remove (for example removing a QEMU
+	// overlay disk) without an in-memory registry. Reconcile may leave it zero
+	// when the policy cannot be reconstructed from container metadata.
+	Cleanup CleanupSpec
 	// SecretBindings are metadata references (credential IDs, env names and
 	// file paths), never secret values.
 	SecretBindings []SecretBinding

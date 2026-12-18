@@ -200,6 +200,7 @@ func (r *DindRuntime) Create(ctx context.Context, spec WorkloadSpec) (WorkloadRe
 		Running:        false,
 		ExpiresAt:      expiresAt,
 		Timeout:        spec.Limits.Timeout,
+		Cleanup:        spec.Cleanup,
 		SecretBindings: append([]SecretBinding(nil), bindings...),
 	}
 	return ref, nil
