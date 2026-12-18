@@ -38,6 +38,9 @@ export const apiPaths = {
   engagementPolicy: (id) => `/api/v1/engagements/${encodeId(id)}/policy`,
   engagementThreads: (id) => `/api/v1/engagements/${encodeId(id)}/threads`,
   engagementRuns: (id) => `/api/v1/engagements/${encodeId(id)}/runs`,
+  engagementReport: (id) => `/api/v1/engagements/${encodeId(id)}/report`,
+  engagementReportExport: (id, params = {}) =>
+    `/api/v1/engagements/${encodeId(id)}/report/export${queryString({lang: params.lang})}`,
   engagementCVEWatchRun: (id) => `/api/v1/engagements/${encodeId(id)}/cve-watch/run`,
 
   // Supervisor threads.
@@ -58,8 +61,22 @@ export const apiPaths = {
   runGraph: (id) => `/api/v1/runs/${encodeId(id)}/graph`,
   runGraphSnapshots: (id) => `/api/v1/runs/${encodeId(id)}/graph-snapshots`,
   runCaseItems: (id) => `/api/v1/runs/${encodeId(id)}/case-items`,
+  runCaseItem: (runId, itemId) =>
+    `/api/v1/runs/${encodeId(runId)}/case-items/${encodeId(itemId)}`,
   runReport: (id) => `/api/v1/runs/${encodeId(id)}/report`,
+  runReportModel: (id) => `/api/v1/runs/${encodeId(id)}/report/model`,
+  runReportRebuild: (id) => `/api/v1/runs/${encodeId(id)}/report/rebuild`,
+  runReportExport: (id, params = {}) =>
+    `/api/v1/runs/${encodeId(id)}/report/export${queryString({lang: params.lang})}`,
   runEvents: (id) => `/api/v1/runs/${encodeId(id)}/events`,
+
+  // Generated report listing.
+  reportsList: (params = {}) =>
+    `/api/v1/reports${queryString({
+      engagement_id: params.engagement_id,
+      limit: params.limit,
+      offset: params.offset,
+    })}`,
 
   // Approvals.
   approvals: (status = 'pending') => `/api/v1/approvals${queryString({status})}`,
@@ -132,11 +149,40 @@ export const apiPaths = {
       provider_profile_id: params.provider_profile_id,
       since: params.since,
       until: params.until,
+      run_id: params.run_id,
+      group_by: params.group_by,
+      limit: params.limit,
+      offset: params.offset,
     })}`,
+  statsOverview: () => '/api/v1/stats/overview',
   logsEvents: (params = {}) =>
     `/api/v1/logs/events${queryString({
       run_id: params.run_id,
       after_seq: params.after_seq,
       limit: params.limit,
+      kind: params.kind,
+      actor_type: params.actor_type,
+      actor_id: params.actor_id,
+      since: params.since,
+      until: params.until,
     })}`,
+  logsAuditExport: (params = {}) =>
+    `/api/v1/logs/audit/export${queryString({
+      run_id: params.run_id,
+      after_seq: params.after_seq,
+      limit: params.limit,
+      kind: params.kind,
+      actor_type: params.actor_type,
+      actor_id: params.actor_id,
+      since: params.since,
+      until: params.until,
+    })}`,
+  logsSystem: (params = {}) =>
+    `/api/v1/logs/system${queryString({
+      file: params.file,
+      limit: params.limit,
+      level: params.level,
+    })}`,
+  logsSystemExport: (params = {}) =>
+    `/api/v1/logs/system/export${queryString({file: params.file})}`,
 };

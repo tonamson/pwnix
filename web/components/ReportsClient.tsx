@@ -11,6 +11,7 @@ import {
   CardContent,
   CardHeader,
   CardTitle,
+  ConfirmDialog,
   EmptyState,
   ErrorState,
   Select,
@@ -19,29 +20,54 @@ import {
   type BadgeTone,
 } from '@/components/ui';
 import {
+  ApiError,
+  downloadEngagementReportExport,
+  downloadRunReportExport,
+  getEngagementReport,
   getRun,
+  getRunReport,
+  getRunReportModel,
   listCaseItems,
   listEngagements,
   listGraphSnapshots,
+  listReports,
   listRunsByEngagement,
+  rebuildRunReport,
+  updateCaseItemStatus,
 } from '@/lib/api';
-import {formatDateTimeLocal, humanizeEnum, statusTone} from '@/lib/format';
+import {triggerBlobDownload} from '@/lib/download.mjs';
+import {formatDateTimeLocal, humanizeEnum, severityTone, statusTone} from '@/lib/format';
+import {normalizeReportLang, reportFindingSections, reportSummaryFields, selectReportMarkdown} from '@/lib/report.mjs';
 import {
+  asRecord,
   downloadJSON,
   errorMessage,
   parseMaybeJSON,
   pickReportFromCaseItems,
   prettyJSON,
-  reportFields,
   snapshotEdgeCount,
   snapshotNodeCount,
   truncateText,
 } from '@/lib/run';
 import {useToken} from '@/lib/token';
-import type {CaseItem, Engagement, GraphSnapshot, Run} from '@/lib/types';
+import type {
+  CaseItem,
+  CaseStatus,
+  Engagement,
+  EngagementReportResponse,
+  GraphSnapshot,
+  ReportFinding,
+  ReportListEntry,
+  ReportModel,
+  Run,
+} from '@/lib/types';
 
 const SECONDARY_LINK_CLASS =
   'inline-flex h-8 items-center justify-center gap-2 rounded-card border border-border bg-surface-2 px-3 text-xs font-medium text-text transition-colors hover:bg-surface-2/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-bg';
+
+const REPORT_PAGE_SIZE = 10;
+const REPORT_LANG_STORAGE_KEY = 'rt_report_lang';
+const NARRATIVE_DROPPED_WARNING = 'reporter narrative dropped on rebuild';
 
 function queryParam(name: string): string {
   if (typeof window === 'undefined') return '';
@@ -61,6 +87,24 @@ function updateQuery(engagementId: string, runId: string | null) {
   const next = `${window.location.pathname}${query ? `?${query}` : ''}`;
   if (`${window.location.pathname}${window.location.search}` !== next) {
     window.history.replaceState(null, '', next);
+  }
+}
+
+function readStoredReportLang(): 'en' | 'vi' {
+  if (typeof window === 'undefined') return 'en';
+  try {
+    return normalizeReportLang(window.localStorage.getItem(REPORT_LANG_STORAGE_KEY));
+  } catch {
+    return 'en';
+  }
+}
+
+function persistReportLang(lang: 'en' | 'vi') {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(REPORT_LANG_STORAGE_KEY, lang);
+  } catch {
+    // localStorage may be unavailable in private mode; the toggle still works.
   }
 }
 
@@ -111,6 +155,19 @@ function ReportSkeleton({label}: {label: string}) {
   );
 }
 
+function ListSkeleton({label, rows = 3}: {label: string; rows?: number}) {
+  return (
+    <div className="space-y-3" aria-busy="true">
+      <p role="status" className="sr-only">
+        {label}
+      </p>
+      {Array.from({length: rows}).map((_, index) => (
+        <Skeleton key={index} className="h-20" />
+      ))}
+    </div>
+  );
+}
+
 export default function ReportsClient() {
   const t = useTranslations('Reports');
   const tRuns = useTranslations('Runs');
@@ -126,6 +183,14 @@ export default function ReportsClient() {
   const [engagementsTick, setEngagementsTick] = useState(0);
   const [selectedEngagementId, setSelectedEngagementId] = useState<string | null>(null);
 
+  const [reports, setReports] = useState<ReportListEntry[]>([]);
+  const [reportsTotal, setReportsTotal] = useState(0);
+  const [reportsOffset, setReportsOffset] = useState(0);
+  const [reportsLoading, setReportsLoading] = useState(false);
+  const [reportsLoaded, setReportsLoaded] = useState(false);
+  const [reportsError, setReportsError] = useState('');
+  const [reportsTick, setReportsTick] = useState(0);
+
   const [runs, setRuns] = useState<Run[]>([]);
   const [runsLoading, setRunsLoading] = useState(false);
   const [runsError, setRunsError] = useState('');
@@ -140,9 +205,33 @@ export default function ReportsClient() {
   const [snapshotsError, setSnapshotsError] = useState('');
   const [reportTick, setReportTick] = useState(0);
 
+  const [reportLang, setReportLang] = useState<'en' | 'vi'>('en');
+  const [exportBusy, setExportBusy] = useState<'run' | 'engagement' | null>(null);
+
+  const [pendingAction, setPendingAction] = useState<{id: string; status: CaseStatus} | null>(
+    null,
+  );
+  const [actionError, setActionError] = useState('');
+  const [confirmReject, setConfirmReject] = useState<ReportFinding | null>(null);
+
+  const [rollup, setRollup] = useState<EngagementReportResponse | null>(null);
+  const [rollupLoading, setRollupLoading] = useState(false);
+  const [rollupError, setRollupError] = useState('');
+  const rollupAbortRef = useRef<AbortController | null>(null);
+
   const desiredRunIdRef = useRef<string | null>(null);
   const selectedRunIdRef = useRef<string | null>(null);
   const loadedEngagementRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    setReportLang(readStoredReportLang());
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      rollupAbortRef.current?.abort();
+    };
+  }, []);
 
   useEffect(() => {
     selectedRunIdRef.current = selectedRunId;
@@ -178,6 +267,7 @@ export default function ReportsClient() {
     verified: t('statusVerified'),
     rejected: t('statusRejected'),
     closed: t('statusClosed'),
+    unverified: t('statusUnverified'),
   };
   const kindLabels: Record<string, string> = {
     observation: t('kindObservation'),
@@ -190,6 +280,11 @@ export default function ReportsClient() {
   const trustText = (value: string) => trustLabels[value] ?? humanizeEnum(value);
   const statusText = (value: string) => statusLabels[value] ?? humanizeEnum(value);
   const kindText = (value: string) => kindLabels[value] ?? humanizeEnum(value);
+  const persistenceText = (value: string) => {
+    if (value === 'not_performed') return t('persistenceNotPerformed');
+    if (value === 'present') return t('persistencePresent');
+    return t('persistenceUnknown');
+  };
 
   // Resolve the engagement list and any deep-linked engagement/run query
   // parameters. `?id=<runId>` alone is resolved to its engagement via GET run.
@@ -201,6 +296,12 @@ export default function ReportsClient() {
       setEngagementsLoaded(false);
       setEngagementsError('');
       setSelectedEngagementId(null);
+      setReports([]);
+      setReportsTotal(0);
+      setReportsOffset(0);
+      setReportsLoading(false);
+      setReportsLoaded(false);
+      setReportsError('');
       setRuns([]);
       setRunsLoading(false);
       setRunsError('');
@@ -211,6 +312,12 @@ export default function ReportsClient() {
       setReportError('');
       setSnapshotsLoading(false);
       setSnapshotsError('');
+      setRollup(null);
+      setRollupError('');
+      setRollupLoading(false);
+      setPendingAction(null);
+      setActionError('');
+      setConfirmReject(null);
       desiredRunIdRef.current = null;
       loadedEngagementRef.current = null;
       return;
@@ -274,7 +381,42 @@ export default function ReportsClient() {
     return () => controller.abort();
   }, [ready, token, engagementsTick]);
 
-  // Load runs for the selected engagement.
+  // Load the paginated list of generated reports for the selected engagement
+  // (or all engagements when no filter is selected).
+  useEffect(() => {
+    if (!ready || !token) return;
+    const controller = new AbortController();
+    const {signal} = controller;
+    async function loadReportsList() {
+      setReportsLoading(true);
+      setReportsError('');
+      try {
+        const body = await listReports(
+          {
+            engagement_id: selectedEngagementId ?? undefined,
+            limit: REPORT_PAGE_SIZE,
+            offset: reportsOffset,
+          },
+          {signal},
+        );
+        if (signal.aborted) return;
+        setReports(Array.isArray(body?.data) ? body.data : []);
+        setReportsTotal(typeof body?.total === 'number' ? body.total : 0);
+        setReportsLoaded(true);
+      } catch (err) {
+        if (signal.aborted || isAbortError(err)) return;
+        setReportsError(errorMessage(err));
+        setReportsLoaded(true);
+      } finally {
+        if (!signal.aborted) setReportsLoading(false);
+      }
+    }
+    void loadReportsList();
+    return () => controller.abort();
+  }, [ready, token, selectedEngagementId, reportsOffset, reportsTick]);
+
+  // Load runs for the selected engagement (fallback selector for runs without
+  // a report yet).
   useEffect(() => {
     if (!ready || !token) return;
     if (!selectedEngagementId) {
@@ -323,9 +465,9 @@ export default function ReportsClient() {
     return () => controller.abort();
   }, [ready, token, selectedEngagementId, runsTick]);
 
-  // Load the selected run's case items (from which the latest report is
-  // derived) and graph snapshots. The two requests fail independently so a
-  // snapshot error never hides a report (and vice versa).
+  // Load the selected run's report (with legacy case-item fallback) and graph
+  // snapshots. The two requests fail independently so a snapshot error never
+  // hides a report (and vice versa).
   useEffect(() => {
     if (!ready || !token || !selectedRunId) {
       setReport(null);
@@ -342,15 +484,46 @@ export default function ReportsClient() {
     setReportLoading(true);
     setReportError('');
     setReport(null);
+    setActionError('');
+    setPendingAction(null);
+    setConfirmReject(null);
     setSnapshotsLoading(true);
     setSnapshotsError('');
     setSnapshots([]);
     async function loadReportData() {
       const reportTask = (async () => {
         try {
-          const caseList = await listCaseItems(runId, {signal});
+          let item: CaseItem | null = null;
+          try {
+            const body = await getRunReport(runId, {signal});
+            if (signal.aborted) return;
+            item = body?.report ?? null;
+          } catch (err) {
+            if (signal.aborted || isAbortError(err)) return;
+            if (err instanceof ApiError && err.status === 404) {
+              const caseList = await listCaseItems(runId, {signal});
+              if (signal.aborted) return;
+              item = pickReportFromCaseItems(caseList);
+            } else {
+              setReportError(errorMessage(err));
+              return;
+            }
+          }
           if (signal.aborted) return;
-          setReport(pickReportFromCaseItems(caseList));
+          if (item) {
+            try {
+              const modelBody = await getRunReportModel(runId, {signal});
+              if (signal.aborted) return;
+              if (modelBody?.model) {
+                const content = asRecord(parseMaybeJSON(item.content_json)) ?? {};
+                item = {...item, content_json: {...content, model: modelBody.model}};
+              }
+            } catch (err) {
+              if (signal.aborted || isAbortError(err)) return;
+              // Legacy reports have no structured model; keep content as-is.
+            }
+          }
+          setReport(item);
           setReportError('');
         } catch (err) {
           if (signal.aborted || isAbortError(err)) return;
@@ -385,6 +558,14 @@ export default function ReportsClient() {
     updateQuery(selectedEngagementId, selectedRunId);
   }, [ready, token, selectedEngagementId, selectedRunId, runsLoading]);
 
+  useEffect(() => {
+    // A different engagement has a different rollup; drop the previous preview.
+    setRollup(null);
+    setRollupError('');
+    setRollupLoading(false);
+    rollupAbortRef.current?.abort();
+  }, [selectedEngagementId]);
+
   const selectEngagement = useCallback((value: string) => {
     desiredRunIdRef.current = null;
     setSelectedRunId(null);
@@ -396,6 +577,12 @@ export default function ReportsClient() {
     setReportLoading(false);
     setSnapshotsError('');
     setSnapshotsLoading(false);
+    setReportsOffset(0);
+    setRollup(null);
+    setRollupError('');
+    setPendingAction(null);
+    setActionError('');
+    setConfirmReject(null);
     if (value === '') {
       updateQuery('', null);
       setSelectedEngagementId(null);
@@ -418,12 +605,32 @@ export default function ReportsClient() {
     }
   }
 
+  function selectReportEntry(entry: ReportListEntry) {
+    if (entry.engagement_id !== selectedEngagementId) {
+      desiredRunIdRef.current = entry.run_id;
+      loadedEngagementRef.current = null;
+      setSelectedRunId(null);
+      selectedRunIdRef.current = null;
+      setReport(null);
+      setSnapshots([]);
+      setReportsOffset(0);
+      setSelectedEngagementId(entry.engagement_id);
+    } else {
+      selectRun(entry.run_id);
+    }
+  }
+
   function refreshReport() {
     setReportTick((value) => value + 1);
+    setReportsTick((value) => value + 1);
   }
 
   function refreshRuns() {
     setRunsTick((value) => value + 1);
+  }
+
+  function refreshReportsList() {
+    setReportsTick((value) => value + 1);
   }
 
   const sortedSnapshots = useMemo(
@@ -436,20 +643,169 @@ export default function ReportsClient() {
     [runs, selectedRunId],
   );
 
-  const reportContent = useMemo(
-    () => (report ? reportFields(report) : null),
-    [report],
+  const reportContent = useMemo(() => {
+    if (!report) return null;
+    const fields = reportSummaryFields(report);
+    return {
+      summary: fields.summary,
+      markdown: selectReportMarkdown(report, reportLang),
+      verified: fields.verified,
+      unverified: fields.unverified,
+      rejected: fields.rejected,
+      persistence: fields.persistence,
+      graphMmd: fields.graphMmd,
+      model: fields.model,
+      warnings: fields.warnings,
+    };
+  }, [report, reportLang]);
+
+  const findingSections = useMemo(
+    () => reportFindingSections((reportContent?.model as ReportModel | null) ?? null),
+    [reportContent],
   );
 
+  const hasStructuredFindings = useMemo(() => {
+    if (!reportContent?.model) return false;
+    return (
+      findingSections.verified.length > 0 ||
+      findingSections.unverified.length > 0 ||
+      findingSections.rejected.length > 0
+    );
+  }, [reportContent, findingSections]);
+
+  const rollupContent = useMemo(() => {
+    if (!rollup) return null;
+    const markdown =
+      reportLang === 'vi'
+        ? rollup.markdown_vi || rollup.markdown_en
+        : rollup.markdown_en || rollup.markdown_vi;
+    const sections = reportFindingSections((rollup.model as ReportModel | null) ?? null);
+    const persistence =
+      rollup.model && typeof rollup.model.persistence_not_performed === 'boolean'
+        ? rollup.model.persistence_not_performed
+          ? 'not_performed'
+          : 'present'
+        : '';
+    const warnings =
+      rollup.model && Array.isArray(rollup.model.warnings)
+        ? rollup.model.warnings.filter((item) => typeof item === 'string' && item !== '')
+        : [];
+    return {markdown, sections, persistence, warnings};
+  }, [rollup, reportLang]);
+
+  const reportHasAnyFindings = hasStructuredFindings;
+
+  function handleLanguageChange(lang: 'en' | 'vi') {
+    setReportLang(lang);
+    persistReportLang(lang);
+  }
+
+  async function applyFindingStatus(findingId: string, status: CaseStatus) {
+    if (!selectedRunId || !findingId) return;
+    setPendingAction({id: findingId, status});
+    setActionError('');
+    try {
+      await updateCaseItemStatus(selectedRunId, findingId, status);
+      const rebuilt = await rebuildRunReport(selectedRunId);
+      let nextReport: CaseItem | null = rebuilt?.report ?? null;
+      try {
+        const fresh = await getRunReport(selectedRunId);
+        if (fresh?.report) nextReport = fresh.report;
+      } catch {
+        // Keep the rebuild response when the follow-up read fails.
+      }
+      try {
+        const modelBody = await getRunReportModel(selectedRunId);
+        if (modelBody?.model && nextReport) {
+          const content = asRecord(parseMaybeJSON(nextReport.content_json)) ?? {};
+          nextReport = {...nextReport, content_json: {...content, model: modelBody.model}};
+        }
+      } catch {
+        // A legacy report may not expose a structured model.
+      }
+      if (nextReport) setReport(nextReport);
+      const fields = nextReport ? reportSummaryFields(nextReport) : null;
+      const warnings = fields?.warnings ?? [];
+      toast({
+        title: t('findingUpdated'),
+        description: warnings.length > 0 ? warnings.join('; ') : undefined,
+        tone: warnings.length > 0 ? 'warning' : 'success',
+      });
+      setConfirmReject(null);
+      setReportsTick((value) => value + 1);
+    } catch (err) {
+      const message = errorMessage(err);
+      setActionError(message);
+      toast({title: t('findingUpdateError'), description: message, tone: 'danger'});
+    } finally {
+      setPendingAction(null);
+    }
+  }
+
+  async function handleExportRunZip() {
+    if (!selectedRunId) return;
+    setExportBusy('run');
+    try {
+      const file = await downloadRunReportExport(selectedRunId, reportLang);
+      triggerBlobDownload(file.blob, file.filename);
+      toast({title: t('exportZipSuccess'), tone: 'success'});
+    } catch (err) {
+      toast({title: t('exportZipError'), description: errorMessage(err), tone: 'danger'});
+    } finally {
+      setExportBusy(null);
+    }
+  }
+
+  async function handleLoadRollup() {
+    if (!selectedEngagementId) return;
+    rollupAbortRef.current?.abort();
+    const controller = new AbortController();
+    rollupAbortRef.current = controller;
+    const {signal} = controller;
+    setRollupLoading(true);
+    setRollupError('');
+    try {
+      const data = await getEngagementReport(selectedEngagementId, {signal});
+      if (signal.aborted) return;
+      setRollup(data);
+    } catch (err) {
+      if (signal.aborted || isAbortError(err)) return;
+      setRollupError(errorMessage(err));
+    } finally {
+      if (!signal.aborted) setRollupLoading(false);
+    }
+  }
+
+  async function handleExportEngagementZip() {
+    if (!selectedEngagementId) return;
+    setExportBusy('engagement');
+    try {
+      const file = await downloadEngagementReportExport(selectedEngagementId, reportLang);
+      triggerBlobDownload(file.blob, file.filename);
+      toast({title: t('rollupExportSuccess'), tone: 'success'});
+    } catch (err) {
+      toast({
+        title: t('rollupExportError'),
+        description: errorMessage(err),
+        tone: 'danger',
+      });
+    } finally {
+      setExportBusy(null);
+    }
+  }
+
   function handleDownloadReport() {
-    if (!report || !selectedRunId) return;
-    const fields = reportFields(report);
+    if (!report || !selectedRunId || !reportContent) return;
     const body =
-      fields.markdown ||
-      fields.summary ||
+      reportContent.markdown ||
+      reportContent.summary ||
       `# ${report.title || t('reportTitle')}\n`;
-    downloadTextFile(`report-${selectedRunId}.md`, body);
+    downloadTextFile(`report-${selectedRunId}-${reportLang}.md`, body);
     toast({title: t('downloaded'), tone: 'success'});
+  }
+
+  function warningText(warning: string): string {
+    return warning === NARRATIVE_DROPPED_WARNING ? t('warningNarrativeDropped') : warning;
   }
 
   const header = (
@@ -525,6 +881,11 @@ export default function ReportsClient() {
     );
   }
 
+  const reportsFrom = reportsTotal === 0 ? 0 : reportsOffset + 1;
+  const reportsTo = Math.min(reportsOffset + reports.length, reportsTotal);
+  const canPrevPage = reportsOffset > 0 && !reportsLoading;
+  const canNextPage = reportsOffset + REPORT_PAGE_SIZE < reportsTotal && !reportsLoading;
+
   return (
     <div className="space-y-6">
       {header}
@@ -542,56 +903,351 @@ export default function ReportsClient() {
       ) : (
         <>
           <Card>
-            <CardContent className="grid gap-4 p-4 sm:grid-cols-2">
-              <div className="space-y-1">
-                <label
-                  htmlFor="reports-engagement-filter"
-                  className="block text-xs font-medium text-muted"
-                >
-                  {t('engagementLabel')}
-                </label>
-                <Select
-                  id="reports-engagement-filter"
-                  value={selectedEngagementId ?? ''}
-                  onChange={(event) => selectEngagement(event.target.value)}
-                >
-                  <option value="">{t('selectEngagement')}</option>
-                  {engagements.map((engagement) => (
-                    <option key={engagement.id} value={engagement.id}>
-                      {engagement.name} ({engagementStatusText(engagement.status)})
-                    </option>
-                  ))}
-                </Select>
+            <CardContent className="space-y-4 p-4">
+              <div className="grid gap-4 sm:grid-cols-2">
+                <div className="space-y-1">
+                  <label
+                    htmlFor="reports-engagement-filter"
+                    className="block text-xs font-medium text-muted"
+                  >
+                    {t('engagementLabel')}
+                  </label>
+                  <Select
+                    id="reports-engagement-filter"
+                    value={selectedEngagementId ?? ''}
+                    onChange={(event) => selectEngagement(event.target.value)}
+                  >
+                    <option value="">{t('allEngagements')}</option>
+                    {engagements.map((engagement) => (
+                      <option key={engagement.id} value={engagement.id}>
+                        {engagement.name} ({engagementStatusText(engagement.status)})
+                      </option>
+                    ))}
+                  </Select>
+                </div>
+                <div className="space-y-1">
+                  <label
+                    htmlFor="reports-run-filter"
+                    className="block text-xs font-medium text-muted"
+                  >
+                    {t('runLabel')}
+                  </label>
+                  <Select
+                    id="reports-run-filter"
+                    value={selectedRunId ?? ''}
+                    disabled={!selectedEngagementId || runsLoading || runs.length === 0}
+                    onChange={(event) => selectRun(event.target.value)}
+                  >
+                    <option value="">{t('selectRun')}</option>
+                    {runs.map((run) => (
+                      <option key={run.id} value={run.id}>
+                        {run.goal ? truncateText(run.goal, 60) : run.id} —{' '}
+                        {runStatusText(run.status)}
+                      </option>
+                    ))}
+                  </Select>
+                </div>
               </div>
-              <div className="space-y-1">
-                <label
-                  htmlFor="reports-run-filter"
-                  className="block text-xs font-medium text-muted"
-                >
-                  {t('runLabel')}
-                </label>
-                <Select
-                  id="reports-run-filter"
-                  value={selectedRunId ?? ''}
-                  disabled={!selectedEngagementId || runsLoading || runs.length === 0}
-                  onChange={(event) => selectRun(event.target.value)}
-                >
-                  <option value="">{t('selectRun')}</option>
-                  {runs.map((run) => (
-                    <option key={run.id} value={run.id}>
-                      {run.goal ? truncateText(run.goal, 60) : run.id} —{' '}
-                      {runStatusText(run.status)}
-                    </option>
-                  ))}
-                </Select>
+              <div className="flex flex-col gap-2 border-t border-border pt-3 sm:flex-row sm:items-center sm:justify-between">
+                <div className="space-y-1">
+                  <div
+                    role="group"
+                    aria-label={t('reportLanguage')}
+                    className="flex flex-wrap items-center gap-2"
+                  >
+                    <span className="text-xs font-medium text-muted">{t('reportLanguage')}</span>
+                    <Button
+                      size="sm"
+                      variant={reportLang === 'en' ? 'primary' : 'secondary'}
+                      aria-pressed={reportLang === 'en'}
+                      onClick={() => handleLanguageChange('en')}
+                    >
+                      {t('langEn')}
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant={reportLang === 'vi' ? 'primary' : 'secondary'}
+                      aria-pressed={reportLang === 'vi'}
+                      onClick={() => handleLanguageChange('vi')}
+                    >
+                      {t('langVi')}
+                    </Button>
+                  </div>
+                  <p className="text-xs text-muted">{t('reportLanguageHint')}</p>
+                </div>
+                {engagementsError ? (
+                  <p role="alert" className="text-xs text-danger">
+                    {engagementsError}
+                  </p>
+                ) : null}
               </div>
-              {engagementsError ? (
-                <p role="alert" className="text-xs text-danger sm:col-span-2">
-                  {engagementsError}
-                </p>
-              ) : null}
             </CardContent>
           </Card>
+
+          <Card>
+            <CardHeader>
+              <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
+                <div className="space-y-1">
+                  <CardTitle>{t('reportsListTitle')}</CardTitle>
+                  <p className="text-xs text-muted">{t('reportsListHint')}</p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <Badge tone="neutral">
+                    {t('reportsCount', {count: reportsTotal})}
+                  </Badge>
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => setReportsOffset(Math.max(0, reportsOffset - REPORT_PAGE_SIZE))}
+                    disabled={!canPrevPage}
+                  >
+                    {t('pagePrev')}
+                  </Button>
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => setReportsOffset(reportsOffset + REPORT_PAGE_SIZE)}
+                    disabled={!canNextPage}
+                  >
+                    {t('pageNext')}
+                  </Button>
+                </div>
+              </div>
+              {reportsTotal > 0 ? (
+                <p className="text-xs text-muted">
+                  {t('pageRange', {from: reportsFrom, to: reportsTo, total: reportsTotal})}
+                </p>
+              ) : null}
+            </CardHeader>
+            <CardContent>
+              {reportsError ? (
+                <ErrorState
+                  title={t('reportsLoadError')}
+                  message={reportsError}
+                  onRetry={refreshReportsList}
+                  retryLabel={t('retry')}
+                />
+              ) : !reportsLoaded || (reportsLoading && reports.length === 0) ? (
+                <ListSkeleton label={t('reportsLoading')} />
+              ) : reports.length === 0 ? (
+                <EmptyState
+                  title={t('reportsEmptyTitle')}
+                  description={t('reportsEmptyDescription')}
+                />
+              ) : (
+                <ul className="space-y-2">
+                  {reports.map((entry) => {
+                    const selected = entry.run_id === selectedRunId;
+                    const title =
+                      entry.title || truncateText(entry.run_goal || entry.run_id, 90);
+                    return (
+                      <li
+                        key={`${entry.run_id}|${entry.report_case_item_id}`}
+                        className={`rounded-card border p-3 ${
+                          selected
+                            ? 'border-primary/50 bg-primary/5'
+                            : 'border-border bg-surface'
+                        }`}
+                      >
+                        <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+                          <div className="min-w-0 space-y-1.5">
+                            <button
+                              type="button"
+                              onClick={() => selectReportEntry(entry)}
+                              className="break-words text-left text-sm font-semibold text-text underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                            >
+                              {title}
+                            </button>
+                            <p className="break-words text-xs text-muted">
+                              {entry.engagement_name || '—'} · {runStatusText(entry.run_status)} ·{' '}
+                              {formatDateTimeLocal(entry.updated_at, locale)}
+                            </p>
+                            {entry.summary ? (
+                              <p className="break-words text-xs text-text">
+                                {truncateText(entry.summary, 240)}
+                              </p>
+                            ) : null}
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <Badge tone="success">
+                                {t('verifiedFindings')}: {entry.verified_findings}
+                              </Badge>
+                              <Badge tone="warning">
+                                {t('unverifiedFindings')}: {entry.unverified_findings}
+                              </Badge>
+                              <Badge tone="danger">
+                                {t('rejectedFindings')}: {entry.rejected_findings}
+                              </Badge>
+                              <Badge
+                                tone={
+                                  entry.persistence === 'not_performed'
+                                    ? 'warning'
+                                    : entry.persistence === 'present'
+                                      ? 'info'
+                                      : 'neutral'
+                                }
+                              >
+                                {t('persistenceLabel')}: {persistenceText(entry.persistence)}
+                              </Badge>
+                              {entry.languages.includes('en') ? (
+                                <Badge tone="neutral">{t('langEn')}</Badge>
+                              ) : null}
+                              {entry.languages.includes('vi') ? (
+                                <Badge tone="neutral">{t('langVi')}</Badge>
+                              ) : null}
+                            </div>
+                          </div>
+                          <Button
+                            variant="secondary"
+                            size="sm"
+                            onClick={() => selectReportEntry(entry)}
+                          >
+                            {t('selectReport')}
+                          </Button>
+                        </div>
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+            </CardContent>
+          </Card>
+
+          {selectedEngagementId ? (
+            <Card>
+              <CardHeader>
+                <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
+                  <div className="space-y-1">
+                    <CardTitle>{t('rollupTitle')}</CardTitle>
+                    <p className="text-xs text-muted">{t('rollupHint')}</p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      loading={rollupLoading}
+                      onClick={handleLoadRollup}
+                    >
+                      {t('rollupLoad')}
+                    </Button>
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      loading={exportBusy === 'engagement'}
+                      disabled={exportBusy !== null}
+                      onClick={handleExportEngagementZip}
+                    >
+                      {exportBusy === 'engagement'
+                        ? t('rollupExporting')
+                        : t('rollupExportZip')}
+                    </Button>
+                  </div>
+                </div>
+              </CardHeader>
+              <CardContent className="space-y-4">
+                {rollupError ? (
+                  <ErrorState
+                    title={t('rollupLoadError')}
+                    message={rollupError}
+                    onRetry={handleLoadRollup}
+                    retryLabel={t('retry')}
+                  />
+                ) : rollupLoading ? (
+                  <ListSkeleton label={t('rollupLoading')} rows={2} />
+                ) : !rollup || !rollupContent ? (
+                  <EmptyState title={t('rollupEmpty')} className="py-6" />
+                ) : (
+                  <>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Badge tone="neutral">
+                        {t('rollupGeneratedAt')}:{' '}
+                        {formatDateTimeLocal(rollup.generated_at, locale)}
+                      </Badge>
+                      <Badge tone="success">
+                        {t('verifiedFindings')}: {rollupContent.sections.verified.length}
+                      </Badge>
+                      <Badge tone="warning">
+                        {t('unverifiedFindings')}: {rollupContent.sections.unverified.length}
+                      </Badge>
+                      <Badge tone="danger">
+                        {t('rejectedFindings')}: {rollupContent.sections.rejected.length}
+                      </Badge>
+                      <Badge
+                        tone={
+                          rollupContent.persistence === 'not_performed'
+                            ? 'warning'
+                            : rollupContent.persistence === 'present'
+                              ? 'info'
+                              : 'neutral'
+                        }
+                      >
+                        {t('persistenceLabel')}:{' '}
+                        {persistenceText(rollupContent.persistence)}
+                      </Badge>
+                    </div>
+                    {rollupContent.warnings.length > 0 ? (
+                      <div className="rounded-card border border-warning/40 bg-warning/10 p-3">
+                        <h3 className="text-xs font-medium uppercase tracking-wide text-muted">
+                          {t('rebuildWarningsTitle')}
+                        </h3>
+                        <ul className="mt-1 list-disc space-y-1 pl-5 text-xs text-text">
+                          {rollupContent.warnings.map((warning, index) => (
+                            <li key={`${warning}-${index}`}>{warningText(warning)}</li>
+                          ))}
+                        </ul>
+                      </div>
+                    ) : null}
+                    {rollupContent.markdown ? (
+                      <div className="rounded-card border border-border bg-surface-2/40 p-4">
+                        <SafeMarkdown markdown={rollupContent.markdown} headingBase={3} />
+                      </div>
+                    ) : null}
+                    <div className="space-y-2">
+                      <h3 className="text-sm font-semibold text-text">
+                        {t('rollupFindingsTitle')}
+                      </h3>
+                      {rollupContent.sections.verified.length === 0 &&
+                      rollupContent.sections.unverified.length === 0 &&
+                      rollupContent.sections.rejected.length === 0 ? (
+                        <p className="text-xs text-muted">{t('rollupNoFindings')}</p>
+                      ) : (
+                        <ul className="space-y-2">
+                          {[
+                            ...rollupContent.sections.verified,
+                            ...rollupContent.sections.unverified,
+                            ...rollupContent.sections.rejected,
+                          ].map((finding, index) => (
+                            <li
+                              key={`${finding.id || 'finding'}-${index}`}
+                              className="rounded-card border border-border bg-surface p-2.5 text-xs"
+                            >
+                              <div className="flex flex-wrap items-center gap-2">
+                                <strong className="break-words text-text">
+                                  {finding.title || finding.id || '—'}
+                                </strong>
+                                {finding.severity ? (
+                                  <Badge tone={severityTone(finding.severity)}>
+                                    {finding.severity}
+                                  </Badge>
+                                ) : null}
+                                <Badge tone="neutral">
+                                  {statusText(finding.verification_status)}
+                                </Badge>
+                              </div>
+                              {finding.affected_asset ? (
+                                <p className="mt-1 break-all text-muted">
+                                  {t('findingAsset')}: {finding.affected_asset}
+                                </p>
+                              ) : null}
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                    </div>
+                  </>
+                )}
+              </CardContent>
+            </Card>
+          ) : null}
 
           {!selectedEngagementId ? (
             <EmptyState title={t('selectPrompt')} />
@@ -629,6 +1285,10 @@ export default function ReportsClient() {
                             {runStatusText(selectedRun.status)}
                           </Badge>
                         ) : null}
+                        <Badge tone="neutral">
+                          {t('reportLanguage')}:{' '}
+                          {reportLang === 'vi' ? t('langVi') : t('langEn')}
+                        </Badge>
                       </div>
                       <p className="break-all text-xs text-muted">
                         {t('runId')}: <span className="font-mono">{selectedRunId}</span>
@@ -650,8 +1310,18 @@ export default function ReportsClient() {
                         {t('openRun')}
                       </Link>
                       {report && !reportLoading ? (
-                        <Button size="sm" onClick={handleDownloadReport}>
+                        <Button size="sm" variant="secondary" onClick={handleDownloadReport}>
                           {t('downloadMarkdown')}
+                        </Button>
+                      ) : null}
+                      {report && !reportLoading ? (
+                        <Button
+                          size="sm"
+                          loading={exportBusy === 'run'}
+                          disabled={exportBusy !== null}
+                          onClick={handleExportRunZip}
+                        >
+                          {exportBusy === 'run' ? t('exportZipWorking') : t('exportZip')}
                         </Button>
                       ) : null}
                     </div>
@@ -701,10 +1371,43 @@ export default function ReportsClient() {
                         <Badge tone="neutral">
                           {t('kind')}: {kindText(report.kind)}
                         </Badge>
+                        <Badge tone="success">
+                          {t('verifiedFindings')}: {reportContent.verified}
+                        </Badge>
+                        <Badge tone="warning">
+                          {t('unverifiedFindings')}: {reportContent.unverified}
+                        </Badge>
+                        <Badge tone="danger">
+                          {t('rejectedFindings')}: {reportContent.rejected}
+                        </Badge>
+                        <Badge
+                          tone={
+                            reportContent.persistence === 'not_performed'
+                              ? 'warning'
+                              : reportContent.persistence === 'present'
+                                ? 'info'
+                                : 'neutral'
+                          }
+                        >
+                          {t('persistenceLabel')}: {persistenceText(reportContent.persistence)}
+                        </Badge>
                         <span className="text-xs text-muted">
                           {t('updatedAt')}: {formatDateTimeLocal(report.updated_at, locale)}
                         </span>
                       </div>
+
+                      {reportContent.warnings.length > 0 ? (
+                        <div className="rounded-card border border-warning/40 bg-warning/10 p-3">
+                          <h3 className="text-xs font-medium uppercase tracking-wide text-muted">
+                            {t('rebuildWarningsTitle')}
+                          </h3>
+                          <ul className="mt-1 list-disc space-y-1 pl-5 text-xs text-text">
+                            {reportContent.warnings.map((warning, index) => (
+                              <li key={`${warning}-${index}`}>{warningText(warning)}</li>
+                            ))}
+                          </ul>
+                        </div>
+                      ) : null}
 
                       {report.title ? (
                         <h3 className="break-words text-base font-semibold text-text">
@@ -774,6 +1477,207 @@ export default function ReportsClient() {
                   )}
                 </CardContent>
               </Card>
+
+              {report && !reportLoading && reportContent ? (
+                <Card>
+                  <CardHeader>
+                    <CardTitle>{t('findingsTitle')}</CardTitle>
+                    <p className="text-xs text-muted">{t('findingsHint')}</p>
+                  </CardHeader>
+                  <CardContent className="space-y-4">
+                    {actionError ? (
+                      <p role="alert" className="text-xs text-danger">
+                        {actionError}
+                      </p>
+                    ) : null}
+                    {!reportContent.model ? (
+                      <p className="text-sm text-muted">{t('findingLegacyNote')}</p>
+                    ) : !reportHasAnyFindings ? (
+                      <p className="text-sm text-muted">{t('findingsEmpty')}</p>
+                    ) : (
+                      ([
+                        ['verified', findingSections.verified, 'verifiedFindings', 'success'],
+                        [
+                          'unverified',
+                          findingSections.unverified,
+                          'unverifiedFindings',
+                          'warning',
+                        ],
+                        ['rejected', findingSections.rejected, 'rejectedFindings', 'danger'],
+                      ] as const).map(([sectionKey, items, headingKey, tone]) =>
+                        items.length === 0 ? null : (
+                          <section key={sectionKey} className="space-y-2">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <h3 className="text-sm font-semibold text-text">
+                                {t(headingKey)}
+                              </h3>
+                              <Badge tone={tone}>{items.length}</Badge>
+                            </div>
+                            <ul className="space-y-2">
+                              {items.map((finding, index) => {
+                                const findingKey = finding.id || `${sectionKey}-${index}`;
+                                const working = pendingAction?.id === finding.id;
+                                const canAct = Boolean(finding.id) && pendingAction === null;
+                                return (
+                                  <li
+                                    key={findingKey}
+                                    className="space-y-2 rounded-card border border-border bg-surface p-3"
+                                  >
+                                    <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
+                                      <div className="min-w-0 space-y-1">
+                                        <div className="flex flex-wrap items-center gap-2">
+                                          <strong className="break-words text-sm text-text">
+                                            {finding.title || finding.id || '—'}
+                                          </strong>
+                                          {finding.severity ? (
+                                            <Badge tone={severityTone(finding.severity)}>
+                                              {finding.severity}
+                                            </Badge>
+                                          ) : null}
+                                          <Badge tone="neutral">
+                                            {t('verificationStatusLabel')}:{' '}
+                                            {statusText(finding.verification_status)}
+                                          </Badge>
+                                        </div>
+                                        <dl className="grid gap-x-4 gap-y-1 text-xs sm:grid-cols-2">
+                                          {finding.affected_asset ? (
+                                            <div className="min-w-0">
+                                              <dt className="inline text-muted">
+                                                {t('findingAsset')}:{' '}
+                                              </dt>
+                                              <dd className="inline break-all text-text">
+                                                {finding.affected_asset}
+                                              </dd>
+                                            </div>
+                                          ) : null}
+                                          {finding.confidence ? (
+                                            <div className="min-w-0">
+                                              <dt className="inline text-muted">
+                                                {t('findingConfidence')}:{' '}
+                                              </dt>
+                                              <dd className="inline text-text">
+                                                {finding.confidence}
+                                              </dd>
+                                            </div>
+                                          ) : null}
+                                          {finding.cve_refs.length > 0 ? (
+                                            <div className="min-w-0 sm:col-span-2">
+                                              <dt className="inline text-muted">
+                                                {t('findingCves')}:{' '}
+                                              </dt>
+                                              <dd className="inline-flex flex-wrap gap-1">
+                                                {finding.cve_refs.map((ref, refIndex) => (
+                                                  <Badge
+                                                    key={`${ref.label}-${refIndex}`}
+                                                    tone="neutral"
+                                                  >
+                                                    {ref.label}
+                                                  </Badge>
+                                                ))}
+                                              </dd>
+                                            </div>
+                                          ) : null}
+                                          {finding.id ? (
+                                            <div className="min-w-0 sm:col-span-2">
+                                              <dt className="inline text-muted">
+                                                {t('findingId')}:{' '}
+                                              </dt>
+                                              <dd className="inline break-all font-mono text-text">
+                                                {finding.id}
+                                              </dd>
+                                            </div>
+                                          ) : null}
+                                        </dl>
+                                      </div>
+                                      <div className="flex shrink-0 flex-wrap items-center gap-2">
+                                        {sectionKey !== 'verified' ? (
+                                          <Button
+                                            size="sm"
+                                            variant="secondary"
+                                            loading={working && pendingAction?.status === 'verified'}
+                                            disabled={!canAct}
+                                            onClick={() =>
+                                              void applyFindingStatus(finding.id, 'verified')
+                                            }
+                                          >
+                                            {t('findingActionVerify')}
+                                          </Button>
+                                        ) : null}
+                                        {sectionKey !== 'rejected' ? (
+                                          <Button
+                                            size="sm"
+                                            variant="danger"
+                                            loading={
+                                              working && pendingAction?.status === 'rejected'
+                                            }
+                                            disabled={!canAct}
+                                            onClick={() => setConfirmReject(finding)}
+                                          >
+                                            {t('findingActionReject')}
+                                          </Button>
+                                        ) : null}
+                                        {sectionKey !== 'unverified' ? (
+                                          <Button
+                                            size="sm"
+                                            variant="secondary"
+                                            loading={working && pendingAction?.status === 'open'}
+                                            disabled={!canAct}
+                                            onClick={() =>
+                                              void applyFindingStatus(finding.id, 'open')
+                                            }
+                                          >
+                                            {t('findingActionReopen')}
+                                          </Button>
+                                        ) : null}
+                                      </div>
+                                    </div>
+                                  </li>
+                                );
+                              })}
+                            </ul>
+                          </section>
+                        ),
+                      )
+                    )}
+                    {pendingAction ? (
+                      <p role="status" className="text-xs text-muted">
+                        {t('findingWorking')}
+                      </p>
+                    ) : null}
+                  </CardContent>
+                </Card>
+              ) : null}
+
+              {report && !reportLoading && reportContent ? (
+                <Card>
+                  <CardHeader>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <CardTitle>{t('graphTitle')}</CardTitle>
+                      {reportContent.model?.graph &&
+                      typeof reportContent.model.graph.snapshot_seq === 'number' ? (
+                        <Badge tone="neutral">
+                          {t('graphSnapshotSeq')}: {reportContent.model.graph.snapshot_seq}
+                        </Badge>
+                      ) : null}
+                    </div>
+                    <p className="text-xs text-muted">{t('graphHint')}</p>
+                  </CardHeader>
+                  <CardContent>
+                    {reportContent.graphMmd ? (
+                      <details open>
+                        <summary className="cursor-pointer text-xs font-medium text-text">
+                          {t('graphMermaidLabel')}
+                        </summary>
+                        <pre className="mt-2 max-h-96 overflow-auto whitespace-pre-wrap break-words rounded-card border border-border bg-surface-2 p-2.5 font-mono text-xs text-text">
+                          {reportContent.graphMmd}
+                        </pre>
+                      </details>
+                    ) : (
+                      <p className="text-sm text-muted">{t('graphEmpty')}</p>
+                    )}
+                  </CardContent>
+                </Card>
+              ) : null}
 
               <Card>
                 <CardHeader>
@@ -878,6 +1782,25 @@ export default function ReportsClient() {
           )}
         </>
       )}
+
+      <ConfirmDialog
+        open={confirmReject !== null}
+        title={t('confirmRejectTitle')}
+        description={t('confirmRejectDescription')}
+        confirmLabel={t('findingActionReject')}
+        tone="danger"
+        loading={
+          confirmReject !== null &&
+          pendingAction?.id === confirmReject.id &&
+          pendingAction?.status === 'rejected'
+        }
+        onCancel={() => {
+          if (pendingAction === null) setConfirmReject(null);
+        }}
+        onConfirm={() => {
+          if (confirmReject) void applyFindingStatus(confirmReject.id, 'rejected');
+        }}
+      />
     </div>
   );
 }

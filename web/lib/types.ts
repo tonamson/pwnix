@@ -236,6 +236,91 @@ export type ReportResponse = {
   report: CaseItem;
 };
 
+export type ReportListEntry = {
+  run_id: string;
+  engagement_id: string;
+  engagement_name: string;
+  run_status: RunStatus | string;
+  run_goal: string;
+  report_case_item_id: string;
+  title: string;
+  summary: string;
+  verified_findings: number;
+  unverified_findings: number;
+  rejected_findings: number;
+  persistence: 'present' | 'not_performed' | '' | string;
+  languages: string[];
+  created_at: string;
+  updated_at: string;
+};
+
+export type ReportsListResponse = {
+  data: ReportListEntry[];
+  total: number;
+  limit: number;
+  offset: number;
+};
+
+export type ReportCitationRef = {
+  id: string;
+  cve_id: string;
+  title: string;
+  url: string;
+  label: string;
+};
+
+export type ReportFinding = {
+  id: string;
+  title: string;
+  severity: string;
+  affected_asset: string;
+  confidence: string;
+  verification_status: string;
+  provenance_agent?: string;
+  provenance_node?: string;
+  summary?: string;
+  cve_refs: ReportCitationRef[];
+};
+
+export type ReportGraph = {
+  snapshot_seq?: number;
+  mermaid?: string;
+  nodes?: unknown[];
+  edges?: unknown[];
+};
+
+export type ReportModel = {
+  version?: number;
+  generated_at?: string;
+  run_id?: string;
+  engagement_id?: string;
+  goal?: string;
+  status?: string;
+  verified_findings?: ReportFinding[] | unknown[];
+  unverified_findings?: ReportFinding[] | unknown[];
+  rejected_findings?: ReportFinding[] | unknown[];
+  persistence_not_performed?: boolean;
+  graph?: ReportGraph;
+  runs?: unknown[];
+  warnings?: string[];
+  narrative?: string;
+  [key: string]: unknown;
+};
+
+export type RunReportModelResponse = {
+  run_id: string;
+  case_item_id: string;
+  model: ReportModel;
+};
+
+export type EngagementReportResponse = {
+  engagement_id: string;
+  generated_at: string;
+  model: ReportModel | null;
+  markdown_en: string;
+  markdown_vi: string;
+};
+
 export type SupervisorThread = {
   id: string;
   engagement_id: string;
@@ -300,6 +385,26 @@ export type LogEventsResponse = {
     ok: boolean;
     error?: string;
   };
+};
+
+export type SystemLogEntry = Record<string, unknown>;
+
+export type SystemLogsResponse = {
+  files: string[];
+  file: string;
+  entries: SystemLogEntry[];
+  truncated: boolean;
+};
+
+export type DownloadFile = {
+  blob: Blob;
+  filename: string;
+};
+
+export type AuditExportResponse = DownloadFile & {
+  verifyOk: boolean | null;
+  truncated: boolean | null;
+  exported: number | null;
 };
 
 export type RateLimitSettings = {
@@ -444,6 +549,53 @@ export type UsageStats = {
   output_tokens: number;
   total_tokens: number;
   requests: number;
+};
+
+export type UsageMetrics = {
+  input_tokens: number;
+  output_tokens: number;
+  cache_read_tokens: number;
+  cache_write_tokens: number;
+  reasoning_tokens: number;
+  total_tokens: number;
+  requests: number;
+  estimated_requests: number;
+  latency_ms: number;
+  avg_latency_ms: number;
+};
+
+export type UsageBucket = Partial<
+  Pick<UsageBucketKey, 'model' | 'provider_profile_id' | 'agent_role' | 'run_id' | 'day'>
+> &
+  UsageMetrics;
+
+export type UsageBucketKey = {
+  model: string;
+  provider_profile_id: string;
+  agent_role: string;
+  run_id: string;
+  day: string;
+};
+
+export type UsageBreakdownResponse = {
+  group_by: string;
+  data: UsageBucket[];
+  totals: UsageMetrics;
+  limit: number;
+  offset: number;
+};
+
+export type StatsOverview = {
+  generated_at: string;
+  usage: {
+    totals: UsageMetrics;
+    by_role: UsageBucket[];
+  };
+  kb: KBStats;
+  runs: {
+    total: number;
+    by_status: Record<string, number>;
+  };
 };
 
 export type Health = {

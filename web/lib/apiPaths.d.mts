@@ -1,18 +1,47 @@
 export type RunControlAction = 'pause' | 'resume' | 'stop';
 export type ApprovalDecisionAction = 'approve' | 'deny';
 
+export type UsageStatsGroupBy = 'model' | 'provider' | 'agent_role' | 'run' | 'day';
+
 export type UsageStatsQuery = {
   model?: string;
   agent_role?: string;
   provider_profile_id?: string;
   since?: string;
   until?: string;
+  run_id?: string;
+  group_by?: UsageStatsGroupBy;
+  limit?: number | string;
+  offset?: number | string;
 };
 
 export type LogEventsQuery = {
   run_id?: string;
   after_seq?: number | string;
   limit?: number | string;
+  kind?: string;
+  actor_type?: string;
+  actor_id?: string;
+  since?: string;
+  until?: string;
+};
+
+export type LogAuditExportQuery = LogEventsQuery;
+
+export type SystemLogsQuery = {
+  file?: string;
+  limit?: number | string;
+  level?: string;
+};
+
+export type ReportsListQuery = {
+  engagement_id?: string;
+  limit?: number | string;
+  offset?: number | string;
+};
+
+export type ReportExportQuery = {
+  lang?: 'en' | 'vi' | string;
 };
 
 export type RunsQuery = {
@@ -61,6 +90,8 @@ export type ApiPaths = {
   engagementPolicy: (id: string) => string;
   engagementThreads: (id: string) => string;
   engagementRuns: (id: string) => string;
+  engagementReport: (id: string) => string;
+  engagementReportExport: (id: string, params?: ReportExportQuery) => string;
   engagementCVEWatchRun: (id: string) => string;
   supervisorThreads: () => string;
   supervisorThreadMessages: (id: string) => string;
@@ -74,8 +105,13 @@ export type ApiPaths = {
   runGraph: (id: string) => string;
   runGraphSnapshots: (id: string) => string;
   runCaseItems: (id: string) => string;
+  runCaseItem: (runId: string, itemId: string) => string;
   runReport: (id: string) => string;
+  runReportModel: (id: string) => string;
+  runReportRebuild: (id: string) => string;
+  runReportExport: (id: string, params?: ReportExportQuery) => string;
   runEvents: (id: string) => string;
+  reportsList: (params?: ReportsListQuery) => string;
   approvals: (status?: string) => string;
   approvalDecision: (id: string, action: ApprovalDecisionAction) => string;
   rateLimitSettings: () => string;
@@ -102,7 +138,11 @@ export type ApiPaths = {
   artifact: (id: string) => string;
   artifactContent: (id: string) => string;
   statsUsage: (params?: UsageStatsQuery) => string;
+  statsOverview: () => string;
   logsEvents: (params?: LogEventsQuery) => string;
+  logsAuditExport: (params?: LogAuditExportQuery) => string;
+  logsSystem: (params?: SystemLogsQuery) => string;
+  logsSystemExport: (params?: {file?: string}) => string;
 };
 
 export const apiPaths: ApiPaths;

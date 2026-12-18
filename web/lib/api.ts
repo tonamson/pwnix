@@ -3,13 +3,23 @@ import {apiPaths} from '@/lib/apiPaths.mjs';
 import type {
   CuratorRunsQuery,
   KBSearchQuery,
+  LogAuditExportQuery,
   LogEventsQuery,
+  ReportsListQuery,
+  SystemLogsQuery,
   UsageStatsQuery,
 } from '@/lib/apiPaths.mjs';
+import {
+  parseContentDispositionFilename,
+  sanitizeDownloadFilename,
+} from '@/lib/download.mjs';
+import {caseItemStatusPayload} from '@/lib/report.mjs';
 import type {
   Approval,
   Artifact,
+  AuditExportResponse,
   CaseItem,
+  CaseStatus,
   CuratorControlResponse,
   CuratorRun,
   CuratorRunTriggerResponse,
@@ -17,8 +27,10 @@ import type {
   CuratorSettings,
   CuratorSettingsInput,
   CuratorStatus,
+  DownloadFile,
   Engagement,
   EngagementInput,
+  EngagementReportResponse,
   GraphSnapshot,
   Health,
   KBEntry,
@@ -46,20 +58,33 @@ import type {
   IntelSettings,
   IntelSettingsInput,
   ReportResponse,
+  ReportsListResponse,
   Run,
   RunCreateInput,
   RunGraph,
+  RunReportModelResponse,
   ScopeRule,
   ScopeRuleInput,
+  StatsOverview,
   SupervisorMessage,
   SupervisorThread,
+  SystemLogsResponse,
   Tool,
+  UsageBreakdownResponse,
   UsageStats,
 } from '@/lib/types';
 
 export {getToken, setToken};
 export {apiPaths};
-export type {CuratorRunsQuery, KBSearchQuery, LogEventsQuery, UsageStatsQuery};
+export type {
+  CuratorRunsQuery,
+  KBSearchQuery,
+  LogAuditExportQuery,
+  LogEventsQuery,
+  ReportsListQuery,
+  SystemLogsQuery,
+  UsageStatsQuery,
+};
 export type UsageStatsParams = UsageStatsQuery;
 export type KBSearchParams = KBSearchQuery;
 
@@ -120,6 +145,45 @@ async function throwResponseError(response: Response): Promise<never> {
     // Ignore unreadable error bodies and use the fallback message.
   }
   throw parseErrorEnvelope(response.status, text);
+}
+
+async function fetchDownload(
+  path: string,
+  options: ApiRequestOptions = {},
+): Promise<{blob: Blob; headers: Headers}> {
+  const token = getToken();
+  const headers = new Headers();
+  headers.set('Accept', '*/*');
+  if (token) {
+    headers.set('Authorization', `Bearer ${token}`);
+  }
+  const response = await fetch(`${API_BASE}${path}`, {
+    method: 'GET',
+    headers,
+    signal: options.signal,
+  });
+  if (!response.ok) {
+    await throwResponseError(response);
+  }
+  const blob = await response.blob();
+  return {blob, headers: response.headers};
+}
+
+function downloadFilenameFromHeaders(headers: Headers, fallback: string): string {
+  const parsed = parseContentDispositionFilename(headers.get('Content-Disposition') ?? '');
+  return parsed || sanitizeDownloadFilename(fallback, 'download');
+}
+
+function parseHeaderBool(value: string | null): boolean | null {
+  if (value === 'true') return true;
+  if (value === 'false') return false;
+  return null;
+}
+
+function parseHeaderInt(value: string | null): number | null {
+  if (value === null || value.trim() === '') return null;
+  const parsed = Number(value);
+  return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : null;
 }
 
 export async function apiFetch<T = unknown>(path: string, init: RequestInit = {}): Promise<T> {
@@ -404,6 +468,78 @@ export async function getRunReportOrNull(
   }
 }
 
+export function updateCaseItemStatus(
+  runId: string,
+  itemId: string,
+  status: CaseStatus,
+): Promise<CaseItem> {
+  return apiFetch<CaseItem>(
+    apiPaths.runCaseItem(runId, itemId),
+    jsonInit('PATCH', caseItemStatusPayload(status)),
+  );
+}
+
+export function getRunReportModel(
+  runId: string,
+  options: ApiRequestOptions = {},
+): Promise<RunReportModelResponse> {
+  return apiFetch<RunReportModelResponse>(apiPaths.runReportModel(runId), {
+    signal: options.signal,
+  });
+}
+
+export function rebuildRunReport(runId: string): Promise<ReportResponse> {
+  return apiFetch<ReportResponse>(apiPaths.runReportRebuild(runId), {method: 'POST'});
+}
+
+export function listReports(
+  params: ReportsListQuery = {},
+  options: ApiRequestOptions = {},
+): Promise<ReportsListResponse> {
+  return apiFetch<ReportsListResponse>(apiPaths.reportsList(params), {
+    signal: options.signal,
+  });
+}
+
+export function getEngagementReport(
+  engagementId: string,
+  options: ApiRequestOptions = {},
+): Promise<EngagementReportResponse> {
+  return apiFetch<EngagementReportResponse>(apiPaths.engagementReport(engagementId), {
+    signal: options.signal,
+  });
+}
+
+export async function downloadRunReportExport(
+  runId: string,
+  lang: 'en' | 'vi',
+  options: ApiRequestOptions = {},
+): Promise<DownloadFile> {
+  const {blob, headers} = await fetchDownload(
+    apiPaths.runReportExport(runId, {lang}),
+    options,
+  );
+  return {blob, filename: downloadFilenameFromHeaders(headers, `report-${runId}.zip`)};
+}
+
+export async function downloadEngagementReportExport(
+  engagementId: string,
+  lang: 'en' | 'vi',
+  options: ApiRequestOptions = {},
+): Promise<DownloadFile> {
+  const {blob, headers} = await fetchDownload(
+    apiPaths.engagementReportExport(engagementId, {lang}),
+    options,
+  );
+  return {
+    blob,
+    filename: downloadFilenameFromHeaders(
+      headers,
+      `engagement-report-${engagementId}.zip`,
+    ),
+  };
+}
+
 // ---------------------------------------------------------------------------
 // Approvals
 // ---------------------------------------------------------------------------
@@ -551,11 +687,58 @@ export function getUsageStats(
   return apiList<UsageStats>(apiPaths.statsUsage(params), options);
 }
 
+export function getStatsUsageBreakdown(
+  params: UsageStatsQuery = {},
+  options: ApiRequestOptions = {},
+): Promise<UsageBreakdownResponse> {
+  return apiFetch<UsageBreakdownResponse>(apiPaths.statsUsage(params), {
+    signal: options.signal,
+  });
+}
+
+export function getStatsOverview(options: ApiRequestOptions = {}): Promise<StatsOverview> {
+  return apiFetch<StatsOverview>(apiPaths.statsOverview(), {signal: options.signal});
+}
+
 export function getLogEvents(
   params: LogEventsQuery = {},
   options: ApiRequestOptions = {},
 ): Promise<LogEventsResponse> {
   return apiFetch<LogEventsResponse>(apiPaths.logsEvents(params), {signal: options.signal});
+}
+
+export async function exportAuditLogs(
+  params: LogAuditExportQuery = {},
+  options: ApiRequestOptions = {},
+): Promise<AuditExportResponse> {
+  const {blob, headers} = await fetchDownload(apiPaths.logsAuditExport(params), options);
+  return {
+    blob,
+    filename: downloadFilenameFromHeaders(headers, 'audit-events.jsonl'),
+    verifyOk: parseHeaderBool(headers.get('X-Audit-Verify-Ok')),
+    truncated: parseHeaderBool(headers.get('X-Audit-Truncated')),
+    exported: parseHeaderInt(headers.get('X-Audit-Exported')),
+  };
+}
+
+export function getSystemLogs(
+  params: SystemLogsQuery = {},
+  options: ApiRequestOptions = {},
+): Promise<SystemLogsResponse> {
+  return apiFetch<SystemLogsResponse>(apiPaths.logsSystem(params), {
+    signal: options.signal,
+  });
+}
+
+export async function exportSystemLogs(
+  file: string,
+  options: ApiRequestOptions = {},
+): Promise<DownloadFile> {
+  const {blob, headers} = await fetchDownload(apiPaths.logsSystemExport({file}), options);
+  return {
+    blob,
+    filename: downloadFilenameFromHeaders(headers, `${file || 'system-logs'}.jsonl`),
+  };
 }
 
 // ---------------------------------------------------------------------------

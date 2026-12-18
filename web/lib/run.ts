@@ -88,6 +88,12 @@ export const EVENT_KIND_LABEL_KEYS: Record<string, string> = {
   system_boot: 'kindSystemBoot',
   'operator.action': 'kindOperatorAction',
   'operator.note': 'kindOperatorNote',
+  case_item_status_updated: 'kindCaseItemStatusUpdated',
+  report_rebuilt: 'kindReportRebuilt',
+  report_exported: 'kindReportExported',
+  engagement_report_exported: 'kindEngagementReportExported',
+  audit_log_exported: 'kindAuditLogExported',
+  system_logs_exported: 'kindSystemLogsExported',
 };
 
 export const EVENT_ACTOR_LABEL_KEYS: Record<string, string> = {
