@@ -1,0 +1,5 @@
+#!/bin/sh
+# Fixed-path wrapper for Stratus Red Team. Credentials are never passed as
+# arguments; the tool reads standard cloud credential files/env paths.
+set -eu
+exec /usr/local/bin/stratus "$@"

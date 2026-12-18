@@ -1,0 +1,8 @@
+#!/bin/sh
+# Fixed-path wrapper for Prowler. Credentials are never passed as arguments;
+# cloud SDKs read temporary credential files/env paths supplied by the sandbox.
+set -eu
+export HOME="${HOME:-/tmp}"
+export XDG_CACHE_HOME="${XDG_CACHE_HOME:-/tmp/cache}"
+export PYTHONUNBUFFERED=1
+exec /opt/rt-cloud/venv-prowler/bin/prowler "$@"

@@ -1,0 +1,22 @@
+#!/bin/sh
+# Waiting entrypoint for hardened cloud tool containers. The sandbox starts the
+# container with a read-only rootfs and an empty /run/rt-cloud tmpfs, uploads
+# credential files post-start, then creates /run/rt-cloud/.ready. Only after
+# that marker exists does this entrypoint exec the fixed wrapper command.
+set -eu
+ready_path="/run/rt-cloud/.ready"
+max_ticks="${RT_CLOUD_WAIT_TICKS:-120}"
+tick=0
+while [ ! -e "$ready_path" ]; do
+  tick=$((tick + 1))
+  if [ "$tick" -gt "$max_ticks" ]; then
+    echo "rt-cloud-wait: timeout waiting for ${ready_path}" >&2
+    exit 124
+  fi
+  sleep 1
+done
+if [ "$#" -eq 0 ]; then
+  echo "rt-cloud-wait: no command supplied" >&2
+  exit 2
+fi
+exec "$@"

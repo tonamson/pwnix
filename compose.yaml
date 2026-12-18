@@ -126,6 +126,30 @@ services:
       retries: 30
       start_period: 15s
 
+  # Optional isolated cloud mock for lab-cloud profile smoke (no published
+  # ports, no host socket/mounts). The image is the verified digest-pinned
+  # alpine base and serves a tiny HTTP mock on port 4566; reachability from
+  # dind is explicit via scripts/lab-cloud-smoke.sh attach_lab_cloud_to_dind.
+  # Never attached to control or dind-net; default compose is unaffected.
+  lab-cloud:
+    image: alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f
+    profiles: ["lab-cloud"]
+    command:
+      - /bin/sh
+      - -c
+      - |
+        mkdir -p /www
+        printf '{"service":"rt-lab-cloud-mock","ok":true}\n' > /www/index.html
+        exec httpd -f -p 4566 -h /www
+    expose:
+      - "4566"
+    networks: [lab-cloud-net]
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:4566/"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
 networks:
   control: {}
   dind-net: {}
@@ -133,6 +157,8 @@ networks:
     ipam:
       config:
         - subnet: "${RT_LAB_SUBNET:-172.31.240.0/24}"
+  lab-cloud-net:
+    internal: true
 
 volumes:
   go-mod:
