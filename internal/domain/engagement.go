@@ -38,6 +38,9 @@ type Engagement struct {
 	// and older callers keep their existing behavior.
 	Profile     EngagementProfile `json:"profile,omitempty"`
 	Environment Environment       `json:"environment,omitempty"`
+	// TraceCaptureMode is the V2 U7 per-engagement capture override. Its zero
+	// value is treated as off by Validate and normalized by the store.
+	TraceCaptureMode TraceCaptureMode `json:"trace_capture_mode,omitempty"`
 }
 
 // Normalize fills the zero Profile/Environment with their documented defaults
@@ -48,13 +51,16 @@ func (e Engagement) Normalize() Engagement {
 	return e
 }
 
-// Validate checks the normalized profile/environment enums.
+// Validate checks the normalized profile/environment/trace-capture enums.
 func (e Engagement) Validate() error {
 	if p := e.Profile.Effective(); !p.Valid() {
 		return fmt.Errorf("unknown engagement profile %q", p)
 	}
 	if env := e.Environment.Effective(); !env.Valid() {
 		return fmt.Errorf("unknown engagement environment %q", env)
+	}
+	if m := e.TraceCaptureMode.Effective(); !m.Valid() {
+		return fmt.Errorf("unknown engagement trace capture mode %q", m)
 	}
 	return nil
 }

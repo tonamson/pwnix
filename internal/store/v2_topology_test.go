@@ -422,7 +422,7 @@ func TestV2TopologyMigrationDownAndReup(t *testing.T) {
 	_, err = db.ExecContext(ctx, `INSERT INTO asset_edges (id, engagement_id, from_asset_id, to_asset_id, kind, created_at) VALUES ('e-down', 'eng-down', 'a-down', 'a-down', 'reachable', ?)`, ts)
 	require.NoError(t, err)
 
-	require.NoError(t, goose.DownContext(ctx, db, "migrations"))
+	require.NoError(t, goose.DownToContext(ctx, db, "migrations", 8))
 	for _, table := range []string{"segments", "assets", "services", "asset_edges"} {
 		require.False(t, tableExists(t, db, table), "table %s should be dropped", table)
 	}

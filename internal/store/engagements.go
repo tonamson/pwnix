@@ -10,26 +10,27 @@ import (
 	"rtresearch/internal/domain"
 )
 
-const engagementCols = `id, name, client, contract_ref, authorized_by, notes, valid_from, valid_to, status, created_at, updated_at, profile, environment`
+const engagementCols = `id, name, client, contract_ref, authorized_by, notes, valid_from, valid_to, status, created_at, updated_at, profile, environment, trace_capture_mode`
 
 func (s *Store) CreateEngagement(ctx context.Context, e domain.Engagement) error {
 	e = e.Normalize()
+	e.TraceCaptureMode = e.TraceCaptureMode.Effective()
 	if err := e.Validate(); err != nil {
 		return err
 	}
-	_, err := s.db.ExecContext(ctx, `INSERT INTO engagements (`+engagementCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+	_, err := s.db.ExecContext(ctx, `INSERT INTO engagements (`+engagementCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		e.ID, e.Name, e.Client, e.ContractRef, e.AuthorizedBy, e.Notes,
 		formatTime(e.ValidFrom), formatTime(e.ValidTo), string(e.Status),
 		formatTime(e.CreatedAt), formatTime(e.UpdatedAt),
-		string(e.Profile), string(e.Environment))
+		string(e.Profile), string(e.Environment), string(e.TraceCaptureMode))
 	return mapConstraintErr(err)
 }
 
 func scanEngagement(sc interface{ Scan(...any) error }) (domain.Engagement, error) {
 	var e domain.Engagement
-	var validFrom, validTo, status, createdAt, updatedAt, profile, environment string
+	var validFrom, validTo, status, createdAt, updatedAt, profile, environment, traceCaptureMode string
 	err := sc.Scan(&e.ID, &e.Name, &e.Client, &e.ContractRef, &e.AuthorizedBy, &e.Notes,
-		&validFrom, &validTo, &status, &createdAt, &updatedAt, &profile, &environment)
+		&validFrom, &validTo, &status, &createdAt, &updatedAt, &profile, &environment, &traceCaptureMode)
 	if err != nil {
 		return e, err
 	}
@@ -45,6 +46,10 @@ func scanEngagement(sc interface{ Scan(...any) error }) (domain.Engagement, erro
 	e.Environment = domain.Environment(environment).Effective()
 	if !e.Environment.Valid() {
 		return domain.Engagement{}, fmt.Errorf("stored engagement %s has invalid environment %q", e.ID, environment)
+	}
+	e.TraceCaptureMode = domain.TraceCaptureMode(traceCaptureMode).Effective()
+	if !e.TraceCaptureMode.Valid() {
+		return domain.Engagement{}, fmt.Errorf("stored engagement %s has invalid trace capture mode %q", e.ID, traceCaptureMode)
 	}
 	return e, nil
 }
@@ -80,13 +85,14 @@ func (s *Store) ListEngagements(ctx context.Context) ([]domain.Engagement, error
 
 func (s *Store) UpdateEngagement(ctx context.Context, e domain.Engagement) error {
 	e = e.Normalize()
+	e.TraceCaptureMode = e.TraceCaptureMode.Effective()
 	if err := e.Validate(); err != nil {
 		return err
 	}
-	res, err := s.db.ExecContext(ctx, `UPDATE engagements SET name=?, client=?, contract_ref=?, authorized_by=?, notes=?, valid_from=?, valid_to=?, status=?, updated_at=?, profile=?, environment=? WHERE id=?`,
+	res, err := s.db.ExecContext(ctx, `UPDATE engagements SET name=?, client=?, contract_ref=?, authorized_by=?, notes=?, valid_from=?, valid_to=?, status=?, updated_at=?, profile=?, environment=?, trace_capture_mode=? WHERE id=?`,
 		e.Name, e.Client, e.ContractRef, e.AuthorizedBy, e.Notes,
 		formatTime(e.ValidFrom), formatTime(e.ValidTo), string(e.Status),
-		formatTime(e.UpdatedAt), string(e.Profile), string(e.Environment), e.ID)
+		formatTime(e.UpdatedAt), string(e.Profile), string(e.Environment), string(e.TraceCaptureMode), e.ID)
 	if err != nil {
 		return err
 	}
