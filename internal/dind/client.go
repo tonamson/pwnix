@@ -985,7 +985,13 @@ func readBoundedRawLabeled(r io.Reader, maxBytes int64, what string) (stdout []b
 // payload is returned as stdout. truncated is true when output was cut off or
 // more output remained after maxBytes.
 func readBoundedStream(r io.Reader, maxBytes int64, readLabel, streamName string) (stdout, stderr []byte, truncated bool, err error) {
-	br := bufio.NewReaderSize(r, 32*1024)
+	return readBoundedStreamBuffered(bufio.NewReaderSize(r, 32*1024), maxBytes, readLabel, streamName)
+}
+
+// readBoundedStreamBuffered is readBoundedStream over a caller-owned buffered
+// reader. Callers that must drain the remainder of a hijacked exec stream use
+// the same reader so bytes already prefetched into its buffer are not lost.
+func readBoundedStreamBuffered(br *bufio.Reader, maxBytes int64, readLabel, streamName string) (stdout, stderr []byte, truncated bool, err error) {
 	header, peekErr := br.Peek(8)
 	if peekErr != nil || !validLogHeader(header) {
 		stdout, truncated, err = readBoundedRawLabeled(br, maxBytes, readLabel)
@@ -1226,9 +1232,17 @@ func execContextError(ctx context.Context, err error) error {
 
 // ContainerExec runs cmd inside container id and returns bounded stdout/stderr
 // plus the exec exit code. A non-zero exit code is a valid result, not an
-// error. timeout bounds the whole create/start/inspect operation; cancellation
-// or timeout returns an error wrapping the context error. Env values are never
-// included in errors.
+// error. timeout bounds the whole create/start/drain/inspect operation;
+// cancellation or timeout returns an error wrapping the context error.
+//
+// When output exceeds maxBytes, ContainerExec drains the remainder of the
+// attached exec stream before inspecting the exec state. Docker only marks an
+// exec complete after the attach stream finishes; closing a truncated stream
+// early leaves the process running and loses the captured truncated result.
+// Drain is bounded by the same timeout/context and fails closed: a drain error
+// or timeout returns an error (wrapping the context error when applicable)
+// rather than returning partial output. Env values are never included in
+// errors.
 func (c *Client) ContainerExec(ctx context.Context, id string, cmd, env []string, timeout time.Duration, maxBytes int64) (ExecResult, error) {
 	if len(cmd) == 0 {
 		return ExecResult{}, errors.New("dind: exec command is required")
@@ -1294,16 +1308,26 @@ func (c *Client) ContainerExec(ctx context.Context, id string, cmd, env []string
 		startResp.Body.Close()
 		return ExecResult{}, fmt.Errorf("%w: start exec %q: %w", ErrNotFound, execID, apiErr)
 	}
-	if !isSuccess(startResp.StatusCode) {
+	if startResp.StatusCode != http.StatusSwitchingProtocols && !isSuccess(startResp.StatusCode) {
 		apiErr := apiError(startResp)
 		startResp.Body.Close()
 		return ExecResult{}, apiErr
 	}
-	stdout, stderr, truncated, err := readBoundedStream(startResp.Body, maxBytes, "exec output", "exec")
-	startResp.Body.Close()
+	br := bufio.NewReaderSize(startResp.Body, 32*1024)
+	stdout, stderr, truncated, err := readBoundedStreamBuffered(br, maxBytes, "exec output", "exec")
 	if err != nil {
+		startResp.Body.Close()
 		return ExecResult{}, execContextError(execCtx, err)
 	}
+	// Drain the remainder of the exec stream under execCtx. Docker completes
+	// the exec only after the attached stream ends; closing early on truncation
+	// would leave the process running and make the inspect below report
+	// Running=true. On a non-truncated stream this is an immediate EOF read.
+	if _, drainErr := io.Copy(io.Discard, br); drainErr != nil {
+		startResp.Body.Close()
+		return ExecResult{}, execContextError(execCtx, fmt.Errorf("dind: drain exec output: %w", drainErr))
+	}
+	startResp.Body.Close()
 
 	inspectPath := "/exec/" + url.PathEscape(execID) + "/json"
 	inspectResp, err := c.doRequest(execCtx, http.MethodGet, inspectPath, nil, nil, "")
@@ -1392,20 +1416,71 @@ func (c *Client) ContainerListByLabels(ctx context.Context, match map[string]str
 
 // ContainerPutFile is the V2 post-start single-file archive upload contract:
 // it uploads one regular file into destDir inside an already-running container
-// with tar header uid/gid 65532 and the requested mode (0400 for credential
-// files, 0444 for read-only data). It reuses PutArchiveFiles, which rejects
-// absolute/traversal/NUL paths and oversized payloads before any Docker
-// request and inspects State.Running before PUT so files are never injected
-// into a stopped container. The existing low-level ContainerPutArchive helper
-// is intentionally unchanged for M6/M7 callers.
+// with tar header uid/gid 65532 and mode 0400 (credential files) or 0444
+// (read-only data). Other modes are rejected before any Docker request. It
+// validates absolute/traversal/NUL paths and oversized payloads before any
+// Docker request, then inspects the container before PUT so files are never
+// injected into a stopped container.
+//
+// destDir must already exist inside the container and must be on the rootfs or
+// a mounted volume (for example /work in hardened task containers). Docker's
+// PUT /archive returns 404 for a missing directory, and extraction into a path
+// shadowed by a tmpfs mount silently writes into the hidden underlying rootfs.
+// ContainerPutFile therefore inspects container Mounts and rejects destinations
+// covered by tmpfs or any non-volume mount; callers must not upload into /tmp
+// or /run tmpfs paths. The existing low-level ContainerPutArchive helper is
+// intentionally unchanged for M6/M7 callers.
 func (c *Client) ContainerPutFile(ctx context.Context, id, destDir, filename string, data []byte, mode int64) error {
-	return c.PutArchiveFiles(ctx, id, destDir, []ArchiveFile{{
+	if mode != 0o400 && mode != 0o444 {
+		return fmt.Errorf("dind: container file %q mode %o must be 0400 or 0444", filename, mode)
+	}
+	tarBytes, err := prepareArchiveUpload(id, destDir, []ArchiveFile{{
 		Path: filename,
 		Data: data,
 		Mode: mode,
 		UID:  65532,
 		GID:  65532,
 	}})
+	if err != nil {
+		return err
+	}
+	info, err := c.ContainerInspect(ctx, id)
+	if err != nil {
+		return err
+	}
+	if !info.Running {
+		return fmt.Errorf("dind: container %q must be running before archive upload", id)
+	}
+	if err := validateArchiveDestinationMounts(info.Mounts, destDir); err != nil {
+		return err
+	}
+	return c.ContainerPutArchive(ctx, id, destDir, tarBytes)
+}
+
+// validateArchiveDestinationMounts rejects upload destinations covered by a
+// tmpfs or any non-volume mount. Paths on the container rootfs (not covered by
+// a mount) and paths under a volume mount are allowed; Docker still enforces
+// that the destination directory exists.
+func validateArchiveDestinationMounts(mounts []ContainerMount, destDir string) error {
+	for _, m := range mounts {
+		dest := path.Clean(strings.TrimSpace(m.Destination))
+		if !strings.HasPrefix(dest, "/") {
+			continue
+		}
+		if dest != "/" && destDir != dest && !strings.HasPrefix(destDir, dest+"/") {
+			continue
+		}
+		mountType := strings.ToLower(strings.TrimSpace(m.Type))
+		switch mountType {
+		case "volume":
+			continue
+		case "tmpfs":
+			return fmt.Errorf("dind: archive destination %q is under tmpfs mount %q; upload to an existing rootfs or volume directory", destDir, m.Destination)
+		default:
+			return fmt.Errorf("dind: archive destination %q is under unsupported %q mount %q; upload to an existing rootfs or volume directory", destDir, m.Type, m.Destination)
+		}
+	}
+	return nil
 }
 
 // ContainerPutArchive copies a tar archive into a container filesystem path.
@@ -1456,53 +1531,7 @@ type ArchiveFile struct {
 // this API), invalid modes/ids, too many files, and oversized files/total
 // payloads fail closed before any Docker request is made.
 func (c *Client) PutArchiveFiles(ctx context.Context, containerID, dir string, files []ArchiveFile) error {
-	if strings.TrimSpace(containerID) == "" {
-		return errors.New("dind: container id is required")
-	}
-	dir = strings.TrimSpace(dir)
-	if dir == "" || !strings.HasPrefix(dir, "/") || strings.ContainsRune(dir, '\x00') ||
-		strings.Contains(dir, "\\") || path.Clean(dir) != dir || dir == "/" || strings.Contains(dir, "..") {
-		return fmt.Errorf("dind: archive directory %q must be a clean absolute non-root path", dir)
-	}
-	if len(files) == 0 {
-		return errors.New("dind: at least one archive file is required")
-	}
-	if len(files) > maxArchiveFiles {
-		return fmt.Errorf("dind: too many archive files: %d exceeds %d", len(files), maxArchiveFiles)
-	}
-	seen := make(map[string]bool, len(files))
-	total := int64(0)
-	tarFiles := make([]TarFile, 0, len(files))
-	for _, f := range files {
-		if err := validateArchiveFileName(f.Path); err != nil {
-			return err
-		}
-		if seen[f.Path] {
-			return fmt.Errorf("dind: duplicate archive file %q", f.Path)
-		}
-		seen[f.Path] = true
-		if f.Mode <= 0 || f.Mode&^int64(0o7777) != 0 {
-			return fmt.Errorf("dind: archive file %q has invalid mode %o", f.Path, f.Mode)
-		}
-		if f.UID < 0 || f.GID < 0 {
-			return fmt.Errorf("dind: archive file %q uid/gid must be non-negative", f.Path)
-		}
-		if int64(len(f.Data)) > maxArchiveFileBytes {
-			return fmt.Errorf("dind: archive file %q exceeds %d bytes", f.Path, maxArchiveFileBytes)
-		}
-		total += int64(len(f.Data))
-		if total > maxArchiveTotalBytes {
-			return fmt.Errorf("dind: archive files exceed total %d bytes", maxArchiveTotalBytes)
-		}
-		tarFiles = append(tarFiles, TarFile{
-			Name: f.Path,
-			Data: append([]byte(nil), f.Data...),
-			Mode: f.Mode,
-			UID:  f.UID,
-			GID:  f.GID,
-		})
-	}
-	tarBytes, err := BuildTarArchive(tarFiles)
+	tarBytes, err := prepareArchiveUpload(containerID, dir, files)
 	if err != nil {
 		return err
 	}
@@ -1514,6 +1543,59 @@ func (c *Client) PutArchiveFiles(ctx context.Context, containerID, dir string, f
 		return fmt.Errorf("dind: container %q must be running before archive upload", containerID)
 	}
 	return c.ContainerPutArchive(ctx, containerID, dir, tarBytes)
+}
+
+// prepareArchiveUpload validates the container id, destination directory and
+// files and builds the deterministic tar payload without making any Docker
+// request.
+func prepareArchiveUpload(containerID, dir string, files []ArchiveFile) ([]byte, error) {
+	if strings.TrimSpace(containerID) == "" {
+		return nil, errors.New("dind: container id is required")
+	}
+	dir = strings.TrimSpace(dir)
+	if dir == "" || !strings.HasPrefix(dir, "/") || strings.ContainsRune(dir, '\x00') ||
+		strings.Contains(dir, "\\") || path.Clean(dir) != dir || dir == "/" || strings.Contains(dir, "..") {
+		return nil, fmt.Errorf("dind: archive directory %q must be a clean absolute non-root path", dir)
+	}
+	if len(files) == 0 {
+		return nil, errors.New("dind: at least one archive file is required")
+	}
+	if len(files) > maxArchiveFiles {
+		return nil, fmt.Errorf("dind: too many archive files: %d exceeds %d", len(files), maxArchiveFiles)
+	}
+	seen := make(map[string]bool, len(files))
+	total := int64(0)
+	tarFiles := make([]TarFile, 0, len(files))
+	for _, f := range files {
+		if err := validateArchiveFileName(f.Path); err != nil {
+			return nil, err
+		}
+		if seen[f.Path] {
+			return nil, fmt.Errorf("dind: duplicate archive file %q", f.Path)
+		}
+		seen[f.Path] = true
+		if f.Mode <= 0 || f.Mode&^int64(0o7777) != 0 {
+			return nil, fmt.Errorf("dind: archive file %q has invalid mode %o", f.Path, f.Mode)
+		}
+		if f.UID < 0 || f.GID < 0 {
+			return nil, fmt.Errorf("dind: archive file %q uid/gid must be non-negative", f.Path)
+		}
+		if int64(len(f.Data)) > maxArchiveFileBytes {
+			return nil, fmt.Errorf("dind: archive file %q exceeds %d bytes", f.Path, maxArchiveFileBytes)
+		}
+		total += int64(len(f.Data))
+		if total > maxArchiveTotalBytes {
+			return nil, fmt.Errorf("dind: archive files exceed total %d bytes", maxArchiveTotalBytes)
+		}
+		tarFiles = append(tarFiles, TarFile{
+			Name: f.Path,
+			Data: append([]byte(nil), f.Data...),
+			Mode: f.Mode,
+			UID:  f.UID,
+			GID:  f.GID,
+		})
+	}
+	return BuildTarArchive(tarFiles)
 }
 
 func validateArchiveFileName(name string) error {

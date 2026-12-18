@@ -89,6 +89,26 @@ func TestLabContainerInspectJSON(t *testing.T) {
 		require.NotNil(t, info.Labels)
 		require.Empty(t, info.Labels)
 		require.Empty(t, info.Health)
+		require.Nil(t, info.Mounts)
+	})
+
+	t.Run("mounts parsed and HostConfig Tmpfs fallback added", func(t *testing.T) {
+		c, _ := setupClient(t, func(w http.ResponseWriter, r *http.Request) {
+			jsonResponse(w, http.StatusOK, `{
+				"Id":"cid-1","State":{"Running":true},
+				"Mounts":[
+					{"Type":"volume","Destination":"/work"},
+					{"Type":"tmpfs","Destination":"/run"}
+				],
+				"HostConfig":{"Tmpfs":{"/tmp":"rw,noexec","/run":"rw"}}}`)
+		})
+		info, err := c.ContainerInspect(context.Background(), "cid-1")
+		require.NoError(t, err)
+		require.Equal(t, []ContainerMount{
+			{Type: "tmpfs", Destination: "/run"},
+			{Type: "tmpfs", Destination: "/tmp"},
+			{Type: "volume", Destination: "/work"},
+		}, info.Mounts)
 	})
 }
 

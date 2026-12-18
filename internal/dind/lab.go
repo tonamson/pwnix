@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -27,8 +28,16 @@ type ContainerSummary struct {
 	Labels map[string]string
 }
 
+// ContainerMount is a bounded mount entry from Docker's container inspect
+// response. Type is the Docker mount type ("volume", "tmpfs", ...) and
+// Destination is the mount path inside the container.
+type ContainerMount struct {
+	Type        string
+	Destination string
+}
+
 // ContainerInspectInfo is the bounded subset of Docker's container inspect
-// response used by the lab lifecycle manager.
+// response used by the lab lifecycle manager and archive-upload guards.
 type ContainerInspectInfo struct {
 	ID       string
 	Name     string
@@ -38,6 +47,7 @@ type ContainerInspectInfo struct {
 	ExitCode int
 	Health   string
 	Labels   map[string]string
+	Mounts   []ContainerMount
 }
 
 // ContainerInspect fetches bounded metadata and state for a container.
@@ -75,6 +85,13 @@ func (c *Client) ContainerInspect(ctx context.Context, id string) (ContainerInsp
 				Status string `json:"Status"`
 			} `json:"Health"`
 		} `json:"State"`
+		Mounts []struct {
+			Type        string `json:"Type"`
+			Destination string `json:"Destination"`
+		} `json:"Mounts"`
+		HostConfig struct {
+			Tmpfs map[string]string `json:"Tmpfs"`
+		} `json:"HostConfig"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
 		return ContainerInspectInfo{}, fmt.Errorf("dind: decode container inspect response: %w", err)
@@ -101,6 +118,36 @@ func (c *Client) ContainerInspect(ctx context.Context, id string) (ContainerInsp
 	if out.State.Health != nil {
 		info.Health = out.State.Health.Status
 	}
+	var mounts []ContainerMount
+	seenMountDest := make(map[string]bool, len(out.Mounts)+len(out.HostConfig.Tmpfs))
+	for _, m := range out.Mounts {
+		dest := strings.TrimSpace(m.Destination)
+		if dest == "" {
+			continue
+		}
+		mounts = append(mounts, ContainerMount{
+			Type:        strings.TrimSpace(m.Type),
+			Destination: dest,
+		})
+		seenMountDest[dest] = true
+	}
+	// HostConfig.Tmpfs is the authoritative tmpfs map in older Docker
+	// responses that may omit tmpfs entries from Mounts; include any missing
+	// entries so archive-upload destination validation sees every tmpfs path.
+	for dest := range out.HostConfig.Tmpfs {
+		dest = strings.TrimSpace(dest)
+		if dest == "" || seenMountDest[dest] {
+			continue
+		}
+		mounts = append(mounts, ContainerMount{Type: "tmpfs", Destination: dest})
+	}
+	sort.Slice(mounts, func(i, j int) bool {
+		if mounts[i].Destination == mounts[j].Destination {
+			return mounts[i].Type < mounts[j].Type
+		}
+		return mounts[i].Destination < mounts[j].Destination
+	})
+	info.Mounts = mounts
 	return info, nil
 }
 
