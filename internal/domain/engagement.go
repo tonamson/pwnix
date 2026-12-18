@@ -1,6 +1,9 @@
 package domain
 
-import "time"
+import (
+	"fmt"
+	"time"
+)
 
 type EngagementStatus string
 
@@ -30,6 +33,30 @@ type Engagement struct {
 	Status       EngagementStatus
 	CreatedAt    time.Time
 	UpdatedAt    time.Time
+	// Profile and Environment are V2 fields. Their zero values normalize to
+	// web/production in read and write paths (see Normalize), so pre-V2 rows
+	// and older callers keep their existing behavior.
+	Profile     EngagementProfile `json:"profile,omitempty"`
+	Environment Environment       `json:"environment,omitempty"`
+}
+
+// Normalize fills the zero Profile/Environment with their documented defaults
+// (web/production). Non-zero values are left unchanged for Validate to check.
+func (e Engagement) Normalize() Engagement {
+	e.Profile = e.Profile.Effective()
+	e.Environment = e.Environment.Effective()
+	return e
+}
+
+// Validate checks the normalized profile/environment enums.
+func (e Engagement) Validate() error {
+	if p := e.Profile.Effective(); !p.Valid() {
+		return fmt.Errorf("unknown engagement profile %q", p)
+	}
+	if env := e.Environment.Effective(); !env.Valid() {
+		return fmt.Errorf("unknown engagement environment %q", env)
+	}
+	return nil
 }
 
 // Authorized reports whether the engagement is active and now falls within

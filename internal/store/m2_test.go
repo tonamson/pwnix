@@ -83,6 +83,8 @@ func TestEngagementCRUD(t *testing.T) {
 	}
 	require.NoError(t, st.CreateEngagement(ctx, e))
 	require.ErrorIs(t, st.CreateEngagement(ctx, e), ErrConflict)
+	// Store reads normalize the V2 profile/environment defaults.
+	e = e.Normalize()
 
 	got, err := st.GetEngagement(ctx, "eng-1")
 	require.NoError(t, err)
@@ -113,6 +115,7 @@ func TestEngagementCRUD(t *testing.T) {
 		CreatedAt: created.Add(2 * time.Hour), UpdatedAt: created.Add(2 * time.Hour),
 	}
 	require.NoError(t, st.CreateEngagement(ctx, e2))
+	e2 = e2.Normalize()
 
 	list, err := st.ListEngagements(ctx)
 	require.NoError(t, err)

@@ -260,8 +260,8 @@ func TestM7MigrationDownAndReup(t *testing.T) {
 	_, err = db.ExecContext(ctx, `UPDATE cloud_settings SET credential_ttl_seconds=600 WHERE id=1`)
 	require.NoError(t, err)
 
-	// Down migrates only the final migration.
-	require.NoError(t, goose.DownContext(ctx, db, "migrations"))
+	// Down migrates the M7 migration (reverting any later migrations first).
+	require.NoError(t, goose.DownToContext(ctx, db, "migrations", 7))
 	for _, table := range []string{
 		"cloud_settings", "cloud_accounts", "cloud_credentials", "cloud_credential_uses",
 		"lab_settings", "lab_services", "lab_service_actions", "lab_availability",

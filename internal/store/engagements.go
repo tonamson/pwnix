@@ -5,25 +5,31 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 
 	"rtresearch/internal/domain"
 )
 
-const engagementCols = `id, name, client, contract_ref, authorized_by, notes, valid_from, valid_to, status, created_at, updated_at`
+const engagementCols = `id, name, client, contract_ref, authorized_by, notes, valid_from, valid_to, status, created_at, updated_at, profile, environment`
 
 func (s *Store) CreateEngagement(ctx context.Context, e domain.Engagement) error {
-	_, err := s.db.ExecContext(ctx, `INSERT INTO engagements (`+engagementCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
+	e = e.Normalize()
+	if err := e.Validate(); err != nil {
+		return err
+	}
+	_, err := s.db.ExecContext(ctx, `INSERT INTO engagements (`+engagementCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		e.ID, e.Name, e.Client, e.ContractRef, e.AuthorizedBy, e.Notes,
 		formatTime(e.ValidFrom), formatTime(e.ValidTo), string(e.Status),
-		formatTime(e.CreatedAt), formatTime(e.UpdatedAt))
+		formatTime(e.CreatedAt), formatTime(e.UpdatedAt),
+		string(e.Profile), string(e.Environment))
 	return mapConstraintErr(err)
 }
 
 func scanEngagement(sc interface{ Scan(...any) error }) (domain.Engagement, error) {
 	var e domain.Engagement
-	var validFrom, validTo, status, createdAt, updatedAt string
+	var validFrom, validTo, status, createdAt, updatedAt, profile, environment string
 	err := sc.Scan(&e.ID, &e.Name, &e.Client, &e.ContractRef, &e.AuthorizedBy, &e.Notes,
-		&validFrom, &validTo, &status, &createdAt, &updatedAt)
+		&validFrom, &validTo, &status, &createdAt, &updatedAt, &profile, &environment)
 	if err != nil {
 		return e, err
 	}
@@ -32,6 +38,14 @@ func scanEngagement(sc interface{ Scan(...any) error }) (domain.Engagement, erro
 	e.Status = domain.EngagementStatus(status)
 	e.CreatedAt = parseTime(createdAt)
 	e.UpdatedAt = parseTime(updatedAt)
+	e.Profile = domain.EngagementProfile(profile).Effective()
+	if !e.Profile.Valid() {
+		return domain.Engagement{}, fmt.Errorf("stored engagement %s has invalid profile %q", e.ID, profile)
+	}
+	e.Environment = domain.Environment(environment).Effective()
+	if !e.Environment.Valid() {
+		return domain.Engagement{}, fmt.Errorf("stored engagement %s has invalid environment %q", e.ID, environment)
+	}
 	return e, nil
 }
 
@@ -65,10 +79,14 @@ func (s *Store) ListEngagements(ctx context.Context) ([]domain.Engagement, error
 }
 
 func (s *Store) UpdateEngagement(ctx context.Context, e domain.Engagement) error {
-	res, err := s.db.ExecContext(ctx, `UPDATE engagements SET name=?, client=?, contract_ref=?, authorized_by=?, notes=?, valid_from=?, valid_to=?, status=?, updated_at=? WHERE id=?`,
+	e = e.Normalize()
+	if err := e.Validate(); err != nil {
+		return err
+	}
+	res, err := s.db.ExecContext(ctx, `UPDATE engagements SET name=?, client=?, contract_ref=?, authorized_by=?, notes=?, valid_from=?, valid_to=?, status=?, updated_at=?, profile=?, environment=? WHERE id=?`,
 		e.Name, e.Client, e.ContractRef, e.AuthorizedBy, e.Notes,
 		formatTime(e.ValidFrom), formatTime(e.ValidTo), string(e.Status),
-		formatTime(e.UpdatedAt), e.ID)
+		formatTime(e.UpdatedAt), string(e.Profile), string(e.Environment), e.ID)
 	if err != nil {
 		return err
 	}
