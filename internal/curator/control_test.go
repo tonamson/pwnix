@@ -126,6 +126,56 @@ func TestPipelineHonorsOperatorStop(t *testing.T) {
 	assert.Equal(t, domain.KBCurationStatusCompleted, stored.Status)
 }
 
+func TestPipelinePausedBookkeepingPreservesOperatorPauseAndStopMetadata(t *testing.T) {
+	env := newTestEnv(t)
+	ctx := context.Background()
+	now := env.clock.Now()
+
+	_, err := env.st.CreateKBCurationRun(ctx, domain.KBCurationRun{
+		ID: "run-operator-pause-meta", Trigger: domain.KBCurationTriggerScheduled,
+		Status: domain.KBCurationStatusPaused, Error: "paused by operator",
+		StartedAt: now.Add(-time.Hour), CountersJSON: `{"processed":1}`, UsageJSON: `{"tokens":5}`, CursorJSON: "{}",
+	})
+	require.NoError(t, err)
+	pausedRun, err := env.st.GetKBCurationRun(ctx, "run-operator-pause-meta")
+	require.NoError(t, err)
+	state := &pipelineRun{p: env.p, run: pausedRun, nowFn: env.p.now}
+	state.counters = RunCounters{Processed: 2}
+	state.usage = RunUsage{Tokens: 9}
+	require.NoError(t, state.persist(ctx, domain.KBCurationStatusPaused, "curator paused", false))
+	stored, err := env.st.GetKBCurationRun(ctx, "run-operator-pause-meta")
+	require.NoError(t, err)
+	assert.Equal(t, domain.KBCurationStatusPaused, stored.Status)
+	assert.Equal(t, "paused by operator", stored.Error, "paused bookkeeping must preserve operator pause reason")
+	assert.True(t, stored.EndedAt.IsZero())
+	assert.Equal(t, domain.KBCurationTriggerScheduled, stored.Trigger)
+	counters := parseCounters(t, *stored)
+	assert.Equal(t, 2, counters.Processed, "progress must still be refreshed")
+	assert.Contains(t, stored.UsageJSON, `"tokens":9`)
+
+	stoppedAt := now.Add(-time.Minute)
+	_, err = env.st.CreateKBCurationRun(ctx, domain.KBCurationRun{
+		ID: "run-operator-stop-meta", Trigger: domain.KBCurationTriggerManual,
+		Status: domain.KBCurationStatusStopped, Error: "stopped by operator",
+		StartedAt: now.Add(-time.Hour), EndedAt: stoppedAt,
+		CountersJSON: `{"processed":1}`, UsageJSON: "{}", CursorJSON: "{}",
+	})
+	require.NoError(t, err)
+	stoppedRun, err := env.st.GetKBCurationRun(ctx, "run-operator-stop-meta")
+	require.NoError(t, err)
+	state2 := &pipelineRun{p: env.p, run: stoppedRun, nowFn: env.p.now}
+	state2.counters = RunCounters{Processed: 3}
+	require.NoError(t, state2.persist(ctx, domain.KBCurationStatusPaused, "curator paused", false))
+	stored, err = env.st.GetKBCurationRun(ctx, "run-operator-stop-meta")
+	require.NoError(t, err)
+	assert.Equal(t, domain.KBCurationStatusStopped, stored.Status)
+	assert.Equal(t, "stopped by operator", stored.Error, "stopped metadata must not be clobbered")
+	assert.True(t, stoppedAt.Equal(stored.EndedAt))
+	assert.Equal(t, domain.KBCurationTriggerManual, stored.Trigger)
+	counters = parseCounters(t, *stored)
+	assert.Equal(t, 3, counters.Processed)
+}
+
 func TestPipelineResumeTerminalRunDoesNotRestart(t *testing.T) {
 	env := newTestEnv(t)
 	ctx := context.Background()

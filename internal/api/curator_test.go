@@ -544,7 +544,8 @@ func TestCuratorControlsPauseResumeStop(t *testing.T) {
 	require.Equal(t, http.StatusConflict, resp.StatusCode, string(data))
 	assert.Equal(t, "conflict", errorCode(t, data))
 	// Cancel the active job via stop queued cleanup path: stop should also
-	// cancel the queued job and stop the paused run.
+	// cancel the queued job, stop the paused run, and clear settings paused.
+	require.NoError(t, st.SetCuratorSettingsPaused(context.Background(), true, now, "operator"))
 	resp, data = doJSON(t, http.MethodPost, ts.URL+"/api/v1/curator/stop", token, nil)
 	require.Equal(t, http.StatusOK, resp.StatusCode, string(data))
 	stopResp := decodeObject(t, data)
@@ -559,6 +560,7 @@ func TestCuratorControlsPauseResumeStop(t *testing.T) {
 	settings, err = st.GetCuratorSettings(context.Background())
 	require.NoError(t, err)
 	assert.Equal(t, now, settings.LastRunAt)
+	assert.False(t, settings.Paused, "stop must clear settings paused")
 	active, err = st.ListActiveJobsByKind(context.Background(), engine.JobKindCVECurate)
 	require.NoError(t, err)
 	assert.Empty(t, active)
@@ -697,4 +699,164 @@ func TestCuratorResumeEnqueueFailureKeepsPausedAndPreservesSettings(t *testing.T
 	require.NoError(t, err)
 	assert.True(t, settings.Paused, "503 resume must keep paused=true")
 	assert.Empty(t, eventsByKind(allEvents(t, st), curatorAuditResumed))
+}
+
+type raceCurateRunner struct {
+	st        *store.Store
+	now       time.Time
+	sawPaused bool
+}
+
+func (r *raceCurateRunner) Run(ctx context.Context, runID, trigger string) (domain.KBCurationRun, error) {
+	settings, err := r.st.GetCuratorSettings(ctx)
+	if err != nil {
+		return domain.KBCurationRun{}, err
+	}
+	r.sawPaused = settings.Paused
+	run, err := r.st.GetKBCurationRun(ctx, runID)
+	if err != nil {
+		return domain.KBCurationRun{}, err
+	}
+	if settings.Paused {
+		run.Status = domain.KBCurationStatusPaused
+		run.Error = "curator paused"
+		run.EndedAt = time.Time{}
+	} else {
+		run.Status = domain.KBCurationStatusCompleted
+		run.Error = ""
+		run.EndedAt = r.now
+	}
+	if err := r.st.UpdateKBCurationRun(ctx, *run); err != nil {
+		return domain.KBCurationRun{}, err
+	}
+	return *run, nil
+}
+
+// racingCuratorEnqueuer claims and executes the just-enqueued job immediately,
+// simulating a worker that races the API call right after enqueue returns.
+type racingCuratorEnqueuer struct {
+	*engine.Engine
+	q *queue.SQLiteQueue
+}
+
+func (r *racingCuratorEnqueuer) EnqueueCVECurate(ctx context.Context, payload engine.CVECurateJobPayload) (string, error) {
+	id, err := r.Engine.EnqueueCVECurate(ctx, payload)
+	if err != nil {
+		return "", err
+	}
+	job, err := r.q.Claim(ctx, "race-worker", 30*time.Second)
+	if err != nil {
+		return "", err
+	}
+	if job == nil {
+		return "", errors.New("expected a claimable curator job")
+	}
+	if err := r.Engine.HandleJob(ctx, *job); err != nil {
+		_ = r.q.Fail(ctx, job.ID, "race-worker", err.Error())
+		return id, err
+	}
+	if err := r.q.Complete(ctx, job.ID, "race-worker"); err != nil {
+		return id, err
+	}
+	return id, nil
+}
+
+func TestCuratorResumeClearsPausedBeforeEnqueueSoWorkerDoesNotSelfPause(t *testing.T) {
+	now := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
+	dir := t.TempDir()
+	st, err := store.Open(context.Background(), filepath.Join(dir, "rt.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = st.Close() })
+	sealer, err := secrets.New(bytes.Repeat([]byte{0x31}, 32))
+	require.NoError(t, err)
+	token, err := LoadOrCreateToken(filepath.Join(dir, "auth.token"))
+	require.NoError(t, err)
+	art := &artifacts.Store{Records: st, Dir: filepath.Join(dir, "artifacts"), Now: func() time.Time { return now }}
+	q := queue.NewSQLite(st.DB(), queue.WithClock(func() time.Time { return now }))
+	runner := &raceCurateRunner{st: st, now: now}
+	realEng := engine.New(engine.Config{
+		Store: st, Queue: q, Now: func() time.Time { return now }, WorkerID: "rtd-test", Curator: runner,
+	})
+	enq := &racingCuratorEnqueuer{Engine: realEng, q: q}
+	ts := httptest.NewServer(New(Deps{
+		Store: st, Sealer: sealer, Auth: NewAuth(token), Artifacts: art, Engine: enq,
+		Now: func() time.Time { return now },
+	}).Handler())
+	t.Cleanup(ts.Close)
+
+	upsertCuratorSettingsAPI(t, st, func(s *domain.CuratorSettings) {
+		s.Paused = true
+	})
+	_, err = st.CreateKBCurationRun(context.Background(), domain.KBCurationRun{
+		ID: "run-resume-race", Trigger: domain.KBCurationTriggerManual, Status: domain.KBCurationStatusPaused,
+		Error: "paused by operator", StartedAt: now.Add(-time.Hour),
+		CountersJSON: "{}", UsageJSON: "{}", CursorJSON: "{}",
+	})
+	require.NoError(t, err)
+
+	resp, data := doJSON(t, http.MethodPost, ts.URL+"/api/v1/curator/resume", token, nil)
+	require.Equal(t, http.StatusAccepted, resp.StatusCode, string(data))
+	assert.False(t, runner.sawPaused, "worker must observe paused=false immediately after enqueue")
+	settings, err := st.GetCuratorSettings(context.Background())
+	require.NoError(t, err)
+	assert.False(t, settings.Paused)
+	run, err := st.GetKBCurationRun(context.Background(), "run-resume-race")
+	require.NoError(t, err)
+	assert.Equal(t, domain.KBCurationStatusCompleted, run.Status)
+	assert.Empty(t, run.Error)
+	assert.Equal(t, now, run.EndedAt)
+	active, err := st.ListActiveJobsByKind(context.Background(), engine.JobKindCVECurate)
+	require.NoError(t, err)
+	assert.Empty(t, active)
+	events := eventsByKind(allEvents(t, st), curatorAuditResumed)
+	require.Len(t, events, 1)
+}
+
+func TestCuratorResumeSettingsWriteFailureDoesNotEnqueue(t *testing.T) {
+	now := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
+	ts, st, _, token, _ := newCuratorAPIEnv(t, func() time.Time { return now })
+	upsertCuratorSettingsAPI(t, st, func(s *domain.CuratorSettings) {
+		s.Paused = true
+		s.IntervalMinutes = 75
+		s.MaxItemsPerRun = 42
+	})
+	oldLastRun := now.Add(-2 * time.Hour)
+	require.NoError(t, st.UpdateCuratorSettingsLastRun(context.Background(), oldLastRun))
+	_, err := st.CreateKBCurationRun(context.Background(), domain.KBCurationRun{
+		ID: "run-resume-writefail", Trigger: domain.KBCurationTriggerManual, Status: domain.KBCurationStatusPaused,
+		Error: "paused by operator", StartedAt: now.Add(-time.Hour),
+		CountersJSON: "{}", UsageJSON: "{}", CursorJSON: "{}",
+	})
+	require.NoError(t, err)
+	_, err = st.DB().ExecContext(context.Background(), `CREATE TRIGGER block_curator_unpause
+		BEFORE UPDATE OF paused ON curator_settings
+		WHEN NEW.paused = 0
+		BEGIN SELECT RAISE(ABORT, 'unpause blocked'); END`)
+	require.NoError(t, err)
+
+	resp, data := doJSON(t, http.MethodPost, ts.URL+"/api/v1/curator/resume", token, nil)
+	require.Equal(t, http.StatusInternalServerError, resp.StatusCode, string(data))
+	assert.Equal(t, "internal_error", errorCode(t, data))
+	settings, err := st.GetCuratorSettings(context.Background())
+	require.NoError(t, err)
+	assert.True(t, settings.Paused, "settings write failure must leave paused=true")
+	assert.Equal(t, 75, settings.IntervalMinutes)
+	assert.Equal(t, 42, settings.MaxItemsPerRun)
+	assert.True(t, oldLastRun.Equal(settings.LastRunAt))
+	active, err := st.ListActiveJobsByKind(context.Background(), engine.JobKindCVECurate)
+	require.NoError(t, err)
+	assert.Empty(t, active, "settings write failure must not enqueue a job")
+	assert.Empty(t, eventsByKind(allEvents(t, st), curatorAuditResumed))
+
+	// Retrying once the settings write succeeds resumes normally.
+	_, err = st.DB().ExecContext(context.Background(), `DROP TRIGGER block_curator_unpause`)
+	require.NoError(t, err)
+	resp, data = doJSON(t, http.MethodPost, ts.URL+"/api/v1/curator/resume", token, nil)
+	require.Equal(t, http.StatusAccepted, resp.StatusCode, string(data))
+	settings, err = st.GetCuratorSettings(context.Background())
+	require.NoError(t, err)
+	assert.False(t, settings.Paused)
+	active, err = st.ListActiveJobsByKind(context.Background(), engine.JobKindCVECurate)
+	require.NoError(t, err)
+	assert.Len(t, active, 1)
 }

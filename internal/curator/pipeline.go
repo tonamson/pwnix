@@ -610,17 +610,11 @@ func (s *pipelineRun) now() time.Time {
 // allowedPreviousRunStatuses defines the conditional transition table for run
 // persistence. Routine running checkpoints only write while the row is still
 // running, so a concurrent operator pause/stop or terminal state can never be
-// clobbered. Paused bookkeeping may refresh an already-paused run (preserving
-// operator pause metadata) but terminal writes require a running row.
-func allowedPreviousRunStatuses(status domain.KBCurationStatus) []domain.KBCurationStatus {
-	switch status {
-	case domain.KBCurationStatusRunning:
-		return []domain.KBCurationStatus{domain.KBCurationStatusRunning}
-	case domain.KBCurationStatusPaused:
-		return []domain.KBCurationStatus{domain.KBCurationStatusRunning, domain.KBCurationStatusPaused}
-	default:
-		return []domain.KBCurationStatus{domain.KBCurationStatusRunning}
-	}
+// clobbered. All status writes (including paused/stopped bookkeeping) require a
+// running row; a row already paused/stopped falls into the conflict path which
+// refreshes progress only and preserves operator/quota/stop metadata.
+func allowedPreviousRunStatuses(_ domain.KBCurationStatus) []domain.KBCurationStatus {
+	return []domain.KBCurationStatus{domain.KBCurationStatusRunning}
 }
 
 func (s *pipelineRun) persist(ctx context.Context, status domain.KBCurationStatus, errMsg string, ended bool) error {

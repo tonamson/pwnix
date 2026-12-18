@@ -999,15 +999,22 @@ func (s *Server) resumeCurator(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, "unavailable", "curator engine is not configured")
 		return
 	}
+	// Clear paused BEFORE enqueueing so a worker that claims the resume job
+	// immediately observes paused=false instead of self-pausing and completing
+	// the run while settings still report paused. If the settings write fails,
+	// no job is enqueued; if enqueueing fails, restore paused=true best-effort
+	// so the operator can retry and the run stays resumable.
+	if err := s.deps.Store.SetCuratorSettingsPaused(ctx, false, now, "operator"); err != nil {
+		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		return
+	}
 	jobID, err := enq.EnqueueCVECurate(ctx, engine.CVECurateJobPayload{
 		RunID: pausedRun.ID, Trigger: string(domain.KBCurationTriggerManual),
 	})
 	if err != nil {
-		// Enqueue failed: keep settings paused so the operator can retry.
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
-		return
-	}
-	if err := s.deps.Store.SetCuratorSettingsPaused(ctx, false, now, "operator"); err != nil {
+		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		_ = s.deps.Store.SetCuratorSettingsPaused(rctx, true, now, "operator")
+		cancel()
 		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
 		return
 	}
@@ -1044,6 +1051,12 @@ func (s *Server) stopCurator(w http.ResponseWriter, r *http.Request) {
 	}
 	canceled, cerr := s.deps.Store.CancelQueuedJobsByKind(ctx, engine.JobKindCVECurate, "stopped by operator", now)
 	if cerr != nil {
+		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		return
+	}
+	// Stop returns the curator to an idle, unpaused state; clear settings
+	// paused so a subsequent scheduled or manual run is not blocked.
+	if err := s.deps.Store.SetCuratorSettingsPaused(ctx, false, now, "operator"); err != nil {
 		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
 		return
 	}
