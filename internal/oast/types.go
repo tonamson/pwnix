@@ -15,6 +15,10 @@ const (
 	RequestTimeout = 15 * time.Second
 	// MaxInteractions bounds the number of interactions returned by one Poll.
 	MaxInteractions = 100
+	// maxDecryptAttempts bounds RSA-OAEP decryptions per Poll so a malicious
+	// server cannot force unbounded private-key operations with entries that
+	// never decrypt.
+	maxDecryptAttempts = 4 * MaxInteractions
 	// MaxSessions bounds in-memory OAST registration sessions.
 	MaxSessions = 128
 	// SessionTTL bounds how long a registered correlation session is retained.
@@ -81,4 +85,15 @@ type Citation struct {
 	Source        string `json:"source"`
 	CorrelationID string `json:"correlation_id"`
 	ServerHost    string `json:"server_host,omitempty"`
+}
+
+// Registration is the non-secret result of a successful Register: the
+// correlation handle plus the details needed to build interactsh callback URLs
+// (<correlation><nonce>.<server-host>). It never contains the OAST token or the
+// poll secret key.
+type Registration struct {
+	CorrelationID string `json:"correlation_id"`
+	ServerHost    string `json:"server_host"`
+	Nonce         string `json:"nonce"`
+	CallbackHost  string `json:"callback_host"`
 }

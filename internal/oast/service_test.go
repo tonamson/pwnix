@@ -93,6 +93,7 @@ func TestValidateServerURL(t *testing.T) {
 		{"http://rt-oast:8080", true, "http://rt-oast:8080"},
 		{"https://127.0.0.1:8443", true, "https://127.0.0.1:8443"},
 		{"https://localhost:8443", true, "https://localhost:8443"},
+		{"https://[64:ff9b::808:808]", false, "https://[64:ff9b::808:808]"},
 	}
 	for _, tc := range okCases {
 		t.Run("ok/"+tc.raw+fmt.Sprintf("/%v", tc.allowPrivate), func(t *testing.T) {
@@ -127,6 +128,14 @@ func TestValidateServerURL(t *testing.T) {
 		{"unspecified", "https://0.0.0.0", true},
 		{"multicast", "https://224.0.0.1", true},
 		{"broadcast", "https://255.255.255.255", true},
+		{"cgnat", "https://100.64.0.1", true},
+		{"ietf protocol assignments", "https://192.0.0.8", true},
+		{"benchmarking", "https://198.18.0.5", true},
+		{"reserved 240/4", "https://240.0.0.1", true},
+		{"nat64 embedded private", "https://[64:ff9b::a00:1]", false},
+		{"nat64 embedded loopback", "https://[64:ff9b::7f00:1]", false},
+		{"nat64 embedded metadata", "https://[64:ff9b::a9fe:a9fe]", true},
+		{"nat64 embedded cgnat", "https://[64:ff9b::6440:1]", true},
 		{"userinfo", "https://user:pass@oast.example.com", true},
 		{"query", "https://oast.example.com?token=1", true},
 		{"fragment", "https://oast.example.com#x", true},
@@ -278,6 +287,7 @@ type fakeInteractshServer struct {
 	secrets         map[string]string
 	publicKeys      map[string]*rsa.PublicKey
 	responses       []string
+	rawData         []string
 	extra           []string
 	tldData         []string
 	registerStatus  int
@@ -399,7 +409,8 @@ func (f *fakeInteractshServer) handle(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusInternalServerError)
 			return
 		}
-		data := make([]string, 0, len(f.responses))
+		data := make([]string, 0, len(f.rawData)+len(f.responses))
+		data = append(data, f.rawData...)
 		for _, item := range f.responses {
 			encrypted, err := fakeAESEncrypt(aesKey, []byte(item))
 			if err != nil {
@@ -408,6 +419,7 @@ func (f *fakeInteractshServer) handle(w http.ResponseWriter, r *http.Request) {
 			}
 			data = append(data, encrypted)
 		}
+		f.rawData = nil
 		f.responses = nil
 		extra := f.extra
 		f.extra = nil
@@ -658,12 +670,19 @@ func TestServiceHTTPHardeningRedirectBodyCapTLSAndSSRF(t *testing.T) {
 	_, err = svcSSRF.UpdateConfig(ctx, UpdateInput{Enabled: true, ServerURL: "https://oast.example.test", AllowPrivate: false})
 	require.NoError(t, err)
 	for name, ip := range map[string]string{
-		"private":    "10.1.2.3",
-		"loopback":   "127.0.0.1",
-		"metadata":   "169.254.169.254",
-		"linklocal":  "169.254.1.2",
-		"metadata6":  "fd00:ec2::254",
-		"linklocal6": "fe80::1",
+		"private":     "10.1.2.3",
+		"loopback":    "127.0.0.1",
+		"metadata":    "169.254.169.254",
+		"linklocal":   "169.254.1.2",
+		"metadata6":   "fd00:ec2::254",
+		"linklocal6":  "fe80::1",
+		"cgnat":       "100.64.0.1",
+		"ietf":        "192.0.0.8",
+		"benchmark":   "198.18.0.5",
+		"reserved":    "240.0.0.1",
+		"nat64priv":   "64:ff9b::a00:1",
+		"nat64meta":   "64:ff9b::a9fe:a9fe",
+		"unspecified": "0.0.0.0",
 	} {
 		t.Run("ssrf/"+name, func(t *testing.T) {
 			addr := net.ParseIP(ip)
@@ -739,4 +758,105 @@ func TestServiceInvalidStoredConfigFailsClosed(t *testing.T) {
 	_, err := svc.Register(ctx, "eng-1")
 	require.ErrorIs(t, err, ErrUnavailable)
 	require.NotContains(t, err.Error(), "not-base64")
+}
+
+func TestServiceUpdateConfigConcurrentWritesPreserveState(t *testing.T) {
+	ctx := context.Background()
+	svc, _, _ := newOASTTestEnv(t, []string{"oast.example.test"})
+	_, err := svc.UpdateConfig(ctx, UpdateInput{
+		Enabled: true, ServerURL: "https://oast.example.test", Token: "initial-token-abcdef",
+	})
+	require.NoError(t, err)
+
+	const workers = 12
+	start := make(chan struct{})
+	errs := make(chan error, workers)
+	var wg sync.WaitGroup
+	for i := 0; i < workers; i++ {
+		i := i
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			in := UpdateInput{Enabled: true, ServerURL: "https://oast.example.test", AllowPrivate: i%2 == 0}
+			if i%2 == 1 {
+				in.Token = fmt.Sprintf("concurrent-token-%02d-xyz", i)
+			}
+			_, err := svc.UpdateConfig(ctx, in)
+			errs <- err
+		}()
+	}
+	close(start)
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		require.NoError(t, err)
+	}
+
+	settings, err := svc.GetSettings(ctx)
+	require.NoError(t, err)
+	require.True(t, settings.Enabled, "concurrent update must not lose enabled")
+	require.True(t, settings.TokenSet, "concurrent update must not lose the stored token")
+	cfg, err := svc.loadConfig(ctx)
+	require.NoError(t, err)
+	token, err := svc.openToken(cfg)
+	require.NoError(t, err)
+	require.True(t, token == "initial-token-abcdef" || strings.HasPrefix(token, "concurrent-token-"),
+		"stored token must be one of the successfully written values; got %q", token)
+}
+
+func TestServiceRegisterSessionCallbackInfoIsNonSecret(t *testing.T) {
+	ctx := context.Background()
+	svc, st, _ := newOASTTestEnv(t, []string{"127.0.0.1"})
+	token := "callback-info-token-secret"
+	fake := newFakeInteractsh(t, token)
+	oastTestConfig(t, svc, fake.server.URL, true, token)
+
+	reg, err := svc.RegisterSession(ctx, "eng-callback")
+	require.NoError(t, err)
+	require.Len(t, reg.CorrelationID, correlationLen)
+	require.Equal(t, "127.0.0.1", reg.ServerHost)
+	require.Len(t, reg.Nonce, nonceLength)
+	for _, r := range reg.Nonce {
+		require.Contains(t, zbase32Alphabet, string(r))
+	}
+	require.Equal(t, reg.CorrelationID+reg.Nonce+"."+reg.ServerHost, reg.CallbackHost)
+	require.Equal(t, "127.0.0.1", svc.ServerHostFor(reg.CorrelationID))
+
+	encoded, err := json.Marshal(reg)
+	require.NoError(t, err)
+	require.NotContains(t, string(encoded), token)
+	fake.mu.Lock()
+	secret := fake.secrets[reg.CorrelationID]
+	fake.mu.Unlock()
+	require.NotEmpty(t, secret)
+	require.NotContains(t, string(encoded), secret)
+	for _, ev := range eventPayloadStrings(t, st) {
+		require.NotContains(t, ev, token)
+		require.NotContains(t, ev, secret)
+	}
+}
+
+func TestServicePollBoundsDecryptAttempts(t *testing.T) {
+	ctx := context.Background()
+	svc, _, _ := newOASTTestEnv(t, []string{"127.0.0.1"})
+	token := "decrypt-bound-token-secret"
+	fake := newFakeInteractsh(t, token)
+	oastTestConfig(t, svc, fake.server.URL, true, token)
+	cid, err := svc.Register(ctx, "eng-decrypt-bound")
+	require.NoError(t, err)
+
+	garbage := make([]string, 0, maxDecryptAttempts)
+	for i := 0; i < maxDecryptAttempts; i++ {
+		garbage = append(garbage, "not-base64!!!")
+	}
+	fake.mu.Lock()
+	fake.rawData = garbage
+	fake.responses = []string{readOASTFixture(t, "interaction_http.json")}
+	fake.mu.Unlock()
+
+	interactions, err := svc.Poll(ctx, cid)
+	require.NoError(t, err)
+	require.Empty(t, interactions,
+		"entries after the RSA-OAEP attempt cap must not be decrypted")
 }

@@ -130,7 +130,7 @@ RUN set -eux; \
     chmod 0755 /usr/local/bin/nikto; \
     rm -rf /tmp/*; \
     adduser -D -u 65532 rt; \
-    mkdir -p /work /tmp/cache /home/rt; \
+    mkdir -p /work/out /tmp/cache /home/rt; \
     chown -R 65532:65532 /work /tmp/cache /home/rt /opt/whatweb /opt/nikto /opt/amass; \
     chmod 1777 /tmp; \
     naabu -version; \

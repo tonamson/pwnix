@@ -20,6 +20,9 @@ type registerResult struct {
 	Status        string          `json:"status"`
 	Action        string          `json:"action"`
 	CorrelationID string          `json:"correlation_id,omitempty"`
+	ServerHost    string          `json:"server_host,omitempty"`
+	Nonce         string          `json:"nonce,omitempty"`
+	CallbackHost  string          `json:"callback_host,omitempty"`
 	Untrusted     bool            `json:"untrusted"`
 	Reason        string          `json:"reason,omitempty"`
 	Citations     []oast.Citation `json:"citations,omitempty"`
@@ -87,7 +90,7 @@ func (s *Service) Execute(ctx context.Context, engagementID string, args Args) (
 	}
 	switch action {
 	case "register":
-		correlationID, err := s.OAST.Register(ctx, engagementID)
+		reg, err := s.OAST.RegisterSession(ctx, engagementID)
 		if err != nil {
 			status, reason := failureStatus(err)
 			return encodeResult(registerResult{
@@ -99,11 +102,15 @@ func (s *Service) Execute(ctx context.Context, engagementID string, args Args) (
 		return encodeResult(registerResult{
 			Status:        "oast_registered",
 			Action:        action,
-			CorrelationID: correlationID,
+			CorrelationID: reg.CorrelationID,
+			ServerHost:    reg.ServerHost,
+			Nonce:         reg.Nonce,
+			CallbackHost:  reg.CallbackHost,
 			Untrusted:     false,
 			Citations: []oast.Citation{{
 				Source:        "interactsh",
-				CorrelationID: correlationID,
+				CorrelationID: reg.CorrelationID,
+				ServerHost:    reg.ServerHost,
 			}},
 		})
 	case "poll":
@@ -122,6 +129,7 @@ func (s *Service) Execute(ctx context.Context, engagementID string, args Args) (
 		if interactions == nil {
 			interactions = []oast.Interaction{}
 		}
+		serverHost := s.OAST.ServerHostFor(args.CorrelationID)
 		return encodeResult(pollResult{
 			Status:        "oast_polled",
 			Action:        action,
@@ -133,6 +141,7 @@ func (s *Service) Execute(ctx context.Context, engagementID string, args Args) (
 			Citations: []oast.Citation{{
 				Source:        "interactsh",
 				CorrelationID: args.CorrelationID,
+				ServerHost:    serverHost,
 			}},
 		})
 	default:

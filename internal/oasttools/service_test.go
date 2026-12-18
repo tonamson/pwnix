@@ -131,6 +131,15 @@ func TestServiceExecuteRegisterPollOutputs(t *testing.T) {
 	require.Equal(t, false, parsed["untrusted"])
 	cid, _ := parsed["correlation_id"].(string)
 	require.Regexp(t, `^[A-Za-z0-9_-]{1,64}$`, cid)
+	require.Equal(t, "127.0.0.1", parsed["server_host"])
+	nonce, _ := parsed["nonce"].(string)
+	require.Regexp(t, `^[a-z0-9]{13}$`, nonce)
+	callbackHost, _ := parsed["callback_host"].(string)
+	require.Equal(t, cid+nonce+".127.0.0.1", callbackHost)
+	regCitations, ok := parsed["citations"].([]any)
+	require.True(t, ok)
+	require.NotEmpty(t, regCitations)
+	require.Equal(t, "127.0.0.1", regCitations[0].(map[string]any)["server_host"])
 	require.Equal(t, []string{token}, sawAuth)
 
 	out, err = svc.Execute(ctx, "eng-1", Args{Action: "poll", CorrelationID: cid})
@@ -146,6 +155,7 @@ func TestServiceExecuteRegisterPollOutputs(t *testing.T) {
 	require.True(t, ok)
 	require.NotEmpty(t, citations)
 	require.Equal(t, "interactsh", citations[0].(map[string]any)["source"])
+	require.Equal(t, "127.0.0.1", citations[0].(map[string]any)["server_host"])
 	require.Equal(t, token, sawAuth[1])
 
 	// Audit events exist and never contain the token.

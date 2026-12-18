@@ -109,6 +109,8 @@ func TestWeb2ManifestsPresentAndSkipped(t *testing.T) {
 	require.Contains(t, byName["gowitness_scan"], "rt-tools-browser")
 	require.Contains(t, byName["gobuster_scan"], "JSON")
 	require.Contains(t, byName["dalfox_scan"], "HTTP_PROXY")
+	require.NotContains(t, byName["dalfox_scan"], "no url subcommand",
+		"dalfox 3.3.0 has a hidden url compatibility subcommand; the skip reason must stay proxy-only")
 	require.Contains(t, byName["whatweb_scan"], "HTTP_PROXY")
 	require.Contains(t, byName["amass_enum"], "127.0.0.1:4000")
 	require.Contains(t, byName["proxify_capture"], "one-shot")

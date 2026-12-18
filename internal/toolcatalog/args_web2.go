@@ -18,7 +18,7 @@ const (
 
 	// Web2ToolsImageChecksum is the sha256 of docker/web2-tools.Dockerfile
 	// (verified against internal/sandbox Web2ToolVersions/rt-tools-web2:local).
-	Web2ToolsImageChecksum = "sha256:72db5b21d548447b0f4951a06179bc59406eacf7e32274120b981e482050879c"
+	Web2ToolsImageChecksum = "sha256:537669044d534c6630347d4552ea3eddaabf4ae9a58dd7be27b235bb2549b244"
 )
 
 // Web2SkippedManifest records one Web phase 2 tool that intentionally has no
@@ -44,7 +44,7 @@ var web2SkippedManifests = []Web2SkippedManifest{
 	},
 	{
 		Name:   "dalfox_scan",
-		Reason: "pinned dalfox 3.3.0 does not honor HTTP_PROXY/HTTPS_PROXY (verified smoke through a local proxy capture: env proxy ignored and only explicit --proxy flag works, but proxy must be injected env-only), and v3.3.0 has no url subcommand (commands are scan/server/payload/mcp); manifest omitted",
+		Reason: "pinned dalfox 3.3.0 does not honor HTTP_PROXY/HTTPS_PROXY (verified smoke through a local proxy capture: env proxy ignored and only explicit --proxy flag works, but proxy must be injected env-only), and its reqwest HTTP client is built without proxy-from-environment support; manifest omitted",
 	},
 	{
 		Name:   "whatweb_scan",

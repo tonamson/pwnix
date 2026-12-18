@@ -393,6 +393,23 @@ func TestWeb2OfflineScannersStageArchiveAndUseNoProxy(t *testing.T) {
 			require.NotContains(t, res.Output, "raw-super-secret-value-123")
 			require.NotContains(t, res.Output, "AKIAZ7Q2XW4N6M8P3R5T")
 			require.NotContains(t, res.Output, "ghp_leaktoken1234567890")
+			if tc.tool == "trufflehog_scan" {
+				// The untrusted stdout artifact must also be parser-normalized:
+				// trufflehog Raw/RawV2/SecretParts carry the full secret and
+				// generic pattern redaction cannot mask every shape.
+				require.NotEmpty(t, res.Invocation.StdoutArtifactID)
+				artifactData, _, err := h.art.Read(h.ctx, res.Invocation.StdoutArtifactID, 0)
+				require.NoError(t, err)
+				for _, raw := range []string{
+					"AKIAZ7Q2XW4N6M8P3R5T",
+					"J8kP2mQ9wX4nR7tV1yB6cF3hL5sD0gZaE2uK9iO4",
+					"ghp_leaktoken1234567890",
+					`"Raw"`, `"RawV2"`, `"SecretParts"`,
+				} {
+					require.NotContains(t, string(artifactData), raw)
+				}
+				require.Contains(t, string(artifactData), `"parser":"trufflehog-jsonl"`)
+			}
 		})
 	}
 }

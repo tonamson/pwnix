@@ -57,18 +57,22 @@ type Service struct {
 	Now      func() time.Time
 	Resolver HostResolver
 
+	configMu sync.Mutex
+
 	mu       sync.Mutex
 	sessions map[string]*session
 }
 
 type session struct {
-	privKey    *rsa.PrivateKey
-	secretKey  string
-	serverURL  string
-	serverHost string
-	engagement string
-	createdAt  time.Time
-	lastPolled time.Time
+	privKey      *rsa.PrivateKey
+	secretKey    string
+	serverURL    string
+	serverHost   string
+	nonce        string
+	callbackHost string
+	engagement   string
+	createdAt    time.Time
+	lastPolled   time.Time
 }
 
 // NewService builds an OAST service over the shared store/sealer.
@@ -145,6 +149,10 @@ func (s *Service) UpdateConfig(ctx context.Context, input UpdateInput) (Settings
 	if s == nil || s.Store == nil {
 		return Settings{}, fmt.Errorf("%w: store is not configured", ErrUnavailable)
 	}
+	// Serialize the read-modify-write so concurrent PUTs cannot overwrite each
+	// other's token/enabled changes with a stale snapshot.
+	s.configMu.Lock()
+	defer s.configMu.Unlock()
 	cfg, err := s.loadConfig(ctx)
 	if err != nil {
 		return Settings{}, err
@@ -384,6 +392,25 @@ func isLabHostnameForHTTP(host string) bool {
 	return host == "test" || strings.HasSuffix(host, ".test")
 }
 
+var oastReservedPrefixes = []netip.Prefix{
+	netip.MustParsePrefix("100.64.0.0/10"), // RFC 6598 carrier-grade NAT shared address space
+	netip.MustParsePrefix("192.0.0.0/24"),  // RFC 6890 IETF protocol assignments
+	netip.MustParsePrefix("198.18.0.0/15"), // RFC 2544 benchmarking
+	netip.MustParsePrefix("240.0.0.0/4"),   // reserved (includes limited broadcast)
+}
+
+var nat64WellKnownPrefix = netip.MustParsePrefix("64:ff9b::/96")
+
+// nat64EmbeddedIPv4 unwraps the IPv4 address embedded in the well-known NAT64
+// prefix so SSRF policy is applied to the address that is actually reached.
+func nat64EmbeddedIPv4(addr netip.Addr) (netip.Addr, bool) {
+	if !addr.Is6() || !nat64WellKnownPrefix.Contains(addr) {
+		return netip.Addr{}, false
+	}
+	b := addr.As16()
+	return netip.AddrFrom4([4]byte{b[12], b[13], b[14], b[15]}), true
+}
+
 func isDangerousOASTAddr(addr netip.Addr) error {
 	addr = addr.Unmap()
 	if !addr.IsValid() {
@@ -391,6 +418,11 @@ func isDangerousOASTAddr(addr netip.Addr) error {
 	}
 	if addr.Zone() != "" {
 		return errors.New("zoned address")
+	}
+	if embedded, ok := nat64EmbeddedIPv4(addr); ok {
+		if err := isDangerousOASTAddr(embedded); err != nil {
+			return err
+		}
 	}
 	if addr == netip.MustParseAddr("169.254.169.254") || addr == netip.MustParseAddr("fd00:ec2::254") {
 		return errors.New("metadata address")
@@ -409,6 +441,11 @@ func isDangerousOASTAddr(addr netip.Addr) error {
 	if addr.Is4() && addr.As4()[0] == 0 {
 		return errors.New("reserved address")
 	}
+	for _, prefix := range oastReservedPrefixes {
+		if prefix.Contains(addr) {
+			return errors.New("reserved address")
+		}
+	}
 	return nil
 }
 
@@ -417,8 +454,20 @@ func checkServerIP(addr netip.Addr, allowPrivate bool) error {
 	if err := isDangerousOASTAddr(addr); err != nil {
 		return err
 	}
-	if (addr.IsLoopback() || addr.IsPrivate()) && !allowPrivate {
-		return errors.New("private/loopback address requires allow_private")
+	// Apply private/loopback policy to the NAT64-embedded IPv4 address, since
+	// that is the address the kernel actually routes to.
+	checked := addr
+	if embedded, ok := nat64EmbeddedIPv4(addr); ok {
+		checked = embedded
+	}
+	if checked.IsLoopback() || checked.IsPrivate() {
+		if !allowPrivate {
+			return errors.New("private/loopback address requires allow_private")
+		}
+		return nil
+	}
+	if !checked.IsGlobalUnicast() {
+		return errors.New("non-global-unicast address")
 	}
 	return nil
 }
@@ -502,6 +551,25 @@ func generateCorrelationID() (string, error) {
 		}
 	}
 	return string(out), nil
+}
+
+const (
+	// nonceLength matches interactsh's callback nonce length.
+	nonceLength     = 13
+	zbase32Alphabet = "ybndrfg8ejkmcpqxot1uwisza345h769"
+)
+
+// generateNonce produces an interactsh-compatible zbase32 nonce. 256 is a
+// multiple of the 32-character alphabet, so byte modulo is uniform.
+func generateNonce() (string, error) {
+	buf := make([]byte, nonceLength)
+	if _, err := io.ReadFull(rand.Reader, buf); err != nil {
+		return "", err
+	}
+	for i, b := range buf {
+		buf[i] = zbase32Alphabet[int(b)%len(zbase32Alphabet)]
+	}
+	return string(buf), nil
 }
 
 type registerRequest struct {
@@ -606,6 +674,16 @@ func (s *Service) touchSession(id string) {
 	}
 }
 
+// ServerHostFor returns the non-secret OAST server host bound to a live
+// correlation session, or "" when the session is unknown/expired.
+func (s *Service) ServerHostFor(correlationID string) string {
+	sess, ok := s.getSession(correlationID)
+	if !ok {
+		return ""
+	}
+	return sess.serverHost
+}
+
 func (s *Service) deleteSession(id string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -636,42 +714,55 @@ func (s *Service) appendAudit(ctx context.Context, kind string, payload map[stri
 // the correlation ID (20 lowercase xid-alphabet chars) used by Poll and as the
 // callback correlation prefix. Audit event oast_registered contains no token.
 func (s *Service) Register(ctx context.Context, engagementID string) (string, error) {
+	reg, err := s.RegisterSession(ctx, engagementID)
+	return reg.CorrelationID, err
+}
+
+// RegisterSession is Register plus the non-secret callback details the agent
+// needs to construct interactsh callback URLs: the server host, the zbase32
+// nonce, and the full "<correlation><nonce>.<server-host>" callback host.
+// Neither the OAST token nor the poll secret key is ever included.
+func (s *Service) RegisterSession(ctx context.Context, engagementID string) (Registration, error) {
 	if s == nil || s.Store == nil {
-		return "", fmt.Errorf("%w: service is not configured", ErrUnavailable)
+		return Registration{}, fmt.Errorf("%w: service is not configured", ErrUnavailable)
 	}
 	engagementID = strings.TrimSpace(engagementID)
 	if engagementID == "" {
-		return "", fmt.Errorf("%w: engagement_id is required", ErrUnavailable)
+		return Registration{}, fmt.Errorf("%w: engagement_id is required", ErrUnavailable)
 	}
 	cfg, err := s.loadConfig(ctx)
 	if err != nil {
-		return "", err
+		return Registration{}, err
 	}
 	if !cfg.Enabled {
-		return "", ErrDisabled
+		return Registration{}, ErrDisabled
 	}
 	serverURL, parsed, err := ValidateServerURL(cfg.ServerURL, cfg.AllowPrivate)
 	if err != nil {
-		return "", fmt.Errorf("%w: invalid server_url", ErrUnavailable)
+		return Registration{}, fmt.Errorf("%w: invalid server_url", ErrUnavailable)
 	}
 	if err := CheckResearchAllowlistHost(ctx, s.Store, parsed.Hostname()); err != nil {
-		return "", err
+		return Registration{}, err
 	}
 	token, err := s.openToken(cfg)
 	if err != nil {
-		return "", err
+		return Registration{}, err
 	}
 	priv, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
-		return "", fmt.Errorf("%w: generate key failed", ErrUnavailable)
+		return Registration{}, fmt.Errorf("%w: generate key failed", ErrUnavailable)
 	}
 	pubEncoded, err := encodePublicKey(&priv.PublicKey)
 	if err != nil {
-		return "", fmt.Errorf("%w: encode public key failed", ErrUnavailable)
+		return Registration{}, fmt.Errorf("%w: encode public key failed", ErrUnavailable)
 	}
 	correlationID, err := generateCorrelationID()
 	if err != nil {
-		return "", fmt.Errorf("%w: generate correlation id failed", ErrUnavailable)
+		return Registration{}, fmt.Errorf("%w: generate correlation id failed", ErrUnavailable)
+	}
+	nonce, err := generateNonce()
+	if err != nil {
+		return Registration{}, fmt.Errorf("%w: generate nonce failed", ErrUnavailable)
 	}
 	secretKey := uuid.NewString()
 	reqBody, err := json.Marshal(registerRequest{
@@ -680,44 +771,53 @@ func (s *Service) Register(ctx context.Context, engagementID string) (string, er
 		CorrelationID: correlationID,
 	})
 	if err != nil {
-		return "", fmt.Errorf("%w: encode register request failed", ErrUnavailable)
+		return Registration{}, fmt.Errorf("%w: encode register request failed", ErrUnavailable)
 	}
 	respBody, err := s.doRequest(ctx, cfg, serverURL, http.MethodPost, "/register", nil, reqBody, token)
 	if err != nil {
-		return "", err
+		return Registration{}, err
 	}
 	var resp registerResponse
 	if err := strictDecodeJSON(respBody, &resp); err != nil {
-		return "", fmt.Errorf("%w: invalid register response", ErrUnavailable)
+		return Registration{}, fmt.Errorf("%w: invalid register response", ErrUnavailable)
 	}
 	if resp.Message != "registration successful" {
-		return "", fmt.Errorf("%w: registration rejected", ErrUnavailable)
+		return Registration{}, fmt.Errorf("%w: registration rejected", ErrUnavailable)
 	}
 	if len(bytes.TrimSpace(resp.Capabilities)) > 0 && !json.Valid(resp.Capabilities) {
-		return "", fmt.Errorf("%w: invalid register response capabilities", ErrUnavailable)
+		return Registration{}, fmt.Errorf("%w: invalid register response capabilities", ErrUnavailable)
 	}
+	serverHost := parsed.Hostname()
+	callbackHost := correlationID + nonce + "." + serverHost
 	sess := &session{
-		privKey:    priv,
-		secretKey:  secretKey,
-		serverURL:  serverURL,
-		serverHost: parsed.Hostname(),
-		engagement: engagementID,
-		createdAt:  s.now(),
-		lastPolled: s.now(),
+		privKey:      priv,
+		secretKey:    secretKey,
+		serverURL:    serverURL,
+		serverHost:   serverHost,
+		nonce:        nonce,
+		callbackHost: callbackHost,
+		engagement:   engagementID,
+		createdAt:    s.now(),
+		lastPolled:   s.now(),
 	}
 	if err := s.storeSession(correlationID, sess); err != nil {
-		return "", err
+		return Registration{}, err
 	}
 	if err := s.appendAudit(ctx, "oast_registered", map[string]any{
 		"engagement_id":  engagementID,
 		"correlation_id": correlationID,
-		"server_host":    parsed.Hostname(),
+		"server_host":    serverHost,
 		"status":         "ok",
 	}); err != nil {
 		s.deleteSession(correlationID)
-		return "", err
+		return Registration{}, err
 	}
-	return correlationID, nil
+	return Registration{
+		CorrelationID: correlationID,
+		ServerHost:    serverHost,
+		Nonce:         nonce,
+		CallbackHost:  callbackHost,
+	}, nil
 }
 
 // Poll fetches and decrypts interactions for a previously registered
@@ -771,14 +871,19 @@ func (s *Service) Poll(ctx context.Context, correlationID string) ([]Interaction
 		return nil, fmt.Errorf("%w: poll aes key is too large", ErrUnavailable)
 	}
 	var interactions []Interaction
+	decryptAttempts := 0
 	appendEncrypted := func(entries []string) error {
 		for _, entry := range entries {
-			if len(interactions) >= MaxInteractions {
+			if len(interactions) >= MaxInteractions || decryptAttempts >= maxDecryptAttempts {
 				return nil
 			}
 			if len(entry) > maxPayloadBytes {
 				return fmt.Errorf("%w: poll interaction payload is too large", ErrUnavailable)
 			}
+			// Count every RSA-OAEP attempt, not only successfully parsed
+			// interactions, so a malicious server cannot force unbounded
+			// private-key operations with undecryptable entries.
+			decryptAttempts++
 			plain, derr := decryptInteraction(sess.privKey, resp.AESKey, entry)
 			if derr != nil {
 				// Skip undecryptable/malformed attacker-influenced entries.

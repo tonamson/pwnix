@@ -1308,6 +1308,18 @@ func (e *Executor) attachRunArtifacts(
 ) ([]domain.Artifact, error) {
 	created := make([]domain.Artifact, 0, 2+len(result.CollectedFiles))
 	stdout := redactBytes(redactor, result.Stdout)
+	// trufflehog's raw JSONL carries Raw/RawV2/SecretParts fields whose secret
+	// values generic pattern redaction cannot reliably mask. Store only the
+	// parser-normalized (metadata + [REDACTED]) form for its stdout artifact.
+	if toolName == "trufflehog_scan" && len(stdout) > 0 {
+		if parserName := outputParserForTool(toolName); parserName != "" {
+			if normalized, ok := ParseToolOutputWithRedactor(parserName, stdout, parsedOutputDefaultMaxBytes, redactor); ok {
+				stdout = []byte(normalized)
+			} else {
+				stdout = nil
+			}
+		}
+	}
 	if len(stdout) > 0 {
 		art, err := e.Artifacts.Put(ctx, inv.RunID, "tool:"+toolName, domain.ArtifactUntrusted, "text/plain", stdout)
 		if err != nil {

@@ -16,6 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"rtresearch/internal/dind"
+	"rtresearch/internal/toolcatalog"
 )
 
 func dockerfileInstructions(df string) string {
@@ -167,10 +168,11 @@ func TestWeb2ToolImageDockerfileSyncAndPins(t *testing.T) {
 	require.Contains(t, df, "GPL-2.0; internal-only, not redistributed")
 	require.Contains(t, df, "GPL-3.0-only verified from upstream COPYING; internal-only, not redistributed")
 
-	// Non-root runtime, writable /work and /tmp, HOME/XDG under /tmp.
+	// Non-root runtime, writable /work (including the /work/out directory used
+	// by file-writing tools such as nikto/gitleaks) and /tmp, HOME/XDG under /tmp.
 	for _, want := range []string{
 		"adduser -D -u 65532 rt",
-		"mkdir -p /work /tmp/cache /home/rt",
+		"mkdir -p /work/out /tmp/cache /home/rt",
 		"chown -R 65532:65532 /work /tmp/cache /home/rt",
 		"chmod 1777 /tmp",
 		"WORKDIR /work",
@@ -179,6 +181,9 @@ func TestWeb2ToolImageDockerfileSyncAndPins(t *testing.T) {
 	} {
 		require.Contains(t, instructions, want)
 	}
+	require.Less(t, strings.Index(instructions, "mkdir -p /work/out"),
+		strings.Index(instructions, "chown -R 65532:65532 /work"),
+		"/work/out must be created before the recursive ownership fix")
 
 	// Build-time smoke checks: version/help for every included tool, offline
 	// flags for gitleaks/trufflehog, and naabu connect mode without libpcap.
@@ -217,6 +222,18 @@ func TestWeb2ToolImageDockerfileSyncAndPins(t *testing.T) {
 		"skipped feroxbuster must not be downloaded or installed by Dockerfile instructions")
 	require.Contains(t, df, "feroxbuster 2.14.0")
 	require.Contains(t, df, "rt-tools-browser:local / gowitness")
+}
+
+func TestWeb2ToolImageChecksumMatchesRepoDockerfile(t *testing.T) {
+	// Non-cyclic cross-check: sandbox tests may import toolcatalog (the
+	// sandbox package itself already does), but toolcatalog must never import
+	// sandbox. The advertised image checksum must equal the real sha256 of the
+	// repo Dockerfile, so a Dockerfile edit cannot silently desync manifests.
+	repoFile, err := os.ReadFile(filepath.Join("..", "..", "docker", "web2-tools.Dockerfile"))
+	require.NoError(t, err)
+	sum := sha256.Sum256(repoFile)
+	require.Equal(t, "sha256:"+hex.EncodeToString(sum[:]), toolcatalog.Web2ToolsImageChecksum)
+	require.Equal(t, web2ToolsChecksum(), toolcatalog.Web2ToolsImageChecksum)
 }
 
 func TestWeb2ToolImageLazyBuildAndFailureIsolation(t *testing.T) {
@@ -385,12 +402,15 @@ func runHardenedImageSmokeInDind(t *testing.T, client *dind.Client, imageRef, sc
 		User:           "65532:65532",
 		ReadOnlyRootfs: true,
 		Tmpfs:          map[string]string{"/tmp": "rw,noexec,nosuid,size=64m"},
-		Memory:         256 * 1024 * 1024,
-		PidsLimit:      &pids,
-		CapDrop:        []string{"ALL"},
-		SecurityOpt:    []string{"no-new-privileges"},
-		NetworkMode:    "none",
-		AutoRemove:     false,
+		// The real sandbox mounts an anonymous volume at /work; mimic it so
+		// image-baked /work/out ownership and writability are exercised.
+		Mounts:      []dind.Mount{{Type: "volume", Target: "/work"}},
+		Memory:      256 * 1024 * 1024,
+		PidsLimit:   &pids,
+		CapDrop:     []string{"ALL"},
+		SecurityOpt: []string{"no-new-privileges"},
+		NetworkMode: "none",
+		AutoRemove:  false,
 	}
 	name := fmt.Sprintf("rt-smoke-%d", time.Now().UnixNano())
 	id, err := client.ContainerCreate(ctx, name, spec)
@@ -398,7 +418,7 @@ func runHardenedImageSmokeInDind(t *testing.T, client *dind.Client, imageRef, sc
 	t.Cleanup(func() {
 		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cleanupCancel()
-		_ = client.ContainerRemove(cleanupCtx, id, true)
+		_ = client.ContainerRemoveWithVolumes(cleanupCtx, id, true, true)
 	})
 	require.NoError(t, client.ContainerStart(ctx, id))
 	exitCode, err := client.ContainerWait(ctx, id)
@@ -429,6 +449,9 @@ exec 2>&1
 if [ "$(id -u)" != "65532" ]; then echo bad-uid; exit 8; fi
 if touch /usr/local/bin/rt-write-check 2>/dev/null; then echo rootfs-writable; exit 7; fi
 if [ ! -d /work ] || [ "$(stat -c %u /work)" != "65532" ]; then echo bad-work; exit 6; fi
+if [ ! -d /work/out ] || [ "$(stat -c %u /work/out)" != "65532" ]; then echo bad-work-out; exit 4; fi
+if ! touch /work/out/.rt-probe; then echo work-out-unwritable; exit 3; fi
+rm -f /work/out/.rt-probe
 if ! touch /tmp/.rt-smoke; then echo tmp-unwritable; exit 5; fi
 rm -f /tmp/.rt-smoke
 naabu -version
@@ -442,6 +465,19 @@ gitleaks version
 trufflehog --version
 whatweb --version
 nikto -Version
+mkdir -p /tmp/leak /tmp/www
+echo hello > /tmp/leak/a.txt
+gitleaks dir /tmp/leak --no-banner --redact --report-format json --report-path /work/out/gitleaks.json --exit-code 0
+test -s /work/out/gitleaks.json
+echo ok > /tmp/www/index.html
+busybox httpd -f -p 18080 -h /tmp/www &
+HTTPD_PID=$!
+sleep 1
+nikto -host http://127.0.0.1:18080/ -Format json -output /work/out/nikto.json -nointeractive -nocheck -maxtime 10 -Pause 0 >/dev/null 2>&1 || true
+kill "$HTTPD_PID" 2>/dev/null || true
+test -s /work/out/nikto.json
+whatweb --color=never --log-json=/work/out/whatweb.json --aggression=1 --max-threads=1 http://127.0.0.1:18080/ >/dev/null 2>&1 || true
+ls -ln /work/out
 `
 	exitCode, output := runHardenedImageSmokeInDind(t, client, defaultWeb2ToolsImage, script)
 	require.Equal(t, 0, exitCode, "hardened smoke failed: %s", output)
