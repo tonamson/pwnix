@@ -14,6 +14,7 @@ import (
 
 	"rtresearch/internal/agents"
 	"rtresearch/internal/domain"
+	"rtresearch/internal/report"
 	"rtresearch/internal/store"
 )
 
@@ -1058,7 +1059,11 @@ func (e *Engine) applyPlan(ctx context.Context, run *domain.Run, planNode *domai
 	return created, cancelled, nil
 }
 
-// executeReportNode runs the Reporter, stores the report as a case note and
+const reportNarrativeDiscardWarning = "reporter narrative discarded: failed grounding validation"
+
+// executeReportNode builds a grounded report model, asks the Reporter for an
+// optional plain-text narrative (discarded if it fails grounding validation),
+// renders authoritative EN/VI Markdown, stores the report as a case note and
 // marks the report node done. The scheduler finalizes the run afterwards.
 func (e *Engine) executeReportNode(ctx context.Context, run *domain.Run, node *domain.Node) error {
 	if err := e.guardBoundary(ctx, run.ID); err != nil {
@@ -1123,6 +1128,31 @@ func (e *Engine) executeReportNode(ctx context.Context, run *domain.Run, node *d
 		return err
 	}
 
+	// Build and validate the deterministic grounded report model before the
+	// Reporter call so the narrative prompt is derived from authoritative
+	// stored facts and never from ungrounded model output.
+	model, err := report.BuildRunReport(ctx, report.Deps{Store: e.Store, Artifacts: e.Artifacts, Now: e.Now}, run.ID)
+	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return e.failRun(ctx, run, node.ID, errors.New("engine: build grounded report failed"))
+	}
+	ledger, err := report.BuildLedger(ctx, e.Store, run.ID)
+	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return e.failRun(ctx, run, node.ID, errors.New("engine: build report grounding ledger failed"))
+	}
+	if errs := report.ValidateModel(model, *ledger); len(errs) > 0 {
+		return e.failRun(ctx, run, node.ID, errors.New("engine: report grounding validation failed"))
+	}
+	digest, err := marshalReporterDigest(model)
+	if err != nil {
+		return e.failRun(ctx, run, node.ID, errors.New("engine: encode reporter structured digest failed"))
+	}
+
 	set := e.agentSet(run)
 	res, err := set.Report(ctx, agents.ReporterRequest{
 		Call: agents.CallContext{
@@ -1136,6 +1166,8 @@ func (e *Engine) executeReportNode(ctx context.Context, run *domain.Run, node *d
 		RunID:             run.ID,
 		Goal:              run.Goal,
 		EngagementSummary: engSummary,
+		StructuredDigest:  digest,
+		Language:          "en",
 		CaseDigest:        string(caseJSON),
 		EventDigest:       string(eventJSON),
 		Nonce:             e.newNonce(),
@@ -1150,11 +1182,73 @@ func (e *Engine) executeReportNode(ctx context.Context, run *domain.Run, node *d
 		return e.failRun(ctx, run, node.ID, err)
 	}
 
+	// Narrative is optional and only inserted after passing grounding
+	// validation. Invalid narratives are discarded with a deterministic
+	// warning/event; the deterministic report still succeeds.
+	narrativeDiscarded := false
+	narrative := strings.TrimSpace(res.Narrative)
+	if narrative == "" {
+		narrative = strings.TrimSpace(res.Markdown)
+	}
+	if narrative != "" {
+		if len(report.ValidateNarrative(narrative)) > 0 {
+			narrativeDiscarded = true
+		} else {
+			model.Narrative = narrative
+			if errs := report.ValidateModel(model, *ledger); len(errs) > 0 {
+				model.Narrative = ""
+				narrativeDiscarded = true
+			}
+		}
+	}
+	if narrativeDiscarded {
+		model.Narrative = ""
+		addReportWarning(model, reportNarrativeDiscardWarning)
+		if errs := report.ValidateModel(model, *ledger); len(errs) > 0 {
+			return e.failRun(ctx, run, node.ID, errors.New("engine: report grounding validation failed"))
+		}
+	}
+
+	enMD, viMD, renderErr := renderValidatedReport(model, ledger)
+	if renderErr != nil && model.Narrative != "" {
+		// A narrative that passed narrative validation can still produce
+		// invalid Markdown (for example by mimicking structured labels).
+		// Strip it and retry the deterministic report before failing.
+		model.Narrative = ""
+		if !narrativeDiscarded {
+			narrativeDiscarded = true
+			addReportWarning(model, reportNarrativeDiscardWarning)
+		}
+		if errs := report.ValidateModel(model, *ledger); len(errs) > 0 {
+			return e.failRun(ctx, run, node.ID, errors.New("engine: report grounding validation failed"))
+		}
+		enMD, viMD, renderErr = renderValidatedReport(model, ledger)
+	}
+	if renderErr != nil {
+		return e.failRun(ctx, run, node.ID, errors.New("engine: report validation failed"))
+	}
+
+	summary := report.DeriveSummary(model)
+	persistence := "not_performed"
+	if !model.PersistenceNotPerformed {
+		persistence = "present"
+	}
 	now := e.now()
+	itemID := uuid.NewString()
 	reportContent, err := json.Marshal(map[string]any{
-		"report_kind": "report",
-		"markdown":    res.Markdown,
-		"summary":     res.Summary,
+		"report_kind":         "report",
+		"schema_version":      report.ModelVersion,
+		"language":            "en",
+		"markdown":            enMD,
+		"markdown_en":         enMD,
+		"markdown_vi":         viMD,
+		"summary":             summary,
+		"verified_findings":   len(model.VerifiedFindings),
+		"unverified_findings": len(model.UnverifiedFindings),
+		"rejected_findings":   len(model.RejectedFindings),
+		"persistence":         persistence,
+		"graph_mmd":           model.Graph.Mermaid,
+		"model":               model,
 	})
 	if err != nil {
 		return e.failRun(ctx, run, node.ID, fmt.Errorf("encode report case item: %w", err))
@@ -1166,7 +1260,7 @@ func (e *Engine) executeReportNode(ctx context.Context, run *domain.Run, node *d
 		}
 	}
 	item := domain.CaseItem{
-		ID:               uuid.NewString(),
+		ID:               itemID,
 		RunID:            run.ID,
 		Kind:             domain.CaseNote,
 		Trust:            domain.CaseTrustDerived,
@@ -1181,8 +1275,17 @@ func (e *Engine) executeReportNode(ctx context.Context, run *domain.Run, node *d
 		UpdatedAt:        itemTime,
 	}
 	output, err := json.Marshal(map[string]any{
-		"markdown": res.Markdown,
-		"summary":  res.Summary,
+		"markdown":            enMD,
+		"markdown_en":         enMD,
+		"markdown_vi":         viMD,
+		"summary":             summary,
+		"schema_version":      report.ModelVersion,
+		"verified_findings":   len(model.VerifiedFindings),
+		"unverified_findings": len(model.UnverifiedFindings),
+		"rejected_findings":   len(model.RejectedFindings),
+		"persistence":         persistence,
+		"graph_mmd":           model.Graph.Mermaid,
+		"report_case_item_id": itemID,
 	})
 	if err != nil {
 		return fmt.Errorf("engine: encode report output: %w", err)
@@ -1203,9 +1306,24 @@ func (e *Engine) executeReportNode(ctx context.Context, run *domain.Run, node *d
 	if err := e.appendEvent(ctx, &run.ID, node.ID, "report_created", domain.EventActorSystem, "", map[string]any{
 		"node_id":             node.ID,
 		"report_case_item_id": item.ID,
-		"summary":             truncateRunes(res.Summary, maxEventTextRunes),
+		"summary":             truncateRunes(summary, maxEventTextRunes),
+		"schema_version":      report.ModelVersion,
+		"verified_findings":   len(model.VerifiedFindings),
+		"unverified_findings": len(model.UnverifiedFindings),
+		"rejected_findings":   len(model.RejectedFindings),
+		"persistence":         persistence,
+		"narrative_discarded": narrativeDiscarded,
 	}); err != nil {
 		return err
+	}
+	if narrativeDiscarded {
+		if err := e.appendEvent(ctx, &run.ID, node.ID, "report_narrative_discarded", domain.EventActorSystem, "", map[string]any{
+			"node_id":             node.ID,
+			"report_case_item_id": item.ID,
+			"reason":              "grounding_validation_failed",
+		}); err != nil {
+			return err
+		}
 	}
 	if err := e.appendEvent(ctx, &run.ID, node.ID, "node_done", domain.EventActorSystem, "", map[string]any{
 		"node_id": node.ID,
@@ -1218,4 +1336,226 @@ func (e *Engine) executeReportNode(ctx context.Context, run *domain.Run, node *d
 		return err
 	}
 	return e.saveCheckpoint(ctx, run, "report_created", map[string]any{"node_id": node.ID})
+}
+
+func addReportWarning(m *report.Model, msg string) {
+	if m == nil || msg == "" || len(m.Warnings) >= report.MaxWarnings {
+		return
+	}
+	for _, w := range m.Warnings {
+		if w == msg {
+			return
+		}
+	}
+	m.Warnings = append(m.Warnings, msg)
+}
+
+func renderValidatedReport(m *report.Model, ledger *report.Ledger) (enMD, viMD string, err error) {
+	enMD, err = report.RenderMarkdown(m, "en")
+	if err != nil {
+		return "", "", err
+	}
+	viMD, err = report.RenderMarkdown(m, "vi")
+	if err != nil {
+		return "", "", err
+	}
+	if errs := report.ValidateMarkdown(enMD, m, "en"); len(errs) > 0 {
+		return "", "", errors.New("report: markdown validation failed")
+	}
+	if errs := report.ValidateMarkdown(viMD, m, "vi"); len(errs) > 0 {
+		return "", "", errors.New("report: markdown validation failed")
+	}
+	if ledger != nil {
+		if errs := report.ValidateModel(m, *ledger); len(errs) > 0 {
+			return "", "", errors.New("report: model validation failed")
+		}
+	}
+	return enMD, viMD, nil
+}
+
+type reporterDigestScope struct {
+	EngagementName string `json:"engagement_name"`
+	Client         string `json:"client"`
+	ContractRef    string `json:"contract_ref"`
+	AuthorizedBy   string `json:"authorized_by"`
+	PolicyPresent  bool   `json:"policy_present"`
+	ApprovalMode   string `json:"approval_mode,omitempty"`
+	ScopeRuleCount int    `json:"scope_rule_count"`
+}
+
+type reporterDigestFinding struct {
+	Title              string `json:"title"`
+	Severity           string `json:"severity,omitempty"`
+	AffectedAsset      string `json:"affected_asset,omitempty"`
+	Summary            string `json:"summary,omitempty"`
+	Impact             string `json:"impact,omitempty"`
+	Remediation        string `json:"remediation,omitempty"`
+	Confidence         string `json:"confidence,omitempty"`
+	VerificationStatus string `json:"verification_status"`
+}
+
+type reporterDigestRecon struct {
+	Asset        string `json:"asset,omitempty"`
+	Product      string `json:"product,omitempty"`
+	Version      string `json:"version,omitempty"`
+	CVECandidate bool   `json:"cve_candidate"`
+	Confidence   string `json:"confidence,omitempty"`
+	Source       string `json:"source,omitempty"`
+	Verified     bool   `json:"verified"`
+	Summary      string `json:"summary,omitempty"`
+}
+
+type reporterDigestAction struct {
+	Kind              string `json:"kind,omitempty"`
+	ToolName          string `json:"tool_name,omitempty"`
+	Status            string `json:"status,omitempty"`
+	Summary           string `json:"summary,omitempty"`
+	Cleanup           string `json:"cleanup,omitempty"`
+	DetectionGuidance string `json:"detection_guidance,omitempty"`
+}
+
+type reporterDigestCounts struct {
+	VerifiedFindings   int `json:"verified_findings"`
+	UnverifiedFindings int `json:"unverified_findings"`
+	RejectedFindings   int `json:"rejected_findings"`
+	ReconItems         int `json:"recon_items"`
+	Exploits           int `json:"exploits"`
+	PersistenceEvents  int `json:"persistence_events"`
+	Artifacts          int `json:"artifacts"`
+	PoCs               int `json:"pocs"`
+	Citations          int `json:"citations"`
+}
+
+type reporterDigest struct {
+	Goal                    string                  `json:"goal"`
+	Status                  string                  `json:"status"`
+	Scope                   reporterDigestScope     `json:"scope"`
+	Counts                  reporterDigestCounts    `json:"counts"`
+	VerifiedFindings        []reporterDigestFinding `json:"verified_findings"`
+	UnverifiedFindings      []reporterDigestFinding `json:"unverified_findings"`
+	RejectedFindings        []reporterDigestFinding `json:"rejected_findings"`
+	Recon                   []reporterDigestRecon   `json:"recon"`
+	Exploits                []reporterDigestAction  `json:"exploits"`
+	PersistenceNotPerformed bool                    `json:"persistence_not_performed"`
+	PersistenceTimeline     []reporterDigestAction  `json:"persistence_timeline"`
+	DigestTruncated         bool                    `json:"digest_truncated"`
+	Warnings                []string                `json:"warnings,omitempty"`
+}
+
+const maxReporterDigestItems = 10
+
+func digestText(s string, max int) string {
+	return truncateRunes(s, max)
+}
+
+func digestFindings(list []report.Finding, capN int, withImpact bool) ([]reporterDigestFinding, bool) {
+	out := make([]reporterDigestFinding, 0, len(list))
+	truncated := false
+	for i, f := range list {
+		if i >= capN {
+			truncated = true
+			break
+		}
+		item := reporterDigestFinding{
+			Title:              digestText(f.Title, 200),
+			Severity:           digestText(f.Severity, 60),
+			AffectedAsset:      digestText(f.AffectedAsset, 200),
+			Summary:            digestText(f.Summary, 400),
+			Confidence:         digestText(f.Confidence, 60),
+			VerificationStatus: digestText(f.VerificationStatus, 40),
+		}
+		if withImpact {
+			item.Impact = digestText(f.Impact, 300)
+			item.Remediation = digestText(f.Remediation, 300)
+		}
+		out = append(out, item)
+	}
+	return out, truncated
+}
+
+func digestActions(list []report.ActionRecord, capN int) ([]reporterDigestAction, bool) {
+	out := make([]reporterDigestAction, 0, len(list))
+	truncated := false
+	for i, a := range list {
+		if i >= capN {
+			truncated = true
+			break
+		}
+		out = append(out, reporterDigestAction{
+			Kind:              digestText(a.Kind, 120),
+			ToolName:          digestText(a.ToolName, 120),
+			Status:            digestText(a.Status, 60),
+			Summary:           digestText(a.Summary, 300),
+			Cleanup:           digestText(a.Cleanup, 300),
+			DetectionGuidance: digestText(a.DetectionGuidance, 300),
+		})
+	}
+	return out, truncated
+}
+
+func marshalReporterDigest(m *report.Model) (string, error) {
+	if m == nil {
+		return "", errors.New("engine: report model is nil")
+	}
+	d := reporterDigest{
+		Goal:   digestText(m.Goal, 400),
+		Status: digestText(m.Status, 60),
+		Scope: reporterDigestScope{
+			EngagementName: digestText(m.Scope.EngagementName, 200),
+			Client:         digestText(m.Scope.Client, 200),
+			ContractRef:    digestText(m.Scope.ContractRef, 200),
+			AuthorizedBy:   digestText(m.Scope.AuthorizedBy, 200),
+			PolicyPresent:  m.Scope.PolicySummary.Present,
+			ApprovalMode:   digestText(m.Scope.PolicySummary.ApprovalMode, 60),
+			ScopeRuleCount: len(m.Scope.ScopeRules),
+		},
+		Counts: reporterDigestCounts{
+			VerifiedFindings:   len(m.VerifiedFindings),
+			UnverifiedFindings: len(m.UnverifiedFindings),
+			RejectedFindings:   len(m.RejectedFindings),
+			ReconItems:         len(m.Recon),
+			Exploits:           len(m.Exploits),
+			PersistenceEvents:  len(m.PersistenceTimeline),
+			Artifacts:          len(m.Appendix.Artifacts),
+			PoCs:               len(m.Appendix.PoCs),
+			Citations:          len(m.Appendix.References),
+		},
+		PersistenceNotPerformed: m.PersistenceNotPerformed,
+		Warnings:                append([]string(nil), m.Warnings...),
+	}
+	truncated := false
+	var t bool
+	d.VerifiedFindings, t = digestFindings(m.VerifiedFindings, maxReporterDigestItems, true)
+	truncated = truncated || t
+	d.UnverifiedFindings, t = digestFindings(m.UnverifiedFindings, maxReporterDigestItems, false)
+	truncated = truncated || t
+	d.RejectedFindings, t = digestFindings(m.RejectedFindings, maxReporterDigestItems, false)
+	truncated = truncated || t
+	d.Exploits, t = digestActions(m.Exploits, maxReporterDigestItems)
+	truncated = truncated || t
+	d.PersistenceTimeline, t = digestActions(m.PersistenceTimeline, maxReporterDigestItems)
+	truncated = truncated || t
+	d.Recon = make([]reporterDigestRecon, 0, maxReporterDigestItems)
+	for i, r := range m.Recon {
+		if i >= maxReporterDigestItems {
+			truncated = true
+			break
+		}
+		d.Recon = append(d.Recon, reporterDigestRecon{
+			Asset:        digestText(r.Asset, 200),
+			Product:      digestText(r.Product, 200),
+			Version:      digestText(r.Version, 120),
+			CVECandidate: r.CVEID != "",
+			Confidence:   digestText(r.Confidence, 60),
+			Source:       digestText(r.Source, 120),
+			Verified:     r.Verified,
+			Summary:      digestText(r.Summary, 300),
+		})
+	}
+	d.DigestTruncated = truncated
+	b, err := json.Marshal(d)
+	if err != nil {
+		return "", fmt.Errorf("engine: encode reporter structured digest: %w", err)
+	}
+	return string(b), nil
 }

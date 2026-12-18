@@ -149,6 +149,14 @@ func parseJSONMap(s string) map[string]any {
 	return m
 }
 
+// isReportCaseItem reports whether a case item is a previously generated
+// report note. Report items are never interpreted as findings, recon
+// observations, persistence evidence or PoC references when a report is
+// rebuilt from stored run data.
+func isReportCaseItem(item domain.CaseItem) bool {
+	return mapString(parseJSONMap(item.ContentJSON), "report_kind") == "report"
+}
+
 func normalizedKeys(m map[string]any) map[string]any {
 	out := make(map[string]any, len(m))
 	for k, v := range m {
@@ -768,6 +776,9 @@ func BuildRunReport(ctx context.Context, deps Deps, runID string) (*Model, error
 	// in stored KB entries (or a CVE-only citation when no KB entry exists).
 	cveSet := map[string]bool{}
 	for _, item := range items {
+		if isReportCaseItem(item) {
+			continue
+		}
 		for _, cve := range extractCVEs(item.ContentJSON) {
 			cveSet[cve] = true
 		}
@@ -1222,7 +1233,7 @@ func (b *builder) buildRecon(allCVEs []string) []ReconItem {
 		out = append(out, item)
 	}
 	for _, item := range b.items {
-		if item.Kind == domain.CaseFinding || item.Kind == domain.CaseQuestion {
+		if item.Kind == domain.CaseFinding || item.Kind == domain.CaseQuestion || isReportCaseItem(item) {
 			continue
 		}
 		content := parseJSONMap(item.ContentJSON)
@@ -1491,9 +1502,20 @@ func kindMarker(kind string) bool {
 	return false
 }
 
+func isReportAuditEventKind(kind string) bool {
+	switch kind {
+	case "report_created", "report_rebuilt", "report_narrative_discarded":
+		return true
+	}
+	return false
+}
+
 func (b *builder) buildPersistence() []ActionRecord {
 	out := []ActionRecord{}
 	for _, ev := range b.events {
+		if isReportAuditEventKind(ev.Kind) {
+			continue
+		}
 		payload := parseJSONMap(ev.PayloadJSON)
 		ok, summary, techniques, cleanup, detection := persistenceMarkerFromMap(payload, ev.Kind)
 		if !ok {
@@ -1527,6 +1549,9 @@ func (b *builder) buildPersistence() []ActionRecord {
 		})
 	}
 	for _, item := range b.items {
+		if isReportCaseItem(item) {
+			continue
+		}
 		content := parseJSONMap(item.ContentJSON)
 		ok, summary, techniques, cleanup, detection := persistenceMarkerFromMap(content, string(item.Kind))
 		if !ok {
@@ -1606,6 +1631,9 @@ func artifactCitation(id, provenance, sha256, trust string, createdAt time.Time)
 func (b *builder) collectPOCRefs() map[string]POCRef {
 	pocByID := map[string]POCRef{}
 	for _, item := range b.items {
+		if isReportCaseItem(item) {
+			continue
+		}
 		content := parseJSONMap(item.ContentJSON)
 		pocs := b.pocRefsForItem(item, content)
 		b.pocsByItem[item.ID] = pocs
@@ -1670,6 +1698,9 @@ func (b *builder) collectPOCRefs() map[string]POCRef {
 func (b *builder) buildAppendix(verified, unverified, rejected []Finding) AppendixSection {
 	referenced := map[string]bool{}
 	for _, item := range b.items {
+		if isReportCaseItem(item) {
+			continue
+		}
 		content := parseJSONMap(item.ContentJSON)
 		for _, id := range caseArtifactIDs(item, content) {
 			if _, ok := b.arts[id]; ok {

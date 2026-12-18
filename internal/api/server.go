@@ -107,7 +107,11 @@ func New(deps Deps) *Server {
 			pr.Get("/{id}/graph", s.getRunGraph)
 			pr.Get("/{id}/graph-snapshots", s.listGraphSnapshots)
 			pr.Get("/{id}/case-items", s.listCaseItems)
+			pr.Get("/{id}/case-items/{itemID}", s.getCaseItem)
+			pr.Patch("/{id}/case-items/{itemID}", s.updateCaseItemStatus)
 			pr.Get("/{id}/report", s.getRunReport)
+			pr.Get("/{id}/report/model", s.getRunReportModel)
+			pr.Post("/{id}/report/rebuild", s.rebuildRunReport)
 			pr.Get("/{id}/events", s.runEvents)
 		})
 		pr.Route("/api/v1/settings/rate-limits", func(pr chi.Router) {

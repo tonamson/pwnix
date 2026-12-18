@@ -118,12 +118,13 @@ func newHTTPServer(addr string, handler http.Handler, baseCtx context.Context, c
 // engine used for API-only run control (start/pause/resume/stop) and supervisor
 // chat job enqueueing. The worker loop in rtw owns job execution.
 func buildAPIDeps(cfg config.Config, st *store.Store, sealer *secrets.Sealer, token string) api.Deps {
-	runEngine := engine.New(engine.Config{
-		Store:    st,
-		Queue:    queue.NewSQLite(st.DB()),
-		WorkerID: "rtd",
-	})
 	artStore := &artifacts.Store{Records: st, Dir: filepath.Join(cfg.DataDir, "artifacts")}
+	runEngine := engine.New(engine.Config{
+		Store:     st,
+		Queue:     queue.NewSQLite(st.DB()),
+		WorkerID:  "rtd",
+		Artifacts: artStore,
+	})
 	return api.Deps{
 		Store:       st,
 		Sealer:      sealer,

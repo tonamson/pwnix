@@ -6,6 +6,7 @@
 package report
 
 import (
+	"fmt"
 	"time"
 
 	"rtresearch/internal/domain"
@@ -272,4 +273,21 @@ type AppendixSection struct {
 	Artifacts  []ArtifactRef `json:"artifacts"`
 	PoCs       []POCRef      `json:"pocs"`
 	References []Citation    `json:"references"`
+}
+
+// DeriveSummary returns a short deterministic report summary derived from the
+// grounded model counts and persistence status. It never includes untrusted
+// prose or identifiers.
+func DeriveSummary(m *Model) string {
+	if m == nil {
+		return ""
+	}
+	persistence := "present"
+	if m.PersistenceNotPerformed {
+		persistence = "not performed"
+	}
+	s := fmt.Sprintf("%d verified, %d unverified, %d rejected findings; %d actions; persistence: %s",
+		len(m.VerifiedFindings), len(m.UnverifiedFindings), len(m.RejectedFindings),
+		len(m.Exploits), persistence)
+	return truncateRunes(s, 300)
 }

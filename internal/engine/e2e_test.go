@@ -265,7 +265,7 @@ func TestEndToEndFakeLLMApprovalResumeFlow(t *testing.T) {
 			Confidence:  "high",
 		}},
 	)
-	const reporterMarkdown = "# Report\n\n## Executive Summary\n\nRecon completed with approved fetch.\n\n## Findings\n\nExposed admin panel."
+	const reporterNarrative = "Recon completed with the approved fetch. The exposed admin panel remains an unverified candidate. Persistence and evasion activity was not performed."
 
 	type callUsage struct{ in, out int }
 	scriptUsage := []callUsage{{100, 20}, {120, 10}, {130, 30}, {200, 80}}
@@ -286,7 +286,7 @@ func TestEndToEndFakeLLMApprovalResumeFlow(t *testing.T) {
 		case 2:
 			writeChatSSE(w, sseTextChunks(workerReport, scriptUsage[2].in, scriptUsage[2].out)...)
 		case 3:
-			writeChatSSE(w, sseTextChunks(reporterMarkdown, scriptUsage[3].in, scriptUsage[3].out)...)
+			writeChatSSE(w, sseTextChunks(reporterNarrative, scriptUsage[3].in, scriptUsage[3].out)...)
 		default:
 			t.Errorf("unexpected fake LLM request #%d", idx)
 			http.Error(w, "unexpected request", http.StatusInternalServerError)
@@ -572,7 +572,10 @@ func TestEndToEndFakeLLMApprovalResumeFlow(t *testing.T) {
 				hasReport = true
 				require.Equal(t, agents.RoleReporter, item.ProvenanceAgent)
 				require.Contains(t, item.ContentJSON, "report_kind")
+				require.Contains(t, item.ContentJSON, "markdown_en")
+				require.Contains(t, item.ContentJSON, "markdown_vi")
 				require.Contains(t, item.ContentJSON, "Exposed admin panel")
+				require.Contains(t, item.ContentJSON, reporterNarrative)
 			}
 		case domain.CaseFinding:
 			if item.Title == "Exposed admin panel" {

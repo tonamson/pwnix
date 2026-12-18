@@ -20,6 +20,7 @@ import (
 	"github.com/google/uuid"
 
 	"rtresearch/internal/agents"
+	"rtresearch/internal/artifacts"
 	"rtresearch/internal/domain"
 	"rtresearch/internal/gateway"
 	"rtresearch/internal/inteltools"
@@ -91,6 +92,9 @@ type Config struct {
 	Router   Router
 	Now      func() time.Time
 	WorkerID string
+	// Artifacts is the artifact store passed to grounded report generation.
+	// Report generation only reads artifact metadata, never artifact bytes.
+	Artifacts *artifacts.Store
 	// InternalTools executes built-in intel/web-research tools inside the
 	// control plane before any sandbox dispatch. Nil disables internal tool
 	// execution (calls fail without touching the sandbox).
@@ -122,6 +126,7 @@ type Engine struct {
 	Router         Router
 	Now            func() time.Time
 	WorkerID       string
+	Artifacts      *artifacts.Store
 	InternalTools  inteltools.Executor
 	KBTools        kbtools.Executor
 	WatchIntel     WatchIntel
@@ -169,6 +174,7 @@ func New(cfg Config) *Engine {
 		Router:         cfg.Router,
 		Now:            cfg.Now,
 		WorkerID:       cfg.WorkerID,
+		Artifacts:      cfg.Artifacts,
 		InternalTools:  cfg.InternalTools,
 		KBTools:        cfg.KBTools,
 		WatchIntel:     cfg.WatchIntel,

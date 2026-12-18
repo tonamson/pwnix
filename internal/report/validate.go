@@ -241,6 +241,9 @@ func BuildLedger(ctx context.Context, st *store.Store, runID string) (*Ledger, e
 				l.UnverifiedCases[item.ID] = true
 			}
 		}
+		if isReportCaseItem(item) {
+			continue
+		}
 		for _, cve := range extractCVEs(item.ContentJSON) {
 			cveSet[cve] = true
 			l.CVEs[cve] = true
@@ -1306,6 +1309,11 @@ var (
 	uuidPattern       = regexp.MustCompile(`(?i)[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`)
 	narrativeURLRe    = regexp.MustCompile(`(?i)\b(?:https?://|www\.)`)
 	narrativeMDLinkRe = regexp.MustCompile(`!?\[[^\]\n]*\]\s*(?:\([^)\n]*\)|\[[^\]\n]*\])`)
+	// narrativeIDRe catches identifier-like tokens (artifact/case/finding/
+	// invocation/PoC/citation IDs) and explicit ID labels that must never
+	// appear in the plain-text narrative.
+	narrativeIDRe    = regexp.MustCompile(`(?i)\b(?:artifact|case|finding|invocation|inv|poc|citation)[-_][a-z0-9][a-z0-9_-]*\b|\bart[-_](?:\d+|[0-9a-f]{4,})\b`)
+	narrativeIDLabel = regexp.MustCompile(`(?i)\b(?:case item|artifact|invocation|poc|citation|event seq)\s*id\s*:`)
 )
 
 func collectUUIDs(s string, set map[string]bool) {
@@ -1334,6 +1342,20 @@ func validateNarrative(v *validator, s string) {
 	if containsRawHTMLStart(s) {
 		v.addf("model.narrative must not contain raw HTML")
 	}
+	if narrativeIDRe.MatchString(s) || narrativeIDLabel.MatchString(s) {
+		v.addf("model.narrative must not contain identifiers")
+	}
+}
+
+// ValidateNarrative checks a Reporter narrative for forbidden constructs
+// (raw UUIDs, URLs, CVE identifiers, markdown links/images, raw HTML, control
+// characters and size). It mirrors the narrative rules enforced by
+// ValidateModel so callers can discard an unsafe narrative without failing
+// deterministic report generation.
+func ValidateNarrative(narrative string) []error {
+	v := &validator{}
+	validateNarrative(v, narrative)
+	return v.errs
 }
 
 // containsRawHTMLStart reports whether s contains a "<" that starts markup

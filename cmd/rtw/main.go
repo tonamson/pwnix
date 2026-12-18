@@ -169,6 +169,7 @@ func run() error {
 		KBTools:       kbTools,
 		WatchIntel:    intelSvc,
 		Curator:       curatorPipeline,
+		Artifacts:     artStore,
 	})
 
 	runtime = &workerRuntime{

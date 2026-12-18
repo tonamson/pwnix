@@ -100,3 +100,18 @@ func (s *Store) UpdateCaseItemStatus(ctx context.Context, id string, status doma
 	}
 	return nil
 }
+
+// UpdateCaseItemContent replaces a case item's content JSON while preserving
+// its ID, provenance and status. Used when deterministically rebuilding a run
+// report after case verification changes.
+func (s *Store) UpdateCaseItemContent(ctx context.Context, id, contentJSON string, updatedAt time.Time) error {
+	res, err := s.db.ExecContext(ctx, `UPDATE case_items SET content_json=?, updated_at=? WHERE id=?`,
+		contentJSON, formatTime(updatedAt), id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}

@@ -621,7 +621,7 @@ func TestCVEResearchE2ESecurityFlow(t *testing.T) {
 		case 5:
 			writeE2EChatSSE(w, e2eTextChunks(report)...)
 		case 6:
-			writeE2EChatSSE(w, e2eTextChunks("# Report\n\n## Executive Summary\n\nCVE research completed for Apache HTTP Server 2.4.49 with citations.")...)
+			writeE2EChatSSE(w, e2eTextChunks("CVE research completed for Apache HTTP Server 2.4.49 with citations.")...)
 		default:
 			t.Errorf("unexpected fake LLM request #%d", idx)
 			http.Error(w, "unexpected request", http.StatusInternalServerError)
@@ -884,8 +884,9 @@ func TestCVEResearchE2ESecurityFlow(t *testing.T) {
 	// --- Secret leak checks: logs, prompts, events, artifacts, DB, providers
 	dbText := dumpDBText(t, ctx, st)
 	// Scope/target authorization config legitimately stores the target
-	// hostname/IP; all runtime/audit/message/invocation tables must not.
-	runtimeDBText := dumpDBTextExcluding(t, ctx, st, map[string]bool{
+	// hostname/IP, and the grounded operator report embeds its scope section;
+	// all other runtime/audit/message/invocation tables must not.
+	runtimeDBText := dumpRuntimeDBText(t, ctx, st, map[string]bool{
 		"engagements":         true,
 		"scope_rules":         true,
 		"engagement_policies": true,
@@ -958,6 +959,30 @@ func dumpDBText(t *testing.T, ctx context.Context, st *store.Store) string {
 
 func dumpDBTextExcluding(t *testing.T, ctx context.Context, st *store.Store, skip map[string]bool) string {
 	t.Helper()
+	return dumpDBTextFiltered(t, ctx, st, skip, false)
+}
+
+// dumpRuntimeDBText additionally excludes report-kind case items, report node
+// outputs and final graph snapshots from the runtime leak check because the
+// grounded operator report intentionally embeds the engagement scope and
+// authorization section.
+func dumpRuntimeDBText(t *testing.T, ctx context.Context, st *store.Store, skip map[string]bool) string {
+	t.Helper()
+	return dumpDBTextFiltered(t, ctx, st, skip, true)
+}
+
+func stringValue(v any) (string, bool) {
+	switch x := v.(type) {
+	case string:
+		return x, true
+	case []byte:
+		return string(x), true
+	}
+	return "", false
+}
+
+func dumpDBTextFiltered(t *testing.T, ctx context.Context, st *store.Store, skip map[string]bool, skipReportItems bool) string {
+	t.Helper()
 	rows, err := st.DB().QueryContext(ctx, `SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE 'goose_%'`)
 	require.NoError(t, err)
 	var tables []string
@@ -979,6 +1004,27 @@ func dumpDBTextExcluding(t *testing.T, ctx context.Context, st *store.Store, ski
 		require.NoError(t, err)
 		cols, err := data.Columns()
 		require.NoError(t, err)
+		contentIdx, typeIdx := -1, -1
+		if table == "case_items" {
+			for i, c := range cols {
+				if c == "content_json" {
+					contentIdx = i
+				}
+			}
+		}
+		if table == "nodes" {
+			for i, c := range cols {
+				if c == "type" {
+					typeIdx = i
+				}
+			}
+		}
+		if skipReportItems && table == "graph_snapshots" {
+			// Final snapshots embed the report node output (including the
+			// grounded scope section) by design.
+			require.NoError(t, data.Close())
+			continue
+		}
 		for data.Next() {
 			vals := make([]any, len(cols))
 			ptrs := make([]any, len(cols))
@@ -986,6 +1032,21 @@ func dumpDBTextExcluding(t *testing.T, ctx context.Context, st *store.Store, ski
 				ptrs[i] = &vals[i]
 			}
 			require.NoError(t, data.Scan(ptrs...))
+			if skipReportItems && contentIdx >= 0 {
+				if content, ok := stringValue(vals[contentIdx]); ok {
+					var header struct {
+						ReportKind string `json:"report_kind"`
+					}
+					if json.Unmarshal([]byte(content), &header) == nil && header.ReportKind == "report" {
+						continue
+					}
+				}
+			}
+			if skipReportItems && typeIdx >= 0 {
+				if typ, ok := stringValue(vals[typeIdx]); ok && typ == "report" {
+					continue
+				}
+			}
 			for _, v := range vals {
 				switch x := v.(type) {
 				case nil:

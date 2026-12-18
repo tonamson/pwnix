@@ -709,6 +709,17 @@ func TestCaseItemCRUD(t *testing.T) {
 	require.Equal(t, item.Title, got.Title)
 	require.Equal(t, item.ArtifactRefsJSON, got.ArtifactRefsJSON)
 	require.ErrorIs(t, st.UpdateCaseItemStatus(ctx, "missing", domain.CaseStatusClosed, updatedAt), ErrNotFound)
+
+	contentUpdatedAt := updatedAt.Add(15 * time.Minute)
+	require.NoError(t, st.UpdateCaseItemContent(ctx, "case-1", `{"report_kind":"report","markdown":"rebuilt"}`, contentUpdatedAt))
+	got, err = st.GetCaseItem(ctx, "case-1")
+	require.NoError(t, err)
+	require.Equal(t, `{"report_kind":"report","markdown":"rebuilt"}`, got.ContentJSON)
+	require.Equal(t, contentUpdatedAt, got.UpdatedAt)
+	require.Equal(t, domain.CaseStatusRejected, got.Status)
+	require.Equal(t, item.Title, got.Title)
+	require.Equal(t, item.ArtifactRefsJSON, got.ArtifactRefsJSON)
+	require.ErrorIs(t, st.UpdateCaseItemContent(ctx, "missing", `{}`, contentUpdatedAt), ErrNotFound)
 }
 
 func TestCheckpointsAndGraphSnapshots(t *testing.T) {

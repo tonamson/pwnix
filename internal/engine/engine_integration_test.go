@@ -377,7 +377,7 @@ func TestIntegrationHappyPath(t *testing.T) {
 				}},
 			)}, nil
 		case agents.RoleReporter:
-			return gateway.CallResult{Text: "# Report\n\n## Executive Summary\nAll good."}, nil
+			return gateway.CallResult{Text: "All good. Persistence and evasion activity was not performed."}, nil
 		default:
 			return gateway.CallResult{}, fmt.Errorf("unexpected agent role %q", req.AgentRole)
 		}

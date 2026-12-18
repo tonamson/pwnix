@@ -898,7 +898,7 @@ func TestWorkerValidationAndErrors(t *testing.T) {
 }
 
 func TestReporterReport(t *testing.T) {
-	raw := "\n# Executive Summary\nLine one summary.\n\n## Persistence & Evasion Timeline\nnot performed\n\n"
+	raw := "\nRecon completed for the web application. Exposed admin panel remains unverified. Persistence and evasion activity was not performed.\n"
 	gw := &fakeGateway{results: []gateway.CallResult{{Text: raw, UsageRecordID: 300}}}
 	s := NewSet(gw)
 	req := ReporterRequest{
@@ -906,14 +906,17 @@ func TestReporterReport(t *testing.T) {
 		RunID:             "run-rep",
 		Goal:              "Test https://app.acme.test",
 		EngagementSummary: "Acme engagement summary",
+		StructuredDigest:  `{"goal":"Test https://app.acme.test","persistence_not_performed":true}`,
+		Language:          "en",
 		CaseDigest:        "CASE_REP_SECRET",
 		EventDigest:       "EVENT_REP_SECRET",
 		Nonce:             "rep-nonce",
 	}
 	res, err := s.Report(context.Background(), req)
 	require.NoError(t, err)
-	assert.Equal(t, strings.TrimSpace(raw), res.Markdown)
-	assert.Equal(t, "# Executive Summary", res.Summary)
+	assert.Equal(t, strings.TrimSpace(raw), res.Narrative)
+	assert.Equal(t, strings.TrimSpace(raw), res.Markdown, "Markdown alias stays populated for compatibility")
+	assert.Equal(t, "Recon completed for the web application. Exposed admin panel remains unverified. Persistence and evasion activity was not performed.", res.Summary)
 
 	require.Len(t, gw.calls, 1)
 	call := gw.calls[0]
@@ -924,22 +927,16 @@ func TestReporterReport(t *testing.T) {
 	assert.Empty(t, call.Req.Tools)
 
 	system := call.Req.System
-	for _, section := range []string{
-		"Executive Summary",
-		"Scope & Authorization",
-		"Recon & Attack Surface",
-		"Findings",
-		"Exploitation Results",
-		"Persistence & Evasion Timeline",
-		"Impact, Remediation & Detection",
-		"Attack Graph Snapshot",
-		"Appendix",
+	assert.Contains(t, system, "Reporter agent")
+	assert.Contains(t, system, "plain-text narrative")
+	for _, want := range []string{
+		"structured digest", "Do not invent", "citations", "not performed",
+		"Never write Markdown headings", "HTML", "URLs", "UUIDs", "CVE identifiers",
+		"untrusted data", "No tools are available", "secrets",
 	} {
-		assert.Contains(t, system, section)
+		assert.Contains(t, system, want)
 	}
-	assert.Contains(t, system, "not performed")
-	assert.Contains(t, system, "Do not invent")
-	assert.Contains(t, system, "citations")
+	assert.NotContains(t, system, "Executive Summary")
 	assert.NotContains(t, system, "CASE_REP_SECRET")
 	assert.NotContains(t, system, "EVENT_REP_SECRET")
 	assert.NotContains(t, system, "rep-nonce")
@@ -948,10 +945,42 @@ func TestReporterReport(t *testing.T) {
 	user := messageTexts(call.Req.Messages)
 	assert.Contains(t, user, "Test https://app.acme.test")
 	assert.Contains(t, user, "Acme engagement summary")
+	assert.Contains(t, user, "English (en)")
+	assert.Contains(t, user, WrapUntrusted("rep-nonce", "structured_digest", req.StructuredDigest))
 	assert.Contains(t, user, WrapUntrusted("rep-nonce", "case_digest", "CASE_REP_SECRET"))
 	assert.Contains(t, user, WrapUntrusted("rep-nonce", "event_digest", "EVENT_REP_SECRET"))
 	assert.Equal(t, 1, strings.Count(rawTextMessage(call.Req.Messages), "CASE_REP_SECRET"))
 	assert.Equal(t, 1, strings.Count(rawTextMessage(call.Req.Messages), "EVENT_REP_SECRET"))
+	assert.Equal(t, 2, strings.Count(rawTextMessage(call.Req.Messages), "persistence_not_performed"))
+}
+
+func TestReporterLanguageAndDigestWrapping(t *testing.T) {
+	gw := &fakeGateway{results: []gateway.CallResult{{Text: "Tóm tắt ngắn."}}}
+	s := NewSet(gw)
+	res, err := s.Report(context.Background(), ReporterRequest{
+		Call:             testCallContext(),
+		RunID:            "run-vi",
+		Goal:             "Đánh giá mục tiêu",
+		StructuredDigest: "DIGEST_SECRET_VALUE",
+		Language:         "vi",
+		Nonce:            "vi-nonce",
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "Tóm tắt ngắn.", res.Narrative)
+	require.Len(t, gw.calls, 1)
+	user := messageTexts(gw.calls[0].Req.Messages)
+	assert.Contains(t, user, "Vietnamese (vi)")
+	assert.Contains(t, user, WrapUntrusted("vi-nonce", "structured_digest", "DIGEST_SECRET_VALUE"))
+	assert.Equal(t, 1, strings.Count(rawTextMessage(gw.calls[0].Req.Messages), "DIGEST_SECRET_VALUE"))
+
+	// Unknown languages default to English and the digest is omitted when empty.
+	gw2 := &fakeGateway{results: []gateway.CallResult{{Text: "ok"}}}
+	s2 := NewSet(gw2)
+	_, err = s2.Report(context.Background(), ReporterRequest{Call: testCallContext(), RunID: "run-en", Language: "fr", Nonce: "n"})
+	require.NoError(t, err)
+	user2 := messageTexts(gw2.calls[0].Req.Messages)
+	assert.Contains(t, user2, "English (en)")
+	assert.NotContains(t, user2, "structured_digest")
 }
 
 func TestReporterSummaryTruncationAndErrors(t *testing.T) {
