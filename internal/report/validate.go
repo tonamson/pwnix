@@ -1299,8 +1299,6 @@ func validateAppendix(v *validator, a AppendixSection, l *Ledger) {
 
 var (
 	rawHTMLPattern    = regexp.MustCompile(`(?i)<\s*/?\s*[a-z][a-z0-9]*(?:\s[^>]*)?>`)
-	mdRefDefPattern   = regexp.MustCompile(`^[ \t]{0,3}\[([^\]\n]+)\]:[ \t]*(.*)$`)
-	mdRefUsePattern   = regexp.MustCompile(`(!?\[([^\]\n]*)\])\[([^\]\n]*)\]`)
 	mdEntityPattern   = regexp.MustCompile(`(?i)&(?:#[0-9]+|#x[0-9a-f]+|[a-z][a-z0-9]+);`)
 	mdLabelPattern    = regexp.MustCompile("(?i)(Case Item|Finding|Artifact|Invocation|PoC|Citation) ID: `([^`]+)`")
 	mdLabelPatternVI  = regexp.MustCompile("(?i)(Mã case item|Mã artifact|Mã invocation|Mã PoC|Mã trích dẫn): `([^`]+)`")
@@ -1647,145 +1645,374 @@ func rollupKnownIDs(r *EngagementRollup) *markdownGrounding {
 }
 
 type markdownLinkScan struct {
-	targets    []string
-	unresolved []string
-	malformed  []string
+	targets   []string
+	malformed []string
 }
 
-func normalizeRefLabel(s string) string {
-	return strings.ToLower(strings.Join(strings.Fields(s), " "))
+type markdownFence struct {
+	startLine int
+	endLine   int
+	info      string
+	content   string
 }
 
-func isEscapedAt(s string, idx int) bool {
-	count := 0
-	for i := idx - 1; i >= 0 && s[i] == '\\'; i-- {
-		count++
+// extractMarkdownFences blanks out fenced code blocks while preserving line
+// numbering and returns the parsed fences. It recognizes CommonMark-style
+// backtick/tilde fences with up to three leading spaces.
+func extractMarkdownFences(md string) (string, []markdownFence, []string) {
+	lines := strings.Split(md, "\n")
+	out := append([]string(nil), lines...)
+	var fences []markdownFence
+	var errs []string
+	for i := 0; i < len(lines); i++ {
+		line := lines[i]
+		trimmed := line
+		spaces := 0
+		for spaces < len(trimmed) && spaces < 3 && trimmed[spaces] == ' ' {
+			spaces++
+		}
+		trimmed = trimmed[spaces:]
+		if len(trimmed) < 3 || (trimmed[0] != '`' && trimmed[0] != '~') {
+			continue
+		}
+		ch := trimmed[0]
+		n := 0
+		for n < len(trimmed) && trimmed[n] == ch {
+			n++
+		}
+		if n < 3 {
+			continue
+		}
+		info := strings.TrimSpace(trimmed[n:])
+		end := len(lines)
+		for j := i + 1; j < len(lines); j++ {
+			closeLine := lines[j]
+			cs := 0
+			for cs < len(closeLine) && cs < 3 && closeLine[cs] == ' ' {
+				cs++
+			}
+			rest := closeLine[cs:]
+			m := 0
+			for m < len(rest) && rest[m] == ch {
+				m++
+			}
+			if m >= n && strings.TrimSpace(rest[m:]) == "" {
+				end = j
+				break
+			}
+		}
+		if end == len(lines) {
+			errs = append(errs, "markdown contains an unclosed fenced code block")
+		}
+		contentEnd := end
+		if contentEnd > len(lines) {
+			contentEnd = len(lines)
+		}
+		fences = append(fences, markdownFence{
+			startLine: i,
+			endLine:   end,
+			info:      info,
+			content:   strings.Join(lines[i+1:contentEnd], "\n"),
+		})
+		for k := i; k <= end && k < len(out); k++ {
+			out[k] = ""
+		}
+		if end == len(lines) {
+			break
+		}
+		i = end
 	}
-	return count%2 == 1
+	return strings.Join(out, "\n"), fences, errs
+}
+
+// stripMarkdownInlineCode replaces inline code spans with spaces (preserving
+// newlines) so inert code cannot contain live links, reference definitions or
+// HTML.
+func stripMarkdownInlineCode(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); {
+		c := s[i]
+		if c == '\\' && i+1 < len(s) {
+			b.WriteByte(c)
+			b.WriteByte(s[i+1])
+			i += 2
+			continue
+		}
+		if c != '`' {
+			b.WriteByte(c)
+			i++
+			continue
+		}
+		n := 0
+		for i+n < len(s) && s[i+n] == '`' {
+			n++
+		}
+		end := -1
+		for j := i + n; j < len(s); {
+			if s[j] == '\n' && markdownBlankLineAt(s, j+1) {
+				break
+			}
+			if s[j] != '`' {
+				j++
+				continue
+			}
+			m := 0
+			for j+m < len(s) && s[j+m] == '`' {
+				m++
+			}
+			if m == n {
+				end = j + m
+				break
+			}
+			j += m
+		}
+		if end < 0 {
+			b.WriteString(s[i : i+n])
+			i += n
+			continue
+		}
+		for k := i; k < end; k++ {
+			if s[k] == '\n' {
+				b.WriteByte('\n')
+			} else {
+				b.WriteByte(' ')
+			}
+		}
+		i = end
+	}
+	return b.String()
+}
+
+func markdownBlankLineAt(s string, i int) bool {
+	for i < len(s) && (s[i] == ' ' || s[i] == '\t' || s[i] == '\r') {
+		i++
+	}
+	return i >= len(s) || s[i] == '\n'
 }
 
 func scanMarkdownLinks(md string) markdownLinkScan {
 	var out markdownLinkScan
-	// Inline links and images: ](target)
-	for i := 0; i+1 < len(md); i++ {
-		if md[i] == '\\' {
+	for i := 0; i < len(md); {
+		c := md[i]
+		if c == '\\' {
+			i += 2
+			continue
+		}
+		if c == ']' && i+1 < len(md) && md[i+1] == '(' {
+			start := i + 2
+			depth := 1
+			j := start
+			for j < len(md) && md[j] != '\n' {
+				if md[j] == '\\' {
+					j += 2
+					continue
+				}
+				if md[j] == '(' {
+					depth++
+				}
+				if md[j] == ')' {
+					depth--
+					if depth == 0 {
+						break
+					}
+				}
+				j++
+			}
+			if j >= len(md) || md[j] != ')' {
+				out.malformed = append(out.malformed, "markdown contains an unclosed inline link target")
+				break
+			}
+			inner := strings.TrimSpace(md[start:j])
+			if inner != "" {
+				dest, msg := parseInlineLinkInner(inner)
+				if msg != "" {
+					out.malformed = append(out.malformed, msg)
+				} else if dest != "" {
+					out.targets = append(out.targets, dest)
+				}
+			}
+			i = j + 1
+			continue
+		}
+		if c == ']' && i+1 < len(md) {
+			if md[i+1] == ':' {
+				out.malformed = append(out.malformed, "markdown reference definitions are not allowed")
+			} else if md[i+1] == '[' {
+				out.malformed = append(out.malformed, "markdown reference-style links are not allowed")
+			}
 			i++
 			continue
 		}
-		if md[i] != ']' || md[i+1] != '(' {
-			continue
-		}
-		start := i + 2
-		depth := 1
-		j := start
-		for j < len(md) && md[j] != '\n' {
-			if md[j] == '\\' {
-				j += 2
+		if c == '[' && i+1 < len(md) && md[i+1] == ']' {
+			if i+2 >= len(md) || md[i+2] != '(' {
+				out.malformed = append(out.malformed, "markdown collapsed reference links are not allowed")
+				i += 2
 				continue
 			}
-			if md[j] == '(' {
-				depth++
-			}
-			if md[j] == ')' {
-				depth--
-				if depth == 0 {
-					break
+			// Empty-label inline link: let the following "](...)" be parsed
+			// and validated on the next iteration.
+			i++
+			continue
+		}
+		if c == '<' {
+			if i+1 < len(md) {
+				next := md[i+1]
+				tagLike := next == '!' || next == '/' || next == '?' ||
+					(next >= 'A' && next <= 'Z') || (next >= 'a' && next <= 'z')
+				if tagLike {
+					rel := strings.IndexByte(md[i+1:], '>')
+					nl := strings.IndexByte(md[i+1:], '\n')
+					if rel >= 0 && (nl < 0 || rel < nl) {
+						j := i + 1 + rel
+						token := md[i+1 : j]
+						if strings.ContainsAny(token, " \t\r") {
+							out.malformed = append(out.malformed, fmt.Sprintf("markdown contains raw HTML markup <%s>", token))
+						} else if strings.Contains(token, ":") {
+							out.targets = append(out.targets, token)
+						} else {
+							out.malformed = append(out.malformed, fmt.Sprintf("markdown contains raw HTML markup <%s>", token))
+						}
+						i = j + 1
+						continue
+					}
 				}
 			}
-			j++
-		}
-		if j >= len(md) || md[j] != ')' {
-			out.malformed = append(out.malformed, "markdown contains an unclosed inline link target")
-			break
-		}
-		inner := strings.TrimSpace(md[start:j])
-		if inner != "" {
-			out.targets = append(out.targets, inner)
-		}
-		i = j
-	}
-	// Raw HTML tags and angle autolinks.
-	for i := 0; i < len(md); i++ {
-		if md[i] != '<' {
+			// Plain comparison operators such as "a < b" are not markup.
+			i++
 			continue
 		}
-		rel := strings.IndexByte(md[i+1:], '>')
-		nl := strings.IndexByte(md[i+1:], '\n')
-		if rel < 0 || (nl >= 0 && nl < rel) {
-			out.malformed = append(out.malformed, "markdown contains raw markup or an unclosed angle bracket")
-			break
-		}
-		j := i + 1 + rel
-		token := strings.TrimSpace(md[i+1 : j])
-		if strings.ContainsAny(token, " \t\r\n") || !strings.Contains(token, ":") {
-			out.malformed = append(out.malformed, fmt.Sprintf("markdown contains raw HTML or invalid angle autolink %q", token))
-		} else {
-			out.targets = append(out.targets, token)
-		}
-		i = j
-	}
-	// Reference definitions: up to 3 spaces, [label]: target
-	defs := map[string]bool{}
-	for _, line := range strings.Split(md, "\n") {
-		m := mdRefDefPattern.FindStringSubmatch(line)
-		if m == nil {
-			continue
-		}
-		label := normalizeRefLabel(m[1])
-		rest := strings.TrimSpace(m[2])
-		if rest == "" {
-			out.malformed = append(out.malformed, fmt.Sprintf("markdown reference definition %q is missing a target", m[1]))
-			continue
-		}
-		target := rest
-		if strings.HasPrefix(rest, "<") {
-			end := strings.IndexByte(rest, '>')
-			if end < 0 {
-				out.malformed = append(out.malformed, fmt.Sprintf("markdown reference definition %q has a malformed angle target", m[1]))
-				continue
-			}
-			target = strings.TrimSpace(rest[1:end])
-			if strings.TrimSpace(rest[end+1:]) != "" {
-				out.malformed = append(out.malformed, fmt.Sprintf("markdown reference definition %q has unexpected trailing content", m[1]))
-				continue
-			}
-		} else if fields := strings.Fields(rest); len(fields) > 0 {
-			target = fields[0]
-		}
-		if label == "" || target == "" {
-			out.malformed = append(out.malformed, "markdown reference definition is missing a label or target")
-			continue
-		}
-		defs[label] = true
-		out.targets = append(out.targets, target)
-	}
-	// Reference usages: [text][ref] and ![alt][ref] (collapsed when ref is empty).
-	for _, m := range mdRefUsePattern.FindAllStringSubmatchIndex(md, -1) {
-		bracketPos := m[2]
-		if bracketPos < len(md) && md[bracketPos] == '!' {
-			bracketPos++
-		}
-		if isEscapedAt(md, bracketPos) {
-			continue
-		}
-		label := md[m[4]:m[5]]
-		ref := md[m[6]:m[7]]
-		if strings.TrimSpace(ref) != "" {
-			label = ref
-		}
-		norm := normalizeRefLabel(label)
-		if norm == "" || !defs[norm] {
-			out.unresolved = append(out.unresolved, strings.TrimSpace(label))
-		}
+		i++
 	}
 	return out
 }
 
-func validateMarkdownLinks(v *validator, md string, g *markdownGrounding) {
+func parseInlineLinkInner(inner string) (string, string) {
+	inner = strings.TrimSpace(inner)
+	if inner == "" {
+		return "", ""
+	}
+	var dest, rest string
+	if inner[0] == '<' {
+		end := strings.IndexByte(inner, '>')
+		if end < 0 {
+			return "", fmt.Sprintf("markdown inline link has a malformed angle destination %q", inner)
+		}
+		dest = inner[1:end]
+		rest = strings.TrimSpace(inner[end+1:])
+	} else {
+		idx := strings.IndexAny(inner, " \t\r\n")
+		if idx < 0 {
+			dest = inner
+		} else {
+			dest = inner[:idx]
+			rest = strings.TrimSpace(inner[idx:])
+		}
+	}
+	if dest == "" {
+		if rest == "" {
+			return "", ""
+		}
+		return "", "markdown inline link is missing a destination"
+	}
+	if mdEntityPattern.MatchString(dest) {
+		return "", fmt.Sprintf("markdown link target uses HTML entity encoding %q", dest)
+	}
+	if hasControlOrFormat(dest, false) || strings.ContainsAny(dest, " \t\r\n") {
+		return "", fmt.Sprintf("markdown link target contains whitespace or control characters %q", dest)
+	}
+	if _, ok := safeHTTPURL(dest); !ok {
+		return "", fmt.Sprintf("markdown link uses non-http(s) URL %q", dest)
+	}
+	if rest != "" {
+		if msg := validateMarkdownLinkTitle(rest); msg != "" {
+			return "", msg
+		}
+	}
+	return dest, ""
+}
+
+func validateMarkdownLinkTitle(rest string) string {
+	if rest == "" {
+		return ""
+	}
+	var close byte
+	switch rest[0] {
+	case '"':
+		close = '"'
+	case '\'':
+		close = '\''
+	case '(':
+		close = ')'
+	default:
+		return fmt.Sprintf("markdown inline link has unexpected trailing content %q", rest)
+	}
+	if len(rest) < 2 {
+		return "markdown inline link has a malformed title"
+	}
+	closed := false
+	for i := 1; i < len(rest); i++ {
+		c := rest[i]
+		if c == '\\' {
+			i++
+			continue
+		}
+		if c == '\n' || c == '\r' || c == '<' || c == '>' {
+			return "markdown inline link title contains unsafe markup"
+		}
+		if c == close {
+			if i != len(rest)-1 {
+				return "markdown inline link has trailing content after title"
+			}
+			closed = true
+		}
+	}
+	if !closed {
+		return "markdown inline link has an unclosed or malformed title"
+	}
+	if hasControlOrFormat(rest[1:len(rest)-1], false) {
+		return "markdown inline link title contains control or format characters"
+	}
+	return ""
+}
+
+func validateMarkdownLinkTargetSyntax(target string) string {
+	target = strings.TrimSpace(target)
+	if len(target) >= 2 && target[0] == '<' && target[len(target)-1] == '>' {
+		target = strings.TrimSpace(target[1 : len(target)-1])
+	}
+	if target == "" {
+		return ""
+	}
+	if mdEntityPattern.MatchString(target) {
+		return fmt.Sprintf("markdown link target uses HTML entity encoding %q", target)
+	}
+	if hasControlOrFormat(target, false) || strings.ContainsAny(target, " \t\r\n") {
+		return fmt.Sprintf("markdown link target contains whitespace or control characters %q", target)
+	}
+	if _, ok := safeHTTPURL(target); !ok {
+		return fmt.Sprintf("markdown link uses non-http(s) URL %q", target)
+	}
+	return ""
+}
+
+func validateMarkdownLinksSyntax(v *validator, md string) {
 	scan := scanMarkdownLinks(md)
 	for _, msg := range scan.malformed {
 		v.addf("%s", msg)
 	}
+	for _, raw := range scan.targets {
+		if msg := validateMarkdownLinkTargetSyntax(raw); msg != "" {
+			v.addf("%s", msg)
+		}
+	}
+}
+
+func validateMarkdownLinkGrounding(v *validator, md string, g *markdownGrounding) {
+	if g == nil {
+		return
+	}
+	scan := scanMarkdownLinks(md)
 	for _, raw := range scan.targets {
 		target := strings.TrimSpace(raw)
 		if len(target) >= 2 && target[0] == '<' && target[len(target)-1] == '>' {
@@ -1794,45 +2021,27 @@ func validateMarkdownLinks(v *validator, md string, g *markdownGrounding) {
 		if target == "" {
 			continue
 		}
-		if mdEntityPattern.MatchString(target) {
-			v.addf("markdown link target uses HTML entity encoding %q", target)
+		canonical, ok := mdLinkTarget(target)
+		if !ok {
 			continue
 		}
-		if hasControlOrFormat(target, false) || strings.ContainsAny(target, " \t\r\n") {
-			v.addf("markdown link target contains whitespace or control characters %q", target)
-			continue
+		if !g.allowedLinks[canonical] {
+			v.addf("markdown references ungrounded URL %q", target)
 		}
-		if _, ok := safeHTTPURL(target); !ok {
-			v.addf("markdown link uses non-http(s) URL %q", target)
-			continue
-		}
-		if g != nil {
-			canonical, ok := mdLinkTarget(target)
-			if !ok {
-				v.addf("markdown link uses invalid URL %q", target)
-				continue
-			}
-			if !g.allowedLinks[canonical] {
-				v.addf("markdown references ungrounded URL %q", target)
-			}
-		}
-	}
-	for _, label := range scan.unresolved {
-		v.addf("markdown reference link %q does not resolve to a validated definition", label)
 	}
 }
 
-func validateMarkdownCommon(md, lang string) (*validator, []string, []string, bool) {
+func validateMarkdownCommon(md, lang, expectedMermaid string) (*validator, []string, []string, string, bool) {
 	v := &validator{}
 	lang = strings.ToLower(strings.TrimSpace(lang))
 	headings := SectionHeadings(lang)
 	if len(headings) != 9 {
 		v.addf("report: unsupported language %q", lang)
-		return v, nil, headings, false
+		return v, nil, headings, "", false
 	}
 	if strings.TrimSpace(md) == "" {
 		v.addf("markdown is empty")
-		return v, nil, headings, false
+		return v, nil, headings, "", false
 	}
 	if len(md) > MaxMarkdownBytes {
 		v.addf("markdown exceeds max size %d bytes (%d)", MaxMarkdownBytes, len(md))
@@ -1840,10 +2049,25 @@ func validateMarkdownCommon(md, lang string) (*validator, []string, []string, bo
 	if hasControlOrFormat(md, true) {
 		v.addf("markdown contains control or format characters")
 	}
-	if rawHTMLPattern.MatchString(md) {
-		v.addf("markdown contains raw HTML markup")
+	stripped, fences, fenceErrs := extractMarkdownFences(md)
+	for _, msg := range fenceErrs {
+		v.addf("%s", msg)
 	}
-	validateMarkdownLinks(v, md, nil)
+	scanText := stripMarkdownInlineCode(stripped)
+	validateMarkdownLinksSyntax(v, scanText)
+	if len(fences) == 0 {
+		v.addf("attack graph section must include a ```mermaid code block")
+	} else if len(fences) > 1 {
+		v.addf("markdown must contain exactly one fenced code block (the Mermaid graph), found %d", len(fences))
+	}
+	for _, fence := range fences {
+		if fence.info != "mermaid" {
+			v.addf("fenced code block must be the Mermaid graph block, got info %q", fence.info)
+		}
+		if strings.TrimRight(fence.content, "\n") != strings.TrimRight(expectedMermaid, "\n") {
+			v.addf("mermaid code block content does not match deterministic graph rendering")
+		}
+	}
 
 	lines := strings.Split(md, "\n")
 	h2 := []string{}
@@ -1885,15 +2109,17 @@ func validateMarkdownCommon(md, lang string) (*validator, []string, []string, bo
 		}
 		sections[i] = strings.Join(lines[start+1:end], "\n")
 	}
+	if len(fences) == 1 {
+		startIdx, okGraph := idx[headings[7]]
+		endIdx, okAppendix := idx[headings[8]]
+		if !okGraph || !okAppendix || fences[0].startLine <= startIdx || fences[0].endLine >= endIdx {
+			v.addf("mermaid code block must appear in the Attack Graph Snapshot section")
+		}
+	}
 	if len(sections) < 9 || sections[5] == "" || sections[7] == "" {
-		return v, sections, headings, false
+		return v, sections, headings, scanText, false
 	}
-	if !strings.Contains(sections[7], "```mermaid") {
-		v.addf("attack graph section must include a ```mermaid code block")
-	} else if rest := sections[7][strings.Index(sections[7], "```mermaid")+len("```mermaid"):]; !strings.Contains(rest, "```") {
-		v.addf("mermaid code block is not closed")
-	}
-	return v, sections, headings, true
+	return v, sections, headings, scanText, true
 }
 
 func validateMarkdownGating(v *validator, md, appendixHeading, appendixSec, findingsSec string, verified, unverified, rejected []Finding) {
@@ -1934,7 +2160,7 @@ func validateMarkdownGating(v *validator, md, appendixHeading, appendixSec, find
 	}
 }
 
-func validateMarkdownGrounding(v *validator, md string, g *markdownGrounding) {
+func validateMarkdownGrounding(v *validator, md, scanText string, g *markdownGrounding) {
 	for _, match := range uuidPattern.FindAllString(md, -1) {
 		lower := strings.ToLower(match)
 		if g.known[lower] || g.proseUUIDs[lower] {
@@ -1942,7 +2168,7 @@ func validateMarkdownGrounding(v *validator, md string, g *markdownGrounding) {
 		}
 		v.addf("markdown references unknown id %q", match)
 	}
-	validateMarkdownLinks(v, md, g)
+	validateMarkdownLinkGrounding(v, scanText, g)
 	for _, match := range mdLabelPattern.FindAllStringSubmatch(md, -1) {
 		kind := strings.ToLower(match[1])
 		if kind == "finding" {
@@ -2307,7 +2533,8 @@ func ValidateMarkdown(md string, m *Model, lang string) []error {
 	if m == nil {
 		return []error{errors.New("report: model is nil")}
 	}
-	v, sections, headings, ok := validateMarkdownCommon(md, lang)
+	expectedMermaid := strings.TrimRight(RenderGraphMMD(m.Graph), "\n")
+	v, sections, headings, scanText, ok := validateMarkdownCommon(md, lang, expectedMermaid)
 	if !ok {
 		return v.errs
 	}
@@ -2315,7 +2542,7 @@ func ValidateMarkdown(md string, m *Model, lang string) []error {
 		v.addf("persistence section must state \"not performed\"")
 	}
 	validateMarkdownGating(v, md, headings[8], sections[8], sections[3], m.VerifiedFindings, m.UnverifiedFindings, m.RejectedFindings)
-	validateMarkdownGrounding(v, md, modelKnownIDs(m))
+	validateMarkdownGrounding(v, md, scanText, modelKnownIDs(m))
 	return v.errs
 }
 
@@ -2332,7 +2559,8 @@ func ValidateRollupMarkdown(md string, r *EngagementRollup, lang string, ledgers
 		l = &ledgers[0]
 		l.normalize()
 	}
-	v, sections, headings, ok := validateMarkdownCommon(md, lang)
+	expectedMermaid := strings.TrimRight(RenderGraphMMD(r.Graph), "\n")
+	v, sections, headings, scanText, ok := validateMarkdownCommon(md, lang, expectedMermaid)
 	if !ok {
 		return v.errs
 	}
@@ -2350,6 +2578,6 @@ func ValidateRollupMarkdown(md string, r *EngagementRollup, lang string, ledgers
 			v.addf("rollup markdown references unknown engagement run %q", rr.RunID)
 		}
 	}
-	validateMarkdownGrounding(v, md, rollupKnownIDs(r))
+	validateMarkdownGrounding(v, md, scanText, rollupKnownIDs(r))
 	return v.errs
 }

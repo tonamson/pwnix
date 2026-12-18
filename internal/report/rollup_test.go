@@ -252,7 +252,9 @@ func TestRollupDedupeSymmetricAndDeterministic(t *testing.T) {
 		out := all(getVerified)(models)
 		require.Len(t, out, 1)
 		require.Equal(t, "run-1", out[0].RunID)
-		require.Equal(t, []string{"run-2"}, out[0].RelatedRunIDs)
+		// No evidence or PoC from run-2 was copied, so run-2 must not be
+		// recorded as a related contributor.
+		require.Empty(t, out[0].RelatedRunIDs)
 	})
 
 	t.Run("shared artifact unrelated findings do not merge", func(t *testing.T) {
@@ -485,6 +487,15 @@ func TestValidateRollupMarkdownStructureAndGrounding(t *testing.T) {
 	require.NotEmpty(t, ValidateRollupMarkdown("", r, "en", *l))
 	require.NotEmpty(t, ValidateRollupMarkdown(md, r, "fr", *l))
 	runIDCode := mdCode(r.Runs[0].RunID)
+	const grounded = "https://nvd.nist.gov/vuln/detail/CVE-2021-41773"
+	for _, addition := range []string{
+		"\nSee [NVD](" + grounded + " \"NVD entry\").\n",
+		"\nSee <" + grounded + ">.\n",
+		"\nPlain comparison a < b.\n",
+		"\nInert inline code: `[x](javascript:alert(1)) <script> [y]: javascript:alert(1)`\n",
+	} {
+		require.Empty(t, ValidateRollupMarkdown(md+addition, r, "en", *l), "addition=%q", addition)
+	}
 
 	tests := []struct {
 		name   string
@@ -502,8 +513,17 @@ func TestValidateRollupMarkdownStructureAndGrounding(t *testing.T) {
 		{"angle surl ungrounded https", func(s string) string { return s + "\n<https://evil.example/path>\n" }},
 		{"reference definition javascript", func(s string) string { return s + "\n[x][y]\n[y]: javascript:alert(1)\n" }},
 		{"reference usage missing definition", func(s string) string { return s + "\n[x][missing]\n" }},
+		{"escaped bracket reference definition", func(s string) string { return s + "\n[foo\\]]: javascript:alert(1)\n[foo\\]]\n" }},
+		{"blockquote reference definition", func(s string) string { return s + "\n> [foo]: javascript:alert(1)\n" }},
+		{"multiline reference definition", func(s string) string { return s + "\n[foo\nbar]: javascript:alert(1)\n" }},
+		{"collapsed reference usage", func(s string) string { return s + "\n[foo][]\n" }},
+		{"inline link malformed title", func(s string) string { return s + "\n[NVD](" + grounded + " \"unclosed)\n" }},
 		{"raw html", func(s string) string { return s + "\n<script>alert(1)</script>\n" }},
 		{"missing mermaid", func(s string) string { return strings.Replace(s, "```mermaid", "```text", 1) }},
+		{"tampered mermaid click directive", func(s string) string {
+			return strings.Replace(s, "flowchart TD", "flowchart TD\n  click n_node_fake \"javascript:alert(1)\"", 1)
+		}},
+		{"extra fenced code block", func(s string) string { return s + "\n```text\ninert\n```\n" }},
 		{"tampered run id in table", func(s string) string {
 			return strings.Replace(s, runIDCode, mdCode("fake-run-id"), 1)
 		}},
@@ -595,6 +615,69 @@ func TestValidateRollupFindingRunOwnership(t *testing.T) {
 	})
 	fnd.RelatedRunIDs = append(fnd.RelatedRunIDs, f.runID)
 	require.Empty(t, ValidateRollup(rr, *l))
+}
+
+func TestRollupMergeEvidenceCapBuilderValidates(t *testing.T) {
+	f := newFixture(t)
+	run2 := "88888888-0000-0000-0000-000000000002"
+	require.NoError(t, f.st.CreateRun(f.ctx, domain.Run{
+		ID: run2, EngagementID: f.engID, Goal: "Second pass", Origin: domain.OriginSupervisor,
+		Status: domain.RunCompleted, CreatedAt: f.now.Add(time.Hour), StartedAt: f.now.Add(time.Hour), EndedAt: f.now.Add(2 * time.Hour),
+	}))
+	require.NoError(t, f.st.CreateNode(f.ctx, domain.Node{
+		ID: "node2-plan", RunID: run2, Type: domain.NodePlan, Status: domain.NodeDone,
+		Title: "Plan pass 2", InputJSON: "{}", OutputJSON: "{}", CreatedAt: f.now.Add(time.Hour), UpdatedAt: f.now.Add(time.Hour),
+	}))
+	artIDs := make([]string, 0, MaxEvidencePerFinding)
+	for i := 0; i < MaxEvidencePerFinding; i++ {
+		art, err := f.art.Put(f.ctx, f.runID, fmt.Sprintf("tool:cap-%d", i), domain.ArtifactUntrusted, "text/plain", []byte(fmt.Sprintf("cap-evidence-%d", i)))
+		require.NoError(t, err)
+		artIDs = append(artIDs, art.ID)
+	}
+	content := mustJSON(map[string]any{
+		"title": "Cap merge finding", "severity": "high", "evidence": "run1 capped evidence",
+		"impact": "capped impact", "remediation": "capped remediation", "confidence": "high",
+		"affected_asset": "cap.example.test",
+		"artifact_ids":   artIDs,
+	})
+	run1ID := "aaaaaaaa-0000-0000-0000-000000000111"
+	run2ID := "aaaaaaaa-0000-0000-0000-000000000211"
+	require.NoError(t, f.st.CreateCaseItem(f.ctx, domain.CaseItem{
+		ID: run1ID, RunID: f.runID, Kind: domain.CaseFinding, Trust: domain.CaseTrustDerived,
+		Status: domain.CaseStatusVerified, Title: "Cap merge finding", ContentJSON: content,
+		ProvenanceAgent: "verifier", ProvenanceNode: "node-verify", ProvenanceSource: "agent_report",
+		ArtifactRefsJSON: mustJSON(artIDs), CreatedAt: f.now.Add(200 * time.Second), UpdatedAt: f.now,
+	}))
+	run2Content := mustJSON(map[string]any{
+		"title": "Cap merge finding", "severity": "high", "evidence": "run2 extra evidence",
+		"impact": "capped impact", "remediation": "capped remediation", "confidence": "high",
+		"affected_asset": "cap.example.test",
+	})
+	require.NoError(t, f.st.CreateCaseItem(f.ctx, domain.CaseItem{
+		ID: run2ID, RunID: run2, Kind: domain.CaseFinding, Trust: domain.CaseTrustDerived,
+		Status: domain.CaseStatusVerified, Title: "Cap merge finding", ContentJSON: run2Content,
+		ProvenanceAgent: "verifier", ProvenanceNode: "node2-plan", ProvenanceSource: "agent_report",
+		ArtifactRefsJSON: "[]", CreatedAt: f.now.Add(210 * time.Second), UpdatedAt: f.now,
+	}))
+
+	r, err := BuildEngagementRollup(f.ctx, f.deps, f.engID)
+	require.NoError(t, err)
+	l, err := BuildEngagementLedger(f.ctx, f.st, f.engID)
+	require.NoError(t, err)
+	var merged *Finding
+	for i := range r.VerifiedFindings {
+		if r.VerifiedFindings[i].ID == run1ID {
+			merged = &r.VerifiedFindings[i]
+		}
+	}
+	require.NotNil(t, merged)
+	require.NotContains(t, merged.RelatedRunIDs, run2)
+	require.Empty(t, ValidateRollup(r, *l))
+	for _, lang := range []string{"en", "vi"} {
+		md, err := RenderRollupMarkdown(r, lang)
+		require.NoError(t, err)
+		require.Empty(t, ValidateRollupMarkdown(md, r, lang, *l))
+	}
 }
 
 func TestRollupWarningsCapAlignsBuilderAndValidator(t *testing.T) {

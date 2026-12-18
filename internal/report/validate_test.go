@@ -206,6 +206,12 @@ func TestValidateMarkdownAcceptsRenderedAndRejectsTampering(t *testing.T) {
 		{"javascript link", func(s string) string {
 			return s + "\n[x](javascript:alert(1))\n"
 		}},
+		{"empty label javascript link", func(s string) string {
+			return s + "\n![](javascript:alert(1))\n"
+		}},
+		{"empty label image javascript link", func(s string) string {
+			return s + "\n[](javascript:alert(1))\n"
+		}},
 		{"raw html script", func(s string) string {
 			return s + "\n<script>alert(1)</script>\n"
 		}},
@@ -251,6 +257,36 @@ func TestValidateMarkdownAcceptsRenderedAndRejectsTampering(t *testing.T) {
 		{"reference definition mixed case scheme", func(s string) string {
 			return s + "\n[x][y]\n[y]: JaVaScRiPt:alert(1)\n"
 		}},
+		{"escaped bracket reference definition and shortcut", func(s string) string {
+			return s + "\n[foo\\]]: javascript:alert(1)\n[foo\\]]\n"
+		}},
+		{"blockquote reference definition", func(s string) string {
+			return s + "\n> [foo]: javascript:alert(1)\n"
+		}},
+		{"multiline reference definition", func(s string) string {
+			return s + "\n[foo\nbar]: javascript:alert(1)\n"
+		}},
+		{"grounded reference definition still rejected", func(s string) string {
+			return s + "\n[x][y]\n[y]: https://nvd.nist.gov/vuln/detail/CVE-2021-41773\n"
+		}},
+		{"collapsed reference usage", func(s string) string {
+			return s + "\n[foo][]\n"
+		}},
+		{"inline link unclosed title", func(s string) string {
+			return s + "\n[NVD](https://nvd.nist.gov/vuln/detail/CVE-2021-41773 \"unclosed)\n"
+		}},
+		{"inline link mismatched title", func(s string) string {
+			return s + "\n[NVD](https://nvd.nist.gov/vuln/detail/CVE-2021-41773 \"title')\n"
+		}},
+		{"inline link trailing content after title", func(s string) string {
+			return s + "\n[NVD](https://nvd.nist.gov/vuln/detail/CVE-2021-41773 \"title\" junk)\n"
+		}},
+		{"extra fenced code block", func(s string) string {
+			return s + "\n```text\nplain inert code\n```\n"
+		}},
+		{"tampered mermaid click directive in markdown", func(s string) string {
+			return strings.Replace(s, "flowchart TD", "flowchart TD\n  click n_node_fake \"javascript:alert(1)\"", 1)
+		}},
 		{"control character", func(s string) string {
 			return s + "\nbad\x00line\n"
 		}},
@@ -293,13 +329,26 @@ func TestValidateMarkdownAcceptsGroundedLinkConstructs(t *testing.T) {
 	require.NoError(t, err)
 	const grounded = "https://nvd.nist.gov/vuln/detail/CVE-2021-41773"
 	additions := []string{
-		"\nSee [NVD][" + "nvd-def" + "].\n[nvd-def]: " + grounded + "\n",
-		"\nSee [" + "NVD" + "][NVD-DEF].\n[nvd-def]: <" + grounded + ">\n",
 		"\nSee <" + grounded + ">.\n",
 		"\nSee [NVD](" + grounded + ").\n",
+		"\nSee [NVD](" + grounded + " \"NVD entry\").\n",
+		"\nSee [NVD](" + grounded + " 'NVD entry').\n",
+		"\nSee [NVD](<" + grounded + "> \"NVD entry\").\n",
+		"\nPlain comparisons: a < b and x < 5 && y > 3.\n",
+		"\nInert inline code: `[x](javascript:alert(1)) <script> [y]: javascript:alert(1) <foo>`\n",
 	}
 	for _, addition := range additions {
 		require.Empty(t, ValidateMarkdown(md+addition, m, "en"), "addition=%q", addition)
+	}
+}
+
+func TestValidateMarkdownRendersValidENVI(t *testing.T) {
+	f := newFixture(t)
+	m := f.build()
+	for _, lang := range []string{"en", "vi"} {
+		md, err := RenderMarkdown(m, lang)
+		require.NoError(t, err)
+		require.Empty(t, ValidateMarkdown(md, m, lang), "lang=%s", lang)
 	}
 }
 

@@ -2400,10 +2400,7 @@ func addRelatedRunID(dst *Finding, runID string) {
 }
 
 func mergeFindingInto(dst *Finding, src Finding) {
-	addRelatedRunID(dst, src.RunID)
-	for _, r := range src.RelatedRunIDs {
-		addRelatedRunID(dst, r)
-	}
+	contributed := false
 	if dst.Title == "" {
 		dst.Title = src.Title
 	}
@@ -2464,6 +2461,7 @@ func mergeFindingInto(dst *Finding, src Finding) {
 		}
 		if !dup {
 			dst.Evidence = append(dst.Evidence, ev)
+			contributed = true
 		}
 	}
 	cveSeen := map[string]bool{}
@@ -2491,5 +2489,15 @@ func mergeFindingInto(dst *Finding, src Finding) {
 	if dst.POC == nil && src.POC != nil {
 		p := *src.POC
 		dst.POC = &p
+		contributed = true
+	}
+	// Only record source runs that actually contributed copied evidence or a
+	// PoC; a merge whose evidence was dropped at MaxEvidencePerFinding has no
+	// related-run contribution to ground.
+	if contributed {
+		addRelatedRunID(dst, src.RunID)
+		for _, r := range src.RelatedRunIDs {
+			addRelatedRunID(dst, r)
+		}
 	}
 }
