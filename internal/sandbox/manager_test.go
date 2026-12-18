@@ -113,6 +113,7 @@ type fakeEngine struct {
 	pulls    []fakePullCall
 
 	failures         map[string]fakeFailure
+	inspectFailures  map[string]fakeFailure
 	buildStreamError string
 	pullStreamError  string
 	dropBuiltTag     string
@@ -133,6 +134,7 @@ func newFakeEngine(t *testing.T) *fakeEngine {
 		containersByName: map[string]string{},
 		networks:         map[string]*fakeNetwork{},
 		failures:         map[string]fakeFailure{},
+		inspectFailures:  map[string]fakeFailure{},
 		waitSignal:       make(chan struct{}, 1),
 	}
 	fe.server = httptest.NewServer(http.HandlerFunc(fe.handle))
@@ -157,6 +159,19 @@ func (fe *fakeEngine) failWithBody(op string, status int, body string) {
 	fe.mu.Lock()
 	defer fe.mu.Unlock()
 	fe.failures[op] = fakeFailure{status: status, body: body}
+}
+
+func (fe *fakeEngine) failNetworkInspect(name string, status int) {
+	fe.mu.Lock()
+	defer fe.mu.Unlock()
+	fe.inspectFailures[name] = fakeFailure{status: status, body: fmt.Sprintf(`{"message":"network %s inspect failed"}`, name)}
+}
+
+func (fe *fakeEngine) lookupInspectFailure(name string) (fakeFailure, bool) {
+	fe.mu.Lock()
+	defer fe.mu.Unlock()
+	f, ok := fe.inspectFailures[name]
+	return f, ok
 }
 
 func (fe *fakeEngine) lookupFailure(op string) (fakeFailure, bool) {
@@ -551,6 +566,10 @@ func (fe *fakeEngine) handle(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		name := strings.TrimPrefix(path, "/networks/")
+		if f, ok := fe.lookupInspectFailure(name); ok {
+			writeFakeFailure(w, f)
+			return
+		}
 		fe.mu.Lock()
 		netObj, exists := fe.networks[name]
 		fe.mu.Unlock()

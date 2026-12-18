@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/netip"
 	"net/url"
@@ -22,7 +23,11 @@ import (
 
 const maxGatewayAllowRules = 64
 
-var gatewayTargetArgKeys = []string{"target", "targets", "domain", "domains", "host", "hosts"}
+// gatewayTargetArgKeys lists validated argument keys that can supply a gateway
+// destination. "dc" is the optional domain-controller target used by Task 9
+// APT manifests; when present it is validated/resolved like any other target
+// (fail closed if out of scope), and when absent it is simply skipped.
+var gatewayTargetArgKeys = []string{"target", "targets", "domain", "domains", "host", "hosts", "dc"}
 
 type gatewayPlan struct {
 	Info                sandbox.L3NetworkInfo
@@ -471,7 +476,7 @@ func compileExcludeRule(rule domain.ScopeRule) (parsedExcludeRule, error) {
 	return out, nil
 }
 
-func (r parsedExcludeRule) portAllowed(port int) bool {
+func (r parsedExcludeRule) portApplies(port int) bool {
 	if !r.hasPorts {
 		return true
 	}
@@ -483,17 +488,49 @@ func (r parsedExcludeRule) portAllowed(port int) bool {
 	return false
 }
 
+func (r parsedExcludeRule) urlAddr() (netip.Addr, bool) {
+	addr, err := netip.ParseAddr(strings.Trim(r.urlHost, "[]"))
+	if err != nil {
+		return netip.Addr{}, false
+	}
+	return addr.Unmap(), true
+}
+
+// matchesTarget reports whether an exclusion applies to the target address
+// space on port. IP/CIDR exclusions are matched against both IP and CIDR
+// targets, and exclusions that cannot be represented in rtnet's IP/CIDR-only
+// Exclude list fail closed against targets they may cover.
 func (r parsedExcludeRule) matchesTarget(target gatewayTarget, port int) bool {
-	if !r.portAllowed(port) {
+	if !r.portApplies(port) {
 		return false
 	}
 	switch r.kind {
 	case "domain":
-		return target.kind == "domain" && domainMatches(r.value, target.host)
+		switch target.kind {
+		case "domain":
+			return domainMatches(r.value, target.host)
+		case "ip", "cidr":
+			// Hostname exclusions cannot be proven disjoint from an IP/CIDR
+			// allow rule; fail closed.
+			return true
+		}
+		return false
 	case "wildcard":
-		return target.kind == "domain" && wildcardMatches(r.value, target.host)
+		switch target.kind {
+		case "domain":
+			return wildcardMatches(r.value, target.host)
+		case "ip", "cidr":
+			return true
+		}
+		return false
 	case "ip":
-		return target.kind == "ip" && r.addr == target.addr
+		switch target.kind {
+		case "ip":
+			return r.addr == target.addr
+		case "cidr":
+			return target.prefix.Contains(r.addr)
+		}
+		return false
 	case "cidr":
 		switch target.kind {
 		case "ip":
@@ -503,24 +540,44 @@ func (r parsedExcludeRule) matchesTarget(target gatewayTarget, port int) bool {
 		}
 		return false
 	case "url":
-		if target.kind == "domain" {
-			return r.urlHost == target.host && r.urlPort == port
+		if r.urlPort != port {
+			return false
 		}
-		if target.kind == "ip" {
-			return r.urlHost == target.addr.String() && r.urlPort == port
+		switch target.kind {
+		case "domain":
+			return r.urlHost == target.host
+		case "ip", "cidr":
+			if addr, ok := r.urlAddr(); ok {
+				if target.kind == "ip" {
+					return addr == target.addr
+				}
+				return target.prefix.Contains(addr)
+			}
+			// A URL hostname exclusion cannot be proven disjoint from an
+			// allowed IP/CIDR on this port; fail closed.
+			return true
 		}
 	}
 	return false
 }
 
-func (r parsedExcludeRule) excludesResolvedIP(addr netip.Addr) bool {
+func (r parsedExcludeRule) excludesResolvedIP(addr netip.Addr, port int) bool {
+	if !r.portApplies(port) {
+		return false
+	}
 	switch r.kind {
 	case "ip":
 		return r.addr == addr
 	case "cidr":
 		return r.prefix.Contains(addr)
 	case "url":
-		return r.urlHost == addr.String()
+		if r.urlPort != port {
+			return false
+		}
+		if urlAddr, ok := r.urlAddr(); ok {
+			return urlAddr == addr
+		}
+		return false
 	default:
 		return false
 	}
@@ -826,9 +883,11 @@ func (e *Executor) compileGatewayPlan(ctx context.Context, req ExecuteRequest, m
 					continue
 				}
 				seen[addr] = true
-				for _, exclude := range excludes {
-					if exclude.excludesResolvedIP(addr) {
-						return nil, fmt.Errorf("resolved address %s for %q is excluded by scope rule %s", addr, target.host, exclude.rule.ID)
+				for _, port := range effectivePorts {
+					for _, exclude := range excludes {
+						if exclude.excludesResolvedIP(addr, port) {
+							return nil, fmt.Errorf("resolved address %s for %q port %d is excluded by scope rule %s", addr, target.host, port, exclude.rule.ID)
+						}
 					}
 				}
 				// Private addresses are allowed only because the matched
@@ -871,28 +930,7 @@ func (e *Executor) compileGatewayPlan(ctx context.Context, req ExecuteRequest, m
 	}
 	sort.Slice(allowed, func(i, j int) bool { return allowRuleLess(allowed[i], allowed[j]) })
 
-	var excludeList []string
-	excludeSeen := map[string]bool{}
-	for _, exclude := range excludes {
-		if exclude.hasPorts {
-			continue
-		}
-		switch exclude.kind {
-		case "ip":
-			v := exclude.addr.String()
-			if !excludeSeen[v] {
-				excludeSeen[v] = true
-				excludeList = append(excludeList, v)
-			}
-		case "cidr":
-			v := exclude.prefix.String()
-			if !excludeSeen[v] {
-				excludeSeen[v] = true
-				excludeList = append(excludeList, v)
-			}
-		}
-	}
-	sort.Strings(excludeList)
+	excludeList := buildRTNetExcludeList(excludes)
 
 	dnsAllow := make([]string, 0, len(dnsAllowSet))
 	for d := range dnsAllowSet {
@@ -957,175 +995,148 @@ func allowRuleKey(rule rtnet.AllowRule) string {
 	return target + "|" + rule.Protocol + "|" + rule.Port
 }
 
-// compileStoredEngagementPolicy rebuilds one engagement's complete L3 policy
-// from persisted store settings plus the dind L3 network info. It fails closed
-// when the stored policy/scope cannot be compiled.
-func (e *Executor) compileStoredEngagementPolicy(ctx context.Context, engagementID string, info sandbox.L3NetworkInfo) (rtnet.EngagementNetPolicy, error) {
-	if err := validateL3Info(info); err != nil {
-		return rtnet.EngagementNetPolicy{}, err
-	}
-	policy, err := e.Store.GetEngagementPolicy(ctx, engagementID)
-	if err != nil {
-		return rtnet.EngagementNetPolicy{}, fmt.Errorf("load engagement policy %q: %w", engagementID, err)
-	}
-	if !policy.L3GatewayEnabled {
-		return rtnet.EngagementNetPolicy{}, fmt.Errorf("engagement %q L3 gateway is disabled", engagementID)
-	}
-	scopeRules, err := e.Store.ListScopeRules(ctx, engagementID)
-	if err != nil {
-		return rtnet.EngagementNetPolicy{}, fmt.Errorf("load scope rules %q: %w", engagementID, err)
-	}
-	settings, err := e.Store.GetRateLimitSettings(ctx)
-	if err != nil {
-		return rtnet.EngagementNetPolicy{}, fmt.Errorf("load rate limit settings: %w", err)
-	}
-	caps, err := l3policy.EffectiveL3Rate(domainRateSettingsToCaps(*settings), policyToL3Override(*policy))
-	if err != nil {
-		return rtnet.EngagementNetPolicy{}, fmt.Errorf("effective L3 caps for %q: %w", engagementID, err)
-	}
+const storedGatewayPolicySchemaVersion = 1
 
-	allowSet := map[string]rtnet.AllowRule{}
-	var excludes []parsedExcludeRule
-	protocols := []string{"tcp", "udp"}
-	dnsSet := map[string]bool{}
-	for _, rule := range scopeRules {
-		switch rule.Type {
-		case domain.ScopeExclude:
-			parsed, err := compileExcludeRule(rule)
-			if err != nil {
-				return rtnet.EngagementNetPolicy{}, err
-			}
-			excludes = append(excludes, parsed)
-			continue
-		case domain.ScopeIP, domain.ScopeCIDR, domain.ScopeDomain, domain.ScopeWildcard:
-		default:
-			continue
-		}
-		if strings.TrimSpace(rule.Ports) == "" {
-			return rtnet.EngagementNetPolicy{}, fmt.Errorf("stored scope rule %q for %q lacks explicit Ports", rule.ID, engagementID)
-		}
-		ports, err := parsePortSet(strings.TrimSpace(rule.Ports))
-		if err != nil {
-			return rtnet.EngagementNetPolicy{}, fmt.Errorf("stored scope rule %q ports: %w", rule.ID, err)
-		}
-		if rule.Type == domain.ScopeWildcard {
-			suffix, err := normalizeScopeWildcard(rule.Value)
-			if err != nil {
-				return rtnet.EngagementNetPolicy{}, err
-			}
-			dnsSet["*."+suffix] = true
-			// A wildcard scope rule without a concrete target cannot be pinned to
-			// validated IPs; preserve its DNS allow entry but require concrete
-			// IP/CIDR or exact-domain rules to produce allow rules below.
-			continue
-		}
-		target, err := parseGatewayTarget(rule.Value)
-		if err != nil {
-			return rtnet.EngagementNetPolicy{}, fmt.Errorf("stored scope rule %q: %w", rule.ID, err)
-		}
-		for _, exclude := range excludes {
-			for _, port := range ports {
-				if exclude.matchesTarget(target, port) {
-					return rtnet.EngagementNetPolicy{}, fmt.Errorf("stored scope rule %q is excluded by scope rule %s", rule.ID, exclude.rule.ID)
-				}
-			}
-		}
-		switch target.kind {
-		case "ip", "cidr":
-			for _, port := range ports {
-				for _, proto := range protocols {
-					ruleOut := rtnet.AllowRule{Port: strconv.Itoa(port), Protocol: proto}
-					if target.kind == "ip" {
-						ruleOut.IP = target.addr.String()
-					} else {
-						ruleOut.CIDR = target.prefix.String()
-					}
-					allowSet[allowRuleKey(ruleOut)] = ruleOut
-				}
-			}
-		case "domain":
-			dnsSet[target.host] = true
-			ips, err := e.resolver().LookupIPAddr(ctx, target.host)
-			if err != nil {
-				return rtnet.EngagementNetPolicy{}, fmt.Errorf("resolve stored target %q: %w", target.host, err)
-			}
-			if len(ips) == 0 {
-				return rtnet.EngagementNetPolicy{}, fmt.Errorf("resolve stored target %q: no addresses", target.host)
-			}
-			seen := map[netip.Addr]bool{}
-			for _, answer := range ips {
-				addr, ok := netip.AddrFromSlice(answer.IP)
-				if !ok {
-					return rtnet.EngagementNetPolicy{}, fmt.Errorf("resolve stored target %q: invalid IP", target.host)
-				}
-				addr = addr.Unmap()
-				if err := isDangerousAddr(addr); err != nil {
-					return rtnet.EngagementNetPolicy{}, err
-				}
-				if seen[addr] {
-					continue
-				}
-				seen[addr] = true
-				for _, exclude := range excludes {
-					if exclude.excludesResolvedIP(addr) {
-						return rtnet.EngagementNetPolicy{}, fmt.Errorf("resolved address %s for %q is excluded", addr, target.host)
-					}
-				}
-				for _, port := range ports {
-					for _, proto := range protocols {
-						ruleOut := rtnet.AllowRule{IP: addr.String(), Port: strconv.Itoa(port), Protocol: proto}
-						allowSet[allowRuleKey(ruleOut)] = ruleOut
-					}
-				}
-			}
-		}
-	}
-	if len(allowSet) == 0 {
-		return rtnet.EngagementNetPolicy{}, fmt.Errorf("engagement %q stored gateway policy has no allow rules", engagementID)
-	}
-	if len(allowSet) > maxGatewayAllowRules {
-		return rtnet.EngagementNetPolicy{}, fmt.Errorf("engagement %q stored allow rules exceed cap %d", engagementID, maxGatewayAllowRules)
-	}
-	allowed := make([]rtnet.AllowRule, 0, len(allowSet))
-	for _, rule := range allowSet {
-		allowed = append(allowed, rule)
-	}
-	sort.Slice(allowed, func(i, j int) bool { return allowRuleLess(allowed[i], allowed[j]) })
+// storedGatewayPolicy is the exact per-engagement compiled policy persisted in
+// the generic settings table. Rebuilding from this record preserves the
+// approved protocol set and allow/exclude/DNS rules exactly (never widens a
+// tcp-only engagement to tcp+udp).
+type storedGatewayPolicy struct {
+	SchemaVersion int                       `json:"schema_version"`
+	Protocols     []string                  `json:"protocols"`
+	Policy        rtnet.EngagementNetPolicy `json:"policy"`
+}
+
+func storedGatewayPolicyKey(engagementID string) string {
+	return "l3:compiled_policy:" + engagementID
+}
+
+func buildRTNetExcludeList(excludes []parsedExcludeRule) []string {
 	var excludeList []string
-	seenExcl := map[string]bool{}
+	seen := map[string]bool{}
 	for _, exclude := range excludes {
 		if exclude.hasPorts {
+			// Port-scoped exclusions are evaluated against every target port
+			// during compilation and fail closed when applicable; they cannot
+			// be represented in rtnet's address-only Exclude list.
 			continue
 		}
-		if exclude.kind == "ip" {
+		switch exclude.kind {
+		case "ip":
 			v := exclude.addr.String()
-			if !seenExcl[v] {
-				seenExcl[v] = true
+			if !seen[v] {
+				seen[v] = true
 				excludeList = append(excludeList, v)
 			}
-		} else if exclude.kind == "cidr" {
+		case "cidr":
 			v := exclude.prefix.String()
-			if !seenExcl[v] {
-				seenExcl[v] = true
+			if !seen[v] {
+				seen[v] = true
 				excludeList = append(excludeList, v)
 			}
 		}
 	}
 	sort.Strings(excludeList)
-	dnsAllow := make([]string, 0, len(dnsSet))
-	for d := range dnsSet {
-		dnsAllow = append(dnsAllow, d)
+	return excludeList
+}
+
+func (e *Executor) persistGatewayPolicy(ctx context.Context, engagementID string, protocols []string, policy rtnet.EngagementNetPolicy) error {
+	if e.Store == nil {
+		return errors.New("toolexec: store is not configured")
 	}
-	sort.Strings(dnsAllow)
-	out := rtnet.EngagementNetPolicy{
-		SegmentName: info.SegmentName,
-		SegmentID:   info.SegmentID,
-		SegmentCIDR: info.SegmentCIDR,
-		Allow:       allowed,
-		Exclude:     excludeList,
-		DNSAllow:    dnsAllow,
-		Rate:        rtnetRateFromCaps(caps),
+	normalized, err := normalizeGatewayProtocols(protocols)
+	if err != nil {
+		return fmt.Errorf("persist gateway policy protocols: %w", err)
 	}
+	if err := rtnet.ValidateSnapshot(rtnet.PolicySnapshot{
+		Version:     1,
+		Engagements: map[string]rtnet.EngagementNetPolicy{engagementID: policy},
+	}); err != nil {
+		return fmt.Errorf("persist gateway policy validation: %w", err)
+	}
+	encoded, err := json.Marshal(storedGatewayPolicy{
+		SchemaVersion: storedGatewayPolicySchemaVersion,
+		Protocols:     normalized,
+		Policy:        policy,
+	})
+	if err != nil {
+		return fmt.Errorf("encode compiled gateway policy: %w", err)
+	}
+	if err := e.Store.PutSetting(ctx, storedGatewayPolicyKey(engagementID), string(encoded), e.now()); err != nil {
+		return fmt.Errorf("persist compiled gateway policy for %q: %w", engagementID, err)
+	}
+	return nil
+}
+
+// compileStoredEngagementPolicy rebuilds one engagement's complete L3 policy
+// from the exact persisted compiled policy/protocols record plus the dind L3
+// network info. Missing, corrupt, disabled, or mismatched stored state fails
+// closed; there is no in-memory cache fallback.
+func (e *Executor) compileStoredEngagementPolicy(ctx context.Context, engagementID string, info sandbox.L3NetworkInfo) (rtnet.EngagementNetPolicy, error) {
+	if err := validateL3Info(info); err != nil {
+		return rtnet.EngagementNetPolicy{}, err
+	}
+	if e.Store == nil {
+		return rtnet.EngagementNetPolicy{}, errors.New("toolexec: store is not configured")
+	}
+	policyRow, err := e.Store.GetEngagementPolicy(ctx, engagementID)
+	if err != nil {
+		return rtnet.EngagementNetPolicy{}, fmt.Errorf("load engagement policy %q: %w", engagementID, err)
+	}
+	if !policyRow.L3GatewayEnabled {
+		return rtnet.EngagementNetPolicy{}, fmt.Errorf("engagement %q L3 gateway is disabled", engagementID)
+	}
+	settings, err := e.Store.GetRateLimitSettings(ctx)
+	if err != nil {
+		return rtnet.EngagementNetPolicy{}, fmt.Errorf("load rate limit settings: %w", err)
+	}
+	caps, err := l3policy.EffectiveL3Rate(domainRateSettingsToCaps(*settings), policyToL3Override(*policyRow))
+	if err != nil {
+		return rtnet.EngagementNetPolicy{}, fmt.Errorf("effective L3 caps for %q: %w", engagementID, err)
+	}
+	raw, err := e.Store.GetSetting(ctx, storedGatewayPolicyKey(engagementID))
+	if err != nil {
+		return rtnet.EngagementNetPolicy{}, fmt.Errorf("load stored compiled L3 policy for %q: %w", engagementID, err)
+	}
+	dec := json.NewDecoder(strings.NewReader(raw))
+	dec.DisallowUnknownFields()
+	var stored storedGatewayPolicy
+	if err := dec.Decode(&stored); err != nil {
+		return rtnet.EngagementNetPolicy{}, fmt.Errorf("decode stored compiled L3 policy for %q: %w", engagementID, err)
+	}
+	var trailing any
+	if err := dec.Decode(&trailing); !errors.Is(err, io.EOF) {
+		if err == nil {
+			err = errors.New("unexpected trailing content")
+		}
+		return rtnet.EngagementNetPolicy{}, fmt.Errorf("decode stored compiled L3 policy for %q: %w", engagementID, err)
+	}
+	if stored.SchemaVersion != storedGatewayPolicySchemaVersion {
+		return rtnet.EngagementNetPolicy{}, fmt.Errorf("stored compiled L3 policy for %q has unsupported schema version %d", engagementID, stored.SchemaVersion)
+	}
+	protocols, err := normalizeGatewayProtocols(stored.Protocols)
+	if err != nil {
+		return rtnet.EngagementNetPolicy{}, fmt.Errorf("stored compiled L3 policy for %q protocols: %w", engagementID, err)
+	}
+	protoSet := make(map[string]bool, len(protocols))
+	for _, p := range protocols {
+		protoSet[p] = true
+	}
+	out := stored.Policy
+	if len(out.Allow) == 0 {
+		return rtnet.EngagementNetPolicy{}, fmt.Errorf("stored compiled L3 policy for %q has no allow rules", engagementID)
+	}
+	if out.SegmentName != info.SegmentName || out.SegmentID != info.SegmentID || out.SegmentCIDR != info.SegmentCIDR {
+		return rtnet.EngagementNetPolicy{}, fmt.Errorf("stored compiled L3 policy for %q does not match L3 network segment labels", engagementID)
+	}
+	for _, rule := range out.Allow {
+		if !protoSet[rule.Protocol] {
+			return rtnet.EngagementNetPolicy{}, fmt.Errorf("stored compiled L3 policy for %q has rule protocol %q outside persisted protocols", engagementID, rule.Protocol)
+		}
+	}
+	// Preserve the approved rate exactly unless current store settings lowered
+	// effective caps, in which case clamp downward (never widen).
+	out.Rate = clampStoredRatePolicy(out.Rate, rtnetRateFromCaps(caps))
 	if err := rtnet.ValidateSnapshot(rtnet.PolicySnapshot{
 		Version:     1,
 		Engagements: map[string]rtnet.EngagementNetPolicy{engagementID: out},
@@ -1133,6 +1144,27 @@ func (e *Executor) compileStoredEngagementPolicy(ctx context.Context, engagement
 		return rtnet.EngagementNetPolicy{}, fmt.Errorf("engagement %q stored gateway policy invalid: %w", engagementID, err)
 	}
 	return out, nil
+}
+
+func clampStoredRatePolicy(stored, limit rtnet.RatePolicy) rtnet.RatePolicy {
+	clamp := func(v, max int) int {
+		if v <= 0 || v > max {
+			if v <= 0 {
+				return v
+			}
+			return max
+		}
+		return v
+	}
+	return rtnet.RatePolicy{
+		PacketsPerSecond:     clamp(stored.PacketsPerSecond, limit.PacketsPerSecond),
+		PacketBurst:          clamp(stored.PacketBurst, limit.PacketBurst),
+		ConnectionsPerMinute: clamp(stored.ConnectionsPerMinute, limit.ConnectionsPerMinute),
+		ConnectionBurst:      clamp(stored.ConnectionBurst, limit.ConnectionBurst),
+		MaxConcurrent:        clamp(stored.MaxConcurrent, limit.MaxConcurrent),
+		DNSQueriesPerMinute:  clamp(stored.DNSQueriesPerMinute, limit.DNSQueriesPerMinute),
+		DNSBurst:             clamp(stored.DNSBurst, limit.DNSBurst),
+	}
 }
 
 func allowRuleLess(a, b rtnet.AllowRule) bool {

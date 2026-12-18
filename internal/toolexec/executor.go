@@ -183,7 +183,6 @@ type Executor struct {
 	l3Mu       sync.Mutex
 	l3Version  int64
 	l3Known    map[string]sandbox.L3NetworkInfo
-	l3Policies map[string]rtnet.EngagementNetPolicy
 	auditLocks sync.Map
 }
 
@@ -318,7 +317,7 @@ func (e *Executor) Execute(ctx context.Context, req ExecuteRequest) (ExecuteResu
 			return ExecuteResult{}, fmt.Errorf("%w: %w: gateway policy denied: %v", ErrDenied, ErrScopeDenied, err)
 		}
 		gatewayPlanRes = plan
-		e.rememberGatewayPlan(req.Engagement.ID, info, plan.Policy)
+		e.rememberGatewayPlan(req.Engagement.ID, info)
 		record := map[string]any{
 			"allowed":                true,
 			"reason":                 "scope enforced by rtnet L3 gateway",
@@ -568,35 +567,30 @@ func (e *Executor) Execute(ctx context.Context, req ExecuteRequest) (ExecuteResu
 		inv.Status = domain.InvocationFailed
 	}
 	created, artErr := e.attachRawArtifacts(ctx, &inv, manifest.Name, result.Stdout, result.Stderr)
-	if artErr != nil {
-		failedInv, updErr := e.markFailed(ctx, inv)
-		if updErr != nil {
-			artErr = errors.Join(artErr, updErr)
-		}
-		return ExecuteResult{
-			Invocation: failedInv,
-			Output:     artifacts.SanitizeSnippet([]byte(artErr.Error()), snippetMaxChars),
-			Artifacts:  nonNilArtifacts(created),
-		}, artErr
+	var output string
+	var extra []domain.Artifact
+	var formatErr error
+	if artErr == nil {
+		output, extra, formatErr = e.formatOutput(ctx, inv.RunID, manifest.Name, argsObj, result, &inv)
+		created = append(created, extra...)
 	}
-	output, extra, err := e.formatOutput(ctx, inv.RunID, manifest.Name, argsObj, result, &inv)
-	if err != nil {
-		failedInv, updErr := e.markFailed(ctx, inv)
-		if updErr != nil {
-			err = errors.Join(err, updErr)
-		}
-		return ExecuteResult{Invocation: failedInv, Artifacts: nonNilArtifacts(created)}, err
+	// Gateway audit draining must always happen whenever a tool container
+	// executed, even if artifact persistence or output formatting failed.
+	var auditErr error
+	if gatewayMode && result.ContainerID != "" {
+		auditErr = e.drainGatewayAudit(ctx, req, &inv, manifest.Name)
 	}
-	created = append(created, extra...)
-	if gatewayMode {
-		if auditErr := e.drainGatewayAudit(ctx, req, &inv, manifest.Name); auditErr != nil {
-			inv.Status = domain.InvocationFailed
-			inv.UpdatedAt = e.now()
-			if updErr := e.Store.UpdateToolInvocation(ctx, inv); updErr != nil {
-				auditErr = errors.Join(auditErr, fmt.Errorf("toolexec: update failed invocation: %w", updErr))
-			}
-			return ExecuteResult{Invocation: inv, Output: output, Artifacts: nonNilArtifacts(created)}, auditErr
+	postErr := errors.Join(artErr, formatErr, auditErr)
+	if postErr != nil {
+		inv.Status = domain.InvocationFailed
+		inv.UpdatedAt = e.now()
+		if artErr != nil && output == "" {
+			output = artifacts.SanitizeSnippet([]byte(artErr.Error()), snippetMaxChars)
 		}
+		if updErr := e.Store.UpdateToolInvocation(ctx, inv); updErr != nil {
+			postErr = errors.Join(postErr, fmt.Errorf("toolexec: update failed invocation: %w", updErr))
+		}
+		return ExecuteResult{Invocation: inv, Output: output, Artifacts: nonNilArtifacts(created)}, postErr
 	}
 	inv.UpdatedAt = e.now()
 	if err := e.Store.UpdateToolInvocation(ctx, inv); err != nil {
@@ -652,6 +646,11 @@ func (e *Executor) requestApproval(
 	proposedJSON, err := json.Marshal(proposed)
 	if err != nil {
 		return ExecuteResult{}, fmt.Errorf("toolexec: encode proposed action: %w", err)
+	}
+	if plan != nil {
+		if err := e.persistGatewayPolicy(ctx, req.Engagement.ID, plan.Protocols, plan.Policy); err != nil {
+			return ExecuteResult{}, fmt.Errorf("toolexec: persist L3 gateway policy: %w", err)
+		}
 	}
 	inv := domain.ToolInvocation{
 		ID:                    invocationID,
@@ -1253,21 +1252,17 @@ func (e *Executor) ensureRTNet(ctx context.Context) error {
 		_, err := runner.EnsureNet(ctx)
 		return err
 	default:
-		return nil
+		return errors.New("sandbox runner does not support EnsureNet provisioning")
 	}
 }
 
-func (e *Executor) rememberGatewayPlan(engagementID string, info sandbox.L3NetworkInfo, policy rtnet.EngagementNetPolicy) {
+func (e *Executor) rememberGatewayPlan(engagementID string, info sandbox.L3NetworkInfo) {
 	e.l3Mu.Lock()
 	defer e.l3Mu.Unlock()
 	if e.l3Known == nil {
 		e.l3Known = map[string]sandbox.L3NetworkInfo{}
 	}
-	if e.l3Policies == nil {
-		e.l3Policies = map[string]rtnet.EngagementNetPolicy{}
-	}
 	e.l3Known[engagementID] = info
-	e.l3Policies[engagementID] = policy
 }
 
 func (e *Executor) pushL3Snapshot(ctx context.Context, req ExecuteRequest, plan *gatewayPlan) error {
@@ -1276,11 +1271,7 @@ func (e *Executor) pushL3Snapshot(ctx context.Context, req ExecuteRequest, plan 
 	if e.l3Known == nil {
 		e.l3Known = map[string]sandbox.L3NetworkInfo{}
 	}
-	if e.l3Policies == nil {
-		e.l3Policies = map[string]rtnet.EngagementNetPolicy{}
-	}
 	e.l3Known[req.Engagement.ID] = plan.Info
-	e.l3Policies[req.Engagement.ID] = plan.Policy
 
 	listed, err := e.Sandbox.ListL3Networks(ctx)
 	if err != nil {
@@ -1320,15 +1311,8 @@ func (e *Executor) pushL3Snapshot(ctx context.Context, req ExecuteRequest, plan 
 		info := infos[id]
 		policy, err := e.compileStoredEngagementPolicy(ctx, id, info)
 		if err != nil {
-			if errors.Is(err, store.ErrNotFound) {
-				if cached, ok := e.l3Policies[id]; ok {
-					engagements[id] = cached
-					continue
-				}
-			}
-			return fmt.Errorf("toolexec: compile L3 policy for engagement %q: %w", id, err)
+			return fmt.Errorf("toolexec: load stored compiled L3 policy for engagement %q: %w", id, err)
 		}
-		e.l3Policies[id] = policy
 		engagements[id] = policy
 	}
 
@@ -1344,6 +1328,9 @@ func (e *Executor) pushL3Snapshot(ctx context.Context, req ExecuteRequest, plan 
 	returned, err := e.NetGuard.PushPolicy(ctx, snapshot)
 	if err != nil {
 		return fmt.Errorf("toolexec: push rtnet policy snapshot: %w", err)
+	}
+	if err := e.persistGatewayPolicy(ctx, req.Engagement.ID, plan.Protocols, plan.Policy); err != nil {
+		return fmt.Errorf("toolexec: persist L3 gateway policy after push: %w", err)
 	}
 	e.l3Version = nextVersion
 	if returned > e.l3Version {
@@ -1463,6 +1450,11 @@ func (e *Executor) drainGatewayAudit(ctx context.Context, req ExecuteRequest, in
 	maxSeq := cursor
 	events := make([]domain.Event, 0, len(entries))
 	for _, entry := range entries {
+		if entry.Seq <= cursor {
+			// Defensively ignore duplicate/already-drained audit entries even
+			// if the server returns a stale sequence.
+			continue
+		}
 		if entry.Seq > maxSeq {
 			maxSeq = entry.Seq
 		}

@@ -73,12 +73,6 @@ func TestAdminClientHealth(t *testing.T) {
 		})
 	}
 
-	bad, _ := newRTNetAdminClientTestServer(t, func(w http.ResponseWriter, r *http.Request, _ adminClientHit) {
-		w.WriteHeader(http.StatusOK)
-		_, _ = io.WriteString(w, "500 internal") // deliberately non-JSON? health only checks status
-	})
-	_ = bad
-
 	empty := rtnet.NewAdminClient("", "tok", nil)
 	require.Error(t, empty.Health(context.Background()))
 }

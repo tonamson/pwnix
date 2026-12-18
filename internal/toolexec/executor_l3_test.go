@@ -17,9 +17,9 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"rtresearch/internal/approvalhash"
+	"rtresearch/internal/artifacts"
 	"rtresearch/internal/dind"
 	"rtresearch/internal/domain"
-	"rtresearch/internal/l3policy"
 	"rtresearch/internal/rtnet"
 	"rtresearch/internal/sandbox"
 	"rtresearch/internal/store"
@@ -92,6 +92,40 @@ func gatewayTestManifest(withPorts bool) toolcatalog.Manifest {
 	}
 }
 
+// sandboxWithoutEnsureNet implements SandboxRunner but deliberately lacks
+// EnsureNet so gateway provisioning must fail closed before container creation.
+type sandboxWithoutEnsureNet struct {
+	inner *fakeSandbox
+}
+
+func (s *sandboxWithoutEnsureNet) ImageID(ctx context.Context, imageRef string) (string, error) {
+	return s.inner.ImageID(ctx, imageRef)
+}
+
+func (s *sandboxWithoutEnsureNet) EnsureEngagementNetwork(ctx context.Context, engagementID, proxySecret string) (sandbox.NetworkInfo, error) {
+	return s.inner.EnsureEngagementNetwork(ctx, engagementID, proxySecret)
+}
+
+func (s *sandboxWithoutEnsureNet) EnsureResearchNetwork(ctx context.Context, engagementID, proxySecret string) (sandbox.NetworkInfo, error) {
+	return s.inner.EnsureResearchNetwork(ctx, engagementID, proxySecret)
+}
+
+func (s *sandboxWithoutEnsureNet) EnsureOfflineNetwork(ctx context.Context, engagementID string) (sandbox.NetworkInfo, error) {
+	return s.inner.EnsureOfflineNetwork(ctx, engagementID)
+}
+
+func (s *sandboxWithoutEnsureNet) EnsureL3Network(ctx context.Context, engagementID string) (sandbox.L3NetworkInfo, error) {
+	return s.inner.EnsureL3Network(ctx, engagementID)
+}
+
+func (s *sandboxWithoutEnsureNet) ListL3Networks(ctx context.Context) ([]sandbox.L3NetworkInfo, error) {
+	return s.inner.ListL3Networks(ctx)
+}
+
+func (s *sandboxWithoutEnsureNet) RunTool(ctx context.Context, spec sandbox.ToolRunSpec) (sandbox.ToolRunResult, error) {
+	return s.inner.RunTool(ctx, spec)
+}
+
 func withGatewayManifest(t *testing.T, manifest toolcatalog.Manifest) {
 	t.Helper()
 	old := lookupManifest
@@ -155,6 +189,7 @@ type fakeNetAudit struct {
 	entries    []rtnet.AuditEntry
 	nextSeq    int64
 	err        error
+	returnAll  bool
 	sinceCalls []int64
 }
 
@@ -168,7 +203,7 @@ func (f *fakeNetAudit) AuditSince(_ context.Context, since int64) ([]rtnet.Audit
 	var out []rtnet.AuditEntry
 	maxSeq := since
 	for _, e := range f.entries {
-		if e.Seq > since {
+		if f.returnAll || e.Seq > since {
 			out = append(out, e)
 			if e.Seq > maxSeq {
 				maxSeq = e.Seq
@@ -192,6 +227,12 @@ func (f *fakeNetAudit) setEntries(entries ...rtnet.AuditEntry) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.entries = append([]rtnet.AuditEntry(nil), entries...)
+}
+
+func (f *fakeNetAudit) setReturnAll(returnAll bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.returnAll = returnAll
 }
 
 func (f *fakeNetAudit) getSinceCalls() []int64 {
@@ -377,6 +418,7 @@ func TestGatewayUnavailableDeniedBeforeContainerWithEvent(t *testing.T) {
 		{"nil net audit", func(h *harness) { h.ex.NetAudit = nil }},
 		{"nil audit store", func(h *harness) { h.ex.AuditStore = nil }},
 		{"ensure net error", func(h *harness) { h.sb.ensureNetErr = errors.New("rtnet unavailable") }},
+		{"runner lacks ensure net", func(h *harness) { h.ex.Sandbox = &sandboxWithoutEnsureNet{inner: h.sb} }},
 		{"ensure l3 error", func(h *harness) { h.sb.ensureL3Err = errors.New("l3 unavailable") }},
 	}
 	for _, tc := range cases {
@@ -888,10 +930,23 @@ func TestGatewayFullSnapshotPreservesOtherEngagements(t *testing.T) {
 		h.sb.mu.Lock()
 		h.sb.listL3 = []sandbox.L3NetworkInfo{h.sb.l3ByEng[testEngagementID], h.sb.l3ByEng["eng-2"]}
 		h.sb.mu.Unlock()
+		eng2, err := h.records.GetEngagement(h.ctx, "eng-2")
+		require.NoError(t, err)
+		pol2, err := h.records.GetEngagementPolicy(h.ctx, "eng-2")
+		require.NoError(t, err)
+		scope2, err := h.records.ListScopeRules(h.ctx, "eng-2")
+		require.NoError(t, err)
+		reqB := ExecuteRequest{
+			Engagement: *eng2, Policy: *pol2, ScopeRules: scope2,
+			RateRules: h.rateRules, RateSettings: h.rateSettings,
+			RunID: "run-3", NodeID: "node-3",
+			ToolName: gatewayTestToolName, Args: json.RawMessage(`{"target":"10.20.30.41","ports":"9090"}`),
+		}
 		are := h.requireApproval(gatewayRequest(h, "", `{"target":"10.20.30.40","ports":"8080"}`))
+		areB := h.requireApproval(reqB)
 		h.approve(are.ApprovalID)
 		h.sb.setRunResult(sandbox.ToolRunResult{ContainerID: "cid-a", ExitCode: 0, Stdout: []byte("ok\n")})
-		_, err := h.ex.Execute(h.ctx, gatewayRequest(h, are.ApprovalID, `{"target":"10.20.30.40","ports":"8080"}`))
+		_, err = h.ex.Execute(h.ctx, gatewayRequest(h, are.ApprovalID, `{"target":"10.20.30.40","ports":"8080"}`))
 		require.NoError(t, err)
 
 		// New Executor sharing store/artifacts/sandbox and a fresh guard.
@@ -903,20 +958,7 @@ func TestGatewayFullSnapshotPreservesOtherEngagements(t *testing.T) {
 			Resolver:        &fakeHostResolver{ips: map[string][]net.IPAddr{}, errs: map[string]error{}},
 			RTNetAdminToken: "net-admin-token",
 		}
-		// Use B in the new executor with B's policy/scope already in store.
-		eng2, err := h.records.GetEngagement(h.ctx, "eng-2")
-		require.NoError(t, err)
-		pol2, err := h.records.GetEngagementPolicy(h.ctx, "eng-2")
-		require.NoError(t, err)
-		scope2, err := h.records.ListScopeRules(h.ctx, "eng-2")
-		require.NoError(t, err)
-		h.sb.l3Info = h.sb.l3ByEng["eng-2"]
-		reqB := ExecuteRequest{
-			Engagement: *eng2, Policy: *pol2, ScopeRules: scope2,
-			RateSettings: h.rateSettings, RunID: "run-3", NodeID: "node-3",
-			ToolName: gatewayTestToolName, Args: json.RawMessage(`{"target":"10.20.30.41","ports":"9090"}`),
-		}
-		areB := h.requireApprovalWith(ex2, reqB)
+		// Use B in the new executor; A is rebuilt from its stored compiled policy.
 		h.approve(areB.ApprovalID)
 		reqB.ApprovalID = areB.ApprovalID
 		_, err = ex2.Execute(h.ctx, reqB)
@@ -927,6 +969,9 @@ func TestGatewayFullSnapshotPreservesOtherEngagements(t *testing.T) {
 		require.Contains(t, snaps[0].Engagements, "eng-2")
 		require.Equal(t, "172.30.1.0/24", snaps[0].Engagements[testEngagementID].SegmentCIDR)
 		require.Equal(t, "172.30.2.0/24", snaps[0].Engagements["eng-2"].SegmentCIDR)
+		require.Equal(t, []rtnet.AllowRule{
+			{IP: "10.20.30.40", Port: "8080", Protocol: "tcp"},
+		}, snaps[0].Engagements[testEngagementID].Allow)
 	})
 }
 
@@ -1115,8 +1160,9 @@ func TestGatewayAuditDrainConcurrentSameEngagement(t *testing.T) {
 	require.ElementsMatch(t, []int64{0, 4}, calls)
 }
 
-func TestGatewayBuildToolEnvExcludesControlPlaneSecrets(t *testing.T) {
-	// The sandbox package owns buildToolEnv; a toolexec gateway spec never
+func TestGatewayRunToolSpecOmitsControlPlaneEnvAndProxy(t *testing.T) {
+	// The sandbox package owns buildToolEnv (covered by
+	// TestBuildToolEnvStripsRTNetAndGuardKeys); a toolexec gateway spec never
 	// populates Env and clears proxy URLs.
 	withGatewayManifest(t, gatewayTestManifest(true))
 	h, _, _, _ := setupGatewayHarness(t)
@@ -1135,34 +1181,467 @@ func TestGatewayBuildToolEnvExcludesControlPlaneSecrets(t *testing.T) {
 func TestGatewayApprovalHashBindingMatchesApprovalHashHelper(t *testing.T) {
 	withGatewayManifest(t, gatewayTestManifest(true))
 	h, _, _, _ := setupGatewayHarness(t)
-	are := h.requireApproval(gatewayRequest(h, "", `{"target":"10.20.30.40","ports":"8080"}`))
+	req := gatewayRequest(h, "", `{"target":"10.20.30.40","ports":"8080"}`)
+	are := h.requireApproval(req)
 	require.Len(t, are.Approval.InvocationHash, 64)
-	var proposed map[string]any
-	require.NoError(t, json.Unmarshal([]byte(are.Approval.ProposedActionJSON), &proposed))
-	l3Bytes, err := json.Marshal(proposed["l3_policy"])
+
+	manifest := gatewayTestManifest(true)
+	canonicalArgs, argsObj, err := canonicalizeArgs(req.Args)
 	require.NoError(t, err)
-	// Recompute manually with approvalhash to prove binding fields.
-	binding := approvalhash.Binding{
-		EngagementID:  testEngagementID,
-		ToolName:      gatewayTestToolName,
-		ValidatedArgs: json.RawMessage(`{"ports":"8080","target":"10.20.30.40"}`),
-		EffectivePolicy: toolcatalog.EffectivePolicy{
-			ApprovalClass: "scan", ActionKey: "_default", Risk: "high", Class: "active",
-			NetworkMode: "gateway", RequiresApproval: true,
+	effective, err := toolcatalog.ActionPolicyForManifest(manifest, argsObj)
+	require.NoError(t, err)
+	scopeJSON, err := canonicalScopeRulesJSON(req.ScopeRules)
+	require.NoError(t, err)
+	var proposed map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal([]byte(are.Approval.ProposedActionJSON), &proposed))
+	l3Bytes := proposed["l3_policy"]
+	require.NotEmpty(t, l3Bytes)
+
+	want, err := approvalhash.Compute(approvalhash.Binding{
+		EngagementID:    testEngagementID,
+		ToolName:        gatewayTestToolName,
+		ValidatedArgs:   json.RawMessage(canonicalArgs),
+		EffectivePolicy: effective,
+		ImageRef:        manifest.Image,
+		ImageDigest:     "sha256:runtime-image",
+		NetworkMode:     effective.NetworkMode,
+		L3PolicyJSON:    l3Bytes,
+		Extra:           map[string]string{"scope_rules": scopeJSON},
+	})
+	require.NoError(t, err)
+	require.Equal(t, want, are.Approval.InvocationHash,
+		"approval hash must match canonical approvalhash.Compute binding")
+	got, err := computeInvocationHash(testEngagementID, manifest, canonicalArgs, argsObj, effective, scopeJSON, "sha256:runtime-image", l3Bytes)
+	require.NoError(t, err)
+	require.Equal(t, want, got)
+}
+
+func TestGatewayExclusionsFailClosedForCIDRTargetsAndPortScopes(t *testing.T) {
+	withGatewayManifest(t, gatewayTestManifest(true))
+	cases := []struct {
+		name         string
+		includePorts string
+		excludeValue string
+		excludePorts string
+		reqPorts     string
+		wantDeny     bool
+		wantAllow    []rtnet.AllowRule
+		wantExclude  []string
+	}{
+		{
+			name:         "ip exclude inside cidr matching port",
+			includePorts: "80", excludeValue: "10.20.30.5", excludePorts: "80", reqPorts: "80", wantDeny: true,
 		},
-		ImageRef:     "rt-tools-web2:local",
-		ImageDigest:  "sha256:runtime-image",
-		NetworkMode:  "gateway",
-		L3PolicyJSON: l3Bytes,
-		Extra: map[string]string{
-			"scope_rules": `[{"type":"ip","value":"10.20.30.40","ports":"8080"}]`,
+		{
+			name:         "url exclude inside cidr matching port",
+			includePorts: "80", excludeValue: "http://10.20.30.5:80", reqPorts: "80", wantDeny: true,
+		},
+		{
+			name:         "unscoped ip exclude inside cidr",
+			includePorts: "80", excludeValue: "10.20.30.5", reqPorts: "80", wantDeny: true,
+		},
+		{
+			name:         "cidr exclude overlaps cidr target",
+			includePorts: "80", excludeValue: "10.20.30.0/25", reqPorts: "80", wantDeny: true,
+		},
+		{
+			name:         "ip exclude inside cidr nonmatching port",
+			includePorts: "80", excludeValue: "10.20.30.5", excludePorts: "8080", reqPorts: "80",
+			wantAllow: []rtnet.AllowRule{{CIDR: "10.20.30.0/24", Port: "80", Protocol: "tcp"}},
+		},
+		{
+			name:         "url exclude inside cidr nonmatching port",
+			includePorts: "80", excludeValue: "http://10.20.30.5:8080", reqPorts: "80",
+			wantAllow: []rtnet.AllowRule{{CIDR: "10.20.30.0/24", Port: "80", Protocol: "tcp"}},
+		},
+		{
+			name:         "port-scoped exclude matches one of multiple ports",
+			includePorts: "80,8080", excludeValue: "10.20.30.5", excludePorts: "8080", reqPorts: "80,8080", wantDeny: true,
+		},
+		{
+			name:         "disjoint unscoped cidr exclude preserved",
+			includePorts: "80", excludeValue: "10.20.31.0/24", reqPorts: "80",
+			wantAllow:   []rtnet.AllowRule{{CIDR: "10.20.30.0/24", Port: "80", Protocol: "tcp"}},
+			wantExclude: []string{"10.20.31.0/24"},
+		},
+		{
+			name:         "domain exclude against cidr fails closed",
+			includePorts: "80", excludeValue: "admin.example.test", reqPorts: "80", wantDeny: true,
+		},
+		{
+			name:         "url hostname exclude against cidr fails closed",
+			includePorts: "80", excludeValue: "http://admin.example.test:80", reqPorts: "80", wantDeny: true,
 		},
 	}
-	// Scope JSON uses domain layout; verify via external helper only when shape matches.
-	_, err = approvalhash.Compute(binding)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h, guard, _, _ := setupGatewayHarness(t)
+			h.scopeRules = []domain.ScopeRule{
+				{
+					ID: "rule-cidr", EngagementID: testEngagementID,
+					Type: domain.ScopeCIDR, Value: "10.20.30.0/24", Ports: tc.includePorts,
+					CreatedAt: h.clock.Now(),
+				},
+				{
+					ID: "exclude-1", EngagementID: testEngagementID,
+					Type: domain.ScopeExclude, Value: tc.excludeValue, Ports: tc.excludePorts,
+					CreatedAt: h.clock.Now(),
+				},
+			}
+			args := fmt.Sprintf(`{"target":"10.20.30.0/24","ports":%q}`, tc.reqPorts)
+			req := gatewayRequest(h, "", args)
+			if tc.wantDeny {
+				_, err := h.ex.Execute(h.ctx, req)
+				require.Error(t, err)
+				require.ErrorIs(t, err, ErrDenied)
+				require.ErrorIs(t, err, ErrScopeDenied)
+				require.Empty(t, h.sb.getRunSpecs())
+				require.Empty(t, guard.getSnapshots())
+				return
+			}
+			are := h.requireApproval(req)
+			h.approve(are.ApprovalID)
+			h.sb.setRunResult(sandbox.ToolRunResult{ContainerID: "cid-gw", ExitCode: 0, Stdout: []byte("ok\n")})
+			_, err := h.ex.Execute(h.ctx, gatewayRequest(h, are.ApprovalID, args))
+			require.NoError(t, err)
+			snaps := guard.getSnapshots()
+			require.Len(t, snaps, 1)
+			eng := snaps[0].Engagements[testEngagementID]
+			require.Equal(t, tc.wantAllow, eng.Allow)
+			require.Equal(t, tc.wantExclude, eng.Exclude)
+		})
+	}
+}
+
+func TestGatewayStoredRebuildPreservesProtocolsPerEngagement(t *testing.T) {
+	withGatewayManifest(t, gatewayTestManifest(true))
+	h, guard, _, _ := setupGatewayHarness(t)
+
+	// Engagement A uses a tcp-only manifest.
+	reqA := gatewayRequest(h, "", `{"target":"10.20.30.40","ports":"8080"}`)
+	areA := h.requireApproval(reqA)
+	h.approve(areA.ApprovalID)
+	h.sb.setRunResult(sandbox.ToolRunResult{ContainerID: "cid-a", ExitCode: 0, Stdout: []byte("ok\n")})
+	_, err := h.ex.Execute(h.ctx, gatewayRequest(h, areA.ApprovalID, `{"target":"10.20.30.40","ports":"8080"}`))
 	require.NoError(t, err)
-	_ = l3policy.Defaults()
-	_ = fmt.Sprintf("%d", 0)
+	snaps := guard.getSnapshots()
+	require.Len(t, snaps, 1)
+	wantA := []rtnet.AllowRule{{IP: "10.20.30.40", Port: "8080", Protocol: "tcp"}}
+	require.Equal(t, wantA, snaps[0].Engagements[testEngagementID].Allow)
+
+	// Engagement B uses a udp+tcp manifest.
+	addSecondEngagement(t, h, "eng-2", "10.20.30.41", "172.30.2.0/24")
+	manifestWithUDP := gatewayTestManifest(true)
+	manifestWithUDP.GatewayProtocols = []string{"udp", "tcp"}
+	withGatewayManifest(t, manifestWithUDP)
+	eng2, err := h.records.GetEngagement(h.ctx, "eng-2")
+	require.NoError(t, err)
+	pol2, err := h.records.GetEngagementPolicy(h.ctx, "eng-2")
+	require.NoError(t, err)
+	scope2, err := h.records.ListScopeRules(h.ctx, "eng-2")
+	require.NoError(t, err)
+	reqB := ExecuteRequest{
+		Engagement: *eng2, Policy: *pol2, ScopeRules: scope2,
+		RateRules: h.rateRules, RateSettings: h.rateSettings,
+		RunID: "run-b-proto", NodeID: "node-b",
+		ToolName: gatewayTestToolName, Args: json.RawMessage(`{"target":"10.20.30.41","ports":"9090"}`),
+	}
+	areB := h.requireApproval(reqB)
+	h.approve(areB.ApprovalID)
+	reqB.ApprovalID = areB.ApprovalID
+	h.sb.setRunResult(sandbox.ToolRunResult{ContainerID: "cid-b", ExitCode: 0, Stdout: []byte("ok\n")})
+	_, err = h.ex.Execute(h.ctx, reqB)
+	require.NoError(t, err)
+
+	snaps = guard.getSnapshots()
+	require.Len(t, snaps, 2)
+	engA := snaps[1].Engagements[testEngagementID]
+	engB := snaps[1].Engagements["eng-2"]
+	require.Equal(t, wantA, engA.Allow, "A must remain exactly tcp-only after B push")
+	for _, rule := range engA.Allow {
+		require.Equal(t, "tcp", rule.Protocol)
+	}
+	require.Equal(t, rtnet.RatePolicy{
+		PacketsPerSecond: 100, PacketBurst: 200,
+		ConnectionsPerMinute: 60, ConnectionBurst: 10,
+		MaxConcurrent: 2, DNSQueriesPerMinute: 60, DNSBurst: 10,
+	}, engA.Rate)
+	require.Equal(t, []rtnet.AllowRule{
+		{IP: "10.20.30.41", Port: "9090", Protocol: "tcp"},
+		{IP: "10.20.30.41", Port: "9090", Protocol: "udp"},
+	}, engB.Allow)
+
+	// Restart: a new Executor rebuilding A from persisted compiled policy must
+	// preserve A's exact tcp-only rules when B pushes again.
+	guard2 := &fakeNetGuard{}
+	ex2 := &Executor{
+		Store: h.records, Artifacts: h.art, Sandbox: h.sb, Guard: h.guard,
+		ProxySecret: h.ex.ProxySecret, Now: h.clock.Now,
+		NetGuard: guard2, NetAudit: &fakeNetAudit{}, AuditStore: h.records,
+		Resolver: h.ex.Resolver, RTNetAdminToken: "net-admin-token",
+	}
+	reqB2 := reqB
+	reqB2.RunID = "run-b-proto-restart"
+	reqB2.ApprovalID = ""
+	areB2 := h.requireApprovalWith(ex2, reqB2)
+	h.approve(areB2.ApprovalID)
+	reqB2.ApprovalID = areB2.ApprovalID
+	_, err = ex2.Execute(h.ctx, reqB2)
+	require.NoError(t, err)
+	restartSnaps := guard2.getSnapshots()
+	require.Len(t, restartSnaps, 1)
+	require.Equal(t, engA, restartSnaps[0].Engagements[testEngagementID],
+		"A's stored compiled policy must rebuild exactly after restart")
+	require.Equal(t, engB, restartSnaps[0].Engagements["eng-2"])
+}
+
+func TestGatewayStoredPolicyMissingOrCorruptFailsClosed(t *testing.T) {
+	t.Run("missing stored compiled policy", func(t *testing.T) {
+		withGatewayManifest(t, gatewayTestManifest(true))
+		h, guard, _, _ := setupGatewayHarness(t)
+		addSecondEngagement(t, h, "eng-2", "10.20.30.41", "172.30.2.0/24")
+		reqA := gatewayRequest(h, "", `{"target":"10.20.30.40","ports":"8080"}`)
+		areA := h.requireApproval(reqA)
+		h.approve(areA.ApprovalID)
+		h.sb.setRunResult(sandbox.ToolRunResult{ContainerID: "cid-a", ExitCode: 0, Stdout: []byte("ok\n")})
+		res, err := h.ex.Execute(h.ctx, gatewayRequest(h, areA.ApprovalID, `{"target":"10.20.30.40","ports":"8080"}`))
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "eng-2")
+		require.Contains(t, err.Error(), "compiled L3 policy")
+		require.Equal(t, domain.InvocationFailed, res.Invocation.Status)
+		require.Empty(t, h.sb.getRunSpecs())
+		require.Empty(t, guard.getSnapshots())
+	})
+
+	t.Run("corrupt stored compiled policy", func(t *testing.T) {
+		withGatewayManifest(t, gatewayTestManifest(true))
+		h, guard, _, _ := setupGatewayHarness(t)
+		addSecondEngagement(t, h, "eng-2", "10.20.30.41", "172.30.2.0/24")
+		require.NoError(t, h.records.PutSetting(h.ctx, storedGatewayPolicyKey("eng-2"), "{not-json", h.clock.Now()))
+		reqA := gatewayRequest(h, "", `{"target":"10.20.30.40","ports":"8080"}`)
+		areA := h.requireApproval(reqA)
+		h.approve(areA.ApprovalID)
+		h.sb.setRunResult(sandbox.ToolRunResult{ContainerID: "cid-a", ExitCode: 0, Stdout: []byte("ok\n")})
+		res, err := h.ex.Execute(h.ctx, gatewayRequest(h, areA.ApprovalID, `{"target":"10.20.30.40","ports":"8080"}`))
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "eng-2")
+		require.Contains(t, err.Error(), "decode stored compiled L3 policy")
+		require.Equal(t, domain.InvocationFailed, res.Invocation.Status)
+		require.Empty(t, h.sb.getRunSpecs())
+		require.Empty(t, guard.getSnapshots())
+	})
+
+	t.Run("missing stored policy row does not fall back to in-memory cache", func(t *testing.T) {
+		withGatewayManifest(t, gatewayTestManifest(true))
+		h, guard, _, _ := setupGatewayHarness(t)
+		addSecondEngagement(t, h, "eng-2", "10.20.30.41", "172.30.2.0/24")
+		eng2, err := h.records.GetEngagement(h.ctx, "eng-2")
+		require.NoError(t, err)
+		pol2, err := h.records.GetEngagementPolicy(h.ctx, "eng-2")
+		require.NoError(t, err)
+		scope2, err := h.records.ListScopeRules(h.ctx, "eng-2")
+		require.NoError(t, err)
+		reqB := ExecuteRequest{
+			Engagement: *eng2, Policy: *pol2, ScopeRules: scope2,
+			RateRules: h.rateRules, RateSettings: h.rateSettings,
+			RunID: "run-b-cache", NodeID: "node-b",
+			ToolName: gatewayTestToolName, Args: json.RawMessage(`{"target":"10.20.30.41","ports":"9090"}`),
+		}
+		reqA := gatewayRequest(h, "", `{"target":"10.20.30.40","ports":"8080"}`)
+		areA := h.requireApproval(reqA)
+		areB := h.requireApproval(reqB)
+		h.approve(areB.ApprovalID)
+		reqB.ApprovalID = areB.ApprovalID
+		h.sb.setRunResult(sandbox.ToolRunResult{ContainerID: "cid-b", ExitCode: 0, Stdout: []byte("ok\n")})
+		_, err = h.ex.Execute(h.ctx, reqB)
+		require.NoError(t, err)
+		require.Len(t, guard.getSnapshots(), 1)
+
+		// Remove B's stored policy row and compiled policy record; older code
+		// would have fallen back to the in-memory l3Policies cache.
+		_, err = h.records.DB().ExecContext(h.ctx, `DELETE FROM engagement_policies WHERE engagement_id=?`, "eng-2")
+		require.NoError(t, err)
+		require.NoError(t, h.records.DeleteSetting(h.ctx, storedGatewayPolicyKey("eng-2")))
+
+		h.approve(areA.ApprovalID)
+		h.sb.setRunResult(sandbox.ToolRunResult{ContainerID: "cid-a", ExitCode: 0, Stdout: []byte("ok\n")})
+		res, err := h.ex.Execute(h.ctx, gatewayRequest(h, areA.ApprovalID, `{"target":"10.20.30.40","ports":"8080"}`))
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "eng-2")
+		require.Equal(t, domain.InvocationFailed, res.Invocation.Status)
+		require.Len(t, guard.getSnapshots(), 1, "failed push must not publish a new snapshot")
+		require.Len(t, h.sb.getRunSpecs(), 1, "only B's earlier container may have run")
+	})
+}
+
+func TestGatewayAuditDrainSkipsStaleOrDuplicateSeq(t *testing.T) {
+	withGatewayManifest(t, gatewayTestManifest(true))
+	h, _, audit, _ := setupGatewayHarness(t)
+	audit.setEntries(
+		rtnet.AuditEntry{Seq: 1, EngagementID: testEngagementID, Action: "allow", Reason: "allow_rule"},
+		rtnet.AuditEntry{Seq: 2, EngagementID: testEngagementID, Action: "allow", Reason: "allow_rule"},
+	)
+	audit.nextSeq = 2
+	req1 := gatewayRequest(h, "", `{"target":"10.20.30.40","ports":"8080"}`)
+	req1.RunID = "run-stale-1"
+	are1 := h.requireApproval(req1)
+	h.approve(are1.ApprovalID)
+	req1.ApprovalID = are1.ApprovalID
+	h.sb.setRunResult(sandbox.ToolRunResult{ContainerID: "cid-gw", ExitCode: 0, Stdout: []byte("ok\n")})
+	_, err := h.ex.Execute(h.ctx, req1)
+	require.NoError(t, err)
+	cursor, err := h.records.GetRTNetAuditCursor(h.ctx, testEngagementID)
+	require.NoError(t, err)
+	require.Equal(t, int64(2), cursor)
+
+	// Misbehaving server returns already-drained entries plus new ones.
+	audit.setEntries(
+		rtnet.AuditEntry{Seq: 1, EngagementID: testEngagementID, Action: "allow", Reason: "allow_rule"},
+		rtnet.AuditEntry{Seq: 2, EngagementID: testEngagementID, Action: "allow", Reason: "allow_rule"},
+		rtnet.AuditEntry{Seq: 3, EngagementID: testEngagementID, Action: "deny", Reason: "default_drop"},
+		rtnet.AuditEntry{Seq: 4, EngagementID: testEngagementID, Action: "allow", Reason: "allow_rule"},
+	)
+	audit.nextSeq = 4
+	audit.setReturnAll(true)
+	req2 := gatewayRequest(h, "", `{"target":"10.20.30.40","ports":"8080"}`)
+	req2.RunID = "run-stale-2"
+	are2 := h.requireApproval(req2)
+	h.approve(are2.ApprovalID)
+	req2.ApprovalID = are2.ApprovalID
+	_, err = h.ex.Execute(h.ctx, req2)
+	require.NoError(t, err)
+	require.Equal(t, []int64{0, 2}, audit.getSinceCalls())
+	allowed, err := h.records.ListEventsByKindAndActor(h.ctx, "network_flow_allowed", testEngagementID)
+	require.NoError(t, err)
+	require.Len(t, allowed, 3, "seq 1/2 must not be re-emitted; seq 4 appended once")
+	denied, err := h.records.ListEventsByKindAndActor(h.ctx, "network_flow_denied", testEngagementID)
+	require.NoError(t, err)
+	require.Len(t, denied, 1)
+	cursor, err = h.records.GetRTNetAuditCursor(h.ctx, testEngagementID)
+	require.NoError(t, err)
+	require.Equal(t, int64(4), cursor)
+	require.NoError(t, h.records.VerifyEventChain(h.ctx))
+}
+
+func TestGatewayOptionalDCTargetValidatedResolvedAndFailsClosed(t *testing.T) {
+	manifest := gatewayTestManifest(true)
+	var schema map[string]any
+	require.NoError(t, json.Unmarshal(manifest.InputSchema, &schema))
+	schema["properties"].(map[string]any)["dc"] = map[string]any{"type": "string", "minLength": 1}
+	rawSchema, err := json.Marshal(schema)
+	require.NoError(t, err)
+	manifest.InputSchema = rawSchema
+	withGatewayManifest(t, manifest)
+
+	t.Run("out of scope dc denied", func(t *testing.T) {
+		h, guard, _, resolver := setupGatewayHarness(t)
+		resolver.set("app.example.test", "203.0.113.9")
+		h.scopeRules = []domain.ScopeRule{{
+			ID: "r-app", EngagementID: testEngagementID,
+			Type: domain.ScopeDomain, Value: "app.example.test", Ports: "8080",
+		}}
+		_, err := h.ex.Execute(h.ctx, gatewayRequest(h, "", `{"target":"app.example.test","dc":"10.9.9.9","ports":"8080"}`))
+		require.Error(t, err)
+		require.ErrorIs(t, err, ErrDenied)
+		require.ErrorIs(t, err, ErrScopeDenied)
+		require.Empty(t, h.sb.getRunSpecs())
+		require.Empty(t, guard.getSnapshots())
+	})
+
+	t.Run("dc resolved and pinned in allow rules", func(t *testing.T) {
+		h, guard, _, resolver := setupGatewayHarness(t)
+		resolver.set("app.example.test", "203.0.113.9")
+		resolver.set("dc.example.test", "10.20.30.50")
+		h.scopeRules = []domain.ScopeRule{
+			{ID: "r-app", EngagementID: testEngagementID, Type: domain.ScopeDomain, Value: "app.example.test", Ports: "8080"},
+			{ID: "r-dc", EngagementID: testEngagementID, Type: domain.ScopeDomain, Value: "dc.example.test", Ports: "8080"},
+		}
+		args := `{"target":"app.example.test","dc":"dc.example.test","ports":"8080"}`
+		are := h.requireApproval(gatewayRequest(h, "", args))
+		h.approve(are.ApprovalID)
+		h.sb.setRunResult(sandbox.ToolRunResult{ContainerID: "cid-gw", ExitCode: 0, Stdout: []byte("ok\n")})
+		_, err := h.ex.Execute(h.ctx, gatewayRequest(h, are.ApprovalID, args))
+		require.NoError(t, err)
+		snaps := guard.getSnapshots()
+		require.Len(t, snaps, 1)
+		eng := snaps[0].Engagements[testEngagementID]
+		require.Equal(t, []rtnet.AllowRule{
+			{IP: "10.20.30.50", Port: "8080", Protocol: "tcp"},
+			{IP: "203.0.113.9", Port: "8080", Protocol: "tcp"},
+		}, eng.Allow)
+		require.Equal(t, []string{"app.example.test", "dc.example.test"}, eng.DNSAllow)
+	})
+
+	t.Run("optional dc absent", func(t *testing.T) {
+		h, guard, _, resolver := setupGatewayHarness(t)
+		resolver.set("app.example.test", "203.0.113.9")
+		h.scopeRules = []domain.ScopeRule{{
+			ID: "r-app", EngagementID: testEngagementID,
+			Type: domain.ScopeDomain, Value: "app.example.test", Ports: "8080",
+		}}
+		args := `{"target":"app.example.test","ports":"8080"}`
+		are := h.requireApproval(gatewayRequest(h, "", args))
+		h.approve(are.ApprovalID)
+		h.sb.setRunResult(sandbox.ToolRunResult{ContainerID: "cid-gw", ExitCode: 0, Stdout: []byte("ok\n")})
+		_, err := h.ex.Execute(h.ctx, gatewayRequest(h, are.ApprovalID, args))
+		require.NoError(t, err)
+		require.Len(t, guard.getSnapshots(), 1)
+	})
+}
+
+func TestGatewayArtifactStoreFailureStillDrainsAudit(t *testing.T) {
+	withGatewayManifest(t, gatewayTestManifest(true))
+
+	t.Run("artifact failure drains audit and fails invocation", func(t *testing.T) {
+		h, guard, audit, _ := setupGatewayHarness(t)
+		h.ex.Artifacts = &artifacts.Store{Records: h.records, Dir: ""}
+		audit.setEntries(rtnet.AuditEntry{
+			Seq: 1, EngagementID: testEngagementID, Segment: "rt-l3-eng-1",
+			SrcIP: "172.30.1.3", DstIP: "10.20.30.40", DstPort: "8080", Protocol: "tcp",
+			Action: "allow", Reason: "allow_rule", Rule: "10.20.30.40|tcp|8080", Packets: 1, Bytes: 60,
+		})
+		audit.nextSeq = 1
+		are := h.requireApproval(gatewayRequest(h, "", `{"target":"10.20.30.40","ports":"8080"}`))
+		h.approve(are.ApprovalID)
+		h.sb.setRunResult(sandbox.ToolRunResult{ContainerID: "cid-gw", ExitCode: 0, Stdout: []byte("artifact-body\n")})
+		res, err := h.ex.Execute(h.ctx, gatewayRequest(h, are.ApprovalID, `{"target":"10.20.30.40","ports":"8080"}`))
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "artifact")
+		require.Equal(t, domain.InvocationFailed, res.Invocation.Status)
+		require.Equal(t, []int64{0}, audit.getSinceCalls())
+		allowed, listErr := h.records.ListEventsByKindAndActor(h.ctx, "network_flow_allowed", testEngagementID)
+		require.NoError(t, listErr)
+		require.Len(t, allowed, 1)
+		cursor, cursorErr := h.records.GetRTNetAuditCursor(h.ctx, testEngagementID)
+		require.NoError(t, cursorErr)
+		require.Equal(t, int64(1), cursor)
+		require.Len(t, guard.getSnapshots(), 1)
+		stored, getErr := h.records.GetToolInvocation(h.ctx, res.Invocation.ID)
+		require.NoError(t, getErr)
+		require.Equal(t, domain.InvocationFailed, stored.Status)
+	})
+
+	t.Run("artifact and audit errors joined with failure event", func(t *testing.T) {
+		h, guard, audit, _ := setupGatewayHarness(t)
+		h.ex.Artifacts = &artifacts.Store{Records: h.records, Dir: ""}
+		audit.setError(errors.New("audit ring unavailable"))
+		are := h.requireApproval(gatewayRequest(h, "", `{"target":"10.20.30.40","ports":"8080"}`))
+		h.approve(are.ApprovalID)
+		h.sb.setRunResult(sandbox.ToolRunResult{ContainerID: "cid-gw", ExitCode: 0, Stdout: []byte("artifact-body\n")})
+		res, err := h.ex.Execute(h.ctx, gatewayRequest(h, are.ApprovalID, `{"target":"10.20.30.40","ports":"8080"}`))
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "artifact")
+		require.Contains(t, err.Error(), "audit")
+		require.Equal(t, domain.InvocationFailed, res.Invocation.Status)
+		require.Equal(t, []int64{0}, audit.getSinceCalls())
+		events, listErr := h.records.ListEventsByKindAndActor(h.ctx, "l3_audit_read_failed", testEngagementID)
+		require.NoError(t, listErr)
+		require.NotEmpty(t, events)
+		cursor, cursorErr := h.records.GetRTNetAuditCursor(h.ctx, testEngagementID)
+		require.NoError(t, cursorErr)
+		require.Equal(t, int64(0), cursor)
+		require.Len(t, guard.getSnapshots(), 1)
+	})
 }
 
 // TestL3GatewayLabSmoke is the guarded real-dind smoke for the L3 gateway.
@@ -1214,6 +1693,17 @@ func TestL3GatewayLabSmoke(t *testing.T) {
 	if err != nil {
 		t.Fatalf("L3 gateway capability unavailable: EnsureNet failed (rtnet image build/start/health): %v", err)
 	}
+	createdL3NetworkName := ""
+	t.Cleanup(func() {
+		cctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		if id := manager.RtNetContainerID; id != "" {
+			_ = client.ContainerRemove(cctx, id, true)
+		}
+		if createdL3NetworkName != "" {
+			_ = client.NetworkRemove(cctx, createdL3NetworkName)
+		}
+	})
 	netClient := rtnet.NewAdminClient(endpoint.AdminURL, token, nil)
 	require.NoError(t, netClient.Health(ctx))
 	const engagementID = "lab-smoke"
@@ -1221,14 +1711,7 @@ func TestL3GatewayLabSmoke(t *testing.T) {
 	if err != nil {
 		t.Fatalf("L3 gateway capability unavailable: EnsureL3Network failed: %v", err)
 	}
-	t.Cleanup(func() {
-		cctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-		if id := manager.RtNetContainerID; id != "" {
-			_ = client.ContainerRemove(cctx, id, true)
-		}
-		_ = client.NetworkRemove(cctx, info.Name)
-	})
+	createdL3NetworkName = info.Name
 
 	// Target container is attached ONLY to the egress network (rt-egress).
 	const targetImage = "alpine:3.22"

@@ -222,10 +222,43 @@ func (m *Manager) EnsureNet(ctx context.Context, adminToken string) (GuardEndpoi
 		}
 		return GuardEndpoint{}, err
 	}
+	if err := m.reconnectExistingL3Networks(ctx, engine, id); err != nil {
+		if removeErr := m.removeContainerForce(ctx, engine, id); removeErr != nil {
+			err = errors.Join(err, fmt.Errorf("remove failed rtnet container %q: %w", id, removeErr))
+		}
+		return GuardEndpoint{}, err
+	}
 	m.RtNetContainerID = id
 	m.RTNetContainerID = id
 	m.rtnetToken = adminToken
 	return GuardEndpoint{AdminURL: adminURL, ContainerID: id}, nil
+}
+
+// reconnectExistingL3Networks attaches a freshly started rtnet container to
+// every existing L3-labeled network at its static .2 gateway/DNS address. This
+// restores gateway availability for already provisioned segments after rtw or
+// rtnet restarts; failures fail EnsureNet closed.
+func (m *Manager) reconnectExistingL3Networks(ctx context.Context, engine *dind.Client, containerID string) error {
+	networks, err := engine.NetworkList(ctx)
+	if err != nil {
+		return fmt.Errorf("list existing L3 networks to reconnect rtnet: %w", err)
+	}
+	for _, network := range networks {
+		if network.Labels["rt.profile"] != "l3" {
+			continue
+		}
+		info, err := l3InfoFromNetwork(network)
+		if err != nil {
+			return fmt.Errorf("reconnect rtnet: %w", err)
+		}
+		if err := engine.NetworkConnectWithConfig(ctx, info.Name, containerID, dind.EndpointConfig{
+			Aliases:     []string{"rtnet"},
+			IPv4Address: info.DNSIP,
+		}); err != nil && !isAlreadyConnectedError(err) {
+			return fmt.Errorf("reconnect rtnet container to existing L3 network %q: %w", info.Name, err)
+		}
+	}
+	return nil
 }
 
 func (m *Manager) waitRTNetReady(ctx context.Context, adminURL, adminToken string) error {
@@ -273,18 +306,46 @@ func (m *Manager) waitRTNetReady(ctx context.Context, adminURL, adminToken strin
 	return fmt.Errorf("rtnet admin %s not ready within %s", adminURL, timeout)
 }
 
+// l3NetworkName derives a deterministic Docker network / rtnet segment name
+// from an engagement ID. The result is limited to [a-z0-9-], starts with an
+// alphanumeric character, stays within rtnet's 25-character segment-name
+// limit, and appends a bounded hash suffix so truncation cannot collide.
 func l3NetworkName(engagementID string) (string, error) {
 	if strings.TrimSpace(engagementID) == "" {
 		return "", errors.New("sandbox: engagement id is required")
 	}
-	sanitized := strings.ToLower(sanitizeEngagementID(engagementID))
+	var b strings.Builder
+	for _, r := range strings.ToLower(engagementID) {
+		switch {
+		case r >= 'a' && r <= 'z', r >= '0' && r <= '9', r == '-':
+			b.WriteRune(r)
+		default:
+			b.WriteByte('-')
+		}
+	}
+	sanitized := strings.Trim(b.String(), "-")
 	if !hasASCIIDigitOrLetter(sanitized) {
 		return "", fmt.Errorf("sandbox: engagement id %q has no usable characters", engagementID)
 	}
-	if len(sanitized) > 12 {
-		sanitized = sanitized[:12]
+	// rtnet accepts ^[a-z0-9][a-z0-9-]{1,24}$ (max 25 chars). "rt-l3-" is 6,
+	// the hash suffix is 8 plus one separator, leaving 10 for the prefix.
+	if len(sanitized) > 10 {
+		sanitized = strings.TrimRight(sanitized[:10], "-")
 	}
-	return "rt-l3-" + sanitized, nil
+	if sanitized == "" {
+		return "", fmt.Errorf("sandbox: engagement id %q has no usable characters", engagementID)
+	}
+	sum := sha256.Sum256([]byte(engagementID))
+	name := "rt-l3-" + sanitized + "-" + hex.EncodeToString(sum[:4])
+	if len(name) > 25 {
+		return "", fmt.Errorf("sandbox: derived L3 network name %q exceeds segment name limit", name)
+	}
+	return name, nil
+}
+
+func l3SubnetStart(engagementID string) int {
+	sum := sha256.Sum256([]byte(engagementID))
+	return int(binary.BigEndian.Uint16(sum[:2])) % l3SubnetCount
 }
 
 func l3SegmentID(engagementID string) string {
@@ -397,13 +458,18 @@ func (m *Manager) EnsureL3Network(ctx context.Context, engagementID string) (L3N
 		subnets := network.Subnets
 		labels := network.Labels
 		if len(subnets) == 0 || len(labels) == 0 {
-			if inspected, found, inspectErr := engine.NetworkInspectInfo(ctx, network.Name); inspectErr == nil && found {
-				if len(subnets) == 0 {
-					subnets = inspected.Subnets
-				}
-				if len(labels) == 0 {
-					labels = inspected.Labels
-				}
+			inspected, found, inspectErr := engine.NetworkInspectInfo(ctx, network.Name)
+			if inspectErr != nil {
+				return L3NetworkInfo{}, fmt.Errorf("inspect network %q during L3 subnet collision scan: %w", network.Name, inspectErr)
+			}
+			if !found {
+				return L3NetworkInfo{}, fmt.Errorf("network %q disappeared during L3 subnet collision scan", network.Name)
+			}
+			if len(subnets) == 0 {
+				subnets = inspected.Subnets
+			}
+			if len(labels) == 0 {
+				labels = inspected.Labels
 			}
 		}
 		for _, subnet := range subnets {
@@ -423,8 +489,7 @@ func (m *Manager) EnsureL3Network(ctx context.Context, engagementID string) (L3N
 		}
 	}
 
-	sum := sha256.Sum256([]byte(engagementID))
-	start := int(binary.BigEndian.Uint16(sum[:2])) % l3SubnetCount
+	start := l3SubnetStart(engagementID)
 	chosen := ""
 	for offset := 0; offset < l3SubnetCount; offset++ {
 		idx := (start + offset) % l3SubnetCount

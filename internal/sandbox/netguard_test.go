@@ -17,6 +17,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"rtresearch/internal/dind"
+	"rtresearch/internal/rtnet"
 )
 
 func newNetGuardTestManager(t *testing.T, fe *fakeEngine) *Manager {
@@ -232,27 +233,32 @@ func addFakeNetwork(t *testing.T, fe *fakeEngine, name, subnet, gateway string, 
 
 func TestEnsureL3NetworkDeterministicLabelsAndStaticGateway(t *testing.T) {
 	fe := newFakeEngine(t)
+	engagementID := "eng_1"
+	expectedName, err := l3NetworkName(engagementID)
+	require.NoError(t, err)
+	start := l3SubnetStart(engagementID)
+	occupied := fmt.Sprintf("172.30.%d.0/24", start)
+	nextCandidate := fmt.Sprintf("172.30.%d.0/24", (start+1)%l3SubnetCount)
 	addFakeNetwork(t, fe, "rt-egress", "172.29.0.0/24", "172.29.0.1", nil, false)
 	addFakeNetwork(t, fe, "lab-net", "172.31.240.0/24", "172.31.240.1", nil, false)
 	addFakeNetwork(t, fe, "docker0", "172.17.0.0/16", "172.17.0.1", nil, false)
-	addFakeNetwork(t, fe, "rt-l3-other", "172.30.0.0/24", "172.30.0.1", map[string]string{"rt.profile": "l3", "rt.engagement": "other"}, true)
+	addFakeNetwork(t, fe, "rt-l3-other", occupied, "172.30.0.1", map[string]string{"rt.profile": "l3", "rt.engagement": "other"}, true)
 
 	m := newNetGuardTestManager(t, fe)
 	m.RtNetContainerID = "rtnet-cid"
 
-	engagementID := "eng-1"
 	info, err := m.EnsureL3Network(context.Background(), engagementID)
 	require.NoError(t, err)
 	require.Equal(t, engagementID, info.EngagementID)
-	require.Equal(t, "rt-l3-eng-1", info.Name)
+	require.Equal(t, expectedName, info.Name)
 	require.Equal(t, info.Name, info.SegmentName)
 	require.NotEmpty(t, info.SegmentID)
 	require.True(t, strings.HasPrefix(info.SegmentCIDR, "172.30."))
 	require.True(t, strings.HasSuffix(info.SegmentCIDR, ".0/24"))
+	require.Equal(t, nextCandidate, info.SegmentCIDR, "must deterministic-bump past occupied candidate subnet")
 	prefix, err := netip.ParsePrefix(info.SegmentCIDR)
 	require.NoError(t, err)
-	require.NotEqual(t, "172.30.0.0/24", info.SegmentCIDR, "must skip existing L3 network subnet")
-	require.False(t, prefix.Overlaps(netip.MustParsePrefix("172.30.0.0/24")))
+	require.False(t, prefix.Overlaps(netip.MustParsePrefix(occupied)))
 	dot2 := prefix.Masked().Addr().Next().Next().String()
 	require.Equal(t, dot2, info.GatewayIP)
 	require.Equal(t, dot2, info.DNSIP)
@@ -261,7 +267,7 @@ func TestEnsureL3NetworkDeterministicLabelsAndStaticGateway(t *testing.T) {
 	createReqs := fe.requestsFor("network-create")
 	require.Len(t, createReqs, 1)
 	body := decodeBodyMap(t, createReqs[0].Body)
-	require.Equal(t, "rt-l3-eng-1", body["Name"])
+	require.Equal(t, expectedName, body["Name"])
 	require.Equal(t, true, body["Internal"])
 	require.Equal(t, map[string]any{"com.docker.network.bridge.enable_ip_masquerade": "false"}, body["Options"])
 	labels := body["Labels"].(map[string]any)
@@ -326,6 +332,99 @@ func TestEnsureL3NetworkErrors(t *testing.T) {
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "rtnet")
 	require.Empty(t, fe.requestsFor("network-list"))
+}
+
+func TestL3NetworkNameSanitizesAndAvoidsTruncationCollisions(t *testing.T) {
+	ids := []string{
+		"eng_1",
+		"Eng.ID/v2 with punctuation!",
+		"eng-1",
+		"aaaaaaaaaaaaaaa1",
+		"aaaaaaaaaaaaaaa2",
+	}
+	names := map[string]string{}
+	for _, id := range ids {
+		name, err := l3NetworkName(id)
+		require.NoError(t, err)
+		require.GreaterOrEqual(t, len(name), 2)
+		require.LessOrEqual(t, len(name), 25)
+		require.NotContains(t, name, "_")
+		require.NotContains(t, name, ".")
+		require.NotContains(t, name, "/")
+		require.NotContains(t, name, " ")
+		names[id] = name
+		require.NoError(t, rtnet.ValidateSnapshot(rtnet.PolicySnapshot{
+			Version: 1,
+			Engagements: map[string]rtnet.EngagementNetPolicy{
+				"eng-valid": {
+					SegmentName: name,
+					SegmentID:   "seg-valid",
+					SegmentCIDR: "172.30.1.0/24",
+					Allow: []rtnet.AllowRule{
+						{IP: "203.0.113.5", Port: "443", Protocol: "tcp"},
+					},
+					Rate: rtnet.RatePolicy{
+						PacketsPerSecond: 100, PacketBurst: 200,
+						ConnectionsPerMinute: 60, ConnectionBurst: 10,
+						MaxConcurrent: 2, DNSQueriesPerMinute: 60, DNSBurst: 10,
+					},
+				},
+			},
+		}), "generated name %q must pass rtnet segment-name validation", name)
+	}
+	require.NotEqual(t, names["aaaaaaaaaaaaaaa1"], names["aaaaaaaaaaaaaaa2"],
+		"long engagement IDs sharing a truncated prefix must not collide")
+	require.NotEqual(t, names["eng_1"], names["eng-1"],
+		"underscore and hyphen IDs must not collide after sanitization")
+	for i := 0; i < len(ids); i++ {
+		for j := i + 1; j < len(ids); j++ {
+			require.NotEqual(t, names[ids[i]], names[ids[j]])
+		}
+	}
+	_, err := l3NetworkName("___")
+	require.Error(t, err)
+}
+
+func TestEnsureL3NetworkFailsClosedWhenCollisionInspectFails(t *testing.T) {
+	fe := newFakeEngine(t)
+	// IPAM-less list response forces NetworkInspectInfo; inspect failure must
+	// fail closed instead of allocating without seeing its subnet.
+	addFakeNetwork(t, fe, "opaque-net", "", "", nil, false)
+	fe.failNetworkInspect("opaque-net", http.StatusInternalServerError)
+	m := newNetGuardTestManager(t, fe)
+	m.RtNetContainerID = "rtnet-cid"
+	_, err := m.EnsureL3Network(context.Background(), "eng-inspect-fail")
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "opaque-net")
+	require.Contains(t, err.Error(), "collision scan")
+	require.Empty(t, fe.requestsFor("network-create"))
+}
+
+func TestEnsureNetReconnectsExistingL3Networks(t *testing.T) {
+	fe := newFakeEngine(t)
+	adminSrv := newNetGuardAdminServer(t, "net-token")
+	addFakeNetwork(t, fe, "rt-l3-existing", "172.30.9.0/24", "172.30.9.1", map[string]string{
+		"rt.profile":      "l3",
+		"rt.engagement":   "eng-existing",
+		"rt.segment_name": "rt-l3-existing",
+		"rt.segment_id":   "eng-existing",
+		"rt.segment_cidr": "172.30.9.0/24",
+	}, true)
+	m := newNetGuardTestManager(t, fe)
+	m.RTNetAdminURL = adminSrv.URL
+	m.RTNetAdminPort = 28081
+	endpoint, err := m.EnsureNet(context.Background(), "net-token")
+	require.NoError(t, err)
+	require.NotEmpty(t, endpoint.ContainerID)
+
+	connects := fe.requestsFor("network-connect")
+	require.Len(t, connects, 1)
+	require.Contains(t, connects[0].Path, "/networks/rt-l3-existing/connect")
+	body := decodeBodyMap(t, connects[0].Body)
+	require.Equal(t, endpoint.ContainerID, body["Container"])
+	ep := body["EndpointConfig"].(map[string]any)
+	require.Equal(t, []any{"rtnet"}, ep["Aliases"])
+	require.Equal(t, "172.30.9.2", ep["IPAMConfig"].(map[string]any)["IPv4Address"])
 }
 
 func TestListL3Networks(t *testing.T) {
