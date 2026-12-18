@@ -105,6 +105,26 @@ func (s *Store) UpdateRunStatus(ctx context.Context, id string, status domain.Ru
 	return nil
 }
 
+// CountRunsByStatus returns the number of runs in each status. The returned
+// map is always non-nil (empty when there are no runs).
+func (s *Store) CountRunsByStatus(ctx context.Context) (map[string]int64, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT status, COUNT(*) FROM runs GROUP BY status ORDER BY status ASC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]int64{}
+	for rows.Next() {
+		var status string
+		var count int64
+		if err := rows.Scan(&status, &count); err != nil {
+			return nil, err
+		}
+		out[status] = count
+	}
+	return out, rows.Err()
+}
+
 // ClaimRunLease atomically grants execution ownership of runID to owner when
 // no lease is held, the existing lease has expired, or owner already holds it.
 // Timestamps are stored as UTC text in the same fixed layout used by runs.

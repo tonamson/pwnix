@@ -72,6 +72,7 @@ func New(deps Deps) *Server {
 			pr.Post("/{id}/test", s.testProvider)
 		})
 		pr.Get("/api/v1/stats/usage", s.usageStats)
+		pr.Get("/api/v1/stats/overview", s.statsOverview)
 		pr.Route("/api/v1/engagements", func(pr chi.Router) {
 			pr.Get("/", s.listEngagements)
 			pr.Post("/", s.createEngagement)
