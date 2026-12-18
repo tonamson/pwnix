@@ -361,7 +361,10 @@ func TestV2TrajectoryMigrationDownAndReup(t *testing.T) {
 	_, err = db.ExecContext(ctx, `INSERT INTO dataset_exports (id, name, kind, created_at) VALUES ('export-down', 'n', 'raw', ?)`, ts)
 	require.NoError(t, err)
 
-	require.NoError(t, goose.DownContext(ctx, db, "migrations"))
+	// Roll back past the trajectory migration specifically: later migrations
+	// (sessions, ...) sit above it, so a single DownContext would only revert
+	// the newest one.
+	require.NoError(t, goose.DownToContext(ctx, db, "migrations", 10))
 	for _, table := range []string{
 		"llm_calls", "trajectories", "trajectory_steps", "trajectory_rewards",
 		"knowledge_items", "knowledge_items_fts", "dataset_exports",
