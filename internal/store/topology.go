@@ -301,6 +301,23 @@ func (s *Store) CreateAssetEdge(ctx context.Context, edge domain.AssetEdge) erro
 	if err := edge.Validate(); err != nil {
 		return err
 	}
+	// Both endpoint assets must belong to the edge's engagement: the FK on
+	// asset_edges only proves the assets exist, not that they are in the same
+	// engagement, which would let GetTopology(A) surface B's asset IDs.
+	var owned int
+	if err := s.db.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM assets WHERE id IN (?,?) AND engagement_id=?`,
+		edge.FromAssetID, edge.ToAssetID, edge.EngagementID).Scan(&owned); err != nil {
+		return err
+	}
+	want := 2
+	if edge.FromAssetID == edge.ToAssetID {
+		want = 1
+	}
+	if owned != want {
+		return fmt.Errorf("asset edge %s: from_asset_id %s and to_asset_id %s must both belong to engagement %s",
+			edge.ID, edge.FromAssetID, edge.ToAssetID, edge.EngagementID)
+	}
 	_, err := s.db.ExecContext(ctx, `INSERT INTO asset_edges (`+assetEdgeCols+`) VALUES (?,?,?,?,?,?,?)`,
 		edge.ID, edge.EngagementID, edge.FromAssetID, edge.ToAssetID, edge.Kind,
 		edge.EvidenceRef, formatTime(edge.CreatedAt))

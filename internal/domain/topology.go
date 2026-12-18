@@ -357,7 +357,7 @@ func (t Topology) Validate() error {
 		if err := a.Validate(); err != nil {
 			return err
 		}
-		if a.SegmentID != "" && len(segments) > 0 && !segments[a.SegmentID] {
+		if a.SegmentID != "" && !segments[a.SegmentID] {
 			return fmt.Errorf("asset %s references unknown segment %s", a.ID, a.SegmentID)
 		}
 		assets[a.ID] = true

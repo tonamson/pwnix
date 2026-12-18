@@ -69,6 +69,15 @@ func TestEngagementProfileDefaults(t *testing.T) {
 	require.Equal(t, domain.EngagementProfileResearch, got.Profile)
 	require.Equal(t, domain.EnvironmentLab, got.Environment)
 
+	// UpdateEngagement persists a changed valid profile/environment.
+	got.Profile = domain.EngagementProfileAPTInternal
+	got.Environment = domain.EnvironmentLab
+	require.NoError(t, st.UpdateEngagement(ctx, *got))
+	got, err = st.GetEngagement(ctx, e.ID)
+	require.NoError(t, err)
+	require.Equal(t, domain.EngagementProfileAPTInternal, got.Profile)
+	require.Equal(t, domain.EnvironmentLab, got.Environment)
+
 	// Invalid enums are rejected on create and update.
 	bad := domain.Engagement{ID: "eng-bad", Name: "Bad", Status: domain.EngagementDraft, Profile: "bogus", CreatedAt: now, UpdatedAt: now}
 	require.Error(t, st.CreateEngagement(ctx, bad))
@@ -235,6 +244,31 @@ func TestSegmentServiceAndEdgeCRUD(t *testing.T) {
 	_, err = st.GetSegment(ctx, seg.ID)
 	require.ErrorIs(t, err, ErrNotFound)
 	require.ErrorIs(t, st.DeleteSegment(ctx, seg.ID), ErrNotFound)
+}
+
+func TestCreateAssetEdgeEnforcesEngagementOwnership(t *testing.T) {
+	ctx := context.Background()
+	st := newTestStore(t)
+	engA := seedV2Engagement(t, st)
+	engB := seedV2Engagement(t, st)
+	t0 := time.Date(2026, 12, 18, 9, 30, 0, 0, time.UTC)
+
+	// An edge may not reference an asset of another engagement: the asset FKs
+	// alone would let GetTopology(A) surface B's asset IDs.
+	require.NoError(t, st.CreateAsset(ctx, domain.Asset{ID: "a-a", EngagementID: engA, Kind: domain.AssetHost, Name: "a", CreatedAt: t0, UpdatedAt: t0}))
+	require.NoError(t, st.CreateAsset(ctx, domain.Asset{ID: "a-b", EngagementID: engB, Kind: domain.AssetHost, Name: "b", CreatedAt: t0, UpdatedAt: t0}))
+	err := st.CreateAssetEdge(ctx, domain.AssetEdge{ID: "e-cross", EngagementID: engA, FromAssetID: "a-a", ToAssetID: "a-b", Kind: "reachable"})
+	require.Error(t, err)
+	edges, err := st.ListAssetEdgesByEngagement(ctx, engA)
+	require.NoError(t, err)
+	require.Empty(t, edges)
+
+	// Same-engagement edges (including self-edges) are accepted.
+	require.NoError(t, st.CreateAssetEdge(ctx, domain.AssetEdge{ID: "e-same", EngagementID: engA, FromAssetID: "a-a", ToAssetID: "a-a", Kind: "reachable"}))
+	edges, err = st.ListAssetEdgesByEngagement(ctx, engA)
+	require.NoError(t, err)
+	require.Len(t, edges, 1)
+	require.Equal(t, "e-same", edges[0].ID)
 }
 
 func TestGetTopologyAggregate(t *testing.T) {

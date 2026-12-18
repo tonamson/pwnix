@@ -206,4 +206,12 @@ func TestTopologyAggregateValidate(t *testing.T) {
 	bad.ServicesByAsset = map[string][]Service{}
 	bad.Edges = []AssetEdge{}
 	require.Error(t, bad.Validate())
+
+	// A dangling segment reference is rejected even when no segments exist.
+	bad = topo
+	bad.Segments = []Segment{}
+	bad.Assets = []Asset{{ID: "a-4", EngagementID: "eng-1", Kind: AssetHost, Name: "dc04", SegmentID: "missing"}}
+	bad.ServicesByAsset = map[string][]Service{}
+	bad.Edges = []AssetEdge{}
+	require.Error(t, bad.Validate())
 }
