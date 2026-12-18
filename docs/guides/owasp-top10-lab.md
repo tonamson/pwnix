@@ -87,8 +87,9 @@ flowchart TB
     EXP["cmd/rtexport SFT/DPO/RL/raw + manifests<br/>PLANNED T7; rlenv T8 PLANNED"]
   end
 
-  JS & WG & WS -->|"in-scope host 127.0.0.1 ports"| RTD
-  JS & WG & WS -->|"static lab IP from rt-egress"| SBX
+  RTW -->|"in-scope lab probes (host 127.0.0.1 ports / guarded sandbox)"| JS & WG & WS
+  WRK -->|"lab tool intents via RTW/rtguard/L3"| JS & WG & WS
+  SBX -->|"static lab IPs on lab-net from rt-egress"| JS & WG & WS
   RTW --> DIND
   RTW --> GUARD
   RTW --> L3
@@ -401,8 +402,13 @@ spec: `docs/superpowers/specs/2026-12-17-rt-research-training-knowledge-addendum
   attck_techniques[]/training_capture), `chains[]` (id/name/description/steps[]
   với order/stage/role/action/tools/status/evidence/training_capture).
 - Mọi tool ref có `status` chỉ `existing` hoặc `planned`; planned tool phải
-  trỏ tới `docs/superpowers/plans/*.md`. Test `Validate()` reject category ID
-  ngoài A01–A10, duplicate, thiếu app/field, status lạ, chain step order sai.
+  trỏ tới `docs/superpowers/plans/*.md`, existing tool trỏ vào `internal/`.
+  `ValidateMap`/`Validate` reject category ID ngoài A01–A10, duplicate, thiếu
+  `version`/`generated`/`scope`/`note` hoặc app/field, status lạ, chain step
+  order sai, và image không pin `@sha256:<64 hex>` (kể cả image có prefix
+  `docker.io/`). Việc kiểm tra path tồn tại thật do test
+  `TestToolSourcesExistInRepo` thực hiện: `os.Stat` mọi `Source` (existing và
+  planned) relative repo root.
 
 ### CLI `cmd/rtlabmap` (EXISTING)
 
@@ -429,8 +435,18 @@ docker compose run --rm gotool go run ./cmd/rtlabmap --chain scope_approval_nega
   `--json`, `-h/--help`. Category không phân biệt hoa/thường (`a03` → `A03`).
 - Exit code: `0` thành công; `2` cho args không hợp lệ/unknown
   category/app/chain/flag/conflicting query (error ra stderr, stdout sạch);
-  không network, không secret.
-- Test: `go test ./internal/owasplab ./cmd/rtlabmap` (chạy trong gotool Docker).
+  không network, không secret. **Lưu ý `go run`:** wrapper của Go đổi mọi
+  non-zero exit của chương trình thành shell rc `1` (in thêm
+  `exit status 2`); rc `2` chính xác chỉ quan sát được với binary đã build
+  hoặc subprocess test. Ví dụ build trong gotool rồi chạy:
+
+  ```bash
+  docker compose run --rm gotool sh -c 'go build -o /tmp/rtlabmap ./cmd/rtlabmap && { /tmp/rtlabmap category A11 >/dev/null; echo rc=$?; }'
+  # in ra: rc=2
+  ```
+- Test: `go test ./internal/owasplab ./cmd/rtlabmap` (chạy trong gotool Docker);
+  `TestCLIProcessExitCodes` chạy subprocess helper để assert đúng exit code 2
+  cho parse/lookup errors.
 - **Go API:** `Categories()`, `FindCategory(id)`, `FindApp(name)`, `Chains()`, `FindChain(id)`, `Validate()`, `Parse(data)`, `Data()`, `Get()`, `Apps()`. Go cấm cùng lúc type `Category` và hàm `Category` trong cùng package, nên lookup dùng tiền tố `Find` còn type giữ tên `Category`/`App`/`Chain`/`ToolRef`.
 - **Future internal tool hook:** hiện agents/operator query qua shell/CLI hoặc
   đọc JSON; nếu muốn LLM worker gọi trực tiếp, có thể đăng ký internal tool
@@ -460,8 +476,10 @@ export COMPOSE_PROJECT_NAME=rt-research
 `scripts/owasp-lab.sh` giữ `COMPOSE_PROJECT_NAME` default `rt-research`, chỉ
 gọi `docker compose --profile lab-owasp10` với explicit services
 `lab lab-webgoat lab-wrongsecrets`, không bao giờ chạy global
-`docker compose down`. `smoke` không thay đổi gì; nếu container chưa chạy sẽ
-fail rõ với hướng dẫn chạy `up`.
+`docker compose down`. `down` kiểm tra lại bằng `compose ps -a -q` sau khi
+stop/rm: nếu stop/rm lỗi hoặc còn container lab thì in cảnh báo và exit
+non-zero (không silently swallow lỗi). `smoke` không thay đổi gì; nếu container
+chưa chạy sẽ fail rõ với hướng dẫn chạy `up`.
 
 ### Compose config checks
 
@@ -522,13 +540,22 @@ export RT_OWASP_WRONGSECRETS_HOST_PORT=13102
 docker ps -a --format '{{.Names}}' | grep -E '^rt-research-(lab|lab-webgoat|lab-wrongsecrets)' || echo 'no lab containers'
 # Kiểm tra không còn container lab của project test (nếu dùng project name riêng)
 docker ps -a --format '{{.Names}}' | grep 'owasp-lab' || true
+# Nếu dùng project name riêng cho test cô lập (không có dind attach), sau khi
+# down có thể xóa network còn sót của project test đó:
+docker network rm rt-research-owasp-lab-test_lab-net
+# Kiểm tra: docker network ls | grep owasp-lab-test
 ```
 
 - **Không** chạy `docker compose down -v` toàn cục khi còn stack: lệnh đó có
   thể xóa `rt-data`/`dind-data`/volume của stack khác (mất dữ liệu). Script
   `owasp-lab.sh down` chỉ stop/rm 3 container lab; 3 service không khai báo
-  volume riêng nên không có lab volume cần xóa. Network `lab-net` là network
-  dùng chung với `dind` — không xóa thủ công khi `dind`/`rtd`/`rtw` đang chạy.
+  volume riêng nên không có lab volume cần xóa. Network `<project>_lab-net`
+  không bị `down` xóa (vì không chạy global compose down). Với project chính
+  `rt-research`, `lab-net` dùng chung với `dind` — **không** xóa thủ công
+  `rt-research_lab-net` khi `dind`/`rtd`/`rtw` còn chạy. Chỉ xóa
+  `<project>_lab-net` thủ công (ví dụ
+  `docker network rm rt-research-owasp-lab-test_lab-net`) khi đó là project
+  test cô lập không còn container `dind` nào attach.
 - Nếu cần giải phóng disk sau khi test xong, xóa **chỉ** image test đã pull
   (không đụng image/volume của stack khác). Ví dụ với các digest đã pin:
 

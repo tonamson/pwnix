@@ -41,7 +41,8 @@ Usage: ./scripts/owasp-lab.sh <command>
 
 Commands:
   up        Start ONLY lab, lab-webgoat, lab-wrongsecrets and wait healthy
-  down      Stop and remove ONLY those three lab containers (never global down)
+  down      Stop and remove ONLY those three lab containers (never global down;
+            exits non-zero with a warning if removal fails or containers remain)
   status    Show the three lab containers and their health/status
   urls      Print localhost URLs and in-sandbox lab-net URLs
   smoke     Verify running containers and HTTP responses (read-only; no changes)
@@ -103,8 +104,32 @@ cmd_up() {
 cmd_down() {
   need_docker
   echo "[owasp-lab] stopping and removing ONLY ${LAB_SERVICES[*]} (no global compose down)..."
-  compose stop "${LAB_SERVICES[@]}" >/dev/null 2>&1 || true
-  compose rm -f "${LAB_SERVICES[@]}" >/dev/null 2>&1 || true
+  local rc=0 svc id remaining=""
+  if ! compose stop "${LAB_SERVICES[@]}" >/dev/null; then
+    echo "[owasp-lab] WARNING: compose stop failed for lab services" >&2
+    rc=1
+  fi
+  if ! compose rm -f "${LAB_SERVICES[@]}" >/dev/null; then
+    echo "[owasp-lab] WARNING: compose rm failed for lab services" >&2
+    rc=1
+  fi
+  for svc in "${LAB_SERVICES[@]}"; do
+    if ! id="$(compose ps -a -q "$svc" 2>/dev/null)"; then
+      echo "[owasp-lab] FAIL: could not verify removal of ${svc} (compose ps -a -q failed)" >&2
+      exit 1
+    fi
+    if [ -n "$id" ]; then
+      remaining="${remaining} ${svc}"
+    fi
+  done
+  if [ -n "$remaining" ]; then
+    echo "[owasp-lab] FAIL: lab container(s) still present after down:${remaining}; no global compose down was run and other services/networks/volumes were untouched" >&2
+    exit 1
+  fi
+  if [ "$rc" -ne 0 ]; then
+    echo "[owasp-lab] FAIL: lab stop/rm reported errors; verify with ./scripts/owasp-lab.sh status" >&2
+    exit 1
+  fi
   echo "[owasp-lab] lab containers removed; other services/networks/volumes untouched"
 }
 

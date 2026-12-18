@@ -3,11 +3,55 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
 	"strings"
 	"testing"
 
 	"rtresearch/internal/owasplab"
 )
+
+const cliHelperArgsEnv = "RTLABMAP_CLI_HELPER_ARGS"
+
+// TestCLIHelperProcess is not a regular test: when cliHelperArgsEnv holds a
+// JSON args array it runs the CLI and exits with its exact status so the parent
+// test can observe process exit code 2 without `go run` wrapping failures as 1.
+func TestCLIHelperProcess(t *testing.T) {
+	raw, ok := os.LookupEnv(cliHelperArgsEnv)
+	if !ok {
+		return
+	}
+	var args []string
+	if err := json.Unmarshal([]byte(raw), &args); err != nil {
+		fmt.Fprintf(os.Stderr, "decode helper args: %v\n", err)
+		os.Exit(1)
+	}
+	os.Exit(run(args, os.Stdout, os.Stderr))
+}
+
+func runCLIProcess(t *testing.T, args ...string) (int, string, string) {
+	t.Helper()
+	raw, err := json.Marshal(args)
+	if err != nil {
+		t.Fatalf("marshal args %v: %v", args, err)
+	}
+	cmd := exec.Command(os.Args[0], "-test.run=^TestCLIHelperProcess$")
+	cmd.Env = append(os.Environ(), cliHelperArgsEnv+"="+string(raw))
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	err = cmd.Run()
+	code := 0
+	if err != nil {
+		exitErr, ok := err.(*exec.ExitError)
+		if !ok {
+			t.Fatalf("run helper for args %v: %v", args, err)
+		}
+		code = exitErr.ExitCode()
+	}
+	return code, stdout.String(), stderr.String()
+}
 
 func runCLI(args ...string) (int, string, string) {
 	var stdout, stderr bytes.Buffer
@@ -109,6 +153,45 @@ func TestAppAndChainQueries(t *testing.T) {
 	}
 	if ch.ID != "scope_approval_negative_tests" || len(ch.Steps) == 0 {
 		t.Fatalf("unexpected chain: %+v", ch)
+	}
+}
+
+func TestCLIProcessExitCodes(t *testing.T) {
+	bad := [][]string{
+		{},
+		{"--json"},
+		{"bogus"},
+		{"category"},
+		{"category", "A03", "extra"},
+		{"category", "A11"},
+		{"app"},
+		{"app", "nope"},
+		{"chain", "nope"},
+		{"--category"},
+		{"--category", "A03", "--list"},
+		{"--category", "A11"},
+		{"list", "--app", "webgoat"},
+		{"--unknown"},
+		{"help", "extra"},
+		{"--category="},
+	}
+	for _, args := range bad {
+		code, out, errOut := runCLIProcess(t, args...)
+		if code != 2 {
+			t.Errorf("args %v process exit = %d, want 2 (stderr=%q)", args, code, errOut)
+		}
+		if errOut == "" {
+			t.Errorf("args %v produced no stderr error", args)
+		}
+		if out != "" {
+			t.Errorf("args %v wrote to stdout on error: %q", args, out)
+		}
+	}
+	for _, args := range [][]string{{"list"}, {"--list", "--json"}, {"category", "a03"}, {"app", "webgoat"}, {"help"}} {
+		code, _, errOut := runCLIProcess(t, args...)
+		if code != 0 {
+			t.Errorf("args %v process exit = %d, want 0 (stderr=%q)", args, code, errOut)
+		}
 	}
 }
 

@@ -253,10 +253,14 @@ func Parse(raw []byte) (Map, error) {
 
 // ValidateMap rejects malformed or incomplete lab maps: unknown category IDs,
 // duplicates, non A01-A10 entries, missing apps/fields, invalid tool statuses
-// or unverifiable planned sources.
+// or malformed planned/internal source paths (repo existence is checked by
+// TestToolSourcesExistInRepo because ValidateMap has no filesystem context).
 func ValidateMap(m Map) error {
 	if strings.TrimSpace(m.Version) == "" {
 		return errors.New("map version is required")
+	}
+	if strings.TrimSpace(m.Generated) == "" {
+		return errors.New("map generated date is required")
 	}
 	if strings.TrimSpace(m.Scope) == "" || strings.TrimSpace(m.Note) == "" {
 		return errors.New("map scope and note are required")
@@ -338,7 +342,7 @@ func validateApp(a App) error {
 	if a.Profile != ProfileName {
 		return fmt.Errorf("app %q profile must be %q", a.Name, ProfileName)
 	}
-	if !strings.HasPrefix(a.Image, "docker.io/") && !imageDigestPat.MatchString(a.Image) {
+	if !imageDigestPat.MatchString(a.Image) {
 		return fmt.Errorf("app %q image must be pinned by @sha256 digest", a.Name)
 	}
 	if !strings.HasPrefix(a.InternalURL, "http://") || !strings.HasPrefix(a.LocalhostURL, "http://127.0.0.1:") {

@@ -2,9 +2,11 @@ package owasplab
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -222,9 +224,17 @@ func TestValidateMapRejectsBadMaps(t *testing.T) {
 		{"bad capture mode", func(m *Map) { m.Top10[0].TrainingCapture.Mode = "metadata" }},
 		{"missing capture signals", func(m *Map) { m.Top10[0].TrainingCapture.Signals = nil }},
 		{"missing capture redaction", func(m *Map) { m.Top10[0].TrainingCapture.Redaction = "" }},
+		{"missing generated date", func(m *Map) { m.Generated = "" }},
+		{"whitespace generated date", func(m *Map) { m.Generated = "   " }},
 		{"no apps", func(m *Map) { m.Apps = nil }},
 		{"app missing field", func(m *Map) { m.Apps[0].LicenseNote = "" }},
 		{"app not digest pinned", func(m *Map) { m.Apps[0].Image = "juice-shop:latest" }},
+		{"app docker.io tag not digest pinned", func(m *Map) { m.Apps[0].Image = "docker.io/evil/unpinned:latest" }},
+		{"app docker.io no tag not digest pinned", func(m *Map) { m.Apps[0].Image = "docker.io/evil/unpinned" }},
+		{"app digest truncated", func(m *Map) { m.Apps[0].Image = "webgoat/webgoat@sha256:abcd" }},
+		{"app digest wrong algorithm", func(m *Map) {
+			m.Apps[0].Image = "webgoat/webgoat@sha512:" + strings.Repeat("a", 128)
+		}},
 		{"app public bind", func(m *Map) { m.Apps[0].LocalhostURL = "http://0.0.0.0:3000" }},
 		{"app wrong profile", func(m *Map) { m.Apps[0].Profile = "lab" }},
 		{"app missing default accounts", func(m *Map) { m.Apps[0].DefaultAccounts = nil }},
@@ -247,6 +257,77 @@ func TestValidateMapRejectsBadMaps(t *testing.T) {
 				t.Fatalf("ValidateMap accepted invalid map mutation %q", tc.name)
 			}
 		})
+	}
+}
+
+func TestValidateMapAcceptsPinnedDockerIOImage(t *testing.T) {
+	m := Get()
+	m.Apps[0].Image = "docker.io/library/nginx@sha256:" + strings.Repeat("0", 64)
+	if err := ValidateMap(m); err != nil {
+		t.Fatalf("ValidateMap rejected digest-pinned docker.io image: %v", err)
+	}
+}
+
+func repoRootForTest(t *testing.T) string {
+	t.Helper()
+	search := func(start string) string {
+		dir, err := filepath.Abs(start)
+		if err != nil {
+			return ""
+		}
+		for {
+			if info, err := os.Stat(filepath.Join(dir, "go.mod")); err == nil && info.Mode().IsRegular() {
+				return dir
+			}
+			parent := filepath.Dir(dir)
+			if parent == dir {
+				return ""
+			}
+			dir = parent
+		}
+	}
+	if wd, err := os.Getwd(); err == nil {
+		if root := search(wd); root != "" {
+			return root
+		}
+	}
+	if _, file, _, ok := runtime.Caller(0); ok {
+		if root := search(filepath.Dir(file)); root != "" {
+			return root
+		}
+	}
+	t.Fatal("could not locate repo root from test working directory or source path")
+	return ""
+}
+
+func missingToolSources(root string, cats []Category) []string {
+	var missing []string
+	for _, c := range cats {
+		tools := append(append([]ToolRef{}, c.ExistingTools...), c.PlannedTools...)
+		for _, tr := range tools {
+			p := filepath.Join(root, filepath.FromSlash(tr.Source))
+			info, err := os.Stat(p)
+			if err != nil {
+				missing = append(missing, fmt.Sprintf("%s tool %q source %q: %v", c.ID, tr.Name, tr.Source, err))
+				continue
+			}
+			if !info.Mode().IsRegular() {
+				missing = append(missing, fmt.Sprintf("%s tool %q source %q is not a regular file", c.ID, tr.Name, tr.Source))
+			}
+		}
+	}
+	return missing
+}
+
+func TestToolSourcesExistInRepo(t *testing.T) {
+	root := repoRootForTest(t)
+	if missing := missingToolSources(root, Categories()); len(missing) > 0 {
+		t.Fatalf("tool sources missing relative to repo root %s:\n%s", root, strings.Join(missing, "\n"))
+	}
+	mutated := Get()
+	mutated.Top10[0].PlannedTools[0].Source = "docs/superpowers/plans/2099-01-01-nonexistent-plan.md"
+	if missing := missingToolSources(root, mutated.Top10); len(missing) == 0 {
+		t.Error("source existence check accepted a well-formed nonexistent plan path")
 	}
 }
 
