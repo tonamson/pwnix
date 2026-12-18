@@ -118,7 +118,21 @@ func eventHash(prevHash, kind, actorType, actorID, nodeID, payloadJSON, ts strin
 	return hex.EncodeToString(sum[:])
 }
 
-func (s *Store) AppendEvent(ctx context.Context, ev domain.Event) (domain.Event, error) {
+func readLastEventHash(ctx context.Context, conn *sql.Conn) (string, error) {
+	var prevHash string
+	err := conn.QueryRowContext(ctx, `SELECT hash FROM events ORDER BY seq DESC LIMIT 1`).Scan(&prevHash)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("append event: read last hash: %w", err)
+	}
+	return prevHash, nil
+}
+
+// insertEventTx inserts one event into an active transaction continuing the
+// hash chain from prevHash. It returns the event populated with seq/hash/ts.
+func insertEventTx(ctx context.Context, conn *sql.Conn, ev domain.Event, prevHash string) (domain.Event, error) {
 	if ev.PayloadJSON == "" {
 		ev.PayloadJSON = "{}"
 	}
@@ -134,6 +148,24 @@ func (s *Store) AppendEvent(ctx context.Context, ev domain.Event) (domain.Event,
 		runID = *ev.RunID
 	}
 
+	ev.PrevHash = prevHash
+	ev.Hash = eventHash(prevHash, ev.Kind, ev.ActorType, ev.ActorID, ev.NodeID, ev.PayloadJSON, tsStr)
+	ev.Ts = ts
+
+	res, err := conn.ExecContext(ctx, `INSERT INTO events (run_id, ts, kind, actor_type, actor_id, node_id, payload_json, prev_hash, hash) VALUES (?,?,?,?,?,?,?,?,?)`,
+		runID, tsStr, ev.Kind, ev.ActorType, ev.ActorID, ev.NodeID, ev.PayloadJSON, ev.PrevHash, ev.Hash)
+	if err != nil {
+		return domain.Event{}, fmt.Errorf("append event: insert: %w", err)
+	}
+	seq, err := res.LastInsertId()
+	if err != nil {
+		return domain.Event{}, fmt.Errorf("append event: last insert id: %w", err)
+	}
+	ev.Seq = seq
+	return ev, nil
+}
+
+func (s *Store) AppendEvent(ctx context.Context, ev domain.Event) (domain.Event, error) {
 	s.eventMu.Lock()
 	defer s.eventMu.Unlock()
 
@@ -153,33 +185,19 @@ func (s *Store) AppendEvent(ctx context.Context, ev domain.Event) (domain.Event,
 		}
 	}()
 
-	var prevHash string
-	err = conn.QueryRowContext(ctx, `SELECT hash FROM events ORDER BY seq DESC LIMIT 1`).Scan(&prevHash)
-	if errors.Is(err, sql.ErrNoRows) {
-		prevHash = ""
-	} else if err != nil {
-		return domain.Event{}, fmt.Errorf("append event: read last hash: %w", err)
-	}
-
-	ev.PrevHash = prevHash
-	ev.Hash = eventHash(prevHash, ev.Kind, ev.ActorType, ev.ActorID, ev.NodeID, ev.PayloadJSON, tsStr)
-	ev.Ts = ts
-
-	res, err := conn.ExecContext(ctx, `INSERT INTO events (run_id, ts, kind, actor_type, actor_id, node_id, payload_json, prev_hash, hash) VALUES (?,?,?,?,?,?,?,?,?)`,
-		runID, tsStr, ev.Kind, ev.ActorType, ev.ActorID, ev.NodeID, ev.PayloadJSON, ev.PrevHash, ev.Hash)
+	prevHash, err := readLastEventHash(ctx, conn)
 	if err != nil {
-		return domain.Event{}, fmt.Errorf("append event: insert: %w", err)
+		return domain.Event{}, err
 	}
-	seq, err := res.LastInsertId()
+	appended, err := insertEventTx(ctx, conn, ev, prevHash)
 	if err != nil {
-		return domain.Event{}, fmt.Errorf("append event: last insert id: %w", err)
+		return domain.Event{}, err
 	}
 	if _, err := conn.ExecContext(ctx, `COMMIT`); err != nil {
 		return domain.Event{}, fmt.Errorf("append event: commit: %w", err)
 	}
 	committed = true
-	ev.Seq = seq
-	return ev, nil
+	return appended, nil
 }
 
 func scanEvent(sc interface{ Scan(...any) error }) (domain.Event, error) {

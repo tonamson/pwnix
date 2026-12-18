@@ -4,6 +4,7 @@
 package dind
 
 import (
+	"archive/tar"
 	"bufio"
 	"bytes"
 	"context"
@@ -18,6 +19,7 @@ import (
 	"os"
 	"path"
 	"strings"
+	"time"
 )
 
 const (
@@ -28,6 +30,8 @@ const (
 	maxErrorBody         = 4096
 	// DefaultLogLimitBytes bounds ContainerLogs output by default.
 	DefaultLogLimitBytes int64 = 1 << 20
+	// MaxCopyArchiveBytes bounds CopyFromContainer tar streams.
+	MaxCopyArchiveBytes int64 = 8 << 20
 )
 
 var (
@@ -330,33 +334,138 @@ func consumeJSONStream(r io.Reader) error {
 	}
 }
 
+// NetworkIPAMConfig is one parsed Docker IPAM subnet/gateway entry.
+type NetworkIPAMConfig struct {
+	Subnet  string
+	Gateway string
+}
+
+// NetworkInfo summarizes a Docker network list/inspect response including
+// labels and IPAM subnets/gateways.
+type NetworkInfo struct {
+	ID       string
+	Name     string
+	Driver   string
+	Internal bool
+	Labels   map[string]string
+	IPAM     []NetworkIPAMConfig
+	Subnets  []string
+	Gateways []string
+}
+
+type networkIPAMConf struct {
+	Subnet  string `json:"Subnet,omitempty"`
+	Gateway string `json:"Gateway,omitempty"`
+}
+
+type networkResponse struct {
+	ID       string            `json:"Id"`
+	Name     string            `json:"Name"`
+	Driver   string            `json:"Driver"`
+	Internal bool              `json:"Internal"`
+	Labels   map[string]string `json:"Labels"`
+	IPAM     struct {
+		Config []networkIPAMConf `json:"Config"`
+	} `json:"IPAM"`
+}
+
+func (r networkResponse) info() NetworkInfo {
+	out := NetworkInfo{
+		ID:       r.ID,
+		Name:     r.Name,
+		Driver:   r.Driver,
+		Internal: r.Internal,
+		Labels:   r.Labels,
+	}
+	if out.Labels == nil {
+		out.Labels = map[string]string{}
+	}
+	for _, conf := range r.IPAM.Config {
+		if strings.TrimSpace(conf.Subnet) != "" {
+			out.Subnets = append(out.Subnets, conf.Subnet)
+		}
+		if strings.TrimSpace(conf.Gateway) != "" {
+			out.Gateways = append(out.Gateways, conf.Gateway)
+		}
+		if strings.TrimSpace(conf.Subnet) != "" || strings.TrimSpace(conf.Gateway) != "" {
+			out.IPAM = append(out.IPAM, NetworkIPAMConfig{Subnet: conf.Subnet, Gateway: conf.Gateway})
+		}
+	}
+	return out
+}
+
 // NetworkInspect reports whether the named Docker network exists.
 func (c *Client) NetworkInspect(ctx context.Context, name string) (bool, error) {
 	if strings.TrimSpace(name) == "" {
 		return false, errors.New("dind: network name is required")
 	}
+	_, exists, err := c.NetworkInspectInfo(ctx, name)
+	return exists, err
+}
+
+// NetworkInspectInfo returns the named network's labels and IPAM details.
+// found is false when Docker reports 404.
+func (c *Client) NetworkInspectInfo(ctx context.Context, name string) (NetworkInfo, bool, error) {
+	if strings.TrimSpace(name) == "" {
+		return NetworkInfo{}, false, errors.New("dind: network name is required")
+	}
 	path := "/networks/" + url.PathEscape(name)
 	resp, err := c.doRequest(ctx, http.MethodGet, path, nil, nil, "")
 	if err != nil {
-		return false, err
+		return NetworkInfo{}, false, err
 	}
 	defer resp.Body.Close()
 	switch resp.StatusCode {
 	case http.StatusOK:
-		drain(resp.Body)
-		return true, nil
+		var out networkResponse
+		if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+			return NetworkInfo{}, false, fmt.Errorf("dind: decode network inspect response: %w", err)
+		}
+		return out.info(), true, nil
 	case http.StatusNotFound:
 		drain(resp.Body)
-		return false, nil
+		return NetworkInfo{}, false, nil
 	default:
-		return false, apiError(resp)
+		return NetworkInfo{}, false, apiError(resp)
 	}
+}
+
+// NetworkInspectDetails is an alias for NetworkInspectInfo.
+func (c *Client) NetworkInspectDetails(ctx context.Context, name string) (NetworkInfo, bool, error) {
+	return c.NetworkInspectInfo(ctx, name)
+}
+
+// NetworkInspectFull is an alias for NetworkInspectInfo.
+func (c *Client) NetworkInspectFull(ctx context.Context, name string) (NetworkInfo, bool, error) {
+	return c.NetworkInspectInfo(ctx, name)
+}
+
+// NetworkList returns all Docker networks with labels and IPAM details.
+func (c *Client) NetworkList(ctx context.Context) ([]NetworkInfo, error) {
+	resp, err := c.doRequest(ctx, http.MethodGet, "/networks", nil, nil, "")
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if !isSuccess(resp.StatusCode) {
+		return nil, apiError(resp)
+	}
+	var raw []networkResponse
+	if err := json.NewDecoder(resp.Body).Decode(&raw); err != nil {
+		return nil, fmt.Errorf("dind: decode network list response: %w", err)
+	}
+	out := make([]NetworkInfo, 0, len(raw))
+	for _, network := range raw {
+		out = append(out, network.info())
+	}
+	return out, nil
 }
 
 type networkCreateRequest struct {
 	Name     string            `json:"Name"`
 	Driver   string            `json:"Driver"`
 	Internal bool              `json:"Internal"`
+	Options  map[string]string `json:"Options,omitempty"`
 	Labels   map[string]string `json:"Labels,omitempty"`
 	IPAM     *networkIPAM      `json:"IPAM,omitempty"`
 }
@@ -366,27 +475,37 @@ type networkIPAM struct {
 	Config []networkIPAMConf `json:"Config,omitempty"`
 }
 
-type networkIPAMConf struct {
-	Subnet string `json:"Subnet"`
+// NetworkCreateOptions configures NetworkCreateWithOptions.
+type NetworkCreateOptions struct {
+	Name     string
+	Driver   string
+	Internal bool
+	Subnet   string
+	Gateway  string
+	Options  map[string]string
+	Labels   map[string]string
 }
 
-// NetworkCreate creates a bridge network and returns its ID. When subnet is
-// non-empty an IPAM config with that subnet is attached.
-func (c *Client) NetworkCreate(ctx context.Context, name string, internal bool, subnet string, labels map[string]string) (string, error) {
-	if strings.TrimSpace(name) == "" {
+// NetworkCreateWithOptions creates a network with explicit driver, IPAM
+// subnet/gateway, bridge options and labels. It returns the network ID.
+func (c *Client) NetworkCreateWithOptions(ctx context.Context, opts NetworkCreateOptions) (string, error) {
+	if strings.TrimSpace(opts.Name) == "" {
 		return "", errors.New("dind: network name is required")
 	}
-	payload := networkCreateRequest{
-		Name:     name,
-		Driver:   "bridge",
-		Internal: internal,
-		Labels:   labels,
+	driver := strings.TrimSpace(opts.Driver)
+	if driver == "" {
+		driver = "bridge"
 	}
-	if strings.TrimSpace(subnet) != "" {
-		payload.IPAM = &networkIPAM{
-			Driver: "default",
-			Config: []networkIPAMConf{{Subnet: subnet}},
-		}
+	payload := networkCreateRequest{
+		Name:     opts.Name,
+		Driver:   driver,
+		Internal: opts.Internal,
+		Options:  opts.Options,
+		Labels:   opts.Labels,
+	}
+	if strings.TrimSpace(opts.Subnet) != "" || strings.TrimSpace(opts.Gateway) != "" {
+		conf := networkIPAMConf{Subnet: opts.Subnet, Gateway: opts.Gateway}
+		payload.IPAM = &networkIPAM{Driver: "default", Config: []networkIPAMConf{conf}}
 	}
 	body, err := json.Marshal(payload)
 	if err != nil {
@@ -410,6 +529,18 @@ func (c *Client) NetworkCreate(ctx context.Context, name string, internal bool, 
 		return "", errors.New("dind: network create response missing Id")
 	}
 	return out.ID, nil
+}
+
+// NetworkCreate creates a bridge network and returns its ID. When subnet is
+// non-empty an IPAM config with that subnet is attached.
+func (c *Client) NetworkCreate(ctx context.Context, name string, internal bool, subnet string, labels map[string]string) (string, error) {
+	return c.NetworkCreateWithOptions(ctx, NetworkCreateOptions{
+		Name:     name,
+		Driver:   "bridge",
+		Internal: internal,
+		Subnet:   subnet,
+		Labels:   labels,
+	})
 }
 
 // NetworkRemove removes a Docker network.
@@ -436,21 +567,36 @@ type networkConnectRequest struct {
 }
 
 type networkEndpointConfig struct {
-	Aliases []string `json:"Aliases,omitempty"`
+	Aliases    []string            `json:"Aliases,omitempty"`
+	IPAMConfig *endpointIPAMConfig `json:"IPAMConfig,omitempty"`
 }
 
-// NetworkConnect connects a container to a Docker network, optionally with
-// network aliases.
-func (c *Client) NetworkConnect(ctx context.Context, network, containerID string, aliases []string) error {
+// EndpointConfig configures a container endpoint when connecting it to a
+// network (aliases and optional static IPv4 address).
+type EndpointConfig struct {
+	Aliases     []string
+	IPv4Address string
+}
+
+// NetworkConnectWithConfig connects a container to a Docker network using the
+// supplied endpoint aliases and optional static IPv4 address.
+func (c *Client) NetworkConnectWithConfig(ctx context.Context, network, containerID string, cfg EndpointConfig) error {
 	if strings.TrimSpace(network) == "" {
 		return errors.New("dind: network name is required")
 	}
 	if strings.TrimSpace(containerID) == "" {
 		return errors.New("dind: container id is required")
 	}
+	if strings.TrimSpace(cfg.IPv4Address) != "" && net.ParseIP(cfg.IPv4Address) == nil {
+		return fmt.Errorf("dind: invalid endpoint IPv4 address %q", cfg.IPv4Address)
+	}
 	payload := networkConnectRequest{Container: containerID}
-	if len(aliases) > 0 {
-		payload.EndpointConfig = &networkEndpointConfig{Aliases: aliases}
+	if len(cfg.Aliases) > 0 || strings.TrimSpace(cfg.IPv4Address) != "" {
+		ep := &networkEndpointConfig{Aliases: append([]string(nil), cfg.Aliases...)}
+		if strings.TrimSpace(cfg.IPv4Address) != "" {
+			ep.IPAMConfig = &endpointIPAMConfig{IPv4Address: cfg.IPv4Address}
+		}
+		payload.EndpointConfig = ep
 	}
 	body, err := json.Marshal(payload)
 	if err != nil {
@@ -467,6 +613,12 @@ func (c *Client) NetworkConnect(ctx context.Context, network, containerID string
 	}
 	drain(resp.Body)
 	return nil
+}
+
+// NetworkConnect connects a container to a Docker network, optionally with
+// network aliases.
+func (c *Client) NetworkConnect(ctx context.Context, network, containerID string, aliases []string) error {
+	return c.NetworkConnectWithConfig(ctx, network, containerID, EndpointConfig{Aliases: aliases})
 }
 
 // PortBinding publishes a container port onto the Docker host interface.
@@ -508,8 +660,12 @@ type ContainerSpec struct {
 	Memory          int64
 	PidsLimit       *int64
 	NanoCPUs        int64
+	CapAdd          []string
 	CapDrop         []string
 	SecurityOpt     []string
+	DNS             []string
+	Sysctls         map[string]string
+	NetworkGateway  string
 	NetworkMode     string
 	PortBindings    map[string][]PortBinding
 	AutoRemove      bool
@@ -535,8 +691,11 @@ type hostConfig struct {
 	Memory         int64                    `json:"Memory,omitempty"`
 	PidsLimit      *int64                   `json:"PidsLimit,omitempty"`
 	NanoCpus       int64                    `json:"NanoCpus,omitempty"`
+	CapAdd         []string                 `json:"CapAdd,omitempty"`
 	CapDrop        []string                 `json:"CapDrop,omitempty"`
 	SecurityOpt    []string                 `json:"SecurityOpt,omitempty"`
+	DNS            []string                 `json:"Dns,omitempty"`
+	Sysctls        map[string]string        `json:"Sysctls,omitempty"`
 	NetworkMode    string                   `json:"NetworkMode,omitempty"`
 	PortBindings   map[string][]portBinding `json:"PortBindings,omitempty"`
 	AutoRemove     bool                     `json:"AutoRemove"`
@@ -547,6 +706,7 @@ type networkingConfig struct {
 }
 
 type endpointSettings struct {
+	Gateway    string              `json:"Gateway,omitempty"`
 	IPAMConfig *endpointIPAMConfig `json:"IPAMConfig,omitempty"`
 }
 
@@ -583,6 +743,14 @@ func validateContainerSpec(spec ContainerSpec) error {
 			return fmt.Errorf("dind: invalid network static IP %q", spec.NetworkStaticIP)
 		}
 	}
+	if strings.TrimSpace(spec.NetworkGateway) != "" {
+		if strings.TrimSpace(spec.NetworkMode) == "" {
+			return errors.New("dind: network gateway requires a network mode")
+		}
+		if net.ParseIP(spec.NetworkGateway) == nil {
+			return fmt.Errorf("dind: invalid network gateway %q", spec.NetworkGateway)
+		}
+	}
 	return nil
 }
 
@@ -600,8 +768,11 @@ func containerCreatePayload(spec ContainerSpec) containerCreateRequest {
 			Tmpfs:          spec.Tmpfs,
 			Memory:         spec.Memory,
 			NanoCpus:       spec.NanoCPUs,
+			CapAdd:         spec.CapAdd,
 			CapDrop:        spec.CapDrop,
 			SecurityOpt:    spec.SecurityOpt,
+			DNS:            spec.DNS,
+			Sysctls:        spec.Sysctls,
 			NetworkMode:    spec.NetworkMode,
 			AutoRemove:     spec.AutoRemove,
 		},
@@ -619,12 +790,14 @@ func containerCreatePayload(spec ContainerSpec) containerCreateRequest {
 		}
 		payload.HostConfig.LogConfig = &lc
 	}
-	if spec.NetworkStaticIP != "" {
+	if spec.NetworkStaticIP != "" || spec.NetworkGateway != "" {
+		endpoint := endpointSettings{Gateway: spec.NetworkGateway}
+		if spec.NetworkStaticIP != "" {
+			endpoint.IPAMConfig = &endpointIPAMConfig{IPv4Address: spec.NetworkStaticIP}
+		}
 		payload.NetworkingConfig = &networkingConfig{
 			EndpointsConfig: map[string]endpointSettings{
-				spec.NetworkMode: {
-					IPAMConfig: &endpointIPAMConfig{IPv4Address: spec.NetworkStaticIP},
-				},
+				spec.NetworkMode: endpoint,
 			},
 		}
 	}
@@ -969,4 +1142,80 @@ func (c *Client) ContainerPutArchive(ctx context.Context, id, path string, tarBy
 	}
 	drain(resp.Body)
 	return nil
+}
+
+// CopyFromContainer fetches a tar archive stream for path inside container id.
+// The stream is bounded to MaxCopyArchiveBytes (8 MiB); larger archives fail
+// closed instead of being buffered indefinitely.
+func (c *Client) CopyFromContainer(ctx context.Context, id, archivePath string) ([]byte, error) {
+	if strings.TrimSpace(archivePath) == "" {
+		return nil, errors.New("dind: archive path is required")
+	}
+	endpointPath, err := containerPath(id, "/archive")
+	if err != nil {
+		return nil, err
+	}
+	query := url.Values{"path": {archivePath}}
+	resp, err := c.doRequest(ctx, http.MethodGet, endpointPath, query, nil, "")
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if !isSuccess(resp.StatusCode) {
+		return nil, apiError(resp)
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, MaxCopyArchiveBytes+1))
+	if err != nil {
+		return nil, fmt.Errorf("dind: read container archive: %w", err)
+	}
+	if int64(len(data)) > MaxCopyArchiveBytes {
+		return nil, fmt.Errorf("dind: container archive exceeds %d bytes", MaxCopyArchiveBytes)
+	}
+	return data, nil
+}
+
+// TarFile describes one regular file entry for BuildTarArchive.
+type TarFile struct {
+	Name string
+	Data []byte
+	Mode int64
+	UID  int
+	GID  int
+}
+
+// BuildTarArchive builds a deterministic tar archive of regular files with
+// explicit mode/uid/gid metadata (used for read-only 0444 and credential 0400
+// uploads). Names must be clean relative paths without traversal or NUL bytes.
+func BuildTarArchive(files []TarFile) ([]byte, error) {
+	var buf bytes.Buffer
+	tw := tar.NewWriter(&buf)
+	for _, f := range files {
+		if f.Name == "" || strings.ContainsRune(f.Name, '\x00') || strings.HasPrefix(f.Name, "/") ||
+			strings.Contains(f.Name, "\\") || strings.Contains(f.Name, "..") || path.Clean(f.Name) != f.Name {
+			return nil, fmt.Errorf("dind: invalid tar file name %q", f.Name)
+		}
+		mode := f.Mode
+		if mode == 0 {
+			mode = 0o644
+		}
+		hdr := &tar.Header{
+			Name:     f.Name,
+			Mode:     mode,
+			Size:     int64(len(f.Data)),
+			Typeflag: tar.TypeReg,
+			Uid:      f.UID,
+			Gid:      f.GID,
+			ModTime:  time.Unix(0, 0).UTC(),
+		}
+		if err := tw.WriteHeader(hdr); err != nil {
+			return nil, fmt.Errorf("dind: write tar header %q: %w", f.Name, err)
+		}
+		if _, err := tw.Write(f.Data); err != nil {
+			return nil, fmt.Errorf("dind: write tar content %q: %w", f.Name, err)
+		}
+	}
+	if err := tw.Close(); err != nil {
+		return nil, fmt.Errorf("dind: close tar: %w", err)
+	}
+	return buf.Bytes(), nil
 }

@@ -48,8 +48,9 @@ type fakeArchiveCall struct {
 }
 
 type fakeConnectCall struct {
-	Container string
-	Aliases   []string
+	Container   string
+	Aliases     []string
+	IPv4Address string
 }
 
 type fakeBuildCall struct {
@@ -87,6 +88,7 @@ type fakeContainerView struct {
 }
 
 type fakeNetwork struct {
+	ID         string
 	Name       string
 	CreateBody []byte
 	Connected  []fakeConnectCall
@@ -115,10 +117,11 @@ type fakeEngine struct {
 	pullStreamError  string
 	dropBuiltTag     string
 
-	waitBlock  bool
-	exitCode   int
-	logsBody   []byte
-	waitSignal chan struct{}
+	waitBlock     bool
+	exitCode      int
+	logsBody      []byte
+	copiedArchive []byte
+	waitSignal    chan struct{}
 }
 
 func newFakeEngine(t *testing.T) *fakeEngine {
@@ -203,6 +206,12 @@ func (fe *fakeEngine) setLogsBody(body []byte) {
 	fe.mu.Lock()
 	defer fe.mu.Unlock()
 	fe.logsBody = append([]byte(nil), body...)
+}
+
+func (fe *fakeEngine) setCopiedArchive(archive []byte) {
+	fe.mu.Lock()
+	defer fe.mu.Unlock()
+	fe.copiedArchive = append([]byte(nil), archive...)
 }
 
 func (fe *fakeEngine) record(op string, r *http.Request, body []byte) {
@@ -347,6 +356,25 @@ func fakeJSONResponse(w http.ResponseWriter, status int, body string) {
 	_, _ = io.WriteString(w, body)
 }
 
+func fakeJSONResponseBytes(w http.ResponseWriter, status int, value any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(value)
+}
+
+func fakeNetworkJSON(netObj *fakeNetwork) map[string]any {
+	out := map[string]any{"Name": netObj.Name, "Id": netObj.ID}
+	var body map[string]any
+	if len(netObj.CreateBody) > 0 && json.Unmarshal(netObj.CreateBody, &body) == nil {
+		for _, key := range []string{"Driver", "Internal", "Labels", "IPAM", "Options"} {
+			if v, ok := body[key]; ok {
+				out[key] = v
+			}
+		}
+	}
+	return out
+}
+
 func (fe *fakeEngine) handle(w http.ResponseWriter, r *http.Request) {
 	body, err := io.ReadAll(r.Body)
 	if err != nil {
@@ -445,7 +473,7 @@ func (fe *fakeEngine) handle(w http.ResponseWriter, r *http.Request) {
 		fe.mu.Lock()
 		fe.nextNetworkID++
 		id := fmt.Sprintf("net-%d", fe.nextNetworkID)
-		fe.networks[req.Name] = &fakeNetwork{Name: req.Name, CreateBody: append([]byte(nil), body...)}
+		fe.networks[req.Name] = &fakeNetwork{ID: id, Name: req.Name, CreateBody: append([]byte(nil), body...)}
 		fe.mu.Unlock()
 		fakeJSONResponse(w, http.StatusCreated, fmt.Sprintf(`{"Id":%q}`, id))
 
@@ -459,7 +487,10 @@ func (fe *fakeEngine) handle(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			Container      string `json:"Container"`
 			EndpointConfig *struct {
-				Aliases []string `json:"Aliases"`
+				Aliases    []string `json:"Aliases"`
+				IPAMConfig *struct {
+					IPv4Address string `json:"IPv4Address"`
+				} `json:"IPAMConfig"`
 			} `json:"EndpointConfig"`
 		}
 		if err := json.Unmarshal(body, &req); err != nil {
@@ -467,8 +498,12 @@ func (fe *fakeEngine) handle(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		var aliases []string
+		v4 := ""
 		if req.EndpointConfig != nil {
 			aliases = append(aliases, req.EndpointConfig.Aliases...)
+			if req.EndpointConfig.IPAMConfig != nil {
+				v4 = req.EndpointConfig.IPAMConfig.IPv4Address
+			}
 		}
 		fe.mu.Lock()
 		netObj := fe.networks[name]
@@ -481,7 +516,7 @@ func (fe *fakeEngine) handle(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 			if !duplicate {
-				netObj.Connected = append(netObj.Connected, fakeConnectCall{Container: req.Container, Aliases: aliases})
+				netObj.Connected = append(netObj.Connected, fakeConnectCall{Container: req.Container, Aliases: aliases, IPv4Address: v4})
 			}
 		}
 		fe.mu.Unlock()
@@ -495,6 +530,20 @@ func (fe *fakeEngine) handle(w http.ResponseWriter, r *http.Request) {
 		}
 		w.WriteHeader(http.StatusOK)
 
+	case method == http.MethodGet && path == "/networks":
+		fe.record("network-list", r, body)
+		if f, ok := fe.lookupFailure("network-list"); ok {
+			writeFakeFailure(w, f)
+			return
+		}
+		fe.mu.Lock()
+		out := make([]map[string]any, 0, len(fe.networks))
+		for _, netObj := range fe.networks {
+			out = append(out, fakeNetworkJSON(netObj))
+		}
+		fe.mu.Unlock()
+		fakeJSONResponseBytes(w, http.StatusOK, out)
+
 	case method == http.MethodGet && strings.HasPrefix(path, "/networks/"):
 		fe.record("network-inspect", r, body)
 		if f, ok := fe.lookupFailure("network-inspect"); ok {
@@ -503,13 +552,67 @@ func (fe *fakeEngine) handle(w http.ResponseWriter, r *http.Request) {
 		}
 		name := strings.TrimPrefix(path, "/networks/")
 		fe.mu.Lock()
-		_, exists := fe.networks[name]
+		netObj, exists := fe.networks[name]
 		fe.mu.Unlock()
 		if !exists {
 			fakeJSONResponse(w, http.StatusNotFound, `{"message":"network not found"}`)
 			return
 		}
-		fakeJSONResponse(w, http.StatusOK, fmt.Sprintf(`{"Name":%q}`, name))
+		fakeJSONResponseBytes(w, http.StatusOK, fakeNetworkJSON(netObj))
+
+	case method == http.MethodPut && strings.HasPrefix(path, "/containers/") && strings.HasSuffix(path, "/archive"):
+		fe.record("container-archive", r, body)
+		if f, ok := fe.lookupFailure("container-archive"); ok {
+			writeFakeFailure(w, f)
+			return
+		}
+		id := strings.TrimSuffix(strings.TrimPrefix(path, "/containers/"), "/archive")
+		fe.mu.Lock()
+		c := fe.containers[id]
+		if c != nil {
+			c.ArchiveCalls = append(c.ArchiveCalls, fakeArchiveCall{Path: r.URL.Query().Get("path"), Tar: append([]byte(nil), body...)})
+		}
+		fe.mu.Unlock()
+		if c == nil {
+			fakeJSONResponse(w, http.StatusNotFound, `{"message":"No such container"}`)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+
+	case method == http.MethodGet && strings.HasPrefix(path, "/containers/") && strings.HasSuffix(path, "/archive"):
+		fe.record("container-archive-get", r, body)
+		if f, ok := fe.lookupFailure("container-archive-get"); ok {
+			writeFakeFailure(w, f)
+			return
+		}
+		id := strings.TrimSuffix(strings.TrimPrefix(path, "/containers/"), "/archive")
+		fe.mu.Lock()
+		c := fe.containers[id]
+		archive := fe.copiedArchive
+		fe.mu.Unlock()
+		if c == nil {
+			fakeJSONResponse(w, http.StatusNotFound, `{"message":"No such container"}`)
+			return
+		}
+		if archive == nil {
+			fakeJSONResponse(w, http.StatusNotFound, `{"message":"no such file"}`)
+			return
+		}
+		w.Header().Set("Content-Type", "application/x-tar")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(archive)
+
+	case method == http.MethodGet && strings.HasPrefix(path, "/containers/") && strings.HasSuffix(path, "/json"):
+		fe.record("container-inspect", r, body)
+		id := strings.TrimSuffix(strings.TrimPrefix(path, "/containers/"), "/json")
+		fe.mu.Lock()
+		c := fe.containers[id]
+		fe.mu.Unlock()
+		if c == nil {
+			fakeJSONResponse(w, http.StatusNotFound, `{"message":"No such container"}`)
+			return
+		}
+		fakeJSONResponse(w, http.StatusOK, fmt.Sprintf(`{"Id":%q,"Name":"/%s","State":{"Running":%t}}`, c.ID, c.Name, c.Started && !c.Removed))
 
 	case method == http.MethodDelete && strings.HasPrefix(path, "/networks/"):
 		fe.record("network-remove", r, body)
@@ -660,28 +763,6 @@ func (fe *fakeEngine) handleContainer(w http.ResponseWriter, r *http.Request, bo
 			return
 		}
 		w.WriteHeader(http.StatusNoContent)
-
-	case method == http.MethodPut && strings.HasSuffix(rest, "/archive"):
-		fe.record("container-archive", r, body)
-		if f, ok := fe.lookupFailure("container-archive"); ok {
-			writeFakeFailure(w, f)
-			return
-		}
-		id := strings.TrimSuffix(rest, "/archive")
-		fe.mu.Lock()
-		c := fe.containers[id]
-		if c != nil {
-			c.ArchiveCalls = append(c.ArchiveCalls, fakeArchiveCall{
-				Path: r.URL.Query().Get("path"),
-				Tar:  append([]byte(nil), body...),
-			})
-		}
-		fe.mu.Unlock()
-		if c == nil {
-			fakeJSONResponse(w, http.StatusNotFound, `{"message":"no such container"}`)
-			return
-		}
-		w.WriteHeader(http.StatusOK)
 
 	case method == http.MethodDelete:
 		fe.record("container-remove", r, body)

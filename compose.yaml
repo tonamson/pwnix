@@ -13,6 +13,30 @@ services:
       - go-build:/root/.cache/go-build
     networks: [control]
 
+  # Optional real-dind integration test runner (no host Docker socket). This
+  # service is attached to dind-net in addition to control so guarded tests can
+  # reach dind at tcp://dind:2375. Default `gotool` stays on control only.
+  # Usage: docker compose up -d dind && docker compose run --rm gotool-dind \
+  #   go test ./internal/toolexec -run TestL3GatewayLabSmoke -count=1
+  gotool-dind:
+    build:
+      context: .
+      dockerfile: docker/gotool.Dockerfile
+    profiles: ["dind"]
+    working_dir: /src
+    environment:
+      CGO_ENABLED: "0"
+      DOCKER_HOST: tcp://dind:2375
+      RT_DIND_HOST: tcp://dind:2375
+      RT_DIND_INTEGRATION: "1"
+      RT_M6_LAB_SMOKE: "1"
+      RT_ASSETS_DIR: /opt/rt-assets
+    volumes:
+      - .:/src
+      - go-mod:/go/pkg/mod
+      - go-build:/root/.cache/go-build
+    networks: [control, dind-net]
+
   web:
     image: node:24-alpine
     profiles: ["dev"]

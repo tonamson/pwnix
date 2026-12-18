@@ -66,9 +66,18 @@ type fakeSandbox struct {
 	networkCalls         []networkCall
 	researchNetworkCalls []networkCall
 	offlineNetworkCalls  []string
+	ensureNetCalls       []string
+	ensureNetErr         error
+	ensureL3Calls        []string
+	ensureL3Err          error
+	l3Info               sandbox.L3NetworkInfo
+	l3ByEng              map[string]sandbox.L3NetworkInfo
+	listL3               []sandbox.L3NetworkInfo
+	listL3Err            error
 	runResult            sandbox.ToolRunResult
 	runErr               error
 	runSpecs             []sandbox.ToolRunSpec
+	runHook              func(sandbox.ToolRunSpec)
 }
 
 func (f *fakeSandbox) ImageID(_ context.Context, imageRef string) (string, error) {
@@ -130,10 +139,70 @@ func (f *fakeSandbox) EnsureOfflineNetwork(_ context.Context, engagementID strin
 	return sandbox.NetworkInfo{Name: "rt-offline-" + engagementID}, nil
 }
 
-func (f *fakeSandbox) RunTool(_ context.Context, spec sandbox.ToolRunSpec) (sandbox.ToolRunResult, error) {
+func (f *fakeSandbox) EnsureNet(_ context.Context, adminToken string) (sandbox.GuardEndpoint, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.ensureNetCalls = append(f.ensureNetCalls, adminToken)
+	if f.ensureNetErr != nil {
+		return sandbox.GuardEndpoint{}, f.ensureNetErr
+	}
+	return sandbox.GuardEndpoint{AdminURL: "http://dind:18081", ContainerID: "rtnet-cid"}, nil
+}
+
+func (f *fakeSandbox) EnsureL3Network(_ context.Context, engagementID string) (sandbox.L3NetworkInfo, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.ensureL3Calls = append(f.ensureL3Calls, engagementID)
+	if f.ensureL3Err != nil {
+		return sandbox.L3NetworkInfo{}, f.ensureL3Err
+	}
+	if info, ok := f.l3ByEng[engagementID]; ok {
+		return info, nil
+	}
+	info := f.l3Info
+	if info.EngagementID == "" {
+		info.EngagementID = engagementID
+	}
+	return info, nil
+}
+
+func (f *fakeSandbox) ListL3Networks(_ context.Context) ([]sandbox.L3NetworkInfo, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.listL3Err != nil {
+		return nil, f.listL3Err
+	}
+	seen := map[string]bool{}
+	var out []sandbox.L3NetworkInfo
+	add := func(info sandbox.L3NetworkInfo) {
+		if info.EngagementID == "" || seen[info.EngagementID] {
+			return
+		}
+		seen[info.EngagementID] = true
+		out = append(out, info)
+	}
+	for _, info := range f.listL3 {
+		add(info)
+	}
+	for _, info := range f.l3ByEng {
+		add(info)
+	}
+	if len(out) == 0 && f.l3Info.EngagementID != "" {
+		add(f.l3Info)
+	}
+	return out, nil
+}
+
+func (f *fakeSandbox) RunTool(_ context.Context, spec sandbox.ToolRunSpec) (sandbox.ToolRunResult, error) {
+	f.mu.Lock()
+	hook := f.runHook
 	f.runSpecs = append(f.runSpecs, spec)
+	f.mu.Unlock()
+	if hook != nil {
+		hook(spec)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	return f.runResult, f.runErr
 }
 
@@ -189,6 +258,18 @@ func (f *fakeSandbox) getNetworkCalls() []networkCall {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return append([]networkCall(nil), f.networkCalls...)
+}
+
+func (f *fakeSandbox) getEnsureNetCalls() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.ensureNetCalls...)
+}
+
+func (f *fakeSandbox) getEnsureL3Calls() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.ensureL3Calls...)
 }
 
 func (f *fakeSandbox) getRunSpecs() []sandbox.ToolRunSpec {

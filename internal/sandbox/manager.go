@@ -128,6 +128,10 @@ type ToolRunSpec struct {
 	// Offline marks a tool run on an internal network with no egress proxy.
 	// ProxyURL must be empty when Offline is true.
 	Offline bool
+	// Gateway marks a connect-mode tool run on the per-engagement internal L3
+	// network whose gateway/DNS is the rtnet container at .2. ProxyURL and
+	// Offline must be empty/false when Gateway is true.
+	Gateway bool
 }
 
 // ToolRunResult reports the outcome of an ephemeral tool container.
@@ -155,6 +159,13 @@ type Manager struct {
 	GuardBindHostIP  string
 	GuardStaticIP    string
 	EgressSubnet     string
+	RTNetImage       string
+	RTNetName        string
+	RTNetAdminPort   int
+	RTNetAdminURL    string
+	RtNetContainerID string
+	// RTNetContainerID is an alias populated alongside RtNetContainerID.
+	RTNetContainerID string
 	HealthCheck      func(ctx context.Context, adminURL, adminToken string) error
 	Now              func() time.Time
 
@@ -164,6 +175,9 @@ type Manager struct {
 	lookupHost         func(ctx context.Context, host string) ([]string, error)
 	toolImageMu        sync.Mutex
 	toolImageLocks     map[string]*sync.Mutex
+	rtnetMu            sync.Mutex
+	rtnetToken         string
+	l3Mu               sync.Mutex
 }
 
 // NewManager returns a Manager with default image names, guard naming, and
@@ -179,6 +193,9 @@ func NewManager(engine *dind.Client, assetsDir string) *Manager {
 		GuardAdminPort:     defaultGuardAdminPort,
 		GuardStaticIP:      defaultGuardStaticIP,
 		EgressSubnet:       defaultEgressSubnet,
+		RTNetImage:         defaultRTNetImage,
+		RTNetName:          defaultRTNetName,
+		RTNetAdminPort:     DefaultRTNetAdminPort,
 		Now:                time.Now,
 		healthPollInterval: defaultHealthPollInterval,
 		guardReadyTimeout:  defaultGuardReadyTimeout,
@@ -774,7 +791,7 @@ func isSensitiveEnvKey(key string) bool {
 	if upper == "" {
 		return true
 	}
-	if strings.HasPrefix(upper, "RT_GUARD_") {
+	if strings.HasPrefix(upper, "RT_GUARD_") || strings.HasPrefix(upper, "RT_RTNET_") {
 		return true
 	}
 	for _, marker := range []string{
@@ -849,7 +866,14 @@ func (m *Manager) RunTool(ctx context.Context, spec ToolRunSpec) (ToolRunResult,
 	if strings.TrimSpace(spec.NetworkName) == "" {
 		return ToolRunResult{}, errors.New("sandbox: tool network is required")
 	}
-	if spec.Offline {
+	if spec.Gateway {
+		if strings.TrimSpace(spec.ProxyURL) != "" {
+			return ToolRunResult{}, errors.New("sandbox: gateway tool must not have a proxy URL")
+		}
+		if spec.Offline {
+			return ToolRunResult{}, errors.New("sandbox: gateway tool must not be offline")
+		}
+	} else if spec.Offline {
 		if strings.TrimSpace(spec.ProxyURL) != "" {
 			return ToolRunResult{}, errors.New("sandbox: offline tool must not have a proxy URL")
 		}
@@ -858,6 +882,29 @@ func (m *Manager) RunTool(ctx context.Context, spec ToolRunSpec) (ToolRunResult,
 	}
 	if len(spec.Cmd) == 0 || strings.TrimSpace(spec.Cmd[0]) == "" {
 		return ToolRunResult{}, errors.New("sandbox: tool command is required")
+	}
+	var gatewayDNS, gatewayIP string
+	if spec.Gateway {
+		netInfo, found, err := engine.NetworkInspectInfo(ctx, spec.NetworkName)
+		if err != nil {
+			return ToolRunResult{}, fmt.Errorf("inspect L3 network %q: %w", spec.NetworkName, err)
+		}
+		if !found {
+			return ToolRunResult{}, fmt.Errorf("sandbox: L3 network %q not found", spec.NetworkName)
+		}
+		cidr := strings.TrimSpace(netInfo.Labels["rt.segment_cidr"])
+		if cidr == "" && len(netInfo.Subnets) > 0 {
+			cidr = netInfo.Subnets[0]
+		}
+		if cidr == "" {
+			return ToolRunResult{}, fmt.Errorf("sandbox: L3 network %q has no segment CIDR", spec.NetworkName)
+		}
+		_, dot2, err := gatewayIPsForCIDR(cidr)
+		if err != nil {
+			return ToolRunResult{}, err
+		}
+		gatewayDNS = dot2
+		gatewayIP = dot2
 	}
 
 	filePaths := make([]string, 0, len(spec.Files))
@@ -902,6 +949,10 @@ func (m *Manager) RunTool(ctx context.Context, spec ToolRunSpec) (ToolRunResult,
 		SecurityOpt: []string{"no-new-privileges"},
 		NetworkMode: spec.NetworkName,
 		AutoRemove:  false,
+	}
+	if spec.Gateway {
+		containerSpec.DNS = []string{gatewayDNS}
+		containerSpec.NetworkGateway = gatewayIP
 	}
 
 	id, err := engine.ContainerCreate(ctx, name, containerSpec)

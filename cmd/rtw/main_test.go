@@ -12,6 +12,9 @@ import (
 	"rtresearch/internal/artifacts"
 	"rtresearch/internal/intel"
 	"rtresearch/internal/kb"
+	"rtresearch/internal/rtguard"
+	"rtresearch/internal/rtnet"
+	"rtresearch/internal/sandbox"
 	"rtresearch/internal/secrets"
 	"rtresearch/internal/store"
 )
@@ -67,4 +70,43 @@ func TestProxySecretStoreStablePerEngagement(t *testing.T) {
 	other := store.get("eng-2")
 	require.Len(t, other, proxySecretBytes*2)
 	require.NotEqual(t, first, other)
+}
+
+func TestBuildToolExecutorWiresRTNetGateway(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	st, err := store.Open(ctx, filepath.Join(dir, "rt.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = st.Close() })
+	artStore := &artifacts.Store{Records: st, Dir: filepath.Join(dir, "artifacts")}
+	manager := sandbox.NewManager(nil, dir)
+	guardClient := rtguard.NewAdminClient("http://dind:18080", "guard-token", nil)
+	netClient := rtnet.NewAdminClient("http://dind:18081", "net-token", nil)
+	proxySecrets := &proxySecretStore{}
+
+	ex := buildToolExecutor(st, artStore, manager, guardClient, netClient, proxySecrets.get, "net-token")
+	require.NotNil(t, ex)
+	require.Same(t, st, ex.Store)
+	require.Same(t, artStore, ex.Artifacts)
+	require.Same(t, manager, ex.Sandbox)
+	require.Same(t, guardClient, ex.Guard)
+	require.Same(t, netClient, ex.NetGuard)
+	require.Same(t, netClient, ex.NetAudit)
+	require.Same(t, st, ex.AuditStore)
+	require.NotNil(t, ex.Resolver)
+	require.NotNil(t, ex.Now)
+	require.Equal(t, "net-token", ex.RTNetAdminToken)
+	require.NotNil(t, ex.ProxySecret)
+	first := ex.ProxySecret("eng")
+	require.Len(t, first, proxySecretBytes*2)
+	require.Equal(t, first, ex.ProxySecret("eng"))
+}
+
+func TestRTNetAdminURLForManager(t *testing.T) {
+	m := sandbox.NewManager(nil, "/assets")
+	require.Equal(t, "http://dind:18081", rtnetAdminURLForManager(m))
+	m.RTNetAdminPort = 28081
+	require.Equal(t, "http://dind:28081", rtnetAdminURLForManager(m))
+	m.RTNetAdminURL = "http://rtnet.example:19000/"
+	require.Equal(t, "http://rtnet.example:19000", rtnetAdminURLForManager(m))
 }

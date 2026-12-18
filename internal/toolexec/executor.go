@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"sort"
 	"strings"
 	"sync"
@@ -23,14 +24,20 @@ import (
 	"rtresearch/internal/artifacts"
 	"rtresearch/internal/domain"
 	"rtresearch/internal/intel"
+	"rtresearch/internal/l3policy"
 	"rtresearch/internal/policy"
 	"rtresearch/internal/ratelimit"
 	"rtresearch/internal/rtguard"
+	"rtresearch/internal/rtnet"
 	"rtresearch/internal/sandbox"
 	"rtresearch/internal/scope"
 	"rtresearch/internal/store"
 	"rtresearch/internal/toolcatalog"
 )
+
+// lookupManifest is a seam for catalog lookups (tests may inject additional
+// manifests without editing the embedded catalog).
+var lookupManifest = toolcatalog.Get
 
 const (
 	// ApprovalTTL is how long a pending approval remains usable.
@@ -68,7 +75,31 @@ type SandboxRunner interface {
 	EnsureEngagementNetwork(ctx context.Context, engagementID, proxySecret string) (sandbox.NetworkInfo, error)
 	EnsureResearchNetwork(ctx context.Context, engagementID, proxySecret string) (sandbox.NetworkInfo, error)
 	EnsureOfflineNetwork(ctx context.Context, engagementID string) (sandbox.NetworkInfo, error)
+	EnsureL3Network(ctx context.Context, engagementID string) (sandbox.L3NetworkInfo, error)
+	ListL3Networks(ctx context.Context) ([]sandbox.L3NetworkInfo, error)
 	RunTool(ctx context.Context, spec sandbox.ToolRunSpec) (sandbox.ToolRunResult, error)
+}
+
+// NetGuard abstracts the rtnet admin policy push API.
+type NetGuard interface {
+	PushPolicy(ctx context.Context, snapshot rtnet.PolicySnapshot) (int64, error)
+}
+
+// NetAudit abstracts the rtnet admin audit API.
+type NetAudit interface {
+	AuditSince(ctx context.Context, since int64) ([]rtnet.AuditEntry, int64, error)
+}
+
+// RTNetAuditStore persists gateway audit events and the per-engagement cursor
+// atomically.
+type RTNetAuditStore interface {
+	GetRTNetAuditCursor(ctx context.Context, engagementID string) (int64, error)
+	AppendEventsAndAdvanceRTNetCursor(ctx context.Context, engagementID string, events []domain.Event, nextSeq int64) error
+}
+
+// HostResolver resolves domain targets at gateway execution time.
+type HostResolver interface {
+	LookupIPAddr(ctx context.Context, host string) ([]net.IPAddr, error)
 }
 
 // ToolImageEnsurer is implemented by sandbox managers that can lazily build
@@ -84,8 +115,11 @@ type GuardPusher interface {
 }
 
 var (
-	_ SandboxRunner = (*sandbox.Manager)(nil)
-	_ GuardPusher   = (*rtguard.AdminClient)(nil)
+	_ SandboxRunner   = (*sandbox.Manager)(nil)
+	_ GuardPusher     = (*rtguard.AdminClient)(nil)
+	_ NetGuard        = (*rtnet.AdminClient)(nil)
+	_ NetAudit        = (*rtnet.AdminClient)(nil)
+	_ RTNetAuditStore = (*store.Store)(nil)
 )
 
 // ApprovalRequiredError reports that a tool invocation requires explicit
@@ -131,13 +165,26 @@ type Executor struct {
 	Artifacts   *artifacts.Store
 	Sandbox     SandboxRunner
 	Guard       GuardPusher
+	NetGuard    NetGuard
+	NetAudit    NetAudit
+	AuditStore  RTNetAuditStore
+	Resolver    HostResolver
 	Now         func() time.Time
 	ProxySecret func(engagementID string) string
+	// RTNetAdminToken is passed to the lazily provisioned rtnet container on
+	// the first gateway invocation (wired from cmd/rtw). It is never logged.
+	RTNetAdminToken string
 
 	mu            sync.Mutex
 	known         map[string]rtguard.EngagementGuard
 	knownResearch map[string]rtguard.EngagementGuard
 	version       int64
+
+	l3Mu       sync.Mutex
+	l3Version  int64
+	l3Known    map[string]sandbox.L3NetworkInfo
+	l3Policies map[string]rtnet.EngagementNetPolicy
+	auditLocks sync.Map
 }
 
 func (e *Executor) now() time.Time {
@@ -155,10 +202,6 @@ func (e *Executor) validate() error {
 		return errors.New("toolexec: artifacts store is not configured")
 	case e.Sandbox == nil:
 		return errors.New("toolexec: sandbox runner is not configured")
-	case e.Guard == nil:
-		return errors.New("toolexec: guard pusher is not configured")
-	case e.ProxySecret == nil:
-		return errors.New("toolexec: proxy secret provider is not configured")
 	}
 	return nil
 }
@@ -179,15 +222,17 @@ func (e *Executor) Execute(ctx context.Context, req ExecuteRequest) (ExecuteResu
 	if err := e.validate(); err != nil {
 		return ExecuteResult{}, err
 	}
-	secret := e.ProxySecret(req.Engagement.ID)
-	if strings.TrimSpace(secret) == "" {
-		return ExecuteResult{}, errors.New("toolexec: proxy secret is required")
-	}
 	now := e.now()
 
-	manifest, ok := toolcatalog.Get(req.ToolName)
+	manifest, ok := lookupManifest(req.ToolName)
 	if !ok {
 		return ExecuteResult{}, fmt.Errorf("%w: unknown tool %q", ErrDenied, req.ToolName)
+	}
+	gatewayMode := strings.EqualFold(strings.TrimSpace(manifest.NetworkMode), "gateway")
+	if gatewayMode {
+		if _, err := normalizeGatewayProtocols(manifest.GatewayProtocols); err != nil {
+			return ExecuteResult{}, fmt.Errorf("%w: manifest %s: %v", ErrDenied, manifest.Name, err)
+		}
 	}
 
 	argv, err := manifest.BuildArgs(req.Args)
@@ -211,9 +256,12 @@ func (e *Executor) Execute(ctx context.Context, req ExecuteRequest) (ExecuteResu
 	if err != nil {
 		return ExecuteResult{}, fmt.Errorf("toolexec: compile scope rules: %w", err)
 	}
-	scopeCheckJSON, err := buildScopeCheck(manifest.Name, matcher, argsObj)
-	if err != nil {
-		return ExecuteResult{}, err
+	var scopeCheckJSON string
+	if !gatewayMode {
+		scopeCheckJSON, err = buildScopeCheck(manifest.Name, matcher, argsObj)
+		if err != nil {
+			return ExecuteResult{}, err
+		}
 	}
 
 	meta := policy.ToolMeta{
@@ -237,6 +285,65 @@ func (e *Executor) Execute(ctx context.Context, req ExecuteRequest) (ExecuteResu
 		return ExecuteResult{}, fmt.Errorf("%w: unknown policy decision %q", ErrDenied, decision.Kind)
 	}
 
+	secret := ""
+	var gatewayPlanRes *gatewayPlan
+	if gatewayMode {
+		if !req.Policy.L3GatewayEnabled {
+			if strings.TrimSpace(req.ApprovalID) != "" {
+				return ExecuteResult{}, fmt.Errorf("%w: L3 gateway is disabled for this engagement", ErrApprovalInvalid)
+			}
+			return ExecuteResult{}, fmt.Errorf("%w: L3 gateway is disabled for this engagement", ErrDenied)
+		}
+		if e.NetGuard == nil || e.NetAudit == nil || e.AuditStore == nil {
+			_ = e.appendGatewayEvent(ctx, req, nil, "l3_gateway_unavailable", map[string]any{
+				"tool": manifest.Name, "reason": "rtnet gateway interfaces are not configured",
+			})
+			return ExecuteResult{}, fmt.Errorf("%w: L3 gateway is unavailable", ErrDenied)
+		}
+		if err := e.ensureRTNet(ctx); err != nil {
+			_ = e.appendGatewayEvent(ctx, req, nil, "l3_gateway_unavailable", map[string]any{
+				"tool": manifest.Name, "reason": err.Error(),
+			})
+			return ExecuteResult{}, fmt.Errorf("%w: ensure rtnet: %v", ErrDenied, err)
+		}
+		info, err := e.Sandbox.EnsureL3Network(ctx, req.Engagement.ID)
+		if err != nil {
+			_ = e.appendGatewayEvent(ctx, req, nil, "l3_gateway_unavailable", map[string]any{
+				"tool": manifest.Name, "reason": err.Error(),
+			})
+			return ExecuteResult{}, fmt.Errorf("%w: ensure L3 network: %v", ErrDenied, err)
+		}
+		plan, err := e.compileGatewayPlan(ctx, req, manifest, argsObj, info)
+		if err != nil {
+			return ExecuteResult{}, fmt.Errorf("%w: %w: gateway policy denied: %v", ErrDenied, ErrScopeDenied, err)
+		}
+		gatewayPlanRes = plan
+		e.rememberGatewayPlan(req.Engagement.ID, info, plan.Policy)
+		record := map[string]any{
+			"allowed":                true,
+			"reason":                 "scope enforced by rtnet L3 gateway",
+			"delegated_to_guard":     false,
+			"matched_scope_rule_ids": plan.MatchedScopeRuleIDs,
+			"resolved_ips":           plan.ResolvedIPs,
+		}
+		encoded, err := json.Marshal(record)
+		if err != nil {
+			return ExecuteResult{}, fmt.Errorf("toolexec: encode gateway scope check: %w", err)
+		}
+		scopeCheckJSON = string(encoded)
+	} else {
+		if e.Guard == nil {
+			return ExecuteResult{}, errors.New("toolexec: guard pusher is not configured")
+		}
+		if e.ProxySecret == nil {
+			return ExecuteResult{}, errors.New("toolexec: proxy secret provider is not configured")
+		}
+		secret = e.ProxySecret(req.Engagement.ID)
+		if strings.TrimSpace(secret) == "" {
+			return ExecuteResult{}, errors.New("toolexec: proxy secret is required")
+		}
+	}
+
 	if ensurer, ok := e.Sandbox.(ToolImageEnsurer); ok {
 		if err := ensurer.EnsureToolImage(ctx, manifest.Image); err != nil {
 			return ExecuteResult{}, fmt.Errorf("toolexec: ensure image for tool %s: %w", manifest.Name, err)
@@ -250,7 +357,11 @@ func (e *Executor) Execute(ctx context.Context, req ExecuteRequest) (ExecuteResu
 	if err != nil {
 		return ExecuteResult{}, fmt.Errorf("toolexec: encode scope rules: %w", err)
 	}
-	invocationHash, err := computeInvocationHash(req.Engagement.ID, manifest, canonicalArgs, argsObj, effective, scopeHashJSON, imageID)
+	var l3HashJSON json.RawMessage
+	if gatewayPlanRes != nil {
+		l3HashJSON = gatewayPlanRes.L3PolicyJSON
+	}
+	invocationHash, err := computeInvocationHash(req.Engagement.ID, manifest, canonicalArgs, argsObj, effective, scopeHashJSON, imageID, l3HashJSON)
 	if err != nil {
 		return ExecuteResult{}, fmt.Errorf("toolexec: compute approval hash for %s: %w", manifest.Name, err)
 	}
@@ -259,7 +370,7 @@ func (e *Executor) Execute(ctx context.Context, req ExecuteRequest) (ExecuteResu
 	approvalID := strings.TrimSpace(req.ApprovalID)
 	if decision.Kind == policy.DecisionRequireApproval {
 		if approvalID == "" {
-			return e.requestApproval(ctx, req, manifest, effective, now, canonicalArgs, string(argvJSON), scopeCheckJSON, invocationHash, imageID)
+			return e.requestApproval(ctx, req, manifest, effective, now, canonicalArgs, string(argvJSON), argv, scopeCheckJSON, invocationHash, imageID, gatewayPlanRes)
 		}
 		inv, err = e.resolveApprovedInvocation(ctx, req, manifest, effective, approvalID, now, canonicalArgs, string(argvJSON), scopeCheckJSON, invocationHash)
 		if err != nil {
@@ -343,7 +454,7 @@ func (e *Executor) Execute(ctx context.Context, req ExecuteRequest) (ExecuteResu
 			}
 			return ExecuteResult{Invocation: failedInv}, wrapped
 		}
-	case "proxy", "gateway", "local":
+	case "proxy", "local":
 		guard := rtguard.EngagementGuard{
 			ScopeRules:   rtguard.ScopeRulesFromDomain(req.ScopeRules),
 			ProxySecret:  secret,
@@ -366,6 +477,23 @@ func (e *Executor) Execute(ctx context.Context, req ExecuteRequest) (ExecuteResu
 			}
 			return ExecuteResult{Invocation: failedInv}, err
 		}
+	case "gateway":
+		if gatewayPlanRes == nil {
+			failedInv, updErr := e.markFailed(ctx, inv)
+			wrapped := fmt.Errorf("%w: gateway policy was not prepared", ErrDenied)
+			if updErr != nil {
+				wrapped = errors.Join(wrapped, updErr)
+			}
+			return ExecuteResult{Invocation: failedInv}, wrapped
+		}
+		if err := e.pushL3Snapshot(ctx, req, gatewayPlanRes); err != nil {
+			failedInv, updErr := e.markFailed(ctx, inv)
+			if updErr != nil {
+				err = errors.Join(err, updErr)
+			}
+			return ExecuteResult{Invocation: failedInv}, err
+		}
+		network = sandbox.NetworkInfo{Name: gatewayPlanRes.Info.Name}
 	default:
 		failedInv, updErr := e.markFailed(ctx, inv)
 		err := fmt.Errorf("toolexec: unsupported network mode %q for tool %s", manifest.NetworkMode, manifest.Name)
@@ -399,6 +527,7 @@ func (e *Executor) Execute(ctx context.Context, req ExecuteRequest) (ExecuteResu
 		Timeout:        timeout,
 		Files:          files,
 		Offline:        offline,
+		Gateway:        gatewayMode,
 	}
 	started := e.now()
 	result, runErr := e.Sandbox.RunTool(ctx, spec)
@@ -421,11 +550,16 @@ func (e *Executor) Execute(ctx context.Context, req ExecuteRequest) (ExecuteResu
 		if artErr != nil {
 			runErr = errors.Join(runErr, artErr)
 		}
+		if gatewayMode && result.ContainerID != "" {
+			if auditErr := e.drainGatewayAudit(ctx, req, &inv, manifest.Name); auditErr != nil {
+				runErr = errors.Join(runErr, auditErr)
+			}
+		}
 		if updErr := e.Store.UpdateToolInvocation(ctx, inv); updErr != nil {
 			runErr = errors.Join(runErr, fmt.Errorf("toolexec: update failed invocation: %w", updErr))
 		}
 		output := artifacts.SanitizeSnippet([]byte(runErr.Error()), snippetMaxChars)
-		return ExecuteResult{Invocation: inv, Output: output, Artifacts: created}, runErr
+		return ExecuteResult{Invocation: inv, Output: output, Artifacts: nonNilArtifacts(created)}, runErr
 	}
 
 	if result.ExitCode == 0 {
@@ -454,6 +588,16 @@ func (e *Executor) Execute(ctx context.Context, req ExecuteRequest) (ExecuteResu
 		return ExecuteResult{Invocation: failedInv, Artifacts: nonNilArtifacts(created)}, err
 	}
 	created = append(created, extra...)
+	if gatewayMode {
+		if auditErr := e.drainGatewayAudit(ctx, req, &inv, manifest.Name); auditErr != nil {
+			inv.Status = domain.InvocationFailed
+			inv.UpdatedAt = e.now()
+			if updErr := e.Store.UpdateToolInvocation(ctx, inv); updErr != nil {
+				auditErr = errors.Join(auditErr, fmt.Errorf("toolexec: update failed invocation: %w", updErr))
+			}
+			return ExecuteResult{Invocation: inv, Output: output, Artifacts: nonNilArtifacts(created)}, auditErr
+		}
+	}
 	inv.UpdatedAt = e.now()
 	if err := e.Store.UpdateToolInvocation(ctx, inv); err != nil {
 		return ExecuteResult{Invocation: inv, Output: output, Artifacts: nonNilArtifacts(created)}, fmt.Errorf("toolexec: update invocation: %w", err)
@@ -474,13 +618,18 @@ func (e *Executor) requestApproval(
 	manifest toolcatalog.Manifest,
 	effective toolcatalog.EffectivePolicy,
 	now time.Time,
-	canonicalArgs, argvJSON, scopeCheckJSON, invocationHash, imageID string,
+	canonicalArgs, argvJSON string,
+	argv []string,
+	scopeCheckJSON, invocationHash, imageID string,
+	plan *gatewayPlan,
 ) (ExecuteResult, error) {
 	approvalID := uuid.NewString()
 	invocationID := uuid.NewString()
 	proposed := proposedAction{
 		Tool:             manifest.Name,
 		Args:             json.RawMessage(canonicalArgs),
+		NormalizedArgv:   append([]string(nil), argv...),
+		Argv:             append([]string(nil), argv...),
 		Image:            manifest.Image,
 		ImageID:          imageID,
 		ScopeRuleCount:   len(req.ScopeRules),
@@ -492,6 +641,13 @@ func (e *Executor) requestApproval(
 		LabProfile:       effective.LabProfile,
 		LabOnly:          effective.LabOnly,
 		RequiresApproval: effective.RequiresApproval,
+	}
+	if plan != nil {
+		proposed.L3Policy = json.RawMessage(append([]byte(nil), plan.L3PolicyJSON...))
+		proposed.EffectiveL3Caps = &plan.EffectiveCaps
+		proposed.ResolvedIPs = append([]string(nil), plan.ResolvedIPs...)
+		proposed.MatchedScopeRuleIDs = append([]string(nil), plan.MatchedScopeRuleIDs...)
+		proposed.GatewayProtocols = append([]string(nil), plan.Protocols...)
 	}
 	proposedJSON, err := json.Marshal(proposed)
 	if err != nil {
@@ -945,19 +1101,26 @@ func buildScopeCheck(toolName string, matcher *scope.Matcher, argsObj map[string
 }
 
 type proposedAction struct {
-	Tool             string          `json:"tool"`
-	Args             json.RawMessage `json:"args"`
-	Image            string          `json:"image"`
-	ImageID          string          `json:"image_id"`
-	ScopeRuleCount   int             `json:"scope_rule_count"`
-	NetworkMode      string          `json:"network_mode,omitempty"`
-	Risk             string          `json:"risk,omitempty"`
-	Class            string          `json:"class,omitempty"`
-	ApprovalClass    string          `json:"approval_class,omitempty"`
-	ActionKey        string          `json:"action_key,omitempty"`
-	LabProfile       string          `json:"lab_profile,omitempty"`
-	LabOnly          bool            `json:"lab_only,omitempty"`
-	RequiresApproval bool            `json:"requires_approval,omitempty"`
+	Tool                string             `json:"tool"`
+	Args                json.RawMessage    `json:"args"`
+	NormalizedArgv      []string           `json:"normalized_argv,omitempty"`
+	Argv                []string           `json:"argv,omitempty"`
+	Image               string             `json:"image"`
+	ImageID             string             `json:"image_id"`
+	ScopeRuleCount      int                `json:"scope_rule_count"`
+	NetworkMode         string             `json:"network_mode,omitempty"`
+	Risk                string             `json:"risk,omitempty"`
+	Class               string             `json:"class,omitempty"`
+	ApprovalClass       string             `json:"approval_class,omitempty"`
+	ActionKey           string             `json:"action_key,omitempty"`
+	LabProfile          string             `json:"lab_profile,omitempty"`
+	LabOnly             bool               `json:"lab_only,omitempty"`
+	RequiresApproval    bool               `json:"requires_approval,omitempty"`
+	L3Policy            json.RawMessage    `json:"l3_policy,omitempty"`
+	EffectiveL3Caps     *l3policy.RateCaps `json:"effective_l3_caps,omitempty"`
+	ResolvedIPs         []string           `json:"resolved_ips,omitempty"`
+	MatchedScopeRuleIDs []string           `json:"matched_scope_rule_ids,omitempty"`
+	GatewayProtocols    []string           `json:"gateway_protocols,omitempty"`
 }
 
 func canonicalizeArgs(raw json.RawMessage) (string, map[string]any, error) {
@@ -1010,7 +1173,7 @@ func canonicalScopeRulesJSON(rules []domain.ScopeRule) (string, error) {
 	return string(encoded), nil
 }
 
-func computeInvocationHash(engagementID string, manifest toolcatalog.Manifest, canonicalArgs string, argsObj map[string]any, effective toolcatalog.EffectivePolicy, sortedScopeRulesJSON, imageID string) (string, error) {
+func computeInvocationHash(engagementID string, manifest toolcatalog.Manifest, canonicalArgs string, argsObj map[string]any, effective toolcatalog.EffectivePolicy, sortedScopeRulesJSON, imageID string, l3PolicyJSON json.RawMessage) (string, error) {
 	extra := map[string]string{}
 	if sortedScopeRulesJSON != "" {
 		extra["scope_rules"] = sortedScopeRulesJSON
@@ -1027,6 +1190,7 @@ func computeInvocationHash(engagementID string, manifest toolcatalog.Manifest, c
 		ImageRef:        manifest.Image,
 		ImageDigest:     imageID,
 		NetworkMode:     effective.NetworkMode,
+		L3PolicyJSON:    l3PolicyJSON,
 		CredentialScope: credentialScope,
 		Extra:           extra,
 	})
@@ -1070,4 +1234,294 @@ func shortID(id string) string {
 		return "unknown"
 	}
 	return cleaned
+}
+
+type netEnsurerWithToken interface {
+	EnsureNet(ctx context.Context, adminToken string) (sandbox.GuardEndpoint, error)
+}
+
+type netEnsurerNoToken interface {
+	EnsureNet(ctx context.Context) (sandbox.GuardEndpoint, error)
+}
+
+func (e *Executor) ensureRTNet(ctx context.Context) error {
+	switch runner := e.Sandbox.(type) {
+	case netEnsurerWithToken:
+		_, err := runner.EnsureNet(ctx, e.RTNetAdminToken)
+		return err
+	case netEnsurerNoToken:
+		_, err := runner.EnsureNet(ctx)
+		return err
+	default:
+		return nil
+	}
+}
+
+func (e *Executor) rememberGatewayPlan(engagementID string, info sandbox.L3NetworkInfo, policy rtnet.EngagementNetPolicy) {
+	e.l3Mu.Lock()
+	defer e.l3Mu.Unlock()
+	if e.l3Known == nil {
+		e.l3Known = map[string]sandbox.L3NetworkInfo{}
+	}
+	if e.l3Policies == nil {
+		e.l3Policies = map[string]rtnet.EngagementNetPolicy{}
+	}
+	e.l3Known[engagementID] = info
+	e.l3Policies[engagementID] = policy
+}
+
+func (e *Executor) pushL3Snapshot(ctx context.Context, req ExecuteRequest, plan *gatewayPlan) error {
+	e.l3Mu.Lock()
+	defer e.l3Mu.Unlock()
+	if e.l3Known == nil {
+		e.l3Known = map[string]sandbox.L3NetworkInfo{}
+	}
+	if e.l3Policies == nil {
+		e.l3Policies = map[string]rtnet.EngagementNetPolicy{}
+	}
+	e.l3Known[req.Engagement.ID] = plan.Info
+	e.l3Policies[req.Engagement.ID] = plan.Policy
+
+	listed, err := e.Sandbox.ListL3Networks(ctx)
+	if err != nil {
+		return fmt.Errorf("toolexec: list L3 networks for rtnet snapshot: %w", err)
+	}
+	infos := map[string]sandbox.L3NetworkInfo{}
+	for _, info := range listed {
+		if strings.TrimSpace(info.EngagementID) == "" {
+			continue
+		}
+		if existing, ok := infos[info.EngagementID]; ok {
+			if existing.Name != info.Name || existing.SegmentCIDR != info.SegmentCIDR {
+				return fmt.Errorf("toolexec: conflicting L3 network info for engagement %q", info.EngagementID)
+			}
+			continue
+		}
+		infos[info.EngagementID] = info
+	}
+	for id, info := range e.l3Known {
+		if _, ok := infos[id]; !ok {
+			infos[id] = info
+		}
+	}
+	infos[req.Engagement.ID] = plan.Info
+
+	engagements := make(map[string]rtnet.EngagementNetPolicy, len(infos))
+	ids := make([]string, 0, len(infos))
+	for id := range infos {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	for _, id := range ids {
+		if id == req.Engagement.ID {
+			engagements[id] = plan.Policy
+			continue
+		}
+		info := infos[id]
+		policy, err := e.compileStoredEngagementPolicy(ctx, id, info)
+		if err != nil {
+			if errors.Is(err, store.ErrNotFound) {
+				if cached, ok := e.l3Policies[id]; ok {
+					engagements[id] = cached
+					continue
+				}
+			}
+			return fmt.Errorf("toolexec: compile L3 policy for engagement %q: %w", id, err)
+		}
+		e.l3Policies[id] = policy
+		engagements[id] = policy
+	}
+
+	nowNano := e.now().UnixNano()
+	nextVersion := e.l3Version + 1
+	if nowNano > nextVersion {
+		nextVersion = nowNano
+	}
+	snapshot := rtnet.PolicySnapshot{Version: nextVersion, Engagements: engagements}
+	if err := rtnet.ValidateSnapshot(snapshot); err != nil {
+		return fmt.Errorf("toolexec: invalid rtnet policy snapshot: %w", err)
+	}
+	returned, err := e.NetGuard.PushPolicy(ctx, snapshot)
+	if err != nil {
+		return fmt.Errorf("toolexec: push rtnet policy snapshot: %w", err)
+	}
+	e.l3Version = nextVersion
+	if returned > e.l3Version {
+		e.l3Version = returned
+	}
+	return nil
+}
+
+type networkFlowSummary struct {
+	EngagementID string `json:"engagement_id"`
+	Tool         string `json:"tool,omitempty"`
+	InvocationID string `json:"invocation_id,omitempty"`
+	RunID        string `json:"run_id,omitempty"`
+	Segment      string `json:"segment,omitempty"`
+	SrcIP        string `json:"src_ip,omitempty"`
+	DstIP        string `json:"dst_ip,omitempty"`
+	DstPort      string `json:"dst_port,omitempty"`
+	Protocol     string `json:"protocol,omitempty"`
+	Action       string `json:"action"`
+	Reason       string `json:"reason,omitempty"`
+	Rule         string `json:"rule,omitempty"`
+	AuditSeq     int64  `json:"audit_seq"`
+	Packets      int64  `json:"packets,omitempty"`
+	Bytes        int64  `json:"bytes,omitempty"`
+}
+
+func boundedSummaryString(v string) string {
+	if len(v) > 256 {
+		return v[:256]
+	}
+	return v
+}
+
+func (e *Executor) appendGatewayEvent(ctx context.Context, req ExecuteRequest, inv *domain.ToolInvocation, kind string, payload any) error {
+	if e.Store == nil {
+		return errors.New("toolexec: store is not configured")
+	}
+	encoded, err := json.Marshal(payload)
+	if err != nil {
+		return err
+	}
+	runID := strings.TrimSpace(req.RunID)
+	nodeID := strings.TrimSpace(req.NodeID)
+	actorID := req.Engagement.ID
+	if inv != nil {
+		if strings.TrimSpace(inv.RunID) != "" {
+			runID = inv.RunID
+		}
+		if strings.TrimSpace(inv.NodeID) != "" {
+			nodeID = inv.NodeID
+		}
+	}
+	var runPtr *string
+	if runID != "" {
+		r := runID
+		runPtr = &r
+	}
+	eventCtx := ctx
+	if eventCtx == nil {
+		eventCtx = context.Background()
+	}
+	_, err = e.Store.AppendEvent(eventCtx, domain.Event{
+		RunID:       runPtr,
+		Ts:          e.now(),
+		Kind:        kind,
+		ActorType:   domain.EventActorSystem,
+		ActorID:     actorID,
+		NodeID:      nodeID,
+		PayloadJSON: string(encoded),
+	})
+	if err != nil {
+		return fmt.Errorf("toolexec: append %s event: %w", kind, err)
+	}
+	return nil
+}
+
+func (e *Executor) appendAuditFailureEvent(ctx context.Context, req ExecuteRequest, inv *domain.ToolInvocation, toolName string, cause error) {
+	eventCtx := context.Background()
+	if ctx != nil {
+		eventCtx = context.WithoutCancel(ctx)
+	}
+	payload := map[string]any{
+		"engagement_id": req.Engagement.ID,
+		"tool":          toolName,
+		"reason":        boundedSummaryString(cause.Error()),
+	}
+	if inv != nil {
+		payload["invocation_id"] = inv.ID
+		payload["run_id"] = inv.RunID
+	}
+	_ = e.appendGatewayEvent(eventCtx, req, inv, "l3_audit_read_failed", payload)
+}
+
+func (e *Executor) drainGatewayAudit(ctx context.Context, req ExecuteRequest, inv *domain.ToolInvocation, toolName string) error {
+	if e.AuditStore == nil || e.NetAudit == nil {
+		err := errors.New("rtnet audit interfaces are not configured")
+		e.appendAuditFailureEvent(ctx, req, inv, toolName, err)
+		return err
+	}
+	lockAny, _ := e.auditLocks.LoadOrStore(req.Engagement.ID, &sync.Mutex{})
+	lock := lockAny.(*sync.Mutex)
+	lock.Lock()
+	defer lock.Unlock()
+
+	cursor, err := e.AuditStore.GetRTNetAuditCursor(ctx, req.Engagement.ID)
+	if err != nil {
+		wrapped := fmt.Errorf("toolexec: load rtnet audit cursor for %s: %w", req.Engagement.ID, err)
+		e.appendAuditFailureEvent(ctx, req, inv, toolName, wrapped)
+		return wrapped
+	}
+	entries, nextSeq, err := e.NetAudit.AuditSince(ctx, cursor)
+	if err != nil {
+		wrapped := fmt.Errorf("toolexec: read rtnet audit entries for %s: %w", req.Engagement.ID, err)
+		e.appendAuditFailureEvent(ctx, req, inv, toolName, wrapped)
+		return wrapped
+	}
+	maxSeq := cursor
+	events := make([]domain.Event, 0, len(entries))
+	for _, entry := range entries {
+		if entry.Seq > maxSeq {
+			maxSeq = entry.Seq
+		}
+		if entry.EngagementID != req.Engagement.ID {
+			continue
+		}
+		kind := "network_flow_denied"
+		if entry.Action == "allow" {
+			kind = "network_flow_allowed"
+		}
+		summary := networkFlowSummary{
+			EngagementID: entry.EngagementID,
+			Tool:         toolName,
+			InvocationID: inv.ID,
+			RunID:        inv.RunID,
+			Segment:      boundedSummaryString(entry.Segment),
+			SrcIP:        boundedSummaryString(entry.SrcIP),
+			DstIP:        boundedSummaryString(entry.DstIP),
+			DstPort:      boundedSummaryString(entry.DstPort),
+			Protocol:     boundedSummaryString(entry.Protocol),
+			Action:       boundedSummaryString(entry.Action),
+			Reason:       boundedSummaryString(entry.Reason),
+			Rule:         boundedSummaryString(entry.Rule),
+			AuditSeq:     entry.Seq,
+			Packets:      entry.Packets,
+			Bytes:        entry.Bytes,
+		}
+		payload, marshalErr := json.Marshal(summary)
+		if marshalErr != nil {
+			wrapped := fmt.Errorf("toolexec: encode network flow audit event: %w", marshalErr)
+			e.appendAuditFailureEvent(ctx, req, inv, toolName, wrapped)
+			return wrapped
+		}
+		var runPtr *string
+		if strings.TrimSpace(req.RunID) != "" {
+			r := req.RunID
+			runPtr = &r
+		}
+		events = append(events, domain.Event{
+			RunID:       runPtr,
+			Ts:          e.now(),
+			Kind:        kind,
+			ActorType:   domain.EventActorSystem,
+			ActorID:     req.Engagement.ID,
+			NodeID:      req.NodeID,
+			PayloadJSON: string(payload),
+		})
+	}
+	advanceSeq := nextSeq
+	if advanceSeq < cursor {
+		advanceSeq = cursor
+	}
+	if maxSeq > advanceSeq {
+		advanceSeq = maxSeq
+	}
+	if err := e.AuditStore.AppendEventsAndAdvanceRTNetCursor(ctx, req.Engagement.ID, events, advanceSeq); err != nil {
+		wrapped := fmt.Errorf("toolexec: append rtnet audit events/advance cursor for %s: %w", req.Engagement.ID, err)
+		e.appendAuditFailureEvent(ctx, req, inv, toolName, wrapped)
+		return wrapped
+	}
+	return nil
 }

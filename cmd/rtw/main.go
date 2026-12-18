@@ -5,9 +5,11 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
+	"net"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -27,6 +29,7 @@ import (
 	"rtresearch/internal/providers"
 	"rtresearch/internal/queue"
 	"rtresearch/internal/rtguard"
+	"rtresearch/internal/rtnet"
 	"rtresearch/internal/sandbox"
 	"rtresearch/internal/secrets"
 	"rtresearch/internal/store"
@@ -145,13 +148,17 @@ func run() error {
 	agentSet := agents.NewSet(gwClient)
 	artStore := &artifacts.Store{Records: st, Dir: filepath.Join(cfg.DataDir, "artifacts")}
 	proxySecrets := &proxySecretStore{}
-	tools := &toolexec.Executor{
-		Store:       st,
-		Artifacts:   artStore,
-		Sandbox:     manager,
-		Guard:       adminClient,
-		ProxySecret: proxySecrets.get,
+	// rtnet is deliberately NOT provisioned or health-checked here: it is built
+	// and started lazily by sandbox.Manager.EnsureNet on the first gateway tool
+	// call. The admin client uses the deterministic dind admin endpoint and is
+	// only contacted after EnsureNet succeeds.
+	netAdminToken, err := generateAdminToken()
+	if err != nil {
+		logger.Error("generate rtnet admin token", "error", err)
+		return err
 	}
+	netAdminClient := rtnet.NewAdminClient(rtnetAdminURLForManager(manager), netAdminToken, nil)
+	tools := buildToolExecutor(st, artStore, manager, adminClient, netAdminClient, proxySecrets.get, netAdminToken)
 	intelClient := &intel.Client{}
 	intelSvc := intel.NewService(st, sealer, intelClient, nil)
 	webResearchSvc := &intel.WebResearchService{
@@ -261,6 +268,46 @@ func buildCuratorPipeline(
 		HTTP:      intelClient,
 		Sealer:    sealer,
 		Now:       time.Now,
+	}
+}
+
+// rtnetAdminURLForManager returns the configured or deterministic default
+// rtnet admin URL without provisioning the rtnet container.
+func rtnetAdminURLForManager(m *sandbox.Manager) string {
+	if m != nil {
+		if custom := strings.TrimSpace(m.RTNetAdminURL); custom != "" {
+			return strings.TrimRight(custom, "/")
+		}
+		if m.RTNetAdminPort > 0 {
+			return fmt.Sprintf("http://dind:%d", m.RTNetAdminPort)
+		}
+	}
+	return fmt.Sprintf("http://dind:%d", sandbox.DefaultRTNetAdminPort)
+}
+
+// buildToolExecutor assembles the tool execution pipeline with the canonical
+// rtguard/rtnet admin clients and persist store wired for gateway mode.
+func buildToolExecutor(
+	st *store.Store,
+	artStore *artifacts.Store,
+	manager *sandbox.Manager,
+	guard *rtguard.AdminClient,
+	netClient *rtnet.AdminClient,
+	proxySecret func(engagementID string) string,
+	netAdminToken string,
+) *toolexec.Executor {
+	return &toolexec.Executor{
+		Store:           st,
+		Artifacts:       artStore,
+		Sandbox:         manager,
+		Guard:           guard,
+		NetGuard:        netClient,
+		NetAudit:        netClient,
+		AuditStore:      st,
+		Resolver:        net.DefaultResolver,
+		Now:             time.Now,
+		ProxySecret:     proxySecret,
+		RTNetAdminToken: netAdminToken,
 	}
 }
 

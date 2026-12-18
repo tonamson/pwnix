@@ -482,6 +482,14 @@ func (s *m5SecSandbox) EnsureOfflineNetwork(context.Context, string) (sandbox.Ne
 	return sandbox.NetworkInfo{Name: "rt-offline-sec"}, nil
 }
 
+func (s *m5SecSandbox) EnsureL3Network(context.Context, string) (sandbox.L3NetworkInfo, error) {
+	return sandbox.L3NetworkInfo{}, nil
+}
+
+func (s *m5SecSandbox) ListL3Networks(context.Context) ([]sandbox.L3NetworkInfo, error) {
+	return nil, nil
+}
+
 func (s *m5SecSandbox) RunTool(context.Context, sandbox.ToolRunSpec) (sandbox.ToolRunResult, error) {
 	s.mu.Lock()
 	s.runCalls++
