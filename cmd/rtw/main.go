@@ -26,6 +26,8 @@ import (
 	"rtresearch/internal/inteltools"
 	"rtresearch/internal/kb"
 	"rtresearch/internal/kbtools"
+	"rtresearch/internal/labrunner"
+	"rtresearch/internal/labservice"
 	"rtresearch/internal/logging"
 	"rtresearch/internal/providers"
 	"rtresearch/internal/queue"
@@ -49,6 +51,39 @@ type workerRuntime struct {
 	manager *sandbox.Manager
 	guard   sandbox.GuardEndpoint
 	admin   *rtguard.AdminClient
+	// lab holds the compile-safe Phase 3 runtime baseline. Periodic
+	// reconcile/TTL sweeps and tool/job wiring are completed in Task 9.
+	lab *labServiceRuntime
+}
+
+// labServiceRuntime groups the baseline lab runners and service manager.
+type labServiceRuntime struct {
+	Runner  *labrunner.DindRunner
+	Wine    *labrunner.WineRunner
+	QEMU    *labrunner.QEMURunnerAdapter
+	Manager *labservice.Manager
+}
+
+// buildLabServiceRuntime constructs the baseline lab runner abstraction and
+// service manager. No schedulers or containers are started here; startup and
+// periodic reconcile wiring belong to Task 9.
+func buildLabServiceRuntime(st *store.Store, engine *dind.Client, manager *sandbox.Manager, cfg config.Config) (*labServiceRuntime, error) {
+	runner := labrunner.NewDindRunner(engine, manager)
+	wine, err := labrunner.NewWineRunner(engine, manager, cfg.LabWineImage)
+	if err != nil {
+		return nil, err
+	}
+	lr := &labServiceRuntime{
+		Runner: runner,
+		Wine:   wine,
+		QEMU:   labrunner.NewQEMURunnerAdapter(),
+		Manager: &labservice.Manager{
+			Store:  st,
+			Runner: runner,
+			Now:    time.Now,
+		},
+	}
+	return lr, nil
 }
 
 // runtime is populated only after provisioning succeeds and before "rtw ready"
@@ -195,6 +230,12 @@ func run() error {
 		manager: manager,
 		guard:   guard,
 		admin:   adminClient,
+	}
+	if labRuntime, err := buildLabServiceRuntime(st, dindClient, manager, cfg); err != nil {
+		logger.Error("build lab service runtime", "error", err)
+		return err
+	} else {
+		runtime.lab = labRuntime
 	}
 	logger.Info("rtguard ready", "admin_url", guard.AdminURL, "container_id", guard.ContainerID)
 	logger.Info("rtw ready", "worker_id", cfg.WorkerID)

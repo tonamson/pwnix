@@ -627,10 +627,12 @@ type PortBinding struct {
 	HostPort string
 }
 
-// Mount describes an anonymous volume or tmpfs mount. Bind mounts are not
-// supported; Mount has no host source field.
+// Mount describes an anonymous volume, named Docker volume, or tmpfs mount.
+// Bind mounts are not supported: Source is allowed only for Type "volume"
+// and names a Docker volume, never a host path.
 type Mount struct {
 	Type     string `json:"Type"`
+	Source   string `json:"Source,omitempty"`
 	Target   string `json:"Target"`
 	ReadOnly bool   `json:"ReadOnly,omitempty"`
 }
@@ -651,6 +653,7 @@ type ContainerSpec struct {
 	User            string
 	WorkingDir      string
 	Entrypoint      []string
+	Labels          map[string]string
 	ExposedPorts    map[string]struct{}
 	ReadOnlyRootfs  bool
 	Tmpfs           map[string]string
@@ -678,6 +681,7 @@ type containerCreateRequest struct {
 	User             string              `json:"User,omitempty"`
 	WorkingDir       string              `json:"WorkingDir,omitempty"`
 	Entrypoint       []string            `json:"Entrypoint,omitempty"`
+	Labels           map[string]string   `json:"Labels,omitempty"`
 	ExposedPorts     map[string]struct{} `json:"ExposedPorts,omitempty"`
 	HostConfig       hostConfig          `json:"HostConfig"`
 	NetworkingConfig *networkingConfig   `json:"NetworkingConfig,omitempty"`
@@ -734,6 +738,15 @@ func validateContainerSpec(spec ContainerSpec) error {
 		if path.Clean(m.Target) != m.Target || m.Target == "/" {
 			return fmt.Errorf("dind: mount target %q must be a clean non-root path", m.Target)
 		}
+		if m.Source != "" {
+			if strings.ToLower(strings.TrimSpace(m.Type)) != "volume" {
+				return fmt.Errorf("dind: mount source is only supported for named volumes")
+			}
+			if strings.ContainsAny(m.Source, "/\\\x00") || strings.Contains(m.Source, "..") ||
+				strings.TrimSpace(m.Source) != m.Source || !volumeNamePattern.MatchString(m.Source) {
+				return fmt.Errorf("dind: invalid volume source %q", m.Source)
+			}
+		}
 	}
 	if spec.NetworkStaticIP != "" {
 		if strings.TrimSpace(spec.NetworkMode) == "" {
@@ -762,6 +775,7 @@ func containerCreatePayload(spec ContainerSpec) containerCreateRequest {
 		User:         spec.User,
 		WorkingDir:   spec.WorkingDir,
 		Entrypoint:   spec.Entrypoint,
+		Labels:       spec.Labels,
 		ExposedPorts: spec.ExposedPorts,
 		HostConfig: hostConfig{
 			ReadonlyRootfs: spec.ReadOnlyRootfs,

@@ -1,0 +1,236 @@
+package labrunner
+
+import (
+	"context"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+
+	"rtresearch/internal/sandbox"
+)
+
+var (
+	_ Runner = (*DindRunner)(nil)
+	_ Runner = (*WineRunner)(nil)
+	_ Runner = (*QEMURunnerAdapter)(nil)
+)
+
+func TestResourceLimitsAndAllowlists(t *testing.T) {
+	limits, err := NormalizeResourceLimits(ResourceLimits{})
+	require.NoError(t, err)
+	require.Equal(t, ResourceLimits{
+		MemoryBytes: DefaultMemoryBytes,
+		NanoCPUs:    DefaultNanoCPUs,
+		PidsLimit:   DefaultPidsLimit,
+		TTL:         DefaultTTL,
+		Timeout:     DefaultTimeout,
+	}, limits)
+
+	// Pids above the execution cap are clamped; schema-level bounds stay 32..2048.
+	clamped, err := NormalizeResourceLimits(ResourceLimits{PidsLimit: 2048})
+	require.NoError(t, err)
+	require.Equal(t, CapPidsLimit, clamped.PidsLimit)
+	require.NoError(t, ValidateResourceLimits(ResourceLimits{
+		MemoryBytes: 1024 * 1024 * 1024, NanoCPUs: 1.0, PidsLimit: 2048,
+		TTL: 10 * time.Minute, Timeout: 10 * time.Second,
+	}))
+	require.Error(t, ValidateResourceLimits(ResourceLimits{}))
+
+	for _, tc := range []ResourceLimits{
+		{MemoryBytes: MinMemoryBytes - 1},
+		{MemoryBytes: MaxMemoryBytes + 1},
+		{NanoCPUs: 0.04},
+		{NanoCPUs: 2.01},
+		{PidsLimit: 31},
+		{PidsLimit: 2049},
+		{TTL: 59 * time.Second},
+		{TTL: 7201 * time.Second},
+		{Timeout: 500 * time.Millisecond},
+		{Timeout: 3601 * time.Second},
+	} {
+		_, err := NormalizeResourceLimits(tc)
+		require.Error(t, err, "limits should reject: %+v", tc)
+	}
+
+	require.NoError(t, ValidateCapabilities(nil))
+	require.NoError(t, ValidateCapabilities([]string{CapabilityNetRaw, CapabilityNetAdmin}))
+	for _, caps := range [][]string{
+		{"SYS_ADMIN"},
+		{"NET_RAW", "NET_RAW"},
+		{"privileged"},
+		{""},
+	} {
+		require.Error(t, ValidateCapabilities(caps))
+	}
+
+	require.Error(t, ValidateNetworkAttachment(NetworkAttachment{Name: "control", Profile: NetworkProfileIsolated, Internal: true}))
+	require.Error(t, ValidateNetworkAttachment(NetworkAttachment{Name: "rt-lab-x", Profile: NetworkProfileIsolated, Internal: false}))
+	require.Error(t, ValidateNetworkAttachment(NetworkAttachment{Name: "rt-lab-x", Profile: "host", Internal: true}))
+	require.NoError(t, ValidateNetworkAttachment(NetworkAttachment{Name: "rt-lab-x", Profile: NetworkProfileIsolatedL2, Internal: true}))
+}
+
+func TestImageRefValidation(t *testing.T) {
+	require.NoError(t, ValidateLocalImageRef("rt-lab-wine:local"))
+	require.NoError(t, ValidateImageRef("rt-lab-sliver:local"))
+	for _, ref := range []string{
+		"", " docker.io/rt-lab-wine:local", "rt-lab-wine", "rt-lab-wine:", ":local",
+		"rt-lab-wine:local\n", "rt-lab-wine:local/extra", "RT_LAB-wine:local",
+		"rt-lab-wine:local:extra", "rt-lab-wine:local..x",
+	} {
+		require.Error(t, ValidateLocalImageRef(ref), "local ref should reject %q", ref)
+	}
+}
+
+func TestQEMUAdapterNotConfigured(t *testing.T) {
+	ctx := context.Background()
+	q := NewQEMURunnerAdapter()
+	require.Equal(t, "qemu", q.Name())
+	avail, err := q.Available(ctx)
+	require.NoError(t, err)
+	require.False(t, avail.Available)
+	require.Contains(t, avail.Reason, "qemu runtime not installed")
+
+	calls := []struct {
+		name string
+		err  error
+	}{
+		{"ensure_image", func() error { _, err := q.EnsureImage(ctx, "rt-lab-qemu:local"); return err }()},
+		{"network_ensure", func() error { _, err := q.NetworkEnsure(ctx, NetworkSpec{}); return err }()},
+		{"network_remove", q.NetworkRemove(ctx, "rt-lab-x")},
+		{"volume_ensure", func() error { _, err := q.VolumeEnsure(ctx, VolumeSpec{}); return err }()},
+		{"volume_remove", q.VolumeRemove(ctx, "rt-lab-x")},
+		{"create_container", func() error { _, err := q.CreateContainer(ctx, ContainerSpec{}); return err }()},
+		{"start_container", q.StartContainer(ctx, "c")},
+		{"stop_container", q.StopContainer(ctx, "c", time.Second)},
+		{"remove_container", q.RemoveContainer(ctx, "c", true)},
+		{"inspect_container", func() error { _, err := q.InspectContainer(ctx, "c"); return err }()},
+		{"container_logs", func() error { _, err := q.ContainerLogs(ctx, "c", 10); return err }()},
+		{"list_orphans", func() error { _, err := q.ListOrphans(ctx, "eng"); return err }()},
+		{"run_ephemeral", func() error { _, err := q.RunEphemeral(ctx, EphemeralSpec{}); return err }()},
+	}
+	for _, tc := range calls {
+		require.Error(t, tc.err, "call %s", tc.name)
+		require.True(t, IsRunnerUnavailable(tc.err), "call %s must be ErrRunnerUnavailable", tc.name)
+		require.Contains(t, tc.err.Error(), "qemu runtime not installed (V2 U1 runtime adapter)")
+	}
+}
+
+func TestWineRunnerAvailabilityAndHardening(t *testing.T) {
+	ctx := context.Background()
+	engine, client := newFakeLabDind(t)
+
+	// Env override validation: remote/invalid refs rejected; default is local.
+	_, err := NewWineRunner(client, nil, "docker.io/rt-lab-wine:local")
+	require.Error(t, err)
+	_, err = NewWineRunner(client, nil, "rt-lab-wine")
+	require.Error(t, err)
+	t.Setenv(WineImageEnv, "ghcr.io/abc/wine:local")
+	_, err = NewWineRunnerFromEnv(client, nil)
+	require.Error(t, err)
+	t.Setenv(WineImageEnv, "rt-lab-wine-override:local")
+	wineOverride, err := NewWineRunnerFromEnv(client, nil)
+	require.NoError(t, err)
+	require.Equal(t, "rt-lab-wine-override:local", wineOverride.ImageRef)
+	t.Setenv(WineImageEnv, "")
+	require.Equal(t, WineImageRef, WineImageRef)
+
+	// Missing/unregistered image fails closed with clear ErrRunnerUnavailable.
+	unregistered := "rt-lab-wine-unregistered:local"
+	wine, err := NewWineRunner(client, sandbox.NewManager(client, ""), unregistered)
+	require.NoError(t, err)
+	require.Equal(t, "wine", wine.Name())
+	avail, err := wine.Available(ctx)
+	require.NoError(t, err)
+	require.False(t, avail.Available)
+	require.Contains(t, avail.Reason, "not registered")
+	status, err := wine.EnsureImage(ctx, unregistered)
+	require.Error(t, err)
+	require.True(t, IsRunnerUnavailable(err))
+	require.False(t, status.Available)
+	require.Contains(t, err.Error(), "not registered")
+
+	// Present Wine image is available and executes hardened container on an
+	// isolated internal network only.
+	engine.images[WineImageRef] = true
+	wineDefault, err := NewWineRunner(client, nil, "")
+	require.NoError(t, err)
+	require.Equal(t, WineImageRef, wineDefault.ImageRef)
+	avail, err = wineDefault.Available(ctx)
+	require.NoError(t, err)
+	require.True(t, avail.Available)
+
+	// Wrong image and non-isolated network are rejected.
+	_, err = wineDefault.CreateContainer(ctx, ContainerSpec{
+		EngagementID: "eng1", ServiceName: "rubeus", Image: "rt-lab-sliver:local",
+		Networks:       []NetworkAttachment{{Name: "rt-lab-eng1-win-net", Profile: NetworkProfileIsolated, Internal: true}},
+		ReadOnlyRootfs: true,
+	})
+	require.Error(t, err)
+	require.True(t, IsRunnerUnavailable(err))
+	_, err = wineDefault.CreateContainer(ctx, ContainerSpec{
+		EngagementID: "eng1", ServiceName: "rubeus", Image: WineImageRef,
+		Networks:       []NetworkAttachment{{Name: "rt-lab-eng1-win-l2", Profile: NetworkProfileIsolatedL2, Internal: true}},
+		ReadOnlyRootfs: true,
+	})
+	require.Error(t, err)
+	_, err = wineDefault.CreateContainer(ctx, ContainerSpec{
+		EngagementID: "eng1", ServiceName: "rubeus", Image: WineImageRef,
+		Networks:       []NetworkAttachment{{Name: "rt-lab-eng1-win-net", Profile: NetworkProfileIsolated, Internal: false}},
+		ReadOnlyRootfs: true,
+	})
+	require.Error(t, err)
+
+	cid, err := wineDefault.CreateContainer(ctx, ContainerSpec{
+		EngagementID: "eng1", ServiceName: "rubeus", Image: WineImageRef,
+		Cmd:            []string{"/usr/local/bin/rt-rubeus"},
+		Networks:       []NetworkAttachment{{Name: "rt-lab-eng1-win-net", Profile: NetworkProfileIsolated, Internal: true}},
+		ReadOnlyRootfs: true,
+	})
+	require.NoError(t, err)
+	require.NotEmpty(t, cid)
+	require.NotEmpty(t, engine.containerCreates)
+	body := engine.containerCreates[len(engine.containerCreates)-1]
+	require.Equal(t, SandboxUser, body["User"])
+	hc := bodyMap(t, body["HostConfig"])
+	require.Equal(t, true, hc["ReadonlyRootfs"])
+	require.Equal(t, "rt-lab-eng1-win-net", hc["NetworkMode"])
+	require.NotContains(t, hc, "CapAdd")
+	require.Equal(t, []string{"ALL"}, stringSlice(hc["CapDrop"]))
+	labels := bodyMap(t, body["Labels"])
+	require.Equal(t, "rubeus", labels[labelService])
+
+	// Lazy Wine image build uses the sandbox image registry/mgr hook.
+	lazyRef := "rt-lab-wine-lazy-test:local"
+	if _, ok := sandbox.LookupToolImage(lazyRef); !ok {
+		require.NoError(t, sandbox.RegisterToolImage(sandbox.ToolImageSpec{
+			ImageRef: lazyRef, BaseImageRef: "alpine:3.22",
+			Dockerfile: "FROM alpine:3.22\n",
+		}))
+	}
+	engine.images["alpine:3.22"] = true
+	lazyWine, err := NewWineRunner(client, sandbox.NewManager(client, ""), lazyRef)
+	require.NoError(t, err)
+	st, err := lazyWine.EnsureImage(ctx, lazyRef)
+	require.NoError(t, err)
+	require.True(t, st.Available)
+	require.Contains(t, engine.imageBuilds, lazyRef)
+
+	// Build failure is unavailable, never fake success.
+	failRef := "rt-lab-wine-build-fail-test:local"
+	if _, ok := sandbox.LookupToolImage(failRef); !ok {
+		require.NoError(t, sandbox.RegisterToolImage(sandbox.ToolImageSpec{
+			ImageRef: failRef, BaseImageRef: "alpine:3.22",
+			Dockerfile: "FROM alpine:3.22\n",
+		}))
+	}
+	engine.failBuild = true
+	failWine, err := NewWineRunner(client, sandbox.NewManager(client, ""), failRef)
+	require.NoError(t, err)
+	status, err = failWine.EnsureImage(ctx, failRef)
+	require.Error(t, err)
+	require.False(t, status.Available)
+	require.True(t, IsRunnerUnavailable(err))
+	require.Contains(t, strings.ToLower(status.Reason), "build")
+}
