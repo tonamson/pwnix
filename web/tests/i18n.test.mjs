@@ -48,3 +48,32 @@ test('all message values are non-empty and keep matching placeholders', () => {
     );
   }
 });
+
+test('V2 V1 namespaces are present in both locales with independent copy', () => {
+  const en = JSON.parse(readFileSync(new URL('../messages/en.json', import.meta.url), 'utf8'));
+  const vi = JSON.parse(readFileSync(new URL('../messages/vi.json', import.meta.url), 'utf8'));
+  for (const namespace of ['Topology', 'Vault', 'Findings', 'Policy']) {
+    assert.ok(en[namespace] && typeof en[namespace] === 'object', `en.${namespace} exists`);
+    assert.ok(vi[namespace] && typeof vi[namespace] === 'object', `vi.${namespace} exists`);
+    assert.deepEqual(
+      flatten(vi[namespace]).sort(),
+      flatten(en[namespace]).sort(),
+      `${namespace} key parity`,
+    );
+    for (const key of ['title', 'subtitle', 'loading', 'retry']) {
+      assert.notEqual(
+        en[namespace][key],
+        vi[namespace][key],
+        `${namespace}.${key} has independent VI copy`,
+      );
+    }
+  }
+  for (const key of ['topology', 'vault', 'findings', 'policy']) {
+    assert.ok(en.Nav[key] && vi.Nav[key], `Nav.${key} exists`);
+    assert.notEqual(en.Nav[key], vi.Nav[key], `Nav.${key} translated`);
+  }
+  for (const key of ['approvalKind', 'requiredClasses', 'approvalId', 'approvalHash', 'consumedAt', 'consumedRef']) {
+    assert.ok(en.Approvals[key] && vi.Approvals[key], `Approvals.${key} exists`);
+    assert.notEqual(en.Approvals[key], vi.Approvals[key], `Approvals.${key} translated`);
+  }
+});

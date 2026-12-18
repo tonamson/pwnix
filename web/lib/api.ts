@@ -18,7 +18,11 @@ import {caseItemStatusPayload} from '@/lib/report.mjs';
 import type {
   Approval,
   Artifact,
+  Asset,
+  AssetInput,
   AuditExportResponse,
+  CampaignPolicy,
+  CampaignPolicyInput,
   CaseItem,
   CaseStatus,
   CloudAccount,
@@ -28,6 +32,7 @@ import type {
   CloudCredentialRevokeResponse,
   CloudSettings,
   CloudSettingsInput,
+  CredentialInput,
   CuratorControlResponse,
   CuratorRun,
   CuratorRunTriggerResponse,
@@ -40,6 +45,8 @@ import type {
   Engagement,
   EngagementInput,
   EngagementReportResponse,
+  Evidence,
+  Finding,
   GraphSnapshot,
   Health,
   KBEntry,
@@ -53,7 +60,11 @@ import type {
   KBSearchResponse,
   KBStats,
   ListResponse,
+  LootCreateInput,
+  LootItem,
+  LootUpdateInput,
   LogEventsResponse,
+  MaskedCredential,
   Node,
   NodeEdge,
   OastSettings,
@@ -82,11 +93,14 @@ import type {
   RunReportModelResponse,
   ScopeRule,
   ScopeRuleInput,
+  Segment,
+  SegmentInput,
   StatsOverview,
   SupervisorMessage,
   SupervisorThread,
   SystemLogsResponse,
   Tool,
+  Topology,
   UsageBreakdownResponse,
   UsageStats,
 } from '@/lib/types';
@@ -107,20 +121,38 @@ export type KBSearchParams = KBSearchQuery;
 
 export const API_BASE = process.env.NEXT_PUBLIC_API_BASE ?? '';
 
+export type ApiErrorDetails = {
+  approvalId?: string;
+  approvalHash?: string;
+  approvalKind?: string;
+  requiredClasses?: string[];
+  reason?: string;
+  metric?: string;
+  limit?: number;
+  value?: number;
+  engagementId?: string;
+};
+
 export class ApiError extends Error {
   status: number;
   code: string;
+  details: ApiErrorDetails;
 
-  constructor(status: number, code: string, message: string) {
+  constructor(status: number, code: string, message: string, details: ApiErrorDetails = {}) {
     super(message);
     this.name = 'ApiError';
     this.status = status;
     this.code = code;
+    this.details = details;
   }
 }
 
 export type ApiRequestOptions = {
   signal?: AbortSignal;
+};
+
+export type ApprovalListOptions = ApiRequestOptions & {
+  engagementId?: string;
 };
 
 function errorFallbackMessage(status: number): string {
@@ -129,21 +161,74 @@ function errorFallbackMessage(status: number): string {
     : `Request failed with status ${status}`;
 }
 
+function stringField(record: Record<string, unknown>, key: string): string {
+  const value = record[key];
+  return typeof value === 'string' ? value : '';
+}
+
+function numberField(record: Record<string, unknown>, key: string): number | undefined {
+  const value = record[key];
+  return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
+}
+
 function parseErrorEnvelope(status: number, text: string): ApiError {
   let code = '';
   let message = errorFallbackMessage(status);
+  let details: ApiErrorDetails = {};
   if (text.trim() !== '') {
     try {
       const body = JSON.parse(text) as unknown;
       if (body !== null && typeof body === 'object') {
-        const error = (body as {error?: unknown}).error;
+        const record = body as Record<string, unknown>;
+        const error = record.error;
         if (error !== null && typeof error === 'object') {
-          const record = error as {code?: unknown; message?: unknown};
-          if (typeof record.message === 'string' && record.message.trim() !== '') {
-            message = record.message;
+          const nested = error as Record<string, unknown>;
+          if (typeof nested.message === 'string' && nested.message.trim() !== '') {
+            message = nested.message;
           }
-          if (typeof record.code === 'string') {
-            code = record.code;
+          if (typeof nested.code === 'string') {
+            code = nested.code;
+          }
+        } else if (typeof error === 'string') {
+          // V2 flat envelopes: 409 cap_reached / step_up_required include
+          // structured detail fields alongside the error code.
+          code = error;
+          const reason = stringField(record, 'reason');
+          const approvalId = stringField(record, 'approval_id');
+          const approvalHash = stringField(record, 'approval_hash');
+          const approvalKind = stringField(record, 'approval_kind');
+          const requiredClasses = Array.isArray(record.required_classes)
+            ? record.required_classes.filter(
+                (item): item is string => typeof item === 'string' && item.trim() !== '',
+              )
+            : [];
+          const metric = stringField(record, 'metric');
+          const limit = numberField(record, 'limit');
+          const value = numberField(record, 'value');
+          const engagementId = stringField(record, 'engagement_id');
+          details = {
+            approvalId: approvalId || undefined,
+            approvalHash: approvalHash || undefined,
+            approvalKind: approvalKind || undefined,
+            requiredClasses: requiredClasses.length > 0 ? requiredClasses : undefined,
+            reason: reason || undefined,
+            metric: metric || undefined,
+            limit,
+            value,
+            engagementId: engagementId || undefined,
+          };
+          const explicitMessage = stringField(record, 'message');
+          if (explicitMessage) {
+            message = explicitMessage;
+          } else if (code === 'cap_reached' && metric) {
+            message =
+              typeof limit === 'number'
+                ? `cap reached for ${metric} (limit ${limit})`
+                : `cap reached for ${metric}`;
+          } else if (reason) {
+            message = reason;
+          } else {
+            message = code.replace(/_/g, ' ');
           }
         }
       }
@@ -151,7 +236,7 @@ function parseErrorEnvelope(status: number, text: string): ApiError {
       // Keep the status-based fallback when the error body is not JSON.
     }
   }
-  return new ApiError(status, code, message);
+  return new ApiError(status, code, message, details);
 }
 
 async function throwResponseError(response: Response): Promise<never> {
@@ -567,9 +652,16 @@ export async function downloadEngagementReportExport(
 
 export async function listApprovals(
   status = 'pending',
-  options: ApiRequestOptions = {},
+  options: ApprovalListOptions = {},
 ): Promise<Approval[]> {
-  return apiList<Approval>(apiPaths.approvals(status), options);
+  const engagementId = options.engagementId?.trim();
+  if (engagementId) {
+    return apiList<Approval>(
+      apiPaths.approvalsList({status, engagement_id: engagementId}),
+      {signal: options.signal},
+    );
+  }
+  return apiList<Approval>(apiPaths.approvals(status), {signal: options.signal});
 }
 
 export function decideApproval(
@@ -586,6 +678,124 @@ export function approveApproval(id: string, reason = ''): Promise<Approval> {
 
 export function denyApproval(id: string, reason = ''): Promise<Approval> {
   return decideApproval(id, 'deny', reason);
+}
+
+// ---------------------------------------------------------------------------
+// V2 U1: topology/assets, vault credentials/loot, campaign policy, findings
+// ---------------------------------------------------------------------------
+
+export function getTopology(
+  engagementId: string,
+  options: ApiRequestOptions = {},
+): Promise<Topology> {
+  return apiFetch<Topology>(apiPaths.engagementTopology(engagementId), {
+    signal: options.signal,
+  });
+}
+
+export function listAssets(
+  engagementId: string,
+  options: ApiRequestOptions = {},
+): Promise<Asset[]> {
+  return apiList<Asset>(apiPaths.engagementAssets(engagementId), options);
+}
+
+export function createAsset(engagementId: string, input: AssetInput): Promise<Asset> {
+  return apiFetch<Asset>(apiPaths.engagementAssets(engagementId), jsonInit('POST', input));
+}
+
+export function listSegments(
+  engagementId: string,
+  options: ApiRequestOptions = {},
+): Promise<Segment[]> {
+  return apiList<Segment>(apiPaths.engagementSegments(engagementId), options);
+}
+
+export function createSegment(engagementId: string, input: SegmentInput): Promise<Segment> {
+  return apiFetch<Segment>(apiPaths.engagementSegments(engagementId), jsonInit('POST', input));
+}
+
+export function listCredentials(
+  engagementId: string,
+  options: ApiRequestOptions = {},
+): Promise<MaskedCredential[]> {
+  return apiList<MaskedCredential>(apiPaths.engagementCredentials(engagementId), options);
+}
+
+export function createCredential(
+  engagementId: string,
+  input: CredentialInput,
+): Promise<MaskedCredential> {
+  return apiFetch<MaskedCredential>(
+    apiPaths.engagementCredentials(engagementId),
+    jsonInit('POST', input),
+  );
+}
+
+export type CredentialRevokeResponse = {
+  id: string;
+  credential_id: string;
+  engagement_id: string;
+  status: string;
+};
+
+export function revokeCredential(id: string): Promise<CredentialRevokeResponse> {
+  return apiFetch<CredentialRevokeResponse>(apiPaths.credentialRevoke(id), {method: 'POST'});
+}
+
+export function listLoot(
+  engagementId: string,
+  options: ApiRequestOptions = {},
+): Promise<LootItem[]> {
+  return apiList<LootItem>(apiPaths.lootList({engagement_id: engagementId}), options);
+}
+
+export function createLoot(input: LootCreateInput): Promise<LootItem> {
+  return apiFetch<LootItem>(apiPaths.lootList(), jsonInit('POST', input));
+}
+
+export function updateLoot(
+  id: string,
+  input: LootUpdateInput,
+  engagementId?: string,
+): Promise<LootItem> {
+  return apiFetch<LootItem>(
+    apiPaths.lootItem(id, engagementId ? {engagement_id: engagementId} : {}),
+    jsonInit('PUT', input),
+  );
+}
+
+export function getCampaignPolicy(
+  engagementId: string,
+  options: ApiRequestOptions = {},
+): Promise<CampaignPolicy> {
+  return apiFetch<CampaignPolicy>(apiPaths.engagementCampaignPolicy(engagementId), {
+    signal: options.signal,
+  });
+}
+
+export function updateCampaignPolicy(
+  engagementId: string,
+  input: CampaignPolicyInput,
+): Promise<CampaignPolicy> {
+  return apiFetch<CampaignPolicy>(
+    apiPaths.engagementCampaignPolicy(engagementId),
+    jsonInit('PUT', input),
+  );
+}
+
+export function listRunFindings(
+  runId: string,
+  options: ApiRequestOptions = {},
+): Promise<Finding[]> {
+  return apiList<Finding>(apiPaths.runFindings(runId), options);
+}
+
+export function listFindingEvidence(
+  findingId: string,
+  options: ApiRequestOptions = {},
+): Promise<Evidence[]> {
+  return apiList<Evidence>(apiPaths.findingEvidence(findingId), options);
 }
 
 // ---------------------------------------------------------------------------

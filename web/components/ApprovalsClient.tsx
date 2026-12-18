@@ -39,6 +39,50 @@ const POLL_INTERVAL_MS = 12000;
 type ApprovalsByStatus = Record<ApprovalStatus, Approval[]>;
 type DecisionAction = 'approve' | 'deny';
 
+export type ApprovalsClientProps = {
+  embedded?: boolean;
+  engagementId?: string;
+  onDecided?: () => void | Promise<void>;
+};
+
+const APPROVAL_KIND_KEYS: Record<string, string> = {
+  tool_invocation: 'kindToolInvocation',
+  session_action: 'kindSessionAction',
+  batch: 'kindBatch',
+  phase: 'kindPhase',
+  cloud_action: 'kindCloudAction',
+  service_action: 'kindServiceAction',
+  poc_replay: 'kindPocReplay',
+  research_action: 'kindResearchAction',
+  report_export: 'kindReportExport',
+};
+
+function queryParam(name: string): string {
+  if (typeof window === 'undefined') return '';
+  try {
+    return new URLSearchParams(window.location.search).get(name) ?? '';
+  } catch {
+    return '';
+  }
+}
+
+function updateQueryParam(name: string, value: string | null) {
+  if (typeof window === 'undefined') return;
+  const params = new URLSearchParams(window.location.search);
+  if (value === null || value === '') params.delete(name);
+  else params.set(name, value);
+  const query = params.toString();
+  const next = `${window.location.pathname}${query ? `?${query}` : ''}`;
+  if (`${window.location.pathname}${window.location.search}` !== next) {
+    window.history.replaceState(null, '', next);
+  }
+}
+
+function hasTimestamp(value: string | null | undefined): boolean {
+  if (!value) return false;
+  return !value.startsWith('0001-01-01') && !Number.isNaN(Date.parse(value));
+}
+
 function emptyByStatus(): ApprovalsByStatus {
   return {pending: [], approved: [], denied: [], expired: []};
 }
@@ -80,7 +124,11 @@ function ApprovalsSkeleton({label}: {label: string}) {
   );
 }
 
-export default function ApprovalsClient() {
+export default function ApprovalsClient({
+  embedded = false,
+  engagementId = '',
+  onDecided,
+}: ApprovalsClientProps = {}) {
   const t = useTranslations('Approvals');
   const locale = useLocale();
   const {token, ready} = useToken();
@@ -93,6 +141,7 @@ export default function ApprovalsClient() {
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState('');
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [queryEngagementId, setQueryEngagementId] = useState('');
   const [reason, setReason] = useState('');
   const [confirmAction, setConfirmAction] = useState<DecisionAction | null>(null);
   const [pendingAction, setPendingAction] = useState<{
@@ -117,6 +166,22 @@ export default function ApprovalsClient() {
     const key = RISK_KEYS[risk.trim().toLowerCase()];
     return key ? t(key) : humanizeEnum(risk);
   };
+  const approvalKindText = (kind: string | undefined) => {
+    const key = APPROVAL_KIND_KEYS[(kind ?? '').trim().toLowerCase()];
+    return key ? t(key) : humanizeEnum(kind || 'tool_invocation');
+  };
+  const effectiveEngagementId = engagementId.trim() || queryEngagementId.trim();
+
+  useEffect(() => {
+    const sync = () => {
+      const id = queryParam('id');
+      setSelectedId(id.trim() === '' ? null : id);
+      setQueryEngagementId(queryParam('engagement_id'));
+    };
+    sync();
+    window.addEventListener('popstate', sync);
+    return () => window.removeEventListener('popstate', sync);
+  }, []);
 
   const load = useCallback(
     async (showLoading: boolean) => {
@@ -130,13 +195,17 @@ export default function ApprovalsClient() {
       const initial = showLoading || !loadedRef.current;
       if (initial) setLoading(true);
       else setRefreshing(true);
+      const listOptions = {
+        signal,
+        engagementId: effectiveEngagementId || undefined,
+      };
       try {
-        const pending = await listApprovals('pending', {signal});
+        const pending = await listApprovals('pending', listOptions);
         if (signal.aborted || requestId !== seqRef.current) return;
         const [approved, denied, expired] = await Promise.all([
-          listApprovals('approved', {signal}),
-          listApprovals('denied', {signal}),
-          listApprovals('expired', {signal}),
+          listApprovals('approved', listOptions),
+          listApprovals('denied', listOptions),
+          listApprovals('expired', listOptions),
         ]);
         if (signal.aborted || requestId !== seqRef.current) return;
         setByStatus({pending, approved, denied, expired});
@@ -154,7 +223,7 @@ export default function ApprovalsClient() {
         }
       }
     },
-    [token],
+    [token, effectiveEngagementId],
   );
 
   useEffect(() => {
@@ -249,6 +318,8 @@ export default function ApprovalsClient() {
       });
       setReason('');
       setSelectedId(null);
+      updateQueryParam('id', null);
+      if (onDecided) await onDecided();
       void load(false);
     } catch (err) {
       toast({
@@ -279,7 +350,23 @@ export default function ApprovalsClient() {
     }
   }
 
-  const header = (
+  const header = embedded ? (
+    <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+      <p className="text-sm text-muted">{t('subtitle')}</p>
+      {ready && token ? (
+        <Button
+          variant="secondary"
+          size="sm"
+          loading={loading || refreshing}
+          onClick={() => {
+            void load(true);
+          }}
+        >
+          {t('refresh')}
+        </Button>
+      ) : null}
+    </div>
+  ) : (
     <header className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
       <div className="space-y-1">
         <h1 className="text-2xl font-semibold tracking-tight text-text">{t('title')}</h1>
@@ -366,6 +453,7 @@ export default function ApprovalsClient() {
             onValueChange={(value) => {
               setActiveTab(value as ApprovalStatus);
               setSelectedId(null);
+              updateQueryParam('id', null);
               setReason('');
               setConfirmAction(null);
             }}
@@ -420,6 +508,7 @@ export default function ApprovalsClient() {
                     onSelect={(approval) => {
                       if (selectedId !== approval.id) {
                         setSelectedId(approval.id);
+                        updateQueryParam('id', approval.id);
                         setReason('');
                         setConfirmAction(null);
                       }
@@ -450,6 +539,7 @@ export default function ApprovalsClient() {
                 size="sm"
                 onClick={() => {
                   setSelectedId(null);
+                  updateQueryParam('id', null);
                   setReason('');
                   setConfirmAction(null);
                 }}
@@ -469,8 +559,35 @@ export default function ApprovalsClient() {
 
             <dl className="grid gap-x-4 gap-y-2 text-xs">
               <div className="min-w-0">
-                <dt className="font-medium uppercase tracking-wide text-muted">{t('id')}</dt>
-                <dd className="mt-0.5 break-all font-mono text-text">{selected.id || '—'}</dd>
+                <dt className="font-medium uppercase tracking-wide text-muted">{t('approvalId')}</dt>
+                <dd
+                  data-testid="approval-detail-id"
+                  className="mt-0.5 break-all font-mono text-text"
+                >
+                  {selected.approval_id || selected.id || '—'}
+                </dd>
+              </div>
+              <div className="min-w-0">
+                <dt className="font-medium uppercase tracking-wide text-muted">{t('approvalKind')}</dt>
+                <dd
+                  data-testid="approval-detail-kind"
+                  className="mt-0.5 break-words text-text"
+                >
+                  {approvalKindText(selected.approval_kind || 'tool_invocation')}
+                </dd>
+              </div>
+              <div className="min-w-0">
+                <dt className="font-medium uppercase tracking-wide text-muted">
+                  {t('requiredClasses')}
+                </dt>
+                <dd
+                  data-testid="approval-detail-required-classes"
+                  className="mt-0.5 break-words text-text"
+                >
+                  {(selected.required_classes ?? []).length > 0
+                    ? (selected.required_classes ?? []).join(', ')
+                    : '—'}
+                </dd>
               </div>
               <div className="min-w-0">
                 <dt className="font-medium uppercase tracking-wide text-muted">{t('run')}</dt>
@@ -493,6 +610,32 @@ export default function ApprovalsClient() {
                   {selected.node_id || '—'}
                 </dd>
               </div>
+              {selected.session_id ? (
+                <div className="min-w-0">
+                  <dt className="font-medium uppercase tracking-wide text-muted">
+                    {t('sessionId')}
+                  </dt>
+                  <dd
+                    data-testid="approval-detail-session"
+                    className="mt-0.5 break-all font-mono text-text"
+                  >
+                    {selected.session_id}
+                  </dd>
+                </div>
+              ) : null}
+              {selected.session_action_id ? (
+                <div className="min-w-0">
+                  <dt className="font-medium uppercase tracking-wide text-muted">
+                    {t('sessionActionId')}
+                  </dt>
+                  <dd
+                    data-testid="approval-detail-session-action"
+                    className="mt-0.5 break-all font-mono text-text"
+                  >
+                    {selected.session_action_id}
+                  </dd>
+                </div>
+              ) : null}
               {selected.tool_invocation_id ? (
                 <div className="min-w-0">
                   <dt className="font-medium uppercase tracking-wide text-muted">
@@ -546,25 +689,50 @@ export default function ApprovalsClient() {
                   </dd>
                 </div>
               ) : null}
+              <div className="min-w-0">
+                <dt className="font-medium uppercase tracking-wide text-muted">
+                  {t('consumedAt')}
+                </dt>
+                <dd
+                  data-testid="approval-detail-consumed-at"
+                  className="mt-0.5 break-words text-text"
+                >
+                  {hasTimestamp(selected.consumed_at)
+                    ? formatDateTimeLocal(selected.consumed_at, locale)
+                    : t('notConsumed')}
+                </dd>
+              </div>
+              <div className="min-w-0">
+                <dt className="font-medium uppercase tracking-wide text-muted">
+                  {t('consumedRef')}
+                </dt>
+                <dd
+                  data-testid="approval-detail-consumed-ref"
+                  className="mt-0.5 break-all font-mono text-text"
+                >
+                  {selected.consumed_ref || '—'}
+                </dd>
+              </div>
             </dl>
 
-            {selected.invocation_hash ? (
+            {selected.approval_hash || selected.invocation_hash ? (
               <div className="space-y-1">
                 <div className="text-xs font-medium uppercase tracking-wide text-muted">
-                  {t('invocationHash')}
+                  {selected.approval_hash ? t('approvalHash') : t('invocationHash')}
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
                   <code
-                    title={selected.invocation_hash}
+                    data-testid="approval-detail-hash"
+                    title={selected.approval_hash || selected.invocation_hash}
                     className="break-all rounded-card border border-border bg-surface-2 px-2 py-1 font-mono text-xs text-text"
                   >
-                    {truncate(selected.invocation_hash, 24)}
+                    {truncate(selected.approval_hash || selected.invocation_hash, 24)}
                   </code>
                   <Button
                     variant="secondary"
                     size="sm"
                     onClick={() => {
-                      void copyHash(selected.invocation_hash);
+                      void copyHash(selected.approval_hash || selected.invocation_hash);
                     }}
                   >
                     {t('copy')}
@@ -602,6 +770,7 @@ export default function ApprovalsClient() {
                 <div className="flex flex-wrap gap-2">
                   <Button
                     size="sm"
+                    data-testid="approval-approve"
                     disabled={pendingAction !== null}
                     loading={pendingAction?.action === 'approve'}
                     onClick={() => setConfirmAction('approve')}
@@ -611,6 +780,7 @@ export default function ApprovalsClient() {
                   <Button
                     variant="danger"
                     size="sm"
+                    data-testid="approval-deny"
                     disabled={pendingAction !== null}
                     loading={pendingAction?.action === 'deny'}
                     onClick={() => setConfirmAction('deny')}

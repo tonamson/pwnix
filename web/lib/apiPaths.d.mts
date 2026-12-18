@@ -48,6 +48,19 @@ export type RunsQuery = {
   engagement_id?: string;
 };
 
+export type ApprovalsListQuery = {
+  status?: string;
+  engagement_id?: string;
+};
+
+export type LootListQuery = {
+  engagement_id?: string;
+};
+
+export type LootItemQuery = {
+  engagement_id?: string;
+};
+
 export type KBSearchQuery = {
   query?: string;
   cve_id?: string;
@@ -113,8 +126,20 @@ export type ApiPaths = {
   runReportExport: (id: string, params?: ReportExportQuery) => string;
   runEvents: (id: string) => string;
   reportsList: (params?: ReportsListQuery) => string;
+  engagementTopology: (id: string) => string;
+  engagementAssets: (id: string) => string;
+  engagementSegments: (id: string) => string;
+  engagementCredentials: (id: string) => string;
+  credentialRevoke: (id: string) => string;
+  lootList: (params?: LootListQuery) => string;
+  lootItem: (id: string, params?: LootItemQuery) => string;
+  engagementCampaignPolicy: (id: string) => string;
   approvals: (status?: string) => string;
+  approvalsList: (params?: ApprovalsListQuery) => string;
   approvalDecision: (id: string, action: ApprovalDecisionAction) => string;
+  runFindings: (runId: string) => string;
+  findings: () => string;
+  findingEvidence: (id: string) => string;
   rateLimitSettings: () => string;
   effectiveL3Rate: (engagementId: string) => string;
   rateLimitRules: () => string;

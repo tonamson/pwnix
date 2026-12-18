@@ -7,6 +7,8 @@ export type ListResponse<T> = {
 };
 
 export type EngagementStatus = 'draft' | 'active' | 'archived';
+export type EngagementProfile = 'web' | 'apt_internal' | 'cloud' | 'research';
+export type EngagementEnvironment = 'lab' | 'production';
 
 export type Engagement = {
   id: string;
@@ -18,6 +20,8 @@ export type Engagement = {
   valid_to: string;
   status: EngagementStatus;
   notes: string;
+  profile?: EngagementProfile;
+  environment?: EngagementEnvironment;
   created_at: string;
   updated_at: string;
 };
@@ -392,20 +396,43 @@ export type PostSupervisorMessageResponse = {
 
 export type ApprovalStatus = 'pending' | 'approved' | 'denied' | 'expired';
 
+export type ApprovalKind =
+  | 'tool_invocation'
+  | 'session_action'
+  | 'batch'
+  | 'phase'
+  | 'cloud_action'
+  | 'service_action'
+  | 'poc_replay'
+  | 'research_action'
+  | 'report_export';
+
 export type Approval = {
   id: string;
+  approval_id?: string;
+  approval_kind?: ApprovalKind | string;
+  engagement_id?: string;
+  session_id?: string;
+  session_action_id?: string;
   run_id: string;
   node_id: string;
   tool_invocation_id: string;
+  plan_node_ids_json?: string;
+  blast_radius_json?: string;
+  cleanup_plan_json?: string;
   description: string;
   risk: string;
   proposed_action_json: string;
+  required_classes?: string[];
   invocation_hash: string;
+  approval_hash?: string;
   status: ApprovalStatus;
   reason: string;
   requested_at: string;
   expires_at: string;
   decided_at: string;
+  consumed_at?: string;
+  consumed_ref?: string;
 };
 
 export type EventRecord = {
@@ -1268,4 +1295,245 @@ export type CuratorControlResponse = {
   stopped?: boolean;
   existing?: boolean;
   run?: CuratorRun | null;
+};
+
+// ---------------------------------------------------------------------------
+// V2 U1: topology/assets, vault credentials/loot, campaign policy and findings
+// ---------------------------------------------------------------------------
+
+export type SegmentZone = 'internet' | 'internal' | 'dmz' | 'lab';
+export type SegmentProfile = 'internal' | 'proxy' | 'l3' | 'l2';
+
+export type Segment = {
+  id: string;
+  engagement_id: string;
+  name: string;
+  zone: SegmentZone | string;
+  cidr: string;
+  profile: SegmentProfile | string;
+  pivot_via_session_id?: string;
+  attributes_json: string;
+  created_at: string;
+  updated_at: string;
+};
+
+export type SegmentInput = {
+  name: string;
+  zone: SegmentZone | string;
+  cidr: string;
+  profile: SegmentProfile | string;
+  pivot_via_session_id?: string;
+  attributes_json?: string | Record<string, unknown>;
+};
+
+export type AssetKind =
+  | 'host'
+  | 'domain'
+  | 'url'
+  | 'ip'
+  | 'cidr'
+  | 'cloud_resource'
+  | 'repo';
+
+export type Asset = {
+  id: string;
+  engagement_id: string;
+  kind: AssetKind | string;
+  name: string;
+  ip: string;
+  hostname: string;
+  ports_services_json: string;
+  tech_json: string;
+  os: string;
+  segment_id: string;
+  status: string;
+  source: string;
+  first_seen: string;
+  last_seen: string;
+  attributes_json: string;
+  created_at: string;
+  updated_at: string;
+};
+
+export type AssetInput = {
+  kind: AssetKind | string;
+  name: string;
+  ip?: string;
+  hostname?: string;
+  ports_services_json?: string | unknown[];
+  tech_json?: string | unknown[];
+  os?: string;
+  segment_id?: string;
+  status?: string;
+  source?: string;
+  attributes_json?: string | Record<string, unknown>;
+};
+
+export type Service = {
+  id: string;
+  asset_id: string;
+  port: number;
+  protocol: string;
+  banner: string;
+  tech: string;
+  tls_json: string;
+  created_at?: string;
+  updated_at?: string;
+};
+
+export type AssetEdge = {
+  id: string;
+  engagement_id: string;
+  from_asset_id: string;
+  to_asset_id: string;
+  kind: string;
+  evidence_ref: string;
+  created_at: string;
+};
+
+export type Topology = {
+  segments: Segment[];
+  assets: Asset[];
+  services_by_asset: Record<string, Service[]>;
+  edges: AssetEdge[];
+};
+
+export type CredentialKind =
+  | 'password'
+  | 'ntlm_hash'
+  | 'aes_key'
+  | 'kerberos_tgt'
+  | 'kerberos_tgs'
+  | 'ccache'
+  | 'keytab'
+  | 'certificate'
+  | 'ssh_key'
+  | 'api_token'
+  | 'cloud_access_key'
+  | 'cloud_session_token';
+
+export type CredentialStatus = 'active' | 'expired' | 'revoked';
+
+export type MaskedCredential = {
+  id: string;
+  engagement_id: string;
+  kind: CredentialKind | string;
+  principal: string;
+  domain: string;
+  target: string;
+  metadata_json: string;
+  status: CredentialStatus | string;
+  valid_until?: string;
+  has_secret: boolean;
+  secret_masked: string;
+  created_at: string;
+  updated_at: string;
+};
+
+export type CredentialInput = {
+  kind: CredentialKind | string;
+  principal: string;
+  domain?: string;
+  target?: string;
+  secret: string;
+  metadata_json?: string | Record<string, unknown>;
+  confidence?: number;
+  valid_until?: string;
+};
+
+export type LootItem = {
+  id: string;
+  engagement_id: string;
+  kind: string;
+  title: string;
+  asset_id: string;
+  artifact_id: string;
+  provenance_invocation_id: string;
+  metadata_json: string;
+  secret_kind: string;
+  has_secret: boolean;
+  secret_masked: string;
+  created_at: string;
+  updated_at: string;
+};
+
+export type LootCreateInput = {
+  engagement_id: string;
+  kind: string;
+  title: string;
+  asset_id?: string;
+  artifact_id?: string;
+  provenance_invocation_id?: string;
+  metadata_json?: string | Record<string, unknown>;
+  secret?: string;
+  secret_kind?: string;
+};
+
+export type LootUpdateInput = {
+  engagement_id?: string;
+  title?: string;
+  metadata_json?: string | Record<string, unknown>;
+  secret?: string;
+  secret_kind?: string;
+};
+
+export type CampaignPolicy = {
+  engagement_id: string;
+  campaign_rules: unknown;
+  caps: unknown;
+  step_up_classes: unknown;
+  allowed_capabilities: unknown;
+  updated_at: string;
+};
+
+export type CampaignPolicyInput = {
+  campaign_rules: unknown;
+  caps: unknown;
+  step_up_classes: unknown;
+  allowed_capabilities: string[];
+};
+
+export type FindingSeverity = 'info' | 'low' | 'medium' | 'high' | 'critical';
+export type FindingStatus = 'candidate' | 'unverified' | 'verified' | 'rejected';
+export type VerificationPolicy = 'standard' | 'research_repro';
+
+export type Finding = {
+  id: string;
+  engagement_id: string;
+  run_id: string;
+  node_id: string;
+  title: string;
+  severity: FindingSeverity | string;
+  vuln_class: string;
+  status: FindingStatus | string;
+  cwe_ids_json: string;
+  cve_ids_json: string;
+  attack_technique_ids_json: string;
+  affected_asset_ids_json: string;
+  summary: string;
+  impact: string;
+  remediation: string;
+  confidence: number;
+  provenance_agent: string;
+  provenance_node: string;
+  verification_policy: VerificationPolicy | string;
+  verification_record_json: string;
+  metadata_json: string;
+  created_at: string;
+  updated_at: string;
+};
+
+export type Evidence = {
+  id: string;
+  engagement_id: string;
+  run_id: string;
+  finding_id: string;
+  kind: string;
+  title: string;
+  artifact_id: string;
+  sha256: string;
+  provenance_json: string;
+  trust: string;
+  citation: string;
+  created_at: string;
 };

@@ -34,6 +34,23 @@ const RISK_KEYS: Record<string, string> = {
   critical: 'riskCritical',
 };
 
+const APPROVAL_KIND_KEYS: Record<string, string> = {
+  tool_invocation: 'kindToolInvocation',
+  session_action: 'kindSessionAction',
+  batch: 'kindBatch',
+  phase: 'kindPhase',
+  cloud_action: 'kindCloudAction',
+  service_action: 'kindServiceAction',
+  poc_replay: 'kindPocReplay',
+  research_action: 'kindResearchAction',
+  report_export: 'kindReportExport',
+};
+
+function hasConsumed(value: string | null | undefined): boolean {
+  if (!value) return false;
+  return !value.startsWith('0001-01-01') && !Number.isNaN(Date.parse(value));
+}
+
 const NETWORK_KEYS: Record<string, string> = {
   gateway: 'networkGateway',
   proxy: 'networkProxy',
@@ -319,6 +336,10 @@ export default function ApprovalList({
     const key = RISK_KEYS[risk.trim().toLowerCase()];
     return key ? t(key) : humanizeEnum(risk);
   };
+  const approvalKindText = (kind: string | undefined) => {
+    const key = APPROVAL_KIND_KEYS[(kind ?? '').trim().toLowerCase()];
+    return key ? t(key) : humanizeEnum(kind || 'tool_invocation');
+  };
 
   async function decide(id: string, action: 'approve' | 'deny') {
     setDeciding({id, action});
@@ -382,14 +403,34 @@ export default function ApprovalList({
                 </span>
                 <span className="block space-y-1 text-xs text-muted">
                   <span className="block break-all font-mono">
-                    {t('id')}: {approval.id || '—'}
+                    {t('approvalId')}: {approval.approval_id || approval.id || '—'}
                   </span>
+                  <span className="block">
+                    {t('approvalKind')}: {approvalKindText(approval.approval_kind)}
+                  </span>
+                  {(approval.required_classes ?? []).length > 0 ? (
+                    <span className="block break-words">
+                      {t('requiredClasses')}: {(approval.required_classes ?? []).join(', ')}
+                    </span>
+                  ) : null}
+                  {approval.approval_hash || approval.invocation_hash ? (
+                    <span className="block break-all font-mono">
+                      {t('approvalHash')}:{' '}
+                      {truncate(approval.approval_hash || approval.invocation_hash, 24)}
+                    </span>
+                  ) : null}
                   <span className="block">
                     {t('requestedAt')}: {formatDateTimeLocal(approval.requested_at, locale)}
                   </span>
                   {approval.expires_at && !approval.expires_at.startsWith('0001-01-01') ? (
                     <span className="block">
                       {t('expiresAt')}: {formatDateTimeLocal(approval.expires_at, locale)}
+                    </span>
+                  ) : null}
+                  {hasConsumed(approval.consumed_at) ? (
+                    <span className="block">
+                      {t('consumedAt')}: {formatDateTimeLocal(approval.consumed_at, locale)}
+                      {approval.consumed_ref ? ` · ${t('consumedRef')}: ${approval.consumed_ref}` : ''}
                     </span>
                   ) : null}
                 </span>
@@ -443,9 +484,34 @@ export default function ApprovalList({
 
               <dl className="grid gap-x-4 gap-y-1 text-xs text-muted sm:grid-cols-2">
                 <div className="min-w-0 break-all">
-                  <dt className="inline">{t('id')}: </dt>
-                  <dd className="inline font-mono text-text">{approval.id || '—'}</dd>
+                  <dt className="inline">{t('approvalId')}: </dt>
+                  <dd className="inline font-mono text-text">
+                    {approval.approval_id || approval.id || '—'}
+                  </dd>
                 </div>
+                <div className="min-w-0 break-all">
+                  <dt className="inline">{t('approvalKind')}: </dt>
+                  <dd className="inline text-text">{approvalKindText(approval.approval_kind)}</dd>
+                </div>
+                {approval.approval_hash || approval.invocation_hash ? (
+                  <div className="min-w-0 break-all">
+                    <dt className="inline">{t('approvalHash')}: </dt>
+                    <dd
+                      className="inline font-mono text-text"
+                      title={approval.approval_hash || approval.invocation_hash}
+                    >
+                      {truncate(approval.approval_hash || approval.invocation_hash, 24)}
+                    </dd>
+                  </div>
+                ) : null}
+                {(approval.required_classes ?? []).length > 0 ? (
+                  <div className="min-w-0 break-all">
+                    <dt className="inline">{t('requiredClasses')}: </dt>
+                    <dd className="inline text-text">
+                      {(approval.required_classes ?? []).join(', ')}
+                    </dd>
+                  </div>
+                ) : null}
                 <div className="min-w-0 break-all">
                   <dt className="inline">{t('node')}: </dt>
                   <dd className="inline font-mono text-text">{approval.node_id || '—'}</dd>
@@ -509,6 +575,17 @@ export default function ApprovalList({
                     {t('decidedAt')}: {formatDateTimeLocal(approval.decided_at, locale)}
                   </span>
                 )}
+                <span>
+                  {t('consumedAt')}:{' '}
+                  {hasConsumed(approval.consumed_at)
+                    ? formatDateTimeLocal(approval.consumed_at, locale)
+                    : t('notConsumed')}
+                </span>
+                {approval.consumed_ref ? (
+                  <span>
+                    {t('consumedRef')}: {approval.consumed_ref}
+                  </span>
+                ) : null}
               </div>
 
               {isPending ? (

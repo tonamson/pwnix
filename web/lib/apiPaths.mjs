@@ -79,10 +79,31 @@ export const apiPaths = {
       offset: params.offset,
     })}`,
 
+  // V2 topology, assets and segments.
+  engagementTopology: (id) => `/api/v1/engagements/${encodeId(id)}/topology`,
+  engagementAssets: (id) => `/api/v1/engagements/${encodeId(id)}/assets`,
+  engagementSegments: (id) => `/api/v1/engagements/${encodeId(id)}/segments`,
+
+  // V2 vault credentials, loot and campaign policy.
+  engagementCredentials: (id) => `/api/v1/engagements/${encodeId(id)}/credentials`,
+  credentialRevoke: (id) => `/api/v1/credentials/${encodeId(id)}/revoke`,
+  lootList: (params = {}) => `/api/v1/loot${queryString({engagement_id: params.engagement_id})}`,
+  lootItem: (id, params = {}) =>
+    `/api/v1/loot/${encodeId(id)}${queryString({engagement_id: params.engagement_id})}`,
+  engagementCampaignPolicy: (id) =>
+    `/api/v1/engagements/${encodeId(id)}/policy/campaign`,
+
   // Approvals.
   approvals: (status = 'pending') => `/api/v1/approvals${queryString({status})}`,
+  approvalsList: (params = {}) =>
+    `/api/v1/approvals${queryString({status: params.status, engagement_id: params.engagement_id})}`,
   approvalDecision: (id, action) =>
     `/api/v1/approvals/${encodeId(id)}/${encodeId(action)}`,
+
+  // V2 findings and evidence.
+  runFindings: (runId) => `/api/v1/runs/${encodeId(runId)}/findings`,
+  findings: () => '/api/v1/findings',
+  findingEvidence: (id) => `/api/v1/findings/${encodeId(id)}/evidence`,
 
   // Rate limits.
   rateLimitSettings: () => '/api/v1/settings/rate-limits',

@@ -9,7 +9,11 @@ export type NavIconName =
   | 'dashboard'
   | 'engagements'
   | 'runs'
+  | 'topology'
+  | 'vault'
+  | 'findings'
   | 'approvals'
+  | 'policy'
   | 'reports'
   | 'stats'
   | 'logs'
@@ -41,7 +45,11 @@ export const NAV_GROUPS: NavGroup[] = [
     items: [
       {href: '/engagements', labelKey: 'engagements', icon: 'engagements'},
       {href: '/runs', labelKey: 'runs', icon: 'runs'},
+      {href: '/topology', labelKey: 'topology', icon: 'topology'},
+      {href: '/vault', labelKey: 'vault', icon: 'vault'},
+      {href: '/findings', labelKey: 'findings', icon: 'findings'},
       {href: '/approvals', labelKey: 'approvals', icon: 'approvals'},
+      {href: '/policy', labelKey: 'policy', icon: 'policy'},
       {href: '/curator', labelKey: 'curator', icon: 'curator'},
     ],
   },
@@ -157,6 +165,37 @@ function NavIcon({name}: {name: NavIconName}) {
         <svg {...common}>
           <circle cx="12" cy="12" r="9" />
           <path d="M10 8.5l5 3.5-5 3.5z" />
+        </svg>
+      );
+    case 'topology':
+      return (
+        <svg {...common}>
+          <circle cx="5" cy="6" r="2" />
+          <circle cx="19" cy="6" r="2" />
+          <circle cx="12" cy="18" r="2" />
+          <path d="M6.5 7.5L11 16M17.5 7.5L13 16M7 6h10" />
+        </svg>
+      );
+    case 'vault':
+      return (
+        <svg {...common}>
+          <rect x="4" y="3" width="16" height="18" rx="2" />
+          <circle cx="12" cy="11" r="3" />
+          <path d="M12 14v4M9 21h6" />
+        </svg>
+      );
+    case 'findings':
+      return (
+        <svg {...common}>
+          <path d="M12 3l9 16H3z" />
+          <path d="M12 9v5M12 17h.01" />
+        </svg>
+      );
+    case 'policy':
+      return (
+        <svg {...common}>
+          <path d="M6 3h9l3 3v15H6z" />
+          <path d="M9 10h6M9 14h6M9 18h3" />
         </svg>
       );
     case 'approvals':

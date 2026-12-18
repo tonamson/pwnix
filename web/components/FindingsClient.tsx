@@ -1,0 +1,785 @@
+'use client';
+
+import {useEffect, useMemo, useState} from 'react';
+import {useLocale, useTranslations} from 'next-intl';
+import {Link} from '@/i18n/navigation';
+import {
+  Badge,
+  Button,
+  Card,
+  CardContent,
+  CardHeader,
+  CardTitle,
+  EmptyState,
+  ErrorState,
+  Select,
+  Skeleton,
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from '@/components/ui';
+import {
+  listEngagements,
+  listFindingEvidence,
+  listRunFindings,
+  listRunsByEngagement,
+} from '@/lib/api';
+import {formatDateTimeLocal, formatNumber, humanizeEnum, severityTone, statusTone} from '@/lib/format';
+import {isSafeUrl} from '@/lib/safeMarkdown.mjs';
+import {errorMessage} from '@/lib/run';
+import {useToken} from '@/lib/token';
+import type {Engagement, Evidence, Finding, Run} from '@/lib/types';
+
+const SEVERITIES = ['info', 'low', 'medium', 'high', 'critical'];
+const FINDING_STATUSES = ['candidate', 'unverified', 'verified', 'rejected'];
+const VERIFICATION_POLICIES = ['standard', 'research_repro'];
+
+function queryParam(name: string): string {
+  if (typeof window === 'undefined') return '';
+  try {
+    return new URLSearchParams(window.location.search).get(name) ?? '';
+  } catch {
+    return '';
+  }
+}
+
+function updateQuery(updates: Record<string, string | null>) {
+  if (typeof window === 'undefined') return;
+  const params = new URLSearchParams(window.location.search);
+  for (const [key, value] of Object.entries(updates)) {
+    if (value === null || value === '') params.delete(key);
+    else params.set(key, value);
+  }
+  const query = params.toString();
+  const next = `${window.location.pathname}${query ? `?${query}` : ''}`;
+  if (`${window.location.pathname}${window.location.search}` !== next) {
+    window.history.replaceState(null, '', next);
+  }
+}
+
+function parseStringArray(raw: string): string[] {
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter((item): item is string => typeof item === 'string' && item.trim() !== '');
+  } catch {
+    return [];
+  }
+}
+
+function FindingsSkeleton({label}: {label: string}) {
+  return (
+    <div className="space-y-4" aria-busy="true">
+      <p role="status" className="sr-only">
+        {label}
+      </p>
+      <Skeleton className="h-24" />
+      <Skeleton className="h-40" />
+      <Skeleton className="h-40" />
+    </div>
+  );
+}
+
+export default function FindingsClient() {
+  const t = useTranslations('Findings');
+  const locale = useLocale();
+  const {token, ready} = useToken();
+
+  const [engagements, setEngagements] = useState<Engagement[]>([]);
+  const [engagementsLoaded, setEngagementsLoaded] = useState(false);
+  const [engagementsError, setEngagementsError] = useState('');
+  const [selectedEngagementId, setSelectedEngagementId] = useState('');
+
+  const [runs, setRuns] = useState<Run[]>([]);
+  const [runsLoaded, setRunsLoaded] = useState(false);
+  const [runsError, setRunsError] = useState('');
+  const [selectedRunId, setSelectedRunId] = useState('');
+
+  const [findings, setFindings] = useState<Finding[]>([]);
+  const [loadingFindings, setLoadingFindings] = useState(false);
+  const [findingsLoaded, setFindingsLoaded] = useState(false);
+  const [findingsError, setFindingsError] = useState('');
+
+  const [severity, setSeverity] = useState('');
+  const [findingStatus, setFindingStatus] = useState('');
+  const [verificationPolicy, setVerificationPolicy] = useState('');
+
+  const [evidenceCounts, setEvidenceCounts] = useState<Record<string, number>>({});
+  const [selectedFindingId, setSelectedFindingId] = useState<string | null>(null);
+  const [evidence, setEvidence] = useState<Evidence[]>([]);
+  const [evidenceLoading, setEvidenceLoading] = useState(false);
+  const [evidenceError, setEvidenceError] = useState('');
+
+  const [retryTick, setRetryTick] = useState(0);
+  const [reloadTick, setReloadTick] = useState(0);
+
+  useEffect(() => {
+    const syncFromLocation = () => {
+      setSeverity(queryParam('severity'));
+      setFindingStatus(queryParam('status'));
+      setVerificationPolicy(queryParam('verification_policy'));
+      setSelectedRunId(queryParam('run_id'));
+      const findingId = queryParam('finding_id');
+      setSelectedFindingId(findingId.trim() === '' ? null : findingId);
+    };
+    syncFromLocation();
+    window.addEventListener('popstate', syncFromLocation);
+    return () => window.removeEventListener('popstate', syncFromLocation);
+  }, []);
+
+  useEffect(() => {
+    if (!ready) return;
+    if (!token) {
+      setEngagements([]);
+      setEngagementsLoaded(false);
+      setEngagementsError('');
+      setSelectedEngagementId('');
+      setRuns([]);
+      setFindings([]);
+      return;
+    }
+    const controller = new AbortController();
+    const {signal} = controller;
+    setEngagementsError('');
+    void listEngagements({signal})
+      .then((list) => {
+        if (signal.aborted) return;
+        setEngagements(list);
+        setEngagementsLoaded(true);
+        const fromQuery = queryParam('engagement_id');
+        const next = list.some((item) => item.id === fromQuery) ? fromQuery : (list[0]?.id ?? '');
+        setSelectedEngagementId(next);
+        if (next) updateQuery({engagement_id: next});
+      })
+      .catch((err) => {
+        if (signal.aborted) return;
+        if (err instanceof Error && err.name === 'AbortError') return;
+        setEngagementsError(errorMessage(err));
+        setEngagementsLoaded(true);
+      });
+    return () => controller.abort();
+  }, [ready, token, retryTick]);
+
+  useEffect(() => {
+    if (!ready || !token || !selectedEngagementId) {
+      setRuns([]);
+      setRunsLoaded(false);
+      setRunsError('');
+      return;
+    }
+    const controller = new AbortController();
+    const {signal} = controller;
+    setRunsError('');
+    setRunsLoaded(false);
+    void listRunsByEngagement(selectedEngagementId, {signal})
+      .then((list) => {
+        if (signal.aborted) return;
+        setRuns(list);
+        setRunsLoaded(true);
+      })
+      .catch((err) => {
+        if (signal.aborted) return;
+        if (err instanceof Error && err.name === 'AbortError') return;
+        setRunsError(errorMessage(err));
+        setRunsLoaded(true);
+      });
+    return () => controller.abort();
+  }, [ready, token, selectedEngagementId, reloadTick]);
+
+  useEffect(() => {
+    if (!ready || !token) {
+      setFindings([]);
+      setFindingsLoaded(false);
+      setLoadingFindings(false);
+      setFindingsError('');
+      return;
+    }
+    if (!selectedRunId && (!selectedEngagementId || !runsLoaded)) {
+      if (!selectedEngagementId) {
+        setFindings([]);
+        setFindingsLoaded(false);
+        setFindingsError('');
+        setLoadingFindings(false);
+      }
+      return;
+    }
+    const controller = new AbortController();
+    const {signal} = controller;
+    setLoadingFindings(true);
+    setFindingsError('');
+    setEvidenceCounts({});
+    void (async () => {
+      try {
+        let collected: Finding[];
+        if (selectedRunId) {
+          collected = await listRunFindings(selectedRunId, {signal});
+        } else {
+          const batches = await Promise.all(
+            runs.map((run) => listRunFindings(run.id, {signal})),
+          );
+          collected = batches.flat();
+        }
+        if (signal.aborted) return;
+        setFindings(collected);
+        setFindingsLoaded(true);
+        const evidenceResults = await Promise.allSettled(
+          collected.map(async (finding) => {
+            const items = await listFindingEvidence(finding.id, {signal});
+            return {id: finding.id, count: items.length};
+          }),
+        );
+        if (signal.aborted) return;
+        const counts: Record<string, number> = {};
+        for (const result of evidenceResults) {
+          if (result.status === 'fulfilled') counts[result.value.id] = result.value.count;
+        }
+        setEvidenceCounts(counts);
+      } catch (err) {
+        if (signal.aborted) return;
+        if (err instanceof Error && err.name === 'AbortError') return;
+        setFindingsError(errorMessage(err));
+        setFindingsLoaded(false);
+      } finally {
+        if (!signal.aborted) setLoadingFindings(false);
+      }
+    })();
+    return () => controller.abort();
+  }, [ready, token, selectedEngagementId, selectedRunId, runs, runsLoaded, reloadTick]);
+
+  useEffect(() => {
+    if (!ready || !token || !selectedFindingId || !findingsLoaded) {
+      if (!selectedFindingId) {
+        setEvidence([]);
+        setEvidenceError('');
+        setEvidenceLoading(false);
+      }
+      return;
+    }
+    if (!findings.some((finding) => finding.id === selectedFindingId)) {
+      setSelectedFindingId(null);
+      setEvidence([]);
+      updateQuery({finding_id: null});
+      return;
+    }
+    const controller = new AbortController();
+    const {signal} = controller;
+    setEvidenceLoading(true);
+    setEvidenceError('');
+    void listFindingEvidence(selectedFindingId, {signal})
+      .then((items) => {
+        if (signal.aborted) return;
+        setEvidence(items);
+      })
+      .catch((err) => {
+        if (signal.aborted) return;
+        if (err instanceof Error && err.name === 'AbortError') return;
+        setEvidenceError(errorMessage(err));
+      })
+      .finally(() => {
+        if (!signal.aborted) setEvidenceLoading(false);
+      });
+    return () => controller.abort();
+  }, [ready, token, selectedFindingId, findingsLoaded, findings, reloadTick]);
+
+  const filteredFindings = useMemo(
+    () =>
+      findings.filter((finding) => {
+        if (severity && finding.severity !== severity) return false;
+        if (findingStatus && finding.status !== findingStatus) return false;
+        if (verificationPolicy && finding.verification_policy !== verificationPolicy) return false;
+        return true;
+      }),
+    [findings, severity, findingStatus, verificationPolicy],
+  );
+
+  const selectedFinding = selectedFindingId
+    ? findings.find((finding) => finding.id === selectedFindingId) ?? null
+    : null;
+
+  function selectEngagement(nextId: string) {
+    if (nextId === selectedEngagementId) return;
+    setSelectedEngagementId(nextId);
+    setSelectedRunId('');
+    setSelectedFindingId(null);
+    setFindings([]);
+    setFindingsLoaded(false);
+    setFindingsError('');
+    setEvidence([]);
+    setRuns([]);
+    updateQuery({
+      engagement_id: nextId || null,
+      run_id: null,
+      finding_id: null,
+    });
+  }
+
+  function selectRun(nextRunId: string) {
+    setSelectedRunId(nextRunId);
+    setSelectedFindingId(null);
+    setFindings([]);
+    setFindingsLoaded(false);
+    setFindingsError('');
+    setEvidence([]);
+    updateQuery({run_id: nextRunId || null, finding_id: null});
+  }
+
+  function setFilter(name: 'severity' | 'status' | 'verification_policy', value: string) {
+    if (name === 'severity') setSeverity(value);
+    else if (name === 'status') setFindingStatus(value);
+    else setVerificationPolicy(value);
+    updateQuery({[name]: value || null});
+  }
+
+  function resetFilters() {
+    setSeverity('');
+    setFindingStatus('');
+    setVerificationPolicy('');
+    updateQuery({severity: null, status: null, verification_policy: null});
+  }
+
+  function toggleFinding(findingId: string) {
+    const next = selectedFindingId === findingId ? null : findingId;
+    setSelectedFindingId(next);
+    updateQuery({finding_id: next});
+  }
+
+  const severityText = (value: string) => {
+    const map: Record<string, string> = {
+      info: t('severityInfo'),
+      low: t('severityLow'),
+      medium: t('severityMedium'),
+      high: t('severityHigh'),
+      critical: t('severityCritical'),
+    };
+    return map[value] ?? humanizeEnum(value);
+  };
+  const statusText = (value: string) => {
+    const map: Record<string, string> = {
+      candidate: t('statusCandidate'),
+      unverified: t('statusUnverified'),
+      verified: t('statusVerified'),
+      rejected: t('statusRejected'),
+    };
+    return map[value] ?? humanizeEnum(value);
+  };
+  const policyText = (value: string) => {
+    if (value === 'standard') return t('policyStandard');
+    if (value === 'research_repro') return t('policyResearchRepro');
+    return humanizeEnum(value);
+  };
+
+  const header = (
+    <header className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+      <div className="space-y-1">
+        <h1 className="text-2xl font-semibold tracking-tight text-text">{t('title')}</h1>
+        <p className="text-sm text-muted">{t('subtitle')}</p>
+      </div>
+      {ready && token ? (
+        <Button
+          variant="secondary"
+          size="sm"
+          loading={loadingFindings}
+          onClick={() => setReloadTick((value) => value + 1)}
+        >
+          {t('refresh')}
+        </Button>
+      ) : null}
+    </header>
+  );
+
+  if (!ready) {
+    return (
+      <div className="space-y-6" data-testid="findings-page">
+        {header}
+        <FindingsSkeleton label={t('loading')} />
+      </div>
+    );
+  }
+
+  if (!token) {
+    return (
+      <div className="space-y-6" data-testid="findings-page">
+        {header}
+        <EmptyState title={t('tokenRequiredTitle')} description={t('tokenRequired')} />
+      </div>
+    );
+  }
+
+  if (engagementsError) {
+    return (
+      <div className="space-y-6" data-testid="findings-page">
+        {header}
+        <ErrorState
+          title={t('loadError')}
+          message={engagementsError}
+          onRetry={() => setRetryTick((value) => value + 1)}
+          retryLabel={t('retry')}
+        />
+      </div>
+    );
+  }
+
+  if (!engagementsLoaded) {
+    return (
+      <div className="space-y-6" data-testid="findings-page">
+        {header}
+        <FindingsSkeleton label={t('loading')} />
+      </div>
+    );
+  }
+
+  if (engagements.length === 0) {
+    return (
+      <div className="space-y-6" data-testid="findings-page">
+        {header}
+        <EmptyState title={t('noEngagements')} description={t('noEngagementsHint')} />
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-6" data-testid="findings-page">
+      {header}
+
+      <Card>
+        <CardContent className="space-y-4 pt-4">
+          <div className="grid gap-3 sm:grid-cols-2">
+            <div>
+              <label htmlFor="findings-engagement" className="mb-1 block text-xs font-medium text-muted">
+                {t('engagement')}
+              </label>
+              <Select
+                id="findings-engagement"
+                data-testid="findings-engagement-select"
+                value={selectedEngagementId}
+                onChange={(event) => selectEngagement(event.target.value)}
+              >
+                {engagements.map((engagement) => (
+                  <option key={engagement.id} value={engagement.id}>
+                    {engagement.name} ({engagement.status})
+                  </option>
+                ))}
+              </Select>
+            </div>
+            <div>
+              <label htmlFor="findings-run" className="mb-1 block text-xs font-medium text-muted">
+                {t('run')}
+              </label>
+              <Select
+                id="findings-run"
+                data-testid="findings-run-select"
+                value={selectedRunId}
+                onChange={(event) => selectRun(event.target.value)}
+              >
+                <option value="">{t('allRuns')}</option>
+                {selectedRunId && !runs.some((run) => run.id === selectedRunId) ? (
+                  <option value={selectedRunId}>{selectedRunId}</option>
+                ) : null}
+                {runs.map((run) => (
+                  <option key={run.id} value={run.id}>
+                    {run.id} · {run.goal || humanizeEnum(run.status)}
+                  </option>
+                ))}
+              </Select>
+            </div>
+          </div>
+
+          <div>
+            <div className="mb-2 text-xs font-medium uppercase tracking-wide text-muted">
+              {t('filters')}
+            </div>
+            <div className="grid gap-3 sm:grid-cols-3">
+              <div>
+                <label htmlFor="findings-severity" className="mb-1 block text-xs text-muted">
+                  {t('severity')}
+                </label>
+                <Select
+                  id="findings-severity"
+                  data-testid="findings-severity-filter"
+                  value={severity}
+                  onChange={(event) => setFilter('severity', event.target.value)}
+                >
+                  <option value="">{t('all')}</option>
+                  {SEVERITIES.map((value) => (
+                    <option key={value} value={value}>
+                      {severityText(value)}
+                    </option>
+                  ))}
+                </Select>
+              </div>
+              <div>
+                <label htmlFor="findings-status" className="mb-1 block text-xs text-muted">
+                  {t('status')}
+                </label>
+                <Select
+                  id="findings-status"
+                  data-testid="findings-status-filter"
+                  value={findingStatus}
+                  onChange={(event) => setFilter('status', event.target.value)}
+                >
+                  <option value="">{t('all')}</option>
+                  {FINDING_STATUSES.map((value) => (
+                    <option key={value} value={value}>
+                      {statusText(value)}
+                    </option>
+                  ))}
+                </Select>
+              </div>
+              <div>
+                <label htmlFor="findings-policy" className="mb-1 block text-xs text-muted">
+                  {t('verificationPolicy')}
+                </label>
+                <Select
+                  id="findings-policy"
+                  data-testid="findings-policy-filter"
+                  value={verificationPolicy}
+                  onChange={(event) => setFilter('verification_policy', event.target.value)}
+                >
+                  <option value="">{t('all')}</option>
+                  {VERIFICATION_POLICIES.map((value) => (
+                    <option key={value} value={value}>
+                      {policyText(value)}
+                    </option>
+                  ))}
+                </Select>
+              </div>
+            </div>
+            {severity || findingStatus || verificationPolicy ? (
+              <div className="mt-2">
+                <Button variant="secondary" size="sm" onClick={resetFilters}>
+                  {t('resetFilters')}
+                </Button>
+              </div>
+            ) : null}
+          </div>
+        </CardContent>
+      </Card>
+
+      {runsError ? (
+        <ErrorState
+          title={t('loadError')}
+          message={runsError}
+          onRetry={() => setReloadTick((value) => value + 1)}
+          retryLabel={t('retry')}
+        />
+      ) : findingsError ? (
+        <ErrorState
+          title={t('loadError')}
+          message={findingsError}
+          onRetry={() => setReloadTick((value) => value + 1)}
+          retryLabel={t('retry')}
+        />
+      ) : loadingFindings || !findingsLoaded ? (
+        <FindingsSkeleton label={t('loading')} />
+      ) : (
+        <Card data-testid="findings-list">
+          <CardHeader>
+            <CardTitle>{t('title')}</CardTitle>
+          </CardHeader>
+          <CardContent className="space-y-3">
+            {(!selectedRunId && runsLoaded && runs.length === 0) ? (
+              <EmptyState title={t('noRuns')} className="py-6" />
+            ) : filteredFindings.length === 0 ? (
+              <EmptyState
+                title={findings.length === 0 ? t('empty') : t('emptyFiltered')}
+                className="py-6"
+              />
+            ) : (
+              filteredFindings.map((finding) => {
+                const affected = parseStringArray(finding.affected_asset_ids_json);
+                const cwes = parseStringArray(finding.cwe_ids_json);
+                const cves = parseStringArray(finding.cve_ids_json);
+                const techniques = parseStringArray(finding.attack_technique_ids_json);
+                const selected = selectedFindingId === finding.id;
+                const count = evidenceCounts[finding.id];
+                return (
+                  <article
+                    key={finding.id}
+                    data-testid="finding-card"
+                    data-finding-id={finding.id}
+                    className="space-y-3 rounded-card border border-border bg-surface p-4 shadow-sm"
+                  >
+                    <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
+                      <div className="min-w-0 space-y-1">
+                        <h2 className="break-words text-base font-semibold text-text">
+                          {finding.title}
+                        </h2>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <Badge tone={severityTone(finding.severity)}>
+                            {severityText(finding.severity)}
+                          </Badge>
+                          <Badge tone={statusTone(finding.status)}>
+                            {statusText(finding.status)}
+                          </Badge>
+                          <Badge tone="info">{policyText(finding.verification_policy)}</Badge>
+                        </div>
+                      </div>
+                      <div className="flex flex-wrap gap-2">
+                        <Button
+                          variant="secondary"
+                          size="sm"
+                          data-testid="finding-evidence-button"
+                          onClick={() => toggleFinding(finding.id)}
+                        >
+                          {selected ? t('close') : t('viewEvidence')}
+                        </Button>
+                        <Link
+                          href={{pathname: '/runs', query: {id: finding.run_id}}}
+                          className="inline-flex h-8 items-center rounded-card border border-border bg-surface-2 px-3 text-xs font-medium text-text hover:bg-surface-2/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                        >
+                          {t('runLink')}
+                        </Link>
+                      </div>
+                    </div>
+                    {finding.summary ? (
+                      <p className="break-words text-sm text-muted">{finding.summary}</p>
+                    ) : null}
+                    <dl className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted">
+                      <div>
+                        <dt className="inline">{t('vulnClass')}: </dt>
+                        <dd className="inline text-text">{finding.vuln_class || '—'}</dd>
+                      </div>
+                      <div>
+                        <dt className="inline">{t('confidence')}: </dt>
+                        <dd className="inline tabular-nums text-text">
+                          {formatNumber(finding.confidence, locale)}
+                        </dd>
+                      </div>
+                      <div>
+                        <dt className="inline">{t('run')}: </dt>
+                        <dd className="inline break-all font-mono text-text">{finding.run_id || '—'}</dd>
+                      </div>
+                      <div>
+                        <dt className="inline">{t('createdAt')}: </dt>
+                        <dd className="inline text-text">
+                          {formatDateTimeLocal(finding.created_at, locale)}
+                        </dd>
+                      </div>
+                    </dl>
+                    <div className="flex flex-wrap items-center gap-2 text-xs text-muted">
+                      <span data-testid="finding-evidence-count">
+                        {count === undefined ? t('loadingEvidence') : t('evidenceCount', {count: String(count)})}
+                      </span>
+                      {affected.length > 0 ? (
+                        <span className="break-words">
+                          {t('affectedAssets')}: {affected.join(', ')}
+                        </span>
+                      ) : null}
+                    </div>
+
+                    {selected ? (
+                      <div
+                        data-testid="finding-detail"
+                        className="space-y-3 border-t border-border pt-3 text-sm"
+                      >
+                        <h3 className="text-sm font-semibold text-text">{t('findingDetailTitle')}</h3>
+                        <dl className="grid gap-2 text-xs sm:grid-cols-2">
+                          <div className="min-w-0">
+                            <dt className="text-muted">{t('cwes')}</dt>
+                            <dd className="break-words font-mono text-text">
+                              {cwes.length > 0 ? cwes.join(', ') : '—'}
+                            </dd>
+                          </div>
+                          <div className="min-w-0">
+                            <dt className="text-muted">{t('cves')}</dt>
+                            <dd className="break-words font-mono text-text">
+                              {cves.length > 0 ? cves.join(', ') : '—'}
+                            </dd>
+                          </div>
+                          <div className="min-w-0">
+                            <dt className="text-muted">{t('attackTechniques')}</dt>
+                            <dd className="break-words font-mono text-text">
+                              {techniques.length > 0 ? techniques.join(', ') : '—'}
+                            </dd>
+                          </div>
+                          <div className="min-w-0 sm:col-span-2">
+                            <dt className="text-muted">{t('impact')}</dt>
+                            <dd className="whitespace-pre-wrap break-words text-text">
+                              {finding.impact || '—'}
+                            </dd>
+                          </div>
+                        </dl>
+
+                        <div className="space-y-2">
+                          <div className="text-xs font-semibold uppercase tracking-wide text-muted">
+                            {t('evidenceTitle')}
+                          </div>
+                          {evidenceLoading ? (
+                            <p className="text-xs text-muted">{t('loadingEvidence')}</p>
+                          ) : evidenceError ? (
+                            <p role="alert" className="text-xs text-danger">
+                              {t('evidenceLoadError')}: {evidenceError}
+                            </p>
+                          ) : evidence.length === 0 ? (
+                            <p className="text-xs text-muted">{t('noEvidence')}</p>
+                          ) : (
+                            <Table>
+                              <TableHeader>
+                                <TableRow>
+                                  <TableHead>{t('evidenceTitle')}</TableHead>
+                                  <TableHead>{t('evidenceKind')}</TableHead>
+                                  <TableHead>{t('evidenceTrust')}</TableHead>
+                                  <TableHead>{t('evidenceArtifact')}</TableHead>
+                                  <TableHead>{t('evidenceCitation')}</TableHead>
+                                </TableRow>
+                              </TableHeader>
+                              <TableBody>
+                                {evidence.map((item) => (
+                                  <TableRow key={item.id}>
+                                    <TableCell className="break-words">{item.title || '—'}</TableCell>
+                                    <TableCell>{humanizeEnum(item.kind)}</TableCell>
+                                    <TableCell>
+                                      <Badge tone={statusTone(item.trust)}>
+                                        {humanizeEnum(item.trust)}
+                                      </Badge>
+                                    </TableCell>
+                                    <TableCell className="break-all font-mono text-xs">
+                                      {item.artifact_id || '—'}
+                                    </TableCell>
+                                    <TableCell className="break-all text-xs">
+                                      {item.citation ? (
+                                        isSafeUrl(item.citation) ? (
+                                          <a
+                                            href={item.citation}
+                                            target="_blank"
+                                            rel="noopener noreferrer"
+                                            className="text-primary underline underline-offset-2 hover:opacity-80"
+                                          >
+                                            {item.citation}
+                                          </a>
+                                        ) : (
+                                          item.citation
+                                        )
+                                      ) : item.run_id ? (
+                                        <Link
+                                          href={{pathname: '/runs', query: {id: item.run_id}}}
+                                          className="text-primary hover:underline"
+                                        >
+                                          {t('runLink')}
+                                        </Link>
+                                      ) : (
+                                        '—'
+                                      )}
+                                    </TableCell>
+                                  </TableRow>
+                                ))}
+                              </TableBody>
+                            </Table>
+                          )}
+                        </div>
+                      </div>
+                    ) : null}
+                  </article>
+                );
+              })
+            )}
+          </CardContent>
+        </Card>
+      )}
+    </div>
+  );
+}
