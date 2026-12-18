@@ -127,6 +127,7 @@ type RunCounters struct {
 	SourceErrors       int      `json:"source_errors"`
 	Stale              int      `json:"stale"`
 	Warnings           int      `json:"warnings"`
+	Rechecked          int      `json:"rechecked,omitempty"`
 	CandidatesDeferred int      `json:"candidates_deferred,omitempty"`
 	WarningDetails     []string `json:"warning_details,omitempty"`
 }
@@ -194,6 +195,13 @@ type RunCursorSummary map[string]SourceCursorState
 //   - disabled curator persists status stopped and returns ErrCuratorDisabled.
 //   - context cancellation persists status paused and returns the context error.
 func (p *Pipeline) Run(ctx context.Context, runID string, trigger string) (domain.KBCurationRun, error) {
+	return p.RunWithOptions(ctx, runID, trigger, 0)
+}
+
+// RunWithOptions is Run with a per-call max_items override. A non-zero
+// maxItems overrides settings.MaxItemsPerRun and Pipeline.MaxItemsOverride
+// without mutating the shared Pipeline, so concurrent callers stay race-free.
+func (p *Pipeline) RunWithOptions(ctx context.Context, runID string, trigger string, maxItems int) (domain.KBCurationRun, error) {
 	var zero domain.KBCurationRun
 	if p == nil || p.Store == nil {
 		return zero, errors.New("curator: pipeline store is not configured")
@@ -297,9 +305,20 @@ func (p *Pipeline) Run(ctx context.Context, runID string, trigger string) (domai
 		return *state.run, err
 	}
 
-	maxItems := effectiveMaxItems(state.settings, p.MaxItemsOverride)
+	maxItemsOverride := p.MaxItemsOverride
+	if maxItems > 0 {
+		maxItemsOverride = maxItems
+	}
+	itemLimit := effectiveMaxItems(state.settings, maxItemsOverride)
 
-	disc, abort, derr := state.discover(ctx, maxItems)
+	var disc *discoveryResult
+	var abort *controlOutcome
+	var derr error
+	if trig == domain.KBCurationTriggerRecheck {
+		disc, abort, derr = state.discoverRecheckDue(ctx, itemLimit)
+	} else {
+		disc, abort, derr = state.discover(ctx, itemLimit)
+	}
 	if derr != nil {
 		_ = state.persistDetached(ctx, domain.KBCurationStatusFailed, sanitizeMessage(derr.Error(), 500), true)
 		return *state.run, derr
@@ -312,7 +331,7 @@ func (p *Pipeline) Run(ctx context.Context, runID string, trigger string) (domai
 		return state.finishAbort(ctx, abort, map[string]bool{})
 	}
 
-	enrich, eabort, eerr := state.prefetchEnrichment(ctx, disc, maxItems)
+	enrich, eabort, eerr := state.prefetchEnrichment(ctx, disc, itemLimit)
 	if eerr != nil {
 		_ = state.persistDetached(ctx, domain.KBCurationStatusFailed, sanitizeMessage(eerr.Error(), 500), true)
 		return *state.run, eerr
@@ -332,7 +351,7 @@ func (p *Pipeline) Run(ctx context.Context, runID string, trigger string) (domai
 		if state.candidateAlreadyDone(cand) {
 			continue
 		}
-		if processedThisRun >= maxItems {
+		if processedThisRun >= itemLimit {
 			state.counters.CandidatesDeferred++
 			continue
 		}
@@ -721,7 +740,11 @@ func (s *pipelineRun) checkControl(ctx context.Context) (*controlOutcome, error)
 		}
 		return &controlOutcome{status: domain.KBCurationStatusStopped, errMsg: msg}, nil
 	case domain.KBCurationStatusPaused:
-		return &controlOutcome{status: domain.KBCurationStatusPaused, errMsg: "paused"}, nil
+		msg := sanitizeMessage(latest.Error, 300)
+		if msg == "" {
+			msg = "paused"
+		}
+		return &controlOutcome{status: domain.KBCurationStatusPaused, errMsg: msg}, nil
 	}
 	st, serr := s.p.loadSettings(ctx)
 	if serr != nil {
@@ -938,7 +961,7 @@ func (s *pipelineRun) processItem(ctx context.Context, cand *discoveryCandidate)
 	// (e.g. a KEV-only or minimal record). CVEEnrich is cached/quota-aware and
 	// batch-limited to one ID here; richer discovery records avoid redundant
 	// NVD per-ID calls and quota use.
-	if rec.CVSSScore == 0 || len(rec.CPEs) == 0 {
+	if cand.Recheck || rec.CVSSScore == 0 || len(rec.CPEs) == 0 {
 		res, err := s.p.Intel.CVEEnrich(ctx, []string{cveID})
 		if err != nil {
 			if out := s.quotaOutcome(err); out != nil {

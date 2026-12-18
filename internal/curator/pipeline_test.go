@@ -68,6 +68,7 @@ type fakeIntelAdapter struct {
 	cveListCalls [][]string
 
 	nvdFn       func(ctx context.Context, q intel.NVDQuery, apiKey string) ([]intel.CVERecord, int, error)
+	nvdBatchFn  func(ctx context.Context, cveIDs []string, apiKey string) ([]intel.CVERecord, error)
 	ghsaFn      func(ctx context.Context, q intel.GHSAQuery, token string) ([]intel.CVERecord, error)
 	kevFn       func(ctx context.Context) ([]intel.KEVEntry, error)
 	epssFn      func(ctx context.Context, ids []string) ([]intel.EPSSEntry, error)
@@ -106,6 +107,12 @@ func (f *fakeIntelAdapter) SearchNVD(ctx context.Context, q intel.NVDQuery, apiK
 
 func (f *fakeIntelAdapter) GetNVDBatch(ctx context.Context, cveIDs []string, apiKey string) ([]intel.CVERecord, error) {
 	f.bump("GetNVDBatch")
+	f.mu.Lock()
+	fn := f.nvdBatchFn
+	f.mu.Unlock()
+	if fn != nil {
+		return fn(ctx, cveIDs, apiKey)
+	}
 	return nil, nil
 }
 

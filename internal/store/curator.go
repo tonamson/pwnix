@@ -68,6 +68,91 @@ func (s *Store) UpsertCuratorSettings(ctx context.Context, st domain.CuratorSett
 	return err
 }
 
+// UpdateCuratorSettingsLastRun updates only curator_settings.last_run_at so
+// concurrent settings edits are not clobbered. Missing singleton rows are a
+// no-op.
+func (s *Store) UpdateCuratorSettingsLastRun(ctx context.Context, at time.Time) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE curator_settings SET last_run_at=? WHERE id=1`, formatOptionalTime(at))
+	return err
+}
+
+// LatestKBCurationRunByStatuses returns the most recently started curation run
+// in one of statuses, or ErrNotFound when none exists.
+func (s *Store) LatestKBCurationRunByStatuses(ctx context.Context, statuses ...domain.KBCurationStatus) (*domain.KBCurationRun, error) {
+	if len(statuses) == 0 {
+		return nil, ErrNotFound
+	}
+	placeholders := make([]string, 0, len(statuses))
+	args := make([]any, 0, len(statuses))
+	for _, st := range statuses {
+		if !st.Valid() {
+			return nil, fmt.Errorf("invalid curator run status: %q", st)
+		}
+		placeholders = append(placeholders, "?")
+		args = append(args, string(st))
+	}
+	q := `SELECT ` + kbCurationRunCols + ` FROM kb_curation_runs WHERE status IN (` + strings.Join(placeholders, ",") + `)
+		ORDER BY started_at DESC, id DESC LIMIT 1`
+	row := s.db.QueryRowContext(ctx, q, args...)
+	r, err := scanKBCurationRun(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &r, nil
+}
+
+// CountKBCurationRuns counts runs optionally filtered by status.
+func (s *Store) CountKBCurationRuns(ctx context.Context, status domain.KBCurationStatus) (int, error) {
+	q := `SELECT COUNT(*) FROM kb_curation_runs`
+	args := []any{}
+	if status != "" {
+		if !status.Valid() {
+			return 0, fmt.Errorf("invalid curator run status: %q", status)
+		}
+		q += ` WHERE status=?`
+		args = append(args, string(status))
+	}
+	var n int
+	if err := s.db.QueryRowContext(ctx, q, args...).Scan(&n); err != nil {
+		return 0, err
+	}
+	return n, nil
+}
+
+// PauseKBCurationRunIfRunning transitions a running run to paused with a
+// sanitized operator reason. It never overwrites completed/stopped/failed or
+// already-paused runs. EndedAt is cleared because paused runs are resumable.
+func (s *Store) PauseKBCurationRunIfRunning(ctx context.Context, id, reason string, now time.Time) (bool, error) {
+	res, err := s.db.ExecContext(ctx, `UPDATE kb_curation_runs
+		SET status=?, error=?, ended_at=''
+		WHERE id=? AND status=?`,
+		string(domain.KBCurationStatusPaused), reason, id, string(domain.KBCurationStatusRunning))
+	if err != nil {
+		return false, err
+	}
+	n, _ := res.RowsAffected()
+	return n > 0, nil
+}
+
+// StopKBCurationRunIfActive transitions a running or paused run to stopped,
+// recording the sanitized reason and ended_at. Terminal runs are never
+// modified.
+func (s *Store) StopKBCurationRunIfActive(ctx context.Context, id, reason string, now time.Time) (bool, error) {
+	res, err := s.db.ExecContext(ctx, `UPDATE kb_curation_runs
+		SET status=?, error=?, ended_at=?
+		WHERE id=? AND status IN (?, ?)`,
+		string(domain.KBCurationStatusStopped), reason, formatOptionalTime(now), id,
+		string(domain.KBCurationStatusRunning), string(domain.KBCurationStatusPaused))
+	if err != nil {
+		return false, err
+	}
+	n, _ := res.RowsAffected()
+	return n > 0, nil
+}
+
 const kbCursorCols = `source, cursor_json, updated_at`
 
 func scanKBCursor(sc interface{ Scan(...any) error }) (domain.KBCursor, error) {

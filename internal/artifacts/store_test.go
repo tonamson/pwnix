@@ -210,6 +210,30 @@ func TestReadRejectsPathTraversalAndSymlinkEscape(t *testing.T) {
 	})
 }
 
+func TestRemoveArtifactFileConfinedAndMissingIgnored(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	records := newRecordsStore(t)
+	s := &artifacts.Store{Records: records, Dir: filepath.Join(dir, "artifacts")}
+	rec, err := s.Put(ctx, "", "test", domain.ArtifactUntrusted, "text/plain", []byte("remove me"))
+	require.NoError(t, err)
+	require.FileExists(t, rec.Path)
+	require.NoError(t, s.RemoveArtifactFile(*rec))
+	_, err = os.Stat(rec.Path)
+	require.True(t, os.IsNotExist(err))
+	// Missing files are ignored.
+	require.NoError(t, s.RemoveArtifactFile(*rec))
+
+	// Paths outside the artifact directory are refused and never removed.
+	outsideDir := t.TempDir()
+	outsideFile := filepath.Join(outsideDir, "keep.txt")
+	require.NoError(t, os.WriteFile(outsideFile, []byte("keep"), 0o600))
+	require.ErrorIs(t, s.RemoveArtifactFile(domain.Artifact{Path: outsideFile}), artifacts.ErrPathOutsideDir)
+	require.ErrorIs(t, s.RemoveArtifactFile(domain.Artifact{Path: filepath.Join("..", "keep.txt")}), artifacts.ErrPathOutsideDir)
+	_, err = os.Stat(outsideFile)
+	require.NoError(t, err)
+}
+
 func TestSanitizeSnippet(t *testing.T) {
 	cases := []struct {
 		name  string

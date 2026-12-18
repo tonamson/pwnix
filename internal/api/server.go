@@ -10,6 +10,7 @@ import (
 	"rtresearch/internal/artifacts"
 	"rtresearch/internal/domain"
 	"rtresearch/internal/engine"
+	"rtresearch/internal/kb"
 	"rtresearch/internal/providers"
 	"rtresearch/internal/secrets"
 	"rtresearch/internal/store"
@@ -39,6 +40,7 @@ type Deps struct {
 	IntelTester IntelConnectivityTester
 	Artifacts   *artifacts.Store
 	Engine      RunController
+	KB          *kb.Service
 	Now         func() time.Time
 }
 
@@ -50,6 +52,9 @@ type Server struct {
 func New(deps Deps) *Server {
 	if deps.Now == nil {
 		deps.Now = time.Now
+	}
+	if deps.KB == nil && deps.Store != nil {
+		deps.KB = kb.NewService(deps.Store, deps.Artifacts, deps.Now)
 	}
 	s := &Server{deps: deps}
 	r := chi.NewRouter()
@@ -116,11 +121,30 @@ func New(deps Deps) *Server {
 		pr.Route("/api/v1/settings/cve-research", func(pr chi.Router) {
 			pr.Get("/", s.getIntelSettings)
 			pr.Put("/", s.updateIntelSettings)
+			pr.Get("/curator", s.getCuratorSettings)
+			pr.Put("/curator", s.updateCuratorSettings)
 			pr.Get("/providers", s.listIntelProviders)
 			pr.Post("/providers", s.createIntelProvider)
 			pr.Put("/providers/{id}", s.updateIntelProvider)
 			pr.Delete("/providers/{id}", s.deleteIntelProvider)
 			pr.Post("/providers/{id}/test", s.testIntelProvider)
+		})
+		pr.Route("/api/v1/curator", func(pr chi.Router) {
+			pr.Get("/status", s.curatorStatus)
+			pr.Get("/runs", s.listCuratorRuns)
+			pr.Get("/runs/{id}", s.getCuratorRun)
+			pr.Post("/run", s.runCurator)
+			pr.Post("/pause", s.pauseCurator)
+			pr.Post("/resume", s.resumeCurator)
+			pr.Post("/stop", s.stopCurator)
+		})
+		pr.Route("/api/v1/kb", func(pr chi.Router) {
+			pr.Get("/search", s.searchKB)
+			pr.Get("/stats", s.kbStats)
+			pr.Post("/rebuild-fts", s.rebuildKBFTS)
+			pr.Get("/pocs/{poc_id}", s.getKBPOC)
+			pr.Get("/{cve_id}", s.getKBCVE)
+			pr.Delete("/{cve_id}", s.deleteKBCVE)
 		})
 		pr.Route("/api/v1/approvals", func(pr chi.Router) {
 			pr.Get("/", s.listApprovals)

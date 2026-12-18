@@ -182,6 +182,28 @@ func (s *Store) DeleteIfUnreferenced(ctx context.Context, id string) (bool, erro
 	return true, nil
 }
 
+// RemoveArtifactFile removes the physical file described by rec when it
+// exists. The path is verified to resolve strictly inside Dir (symlink-safe)
+// before removal; missing files are ignored and metadata rows are never
+// touched. Callers must ensure no other artifact metadata shares the file
+// (for example by checking CountArtifactsBySHA).
+func (s *Store) RemoveArtifactFile(rec domain.Artifact) error {
+	if s == nil || strings.TrimSpace(s.Dir) == "" {
+		return errors.New("artifacts: directory is required")
+	}
+	path, err := s.resolvePath(rec.Path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("artifacts: remove artifact file: %w", err)
+	}
+	return nil
+}
+
 // Read returns the artifact metadata and at most maxBytes bytes of its
 // content. maxBytes <= 0 uses a default limit of 4 MiB. The record's Path is
 // verified to resolve inside Dir before the file is opened; truncation is

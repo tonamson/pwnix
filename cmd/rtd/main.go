@@ -20,6 +20,7 @@ import (
 	"rtresearch/internal/artifacts"
 	"rtresearch/internal/config"
 	"rtresearch/internal/engine"
+	"rtresearch/internal/kb"
 	"rtresearch/internal/logging"
 	"rtresearch/internal/providers"
 	"rtresearch/internal/queue"
@@ -122,13 +123,15 @@ func buildAPIDeps(cfg config.Config, st *store.Store, sealer *secrets.Sealer, to
 		Queue:    queue.NewSQLite(st.DB()),
 		WorkerID: "rtd",
 	})
+	artStore := &artifacts.Store{Records: st, Dir: filepath.Join(cfg.DataDir, "artifacts")}
 	return api.Deps{
 		Store:       st,
 		Sealer:      sealer,
 		Auth:        api.NewAuth(token),
 		Tester:      providers.NewRegistry(),
 		IntelTester: api.NewIntelConnectivityTester(nil),
-		Artifacts:   &artifacts.Store{Records: st, Dir: filepath.Join(cfg.DataDir, "artifacts")},
+		Artifacts:   artStore,
 		Engine:      runEngine,
+		KB:          kb.NewService(st, artStore, time.Now),
 	}
 }

@@ -51,6 +51,17 @@ func (s *Store) SumUsageTokensByRun(ctx context.Context, runID string) (int64, e
 	return total, nil
 }
 
+// SumUsageTokensByAgentRole returns the summed total_tokens of all usage
+// records attributed to agentRole.
+func (s *Store) SumUsageTokensByAgentRole(ctx context.Context, agentRole string) (int64, error) {
+	var total int64
+	err := s.db.QueryRowContext(ctx, `SELECT COALESCE(SUM(total_tokens),0) FROM usage_records WHERE agent_role=?`, agentRole).Scan(&total)
+	if err != nil {
+		return 0, err
+	}
+	return total, nil
+}
+
 func (s *Store) AggregateUsage(ctx context.Context, f UsageFilter) ([]domain.UsageAggregate, error) {
 	q := `SELECT model, provider_profile_id, agent_role, COALESCE(SUM(input_tokens),0), COALESCE(SUM(output_tokens),0), COALESCE(SUM(total_tokens),0), COUNT(*) FROM usage_records WHERE 1=1`
 	var args []any

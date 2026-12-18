@@ -107,6 +107,10 @@ type Config struct {
 	// only when a watch run creates at least one new match. Hook errors are
 	// recorded as warnings/events and do not fail the watch.
 	NotifyCVEWatch func(ctx context.Context, engagementID string, matches []WatchMatch) error
+	// Curator runs one CVE curation pass for a cve_curate job. Production
+	// wires *curator.Pipeline; nil causes cve_curate jobs to fail with a clear
+	// configuration error.
+	Curator Curator
 }
 
 // Engine is the durable run engine.
@@ -122,6 +126,7 @@ type Engine struct {
 	KBTools        kbtools.Executor
 	WatchIntel     WatchIntel
 	NotifyCVEWatch func(ctx context.Context, engagementID string, matches []WatchMatch) error
+	Curator        Curator
 
 	// HeartbeatInterval and LeaseTTL are optional overrides used by HandleJob
 	// when it heartbeats a leased job and by ExecuteRun when it holds a run
@@ -145,6 +150,13 @@ type Engine struct {
 	activeWatchMu  sync.Mutex
 	activeWatches  map[string]struct{}
 	watchEnqueueMu sync.Mutex
+
+	// activeCurateMu/activeCurate guard against two curator executions in the
+	// same Engine process; curateEnqueueMu serializes the fallback non-atomic
+	// enqueue check+insert (the SQLite queue provides an atomic transaction).
+	activeCurateMu  sync.Mutex
+	activeCurate    bool
+	curateEnqueueMu sync.Mutex
 }
 
 // New constructs an Engine with production clock/worker defaults.
@@ -161,6 +173,7 @@ func New(cfg Config) *Engine {
 		KBTools:        cfg.KBTools,
 		WatchIntel:     cfg.WatchIntel,
 		NotifyCVEWatch: cfg.NotifyCVEWatch,
+		Curator:        cfg.Curator,
 	}
 	if e.Now == nil {
 		e.Now = time.Now

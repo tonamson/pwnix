@@ -414,6 +414,82 @@ func kbArtifactIDsTx(ctx context.Context, tx *sql.Tx, cveID string) ([]string, e
 	return out, rows.Err()
 }
 
+// KBStats is a compact snapshot of Knowledge Base row counts and timestamps
+// used by the curator dashboard and library stats APIs.
+type KBStats struct {
+	Total         int
+	Ready         int
+	Pending       int
+	NeedsReview   int
+	Stale         int
+	KEV           int
+	HasPOC        int
+	HasWriteup    int
+	Products      int
+	Sources       int
+	Writeups      int
+	POCs          int
+	LastUpdated   time.Time
+	LastCheckedAt time.Time
+}
+
+// GetKBStats aggregates KB entry counts by status plus child-table row counts
+// and the most recent updated/last_checked timestamps.
+func (s *Store) GetKBStats(ctx context.Context) (KBStats, error) {
+	var stats KBStats
+	var lastUpdated, lastChecked string
+	err := s.db.QueryRowContext(ctx, `
+		SELECT
+			(SELECT COUNT(*) FROM kb_cves),
+			(SELECT COUNT(*) FROM kb_cves WHERE status='ready'),
+			(SELECT COUNT(*) FROM kb_cves WHERE status='pending'),
+			(SELECT COUNT(*) FROM kb_cves WHERE status='needs_review'),
+			(SELECT COUNT(*) FROM kb_cves WHERE status='stale'),
+			(SELECT COUNT(*) FROM kb_cves WHERE cisa_kev=1),
+			(SELECT COUNT(*) FROM kb_cves WHERE has_poc=1),
+			(SELECT COUNT(*) FROM kb_cves WHERE has_writeup=1),
+			(SELECT COUNT(*) FROM kb_products),
+			(SELECT COUNT(*) FROM kb_sources),
+			(SELECT COUNT(*) FROM kb_writeups),
+			(SELECT COUNT(*) FROM kb_pocs),
+			COALESCE((SELECT MAX(updated_at) FROM kb_cves WHERE updated_at<>''), ''),
+			COALESCE((SELECT MAX(last_checked_at) FROM kb_cves WHERE last_checked_at<>''), '')`).
+		Scan(&stats.Total, &stats.Ready, &stats.Pending, &stats.NeedsReview, &stats.Stale,
+			&stats.KEV, &stats.HasPOC, &stats.HasWriteup, &stats.Products, &stats.Sources,
+			&stats.Writeups, &stats.POCs, &lastUpdated, &lastChecked)
+	if err != nil {
+		return stats, err
+	}
+	stats.LastUpdated = parseTime(lastUpdated)
+	stats.LastCheckedAt = parseTime(lastChecked)
+	return stats, nil
+}
+
+// ListPendingKBCVEsDueRecheck returns pending entries whose last_checked_at is
+// older than or equal to cutoff (or missing), oldest-checked first, bounded by
+// limit (default 100, max 500). Pending entries are the only recheck targets;
+// ready/needs_review/stale entries are never returned.
+func (s *Store) ListPendingKBCVEsDueRecheck(ctx context.Context, cutoff time.Time, limit int) ([]domain.KBCVE, error) {
+	limit, _ = normalizeLimitOffset(limit, 0, 100, 500)
+	rows, err := s.db.QueryContext(ctx, `SELECT `+kbCVECols+` FROM kb_cves
+		WHERE status='pending' AND (last_checked_at='' OR last_checked_at <= ?)
+		ORDER BY last_checked_at ASC, cve_id ASC LIMIT ?`,
+		formatOptionalTime(cutoff), limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []domain.KBCVE{}
+	for rows.Next() {
+		c, err := scanKBCVE(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
 const kbProductCols = `id, cve_id, vendor, product, versions_json, cpe_entries_json, source`
 
 func scanKBProduct(sc interface{ Scan(...any) error }) (domain.KBProduct, error) {

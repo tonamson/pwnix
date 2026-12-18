@@ -40,6 +40,8 @@ func TestBuildAPIDepsWiresArtifactStore(t *testing.T) {
 	require.NotNil(t, deps.Engine)
 	require.Same(t, st, deps.Artifacts.Records)
 	require.Equal(t, filepath.Join(dir, "artifacts"), deps.Artifacts.Dir)
+	require.NotNil(t, deps.KB)
+	require.Same(t, st, deps.KB.Store)
 
 	rec, err := deps.Artifacts.Put(ctx, "run-wire", "wiring-test", domain.ArtifactUntrusted, "text/plain", []byte("wired artifact"))
 	require.NoError(t, err)

@@ -25,6 +25,7 @@ const (
 	JobKindSupervisorTurn = "supervisor_turn"
 	JobKindReport         = "report"
 	JobKindCVEWatch       = "cve_watch"
+	JobKindCVECurate      = "cve_curate"
 )
 
 // RunJobPayload is the payload of a "run" job.
@@ -182,6 +183,12 @@ func (e *Engine) dispatchJob(ctx context.Context, job queue.Job) error {
 			return errors.New("engine: cve_watch job payload missing engagement_id")
 		}
 		return e.ExecuteCVEWatch(ctx, p.EngagementID)
+	case JobKindCVECurate:
+		p, err := decodeCVECurateJobPayload(job.Payload)
+		if err != nil {
+			return fmt.Errorf("engine: decode cve_curate job payload: %w", err)
+		}
+		return e.executeCVECurate(ctx, p)
 	default:
 		return fmt.Errorf("engine: unknown job kind %q", job.Kind)
 	}

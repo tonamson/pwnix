@@ -109,6 +109,10 @@ type discoveryCandidate struct {
 	KEV      *intel.KEVEntry
 	Stale    bool
 	Warnings []string
+	// Recheck marks a candidate sourced from a due pending KB entry rather
+	// than live source discovery; processItem forces live CVE enrichment so
+	// references/scores can refresh before writeup/PoC discovery.
+	Recheck bool
 }
 
 type enrichmentData struct {
@@ -136,6 +140,84 @@ func (s *pipelineRun) loadDiscoveryBacklog(ctx context.Context) (*DiscoveryBackl
 		backlog.Sources = map[string]SourceBacklogState{}
 	}
 	return backlog, nil
+}
+
+// discoverRecheckDue builds discovery candidates from pending KB entries whose
+// last_checked_at is at or before now - pending_recheck_days. Source discovery
+// cursors/backlog are untouched; each candidate is processed through the same
+// enrich/writeup/PoC/fetch/extract/publish stages with forced CVE enrichment
+// so refreshed references and metadata are picked up.
+func (s *pipelineRun) discoverRecheckDue(ctx context.Context, maxItems int) (*discoveryResult, *controlOutcome, error) {
+	disc := &discoveryResult{
+		ByID:    map[string]*discoveryCandidate{},
+		Sources: map[string]*discoverySource{},
+		KEVByID: map[string]intel.KEVEntry{},
+	}
+	days := s.settings.PendingRecheckDays
+	if days <= 0 {
+		days = defaultPendingRecheckDays
+	}
+	now := s.now()
+	cutoff := now.Add(-time.Duration(days) * 24 * time.Hour)
+	due, err := s.p.Store.ListPendingKBCVEsDueRecheck(ctx, cutoff, maxItems)
+	if err != nil {
+		return nil, nil, &storeError{err: fmt.Errorf("curator: list pending entries due for recheck: %w", err)}
+	}
+	for _, entry := range due {
+		cveID := strings.ToUpper(strings.TrimSpace(entry.CVEID))
+		if cveID == "" {
+			continue
+		}
+		products, perr := s.p.Store.ListKBProducts(ctx, cveID)
+		if perr != nil {
+			return nil, nil, &storeError{err: fmt.Errorf("curator: load kb products for recheck %s: %w", cveID, perr)}
+		}
+		rec := intel.CVERecord{
+			CVEID:       cveID,
+			ID:          cveID,
+			Description: firstNonEmptyString(entry.Description, entry.Summary),
+			CVSSScore:   entry.CVSSScore,
+			CVSSVector:  entry.CVSSVector,
+			Severity:    entry.Severity,
+			Published:   entry.PublishedAt,
+			Updated:     entry.UpdatedAt,
+			References:  decodeCuratorStringList(entry.ReferencesJSON),
+			Source:      firstNonEmptyString(entry.SourcePrimary, "curator_recheck"),
+		}
+		for _, p := range products {
+			cpes := decodeCuratorStringList(p.CPEEntriesJSON)
+			rec.CPEs = append(rec.CPEs, cpes...)
+			rec.AffectedProducts = append(rec.AffectedProducts, intel.AffectedProduct{
+				Vendor:   p.Vendor,
+				Product:  p.Product,
+				Versions: decodeCuratorStringList(p.VersionsJSON),
+				CPEs:     cpes,
+			})
+		}
+		cand := &discoveryCandidate{
+			CVEID:   cveID,
+			Record:  rec,
+			Sources: map[string]bool{},
+			Recheck: true,
+		}
+		disc.ByID[cveID] = cand
+		disc.Candidates = append(disc.Candidates, cand)
+	}
+	s.counters.Discovered = len(disc.Candidates)
+	s.counters.Rechecked = len(disc.Candidates)
+	return disc, nil, nil
+}
+
+func decodeCuratorStringList(raw string) []string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || trimmed == "null" {
+		return nil
+	}
+	var out []string
+	if err := json.Unmarshal([]byte(trimmed), &out); err != nil {
+		return nil
+	}
+	return out
 }
 
 func (s *pipelineRun) discover(ctx context.Context, maxItems int) (*discoveryResult, *controlOutcome, error) {

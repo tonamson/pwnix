@@ -15,6 +15,7 @@ import (
 	"rtresearch/internal/agents"
 	"rtresearch/internal/artifacts"
 	"rtresearch/internal/config"
+	"rtresearch/internal/curator"
 	"rtresearch/internal/dind"
 	"rtresearch/internal/engine"
 	"rtresearch/internal/gateway"
@@ -155,6 +156,7 @@ func run() error {
 	internalTools := inteltools.NewInternalTools(intelSvc, webResearchSvc)
 	kbSvc := kb.NewService(st, artStore, time.Now)
 	kbTools := kbtools.New(kbSvc)
+	curatorPipeline := buildCuratorPipeline(st, sealer, artStore, intelSvc, intelClient, agentSet, kbSvc)
 	router := &engine.StoreRouter{Store: st, Sealer: sealer}
 	eng := engine.New(engine.Config{
 		Store:         st,
@@ -166,6 +168,7 @@ func run() error {
 		InternalTools: internalTools,
 		KBTools:       kbTools,
 		WatchIntel:    intelSvc,
+		Curator:       curatorPipeline,
 	})
 
 	runtime = &workerRuntime{
@@ -189,6 +192,15 @@ func run() error {
 	} else {
 		close(schedDone)
 	}
+	curatorSchedDone := make(chan struct{})
+	if cfg.CuratorTickInterval > 0 {
+		go func() {
+			defer close(curatorSchedDone)
+			eng.RunCuratorScheduler(schedCtx, cfg.CuratorTickInterval, logger)
+		}()
+	} else {
+		close(curatorSchedDone)
+	}
 
 	loop := engine.NewWorkerLoop(eng, logger)
 	loopErr := make(chan error, 1)
@@ -210,11 +222,38 @@ func run() error {
 	}
 	cancelSched()
 	<-schedDone
+	<-curatorSchedDone
 	if runErr != nil {
 		logger.Error("worker loop stopped", "error", runErr)
 		return runErr
 	}
 	return nil
+}
+
+// buildCuratorPipeline assembles the production curator pipeline wired to the
+// shared store, intel service/safe HTTP client, artifact store, agent set,
+// KB service and sealer. Model routing and provider credentials are resolved
+// from curator_settings.model_routing_json + active provider profiles at run
+// time (decrypted in memory only via the sealer; never persisted/logged).
+func buildCuratorPipeline(
+	st *store.Store,
+	sealer *secrets.Sealer,
+	artStore *artifacts.Store,
+	intelSvc *intel.Service,
+	intelClient *intel.Client,
+	agentSet *agents.Set,
+	kbSvc *kb.Service,
+) *curator.Pipeline {
+	return &curator.Pipeline{
+		Store:     st,
+		Intel:     intelSvc,
+		Artifacts: artStore,
+		Agents:    agentSet,
+		KB:        kbSvc,
+		HTTP:      intelClient,
+		Sealer:    sealer,
+		Now:       time.Now,
+	}
 }
 
 // generateAdminToken returns a random 32-byte hex token for the rtguard admin

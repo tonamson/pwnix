@@ -24,6 +24,11 @@ type Config struct {
 	// CVE watch engagements. Zero disables periodic scheduling. Override with
 	// RT_CVE_WATCH_TICK_SECONDS (default 300).
 	CVEWatchTickInterval time.Duration
+	// CuratorTickInterval controls how often the rtw worker checks curator
+	// settings/pending rechecks and enqueues due cve_curate jobs. Zero
+	// disables periodic scheduling. Override with RT_CURATOR_TICK_SECONDS
+	// (default 60).
+	CuratorTickInterval time.Duration
 }
 
 func Load() (Config, error) {
@@ -43,6 +48,10 @@ func Load() (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
+	curatorTick, err := envSeconds("RT_CURATOR_TICK_SECONDS", 60*time.Second)
+	if err != nil {
+		return Config{}, err
+	}
 	return Config{
 		DataDir:              abs,
 		DBPath:               filepath.Join(abs, "rt.db"),
@@ -54,6 +63,7 @@ func Load() (Config, error) {
 		DockerHost:           envOr("RT_DOCKER_HOST", "tcp://dind:2375"),
 		AssetsDir:            envOr("RT_ASSETS_DIR", "/opt/rt-assets"),
 		CVEWatchTickInterval: watchTick,
+		CuratorTickInterval:  curatorTick,
 	}, nil
 }
 

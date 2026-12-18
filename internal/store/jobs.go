@@ -1,6 +1,9 @@
 package store
 
-import "context"
+import (
+	"context"
+	"time"
+)
 
 // ActiveJob is a queued or leased queue job row exposed for idempotency checks.
 type ActiveJob struct {
@@ -29,4 +32,18 @@ func (s *Store) ListActiveJobsByKind(ctx context.Context, kind string) ([]Active
 		out = append(out, j)
 	}
 	return out, rows.Err()
+}
+
+// CancelQueuedJobsByKind marks queued (not yet leased) jobs of kind as failed
+// with reason, preventing them from being claimed. Leased jobs are left to
+// their owner/lease semantics. It returns the number of cancelled jobs.
+func (s *Store) CancelQueuedJobsByKind(ctx context.Context, kind, reason string, now time.Time) (int64, error) {
+	res, err := s.db.ExecContext(ctx, `UPDATE jobs
+		SET status='failed', last_error=?, updated_at=?
+		WHERE kind=? AND status='queued'`,
+		reason, formatTime(now), kind)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
 }
