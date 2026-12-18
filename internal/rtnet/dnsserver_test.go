@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -36,6 +37,25 @@ func (r *fakeResolver) LookupIPAddr(_ context.Context, host string) ([]net.IPAdd
 	}
 	out := append([]net.IPAddr(nil), r.ips[host]...)
 	return out, nil
+}
+
+func (r *fakeResolver) set(host string, ips ...string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	addrs := make([]net.IPAddr, 0, len(ips))
+	for _, ip := range ips {
+		addrs = append(addrs, net.IPAddr{IP: net.ParseIP(ip)})
+	}
+	if r.ips == nil {
+		r.ips = make(map[string][]net.IPAddr)
+	}
+	r.ips[host] = addrs
+}
+
+func (r *fakeResolver) callCount() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return len(r.calls)
 }
 
 func dnsSnapshot() rtnet.PolicySnapshot {
@@ -88,6 +108,7 @@ func buildDNSQuery(id uint16, name string, qtype uint16) []byte {
 type parsedResponse struct {
 	id      uint16
 	rcode   int
+	tc      bool
 	ancount int
 	ips     []netip.Addr
 }
@@ -95,12 +116,14 @@ type parsedResponse struct {
 func parseDNSResponse(t *testing.T, msg []byte) parsedResponse {
 	t.Helper()
 	require.GreaterOrEqual(t, len(msg), 12)
+	flags := binary.BigEndian.Uint16(msg[2:4])
 	resp := parsedResponse{
 		id:      binary.BigEndian.Uint16(msg[0:2]),
-		rcode:   int(binary.BigEndian.Uint16(msg[2:4]) & 0xf),
+		rcode:   int(flags & 0xf),
+		tc:      flags&0x0200 != 0,
 		ancount: int(binary.BigEndian.Uint16(msg[6:8])),
 	}
-	require.NotZero(t, binary.BigEndian.Uint16(msg[2:4])&0x8000, "QR bit must be set")
+	require.NotZero(t, flags&0x8000, "QR bit must be set")
 	offset := 12
 	qdcount := int(binary.BigEndian.Uint16(msg[4:6]))
 	for i := 0; i < qdcount; i++ {
@@ -494,6 +517,218 @@ func TestDNSLoopbackUDPAndTCP(t *testing.T) {
 	require.Equal(t, []netip.Addr{netip.MustParseAddr("198.51.100.10")}, resp.ips)
 
 	require.NoError(t, wait())
+}
+
+func TestDNSRebindingRejectedOnSecondQuery(t *testing.T) {
+	snap := dnsSnapshot()
+	resolver := &fakeResolver{ips: map[string][]net.IPAddr{
+		"api.example.com": {{IP: net.ParseIP("198.51.100.10")}},
+	}}
+	srv := newTestDNSServer(&snap, resolver, nil)
+	src := netip.MustParseAddr("10.99.0.5")
+
+	first := parseDNSResponse(t, srv.Exchange(context.Background(), src, "udp", buildDNSQuery(60, "api.example.com", 1)))
+	require.Equal(t, 0, first.rcode)
+	require.Equal(t, []netip.Addr{netip.MustParseAddr("198.51.100.10")}, first.ips)
+
+	// Same name now resolves to a private and then out-of-scope address; the
+	// resolver is consulted per query and the second answer is rejected.
+	resolver.set("api.example.com", "10.0.0.5")
+	second := parseDNSResponse(t, srv.Exchange(context.Background(), src, "udp", buildDNSQuery(61, "api.example.com", 1)))
+	require.Equal(t, 5, second.rcode)
+	require.Empty(t, second.ips)
+
+	resolver.set("api.example.com", "203.0.113.5")
+	third := parseDNSResponse(t, srv.Exchange(context.Background(), src, "udp", buildDNSQuery(62, "api.example.com", 1)))
+	require.Equal(t, 5, third.rcode)
+	require.Empty(t, third.ips)
+	require.Equal(t, 3, resolver.callCount())
+}
+
+func TestDNSExplicitAllowPermitsPrivateMetadata(t *testing.T) {
+	snap := dnsSnapshot()
+	policy := snap.Engagements["eng-1"]
+	policy.Allow = append(policy.Allow, rtnet.AllowRule{IP: "169.254.169.254", Port: "80", Protocol: "tcp"})
+	snap.Engagements["eng-1"] = policy
+	resolver := &fakeResolver{ips: map[string][]net.IPAddr{
+		"meta.example.com": {{IP: net.ParseIP("169.254.169.254")}},
+	}}
+	srv := newTestDNSServer(&snap, resolver, nil)
+	resp := parseDNSResponse(t, srv.Exchange(context.Background(), netip.MustParseAddr("10.99.0.5"), "udp", buildDNSQuery(63, "meta.example.com", 1)))
+	require.Equal(t, 0, resp.rcode)
+	require.Equal(t, []netip.Addr{netip.MustParseAddr("169.254.169.254")}, resp.ips)
+}
+
+func TestDNSUDPResponseTruncatedAndTCPFull(t *testing.T) {
+	snap := dnsSnapshot()
+	resolver := &fakeResolver{}
+	longName := strings.Repeat("a", 63) + "." + strings.Repeat("b", 63) + "." + strings.Repeat("c", 30) + ".example.com"
+	ips := make([]string, 0, 16)
+	for i := 1; i <= 16; i++ {
+		ips = append(ips, "2001:db8::"+strconv.Itoa(i))
+	}
+	resolver.set(longName, ips...)
+	srv := newTestDNSServer(&snap, resolver, nil)
+	src := netip.MustParseAddr("10.99.0.5")
+	query := buildDNSQuery(70, longName, 28)
+
+	udpBytes := srv.Exchange(context.Background(), src, "udp", query)
+	require.LessOrEqual(t, len(udpBytes), 512)
+	udpResp := parseDNSResponse(t, udpBytes)
+	require.Equal(t, 0, udpResp.rcode)
+	require.True(t, udpResp.tc)
+	require.Less(t, udpResp.ancount, 16)
+	require.Greater(t, udpResp.ancount, 0)
+
+	tcpBytes := srv.Exchange(context.Background(), src, "tcp", query)
+	require.Greater(t, len(tcpBytes), 512)
+	tcpResp := parseDNSResponse(t, tcpBytes)
+	require.Equal(t, 0, tcpResp.rcode)
+	require.False(t, tcpResp.tc)
+	require.Equal(t, 16, tcpResp.ancount)
+}
+
+func TestDNSDeniedNameFloodRateLimited(t *testing.T) {
+	snap := dnsSnapshot()
+	policy := snap.Engagements["eng-1"]
+	policy.Rate.DNSQueriesPerMinute = 60
+	policy.Rate.DNSBurst = 2
+	snap.Engagements["eng-1"] = policy
+	resolver := &fakeResolver{}
+	now := time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
+	ring := rtnet.NewAuditRing(5)
+	ring.Append(rtnet.AuditEntry{Action: "seed", Reason: "seed"})
+	srv := newTestDNSServer(&snap, resolver, func() time.Time { return now })
+	srv.SetAuditRing(ring)
+	src := netip.MustParseAddr("10.99.0.5")
+
+	for i := 0; i < 20; i++ {
+		resp := parseDNSResponse(t, srv.Exchange(context.Background(), src, "udp", buildDNSQuery(uint16(100+i), "evil.com", 1)))
+		require.Equal(t, 5, resp.rcode, i)
+	}
+	require.Zero(t, resolver.callCount())
+	entries, _ := srv.AuditSince(0)
+	require.LessOrEqual(t, len(entries), 5)
+	require.Equal(t, "seed", entries[0].Action, "flood must not evict the shared audit ring")
+	hasRateLimited := false
+	hasNameDenied := false
+	for _, entry := range entries {
+		if entry.Action == "rate_limited" && entry.Reason == "dns_rate_limited" {
+			hasRateLimited = true
+		}
+		if entry.Action == "deny" && entry.Reason == "dns_name_not_allowed" {
+			hasNameDenied = true
+		}
+	}
+	require.True(t, hasRateLimited)
+	require.True(t, hasNameDenied)
+}
+
+func TestDNSRateLimitIsolatedPerEngagement(t *testing.T) {
+	snap := dnsSnapshot()
+	eng1 := snap.Engagements["eng-1"]
+	eng1.Rate.DNSQueriesPerMinute = 60
+	eng1.Rate.DNSBurst = 1
+	snap.Engagements["eng-1"] = eng1
+	eng2 := eng1
+	eng2.SegmentName = "rt-l3-eng2"
+	eng2.SegmentID = "seg-2"
+	eng2.SegmentCIDR = "10.98.0.0/24"
+	snap.Engagements["eng-2"] = eng2
+	resolver := &fakeResolver{ips: map[string][]net.IPAddr{
+		"api.example.com": {{IP: net.ParseIP("198.51.100.10")}},
+	}}
+	now := time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
+	srv := newTestDNSServer(&snap, resolver, func() time.Time { return now })
+
+	src1 := netip.MustParseAddr("10.99.0.5")
+	src2 := netip.MustParseAddr("10.98.0.7")
+	require.Equal(t, 0, parseDNSResponse(t, srv.Exchange(context.Background(), src1, "udp", buildDNSQuery(80, "api.example.com", 1))).rcode)
+	require.Equal(t, 5, parseDNSResponse(t, srv.Exchange(context.Background(), src1, "udp", buildDNSQuery(81, "api.example.com", 1))).rcode)
+	resp2 := parseDNSResponse(t, srv.Exchange(context.Background(), src2, "udp", buildDNSQuery(82, "api.example.com", 1)))
+	require.Equal(t, 0, resp2.rcode)
+	require.Equal(t, []netip.Addr{netip.MustParseAddr("198.51.100.10")}, resp2.ips)
+}
+
+func TestDNSMalformedAndPreSnapshotBounded(t *testing.T) {
+	t.Run("pre-snapshot", func(t *testing.T) {
+		resolver := &fakeResolver{}
+		ring := rtnet.NewAuditRing(4)
+		now := time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
+		srv := rtnet.NewDNSServer(func() rtnet.PolicySnapshot { return rtnet.PolicySnapshot{} }, resolver, func() time.Time { return now })
+		srv.SetAuditRing(ring)
+		src := netip.MustParseAddr("10.99.0.5")
+		for i := 0; i < 20; i++ {
+			_ = srv.Exchange(context.Background(), src, "udp", buildDNSQuery(uint16(200+i), "example.com", 1))
+		}
+		entries, _ := srv.AuditSince(0)
+		require.LessOrEqual(t, len(entries), 4, "audit ring must stay bounded")
+		foundRateLimited := false
+		for _, entry := range entries {
+			if entry.Action == "rate_limited" && entry.Reason == "dns_rate_limited" {
+				foundRateLimited = true
+			}
+		}
+		require.True(t, foundRateLimited)
+		require.Zero(t, resolver.callCount())
+	})
+
+	t.Run("malformed", func(t *testing.T) {
+		snap := dnsSnapshot()
+		policy := snap.Engagements["eng-1"]
+		policy.Rate.DNSQueriesPerMinute = 60
+		policy.Rate.DNSBurst = 2
+		snap.Engagements["eng-1"] = policy
+		resolver := &fakeResolver{}
+		ring := rtnet.NewAuditRing(3)
+		now := time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
+		srv := newTestDNSServer(&snap, resolver, func() time.Time { return now })
+		srv.SetAuditRing(ring)
+		src := netip.MustParseAddr("10.99.0.5")
+		bad := buildDNSQuery(300, "api.example.com", 1)
+		binary.BigEndian.PutUint16(bad[4:6], 0) // invalid qdcount
+		for i := 0; i < 20; i++ {
+			resp := parseDNSResponse(t, srv.Exchange(context.Background(), src, "udp", bad))
+			require.Equal(t, 1, resp.rcode)
+		}
+		entries, _ := srv.AuditSince(0)
+		require.LessOrEqual(t, len(entries), 3)
+		foundRateLimited := false
+		for _, entry := range entries {
+			if entry.Action == "rate_limited" && entry.Reason == "dns_rate_limited" {
+				foundRateLimited = true
+			}
+		}
+		require.True(t, foundRateLimited)
+		require.Zero(t, resolver.callCount())
+	})
+}
+
+func TestDNSServeShutdownWithOpenTCPConnection(t *testing.T) {
+	snap := dnsSnapshot()
+	resolver := &fakeResolver{}
+	srv := newTestDNSServer(&snap, resolver, nil)
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- srv.Serve(ctx, nil, listener) }()
+
+	conn, err := net.DialTimeout("tcp", listener.Addr().String(), time.Second)
+	require.NoError(t, err)
+	defer conn.Close()
+	// Send a partial length prefix so the handler blocks waiting for input.
+	_, err = conn.Write([]byte{0x00})
+	require.NoError(t, err)
+	time.Sleep(25 * time.Millisecond)
+
+	cancel()
+	select {
+	case err := <-done:
+		require.NoError(t, err)
+	case <-time.After(time.Second):
+		t.Fatal("DNS Serve did not return promptly with an open TCP connection")
+	}
 }
 
 func TestDNSSharesAuditRingWithAdmin(t *testing.T) {

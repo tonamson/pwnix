@@ -113,6 +113,11 @@ func ValidateSnapshot(snapshot PolicySnapshot) error {
 	}
 	sort.Strings(ids)
 	seenSegments := make(map[string]string, len(ids))
+	type seenSegmentPrefix struct {
+		id     string
+		prefix netip.Prefix
+	}
+	seenPrefixes := make([]seenSegmentPrefix, 0, len(ids))
 	for _, id := range ids {
 		if err := validateEngagementID(id); err != nil {
 			return fmt.Errorf("engagement %q: %w", id, err)
@@ -125,6 +130,17 @@ func ValidateSnapshot(snapshot PolicySnapshot) error {
 			return fmt.Errorf("engagement %q: segment name %q already used by engagement %q", id, policy.SegmentName, other)
 		}
 		seenSegments[policy.SegmentName] = id
+		prefix, err := parseSegmentPrefix(policy.SegmentCIDR)
+		if err != nil {
+			return fmt.Errorf("engagement %q: invalid segment cidr: %w", id, err)
+		}
+		for _, other := range seenPrefixes {
+			if prefix.Overlaps(other.prefix) {
+				return fmt.Errorf("engagement %q: segment cidr %s overlaps engagement %q segment cidr %s",
+					id, prefix, other.id, other.prefix)
+			}
+		}
+		seenPrefixes = append(seenPrefixes, seenSegmentPrefix{id: id, prefix: prefix})
 	}
 	return nil
 }
@@ -248,7 +264,17 @@ func parseSegmentPrefix(raw string) (netip.Prefix, error) {
 	if prefix.Bits() <= 0 {
 		return netip.Prefix{}, errors.New("prefix length must be greater than 0")
 	}
-	return prefix.Masked(), nil
+	prefix = prefix.Masked()
+	if prefix.Addr().IsMulticast() {
+		return netip.Prefix{}, errors.New("multicast segment prefix is not allowed")
+	}
+	if prefix.Addr().IsLoopback() {
+		return netip.Prefix{}, errors.New("loopback segment prefix is not allowed")
+	}
+	if prefix.Addr().IsUnspecified() {
+		return netip.Prefix{}, errors.New("unspecified segment prefix is not allowed")
+	}
+	return prefix, nil
 }
 
 func parseUnicastAddr(raw string) (netip.Addr, error) {

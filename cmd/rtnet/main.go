@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -44,6 +45,7 @@ const (
 type config struct {
 	AdminToken  string
 	AdminAddr   string
+	AdminPort   int
 	DNSAddr     string
 	EgressIface string
 }
@@ -56,6 +58,10 @@ func loadConfig(getenv func(string) string) (config, error) {
 	adminAddr := strings.TrimSpace(getenv(envAdminAddr))
 	if adminAddr == "" {
 		adminAddr = defaultAdminAddr
+	}
+	adminPort, err := adminPortFromAddr(adminAddr)
+	if err != nil {
+		return config{}, fmt.Errorf("invalid %s: %w", envAdminAddr, err)
 	}
 	dnsAddr := strings.TrimSpace(getenv(envDNSAddr))
 	if dnsAddr == "" {
@@ -71,9 +77,27 @@ func loadConfig(getenv func(string) string) (config, error) {
 	return config{
 		AdminToken:  token,
 		AdminAddr:   adminAddr,
+		AdminPort:   adminPort,
 		DNSAddr:     dnsAddr,
 		EgressIface: egressIface,
 	}, nil
+}
+
+func adminPortFromAddr(addr string) (int, error) {
+	_, portRaw, err := net.SplitHostPort(addr)
+	if err != nil {
+		return 0, err
+	}
+	port, err := strconv.Atoi(portRaw)
+	if err != nil || port < 0 || port > 65535 {
+		return 0, errors.New("invalid admin port")
+	}
+	if port == 0 {
+		// Port 0 asks the listener for an ephemeral port (tests only); nftables
+		// still needs a concrete default port.
+		return rtnet.DefaultAdminPort, nil
+	}
+	return port, nil
 }
 
 type commandRunner interface {
@@ -117,15 +141,37 @@ func (execRunner) Run(ctx context.Context, name string, args []string, stdin []b
 }
 
 type nftApplier struct {
-	runner  commandRunner
-	timeout time.Duration
+	runner          commandRunner
+	timeout         time.Duration
+	egressInterface string
+	adminPort       int
+
+	mu       sync.Mutex
+	lastGood string
 }
 
+var _ rtnet.Applier = (*nftApplier)(nil)
+
 func newNftApplier(runner commandRunner) *nftApplier {
+	return newNftApplierWithOptions(runner, defaultEgressIface, 0)
+}
+
+func newNftApplierWithOptions(runner commandRunner, egressInterface string, adminPort int) *nftApplier {
 	if runner == nil {
 		runner = execRunner{}
 	}
-	return &nftApplier{runner: runner, timeout: nftCommandTimeout}
+	if egressInterface == "" {
+		egressInterface = defaultEgressIface
+	}
+	if adminPort <= 0 {
+		adminPort = rtnet.DefaultAdminPort
+	}
+	return &nftApplier{
+		runner:          runner,
+		timeout:         nftCommandTimeout,
+		egressInterface: egressInterface,
+		adminPort:       adminPort,
+	}
 }
 
 func (a *nftApplier) commandTimeout() time.Duration {
@@ -137,17 +183,44 @@ func (a *nftApplier) commandTimeout() time.Duration {
 
 // Apply replaces table inet rtnet: it deletes any existing table (ignoring a
 // missing table) and loads script on stdin with `nft -f -`. No shell is
-// involved and the script is never passed on the command line.
+// involved and the script is never passed on the command line. On any failure
+// it restores the last-good script (or the base fail-closed drop table when no
+// script has succeeded yet) before returning the error.
 func (a *nftApplier) Apply(ctx context.Context, script string) error {
 	if strings.TrimSpace(script) == "" {
 		return errors.New("rtnet: empty nft script")
 	}
-	startCtx := ctx
-	deleteCtx, deleteCancel := context.WithTimeout(startCtx, a.commandTimeout())
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if err := a.swap(ctx, script); err != nil {
+		recoveryScript := a.lastGood
+		if strings.TrimSpace(recoveryScript) == "" {
+			baseScript, baseErr := rtnet.GenerateBaseNftablesWithOptions(rtnet.NftablesOptions{
+				EgressInterface: a.egressInterface,
+				AdminPort:       a.adminPort,
+			})
+			if baseErr != nil {
+				return fmt.Errorf("%w (fail-closed recovery base generation failed: %v)", err, baseErr)
+			}
+			recoveryScript = baseScript
+		}
+		recoveryCtx, recoveryCancel := context.WithTimeout(context.Background(), 2*a.commandTimeout())
+		defer recoveryCancel()
+		if recoveryErr := a.swap(recoveryCtx, recoveryScript); recoveryErr != nil {
+			return fmt.Errorf("%w (fail-closed recovery failed: %v)", err, recoveryErr)
+		}
+		return err
+	}
+	a.lastGood = script
+	return nil
+}
+
+func (a *nftApplier) swap(ctx context.Context, script string) error {
+	deleteCtx, deleteCancel := context.WithTimeout(ctx, a.commandTimeout())
 	_, _, _ = a.runner.Run(deleteCtx, "nft", []string{"delete", "table", "inet", "rtnet"}, nil)
 	deleteCancel()
 
-	applyCtx, applyCancel := context.WithTimeout(startCtx, a.commandTimeout())
+	applyCtx, applyCancel := context.WithTimeout(ctx, a.commandTimeout())
 	defer applyCancel()
 	_, stderr, err := a.runner.Run(applyCtx, "nft", []string{"-f", "-"}, []byte(script))
 	if err != nil {
@@ -238,9 +311,13 @@ func run(ctx context.Context, logger *slog.Logger, getenv func(string) string, d
 	if resolver == nil {
 		resolver = net.DefaultResolver
 	}
-	applier := newNftApplier(runner)
+	applier := newNftApplierWithOptions(runner, cfg.EgressIface, cfg.AdminPort)
+	nftOptions := rtnet.NftablesOptions{
+		EgressInterface: cfg.EgressIface,
+		AdminPort:       cfg.AdminPort,
+	}
 
-	baseScript, err := rtnet.GenerateBaseNftables(cfg.EgressIface)
+	baseScript, err := rtnet.GenerateBaseNftablesWithOptions(nftOptions)
 	if err != nil {
 		return err
 	}
@@ -252,7 +329,7 @@ func run(ctx context.Context, logger *slog.Logger, getenv func(string) string, d
 	state := &policyState{}
 	ring := rtnet.NewAuditRing(defaultAuditLimit)
 	apply := func(snapshot rtnet.PolicySnapshot) error {
-		script, err := rtnet.GenerateNftablesWithEgress(snapshot, cfg.EgressIface)
+		script, err := rtnet.GenerateNftablesWithOptions(snapshot, nftOptions)
 		if err != nil {
 			return err
 		}

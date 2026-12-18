@@ -108,17 +108,21 @@ func TestAdminPolicyAuthValidationAndAudit(t *testing.T) {
 	server := httptest.NewServer(handler)
 	t.Cleanup(server.Close)
 
-	// Auth failures.
+	// Auth failures on every admin route including the /health alias.
 	for _, token := range []string{"", "wrong-token"} {
 		status, _ := adminRequest(t, http.MethodGet, server.URL+"/admin/health", token, nil)
+		require.Equal(t, http.StatusUnauthorized, status)
+		status, _ = adminRequest(t, http.MethodGet, server.URL+"/health", token, nil)
 		require.Equal(t, http.StatusUnauthorized, status)
 		status, _ = adminRequest(t, http.MethodPost, server.URL+"/admin/policy", token, pushSnapshotBody(t, snap))
 		require.Equal(t, http.StatusUnauthorized, status)
 		status, _ = adminRequest(t, http.MethodGet, server.URL+"/admin/audit", token, nil)
 		require.Equal(t, http.StatusUnauthorized, status)
 	}
-	// Public liveness alias.
+	// /health alias requires bearer auth.
 	status, body := adminRequest(t, http.MethodGet, server.URL+"/health", "", nil)
+	require.Equal(t, http.StatusUnauthorized, status)
+	status, body = adminRequest(t, http.MethodGet, server.URL+"/health", testAdminToken, nil)
 	require.Equal(t, http.StatusOK, status)
 	require.Contains(t, string(body), `"ok"`)
 

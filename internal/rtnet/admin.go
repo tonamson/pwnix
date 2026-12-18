@@ -47,7 +47,7 @@ type adminHandler struct {
 //	GET  /admin/health
 //	POST /admin/policy
 //	GET  /admin/audit?since=<seq>
-//	GET  /health (unauthenticated liveness alias)
+//	GET  /health (authenticated liveness alias)
 func NewAdminHandler(token string, current func() PolicySnapshot, apply func(PolicySnapshot) error, opts AdminOptions) http.Handler {
 	now := opts.Now
 	if now == nil {
@@ -99,14 +99,6 @@ func (h *adminHandler) currentVersion() int64 {
 }
 
 func (h *adminHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	if r.URL.Path == "/health" {
-		if r.Method != http.MethodGet {
-			writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
-			return
-		}
-		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
-		return
-	}
 	if !h.authorized(r) {
 		writeJSONError(w, http.StatusUnauthorized, "unauthorized")
 		return
@@ -122,6 +114,12 @@ func (h *adminHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			"status":  "ok",
 			"version": version,
 		})
+	case "/health":
+		if r.Method != http.MethodGet {
+			writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	case "/admin/policy":
 		if r.Method != http.MethodPost {
 			writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")

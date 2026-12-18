@@ -1,6 +1,7 @@
 package rtnet
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -12,6 +13,7 @@ import (
 )
 
 const (
+	DefaultAdminPort     = 18081
 	counterAllowPrefix   = "rt_a_"
 	counterDenyPrefix    = "rt_d_"
 	counterRatePrefix    = "rt_r_"
@@ -47,6 +49,12 @@ type CounterStat struct {
 // by executing `nft -j list table inet rtnet`.
 type StatsReader interface {
 	ReadCounters(ctx context.Context) ([]CounterStat, error)
+}
+
+// Applier installs a complete nftables script on the host kernel. Implementations
+// must fail closed: a failed apply must leave a drop policy in place.
+type Applier interface {
+	Apply(ctx context.Context, script string) error
 }
 
 // CounterMeta describes the rule behind a generated named counter.
@@ -172,36 +180,83 @@ func addCatalogEntry(catalog map[string]CounterMeta, name string, meta CounterMe
 	return nil
 }
 
+// NftablesOptions parameterizes nftables script generation.
+type NftablesOptions struct {
+	EgressInterface string
+	// AdminPort is the TCP port of the rtnet admin API allowed on loopback
+	// and the egress/trusted host interface. Zero selects DefaultAdminPort.
+	AdminPort int
+}
+
+func (o NftablesOptions) normalizedEgress() string {
+	if o.EgressInterface == "" {
+		return defaultEgressInterface
+	}
+	return o.EgressInterface
+}
+
+func (o NftablesOptions) normalizedAdminPort() (int, error) {
+	if o.AdminPort == 0 {
+		return DefaultAdminPort, nil
+	}
+	if o.AdminPort < 1 || o.AdminPort > 65535 {
+		return 0, fmt.Errorf("invalid admin port %d", o.AdminPort)
+	}
+	return o.AdminPort, nil
+}
+
 // GenerateNftables renders a deterministic nftables script for the snapshot
-// using the default egress interface.
+// using the default egress interface and default admin port.
 func GenerateNftables(snapshot PolicySnapshot) (string, error) {
 	return GenerateNftablesWithEgress(snapshot, defaultEgressInterface)
 }
 
 // GenerateNftablesWithEgress renders a deterministic nftables script for the
+// snapshot with the supplied egress interface and default admin port.
+func GenerateNftablesWithEgress(snapshot PolicySnapshot, egressInterface string) (string, error) {
+	return GenerateNftablesWithOptions(snapshot, NftablesOptions{EgressInterface: egressInterface})
+}
+
+// GenerateNftablesWithOptions renders a deterministic nftables script for the
 // snapshot. Every value interpolated into the script is validated and
 // canonicalized; user-supplied text is never emitted verbatim.
-func GenerateNftablesWithEgress(snapshot PolicySnapshot, egressInterface string) (string, error) {
+func GenerateNftablesWithOptions(snapshot PolicySnapshot, opts NftablesOptions) (string, error) {
 	if err := ValidateSnapshot(snapshot); err != nil {
 		return "", err
 	}
-	if err := ValidateEgressInterface(egressInterface); err != nil {
+	egress := opts.normalizedEgress()
+	if err := ValidateEgressInterface(egress); err != nil {
 		return "", err
 	}
-	return renderNftables(snapshot, egressInterface)
+	adminPort, err := opts.normalizedAdminPort()
+	if err != nil {
+		return "", err
+	}
+	return renderNftables(snapshot, egress, adminPort)
 }
 
 // GenerateBaseNftables returns the fail-closed base table installed before
 // rtnet serves any policy: no allow rules exist and forward/input drop all
-// non-established traffic.
+// non-established traffic except admin API access on loopback/egress.
 func GenerateBaseNftables(egressInterface string) (string, error) {
-	if err := ValidateEgressInterface(egressInterface); err != nil {
-		return "", err
-	}
-	return renderNftables(PolicySnapshot{Engagements: map[string]EngagementNetPolicy{}}, egressInterface)
+	return GenerateBaseNftablesWithOptions(NftablesOptions{EgressInterface: egressInterface})
 }
 
-func renderNftables(snapshot PolicySnapshot, egressInterface string) (string, error) {
+// GenerateBaseNftablesWithOptions returns the fail-closed base table with
+// explicit egress interface and admin port options.
+func GenerateBaseNftablesWithOptions(opts NftablesOptions) (string, error) {
+	egress := opts.normalizedEgress()
+	if err := ValidateEgressInterface(egress); err != nil {
+		return "", err
+	}
+	adminPort, err := opts.normalizedAdminPort()
+	if err != nil {
+		return "", err
+	}
+	return renderNftables(PolicySnapshot{Engagements: map[string]EngagementNetPolicy{}}, egress, adminPort)
+}
+
+func renderNftables(snapshot PolicySnapshot, egressInterface string, adminPort int) (string, error) {
 	catalog, err := BuildCounterCatalog(snapshot)
 	if err != nil {
 		return "", err
@@ -222,16 +277,21 @@ func renderNftables(snapshot PolicySnapshot, egressInterface string) (string, er
 	b.WriteString("        type filter hook forward priority 0; policy drop;\n")
 	b.WriteString("        ct state established,related accept\n")
 
-	for _, engagementID := range sortedEngagementIDs(snapshot) {
+	engagementIDs := sortedEngagementIDs(snapshot)
+	for _, engagementID := range engagementIDs {
 		policy := snapshot.Engagements[engagementID]
 		segment := policy.SegmentName
+		srcMatch, err := sourceAddrMatch(policy.SegmentCIDR)
+		if err != nil {
+			return "", fmt.Errorf("engagement %q: %w", engagementID, err)
+		}
 		excludes, err := sortedCanonicalExcludes(policy.Exclude)
 		if err != nil {
 			return "", err
 		}
 		for _, exclude := range excludes {
 			name := counterNameDeny(engagementID, segment, exclude)
-			fmt.Fprintf(&b, "        iifname %q %s counter name %q drop\n", segment, addrMatch(exclude), name)
+			fmt.Fprintf(&b, "        %s %s counter name %q drop\n", srcMatch, addrMatch(exclude), name)
 		}
 		rules, err := sortedCanonicalAllowRules(policy.Allow)
 		if err != nil {
@@ -248,16 +308,16 @@ func renderNftables(snapshot PolicySnapshot, egressInterface string) (string, er
 			if target == "" {
 				target = rule.CIDR
 			}
-			match := addrMatch(target) + " " + protocolPortMatch(rule)
+			match := srcMatch + " " + addrMatch(target) + " " + protocolPortMatch(rule)
 			rateName := counterNameRate(engagementID, segment, rule)
 			allowName := counterNameAllow(engagementID, segment, rule)
-			fmt.Fprintf(&b, "        iifname %q %s limit rate over %d/%s burst %d packets counter name %q drop\n",
-				segment, match, policy.Rate.PacketsPerSecond, ratePacketLimitUnit, policy.Rate.PacketBurst, rateName)
-			fmt.Fprintf(&b, "        iifname %q %s ct state new limit rate over %d/%s burst %d packets counter name %q drop\n",
-				segment, match, policy.Rate.ConnectionsPerMinute, rateConnectionLimitUnit, policy.Rate.ConnectionBurst, rateName)
-			fmt.Fprintf(&b, "        iifname %q %s ct state new ct count over %d counter name %q drop\n",
-				segment, match, policy.Rate.MaxConcurrent, rateName)
-			fmt.Fprintf(&b, "        iifname %q %s counter name %q accept\n", segment, match, allowName)
+			fmt.Fprintf(&b, "        %s limit rate over %d/%s burst %d packets counter name %q drop\n",
+				match, policy.Rate.PacketsPerSecond, ratePacketLimitUnit, policy.Rate.PacketBurst, rateName)
+			fmt.Fprintf(&b, "        %s ct state new limit rate over %d/%s burst %d packets counter name %q drop\n",
+				match, policy.Rate.ConnectionsPerMinute, rateConnectionLimitUnit, policy.Rate.ConnectionBurst, rateName)
+			fmt.Fprintf(&b, "        %s ct state new ct count over %d counter name %q drop\n",
+				match, policy.Rate.MaxConcurrent, rateName)
+			fmt.Fprintf(&b, "        %s counter name %q accept\n", match, allowName)
 		}
 	}
 	fmt.Fprintf(&b, "        counter name %q drop\n", counterDefaultDrop)
@@ -266,10 +326,26 @@ func renderNftables(snapshot PolicySnapshot, egressInterface string) (string, er
 	b.WriteString("    chain input {\n")
 	b.WriteString("        type filter hook input priority 0; policy drop;\n")
 	b.WriteString("        ct state established,related accept\n")
-	for _, engagementID := range sortedEngagementIDs(snapshot) {
-		segment := snapshot.Engagements[engagementID].SegmentName
-		fmt.Fprintf(&b, "        iifname %q udp dport %s accept\n", segment, protocolInputDNS)
-		fmt.Fprintf(&b, "        iifname %q tcp dport %s accept\n", segment, protocolInputDNS)
+	// Admin API access is permitted only on loopback and the egress/trusted
+	// host interface, never from an engagement segment prefix.
+	for _, engagementID := range engagementIDs {
+		policy := snapshot.Engagements[engagementID]
+		srcMatch, err := sourceAddrMatch(policy.SegmentCIDR)
+		if err != nil {
+			return "", fmt.Errorf("engagement %q: %w", engagementID, err)
+		}
+		fmt.Fprintf(&b, "        %s tcp dport %d drop\n", srcMatch, adminPort)
+	}
+	fmt.Fprintf(&b, "        iifname %q tcp dport %d accept\n", "lo", adminPort)
+	fmt.Fprintf(&b, "        iifname %q tcp dport %d accept\n", egressInterface, adminPort)
+	for _, engagementID := range engagementIDs {
+		policy := snapshot.Engagements[engagementID]
+		srcMatch, err := sourceAddrMatch(policy.SegmentCIDR)
+		if err != nil {
+			return "", fmt.Errorf("engagement %q: %w", engagementID, err)
+		}
+		fmt.Fprintf(&b, "        %s udp dport %s accept\n", srcMatch, protocolInputDNS)
+		fmt.Fprintf(&b, "        %s tcp dport %s accept\n", srcMatch, protocolInputDNS)
 	}
 	b.WriteString("    }\n")
 
@@ -285,6 +361,17 @@ func renderNftables(snapshot PolicySnapshot, egressInterface string) (string, er
 	return b.String(), nil
 }
 
+func sourceAddrMatch(segmentCIDR string) (string, error) {
+	prefix, err := parseSegmentPrefix(segmentCIDR)
+	if err != nil {
+		return "", fmt.Errorf("invalid segment cidr: %w", err)
+	}
+	if prefix.Addr().Is6() {
+		return "ip6 saddr " + prefix.String(), nil
+	}
+	return "ip saddr " + prefix.String(), nil
+}
+
 func addrMatch(target string) string {
 	if strings.Contains(target, ":") {
 		return "ip6 daddr " + target
@@ -295,7 +382,7 @@ func addrMatch(target string) string {
 func protocolPortMatch(rule AllowRule) string {
 	port := rule.Port
 	if port == "any" {
-		return rule.Protocol
+		return "meta l4proto " + rule.Protocol
 	}
 	return rule.Protocol + " dport " + port
 }
@@ -315,18 +402,22 @@ func ParseNftCountersJSON(data []byte) ([]CounterStat, error) {
 		return nil, fmt.Errorf("invalid nft json: %w", err)
 	}
 	byName := make(map[string]CounterStat)
-	var walk func(raw json.RawMessage)
-	walk = func(raw json.RawMessage) {
+	var walk func(raw json.RawMessage) error
+	walk = func(raw json.RawMessage) error {
+		decoder := json.NewDecoder(bytes.NewReader(raw))
+		decoder.UseNumber()
 		var anyValue any
-		if err := json.Unmarshal(raw, &anyValue); err != nil {
-			return
+		if err := decoder.Decode(&anyValue); err != nil {
+			return err
 		}
-		var visit func(v any)
-		visit = func(v any) {
+		var visit func(v any) error
+		visit = func(v any) error {
 			switch typed := v.(type) {
 			case []any:
 				for _, item := range typed {
-					visit(item)
+					if err := visit(item); err != nil {
+						return err
+					}
 				}
 			case map[string]any:
 				if counterRaw, ok := typed["counter"]; ok {
@@ -334,25 +425,30 @@ func ParseNftCountersJSON(data []byte) ([]CounterStat, error) {
 						name, _ := counter["name"].(string)
 						if name != "" {
 							stat := CounterStat{Name: name}
-							if packets, ok := counter["packets"].(float64); ok {
-								stat.Packets = int64(packets)
+							if packets, ok := jsonInt64(counter["packets"]); ok {
+								stat.Packets = packets
 							}
-							if bytes, ok := counter["bytes"].(float64); ok {
-								stat.Bytes = int64(bytes)
+							if bytesVal, ok := jsonInt64(counter["bytes"]); ok {
+								stat.Bytes = bytesVal
 							}
 							byName[name] = stat
 						}
 					}
 				}
 				for _, child := range typed {
-					visit(child)
+					if err := visit(child); err != nil {
+						return err
+					}
 				}
 			}
+			return nil
 		}
-		visit(anyValue)
+		return visit(anyValue)
 	}
 	for _, entry := range root.Nftables {
-		walk(entry)
+		if err := walk(entry); err != nil {
+			return nil, fmt.Errorf("invalid nft json: %w", err)
+		}
 	}
 	names := make([]string, 0, len(byName))
 	for name := range byName {
@@ -364,4 +460,21 @@ func ParseNftCountersJSON(data []byte) ([]CounterStat, error) {
 		out = append(out, byName[name])
 	}
 	return out, nil
+}
+
+func jsonInt64(value any) (int64, bool) {
+	switch typed := value.(type) {
+	case json.Number:
+		parsed, err := typed.Int64()
+		if err != nil {
+			return 0, false
+		}
+		return parsed, true
+	case int64:
+		return typed, true
+	case int:
+		return int64(typed), true
+	default:
+		return 0, false
+	}
 }
