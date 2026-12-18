@@ -601,3 +601,65 @@ func TestM7EngagementPolicyOptInFieldsAndFailClosed(t *testing.T) {
 	require.Error(t, err)
 	require.False(t, strings.Contains(err.Error(), "secret"))
 }
+
+func TestRollbackLabServiceStopGuardedCAS(t *testing.T) {
+	ctx := context.Background()
+	st := newTestStore(t)
+	m7CreateEngagement(t, st, "eng-lab")
+	now := time.Date(2026, 12, 19, 14, 0, 0, 0, time.UTC)
+	svc := domain.LabService{
+		ID: "svc-rollback", EngagementID: "eng-lab", RunID: "run-1", NodeID: "node-1",
+		ServiceName: "sliver", ImageRef: "rt-lab-sliver:local",
+		Status: domain.LabServiceStatusRunning, Health: domain.LabServiceHealthHealthy,
+		CleanupState: domain.LabServiceCleanupStateNone, LabProfile: domain.LabProfileIsolated,
+		ContainerID: "ctr-1", ExpiresAt: now.Add(30 * time.Minute), CreatedAt: now, UpdatedAt: now,
+	}
+	require.NoError(t, st.CreateLabService(ctx, svc))
+	requestedAt := now.Add(time.Minute)
+	require.NoError(t, st.RequestLabServiceStop(ctx, svc.ID, requestedAt))
+	stopping, err := st.GetLabService(ctx, svc.ID)
+	require.NoError(t, err)
+	require.Equal(t, domain.LabServiceStatusStopping, stopping.Status)
+	require.Equal(t, domain.LabServiceCleanupStateRequested, stopping.CleanupState)
+	require.Equal(t, requestedAt, stopping.UpdatedAt)
+
+	// Guarded rollback requires the exact requested_at/status/cleanup state.
+	ok, err := st.RollbackLabServiceStop(ctx, svc.ID, domain.LabServiceStatusRunning, domain.LabServiceCleanupStateNone, requestedAt.Add(-time.Second), now.Add(2*time.Minute))
+	require.NoError(t, err)
+	require.False(t, ok)
+	still, err := st.GetLabService(ctx, svc.ID)
+	require.NoError(t, err)
+	require.Equal(t, domain.LabServiceStatusStopping, still.Status)
+	require.Equal(t, domain.LabServiceCleanupStateRequested, still.CleanupState)
+
+	ok, err = st.RollbackLabServiceStop(ctx, svc.ID, domain.LabServiceStatusCreating, domain.LabServiceCleanupStateNone, requestedAt, now.Add(2*time.Minute))
+	require.NoError(t, err)
+	require.True(t, ok)
+	rolledBack, err := st.GetLabService(ctx, svc.ID)
+	require.NoError(t, err)
+	require.Equal(t, domain.LabServiceStatusCreating, rolledBack.Status)
+	require.Equal(t, domain.LabServiceCleanupStateNone, rolledBack.CleanupState)
+	require.Equal(t, now.Add(2*time.Minute), rolledBack.UpdatedAt)
+
+	// Rollback never overwrites a concurrent transition away from stopping.
+	requestedAgain := now.Add(3 * time.Minute)
+	require.NoError(t, st.RequestLabServiceStop(ctx, svc.ID, requestedAgain))
+	concurrent := rolledBack
+	concurrent.Status = domain.LabServiceStatusFailed
+	concurrent.CleanupState = domain.LabServiceCleanupStateFailed
+	concurrent.UpdatedAt = requestedAgain.Add(time.Second)
+	require.NoError(t, st.UpdateLabService(ctx, *concurrent))
+	ok, err = st.RollbackLabServiceStop(ctx, svc.ID, domain.LabServiceStatusRunning, domain.LabServiceCleanupStateNone, requestedAgain, now.Add(4*time.Minute))
+	require.NoError(t, err)
+	require.False(t, ok)
+	final, err := st.GetLabService(ctx, svc.ID)
+	require.NoError(t, err)
+	require.Equal(t, domain.LabServiceStatusFailed, final.Status)
+	require.Equal(t, domain.LabServiceCleanupStateFailed, final.CleanupState)
+
+	// Invalid rollback inputs fail closed.
+	_, err = st.RollbackLabServiceStop(ctx, svc.ID, domain.LabServiceStatusStopping, domain.LabServiceCleanupStateNone, requestedAgain, now)
+	require.Error(t, err)
+	_, err = st.RollbackLabServiceStop(ctx, svc.ID, domain.LabServiceStatusRunning, domain.LabServiceCleanupState("bogus"), requestedAgain, now)
+	require.Error(t, err)
+}

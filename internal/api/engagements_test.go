@@ -12,6 +12,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"rtresearch/internal/artifacts"
+	"rtresearch/internal/domain"
 	"rtresearch/internal/secrets"
 	"rtresearch/internal/store"
 )
@@ -366,6 +367,7 @@ func TestEngagementPolicyDefaultsAndUpsert(t *testing.T) {
 		"l3_max_connections_per_minute", "l3_max_connection_burst", "l3_max_concurrent",
 		"l3_dns_queries_per_minute", "l3_dns_burst",
 		"cloud_enabled", "phase3_enabled", "lab_profiles",
+		"campaign_rules_json", "caps_json", "step_up_classes_json", "allowed_capabilities_json",
 		"updated_at",
 	}, mapKeys(policy))
 	require.Equal(t, engID, policy["engagement_id"])
@@ -385,6 +387,10 @@ func TestEngagementPolicyDefaultsAndUpsert(t *testing.T) {
 	require.Equal(t, false, policy["auto_web_research"])
 	require.Equal(t, false, policy["cve_watch_enabled"])
 	require.Equal(t, float64(0), policy["default_budget_tokens"])
+	require.Equal(t, "[]", policy["campaign_rules_json"])
+	require.Equal(t, "{}", policy["caps_json"])
+	require.Equal(t, `["c2_listener","credential_dump","persistence","destructive","cloud_write","l2_poisoning","pivot_tunnel"]`, policy["step_up_classes_json"])
+	require.Equal(t, "[]", policy["allowed_capabilities_json"])
 
 	// Validation errors.
 	for _, body := range []map[string]any{
@@ -502,4 +508,137 @@ func TestEngagementPolicyM7OptInFieldsAndAudit(t *testing.T) {
 	require.Equal(t, false, cleared["cloud_enabled"])
 	require.Equal(t, false, cleared["phase3_enabled"])
 	require.Equal(t, []any{}, cleared["lab_profiles"])
+}
+
+func TestEngagementPolicyPreservesV2FieldsOnLabUiPayload(t *testing.T) {
+	ts, st, token, _ := newM2Env(t)
+	engID := createTestEngagement(t, ts, token, map[string]any{"name": "Policy V2 target"})
+	now := time.Date(2026, 12, 19, 5, 0, 0, 0, time.UTC)
+	seeded := domain.EngagementPolicy{
+		EngagementID:              engID,
+		ApprovalMode:              domain.ApprovalModeRiskBased,
+		PassiveSourcesEnabled:     []string{"crt.sh"},
+		AllowedPacksTools:         []string{"http_fetch"},
+		MaxRatePerMin:             12,
+		AutoWebResearch:           true,
+		CVEWatchEnabled:           true,
+		DefaultBudgetTokens:       5000,
+		L3GatewayEnabled:          true,
+		L3MaxPacketsPerSecond:     40,
+		L3MaxPacketBurst:          80,
+		L3MaxConnectionsPerMinute: 20,
+		L3MaxConnectionBurst:      10,
+		L3MaxConcurrent:           1,
+		L3DNSQueriesPerMinute:     30,
+		L3DNSBurst:                5,
+		CloudEnabled:              true,
+		Phase3Enabled:             false,
+		LabProfiles:               []string{"lab-isolated"},
+		CampaignRulesJSON:         `[{"id":"deny-recon","action_class":"recon","decision":"deny"}]`,
+		CapsJSON:                  `{"max_hosts":5,"max_actions":20}`,
+		StepUpClassesJSON:         `["c2_listener","recon"]`,
+		AllowedCapabilitiesJSON:   `["NET_RAW"]`,
+		UpdatedAt:                 now,
+	}
+	require.NoError(t, st.UpsertEngagementPolicy(context.Background(), seeded))
+
+	// The Lab UI PUT sends every policy field it knows about, including the
+	// four V2 JSON fields. All four must survive unchanged.
+	labPayload := map[string]any{
+		"approval_mode":                 "strict",
+		"passive_sources_enabled":       []string{"crt.sh", "wayback"},
+		"allowed_packs_tools":           []string{"http_fetch", "cloud"},
+		"max_rate_per_min":              15,
+		"auto_web_research":             true,
+		"cve_watch_enabled":             true,
+		"default_budget_tokens":         6000,
+		"l3_gateway_enabled":            true,
+		"l3_max_packets_per_second":     40,
+		"l3_max_packet_burst":           80,
+		"l3_max_connections_per_minute": 20,
+		"l3_max_connection_burst":       10,
+		"l3_max_concurrent":             1,
+		"l3_dns_queries_per_minute":     30,
+		"l3_dns_burst":                  5,
+		"cloud_enabled":                 false,
+		"phase3_enabled":                true,
+		"lab_profiles":                  []string{"lab-cloud", "lab-windows"},
+		"campaign_rules_json":           seeded.CampaignRulesJSON,
+		"caps_json":                     seeded.CapsJSON,
+		"step_up_classes_json":          seeded.StepUpClassesJSON,
+		"allowed_capabilities_json":     seeded.AllowedCapabilitiesJSON,
+	}
+	resp, data := doJSON(t, http.MethodPut, ts.URL+"/api/v1/engagements/"+engID+"/policy", token, labPayload)
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(data))
+	updated := decodeObject(t, data)
+	require.Equal(t, seeded.CampaignRulesJSON, updated["campaign_rules_json"])
+	require.Equal(t, seeded.CapsJSON, updated["caps_json"])
+	require.Equal(t, seeded.StepUpClassesJSON, updated["step_up_classes_json"])
+	require.Equal(t, seeded.AllowedCapabilitiesJSON, updated["allowed_capabilities_json"])
+	require.Equal(t, "strict", updated["approval_mode"])
+	require.Equal(t, []any{"lab-cloud", "lab-windows"}, updated["lab_profiles"])
+	stored, err := st.GetEngagementPolicy(context.Background(), engID)
+	require.NoError(t, err)
+	require.Equal(t, seeded.CampaignRulesJSON, stored.CampaignRulesJSON)
+	require.Equal(t, seeded.CapsJSON, stored.CapsJSON)
+	require.Equal(t, seeded.StepUpClassesJSON, stored.StepUpClassesJSON)
+	require.Equal(t, seeded.AllowedCapabilitiesJSON, stored.AllowedCapabilitiesJSON)
+
+	// Legacy-shaped PUT omitting the V2 fields must preserve them rather than
+	// resetting the campaign/step-up/caps/capability policy.
+	resp, data = doJSON(t, http.MethodPut, ts.URL+"/api/v1/engagements/"+engID+"/policy", token, map[string]any{
+		"approval_mode": "risk_based",
+	})
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(data))
+	preserved := decodeObject(t, data)
+	require.Equal(t, seeded.CampaignRulesJSON, preserved["campaign_rules_json"])
+	require.Equal(t, seeded.CapsJSON, preserved["caps_json"])
+	require.Equal(t, seeded.StepUpClassesJSON, preserved["step_up_classes_json"])
+	require.Equal(t, seeded.AllowedCapabilitiesJSON, preserved["allowed_capabilities_json"])
+	stored, err = st.GetEngagementPolicy(context.Background(), engID)
+	require.NoError(t, err)
+	require.Equal(t, seeded.CampaignRulesJSON, stored.CampaignRulesJSON)
+	require.Equal(t, seeded.CapsJSON, stored.CapsJSON)
+	require.Equal(t, seeded.StepUpClassesJSON, stored.StepUpClassesJSON)
+	require.Equal(t, seeded.AllowedCapabilitiesJSON, stored.AllowedCapabilitiesJSON)
+
+	// Explicit valid V2 updates validate and round-trip.
+	explicit := map[string]any{
+		"approval_mode":             "strict",
+		"campaign_rules_json":       `[{"id":"allow-intel","action_class":"intel","decision":"auto_allow"}]`,
+		"caps_json":                 `{"max_hosts":9,"time_box_minutes":30}`,
+		"step_up_classes_json":      `["recon"]`,
+		"allowed_capabilities_json": `["NET_ADMIN"]`,
+	}
+	resp, data = doJSON(t, http.MethodPut, ts.URL+"/api/v1/engagements/"+engID+"/policy", token, explicit)
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(data))
+	changed := decodeObject(t, data)
+	require.Equal(t, explicit["campaign_rules_json"], changed["campaign_rules_json"])
+	require.Equal(t, explicit["caps_json"], changed["caps_json"])
+	require.Equal(t, explicit["step_up_classes_json"], changed["step_up_classes_json"])
+	require.Equal(t, explicit["allowed_capabilities_json"], changed["allowed_capabilities_json"])
+
+	// Invalid provided values fail closed with 400 and leave stored fields
+	// untouched.
+	invalidBodies := []map[string]any{
+		{"approval_mode": "strict", "campaign_rules_json": "not-json"},
+		{"approval_mode": "strict", "campaign_rules_json": `[{"id":"dup","decision":"deny"},{"id":"dup","decision":"deny"}]`},
+		{"approval_mode": "strict", "caps_json": `{"unknown":1}`},
+		{"approval_mode": "strict", "caps_json": `{"max_hosts":-1}`},
+		{"approval_mode": "strict", "step_up_classes_json": `{"classes":["recon"]}`},
+		{"approval_mode": "strict", "step_up_classes_json": `["unknown_class"]`},
+		{"approval_mode": "strict", "allowed_capabilities_json": `{"caps":["NET_RAW"]}`},
+		{"approval_mode": "strict", "allowed_capabilities_json": `["NET_ADMIN","BOGUS"]`},
+	}
+	for _, body := range invalidBodies {
+		resp, data = doJSON(t, http.MethodPut, ts.URL+"/api/v1/engagements/"+engID+"/policy", token, body)
+		require.Equal(t, http.StatusBadRequest, resp.StatusCode, "body %v: %s", body, string(data))
+		require.Equal(t, "bad_request", errorCode(t, data))
+	}
+	stored, err = st.GetEngagementPolicy(context.Background(), engID)
+	require.NoError(t, err)
+	require.Equal(t, explicit["campaign_rules_json"], stored.CampaignRulesJSON)
+	require.Equal(t, explicit["caps_json"], stored.CapsJSON)
+	require.Equal(t, explicit["step_up_classes_json"], stored.StepUpClassesJSON)
+	require.Equal(t, explicit["allowed_capabilities_json"], stored.AllowedCapabilitiesJSON)
 }

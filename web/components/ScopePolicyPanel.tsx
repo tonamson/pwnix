@@ -32,6 +32,7 @@ import {
   updatePolicy,
 } from '@/lib/api';
 import {humanizeEnum} from '@/lib/format';
+import {LAB_POLICY_V2_DEFAULTS} from '@/lib/labUi.mjs';
 import {effectiveL3Preview} from '@/lib/m6Ui.mjs';
 import {errorMessage} from '@/lib/run';
 import type {EffectiveL3Rate, L3RateCaps, Policy, ScopeRule} from '@/lib/types';
@@ -380,6 +381,24 @@ export default function ScopePolicyPanel({engagementId}: ScopePolicyPanelProps) 
         cloud_enabled: Boolean(policy?.cloud_enabled),
         phase3_enabled: Boolean(policy?.phase3_enabled),
         lab_profiles: Array.isArray(policy?.lab_profiles) ? [...policy.lab_profiles] : [],
+        // Preserve V2 campaign/step-up/caps fields managed outside this form
+        // so saving scope/L3 settings never resets them.
+        campaign_rules_json:
+          typeof policy?.campaign_rules_json === 'string'
+            ? policy.campaign_rules_json
+            : LAB_POLICY_V2_DEFAULTS.campaign_rules_json,
+        caps_json:
+          typeof policy?.caps_json === 'string'
+            ? policy.caps_json
+            : LAB_POLICY_V2_DEFAULTS.caps_json,
+        step_up_classes_json:
+          typeof policy?.step_up_classes_json === 'string'
+            ? policy.step_up_classes_json
+            : LAB_POLICY_V2_DEFAULTS.step_up_classes_json,
+        allowed_capabilities_json:
+          typeof policy?.allowed_capabilities_json === 'string'
+            ? policy.allowed_capabilities_json
+            : LAB_POLICY_V2_DEFAULTS.allowed_capabilities_json,
       });
       setPolicy(saved);
       setPolicyErrors({});

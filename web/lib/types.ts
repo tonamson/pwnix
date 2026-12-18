@@ -69,6 +69,10 @@ export type Policy = {
   cloud_enabled: boolean;
   phase3_enabled: boolean;
   lab_profiles: string[];
+  campaign_rules_json: string;
+  caps_json: string;
+  step_up_classes_json: string;
+  allowed_capabilities_json: string;
   updated_at: string;
 };
 
@@ -91,6 +95,10 @@ export type PolicyInput = {
   cloud_enabled?: boolean;
   phase3_enabled?: boolean;
   lab_profiles?: string[];
+  campaign_rules_json?: string;
+  caps_json?: string;
+  step_up_classes_json?: string;
+  allowed_capabilities_json?: string;
 };
 
 // Provider profiles. The raw API key is never returned by the API; only the
@@ -696,6 +704,9 @@ export type LabServiceActions = {
   approval_class: string;
   actions: LabDescriptorAction[];
   recorded_actions: LabRecordedServiceAction[];
+  recorded_limit?: number;
+  recorded_offset?: number;
+  recorded_truncated?: boolean;
 };
 
 export type IntelProviderKind =

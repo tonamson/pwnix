@@ -1,7 +1,9 @@
 package api
 
 import (
+	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"time"
@@ -10,6 +12,8 @@ import (
 	"github.com/google/uuid"
 	"rtresearch/internal/domain"
 	"rtresearch/internal/l3policy"
+	"rtresearch/internal/labrunner"
+	"rtresearch/internal/policy"
 	"rtresearch/internal/store"
 )
 
@@ -335,6 +339,12 @@ type policyRequest struct {
 	CloudEnabled              bool                `json:"cloud_enabled"`
 	Phase3Enabled             bool                `json:"phase3_enabled"`
 	LabProfiles               []string            `json:"lab_profiles"`
+	// V2 campaign/step-up/caps fields are optional on input: omitted fields
+	// preserve the stored value so legacy callers cannot reset V2 policy.
+	CampaignRulesJSON       *string `json:"campaign_rules_json"`
+	CapsJSON                *string `json:"caps_json"`
+	StepUpClassesJSON       *string `json:"step_up_classes_json"`
+	AllowedCapabilitiesJSON *string `json:"allowed_capabilities_json"`
 }
 
 type policyResponse struct {
@@ -357,10 +367,85 @@ type policyResponse struct {
 	CloudEnabled              bool                `json:"cloud_enabled"`
 	Phase3Enabled             bool                `json:"phase3_enabled"`
 	LabProfiles               []string            `json:"lab_profiles"`
+	CampaignRulesJSON         string              `json:"campaign_rules_json"`
+	CapsJSON                  string              `json:"caps_json"`
+	StepUpClassesJSON         string              `json:"step_up_classes_json"`
+	AllowedCapabilitiesJSON   string              `json:"allowed_capabilities_json"`
 	UpdatedAt                 time.Time           `json:"updated_at"`
 }
 
-const engagementPolicyAuditUpdated = "engagement_policy_updated"
+const (
+	engagementPolicyAuditUpdated   = "engagement_policy_updated"
+	defaultCampaignRulesJSON       = "[]"
+	defaultCapsJSON                = "{}"
+	defaultStepUpClassesJSON       = `["c2_listener","credential_dump","persistence","destructive","cloud_write","l2_poisoning","pivot_tunnel"]`
+	defaultAllowedCapabilitiesJSON = "[]"
+	maxPolicyV2JSONBytes           = 64 * 1024
+)
+
+func policyV2FieldOrDefault(raw, fallback string) string {
+	if strings.TrimSpace(raw) == "" {
+		return fallback
+	}
+	return raw
+}
+
+func validateAllowedCapabilitiesPolicyJSON(raw string) error {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return nil
+	}
+	if len(raw) > maxPolicyV2JSONBytes {
+		return fmt.Errorf("allowed_capabilities_json exceeds %d bytes", maxPolicyV2JSONBytes)
+	}
+	if !strings.HasPrefix(trimmed, "[") {
+		return errors.New("allowed_capabilities_json must be a JSON array")
+	}
+	var caps []string
+	if err := json.Unmarshal([]byte(trimmed), &caps); err != nil {
+		return fmt.Errorf("allowed_capabilities_json: %w", err)
+	}
+	if caps == nil {
+		return errors.New("allowed_capabilities_json must be a JSON array")
+	}
+	if err := labrunner.ValidateCapabilities(caps); err != nil {
+		return fmt.Errorf("allowed_capabilities_json: %w", err)
+	}
+	return nil
+}
+
+func validatePolicyV2Request(req policyRequest) error {
+	if req.CampaignRulesJSON != nil {
+		if len(*req.CampaignRulesJSON) > maxPolicyV2JSONBytes {
+			return fmt.Errorf("campaign_rules_json exceeds %d bytes", maxPolicyV2JSONBytes)
+		}
+		if err := policy.ValidateCampaignRulesJSON(*req.CampaignRulesJSON); err != nil {
+			return fmt.Errorf("campaign_rules_json: %w", err)
+		}
+	}
+	if req.CapsJSON != nil {
+		if len(*req.CapsJSON) > maxPolicyV2JSONBytes {
+			return fmt.Errorf("caps_json exceeds %d bytes", maxPolicyV2JSONBytes)
+		}
+		if _, err := policy.EffectiveCaps(domain.EngagementPolicy{CapsJSON: *req.CapsJSON}); err != nil {
+			return err
+		}
+	}
+	if req.StepUpClassesJSON != nil {
+		if len(*req.StepUpClassesJSON) > maxPolicyV2JSONBytes {
+			return fmt.Errorf("step_up_classes_json exceeds %d bytes", maxPolicyV2JSONBytes)
+		}
+		if err := policy.ValidateStepUpClassesJSON(*req.StepUpClassesJSON); err != nil {
+			return fmt.Errorf("step_up_classes_json: %w", err)
+		}
+	}
+	if req.AllowedCapabilitiesJSON != nil {
+		if err := validateAllowedCapabilitiesPolicyJSON(*req.AllowedCapabilitiesJSON); err != nil {
+			return err
+		}
+	}
+	return nil
+}
 
 func normalizeStringList(in []string) []string {
 	out := make([]string, 0, len(in))
@@ -393,17 +478,25 @@ func policyResponseFrom(p domain.EngagementPolicy) policyResponse {
 		CloudEnabled:              p.CloudEnabled,
 		Phase3Enabled:             p.Phase3Enabled,
 		LabProfiles:               normalizeStringList(p.LabProfiles),
+		CampaignRulesJSON:         policyV2FieldOrDefault(p.CampaignRulesJSON, defaultCampaignRulesJSON),
+		CapsJSON:                  policyV2FieldOrDefault(p.CapsJSON, defaultCapsJSON),
+		StepUpClassesJSON:         policyV2FieldOrDefault(p.StepUpClassesJSON, defaultStepUpClassesJSON),
+		AllowedCapabilitiesJSON:   policyV2FieldOrDefault(p.AllowedCapabilitiesJSON, defaultAllowedCapabilitiesJSON),
 		UpdatedAt:                 p.UpdatedAt,
 	}
 }
 
 func defaultPolicy(engagementID string) domain.EngagementPolicy {
 	return domain.EngagementPolicy{
-		EngagementID:          engagementID,
-		ApprovalMode:          domain.ApprovalModeRiskBased,
-		PassiveSourcesEnabled: []string{},
-		AllowedPacksTools:     []string{},
-		LabProfiles:           []string{},
+		EngagementID:            engagementID,
+		ApprovalMode:            domain.ApprovalModeRiskBased,
+		PassiveSourcesEnabled:   []string{},
+		AllowedPacksTools:       []string{},
+		LabProfiles:             []string{},
+		CampaignRulesJSON:       defaultCampaignRulesJSON,
+		CapsJSON:                defaultCapsJSON,
+		StepUpClassesJSON:       defaultStepUpClassesJSON,
+		AllowedCapabilitiesJSON: defaultAllowedCapabilitiesJSON,
 	}
 }
 
@@ -457,6 +550,10 @@ func (s *Server) updatePolicy(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
 		return
 	}
+	if err := validatePolicyV2Request(req); err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+		return
+	}
 	settings, err := s.deps.Store.GetRateLimitSettings(r.Context())
 	if errors.Is(err, store.ErrNotFound) {
 		def := defaultRateLimitSettings()
@@ -477,6 +574,30 @@ func (s *Server) updatePolicy(w http.ResponseWriter, r *http.Request) {
 	if err := validateL3Overrides(override, l3CapsFromSettings(*settings)); err != nil {
 		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
 		return
+	}
+	existingPolicy, err := s.deps.Store.GetEngagementPolicy(r.Context(), id)
+	if errors.Is(err, store.ErrNotFound) {
+		def := defaultPolicy(id)
+		existingPolicy = &def
+	} else if err != nil {
+		writeStoreErr(w, err, "engagement not found")
+		return
+	}
+	campaignRulesJSON := existingPolicy.CampaignRulesJSON
+	if req.CampaignRulesJSON != nil {
+		campaignRulesJSON = *req.CampaignRulesJSON
+	}
+	capsJSON := existingPolicy.CapsJSON
+	if req.CapsJSON != nil {
+		capsJSON = *req.CapsJSON
+	}
+	stepUpClassesJSON := existingPolicy.StepUpClassesJSON
+	if req.StepUpClassesJSON != nil {
+		stepUpClassesJSON = *req.StepUpClassesJSON
+	}
+	allowedCapabilitiesJSON := existingPolicy.AllowedCapabilitiesJSON
+	if req.AllowedCapabilitiesJSON != nil {
+		allowedCapabilitiesJSON = *req.AllowedCapabilitiesJSON
 	}
 	now := s.deps.Now().UTC()
 	p := domain.EngagementPolicy{
@@ -499,6 +620,10 @@ func (s *Server) updatePolicy(w http.ResponseWriter, r *http.Request) {
 		CloudEnabled:              req.CloudEnabled,
 		Phase3Enabled:             req.Phase3Enabled,
 		LabProfiles:               labProfiles,
+		CampaignRulesJSON:         campaignRulesJSON,
+		CapsJSON:                  capsJSON,
+		StepUpClassesJSON:         stepUpClassesJSON,
+		AllowedCapabilitiesJSON:   allowedCapabilitiesJSON,
 		UpdatedAt:                 now,
 	}
 	if err := s.deps.Store.UpsertEngagementPolicy(r.Context(), p); err != nil {

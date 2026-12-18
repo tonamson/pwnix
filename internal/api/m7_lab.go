@@ -506,9 +506,48 @@ func writeLabStoreErr(w http.ResponseWriter, err error, notFoundMsg string) {
 	}
 }
 
+const (
+	labListDefaultLimit = 100
+	labListMaxLimit     = 500
+	labListMaxOffset    = 1_000_000
+)
+
+func parseLabListPage(r *http.Request) (limit, offset int, err error) {
+	q := r.URL.Query()
+	limit, err = parseCuratorPositiveIntParam(q.Get("limit"), "limit", 1, labListMaxLimit)
+	if err != nil {
+		return 0, 0, err
+	}
+	if limit == 0 {
+		limit = labListDefaultLimit
+	}
+	offset, err = parseCuratorPositiveIntParam(q.Get("offset"), "offset", 0, labListMaxOffset)
+	if err != nil {
+		return 0, 0, err
+	}
+	return limit, offset, nil
+}
+
+func labPageBounds(total, limit, offset int) (start, end int) {
+	if offset >= total {
+		return total, total
+	}
+	start = offset
+	end = start + limit
+	if end > total {
+		end = total
+	}
+	return start, end
+}
+
 func (s *Server) listLabServices(w http.ResponseWriter, r *http.Request) {
 	engagementID, ok := s.requireLabEngagement(w, r)
 	if !ok {
+		return
+	}
+	limit, offset, err := parseLabListPage(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
 		return
 	}
 	services, err := s.deps.Store.ListLabServicesByEngagement(r.Context(), engagementID)
@@ -516,11 +555,14 @@ func (s *Server) listLabServices(w http.ResponseWriter, r *http.Request) {
 		writeLabStoreErr(w, err, "lab services not found")
 		return
 	}
-	out := make([]labServiceResponse, 0, len(services))
-	for _, svc := range services {
+	start, end := labPageBounds(len(services), limit, offset)
+	out := make([]labServiceResponse, 0, end-start)
+	for _, svc := range services[start:end] {
 		out = append(out, labServiceResponseFrom(svc))
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"data": out})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"data": out, "limit": limit, "offset": offset, "truncated": end < len(services),
+	})
 }
 
 func (s *Server) stopLabService(w http.ResponseWriter, r *http.Request) {
@@ -549,6 +591,9 @@ func (s *Server) stopLabService(w http.ResponseWriter, r *http.Request) {
 
 	now := s.deps.Now().UTC()
 	idempotent := false
+	transitioned := false
+	previousStatus := svc.Status
+	previousCleanupState := svc.CleanupState
 	switch svc.Status {
 	case domain.LabServiceStatusCreating, domain.LabServiceStatusRunning:
 		if err := s.deps.Store.RequestLabServiceStop(r.Context(), svc.ID, now); err != nil {
@@ -577,6 +622,7 @@ func (s *Server) stopLabService(w http.ResponseWriter, r *http.Request) {
 			writeLabStoreErr(w, err, "lab service not found")
 			return
 		}
+		transitioned = true
 	case domain.LabServiceStatusStopping:
 		idempotent = true
 	default:
@@ -586,6 +632,19 @@ func (s *Server) stopLabService(w http.ResponseWriter, r *http.Request) {
 
 	jobID, err := s.deps.LabCommander.EnqueueLabServiceStop(r.Context(), engagementID, svc.ID, labCommanderActorID)
 	if err != nil || strings.TrimSpace(jobID) == "" {
+		if transitioned {
+			// Roll back our fresh stop transition so a transient enqueue
+			// failure does not strand an active container in stopping with no
+			// job. The rollback is guarded against concurrent state changes;
+			// if it loses the race rtw maintenance still recovers stopping
+			// rows idempotently.
+			rollbackCtx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 5*time.Second)
+			defer cancel()
+			_, _ = s.deps.Store.RollbackLabServiceStop(
+				rollbackCtx, svc.ID, previousStatus, previousCleanupState,
+				now, s.deps.Now().UTC(),
+			)
+		}
 		writeError(w, http.StatusServiceUnavailable, "unavailable", "lab service stop job could not be queued")
 		return
 	}
@@ -620,12 +679,15 @@ type labRecordedServiceActionResponse struct {
 }
 
 type labServiceActionsResponse struct {
-	ServiceID       string                             `json:"service_id"`
-	ServiceName     string                             `json:"service_name"`
-	LabProfile      string                             `json:"lab_profile"`
-	ApprovalClass   string                             `json:"approval_class"`
-	Actions         []labDescriptorActionResponse      `json:"actions"`
-	RecordedActions []labRecordedServiceActionResponse `json:"recorded_actions"`
+	ServiceID         string                             `json:"service_id"`
+	ServiceName       string                             `json:"service_name"`
+	LabProfile        string                             `json:"lab_profile"`
+	ApprovalClass     string                             `json:"approval_class"`
+	Actions           []labDescriptorActionResponse      `json:"actions"`
+	RecordedActions   []labRecordedServiceActionResponse `json:"recorded_actions"`
+	RecordedLimit     int                                `json:"recorded_limit"`
+	RecordedOffset    int                                `json:"recorded_offset"`
+	RecordedTruncated bool                               `json:"recorded_truncated"`
 }
 
 func (s *Server) listLabServiceActions(w http.ResponseWriter, r *http.Request) {
@@ -652,13 +714,19 @@ func (s *Server) listLabServiceActions(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "not_found", "lab service descriptor not found")
 		return
 	}
+	limit, offset, err := parseLabListPage(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+		return
+	}
 	recorded, err := s.deps.Store.ListLabServiceActions(r.Context(), svc.ID)
 	if err != nil {
 		writeLabStoreErr(w, err, "lab service actions not found")
 		return
 	}
-	history := make([]labRecordedServiceActionResponse, 0, len(recorded))
-	for _, action := range recorded {
+	start, end := labPageBounds(len(recorded), limit, offset)
+	history := make([]labRecordedServiceActionResponse, 0, end-start)
+	for _, action := range recorded[start:end] {
 		history = append(history, labRecordedServiceActionResponse{
 			ID:               action.ID,
 			Action:           action.Action,
@@ -670,11 +738,14 @@ func (s *Server) listLabServiceActions(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 	writeJSON(w, http.StatusOK, labServiceActionsResponse{
-		ServiceID:       svc.ID,
-		ServiceName:     svc.ServiceName,
-		LabProfile:      string(descriptor.LabProfile),
-		ApprovalClass:   descriptor.ApprovalClass,
-		Actions:         labDescriptorActions(descriptor),
-		RecordedActions: history,
+		ServiceID:         svc.ID,
+		ServiceName:       svc.ServiceName,
+		LabProfile:        string(descriptor.LabProfile),
+		ApprovalClass:     descriptor.ApprovalClass,
+		Actions:           labDescriptorActions(descriptor),
+		RecordedActions:   history,
+		RecordedLimit:     limit,
+		RecordedOffset:    offset,
+		RecordedTruncated: end < len(recorded),
 	})
 }

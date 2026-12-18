@@ -651,7 +651,8 @@ func TestM7LabStopTransitionsEnqueuesAndAudits(t *testing.T) {
 	require.Equal(t, http.StatusBadRequest, resp.StatusCode, string(data))
 	require.Equal(t, "bad_request", errorCode(t, data))
 
-	// Enqueue failure fails closed with 503 and never audits a successful stop.
+	// Enqueue failure on a fresh transition rolls the row back (guarded) and
+	// fails closed with 503; never audits a successful stop.
 	seedLabService(t, env.Store, domain.LabService{
 		ID: "svc-enqueue-fail", EngagementID: engagementID, RunID: "run-paused",
 		ServiceName: "sliver", ImageRef: "rt-lab-sliver:local",
@@ -667,13 +668,33 @@ func TestM7LabStopTransitionsEnqueuesAndAudits(t *testing.T) {
 	require.Len(t, listEventsByKind(t, env.Store, labAuditServiceStoppedByOperator), eventsBefore)
 	failedRow, err := env.Store.GetLabService(context.Background(), "svc-enqueue-fail")
 	require.NoError(t, err)
-	require.Equal(t, domain.LabServiceStatusStopping, failedRow.Status, "failed enqueue leaves the service fail-closed stopping")
+	require.Equal(t, domain.LabServiceStatusRunning, failedRow.Status, "failed fresh enqueue rolls the service back to running")
+	require.Equal(t, domain.LabServiceCleanupStateNone, failedRow.CleanupState)
+	env.Commander.err = nil
+
+	// Retrying the stop after the transient queue failure succeeds.
+	resp, data = doJSON(t, http.MethodPost, stopURL+"svc-enqueue-fail/stop", env.Token, nil)
+	require.Equal(t, http.StatusAccepted, resp.StatusCode, string(data))
+	require.Equal(t, "stopping", decodeObject(t, data)["status"])
+
+	// Enqueue failure while already stopping cannot roll back (the row may
+	// already be queued/owned elsewhere): it stays stopping/requested for
+	// rtw maintenance recovery, and still never audits.
+	eventsBefore = len(listEventsByKind(t, env.Store, labAuditServiceStoppedByOperator))
+	env.Commander.err = errors.New("queue exploded again")
+	resp, data = doJSON(t, http.MethodPost, stopURL+"svc-enqueue-fail/stop", env.Token, nil)
+	require.Equal(t, http.StatusServiceUnavailable, resp.StatusCode, string(data))
+	require.NotContains(t, string(data), "queue exploded again")
+	require.Len(t, listEventsByKind(t, env.Store, labAuditServiceStoppedByOperator), eventsBefore)
+	failedRow, err = env.Store.GetLabService(context.Background(), "svc-enqueue-fail")
+	require.NoError(t, err)
+	require.Equal(t, domain.LabServiceStatusStopping, failedRow.Status)
 	require.Equal(t, domain.LabServiceCleanupStateRequested, failedRow.CleanupState)
 	env.Commander.err = nil
 
 	// Audit events carry identifiers/status only, never secret material.
 	events := listEventsByKind(t, env.Store, labAuditServiceStoppedByOperator)
-	require.Len(t, events, 3)
+	require.Len(t, events, 4)
 	for _, event := range events {
 		require.Equal(t, domain.EventActorOperator, event.ActorType)
 		require.Contains(t, event.PayloadJSON, `"status":"stopping"`)
@@ -832,5 +853,69 @@ func TestM7LabRequestLogsRedactBodiesAndTokens(t *testing.T) {
 		"SUPERSECRETBODY", "QUERYSECRET", "token=", "hunter2-lab-body", "password", env.Token, `"body"`, "Authorization",
 	} {
 		require.NotContains(t, out, forbidden, "request logs must never contain %q", forbidden)
+	}
+}
+
+func TestM7LabListPaginationCapsAndValidation(t *testing.T) {
+	env := newM7LabEnv(t)
+	engagementID := env.createEngagement(t, "Paged lab lists")
+	for i, id := range []string{"svc-page-a", "svc-page-b", "svc-page-c"} {
+		seedLabService(t, env.Store, domain.LabService{
+			ID: id, EngagementID: engagementID, RunID: "run-page",
+			ServiceName: "sliver", ImageRef: "rt-lab-sliver:local",
+			Status: domain.LabServiceStatusRunning, Health: domain.LabServiceHealthHealthy,
+			CleanupState: domain.LabServiceCleanupStateNone,
+			CreatedAt:    m7LabTestNow.Add(time.Duration(i) * time.Minute),
+			UpdatedAt:    m7LabTestNow.Add(time.Duration(i) * time.Minute),
+		})
+	}
+	base := env.TS.URL + "/api/v1/engagements/" + engagementID + "/lab/services"
+	resp, data := doJSON(t, http.MethodGet, base+"?limit=2", env.Token, nil)
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(data))
+	page := decodeObject(t, data)
+	require.Len(t, page["data"].([]any), 2)
+	require.Equal(t, float64(2), page["limit"])
+	require.Equal(t, float64(0), page["offset"])
+	require.Equal(t, true, page["truncated"])
+	resp, data = doJSON(t, http.MethodGet, base+"?limit=2&offset=2", env.Token, nil)
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(data))
+	page = decodeObject(t, data)
+	require.Len(t, page["data"].([]any), 1)
+	require.Equal(t, false, page["truncated"])
+	for _, query := range []string{"limit=0", "limit=501", "offset=-1", "limit=abc", "offset=abc"} {
+		resp, data := doJSON(t, http.MethodGet, base+"?"+query, env.Token, nil)
+		require.Equal(t, http.StatusBadRequest, resp.StatusCode, query+": "+string(data))
+		require.Equal(t, "bad_request", errorCode(t, data))
+	}
+
+	descriptor, ok := labservice.LookupDescriptor("sliver")
+	require.True(t, ok)
+	actionSpec, ok := descriptor.LookupAction("list_sessions")
+	require.True(t, ok)
+	for i, id := range []string{"act-page-a", "act-page-b"} {
+		require.NoError(t, env.Store.CreateLabServiceAction(context.Background(), domain.LabServiceAction{
+			ID: id, ServiceID: "svc-page-a", EngagementID: engagementID, RunID: "run-page",
+			Action: "list_sessions", InputJSON: json.RawMessage(`{}`),
+			Status: domain.LabServiceActionStatusDone, CreatedAt: m7LabTestNow.Add(time.Duration(i) * time.Minute),
+		}, actionSpec.InputSchema))
+	}
+	actionsBase := base + "/svc-page-a/actions"
+	resp, data = doJSON(t, http.MethodGet, actionsBase+"?limit=1", env.Token, nil)
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(data))
+	actionsPage := decodeObject(t, data)
+	require.Len(t, actionsPage["recorded_actions"].([]any), 1)
+	require.Equal(t, float64(1), actionsPage["recorded_limit"])
+	require.Equal(t, float64(0), actionsPage["recorded_offset"])
+	require.Equal(t, true, actionsPage["recorded_truncated"])
+	resp, data = doJSON(t, http.MethodGet, actionsBase+"?limit=1&offset=1", env.Token, nil)
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(data))
+	actionsPage = decodeObject(t, data)
+	require.Len(t, actionsPage["recorded_actions"].([]any), 1)
+	require.Equal(t, false, actionsPage["recorded_truncated"])
+	require.Equal(t, "act-page-b", actionsPage["recorded_actions"].([]any)[0].(map[string]any)["id"])
+	for _, query := range []string{"limit=0", "limit=501", "offset=-1", "limit=abc"} {
+		resp, data := doJSON(t, http.MethodGet, actionsBase+"?"+query, env.Token, nil)
+		require.Equal(t, http.StatusBadRequest, resp.StatusCode, query+": "+string(data))
+		require.Equal(t, "bad_request", errorCode(t, data))
 	}
 }

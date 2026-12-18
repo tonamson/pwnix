@@ -24,6 +24,10 @@ export type LabPolicyLike = {
   cloud_enabled?: boolean;
   phase3_enabled?: boolean;
   lab_profiles?: string[];
+  campaign_rules_json?: string;
+  caps_json?: string;
+  step_up_classes_json?: string;
+  allowed_capabilities_json?: string;
 };
 
 export type LabPolicyPayload = Required<
@@ -47,10 +51,23 @@ export type LabPolicyPayload = Required<
     | 'cloud_enabled'
     | 'phase3_enabled'
     | 'lab_profiles'
+    | 'campaign_rules_json'
+    | 'caps_json'
+    | 'step_up_classes_json'
+    | 'allowed_capabilities_json'
   >
 >;
 
 export const LAB_PROFILES: LabProfileName[];
+
+export const LAB_POLICY_V2_DEFAULTS: Readonly<{
+  campaign_rules_json: string;
+  caps_json: string;
+  step_up_classes_json: string;
+  allowed_capabilities_json: string;
+}>;
+
+export function isUnsetLabTimestamp(value: unknown): boolean;
 
 export function labSettingsFormFromResponse(settings: {
   allowed_lab_profiles?: string[];

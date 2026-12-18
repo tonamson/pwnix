@@ -478,3 +478,69 @@ func TestRunLabMaintenanceSchedulerTicksAndStops(t *testing.T) {
 	// Zero interval returns immediately.
 	runLabMaintenanceScheduler(ctx, 0, nil, st, mgr)
 }
+
+func TestRtwLabMaintenanceRecoversStuckStopAndZeroExpiryCreatingRows(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	st, err := store.Open(ctx, filepath.Join(dir, "rt.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = st.Close() })
+	now := time.Date(2030, 12, 19, 11, 0, 0, 0, time.UTC)
+	require.NoError(t, st.CreateEngagement(ctx, domain.Engagement{
+		ID: "eng-recover", Name: "Recover Lab", Client: "Client", Status: domain.EngagementActive,
+		ValidFrom: now.Add(-time.Hour), ValidTo: now.Add(24 * time.Hour), CreatedAt: now, UpdatedAt: now,
+	}))
+	fr := newRtwFakeLabRunner()
+	mgr := &labservice.Manager{Store: st, Runner: fr, Now: func() time.Time { return now }}
+	limits := json.RawMessage(`{"memory_bytes":536870912,"nano_cpus":0.5,"pids_limit":256,"ttl_seconds":900,"timeout_seconds":60}`)
+	cleanupSpec := json.RawMessage(`{"containers":["service"],"volumes":["service"],"networks":["service"],"timeout_seconds":30}`)
+
+	// Row left stopping/requested when stop enqueue failed/was lost.
+	require.NoError(t, st.CreateLabService(ctx, domain.LabService{
+		ID: "svc-stuck-stop", EngagementID: "eng-recover", RunID: "run-stuck", NodeID: "node-1",
+		ServiceName: "sliver", ImageRef: "rt-lab-sliver:local",
+		Status: domain.LabServiceStatusStopping, Health: domain.LabServiceHealthHealthy,
+		CleanupState: domain.LabServiceCleanupStateRequested, LabProfile: domain.LabProfileIsolated,
+		ContainerID: "ctr-stuck-stop", ApprovalID: "appr-stuck-stop",
+		LimitsJSON: limits, CleanupSpecJSON: cleanupSpec, MetadataJSON: json.RawMessage(`{}`),
+		CreatedAt: now.Add(-10 * time.Minute), UpdatedAt: now.Add(-10 * time.Minute),
+	}))
+	// Creating row with zero expires_at older than its start timeout grace.
+	require.NoError(t, st.CreateLabService(ctx, domain.LabService{
+		ID: "svc-zero-expiry", EngagementID: "eng-recover", RunID: "run-zero", NodeID: "node-1",
+		ServiceName: "sliver", ImageRef: "rt-lab-sliver:local",
+		Status: domain.LabServiceStatusCreating, Health: domain.LabServiceHealthUnknown,
+		CleanupState: domain.LabServiceCleanupStateNone, LabProfile: domain.LabProfileIsolated,
+		ContainerID: "ctr-zero-expiry", ApprovalID: "appr-zero-expiry",
+		LimitsJSON: limits, CleanupSpecJSON: cleanupSpec, MetadataJSON: json.RawMessage(`{}`),
+		CreatedAt: now.Add(-10 * time.Minute), UpdatedAt: now.Add(-10 * time.Minute),
+	}))
+
+	require.NoError(t, runLabMaintenanceOnce(ctx, st, mgr))
+	for _, id := range []string{"svc-stuck-stop", "svc-zero-expiry"} {
+		row, err := st.GetLabService(ctx, id)
+		require.NoError(t, err)
+		require.Equal(t, domain.LabServiceStatusCleaned, row.Status, id)
+		require.Equal(t, domain.LabServiceCleanupStateDone, row.CleanupState, id)
+	}
+	countCalls := func(prefix string) int {
+		count := 0
+		for _, call := range fr.calls {
+			if call == prefix {
+				count++
+			}
+		}
+		return count
+	}
+	require.Equal(t, 1, countCalls("stop_container:ctr-stuck-stop"))
+	require.Equal(t, 1, countCalls("remove_container:ctr-stuck-stop"))
+	require.Equal(t, 1, countCalls("stop_container:ctr-zero-expiry"))
+	require.Equal(t, 1, countCalls("remove_container:ctr-zero-expiry"))
+
+	// A second maintenance pass does not double-clean terminal rows.
+	require.NoError(t, runLabMaintenanceOnce(ctx, st, mgr))
+	require.Equal(t, 1, countCalls("stop_container:ctr-stuck-stop"))
+	require.Equal(t, 1, countCalls("remove_container:ctr-stuck-stop"))
+	require.Equal(t, 1, countCalls("stop_container:ctr-zero-expiry"))
+	require.Equal(t, 1, countCalls("remove_container:ctr-zero-expiry"))
+}

@@ -19,6 +19,7 @@ import (
 	"rtresearch/internal/api"
 	"rtresearch/internal/config"
 	"rtresearch/internal/domain"
+	"rtresearch/internal/engine"
 	"rtresearch/internal/queue"
 	"rtresearch/internal/secrets"
 	"rtresearch/internal/store"
@@ -47,6 +48,7 @@ func TestBuildAPIDepsWiresArtifactStore(t *testing.T) {
 	require.Same(t, st, deps.CloudBroker.Store)
 	require.Same(t, sealer, deps.CloudBroker.Sealer)
 	require.False(t, deps.CloudBroker.AllowInsecureLabEndpoints)
+	require.NotNil(t, deps.LabCommander)
 
 	rec, err := deps.Artifacts.Put(ctx, "run-wire", "wiring-test", domain.ArtifactUntrusted, "text/plain", []byte("wired artifact"))
 	require.NoError(t, err)
@@ -200,4 +202,44 @@ func TestHTTPServerShutdownCancelsActiveSSEStream(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("Serve did not return after Shutdown")
 	}
+}
+
+func TestBuildAPIDepsWiresLabCommanderToSameEngineQueue(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	st, err := store.Open(ctx, filepath.Join(dir, "rt.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, st.Close()) })
+	sealer, err := secrets.New(bytes.Repeat([]byte{9}, 32))
+	require.NoError(t, err)
+	deps := buildAPIDeps(config.Config{DataDir: dir}, st, sealer, "lab-wiring-token")
+
+	require.NotNil(t, deps.LabCommander)
+	eng, ok := deps.LabCommander.(*engine.Engine)
+	require.True(t, ok, "LabCommander must be wired to the rtd engine")
+	require.Same(t, deps.Engine, eng)
+
+	now := time.Now().UTC()
+	require.NoError(t, st.CreateEngagement(ctx, domain.Engagement{
+		ID: "eng-lab-wire", Name: "Lab wiring", Status: domain.EngagementActive,
+		ValidFrom: now.Add(-time.Hour), ValidTo: now.Add(time.Hour), CreatedAt: now, UpdatedAt: now,
+	}))
+	jobID, err := deps.LabCommander.EnqueueLabServiceStop(ctx, "eng-lab-wire", "svc-wire", "operator")
+	require.NoError(t, err)
+	require.NotEmpty(t, jobID)
+	againID, err := deps.LabCommander.EnqueueLabServiceStop(ctx, "eng-lab-wire", "svc-wire", "operator")
+	require.NoError(t, err)
+	require.Equal(t, jobID, againID, "same active stop job is deduplicated on the shared queue")
+
+	newQ := queue.NewSQLite(st.DB())
+	job, err := newQ.Claim(ctx, "rtw-wiring-test", time.Minute)
+	require.NoError(t, err)
+	require.NotNil(t, job)
+	require.Equal(t, jobID, job.ID)
+	require.Equal(t, engine.JobKindLabServiceStop, job.Kind)
+	var payload map[string]string
+	require.NoError(t, json.Unmarshal(job.Payload, &payload))
+	require.Equal(t, "eng-lab-wire", payload["engagement_id"])
+	require.Equal(t, "svc-wire", payload["service_id"])
+	require.Equal(t, "operator", payload["actor_id"])
 }

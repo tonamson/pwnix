@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -24,6 +25,7 @@ const (
 	cleanupAttempts          = 2
 	cleanupOperationTimeout  = 30 * time.Second
 	containerStopGracePeriod = 10 * time.Second
+	creatingRecoveryMargin   = time.Minute
 	maxStoredErrorLen        = 1024
 
 	// Health polling bounds for a container whose HEALTHCHECK is still
@@ -91,6 +93,11 @@ type Manager struct {
 	AuxRunners               []labrunner.Runner
 	Now                      func() time.Time
 	MaxServicesPerEngagement int
+
+	// stopMu serializes StopService cleanup on this manager so a queued stop
+	// job, maintenance recovery and reconcile cannot double-remove resources
+	// for the same row concurrently.
+	stopMu sync.Mutex
 }
 
 func (m *Manager) now() time.Time {
@@ -715,6 +722,8 @@ func (m *Manager) StopService(ctx context.Context, engagementID, serviceID, reas
 	if strings.TrimSpace(engagementID) == "" || strings.TrimSpace(serviceID) == "" {
 		return fmt.Errorf("%w: engagement_id and service_id are required", ErrInvalidInput)
 	}
+	m.stopMu.Lock()
+	defer m.stopMu.Unlock()
 	svc, err := m.Store.GetLabService(ctx, serviceID)
 	if err != nil {
 		return err
@@ -1053,7 +1062,24 @@ func (m *Manager) CleanupForRun(ctx context.Context, runID string) error {
 	return errors.Join(errs...)
 }
 
-// CleanupExpired stops active services whose TTL has elapsed.
+// zeroExpiryIsStale reports whether an active row with no expiry is older
+// than its start timeout plus a safety margin. Creating rows normally carry a
+// zero expiry while StartService provisions them, so cleanup must not race a
+// legitimate in-flight start; truly stuck zero-expiry rows are still reaped.
+func zeroExpiryIsStale(svc domain.LabService, now time.Time) bool {
+	if svc.UpdatedAt.IsZero() {
+		return true
+	}
+	grace := creatingRecoveryMargin
+	if d, ok := LookupDescriptor(svc.ServiceName); ok && d.ResourceLimits.Timeout > 0 {
+		grace += d.ResourceLimits.Timeout
+	}
+	return !now.Before(svc.UpdatedAt.Add(grace))
+}
+
+// CleanupExpired stops active services whose TTL has elapsed, recovers rows
+// left stopping/requested when stop enqueueing failed or a job was lost, and
+// reaps stale creating/active rows with a zero expiry.
 func (m *Manager) CleanupExpired(ctx context.Context, now time.Time) error {
 	if m == nil || m.Store == nil {
 		return errors.New("labservice: store is not configured")
@@ -1067,10 +1093,27 @@ func (m *Manager) CleanupExpired(ctx context.Context, now time.Time) error {
 	}
 	var errs []error
 	for _, svc := range services {
-		if svc.ExpiresAt.IsZero() || now.Before(svc.ExpiresAt) {
+		if svc.Status == domain.LabServiceStatusStopping {
+			// Stop requested (possibly enqueue failed/lost); scheduled cleanup
+			// must drive the idempotent cleanup regardless of expires_at.
+			if err := m.StopService(ctx, svc.EngagementID, svc.ID, "stop_recovery"); err != nil {
+				errs = append(errs, err)
+			}
 			continue
 		}
-		if err := m.StopService(ctx, svc.EngagementID, svc.ID, "ttl_expired"); err != nil {
+		expired := !svc.ExpiresAt.IsZero() && !now.Before(svc.ExpiresAt)
+		staleZero := svc.ExpiresAt.IsZero() && zeroExpiryIsStale(svc, now)
+		if !expired && !staleZero {
+			continue
+		}
+		reason := "ttl_expired"
+		switch {
+		case staleZero && svc.Status == domain.LabServiceStatusCreating:
+			reason = "stale_creating"
+		case staleZero:
+			reason = "stale_no_expiry"
+		}
+		if err := m.StopService(ctx, svc.EngagementID, svc.ID, reason); err != nil {
 			errs = append(errs, err)
 		}
 	}

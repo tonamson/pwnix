@@ -5,6 +5,25 @@
 
 export const LAB_PROFILES = ['lab-isolated', 'lab-windows', 'lab-cloud'];
 
+export const LAB_POLICY_V2_DEFAULTS = Object.freeze({
+  campaign_rules_json: '[]',
+  caps_json: '{}',
+  step_up_classes_json:
+    '["c2_listener","credential_dump","persistence","destructive","cloud_write","l2_poisoning","pivot_tunnel"]',
+  allowed_capabilities_json: '[]',
+});
+
+function stringOr(value, fallback) {
+  return typeof value === 'string' ? value : fallback;
+}
+
+export function isUnsetLabTimestamp(value) {
+  if (typeof value !== 'string') return true;
+  const trimmed = value.trim();
+  if (trimmed === '') return true;
+  return trimmed.startsWith('0001-01-01') || trimmed.startsWith('1970-01-01');
+}
+
 function stringList(value) {
   return Array.isArray(value)
     ? value.filter((item) => typeof item === 'string' && item !== '')
@@ -85,5 +104,18 @@ export function policyUpdatePayloadFrom(policy, overrides = {}) {
         ? Boolean(override.phase3_enabled)
         : Boolean(source.phase3_enabled),
     lab_profiles: labProfiles,
+    campaign_rules_json: stringOr(
+      source.campaign_rules_json,
+      LAB_POLICY_V2_DEFAULTS.campaign_rules_json,
+    ),
+    caps_json: stringOr(source.caps_json, LAB_POLICY_V2_DEFAULTS.caps_json),
+    step_up_classes_json: stringOr(
+      source.step_up_classes_json,
+      LAB_POLICY_V2_DEFAULTS.step_up_classes_json,
+    ),
+    allowed_capabilities_json: stringOr(
+      source.allowed_capabilities_json,
+      LAB_POLICY_V2_DEFAULTS.allowed_capabilities_json,
+    ),
   };
 }

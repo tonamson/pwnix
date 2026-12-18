@@ -9,6 +9,7 @@ import (
 
 	"rtresearch/internal/domain"
 	"rtresearch/internal/labrunner"
+	"rtresearch/internal/store"
 )
 
 func nextServiceHealth(info labrunner.ContainerInfo) domain.LabServiceHealth {
@@ -85,8 +86,48 @@ func (m *Manager) Reconcile(ctx context.Context, engagementID string) error {
 	handledVolumes := map[string]bool{}
 	now := m.now()
 
+	// Recover stopping rows whose stop job may have been lost or failed to
+	// enqueue. StopService is serialized and idempotent; only rows that
+	// actually finished cleanup are removed from active resource protection.
+	recovered := map[string]bool{}
+	for _, svc := range services {
+		if svc.Status != domain.LabServiceStatusStopping {
+			continue
+		}
+		if err := m.StopService(ctx, svc.EngagementID, svc.ID, "reconcile_stop_recovery"); err != nil {
+			errs = append(errs, fmt.Errorf("recover stopping lab service %q: %w", svc.ID, err))
+		}
+		reloaded, loadErr := m.Store.GetLabService(ctx, svc.ID)
+		if loadErr != nil {
+			if !errors.Is(loadErr, store.ErrNotFound) {
+				errs = append(errs, fmt.Errorf("reload recovered lab service %q: %w", svc.ID, loadErr))
+			}
+			recovered[svc.ID] = true
+			continue
+		}
+		if isActiveStatus(reloaded.Status) {
+			// Still active (for example cleanup failed before advancing the
+			// row): protect its resources for the active pass / next retry.
+			continue
+		}
+		recovered[svc.ID] = true
+		if svc.ContainerID != "" {
+			handledContainers[svc.ContainerID] = true
+		}
+		res := resourcesForService(svc)
+		for _, n := range res.Networks {
+			handledNetworks[n] = true
+		}
+		for _, v := range res.Volumes {
+			handledVolumes[v] = true
+		}
+	}
+
 	var active []domain.LabService
 	for _, svc := range services {
+		if recovered[svc.ID] {
+			continue
+		}
 		if isActiveStatus(svc.Status) {
 			active = append(active, svc)
 		}

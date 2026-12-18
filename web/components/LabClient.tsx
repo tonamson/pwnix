@@ -36,6 +36,7 @@ import {
 } from '@/lib/api';
 import {
   LAB_PROFILES,
+  isUnsetLabTimestamp,
   labEnableRequiresConfirm,
   labServiceCanStop,
   labSettingsFormFromResponse,
@@ -71,7 +72,7 @@ function policyFormFrom(policy: Policy | null): PolicyLabForm {
 }
 
 function isZeroTimestamp(value: string | undefined | null): boolean {
-  return !value || value.startsWith('0001-01-01');
+  return isUnsetLabTimestamp(value);
 }
 
 function timestampText(value: string | undefined | null, locale: string): string {
@@ -177,6 +178,7 @@ export default function LabClient() {
   const [policyLoading, setPolicyLoading] = useState(false);
   const [policyLoaded, setPolicyLoaded] = useState(false);
   const [policyError, setPolicyError] = useState('');
+  const [policySaveError, setPolicySaveError] = useState('');
   const [savingPolicy, setSavingPolicy] = useState(false);
 
   const [services, setServices] = useState<LabService[]>([]);
@@ -201,6 +203,7 @@ export default function LabClient() {
     setPolicyForm(policyFormFrom(null));
     setPolicyLoaded(false);
     setPolicyError('');
+    setPolicySaveError('');
     setServices([]);
     setServicesLoaded(false);
     setServicesError('');
@@ -264,6 +267,7 @@ export default function LabClient() {
       setPolicyForm(policyFormFrom(null));
       setPolicyLoaded(false);
       setPolicyError('');
+      setPolicySaveError('');
       setPolicyLoading(false);
       return;
     }
@@ -273,6 +277,7 @@ export default function LabClient() {
     async function loadPolicy() {
       setPolicyLoading(true);
       setPolicyError('');
+      setPolicySaveError('');
       try {
         const result = await getPolicy(engagementId, {signal});
         if (signal.aborted) return;
@@ -392,7 +397,7 @@ export default function LabClient() {
     event.preventDefault();
     if (!selectedEngagementId || !policy) return;
     setSavingPolicy(true);
-    setPolicyError('');
+    setPolicySaveError('');
     try {
       // The policy PUT replaces every field, so the complete payload is built
       // from the loaded policy with only the M7 opt-in fields overridden.
@@ -404,10 +409,13 @@ export default function LabClient() {
       const saved = await updatePolicy(selectedEngagementId, payload);
       setPolicy(saved);
       setPolicyForm(policyFormFrom(saved));
+      setPolicySaveError('');
       toast({title: t('policySaved'), tone: 'success'});
     } catch (err) {
       const message = errorMessage(err);
-      setPolicyError(message);
+      // Keep the loaded policy form visible with its edited toggles; only the
+      // save error message changes.
+      setPolicySaveError(message);
       toast({title: t('policySaveError'), description: message, tone: 'danger'});
     } finally {
       setSavingPolicy(false);
@@ -926,6 +934,11 @@ export default function LabClient() {
                             <p className="text-xs text-muted">{t('policyNoLabProfiles')}</p>
                           ) : null}
                         </fieldset>
+                        {policySaveError ? (
+                          <p role="alert" className="text-sm text-danger">
+                            {policySaveError}
+                          </p>
+                        ) : null}
                         <div className="flex flex-wrap items-center gap-3">
                           <Button type="submit" size="sm" loading={savingPolicy}>
                             {t('savePolicy')}
@@ -1022,18 +1035,17 @@ export default function LabClient() {
                               >
                                 {t('viewActions')}
                               </Button>
-                              {labServiceCanStop(service.status) ? (
+                              {labServiceCanStop(service.status) ||
+                              service.status === 'stopping' ? (
                                 <Button
                                   variant="ghost"
                                   size="sm"
                                   className="text-danger hover:bg-danger/10"
                                   onClick={() => setStoppingService(service)}
                                 >
-                                  {t('stopService')}
-                                </Button>
-                              ) : service.status === 'stopping' ? (
-                                <Button variant="ghost" size="sm" disabled>
-                                  {t('stopping')}
+                                  {service.status === 'stopping'
+                                    ? t('retryStop')
+                                    : t('stopService')}
                                 </Button>
                               ) : null}
                             </div>

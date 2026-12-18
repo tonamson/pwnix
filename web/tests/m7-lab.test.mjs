@@ -4,6 +4,8 @@ import {readFileSync, existsSync} from 'node:fs';
 import {apiPaths} from '../lib/apiPaths.mjs';
 import {
   LAB_PROFILES,
+  LAB_POLICY_V2_DEFAULTS,
+  isUnsetLabTimestamp,
   labEnableRequiresConfirm,
   labServiceCanStop,
   labSettingsFormFromResponse,
@@ -115,6 +117,7 @@ const LAB_MESSAGE_KEYS = [
   'viewActions',
   'stopService',
   'stopping',
+  'retryStop',
   'stopConfirmTitle',
   'stopConfirmDescription',
   'stopConfirmLabel',
@@ -265,6 +268,10 @@ test('labUi helpers gate confirmation and preserve complete policy payloads', ()
     cloud_enabled: true,
     phase3_enabled: false,
     lab_profiles: ['lab-cloud'],
+    campaign_rules_json: '[{"id":"deny-recon","action_class":"recon","decision":"deny"}]',
+    caps_json: '{"max_hosts":5,"max_actions":20}',
+    step_up_classes_json: '["c2_listener","recon"]',
+    allowed_capabilities_json: '["NET_RAW"]',
     updated_at: '2026-12-19T00:00:00Z',
   };
   const payload = policyUpdatePayloadFrom(loadedPolicy, {
@@ -291,8 +298,25 @@ test('labUi helpers gate confirmation and preserve complete policy payloads', ()
     cloud_enabled: false,
     phase3_enabled: true,
     lab_profiles: ['lab-isolated', 'lab-windows'],
+    campaign_rules_json: '[{"id":"deny-recon","action_class":"recon","decision":"deny"}]',
+    caps_json: '{"max_hosts":5,"max_actions":20}',
+    step_up_classes_json: '["c2_listener","recon"]',
+    allowed_capabilities_json: '["NET_RAW"]',
   });
   assert.deepEqual(loadedPolicy.lab_profiles, ['lab-cloud'], 'source policy not mutated');
+  assert.equal(loadedPolicy.campaign_rules_json, payload.campaign_rules_json);
+  assert.equal(loadedPolicy.caps_json, payload.caps_json);
+  assert.equal(loadedPolicy.step_up_classes_json, payload.step_up_classes_json);
+  assert.equal(loadedPolicy.allowed_capabilities_json, payload.allowed_capabilities_json);
+  const defaultsPayload = policyUpdatePayloadFrom({}, {});
+  assert.equal(defaultsPayload.campaign_rules_json, LAB_POLICY_V2_DEFAULTS.campaign_rules_json);
+  assert.equal(defaultsPayload.caps_json, LAB_POLICY_V2_DEFAULTS.caps_json);
+  assert.equal(defaultsPayload.step_up_classes_json, LAB_POLICY_V2_DEFAULTS.step_up_classes_json);
+  assert.equal(defaultsPayload.allowed_capabilities_json, LAB_POLICY_V2_DEFAULTS.allowed_capabilities_json);
+  assert.equal(isUnsetLabTimestamp('1970-01-01T00:00:00.000000000Z'), true);
+  assert.equal(isUnsetLabTimestamp('0001-01-01T00:00:00Z'), true);
+  assert.equal(isUnsetLabTimestamp(''), true);
+  assert.equal(isUnsetLabTimestamp('2026-12-19T00:00:00Z'), false);
   assert.notEqual(payload.passive_sources_enabled, loadedPolicy.passive_sources_enabled);
 
   // Every non-opt-in field must be present for the replacing PUT.
@@ -315,10 +339,32 @@ test('labUi helpers gate confirmation and preserve complete policy payloads', ()
     'cloud_enabled',
     'phase3_enabled',
     'lab_profiles',
+    'campaign_rules_json',
+    'caps_json',
+    'step_up_classes_json',
+    'allowed_capabilities_json',
   ]) {
     assert.ok(Object.prototype.hasOwnProperty.call(payload, field), `payload includes ${field}`);
   }
   assert.ok(labUi.includes('override.lab_profiles'), 'helper supports lab profile override');
+});
+
+test('ScopePolicyPanel preserves V2 policy fields and lab helpers render epoch timestamps as unset', () => {
+  const scopePolicy = read('../components/ScopePolicyPanel.tsx');
+  assert.ok(scopePolicy.includes("from '@/lib/labUi.mjs'"), 'ScopePolicyPanel uses shared V2 defaults');
+  for (const field of [
+    'campaign_rules_json',
+    'caps_json',
+    'step_up_classes_json',
+    'allowed_capabilities_json',
+  ]) {
+    assert.ok(scopePolicy.includes(`${field}:`), `ScopePolicyPanel payload includes ${field}`);
+    assert.ok(scopePolicy.includes(`policy?.${field}`), `ScopePolicyPanel preserves loaded ${field}`);
+    assert.ok(labUi.includes(field), `labUi payload includes ${field}`);
+    assert.ok(types.includes(field), `types.ts includes ${field}`);
+  }
+  assert.ok(labUi.includes('isUnsetLabTimestamp'), 'labUi exports unset timestamp helper');
+  assert.ok(client.includes('isUnsetLabTimestamp'), 'LabClient uses unset timestamp helper');
 });
 
 test('LabClient covers settings confirmation, availability and service stop flow', () => {
@@ -354,6 +400,9 @@ test('LabClient covers settings confirmation, availability and service stop flow
   assert.ok(client.includes('disabledByDefault'), 'disabled-by-default warnings rendered');
   assert.ok(client.includes('securityWarning'), 'security warning rendered');
   assert.ok(client.includes('policyUpdatePayloadFrom(policy,'), 'policy payload merged from loaded policy');
+  assert.ok(client.includes('policySaveError'), 'policy save error state rendered inside form');
+  assert.ok(client.includes('setPolicySaveError(message)'), 'policy save errors keep the form/toggles');
+  assert.ok(!client.includes('setPolicyError(message)'), 'policy save failure does not replace form with load error');
   for (const field of ['cloud_enabled', 'phase3_enabled', 'lab_profiles']) {
     assert.ok(client.includes(field), `policy opt-in field ${field} wired`);
   }
@@ -393,7 +442,8 @@ test('LabClient covers settings confirmation, availability and service stop flow
   assert.ok(client.includes("cleanup_state: 'requested'"), 'cleanup requested shown after stop');
   assert.ok(client.includes('stopRequestedDescription'), 'queued job id surfaced to operator');
   assert.ok(client.includes('labServiceCanStop(service.status)'), 'stop gated by service status');
-  assert.ok(client.includes('service.status === \'stopping\''), 'stopping rows show disabled state');
+  assert.ok(client.includes("service.status === 'stopping'"), 'stopping rows remain actionable');
+  assert.ok(client.includes("t('retryStop')"), 'stopping rows offer retry stop action');
   assert.ok(client.includes('setServicesReloadTick'), 'services reload path exists');
 
   assert.ok(!client.includes('dangerouslySetInnerHTML'), 'no raw HTML injection');

@@ -26,6 +26,7 @@ var l3PolicyResponseKeys = []string{
 	"l3_max_connections_per_minute", "l3_max_connection_burst", "l3_max_concurrent",
 	"l3_dns_queries_per_minute", "l3_dns_burst",
 	"cloud_enabled", "phase3_enabled", "lab_profiles",
+	"campaign_rules_json", "caps_json", "step_up_classes_json", "allowed_capabilities_json",
 }
 
 var l3CapsKeys = []string{

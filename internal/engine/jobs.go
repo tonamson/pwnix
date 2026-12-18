@@ -161,7 +161,24 @@ func (e *Engine) EnqueueLabServiceStart(ctx context.Context, engagementID, servi
 	return id, nil
 }
 
-// EnqueueLabServiceStop enqueues a Phase 3 lab service stop job.
+type labServiceStopAtomicEnqueuer interface {
+	EnqueueIfAbsent(ctx context.Context, kind string, payload []byte, runAt time.Time, same func([]byte) bool) (string, bool, error)
+}
+
+func sameLabServiceStop(engagementID, serviceID string) func([]byte) bool {
+	return func(raw []byte) bool {
+		var p LabServiceJobPayload
+		if err := json.Unmarshal(raw, &p); err != nil {
+			return false
+		}
+		return strings.TrimSpace(p.EngagementID) == engagementID &&
+			strings.TrimSpace(p.ServiceID) == serviceID
+	}
+}
+
+// EnqueueLabServiceStop enqueues a Phase 3 lab service stop job idempotently:
+// when an active (queued or leased) stop job for the same engagement/service
+// already exists its ID is returned instead of enqueueing a duplicate.
 func (e *Engine) EnqueueLabServiceStop(ctx context.Context, engagementID, serviceID, actorID string) (string, error) {
 	if e == nil || e.Queue == nil {
 		return "", errors.New("engine: queue is not configured")
@@ -178,6 +195,13 @@ func (e *Engine) EnqueueLabServiceStop(ctx context.Context, engagementID, servic
 	})
 	if err != nil {
 		return "", fmt.Errorf("engine: encode lab_service_stop job payload: %w", err)
+	}
+	if atomicQ, ok := e.Queue.(labServiceStopAtomicEnqueuer); ok {
+		id, _, qerr := atomicQ.EnqueueIfAbsent(ctx, JobKindLabServiceStop, payload, e.now(), sameLabServiceStop(engagementID, serviceID))
+		if qerr != nil {
+			return "", fmt.Errorf("engine: enqueue lab_service_stop job: %w", qerr)
+		}
+		return id, nil
 	}
 	id, err := e.Queue.Enqueue(ctx, JobKindLabServiceStop, payload, e.now())
 	if err != nil {

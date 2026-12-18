@@ -725,3 +725,37 @@ func TestInternalToolPreviewErrorFailsClosed(t *testing.T) {
 }
 
 var _ = toolexec.ExecuteRequest{}
+
+func TestEnqueueLabServiceStopDeduplicatesActiveJob(t *testing.T) {
+	h := newHarness(t)
+	h.seedAll(0)
+
+	firstID, err := h.eng.EnqueueLabServiceStop(h.ctx, testEngagementID, "svc-dedupe", "operator-1")
+	require.NoError(t, err)
+	require.NotEmpty(t, firstID)
+	secondID, err := h.eng.EnqueueLabServiceStop(h.ctx, testEngagementID, "svc-dedupe", "operator-2")
+	require.NoError(t, err)
+	require.Equal(t, firstID, secondID, "active stop job for the same service is reused")
+
+	job := h.claimJob("worker-1")
+	require.Equal(t, firstID, job.ID)
+	require.Equal(t, JobKindLabServiceStop, job.Kind)
+	next, err := h.q.Claim(h.ctx, "worker-1", 30*time.Second)
+	require.NoError(t, err)
+	require.Nil(t, next, "repeated stop must not enqueue a duplicate job")
+
+	// A leased active job is still deduplicated.
+	thirdID, err := h.eng.EnqueueLabServiceStop(h.ctx, testEngagementID, "svc-dedupe", "operator-3")
+	require.NoError(t, err)
+	require.Equal(t, firstID, thirdID)
+	require.NoError(t, h.q.Complete(h.ctx, firstID, "worker-1"))
+
+	// Once the active job completes, a new stop request queues fresh work.
+	fourthID, err := h.eng.EnqueueLabServiceStop(h.ctx, testEngagementID, "svc-dedupe", "operator-4")
+	require.NoError(t, err)
+	require.NotEqual(t, firstID, fourthID)
+	// Different service is not conflated with the active job.
+	otherID, err := h.eng.EnqueueLabServiceStop(h.ctx, testEngagementID, "svc-other", "operator-1")
+	require.NoError(t, err)
+	require.NotEqual(t, fourthID, otherID)
+}

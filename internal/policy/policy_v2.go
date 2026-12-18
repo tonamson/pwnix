@@ -241,6 +241,21 @@ func EvaluateV2(ctx ActionContext) DecisionV2 {
 	}
 }
 
+// ValidateCampaignRulesJSON validates the strict §3.7 campaign-rule JSON
+// schema without evaluating it against an engagement. An empty string is the
+// documented default (no rules).
+func ValidateCampaignRulesJSON(raw string) error {
+	_, err := parseCampaignRules(raw)
+	return err
+}
+
+// ValidateStepUpClassesJSON validates the strict step-up class JSON array.
+// An empty string is the documented default (mandatory classes only).
+func ValidateStepUpClassesJSON(raw string) error {
+	_, err := parseStepUpClasses(raw)
+	return err
+}
+
 func parseCampaignRules(raw string) ([]campaignRule, error) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {

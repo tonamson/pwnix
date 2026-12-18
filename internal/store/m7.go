@@ -875,6 +875,32 @@ func (s *Store) RequestLabServiceStop(ctx context.Context, id string, now time.T
 	return ErrConflict
 }
 
+// RollbackLabServiceStop restores a creating/running row after a stop request
+// could not enqueue its stop job. It is a guarded compare-and-swap on the exact
+// transition (status=stopping, cleanup_state=requested, updated_at=requestedAt)
+// so a concurrent reconcile/stop that already advanced the row is never
+// overwritten. It returns false when the row no longer matches.
+func (s *Store) RollbackLabServiceStop(ctx context.Context, id string, status domain.LabServiceStatus, cleanupState domain.LabServiceCleanupState, requestedAt, now time.Time) (bool, error) {
+	if status != domain.LabServiceStatusCreating && status != domain.LabServiceStatusRunning {
+		return false, fmt.Errorf("lab service rollback status must be creating or running, got %q", status)
+	}
+	if !cleanupState.Valid() {
+		return false, fmt.Errorf("unknown lab service cleanup state %q", cleanupState)
+	}
+	res, err := s.db.ExecContext(ctx, `
+		UPDATE lab_services SET status=?, cleanup_state=?, updated_at=?
+		WHERE id=? AND status='stopping' AND cleanup_state='requested' AND updated_at=?`,
+		string(status), string(cleanupState), formatTime(now), id, formatTime(requestedAt))
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	return n > 0, nil
+}
+
 // --- Lab service actions ---
 
 const labServiceActionCols = `id, service_id, engagement_id, run_id, node_id, action, input_json, status, approval_id, output_artifact_id, error, created_at, ended_at`
