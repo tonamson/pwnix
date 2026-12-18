@@ -18,6 +18,10 @@ import (
 	"rtresearch/internal/approvalhash"
 	"rtresearch/internal/cloudbroker"
 	"rtresearch/internal/domain"
+	"rtresearch/internal/labrunner"
+	"rtresearch/internal/labservice"
+	"rtresearch/internal/phase3"
+	"rtresearch/internal/policy"
 	"rtresearch/internal/rtguard"
 	"rtresearch/internal/sandbox"
 	"rtresearch/internal/secrets"
@@ -1310,3 +1314,361 @@ func TestM7CloudSettingsRateIncludedInApprovalHash(t *testing.T) {
 	require.Zero(t, decrypts)
 	require.Zero(t, uses)
 }
+
+// --- Phase 3 ephemeral lab tooling tests -----------------------------------
+
+type fakePhase3LabRunner struct {
+	mu         sync.Mutex
+	networks   []string
+	profiles   []string
+	specs      []sandbox.LabToolRunSpec
+	result     sandbox.ToolRunResult
+	runErr     error
+	networkErr error
+	runCalls   int
+}
+
+func (f *fakePhase3LabRunner) EnsureLabNetwork(_ context.Context, engagementID, profile string) (sandbox.NetworkInfo, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.networks = append(f.networks, engagementID)
+	f.profiles = append(f.profiles, profile)
+	if f.networkErr != nil {
+		return sandbox.NetworkInfo{}, f.networkErr
+	}
+	return sandbox.NetworkInfo{Name: "rt-lab-ephem-" + profile + "-" + engagementID}, nil
+}
+
+func (f *fakePhase3LabRunner) RunLabTool(_ context.Context, spec sandbox.LabToolRunSpec) (sandbox.ToolRunResult, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.specs = append(f.specs, spec)
+	f.runCalls++
+	res := f.result
+	if res.ContainerID == "" {
+		res.ContainerID = "lab-cid-1"
+	}
+	return res, f.runErr
+}
+
+func (f *fakePhase3LabRunner) snapshot() ([]string, []string, []sandbox.LabToolRunSpec, int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.networks...), append([]string(nil), f.profiles...), append([]sandbox.LabToolRunSpec(nil), f.specs...), f.runCalls
+}
+
+type phase3Harness struct {
+	*harness
+	runner *fakePhase3LabRunner
+}
+
+func newPhase3Harness(t *testing.T) *phase3Harness {
+	t.Helper()
+	h := newHarness(t)
+	h.policy.Phase3Enabled = true
+	h.policy.LabProfiles = []string{"lab-isolated", "lab-windows"}
+	require.NoError(t, h.records.UpsertLabSettings(h.ctx, domain.LabSettings{
+		AllowedLabProfiles: []string{"lab-isolated", "lab-windows"},
+		EnabledServices:    []string{"sliver"},
+		UpdatedAt:          h.clock.Now(),
+	}))
+	runner := &fakePhase3LabRunner{
+		result: sandbox.ToolRunResult{ExitCode: 0, Stdout: readPhase3Fixture(t, "metasploit.json")},
+	}
+	h.ex.LabRunner = runner
+	h.ex.QEMURunner = labrunner.NewQEMURunnerAdapter()
+	return &phase3Harness{harness: h, runner: runner}
+}
+
+func (ph *phase3Harness) request(approvalID, toolName string, args map[string]any) ExecuteRequest {
+	ph.t.Helper()
+	raw, err := json.Marshal(args)
+	require.NoError(ph.t, err)
+	return ExecuteRequest{
+		Engagement:   ph.engagement,
+		Policy:       ph.policy,
+		ScopeRules:   append([]domain.ScopeRule(nil), ph.scopeRules...),
+		RateRules:    append([]domain.RateLimitRule(nil), ph.rateRules...),
+		RateSettings: ph.rateSettings,
+		RunID:        testRunID,
+		NodeID:       testNodeID,
+		ToolName:     toolName,
+		Args:         raw,
+		ApprovalID:   approvalID,
+	}
+}
+
+func phase3RunEvents(h *phase3Harness) []domain.Event {
+	evs, err := h.records.ListEvents(h.ctx, nil, 0, 1000)
+	if err == nil {
+		return evs
+	}
+	return nil
+}
+
+func TestM7Phase3MetasploitApprovalPreviewRunAndRedaction(t *testing.T) {
+	ph := newPhase3Harness(t)
+	args := map[string]any{
+		"module_id": "auxiliary/scanner/http/http_version",
+		"target":    "example.com",
+	}
+	are := ph.requireApproval(ph.request("", "metasploit_run", args))
+	approval := are.Approval
+	var proposed map[string]any
+	require.NoError(t, json.Unmarshal([]byte(approval.ProposedActionJSON), &proposed))
+	require.Equal(t, "metasploit_run", proposed["tool"])
+	require.Equal(t, "rt-lab-tools:local", proposed["image"])
+	require.Equal(t, "lab_isolated", proposed["network_mode"])
+	require.Equal(t, "lab-isolated", proposed["lab_profile"])
+	require.Equal(t, true, proposed["lab_only"])
+	require.Equal(t, "exploit", proposed["approval_class"])
+	require.NotNil(t, proposed["sandbox_limits"])
+	argv, ok := proposed["argv"].([]any)
+	require.True(t, ok)
+	require.Equal(t, "/usr/local/bin/rt-msf", argv[0])
+	_, _, _, runs := ph.runner.snapshot()
+	require.Equal(t, 0, runs, "no lab container before approval")
+
+	ph.approve(are.ApprovalID)
+	res, err := ph.ex.Execute(ph.ctx, ph.request(are.ApprovalID, "metasploit_run", args))
+	require.NoError(t, err)
+	require.Equal(t, domain.InvocationDone, res.Invocation.Status)
+	require.Equal(t, 0, res.Invocation.ExitCode)
+	require.Contains(t, res.Output, "[REDACTED]")
+	require.NotContains(t, res.Output, "hunter2secret")
+	require.NotContains(t, res.Output, "sk-evilsecret123456")
+	require.NotEmpty(t, res.Artifacts)
+	for _, art := range res.Artifacts {
+		require.Equal(t, domain.ArtifactUntrusted, art.Trust)
+	}
+
+	networks, profiles, specs, runs := ph.runner.snapshot()
+	require.Equal(t, 1, runs)
+	require.Equal(t, []string{testEngagementID}, networks)
+	require.Equal(t, []string{"lab-isolated"}, profiles)
+	require.Len(t, specs, 1)
+	spec := specs[0]
+	require.Equal(t, "rt-lab-tools:local", spec.Image)
+	require.Equal(t, "lab-isolated", spec.Profile)
+	require.Equal(t, "/work/out", spec.CollectFiles[0])
+	require.Equal(t, []string{
+		"/usr/local/bin/rt-msf", "--module-id", "auxiliary/scanner/http/http_version",
+		"--target", "example.com",
+	}, spec.Cmd)
+	require.NotNil(t, spec.Limits)
+	require.Equal(t, 256, spec.Limits.PidsLimit)
+	require.Equal(t, int64(512<<20), spec.Limits.MemoryBytes)
+	require.Equal(t, 0.5, spec.Limits.NanoCPUs)
+
+	// Single-use approval cannot be replayed.
+	_, err = ph.ex.Execute(ph.ctx, ph.request(are.ApprovalID, "metasploit_run", args))
+	require.ErrorIs(t, err, ErrApprovalInvalid)
+
+	// Approval hash binds effective image ref/args; tampered args are denied.
+	are2 := ph.requireApproval(ph.request("", "metasploit_run", args))
+	ph.approve(are2.ApprovalID)
+	tampered := map[string]any{
+		"module_id": "auxiliary/scanner/ssh/ssh_version",
+		"target":    "example.com",
+	}
+	_, err = ph.ex.Execute(ph.ctx, ph.request(are2.ApprovalID, "metasploit_run", tampered))
+	require.ErrorIs(t, err, ErrApprovalInvalid)
+
+	// Expired approval is denied.
+	are3 := ph.requireApproval(ph.request("", "metasploit_run", args))
+	ph.approve(are3.ApprovalID)
+	ph.clock.t = ph.clock.t.Add(16 * time.Minute)
+	_, err = ph.ex.Execute(ph.ctx, ph.request(are3.ApprovalID, "metasploit_run", args))
+	require.ErrorIs(t, err, ErrApprovalInvalid)
+}
+
+func TestM7Phase3PolicyLabSettingsAndScopeGates(t *testing.T) {
+	t.Run("phase3 disabled denies before approval", func(t *testing.T) {
+		ph := newPhase3Harness(t)
+		ph.policy.Phase3Enabled = false
+		_, err := ph.ex.Execute(ph.ctx, ph.request("", "metasploit_run", map[string]any{
+			"module_id": "auxiliary/scanner/http/http_version", "target": "example.com",
+		}))
+		require.ErrorIs(t, err, ErrDenied)
+		approvals, _ := ph.records.ListApprovalsByRun(ph.ctx, testRunID)
+		require.Empty(t, approvals)
+		_, _, _, runs := ph.runner.snapshot()
+		require.Zero(t, runs)
+	})
+	t.Run("lab profile not enabled for engagement denies", func(t *testing.T) {
+		ph := newPhase3Harness(t)
+		ph.policy.LabProfiles = []string{"lab-windows"}
+		_, err := ph.ex.Execute(ph.ctx, ph.request("", "metasploit_run", map[string]any{
+			"module_id": "auxiliary/scanner/http/http_version", "target": "example.com",
+		}))
+		require.ErrorIs(t, err, ErrDenied)
+	})
+	t.Run("global lab settings default deny before approval", func(t *testing.T) {
+		ph := newPhase3Harness(t)
+		require.NoError(t, ph.records.UpsertLabSettings(ph.ctx, domain.LabSettings{UpdatedAt: ph.clock.Now()}))
+		_, err := ph.ex.Execute(ph.ctx, ph.request("", "metasploit_run", map[string]any{
+			"module_id": "auxiliary/scanner/http/http_version", "target": "example.com",
+		}))
+		require.ErrorIs(t, err, ErrDenied)
+		approvals, _ := ph.records.ListApprovalsByRun(ph.ctx, testRunID)
+		require.Empty(t, approvals)
+		_, _, _, runs := ph.runner.snapshot()
+		require.Zero(t, runs)
+	})
+	t.Run("target out of scope denied before approval", func(t *testing.T) {
+		ph := newPhase3Harness(t)
+		_, err := ph.ex.Execute(ph.ctx, ph.request("", "metasploit_run", map[string]any{
+			"module_id": "auxiliary/scanner/http/http_version", "target": "other.test",
+		}))
+		require.ErrorIs(t, err, ErrScopeDenied)
+		approvals, _ := ph.records.ListApprovalsByRun(ph.ctx, testRunID)
+		require.Empty(t, approvals)
+		_, _, _, runs := ph.runner.snapshot()
+		require.Zero(t, runs)
+		evs := phase3RunEvents(ph)
+		found := false
+		for _, ev := range evs {
+			if ev.Kind == "phase3_scope_denied" {
+				found = true
+			}
+		}
+		require.True(t, found)
+	})
+	t.Run("scope exclude wins over allow", func(t *testing.T) {
+		ph := newPhase3Harness(t)
+		ph.scopeRules = append(ph.scopeRules, domain.ScopeRule{
+			ID: "exclude-1", EngagementID: testEngagementID, Type: domain.ScopeExclude,
+			Value: "example.com", CreatedAt: ph.clock.Now(),
+		})
+		_, err := ph.ex.Execute(ph.ctx, ph.request("", "metasploit_run", map[string]any{
+			"module_id": "auxiliary/scanner/http/http_version", "target": "example.com",
+		}))
+		require.ErrorIs(t, err, ErrScopeDenied)
+	})
+}
+
+func TestM7Phase3AtomicLinuxAndWindowsWineFailClosed(t *testing.T) {
+	t.Run("atomic linux runs on lab-isolated tools image", func(t *testing.T) {
+		ph := newPhase3Harness(t)
+		ph.runner.mu.Lock()
+		ph.runner.result = sandbox.ToolRunResult{ExitCode: 0, Stdout: readPhase3Fixture(t, "atomic.json")}
+		ph.runner.mu.Unlock()
+		args := map[string]any{"technique_id": "T1082", "target_profile": "linux"}
+		are := ph.requireApproval(ph.request("", "atomic_run", args))
+		var proposed map[string]any
+		require.NoError(t, json.Unmarshal([]byte(are.Approval.ProposedActionJSON), &proposed))
+		require.Equal(t, "rt-lab-tools:local", proposed["image"])
+		require.Equal(t, "lab_isolated", proposed["network_mode"])
+		ph.approve(are.ApprovalID)
+		res, err := ph.ex.Execute(ph.ctx, ph.request(are.ApprovalID, "atomic_run", args))
+		require.NoError(t, err)
+		require.Equal(t, domain.InvocationDone, res.Invocation.Status)
+		require.NotContains(t, res.Output, "notleaked")
+		_, _, specs, runs := ph.runner.snapshot()
+		require.Equal(t, 1, runs)
+		require.Equal(t, []string{"/usr/local/bin/rt-atomic", "--technique-id", "T1082", "--target-profile", "linux"}, specs[0].Cmd)
+	})
+	t.Run("atomic windows_wine skipped image fails closed before approval/container", func(t *testing.T) {
+		ph := newPhase3Harness(t)
+		args := map[string]any{"technique_id": "T1082", "target_profile": "windows_wine"}
+		_, err := ph.ex.Execute(ph.ctx, ph.request("", "atomic_run", args))
+		require.Error(t, err)
+		require.ErrorIs(t, err, ErrDenied)
+		require.True(t, labservice.IsServiceUnavailable(err))
+		require.True(t, labrunner.IsRunnerUnavailable(err))
+		require.Contains(t, err.Error(), "rt-lab-wine")
+		require.Contains(t, strings.ToLower(err.Error()), "skipped")
+		approvals, _ := ph.records.ListApprovalsByRun(ph.ctx, testRunID)
+		require.Empty(t, approvals)
+		_, _, _, runs := ph.runner.snapshot()
+		require.Zero(t, runs)
+	})
+}
+
+func TestM7Phase3QEMUNotConfiguredAndCredentialResolverFailClosed(t *testing.T) {
+	t.Run("qemu baseline notconfigured clear error before approval", func(t *testing.T) {
+		ph := newPhase3Harness(t)
+		base, ok := toolcatalog.Get("metasploit_run")
+		require.True(t, ok)
+		m := base
+		m.Image = "rt-lab-qemu:local"
+		ph.policy.LabProfiles = []string{"lab-isolated", "lab-windows"}
+		req := ph.request("", "metasploit_run", map[string]any{
+			"module_id": "auxiliary/scanner/http/http_version", "target": "example.com",
+		})
+		_, err := ph.ex.executePhase3(ph.ctx, req, m, ph.clock.Now())
+		require.Error(t, err)
+		require.ErrorIs(t, err, ErrDenied)
+		require.True(t, labservice.IsServiceUnavailable(err))
+		require.True(t, labrunner.IsRunnerUnavailable(err))
+		require.Contains(t, strings.ToLower(err.Error()), "notconfigured")
+		approvals, _ := ph.records.ListApprovalsByRun(ph.ctx, testRunID)
+		require.Empty(t, approvals)
+		_, _, _, runs := ph.runner.snapshot()
+		require.Zero(t, runs)
+	})
+	t.Run("credentialed phase3 action fails closed with ErrCredentialResolverUnavailable", func(t *testing.T) {
+		ph := newPhase3Harness(t)
+		ph.scopeRules = append(ph.scopeRules,
+			domain.ScopeRule{ID: "dc", EngagementID: testEngagementID, Type: domain.ScopeIP, Value: "10.0.0.5", CreatedAt: ph.clock.Now()},
+		)
+		ph.policy.LabProfiles = []string{"lab-isolated", "lab-windows"}
+		require.NoError(t, ph.records.UpsertLabSettings(ph.ctx, domain.LabSettings{
+			AllowedLabProfiles: []string{"lab-isolated", "lab-windows"}, UpdatedAt: ph.clock.Now(),
+		}))
+		m := toolcatalog.Manifest{
+			Name: "rubeus_action", Description: "rubeus test", Pack: policy.PackPhase3,
+			Class: string(policy.ClassWindowsNative), Image: phase3.ImageLabWine,
+			Binary: "/usr/local/bin/rt-rubeus", ArgvPrefix: []string{"/usr/local/bin/rt-rubeus"},
+			OutputParser: "rubeus-json", Version: "1", Risk: "high", NetworkMode: "lab_windows",
+			AllowedRoles: []string{"exploit"}, TimeoutMaxS: 120, MaxOutputBytes: 262144,
+			RequiresApproval: true, License: "BSD-3-Clause", LicenseNote: "test",
+			ApprovalClass: "credential_dump", LabProfile: "lab-windows", LabOnly: true,
+			UsesCredentials: true,
+			InputSchema:     json.RawMessage(`{"type":"object","additionalProperties":false,"properties":{"action":{"type":"string","enum":["asktgt"]},"domain":{"type":"string"},"dc":{"type":"string"},"credential_ref":{"type":"string"},"timeout_s":{"type":"integer","minimum":1,"maximum":120}},"required":["action","domain","dc","credential_ref"]}`),
+			SandboxLimits:   &toolcatalog.SandboxLimits{MemoryBytes: 512 << 20, NanoCPUs: 0.5, PidsLimit: 256},
+		}
+		raw, err := json.Marshal(map[string]any{
+			"action": "asktgt", "domain": "corp.example", "dc": "10.0.0.5", "credential_ref": "cred-1",
+		})
+		require.NoError(t, err)
+		req := ph.request("", "rubeus_action", nil)
+		req.Args = raw
+		req.ScopeRules = append(req.ScopeRules,
+			domain.ScopeRule{ID: "corp", EngagementID: testEngagementID, Type: domain.ScopeDomain, Value: "corp.example", CreatedAt: ph.clock.Now()},
+		)
+		_, err = ph.ex.executePhase3(ph.ctx, req, m, ph.clock.Now())
+		require.Error(t, err)
+		require.ErrorIs(t, err, ErrDenied)
+		require.ErrorIs(t, err, phase3.ErrCredentialResolverUnavailable)
+		approvals, _ := ph.records.ListApprovalsByRun(ph.ctx, testRunID)
+		require.Empty(t, approvals)
+		_, _, _, runs := ph.runner.snapshot()
+		require.Zero(t, runs)
+	})
+}
+
+func TestM7Phase3EffectiveLimitsBoundsAndClamp(t *testing.T) {
+	base := func(pids int) toolcatalog.Manifest {
+		return toolcatalog.Manifest{SandboxLimits: &toolcatalog.SandboxLimits{
+			MemoryBytes: 512 << 20, NanoCPUs: 0.5, PidsLimit: pids,
+		}}
+	}
+	limits, err := effectiveLimitsForManifest(toolcatalog.Manifest{})
+	require.NoError(t, err)
+	require.Equal(t, 256, limits.PidsLimit)
+	require.Equal(t, int64(512<<20), limits.MemoryBytes)
+	require.Equal(t, 0.5, limits.NanoCPUs)
+
+	limits, err = effectiveLimitsForManifest(base(2048))
+	require.NoError(t, err)
+	require.Equal(t, 1024, limits.PidsLimit)
+	require.Equal(t, 2048, limits.PidsLimitRequested)
+	require.True(t, limits.Clamped)
+	for _, pids := range []int{31, 2049} {
+		_, err := effectiveLimitsForManifest(base(pids))
+		require.Error(t, err, pids)
+	}
+}
+
+var _ = labrunner.QEMUNotConfiguredReason

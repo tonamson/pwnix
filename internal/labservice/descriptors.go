@@ -357,7 +357,7 @@ var phase3Descriptors = []ServiceDescriptor{
 		MaxInstancesPerEngagement: 2,
 		AllowedActions: []ActionSpec{
 			{Name: "start_tunnel", Risk: "high", RequiresApproval: true, Mutating: true,
-				InputSchema: actionSchema(`{"type":"object","additionalProperties":false,"properties":{"remote":{"type":"string","minLength":1,"maxLength":256},"listen_port":{"type":"integer","minimum":1024,"maximum":65535}},"required":["remote"]}`)},
+				InputSchema: actionSchema(`{"type":"object","additionalProperties":false,"properties":{"remote":{"type":"string","minLength":3,"maxLength":256,"pattern":"^[A-Za-z0-9\\[][A-Za-z0-9._\\[\\]:-]*$"},"remotes":{"type":"array","minItems":1,"maxItems":16,"items":{"type":"string","minLength":3,"maxLength":256,"pattern":"^[A-Za-z0-9\\[][A-Za-z0-9._\\[\\]:-]*$"}},"listen_port":{"type":"integer","minimum":1024,"maximum":65535}},"anyOf":[{"required":["remote"]},{"required":["remotes"]}]}`)},
 			{Name: "stop_tunnel", Risk: "medium", RequiresApproval: true, Mutating: true,
 				InputSchema: actionSchema(`{"type":"object","additionalProperties":false,"properties":{"tunnel_id":{"type":"string","minLength":1,"maxLength":128}},"required":["tunnel_id"]}`)},
 			{Name: "status", Risk: "low", RequiresApproval: true, Mutating: false,

@@ -26,6 +26,7 @@ import (
 	"rtresearch/internal/gateway"
 	"rtresearch/internal/inteltools"
 	"rtresearch/internal/kbtools"
+	"rtresearch/internal/labservice"
 	"rtresearch/internal/oast"
 	"rtresearch/internal/providers"
 	"rtresearch/internal/queue"
@@ -123,6 +124,12 @@ type Config struct {
 	// wires *curator.Pipeline; nil causes cve_curate jobs to fail with a clear
 	// configuration error.
 	Curator Curator
+	// Phase3Tools is the Phase 3 service runtime cleanup hook called on run
+	// terminal paths. Nil disables run-scoped lab cleanup/events.
+	Phase3Tools Phase3ToolRuntime
+	// LabServices is the Phase 3 lab service manager used by lab_service_*
+	// queue job handlers. Nil causes those jobs to fail closed.
+	LabServices *labservice.Manager
 }
 
 // Engine is the durable run engine.
@@ -142,6 +149,8 @@ type Engine struct {
 	WatchIntel     WatchIntel
 	NotifyCVEWatch func(ctx context.Context, engagementID string, matches []WatchMatch) error
 	Curator        Curator
+	Phase3Tools    Phase3ToolRuntime
+	LabServices    *labservice.Manager
 
 	// HeartbeatInterval and LeaseTTL are optional overrides used by HandleJob
 	// when it heartbeats a leased job and by ExecuteRun when it holds a run
@@ -192,6 +201,8 @@ func New(cfg Config) *Engine {
 		WatchIntel:     cfg.WatchIntel,
 		NotifyCVEWatch: cfg.NotifyCVEWatch,
 		Curator:        cfg.Curator,
+		Phase3Tools:    cfg.Phase3Tools,
+		LabServices:    cfg.LabServices,
 	}
 	if e.Now == nil {
 		e.Now = time.Now

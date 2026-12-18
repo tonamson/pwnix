@@ -653,7 +653,7 @@ func (e *Engine) finalizeCompleted(ctx context.Context, run *domain.Run) error {
 	}); err != nil {
 		return err
 	}
-	return nil
+	return e.cleanupPhase3Run(ctx, run.ID, "run_completed")
 }
 
 // nextGraphSnapshot builds the next final graph snapshot if none exists yet.

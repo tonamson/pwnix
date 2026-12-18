@@ -4,7 +4,9 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"os"
 	"os/signal"
@@ -21,6 +23,7 @@ import (
 	"rtresearch/internal/curator"
 	"rtresearch/internal/datatools"
 	"rtresearch/internal/dind"
+	"rtresearch/internal/domain"
 	"rtresearch/internal/engine"
 	"rtresearch/internal/gateway"
 	"rtresearch/internal/intel"
@@ -31,6 +34,7 @@ import (
 	"rtresearch/internal/labservice"
 	"rtresearch/internal/logging"
 	"rtresearch/internal/oast"
+	"rtresearch/internal/phase3tools"
 	"rtresearch/internal/providers"
 	"rtresearch/internal/queue"
 	"rtresearch/internal/rtguard"
@@ -53,8 +57,8 @@ type workerRuntime struct {
 	manager *sandbox.Manager
 	guard   sandbox.GuardEndpoint
 	admin   *rtguard.AdminClient
-	// lab holds the compile-safe Phase 3 runtime baseline. Periodic
-	// reconcile/TTL sweeps and tool/job wiring are completed in Task 9.
+	// lab holds the Phase 3 lab runners and service manager wired into the
+	// engine, toolexec and periodic reconcile/TTL sweeps.
 	lab *labServiceRuntime
 }
 
@@ -75,17 +79,126 @@ func buildLabServiceRuntime(st *store.Store, engine *dind.Client, manager *sandb
 	if err != nil {
 		return nil, err
 	}
+	qemu := labrunner.NewQEMURunnerAdapter()
 	lr := &labServiceRuntime{
 		Runner: runner,
 		Wine:   wine,
-		QEMU:   labrunner.NewQEMURunnerAdapter(),
+		QEMU:   qemu,
 		Manager: &labservice.Manager{
-			Store:  st,
-			Runner: runner,
-			Now:    time.Now,
+			Store:      st,
+			Runner:     runner,
+			AuxRunners: []labrunner.Runner{wine, qemu},
+			Now:        time.Now,
 		},
 	}
 	return lr, nil
+}
+
+// configurePhase3Executor wires the ephemeral Phase 3 lab runner, Wine runner
+// and baseline notconfigured QEMU adapter into the tool executor. No dind or
+// image calls are made here; execution remains lazy and fail-closed.
+func configurePhase3Executor(ex *toolexec.Executor, lab toolexec.Phase3ToolRunner, wine, qemu labrunner.Runner) {
+	if ex == nil {
+		return
+	}
+	ex.LabRunner = lab
+	ex.WineRunner = wine
+	ex.QEMURunner = qemu
+}
+
+// registerPhase3InternalTools installs the Phase 3 lab service internal tool
+// specs bound to exec in the shared engine registry.
+func registerPhase3InternalTools(exec *phase3tools.Executor) error {
+	return phase3tools.RegisterInternalTools(exec)
+}
+
+// runLabMaintenanceOnce performs one Phase 3 lab maintenance pass: availability
+// refresh, TTL cleanup and orphan reconcile for engagements with lab services.
+// Availability/service status/health rows are persisted in SQLite for rtd.
+func runLabMaintenanceOnce(ctx context.Context, st *store.Store, mgr *labservice.Manager) error {
+	if st == nil {
+		return errors.New("rtw: store is not configured")
+	}
+	if mgr == nil {
+		return errors.New("rtw: lab service manager is not configured")
+	}
+	var errs []error
+	if err := mgr.UpdateAvailability(ctx); err != nil {
+		errs = append(errs, fmt.Errorf("update lab availability: %w", err))
+	}
+	if err := mgr.CleanupExpired(ctx, time.Now()); err != nil {
+		errs = append(errs, fmt.Errorf("cleanup expired lab services: %w", err))
+	}
+	engagements, err := st.ListEngagements(ctx)
+	if err != nil {
+		errs = append(errs, fmt.Errorf("list engagements for lab reconcile: %w", err))
+		return errors.Join(errs...)
+	}
+	for _, eng := range engagements {
+		services, err := mgr.ListByEngagement(ctx, eng.ID)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("list lab services for engagement %q: %w", eng.ID, err))
+			continue
+		}
+		needsReconcile := false
+		for _, svc := range services {
+			switch svc.Status {
+			case domain.LabServiceStatusCreating, domain.LabServiceStatusRunning, domain.LabServiceStatusStopping:
+				needsReconcile = true
+			case domain.LabServiceStatusFailed:
+				if svc.CleanupState == domain.LabServiceCleanupStateRequested || svc.CleanupState == domain.LabServiceCleanupStateFailed {
+					needsReconcile = true
+				}
+			}
+		}
+		if !needsReconcile {
+			continue
+		}
+		if err := mgr.Reconcile(ctx, eng.ID); err != nil {
+			errs = append(errs, fmt.Errorf("reconcile lab services for engagement %q: %w", eng.ID, err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// runLabMaintenanceScheduler ticks periodic lab reconcile/TTL cleanup until ctx
+// is cancelled. Interval <= 0 disables periodic scheduling.
+func runLabMaintenanceScheduler(ctx context.Context, interval time.Duration, logger *slog.Logger, st *store.Store, mgr *labservice.Manager) {
+	if interval <= 0 {
+		return
+	}
+	if logger == nil {
+		logger = slog.Default()
+	}
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			if ctx.Err() != nil {
+				return
+			}
+			if err := runLabMaintenanceOnce(ctx, st, mgr); err != nil && ctx.Err() == nil {
+				logger.Warn("lab maintenance pass failed", "error", err)
+			}
+		}
+	}
+}
+
+// cleanupLabServicesOnShutdown stops and removes all active lab services on
+// operator kill/shutdown using a detached bounded context.
+func cleanupLabServicesOnShutdown(parent context.Context, mgr *labservice.Manager) error {
+	if mgr == nil {
+		return nil
+	}
+	if parent == nil {
+		parent = context.Background()
+	}
+	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(parent), 30*time.Second)
+	defer cancel()
+	return mgr.CleanupAll(cleanupCtx, "operator_kill")
 }
 
 // runtime is populated only after provisioning succeeds and before "rtw ready"
@@ -214,6 +327,18 @@ func run() error {
 	oastService := oast.NewService(st, sealer)
 	curatorPipeline := buildCuratorPipeline(st, sealer, artStore, intelSvc, intelClient, agentSet, kbSvc)
 	router := &engine.StoreRouter{Store: st, Sealer: sealer}
+	labRuntime, err := buildLabServiceRuntime(st, dindClient, manager, cfg)
+	if err != nil {
+		logger.Error("build lab service runtime", "error", err)
+		return err
+	}
+	configurePhase3Executor(tools, manager, labRuntime.Wine, labRuntime.QEMU)
+	phase3Exec := &phase3tools.Executor{
+		Store:     st,
+		Manager:   labRuntime.Manager,
+		Artifacts: artStore,
+		Now:       time.Now,
+	}
 	eng := engine.New(engine.Config{
 		Store:         st,
 		Queue:         q,
@@ -228,7 +353,14 @@ func run() error {
 		WatchIntel:    intelSvc,
 		Curator:       curatorPipeline,
 		Artifacts:     artStore,
+		Phase3Tools:   phase3Exec,
+		LabServices:   labRuntime.Manager,
 	})
+	phase3Exec.Jobs = eng
+	if err := registerPhase3InternalTools(phase3Exec); err != nil {
+		logger.Error("register phase3 internal tools", "error", err)
+		return err
+	}
 
 	runtime = &workerRuntime{
 		cfg:     cfg,
@@ -236,12 +368,10 @@ func run() error {
 		manager: manager,
 		guard:   guard,
 		admin:   adminClient,
+		lab:     labRuntime,
 	}
-	if labRuntime, err := buildLabServiceRuntime(st, dindClient, manager, cfg); err != nil {
-		logger.Error("build lab service runtime", "error", err)
-		return err
-	} else {
-		runtime.lab = labRuntime
+	if err := runLabMaintenanceOnce(ctx, st, labRuntime.Manager); err != nil {
+		logger.Warn("startup lab reconcile failed", "error", err)
 	}
 	logger.Info("rtguard ready", "admin_url", guard.AdminURL, "container_id", guard.ContainerID)
 	logger.Info("rtw ready", "worker_id", cfg.WorkerID)
@@ -266,6 +396,15 @@ func run() error {
 	} else {
 		close(curatorSchedDone)
 	}
+	labSchedDone := make(chan struct{})
+	if cfg.LabReconcileInterval > 0 && labRuntime != nil {
+		go func() {
+			defer close(labSchedDone)
+			runLabMaintenanceScheduler(schedCtx, cfg.LabReconcileInterval, logger, st, labRuntime.Manager)
+		}()
+	} else {
+		close(labSchedDone)
+	}
 
 	loop := engine.NewWorkerLoop(eng, logger)
 	loopErr := make(chan error, 1)
@@ -288,6 +427,12 @@ func run() error {
 	cancelSched()
 	<-schedDone
 	<-curatorSchedDone
+	<-labSchedDone
+	if labRuntime != nil {
+		if cleanupErr := cleanupLabServicesOnShutdown(ctx, labRuntime.Manager); cleanupErr != nil {
+			logger.Warn("shutdown lab cleanup failed", "error", cleanupErr)
+		}
+	}
 	if runErr != nil {
 		logger.Error("worker loop stopped", "error", runErr)
 		return runErr

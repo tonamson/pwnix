@@ -4,11 +4,35 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"rtresearch/internal/domain"
 	"rtresearch/internal/labrunner"
 )
+
+func nextServiceHealth(info labrunner.ContainerInfo) domain.LabServiceHealth {
+	switch strings.ToLower(strings.TrimSpace(info.Health)) {
+	case "healthy":
+		return domain.LabServiceHealthHealthy
+	case "unhealthy":
+		return domain.LabServiceHealthUnhealthy
+	case "":
+		if info.Healthy {
+			return domain.LabServiceHealthHealthy
+		}
+		return domain.LabServiceHealthUnknown
+	default:
+		if info.Healthy {
+			return domain.LabServiceHealthHealthy
+		}
+		return domain.LabServiceHealthUnhealthy
+	}
+}
+
+func healthChanged(svc domain.LabService, info labrunner.ContainerInfo) bool {
+	return svc.Health != nextServiceHealth(info)
+}
 
 type orphanRemovalKind string
 
@@ -99,6 +123,12 @@ func (m *Manager) Reconcile(ctx context.Context, engagementID string) error {
 				}
 			} else if !info.Running {
 				missing = true
+			} else if healthChanged(svc, info) {
+				svc.Health = nextServiceHealth(info)
+				svc.UpdatedAt = now
+				if err := m.Store.UpdateLabService(ctx, svc); err != nil {
+					errs = append(errs, fmt.Errorf("refresh lab service %q health: %w", svc.ID, err))
+				}
 			}
 		}
 		if !missing {

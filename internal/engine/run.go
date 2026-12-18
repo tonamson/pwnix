@@ -154,10 +154,13 @@ func (e *Engine) failStartRun(ctx context.Context, run *domain.Run, cause error)
 	if err := e.Store.UpdateRun(ctx, *run); err != nil {
 		return err
 	}
-	return e.appendEvent(ctx, &run.ID, "", "run_failed", domain.EventActorSystem, "", map[string]any{
+	if err := e.appendEvent(ctx, &run.ID, "", "run_failed", domain.EventActorSystem, "", map[string]any{
 		"run_id": run.ID,
 		"error":  cause.Error(),
-	})
+	}); err != nil {
+		return err
+	}
+	return e.cleanupPhase3Run(ctx, run.ID, "run_failed")
 }
 
 // markStopped transitions run to stopped, cancels stale running nodes and
@@ -187,10 +190,13 @@ func (e *Engine) markStopped(ctx context.Context, run *domain.Run) error {
 	}); err != nil {
 		return err
 	}
-	return e.appendEvent(ctx, &run.ID, "", "run_stopped", domain.EventActorSystem, "", map[string]any{
+	if err := e.appendEvent(ctx, &run.ID, "", "run_stopped", domain.EventActorSystem, "", map[string]any{
 		"run_id": run.ID,
 		"status": string(domain.RunStopped),
-	})
+	}); err != nil {
+		return err
+	}
+	return e.cleanupPhase3Run(ctx, run.ID, "run_stopped")
 }
 
 // markPaused transitions run to paused, resets stale running nodes to ready,
@@ -306,6 +312,9 @@ func (e *Engine) failRun(ctx context.Context, run *domain.Run, nodeID string, ca
 		"error": cause.Error(),
 	}); err != nil {
 		errs = append(errs, err)
+	}
+	if cleanupErr := e.cleanupPhase3Run(ctx, run.ID, "run_failed"); cleanupErr != nil {
+		errs = append(errs, cleanupErr)
 	}
 	if len(errs) > 0 {
 		return errors.Join(append([]error{cause}, errs...)...)

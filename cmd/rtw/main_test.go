@@ -3,17 +3,26 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
 	"rtresearch/internal/agents"
 	"rtresearch/internal/artifacts"
 	"rtresearch/internal/cloudbroker"
+	"rtresearch/internal/config"
 	"rtresearch/internal/datatools"
+	"rtresearch/internal/dind"
+	"rtresearch/internal/domain"
+	"rtresearch/internal/engine"
 	"rtresearch/internal/intel"
 	"rtresearch/internal/kb"
+	"rtresearch/internal/labrunner"
+	"rtresearch/internal/labservice"
+	"rtresearch/internal/phase3tools"
 	"rtresearch/internal/rtguard"
 	"rtresearch/internal/rtnet"
 	"rtresearch/internal/sandbox"
@@ -184,3 +193,274 @@ func TestRtwM7CloudExecutorWiring(t *testing.T) {
 }
 
 var _ = cloudbroker.SecretMasked
+
+// --- Phase 3 lab runtime wiring tests --------------------------------------
+
+type rtwFakeLabRunner struct {
+	available   bool
+	availReason string
+	imageReady  bool
+	calls       []string
+	orphans     labrunner.OrphanSet
+	missing     map[string]bool
+}
+
+func newRtwFakeLabRunner() *rtwFakeLabRunner {
+	return &rtwFakeLabRunner{available: true, imageReady: true, missing: map[string]bool{}}
+}
+
+func (f *rtwFakeLabRunner) record(s string) { f.calls = append(f.calls, s) }
+func (f *rtwFakeLabRunner) Name() string    { return "rtw-fake" }
+func (f *rtwFakeLabRunner) SupportsCapabilities(caps []string) error {
+	return labrunner.ValidateCapabilities(caps)
+}
+func (f *rtwFakeLabRunner) Available(context.Context) (labrunner.Availability, error) {
+	f.record("available")
+	return labrunner.Availability{Available: f.available, Reason: f.availReason}, nil
+}
+func (f *rtwFakeLabRunner) EnsureImage(_ context.Context, ref string) (labrunner.ImageStatus, error) {
+	f.record("ensure_image:" + ref)
+	if !f.imageReady {
+		return labrunner.ImageStatus{Available: false, Reason: "image missing"}, nil
+	}
+	return labrunner.ImageStatus{Available: true}, nil
+}
+func (f *rtwFakeLabRunner) NetworkEnsure(_ context.Context, spec labrunner.NetworkSpec) (labrunner.NetworkInfo, error) {
+	f.record("network_ensure:" + spec.Name)
+	return labrunner.NetworkInfo{ID: "net-" + spec.Name, Name: spec.Name, Profile: spec.Profile, Internal: true}, nil
+}
+func (f *rtwFakeLabRunner) NetworkRemove(_ context.Context, name string) error {
+	f.record("network_remove:" + name)
+	return nil
+}
+func (f *rtwFakeLabRunner) VolumeEnsure(_ context.Context, spec labrunner.VolumeSpec) (string, error) {
+	f.record("volume_ensure:" + spec.Name)
+	return spec.Name, nil
+}
+func (f *rtwFakeLabRunner) VolumeRemove(_ context.Context, name string) error {
+	f.record("volume_remove:" + name)
+	return nil
+}
+func (f *rtwFakeLabRunner) CreateContainer(_ context.Context, spec labrunner.ContainerSpec) (string, error) {
+	f.record("create_container:" + spec.ServiceName)
+	return "ctr-1", nil
+}
+func (f *rtwFakeLabRunner) StartContainer(_ context.Context, id string) error {
+	f.record("start_container:" + id)
+	return nil
+}
+func (f *rtwFakeLabRunner) StopContainer(_ context.Context, id string, _ time.Duration) error {
+	f.record("stop_container:" + id)
+	return nil
+}
+func (f *rtwFakeLabRunner) RemoveContainer(_ context.Context, id string, _ bool) error {
+	f.record("remove_container:" + id)
+	return nil
+}
+func (f *rtwFakeLabRunner) InspectContainer(_ context.Context, id string) (labrunner.ContainerInfo, error) {
+	f.record("inspect_container:" + id)
+	if f.missing[id] {
+		return labrunner.ContainerInfo{}, labrunner.ErrContainerNotFound
+	}
+	return labrunner.ContainerInfo{ID: id, Running: true, Healthy: true, Health: "healthy"}, nil
+}
+func (f *rtwFakeLabRunner) ContainerLogs(context.Context, string, int) ([]byte, error) {
+	return nil, nil
+}
+func (f *rtwFakeLabRunner) ListOrphans(context.Context, string) (labrunner.OrphanSet, error) {
+	f.record("list_orphans")
+	return f.orphans, nil
+}
+func (f *rtwFakeLabRunner) RunEphemeral(context.Context, labrunner.EphemeralSpec) (labrunner.ExecResult, error) {
+	return labrunner.ExecResult{ExitCode: 0}, nil
+}
+
+func TestBuildLabServiceRuntimeAndPhase3ExecutorWiring(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	st, err := store.Open(ctx, filepath.Join(dir, "rt.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = st.Close() })
+	engineClient, err := dind.New("http://127.0.0.1:1", nil)
+	require.NoError(t, err)
+	sb := sandbox.NewManager(engineClient, dir)
+	cfg := config.Config{LabWineImage: config.DefaultLabWineImage}
+	lr, err := buildLabServiceRuntime(st, engineClient, sb, cfg)
+	require.NoError(t, err)
+	require.NotNil(t, lr.Manager)
+	require.Same(t, st, lr.Manager.Store)
+	require.NotNil(t, lr.Manager.Runner)
+	require.NotNil(t, lr.Manager.Now)
+	require.Len(t, lr.Manager.AuxRunners, 2)
+	require.Equal(t, "wine", lr.Manager.AuxRunners[0].Name())
+	require.Equal(t, "qemu", lr.Manager.AuxRunners[1].Name())
+
+	artStore := &artifacts.Store{Records: st, Dir: filepath.Join(dir, "artifacts")}
+	tools := &toolexec.Executor{Store: st, Artifacts: artStore, Sandbox: sb}
+	require.Nil(t, tools.LabRunner)
+	require.Nil(t, tools.WineRunner)
+	require.Nil(t, tools.QEMURunner)
+	configurePhase3Executor(tools, sb, lr.Wine, lr.QEMU)
+	require.Same(t, sb, tools.LabRunner)
+	require.Same(t, lr.Wine, tools.WineRunner)
+	require.Same(t, lr.QEMU, tools.QEMURunner)
+}
+
+func TestRegisterPhase3InternalTools(t *testing.T) {
+	exec := &phase3tools.Executor{}
+	require.NoError(t, registerPhase3InternalTools(exec))
+	// Idempotent re-registration keeps specs intact.
+	require.NoError(t, registerPhase3InternalTools(exec))
+	for _, name := range []string{
+		phase3tools.ToolLabServiceStart,
+		phase3tools.ToolLabServiceStop,
+		phase3tools.ToolLabServiceStatus,
+		phase3tools.ToolLabServiceAction,
+		phase3tools.ToolLabServiceReconcile,
+	} {
+		spec, ok := engine.LookupInternalTool(name)
+		require.True(t, ok, name)
+		require.NotEmpty(t, spec.Roles)
+		if name == phase3tools.ToolLabServiceStatus {
+			require.Contains(t, spec.Roles, "verifier")
+			require.Contains(t, spec.Roles, "exploit")
+		} else {
+			require.Equal(t, []string{"exploit"}, spec.Roles)
+		}
+	}
+}
+
+func TestRtwLabMaintenanceReconcileAvailabilityAndShutdownCleanup(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	st, err := store.Open(ctx, filepath.Join(dir, "rt.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = st.Close() })
+	now := time.Now().UTC().Truncate(time.Second)
+	require.NoError(t, st.CreateEngagement(ctx, domain.Engagement{
+		ID: "eng-lab", Name: "Lab Engagement", Client: "Client", Status: domain.EngagementActive,
+		ValidFrom: now.Add(-time.Hour), ValidTo: now.Add(24 * time.Hour), CreatedAt: now, UpdatedAt: now,
+	}))
+	require.NoError(t, st.UpsertLabSettings(ctx, domain.LabSettings{
+		AllowedLabProfiles: []string{"lab-isolated"}, UpdatedAt: now,
+	}))
+	fr := newRtwFakeLabRunner()
+	mgr := &labservice.Manager{Store: st, Runner: fr, Now: func() time.Time { return now }}
+
+	limits := json.RawMessage(`{"memory_bytes":536870912,"nano_cpus":0.5,"pids_limit":256,"ttl_seconds":900,"timeout_seconds":60}`)
+	cleanupSpec := json.RawMessage(`{"containers":["service"],"volumes":["service"],"networks":["service"],"timeout_seconds":30}`)
+	// Expired running service is stopped by the TTL sweep.
+	require.NoError(t, st.CreateLabService(ctx, domain.LabService{
+		ID: "svc-expired", EngagementID: "eng-lab", RunID: "run-expired", NodeID: "node-1",
+		ServiceName: "sliver", ImageRef: "rt-lab-sliver:local",
+		Status: domain.LabServiceStatusRunning, Health: domain.LabServiceHealthHealthy,
+		CleanupState: domain.LabServiceCleanupStateNone, LabProfile: domain.LabProfileIsolated,
+		ContainerID: "ctr-expired", ApprovalID: "appr-expired",
+		LimitsJSON: limits, CleanupSpecJSON: cleanupSpec, MetadataJSON: json.RawMessage(`{}`),
+		ExpiresAt: now.Add(-time.Minute), CreatedAt: now.Add(-time.Hour), UpdatedAt: now.Add(-time.Hour),
+	}))
+	// Active service whose runtime container disappeared is marked failed by reconcile.
+	fr.missing["ctr-missing"] = true
+	require.NoError(t, st.CreateLabService(ctx, domain.LabService{
+		ID: "svc-missing", EngagementID: "eng-lab", RunID: "run-missing", NodeID: "node-1",
+		ServiceName: "chisel", ImageRef: "rt-lab-pivot:local",
+		Status: domain.LabServiceStatusRunning, Health: domain.LabServiceHealthHealthy,
+		CleanupState: domain.LabServiceCleanupStateNone, LabProfile: domain.LabProfileIsolated,
+		ContainerID: "ctr-missing", ApprovalID: "appr-missing",
+		LimitsJSON: limits, CleanupSpecJSON: cleanupSpec, MetadataJSON: json.RawMessage(`{}`),
+		ExpiresAt: now.Add(10 * time.Minute), CreatedAt: now.Add(-time.Minute), UpdatedAt: now.Add(-time.Minute),
+	}))
+	fr.orphans = labrunner.OrphanSet{
+		Containers: []string{"orphan-ctr"},
+		Networks:   []string{"rt-lab-orphan-net"},
+		Volumes:    []string{"rt-lab-orphan-vol"},
+	}
+
+	require.NoError(t, runLabMaintenanceOnce(ctx, st, mgr))
+	// TTL sweep stopped expired service and removed resources.
+	expired, err := st.GetLabService(ctx, "svc-expired")
+	require.NoError(t, err)
+	require.Equal(t, domain.LabServiceStatusCleaned, expired.Status)
+	require.Equal(t, domain.LabServiceCleanupStateDone, expired.CleanupState)
+	require.Contains(t, fr.calls, "remove_container:ctr-expired")
+	// Reconcile cleaned missing service and removed orphans.
+	missing, err := st.GetLabService(ctx, "svc-missing")
+	require.NoError(t, err)
+	require.Equal(t, domain.LabServiceStatusFailed, missing.Status)
+	require.Equal(t, domain.LabServiceCleanupStateDone, missing.CleanupState)
+	for _, want := range []string{
+		"remove_container:ctr-missing", "remove_container:orphan-ctr",
+		"network_remove:rt-lab-orphan-net", "volume_remove:rt-lab-orphan-vol",
+	} {
+		require.Contains(t, fr.calls, want)
+	}
+	// Availability rows persisted for rtd reads (runner + images).
+	avail, err := st.ListLabAvailability(ctx)
+	require.NoError(t, err)
+	require.NotEmpty(t, avail)
+	runnerRow, err := st.GetLabAvailability(ctx, domain.LabAvailabilityKindRunner, "rtw-fake")
+	require.NoError(t, err)
+	require.True(t, runnerRow.Available)
+	for _, ref := range []string{"rt-lab-sliver:local", "rt-lab-pivot:local", "rt-lab-tools:local"} {
+		imageRow, err := st.GetLabAvailability(ctx, domain.LabAvailabilityKindImage, ref)
+		require.NoError(t, err, ref)
+		require.True(t, imageRow.Available, ref)
+	}
+	// Availability reflects an unavailable runner reason (no fake success).
+	fr.available = false
+	fr.availReason = "dind unreachable"
+	fr.imageReady = false
+	require.NoError(t, mgr.UpdateAvailability(ctx))
+	runnerRow, err = st.GetLabAvailability(ctx, domain.LabAvailabilityKindRunner, "rtw-fake")
+	require.NoError(t, err)
+	require.False(t, runnerRow.Available)
+	require.Contains(t, runnerRow.Reason, "dind unreachable")
+
+	// Operator kill cleanup on shutdown removes active services.
+	fr.available = true
+	fr.imageReady = true
+	require.NoError(t, st.CreateLabService(ctx, domain.LabService{
+		ID: "svc-live", EngagementID: "eng-lab", RunID: "run-live", NodeID: "node-1",
+		ServiceName: "sliver", ImageRef: "rt-lab-sliver:local",
+		Status: domain.LabServiceStatusRunning, Health: domain.LabServiceHealthHealthy,
+		CleanupState: domain.LabServiceCleanupStateNone, LabProfile: domain.LabProfileIsolated,
+		ContainerID: "ctr-live", ApprovalID: "appr-live",
+		LimitsJSON: limits, CleanupSpecJSON: cleanupSpec, MetadataJSON: json.RawMessage(`{}`),
+		ExpiresAt: now.Add(10 * time.Minute), CreatedAt: now, UpdatedAt: now,
+	}))
+	require.NoError(t, cleanupLabServicesOnShutdown(context.Background(), mgr))
+	live, err := st.GetLabService(ctx, "svc-live")
+	require.NoError(t, err)
+	require.Equal(t, domain.LabServiceStatusCleaned, live.Status)
+	require.Contains(t, fr.calls, "stop_container:ctr-live")
+	require.Contains(t, fr.calls, "remove_container:ctr-live")
+	require.NoError(t, st.VerifyEventChain(ctx))
+}
+
+func TestRunLabMaintenanceSchedulerTicksAndStops(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "rt.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = st.Close() })
+	fr := newRtwFakeLabRunner()
+	mgr := &labservice.Manager{Store: st, Runner: fr}
+	schedCtx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		runLabMaintenanceScheduler(schedCtx, 10*time.Millisecond, nil, st, mgr)
+	}()
+	require.Eventually(t, func() bool {
+		count := 0
+		for _, call := range fr.calls {
+			if call == "available" {
+				count++
+			}
+		}
+		return count >= 2
+	}, 3*time.Second, 10*time.Millisecond)
+	cancel()
+	<-done
+	// Zero interval returns immediately.
+	runLabMaintenanceScheduler(ctx, 0, nil, st, mgr)
+}

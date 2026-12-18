@@ -46,6 +46,15 @@ type InternalToolSpec struct {
 	Sanitize     func(canonical json.RawMessage, eng domain.Engagement, scopeRules []domain.ScopeRule, redactor intel.Redactor) (json.RawMessage, error)
 	ApprovalHash func(engagementID string, validatedArgs json.RawMessage, meta policy.ToolMeta) (string, error)
 	Execute      func(ctx context.Context, req InternalToolRequest) (InternalToolResult, error)
+	// Optional context-aware variants used instead of the pure hooks when set.
+	// They allow control-plane tools (for example Phase 3 lab service tools)
+	// to resolve persisted descriptors and engagement scope before approval
+	// while keeping the original pure hook contract for existing tools.
+	PolicyMetaContext      func(ctx context.Context, validatedArgs json.RawMessage) (policy.ToolMeta, error)
+	ValidateContext        func(ctx context.Context, raw json.RawMessage) (json.RawMessage, error)
+	SanitizeContext        func(ctx context.Context, canonical json.RawMessage, eng domain.Engagement, scopeRules []domain.ScopeRule, redactor intel.Redactor) (json.RawMessage, error)
+	ApprovalHashContext    func(ctx context.Context, engagementID string, validatedArgs json.RawMessage, meta policy.ToolMeta) (string, error)
+	ApprovalPreviewContext func(ctx context.Context, validatedArgs json.RawMessage, meta policy.ToolMeta) (json.RawMessage, error)
 	// Optional metadata surfaced by /api/v1/tools for registered internal tools
 	// (pack tools such as interactsh_poll). Empty values are omitted by the API.
 	License            string
@@ -99,13 +108,13 @@ func RegisterInternalTool(spec InternalToolSpec) error {
 	if err := validateInternalToolSchema(spec.Schema); err != nil {
 		return fmt.Errorf("engine: internal tool %q schema: %w", spec.Name, err)
 	}
-	if spec.PolicyMeta == nil {
+	if spec.PolicyMeta == nil && spec.PolicyMetaContext == nil {
 		return fmt.Errorf("engine: internal tool %q PolicyMeta is required", spec.Name)
 	}
-	if spec.Validate == nil {
+	if spec.Validate == nil && spec.ValidateContext == nil {
 		return fmt.Errorf("engine: internal tool %q Validate is required", spec.Name)
 	}
-	if spec.Sanitize == nil {
+	if spec.Sanitize == nil && spec.SanitizeContext == nil {
 		return fmt.Errorf("engine: internal tool %q Sanitize is required", spec.Name)
 	}
 	if spec.Execute == nil {
@@ -224,11 +233,23 @@ func internalToolAllowsRole(roles []string, role string) bool {
 }
 
 func internalToolPolicyMeta(spec InternalToolSpec, canonicalArgs json.RawMessage) (policy.ToolMeta, error) {
+	return internalToolPolicyMetaContext(context.Background(), spec, canonicalArgs)
+}
+
+func internalToolPolicyMetaContext(ctx context.Context, spec InternalToolSpec, canonicalArgs json.RawMessage) (policy.ToolMeta, error) {
 	raw := canonicalArgs
 	if len(bytes.TrimSpace(raw)) == 0 {
 		raw = json.RawMessage(`{}`)
 	}
-	meta, err := spec.PolicyMeta(raw)
+	var (
+		meta policy.ToolMeta
+		err  error
+	)
+	if spec.PolicyMetaContext != nil {
+		meta, err = spec.PolicyMetaContext(ctx, raw)
+	} else {
+		meta, err = spec.PolicyMeta(raw)
+	}
 	if err != nil {
 		return policy.ToolMeta{}, err
 	}
@@ -236,6 +257,20 @@ func internalToolPolicyMeta(spec InternalToolSpec, canonicalArgs json.RawMessage
 		meta.Name = spec.Name
 	}
 	return meta, nil
+}
+
+func internalToolValidateArgsContext(ctx context.Context, spec InternalToolSpec, raw json.RawMessage) (json.RawMessage, error) {
+	if spec.ValidateContext != nil {
+		return spec.ValidateContext(ctx, raw)
+	}
+	return spec.Validate(raw)
+}
+
+func internalToolSanitizeArgsContext(ctx context.Context, spec InternalToolSpec, canonical json.RawMessage, eng domain.Engagement, scopeRules []domain.ScopeRule, redactor intel.Redactor) (json.RawMessage, error) {
+	if spec.SanitizeContext != nil {
+		return spec.SanitizeContext(ctx, canonical, eng, scopeRules, redactor)
+	}
+	return spec.Sanitize(canonical, eng, scopeRules, redactor)
 }
 
 func internalEffectivePolicyFromMeta(meta policy.ToolMeta) toolcatalog.EffectivePolicy {
@@ -256,8 +291,20 @@ func internalEffectivePolicyFromMeta(meta policy.ToolMeta) toolcatalog.Effective
 }
 
 func computeInternalApprovalHash(spec InternalToolSpec, engagementID, toolName string, canonicalArgs json.RawMessage, meta policy.ToolMeta) (string, error) {
+	return computeInternalApprovalHashContext(context.Background(), spec, engagementID, toolName, canonicalArgs, meta)
+}
+
+func computeInternalApprovalHashContext(ctx context.Context, spec InternalToolSpec, engagementID, toolName string, canonicalArgs json.RawMessage, meta policy.ToolMeta) (string, error) {
 	extra := map[string]string{}
-	if spec.ApprovalHash != nil {
+	if spec.ApprovalHashContext != nil {
+		specHash, err := spec.ApprovalHashContext(ctx, engagementID, canonicalArgs, meta)
+		if err != nil {
+			return "", err
+		}
+		if specHash != "" {
+			extra["spec_approval_hash"] = specHash
+		}
+	} else if spec.ApprovalHash != nil {
 		specHash, err := spec.ApprovalHash(engagementID, canonicalArgs, meta)
 		if err != nil {
 			return "", err
@@ -302,6 +349,13 @@ type internalToolExecutorSet struct {
 
 type internalToolExecutorKey struct{}
 
+type internalToolCallInfoKey struct{}
+
+type internalToolCallInfo struct {
+	RunID  string
+	NodeID string
+}
+
 func withInternalToolExecutors(ctx context.Context, e *Engine) context.Context {
 	if e == nil {
 		return ctx
@@ -312,6 +366,54 @@ func withInternalToolExecutors(ctx context.Context, e *Engine) context.Context {
 		payloadLookup: e.PayloadLookup,
 		oast:          e.OAST,
 	})
+}
+
+func withInternalToolCallInfo(ctx context.Context, runID, nodeID string) context.Context {
+	return context.WithValue(ctx, internalToolCallInfoKey{}, internalToolCallInfo{RunID: runID, NodeID: nodeID})
+}
+
+// InternalToolRunInfo returns the active run/node identifiers available to
+// context-aware internal tool hooks invoked by the engine. It returns empty
+// strings when called outside an engine internal tool dispatch.
+func InternalToolRunInfo(ctx context.Context) (runID, nodeID string) {
+	info, _ := ctx.Value(internalToolCallInfoKey{}).(internalToolCallInfo)
+	return info.RunID, info.NodeID
+}
+
+// internalToolProposedActionJSON builds the approval preview JSON for an
+// internal tool call, merging any tool-specific preview fields returned by
+// ApprovalPreviewContext at the top level without allowing tools to override
+// the canonical tool/args fields.
+func internalToolProposedActionJSON(ctx context.Context, spec InternalToolSpec, toolName string, canonicalArgs json.RawMessage, meta policy.ToolMeta) ([]byte, error) {
+	base := map[string]any{
+		"tool": toolName,
+		"args": canonicalArgs,
+	}
+	if spec.ApprovalPreviewContext != nil {
+		raw, err := spec.ApprovalPreviewContext(ctx, canonicalArgs, meta)
+		if err != nil {
+			return nil, err
+		}
+		if len(bytes.TrimSpace(raw)) > 0 {
+			var extra map[string]any
+			dec := json.NewDecoder(bytes.NewReader(raw))
+			dec.UseNumber()
+			if err := dec.Decode(&extra); err != nil {
+				return nil, fmt.Errorf("approval preview is invalid JSON: %w", err)
+			}
+			for k, v := range extra {
+				if k == "tool" || k == "args" {
+					return nil, fmt.Errorf("approval preview must not override %q", k)
+				}
+				base[k] = v
+			}
+		}
+	}
+	b, err := json.Marshal(base)
+	if err != nil {
+		return nil, err
+	}
+	return b, nil
 }
 
 func executeAdaptedBuiltin(ctx context.Context, family string, req InternalToolRequest) (InternalToolResult, error) {

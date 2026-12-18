@@ -20,13 +20,28 @@ import (
 
 // Queue job kinds handled by the engine.
 const (
-	JobKindRun            = "run"
-	JobKindResume         = "resume"
-	JobKindSupervisorTurn = "supervisor_turn"
-	JobKindReport         = "report"
-	JobKindCVEWatch       = "cve_watch"
-	JobKindCVECurate      = "cve_curate"
+	JobKindRun                 = "run"
+	JobKindResume              = "resume"
+	JobKindSupervisorTurn      = "supervisor_turn"
+	JobKindReport              = "report"
+	JobKindCVEWatch            = "cve_watch"
+	JobKindCVECurate           = "cve_curate"
+	JobKindLabServiceStart     = "lab_service_start"
+	JobKindLabServiceStop      = "lab_service_stop"
+	JobKindLabServiceReconcile = "lab_service_reconcile"
 )
+
+// LabServiceJobPayload is the payload shared by Phase 3 lab service queue
+// jobs (start/stop/reconcile). Fields unused by a job kind are omitted.
+type LabServiceJobPayload struct {
+	EngagementID string `json:"engagement_id"`
+	ServiceID    string `json:"service_id,omitempty"`
+	ServiceName  string `json:"service_name,omitempty"`
+	RunID        string `json:"run_id,omitempty"`
+	NodeID       string `json:"node_id,omitempty"`
+	ActorID      string `json:"actor_id,omitempty"`
+	ApprovalID   string `json:"approval_id,omitempty"`
+}
 
 // RunJobPayload is the payload of a "run" job.
 type RunJobPayload struct {
@@ -115,6 +130,86 @@ func (e *Engine) EnqueueSupervisorTurn(ctx context.Context, threadID, messageID 
 	return id, nil
 }
 
+// EnqueueLabServiceStart enqueues a Phase 3 lab service start job. The job
+// handler calls labservice.Manager.StartService with the approved request.
+func (e *Engine) EnqueueLabServiceStart(ctx context.Context, engagementID, serviceName, runID, nodeID, actorID, approvalID string) (string, error) {
+	if e == nil || e.Queue == nil {
+		return "", errors.New("engine: queue is not configured")
+	}
+	engagementID = strings.TrimSpace(engagementID)
+	serviceName = strings.TrimSpace(serviceName)
+	runID = strings.TrimSpace(runID)
+	approvalID = strings.TrimSpace(approvalID)
+	if engagementID == "" || serviceName == "" || runID == "" || approvalID == "" {
+		return "", errors.New("engine: lab service start requires engagement_id, service_name, run_id and approval_id")
+	}
+	payload, err := json.Marshal(LabServiceJobPayload{
+		EngagementID: engagementID,
+		ServiceName:  serviceName,
+		RunID:        runID,
+		NodeID:       strings.TrimSpace(nodeID),
+		ActorID:      strings.TrimSpace(actorID),
+		ApprovalID:   approvalID,
+	})
+	if err != nil {
+		return "", fmt.Errorf("engine: encode lab_service_start job payload: %w", err)
+	}
+	id, err := e.Queue.Enqueue(ctx, JobKindLabServiceStart, payload, e.now())
+	if err != nil {
+		return "", fmt.Errorf("engine: enqueue lab_service_start job: %w", err)
+	}
+	return id, nil
+}
+
+// EnqueueLabServiceStop enqueues a Phase 3 lab service stop job.
+func (e *Engine) EnqueueLabServiceStop(ctx context.Context, engagementID, serviceID, actorID string) (string, error) {
+	if e == nil || e.Queue == nil {
+		return "", errors.New("engine: queue is not configured")
+	}
+	engagementID = strings.TrimSpace(engagementID)
+	serviceID = strings.TrimSpace(serviceID)
+	if engagementID == "" || serviceID == "" {
+		return "", errors.New("engine: lab service stop requires engagement_id and service_id")
+	}
+	payload, err := json.Marshal(LabServiceJobPayload{
+		EngagementID: engagementID,
+		ServiceID:    serviceID,
+		ActorID:      strings.TrimSpace(actorID),
+	})
+	if err != nil {
+		return "", fmt.Errorf("engine: encode lab_service_stop job payload: %w", err)
+	}
+	id, err := e.Queue.Enqueue(ctx, JobKindLabServiceStop, payload, e.now())
+	if err != nil {
+		return "", fmt.Errorf("engine: enqueue lab_service_stop job: %w", err)
+	}
+	return id, nil
+}
+
+// EnqueueLabServiceReconcile enqueues a Phase 3 lab reconcile job for an
+// engagement.
+func (e *Engine) EnqueueLabServiceReconcile(ctx context.Context, engagementID, actorID string) (string, error) {
+	if e == nil || e.Queue == nil {
+		return "", errors.New("engine: queue is not configured")
+	}
+	engagementID = strings.TrimSpace(engagementID)
+	if engagementID == "" {
+		return "", errors.New("engine: lab service reconcile requires engagement_id")
+	}
+	payload, err := json.Marshal(LabServiceJobPayload{
+		EngagementID: engagementID,
+		ActorID:      strings.TrimSpace(actorID),
+	})
+	if err != nil {
+		return "", fmt.Errorf("engine: encode lab_service_reconcile job payload: %w", err)
+	}
+	id, err := e.Queue.Enqueue(ctx, JobKindLabServiceReconcile, payload, e.now())
+	if err != nil {
+		return "", fmt.Errorf("engine: enqueue lab_service_reconcile job: %w", err)
+	}
+	return id, nil
+}
+
 // HandleJob dispatches one claimed queue job while heartbeating its lease in
 // the background. A heartbeat error cancels the job context and is propagated
 // to the caller (alongside any dispatch error). The caller (worker loop) is
@@ -189,6 +284,24 @@ func (e *Engine) dispatchJob(ctx context.Context, job queue.Job) error {
 			return fmt.Errorf("engine: decode cve_curate job payload: %w", err)
 		}
 		return e.executeCVECurate(ctx, p)
+	case JobKindLabServiceStart:
+		var p LabServiceJobPayload
+		if err := json.Unmarshal(job.Payload, &p); err != nil {
+			return fmt.Errorf("engine: decode lab_service_start job payload: %w", err)
+		}
+		return e.handleLabServiceStart(ctx, p)
+	case JobKindLabServiceStop:
+		var p LabServiceJobPayload
+		if err := json.Unmarshal(job.Payload, &p); err != nil {
+			return fmt.Errorf("engine: decode lab_service_stop job payload: %w", err)
+		}
+		return e.handleLabServiceStop(ctx, p)
+	case JobKindLabServiceReconcile:
+		var p LabServiceJobPayload
+		if err := json.Unmarshal(job.Payload, &p); err != nil {
+			return fmt.Errorf("engine: decode lab_service_reconcile job payload: %w", err)
+		}
+		return e.handleLabServiceReconcile(ctx, p)
 	default:
 		return fmt.Errorf("engine: unknown job kind %q", job.Kind)
 	}

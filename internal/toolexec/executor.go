@@ -27,6 +27,7 @@ import (
 	"rtresearch/internal/domain"
 	"rtresearch/internal/intel"
 	"rtresearch/internal/l3policy"
+	"rtresearch/internal/labrunner"
 	"rtresearch/internal/policy"
 	"rtresearch/internal/ratelimit"
 	"rtresearch/internal/rtguard"
@@ -197,6 +198,16 @@ type Executor struct {
 	// CloudSettings reads global cloud settings (fail-closed when unavailable).
 	// When nil, the executor store is used.
 	CloudSettings CloudSettingsReader
+	// LabRunner runs hardened ephemeral Phase 3 lab tool containers on
+	// internal lab networks. When nil, the sandbox runner is asserted to
+	// Phase3ToolRunner.
+	LabRunner Phase3ToolRunner
+	// WineRunner executes lab-windows ephemeral tools in the rt-lab-wine:local
+	// container only. Nil fails closed for lab-windows execution.
+	WineRunner labrunner.Runner
+	// QEMURunner is the explicit notconfigured QEMU adapter seam. Nil uses the
+	// baseline labrunner notconfigured adapter (always unavailable).
+	QEMURunner labrunner.Runner
 	// DataStager stages bounded curated dataset bytes for /work/data/<id>.
 	DataStager DataStager
 	// RTNetAdminToken is passed to the lazily provisioned rtnet container on
@@ -298,6 +309,9 @@ func (e *Executor) Execute(ctx context.Context, req ExecuteRequest) (ExecuteResu
 	}
 	if isCloudToolManifest(manifest) {
 		return e.executeCloud(ctx, req, manifest, now)
+	}
+	if isPhase3ToolManifest(manifest) {
+		return e.executePhase3(ctx, req, manifest, now)
 	}
 	gatewayMode := strings.EqualFold(strings.TrimSpace(manifest.NetworkMode), "gateway")
 	if gatewayMode {

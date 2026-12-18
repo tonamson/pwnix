@@ -19,10 +19,14 @@ import (
 	"rtresearch/internal/artifacts"
 	"rtresearch/internal/cloudbroker"
 	"rtresearch/internal/domain"
+	"rtresearch/internal/labrunner"
+	"rtresearch/internal/labservice"
+	"rtresearch/internal/phase3"
 	"rtresearch/internal/policy"
 	"rtresearch/internal/ratelimit"
 	"rtresearch/internal/rtguard"
 	"rtresearch/internal/sandbox"
+	"rtresearch/internal/scope"
 	"rtresearch/internal/toolcatalog"
 )
 
@@ -1069,4 +1073,802 @@ var _ intelRedactor = (*cloudRedactor)(nil)
 type intelRedactor interface {
 	RedactString(string) string
 	RedactBytes([]byte) []byte
+}
+
+// --- Phase 3 ephemeral lab tooling ---------------------------------------
+
+// Phase3ToolRunner runs hardened ephemeral Phase 3 lab containers on internal
+// lab-only networks.
+type Phase3ToolRunner interface {
+	EnsureLabNetwork(ctx context.Context, engagementID, profile string) (sandbox.NetworkInfo, error)
+	RunLabTool(ctx context.Context, spec sandbox.LabToolRunSpec) (sandbox.ToolRunResult, error)
+}
+
+func isPhase3ToolManifest(manifest toolcatalog.Manifest) bool {
+	return manifest.Pack == policy.PackPhase3 ||
+		manifest.Class == string(policy.ClassPhase3) ||
+		manifest.Class == string(policy.ClassWindowsNative) ||
+		manifest.NetworkMode == "lab_isolated" ||
+		manifest.NetworkMode == "lab_windows"
+}
+
+func (e *Executor) resolveLabRunner() Phase3ToolRunner {
+	if e.LabRunner != nil {
+		return e.LabRunner
+	}
+	if runner, ok := e.Sandbox.(Phase3ToolRunner); ok {
+		return runner
+	}
+	return nil
+}
+
+func (e *Executor) resolveQEMURunner() labrunner.Runner {
+	if e.QEMURunner != nil {
+		return e.QEMURunner
+	}
+	return labrunner.NewQEMURunnerAdapter()
+}
+
+func (e *Executor) appendPhase3Event(ctx context.Context, req ExecuteRequest, inv *domain.ToolInvocation, kind, reason string, extra map[string]any) {
+	payload := map[string]any{
+		"tool": req.ToolName,
+	}
+	if strings.TrimSpace(reason) != "" {
+		payload["reason"] = reason
+	}
+	for k, v := range extra {
+		payload[k] = v
+	}
+	_ = e.appendGatewayEventRedacted(ctx, req, inv, kind, payload, nil)
+}
+
+func phase3UnavailableError(reason string) error {
+	reason = strings.TrimSpace(reason)
+	if reason == "" {
+		reason = "phase3 lab tool runtime unavailable"
+	}
+	return fmt.Errorf("%w: %w: %w: %s",
+		ErrDenied,
+		labservice.ErrServiceUnavailable{Reason: reason},
+		labrunner.ErrRunnerUnavailable{Reason: reason},
+		reason,
+	)
+}
+
+type phase3ScopeTarget struct {
+	Host string
+	Port int
+	URL  string
+}
+
+func phase3DefaultPort(manifest toolcatalog.Manifest, argsObj map[string]any) int {
+	switch manifest.Name {
+	case "metasploit_run":
+		if raw, ok := argsObj["options"].(map[string]any); ok {
+			if rport, ok := raw["RPORT"]; ok {
+				if n, err := toolcatalog.JSONIntValue(rport); err == nil && n >= 1 && n <= 65535 {
+					return int(n)
+				}
+			}
+			if ssl, ok := raw["SSL"].(bool); ok && ssl {
+				return 443
+			}
+			if ports, ok := raw["PORTS"].(string); ok && ports != "" {
+				first := strings.Split(ports, ",")[0]
+				first = strings.Split(first, "-")[0]
+				if n, err := strconv.Atoi(first); err == nil && n >= 1 && n <= 65535 {
+					return n
+				}
+			}
+		}
+		moduleID, _ := argsObj["module_id"].(string)
+		switch moduleID {
+		case "auxiliary/scanner/http/http_version":
+			return 80
+		case "auxiliary/scanner/smb/smb_version":
+			return 445
+		case "auxiliary/scanner/ssh/ssh_version":
+			return 22
+		case "auxiliary/scanner/ftp/ftp_version":
+			return 21
+		}
+		return 80
+	case "rubeus_action":
+		return 88
+	default:
+		return 80
+	}
+}
+
+func parsePhase3HostPort(raw string, defaultPort int) (host string, port int, err error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || raw != strings.TrimSpace(raw) {
+		return "", 0, errors.New("target is empty or has surrounding whitespace")
+	}
+	if strings.ContainsAny(raw, " \t\r\n\x00") {
+		return "", 0, errors.New("target contains whitespace or control characters")
+	}
+	if h, p, splitErr := net.SplitHostPort(raw); splitErr == nil {
+		n, convErr := strconv.Atoi(p)
+		if convErr != nil || n < 1 || n > 65535 {
+			return "", 0, errors.New("target port is invalid")
+		}
+		if h == "" {
+			return "", 0, errors.New("target host is empty")
+		}
+		return h, n, nil
+	}
+	// Bare host or IP (optionally bracketed IPv6).
+	if strings.HasPrefix(raw, "[") && strings.HasSuffix(raw, "]") {
+		raw = raw[1 : len(raw)-1]
+	}
+	if raw == "" || strings.ContainsAny(raw, "/?#@:") {
+		return "", 0, errors.New("target must be host[:port] or an http(s) URL")
+	}
+	if defaultPort < 1 || defaultPort > 65535 {
+		defaultPort = 80
+	}
+	return raw, defaultPort, nil
+}
+
+// buildPhase3ScopeCheck enforces the engagement scope allow/exclude rules for
+// explicit target/dc/domain arguments before approval. Exclude rules win via
+// scope.Matcher.CheckHost/CheckURL. Tools without an external target argument
+// run only on the internal lab network.
+func buildPhase3ScopeCheck(manifest toolcatalog.Manifest, matcher *scope.Matcher, argsObj map[string]any) (string, error) {
+	record := scopeCheckRecord{Allowed: true}
+	type rawTarget struct {
+		field string
+		value string
+	}
+	var targets []rawTarget
+	switch manifest.Name {
+	case "metasploit_run":
+		if v, ok := argsObj["target"].(string); ok && strings.TrimSpace(v) != "" {
+			targets = append(targets, rawTarget{field: "target", value: v})
+		} else {
+			return "", fmt.Errorf("%w: target is required", ErrScopeDenied)
+		}
+	case "rubeus_action":
+		for _, field := range []string{"dc", "domain"} {
+			if v, ok := argsObj[field].(string); ok && strings.TrimSpace(v) != "" {
+				targets = append(targets, rawTarget{field: field, value: v})
+			}
+		}
+		if len(targets) == 0 {
+			return "", fmt.Errorf("%w: dc/domain target is required", ErrScopeDenied)
+		}
+	case "atomic_run", "mimikatz_action", "hashcat_crack":
+		// Lab-internal execution with no external target argument.
+	default:
+		for _, field := range []string{"target", "dc", "domain", "host"} {
+			if v, ok := argsObj[field].(string); ok && strings.TrimSpace(v) != "" {
+				targets = append(targets, rawTarget{field: field, value: v})
+			}
+		}
+	}
+	if len(targets) == 0 {
+		record.Reason = "scope enforced by internal lab network (no external target argument)"
+		encoded, err := json.Marshal(record)
+		if err != nil {
+			return "", fmt.Errorf("toolexec: encode scope check: %w", err)
+		}
+		return string(encoded), nil
+	}
+	defaultPort := phase3DefaultPort(manifest, argsObj)
+	for _, target := range targets {
+		var (
+			allowed    bool
+			reason     string
+			ruleID     string
+			ruleKind   string
+			excluded   bool
+			portDenied bool
+			matchedURL string
+		)
+		if strings.Contains(target.value, "://") {
+			res := matcher.CheckURL(target.value)
+			allowed, reason, ruleID, ruleKind, excluded, portDenied = res.Allowed, res.Reason, res.MatchedRuleID, res.MatchedRuleKind, res.Excluded, res.PortDenied
+			matchedURL = target.value
+		} else {
+			host, port, err := parsePhase3HostPort(target.value, defaultPort)
+			if err != nil {
+				return "", fmt.Errorf("%w: %s: %v", ErrScopeDenied, target.field, err)
+			}
+			res := matcher.CheckHost(host, port)
+			allowed, reason, ruleID, ruleKind, excluded, portDenied = res.Allowed, res.Reason, res.MatchedRuleID, res.MatchedRuleKind, res.Excluded, res.PortDenied
+			matchedURL = host + ":" + strconv.Itoa(port)
+		}
+		if excluded || portDenied || !allowed {
+			if strings.TrimSpace(reason) == "" {
+				reason = "target is not allowed by engagement scope"
+			}
+			return "", fmt.Errorf("%w: %s: %s", ErrScopeDenied, target.field, reason)
+		}
+		record.Allowed = true
+		record.Reason = reason
+		record.MatchedRuleID = ruleID
+		record.MatchedRuleKind = ruleKind
+		record.TargetURL = matchedURL
+	}
+	encoded, err := json.Marshal(record)
+	if err != nil {
+		return "", fmt.Errorf("toolexec: encode scope check: %w", err)
+	}
+	return string(encoded), nil
+}
+
+func phase3TimeoutFor(manifest toolcatalog.Manifest, argsObj map[string]any) (time.Duration, error) {
+	timeout := time.Duration(manifest.TimeoutMaxS) * time.Second
+	if timeout <= 0 {
+		timeout = defaultToolTimeout
+	}
+	if raw, ok := argsObj["timeout_s"]; ok {
+		secs, err := toolcatalog.JSONIntValue(raw)
+		if err != nil {
+			return 0, fmt.Errorf("toolexec: invalid timeout_s")
+		}
+		if secs > 0 {
+			t := time.Duration(secs) * time.Second
+			if t > timeout {
+				t = timeout
+			}
+			timeout = t
+		}
+	}
+	return timeout, nil
+}
+
+func computePhase3ApprovalHash(
+	engagementID string,
+	manifest toolcatalog.Manifest,
+	canonicalArgs string,
+	argsObj map[string]any,
+	effective toolcatalog.EffectivePolicy,
+	imageRef, imageID, sortedScopeRulesJSON string,
+) (string, error) {
+	extra := map[string]string{}
+	if sortedScopeRulesJSON != "" {
+		extra["scope_rules"] = sortedScopeRulesJSON
+	}
+	credentialScope := ""
+	if ref, ok := argsObj["credential_ref"].(string); ok {
+		credentialScope = ref
+	}
+	return approvalhash.Compute(approvalhash.Binding{
+		EngagementID:    engagementID,
+		ToolName:        manifest.Name,
+		ValidatedArgs:   json.RawMessage(canonicalArgs),
+		EffectivePolicy: effective,
+		ImageRef:        imageRef,
+		ImageDigest:     imageID,
+		NetworkMode:     effective.NetworkMode,
+		CredentialScope: credentialScope,
+		ActionRefs:      canonicalCloudArgRefs(argsObj),
+		Extra:           extra,
+	})
+}
+
+type phase3RequestPreview struct {
+	canonicalArgs  string
+	argvJSON       string
+	argv           []string
+	scopeCheckJSON string
+	invocationHash string
+	imageRef       string
+	imageID        string
+	limits         effectiveSandboxLimits
+}
+
+func (e *Executor) requestPhase3Approval(
+	ctx context.Context,
+	req ExecuteRequest,
+	manifest toolcatalog.Manifest,
+	effective toolcatalog.EffectivePolicy,
+	now time.Time,
+	info phase3RequestPreview,
+) (ExecuteResult, error) {
+	approvalID := uuid.NewString()
+	invocationID := uuid.NewString()
+	proposed := proposedAction{
+		Tool:             manifest.Name,
+		Args:             json.RawMessage(info.canonicalArgs),
+		NormalizedArgv:   append([]string(nil), info.argv...),
+		Argv:             append([]string(nil), info.argv...),
+		Image:            info.imageRef,
+		ImageID:          info.imageID,
+		ScopeRuleCount:   len(req.ScopeRules),
+		NetworkMode:      effective.NetworkMode,
+		Risk:             effective.Risk,
+		Class:            effective.Class,
+		ApprovalClass:    effective.ApprovalClass,
+		ActionKey:        effective.ActionKey,
+		LabProfile:       effective.LabProfile,
+		LabOnly:          effective.LabOnly,
+		RequiresApproval: effective.RequiresApproval,
+		SandboxLimits:    &info.limits,
+	}
+	proposedJSON, err := marshalJSONNoEscape(proposed)
+	if err != nil {
+		return ExecuteResult{}, fmt.Errorf("toolexec: encode proposed phase3 action: %w", err)
+	}
+	inv := domain.ToolInvocation{
+		ID:                    invocationID,
+		RunID:                 req.RunID,
+		NodeID:                req.NodeID,
+		ToolName:              manifest.Name,
+		ArgsJSON:              info.canonicalArgs,
+		NormalizedArgvJSON:    info.argvJSON,
+		Status:                domain.InvocationNeedsApproval,
+		Risk:                  effective.Risk,
+		ScopeCheckJSON:        info.scopeCheckJSON,
+		ApprovalID:            approvalID,
+		RateLimitSnapshotJSON: "{}",
+		CreatedAt:             now,
+		UpdatedAt:             now,
+	}
+	if err := e.Store.CreateToolInvocation(ctx, inv); err != nil {
+		return ExecuteResult{}, fmt.Errorf("toolexec: create phase3 invocation: %w", err)
+	}
+	approval := domain.Approval{
+		ID:                 approvalID,
+		RunID:              req.RunID,
+		NodeID:             req.NodeID,
+		ToolInvocationID:   invocationID,
+		Description:        fmt.Sprintf("%s phase3 lab tool %s (%s): %s", effective.Risk, manifest.Name, effective.LabProfile, manifest.Description),
+		Risk:               effective.Risk,
+		ProposedActionJSON: string(proposedJSON),
+		InvocationHash:     info.invocationHash,
+		Status:             domain.ApprovalPending,
+		RequestedAt:        now,
+		ExpiresAt:          now.Add(ApprovalTTL),
+	}
+	if err := e.Store.CreateApproval(ctx, approval); err != nil {
+		return ExecuteResult{}, fmt.Errorf("toolexec: create phase3 approval: %w", err)
+	}
+	return ExecuteResult{}, &ApprovalRequiredError{ApprovalID: approvalID, Approval: approval}
+}
+
+func phase3LimitsForSandbox(limits effectiveSandboxLimits) *sandbox.EffectiveLimits {
+	return &sandbox.EffectiveLimits{
+		MemoryBytes:        limits.MemoryBytes,
+		NanoCPUs:           limits.NanoCPUs,
+		PidsLimit:          limits.PidsLimit,
+		PidsLimitRequested: limits.PidsLimitRequested,
+		Clamped:            limits.Clamped,
+	}
+}
+
+// executePhase3 implements ephemeral Phase 3 lab tool execution with
+// fail-closed policy/lab-settings/scope/image checks before approval, internal
+// lab-only network execution, container hardening, effective limits, parser
+// redaction and audit events.
+func (e *Executor) executePhase3(ctx context.Context, req ExecuteRequest, manifest toolcatalog.Manifest, now time.Time) (ExecuteResult, error) {
+	if err := toolcatalog.Validate(manifest); err != nil {
+		return ExecuteResult{}, fmt.Errorf("%w: invalid phase3 manifest %q: %v", ErrDenied, manifest.Name, err)
+	}
+	canonicalArgs, argsObj, err := canonicalizeArgs(req.Args)
+	if err != nil {
+		return ExecuteResult{}, fmt.Errorf("toolexec: invalid args for %s: %w", manifest.Name, err)
+	}
+	if _, err := manifest.ValidateArgs(req.Args); err != nil {
+		return ExecuteResult{}, fmt.Errorf("toolexec: invalid args for %s: %w", manifest.Name, err)
+	}
+	effective, err := toolcatalog.ActionPolicyForManifest(manifest, argsObj)
+	if err != nil {
+		e.appendPhase3Event(ctx, req, nil, "phase3_policy_denied", "invalid_action_policy", nil)
+		return ExecuteResult{}, fmt.Errorf("%w: invalid action policy for %s: %v", ErrDenied, manifest.Name, err)
+	}
+	limits, err := effectiveLimitsForManifest(manifest)
+	if err != nil {
+		e.appendPhase3Event(ctx, req, nil, "phase3_policy_denied", "invalid_sandbox_limits", nil)
+		return ExecuteResult{}, fmt.Errorf("%w: invalid sandbox limits for %s: %v", ErrDenied, manifest.Name, err)
+	}
+	meta := policy.ToolMeta{
+		Name:             manifest.Name,
+		Risk:             effective.Risk,
+		Pack:             manifest.Pack,
+		RequiresApproval: effective.RequiresApproval,
+		Class:            policy.ToolClass(effective.Class),
+		NetworkMode:      effective.NetworkMode,
+		ApprovalClass:    effective.ApprovalClass,
+		ActionKey:        effective.ActionKey,
+		LabProfile:       effective.LabProfile,
+		LabOnly:          effective.LabOnly,
+	}
+	decision := policy.Evaluate(req.Engagement, req.Policy, meta, now)
+	switch decision.Kind {
+	case policy.DecisionDeny:
+		e.appendPhase3Event(ctx, req, nil, "phase3_policy_denied", "policy_denied", nil)
+		return ExecuteResult{}, fmt.Errorf("%w: %s", ErrDenied, decision.Reason)
+	case policy.DecisionAllow, policy.DecisionRequireApproval:
+	default:
+		e.appendPhase3Event(ctx, req, nil, "phase3_policy_denied", "unknown_policy_decision", nil)
+		return ExecuteResult{}, fmt.Errorf("%w: unknown policy decision %q", ErrDenied, decision.Kind)
+	}
+
+	// Lab mode/profile contract: phase3 lab tools are lab-only, run only on
+	// lab_isolated/lab_windows internal networks and require matching global +
+	// engagement lab settings (fail closed before approval).
+	if manifest.Pack != policy.PackPhase3 && manifest.Class != string(policy.ClassPhase3) && manifest.Class != string(policy.ClassWindowsNative) {
+		e.appendPhase3Event(ctx, req, nil, "phase3_policy_denied", "not_phase3_manifest", nil)
+		return ExecuteResult{}, fmt.Errorf("%w: manifest %q is not a phase3 lab tool", ErrDenied, manifest.Name)
+	}
+	if !effective.LabOnly || effective.LabProfile == "" {
+		e.appendPhase3Event(ctx, req, nil, "phase3_policy_denied", "lab_only_profile_required", nil)
+		return ExecuteResult{}, fmt.Errorf("%w: phase3 tool requires a resolved lab profile and lab_only=true", ErrDenied)
+	}
+	expectedProfile := ""
+	switch effective.NetworkMode {
+	case "lab_isolated":
+		expectedProfile = string(domain.LabProfileIsolated)
+	case "lab_windows":
+		expectedProfile = string(domain.LabProfileWindows)
+	default:
+		e.appendPhase3Event(ctx, req, nil, "phase3_policy_denied", "unsupported_lab_network_mode", nil)
+		return ExecuteResult{}, fmt.Errorf("%w: phase3 tool network mode %q is not a lab network", ErrDenied, effective.NetworkMode)
+	}
+	if effective.LabProfile != expectedProfile {
+		e.appendPhase3Event(ctx, req, nil, "phase3_policy_denied", "lab_profile_network_mismatch", nil)
+		return ExecuteResult{}, fmt.Errorf("%w: lab profile %q does not match network mode %q", ErrDenied, effective.LabProfile, effective.NetworkMode)
+	}
+	if e.Store == nil {
+		return ExecuteResult{}, errors.New("toolexec: store is not configured")
+	}
+	labSettings, settingsErr := e.Store.GetLabSettings(ctx)
+	if settingsErr != nil || labSettings == nil {
+		e.appendPhase3Event(ctx, req, nil, "phase3_policy_denied", "lab_settings_unavailable", nil)
+		return ExecuteResult{}, fmt.Errorf("%w: global lab settings are unavailable", ErrDenied)
+	}
+	if !containsString(labSettings.AllowedLabProfiles, effective.LabProfile) {
+		e.appendPhase3Event(ctx, req, nil, "phase3_policy_denied", "lab_profile_not_enabled_globally", map[string]any{"lab_profile": effective.LabProfile})
+		return ExecuteResult{}, fmt.Errorf("%w: lab profile %q is not enabled globally", ErrDenied, effective.LabProfile)
+	}
+	if err := domain.ValidateLabProfiles(req.Policy.LabProfiles); err != nil {
+		e.appendPhase3Event(ctx, req, nil, "phase3_policy_denied", "engagement_lab_profiles_invalid", nil)
+		return ExecuteResult{}, fmt.Errorf("%w: engagement lab profile policy is invalid", ErrDenied)
+	}
+	if !req.Policy.Phase3Enabled || !containsString(req.Policy.LabProfiles, effective.LabProfile) {
+		e.appendPhase3Event(ctx, req, nil, "phase3_policy_denied", "engagement_phase3_or_profile_disabled", map[string]any{"lab_profile": effective.LabProfile})
+		return ExecuteResult{}, fmt.Errorf("%w: phase3 lab profile %q is not enabled for this engagement", ErrDenied, effective.LabProfile)
+	}
+
+	finalArgv, err := manifest.BuildArgs(req.Args)
+	if err != nil {
+		return ExecuteResult{}, fmt.Errorf("toolexec: invalid args for %s: %w", manifest.Name, err)
+	}
+	credentialRef, _ := argsObj["credential_ref"].(string)
+	if manifest.UsesCredentials || argvUsesCredentialPlaceholder(finalArgv) {
+		if strings.TrimSpace(credentialRef) == "" {
+			e.appendPhase3Event(ctx, req, nil, "phase3_credential_denied", "credential_ref_missing", nil)
+			return ExecuteResult{}, fmt.Errorf("%w: %w: credential_ref is required", ErrDenied, phase3.ErrCredentialResolverUnavailable)
+		}
+		if e.CredentialResolver == nil {
+			e.appendPhase3Event(ctx, req, nil, "phase3_credential_denied", "credential_resolver_unavailable", nil)
+			return ExecuteResult{}, fmt.Errorf("%w: %w: credentialed phase3 action requires a configured credential resolver", ErrDenied, phase3.ErrCredentialResolverUnavailable)
+		}
+	}
+
+	matcher, err := scope.Compile(req.ScopeRules)
+	if err != nil {
+		e.appendPhase3Event(ctx, req, nil, "phase3_scope_denied", "invalid_scope_rules", nil)
+		return ExecuteResult{}, fmt.Errorf("toolexec: compile scope rules: %w", err)
+	}
+	scopeCheckJSON, err := buildPhase3ScopeCheck(manifest, matcher, argsObj)
+	if err != nil {
+		e.appendPhase3Event(ctx, req, nil, "phase3_scope_denied", "scope_denied", nil)
+		return ExecuteResult{}, err
+	}
+	collectFiles, err := phase3CollectFiles(manifest, argsObj)
+	if err != nil {
+		e.appendPhase3Event(ctx, req, nil, "phase3_policy_denied", "collect_files_invalid", nil)
+		return ExecuteResult{}, fmt.Errorf("%w: %v", ErrDenied, err)
+	}
+	timeout, err := phase3TimeoutFor(manifest, argsObj)
+	if err != nil {
+		return ExecuteResult{}, fmt.Errorf("%w: %v", ErrDenied, err)
+	}
+
+	imageRef := manifest.Image
+	if effective.ImageRef != "" {
+		imageRef = effective.ImageRef
+	}
+	// QEMU baseline seam: explicit notconfigured error, never host fallback.
+	qemuRequested := strings.Contains(strings.ToLower(imageRef), "qemu")
+	if !qemuRequested {
+		switch effective.LabProfile {
+		case string(domain.LabProfileIsolated):
+			if imageRef != phase3.ImageLabTools {
+				e.appendPhase3Event(ctx, req, nil, "phase3_policy_denied", "image_profile_mismatch", map[string]any{"image_ref": imageRef})
+				return ExecuteResult{}, fmt.Errorf("%w: lab-isolated image %q is not allowed", ErrDenied, imageRef)
+			}
+		case string(domain.LabProfileWindows):
+			if imageRef != phase3.ImageLabWine {
+				e.appendPhase3Event(ctx, req, nil, "phase3_policy_denied", "image_profile_mismatch", map[string]any{"image_ref": imageRef})
+				return ExecuteResult{}, fmt.Errorf("%w: lab-windows image %q is not allowed", ErrDenied, imageRef)
+			}
+		}
+	}
+	if qemuRequested {
+		qemu := e.resolveQEMURunner()
+		avail, availErr := qemu.Available(ctx)
+		reason := "qemu runtime notconfigured: " + labrunner.QEMUNotConfiguredReason
+		if availErr != nil {
+			reason = "qemu runtime notconfigured: " + availErr.Error()
+		} else if !avail.Available {
+			reason = "qemu runtime notconfigured: " + avail.Reason
+			if strings.TrimSpace(avail.Reason) == "" {
+				reason = "qemu runtime notconfigured: " + labrunner.QEMUNotConfiguredReason
+			}
+		}
+		e.appendPhase3Event(ctx, req, nil, "phase3_policy_denied", "qemu_notconfigured", map[string]any{"image_ref": imageRef})
+		return ExecuteResult{}, phase3UnavailableError(reason)
+	}
+	if skip, skipped := sandbox.LabImageSkipFor(imageRef); skipped {
+		e.appendPhase3Event(ctx, req, nil, "phase3_policy_denied", "image_skipped_unavailable", map[string]any{"image_ref": imageRef})
+		return ExecuteResult{}, phase3UnavailableError(fmt.Sprintf("phase3 image %q unavailable (skipped): %s", imageRef, skip.Reason))
+	}
+	if effective.LabProfile == string(domain.LabProfileWindows) {
+		if e.WineRunner == nil {
+			e.appendPhase3Event(ctx, req, nil, "phase3_policy_denied", "wine_runner_unavailable", map[string]any{"image_ref": imageRef})
+			return ExecuteResult{}, phase3UnavailableError(fmt.Sprintf("wine runner is not configured for image %q", imageRef))
+		}
+		avail, availErr := e.WineRunner.Available(ctx)
+		if availErr != nil || !avail.Available {
+			reason := avail.Reason
+			if availErr != nil {
+				reason = availErr.Error()
+			}
+			if strings.TrimSpace(reason) == "" {
+				reason = "wine runner unavailable"
+			}
+			e.appendPhase3Event(ctx, req, nil, "phase3_policy_denied", "wine_runner_unavailable", map[string]any{"image_ref": imageRef})
+			return ExecuteResult{}, phase3UnavailableError(fmt.Sprintf("wine runner unavailable: %s", reason))
+		}
+	}
+	if ensurer, ok := e.Sandbox.(ToolImageEnsurer); ok {
+		if err := ensurer.EnsureToolImage(ctx, imageRef); err != nil {
+			e.appendPhase3Event(ctx, req, nil, "phase3_policy_denied", "image_unavailable", map[string]any{"image_ref": imageRef})
+			return ExecuteResult{}, phase3UnavailableError(fmt.Sprintf("ensure phase3 image %q: %v", imageRef, err))
+		}
+	}
+	imageID, err := e.Sandbox.ImageID(ctx, imageRef)
+	if err != nil {
+		e.appendPhase3Event(ctx, req, nil, "phase3_policy_denied", "image_unavailable", map[string]any{"image_ref": imageRef})
+		return ExecuteResult{}, phase3UnavailableError(fmt.Sprintf("resolve phase3 image %q id: %v", imageRef, err))
+	}
+	if enabledRunner := e.resolveLabRunner(); enabledRunner == nil {
+		e.appendPhase3Event(ctx, req, nil, "phase3_policy_denied", "lab_runner_not_configured", nil)
+		return ExecuteResult{}, phase3UnavailableError("phase3 lab runner is not configured")
+	}
+	scopeHashJSON, err := canonicalScopeRulesJSON(req.ScopeRules)
+	if err != nil {
+		return ExecuteResult{}, fmt.Errorf("toolexec: encode scope rules: %w", err)
+	}
+	invocationHash, err := computePhase3ApprovalHash(req.Engagement.ID, manifest, canonicalArgs, argsObj, effective, imageRef, imageID, scopeHashJSON)
+	if err != nil {
+		return ExecuteResult{}, fmt.Errorf("toolexec: compute phase3 approval hash: %w", err)
+	}
+	storedArgv := sanitizeStoredArgv(finalArgv)
+	argvJSON, err := marshalJSONNoEscape(storedArgv)
+	if err != nil {
+		return ExecuteResult{}, fmt.Errorf("toolexec: encode argv: %w", err)
+	}
+
+	var inv domain.ToolInvocation
+	approvalID := strings.TrimSpace(req.ApprovalID)
+	if decision.Kind == policy.DecisionRequireApproval && approvalID == "" {
+		return e.requestPhase3Approval(ctx, req, manifest, effective, now, phase3RequestPreview{
+			canonicalArgs:  canonicalArgs,
+			argvJSON:       string(argvJSON),
+			argv:           storedArgv,
+			scopeCheckJSON: scopeCheckJSON,
+			invocationHash: invocationHash,
+			imageRef:       imageRef,
+			imageID:        imageID,
+			limits:         limits,
+		})
+	}
+	if decision.Kind == policy.DecisionRequireApproval {
+		inv, err = e.resolveApprovedInvocation(ctx, req, manifest, effective, approvalID, now, canonicalArgs, string(argvJSON), scopeCheckJSON, invocationHash)
+		if err != nil {
+			e.appendPhase3Event(ctx, req, nil, "phase3_approval_denied", "approval_invalid", nil)
+			return ExecuteResult{}, err
+		}
+	} else {
+		inv = domain.ToolInvocation{
+			ID:                    uuid.NewString(),
+			RunID:                 req.RunID,
+			NodeID:                req.NodeID,
+			ToolName:              manifest.Name,
+			ArgsJSON:              canonicalArgs,
+			NormalizedArgvJSON:    string(argvJSON),
+			Status:                domain.InvocationApproved,
+			Risk:                  effective.Risk,
+			ScopeCheckJSON:        scopeCheckJSON,
+			RateLimitSnapshotJSON: "{}",
+			CreatedAt:             now,
+			UpdatedAt:             now,
+		}
+		if err := e.Store.CreateToolInvocation(ctx, inv); err != nil {
+			return ExecuteResult{}, fmt.Errorf("toolexec: create invocation: %w", err)
+		}
+	}
+
+	runtimeArgv := append([]string(nil), finalArgv...)
+	if manifest.UsesCredentials {
+		prep, prepErr := e.prepareRun(ctx, manifest, argsObj, finalArgv, credentialRef, req.Engagement.ID)
+		if prepErr != nil {
+			e.appendPhase3Event(ctx, req, &inv, "phase3_credential_denied", "credential_prepare_failed", nil)
+			return e.failPhase3Invocation(ctx, inv, fmt.Errorf("%w: %w: %v", ErrDenied, phase3.ErrCredentialResolverUnavailable, prepErr))
+		}
+		if len(prep.credentialFiles) > 0 {
+			e.appendPhase3Event(ctx, req, &inv, "phase3_credential_denied", "credential_files_unsupported", nil)
+			return e.failPhase3Invocation(ctx, inv, fmt.Errorf("%w: %w: phase3 credential files are not supported", ErrDenied, phase3.ErrCredentialResolverUnavailable))
+		}
+		runtimeArgv, err = substituteRuntimeArgv(finalArgv, prep.credential, "")
+		if err != nil {
+			e.appendPhase3Event(ctx, req, &inv, "phase3_credential_denied", "credential_substitution_failed", nil)
+			return e.failPhase3Invocation(ctx, inv, err)
+		}
+	}
+
+	redactor := newCloudRedactor()
+	inv.ArgsJSON = redactString(redactor, inv.ArgsJSON)
+	inv.NormalizedArgvJSON = redactString(redactor, inv.NormalizedArgvJSON)
+	inv.ScopeCheckJSON = redactString(redactor, inv.ScopeCheckJSON)
+	inv.Status = domain.InvocationRunning
+	inv.UpdatedAt = e.now()
+	if err := e.Store.UpdateToolInvocation(ctx, inv); err != nil {
+		return e.failPhase3Invocation(ctx, inv, fmt.Errorf("toolexec: mark phase3 invocation running: %w", err))
+	}
+	_ = e.appendGatewayEventRedacted(ctx, req, &inv, "sandbox_limits", map[string]any{
+		"tool":                 manifest.Name,
+		"invocation_id":        inv.ID,
+		"run_id":               inv.RunID,
+		"memory_bytes":         limits.MemoryBytes,
+		"nano_cpus":            limits.NanoCPUs,
+		"pids_limit":           limits.PidsLimit,
+		"pids_limit_requested": limits.PidsLimitRequested,
+		"clamped":              limits.Clamped,
+	}, redactor)
+	_ = e.appendGatewayEventRedacted(ctx, req, &inv, "phase3_tool_started", map[string]any{
+		"tool":          manifest.Name,
+		"invocation_id": inv.ID,
+		"run_id":        inv.RunID,
+		"lab_profile":   effective.LabProfile,
+		"network_mode":  effective.NetworkMode,
+		"image_ref":     imageRef,
+		"argv_count":    len(runtimeArgv),
+	}, redactor)
+
+	labRunner := e.resolveLabRunner()
+	network, netErr := labRunner.EnsureLabNetwork(ctx, req.Engagement.ID, effective.LabProfile)
+	if netErr != nil {
+		e.appendPhase3Event(ctx, req, &inv, "phase3_policy_denied", "lab_network_unavailable", nil)
+		return e.failPhase3Invocation(ctx, inv, fmt.Errorf("%w: phase3 lab network unavailable: %v", ErrDenied, netErr))
+	}
+	started := e.now()
+	var (
+		result sandbox.ToolRunResult
+		runErr error
+	)
+	if effective.LabProfile == string(domain.LabProfileWindows) {
+		execRes, execErr := e.WineRunner.RunEphemeral(ctx, labrunner.EphemeralSpec{
+			EngagementID: req.Engagement.ID,
+			RunID:        inv.RunID,
+			NodeID:       inv.NodeID,
+			ServiceName:  "phase3-tool",
+			Image:        imageRef,
+			Cmd:          runtimeArgv,
+			NetworkName:  network.Name,
+			Limits: labrunner.ResourceLimits{
+				MemoryBytes: limits.MemoryBytes,
+				NanoCPUs:    limits.NanoCPUs,
+				PidsLimit:   limits.PidsLimit,
+				Timeout:     timeout,
+			},
+			Timeout:        timeout,
+			MaxOutputBytes: int64(manifest.MaxOutputBytes),
+		})
+		result = sandbox.ToolRunResult{
+			ContainerID: execRes.ContainerID,
+			ExitCode:    execRes.ExitCode,
+			Stdout:      execRes.Stdout,
+			Stderr:      execRes.Stderr,
+			Truncated:   execRes.Truncated,
+		}
+		runErr = execErr
+	} else {
+		result, runErr = labRunner.RunLabTool(ctx, sandbox.LabToolRunSpec{
+			EngagementID:     req.Engagement.ID,
+			RunID:            inv.RunID,
+			ToolInvocationID: inv.ID,
+			ContainerName:    "rt-lab-" + shortID(inv.ID),
+			Image:            imageRef,
+			Profile:          effective.LabProfile,
+			Cmd:              runtimeArgv,
+			CollectFiles:     append([]string(nil), collectFiles...),
+			MaxOutputBytes:   int64(manifest.MaxOutputBytes),
+			Timeout:          timeout,
+			Limits:           phase3LimitsForSandbox(limits),
+		})
+	}
+	duration := result.Duration
+	if duration <= 0 {
+		duration = e.now().Sub(started)
+	}
+	durationMS := int(duration / time.Millisecond)
+	if durationMS < 0 {
+		durationMS = 0
+	}
+	inv.ContainerID = result.ContainerID
+	inv.ExitCode = result.ExitCode
+	inv.DurationMS = durationMS
+	redactedResult := redactToolRunResult(result, redactor)
+
+	if runErr != nil {
+		inv.Status = domain.InvocationFailed
+		inv.UpdatedAt = e.now()
+		created, artErr := e.attachRunArtifacts(ctx, &inv, manifest.Name, redactedResult, redactor)
+		if artErr != nil {
+			runErr = errors.Join(runErr, artErr)
+		}
+		if updErr := e.Store.UpdateToolInvocation(ctx, inv); updErr != nil {
+			runErr = errors.Join(runErr, fmt.Errorf("toolexec: update failed phase3 invocation: %w", updErr))
+		}
+		runErr = redactError(runErr, redactor)
+		output := artifacts.SanitizeSnippet([]byte(runErr.Error()), snippetMaxChars)
+		output = redactString(redactor, output)
+		return ExecuteResult{Invocation: inv, Output: output, Artifacts: nonNilArtifacts(created)}, runErr
+	}
+	if result.ExitCode == 0 {
+		inv.Status = domain.InvocationDone
+	} else {
+		inv.Status = domain.InvocationFailed
+	}
+	created, artErr := e.attachRunArtifacts(ctx, &inv, manifest.Name, redactedResult, redactor)
+	var output string
+	var extra []domain.Artifact
+	var formatErr error
+	if artErr == nil {
+		output, extra, formatErr = e.formatOutputWithRedactor(ctx, inv.RunID, manifest.Name, argsObj, redactedResult, &inv, redactor)
+		created = append(created, extra...)
+	}
+	postErr := errors.Join(artErr, formatErr)
+	if postErr != nil {
+		inv.Status = domain.InvocationFailed
+		inv.UpdatedAt = e.now()
+		if artErr != nil && output == "" {
+			output = artifacts.SanitizeSnippet([]byte(postErr.Error()), snippetMaxChars)
+		}
+		if updErr := e.Store.UpdateToolInvocation(ctx, inv); updErr != nil {
+			postErr = errors.Join(postErr, fmt.Errorf("toolexec: update failed phase3 invocation: %w", updErr))
+		}
+		postErr = redactError(postErr, redactor)
+		output = redactString(redactor, output)
+		return ExecuteResult{Invocation: inv, Output: output, Artifacts: nonNilArtifacts(created)}, postErr
+	}
+	output = redactString(redactor, output)
+	inv.UpdatedAt = e.now()
+	if err := e.Store.UpdateToolInvocation(ctx, inv); err != nil {
+		return ExecuteResult{Invocation: inv, Output: output, Artifacts: nonNilArtifacts(created)}, redactError(fmt.Errorf("toolexec: update phase3 invocation: %w", err), redactor)
+	}
+	return ExecuteResult{Invocation: inv, Output: output, Artifacts: nonNilArtifacts(created)}, nil
+}
+
+func (e *Executor) failPhase3Invocation(ctx context.Context, inv domain.ToolInvocation, cause error) (ExecuteResult, error) {
+	failed, err := e.markFailed(ctx, inv)
+	if err != nil {
+		cause = errors.Join(cause, err)
+	}
+	return ExecuteResult{Invocation: failed}, cause
+}
+
+func phase3CollectFiles(manifest toolcatalog.Manifest, argsObj map[string]any) ([]string, error) {
+	fn, ok := lookupCollectFiles(manifest.Name)
+	if !ok {
+		return nil, nil
+	}
+	return fn(manifest, argsObj)
 }

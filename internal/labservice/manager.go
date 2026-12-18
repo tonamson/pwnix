@@ -83,8 +83,12 @@ type StartInput struct {
 // Manager owns Phase 3 lab service lifecycle, policy gates, persisted
 // status/availability, cleanup retries and reconciliation.
 type Manager struct {
-	Store                    *store.Store
-	Runner                   labrunner.Runner
+	Store  *store.Store
+	Runner labrunner.Runner
+	// AuxRunners are additional runner instances whose availability rows are
+	// persisted (for example the Wine and QEMU adapters) so rtd can render
+	// runner availability without calling dind.
+	AuxRunners               []labrunner.Runner
 	Now                      func() time.Time
 	MaxServicesPerEngagement int
 }
@@ -1054,6 +1058,28 @@ func (m *Manager) CleanupExpired(ctx context.Context, now time.Time) error {
 	return errors.Join(errs...)
 }
 
+// CleanupAll stops every active lab service (operator kill/shutdown cleanup).
+func (m *Manager) CleanupAll(ctx context.Context, reason string) error {
+	if m == nil || m.Store == nil {
+		return errors.New("labservice: store is not configured")
+	}
+	services, err := m.Store.ListActiveLabServices(ctx)
+	if err != nil {
+		return err
+	}
+	reasonText := strings.TrimSpace(reason)
+	if reasonText == "" {
+		reasonText = "operator_kill"
+	}
+	var errs []error
+	for _, svc := range services {
+		if err := m.StopService(ctx, svc.EngagementID, svc.ID, reasonText); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
 func (m *Manager) upsertAvailability(ctx context.Context, kind domain.LabAvailabilityKind, name string, available bool, reason string) error {
 	if strings.TrimSpace(name) == "" {
 		name = "unknown"
@@ -1101,6 +1127,22 @@ func (m *Manager) UpdateAvailability(ctx context.Context) error {
 	}
 	if err := m.upsertAvailability(ctx, domain.LabAvailabilityKindRunner, runnerName, avail.Available, avail.Reason); err != nil {
 		return err
+	}
+	for _, aux := range m.AuxRunners {
+		if aux == nil {
+			continue
+		}
+		auxName := strings.TrimSpace(aux.Name())
+		if auxName == "" || auxName == runnerName {
+			continue
+		}
+		auxAvail, auxErr := aux.Available(ctx)
+		if auxErr != nil {
+			auxAvail = labrunner.Availability{Available: false, Reason: "availability check failed: " + auxErr.Error()}
+		}
+		if err := m.upsertAvailability(ctx, domain.LabAvailabilityKindRunner, auxName, auxAvail.Available, auxAvail.Reason); err != nil {
+			return err
+		}
 	}
 	for _, ref := range nowImageRefs {
 		status, err := m.Runner.EnsureImage(ctx, ref)
