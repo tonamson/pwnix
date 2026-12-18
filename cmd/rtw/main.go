@@ -18,6 +18,7 @@ import (
 	"rtresearch/internal/artifacts"
 	"rtresearch/internal/config"
 	"rtresearch/internal/curator"
+	"rtresearch/internal/datatools"
 	"rtresearch/internal/dind"
 	"rtresearch/internal/engine"
 	"rtresearch/internal/gateway"
@@ -170,6 +171,7 @@ func run() error {
 	internalTools := inteltools.NewInternalTools(intelSvc, webResearchSvc)
 	kbSvc := kb.NewService(st, artStore, time.Now)
 	kbTools := kbtools.New(kbSvc)
+	payloadLookup := buildPayloadLookupService(manager)
 	curatorPipeline := buildCuratorPipeline(st, sealer, artStore, intelSvc, intelClient, agentSet, kbSvc)
 	router := &engine.StoreRouter{Store: st, Sealer: sealer}
 	eng := engine.New(engine.Config{
@@ -181,6 +183,7 @@ func run() error {
 		WorkerID:      cfg.WorkerID,
 		InternalTools: internalTools,
 		KBTools:       kbTools,
+		PayloadLookup: payloadLookup,
 		WatchIntel:    intelSvc,
 		Curator:       curatorPipeline,
 		Artifacts:     artStore,
@@ -312,8 +315,16 @@ func buildToolExecutor(
 		// tools fail closed with credential_unavailable before sandbox
 		// execution until V2 U1 vault integration supplies the resolver.
 		CredentialResolver: nil,
-		// DataStager is wired to datatools.Stager by Task 8.
+		// Curated datasets are staged read-only from rt-data:local via the
+		// validated catalog reader (Task 8).
+		DataStager: datatools.Stager{Reader: manager},
 	}
+}
+
+// buildPayloadLookupService wires the local payload_lookup service over the
+// sandbox manager's allowlisted data reader (no network, no sandbox execution).
+func buildPayloadLookupService(manager *sandbox.Manager) *datatools.Service {
+	return datatools.NewService(manager)
 }
 
 // generateAdminToken returns a random 32-byte hex token for the rtguard admin

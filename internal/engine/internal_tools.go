@@ -14,6 +14,7 @@ import (
 	"sync"
 
 	"rtresearch/internal/approvalhash"
+	"rtresearch/internal/datatools"
 	"rtresearch/internal/domain"
 	"rtresearch/internal/intel"
 	"rtresearch/internal/inteltools"
@@ -282,8 +283,9 @@ func computeInternalInvocationHash(engagementID, toolName, canonicalArgs string)
 // --- built-in intel/kb adapters -------------------------------------------
 
 type internalToolExecutorSet struct {
-	intel inteltools.Executor
-	kb    kbtools.Executor
+	intel         inteltools.Executor
+	kb            kbtools.Executor
+	payloadLookup *datatools.Service
 }
 
 type internalToolExecutorKey struct{}
@@ -293,8 +295,9 @@ func withInternalToolExecutors(ctx context.Context, e *Engine) context.Context {
 		return ctx
 	}
 	return context.WithValue(ctx, internalToolExecutorKey{}, internalToolExecutorSet{
-		intel: e.InternalTools,
-		kb:    e.KBTools,
+		intel:         e.InternalTools,
+		kb:            e.KBTools,
+		payloadLookup: e.PayloadLookup,
 	})
 }
 

@@ -198,6 +198,9 @@ type Manager struct {
 	rtnetMu            sync.Mutex
 	rtnetToken         string
 	l3Mu               sync.Mutex
+	dataCacheMu        sync.Mutex
+	dataCache          map[string][]byte
+	dataCacheBytes     int64
 }
 
 // NewManager returns a Manager with default image names, guard naming, and

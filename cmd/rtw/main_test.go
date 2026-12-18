@@ -10,6 +10,7 @@ import (
 
 	"rtresearch/internal/agents"
 	"rtresearch/internal/artifacts"
+	"rtresearch/internal/datatools"
 	"rtresearch/internal/intel"
 	"rtresearch/internal/kb"
 	"rtresearch/internal/rtguard"
@@ -101,6 +102,17 @@ func TestBuildToolExecutorWiresRTNetGateway(t *testing.T) {
 	require.Len(t, first, proxySecretBytes*2)
 	require.Equal(t, first, ex.ProxySecret("eng"))
 	require.Nil(t, ex.CredentialResolver, "production M6 fails closed until V2 U1 vault wiring")
+	stager, ok := ex.DataStager.(datatools.Stager)
+	require.True(t, ok, "DataStager must be wired to datatools.Stager")
+	require.Equal(t, manager, stager.Reader, "Stager must read curated data through the sandbox manager")
+}
+
+func TestBuildPayloadLookupServiceWiring(t *testing.T) {
+	dir := t.TempDir()
+	manager := sandbox.NewManager(nil, dir)
+	svc := buildPayloadLookupService(manager)
+	require.NotNil(t, svc)
+	require.Equal(t, manager, svc.Reader)
 }
 
 func TestBuildToolExecutorCredentialResolverNilFailClosedWiring(t *testing.T) {

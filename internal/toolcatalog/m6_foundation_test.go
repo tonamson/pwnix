@@ -759,8 +759,8 @@ func TestDataCatalogSkeleton(t *testing.T) {
 		require.Greater(t, ds.MaxBytes, int64(0))
 		require.LessOrEqual(t, ds.MaxBytes, int64(8<<20))
 		total += ds.MaxBytes
-		// Task 4 skeleton: real pinned SHA256 values are filled later; no fake hashes.
-		require.Empty(t, ds.SHA256)
+		// New packs are task-delivered: real pinned checksums must be present.
+		require.Regexp(t, `^[0-9a-f]{64}$`, ds.SHA256, "dataset %q must pin a non-empty sha256", ds.ID)
 		got, ok := GetDataSet(ds.ID)
 		require.True(t, ok)
 		require.Equal(t, ds, got)

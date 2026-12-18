@@ -21,6 +21,7 @@ import (
 
 	"rtresearch/internal/agents"
 	"rtresearch/internal/artifacts"
+	"rtresearch/internal/datatools"
 	"rtresearch/internal/domain"
 	"rtresearch/internal/gateway"
 	"rtresearch/internal/inteltools"
@@ -103,6 +104,9 @@ type Config struct {
 	// before any sandbox dispatch. Nil disables KB tool execution (calls fail
 	// as a structured tool failure without touching the sandbox/network).
 	KBTools kbtools.Executor
+	// PayloadLookup executes the local payload_lookup internal tool over the
+	// curated data image (read-only, no network/exec). Nil fails closed.
+	PayloadLookup *datatools.Service
 	// WatchIntel supplies the CVE freshness query used by ExecuteCVEWatch.
 	// Production wires the shared *intel.Service; nil causes cve_watch jobs
 	// to fail with a clear configuration error.
@@ -129,6 +133,7 @@ type Engine struct {
 	Artifacts      *artifacts.Store
 	InternalTools  inteltools.Executor
 	KBTools        kbtools.Executor
+	PayloadLookup  *datatools.Service
 	WatchIntel     WatchIntel
 	NotifyCVEWatch func(ctx context.Context, engagementID string, matches []WatchMatch) error
 	Curator        Curator
@@ -177,6 +182,7 @@ func New(cfg Config) *Engine {
 		Artifacts:      cfg.Artifacts,
 		InternalTools:  cfg.InternalTools,
 		KBTools:        cfg.KBTools,
+		PayloadLookup:  cfg.PayloadLookup,
 		WatchIntel:     cfg.WatchIntel,
 		NotifyCVEWatch: cfg.NotifyCVEWatch,
 		Curator:        cfg.Curator,

@@ -119,6 +119,7 @@ type ToolMeta struct {
 	NetworkMode      string
 	ApprovalClass    string
 	ActionKey        string
+	ActionClasses    map[string]string
 	LabProfile       string
 	LabOnly          bool
 }

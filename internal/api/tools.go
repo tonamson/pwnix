@@ -131,6 +131,13 @@ func (s *Server) listTools(w http.ResponseWriter, r *http.Request) {
 			meta.Risk == "critical" ||
 			meta.Class == policy.ClassAPT ||
 			policy.IsDangerousApprovalClass(meta.ApprovalClass)
+		var actionClasses map[string]string
+		if len(meta.ActionClasses) > 0 {
+			actionClasses = make(map[string]string, len(meta.ActionClasses))
+			for k, v := range meta.ActionClasses {
+				actionClasses[k] = v
+			}
+		}
 		out = append(out, toolManifestResponse{
 			Name:             spec.Name,
 			Description:      spec.Description,
@@ -147,6 +154,7 @@ func (s *Server) listTools(w http.ResponseWriter, r *http.Request) {
 			Version:          "1",
 			Internal:         true,
 			ApprovalClass:    meta.ApprovalClass,
+			ActionClasses:    actionClasses,
 			LabProfile:       meta.LabProfile,
 		})
 	}
