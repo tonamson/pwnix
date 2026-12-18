@@ -1661,8 +1661,15 @@ func rollupKnownIDs(r *EngagementRollup) *markdownGrounding {
 	return g
 }
 
+type markdownLinkMaskSpan struct {
+	start  int
+	end    int
+	target string
+}
+
 type markdownLinkScan struct {
 	targets   []string
+	maskSpans []markdownLinkMaskSpan
 	malformed []string
 }
 
@@ -1856,6 +1863,9 @@ func scanMarkdownLinks(md string) markdownLinkScan {
 					out.malformed = append(out.malformed, msg)
 				} else if dest != "" {
 					out.targets = append(out.targets, dest)
+					out.maskSpans = append(out.maskSpans, markdownLinkMaskSpan{
+						start: i + 1, end: j + 1, target: dest,
+					})
 				}
 			}
 			i = j + 1
@@ -1883,29 +1893,22 @@ func scanMarkdownLinks(md string) markdownLinkScan {
 		}
 		if c == '<' {
 			if i+1 < len(md) {
-				next := md[i+1]
-				tagLike := next == '!' || next == '/' || next == '?' ||
-					(next >= 'A' && next <= 'Z') || (next >= 'a' && next <= 'z')
-				if tagLike {
-					rel := strings.IndexByte(md[i+1:], '>')
-					nl := strings.IndexByte(md[i+1:], '\n')
-					if rel < 0 || (nl >= 0 && nl < rel) {
-						// Unterminated or multiline tag/comment/doctype or
-						// tag-like "<script" without ">" is raw HTML too.
-						out.malformed = append(out.malformed, "markdown contains raw HTML markup")
-						i++
-						continue
-					}
-					j := i + 1 + rel
-					token := md[i+1 : j]
-					if strings.ContainsAny(token, " \t\r") || !strings.Contains(token, ":") {
-						out.malformed = append(out.malformed, fmt.Sprintf("markdown contains raw HTML markup <%s>", token))
-					} else {
-						// Candidate angle autolink; scheme and grounding are
-						// validated later alongside inline link targets.
-						out.targets = append(out.targets, token)
-					}
-					i = j + 1
+				token, end, msg, recognized := scanMarkdownAngleAutolink(md, i)
+				if msg != "" {
+					// Unterminated or multiline tag/comment/doctype, tag-like
+					// "<script" without ">", or non-autolink "<...>" is raw HTML.
+					out.malformed = append(out.malformed, msg)
+					i++
+					continue
+				}
+				if recognized {
+					// Candidate angle autolink; scheme and grounding are
+					// validated later alongside inline link targets.
+					out.targets = append(out.targets, token)
+					out.maskSpans = append(out.maskSpans, markdownLinkMaskSpan{
+						start: i, end: end, target: token,
+					})
+					i = end
 					continue
 				}
 			}
@@ -1916,6 +1919,29 @@ func scanMarkdownLinks(md string) markdownLinkScan {
 		i++
 	}
 	return out
+}
+
+// scanMarkdownAngleAutolink inspects md[i] == '<'. It reports a recognized
+// complete same-line candidate angle autolink token (with end exclusive),
+// malformed raw HTML, or neither (a plain comparison operator).
+func scanMarkdownAngleAutolink(md string, i int) (token string, end int, malformed string, recognized bool) {
+	next := md[i+1]
+	tagLike := next == '!' || next == '/' || next == '?' ||
+		(next >= 'A' && next <= 'Z') || (next >= 'a' && next <= 'z')
+	if !tagLike {
+		return "", 0, "", false
+	}
+	rel := strings.IndexByte(md[i+1:], '>')
+	nl := strings.IndexByte(md[i+1:], '\n')
+	if rel < 0 || (nl >= 0 && nl < rel) {
+		return "", 0, "markdown contains raw HTML markup", false
+	}
+	j := i + 1 + rel
+	token = md[i+1 : j]
+	if strings.ContainsAny(token, " \t\r") || !strings.Contains(token, ":") {
+		return "", 0, fmt.Sprintf("markdown contains raw HTML markup <%s>", token), false
+	}
+	return token, j + 1, "", true
 }
 
 func parseInlineLinkInner(inner string) (string, string) {
@@ -2039,62 +2065,24 @@ func validateMarkdownLinksSyntax(v *validator, md string) {
 	}
 }
 
-// maskMarkdownLinkConstructs blanks inline link/image destinations (balanced
-// parenthesized targets and titles on the same line) and complete angle
-// autolink tokens so the remaining text is the visible Markdown prose.
-func maskMarkdownLinkConstructs(md string) string {
+// maskMarkdownLinkConstructs blanks only link spans recognized by
+// scanMarkdownLinks that are syntactically valid and grounded: complete angle
+// autolinks and inline link/image parenthesized targets. Arbitrary "<...>"
+// strings are never masked, so URLs wrapped in e.g. "<(...)>", "<*...*>" or
+// "<~...~>" remain visible to bare-URL validation.
+func maskMarkdownLinkConstructs(md string, g *markdownGrounding) string {
 	b := []byte(md)
-	for i := 0; i < len(md); {
-		c := md[i]
-		if c == '\\' {
-			i += 2
+	for _, span := range scanMarkdownLinks(md).maskSpans {
+		if validateMarkdownLinkTargetSyntax(span.target) != "" {
 			continue
 		}
-		if c == ']' && i+1 < len(md) && md[i+1] == '(' {
-			start := i + 1
-			depth := 1
-			j := i + 2
-			for j < len(md) && md[j] != '\n' {
-				if md[j] == '\\' {
-					j += 2
-					continue
-				}
-				if md[j] == '(' {
-					depth++
-				}
-				if md[j] == ')' {
-					depth--
-					if depth == 0 {
-						break
-					}
-				}
-				j++
-			}
-			if j < len(md) && md[j] == ')' {
-				for k := start; k <= j; k++ {
-					b[k] = ' '
-				}
-				i = j + 1
-				continue
-			}
-			i += 2
+		canonical, ok := mdLinkTarget(strings.TrimSpace(span.target))
+		if !ok || g == nil || !g.allowedLinks[canonical] {
 			continue
 		}
-		if c == '<' {
-			rel := strings.IndexByte(md[i+1:], '>')
-			nl := strings.IndexByte(md[i+1:], '\n')
-			if rel >= 0 && (nl < 0 || rel < nl) {
-				token := md[i+1 : i+1+rel]
-				if token != "" && !strings.ContainsAny(token, " \t\r") && strings.Contains(token, ":") {
-					for k := i; k <= i+1+rel; k++ {
-						b[k] = ' '
-					}
-					i = i + 1 + rel + 1
-					continue
-				}
-			}
+		for k := span.start; k < span.end && k < len(b); k++ {
+			b[k] = ' '
 		}
-		i++
 	}
 	return string(b)
 }
@@ -2102,8 +2090,8 @@ func maskMarkdownLinkConstructs(md string) string {
 // validateMarkdownBareURLs rejects bare http(s):// or www. URL tokens in
 // visible Markdown prose (GFM autolinks). The renderer neutralizes prose URLs
 // and emits grounded URLs only as validated inline link/angle constructs.
-func validateMarkdownBareURLs(v *validator, md string) {
-	visible := maskMarkdownLinkConstructs(md)
+func validateMarkdownBareURLs(v *validator, md string, g *markdownGrounding) {
+	visible := maskMarkdownLinkConstructs(md, g)
 	if loc := markdownBareURLRe.FindStringIndex(visible); loc != nil {
 		end := loc[0] + 40
 		if end > len(visible) {
@@ -2161,7 +2149,6 @@ func validateMarkdownCommon(md, lang, expectedMermaid string) (*validator, []str
 	}
 	scanText := stripMarkdownInlineCode(stripped)
 	validateMarkdownLinksSyntax(v, scanText)
-	validateMarkdownBareURLs(v, scanText)
 	if len(fences) == 0 {
 		v.addf("attack graph section must include a ```mermaid code block")
 	} else if len(fences) > 1 {
@@ -2641,7 +2628,9 @@ func ValidateMarkdown(md string, m *Model, lang string) []error {
 		return []error{errors.New("report: model is nil")}
 	}
 	expectedMermaid := strings.TrimRight(RenderGraphMMD(m.Graph), "\n")
+	g := modelKnownIDs(m)
 	v, sections, headings, scanText, ok := validateMarkdownCommon(md, lang, expectedMermaid)
+	validateMarkdownBareURLs(v, scanText, g)
 	if !ok {
 		return v.errs
 	}
@@ -2649,7 +2638,7 @@ func ValidateMarkdown(md string, m *Model, lang string) []error {
 		v.addf("persistence section must state \"not performed\"")
 	}
 	validateMarkdownGating(v, md, headings[8], sections[8], sections[3], m.VerifiedFindings, m.UnverifiedFindings, m.RejectedFindings)
-	validateMarkdownGrounding(v, md, scanText, modelKnownIDs(m))
+	validateMarkdownGrounding(v, md, scanText, g)
 	return v.errs
 }
 
@@ -2667,7 +2656,9 @@ func ValidateRollupMarkdown(md string, r *EngagementRollup, lang string, ledgers
 		l.normalize()
 	}
 	expectedMermaid := strings.TrimRight(RenderGraphMMD(r.Graph), "\n")
+	g := rollupKnownIDs(r)
 	v, sections, headings, scanText, ok := validateMarkdownCommon(md, lang, expectedMermaid)
+	validateMarkdownBareURLs(v, scanText, g)
 	if !ok {
 		return v.errs
 	}
@@ -2685,6 +2676,6 @@ func ValidateRollupMarkdown(md string, r *EngagementRollup, lang string, ledgers
 			v.addf("rollup markdown references unknown engagement run %q", rr.RunID)
 		}
 	}
-	validateMarkdownGrounding(v, md, scanText, rollupKnownIDs(r))
+	validateMarkdownGrounding(v, md, scanText, g)
 	return v.errs
 }

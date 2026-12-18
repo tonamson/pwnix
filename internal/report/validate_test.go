@@ -263,6 +263,18 @@ func TestValidateMarkdownAcceptsRenderedAndRejectsTampering(t *testing.T) {
 		{"angle mixed case javascript", func(s string) string {
 			return s + "\n<JaVaScRiPt:alert(1)>\n"
 		}},
+		{"angle autolink paren wrapper", func(s string) string {
+			return s + "\n<(https://evil.example/path)>\n"
+		}},
+		{"angle autolink star wrapper", func(s string) string {
+			return s + "\n<*https://evil.example*>\n"
+		}},
+		{"angle autolink tilde wrapper", func(s string) string {
+			return s + "\n<~https://evil.example~>\n"
+		}},
+		{"angle autolink star wrapper grounded url", func(s string) string {
+			return s + "\n<*https://nvd.nist.gov/vuln/detail/CVE-2021-41773*>\n"
+		}},
 		{"reference definition javascript", func(s string) string {
 			return s + "\n[x][y]\n[y]: javascript:alert(1)\n"
 		}},

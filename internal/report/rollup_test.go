@@ -511,6 +511,12 @@ func TestValidateRollupMarkdownStructureAndGrounding(t *testing.T) {
 		{"javascript link", func(s string) string { return s + "\n[x](javascript:alert(1))\n" }},
 		{"angle javascript autolink", func(s string) string { return s + "\n<javascript:alert(1)>\n" }},
 		{"angle surl ungrounded https", func(s string) string { return s + "\n<https://evil.example/path>\n" }},
+		{"angle autolink paren wrapper", func(s string) string { return s + "\n<(https://evil.example/path)>\n" }},
+		{"angle autolink star wrapper", func(s string) string { return s + "\n<*https://evil.example*>\n" }},
+		{"angle autolink tilde wrapper", func(s string) string { return s + "\n<~https://evil.example~>\n" }},
+		{"angle autolink star wrapper grounded url", func(s string) string {
+			return s + "\n<*" + grounded + "*>\n"
+		}},
 		{"reference definition javascript", func(s string) string { return s + "\n[x][y]\n[y]: javascript:alert(1)\n" }},
 		{"reference usage missing definition", func(s string) string { return s + "\n[x][missing]\n" }},
 		{"escaped bracket reference definition", func(s string) string { return s + "\n[foo\\]]: javascript:alert(1)\n[foo\\]]\n" }},
