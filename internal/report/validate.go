@@ -39,6 +39,8 @@ type Ledger struct {
 	CaseKinds        map[string]domain.CaseKind
 	FindingCases     map[string]bool
 	Artifacts        map[string]bool
+	ArtifactRuns     map[string]string
+	ArtifactRecords  map[string]ArtifactRef
 	Invocations      map[string]bool
 	InvocationTools  map[string]string
 	Events           map[int64]bool
@@ -56,6 +58,7 @@ type Ledger struct {
 	CVEs             map[string]bool
 	POCs             map[string]bool
 	POCRecords       map[string]POCRef
+	POCBindings      map[string]map[string]bool
 	CaseStatusKnown  bool
 	ScopeKnown       bool
 	Scope            ScopeSection
@@ -86,6 +89,12 @@ func (l *Ledger) normalize() {
 	}
 	if l.Artifacts == nil {
 		l.Artifacts = map[string]bool{}
+	}
+	if l.ArtifactRuns == nil {
+		l.ArtifactRuns = map[string]string{}
+	}
+	if l.ArtifactRecords == nil {
+		l.ArtifactRecords = map[string]ArtifactRef{}
 	}
 	if l.Invocations == nil {
 		l.Invocations = map[string]bool{}
@@ -131,6 +140,9 @@ func (l *Ledger) normalize() {
 	}
 	if l.POCRecords == nil {
 		l.POCRecords = map[string]POCRef{}
+	}
+	if l.POCBindings == nil {
+		l.POCBindings = map[string]map[string]bool{}
 	}
 	if l.RunRefs == nil {
 		l.RunRefs = map[string]LedgerRunRef{}
@@ -243,6 +255,7 @@ func BuildLedger(ctx context.Context, st *store.Store, runID string) (*Ledger, e
 	b.artList = arts
 	for _, a := range arts {
 		l.Artifacts[a.ID] = true
+		l.ArtifactRuns[a.ID] = run.ID
 		b.arts[a.ID] = a
 		if c, ok := artifactCitation(a.ID, sanitizeInline(a.Provenance, 300), sanitizeInline(a.SHA256, 128), sanitizeInline(a.Trust, 40), a.CreatedAt); ok {
 			l.addCitation(c)
@@ -298,9 +311,47 @@ func BuildLedger(ctx context.Context, st *store.Store, runID string) (*Ledger, e
 		}
 	}
 
+	addPOCBinding := func(p POCRef) {
+		if l.POCBindings[p.ID] == nil {
+			l.POCBindings[p.ID] = map[string]bool{}
+		}
+		l.POCBindings[p.ID][pocBindingKey(p)] = true
+	}
 	for id, p := range b.collectPOCRefs() {
 		l.POCs[id] = true
 		l.POCRecords[id] = p
+		addPOCBinding(p)
+	}
+	for _, pocs := range b.pocsByItem {
+		for _, p := range pocs {
+			l.POCs[p.ID] = true
+			if _, exists := l.POCRecords[p.ID]; !exists {
+				l.POCRecords[p.ID] = p
+			}
+			addPOCBinding(p)
+		}
+	}
+	toolOut := map[string]bool{}
+	for _, inv := range invs {
+		for _, id := range []string{inv.StdoutArtifactID, inv.StderrArtifactID} {
+			if id != "" {
+				if _, ok := b.arts[id]; ok {
+					toolOut[id] = true
+				}
+			}
+		}
+	}
+	for _, art := range arts {
+		l.ArtifactRecords[art.ID] = ArtifactRef{
+			ID:         art.ID,
+			Kind:       artifactKind(art, b.pocArtIDs, toolOut),
+			MediaType:  sanitizeInline(art.MediaType, 120),
+			SHA256:     sanitizeInline(art.SHA256, 128),
+			Size:       art.Size,
+			Trust:      sanitizeInline(art.Trust, 40),
+			Provenance: sanitizeInline(art.Provenance, 300),
+			CreatedAt:  art.CreatedAt,
+		}
 	}
 	return l, nil
 }
@@ -353,6 +404,14 @@ func BuildEngagementLedger(ctx context.Context, st *store.Store, engagementID st
 		for id := range l.Artifacts {
 			out.Artifacts[id] = true
 		}
+		for id, run := range l.ArtifactRuns {
+			out.ArtifactRuns[id] = run
+		}
+		for id, rec := range l.ArtifactRecords {
+			if _, exists := out.ArtifactRecords[id]; !exists {
+				out.ArtifactRecords[id] = rec
+			}
+		}
 		for id := range l.Invocations {
 			out.Invocations[id] = true
 		}
@@ -394,6 +453,14 @@ func BuildEngagementLedger(ctx context.Context, st *store.Store, engagementID st
 		for id, p := range l.POCRecords {
 			if _, exists := out.POCRecords[id]; !exists {
 				out.POCRecords[id] = p
+			}
+		}
+		for id, bindings := range l.POCBindings {
+			if out.POCBindings[id] == nil {
+				out.POCBindings[id] = map[string]bool{}
+			}
+			for key := range bindings {
+				out.POCBindings[id][key] = true
 			}
 		}
 		for id := range l.VerifiedCases {
@@ -469,6 +536,35 @@ func (l *Ledger) hasCitation(id string) bool   { return l != nil && l.Citations[
 func (l *Ledger) hasURL(u string) bool         { return l != nil && l.URLs[u] }
 func (l *Ledger) hasCVE(cve string) bool       { return l != nil && l.CVEs[strings.ToUpper(cve)] }
 func (l *Ledger) hasPOC(id string) bool        { return l != nil && l.POCs[id] }
+
+func evidenceOwnerRun(e EvidenceRef, l *Ledger) string {
+	if l == nil {
+		return ""
+	}
+	switch e.Kind {
+	case "case_item":
+		return l.CaseRuns[e.ID]
+	case "artifact":
+		if e.ArtifactID != "" {
+			if owner := l.ArtifactRuns[e.ArtifactID]; owner != "" {
+				return owner
+			}
+		}
+		return l.ArtifactRuns[e.ID]
+	case "invocation":
+		if e.InvocationID != "" {
+			if owner := l.InvocationRuns[e.InvocationID]; owner != "" {
+				return owner
+			}
+		}
+		return l.InvocationRuns[e.ID]
+	case "event":
+		if e.EventSeq != nil {
+			return l.EventRuns[*e.EventSeq]
+		}
+	}
+	return ""
+}
 
 type validator struct {
 	errs []error
@@ -555,9 +651,13 @@ func (v *validator) citation(path string, c Citation, l *Ledger) {
 	}
 }
 
+func pocBindingKey(p POCRef) string {
+	return p.CaseItemID + "\x00" + p.InvocationID
+}
+
 // pocMatches binds the PoC to the stored PoC/artifact metadata. CaseItemID and
-// InvocationID differ legitimately per referencing finding and are grounded
-// separately.
+// InvocationID bindings are checked separately against the ledger's grounded
+// PoC bindings.
 func pocMatches(p, rec POCRef) bool {
 	return p.ID == rec.ID && p.ArtifactID == rec.ArtifactID && p.Title == rec.Title &&
 		p.Language == rec.Language && p.SHA256 == rec.SHA256 && p.Trust == rec.Trust &&
@@ -598,6 +698,18 @@ func (v *validator) poc(path string, p POCRef, l *Ledger) {
 		if !ok {
 			v.addf("%s: PoC %q is not grounded in stored PoC references", path, p.ID)
 			return
+		}
+		if bindings := l.POCBindings[p.ID]; len(bindings) > 0 {
+			if !bindings[pocBindingKey(p)] {
+				v.addf("%s: PoC %q case_item_id/invocation_id binding does not match stored PoC references", path, p.ID)
+			}
+		} else {
+			if p.CaseItemID != rec.CaseItemID {
+				v.addf("%s: PoC %q case_item_id %q does not match stored metadata %q", path, p.ID, p.CaseItemID, rec.CaseItemID)
+			}
+			if p.InvocationID != rec.InvocationID {
+				v.addf("%s: PoC %q invocation_id %q does not match stored metadata %q", path, p.ID, p.InvocationID, rec.InvocationID)
+			}
 		}
 		if !pocMatches(p, rec) {
 			if p.Title != rec.Title {
@@ -724,12 +836,37 @@ func (v *validator) action(path string, a ActionRecord, l *Ledger, persistence b
 			}
 		}
 	}
+	if l != nil && l.RunID != "" {
+		if a.EventSeq > 0 {
+			if owner, ok := l.EventRuns[a.EventSeq]; ok && owner != l.RunID {
+				v.addf("%s: event seq %d belongs to run %q, not ledger run %q", path, a.EventSeq, owner, l.RunID)
+			}
+		}
+		if a.InvocationID != "" {
+			if owner, ok := l.InvocationRuns[a.InvocationID]; ok && owner != l.RunID {
+				v.addf("%s: invocation %q belongs to run %q, not ledger run %q", path, a.InvocationID, owner, l.RunID)
+			}
+		}
+		if a.CaseItemID != "" {
+			if owner, ok := l.CaseRuns[a.CaseItemID]; ok && owner != l.RunID {
+				v.addf("%s: case item %q belongs to run %q, not ledger run %q", path, a.CaseItemID, owner, l.RunID)
+			}
+		}
+	}
 	if len(a.ArtifactIDs) > 20 {
 		v.addf("%s: too many artifact ids (%d)", path, len(a.ArtifactIDs))
 	}
 	for i, id := range a.ArtifactIDs {
 		if !l.hasArtifact(id) {
 			v.addf("%s.artifact_ids[%d]: unknown artifact %q", path, i, id)
+		} else if l != nil {
+			expectedRun := a.RunID
+			if l.RunID != "" {
+				expectedRun = l.RunID
+			}
+			if owner := l.ArtifactRuns[id]; owner != "" && expectedRun != "" && owner != expectedRun {
+				v.addf("%s.artifact_ids[%d]: artifact %q belongs to run %q, not %q", path, i, id, owner, expectedRun)
+			}
 		}
 	}
 	if len(a.ATTACKTechniques) > MaxTechniques {
@@ -800,11 +937,18 @@ func (v *validator) finding(path string, f Finding, l *Ledger, expectedStatus st
 			if f.RunID != "" && f.RunID != l.RunID {
 				v.addf("%s: finding run_id %q does not belong to ledger run %q", path, f.RunID, l.RunID)
 			}
+			if f.ID != "" {
+				if owner, ok := l.CaseRuns[f.ID]; ok && owner != l.RunID {
+					v.addf("%s: finding %q belongs to run %q, not ledger run %q", path, f.ID, owner, l.RunID)
+				}
+			}
 		} else {
 			if f.RunID == "" {
 				v.addf("%s: finding run_id is required for an engagement rollup", path)
 			} else if !l.hasRun(f.RunID) {
 				v.addf("%s: finding run_id %q is not a known engagement run", path, f.RunID)
+			} else if owner, ok := l.CaseRuns[f.ID]; ok && owner != f.RunID {
+				v.addf("%s: finding %q belongs to run %q, not claimed run %q", path, f.ID, owner, f.RunID)
 			}
 		}
 	}
@@ -822,6 +966,9 @@ func (v *validator) finding(path string, f Finding, l *Ledger, expectedStatus st
 			v.addf("%s: duplicate related run id %q", p, rid)
 		}
 		relatedSeen[rid] = true
+		if f.RunID != "" && rid == f.RunID {
+			v.addf("%s: related run id %q duplicates finding run_id", p, rid)
+		}
 		if l != nil && len(l.RunIDs) > 0 && !l.hasRun(rid) {
 			v.addf("%s: related run id %q is not a known engagement run", p, rid)
 		}
@@ -840,6 +987,49 @@ func (v *validator) finding(path string, f Finding, l *Ledger, expectedStatus st
 	}
 	for i, e := range f.Evidence {
 		v.evidence(fmt.Sprintf("%s.evidence[%d]", path, i), e, l)
+	}
+	if l != nil {
+		allowed := map[string]bool{}
+		if l.RunID != "" {
+			allowed[l.RunID] = true
+		}
+		if f.RunID != "" {
+			allowed[f.RunID] = true
+		}
+		for _, rid := range f.RelatedRunIDs {
+			if rid != "" {
+				allowed[rid] = true
+			}
+		}
+		contributors := map[string]bool{}
+		if owner := l.CaseRuns[f.ID]; owner != "" {
+			contributors[owner] = true
+		}
+		if f.POC != nil {
+			if owner := l.CaseRuns[f.POC.CaseItemID]; owner != "" {
+				contributors[owner] = true
+			}
+			if owner := l.InvocationRuns[f.POC.InvocationID]; owner != "" {
+				contributors[owner] = true
+			}
+		}
+		for i, e := range f.Evidence {
+			owner := evidenceOwnerRun(e, l)
+			if owner == "" {
+				continue
+			}
+			contributors[owner] = true
+			if !allowed[owner] {
+				v.addf("%s.evidence[%d]: %s evidence belongs to run %q, not the finding's run or related runs", path, i, e.Kind, owner)
+			}
+		}
+		if l.RunID == "" {
+			for i, rid := range f.RelatedRunIDs {
+				if rid != "" && l.hasRun(rid) && !contributors[rid] {
+					v.addf("%s.related_run_ids[%d]: run %q does not contribute case or evidence to finding %q", path, i, rid, f.ID)
+				}
+			}
+		}
 	}
 	if len(f.CVERefs) > MaxCitations {
 		v.addf("%s: too many CVE refs (%d)", path, len(f.CVERefs))
@@ -969,7 +1159,7 @@ func validateGraph(v *validator, g GraphSection, l *Ledger) {
 		v.text(p+".agent_role", n.AgentRole, 60, false)
 		v.text(p+".status", n.Status, 40, false)
 		v.text(p+".title", n.Title, MaxTitleRunes, false)
-		if l != nil {
+		if l != nil && l.GraphGroundKnown {
 			rec, ok := l.GraphNodes[n.ID]
 			if !ok {
 				v.addf("%s: node %q is not grounded in stored graph data", p, n.ID)
@@ -997,7 +1187,7 @@ func validateGraph(v *validator, g GraphSection, l *Ledger) {
 		if !nodeIDs[e.To] {
 			v.addf("%s: to node %q does not exist", p, e.To)
 		}
-		if l != nil {
+		if l != nil && l.GraphGroundKnown {
 			if _, ok := l.GraphNodes[e.From]; !ok {
 				v.addf("%s: from node %q is not grounded in stored graph data", p, e.From)
 			}
@@ -1024,6 +1214,10 @@ func validateGraph(v *validator, g GraphSection, l *Ledger) {
 		}
 		if utf8Len(g.Mermaid) > 200000 {
 			v.addf("graph.mermaid is too large")
+		}
+		want := RenderGraphMMD(GraphSection{Nodes: g.Nodes, Edges: g.Edges})
+		if g.Mermaid != want {
+			v.addf("graph.mermaid does not match deterministic rendering of graph nodes/edges")
 		}
 	}
 }
@@ -1052,6 +1246,29 @@ func validateAppendix(v *validator, a AppendixSection, l *Ledger) {
 		v.text(p+".provenance", art.Provenance, 300, false)
 		if art.Size < 0 {
 			v.addf("%s: negative size", p)
+		}
+		if rec, ok := l.ArtifactRecords[art.ID]; ok {
+			if art.Kind != rec.Kind {
+				v.addf("%s: kind %q does not match stored artifact kind %q", p, art.Kind, rec.Kind)
+			}
+			if art.MediaType != rec.MediaType {
+				v.addf("%s: media_type does not match stored artifact metadata", p)
+			}
+			if art.SHA256 != rec.SHA256 {
+				v.addf("%s: sha256 does not match stored artifact metadata", p)
+			}
+			if art.Size != rec.Size {
+				v.addf("%s: size does not match stored artifact metadata", p)
+			}
+			if art.Trust != rec.Trust {
+				v.addf("%s: trust does not match stored artifact metadata", p)
+			}
+			if art.Provenance != rec.Provenance {
+				v.addf("%s: provenance does not match stored artifact metadata", p)
+			}
+			if !art.CreatedAt.Equal(rec.CreatedAt) {
+				v.addf("%s: created_at does not match stored artifact metadata", p)
+			}
 		}
 	}
 	if len(a.PoCs) > MaxPOCs {
@@ -1082,7 +1299,9 @@ func validateAppendix(v *validator, a AppendixSection, l *Ledger) {
 
 var (
 	rawHTMLPattern    = regexp.MustCompile(`(?i)<\s*/?\s*[a-z][a-z0-9]*(?:\s[^>]*)?>`)
-	mdLinkPattern     = regexp.MustCompile(`\]\(([^)\s]*)\)`)
+	mdRefDefPattern   = regexp.MustCompile(`^[ \t]{0,3}\[([^\]\n]+)\]:[ \t]*(.*)$`)
+	mdRefUsePattern   = regexp.MustCompile(`(!?\[([^\]\n]*)\])\[([^\]\n]*)\]`)
+	mdEntityPattern   = regexp.MustCompile(`(?i)&(?:#[0-9]+|#x[0-9a-f]+|[a-z][a-z0-9]+);`)
 	mdLabelPattern    = regexp.MustCompile("(?i)(Case Item|Finding|Artifact|Invocation|PoC|Citation) ID: `([^`]+)`")
 	mdLabelPatternVI  = regexp.MustCompile("(?i)(Mã case item|Mã artifact|Mã invocation|Mã PoC|Mã trích dẫn): `([^`]+)`")
 	mdEventSeqPattern = regexp.MustCompile(`(?i)event[_ ]seq\s*[:=]\s*(\d+)`)
@@ -1427,6 +1646,182 @@ func rollupKnownIDs(r *EngagementRollup) *markdownGrounding {
 	return g
 }
 
+type markdownLinkScan struct {
+	targets    []string
+	unresolved []string
+	malformed  []string
+}
+
+func normalizeRefLabel(s string) string {
+	return strings.ToLower(strings.Join(strings.Fields(s), " "))
+}
+
+func isEscapedAt(s string, idx int) bool {
+	count := 0
+	for i := idx - 1; i >= 0 && s[i] == '\\'; i-- {
+		count++
+	}
+	return count%2 == 1
+}
+
+func scanMarkdownLinks(md string) markdownLinkScan {
+	var out markdownLinkScan
+	// Inline links and images: ](target)
+	for i := 0; i+1 < len(md); i++ {
+		if md[i] == '\\' {
+			i++
+			continue
+		}
+		if md[i] != ']' || md[i+1] != '(' {
+			continue
+		}
+		start := i + 2
+		depth := 1
+		j := start
+		for j < len(md) && md[j] != '\n' {
+			if md[j] == '\\' {
+				j += 2
+				continue
+			}
+			if md[j] == '(' {
+				depth++
+			}
+			if md[j] == ')' {
+				depth--
+				if depth == 0 {
+					break
+				}
+			}
+			j++
+		}
+		if j >= len(md) || md[j] != ')' {
+			out.malformed = append(out.malformed, "markdown contains an unclosed inline link target")
+			break
+		}
+		inner := strings.TrimSpace(md[start:j])
+		if inner != "" {
+			out.targets = append(out.targets, inner)
+		}
+		i = j
+	}
+	// Raw HTML tags and angle autolinks.
+	for i := 0; i < len(md); i++ {
+		if md[i] != '<' {
+			continue
+		}
+		rel := strings.IndexByte(md[i+1:], '>')
+		nl := strings.IndexByte(md[i+1:], '\n')
+		if rel < 0 || (nl >= 0 && nl < rel) {
+			out.malformed = append(out.malformed, "markdown contains raw markup or an unclosed angle bracket")
+			break
+		}
+		j := i + 1 + rel
+		token := strings.TrimSpace(md[i+1 : j])
+		if strings.ContainsAny(token, " \t\r\n") || !strings.Contains(token, ":") {
+			out.malformed = append(out.malformed, fmt.Sprintf("markdown contains raw HTML or invalid angle autolink %q", token))
+		} else {
+			out.targets = append(out.targets, token)
+		}
+		i = j
+	}
+	// Reference definitions: up to 3 spaces, [label]: target
+	defs := map[string]bool{}
+	for _, line := range strings.Split(md, "\n") {
+		m := mdRefDefPattern.FindStringSubmatch(line)
+		if m == nil {
+			continue
+		}
+		label := normalizeRefLabel(m[1])
+		rest := strings.TrimSpace(m[2])
+		if rest == "" {
+			out.malformed = append(out.malformed, fmt.Sprintf("markdown reference definition %q is missing a target", m[1]))
+			continue
+		}
+		target := rest
+		if strings.HasPrefix(rest, "<") {
+			end := strings.IndexByte(rest, '>')
+			if end < 0 {
+				out.malformed = append(out.malformed, fmt.Sprintf("markdown reference definition %q has a malformed angle target", m[1]))
+				continue
+			}
+			target = strings.TrimSpace(rest[1:end])
+			if strings.TrimSpace(rest[end+1:]) != "" {
+				out.malformed = append(out.malformed, fmt.Sprintf("markdown reference definition %q has unexpected trailing content", m[1]))
+				continue
+			}
+		} else if fields := strings.Fields(rest); len(fields) > 0 {
+			target = fields[0]
+		}
+		if label == "" || target == "" {
+			out.malformed = append(out.malformed, "markdown reference definition is missing a label or target")
+			continue
+		}
+		defs[label] = true
+		out.targets = append(out.targets, target)
+	}
+	// Reference usages: [text][ref] and ![alt][ref] (collapsed when ref is empty).
+	for _, m := range mdRefUsePattern.FindAllStringSubmatchIndex(md, -1) {
+		bracketPos := m[2]
+		if bracketPos < len(md) && md[bracketPos] == '!' {
+			bracketPos++
+		}
+		if isEscapedAt(md, bracketPos) {
+			continue
+		}
+		label := md[m[4]:m[5]]
+		ref := md[m[6]:m[7]]
+		if strings.TrimSpace(ref) != "" {
+			label = ref
+		}
+		norm := normalizeRefLabel(label)
+		if norm == "" || !defs[norm] {
+			out.unresolved = append(out.unresolved, strings.TrimSpace(label))
+		}
+	}
+	return out
+}
+
+func validateMarkdownLinks(v *validator, md string, g *markdownGrounding) {
+	scan := scanMarkdownLinks(md)
+	for _, msg := range scan.malformed {
+		v.addf("%s", msg)
+	}
+	for _, raw := range scan.targets {
+		target := strings.TrimSpace(raw)
+		if len(target) >= 2 && target[0] == '<' && target[len(target)-1] == '>' {
+			target = strings.TrimSpace(target[1 : len(target)-1])
+		}
+		if target == "" {
+			continue
+		}
+		if mdEntityPattern.MatchString(target) {
+			v.addf("markdown link target uses HTML entity encoding %q", target)
+			continue
+		}
+		if hasControlOrFormat(target, false) || strings.ContainsAny(target, " \t\r\n") {
+			v.addf("markdown link target contains whitespace or control characters %q", target)
+			continue
+		}
+		if _, ok := safeHTTPURL(target); !ok {
+			v.addf("markdown link uses non-http(s) URL %q", target)
+			continue
+		}
+		if g != nil {
+			canonical, ok := mdLinkTarget(target)
+			if !ok {
+				v.addf("markdown link uses invalid URL %q", target)
+				continue
+			}
+			if !g.allowedLinks[canonical] {
+				v.addf("markdown references ungrounded URL %q", target)
+			}
+		}
+	}
+	for _, label := range scan.unresolved {
+		v.addf("markdown reference link %q does not resolve to a validated definition", label)
+	}
+}
+
 func validateMarkdownCommon(md, lang string) (*validator, []string, []string, bool) {
 	v := &validator{}
 	lang = strings.ToLower(strings.TrimSpace(lang))
@@ -1448,15 +1843,7 @@ func validateMarkdownCommon(md, lang string) (*validator, []string, []string, bo
 	if rawHTMLPattern.MatchString(md) {
 		v.addf("markdown contains raw HTML markup")
 	}
-	for _, match := range mdLinkPattern.FindAllStringSubmatch(md, -1) {
-		target := strings.TrimSpace(match[1])
-		if target == "" {
-			continue
-		}
-		if _, ok := safeHTTPURL(target); !ok {
-			v.addf("markdown link uses non-http(s) URL %q", target)
-		}
-	}
+	validateMarkdownLinks(v, md, nil)
 
 	lines := strings.Split(md, "\n")
 	h2 := []string{}
@@ -1555,18 +1942,7 @@ func validateMarkdownGrounding(v *validator, md string, g *markdownGrounding) {
 		}
 		v.addf("markdown references unknown id %q", match)
 	}
-	for _, match := range mdLinkPattern.FindAllStringSubmatch(md, -1) {
-		target := strings.TrimSpace(match[1])
-		if target == "" {
-			continue
-		}
-		if _, ok := safeHTTPURL(target); !ok {
-			continue
-		}
-		if !g.allowedLinks[target] {
-			v.addf("markdown references ungrounded URL %q", target)
-		}
-	}
+	validateMarkdownLinks(v, md, g)
 	for _, match := range mdLabelPattern.FindAllStringSubmatch(md, -1) {
 		kind := strings.ToLower(match[1])
 		if kind == "finding" {
@@ -1737,8 +2113,8 @@ func ValidateModel(m *Model, ledger Ledger) []error {
 	validateGraph(v, m.Graph, l)
 	validateAppendix(v, m.Appendix, l)
 
-	if len(m.Warnings) > 50 {
-		v.addf("warnings exceeds 50 entries (%d)", len(m.Warnings))
+	if len(m.Warnings) > MaxWarnings {
+		v.addf("warnings exceeds %d entries (%d)", MaxWarnings, len(m.Warnings))
 	}
 	for i, w := range m.Warnings {
 		v.text(fmt.Sprintf("warnings[%d]", i), w, 300, false)
@@ -1810,9 +2186,15 @@ func validateRollupRuns(v *validator, runs []RollupRunRef, l *Ledger) {
 			}
 		}
 	}
-	for id := range l.RunIDs {
-		if !seen[id] {
-			v.addf("rollup.runs is missing stored engagement run %q", id)
+	if len(l.RunIDs) > MaxRollupRuns {
+		if len(runs) != MaxRollupRuns {
+			v.addf("rollup.runs must contain exactly %d runs when engagement has %d stored runs", MaxRollupRuns, len(l.RunIDs))
+		}
+	} else {
+		for id := range l.RunIDs {
+			if !seen[id] {
+				v.addf("rollup.runs is missing stored engagement run %q", id)
+			}
 		}
 	}
 }
@@ -1910,8 +2292,8 @@ func ValidateRollup(r *EngagementRollup, ledger Ledger) []error {
 	}
 	validateGraph(v, r.Graph, l)
 	validateAppendix(v, r.Appendix, l)
-	if len(r.Warnings) > 50 {
-		v.addf("warnings exceeds 50 entries (%d)", len(r.Warnings))
+	if len(r.Warnings) > MaxWarnings {
+		v.addf("warnings exceeds %d entries (%d)", MaxWarnings, len(r.Warnings))
 	}
 	for i, w := range r.Warnings {
 		v.text(fmt.Sprintf("warnings[%d]", i), w, 300, false)

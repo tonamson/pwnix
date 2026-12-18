@@ -1959,6 +1959,10 @@ func BuildEngagementRollup(ctx context.Context, deps Deps, engagementID string) 
 			rollup.Warnings = append(rollup.Warnings, msg)
 		}
 	}
+	if len(runs) > MaxRollupRuns {
+		runs = runs[len(runs)-MaxRollupRuns:]
+		warn(fmt.Sprintf("runs truncated at %d", MaxRollupRuns))
+	}
 
 	models := make([]*Model, 0, len(runs))
 	for _, r := range runs {
@@ -2162,8 +2166,35 @@ func BuildEngagementRollup(ctx context.Context, deps Deps, engagementID string) 
 		warn(fmt.Sprintf("graph edges truncated at %d", MaxGraphEdges))
 	}
 	rollup.Graph = cleanGraphSection(clean.Nodes, clean.Edges, 0)
-	rollup.Warnings = append(rollup.Warnings, scopeBuilder.warnings...)
+	rollup.Warnings = capWarnings(append(rollup.Warnings, scopeBuilder.warnings...), MaxWarnings)
 	return rollup, nil
+}
+
+// capWarnings deterministically dedupes and caps report warnings, replacing
+// any overflow with a truncation warning.
+func capWarnings(list []string, max int) []string {
+	if max <= 0 {
+		return []string{}
+	}
+	unique := make([]string, 0, len(list))
+	seen := map[string]bool{}
+	for _, w := range list {
+		w = sanitizeInline(w, 300)
+		if w == "" || seen[w] {
+			continue
+		}
+		seen[w] = true
+		unique = append(unique, w)
+	}
+	if len(unique) <= max {
+		return unique
+	}
+	trunc := fmt.Sprintf("warnings truncated at %d", max)
+	if seen[trunc] {
+		return append([]string{}, unique[:max]...)
+	}
+	out := append([]string{}, unique[:max-1]...)
+	return append(out, trunc)
 }
 
 // mergeFindings aggregates findings across runs deterministically. Findings

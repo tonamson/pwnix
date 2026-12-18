@@ -36,6 +36,7 @@ const (
 	MaxScopeRules          = 200
 	MaxPolicyListEntries   = 200
 	MaxRollupRuns          = 500
+	MaxWarnings            = 50
 	MaxTechniques          = 20
 	MaxTitleRunes          = 200
 	MaxSummaryRunes        = 1000

@@ -424,6 +424,15 @@ func TestValidateRollupRejectsTampering(t *testing.T) {
 			rr.Graph.Edges[0].Kind = "depends_on"
 			rr.Graph.Mermaid = RenderGraphMMD(rr.Graph)
 		}},
+		{"tamper graph mermaid directive", func(rr *EngagementRollup) {
+			rr.Graph.Mermaid += "\n  click n_node_fake \"javascript:alert(1)\"\n"
+		}},
+		{"tamper appendix artifact size", func(rr *EngagementRollup) {
+			rr.Appendix.Artifacts[0].Size++
+		}},
+		{"tamper appendix artifact sha256", func(rr *EngagementRollup) {
+			rr.Appendix.Artifacts[0].SHA256 = strings.Repeat("0", 64)
+		}},
 		{"flip citation trust", func(rr *EngagementRollup) {
 			findRef(rr, "kb:CVE-2021-41773:src-nvd").Trust = "verified"
 		}},
@@ -489,6 +498,10 @@ func TestValidateRollupMarkdownStructureAndGrounding(t *testing.T) {
 		{"unknown uuid", func(s string) string { return s + "\nsee 99999999-0000-0000-0000-000000000000\n" }},
 		{"ungrounded url", func(s string) string { return s + "\n[x](https://evil.example/x)\n" }},
 		{"javascript link", func(s string) string { return s + "\n[x](javascript:alert(1))\n" }},
+		{"angle javascript autolink", func(s string) string { return s + "\n<javascript:alert(1)>\n" }},
+		{"angle surl ungrounded https", func(s string) string { return s + "\n<https://evil.example/path>\n" }},
+		{"reference definition javascript", func(s string) string { return s + "\n[x][y]\n[y]: javascript:alert(1)\n" }},
+		{"reference usage missing definition", func(s string) string { return s + "\n[x][missing]\n" }},
 		{"raw html", func(s string) string { return s + "\n<script>alert(1)</script>\n" }},
 		{"missing mermaid", func(s string) string { return strings.Replace(s, "```mermaid", "```text", 1) }},
 		{"tampered run id in table", func(s string) string {
@@ -501,4 +514,128 @@ func TestValidateRollupMarkdownStructureAndGrounding(t *testing.T) {
 			require.NotEmpty(t, ValidateRollupMarkdown(bad, r, "en", *l), "expected rejection for %s", tc.name)
 		})
 	}
+}
+
+func TestValidateRollupFindingRunOwnership(t *testing.T) {
+	f := newFixture(t)
+	run2 := "88888888-0000-0000-0000-000000000002"
+	require.NoError(t, f.st.CreateRun(f.ctx, domain.Run{
+		ID: run2, EngagementID: f.engID, Goal: "Second pass", Origin: domain.OriginSupervisor,
+		Status: domain.RunCompleted, CreatedAt: f.now.Add(time.Hour), StartedAt: f.now.Add(time.Hour), EndedAt: f.now.Add(2 * time.Hour),
+	}))
+	require.NoError(t, f.st.CreateNode(f.ctx, domain.Node{
+		ID: "node2-plan", RunID: run2, Type: domain.NodePlan, Status: domain.NodeDone,
+		Title: "Plan pass 2", InputJSON: "{}", OutputJSON: "{}", CreatedAt: f.now.Add(time.Hour), UpdatedAt: f.now.Add(time.Hour),
+	}))
+	run2FindingID := "aaaaaaaa-0000-0000-0000-000000000102"
+	require.NoError(t, f.st.CreateCaseItem(f.ctx, domain.CaseItem{
+		ID: run2FindingID, RunID: run2, Kind: domain.CaseFinding, Trust: domain.CaseTrustDerived,
+		Status: domain.CaseStatusVerified, Title: "Unique RCE on worker",
+		ContentJSON: mustJSON(map[string]any{
+			"title": "Unique RCE on worker", "severity": "critical", "evidence": "command output",
+			"impact": "code execution", "remediation": "patch worker", "confidence": "high",
+		}),
+		ProvenanceAgent: "verifier", ProvenanceNode: "node2-plan", ProvenanceSource: "agent_report",
+		ArtifactRefsJSON: "[]", CreatedAt: f.now.Add(110 * time.Second), UpdatedAt: f.now,
+	}))
+	r, err := BuildEngagementRollup(f.ctx, f.deps, f.engID)
+	require.NoError(t, err)
+	l, err := BuildEngagementLedger(f.ctx, f.st, f.engID)
+	require.NoError(t, err)
+	require.Empty(t, ValidateRollup(r, *l))
+
+	cloneRollup := func() *EngagementRollup {
+		b, err := json.Marshal(r)
+		require.NoError(t, err)
+		var out EngagementRollup
+		require.NoError(t, json.Unmarshal(b, &out))
+		return &out
+	}
+	findFinding := func(rr *EngagementRollup, id string) *Finding {
+		for i := range rr.VerifiedFindings {
+			if rr.VerifiedFindings[i].ID == id {
+				return &rr.VerifiedFindings[i]
+			}
+		}
+		return nil
+	}
+	tests := []struct {
+		name   string
+		mutate func(rr *EngagementRollup)
+	}{
+		{"relabel run2 finding to run1", func(rr *EngagementRollup) {
+			findFinding(rr, run2FindingID).RunID = f.runID
+		}},
+		{"relabel run1 finding to run2", func(rr *EngagementRollup) {
+			findFinding(rr, fxVerifiedID).RunID = run2
+		}},
+		{"forged related run without contribution", func(rr *EngagementRollup) {
+			fnd := findFinding(rr, run2FindingID)
+			fnd.RelatedRunIDs = append(fnd.RelatedRunIDs, f.runID)
+		}},
+		{"cross-run artifact evidence without related run", func(rr *EngagementRollup) {
+			fnd := findFinding(rr, run2FindingID)
+			fnd.Evidence = append(fnd.Evidence, EvidenceRef{
+				Kind: "artifact", ID: f.proofArt.ID, ArtifactID: f.proofArt.ID, Excerpt: "cross-run",
+			})
+		}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			rr := cloneRollup()
+			tc.mutate(rr)
+			require.NotEmpty(t, ValidateRollup(rr, *l))
+		})
+	}
+	// A merged finding may span runs when the related run contributes evidence.
+	rr := cloneRollup()
+	fnd := findFinding(rr, run2FindingID)
+	fnd.Evidence = append(fnd.Evidence, EvidenceRef{
+		Kind: "artifact", ID: f.proofArt.ID, ArtifactID: f.proofArt.ID, Excerpt: "merged evidence",
+	})
+	fnd.RelatedRunIDs = append(fnd.RelatedRunIDs, f.runID)
+	require.Empty(t, ValidateRollup(rr, *l))
+}
+
+func TestRollupWarningsCapAlignsBuilderAndValidator(t *testing.T) {
+	f := newFixture(t)
+	for i := 0; i < 55; i++ {
+		runID := fmt.Sprintf("99999999-0000-0000-0000-%012d", i+1)
+		require.NoError(t, f.st.CreateRun(f.ctx, domain.Run{
+			ID: runID, EngagementID: f.engID, Goal: "Warning run", Origin: domain.OriginSupervisor,
+			Status: domain.RunCompleted, CreatedAt: f.now.Add(time.Duration(i+1) * time.Minute),
+			StartedAt: f.now.Add(time.Duration(i+1) * time.Minute), EndedAt: f.now.Add(time.Duration(i+1) * time.Minute),
+		}))
+		require.NoError(t, f.st.CreateGraphSnapshot(f.ctx, domain.GraphSnapshot{
+			ID: fmt.Sprintf("snap-warn-%d", i), RunID: runID, Seq: 1, Label: "bad",
+			NodesJSON: "not-json", EdgesJSON: "[]", CreatedAt: f.now,
+		}))
+	}
+	r, err := BuildEngagementRollup(f.ctx, f.deps, f.engID)
+	require.NoError(t, err)
+	require.Len(t, r.Warnings, MaxWarnings)
+	require.Contains(t, strings.Join(r.Warnings, "\n"), "warnings truncated at 50")
+	l, err := BuildEngagementLedger(f.ctx, f.st, f.engID)
+	require.NoError(t, err)
+	require.Empty(t, ValidateRollup(r, *l))
+}
+
+func TestRollupRunsCapAlignsBuilderAndValidator(t *testing.T) {
+	f := newFixture(t)
+	for i := 0; i < MaxRollupRuns; i++ {
+		runID := fmt.Sprintf("99999999-0000-0000-0000-%012d", i+1)
+		require.NoError(t, f.st.CreateRun(f.ctx, domain.Run{
+			ID: runID, EngagementID: f.engID, Goal: "Bulk run", Origin: domain.OriginSupervisor,
+			Status: domain.RunCompleted, CreatedAt: f.now.Add(time.Duration(i+1) * time.Second),
+			StartedAt: f.now.Add(time.Duration(i+1) * time.Second), EndedAt: f.now.Add(time.Duration(i+1) * time.Second),
+		}))
+	}
+	r, err := BuildEngagementRollup(f.ctx, f.deps, f.engID)
+	require.NoError(t, err)
+	require.Len(t, r.Runs, MaxRollupRuns)
+	require.Contains(t, strings.Join(r.Warnings, "\n"), "runs truncated at 500")
+	l, err := BuildEngagementLedger(f.ctx, f.st, f.engID)
+	require.NoError(t, err)
+	require.Greater(t, len(l.RunIDs), MaxRollupRuns)
+	require.Empty(t, ValidateRollup(r, *l))
 }

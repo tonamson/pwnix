@@ -212,6 +212,45 @@ func TestValidateMarkdownAcceptsRenderedAndRejectsTampering(t *testing.T) {
 		{"raw html img", func(s string) string {
 			return s + "\n<img src=x onerror=alert(1)>\n"
 		}},
+		{"raw html uppercase", func(s string) string {
+			return s + "\n<IMG SRC=x onerror=alert(1)>\n"
+		}},
+		{"angle javascript autolink", func(s string) string {
+			return s + "\n<javascript:alert(1)>\n"
+		}},
+		{"angle surl ungrounded https", func(s string) string {
+			return s + "\n<https://evil.example/path>\n"
+		}},
+		{"angle mixed case javascript", func(s string) string {
+			return s + "\n<JaVaScRiPt:alert(1)>\n"
+		}},
+		{"reference definition javascript", func(s string) string {
+			return s + "\n[x][y]\n[y]: javascript:alert(1)\n"
+		}},
+		{"reference definition data", func(s string) string {
+			return s + "\n[x][y]\n[y]: data:text/html,<script>alert(1)</script>\n"
+		}},
+		{"reference definition ungrounded https", func(s string) string {
+			return s + "\n[x][y]\n[y]: https://evil.example/path\n"
+		}},
+		{"reference usage missing definition", func(s string) string {
+			return s + "\n[x][missing]\n"
+		}},
+		{"mixed case javascript inline", func(s string) string {
+			return s + "\n[x](JaVaScRiPt:alert(1))\n"
+		}},
+		{"entity encoded javascript inline", func(s string) string {
+			return s + "\n[x](javascript&#58;alert(1))\n"
+		}},
+		{"entity encoded scheme inline", func(s string) string {
+			return s + "\n[x](&#106;avascript:alert(1))\n"
+		}},
+		{"whitespace wrapped javascript inline", func(s string) string {
+			return s + "\n[x]( javascript:alert(1) )\n"
+		}},
+		{"reference definition mixed case scheme", func(s string) string {
+			return s + "\n[x][y]\n[y]: JaVaScRiPt:alert(1)\n"
+		}},
 		{"control character", func(s string) string {
 			return s + "\nbad\x00line\n"
 		}},
@@ -245,6 +284,23 @@ func TestValidateMarkdownAcceptsRenderedAndRejectsTampering(t *testing.T) {
 	}
 	// Missing heading with empty markdown.
 	require.NotEmpty(t, ValidateMarkdown("", m, "en"))
+}
+
+func TestValidateMarkdownAcceptsGroundedLinkConstructs(t *testing.T) {
+	f := newFixture(t)
+	m := f.build()
+	md, err := RenderMarkdown(m, "en")
+	require.NoError(t, err)
+	const grounded = "https://nvd.nist.gov/vuln/detail/CVE-2021-41773"
+	additions := []string{
+		"\nSee [NVD][" + "nvd-def" + "].\n[nvd-def]: " + grounded + "\n",
+		"\nSee [" + "NVD" + "][NVD-DEF].\n[nvd-def]: <" + grounded + ">\n",
+		"\nSee <" + grounded + ">.\n",
+		"\nSee [NVD](" + grounded + ").\n",
+	}
+	for _, addition := range additions {
+		require.Empty(t, ValidateMarkdown(md+addition, m, "en"), "addition=%q", addition)
+	}
 }
 
 func TestValidateMarkdownPersistencePopulatedSection(t *testing.T) {
@@ -438,6 +494,18 @@ func TestValidateModelPOCGroundingAndMetadataBinding(t *testing.T) {
 		{"flip poc trust", func(m *Model) {
 			m.VerifiedFindings[0].POC.Trust = "verified"
 		}},
+		{"tamper poc case item binding", func(m *Model) {
+			m.VerifiedFindings[0].POC.CaseItemID = fxUnverifiedID
+		}},
+		{"clear poc case item binding", func(m *Model) {
+			m.VerifiedFindings[0].POC.CaseItemID = ""
+		}},
+		{"tamper poc invocation binding", func(m *Model) {
+			m.VerifiedFindings[0].POC.InvocationID = fxInvKB
+		}},
+		{"tamper appendix poc case item binding", func(m *Model) {
+			m.Appendix.PoCs[0].CaseItemID = fxUnverifiedID
+		}},
 		{"change poc sha256", func(m *Model) {
 			m.VerifiedFindings[0].POC.SHA256 = strings.Repeat("e", 64)
 		}},
@@ -478,6 +546,33 @@ func TestValidateModelPOCGroundingAndMetadataBinding(t *testing.T) {
 	require.NotContains(t, string(mb), "print('poc')")
 }
 
+func TestValidateModelAppendixArtifactMetadataBinding(t *testing.T) {
+	f := newFixture(t)
+	base := f.build()
+	l := *f.ledger()
+	require.Empty(t, ValidateModel(base, l))
+	require.NotEmpty(t, base.Appendix.Artifacts)
+	tests := []struct {
+		name   string
+		mutate func(a *ArtifactRef)
+	}{
+		{"kind", func(a *ArtifactRef) { a.Kind = "forged-kind" }},
+		{"media_type", func(a *ArtifactRef) { a.MediaType = "application/json" }},
+		{"sha256", func(a *ArtifactRef) { a.SHA256 = strings.Repeat("d", 64) }},
+		{"size", func(a *ArtifactRef) { a.Size++ }},
+		{"trust", func(a *ArtifactRef) { a.Trust = "verified" }},
+		{"provenance", func(a *ArtifactRef) { a.Provenance = "forged" }},
+		{"created_at", func(a *ArtifactRef) { a.CreatedAt = a.CreatedAt.Add(time.Hour) }},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			m := cloneModel(t, base)
+			tc.mutate(&m.Appendix.Artifacts[0])
+			require.NotEmpty(t, ValidateModel(m, l))
+		})
+	}
+}
+
 func TestValidateModelGraphGrounding(t *testing.T) {
 	f := newFixture(t)
 	base := f.build()
@@ -514,6 +609,12 @@ func TestValidateModelGraphGrounding(t *testing.T) {
 			m.Graph.Mermaid = RenderGraphMMD(m.Graph)
 		}},
 		{"tamper snapshot seq", func(m *Model) { m.Graph.SnapshotSeq = 9 }},
+		{"tamper mermaid click directive", func(m *Model) {
+			m.Graph.Mermaid += "\n  click n_node_fake \"javascript:alert(1)\"\n"
+		}},
+		{"tamper mermaid label", func(m *Model) {
+			m.Graph.Mermaid = strings.Replace(m.Graph.Mermaid, "flowchart TD", "flowchart LR", 1)
+		}},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -522,6 +623,26 @@ func TestValidateModelGraphGrounding(t *testing.T) {
 			require.NotEmpty(t, ValidateModel(m, l))
 		})
 	}
+}
+
+func TestValidateModelGraphGroundKnownFalseSkipsGraphGrounding(t *testing.T) {
+	f := newFixture(t)
+	base := f.build()
+	l := *f.ledger()
+	require.Empty(t, ValidateModel(base, l))
+
+	unknown := l
+	unknown.GraphGroundKnown = false
+	unknown.GraphNodes = map[string]GraphNode{}
+	unknown.GraphEdges = map[string]GraphEdge{}
+	unknown.GraphSnapshotSeq = 0
+	require.Empty(t, ValidateModel(base, unknown))
+
+	known := l
+	known.GraphGroundKnown = true
+	known.GraphNodes = map[string]GraphNode{}
+	known.GraphEdges = map[string]GraphEdge{}
+	require.NotEmpty(t, ValidateModel(base, known))
 }
 
 func TestValidateModelScopeMetadataGrounding(t *testing.T) {
