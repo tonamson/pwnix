@@ -4,6 +4,7 @@ Ngày khảo sát: 2026-12-16. Số sao/license/last-push lấy qua GitHub API (
 Trạng thái: **đã được operator duyệt toàn bộ** (thư viện nền + tất cả pack tool) ngày 2026-12-16.
 Đã chốt: SQLite `modernc` pure-Go; queue thử River (MPL-2.0) + fallback SQLite; approval mặc định **risk-based**; làm hết các pack; danh sách mục đích từng tool: `docs/research/redteam-tool-inventory.md`.
 Bổ sung 2026-12-16: **CVE Research pack** (tra CVE cũ + mới/updated + research web).
+Cập nhật triển khai M6 (2026-12-18): trạng thái manifest/license/skip thực tế, image pin/checksum và giới hạn L3 gateway xem mục 6; chi tiết vận hành xem `docs/guides/tool-packs.md` và `docs/guides/l3-gateway.md`.
 
 ## 1. Tiêu chí chọn
 
@@ -302,3 +303,54 @@ AI agent cần tra được **CVE cũ lẫn CVE mới/updated** khi recon công 
 - [x] Approval mặc định risk-based (đã chốt).
 - [ ] Sandbox per-call ephemeral, image digest-pinned, hardened, scope-guard fail-closed, không secret trong sandbox.
 - [ ] Approval gắn hash invocation + hết hạn 15 phút + dùng 1 lần; pause/resume giữ approval; kill switch.
+
+## 6. Cập nhật triển khai M6 (2026-12-18) — trạng thái thực tế, license và skip notes
+
+Phần này ghi lại trạng thái **đã commit thực tế** của M6 (không thay đổi lịch sử khảo sát/duyệt ở các mục 1–5). Tài liệu vận hành chi tiết: `docs/guides/tool-packs.md` (manifest, schema, build/parser, image/checksum, data, credential, troubleshooting) và `docs/guides/l3-gateway.md` (rtnet, nftables, DNS guard, caps, audit, lab smoke).
+
+### 6.1 Trạng thái đã ship
+
+- **APT/Internal (`apt-internal`) — 5/7 manifest:** `nmap_scan`, `impacket_action`, `bloodhound_collect`, `certipy_action`, `kerbrute_enum`.
+- **Web Phase 2 (`web-phase2`) — 4/11 manifest CLI + 1 internal tool:** `naabu_scan`, `nikto_scan`, `gitleaks_scan`, `trufflehog_scan`; internal control-plane tool `interactsh_poll` (self-hosted OAST, không sandbox, token DB-encrypted, không vào sandbox).
+- **Curated Data (`curated-data`) — 6/6 dataset + internal tool:** `rt-data:local` với `dir-small`, `dir-medium`, `dns-small`, `users-small`, `passwords-small`, `payloads-index` (SecLists commit `5f007371eecc99c4a2c335b806f78cf5fc03cf57`; PayloadsAllTheThings commit `40ec65b3d4b2d48f7879791ef5066b4e481f42cb`); internal tool `payload_lookup` (local, untrusted, không network/exec), stage read-only `/work/data/<id>` mode `0444` uid/gid `65532`.
+- **Images pin/lazy:** `rt-tools-apt:local` (checksum Dockerfile `sha256:290672…`; real-dind build/smoke ban đầu Task 6 PASS trên `linux/arm64` trước khi Task 9 thêm wrapper BloodHound/Certipy và đổi checksum — **image cuối chưa rebuild/smoke lại trong dind**), `rt-tools-web2:local` (`sha256:537669…`; Task 7 host build + hardened smoke PASS; Task 10 real-dind `TestWeb2ToolImageBuildInDind` PASS 62.47s), `rt-data:local` (`sha256:d78c67e…`; Task 8 real-dind build/staging PASS), `rt-oast:local` (`sha256:5a626f…`; Task 7 host build hardened smoke PASS, guarded dind test chưa chạy), `rt-tools-browser:local` **không build/register**. Tất cả dùng base digest `alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f`; build thật xác minh trên `linux/arm64`, amd64 hash được pin nhưng chưa chạy thử.
+- **Policy/approval:** pack `apt-internal`/`web-phase2`/`curated-data`; class `apt`; risk `critical`; `ActionPolicyForManifest`; dangerous approval classes escalate ≥ `high`; APT/high/critical/dangerous luôn cần approval cả `risk_based`/`strict`; `payload_lookup` low/kb/local auto dưới `risk_based`, cần approval dưới `strict`; pack allowlist deny thắng; canonical approval hash (`rtresearch.approval.v1`) gồm L3 policy/caps/credential scope; TTL 15 phút single-use.
+- **Credentials:** chỉ `credential_ref`; placeholder runtime `{{RT_CRED_*}}`/`{{RT_PROXY_URL}}`; secret không vào args JSON/argv lưu/approval/events/artifacts/output/logs; credential files `0400` uid/gid `65532` trong `/work/creds/<random>`. Production `cmd/rtw` đặt `CredentialResolver=nil` → mọi action cần credential fail closed `credential_unavailable` trước container cho tới khi V2 U1 Task 15 nối vault resolver.
+- **OAST:** protocol interactsh-server 1.4.1 đã verify; server host phải có **đúng host** trong research allowlist (`IntelSettings.ResearchAllowlistJSON`); token write-only, AES-256-GCM sealed trong settings `oast.config`; UI Settings → Tools → OAST; `rt-oast:local` không auto-start.
+- **L3 gateway:** migration thực tế `00007_m6_l3.sql` (placeholder `000NN_m6_l3.sql`); `rtnet` lazy trong dind, admin bearer mặc định port 18081, nft source-CIDR rules, DNS guard, caps mặc định 100 pps/200 burst, 60 conn/min/10 burst, max concurrent 2, DNS 60/min burst 10, clamp-never-widen; audit cursor `rtnet_audit_cursors`; global/engagement settings + API + UI. **Lab smoke guarded hiện BLOCKED exit 2** trên dind Docker 29.10.2 (`Network unreachable` tại allowed-flow probe; endpoint Gateway không được Docker honor + IPAM gateway `.2` xung đột static `.2`; denied-port/rate-cap/audit probes chưa chạy tới); unguarded SKIP exit 0; không claim pass. Gateway fail-closed, không host/proxy fallback.
+
+### 6.2 License notes cuối (đã verify trong manifest)
+
+| Tool/manifest | License | Ghi chú chính (verbatim license_note nằm trong manifest/guide) |
+|---|---|---|
+| `nmap_scan` | `Nmap Public Source License` | NPSL 0.95 (GPLv2-derived); internal-only, not redistributed by default; NPSL notice bundled; chỉ 6 NSE scripts curated; vulners/vulscan excluded |
+| `impacket_action` | `Apache-2.0 (modified)` | Upstream LICENSE là modified Apache; internal-only, not redistributed; LICENSE bundled |
+| `bloodhound_collect` | `MIT` | BloodHound.py MIT; BloodHound core Apache-2.0 noted; LICENSE bundled |
+| `certipy_action` | `MIT` | Certipy MIT; action allowlist v1 chỉ `find`; `req`/PFX/private-key/ccache deferred/excluded |
+| `kerbrute_enum` | `Apache-2.0` | Kerbrute Apache-2.0; action allowlist v1 chỉ `userenum`; `passwordspray` deferred V2 |
+| `naabu_scan` | `MIT` | naabu 2.8.0; internal-only, not redistributed |
+| `nikto_scan` | `GPL-3.0-only` | Verified từ upstream COPYING; internal-only, not redistributed by default |
+| `gitleaks_scan` | `MIT` | gitleaks 8.30.1; internal-only, not redistributed |
+| `trufflehog_scan` | `AGPL-3.0` | trufflehog 3.100.2; internal-only, not redistributed by default |
+| `interactsh_poll` | `MIT` | interactsh 1.4.1 MIT; control-plane only; token DB-encrypted never in sandbox; ATT&CK `T1190` |
+| `payload_lookup` | chưa set metadata | Internal tool hiện không set `license`/`license_note`/`attack_technique_ids` trong `InternalToolSpec` (API omit); dataset/citation `payloads-index` mang `MIT` (PayloadsAllTheThings) — metadata gap đã ghi trong guide |
+| SecLists/PayloadsAllTheThings | `MIT` | Bundled upstream LICENSE tại `/opt/rt-data/licenses/`; bounded subsets; image label MIT |
+| `rt-oast:local` image | `MIT` | interactsh-server 1.4.1; operator runbook only, not auto-started |
+| `rt-tools-apt:local` image labels | NPSL-0.95, LGPL-3.0-only, Apache-2.0, BSD-2-Clause, MIT | evil-winrm LGPL-3.0-only internal-only/not redistributed; Impacket modified Apache internal-only; nmap NPSL internal-only |
+| `rt-tools-web2:local` image labels | MIT, Apache-2.0, AGPL-3.0, GPL-2.0, GPL-3.0-only | WhatWeb GPL-2.0 internal-only; nikto GPL-3.0-only internal-only; trufflehog AGPL-3.0 internal-only |
+
+### 6.3 Skip notes thực tế (không có manifest)
+
+Các lý do dưới đây đã verify theo Task 6–10 và được ghi trong `toolcatalog.APTSkippedManifests` / `Web2SkippedManifests()` / `sandbox.SkippedToolCapabilities()` (không copy placeholder):
+
+- **`netexec_action`** (NetExec 1.5.1, BSD-2-Clause, có trong image APT): pinned NetExec 1.5.1 không có `--json` (chỉ `--no-progress`/`--log`/`--verbose`/`--debug`); strict `netexec-json` output không verify được và không cho phép text-parser fallback → omit manifest; `netexec-json` parser/fixture chỉ còn cho contract test.
+- **`evil_winrm_exec`** (evil-winrm 4.1, LGPL-3.0-only/internal-only, có trong image APT): pinned evil-winrm 4.1 không có flag thực thi non-interactive (`-x`/`--exec` không có trong OptionParser), chỉ có Readline PowerShell shell tương tác → không thể enforce fixed argv an toàn → omit; `evil-winrm-text` parser/fixture chỉ cho contract test.
+- **`feroxbuster_scan`** (MIT upstream, không có trong image): feroxbuster 2.14.0 Linux binaries glibc-only, fail trên Alpine 3.22 (`__res_init` missing; kể cả với gcompat/libgcc), không có musl release asset → omit khỏi image/manifest.
+- **`gowitness_scan`** (GPL-3.0 nếu từng build): không build/verify được `rt-tools-browser:local` digest-pinned Chromium + gowitness headless non-root hardened smoke; Chromium cần `--no-sandbox` làm yếu sandbox → không image/manifest/parser.
+- **`gobuster_scan`** (Apache-2.0, có trong image): gobuster 3.8.2 `dir` không có JSON/`--format` flag (`--format json` bị reject) → không có `gobuster-json` contract; proxy env hoạt động nhưng JSON unsupported → omit.
+- **`dalfox_scan`** (MIT, có trong image): dalfox 3.3.0 không honor `HTTP_PROXY`/`HTTPS_PROXY` (chỉ explicit `--proxy`, nhưng proxy phải env-only; reqwest client build không có proxy-from-environment) → omit.
+- **`whatweb_scan`** (GPL-2.0 internal-only, có trong image): WhatWeb 0.6.4 ignores `HTTP_PROXY`/`HTTPS_PROXY` (chỉ `--proxy`/`$USE_PROXY`) → env-only proxy không verify được → omit.
+- **`amass_enum`** (Apache-2.0, có trong image): amass 5.1.3 `amass enum` là client tới engine API riêng `127.0.0.1:4000`; engine startup fail trong sandbox network-isolated (BGPtools DNS) và flags theo brief (`-json /work/out/amass.jsonl`, `-max-dns-queries`) không tồn tại ở v5.1.3 (no `-json`) → omit.
+- **`proxify_capture`** (MIT, có trong image): proxify 0.0.16 chỉ là proxy listener HTTP/SOCKS chạy lâu dài, không có one-shot non-interactive replay/capture hay input-request artifact flag → contract `input_artifact_id` không khả thi → omit.
+
+Ngoài ra `rt-tools-web2:local` vẫn chứa các tool bị skip manifest (`dalfox`, `gobuster`, `amass`, `proxify`, `whatweb`) và `rt-tools-apt:local` chứa NetExec/evil-winrm vì image pin/version/help smoke đã verify; chúng không được expose qua manifest/parser. Không có placeholder manifest/checksum/hash nào.
