@@ -61,24 +61,24 @@ Vai trò: Bản đồ điều phối toàn bộ công việc còn lại. Mỗi m
 
 ### 5. M6 — APT/Internal pack + L3 gateway + Web phase 2/data
 - Spec: base spec §7 tool packs; inventory §2/§4; research docs `redteam-tool-inventory.md`, `tool-library-approval-matrix.md`.
-- Plan cần viết (`...-m6-apt-web-phase2.md`). Lưu ý V2 U1/U2/U3 mở rộng sâu phần APT/L3/session/C2; M6 đảm bảo baseline tool manifests/parsers/images + approval matrix + lab tests.
+- Plan: `docs/superpowers/plans/2026-12-17-rt-research-m6-apt-web-phase2.md` (13 task, đã viết). Lưu ý V2 U1/U2/U3 mở rộng sâu phần APT/L3/session/C2; M6 đảm bảo baseline tool manifests/parsers/images + approval matrix + lab tests.
 - Scope dự kiến: tool manifests/action allowlist/parsers: nmap (ports/service detection/curated NSE), NetExec, Impacket (action allowlist), BloodHound.py, Certipy, Kerbrute, evil-winrm (+ L3 gateway mode + packet rate cap nếu chưa có từ V2 U1); Web phase 2/data: naabu, dalfox, interactsh, gobuster/feroxbuster, gowitness, WhatWeb, nikto, amass, proxify, gitleaks, trufflehog; curated wordlists/data (SecLists/PayloadsAllTheThings) pinned; approval docs/test; lab smoke for internal web target.
 - Exit: tool manifests pinned + unit/integration tests (fake dind + labs); approval/risk policy đúng; docs license notes; scope/rate enforcement.
 
 ### 6. M7 — Cloud pack + Phase 3 (C2/emulation/pivoting/Windows-native)
 - Spec: base spec §7; inventory §5/§6.
-- Plan cần viết (`...-m7-cloud-phase3.md`).
+- Plan: `docs/superpowers/plans/2026-12-17-rt-research-m7-cloud-phase3.md` (12 task, đã viết).
 - Scope dự kiến: cloud tool calls Prowler/ScoutSuite/Pacu/Stratus Red Team/cloud_enum với credential broker/scope (theo V2 spec nếu U1-U3 đã có vault/runtime); Phase 3 C2/emulation/pivoting/Windows-native tools (Metasploit, Sliver, Caldera, Atomic Red Team, Rubeus, Mimikatz, Responder, chisel, ligolo-ng, hashcat, Mythic, Empire) — chỉ bật lab cô lập/approval đặc biệt, service riêng; Windows runner/Wine profile; tests + docs; điều phối với V2 U2/U3 (nếu V2 đã triển khai session/QEMU thì M7 dùng lại).
 - Exit: cloud pack tests với fake/allowlisted provider; Phase 3 manifests/service lifecycle tests (lab-skipped nếu thiếu image); docs/runbooks.
 
 ### 7. V2 — Deep Red-team / Zero-day / Universal Report / APT Upgrade
 - Spec: `docs/superpowers/specs/2026-12-17-rt-research-v2-apt-research-upgrade-design.md` + addenda (`training-knowledge`, `telegram-notifications-chaining`).
 - **U1 APT Foundation** — plan `docs/superpowers/plans/2026-12-17-rt-research-v2-u1-apt-foundation.md` (15 task): topology/assets, vault+redaction, sessions store, dind exec, runtime interface + dind session, QEMU provider, policy v2/caps/step-up, rtnet L3 gateway/L2, findings/evidence/PoC/verify, ATT&CK/persistence/cleanup/experiments, resource locks/parallel scheduler, cleanup orchestrator/node types, per-node approval/caps, session jobs + V2 API, lab-apt hybrid/config wiring.
-- **U2 APT pack & playbooks** — plan to write: manifests/parsers nmap/NetExec/Impacket/BloodHound/Certipy/Kerbrute/evil-winrm + action allowlists, playbooks ATT&CK, creds reuse vault, lab validation Samba AD/GOAD/QEMU Windows.
-- **U3 C2/emulation/pivot/cloud** — plan to write: session services Sliver/Caldera/Atomic/Metasploit/Responder/chisel/ligolo, Windows-native Rubeus/Mimikatz/SharpHound, cloud credential broker + cloud pack + lab-cloud.
-- **U4 Universal report/PoC engine** — plan to write (mở rộng M5): canonical finding/evidence/poc, 4 report profiles (bug bounty, client red team, APT/ATT&CK, technical writeup), PoC packages + clean-state replay, ZIP/HTML/JSON/ATT&CK navigator, EN/VI, grounding validator, UI preview.
-- **U5 Zero-day research** — plan to write: source assets/indexer/build sandbox/static-taint/patch-variant/fuzz/crash triage; blackbox hypothesis/differential/OAST/lab replica; roles code_analyst/vuln_researcher/exploit_dev/poc_verifier; verification gate; benchmarks.
-- **U6 Hardening/certification** — plan to write: digest pin mọi image, backup/retention, soak/chaos/security suite, docs/runbooks/SOP, metric dashboard.
+- **U2 APT pack & playbooks** — plan `docs/superpowers/plans/2026-12-17-rt-research-v2-u2-apt-pack-playbooks.md` (14 task, đã viết).
+- **U3 C2/emulation/pivot/cloud** — plan `docs/superpowers/plans/2026-12-17-rt-research-v2-u3-c2-emulation-pivot-cloud.md` (13 task, đã viết).
+- **U4 Universal report/PoC engine** — plan `docs/superpowers/plans/2026-12-17-rt-research-v2-u4-universal-report-poc-engine.md` (11 task, đã viết).
+- **U5 Zero-day research** — plan `docs/superpowers/plans/2026-12-17-rt-research-v2-u5-zero-day-research.md` (13 task, đã viết).
+- **U6 Hardening/certification** — plan `docs/superpowers/plans/2026-12-17-rt-research-v2-u6-hardening-certification.md` (12 task, đã viết).
 - **U7 Trajectory Capture, Knowledge Lake & Teacher–Student Dataset** — plan `docs/superpowers/plans/2026-12-17-rt-research-v2-u7-trajectory-knowledge-distillation.md` (9 task; teacher DeepSeek V4.1 Flash 1214 DB profile; capture all LLM calls/reasoning visible; knowledge lake FTS; rewards; rtexport SFT/DPO/RL/raw; rlenv; provider format probe; wiring/e2e/docs).
 - **U8 Telegram Notifications & Gadget-Chain Composition** — plan `docs/superpowers/plans/2026-12-17-rt-research-v2-u8-telegram-notifications-gadget-chains.md` (8 task; Telegram bot DB-encrypted token/chat IDs/severity filter; async notify job/dedupe/retry/redaction; AI gadget-chain prompts/schema; chain verification end-to-end + severity evidence gate; APIs/UI; e2e fake Telegram + docs).
 - Order: U1 → U7 (capture hooks as early as feasible) → U2/U3/U4/U5/U6; U8 after U4 (or notify settings can follow U1); mọi phase dùng plan riêng khi tới lượt, cập nhật master roadmap này.
