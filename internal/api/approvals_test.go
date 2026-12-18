@@ -87,9 +87,12 @@ func TestListApprovals(t *testing.T) {
 
 	first := list.Data[0]
 	require.ElementsMatch(t, []string{
-		"id", "run_id", "node_id", "tool_invocation_id", "description", "risk",
-		"proposed_action_json", "invocation_hash", "status", "reason",
-		"requested_at", "expires_at", "decided_at",
+		"id", "approval_id", "approval_kind", "engagement_id", "run_id", "node_id",
+		"tool_invocation_id", "session_id", "session_action_id",
+		"plan_node_ids_json", "blast_radius_json", "cleanup_plan_json",
+		"description", "risk", "proposed_action_json", "required_classes",
+		"invocation_hash", "approval_hash", "status", "reason",
+		"requested_at", "expires_at", "decided_at", "consumed_at", "consumed_ref",
 	}, mapKeys(first))
 	require.Equal(t, "pending", first["status"])
 	require.Equal(t, "medium", first["risk"])

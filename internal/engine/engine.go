@@ -35,6 +35,8 @@ import (
 	"rtresearch/internal/runtime"
 	"rtresearch/internal/store"
 	"rtresearch/internal/toolexec"
+	"rtresearch/internal/vault"
+	"rtresearch/internal/verify"
 )
 
 const (
@@ -162,6 +164,21 @@ type Config struct {
 	// service backed by Store and the engine clock; an explicitly configured
 	// service with a nil Store fails closed on use.
 	Approvals *approval.Service
+	// Vault resolves credential_ref secrets transiently for session bindings
+	// and redaction. Nil fails closed when a session references secrets.
+	Vault *vault.Service
+	// Redactor is the shared exact-secret/pattern redactor used before
+	// persisting session output, errors and events. Nil falls back to the
+	// vault redactor or a fresh pattern redactor.
+	Redactor *vault.Redactor
+	// Verify is the canonical findings/evidence verification service.
+	Verify *verify.Service
+	// SessionTTL is the default session lifetime. Zero/negative defaults to
+	// 60 minutes.
+	SessionTTL time.Duration
+	// SessionOpHandlers registers additive session operations for later
+	// phases without changing the U1 base op semantics.
+	SessionOpHandlers map[string]SessionOpHandler
 }
 
 // Engine is the durable run engine.
@@ -201,6 +218,17 @@ type Engine struct {
 	CapTracker *policy.CapTracker
 	// Approvals is the shared approval workflow service.
 	Approvals *approval.Service
+	// Vault resolves credential_ref secrets transiently for session bindings
+	// and redaction.
+	Vault *vault.Service
+	// Redactor is the shared session/run redactor.
+	Redactor *vault.Redactor
+	// Verify is the canonical findings/evidence verification service.
+	Verify *verify.Service
+	// SessionTTL is the default session lifetime (default 60m).
+	SessionTTL time.Duration
+	// SessionOpHandlers registers additive session operations for later phases.
+	SessionOpHandlers map[string]SessionOpHandler
 
 	// stateMu serializes run/node durable state transitions (checkpoints,
 	// pause/stop/fail/finalize and control mutations) while parallel node
@@ -265,6 +293,11 @@ func New(cfg Config) *Engine {
 		NodeHandlers:       cfg.NodeHandlers,
 		Caps:               cfg.Caps,
 		Approvals:          cfg.Approvals,
+		Vault:              cfg.Vault,
+		Redactor:           cfg.Redactor,
+		Verify:             cfg.Verify,
+		SessionTTL:         cfg.SessionTTL,
+		SessionOpHandlers:  cfg.SessionOpHandlers,
 	}
 	if e.Caps == nil {
 		e.Caps = cfg.CapTracker

@@ -11,10 +11,14 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"rtresearch/internal/approval"
 	"rtresearch/internal/artifacts"
 	"rtresearch/internal/domain"
+	"rtresearch/internal/policy"
 	"rtresearch/internal/secrets"
 	"rtresearch/internal/store"
+	"rtresearch/internal/vault"
+	"rtresearch/internal/verify"
 )
 
 // newM2Env wires a test server with a real SQLite store and an artifact store.
@@ -34,7 +38,15 @@ func newM2EnvWithClock(t *testing.T, now func() time.Time) (*httptest.Server, *s
 	token, err := LoadOrCreateToken(filepath.Join(dir, "auth.token"))
 	require.NoError(t, err)
 	art := &artifacts.Store{Records: st, Dir: filepath.Join(dir, "artifacts")}
-	srv := New(Deps{Store: st, Sealer: sealer, Auth: NewAuth(token), Artifacts: art, Now: now})
+	redactor := vault.NewRedactor()
+	vaultSvc := &vault.Service{Store: st, Sealer: sealer, Redactor: redactor, Now: now}
+	srv := New(Deps{
+		Store: st, Sealer: sealer, Auth: NewAuth(token), Artifacts: art, Now: now,
+		Vault:     vaultSvc,
+		Verify:    &verify.Service{Store: st, Now: now},
+		Approvals: &approval.Service{Store: st, Now: now},
+		Caps:      &policy.CapTracker{Store: st, Now: now},
+	})
 	ts := httptest.NewServer(srv.Handler())
 	t.Cleanup(ts.Close)
 	return ts, st, token, art
@@ -141,8 +153,8 @@ func TestEngagementCRUDAndValidation(t *testing.T) {
 	created := decodeObject(t, data)
 	require.ElementsMatch(t, []string{
 		"id", "name", "client", "contract_ref", "authorized_by",
-		"valid_from", "valid_to", "status", "notes", "trace_capture_mode",
-		"created_at", "updated_at",
+		"valid_from", "valid_to", "status", "notes", "profile", "environment",
+		"trace_capture_mode", "created_at", "updated_at",
 	}, mapKeys(created))
 	require.Equal(t, "off", created["trace_capture_mode"])
 	require.Equal(t, "Acme Q1", created["name"])

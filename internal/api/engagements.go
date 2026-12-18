@@ -18,38 +18,56 @@ import (
 )
 
 type engagementRequest struct {
-	Name             string                  `json:"name"`
-	Client           string                  `json:"client"`
-	ContractRef      string                  `json:"contract_ref"`
-	AuthorizedBy     string                  `json:"authorized_by"`
-	ValidFrom        string                  `json:"valid_from"`
-	ValidTo          string                  `json:"valid_to"`
-	Notes            string                  `json:"notes"`
-	TraceCaptureMode domain.TraceCaptureMode `json:"trace_capture_mode"`
+	Name             string                   `json:"name"`
+	Client           string                   `json:"client"`
+	ContractRef      string                   `json:"contract_ref"`
+	AuthorizedBy     string                   `json:"authorized_by"`
+	ValidFrom        string                   `json:"valid_from"`
+	ValidTo          string                   `json:"valid_to"`
+	Notes            string                   `json:"notes"`
+	Profile          domain.EngagementProfile `json:"profile"`
+	Environment      domain.Environment       `json:"environment"`
+	TraceCaptureMode domain.TraceCaptureMode  `json:"trace_capture_mode"`
 }
 
 type engagementResponse struct {
-	ID               string                  `json:"id"`
-	Name             string                  `json:"name"`
-	Client           string                  `json:"client"`
-	ContractRef      string                  `json:"contract_ref"`
-	AuthorizedBy     string                  `json:"authorized_by"`
-	ValidFrom        time.Time               `json:"valid_from"`
-	ValidTo          time.Time               `json:"valid_to"`
-	Status           domain.EngagementStatus `json:"status"`
-	Notes            string                  `json:"notes"`
-	TraceCaptureMode domain.TraceCaptureMode `json:"trace_capture_mode"`
-	CreatedAt        time.Time               `json:"created_at"`
-	UpdatedAt        time.Time               `json:"updated_at"`
+	ID               string                   `json:"id"`
+	Name             string                   `json:"name"`
+	Client           string                   `json:"client"`
+	ContractRef      string                   `json:"contract_ref"`
+	AuthorizedBy     string                   `json:"authorized_by"`
+	ValidFrom        time.Time                `json:"valid_from"`
+	ValidTo          time.Time                `json:"valid_to"`
+	Status           domain.EngagementStatus  `json:"status"`
+	Notes            string                   `json:"notes"`
+	Profile          domain.EngagementProfile `json:"profile"`
+	Environment      domain.Environment       `json:"environment"`
+	TraceCaptureMode domain.TraceCaptureMode  `json:"trace_capture_mode"`
+	CreatedAt        time.Time                `json:"created_at"`
+	UpdatedAt        time.Time                `json:"updated_at"`
 }
 
 func engagementResponseFrom(e domain.Engagement) engagementResponse {
 	return engagementResponse{
 		ID: e.ID, Name: e.Name, Client: e.Client, ContractRef: e.ContractRef,
 		AuthorizedBy: e.AuthorizedBy, ValidFrom: e.ValidFrom, ValidTo: e.ValidTo,
-		Status: e.Status, Notes: e.Notes, TraceCaptureMode: e.TraceCaptureMode.Effective(),
-		CreatedAt: e.CreatedAt, UpdatedAt: e.UpdatedAt,
+		Status: e.Status, Notes: e.Notes,
+		Profile: e.Profile.Effective(), Environment: e.Environment.Effective(),
+		TraceCaptureMode: e.TraceCaptureMode.Effective(),
+		CreatedAt:        e.CreatedAt, UpdatedAt: e.UpdatedAt,
 	}
+}
+
+func validateEngagementProfileEnvironment(profile domain.EngagementProfile, env domain.Environment) (domain.EngagementProfile, domain.Environment, error) {
+	p := profile.Effective()
+	if !p.Valid() {
+		return "", "", errors.New("profile must be web, apt_internal, cloud, or research")
+	}
+	e := env.Effective()
+	if !e.Valid() {
+		return "", "", errors.New("environment must be lab or production")
+	}
+	return p, e, nil
 }
 
 const engagementTraceCaptureAuditChanged = "engagement_trace_capture_changed"
@@ -122,6 +140,11 @@ func (s *Server) createEngagement(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
 		return
 	}
+	profile, env, err := validateEngagementProfileEnvironment(req.Profile, req.Environment)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+		return
+	}
 	now := s.deps.Now().UTC()
 	e := domain.Engagement{
 		ID:               uuid.NewString(),
@@ -133,6 +156,8 @@ func (s *Server) createEngagement(w http.ResponseWriter, r *http.Request) {
 		ValidFrom:        from,
 		ValidTo:          to,
 		Status:           domain.EngagementDraft,
+		Profile:          profile,
+		Environment:      env,
 		TraceCaptureMode: mode,
 		CreatedAt:        now,
 		UpdatedAt:        now,
@@ -177,6 +202,11 @@ func (s *Server) updateEngagement(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
 		return
 	}
+	profile, env, err := validateEngagementProfileEnvironment(req.Profile, req.Environment)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+		return
+	}
 	oldMode := existing.TraceCaptureMode.Effective()
 	existing.Name = strings.TrimSpace(req.Name)
 	existing.Client = strings.TrimSpace(req.Client)
@@ -185,6 +215,8 @@ func (s *Server) updateEngagement(w http.ResponseWriter, r *http.Request) {
 	existing.Notes = strings.TrimSpace(req.Notes)
 	existing.ValidFrom = from
 	existing.ValidTo = to
+	existing.Profile = profile
+	existing.Environment = env
 	existing.TraceCaptureMode = mode
 	existing.UpdatedAt = s.deps.Now().UTC()
 	if err := s.deps.Store.UpdateEngagement(r.Context(), *existing); err != nil {

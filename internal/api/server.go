@@ -7,15 +7,19 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"rtresearch/internal/approval"
 	"rtresearch/internal/artifacts"
 	"rtresearch/internal/cloudbroker"
 	"rtresearch/internal/domain"
 	"rtresearch/internal/engine"
 	"rtresearch/internal/kb"
 	"rtresearch/internal/oast"
+	"rtresearch/internal/policy"
 	"rtresearch/internal/providers"
 	"rtresearch/internal/secrets"
 	"rtresearch/internal/store"
+	"rtresearch/internal/vault"
+	"rtresearch/internal/verify"
 )
 
 type Tester interface {
@@ -32,6 +36,7 @@ type RunController interface {
 	ResumeRun(ctx context.Context, runID string) error
 	StopRun(ctx context.Context, runID string) error
 	EnqueueSupervisorTurn(ctx context.Context, threadID, messageID string) (string, error)
+	EnqueueSessionOp(ctx context.Context, op engine.SessionOpPayload) (string, error)
 }
 
 // LabCommander enqueues Phase 3 lab service stop jobs on rtd's SQLite queue.
@@ -57,7 +62,13 @@ type Deps struct {
 	// LabCommander enqueues lab_service_stop jobs for the Phase 3 services API.
 	// Stop routes fail closed with 503 when it is not wired.
 	LabCommander LabCommander
-	Now          func() time.Time
+	// V2 U1 shared services. Routes requiring a nil service fail closed with
+	// 503; legacy approval reads/decisions fall back to Store+Now.
+	Vault     *vault.Service
+	Verify    *verify.Service
+	Approvals *approval.Service
+	Caps      *policy.CapTracker
+	Now       func() time.Time
 	// LogDir is the directory containing rotating rtd/rtw JSONL system logs
 	// exposed by the system logs endpoints. Empty disables file reads.
 	LogDir string
@@ -107,6 +118,21 @@ func New(deps Deps) *Server {
 			pr.Delete("/{id}/scope-rules/{ruleID}", s.deleteScopeRule)
 			pr.Get("/{id}/policy", s.getPolicy)
 			pr.Put("/{id}/policy", s.updatePolicy)
+			pr.Get("/{id}/policy/campaign", s.getCampaignPolicy)
+			pr.Put("/{id}/policy/campaign", s.updateCampaignPolicy)
+			pr.Get("/{id}/topology", s.getTopology)
+			pr.Route("/{id}/assets", func(pr chi.Router) {
+				pr.Get("/", s.listAssets)
+				pr.Post("/", s.createAsset)
+			})
+			pr.Route("/{id}/segments", func(pr chi.Router) {
+				pr.Get("/", s.listSegments)
+				pr.Post("/", s.createSegment)
+			})
+			pr.Route("/{id}/credentials", func(pr chi.Router) {
+				pr.Get("/", s.listCredentials)
+				pr.Post("/", s.createCredential)
+			})
 			pr.Route("/{id}/cloud", func(pr chi.Router) {
 				pr.Get("/accounts", s.listCloudAccounts)
 				pr.Post("/accounts", s.createCloudAccount)
@@ -151,6 +177,7 @@ func New(deps Deps) *Server {
 			pr.Post("/{id}/report/rebuild", s.rebuildRunReport)
 			pr.Get("/{id}/report/export", s.exportRunReport)
 			pr.Get("/{id}/events", s.runEvents)
+			pr.Get("/{id}/findings", s.listRunFindings)
 		})
 		pr.Get("/api/v1/reports", s.listReports)
 		pr.Route("/api/v1/settings/rate-limits", func(pr chi.Router) {
@@ -204,8 +231,28 @@ func New(deps Deps) *Server {
 		})
 		pr.Route("/api/v1/approvals", func(pr chi.Router) {
 			pr.Get("/", s.listApprovals)
+			pr.Post("/", s.createApproval)
 			pr.Post("/{id}/approve", s.approveApproval)
 			pr.Post("/{id}/deny", s.denyApproval)
+		})
+		pr.Post("/api/v1/credentials/{id}/revoke", s.revokeCredential)
+		pr.Route("/api/v1/loot", func(pr chi.Router) {
+			pr.Get("/", s.listLoot)
+			pr.Post("/", s.createLoot)
+			pr.Put("/{id}", s.updateLoot)
+		})
+		pr.Route("/api/v1/sessions", func(pr chi.Router) {
+			pr.Get("/", s.listSessions)
+			pr.Post("/", s.createSession)
+			pr.Post("/{id}/stop", s.stopSession)
+			pr.Post("/{id}/actions", s.createSessionAction)
+			pr.Get("/{id}/actions", s.listSessionActions)
+			pr.Get("/{id}/logs", s.getSessionLogs)
+		})
+		pr.Route("/api/v1/findings", func(pr chi.Router) {
+			pr.Post("/", s.createFinding)
+			pr.Get("/{id}/evidence", s.listFindingEvidence)
+			pr.Post("/{id}/evidence", s.createFindingEvidence)
 		})
 		pr.Get("/api/v1/tools", s.listTools)
 		pr.Get("/api/v1/logs/events", s.listLogEvents)

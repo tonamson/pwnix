@@ -17,16 +17,20 @@ import (
 	"time"
 
 	"rtresearch/internal/api"
+	"rtresearch/internal/approval"
 	"rtresearch/internal/artifacts"
 	"rtresearch/internal/cloudbroker"
 	"rtresearch/internal/config"
 	"rtresearch/internal/engine"
 	"rtresearch/internal/kb"
 	"rtresearch/internal/logging"
+	"rtresearch/internal/policy"
 	"rtresearch/internal/providers"
 	"rtresearch/internal/queue"
 	"rtresearch/internal/secrets"
 	"rtresearch/internal/store"
+	"rtresearch/internal/vault"
+	"rtresearch/internal/verify"
 )
 
 //go:embed all:webdist
@@ -127,11 +131,21 @@ func newHTTPServer(addr string, handler http.Handler, baseCtx context.Context, c
 // chat job enqueueing. The worker loop in rtw owns job execution.
 func buildAPIDeps(cfg config.Config, st *store.Store, sealer *secrets.Sealer, token string) api.Deps {
 	artStore := &artifacts.Store{Records: st, Dir: filepath.Join(cfg.DataDir, "artifacts")}
+	redactor := vault.NewRedactor()
+	vaultSvc := &vault.Service{Store: st, Sealer: sealer, Redactor: redactor}
+	verifySvc := &verify.Service{Store: st, MinLabReplays: 1}
+	approvalSvc := &approval.Service{Store: st}
+	capTracker := &policy.CapTracker{Store: st}
 	runEngine := engine.New(engine.Config{
 		Store:     st,
 		Queue:     queue.NewSQLite(st.DB()),
 		WorkerID:  "rtd",
 		Artifacts: artStore,
+		Vault:     vaultSvc,
+		Redactor:  redactor,
+		Verify:    verifySvc,
+		Approvals: approvalSvc,
+		Caps:      capTracker,
 	})
 	logDir := strings.TrimSpace(cfg.LogDir)
 	if logDir == "" && strings.TrimSpace(cfg.DataDir) != "" {
@@ -154,6 +168,10 @@ func buildAPIDeps(cfg config.Config, st *store.Store, sealer *secrets.Sealer, to
 		// rtd enqueues lab_service_stop jobs on the same SQLite queue that rtw
 		// claims from; it never touches dind or lab runners.
 		LabCommander: runEngine,
+		Vault:        vaultSvc,
+		Verify:       verifySvc,
+		Approvals:    approvalSvc,
+		Caps:         capTracker,
 		LogDir:       logDir,
 	}
 }

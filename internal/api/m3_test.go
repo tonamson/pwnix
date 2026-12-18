@@ -16,12 +16,16 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
+	"rtresearch/internal/approval"
 	"rtresearch/internal/artifacts"
 	"rtresearch/internal/domain"
 	"rtresearch/internal/engine"
+	"rtresearch/internal/policy"
 	"rtresearch/internal/queue"
 	"rtresearch/internal/secrets"
 	"rtresearch/internal/store"
+	"rtresearch/internal/vault"
+	"rtresearch/internal/verify"
 )
 
 type startRunCall struct {
@@ -36,6 +40,10 @@ type enqueueSupervisorCall struct {
 	MessageID string
 }
 
+type sessionOpCall struct {
+	Op engine.SessionOpPayload
+}
+
 // fakeRunController records calls from the API and returns configured results.
 type fakeRunController struct {
 	mu sync.Mutex
@@ -45,6 +53,7 @@ type fakeRunController struct {
 	resumeCalls  []string
 	stopCalls    []string
 	enqueueCalls []enqueueSupervisorCall
+	sessionCalls []sessionOpCall
 
 	startResult *domain.Run
 	startErr    error
@@ -107,6 +116,25 @@ func (f *fakeRunController) EnqueueSupervisorTurn(_ context.Context, threadID, m
 	return f.jobID, nil
 }
 
+func (f *fakeRunController) EnqueueSessionOp(_ context.Context, op engine.SessionOpPayload) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.sessionCalls = append(f.sessionCalls, sessionOpCall{Op: op})
+	if f.enqueueErr != nil {
+		return "", f.enqueueErr
+	}
+	if f.jobID == "" {
+		return "job-session-fake", nil
+	}
+	return f.jobID, nil
+}
+
+func (f *fakeRunController) sessionCallsSnapshot() []sessionOpCall {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]sessionOpCall(nil), f.sessionCalls...)
+}
+
 func (f *fakeRunController) startCallsSnapshot() []startRunCall {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -152,7 +180,15 @@ func newM3EnvWithClock(t *testing.T, eng RunController, now func() time.Time) (*
 	token, err := LoadOrCreateToken(filepath.Join(dir, "auth.token"))
 	require.NoError(t, err)
 	art := &artifacts.Store{Records: st, Dir: filepath.Join(dir, "artifacts")}
-	srv := New(Deps{Store: st, Sealer: sealer, Auth: NewAuth(token), Artifacts: art, Engine: eng, Now: now})
+	redactor := vault.NewRedactor()
+	vaultSvc := &vault.Service{Store: st, Sealer: sealer, Redactor: redactor, Now: now}
+	srv := New(Deps{
+		Store: st, Sealer: sealer, Auth: NewAuth(token), Artifacts: art, Engine: eng, Now: now,
+		Vault:     vaultSvc,
+		Verify:    &verify.Service{Store: st, Now: now},
+		Approvals: &approval.Service{Store: st, Now: now},
+		Caps:      &policy.CapTracker{Store: st, Now: now},
+	})
 	ts := httptest.NewServer(srv.Handler())
 	t.Cleanup(ts.Close)
 	return ts, st, token
