@@ -26,13 +26,14 @@ import {
 import {
   createScopeRule,
   deleteScopeRule,
+  getEffectiveL3Rate,
   getPolicy,
   listScopeRules,
   updatePolicy,
 } from '@/lib/api';
 import {humanizeEnum} from '@/lib/format';
 import {errorMessage} from '@/lib/run';
-import type {Policy, ScopeRule} from '@/lib/types';
+import type {EffectiveL3Rate, L3RateCaps, Policy, ScopeRule} from '@/lib/types';
 import {useToken} from '@/lib/token';
 
 const SCOPE_RULE_TYPES = ['domain', 'wildcard', 'url', 'ip', 'cidr', 'port', 'exclude'];
@@ -46,6 +47,15 @@ type RuleForm = {
 
 type RuleErrors = Partial<Record<'type' | 'value' | 'ports', string>>;
 
+type L3OverrideField =
+  | 'l3_max_packets_per_second'
+  | 'l3_max_packet_burst'
+  | 'l3_max_connections_per_minute'
+  | 'l3_max_connection_burst'
+  | 'l3_max_concurrent'
+  | 'l3_dns_queries_per_minute'
+  | 'l3_dns_burst';
+
 type PolicyForm = {
   approval_mode: string;
   passive_sources_enabled: string;
@@ -54,9 +64,71 @@ type PolicyForm = {
   auto_web_research: boolean;
   cve_watch_enabled: boolean;
   default_budget_tokens: string;
+  l3_gateway_enabled: boolean;
+  l3_max_packets_per_second: string;
+  l3_max_packet_burst: string;
+  l3_max_connections_per_minute: string;
+  l3_max_connection_burst: string;
+  l3_max_concurrent: string;
+  l3_dns_queries_per_minute: string;
+  l3_dns_burst: string;
 };
 
-type PolicyErrors = Partial<Record<'max_rate_per_min' | 'default_budget_tokens', string>>;
+const L3_OVERRIDE_FIELDS: Array<{
+  field: L3OverrideField;
+  globalKey: keyof L3RateCaps;
+  labelKey: string;
+}> = [
+  {
+    field: 'l3_max_packets_per_second',
+    globalKey: 'packets_per_second',
+    labelKey: 'l3MaxPacketsPerSecond',
+  },
+  {
+    field: 'l3_max_packet_burst',
+    globalKey: 'packet_burst',
+    labelKey: 'l3MaxPacketBurst',
+  },
+  {
+    field: 'l3_max_connections_per_minute',
+    globalKey: 'connections_per_minute',
+    labelKey: 'l3MaxConnectionsPerMinute',
+  },
+  {
+    field: 'l3_max_connection_burst',
+    globalKey: 'connection_burst',
+    labelKey: 'l3MaxConnectionBurst',
+  },
+  {
+    field: 'l3_max_concurrent',
+    globalKey: 'max_concurrent',
+    labelKey: 'l3MaxConcurrent',
+  },
+  {
+    field: 'l3_dns_queries_per_minute',
+    globalKey: 'dns_queries_per_minute',
+    labelKey: 'l3DNSQueriesPerMinute',
+  },
+  {
+    field: 'l3_dns_burst',
+    globalKey: 'dns_burst',
+    labelKey: 'l3DNSBurst',
+  },
+];
+
+const L3_EFFECTIVE_FIELDS: Array<{capsKey: keyof L3RateCaps; labelKey: string}> = [
+  {capsKey: 'packets_per_second', labelKey: 'l3EffectivePacketsPerSecond'},
+  {capsKey: 'packet_burst', labelKey: 'l3EffectivePacketBurst'},
+  {capsKey: 'connections_per_minute', labelKey: 'l3EffectiveConnectionsPerMinute'},
+  {capsKey: 'connection_burst', labelKey: 'l3EffectiveConnectionBurst'},
+  {capsKey: 'max_concurrent', labelKey: 'l3EffectiveMaxConcurrent'},
+  {capsKey: 'dns_queries_per_minute', labelKey: 'l3EffectiveDNSQueriesPerMinute'},
+  {capsKey: 'dns_burst', labelKey: 'l3EffectiveDNSBurst'},
+];
+
+type PolicyErrors = Partial<
+  Record<'max_rate_per_min' | 'default_budget_tokens' | L3OverrideField, string>
+>;
 
 function policyToForm(policy: Policy): PolicyForm {
   return {
@@ -67,6 +139,14 @@ function policyToForm(policy: Policy): PolicyForm {
     auto_web_research: Boolean(policy.auto_web_research),
     cve_watch_enabled: Boolean(policy.cve_watch_enabled),
     default_budget_tokens: String(policy.default_budget_tokens ?? 0),
+    l3_gateway_enabled: Boolean(policy.l3_gateway_enabled),
+    l3_max_packets_per_second: String(policy.l3_max_packets_per_second ?? 0),
+    l3_max_packet_burst: String(policy.l3_max_packet_burst ?? 0),
+    l3_max_connections_per_minute: String(policy.l3_max_connections_per_minute ?? 0),
+    l3_max_connection_burst: String(policy.l3_max_connection_burst ?? 0),
+    l3_max_concurrent: String(policy.l3_max_concurrent ?? 0),
+    l3_dns_queries_per_minute: String(policy.l3_dns_queries_per_minute ?? 0),
+    l3_dns_burst: String(policy.l3_dns_burst ?? 0),
   };
 }
 
@@ -113,6 +193,7 @@ export default function ScopePolicyPanel({engagementId}: ScopePolicyPanelProps) 
 
   const [rules, setRules] = useState<ScopeRule[]>([]);
   const [policy, setPolicy] = useState<Policy | null>(null);
+  const [effectiveL3, setEffectiveL3] = useState<EffectiveL3Rate | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [retryTick, setRetryTick] = useState(0);
@@ -131,6 +212,14 @@ export default function ScopePolicyPanel({engagementId}: ScopePolicyPanelProps) 
     auto_web_research: false,
     cve_watch_enabled: false,
     default_budget_tokens: '0',
+    l3_gateway_enabled: false,
+    l3_max_packets_per_second: '0',
+    l3_max_packet_burst: '0',
+    l3_max_connections_per_minute: '0',
+    l3_max_connection_burst: '0',
+    l3_max_concurrent: '0',
+    l3_dns_queries_per_minute: '0',
+    l3_dns_burst: '0',
   });
   const [policyErrors, setPolicyErrors] = useState<PolicyErrors>({});
   const [savingPolicy, setSavingPolicy] = useState(false);
@@ -151,19 +240,22 @@ export default function ScopePolicyPanel({engagementId}: ScopePolicyPanelProps) 
       if (!token) {
         setRules([]);
         setPolicy(null);
+        setEffectiveL3(null);
         setLoading(false);
         setError('');
         return;
       }
       setLoading(true);
       try {
-        const [ruleList, policyData] = await Promise.all([
+        const [ruleList, policyData, effective] = await Promise.all([
           listScopeRules(engagementId, {signal}),
           getPolicy(engagementId, {signal}),
+          getEffectiveL3Rate(engagementId, {signal}),
         ]);
         if (signal?.aborted) return;
         setRules(ruleList);
         setPolicy(policyData);
+        setEffectiveL3(effective);
         setError('');
       } catch (err) {
         if (signal?.aborted) return;
@@ -239,6 +331,28 @@ export default function ScopePolicyPanel({engagementId}: ScopePolicyPanelProps) 
     const budget = parseCount(policyForm.default_budget_tokens);
     if (maxRate === null) nextErrors.max_rate_per_min = t('numberInvalid');
     if (budget === null) nextErrors.default_budget_tokens = t('numberInvalid');
+    const l3Values: Record<L3OverrideField, number> = {
+      l3_max_packets_per_second: 0,
+      l3_max_packet_burst: 0,
+      l3_max_connections_per_minute: 0,
+      l3_max_connection_burst: 0,
+      l3_max_concurrent: 0,
+      l3_dns_queries_per_minute: 0,
+      l3_dns_burst: 0,
+    };
+    for (const {field, globalKey} of L3_OVERRIDE_FIELDS) {
+      const parsed = parseCount(policyForm[field]);
+      if (parsed === null) {
+        nextErrors[field] = t('numberInvalid');
+        continue;
+      }
+      const globalValue = effectiveL3?.global[globalKey];
+      if (parsed > 0 && globalValue !== undefined && parsed > globalValue) {
+        nextErrors[field] = t('l3OverrideAboveGlobal', {max: globalValue});
+        continue;
+      }
+      l3Values[field] = parsed;
+    }
     setPolicyErrors(nextErrors);
     if (Object.keys(nextErrors).length > 0 || maxRate === null || budget === null) return;
 
@@ -252,9 +366,23 @@ export default function ScopePolicyPanel({engagementId}: ScopePolicyPanelProps) 
         auto_web_research: policyForm.auto_web_research,
         cve_watch_enabled: policyForm.cve_watch_enabled,
         default_budget_tokens: budget,
+        l3_gateway_enabled: policyForm.l3_gateway_enabled,
+        l3_max_packets_per_second: l3Values.l3_max_packets_per_second,
+        l3_max_packet_burst: l3Values.l3_max_packet_burst,
+        l3_max_connections_per_minute: l3Values.l3_max_connections_per_minute,
+        l3_max_connection_burst: l3Values.l3_max_connection_burst,
+        l3_max_concurrent: l3Values.l3_max_concurrent,
+        l3_dns_queries_per_minute: l3Values.l3_dns_queries_per_minute,
+        l3_dns_burst: l3Values.l3_dns_burst,
       });
       setPolicy(saved);
       setPolicyErrors({});
+      try {
+        const preview = await getEffectiveL3Rate(engagementId);
+        setEffectiveL3(preview);
+      } catch {
+        // Keep the previous preview if refresh fails after a successful save.
+      }
       toast({title: t('policySaved'), tone: 'success'});
     } catch (err) {
       toast({title: t('policySaveError'), description: errorMessage(err), tone: 'danger'});
@@ -544,6 +672,84 @@ export default function ScopePolicyPanel({engagementId}: ScopePolicyPanelProps) 
                 {t('cveWatchEnabled')}
               </label>
             </div>
+
+            <fieldset className="space-y-3 rounded-card border border-border bg-surface-2/40 p-4 sm:col-span-2">
+              <legend className="px-1 text-xs font-medium uppercase tracking-wide text-muted">
+                {t('l3GatewayTitle')}
+              </legend>
+              <label className="flex items-center gap-2 text-sm text-text">
+                <input
+                  id={`${baseId}-l3-enabled`}
+                  type="checkbox"
+                  className="h-4 w-4 rounded border border-border accent-[var(--primary)]"
+                  checked={policyForm.l3_gateway_enabled}
+                  onChange={(event) =>
+                    setPolicyForm({...policyForm, l3_gateway_enabled: event.target.checked})
+                  }
+                  aria-describedby={`${baseId}-l3-hint`}
+                />
+                {t('l3GatewayEnabled')}
+              </label>
+              <p id={`${baseId}-l3-hint`} className="text-xs text-muted">
+                {t('l3GatewayHint')}
+              </p>
+              <p className="text-xs text-muted">{t('l3OverridesHint')}</p>
+              <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                {L3_OVERRIDE_FIELDS.map(({field, globalKey, labelKey}) => (
+                  <div key={field} className="space-y-1">
+                    <label
+                      htmlFor={`${baseId}-${field}`}
+                      className="block text-xs font-medium text-muted"
+                    >
+                      {t(labelKey)}
+                    </label>
+                    <Input
+                      id={`${baseId}-${field}`}
+                      type="number"
+                      min={0}
+                      max={effectiveL3?.global[globalKey]}
+                      step={1}
+                      value={policyForm[field]}
+                      onChange={(event) =>
+                        setPolicyForm({...policyForm, [field]: event.target.value})
+                      }
+                      aria-invalid={policyErrors[field] ? true : undefined}
+                      aria-describedby={
+                        policyErrors[field] ? `${baseId}-${field}-error` : undefined
+                      }
+                    />
+                    {policyErrors[field] ? (
+                      <p id={`${baseId}-${field}-error`} className="text-xs text-danger">
+                        {policyErrors[field]}
+                      </p>
+                    ) : null}
+                  </div>
+                ))}
+              </div>
+            </fieldset>
+
+            {effectiveL3 ? (
+              <div className="space-y-2 rounded-card border border-border bg-surface-2/40 p-4 sm:col-span-2">
+                <p className="text-xs font-medium uppercase tracking-wide text-muted">
+                  {t('l3EffectivePreview')}
+                </p>
+                {effectiveL3.clamped ? (
+                  <p role="note" className="text-xs text-muted">
+                    {t('l3ClampedNotice')}
+                  </p>
+                ) : null}
+                <dl className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                  {L3_EFFECTIVE_FIELDS.map(({capsKey, labelKey}) => (
+                    <div key={capsKey} className="min-w-0">
+                      <dt className="text-xs text-muted">{t(labelKey)}</dt>
+                      <dd className="text-sm font-medium tabular-nums text-text">
+                        {effectiveL3.effective[capsKey]}
+                      </dd>
+                    </div>
+                  ))}
+                </dl>
+              </div>
+            ) : null}
 
             <div className="sm:col-span-2">
               <Button type="submit" loading={savingPolicy}>

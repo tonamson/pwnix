@@ -48,7 +48,33 @@ type SettingsForm = {
   default_max_concurrent: string;
   default_dns_queries_per_minute: string;
   default_max_requests_per_run_per_domain: string;
+  default_l3_packets_per_second: string;
+  default_l3_packet_burst: string;
+  default_l3_connections_per_minute: string;
+  default_l3_connection_burst: string;
+  default_l3_max_concurrent: string;
+  default_l3_dns_queries_per_minute: string;
+  default_l3_dns_burst: string;
 };
+
+type L3SettingsField =
+  | 'default_l3_packets_per_second'
+  | 'default_l3_packet_burst'
+  | 'default_l3_connections_per_minute'
+  | 'default_l3_connection_burst'
+  | 'default_l3_max_concurrent'
+  | 'default_l3_dns_queries_per_minute'
+  | 'default_l3_dns_burst';
+
+const L3_FIELD_CONFIG: Array<{field: L3SettingsField; labelKey: string; max: number}> = [
+  {field: 'default_l3_packets_per_second', labelKey: 'l3PacketsPerSecond', max: 100000},
+  {field: 'default_l3_packet_burst', labelKey: 'l3PacketBurst', max: 100000},
+  {field: 'default_l3_connections_per_minute', labelKey: 'l3ConnectionsPerMinute', max: 10000},
+  {field: 'default_l3_connection_burst', labelKey: 'l3ConnectionBurst', max: 10000},
+  {field: 'default_l3_max_concurrent', labelKey: 'l3MaxConcurrent', max: 256},
+  {field: 'default_l3_dns_queries_per_minute', labelKey: 'l3DNSQueriesPerMinute', max: 10000},
+  {field: 'default_l3_dns_burst', labelKey: 'l3DNSBurst', max: 10000},
+];
 
 type RuleForm = {
   pattern: string;
@@ -67,6 +93,13 @@ const EMPTY_SETTINGS_FORM: SettingsForm = {
   default_max_concurrent: '1',
   default_dns_queries_per_minute: '5',
   default_max_requests_per_run_per_domain: '0',
+  default_l3_packets_per_second: '100',
+  default_l3_packet_burst: '200',
+  default_l3_connections_per_minute: '60',
+  default_l3_connection_burst: '10',
+  default_l3_max_concurrent: '2',
+  default_l3_dns_queries_per_minute: '60',
+  default_l3_dns_burst: '10',
 };
 
 const EMPTY_RULE_FORM: RuleForm = {
@@ -89,6 +122,17 @@ function settingsToForm(settings: RateLimitSettings): SettingsForm {
     default_max_requests_per_run_per_domain: String(
       settings.default_max_requests_per_run_per_domain ?? 0,
     ),
+    default_l3_packets_per_second: String(settings.default_l3_packets_per_second ?? 100),
+    default_l3_packet_burst: String(settings.default_l3_packet_burst ?? 200),
+    default_l3_connections_per_minute: String(
+      settings.default_l3_connections_per_minute ?? 60,
+    ),
+    default_l3_connection_burst: String(settings.default_l3_connection_burst ?? 10),
+    default_l3_max_concurrent: String(settings.default_l3_max_concurrent ?? 2),
+    default_l3_dns_queries_per_minute: String(
+      settings.default_l3_dns_queries_per_minute ?? 60,
+    ),
+    default_l3_dns_burst: String(settings.default_l3_dns_burst ?? 10),
   };
 }
 
@@ -215,6 +259,37 @@ export default function RateLimitsClient() {
 
   async function saveSettings(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    const l3PacketsPerSecond = positive(settingsForm.default_l3_packets_per_second);
+    const l3PacketBurst = positive(settingsForm.default_l3_packet_burst);
+    const l3ConnectionsPerMinute = positive(settingsForm.default_l3_connections_per_minute);
+    const l3ConnectionBurst = positive(settingsForm.default_l3_connection_burst);
+    const l3MaxConcurrent = positive(settingsForm.default_l3_max_concurrent);
+    const l3DNSQueriesPerMinute = positive(settingsForm.default_l3_dns_queries_per_minute);
+    const l3DNSBurst = positive(settingsForm.default_l3_dns_burst);
+    if (
+      l3PacketsPerSecond === null ||
+      l3PacketBurst === null ||
+      l3ConnectionsPerMinute === null ||
+      l3ConnectionBurst === null ||
+      l3MaxConcurrent === null ||
+      l3DNSQueriesPerMinute === null ||
+      l3DNSBurst === null
+    ) {
+      setSettingsError(t('positiveInteger'));
+      return;
+    }
+    if (
+      l3PacketsPerSecond > 100000 ||
+      l3PacketBurst > 100000 ||
+      l3ConnectionsPerMinute > 10000 ||
+      l3ConnectionBurst > 10000 ||
+      l3MaxConcurrent > 256 ||
+      l3DNSQueriesPerMinute > 10000 ||
+      l3DNSBurst > 10000
+    ) {
+      setSettingsError(t('l3RangeInvalid'));
+      return;
+    }
     const payload: RateLimitSettingsInput = {
       default_requests_per_minute: positive(settingsForm.default_requests_per_minute) ?? -1,
       default_burst: positive(settingsForm.default_burst) ?? -1,
@@ -223,6 +298,13 @@ export default function RateLimitsClient() {
         nonNegative(settingsForm.default_dns_queries_per_minute) ?? -1,
       default_max_requests_per_run_per_domain:
         nonNegative(settingsForm.default_max_requests_per_run_per_domain) ?? -1,
+      default_l3_packets_per_second: l3PacketsPerSecond,
+      default_l3_packet_burst: l3PacketBurst,
+      default_l3_connections_per_minute: l3ConnectionsPerMinute,
+      default_l3_connection_burst: l3ConnectionBurst,
+      default_l3_max_concurrent: l3MaxConcurrent,
+      default_l3_dns_queries_per_minute: l3DNSQueriesPerMinute,
+      default_l3_dns_burst: l3DNSBurst,
     };
     if (
       payload.default_requests_per_minute < 1 ||
@@ -541,6 +623,64 @@ export default function RateLimitsClient() {
                 <div>
                   <Button type="submit" size="sm" loading={savingSettings}>
                     {t('saveDefaults')}
+                  </Button>
+                </div>
+              </form>
+            </CardContent>
+          </Card>
+
+          <Card>
+            <CardHeader>
+              <CardTitle as="h3">{t('l3Title')}</CardTitle>
+              <p className="text-xs text-muted">{t('l3Hint')}</p>
+            </CardHeader>
+            <CardContent>
+              <form className="space-y-4" onSubmit={saveSettings}>
+                <p
+                  role="note"
+                  className="rounded-card border border-border bg-surface-2/40 p-3 text-xs text-muted"
+                >
+                  {t('l3Warning')}
+                </p>
+                <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
+                  {L3_FIELD_CONFIG.map(({field, labelKey, max}) => (
+                    <div key={field} className="space-y-1">
+                      <label
+                        htmlFor={`rate-${field}`}
+                        className="block text-xs font-medium text-muted"
+                      >
+                        {t(labelKey)}
+                      </label>
+                      <Input
+                        id={`rate-${field}`}
+                        type="number"
+                        min={1}
+                        max={max}
+                        step={1}
+                        required
+                        value={settingsForm[field]}
+                        aria-describedby="rate-l3-limits-hint"
+                        onChange={(event) =>
+                          setSettingsForm({
+                            ...settingsForm,
+                            [field]: event.target.value,
+                          })
+                        }
+                      />
+                    </div>
+                  ))}
+                </div>
+                <p id="rate-l3-limits-hint" className="text-xs text-muted">
+                  {t('l3LimitsHint')}
+                </p>
+                {settingsError ? (
+                  <p role="alert" className="text-sm text-danger">
+                    {settingsError}
+                  </p>
+                ) : null}
+                <div>
+                  <Button type="submit" size="sm" loading={savingSettings}>
+                    {t('saveL3Defaults')}
                   </Button>
                 </div>
               </form>

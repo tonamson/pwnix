@@ -29,6 +29,7 @@ import type {
   CuratorSettingsInput,
   CuratorStatus,
   DownloadFile,
+  EffectiveL3Rate,
   Engagement,
   EngagementInput,
   EngagementReportResponse,
@@ -582,6 +583,15 @@ export function updateRateLimitSettings(
   input: RateLimitSettingsInput,
 ): Promise<RateLimitSettings> {
   return apiFetch<RateLimitSettings>(apiPaths.rateLimitSettings(), jsonInit('PUT', input));
+}
+
+export function getEffectiveL3Rate(
+  engagementId: string,
+  options: ApiRequestOptions = {},
+): Promise<EffectiveL3Rate> {
+  return apiFetch<EffectiveL3Rate>(apiPaths.effectiveL3Rate(engagementId), {
+    signal: options.signal,
+  });
 }
 
 export function listRateLimitRules(options: ApiRequestOptions = {}): Promise<RateLimitRule[]> {

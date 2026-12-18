@@ -115,6 +115,7 @@ export type ApiPaths = {
   approvals: (status?: string) => string;
   approvalDecision: (id: string, action: ApprovalDecisionAction) => string;
   rateLimitSettings: () => string;
+  effectiveL3Rate: (engagementId: string) => string;
   rateLimitRules: () => string;
   rateLimitRule: (id: string) => string;
   cveResearchSettings: () => string;

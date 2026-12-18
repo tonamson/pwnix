@@ -8,16 +8,39 @@ import (
 	"rtresearch/internal/domain"
 )
 
-const rateLimitSettingsCols = `default_requests_per_minute, default_burst, default_max_concurrent, default_dns_queries_per_minute, default_max_requests_per_run_per_domain, updated_at, updated_by`
+const rateLimitSettingsCols = `default_requests_per_minute, default_burst, default_max_concurrent, default_dns_queries_per_minute, default_max_requests_per_run_per_domain, default_l3_packets_per_second, default_l3_packet_burst, default_l3_connections_per_minute, default_l3_connection_burst, default_l3_max_concurrent, default_l3_dns_queries_per_minute, default_l3_dns_burst, updated_at, updated_by`
+
+func defaultRateLimitSettings() domain.RateLimitSettings {
+	return domain.RateLimitSettings{
+		DefaultRequestsPerMinute:          5,
+		DefaultBurst:                      2,
+		DefaultMaxConcurrent:              1,
+		DefaultDNSQueriesPerMinute:        5,
+		DefaultMaxRequestsPerRunPerDomain: 0,
+		DefaultL3PacketsPerSecond:         100,
+		DefaultL3PacketBurst:              200,
+		DefaultL3ConnectionsPerMinute:     60,
+		DefaultL3ConnectionBurst:          10,
+		DefaultL3MaxConcurrent:            2,
+		DefaultL3DNSQueriesPerMinute:      60,
+		DefaultL3DNSBurst:                 10,
+		UpdatedBy:                         "system",
+	}
+}
 
 func (s *Store) GetRateLimitSettings(ctx context.Context) (*domain.RateLimitSettings, error) {
 	var r domain.RateLimitSettings
 	var updatedAt string
 	err := s.db.QueryRowContext(ctx, `SELECT `+rateLimitSettingsCols+` FROM rate_limit_settings WHERE id=1`).
 		Scan(&r.DefaultRequestsPerMinute, &r.DefaultBurst, &r.DefaultMaxConcurrent,
-			&r.DefaultDNSQueriesPerMinute, &r.DefaultMaxRequestsPerRunPerDomain, &updatedAt, &r.UpdatedBy)
+			&r.DefaultDNSQueriesPerMinute, &r.DefaultMaxRequestsPerRunPerDomain,
+			&r.DefaultL3PacketsPerSecond, &r.DefaultL3PacketBurst,
+			&r.DefaultL3ConnectionsPerMinute, &r.DefaultL3ConnectionBurst,
+			&r.DefaultL3MaxConcurrent, &r.DefaultL3DNSQueriesPerMinute, &r.DefaultL3DNSBurst,
+			&updatedAt, &r.UpdatedBy)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, ErrNotFound
+		def := defaultRateLimitSettings()
+		return &def, nil
 	}
 	if err != nil {
 		return nil, err
@@ -27,17 +50,27 @@ func (s *Store) GetRateLimitSettings(ctx context.Context) (*domain.RateLimitSett
 }
 
 func (s *Store) UpsertRateLimitSettings(ctx context.Context, r domain.RateLimitSettings) error {
-	_, err := s.db.ExecContext(ctx, `INSERT INTO rate_limit_settings (id, `+rateLimitSettingsCols+`) VALUES (1,?,?,?,?,?,?,?)
+	_, err := s.db.ExecContext(ctx, `INSERT INTO rate_limit_settings (id, `+rateLimitSettingsCols+`) VALUES (1,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 		ON CONFLICT(id) DO UPDATE SET
 		  default_requests_per_minute=excluded.default_requests_per_minute,
 		  default_burst=excluded.default_burst,
 		  default_max_concurrent=excluded.default_max_concurrent,
 		  default_dns_queries_per_minute=excluded.default_dns_queries_per_minute,
 		  default_max_requests_per_run_per_domain=excluded.default_max_requests_per_run_per_domain,
+		  default_l3_packets_per_second=excluded.default_l3_packets_per_second,
+		  default_l3_packet_burst=excluded.default_l3_packet_burst,
+		  default_l3_connections_per_minute=excluded.default_l3_connections_per_minute,
+		  default_l3_connection_burst=excluded.default_l3_connection_burst,
+		  default_l3_max_concurrent=excluded.default_l3_max_concurrent,
+		  default_l3_dns_queries_per_minute=excluded.default_l3_dns_queries_per_minute,
+		  default_l3_dns_burst=excluded.default_l3_dns_burst,
 		  updated_at=excluded.updated_at,
 		  updated_by=excluded.updated_by`,
 		r.DefaultRequestsPerMinute, r.DefaultBurst, r.DefaultMaxConcurrent,
 		r.DefaultDNSQueriesPerMinute, r.DefaultMaxRequestsPerRunPerDomain,
+		r.DefaultL3PacketsPerSecond, r.DefaultL3PacketBurst,
+		r.DefaultL3ConnectionsPerMinute, r.DefaultL3ConnectionBurst,
+		r.DefaultL3MaxConcurrent, r.DefaultL3DNSQueriesPerMinute, r.DefaultL3DNSBurst,
 		formatTime(r.UpdatedAt), r.UpdatedBy)
 	return err
 }

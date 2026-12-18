@@ -85,6 +85,8 @@ export const apiPaths = {
 
   // Rate limits.
   rateLimitSettings: () => '/api/v1/settings/rate-limits',
+  effectiveL3Rate: (engagementId) =>
+    `/api/v1/settings/rate-limits/effective-l3${queryString({engagement_id: engagementId})}`,
   rateLimitRules: () => '/api/v1/settings/rate-limits/rules',
   rateLimitRule: (id) => `/api/v1/settings/rate-limits/rules/${encodeId(id)}`,
 

@@ -93,13 +93,21 @@ func (m ApprovalMode) Valid() bool {
 }
 
 type EngagementPolicy struct {
-	EngagementID          string
-	ApprovalMode          ApprovalMode
-	PassiveSourcesEnabled []string
-	AllowedPacksTools     []string
-	MaxRatePerMin         int
-	AutoWebResearch       bool
-	CVEWatchEnabled       bool
-	DefaultBudgetTokens   int
-	UpdatedAt             time.Time
+	EngagementID              string
+	ApprovalMode              ApprovalMode
+	PassiveSourcesEnabled     []string
+	AllowedPacksTools         []string
+	MaxRatePerMin             int
+	AutoWebResearch           bool
+	CVEWatchEnabled           bool
+	DefaultBudgetTokens       int
+	L3GatewayEnabled          bool
+	L3MaxPacketsPerSecond     int
+	L3MaxPacketBurst          int
+	L3MaxConnectionsPerMinute int
+	L3MaxConnectionBurst      int
+	L3MaxConcurrent           int
+	L3DNSQueriesPerMinute     int
+	L3DNSBurst                int
+	UpdatedAt                 time.Time
 }

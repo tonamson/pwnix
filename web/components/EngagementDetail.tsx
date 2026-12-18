@@ -678,6 +678,9 @@ export default function EngagementDetail({
         </TabsContent>
 
         <TabsContent value="scope">
+          <p className="mb-4 rounded-card border border-border bg-surface-2/40 p-3 text-xs text-muted">
+            {t('scopePolicyL3Notice')}
+          </p>
           <ScopePolicyPanel engagementId={engagement.id} />
         </TabsContent>
 

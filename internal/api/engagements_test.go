@@ -362,6 +362,9 @@ func TestEngagementPolicyDefaultsAndUpsert(t *testing.T) {
 	require.ElementsMatch(t, []string{
 		"engagement_id", "approval_mode", "passive_sources_enabled", "allowed_packs_tools",
 		"max_rate_per_min", "auto_web_research", "cve_watch_enabled", "default_budget_tokens",
+		"l3_gateway_enabled", "l3_max_packets_per_second", "l3_max_packet_burst",
+		"l3_max_connections_per_minute", "l3_max_connection_burst", "l3_max_concurrent",
+		"l3_dns_queries_per_minute", "l3_dns_burst",
 		"updated_at",
 	}, mapKeys(policy))
 	require.Equal(t, engID, policy["engagement_id"])

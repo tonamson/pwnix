@@ -9,6 +9,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 	"rtresearch/internal/domain"
+	"rtresearch/internal/l3policy"
 	"rtresearch/internal/store"
 )
 
@@ -316,26 +317,44 @@ func (s *Server) deleteScopeRule(w http.ResponseWriter, r *http.Request) {
 }
 
 type policyRequest struct {
-	ApprovalMode          domain.ApprovalMode `json:"approval_mode"`
-	PassiveSourcesEnabled []string            `json:"passive_sources_enabled"`
-	AllowedPacksTools     []string            `json:"allowed_packs_tools"`
-	MaxRatePerMin         int                 `json:"max_rate_per_min"`
-	AutoWebResearch       bool                `json:"auto_web_research"`
-	CVEWatchEnabled       bool                `json:"cve_watch_enabled"`
-	DefaultBudgetTokens   int                 `json:"default_budget_tokens"`
+	ApprovalMode              domain.ApprovalMode `json:"approval_mode"`
+	PassiveSourcesEnabled     []string            `json:"passive_sources_enabled"`
+	AllowedPacksTools         []string            `json:"allowed_packs_tools"`
+	MaxRatePerMin             int                 `json:"max_rate_per_min"`
+	AutoWebResearch           bool                `json:"auto_web_research"`
+	CVEWatchEnabled           bool                `json:"cve_watch_enabled"`
+	DefaultBudgetTokens       int                 `json:"default_budget_tokens"`
+	L3GatewayEnabled          bool                `json:"l3_gateway_enabled"`
+	L3MaxPacketsPerSecond     int                 `json:"l3_max_packets_per_second"`
+	L3MaxPacketBurst          int                 `json:"l3_max_packet_burst"`
+	L3MaxConnectionsPerMinute int                 `json:"l3_max_connections_per_minute"`
+	L3MaxConnectionBurst      int                 `json:"l3_max_connection_burst"`
+	L3MaxConcurrent           int                 `json:"l3_max_concurrent"`
+	L3DNSQueriesPerMinute     int                 `json:"l3_dns_queries_per_minute"`
+	L3DNSBurst                int                 `json:"l3_dns_burst"`
 }
 
 type policyResponse struct {
-	EngagementID          string              `json:"engagement_id"`
-	ApprovalMode          domain.ApprovalMode `json:"approval_mode"`
-	PassiveSourcesEnabled []string            `json:"passive_sources_enabled"`
-	AllowedPacksTools     []string            `json:"allowed_packs_tools"`
-	MaxRatePerMin         int                 `json:"max_rate_per_min"`
-	AutoWebResearch       bool                `json:"auto_web_research"`
-	CVEWatchEnabled       bool                `json:"cve_watch_enabled"`
-	DefaultBudgetTokens   int                 `json:"default_budget_tokens"`
-	UpdatedAt             time.Time           `json:"updated_at"`
+	EngagementID              string              `json:"engagement_id"`
+	ApprovalMode              domain.ApprovalMode `json:"approval_mode"`
+	PassiveSourcesEnabled     []string            `json:"passive_sources_enabled"`
+	AllowedPacksTools         []string            `json:"allowed_packs_tools"`
+	MaxRatePerMin             int                 `json:"max_rate_per_min"`
+	AutoWebResearch           bool                `json:"auto_web_research"`
+	CVEWatchEnabled           bool                `json:"cve_watch_enabled"`
+	DefaultBudgetTokens       int                 `json:"default_budget_tokens"`
+	L3GatewayEnabled          bool                `json:"l3_gateway_enabled"`
+	L3MaxPacketsPerSecond     int                 `json:"l3_max_packets_per_second"`
+	L3MaxPacketBurst          int                 `json:"l3_max_packet_burst"`
+	L3MaxConnectionsPerMinute int                 `json:"l3_max_connections_per_minute"`
+	L3MaxConnectionBurst      int                 `json:"l3_max_connection_burst"`
+	L3MaxConcurrent           int                 `json:"l3_max_concurrent"`
+	L3DNSQueriesPerMinute     int                 `json:"l3_dns_queries_per_minute"`
+	L3DNSBurst                int                 `json:"l3_dns_burst"`
+	UpdatedAt                 time.Time           `json:"updated_at"`
 }
+
+const engagementPolicyAuditUpdated = "engagement_policy_updated"
 
 func normalizeStringList(in []string) []string {
 	out := make([]string, 0, len(in))
@@ -349,15 +368,23 @@ func normalizeStringList(in []string) []string {
 
 func policyResponseFrom(p domain.EngagementPolicy) policyResponse {
 	return policyResponse{
-		EngagementID:          p.EngagementID,
-		ApprovalMode:          p.ApprovalMode,
-		PassiveSourcesEnabled: normalizeStringList(p.PassiveSourcesEnabled),
-		AllowedPacksTools:     normalizeStringList(p.AllowedPacksTools),
-		MaxRatePerMin:         p.MaxRatePerMin,
-		AutoWebResearch:       p.AutoWebResearch,
-		CVEWatchEnabled:       p.CVEWatchEnabled,
-		DefaultBudgetTokens:   p.DefaultBudgetTokens,
-		UpdatedAt:             p.UpdatedAt,
+		EngagementID:              p.EngagementID,
+		ApprovalMode:              p.ApprovalMode,
+		PassiveSourcesEnabled:     normalizeStringList(p.PassiveSourcesEnabled),
+		AllowedPacksTools:         normalizeStringList(p.AllowedPacksTools),
+		MaxRatePerMin:             p.MaxRatePerMin,
+		AutoWebResearch:           p.AutoWebResearch,
+		CVEWatchEnabled:           p.CVEWatchEnabled,
+		DefaultBudgetTokens:       p.DefaultBudgetTokens,
+		L3GatewayEnabled:          p.L3GatewayEnabled,
+		L3MaxPacketsPerSecond:     p.L3MaxPacketsPerSecond,
+		L3MaxPacketBurst:          p.L3MaxPacketBurst,
+		L3MaxConnectionsPerMinute: p.L3MaxConnectionsPerMinute,
+		L3MaxConnectionBurst:      p.L3MaxConnectionBurst,
+		L3MaxConcurrent:           p.L3MaxConcurrent,
+		L3DNSQueriesPerMinute:     p.L3DNSQueriesPerMinute,
+		L3DNSBurst:                p.L3DNSBurst,
+		UpdatedAt:                 p.UpdatedAt,
 	}
 }
 
@@ -411,20 +438,68 @@ func (s *Server) updatePolicy(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "bad_request", "default_budget_tokens must not be negative")
 		return
 	}
+	settings, err := s.deps.Store.GetRateLimitSettings(r.Context())
+	if errors.Is(err, store.ErrNotFound) {
+		def := defaultRateLimitSettings()
+		settings = &def
+	} else if err != nil {
+		writeStoreErr(w, err, "rate limit settings not found")
+		return
+	}
+	override := l3policy.RateCaps{
+		PacketsPerSecond:     req.L3MaxPacketsPerSecond,
+		PacketBurst:          req.L3MaxPacketBurst,
+		ConnectionsPerMinute: req.L3MaxConnectionsPerMinute,
+		ConnectionBurst:      req.L3MaxConnectionBurst,
+		MaxConcurrent:        req.L3MaxConcurrent,
+		DNSQueriesPerMinute:  req.L3DNSQueriesPerMinute,
+		DNSBurst:             req.L3DNSBurst,
+	}
+	if err := validateL3Overrides(override, l3CapsFromSettings(*settings)); err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+		return
+	}
+	now := s.deps.Now().UTC()
 	p := domain.EngagementPolicy{
-		EngagementID:          id,
-		ApprovalMode:          req.ApprovalMode,
-		PassiveSourcesEnabled: normalizeStringList(req.PassiveSourcesEnabled),
-		AllowedPacksTools:     normalizeStringList(req.AllowedPacksTools),
-		MaxRatePerMin:         req.MaxRatePerMin,
-		AutoWebResearch:       req.AutoWebResearch,
-		CVEWatchEnabled:       req.CVEWatchEnabled,
-		DefaultBudgetTokens:   req.DefaultBudgetTokens,
-		UpdatedAt:             s.deps.Now().UTC(),
+		EngagementID:              id,
+		ApprovalMode:              req.ApprovalMode,
+		PassiveSourcesEnabled:     normalizeStringList(req.PassiveSourcesEnabled),
+		AllowedPacksTools:         normalizeStringList(req.AllowedPacksTools),
+		MaxRatePerMin:             req.MaxRatePerMin,
+		AutoWebResearch:           req.AutoWebResearch,
+		CVEWatchEnabled:           req.CVEWatchEnabled,
+		DefaultBudgetTokens:       req.DefaultBudgetTokens,
+		L3GatewayEnabled:          req.L3GatewayEnabled,
+		L3MaxPacketsPerSecond:     req.L3MaxPacketsPerSecond,
+		L3MaxPacketBurst:          req.L3MaxPacketBurst,
+		L3MaxConnectionsPerMinute: req.L3MaxConnectionsPerMinute,
+		L3MaxConnectionBurst:      req.L3MaxConnectionBurst,
+		L3MaxConcurrent:           req.L3MaxConcurrent,
+		L3DNSQueriesPerMinute:     req.L3DNSQueriesPerMinute,
+		L3DNSBurst:                req.L3DNSBurst,
+		UpdatedAt:                 now,
 	}
 	if err := s.deps.Store.UpsertEngagementPolicy(r.Context(), p); err != nil {
 		writeStoreErr(w, err, "engagement not found")
 		return
 	}
+	s.recordOperatorAuditEvent(r, engagementPolicyAuditUpdated, map[string]any{
+		"engagement_id":                 p.EngagementID,
+		"approval_mode":                 string(p.ApprovalMode),
+		"max_rate_per_min":              p.MaxRatePerMin,
+		"auto_web_research":             p.AutoWebResearch,
+		"cve_watch_enabled":             p.CVEWatchEnabled,
+		"default_budget_tokens":         p.DefaultBudgetTokens,
+		"passive_sources_count":         len(p.PassiveSourcesEnabled),
+		"allowed_packs_tools_count":     len(p.AllowedPacksTools),
+		"l3_gateway_enabled":            p.L3GatewayEnabled,
+		"l3_max_packets_per_second":     p.L3MaxPacketsPerSecond,
+		"l3_max_packet_burst":           p.L3MaxPacketBurst,
+		"l3_max_connections_per_minute": p.L3MaxConnectionsPerMinute,
+		"l3_max_connection_burst":       p.L3MaxConnectionBurst,
+		"l3_max_concurrent":             p.L3MaxConcurrent,
+		"l3_dns_queries_per_minute":     p.L3DNSQueriesPerMinute,
+		"l3_dns_burst":                  p.L3DNSBurst,
+	}, now)
 	writeJSON(w, http.StatusOK, policyResponseFrom(p))
 }

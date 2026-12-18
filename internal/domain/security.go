@@ -41,6 +41,13 @@ type RateLimitSettings struct {
 	DefaultMaxConcurrent              int
 	DefaultDNSQueriesPerMinute        int
 	DefaultMaxRequestsPerRunPerDomain int
+	DefaultL3PacketsPerSecond         int
+	DefaultL3PacketBurst              int
+	DefaultL3ConnectionsPerMinute     int
+	DefaultL3ConnectionBurst          int
+	DefaultL3MaxConcurrent            int
+	DefaultL3DNSQueriesPerMinute      int
+	DefaultL3DNSBurst                 int
 	UpdatedAt                         time.Time
 	UpdatedBy                         string
 }

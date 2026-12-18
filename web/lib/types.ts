@@ -58,6 +58,14 @@ export type Policy = {
   auto_web_research: boolean;
   cve_watch_enabled: boolean;
   default_budget_tokens: number;
+  l3_gateway_enabled: boolean;
+  l3_max_packets_per_second: number;
+  l3_max_packet_burst: number;
+  l3_max_connections_per_minute: number;
+  l3_max_connection_burst: number;
+  l3_max_concurrent: number;
+  l3_dns_queries_per_minute: number;
+  l3_dns_burst: number;
   updated_at: string;
 };
 
@@ -69,6 +77,14 @@ export type PolicyInput = {
   auto_web_research: boolean;
   cve_watch_enabled: boolean;
   default_budget_tokens: number;
+  l3_gateway_enabled: boolean;
+  l3_max_packets_per_second: number;
+  l3_max_packet_burst: number;
+  l3_max_connections_per_minute: number;
+  l3_max_connection_burst: number;
+  l3_max_concurrent: number;
+  l3_dns_queries_per_minute: number;
+  l3_dns_burst: number;
 };
 
 // Provider profiles. The raw API key is never returned by the API; only the
@@ -413,6 +429,13 @@ export type RateLimitSettings = {
   default_max_concurrent: number;
   default_dns_queries_per_minute: number;
   default_max_requests_per_run_per_domain: number;
+  default_l3_packets_per_second: number;
+  default_l3_packet_burst: number;
+  default_l3_connections_per_minute: number;
+  default_l3_connection_burst: number;
+  default_l3_max_concurrent: number;
+  default_l3_dns_queries_per_minute: number;
+  default_l3_dns_burst: number;
   updated_at: string;
   updated_by: string;
 };
@@ -423,6 +446,35 @@ export type RateLimitSettingsInput = {
   default_max_concurrent: number;
   default_dns_queries_per_minute: number;
   default_max_requests_per_run_per_domain: number;
+  default_l3_packets_per_second: number;
+  default_l3_packet_burst: number;
+  default_l3_connections_per_minute: number;
+  default_l3_connection_burst: number;
+  default_l3_max_concurrent: number;
+  default_l3_dns_queries_per_minute: number;
+  default_l3_dns_burst: number;
+};
+
+export type L3RateCaps = {
+  packets_per_second: number;
+  packet_burst: number;
+  connections_per_minute: number;
+  connection_burst: number;
+  max_concurrent: number;
+  dns_queries_per_minute: number;
+  dns_burst: number;
+};
+
+export type L3RateSource = 'global' | 'override' | 'clamped';
+
+export type EffectiveL3Rate = {
+  engagement_id: string;
+  l3_gateway_enabled: boolean;
+  effective: L3RateCaps;
+  global: L3RateCaps;
+  override: L3RateCaps;
+  source: Record<keyof L3RateCaps, L3RateSource>;
+  clamped: boolean;
 };
 
 export type RateLimitRule = {

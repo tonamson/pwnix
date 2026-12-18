@@ -154,8 +154,8 @@ func (s *Store) UpsertEngagementPolicy(ctx context.Context, p domain.EngagementP
 	if err != nil {
 		return err
 	}
-	_, err = s.db.ExecContext(ctx, `INSERT INTO engagement_policies (engagement_id, approval_mode, passive_sources_enabled, allowed_packs_tools, max_rate_per_min, auto_web_research, cve_watch_enabled, default_budget_tokens, updated_at)
-		VALUES (?,?,?,?,?,?,?,?,?)
+	_, err = s.db.ExecContext(ctx, `INSERT INTO engagement_policies (engagement_id, approval_mode, passive_sources_enabled, allowed_packs_tools, max_rate_per_min, auto_web_research, cve_watch_enabled, default_budget_tokens, updated_at, l3_gateway_enabled, l3_max_packets_per_second, l3_max_packet_burst, l3_max_connections_per_minute, l3_max_connection_burst, l3_max_concurrent, l3_dns_queries_per_minute, l3_dns_burst)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 		ON CONFLICT(engagement_id) DO UPDATE SET
 		  approval_mode=excluded.approval_mode,
 		  passive_sources_enabled=excluded.passive_sources_enabled,
@@ -164,18 +164,31 @@ func (s *Store) UpsertEngagementPolicy(ctx context.Context, p domain.EngagementP
 		  auto_web_research=excluded.auto_web_research,
 		  cve_watch_enabled=excluded.cve_watch_enabled,
 		  default_budget_tokens=excluded.default_budget_tokens,
-		  updated_at=excluded.updated_at`,
+		  updated_at=excluded.updated_at,
+		  l3_gateway_enabled=excluded.l3_gateway_enabled,
+		  l3_max_packets_per_second=excluded.l3_max_packets_per_second,
+		  l3_max_packet_burst=excluded.l3_max_packet_burst,
+		  l3_max_connections_per_minute=excluded.l3_max_connections_per_minute,
+		  l3_max_connection_burst=excluded.l3_max_connection_burst,
+		  l3_max_concurrent=excluded.l3_max_concurrent,
+		  l3_dns_queries_per_minute=excluded.l3_dns_queries_per_minute,
+		  l3_dns_burst=excluded.l3_dns_burst`,
 		p.EngagementID, string(p.ApprovalMode), passive, allowed, p.MaxRatePerMin,
-		boolInt(p.AutoWebResearch), boolInt(p.CVEWatchEnabled), p.DefaultBudgetTokens, formatTime(p.UpdatedAt))
+		boolInt(p.AutoWebResearch), boolInt(p.CVEWatchEnabled), p.DefaultBudgetTokens, formatTime(p.UpdatedAt),
+		boolInt(p.L3GatewayEnabled), p.L3MaxPacketsPerSecond, p.L3MaxPacketBurst,
+		p.L3MaxConnectionsPerMinute, p.L3MaxConnectionBurst, p.L3MaxConcurrent,
+		p.L3DNSQueriesPerMinute, p.L3DNSBurst)
 	return err
 }
 
 func (s *Store) GetEngagementPolicy(ctx context.Context, engagementID string) (*domain.EngagementPolicy, error) {
 	var p domain.EngagementPolicy
 	var mode, passiveJSON, allowedJSON, updatedAt string
-	var auto, cve int
-	err := s.db.QueryRowContext(ctx, `SELECT engagement_id, approval_mode, passive_sources_enabled, allowed_packs_tools, max_rate_per_min, auto_web_research, cve_watch_enabled, default_budget_tokens, updated_at FROM engagement_policies WHERE engagement_id=?`, engagementID).
-		Scan(&p.EngagementID, &mode, &passiveJSON, &allowedJSON, &p.MaxRatePerMin, &auto, &cve, &p.DefaultBudgetTokens, &updatedAt)
+	var auto, cve, gateway int
+	err := s.db.QueryRowContext(ctx, `SELECT engagement_id, approval_mode, passive_sources_enabled, allowed_packs_tools, max_rate_per_min, auto_web_research, cve_watch_enabled, default_budget_tokens, updated_at, l3_gateway_enabled, l3_max_packets_per_second, l3_max_packet_burst, l3_max_connections_per_minute, l3_max_connection_burst, l3_max_concurrent, l3_dns_queries_per_minute, l3_dns_burst FROM engagement_policies WHERE engagement_id=?`, engagementID).
+		Scan(&p.EngagementID, &mode, &passiveJSON, &allowedJSON, &p.MaxRatePerMin, &auto, &cve, &p.DefaultBudgetTokens, &updatedAt,
+			&gateway, &p.L3MaxPacketsPerSecond, &p.L3MaxPacketBurst, &p.L3MaxConnectionsPerMinute,
+			&p.L3MaxConnectionBurst, &p.L3MaxConcurrent, &p.L3DNSQueriesPerMinute, &p.L3DNSBurst)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -187,6 +200,7 @@ func (s *Store) GetEngagementPolicy(ctx context.Context, engagementID string) (*
 	_ = json.Unmarshal([]byte(allowedJSON), &p.AllowedPacksTools)
 	p.AutoWebResearch = auto != 0
 	p.CVEWatchEnabled = cve != 0
+	p.L3GatewayEnabled = gateway != 0
 	p.UpdatedAt = parseTime(updatedAt)
 	return &p, nil
 }

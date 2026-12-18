@@ -39,6 +39,10 @@ func TestRateLimitSettingsGetAndUpdate(t *testing.T) {
 	require.ElementsMatch(t, []string{
 		"default_requests_per_minute", "default_burst", "default_max_concurrent",
 		"default_dns_queries_per_minute", "default_max_requests_per_run_per_domain",
+		"default_l3_packets_per_second", "default_l3_packet_burst",
+		"default_l3_connections_per_minute", "default_l3_connection_burst",
+		"default_l3_max_concurrent", "default_l3_dns_queries_per_minute",
+		"default_l3_dns_burst",
 		"updated_at", "updated_by",
 	}, mapKeys(settings))
 	require.Equal(t, float64(5), settings["default_requests_per_minute"])

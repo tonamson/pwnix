@@ -125,6 +125,7 @@ func New(deps Deps) *Server {
 		pr.Route("/api/v1/settings/rate-limits", func(pr chi.Router) {
 			pr.Get("/", s.getRateLimitSettings)
 			pr.Put("/", s.updateRateLimitSettings)
+			pr.Get("/effective-l3", s.getEffectiveL3Rate)
 			pr.Get("/rules", s.listRateLimitRules)
 			pr.Post("/rules", s.createRateLimitRule)
 			pr.Put("/rules/{id}", s.updateRateLimitRule)
