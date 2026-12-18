@@ -4,6 +4,21 @@
 
 const LOCALE_PREFIX_RE = /^\/[A-Za-z]{2}(?:-[A-Za-z0-9]{2,8})?(?=\/|$)/;
 
+export const LOCALE_COOKIE_NAME = 'rt_locale';
+export const SUPPORTED_LOCALES = ['en', 'vi'];
+const DEFAULT_LOCALE = 'en';
+
+export function normalizeLocale(value) {
+  return typeof value === 'string' && SUPPORTED_LOCALES.includes(value)
+    ? value
+    : DEFAULT_LOCALE;
+}
+
+export function buildLocaleCookie(locale) {
+  const target = normalizeLocale(locale);
+  return `${LOCALE_COOKIE_NAME}=${target}; Path=/; Max-Age=31536000; SameSite=Lax`;
+}
+
 function withLeadingMarker(value, marker) {
   if (typeof value !== 'string' || value === '') return '';
   if (value === marker) return '';

@@ -4,7 +4,7 @@ import {useLocale, useTranslations} from 'next-intl';
 import {usePathname} from '@/i18n/navigation';
 import {routing} from '@/i18n/routing';
 import {cn} from '@/lib/cn';
-import {buildLocalePath} from '@/lib/locale.mjs';
+import {buildLocaleCookie, buildLocalePath} from '@/lib/locale.mjs';
 import {useToken} from '@/lib/token';
 import ThemeToggle from './ThemeToggle';
 import {matchNavItem} from './Sidebar';
@@ -19,6 +19,9 @@ function LocaleSwitch() {
   const label = t('languageSwitchTo', {current: currentLabel, other: otherLabel});
 
   function switchLocale() {
+    // Persist the chosen locale before navigation so a later reopen at `/`
+    // redirects to it (the rtd static server reads the rt_locale cookie).
+    document.cookie = buildLocaleCookie(otherLocale);
     // Read the live location at click time: detail views update the query
     // string with history.replaceState, which does not trigger popstate.
     const target = buildLocalePath(

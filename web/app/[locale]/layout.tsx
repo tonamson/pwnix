@@ -6,6 +6,7 @@ import {notFound} from 'next/navigation';
 import {routing} from '@/i18n/routing';
 import {ToastProvider} from '@/components/ui';
 import AppShell from '@/components/AppShell';
+import LocaleSync from '@/components/LocaleSync';
 import '../globals.css';
 
 export const metadata: Metadata = { title: 'RT Research' };
@@ -30,6 +31,7 @@ export default async function LocaleLayout({children, params}: {children: ReactN
       </head>
       <body className="min-h-screen bg-bg text-text antialiased">
         <NextIntlClientProvider messages={messages}>
+          <LocaleSync />
           <ToastProvider>
             <AppShell>{children}</AppShell>
           </ToastProvider>

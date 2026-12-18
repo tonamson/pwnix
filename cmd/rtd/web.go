@@ -8,11 +8,28 @@ import (
 	"strings"
 )
 
+const localeCookieName = "rt_locale"
+
+// preferredLocale returns the persisted UI locale from the rt_locale cookie.
+// Only supported locales are accepted; anything else falls back to English.
+func preferredLocale(r *http.Request) string {
+	cookie, err := r.Cookie(localeCookieName)
+	if err != nil {
+		return "en"
+	}
+	switch cookie.Value {
+	case "en", "vi":
+		return cookie.Value
+	default:
+		return "en"
+	}
+}
+
 func newStaticHandler(webFS fs.FS) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		clean := path.Clean("/" + r.URL.Path)
 		if clean == "/" {
-			http.Redirect(w, r, "/en/providers", http.StatusFound)
+			http.Redirect(w, r, "/"+preferredLocale(r)+"/providers", http.StatusFound)
 			return
 		}
 		name := strings.TrimPrefix(clean, "/")
