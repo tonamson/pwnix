@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"net/url"
@@ -63,6 +64,7 @@ const (
 	toolMemoryBytes  int64 = 512 * 1024 * 1024
 	guardPidsLimit   int64 = 128
 	toolPidsLimit    int64 = 256
+	maxToolPidsLimit int64 = 1024
 	guardNanoCPUs    int64 = 250_000_000
 	toolNanoCPUs     int64 = 500_000_000
 )
@@ -125,6 +127,22 @@ type ToolRunSpec struct {
 	Timeout        time.Duration
 	Files          map[string][]byte
 	MaxOutputBytes int64
+	// CollectFiles lists allowlisted absolute /work/out/... paths to copy out
+	// of the container after exit and before removal (max 8 files, 4 MiB each,
+	// 12 MiB total).
+	CollectFiles []string
+	// ReadOnlyFiles maps absolute /work/... paths to content uploaded with
+	// mode 0444 and uid/gid 65532.
+	ReadOnlyFiles map[string][]byte
+	// CredentialFiles maps absolute /work/... paths to ephemeral secret
+	// content uploaded with mode 0400 and uid/gid 65532. Content is never
+	// logged; the container is removed after the run.
+	CredentialFiles map[string][]byte
+	// MemoryBytes, NanoCPUs and PidsLimit bound the tool container resources.
+	// Zero values use hardened defaults (512 MiB, 0.5 CPUs, 256 pids).
+	MemoryBytes int64
+	NanoCPUs    float64
+	PidsLimit   int
 	// Offline marks a tool run on an internal network with no egress proxy.
 	// ProxyURL must be empty when Offline is true.
 	Offline bool
@@ -136,12 +154,13 @@ type ToolRunSpec struct {
 
 // ToolRunResult reports the outcome of an ephemeral tool container.
 type ToolRunResult struct {
-	ContainerID string
-	ExitCode    int
-	Stdout      []byte
-	Stderr      []byte
-	Truncated   bool
-	Duration    time.Duration
+	ContainerID    string
+	ExitCode       int
+	Stdout         []byte
+	Stderr         []byte
+	Truncated      bool
+	Duration       time.Duration
+	CollectedFiles []CollectedFile
 }
 
 // Manager creates and manages rtguard, per-engagement networks, and tool
@@ -337,7 +356,7 @@ func buildContextTar(files []tarFile) ([]byte, error) {
 }
 
 func singleFileTar(name string, data []byte) ([]byte, error) {
-	return buildContextTar([]tarFile{{name: name, data: data, mode: 0o755}})
+	return BuildSingleFileTar(name, data, 0o755, 0, 0)
 }
 
 // ImageID resolves the runtime Docker image ID (e.g. "sha256:...") for
@@ -883,6 +902,55 @@ func (m *Manager) RunTool(ctx context.Context, spec ToolRunSpec) (ToolRunResult,
 	if len(spec.Cmd) == 0 || strings.TrimSpace(spec.Cmd[0]) == "" {
 		return ToolRunResult{}, errors.New("sandbox: tool command is required")
 	}
+	type uploadEntry struct {
+		path string
+		data []byte
+		mode int64
+		uid  int
+		gid  int
+	}
+	uploads := make([]uploadEntry, 0, len(spec.Files)+len(spec.ReadOnlyFiles)+len(spec.CredentialFiles))
+	seenUploads := make(map[string]string, cap(uploads))
+	addUploads := func(kind string, files map[string][]byte, mode int64, uid, gid int) error {
+		for p, data := range files {
+			if err := validateArchivePath(p); err != nil {
+				return fmt.Errorf("%s: %w", kind, err)
+			}
+			if prev, dup := seenUploads[p]; dup {
+				return fmt.Errorf("sandbox: upload path %q is present in both %s and %s", p, prev, kind)
+			}
+			seenUploads[p] = kind
+			uploads = append(uploads, uploadEntry{path: p, data: data, mode: mode, uid: uid, gid: gid})
+		}
+		return nil
+	}
+	if err := addUploads("writable files", spec.Files, 0o755, 0, 0); err != nil {
+		return ToolRunResult{}, err
+	}
+	if err := addUploads("read-only files", spec.ReadOnlyFiles, ReadOnlyFileMode, SandboxFileUID, SandboxFileGID); err != nil {
+		return ToolRunResult{}, err
+	}
+	if err := addUploads("credential files", spec.CredentialFiles, CredentialFileMode, SandboxFileUID, SandboxFileGID); err != nil {
+		return ToolRunResult{}, err
+	}
+	sort.Slice(uploads, func(i, j int) bool { return uploads[i].path < uploads[j].path })
+
+	collectPaths := append([]string(nil), spec.CollectFiles...)
+	if len(collectPaths) > MaxCollectFiles {
+		return ToolRunResult{}, fmt.Errorf("sandbox: too many collect files: %d exceeds limit %d", len(collectPaths), MaxCollectFiles)
+	}
+	seenCollect := make(map[string]bool, len(collectPaths))
+	for _, p := range collectPaths {
+		if err := validateCollectPath(p); err != nil {
+			return ToolRunResult{}, err
+		}
+		if seenCollect[p] {
+			return ToolRunResult{}, fmt.Errorf("sandbox: duplicate collect path %q", p)
+		}
+		seenCollect[p] = true
+	}
+	sort.Strings(collectPaths)
+
 	var gatewayDNS, gatewayIP string
 	if spec.Gateway {
 		netInfo, found, err := engine.NetworkInspectInfo(ctx, spec.NetworkName)
@@ -907,15 +975,6 @@ func (m *Manager) RunTool(ctx context.Context, spec ToolRunSpec) (ToolRunResult,
 		gatewayIP = dot2
 	}
 
-	filePaths := make([]string, 0, len(spec.Files))
-	for p := range spec.Files {
-		if err := validateArchivePath(p); err != nil {
-			return ToolRunResult{}, err
-		}
-		filePaths = append(filePaths, p)
-	}
-	sort.Strings(filePaths)
-
 	maxOutputBytes := spec.MaxOutputBytes
 	if maxOutputBytes <= 0 {
 		maxOutputBytes = defaultMaxOutputBytes
@@ -930,7 +989,23 @@ func (m *Manager) RunTool(ctx context.Context, spec ToolRunSpec) (ToolRunResult,
 		name = generated
 	}
 
+	memoryBytes := spec.MemoryBytes
+	if memoryBytes <= 0 {
+		memoryBytes = toolMemoryBytes
+	}
+	var nanoCPUs int64
+	if spec.NanoCPUs > 0 {
+		nanoCPUs = int64(math.Round(spec.NanoCPUs * 1e9))
+	} else {
+		nanoCPUs = toolNanoCPUs
+	}
 	pids := toolPidsLimit
+	if spec.PidsLimit > 0 {
+		pids = int64(spec.PidsLimit)
+		if pids > maxToolPidsLimit {
+			pids = maxToolPidsLimit
+		}
+	}
 	containerSpec := dind.ContainerSpec{
 		Image:          spec.Image,
 		Cmd:            append([]string(nil), spec.Cmd...),
@@ -942,9 +1017,9 @@ func (m *Manager) RunTool(ctx context.Context, spec ToolRunSpec) (ToolRunResult,
 			{Type: "volume", Target: workMountTarget},
 		},
 		LogConfig:   containerLogConfig(),
-		Memory:      toolMemoryBytes,
+		Memory:      memoryBytes,
 		PidsLimit:   &pids,
-		NanoCPUs:    toolNanoCPUs,
+		NanoCPUs:    nanoCPUs,
 		CapDrop:     []string{"ALL"},
 		SecurityOpt: []string{"no-new-privileges"},
 		NetworkMode: spec.NetworkName,
@@ -976,14 +1051,14 @@ func (m *Manager) RunTool(ctx context.Context, spec ToolRunSpec) (ToolRunResult,
 		return res, err
 	}
 
-	for _, filePath := range filePaths {
-		archiveData, err := singleFileTar(path.Base(filePath), spec.Files[filePath])
+	for _, upload := range uploads {
+		archiveData, err := BuildSingleFileTar(path.Base(upload.path), upload.data, upload.mode, upload.uid, upload.gid)
 		if err != nil {
-			return fail(fmt.Errorf("build archive for %q: %w", filePath, err))
+			return fail(fmt.Errorf("build archive for %q: %w", upload.path, err))
 		}
-		dir := path.Dir(filePath)
+		dir := path.Dir(upload.path)
 		if err := engine.ContainerPutArchive(ctx, id, dir, archiveData); err != nil {
-			return fail(fmt.Errorf("upload file %q: %w", filePath, err))
+			return fail(fmt.Errorf("upload file %q: %w", upload.path, err))
 		}
 	}
 
@@ -1028,6 +1103,26 @@ func (m *Manager) RunTool(ctx context.Context, spec ToolRunSpec) (ToolRunResult,
 		res.Stderr = stderr
 		res.Truncated = truncated
 		res.Duration = m.now().Sub(startedAt)
+		if len(collectPaths) > 0 {
+			collected := make([]CollectedFile, 0, len(collectPaths))
+			var total int64
+			for _, collectPath := range collectPaths {
+				archiveBytes, copyErr := engine.CopyFromContainer(ctx, id, collectPath)
+				if copyErr != nil {
+					return fail(fmt.Errorf("collect file %q: %w", collectPath, copyErr))
+				}
+				data, extractErr := extractCollectedTar(archiveBytes, collectPath)
+				if extractErr != nil {
+					return fail(extractErr)
+				}
+				total += int64(len(data))
+				if total > MaxCollectTotalBytes {
+					return fail(fmt.Errorf("sandbox: collected files exceed total %d bytes", MaxCollectTotalBytes))
+				}
+				collected = append(collected, CollectedFile{Path: collectPath, Data: data})
+			}
+			res.CollectedFiles = collected
+		}
 		if cleanupErr := cleanup(); cleanupErr != nil {
 			return res, cleanupErr
 		}

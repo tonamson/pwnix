@@ -27,6 +27,8 @@ const (
 )
 
 // outputParserForTool maps sandbox tool names to their parser identifiers.
+// Registered pack tools use their manifest output_parser value; legacy
+// http_fetch/poc_runner custom formatting is handled separately.
 func outputParserForTool(toolName string) string {
 	switch toolName {
 	case "osv_scanner":
@@ -35,6 +37,15 @@ func outputParserForTool(toolName string) string {
 		return "trivy-json"
 	case "vulnx_query", "vulnx_scan":
 		return "vulnx-json"
+	}
+	if manifest, ok := lookupManifest(toolName); ok {
+		name := strings.TrimSpace(manifest.OutputParser)
+		switch name {
+		case "", "fetch-json", "poc-text":
+			return ""
+		default:
+			return name
+		}
 	}
 	return ""
 }

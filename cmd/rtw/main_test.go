@@ -100,6 +100,23 @@ func TestBuildToolExecutorWiresRTNetGateway(t *testing.T) {
 	first := ex.ProxySecret("eng")
 	require.Len(t, first, proxySecretBytes*2)
 	require.Equal(t, first, ex.ProxySecret("eng"))
+	require.Nil(t, ex.CredentialResolver, "production M6 fails closed until V2 U1 vault wiring")
+}
+
+func TestBuildToolExecutorCredentialResolverNilFailClosedWiring(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	st, err := store.Open(ctx, filepath.Join(dir, "rt.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = st.Close() })
+	artStore := &artifacts.Store{Records: st, Dir: filepath.Join(dir, "artifacts")}
+	manager := sandbox.NewManager(nil, dir)
+	guardClient := rtguard.NewAdminClient("http://dind:18080", "guard-token", nil)
+	netClient := rtnet.NewAdminClient("http://dind:18081", "net-token", nil)
+	proxySecrets := &proxySecretStore{}
+
+	ex := buildToolExecutor(st, artStore, manager, guardClient, netClient, proxySecrets.get, "net-token")
+	require.Nil(t, ex.CredentialResolver)
 }
 
 func TestRTNetAdminURLForManager(t *testing.T) {

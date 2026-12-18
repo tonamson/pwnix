@@ -10,6 +10,7 @@ import (
 	"sync"
 
 	"rtresearch/internal/intel"
+	"rtresearch/internal/sandbox"
 )
 
 const (
@@ -24,10 +25,9 @@ const (
 type ParserFunc func(input []byte, maxBytes int) (string, bool)
 
 // CollectedFile is one bounded file collected from a tool's /work/out tree.
-type CollectedFile struct {
-	Path string
-	Data []byte
-}
+// It aliases the sandbox result type so the parser contract and sandbox runner
+// share one representation.
+type CollectedFile = sandbox.CollectedFile
 
 // FileParserFunc parses collected output files into a bounded structured value.
 type FileParserFunc func(files []CollectedFile) (any, error)

@@ -12,7 +12,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
+	"path"
 	"sort"
 	"strings"
 	"sync"
@@ -54,6 +56,17 @@ const (
 	researchDefaultBurst      = 20
 	researchDefaultMaxConc    = 4
 	researchDefaultDNSQueries = 120
+
+	defaultSandboxMemoryBytes int64   = 512 << 20
+	defaultSandboxNanoCPUs    float64 = 0.5
+	defaultSandboxPidsLimit   int     = 256
+	minSandboxMemoryBytes     int64   = 64 << 20
+	maxSandboxMemoryBytes     int64   = 4 << 30
+	minSandboxNanoCPUs        float64 = 0.05
+	maxSandboxNanoCPUs        float64 = 2.0
+	minSandboxPidsLimit       int     = 32
+	maxSchemaSandboxPidsLimit int     = 2048
+	maxEffectivePidsLimit     int     = 1024
 )
 
 var (
@@ -171,6 +184,12 @@ type Executor struct {
 	Resolver    HostResolver
 	Now         func() time.Time
 	ProxySecret func(engagementID string) string
+	// CredentialResolver resolves credential_ref to runtime-only secret
+	// material. Production M6 wires nil so credential tools fail closed until
+	// V2 U1 vault integration.
+	CredentialResolver CredentialResolver
+	// DataStager stages bounded curated dataset bytes for /work/data/<id>.
+	DataStager DataStager
 	// RTNetAdminToken is passed to the lazily provisioned rtnet container on
 	// the first gateway invocation (wired from cmd/rtw). It is never logged.
 	RTNetAdminToken string
@@ -191,6 +210,45 @@ func (e *Executor) now() time.Time {
 		return e.Now().UTC()
 	}
 	return time.Now().UTC()
+}
+
+type effectiveSandboxLimits struct {
+	MemoryBytes        int64   `json:"memory_bytes"`
+	NanoCPUs           float64 `json:"nano_cpus"`
+	PidsLimit          int     `json:"pids_limit"`
+	PidsLimitRequested int     `json:"pids_limit_requested"`
+	Clamped            bool    `json:"clamped,omitempty"`
+}
+
+func effectiveLimitsForManifest(manifest toolcatalog.Manifest) (effectiveSandboxLimits, error) {
+	limits := effectiveSandboxLimits{
+		MemoryBytes:        defaultSandboxMemoryBytes,
+		NanoCPUs:           defaultSandboxNanoCPUs,
+		PidsLimit:          defaultSandboxPidsLimit,
+		PidsLimitRequested: defaultSandboxPidsLimit,
+	}
+	if manifest.SandboxLimits != nil {
+		req := manifest.SandboxLimits
+		if req.MemoryBytes < minSandboxMemoryBytes || req.MemoryBytes > maxSandboxMemoryBytes {
+			return effectiveSandboxLimits{}, fmt.Errorf("memory_bytes %d out of bounds", req.MemoryBytes)
+		}
+		if math.IsNaN(req.NanoCPUs) || math.IsInf(req.NanoCPUs, 0) ||
+			req.NanoCPUs < minSandboxNanoCPUs || req.NanoCPUs > maxSandboxNanoCPUs {
+			return effectiveSandboxLimits{}, fmt.Errorf("nano_cpus %v out of bounds", req.NanoCPUs)
+		}
+		if req.PidsLimit < minSandboxPidsLimit || req.PidsLimit > maxSchemaSandboxPidsLimit {
+			return effectiveSandboxLimits{}, fmt.Errorf("pids_limit %d out of bounds", req.PidsLimit)
+		}
+		limits.MemoryBytes = req.MemoryBytes
+		limits.NanoCPUs = req.NanoCPUs
+		limits.PidsLimitRequested = req.PidsLimit
+		limits.PidsLimit = req.PidsLimit
+	}
+	if limits.PidsLimit > maxEffectivePidsLimit {
+		limits.PidsLimit = maxEffectivePidsLimit
+		limits.Clamped = true
+	}
+	return limits, nil
 }
 
 func (e *Executor) validate() error {
@@ -246,10 +304,21 @@ func (e *Executor) Execute(ctx context.Context, req ExecuteRequest) (ExecuteResu
 	if err != nil {
 		return ExecuteResult{}, fmt.Errorf("%w: invalid action policy for %s: %v", ErrDenied, manifest.Name, err)
 	}
-	argvJSON, err := json.Marshal(argv)
+	limits, err := effectiveLimitsForManifest(manifest)
+	if err != nil {
+		return ExecuteResult{}, fmt.Errorf("%w: invalid sandbox limits for %s: %v", ErrDenied, manifest.Name, err)
+	}
+	storedArgv := sanitizeStoredArgv(argv)
+	argvJSON, err := marshalJSONNoEscape(storedArgv)
 	if err != nil {
 		return ExecuteResult{}, fmt.Errorf("toolexec: encode argv: %w", err)
 	}
+	credentialRef, _ := argsObj["credential_ref"].(string)
+	hasCredentialPlaceholder := argvUsesCredentialPlaceholder(argv)
+	if hasCredentialPlaceholder && !manifest.UsesCredentials {
+		return ExecuteResult{}, fmt.Errorf("%w: credential placeholders require uses_credentials manifest", ErrCredentialUnavailable)
+	}
+	needsCredential := manifest.UsesCredentials && (strings.TrimSpace(credentialRef) != "" || hasCredentialPlaceholder)
 
 	matcher, err := scope.Compile(req.ScopeRules)
 	if err != nil {
@@ -282,6 +351,19 @@ func (e *Executor) Execute(ctx context.Context, req ExecuteRequest) (ExecuteResu
 	case policy.DecisionAllow, policy.DecisionRequireApproval:
 	default:
 		return ExecuteResult{}, fmt.Errorf("%w: unknown policy decision %q", ErrDenied, decision.Kind)
+	}
+
+	if needsCredential && strings.TrimSpace(credentialRef) == "" {
+		_ = e.appendGatewayEvent(ctx, req, nil, "credential_unavailable", map[string]any{
+			"tool": manifest.Name, "run_id": req.RunID, "reason": "credential_ref_missing",
+		})
+		return ExecuteResult{}, fmt.Errorf("%w: credential_ref is required", ErrCredentialUnavailable)
+	}
+	if needsCredential && e.CredentialResolver == nil {
+		_ = e.appendGatewayEvent(ctx, req, nil, "credential_unavailable", map[string]any{
+			"tool": manifest.Name, "run_id": req.RunID, "reason": "resolver_not_configured",
+		})
+		return ExecuteResult{}, fmt.Errorf("%w: credential_unavailable: resolver is not configured", ErrCredentialUnavailable)
 	}
 
 	secret := ""
@@ -369,7 +451,7 @@ func (e *Executor) Execute(ctx context.Context, req ExecuteRequest) (ExecuteResu
 	approvalID := strings.TrimSpace(req.ApprovalID)
 	if decision.Kind == policy.DecisionRequireApproval {
 		if approvalID == "" {
-			return e.requestApproval(ctx, req, manifest, effective, now, canonicalArgs, string(argvJSON), argv, scopeCheckJSON, invocationHash, imageID, gatewayPlanRes)
+			return e.requestApproval(ctx, req, manifest, effective, now, canonicalArgs, string(argvJSON), storedArgv, scopeCheckJSON, invocationHash, imageID, gatewayPlanRes, limits)
 		}
 		inv, err = e.resolveApprovedInvocation(ctx, req, manifest, effective, approvalID, now, canonicalArgs, string(argvJSON), scopeCheckJSON, invocationHash)
 		if err != nil {
@@ -395,13 +477,47 @@ func (e *Executor) Execute(ctx context.Context, req ExecuteRequest) (ExecuteResu
 		}
 	}
 
-	files, timeout, err := e.prepareRun(ctx, manifest, argsObj)
+	prep, err := e.prepareRun(ctx, manifest, argsObj, argv, credentialRef, req.Engagement.ID)
 	if err != nil {
+		if errors.Is(err, ErrCredentialUnavailable) {
+			_ = e.appendGatewayEvent(ctx, req, &inv, "credential_unavailable", map[string]any{
+				"tool": manifest.Name, "reason": "credential_resolution_failed",
+			})
+		} else if len(manifest.DataInputs) > 0 {
+			_ = e.appendGatewayEvent(ctx, req, &inv, "data_stage_failed", map[string]any{
+				"tool": manifest.Name, "reason": "dataset_staging_failed",
+			})
+		}
 		failedInv, updErr := e.markFailed(ctx, inv)
 		if updErr != nil {
 			err = errors.Join(err, updErr)
 		}
 		return ExecuteResult{Invocation: failedInv}, err
+	}
+	if len(prep.stagedDatasetIDs) > 0 {
+		_ = e.appendGatewayEvent(ctx, req, &inv, "data_staged", map[string]any{
+			"tool":          manifest.Name,
+			"invocation_id": inv.ID,
+			"run_id":        inv.RunID,
+			"dataset_ids":   prep.stagedDatasetIDs,
+		})
+	}
+
+	var preSecrets []string
+	if prep.credential != nil {
+		preSecrets = append(preSecrets, credentialSecretValues(*prep.credential)...)
+	}
+	preSecrets = append(preSecrets, proxySecretValues("", secret)...)
+	if strings.TrimSpace(secret) != "" {
+		preSecrets = append(preSecrets, deriveResearchProxySecret(req.Engagement.ID, secret))
+	}
+	preRedactor := newRunRedactor(preSecrets...)
+	failPrepared := func(err error) (ExecuteResult, error) {
+		failedInv, updErr := e.markFailed(ctx, inv)
+		if updErr != nil {
+			err = errors.Join(err, updErr)
+		}
+		return ExecuteResult{Invocation: failedInv}, redactError(err, preRedactor)
 	}
 
 	var (
@@ -413,12 +529,7 @@ func (e *Executor) Execute(ctx context.Context, req ExecuteRequest) (ExecuteResu
 	case "research":
 		allowlist, allowErr := intel.LoadResearchAllowlist(ctx, e.Store)
 		if allowErr != nil {
-			failedInv, updErr := e.markFailed(ctx, inv)
-			wrapped := fmt.Errorf("toolexec: load research allowlist: %w", allowErr)
-			if updErr != nil {
-				wrapped = errors.Join(wrapped, updErr)
-			}
-			return ExecuteResult{Invocation: failedInv}, wrapped
+			return failPrepared(fmt.Errorf("toolexec: load research allowlist: %w", allowErr))
 		}
 		researchSecret := deriveResearchProxySecret(req.Engagement.ID, secret)
 		researchGuard := rtguard.EngagementGuard{
@@ -428,30 +539,16 @@ func (e *Executor) Execute(ctx context.Context, req ExecuteRequest) (ExecuteResu
 		}
 		network, err = e.Sandbox.EnsureResearchNetwork(ctx, req.Engagement.ID, researchSecret)
 		if err != nil {
-			failedInv, updErr := e.markFailed(ctx, inv)
-			wrapped := fmt.Errorf("toolexec: ensure research network: %w", err)
-			if updErr != nil {
-				wrapped = errors.Join(wrapped, updErr)
-			}
-			return ExecuteResult{Invocation: failedInv}, wrapped
+			return failPrepared(fmt.Errorf("toolexec: ensure research network: %w", err))
 		}
 		if err := e.pushResearchSnapshot(ctx, req.Engagement.ID, researchGuard); err != nil {
-			failedInv, updErr := e.markFailed(ctx, inv)
-			if updErr != nil {
-				err = errors.Join(err, updErr)
-			}
-			return ExecuteResult{Invocation: failedInv}, err
+			return failPrepared(err)
 		}
 	case "none", "offline":
 		offline = true
 		network, err = e.Sandbox.EnsureOfflineNetwork(ctx, req.Engagement.ID)
 		if err != nil {
-			failedInv, updErr := e.markFailed(ctx, inv)
-			wrapped := fmt.Errorf("toolexec: ensure offline network: %w", err)
-			if updErr != nil {
-				wrapped = errors.Join(wrapped, updErr)
-			}
-			return ExecuteResult{Invocation: failedInv}, wrapped
+			return failPrepared(fmt.Errorf("toolexec: ensure offline network: %w", err))
 		}
 	case "proxy", "local":
 		guard := rtguard.EngagementGuard{
@@ -462,48 +559,61 @@ func (e *Executor) Execute(ctx context.Context, req ExecuteRequest) (ExecuteResu
 		}
 		network, err = e.Sandbox.EnsureEngagementNetwork(ctx, req.Engagement.ID, secret)
 		if err != nil {
-			failedInv, updErr := e.markFailed(ctx, inv)
-			wrapped := fmt.Errorf("toolexec: ensure engagement network: %w", err)
-			if updErr != nil {
-				wrapped = errors.Join(wrapped, updErr)
-			}
-			return ExecuteResult{Invocation: failedInv}, wrapped
+			return failPrepared(fmt.Errorf("toolexec: ensure engagement network: %w", err))
 		}
 		if err := e.pushSnapshot(ctx, req.Engagement.ID, guard); err != nil {
-			failedInv, updErr := e.markFailed(ctx, inv)
-			if updErr != nil {
-				err = errors.Join(err, updErr)
-			}
-			return ExecuteResult{Invocation: failedInv}, err
+			return failPrepared(err)
 		}
 	case "gateway":
 		if gatewayPlanRes == nil {
-			failedInv, updErr := e.markFailed(ctx, inv)
-			wrapped := fmt.Errorf("%w: gateway policy was not prepared", ErrDenied)
-			if updErr != nil {
-				wrapped = errors.Join(wrapped, updErr)
-			}
-			return ExecuteResult{Invocation: failedInv}, wrapped
+			return failPrepared(fmt.Errorf("%w: gateway policy was not prepared", ErrDenied))
 		}
 		if err := e.pushL3Snapshot(ctx, req, gatewayPlanRes); err != nil {
-			_ = e.appendGatewayEvent(ctx, req, nil, "l3_gateway_policy_failed", map[string]any{
+			_ = e.appendGatewayEventRedacted(ctx, req, nil, "l3_gateway_policy_failed", map[string]any{
 				"tool": manifest.Name, "reason": boundedSummaryString(err.Error()),
-			})
-			failedInv, updErr := e.markFailed(ctx, inv)
-			if updErr != nil {
-				err = errors.Join(err, updErr)
-			}
-			return ExecuteResult{Invocation: failedInv}, err
+			}, preRedactor)
+			return failPrepared(err)
 		}
 		network = sandbox.NetworkInfo{Name: gatewayPlanRes.Info.Name}
 	default:
+		return failPrepared(fmt.Errorf("toolexec: unsupported network mode %q for tool %s", manifest.NetworkMode, manifest.Name))
+	}
+
+	runtimeArgv, err := substituteRuntimeArgv(argv, prep.credential, network.ProxyURL)
+	if err != nil {
+		_ = e.appendGatewayEvent(ctx, req, &inv, "credential_unavailable", map[string]any{
+			"tool": manifest.Name, "reason": "runtime_placeholder_unavailable",
+		})
 		failedInv, updErr := e.markFailed(ctx, inv)
-		err := fmt.Errorf("toolexec: unsupported network mode %q for tool %s", manifest.NetworkMode, manifest.Name)
 		if updErr != nil {
 			err = errors.Join(err, updErr)
 		}
 		return ExecuteResult{Invocation: failedInv}, err
 	}
+	credentialFiles, err := substituteCredentialFileData(prep.credentialFiles, prep.credential, network.ProxyURL)
+	if err != nil {
+		_ = e.appendGatewayEvent(ctx, req, &inv, "credential_unavailable", map[string]any{
+			"tool": manifest.Name, "reason": "credential_file_substitution_failed",
+		})
+		failedInv, updErr := e.markFailed(ctx, inv)
+		if updErr != nil {
+			err = errors.Join(err, updErr)
+		}
+		return ExecuteResult{Invocation: failedInv}, err
+	}
+	var redactorSecrets []string
+	if prep.credential != nil {
+		redactorSecrets = append(redactorSecrets, credentialSecretValues(*prep.credential)...)
+	}
+	if len(credentialFiles) > 0 {
+		redactorSecrets = append(redactorSecrets, credentialSecretValues(CredentialMaterial{Files: credentialFiles})...)
+	}
+	redactorSecrets = append(redactorSecrets, preSecrets...)
+	redactorSecrets = append(redactorSecrets, proxySecretValues(network.ProxyURL, secret)...)
+	redactor := newRunRedactor(redactorSecrets...)
+	inv.ArgsJSON = redactString(redactor, inv.ArgsJSON)
+	inv.NormalizedArgvJSON = redactString(redactor, inv.NormalizedArgvJSON)
+	inv.ScopeCheckJSON = redactString(redactor, inv.ScopeCheckJSON)
 
 	inv.Status = domain.InvocationRunning
 	inv.UpdatedAt = e.now()
@@ -515,21 +625,37 @@ func (e *Executor) Execute(ctx context.Context, req ExecuteRequest) (ExecuteResu
 		}
 		return ExecuteResult{Invocation: failedInv}, wrapped
 	}
+	_ = e.appendGatewayEventRedacted(ctx, req, &inv, "sandbox_limits", map[string]any{
+		"tool":                 manifest.Name,
+		"invocation_id":        inv.ID,
+		"run_id":               inv.RunID,
+		"memory_bytes":         limits.MemoryBytes,
+		"nano_cpus":            limits.NanoCPUs,
+		"pids_limit":           limits.PidsLimit,
+		"pids_limit_requested": limits.PidsLimitRequested,
+		"clamped":              limits.Clamped,
+	}, redactor)
 
 	spec := sandbox.ToolRunSpec{
-		EngagementID:   req.Engagement.ID,
-		RunID:          inv.RunID,
-		ContainerName:  "rt-tool-" + shortID(inv.ID),
-		Image:          manifest.Image,
-		NetworkName:    network.Name,
-		ProxyURL:       network.ProxyURL,
-		Cmd:            append([]string(nil), argv...),
-		Env:            nil,
-		MaxOutputBytes: int64(manifest.MaxOutputBytes),
-		Timeout:        timeout,
-		Files:          files,
-		Offline:        offline,
-		Gateway:        gatewayMode,
+		EngagementID:    req.Engagement.ID,
+		RunID:           inv.RunID,
+		ContainerName:   "rt-tool-" + shortID(inv.ID),
+		Image:           manifest.Image,
+		NetworkName:     network.Name,
+		ProxyURL:        network.ProxyURL,
+		Cmd:             runtimeArgv,
+		Env:             nil,
+		MaxOutputBytes:  int64(manifest.MaxOutputBytes),
+		Timeout:         prep.timeout,
+		Files:           prep.files,
+		CollectFiles:    prep.collectFiles,
+		ReadOnlyFiles:   prep.readOnlyFiles,
+		CredentialFiles: credentialFiles,
+		MemoryBytes:     limits.MemoryBytes,
+		NanoCPUs:        limits.NanoCPUs,
+		PidsLimit:       limits.PidsLimit,
+		Offline:         offline,
+		Gateway:         gatewayMode,
 	}
 	started := e.now()
 	result, runErr := e.Sandbox.RunTool(ctx, spec)
@@ -544,22 +670,24 @@ func (e *Executor) Execute(ctx context.Context, req ExecuteRequest) (ExecuteResu
 	inv.ContainerID = result.ContainerID
 	inv.ExitCode = result.ExitCode
 	inv.DurationMS = durationMS
+	redactedResult := redactToolRunResult(result, redactor)
 
 	if runErr != nil {
 		inv.Status = domain.InvocationFailed
 		inv.UpdatedAt = e.now()
-		created, artErr := e.attachRawArtifacts(ctx, &inv, manifest.Name, result.Stdout, result.Stderr)
+		created, artErr := e.attachRunArtifacts(ctx, &inv, manifest.Name, redactedResult, redactor)
 		if artErr != nil {
 			runErr = errors.Join(runErr, artErr)
 		}
 		if gatewayMode && result.ContainerID != "" {
-			if auditErr := e.drainGatewayAudit(ctx, req, &inv, manifest.Name); auditErr != nil {
+			if auditErr := e.drainGatewayAudit(ctx, req, &inv, manifest.Name, redactor); auditErr != nil {
 				runErr = errors.Join(runErr, auditErr)
 			}
 		}
 		if updErr := e.Store.UpdateToolInvocation(ctx, inv); updErr != nil {
 			runErr = errors.Join(runErr, fmt.Errorf("toolexec: update failed invocation: %w", updErr))
 		}
+		runErr = redactError(runErr, redactor)
 		output := artifacts.SanitizeSnippet([]byte(runErr.Error()), snippetMaxChars)
 		return ExecuteResult{Invocation: inv, Output: output, Artifacts: nonNilArtifacts(created)}, runErr
 	}
@@ -569,35 +697,38 @@ func (e *Executor) Execute(ctx context.Context, req ExecuteRequest) (ExecuteResu
 	} else {
 		inv.Status = domain.InvocationFailed
 	}
-	created, artErr := e.attachRawArtifacts(ctx, &inv, manifest.Name, result.Stdout, result.Stderr)
+	created, artErr := e.attachRunArtifacts(ctx, &inv, manifest.Name, redactedResult, redactor)
 	var output string
 	var extra []domain.Artifact
 	var formatErr error
 	if artErr == nil {
-		output, extra, formatErr = e.formatOutput(ctx, inv.RunID, manifest.Name, argsObj, result, &inv)
+		output, extra, formatErr = e.formatOutputWithRedactor(ctx, inv.RunID, manifest.Name, argsObj, redactedResult, &inv, redactor)
 		created = append(created, extra...)
 	}
 	// Gateway audit draining must always happen whenever a tool container
 	// executed, even if artifact persistence or output formatting failed.
 	var auditErr error
 	if gatewayMode && result.ContainerID != "" {
-		auditErr = e.drainGatewayAudit(ctx, req, &inv, manifest.Name)
+		auditErr = e.drainGatewayAudit(ctx, req, &inv, manifest.Name, redactor)
 	}
 	postErr := errors.Join(artErr, formatErr, auditErr)
 	if postErr != nil {
 		inv.Status = domain.InvocationFailed
 		inv.UpdatedAt = e.now()
 		if artErr != nil && output == "" {
-			output = artifacts.SanitizeSnippet([]byte(artErr.Error()), snippetMaxChars)
+			output = artifacts.SanitizeSnippet([]byte(postErr.Error()), snippetMaxChars)
 		}
 		if updErr := e.Store.UpdateToolInvocation(ctx, inv); updErr != nil {
 			postErr = errors.Join(postErr, fmt.Errorf("toolexec: update failed invocation: %w", updErr))
 		}
+		postErr = redactError(postErr, redactor)
+		output = redactString(redactor, output)
 		return ExecuteResult{Invocation: inv, Output: output, Artifacts: nonNilArtifacts(created)}, postErr
 	}
+	output = redactString(redactor, output)
 	inv.UpdatedAt = e.now()
 	if err := e.Store.UpdateToolInvocation(ctx, inv); err != nil {
-		return ExecuteResult{Invocation: inv, Output: output, Artifacts: nonNilArtifacts(created)}, fmt.Errorf("toolexec: update invocation: %w", err)
+		return ExecuteResult{Invocation: inv, Output: output, Artifacts: nonNilArtifacts(created)}, redactError(fmt.Errorf("toolexec: update invocation: %w", err), redactor)
 	}
 	return ExecuteResult{Invocation: inv, Output: output, Artifacts: nonNilArtifacts(created)}, nil
 }
@@ -619,6 +750,7 @@ func (e *Executor) requestApproval(
 	argv []string,
 	scopeCheckJSON, invocationHash, imageID string,
 	plan *gatewayPlan,
+	limits effectiveSandboxLimits,
 ) (ExecuteResult, error) {
 	approvalID := uuid.NewString()
 	invocationID := uuid.NewString()
@@ -638,6 +770,7 @@ func (e *Executor) requestApproval(
 		LabProfile:       effective.LabProfile,
 		LabOnly:          effective.LabOnly,
 		RequiresApproval: effective.RequiresApproval,
+		SandboxLimits:    &limits,
 	}
 	if plan != nil {
 		proposed.L3Policy = json.RawMessage(append([]byte(nil), plan.L3PolicyJSON...))
@@ -646,7 +779,7 @@ func (e *Executor) requestApproval(
 		proposed.MatchedScopeRuleIDs = append([]string(nil), plan.MatchedScopeRuleIDs...)
 		proposed.GatewayProtocols = append([]string(nil), plan.Protocols...)
 	}
-	proposedJSON, err := json.Marshal(proposed)
+	proposedJSON, err := marshalJSONNoEscape(proposed)
 	if err != nil {
 		return ExecuteResult{}, fmt.Errorf("toolexec: encode proposed action: %w", err)
 	}
@@ -773,7 +906,24 @@ func (e *Executor) resolveApprovedInvocation(
 	return inv, nil
 }
 
-func (e *Executor) prepareRun(ctx context.Context, manifest toolcatalog.Manifest, argsObj map[string]any) (map[string][]byte, time.Duration, error) {
+type runPreparation struct {
+	timeout          time.Duration
+	files            map[string][]byte
+	readOnlyFiles    map[string][]byte
+	credentialFiles  map[string][]byte
+	collectFiles     []string
+	stagedDatasetIDs []string
+	credential       *CredentialMaterial
+}
+
+func (e *Executor) prepareRun(
+	ctx context.Context,
+	manifest toolcatalog.Manifest,
+	argsObj map[string]any,
+	argv []string,
+	credentialRef string,
+	engagementID string,
+) (*runPreparation, error) {
 	timeout := time.Duration(manifest.TimeoutMaxS) * time.Second
 	if timeout <= 0 {
 		timeout = defaultToolTimeout
@@ -781,7 +931,7 @@ func (e *Executor) prepareRun(ctx context.Context, manifest toolcatalog.Manifest
 	if raw, ok := argsObj["timeout_s"]; ok {
 		secs, err := toolcatalog.JSONIntValue(raw)
 		if err != nil {
-			return nil, 0, fmt.Errorf("toolexec: invalid timeout_s: %w", err)
+			return nil, fmt.Errorf("toolexec: invalid timeout_s: %w", err)
 		}
 		if secs > 0 {
 			t := time.Duration(secs) * time.Second
@@ -791,24 +941,87 @@ func (e *Executor) prepareRun(ctx context.Context, manifest toolcatalog.Manifest
 			timeout = t
 		}
 	}
-	if manifest.Name != "poc_runner" {
-		if isCLIScanTool(manifest.Name) {
-			return e.prepareScanInput(ctx, argsObj, timeout)
+	prep := &runPreparation{timeout: timeout}
+	switch {
+	case manifest.Name == "poc_runner":
+		artifactID, ok := argsObj["script_artifact_id"].(string)
+		if !ok || strings.TrimSpace(artifactID) == "" {
+			return nil, errors.New("toolexec: script_artifact_id is required")
 		}
-		return nil, timeout, nil
+		data, rec, err := e.Artifacts.Read(ctx, artifactID, maxScriptArtifactSize)
+		if err != nil {
+			return nil, fmt.Errorf("toolexec: load script artifact %q: %w", artifactID, err)
+		}
+		if rec.Size > int64(len(data)) || int64(len(data)) != rec.Size {
+			return nil, fmt.Errorf("toolexec: script artifact %q exceeds %d bytes", artifactID, maxScriptArtifactSize)
+		}
+		prep.files = map[string][]byte{"/work/poc": data}
+	case isCLIScanTool(manifest.Name):
+		files, _, err := e.prepareScanInput(ctx, argsObj, timeout)
+		if err != nil {
+			return nil, err
+		}
+		prep.files = files
+	case isSourceArchiveScanTool(manifest.Name) ||
+		(strings.EqualFold(strings.TrimSpace(manifest.NetworkMode), "offline") && hasNonEmptyStringArg(argsObj, "input_artifact_id")):
+		readOnly, err := e.prepareSourceArchiveInput(ctx, argsObj)
+		if err != nil {
+			return nil, err
+		}
+		prep.readOnlyFiles = readOnly
+	case manifest.Name == "proxify_capture":
+		readOnly, err := e.prepareProxifyInput(ctx, argsObj)
+		if err != nil {
+			return nil, err
+		}
+		prep.readOnlyFiles = readOnly
 	}
-	artifactID, ok := argsObj["script_artifact_id"].(string)
-	if !ok || strings.TrimSpace(artifactID) == "" {
-		return nil, 0, errors.New("toolexec: script_artifact_id is required")
-	}
-	data, rec, err := e.Artifacts.Read(ctx, artifactID, maxScriptArtifactSize)
+
+	stageReadOnly, datasetIDs, err := e.stageDataInputs(ctx, manifest, argsObj)
 	if err != nil {
-		return nil, 0, fmt.Errorf("toolexec: load script artifact %q: %w", artifactID, err)
+		return nil, err
 	}
-	if rec.Size > int64(len(data)) || int64(len(data)) != rec.Size {
-		return nil, 0, fmt.Errorf("toolexec: script artifact %q exceeds %d bytes", artifactID, maxScriptArtifactSize)
+	if len(stageReadOnly) > 0 {
+		if prep.readOnlyFiles == nil {
+			prep.readOnlyFiles = stageReadOnly
+		} else {
+			for p, data := range stageReadOnly {
+				if _, exists := prep.readOnlyFiles[p]; exists {
+					return nil, fmt.Errorf("toolexec: duplicate read-only input path %q", p)
+				}
+				prep.readOnlyFiles[p] = data
+			}
+		}
+		prep.stagedDatasetIDs = datasetIDs
 	}
-	return map[string][]byte{"/work/poc": data}, timeout, nil
+
+	if fn, ok := lookupCollectFiles(manifest.Name); ok {
+		paths, err := fn(manifest, argsObj)
+		if err != nil {
+			return nil, fmt.Errorf("toolexec: resolve collect files for %s: %w", manifest.Name, err)
+		}
+		if len(paths) > 0 {
+			prep.collectFiles = append([]string(nil), paths...)
+		}
+	}
+
+	needsCredential := manifest.UsesCredentials &&
+		(strings.TrimSpace(credentialRef) != "" || argvUsesCredentialPlaceholder(argv))
+	if needsCredential {
+		material, err := resolveCredentialMaterial(ctx, e.CredentialResolver, engagementID, credentialRef, argv)
+		if err != nil {
+			return nil, err
+		}
+		files, err := stageCredentialFiles(material)
+		if err != nil {
+			return nil, err
+		}
+		prep.credential = &material
+		prep.credentialFiles = files
+	} else if argvUsesCredentialPlaceholder(argv) {
+		return nil, fmt.Errorf("%w: credential placeholders require uses_credentials manifest", ErrCredentialUnavailable)
+	}
+	return prep, nil
 }
 
 func isCLIScanTool(name string) bool {
@@ -817,6 +1030,65 @@ func isCLIScanTool(name string) bool {
 		return true
 	}
 	return false
+}
+
+func isSourceArchiveScanTool(name string) bool {
+	switch name {
+	case "gitleaks_scan", "trufflehog_scan":
+		return true
+	}
+	return false
+}
+
+func hasNonEmptyStringArg(argsObj map[string]any, key string) bool {
+	value, ok := argsObj[key].(string)
+	return ok && strings.TrimSpace(value) != ""
+}
+
+func (e *Executor) prepareSourceArchiveInput(ctx context.Context, argsObj map[string]any) (map[string][]byte, error) {
+	artifactID, ok := argsObj["input_artifact_id"].(string)
+	if !ok || strings.TrimSpace(artifactID) == "" {
+		return nil, errors.New("toolexec: input_artifact_id is required")
+	}
+	data, rec, err := e.Artifacts.Read(ctx, artifactID, maxSourceArchiveBytes)
+	if err != nil {
+		return nil, fmt.Errorf("toolexec: load input artifact %q: %w", artifactID, err)
+	}
+	if rec.Size > maxSourceArchiveBytes || int64(len(data)) != rec.Size {
+		return nil, fmt.Errorf("toolexec: input artifact %q exceeds %d bytes", artifactID, maxSourceArchiveBytes)
+	}
+	if len(data) == 0 {
+		return nil, fmt.Errorf("toolexec: input artifact %q is empty", artifactID)
+	}
+	files, err := ExtractSourceArchive(data)
+	if err != nil {
+		return nil, fmt.Errorf("toolexec: extract source archive artifact %q: %w", artifactID, err)
+	}
+	readOnly := make(map[string][]byte, len(files))
+	for rel, content := range files {
+		readOnly[workInputFile+"/"+rel] = content
+	}
+	return readOnly, nil
+}
+
+const maxProxifyRequestArtifactSize = 64 << 10
+
+func (e *Executor) prepareProxifyInput(ctx context.Context, argsObj map[string]any) (map[string][]byte, error) {
+	artifactID, ok := argsObj["input_artifact_id"].(string)
+	if !ok || strings.TrimSpace(artifactID) == "" {
+		return nil, errors.New("toolexec: input_artifact_id is required")
+	}
+	data, rec, err := e.Artifacts.Read(ctx, artifactID, maxProxifyRequestArtifactSize)
+	if err != nil {
+		return nil, fmt.Errorf("toolexec: load input artifact %q: %w", artifactID, err)
+	}
+	if rec.Size > maxProxifyRequestArtifactSize || int64(len(data)) != rec.Size {
+		return nil, fmt.Errorf("toolexec: input artifact %q exceeds %d bytes", artifactID, maxProxifyRequestArtifactSize)
+	}
+	if len(data) == 0 {
+		return nil, fmt.Errorf("toolexec: input artifact %q is empty", artifactID)
+	}
+	return map[string][]byte{workInputFile + "/request.txt": data}, nil
 }
 
 func (e *Executor) prepareScanInput(ctx context.Context, argsObj map[string]any, timeout time.Duration) (map[string][]byte, time.Duration, error) {
@@ -935,8 +1207,56 @@ func (e *Executor) markFailed(ctx context.Context, inv domain.ToolInvocation) (d
 	return inv, nil
 }
 
-func (e *Executor) attachRawArtifacts(ctx context.Context, inv *domain.ToolInvocation, toolName string, stdout, stderr []byte) ([]domain.Artifact, error) {
-	created := make([]domain.Artifact, 0, 2)
+func redactToolRunResult(result sandbox.ToolRunResult, redactor intel.Redactor) sandbox.ToolRunResult {
+	out := result
+	out.Stdout = redactBytes(redactor, result.Stdout)
+	out.Stderr = redactBytes(redactor, result.Stderr)
+	if result.CollectedFiles != nil {
+		out.CollectedFiles = make([]sandbox.CollectedFile, len(result.CollectedFiles))
+		for i, f := range result.CollectedFiles {
+			out.CollectedFiles[i] = sandbox.CollectedFile{
+				Path: f.Path,
+				Data: redactBytes(redactor, f.Data),
+			}
+		}
+	}
+	return out
+}
+
+func collectedArtifactName(collectPath string) string {
+	rel := strings.TrimPrefix(collectPath, "/work/out/")
+	if rel == collectPath || rel == "" {
+		rel = path.Base(collectPath)
+	}
+	return strings.TrimLeft(rel, "/")
+}
+
+func mediaTypeForCollectedFile(collectPath string) string {
+	switch strings.ToLower(path.Ext(collectPath)) {
+	case ".json", ".jsonl":
+		return "application/json"
+	case ".png":
+		return "image/png"
+	case ".zip":
+		return "application/zip"
+	case ".xml":
+		return "application/xml"
+	case ".html", ".htm":
+		return "text/html"
+	default:
+		return "text/plain"
+	}
+}
+
+func (e *Executor) attachRunArtifacts(
+	ctx context.Context,
+	inv *domain.ToolInvocation,
+	toolName string,
+	result sandbox.ToolRunResult,
+	redactor intel.Redactor,
+) ([]domain.Artifact, error) {
+	created := make([]domain.Artifact, 0, 2+len(result.CollectedFiles))
+	stdout := redactBytes(redactor, result.Stdout)
 	if len(stdout) > 0 {
 		art, err := e.Artifacts.Put(ctx, inv.RunID, "tool:"+toolName, domain.ArtifactUntrusted, "text/plain", stdout)
 		if err != nil {
@@ -945,6 +1265,7 @@ func (e *Executor) attachRawArtifacts(ctx context.Context, inv *domain.ToolInvoc
 		created = append(created, *art)
 		inv.StdoutArtifactID = art.ID
 	}
+	stderr := redactBytes(redactor, result.Stderr)
 	if len(stderr) > 0 {
 		art, err := e.Artifacts.Put(ctx, inv.RunID, "tool:"+toolName, domain.ArtifactUntrusted, "text/plain", stderr)
 		if err != nil {
@@ -952,6 +1273,15 @@ func (e *Executor) attachRawArtifacts(ctx context.Context, inv *domain.ToolInvoc
 		}
 		created = append(created, *art)
 		inv.StderrArtifactID = art.ID
+	}
+	for _, file := range result.CollectedFiles {
+		data := redactBytes(redactor, file.Data)
+		provenance := "tool:" + toolName + ":out:" + collectedArtifactName(file.Path)
+		art, err := e.Artifacts.Put(ctx, inv.RunID, provenance, domain.ArtifactUntrusted, mediaTypeForCollectedFile(file.Path), data)
+		if err != nil {
+			return created, fmt.Errorf("toolexec: store collected file artifact %q: %w", file.Path, err)
+		}
+		created = append(created, *art)
 	}
 	return created, nil
 }
@@ -964,27 +1294,55 @@ func (e *Executor) formatOutput(
 	result sandbox.ToolRunResult,
 	inv *domain.ToolInvocation,
 ) (string, []domain.Artifact, error) {
+	return e.formatOutputWithRedactor(ctx, runID, toolName, argsObj, result, inv, nil)
+}
+
+func (e *Executor) formatOutputWithRedactor(
+	ctx context.Context,
+	runID string,
+	toolName string,
+	argsObj map[string]any,
+	result sandbox.ToolRunResult,
+	inv *domain.ToolInvocation,
+	redactor intel.Redactor,
+) (string, []domain.Artifact, error) {
+	maxBytes := parsedOutputDefaultMaxBytes
+	if m, ok := lookupManifest(toolName); ok && m.MaxOutputBytes > 0 && m.MaxOutputBytes < maxBytes {
+		maxBytes = m.MaxOutputBytes
+	}
+	if _, ok := lookupFileParser(toolName); ok && len(result.CollectedFiles) > 0 && result.ExitCode == 0 {
+		prepared := redactCollectedFiles(result.CollectedFiles, redactor)
+		if parsed, err := ParseToolOutputFilesWithRedactor(toolName, prepared, redactor); err == nil && parsed != nil {
+			if encoded, merr := marshalJSONNoEscape(parsed); merr == nil {
+				out := redactString(redactor, string(encoded))
+				if len(out) > maxBytes {
+					if json.Valid([]byte(out)) {
+						out = boundedPartialJSON(toolName, out, maxBytes)
+					} else {
+						out = truncateUTF8Bytes(out, maxBytes)
+					}
+				}
+				return out, nil, nil
+			}
+		}
+	}
 	if parserName := outputParserForTool(toolName); parserName != "" {
 		if result.ExitCode == 0 {
-			maxBytes := parsedOutputDefaultMaxBytes
-			if m, ok := toolcatalog.Get(toolName); ok && m.MaxOutputBytes > 0 && m.MaxOutputBytes < maxBytes {
-				maxBytes = m.MaxOutputBytes
-			}
-			if out, ok := ParseToolOutput(parserName, result.Stdout, maxBytes); ok {
-				return out, nil, nil
+			if out, ok := ParseToolOutputWithRedactor(parserName, result.Stdout, maxBytes, redactor); ok {
+				return redactString(redactor, out), nil, nil
 			}
 		}
 		out := artifacts.SanitizeSnippet(result.Stdout, snippetMaxChars)
 		if len(bytes.TrimSpace(result.Stderr)) > 0 {
 			out += "\n" + artifacts.SanitizeSnippet(result.Stderr, snippetMaxChars)
 		}
-		return fmt.Sprintf("exit_code: %d\n%s", result.ExitCode, out), nil, nil
+		return redactString(redactor, fmt.Sprintf("exit_code: %d\n%s", result.ExitCode, out)), nil, nil
 	}
 	switch toolName {
 	case "http_fetch":
 		if parsed, ok := parseHTTPFetchOutput(result.Stdout); ok {
 			rawURL, _ := argsObj["url"].(string)
-			bodyBytes := []byte(parsed.Body)
+			bodyBytes := redactBytes(redactor, []byte(parsed.Body))
 			bodyArt, err := e.Artifacts.Put(ctx, runID, "http_fetch:"+rawURL, domain.ArtifactUntrusted, bodyMediaType(parsed.ContentType), bodyBytes)
 			if err != nil {
 				return "", nil, fmt.Errorf("toolexec: store http_fetch body artifact: %w", err)
@@ -998,13 +1356,13 @@ func (e *Executor) formatOutput(
 				parsed.Truncated,
 				artifacts.SanitizeSnippet(bodyBytes, snippetMaxChars),
 			)
-			return output, []domain.Artifact{*bodyArt}, nil
+			return redactString(redactor, output), []domain.Artifact{*bodyArt}, nil
 		}
 		raw := result.Stdout
 		if len(bytes.TrimSpace(raw)) == 0 {
 			raw = result.Stderr
 		}
-		return artifacts.SanitizeSnippet(raw, snippetMaxChars), nil, nil
+		return redactString(redactor, artifacts.SanitizeSnippet(raw, snippetMaxChars)), nil, nil
 	case "poc_runner":
 		output := fmt.Sprintf(
 			"exit_code: %d\n\nstdout:\n%s\n\nstderr:\n%s",
@@ -1012,13 +1370,13 @@ func (e *Executor) formatOutput(
 			artifacts.SanitizeSnippet(result.Stdout, snippetMaxChars),
 			artifacts.SanitizeSnippet(result.Stderr, snippetMaxChars),
 		)
-		return output, nil, nil
+		return redactString(redactor, output), nil, nil
 	default:
 		out := artifacts.SanitizeSnippet(result.Stdout, snippetMaxChars)
 		if len(bytes.TrimSpace(result.Stderr)) > 0 {
 			out += "\n" + artifacts.SanitizeSnippet(result.Stderr, snippetMaxChars)
 		}
-		return fmt.Sprintf("exit_code: %d\n%s", result.ExitCode, out), nil, nil
+		return redactString(redactor, fmt.Sprintf("exit_code: %d\n%s", result.ExitCode, out)), nil, nil
 	}
 }
 
@@ -1098,26 +1456,37 @@ func buildScopeCheck(toolName string, matcher *scope.Matcher, argsObj map[string
 }
 
 type proposedAction struct {
-	Tool                string             `json:"tool"`
-	Args                json.RawMessage    `json:"args"`
-	NormalizedArgv      []string           `json:"normalized_argv,omitempty"`
-	Argv                []string           `json:"argv,omitempty"`
-	Image               string             `json:"image"`
-	ImageID             string             `json:"image_id"`
-	ScopeRuleCount      int                `json:"scope_rule_count"`
-	NetworkMode         string             `json:"network_mode,omitempty"`
-	Risk                string             `json:"risk,omitempty"`
-	Class               string             `json:"class,omitempty"`
-	ApprovalClass       string             `json:"approval_class,omitempty"`
-	ActionKey           string             `json:"action_key,omitempty"`
-	LabProfile          string             `json:"lab_profile,omitempty"`
-	LabOnly             bool               `json:"lab_only,omitempty"`
-	RequiresApproval    bool               `json:"requires_approval,omitempty"`
-	L3Policy            json.RawMessage    `json:"l3_policy,omitempty"`
-	EffectiveL3Caps     *l3policy.RateCaps `json:"effective_l3_caps,omitempty"`
-	ResolvedIPs         []string           `json:"resolved_ips,omitempty"`
-	MatchedScopeRuleIDs []string           `json:"matched_scope_rule_ids,omitempty"`
-	GatewayProtocols    []string           `json:"gateway_protocols,omitempty"`
+	Tool                string                  `json:"tool"`
+	Args                json.RawMessage         `json:"args"`
+	NormalizedArgv      []string                `json:"normalized_argv,omitempty"`
+	Argv                []string                `json:"argv,omitempty"`
+	Image               string                  `json:"image"`
+	ImageID             string                  `json:"image_id"`
+	ScopeRuleCount      int                     `json:"scope_rule_count"`
+	NetworkMode         string                  `json:"network_mode,omitempty"`
+	Risk                string                  `json:"risk,omitempty"`
+	Class               string                  `json:"class,omitempty"`
+	ApprovalClass       string                  `json:"approval_class,omitempty"`
+	ActionKey           string                  `json:"action_key,omitempty"`
+	LabProfile          string                  `json:"lab_profile,omitempty"`
+	LabOnly             bool                    `json:"lab_only,omitempty"`
+	RequiresApproval    bool                    `json:"requires_approval,omitempty"`
+	L3Policy            json.RawMessage         `json:"l3_policy,omitempty"`
+	EffectiveL3Caps     *l3policy.RateCaps      `json:"effective_l3_caps,omitempty"`
+	ResolvedIPs         []string                `json:"resolved_ips,omitempty"`
+	MatchedScopeRuleIDs []string                `json:"matched_scope_rule_ids,omitempty"`
+	GatewayProtocols    []string                `json:"gateway_protocols,omitempty"`
+	SandboxLimits       *effectiveSandboxLimits `json:"sandbox_limits,omitempty"`
+}
+
+func marshalJSONNoEscape(v any) ([]byte, error) {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(v); err != nil {
+		return nil, err
+	}
+	return bytes.TrimSuffix(buf.Bytes(), []byte("\n")), nil
 }
 
 func canonicalizeArgs(raw json.RawMessage) (string, map[string]any, error) {
@@ -1179,6 +1548,14 @@ func computeInvocationHash(engagementID string, manifest toolcatalog.Manifest, c
 	if ref, ok := argsObj["credential_ref"].(string); ok {
 		credentialScope = ref
 	}
+	accountScope := ""
+	if acct, ok := argsObj["cloud_account_id"].(string); ok {
+		accountScope = acct
+	}
+	var actionRefs []string
+	if action, ok := argsObj["action"].(string); ok && strings.TrimSpace(action) != "" {
+		actionRefs = []string{action}
+	}
 	return approvalhash.Compute(approvalhash.Binding{
 		EngagementID:    engagementID,
 		ToolName:        manifest.Name,
@@ -1189,6 +1566,8 @@ func computeInvocationHash(engagementID string, manifest toolcatalog.Manifest, c
 		NetworkMode:     effective.NetworkMode,
 		L3PolicyJSON:    l3PolicyJSON,
 		CredentialScope: credentialScope,
+		AccountScope:    accountScope,
+		ActionRefs:      actionRefs,
 		Extra:           extra,
 	})
 }
@@ -1372,13 +1751,32 @@ func boundedSummaryString(v string) string {
 }
 
 func (e *Executor) appendGatewayEvent(ctx context.Context, req ExecuteRequest, inv *domain.ToolInvocation, kind string, payload any) error {
+	return e.appendGatewayEventRedacted(ctx, req, inv, kind, payload, nil)
+}
+
+func sanitizeEventPayload(redactor intel.Redactor, encoded []byte) string {
+	if redactor != nil {
+		return redactor.RedactString(string(encoded))
+	}
+	return intel.RedactSecrets(string(encoded), nil)
+}
+
+func (e *Executor) appendGatewayEventRedacted(
+	ctx context.Context,
+	req ExecuteRequest,
+	inv *domain.ToolInvocation,
+	kind string,
+	payload any,
+	redactor intel.Redactor,
+) error {
 	if e.Store == nil {
 		return errors.New("toolexec: store is not configured")
 	}
-	encoded, err := json.Marshal(payload)
+	encoded, err := marshalJSONNoEscape(payload)
 	if err != nil {
 		return err
 	}
+	payloadJSON := sanitizeEventPayload(redactor, encoded)
 	runID := strings.TrimSpace(req.RunID)
 	nodeID := strings.TrimSpace(req.NodeID)
 	actorID := req.Engagement.ID
@@ -1406,7 +1804,7 @@ func (e *Executor) appendGatewayEvent(ctx context.Context, req ExecuteRequest, i
 		ActorType:   domain.EventActorSystem,
 		ActorID:     actorID,
 		NodeID:      nodeID,
-		PayloadJSON: string(encoded),
+		PayloadJSON: payloadJSON,
 	})
 	if err != nil {
 		return fmt.Errorf("toolexec: append %s event: %w", kind, err)
@@ -1414,7 +1812,7 @@ func (e *Executor) appendGatewayEvent(ctx context.Context, req ExecuteRequest, i
 	return nil
 }
 
-func (e *Executor) appendAuditFailureEvent(ctx context.Context, req ExecuteRequest, inv *domain.ToolInvocation, toolName string, cause error) {
+func (e *Executor) appendAuditFailureEvent(ctx context.Context, req ExecuteRequest, inv *domain.ToolInvocation, toolName string, cause error, redactor intel.Redactor) {
 	eventCtx := context.Background()
 	if ctx != nil {
 		eventCtx = context.WithoutCancel(ctx)
@@ -1428,13 +1826,13 @@ func (e *Executor) appendAuditFailureEvent(ctx context.Context, req ExecuteReque
 		payload["invocation_id"] = inv.ID
 		payload["run_id"] = inv.RunID
 	}
-	_ = e.appendGatewayEvent(eventCtx, req, inv, "l3_audit_read_failed", payload)
+	_ = e.appendGatewayEventRedacted(eventCtx, req, inv, "l3_audit_read_failed", payload, redactor)
 }
 
-func (e *Executor) drainGatewayAudit(ctx context.Context, req ExecuteRequest, inv *domain.ToolInvocation, toolName string) error {
+func (e *Executor) drainGatewayAudit(ctx context.Context, req ExecuteRequest, inv *domain.ToolInvocation, toolName string, redactor intel.Redactor) error {
 	if e.AuditStore == nil || e.NetAudit == nil {
 		err := errors.New("rtnet audit interfaces are not configured")
-		e.appendAuditFailureEvent(ctx, req, inv, toolName, err)
+		e.appendAuditFailureEvent(ctx, req, inv, toolName, err, redactor)
 		return err
 	}
 	lockAny, _ := e.auditLocks.LoadOrStore(req.Engagement.ID, &sync.Mutex{})
@@ -1445,13 +1843,13 @@ func (e *Executor) drainGatewayAudit(ctx context.Context, req ExecuteRequest, in
 	cursor, err := e.AuditStore.GetRTNetAuditCursor(ctx, req.Engagement.ID)
 	if err != nil {
 		wrapped := fmt.Errorf("toolexec: load rtnet audit cursor for %s: %w", req.Engagement.ID, err)
-		e.appendAuditFailureEvent(ctx, req, inv, toolName, wrapped)
+		e.appendAuditFailureEvent(ctx, req, inv, toolName, wrapped, redactor)
 		return wrapped
 	}
 	entries, nextSeq, err := e.NetAudit.AuditSince(ctx, cursor)
 	if err != nil {
 		wrapped := fmt.Errorf("toolexec: read rtnet audit entries for %s: %w", req.Engagement.ID, err)
-		e.appendAuditFailureEvent(ctx, req, inv, toolName, wrapped)
+		e.appendAuditFailureEvent(ctx, req, inv, toolName, wrapped, redactor)
 		return wrapped
 	}
 	maxSeq := cursor
@@ -1492,7 +1890,7 @@ func (e *Executor) drainGatewayAudit(ctx context.Context, req ExecuteRequest, in
 		payload, marshalErr := json.Marshal(summary)
 		if marshalErr != nil {
 			wrapped := fmt.Errorf("toolexec: encode network flow audit event: %w", marshalErr)
-			e.appendAuditFailureEvent(ctx, req, inv, toolName, wrapped)
+			e.appendAuditFailureEvent(ctx, req, inv, toolName, wrapped, redactor)
 			return wrapped
 		}
 		var runPtr *string
@@ -1507,7 +1905,7 @@ func (e *Executor) drainGatewayAudit(ctx context.Context, req ExecuteRequest, in
 			ActorType:   domain.EventActorSystem,
 			ActorID:     req.Engagement.ID,
 			NodeID:      req.NodeID,
-			PayloadJSON: string(payload),
+			PayloadJSON: sanitizeEventPayload(redactor, payload),
 		})
 	}
 	advanceSeq := nextSeq
@@ -1519,7 +1917,7 @@ func (e *Executor) drainGatewayAudit(ctx context.Context, req ExecuteRequest, in
 	}
 	if err := e.AuditStore.AppendEventsAndAdvanceRTNetCursor(ctx, req.Engagement.ID, events, advanceSeq); err != nil {
 		wrapped := fmt.Errorf("toolexec: append rtnet audit events/advance cursor for %s: %w", req.Engagement.ID, err)
-		e.appendAuditFailureEvent(ctx, req, inv, toolName, wrapped)
+		e.appendAuditFailureEvent(ctx, req, inv, toolName, wrapped, redactor)
 		return wrapped
 	}
 	return nil

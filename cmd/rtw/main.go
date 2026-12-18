@@ -308,6 +308,11 @@ func buildToolExecutor(
 		Now:             time.Now,
 		ProxySecret:     proxySecret,
 		RTNetAdminToken: netAdminToken,
+		// Production M6 wires no credential resolver: credential-requiring
+		// tools fail closed with credential_unavailable before sandbox
+		// execution until V2 U1 vault integration supplies the resolver.
+		CredentialResolver: nil,
+		// DataStager is wired to datatools.Stager by Task 8.
 	}
 }
 
