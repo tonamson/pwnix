@@ -57,6 +57,8 @@ type qemuTestServer struct {
 
 	waitExit           int
 	waitExitByContains map[string]int
+	startStatus        int
+	startResponse      string
 	createStatus       int
 	createResponse     string
 	logsStatus         int
@@ -65,6 +67,7 @@ type qemuTestServer struct {
 	listStatus         int
 	listResponse       string
 	deleteStatus       int
+	deleteStatusByID   map[string]int
 	connectStatus      int
 	connectResponse    string
 }
@@ -75,6 +78,7 @@ func newQEMUTestServer(t *testing.T) (*httptest.Server, *qemuTestServer) {
 		t:                  t,
 		containers:         map[string]*qemuTestContainer{},
 		waitExitByContains: map[string]int{},
+		deleteStatusByID:   map[string]int{},
 	}
 	f.server = httptest.NewServer(http.HandlerFunc(f.handle))
 	t.Cleanup(f.server.Close)
@@ -153,6 +157,14 @@ func (f *qemuTestServer) handle(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 
 	case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/containers/") && strings.HasSuffix(r.URL.Path, "/start"):
+		if f.startStatus != 0 {
+			msg := f.startResponse
+			if msg == "" {
+				msg = `{"message":"start failed"}`
+			}
+			writeRuntimeJSON(w, f.startStatus, msg)
+			return
+		}
 		id, ok := containerIDForPath(r.URL.Path, "/start")
 		if !ok {
 			writeRuntimeJSON(w, http.StatusNotFound, `{"message":"not found"}`)
@@ -290,13 +302,17 @@ func (f *qemuTestServer) handle(w http.ResponseWriter, r *http.Request) {
 		writeRuntimeJSON(w, http.StatusOK, string(raw))
 
 	case r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, "/containers/"):
-		if f.deleteStatus != 0 {
-			writeRuntimeJSON(w, f.deleteStatus, `{"message":"delete failed"}`)
-			return
-		}
 		id, ok := containerIDForPath(r.URL.Path, "")
 		if !ok {
 			writeRuntimeJSON(w, http.StatusNotFound, `{"message":"not found"}`)
+			return
+		}
+		if code := f.deleteStatusByID[id]; code != 0 {
+			writeRuntimeJSON(w, code, `{"message":"delete failed"}`)
+			return
+		}
+		if f.deleteStatus != 0 {
+			writeRuntimeJSON(w, f.deleteStatus, `{"message":"delete failed"}`)
 			return
 		}
 		if _, exists := f.containers[id]; !exists {
@@ -456,7 +472,7 @@ func TestQEMURejectsTraversalAndBuildsArgs(t *testing.T) {
 
 	args := rt.BuildQEMUArgs("overlay.qcow2", runtime.ResourceLimits{MemoryBytes: 4 << 30, NanoCPUs: 2})
 	require.Contains(t, args, "-drive")
-	require.Contains(t, args, "file=/data/overlay.qcow2")
+	require.Contains(t, args, "file=/data/overlay.qcow2,format=qcow2")
 	require.Contains(t, args, "-m")
 	require.Contains(t, args, "4096")
 	require.Contains(t, args, "-smp")
@@ -519,6 +535,16 @@ func TestQEMUResetUsesSnapshotAndExecUnsupported(t *testing.T) {
 	cmds = findQEMUHelperCommands(reqs)
 	require.Contains(t, cmds, "qemu-img snapshot -a base /data/"+overlay)
 	require.True(t, fake.running(ref.ID))
+
+	// A ref reconstructed from the spec fields without the rt.overlay label
+	// resolves the same deterministic overlay as Create.
+	reconstructed := runtime.WorkloadRef{
+		ID: ref.ID, EngagementID: ref.EngagementID, RunID: ref.RunID,
+		NodeID: ref.NodeID, SessionID: ref.SessionID, ImageRef: ref.ImageRef,
+	}
+	before = len(fake.recorded())
+	require.NoError(t, rt.Reset(ctx, reconstructed, "base"))
+	require.Contains(t, findQEMUHelperCommands(fake.recorded()[before:]), "qemu-img snapshot -a base /data/"+overlay)
 
 	// A manually constructed ref without labels still resolves a safe overlay.
 	before = len(fake.recorded())
@@ -1037,7 +1063,41 @@ func TestQEMUSnapshotResetValidationAndErrors(t *testing.T) {
 	require.Error(t, rt.Snapshot(ctx, runtime.WorkloadRef{ID: ""}, "base"))
 	require.Error(t, rt.Reset(ctx, runtime.WorkloadRef{ID: ""}, "base"))
 
+	// Crafted/restored refs with a safe basename that is not a generated
+	// vm-<24hex>.qcow2 overlay (for example a base image) are rejected before
+	// any helper runs, so they cannot target base images in the shared volume.
+	for _, badOverlay := range []string{
+		"base.qcow2",
+		"vm-abc.qcow2",
+		"vm-AAAAAAAAAAAAAAAAAAAAAAAA.qcow2",
+		"vm-zzzzzzzzzzzzzzzzzzzzzzzz.qcow2",
+		"../evil.qcow2",
+	} {
+		crafted := runtime.WorkloadRef{
+			ID: ref.ID, EngagementID: "eng-1", RunID: "r1", NodeID: "n1",
+			SessionID: "s1", ImageRef: "base.qcow2",
+			Labels:  map[string]string{"rt.overlay": badOverlay},
+			Cleanup: runtime.CleanupSpec{Remove: true},
+		}
+		before := len(fake.recorded())
+		require.Error(t, rt.Snapshot(ctx, crafted, "base"), "snapshot overlay %q", badOverlay)
+		require.Len(t, fake.recorded(), before, "invalid overlay label must not reach Docker")
+		before = len(fake.recorded())
+		require.Error(t, rt.Reset(ctx, crafted, "base"), "reset overlay %q", badOverlay)
+		require.Len(t, fake.recorded(), before, "invalid overlay label must not reach Docker")
+	}
+	crafted := runtime.WorkloadRef{
+		ID: "vm-crafted", EngagementID: "eng-1", ImageRef: "base.qcow2",
+		Labels:  map[string]string{"rt.overlay": "base.qcow2"},
+		Cleanup: runtime.CleanupSpec{Remove: true},
+	}
 	before := len(fake.recorded())
+	err = rt.Cleanup(ctx, crafted)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "overlay")
+	require.Empty(t, findQEMUHelperCommands(fake.recorded()[before:]), "invalid overlay label must not run rm -f")
+
+	before = len(fake.recorded())
 	require.NoError(t, rt.Snapshot(ctx, ref, "snap_1"))
 	require.Contains(t, findQEMUHelperCommands(fake.recorded()[before:]), "qemu-img snapshot -c snap_1 /data/"+overlay)
 	require.NoError(t, rt.Reset(ctx, ref, "base"))
@@ -1119,12 +1179,64 @@ func TestQEMUHelperFailureCleansUpAndDockerfile(t *testing.T) {
 		require.Contains(t, cmds[len(cmds)-1], "rm -f /data/")
 	})
 
+	t.Run("network connect failure surfaces runner cleanup error", func(t *testing.T) {
+		rt, fake := newQEMUFakeRuntime(t, imageDir)
+		fake.connectStatus = http.StatusForbidden
+		fake.connectResponse = `{"message":"network denied"}`
+		fake.deleteStatusByID["q-2"] = http.StatusInternalServerError // runner
+		fake.deleteStatusByID["q-3"] = http.StatusInternalServerError // overlay cleanup helper
+		spec := validQEMUSpec("base.qcow2")
+		spec.Networks = []runtime.NetworkAttachment{
+			{SegmentID: "seg-a"}, {SegmentID: "seg-b", Alias: "b"},
+		}
+		_, err := rt.Create(ctx, spec)
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "attach qemu vm network")
+		require.Contains(t, err.Error(), "cleanup runner")
+		require.Contains(t, err.Error(), "delete failed")
+		require.Contains(t, err.Error(), "cleanup overlay")
+	})
+
+	t.Run("helper start failure surfaces cleanup error", func(t *testing.T) {
+		rt, fake := newQEMUFakeRuntime(t, imageDir)
+		fake.startStatus = http.StatusInternalServerError
+		fake.startResponse = `{"message":"start denied"}`
+		fake.deleteStatus = http.StatusInternalServerError
+		ref := runtime.WorkloadRef{
+			ID: "vm-1", EngagementID: "eng-1",
+			Labels: map[string]string{"rt.overlay": "vm-aaaaaaaaaaaaaaaaaaaaaaaa.qcow2"},
+		}
+		err := rt.Snapshot(ctx, ref, "base")
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "helper start")
+		require.Contains(t, err.Error(), "start denied")
+		require.Contains(t, err.Error(), "cleanup")
+		require.Contains(t, err.Error(), "delete failed")
+	})
+
+	t.Run("helper non-zero exit surfaces cleanup error", func(t *testing.T) {
+		rt, fake := newQEMUFakeRuntime(t, imageDir)
+		fake.waitExit = 1
+		fake.logsStderr = "snapshot failed\n"
+		fake.deleteStatus = http.StatusInternalServerError
+		ref := runtime.WorkloadRef{
+			ID: "vm-1", EngagementID: "eng-1",
+			Labels: map[string]string{"rt.overlay": "vm-aaaaaaaaaaaaaaaaaaaaaaaa.qcow2"},
+		}
+		err := rt.Snapshot(ctx, ref, "base")
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "exit 1")
+		require.Contains(t, err.Error(), "snapshot failed")
+		require.Contains(t, err.Error(), "cleanup")
+		require.Contains(t, err.Error(), "delete failed")
+	})
+
 	t.Run("dockerfile declares runner image", func(t *testing.T) {
 		raw, err := os.ReadFile(filepath.Join("..", "..", "docker", "qemu-runner.Dockerfile"))
 		require.NoError(t, err)
 		content := string(raw)
 		require.Contains(t, content, "FROM alpine:3.22")
-		require.Contains(t, content, "apk add --no-cache qemu-system-x86 qemu-img")
+		require.Contains(t, content, "apk add --no-cache qemu-system-x86_64 qemu-img")
 		require.Contains(t, content, `ENTRYPOINT ["/bin/sh","-c"]`)
 	})
 }

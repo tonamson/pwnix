@@ -97,7 +97,8 @@ func (r *QEMURuntime) validateRuntimeConfig() error {
 // BuildQEMUArgs returns the deterministic qemu-system-x86_64 arguments for an
 // overlay disk and resource limits. The overlay is a basename under /data; an
 // unsafe overlay input is replaced by a deterministic safe name so the result
-// can never traverse /data or inject shell syntax. Zero limits use the VM
+// can never traverse /data or inject shell syntax. The drive explicitly pins
+// format=qcow2 so QEMU never probes an untrusted format. Zero limits use the VM
 // defaults (4 GiB memory, 2 vCPUs). NanoCPUs values >= 1e9 are interpreted as
 // Docker NanoCPUs (1e9 per vCPU, rounded up); smaller positive values are
 // accepted as a direct vCPU count for callers using the compact form.
@@ -114,7 +115,7 @@ func BuildQEMUArgs(overlay string, limits ResourceLimits) []string {
 	return []string{
 		"-m", strconv.FormatInt(memoryMB, 10),
 		"-smp", strconv.FormatInt(qemuCPUCount(limits.NanoCPUs), 10),
-		"-drive", "file=" + qemuDataDir + "/" + overlay,
+		"-drive", "file=" + qemuDataDir + "/" + overlay + ",format=qcow2",
 		"-nographic",
 		"-no-reboot",
 	}
@@ -236,26 +237,51 @@ func qemuOverlayName(seed string) string {
 	return "vm-" + hex.EncodeToString(sum[:12]) + ".qcow2"
 }
 
+func qemuOverlaySeed(engagementID, runID, nodeID, sessionID, imageRef string) string {
+	return strings.Join([]string{engagementID, runID, nodeID, sessionID, imageRef}, "\x00")
+}
+
 func qemuOverlayNameForSpec(spec WorkloadSpec) string {
-	seed := strings.Join([]string{
+	return qemuOverlayName(qemuOverlaySeed(
 		spec.EngagementID, spec.RunID, spec.NodeID, spec.SessionID, spec.ImageRef,
-	}, "\x00")
-	return qemuOverlayName(seed)
+	))
+}
+
+// validGeneratedQEMUOverlayName accepts only the exact overlay names generated
+// by qemuOverlayName: "vm-" followed by 24 lowercase hex digits and ".qcow2".
+// This prevents a crafted/restored ref from resolving an arbitrary safe
+// basename (for example a base image) in the shared DataVolume.
+func validGeneratedQEMUOverlayName(name string) bool {
+	const prefix = "vm-"
+	const suffix = ".qcow2"
+	if !strings.HasPrefix(name, prefix) || !strings.HasSuffix(name, suffix) {
+		return false
+	}
+	hexPart := name[len(prefix) : len(name)-len(suffix)]
+	if len(hexPart) != 24 {
+		return false
+	}
+	for i := 0; i < len(hexPart); i++ {
+		c := hexPart[i]
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
 }
 
 func qemuOverlayForRef(ref WorkloadRef) (string, error) {
 	if ref.Labels != nil {
 		if name := ref.Labels[labelQEMUOverlay]; name != "" {
-			if !validQEMUOverlayFilename(name) {
+			if !validGeneratedQEMUOverlayName(name) {
 				return "", errors.New("runtime: qemu overlay label is invalid")
 			}
 			return name, nil
 		}
 	}
-	seed := strings.Join([]string{
-		ref.EngagementID, ref.RunID, ref.NodeID, ref.SessionID, ref.ImageRef, ref.ID,
-	}, "\x00")
-	return qemuOverlayName(seed), nil
+	return qemuOverlayName(qemuOverlaySeed(
+		ref.EngagementID, ref.RunID, ref.NodeID, ref.SessionID, ref.ImageRef,
+	)), nil
 }
 
 func qemuHelperLabelsForRef(ref WorkloadRef, overlay string) map[string]string {
@@ -339,11 +365,17 @@ func (r *QEMURuntime) Create(ctx context.Context, spec WorkloadSpec) (WorkloadRe
 	runnerSpec := r.runnerContainerSpec(spec, labels, overlay, memory, cpus, pidsLimit)
 	runnerID, err := r.Engine.ContainerCreate(ctx, "", runnerSpec)
 	if err != nil {
-		r.removeOverlayBestEffort(labels, overlay)
+		removeErr := r.removeOverlayBestEffort(labels, overlay)
+		var createErr error
 		if hasDindStatus(err, http.StatusNotFound) {
-			return WorkloadRef{}, fmt.Errorf("%w: create qemu runner: %w", ErrImageMissing, err)
+			createErr = fmt.Errorf("%w: create qemu runner: %w", ErrImageMissing, err)
+		} else {
+			createErr = fmt.Errorf("runtime: create qemu runner: %w", err)
 		}
-		return WorkloadRef{}, fmt.Errorf("runtime: create qemu runner: %w", err)
+		if removeErr != nil {
+			return WorkloadRef{}, fmt.Errorf("%w (cleanup overlay: %v)", createErr, removeErr)
+		}
+		return WorkloadRef{}, createErr
 	}
 	for i := 1; i < len(spec.Networks); i++ {
 		attachment := spec.Networks[i]
@@ -351,12 +383,19 @@ func (r *QEMURuntime) Create(ctx context.Context, spec WorkloadSpec) (WorkloadRe
 		if attachment.Alias != "" {
 			cfg.Aliases = []string{attachment.Alias}
 		}
-		if err := r.Engine.NetworkConnectWithConfig(ctx, attachment.SegmentID, runnerID, cfg); err != nil {
+		if connectErr := r.Engine.NetworkConnectWithConfig(ctx, attachment.SegmentID, runnerID, cfg); connectErr != nil {
 			cleanupCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			_ = r.Engine.ContainerRemoveWithVolumes(cleanupCtx, runnerID, true, true)
+			removeRunnerErr := r.Engine.ContainerRemoveWithVolumes(cleanupCtx, runnerID, true, true)
 			cancel()
-			r.removeOverlayBestEffort(labels, overlay)
-			return WorkloadRef{}, fmt.Errorf("runtime: attach qemu vm network: %w", err)
+			removeOverlayErr := r.removeOverlayBestEffort(labels, overlay)
+			attachErr := fmt.Errorf("runtime: attach qemu vm network: %w", connectErr)
+			if removeRunnerErr != nil {
+				attachErr = fmt.Errorf("%w (cleanup runner: %v)", attachErr, removeRunnerErr)
+			}
+			if removeOverlayErr != nil {
+				attachErr = fmt.Errorf("%w (cleanup overlay: %v)", attachErr, removeOverlayErr)
+			}
+			return WorkloadRef{}, attachErr
 		}
 	}
 
@@ -517,7 +556,9 @@ func (r *QEMURuntime) runHelper(ctx context.Context, labels map[string]string, a
 		return nil, fmt.Errorf("runtime: qemu %s helper create: %w", action, err)
 	}
 	if err := r.Engine.ContainerStart(ctx, helperID); err != nil {
-		_ = r.removeHelperBestEffort(helperID)
+		if removeErr := r.removeHelperBestEffort(helperID); removeErr != nil {
+			return nil, fmt.Errorf("runtime: qemu %s helper start: %w (cleanup: %v)", action, err, removeErr)
+		}
 		return nil, fmt.Errorf("runtime: qemu %s helper start: %w", action, err)
 	}
 	exitCode, waitErr := r.Engine.ContainerWait(ctx, helperID)
@@ -544,10 +585,16 @@ func (r *QEMURuntime) runHelper(ctx context.Context, labels map[string]string, a
 		if detail == "" && logErr != nil {
 			detail = "helper logs unavailable"
 		}
+		var failErr error
 		if detail != "" {
-			return nil, fmt.Errorf("runtime: qemu %s failed (exit %d): %s", action, exitCode, detail)
+			failErr = fmt.Errorf("runtime: qemu %s failed (exit %d): %s", action, exitCode, detail)
+		} else {
+			failErr = fmt.Errorf("runtime: qemu %s failed (exit %d)", action, exitCode)
 		}
-		return nil, fmt.Errorf("runtime: qemu %s failed (exit %d)", action, exitCode)
+		if removeErr != nil {
+			return nil, fmt.Errorf("%w (cleanup: %v)", failErr, removeErr)
+		}
+		return nil, failErr
 	}
 	if removeErr != nil {
 		return nil, fmt.Errorf("runtime: qemu %s helper cleanup: %w", action, removeErr)
@@ -584,10 +631,11 @@ func (r *QEMURuntime) removeHelperBestEffort(helperID string) error {
 	return r.Engine.ContainerRemoveWithVolumes(cleanupCtx, helperID, true, true)
 }
 
-func (r *QEMURuntime) removeOverlayBestEffort(labels map[string]string, overlay string) {
+func (r *QEMURuntime) removeOverlayBestEffort(labels map[string]string, overlay string) error {
 	cleanupCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	_, _ = r.runHelper(cleanupCtx, labels, "overlay remove", "rm -f "+qemuDataDir+"/"+overlay)
+	_, err := r.runHelper(cleanupCtx, labels, "overlay remove", "rm -f "+qemuDataDir+"/"+overlay)
+	return err
 }
 
 // Start starts the long-lived QEMU runner container prepared by Create.
@@ -657,7 +705,10 @@ func (r *QEMURuntime) Snapshot(ctx context.Context, ref WorkloadRef, name string
 	return nil
 }
 
-// Reset reverts the VM overlay to a qcow2 snapshot via a helper container.
+// Reset reverts the VM overlay to a qcow2 snapshot via a helper container. It
+// does not check that the snapshot exists before invoking qemu-img and does
+// not stop or lock a live runner; callers (including U3 verification) must
+// Snapshot before Reset and quiesce/stop the runner first.
 func (r *QEMURuntime) Reset(ctx context.Context, ref WorkloadRef, snapshot string) error {
 	if err := r.requireEngine(); err != nil {
 		return err
