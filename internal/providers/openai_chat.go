@@ -135,8 +135,10 @@ func (a *openaiChatAdapter) Stream(ctx context.Context, profile domain.ProviderP
 type chatWireChunk struct {
 	Choices []struct {
 		Delta struct {
-			Content   string `json:"content"`
-			ToolCalls []struct {
+			Content          string `json:"content"`
+			ReasoningContent string `json:"reasoning_content"`
+			Reasoning        string `json:"reasoning"`
+			ToolCalls        []struct {
 				Index    int    `json:"index"`
 				ID       string `json:"id"`
 				Function struct {
@@ -238,6 +240,12 @@ func parseChatStream(r io.Reader, out chan<- StreamEvent, ctx context.Context) {
 			}
 		}
 		for _, choice := range c.Choices {
+			if choice.Delta.ReasoningContent != "" {
+				send(StreamEvent{Type: EventReasoningDelta, Text: choice.Delta.ReasoningContent})
+			}
+			if choice.Delta.Reasoning != "" {
+				send(StreamEvent{Type: EventReasoningDelta, Text: choice.Delta.Reasoning})
+			}
 			if choice.Delta.Content != "" {
 				send(StreamEvent{Type: EventTextDelta, Text: choice.Delta.Content})
 			}

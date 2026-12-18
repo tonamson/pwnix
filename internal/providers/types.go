@@ -66,11 +66,12 @@ type Usage struct {
 type StreamEventType string
 
 const (
-	EventTextDelta StreamEventType = "text_delta"
-	EventToolCall  StreamEventType = "tool_call"
-	EventUsage     StreamEventType = "usage"
-	EventDone      StreamEventType = "done"
-	EventError     StreamEventType = "error"
+	EventTextDelta      StreamEventType = "text_delta"
+	EventReasoningDelta StreamEventType = "reasoning_delta"
+	EventToolCall       StreamEventType = "tool_call"
+	EventUsage          StreamEventType = "usage"
+	EventDone           StreamEventType = "done"
+	EventError          StreamEventType = "error"
 )
 
 type StreamEvent struct {

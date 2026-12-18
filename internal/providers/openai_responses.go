@@ -194,6 +194,10 @@ func parseResponsesStream(r io.Reader, out chan<- StreamEvent, ctx context.Conte
 			}
 		case "response.output_text.delta":
 			send(StreamEvent{Type: EventTextDelta, Text: e.Delta})
+		case "response.reasoning_summary_text.delta", "response.reasoning_text.delta":
+			if e.Delta != "" {
+				send(StreamEvent{Type: EventReasoningDelta, Text: e.Delta})
+			}
 		case "response.completed":
 			var usage Usage
 			if e.Response != nil {

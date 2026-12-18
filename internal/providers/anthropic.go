@@ -132,6 +132,7 @@ type anthropicWireEvent struct {
 	Delta *struct {
 		Type        string `json:"type"`
 		Text        string `json:"text"`
+		Thinking    string `json:"thinking"`
 		PartialJSON string `json:"partial_json"`
 		StopReason  string `json:"stop_reason"`
 	} `json:"delta"`
@@ -180,6 +181,9 @@ func parseAnthropicStream(r io.Reader, out chan<- StreamEvent, ctx context.Conte
 			if e.Delta != nil {
 				if e.Delta.Type == "text_delta" {
 					send(StreamEvent{Type: EventTextDelta, Text: e.Delta.Text})
+				}
+				if e.Delta.Type == "thinking_delta" && e.Delta.Thinking != "" {
+					send(StreamEvent{Type: EventReasoningDelta, Text: e.Delta.Thinking})
 				}
 				if e.Delta.Type == "input_json_delta" {
 					if st := tools[e.Index]; st != nil {
