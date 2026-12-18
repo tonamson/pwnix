@@ -179,12 +179,21 @@ func TestCVECuratePayloadValidationAndNilCurator(t *testing.T) {
 		{Trigger: "manual", MaxItems: -1},
 		{Trigger: "manual", MaxItems: 501},
 		{Trigger: "manual", RunID: "has space"},
+		{Trigger: "manual", RunID: "tab\tid"},
+		{Trigger: "manual", RunID: "ctrl\x01id"},
+		{Trigger: "manual", RunID: "del\x7fid"},
+		{Trigger: "manual", RunID: "c1\u0085id"},
+		{Trigger: "manual", RunID: "sep\u2028id"},
+		{Trigger: "manual", RunID: "nbsp\u00a0id"},
 		{Trigger: "manual", RunID: strings.Repeat("a", 129)},
 	}
 	for _, p := range badPayloads {
 		_, err := h.eng.EnqueueCVECurate(h.ctx, p)
 		require.Error(t, err, "payload %+v should be rejected", p)
 	}
+	_, err := ValidateCVECuratePayload(CVECurateJobPayload{Trigger: "manual", MaxItems: -1})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "0 (unset)")
 	require.Error(t, h.eng.ExecuteCVECurate(h.ctx, "", "bad-trigger"))
 	require.Empty(t, fake.snapshot())
 
@@ -205,7 +214,7 @@ func TestCVECuratePayloadValidationAndNilCurator(t *testing.T) {
 
 	// Nil curator fails with a clear configuration error.
 	h3 := newHarness(t)
-	err := h3.eng.ExecuteCVECurate(h3.ctx, "", "manual")
+	err = h3.eng.ExecuteCVECurate(h3.ctx, "", "manual")
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "curator is not configured")
 
@@ -336,6 +345,34 @@ func TestCVECurateJobOutcomesAndResumeTerminal(t *testing.T) {
 		err := h.eng.ExecuteCVECurate(h.ctx, "", "manual")
 		require.ErrorIs(t, err, context.Canceled)
 		require.Len(t, curateEvents(t, h), 1)
+	})
+
+	t.Run("genuinely canceled context still persists run event", func(t *testing.T) {
+		h := newHarness(t)
+		seedCuratorSettings(t, h, nil)
+		fake := &fakeCurateRunner{
+			run: domain.KBCurationRun{
+				ID: "r-cancel-real", Trigger: domain.KBCurationTriggerManual,
+				Status: domain.KBCurationStatusPaused, Error: "context canceled",
+				CountersJSON: `{"processed":1}`, UsageJSON: `{"tokens":11}`, CursorJSON: "{}",
+			},
+		}
+		ctx, cancel := context.WithCancel(h.ctx)
+		fake.fn = func(runCtx context.Context, runID, trigger string, maxItems int) (domain.KBCurationRun, error) {
+			cancel()
+			return fake.run, runCtx.Err()
+		}
+		h.eng.Curator = fake
+		err := h.eng.ExecuteCVECurate(ctx, "", "manual")
+		require.ErrorIs(t, err, context.Canceled)
+		evs := curateEvents(t, h)
+		require.Len(t, evs, 1)
+		ev := decodeCurateEventPayload(t, evs[0])
+		assert.Equal(t, "r-cancel-real", ev["run_id"])
+		assert.Equal(t, "paused", ev["status"])
+		st, serr := h.st.GetCuratorSettings(h.ctx)
+		require.NoError(t, serr)
+		assert.True(t, st.LastRunAt.IsZero(), "canceled run must not advance LastRunAt")
 	})
 
 	t.Run("stopped run resume job is skipped", func(t *testing.T) {

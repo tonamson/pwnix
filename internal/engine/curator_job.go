@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"strings"
 	"time"
+	"unicode"
 
 	"rtresearch/internal/curator"
 	"rtresearch/internal/domain"
@@ -99,8 +100,10 @@ func ValidateCVECuratePayload(p CVECurateJobPayload) (CVECurateJobPayload, error
 		if len(p.RunID) > maxCurateRunIDLength {
 			return p, fmt.Errorf("engine: cve_curate run_id exceeds %d characters", maxCurateRunIDLength)
 		}
-		if strings.ContainsAny(p.RunID, " \t\r\n\x00") {
-			return p, errors.New("engine: cve_curate run_id contains unsupported characters")
+		for _, r := range p.RunID {
+			if unicode.IsControl(r) || unicode.IsSpace(r) {
+				return p, errors.New("engine: cve_curate run_id contains unsupported characters")
+			}
 		}
 	}
 	switch p.Trigger {
@@ -109,7 +112,7 @@ func ValidateCVECuratePayload(p CVECurateJobPayload) (CVECurateJobPayload, error
 		return p, fmt.Errorf("engine: invalid cve_curate trigger %q (must be scheduled|manual|recheck)", p.Trigger)
 	}
 	if p.MaxItems < 0 || p.MaxItems > curateMaxItemsCap {
-		return p, fmt.Errorf("engine: cve_curate max_items must be between 1 and %d", curateMaxItemsCap)
+		return p, fmt.Errorf("engine: cve_curate max_items must be 0 (unset) or between 1 and %d", curateMaxItemsCap)
 	}
 	return p, nil
 }
@@ -315,7 +318,14 @@ func (e *Engine) executeCVECurate(ctx context.Context, payload CVECurateJobPaylo
 }
 
 func (e *Engine) appendCurateRunEvent(ctx context.Context, payload map[string]any) error {
-	return e.appendEvent(ctx, nil, "", EventCVECurateRun, domain.EventActorCurator, "curator", payload)
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	// Run result/terminal events are durable bookkeeping and must still persist
+	// when the job context was canceled or its deadline elapsed.
+	ectx, cancel := detachedContext(ctx)
+	defer cancel()
+	return e.appendEvent(ectx, nil, "", EventCVECurateRun, domain.EventActorCurator, "curator", payload)
 }
 
 func curateRunEventPayload(run domain.KBCurationRun, p CVECurateJobPayload, runErr error, extra map[string]any) map[string]any {

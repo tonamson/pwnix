@@ -41,6 +41,12 @@ func TestPipelineRecheckPendingBecomesReadyAfterDue(t *testing.T) {
 
 	cursorBefore, err := env.st.GetKBCursor(ctx, SourceNVDPublished)
 	require.NoError(t, err)
+	backlogBefore := domain.KBCursor{
+		Source:     sourceBacklog,
+		CursorJSON: `{"sources":{"nvd_published":{"pending":["CVE-2026-9999"]}}}`,
+		UpdatedAt:  now.Add(-time.Hour),
+	}
+	require.NoError(t, env.st.UpsertKBCursor(ctx, backlogBefore))
 
 	// A ready entry older than the recheck window must never be reprocessed.
 	readyID := "CVE-2026-3002"
@@ -105,6 +111,12 @@ func TestPipelineRecheckPendingBecomesReadyAfterDue(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, cursorBefore.CursorJSON, cursorAfter.CursorJSON)
 	assert.Equal(t, cursorBefore.UpdatedAt, cursorAfter.UpdatedAt)
+
+	// The internal discovery backlog row is untouched by recheck.
+	backlogAfter, err := env.st.GetKBCursor(ctx, sourceBacklog)
+	require.NoError(t, err)
+	assert.Equal(t, backlogBefore.CursorJSON, backlogAfter.CursorJSON)
+	assert.Equal(t, backlogBefore.UpdatedAt, backlogAfter.UpdatedAt)
 
 	evs := eventsByKind(t, env, "kb_entry_updated")
 	require.NotEmpty(t, evs)

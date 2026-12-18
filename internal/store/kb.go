@@ -420,6 +420,7 @@ type KBStats struct {
 	Total         int
 	Ready         int
 	Pending       int
+	PendingNoPOC  int
 	NeedsReview   int
 	Stale         int
 	KEV           int
@@ -443,6 +444,7 @@ func (s *Store) GetKBStats(ctx context.Context) (KBStats, error) {
 			(SELECT COUNT(*) FROM kb_cves),
 			(SELECT COUNT(*) FROM kb_cves WHERE status='ready'),
 			(SELECT COUNT(*) FROM kb_cves WHERE status='pending'),
+			(SELECT COUNT(*) FROM kb_cves WHERE status='pending' AND has_poc=0),
 			(SELECT COUNT(*) FROM kb_cves WHERE status='needs_review'),
 			(SELECT COUNT(*) FROM kb_cves WHERE status='stale'),
 			(SELECT COUNT(*) FROM kb_cves WHERE cisa_kev=1),
@@ -454,7 +456,7 @@ func (s *Store) GetKBStats(ctx context.Context) (KBStats, error) {
 			(SELECT COUNT(*) FROM kb_pocs),
 			COALESCE((SELECT MAX(updated_at) FROM kb_cves WHERE updated_at<>''), ''),
 			COALESCE((SELECT MAX(last_checked_at) FROM kb_cves WHERE last_checked_at<>''), '')`).
-		Scan(&stats.Total, &stats.Ready, &stats.Pending, &stats.NeedsReview, &stats.Stale,
+		Scan(&stats.Total, &stats.Ready, &stats.Pending, &stats.PendingNoPOC, &stats.NeedsReview, &stats.Stale,
 			&stats.KEV, &stats.HasPOC, &stats.HasWriteup, &stats.Products, &stats.Sources,
 			&stats.Writeups, &stats.POCs, &lastUpdated, &lastChecked)
 	if err != nil {

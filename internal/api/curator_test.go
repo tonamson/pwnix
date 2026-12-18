@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -113,7 +114,6 @@ func TestCuratorSettingsGetDefaultsAndUpdateValidationAudit(t *testing.T) {
 		"initial_backfill_days": 15,
 		"pending_recheck_days":  7,
 		"max_items_per_run":     25,
-		"paused":                false,
 	})
 	require.Equal(t, http.StatusOK, resp.StatusCode, string(data))
 	updated := decodeObject(t, data)
@@ -169,6 +169,8 @@ func TestCuratorSettingsGetDefaultsAndUpdateValidationAudit(t *testing.T) {
 		{"enabled_sources_json": []string{"unknown-source"}},
 		{"enabled_sources_json": "nope"},
 		{"enabled_sources_json": []string{"nvd"}, "enabled_sources": []string{"osv"}},
+		{"paused": true},
+		{"paused": false},
 	}
 	for _, body := range badBodies {
 		resp, data = doJSON(t, http.MethodPut, ts.URL+"/api/v1/settings/cve-research/curator", token, body)
@@ -189,10 +191,32 @@ func TestCuratorSettingsGetDefaultsAndUpdateValidationAudit(t *testing.T) {
 	assert.Equal(t, 5000, stored.TokenBudgetPerRun)
 	assert.Contains(t, stored.ModelRoutingJSON, "model-2")
 
-	// Paused flag can be toggled via settings PUT.
+	// paused cannot be changed via settings PUT; pause/resume endpoints own it.
 	resp, data = doJSON(t, http.MethodPut, ts.URL+"/api/v1/settings/cve-research/curator", token, map[string]any{"paused": true})
+	require.Equal(t, http.StatusBadRequest, resp.StatusCode, string(data))
+	assert.Equal(t, "bad_request", errorCode(t, data))
+	assert.Contains(t, string(data), "pause")
+	stored, err = st.GetCuratorSettings(context.Background())
+	require.NoError(t, err)
+	assert.False(t, stored.Paused)
+
+	// A settings edit must preserve concurrent engine LastRunAt updates and
+	// paused state (only editable columns are written).
+	lastRun := time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC)
+	require.NoError(t, st.UpdateCuratorSettingsLastRun(context.Background(), lastRun))
+	require.NoError(t, st.SetCuratorSettingsPaused(context.Background(), true, lastRun, "operator"))
+	resp, data = doJSON(t, http.MethodPut, ts.URL+"/api/v1/settings/cve-research/curator", token, map[string]any{"interval_minutes": 61})
 	require.Equal(t, http.StatusOK, resp.StatusCode, string(data))
-	assert.Equal(t, true, decodeObject(t, data)["paused"])
+	updated = decodeObject(t, data)
+	assert.EqualValues(t, 61, updated["interval_minutes"])
+	assert.Equal(t, true, updated["paused"])
+	require.NotNil(t, updated["last_run_at"])
+	stored, err = st.GetCuratorSettings(context.Background())
+	require.NoError(t, err)
+	assert.EqualValues(t, 61, stored.IntervalMinutes)
+	assert.True(t, stored.Paused)
+	assert.True(t, lastRun.Equal(stored.LastRunAt))
+	require.NoError(t, st.SetCuratorSettingsPaused(context.Background(), false, lastRun, "operator"))
 
 	events := eventsByKind(allEvents(t, st), curatorAuditSettingsUpdated)
 	require.Len(t, events, 3)
@@ -429,7 +453,12 @@ func TestCuratorManualRunStatusAndRuns(t *testing.T) {
 func TestCuratorControlsPauseResumeStop(t *testing.T) {
 	now := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
 	ts, st, _, token, eng := newCuratorAPIEnv(t, func() time.Time { return now })
-	upsertCuratorSettingsAPI(t, st, nil)
+	upsertCuratorSettingsAPI(t, st, func(s *domain.CuratorSettings) {
+		s.IntervalMinutes = 75
+		s.MaxItemsPerRun = 42
+	})
+	oldLastRun := now.Add(-24 * time.Hour)
+	require.NoError(t, st.UpdateCuratorSettingsLastRun(context.Background(), oldLastRun))
 	_, err := st.CreateKBCurationRun(context.Background(), domain.KBCurationRun{
 		ID: "run-controlled", Trigger: domain.KBCurationTriggerScheduled, Status: domain.KBCurationStatusRunning,
 		StartedAt: now.Add(-time.Minute), CountersJSON: `{"processed":1}`, UsageJSON: `{"tokens":10}`, CursorJSON: "{}",
@@ -453,6 +482,9 @@ func TestCuratorControlsPauseResumeStop(t *testing.T) {
 	settings, err := st.GetCuratorSettings(context.Background())
 	require.NoError(t, err)
 	assert.True(t, settings.Paused)
+	assert.Equal(t, 75, settings.IntervalMinutes, "pause must not clobber settings")
+	assert.Equal(t, 42, settings.MaxItemsPerRun, "pause must not clobber settings")
+	assert.True(t, oldLastRun.Equal(settings.LastRunAt), "pause must not clobber last_run_at")
 	storedRun, err := st.GetKBCurationRun(context.Background(), "run-controlled")
 	require.NoError(t, err)
 	assert.Equal(t, domain.KBCurationStatusPaused, storedRun.Status)
@@ -482,6 +514,9 @@ func TestCuratorControlsPauseResumeStop(t *testing.T) {
 	settings, err = st.GetCuratorSettings(context.Background())
 	require.NoError(t, err)
 	assert.False(t, settings.Paused)
+	assert.Equal(t, 75, settings.IntervalMinutes, "resume must not clobber settings")
+	assert.Equal(t, 42, settings.MaxItemsPerRun, "resume must not clobber settings")
+	assert.True(t, oldLastRun.Equal(settings.LastRunAt), "resume must not clobber last_run_at")
 	active, err = st.ListActiveJobsByKind(context.Background(), engine.JobKindCVECurate)
 	require.NoError(t, err)
 	require.Len(t, active, 1)
@@ -560,4 +595,106 @@ func TestCuratorControlsPauseResumeStop(t *testing.T) {
 	require.Len(t, events, 3)
 	events = eventsByKind(allEvents(t, st), curatorAuditStopped)
 	require.Len(t, events, 3)
+}
+
+func TestCuratorStatusPendingNoPOCCountMatchesList(t *testing.T) {
+	now := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
+	ts, st, _, token, _ := newCuratorAPIEnv(t, func() time.Time { return now })
+	upsertCuratorSettingsAPI(t, st, nil)
+	old := now.Add(-40 * 24 * time.Hour)
+	for _, tc := range []struct {
+		cveID  string
+		status domain.KBStatus
+		hasPOC bool
+		hash   string
+	}{
+		{"CVE-2026-0101", domain.KBStatusPending, false, "pending-nopoc"},
+		{"CVE-2026-0102", domain.KBStatusPending, true, "pending-poc"},
+		{"CVE-2026-0103", domain.KBStatusReady, false, "ready-nopoc"},
+	} {
+		_, err := st.UpsertKBCVE(context.Background(), domain.KBCVE{
+			CVEID: tc.cveID, Title: tc.cveID, Summary: "summary", Description: "description",
+			Status: tc.status, HasPOC: tc.hasPOC, ContentHash: tc.hash,
+			LastCheckedAt: old, UpdatedAt: old, CreatedAt: old,
+		})
+		require.NoError(t, err)
+	}
+	resp, data := doJSON(t, http.MethodGet, ts.URL+"/api/v1/curator/status", token, nil)
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(data))
+	status := decodeObject(t, data)
+	counts := status["counts"].(map[string]any)
+	assert.EqualValues(t, 2, counts["pending"])
+	list := status["pending_no_poc"].([]any)
+	require.Len(t, list, 1)
+	assert.Equal(t, "CVE-2026-0101", list[0].(map[string]any)["cve_id"])
+	assert.EqualValues(t, 1, status["pending_no_poc_count"])
+}
+
+type failingCuratorEnqueuer struct {
+	*engine.Engine
+	err error
+}
+
+func (f *failingCuratorEnqueuer) EnqueueCVECurate(ctx context.Context, payload engine.CVECurateJobPayload) (string, error) {
+	return "", f.err
+}
+
+func TestCuratorResumeEnqueueFailureKeepsPausedAndPreservesSettings(t *testing.T) {
+	now := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
+	dir := t.TempDir()
+	st, err := store.Open(context.Background(), filepath.Join(dir, "rt.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = st.Close() })
+	sealer, err := secrets.New(bytes.Repeat([]byte{0x31}, 32))
+	require.NoError(t, err)
+	token, err := LoadOrCreateToken(filepath.Join(dir, "auth.token"))
+	require.NoError(t, err)
+	art := &artifacts.Store{Records: st, Dir: filepath.Join(dir, "artifacts"), Now: func() time.Time { return now }}
+	q := queue.NewSQLite(st.DB(), queue.WithClock(func() time.Time { return now }))
+	realEng := engine.New(engine.Config{Store: st, Queue: q, Now: func() time.Time { return now }, WorkerID: "rtd-test"})
+	failing := &failingCuratorEnqueuer{Engine: realEng, err: errors.New("queue down")}
+	ts := httptest.NewServer(New(Deps{
+		Store: st, Sealer: sealer, Auth: NewAuth(token), Artifacts: art, Engine: failing,
+		Now: func() time.Time { return now },
+	}).Handler())
+	t.Cleanup(ts.Close)
+
+	upsertCuratorSettingsAPI(t, st, func(s *domain.CuratorSettings) {
+		s.Paused = true
+		s.IntervalMinutes = 75
+		s.MaxItemsPerRun = 42
+	})
+	oldLastRun := now.Add(-2 * time.Hour)
+	require.NoError(t, st.UpdateCuratorSettingsLastRun(context.Background(), oldLastRun))
+	_, err = st.CreateKBCurationRun(context.Background(), domain.KBCurationRun{
+		ID: "run-resume-fail", Trigger: domain.KBCurationTriggerManual, Status: domain.KBCurationStatusPaused,
+		Error: "paused by operator", StartedAt: now.Add(-time.Hour),
+		CountersJSON: "{}", UsageJSON: "{}", CursorJSON: "{}",
+	})
+	require.NoError(t, err)
+
+	resp, data := doJSON(t, http.MethodPost, ts.URL+"/api/v1/curator/resume", token, nil)
+	require.Equal(t, http.StatusInternalServerError, resp.StatusCode, string(data))
+	assert.Equal(t, "internal_error", errorCode(t, data))
+	settings, err := st.GetCuratorSettings(context.Background())
+	require.NoError(t, err)
+	assert.True(t, settings.Paused, "failed enqueue must keep paused=true")
+	assert.Equal(t, 75, settings.IntervalMinutes)
+	assert.Equal(t, 42, settings.MaxItemsPerRun)
+	assert.True(t, oldLastRun.Equal(settings.LastRunAt))
+	assert.Empty(t, eventsByKind(allEvents(t, st), curatorAuditResumed))
+
+	// Missing engine returns 503 and also leaves settings paused.
+	tsNoEngine := httptest.NewServer(New(Deps{
+		Store: st, Sealer: sealer, Auth: NewAuth(token), Artifacts: art,
+		Now: func() time.Time { return now },
+	}).Handler())
+	t.Cleanup(tsNoEngine.Close)
+	resp, data = doJSON(t, http.MethodPost, tsNoEngine.URL+"/api/v1/curator/resume", token, nil)
+	require.Equal(t, http.StatusServiceUnavailable, resp.StatusCode, string(data))
+	assert.Equal(t, "unavailable", errorCode(t, data))
+	settings, err = st.GetCuratorSettings(context.Background())
+	require.NoError(t, err)
+	assert.True(t, settings.Paused, "503 resume must keep paused=true")
+	assert.Empty(t, eventsByKind(allEvents(t, st), curatorAuditResumed))
 }

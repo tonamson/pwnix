@@ -348,6 +348,7 @@ func (s *Server) deleteKBCVE(w http.ResponseWriter, r *http.Request) {
 	}
 	metadataRemoved := 0
 	filesRemoved := 0
+	fileCleanupErrors := 0
 	for _, rec := range snapshot {
 		_, gerr := s.deps.Store.GetArtifact(ctx, rec.ID)
 		if gerr == nil {
@@ -356,26 +357,36 @@ func (s *Server) deleteKBCVE(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		if !errors.Is(gerr, store.ErrNotFound) {
+			fileCleanupErrors++
 			continue
 		}
 		metadataRemoved++
 		remaining, cerr := s.deps.Store.CountArtifactsBySHA(ctx, rec.SHA256)
-		if cerr != nil || remaining > 0 {
+		if cerr != nil {
+			fileCleanupErrors++
+			continue
+		}
+		if remaining > 0 {
 			continue
 		}
 		if s.deps.Artifacts != nil {
 			if ferr := s.deps.Artifacts.RemoveArtifactFile(rec); ferr == nil {
 				filesRemoved++
+			} else {
+				fileCleanupErrors++
 			}
+		} else if strings.TrimSpace(rec.Path) != "" {
+			fileCleanupErrors++
 		}
 	}
 	now := s.deps.Now().UTC()
 	s.recordCuratorAuditEvent(r, kbAuditEntryDeleted, map[string]any{
-		"cve_id":           cveID,
-		"artifact_count":   len(snapshot),
-		"metadata_removed": metadataRemoved,
-		"files_removed":    filesRemoved,
-		"shared_retained":  len(snapshot) - metadataRemoved,
+		"cve_id":              cveID,
+		"artifact_count":      len(snapshot),
+		"metadata_removed":    metadataRemoved,
+		"files_removed":       filesRemoved,
+		"file_cleanup_errors": fileCleanupErrors,
+		"shared_retained":     len(snapshot) - metadataRemoved,
 	}, now)
 	w.WriteHeader(http.StatusNoContent)
 }

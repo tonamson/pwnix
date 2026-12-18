@@ -402,6 +402,10 @@ func (s *Server) updateCuratorSettings(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
 		return
 	}
+	if req.Paused != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", "paused cannot be changed via settings; use /api/v1/curator/pause or /api/v1/curator/resume")
+		return
+	}
 	st, err := s.loadCuratorSettings(r.Context())
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
@@ -424,9 +428,6 @@ func (s *Server) updateCuratorSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.TokenBudgetPerRun != nil {
 		st.TokenBudgetPerRun = *req.TokenBudgetPerRun
-	}
-	if req.Paused != nil {
-		st.Paused = *req.Paused
 	}
 	var routingRoles []string
 	if len(req.ModelRoutingJSON) > 0 && len(req.ModelRouting) > 0 {
@@ -477,9 +478,12 @@ func (s *Server) updateCuratorSettings(w http.ResponseWriter, r *http.Request) {
 	now := s.deps.Now().UTC()
 	st.UpdatedAt = now
 	st.UpdatedBy = "operator"
-	if err := s.deps.Store.UpsertCuratorSettings(r.Context(), *st); err != nil {
+	if err := s.deps.Store.UpdateCuratorSettingsEditable(r.Context(), *st); err != nil {
 		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
 		return
+	}
+	if latest, lerr := s.deps.Store.GetCuratorSettings(r.Context()); lerr == nil {
+		*st = *latest
 	}
 	s.recordCuratorAuditEvent(r, curatorAuditSettingsUpdated, map[string]any{
 		"enabled":               st.Enabled,
@@ -623,7 +627,7 @@ func (s *Server) curatorStatus(w http.ResponseWriter, r *http.Request) {
 		Settings:          curatorSettingsResponseFrom(*st),
 		Counts:            kbStatsResponseFrom(stats),
 		PendingNoPOC:      []pendingNoPOCItem{},
-		PendingNoPOCCount: stats.Pending,
+		PendingNoPOCCount: stats.PendingNoPOC,
 	}
 	if runs, lerr := s.deps.Store.ListKBCurationRuns(ctx, store.KBCurationRunFilter{Limit: 1}); lerr != nil {
 		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
@@ -862,12 +866,7 @@ func (s *Server) runCurator(w http.ResponseWriter, r *http.Request) {
 	}
 	jobID, err := enq.EnqueueCVECurate(ctx, engine.CVECurateJobPayload{Trigger: trigger, MaxItems: maxItems})
 	if err != nil {
-		switch {
-		case errors.Is(err, engine.ErrCuratorBusy):
-			writeError(w, http.StatusConflict, "conflict", "a curator job is already active")
-		default:
-			writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
-		}
+		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
 		return
 	}
 	now := s.deps.Now().UTC()
@@ -889,21 +888,13 @@ func (s *Server) runCurator(w http.ResponseWriter, r *http.Request) {
 func (s *Server) pauseCurator(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	now := s.deps.Now().UTC()
-	st, err := s.loadCuratorSettings(ctx)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
-		return
-	}
-	st.Paused = true
-	st.UpdatedAt = now
-	st.UpdatedBy = "operator"
-	if err := s.deps.Store.UpsertCuratorSettings(ctx, *st); err != nil {
+	if err := s.deps.Store.SetCuratorSettingsPaused(ctx, true, now, "operator"); err != nil {
 		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
 		return
 	}
 	var pausedRun *domain.KBCurationRun
 	if run, rerr := s.deps.Store.LatestKBCurationRunByStatuses(ctx, domain.KBCurationStatusRunning); rerr == nil {
-		affected, perr := s.deps.Store.PauseKBCurationRunIfRunning(ctx, run.ID, "paused by operator", now)
+		affected, perr := s.deps.Store.PauseKBCurationRunIfRunning(ctx, run.ID, "paused by operator")
 		if perr != nil {
 			writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
 			return
@@ -956,11 +947,6 @@ func (s *Server) pauseCurator(w http.ResponseWriter, r *http.Request) {
 func (s *Server) resumeCurator(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	now := s.deps.Now().UTC()
-	st, err := s.loadCuratorSettings(ctx)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
-		return
-	}
 	var pausedRun *domain.KBCurationRun
 	if run, perr := s.deps.Store.LatestKBCurationRunByStatuses(ctx, domain.KBCurationStatusPaused); perr == nil {
 		pausedRun = run
@@ -968,52 +954,44 @@ func (s *Server) resumeCurator(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
 		return
 	}
-	if pausedRun != nil {
-		if job, jerr := s.firstActiveCurateJob(ctx); jerr != nil {
+	if pausedRun == nil {
+		if err := s.deps.Store.SetCuratorSettingsPaused(ctx, false, now, "operator"); err != nil {
 			writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
 			return
-		} else if job != nil {
-			var payload engine.CVECurateJobPayload
-			_ = json.Unmarshal(job.Payload, &payload)
-			if strings.TrimSpace(payload.RunID) != pausedRun.ID {
-				writeError(w, http.StatusConflict, "conflict", "another curator job is already active")
-				return
-			}
-			// Resume already queued: clear paused and return the existing job.
-			st.Paused = false
-			st.UpdatedAt = now
-			st.UpdatedBy = "operator"
-			if err := s.deps.Store.UpsertCuratorSettings(ctx, *st); err != nil {
-				writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
-				return
-			}
-			s.recordCuratorAuditEvent(r, curatorAuditResumed, map[string]any{
-				"paused": false, "run_id": pausedRun.ID, "job_id": job.ID, "existing": true,
-			}, now)
-			writeJSON(w, http.StatusAccepted, map[string]any{
-				"paused": false, "status": "queued", "run_id": pausedRun.ID, "job_id": job.ID, "existing": true,
-			})
-			return
 		}
-		if s.deps.Engine == nil {
-			writeError(w, http.StatusServiceUnavailable, "unavailable", "curator engine is not configured")
-			return
-		}
-	}
-	st.Paused = false
-	st.UpdatedAt = now
-	st.UpdatedBy = "operator"
-	if err := s.deps.Store.UpsertCuratorSettings(ctx, *st); err != nil {
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
-		return
-	}
-	if pausedRun == nil {
 		s.recordCuratorAuditEvent(r, curatorAuditResumed, map[string]any{
 			"paused": false, "run_id": "", "job_id": "",
 		}, now)
 		writeJSON(w, http.StatusOK, map[string]any{
 			"paused": false, "status": "resumed", "run_id": "", "job_id": "",
 		})
+		return
+	}
+	if job, jerr := s.firstActiveCurateJob(ctx); jerr != nil {
+		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		return
+	} else if job != nil {
+		var payload engine.CVECurateJobPayload
+		_ = json.Unmarshal(job.Payload, &payload)
+		if strings.TrimSpace(payload.RunID) != pausedRun.ID {
+			writeError(w, http.StatusConflict, "conflict", "another curator job is already active")
+			return
+		}
+		// Resume already queued: clear paused and return the existing job.
+		if err := s.deps.Store.SetCuratorSettingsPaused(ctx, false, now, "operator"); err != nil {
+			writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+			return
+		}
+		s.recordCuratorAuditEvent(r, curatorAuditResumed, map[string]any{
+			"paused": false, "run_id": pausedRun.ID, "job_id": job.ID, "existing": true,
+		}, now)
+		writeJSON(w, http.StatusAccepted, map[string]any{
+			"paused": false, "status": "queued", "run_id": pausedRun.ID, "job_id": job.ID, "existing": true,
+		})
+		return
+	}
+	if s.deps.Engine == nil {
+		writeError(w, http.StatusServiceUnavailable, "unavailable", "curator engine is not configured")
 		return
 	}
 	enq, ok := s.deps.Engine.(curatorEnqueuer)
@@ -1025,12 +1003,12 @@ func (s *Server) resumeCurator(w http.ResponseWriter, r *http.Request) {
 		RunID: pausedRun.ID, Trigger: string(domain.KBCurationTriggerManual),
 	})
 	if err != nil {
-		switch {
-		case errors.Is(err, engine.ErrCuratorBusy):
-			writeError(w, http.StatusConflict, "conflict", "a curator job is already active")
-		default:
-			writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
-		}
+		// Enqueue failed: keep settings paused so the operator can retry.
+		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		return
+	}
+	if err := s.deps.Store.SetCuratorSettingsPaused(ctx, false, now, "operator"); err != nil {
+		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
 		return
 	}
 	s.recordCuratorAuditEvent(r, curatorAuditResumed, map[string]any{

@@ -238,20 +238,42 @@ func (p *Pipeline) RunWithOptions(ctx context.Context, runID string, trigger str
 		}
 		run = *loaded
 		resuming = true
+		if run.Status != domain.KBCurationStatusPaused && run.Status != domain.KBCurationStatusRunning {
+			// Terminal runs are never restarted or resurrected, even when a
+			// resume job races an operator stop/completion.
+			return run, nil
+		}
 		run.Status = domain.KBCurationStatusRunning
 		run.Error = ""
 		run.EndedAt = time.Time{}
 		if run.Trigger == "" {
 			run.Trigger = trig
 		}
+		// Atomically transition the loaded active status -> running. A
+		// concurrent stop/pause/terminal transition wins: rows affected 0
+		// reloads the current state and aborts without processing.
+		allowedFrom := domain.KBCurationStatusPaused
+		if loaded.Status == domain.KBCurationStatusRunning {
+			allowedFrom = domain.KBCurationStatusRunning
+		}
+		ok, terr := p.Store.UpdateKBCurationRunIfStatus(ctx, run, allowedFrom)
+		if terr != nil {
+			return zero, fmt.Errorf("curator: resume run %q: %w", runID, terr)
+		}
+		if !ok {
+			latest, lerr := p.Store.GetKBCurationRun(ctx, runID)
+			if lerr != nil {
+				return zero, fmt.Errorf("curator: reload run %q: %w", runID, lerr)
+			}
+			return *latest, nil
+		}
 	}
 
 	state := &pipelineRun{
-		p:                     p,
-		run:                   &run,
-		cursors:               RunCursorSummary{},
-		nowFn:                 p.now,
-		allowRunningResetOnce: resuming,
+		p:       p,
+		run:     &run,
+		cursors: RunCursorSummary{},
+		nowFn:   p.now,
 	}
 	if resuming {
 		if strings.TrimSpace(run.CountersJSON) != "" && run.CountersJSON != "{}" {
@@ -303,6 +325,9 @@ func (p *Pipeline) RunWithOptions(ctx context.Context, runID string, trigger str
 	}
 	if err := state.persist(ctx, domain.KBCurationStatusRunning, "", false); err != nil {
 		return *state.run, err
+	}
+	if state.run.Status != domain.KBCurationStatusRunning {
+		return *state.run, nil
 	}
 
 	maxItemsOverride := p.MaxItemsOverride
@@ -377,6 +402,10 @@ func (p *Pipeline) RunWithOptions(ctx context.Context, runID string, trigger str
 			_ = state.persistDetached(ctx, domain.KBCurationStatusFailed, sanitizeMessage(err.Error(), 500), true)
 			return *state.run, err
 		}
+		if state.run.Status != domain.KBCurationStatusRunning {
+			outcome = &controlOutcome{status: state.run.Status, errMsg: state.run.Error}
+			break
+		}
 
 		itemErr := state.processItem(ctx, cand)
 		if itemErr != nil {
@@ -435,7 +464,7 @@ func (p *Pipeline) RunWithOptions(ctx context.Context, runID string, trigger str
 			}
 			return *state.run, err
 		}
-		if state.run.Status == domain.KBCurationStatusStopped || state.run.Status == domain.KBCurationStatusPaused {
+		if state.run.Status != domain.KBCurationStatusRunning {
 			outcome = &controlOutcome{status: state.run.Status, errMsg: state.run.Error}
 			break
 		}
@@ -568,8 +597,7 @@ type pipelineRun struct {
 	backlog  *DiscoveryBacklog
 	nowFn    func() time.Time
 
-	persistErr            error
-	allowRunningResetOnce bool
+	persistErr error
 }
 
 func (s *pipelineRun) now() time.Time {
@@ -579,19 +607,23 @@ func (s *pipelineRun) now() time.Time {
 	return time.Now().UTC()
 }
 
-func (s *pipelineRun) persist(ctx context.Context, status domain.KBCurationStatus, errMsg string, ended bool) error {
-	// Never clobber an external operator stop/pause with a routine running
-	// checkpoint: re-read the persisted status and preserve control requests.
-	if status == domain.KBCurationStatusRunning {
-		if s.allowRunningResetOnce {
-			s.allowRunningResetOnce = false
-		} else if latest, err := s.p.Store.GetKBCurationRun(ctx, s.run.ID); err == nil {
-			if latest.Status == domain.KBCurationStatusStopped || latest.Status == domain.KBCurationStatusPaused {
-				status = latest.Status
-				errMsg = latest.Error
-			}
-		}
+// allowedPreviousRunStatuses defines the conditional transition table for run
+// persistence. Routine running checkpoints only write while the row is still
+// running, so a concurrent operator pause/stop or terminal state can never be
+// clobbered. Paused bookkeeping may refresh an already-paused run (preserving
+// operator pause metadata) but terminal writes require a running row.
+func allowedPreviousRunStatuses(status domain.KBCurationStatus) []domain.KBCurationStatus {
+	switch status {
+	case domain.KBCurationStatusRunning:
+		return []domain.KBCurationStatus{domain.KBCurationStatusRunning}
+	case domain.KBCurationStatusPaused:
+		return []domain.KBCurationStatus{domain.KBCurationStatusRunning, domain.KBCurationStatusPaused}
+	default:
+		return []domain.KBCurationStatus{domain.KBCurationStatusRunning}
 	}
+}
+
+func (s *pipelineRun) persist(ctx context.Context, status domain.KBCurationStatus, errMsg string, ended bool) error {
 	s.run.Status = status
 	s.run.Error = ""
 	if strings.TrimSpace(errMsg) != "" {
@@ -612,8 +644,38 @@ func (s *pipelineRun) persist(ctx context.Context, status domain.KBCurationStatu
 	s.run.CountersJSON = string(countersJSON)
 	s.run.UsageJSON = string(usageJSON)
 	s.run.CursorJSON = string(cursorJSON)
-	if err := s.p.Store.UpdateKBCurationRun(ctx, *s.run); err != nil {
+	ok, err := s.p.Store.UpdateKBCurationRunIfStatus(ctx, *s.run, allowedPreviousRunStatuses(status)...)
+	if err != nil {
 		return &storeError{err: fmt.Errorf("curator: persist run: %w", err)}
+	}
+	if !ok {
+		// Another transition (operator stop/pause or terminal state) won the
+		// race. Reload and adopt the persisted control state without
+		// overwriting it; only progress payloads may be refreshed for paused
+		// or stopped rows.
+		latest, lerr := s.p.Store.GetKBCurationRun(ctx, s.run.ID)
+		if lerr != nil {
+			return &storeError{err: fmt.Errorf("curator: reload run state: %w", lerr)}
+		}
+		*s.run = *latest
+		if latest.Status == domain.KBCurationStatusPaused || latest.Status == domain.KBCurationStatusStopped {
+			progress := *s.run
+			progress.CountersJSON = string(countersJSON)
+			progress.UsageJSON = string(usageJSON)
+			progress.CursorJSON = string(cursorJSON)
+			updated, perr := s.p.Store.UpdateKBCurationRunProgress(ctx, progress,
+				domain.KBCurationStatusPaused, domain.KBCurationStatusStopped)
+			if perr != nil {
+				return &storeError{err: fmt.Errorf("curator: persist run progress: %w", perr)}
+			}
+			if updated {
+				s.run.CountersJSON = progress.CountersJSON
+				s.run.UsageJSON = progress.UsageJSON
+				s.run.CursorJSON = progress.CursorJSON
+			} else if newest, gerr := s.p.Store.GetKBCurationRun(ctx, s.run.ID); gerr == nil {
+				*s.run = *newest
+			}
+		}
 	}
 	return nil
 }

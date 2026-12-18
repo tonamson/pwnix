@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -32,7 +33,7 @@ func TestPipelineHonorsOperatorPauseAndResume(t *testing.T) {
 	env.gateway.handler = func(ctx context.Context, req gateway.CallRequest) (gateway.CallResult, error) {
 		calls++
 		if calls == 1 {
-			ok, err := env.st.PauseKBCurationRunIfRunning(ctx, req.RunID, "paused by operator", env.clock.Now())
+			ok, err := env.st.PauseKBCurationRunIfRunning(ctx, req.RunID, "paused by operator")
 			require.NoError(t, err)
 			require.True(t, ok)
 		}
@@ -117,10 +118,88 @@ func TestPipelineHonorsOperatorStop(t *testing.T) {
 	ok, err = env.st.StopKBCurationRunIfActive(ctx, completed.ID, "again", env.clock.Now())
 	require.NoError(t, err)
 	assert.False(t, ok)
-	ok, err = env.st.PauseKBCurationRunIfRunning(ctx, completed.ID, "again", env.clock.Now())
+	ok, err = env.st.PauseKBCurationRunIfRunning(ctx, completed.ID, "again")
 	require.NoError(t, err)
 	assert.False(t, ok)
 	stored, err := env.st.GetKBCurationRun(ctx, completed.ID)
 	require.NoError(t, err)
 	assert.Equal(t, domain.KBCurationStatusCompleted, stored.Status)
+}
+
+func TestPipelineResumeTerminalRunDoesNotRestart(t *testing.T) {
+	env := newTestEnv(t)
+	ctx := context.Background()
+	now := env.clock.Now()
+	env.adapter.nvdFn = func(ctx context.Context, q intel.NVDQuery, apiKey string) ([]intel.CVERecord, int, error) {
+		t.Fatal("discovery must not run for a terminal run")
+		return nil, 0, nil
+	}
+	cases := []struct {
+		id     string
+		status domain.KBCurationStatus
+		errMsg string
+	}{
+		{"run-terminal-stopped", domain.KBCurationStatusStopped, "stopped by operator"},
+		{"run-terminal-completed", domain.KBCurationStatusCompleted, ""},
+		{"run-terminal-failed", domain.KBCurationStatusFailed, "fatal"},
+	}
+	for _, tc := range cases {
+		ended := now.Add(-time.Minute)
+		_, err := env.st.CreateKBCurationRun(ctx, domain.KBCurationRun{
+			ID: tc.id, Trigger: domain.KBCurationTriggerManual, Status: tc.status,
+			Error: tc.errMsg, StartedAt: now.Add(-time.Hour), EndedAt: ended,
+			CountersJSON: "{}", UsageJSON: "{}", CursorJSON: "{}",
+		})
+		require.NoError(t, err)
+		got, err := env.p.Run(ctx, tc.id, "manual")
+		require.NoError(t, err)
+		assert.Equal(t, tc.status, got.Status, tc.id)
+		assert.Equal(t, tc.errMsg, got.Error, tc.id)
+		assert.Equal(t, ended, got.EndedAt, tc.id)
+		stored, err := env.st.GetKBCurationRun(ctx, tc.id)
+		require.NoError(t, err)
+		assert.Equal(t, tc.status, stored.Status, tc.id)
+		assert.Equal(t, tc.errMsg, stored.Error, tc.id)
+		assert.Equal(t, ended, stored.EndedAt, tc.id)
+	}
+	assert.Zero(t, env.gateway.callCount())
+}
+
+func TestPipelineStopRacingResumeStartPreventsProcessing(t *testing.T) {
+	env := newTestEnv(t)
+	ctx := context.Background()
+	now := env.clock.Now()
+	env.settings.EnabledSourcesJSON = `["nvd_published"]`
+	env.adapter.nvdFn = func(ctx context.Context, q intel.NVDQuery, apiKey string) ([]intel.CVERecord, int, error) {
+		t.Fatal("discovery must not run when stop wins the resume race")
+		return nil, 0, nil
+	}
+	_, err := env.st.CreateKBCurationRun(ctx, domain.KBCurationRun{
+		ID: "run-resume-race", Trigger: domain.KBCurationTriggerManual,
+		Status: domain.KBCurationStatusPaused, Error: "paused by operator",
+		StartedAt:    now.Add(-time.Hour),
+		CountersJSON: "{}", UsageJSON: "{}", CursorJSON: "{}",
+	})
+	require.NoError(t, err)
+	// Settings load happens after the atomic paused->running transition and
+	// before the first running checkpoint; simulate an operator stop there.
+	env.p.Settings = func(ctx context.Context) (*domain.CuratorSettings, error) {
+		ok, serr := env.st.StopKBCurationRunIfActive(ctx, "run-resume-race", "stopped by operator", env.clock.Now())
+		require.NoError(t, serr)
+		require.True(t, ok)
+		cp := env.settings
+		return &cp, nil
+	}
+	got, err := env.p.Run(ctx, "run-resume-race", "manual")
+	require.NoError(t, err)
+	assert.Equal(t, domain.KBCurationStatusStopped, got.Status)
+	assert.Equal(t, "stopped by operator", got.Error)
+	assert.False(t, got.EndedAt.IsZero())
+	stored, err := env.st.GetKBCurationRun(ctx, "run-resume-race")
+	require.NoError(t, err)
+	assert.Equal(t, domain.KBCurationStatusStopped, stored.Status)
+	assert.Equal(t, "stopped by operator", stored.Error)
+	assert.Equal(t, got.EndedAt, stored.EndedAt)
+	assert.Zero(t, env.gateway.callCount())
+	assert.Zero(t, env.adapter.callCount("SearchNVD"))
 }

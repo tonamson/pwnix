@@ -400,5 +400,39 @@ func TestKBDeleteRetentionAndArtifactCleanup(t *testing.T) {
 	assert.EqualValues(t, 2, first["artifact_count"])
 	assert.EqualValues(t, 1, first["metadata_removed"])
 	assert.EqualValues(t, 1, first["files_removed"])
+	assert.EqualValues(t, 0, first["file_cleanup_errors"])
 	assert.EqualValues(t, 1, first["shared_retained"])
+}
+
+func TestKBDeleteRecordsFileCleanupErrors(t *testing.T) {
+	now := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
+	ts, st, _, token, _ := newCuratorAPIEnv(t, func() time.Time { return now })
+	ctx := context.Background()
+	outside := domain.Artifact{
+		ID: "art-outside-dir", RunID: "run-test", Path: "/definitely-outside-artifacts-dir/poc.txt",
+		MediaType: "text/plain", Size: 4, SHA256: "sha-outside-dir",
+		Provenance: "curator_poc", Trust: domain.ArtifactUntrusted, CreatedAt: now,
+	}
+	require.NoError(t, st.CreateArtifact(ctx, outside))
+	seedKBEntry(t, st, "CVE-2026-2101", "Outside artifact", "Outside summary", "Outside description", domain.KBStatusReady, now, nil)
+	_, err := st.UpsertKBSource(ctx, domain.KBSource{
+		CVEID: "CVE-2026-2101", Kind: "poc", URL: "https://example.com/outside",
+		ArtifactID: outside.ID, SHA256: outside.SHA256, Trust: domain.ArtifactUntrusted, FetchedAt: now,
+	})
+	require.NoError(t, err)
+
+	resp, data := doJSON(t, http.MethodDelete, ts.URL+"/api/v1/kb/CVE-2026-2101", token, nil)
+	require.Equal(t, http.StatusNoContent, resp.StatusCode, string(data))
+	_, err = st.GetArtifact(ctx, outside.ID)
+	require.ErrorIs(t, err, store.ErrNotFound)
+	// The cleanup error is recorded in the audit event rather than swallowed.
+	events := eventsByKind(allEvents(t, st), kbAuditEntryDeleted)
+	require.Len(t, events, 1)
+	var audit map[string]any
+	require.NoError(t, json.Unmarshal([]byte(events[0].PayloadJSON), &audit))
+	assert.Equal(t, "CVE-2026-2101", audit["cve_id"])
+	assert.EqualValues(t, 1, audit["artifact_count"])
+	assert.EqualValues(t, 1, audit["metadata_removed"])
+	assert.EqualValues(t, 0, audit["files_removed"])
+	assert.EqualValues(t, 1, audit["file_cleanup_errors"])
 }

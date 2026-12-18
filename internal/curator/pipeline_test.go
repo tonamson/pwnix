@@ -1231,12 +1231,9 @@ func TestPipelineExternalStopAndDisabled(t *testing.T) {
 	// Simulate an operator stop requested while the first item is being
 	// processed: the pipeline re-reads run state between items.
 	env.gateway.handler = func(ctx context.Context, req gateway.CallRequest) (gateway.CallResult, error) {
-		cur, err := env.st.GetKBCurationRun(ctx, req.RunID)
-		if err == nil {
-			cur.Status = domain.KBCurationStatusStopped
-			cur.Error = "operator stop"
-			_ = env.st.UpdateKBCurationRun(ctx, *cur)
-		}
+		ok, err := env.st.StopKBCurationRunIfActive(ctx, req.RunID, "operator stop", env.clock.Now())
+		require.NoError(t, err)
+		require.True(t, ok)
 		return gateway.CallResult{Text: validExtractionText()}, nil
 	}
 	run, err := env.p.Run(context.Background(), "", "manual")

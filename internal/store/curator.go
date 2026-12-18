@@ -38,7 +38,7 @@ func (s *Store) GetCuratorSettings(ctx context.Context) (*domain.CuratorSettings
 	return &st, nil
 }
 
-func (s *Store) UpsertCuratorSettings(ctx context.Context, st domain.CuratorSettings) error {
+func normalizeCuratorSettingsForWrite(st *domain.CuratorSettings) error {
 	if st.IntervalMinutes < 0 || st.InitialBackfillDays < 0 || st.PendingRecheckDays < 0 ||
 		st.MaxItemsPerRun < 0 || st.TokenBudgetPerRun < 0 {
 		return errors.New("curator settings numeric fields must be non-negative")
@@ -48,6 +48,13 @@ func (s *Store) UpsertCuratorSettings(ctx context.Context, st domain.CuratorSett
 	}
 	st.ModelRoutingJSON = defaultJSON(st.ModelRoutingJSON, "{}")
 	st.EnabledSourcesJSON = defaultJSON(st.EnabledSourcesJSON, "[]")
+	return nil
+}
+
+func (s *Store) UpsertCuratorSettings(ctx context.Context, st domain.CuratorSettings) error {
+	if err := normalizeCuratorSettingsForWrite(&st); err != nil {
+		return err
+	}
 	_, err := s.db.ExecContext(ctx, `INSERT INTO curator_settings (id, `+curatorSettingsCols+`) VALUES (1,?,?,?,?,?,?,?,?,?,?,?,?)
 		ON CONFLICT(id) DO UPDATE SET
 		  enabled=excluded.enabled,
@@ -65,6 +72,51 @@ func (s *Store) UpsertCuratorSettings(ctx context.Context, st domain.CuratorSett
 		boolInt(st.Enabled), st.IntervalMinutes, st.InitialBackfillDays, st.PendingRecheckDays,
 		st.MaxItemsPerRun, st.TokenBudgetPerRun, st.ModelRoutingJSON, st.EnabledSourcesJSON,
 		boolInt(st.Paused), formatOptionalTime(st.LastRunAt), formatOptionalTime(st.UpdatedAt), st.UpdatedBy)
+	return err
+}
+
+// UpdateCuratorSettingsEditable updates only operator-editable settings
+// columns. It intentionally never touches paused or last_run_at so settings
+// edits cannot clobber concurrent pause/resume controls or LastRunAt updates.
+func (s *Store) UpdateCuratorSettingsEditable(ctx context.Context, st domain.CuratorSettings) error {
+	if err := normalizeCuratorSettingsForWrite(&st); err != nil {
+		return err
+	}
+	_, err := s.db.ExecContext(ctx, `INSERT INTO curator_settings (
+		  id, enabled, interval_minutes, initial_backfill_days, pending_recheck_days,
+		  max_items_per_run, token_budget_per_run, model_routing_json, enabled_sources_json,
+		  updated_at, updated_by)
+		VALUES (1,?,?,?,?,?,?,?,?,?,?)
+		ON CONFLICT(id) DO UPDATE SET
+		  enabled=excluded.enabled,
+		  interval_minutes=excluded.interval_minutes,
+		  initial_backfill_days=excluded.initial_backfill_days,
+		  pending_recheck_days=excluded.pending_recheck_days,
+		  max_items_per_run=excluded.max_items_per_run,
+		  token_budget_per_run=excluded.token_budget_per_run,
+		  model_routing_json=excluded.model_routing_json,
+		  enabled_sources_json=excluded.enabled_sources_json,
+		  updated_at=excluded.updated_at,
+		  updated_by=excluded.updated_by`,
+		boolInt(st.Enabled), st.IntervalMinutes, st.InitialBackfillDays, st.PendingRecheckDays,
+		st.MaxItemsPerRun, st.TokenBudgetPerRun, st.ModelRoutingJSON, st.EnabledSourcesJSON,
+		formatOptionalTime(st.UpdatedAt), st.UpdatedBy)
+	return err
+}
+
+// SetCuratorSettingsPaused updates only the paused flag and audit metadata so
+// pause/resume controls never clobber editable settings or last_run_at.
+func (s *Store) SetCuratorSettingsPaused(ctx context.Context, paused bool, updatedAt time.Time, updatedBy string) error {
+	if updatedAt.IsZero() {
+		updatedAt = time.Now().UTC()
+	}
+	_, err := s.db.ExecContext(ctx, `INSERT INTO curator_settings (id, paused, updated_at, updated_by)
+		VALUES (1,?,?,?)
+		ON CONFLICT(id) DO UPDATE SET
+		  paused=excluded.paused,
+		  updated_at=excluded.updated_at,
+		  updated_by=excluded.updated_by`,
+		boolInt(paused), formatOptionalTime(updatedAt), updatedBy)
 	return err
 }
 
@@ -125,7 +177,7 @@ func (s *Store) CountKBCurationRuns(ctx context.Context, status domain.KBCuratio
 // PauseKBCurationRunIfRunning transitions a running run to paused with a
 // sanitized operator reason. It never overwrites completed/stopped/failed or
 // already-paused runs. EndedAt is cleared because paused runs are resumable.
-func (s *Store) PauseKBCurationRunIfRunning(ctx context.Context, id, reason string, now time.Time) (bool, error) {
+func (s *Store) PauseKBCurationRunIfRunning(ctx context.Context, id, reason string) (bool, error) {
 	res, err := s.db.ExecContext(ctx, `UPDATE kb_curation_runs
 		SET status=?, error=?, ended_at=''
 		WHERE id=? AND status=?`,
@@ -297,6 +349,81 @@ func (s *Store) UpdateKBCurationRun(ctx context.Context, r domain.KBCurationRun)
 		return ErrNotFound
 	}
 	return nil
+}
+
+// UpdateKBCurationRunIfStatus performs a conditional (compare-and-swap style)
+// update of a curation run: it only writes when the persisted row is currently
+// in one of the allowed previous statuses. It returns false with nil error when
+// the row exists but its status is not allowed (or is missing), letting callers
+// reload and preserve the winning state instead of clobbering it.
+func (s *Store) UpdateKBCurationRunIfStatus(ctx context.Context, r domain.KBCurationRun, allowed ...domain.KBCurationStatus) (bool, error) {
+	if err := validateKBCurationRun(r); err != nil {
+		return false, err
+	}
+	if len(allowed) == 0 {
+		return false, errors.New("at least one allowed previous status is required")
+	}
+	placeholders := make([]string, 0, len(allowed))
+	args := []any{
+		string(r.Trigger), string(r.Status), defaultJSON(r.CountersJSON, "{}"),
+		defaultJSON(r.UsageJSON, "{}"), defaultJSON(r.CursorJSON, "{}"),
+		r.Error, formatOptionalTime(r.StartedAt), formatOptionalTime(r.EndedAt), r.ID,
+	}
+	for _, st := range allowed {
+		if !st.Valid() {
+			return false, fmt.Errorf("invalid curator run status: %q", st)
+		}
+		placeholders = append(placeholders, "?")
+		args = append(args, string(st))
+	}
+	res, err := s.db.ExecContext(ctx, `UPDATE kb_curation_runs SET
+		  trigger=?, status=?, counters_json=?, usage_json=?, cursor_json=?, error=?, started_at=?, ended_at=?
+		WHERE id=? AND status IN (`+strings.Join(placeholders, ",")+`)`,
+		args...)
+	if err != nil {
+		return false, mapConstraintErr(err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	return n > 0, nil
+}
+
+// UpdateKBCurationRunProgress updates only counters/usage/cursor payloads for
+// a run currently in one of allowed statuses. Status, error, timestamps and
+// trigger are never touched, so terminal/operator control metadata stays
+// intact while abort bookkeeping records completed progress.
+func (s *Store) UpdateKBCurationRunProgress(ctx context.Context, r domain.KBCurationRun, allowed ...domain.KBCurationStatus) (bool, error) {
+	if strings.TrimSpace(r.ID) == "" {
+		return false, errors.New("curator run id is required")
+	}
+	if len(allowed) == 0 {
+		return false, errors.New("at least one allowed run status is required")
+	}
+	placeholders := make([]string, 0, len(allowed))
+	args := []any{
+		defaultJSON(r.CountersJSON, "{}"), defaultJSON(r.UsageJSON, "{}"),
+		defaultJSON(r.CursorJSON, "{}"), r.ID,
+	}
+	for _, st := range allowed {
+		if !st.Valid() {
+			return false, fmt.Errorf("invalid curator run status: %q", st)
+		}
+		placeholders = append(placeholders, "?")
+		args = append(args, string(st))
+	}
+	res, err := s.db.ExecContext(ctx, `UPDATE kb_curation_runs SET
+		  counters_json=?, usage_json=?, cursor_json=?
+		WHERE id=? AND status IN (`+strings.Join(placeholders, ",")+`)`, args...)
+	if err != nil {
+		return false, mapConstraintErr(err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	return n > 0, nil
 }
 
 type KBCurationRunFilter struct {

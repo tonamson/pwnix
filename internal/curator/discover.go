@@ -1140,6 +1140,11 @@ func (s *pipelineRun) commitCursors(ctx context.Context, processed map[string]bo
 	if s.disc == nil {
 		return nil
 	}
+	// Non-discovery runs (e.g. recheck) have no source order and must not touch
+	// discovery cursors or the internal _curator_backlog row at all.
+	if len(s.disc.SourceOrder) == 0 {
+		return nil
+	}
 	backlog := s.backlog
 	if backlog == nil {
 		loaded, err := s.loadDiscoveryBacklog(ctx)
