@@ -15,6 +15,7 @@ import (
 
 	"rtresearch/internal/domain"
 	"rtresearch/internal/labrunner"
+	"rtresearch/internal/phase3"
 )
 
 // ResourceLimits are the validated per-service resource/TTL bounds.
@@ -55,6 +56,9 @@ type ServiceDescriptor struct {
 	AllowedActions            []ActionSpec
 	CleanupSpec               json.RawMessage
 	Optional                  bool
+	// UnavailableReason marks a descriptor whose image/tool could not be
+	// verified; StartService fails closed with ErrServiceUnavailable.
+	UnavailableReason string
 }
 
 var (
@@ -120,6 +124,9 @@ func ValidateDescriptor(d ServiceDescriptor) error {
 	}
 	if strings.TrimSpace(d.Version) == "" || len(d.Version) > 64 {
 		return fmt.Errorf("labservice: descriptor %q version is required", d.Name)
+	}
+	if len(d.UnavailableReason) > 1024 || strings.ContainsAny(d.UnavailableReason, "\r\n\x00") {
+		return fmt.Errorf("labservice: descriptor %q unavailable_reason is invalid", d.Name)
 	}
 	if !AllowedLicenses[d.License] {
 		return fmt.Errorf("labservice: descriptor %q license %q is not verified/allowed", d.Name, d.License)
@@ -241,7 +248,7 @@ var phase3Descriptors = []ServiceDescriptor{
 		LabProfile: domain.LabProfileIsolated, LabOnly: true, ProductionAllowable: false,
 		ApprovalClass: "c2_listener", NetworkProfile: NetworkProfileIsolated,
 		ResourceLimits: ResourceLimits{
-			MemoryBytes: 512 * 1024 * 1024, NanoCPUs: 0.5, PidsLimit: 256,
+			MemoryBytes: 1024 * 1024 * 1024, NanoCPUs: 0.5, PidsLimit: 256,
 			TTL: 30 * time.Minute, Timeout: 60 * time.Second,
 		},
 		MaxInstancesPerEngagement: 2,
@@ -258,7 +265,8 @@ var phase3Descriptors = []ServiceDescriptor{
 	{
 		Name: "caldera", Title: "MITRE Caldera C2", Pack: PackPhase3,
 		Image: "rt-lab-caldera:local", Version: "5.0.0", License: "Apache-2.0",
-		LabProfile: domain.LabProfileIsolated, LabOnly: true, ProductionAllowable: false,
+		UnavailableReason: phase3.CalderaUnavailableReason,
+		LabProfile:        domain.LabProfileIsolated, LabOnly: true, ProductionAllowable: false,
 		ApprovalClass: "c2_listener", NetworkProfile: NetworkProfileIsolated,
 		ResourceLimits: ResourceLimits{
 			MemoryBytes: 512 * 1024 * 1024, NanoCPUs: 0.5, PidsLimit: 256,
@@ -279,8 +287,9 @@ var phase3Descriptors = []ServiceDescriptor{
 	},
 	{
 		Name: "mythic", Title: "Mythic C2", Pack: PackPhase3,
-		Image: "rt-lab-mythic:local", Version: "3.3.0", License: "BSD-3-Clause",
-		LabProfile: domain.LabProfileIsolated, LabOnly: true, ProductionAllowable: false,
+		Image: "rt-lab-mythic:local", Version: "3.4", License: "BSD-3-Clause",
+		UnavailableReason: phase3.MythicUnavailableReason,
+		LabProfile:        domain.LabProfileIsolated, LabOnly: true, ProductionAllowable: false,
 		ApprovalClass: "c2_listener", NetworkProfile: NetworkProfileIsolated,
 		ResourceLimits: ResourceLimits{
 			MemoryBytes: 512 * 1024 * 1024, NanoCPUs: 0.5, PidsLimit: 256,
@@ -297,8 +306,9 @@ var phase3Descriptors = []ServiceDescriptor{
 	},
 	{
 		Name: "empire", Title: "PowerShell Empire C2", Pack: PackPhase3,
-		Image: "rt-lab-empire:local", Version: "5.9.0", License: "BSD-3-Clause",
-		LabProfile: domain.LabProfileIsolated, LabOnly: true, ProductionAllowable: false,
+		Image: "rt-lab-empire:local", Version: "7.1.0", License: "BSD-3-Clause",
+		UnavailableReason: phase3.EmpireUnavailableReason,
+		LabProfile:        domain.LabProfileIsolated, LabOnly: true, ProductionAllowable: false,
 		ApprovalClass: "c2_listener", NetworkProfile: NetworkProfileIsolated,
 		ResourceLimits: ResourceLimits{
 			MemoryBytes: 512 * 1024 * 1024, NanoCPUs: 0.5, PidsLimit: 256,
@@ -315,8 +325,9 @@ var phase3Descriptors = []ServiceDescriptor{
 	},
 	{
 		Name: "responder", Title: "Responder LLMNR/NBT-NS Poisoner", Pack: PackPhase3,
-		Image: "rt-lab-tools:local", Version: "3.2.2.0", License: "GPL-3.0",
-		LabProfile: domain.LabProfileIsolated, LabOnly: true, ProductionAllowable: false,
+		Image: "rt-lab-tools:local", Version: "3.2.2.0", License: "GPL-3.0-only",
+		UnavailableReason: phase3.ResponderUnavailableReason,
+		LabProfile:        domain.LabProfileIsolated, LabOnly: true, ProductionAllowable: false,
 		ApprovalClass: "l2_poisoning", NetworkProfile: NetworkProfileIsolatedL2,
 		Capabilities: []string{labrunner.CapabilityNetRaw, labrunner.CapabilityNetAdmin},
 		ResourceLimits: ResourceLimits{

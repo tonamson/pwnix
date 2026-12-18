@@ -258,6 +258,13 @@ func TestRubeusCatalogAndCredentialFailClosed(t *testing.T) {
 	_, err = ResolveRubeusCredential(context.Background(), incomplete, "eng-1", "asktgt", "cred-1", baseArgs)
 	require.ErrorIs(t, err, ErrCredentialResolverUnavailable)
 
+	// Nthash-only material is rejected because BuildRubeusArgv requires the
+	// password placeholder for credentialed actions.
+	hashOnly := &fakeRubeusResolver{material: RubeusCredential{User: "alice", NTHash: "31d6cfe0d16ae931b73c59d7e0c089c0"}}
+	_, err = ResolveRubeusCredential(context.Background(), hashOnly, "eng-1", "asktgt", "cred-1", baseArgs)
+	require.ErrorIs(t, err, ErrCredentialResolverUnavailable)
+	require.Contains(t, err.Error(), "incomplete")
+
 	// Non-credentialed action refuses credential_ref.
 	_, err = ResolveRubeusCredential(context.Background(), res, "eng-1", "asreproast", "cred-1", map[string]any{
 		"action": "asreproast", "domain": "corp.example", "dc": "dc01.corp.example", "credential_ref": "cred-1",
@@ -316,6 +323,12 @@ func TestSkippedManifestsHaveReasonsAndDefensiveCopies(t *testing.T) {
 	require.Contains(t, byName["hashcat_crack"].Reason, "CPU-only")
 	require.Contains(t, byName["rubeus_action"].Reason, "Rubeus")
 	require.Contains(t, byName["mimikatz_action"].Reason, "Mimikatz")
+	require.Contains(t, ResponderUnavailableReason, "Responder")
+	require.Contains(t, ResponderUnavailableReason, "root")
+	require.Contains(t, ResponderUnavailableReason, "65532")
+	require.Contains(t, CalderaUnavailableReason, "5.0.0")
+	require.Contains(t, MythicUnavailableReason, "v3.4")
+	require.Contains(t, EmpireUnavailableReason, "7.1.0")
 
 	skips[0].Reason = "tampered"
 	require.NotEqual(t, "tampered", SkippedManifests()[0].Reason)

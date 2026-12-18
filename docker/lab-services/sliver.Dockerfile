@@ -44,7 +44,7 @@ LABEL org.opencontainers.image.title="rt-lab-sliver" \
 RUN set -eux; \
     apk add --no-cache ca-certificates=20261020-r0; \
     addgroup -g 65532 rt; \
-    adduser -D -u 65532 -G rt -H -h /work -s /sbin/nologin rt; \
+    adduser -D -u 65532 -G rt -H -h /tmp -s /sbin/nologin rt; \
     mkdir -p /work /usr/share/licenses/rt-lab-sliver; \
     chown -R 65532:65532 /work; \
     chmod 0755 /work; \
@@ -60,7 +60,7 @@ RUN set -eux; \
     rm -rf /work/.sliver
 
 WORKDIR /work
-ENV HOME=/work
+ENV HOME=/tmp
 USER 65532:65532
 ENTRYPOINT ["/usr/local/bin/sliver-server"]
 CMD ["daemon"]

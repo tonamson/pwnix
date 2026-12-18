@@ -5,29 +5,28 @@
 # Included tools and verified licenses:
 #   - Atomic Red Team pinned commit a0e3f9bc69fed2fd711bd1f1aa87a40c33482fe6
 #     (redcanaryco/atomic-red-team, MIT; curated Linux technique subset only)
-#   - Responder v3.2.2.0 commit fb29fe25db9135a9487c961783254b56a20f58ac
-#     (lgandx/Responder, GPL-3.0-only; internal-only, not redistributed)
 #   - Metasploit Framework 6.5.15 (rapid7/metasploit-framework,
 #     BSD-3-Clause; third-party components listed in upstream LICENSE;
 #     internal-only, not redistributed; Gemfile.lock pins runtime gems)
 #
-# Skipped tools (see phase3.SkipReasonForManifest and docs):
+# Skipped tools (see phase3 skip metadata and docs):
 #   - hashcat: no pinned CPU-only hashcat build verified on Alpine 3.22
 #     (hashcat is absent from the pinned repositories and no CPU OpenCL runtime
 #     smoke passed); omitted from this image, manifest and lazy registration.
+#   - Responder v3.2.2.0: upstream Responder.py exits immediately unless run as
+#     root and opens log handlers under its root-owned /opt/responder/logs at
+#     import; it cannot run under the hardened uid 65532 + read-only rootfs
+#     contract, so the source, wrapper and license copy are omitted and the
+#     Responder descriptor fails closed unavailable until a verified path exists.
 FROM alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f AS builder
 
 ARG ATOMIC_COMMIT=a0e3f9bc69fed2fd711bd1f1aa87a40c33482fe6
 ARG ATOMIC_SHA256=05a3da3ea9ba4225d92983ba8066ef74f391bb4e6f3059e578b9b9f539d9bec7
 ARG ATOMIC_LICENSE_SHA256=65af6027045d23175366eab50e460ab3ee7790e591cb84cc32c78ac63a4c90e1
-ARG RESPONDER_VERSION=3.2.2.0
-ARG RESPONDER_COMMIT=fb29fe25db9135a9487c961783254b56a20f58ac
-ARG RESPONDER_SHA256=9c3bd347018652d1ab3f4552d798018586a2d406198808b108b2e7c783904a54
-ARG RESPONDER_LICENSE_SHA256=8ceb4b9ee5adedde47b31e975c1d90c73ad27b6b165a1dcd80c7c545eb65b903
 
 RUN set -eux; \
     apk add --no-cache ca-certificates=20261020-r0 tar=1.35-r3 wget=1.25.0-r1; \
-    mkdir -p /out/atomic-red-team/atomics /out/responder /out/licenses; \
+    mkdir -p /out/atomic-red-team/atomics /out/licenses; \
     wget -qO /tmp/atomic.tar.gz "https://github.com/redcanaryco/atomic-red-team/archive/${ATOMIC_COMMIT}.tar.gz"; \
     echo "${ATOMIC_SHA256}  /tmp/atomic.tar.gz" | sha256sum -c -; \
     mkdir -p /tmp/atomic-extract; \
@@ -37,16 +36,8 @@ RUN set -eux; \
     for t in T1016 T1033 T1049 T1057 T1082 T1083; do \
       cp -a "/tmp/atomic-extract/atomics/${t}" /out/atomic-red-team/atomics/; \
     done; \
-    wget -qO /tmp/responder.tar.gz "https://github.com/lgandx/Responder/archive/${RESPONDER_COMMIT}.tar.gz"; \
-    echo "${RESPONDER_SHA256}  /tmp/responder.tar.gz" | sha256sum -c -; \
-    mkdir -p /tmp/responder-extract; \
-    tar -xzf /tmp/responder.tar.gz -C /tmp/responder-extract --strip-components=1; \
-    echo "${RESPONDER_LICENSE_SHA256}  /tmp/responder-extract/LICENSE" | sha256sum -c -; \
-    cp /tmp/responder-extract/LICENSE /out/licenses/responder-LICENSE.txt; \
-    cp -a /tmp/responder-extract/. /out/responder/; \
-    rm -rf /tmp/atomic.tar.gz /tmp/atomic-extract /tmp/responder.tar.gz /tmp/responder-extract /tmp/responder-extract/.git 2>/dev/null || true; \
-    test -f /out/atomic-red-team/atomics/T1016/T1016.yaml; \
-    test -f /out/responder/Responder.py
+    rm -rf /tmp/atomic.tar.gz /tmp/atomic-extract 2>/dev/null || true; \
+    test -f /out/atomic-red-team/atomics/T1016/T1016.yaml
 
 FROM alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f AS msf-builder
 
@@ -90,23 +81,20 @@ RUN set -eux; \
 FROM alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f AS final
 
 ARG ATOMIC_COMMIT=a0e3f9bc69fed2fd711bd1f1aa87a40c33482fe6
-ARG RESPONDER_VERSION=3.2.2.0
 ARG MSF_VERSION=6.5.15
 
 LABEL org.opencontainers.image.title="rt-lab-tools" \
-      org.opencontainers.image.description="Pinned Phase 3 ephemeral lab tools (Atomic Red Team curated Linux subset, Responder GPL-3.0-only internal-only, Metasploit Framework 6.5.15 internal-only; hashcat omitted until verified)" \
-      org.opencontainers.image.version="atomic-red-team=${ATOMIC_COMMIT},responder=${RESPONDER_VERSION},metasploit=${MSF_VERSION}" \
-      org.opencontainers.image.licenses="MIT,GPL-3.0-only,BSD-3-Clause" \
-      org.rtresearch.license-notes="Atomic Red Team MIT (redcanaryco/atomic-red-team LICENSE); Responder GPL-3.0-only (lgandx/Responder LICENSE) internal-only, not redistributed; Metasploit Framework BSD-3-Clause (rapid7/metasploit-framework LICENSE; third-party components listed in LICENSE) internal-only, not redistributed; no credentials baked; hashcat omitted per verified skip policy" \
-      org.opencontainers.image.source="https://github.com/redcanaryco/atomic-red-team,https://github.com/lgandx/Responder,https://github.com/rapid7/metasploit-framework"
+      org.opencontainers.image.description="Pinned Phase 3 ephemeral lab tools (Atomic Red Team curated Linux subset, Metasploit Framework 6.5.15 internal-only; hashcat and Responder omitted until verified)" \
+      org.opencontainers.image.version="atomic-red-team=${ATOMIC_COMMIT},metasploit=${MSF_VERSION}" \
+      org.opencontainers.image.licenses="MIT,BSD-3-Clause" \
+      org.rtresearch.license-notes="Atomic Red Team MIT (redcanaryco/atomic-red-team LICENSE); Metasploit Framework BSD-3-Clause (rapid7/metasploit-framework LICENSE; third-party components listed in LICENSE) internal-only, not redistributed; no credentials baked; hashcat and Responder omitted per verified skip policy" \
+      org.opencontainers.image.source="https://github.com/redcanaryco/atomic-red-team,https://github.com/rapid7/metasploit-framework"
 
 RUN set -eux; \
     apk add --no-cache \
       ca-certificates=20261020-r0 \
       python3=3.12.16-r0 \
       py3-yaml=6.0.2-r0 \
-      py3-aioquic=1.2.0-r0 \
-      py3-netifaces=0.11.0-r3 \
       bash=5.2.37-r0 \
       net-tools=2.10-r3 \
       iproute2=6.15.0-r0 \
@@ -135,27 +123,23 @@ RUN set -eux; \
     chmod 1777 /tmp
 
 COPY --from=builder /out/atomic-red-team /opt/atomic-red-team
-COPY --from=builder /out/responder /opt/responder
 COPY --from=builder /out/licenses/ /usr/share/licenses/rt-lab-tools/
 COPY --from=msf-builder /opt/metasploit /opt/metasploit
 COPY --from=msf-builder /opt/msf-bundle /opt/msf-bundle
 COPY --from=msf-builder /out/licenses/metasploit-LICENSE.txt /usr/share/licenses/rt-lab-tools/metasploit-LICENSE.txt
 COPY lab-tools/rt-atomic /usr/local/bin/rt-atomic
 COPY lab-tools/rt-atomic.py /opt/rt-lab-tools/rt_atomic.py
-COPY lab-tools/rt-responder /usr/local/bin/rt-responder
 COPY lab-tools/rt-msf /usr/local/bin/rt-msf
 COPY lab-tools/rt-msf.py /opt/rt-lab-tools/rt_msf.py
 
 RUN set -eux; \
-    chmod 0755 /usr/local/bin/rt-atomic /usr/local/bin/rt-responder /usr/local/bin/rt-msf; \
+    chmod 0755 /usr/local/bin/rt-atomic /usr/local/bin/rt-msf; \
     chmod 0644 /opt/rt-lab-tools/rt_atomic.py /opt/rt-lab-tools/rt_msf.py; \
-    chmod -R a+rX /opt/atomic-red-team /opt/responder /opt/rt-lab-tools /usr/share/licenses/rt-lab-tools; \
+    chmod -R a+rX /opt/atomic-red-team /opt/rt-lab-tools /usr/share/licenses/rt-lab-tools; \
     chmod 0644 /opt/metasploit/.bundle/config; \
     python3 -m py_compile /opt/rt-lab-tools/rt_atomic.py /opt/rt-lab-tools/rt_msf.py; \
-    python3 -c 'import yaml, aioquic, netifaces; print("lab-tools-python-ok")'; \
+    python3 -c 'import yaml; print("lab-tools-python-ok")'; \
     rt-atomic --version; \
-    rt-responder --version; \
-    rt-responder --help >/dev/null; \
     rt-msf --version | grep -q "${MSF_VERSION}"; \
     rt-msf --help >/dev/null; \
     rt-atomic --technique-id T1082 --target-profile linux | grep -q '"technique_id":"T1082"'; \

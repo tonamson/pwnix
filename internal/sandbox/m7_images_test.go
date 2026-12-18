@@ -801,9 +801,9 @@ func TestM7LabImageLiveBuild(t *testing.T) {
 			ref: LabToolsImage,
 			labels: map[string]string{
 				"org.opencontainers.image.title":    "rt-lab-tools",
-				"org.opencontainers.image.version":  "atomic-red-team=" + phase3.AtomicPinnedCommit + ",responder=" + phase3.ResponderPinnedVersion + ",metasploit=" + phase3.MetasploitPinnedVersion,
-				"org.opencontainers.image.licenses": "MIT,GPL-3.0-only,BSD-3-Clause",
-				"org.opencontainers.image.source":   "https://github.com/redcanaryco/atomic-red-team,https://github.com/lgandx/Responder,https://github.com/rapid7/metasploit-framework",
+				"org.opencontainers.image.version":  "atomic-red-team=" + phase3.AtomicPinnedCommit + ",metasploit=" + phase3.MetasploitPinnedVersion,
+				"org.opencontainers.image.licenses": "MIT,BSD-3-Clause",
+				"org.opencontainers.image.source":   "https://github.com/redcanaryco/atomic-red-team,https://github.com/rapid7/metasploit-framework",
 			},
 			script: `set -eu
 id -u
@@ -814,18 +814,20 @@ if [ ! -d /work ] || [ "$(stat -c %u /work)" != "65532" ]; then echo bad-work; e
 if ! touch /work/.rt-smoke; then echo work-unwritable; exit 5; fi
 rm -f /work/.rt-smoke
 if ! test -f /usr/share/licenses/rt-lab-tools/atomic-LICENSE.txt; then echo no-atomic-license; exit 4; fi
-if ! test -f /usr/share/licenses/rt-lab-tools/responder-LICENSE.txt; then echo no-responder-license; exit 3; fi
 if ! test -f /usr/share/licenses/rt-lab-tools/metasploit-LICENSE.txt; then echo no-msf-license; exit 3; fi
 if [ -e /usr/local/bin/rt-hashcat ]; then echo skipped-hashcat-present; exit 2; fi
+if command -v rt-responder >/dev/null 2>&1 || [ -e /usr/local/bin/rt-responder ] || [ -e /opt/responder ] || [ -e /usr/share/licenses/rt-lab-tools/responder-LICENSE.txt ]; then echo responder-present; exit 13; fi
+if rt-responder --interface eth0 2>/dev/null; then echo responder-invoked; exit 14; fi
 rt-atomic --version
-rt-responder --version
 rt-msf --version | grep -q '6.5.15'
 rt-msf --help >/dev/null
 rt-atomic --technique-id T1082 --target-profile linux | grep -q '"technique_id":"T1082"'
-if rt-responder --interface eth9 2>/dev/null; then echo accepted-bad-interface; exit 9; fi
 if rt-atomic --technique-id T1059.001 --target-profile linux 2>/dev/null; then echo accepted-bad-technique; exit 10; fi
 if rt-msf --module-id exploit/multi/handler --target 10.0.0.5 2>/dev/null; then echo accepted-bad-module; exit 11; fi
-if rt-responder --interface eth0 --arbitrary 2>/dev/null; then echo accepted-bad-flag; exit 12; fi
+if rt-msf --module-id auxiliary/scanner/http/http_version --target 127.0.0.1 2>/dev/null; then echo accepted-loopback; exit 15; fi
+if rt-msf --module-id auxiliary/scanner/http/http_version --target 169.254.169.254 2>/dev/null; then echo accepted-metadata; exit 16; fi
+if rt-msf --module-id auxiliary/scanner/http/http_version --target ::1 2>/dev/null; then echo accepted-ipv6-loopback; exit 17; fi
+if rt-msf --module-id auxiliary/scanner/http/http_version --target http://10.0.0.5:99999/ 2>/dev/null; then echo accepted-bad-port; exit 18; fi
 `,
 		},
 		{
@@ -845,6 +847,8 @@ if [ ! -d /work ] || [ "$(stat -c %u /work)" != "65532" ]; then echo bad-work; e
 if ! touch /work/.rt-smoke; then echo work-unwritable; exit 5; fi
 rm -f /work/.rt-smoke
 if ! test -f /usr/share/licenses/rt-lab-sliver/sliver-LICENSE.txt; then echo no-license; exit 4; fi
+if [ "$(awk -F: '$1=="rt" {print $6}' /etc/passwd)" != "/tmp" ]; then echo bad-home; exit 9; fi
+if [ "${HOME:-}" != "/tmp" ]; then echo bad-env-home; exit 10; fi
 sliver-server version | grep -q '1.6.0'
 `,
 		},
@@ -889,4 +893,79 @@ rm -f /tmp/ligolo-ng.yaml
 			require.True(t, strings.HasPrefix(output, "65532\n"), "%s must run as uid 65532, got: %s", tc.ref, output)
 		})
 	}
+
+	// Verify the Sliver daemon actually starts under the exact Task 7 hardened
+	// lab container contract: uid 65532, read-only rootfs, DefaultTmpfs /tmp and
+	// /work, named volume mounted at /work/volumes/<name>, no network/caps.
+	t.Run("sliver-daemon-hardened", func(t *testing.T) {
+		runHardenedSliverDaemonSmokeInDind(t, client)
+	})
+}
+
+// runHardenedSliverDaemonSmokeInDind starts `sliver-server daemon` briefly in
+// a real dind container configured like Task 7 lab containers (not a version
+// short-circuit) and asserts the daemon stays alive without panicking.
+func runHardenedSliverDaemonSmokeInDind(t *testing.T, client *dind.Client) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+
+	// Match labrunner.DefaultTmpfs() and labrunner.SandboxUser exactly (Task 7
+	// lab container contract). Importing labrunner here would create a test
+	// package import cycle because labrunner imports sandbox. /tmp must be
+	// large enough for Sliver's first-run asset extraction (~577MB).
+	tmpfs := map[string]string{
+		"/tmp":  "rw,noexec,nosuid,nodev,size=768m",
+		"/work": "rw,noexec,nosuid,nodev,size=256m",
+	}
+	pids := int64(256)
+	spec := dind.ContainerSpec{
+		Image:          LabSliverImage,
+		Entrypoint:     []string{"/usr/local/bin/sliver-server"},
+		Cmd:            []string{"daemon"},
+		User:           "65532:65532",
+		WorkingDir:     "/work",
+		ReadOnlyRootfs: true,
+		Tmpfs:          tmpfs,
+		Mounts:         []dind.Mount{{Type: "volume", Target: "/work/volumes/smoke-work"}},
+		Memory:         1024 * 1024 * 1024,
+		PidsLimit:      &pids,
+		CapDrop:        []string{"ALL"},
+		SecurityOpt:    []string{"no-new-privileges"},
+		NetworkMode:    "none",
+		AutoRemove:     false,
+	}
+	name := fmt.Sprintf("rt-sliver-daemon-smoke-%d", time.Now().UnixNano())
+	id, err := client.ContainerCreate(ctx, name, spec)
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cleanupCancel()
+		_ = client.ContainerKill(cleanupCtx, id)
+		_ = client.ContainerRemoveWithVolumes(cleanupCtx, id, true, true)
+	})
+	require.NoError(t, client.ContainerStart(ctx, id))
+
+	// Sliver logs to files under its root app dir, not stdout, so verify the
+	// daemon stays alive beyond first-run asset extraction (~10s) and never
+	// panics/exits.
+	var logs string
+	deadline := time.Now().Add(20 * time.Second)
+	for time.Now().Before(deadline) {
+		running, runErr := client.ContainerRunning(ctx, id)
+		require.NoError(t, runErr)
+		stdout, stderr, logErr := client.ContainerLogs(ctx, id)
+		require.NoError(t, logErr)
+		logs = string(stdout) + string(stderr)
+		require.NotContains(t, logs, "panic:", "sliver daemon panicked: %s", logs)
+		require.NotContains(t, logs, "Cannot write to sliver root dir")
+		if !running {
+			t.Fatalf("sliver daemon exited before ready under hardened config: %s", logs)
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+	running, err := client.ContainerRunning(ctx, id)
+	require.NoError(t, err)
+	require.True(t, running, "sliver daemon must remain running under hardened config: %s", logs)
+	require.NoError(t, client.ContainerKill(ctx, id))
 }

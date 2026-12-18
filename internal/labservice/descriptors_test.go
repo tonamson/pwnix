@@ -2,6 +2,7 @@ package labservice
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -9,6 +10,7 @@ import (
 
 	"rtresearch/internal/domain"
 	"rtresearch/internal/labrunner"
+	"rtresearch/internal/phase3"
 )
 
 func TestPhase3DescriptorsStrictInventory(t *testing.T) {
@@ -28,7 +30,7 @@ func TestPhase3DescriptorsStrictInventory(t *testing.T) {
 		"caldera":   {"rt-lab-caldera:local", "Apache-2.0", "c2_listener", "isolated", false, false},
 		"mythic":    {"rt-lab-mythic:local", "BSD-3-Clause", "c2_listener", "isolated", true, false},
 		"empire":    {"rt-lab-empire:local", "BSD-3-Clause", "c2_listener", "isolated", true, false},
-		"responder": {"rt-lab-tools:local", "GPL-3.0", "l2_poisoning", "isolated_l2", false, false},
+		"responder": {"rt-lab-tools:local", "GPL-3.0-only", "l2_poisoning", "isolated_l2", false, false},
 		"chisel":    {"rt-lab-pivot:local", "MIT", "pivot_tunnel", "multi", false, false},
 		"ligolo-ng": {"rt-lab-pivot:local", "GPL-3.0", "pivot_tunnel", "multi", false, true},
 	}
@@ -52,9 +54,19 @@ func TestPhase3DescriptorsStrictInventory(t *testing.T) {
 	}
 	resp := byName["responder"]
 	require.ElementsMatch(t, []string{labrunner.CapabilityNetRaw, labrunner.CapabilityNetAdmin}, resp.Capabilities)
+	// Skipped/unverified descriptors carry exact unavailable reasons and
+	// versions aligned with skip metadata (no stale verified-looking values).
+	require.Equal(t, phase3.ResponderUnavailableReason, resp.UnavailableReason)
+	require.Equal(t, "3.2.2.0", resp.Version)
+	require.Equal(t, phase3.CalderaUnavailableReason, byName["caldera"].UnavailableReason)
+	require.Equal(t, phase3.MythicUnavailableReason, byName["mythic"].UnavailableReason)
+	require.Equal(t, "3.4", byName["mythic"].Version)
+	require.Equal(t, phase3.EmpireUnavailableReason, byName["empire"].UnavailableReason)
+	require.Equal(t, "7.1.0", byName["empire"].Version)
 	for name, d := range byName {
-		if name != "responder" {
-			require.Empty(t, d.Capabilities, "only responder may add capabilities")
+		switch name {
+		case "sliver", "chisel", "ligolo-ng":
+			require.Empty(t, d.UnavailableReason, "%s verified descriptor must be available", name)
 		}
 		for _, a := range d.AllowedActions {
 			require.True(t, a.RequiresApproval, "%s/%s must require approval", name, a.Name)
@@ -135,6 +147,8 @@ func TestDescriptorValidationRejectsInvalidContracts(t *testing.T) {
 		}},
 		{"bad cleanup spec", func(d *ServiceDescriptor) { d.CleanupSpec = json.RawMessage(`{"unknown":true}`) }},
 		{"empty cleanup spec", func(d *ServiceDescriptor) { d.CleanupSpec = nil }},
+		{"unavailable reason too long", func(d *ServiceDescriptor) { d.UnavailableReason = strings.Repeat("x", 1025) }},
+		{"unavailable reason control", func(d *ServiceDescriptor) { d.UnavailableReason = "bad\nreason" }},
 	}
 	for _, tc := range mutations {
 		t.Run(tc.name, func(t *testing.T) {

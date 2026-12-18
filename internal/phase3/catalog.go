@@ -613,6 +613,21 @@ func ValidateAtomicTargetProfile(profile string) (string, error) {
 // HashcatUnavailableReason records why hashcat_crack/rt-hashcat is omitted.
 const HashcatUnavailableReason = "hashcat_crack omitted: no pinned CPU-only hashcat build verified on the pinned Alpine 3.22 image (hashcat is absent from Alpine 3.22 repositories and no verified OpenCL CPU runtime/build smoke passed); no manifest, image wrapper or lazy image registration until verified"
 
+// ResponderUnavailableReason records why Responder is omitted from Phase 3
+// images/descriptors. Upstream Responder.py refuses to run as non-root and
+// opens log handlers under its root-owned install tree at import, which is
+// incompatible with hardened lab containers (uid 65532, read-only rootfs, no
+// added capabilities).
+const ResponderUnavailableReason = "responder omitted: upstream Responder.py exits unless run as root and opens log handlers under root-owned /opt/responder/logs at import; hardened lab containers run as uid 65532 with read-only rootfs and no added capabilities, so no wrapper, payload, license copy, manifest or image registration is provided until a verified non-root-compatible path exists"
+
+// Unavailable image reasons shared by sandbox image skip metadata and
+// labservice descriptors so skipped services fail closed with matching text.
+const (
+	CalderaUnavailableReason = "rt-lab-caldera:local skipped: the pinned Apache Caldera 5.0.0 archive excludes required git submodules (plugins/stockpile, sandcat assets) and its unpinned pip dependency/submodule closure was not verified for a hardened single image in the M7 baseline; descriptor remains optional/unavailable and fails closed"
+	MythicUnavailableReason  = "rt-lab-mythic:local skipped: Mythic v3.4 requires a multi-container Postgres/RabbitMQ/Hasura stack and full installer flow; no single digest-pinned hardened image could be verified in the M7 baseline; optional descriptor remains unavailable and fails closed"
+	EmpireUnavailableReason  = "rt-lab-empire:local skipped: BC-SECURITY/Empire 7.1.0 build requires an unpinned multi-GB PowerShell/Mono/JDK/runtime installer closure that could not be verified reproducibly in the M7 baseline; optional descriptor remains unavailable and fails closed"
+)
+
 // HashcatMode maps a curated mode ID to a hashcat numeric mode.
 type HashcatMode struct {
 	ID   string
@@ -880,7 +895,10 @@ func ResolveRubeusCredential(ctx context.Context, resolver RubeusCredentialResol
 			// material.
 			return RubeusCredential{}, ErrCredentialResolverUnavailable
 		}
-		if strings.TrimSpace(mat.User) == "" || strings.TrimSpace(mat.Password) == "" && strings.TrimSpace(mat.NTHash) == "" {
+		// BuildRubeusArgv always emits the {{RT_CRED_PASSWORD}} placeholder for
+		// credentialed actions, so Nthash-only (empty password) material is
+		// rejected rather than silently producing an unusable command.
+		if strings.TrimSpace(mat.User) == "" || strings.TrimSpace(mat.Password) == "" {
 			return RubeusCredential{}, fmt.Errorf("%w: resolved credential material is incomplete", ErrCredentialResolverUnavailable)
 		}
 		if strings.ContainsAny(mat.User, "\r\n\x00") || strings.ContainsAny(mat.Password, "\r\n\x00") ||

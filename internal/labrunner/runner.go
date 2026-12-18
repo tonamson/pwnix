@@ -404,10 +404,13 @@ func ValidateNetworkAttachment(a NetworkAttachment) error {
 	return nil
 }
 
-// DefaultTmpfs returns the hardened tmpfs mounts for lab containers.
+// DefaultTmpfs returns the hardened tmpfs mounts for lab containers. /tmp is
+// sized for Sliver's first-run Go/Zig asset extraction (~577MB) under the
+// hardened container contract while keeping noexec/nosuid/nodev; memory limits
+// still bound actual usage.
 func DefaultTmpfs() []TmpfsMount {
 	return []TmpfsMount{
-		{Path: "/tmp", Options: "rw,noexec,nosuid,nodev,size=64m"},
+		{Path: "/tmp", Options: "rw,noexec,nosuid,nodev,size=768m"},
 		{Path: "/work", Options: "rw,noexec,nosuid,nodev,size=256m"},
 	}
 }

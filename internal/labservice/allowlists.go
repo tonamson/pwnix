@@ -49,6 +49,7 @@ var AllowedNetworkProfiles = map[string]bool{
 // descriptors in the M7 baseline.
 var AllowedLicenses = map[string]bool{
 	"GPL-3.0":      true,
+	"GPL-3.0-only": true,
 	"Apache-2.0":   true,
 	"BSD-3-Clause": true,
 	"MIT":          true,

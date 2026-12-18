@@ -8,6 +8,7 @@ import (
 
 	"rtresearch/internal/phase3"
 	"rtresearch/internal/sandbox"
+	"rtresearch/internal/toolcatalog"
 )
 
 // TestDescriptorImageAvailabilitySyncWithLabToolsRegistry ensures every image
@@ -49,13 +50,39 @@ func TestDescriptorImageAvailabilitySyncWithLabToolsRegistry(t *testing.T) {
 	sliver, ok := LookupDescriptor("sliver")
 	require.True(t, ok)
 	require.Equal(t, phase3.SliverPinnedVersion, sliver.Version)
-	responder, ok := LookupDescriptor("responder")
-	require.True(t, ok)
-	require.Equal(t, phase3.ResponderPinnedVersion, responder.Version)
+	require.Empty(t, sliver.UnavailableReason)
 	chisel, ok := LookupDescriptor("chisel")
 	require.True(t, ok)
 	require.Equal(t, phase3.PivotChiselVersion, chisel.Version)
 	ligolo, ok := LookupDescriptor("ligolo-ng")
 	require.True(t, ok)
 	require.Equal(t, phase3.PivotLigoloVersion, ligolo.Version)
+
+	// Skipped descriptors fail closed with metadata aligned to phase3 skip
+	// reasons; Responder is omitted from the tools image/wrapper and marked
+	// unavailable with its verified license.
+	responder, ok := LookupDescriptor("responder")
+	require.True(t, ok)
+	require.Equal(t, phase3.ResponderPinnedVersion, responder.Version)
+	require.Equal(t, "GPL-3.0-only", responder.License)
+	require.Equal(t, phase3.ResponderUnavailableReason, responder.UnavailableReason)
+	require.Contains(t, responder.UnavailableReason, "root")
+	for name, want := range map[string]string{
+		"caldera": phase3.CalderaUnavailableReason,
+		"mythic":  phase3.MythicUnavailableReason,
+		"empire":  phase3.EmpireUnavailableReason,
+	} {
+		d, ok := LookupDescriptor(name)
+		require.True(t, ok, name)
+		require.Equal(t, want, d.UnavailableReason, name)
+		skip, skipped := sandbox.LabImageSkipFor(d.Image)
+		require.True(t, skipped, name)
+		require.Equal(t, skip.Reason, d.UnavailableReason, name)
+	}
+	// Responder wrapper/payload are absent from the verified tools image spec.
+	toolsSpec, ok := sandbox.LookupToolImage(phase3.ImageLabTools)
+	require.True(t, ok)
+	require.NotContains(t, toolsSpec.BuildFiles, "lab-tools/rt-responder")
+	_, manifestPresent := toolcatalog.Get("responder_action")
+	require.False(t, manifestPresent, "Responder must not be registered as a manifest")
 }

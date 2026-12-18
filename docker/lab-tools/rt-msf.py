@@ -7,6 +7,7 @@ listener options) and runs msfconsole with that script, returning a bounded
 JSON summary for the Go parser.
 """
 import json
+import ipaddress
 import os
 import re
 import subprocess
@@ -90,23 +91,52 @@ def base_env():
     return env
 
 
+def validate_allowed_addr(addr):
+    if getattr(addr, "ipv4_mapped", None) is not None:
+        addr = addr.ipv4_mapped
+    if (
+        addr.is_loopback
+        or addr.is_link_local
+        or addr.is_multicast
+        or addr.is_unspecified
+    ):
+        fail("target address is not allowed")
+    if isinstance(addr, ipaddress.IPv4Address):
+        if addr == ipaddress.IPv4Address("169.254.169.254"):
+            fail("metadata address is not allowed")
+    elif addr == ipaddress.IPv6Address("fd00:ec2::254"):
+        fail("metadata address is not allowed")
+
+
 def validate_host(host):
     if not host or len(host) > 253 or host.endswith("."):
         fail("invalid target host")
     if any(ch in host for ch in FORBIDDEN_TARGET_CHARS):
         fail("target contains unsupported characters")
+    if "%" in host:
+        fail("target host is invalid")
     if ":" in host or host.startswith("["):
         if host.startswith("[") and host.endswith("]"):
             host = host[1:-1]
         if ":" not in host:
             fail("invalid target host")
-        if not re.match(r"^[0-9A-Fa-f:.]+$", host) or "::" not in host and host.count(":") != 7:
+        try:
+            addr = ipaddress.ip_address(host)
+        except ValueError:
             fail("invalid IPv6 target")
+        if not isinstance(addr, ipaddress.IPv6Address):
+            fail("invalid IPv6 target")
+        validate_allowed_addr(addr)
         return host
     if re.match(r"^[0-9.]+$", host):
         parts = host.split(".")
-        if len(parts) != 4 or any(not p.isdigit() or int(p) > 255 for p in parts):
+        if len(parts) != 4 or any(
+            not p.isdigit() or (len(p) > 1 and p.startswith("0")) or int(p) > 255
+            for p in parts
+        ):
             fail("invalid IPv4 target")
+        addr = ipaddress.ip_address(host)
+        validate_allowed_addr(addr)
         return host
     labels = host.split(".")
     for label in labels:
@@ -177,11 +207,22 @@ def parse_args(argv):
     url_rport = None
     url_ssl = None
     if "://" in target:
-        parsed = urllib.parse.urlparse(target)
-        if parsed.scheme not in ("http", "https") or not parsed.hostname or parsed.username or parsed.password:
+        try:
+            parsed = urllib.parse.urlparse(target)
+            if (
+                parsed.scheme not in ("http", "https")
+                or not parsed.hostname
+                or parsed.username is not None
+                or parsed.password is not None
+            ):
+                fail("target URL is invalid")
+            if parsed.fragment:
+                fail("target URL must not contain a fragment")
+            port = parsed.port
+        except ValueError:
             fail("target URL is invalid")
         host = validate_host(parsed.hostname)
-        url_rport = parsed.port or (443 if parsed.scheme == "https" else 80)
+        url_rport = port or (443 if parsed.scheme == "https" else 80)
         url_ssl = "true" if parsed.scheme == "https" else "false"
     else:
         if any(ch in target for ch in "/?#@"):

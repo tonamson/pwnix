@@ -15,6 +15,7 @@ import (
 
 	"rtresearch/internal/domain"
 	"rtresearch/internal/labrunner"
+	"rtresearch/internal/phase3"
 	"rtresearch/internal/store"
 )
 
@@ -351,6 +352,24 @@ func enableAllLab(t *testing.T, st *store.Store, now time.Time) {
 	setEngPolicy(t, st, "eng-2", true, profiles, now)
 }
 
+// addTestL2Descriptor temporarily injects a synthetic available L2/capability
+// descriptor so Task 7 lifecycle/capability gates remain covered after
+// Responder became fail-closed unavailable.
+func addTestL2Descriptor(t *testing.T) string {
+	t.Helper()
+	base, ok := LookupDescriptor("responder")
+	require.True(t, ok)
+	d := cloneDescriptor(base)
+	d.Name = "test-l2"
+	d.Title = "Synthetic L2 Capability Test Service"
+	d.UnavailableReason = ""
+	require.NoError(t, ValidateDescriptor(d))
+	orig := phase3Descriptors
+	phase3Descriptors = append(append([]ServiceDescriptor(nil), orig...), d)
+	t.Cleanup(func() { phase3Descriptors = orig })
+	return d.Name
+}
+
 func eventsByKind(t *testing.T, st *store.Store, kind string) []domain.Event {
 	t.Helper()
 	events, err := st.ListEvents(context.Background(), nil, 0, 1000)
@@ -366,6 +385,7 @@ func eventsByKind(t *testing.T, st *store.Store, kind string) []domain.Event {
 
 func TestStartServiceDefaultDenyAndGates(t *testing.T) {
 	ctx := context.Background()
+	testL2 := addTestL2Descriptor(t)
 	m, st, fr, clk := newTestManager(t)
 	input := StartInput{EngagementID: "eng-1", RunID: "run-1", NodeID: "node-1", ServiceName: "sliver", ApprovalID: "appr-1", ActorID: "op-1"}
 
@@ -416,7 +436,7 @@ func TestStartServiceDefaultDenyAndGates(t *testing.T) {
 	setLabSettings(t, st, []string{"lab-isolated"}, []string{}, clk.t)
 	_, err = m.StartService(ctx, input)
 	assertDeniedNoResources(err, "not enabled by global lab settings")
-	setLabSettings(t, st, []string{"lab-isolated"}, []string{"sliver", "responder", "ligolo-ng"}, clk.t)
+	setLabSettings(t, st, []string{"lab-isolated"}, []string{"sliver", testL2, "ligolo-ng"}, clk.t)
 
 	// Runner unavailable and image unavailable.
 	fr.available = false
@@ -442,10 +462,10 @@ func TestStartServiceDefaultDenyAndGates(t *testing.T) {
 		require.False(t, strings.HasPrefix(call, "network_ensure:"), "ligolo must not ensure networks: %s", call)
 	}
 
-	// Capability support is required for Responder.
+	// Capability support is required for capability-bearing services.
 	fr.supportsCaps = false
 	_, err = m.StartService(ctx, StartInput{
-		EngagementID: "eng-1", ServiceName: "responder", ApprovalID: "appr-resp",
+		EngagementID: "eng-1", ServiceName: testL2, ApprovalID: "appr-resp",
 	})
 	assertDeniedNoResources(err, "capabilities")
 	fr.supportsCaps = true
@@ -459,8 +479,35 @@ func TestStartServiceDefaultDenyAndGates(t *testing.T) {
 	require.Empty(t, rows)
 }
 
+func TestSkippedDescriptorsFailClosedUnavailable(t *testing.T) {
+	ctx := context.Background()
+	m, st, fr, clk := newTestManager(t)
+	enableAllLab(t, st, clk.t)
+	for name, wantReason := range map[string]string{
+		"responder": phase3.ResponderUnavailableReason,
+		"caldera":   phase3.CalderaUnavailableReason,
+		"mythic":    phase3.MythicUnavailableReason,
+		"empire":    phase3.EmpireUnavailableReason,
+	} {
+		_, err := m.StartService(ctx, StartInput{
+			EngagementID: "eng-1", RunID: "run-1", ServiceName: name, ApprovalID: "appr-skip",
+		})
+		require.Error(t, err, name)
+		require.True(t, IsServiceUnavailable(err), name)
+		require.Contains(t, err.Error(), wantReason, name)
+		require.Empty(t, fr.calls, "skipped descriptor %s must fail before any runner side effect", name)
+		require.Empty(t, fr.containers, name)
+		require.Empty(t, fr.networks, name)
+		require.Empty(t, fr.volumes, name)
+		rows, listErr := st.ListLabServicesByEngagement(ctx, "eng-1")
+		require.NoError(t, listErr)
+		require.Empty(t, rows, name)
+	}
+}
+
 func TestStartServiceLifecycleHardenedAndStop(t *testing.T) {
 	ctx := context.Background()
+	testL2 := addTestL2Descriptor(t)
 	m, st, fr, clk := newTestManager(t)
 	enableAllLab(t, st, clk.t)
 
@@ -482,7 +529,7 @@ func TestStartServiceLifecycleHardenedAndStop(t *testing.T) {
 	// Limits/cleanup spec persisted and validated.
 	var limits map[string]any
 	require.NoError(t, json.Unmarshal(row.LimitsJSON, &limits))
-	require.Equal(t, float64(512*1024*1024), limits["memory_bytes"])
+	require.Equal(t, float64(1024*1024*1024), limits["memory_bytes"])
 	require.Equal(t, 0.5, limits["nano_cpus"])
 	require.Equal(t, float64(256), limits["pids_limit"])
 	require.Equal(t, float64(1800), limits["ttl_seconds"])
@@ -516,7 +563,7 @@ func TestStartServiceLifecycleHardenedAndStop(t *testing.T) {
 	require.Len(t, spec.Tmpfs, 2)
 	require.Equal(t, "/tmp", spec.Tmpfs[0].Path)
 	require.Equal(t, "/work", spec.Tmpfs[1].Path)
-	require.Equal(t, int64(512*1024*1024), spec.Limits.MemoryBytes)
+	require.Equal(t, int64(1024*1024*1024), spec.Limits.MemoryBytes)
 	require.Equal(t, 0.5, spec.Limits.NanoCPUs)
 	require.Equal(t, 256, spec.Limits.PidsLimit)
 	require.Equal(t, "sliver", spec.Labels["rt.m7.service"])
@@ -584,7 +631,7 @@ func TestStartServiceLifecycleHardenedAndStop(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, byRun, 1)
 
-	// Multi-network chisel and capability/L2 responder lifecycle.
+	// Multi-network chisel and capability/L2 test descriptor lifecycle.
 	chisel, err := m.StartService(ctx, StartInput{
 		EngagementID: "eng-1", RunID: "run-1", ServiceName: "chisel", ApprovalID: "appr-chisel",
 	})
@@ -606,7 +653,7 @@ func TestStartServiceLifecycleHardenedAndStop(t *testing.T) {
 	require.Empty(t, fr.containers)
 
 	resp, err := m.StartService(ctx, StartInput{
-		EngagementID: "eng-1", RunID: "run-1", ServiceName: "responder", ApprovalID: "appr-resp",
+		EngagementID: "eng-1", RunID: "run-1", ServiceName: testL2, ApprovalID: "appr-resp",
 	})
 	require.NoError(t, err)
 	respSpec := fr.containers[resp.ContainerID].Spec
@@ -763,12 +810,12 @@ func TestMaxInstancesCleanupExpiredAndCleanupForRun(t *testing.T) {
 	m.MaxServicesPerEngagement = 1
 	s1, err := m.StartService(ctx, StartInput{EngagementID: "eng-1", RunID: "run-1", ServiceName: "sliver", ApprovalID: "a1"})
 	require.NoError(t, err)
-	_, err = m.StartService(ctx, StartInput{EngagementID: "eng-1", RunID: "run-1", ServiceName: "caldera", ApprovalID: "a2"})
+	_, err = m.StartService(ctx, StartInput{EngagementID: "eng-1", RunID: "run-1", ServiceName: "chisel", ApprovalID: "a2"})
 	require.Error(t, err)
 	require.True(t, IsServiceUnavailable(err))
 	require.Contains(t, err.Error(), "max lab services")
 	// Other engagement is independent.
-	_, err = m.StartService(ctx, StartInput{EngagementID: "eng-2", RunID: "run-2", ServiceName: "caldera", ApprovalID: "a3"})
+	_, err = m.StartService(ctx, StartInput{EngagementID: "eng-2", RunID: "run-2", ServiceName: "chisel", ApprovalID: "a3"})
 	require.NoError(t, err)
 	require.NoError(t, m.CleanupForRun(ctx, "run-2"))
 	require.NoError(t, m.StopService(ctx, "eng-1", s1.ID, "clear"))
@@ -800,14 +847,14 @@ func TestMaxInstancesCleanupExpiredAndCleanupForRun(t *testing.T) {
 	ttlMgr := &Manager{Store: st, Runner: fr, Now: clk.Now}
 	longSvc, err := ttlMgr.StartService(ctx, StartInput{EngagementID: "eng-1", RunID: "run-ttl", ServiceName: "sliver", ApprovalID: "a8"})
 	require.NoError(t, err)
-	shortSvc, err := ttlMgr.StartService(ctx, StartInput{EngagementID: "eng-1", RunID: "run-ttl", ServiceName: "responder", ApprovalID: "a9"})
+	shortSvc, err := ttlMgr.StartService(ctx, StartInput{EngagementID: "eng-1", RunID: "run-ttl", ServiceName: "chisel", ApprovalID: "a9"})
 	require.NoError(t, err)
 	// Nothing expires before TTL.
 	require.NoError(t, ttlMgr.CleanupExpired(ctx, clk.t.Add(15*time.Minute-1*time.Second)))
 	shortRow, err := st.GetLabService(ctx, shortSvc.ID)
 	require.NoError(t, err)
 	require.Equal(t, domain.LabServiceStatusRunning, shortRow.Status)
-	// Responder expires at +15m; sliver at +30m.
+	// Chisel expires at +15m; sliver at +30m.
 	require.NoError(t, ttlMgr.CleanupExpired(ctx, clk.t.Add(15*time.Minute)))
 	shortRow, err = st.GetLabService(ctx, shortSvc.ID)
 	require.NoError(t, err)

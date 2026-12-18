@@ -58,7 +58,7 @@ func TestLabToolsImageSyncAndPins(t *testing.T) {
 	require.Equal(t, "sha256:"+hex.EncodeToString(sum[:]), spec.Checksum)
 	require.Regexp(t, regexp.MustCompile(`^sha256:[0-9a-f]{64}$`), spec.Checksum)
 
-	expectedBuildFiles := []string{"lab-tools/rt-atomic", "lab-tools/rt-atomic.py", "lab-tools/rt-responder", "lab-tools/rt-msf", "lab-tools/rt-msf.py"}
+	expectedBuildFiles := []string{"lab-tools/rt-atomic", "lab-tools/rt-atomic.py", "lab-tools/rt-msf", "lab-tools/rt-msf.py"}
 	require.ElementsMatch(t, expectedBuildFiles, mapKeys(spec.BuildFiles))
 	for _, name := range expectedBuildFiles {
 		require.Equal(t, string(m7RepoFile(t, "docker/"+name)), string(spec.BuildFiles[name]), "embedded %s must match repo", name)
@@ -68,27 +68,20 @@ func TestLabToolsImageSyncAndPins(t *testing.T) {
 		"ARG ATOMIC_COMMIT=" + phase3.AtomicPinnedCommit,
 		"ARG ATOMIC_SHA256=" + phase3.AtomicPinnedTarballSHA256,
 		"ARG ATOMIC_LICENSE_SHA256=" + phase3.AtomicLicenseSHA256,
-		"ARG RESPONDER_VERSION=" + phase3.ResponderPinnedVersion,
-		"ARG RESPONDER_COMMIT=" + phase3.ResponderPinnedCommit,
-		"ARG RESPONDER_SHA256=" + phase3.ResponderPinnedTarballSHA256,
-		"ARG RESPONDER_LICENSE_SHA256=" + phase3.ResponderLicenseSHA256,
 		"ARG MSF_VERSION=" + phase3.MetasploitPinnedVersion,
 		"ARG MSF_SHA256=" + phase3.MetasploitPinnedTarballSHA256,
 		"ARG MSF_LICENSE_SHA256=" + phase3.MetasploitLicenseSHA256,
 		"redcanaryco/atomic-red-team/archive/${ATOMIC_COMMIT}.tar.gz",
-		"lgandx/Responder/archive/${RESPONDER_COMMIT}.tar.gz",
 		"rapid7/metasploit-framework/archive/refs/tags/${MSF_VERSION}.tar.gz",
 		`org.opencontainers.image.title="rt-lab-tools"`,
-		`org.opencontainers.image.version="atomic-red-team=${ATOMIC_COMMIT},responder=${RESPONDER_VERSION},metasploit=${MSF_VERSION}"`,
-		`org.opencontainers.image.licenses="MIT,GPL-3.0-only,BSD-3-Clause"`,
+		`org.opencontainers.image.version="atomic-red-team=${ATOMIC_COMMIT},metasploit=${MSF_VERSION}"`,
+		`org.opencontainers.image.licenses="MIT,BSD-3-Clause"`,
 		"internal-only, not redistributed",
-		`org.opencontainers.image.source="https://github.com/redcanaryco/atomic-red-team,https://github.com/lgandx/Responder,https://github.com/rapid7/metasploit-framework"`,
-		"GPL-3.0-only",
+		`org.opencontainers.image.source="https://github.com/redcanaryco/atomic-red-team,https://github.com/rapid7/metasploit-framework"`,
 		"adduser -D -u 65532",
 		"WORKDIR /work",
 		"USER 65532:65532",
 		"/usr/local/bin/rt-atomic",
-		"/usr/local/bin/rt-responder",
 		"/usr/local/bin/rt-msf",
 		"/opt/rt-lab-tools/rt_atomic.py",
 		"/opt/rt-lab-tools/rt_msf.py",
@@ -104,6 +97,18 @@ func TestLabToolsImageSyncAndPins(t *testing.T) {
 		require.NotContains(t, strings.ToLower(instructions), forbidden,
 			"unverified artifact %q must be omitted from rt-lab-tools:local", forbidden)
 	}
+	// Responder is omitted: no wrapper, payload, license copy, args or
+	// registry metadata pointing at an unavailable runtime.
+	for _, forbidden := range []string{
+		"lab-tools/rt-responder", "/usr/local/bin/rt-responder", "rt-responder",
+		"/out/responder", "COPY --from=builder /out/responder",
+		"RESPONDER_", "lgandx/Responder", "responder-LICENSE.txt",
+		"GPL-3.0-only", "py3-aioquic", "py3-netifaces",
+	} {
+		require.NotContains(t, instructions, forbidden,
+			"omitted Responder artifact %q must not be present in rt-lab-tools:local", forbidden)
+	}
+	require.NotContains(t, spec.BuildFiles, "lab-tools/rt-responder")
 	labAssertNoPlaceholdersOrSecrets(t, labToolsDockerfile, instructions)
 
 	atomicWrapper := string(spec.BuildFiles["lab-tools/rt-atomic"])
@@ -118,18 +123,16 @@ func TestLabToolsImageSyncAndPins(t *testing.T) {
 		require.True(t, ok)
 		require.Contains(t, helper, info.GUID)
 	}
-	responderWrapper := string(spec.BuildFiles["lab-tools/rt-responder"])
-	require.True(t, strings.HasPrefix(responderWrapper, "#!/bin/sh\n"))
-	require.Contains(t, responderWrapper, "exec python3 /opt/responder/Responder.py -I")
-	require.Contains(t, responderWrapper, phase3.ResponderPinnedVersion)
-	require.NotContains(t, strings.ToLower(responderWrapper), "secret")
-	require.NotContains(t, strings.ToLower(responderWrapper), "password")
 	msfWrapper := string(spec.BuildFiles["lab-tools/rt-msf"])
 	require.True(t, strings.HasPrefix(msfWrapper, "#!/bin/sh\n"))
 	require.Contains(t, msfWrapper, "exec python3 /opt/rt-lab-tools/rt_msf.py")
 	msfHelper := string(spec.BuildFiles["lab-tools/rt-msf.py"])
 	require.Contains(t, msfHelper, phase3.MetasploitPinnedVersion)
 	require.Contains(t, msfHelper, "ALLOWLIST")
+	require.Contains(t, msfHelper, "import ipaddress")
+	require.Contains(t, msfHelper, "target address is not allowed")
+	require.Contains(t, msfHelper, "metadata address is not allowed")
+	require.Contains(t, msfHelper, "except ValueError")
 	for _, mod := range phase3.MSFModuleIDs() {
 		require.Contains(t, msfHelper, mod)
 	}
@@ -168,7 +171,8 @@ func TestLabSliverImageSyncAndPins(t *testing.T) {
 		`org.opencontainers.image.version="sliver=${SLIVER_VERSION}"`,
 		`org.opencontainers.image.licenses="GPL-3.0"`,
 		"internal-only, not redistributed",
-		"adduser -D -u 65532",
+		"adduser -D -u 65532 -G rt -H -h /tmp",
+		"ENV HOME=/tmp",
 		"WORKDIR /work",
 		"USER 65532:65532",
 		`ENTRYPOINT ["/usr/local/bin/sliver-server"]`,
@@ -176,6 +180,7 @@ func TestLabSliverImageSyncAndPins(t *testing.T) {
 	} {
 		require.Contains(t, instructions, want)
 	}
+	require.NotContains(t, instructions, "ENV HOME=/work")
 	labAssertNoPlaceholdersOrSecrets(t, labSliverDockerfile, instructions)
 }
 
@@ -327,6 +332,9 @@ func TestLabToolCapabilitiesAndSkips(t *testing.T) {
 	licenses := LabToolLicenses()
 	require.Equal(t, "MIT", licenses["atomic-red-team"])
 	require.Equal(t, "GPL-3.0-only", licenses["responder"])
+	require.Contains(t, phase3.ResponderUnavailableReason, "Responder")
+	require.Contains(t, phase3.ResponderUnavailableReason, "root")
+	require.Contains(t, phase3.ResponderUnavailableReason, "65532")
 	require.Equal(t, "GPL-3.0", licenses["sliver"])
 	require.Equal(t, "MIT", licenses["chisel"])
 	require.Equal(t, "GPL-3.0", licenses["ligolo-ng"])

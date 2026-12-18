@@ -373,6 +373,9 @@ func (m *Manager) StartService(ctx context.Context, input StartInput) (*domain.L
 	if !descriptor.LabOnly || descriptor.ProductionAllowable {
 		return nil, ErrServiceUnavailable{Reason: fmt.Sprintf("service %q is not lab-only", descriptor.Name)}
 	}
+	if reason := strings.TrimSpace(descriptor.UnavailableReason); reason != "" {
+		return nil, ErrServiceUnavailable{Reason: safeText(reason, 1024)}
+	}
 	settings, err := m.Store.GetLabSettings(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("load lab settings: %w", err)

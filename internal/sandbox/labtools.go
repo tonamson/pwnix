@@ -42,20 +42,22 @@ var labImageCapabilitySkips = []ToolCapabilitySkip{
 	{
 		ImageRef: phase3.ImageCaldera,
 		Tool:     "caldera",
-		Reason:   "rt-lab-caldera:local skipped: the pinned Apache Caldera 5.0.0 archive excludes required git submodules (plugins/stockpile, sandcat assets) and its unpinned pip dependency/submodule closure was not verified for a hardened single image in the M7 baseline; descriptor remains optional/unavailable and fails closed",
+		Reason:   phase3.CalderaUnavailableReason,
 	},
 	{
 		ImageRef: phase3.ImageMythic,
 		Tool:     "mythic",
-		Reason:   "rt-lab-mythic:local skipped: Mythic v3.4 requires a multi-container Postgres/RabbitMQ/Hasura stack and full installer flow; no single digest-pinned hardened image could be verified in the M7 baseline; optional descriptor remains unavailable and fails closed",
+		Reason:   phase3.MythicUnavailableReason,
 	},
 	{
 		ImageRef: phase3.ImageEmpire,
 		Tool:     "empire",
-		Reason:   "rt-lab-empire:local skipped: BC-SECURITY/Empire 7.1.0 build requires an unpinned multi-GB PowerShell/Mono/JDK/runtime installer closure that could not be verified reproducibly in the M7 baseline; optional descriptor remains unavailable and fails closed",
+		Reason:   phase3.EmpireUnavailableReason,
 	},
 }
 
+// Skipped tools remain listed with pinned metadata for docs/tests; their
+// images/descriptors fail closed unavailable.
 var labToolVersions = map[string]string{
 	"atomic-red-team": phase3.AtomicPinnedCommit,
 	"responder":       phase3.ResponderPinnedVersion,
@@ -135,10 +137,11 @@ func LabImageSkipFor(imageRef string) (ToolCapabilitySkip, bool) {
 }
 
 // labToolsDockerfile is the embedded Dockerfile for rt-lab-tools:local:
-// Atomic Red Team (MIT) pinned commit, Responder (GPL-3.0-only) pinned
-// commit and Metasploit Framework 6.5.15 (BSD-3-Clause) source build with
-// SHA-256 verified archives. hashcat is omitted until a pinned CPU-only build
-// is verified.
+// Atomic Red Team (MIT) pinned commit and Metasploit Framework 6.5.15
+// (BSD-3-Clause) source build with SHA-256 verified archives. hashcat and
+// Responder are omitted until a pinned, hardened-runtime-compatible build is
+// verified (see phase3.HashcatUnavailableReason and
+// phase3.ResponderUnavailableReason).
 const labToolsDockerfile = `# Pinned Phase 3 ephemeral lab tools image built lazily inside dind by the
 # sandbox manager. The base image is pinned by digest; every tool source is
 # pinned by commit/version + SHA-256 verified at build time.
@@ -146,29 +149,28 @@ const labToolsDockerfile = `# Pinned Phase 3 ephemeral lab tools image built laz
 # Included tools and verified licenses:
 #   - Atomic Red Team pinned commit a0e3f9bc69fed2fd711bd1f1aa87a40c33482fe6
 #     (redcanaryco/atomic-red-team, MIT; curated Linux technique subset only)
-#   - Responder v3.2.2.0 commit fb29fe25db9135a9487c961783254b56a20f58ac
-#     (lgandx/Responder, GPL-3.0-only; internal-only, not redistributed)
 #   - Metasploit Framework 6.5.15 (rapid7/metasploit-framework,
 #     BSD-3-Clause; third-party components listed in upstream LICENSE;
 #     internal-only, not redistributed; Gemfile.lock pins runtime gems)
 #
-# Skipped tools (see phase3.SkipReasonForManifest and docs):
+# Skipped tools (see phase3 skip metadata and docs):
 #   - hashcat: no pinned CPU-only hashcat build verified on Alpine 3.22
 #     (hashcat is absent from the pinned repositories and no CPU OpenCL runtime
 #     smoke passed); omitted from this image, manifest and lazy registration.
+#   - Responder v3.2.2.0: upstream Responder.py exits immediately unless run as
+#     root and opens log handlers under its root-owned /opt/responder/logs at
+#     import; it cannot run under the hardened uid 65532 + read-only rootfs
+#     contract, so the source, wrapper and license copy are omitted and the
+#     Responder descriptor fails closed unavailable until a verified path exists.
 FROM alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f AS builder
 
 ARG ATOMIC_COMMIT=a0e3f9bc69fed2fd711bd1f1aa87a40c33482fe6
 ARG ATOMIC_SHA256=05a3da3ea9ba4225d92983ba8066ef74f391bb4e6f3059e578b9b9f539d9bec7
 ARG ATOMIC_LICENSE_SHA256=65af6027045d23175366eab50e460ab3ee7790e591cb84cc32c78ac63a4c90e1
-ARG RESPONDER_VERSION=3.2.2.0
-ARG RESPONDER_COMMIT=fb29fe25db9135a9487c961783254b56a20f58ac
-ARG RESPONDER_SHA256=9c3bd347018652d1ab3f4552d798018586a2d406198808b108b2e7c783904a54
-ARG RESPONDER_LICENSE_SHA256=8ceb4b9ee5adedde47b31e975c1d90c73ad27b6b165a1dcd80c7c545eb65b903
 
 RUN set -eux; \
     apk add --no-cache ca-certificates=20261020-r0 tar=1.35-r3 wget=1.25.0-r1; \
-    mkdir -p /out/atomic-red-team/atomics /out/responder /out/licenses; \
+    mkdir -p /out/atomic-red-team/atomics /out/licenses; \
     wget -qO /tmp/atomic.tar.gz "https://github.com/redcanaryco/atomic-red-team/archive/${ATOMIC_COMMIT}.tar.gz"; \
     echo "${ATOMIC_SHA256}  /tmp/atomic.tar.gz" | sha256sum -c -; \
     mkdir -p /tmp/atomic-extract; \
@@ -178,16 +180,8 @@ RUN set -eux; \
     for t in T1016 T1033 T1049 T1057 T1082 T1083; do \
       cp -a "/tmp/atomic-extract/atomics/${t}" /out/atomic-red-team/atomics/; \
     done; \
-    wget -qO /tmp/responder.tar.gz "https://github.com/lgandx/Responder/archive/${RESPONDER_COMMIT}.tar.gz"; \
-    echo "${RESPONDER_SHA256}  /tmp/responder.tar.gz" | sha256sum -c -; \
-    mkdir -p /tmp/responder-extract; \
-    tar -xzf /tmp/responder.tar.gz -C /tmp/responder-extract --strip-components=1; \
-    echo "${RESPONDER_LICENSE_SHA256}  /tmp/responder-extract/LICENSE" | sha256sum -c -; \
-    cp /tmp/responder-extract/LICENSE /out/licenses/responder-LICENSE.txt; \
-    cp -a /tmp/responder-extract/. /out/responder/; \
-    rm -rf /tmp/atomic.tar.gz /tmp/atomic-extract /tmp/responder.tar.gz /tmp/responder-extract /tmp/responder-extract/.git 2>/dev/null || true; \
-    test -f /out/atomic-red-team/atomics/T1016/T1016.yaml; \
-    test -f /out/responder/Responder.py
+    rm -rf /tmp/atomic.tar.gz /tmp/atomic-extract 2>/dev/null || true; \
+    test -f /out/atomic-red-team/atomics/T1016/T1016.yaml
 
 FROM alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f AS msf-builder
 
@@ -231,23 +225,20 @@ RUN set -eux; \
 FROM alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f AS final
 
 ARG ATOMIC_COMMIT=a0e3f9bc69fed2fd711bd1f1aa87a40c33482fe6
-ARG RESPONDER_VERSION=3.2.2.0
 ARG MSF_VERSION=6.5.15
 
 LABEL org.opencontainers.image.title="rt-lab-tools" \
-      org.opencontainers.image.description="Pinned Phase 3 ephemeral lab tools (Atomic Red Team curated Linux subset, Responder GPL-3.0-only internal-only, Metasploit Framework 6.5.15 internal-only; hashcat omitted until verified)" \
-      org.opencontainers.image.version="atomic-red-team=${ATOMIC_COMMIT},responder=${RESPONDER_VERSION},metasploit=${MSF_VERSION}" \
-      org.opencontainers.image.licenses="MIT,GPL-3.0-only,BSD-3-Clause" \
-      org.rtresearch.license-notes="Atomic Red Team MIT (redcanaryco/atomic-red-team LICENSE); Responder GPL-3.0-only (lgandx/Responder LICENSE) internal-only, not redistributed; Metasploit Framework BSD-3-Clause (rapid7/metasploit-framework LICENSE; third-party components listed in LICENSE) internal-only, not redistributed; no credentials baked; hashcat omitted per verified skip policy" \
-      org.opencontainers.image.source="https://github.com/redcanaryco/atomic-red-team,https://github.com/lgandx/Responder,https://github.com/rapid7/metasploit-framework"
+      org.opencontainers.image.description="Pinned Phase 3 ephemeral lab tools (Atomic Red Team curated Linux subset, Metasploit Framework 6.5.15 internal-only; hashcat and Responder omitted until verified)" \
+      org.opencontainers.image.version="atomic-red-team=${ATOMIC_COMMIT},metasploit=${MSF_VERSION}" \
+      org.opencontainers.image.licenses="MIT,BSD-3-Clause" \
+      org.rtresearch.license-notes="Atomic Red Team MIT (redcanaryco/atomic-red-team LICENSE); Metasploit Framework BSD-3-Clause (rapid7/metasploit-framework LICENSE; third-party components listed in LICENSE) internal-only, not redistributed; no credentials baked; hashcat and Responder omitted per verified skip policy" \
+      org.opencontainers.image.source="https://github.com/redcanaryco/atomic-red-team,https://github.com/rapid7/metasploit-framework"
 
 RUN set -eux; \
     apk add --no-cache \
       ca-certificates=20261020-r0 \
       python3=3.12.16-r0 \
       py3-yaml=6.0.2-r0 \
-      py3-aioquic=1.2.0-r0 \
-      py3-netifaces=0.11.0-r3 \
       bash=5.2.37-r0 \
       net-tools=2.10-r3 \
       iproute2=6.15.0-r0 \
@@ -276,27 +267,23 @@ RUN set -eux; \
     chmod 1777 /tmp
 
 COPY --from=builder /out/atomic-red-team /opt/atomic-red-team
-COPY --from=builder /out/responder /opt/responder
 COPY --from=builder /out/licenses/ /usr/share/licenses/rt-lab-tools/
 COPY --from=msf-builder /opt/metasploit /opt/metasploit
 COPY --from=msf-builder /opt/msf-bundle /opt/msf-bundle
 COPY --from=msf-builder /out/licenses/metasploit-LICENSE.txt /usr/share/licenses/rt-lab-tools/metasploit-LICENSE.txt
 COPY lab-tools/rt-atomic /usr/local/bin/rt-atomic
 COPY lab-tools/rt-atomic.py /opt/rt-lab-tools/rt_atomic.py
-COPY lab-tools/rt-responder /usr/local/bin/rt-responder
 COPY lab-tools/rt-msf /usr/local/bin/rt-msf
 COPY lab-tools/rt-msf.py /opt/rt-lab-tools/rt_msf.py
 
 RUN set -eux; \
-    chmod 0755 /usr/local/bin/rt-atomic /usr/local/bin/rt-responder /usr/local/bin/rt-msf; \
+    chmod 0755 /usr/local/bin/rt-atomic /usr/local/bin/rt-msf; \
     chmod 0644 /opt/rt-lab-tools/rt_atomic.py /opt/rt-lab-tools/rt_msf.py; \
-    chmod -R a+rX /opt/atomic-red-team /opt/responder /opt/rt-lab-tools /usr/share/licenses/rt-lab-tools; \
+    chmod -R a+rX /opt/atomic-red-team /opt/rt-lab-tools /usr/share/licenses/rt-lab-tools; \
     chmod 0644 /opt/metasploit/.bundle/config; \
     python3 -m py_compile /opt/rt-lab-tools/rt_atomic.py /opt/rt-lab-tools/rt_msf.py; \
-    python3 -c 'import yaml, aioquic, netifaces; print("lab-tools-python-ok")'; \
+    python3 -c 'import yaml; print("lab-tools-python-ok")'; \
     rt-atomic --version; \
-    rt-responder --version; \
-    rt-responder --help >/dev/null; \
     rt-msf --version | grep -q "${MSF_VERSION}"; \
     rt-msf --help >/dev/null; \
     rt-atomic --technique-id T1082 --target-profile linux | grep -q '"technique_id":"T1082"'; \
@@ -489,59 +476,6 @@ if __name__ == "__main__":
     main()
 `
 
-const labToolsResponderWrapper = `#!/bin/sh
-# Fixed-path wrapper for Responder (GPL-3.0-only, pinned commit
-# fb29fe25db9135a9487c961783254b56a20f58ac). Runs only the fixed Responder
-# entry point with an allowlisted interface (eth0|eth1) and optional analyze
-# flag; arbitrary flags or shell fragments are rejected.
-set -eu
-
-usage() {
-  echo "usage: rt-responder --interface eth0|eth1 [--analyze] | --version | --help"
-}
-
-if [ "$#" -eq 1 ] && [ "$1" = "--version" ]; then
-  echo "Responder 3.2.2.0"
-  exit 0
-fi
-if [ "$#" -eq 1 ] && { [ "$1" = "--help" ] || [ "$1" = "-h" ]; }; then
-  usage
-  exit 0
-fi
-
-iface=""
-analyze="0"
-if [ "$#" -lt 2 ] || [ "$#" -gt 3 ]; then
-  usage >&2
-  exit 64
-fi
-if [ "$1" != "--interface" ]; then
-  usage >&2
-  exit 64
-fi
-iface="$2"
-case "$iface" in
-  eth0|eth1) ;;
-  *) echo "rt-responder: interface must be eth0 or eth1" >&2; exit 64 ;;
-esac
-shift 2
-if [ "$#" -eq 1 ]; then
-  if [ "$1" != "--analyze" ]; then
-    echo "rt-responder: only --analyze is accepted" >&2
-    exit 64
-  fi
-  analyze="1"
-fi
-
-export HOME="${HOME:-/tmp}"
-export PYTHONDONTWRITEBYTECODE=1
-cd /opt/responder
-if [ "$analyze" = "1" ]; then
-  exec python3 /opt/responder/Responder.py -I "$iface" -A
-fi
-exec python3 /opt/responder/Responder.py -I "$iface"
-`
-
 const labToolsMSFWrapper = `#!/bin/sh
 # Fixed-path wrapper for the curated Metasploit auxiliary/scanner subset pinned
 # to Metasploit Framework 6.5.15. Generates a resource script from strict
@@ -560,6 +494,7 @@ listener options) and runs msfconsole with that script, returning a bounded
 JSON summary for the Go parser.
 """
 import json
+import ipaddress
 import os
 import re
 import subprocess
@@ -643,23 +578,52 @@ def base_env():
     return env
 
 
+def validate_allowed_addr(addr):
+    if getattr(addr, "ipv4_mapped", None) is not None:
+        addr = addr.ipv4_mapped
+    if (
+        addr.is_loopback
+        or addr.is_link_local
+        or addr.is_multicast
+        or addr.is_unspecified
+    ):
+        fail("target address is not allowed")
+    if isinstance(addr, ipaddress.IPv4Address):
+        if addr == ipaddress.IPv4Address("169.254.169.254"):
+            fail("metadata address is not allowed")
+    elif addr == ipaddress.IPv6Address("fd00:ec2::254"):
+        fail("metadata address is not allowed")
+
+
 def validate_host(host):
     if not host or len(host) > 253 or host.endswith("."):
         fail("invalid target host")
     if any(ch in host for ch in FORBIDDEN_TARGET_CHARS):
         fail("target contains unsupported characters")
+    if "%" in host:
+        fail("target host is invalid")
     if ":" in host or host.startswith("["):
         if host.startswith("[") and host.endswith("]"):
             host = host[1:-1]
         if ":" not in host:
             fail("invalid target host")
-        if not re.match(r"^[0-9A-Fa-f:.]+$", host) or "::" not in host and host.count(":") != 7:
+        try:
+            addr = ipaddress.ip_address(host)
+        except ValueError:
             fail("invalid IPv6 target")
+        if not isinstance(addr, ipaddress.IPv6Address):
+            fail("invalid IPv6 target")
+        validate_allowed_addr(addr)
         return host
     if re.match(r"^[0-9.]+$", host):
         parts = host.split(".")
-        if len(parts) != 4 or any(not p.isdigit() or int(p) > 255 for p in parts):
+        if len(parts) != 4 or any(
+            not p.isdigit() or (len(p) > 1 and p.startswith("0")) or int(p) > 255
+            for p in parts
+        ):
             fail("invalid IPv4 target")
+        addr = ipaddress.ip_address(host)
+        validate_allowed_addr(addr)
         return host
     labels = host.split(".")
     for label in labels:
@@ -730,11 +694,22 @@ def parse_args(argv):
     url_rport = None
     url_ssl = None
     if "://" in target:
-        parsed = urllib.parse.urlparse(target)
-        if parsed.scheme not in ("http", "https") or not parsed.hostname or parsed.username or parsed.password:
+        try:
+            parsed = urllib.parse.urlparse(target)
+            if (
+                parsed.scheme not in ("http", "https")
+                or not parsed.hostname
+                or parsed.username is not None
+                or parsed.password is not None
+            ):
+                fail("target URL is invalid")
+            if parsed.fragment:
+                fail("target URL must not contain a fragment")
+            port = parsed.port
+        except ValueError:
             fail("target URL is invalid")
         host = validate_host(parsed.hostname)
-        url_rport = parsed.port or (443 if parsed.scheme == "https" else 80)
+        url_rport = port or (443 if parsed.scheme == "https" else 80)
         url_ssl = "true" if parsed.scheme == "https" else "false"
     else:
         if any(ch in target for ch in "/?#@"):
@@ -845,7 +820,7 @@ LABEL org.opencontainers.image.title="rt-lab-sliver" \
 RUN set -eux; \
     apk add --no-cache ca-certificates=20261020-r0; \
     addgroup -g 65532 rt; \
-    adduser -D -u 65532 -G rt -H -h /work -s /sbin/nologin rt; \
+    adduser -D -u 65532 -G rt -H -h /tmp -s /sbin/nologin rt; \
     mkdir -p /work /usr/share/licenses/rt-lab-sliver; \
     chown -R 65532:65532 /work; \
     chmod 0755 /work; \
@@ -861,7 +836,7 @@ RUN set -eux; \
     rm -rf /work/.sliver
 
 WORKDIR /work
-ENV HOME=/work
+ENV HOME=/tmp
 USER 65532:65532
 ENTRYPOINT ["/usr/local/bin/sliver-server"]
 CMD ["daemon"]
@@ -984,7 +959,6 @@ func labToolsToolImageSpec() ToolImageSpec {
 		BuildFiles: map[string][]byte{
 			"lab-tools/rt-atomic":    []byte(labToolsAtomicWrapper),
 			"lab-tools/rt-atomic.py": []byte(labToolsAtomicHelper),
-			"lab-tools/rt-responder": []byte(labToolsResponderWrapper),
 			"lab-tools/rt-msf":       []byte(labToolsMSFWrapper),
 			"lab-tools/rt-msf.py":    []byte(labToolsMSFHelper),
 		},
