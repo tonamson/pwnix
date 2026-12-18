@@ -625,6 +625,8 @@ type runRedactor struct {
 	marker   string
 }
 
+var _ keyRedactor = (*runRedactor)(nil)
+
 func newRunRedactor(secrets ...string) *runRedactor {
 	var variants []string
 	seenVariant := map[string]bool{}
@@ -696,6 +698,17 @@ func (r *runRedactor) RedactString(s string) string {
 	}
 	b.WriteString(r.replaceSegment(s[last:], marker))
 	return intel.RedactSecrets(b.String(), nil)
+}
+
+// RedactKey redacts a standalone map/object key using the same protection as
+// JSON object keys in RedactString: known secret literals and patterns are not
+// substituted inside keys (preserving keys such as "users" for secret "user"),
+// while built-in intel secret patterns still apply.
+func (r *runRedactor) RedactKey(s string) string {
+	if s == "" {
+		return s
+	}
+	return intel.RedactSecrets(s, nil)
 }
 
 func (r *runRedactor) RedactBytes(b []byte) []byte {

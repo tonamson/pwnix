@@ -280,6 +280,130 @@ func TestRegistryFileParserTypedResultRedaction(t *testing.T) {
 	require.Contains(t, string(orig.Blob), "topsecret")
 }
 
+func TestRedactResultValueProtectsMapKeysWithJSONKeySemantics(t *testing.T) {
+	redactor := newRunRedactor("user", "cred")
+	res := redactResultValue(map[string]any{
+		"users": []any{
+			map[string]any{"users": "user", "label": "user account", "ref": "<credential_ref>"},
+		},
+		"nested": map[string]map[string]string{
+			"users": {"users": "user", "user": "cred value"},
+		},
+		"raw": json.RawMessage(`{"users":{"user":"user","label":"user account"},"count":2}`),
+	}, redactor)
+
+	got, ok := res.(map[string]any)
+	require.True(t, ok, "result map must be preserved, got %T", res)
+	require.Contains(t, got, "users")
+	require.Contains(t, got, "nested")
+	require.Contains(t, got, "raw")
+	require.NotContains(t, got, "<redacted>s")
+	require.NotContains(t, got, "<hidden>s")
+
+	users, ok := got["users"].([]any)
+	require.True(t, ok)
+	require.Len(t, users, 1)
+	entry, ok := users[0].(map[string]any)
+	require.True(t, ok)
+	require.Contains(t, entry, "users")
+	require.Equal(t, "<redacted>", entry["users"])
+	require.Equal(t, "<redacted> account", entry["label"])
+	require.Equal(t, "<credential_ref>", entry["ref"])
+
+	nested, ok := got["nested"].(map[string]map[string]string)
+	require.True(t, ok)
+	require.Contains(t, nested, "users")
+	require.Equal(t, map[string]string{"users": "<redacted>", "user": "<redacted> value"}, nested["users"])
+
+	rawGot, ok := got["raw"].(json.RawMessage)
+	require.True(t, ok)
+	require.True(t, json.Valid(rawGot))
+	require.NotContains(t, string(rawGot), "<redacted>s")
+	require.NotContains(t, string(rawGot), "<hidden>s")
+	var decoded map[string]any
+	require.NoError(t, json.Unmarshal(rawGot, &decoded))
+	require.Contains(t, decoded, "users")
+	rawUsers, ok := decoded["users"].(map[string]any)
+	require.True(t, ok)
+	require.Contains(t, rawUsers, "user")
+	require.Equal(t, "<redacted>", rawUsers["user"])
+	require.Equal(t, "<redacted> account", rawUsers["label"])
+	require.Equal(t, float64(2), decoded["count"])
+}
+
+func TestRegistryFileParserProtectsStructuredMapKeys(t *testing.T) {
+	tool := fmt.Sprintf("m6-test-mapkey-file-tool-%d", registryTestSeq.Add(1))
+	require.NoError(t, RegisterFileParser(tool, func(files []CollectedFile) (any, error) {
+		return map[string]any{
+			"users": []any{
+				map[string]any{"users": "user", "label": "user account", "ref": "<credential_ref>"},
+			},
+			"nested": map[string]map[string]string{
+				"users": {"users": "user"},
+			},
+			"raw":    json.RawMessage(`{"users":{"users":"user","label":"user account"},"count":2}`),
+			"source": string(files[0].Data),
+			"plain":  "user",
+		}, nil
+	}))
+	redactor := newRunRedactor("user")
+	res, err := ParseToolOutputFilesWithRedactor(tool, []CollectedFile{{
+		Path: "/work/out/users.json",
+		Data: []byte(`{"users":"user","label":"user account"}`),
+	}}, redactor)
+	require.NoError(t, err)
+
+	got, ok := res.(map[string]any)
+	require.True(t, ok, "result map must be preserved, got %T", res)
+	require.Contains(t, got, "users")
+	require.Contains(t, got, "nested")
+	require.Contains(t, got, "raw")
+	require.NotContains(t, got, "<redacted>s")
+	require.NotContains(t, got, "<hidden>s")
+	require.Equal(t, "<redacted>", got["plain"])
+
+	users, ok := got["users"].([]any)
+	require.True(t, ok)
+	require.Len(t, users, 1)
+	entry, ok := users[0].(map[string]any)
+	require.True(t, ok)
+	require.Contains(t, entry, "users")
+	require.Equal(t, "<redacted>", entry["users"])
+	require.Equal(t, "<redacted> account", entry["label"])
+	require.Equal(t, "<credential_ref>", entry["ref"])
+
+	nested, ok := got["nested"].(map[string]map[string]string)
+	require.True(t, ok)
+	require.Contains(t, nested, "users")
+	require.Equal(t, map[string]string{"users": "<redacted>"}, nested["users"])
+
+	rawGot, ok := got["raw"].(json.RawMessage)
+	require.True(t, ok)
+	require.True(t, json.Valid(rawGot))
+	require.NotContains(t, string(rawGot), "<redacted>s")
+	var decoded map[string]any
+	require.NoError(t, json.Unmarshal(rawGot, &decoded))
+	require.Contains(t, decoded, "users")
+	rawUsers, ok := decoded["users"].(map[string]any)
+	require.True(t, ok)
+	require.Contains(t, rawUsers, "users")
+	require.Equal(t, "<redacted>", rawUsers["users"])
+	require.Equal(t, "<redacted> account", rawUsers["label"])
+
+	sourceText, ok := got["source"].(string)
+	require.True(t, ok)
+	var source map[string]string
+	require.NoError(t, json.Unmarshal([]byte(sourceText), &source))
+	require.Equal(t, map[string]string{"users": "<redacted>", "label": "<redacted> account"}, source)
+
+	encoded, err := json.Marshal(got)
+	require.NoError(t, err)
+	require.NotContains(t, string(encoded), "<redacted>s")
+	require.NotContains(t, string(encoded), "<hidden>s")
+	require.Contains(t, string(encoded), `"users"`)
+	require.NotContains(t, string(encoded), "user account")
+}
+
 func TestRegistryFileParserMapSliceAndNilRedactorRedaction(t *testing.T) {
 	// Nil redactor still applies built-in secret redaction to typed values.
 	tokenTool := fmt.Sprintf("m6-test-token-file-tool-%d", registryTestSeq.Add(1))

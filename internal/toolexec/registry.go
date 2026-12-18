@@ -234,6 +234,21 @@ func redactStringValue(s string, redactor intel.Redactor) string {
 	return out
 }
 
+// keyRedactor is optionally implemented by redactors that can redact a
+// standalone map key with the same protection that RedactString gives JSON
+// object keys. This prevents structural keys such as "users" from being
+// corrupted when a redacted secret is a substring such as "user".
+type keyRedactor interface {
+	RedactKey(string) string
+}
+
+func redactMapKeyString(s string, redactor intel.Redactor) string {
+	if kr, ok := redactor.(keyRedactor); ok {
+		return kr.RedactKey(s)
+	}
+	return redactStringValue(s, redactor)
+}
+
 func redactBytesValue(b []byte, redactor intel.Redactor) []byte {
 	out := []byte(intel.RedactSecrets(string(b), nil))
 	if redactor != nil {
@@ -447,7 +462,7 @@ func redactMapKey(k reflect.Value, redactor intel.Redactor, depth int, active ma
 	}
 	switch k.Kind() {
 	case reflect.String:
-		s := redactStringValue(k.String(), redactor)
+		s := redactMapKeyString(k.String(), redactor)
 		if s == k.String() {
 			return k
 		}
