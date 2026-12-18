@@ -21,6 +21,13 @@ import type {
   AuditExportResponse,
   CaseItem,
   CaseStatus,
+  CloudAccount,
+  CloudAccountInput,
+  CloudCredential,
+  CloudCredentialInput,
+  CloudCredentialRevokeResponse,
+  CloudSettings,
+  CloudSettingsInput,
   CuratorControlResponse,
   CuratorRun,
   CuratorRunTriggerResponse,
@@ -654,6 +661,66 @@ export function runEngagementCVEWatch(id: string): Promise<{job_id: string; stat
 
 export async function deleteRateLimitRule(id: string): Promise<void> {
   await apiFetch<null>(apiPaths.rateLimitRule(id), {method: 'DELETE'});
+}
+
+// ---------------------------------------------------------------------------
+// Cloud settings, accounts and credentials
+// ---------------------------------------------------------------------------
+
+export function getCloudSettings(options: ApiRequestOptions = {}): Promise<CloudSettings> {
+  return apiFetch<CloudSettings>(apiPaths.cloudSettings(), {signal: options.signal});
+}
+
+export function updateCloudSettings(input: CloudSettingsInput): Promise<CloudSettings> {
+  return apiFetch<CloudSettings>(apiPaths.cloudSettings(), jsonInit('PUT', input));
+}
+
+export function listCloudAccounts(
+  engagementId: string,
+  options: ApiRequestOptions = {},
+): Promise<CloudAccount[]> {
+  return apiList<CloudAccount>(apiPaths.cloudAccounts(engagementId), options);
+}
+
+export function createCloudAccount(
+  engagementId: string,
+  input: CloudAccountInput,
+): Promise<CloudAccount> {
+  return apiFetch<CloudAccount>(apiPaths.cloudAccounts(engagementId), jsonInit('POST', input));
+}
+
+export async function deleteCloudAccount(
+  engagementId: string,
+  accountId: string,
+): Promise<void> {
+  await apiFetch<null>(apiPaths.cloudAccount(engagementId, accountId), {method: 'DELETE'});
+}
+
+export function listCloudCredentials(
+  engagementId: string,
+  options: ApiRequestOptions = {},
+): Promise<CloudCredential[]> {
+  return apiList<CloudCredential>(apiPaths.cloudCredentials(engagementId), options);
+}
+
+export function createCloudCredential(
+  engagementId: string,
+  input: CloudCredentialInput,
+): Promise<CloudCredential> {
+  return apiFetch<CloudCredential>(
+    apiPaths.cloudCredentials(engagementId),
+    jsonInit('POST', input),
+  );
+}
+
+export function revokeCloudCredential(
+  engagementId: string,
+  credentialId: string,
+): Promise<CloudCredentialRevokeResponse> {
+  return apiFetch<CloudCredentialRevokeResponse>(
+    apiPaths.cloudCredentialRevoke(engagementId, credentialId),
+    {method: 'POST'},
+  );
 }
 
 // ---------------------------------------------------------------------------

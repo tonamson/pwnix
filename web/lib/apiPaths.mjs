@@ -90,6 +90,17 @@ export const apiPaths = {
   rateLimitRules: () => '/api/v1/settings/rate-limits/rules',
   rateLimitRule: (id) => `/api/v1/settings/rate-limits/rules/${encodeId(id)}`,
 
+  // Cloud settings, engagement-scoped accounts and write-only credentials.
+  cloudSettings: () => '/api/v1/settings/cloud',
+  cloudAccounts: (engagementId) =>
+    `/api/v1/engagements/${encodeId(engagementId)}/cloud/accounts`,
+  cloudAccount: (engagementId, accountId) =>
+    `/api/v1/engagements/${encodeId(engagementId)}/cloud/accounts/${encodeId(accountId)}`,
+  cloudCredentials: (engagementId) =>
+    `/api/v1/engagements/${encodeId(engagementId)}/cloud/credentials`,
+  cloudCredentialRevoke: (engagementId, credentialId) =>
+    `/api/v1/engagements/${encodeId(engagementId)}/cloud/credentials/${encodeId(credentialId)}/revoke`,
+
   // CVE research settings and intel providers.
   cveResearchSettings: () => '/api/v1/settings/cve-research',
   cveResearchCuratorSettings: () => '/api/v1/settings/cve-research/curator',

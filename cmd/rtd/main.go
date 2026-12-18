@@ -18,6 +18,7 @@ import (
 
 	"rtresearch/internal/api"
 	"rtresearch/internal/artifacts"
+	"rtresearch/internal/cloudbroker"
 	"rtresearch/internal/config"
 	"rtresearch/internal/engine"
 	"rtresearch/internal/kb"
@@ -76,7 +77,7 @@ func run(cfg config.Config, logger *slog.Logger) error {
 		return err
 	}
 	static := newStaticHandler(webFS)
-	apiHandler := apiSrv.Handler()
+	apiHandler := api.RequestLoggingMiddleware(logger)(apiSrv.Handler())
 	root := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.URL.Path, "/api/") {
 			apiHandler.ServeHTTP(w, r)
@@ -136,6 +137,10 @@ func buildAPIDeps(cfg config.Config, st *store.Store, sealer *secrets.Sealer, to
 	if logDir == "" && strings.TrimSpace(cfg.DataDir) != "" {
 		logDir = filepath.Join(cfg.DataDir, "logs")
 	}
+	// The broker reads cloud settings lazily from the store at call time; no
+	// dind/network access happens at construction.
+	cloudBroker := cloudbroker.NewBroker(st, sealer)
+	cloudBroker.AllowInsecureLabEndpoints = cfg.AllowInsecureLabEndpoints
 	return api.Deps{
 		Store:       st,
 		Sealer:      sealer,
@@ -145,6 +150,7 @@ func buildAPIDeps(cfg config.Config, st *store.Store, sealer *secrets.Sealer, to
 		Artifacts:   artStore,
 		Engine:      runEngine,
 		KB:          kb.NewService(st, artStore, time.Now),
+		CloudBroker: cloudBroker,
 		LogDir:      logDir,
 	}
 }

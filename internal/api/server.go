@@ -8,6 +8,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"rtresearch/internal/artifacts"
+	"rtresearch/internal/cloudbroker"
 	"rtresearch/internal/domain"
 	"rtresearch/internal/engine"
 	"rtresearch/internal/kb"
@@ -42,6 +43,10 @@ type Deps struct {
 	Artifacts   *artifacts.Store
 	Engine      RunController
 	KB          *kb.Service
+	// CloudBroker is the M7 sealed cloud credential broker backing the cloud
+	// settings/accounts/credentials API. Cloud routes fail closed with 503
+	// when it is not wired.
+	CloudBroker *cloudbroker.Broker
 	Now         func() time.Time
 	// LogDir is the directory containing rotating rtd/rtw JSONL system logs
 	// exposed by the system logs endpoints. Empty disables file reads.
@@ -91,6 +96,14 @@ func New(deps Deps) *Server {
 			pr.Delete("/{id}/scope-rules/{ruleID}", s.deleteScopeRule)
 			pr.Get("/{id}/policy", s.getPolicy)
 			pr.Put("/{id}/policy", s.updatePolicy)
+			pr.Route("/{id}/cloud", func(pr chi.Router) {
+				pr.Get("/accounts", s.listCloudAccounts)
+				pr.Post("/accounts", s.createCloudAccount)
+				pr.Delete("/accounts/{accountID}", s.deleteCloudAccount)
+				pr.Get("/credentials", s.listCloudCredentials)
+				pr.Post("/credentials", s.createCloudCredential)
+				pr.Post("/credentials/{credID}/revoke", s.revokeCloudCredential)
+			})
 			pr.Post("/{id}/threads", s.createSupervisorThread)
 			pr.Get("/{id}/threads", s.listSupervisorThreads)
 			pr.Post("/{id}/runs", s.createRun)
@@ -132,6 +145,10 @@ func New(deps Deps) *Server {
 			pr.Post("/rules", s.createRateLimitRule)
 			pr.Put("/rules/{id}", s.updateRateLimitRule)
 			pr.Delete("/rules/{id}", s.deleteRateLimitRule)
+		})
+		pr.Route("/api/v1/settings/cloud", func(pr chi.Router) {
+			pr.Get("/", s.getCloudSettings)
+			pr.Put("/", s.updateCloudSettings)
 		})
 		pr.Route("/api/v1/settings/cve-research", func(pr chi.Router) {
 			pr.Get("/", s.getIntelSettings)

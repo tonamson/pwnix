@@ -37,6 +37,11 @@ const TABS: SettingsTab[] = [
     labelKey: 'tabTools',
     matches: (pathname) => pathname === '/settings/tools' || pathname.startsWith('/settings/tools/'),
   },
+  {
+    href: '/settings/cloud',
+    labelKey: 'tabCloud',
+    matches: (pathname) => pathname === '/settings/cloud' || pathname.startsWith('/settings/cloud/'),
+  },
 ];
 
 function isSettingsTabActive(pathname: string, tab: SettingsTab): boolean {

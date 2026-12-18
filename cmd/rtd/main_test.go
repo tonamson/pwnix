@@ -43,6 +43,10 @@ func TestBuildAPIDepsWiresArtifactStore(t *testing.T) {
 	require.NotNil(t, deps.KB)
 	require.Same(t, st, deps.KB.Store)
 	require.Equal(t, filepath.Join(dir, "logs"), deps.LogDir)
+	require.NotNil(t, deps.CloudBroker)
+	require.Same(t, st, deps.CloudBroker.Store)
+	require.Same(t, sealer, deps.CloudBroker.Sealer)
+	require.False(t, deps.CloudBroker.AllowInsecureLabEndpoints)
 
 	rec, err := deps.Artifacts.Put(ctx, "run-wire", "wiring-test", domain.ArtifactUntrusted, "text/plain", []byte("wired artifact"))
 	require.NoError(t, err)
@@ -82,6 +86,11 @@ func TestBuildAPIDepsWiresConfiguredLogDir(t *testing.T) {
 
 	deps := buildAPIDeps(cfg, st, sealer, "logdir-token")
 	require.Equal(t, customLogDir, deps.LogDir)
+	require.False(t, deps.CloudBroker.AllowInsecureLabEndpoints)
+
+	insecureCfg := config.Config{DataDir: dir, AllowInsecureLabEndpoints: true}
+	insecureDeps := buildAPIDeps(insecureCfg, st, sealer, "logdir-token")
+	require.True(t, insecureDeps.CloudBroker.AllowInsecureLabEndpoints)
 }
 
 func TestBuildAPIDepsWiresEngineRunControl(t *testing.T) {

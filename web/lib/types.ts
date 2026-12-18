@@ -66,6 +66,9 @@ export type Policy = {
   l3_max_concurrent: number;
   l3_dns_queries_per_minute: number;
   l3_dns_burst: number;
+  cloud_enabled: boolean;
+  phase3_enabled: boolean;
+  lab_profiles: string[];
   updated_at: string;
 };
 
@@ -85,6 +88,9 @@ export type PolicyInput = {
   l3_max_concurrent: number;
   l3_dns_queries_per_minute: number;
   l3_dns_burst: number;
+  cloud_enabled?: boolean;
+  phase3_enabled?: boolean;
+  lab_profiles?: string[];
 };
 
 // Provider profiles. The raw API key is never returned by the API; only the
@@ -499,6 +505,79 @@ export type RateLimitRuleInput = {
   max_requests_per_run_per_domain: number;
   enabled?: boolean;
   note?: string;
+};
+
+// Cloud settings, engagement-scoped accounts and write-only credentials. The
+// API only ever returns masked credential metadata (secret_set + "****").
+export type CloudProvider = 'aws' | 'azure' | 'gcp';
+
+export type CloudRateLimit = {
+  requests_per_minute: number;
+  burst: number;
+  max_concurrent: number;
+};
+
+export type CloudSettings = {
+  endpoint_allowlist: Record<string, string[]>;
+  lab_cloud_enabled: boolean;
+  allow_insecure_lab_endpoints: boolean;
+  credential_ttl_seconds: number;
+  rate_limit: CloudRateLimit;
+  updated_at: string;
+};
+
+export type CloudSettingsInput = Omit<CloudSettings, 'updated_at'>;
+
+export type CloudAccount = {
+  id: string;
+  engagement_id: string;
+  provider: CloudProvider | string;
+  account_id: string;
+  display_name: string;
+  regions: string[];
+  labels: Record<string, string>;
+  enabled: boolean;
+  created_at: string;
+  updated_at: string;
+};
+
+export type CloudAccountInput = {
+  provider: CloudProvider;
+  account_id: string;
+  display_name?: string;
+  regions?: string[];
+  labels?: Record<string, string>;
+  enabled?: boolean;
+};
+
+export type CloudCredentialStatus = 'active' | 'revoked';
+
+export type CloudCredential = {
+  id: string;
+  engagement_id: string;
+  cloud_account_id: string;
+  provider: CloudProvider | string;
+  label: string;
+  credential_type: string;
+  status: CloudCredentialStatus | string;
+  secret_set: boolean;
+  secret_masked: string;
+  metadata_json?: unknown;
+  created_at: string;
+  updated_at: string;
+};
+
+export type CloudCredentialInput = {
+  cloud_account_id: string;
+  label?: string;
+  credential_type: string;
+  secret: Record<string, unknown>;
+  metadata?: Record<string, unknown>;
+};
+
+export type CloudCredentialRevokeResponse = {
+  id: string;
+  status: string;
 };
 
 export type IntelProviderKind =
