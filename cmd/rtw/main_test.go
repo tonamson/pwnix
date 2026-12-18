@@ -336,9 +336,16 @@ func TestRtwLabMaintenanceReconcileAvailabilityAndShutdownCleanup(t *testing.T) 
 	st, err := store.Open(ctx, filepath.Join(dir, "rt.db"))
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = st.Close() })
-	now := time.Now().UTC().Truncate(time.Second)
+	// Fixed future clock proves maintenance uses the manager clock for TTL.
+	now := time.Date(2030, 12, 19, 10, 0, 0, 0, time.UTC)
 	require.NoError(t, st.CreateEngagement(ctx, domain.Engagement{
 		ID: "eng-lab", Name: "Lab Engagement", Client: "Client", Status: domain.EngagementActive,
+		ValidFrom: now.Add(-time.Hour), ValidTo: now.Add(24 * time.Hour), CreatedAt: now, UpdatedAt: now,
+	}))
+	// Second engagement has no service rows but must still be reconciled so
+	// untracked orphan lab resources are swept.
+	require.NoError(t, st.CreateEngagement(ctx, domain.Engagement{
+		ID: "eng-orphan", Name: "Orphan Engagement", Client: "Client", Status: domain.EngagementActive,
 		ValidFrom: now.Add(-time.Hour), ValidTo: now.Add(24 * time.Hour), CreatedAt: now, UpdatedAt: now,
 	}))
 	require.NoError(t, st.UpsertLabSettings(ctx, domain.LabSettings{
@@ -394,6 +401,13 @@ func TestRtwLabMaintenanceReconcileAvailabilityAndShutdownCleanup(t *testing.T) 
 	} {
 		require.Contains(t, fr.calls, want)
 	}
+	orphanListCalls := 0
+	for _, call := range fr.calls {
+		if call == "list_orphans" {
+			orphanListCalls++
+		}
+	}
+	require.Equal(t, 2, orphanListCalls, "every engagement must be reconciled, including ones with no service rows")
 	// Availability rows persisted for rtd reads (runner + images).
 	avail, err := st.ListLabAvailability(ctx)
 	require.NoError(t, err)

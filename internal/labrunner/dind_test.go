@@ -42,6 +42,7 @@ type fakeLabDind struct {
 	failRemove       bool
 	containerSeq     int
 	nextLogs         string
+	archives         map[string][]byte
 }
 
 type fakeLabNetwork struct {
@@ -75,6 +76,7 @@ func newFakeLabDind(t *testing.T) (*fakeLabDind, *dind.Client) {
 		networks:   map[string]*fakeLabNetwork{},
 		volumes:    map[string]map[string]string{},
 		containers: map[string]*fakeLabContainer{},
+		archives:   map[string][]byte{},
 	}
 	f.srv = httptest.NewServer(http.HandlerFunc(f.handle))
 	t.Cleanup(f.srv.Close)
@@ -325,6 +327,15 @@ func (f *fakeLabDind) handle(w http.ResponseWriter, r *http.Request) {
 		}
 		c.Running = false
 		writeJSON(w, http.StatusOK, map[string]any{"StatusCode": c.ExitCode})
+	case strings.HasPrefix(path, "/containers/") && strings.HasSuffix(path, "/archive") && r.Method == http.MethodGet:
+		reqPath := r.URL.Query().Get("path")
+		data, ok := f.archives[reqPath]
+		if !ok {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		w.Header().Set("Content-Type", "application/x-tar")
+		_, _ = w.Write(data)
 	case strings.HasPrefix(path, "/containers/") && strings.HasSuffix(path, "/logs") && r.Method == http.MethodGet:
 		id, _ := url.PathUnescape(strings.TrimSuffix(strings.TrimPrefix(path, "/containers/"), "/logs"))
 		c, ok := f.containers[id]
@@ -669,6 +680,31 @@ func TestDindRunnerListOrphansAndEphemeral(t *testing.T) {
 	require.False(t, res.Truncated)
 	require.NotEmpty(t, res.ContainerID)
 	require.Len(t, engine.containers, beforeCount, "ephemeral container must be removed")
+
+	// Ephemeral runs collect allowlisted /work/out files before removal and
+	// reject unsafe collection paths before creating a container.
+	archive, err := dind.BuildTarArchive([]dind.TarFile{{Name: "report.json", Data: []byte("{\"ok\":true}"), Mode: 0o644}})
+	require.NoError(t, err)
+	engine.archives["/work/out/report.json"] = archive
+	engine.nextLogs = "collected run\n"
+	collectBefore := len(engine.containerCreates)
+	res, err = runner.RunEphemeral(ctx, EphemeralSpec{
+		EngagementID: "eng1", ServiceName: "atomic", Image: "rt-lab-tools:local",
+		Cmd: []string{"echo", "hi"}, NetworkName: "rt-lab-eng1-a-net",
+		Timeout: 5 * time.Second, CollectFiles: []string{"/work/out/report.json"},
+	})
+	require.NoError(t, err)
+	require.Len(t, res.CollectedFiles, 1)
+	require.Equal(t, "/work/out/report.json", res.CollectedFiles[0].Path)
+	require.Equal(t, "{\"ok\":true}", string(res.CollectedFiles[0].Data))
+	require.Len(t, engine.containers, beforeCount, "ephemeral container must be removed after collection")
+	_, err = runner.RunEphemeral(ctx, EphemeralSpec{
+		EngagementID: "eng1", ServiceName: "atomic", Image: "rt-lab-tools:local",
+		Cmd: []string{"echo", "hi"}, NetworkName: "rt-lab-eng1-a-net",
+		CollectFiles: []string{"/etc/passwd"},
+	})
+	require.Error(t, err)
+	require.Equal(t, collectBefore+1, len(engine.containerCreates))
 
 	// Start failure removes the created container too.
 	engine.failStart = true

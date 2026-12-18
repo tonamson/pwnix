@@ -152,8 +152,33 @@ func newEngineLabManager(h *harness) (*labservice.Manager, *engineFakeLabRunner)
 	return mgr, fr
 }
 
-func seedApprovedLabApproval(t *testing.T, h *harness, id, runID string) {
+func ensureLabRun(t *testing.T, h *harness, runID, engagementID string) {
 	t.Helper()
+	if _, err := h.st.GetRun(h.ctx, runID); err == nil {
+		return
+	}
+	require.NoError(t, h.st.CreateRun(h.ctx, domain.Run{
+		ID: runID, EngagementID: engagementID, Goal: "lab test",
+		Origin: domain.OriginAPI, Status: domain.RunQueued,
+		ModelRoutingJSON: "{}", CreatedAt: *h.now,
+	}))
+}
+
+func seedLabStartInvocation(t *testing.T, h *harness, invID, approvalID, runID, toolName, argsJSON string, status domain.ToolInvocationStatus) {
+	t.Helper()
+	require.NoError(t, h.st.CreateToolInvocation(h.ctx, domain.ToolInvocation{
+		ID: invID, RunID: runID, NodeID: "node-1", ToolName: toolName,
+		ArgsJSON: argsJSON, NormalizedArgvJSON: "[]", Status: status,
+		Risk: "high", ScopeCheckJSON: `{}`, ApprovalID: approvalID,
+		RateLimitSnapshotJSON: "{}", CreatedAt: *h.now, UpdatedAt: *h.now,
+	}))
+}
+
+func seedApprovedLabApproval(t *testing.T, h *harness, id, runID, service string) {
+	t.Helper()
+	ensureLabRun(t, h, runID, testEngagementID)
+	seedLabStartInvocation(t, h, "inv-"+id, id, runID, LabServiceStartToolName,
+		fmt.Sprintf(`{"service":%q,"run_id":%q}`, service, runID), domain.InvocationDone)
 	require.NoError(t, h.st.CreateApproval(h.ctx, domain.Approval{
 		ID: id, RunID: runID, NodeID: "node-1", ToolInvocationID: "inv-" + id,
 		Description: "lab service start", Risk: "high", ProposedActionJSON: `{}`, InvocationHash: strings.Repeat("a", 64),
@@ -170,7 +195,7 @@ func TestLabServiceJobEnqueueDispatchAndFailureRecording(t *testing.T) {
 
 	// Start job enqueue -> worker handler -> service running + resources.
 	runID := "lab-run-1"
-	seedApprovedLabApproval(t, h, "appr-start-1", runID)
+	seedApprovedLabApproval(t, h, "appr-start-1", runID, "sliver")
 	jobID, err := h.eng.EnqueueLabServiceStart(h.ctx, testEngagementID, "sliver", runID, "node-1", "operator-1", "appr-start-1")
 	require.NoError(t, err)
 	job := h.claimJob("worker-1")
@@ -278,6 +303,138 @@ func TestLabServiceJobRequiresManager(t *testing.T) {
 		Kind: JobKindLabServiceReconcile, Payload: []byte(`{"engagement_id":"eng-1"}`),
 	}))
 	require.NotEmpty(t, engineTestEventsByKind(t, h, "lab_service_job_failed"))
+}
+
+func TestLabServiceStartJobForgedBindingsAndIdempotency(t *testing.T) {
+	h := newHarness(t)
+	h.seedAll(0)
+	seedLabEnablement(t, h)
+	mgr, fr := newEngineLabManager(h)
+	h.eng.LabServices = mgr
+
+	runStartJob := func(engagementID, service, runID, approvalID string) error {
+		t.Helper()
+		_, err := h.eng.EnqueueLabServiceStart(h.ctx, engagementID, service, runID, "node-1", "operator-1", approvalID)
+		require.NoError(t, err)
+		job := h.claimJob("worker-1")
+		handleErr := h.eng.HandleJob(h.ctx, *job)
+		require.NoError(t, h.q.Complete(h.ctx, job.ID, "worker-1"))
+		return handleErr
+	}
+	seedApproval := func(id, runID, toolName, argsJSON, invApprovalID string, status domain.ToolInvocationStatus, approvalStatus domain.ApprovalStatus) {
+		t.Helper()
+		seedLabStartInvocation(t, h, "inv-"+id, invApprovalID, runID, toolName, argsJSON, status)
+		require.NoError(t, h.st.CreateApproval(h.ctx, domain.Approval{
+			ID: id, RunID: runID, NodeID: "node-1", ToolInvocationID: "inv-" + id,
+			Description: "lab service start", Risk: "high", ProposedActionJSON: `{}`, InvocationHash: strings.Repeat("c", 64),
+			Status: approvalStatus, RequestedAt: *h.now, ExpiresAt: h.now.Add(15 * time.Minute), DecidedAt: *h.now,
+		}))
+	}
+
+	// Missing store fails closed instead of skipping approval checks.
+	require.NoError(t, h.st.CreateEngagement(h.ctx, domain.Engagement{
+		ID: "eng-2", Name: "Other", Client: "Client", Status: domain.EngagementActive,
+		ValidFrom: h.now.Add(-time.Hour), ValidTo: h.now.Add(time.Hour), CreatedAt: *h.now, UpdatedAt: *h.now,
+	}))
+	ensureLabRun(t, h, "run-other", "eng-2")
+	savedStore := h.eng.Store
+	h.eng.Store = nil
+	require.Error(t, h.eng.handleLabServiceStart(h.ctx, LabServiceJobPayload{
+		EngagementID: testEngagementID, ServiceName: "sliver", RunID: "run-other", ApprovalID: "appr-any",
+	}))
+	h.eng.Store = savedStore
+	require.Empty(t, fr.containers)
+
+	// Forged approval linked to a non-start tool invocation is rejected.
+	ensureLabRun(t, h, "run-forged", testEngagementID)
+	seedApproval("appr-wrong-tool", "run-forged", "lab_service_stop", `{"service":"sliver","run_id":"run-forged"}`, "appr-wrong-tool", domain.InvocationDone, domain.ApprovalApproved)
+	require.Error(t, runStartJob(testEngagementID, "sliver", "run-forged", "appr-wrong-tool"))
+	require.Empty(t, fr.containers)
+
+	// Invocation args must match payload service/run.
+	ensureLabRun(t, h, "run-args", testEngagementID)
+	seedApproval("appr-args", "run-args", LabServiceStartToolName, `{"service":"chisel","run_id":"run-args"}`, "appr-args", domain.InvocationDone, domain.ApprovalApproved)
+	require.Error(t, runStartJob(testEngagementID, "sliver", "run-args", "appr-args"))
+	require.Empty(t, fr.containers)
+
+	// Invocation must have been consumed by an approved tool call (not NeedsApproval).
+	ensureLabRun(t, h, "run-state", testEngagementID)
+	seedApproval("appr-state", "run-state", LabServiceStartToolName, `{"service":"sliver","run_id":"run-state"}`, "appr-state", domain.InvocationNeedsApproval, domain.ApprovalApproved)
+	require.Error(t, runStartJob(testEngagementID, "sliver", "run-state", "appr-state"))
+	require.Empty(t, fr.containers)
+
+	// Invocation must be bound to the same approval.
+	ensureLabRun(t, h, "run-invlink", testEngagementID)
+	seedApproval("appr-invlink", "run-invlink", LabServiceStartToolName, `{"service":"sliver","run_id":"run-invlink"}`, "appr-other", domain.InvocationDone, domain.ApprovalApproved)
+	require.Error(t, runStartJob(testEngagementID, "sliver", "run-invlink", "appr-invlink"))
+	require.Empty(t, fr.containers)
+
+	// Run must belong to the payload engagement.
+	ensureLabRun(t, h, "run-cross", testEngagementID)
+	seedApproval("appr-cross", "run-cross", LabServiceStartToolName, `{"service":"sliver","run_id":"run-cross"}`, "appr-cross", domain.InvocationDone, domain.ApprovalApproved)
+	require.Error(t, runStartJob("eng-2", "sliver", "run-cross", "appr-cross"))
+	require.Empty(t, fr.containers)
+
+	// Valid approved start succeeds once; replay/reclaim is idempotent (no
+	// duplicate service rows or container creation).
+	ensureLabRun(t, h, "run-good", testEngagementID)
+	seedLabStartInvocation(t, h, "inv-appr-good", "appr-good", "run-good", LabServiceStartToolName, `{"service":"sliver","run_id":"run-good"}`, domain.InvocationDone)
+	require.NoError(t, h.st.CreateApproval(h.ctx, domain.Approval{
+		ID: "appr-good", RunID: "run-good", NodeID: "node-1", ToolInvocationID: "inv-appr-good",
+		Description: "lab service start", Risk: "high", ProposedActionJSON: `{}`, InvocationHash: strings.Repeat("d", 64),
+		Status: domain.ApprovalApproved, RequestedAt: *h.now, ExpiresAt: h.now.Add(15 * time.Minute), DecidedAt: *h.now,
+	}))
+	require.NoError(t, runStartJob(testEngagementID, "sliver", "run-good", "appr-good"))
+	createBefore := 0
+	for _, call := range fr.calls {
+		if call == "create_container:sliver" {
+			createBefore++
+		}
+	}
+	require.Equal(t, 1, createBefore)
+	require.NoError(t, runStartJob(testEngagementID, "sliver", "run-good", "appr-good"))
+	services, err := h.st.ListLabServicesByRun(h.ctx, "run-good")
+	require.NoError(t, err)
+	require.Len(t, services, 1)
+	require.Equal(t, "appr-good", services[0].ApprovalID)
+	createAfter := 0
+	for _, call := range fr.calls {
+		if call == "create_container:sliver" {
+			createAfter++
+		}
+	}
+	require.Equal(t, 1, createAfter)
+	require.NoError(t, h.st.VerifyEventChain(h.ctx))
+}
+
+func TestLabServiceReconcileJobRequiresLabProfileOptIn(t *testing.T) {
+	h := newHarness(t)
+	h.seedAll(0)
+	mgr, fr := newEngineLabManager(h)
+	h.eng.LabServices = mgr
+	// Default global lab settings (empty allowed profiles) deny even with
+	// phase3_enabled on the engagement.
+	require.NoError(t, h.st.UpsertEngagementPolicy(h.ctx, domain.EngagementPolicy{
+		EngagementID: testEngagementID, ApprovalMode: domain.ApprovalModeRiskBased,
+		Phase3Enabled: true, LabProfiles: []string{"lab-isolated"}, UpdatedAt: *h.now,
+	}))
+	require.NoError(t, h.st.UpsertLabSettings(h.ctx, domain.LabSettings{UpdatedAt: *h.now}))
+	_, err := h.eng.EnqueueLabServiceReconcile(h.ctx, testEngagementID, "op")
+	require.NoError(t, err)
+	job := h.claimJob("worker-1")
+	require.Error(t, h.eng.HandleJob(h.ctx, *job))
+	require.NoError(t, h.q.Complete(h.ctx, job.ID, "worker-1"))
+	require.NotContains(t, fr.calls, "list_orphans")
+
+	// Explicit global + engagement opt-in allows reconcile.
+	seedLabEnablement(t, h)
+	fr.orphans = labrunner.OrphanSet{Containers: []string{"orphan-ctr"}}
+	_, err = h.eng.EnqueueLabServiceReconcile(h.ctx, testEngagementID, "op")
+	require.NoError(t, err)
+	job = h.claimJob("worker-1")
+	require.NoError(t, h.eng.HandleJob(h.ctx, *job))
+	require.NoError(t, h.q.Complete(h.ctx, job.ID, "worker-1"))
+	require.Contains(t, fr.calls, "remove_container:orphan-ctr")
 }
 
 type fakePhase3RuntimeHook struct {

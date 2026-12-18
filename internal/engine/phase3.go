@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -11,6 +12,15 @@ import (
 	"rtresearch/internal/inteltools"
 	"rtresearch/internal/labservice"
 )
+
+// LabServiceStartToolName is the registered internal tool that owns
+// lab_service_start approvals; queue handlers bind approved starts to it.
+const LabServiceStartToolName = "lab_service_start"
+
+type labServiceStartArgs struct {
+	Service string `json:"service"`
+	RunID   string `json:"run_id"`
+}
 
 // Phase3ToolRuntime is implemented by the Phase 3 service tool runtime. Its
 // CleanupRun hook is called on run terminal paths (stop, fail, complete) with
@@ -107,32 +117,65 @@ func (e *Engine) handleLabServiceStart(ctx context.Context, p LabServiceJobPaylo
 		e.recordLabServiceJobFailure(ctx, JobKindLabServiceStart, p, err)
 		return err
 	}
-	// Approval-gated start: an approval ID must exist, be approved, belong to
-	// the requested run and not be expired. The internal tool flow already
-	// consumed the linked single-use invocation before enqueueing; this second
-	// boundary prevents forged queue rows from starting without approval.
-	if e.Store != nil {
-		approval, aerr := e.Store.GetApproval(ctx, approvalID)
-		if aerr != nil {
-			err := fmt.Errorf("engine: lab_service_start approval %q is unavailable: %w", approvalID, aerr)
-			e.recordLabServiceJobFailure(ctx, JobKindLabServiceStart, p, err)
-			return err
-		}
-		if approval.Status != domain.ApprovalApproved {
-			err := fmt.Errorf("engine: lab_service_start approval %q is %s", approvalID, approval.Status)
-			e.recordLabServiceJobFailure(ctx, JobKindLabServiceStart, p, err)
-			return err
-		}
-		if approval.RunID != runID {
-			err := fmt.Errorf("engine: lab_service_start approval %q belongs to run %q", approvalID, approval.RunID)
-			e.recordLabServiceJobFailure(ctx, JobKindLabServiceStart, p, err)
-			return err
-		}
-		if !approval.ExpiresAt.IsZero() && !e.now().Before(approval.ExpiresAt) {
-			err := fmt.Errorf("engine: lab_service_start approval %q expired", approvalID)
-			e.recordLabServiceJobFailure(ctx, JobKindLabServiceStart, p, err)
-			return err
-		}
+	fail := func(err error) error {
+		e.recordLabServiceJobFailure(ctx, JobKindLabServiceStart, p, err)
+		return err
+	}
+	// Approval-gated start boundary against forged/replayed queue rows. The
+	// approval must be approved, unexpired, bound to a linked lab_service_start
+	// tool invocation (matching run/approval/canonical service+run args and an
+	// actually consumed invocation state) whose run belongs to the engagement.
+	// One approval can bind at most one service row (Manager.StartService is
+	// idempotent on approval_id).
+	if e == nil || e.Store == nil {
+		return fail(errors.New("engine: store is not configured for lab_service_start approval checks"))
+	}
+	approval, aerr := e.Store.GetApproval(ctx, approvalID)
+	if aerr != nil {
+		return fail(fmt.Errorf("engine: lab_service_start approval %q is unavailable: %w", approvalID, aerr))
+	}
+	if approval.Status != domain.ApprovalApproved {
+		return fail(fmt.Errorf("engine: lab_service_start approval %q is %s", approvalID, approval.Status))
+	}
+	if approval.RunID != runID {
+		return fail(fmt.Errorf("engine: lab_service_start approval %q belongs to run %q", approvalID, approval.RunID))
+	}
+	if !approval.ExpiresAt.IsZero() && !e.now().Before(approval.ExpiresAt) {
+		return fail(fmt.Errorf("engine: lab_service_start approval %q expired", approvalID))
+	}
+	invocationID := strings.TrimSpace(approval.ToolInvocationID)
+	if invocationID == "" {
+		return fail(fmt.Errorf("engine: lab_service_start approval %q has no linked tool invocation", approvalID))
+	}
+	invocation, ierr := e.Store.GetToolInvocation(ctx, invocationID)
+	if ierr != nil {
+		return fail(fmt.Errorf("engine: lab_service_start approval %q linked invocation %q is unavailable: %w", approvalID, invocationID, ierr))
+	}
+	if invocation.ToolName != LabServiceStartToolName {
+		return fail(fmt.Errorf("engine: lab_service_start approval %q invocation tool %q does not match %q", approvalID, invocation.ToolName, LabServiceStartToolName))
+	}
+	if invocation.RunID != runID {
+		return fail(fmt.Errorf("engine: lab_service_start approval %q linked invocation belongs to run %q", approvalID, invocation.RunID))
+	}
+	if invocation.ApprovalID != approvalID {
+		return fail(fmt.Errorf("engine: lab_service_start approval %q linked invocation is bound to approval %q", approvalID, invocation.ApprovalID))
+	}
+	switch invocation.Status {
+	case domain.InvocationRunning, domain.InvocationDone:
+	default:
+		return fail(fmt.Errorf("engine: lab_service_start approval %q linked invocation is %s (not consumed by an approved tool call)", approvalID, invocation.Status))
+	}
+	var invArgs labServiceStartArgs
+	if err := json.Unmarshal([]byte(invocation.ArgsJSON), &invArgs); err != nil ||
+		invArgs.Service != serviceName || invArgs.RunID != runID {
+		return fail(fmt.Errorf("engine: lab_service_start approval %q linked invocation args do not match service %q run %q", approvalID, serviceName, runID))
+	}
+	run, rerr := e.Store.GetRun(ctx, runID)
+	if rerr != nil {
+		return fail(fmt.Errorf("engine: lab_service_start run %q is unavailable: %w", runID, rerr))
+	}
+	if run.EngagementID != engagementID {
+		return fail(fmt.Errorf("engine: lab_service_start run %q does not belong to engagement %q", runID, engagementID))
 	}
 	row, err := mgr.StartService(ctx, labservice.StartInput{
 		EngagementID: engagementID,
@@ -191,6 +234,27 @@ func (e *Engine) handleLabServiceReconcile(ctx context.Context, p LabServiceJobP
 		err := fmt.Errorf("engine: lab_service_reconcile job requires engagement_id")
 		e.recordLabServiceJobFailure(ctx, JobKindLabServiceReconcile, p, err)
 		return err
+	}
+	fail := func(err error) error {
+		e.recordLabServiceJobFailure(ctx, JobKindLabServiceReconcile, p, err)
+		return err
+	}
+	if e == nil || e.Store == nil {
+		return fail(errors.New("engine: store is not configured for lab_service_reconcile policy checks"))
+	}
+	if _, err := e.Store.GetEngagement(ctx, engagementID); err != nil {
+		return fail(fmt.Errorf("engine: lab_service_reconcile engagement %q is unavailable: %w", engagementID, err))
+	}
+	settings, err := e.Store.GetLabSettings(ctx)
+	if err != nil || settings == nil {
+		return fail(errors.New("engine: lab_service_reconcile global lab settings are unavailable"))
+	}
+	pol, err := e.Store.GetEngagementPolicy(ctx, engagementID)
+	if err != nil || pol == nil {
+		return fail(errors.New("engine: lab_service_reconcile engagement policy is unavailable"))
+	}
+	if _, err := labservice.ResolveEnabledLabProfile(settings, pol); err != nil {
+		return fail(fmt.Errorf("engine: lab_service_reconcile denied: %w", err))
 	}
 	if err := mgr.Reconcile(ctx, engagementID); err != nil {
 		e.recordLabServiceJobFailure(ctx, JobKindLabServiceReconcile, p, err)

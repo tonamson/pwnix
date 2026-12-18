@@ -249,8 +249,8 @@ func Specs(exec *Executor) []engine.InternalToolSpec {
 		phase3Spec(exec, ToolLabServiceStart, "Queue an approved Phase 3 lab service start (lab-only descriptor, global + engagement lab policy and runner/image gates fail closed).", []string{"exploit"}, startSchema()),
 		phase3Spec(exec, ToolLabServiceStop, "Queue an approved stop/cleanup of a Phase 3 lab service with container, volume and network attestation.", []string{"exploit"}, serviceIDSchema()),
 		phase3Spec(exec, ToolLabServiceStatus, "Return persisted metadata/status/health for a Phase 3 lab service (no secrets, no dind calls).", []string{"exploit", "verifier"}, serviceIDSchema()),
-		phase3Spec(exec, ToolLabServiceAction, "Record a strictly validated allowlisted action for a Phase 3 lab service; chisel pivot targets are scope-checked (exclude wins) before approval.", []string{"exploit"}, actionSchema()),
-		phase3Spec(exec, ToolLabServiceReconcile, "Queue an approved Phase 3 lab reconcile that removes orphan containers/volumes/networks and refreshes availability.", []string{"exploit"}, reconcileSchema()),
+		phase3Spec(exec, ToolLabServiceAction, "Record a strictly validated allowlisted action for a Phase 3 lab service; chisel pivot targets are scope-checked (exclude wins) before approval (baseline action execution is record-only pending).", []string{"exploit"}, actionSchema()),
+		phase3Spec(exec, ToolLabServiceReconcile, "Queue an approved Phase 3 lab reconcile that removes orphan containers/volumes/networks and refreshes availability (requires explicit global + engagement lab profile opt-in).", []string{"exploit"}, reconcileSchema()),
 	}
 }
 

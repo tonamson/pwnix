@@ -640,6 +640,57 @@ func (s *Store) CreateLabService(ctx context.Context, svc domain.LabService) err
 	return mapConstraintErr(err)
 }
 
+// GetLabServiceByApproval returns the lab service bound to a non-empty approval
+// ID, or ErrNotFound when no service has claimed it.
+func (s *Store) GetLabServiceByApproval(ctx context.Context, approvalID string) (*domain.LabService, error) {
+	if strings.TrimSpace(approvalID) == "" {
+		return nil, ErrNotFound
+	}
+	svc, err := scanLabService(s.db.QueryRowContext(ctx,
+		`SELECT `+labServiceCols+` FROM lab_services WHERE approval_id=? ORDER BY created_at, id LIMIT 1`, approvalID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &svc, nil
+}
+
+// CreateLabServiceOnce atomically inserts svc unless a lab service row already
+// exists for the same non-empty approval ID. It returns the persisted existing
+// row and created=false when the approval was already bound, so a replayed or
+// concurrently claimed start job can never create a duplicate service.
+func (s *Store) CreateLabServiceOnce(ctx context.Context, svc domain.LabService) (*domain.LabService, bool, error) {
+	normalized, err := validateLabService(svc)
+	if err != nil {
+		return nil, false, err
+	}
+	res, err := s.db.ExecContext(ctx, `INSERT INTO lab_services (`+labServiceCols+`)
+		SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?
+		WHERE NOT EXISTS (SELECT 1 FROM lab_services WHERE approval_id=? AND approval_id != '')`,
+		normalized.ID, normalized.EngagementID, normalized.RunID, normalized.NodeID,
+		normalized.ServiceName, normalized.ImageRef, string(normalized.Status),
+		string(normalized.Health), string(normalized.CleanupState), normalized.LastError,
+		string(normalized.LabProfile), normalized.NetworkName, normalized.ContainerID,
+		normalized.ApprovalID, string(normalized.LimitsJSON), string(normalized.CleanupSpecJSON),
+		string(normalized.MetadataJSON), formatOptionalTime(normalized.ExpiresAt),
+		formatTime(normalized.CreatedAt), formatTime(normalized.UpdatedAt),
+		formatOptionalTime(normalized.StoppedAt), normalized.ApprovalID)
+	if err != nil {
+		return nil, false, mapConstraintErr(err)
+	}
+	if n, _ := res.RowsAffected(); n > 0 {
+		out := normalized
+		return &out, true, nil
+	}
+	existing, err := s.GetLabServiceByApproval(ctx, normalized.ApprovalID)
+	if err != nil {
+		return nil, false, err
+	}
+	return existing, false, nil
+}
+
 func scanLabService(sc scanner) (domain.LabService, error) {
 	var svc domain.LabService
 	var status, health, cleanupState, labProfile, limitsJSON, cleanupSpecJSON, metadataJSON string

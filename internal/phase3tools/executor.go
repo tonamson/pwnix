@@ -29,7 +29,7 @@ import (
 
 // Tool names registered in the M6 shared internal-tool registry.
 const (
-	ToolLabServiceStart     = "lab_service_start"
+	ToolLabServiceStart     = engine.LabServiceStartToolName
 	ToolLabServiceStop      = "lab_service_stop"
 	ToolLabServiceStatus    = "lab_service_status"
 	ToolLabServiceAction    = "lab_service_action"
@@ -244,22 +244,26 @@ func containsString(list []string, want string) bool {
 	return false
 }
 
-func (x *Executor) checkReconcileGate(ctx context.Context, engagementID string) error {
+func (x *Executor) checkReconcileGate(ctx context.Context, engagementID string) (domain.LabProfile, error) {
+	if x == nil || x.Store == nil {
+		return "", errors.New("phase3tools: store is not configured")
+	}
 	settings, err := x.Store.GetLabSettings(ctx)
 	if err != nil || settings == nil {
-		return labservice.ErrServiceUnavailable{Reason: "global lab settings are unavailable"}
+		return "", labservice.ErrServiceUnavailable{Reason: "global lab settings are unavailable"}
 	}
 	pol, err := x.Store.GetEngagementPolicy(ctx, engagementID)
+	if err != nil || pol == nil {
+		return "", labservice.ErrServiceUnavailable{Reason: "engagement policy is unavailable"}
+	}
+	// Reconcile mutates lab-only resources and requires the same explicit
+	// global + engagement lab profile opt-in as service start (no default
+	// enablement from phase3_enabled alone).
+	profile, err := labservice.ResolveEnabledLabProfile(settings, pol)
 	if err != nil {
-		return labservice.ErrServiceUnavailable{Reason: "engagement policy is unavailable"}
+		return "", err
 	}
-	if err := domain.ValidateLabProfiles(pol.LabProfiles); err != nil {
-		return labservice.ErrServiceUnavailable{Reason: "engagement lab profile policy is invalid"}
-	}
-	if !pol.Phase3Enabled {
-		return labservice.ErrServiceUnavailable{Reason: "phase3 is not enabled for this engagement"}
-	}
-	return nil
+	return profile, nil
 }
 
 // --- execute methods -------------------------------------------------------
@@ -425,14 +429,20 @@ func (x *Executor) executeAction(ctx context.Context, req engine.InternalToolReq
 		return engine.InternalToolResult{}, x.denyCause(ctx, req.ToolName, req.EngagementID, svc.ID, d.Name, args.Action, err)
 	}
 	var (
-		chiselArgv    []string
-		chiselRemotes []string
+		chiselArgv       []string
+		chiselRemotes    []string
+		chiselListenPort int
 	)
 	if d.Name == "chisel" && args.Action == "start_tunnel" {
 		if d.LabProfile != domain.LabProfileIsolated {
 			return engine.InternalToolResult{}, x.deny(ctx, req.ToolName, req.EngagementID, svc.ID, d.Name, args.Action, "chisel tunnels are only allowed in lab-isolated")
 		}
 		remotes, err := parseChiselForwards(paramsObj)
+		if err != nil {
+			_ = x.emitPivotScopeDenied(ctx, req, svc.ID, "start_tunnel", err.Error(), "")
+			return engine.InternalToolResult{}, err
+		}
+		listenPort, _, err := chiselListenPortFromParams(paramsObj)
 		if err != nil {
 			_ = x.emitPivotScopeDenied(ctx, req, svc.ID, "start_tunnel", err.Error(), "")
 			return engine.InternalToolResult{}, err
@@ -445,13 +455,14 @@ func (x *Executor) executeAction(ctx context.Context, req engine.InternalToolReq
 		if err := x.validatePivotScope(ctx, req, svc.ID, remotes, scopeRules); err != nil {
 			return engine.InternalToolResult{}, err
 		}
-		argv, err := BuildChiselClientArgv(remotes)
+		argv, err := BuildChiselClientArgv(remotes, listenPort)
 		if err != nil {
 			_ = x.emitPivotScopeDenied(ctx, req, svc.ID, "start_tunnel", err.Error(), "")
 			return engine.InternalToolResult{}, err
 		}
 		chiselArgv = argv
 		chiselRemotes = remotes
+		chiselListenPort = listenPort
 	}
 	if err := x.checkLabGates(ctx, req.EngagementID, d, true, true); err != nil {
 		return engine.InternalToolResult{}, x.denyCause(ctx, req.ToolName, req.EngagementID, svc.ID, d.Name, args.Action, err)
@@ -482,7 +493,10 @@ func (x *Executor) executeAction(ctx context.Context, req engine.InternalToolReq
 	if len(chiselArgv) > 0 {
 		output["argv"] = chiselArgv
 		output["remotes"] = chiselRemotes
+		output["listen_port"] = chiselListenPort
+		output["server"] = ChiselServerURL
 		output["mode"] = "no-socks"
+		output["execution"] = "record_only_baseline"
 	}
 	var artifactIDs []string
 	if x.Artifacts != nil && req.RunID != "" {
@@ -501,6 +515,10 @@ func (x *Executor) executeAction(ctx context.Context, req engine.InternalToolReq
 		}
 	}
 	if len(chiselArgv) > 0 {
+		// Baseline record-only pivoting: the validated chisel client argv is
+		// requested and persisted as a pending action; no tunnel process is
+		// launched (there is no remote exec wrapper in the M7 baseline), so the
+		// audit event must not claim the tunnel started.
 		payload := map[string]any{
 			"service_id":    svc.ID,
 			"engagement_id": req.EngagementID,
@@ -510,11 +528,15 @@ func (x *Executor) executeAction(ctx context.Context, req engine.InternalToolReq
 			"action_id":     action.ID,
 			"approval_id":   req.ApprovalID,
 			"status":        string(action.Status),
+			"requested":     true,
+			"execution":     "record_only_baseline",
 			"mode":          "no-socks",
+			"server":        ChiselServerURL,
+			"listen_port":   chiselListenPort,
 			"argv":          chiselArgv,
 			"remotes":       chiselRemotes,
 		}
-		if err := x.emitEvent(ctx, req.RunID, req.NodeID, "pivot_tunnel_started", domain.EventActorSystem, "phase3tools", payload); err != nil {
+		if err := x.emitEvent(ctx, req.RunID, req.NodeID, "pivot_tunnel_requested", domain.EventActorSystem, "phase3tools", payload); err != nil {
 			return engine.InternalToolResult{}, err
 		}
 	}
@@ -550,7 +572,7 @@ func (x *Executor) executeReconcile(ctx context.Context, req engine.InternalTool
 	if err := x.requireDeps(); err != nil {
 		return engine.InternalToolResult{}, x.denyCause(ctx, req.ToolName, req.EngagementID, "", "", "reconcile", err)
 	}
-	if err := x.checkReconcileGate(ctx, req.EngagementID); err != nil {
+	if _, err := x.checkReconcileGate(ctx, req.EngagementID); err != nil {
 		return engine.InternalToolResult{}, x.denyCause(ctx, req.ToolName, req.EngagementID, "", "", "reconcile", err)
 	}
 	if x.Jobs == nil {
@@ -656,15 +678,76 @@ func normalizeForwardTarget(target string) (string, error) {
 	return net.JoinHostPort(hostLower, strconv.Itoa(port)), nil
 }
 
-// BuildChiselClientArgv returns the fixed chisel client argv for explicitly
-// validated forward targets. It intentionally contains no SOCKS mode, reverse
-// tunneling, shell interpretation or arbitrary flags.
-func BuildChiselClientArgv(remotes []string) ([]string, error) {
+const (
+	// ChiselServerURL is the fixed loopback server address inside the
+	// rt-lab-pivot service container used by the recorded client argv contract.
+	ChiselServerURL = "http://127.0.0.1:8080"
+	// DefaultChiselListenPort is used when start_tunnel omits listen_port.
+	DefaultChiselListenPort = 18080
+)
+
+func chiselListenPortFromParams(params map[string]any) (int, bool, error) {
+	raw, ok := params["listen_port"]
+	if !ok || raw == nil {
+		return DefaultChiselListenPort, false, nil
+	}
+	var value int
+	switch v := raw.(type) {
+	case json.Number:
+		i, err := v.Int64()
+		if err != nil {
+			return 0, false, fmt.Errorf("%w: listen_port must be an integer", ErrScopeDenied)
+		}
+		value = int(i)
+	case float64:
+		if float64(int(v)) != v {
+			return 0, false, fmt.Errorf("%w: listen_port must be an integer", ErrScopeDenied)
+		}
+		value = int(v)
+	case int:
+		value = v
+	case int64:
+		value = int(v)
+	default:
+		return 0, false, fmt.Errorf("%w: listen_port must be an integer", ErrScopeDenied)
+	}
+	if value < 1024 || value > 65535 {
+		return 0, false, fmt.Errorf("%w: listen_port must be between 1024 and 65535", ErrScopeDenied)
+	}
+	return value, true, nil
+}
+
+func chiselRemoteMapping(localPort int, target string) (string, error) {
+	host, portText, err := net.SplitHostPort(target)
+	if err != nil {
+		return "", fmt.Errorf("forward target must be host:port")
+	}
+	hostPart := host
+	if strings.Contains(host, ":") {
+		hostPart = "[" + host + "]"
+	}
+	return fmt.Sprintf("%d:%s:%s", localPort, hostPart, portText), nil
+}
+
+// BuildChiselClientArgv returns a valid fixed chisel client argv for explicitly
+// validated forward targets: client [options] <server> <localPort:remoteHost:remotePort>.
+// It intentionally contains no SOCKS mode, reverse tunneling, shell
+// interpretation or arbitrary flags. listenPort is the first local forward
+// port (defaulting to DefaultChiselListenPort when zero); additional remotes
+// map to consecutive local ports.
+func BuildChiselClientArgv(remotes []string, listenPort int) ([]string, error) {
 	if len(remotes) == 0 {
 		return nil, fmt.Errorf("%w: no explicit forward targets", ErrScopeDenied)
 	}
 	if len(remotes) > 16 {
 		return nil, fmt.Errorf("%w: too many forward targets", ErrScopeDenied)
+	}
+	basePort := listenPort
+	if basePort == 0 {
+		basePort = DefaultChiselListenPort
+	}
+	if basePort < 1024 || basePort > 65535 {
+		return nil, fmt.Errorf("%w: listen_port must be between 1024 and 65535", ErrScopeDenied)
 	}
 	normalized := make([]string, 0, len(remotes))
 	seen := map[string]bool{}
@@ -682,8 +765,17 @@ func BuildChiselClientArgv(remotes []string) ([]string, error) {
 	if len(normalized) == 0 {
 		return nil, fmt.Errorf("%w: no explicit forward targets", ErrScopeDenied)
 	}
-	argv := []string{"/usr/local/bin/chisel", "client", "--no-color", "--max-retry-count", "1"}
-	argv = append(argv, normalized...)
+	if basePort+len(normalized)-1 > 65535 {
+		return nil, fmt.Errorf("%w: listen_port range exceeds 65535", ErrScopeDenied)
+	}
+	argv := []string{"/usr/local/bin/chisel", "client", "--no-color", "--max-retry-count", "1", ChiselServerURL}
+	for i, target := range normalized {
+		mapping, err := chiselRemoteMapping(basePort+i, target)
+		if err != nil {
+			return nil, fmt.Errorf("%w: %v", ErrScopeDenied, err)
+		}
+		argv = append(argv, mapping)
+	}
 	return argv, nil
 }
 
@@ -829,7 +921,7 @@ func (x *Executor) sanitizeArgs(ctx context.Context, toolName string, canonical 
 		if err := x.requireDeps(); err != nil {
 			return nil, err
 		}
-		if err := x.checkReconcileGate(ctx, eng.ID); err != nil {
+		if _, err := x.checkReconcileGate(ctx, eng.ID); err != nil {
 			_ = x.emitEvent(ctx, "", "", "lab_service_denied", domain.EventActorSystem, toolName, map[string]any{
 				"tool": toolName, "engagement_id": eng.ID, "action": "reconcile", "reason": intel.RedactSecrets(err.Error(), nil),
 			})
@@ -892,6 +984,10 @@ func (x *Executor) sanitizeArgs(ctx context.Context, toolName string, canonical 
 				})
 				return nil, err
 			}
+			listenPort, hasListenPort, err := chiselListenPortFromParams(paramsObj)
+			if err != nil {
+				return nil, err
+			}
 			if err := x.validatePivotScope(ctx, engine.InternalToolRequest{
 				EngagementID:  eng.ID,
 				ToolName:      ToolLabServiceAction,
@@ -899,12 +995,16 @@ func (x *Executor) sanitizeArgs(ctx context.Context, toolName string, canonical 
 			}, args.ServiceID, remotes, scopeRules); err != nil {
 				return nil, err
 			}
-			// Return canonical chisel params with normalized explicit remotes.
+			// Return canonical chisel params with normalized explicit remotes
+			// and the caller-supplied listen_port preserved.
 			normalized := make([]any, 0, len(remotes))
 			for _, remote := range remotes {
 				normalized = append(normalized, remote)
 			}
 			paramsObj = map[string]any{"remotes": normalized}
+			if hasListenPort {
+				paramsObj["listen_port"] = listenPort
+			}
 		}
 		if err := x.checkLabGates(ctx, eng.ID, d, true, true); err != nil {
 			_ = x.emitEvent(ctx, "", "", "lab_service_denied", domain.EventActorSystem, toolName, map[string]any{
@@ -1021,10 +1121,17 @@ func (x *Executor) policyMeta(ctx context.Context, toolName string, validatedArg
 		}
 		return meta, nil
 	case ToolLabServiceReconcile:
-		if _, err := parseReconcileArgs(validatedArgs); err != nil {
+		args, err := parseReconcileArgs(validatedArgs)
+		if err != nil {
+			return policy.ToolMeta{}, err
+		}
+		profile, err := x.checkReconcileGate(ctx, args.EngagementID)
+		if err != nil {
 			return policy.ToolMeta{}, err
 		}
 		meta.Risk = "medium"
+		meta.LabProfile = string(profile)
+		meta.LabOnly = true
 		meta.NetworkMode = "local"
 		meta.ApprovalClass = "exploit"
 		meta.ActionKey = "reconcile"
@@ -1206,6 +1313,9 @@ func (x *Executor) approvalPreview(ctx context.Context, engagementID, toolName s
 			if remotes, err := parseChiselForwards(params); err == nil {
 				preview["forwards"] = remotes
 				preview["mode"] = "no-socks"
+				if listenPort, _, lerr := chiselListenPortFromParams(params); lerr == nil {
+					preview["listen_port"] = listenPort
+				}
 			}
 		}
 	}

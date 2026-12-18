@@ -374,6 +374,18 @@ func (m *Manager) StartService(ctx context.Context, input StartInput) (*domain.L
 	if !ok {
 		return nil, ErrServiceUnavailable{Reason: fmt.Sprintf("unknown lab service %q", input.ServiceName)}
 	}
+	// One service per approval: replaying or reclaiming an approved start job
+	// returns the already-bound service idempotently without new side effects,
+	// while reusing an approval for a different engagement/run/service fails
+	// closed.
+	if existing, err := m.Store.GetLabServiceByApproval(ctx, input.ApprovalID); err == nil {
+		if existing.EngagementID != input.EngagementID || existing.RunID != input.RunID || existing.ServiceName != descriptor.Name {
+			return nil, ErrServiceUnavailable{Reason: fmt.Sprintf("approval_id %q is already bound to another lab service", input.ApprovalID)}
+		}
+		return existing, nil
+	} else if !errors.Is(err, store.ErrNotFound) {
+		return nil, fmt.Errorf("load lab service by approval: %w", err)
+	}
 	if !descriptor.LabOnly || descriptor.ProductionAllowable {
 		return nil, ErrServiceUnavailable{Reason: fmt.Sprintf("service %q is not lab-only", descriptor.Name)}
 	}
@@ -499,8 +511,15 @@ func (m *Manager) StartService(ctx context.Context, input StartInput) (*domain.L
 		CreatedAt:       now,
 		UpdatedAt:       now,
 	}
-	if err := m.Store.CreateLabService(ctx, *row); err != nil {
+	persisted, created, err := m.Store.CreateLabServiceOnce(ctx, *row)
+	if err != nil {
 		return nil, fmt.Errorf("create lab service row: %w", err)
+	}
+	if !created {
+		if persisted.EngagementID == input.EngagementID && persisted.RunID == input.RunID && persisted.ServiceName == descriptor.Name {
+			return persisted, nil
+		}
+		return nil, ErrServiceUnavailable{Reason: fmt.Sprintf("approval_id %q is already bound to another lab service", input.ApprovalID)}
 	}
 
 	res := resourceList{Networks: networks, Volumes: volumes}

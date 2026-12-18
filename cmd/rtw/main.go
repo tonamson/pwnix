@@ -23,7 +23,6 @@ import (
 	"rtresearch/internal/curator"
 	"rtresearch/internal/datatools"
 	"rtresearch/internal/dind"
-	"rtresearch/internal/domain"
 	"rtresearch/internal/engine"
 	"rtresearch/internal/gateway"
 	"rtresearch/internal/intel"
@@ -113,8 +112,9 @@ func registerPhase3InternalTools(exec *phase3tools.Executor) error {
 }
 
 // runLabMaintenanceOnce performs one Phase 3 lab maintenance pass: availability
-// refresh, TTL cleanup and orphan reconcile for engagements with lab services.
-// Availability/service status/health rows are persisted in SQLite for rtd.
+// refresh, TTL cleanup and orphan reconcile for every engagement (orphans are
+// swept even when no service row exists). Availability/service status/health
+// rows are persisted in SQLite for rtd. Uses the manager clock when set.
 func runLabMaintenanceOnce(ctx context.Context, st *store.Store, mgr *labservice.Manager) error {
 	if st == nil {
 		return errors.New("rtw: store is not configured")
@@ -126,7 +126,11 @@ func runLabMaintenanceOnce(ctx context.Context, st *store.Store, mgr *labservice
 	if err := mgr.UpdateAvailability(ctx); err != nil {
 		errs = append(errs, fmt.Errorf("update lab availability: %w", err))
 	}
-	if err := mgr.CleanupExpired(ctx, time.Now()); err != nil {
+	now := time.Now()
+	if mgr.Now != nil {
+		now = mgr.Now()
+	}
+	if err := mgr.CleanupExpired(ctx, now); err != nil {
 		errs = append(errs, fmt.Errorf("cleanup expired lab services: %w", err))
 	}
 	engagements, err := st.ListEngagements(ctx)
@@ -135,25 +139,6 @@ func runLabMaintenanceOnce(ctx context.Context, st *store.Store, mgr *labservice
 		return errors.Join(errs...)
 	}
 	for _, eng := range engagements {
-		services, err := mgr.ListByEngagement(ctx, eng.ID)
-		if err != nil {
-			errs = append(errs, fmt.Errorf("list lab services for engagement %q: %w", eng.ID, err))
-			continue
-		}
-		needsReconcile := false
-		for _, svc := range services {
-			switch svc.Status {
-			case domain.LabServiceStatusCreating, domain.LabServiceStatusRunning, domain.LabServiceStatusStopping:
-				needsReconcile = true
-			case domain.LabServiceStatusFailed:
-				if svc.CleanupState == domain.LabServiceCleanupStateRequested || svc.CleanupState == domain.LabServiceCleanupStateFailed {
-					needsReconcile = true
-				}
-			}
-		}
-		if !needsReconcile {
-			continue
-		}
 		if err := mgr.Reconcile(ctx, eng.ID); err != nil {
 			errs = append(errs, fmt.Errorf("reconcile lab services for engagement %q: %w", eng.ID, err))
 		}

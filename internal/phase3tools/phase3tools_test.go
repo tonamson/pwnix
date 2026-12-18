@@ -531,7 +531,8 @@ func TestChiselPivotScopeAllowDenyExcludeAndAudit(t *testing.T) {
 	require.Empty(t, env.runner.calls)
 	require.NotEmpty(t, eventsWithKind(allEvents(t, env.store), "pivot_scope_denied"))
 
-	// Allowed explicit target records the action, emits audit events and fixed no-SOCKS argv.
+	// Allowed explicit target records the action, emits requested audit event
+	// and fixed no-SOCKS argv with server URL and explicit remote mapping.
 	canonicalAllowed, err := env.specs[ToolLabServiceAction].ValidateContext(ctx, writeAction("10.0.0.5:445"))
 	require.NoError(t, err)
 	sanitized, err := env.specs[ToolLabServiceAction].SanitizeContext(ctx, canonicalAllowed, env.eng, scopeRules, nil)
@@ -549,6 +550,7 @@ func TestChiselPivotScopeAllowDenyExcludeAndAudit(t *testing.T) {
 	require.NoError(t, json.Unmarshal(chiselPreviewRaw, &chiselPreview))
 	require.Equal(t, "no-socks", chiselPreview["mode"])
 	require.Equal(t, []any{"10.0.0.5:445"}, chiselPreview["forwards"])
+	require.Equal(t, float64(DefaultChiselListenPort), chiselPreview["listen_port"])
 	require.Equal(t, "pivot_tunnel", chiselPreview["approval_class"])
 	require.Equal(t, "rt-lab-pivot:local", chiselPreview["image_ref"])
 	res, err := env.specs[ToolLabServiceAction].Execute(ctx, engine.InternalToolRequest{
@@ -562,22 +564,29 @@ func TestChiselPivotScopeAllowDenyExcludeAndAudit(t *testing.T) {
 	argvRaw, _ := json.Marshal(out["argv"])
 	argv := string(argvRaw)
 	require.Contains(t, argv, "/usr/local/bin/chisel")
-	require.Contains(t, argv, "10.0.0.5:445")
+	require.Contains(t, argv, ChiselServerURL)
+	require.Contains(t, argv, "18080:10.0.0.5:445")
 	require.NotContains(t, argv, "socks")
 	require.NotContains(t, argv, "--reverse")
 	require.Equal(t, "no-socks", out["mode"])
+	require.Equal(t, float64(DefaultChiselListenPort), out["listen_port"])
+	require.Equal(t, "record_only_baseline", out["execution"])
+	require.Equal(t, "pending", out["status"])
 
-	started := eventsWithKind(allEvents(t, env.store), "pivot_tunnel_started")
-	require.Len(t, started, 1)
-	require.Contains(t, started[0].PayloadJSON, "10.0.0.5:445")
-	require.NotContains(t, started[0].PayloadJSON, "password")
-	require.NotContains(t, started[0].PayloadJSON, "secret")
+	requested := eventsWithKind(allEvents(t, env.store), "pivot_tunnel_requested")
+	require.Len(t, requested, 1)
+	require.Contains(t, requested[0].PayloadJSON, "10.0.0.5:445")
+	require.Contains(t, requested[0].PayloadJSON, `"requested":true`)
+	require.Contains(t, requested[0].PayloadJSON, `"status":"pending"`)
+	require.NotContains(t, requested[0].PayloadJSON, "password")
+	require.NotContains(t, requested[0].PayloadJSON, "secret")
+	require.Empty(t, eventsWithKind(allEvents(t, env.store), "pivot_tunnel_started"))
 	// BuildChiselClientArgv validates and rejects flag/prefix injection.
-	_, err = BuildChiselClientArgv([]string{"--socks5"})
+	_, err = BuildChiselClientArgv([]string{"--socks5"}, 18080)
 	require.Error(t, err)
-	_, err = BuildChiselClientArgv([]string{"R:10.0.0.5:445"})
+	_, err = BuildChiselClientArgv([]string{"R:10.0.0.5:445"}, 18080)
 	require.Error(t, err)
-	_, err = BuildChiselClientArgv(nil)
+	_, err = BuildChiselClientArgv(nil, 18080)
 	require.Error(t, err)
 	// Manager recorded pending action with strict input schema.
 	actions, err = env.store.ListLabServiceActions(ctx, "svc-chisel")
@@ -585,6 +594,108 @@ func TestChiselPivotScopeAllowDenyExcludeAndAudit(t *testing.T) {
 	require.Len(t, actions, 1)
 	require.Equal(t, domain.LabServiceActionStatusPending, actions[0].Status)
 	require.NoError(t, env.store.VerifyEventChain(ctx))
+}
+
+func TestChiselStartTunnelListenPortPreservedAndArgvContract(t *testing.T) {
+	env := newTestEnv(t)
+	seedService(t, env.store, "svc-chisel", "chisel", "run-1", "running", env.clockNow)
+	ctx := env.ctx
+	raw := json.RawMessage(`{"service_id":"svc-chisel","action":"start_tunnel","params":{"remote":"10.0.0.5:445","listen_port":18443}}`)
+	canonical, err := env.specs[ToolLabServiceAction].ValidateContext(ctx, raw)
+	require.NoError(t, err)
+	scopeRules, err := env.store.ListScopeRules(ctx, "eng-1")
+	require.NoError(t, err)
+	sanitized, err := env.specs[ToolLabServiceAction].SanitizeContext(ctx, canonical, env.eng, scopeRules, nil)
+	require.NoError(t, err)
+	require.JSONEq(t, `{"service_id":"svc-chisel","action":"start_tunnel","params":{"remotes":["10.0.0.5:445"],"listen_port":18443}}`, string(sanitized))
+	res, err := env.specs[ToolLabServiceAction].Execute(ctx, engine.InternalToolRequest{
+		EngagementID: "eng-1", RunID: "run-1", NodeID: "node-1", ToolName: ToolLabServiceAction,
+		CanonicalArgs: string(sanitized), ApprovalID: "appr-pivot-port",
+	})
+	require.NoError(t, err)
+	var out map[string]any
+	require.NoError(t, json.Unmarshal([]byte(res.Output), &out))
+	require.Equal(t, float64(18443), out["listen_port"])
+	argvRaw, _ := json.Marshal(out["argv"])
+	require.Contains(t, string(argvRaw), "18443:10.0.0.5:445")
+	require.Contains(t, string(argvRaw), ChiselServerURL)
+	actions, err := env.store.ListLabServiceActions(ctx, "svc-chisel")
+	require.NoError(t, err)
+	require.Len(t, actions, 1)
+	require.Contains(t, string(actions[0].InputJSON), `"listen_port":18443`)
+	requested := eventsWithKind(allEvents(t, env.store), "pivot_tunnel_requested")
+	require.Len(t, requested, 1)
+	require.Contains(t, requested[0].PayloadJSON, `"listen_port":18443`)
+
+	// Multiple remotes map to consecutive local listen ports.
+	multi, err := BuildChiselClientArgv([]string{"10.0.0.5:445", "10.0.0.6:80"}, 18080)
+	require.NoError(t, err)
+	require.Contains(t, multi, "18080:10.0.0.5:445")
+	require.Contains(t, multi, "18081:10.0.0.6:80")
+	_, err = BuildChiselClientArgv([]string{"10.0.0.5:445"}, 22)
+	require.Error(t, err)
+	_, err = BuildChiselClientArgv([]string{"10.0.0.5:445", "10.0.0.6:80"}, 65535)
+	require.Error(t, err)
+}
+
+func TestReconcileGateRequiresGlobalAndEngagementLabProfiles(t *testing.T) {
+	reconcileArgs := json.RawMessage(`{"engagement_id":"eng-1"}`)
+	req := engine.InternalToolRequest{
+		EngagementID: "eng-1", RunID: "", ToolName: ToolLabServiceReconcile,
+		CanonicalArgs: `{"engagement_id":"eng-1"}`, ApprovalID: "appr-reconcile",
+	}
+	t.Run("default empty global lab profiles deny sanitize/meta/execute", func(t *testing.T) {
+		env := newTestEnv(t)
+		require.NoError(t, env.store.UpsertLabSettings(env.ctx, domain.LabSettings{UpdatedAt: env.clockNow}))
+		_, err := env.specs[ToolLabServiceReconcile].SanitizeContext(env.ctx, reconcileArgs, env.eng, nil, nil)
+		require.Error(t, err)
+		require.True(t, labservice.IsServiceUnavailable(err))
+		_, err = env.specs[ToolLabServiceReconcile].PolicyMetaContext(env.ctx, reconcileArgs)
+		require.Error(t, err)
+		require.True(t, labservice.IsServiceUnavailable(err))
+		_, err = env.specs[ToolLabServiceReconcile].Execute(env.ctx, req)
+		require.Error(t, err)
+		require.Empty(t, env.jobs.reconcileCalls)
+	})
+	t.Run("empty engagement lab profiles deny", func(t *testing.T) {
+		env := newTestEnv(t)
+		require.NoError(t, env.store.UpsertEngagementPolicy(env.ctx, domain.EngagementPolicy{
+			EngagementID: "eng-1", ApprovalMode: domain.ApprovalModeRiskBased,
+			Phase3Enabled: true, LabProfiles: nil, UpdatedAt: env.clockNow,
+		}))
+		_, err := env.specs[ToolLabServiceReconcile].SanitizeContext(env.ctx, reconcileArgs, env.eng, nil, nil)
+		require.Error(t, err)
+		require.True(t, labservice.IsServiceUnavailable(err))
+		_, err = env.specs[ToolLabServiceReconcile].PolicyMetaContext(env.ctx, reconcileArgs)
+		require.Error(t, err)
+		_, err = env.specs[ToolLabServiceReconcile].Execute(env.ctx, req)
+		require.Error(t, err)
+		require.Empty(t, env.jobs.reconcileCalls)
+	})
+	t.Run("no shared profile denies", func(t *testing.T) {
+		env := newTestEnv(t)
+		require.NoError(t, env.store.UpsertLabSettings(env.ctx, domain.LabSettings{
+			AllowedLabProfiles: []string{"lab-windows"}, UpdatedAt: env.clockNow,
+		}))
+		_, err := env.specs[ToolLabServiceReconcile].PolicyMetaContext(env.ctx, reconcileArgs)
+		require.Error(t, err)
+		require.True(t, labservice.IsServiceUnavailable(err))
+	})
+	t.Run("opt-in both scopes allows with LabProfile and LabOnly metadata", func(t *testing.T) {
+		env := newTestEnv(t)
+		meta, err := env.specs[ToolLabServiceReconcile].PolicyMetaContext(env.ctx, reconcileArgs)
+		require.NoError(t, err)
+		require.Equal(t, "lab-isolated", meta.LabProfile)
+		require.True(t, meta.LabOnly)
+		require.Equal(t, policy.PackPhase3, meta.Pack)
+		require.Equal(t, policy.ClassPhase3, meta.Class)
+		sanitized, err := env.specs[ToolLabServiceReconcile].SanitizeContext(env.ctx, reconcileArgs, env.eng, nil, nil)
+		require.NoError(t, err)
+		require.JSONEq(t, string(reconcileArgs), string(sanitized))
+		_, err = env.specs[ToolLabServiceReconcile].Execute(env.ctx, req)
+		require.NoError(t, err)
+		require.Len(t, env.jobs.reconcileCalls, 1)
+	})
 }
 
 func TestLigoloActionAndCleanupFailClosed(t *testing.T) {

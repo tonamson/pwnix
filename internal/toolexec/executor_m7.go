@@ -1696,6 +1696,7 @@ func (e *Executor) executePhase3(ctx context.Context, req ExecuteRequest, manife
 	}
 
 	runtimeArgv := append([]string(nil), finalArgv...)
+	var credentialRedactSecrets []string
 	if manifest.UsesCredentials {
 		prep, prepErr := e.prepareRun(ctx, manifest, argsObj, finalArgv, credentialRef, req.Engagement.ID)
 		if prepErr != nil {
@@ -1711,9 +1712,20 @@ func (e *Executor) executePhase3(ctx context.Context, req ExecuteRequest, manife
 			e.appendPhase3Event(ctx, req, &inv, "phase3_credential_denied", "credential_substitution_failed", nil)
 			return e.failPhase3Invocation(ctx, inv, err)
 		}
+		// Resolved credential values are runtime-only secrets substituted into
+		// argv; register them with the redactor so any echoed output/artifacts/
+		// events can never persist the material.
+		if prep.credential != nil {
+			credentialRedactSecrets = append(credentialRedactSecrets, credentialSecretValues(*prep.credential)...)
+		}
+		for _, data := range prep.credentialFiles {
+			if len(data) > 0 {
+				credentialRedactSecrets = append(credentialRedactSecrets, string(data))
+			}
+		}
 	}
 
-	redactor := newCloudRedactor()
+	redactor := newCloudRedactor(credentialRedactSecrets...)
 	inv.ArgsJSON = redactString(redactor, inv.ArgsJSON)
 	inv.NormalizedArgvJSON = redactString(redactor, inv.NormalizedArgvJSON)
 	inv.ScopeCheckJSON = redactString(redactor, inv.ScopeCheckJSON)
@@ -1770,13 +1782,15 @@ func (e *Executor) executePhase3(ctx context.Context, req ExecuteRequest, manife
 			},
 			Timeout:        timeout,
 			MaxOutputBytes: int64(manifest.MaxOutputBytes),
+			CollectFiles:   append([]string(nil), collectFiles...),
 		})
 		result = sandbox.ToolRunResult{
-			ContainerID: execRes.ContainerID,
-			ExitCode:    execRes.ExitCode,
-			Stdout:      execRes.Stdout,
-			Stderr:      execRes.Stderr,
-			Truncated:   execRes.Truncated,
+			ContainerID:    execRes.ContainerID,
+			ExitCode:       execRes.ExitCode,
+			Stdout:         execRes.Stdout,
+			Stderr:         execRes.Stderr,
+			Truncated:      execRes.Truncated,
+			CollectedFiles: execRes.CollectedFiles,
 		}
 		runErr = execErr
 	} else {

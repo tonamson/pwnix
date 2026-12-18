@@ -12,6 +12,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"rtresearch/internal/sandbox"
 )
 
 // Runtime resource defaults and bounds shared by M7 runners and descriptors.
@@ -299,15 +301,19 @@ type EphemeralSpec struct {
 	Limits         ResourceLimits
 	Timeout        time.Duration
 	MaxOutputBytes int64
+	// CollectFiles lists allowlisted /work/out paths copied out before
+	// removal (bounded by the sandbox collection contract).
+	CollectFiles []string
 }
 
 // ExecResult is the bounded outcome of RunEphemeral.
 type ExecResult struct {
-	ContainerID string
-	ExitCode    int
-	Stdout      []byte
-	Stderr      []byte
-	Truncated   bool
+	ContainerID    string
+	ExitCode       int
+	Stdout         []byte
+	Stderr         []byte
+	Truncated      bool
+	CollectedFiles []sandbox.CollectedFile
 }
 
 var (

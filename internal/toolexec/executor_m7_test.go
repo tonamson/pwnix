@@ -1671,4 +1671,55 @@ func TestM7Phase3EffectiveLimitsBoundsAndClamp(t *testing.T) {
 	}
 }
 
+func TestM7Phase3CredentialResolverMaterialRedacted(t *testing.T) {
+	ph := newPhase3Harness(t)
+	resolver := &fakeCredentialResolver{materials: map[string]CredentialMaterial{"cred-1": {
+		User: packCredUser, Domain: packCredDomain, Password: packCredPassword, NTHash: packCredNTHash,
+	}}}
+	ph.ex.CredentialResolver = resolver
+	toolName := fmt.Sprintf("cred_lab_action_%d", time.Now().UnixNano())
+	require.NoError(t, toolcatalog.RegisterArgBuilder(toolName, func(m toolcatalog.Manifest, args map[string]any, _ toolcatalog.ArgBuildContext) ([]string, error) {
+		out := append([]string(nil), m.ArgvPrefix...)
+		return append(out, "{{RT_CRED_PASSWORD}}"), nil
+	}))
+	m := toolcatalog.Manifest{
+		Name: toolName, Description: "cred lab test", Pack: policy.PackPhase3,
+		Class: string(policy.ClassPhase3), Image: phase3.ImageLabTools,
+		Binary: "/usr/local/bin/rt-helper", ArgvPrefix: []string{"/usr/local/bin/rt-helper"},
+		OutputParser: "atomic-json", Version: "1", Risk: "high", NetworkMode: "lab_isolated",
+		AllowedRoles: []string{"exploit"}, TimeoutMaxS: 120, MaxOutputBytes: 262144,
+		RequiresApproval: true, License: "MIT", LicenseNote: "test",
+		ApprovalClass: "exploit", LabProfile: "lab-isolated", LabOnly: true,
+		UsesCredentials: true,
+		InputSchema:     json.RawMessage(`{"type":"object","additionalProperties":false,"properties":{"credential_ref":{"type":"string"}},"required":["credential_ref"]}`),
+		SandboxLimits:   &toolcatalog.SandboxLimits{MemoryBytes: 512 << 20, NanoCPUs: 0.5, PidsLimit: 256},
+	}
+	rawArgs, err := json.Marshal(map[string]any{"credential_ref": "cred-1"})
+	require.NoError(t, err)
+	req := ph.request("", m.Name, nil)
+	req.Args = rawArgs
+	_, err = ph.ex.executePhase3(ph.ctx, req, m, ph.clock.Now())
+	var are *ApprovalRequiredError
+	require.ErrorAs(t, err, &are)
+	ph.approve(are.ApprovalID)
+	ph.runner.mu.Lock()
+	ph.runner.result = sandbox.ToolRunResult{
+		ExitCode: 0,
+		Stdout: []byte(fmt.Sprintf("stderr-like output user=%s password=%s hash=%s",
+			packCredUser, packCredPassword, packCredNTHash)),
+	}
+	ph.runner.mu.Unlock()
+	req.ApprovalID = are.ApprovalID
+	res, err := ph.ex.executePhase3(ph.ctx, req, m, ph.clock.Now())
+	require.NoError(t, err)
+	require.Equal(t, domain.InvocationDone, res.Invocation.Status)
+	require.NotContains(t, res.Output, packCredUser)
+	require.NotContains(t, res.Output, packCredPassword)
+	require.NotContains(t, res.Output, packCredNTHash)
+	require.Contains(t, strings.ToLower(res.Output), "redacted")
+	require.NotContains(t, res.Invocation.ArgsJSON, packCredPassword)
+	require.NotContains(t, res.Invocation.NormalizedArgvJSON, packCredPassword)
+	require.Equal(t, 1, len(resolver.callsSnapshot()))
+}
+
 var _ = labrunner.QEMUNotConfiguredReason

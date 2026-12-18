@@ -80,6 +80,69 @@ func TestManagerAuxRunnerAvailabilityAndCleanupAll(t *testing.T) {
 	require.Empty(t, fr.volumes)
 }
 
+func TestResolveEnabledLabProfileDefaultDenyAndAllowed(t *testing.T) {
+	pol := &domain.EngagementPolicy{EngagementID: "eng-1", Phase3Enabled: true, LabProfiles: []string{"lab-isolated"}}
+	for name, tc := range map[string]struct {
+		settings *domain.LabSettings
+		pol      *domain.EngagementPolicy
+	}{
+		"nil settings":       {nil, pol},
+		"empty global":       {&domain.LabSettings{}, pol},
+		"nil policy":         {&domain.LabSettings{AllowedLabProfiles: []string{"lab-isolated"}}, nil},
+		"phase3 disabled":    {&domain.LabSettings{AllowedLabProfiles: []string{"lab-isolated"}}, &domain.EngagementPolicy{EngagementID: "eng-1", LabProfiles: []string{"lab-isolated"}}},
+		"empty engagement":   {&domain.LabSettings{AllowedLabProfiles: []string{"lab-isolated"}}, &domain.EngagementPolicy{EngagementID: "eng-1", Phase3Enabled: true}},
+		"no shared profile":  {&domain.LabSettings{AllowedLabProfiles: []string{"lab-windows"}}, pol},
+		"invalid global":     {&domain.LabSettings{AllowedLabProfiles: []string{"lab-home"}}, pol},
+		"invalid engagement": {&domain.LabSettings{AllowedLabProfiles: []string{"lab-isolated"}}, &domain.EngagementPolicy{EngagementID: "eng-1", Phase3Enabled: true, LabProfiles: []string{"lab-home"}}},
+	} {
+		_, err := ResolveEnabledLabProfile(tc.settings, tc.pol)
+		require.Error(t, err, name)
+		require.True(t, IsServiceUnavailable(err), name)
+	}
+	profile, err := ResolveEnabledLabProfile(
+		&domain.LabSettings{AllowedLabProfiles: []string{"lab-windows", "lab-isolated"}},
+		&domain.EngagementPolicy{EngagementID: "eng-1", Phase3Enabled: true, LabProfiles: []string{"lab-isolated", "lab-windows"}},
+	)
+	require.NoError(t, err)
+	require.Equal(t, domain.LabProfileIsolated, profile)
+}
+
+func TestStartServiceIdempotentPerApproval(t *testing.T) {
+	ctx := context.Background()
+	m, st, fr, clk := newTestManager(t)
+	enableAllLab(t, st, clk.t)
+	first, err := m.StartService(ctx, StartInput{
+		EngagementID: "eng-1", RunID: "run-1", NodeID: "node-1", ServiceName: "sliver", ApprovalID: "appr-once", ActorID: "op",
+	})
+	require.NoError(t, err)
+	containers := len(fr.containers)
+	calls := len(fr.calls)
+	replay, err := m.StartService(ctx, StartInput{
+		EngagementID: "eng-1", RunID: "run-1", NodeID: "node-1", ServiceName: "sliver", ApprovalID: "appr-once", ActorID: "op",
+	})
+	require.NoError(t, err)
+	require.Equal(t, first.ID, replay.ID)
+	require.Equal(t, containers, len(fr.containers), "idempotent replay must not create a second container")
+	require.Equal(t, calls, len(fr.calls), "idempotent replay must not perform container/network side effects")
+	rows, err := st.ListLabServicesByEngagement(ctx, "eng-1")
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+
+	// Same approval cannot be rebound to another run or service.
+	_, err = m.StartService(ctx, StartInput{
+		EngagementID: "eng-1", RunID: "run-2", ServiceName: "sliver", ApprovalID: "appr-once",
+	})
+	require.Error(t, err)
+	require.True(t, IsServiceUnavailable(err))
+	require.Contains(t, err.Error(), "already bound")
+	_, err = m.StartService(ctx, StartInput{
+		EngagementID: "eng-1", RunID: "run-1", ServiceName: "chisel", ApprovalID: "appr-once",
+	})
+	require.Error(t, err)
+	require.True(t, IsServiceUnavailable(err))
+	require.Len(t, fr.containers, containers)
+}
+
 func TestReconcileRefreshesRunningServiceHealth(t *testing.T) {
 	ctx := context.Background()
 	m, st, fr, clk := newTestManager(t)

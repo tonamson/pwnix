@@ -673,6 +673,10 @@ func (r *DindRunner) RunEphemeral(ctx context.Context, spec EphemeralSpec) (Exec
 	if err := validateResourceName(spec.NetworkName, r.prefix()); err != nil {
 		return ExecResult{}, err
 	}
+	collectPaths, err := sandbox.ValidateCollectOutputPaths(spec.CollectFiles)
+	if err != nil {
+		return ExecResult{}, err
+	}
 	if _, err := r.EnsureImage(ctx, spec.Image); err != nil {
 		return ExecResult{}, err
 	}
@@ -759,6 +763,13 @@ func (r *DindRunner) RunEphemeral(ctx context.Context, spec EphemeralSpec) (Exec
 		result.Stdout = stdout
 		result.Stderr = stderr
 		result.Truncated = truncated
+		if len(collectPaths) > 0 {
+			collected, collectErr := sandbox.CollectOutputFiles(ctx, engine, containerID, collectPaths)
+			if collectErr != nil {
+				return fail(fmt.Errorf("collect lab container %q files: %w", containerID, collectErr))
+			}
+			result.CollectedFiles = collected
+		}
 		if err := cleanup(); err != nil {
 			return result, err
 		}

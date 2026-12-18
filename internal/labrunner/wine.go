@@ -158,3 +158,42 @@ func (r *WineRunner) CreateContainer(ctx context.Context, spec ContainerSpec) (s
 	}
 	return r.DindRunner.CreateContainer(ctx, spec)
 }
+
+// RunEphemeral enforces that Wine one-shot workloads execute only the
+// configured/overridden Wine image on an existing internal isolated lab
+// network before delegating to the hardened DindRunner implementation. This
+// overrides the promoted DindRunner.RunEphemeral so image override and network
+// semantics match CreateContainer/executePhase3.
+func (r *WineRunner) RunEphemeral(ctx context.Context, spec EphemeralSpec) (ExecResult, error) {
+	ref := r.imageRef()
+	if spec.Image != ref {
+		return ExecResult{}, ErrRunnerUnavailable{Reason: fmt.Sprintf("wine runner only executes image %q", ref)}
+	}
+	if strings.TrimSpace(spec.NetworkName) == "" {
+		return ExecResult{}, errors.New("labrunner: wine ephemeral container requires an isolated lab network")
+	}
+	if err := validateResourceName(spec.NetworkName, r.prefix()); err != nil {
+		return ExecResult{}, err
+	}
+	engine, err := r.requireEngine()
+	if err != nil {
+		return ExecResult{}, err
+	}
+	info, found, err := engine.NetworkInspectInfo(ctx, spec.NetworkName)
+	if err != nil {
+		return ExecResult{}, fmt.Errorf("labrunner: inspect wine ephemeral network %q: %w", spec.NetworkName, err)
+	}
+	if !found {
+		return ExecResult{}, fmt.Errorf("labrunner: wine ephemeral network %q does not exist", spec.NetworkName)
+	}
+	if !info.Internal {
+		return ExecResult{}, fmt.Errorf("labrunner: wine ephemeral network %q must be internal", spec.NetworkName)
+	}
+	if _, err := sandbox.ValidateCollectOutputPaths(spec.CollectFiles); err != nil {
+		return ExecResult{}, err
+	}
+	if _, err := r.EnsureImage(ctx, ref); err != nil {
+		return ExecResult{}, err
+	}
+	return r.DindRunner.RunEphemeral(ctx, spec)
+}

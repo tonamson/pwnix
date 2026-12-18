@@ -727,6 +727,18 @@ func collectCloudOutputFiles(ctx context.Context, engine *dind.Client, id string
 	return out, nil
 }
 
+// ValidateCollectOutputPaths validates allowlisted /work/out collection paths
+// using the bounded cloud collection contract.
+func ValidateCollectOutputPaths(paths []string) ([]string, error) {
+	return validateCloudCollectPaths(paths)
+}
+
+// CollectOutputFiles copies allowlisted /work/out paths out of a stopped
+// container with bounded size and safe archive extraction.
+func CollectOutputFiles(ctx context.Context, engine *dind.Client, containerID string, paths []string) ([]CollectedFile, error) {
+	return collectCloudOutputFiles(ctx, engine, containerID, paths)
+}
+
 // extractCloudCollectedTar safely extracts regular files from the Docker
 // archive stream of an allowlisted collect path. When requested names a
 // directory, entries are mapped to logical /work/out-relative paths.

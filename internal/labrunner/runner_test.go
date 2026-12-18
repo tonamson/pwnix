@@ -8,6 +8,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"rtresearch/internal/dind"
 	"rtresearch/internal/sandbox"
 )
 
@@ -235,4 +236,90 @@ func TestWineRunnerAvailabilityAndHardening(t *testing.T) {
 	require.False(t, status.Available)
 	require.True(t, IsRunnerUnavailable(err))
 	require.Contains(t, strings.ToLower(status.Reason), "build")
+}
+
+func TestWineRunnerRunEphemeralEnforcesImageNetworkAndOverride(t *testing.T) {
+	ctx := context.Background()
+	engine, client := newFakeLabDind(t)
+	engine.images[WineImageRef] = true
+	wine, err := NewWineRunner(client, nil, "")
+	require.NoError(t, err)
+	_, err = wine.NetworkEnsure(ctx, NetworkSpec{
+		Name: "rt-lab-eng1-win-net", EngagementID: "eng1", Profile: NetworkProfileIsolated,
+	})
+	require.NoError(t, err)
+
+	// Wrong image fails closed before creating a container.
+	createsBefore := len(engine.containerCreates)
+	_, err = wine.RunEphemeral(ctx, EphemeralSpec{
+		EngagementID: "eng1", ServiceName: "rubeus", Image: "rt-lab-sliver:local",
+		Cmd: []string{"/usr/local/bin/rt-rubeus"}, NetworkName: "rt-lab-eng1-win-net",
+	})
+	require.Error(t, err)
+	require.True(t, IsRunnerUnavailable(err))
+	require.Equal(t, createsBefore, len(engine.containerCreates))
+
+	// Missing/non-internal network is rejected.
+	_, err = wine.RunEphemeral(ctx, EphemeralSpec{
+		EngagementID: "eng1", ServiceName: "rubeus", Image: WineImageRef,
+		Cmd: []string{"/usr/local/bin/rt-rubeus"}, NetworkName: "rt-lab-eng1-missing-net",
+	})
+	require.Error(t, err)
+	engine.networks["rt-lab-eng1-public-net"] = &fakeLabNetwork{
+		ID: "net-public", Name: "rt-lab-eng1-public-net", Internal: false,
+		Labels: map[string]string{labelEngagement: "eng1", labelProfile: NetworkProfileIsolated},
+	}
+	_, err = wine.RunEphemeral(ctx, EphemeralSpec{
+		EngagementID: "eng1", ServiceName: "rubeus", Image: WineImageRef,
+		Cmd: []string{"/usr/local/bin/rt-rubeus"}, NetworkName: "rt-lab-eng1-public-net",
+	})
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "internal")
+	require.Equal(t, createsBefore, len(engine.containerCreates))
+
+	// Valid Wine ephemeral run uses the configured image, isolated internal
+	// network, collects allowlisted output and removes the container.
+	archive, err := dind.BuildTarArchive([]dind.TarFile{{Name: "out.json", Data: []byte("{\"wine\":true}"), Mode: 0o644}})
+	require.NoError(t, err)
+	engine.archives["/work/out/out.json"] = archive
+	engine.nextLogs = "wine ok\n"
+	res, err := wine.RunEphemeral(ctx, EphemeralSpec{
+		EngagementID: "eng1", RunID: "run-win", ServiceName: "rubeus", Image: WineImageRef,
+		Cmd: []string{"/usr/local/bin/rt-rubeus"}, NetworkName: "rt-lab-eng1-win-net",
+		Timeout: 5 * time.Second, CollectFiles: []string{"/work/out/out.json"},
+	})
+	require.NoError(t, err)
+	require.Equal(t, 0, res.ExitCode)
+	require.Len(t, res.CollectedFiles, 1)
+	require.Equal(t, "/work/out/out.json", res.CollectedFiles[0].Path)
+	require.Empty(t, engine.containers, "wine ephemeral container must be removed")
+	require.Len(t, engine.containerCreates, createsBefore+1)
+	body := engine.containerCreates[len(engine.containerCreates)-1]
+	require.Equal(t, WineImageRef, body["Image"])
+	hc := bodyMap(t, body["HostConfig"])
+	require.Equal(t, "rt-lab-eng1-win-net", hc["NetworkMode"])
+	require.Equal(t, true, hc["ReadonlyRootfs"])
+	require.Equal(t, SandboxUser, body["User"])
+
+	// Image override semantics: an override WineRunner serves only its
+	// configured override ref and fails closed for the canonical ref.
+	const overrideRef = "rt-lab-wine-override-test:local"
+	engine.images[overrideRef] = true
+	overrideWine, err := NewWineRunner(client, nil, overrideRef)
+	require.NoError(t, err)
+	_, err = overrideWine.RunEphemeral(ctx, EphemeralSpec{
+		EngagementID: "eng1", ServiceName: "rubeus", Image: WineImageRef,
+		Cmd: []string{"/usr/local/bin/rt-rubeus"}, NetworkName: "rt-lab-eng1-win-net",
+	})
+	require.Error(t, err)
+	require.True(t, IsRunnerUnavailable(err))
+	res, err = overrideWine.RunEphemeral(ctx, EphemeralSpec{
+		EngagementID: "eng1", ServiceName: "rubeus", Image: overrideRef,
+		Cmd: []string{"/usr/local/bin/rt-rubeus"}, NetworkName: "rt-lab-eng1-win-net",
+		Timeout: 5 * time.Second,
+	})
+	require.NoError(t, err)
+	require.Equal(t, 0, res.ExitCode)
+	lastBody := engine.containerCreates[len(engine.containerCreates)-1]
+	require.Equal(t, overrideRef, lastBody["Image"])
 }
