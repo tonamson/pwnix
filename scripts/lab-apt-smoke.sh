@@ -5,7 +5,8 @@
 # available). Live smoke is opt-in via RT_LAB_APT_LIVE=1: brings up the
 # isolated lab-apt profile, verifies LDAP namingContexts DC=lab,DC=rt and
 # Kerberos/LDAP/SMB ports 88/389/445 from inside the member container, then
-# stops/removes only lab-apt services/network unless RT_KEEP_LAB_APT=1.
+# stops/removes only lab-apt services/network and the project-scoped
+# samba-ad/member images unless RT_KEEP_LAB_APT=1.
 # No external hosts are contacted (LDAP/port checks target the lab IP only).
 set -eu
 
@@ -33,12 +34,14 @@ Checks:
      - runs `ldapsearch -x -H ldap://<RT_LAB_APT_IP> -s base namingContexts`
        from the member container and requires DC=lab,DC=rt;
      - checks `nc -z <RT_LAB_APT_IP> 88`, 389 and 445 from member;
-     - stops/removes only the lab-apt services/network on exit unless
-       RT_KEEP_LAB_APT=1 (never global compose down, never deletes volumes).
+     - stops/removes only the lab-apt services/network and the
+       project-scoped samba-ad/member images on exit unless
+       RT_KEEP_LAB_APT=1 (never global compose down, never deletes volumes,
+       never removes images still used by another container).
 
 Environment:
   RT_LAB_APT_LIVE=1     enable the live smoke (unset => explicit SKIP, exit 0)
-  RT_KEEP_LAB_APT=1     keep lab-apt running after the smoke
+  RT_KEEP_LAB_APT=1     keep lab-apt containers/network/images after the smoke
   RT_LAB_APT_IP         samba-ad IP (default 172.33.10.10)
   RT_LAB_APT_SUBNET     lab-apt-net subnet (default 172.33.10.0/24)
   COMPOSE_PROJECT_NAME  compose project (default rt-research)
@@ -100,15 +103,37 @@ fi
 [ "$compose_available" -eq 1 ] || fail "RT_LAB_APT_LIVE=1 requires docker and docker compose"
 docker info >/dev/null 2>&1 || fail "Docker daemon is not running (required for RT_LAB_APT_LIVE=1)"
 
+remove_lab_apt_image() {
+  image="$1"
+  if ! docker image inspect "$image" >/dev/null 2>&1; then
+    return 0
+  fi
+  image_id="$(docker image inspect -f '{{.Id}}' "$image" 2>/dev/null || true)"
+  if [ -n "$image_id" ]; then
+    containers="$(docker ps -a -q --filter "ancestor=${image_id}" 2>/dev/null || true)"
+    if [ -n "$containers" ]; then
+      echo "[lab-apt-smoke] keeping image ${image}: still used by a container" >&2
+      return 0
+    fi
+  fi
+  if docker image rm "$image" >/dev/null 2>&1; then
+    echo "[lab-apt-smoke] removed project image ${image}"
+  else
+    echo "[lab-apt-smoke] warning: could not remove project image ${image}" >&2
+  fi
+}
+
 cleanup() {
   if [ "${RT_KEEP_LAB_APT:-0}" = "1" ]; then
-    echo "[lab-apt-smoke] RT_KEEP_LAB_APT=1: keeping lab-apt running"
+    echo "[lab-apt-smoke] RT_KEEP_LAB_APT=1: keeping lab-apt containers, network, and images"
     return
   fi
   docker compose --profile lab-apt stop samba-ad member >/dev/null 2>&1 || true
   docker compose --profile lab-apt rm -f samba-ad member >/dev/null 2>&1 || true
   docker network rm "${COMPOSE_PROJECT_NAME}_lab-apt-net" >/dev/null 2>&1 || true
-  echo "[lab-apt-smoke] stopped/removed lab-apt services and network (volumes untouched)"
+  remove_lab_apt_image "${COMPOSE_PROJECT_NAME}-samba-ad"
+  remove_lab_apt_image "${COMPOSE_PROJECT_NAME}-member"
+  echo "[lab-apt-smoke] stopped/removed lab-apt services, network, and project images (volumes untouched)"
 }
 trap cleanup EXIT INT TERM
 

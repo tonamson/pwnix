@@ -23,8 +23,10 @@ const orphanReconcileActor = "reconcile"
 // non-terminal session. It lists active engagements, asks every configured
 // runtime provider to Reconcile the engagement, compares the returned
 // workload IDs against sessions in creating|running (both container_id and
-// vm_id), force-cleans workloads with no matching non-terminal session, and
-// records one hash-chained orphan_cleaned event per cleaned workload.
+// vm_id) and protects workloads whose session ID (ref.SessionID or session
+// labels) belongs to a non-terminal session, force-cleans workloads with no
+// matching non-terminal session, and records one hash-chained orphan_cleaned
+// event per cleaned workload.
 //
 // Fail-closed details:
 //   - terminal (stopped|failed|cleaned) and missing sessions never protect a
@@ -85,9 +87,13 @@ func ReconcileOrphans(
 			continue
 		}
 		active := make(map[string]struct{}, len(sessions)*2)
+		activeSessions := make(map[string]struct{}, len(sessions))
 		for _, sess := range sessions {
 			if sess.Status != domain.SessionStatusCreating && sess.Status != domain.SessionStatusRunning {
 				continue
+			}
+			if id := strings.TrimSpace(sess.ID); id != "" {
+				activeSessions[id] = struct{}{}
 			}
 			if id := strings.TrimSpace(sess.ContainerID); id != "" {
 				active[id] = struct{}{}
@@ -112,6 +118,14 @@ func ReconcileOrphans(
 					continue
 				}
 				if _, ok := active[workloadID]; ok {
+					continue
+				}
+				// sessionStart creates/starts the runtime workload before it
+				// persists ContainerID/VMID and flips status to running, so a
+				// creating session can legitimately have no IDs yet. Protect
+				// its labeled workload by session ID to avoid a false-delete
+				// race during that window.
+				if reconcileRefHasActiveSession(ref, activeSessions) {
 					continue
 				}
 				ref.ID = workloadID
@@ -172,4 +186,27 @@ func ReconcileOrphans(
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// reconcileRefHasActiveSession reports whether a reconciled workload is
+// associated with a non-terminal session through its SessionID field or the
+// session labels attached by runtime providers (rt.session and session_id).
+func reconcileRefHasActiveSession(ref runtime.WorkloadRef, activeSessions map[string]struct{}) bool {
+	if len(activeSessions) == 0 {
+		return false
+	}
+	candidates := []string{ref.SessionID}
+	if ref.Labels != nil {
+		candidates = append(candidates, ref.Labels[runtime.LabelSession], ref.Labels["session_id"])
+	}
+	for _, candidate := range candidates {
+		id := strings.TrimSpace(candidate)
+		if id == "" {
+			continue
+		}
+		if _, ok := activeSessions[id]; ok {
+			return true
+		}
+	}
+	return false
 }

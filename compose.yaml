@@ -88,6 +88,15 @@ services:
     environment:
       RT_DATA_DIR: /data
       RT_HTTP_ADDR: 0.0.0.0:8787
+      # V2 config/tuning/QEMU env vars are passed through with defaults
+      # matching config.Load() so host .env/shell overrides reach the daemon.
+      RT_MAX_CONCURRENT_NODES: "${RT_MAX_CONCURRENT_NODES:-4}"
+      RT_SESSION_TTL: "${RT_SESSION_TTL:-60m}"
+      RT_RECONCILE_INTERVAL: "${RT_RECONCILE_INTERVAL:-60s}"
+      RT_MIN_LAB_REPLAYS: "${RT_MIN_LAB_REPLAYS:-1}"
+      RT_QEMU_IMAGE_DIR: "${RT_QEMU_IMAGE_DIR:-/data/vm-images}"
+      RT_QEMU_RUNNER_IMAGE: "${RT_QEMU_RUNNER_IMAGE:-rt-qemu-runner:local}"
+      RT_QEMU_DATA_VOLUME: "${RT_QEMU_DATA_VOLUME:-rt-lab-vm-images}"
     ports:
       - "127.0.0.1:8787:8787"
     volumes:
@@ -108,6 +117,14 @@ services:
       DOCKER_HOST: tcp://dind:2375
       RT_DOCKER_HOST: tcp://dind:2375
       RT_ASSETS_DIR: /opt/rt-assets
+      # V2 runtime tuning/QEMU envs pass through with config.Load() defaults.
+      RT_MAX_CONCURRENT_NODES: "${RT_MAX_CONCURRENT_NODES:-4}"
+      RT_SESSION_TTL: "${RT_SESSION_TTL:-60m}"
+      RT_RECONCILE_INTERVAL: "${RT_RECONCILE_INTERVAL:-60s}"
+      RT_MIN_LAB_REPLAYS: "${RT_MIN_LAB_REPLAYS:-1}"
+      RT_QEMU_IMAGE_DIR: "${RT_QEMU_IMAGE_DIR:-/data/vm-images}"
+      RT_QEMU_RUNNER_IMAGE: "${RT_QEMU_RUNNER_IMAGE:-rt-qemu-runner:local}"
+      RT_QEMU_DATA_VOLUME: "${RT_QEMU_DATA_VOLUME:-rt-lab-vm-images}"
     volumes:
       - rt-data:/data
     networks: [control, dind-net]
@@ -293,6 +310,14 @@ services:
   # locations before creating a VM; otherwise real helpers fail closed with a
   # missing backing file. QEMU Reset also requires a prior Snapshot and a
   # stopped/quiesced runner. Never attached to control or dind-net.
+  #
+  # NOTE: this compose service builds a host-daemon image named
+  # <project>-qemu-windows; it does NOT create rt-qemu-runner:local inside
+  # dind. runtime.QEMURuntime talks to dind and launches helper/runner
+  # containers from RT_QEMU_RUNNER_IMAGE (default rt-qemu-runner:local), so
+  # operators must separately build/load that image into dind. Likewise the
+  # rt-lab-vm-images volume below is on the host daemon while the runtime's
+  # RT_QEMU_DATA_VOLUME (default rt-lab-vm-images) is resolved in dind.
   qemu-windows:
     build:
       context: .

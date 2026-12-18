@@ -337,3 +337,56 @@ func TestReconcileOrphansAggregatesErrorsAndContinues(t *testing.T) {
 		require.NoError(t, st.VerifyEventChain(ctx))
 	})
 }
+
+func TestReconcileOrphansPreservesCreatingSessionLabeledWorkloads(t *testing.T) {
+	ctx := context.Background()
+	st := openReconcileTestStore(t)
+	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	seedReconcileEngagement(t, st, "eng-creating", domain.EngagementActive, now)
+
+	// A creating session may not have persisted ContainerID/VMID yet while its
+	// workload already exists in the runtime and carries session labels.
+	seedReconcileSession(t, st, "sess-creating", "eng-creating", domain.SessionStatusCreating, domain.SessionProviderDind, "", "", now)
+	// Terminal sessions never protect labeled workloads; leaked containers are
+	// still reconciled.
+	seedReconcileSession(t, st, "sess-terminal", "eng-creating", domain.SessionStatusStopped, domain.SessionProviderDind, "", "", now)
+
+	dind := newReconcileFakeRuntime()
+	dind.refs["eng-creating"] = []runtime.WorkloadRef{
+		{ID: "c-new", Provider: runtime.ProviderDind, EngagementID: "eng-creating", SessionID: "sess-creating"},
+		{ID: "c-new-label-rt", Provider: runtime.ProviderDind, EngagementID: "eng-creating", Labels: map[string]string{runtime.LabelSession: "sess-creating"}},
+		{ID: "c-new-label-session-id", Provider: runtime.ProviderDind, EngagementID: "eng-creating", Labels: map[string]string{"session_id": "sess-creating"}},
+		{ID: "c-terminal", Provider: runtime.ProviderDind, EngagementID: "eng-creating", SessionID: "sess-terminal"},
+		{ID: "c-terminal-label", Provider: runtime.ProviderDind, EngagementID: "eng-creating", Labels: map[string]string{runtime.LabelSession: "sess-terminal"}},
+	}
+
+	require.NoError(t, ReconcileOrphans(ctx, st, map[string]runtime.RuntimeProvider{
+		runtime.ProviderDind: dind,
+	}, nil, now))
+
+	_, cleaned := dind.snapshot()
+	require.Len(t, cleaned, 2)
+	cleanedIDs := map[string]bool{}
+	for _, ref := range cleaned {
+		cleanedIDs[ref.ID] = true
+	}
+	require.NotContains(t, cleanedIDs, "c-new")
+	require.NotContains(t, cleanedIDs, "c-new-label-rt")
+	require.NotContains(t, cleanedIDs, "c-new-label-session-id")
+	require.True(t, cleanedIDs["c-terminal"])
+	require.True(t, cleanedIDs["c-terminal-label"])
+
+	events := decodeOrphanEvents(t, st, ctx)
+	require.Len(t, events, 2)
+	eventIDs := map[string]bool{}
+	for _, payload := range events {
+		id, _ := payload["container_id"].(string)
+		eventIDs[id] = true
+	}
+	require.False(t, eventIDs["c-new"])
+	require.False(t, eventIDs["c-new-label-rt"])
+	require.False(t, eventIDs["c-new-label-session-id"])
+	require.True(t, eventIDs["c-terminal"])
+	require.True(t, eventIDs["c-terminal-label"])
+	require.NoError(t, st.VerifyEventChain(ctx))
+}
