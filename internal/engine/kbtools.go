@@ -7,9 +7,6 @@ import (
 
 	"rtresearch/internal/domain"
 	"rtresearch/internal/intel"
-	"rtresearch/internal/inteltools"
-	"rtresearch/internal/kbtools"
-	"rtresearch/internal/policy"
 )
 
 const (
@@ -17,95 +14,40 @@ const (
 	internalFamilyKB    = "kb"
 )
 
-// internalToolSpec is the engine-side unified metadata view over the intel and
-// KB built-in internal tool specs.
-type internalToolSpec struct {
-	Name         string
-	Description  string
-	Risk         string
-	Family       string
-	AllowedRoles []string
-	PolicyMeta   policy.ToolMeta
-}
-
-func (s internalToolSpec) AllowsRole(role string) bool {
-	for _, r := range s.AllowedRoles {
-		if r == role {
-			return true
-		}
-	}
-	return false
-}
-
-func lookupInternalTool(name string) (internalToolSpec, bool) {
-	if spec, ok := kbtools.Get(name); ok {
-		return internalToolSpec{
-			Name:         spec.Name,
-			Description:  spec.Description,
-			Risk:         spec.Risk,
-			Family:       internalFamilyKB,
-			AllowedRoles: append([]string(nil), spec.AllowedRoles...),
-			PolicyMeta:   spec.PolicyMeta(),
-		}, true
-	}
-	if spec, ok := inteltools.Get(name); ok {
-		return internalToolSpec{
-			Name:         spec.Name,
-			Description:  spec.Description,
-			Risk:         spec.Risk,
-			Family:       internalFamilyIntel,
-			AllowedRoles: append([]string(nil), spec.AllowedRoles...),
-			PolicyMeta:   spec.PolicyMeta(),
-		}, true
-	}
-	return internalToolSpec{}, false
+// lookupInternalTool resolves an internal tool through the shared registry
+// (built-in intel/kb adapters plus tools registered by later phases).
+func lookupInternalTool(name string) (InternalToolSpec, bool) {
+	return LookupInternalTool(name)
 }
 
 func isInternalToolName(name string) bool {
-	return inteltools.IsInternalTool(name) || kbtools.IsTool(name)
+	_, ok := LookupInternalTool(name)
+	return ok
 }
 
 func validateInternalArgs(name string, raw json.RawMessage) (json.RawMessage, error) {
-	if kbtools.IsTool(name) {
-		return kbtools.ValidateArgs(name, raw)
+	spec, ok := LookupInternalTool(name)
+	if !ok {
+		return nil, fmt.Errorf("engine: unknown internal tool %q", name)
 	}
-	return inteltools.ValidateArgs(name, raw)
+	return spec.Validate(raw)
 }
 
 func sanitizeInternalArgs(name string, canonical json.RawMessage, eng domain.Engagement, scopeRules []domain.ScopeRule, redactor intel.Redactor) (json.RawMessage, error) {
-	if kbtools.IsTool(name) {
-		return kbtools.SanitizeArgsForExecution(name, canonical, redactor)
+	spec, ok := LookupInternalTool(name)
+	if !ok {
+		return nil, fmt.Errorf("engine: unknown internal tool %q", name)
 	}
-	return inteltools.SanitizeArgsForExecution(name, canonical, eng, scopeRules, redactor)
+	return spec.Sanitize(canonical, eng, scopeRules, redactor)
 }
 
 // executeRegisteredInternalTool dispatches a validated internal tool call to
-// the matching control-plane executor. KB tools never reach the sandbox.
-func (e *Engine) executeRegisteredInternalTool(ctx context.Context, spec internalToolSpec, toolName, engagementID, canonicalArgs string) (string, []string, error) {
-	if spec.Family == internalFamilyKB {
-		if e == nil || e.KBTools == nil {
-			return "", nil, fmt.Errorf("engine: kb tool runner is not configured")
-		}
-		res, err := e.KBTools.Execute(ctx, kbtools.Request{
-			ToolName:     toolName,
-			EngagementID: engagementID,
-			Args:         json.RawMessage(canonicalArgs),
-		})
-		if err != nil {
-			return "", nil, err
-		}
-		return res.Output, append([]string(nil), res.ArtifactIDs...), nil
+// the matching control-plane executor via the registry spec. KB/intel
+// adapters receive the engine's configured executors through context; future
+// tools implement Execute directly.
+func (e *Engine) executeRegisteredInternalTool(ctx context.Context, spec InternalToolSpec, req InternalToolRequest) (InternalToolResult, error) {
+	if spec.Execute == nil {
+		return InternalToolResult{}, fmt.Errorf("engine: internal tool %q has no executor", spec.Name)
 	}
-	if e == nil || e.InternalTools == nil {
-		return "", nil, fmt.Errorf("engine: internal tool runner is not configured")
-	}
-	res, err := e.InternalTools.Execute(ctx, inteltools.Request{
-		ToolName:     toolName,
-		EngagementID: engagementID,
-		Args:         json.RawMessage(canonicalArgs),
-	})
-	if err != nil {
-		return "", nil, err
-	}
-	return res.Output, append([]string(nil), res.ArtifactIDs...), nil
+	return spec.Execute(withInternalToolExecutors(ctx, e), req)
 }

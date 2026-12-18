@@ -22,12 +22,24 @@ func validHTTPFetch(t *testing.T) Manifest {
 func TestLoadEmbeddedManifests(t *testing.T) {
 	ms, err := Load()
 	require.NoError(t, err)
-	require.Len(t, ms, 6)
-	require.Equal(t, []string{
-		"http_fetch", "osv_scanner", "poc_runner", "trivy_scan", "vulnx_query", "vulnx_scan",
-	}, []string{ms[0].Name, ms[1].Name, ms[2].Name, ms[3].Name, ms[4].Name, ms[5].Name})
+	require.GreaterOrEqual(t, len(ms), 6)
 
-	hf := ms[0]
+	// Dynamic catalog assertion: sorted unique names, every manifest valid.
+	names := make([]string, 0, len(ms))
+	seen := map[string]bool{}
+	for _, m := range ms {
+		require.False(t, seen[m.Name], "duplicate manifest %q", m.Name)
+		seen[m.Name] = true
+		names = append(names, m.Name)
+		require.NoError(t, Validate(m), m.Name)
+	}
+	require.Equal(t, append([]string(nil), names...), sortedCopy(names))
+	for _, coreName := range []string{"http_fetch", "osv_scanner", "poc_runner", "trivy_scan", "vulnx_query", "vulnx_scan"} {
+		require.True(t, seen[coreName], "missing core manifest %s", coreName)
+	}
+
+	hf, ok := Get("http_fetch")
+	require.True(t, ok)
 	require.NotEmpty(t, hf.Description)
 	require.Equal(t, "web-mvp", hf.Pack)
 	require.Equal(t, "active", hf.Class)
@@ -45,7 +57,8 @@ func TestLoadEmbeddedManifests(t *testing.T) {
 	require.Empty(t, hf.Checksum)
 	require.True(t, json.Valid(hf.InputSchema))
 
-	poc := ms[2]
+	poc, ok := Get("poc_runner")
+	require.True(t, ok)
 	require.NotEmpty(t, poc.Description)
 	require.Equal(t, "web-mvp", poc.Pack)
 	require.Equal(t, "active", poc.Class)
@@ -62,6 +75,16 @@ func TestLoadEmbeddedManifests(t *testing.T) {
 	require.Equal(t, "1", poc.Version)
 	require.Empty(t, poc.Checksum)
 	require.True(t, json.Valid(poc.InputSchema))
+}
+
+func sortedCopy(in []string) []string {
+	out := append([]string(nil), in...)
+	for i := 1; i < len(out); i++ {
+		for j := i; j > 0 && out[j] < out[j-1]; j-- {
+			out[j], out[j-1] = out[j-1], out[j]
+		}
+	}
+	return out
 }
 
 func TestGetListAndCopySemantics(t *testing.T) {
@@ -83,24 +106,48 @@ func TestGetListAndCopySemantics(t *testing.T) {
 	require.Equal(t, byte('{'), again.InputSchema[0])
 
 	list := List()
-	require.Len(t, list, 6)
-	list[0].Name = "tampered"
-	list[0].AllowedRoles[0] = "tampered"
-	list[0].ArgvPrefix[0] = "tampered"
-	list[0].InputSchema[0] = 'x'
+	require.GreaterOrEqual(t, len(list), 6)
+	idx := -1
+	for i := range list {
+		if list[i].Name == "http_fetch" {
+			idx = i
+			break
+		}
+	}
+	require.NotEqual(t, -1, idx)
+	list[idx].Name = "tampered"
+	list[idx].AllowedRoles[0] = "tampered"
+	list[idx].ArgvPrefix[0] = "tampered"
+	list[idx].InputSchema[0] = 'x'
 	fresh := List()
-	require.Len(t, fresh, 6)
-	require.Equal(t, "http_fetch", fresh[0].Name)
-	require.Equal(t, "recon", fresh[0].AllowedRoles[0])
-	require.Equal(t, "/usr/local/bin/rt-fetch", fresh[0].ArgvPrefix[0])
-	require.Equal(t, byte('{'), fresh[0].InputSchema[0])
+	require.GreaterOrEqual(t, len(fresh), 6)
+	freshIdx := -1
+	for i := range fresh {
+		if fresh[i].Name == "http_fetch" {
+			freshIdx = i
+			break
+		}
+	}
+	require.NotEqual(t, -1, freshIdx)
+	require.Equal(t, "http_fetch", fresh[freshIdx].Name)
+	require.Equal(t, "recon", fresh[freshIdx].AllowedRoles[0])
+	require.Equal(t, "/usr/local/bin/rt-fetch", fresh[freshIdx].ArgvPrefix[0])
+	require.Equal(t, byte('{'), fresh[freshIdx].InputSchema[0])
+	again2, ok := Get("http_fetch")
+	require.True(t, ok)
+	require.Equal(t, "http_fetch", again2.Name)
+	require.Equal(t, "recon", again2.AllowedRoles[0])
+	require.Equal(t, "/usr/local/bin/rt-fetch", again2.ArgvPrefix[0])
+	require.Equal(t, byte('{'), again2.InputSchema[0])
 }
 
 func TestValidateManifestsRejectsDuplicateNames(t *testing.T) {
-	ms, err := Load()
-	require.NoError(t, err)
-	require.NoError(t, validateManifests([]Manifest{cloneManifest(ms[0]), cloneManifest(ms[1])}))
-	err = validateManifests([]Manifest{cloneManifest(ms[0]), cloneManifest(ms[0])})
+	first := validHTTPFetch(t)
+	second, ok := Get("osv_scanner")
+	require.True(t, ok)
+	second = cloneManifest(second)
+	require.NoError(t, validateManifests([]Manifest{first, second}))
+	err := validateManifests([]Manifest{first, first})
 	require.Error(t, err)
 	require.Contains(t, strings.ToLower(err.Error()), "duplicate")
 }
@@ -126,7 +173,7 @@ func TestValidateRejectsInvalidManifests(t *testing.T) {
 		{"empty argv prefix", func(m *Manifest) { m.ArgvPrefix = []string{} }, "argv_prefix"},
 		{"argv prefix first mismatch", func(m *Manifest) { m.ArgvPrefix[0] = "/usr/local/bin/other" }, "argv_prefix"},
 		{"empty argv element", func(m *Manifest) { m.ArgvPrefix = append(m.ArgvPrefix, "") }, "argv_prefix"},
-		{"invalid risk", func(m *Manifest) { m.Risk = "critical" }, "risk"},
+		{"invalid risk", func(m *Manifest) { m.Risk = "unknown" }, "risk"},
 		{"invalid risk case", func(m *Manifest) { m.Risk = "HIGH" }, "risk"},
 		{"invalid network mode", func(m *Manifest) { m.NetworkMode = "direct" }, "network_mode"},
 		{"missing network mode", func(m *Manifest) { m.NetworkMode = "" }, "network_mode"},

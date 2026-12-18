@@ -19,6 +19,7 @@ const (
 	ClassWebResearch ToolClass = "web_research"
 	ClassIntel       ToolClass = "intel"
 	ClassKB          ToolClass = "kb"
+	ClassAPT         ToolClass = "apt"
 )
 
 // PackCVEResearch is the pack name for the built-in CVE/web research tool
@@ -33,6 +34,75 @@ const PackCVEResearch = "cve-research"
 // under risk_based policy; strict mode still requires approval.
 const PackCVEKnowledgeBase = "cve-kb"
 
+// M6 tool packs. New-pack manifests carry mandatory license/approval metadata
+// and use the per-action policy resolution in toolcatalog.
+const (
+	PackAPTInternal = "apt-internal"
+	PackWebPhase2   = "web-phase2"
+	PackCuratedData = "curated-data"
+)
+
+type approvalClassSet map[string]bool
+
+var validApprovalClasses = approvalClassSet{
+	"recon":             true,
+	"auth_check":        true,
+	"credential_access": true,
+	"credential_dump":   true,
+	"remote_exec":       true,
+	"adcs_abuse":        true,
+	"kerberos_abuse":    true,
+	"ad_graph":          true,
+	"scan":              true,
+	"web_scan":          true,
+	"exploit":           true,
+	"cloud_read":        true,
+	"cloud_write":       true,
+	"c2_listener":       true,
+	"persistence":       true,
+	"destructive":       true,
+	"l2_poisoning":      true,
+	"pivot_tunnel":      true,
+	"research":          true,
+	"kb":                true,
+}
+
+// dangerousApprovalClasses always require explicit per-invocation approval
+// and escalate effective risk to at least high.
+var dangerousApprovalClasses = approvalClassSet{
+	"credential_access": true,
+	"credential_dump":   true,
+	"remote_exec":       true,
+	"adcs_abuse":        true,
+	"kerberos_abuse":    true,
+	"ad_graph":          true,
+	"cloud_write":       true,
+	"c2_listener":       true,
+	"persistence":       true,
+	"destructive":       true,
+	"l2_poisoning":      true,
+	"pivot_tunnel":      true,
+}
+
+// ValidApprovalClass reports whether name is one of the allowlisted manifest
+// approval classes.
+func ValidApprovalClass(name string) bool {
+	return validApprovalClasses[name]
+}
+
+// IsDangerousApprovalClass reports whether class requires approval regardless
+// of risk/mode and escalates effective risk to at least high.
+func IsDangerousApprovalClass(class string) bool {
+	return dangerousApprovalClasses[class]
+}
+
+var validRisks = map[string]bool{
+	"low":      true,
+	"medium":   true,
+	"high":     true,
+	"critical": true,
+}
+
 // ToolMeta is the policy-relevant metadata of a tool invocation.
 type ToolMeta struct {
 	Name             string
@@ -41,6 +111,10 @@ type ToolMeta struct {
 	RequiresApproval bool
 	Class            ToolClass
 	NetworkMode      string
+	ApprovalClass    string
+	ActionKey        string
+	LabProfile       string
+	LabOnly          bool
 }
 
 // DecisionKind is the outcome of a policy evaluation.
@@ -66,17 +140,18 @@ type Decision struct {
 //     window;
 //   - deny when AllowedPacksTools is non-empty and neither the tool name nor
 //     its pack is listed (denial always wins over approval requirements);
-//   - "strict" mode requires approval for every tool (including unknown risk);
-//   - "risk_based" mode: high and medium risk require approval (except
-//     medium-risk web_research tools in the cve-research pack, which are
-//     allowed when AutoWebResearch is true); low risk is allowed for
-//     internal/kb tools, allowed for passive tools only when
-//     PassiveSourcesEnabled is non-empty, allowed for low-risk intel tools in
-//     the cve-research pack (otherwise intel requires approval), allowed for
-//     web_research tools only when AutoWebResearch is true (otherwise
-//     approval), and requires approval for active/intel tools or unknown
-//     classes; unknown risk levels are denied;
-//   - an unknown/empty approval mode is denied (fail closed);
+//   - deny when the approval mode is unknown;
+//   - deny when the risk level is unknown (fail closed in both modes);
+//   - critical risk, class apt and dangerous approval classes always require
+//     approval regardless of mode;
+//   - "strict" mode requires approval for every remaining tool;
+//   - "risk_based" mode: high risk requires approval; medium risk requires
+//     approval except medium-risk web_research tools in the cve-research pack
+//     when AutoWebResearch is true; low risk behavior is unchanged (internal/kb
+//     allowed, passive allowed only with PassiveSourcesEnabled, web_research
+//     allowed only with AutoWebResearch, active requires approval, intel
+//     allowed in cve-research pack else requires approval, unknown classes
+//     denied);
 //   - RequiresApproval upgrades an allow to require_approval, but never
 //     overrides a denial.
 func Evaluate(engagement domain.Engagement, p domain.EngagementPolicy, tool ToolMeta, now time.Time) Decision {
@@ -86,15 +161,33 @@ func Evaluate(engagement domain.Engagement, p domain.EngagementPolicy, tool Tool
 	if !listed(p.AllowedPacksTools, tool) {
 		return Decision{Kind: DecisionDeny, Reason: fmt.Sprintf("tool %q is not in allowed packs/tools for this engagement", displayName(tool))}
 	}
+	mode := p.ApprovalMode
+	switch mode {
+	case domain.ApprovalModeStrict, domain.ApprovalModeRiskBased:
+	default:
+		return Decision{Kind: DecisionDeny, Reason: fmt.Sprintf("unknown approval mode %q", p.ApprovalMode)}
+	}
+	risk := strings.ToLower(strings.TrimSpace(tool.Risk))
+	if !validRisks[risk] {
+		return Decision{Kind: DecisionDeny, Reason: fmt.Sprintf("unknown risk level %q", tool.Risk)}
+	}
+
+	if risk == "critical" {
+		return Decision{Kind: DecisionRequireApproval, Reason: "critical-risk tools require approval"}
+	}
+	if tool.Class == ClassAPT {
+		return Decision{Kind: DecisionRequireApproval, Reason: "apt tools require approval"}
+	}
+	if IsDangerousApprovalClass(tool.ApprovalClass) {
+		return Decision{Kind: DecisionRequireApproval, Reason: fmt.Sprintf("approval class %q requires approval", tool.ApprovalClass)}
+	}
 
 	var d Decision
-	switch p.ApprovalMode {
+	switch mode {
 	case domain.ApprovalModeStrict:
 		d = Decision{Kind: DecisionRequireApproval, Reason: "strict approval mode requires approval for every tool"}
-	case domain.ApprovalModeRiskBased:
-		d = evaluateRiskBased(p, tool)
 	default:
-		d = Decision{Kind: DecisionDeny, Reason: fmt.Sprintf("unknown approval mode %q", p.ApprovalMode)}
+		d = evaluateRiskBased(p, tool, risk)
 	}
 
 	if d.Kind == DecisionAllow && tool.RequiresApproval {
@@ -103,8 +196,7 @@ func Evaluate(engagement domain.Engagement, p domain.EngagementPolicy, tool Tool
 	return d
 }
 
-func evaluateRiskBased(p domain.EngagementPolicy, tool ToolMeta) Decision {
-	risk := strings.ToLower(strings.TrimSpace(tool.Risk))
+func evaluateRiskBased(p domain.EngagementPolicy, tool ToolMeta, risk string) Decision {
 	switch risk {
 	case "high":
 		return Decision{Kind: DecisionRequireApproval, Reason: fmt.Sprintf("%s-risk tools require approval under risk_based policy", risk)}
@@ -134,6 +226,8 @@ func evaluateRiskBased(p domain.EngagementPolicy, tool ToolMeta) Decision {
 				return Decision{Kind: DecisionAllow, Reason: "low-risk intel tool allowed under risk_based policy: CVE research pack"}
 			}
 			return Decision{Kind: DecisionRequireApproval, Reason: "intel tools require approval under risk_based policy"}
+		case ClassAPT:
+			return Decision{Kind: DecisionRequireApproval, Reason: "apt tools require approval"}
 		default:
 			return Decision{Kind: DecisionDeny, Reason: fmt.Sprintf("tool class %q is not permitted under risk_based policy", tool.Class)}
 		}

@@ -39,17 +39,12 @@ func outputParserForTool(toolName string) string {
 	return ""
 }
 
-// ParseToolOutput parses a CLI intel tool's JSON stdout into a compact,
-// structured, redacted and size-bounded JSON document. It returns false when
-// the output is empty or does not match the expected parser schema so callers
-// can fall back to a sanitized snippet.
-func ParseToolOutput(parserName string, stdout []byte, maxBytes int) (string, bool) {
+// parseBuiltinToolOutput parses a CLI intel tool's JSON stdout with the
+// built-in parsers. Bounding and redaction are applied by parseToolOutput.
+func parseBuiltinToolOutput(parserName string, stdout []byte) (string, bool) {
 	trimmed := bytes.TrimSpace(stdout)
 	if len(trimmed) == 0 {
 		return "", false
-	}
-	if maxBytes <= 0 {
-		maxBytes = parsedOutputDefaultMaxBytes
 	}
 	var (
 		out any
@@ -72,10 +67,7 @@ func ParseToolOutput(parserName string, stdout []byte, maxBytes int) (string, bo
 	if err != nil {
 		return "", false
 	}
-	if len(encoded) <= maxBytes {
-		return string(encoded), true
-	}
-	return boundedPartialJSON(parserName, string(encoded), maxBytes), true
+	return string(encoded), true
 }
 
 func boundedPartialJSON(parserName, encoded string, maxBytes int) string {

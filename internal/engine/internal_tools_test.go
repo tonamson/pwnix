@@ -1,0 +1,383 @@
+package engine
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+
+	"rtresearch/internal/agents"
+	"rtresearch/internal/domain"
+	"rtresearch/internal/intel"
+	"rtresearch/internal/inteltools"
+	"rtresearch/internal/policy"
+	"rtresearch/internal/toolexec"
+)
+
+var internalToolTestSeq atomic.Int64
+
+const internalToolTestSchema = `{
+	"type":"object",
+	"additionalProperties":false,
+	"properties":{"note":{"type":"string","minLength":1,"maxLength":128}},
+	"required":["note"]
+}`
+
+func validateInternalTestArgs(raw json.RawMessage) (json.RawMessage, error) {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	var v struct {
+		Note string `json:"note"`
+	}
+	if err := dec.Decode(&v); err != nil {
+		return nil, fmt.Errorf("args: %w", err)
+	}
+	var extra any
+	if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
+		return nil, errors.New("args: trailing content")
+	}
+	if strings.TrimSpace(v.Note) == "" {
+		return nil, errors.New("note is required")
+	}
+	if len(v.Note) > 128 {
+		return nil, errors.New("note is too long")
+	}
+	b, err := json.Marshal(v)
+	if err != nil {
+		return nil, err
+	}
+	return json.RawMessage(b), nil
+}
+
+func sanitizeInternalTestArgs(canonical json.RawMessage, _ domain.Engagement, _ []domain.ScopeRule, redactor intel.Redactor) (json.RawMessage, error) {
+	dec := json.NewDecoder(bytes.NewReader(canonical))
+	var v map[string]any
+	if err := dec.Decode(&v); err != nil {
+		return nil, err
+	}
+	if note, ok := v["note"].(string); ok {
+		note = strings.ReplaceAll(note, "supersecret", "[REDACTED]")
+		if redactor != nil {
+			note = redactor.RedactString(note)
+		}
+		v["note"] = note
+	}
+	b, err := json.Marshal(v)
+	if err != nil {
+		return nil, err
+	}
+	return json.RawMessage(b), nil
+}
+
+func testInternalToolSpec(name string, meta policy.ToolMeta, extra func(string, json.RawMessage, policy.ToolMeta) (string, error), execute func(context.Context, InternalToolRequest) (InternalToolResult, error)) InternalToolSpec {
+	return InternalToolSpec{
+		Name:        name,
+		Description: "test internal tool " + name,
+		Roles:       []string{"recon", "analyst"},
+		Schema:      json.RawMessage(internalToolTestSchema),
+		PolicyMeta: func(json.RawMessage) (policy.ToolMeta, error) {
+			m := meta
+			m.Name = name
+			return m, nil
+		},
+		Validate:     validateInternalTestArgs,
+		Sanitize:     sanitizeInternalTestArgs,
+		ApprovalHash: extra,
+		Execute:      execute,
+	}
+}
+
+func TestInternalToolRegistryRegisterLookupListDuplicate(t *testing.T) {
+	// Built-in intel/kb specs are adapted into the shared registry.
+	for _, name := range []string{"web_search", "kb_search"} {
+		spec, ok := LookupInternalTool(name)
+		require.True(t, ok, name)
+		require.Equal(t, name, spec.Name)
+		require.NotEmpty(t, spec.Description)
+		require.NotEmpty(t, spec.Roles)
+		require.NotEmpty(t, spec.Schema)
+	}
+	all := ListInternalTools("")
+	names := map[string]bool{}
+	for _, spec := range all {
+		names[spec.Name] = true
+	}
+	for _, name := range []string{
+		inteltools.ToolTechToCVE, inteltools.ToolCVESearch, inteltools.ToolWebSearch,
+		"kb_search", "kb_get", "kb_poc_get", "kb_tech_lookup", "kb_recent", "kb_related",
+	} {
+		require.True(t, names[name], "missing builtin registry tool %s", name)
+	}
+	reporterSpecs := ListInternalTools("reporter")
+	require.Empty(t, reporterSpecs)
+	analystSpecs := ListInternalTools("analyst")
+	require.NotEmpty(t, analystSpecs)
+	for _, spec := range analystSpecs {
+		require.Contains(t, spec.Roles, "analyst")
+	}
+	for _, spec := range InternalToolSpecsForRole("recon") {
+		require.NotEmpty(t, spec.Name)
+		require.NotEmpty(t, spec.Description)
+		require.NotEmpty(t, spec.InputSchema)
+	}
+	require.Empty(t, InternalToolSpecsForRole("no-such-role"))
+
+	name := fmt.Sprintf("m6_internal_test_tool_%d", internalToolTestSeq.Add(1))
+	meta := policy.ToolMeta{
+		Name: name, Pack: policy.PackCVEResearch, Class: policy.ClassInternal,
+		Risk: "low", RequiresApproval: false, NetworkMode: "research",
+	}
+	spec := testInternalToolSpec(name, meta, nil, func(ctx context.Context, req InternalToolRequest) (InternalToolResult, error) {
+		return InternalToolResult{Output: `{"ok":true}`}, nil
+	})
+	require.NoError(t, RegisterInternalTool(spec))
+	require.Error(t, RegisterInternalTool(spec), "duplicate internal tool must be rejected")
+
+	got, ok := LookupInternalTool(name)
+	require.True(t, ok)
+	require.Equal(t, name, got.Name)
+	require.Equal(t, spec.Description, got.Description)
+	// Returned specs are copies.
+	got.Roles[0] = "tampered"
+	got.Schema[0] = 'x'
+	fresh, ok := LookupInternalTool(name)
+	require.True(t, ok)
+	require.Equal(t, "recon", fresh.Roles[0])
+	require.Equal(t, byte('{'), fresh.Schema[0])
+
+	found := false
+	for _, listed := range ListInternalTools("recon") {
+		if listed.Name == name {
+			found = true
+		}
+	}
+	require.True(t, found)
+	require.False(t, func() bool {
+		for _, listed := range ListInternalTools("reporter") {
+			if listed.Name == name {
+				return true
+			}
+		}
+		return false
+	}())
+
+	// Validation failures.
+	require.Error(t, RegisterInternalTool(InternalToolSpec{}))
+	require.Error(t, RegisterInternalTool(InternalToolSpec{Name: "  "}))
+	bad := testInternalToolSpec(fmt.Sprintf("m6_internal_bad_%d", internalToolTestSeq.Add(1)), meta, nil, nil)
+	bad.Execute = nil
+	require.Error(t, RegisterInternalTool(bad))
+	bad = testInternalToolSpec(fmt.Sprintf("m6_internal_bad_%d", internalToolTestSeq.Add(1)), meta, nil, func(context.Context, InternalToolRequest) (InternalToolResult, error) {
+		return InternalToolResult{}, nil
+	})
+	bad.PolicyMeta = nil
+	require.Error(t, RegisterInternalTool(bad))
+	bad = testInternalToolSpec(fmt.Sprintf("m6_internal_bad_%d", internalToolTestSeq.Add(1)), meta, nil, func(context.Context, InternalToolRequest) (InternalToolResult, error) {
+		return InternalToolResult{}, nil
+	})
+	bad.Validate = nil
+	require.Error(t, RegisterInternalTool(bad))
+	bad = testInternalToolSpec(fmt.Sprintf("m6_internal_bad_%d", internalToolTestSeq.Add(1)), meta, nil, func(context.Context, InternalToolRequest) (InternalToolResult, error) {
+		return InternalToolResult{}, nil
+	})
+	bad.Sanitize = nil
+	require.Error(t, RegisterInternalTool(bad))
+	bad = testInternalToolSpec(fmt.Sprintf("m6_internal_bad_%d", internalToolTestSeq.Add(1)), meta, nil, func(context.Context, InternalToolRequest) (InternalToolResult, error) {
+		return InternalToolResult{}, nil
+	})
+	bad.Schema = json.RawMessage(`{"type":"object","additionalProperties":true}`)
+	require.Error(t, RegisterInternalTool(bad))
+	bad = testInternalToolSpec(fmt.Sprintf("m6_internal_bad_%d", internalToolTestSeq.Add(1)), meta, nil, func(context.Context, InternalToolRequest) (InternalToolResult, error) {
+		return InternalToolResult{}, nil
+	})
+	bad.Roles = nil
+	require.Error(t, RegisterInternalTool(bad))
+}
+
+func TestInternalToolRegistryDispatchAndApprovalHash(t *testing.T) {
+	t.Run("low-risk custom tool executes through registry with sanitize and artifacts", func(t *testing.T) {
+		h := newHarness(t)
+		seedIntelPolicy(t, h, nil)
+		h.tools.fn = func(ctx context.Context, req toolexec.ExecuteRequest, _ int) (toolexec.ExecuteResult, error) {
+			return toolexec.ExecuteResult{}, errors.New("sandbox must not be called for internal tools")
+		}
+		name := fmt.Sprintf("m6_internal_low_%d", internalToolTestSeq.Add(1))
+		meta := policy.ToolMeta{
+			Name: name, Pack: policy.PackCVEResearch, Class: policy.ClassInternal,
+			Risk: "low", RequiresApproval: false, NetworkMode: "research",
+		}
+		var gotReq InternalToolRequest
+		spec := testInternalToolSpec(name, meta, nil, func(ctx context.Context, req InternalToolRequest) (InternalToolResult, error) {
+			gotReq = req
+			return InternalToolResult{Output: `{"status":"ok","note":"` + req.CanonicalArgs + `"}`, ArtifactIDs: []string{"art-1"}}, nil
+		})
+		require.NoError(t, RegisterInternalTool(spec))
+		run, node := newInternalRunNode(h, agents.RoleRecon)
+		call := internalToolCall(name, `{"note":"supersecret value"}`)
+		outcome, err := h.eng.executeToolCall(h.ctx, run, node, call, "nonce", "")
+		require.NoError(t, err)
+		require.Equal(t, agents.ToolStatusDone, outcome.Status, outcome.Error)
+		require.Equal(t, testEngagementID, gotReq.EngagementID)
+		require.Equal(t, run.ID, gotReq.RunID)
+		require.Equal(t, node.ID, gotReq.NodeID)
+		require.Equal(t, name, gotReq.ToolName)
+		require.Empty(t, gotReq.ApprovalID)
+		require.JSONEq(t, `{"note":"[REDACTED] value"}`, gotReq.CanonicalArgs)
+		require.Equal(t, []string{"art-1"}, outcome.ArtifactIDs)
+		require.Empty(t, h.tools.snapshot())
+		require.NotContains(t, outcome.Output, "supersecret")
+		invocations, err := h.st.ListToolInvocationsByRun(h.ctx, run.ID)
+		require.NoError(t, err)
+		require.Len(t, invocations, 1)
+		require.Equal(t, domain.InvocationDone, invocations[0].Status)
+		require.JSONEq(t, `{"note":"[REDACTED] value"}`, invocations[0].ArgsJSON)
+	})
+
+	t.Run("approval hash uses canonical approvalhash plus spec extra", func(t *testing.T) {
+		h := newHarness(t)
+		seedIntelPolicy(t, h, nil)
+		h.tools.fn = func(ctx context.Context, req toolexec.ExecuteRequest, _ int) (toolexec.ExecuteResult, error) {
+			return toolexec.ExecuteResult{}, errors.New("sandbox must not be called for internal tools")
+		}
+		name := fmt.Sprintf("m6_internal_approval_%d", internalToolTestSeq.Add(1))
+		meta := policy.ToolMeta{
+			Name: name, Pack: policy.PackCVEResearch, Class: policy.ClassInternal,
+			Risk: "low", RequiresApproval: true, NetworkMode: "research",
+			ApprovalClass: "research", ActionKey: "_default",
+		}
+		extra := atomic.Value{}
+		extra.Store("v1")
+		var calls atomic.Int64
+		spec := testInternalToolSpec(name, meta, func(engagementID string, validatedArgs json.RawMessage, m policy.ToolMeta) (string, error) {
+			return extra.Load().(string), nil
+		}, func(ctx context.Context, req InternalToolRequest) (InternalToolResult, error) {
+			calls.Add(1)
+			return InternalToolResult{Output: `{"ok":true}`}, nil
+		})
+		require.NoError(t, RegisterInternalTool(spec))
+
+		run, node := newInternalRunNode(h, agents.RoleRecon)
+		call := internalToolCall(name, `{"note":"approval value"}`)
+		outcome, err := h.eng.executeToolCall(h.ctx, run, node, call, "nonce", "")
+		require.NoError(t, err)
+		require.Equal(t, agents.ToolStatusNeedsApproval, outcome.Status, outcome.Error)
+		require.NotEmpty(t, outcome.ApprovalID)
+		approval, err := h.st.GetApproval(h.ctx, outcome.ApprovalID)
+		require.NoError(t, err)
+		require.Len(t, approval.InvocationHash, 64)
+		invocation, err := h.st.GetToolInvocation(h.ctx, approval.ToolInvocationID)
+		require.NoError(t, err)
+		require.Equal(t, computeInternalInvocationHash(testEngagementID, name, invocation.ArgsJSON), approval.InvocationHash)
+		require.Equal(t, int64(0), calls.Load())
+
+		require.NoError(t, h.st.DecideApproval(h.ctx, approval.ID, domain.ApprovalApproved, "", *h.now))
+		// Changing the spec approval-hash extra invalidates the approval.
+		extra.Store("v2")
+		outcome, err = h.eng.executeApprovedToolCall(h.ctx, run, node, call, approval.ID)
+		require.NoError(t, err)
+		require.Equal(t, agents.ToolStatusDenied, outcome.Status)
+		require.Contains(t, outcome.Error, "does not match")
+		require.Equal(t, int64(0), calls.Load())
+
+		// A fresh approval under v2 can be approved and executed once.
+		outcome, err = h.eng.executeToolCall(h.ctx, run, node, call, "nonce", "")
+		require.NoError(t, err)
+		require.Equal(t, agents.ToolStatusNeedsApproval, outcome.Status, outcome.Error)
+		approval2, err := h.st.GetApproval(h.ctx, outcome.ApprovalID)
+		require.NoError(t, err)
+		require.NotEqual(t, approval.InvocationHash, approval2.InvocationHash)
+		require.NoError(t, h.st.DecideApproval(h.ctx, approval2.ID, domain.ApprovalApproved, "", *h.now))
+		outcome, err = h.eng.executeApprovedToolCall(h.ctx, run, node, call, approval2.ID)
+		require.NoError(t, err)
+		require.Equal(t, agents.ToolStatusDone, outcome.Status, outcome.Error)
+		require.Equal(t, int64(1), calls.Load())
+
+		// Single-use remains enforced.
+		outcome, err = h.eng.executeApprovedToolCall(h.ctx, run, node, call, approval2.ID)
+		require.NoError(t, err)
+		require.Equal(t, agents.ToolStatusDenied, outcome.Status)
+		require.Contains(t, outcome.Error, "already used")
+		require.Equal(t, int64(1), calls.Load())
+	})
+
+	t.Run("approval hash extra error fails closed before approval", func(t *testing.T) {
+		h := newHarness(t)
+		seedIntelPolicy(t, h, nil)
+		name := fmt.Sprintf("m6_internal_hash_err_%d", internalToolTestSeq.Add(1))
+		meta := policy.ToolMeta{
+			Name: name, Pack: policy.PackCVEResearch, Class: policy.ClassInternal,
+			Risk: "low", RequiresApproval: true, NetworkMode: "research",
+		}
+		spec := testInternalToolSpec(name, meta, func(string, json.RawMessage, policy.ToolMeta) (string, error) {
+			return "", errors.New("hash state unavailable")
+		}, func(context.Context, InternalToolRequest) (InternalToolResult, error) {
+			return InternalToolResult{Output: `{}`}, nil
+		})
+		require.NoError(t, RegisterInternalTool(spec))
+		run, node := newInternalRunNode(h, agents.RoleRecon)
+		outcome, err := h.eng.executeToolCall(h.ctx, run, node, internalToolCall(name, `{"note":"x"}`), "nonce", "")
+		require.NoError(t, err)
+		require.Equal(t, agents.ToolStatusFailed, outcome.Status)
+		require.Contains(t, outcome.Error, "approval hash")
+		approvals, err := h.st.ListApprovalsByRun(h.ctx, run.ID)
+		require.NoError(t, err)
+		require.Empty(t, approvals)
+		invocations, err := h.st.ListToolInvocationsByRun(h.ctx, run.ID)
+		require.NoError(t, err)
+		require.Empty(t, invocations)
+	})
+
+	t.Run("builtin registry adapter still dispatches intel and kb executors", func(t *testing.T) {
+		h := newHarness(t)
+		seedIntelPolicy(t, h, nil)
+		fake := &fakeInternalTools{}
+		h.eng.InternalTools = fake
+		run, node := newInternalRunNode(h, agents.RoleRecon)
+		outcome, err := h.eng.executeToolCall(h.ctx, run, node, internalToolCall(inteltools.ToolTechToCVE, `{"technologies":[{"name":"apache"}]}`), "nonce", "")
+		require.NoError(t, err)
+		require.Equal(t, agents.ToolStatusDone, outcome.Status, outcome.Error)
+		require.Len(t, fake.snapshot(), 1)
+		require.Equal(t, inteltools.ToolTechToCVE, fake.snapshot()[0].ToolName)
+	})
+}
+
+func TestInternalToolRegistryToolSpecsAndRoles(t *testing.T) {
+	h := newHarness(t)
+	seedIntelPolicy(t, h, nil)
+	name := fmt.Sprintf("m6_internal_role_%d", internalToolTestSeq.Add(1))
+	meta := policy.ToolMeta{
+		Name: name, Pack: policy.PackCVEResearch, Class: policy.ClassInternal,
+		Risk: "low", RequiresApproval: false, NetworkMode: "research",
+	}
+	spec := testInternalToolSpec(name, meta, nil, func(context.Context, InternalToolRequest) (InternalToolResult, error) {
+		return InternalToolResult{Output: `{}`}, nil
+	})
+	spec.Roles = []string{"verifier"}
+	require.NoError(t, RegisterInternalTool(spec))
+	run, node := newInternalRunNode(h, agents.RoleAnalyst)
+	outcome, err := h.eng.executeToolCall(h.ctx, run, node, internalToolCall(name, `{"note":"x"}`), "nonce", "")
+	require.NoError(t, err)
+	require.Equal(t, agents.ToolStatusDenied, outcome.Status)
+	require.Contains(t, outcome.Error, "not allowed for role")
+
+	// Tool specs for verifier include the registered tool.
+	found := false
+	for _, ts := range toolSpecsForRole(agents.RoleVerifier) {
+		if ts.Name == name {
+			found = true
+			require.NotEmpty(t, ts.InputSchema)
+		}
+	}
+	require.True(t, found)
+	// And for another role it is absent.
+	for _, ts := range toolSpecsForRole(agents.RoleAnalyst) {
+		require.NotEqual(t, name, ts.Name)
+	}
+}

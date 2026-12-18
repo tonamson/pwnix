@@ -1,11 +1,19 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
+	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/require"
+
+	"rtresearch/internal/domain"
+	"rtresearch/internal/engine"
+	"rtresearch/internal/intel"
+	"rtresearch/internal/policy"
 )
 
 func TestToolsRoutesRequireAuth(t *testing.T) {
@@ -24,27 +32,58 @@ func TestListTools(t *testing.T) {
 		Data []map[string]any `json:"data"`
 	}
 	require.NoError(t, json.Unmarshal(data, &body))
-	require.Len(t, body.Data, 19)
+	require.GreaterOrEqual(t, len(body.Data), 19)
+
+	baseKeys := []string{
+		"name", "description", "pack", "class", "image", "risk", "network_mode",
+		"input_schema", "requires_approval", "allowed_roles",
+		"timeout_max_s", "max_output_bytes", "version",
+	}
+	newMetadataKeys := map[string]bool{
+		"license": true, "license_note": true, "uses_credentials": true,
+		"data_inputs": true, "gateway_protocols": true, "approval_class": true,
+		"action_classes": true, "lab_profile": true, "lab_limits": true,
+		"sandbox_limits": true, "attack_technique_ids": true,
+	}
+	allowedManifestKeys := map[string]bool{"internal": true}
+	for _, k := range baseKeys {
+		allowedManifestKeys[k] = true
+	}
+	for k := range newMetadataKeys {
+		allowedManifestKeys[k] = true
+	}
 
 	byName := map[string]map[string]any{}
+	seen := map[string]bool{}
 	for _, tool := range body.Data {
 		keys := mapKeys(tool)
-		internal, _ := tool["internal"].(bool)
-		if internal {
-			require.ElementsMatch(t, []string{
-				"name", "description", "pack", "class", "image", "risk", "network_mode",
-				"input_schema", "requires_approval", "allowed_roles",
-				"timeout_max_s", "max_output_bytes", "version", "internal",
-			}, keys)
-		} else {
-			require.ElementsMatch(t, []string{
-				"name", "description", "pack", "class", "image", "risk", "network_mode",
-				"input_schema", "requires_approval", "allowed_roles",
-				"timeout_max_s", "max_output_bytes", "version",
-			}, keys)
+		for _, k := range baseKeys {
+			require.Contains(t, tool, k, "tool missing %q: %v", k, tool["name"])
+		}
+		for _, k := range keys {
+			require.True(t, allowedManifestKeys[k], "unexpected tool field %q on %v", k, tool["name"])
 		}
 		name, _ := tool["name"].(string)
+		require.NotEmpty(t, name)
+		require.False(t, seen[name], "duplicate tool %q", name)
+		seen[name] = true
+		if internal, _ := tool["internal"].(bool); internal {
+			require.Contains(t, keys, "internal")
+		}
+		schema, ok := tool["input_schema"].(map[string]any)
+		require.True(t, ok, "%s input_schema must be an embedded JSON object", name)
+		require.Equal(t, "object", schema["type"], name)
+		require.Equal(t, false, schema["additionalProperties"], name)
+		require.NotEmpty(t, tool["description"], name)
+		require.NotEmpty(t, tool["allowed_roles"], name)
+		require.NotNil(t, tool["timeout_max_s"], name)
 		byName[name] = tool
+	}
+
+	// Core manifests remain present; later pack tasks may add more.
+	for _, name := range []string{"http_fetch", "osv_scanner", "poc_runner", "trivy_scan", "vulnx_query", "vulnx_scan"} {
+		_, ok := byName[name]
+		require.True(t, ok, "missing core manifest tool %s", name)
 	}
 
 	fetch, ok := byName["http_fetch"]
@@ -59,6 +98,12 @@ func TestListTools(t *testing.T) {
 	require.Equal(t, float64(30), fetch["timeout_max_s"])
 	require.Equal(t, float64(262144), fetch["max_output_bytes"])
 	require.Equal(t, "1", fetch["version"])
+	require.NotContains(t, mapKeys(fetch), "internal")
+	// Old manifests must not emit new optional metadata keys.
+	for k := range newMetadataKeys {
+		_, present := fetch[k]
+		require.False(t, present, "old manifest must omit %s", k)
+	}
 	schema, ok := fetch["input_schema"].(map[string]any)
 	require.True(t, ok, "input_schema must be an embedded JSON object")
 	require.Equal(t, "object", schema["type"])
@@ -105,6 +150,10 @@ func TestListTools(t *testing.T) {
 		require.True(t, ok)
 		require.Equal(t, "object", schema["type"])
 		require.Equal(t, false, schema["additionalProperties"])
+		for _, k := range []string{"license", "license_note", "uses_credentials", "data_inputs", "gateway_protocols"} {
+			_, present := tool[k]
+			require.False(t, present, "internal tool must omit empty %s", k)
+		}
 	}
 	require.ElementsMatch(t, []any{"analyst", "exploit", "recon"}, byName["web_search"]["allowed_roles"])
 	require.ElementsMatch(t, []any{"analyst", "recon", "exploit", "verifier"}, byName["web_fetch"]["allowed_roles"])
@@ -147,5 +196,78 @@ func TestListTools(t *testing.T) {
 		require.True(t, ok)
 		require.Equal(t, "object", schema["type"])
 		require.Equal(t, false, schema["additionalProperties"])
+	}
+}
+
+var apiToolSeq atomic.Int64
+
+type apiTestRedactor struct{}
+
+func (apiTestRedactor) RedactString(s string) string { return s }
+func (apiTestRedactor) RedactBytes(b []byte) []byte  { return b }
+
+var _ intel.Redactor = apiTestRedactor{}
+
+func TestListToolsIncludesRegistryInternalToolsAndOmitsEmptyMetadata(t *testing.T) {
+	name := fmt.Sprintf("api_registry_internal_%d", apiToolSeq.Add(1))
+	err := engine.RegisterInternalTool(engine.InternalToolSpec{
+		Name:        name,
+		Description: "registry listed internal tool",
+		Roles:       []string{"recon"},
+		Schema:      json.RawMessage(`{"type":"object","additionalProperties":false,"properties":{"value":{"type":"string"}}}`),
+		PolicyMeta: func(json.RawMessage) (policy.ToolMeta, error) {
+			return policy.ToolMeta{
+				Name: name, Pack: policy.PackWebPhase2, Class: policy.ClassActive,
+				Risk: "high", RequiresApproval: true, NetworkMode: "gateway",
+				ApprovalClass: "scan", ActionKey: "scan", LabProfile: "lab-cloud", LabOnly: true,
+			}, nil
+		},
+		Validate: func(raw json.RawMessage) (json.RawMessage, error) {
+			return raw, nil
+		},
+		Sanitize: func(canonical json.RawMessage, _ domain.Engagement, _ []domain.ScopeRule, _ intel.Redactor) (json.RawMessage, error) {
+			return canonical, nil
+		},
+		Execute: func(context.Context, engine.InternalToolRequest) (engine.InternalToolResult, error) {
+			return engine.InternalToolResult{Output: `{}`}, nil
+		},
+	})
+	require.NoError(t, err)
+
+	ts, _, token, _ := newM2Env(t)
+	resp, data := doJSON(t, http.MethodGet, ts.URL+"/api/v1/tools", token, nil)
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(data))
+	var body struct {
+		Data []map[string]any `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(data, &body))
+	var tool map[string]any
+	for _, entry := range body.Data {
+		if entry["name"] == name {
+			tool = entry
+		}
+	}
+	require.NotNil(t, tool, "custom registry internal tool not listed")
+	require.Equal(t, true, tool["internal"])
+	require.Equal(t, "web-phase2", tool["pack"])
+	require.Equal(t, "active", tool["class"])
+	require.Equal(t, "high", tool["risk"])
+	require.Equal(t, "gateway", tool["network_mode"])
+	require.Equal(t, true, tool["requires_approval"])
+	require.Equal(t, "scan", tool["approval_class"])
+	require.Equal(t, "lab-cloud", tool["lab_profile"])
+	for _, omitted := range []string{"license", "license_note", "uses_credentials", "data_inputs", "gateway_protocols", "action_classes", "lab_limits", "sandbox_limits", "attack_technique_ids"} {
+		_, present := tool[omitted]
+		require.False(t, present, "empty metadata field %s must be omitted", omitted)
+	}
+
+	// Omitempty behavior of the response struct directly.
+	minimal, err := json.Marshal(toolManifestResponse{Name: "minimal"})
+	require.NoError(t, err)
+	var minimalMap map[string]any
+	require.NoError(t, json.Unmarshal(minimal, &minimalMap))
+	for _, k := range []string{"license", "license_note", "uses_credentials", "data_inputs", "gateway_protocols", "approval_class", "action_classes", "lab_profile", "lab_limits", "sandbox_limits", "attack_technique_ids"} {
+		_, present := minimalMap[k]
+		require.False(t, present, "zero field %s must be omitted", k)
 	}
 }

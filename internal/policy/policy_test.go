@@ -166,9 +166,15 @@ func TestEvaluate(t *testing.T) {
 			wantKind: policy.DecisionDeny, reasonHas: "class",
 		},
 		{
-			name: "risk_based unknown risk denied",
+			name: "risk_based critical risk requires approval",
 			eng:  activeEngagement(), pol: riskPolicy(),
 			tool:     policy.ToolMeta{Name: "mystery", Risk: "critical", Class: policy.ClassInternal},
+			wantKind: policy.DecisionRequireApproval, reasonHas: "critical",
+		},
+		{
+			name: "risk_based unknown risk denied",
+			eng:  activeEngagement(), pol: riskPolicy(),
+			tool:     policy.ToolMeta{Name: "mystery", Risk: "mystery", Class: policy.ClassInternal},
 			wantKind: policy.DecisionDeny, reasonHas: "risk",
 		},
 		{
@@ -202,10 +208,10 @@ func TestEvaluate(t *testing.T) {
 			wantKind: policy.DecisionRequireApproval,
 		},
 		{
-			name: "strict unknown risk requires approval",
+			name: "strict unknown risk denied",
 			eng:  activeEngagement(), pol: strictPolicy(),
 			tool:     policy.ToolMeta{Name: "mystery", Risk: "mystery", Class: policy.ClassInternal},
-			wantKind: policy.DecisionRequireApproval,
+			wantKind: policy.DecisionDeny, reasonHas: "risk",
 		},
 		{
 			name: "requires approval upgrades risk_based allow",

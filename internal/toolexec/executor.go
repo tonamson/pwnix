@@ -19,6 +19,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"rtresearch/internal/approvalhash"
 	"rtresearch/internal/artifacts"
 	"rtresearch/internal/domain"
 	"rtresearch/internal/intel"
@@ -197,6 +198,10 @@ func (e *Executor) Execute(ctx context.Context, req ExecuteRequest) (ExecuteResu
 	if err != nil {
 		return ExecuteResult{}, fmt.Errorf("toolexec: invalid args for %s: %w", manifest.Name, err)
 	}
+	effective, err := toolcatalog.ActionPolicyForManifest(manifest, argsObj)
+	if err != nil {
+		return ExecuteResult{}, fmt.Errorf("%w: invalid action policy for %s: %v", ErrDenied, manifest.Name, err)
+	}
 	argvJSON, err := json.Marshal(argv)
 	if err != nil {
 		return ExecuteResult{}, fmt.Errorf("toolexec: encode argv: %w", err)
@@ -213,11 +218,15 @@ func (e *Executor) Execute(ctx context.Context, req ExecuteRequest) (ExecuteResu
 
 	meta := policy.ToolMeta{
 		Name:             manifest.Name,
-		Risk:             manifest.Risk,
+		Risk:             effective.Risk,
 		Pack:             manifest.Pack,
-		RequiresApproval: manifest.RequiresApproval,
-		Class:            policy.ToolClass(manifest.Class),
-		NetworkMode:      manifest.NetworkMode,
+		RequiresApproval: effective.RequiresApproval,
+		Class:            policy.ToolClass(effective.Class),
+		NetworkMode:      effective.NetworkMode,
+		ApprovalClass:    effective.ApprovalClass,
+		ActionKey:        effective.ActionKey,
+		LabProfile:       effective.LabProfile,
+		LabOnly:          effective.LabOnly,
 	}
 	decision := policy.Evaluate(req.Engagement, req.Policy, meta, now)
 	switch decision.Kind {
@@ -241,15 +250,18 @@ func (e *Executor) Execute(ctx context.Context, req ExecuteRequest) (ExecuteResu
 	if err != nil {
 		return ExecuteResult{}, fmt.Errorf("toolexec: encode scope rules: %w", err)
 	}
-	invocationHash := computeInvocationHash(req.Engagement.ID, manifest.Name, canonicalArgs, scopeHashJSON, manifest.Image, imageID)
+	invocationHash, err := computeInvocationHash(req.Engagement.ID, manifest, canonicalArgs, argsObj, effective, scopeHashJSON, imageID)
+	if err != nil {
+		return ExecuteResult{}, fmt.Errorf("toolexec: compute approval hash for %s: %w", manifest.Name, err)
+	}
 
 	var inv domain.ToolInvocation
 	approvalID := strings.TrimSpace(req.ApprovalID)
 	if decision.Kind == policy.DecisionRequireApproval {
 		if approvalID == "" {
-			return e.requestApproval(ctx, req, manifest, now, canonicalArgs, string(argvJSON), scopeCheckJSON, invocationHash, imageID)
+			return e.requestApproval(ctx, req, manifest, effective, now, canonicalArgs, string(argvJSON), scopeCheckJSON, invocationHash, imageID)
 		}
-		inv, err = e.resolveApprovedInvocation(ctx, req, manifest, approvalID, now, canonicalArgs, string(argvJSON), scopeCheckJSON, invocationHash)
+		inv, err = e.resolveApprovedInvocation(ctx, req, manifest, effective, approvalID, now, canonicalArgs, string(argvJSON), scopeCheckJSON, invocationHash)
 		if err != nil {
 			return ExecuteResult{}, err
 		}
@@ -262,7 +274,7 @@ func (e *Executor) Execute(ctx context.Context, req ExecuteRequest) (ExecuteResu
 			ArgsJSON:              canonicalArgs,
 			NormalizedArgvJSON:    string(argvJSON),
 			Status:                domain.InvocationApproved,
-			Risk:                  manifest.Risk,
+			Risk:                  effective.Risk,
 			ScopeCheckJSON:        scopeCheckJSON,
 			RateLimitSnapshotJSON: "{}",
 			CreatedAt:             now,
@@ -460,17 +472,26 @@ func (e *Executor) requestApproval(
 	ctx context.Context,
 	req ExecuteRequest,
 	manifest toolcatalog.Manifest,
+	effective toolcatalog.EffectivePolicy,
 	now time.Time,
 	canonicalArgs, argvJSON, scopeCheckJSON, invocationHash, imageID string,
 ) (ExecuteResult, error) {
 	approvalID := uuid.NewString()
 	invocationID := uuid.NewString()
 	proposed := proposedAction{
-		Tool:           manifest.Name,
-		Args:           json.RawMessage(canonicalArgs),
-		Image:          manifest.Image,
-		ImageID:        imageID,
-		ScopeRuleCount: len(req.ScopeRules),
+		Tool:             manifest.Name,
+		Args:             json.RawMessage(canonicalArgs),
+		Image:            manifest.Image,
+		ImageID:          imageID,
+		ScopeRuleCount:   len(req.ScopeRules),
+		NetworkMode:      effective.NetworkMode,
+		Risk:             effective.Risk,
+		Class:            effective.Class,
+		ApprovalClass:    effective.ApprovalClass,
+		ActionKey:        effective.ActionKey,
+		LabProfile:       effective.LabProfile,
+		LabOnly:          effective.LabOnly,
+		RequiresApproval: effective.RequiresApproval,
 	}
 	proposedJSON, err := json.Marshal(proposed)
 	if err != nil {
@@ -484,7 +505,7 @@ func (e *Executor) requestApproval(
 		ArgsJSON:              canonicalArgs,
 		NormalizedArgvJSON:    argvJSON,
 		Status:                domain.InvocationNeedsApproval,
-		Risk:                  manifest.Risk,
+		Risk:                  effective.Risk,
 		ScopeCheckJSON:        scopeCheckJSON,
 		ApprovalID:            approvalID,
 		RateLimitSnapshotJSON: "{}",
@@ -499,8 +520,8 @@ func (e *Executor) requestApproval(
 		RunID:              req.RunID,
 		NodeID:             req.NodeID,
 		ToolInvocationID:   invocationID,
-		Description:        fmt.Sprintf("%s tool %s: %s", manifest.Risk, manifest.Name, manifest.Description),
-		Risk:               manifest.Risk,
+		Description:        fmt.Sprintf("%s tool %s: %s", effective.Risk, manifest.Name, manifest.Description),
+		Risk:               effective.Risk,
 		ProposedActionJSON: string(proposedJSON),
 		InvocationHash:     invocationHash,
 		Status:             domain.ApprovalPending,
@@ -517,6 +538,7 @@ func (e *Executor) resolveApprovedInvocation(
 	ctx context.Context,
 	req ExecuteRequest,
 	manifest toolcatalog.Manifest,
+	effective toolcatalog.EffectivePolicy,
 	approvalID string,
 	now time.Time,
 	canonicalArgs, argvJSON, scopeCheckJSON, invocationHash string,
@@ -584,7 +606,7 @@ func (e *Executor) resolveApprovedInvocation(
 	inv.ArgsJSON = canonicalArgs
 	inv.NormalizedArgvJSON = argvJSON
 	inv.ScopeCheckJSON = scopeCheckJSON
-	inv.Risk = manifest.Risk
+	inv.Risk = effective.Risk
 	inv.ApprovalID = approval.ID
 	inv.Status = domain.InvocationApproved
 	inv.UpdatedAt = now
@@ -923,11 +945,19 @@ func buildScopeCheck(toolName string, matcher *scope.Matcher, argsObj map[string
 }
 
 type proposedAction struct {
-	Tool           string          `json:"tool"`
-	Args           json.RawMessage `json:"args"`
-	Image          string          `json:"image"`
-	ImageID        string          `json:"image_id"`
-	ScopeRuleCount int             `json:"scope_rule_count"`
+	Tool             string          `json:"tool"`
+	Args             json.RawMessage `json:"args"`
+	Image            string          `json:"image"`
+	ImageID          string          `json:"image_id"`
+	ScopeRuleCount   int             `json:"scope_rule_count"`
+	NetworkMode      string          `json:"network_mode,omitempty"`
+	Risk             string          `json:"risk,omitempty"`
+	Class            string          `json:"class,omitempty"`
+	ApprovalClass    string          `json:"approval_class,omitempty"`
+	ActionKey        string          `json:"action_key,omitempty"`
+	LabProfile       string          `json:"lab_profile,omitempty"`
+	LabOnly          bool            `json:"lab_only,omitempty"`
+	RequiresApproval bool            `json:"requires_approval,omitempty"`
 }
 
 func canonicalizeArgs(raw json.RawMessage) (string, map[string]any, error) {
@@ -980,10 +1010,26 @@ func canonicalScopeRulesJSON(rules []domain.ScopeRule) (string, error) {
 	return string(encoded), nil
 }
 
-func computeInvocationHash(engagementID, toolName, canonicalArgs, sortedScopeRulesJSON, imageRef, imageID string) string {
-	payload := strings.Join([]string{engagementID, toolName, canonicalArgs, sortedScopeRulesJSON, imageRef, imageID}, "\n")
-	sum := sha256.Sum256([]byte(payload))
-	return hex.EncodeToString(sum[:])
+func computeInvocationHash(engagementID string, manifest toolcatalog.Manifest, canonicalArgs string, argsObj map[string]any, effective toolcatalog.EffectivePolicy, sortedScopeRulesJSON, imageID string) (string, error) {
+	extra := map[string]string{}
+	if sortedScopeRulesJSON != "" {
+		extra["scope_rules"] = sortedScopeRulesJSON
+	}
+	credentialScope := ""
+	if ref, ok := argsObj["credential_ref"].(string); ok {
+		credentialScope = ref
+	}
+	return approvalhash.Compute(approvalhash.Binding{
+		EngagementID:    engagementID,
+		ToolName:        manifest.Name,
+		ValidatedArgs:   json.RawMessage(canonicalArgs),
+		EffectivePolicy: effective,
+		ImageRef:        manifest.Image,
+		ImageDigest:     imageID,
+		NetworkMode:     effective.NetworkMode,
+		CredentialScope: credentialScope,
+		Extra:           extra,
+	})
 }
 
 func rateSettingsFromDomain(in domain.RateLimitSettings) ratelimit.Settings {

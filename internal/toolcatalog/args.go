@@ -45,6 +45,10 @@ func (m Manifest) BuildArgs(args json.RawMessage) ([]string, error) {
 	if err := schema.Validate(value); err != nil {
 		return nil, fmt.Errorf("args schema validation failed: %w", err)
 	}
+	return BuildArgs(m, obj)
+}
+
+func builtinArgBuilder(m Manifest, obj map[string]any) ([]string, error) {
 	switch m.Name {
 	case toolHTTPFetch:
 		return m.buildHTTPFetchArgs(obj)

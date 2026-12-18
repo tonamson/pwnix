@@ -1,0 +1,378 @@
+package engine
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"sort"
+	"strings"
+	"sync"
+
+	"rtresearch/internal/approvalhash"
+	"rtresearch/internal/domain"
+	"rtresearch/internal/intel"
+	"rtresearch/internal/inteltools"
+	"rtresearch/internal/kbtools"
+	"rtresearch/internal/policy"
+	"rtresearch/internal/providers"
+	"rtresearch/internal/toolcatalog"
+)
+
+const (
+	// InternalToolDefaultTimeoutMaxS is the nominal timeout advertised in
+	// internal tool metadata.
+	InternalToolDefaultTimeoutMaxS = inteltools.DefaultTimeoutMaxS
+	// InternalToolMaxOutputBytes is the default cap for internal tool output.
+	InternalToolMaxOutputBytes = inteltools.MaxOutputBytes
+)
+
+// InternalToolSpec is the unified registry entry for a control-plane internal
+// tool (CVE/web research, KB, payload lookup, OAST poll, future lab/research
+// tools). Internal tools never use the sandbox manifest pipeline.
+type InternalToolSpec struct {
+	Name         string
+	Description  string
+	Roles        []string
+	Schema       json.RawMessage
+	PolicyMeta   func(validatedArgs json.RawMessage) (policy.ToolMeta, error)
+	Validate     func(raw json.RawMessage) (json.RawMessage, error)
+	Sanitize     func(canonical json.RawMessage, eng domain.Engagement, scopeRules []domain.ScopeRule, redactor intel.Redactor) (json.RawMessage, error)
+	ApprovalHash func(engagementID string, validatedArgs json.RawMessage, meta policy.ToolMeta) (string, error)
+	Execute      func(ctx context.Context, req InternalToolRequest) (InternalToolResult, error)
+}
+
+// InternalToolRequest is the execution context passed to an internal tool.
+type InternalToolRequest struct {
+	EngagementID  string
+	RunID         string
+	NodeID        string
+	ToolName      string
+	CanonicalArgs string
+	ApprovalID    string
+}
+
+// InternalToolResult is the output of an internal tool execution.
+type InternalToolResult struct {
+	Output      string
+	ArtifactIDs []string
+}
+
+var (
+	internalToolsMu       sync.RWMutex
+	internalToolsRegistry = map[string]InternalToolSpec{}
+)
+
+// RegisterInternalTool registers an internal tool spec. Duplicate and
+// incomplete specs fail closed.
+func RegisterInternalTool(spec InternalToolSpec) error {
+	if strings.TrimSpace(spec.Name) == "" || spec.Name != strings.TrimSpace(spec.Name) {
+		return errors.New("engine: internal tool name is required")
+	}
+	if strings.TrimSpace(spec.Description) == "" {
+		return fmt.Errorf("engine: internal tool %q description is required", spec.Name)
+	}
+	if len(spec.Roles) == 0 {
+		return fmt.Errorf("engine: internal tool %q roles must not be empty", spec.Name)
+	}
+	seenRoles := map[string]bool{}
+	for _, role := range spec.Roles {
+		if strings.TrimSpace(role) == "" || role != strings.TrimSpace(role) {
+			return fmt.Errorf("engine: internal tool %q contains an empty/malformed role", spec.Name)
+		}
+		if seenRoles[role] {
+			return fmt.Errorf("engine: internal tool %q contains duplicate role %q", spec.Name, role)
+		}
+		seenRoles[role] = true
+	}
+	if err := validateInternalToolSchema(spec.Schema); err != nil {
+		return fmt.Errorf("engine: internal tool %q schema: %w", spec.Name, err)
+	}
+	if spec.PolicyMeta == nil {
+		return fmt.Errorf("engine: internal tool %q PolicyMeta is required", spec.Name)
+	}
+	if spec.Validate == nil {
+		return fmt.Errorf("engine: internal tool %q Validate is required", spec.Name)
+	}
+	if spec.Sanitize == nil {
+		return fmt.Errorf("engine: internal tool %q Sanitize is required", spec.Name)
+	}
+	if spec.Execute == nil {
+		return fmt.Errorf("engine: internal tool %q Execute is required", spec.Name)
+	}
+	internalToolsMu.Lock()
+	defer internalToolsMu.Unlock()
+	if _, exists := internalToolsRegistry[spec.Name]; exists {
+		return fmt.Errorf("engine: duplicate internal tool %q", spec.Name)
+	}
+	internalToolsRegistry[spec.Name] = cloneInternalToolSpec(spec)
+	return nil
+}
+
+func validateInternalToolSchema(raw json.RawMessage) error {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		return errors.New("schema is required")
+	}
+	dec := json.NewDecoder(bytes.NewReader(trimmed))
+	dec.UseNumber()
+	var value any
+	if err := dec.Decode(&value); err != nil {
+		return fmt.Errorf("invalid JSON: %w", err)
+	}
+	var extra any
+	if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
+		if err == nil {
+			err = errors.New("unexpected trailing content")
+		}
+		return err
+	}
+	obj, ok := value.(map[string]any)
+	if !ok {
+		return errors.New("top-level value must be an object")
+	}
+	if typ, _ := obj["type"].(string); typ != "object" {
+		return fmt.Errorf("top-level type must be object; got %q", typ)
+	}
+	if ap, ok := obj["additionalProperties"].(bool); !ok || ap {
+		return errors.New("additionalProperties must be false")
+	}
+	return nil
+}
+
+// LookupInternalTool returns a copy of the named internal tool spec.
+func LookupInternalTool(name string) (InternalToolSpec, bool) {
+	internalToolsMu.RLock()
+	defer internalToolsMu.RUnlock()
+	spec, ok := internalToolsRegistry[name]
+	if !ok {
+		return InternalToolSpec{}, false
+	}
+	return cloneInternalToolSpec(spec), true
+}
+
+// ListInternalTools returns internal tool specs compatible with role, sorted
+// by name. An empty role returns all registered internal tools.
+func ListInternalTools(role string) []InternalToolSpec {
+	internalToolsMu.RLock()
+	out := make([]InternalToolSpec, 0, len(internalToolsRegistry))
+	for _, spec := range internalToolsRegistry {
+		if role != "" && !internalToolAllowsRole(spec.Roles, role) {
+			continue
+		}
+		out = append(out, cloneInternalToolSpec(spec))
+	}
+	internalToolsMu.RUnlock()
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out
+}
+
+// InternalToolSpecsForRole returns LLM provider tool specs for registered
+// internal tools allowed for role, sorted by name.
+func InternalToolSpecsForRole(role string) []providers.ToolSpec {
+	specs := ListInternalTools(role)
+	out := make([]providers.ToolSpec, 0, len(specs))
+	for _, spec := range specs {
+		var schema json.RawMessage
+		if len(spec.Schema) > 0 {
+			schema = append(json.RawMessage(nil), spec.Schema...)
+		}
+		out = append(out, providers.ToolSpec{
+			Name:        spec.Name,
+			Description: spec.Description,
+			InputSchema: schema,
+		})
+	}
+	return out
+}
+
+func cloneInternalToolSpec(spec InternalToolSpec) InternalToolSpec {
+	if spec.Roles != nil {
+		roles := make([]string, len(spec.Roles))
+		copy(roles, spec.Roles)
+		spec.Roles = roles
+	}
+	if spec.Schema != nil {
+		spec.Schema = append(json.RawMessage(nil), spec.Schema...)
+	}
+	return spec
+}
+
+func internalToolAllowsRole(roles []string, role string) bool {
+	for _, r := range roles {
+		if r == role {
+			return true
+		}
+	}
+	return false
+}
+
+func internalToolPolicyMeta(spec InternalToolSpec, canonicalArgs json.RawMessage) (policy.ToolMeta, error) {
+	raw := canonicalArgs
+	if len(bytes.TrimSpace(raw)) == 0 {
+		raw = json.RawMessage(`{}`)
+	}
+	meta, err := spec.PolicyMeta(raw)
+	if err != nil {
+		return policy.ToolMeta{}, err
+	}
+	if meta.Name == "" {
+		meta.Name = spec.Name
+	}
+	return meta, nil
+}
+
+func internalEffectivePolicyFromMeta(meta policy.ToolMeta) toolcatalog.EffectivePolicy {
+	actionKey := meta.ActionKey
+	if actionKey == "" {
+		actionKey = "_default"
+	}
+	return toolcatalog.EffectivePolicy{
+		ApprovalClass:    meta.ApprovalClass,
+		ActionKey:        actionKey,
+		Risk:             meta.Risk,
+		Class:            string(meta.Class),
+		LabProfile:       meta.LabProfile,
+		LabOnly:          meta.LabOnly,
+		NetworkMode:      meta.NetworkMode,
+		RequiresApproval: meta.RequiresApproval,
+	}
+}
+
+func computeInternalApprovalHash(spec InternalToolSpec, engagementID, toolName string, canonicalArgs json.RawMessage, meta policy.ToolMeta) (string, error) {
+	extra := map[string]string{}
+	if spec.ApprovalHash != nil {
+		specHash, err := spec.ApprovalHash(engagementID, canonicalArgs, meta)
+		if err != nil {
+			return "", err
+		}
+		if specHash != "" {
+			extra["spec_approval_hash"] = specHash
+		}
+	}
+	return approvalhash.Compute(approvalhash.Binding{
+		EngagementID:    engagementID,
+		ToolName:        toolName,
+		ValidatedArgs:   canonicalArgs,
+		EffectivePolicy: internalEffectivePolicyFromMeta(meta),
+		NetworkMode:     meta.NetworkMode,
+		Extra:           extra,
+	})
+}
+
+// computeInternalInvocationHash preserves the historical test/helper
+// signature while computing the canonical approval hash through the registry.
+func computeInternalInvocationHash(engagementID, toolName, canonicalArgs string) string {
+	if spec, ok := LookupInternalTool(toolName); ok {
+		meta, err := internalToolPolicyMeta(spec, json.RawMessage(canonicalArgs))
+		if err == nil {
+			if hash, hashErr := computeInternalApprovalHash(spec, engagementID, toolName, json.RawMessage(canonicalArgs), meta); hashErr == nil {
+				return hash
+			}
+		}
+	}
+	sum := sha256.Sum256([]byte(engagementID + "\n" + toolName + "\n" + canonicalArgs))
+	return hex.EncodeToString(sum[:])
+}
+
+// --- built-in intel/kb adapters -------------------------------------------
+
+type internalToolExecutorSet struct {
+	intel inteltools.Executor
+	kb    kbtools.Executor
+}
+
+type internalToolExecutorKey struct{}
+
+func withInternalToolExecutors(ctx context.Context, e *Engine) context.Context {
+	if e == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, internalToolExecutorKey{}, internalToolExecutorSet{
+		intel: e.InternalTools,
+		kb:    e.KBTools,
+	})
+}
+
+func executeAdaptedBuiltin(ctx context.Context, family string, req InternalToolRequest) (InternalToolResult, error) {
+	set, _ := ctx.Value(internalToolExecutorKey{}).(internalToolExecutorSet)
+	if family == internalFamilyKB {
+		if set.kb == nil {
+			return InternalToolResult{}, errors.New("engine: kb tool runner is not configured")
+		}
+		res, err := set.kb.Execute(ctx, kbtools.Request{
+			ToolName:     req.ToolName,
+			EngagementID: req.EngagementID,
+			Args:         json.RawMessage(req.CanonicalArgs),
+		})
+		if err != nil {
+			return InternalToolResult{}, err
+		}
+		return InternalToolResult{Output: res.Output, ArtifactIDs: append([]string(nil), res.ArtifactIDs...)}, nil
+	}
+	if set.intel == nil {
+		return InternalToolResult{}, errors.New("engine: internal tool runner is not configured")
+	}
+	res, err := set.intel.Execute(ctx, inteltools.Request{
+		ToolName:     req.ToolName,
+		EngagementID: req.EngagementID,
+		Args:         json.RawMessage(req.CanonicalArgs),
+	})
+	if err != nil {
+		return InternalToolResult{}, err
+	}
+	return InternalToolResult{Output: res.Output, ArtifactIDs: append([]string(nil), res.ArtifactIDs...)}, nil
+}
+
+func registerBuiltinInternalTools() {
+	for _, base := range inteltools.List() {
+		ispec := base
+		name := ispec.Name
+		err := RegisterInternalTool(InternalToolSpec{
+			Name:        name,
+			Description: ispec.Description,
+			Roles:       append([]string(nil), ispec.AllowedRoles...),
+			Schema:      append(json.RawMessage(nil), ispec.InputSchema...),
+			PolicyMeta:  func(json.RawMessage) (policy.ToolMeta, error) { return ispec.PolicyMeta(), nil },
+			Validate:    func(raw json.RawMessage) (json.RawMessage, error) { return inteltools.ValidateArgs(name, raw) },
+			Sanitize: func(canonical json.RawMessage, eng domain.Engagement, scopeRules []domain.ScopeRule, redactor intel.Redactor) (json.RawMessage, error) {
+				return inteltools.SanitizeArgsForExecution(name, canonical, eng, scopeRules, redactor)
+			},
+			Execute: func(ctx context.Context, req InternalToolRequest) (InternalToolResult, error) {
+				return executeAdaptedBuiltin(ctx, internalFamilyIntel, req)
+			},
+		})
+		if err != nil {
+			panic(fmt.Sprintf("engine: register builtin intel tool %s: %v", name, err))
+		}
+	}
+	for _, base := range kbtools.List() {
+		kspec := base
+		name := kspec.Name
+		err := RegisterInternalTool(InternalToolSpec{
+			Name:        name,
+			Description: kspec.Description,
+			Roles:       append([]string(nil), kspec.AllowedRoles...),
+			Schema:      append(json.RawMessage(nil), kspec.InputSchema...),
+			PolicyMeta:  func(json.RawMessage) (policy.ToolMeta, error) { return kspec.PolicyMeta(), nil },
+			Validate:    func(raw json.RawMessage) (json.RawMessage, error) { return kbtools.ValidateArgs(name, raw) },
+			Sanitize: func(canonical json.RawMessage, eng domain.Engagement, scopeRules []domain.ScopeRule, redactor intel.Redactor) (json.RawMessage, error) {
+				return kbtools.SanitizeArgsForExecution(name, canonical, redactor)
+			},
+			Execute: func(ctx context.Context, req InternalToolRequest) (InternalToolResult, error) {
+				return executeAdaptedBuiltin(ctx, internalFamilyKB, req)
+			},
+		})
+		if err != nil {
+			panic(fmt.Sprintf("engine: register builtin kb tool %s: %v", name, err))
+		}
+	}
+}
+
+func init() {
+	registerBuiltinInternalTools()
+}

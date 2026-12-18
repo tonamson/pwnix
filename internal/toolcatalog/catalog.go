@@ -26,23 +26,50 @@ const manifestsDir = "manifests"
 // Checksum identifies the tool asset/image revision. It is optional and, when
 // present, must be "sha256:" followed by exactly 64 lowercase hex characters.
 type Manifest struct {
-	Name             string          `json:"name"`
-	Description      string          `json:"description"`
-	Pack             string          `json:"pack"`
-	Class            string          `json:"class"`
-	Image            string          `json:"image"`
-	Binary           string          `json:"binary"`
-	ArgvPrefix       []string        `json:"argv_prefix"`
-	InputSchema      json.RawMessage `json:"input_schema"`
-	Risk             string          `json:"risk"`
-	NetworkMode      string          `json:"network_mode"`
-	OutputParser     string          `json:"output_parser"`
-	AllowedRoles     []string        `json:"allowed_roles"`
-	TimeoutMaxS      int             `json:"timeout_max_s"`
-	MaxOutputBytes   int             `json:"max_output_bytes"`
-	RequiresApproval bool            `json:"requires_approval"`
-	Version          string          `json:"version"`
-	Checksum         string          `json:"checksum"`
+	Name               string            `json:"name"`
+	Description        string            `json:"description"`
+	Pack               string            `json:"pack"`
+	Class              string            `json:"class"`
+	Image              string            `json:"image"`
+	Binary             string            `json:"binary"`
+	ArgvPrefix         []string          `json:"argv_prefix"`
+	InputSchema        json.RawMessage   `json:"input_schema"`
+	Risk               string            `json:"risk"`
+	NetworkMode        string            `json:"network_mode"`
+	OutputParser       string            `json:"output_parser"`
+	AllowedRoles       []string          `json:"allowed_roles"`
+	TimeoutMaxS        int               `json:"timeout_max_s"`
+	MaxOutputBytes     int               `json:"max_output_bytes"`
+	RequiresApproval   bool              `json:"requires_approval"`
+	Version            string            `json:"version"`
+	Checksum           string            `json:"checksum"`
+	License            string            `json:"license,omitempty"`
+	LicenseNote        string            `json:"license_note,omitempty"`
+	UsesCredentials    bool              `json:"uses_credentials,omitempty"`
+	DataInputs         []string          `json:"data_inputs,omitempty"`
+	GatewayProtocols   []string          `json:"gateway_protocols,omitempty"`
+	ApprovalClass      string            `json:"approval_class,omitempty"`
+	ActionClasses      map[string]string `json:"action_classes,omitempty"`
+	LabProfile         string            `json:"lab_profile,omitempty"`
+	LabLimits          *LabLimits        `json:"lab_limits,omitempty"`
+	SandboxLimits      *SandboxLimits    `json:"sandbox_limits,omitempty"`
+	AttackTechniqueIDs []string          `json:"attack_technique_ids,omitempty"`
+}
+
+// SandboxLimits bounds the runtime resources for a tool container. Task 5
+// maps these values onto sandbox.ToolRunSpec (defaults apply when the object
+// is omitted; effective pids are capped at 1024).
+type SandboxLimits struct {
+	MemoryBytes int64   `json:"memory_bytes"`
+	NanoCPUs    float64 `json:"nano_cpus"`
+	PidsLimit   int     `json:"pids_limit"`
+}
+
+// LabLimits bounds lab instance lifecycle for future lab tools (M7). Bounds
+// are validated now; M6 manifests omit it.
+type LabLimits struct {
+	TTLSeconds                int `json:"ttl_seconds"`
+	MaxInstancesPerEngagement int `json:"max_instances_per_engagement"`
 }
 
 var (
@@ -146,8 +173,26 @@ func validateManifests(ms []Manifest) error {
 func cloneManifest(m Manifest) Manifest {
 	m.ArgvPrefix = cloneStrings(m.ArgvPrefix)
 	m.AllowedRoles = cloneStrings(m.AllowedRoles)
+	m.DataInputs = cloneStrings(m.DataInputs)
+	m.GatewayProtocols = cloneStrings(m.GatewayProtocols)
+	m.AttackTechniqueIDs = cloneStrings(m.AttackTechniqueIDs)
 	if m.InputSchema != nil {
 		m.InputSchema = append(json.RawMessage(nil), m.InputSchema...)
+	}
+	if m.ActionClasses != nil {
+		classes := make(map[string]string, len(m.ActionClasses))
+		for k, v := range m.ActionClasses {
+			classes[k] = v
+		}
+		m.ActionClasses = classes
+	}
+	if m.LabLimits != nil {
+		cp := *m.LabLimits
+		m.LabLimits = &cp
+	}
+	if m.SandboxLimits != nil {
+		cp := *m.SandboxLimits
+		m.SandboxLimits = &cp
 	}
 	return m
 }

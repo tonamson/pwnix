@@ -2,8 +2,6 @@ package engine
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,7 +14,6 @@ import (
 	"rtresearch/internal/domain"
 	"rtresearch/internal/intel"
 	"rtresearch/internal/inteltools"
-	"rtresearch/internal/kbtools"
 	"rtresearch/internal/policy"
 	"rtresearch/internal/providers"
 	"rtresearch/internal/store"
@@ -75,8 +72,7 @@ func toolSpecsForRole(role string) []providers.ToolSpec {
 			InputSchema: schema,
 		})
 	}
-	specs = append(specs, inteltools.ToolSpecsForRole(role)...)
-	specs = append(specs, kbtools.ToolSpecsForRole(role)...)
+	specs = append(specs, InternalToolSpecsForRole(role)...)
 	return specs
 }
 
@@ -205,11 +201,6 @@ func (e *Engine) safeInternalHistoryArgs(ctx context.Context, run *domain.Run, c
 	return sanitized
 }
 
-func computeInternalInvocationHash(engagementID, toolName, canonicalArgs string) string {
-	sum := sha256.Sum256([]byte(engagementID + "\n" + toolName + "\n" + canonicalArgs))
-	return hex.EncodeToString(sum[:])
-}
-
 func internalErrorOutput(toolName, message string) string {
 	b, err := json.Marshal(map[string]any{
 		"tool":   toolName,
@@ -278,7 +269,7 @@ func (e *Engine) executeInternalToolCall(ctx context.Context, run *domain.Run, n
 		return finish("", msg)
 	}
 
-	if !spec.AllowsRole(node.AgentRole) {
+	if !internalToolAllowsRole(spec.Roles, node.AgentRole) {
 		outcome.SanitizedArguments = e.safeInternalHistoryArgs(ctx, run, call)
 		return deny(fmt.Sprintf("tool %q is not allowed for role %q", call.Name, node.AgentRole))
 	}
@@ -314,8 +305,13 @@ func (e *Engine) executeInternalToolCall(ctx context.Context, run *domain.Run, n
 		canonicalArgs = validatedArgs
 	}
 	outcome.SanitizedArguments = string(canonicalArgs)
+	meta, merr := internalToolPolicyMeta(spec, canonicalArgs)
+	if merr != nil {
+		outcome.SanitizedArguments = "{}"
+		return fail(fmt.Sprintf("invalid tool policy metadata for %s: %v", call.Name, merr))
+	}
 	now := e.now()
-	decision := policy.Evaluate(*eng, pol, spec.PolicyMeta, now)
+	decision := policy.Evaluate(*eng, pol, meta, now)
 	switch decision.Kind {
 	case policy.DecisionDeny:
 		return deny(decision.Reason)
@@ -325,7 +321,7 @@ func (e *Engine) executeInternalToolCall(ctx context.Context, run *domain.Run, n
 	}
 
 	if approved {
-		inv, denial, aerr := e.claimInternalApprovedInvocation(ctx, run, node, call.Name, string(canonicalArgs), approvalID, now)
+		inv, denial, aerr := e.claimInternalApprovedInvocation(ctx, run, node, spec, meta, call.Name, string(canonicalArgs), approvalID, now)
 		if aerr != nil {
 			return outcome, aerr
 		}
@@ -336,9 +332,12 @@ func (e *Engine) executeInternalToolCall(ctx context.Context, run *domain.Run, n
 	}
 
 	if decision.Kind == policy.DecisionRequireApproval {
+		hash, herr := computeInternalApprovalHash(spec, run.EngagementID, call.Name, canonicalArgs, meta)
+		if herr != nil {
+			return fail(fmt.Sprintf("approval hash for %s failed: %v", call.Name, herr))
+		}
 		invID := uuid.NewString()
 		newApprovalID := uuid.NewString()
-		hash := computeInternalInvocationHash(run.EngagementID, call.Name, string(canonicalArgs))
 		proposedJSON, merr := json.Marshal(internalProposedAction{Tool: call.Name, Args: canonicalArgs})
 		if merr != nil {
 			return outcome, fmt.Errorf("engine: encode internal tool proposed action: %w", merr)
@@ -351,7 +350,7 @@ func (e *Engine) executeInternalToolCall(ctx context.Context, run *domain.Run, n
 			ArgsJSON:              string(canonicalArgs),
 			NormalizedArgvJSON:    "[]",
 			Status:                domain.InvocationNeedsApproval,
-			Risk:                  spec.Risk,
+			Risk:                  meta.Risk,
 			ScopeCheckJSON:        `{"allowed":true,"reason":"internal tool handled in control plane; sandbox scope rules not applied"}`,
 			ApprovalID:            newApprovalID,
 			RateLimitSnapshotJSON: "{}",
@@ -366,8 +365,8 @@ func (e *Engine) executeInternalToolCall(ctx context.Context, run *domain.Run, n
 			RunID:              run.ID,
 			NodeID:             node.ID,
 			ToolInvocationID:   invID,
-			Description:        fmt.Sprintf("%s tool %s: %s", spec.Risk, spec.Name, spec.Description),
-			Risk:               spec.Risk,
+			Description:        fmt.Sprintf("%s tool %s: %s", meta.Risk, spec.Name, spec.Description),
+			Risk:               meta.Risk,
 			ProposedActionJSON: string(proposedJSON),
 			InvocationHash:     hash,
 			Status:             domain.ApprovalPending,
@@ -393,7 +392,7 @@ func (e *Engine) executeInternalToolCall(ctx context.Context, run *domain.Run, n
 		ArgsJSON:              string(canonicalArgs),
 		NormalizedArgvJSON:    "[]",
 		Status:                domain.InvocationApproved,
-		Risk:                  spec.Risk,
+		Risk:                  meta.Risk,
 		ScopeCheckJSON:        `{"allowed":true,"reason":"internal tool handled in control plane; sandbox scope rules not applied"}`,
 		RateLimitSnapshotJSON: "{}",
 		CreatedAt:             now,
@@ -405,7 +404,7 @@ func (e *Engine) executeInternalToolCall(ctx context.Context, run *domain.Run, n
 	return e.runInternalToolExecution(ctx, run, node, spec, call.Name, string(canonicalArgs), inv, approvalID, &outcome, finish)
 }
 
-func (e *Engine) claimInternalApprovedInvocation(ctx context.Context, run *domain.Run, node *domain.Node, toolName, canonicalArgs, approvalID string, now time.Time) (domain.ToolInvocation, string, error) {
+func (e *Engine) claimInternalApprovedInvocation(ctx context.Context, run *domain.Run, node *domain.Node, spec InternalToolSpec, meta policy.ToolMeta, toolName, canonicalArgs, approvalID string, now time.Time) (domain.ToolInvocation, string, error) {
 	var zero domain.ToolInvocation
 	approvalID = strings.TrimSpace(approvalID)
 	if approvalID == "" {
@@ -430,7 +429,10 @@ func (e *Engine) claimInternalApprovedInvocation(ctx context.Context, run *domai
 	if approval.NodeID != node.ID {
 		return zero, fmt.Sprintf("approval %q belongs to node %q", approvalID, approval.NodeID), nil
 	}
-	expectedHash := computeInternalInvocationHash(run.EngagementID, toolName, canonicalArgs)
+	expectedHash, hashErr := computeInternalApprovalHash(spec, run.EngagementID, toolName, json.RawMessage(canonicalArgs), meta)
+	if hashErr != nil {
+		return zero, fmt.Sprintf("approval %q hash validation failed", approvalID), nil
+	}
 	if approval.InvocationHash != expectedHash {
 		return zero, fmt.Sprintf("approval %q does not match invocation", approvalID), nil
 	}
@@ -476,7 +478,7 @@ func (e *Engine) runInternalToolExecution(
 	ctx context.Context,
 	run *domain.Run,
 	node *domain.Node,
-	spec internalToolSpec,
+	spec InternalToolSpec,
 	toolName, canonicalArgs string,
 	inv domain.ToolInvocation,
 	approvalID string,
@@ -489,7 +491,16 @@ func (e *Engine) runInternalToolExecution(
 	if err := e.Store.UpdateToolInvocation(ctx, inv); err != nil {
 		return *outcome, fmt.Errorf("engine: mark internal tool invocation running: %w", err)
 	}
-	output, artifactIDs, execErr := e.executeRegisteredInternalTool(ctx, spec, toolName, run.EngagementID, canonicalArgs)
+	res, execErr := e.executeRegisteredInternalTool(ctx, spec, InternalToolRequest{
+		EngagementID:  run.EngagementID,
+		RunID:         run.ID,
+		NodeID:        node.ID,
+		ToolName:      toolName,
+		CanonicalArgs: canonicalArgs,
+		ApprovalID:    approvalID,
+	})
+	output := res.Output
+	artifactIDs := res.ArtifactIDs
 	ended := e.now()
 	inv.UpdatedAt = ended
 	if d := ended.Sub(started); d > 0 {

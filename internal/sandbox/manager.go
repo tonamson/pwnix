@@ -163,6 +163,7 @@ type Manager struct {
 	healthClient       *http.Client
 	lookupHost         func(ctx context.Context, host string) ([]string, error)
 	toolImageMu        sync.Mutex
+	toolImageLocks     map[string]*sync.Mutex
 }
 
 // NewManager returns a Manager with default image names, guard naming, and
@@ -414,75 +415,9 @@ func (m *Manager) EnsureImages(ctx context.Context) error {
 }
 
 // EnsureIntelToolsImage lazily builds/ensures the optional pinned CLI intel
-// tools image.
+// tools image through the generic lazy tool image registry.
 func (m *Manager) EnsureIntelToolsImage(ctx context.Context) error {
 	return m.EnsureToolImage(ctx, m.intelToolsImage())
-}
-
-// EnsureToolImage ensures imageRef exists in dind before a tool run. The
-// pinned CLI intel-tools image is built on demand from the embedded
-// Dockerfile (digest-pinned base + sha256-verified tool releases). Other
-// images must already exist; failures return a clear per-image error and do
-// not affect worker startup.
-func (m *Manager) EnsureToolImage(ctx context.Context, imageRef string) error {
-	engine, err := m.requireEngine()
-	if err != nil {
-		return err
-	}
-	ref := strings.TrimSpace(imageRef)
-	if ref == "" {
-		return errors.New("sandbox: tool image is required")
-	}
-	present, err := engine.ImageInspect(ctx, ref)
-	if err != nil {
-		return fmt.Errorf("inspect tool image %q: %w", ref, err)
-	}
-	if present {
-		return nil
-	}
-	if ref != m.intelToolsImage() {
-		return fmt.Errorf("tool image %q is not available; no lazy builder is configured for it", ref)
-	}
-	return m.ensureIntelToolsImage(ctx, engine, ref)
-}
-
-func (m *Manager) ensureIntelToolsImage(ctx context.Context, engine *dind.Client, ref string) error {
-	m.toolImageMu.Lock()
-	defer m.toolImageMu.Unlock()
-	// Re-check under the build lock so concurrent first uses share one build.
-	present, err := engine.ImageInspect(ctx, ref)
-	if err != nil {
-		return fmt.Errorf("inspect tool image %q: %w", ref, err)
-	}
-	if present {
-		return nil
-	}
-	basePresent, err := engine.ImageInspect(ctx, intelToolsBaseImageRef)
-	if err != nil {
-		return fmt.Errorf("ensure tool image %q: inspect base image %q: %w", ref, intelToolsBaseImageRef, err)
-	}
-	if !basePresent {
-		if err := engine.PullImage(ctx, intelToolsBaseImageRef); err != nil {
-			return fmt.Errorf("ensure tool image %q: pull base image %q: %w", ref, intelToolsBaseImageRef, err)
-		}
-	}
-	contextTar, err := buildContextTar([]tarFile{
-		{name: "Dockerfile", data: []byte(intelToolsDockerfile), mode: 0o644},
-	})
-	if err != nil {
-		return fmt.Errorf("ensure tool image %q: build context: %w", ref, err)
-	}
-	if err := engine.BuildImage(ctx, bytes.NewReader(contextTar), ref); err != nil {
-		return fmt.Errorf("ensure tool image %q: build failed: %w", ref, err)
-	}
-	built, err := engine.ImageInspect(ctx, ref)
-	if err != nil {
-		return fmt.Errorf("ensure tool image %q: verify after build: %w", ref, err)
-	}
-	if !built {
-		return fmt.Errorf("ensure tool image %q: image missing after build", ref)
-	}
-	return nil
 }
 
 func (m *Manager) ensureEgressNetwork(ctx context.Context, engine *dind.Client) error {
