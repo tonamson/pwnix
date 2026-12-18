@@ -1,0 +1,189 @@
+package vault
+
+import (
+	"regexp"
+	"sort"
+	"strings"
+	"sync"
+)
+
+// RedactionMarker replaces every redacted value.
+const RedactionMarker = "[REDACTED]"
+
+// Redactor removes known exact secrets and secret-shaped substrings from text
+// before it is persisted, logged or returned by an API. It is safe for
+// concurrent use; Clone gives a session/run its own copy so adding secrets
+// never mutates a shared redactor.
+//
+// Existing RedactionMarker occurrences are protected: the input is split on
+// the marker, each chunk is redacted independently, and the marker is
+// reassembled, so a short secret such as "RED" can never corrupt an
+// already-redacted value.
+type Redactor struct {
+	mu       sync.RWMutex
+	secrets  map[string]struct{}
+	ordered  []string // longest first, then lexicographic for determinism
+	patterns []*regexp.Regexp
+}
+
+// defaultRedactionPatterns are the documented secret shapes: bearer tokens,
+// OpenAI-style sk- keys, AWS access key IDs, and key/value assignments.
+var defaultRedactionPatterns = []*regexp.Regexp{
+	regexp.MustCompile(`(?i)bearer\s+[A-Za-z0-9._~+/=-]+`),
+	regexp.MustCompile(`sk-[A-Za-z0-9_-]{8,}`),
+	regexp.MustCompile(`AKIA[0-9A-Z]{16}`),
+	regexp.MustCompile(`(?i)(password|passwd|pwd|secret|token)\s*[:=]\s*("[^"]{3,}"|[^\s,;]{4,})`),
+}
+
+// NewRedactor returns a redactor with the default pattern set and no exact
+// secrets.
+func NewRedactor() *Redactor {
+	return &Redactor{
+		secrets:  map[string]struct{}{},
+		patterns: append([]*regexp.Regexp(nil), defaultRedactionPatterns...),
+	}
+}
+
+// AddSecret registers an exact secret. Empty values are ignored.
+func (r *Redactor) AddSecret(secret string) {
+	if r == nil || secret == "" {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if _, ok := r.secrets[secret]; ok {
+		return
+	}
+	r.secrets[secret] = struct{}{}
+	r.ordered = append(r.ordered, secret)
+	sort.SliceStable(r.ordered, func(i, j int) bool {
+		if len(r.ordered[i]) != len(r.ordered[j]) {
+			return len(r.ordered[i]) > len(r.ordered[j])
+		}
+		return r.ordered[i] < r.ordered[j]
+	})
+}
+
+// AddSecretBytes registers an exact secret from raw bytes.
+func (r *Redactor) AddSecretBytes(secret []byte) {
+	if len(secret) == 0 {
+		return
+	}
+	r.AddSecret(string(secret))
+}
+
+// Clone returns an independent copy of the redactor: the exact-secret set and
+// the compiled pattern list are copied, so later AddSecret calls on either
+// side do not affect the other.
+func (r *Redactor) Clone() *Redactor {
+	if r == nil {
+		return NewRedactor()
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	clone := &Redactor{
+		secrets:  make(map[string]struct{}, len(r.secrets)),
+		ordered:  append([]string(nil), r.ordered...),
+		patterns: append([]*regexp.Regexp(nil), r.patterns...),
+	}
+	for k := range r.secrets {
+		clone.secrets[k] = struct{}{}
+	}
+	return clone
+}
+
+// RedactString replaces exact secrets and pattern matches with
+// RedactionMarker. It is deterministic and never re-scans inserted markers.
+func (r *Redactor) RedactString(s string) string {
+	if s == "" {
+		return s
+	}
+	chunks := strings.Split(s, RedactionMarker)
+	for i, chunk := range chunks {
+		chunks[i] = r.redactChunk(chunk)
+	}
+	return strings.Join(chunks, RedactionMarker)
+}
+
+// RedactBytes is RedactString for raw bytes; the input slice is not mutated.
+func (r *Redactor) RedactBytes(b []byte) []byte {
+	if len(b) == 0 {
+		return b
+	}
+	return []byte(r.RedactString(string(b)))
+}
+
+// MaskSecret returns the fixed mask used in API responses. It never reveals
+// any part of the input.
+func (r *Redactor) MaskSecret(secret string) string {
+	return "****"
+}
+
+// redactChunk finds every exact-secret and pattern span, merges overlaps
+// (longest wins) and rewrites the chunk in one pass.
+func (r *Redactor) redactChunk(s string) string {
+	if s == "" {
+		return s
+	}
+	var secrets []string
+	var patterns []*regexp.Regexp
+	if r == nil {
+		patterns = defaultRedactionPatterns
+	} else {
+		r.mu.RLock()
+		secrets = append([]string(nil), r.ordered...)
+		patterns = append([]*regexp.Regexp(nil), r.patterns...)
+		r.mu.RUnlock()
+	}
+
+	type span struct{ start, end int }
+	spans := make([]span, 0, 8)
+	for _, secret := range secrets {
+		for offset := 0; offset < len(s); {
+			i := strings.Index(s[offset:], secret)
+			if i < 0 {
+				break
+			}
+			start := offset + i
+			spans = append(spans, span{start, start + len(secret)})
+			offset = start + 1
+		}
+	}
+	for _, pattern := range patterns {
+		for _, loc := range pattern.FindAllStringIndex(s, -1) {
+			spans = append(spans, span{loc[0], loc[1]})
+		}
+	}
+	if len(spans) == 0 {
+		return s
+	}
+	sort.Slice(spans, func(i, j int) bool {
+		if spans[i].start != spans[j].start {
+			return spans[i].start < spans[j].start
+		}
+		return spans[i].end > spans[j].end
+	})
+
+	var b strings.Builder
+	b.Grow(len(s))
+	cursor := 0
+	cur := spans[0]
+	flush := func() {
+		b.WriteString(s[cursor:cur.start])
+		b.WriteString(RedactionMarker)
+		cursor = cur.end
+	}
+	for _, next := range spans[1:] {
+		if next.start < cur.end {
+			if next.end > cur.end {
+				cur.end = next.end
+			}
+			continue
+		}
+		flush()
+		cur = next
+	}
+	flush()
+	b.WriteString(s[cursor:])
+	return b.String()
+}
