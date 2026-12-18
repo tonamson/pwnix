@@ -8,6 +8,8 @@ import (
 	"io"
 	"sort"
 	"strings"
+
+	"rtresearch/internal/toolcatalog"
 )
 
 const (
@@ -84,6 +86,17 @@ func init() {
 			return parseCloudOutputFiles(parser, files)
 		}); err != nil {
 			panic(fmt.Sprintf("toolexec: register cloud file parser %s: %v", tool, err))
+		}
+	}
+	// Prowler and ScoutSuite are directed at /work/out by their wrappers.
+	// Pacu session data lives under the /tmp HOME, Stratus is stdout-only, and
+	// cloud_enum writes its own non-JSON results tree, so they collect nothing.
+	for _, tool := range []string{"prowler_scan", "scoutsuite_scan"} {
+		toolName := tool
+		if err := RegisterCollectFiles(toolName, func(toolcatalog.Manifest, map[string]any) ([]string, error) {
+			return []string{"/work/out"}, nil
+		}); err != nil {
+			panic(fmt.Sprintf("toolexec: register cloud collect files %s: %v", toolName, err))
 		}
 	}
 }

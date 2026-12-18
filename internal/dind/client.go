@@ -892,6 +892,32 @@ func (c *Client) ContainerStart(ctx context.Context, id string) error {
 	return apiError(resp)
 }
 
+// ContainerRunning reports whether container id is currently running by
+// inspecting its State.Running flag.
+func (c *Client) ContainerRunning(ctx context.Context, id string) (bool, error) {
+	endpointPath, err := containerPath(id, "/json")
+	if err != nil {
+		return false, err
+	}
+	resp, err := c.doRequest(ctx, http.MethodGet, endpointPath, nil, nil, "")
+	if err != nil {
+		return false, err
+	}
+	defer resp.Body.Close()
+	if !isSuccess(resp.StatusCode) {
+		return false, apiError(resp)
+	}
+	var out struct {
+		State struct {
+			Running bool `json:"Running"`
+		} `json:"State"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		return false, fmt.Errorf("dind: decode container inspect response: %w", err)
+	}
+	return out.State.Running, nil
+}
+
 // ContainerWait waits for the container to stop and returns its exit status.
 func (c *Client) ContainerWait(ctx context.Context, id string) (int, error) {
 	path, err := containerPath(id, "/wait")
@@ -1190,10 +1216,12 @@ type ArchiveFile struct {
 }
 
 // PutArchiveFiles builds a deterministic tar archive containing files and
-// uploads it into dir inside containerID. Unsafe paths (absolute/traversal/
-// duplicates/symlinks are impossible through this API), invalid modes/ids,
-// too many files, and oversized files/total payloads fail closed before any
-// Docker request is made.
+// uploads it into dir inside containerID. It is intended for post-start
+// injection into a running container and verifies State.Running before the
+// upload so secret bytes never land in a stopped container's writable layer.
+// Unsafe paths (absolute/traversal/duplicates/symlinks are impossible through
+// this API), invalid modes/ids, too many files, and oversized files/total
+// payloads fail closed before any Docker request is made.
 func (c *Client) PutArchiveFiles(ctx context.Context, containerID, dir string, files []ArchiveFile) error {
 	if strings.TrimSpace(containerID) == "" {
 		return errors.New("dind: container id is required")
@@ -1244,6 +1272,13 @@ func (c *Client) PutArchiveFiles(ctx context.Context, containerID, dir string, f
 	tarBytes, err := BuildTarArchive(tarFiles)
 	if err != nil {
 		return err
+	}
+	running, err := c.ContainerRunning(ctx, containerID)
+	if err != nil {
+		return err
+	}
+	if !running {
+		return fmt.Errorf("dind: container %q must be running before archive upload", containerID)
 	}
 	return c.ContainerPutArchive(ctx, containerID, dir, tarBytes)
 }

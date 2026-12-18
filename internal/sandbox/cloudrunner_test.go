@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -15,6 +16,8 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+
+	"rtresearch/internal/dind"
 )
 
 func cloudTestSpec() CloudToolRunSpec {
@@ -147,8 +150,9 @@ func TestCloudRunToolPostsStartSecretsExactHeadersAndHardening(t *testing.T) {
 		"/run/rt-cloud": "rw,noexec,nosuid,size=1m,mode=0700,uid=65532",
 		"/tmp":          "rw,noexec,nosuid,size=64m",
 	}, hc["Tmpfs"])
-	_, hasMounts := hc["Mounts"]
-	require.False(t, hasMounts)
+	require.Equal(t, []any{
+		map[string]any{"Type": "volume", "Target": "/work"},
+	}, hc["Mounts"], "writable /work volume is required for tool output")
 	_, hasPorts := hc["PortBindings"]
 	require.False(t, hasPorts)
 	_, hasExposed := body["ExposedPorts"]
@@ -344,6 +348,233 @@ func TestCloudRunToolFailuresCleanupAndRedaction(t *testing.T) {
 		require.Error(t, err)
 		require.Contains(t, err.Error(), "remove cloud tool container")
 	})
+}
+
+func TestCloudRunCollectFilesBoundedAndSafe(t *testing.T) {
+	buildArchive := func(entries []cloudTarEntry) []byte {
+		var buf bytes.Buffer
+		tw := tar.NewWriter(&buf)
+		for _, e := range entries {
+			hdr := &tar.Header{
+				Name: e.Name, Mode: e.Mode, Uid: e.UID, Gid: e.GID,
+				Size: int64(len(e.Content)), Typeflag: e.Type, Linkname: e.Link,
+			}
+			if hdr.Mode == 0 {
+				hdr.Mode = 0o644
+			}
+			if hdr.Typeflag == 0 {
+				hdr.Typeflag = tar.TypeReg
+			}
+			require.NoError(t, tw.WriteHeader(hdr))
+			if hdr.Typeflag == tar.TypeReg {
+				_, err := tw.Write(e.Content)
+				require.NoError(t, err)
+			}
+		}
+		require.NoError(t, tw.Close())
+		return buf.Bytes()
+	}
+	runCollect := func(t *testing.T, archive []byte, collect []string) (ToolRunResult, error, *fakeEngine) {
+		t.Helper()
+		fe := newFakeEngine(t)
+		if archive != nil {
+			fe.setCopiedArchive(archive)
+		}
+		m := NewManager(fe.client(t), t.TempDir())
+		spec := cloudTestSpec()
+		spec.CollectFiles = collect
+		res, err := m.RunCloudTool(context.Background(), spec)
+		return res, err, fe
+	}
+
+	t.Run("directory archive maps regular files and runs before removal", func(t *testing.T) {
+		archive := buildArchive([]cloudTarEntry{
+			{Name: "out/", Type: tar.TypeDir, Mode: 0o755},
+			{Name: "out/prowler.ocsf.json", Content: []byte(`{"findings":[]}`)},
+			{Name: "out/nested/findings.json", Content: []byte(`{"findings":[]}`)},
+		})
+		res, err, fe := runCollect(t, archive, []string{"/work/out"})
+		require.NoError(t, err)
+		require.Equal(t, []CollectedFile{
+			{Path: "/work/out/prowler.ocsf.json", Data: []byte(`{"findings":[]}`)},
+			{Path: "/work/out/nested/findings.json", Data: []byte(`{"findings":[]}`)},
+		}, res.CollectedFiles)
+		fe.requireBefore(t, "container-wait", "container-archive-get")
+		fe.requireBefore(t, "container-archive-get", "container-remove")
+		require.True(t, fe.containerView("cid-1").VolumesRemoved)
+	})
+
+	t.Run("exact file path keeps requested logical path", func(t *testing.T) {
+		archive := buildArchive([]cloudTarEntry{{Name: "report.json", Content: []byte(`{"ok":true}`)}})
+		res, err, _ := runCollect(t, archive, []string{"/work/out/report.json"})
+		require.NoError(t, err)
+		require.Equal(t, []CollectedFile{{Path: "/work/out/report.json", Data: []byte(`{"ok":true}`)}}, res.CollectedFiles)
+	})
+
+	t.Run("missing output is best effort skipped", func(t *testing.T) {
+		res, err, _ := runCollect(t, nil, []string{"/work/out"})
+		require.NoError(t, err)
+		require.Empty(t, res.CollectedFiles)
+	})
+
+	t.Run("oversized file fails closed", func(t *testing.T) {
+		archive := buildArchive([]cloudTarEntry{{
+			Name: "out/big.json", Content: bytes.Repeat([]byte("x"), int(MaxCollectFileBytes)+1),
+		}})
+		_, err, fe := runCollect(t, archive, []string{"/work/out"})
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "exceeds")
+		require.True(t, fe.containerView("cid-1").Removed)
+	})
+
+	t.Run("traversal absolute duplicate and link entries fail closed", func(t *testing.T) {
+		cases := map[string][]cloudTarEntry{
+			"traversal": {{Name: "out/../escape.json", Content: []byte("x")}},
+			"absolute":  {{Name: "/etc/passwd", Content: []byte("x")}},
+			"duplicate": {{Name: "out/a.json", Content: []byte("x")}, {Name: "out/a.json", Content: []byte("y")}},
+			"symlink":   {{Name: "out/link.json", Type: tar.TypeSymlink, Link: "/etc/passwd"}},
+			"hardlink":  {{Name: "out/hard.json", Type: tar.TypeLink, Link: "out/a.json"}},
+			"device":    {{Name: "out/dev", Type: tar.TypeChar}},
+		}
+		for name, entries := range cases {
+			t.Run(name, func(t *testing.T) {
+				_, err, fe := runCollect(t, buildArchive(entries), []string{"/work/out"})
+				require.Error(t, err)
+				require.True(t, fe.containerView("cid-1").Removed, "unsafe archive still cleans up")
+			})
+		}
+	})
+
+	t.Run("total bytes and file count bounded", func(t *testing.T) {
+		var many []cloudTarEntry
+		for i := 0; i < MaxCollectFiles+1; i++ {
+			many = append(many, cloudTarEntry{Name: fmt.Sprintf("out/f%d.json", i), Content: []byte("{}")})
+		}
+		_, err, _ := runCollect(t, buildArchive(many), []string{"/work/out"})
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "too many")
+
+		chunk := bytes.Repeat([]byte("y"), 7<<19) // 3.5 MiB, below the per-file bound
+		archive := buildArchive([]cloudTarEntry{{Name: "report.json", Content: chunk}})
+		_, err, _ = runCollect(t, archive, []string{
+			"/work/out/a.json", "/work/out/b.json", "/work/out/c.json", "/work/out/d.json",
+		})
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "exceed total")
+	})
+
+	t.Run("collected data is redacted", func(t *testing.T) {
+		archive := buildArchive([]cloudTarEntry{{
+			Name: "out/report.json", Content: []byte(`{"key":"supersecretvalue"}`),
+		}})
+		res, err, _ := runCollect(t, archive, []string{"/work/out"})
+		require.NoError(t, err)
+		require.Len(t, res.CollectedFiles, 1)
+		require.NotContains(t, string(res.CollectedFiles[0].Data), "supersecretvalue")
+		require.Contains(t, string(res.CollectedFiles[0].Data), "[REDACTED]")
+	})
+
+	t.Run("invalid collect paths rejected before any Docker call", func(t *testing.T) {
+		cases := map[string][]string{
+			"outside work out": {"/tmp/report.json"},
+			"traversal":        {"/work/out/../etc/passwd"},
+			"not clean":        {"/work/out//report.json"},
+			"duplicate":        {"/work/out/a.json", "/work/out/a.json"},
+			"too many":         {"/work/out/1", "/work/out/2", "/work/out/3", "/work/out/4", "/work/out/5", "/work/out/6", "/work/out/7", "/work/out/8", "/work/out/9"},
+		}
+		for name, paths := range cases {
+			t.Run(name, func(t *testing.T) {
+				fe := newFakeEngine(t)
+				m := NewManager(fe.client(t), t.TempDir())
+				spec := cloudTestSpec()
+				spec.CollectFiles = paths
+				_, err := m.RunCloudTool(context.Background(), spec)
+				require.Error(t, err)
+				require.Empty(t, fe.opSnapshot())
+			})
+		}
+	})
+}
+
+func TestCloudEnvProjectAndGuardProxyHelpers(t *testing.T) {
+	out, err := validateCloudEnv(map[string]string{"GOOGLE_CLOUD_PROJECT": "proj-1.example:dev"})
+	require.NoError(t, err)
+	require.Equal(t, []string{"GOOGLE_CLOUD_PROJECT=proj-1.example:dev"}, out)
+	for _, bad := range []string{"", " proj", "proj id", "-proj", strings.Repeat("a", 129)} {
+		_, err := validateCloudEnv(map[string]string{"GOOGLE_CLOUD_PROJECT": bad})
+		require.Error(t, err, "value %q must be rejected", bad)
+	}
+	require.True(t, ValidCloudProjectID("a"))
+	require.False(t, ValidCloudProjectID(""))
+	require.Equal(t, "http://cloud_eng-1:sec@rtguard:8080", GuardProxyURL("cloud_eng-1", "sec"))
+	require.Equal(t, "http://cloud_osint_eng-1:sec@rtguard:8080", GuardProxyURL("cloud_osint_eng-1", "sec"))
+}
+
+// TestCloudSecretInjectionRealDind is the guarded real-dind smoke for the
+// post-start secret injection contract. It is skipped unless RT_M7_LAB_SMOKE=1
+// and the cloud tools image is already built in dind.
+func TestCloudSecretInjectionRealDind(t *testing.T) {
+	if os.Getenv("RT_M7_LAB_SMOKE") != "1" {
+		t.Skip("reason: RT_M7_LAB_SMOKE not set; real dind cloud secret injection smoke skipped")
+	}
+	client := realDindClientForTest(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	require.NoError(t, client.Ping(ctx))
+	present, err := client.ImageInspect(ctx, cloudToolsImage)
+	require.NoError(t, err)
+	if !present {
+		t.Skipf("reason: %s is not built in dind; run TestCloudToolsLiveBuild with RT_TOOLS_BUILD_LIVE=1 first", cloudToolsImage)
+	}
+
+	pids := int64(64)
+	spec := dind.ContainerSpec{
+		Image:          cloudToolsImage,
+		Entrypoint:     []string{cloudWaitEntrypoint},
+		Cmd:            []string{"/bin/sh", "-c", `stat -c '%a %u %g' /run/rt-cloud/credentials`},
+		User:           fmt.Sprintf("%d:%d", cloudFileUID, cloudFileGID),
+		WorkingDir:     workMountTarget,
+		ReadOnlyRootfs: true,
+		Tmpfs:          map[string]string{CloudRunDir: cloudRunTmpfs, "/tmp": cloudTmpTmpfs},
+		Mounts:         []dind.Mount{{Type: "volume", Target: workMountTarget}},
+		Memory:         128 << 20,
+		PidsLimit:      &pids,
+		CapDrop:        []string{"ALL"},
+		SecurityOpt:    []string{"no-new-privileges"},
+		NetworkMode:    "none",
+		AutoRemove:     false,
+	}
+	name := fmt.Sprintf("rt-cloud-secret-smoke-%d", time.Now().UnixNano())
+	id, err := client.ContainerCreate(ctx, name, spec)
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cleanupCancel()
+		_ = client.ContainerRemoveWithVolumes(cleanupCtx, id, true, true)
+	})
+	require.NoError(t, client.ContainerStart(ctx, id))
+
+	// The waiting entrypoint is running but the secret file must not exist yet.
+	_, err = client.CopyFromContainer(ctx, id, CloudRunDir+"/credentials")
+	require.Error(t, err, "secret file must not exist before the post-start upload")
+
+	secret := []byte("[rt-cloud]\naws_access_key_id = AKIAIOSFODNN7EXAMPLE\naws_secret_access_key = supersecretvalue\n")
+	require.NoError(t, client.PutArchiveFiles(ctx, id, CloudRunDir, []dind.ArchiveFile{{
+		Path: "credentials", Data: secret, Mode: CredentialFileMode, UID: SandboxFileUID, GID: SandboxFileGID,
+	}}))
+	require.NoError(t, client.PutArchiveFiles(ctx, id, CloudRunDir, []dind.ArchiveFile{{
+		Path: ".ready", Mode: CredentialFileMode, UID: SandboxFileUID, GID: SandboxFileGID,
+	}}))
+
+	code, err := client.ContainerWait(ctx, id)
+	require.NoError(t, err)
+	require.Equal(t, 0, code)
+	stdout, stderr, err := client.ContainerLogs(ctx, id)
+	require.NoError(t, err)
+	out := string(stdout) + string(stderr)
+	require.Contains(t, out, "400 65532 65532", "secret file must be 0400 owned by 65532:65532")
+	require.NotContains(t, out, "supersecretvalue")
+	require.NotContains(t, out, "AKIAIOSFODNN7EXAMPLE")
 }
 
 func TestEnsureCloudNetworkIsolatedAndHardened(t *testing.T) {

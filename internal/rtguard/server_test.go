@@ -1681,9 +1681,21 @@ func TestProxyCloudRateBucketIsolation(t *testing.T) {
 		_ = closeResp(t, resp)
 		return resp.StatusCode == http.StatusOK
 	}())
-	require.Equal(t, http.StatusOK, do(target, "/target-1"))
-	require.Equal(t, http.StatusOK, do(research, "/research-1"))
-	require.Equal(t, http.StatusOK, do(osint, "/osint-1"))
+	// The other principals must have independent buckets: a shared limiter
+	// would block them for the ~60s refill window.
+	for _, tc := range []struct {
+		name   string
+		client *http.Client
+		path   string
+	}{
+		{"target", target, "/target-1"},
+		{"research", research, "/research-1"},
+		{"cloud_osint", osint, "/osint-1"},
+	} {
+		start := time.Now()
+		require.Equal(t, http.StatusOK, do(tc.client, tc.path), tc.name)
+		require.Less(t, time.Since(start), time.Second, "%s must not share the exhausted Cloud bucket", tc.name)
+	}
 	require.False(t, func() bool {
 		reqCtx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
 		defer cancel()

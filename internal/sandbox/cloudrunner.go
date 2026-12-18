@@ -1,11 +1,14 @@
 package sandbox
 
 import (
+	"archive/tar"
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"net/url"
 	"path"
@@ -14,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"rtresearch/internal/dind"
 	"rtresearch/internal/rtguard"
@@ -72,12 +76,27 @@ var cloudEnvAllowed = map[string]func(string) bool{
 		return v == CloudRunDir+"/gcp.json"
 	},
 	"GOOGLE_CLOUD_PROJECT": func(v string) bool {
-		return len(v) <= 128 && cloudProjectIDPattern.MatchString(v)
+		return ValidCloudProjectID(v)
 	},
 }
 
 var cloudProjectIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$`)
 var cloudHostPattern = regexp.MustCompile(`^(\*\.)?[A-Za-z0-9][A-Za-z0-9.-]{0,252}$`)
+
+// ValidCloudProjectID reports whether v is an allowed GCP project/account
+// metadata value. It is the single strict pattern shared by the cloud
+// container env allowlist and toolexec lease-env validation.
+func ValidCloudProjectID(v string) bool {
+	return len(v) <= 128 && cloudProjectIDPattern.MatchString(v)
+}
+
+// GuardProxyURL returns the rtguard HTTP proxy URL for a cloud principal and
+// proxy secret. It is the single source of the proxy DNS name/port for both
+// provider and OSINT principals.
+func GuardProxyURL(principal, proxySecret string) string {
+	userinfo := url.UserPassword(principal, proxySecret).String()
+	return "http://" + userinfo + "@" + proxyDNSName + ":" + strconv.Itoa(proxyListenPort)
+}
 
 // EffectiveLimits are the resolved resource bounds for a cloud tool run.
 type EffectiveLimits struct {
@@ -107,10 +126,18 @@ type CloudToolRunSpec struct {
 	ContainerName    string
 	Image            string
 	CloudNetwork     string
+	// ProxyHosts is validated non-secret metadata. It is bound into the
+	// approval preview/hash by toolexec; egress enforcement happens in rtguard
+	// scope rules, not through this field.
 	ProxyHosts       []string
 	Cmd              []string
 	SecretFiles      []CloudSecretFile
 	Env              map[string]string
+	// CollectFiles lists allowlisted paths under /work/out copied out of the
+	// container after exit and before removal. Entries are exact files or
+	// directories (e.g. /work/out); at most MaxCollectFiles regular files,
+	// MaxCollectFileBytes each and MaxCollectTotalBytes total are returned.
+	CollectFiles     []string
 	MaxOutputBytes   int64
 	Timeout          time.Duration
 	Limits           *EffectiveLimits
@@ -128,6 +155,14 @@ func (m *Manager) RunCloudTool(ctx context.Context, spec CloudToolRunSpec) (Tool
 		return ToolRunResult{}, err
 	}
 	if err := validateCloudToolRunSpec(spec); err != nil {
+		return ToolRunResult{}, err
+	}
+	env, err := validateCloudEnv(spec.Env)
+	if err != nil {
+		return ToolRunResult{}, err
+	}
+	collectPaths, err := validateCloudCollectPaths(spec.CollectFiles)
+	if err != nil {
 		return ToolRunResult{}, err
 	}
 	secrets := cloudSecretTokens(spec.SecretFiles)
@@ -156,14 +191,19 @@ func (m *Manager) RunCloudTool(ctx context.Context, spec CloudToolRunSpec) (Tool
 		Image:          spec.Image,
 		Entrypoint:     []string{cloudWaitEntrypoint},
 		Cmd:            append([]string(nil), spec.Cmd...),
-		Env:            buildCloudEnv(spec.Env),
+		Env:            env,
 		User:           fmt.Sprintf("%d:%d", cloudFileUID, cloudFileGID),
-		WorkingDir:     "/work",
+		WorkingDir:     workMountTarget,
 		ReadOnlyRootfs: true,
 		Tmpfs: map[string]string{
 			CloudRunDir: cloudRunTmpfs,
 			"/tmp":      cloudTmpTmpfs,
 		},
+		// Anonymous writable volume for tool output/state: the rootfs is
+		// read-only and wrappers/builders write under /work (e.g. Prowler
+		// -o /work/out, ScoutSuite --output-dir /work/out). Removed with the
+		// container (v=1) on every cleanup path.
+		Mounts:      []dind.Mount{{Type: "volume", Target: workMountTarget}},
 		LogConfig:   containerLogConfig(),
 		Memory:      memoryBytes,
 		PidsLimit:   &pidsLimit,
@@ -260,6 +300,16 @@ func (m *Manager) RunCloudTool(ctx context.Context, spec CloudToolRunSpec) (Tool
 		res.Stderr = redactCloudBytes(stderr, secrets)
 		res.Truncated = truncated
 		res.Duration = m.now().Sub(startedAt)
+		if len(collectPaths) > 0 {
+			collected, collectErr := collectCloudOutputFiles(ctx, engine, id, collectPaths)
+			if collectErr != nil {
+				return fail(collectErr)
+			}
+			for i := range collected {
+				collected[i].Data = redactCloudBytes(collected[i].Data, secrets)
+			}
+			res.CollectedFiles = collected
+		}
 		if cleanupErr := cleanup(); cleanupErr != nil {
 			return res, redactCloudError(cleanupErr, secrets)
 		}
@@ -303,7 +353,9 @@ func (m *Manager) RunCloudTool(ctx context.Context, spec CloudToolRunSpec) (Tool
 
 // EnsureCloudNetwork creates or reuses an internal per-engagement cloud
 // network attached only to rtguard. It fails closed when the guard container
-// has not started or the proxy secret is empty.
+// has not started or the proxy secret is empty. The returned ProxyURL always
+// embeds the provider CloudPrincipal: OSINT callers must rebuild it with
+// GuardProxyURL(rtguard.CloudOSINTPrincipal(engagementID), proxySecret).
 func (m *Manager) EnsureCloudNetwork(ctx context.Context, engagementID, proxySecret string) (NetworkInfo, error) {
 	engine, err := m.requireEngine()
 	if err != nil {
@@ -336,9 +388,7 @@ func (m *Manager) EnsureCloudNetwork(ctx context.Context, engagementID, proxySec
 			return NetworkInfo{}, fmt.Errorf("connect guard to cloud network %q: %w", name, err)
 		}
 	}
-	userinfo := url.UserPassword(rtguard.CloudPrincipal(engagementID), proxySecret).String()
-	proxyURL := "http://" + userinfo + "@" + proxyDNSName + ":" + strconv.Itoa(proxyListenPort)
-	return NetworkInfo{Name: name, ProxyURL: proxyURL}, nil
+	return NetworkInfo{Name: name, ProxyURL: GuardProxyURL(rtguard.CloudPrincipal(engagementID), proxySecret)}, nil
 }
 
 func validateCloudToolRunSpec(spec CloudToolRunSpec) error {
@@ -445,14 +495,6 @@ func validateCloudEnv(env map[string]string) ([]string, error) {
 		out = append(out, k+"="+env[k])
 	}
 	return out, nil
-}
-
-func buildCloudEnv(env map[string]string) []string {
-	out, err := validateCloudEnv(env)
-	if err != nil {
-		return nil
-	}
-	return out
 }
 
 func validateCloudLimits(limits *EffectiveLimits) (int64, int64, int64, error) {
@@ -594,4 +636,164 @@ func redactCloudError(err error, secrets []string) error {
 		}
 	}
 	return cause
+}
+
+// maxCloudCollectTarEntries bounds entries inspected in one Docker archive
+// stream before failing closed.
+const maxCloudCollectTarEntries = 256
+
+// validateCloudCollectPaths validates and normalizes collect entries: clean
+// absolute paths at or under /work/out, no duplicates, at most MaxCollectFiles.
+func validateCloudCollectPaths(paths []string) ([]string, error) {
+	if len(paths) == 0 {
+		return nil, nil
+	}
+	if len(paths) > MaxCollectFiles {
+		return nil, fmt.Errorf("sandbox: too many cloud collect files: %d exceeds %d", len(paths), MaxCollectFiles)
+	}
+	seen := make(map[string]bool, len(paths))
+	out := make([]string, 0, len(paths))
+	for _, p := range paths {
+		if err := validateCloudCollectPath(p); err != nil {
+			return nil, err
+		}
+		if seen[p] {
+			return nil, fmt.Errorf("sandbox: duplicate cloud collect path %q", p)
+		}
+		seen[p] = true
+		out = append(out, p)
+	}
+	sort.Strings(out)
+	return out, nil
+}
+
+func validateCloudCollectPath(p string) error {
+	if p == "" || p != strings.TrimSpace(p) {
+		return errors.New("sandbox: cloud collect path is required without surrounding whitespace")
+	}
+	if strings.ContainsRune(p, '\x00') || strings.Contains(p, "\\") {
+		return fmt.Errorf("sandbox: cloud collect path %q contains NUL or backslash", p)
+	}
+	if !strings.HasPrefix(p, "/") {
+		return fmt.Errorf("sandbox: cloud collect path %q must be absolute", p)
+	}
+	if path.Clean(p) != p {
+		return fmt.Errorf("sandbox: cloud collect path %q must be clean", p)
+	}
+	if p != "/work/out" && !strings.HasPrefix(p, "/work/out/") {
+		return fmt.Errorf("sandbox: cloud collect path %q must be /work/out or under it", p)
+	}
+	for _, seg := range strings.Split(strings.TrimPrefix(p, "/"), "/") {
+		if seg == "" || seg == "." || seg == ".." {
+			return fmt.Errorf("sandbox: cloud collect path %q contains an unsafe segment", p)
+		}
+	}
+	return nil
+}
+
+// collectCloudOutputFiles copies allowlisted paths out of the stopped
+// container. Copy failures (missing output or an archive larger than
+// dind.MaxCopyArchiveBytes) are best-effort skipped: optional tool output must
+// never fail an otherwise successful run. Unsafe archive contents still fail
+// closed inside extractCloudCollectedTar.
+func collectCloudOutputFiles(ctx context.Context, engine *dind.Client, id string, paths []string) ([]CollectedFile, error) {
+	var out []CollectedFile
+	seen := map[string]bool{}
+	var total int64
+	for _, p := range paths {
+		archiveBytes, err := engine.CopyFromContainer(ctx, id, p)
+		if err != nil {
+			continue
+		}
+		files, err := extractCloudCollectedTar(archiveBytes, p)
+		if err != nil {
+			return nil, err
+		}
+		for _, f := range files {
+			if seen[f.Path] {
+				return nil, fmt.Errorf("sandbox: duplicate cloud collected file %q", f.Path)
+			}
+			seen[f.Path] = true
+			if len(out) >= MaxCollectFiles {
+				return nil, fmt.Errorf("sandbox: too many cloud collected files (max %d)", MaxCollectFiles)
+			}
+			total += int64(len(f.Data))
+			if total > MaxCollectTotalBytes {
+				return nil, fmt.Errorf("sandbox: cloud collected files exceed total %d bytes", MaxCollectTotalBytes)
+			}
+			out = append(out, f)
+		}
+	}
+	return out, nil
+}
+
+// extractCloudCollectedTar safely extracts regular files from the Docker
+// archive stream of an allowlisted collect path. When requested names a
+// directory, entries are mapped to logical /work/out-relative paths.
+// Symlinks, hardlinks, devices, fifos, traversal/absolute/duplicate/control-
+// character names, size mismatches, and oversized entries are rejected
+// fail-closed.
+func extractCloudCollectedTar(tarBytes []byte, requested string) ([]CollectedFile, error) {
+	tr := tar.NewReader(bytes.NewReader(tarBytes))
+	base := path.Base(requested)
+	seenEntries := map[string]bool{}
+	var out []CollectedFile
+	entries := 0
+	for {
+		hdr, err := tr.Next()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return nil, fmt.Errorf("sandbox: read cloud archive for %q: %w", requested, err)
+		}
+		entries++
+		if entries > maxCloudCollectTarEntries {
+			return nil, fmt.Errorf("sandbox: cloud archive for %q has too many entries", requested)
+		}
+		if hdr.Typeflag == tar.TypeDir {
+			continue
+		}
+		if hdr.Typeflag != tar.TypeReg && hdr.Typeflag != tar.TypeRegA {
+			return nil, fmt.Errorf("sandbox: cloud archive for %q contains non-regular entry %q", requested, hdr.Name)
+		}
+		if hdr.Linkname != "" {
+			return nil, fmt.Errorf("sandbox: cloud archive for %q contains link entry %q", requested, hdr.Name)
+		}
+		if err := validateSingleTarName(hdr.Name); err != nil {
+			return nil, fmt.Errorf("sandbox: cloud archive for %q: %w", requested, err)
+		}
+		for _, r := range hdr.Name {
+			if unicode.IsControl(r) {
+				return nil, fmt.Errorf("sandbox: cloud archive for %q contains control characters in entry name", requested)
+			}
+		}
+		if seenEntries[hdr.Name] {
+			return nil, fmt.Errorf("sandbox: cloud archive for %q contains duplicate entry %q", requested, hdr.Name)
+		}
+		seenEntries[hdr.Name] = true
+		if hdr.Size < 0 || hdr.Size > MaxCollectFileBytes {
+			return nil, fmt.Errorf("sandbox: cloud collected file %q exceeds %d bytes", hdr.Name, MaxCollectFileBytes)
+		}
+		data, err := io.ReadAll(io.LimitReader(tr, MaxCollectFileBytes+1))
+		if err != nil {
+			return nil, fmt.Errorf("sandbox: read cloud collected file %q: %w", hdr.Name, err)
+		}
+		if int64(len(data)) > MaxCollectFileBytes {
+			return nil, fmt.Errorf("sandbox: cloud collected file %q exceeds %d bytes", hdr.Name, MaxCollectFileBytes)
+		}
+		if int64(len(data)) != hdr.Size {
+			return nil, fmt.Errorf("sandbox: cloud collected file %q size mismatch", hdr.Name)
+		}
+		logical := requested
+		if hdr.Name != base {
+			rest := strings.TrimPrefix(hdr.Name, base+"/")
+			if rest == hdr.Name {
+				rest = hdr.Name
+			}
+			logical = requested + "/" + rest
+		}
+		out = append(out, CollectedFile{Path: logical, Data: data})
+	}
+	return out, nil
 }

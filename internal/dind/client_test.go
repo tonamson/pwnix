@@ -1188,6 +1188,10 @@ func TestContainerPutArchive(t *testing.T) {
 func TestPutArchiveFilesHeadersAndValidation(t *testing.T) {
 	t.Run("exact tar headers and path", func(t *testing.T) {
 		c, rec := setupClient(t, func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/json") {
+				jsonResponse(w, http.StatusOK, `{"Id":"cid-1","State":{"Running":true}}`)
+				return
+			}
 			w.WriteHeader(http.StatusOK)
 		})
 		files := []ArchiveFile{
@@ -1195,7 +1199,12 @@ func TestPutArchiveFilesHeadersAndValidation(t *testing.T) {
 			{Path: "data.json", Data: []byte(`{"ok":true}`), Mode: 0o444, UID: 65532, GID: 65532},
 		}
 		require.NoError(t, c.PutArchiveFiles(context.Background(), "cid-1", "/run/rt-cloud", files))
-		req := rec.single(t)
+		var req recordedRequest
+		for _, r := range rec.all() {
+			if r.Method == http.MethodPut {
+				req = r
+			}
+		}
 		require.Equal(t, http.MethodPut, req.Method)
 		require.Equal(t, "/containers/cid-1/archive", req.Path)
 		require.Equal(t, "/run/rt-cloud", req.Query.Get("path"))
@@ -1250,6 +1259,10 @@ func TestPutArchiveFilesHeadersAndValidation(t *testing.T) {
 
 	t.Run("server error surfaces", func(t *testing.T) {
 		c, _ := setupClient(t, func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/json") {
+				jsonResponse(w, http.StatusOK, `{"State":{"Running":true}}`)
+				return
+			}
 			jsonResponse(w, http.StatusInternalServerError, `{"message":"archive failed"}`)
 		})
 		err := c.PutArchiveFiles(context.Background(), "cid-1", "/run/rt-cloud", []ArchiveFile{{Path: "a", Data: []byte("x"), Mode: 0o400}})
@@ -1257,6 +1270,36 @@ func TestPutArchiveFilesHeadersAndValidation(t *testing.T) {
 		var apiErr *APIError
 		require.ErrorAs(t, err, &apiErr)
 		require.Equal(t, http.StatusInternalServerError, apiErr.StatusCode)
+	})
+
+	t.Run("stopped container rejects upload", func(t *testing.T) {
+		c, rec := setupClient(t, func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/json") {
+				jsonResponse(w, http.StatusOK, `{"Id":"cid-1","State":{"Running":false}}`)
+				return
+			}
+			t.Errorf("unexpected request after stopped-container check: %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusOK)
+		})
+		err := c.PutArchiveFiles(context.Background(), "cid-1", "/run/rt-cloud", []ArchiveFile{{Path: "a", Data: []byte("x"), Mode: 0o400}})
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "must be running")
+		var puts int
+		for _, req := range rec.all() {
+			if req.Method == http.MethodPut {
+				puts++
+			}
+		}
+		require.Zero(t, puts, "secret archive must never be PUT into a stopped container")
+	})
+
+	t.Run("inspect failure rejects upload", func(t *testing.T) {
+		c, rec := setupClient(t, func(w http.ResponseWriter, r *http.Request) {
+			jsonResponse(w, http.StatusNotFound, `{"message":"No such container"}`)
+		})
+		err := c.PutArchiveFiles(context.Background(), "cid-1", "/run/rt-cloud", []ArchiveFile{{Path: "a", Data: []byte("x"), Mode: 0o400}})
+		require.Error(t, err)
+		require.Len(t, rec.all(), 1, "only the inspect request is made")
 	})
 }
 

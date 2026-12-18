@@ -404,6 +404,11 @@ func (e *Executor) executeCloud(ctx context.Context, req ExecuteRequest, manifes
 		e.appendCloudEvent(ctx, req, nil, "cloud_scope_denied", map[string]any{"reason": "cloud_scope_rules_invalid"})
 		return ExecuteResult{}, fmt.Errorf("%w: %v", ErrDenied, err)
 	}
+	collectFiles, err := cloudCollectFiles(manifest, argsObj)
+	if err != nil {
+		e.appendCloudEvent(ctx, req, nil, "cloud_scope_denied", map[string]any{"reason": "cloud_collect_files_invalid"})
+		return ExecuteResult{}, fmt.Errorf("%w: %v", ErrDenied, err)
+	}
 
 	imageRef := manifest.Image
 	if effective.ImageRef != "" {
@@ -513,7 +518,9 @@ func (e *Executor) executeCloud(ctx context.Context, req ExecuteRequest, manifes
 	}
 	proxyURL := network.ProxyURL
 	if isOSINT {
-		proxyURL = "http://" + url.UserPassword(rtguard.CloudOSINTPrincipal(req.Engagement.ID), proxySecret).String() + "@rtguard:8080"
+		// EnsureCloudNetwork always returns the provider-principal URL; the
+		// OSINT profile uses its own principal on the same guard endpoint.
+		proxyURL = sandbox.GuardProxyURL(rtguard.CloudOSINTPrincipal(req.Engagement.ID), proxySecret)
 	}
 	rateSettings := ratelimit.Settings{
 		DefaultRequestsPerMinute: ratePolicy.RequestsPerMinute,
@@ -606,16 +613,6 @@ func (e *Executor) executeCloud(ctx context.Context, req ExecuteRequest, manifes
 	inv.NormalizedArgvJSON = redactString(redactor, inv.NormalizedArgvJSON)
 	inv.ScopeCheckJSON = redactString(redactor, inv.ScopeCheckJSON)
 
-	if needsCredential {
-		_ = e.appendGatewayEventRedacted(ctx, req, &inv, "cloud_credential_used", map[string]any{
-			"credential_id":    preview.CredentialID,
-			"cloud_account_id": preview.CloudAccountID,
-			"tool":             manifest.Name,
-			"invocation_id":    inv.ID,
-			"purpose":          purpose,
-		}, redactor)
-	}
-
 	timeout := time.Duration(manifest.TimeoutMaxS) * time.Second
 	if timeout <= 0 {
 		timeout = defaultToolTimeout
@@ -663,6 +660,7 @@ func (e *Executor) executeCloud(ctx context.Context, req ExecuteRequest, manifes
 		Cmd:              append([]string(nil), finalArgv...),
 		SecretFiles:      secretFiles,
 		Env:              cloudEnv,
+		CollectFiles:     append([]string(nil), collectFiles...),
 		MaxOutputBytes:   int64(manifest.MaxOutputBytes),
 		Timeout:          timeout,
 		Limits: &sandbox.EffectiveLimits{
@@ -678,6 +676,17 @@ func (e *Executor) executeCloud(ctx context.Context, req ExecuteRequest, manifes
 	duration := result.Duration
 	if duration <= 0 {
 		duration = e.now().Sub(started)
+	}
+	// The lease was consumed and recorded before the run: emit the use event
+	// after the container attempt so it reflects actual use, including failures.
+	if needsCredential {
+		_ = e.appendGatewayEventRedacted(ctx, req, &inv, "cloud_credential_used", map[string]any{
+			"credential_id":    preview.CredentialID,
+			"cloud_account_id": preview.CloudAccountID,
+			"tool":             manifest.Name,
+			"invocation_id":    inv.ID,
+			"purpose":          purpose,
+		}, redactor)
 	}
 	durationMS := int(duration / time.Millisecond)
 	if durationMS < 0 {
@@ -899,6 +908,16 @@ func cloudGuardScopeRules(isOSINT bool, manifest toolcatalog.Manifest, preview *
 	return []rtguard.ScopeRule{rule}, []string{host}, nil
 }
 
+// cloudCollectFiles resolves the /work/out paths registered for a cloud tool.
+// Unregistered tools collect nothing (stdout parsing still applies).
+func cloudCollectFiles(manifest toolcatalog.Manifest, argsObj map[string]any) ([]string, error) {
+	fn, ok := lookupCollectFiles(manifest.Name)
+	if !ok {
+		return nil, nil
+	}
+	return fn(manifest, argsObj)
+}
+
 func (e *Executor) pushCloudSnapshot(ctx context.Context, engagementID string, kind cloudGuardKind, guard rtguard.EngagementGuard) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -1000,7 +1019,7 @@ func validateCloudLeaseEnv(env map[string]string) error {
 		"AWS_EC2_METADATA_DISABLED":      func(v string) bool { return v == "true" },
 		"AZURE_CONFIG_DIR":               func(v string) bool { return v == sandbox.CloudRunDir },
 		"GOOGLE_APPLICATION_CREDENTIALS": func(v string) bool { return v == sandbox.CloudRunDir+"/gcp.json" },
-		"GOOGLE_CLOUD_PROJECT":           func(v string) bool { return len(v) <= 128 && v != "" },
+		"GOOGLE_CLOUD_PROJECT":           sandbox.ValidCloudProjectID,
 	}
 	for k, v := range env {
 		check, ok := allowed[k]

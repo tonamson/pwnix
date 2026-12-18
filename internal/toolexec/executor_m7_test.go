@@ -545,7 +545,6 @@ func TestM7CloudApprovalPreviewAndHashBinding(t *testing.T) {
 		NetworkMode:     baseInput.Effective.NetworkMode,
 		CredentialScope: preview.CredentialID,
 		AccountScope:    preview.CloudAccountID,
-		ActionRefs:      []string{"s3"},
 		Extra: map[string]string{
 			"run_id":                "run-1",
 			"node_id":               "node-1",
@@ -567,9 +566,8 @@ func TestM7CloudApprovalPreviewAndHashBinding(t *testing.T) {
 		},
 	})
 	require.NoError(t, err)
-	// ActionRefs differ (base input has no action/technique selector), so only
-	// assert canonical length/determinism through computeCloudApprovalHash.
-	require.Len(t, want, 64)
+	// baseInput has no action/technique selector, so ActionRefs is nil in both.
+	require.Equal(t, baseHash, want)
 }
 
 func TestM7CloudApprovalFlowSingleUseAndPostStartInjection(t *testing.T) {
@@ -659,6 +657,7 @@ func TestM7CloudApprovalFlowSingleUseAndPostStartInjection(t *testing.T) {
 	require.Equal(t, "rt-cloud-tools:local", spec.Image)
 	require.Equal(t, "rt-cloud-"+testEngagementID, spec.CloudNetwork)
 	require.Equal(t, []string{"sts.amazonaws.com"}, spec.ProxyHosts)
+	require.Equal(t, []string{"/work/out"}, spec.CollectFiles)
 	require.Equal(t, []string{
 		"/usr/local/bin/rt-prowler",
 		"--provider", "aws",
@@ -717,6 +716,58 @@ func TestM7CloudApprovalFlowSingleUseAndPostStartInjection(t *testing.T) {
 	require.Len(t, ch.runner.getSpecs(), 1)
 
 	ch.assertNoSecretLeak(t, cloudGuard.ProxySecret)
+}
+
+func TestM7CloudCollectedFilesParsedAndStoredAsUntrusted(t *testing.T) {
+	ch := newCloudHarness(t)
+	req := ch.request("")
+	_, err := ch.ex.Execute(ch.ctx, req)
+	require.Error(t, err)
+	var are *ApprovalRequiredError
+	require.ErrorAs(t, err, &are)
+	ch.approve(are.ApprovalID)
+	req.ApprovalID = are.ApprovalID
+
+	fileJSON := []byte(`{"provider":"aws","account_ref":"123456789012","findings":[{"id":"f1","title":"collected","severity":"high","status":"FAIL","service":"s3","resource":"arn:aws:s3:::acme"}],"resources":[]}`)
+	ch.runner.setResult(sandbox.ToolRunResult{
+		ContainerID: "cloud-cid-1",
+		ExitCode:    0,
+		Stdout:      []byte("noise that should be ignored when files parse"),
+		CollectedFiles: []sandbox.CollectedFile{
+			{Path: "/work/out/prowler.ocsf.json", Data: fileJSON},
+		},
+	})
+	res, err := ch.ex.Execute(ch.ctx, req)
+	require.NoError(t, err)
+	require.Equal(t, domain.InvocationDone, res.Invocation.Status)
+
+	var parsed CloudNormalizedOutput
+	require.NoError(t, json.Unmarshal([]byte(res.Output), &parsed))
+	require.Equal(t, "prowler-json", parsed.Tool)
+	require.Len(t, parsed.Findings, 1)
+	require.Equal(t, "collected", parsed.Findings[0].Title)
+	require.NotContains(t, res.Output, "noise that should be ignored")
+
+	var collectedArt *domain.Artifact
+	for i := range res.Artifacts {
+		if res.Artifacts[i].Provenance == "tool:prowler_scan:out:prowler.ocsf.json" {
+			collectedArt = &res.Artifacts[i]
+			break
+		}
+	}
+	require.NotNil(t, collectedArt, "collected cloud file must be persisted")
+	require.Equal(t, domain.ArtifactUntrusted, collectedArt.Trust)
+	data, _, err := ch.art.Read(ch.ctx, collectedArt.ID, 0)
+	require.NoError(t, err)
+	require.JSONEq(t, string(fileJSON), string(data))
+}
+
+func TestM7CloudLeaseEnvProjectValidation(t *testing.T) {
+	require.NoError(t, validateCloudLeaseEnv(map[string]string{"GOOGLE_CLOUD_PROJECT": "proj-1.example:dev"}))
+	for _, bad := range []string{"", " proj", "proj id", "-proj", strings.Repeat("a", 129)} {
+		err := validateCloudLeaseEnv(map[string]string{"GOOGLE_CLOUD_PROJECT": bad})
+		require.Error(t, err, "value %q must be rejected", bad)
+	}
 }
 
 func TestM7CloudUnapprovedAndDeniedZeroDecryptUse(t *testing.T) {
@@ -1041,6 +1092,7 @@ func TestM7CloudOSINTFlowAndGuardIsolation(t *testing.T) {
 	require.Len(t, spec.SecretFiles, 1)
 	require.Equal(t, "/run/rt-cloud/proxy-url", spec.SecretFiles[0].Path)
 	require.Contains(t, string(spec.SecretFiles[0].Data), "cloud_osint_"+testEngagementID+":")
+	require.Equal(t, sandbox.GuardProxyURL(rtguard.CloudOSINTPrincipal(testEngagementID), osintGuard.ProxySecret), string(spec.SecretFiles[0].Data))
 	require.Empty(t, ch.eventsByKind(t, "cloud_credential_used"))
 	decrypts, uses = ch.counter.counts()
 	require.Zero(t, decrypts)
@@ -1207,6 +1259,8 @@ func TestM7CloudExecutionFailureCleanupAndRedaction(t *testing.T) {
 	require.Equal(t, 1, decrypts)
 	require.Equal(t, 1, uses)
 	require.Len(t, ch.runner.getSpecs(), 1)
+	require.Len(t, ch.eventsByKind(t, "cloud_credential_used"), 1,
+		"use event reflects the container attempt even when the run fails")
 	ch.assertNoSecretLeak(t, "proxy-secret-"+testEngagementID)
 }
 
