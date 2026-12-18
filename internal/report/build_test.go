@@ -801,6 +801,49 @@ func TestBuildRunReportScopeAndPolicyCapsAlignWithValidator(t *testing.T) {
 	require.Empty(t, ValidateMarkdown(md, m, "en"))
 }
 
+func TestReportCaseItemSkipPredicateRequiresNoteReporterAndMarker(t *testing.T) {
+	f := newFixture(t)
+	mk := func(id, title, content string, kind domain.CaseKind, agent, source string, at time.Time) domain.CaseItem {
+		return domain.CaseItem{
+			ID: id, RunID: f.runID, Kind: kind, Trust: domain.CaseTrustDerived,
+			Status: domain.CaseStatusOpen, Title: title, ContentJSON: content,
+			ProvenanceAgent: agent, ProvenanceNode: "node-recon", ProvenanceSource: source,
+			ArtifactRefsJSON: "[]", CreatedAt: at, UpdatedAt: at,
+		}
+	}
+	genuine := mk("note-report-genuine", "Report",
+		`{"report_kind":"report","summary":"generated report body must be skipped","product":"skipped-product"}`,
+		domain.CaseNote, "reporter", "reporter", f.now.Add(20*time.Second))
+	noteNoReporter := mk("note-report-kind-analyst", "Analyst note",
+		`{"report_kind":"report","summary":"analyst note must be evidence","product":"analyst-product"}`,
+		domain.CaseNote, "analyst", "agent_report", f.now.Add(21*time.Second))
+	obsReporter := mk("obs-report-kind-reporter", "Observation",
+		`{"report_kind":"report","summary":"observation must be evidence","product":"obs-product"}`,
+		domain.CaseObservation, "reporter", "reporter", f.now.Add(22*time.Second))
+	for _, it := range []domain.CaseItem{genuine, noteNoReporter, obsReporter} {
+		require.NoError(t, f.st.CreateCaseItem(f.ctx, it))
+	}
+
+	require.True(t, IsReportCaseItem(genuine))
+	require.False(t, IsReportCaseItem(noteNoReporter))
+	require.False(t, IsReportCaseItem(obsReporter))
+
+	m, err := BuildRunReport(f.ctx, f.deps, f.runID)
+	require.NoError(t, err)
+	products := map[string]bool{}
+	for _, r := range m.Recon {
+		products[strings.ToLower(r.Product)] = true
+		require.NotContains(t, r.Summary, "generated report body")
+	}
+	require.False(t, products["skipped-product"], "genuine report note must be skipped")
+	require.True(t, products["analyst-product"], "non-report note with report_kind must not be skipped")
+	require.True(t, products["obs-product"], "observation with report_kind must not be skipped")
+
+	ledger, err := BuildLedger(f.ctx, f.st, f.runID)
+	require.NoError(t, err)
+	require.Empty(t, ValidateModel(m, *ledger))
+}
+
 func TestBuildRunReportEventCapWarningAndCaseEventSeq(t *testing.T) {
 	f := newFixture(t)
 	runID := "88888888-0000-0000-0000-000000000077"

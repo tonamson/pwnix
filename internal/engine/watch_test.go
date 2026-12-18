@@ -931,6 +931,47 @@ func TestObservedTechExtractionProductionShapes(t *testing.T) {
 		require.Equal(t, []intel.TechSpec{{Name: "OpenSSL", Version: "1.1.1"}}, reqs[0].ObservedTech)
 	})
 
+	t.Run("report-kind marker only skipped on reporter notes", func(t *testing.T) {
+		h := newHarness(t)
+		seedWatchEngagement(t, h, true)
+		seedWatchRun(t, h, "run-shapes-report-kind")
+		// Genuine report note: skipped as derived model content.
+		require.NoError(t, h.st.CreateCaseItem(h.ctx, domain.CaseItem{
+			ID: "case-report-genuine", RunID: "run-shapes-report-kind", Kind: domain.CaseNote,
+			Trust: domain.CaseTrustDerived, Status: domain.CaseStatusOpen, Title: "Report",
+			ContentJSON:     `{"report_kind":"report","observed_tech":[{"name":"SkippedTech","version":"1.0"}]}`,
+			ProvenanceAgent: "reporter", ProvenanceSource: "reporter", ArtifactRefsJSON: "[]",
+			CreatedAt: h.now.Add(time.Second), UpdatedAt: h.now.Add(time.Second),
+		}))
+		// Non-report note with the report_kind marker is still evidence.
+		require.NoError(t, h.st.CreateCaseItem(h.ctx, domain.CaseItem{
+			ID: "case-note-analyst", RunID: "run-shapes-report-kind", Kind: domain.CaseNote,
+			Trust: domain.CaseTrustDerived, Status: domain.CaseStatusOpen, Title: "Analyst note",
+			ContentJSON:     `{"report_kind":"report","observed_tech":[{"name":"NoteTech","version":"2.0"}]}`,
+			ProvenanceAgent: "analyst", ProvenanceSource: "agent_report", ArtifactRefsJSON: "[]",
+			CreatedAt: h.now.Add(2 * time.Second), UpdatedAt: h.now.Add(2 * time.Second),
+		}))
+		// Observation with report_kind + reporter provenance is still evidence.
+		require.NoError(t, h.st.CreateCaseItem(h.ctx, domain.CaseItem{
+			ID: "case-obs-reporter", RunID: "run-shapes-report-kind", Kind: domain.CaseObservation,
+			Trust: domain.CaseTrustDerived, Status: domain.CaseStatusOpen, Title: "Observation",
+			ContentJSON:     `{"report_kind":"report","observed_tech":[{"name":"ObsTech","version":"3.0"}]}`,
+			ProvenanceAgent: "reporter", ProvenanceSource: "reporter", ArtifactRefsJSON: "[]",
+			CreatedAt: h.now.Add(3 * time.Second), UpdatedAt: h.now.Add(3 * time.Second),
+		}))
+		fake := &fakeWatchIntel{}
+		h.eng.WatchIntel = fake
+		require.NoError(t, h.eng.ExecuteCVEWatch(h.ctx, testEngagementID))
+		reqs := fake.snapshot()
+		require.Len(t, reqs, 1)
+		specs := reqs[0].ObservedTech
+		names := make([]string, 0, len(specs))
+		for _, s := range specs {
+			names = append(names, s.Name)
+		}
+		require.ElementsMatch(t, []string{"NoteTech", "ObsTech"}, names)
+	})
+
 	t.Run("tool invocation args and graph snapshot nodes", func(t *testing.T) {
 		h := newHarness(t)
 		seedWatchEngagement(t, h, true)

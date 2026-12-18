@@ -241,7 +241,7 @@ func BuildLedger(ctx context.Context, st *store.Store, runID string) (*Ledger, e
 				l.UnverifiedCases[item.ID] = true
 			}
 		}
-		if isReportCaseItem(item) {
+		if IsReportCaseItem(item) {
 			continue
 		}
 		for _, cve := range extractCVEs(item.ContentJSON) {
@@ -1311,9 +1311,17 @@ var (
 	narrativeMDLinkRe = regexp.MustCompile(`!?\[[^\]\n]*\]\s*(?:\([^)\n]*\)|\[[^\]\n]*\])`)
 	// narrativeIDRe catches identifier-like tokens (artifact/case/finding/
 	// invocation/PoC/citation IDs) and explicit ID labels that must never
-	// appear in the plain-text narrative.
-	narrativeIDRe    = regexp.MustCompile(`(?i)\b(?:artifact|case|finding|invocation|inv|poc|citation)[-_][a-z0-9][a-z0-9_-]*\b|\bart[-_](?:\d+|[0-9a-f]{4,})\b`)
-	narrativeIDLabel = regexp.MustCompile(`(?i)\b(?:case item|artifact|invocation|poc|citation|event seq)\s*id\s*:`)
+	// appear in the plain-text narrative. Benign hyphenated words such as
+	// "case-by-case" or "finding-related" are allowed; only tokens carrying
+	// ID-like digits, underscores or hex hashes are rejected.
+	narrativeIDRe      = regexp.MustCompile(`(?i)\b(?:artifact|case|finding|invocation|inv|poc|citation)[-_](?:[a-z0-9_-]*[0-9_][a-z0-9_-]*|[0-9a-f]{8,})\b|\bart[-_](?:\d+|[0-9a-f]{4,})\b`)
+	narrativeIDLabel   = regexp.MustCompile(`(?i)\b(?:case item|artifact|invocation|poc|citation|event seq)\s*id\s*:`)
+	narrativeHeadingRe = regexp.MustCompile(`(?m)^[ \t]{0,3}#{1,6}(?:[ \t]|$)`)
+	narrativeListRe    = regexp.MustCompile(`(?m)^[ \t]*(?:[-+*][ \t]+|\d+[.)][ \t]+)`)
+	narrativeQuoteRe   = regexp.MustCompile(`(?m)^[ \t]*>`)
+	narrativeFenceRe   = regexp.MustCompile("(?m)^[ \t]*(?:```|~~~)")
+	narrativeTableSep  = regexp.MustCompile(`(?m)^[ \t]*\|?[ \t]*:?-{3,}:?[ \t]*(?:\|[ \t]*:?-{3,}:?[ \t]*)+\|?[ \t]*$`)
+	narrativeTableRow  = regexp.MustCompile(`(?m)^[^\n|]*\|[^\n|]*\|[^\n]*$`)
 )
 
 func collectUUIDs(s string, set map[string]bool) {
@@ -1345,10 +1353,26 @@ func validateNarrative(v *validator, s string) {
 	if narrativeIDRe.MatchString(s) || narrativeIDLabel.MatchString(s) {
 		v.addf("model.narrative must not contain identifiers")
 	}
+	if narrativeHeadingRe.MatchString(s) {
+		v.addf("model.narrative must not contain markdown headings")
+	}
+	if narrativeListRe.MatchString(s) {
+		v.addf("model.narrative must not contain markdown lists")
+	}
+	if narrativeQuoteRe.MatchString(s) {
+		v.addf("model.narrative must not contain markdown blockquotes")
+	}
+	if narrativeFenceRe.MatchString(s) {
+		v.addf("model.narrative must not contain fenced code blocks")
+	}
+	if narrativeTableSep.MatchString(s) || narrativeTableRow.MatchString(s) {
+		v.addf("model.narrative must not contain markdown tables")
+	}
 }
 
 // ValidateNarrative checks a Reporter narrative for forbidden constructs
-// (raw UUIDs, URLs, CVE identifiers, markdown links/images, raw HTML, control
+// (raw UUIDs, URLs, CVE identifiers, identifiers, markdown links/images,
+// headings, lists, blockquotes, fenced code, tables, raw HTML, control
 // characters and size). It mirrors the narrative rules enforced by
 // ValidateModel so callers can discard an unsafe narrative without failing
 // deterministic report generation.

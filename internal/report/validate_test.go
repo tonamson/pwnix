@@ -430,6 +430,18 @@ func TestValidateModelNarrativeGroundingAndRendering(t *testing.T) {
 	require.Contains(t, md, `\*emphasis\*`)
 	require.Empty(t, ValidateMarkdown(md, clean, "en"))
 
+	// Benign hyphenated words must not be mistaken for artifact/case IDs.
+	for _, text := range []string{
+		"The review proceeded on a case-by-case basis.",
+		"Each finding-related note was recorded.",
+		"An artifact-store inventory was captured.",
+	} {
+		require.Empty(t, ValidateNarrative(text), "benign prose %q must be valid", text)
+		m := cloneModel(t, base)
+		m.Narrative = text
+		require.Empty(t, ValidateModel(m, l))
+	}
+
 	bad := []struct {
 		name string
 		text string
@@ -442,6 +454,18 @@ func TestValidateModelNarrativeGroundingAndRendering(t *testing.T) {
 		{"markdown link", "See [details](https://evil.example/path)."},
 		{"markdown image", "See ![image](https://evil.example/path.png)."},
 		{"raw html", "See <script>alert(1)</script>."},
+		{"artifact id", "The proof artifact artifact-999 confirms it."},
+		{"case id underscore", "See case_item_42 for the record."},
+		{"case id digit", "See case-42 for the record."},
+		{"finding id hash", "See finding-deadbeef for the record."},
+		{"poc id", "See poc-inv-1 for the record."},
+		{"markdown heading", "# Findings\nThe review confirmed the bypass."},
+		{"markdown list dash", "The review recorded:\n- admin bypass"},
+		{"markdown list ordered", "The review recorded:\n1. admin bypass"},
+		{"markdown blockquote", "The review recorded:\n> admin bypass"},
+		{"markdown fenced code", "The review recorded:\n```\nadmin bypass\n```"},
+		{"markdown table separator", "The review recorded:\n| item | status |\n|---|---|\n| a | b |"},
+		{"markdown table row", "The review recorded:\n| item | status |"},
 		{"oversized narrative", strings.Repeat("a", MaxNarrativeRunes+1)},
 	}
 	for _, tc := range bad {

@@ -347,11 +347,12 @@ func mustJSONBytes(t *testing.T, v any) []byte {
 }
 
 func TestReportRebuildUpdatesVerificationGatingAndAudit(t *testing.T) {
-	ts, st, token, art := newM2Env(t)
+	t0 := time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC)
+	rebuildNow := t0.Add(time.Hour)
+	ts, st, token, art := newM2EnvWithClock(t, func() time.Time { return rebuildNow })
 	eng := seedActiveEngagement(t, st)
 	run := seedRunRecord(t, st, eng.ID, nil)
 	ctx := context.Background()
-	t0 := time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC)
 
 	apiSeedFinding(t, ctx, st, "finding-a", run.ID, domain.CaseStatusOpen, "Finding A", t0.Add(time.Second))
 	apiSeedFinding(t, ctx, st, "finding-b", run.ID, domain.CaseStatusOpen, "Finding B", t0.Add(2*time.Second))
@@ -419,8 +420,13 @@ func TestReportRebuildUpdatesVerificationGatingAndAudit(t *testing.T) {
 	require.Equal(t, "report-rebuild", reportObj["id"])
 	requireGating(content, 1, 1, 0)
 	require.Equal(t, initialCreatedAt, mustParseTime(t, reportObj["created_at"]))
-	require.Equal(t, initialNarrative, content.Model.Narrative)
-	require.Contains(t, content.MarkdownEN, initialNarrative)
+	// Rebuild unconditionally drops the old Reporter narrative so it cannot
+	// contradict rebuilt verification facts; a deterministic warning records it.
+	require.Empty(t, content.Model.Narrative)
+	require.NotContains(t, content.MarkdownEN, initialNarrative)
+	require.NotContains(t, content.MarkdownVI, initialNarrative)
+	require.Contains(t, content.Model.Warnings, reportRebuildNarrativeDroppedWarning)
+	require.Contains(t, content.MarkdownEN, reportRebuildNarrativeDroppedWarning)
 	enAppendix := strings.Index(content.MarkdownEN, "## Appendix\n")
 	viAppendix := strings.Index(content.MarkdownVI, "## Phụ lục\n")
 	require.Greater(t, strings.Index(content.MarkdownEN, "finding-a"), -1)
@@ -441,11 +447,14 @@ func TestReportRebuildUpdatesVerificationGatingAndAudit(t *testing.T) {
 	require.Greater(t, strings.Index(content.MarkdownEN, "finding-a"), enAppendix)
 	require.Greater(t, strings.Index(content.MarkdownEN, "finding-b"), enAppendix)
 
-	// Rebuild is deterministic/stable and preserves the case item ID.
+	// Rebuild is deterministic/stable (fixed server clock) and preserves the
+	// case item ID. The dropped-narrative warning is not re-added once gone.
 	reportObj, content2 := rebuild()
 	require.Equal(t, "report-rebuild", reportObj["id"])
 	require.Equal(t, content.MarkdownEN, content2.MarkdownEN)
 	require.Equal(t, content.MarkdownVI, content2.MarkdownVI)
+	require.Empty(t, content2.Model.Narrative)
+	require.NotContains(t, content2.Model.Warnings, reportRebuildNarrativeDroppedWarning)
 
 	// Rebuilt model endpoint reflects the latest report.
 	resp, data := doJSON(t, http.MethodGet, ts.URL+"/api/v1/runs/"+run.ID+"/report/model", token, nil)
@@ -465,6 +474,7 @@ func TestReportRebuildUpdatesVerificationGatingAndAudit(t *testing.T) {
 	evs, err := st.ListEvents(ctx, &run.ID, 0, 1000)
 	require.NoError(t, err)
 	rebuildCount := 0
+	narrativeDroppedFlags := []bool{}
 	for _, ev := range evs {
 		require.NotContains(t, ev.PayloadJSON, apiReportSecret)
 		if ev.Kind == "report_rebuilt" {
@@ -478,9 +488,14 @@ func TestReportRebuildUpdatesVerificationGatingAndAudit(t *testing.T) {
 			require.Contains(t, payload, "unverified_findings")
 			require.Contains(t, payload, "rejected_findings")
 			require.Equal(t, "not_performed", payload["persistence"])
+			require.NotContains(t, ev.PayloadJSON, initialNarrative)
+			dropped, ok := payload["narrative_dropped"].(bool)
+			require.True(t, ok, "narrative_dropped must be a bool")
+			narrativeDroppedFlags = append(narrativeDroppedFlags, dropped)
 		}
 	}
 	require.Equal(t, 3, rebuildCount)
+	require.Equal(t, []bool{true, false, false}, narrativeDroppedFlags)
 
 	// Missing report/run are 404 for rebuild.
 	noReportRun := seedRunRecord(t, st, eng.ID, nil)
@@ -533,6 +548,15 @@ func TestReportRebuildDiscardsInvalidStoredNarrativeAndSanitizesValidationFailur
 	var parsed apiStoredReportContent
 	require.NoError(t, json.Unmarshal(mustJSONBytes(t, reportContent), &parsed))
 	require.Empty(t, parsed.Model.Narrative)
+	require.Contains(t, parsed.Model.Warnings, reportRebuildNarrativeDroppedWarning)
+	for _, ev := range mustEvents(t, ctx, st, &run.ID) {
+		if ev.Kind == "report_rebuilt" {
+			var payload map[string]any
+			require.NoError(t, json.Unmarshal([]byte(ev.PayloadJSON), &payload))
+			require.Equal(t, true, payload["narrative_dropped"])
+			require.NotContains(t, ev.PayloadJSON, "evil.example")
+		}
+	}
 
 	// Validation failure: a finding with an unsanitizable control ID fails
 	// model validation and returns a sanitized 500 with no raw details or

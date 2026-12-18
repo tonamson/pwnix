@@ -17,6 +17,7 @@ import (
 	"rtresearch/internal/domain"
 	"rtresearch/internal/intel"
 	"rtresearch/internal/inteltools"
+	"rtresearch/internal/report"
 	"rtresearch/internal/store"
 )
 
@@ -883,16 +884,6 @@ func isCVEInternalEvent(kind string) bool {
 	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(kind)), "cve_watch")
 }
 
-func isReportCaseItemContent(contentJSON string) bool {
-	var header struct {
-		ReportKind string `json:"report_kind"`
-	}
-	if err := json.Unmarshal([]byte(contentJSON), &header); err != nil {
-		return false
-	}
-	return header.ReportKind == "report"
-}
-
 func (e *Engine) gatherObservedTech(ctx context.Context, engagementID string) ([]intel.TechSpec, error) {
 	specs := []intel.TechSpec{}
 	seen := map[string]bool{}
@@ -909,7 +900,7 @@ func (e *Engine) gatherObservedTech(ctx context.Context, engagementID string) ([
 		if item.ProvenanceSource == "cve_watch" {
 			continue
 		}
-		if isReportCaseItemContent(item.ContentJSON) {
+		if report.IsReportCaseItem(item) {
 			// Report case items are derived artifacts containing the report
 			// model; they are not independent observed-tech evidence.
 			continue

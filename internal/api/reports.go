@@ -5,12 +5,15 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strings"
 	"time"
 
 	"rtresearch/internal/domain"
 	"rtresearch/internal/report"
 	"rtresearch/internal/store"
 )
+
+const reportRebuildNarrativeDroppedWarning = "reporter narrative dropped on rebuild"
 
 type runReportResponse struct {
 	Report caseItemResponse `json:"report"`
@@ -99,9 +102,10 @@ func (s *Server) getRunReportModel(w http.ResponseWriter, r *http.Request) {
 }
 
 // rebuildRunReport deterministically rebuilds the grounded report from stored
-// run data (no LLM/network call), preserving the existing report case item ID
-// and a previously validated narrative when still valid. Used after operator
-// verification status changes.
+// run data (no LLM/network call), preserving the existing report case item ID.
+// Any previous Reporter narrative is unconditionally dropped because it may
+// contradict facts changed by operator verification; a deterministic warning
+// and audit flag record the drop. Used after operator verification changes.
 func (s *Server) rebuildRunReport(w http.ResponseWriter, r *http.Request) {
 	run, ok := s.loadRun(w, r)
 	if !ok {
@@ -140,30 +144,30 @@ func (s *Server) rebuildRunReport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Preserve the previous narrative only when it still passes narrative and
-	// model grounding validation; otherwise drop it deterministically.
+	// A previous Reporter narrative can contradict facts changed since it was
+	// generated (for example a finding newly verified/rejected), and prose
+	// cannot be re-grounded structurally. Drop it unconditionally and record a
+	// deterministic warning when one existed.
+	narrativeDropped := false
 	var oldContent struct {
 		Model json.RawMessage `json:"model"`
 	}
 	if err := json.Unmarshal([]byte(item.ContentJSON), &oldContent); err == nil && len(oldContent.Model) > 0 {
 		var oldModel report.Model
-		if err := json.Unmarshal(oldContent.Model, &oldModel); err == nil {
-			if narrative := oldModel.Narrative; narrative != "" && len(report.ValidateNarrative(narrative)) == 0 {
-				model.Narrative = narrative
-				if errs := report.ValidateModel(model, *ledger); len(errs) > 0 {
-					model.Narrative = ""
-				}
-			}
+		if err := json.Unmarshal(oldContent.Model, &oldModel); err == nil && strings.TrimSpace(oldModel.Narrative) != "" {
+			narrativeDropped = true
+		}
+	}
+	model.Narrative = ""
+	if narrativeDropped {
+		addRebuildWarning(model, reportRebuildNarrativeDroppedWarning)
+		if errs := report.ValidateModel(model, *ledger); len(errs) > 0 {
+			writeError(w, http.StatusInternalServerError, "internal_error", "failed to validate rebuilt report")
+			return
 		}
 	}
 
 	enMD, viMD, okRender := renderReportMarkdowns(model, ledger)
-	if !okRender && model.Narrative != "" {
-		model.Narrative = ""
-		if errs := report.ValidateModel(model, *ledger); len(errs) == 0 {
-			enMD, viMD, okRender = renderReportMarkdowns(model, ledger)
-		}
-	}
 	if !okRender {
 		writeError(w, http.StatusInternalServerError, "internal_error", "failed to validate rebuilt report")
 		return
@@ -202,8 +206,20 @@ func (s *Server) rebuildRunReport(w http.ResponseWriter, r *http.Request) {
 		writeStoreErr(w, err, "report not found")
 		return
 	}
-	s.recordReportRebuiltEvent(r, run.ID, item.ID, len(model.VerifiedFindings), len(model.UnverifiedFindings), len(model.RejectedFindings), persistence, now)
+	s.recordReportRebuiltEvent(r, run.ID, item.ID, len(model.VerifiedFindings), len(model.UnverifiedFindings), len(model.RejectedFindings), persistence, narrativeDropped, now)
 	writeJSON(w, http.StatusOK, runReportResponse{Report: caseItemResponseFrom(*updated)})
+}
+
+func addRebuildWarning(m *report.Model, msg string) {
+	if m == nil || msg == "" || len(m.Warnings) >= report.MaxWarnings {
+		return
+	}
+	for _, w := range m.Warnings {
+		if w == msg {
+			return
+		}
+	}
+	m.Warnings = append(m.Warnings, msg)
 }
 
 func renderReportMarkdowns(m *report.Model, ledger *report.Ledger) (enMD, viMD string, ok bool) {
@@ -227,7 +243,7 @@ func renderReportMarkdowns(m *report.Model, ledger *report.Ledger) (enMD, viMD s
 	return enMD, viMD, true
 }
 
-func (s *Server) recordReportRebuiltEvent(r *http.Request, runID, itemID string, verified, unverified, rejected int, persistence string, ts time.Time) {
+func (s *Server) recordReportRebuiltEvent(r *http.Request, runID, itemID string, verified, unverified, rejected int, persistence string, narrativeDropped bool, ts time.Time) {
 	payload, err := json.Marshal(map[string]any{
 		"run_id":              runID,
 		"report_case_item_id": itemID,
@@ -235,6 +251,7 @@ func (s *Server) recordReportRebuiltEvent(r *http.Request, runID, itemID string,
 		"unverified_findings": unverified,
 		"rejected_findings":   rejected,
 		"persistence":         persistence,
+		"narrative_dropped":   narrativeDropped,
 	})
 	if err != nil {
 		return

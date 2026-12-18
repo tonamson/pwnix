@@ -149,11 +149,19 @@ func parseJSONMap(s string) map[string]any {
 	return m
 }
 
-// isReportCaseItem reports whether a case item is a previously generated
-// report note. Report items are never interpreted as findings, recon
+// IsReportCaseItem reports whether a case item is a previously generated
+// report note: a case note with reporter provenance and the report_kind
+// content marker. Report items are never interpreted as findings, recon
 // observations, persistence evidence or PoC references when a report is
-// rebuilt from stored run data.
-func isReportCaseItem(item domain.CaseItem) bool {
+// rebuilt from stored run data, but ordinary notes/observations that merely
+// contain a report_kind field are still treated as evidence.
+func IsReportCaseItem(item domain.CaseItem) bool {
+	if item.Kind != domain.CaseNote {
+		return false
+	}
+	if item.ProvenanceAgent != "reporter" && item.ProvenanceSource != "reporter" {
+		return false
+	}
 	return mapString(parseJSONMap(item.ContentJSON), "report_kind") == "report"
 }
 
@@ -776,7 +784,7 @@ func BuildRunReport(ctx context.Context, deps Deps, runID string) (*Model, error
 	// in stored KB entries (or a CVE-only citation when no KB entry exists).
 	cveSet := map[string]bool{}
 	for _, item := range items {
-		if isReportCaseItem(item) {
+		if IsReportCaseItem(item) {
 			continue
 		}
 		for _, cve := range extractCVEs(item.ContentJSON) {
@@ -1233,7 +1241,7 @@ func (b *builder) buildRecon(allCVEs []string) []ReconItem {
 		out = append(out, item)
 	}
 	for _, item := range b.items {
-		if item.Kind == domain.CaseFinding || item.Kind == domain.CaseQuestion || isReportCaseItem(item) {
+		if item.Kind == domain.CaseFinding || item.Kind == domain.CaseQuestion || IsReportCaseItem(item) {
 			continue
 		}
 		content := parseJSONMap(item.ContentJSON)
@@ -1549,7 +1557,7 @@ func (b *builder) buildPersistence() []ActionRecord {
 		})
 	}
 	for _, item := range b.items {
-		if isReportCaseItem(item) {
+		if IsReportCaseItem(item) {
 			continue
 		}
 		content := parseJSONMap(item.ContentJSON)
@@ -1631,7 +1639,7 @@ func artifactCitation(id, provenance, sha256, trust string, createdAt time.Time)
 func (b *builder) collectPOCRefs() map[string]POCRef {
 	pocByID := map[string]POCRef{}
 	for _, item := range b.items {
-		if isReportCaseItem(item) {
+		if IsReportCaseItem(item) {
 			continue
 		}
 		content := parseJSONMap(item.ContentJSON)
@@ -1698,7 +1706,7 @@ func (b *builder) collectPOCRefs() map[string]POCRef {
 func (b *builder) buildAppendix(verified, unverified, rejected []Finding) AppendixSection {
 	referenced := map[string]bool{}
 	for _, item := range b.items {
-		if isReportCaseItem(item) {
+		if IsReportCaseItem(item) {
 			continue
 		}
 		content := parseJSONMap(item.ContentJSON)
