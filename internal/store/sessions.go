@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"rtresearch/internal/domain"
 )
@@ -29,6 +30,13 @@ const (
 // isStoreControlRune reports runes that are never valid in stored session
 // runtime identifiers (all control characters).
 func isStoreControlRune(r rune) bool { return r < 0x20 || r == 0x7f }
+
+// validStoreRuntimeText reports whether v is valid UTF-8 without control
+// runes. Checking utf8.ValidString first matters because invalid bytes decode
+// to U+FFFD and would otherwise slip past the rune check.
+func validStoreRuntimeText(v string) bool {
+	return utf8.ValidString(v) && !strings.ContainsFunc(v, isStoreControlRune)
+}
 
 func normalizeSession(s domain.Session) domain.Session {
 	if s.CleanupSpecJSON == "" {
@@ -179,7 +187,7 @@ func (s *Store) UpdateSessionStatus(ctx context.Context, id string, status domai
 	}
 	if containerID != "" {
 		if len(containerID) > maxSessionRuntimeIDLen || strings.TrimSpace(containerID) != containerID ||
-			strings.ContainsFunc(containerID, isStoreControlRune) {
+			!validStoreRuntimeText(containerID) {
 			return fmt.Errorf("session container_id is invalid")
 		}
 	}
@@ -201,8 +209,8 @@ func (s *Store) UpdateSessionStatus(ctx context.Context, id string, status domai
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	var currentRaw string
-	if err := tx.QueryRowContext(ctx, `SELECT status FROM sessions WHERE id=?`, id).Scan(&currentRaw); err != nil {
+	var currentRaw, currentStoppedAt string
+	if err := tx.QueryRowContext(ctx, `SELECT status, stopped_at FROM sessions WHERE id=?`, id).Scan(&currentRaw, &currentStoppedAt); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrNotFound
 		}
@@ -221,22 +229,41 @@ func (s *Store) UpdateSessionStatus(ctx context.Context, id string, status domai
 	switch {
 	case !stopped.IsZero():
 		stoppedVal = formatTime(stopped)
+	case status == current:
+		// Idempotent same-status call: keep the recorded stop time instead of
+		// rewriting it to now.
+		stoppedVal = currentStoppedAt
 	case status == domain.SessionStatusStopped || status == domain.SessionStatusCleaned:
 		stoppedVal = formatTime(now)
 	}
 
+	if err := applySessionStatusUpdate(ctx, tx, id, current, status, containerID, stoppedVal, now); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// applySessionStatusUpdate writes the transition inside tx. The AND status=?
+// predicate makes it a compare-and-swap against the status read earlier in the
+// transaction: a concurrent writer that already changed the row leaves zero
+// rows affected, which maps to ErrConflict instead of silently overwriting it.
+func applySessionStatusUpdate(ctx context.Context, tx *sql.Tx, id string, current, status domain.SessionStatus, containerID, stoppedVal string, now time.Time) error {
 	query := `UPDATE sessions SET status=?, stopped_at=?, updated_at=?`
 	args := []any{string(status), stoppedVal, formatTime(now)}
 	if containerID != "" {
 		query += `, container_id=?`
 		args = append(args, containerID)
 	}
-	query += ` WHERE id=?`
-	args = append(args, id)
-	if _, err := tx.ExecContext(ctx, query, args...); err != nil {
+	query += ` WHERE id=? AND status=?`
+	args = append(args, id, string(current))
+	res, err := tx.ExecContext(ctx, query, args...)
+	if err != nil {
 		return err
 	}
-	return tx.Commit()
+	if n, _ := res.RowsAffected(); n == 0 {
+		return fmt.Errorf("%w: session %s status changed concurrently", ErrConflict, id)
+	}
+	return nil
 }
 
 // --- Session actions ---
@@ -301,10 +328,10 @@ func (s *Store) UpdateSessionAction(ctx context.Context, id string, status domai
 		return fmt.Errorf("unknown session action status %q", status)
 	}
 	if len(outputArtifactID) > maxSessionRuntimeIDLen || strings.TrimSpace(outputArtifactID) != outputArtifactID ||
-		strings.ContainsFunc(outputArtifactID, isStoreControlRune) {
+		!validStoreRuntimeText(outputArtifactID) {
 		return fmt.Errorf("session action output_artifact_id is invalid")
 	}
-	if len(errMsg) > maxSessionActionErrorLen || strings.ContainsRune(errMsg, 0) {
+	if len(errMsg) > maxSessionActionErrorLen || !validStoreRuntimeText(errMsg) {
 		return fmt.Errorf("session action error is invalid")
 	}
 

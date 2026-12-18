@@ -218,6 +218,7 @@ func (s Session) Validate() error {
 	if !s.Status.Valid() {
 		return fmt.Errorf("unknown session status %q", s.Status)
 	}
+	// An empty image_ref is allowed only for cloud, where the provider manages the image.
 	switch s.Provider {
 	case SessionProviderDind, SessionProviderQemu:
 		if strings.TrimSpace(s.ImageRef) == "" {

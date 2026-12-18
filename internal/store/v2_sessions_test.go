@@ -169,6 +169,13 @@ func TestSessionUpdateAndStatusTransitions(t *testing.T) {
 	require.False(t, got.StoppedAt.IsZero())
 	require.Equal(t, "cid-1", got.ContainerID)
 
+	// A same-status idempotent call preserves the recorded stopped_at.
+	stoppedAt := got.StoppedAt
+	require.NoError(t, st.UpdateSessionStatus(ctx, s.ID, domain.SessionStatusStopped, "", ""))
+	got, err = st.GetSession(ctx, s.ID)
+	require.NoError(t, err)
+	require.Equal(t, stoppedAt, got.StoppedAt)
+
 	// stopped -> running restarts and clears stopped_at.
 	require.NoError(t, st.UpdateSessionStatus(ctx, s.ID, domain.SessionStatusRunning, "", ""))
 	got, err = st.GetSession(ctx, s.ID)
@@ -188,8 +195,15 @@ func TestSessionUpdateAndStatusTransitions(t *testing.T) {
 	require.NoError(t, st.UpdateSessionStatus(ctx, s.ID, domain.SessionStatusCleaned, "", ""))
 	require.ErrorIs(t, st.UpdateSessionStatus(ctx, s.ID, domain.SessionStatusRunning, "", ""), ErrConflict)
 
-	// Same-status updates are idempotent; invalid enums and missing rows fail.
+	// Same-status updates are idempotent (stopped_at preserved); invalid enums
+	// and missing rows fail.
+	cleaned, err := st.GetSession(ctx, s.ID)
+	require.NoError(t, err)
+	require.False(t, cleaned.StoppedAt.IsZero())
 	require.NoError(t, st.UpdateSessionStatus(ctx, s.ID, domain.SessionStatusCleaned, "", ""))
+	got, err = st.GetSession(ctx, s.ID)
+	require.NoError(t, err)
+	require.Equal(t, cleaned.StoppedAt, got.StoppedAt)
 	require.Error(t, st.UpdateSessionStatus(ctx, s.ID, "bogus", "", ""))
 	require.ErrorIs(t, st.UpdateSessionStatus(ctx, "missing", domain.SessionStatusStopped, "", ""), ErrNotFound)
 }
@@ -379,6 +393,53 @@ func TestSessionActionLifecycleAndTransitions(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, other)
 	require.Empty(t, other)
+}
+
+func TestSessionUpdatePathRuntimeFieldValidation(t *testing.T) {
+	ctx := context.Background()
+	st := newTestStore(t)
+	engID := seedV2Engagement(t, st)
+	t0 := time.Date(2026, 12, 18, 17, 30, 0, 0, time.UTC)
+	s := newV2Session("sess-runtime", engID, t0)
+	require.NoError(t, st.CreateSession(ctx, s))
+
+	// container_id must be valid UTF-8 without control runes.
+	for _, bad := range []string{"cid-\xff", "cid\x01", " cid", strings.Repeat("x", maxSessionRuntimeIDLen+1)} {
+		require.Error(t, st.UpdateSessionStatus(ctx, s.ID, domain.SessionStatusRunning, bad, ""), bad)
+	}
+	require.NoError(t, st.UpdateSessionStatus(ctx, s.ID, domain.SessionStatusRunning, "cid-ok", ""))
+
+	act := domain.SessionAction{ID: "act-runtime", SessionID: s.ID, Action: "exec", Status: domain.SessionActionPending, CreatedAt: t0}
+	require.NoError(t, st.CreateSessionAction(ctx, act))
+
+	// output_artifact_id must be valid UTF-8 without control runes.
+	for _, bad := range []string{"art-\xff", "art\x01", " art", strings.Repeat("x", maxSessionRuntimeIDLen+1)} {
+		require.Error(t, st.UpdateSessionAction(ctx, act.ID, domain.SessionActionDone, bad, ""), bad)
+	}
+	// error must be valid UTF-8 without control runes.
+	for _, bad := range []string{"boom\xff", "boom\x01", strings.Repeat("x", maxSessionActionErrorLen+1)} {
+		require.Error(t, st.UpdateSessionAction(ctx, act.ID, domain.SessionActionDone, "", bad), bad)
+	}
+	require.NoError(t, st.UpdateSessionAction(ctx, act.ID, domain.SessionActionDone, "art-ok", "boom ok"))
+}
+
+func TestSessionStatusCASConflict(t *testing.T) {
+	ctx := context.Background()
+	st := newTestStore(t)
+	engID := seedV2Engagement(t, st)
+	s := newV2Session("sess-cas", engID, time.Date(2026, 12, 18, 17, 45, 0, 0, time.UTC))
+	require.NoError(t, st.CreateSession(ctx, s))
+	require.NoError(t, st.UpdateSessionStatus(ctx, s.ID, domain.SessionStatusRunning, "", ""))
+
+	tx, err := st.db.BeginTx(ctx, nil)
+	require.NoError(t, err)
+	defer func() { _ = tx.Rollback() }()
+	// Simulate a concurrent writer that moved the row to stopped after the
+	// caller read running: the CAS update matches no row and maps to ErrConflict.
+	_, err = tx.ExecContext(ctx, `UPDATE sessions SET status='stopped' WHERE id=?`, s.ID)
+	require.NoError(t, err)
+	err = applySessionStatusUpdate(ctx, tx, s.ID, domain.SessionStatusRunning, domain.SessionStatusStopped, "", "", time.Now().UTC())
+	require.ErrorIs(t, err, ErrConflict)
 }
 
 // --- Migration tests ---
