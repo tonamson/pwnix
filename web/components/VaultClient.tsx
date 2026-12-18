@@ -39,6 +39,7 @@ import {
 import {humanizeEnum, statusTone, truncate} from '@/lib/format';
 import {errorMessage} from '@/lib/run';
 import {useToken} from '@/lib/token';
+import {classifyV2Error} from '@/lib/v2Errors.mjs';
 import type {Asset, Engagement, LootItem, MaskedCredential} from '@/lib/types';
 
 const CREDENTIAL_KINDS = [
@@ -378,12 +379,33 @@ export default function VaultClient() {
       if (notFoundMessage && (err.status === 404 || err.code === 'not_found')) {
         return notFoundMessage;
       }
-      if (
-        /another engagement|unknown asset|unknown artifact|asset_id|artifact_id|references/i.test(
-          err.message,
-        )
-      ) {
-        return t('invalidReference');
+      const {kind} = classifyV2Error(err);
+      switch (kind) {
+        case 'notFound':
+          return notFoundMessage ?? t('notFound');
+        case 'conflict':
+          return t('alreadyExists');
+        case 'invalidReference':
+          return t('invalidReference');
+        case 'validationMetadataJson':
+          return t('validationMetadataJson');
+        case 'validationSecretKindRequired':
+          return t('validationSecretKindRequired');
+        case 'validationSecretRequired':
+          return t('validationSecretRequired');
+        case 'validationKind':
+          return t('validationKind');
+        case 'validationName':
+          return t('validationName');
+        case 'validationTimestamp':
+          return t('validationTimestamp');
+        case 'validationConfidence':
+          return t('validationConfidence');
+        case 'validationTooLarge':
+          return t('validationTooLarge');
+        default:
+          if (err.code) return t('requestError');
+          break;
       }
     }
     return errorMessage(err);

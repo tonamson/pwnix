@@ -27,6 +27,7 @@ import {ApiError, createAsset, createSegment, getTopology, listEngagements} from
 import {humanizeEnum} from '@/lib/format';
 import {errorMessage} from '@/lib/run';
 import {useToken} from '@/lib/token';
+import {classifyV2Error} from '@/lib/v2Errors.mjs';
 import type {Engagement, Segment, Topology} from '@/lib/types';
 
 const ASSET_KINDS = ['host', 'domain', 'url', 'ip', 'cidr', 'cloud_resource', 'repo'];
@@ -319,6 +320,60 @@ export default function TopologyClient() {
       return;
     }
     setActionNotice('');
+    if (err instanceof ApiError) {
+      const {kind, field} = classifyV2Error(err);
+      const fieldLabels: Record<string, string> = {
+        ports_services_json: t('portsServicesJson'),
+        tech_json: t('techJson'),
+        attributes_json: t('attributesJson'),
+        name: t('name'),
+        cidr: t('cidr'),
+        ip: t('ip'),
+        kind: t('kind'),
+      };
+      const label = fieldLabels[field] ?? t('validationField');
+      switch (kind) {
+        case 'invalidReference':
+          setFormError(t('invalidReference'));
+          return;
+        case 'validationName':
+          setFormError(t('validationName'));
+          return;
+        case 'validationCidr':
+          setFormError(t('validationCidr'));
+          return;
+        case 'validationIp':
+          setFormError(t('validationIp'));
+          return;
+        case 'validationKind':
+          setFormError(t('validationKind'));
+          return;
+        case 'validationJsonObject':
+          setFormError(t('validationJsonObject', {field: label}));
+          return;
+        case 'validationJsonArray':
+          setFormError(t('validationJsonArray', {field: label}));
+          return;
+        case 'validationJson':
+          setFormError(t('validationJson', {field: label}));
+          return;
+        case 'validationTimestamp':
+          setFormError(t('validationTimestamp'));
+          return;
+        case 'validationTooLarge':
+          setFormError(t('validationTooLarge', {field: label}));
+          return;
+        case 'conflict':
+          setFormError(t('alreadyExists'));
+          return;
+        default:
+          if (err.code) {
+            setFormError(t('requestError'));
+            return;
+          }
+          break;
+      }
+    }
     setFormError(errorMessage(err));
   }
 

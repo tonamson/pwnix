@@ -108,7 +108,7 @@ export default function FindingsClient() {
   const [findingStatus, setFindingStatus] = useState('');
   const [verificationPolicy, setVerificationPolicy] = useState('');
 
-  const [evidenceCounts, setEvidenceCounts] = useState<Record<string, number>>({});
+  const [evidenceCounts, setEvidenceCounts] = useState<Record<string, number | null>>({});
   const [selectedFindingId, setSelectedFindingId] = useState<string | null>(null);
   const [evidence, setEvidence] = useState<Evidence[]>([]);
   const [evidenceLoading, setEvidenceLoading] = useState(false);
@@ -190,6 +190,42 @@ export default function FindingsClient() {
     return () => controller.abort();
   }, [ready, token, selectedEngagementId, reloadTick]);
 
+  const selectedRunIsValid = useMemo(
+    () =>
+      Boolean(
+        selectedRunId &&
+          runsLoaded &&
+          !runsError &&
+          runs.some(
+            (run) =>
+              run.id === selectedRunId && run.engagement_id === selectedEngagementId,
+          ),
+      ),
+    [selectedRunId, runsLoaded, runsError, runs, selectedEngagementId],
+  );
+
+  useEffect(() => {
+    if (!ready || !token || !selectedEngagementId || !runsLoaded || runsError) return;
+    if (!selectedRunId) return;
+    if (selectedRunIsValid) return;
+    setSelectedRunId('');
+    setSelectedFindingId(null);
+    setFindings([]);
+    setFindingsLoaded(false);
+    setFindingsError('');
+    setEvidence([]);
+    setEvidenceCounts({});
+    updateQuery({run_id: null, finding_id: null});
+  }, [
+    ready,
+    token,
+    selectedEngagementId,
+    runsLoaded,
+    runsError,
+    selectedRunId,
+    selectedRunIsValid,
+  ]);
+
   useEffect(() => {
     if (!ready || !token) {
       setFindings([]);
@@ -198,13 +234,26 @@ export default function FindingsClient() {
       setFindingsError('');
       return;
     }
-    if (!selectedRunId && (!selectedEngagementId || !runsLoaded)) {
-      if (!selectedEngagementId) {
-        setFindings([]);
-        setFindingsLoaded(false);
-        setFindingsError('');
-        setLoadingFindings(false);
-      }
+    if (!selectedEngagementId) {
+      setFindings([]);
+      setFindingsLoaded(false);
+      setLoadingFindings(false);
+      setFindingsError('');
+      return;
+    }
+    if (!runsLoaded) {
+      setLoadingFindings(true);
+      setFindingsError('');
+      return;
+    }
+    if (runsError) {
+      setLoadingFindings(false);
+      return;
+    }
+    if (selectedRunId && !selectedRunIsValid) {
+      // Wait for the validation effect to drop the stale/invalid run_id.
+      setLoadingFindings(true);
+      setFindingsError('');
       return;
     }
     const controller = new AbortController();
@@ -226,17 +275,20 @@ export default function FindingsClient() {
         if (signal.aborted) return;
         setFindings(collected);
         setFindingsLoaded(true);
+        const evidenceEntries = collected.map((finding) => ({
+          id: finding.id,
+          request: listFindingEvidence(finding.id, {signal}),
+        }));
         const evidenceResults = await Promise.allSettled(
-          collected.map(async (finding) => {
-            const items = await listFindingEvidence(finding.id, {signal});
-            return {id: finding.id, count: items.length};
-          }),
+          evidenceEntries.map((entry) => entry.request),
         );
         if (signal.aborted) return;
-        const counts: Record<string, number> = {};
-        for (const result of evidenceResults) {
-          if (result.status === 'fulfilled') counts[result.value.id] = result.value.count;
-        }
+        const counts: Record<string, number | null> = {};
+        evidenceEntries.forEach((entry, index) => {
+          const result = evidenceResults[index];
+          counts[entry.id] =
+            result && result.status === 'fulfilled' ? result.value.length : null;
+        });
         setEvidenceCounts(counts);
       } catch (err) {
         if (signal.aborted) return;
@@ -248,7 +300,17 @@ export default function FindingsClient() {
       }
     })();
     return () => controller.abort();
-  }, [ready, token, selectedEngagementId, selectedRunId, runs, runsLoaded, reloadTick]);
+  }, [
+    ready,
+    token,
+    selectedEngagementId,
+    selectedRunId,
+    selectedRunIsValid,
+    runs,
+    runsLoaded,
+    runsError,
+    reloadTick,
+  ]);
 
   useEffect(() => {
     if (!ready || !token || !selectedFindingId || !findingsLoaded) {
@@ -308,8 +370,12 @@ export default function FindingsClient() {
     setFindings([]);
     setFindingsLoaded(false);
     setFindingsError('');
+    setLoadingFindings(true);
     setEvidence([]);
+    setEvidenceCounts({});
     setRuns([]);
+    setRunsLoaded(false);
+    setRunsError('');
     updateQuery({
       engagement_id: nextId || null,
       run_id: null,
@@ -476,9 +542,6 @@ export default function FindingsClient() {
                 onChange={(event) => selectRun(event.target.value)}
               >
                 <option value="">{t('allRuns')}</option>
-                {selectedRunId && !runs.some((run) => run.id === selectedRunId) ? (
-                  <option value={selectedRunId}>{selectedRunId}</option>
-                ) : null}
                 {runs.map((run) => (
                   <option key={run.id} value={run.id}>
                     {run.id} · {run.goal || humanizeEnum(run.status)}
@@ -662,7 +725,11 @@ export default function FindingsClient() {
                     </dl>
                     <div className="flex flex-wrap items-center gap-2 text-xs text-muted">
                       <span data-testid="finding-evidence-count">
-                        {count === undefined ? t('loadingEvidence') : t('evidenceCount', {count: String(count)})}
+                        {count === undefined
+                          ? t('loadingEvidence')
+                          : count === null
+                            ? t('evidenceUnavailable')
+                            : t('evidenceCount', {count: String(count)})}
                       </span>
                       {affected.length > 0 ? (
                         <span className="break-words">

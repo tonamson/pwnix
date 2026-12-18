@@ -22,6 +22,7 @@ import {
   useToast,
 } from '@/components/ui';
 import {
+  ApiError,
   getCampaignPolicy,
   listEngagements,
   updateCampaignPolicy,
@@ -29,6 +30,7 @@ import {
 import {formatDateTimeLocal} from '@/lib/format';
 import {errorMessage} from '@/lib/run';
 import {useToken} from '@/lib/token';
+import {classifyV2Error} from '@/lib/v2Errors.mjs';
 import type {CampaignPolicy, Engagement} from '@/lib/types';
 
 const CAPABILITIES = ['NET_RAW', 'NET_ADMIN'];
@@ -251,6 +253,40 @@ export default function PolicyClient() {
     });
   }
 
+  function policyErrorMessage(err: unknown): string {
+    if (err instanceof ApiError) {
+      const {kind, field} = classifyV2Error(err);
+      const fieldLabels: Record<string, string> = {
+        campaign_rules: t('campaignRules'),
+        caps: t('caps'),
+        step_up_classes: t('stepUpClasses'),
+        allowed_capabilities: t('allowedCapabilities'),
+      };
+      const label = fieldLabels[field] ?? t('validationField');
+      switch (kind) {
+        case 'validationJson':
+          return t('validationJson', {field: label});
+        case 'validationJsonArray':
+          return t('validationArray', {field: label});
+        case 'validationJsonObject':
+          return t('validationObject', {field: label});
+        case 'validationTooLarge':
+          return t('validationTooLarge', {field: label});
+        case 'validationStepUpClasses':
+          return t('validationStepUpClasses');
+        case 'validationCapabilities':
+          return t('validationCapabilities');
+        case 'validationCampaignRules':
+          return t('validationCampaignRules');
+        case 'validationCaps':
+          return t('validationCaps');
+        default:
+          return err.code ? t('requestError') : errorMessage(err);
+      }
+    }
+    return errorMessage(err);
+  }
+
   async function savePolicy(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!selectedEngagementId) return;
@@ -302,7 +338,7 @@ export default function PolicyClient() {
       setForm(formFromPolicy(saved));
       toast({title: t('saved'), tone: 'success'});
     } catch (err) {
-      setFormError(`${t('saveError')}: ${errorMessage(err)}`);
+      setFormError(`${t('saveError')}: ${policyErrorMessage(err)}`);
     } finally {
       setSaving(false);
     }
@@ -539,7 +575,11 @@ export default function PolicyClient() {
 
         <TabsContent value="approvals" className="space-y-4">
           <p className="text-sm text-muted">{t('approvalsHelp')}</p>
-          <ApprovalsClient embedded engagementId={selectedEngagementId} />
+          <ApprovalsClient
+            key={selectedEngagementId}
+            embedded
+            engagementId={selectedEngagementId}
+          />
         </TabsContent>
       </Tabs>
     </div>

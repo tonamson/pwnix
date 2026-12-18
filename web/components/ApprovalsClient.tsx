@@ -135,13 +135,15 @@ export default function ApprovalsClient({
   const {toast} = useToast();
 
   const [activeTab, setActiveTab] = useState<ApprovalStatus>('pending');
+  const [queryEngagementId, setQueryEngagementId] = useState('');
+  const effectiveEngagementId = engagementId.trim() || queryEngagementId.trim();
+  const [dataScope, setDataScope] = useState(effectiveEngagementId);
   const [byStatus, setByStatus] = useState<ApprovalsByStatus>(emptyByStatus);
-  const [loaded, setLoaded] = useState(false);
+  const [rawLoaded, setRawLoaded] = useState(false);
   const [loading, setLoading] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState('');
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [queryEngagementId, setQueryEngagementId] = useState('');
   const [reason, setReason] = useState('');
   const [confirmAction, setConfirmAction] = useState<DecisionAction | null>(null);
   const [pendingAction, setPendingAction] = useState<{
@@ -154,6 +156,9 @@ export default function ApprovalsClient({
   const seqRef = useRef(0);
   const loadedRef = useRef(false);
   const detailRef = useRef<HTMLElement | null>(null);
+  const previousScopeRef = useRef(effectiveEngagementId);
+  const scopeRef = useRef(effectiveEngagementId);
+  scopeRef.current = effectiveEngagementId;
 
   const statusLabels: Record<string, string> = {
     pending: t('statusPending'),
@@ -170,7 +175,6 @@ export default function ApprovalsClient({
     const key = APPROVAL_KIND_KEYS[(kind ?? '').trim().toLowerCase()];
     return key ? t(key) : humanizeEnum(kind || 'tool_invocation');
   };
-  const effectiveEngagementId = engagementId.trim() || queryEngagementId.trim();
 
   useEffect(() => {
     const sync = () => {
@@ -186,6 +190,8 @@ export default function ApprovalsClient({
   const load = useCallback(
     async (showLoading: boolean) => {
       if (!token) return;
+      const scope = effectiveEngagementId;
+      if (scopeRef.current !== scope) return;
       controllerRef.current?.abort();
       const controller = new AbortController();
       controllerRef.current = controller;
@@ -197,23 +203,26 @@ export default function ApprovalsClient({
       else setRefreshing(true);
       const listOptions = {
         signal,
-        engagementId: effectiveEngagementId || undefined,
+        engagementId: scope || undefined,
       };
       try {
         const pending = await listApprovals('pending', listOptions);
-        if (signal.aborted || requestId !== seqRef.current) return;
+        if (signal.aborted || requestId !== seqRef.current || scopeRef.current !== scope) return;
         const [approved, denied, expired] = await Promise.all([
           listApprovals('approved', listOptions),
           listApprovals('denied', listOptions),
           listApprovals('expired', listOptions),
         ]);
-        if (signal.aborted || requestId !== seqRef.current) return;
+        if (signal.aborted || requestId !== seqRef.current || scopeRef.current !== scope) return;
         setByStatus({pending, approved, denied, expired});
+        setDataScope(scope);
         loadedRef.current = true;
-        setLoaded(true);
+        setRawLoaded(true);
         setError('');
       } catch (err) {
-        if (signal.aborted || requestId !== seqRef.current) return;
+        if (signal.aborted || requestId !== seqRef.current || scopeRef.current !== scope) return;
+        setSelectedId(null);
+        updateQueryParam('id', null);
         setError(errorMessage(err));
       } finally {
         if (requestId === seqRef.current) {
@@ -227,6 +236,29 @@ export default function ApprovalsClient({
   );
 
   useEffect(() => {
+    if (previousScopeRef.current === effectiveEngagementId) return;
+    const previousScope = previousScopeRef.current;
+    previousScopeRef.current = effectiveEngagementId;
+    controllerRef.current?.abort();
+    controllerRef.current = null;
+    seqRef.current += 1;
+    loadedRef.current = false;
+    setRawLoaded(false);
+    setLoading(false);
+    setRefreshing(false);
+    setByStatus(emptyByStatus());
+    setDataScope(effectiveEngagementId);
+    setError('');
+    if (previousScope !== '') {
+      setSelectedId(null);
+      updateQueryParam('id', null);
+    }
+    setReason('');
+    setConfirmAction(null);
+    setPendingAction(null);
+  }, [effectiveEngagementId]);
+
+  useEffect(() => {
     if (!ready) return;
     if (!token) {
       controllerRef.current?.abort();
@@ -234,7 +266,7 @@ export default function ApprovalsClient({
       seqRef.current += 1;
       loadedRef.current = false;
       setByStatus(emptyByStatus());
-      setLoaded(false);
+      setRawLoaded(false);
       setLoading(false);
       setRefreshing(false);
       setError('');
@@ -261,9 +293,20 @@ export default function ApprovalsClient({
     return () => clearInterval(id);
   }, [ready, token, load]);
 
+  const scopeMatches = dataScope === effectiveEngagementId;
+  const loaded = rawLoaded && scopeMatches;
+  const visibleError = scopeMatches ? error : '';
   const allApprovals = useMemo(
-    () => STATUSES.flatMap((status) => byStatus[status]),
-    [byStatus],
+    () =>
+      scopeMatches
+        ? STATUSES.flatMap((status) => byStatus[status]).filter(
+            (approval) =>
+              !effectiveEngagementId ||
+              !approval.engagement_id ||
+              approval.engagement_id === effectiveEngagementId,
+          )
+        : [],
+    [byStatus, scopeMatches, effectiveEngagementId],
   );
   const selected = useMemo(
     () => allApprovals.find((approval) => approval.id === selectedId) ?? null,
@@ -290,6 +333,13 @@ export default function ApprovalsClient({
     }
   }, [selectedId]);
 
+  useEffect(() => {
+    if (!loaded || !selectedId) return;
+    if (allApprovals.some((approval) => approval.id === selectedId)) return;
+    setSelectedId(null);
+    updateQueryParam('id', null);
+  }, [loaded, selectedId, allApprovals]);
+
   const counts = useMemo(() => {
     const next: Record<ApprovalStatus, number> = {
       pending: 0,
@@ -297,12 +347,21 @@ export default function ApprovalsClient({
       denied: 0,
       expired: 0,
     };
+    if (!scopeMatches) return next;
     for (const status of STATUSES) next[status] = byStatus[status].length;
     return next;
-  }, [byStatus]);
+  }, [byStatus, scopeMatches]);
 
   async function decide(action: DecisionAction) {
-    if (!selected || pendingAction !== null) return;
+    if (!scopeMatches || !selected || pendingAction !== null) return;
+    if (
+      effectiveEngagementId &&
+      selected.engagement_id &&
+      selected.engagement_id !== effectiveEngagementId
+    ) {
+      return;
+    }
+    const scope = effectiveEngagementId;
     const id = selected.id;
     setPendingAction({id, action});
     try {
@@ -312,6 +371,7 @@ export default function ApprovalsClient({
       } else {
         await denyApproval(id, trimmedReason);
       }
+      if (scopeRef.current !== scope) return;
       toast({
         title: t(action === 'approve' ? 'approved' : 'denied'),
         tone: 'success',
@@ -320,16 +380,21 @@ export default function ApprovalsClient({
       setSelectedId(null);
       updateQueryParam('id', null);
       if (onDecided) await onDecided();
+      if (scopeRef.current !== scope) return;
       void load(false);
     } catch (err) {
-      toast({
-        title: t('decisionError'),
-        description: errorMessage(err),
-        tone: 'danger',
-      });
+      if (scopeRef.current === scope) {
+        toast({
+          title: t('decisionError'),
+          description: errorMessage(err),
+          tone: 'danger',
+        });
+      }
     } finally {
-      setPendingAction(null);
-      setConfirmAction(null);
+      if (scopeRef.current === scope) {
+        setPendingAction(null);
+        setConfirmAction(null);
+      }
     }
   }
 
@@ -405,13 +470,13 @@ export default function ApprovalsClient({
     );
   }
 
-  if (error && !loaded) {
+  if (visibleError && !loaded) {
     return (
       <div className="space-y-6">
         {header}
         <ErrorState
           title={t('loadError')}
-          message={error}
+          message={visibleError}
           onRetry={() => {
             void load(true);
           }}
@@ -430,7 +495,7 @@ export default function ApprovalsClient({
     );
   }
 
-  const activeList = byStatus[activeTab];
+  const activeList = scopeMatches ? byStatus[activeTab] : [];
   const remainingMs = selected ? Date.parse(selected.expires_at) - now : 0;
   const hasDecided = selected
     ? !!selected.decided_at && !selected.decided_at.startsWith('0001-01-01')
@@ -480,12 +545,12 @@ export default function ApprovalsClient({
               </div>
             </CardHeader>
             <CardContent className="space-y-4">
-              {error ? (
+              {visibleError ? (
                 <div
                   role="alert"
                   className="flex flex-wrap items-center justify-between gap-2 rounded-card border border-danger/40 bg-danger/10 px-3 py-2 text-sm text-danger"
                 >
-                  <span className="min-w-0 break-words">{error}</span>
+                  <span className="min-w-0 break-words">{visibleError}</span>
                   <Button
                     variant="secondary"
                     size="sm"

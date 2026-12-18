@@ -2,6 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {existsSync, readFileSync} from 'node:fs';
 import {apiPaths} from '../lib/apiPaths.mjs';
+import {ApiError, parseErrorEnvelope} from '../lib/apiErrors.mjs';
+import {approvalHashRows} from '../lib/approvals.mjs';
+import {classifyV2Error} from '../lib/v2Errors.mjs';
 
 const read = (relative) => readFileSync(new URL(relative, import.meta.url), 'utf8');
 const exists = (relative) => existsSync(new URL(relative, import.meta.url));
@@ -104,15 +107,160 @@ test('API client exports V2 clients and parses flat 409 step-up/cap envelopes', 
   assert.ok(api.includes('apiPaths.engagementCampaignPolicy(engagementId)'));
   assert.ok(api.includes('apiPaths.runFindings(runId)'));
   assert.ok(api.includes('apiPaths.findingEvidence(findingId)'));
-  assert.ok(api.includes('export type ApiErrorDetails = {'));
-  assert.ok(api.includes('details: ApiErrorDetails;'));
-  assert.ok(api.includes("stringField(record, 'approval_id')"));
-  assert.ok(api.includes('approval_hash'));
-  assert.ok(api.includes('approvalHash: approvalHash || undefined'));
-  assert.ok(api.includes('required_classes'));
-  assert.ok(api.includes("code === 'cap_reached'"));
-  assert.ok(api.includes('code = error;'), 'flat string error envelopes are parsed');
-  assert.ok(api.includes('new ApiError(status, code, message, details)'));
+  assert.ok(api.includes("from '@/lib/apiErrors.mjs'"));
+  assert.ok(api.includes('export {ApiError, parseErrorEnvelope};'));
+  assert.ok(api.includes('throw parseErrorEnvelope(response.status, text)'));
+});
+
+test('parseErrorEnvelope parses flat 409 step-up/cap envelopes and nested errors', () => {
+  const stepUp = parseErrorEnvelope(
+    409,
+    JSON.stringify({
+      error: 'step_up_required',
+      approval_id: 'appr-step-1',
+      approval_hash: 'hash-step-1-abcdefghijklmnopqrstuvwxyz',
+      approval_kind: 'session_action',
+      required_classes: ['credential_dump', 'session_action', ''],
+      reason: 'step-up required for credential storage',
+    }),
+  );
+  assert.ok(stepUp instanceof ApiError);
+  assert.equal(stepUp.name, 'ApiError');
+  assert.equal(stepUp.status, 409);
+  assert.equal(stepUp.code, 'step_up_required');
+  assert.equal(stepUp.message, 'step-up required for credential storage');
+  assert.equal(stepUp.details.approvalId, 'appr-step-1');
+  assert.equal(stepUp.details.approvalHash, 'hash-step-1-abcdefghijklmnopqrstuvwxyz');
+  assert.equal(stepUp.details.approvalKind, 'session_action');
+  assert.deepEqual(stepUp.details.requiredClasses, ['credential_dump', 'session_action']);
+  assert.equal(stepUp.details.reason, 'step-up required for credential storage');
+  assert.equal(stepUp.details.metric, undefined);
+  assert.equal(stepUp.details.engagementId, undefined);
+
+  const cap = parseErrorEnvelope(
+    409,
+    JSON.stringify({
+      error: 'cap_reached',
+      metric: 'hosts',
+      limit: 50,
+      value: 51,
+      engagement_id: 'eng-1',
+      run_id: 'run-1',
+    }),
+  );
+  assert.equal(cap.status, 409);
+  assert.equal(cap.code, 'cap_reached');
+  assert.equal(cap.message, 'cap reached for hosts (limit 50)');
+  assert.equal(cap.details.metric, 'hosts');
+  assert.equal(cap.details.limit, 50);
+  assert.equal(cap.details.value, 51);
+  assert.equal(cap.details.engagementId, 'eng-1');
+
+  const explicit = parseErrorEnvelope(
+    409,
+    JSON.stringify({error: 'cap_reached', metric: 'accounts', message: 'custom cap message'}),
+  );
+  assert.equal(explicit.message, 'custom cap message');
+
+  const nested = parseErrorEnvelope(
+    400,
+    JSON.stringify({error: {code: 'bad_request', message: 'invalid credential kind'}}),
+  );
+  assert.equal(nested.status, 400);
+  assert.equal(nested.code, 'bad_request');
+  assert.equal(nested.message, 'invalid credential kind');
+  assert.deepEqual(nested.details, {});
+
+  const fallback = parseErrorEnvelope(401, '');
+  assert.equal(fallback.status, 401);
+  assert.equal(fallback.code, '');
+  assert.equal(fallback.message, 'Unauthorized: invalid or missing token');
+
+  const malformed = parseErrorEnvelope(503, '<html>not json</html>');
+  assert.equal(malformed.status, 503);
+  assert.equal(malformed.code, '');
+  assert.equal(malformed.message, 'Request failed with status 503');
+});
+
+test('classifyV2Error maps stable server validation cases for localization', () => {
+  for (const [input, expected] of [
+    [
+      {status: 400, code: 'bad_request', message: 'secret_kind is required when secret is provided'},
+      {kind: 'validationSecretKindRequired', field: ''},
+    ],
+    [
+      {status: 400, code: 'bad_request', message: 'secret is required'},
+      {kind: 'validationSecretRequired', field: ''},
+    ],
+    [
+      {status: 400, code: 'bad_request', message: 'metadata_json is not valid JSON'},
+      {kind: 'validationMetadataJson', field: 'metadata_json'},
+    ],
+    [
+      {status: 400, code: 'bad_request', message: 'asset_id belongs to another engagement'},
+      {kind: 'invalidReference', field: 'asset_id'},
+    ],
+    [
+      {status: 400, code: 'bad_request', message: 'asset ip "x" is invalid'},
+      {kind: 'validationIp', field: 'ip'},
+    ],
+    [
+      {status: 400, code: 'bad_request', message: 'segment cidr "x" is invalid'},
+      {kind: 'validationCidr', field: 'cidr'},
+    ],
+    [
+      {status: 400, code: 'bad_request', message: 'campaign_rules must be a JSON array'},
+      {kind: 'validationJsonArray', field: 'campaign_rules'},
+    ],
+    [
+      {status: 400, code: 'bad_request', message: 'step_up_classes: duplicate step-up class "x"'},
+      {kind: 'validationStepUpClasses', field: 'step_up_classes'},
+    ],
+    [
+      {status: 400, code: 'bad_request', message: 'unknown capability "ROOT" (allowlist: NET_RAW, NET_ADMIN)'},
+      {kind: 'validationCapabilities', field: 'allowed_capabilities'},
+    ],
+    [
+      {status: 409, code: 'conflict', message: 'segment already exists'},
+      {kind: 'conflict', field: ''},
+    ],
+    [
+      {status: 404, code: 'not_found', message: 'loot item not found'},
+      {kind: 'notFound', field: ''},
+    ],
+    [
+      {status: 400, code: 'bad_request', message: 'confidence must be between 0 and 1'},
+      {kind: 'validationConfidence', field: 'confidence'},
+    ],
+    [
+      {status: 400, code: 'bad_request', message: 'valid_until must be RFC3339'},
+      {kind: 'validationTimestamp', field: 'valid_until'},
+    ],
+    [{status: 400, code: 'bad_request', message: 'something unexpected'}, {kind: '', field: ''}],
+  ]) {
+    assert.deepEqual(classifyV2Error(input), expected, input.message);
+  }
+});
+
+test('approvalHashRows avoids duplicate approval/invocation hashes on cards', () => {
+  assert.deepEqual(
+    approvalHashRows({approval_hash: 'same', invocation_hash: 'same'}),
+    [{kind: 'approval', value: 'same'}],
+  );
+  assert.deepEqual(
+    approvalHashRows({approval_hash: 'a', invocation_hash: 'b'}),
+    [
+      {kind: 'approval', value: 'a'},
+      {kind: 'invocation', value: 'b'},
+    ],
+  );
+  assert.deepEqual(approvalHashRows({invocation_hash: 'legacy'}), [
+    {kind: 'invocation', value: 'legacy'},
+  ]);
+  assert.deepEqual(approvalHashRows({approval_hash: 'only'}), [
+    {kind: 'approval', value: 'only'},
+  ]);
+  assert.deepEqual(approvalHashRows({}), []);
 });
 
 test('types cover V2 topology, vault/loot, campaign policy, findings and approval fields', () => {
@@ -298,7 +446,12 @@ test('PolicyClient edits campaign policy fields and embeds approvals tab', () =>
   assert.ok(policy.includes('validationArray'));
   assert.ok(policy.includes('validationObject'));
   assert.ok(policy.includes('validationStepUpClasses'));
-  assert.ok(policy.includes('<ApprovalsClient embedded engagementId={selectedEngagementId} />'));
+  assert.ok(
+    /<ApprovalsClient\s+key=\{selectedEngagementId\}\s+embedded\s+engagementId=\{selectedEngagementId\}/.test(
+      policy,
+    ),
+  );
+  assert.ok(policy.includes("classifyV2Error"));
   assert.ok(policy.includes("queryParam('tab')"));
   assert.ok(policy.includes("updateQuery({tab: tab === 'approvals' ? 'approvals' : null})"));
   assert.ok(!policy.includes('dangerouslySetInnerHTML'));
@@ -320,13 +473,17 @@ test('ApprovalsClient/ApprovalList render Task 14 approval fields and approve/de
   for (const field of [
     'approval_kind',
     'approval_id',
-    'approval_hash',
     'required_classes',
     'consumed_at',
     'consumed_ref',
   ]) {
     assert.ok(approvalList.includes(field), `ApprovalList references ${field}`);
   }
+  assert.ok(approvalList.includes('approvalHashRows(approval)'), 'ApprovalList deduplicates hashes');
+  assert.ok(approvals.includes('scopeMatches'), 'ApprovalsClient scopes loaded approvals');
+  assert.ok(approvals.includes('setDataScope'), 'ApprovalsClient resets engagement scope');
+  assert.ok(findings.includes('selectedRunIsValid'), 'FindingsClient gates run_id by engagement runs');
+  assert.ok(findings.includes('evidenceUnavailable'), 'FindingsClient handles failed evidence counts');
   assert.ok(approvals.includes('approveApproval('));
   assert.ok(approvals.includes('denyApproval('));
   assert.ok(approvals.includes('void load(false)'));

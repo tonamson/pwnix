@@ -375,8 +375,47 @@ const APPROVAL_CONSUMED = {
   proposed_action_json: '{"op":"cleanup"}',
 };
 
+const ENGAGEMENT_2 = {
+  ...ENGAGEMENTS[0],
+  id: 'eng-2',
+  name: 'Second Engagement',
+  contract_ref: 'LAB-002',
+};
+const ENGAGEMENTS_TWO = [...ENGAGEMENTS, ENGAGEMENT_2];
+
+const RUN_2 = {
+  ...RUN,
+  id: 'run-2',
+  engagement_id: 'eng-2',
+  goal: 'Second engagement run',
+};
+
+const FINDING_ENG2 = {
+  ...FINDING_HIGH,
+  id: 'find-3',
+  engagement_id: 'eng-2',
+  run_id: 'run-2',
+  title: 'Second engagement finding',
+  summary: 'Only visible for engagement two.',
+};
+
+const APPROVAL_ENG2 = {
+  ...APPROVAL_A,
+  id: 'appr-eng2',
+  approval_id: 'appr-eng2',
+  engagement_id: 'eng-2',
+  description: 'Second engagement approval',
+  invocation_hash: 'hash-approval-eng2-abcdefghijklmnopqrstuvwxyz',
+  approval_hash: 'hash-approval-eng2-abcdefghijklmnopqrstuvwxyz',
+  session_id: 'sess-2',
+  session_action_id: 'act-2',
+};
+
 type MockOptions = {
   engagements?: unknown[];
+  approvals?: unknown[];
+  runs?: unknown[];
+  findingsByRun?: Record<string, unknown[]>;
 };
 
 type MockState = {
@@ -411,12 +450,22 @@ async function fulfillJson(route: Route, status: number, body: unknown) {
   });
 }
 
+function deferred() {
+  let resolve!: () => void;
+  const promise = new Promise<void>((res) => {
+    resolve = res;
+  });
+  return {promise, resolve};
+}
+
 async function mockApi(page: Page, options: MockOptions = {}): Promise<MockState> {
   const engagements = options.engagements ?? ENGAGEMENTS;
   const state: MockState = {
     credentials: [clone(CREDENTIAL)],
     loot: [clone(LOOT)],
-    approvals: [clone(APPROVAL_A), clone(APPROVAL_B), clone(APPROVAL_CONSUMED)],
+    approvals: options.approvals
+      ? clone(options.approvals)
+      : [clone(APPROVAL_A), clone(APPROVAL_B), clone(APPROVAL_CONSUMED)],
     policy: clone(POLICY),
     topology: clone(TOPOLOGY),
     requests: [],
@@ -617,14 +666,18 @@ async function mockApi(page: Page, options: MockOptions = {}): Promise<MockState
       await fulfillJson(route, 200, item);
       return;
     }
-    if (method === 'GET' && path === '/api/v1/engagements/eng-1/policy/campaign') {
-      await fulfillJson(route, 200, state.policy);
+    const policyMatch = path.match(/^\/api\/v1\/engagements\/([^/]+)\/policy\/campaign$/);
+    if (method === 'GET' && policyMatch) {
+      const engagementId = decodeURIComponent(policyMatch[1]);
+      await fulfillJson(route, 200, {...state.policy, engagement_id: engagementId});
       return;
     }
-    if (method === 'PUT' && path === '/api/v1/engagements/eng-1/policy/campaign') {
+    if (method === 'PUT' && policyMatch) {
+      const engagementId = decodeURIComponent(policyMatch[1]);
       const payload = body ?? {};
       state.policy = {
         ...state.policy,
+        engagement_id: engagementId,
         campaign_rules: payload.campaign_rules,
         caps: payload.caps,
         step_up_classes: payload.step_up_classes,
@@ -635,11 +688,23 @@ async function mockApi(page: Page, options: MockOptions = {}): Promise<MockState
       return;
     }
     if (method === 'GET' && path === '/api/v1/runs') {
-      await fulfillJson(route, 200, {data: [RUN]});
+      const engagementId = url.searchParams.get('engagement_id');
+      const runs = options.runs ?? [RUN];
+      const filtered = engagementId
+        ? runs.filter(
+            (run) => (run as Record<string, unknown>).engagement_id === engagementId,
+          )
+        : runs;
+      await fulfillJson(route, 200, {data: filtered});
       return;
     }
-    if (method === 'GET' && path === '/api/v1/runs/run-1/findings') {
-      await fulfillJson(route, 200, {data: [FINDING_HIGH, FINDING_LOW]});
+    const runFindingsMatch = path.match(/^\/api\/v1\/runs\/([^/]+)\/findings$/);
+    if (method === 'GET' && runFindingsMatch) {
+      const runId = decodeURIComponent(runFindingsMatch[1]);
+      const findingsByRun = options.findingsByRun ?? {
+        'run-1': [FINDING_HIGH, FINDING_LOW],
+      };
+      await fulfillJson(route, 200, {data: findingsByRun[runId] ?? []});
       return;
     }
     const evidenceMatch = path.match(/^\/api\/v1\/findings\/([^/]+)\/evidence$/);
@@ -1133,6 +1198,273 @@ test.describe('V2 U1 pages browser check', () => {
       await expect(page.getByRole('heading', {name: heading})).toBeVisible();
       await expect(page.getByText('No engagements yet')).toBeVisible();
     }
+
+    expect(errors).toEqual([]);
+  });
+
+  test('Policy approvals reset on engagement switch and never submit stale approvals', async ({page}) => {
+    const errors = trackErrors(page, [
+      /Failed to load resource: the server responded with a status of 500/,
+    ]);
+    const state = await mockApi(page, {
+      engagements: ENGAGEMENTS_TWO,
+      approvals: [clone(APPROVAL_A), clone(APPROVAL_ENG2)],
+    });
+    const gate = deferred();
+    let gateResolved = false;
+    let failEngagement = '';
+
+    await page.route(/\/api\/v1\/approvals(?:\?.*)?$/, async (route) => {
+      const request = route.request();
+      const url = new URL(request.url());
+      if (request.method() === 'GET') {
+        const engagementId = url.searchParams.get('engagement_id');
+        if (engagementId && engagementId === failEngagement) {
+          await fulfillJson(route, 500, {
+            error: {code: 'internal_error', message: 'approvals unavailable'},
+          });
+          return;
+        }
+        if (engagementId === 'eng-2' && !gateResolved) {
+          await gate.promise;
+        }
+      }
+      await route.fallback();
+    });
+
+    await gotoPath(page, '/en/policy?engagement_id=eng-1&tab=approvals');
+    await expect(page.getByRole('heading', {name: 'Policy v2 & approvals'})).toBeVisible();
+    await expect(page.getByText('Run session action on lab host')).toBeVisible();
+    await page.getByRole('button', {name: /Run session action on lab host/}).click();
+    await expect(page.getByTestId('approval-detail-id')).toHaveText('appr-1');
+
+    // Open confirm dialog, then switch engagements while eng-2 fetch is pending.
+    await page.getByTestId('approval-approve').click();
+    await expect(page.getByRole('dialog')).toBeVisible();
+    await page.getByTestId('policy-engagement-select').evaluate((element) => {
+      const select = element as HTMLSelectElement;
+      const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')?.set;
+      setter?.call(select, 'eng-2');
+      select.dispatchEvent(new Event('change', {bubbles: true}));
+    });
+
+    await expect(page.getByTestId('approval-detail-id')).toHaveCount(0);
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await expect(page.getByText('Run session action on lab host')).toHaveCount(0);
+    await expect(page.getByTestId('approval-approve')).toHaveCount(0);
+    expect(state.decisions).toEqual([]);
+
+    gateResolved = true;
+    gate.resolve();
+    await expect(page.getByText('Second engagement approval')).toBeVisible();
+    await expect(page.getByText('Run session action on lab host')).toHaveCount(0);
+
+    // Selecting the new approval then switching to an engagement whose fetch
+    // fails must show the error state instead of the stale approval list.
+    await page.getByRole('button', {name: /Second engagement approval/}).click();
+    await expect(page.getByTestId('approval-detail-id')).toHaveText('appr-eng2');
+    failEngagement = 'eng-1';
+    await page.getByTestId('policy-engagement-select').selectOption('eng-1');
+    await expect(page.getByText('Could not load approvals')).toBeVisible();
+    await expect(page.getByText('Second engagement approval')).toHaveCount(0);
+    await expect(page.getByTestId('approval-detail-id')).toHaveCount(0);
+    await expect(page.getByTestId('approval-approve')).toHaveCount(0);
+    expect(state.decisions).toEqual([]);
+
+    expect(errors).toEqual([]);
+  });
+
+  test('Standalone approvals reset selection and scope on engagement query change', async ({page}) => {
+    const errors = trackErrors(page, [
+      /Failed to load resource: the server responded with a status of 500/,
+    ]);
+    await mockApi(page, {
+      engagements: ENGAGEMENTS_TWO,
+      approvals: [clone(APPROVAL_A), clone(APPROVAL_ENG2)],
+    });
+    await page.route(/\/api\/v1\/approvals(?:\?.*)?$/, async (route) => {
+      const request = route.request();
+      const url = new URL(request.url());
+      if (request.method() === 'GET' && url.searchParams.get('engagement_id') === 'eng-2') {
+        await fulfillJson(route, 500, {
+          error: {code: 'internal_error', message: 'approvals unavailable'},
+        });
+        return;
+      }
+      await route.fallback();
+    });
+
+    await gotoPath(page, '/en/approvals?engagement_id=eng-1&id=appr-1');
+    await expect(page.getByTestId('approval-detail-id')).toHaveText('appr-1');
+    await expect(
+      page.getByRole('button', {name: /Run session action on lab host/}),
+    ).toBeVisible();
+
+    await page.evaluate(() => {
+      window.history.pushState(null, '', '/en/approvals?engagement_id=eng-2');
+      window.dispatchEvent(new PopStateEvent('popstate'));
+    });
+
+    await expect(page.getByText('Could not load approvals')).toBeVisible();
+    await expect(page.getByText('Run session action on lab host')).toHaveCount(0);
+    await expect(page.getByTestId('approval-detail-id')).toHaveCount(0);
+    await expect(page.getByTestId('approval-approve')).toHaveCount(0);
+    await expect(page).not.toHaveURL(/id=appr-1/);
+
+    expect(errors).toEqual([]);
+  });
+
+  test('Findings ignores run_id outside the selected engagement and clears the URL', async ({page}) => {
+    const errors = trackErrors(page);
+    const state = await mockApi(page, {
+      engagements: ENGAGEMENTS_TWO,
+      runs: [RUN, RUN_2],
+      findingsByRun: {
+        'run-1': [FINDING_HIGH, FINDING_LOW],
+        'run-2': [FINDING_ENG2],
+      },
+    });
+
+    await gotoPath(page, '/en/findings?engagement_id=eng-2&run_id=run-1');
+    await expect(page.getByRole('heading', {name: 'Findings'})).toBeVisible();
+    await expect(page.getByTestId('finding-card')).toHaveCount(1);
+    await expect(page.getByTestId('findings-list')).toContainText('Second engagement finding');
+    await expect(page.getByTestId('findings-list')).not.toContainText(
+      'Kerberoastable service account',
+    );
+    await expect(page).toHaveURL(/engagement_id=eng-2/);
+    await expect(page).not.toHaveURL(/run_id=run-1/);
+    await expect(page.getByTestId('findings-run-select')).toHaveValue('');
+    await expect(
+      page.getByTestId('findings-run-select').locator('option[value="run-1"]'),
+    ).toHaveCount(0);
+
+    const crossEngagementRequests = state.requests.filter(
+      (item) => item.method === 'GET' && item.path.startsWith('/api/v1/runs/run-1/findings'),
+    );
+    expect(crossEngagementRequests).toEqual([]);
+    expect(errors).toEqual([]);
+  });
+
+  test('Findings shows unavailable evidence counts and resets loading on engagement switch', async ({page}) => {
+    const errors = trackErrors(page, [
+      /Failed to load resource: the server responded with a status of 500/,
+    ]);
+    await mockApi(page, {
+      engagements: ENGAGEMENTS_TWO,
+      runs: [RUN, RUN_2],
+      findingsByRun: {
+        'run-1': [FINDING_HIGH, FINDING_LOW],
+        'run-2': [FINDING_ENG2],
+      },
+    });
+    await page.route(/\/api\/v1\/findings\/find-2\/evidence$/, async (route) => {
+      await fulfillJson(route, 500, {
+        error: {code: 'internal_error', message: 'evidence unavailable'},
+      });
+    });
+    const gate = deferred();
+    await page.route(/\/api\/v1\/runs(?:\?.*)?$/, async (route) => {
+      const url = new URL(route.request().url());
+      if (
+        route.request().method() === 'GET' &&
+        url.pathname === '/api/v1/runs' &&
+        url.searchParams.get('engagement_id') === 'eng-2'
+      ) {
+        await gate.promise;
+      }
+      await route.fallback();
+    });
+
+    await gotoPath(page, '/en/findings?engagement_id=eng-1');
+    await expect(page.getByTestId('finding-card')).toHaveCount(2);
+    await expect(
+      page.locator('[data-finding-id="find-1"]').getByTestId('finding-evidence-count'),
+    ).toContainText('1 evidence items');
+    await expect(
+      page.locator('[data-finding-id="find-2"]').getByTestId('finding-evidence-count'),
+    ).toHaveText('Evidence unavailable');
+
+    await page.getByTestId('findings-engagement-select').selectOption('eng-2');
+    await expect(page.getByTestId('finding-card')).toHaveCount(0);
+    await expect(page.getByTestId('findings-list')).toHaveCount(0);
+    await expect(page.getByText('No findings found.')).toHaveCount(0);
+    await expect(
+      page.getByTestId('findings-page').locator('div[aria-busy="true"]'),
+    ).toBeVisible();
+
+    gate.resolve();
+    await expect(page.getByTestId('finding-card')).toHaveCount(1);
+    await expect(page.getByTestId('findings-list')).toContainText('Second engagement finding');
+    await expect(page.locator('[data-finding-id="find-1"]')).toHaveCount(0);
+
+    expect(errors).toEqual([]);
+  });
+
+  test('Vietnamese server validation errors render localized messages', async ({page}) => {
+    const errors = trackErrors(page, [
+      /Failed to load resource: the server responded with a status of 400/,
+    ]);
+    await mockApi(page);
+    await page.route(/\/api\/v1\/engagements\/eng-1\/credentials$/, async (route) => {
+      if (route.request().method() === 'POST') {
+        await fulfillJson(route, 400, {
+          error: {code: 'bad_request', message: 'secret_kind is required when secret is provided'},
+        });
+        return;
+      }
+      await route.fallback();
+    });
+    await page.route(/\/api\/v1\/engagements\/eng-1\/assets$/, async (route) => {
+      if (route.request().method() === 'POST') {
+        await fulfillJson(route, 400, {
+          error: {code: 'bad_request', message: 'segment_id references an unknown segment'},
+        });
+        return;
+      }
+      await route.fallback();
+    });
+    await page.route(/\/api\/v1\/engagements\/eng-1\/policy\/campaign$/, async (route) => {
+      if (route.request().method() === 'PUT') {
+        await fulfillJson(route, 400, {
+          error: {code: 'bad_request', message: 'step_up_classes: duplicate step-up class "x"'},
+        });
+        return;
+      }
+      await route.fallback();
+    });
+
+    await gotoPath(page, '/vi/vault?engagement_id=eng-1');
+    await expect(page.getByTestId('credential-form')).toBeVisible();
+    await page.getByTestId('credential-secret-input').fill('TempSecret!123');
+    await page.getByTestId('credential-form').locator('button[type="submit"]').click();
+    await expect(page.getByTestId('credential-form')).toContainText(
+      'Cần loại bí mật khi có cung cấp bí mật.',
+    );
+    await expect(page.getByTestId('credential-form')).not.toContainText(
+      'secret_kind is required when secret is provided',
+    );
+
+    await gotoPath(page, '/vi/topology?engagement_id=eng-1');
+    await expect(page.getByTestId('asset-form')).toBeVisible();
+    await page.locator('#asset-name').fill('web02');
+    await page.getByTestId('asset-form').locator('button[type="submit"]').click();
+    await expect(page.getByTestId('asset-form')).toContainText(
+      'Tham chiếu đã chọn không hợp lệ hoặc thuộc chiến dịch khác.',
+    );
+    await expect(page.getByTestId('asset-form')).not.toContainText(
+      'segment_id references an unknown segment',
+    );
+
+    await gotoPath(page, '/vi/policy?engagement_id=eng-1');
+    await expect(page.getByTestId('policy-form')).toBeVisible();
+    await page.getByTestId('policy-save').click();
+    await expect(page.getByTestId('policy-error')).toContainText(
+      'Không thể lưu chính sách chiến dịch: Lớp tăng cấp phải là mảng JSON gồm các chuỗi duy nhất.',
+    );
+    await expect(page.getByTestId('policy-error')).not.toContainText(
+      'duplicate step-up class',
+    );
 
     expect(errors).toEqual([]);
   });

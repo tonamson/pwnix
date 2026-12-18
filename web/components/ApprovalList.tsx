@@ -5,6 +5,7 @@ import {useLocale, useTranslations} from 'next-intl';
 import {Link} from '@/i18n/navigation';
 import {Badge, Button, Input} from '@/components/ui';
 import {approveApproval, denyApproval} from '@/lib/api';
+import {approvalHashRows} from '@/lib/approvals.mjs';
 import {
   formatDateTimeLocal,
   humanizeEnum,
@@ -413,12 +414,12 @@ export default function ApprovalList({
                       {t('requiredClasses')}: {(approval.required_classes ?? []).join(', ')}
                     </span>
                   ) : null}
-                  {approval.approval_hash || approval.invocation_hash ? (
-                    <span className="block break-all font-mono">
-                      {t('approvalHash')}:{' '}
-                      {truncate(approval.approval_hash || approval.invocation_hash, 24)}
+                  {approvalHashRows(approval).map((row) => (
+                    <span key={row.kind} className="block break-all font-mono">
+                      {row.kind === 'approval' ? t('approvalHash') : t('invocationHash')}:{' '}
+                      {truncate(row.value, 24)}
                     </span>
-                  ) : null}
+                  ))}
                   <span className="block">
                     {t('requestedAt')}: {formatDateTimeLocal(approval.requested_at, locale)}
                   </span>
@@ -493,17 +494,20 @@ export default function ApprovalList({
                   <dt className="inline">{t('approvalKind')}: </dt>
                   <dd className="inline text-text">{approvalKindText(approval.approval_kind)}</dd>
                 </div>
-                {approval.approval_hash || approval.invocation_hash ? (
-                  <div className="min-w-0 break-all">
-                    <dt className="inline">{t('approvalHash')}: </dt>
-                    <dd
-                      className="inline font-mono text-text"
-                      title={approval.approval_hash || approval.invocation_hash}
-                    >
-                      {truncate(approval.approval_hash || approval.invocation_hash, 24)}
+                {approvalHashRows(approval).map((row) => (
+                  <div
+                    key={row.kind}
+                    data-testid={`approval-card-hash-${row.kind}`}
+                    className="min-w-0 break-all"
+                  >
+                    <dt className="inline">
+                      {row.kind === 'approval' ? t('approvalHash') : t('invocationHash')}:{' '}
+                    </dt>
+                    <dd className="inline font-mono text-text" title={row.value}>
+                      {truncate(row.value, 24)}
                     </dd>
                   </div>
-                ) : null}
+                ))}
                 {(approval.required_classes ?? []).length > 0 ? (
                   <div className="min-w-0 break-all">
                     <dt className="inline">{t('requiredClasses')}: </dt>
@@ -539,17 +543,6 @@ export default function ApprovalList({
                   <div className="min-w-0 break-all">
                     <dt className="inline">{t('toolInvocation')}: </dt>
                     <dd className="inline font-mono text-text">{approval.tool_invocation_id}</dd>
-                  </div>
-                ) : null}
-                {approval.invocation_hash ? (
-                  <div className="min-w-0 break-all">
-                    <dt className="inline">{t('invocationHash')}: </dt>
-                    <dd
-                      className="inline font-mono text-text"
-                      title={approval.invocation_hash}
-                    >
-                      {truncate(approval.invocation_hash, 24)}
-                    </dd>
                   </div>
                 ) : null}
               </dl>

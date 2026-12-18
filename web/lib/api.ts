@@ -1,5 +1,7 @@
 import {getToken, setToken} from '@/lib/token';
 import {apiPaths} from '@/lib/apiPaths.mjs';
+import {ApiError, parseErrorEnvelope} from '@/lib/apiErrors.mjs';
+import type {ApiErrorDetails} from '@/lib/apiErrors.mjs';
 import type {
   CuratorRunsQuery,
   KBSearchQuery,
@@ -119,33 +121,10 @@ export type {
 export type UsageStatsParams = UsageStatsQuery;
 export type KBSearchParams = KBSearchQuery;
 
+export {ApiError, parseErrorEnvelope};
+export type {ApiErrorDetails};
+
 export const API_BASE = process.env.NEXT_PUBLIC_API_BASE ?? '';
-
-export type ApiErrorDetails = {
-  approvalId?: string;
-  approvalHash?: string;
-  approvalKind?: string;
-  requiredClasses?: string[];
-  reason?: string;
-  metric?: string;
-  limit?: number;
-  value?: number;
-  engagementId?: string;
-};
-
-export class ApiError extends Error {
-  status: number;
-  code: string;
-  details: ApiErrorDetails;
-
-  constructor(status: number, code: string, message: string, details: ApiErrorDetails = {}) {
-    super(message);
-    this.name = 'ApiError';
-    this.status = status;
-    this.code = code;
-    this.details = details;
-  }
-}
 
 export type ApiRequestOptions = {
   signal?: AbortSignal;
@@ -154,90 +133,6 @@ export type ApiRequestOptions = {
 export type ApprovalListOptions = ApiRequestOptions & {
   engagementId?: string;
 };
-
-function errorFallbackMessage(status: number): string {
-  return status === 401
-    ? 'Unauthorized: invalid or missing token'
-    : `Request failed with status ${status}`;
-}
-
-function stringField(record: Record<string, unknown>, key: string): string {
-  const value = record[key];
-  return typeof value === 'string' ? value : '';
-}
-
-function numberField(record: Record<string, unknown>, key: string): number | undefined {
-  const value = record[key];
-  return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
-}
-
-function parseErrorEnvelope(status: number, text: string): ApiError {
-  let code = '';
-  let message = errorFallbackMessage(status);
-  let details: ApiErrorDetails = {};
-  if (text.trim() !== '') {
-    try {
-      const body = JSON.parse(text) as unknown;
-      if (body !== null && typeof body === 'object') {
-        const record = body as Record<string, unknown>;
-        const error = record.error;
-        if (error !== null && typeof error === 'object') {
-          const nested = error as Record<string, unknown>;
-          if (typeof nested.message === 'string' && nested.message.trim() !== '') {
-            message = nested.message;
-          }
-          if (typeof nested.code === 'string') {
-            code = nested.code;
-          }
-        } else if (typeof error === 'string') {
-          // V2 flat envelopes: 409 cap_reached / step_up_required include
-          // structured detail fields alongside the error code.
-          code = error;
-          const reason = stringField(record, 'reason');
-          const approvalId = stringField(record, 'approval_id');
-          const approvalHash = stringField(record, 'approval_hash');
-          const approvalKind = stringField(record, 'approval_kind');
-          const requiredClasses = Array.isArray(record.required_classes)
-            ? record.required_classes.filter(
-                (item): item is string => typeof item === 'string' && item.trim() !== '',
-              )
-            : [];
-          const metric = stringField(record, 'metric');
-          const limit = numberField(record, 'limit');
-          const value = numberField(record, 'value');
-          const engagementId = stringField(record, 'engagement_id');
-          details = {
-            approvalId: approvalId || undefined,
-            approvalHash: approvalHash || undefined,
-            approvalKind: approvalKind || undefined,
-            requiredClasses: requiredClasses.length > 0 ? requiredClasses : undefined,
-            reason: reason || undefined,
-            metric: metric || undefined,
-            limit,
-            value,
-            engagementId: engagementId || undefined,
-          };
-          const explicitMessage = stringField(record, 'message');
-          if (explicitMessage) {
-            message = explicitMessage;
-          } else if (code === 'cap_reached' && metric) {
-            message =
-              typeof limit === 'number'
-                ? `cap reached for ${metric} (limit ${limit})`
-                : `cap reached for ${metric}`;
-          } else if (reason) {
-            message = reason;
-          } else {
-            message = code.replace(/_/g, ' ');
-          }
-        }
-      }
-    } catch {
-      // Keep the status-based fallback when the error body is not JSON.
-    }
-  }
-  return new ApiError(status, code, message, details);
-}
 
 async function throwResponseError(response: Response): Promise<never> {
   let text = '';
