@@ -10,6 +10,7 @@ import (
 
 	"rtresearch/internal/agents"
 	"rtresearch/internal/artifacts"
+	"rtresearch/internal/cloudbroker"
 	"rtresearch/internal/datatools"
 	"rtresearch/internal/intel"
 	"rtresearch/internal/kb"
@@ -18,6 +19,7 @@ import (
 	"rtresearch/internal/sandbox"
 	"rtresearch/internal/secrets"
 	"rtresearch/internal/store"
+	"rtresearch/internal/toolexec"
 )
 
 func TestBuildCuratorPipelineWiresDependencies(t *testing.T) {
@@ -139,3 +141,46 @@ func TestRTNetAdminURLForManager(t *testing.T) {
 	m.RTNetAdminURL = "http://rtnet.example:19000/"
 	require.Equal(t, "http://rtnet.example:19000", rtnetAdminURLForManager(m))
 }
+
+func TestRtwM7CloudExecutorWiring(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	st, err := store.Open(ctx, filepath.Join(dir, "rt.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = st.Close() })
+	sealer, err := secrets.New(bytes.Repeat([]byte{0x52}, 32))
+	require.NoError(t, err)
+	artStore := &artifacts.Store{Records: st, Dir: filepath.Join(dir, "artifacts")}
+	manager := sandbox.NewManager(nil, dir)
+	guardClient := rtguard.NewAdminClient("http://dind:18080", "guard-token", nil)
+	netClient := rtnet.NewAdminClient("http://dind:18081", "net-token", nil)
+	proxySecrets := &proxySecretStore{}
+	ex := buildToolExecutor(st, artStore, manager, guardClient, netClient, proxySecrets.get, "net-token")
+	require.Nil(t, ex.CloudBroker, "cloud broker must be unconfigured until wired")
+	require.Nil(t, ex.CloudRunner)
+	require.Nil(t, ex.CloudSettings)
+
+	broker := buildCloudBroker(st, sealer, true)
+	require.NotNil(t, broker)
+	require.Same(t, st, broker.Store)
+	require.Same(t, sealer, broker.Sealer)
+	require.True(t, broker.AllowInsecureLabEndpoints)
+
+	configureCloudExecutor(ex, broker, manager, st)
+	require.Same(t, broker, ex.CloudBroker)
+	var runner toolexec.CloudRunner = manager
+	require.Equal(t, runner, ex.CloudRunner)
+	require.Same(t, st, ex.CloudSettings)
+	require.Same(t, manager, ex.Sandbox, "manager is reused, not replaced")
+	require.Same(t, guardClient, ex.Guard)
+	require.Same(t, netClient, ex.NetGuard)
+
+	// Default (unconfigured) executor denies cloud tools with structured codes
+	// and no container creation; the broker/runner wiring is required.
+	bare := &toolexec.Executor{Store: st, Artifacts: artStore, Sandbox: manager, Guard: guardClient, Now: ex.Now}
+	_, err = bare.Execute(ctx, toolexec.ExecuteRequest{ToolName: "prowler_scan", Args: []byte(`{"cloud_account_id":"acct","credential_ref":"cred"}`)})
+	require.Error(t, err)
+	require.ErrorIs(t, err, toolexec.ErrDenied)
+}
+
+var _ = cloudbroker.SecretMasked

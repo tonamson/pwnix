@@ -188,16 +188,27 @@ type Executor struct {
 	// material. Production M6 wires nil so credential tools fail closed until
 	// V2 U1 vault integration.
 	CredentialResolver CredentialResolver
+	// CloudBroker resolves non-secret cloud scope previews and (only after
+	// approval consumption) decrypts/records single-use leases.
+	CloudBroker CloudBroker
+	// CloudRunner runs hardened cloud containers with post-start injection.
+	// When nil, the sandbox runner is asserted to CloudRunner.
+	CloudRunner CloudRunner
+	// CloudSettings reads global cloud settings (fail-closed when unavailable).
+	// When nil, the executor store is used.
+	CloudSettings CloudSettingsReader
 	// DataStager stages bounded curated dataset bytes for /work/data/<id>.
 	DataStager DataStager
 	// RTNetAdminToken is passed to the lazily provisioned rtnet container on
 	// the first gateway invocation (wired from cmd/rtw). It is never logged.
 	RTNetAdminToken string
 
-	mu            sync.Mutex
-	known         map[string]rtguard.EngagementGuard
-	knownResearch map[string]rtguard.EngagementGuard
-	version       int64
+	mu              sync.Mutex
+	known           map[string]rtguard.EngagementGuard
+	knownResearch   map[string]rtguard.EngagementGuard
+	knownCloud      map[string]rtguard.EngagementGuard
+	knownCloudOSINT map[string]rtguard.EngagementGuard
+	version         int64
 
 	l3Mu       sync.Mutex
 	l3Version  int64
@@ -284,6 +295,9 @@ func (e *Executor) Execute(ctx context.Context, req ExecuteRequest) (ExecuteResu
 	manifest, ok := lookupManifest(req.ToolName)
 	if !ok {
 		return ExecuteResult{}, fmt.Errorf("%w: unknown tool %q", ErrDenied, req.ToolName)
+	}
+	if isCloudToolManifest(manifest) {
+		return e.executeCloud(ctx, req, manifest, now)
 	}
 	gatewayMode := strings.EqualFold(strings.TrimSpace(manifest.NetworkMode), "gateway")
 	if gatewayMode {
@@ -1140,7 +1154,18 @@ func (e *Executor) pushSnapshot(ctx context.Context, engagementID string, guard 
 	for id, knownGuard := range e.knownResearch {
 		research[id] = knownGuard
 	}
-	snapshot := rtguard.PolicySnapshot{Version: nextVersion, Engagements: engagements, Research: research}
+	cloud := make(map[string]rtguard.EngagementGuard, len(e.knownCloud))
+	for id, knownGuard := range e.knownCloud {
+		cloud[id] = knownGuard
+	}
+	cloudOSINT := make(map[string]rtguard.EngagementGuard, len(e.knownCloudOSINT))
+	for id, knownGuard := range e.knownCloudOSINT {
+		cloudOSINT[id] = knownGuard
+	}
+	snapshot := rtguard.PolicySnapshot{
+		Version: nextVersion, Engagements: engagements, Research: research,
+		Cloud: cloud, CloudOSINT: cloudOSINT,
+	}
 	returnedVersion, err := e.Guard.PushPolicy(ctx, snapshot)
 	if err != nil {
 		return fmt.Errorf("toolexec: push guard policy snapshot: %w", err)
@@ -1169,7 +1194,18 @@ func (e *Executor) pushResearchSnapshot(ctx context.Context, engagementID string
 		research[id] = knownGuard
 	}
 	research[engagementID] = guard
-	snapshot := rtguard.PolicySnapshot{Version: nextVersion, Engagements: engagements, Research: research}
+	cloud := make(map[string]rtguard.EngagementGuard, len(e.knownCloud))
+	for id, knownGuard := range e.knownCloud {
+		cloud[id] = knownGuard
+	}
+	cloudOSINT := make(map[string]rtguard.EngagementGuard, len(e.knownCloudOSINT))
+	for id, knownGuard := range e.knownCloudOSINT {
+		cloudOSINT[id] = knownGuard
+	}
+	snapshot := rtguard.PolicySnapshot{
+		Version: nextVersion, Engagements: engagements, Research: research,
+		Cloud: cloud, CloudOSINT: cloudOSINT,
+	}
 	returnedVersion, err := e.Guard.PushPolicy(ctx, snapshot)
 	if err != nil {
 		return fmt.Errorf("toolexec: push research guard policy snapshot: %w", err)
@@ -1496,27 +1532,43 @@ func buildScopeCheck(toolName string, matcher *scope.Matcher, argsObj map[string
 }
 
 type proposedAction struct {
-	Tool                string                  `json:"tool"`
-	Args                json.RawMessage         `json:"args"`
-	NormalizedArgv      []string                `json:"normalized_argv,omitempty"`
-	Argv                []string                `json:"argv,omitempty"`
-	Image               string                  `json:"image"`
-	ImageID             string                  `json:"image_id"`
-	ScopeRuleCount      int                     `json:"scope_rule_count"`
-	NetworkMode         string                  `json:"network_mode,omitempty"`
-	Risk                string                  `json:"risk,omitempty"`
-	Class               string                  `json:"class,omitempty"`
-	ApprovalClass       string                  `json:"approval_class,omitempty"`
-	ActionKey           string                  `json:"action_key,omitempty"`
-	LabProfile          string                  `json:"lab_profile,omitempty"`
-	LabOnly             bool                    `json:"lab_only,omitempty"`
-	RequiresApproval    bool                    `json:"requires_approval,omitempty"`
-	L3Policy            json.RawMessage         `json:"l3_policy,omitempty"`
-	EffectiveL3Caps     *l3policy.RateCaps      `json:"effective_l3_caps,omitempty"`
-	ResolvedIPs         []string                `json:"resolved_ips,omitempty"`
-	MatchedScopeRuleIDs []string                `json:"matched_scope_rule_ids,omitempty"`
-	GatewayProtocols    []string                `json:"gateway_protocols,omitempty"`
-	SandboxLimits       *effectiveSandboxLimits `json:"sandbox_limits,omitempty"`
+	Tool                   string                  `json:"tool"`
+	Args                   json.RawMessage         `json:"args"`
+	NormalizedArgv         []string                `json:"normalized_argv,omitempty"`
+	Argv                   []string                `json:"argv,omitempty"`
+	Image                  string                  `json:"image"`
+	ImageID                string                  `json:"image_id"`
+	ScopeRuleCount         int                     `json:"scope_rule_count"`
+	NetworkMode            string                  `json:"network_mode,omitempty"`
+	Risk                   string                  `json:"risk,omitempty"`
+	Class                  string                  `json:"class,omitempty"`
+	ApprovalClass          string                  `json:"approval_class,omitempty"`
+	ActionKey              string                  `json:"action_key,omitempty"`
+	LabProfile             string                  `json:"lab_profile,omitempty"`
+	LabOnly                bool                    `json:"lab_only,omitempty"`
+	RequiresApproval       bool                    `json:"requires_approval,omitempty"`
+	L3Policy               json.RawMessage         `json:"l3_policy,omitempty"`
+	EffectiveL3Caps        *l3policy.RateCaps      `json:"effective_l3_caps,omitempty"`
+	ResolvedIPs            []string                `json:"resolved_ips,omitempty"`
+	MatchedScopeRuleIDs    []string                `json:"matched_scope_rule_ids,omitempty"`
+	GatewayProtocols       []string                `json:"gateway_protocols,omitempty"`
+	SandboxLimits          *effectiveSandboxLimits `json:"sandbox_limits,omitempty"`
+	CloudProvider          string                  `json:"cloud_provider,omitempty"`
+	CloudProviderAccountID string                  `json:"cloud_provider_account_id,omitempty"`
+	CloudAccountID         string                  `json:"cloud_account_id,omitempty"`
+	Region                 string                  `json:"region,omitempty"`
+	Regions                []string                `json:"regions,omitempty"`
+	Endpoint               string                  `json:"endpoint,omitempty"`
+	CredentialRef          string                  `json:"credential_ref,omitempty"`
+	CredentialType         string                  `json:"credential_type,omitempty"`
+	CredentialVersion      string                  `json:"credential_version,omitempty"`
+	CredentialUpdatedAt    string                  `json:"credential_updated_at,omitempty"`
+	CredentialMasked       string                  `json:"credential_masked,omitempty"`
+	CredentialSecretSet    bool                    `json:"credential_secret_set,omitempty"`
+	SecretMasked           string                  `json:"secret_masked,omitempty"`
+	SecretSet              bool                    `json:"secret_set,omitempty"`
+	CloudRatePolicy        *domain.CloudRatePolicy `json:"cloud_rate_policy,omitempty"`
+	ProxyHosts             []string                `json:"proxy_hosts,omitempty"`
 }
 
 func marshalJSONNoEscape(v any) ([]byte, error) {

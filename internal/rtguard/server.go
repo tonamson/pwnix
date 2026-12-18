@@ -20,6 +20,7 @@ import (
 	"math"
 	"net"
 	"net/http"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -44,12 +45,32 @@ const (
 	// inherit research allowlist rules, and a research principal can only use
 	// the research profile credentials and rate buckets.
 	ResearchPrincipalPrefix = "research_"
+	// CloudPrincipalPrefix separates the cloud-provider egress guard principal
+	// from engagement target and research principals.
+	CloudPrincipalPrefix = "cloud_"
+	// CloudOSINTPrincipalPrefix separates the public cloud-storage OSINT egress
+	// guard principal from provider cloud principals.
+	CloudOSINTPrincipalPrefix = "cloud_osint_"
 )
+
+var engagementGuardIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
 
 // ResearchPrincipal returns the distinct rtguard proxy username for
 // research-mode egress for an engagement.
 func ResearchPrincipal(engagementID string) string {
 	return ResearchPrincipalPrefix + engagementID
+}
+
+// CloudPrincipal returns the distinct rtguard proxy username for cloud-provider
+// tool egress for an engagement.
+func CloudPrincipal(engagementID string) string {
+	return CloudPrincipalPrefix + engagementID
+}
+
+// CloudOSINTPrincipal returns the distinct rtguard proxy username for public
+// cloud-storage OSINT egress for an engagement.
+func CloudOSINTPrincipal(engagementID string) string {
+	return CloudOSINTPrincipalPrefix + engagementID
 }
 
 // Resolver resolves a hostname to candidate IP addresses.
@@ -82,6 +103,13 @@ type PolicySnapshot struct {
 	// (research allowlist scope, separate secret, separate rate buckets).
 	// Research requests authenticate with username "research_<engagementID>".
 	Research map[string]EngagementGuard `json:"research,omitempty"`
+	// Cloud maps engagement IDs to isolated provider-cloud egress profiles.
+	// Requests authenticate with username "cloud_<engagementID>".
+	Cloud map[string]EngagementGuard `json:"cloud,omitempty"`
+	// CloudOSINT maps engagement IDs to isolated public cloud-storage OSINT
+	// egress profiles. Requests authenticate with username
+	// "cloud_osint_<engagementID>".
+	CloudOSINT map[string]EngagementGuard `json:"cloud_osint,omitempty"`
 }
 
 // EngagementGuard holds the egress policy for one engagement.
@@ -157,8 +185,9 @@ func (snapshot PolicySnapshot) Validate() error {
 	return ValidateSnapshot(snapshot)
 }
 
-// ValidateSnapshot checks that every engagement has a non-empty proxy secret
-// and compilable scope rules, and that the version is not negative.
+// ValidateSnapshot checks that every engagement has a non-empty proxy secret,
+// valid rate settings/rules, and compilable non-empty scope rules, and that
+// the version is not negative.
 func ValidateSnapshot(snapshot PolicySnapshot) error {
 	if snapshot.Version < 0 {
 		return errors.New("snapshot version must not be negative")
@@ -173,12 +202,94 @@ func ValidateSnapshot(snapshot PolicySnapshot) error {
 			return err
 		}
 	}
+	for engagementID, guard := range snapshot.Cloud {
+		if err := validateSnapshotGuard(CloudPrincipal(engagementID), guard); err != nil {
+			return err
+		}
+	}
+	for engagementID, guard := range snapshot.CloudOSINT {
+		if err := validateSnapshotGuard(CloudOSINTPrincipal(engagementID), guard); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func validateSnapshotGuardKey(principal string, guard EngagementGuard) error {
+	id := principal
+	for _, prefix := range []string{CloudOSINTPrincipalPrefix, CloudPrincipalPrefix, ResearchPrincipalPrefix} {
+		if strings.HasPrefix(principal, prefix) {
+			id = strings.TrimPrefix(principal, prefix)
+			break
+		}
+	}
+	if id == "" || !engagementGuardIDPattern.MatchString(id) {
+		return fmt.Errorf("engagement %q has an invalid engagement id", principal)
+	}
+	if strings.TrimSpace(guard.ProxySecret) == "" {
+		return fmt.Errorf("engagement %q: proxy secret is required", principal)
+	}
+	if strings.TrimSpace(guard.ProxySecret) != guard.ProxySecret {
+		return fmt.Errorf("engagement %q: proxy secret must not contain surrounding whitespace", principal)
+	}
+	rules := effectiveScopeRules(guard)
+	if len(rules) == 0 {
+		return fmt.Errorf("engagement %q: at least one scope rule is required", principal)
+	}
+	if err := validateGuardRateSettings(guard.RateSettings); err != nil {
+		return fmt.Errorf("engagement %q: %w", principal, err)
+	}
+	if err := validateGuardRateRules(guard.RateRules); err != nil {
+		return fmt.Errorf("engagement %q: %w", principal, err)
+	}
+	return nil
+}
+
+func validateGuardRateSettings(settings ratelimit.Settings) error {
+	values := []int{
+		settings.DefaultRequestsPerMinute,
+		settings.DefaultBurst,
+		settings.DefaultMaxConcurrent,
+		settings.DefaultDNSQueriesPerMinute,
+		settings.DefaultMaxRequestsPerRunPerDomain,
+	}
+	for _, v := range values {
+		if v < 0 {
+			return errors.New("rate settings must not be negative")
+		}
+	}
+	return nil
+}
+
+func validateGuardRateRules(rules []ratelimit.Rule) error {
+	for i, rule := range rules {
+		pattern := strings.TrimSpace(rule.Pattern)
+		if pattern == "" || pattern != rule.Pattern {
+			return fmt.Errorf("rate rule %d has an invalid pattern", i)
+		}
+		for _, r := range pattern {
+			if r <= 0x20 || r == 0x7f {
+				return fmt.Errorf("rate rule %d pattern contains control/whitespace", i)
+			}
+		}
+		for _, v := range []int{
+			rule.RequestsPerMinute, rule.Burst, rule.MaxConcurrent,
+			rule.DNSQueriesPerMinute, rule.MaxRequestsPerRunPerDomain,
+		} {
+			if v < 0 {
+				return fmt.Errorf("rate rule %q has negative limits", pattern)
+			}
+		}
+	}
 	return nil
 }
 
 func validateSnapshotGuard(principal string, guard EngagementGuard) error {
 	if strings.TrimSpace(principal) == "" {
 		return errors.New("engagement id must not be empty")
+	}
+	if err := validateSnapshotGuardKey(principal, guard); err != nil {
+		return err
 	}
 	if strings.TrimSpace(guard.ProxySecret) == "" {
 		return fmt.Errorf("engagement %q: proxy secret is required", principal)
@@ -200,6 +311,8 @@ type runtimeSnapshot struct {
 	version     int64
 	engagements map[string]*compiledEngagement
 	research    map[string]*compiledEngagement
+	cloud       map[string]*compiledEngagement
+	cloudOSINT  map[string]*compiledEngagement
 }
 
 type auditLog struct {
@@ -367,19 +480,28 @@ func (s *Server) replaceSnapshot(snapshot PolicySnapshot) (int64, error) {
 		matcher   *scope.Matcher
 		ipMatcher *scope.Matcher
 	}
-	prepare := func(entries map[string]EngagementGuard, research bool) ([]prepared, error) {
+	type guardKind int
+	const (
+		kindEngagement guardKind = iota
+		kindResearch
+		kindCloud
+		kindCloudOSINT
+	)
+	prepare := func(entries map[string]EngagementGuard, kind guardKind) ([]prepared, error) {
 		out := make([]prepared, 0, len(entries))
 		for id, rawGuard := range entries {
 			guard := normalizeGuard(rawGuard)
 			principal := id
-			if research {
+			switch kind {
+			case kindResearch:
 				principal = ResearchPrincipal(id)
+			case kindCloud:
+				principal = CloudPrincipal(id)
+			case kindCloudOSINT:
+				principal = CloudOSINTPrincipal(id)
 			}
-			if strings.TrimSpace(principal) == "" {
-				return nil, errors.New("engagement id must not be empty")
-			}
-			if strings.TrimSpace(guard.ProxySecret) == "" {
-				return nil, fmt.Errorf("engagement %q: proxy secret is required", principal)
+			if err := validateSnapshotGuard(principal, guard); err != nil {
+				return nil, err
 			}
 			matcher, ipMatcher, err := compileScopeMatchers(guard.ScopeRules, principal)
 			if err != nil {
@@ -394,11 +516,19 @@ func (s *Server) replaceSnapshot(snapshot PolicySnapshot) (int64, error) {
 		}
 		return out, nil
 	}
-	preparedEngagements, err := prepare(snapshot.Engagements, false)
+	preparedEngagements, err := prepare(snapshot.Engagements, kindEngagement)
 	if err != nil {
 		return 0, err
 	}
-	preparedResearch, err := prepare(snapshot.Research, true)
+	preparedResearch, err := prepare(snapshot.Research, kindResearch)
+	if err != nil {
+		return 0, err
+	}
+	preparedCloud, err := prepare(snapshot.Cloud, kindCloud)
+	if err != nil {
+		return 0, err
+	}
+	preparedCloudOSINT, err := prepare(snapshot.CloudOSINT, kindCloudOSINT)
 	if err != nil {
 		return 0, err
 	}
@@ -417,10 +547,11 @@ func (s *Server) replaceSnapshot(snapshot PolicySnapshot) (int64, error) {
 		version:     version,
 		engagements: make(map[string]*compiledEngagement, len(preparedEngagements)),
 		research:    make(map[string]*compiledEngagement, len(preparedResearch)),
+		cloud:       make(map[string]*compiledEngagement, len(preparedCloud)),
+		cloudOSINT:  make(map[string]*compiledEngagement, len(preparedCloudOSINT)),
 	}
 	// Build a compiled guard, preserving limiter state per isolated principal
-	// across snapshots. Research principals only ever reuse research limiters
-	// and never target engagement limiter/buckets.
+	// across snapshots. Each principal map reuses only its own limiter buckets.
 	build := func(prev map[string]*compiledEngagement, p prepared) *compiledEngagement {
 		rateSettings := normalizeRateSettings(p.guard.RateSettings)
 		var limiter *ratelimit.Limiter
@@ -438,16 +569,24 @@ func (s *Server) replaceSnapshot(snapshot PolicySnapshot) (int64, error) {
 			limiter:   limiter,
 		}
 	}
-	var prevEngagements, prevResearch map[string]*compiledEngagement
+	var prevEngagements, prevResearch, prevCloud, prevCloudOSINT map[string]*compiledEngagement
 	if previous != nil {
 		prevEngagements = previous.engagements
 		prevResearch = previous.research
+		prevCloud = previous.cloud
+		prevCloudOSINT = previous.cloudOSINT
 	}
 	for _, p := range preparedEngagements {
 		next.engagements[p.id] = build(prevEngagements, p)
 	}
 	for _, p := range preparedResearch {
 		next.research[p.id] = build(prevResearch, p)
+	}
+	for _, p := range preparedCloud {
+		next.cloud[p.id] = build(prevCloud, p)
+	}
+	for _, p := range preparedCloudOSINT {
+		next.cloudOSINT[p.id] = build(prevCloudOSINT, p)
 	}
 	s.snap = next
 	return version, nil
@@ -505,6 +644,77 @@ func (s *Server) handleAdmin(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+func rejectDuplicatePolicyJSONKeys(body []byte) error {
+	dec := json.NewDecoder(bytes.NewReader(body))
+	dec.UseNumber()
+	var walk func() error
+	walk = func() error {
+		tok, err := dec.Token()
+		if err != nil {
+			return err
+		}
+		delim, ok := tok.(json.Delim)
+		if !ok {
+			return nil
+		}
+		switch delim {
+		case '{':
+			seen := map[string]bool{}
+			for dec.More() {
+				keyTok, err := dec.Token()
+				if err != nil {
+					return err
+				}
+				key, ok := keyTok.(string)
+				if !ok {
+					return errors.New("object key must be a string")
+				}
+				if seen[key] {
+					return fmt.Errorf("duplicate key %q", key)
+				}
+				seen[key] = true
+				if err := walk(); err != nil {
+					return err
+				}
+			}
+			end, err := dec.Token()
+			if err != nil {
+				return err
+			}
+			if end != json.Delim('}') {
+				return errors.New("unterminated object")
+			}
+			return nil
+		case '[':
+			for dec.More() {
+				if err := walk(); err != nil {
+					return err
+				}
+			}
+			end, err := dec.Token()
+			if err != nil {
+				return err
+			}
+			if end != json.Delim(']') {
+				return errors.New("unterminated array")
+			}
+			return nil
+		default:
+			return errors.New("unexpected JSON delimiter")
+		}
+	}
+	if err := walk(); err != nil {
+		return err
+	}
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		if err == nil {
+			return errors.New("trailing data")
+		}
+		return err
+	}
+	return nil
+}
+
 func (s *Server) handleAdminPolicy(w http.ResponseWriter, r *http.Request) {
 	body, err := io.ReadAll(io.LimitReader(r.Body, maxPolicyBodyBytes+1))
 	if err != nil {
@@ -513,6 +723,10 @@ func (s *Server) handleAdminPolicy(w http.ResponseWriter, r *http.Request) {
 	}
 	if len(body) > maxPolicyBodyBytes {
 		writeJSONError(w, http.StatusBadRequest, "invalid policy snapshot: too large")
+		return
+	}
+	if err := rejectDuplicatePolicyJSONKeys(body); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid policy snapshot: "+err.Error())
 		return
 	}
 	decoder := json.NewDecoder(bytes.NewReader(body))
@@ -838,9 +1052,14 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var engagement *compiledEngagement
-	if strings.HasPrefix(creds.user, ResearchPrincipalPrefix) {
+	switch {
+	case strings.HasPrefix(creds.user, CloudOSINTPrincipalPrefix):
+		engagement = snapshot.cloudOSINT[strings.TrimPrefix(creds.user, CloudOSINTPrincipalPrefix)]
+	case strings.HasPrefix(creds.user, CloudPrincipalPrefix):
+		engagement = snapshot.cloud[strings.TrimPrefix(creds.user, CloudPrincipalPrefix)]
+	case strings.HasPrefix(creds.user, ResearchPrincipalPrefix):
 		engagement = snapshot.research[strings.TrimPrefix(creds.user, ResearchPrincipalPrefix)]
-	} else {
+	default:
 		engagement = snapshot.engagements[creds.user]
 	}
 	if engagement == nil {

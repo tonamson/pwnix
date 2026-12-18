@@ -22,11 +22,11 @@ const (
 	workInputPath            = "/work/input"
 )
 
-// BuildArgs validates args against the manifest's strict JSON schema and
-// returns the complete argv: the fixed argv prefix plus tool-specific flags
-// (or the interpreter argv for poc_runner). Agent-provided values are always
-// separate argv elements, never shell text.
-func (m Manifest) BuildArgs(args json.RawMessage, ctx ...ArgBuildContext) ([]string, error) {
+// ValidateArgs validates raw JSON arguments against the manifest input schema
+// strictly and returns the decoded argument object. It is also used by callers
+// that must resolve non-secret context (cloud PreviewScope) before the final
+// manifest.BuildArgs call.
+func (m Manifest) ValidateArgs(args json.RawMessage) (map[string]any, error) {
 	if err := Validate(m); err != nil {
 		return nil, fmt.Errorf("invalid manifest %q: %w", m.Name, err)
 	}
@@ -44,6 +44,18 @@ func (m Manifest) BuildArgs(args json.RawMessage, ctx ...ArgBuildContext) ([]str
 	}
 	if err := schema.Validate(value); err != nil {
 		return nil, fmt.Errorf("args schema validation failed: %w", err)
+	}
+	return obj, nil
+}
+
+// BuildArgs validates args against the manifest's strict JSON schema and
+// returns the complete argv: the fixed argv prefix plus tool-specific flags
+// (or the interpreter argv for poc_runner). Agent-provided values are always
+// separate argv elements, never shell text.
+func (m Manifest) BuildArgs(args json.RawMessage, ctx ...ArgBuildContext) ([]string, error) {
+	obj, err := m.ValidateArgs(args)
+	if err != nil {
+		return nil, err
 	}
 	return BuildArgs(m, obj, ctx...)
 }

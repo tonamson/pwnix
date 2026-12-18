@@ -1171,6 +1171,111 @@ func (c *Client) ContainerPutArchive(ctx context.Context, id, path string, tarBy
 	return nil
 }
 
+const (
+	maxArchiveFiles      = 64
+	maxArchiveFileBytes  = 1 << 20
+	maxArchiveTotalBytes = 4 << 20
+)
+
+// ArchiveFile describes one regular file uploaded into a container directory
+// via PutArchiveFiles. Path must be a clean relative file name (no absolute
+// path, traversal, backslash, or NUL); Mode is a positive permission mode and
+// UID/GID must be non-negative.
+type ArchiveFile struct {
+	Path string
+	Data []byte
+	Mode int64
+	UID  int
+	GID  int
+}
+
+// PutArchiveFiles builds a deterministic tar archive containing files and
+// uploads it into dir inside containerID. Unsafe paths (absolute/traversal/
+// duplicates/symlinks are impossible through this API), invalid modes/ids,
+// too many files, and oversized files/total payloads fail closed before any
+// Docker request is made.
+func (c *Client) PutArchiveFiles(ctx context.Context, containerID, dir string, files []ArchiveFile) error {
+	if strings.TrimSpace(containerID) == "" {
+		return errors.New("dind: container id is required")
+	}
+	dir = strings.TrimSpace(dir)
+	if dir == "" || !strings.HasPrefix(dir, "/") || strings.ContainsRune(dir, '\x00') ||
+		strings.Contains(dir, "\\") || path.Clean(dir) != dir || dir == "/" || strings.Contains(dir, "..") {
+		return fmt.Errorf("dind: archive directory %q must be a clean absolute non-root path", dir)
+	}
+	if len(files) == 0 {
+		return errors.New("dind: at least one archive file is required")
+	}
+	if len(files) > maxArchiveFiles {
+		return fmt.Errorf("dind: too many archive files: %d exceeds %d", len(files), maxArchiveFiles)
+	}
+	seen := make(map[string]bool, len(files))
+	total := int64(0)
+	tarFiles := make([]TarFile, 0, len(files))
+	for _, f := range files {
+		if err := validateArchiveFileName(f.Path); err != nil {
+			return err
+		}
+		if seen[f.Path] {
+			return fmt.Errorf("dind: duplicate archive file %q", f.Path)
+		}
+		seen[f.Path] = true
+		if f.Mode <= 0 || f.Mode&^int64(0o7777) != 0 {
+			return fmt.Errorf("dind: archive file %q has invalid mode %o", f.Path, f.Mode)
+		}
+		if f.UID < 0 || f.GID < 0 {
+			return fmt.Errorf("dind: archive file %q uid/gid must be non-negative", f.Path)
+		}
+		if int64(len(f.Data)) > maxArchiveFileBytes {
+			return fmt.Errorf("dind: archive file %q exceeds %d bytes", f.Path, maxArchiveFileBytes)
+		}
+		total += int64(len(f.Data))
+		if total > maxArchiveTotalBytes {
+			return fmt.Errorf("dind: archive files exceed total %d bytes", maxArchiveTotalBytes)
+		}
+		tarFiles = append(tarFiles, TarFile{
+			Name: f.Path,
+			Data: append([]byte(nil), f.Data...),
+			Mode: f.Mode,
+			UID:  f.UID,
+			GID:  f.GID,
+		})
+	}
+	tarBytes, err := BuildTarArchive(tarFiles)
+	if err != nil {
+		return err
+	}
+	return c.ContainerPutArchive(ctx, containerID, dir, tarBytes)
+}
+
+func validateArchiveFileName(name string) error {
+	if name == "" {
+		return errors.New("dind: archive file name is required")
+	}
+	if strings.ContainsRune(name, '\x00') {
+		return fmt.Errorf("dind: archive file name %q contains NUL", name)
+	}
+	if strings.Contains(name, "\\") {
+		return fmt.Errorf("dind: archive file name %q contains backslash", name)
+	}
+	if strings.HasPrefix(name, "/") {
+		return fmt.Errorf("dind: archive file name %q must be relative", name)
+	}
+	if strings.HasSuffix(name, "/") {
+		return fmt.Errorf("dind: archive file name %q must name a regular file", name)
+	}
+	clean := path.Clean(name)
+	if clean != name || clean == "." || clean == ".." || clean == "/" {
+		return fmt.Errorf("dind: archive file name %q must be a clean relative path", name)
+	}
+	for _, seg := range strings.Split(clean, "/") {
+		if seg == "" || seg == "." || seg == ".." {
+			return fmt.Errorf("dind: archive file name %q contains an unsafe segment", name)
+		}
+	}
+	return nil
+}
+
 // CopyFromContainer fetches a tar archive stream for path inside container id.
 // The stream is bounded to MaxCopyArchiveBytes (8 MiB); larger archives fail
 // closed instead of being buffered indefinitely.

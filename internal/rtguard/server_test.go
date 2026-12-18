@@ -1495,3 +1495,311 @@ func TestProxyResearchProfileValidation(t *testing.T) {
 	require.Equal(t, http.StatusProxyAuthRequired, resp.StatusCode,
 		"principal lookup must use the research map, not Engagements")
 }
+
+func TestProxyCloudPrincipalsIsolationAndAllowlists(t *testing.T) {
+	var hits atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		_, _ = io.WriteString(w, "upstream-ok")
+	}))
+	defer upstream.Close()
+	_, _, portStr := splitHostPort(t, upstream.Listener.Addr().String())
+
+	resolver := &testResolver{ips: map[string][]net.IP{
+		"sts.amazonaws.com":          {net.ParseIP("93.184.216.34")},
+		"s3.amazonaws.com":           {net.ParseIP("93.184.216.34")},
+		"bucket.s3.amazonaws.com":    {net.ParseIP("93.184.216.34")},
+		"evil.test":                  {net.ParseIP("93.184.216.34")},
+		"target.test":                {net.ParseIP("93.184.216.34")},
+		"osv.dev":                    {net.ParseIP("93.184.216.34")},
+		"blob.core.windows.net":      {net.ParseIP("93.184.216.34")},
+		"acct.blob.core.windows.net": {net.ParseIP("93.184.216.34")},
+	}}
+	upstreamAddr := upstream.Listener.Addr().String()
+	baseDialer := (&net.Dialer{Timeout: 2 * time.Second}).DialContext
+	dialer := func(ctx context.Context, network, addr string) (net.Conn, error) {
+		return baseDialer(ctx, network, upstreamAddr)
+	}
+	_, proxy, admin := startServers(t, rtguard.Config{
+		AdminToken: "secret-admin", Resolver: resolver, Dialer: dialer,
+	})
+	status, _, raw := pushPolicy(t, admin.URL, "secret-admin", rtguard.PolicySnapshot{
+		Version: 1,
+		Engagements: map[string]rtguard.EngagementGuard{
+			"eng": {
+				ProxySecret:  "target-secret",
+				ScopeRules:   []rtguard.ScopeRule{{Type: "domain", Value: "target.test"}},
+				RateSettings: permissiveSettings(),
+			},
+		},
+		Research: map[string]rtguard.EngagementGuard{
+			"eng": {
+				ProxySecret:  "research-secret",
+				ScopeRules:   []rtguard.ScopeRule{{Type: "domain", Value: "osv.dev"}},
+				RateSettings: permissiveSettings(),
+			},
+		},
+		Cloud: map[string]rtguard.EngagementGuard{
+			"eng": {
+				ProxySecret:  "cloud-secret",
+				ScopeRules:   []rtguard.ScopeRule{{Type: "domain", Value: "sts.amazonaws.com"}},
+				RateSettings: permissiveSettings(),
+			},
+		},
+		CloudOSINT: map[string]rtguard.EngagementGuard{
+			"eng": {
+				ProxySecret:  "cloud-osint-secret",
+				ScopeRules:   []rtguard.ScopeRule{{Type: "domain", Value: "s3.amazonaws.com"}, {Type: "domain", Value: "blob.core.windows.net"}},
+				RateSettings: permissiveSettings(),
+			},
+		},
+	})
+	require.Equal(t, http.StatusOK, status, raw)
+
+	cloud := proxyClient(t, proxy.URL, rtguard.CloudPrincipal("eng"), "cloud-secret")
+	osint := proxyClient(t, proxy.URL, rtguard.CloudOSINTPrincipal("eng"), "cloud-osint-secret")
+	target := proxyClient(t, proxy.URL, "eng", "target-secret")
+	research := proxyClient(t, proxy.URL, rtguard.ResearchPrincipal("eng"), "research-secret")
+
+	get := func(c *http.Client, host string) int {
+		resp, err := c.Get("http://" + host + ":" + portStr + "/check")
+		require.NoError(t, err)
+		_ = closeResp(t, resp)
+		return resp.StatusCode
+	}
+
+	// Cloud principal reaches only its provider endpoint allowlist.
+	require.Equal(t, http.StatusOK, get(cloud, "sts.amazonaws.com"))
+	require.Equal(t, http.StatusForbidden, get(cloud, "s3.amazonaws.com"))
+	require.Equal(t, http.StatusForbidden, get(cloud, "target.test"))
+	require.Equal(t, http.StatusForbidden, get(cloud, "osv.dev"))
+	require.Equal(t, http.StatusForbidden, get(cloud, "evil.test"))
+
+	// CloudOSINT principal reaches only its declared allowlist hosts.
+	require.Equal(t, http.StatusOK, get(osint, "s3.amazonaws.com"))
+	require.Equal(t, http.StatusOK, get(osint, "bucket.s3.amazonaws.com"))
+	require.Equal(t, http.StatusOK, get(osint, "acct.blob.core.windows.net"))
+	require.Equal(t, http.StatusForbidden, get(osint, "evil.test"))
+	require.Equal(t, http.StatusForbidden, get(osint, "sts.amazonaws.com"))
+	require.Equal(t, http.StatusForbidden, get(osint, "target.test"))
+
+	// Target and research principals cannot use cloud rules and vice versa.
+	require.Equal(t, http.StatusForbidden, get(target, "sts.amazonaws.com"))
+	require.Equal(t, http.StatusForbidden, get(target, "s3.amazonaws.com"))
+	require.Equal(t, http.StatusForbidden, get(research, "s3.amazonaws.com"))
+	require.Equal(t, http.StatusForbidden, get(research, "sts.amazonaws.com"))
+
+	// Secrets are not interchangeable across principal maps.
+	require.Equal(t, http.StatusProxyAuthRequired, get(proxyClient(t, proxy.URL, rtguard.CloudPrincipal("eng"), "target-secret"), "sts.amazonaws.com"))
+	require.Equal(t, http.StatusProxyAuthRequired, get(proxyClient(t, proxy.URL, rtguard.CloudOSINTPrincipal("eng"), "cloud-secret"), "s3.amazonaws.com"))
+	require.Equal(t, http.StatusProxyAuthRequired, get(proxyClient(t, proxy.URL, "eng", "cloud-secret"), "target.test"))
+	require.Equal(t, http.StatusProxyAuthRequired, get(proxyClient(t, proxy.URL, rtguard.ResearchPrincipal("eng"), "cloud-osint-secret"), "osv.dev"))
+	// Unknown cloud engagement/missing profile fails closed.
+	require.Equal(t, http.StatusProxyAuthRequired, get(proxyClient(t, proxy.URL, rtguard.CloudPrincipal("other"), "cloud-secret"), "sts.amazonaws.com"))
+	require.Equal(t, http.StatusProxyAuthRequired, get(proxyClient(t, proxy.URL, rtguard.CloudOSINTPrincipal("other"), "cloud-osint-secret"), "s3.amazonaws.com"))
+
+	// Audit never leaks any secret.
+	audit := getAudit(t, admin.URL, "secret-admin", 0)
+	for _, entry := range audit.Entries {
+		for _, secret := range []string{"target-secret", "research-secret", "cloud-secret", "cloud-osint-secret"} {
+			require.NotContains(t, entry.Reason, secret)
+		}
+	}
+}
+
+func TestProxyCloudRateBucketIsolation(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, "ok")
+	}))
+	defer upstream.Close()
+	_, _, portStr := splitHostPort(t, upstream.Listener.Addr().String())
+
+	resolver := &testResolver{}
+	_, proxy, admin := startServers(t, rtguard.Config{AdminToken: "secret-admin", Resolver: resolver})
+	limited := ratelimit.Settings{
+		DefaultRequestsPerMinute:   1,
+		DefaultBurst:               1,
+		DefaultMaxConcurrent:       1,
+		DefaultDNSQueriesPerMinute: 1,
+	}
+	status, _, raw := pushPolicy(t, admin.URL, "secret-admin", rtguard.PolicySnapshot{
+		Version: 1,
+		Engagements: map[string]rtguard.EngagementGuard{
+			"eng": {
+				ProxySecret:  "target-secret",
+				ScopeRules:   []rtguard.ScopeRule{{Type: "ip", Value: "127.0.0.1", Ports: portStr}},
+				RateSettings: limited,
+			},
+		},
+		Research: map[string]rtguard.EngagementGuard{
+			"eng": {
+				ProxySecret:  "research-secret",
+				ScopeRules:   []rtguard.ScopeRule{{Type: "ip", Value: "127.0.0.1", Ports: portStr}},
+				RateSettings: limited,
+			},
+		},
+		Cloud: map[string]rtguard.EngagementGuard{
+			"eng": {
+				ProxySecret:  "cloud-secret",
+				ScopeRules:   []rtguard.ScopeRule{{Type: "ip", Value: "127.0.0.1", Ports: portStr}},
+				RateSettings: limited,
+			},
+		},
+		CloudOSINT: map[string]rtguard.EngagementGuard{
+			"eng": {
+				ProxySecret:  "cloud-osint-secret",
+				ScopeRules:   []rtguard.ScopeRule{{Type: "ip", Value: "127.0.0.1", Ports: portStr}},
+				RateSettings: limited,
+			},
+		},
+	})
+	require.Equal(t, http.StatusOK, status, raw)
+
+	cloud := proxyClient(t, proxy.URL, rtguard.CloudPrincipal("eng"), "cloud-secret")
+	osint := proxyClient(t, proxy.URL, rtguard.CloudOSINTPrincipal("eng"), "cloud-osint-secret")
+	target := proxyClient(t, proxy.URL, "eng", "target-secret")
+	research := proxyClient(t, proxy.URL, rtguard.ResearchPrincipal("eng"), "research-secret")
+
+	do := func(c *http.Client, path string) int {
+		resp, err := c.Get(upstream.URL + path)
+		require.NoError(t, err)
+		_ = closeResp(t, resp)
+		return resp.StatusCode
+	}
+	// Exhaust only the Cloud bucket; target, research, and CloudOSINT remain usable.
+	require.Equal(t, http.StatusOK, do(cloud, "/cloud-1"))
+	// A short request after exhausting the bucket must not succeed.
+	require.False(t, func() bool {
+		reqCtx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+		defer cancel()
+		req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, upstream.URL+"/cloud-2", nil)
+		require.NoError(t, err)
+		resp, err := cloud.Do(req)
+		if err != nil {
+			return false
+		}
+		_ = closeResp(t, resp)
+		return resp.StatusCode == http.StatusOK
+	}())
+	require.Equal(t, http.StatusOK, do(target, "/target-1"))
+	require.Equal(t, http.StatusOK, do(research, "/research-1"))
+	require.Equal(t, http.StatusOK, do(osint, "/osint-1"))
+	require.False(t, func() bool {
+		reqCtx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+		defer cancel()
+		req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, upstream.URL+"/osint-2", nil)
+		require.NoError(t, err)
+		resp, err := osint.Do(req)
+		if err != nil {
+			return false
+		}
+		_ = closeResp(t, resp)
+		return resp.StatusCode == http.StatusOK
+	}())
+}
+
+func TestProxyCloudPrincipalValidation(t *testing.T) {
+	_, proxy, admin := startServers(t, rtguard.Config{AdminToken: "secret-admin", Resolver: &testResolver{}})
+	validRules := []rtguard.ScopeRule{{Type: "domain", Value: "sts.amazonaws.com"}}
+	validSettings := permissiveSettings()
+
+	cases := []struct {
+		name string
+		snap rtguard.PolicySnapshot
+		want string
+	}{
+		{
+			name: "cloud missing secret",
+			snap: rtguard.PolicySnapshot{Version: 1, Cloud: map[string]rtguard.EngagementGuard{
+				"eng": {ScopeRules: validRules, RateSettings: validSettings},
+			}},
+			want: "cloud_eng",
+		},
+		{
+			name: "cloud empty scope rules",
+			snap: rtguard.PolicySnapshot{Version: 1, Cloud: map[string]rtguard.EngagementGuard{
+				"eng": {ProxySecret: "s", RateSettings: validSettings},
+			}},
+			want: "scope rule",
+		},
+		{
+			name: "cloud invalid rule type",
+			snap: rtguard.PolicySnapshot{Version: 1, Cloud: map[string]rtguard.EngagementGuard{
+				"eng": {ProxySecret: "s", ScopeRules: []rtguard.ScopeRule{{Type: "bogus", Value: "x"}}},
+			}},
+			want: "",
+		},
+		{
+			name: "cloud invalid engagement key",
+			snap: rtguard.PolicySnapshot{Version: 1, Cloud: map[string]rtguard.EngagementGuard{
+				"bad id!": {ProxySecret: "s", ScopeRules: validRules},
+			}},
+			want: "invalid engagement id",
+		},
+		{
+			name: "cloud negative rate setting",
+			snap: rtguard.PolicySnapshot{Version: 1, Cloud: map[string]rtguard.EngagementGuard{
+				"eng": {ProxySecret: "s", ScopeRules: validRules, RateSettings: ratelimit.Settings{DefaultRequestsPerMinute: -1}},
+			}},
+			want: "negative",
+		},
+		{
+			name: "cloud negative rate rule",
+			snap: rtguard.PolicySnapshot{Version: 1, Cloud: map[string]rtguard.EngagementGuard{
+				"eng": {ProxySecret: "s", ScopeRules: validRules, RateSettings: validSettings, RateRules: []ratelimit.Rule{{Pattern: "sts.amazonaws.com", RequestsPerMinute: -1}}},
+			}},
+			want: "negative",
+		},
+		{
+			name: "cloud osint empty scope rules",
+			snap: rtguard.PolicySnapshot{Version: 1, CloudOSINT: map[string]rtguard.EngagementGuard{
+				"eng": {ProxySecret: "s", RateSettings: validSettings},
+			}},
+			want: "cloud_osint_eng",
+		},
+		{
+			name: "cloud osint missing secret",
+			snap: rtguard.PolicySnapshot{Version: 1, CloudOSINT: map[string]rtguard.EngagementGuard{
+				"eng": {ScopeRules: validRules, RateSettings: validSettings},
+			}},
+			want: "cloud_osint_eng",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			status, _, body := pushPolicy(t, admin.URL, "secret-admin", tc.snap)
+			require.Equal(t, http.StatusBadRequest, status, body)
+			if tc.want != "" {
+				require.Contains(t, body, tc.want)
+			}
+			require.Error(t, tc.snap.Validate())
+		})
+	}
+
+	// Duplicate JSON keys are rejected fail-closed.
+	status, _ := adminJSON(t, http.MethodPost, admin.URL+"/admin/policy", "secret-admin",
+		[]byte(`{"version":1,"cloud":{"eng":{"proxy_secret":"a","scope_rules":[{"type":"domain","value":"sts.amazonaws.com"}]}},"cloud":{"other":{"proxy_secret":"b","scope_rules":[{"type":"domain","value":"sts.amazonaws.com"}]}}}`))
+	require.Equal(t, http.StatusBadRequest, status)
+
+	// Valid snapshot with all four maps is accepted and the cloud profile is
+	// usable; a principal from one map never resolves against another.
+	status, _, raw := pushPolicy(t, admin.URL, "secret-admin", rtguard.PolicySnapshot{
+		Version: 2,
+		Engagements: map[string]rtguard.EngagementGuard{
+			"cloud_eng": {ProxySecret: "target", ScopeRules: validRules, RateSettings: validSettings},
+		},
+		Cloud: map[string]rtguard.EngagementGuard{
+			"eng": {ProxySecret: "s", ScopeRules: validRules, RateSettings: validSettings},
+		},
+		CloudOSINT: map[string]rtguard.EngagementGuard{
+			"eng": {ProxySecret: "o", ScopeRules: validRules, RateSettings: validSettings},
+		},
+	})
+	require.Equal(t, http.StatusOK, status, raw)
+	// cloud_eng principal resolves from Cloud map, not target Engagements map.
+	client := proxyClient(t, proxy.URL, rtguard.CloudPrincipal("eng"), "target")
+	resp, err := client.Get("http://sts.amazonaws.com:80/deny")
+	require.NoError(t, err)
+	_ = closeResp(t, resp)
+	require.Equal(t, http.StatusProxyAuthRequired, resp.StatusCode)
+}

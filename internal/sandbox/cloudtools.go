@@ -259,26 +259,148 @@ USER 65532:65532
 ENTRYPOINT ["/usr/local/bin/rt-cloud-wait"]
 `
 const cloudToolsProwlerWrapper = `#!/bin/sh
-# Fixed-path wrapper for Prowler. Credentials are never passed as arguments;
-# cloud SDKs read temporary credential files/env paths supplied by the sandbox.
+# Fixed-path wrapper for Prowler. The fixed cloud context flags are
+# translated to provider CLI arguments; credential file paths come from the
+# standard environment variables supplied by the sandbox.
 set -eu
 export HOME="${HOME:-/tmp}"
 export XDG_CACHE_HOME="${XDG_CACHE_HOME:-/tmp/cache}"
 export PYTHONUNBUFFERED=1
+rt_cloud_dir="${RT_CLOUD_DIR:-/run/rt-cloud}"
+if [ -r "${rt_cloud_dir}/proxy-url" ]; then
+  rt_proxy="$(cat "${rt_cloud_dir}/proxy-url")"
+  if [ -n "$rt_proxy" ]; then
+    HTTP_PROXY="$rt_proxy"; HTTPS_PROXY="$rt_proxy"; ALL_PROXY="$rt_proxy"
+    http_proxy="$rt_proxy"; https_proxy="$rt_proxy"; all_proxy="$rt_proxy"
+    export HTTP_PROXY HTTPS_PROXY ALL_PROXY http_proxy https_proxy all_proxy
+    unset NO_PROXY no_proxy 2>/dev/null || true
+  fi
+fi
+case "${1:-}" in
+  --version|--help|-h|version)
+    exec /opt/rt-cloud/venv-prowler/bin/prowler "$@"
+    ;;
+esac
+if [ "$#" -lt 13 ]; then
+  echo "rt-prowler: missing fixed cloud context flags" >&2
+  exit 64
+fi
+if [ "$1" != "--provider" ] || [ "$3" != "--account-id" ] || [ "$5" != "--account-ref" ] || [ "$7" != "--region" ] || [ "$9" != "--endpoint" ] || [ "${11}" != "--profile" ] || [ "${12}" != "rt-cloud" ] || [ "${13}" != "--output=json" ]; then
+  echo "rt-prowler: invalid fixed cloud context flags" >&2
+  exit 64
+fi
+rt_provider="$2"
+rt_account_id="$4"
+rt_account_ref="$6"
+rt_region="$8"
+rt_endpoint="${10}"
+case "$rt_provider" in aws|azure|gcp) ;; *) echo "rt-prowler: unsupported provider" >&2; exit 64 ;; esac
+case "$rt_account_id" in ""|*[!A-Za-z0-9._:-]*) echo "rt-prowler: invalid account id" >&2; exit 64 ;; esac
+case "$rt_account_ref" in ""|*[!A-Za-z0-9._:-]*) echo "rt-prowler: invalid account ref" >&2; exit 64 ;; esac
+case "$rt_region" in ""|*[!A-Za-z0-9._:-]*) echo "rt-prowler: invalid region" >&2; exit 64 ;; esac
+case "$rt_endpoint" in ""|*[!A-Za-z0-9._:/~-]*) echo "rt-prowler: invalid endpoint" >&2; exit 64 ;; esac
+shift 13
+if [ "$rt_provider" = "aws" ]; then
+  export AWS_ENDPOINT_URL="$rt_endpoint"
+fi
+set -- "$rt_provider" --region "$rt_region" --profile rt-cloud -M json-ocsf -o /work/out "$@"
 exec /opt/rt-cloud/venv-prowler/bin/prowler "$@"
 `
 const cloudToolsPacuWrapper = `#!/bin/sh
-# Fixed-path wrapper for Pacu. Credentials are never passed as arguments;
-# Pacu reads standard AWS credential files/env paths supplied by the sandbox.
+# Fixed-path wrapper for Pacu. The fixed cloud context flags are
+# translated to AWS environment configuration; credential file paths come from
+# the standard environment variables supplied by the sandbox.
 set -eu
 export HOME="${HOME:-/tmp}"
 export PYTHONUNBUFFERED=1
+rt_cloud_dir="${RT_CLOUD_DIR:-/run/rt-cloud}"
+if [ -r "${rt_cloud_dir}/proxy-url" ]; then
+  rt_proxy="$(cat "${rt_cloud_dir}/proxy-url")"
+  if [ -n "$rt_proxy" ]; then
+    HTTP_PROXY="$rt_proxy"; HTTPS_PROXY="$rt_proxy"; ALL_PROXY="$rt_proxy"
+    http_proxy="$rt_proxy"; https_proxy="$rt_proxy"; all_proxy="$rt_proxy"
+    export HTTP_PROXY HTTPS_PROXY ALL_PROXY http_proxy https_proxy all_proxy
+    unset NO_PROXY no_proxy 2>/dev/null || true
+  fi
+fi
+case "${1:-}" in
+  --version|--help|-h|version)
+    exec /opt/rt-cloud/venv-pacu/bin/pacu "$@"
+    ;;
+esac
+if [ "$#" -lt 13 ]; then
+  echo "rt-pacu: missing fixed cloud context flags" >&2
+  exit 64
+fi
+if [ "$1" != "--provider" ] || [ "$3" != "--account-id" ] || [ "$5" != "--account-ref" ] || [ "$7" != "--region" ] || [ "$9" != "--endpoint" ] || [ "${11}" != "--profile" ] || [ "${12}" != "rt-cloud" ] || [ "${13}" != "--output=json" ]; then
+  echo "rt-pacu: invalid fixed cloud context flags" >&2
+  exit 64
+fi
+rt_provider="$2"
+rt_account_id="$4"
+rt_account_ref="$6"
+rt_region="$8"
+rt_endpoint="${10}"
+if [ "$rt_provider" != "aws" ]; then
+  echo "rt-pacu: unsupported provider" >&2
+  exit 64
+fi
+case "$rt_account_id" in ""|*[!A-Za-z0-9._:-]*) echo "rt-pacu: invalid account id" >&2; exit 64 ;; esac
+case "$rt_account_ref" in ""|*[!A-Za-z0-9._:-]*) echo "rt-pacu: invalid account ref" >&2; exit 64 ;; esac
+case "$rt_region" in ""|*[!A-Za-z0-9._:-]*) echo "rt-pacu: invalid region" >&2; exit 64 ;; esac
+case "$rt_endpoint" in ""|*[!A-Za-z0-9._:/~-]*) echo "rt-pacu: invalid endpoint" >&2; exit 64 ;; esac
+shift 13
+export AWS_DEFAULT_REGION="$rt_region"
+export AWS_REGION="$rt_region"
+export AWS_PROFILE=rt-cloud
+export AWS_ENDPOINT_URL="$rt_endpoint"
 exec /opt/rt-cloud/venv-pacu/bin/pacu "$@"
 `
 const cloudToolsStratusWrapper = `#!/bin/sh
-# Fixed-path wrapper for Stratus Red Team. Credentials are never passed as
-# arguments; the tool reads standard cloud credential files/env paths.
+# Fixed-path wrapper for Stratus Red Team. The fixed cloud context
+# flags are translated to provider environment configuration; credential file
+# paths come from the standard environment variables supplied by the sandbox.
 set -eu
+rt_cloud_dir="${RT_CLOUD_DIR:-/run/rt-cloud}"
+if [ -r "${rt_cloud_dir}/proxy-url" ]; then
+  rt_proxy="$(cat "${rt_cloud_dir}/proxy-url")"
+  if [ -n "$rt_proxy" ]; then
+    HTTP_PROXY="$rt_proxy"; HTTPS_PROXY="$rt_proxy"; ALL_PROXY="$rt_proxy"
+    http_proxy="$rt_proxy"; https_proxy="$rt_proxy"; all_proxy="$rt_proxy"
+    export HTTP_PROXY HTTPS_PROXY ALL_PROXY http_proxy https_proxy all_proxy
+    unset NO_PROXY no_proxy 2>/dev/null || true
+  fi
+fi
+case "${1:-}" in
+  --version|--help|-h|version)
+    exec /usr/local/bin/stratus "$@"
+    ;;
+esac
+if [ "$#" -lt 13 ]; then
+  echo "rt-stratus: missing fixed cloud context flags" >&2
+  exit 64
+fi
+if [ "$1" != "--provider" ] || [ "$3" != "--account-id" ] || [ "$5" != "--account-ref" ] || [ "$7" != "--region" ] || [ "$9" != "--endpoint" ] || [ "${11}" != "--profile" ] || [ "${12}" != "rt-cloud" ] || [ "${13}" != "--output=json" ]; then
+  echo "rt-stratus: invalid fixed cloud context flags" >&2
+  exit 64
+fi
+rt_provider="$2"
+rt_account_id="$4"
+rt_account_ref="$6"
+rt_region="$8"
+rt_endpoint="${10}"
+case "$rt_provider" in aws|azure|gcp) ;; *) echo "rt-stratus: unsupported provider" >&2; exit 64 ;; esac
+case "$rt_account_id" in ""|*[!A-Za-z0-9._:-]*) echo "rt-stratus: invalid account id" >&2; exit 64 ;; esac
+case "$rt_account_ref" in ""|*[!A-Za-z0-9._:-]*) echo "rt-stratus: invalid account ref" >&2; exit 64 ;; esac
+case "$rt_region" in ""|*[!A-Za-z0-9._:-]*) echo "rt-stratus: invalid region" >&2; exit 64 ;; esac
+case "$rt_endpoint" in ""|*[!A-Za-z0-9._:/~-]*) echo "rt-stratus: invalid endpoint" >&2; exit 64 ;; esac
+shift 13
+if [ "$rt_provider" = "aws" ]; then
+  export AWS_DEFAULT_REGION="$rt_region"
+  export AWS_REGION="$rt_region"
+  export AWS_PROFILE=rt-cloud
+  export AWS_ENDPOINT_URL="$rt_endpoint"
+fi
 exec /usr/local/bin/stratus "$@"
 `
 const cloudToolsCloudEnumWrapper = `#!/bin/sh
@@ -287,6 +409,16 @@ const cloudToolsCloudEnumWrapper = `#!/bin/sh
 set -eu
 export HOME="${HOME:-/tmp}"
 export PYTHONUNBUFFERED=1
+rt_cloud_dir="${RT_CLOUD_DIR:-/run/rt-cloud}"
+if [ -r "${rt_cloud_dir}/proxy-url" ]; then
+  rt_proxy="$(cat "${rt_cloud_dir}/proxy-url")"
+  if [ -n "$rt_proxy" ]; then
+    HTTP_PROXY="$rt_proxy"; HTTPS_PROXY="$rt_proxy"; ALL_PROXY="$rt_proxy"
+    http_proxy="$rt_proxy"; https_proxy="$rt_proxy"; all_proxy="$rt_proxy"
+    export HTTP_PROXY HTTPS_PROXY ALL_PROXY http_proxy https_proxy all_proxy
+    unset NO_PROXY no_proxy 2>/dev/null || true
+  fi
+fi
 exec /opt/rt-cloud/venv-cloud-enum/bin/python /opt/cloud-enum/cloud_enum.py "$@"
 `
 const cloudToolsWaitScript = `#!/bin/sh
@@ -573,11 +705,50 @@ USER 65532:65532
 ENTRYPOINT ["/usr/local/bin/rt-cloud-wait"]
 `
 const cloudScoutsuiteWrapper = `#!/bin/sh
-# Fixed-path wrapper for ScoutSuite. Credentials are never passed as arguments;
-# cloud SDKs read temporary credential files/env paths supplied by the sandbox.
+# Fixed-path wrapper for ScoutSuite. The fixed cloud context flags are
+# translated to provider CLI arguments; credential file paths come from the
+# standard environment variables supplied by the sandbox.
 set -eu
 export HOME="${HOME:-/tmp}"
 export PYTHONUNBUFFERED=1
+rt_cloud_dir="${RT_CLOUD_DIR:-/run/rt-cloud}"
+if [ -r "${rt_cloud_dir}/proxy-url" ]; then
+  rt_proxy="$(cat "${rt_cloud_dir}/proxy-url")"
+  if [ -n "$rt_proxy" ]; then
+    HTTP_PROXY="$rt_proxy"; HTTPS_PROXY="$rt_proxy"; ALL_PROXY="$rt_proxy"
+    http_proxy="$rt_proxy"; https_proxy="$rt_proxy"; all_proxy="$rt_proxy"
+    export HTTP_PROXY HTTPS_PROXY ALL_PROXY http_proxy https_proxy all_proxy
+    unset NO_PROXY no_proxy 2>/dev/null || true
+  fi
+fi
+case "${1:-}" in
+  --version|--help|-h|version)
+    exec /opt/rt-cloud/venv-scoutsuite/bin/scout "$@"
+    ;;
+esac
+if [ "$#" -lt 13 ]; then
+  echo "rt-cloud-scoutsuite: missing fixed cloud context flags" >&2
+  exit 64
+fi
+if [ "$1" != "--provider" ] || [ "$3" != "--account-id" ] || [ "$5" != "--account-ref" ] || [ "$7" != "--region" ] || [ "$9" != "--endpoint" ] || [ "${11}" != "--profile" ] || [ "${12}" != "rt-cloud" ] || [ "${13}" != "--output=json" ]; then
+  echo "rt-cloud-scoutsuite: invalid fixed cloud context flags" >&2
+  exit 64
+fi
+rt_provider="$2"
+rt_account_id="$4"
+rt_account_ref="$6"
+rt_region="$8"
+rt_endpoint="${10}"
+case "$rt_provider" in aws|azure|gcp) ;; *) echo "rt-cloud-scoutsuite: unsupported provider" >&2; exit 64 ;; esac
+case "$rt_account_id" in ""|*[!A-Za-z0-9._:-]*) echo "rt-cloud-scoutsuite: invalid account id" >&2; exit 64 ;; esac
+case "$rt_account_ref" in ""|*[!A-Za-z0-9._:-]*) echo "rt-cloud-scoutsuite: invalid account ref" >&2; exit 64 ;; esac
+case "$rt_region" in ""|*[!A-Za-z0-9._:-]*) echo "rt-cloud-scoutsuite: invalid region" >&2; exit 64 ;; esac
+case "$rt_endpoint" in ""|*[!A-Za-z0-9._:/~-]*) echo "rt-cloud-scoutsuite: invalid endpoint" >&2; exit 64 ;; esac
+shift 13
+if [ "$rt_provider" = "aws" ]; then
+  export AWS_ENDPOINT_URL="$rt_endpoint"
+fi
+set -- "$rt_provider" --region "$rt_region" --profile rt-cloud "$@"
 exec /opt/rt-cloud/venv-scoutsuite/bin/scout "$@"
 `
 const cloudScoutsuiteWaitScript = `#!/bin/sh

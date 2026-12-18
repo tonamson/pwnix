@@ -296,12 +296,20 @@ func (f *fakeGuard) PushPolicy(_ context.Context, snapshot rtguard.PolicySnapsho
 		Version:     snapshot.Version,
 		Engagements: make(map[string]rtguard.EngagementGuard, len(snapshot.Engagements)),
 		Research:    make(map[string]rtguard.EngagementGuard, len(snapshot.Research)),
+		Cloud:       make(map[string]rtguard.EngagementGuard, len(snapshot.Cloud)),
+		CloudOSINT:  make(map[string]rtguard.EngagementGuard, len(snapshot.CloudOSINT)),
 	}
 	for id, guard := range snapshot.Engagements {
 		copied.Engagements[id] = guard
 	}
 	for id, guard := range snapshot.Research {
 		copied.Research[id] = guard
+	}
+	for id, guard := range snapshot.Cloud {
+		copied.Cloud[id] = guard
+	}
+	for id, guard := range snapshot.CloudOSINT {
+		copied.CloudOSINT[id] = guard
 	}
 	f.snapshots = append(f.snapshots, copied)
 	return snapshot.Version, nil

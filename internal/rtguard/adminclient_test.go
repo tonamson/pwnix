@@ -115,6 +115,34 @@ func TestAdminClientPushPolicy(t *testing.T) {
 				}},
 			},
 		},
+		Research: map[string]rtguard.EngagementGuard{
+			"eng-1": {
+				ScopeRules:  []rtguard.ScopeRule{{Type: "domain", Value: "osv.dev"}},
+				ProxySecret: "research-secret",
+			},
+		},
+		Cloud: map[string]rtguard.EngagementGuard{
+			"eng-1": {
+				ScopeRules:  []rtguard.ScopeRule{{Type: "domain", Value: "sts.amazonaws.com", Ports: "443"}},
+				ProxySecret: "cloud-secret",
+				RateSettings: ratelimit.Settings{
+					DefaultRequestsPerMinute: 60,
+					DefaultBurst:             10,
+					DefaultMaxConcurrent:     2,
+				},
+			},
+		},
+		CloudOSINT: map[string]rtguard.EngagementGuard{
+			"eng-1": {
+				ScopeRules:  []rtguard.ScopeRule{{Type: "domain", Value: "s3.amazonaws.com"}},
+				ProxySecret: "cloud-osint-secret",
+				RateSettings: ratelimit.Settings{
+					DefaultRequestsPerMinute: 60,
+					DefaultBurst:             10,
+					DefaultMaxConcurrent:     2,
+				},
+			},
+		},
 	}
 
 	client := &rtguard.AdminClient{BaseURL: srv.URL, Token: "admin-token"}
@@ -133,6 +161,13 @@ func TestAdminClientPushPolicy(t *testing.T) {
 	require.NoError(t, json.Unmarshal(reqs[0].Body, &decoded))
 	require.Equal(t, snapshot.Version, decoded.Version)
 	require.Equal(t, snapshot.Engagements, decoded.Engagements)
+	require.Equal(t, snapshot.Research, decoded.Research)
+	require.Equal(t, snapshot.Cloud, decoded.Cloud)
+	require.Equal(t, snapshot.CloudOSINT, decoded.CloudOSINT)
+	var rawBody map[string]any
+	require.NoError(t, json.Unmarshal(reqs[0].Body, &rawBody))
+	require.Contains(t, rawBody, "cloud")
+	require.Contains(t, rawBody, "cloud_osint")
 
 	// Server-side validation errors surface status and error text.
 	srvBad, _ := newAdminClientRecorder(t, func(w http.ResponseWriter, r *http.Request, _ adminClientRequest) {

@@ -1,6 +1,7 @@
 package dind
 
 import (
+	"archive/tar"
 	"bytes"
 	"context"
 	"encoding/binary"
@@ -1181,6 +1182,81 @@ func TestContainerPutArchive(t *testing.T) {
 		c, rec := setupClient(t, func(w http.ResponseWriter, r *http.Request) {})
 		require.Error(t, c.ContainerPutArchive(context.Background(), "cid-1", "", tarBytes))
 		require.Empty(t, rec.all())
+	})
+}
+
+func TestPutArchiveFilesHeadersAndValidation(t *testing.T) {
+	t.Run("exact tar headers and path", func(t *testing.T) {
+		c, rec := setupClient(t, func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusOK)
+		})
+		files := []ArchiveFile{
+			{Path: "credentials", Data: []byte("[rt-cloud]\naws_access_key_id = AKIA1234567890123456\n"), Mode: 0o400, UID: 65532, GID: 65532},
+			{Path: "data.json", Data: []byte(`{"ok":true}`), Mode: 0o444, UID: 65532, GID: 65532},
+		}
+		require.NoError(t, c.PutArchiveFiles(context.Background(), "cid-1", "/run/rt-cloud", files))
+		req := rec.single(t)
+		require.Equal(t, http.MethodPut, req.Method)
+		require.Equal(t, "/containers/cid-1/archive", req.Path)
+		require.Equal(t, "/run/rt-cloud", req.Query.Get("path"))
+		require.Equal(t, "application/x-tar", req.ContentType)
+
+		tr := tar.NewReader(bytes.NewReader(req.Body))
+		for _, want := range files {
+			hdr, err := tr.Next()
+			require.NoError(t, err)
+			require.Equal(t, want.Path, hdr.Name)
+			require.Equal(t, want.Mode, hdr.Mode)
+			require.Equal(t, want.UID, hdr.Uid)
+			require.Equal(t, want.GID, hdr.Gid)
+			require.Equal(t, byte(tar.TypeReg), hdr.Typeflag)
+			require.Empty(t, hdr.Linkname)
+			require.Equal(t, int64(len(want.Data)), hdr.Size)
+			data, err := io.ReadAll(tr)
+			require.NoError(t, err)
+			require.Equal(t, want.Data, data)
+		}
+		_, err := tr.Next()
+		require.ErrorIs(t, err, io.EOF)
+	})
+
+	cases := map[string]struct {
+		containerID string
+		dir         string
+		files       []ArchiveFile
+	}{
+		"empty container":  {"", "/run/rt-cloud", []ArchiveFile{{Path: "a", Data: []byte("x"), Mode: 0o400}}},
+		"empty files":      {"cid-1", "/run/rt-cloud", nil},
+		"relative dir":     {"cid-1", "run/rt-cloud", []ArchiveFile{{Path: "a", Data: []byte("x"), Mode: 0o400}}},
+		"root dir":         {"cid-1", "/", []ArchiveFile{{Path: "a", Data: []byte("x"), Mode: 0o400}}},
+		"traversal dir":    {"cid-1", "/run/../etc", []ArchiveFile{{Path: "a", Data: []byte("x"), Mode: 0o400}}},
+		"absolute path":    {"cid-1", "/run/rt-cloud", []ArchiveFile{{Path: "/a", Data: []byte("x"), Mode: 0o400}}},
+		"traversal path":   {"cid-1", "/run/rt-cloud", []ArchiveFile{{Path: "../a", Data: []byte("x"), Mode: 0o400}}},
+		"nested traversal": {"cid-1", "/run/rt-cloud", []ArchiveFile{{Path: "a/../b", Data: []byte("x"), Mode: 0o400}}},
+		"backslash path":   {"cid-1", "/run/rt-cloud", []ArchiveFile{{Path: `a\b`, Data: []byte("x"), Mode: 0o400}}},
+		"duplicate path":   {"cid-1", "/run/rt-cloud", []ArchiveFile{{Path: "a", Data: []byte("x"), Mode: 0o400}, {Path: "a", Data: []byte("y"), Mode: 0o400}}},
+		"zero mode":        {"cid-1", "/run/rt-cloud", []ArchiveFile{{Path: "a", Data: []byte("x"), Mode: 0}}},
+		"negative uid":     {"cid-1", "/run/rt-cloud", []ArchiveFile{{Path: "a", Data: []byte("x"), Mode: 0o400, UID: -1}}},
+		"oversized file":   {"cid-1", "/run/rt-cloud", []ArchiveFile{{Path: "a", Data: bytes.Repeat([]byte("x"), maxArchiveFileBytes+1), Mode: 0o400}}},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			c, rec := setupClient(t, func(w http.ResponseWriter, r *http.Request) {})
+			err := c.PutArchiveFiles(context.Background(), tc.containerID, tc.dir, tc.files)
+			require.Error(t, err)
+			require.Empty(t, rec.all(), "invalid archive input must fail before any Docker request")
+		})
+	}
+
+	t.Run("server error surfaces", func(t *testing.T) {
+		c, _ := setupClient(t, func(w http.ResponseWriter, r *http.Request) {
+			jsonResponse(w, http.StatusInternalServerError, `{"message":"archive failed"}`)
+		})
+		err := c.PutArchiveFiles(context.Background(), "cid-1", "/run/rt-cloud", []ArchiveFile{{Path: "a", Data: []byte("x"), Mode: 0o400}})
+		require.Error(t, err)
+		var apiErr *APIError
+		require.ErrorAs(t, err, &apiErr)
+		require.Equal(t, http.StatusInternalServerError, apiErr.StatusCode)
 	})
 }
 

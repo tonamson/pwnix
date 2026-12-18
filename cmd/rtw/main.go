@@ -16,6 +16,7 @@ import (
 
 	"rtresearch/internal/agents"
 	"rtresearch/internal/artifacts"
+	"rtresearch/internal/cloudbroker"
 	"rtresearch/internal/config"
 	"rtresearch/internal/curator"
 	"rtresearch/internal/datatools"
@@ -195,6 +196,8 @@ func run() error {
 	}
 	netAdminClient := rtnet.NewAdminClient(rtnetAdminURLForManager(manager), netAdminToken, nil)
 	tools := buildToolExecutor(st, artStore, manager, adminClient, netAdminClient, proxySecrets.get, netAdminToken)
+	cloudBroker := buildCloudBroker(st, sealer, cfg.AllowInsecureLabEndpoints)
+	configureCloudExecutor(tools, cloudBroker, manager, st)
 	intelClient := &intel.Client{}
 	intelSvc := intel.NewService(st, sealer, intelClient, nil)
 	webResearchSvc := &intel.WebResearchService{
@@ -366,6 +369,31 @@ func buildToolExecutor(
 // sandbox manager's allowlisted data reader (no network, no sandbox execution).
 func buildPayloadLookupService(manager *sandbox.Manager) *datatools.Service {
 	return datatools.NewService(manager)
+}
+
+// buildCloudBroker constructs the M7 sealed cloud credential broker over the
+// shared store and sealer. Construction performs no dind or network calls.
+func buildCloudBroker(st *store.Store, sealer *secrets.Sealer, allowInsecureLabEndpoints bool) *cloudbroker.Broker {
+	broker := cloudbroker.NewBroker(st, sealer)
+	broker.AllowInsecureLabEndpoints = allowInsecureLabEndpoints
+	return broker
+}
+
+// configureCloudExecutor wires cloud broker, cloud runner, and fail-closed
+// cloud settings reader into the tool executor. Cloud images remain lazy and
+// no dind call is made here.
+func configureCloudExecutor(
+	ex *toolexec.Executor,
+	broker toolexec.CloudBroker,
+	runner toolexec.CloudRunner,
+	settings toolexec.CloudSettingsReader,
+) {
+	if ex == nil {
+		return
+	}
+	ex.CloudBroker = broker
+	ex.CloudRunner = runner
+	ex.CloudSettings = settings
 }
 
 // generateAdminToken returns a random 32-byte hex token for the rtguard admin
