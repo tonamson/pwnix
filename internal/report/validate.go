@@ -1298,8 +1298,8 @@ func validateAppendix(v *validator, a AppendixSection, l *Ledger) {
 }
 
 var (
-	rawHTMLPattern    = regexp.MustCompile(`(?i)<\s*/?\s*[a-z][a-z0-9]*(?:\s[^>]*)?>`)
 	mdEntityPattern   = regexp.MustCompile(`(?i)&(?:#[0-9]+|#x[0-9a-f]+|[a-z][a-z0-9]+);`)
+	markdownBareURLRe = regexp.MustCompile(`(?i)(?:https?://|www\.)`)
 	mdLabelPattern    = regexp.MustCompile("(?i)(Case Item|Finding|Artifact|Invocation|PoC|Citation) ID: `([^`]+)`")
 	mdLabelPatternVI  = regexp.MustCompile("(?i)(Mã case item|Mã artifact|Mã invocation|Mã PoC|Mã trích dẫn): `([^`]+)`")
 	mdEventSeqPattern = regexp.MustCompile(`(?i)event[_ ]seq\s*[:=]\s*(\d+)`)
@@ -1331,9 +1331,26 @@ func validateNarrative(v *validator, s string) {
 	if narrativeMDLinkRe.MatchString(s) {
 		v.addf("model.narrative must not contain markdown link or image syntax")
 	}
-	if rawHTMLPattern.MatchString(s) {
+	if containsRawHTMLStart(s) {
 		v.addf("model.narrative must not contain raw HTML")
 	}
+}
+
+// containsRawHTMLStart reports whether s contains a "<" that starts markup
+// (tag, closing tag, comment, doctype or processing instruction). Plain
+// comparisons such as "a < b" or "x < 5" are not markup.
+func containsRawHTMLStart(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] != '<' || i+1 >= len(s) {
+			continue
+		}
+		next := s[i+1]
+		if next == '!' || next == '/' || next == '?' ||
+			(next >= 'A' && next <= 'Z') || (next >= 'a' && next <= 'z') {
+			return true
+		}
+	}
+	return false
 }
 
 type markdownGrounding struct {
@@ -1725,17 +1742,39 @@ func extractMarkdownFences(md string) (string, []markdownFence, []string) {
 	return strings.Join(out, "\n"), fences, errs
 }
 
-// stripMarkdownInlineCode replaces inline code spans with spaces (preserving
-// newlines) so inert code cannot contain live links, reference definitions or
-// HTML.
+// stripMarkdownInlineCode replaces inline code spans with spaces so inert code
+// cannot contain live links, reference definitions or HTML. Inline code spans
+// are paired strictly within a single line: blocking delimiters (headings,
+// list items, blockquotes, paragraphs) are separate Markdown blocks, and an
+// unmatched backtick is left literal so the rest of the line is still scanned
+// and validated.
 func stripMarkdownInlineCode(s string) string {
 	var b strings.Builder
 	b.Grow(len(s))
-	for i := 0; i < len(s); {
-		c := s[i]
-		if c == '\\' && i+1 < len(s) {
+	for lineStart := 0; ; {
+		if lineStart > len(s) {
+			break
+		}
+		rel := strings.IndexByte(s[lineStart:], '\n')
+		if rel < 0 {
+			b.WriteString(stripMarkdownInlineCodeLine(s[lineStart:]))
+			break
+		}
+		b.WriteString(stripMarkdownInlineCodeLine(s[lineStart : lineStart+rel]))
+		b.WriteByte('\n')
+		lineStart += rel + 1
+	}
+	return b.String()
+}
+
+func stripMarkdownInlineCodeLine(line string) string {
+	var b strings.Builder
+	b.Grow(len(line))
+	for i := 0; i < len(line); {
+		c := line[i]
+		if c == '\\' && i+1 < len(line) {
 			b.WriteByte(c)
-			b.WriteByte(s[i+1])
+			b.WriteByte(line[i+1])
 			i += 2
 			continue
 		}
@@ -1745,20 +1784,17 @@ func stripMarkdownInlineCode(s string) string {
 			continue
 		}
 		n := 0
-		for i+n < len(s) && s[i+n] == '`' {
+		for i+n < len(line) && line[i+n] == '`' {
 			n++
 		}
 		end := -1
-		for j := i + n; j < len(s); {
-			if s[j] == '\n' && markdownBlankLineAt(s, j+1) {
-				break
-			}
-			if s[j] != '`' {
+		for j := i + n; j < len(line); {
+			if line[j] != '`' {
 				j++
 				continue
 			}
 			m := 0
-			for j+m < len(s) && s[j+m] == '`' {
+			for j+m < len(line) && line[j+m] == '`' {
 				m++
 			}
 			if m == n {
@@ -1768,27 +1804,17 @@ func stripMarkdownInlineCode(s string) string {
 			j += m
 		}
 		if end < 0 {
-			b.WriteString(s[i : i+n])
+			// Unmatched backtick run stays literal; keep scanning the line.
+			b.WriteString(line[i : i+n])
 			i += n
 			continue
 		}
 		for k := i; k < end; k++ {
-			if s[k] == '\n' {
-				b.WriteByte('\n')
-			} else {
-				b.WriteByte(' ')
-			}
+			b.WriteByte(' ')
 		}
 		i = end
 	}
 	return b.String()
-}
-
-func markdownBlankLineAt(s string, i int) bool {
-	for i < len(s) && (s[i] == ' ' || s[i] == '\t' || s[i] == '\r') {
-		i++
-	}
-	return i >= len(s) || s[i] == '\n'
 }
 
 func scanMarkdownLinks(md string) markdownLinkScan {
@@ -1863,19 +1889,24 @@ func scanMarkdownLinks(md string) markdownLinkScan {
 				if tagLike {
 					rel := strings.IndexByte(md[i+1:], '>')
 					nl := strings.IndexByte(md[i+1:], '\n')
-					if rel >= 0 && (nl < 0 || rel < nl) {
-						j := i + 1 + rel
-						token := md[i+1 : j]
-						if strings.ContainsAny(token, " \t\r") {
-							out.malformed = append(out.malformed, fmt.Sprintf("markdown contains raw HTML markup <%s>", token))
-						} else if strings.Contains(token, ":") {
-							out.targets = append(out.targets, token)
-						} else {
-							out.malformed = append(out.malformed, fmt.Sprintf("markdown contains raw HTML markup <%s>", token))
-						}
-						i = j + 1
+					if rel < 0 || (nl >= 0 && nl < rel) {
+						// Unterminated or multiline tag/comment/doctype or
+						// tag-like "<script" without ">" is raw HTML too.
+						out.malformed = append(out.malformed, "markdown contains raw HTML markup")
+						i++
 						continue
 					}
+					j := i + 1 + rel
+					token := md[i+1 : j]
+					if strings.ContainsAny(token, " \t\r") || !strings.Contains(token, ":") {
+						out.malformed = append(out.malformed, fmt.Sprintf("markdown contains raw HTML markup <%s>", token))
+					} else {
+						// Candidate angle autolink; scheme and grounding are
+						// validated later alongside inline link targets.
+						out.targets = append(out.targets, token)
+					}
+					i = j + 1
+					continue
 				}
 			}
 			// Plain comparison operators such as "a < b" are not markup.
@@ -2008,6 +2039,81 @@ func validateMarkdownLinksSyntax(v *validator, md string) {
 	}
 }
 
+// maskMarkdownLinkConstructs blanks inline link/image destinations (balanced
+// parenthesized targets and titles on the same line) and complete angle
+// autolink tokens so the remaining text is the visible Markdown prose.
+func maskMarkdownLinkConstructs(md string) string {
+	b := []byte(md)
+	for i := 0; i < len(md); {
+		c := md[i]
+		if c == '\\' {
+			i += 2
+			continue
+		}
+		if c == ']' && i+1 < len(md) && md[i+1] == '(' {
+			start := i + 1
+			depth := 1
+			j := i + 2
+			for j < len(md) && md[j] != '\n' {
+				if md[j] == '\\' {
+					j += 2
+					continue
+				}
+				if md[j] == '(' {
+					depth++
+				}
+				if md[j] == ')' {
+					depth--
+					if depth == 0 {
+						break
+					}
+				}
+				j++
+			}
+			if j < len(md) && md[j] == ')' {
+				for k := start; k <= j; k++ {
+					b[k] = ' '
+				}
+				i = j + 1
+				continue
+			}
+			i += 2
+			continue
+		}
+		if c == '<' {
+			rel := strings.IndexByte(md[i+1:], '>')
+			nl := strings.IndexByte(md[i+1:], '\n')
+			if rel >= 0 && (nl < 0 || rel < nl) {
+				token := md[i+1 : i+1+rel]
+				if token != "" && !strings.ContainsAny(token, " \t\r") && strings.Contains(token, ":") {
+					for k := i; k <= i+1+rel; k++ {
+						b[k] = ' '
+					}
+					i = i + 1 + rel + 1
+					continue
+				}
+			}
+		}
+		i++
+	}
+	return string(b)
+}
+
+// validateMarkdownBareURLs rejects bare http(s):// or www. URL tokens in
+// visible Markdown prose (GFM autolinks). The renderer neutralizes prose URLs
+// and emits grounded URLs only as validated inline link/angle constructs.
+func validateMarkdownBareURLs(v *validator, md string) {
+	visible := maskMarkdownLinkConstructs(md)
+	if loc := markdownBareURLRe.FindStringIndex(visible); loc != nil {
+		end := loc[0] + 40
+		if end > len(visible) {
+			end = len(visible)
+		}
+		snippet := strings.TrimSpace(strings.SplitN(visible[loc[0]:end], "\n", 2)[0])
+		v.addf("markdown contains bare URL in visible text %q", snippet)
+	}
+}
+
 func validateMarkdownLinkGrounding(v *validator, md string, g *markdownGrounding) {
 	if g == nil {
 		return
@@ -2055,6 +2161,7 @@ func validateMarkdownCommon(md, lang, expectedMermaid string) (*validator, []str
 	}
 	scanText := stripMarkdownInlineCode(stripped)
 	validateMarkdownLinksSyntax(v, scanText)
+	validateMarkdownBareURLs(v, scanText)
 	if len(fences) == 0 {
 		v.addf("attack graph section must include a ```mermaid code block")
 	} else if len(fences) > 1 {

@@ -519,6 +519,16 @@ func TestValidateRollupMarkdownStructureAndGrounding(t *testing.T) {
 		{"collapsed reference usage", func(s string) string { return s + "\n[foo][]\n" }},
 		{"inline link malformed title", func(s string) string { return s + "\n[NVD](" + grounded + " \"unclosed)\n" }},
 		{"raw html", func(s string) string { return s + "\n<script>alert(1)</script>\n" }},
+		{"unterminated script tag", func(s string) string { return s + "\n<script src=x\n" }},
+		{"multiline html comment", func(s string) string { return s + "\n<!--\nx\n-->\n" }},
+		{"cross block backtick heading bypass", func(s string) string {
+			return s + "\n# `x\n[x](javascript:alert(1))`\n"
+		}},
+		{"cross block backtick list bypass", func(s string) string {
+			return s + "\n- `x\n- [x](https://evil.example/x)`\n"
+		}},
+		{"bare https url in prose", func(s string) string { return s + "\nVisit https://evil.example/x now.\n" }},
+		{"bare www url in prose", func(s string) string { return s + "\nVisit www.evil.example now.\n" }},
 		{"missing mermaid", func(s string) string { return strings.Replace(s, "```mermaid", "```text", 1) }},
 		{"tampered mermaid click directive", func(s string) string {
 			return strings.Replace(s, "flowchart TD", "flowchart TD\n  click n_node_fake \"javascript:alert(1)\"", 1)

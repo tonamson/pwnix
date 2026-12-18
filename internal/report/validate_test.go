@@ -221,6 +221,39 @@ func TestValidateMarkdownAcceptsRenderedAndRejectsTampering(t *testing.T) {
 		{"raw html uppercase", func(s string) string {
 			return s + "\n<IMG SRC=x onerror=alert(1)>\n"
 		}},
+		{"unterminated script tag", func(s string) string {
+			return s + "\n<script src=x\n"
+		}},
+		{"multiline html comment", func(s string) string {
+			return s + "\n<!--\ncomment body\n-->\n"
+		}},
+		{"unterminated img tag", func(s string) string {
+			return s + "\n<img src=x onerror=alert(1)\n"
+		}},
+		{"bare img tag opener", func(s string) string {
+			return s + "\n<img\n"
+		}},
+		{"cross block backtick heading bypass", func(s string) string {
+			return s + "\n# `x\n[x](javascript:alert(1))`\n"
+		}},
+		{"cross block backtick list bypass", func(s string) string {
+			return s + "\n- `x\n- [x](https://evil.example/x)`\n"
+		}},
+		{"cross block backtick blockquote bypass", func(s string) string {
+			return s + "\n> `x\n> [x](javascript:alert(1))`\n"
+		}},
+		{"bare https url in prose", func(s string) string {
+			return s + "\nVisit https://evil.example/x now.\n"
+		}},
+		{"bare http url in prose", func(s string) string {
+			return s + "\nVisit http://evil.example/x now.\n"
+		}},
+		{"bare www url in prose", func(s string) string {
+			return s + "\nVisit www.evil.example now.\n"
+		}},
+		{"bare grounded url in prose", func(s string) string {
+			return s + "\nVisit https://nvd.nist.gov/vuln/detail/CVE-2021-41773 now.\n"
+		}},
 		{"angle javascript autolink", func(s string) string {
 			return s + "\n<javascript:alert(1)>\n"
 		}},
@@ -336,6 +369,9 @@ func TestValidateMarkdownAcceptsGroundedLinkConstructs(t *testing.T) {
 		"\nSee [NVD](<" + grounded + "> \"NVD entry\").\n",
 		"\nPlain comparisons: a < b and x < 5 && y > 3.\n",
 		"\nInert inline code: `[x](javascript:alert(1)) <script> [y]: javascript:alert(1) <foo>`\n",
+		"\nDouble backtick code: `` `[x](javascript:alert(1))` ``\n",
+		"\nEscaped backtick: \\` not code\n",
+		"\nNeutralized prose URL: www\\.example.test\n",
 	}
 	for _, addition := range additions {
 		require.Empty(t, ValidateMarkdown(md+addition, m, "en"), "addition=%q", addition)
