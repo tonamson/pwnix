@@ -1933,3 +1933,67 @@ func TestWorkerSanitizesToolCallArgumentsInHistory(t *testing.T) {
 		require.NotContains(t, pending.ToolCall.Arguments, "hunter2")
 	})
 }
+
+type agentTestAdapter struct {
+	protocol domain.Protocol
+	events   []providers.StreamEvent
+}
+
+func (a *agentTestAdapter) Protocol() domain.Protocol { return a.protocol }
+
+func (a *agentTestAdapter) Stream(_ context.Context, _ domain.ProviderProfile, _ providers.Credentials, _ providers.Request) (<-chan providers.StreamEvent, error) {
+	ch := make(chan providers.StreamEvent, len(a.events))
+	for _, ev := range a.events {
+		ch <- ev
+	}
+	close(ch)
+	return ch, nil
+}
+
+type agentCaptureRecorder struct {
+	recs []gateway.CallCapture
+}
+
+func (r *agentCaptureRecorder) CaptureCall(_ context.Context, rec gateway.CallCapture) error {
+	r.recs = append(r.recs, rec)
+	return nil
+}
+
+func TestCallModelPropagatesPromptSchemaVersion(t *testing.T) {
+	require.Equal(t, "u7-v1", PromptSchemaVersion)
+
+	t.Run("fake gateway receives prompt version", func(t *testing.T) {
+		gw := &fakeGateway{results: []gateway.CallResult{{Text: "ok"}}}
+		s := NewSet(gw)
+		_, err := s.callModel(context.Background(), testCallContext(), "system prompt", nil, nil, 0)
+		require.NoError(t, err)
+		require.Len(t, gw.calls, 1)
+		assert.Equal(t, PromptSchemaVersion, gw.calls[0].PromptVersion)
+	})
+
+	t.Run("captured through real gateway", func(t *testing.T) {
+		protocol := domain.ProtocolOpenAIChat
+		adapter := &agentTestAdapter{protocol: protocol, events: []providers.StreamEvent{
+			{Type: providers.EventReasoningDelta, Text: "think"},
+			{Type: providers.EventTextDelta, Text: `{"rationale":"recon","add_nodes":[{"title":"Probe target","agent_role":"recon","instructions":"Probe the target","tool_intent":["http_fetch"],"expected_output":"stack","success_criteria":"identified","depends_on_node_ids":[]}],"cancel_node_ids":[],"edges":[]}`},
+			{Type: providers.EventUsage, Usage: &providers.Usage{InputTokens: 10, OutputTokens: 5}},
+			{Type: providers.EventDone, StopReason: "stop"},
+		}}
+		reg := providers.NewRegistryWith(map[domain.Protocol]providers.Adapter{protocol: adapter})
+		client := gateway.New(reg, nil)
+		recorder := &agentCaptureRecorder{}
+		client.Capturer = recorder
+		s := NewSet(client)
+		_, err := s.Plan(context.Background(), PlannerRequest{
+			Call:  testCallContext(),
+			Goal:  "Test target",
+			Nonce: "nonce-1",
+		})
+		require.NoError(t, err)
+		require.Len(t, recorder.recs, 1)
+		assert.Equal(t, "u7-v1", recorder.recs[0].PromptVersion)
+		assert.Equal(t, PromptSchemaVersion, recorder.recs[0].PromptVersion)
+		assert.Equal(t, RolePlanner, recorder.recs[0].AgentRole)
+		assert.Equal(t, "think", recorder.recs[0].ReasoningText)
+	})
+}

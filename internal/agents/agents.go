@@ -38,6 +38,11 @@ const (
 	RoleCurator    = "curator"
 )
 
+// PromptSchemaVersion identifies the prompt/tool schema version propagated to
+// every agent gateway call so captured trajectories can be filtered by prompt
+// version.
+const PromptSchemaVersion = "u7-v1"
+
 const (
 	// maxUntrustedBytes caps untrusted content embedded in prompts.
 	maxUntrustedBytes = 64 * 1024
@@ -289,10 +294,11 @@ func (s *Set) callModel(ctx context.Context, cc CallContext, system string, mess
 			Tools:     tools,
 			MaxTokens: maxTokens,
 		},
-		RunID:       cc.RunID,
-		NodeID:      cc.NodeID,
-		AgentRole:   cc.AgentRole,
-		MaxAttempts: cc.MaxAttempts,
+		RunID:         cc.RunID,
+		NodeID:        cc.NodeID,
+		AgentRole:     cc.AgentRole,
+		PromptVersion: PromptSchemaVersion,
+		MaxAttempts:   cc.MaxAttempts,
 	}
 	return s.Gateway.Call(ctx, req)
 }

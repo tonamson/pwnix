@@ -18,21 +18,57 @@ const (
 	defaultMaxAttempts = 3
 	maxRetryAfter      = 60 * time.Second
 	usageRecordTimeout = 5 * time.Second
+	captureTimeout     = 2 * time.Second
 )
 
 // CallRequest describes one provider call. Optional fields override the
 // corresponding Client defaults; MaxAttempts <= 0 defaults to 3.
 type CallRequest struct {
-	Profile     domain.ProviderProfile
-	Creds       providers.Credentials
-	Req         providers.Request
-	RunID       string
-	NodeID      string
-	AgentRole   string
-	MaxAttempts int
-	Now         func() time.Time
-	Sleep       func(context.Context, time.Duration) error
-	Jitter      func(time.Duration) time.Duration
+	Profile       domain.ProviderProfile
+	Creds         providers.Credentials
+	Req           providers.Request
+	RunID         string
+	NodeID        string
+	AgentRole     string
+	PromptVersion string
+	MaxAttempts   int
+	Now           func() time.Time
+	Sleep         func(context.Context, time.Duration) error
+	Jitter        func(time.Duration) time.Duration
+}
+
+// CallCapture is one provider attempt observed by the gateway for trajectory
+// capture. It never includes provider credentials; callers (the Capturer)
+// must redact and persist it best-effort.
+type CallCapture struct {
+	RunID              string
+	NodeID             string
+	AgentRole          string
+	PromptVersion      string
+	ProviderProfileID  string
+	Protocol           string
+	Model              string
+	Attempt            int
+	System             string
+	Messages           []providers.Message
+	Tools              []providers.ToolSpec
+	MaxTokens          int
+	Temperature        *float64
+	ResponseText       string
+	ToolCalls          []providers.ToolCall
+	ReasoningText      string
+	StopReason         string
+	Usage              providers.Usage
+	Error              string
+	LatencyMS          int
+	ProviderRequestID  string
+	ReasoningAvailable bool
+}
+
+// Capturer receives every provider attempt for trajectory capture. Capture is
+// best-effort: returned errors never affect the LLM call result.
+type Capturer interface {
+	CaptureCall(ctx context.Context, rec CallCapture) error
 }
 
 // CallResult is the outcome of a provider call. On errors after partial
@@ -50,6 +86,7 @@ type CallResult struct {
 type Client struct {
 	Registry *providers.Registry
 	Store    *store.Store
+	Capturer Capturer
 	Now      func() time.Time
 	Sleep    func(context.Context, time.Duration) error
 	Jitter   func(time.Duration) time.Duration
@@ -111,16 +148,31 @@ func (c *Client) Call(ctx context.Context, req CallRequest) (CallResult, error) 
 		}
 		result.Attempts = attempt
 		attemptStart := nowFn()
+		attemptIndex := attempt - 1
 
 		ch, err := adapter.Stream(ctx, req.Profile, req.Creds, req.Req)
 		if err != nil {
+			latency := elapsedMS(nowFn, attemptStart)
 			if ctxErr := ctx.Err(); ctxErr != nil {
+				c.captureAttempt(ctx, req, attemptIndex, captureAttemptResult{
+					errorText: redactedErrorString(ctxErr, req.Creds),
+					latencyMS: latency,
+				})
 				return result, ctxErr
 			}
+			redactedErr := redactError(err, req.Creds)
 			retryable, retryAfter := classifyError(err, nowFn())
 			if !retryable || attempt >= maxAttempts {
-				return result, redactError(err, req.Creds)
+				c.captureAttempt(ctx, req, attemptIndex, captureAttemptResult{
+					errorText: redactedErr.Error(),
+					latencyMS: latency,
+				})
+				return result, redactedErr
 			}
+			c.captureAttempt(ctx, req, attemptIndex, captureAttemptResult{
+				errorText: redactedErr.Error(),
+				latencyMS: latency,
+			})
 			delay := retryDelay(attempt, retryAfter, jitterFn)
 			if sleepErr := sleepFn(ctx, delay); sleepErr != nil {
 				return result, sleepErr
@@ -128,7 +180,12 @@ func (c *Client) Call(ctx context.Context, req CallRequest) (CallResult, error) 
 			continue
 		}
 		if ch == nil {
-			return result, errors.New("provider adapter returned nil stream")
+			nilErr := errors.New("provider adapter returned nil stream")
+			c.captureAttempt(ctx, req, attemptIndex, captureAttemptResult{
+				errorText: nilErr.Error(),
+				latencyMS: elapsedMS(nowFn, attemptStart),
+			})
+			return result, nilErr
 		}
 
 		att := consumeStream(ctx, ch)
@@ -137,6 +194,15 @@ func (c *Client) Call(ctx context.Context, req CallRequest) (CallResult, error) 
 			result.ToolCalls = att.toolCalls
 			result.StopReason = att.stopReason
 			if att.text == "" && len(att.toolCalls) == 0 {
+				c.captureAttempt(ctx, req, attemptIndex, captureAttemptResult{
+					text:               att.text,
+					toolCalls:          att.toolCalls,
+					reasoning:          att.reasoning,
+					reasoningAvailable: att.reasoningAvailable,
+					stopReason:         att.stopReason,
+					errorText:          redactedErrorString(att.ctxErr, req.Creds),
+					latencyMS:          elapsedMS(nowFn, attemptStart),
+				})
 				return result, att.ctxErr
 			}
 			// Context cancellation after output was committed is finalized
@@ -144,18 +210,50 @@ func (c *Client) Call(ctx context.Context, req CallRequest) (CallResult, error) 
 			// persist it with a detached context, and do not retry.
 			usage := finalizeUsage(att.usage, req.Req, req.Profile.Protocol, att.text)
 			result.Usage = usage
-			recordID, recErr := c.recordUsage(ctx, req, usage, elapsedMS(nowFn, attemptStart), nowFn)
+			latency := elapsedMS(nowFn, attemptStart)
+			recordID, recErr := c.recordUsage(ctx, req, usage, latency, nowFn)
 			result.UsageRecordID = recordID
 			if recErr != nil {
-				return result, redactError(errors.Join(att.ctxErr, fmt.Errorf("record usage: %w", recErr)), req.Creds)
+				finalErr := redactError(errors.Join(att.ctxErr, fmt.Errorf("record usage: %w", recErr)), req.Creds)
+				c.captureAttempt(ctx, req, attemptIndex, captureAttemptResult{
+					text:               att.text,
+					toolCalls:          att.toolCalls,
+					reasoning:          att.reasoning,
+					reasoningAvailable: att.reasoningAvailable,
+					stopReason:         att.stopReason,
+					usage:              usage,
+					errorText:          finalErr.Error(),
+					latencyMS:          latency,
+				})
+				return result, finalErr
 			}
+			c.captureAttempt(ctx, req, attemptIndex, captureAttemptResult{
+				text:               att.text,
+				toolCalls:          att.toolCalls,
+				reasoning:          att.reasoning,
+				reasoningAvailable: att.reasoningAvailable,
+				stopReason:         att.stopReason,
+				usage:              usage,
+				errorText:          redactedErrorString(att.ctxErr, req.Creds),
+				latencyMS:          latency,
+			})
 			return result, att.ctxErr
 		}
 
 		if att.streamErr != nil {
 			committed := att.text != "" || len(att.toolCalls) > 0
 			streamErr := redactError(att.streamErr, req.Creds)
+			latency := elapsedMS(nowFn, attemptStart)
 			if !committed {
+				c.captureAttempt(ctx, req, attemptIndex, captureAttemptResult{
+					text:               att.text,
+					toolCalls:          att.toolCalls,
+					reasoning:          att.reasoning,
+					reasoningAvailable: att.reasoningAvailable,
+					stopReason:         att.stopReason,
+					errorText:          streamErr.Error(),
+					latencyMS:          latency,
+				})
 				if attempt >= maxAttempts {
 					return result, streamErr
 				}
@@ -171,11 +269,32 @@ func (c *Client) Call(ctx context.Context, req CallRequest) (CallResult, error) 
 			result.ToolCalls = att.toolCalls
 			result.Usage = usage
 			result.StopReason = att.stopReason
-			recordID, recErr := c.recordUsage(ctx, req, usage, elapsedMS(nowFn, attemptStart), nowFn)
+			recordID, recErr := c.recordUsage(ctx, req, usage, latency, nowFn)
 			result.UsageRecordID = recordID
 			if recErr != nil {
-				return result, redactError(errors.Join(streamErr, fmt.Errorf("record usage: %w", recErr)), req.Creds)
+				finalErr := redactError(errors.Join(streamErr, fmt.Errorf("record usage: %w", recErr)), req.Creds)
+				c.captureAttempt(ctx, req, attemptIndex, captureAttemptResult{
+					text:               att.text,
+					toolCalls:          att.toolCalls,
+					reasoning:          att.reasoning,
+					reasoningAvailable: att.reasoningAvailable,
+					stopReason:         att.stopReason,
+					usage:              usage,
+					errorText:          finalErr.Error(),
+					latencyMS:          latency,
+				})
+				return result, finalErr
 			}
+			c.captureAttempt(ctx, req, attemptIndex, captureAttemptResult{
+				text:               att.text,
+				toolCalls:          att.toolCalls,
+				reasoning:          att.reasoning,
+				reasoningAvailable: att.reasoningAvailable,
+				stopReason:         att.stopReason,
+				usage:              usage,
+				errorText:          streamErr.Error(),
+				latencyMS:          latency,
+			})
 			return result, streamErr
 		}
 
@@ -184,43 +303,70 @@ func (c *Client) Call(ctx context.Context, req CallRequest) (CallResult, error) 
 		result.ToolCalls = att.toolCalls
 		result.Usage = usage
 		result.StopReason = att.stopReason
-		recordID, recErr := c.recordUsage(ctx, req, usage, elapsedMS(nowFn, attemptStart), nowFn)
+		latency := elapsedMS(nowFn, attemptStart)
+		recordID, recErr := c.recordUsage(ctx, req, usage, latency, nowFn)
 		result.UsageRecordID = recordID
 		if recErr != nil {
-			return result, redactError(fmt.Errorf("record usage: %w", recErr), req.Creds)
+			finalErr := redactError(fmt.Errorf("record usage: %w", recErr), req.Creds)
+			c.captureAttempt(ctx, req, attemptIndex, captureAttemptResult{
+				text:               att.text,
+				toolCalls:          att.toolCalls,
+				reasoning:          att.reasoning,
+				reasoningAvailable: att.reasoningAvailable,
+				stopReason:         att.stopReason,
+				usage:              usage,
+				errorText:          finalErr.Error(),
+				latencyMS:          latency,
+			})
+			return result, finalErr
 		}
+		c.captureAttempt(ctx, req, attemptIndex, captureAttemptResult{
+			text:               att.text,
+			toolCalls:          att.toolCalls,
+			reasoning:          att.reasoning,
+			reasoningAvailable: att.reasoningAvailable,
+			stopReason:         att.stopReason,
+			usage:              usage,
+			latencyMS:          latency,
+		})
 		return result, nil
 	}
 }
 
 type attemptResult struct {
-	text       string
-	toolCalls  []providers.ToolCall
-	usage      *providers.Usage
-	stopReason string
-	sawDone    bool
-	streamErr  error
-	ctxErr     error
+	text               string
+	toolCalls          []providers.ToolCall
+	reasoning          string
+	reasoningAvailable bool
+	usage              *providers.Usage
+	stopReason         string
+	sawDone            bool
+	streamErr          error
+	ctxErr             error
 }
 
 func consumeStream(ctx context.Context, ch <-chan providers.StreamEvent) attemptResult {
 	var res attemptResult
 	var text strings.Builder
+	var reasoning strings.Builder
 	for {
 		select {
 		case <-ctx.Done():
 			if res.sawDone {
 				res.text = text.String()
+				res.reasoning = reasoning.String()
 				drainStream(ch)
 				return res
 			}
 			res.ctxErr = ctx.Err()
 			res.text = text.String()
+			res.reasoning = reasoning.String()
 			drainStream(ch)
 			return res
 		case ev, ok := <-ch:
 			if !ok {
 				res.text = text.String()
+				res.reasoning = reasoning.String()
 				if !res.sawDone {
 					if ctxErr := ctx.Err(); ctxErr != nil {
 						res.ctxErr = ctxErr
@@ -233,6 +379,9 @@ func consumeStream(ctx context.Context, ch <-chan providers.StreamEvent) attempt
 			switch ev.Type {
 			case providers.EventTextDelta:
 				text.WriteString(ev.Text)
+			case providers.EventReasoningDelta:
+				reasoning.WriteString(ev.Text)
+				res.reasoningAvailable = true
 			case providers.EventToolCall:
 				if ev.ToolCall != nil {
 					tc := *ev.ToolCall
@@ -248,6 +397,7 @@ func consumeStream(ctx context.Context, ch <-chan providers.StreamEvent) attempt
 				res.stopReason = ev.StopReason
 			case providers.EventError:
 				res.text = text.String()
+				res.reasoning = reasoning.String()
 				msg := strings.TrimSpace(ev.Error)
 				if msg == "" {
 					res.streamErr = errors.New("provider stream error")
@@ -266,6 +416,98 @@ func drainStream(ch <-chan providers.StreamEvent) {
 		for range ch {
 		}
 	}()
+}
+
+type captureAttemptResult struct {
+	text               string
+	toolCalls          []providers.ToolCall
+	reasoning          string
+	reasoningAvailable bool
+	stopReason         string
+	usage              providers.Usage
+	errorText          string
+	latencyMS          int
+}
+
+// captureAttempt invokes the optional Capturer for one attempt with a detached
+// context and a short timeout. Capture is best-effort: errors are ignored and
+// never alter the LLM call result or error. The capture record never carries
+// provider credentials.
+func (c *Client) captureAttempt(ctx context.Context, req CallRequest, attempt int, res captureAttemptResult) {
+	if c == nil || c.Capturer == nil {
+		return
+	}
+	rec := CallCapture{
+		RunID:              req.RunID,
+		NodeID:             req.NodeID,
+		AgentRole:          req.AgentRole,
+		PromptVersion:      req.PromptVersion,
+		ProviderProfileID:  req.Profile.ID,
+		Protocol:           string(req.Profile.Protocol),
+		Model:              req.Req.Model,
+		Attempt:            attempt,
+		System:             req.Req.System,
+		Messages:           cloneCaptureMessages(req.Req.Messages),
+		Tools:              cloneCaptureTools(req.Req.Tools),
+		MaxTokens:          req.Req.MaxTokens,
+		Temperature:        cloneFloat64Ptr(req.Req.Temperature),
+		ResponseText:       res.text,
+		ToolCalls:          append([]providers.ToolCall(nil), res.toolCalls...),
+		ReasoningText:      res.reasoning,
+		StopReason:         res.stopReason,
+		Usage:              res.usage,
+		Error:              res.errorText,
+		LatencyMS:          res.latencyMS,
+		ReasoningAvailable: res.reasoningAvailable,
+	}
+	captureCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), captureTimeout)
+	defer cancel()
+	_ = c.Capturer.CaptureCall(captureCtx, rec)
+}
+
+func cloneCaptureMessages(in []providers.Message) []providers.Message {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]providers.Message, len(in))
+	for i, m := range in {
+		cp := m
+		if len(m.Content) > 0 {
+			cp.Content = append([]providers.ContentPart(nil), m.Content...)
+		}
+		out[i] = cp
+	}
+	return out
+}
+
+func cloneCaptureTools(in []providers.ToolSpec) []providers.ToolSpec {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]providers.ToolSpec, len(in))
+	for i, t := range in {
+		cp := t
+		if t.InputSchema != nil {
+			cp.InputSchema = append(json.RawMessage(nil), t.InputSchema...)
+		}
+		out[i] = cp
+	}
+	return out
+}
+
+func cloneFloat64Ptr(in *float64) *float64 {
+	if in == nil {
+		return nil
+	}
+	v := *in
+	return &v
+}
+
+func redactedErrorString(err error, creds providers.Credentials) string {
+	if err == nil {
+		return ""
+	}
+	return redactError(err, creds).Error()
 }
 
 func classifyError(err error, now time.Time) (retryable bool, retryAfter time.Duration) {
