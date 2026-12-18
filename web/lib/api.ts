@@ -13,6 +13,7 @@ import {
   parseContentDispositionFilename,
   sanitizeDownloadFilename,
 } from '@/lib/download.mjs';
+import {defaultSystemLogFilename} from '@/lib/logs.mjs';
 import {caseItemStatusPayload} from '@/lib/report.mjs';
 import type {
   Approval,
@@ -737,7 +738,7 @@ export async function exportSystemLogs(
   const {blob, headers} = await fetchDownload(apiPaths.logsSystemExport({file}), options);
   return {
     blob,
-    filename: downloadFilenameFromHeaders(headers, `${file || 'system-logs'}.jsonl`),
+    filename: downloadFilenameFromHeaders(headers, defaultSystemLogFilename(file)),
   };
 }
 

@@ -951,6 +951,7 @@
     "rollupLoading": "Loading engagement rollup...",
     "rollupLoadError": "Could not load engagement rollup",
     "rollupEmpty": "Select an engagement to preview its rollup report.",
+    "rollupNotLoaded": "Load the rollup preview to see the aggregated report for this engagement.",
     "rollupGeneratedAt": "Generated",
     "rollupFindingsTitle": "Aggregated findings",
     "rollupNoFindings": "No findings in this rollup.",

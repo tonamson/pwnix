@@ -951,6 +951,7 @@
     "rollupLoading": "Đang tải báo cáo tổng hợp...",
     "rollupLoadError": "Không thể tải báo cáo tổng hợp chiến dịch",
     "rollupEmpty": "Chọn một chiến dịch để xem trước báo cáo tổng hợp.",
+    "rollupNotLoaded": "Tải xem trước báo cáo tổng hợp để xem báo cáo tổng hợp cho chiến dịch này.",
     "rollupGeneratedAt": "Tạo lúc",
     "rollupFindingsTitle": "Phát hiện tổng hợp",
     "rollupNoFindings": "Không có phát hiện trong báo cáo tổng hợp.",

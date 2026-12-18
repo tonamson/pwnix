@@ -183,6 +183,7 @@ export default function ReportsClient() {
   const [engagementsTick, setEngagementsTick] = useState(0);
   const [selectedEngagementId, setSelectedEngagementId] = useState<string | null>(null);
 
+  const [reportsReady, setReportsReady] = useState(false);
   const [reports, setReports] = useState<ReportListEntry[]>([]);
   const [reportsTotal, setReportsTotal] = useState(0);
   const [reportsOffset, setReportsOffset] = useState(0);
@@ -222,6 +223,7 @@ export default function ReportsClient() {
   const desiredRunIdRef = useRef<string | null>(null);
   const selectedRunIdRef = useRef<string | null>(null);
   const loadedEngagementRef = useRef<string | null>(null);
+  const actionRequestRef = useRef(0);
 
   useEffect(() => {
     setReportLang(readStoredReportLang());
@@ -296,6 +298,7 @@ export default function ReportsClient() {
       setEngagementsLoaded(false);
       setEngagementsError('');
       setSelectedEngagementId(null);
+      setReportsReady(false);
       setReports([]);
       setReportsTotal(0);
       setReportsOffset(0);
@@ -318,6 +321,7 @@ export default function ReportsClient() {
       setPendingAction(null);
       setActionError('');
       setConfirmReject(null);
+      actionRequestRef.current += 1;
       desiredRunIdRef.current = null;
       loadedEngagementRef.current = null;
       return;
@@ -328,6 +332,7 @@ export default function ReportsClient() {
       setEngagementsLoading(true);
       setEngagementsLoaded(false);
       setEngagementsError('');
+      setReportsReady(false);
       try {
         const list = await listEngagements({signal});
         if (signal.aborted) return;
@@ -367,12 +372,15 @@ export default function ReportsClient() {
         if (signal.aborted) return;
         desiredRunIdRef.current = queryRun !== '' ? queryRun : null;
         loadedEngagementRef.current = null;
+        actionRequestRef.current += 1;
         setSelectedRunId(null);
         setSelectedEngagementId(chosen);
+        setReportsReady(true);
       } catch (err) {
         if (signal.aborted) return;
         setEngagementsError(errorMessage(err));
         setEngagementsLoaded(true);
+        setReportsReady(true);
       } finally {
         if (!signal.aborted) setEngagementsLoading(false);
       }
@@ -384,7 +392,7 @@ export default function ReportsClient() {
   // Load the paginated list of generated reports for the selected engagement
   // (or all engagements when no filter is selected).
   useEffect(() => {
-    if (!ready || !token) return;
+    if (!ready || !token || !reportsReady) return;
     const controller = new AbortController();
     const {signal} = controller;
     async function loadReportsList() {
@@ -413,7 +421,7 @@ export default function ReportsClient() {
     }
     void loadReportsList();
     return () => controller.abort();
-  }, [ready, token, selectedEngagementId, reportsOffset, reportsTick]);
+  }, [ready, token, reportsReady, selectedEngagementId, reportsOffset, reportsTick]);
 
   // Load runs for the selected engagement (fallback selector for runs without
   // a report yet).
@@ -451,6 +459,9 @@ export default function ReportsClient() {
           pick = wanted;
         } else if (list.length > 0) {
           pick = list[0].id;
+        }
+        if (pick !== selectedRunIdRef.current) {
+          actionRequestRef.current += 1;
         }
         setSelectedRunId(pick);
         selectedRunIdRef.current = pick;
@@ -567,6 +578,7 @@ export default function ReportsClient() {
   }, [selectedEngagementId]);
 
   const selectEngagement = useCallback((value: string) => {
+    actionRequestRef.current += 1;
     desiredRunIdRef.current = null;
     setSelectedRunId(null);
     selectedRunIdRef.current = null;
@@ -592,25 +604,34 @@ export default function ReportsClient() {
   }, []);
 
   function selectRun(id: string) {
-    if (id !== selectedRunId) {
+    const nextId = id === '' ? null : id;
+    if (nextId !== selectedRunId) {
+      actionRequestRef.current += 1;
       desiredRunIdRef.current = null;
       setReport(null);
       setSnapshots([]);
       setReportError('');
-      setReportLoading(true);
+      setReportLoading(nextId !== null);
       setSnapshotsError('');
-      setSnapshotsLoading(true);
-      setSelectedRunId(id);
-      selectedRunIdRef.current = id;
+      setSnapshotsLoading(nextId !== null);
+      setPendingAction(null);
+      setActionError('');
+      setConfirmReject(null);
+      setSelectedRunId(nextId);
+      selectedRunIdRef.current = nextId;
     }
   }
 
   function selectReportEntry(entry: ReportListEntry) {
     if (entry.engagement_id !== selectedEngagementId) {
+      actionRequestRef.current += 1;
       desiredRunIdRef.current = entry.run_id;
       loadedEngagementRef.current = null;
       setSelectedRunId(null);
       selectedRunIdRef.current = null;
+      setPendingAction(null);
+      setActionError('');
+      setConfirmReject(null);
       setReport(null);
       setSnapshots([]);
       setReportsOffset(0);
@@ -702,27 +723,39 @@ export default function ReportsClient() {
 
   async function applyFindingStatus(findingId: string, status: CaseStatus) {
     if (!selectedRunId || !findingId) return;
+    const runId = selectedRunId;
+    const actionToken = actionRequestRef.current + 1;
+    actionRequestRef.current = actionToken;
+    const isCurrent = () =>
+      actionRequestRef.current === actionToken && selectedRunIdRef.current === runId;
     setPendingAction({id: findingId, status});
     setActionError('');
     try {
-      await updateCaseItemStatus(selectedRunId, findingId, status);
-      const rebuilt = await rebuildRunReport(selectedRunId);
+      await updateCaseItemStatus(runId, findingId, status);
+      if (!isCurrent()) return;
+      const rebuilt = await rebuildRunReport(runId);
+      if (!isCurrent()) return;
       let nextReport: CaseItem | null = rebuilt?.report ?? null;
       try {
-        const fresh = await getRunReport(selectedRunId);
+        const fresh = await getRunReport(runId);
+        if (!isCurrent()) return;
         if (fresh?.report) nextReport = fresh.report;
       } catch {
+        if (!isCurrent()) return;
         // Keep the rebuild response when the follow-up read fails.
       }
       try {
-        const modelBody = await getRunReportModel(selectedRunId);
+        const modelBody = await getRunReportModel(runId);
+        if (!isCurrent()) return;
         if (modelBody?.model && nextReport) {
           const content = asRecord(parseMaybeJSON(nextReport.content_json)) ?? {};
           nextReport = {...nextReport, content_json: {...content, model: modelBody.model}};
         }
       } catch {
+        if (!isCurrent()) return;
         // A legacy report may not expose a structured model.
       }
+      if (!isCurrent()) return;
       if (nextReport) setReport(nextReport);
       const fields = nextReport ? reportSummaryFields(nextReport) : null;
       const warnings = fields?.warnings ?? [];
@@ -734,11 +767,12 @@ export default function ReportsClient() {
       setConfirmReject(null);
       setReportsTick((value) => value + 1);
     } catch (err) {
+      if (!isCurrent()) return;
       const message = errorMessage(err);
       setActionError(message);
       toast({title: t('findingUpdateError'), description: message, tone: 'danger'});
     } finally {
-      setPendingAction(null);
+      if (actionRequestRef.current === actionToken) setPendingAction(null);
     }
   }
 
@@ -1154,7 +1188,7 @@ export default function ReportsClient() {
                 ) : rollupLoading ? (
                   <ListSkeleton label={t('rollupLoading')} rows={2} />
                 ) : !rollup || !rollupContent ? (
-                  <EmptyState title={t('rollupEmpty')} className="py-6" />
+                  <EmptyState title={t('rollupNotLoaded')} className="py-6" />
                 ) : (
                   <>
                     <div className="flex flex-wrap items-center gap-2">
@@ -1654,7 +1688,8 @@ export default function ReportsClient() {
                     <div className="flex flex-wrap items-center gap-2">
                       <CardTitle>{t('graphTitle')}</CardTitle>
                       {reportContent.model?.graph &&
-                      typeof reportContent.model.graph.snapshot_seq === 'number' ? (
+                      typeof reportContent.model.graph.snapshot_seq === 'number' &&
+                      reportContent.model.graph.snapshot_seq > 0 ? (
                         <Badge tone="neutral">
                           {t('graphSnapshotSeq')}: {reportContent.model.graph.snapshot_seq}
                         </Badge>

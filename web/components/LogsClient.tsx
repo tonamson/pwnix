@@ -31,6 +31,7 @@ import {exportAuditLogs, exportSystemLogs, getLogEvents, getSystemLogs} from '@/
 import type {LogEventsQuery} from '@/lib/api';
 import {triggerBlobDownload} from '@/lib/download.mjs';
 import {formatDateTimeLocal, formatNumber, humanizeEnum} from '@/lib/format';
+import {auditExportQuery} from '@/lib/logs.mjs';
 import {
   EVENT_ACTOR_LABEL_KEYS,
   EVENT_KIND_LABEL_KEYS,
@@ -402,7 +403,7 @@ export default function LogsClient() {
     if (loading || auditExporting) return;
     setAuditExporting(true);
     try {
-      const result = await exportAuditLogs(applied);
+      const result = await exportAuditLogs(auditExportQuery(applied));
       triggerBlobDownload(result.blob, result.filename);
       const count = formatNumber(result.exported ?? events.length, locale);
       const truncated = result.truncated ? t('auditExportedTruncated') : '';
@@ -953,7 +954,6 @@ export default function LogsClient() {
                     variant="secondary"
                     size="sm"
                     onClick={() => {
-                      setSystemFile('');
                       setSystemTick((value) => value + 1);
                     }}
                   >

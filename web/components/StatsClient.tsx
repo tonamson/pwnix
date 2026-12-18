@@ -27,6 +27,7 @@ import {getStatsOverview, getStatsUsageBreakdown} from '@/lib/api';
 import type {UsageStatsQuery} from '@/lib/api';
 import {formatDateTimeLocal, formatNumber, humanizeEnum, statusTone} from '@/lib/format';
 import {errorMessage, truncateText} from '@/lib/run';
+import {paginateRows} from '@/lib/stats.mjs';
 import {useToken} from '@/lib/token';
 import type {StatsOverview, UsageBucket, UsageMetrics} from '@/lib/types';
 
@@ -253,6 +254,7 @@ export default function StatsClient() {
   const [groupBy, setGroupBy] = useState<UsageGroupBy>('agent_role');
   const [offset, setOffset] = useState(0);
   const [rows, setRows] = useState<UsageBucket[]>([]);
+  const [hasNextPage, setHasNextPage] = useState(false);
   const [totals, setTotals] = useState<UsageMetrics | null>(null);
   const [loading, setLoading] = useState(false);
   const [loaded, setLoaded] = useState(false);
@@ -269,6 +271,7 @@ export default function StatsClient() {
     if (!ready) return;
     if (!token) {
       setRows([]);
+      setHasNextPage(false);
       setTotals(null);
       setLoading(false);
       setLoaded(false);
@@ -284,16 +287,19 @@ export default function StatsClient() {
         const query: UsageStatsQuery = {
           ...applied,
           group_by: groupBy,
-          limit: PAGE_LIMIT,
+          limit: PAGE_LIMIT + 1,
           offset,
         };
         const body = await getStatsUsageBreakdown(query, {signal});
         if (signal.aborted) return;
-        setRows(Array.isArray(body?.data) ? body.data : []);
+        const page = paginateRows(body?.data, PAGE_LIMIT);
+        setRows(page.visible);
+        setHasNextPage(page.hasNext);
         setTotals(body?.totals ?? null);
         setLoaded(true);
       } catch (err) {
         if (signal.aborted) return;
+        setHasNextPage(false);
         setError(errorMessage(err));
         setLoaded(true);
       } finally {
@@ -471,7 +477,8 @@ export default function StatsClient() {
             : groupBy}`;
   const paginationFrom = offset + 1;
   const paginationTo = offset + rows.length;
-  const canNextPage = rows.length >= PAGE_LIMIT && !loading;
+  const canNextPage = hasNextPage && !loading;
+  const showPagination = rows.length > 0 || offset > 0 || hasNextPage;
 
   return (
     <div className="space-y-6">
@@ -640,12 +647,6 @@ export default function StatsClient() {
         />
       ) : !loaded || (loading && rows.length === 0) ? (
         <StatsSkeleton label={t('loading')} />
-      ) : rows.length === 0 ? (
-        <EmptyState
-          title={t('emptyTitle')}
-          description={t('emptyDescription')}
-          className="py-10"
-        />
       ) : (
         <>
           <section
@@ -738,94 +739,106 @@ export default function StatsClient() {
               <CardTitle>{t('tableTitle')}</CardTitle>
             </CardHeader>
             <CardContent className="space-y-3">
-              <Table>
-                <TableCaption>{t('tableCaption')}</TableCaption>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead>{t(GROUP_COLUMN_KEYS[groupBy])}</TableHead>
-                    <TableHead className="text-right">{t('colRequests')}</TableHead>
-                    <TableHead className="text-right">{t('colEstimated')}</TableHead>
-                    <TableHead className="text-right">{t('colInputTokens')}</TableHead>
-                    <TableHead className="text-right">{t('colOutputTokens')}</TableHead>
-                    <TableHead className="text-right">{t('colCacheRead')}</TableHead>
-                    <TableHead className="text-right">{t('colCacheWrite')}</TableHead>
-                    <TableHead className="text-right">{t('colReasoning')}</TableHead>
-                    <TableHead className="text-right">{t('colTotalTokens')}</TableHead>
-                    <TableHead className="text-right">{t('colAvgLatency')}</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {rows.map((row, index) => {
-                    const rawKey = bucketKey(row, groupBy);
-                    const label =
-                      groupBy === 'agent_role'
-                        ? roleText(rawKey)
-                        : rawKey || t('unknown');
-                    return (
-                      <TableRow
-                        key={`${groupBy}|${rawKey}|${offset}|${index}`}
-                      >
-                        <TableCell className="break-all font-mono text-xs">
-                          {label}
-                        </TableCell>
-                        <TableCell className="text-right tabular-nums">
-                          {formatNumber(row.requests, locale)}
-                        </TableCell>
-                        <TableCell className="text-right tabular-nums">
-                          {formatNumber(row.estimated_requests, locale)}
-                        </TableCell>
-                        <TableCell className="text-right tabular-nums">
-                          {formatNumber(row.input_tokens, locale)}
-                        </TableCell>
-                        <TableCell className="text-right tabular-nums">
-                          {formatNumber(row.output_tokens, locale)}
-                        </TableCell>
-                        <TableCell className="text-right tabular-nums">
-                          {formatNumber(row.cache_read_tokens, locale)}
-                        </TableCell>
-                        <TableCell className="text-right tabular-nums">
-                          {formatNumber(row.cache_write_tokens, locale)}
-                        </TableCell>
-                        <TableCell className="text-right tabular-nums">
-                          {formatNumber(row.reasoning_tokens, locale)}
-                        </TableCell>
-                        <TableCell className="text-right tabular-nums">
-                          {formatNumber(row.total_tokens, locale)}
-                        </TableCell>
-                        <TableCell className="text-right tabular-nums">
-                          {formatNumber(row.avg_latency_ms, locale)}
-                        </TableCell>
-                      </TableRow>
-                    );
-                  })}
-                </TableBody>
-              </Table>
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <p className="text-xs text-muted">
-                  {t('paginationRange', {
-                    from: formatNumber(paginationFrom, locale),
-                    to: formatNumber(paginationTo, locale),
-                  })}
-                </p>
-                <div className="flex flex-wrap items-center gap-2">
-                  <Button
-                    variant="secondary"
-                    size="sm"
-                    disabled={offset === 0 || loading}
-                    onClick={() => setOffset(Math.max(0, offset - PAGE_LIMIT))}
-                  >
-                    {t('paginationPrev')}
-                  </Button>
-                  <Button
-                    variant="secondary"
-                    size="sm"
-                    disabled={!canNextPage}
-                    onClick={() => setOffset(offset + PAGE_LIMIT)}
-                  >
-                    {t('paginationNext')}
-                  </Button>
+              {rows.length === 0 ? (
+                <EmptyState
+                  title={t('emptyTitle')}
+                  description={t('emptyDescription')}
+                  className="py-10"
+                />
+              ) : (
+                <Table>
+                  <TableCaption>{t('tableCaption')}</TableCaption>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>{t(GROUP_COLUMN_KEYS[groupBy])}</TableHead>
+                      <TableHead className="text-right">{t('colRequests')}</TableHead>
+                      <TableHead className="text-right">{t('colEstimated')}</TableHead>
+                      <TableHead className="text-right">{t('colInputTokens')}</TableHead>
+                      <TableHead className="text-right">{t('colOutputTokens')}</TableHead>
+                      <TableHead className="text-right">{t('colCacheRead')}</TableHead>
+                      <TableHead className="text-right">{t('colCacheWrite')}</TableHead>
+                      <TableHead className="text-right">{t('colReasoning')}</TableHead>
+                      <TableHead className="text-right">{t('colTotalTokens')}</TableHead>
+                      <TableHead className="text-right">{t('colAvgLatency')}</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {rows.map((row, index) => {
+                      const rawKey = bucketKey(row, groupBy);
+                      const label =
+                        groupBy === 'agent_role'
+                          ? roleText(rawKey)
+                          : rawKey || t('unknown');
+                      return (
+                        <TableRow
+                          key={`${groupBy}|${rawKey}|${offset}|${index}`}
+                        >
+                          <TableCell className="break-all font-mono text-xs">
+                            {label}
+                          </TableCell>
+                          <TableCell className="text-right tabular-nums">
+                            {formatNumber(row.requests, locale)}
+                          </TableCell>
+                          <TableCell className="text-right tabular-nums">
+                            {formatNumber(row.estimated_requests, locale)}
+                          </TableCell>
+                          <TableCell className="text-right tabular-nums">
+                            {formatNumber(row.input_tokens, locale)}
+                          </TableCell>
+                          <TableCell className="text-right tabular-nums">
+                            {formatNumber(row.output_tokens, locale)}
+                          </TableCell>
+                          <TableCell className="text-right tabular-nums">
+                            {formatNumber(row.cache_read_tokens, locale)}
+                          </TableCell>
+                          <TableCell className="text-right tabular-nums">
+                            {formatNumber(row.cache_write_tokens, locale)}
+                          </TableCell>
+                          <TableCell className="text-right tabular-nums">
+                            {formatNumber(row.reasoning_tokens, locale)}
+                          </TableCell>
+                          <TableCell className="text-right tabular-nums">
+                            {formatNumber(row.total_tokens, locale)}
+                          </TableCell>
+                          <TableCell className="text-right tabular-nums">
+                            {formatNumber(row.avg_latency_ms, locale)}
+                          </TableCell>
+                        </TableRow>
+                      );
+                    })}
+                  </TableBody>
+                </Table>
+              )}
+              {showPagination ? (
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="text-xs text-muted">
+                    {rows.length > 0
+                      ? t('paginationRange', {
+                          from: formatNumber(paginationFrom, locale),
+                          to: formatNumber(paginationTo, locale),
+                        })
+                      : null}
+                  </p>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      disabled={offset === 0 || loading}
+                      onClick={() => setOffset(Math.max(0, offset - PAGE_LIMIT))}
+                    >
+                      {t('paginationPrev')}
+                    </Button>
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      disabled={!canNextPage}
+                      onClick={() => setOffset(offset + PAGE_LIMIT)}
+                    >
+                      {t('paginationNext')}
+                    </Button>
+                  </div>
                 </div>
-              </div>
+              ) : null}
             </CardContent>
           </Card>
         </>

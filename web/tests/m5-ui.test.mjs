@@ -8,11 +8,17 @@ import {
   sanitizeDownloadFilename,
 } from '../lib/download.mjs';
 import {
+  AUDIT_EXPORT_LIMIT,
+  auditExportQuery,
+  defaultSystemLogFilename,
+} from '../lib/logs.mjs';
+import {
   caseItemStatusPayload,
   reportFindingSections,
   reportSummaryFields,
   selectReportMarkdown,
 } from '../lib/report.mjs';
+import {paginateRows} from '../lib/stats.mjs';
 
 const read = (relative) =>
   readFileSync(new URL(relative, import.meta.url), 'utf8');
@@ -90,6 +96,63 @@ test('apiPaths encodes audit filters, audit export and system log routes', () =>
     apiPaths.logsSystemExport({file: 'rtw.jsonl'}),
     '/api/v1/logs/system/export?file=rtw.jsonl',
   );
+});
+
+test('stats pagination trims the lookahead row and derives hasNext from it', () => {
+  const middle = Array.from({length: 101}, (_, index) => ({id: index}));
+  const firstPage = paginateRows(middle, 100);
+  assert.equal(firstPage.visible.length, 100);
+  assert.equal(firstPage.visible[99].id, 99);
+  assert.equal(firstPage.hasNext, true);
+
+  const exact = Array.from({length: 100}, (_, index) => ({id: index}));
+  const exactPage = paginateRows(exact, 100);
+  assert.equal(exactPage.visible.length, 100);
+  assert.equal(exactPage.hasNext, false);
+
+  const short = paginateRows([{id: 1}, {id: 2}], 100);
+  assert.equal(short.visible.length, 2);
+  assert.equal(short.hasNext, false);
+
+  const empty = paginateRows([], 100);
+  assert.deepEqual(empty.visible, []);
+  assert.equal(empty.hasNext, false);
+  assert.equal(paginateRows(null, 100).hasNext, false);
+  assert.equal(paginateRows([], 0).hasNext, false);
+});
+
+test('audit export query ignores page limit and keeps all other filters', () => {
+  const applied = {
+    run_id: 'run-1',
+    after_seq: 42,
+    limit: 100,
+    kind: 'report_rebuilt',
+    actor_type: 'operator',
+    actor_id: 'op-1',
+    since: '2026-01-01T00:00:00Z',
+    until: '2026-01-02T00:00:00Z',
+  };
+  const exported = auditExportQuery(applied);
+  assert.equal(exported.limit, AUDIT_EXPORT_LIMIT);
+  assert.equal(exported.limit, 10000);
+  assert.equal(exported.run_id, 'run-1');
+  assert.equal(exported.after_seq, 42);
+  assert.equal(exported.kind, 'report_rebuilt');
+  assert.equal(exported.actor_type, 'operator');
+  assert.equal(exported.actor_id, 'op-1');
+  assert.equal(exported.since, '2026-01-01T00:00:00Z');
+  assert.equal(exported.until, '2026-01-02T00:00:00Z');
+  assert.equal(applied.limit, 100, 'input query is not mutated');
+  assert.equal(auditExportQuery({run_id: 'r'}).limit, 10000);
+  assert.equal(auditExportQuery().limit, 10000);
+});
+
+test('system log fallback filename avoids duplicate .jsonl extensions', () => {
+  assert.equal(defaultSystemLogFilename(''), 'system-logs.jsonl');
+  assert.equal(defaultSystemLogFilename('rtw.jsonl'), 'rtw.jsonl');
+  assert.equal(defaultSystemLogFilename('rtd.jsonl.1'), 'rtd.jsonl.1');
+  assert.equal(defaultSystemLogFilename('app.log'), 'app.log.jsonl');
+  assert.equal(defaultSystemLogFilename('archive'), 'archive.jsonl');
 });
 
 test('download filename parsing handles headers, RFC 5987 and unsafe paths', () => {
@@ -213,6 +276,12 @@ test('Reports UI uses report list, language toggle, findings actions and exports
   assert.ok(reports.includes('<SafeMarkdown markdown={reportContent.markdown} headingBase={3} />'));
   assert.ok(reports.includes('reportsTotal'));
   assert.ok(reports.includes('reportsOffset'));
+  assert.ok(reports.includes('reportsReady'));
+  assert.ok(reports.includes('actionRequestRef'));
+  assert.ok(reports.includes('isCurrent()'));
+  assert.ok(reports.includes("const nextId = id === '' ? null : id;"));
+  assert.ok(reports.includes("t('rollupNotLoaded')"));
+  assert.ok(reports.includes('reportContent.model.graph.snapshot_seq > 0'));
   assert.ok(!reports.includes('dangerouslySetInnerHTML'));
   assert.ok(!/<h4[\s>]/.test(reports));
 });
@@ -244,6 +313,11 @@ test('Stats UI groups usage, paginates totals and renders overview/roles', () =>
   assert.ok(stats.includes("t('roleBreakdownTitle')"));
   assert.ok(stats.includes("t('paginationPrev')"));
   assert.ok(stats.includes("t('paginationNext')"));
+  assert.ok(stats.includes('limit: PAGE_LIMIT + 1'));
+  assert.ok(stats.includes('paginateRows('));
+  assert.ok(stats.includes('hasNextPage'));
+  assert.ok(!stats.includes('limit: PAGE_LIMIT,'));
+  assert.ok(!stats.includes('rows.length >= PAGE_LIMIT'));
   assert.ok(!stats.includes('dangerouslySetInnerHTML'));
   assert.ok(!/<h4[\s>]/.test(stats));
 });
@@ -264,6 +338,8 @@ test('Logs UI has audit/system tabs, filters, chain verify and exports', () => {
   assert.ok(logs.includes("t('since')"));
   assert.ok(logs.includes("t('until')"));
   assert.ok(logs.includes('verify.error'));
+  assert.ok(logs.includes('auditExportQuery(applied)'));
+  assert.ok(!logs.includes('exportAuditLogs(applied)'));
   assert.ok(logs.includes("t('systemFile')"));
   assert.ok(logs.includes("t('systemLevel')"));
   assert.ok(logs.includes("t('systemLoadMore')"));
@@ -284,6 +360,7 @@ test('API client adds authenticated typed downloads and new typed endpoints', ()
   assert.ok(apiSource.includes('Content-Disposition'));
   assert.ok(apiSource.includes('X-Audit-Truncated'));
   assert.ok(apiSource.includes('X-Audit-Exported'));
+  assert.ok(apiSource.includes('defaultSystemLogFilename(file)'));
   assert.ok(apiSource.includes('apiPaths.reportsList('));
   assert.ok(apiSource.includes('apiPaths.runReportExport('));
   assert.ok(apiSource.includes('apiPaths.engagementReportExport('));
@@ -370,6 +447,7 @@ test('M5 Reports, Stats, Logs and Events keys exist in both locales', () => {
       'rebuildWarningsTitle',
       'exportZip',
       'rollupTitle',
+      'rollupNotLoaded',
       'rollupExportZip',
       'graphTitle',
     ],
