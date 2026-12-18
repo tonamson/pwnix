@@ -65,11 +65,21 @@ const (
 	NodeTool         NodeType = "tool"
 	NodeApprovalGate NodeType = "approval_gate"
 	NodeReport       NodeType = "report"
+	// V2 long-running/research node types. Session/VM/experiment/report_render
+	// execute through registered NodeHandlers; verification exercises the
+	// VerificationRunner and cleanup drains run cleanup actions.
+	NodeSession      NodeType = "session"
+	NodeVM           NodeType = "vm"
+	NodeExperiment   NodeType = "experiment"
+	NodeVerification NodeType = "verification"
+	NodeCleanup      NodeType = "cleanup"
+	NodeReportRender NodeType = "report_render"
 )
 
 func (t NodeType) Valid() bool {
 	switch t {
-	case NodePlan, NodeAgent, NodeTool, NodeApprovalGate, NodeReport:
+	case NodePlan, NodeAgent, NodeTool, NodeApprovalGate, NodeReport,
+		NodeSession, NodeVM, NodeExperiment, NodeVerification, NodeCleanup, NodeReportRender:
 		return true
 	}
 	return false

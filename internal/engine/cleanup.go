@@ -1,0 +1,879 @@
+package engine
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"strings"
+	"sync"
+	"time"
+
+	"rtresearch/internal/domain"
+	"rtresearch/internal/inteltools"
+	"rtresearch/internal/policy"
+	"rtresearch/internal/runtime"
+	"rtresearch/internal/store"
+	"rtresearch/internal/vault"
+	"rtresearch/internal/verify"
+)
+
+const (
+	// cleanupMaxAttempts is the global default cleanup policy (V2 U1 §3.11):
+	// retry once, then mark the action failed and escalate via cleanup_failed.
+	cleanupMaxAttempts = 2
+	cleanupEventActor  = "cleanup"
+)
+
+// ErrCleanupFailed is returned (wrapped) by CleanupOrchestrator.RunForRun when
+// one or more cleanup actions are left in the failed terminal state.
+var ErrCleanupFailed = errors.New("engine: cleanup incomplete")
+
+// CleanupExecutor executes one cleanup action kind. Implementations must not
+// include secret plaintext in their attestation JSON; the orchestrator also
+// redacts obvious secret shapes and rejects secret-like object keys.
+type CleanupExecutor interface {
+	Execute(ctx context.Context, action domain.CleanupAction) (resultArtifactID, attestationJSON string, err error)
+}
+
+// CleanupReport is the result of draining all cleanup actions for a run.
+type CleanupReport struct {
+	RunID           string                 `json:"run_id"`
+	Actions         []domain.CleanupAction `json:"actions"`
+	AttestationJSON string                 `json:"attestation_json"`
+}
+
+// NodeHandler executes one V2 long-running/research node type. The engine owns
+// node status transitions, node_started/node_done events and session/vm cap
+// checks (incrementing sessions/vms once per node before Handle is called);
+// handlers perform only the side effect for the node and must not increment
+// sessions/vms again.
+type NodeHandler interface {
+	Handle(ctx context.Context, run domain.Run, node domain.Node) error
+}
+
+// NodeHandlerFunc adapts a function to NodeHandler.
+type NodeHandlerFunc func(ctx context.Context, run domain.Run, node domain.Node) error
+
+func (f NodeHandlerFunc) Handle(ctx context.Context, run domain.Run, node domain.Node) error {
+	if f == nil {
+		return errors.New("engine: node handler is nil")
+	}
+	return f(ctx, run, node)
+}
+
+// VerificationRunner executes a verification node's PoC replay and returns the
+// persisted POCRun (the runner is responsible for RecordPOCRun/persistence and
+// its verification events).
+type VerificationRunner interface {
+	Replay(ctx context.Context, runID, nodeID, inputJSON string) (verify.POCRun, error)
+}
+
+// CleanupOrchestrator drains cleanup_actions rows for a run exactly once per
+// terminal transition, retrying each failed action once before marking it
+// failed and escalating. It is safe to re-run: done/failed/skipped actions are
+// skipped and no duplicate attestation event is emitted when nothing changed.
+type CleanupOrchestrator struct {
+	Store     *store.Store
+	Runtimes  map[string]runtime.RuntimeProvider
+	Executors map[domain.CleanupKind]CleanupExecutor
+	Now       func() time.Time
+
+	// mu serializes RunForRun calls on this orchestrator instance so two
+	// terminal hooks cannot execute the same pending action concurrently.
+	mu sync.Mutex
+}
+
+func (o *CleanupOrchestrator) now() time.Time {
+	if o != nil && o.Now != nil {
+		return o.Now().UTC()
+	}
+	return time.Now().UTC()
+}
+
+// RunForRun processes every pending/running cleanup action registered for
+// runID:
+//   - pending actions are marked running, then executed;
+//   - errors are retried exactly once (two attempts total), then the action is
+//     marked failed with a sanitized error attestation and cleanup_failed event;
+//   - successes are marked done with the executor's result artifact/attestation
+//     JSON and cleanup_action event;
+//   - a final cleanup_attestation event containing only run_id, all_done and
+//     action {id,kind,status} rows is appended (once per state change);
+//   - done/failed/skipped actions are terminal and skipped on re-runs.
+//
+// The default session executor parses action.CommandJSON metadata
+// {"container_id":"...", "provider":"dind"|..., "session_id":"...",
+// "node_id":"...", "image_ref":"...", "remove":bool}, selects Runtimes[provider]
+// (provider/runtime defaults to "dind" when present, or the sole configured
+// runtime), and calls RuntimeProvider.Cleanup. Other kinds require a registered
+// Executor and fail closed with no fallback.
+//
+// Returned errors aggregate store/event failures and failed actions (wrapped
+// with ErrCleanupFailed), while the attestation/report is still returned with
+// all_done=false.
+func (o *CleanupOrchestrator) RunForRun(ctx context.Context, runID string) (CleanupReport, error) {
+	runID = strings.TrimSpace(runID)
+	report := CleanupReport{RunID: runID, Actions: []domain.CleanupAction{}}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if o == nil || o.Store == nil {
+		return report, errors.New("cleanup: store is not configured")
+	}
+	if runID == "" {
+		return report, errors.New("cleanup: run_id is required")
+	}
+
+	o.mu.Lock()
+	defer o.mu.Unlock()
+
+	actions, err := o.Store.ListCleanupActionsByRun(ctx, runID)
+	if err != nil {
+		return report, fmt.Errorf("cleanup: list cleanup actions for run %s: %w", runID, err)
+	}
+	report.Actions = actions
+	processed := false
+	var errs []error
+
+	for i := range actions {
+		action := actions[i]
+		if action.Status != domain.CleanupStatusPending && action.Status != domain.CleanupStatusRunning {
+			continue
+		}
+		processed = true
+
+		if action.Status == domain.CleanupStatusPending {
+			if uerr := o.Store.UpdateCleanupAction(ctx, action.ID, domain.CleanupStatusRunning, action.ResultArtifactID, action.AttestationJSON); uerr != nil {
+				if cur, gerr := o.Store.GetCleanupAction(ctx, action.ID); gerr == nil {
+					actions[i] = *cur
+					report.Actions = actions
+					if cur.Status == domain.CleanupStatusPending || cur.Status == domain.CleanupStatusRunning {
+						errs = append(errs, fmt.Errorf("cleanup: mark action %s running: %w", action.ID, uerr))
+					}
+					continue
+				}
+				errs = append(errs, fmt.Errorf("cleanup: mark action %s running: %w", action.ID, uerr))
+				continue
+			}
+			action.Status = domain.CleanupStatusRunning
+			action.UpdatedAt = o.now()
+			actions[i] = action
+			report.Actions = actions
+		}
+
+		var resultArtifactID, attestationJSON string
+		var execErr error
+		for attempt := 1; attempt <= cleanupMaxAttempts; attempt++ {
+			resultArtifactID, attestationJSON, execErr = o.executeAction(ctx, action)
+			if execErr == nil {
+				normalized, nerr := normalizeCleanupAttestation(attestationJSON, action)
+				if nerr != nil {
+					execErr = nerr
+					resultArtifactID = ""
+					attestationJSON = ""
+				} else {
+					attestationJSON = normalized
+					break
+				}
+			}
+		}
+
+		if execErr == nil {
+			artifact := strings.TrimSpace(resultArtifactID)
+			if uerr := o.Store.UpdateCleanupAction(ctx, action.ID, domain.CleanupStatusDone, artifact, attestationJSON); uerr != nil {
+				errs = append(errs, fmt.Errorf("cleanup: mark action %s done: %w", action.ID, uerr))
+				if cur, gerr := o.Store.GetCleanupAction(ctx, action.ID); gerr == nil {
+					actions[i] = *cur
+				}
+				continue
+			}
+			action.Status = domain.CleanupStatusDone
+			action.ResultArtifactID = artifact
+			action.AttestationJSON = attestationJSON
+			action.UpdatedAt = o.now()
+			actions[i] = action
+			report.Actions = actions
+			payload := map[string]any{
+				"run_id":             runID,
+				"action_id":          action.ID,
+				"kind":               string(action.Kind),
+				"status":             string(domain.CleanupStatusDone),
+				"result_artifact_id": action.ResultArtifactID,
+			}
+			if eerr := o.appendEvent(ctx, runID, "cleanup_action", payload); eerr != nil {
+				errs = append(errs, eerr)
+			}
+			continue
+		}
+
+		safeErr := sanitizeCleanupText(execErr.Error())
+		failAtt := map[string]any{"error": safeErr, "attempts": cleanupMaxAttempts}
+		failAttJSON, merr := json.Marshal(failAtt)
+		if merr != nil {
+			failAttJSON = []byte(`{"attempts":2}`)
+		}
+		if uerr := o.Store.UpdateCleanupAction(ctx, action.ID, domain.CleanupStatusFailed, "", string(failAttJSON)); uerr != nil {
+			errs = append(errs, fmt.Errorf("cleanup: mark action %s failed: %w", action.ID, uerr))
+			if cur, gerr := o.Store.GetCleanupAction(ctx, action.ID); gerr == nil {
+				actions[i] = *cur
+			}
+			continue
+		}
+		action.Status = domain.CleanupStatusFailed
+		action.ResultArtifactID = ""
+		action.AttestationJSON = string(failAttJSON)
+		action.UpdatedAt = o.now()
+		actions[i] = action
+		report.Actions = actions
+		errs = append(errs, fmt.Errorf("%w: action %s (%s): %s", ErrCleanupFailed, action.ID, action.Kind, safeErr))
+		payload := map[string]any{
+			"run_id":    runID,
+			"action_id": action.ID,
+			"kind":      string(action.Kind),
+			"status":    string(domain.CleanupStatusFailed),
+			"attempts":  cleanupMaxAttempts,
+			"error":     safeErr,
+		}
+		if eerr := o.appendEvent(ctx, runID, "cleanup_failed", payload); eerr != nil {
+			errs = append(errs, eerr)
+		}
+	}
+
+	if fresh, ferr := o.Store.ListCleanupActionsByRun(ctx, runID); ferr == nil {
+		actions = fresh
+		report.Actions = actions
+	} else {
+		report.Actions = actions
+		errs = append(errs, fmt.Errorf("cleanup: refresh cleanup actions for run %s: %w", runID, ferr))
+	}
+
+	attestationJSON, attErr := buildCleanupAttestation(runID, actions)
+	if attErr != nil {
+		errs = append(errs, attErr)
+	} else {
+		report.AttestationJSON = attestationJSON
+		shouldEmit := processed || !o.hasAttestationEvent(ctx, runID)
+		if shouldEmit {
+			if eerr := o.appendRawEvent(ctx, runID, "cleanup_attestation", attestationJSON); eerr != nil {
+				errs = append(errs, eerr)
+			}
+		}
+	}
+
+	hasFailed := false
+	for _, action := range actions {
+		if action.Status == domain.CleanupStatusFailed {
+			hasFailed = true
+			break
+		}
+	}
+	if hasFailed && !containsCleanupFailure(errs) {
+		errs = append(errs, fmt.Errorf("%w: run %s has failed cleanup actions", ErrCleanupFailed, runID))
+	}
+	return report, errors.Join(errs...)
+}
+
+func containsCleanupFailure(errs []error) bool {
+	for _, err := range errs {
+		if errors.Is(err, ErrCleanupFailed) {
+			return true
+		}
+	}
+	return false
+}
+
+func (o *CleanupOrchestrator) executeAction(ctx context.Context, action domain.CleanupAction) (string, string, error) {
+	if ex := o.Executors[action.Kind]; ex != nil {
+		resultArtifactID, attestationJSON, err := ex.Execute(ctx, action)
+		return resultArtifactID, attestationJSON, err
+	}
+	if action.Kind == domain.CleanupKindSession {
+		return o.executeDefaultSessionCleanup(ctx, action)
+	}
+	return "", "", fmt.Errorf("cleanup: no executor registered for cleanup kind %q", action.Kind)
+}
+
+type sessionCleanupMetadata struct {
+	ContainerID string `json:"container_id"`
+	WorkloadID  string `json:"workload_id"`
+	ID          string `json:"id"`
+	Provider    string `json:"provider"`
+	Runtime     string `json:"runtime"`
+	SessionID   string `json:"session_id"`
+	NodeID      string `json:"node_id"`
+	ImageRef    string `json:"image_ref"`
+	Remove      *bool  `json:"remove"`
+}
+
+func (o *CleanupOrchestrator) executeDefaultSessionCleanup(ctx context.Context, action domain.CleanupAction) (string, string, error) {
+	raw := strings.TrimSpace(action.CommandJSON)
+	var meta sessionCleanupMetadata
+	if raw != "" && raw != "{}" {
+		dec := json.NewDecoder(strings.NewReader(raw))
+		if err := dec.Decode(&meta); err != nil {
+			return "", "", fmt.Errorf("cleanup: decode session action metadata: %w", err)
+		}
+		var trailing any
+		if err := dec.Decode(&trailing); err != io.EOF {
+			if err == nil {
+				return "", "", errors.New("cleanup: session action metadata has trailing data")
+			}
+			return "", "", fmt.Errorf("cleanup: decode session action metadata: %w", err)
+		}
+	}
+	containerID := strings.TrimSpace(meta.ContainerID)
+	if containerID == "" {
+		containerID = strings.TrimSpace(meta.WorkloadID)
+	}
+	if containerID == "" {
+		containerID = strings.TrimSpace(meta.ID)
+	}
+	if containerID == "" {
+		// Optional fallbacks for actions registered with only TargetRef:
+		// explicit container:/cid: prefixes, or a session:<id> row whose
+		// persisted container_id/vm_id and provider fill the runtime ref.
+		target := strings.TrimSpace(action.TargetRef)
+		switch {
+		case strings.HasPrefix(target, "container:"):
+			containerID = strings.TrimSpace(strings.TrimPrefix(target, "container:"))
+		case strings.HasPrefix(target, "cid:"):
+			containerID = strings.TrimSpace(strings.TrimPrefix(target, "cid:"))
+		case strings.HasPrefix(target, "session:") && o.Store != nil:
+			sessionID := strings.TrimSpace(strings.TrimPrefix(target, "session:"))
+			if sessionID != "" {
+				sess, serr := o.Store.GetSession(ctx, sessionID)
+				if serr == nil && sess != nil {
+					if action.EngagementID != "" && sess.EngagementID != action.EngagementID {
+						return "", "", fmt.Errorf("cleanup: session %s does not belong to engagement %s", sessionID, action.EngagementID)
+					}
+					containerID = strings.TrimSpace(sess.ContainerID)
+					if containerID == "" {
+						containerID = strings.TrimSpace(sess.VMID)
+					}
+					if strings.TrimSpace(meta.Provider) == "" && strings.TrimSpace(meta.Runtime) == "" {
+						meta.Provider = string(sess.Provider)
+					}
+					if strings.TrimSpace(meta.SessionID) == "" {
+						meta.SessionID = sess.ID
+					}
+					if strings.TrimSpace(meta.NodeID) == "" {
+						meta.NodeID = sess.NodeID
+					}
+					if strings.TrimSpace(meta.ImageRef) == "" {
+						meta.ImageRef = sess.ImageRef
+					}
+				}
+			}
+		}
+	}
+	if containerID == "" || strings.ContainsAny(containerID, "\x00\r\n") {
+		return "", "", errors.New("cleanup: session action metadata requires container_id")
+	}
+	providerName := strings.TrimSpace(meta.Provider)
+	if providerName == "" {
+		providerName = strings.TrimSpace(meta.Runtime)
+	}
+	if providerName == "" {
+		switch {
+		case o.Runtimes["dind"] != nil:
+			providerName = "dind"
+		case len(o.Runtimes) == 1:
+			for name := range o.Runtimes {
+				providerName = name
+			}
+		case len(o.Runtimes) == 0:
+			return "", "", errors.New("cleanup: no runtime provider configured for session cleanup")
+		default:
+			return "", "", errors.New("cleanup: session cleanup metadata must name provider when multiple runtimes are configured")
+		}
+	}
+	provider := o.Runtimes[providerName]
+	if provider == nil {
+		return "", "", fmt.Errorf("cleanup: runtime provider %q is not configured", providerName)
+	}
+	remove := true
+	if meta.Remove != nil {
+		remove = *meta.Remove
+	}
+	kind := runtime.KindSession
+	if providerName == "qemu" {
+		kind = runtime.KindVM
+	}
+	ref := runtime.WorkloadRef{
+		ID:           containerID,
+		Provider:     providerName,
+		EngagementID: action.EngagementID,
+		RunID:        action.RunID,
+		NodeID:       strings.TrimSpace(meta.NodeID),
+		SessionID:    strings.TrimSpace(meta.SessionID),
+		Kind:         kind,
+		ImageRef:     strings.TrimSpace(meta.ImageRef),
+		Cleanup:      runtime.CleanupSpec{Remove: remove},
+	}
+	if err := provider.Cleanup(ctx, ref); err != nil {
+		return "", "", fmt.Errorf("cleanup: session runtime cleanup %s: %w", containerID, err)
+	}
+	attestation, err := json.Marshal(map[string]any{
+		"executor":     "session_runtime",
+		"provider":     providerName,
+		"container_id": containerID,
+		"status":       string(domain.CleanupStatusDone),
+	})
+	if err != nil {
+		return "", "", fmt.Errorf("cleanup: encode session attestation: %w", err)
+	}
+	return "", string(attestation), nil
+}
+
+func redactCleanupJSONValue(v any, redactor *vault.Redactor) any {
+	switch value := v.(type) {
+	case string:
+		return redactor.RedactString(value)
+	case map[string]any:
+		out := make(map[string]any, len(value))
+		for key, item := range value {
+			out[key] = redactCleanupJSONValue(item, redactor)
+		}
+		return out
+	case []any:
+		out := make([]any, len(value))
+		for i, item := range value {
+			out[i] = redactCleanupJSONValue(item, redactor)
+		}
+		return out
+	default:
+		return value
+	}
+}
+
+func normalizeCleanupAttestation(raw string, action domain.CleanupAction) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		trimmed = "{}"
+	}
+	dec := json.NewDecoder(strings.NewReader(trimmed))
+	var obj map[string]any
+	if err := dec.Decode(&obj); err != nil {
+		return "", fmt.Errorf("cleanup: invalid attestation JSON: %w", err)
+	}
+	if obj == nil {
+		return "", errors.New("cleanup: attestation JSON must be an object")
+	}
+	var trailing any
+	if err := dec.Decode(&trailing); err != io.EOF {
+		if err == nil {
+			return "", errors.New("cleanup: attestation JSON has trailing data")
+		}
+		return "", fmt.Errorf("cleanup: invalid attestation JSON: %w", err)
+	}
+	sanitized := redactCleanupJSONValue(obj, vault.NewRedactor())
+	b, err := json.Marshal(sanitized)
+	if err != nil {
+		return "", fmt.Errorf("cleanup: encode sanitized attestation: %w", err)
+	}
+	redacted := string(b)
+	probe := action
+	probe.AttestationJSON = redacted
+	if err := probe.Validate(); err != nil {
+		return "", fmt.Errorf("cleanup: invalid attestation: %w", err)
+	}
+	return redacted, nil
+}
+
+func buildCleanupAttestation(runID string, actions []domain.CleanupAction) (string, error) {
+	type actionSummary struct {
+		ID     string               `json:"id"`
+		Kind   domain.CleanupKind   `json:"kind"`
+		Status domain.CleanupStatus `json:"status"`
+	}
+	doc := struct {
+		RunID   string          `json:"run_id"`
+		AllDone bool            `json:"all_done"`
+		Actions []actionSummary `json:"actions"`
+	}{
+		RunID:   runID,
+		AllDone: true,
+		Actions: make([]actionSummary, 0, len(actions)),
+	}
+	for _, action := range actions {
+		if action.Status != domain.CleanupStatusDone && action.Status != domain.CleanupStatusSkipped {
+			doc.AllDone = false
+		}
+		doc.Actions = append(doc.Actions, actionSummary{
+			ID: action.ID, Kind: action.Kind, Status: action.Status,
+		})
+	}
+	b, err := json.Marshal(doc)
+	if err != nil {
+		return "", fmt.Errorf("cleanup: encode attestation: %w", err)
+	}
+	return string(b), nil
+}
+
+func (o *CleanupOrchestrator) hasAttestationEvent(ctx context.Context, runID string) bool {
+	events, err := o.Store.ListEventsFiltered(ctx, store.EventFilter{
+		RunID: runID, Kind: "cleanup_attestation", Limit: 1,
+	})
+	return err == nil && len(events) > 0
+}
+
+func (o *CleanupOrchestrator) appendEvent(ctx context.Context, runID, kind string, payload any) error {
+	b, err := json.Marshal(payload)
+	if err != nil {
+		return fmt.Errorf("cleanup: encode %s event: %w", kind, err)
+	}
+	return o.appendRawEvent(ctx, runID, kind, string(b))
+}
+
+func (o *CleanupOrchestrator) appendRawEvent(ctx context.Context, runID, kind, payloadJSON string) error {
+	rid := runID
+	_, err := o.Store.AppendEvent(ctx, domain.Event{
+		RunID:       &rid,
+		Ts:          o.now(),
+		Kind:        kind,
+		ActorType:   domain.EventActorSystem,
+		ActorID:     cleanupEventActor,
+		PayloadJSON: payloadJSON,
+	})
+	if err != nil {
+		return fmt.Errorf("cleanup: append %s event: %w", kind, err)
+	}
+	return nil
+}
+
+// sanitizeCleanupText redacts secret-like shapes and bounds untrusted/error
+// text before it enters events, attestations or node failures.
+func sanitizeCleanupText(text string) string {
+	out := vault.NewRedactor().RedactString(text)
+	out = inteltools.RedactText(out)
+	return truncateRunes(out, maxEventTextRunes)
+}
+
+type redactedError struct {
+	err error
+	msg string
+}
+
+func (e *redactedError) Error() string { return e.msg }
+func (e *redactedError) Unwrap() error { return e.err }
+
+func sanitizeEngineError(err error) error {
+	if err == nil {
+		return nil
+	}
+	msg := sanitizeCleanupText(err.Error())
+	if msg == err.Error() {
+		return err
+	}
+	return &redactedError{err: err, msg: msg}
+}
+
+// cleanupOrchestratorTerminal runs the cleanup orchestrator with the
+// already-detached terminal cleanup context. Action failures are already
+// audited by RunForRun (cleanup_failed + cleanup_attestation); if the
+// orchestrator fails before recording an attestation (for example store
+// misconfiguration) an engine audit event still records the failure.
+func (e *Engine) cleanupOrchestratorTerminal(cleanupCtx context.Context, runID, trigger string) error {
+	if e == nil || e.Cleanup == nil {
+		return nil
+	}
+	if _, err := e.Cleanup.RunForRun(cleanupCtx, runID); err != nil {
+		if e.Store != nil {
+			events, lerr := e.Store.ListEventsFiltered(cleanupCtx, store.EventFilter{
+				RunID: runID, Kind: "cleanup_attestation", Limit: 1,
+			})
+			if lerr != nil || len(events) == 0 {
+				_ = e.appendEvent(cleanupCtx, &runID, "", "cleanup_terminal_failed", domain.EventActorSystem, "engine", map[string]any{
+					"run_id":   runID,
+					"trigger":  trigger,
+					"all_done": false,
+					"error":    sanitizeCleanupText(err.Error()),
+				})
+			}
+		}
+		return err
+	}
+	return nil
+}
+
+func validateNodeInputJSON(node *domain.Node) error {
+	if node == nil {
+		return errors.New("engine: node is nil")
+	}
+	raw := strings.TrimSpace(node.InputJSON)
+	if raw == "" {
+		return nil
+	}
+	if !json.Valid([]byte(raw)) {
+		return fmt.Errorf("engine: node %s (%s) has invalid input JSON", node.ID, node.Type)
+	}
+	return nil
+}
+
+func (e *Engine) markNodeRunning(ctx context.Context, run *domain.Run, node *domain.Node) error {
+	node.Status = domain.NodeRunning
+	node.Attempts++
+	node.UpdatedAt = e.now()
+	if err := e.Store.UpdateNode(ctx, *node); err != nil {
+		return fmt.Errorf("engine: update node %s running: %w", node.ID, err)
+	}
+	return e.appendEvent(ctx, &run.ID, node.ID, "node_started", domain.EventActorSystem, "", map[string]any{
+		"node_id":    node.ID,
+		"type":       string(node.Type),
+		"agent_role": node.AgentRole,
+		"title":      node.Title,
+	})
+}
+
+func (e *Engine) markNodeDone(ctx context.Context, run *domain.Run, node *domain.Node, outputJSON string, extra map[string]any) error {
+	node.Status = domain.NodeDone
+	node.OutputJSON = outputJSON
+	node.UpdatedAt = e.now()
+	if err := e.Store.UpdateNode(ctx, *node); err != nil {
+		return fmt.Errorf("engine: complete node %s: %w", node.ID, err)
+	}
+	payload := map[string]any{
+		"node_id": node.ID,
+		"type":    string(node.Type),
+		"title":   node.Title,
+	}
+	for k, v := range extra {
+		payload[k] = v
+	}
+	if err := e.appendEvent(ctx, &run.ID, node.ID, "node_done", domain.EventActorSystem, "", payload); err != nil {
+		return err
+	}
+	return e.saveCheckpoint(ctx, run, "node_done", map[string]any{"node_id": node.ID})
+}
+
+func (e *Engine) handleNodeExecutionError(ctx context.Context, run *domain.Run, node *domain.Node, cause error) error {
+	if cause == nil {
+		return nil
+	}
+	if errors.Is(cause, errPaused) || errors.Is(cause, errStopped) {
+		return cause
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	return e.failNode(ctx, run, node.ID, sanitizeEngineError(cause))
+}
+
+func nodeHasCapReservation(node *domain.Node, metric string) bool {
+	if node == nil || strings.TrimSpace(node.OutputJSON) == "" {
+		return false
+	}
+	var obj map[string]any
+	if err := json.Unmarshal([]byte(node.OutputJSON), &obj); err != nil {
+		return false
+	}
+	reserved, _ := obj["cap_reserved"].(string)
+	return reserved == metric
+}
+
+func persistNodeCapReservation(ctx context.Context, e *Engine, node *domain.Node, metric string) error {
+	obj := map[string]any{}
+	if strings.TrimSpace(node.OutputJSON) != "" {
+		_ = json.Unmarshal([]byte(node.OutputJSON), &obj)
+	}
+	if obj == nil {
+		obj = map[string]any{}
+	}
+	obj["cap_reserved"] = metric
+	b, err := json.Marshal(obj)
+	if err != nil {
+		return fmt.Errorf("engine: encode cap reservation for node %s: %w", node.ID, err)
+	}
+	node.OutputJSON = string(b)
+	node.UpdatedAt = e.now()
+	if err := e.Store.UpdateNode(ctx, *node); err != nil {
+		return fmt.Errorf("engine: persist cap reservation for node %s: %w", node.ID, err)
+	}
+	return nil
+}
+
+func (e *Engine) effectiveCapTracker() *policy.CapTracker {
+	if e == nil {
+		return nil
+	}
+	if e.Caps != nil {
+		return e.Caps
+	}
+	return e.CapTracker
+}
+
+func (e *Engine) reserveNodeCap(ctx context.Context, run *domain.Run, node *domain.Node, metric string) error {
+	tracker := e.effectiveCapTracker()
+	if tracker == nil {
+		cause := fmt.Errorf("engine: cap tracker is not configured for %s node", node.Type)
+		_ = e.appendEvent(ctx, &run.ID, node.ID, "cap_counter_error", domain.EventActorSystem, "", map[string]any{
+			"engagement_id": run.EngagementID,
+			"run_id":        run.ID,
+			"node_id":       node.ID,
+			"metric":        metric,
+			"error":         sanitizeCleanupText(cause.Error()),
+		})
+		return e.failNode(ctx, run, node.ID, cause)
+	}
+	if err := tracker.IncrementAndCheck(ctx, run.EngagementID, run.ID, metric, 1); err != nil {
+		if errors.Is(err, policy.ErrCapExceeded) {
+			payload := map[string]any{
+				"engagement_id": run.EngagementID,
+				"run_id":        run.ID,
+				"node_id":       node.ID,
+				"metric":        metric,
+			}
+			var capErr *policy.CapExceededError
+			if errors.As(err, &capErr) && capErr != nil {
+				payload["metric"] = capErr.Metric
+				payload["limit"] = capErr.Limit
+				payload["value"] = capErr.Value
+			}
+			if eerr := e.appendEvent(ctx, &run.ID, node.ID, "cap_reached", domain.EventActorSystem, "", payload); eerr != nil {
+				return eerr
+			}
+			if isParallelNodeContext(ctx) {
+				return &parallelPauseSignal{reason: "cap_reached"}
+			}
+			if perr := e.markPaused(ctx, run, "cap_reached"); perr != nil {
+				return perr
+			}
+			return errPaused
+		}
+		safe := sanitizeCleanupText(err.Error())
+		_ = e.appendEvent(ctx, &run.ID, node.ID, "cap_counter_error", domain.EventActorSystem, "", map[string]any{
+			"engagement_id": run.EngagementID,
+			"run_id":        run.ID,
+			"node_id":       node.ID,
+			"metric":        metric,
+			"error":         safe,
+		})
+		return e.failNode(ctx, run, node.ID, fmt.Errorf("engine: cap check failed for %s: %s", metric, safe))
+	}
+	if err := persistNodeCapReservation(ctx, e, node, metric); err != nil {
+		return e.failNode(ctx, run, node.ID, err)
+	}
+	return nil
+}
+
+// executeVerificationNode calls the configured VerificationRunner with the
+// node input JSON, writes the returned verify.POCRun as the node output JSON
+// and emits node_started/node_done events. The runner owns persistence of the
+// POCRun and any verify.Service events. Missing runner or runner errors fail
+// the node closed.
+func (e *Engine) executeVerificationNode(ctx context.Context, run *domain.Run, node *domain.Node) error {
+	if err := validateNodeInputJSON(node); err != nil {
+		return e.failNode(ctx, run, node.ID, err)
+	}
+	if err := e.guardBoundary(ctx, run.ID); err != nil {
+		return err
+	}
+	if e.VerificationRunner == nil {
+		return e.failNode(ctx, run, node.ID, errors.New("engine: verification runner is not configured"))
+	}
+	if err := e.markNodeRunning(ctx, run, node); err != nil {
+		return err
+	}
+	pocRun, err := e.VerificationRunner.Replay(ctx, run.ID, node.ID, node.InputJSON)
+	if err != nil {
+		return e.handleNodeExecutionError(ctx, run, node, err)
+	}
+	output, err := json.Marshal(pocRun)
+	if err != nil {
+		return e.failNode(ctx, run, node.ID, fmt.Errorf("engine: encode verification output: %w", err))
+	}
+	return e.markNodeDone(ctx, run, node, string(output), map[string]any{
+		"result":            string(pocRun.Result),
+		"poc_run_id":        pocRun.ID,
+		"poc_id":            pocRun.POCID,
+		"finding_id":        pocRun.FindingID,
+		"mode":              string(pocRun.Mode),
+		"verification_hash": pocRun.VerificationHash,
+	})
+}
+
+// executeCleanupNode drains the run's cleanup actions through the configured
+// CleanupOrchestrator and writes the CleanupReport as node output JSON. An
+// incomplete cleanup fails the node (preserving the report in output JSON).
+func (e *Engine) executeCleanupNode(ctx context.Context, run *domain.Run, node *domain.Node) error {
+	if err := validateNodeInputJSON(node); err != nil {
+		return e.failNode(ctx, run, node.ID, err)
+	}
+	if err := e.guardBoundary(ctx, run.ID); err != nil {
+		return err
+	}
+	if e.Cleanup == nil {
+		return e.failNode(ctx, run, node.ID, errors.New("engine: cleanup orchestrator is not configured"))
+	}
+	if err := e.markNodeRunning(ctx, run, node); err != nil {
+		return err
+	}
+	report, runErr := e.Cleanup.RunForRun(ctx, run.ID)
+	output, err := json.Marshal(report)
+	if err != nil {
+		return e.failNode(ctx, run, node.ID, fmt.Errorf("engine: encode cleanup report output: %w", err))
+	}
+	if runErr != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		node.OutputJSON = string(output)
+		node.UpdatedAt = e.now()
+		_ = e.Store.UpdateNode(ctx, *node)
+		return e.failNode(ctx, run, node.ID, sanitizeEngineError(runErr))
+	}
+	return e.markNodeDone(ctx, run, node, string(output), map[string]any{
+		"all_done": true,
+		"actions":  len(report.Actions),
+	})
+}
+
+// executeHandlerNode dispatches session/vm/experiment/report_render nodes to
+// their registered NodeHandler. Session and VM nodes reserve their shared caps
+// counter (sessions/vms) exactly once per node before the handler side effect:
+// the reservation is persisted in node.OutputJSON so crash/resume recovery does
+// not double-increment. Counter errors fail closed; cap exhaustion emits
+// cap_reached and pauses the run without invoking the handler.
+func (e *Engine) executeHandlerNode(ctx context.Context, run *domain.Run, node *domain.Node) error {
+	if err := validateNodeInputJSON(node); err != nil {
+		return e.failNode(ctx, run, node.ID, err)
+	}
+	if err := e.guardBoundary(ctx, run.ID); err != nil {
+		return err
+	}
+	var handler NodeHandler
+	if e.NodeHandlers != nil {
+		handler = e.NodeHandlers[node.Type]
+	}
+	if handler == nil {
+		return e.failNode(ctx, run, node.ID, fmt.Errorf("engine: no node handler registered for node type %q", node.Type))
+	}
+	metric := ""
+	switch node.Type {
+	case domain.NodeSession:
+		metric = domain.CapMetricSessions
+	case domain.NodeVM:
+		metric = domain.CapMetricVMs
+	}
+	if err := e.markNodeRunning(ctx, run, node); err != nil {
+		return err
+	}
+	if metric != "" && !nodeHasCapReservation(node, metric) {
+		if err := e.reserveNodeCap(ctx, run, node, metric); err != nil {
+			return err
+		}
+	}
+	if err := handler.Handle(ctx, *run, *node); err != nil {
+		return e.handleNodeExecutionError(ctx, run, node, err)
+	}
+	output, err := json.Marshal(map[string]any{
+		"status":    "done",
+		"node_type": string(node.Type),
+	})
+	if err != nil {
+		return e.failNode(ctx, run, node.ID, fmt.Errorf("engine: encode node handler output: %w", err))
+	}
+	return e.markNodeDone(ctx, run, node, string(output), nil)
+}

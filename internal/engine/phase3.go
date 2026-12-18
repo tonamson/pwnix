@@ -42,7 +42,7 @@ func (e *Engine) CleanupRun(ctx context.Context, runID string) error {
 }
 
 func (e *Engine) cleanupPhase3Run(parent context.Context, runID, trigger string) error {
-	if e == nil || (e.Phase3Tools == nil && e.LabServices == nil) {
+	if e == nil || (e.Phase3Tools == nil && e.LabServices == nil && e.Cleanup == nil) {
 		return nil
 	}
 	if parent == nil {
@@ -50,33 +50,42 @@ func (e *Engine) cleanupPhase3Run(parent context.Context, runID, trigger string)
 	}
 	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(parent), phase3RunCleanupTimeout)
 	defer cancel()
-	var cleanupErr error
-	switch {
-	case e.Phase3Tools != nil:
-		cleanupErr = e.Phase3Tools.CleanupRun(cleanupCtx, runID)
-	case e.LabServices != nil:
-		cleanupErr = e.LabServices.CleanupForRun(cleanupCtx, runID)
+	var errs []error
+	if e.Phase3Tools != nil || e.LabServices != nil {
+		var cleanupErr error
+		switch {
+		case e.Phase3Tools != nil:
+			cleanupErr = e.Phase3Tools.CleanupRun(cleanupCtx, runID)
+		case e.LabServices != nil:
+			cleanupErr = e.LabServices.CleanupForRun(cleanupCtx, runID)
+		}
+		payload := map[string]any{
+			"run_id":  runID,
+			"trigger": trigger,
+			"ok":      cleanupErr == nil,
+			"scope":   "run",
+		}
+		if cleanupErr != nil {
+			payload["error"] = truncateRunes(inteltools.RedactText(cleanupErr.Error()), maxEventTextRunes)
+			errs = append(errs, cleanupErr)
+		}
+		var eventErr error
+		if e.Store != nil {
+			eventErr = e.appendEvent(cleanupCtx, &runID, "", "lab_service_cleanup", domain.EventActorSystem, "engine", payload)
+		}
+		if eventErr != nil {
+			errs = append(errs, eventErr)
+		}
 	}
-	payload := map[string]any{
-		"run_id":  runID,
-		"trigger": trigger,
-		"ok":      cleanupErr == nil,
-		"scope":   "run",
+	// Cleanup orchestrator runs on every terminal path (stop/fail/complete)
+	// outside stateMu with the detached bounded context. Its own events
+	// (cleanup_action/cleanup_failed/cleanup_attestation) are idempotent.
+	if e.Cleanup != nil {
+		if err := e.cleanupOrchestratorTerminal(cleanupCtx, runID, trigger); err != nil {
+			errs = append(errs, err)
+		}
 	}
-	if cleanupErr != nil {
-		payload["error"] = truncateRunes(inteltools.RedactText(cleanupErr.Error()), maxEventTextRunes)
-	}
-	var eventErr error
-	if e.Store != nil {
-		eventErr = e.appendEvent(cleanupCtx, &runID, "", "lab_service_cleanup", domain.EventActorSystem, "engine", payload)
-	}
-	if cleanupErr != nil && eventErr != nil {
-		return errors.Join(cleanupErr, eventErr)
-	}
-	if cleanupErr != nil {
-		return cleanupErr
-	}
-	return eventErr
+	return errors.Join(errs...)
 }
 
 func (e *Engine) recordLabServiceJobFailure(ctx context.Context, kind string, p LabServiceJobPayload, cause error) {

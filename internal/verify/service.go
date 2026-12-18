@@ -46,6 +46,11 @@ const (
 	eventKindFindingOverride = "finding_override"
 )
 
+// POCRun aliases domain.POCRun so engine VerificationRunner integrations can
+// name the recorded replay result through the verify package without a second
+// parallel type.
+type POCRun = domain.POCRun
+
 // Service coordinates finding/evidence/PoC persistence with the verification
 // gate. Store is required; Now (UTC) is injectable for deterministic tests.
 type Service struct {

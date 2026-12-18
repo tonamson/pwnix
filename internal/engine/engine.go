@@ -28,8 +28,10 @@ import (
 	"rtresearch/internal/kbtools"
 	"rtresearch/internal/labservice"
 	"rtresearch/internal/oast"
+	"rtresearch/internal/policy"
 	"rtresearch/internal/providers"
 	"rtresearch/internal/queue"
+	"rtresearch/internal/runtime"
 	"rtresearch/internal/store"
 	"rtresearch/internal/toolexec"
 )
@@ -134,6 +136,23 @@ type Config struct {
 	// negative is treated as 1 and preserves the M3 serial scheduler; values
 	// >= 2 enable resource-lock-aware parallel dispatch.
 	MaxConcurrentNodes int
+	// Cleanup drains run cleanup actions on terminal run paths and cleanup
+	// nodes. Nil disables cleanup orchestration.
+	Cleanup *CleanupOrchestrator
+	// VerificationRunner executes verification nodes. Nil fails verification
+	// nodes closed.
+	VerificationRunner VerificationRunner
+	// Runtimes maps runtime provider names (dind/qemu/cloud) to providers.
+	Runtimes map[string]runtime.RuntimeProvider
+	// NodeHandlers executes session/vm/experiment/report_render nodes. Missing
+	// handlers fail the node closed.
+	NodeHandlers map[domain.NodeType]NodeHandler
+	// Caps enforces engagement caps (sessions/vms) before session/vm node
+	// handler side effects. Nil fails those nodes closed.
+	Caps *policy.CapTracker
+	// CapTracker is a compatibility alias for Caps. New prefers Caps and falls
+	// back to CapTracker when Caps is nil.
+	CapTracker *policy.CapTracker
 }
 
 // Engine is the durable run engine.
@@ -159,6 +178,18 @@ type Engine struct {
 	// MaxConcurrentNodes bounds concurrent ready-node execution. 0 or 1 uses
 	// the serial M3 scheduler.
 	MaxConcurrentNodes int
+	// Cleanup drains cleanup actions on terminal run paths and cleanup nodes.
+	Cleanup *CleanupOrchestrator
+	// VerificationRunner executes verification nodes.
+	VerificationRunner VerificationRunner
+	// Runtimes maps runtime provider names to providers.
+	Runtimes map[string]runtime.RuntimeProvider
+	// NodeHandlers executes session/vm/experiment/report_render nodes.
+	NodeHandlers map[domain.NodeType]NodeHandler
+	// Caps enforces sessions/vms caps before session/vm node handler side effects.
+	Caps *policy.CapTracker
+	// CapTracker is a compatibility alias for Caps.
+	CapTracker *policy.CapTracker
 
 	// stateMu serializes run/node durable state transitions (checkpoints,
 	// pause/stop/fail/finalize and control mutations) while parallel node
@@ -217,6 +248,17 @@ func New(cfg Config) *Engine {
 		Phase3Tools:        cfg.Phase3Tools,
 		LabServices:        cfg.LabServices,
 		MaxConcurrentNodes: cfg.MaxConcurrentNodes,
+		Cleanup:            cfg.Cleanup,
+		VerificationRunner: cfg.VerificationRunner,
+		Runtimes:           cfg.Runtimes,
+		NodeHandlers:       cfg.NodeHandlers,
+		Caps:               cfg.Caps,
+	}
+	if e.Caps == nil {
+		e.Caps = cfg.CapTracker
+	}
+	if e.CapTracker == nil {
+		e.CapTracker = e.Caps
 	}
 	if e.Now == nil {
 		e.Now = time.Now

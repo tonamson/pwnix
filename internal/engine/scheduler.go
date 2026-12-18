@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,6 +18,8 @@ import (
 	"rtresearch/internal/report"
 	"rtresearch/internal/store"
 )
+
+const replanTimeLayout = "2006-01-02T15:04:05.000000000Z"
 
 // ExecuteRun drives a run from its durable state until it completes, fails,
 // pauses (pause request, budget, approval) or stops. Pausing/stopping is
@@ -662,6 +665,12 @@ func (e *Engine) executeNode(ctx context.Context, run *domain.Run, node *domain.
 		return e.executeWorkerNode(ctx, run, node)
 	case domain.NodeReport:
 		return e.executeReportNode(ctx, run, node)
+	case domain.NodeVerification:
+		return e.executeVerificationNode(ctx, run, node)
+	case domain.NodeCleanup:
+		return e.executeCleanupNode(ctx, run, node)
+	case domain.NodeSession, domain.NodeVM, domain.NodeExperiment, domain.NodeReportRender:
+		return e.executeHandlerNode(ctx, run, node)
 	case domain.NodeTool, domain.NodeApprovalGate:
 		return e.failNode(ctx, run, node.ID, fmt.Errorf("engine: node type %q is not supported by the M3 scheduler", node.Type))
 	default:
@@ -1149,6 +1158,376 @@ func (e *Engine) applyPlan(ctx context.Context, run *domain.Run, planNode *domai
 		return nil, nil, fmt.Errorf("engine: materialize plan: %w", err)
 	}
 	return created, cancelled, nil
+}
+
+// ReplanPending atomically applies plan.AddNodes, plan.CancelNodeIDs and
+// plan.Edges to runID's DAG. Only existing pending nodes may be cancelled;
+// done/running/waiting/ready/failed/cancelled/skipped (terminal) nodes are
+// rejected. New edges are validated against the combined graph (unknown
+// references, self-edges, duplicate cancel refs/titles, dependency cycles);
+// edges referencing terminal nodes are rejected unless they are depends_on
+// edges from a satisfied (done/skipped) prerequisite to a non-terminal node.
+// All node/edge writes and the plan_replanned audit event (counts and IDs only,
+// no instructions/secrets) commit in one immediate transaction, so any
+// validation or write failure leaves the DAG and event log untouched.
+func (e *Engine) ReplanPending(ctx context.Context, runID string, plan agents.PlanResult) error {
+	if e == nil || e.Store == nil {
+		return errors.New("engine: store is not configured")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	runID = strings.TrimSpace(runID)
+	if runID == "" {
+		return errors.New("engine: run_id is required")
+	}
+	if err := agents.ValidatePlan(plan); err != nil {
+		return fmt.Errorf("engine: invalid replan: %w", err)
+	}
+	if e != nil {
+		e.stateMu.Lock()
+		defer e.stateMu.Unlock()
+	}
+	run, err := e.Store.GetRun(ctx, runID)
+	if err != nil {
+		return err
+	}
+	if isTerminalRun(run.Status) {
+		return fmt.Errorf("%w: run %s is %s and cannot be replanned", store.ErrConflict, runID, run.Status)
+	}
+	existing, err := e.Store.ListNodesByRun(ctx, runID)
+	if err != nil {
+		return fmt.Errorf("engine: list nodes for replan: %w", err)
+	}
+	existingEdges, err := e.Store.ListNodeEdgesByRun(ctx, runID)
+	if err != nil {
+		return fmt.Errorf("engine: list node edges for replan: %w", err)
+	}
+
+	existingByID := make(map[string]domain.Node, len(existing))
+	existingByTitle := make(map[string][]domain.Node, len(existing))
+	var lastNodeTime time.Time
+	for _, n := range existing {
+		existingByID[n.ID] = n
+		existingByTitle[n.Title] = append(existingByTitle[n.Title], n)
+		if n.CreatedAt.After(lastNodeTime) {
+			lastNodeTime = n.CreatedAt
+		}
+	}
+	newIDs := make(map[string]string, len(plan.AddNodes))
+	for _, n := range plan.AddNodes {
+		title := strings.TrimSpace(n.Title)
+		if _, exists := existingByID[title]; exists {
+			return fmt.Errorf("engine: replan node title %q duplicates an existing node id", title)
+		}
+		if len(existingByTitle[title]) > 0 {
+			return fmt.Errorf("engine: replan node title %q duplicates an existing node title", title)
+		}
+		newIDs[title] = uuid.NewString()
+	}
+	resolve := func(ref string) (string, bool) {
+		ref = strings.TrimSpace(ref)
+		if id, ok := newIDs[ref]; ok {
+			return id, true
+		}
+		if _, ok := existingByID[ref]; ok {
+			return ref, true
+		}
+		return "", false
+	}
+
+	cancelTargets := make([]domain.Node, 0, len(plan.CancelNodeIDs))
+	cancelledIDs := make(map[string]bool, len(plan.CancelNodeIDs))
+	for _, rawRef := range plan.CancelNodeIDs {
+		ref := strings.TrimSpace(rawRef)
+		var target domain.Node
+		if n, ok := existingByID[ref]; ok {
+			target = n
+		} else {
+			matches := existingByTitle[ref]
+			switch len(matches) {
+			case 0:
+				return fmt.Errorf("engine: replan cancel reference %q does not match any existing node", ref)
+			case 1:
+				target = matches[0]
+			default:
+				return fmt.Errorf("engine: replan cancel reference %q is ambiguous (%d matching nodes)", ref, len(matches))
+			}
+		}
+		if target.Type == domain.NodePlan {
+			return fmt.Errorf("engine: replan cannot cancel plan node %s", target.ID)
+		}
+		if target.Status != domain.NodePending {
+			return fmt.Errorf("%w: replan cannot cancel node %s with status %s; only pending nodes may be cancelled", store.ErrConflict, target.ID, target.Status)
+		}
+		if cancelledIDs[target.ID] {
+			return fmt.Errorf("engine: replan duplicate cancel reference for node %s", target.ID)
+		}
+		cancelledIDs[target.ID] = true
+		cancelTargets = append(cancelTargets, target)
+	}
+
+	effectiveStatus := func(id string) domain.NodeStatus {
+		if cancelledIDs[id] {
+			return domain.NodeCancelled
+		}
+		return existingByID[id].Status
+	}
+	validateEdge := func(from, to, kind string) error {
+		_, fromExists := existingByID[from]
+		_, toExists := existingByID[to]
+		var fromStatus, toStatus domain.NodeStatus
+		fromTerminal, toTerminal := false, false
+		if fromExists {
+			fromStatus = effectiveStatus(from)
+			fromTerminal = isTerminalNode(fromStatus)
+		}
+		if toExists {
+			toStatus = effectiveStatus(to)
+			toTerminal = isTerminalNode(toStatus)
+		}
+		if !fromTerminal && !toTerminal {
+			return nil
+		}
+		if kind != domain.EdgeDependsOn {
+			return fmt.Errorf("engine: replan edge %s->%s (%s) may not reference terminal nodes", from, to, kind)
+		}
+		if toTerminal {
+			return fmt.Errorf("engine: replan depends_on edge %s->%s may not target terminal node %s (%s)", from, to, to, toStatus)
+		}
+		if fromTerminal && fromStatus != domain.NodeDone && fromStatus != domain.NodeSkipped {
+			return fmt.Errorf("engine: replan depends_on edge %s->%s references unsatisfied terminal prerequisite %s (%s)", from, to, from, fromStatus)
+		}
+		return nil
+	}
+
+	resolvedDeps := make(map[string][]string, len(plan.AddNodes))
+	for _, n := range plan.AddNodes {
+		title := strings.TrimSpace(n.Title)
+		seenDep := map[string]bool{}
+		for _, dep := range n.DependsOnNodeIDs {
+			depID, ok := resolve(dep)
+			if !ok {
+				return fmt.Errorf("engine: replan node %q depends on unknown node %q", title, dep)
+			}
+			if depID == newIDs[title] {
+				return fmt.Errorf("engine: replan node %q depends on itself", title)
+			}
+			if seenDep[depID] {
+				continue
+			}
+			seenDep[depID] = true
+			resolvedDeps[title] = append(resolvedDeps[title], depID)
+		}
+	}
+
+	type replanEdge struct {
+		from string
+		to   string
+		kind string
+	}
+	candidateEdges := make([]replanEdge, 0, len(plan.Edges)+len(plan.AddNodes))
+	for _, n := range plan.AddNodes {
+		title := strings.TrimSpace(n.Title)
+		for _, depID := range resolvedDeps[title] {
+			if err := validateEdge(depID, newIDs[title], domain.EdgeDependsOn); err != nil {
+				return err
+			}
+			candidateEdges = append(candidateEdges, replanEdge{from: depID, to: newIDs[title], kind: domain.EdgeDependsOn})
+		}
+	}
+	for _, pe := range plan.Edges {
+		from, ok := resolve(pe.From)
+		if !ok {
+			return fmt.Errorf("engine: replan edge references unknown node %q", pe.From)
+		}
+		to, ok := resolve(pe.To)
+		if !ok {
+			return fmt.Errorf("engine: replan edge references unknown node %q", pe.To)
+		}
+		if from == to {
+			return fmt.Errorf("engine: replan edge self-reference %q", pe.From)
+		}
+		kind := strings.TrimSpace(pe.Kind)
+		if kind == "" {
+			kind = domain.EdgeDependsOn
+		}
+		switch kind {
+		case domain.EdgeDependsOn, domain.EdgeHandoff, domain.EdgeEvidence:
+		default:
+			return fmt.Errorf("engine: replan edge has invalid kind %q", pe.Kind)
+		}
+		if err := validateEdge(from, to, kind); err != nil {
+			return err
+		}
+		candidateEdges = append(candidateEdges, replanEdge{from: from, to: to, kind: kind})
+	}
+
+	edgeKey := func(from, to, kind string) string {
+		return from + "\x00" + to + "\x00" + kind
+	}
+	existingEdgeKeys := make(map[string]bool, len(existingEdges))
+	allEdges := make([]domain.NodeEdge, 0, len(existingEdges)+len(candidateEdges))
+	for _, edge := range existingEdges {
+		existingEdgeKeys[edgeKey(edge.FromNode, edge.ToNode, edge.Kind)] = true
+		allEdges = append(allEdges, edge)
+	}
+	seenNewEdges := make(map[string]bool, len(candidateEdges))
+	newEdges := make([]domain.NodeEdge, 0, len(candidateEdges))
+	for _, ce := range candidateEdges {
+		key := edgeKey(ce.from, ce.to, ce.kind)
+		if existingEdgeKeys[key] || seenNewEdges[key] {
+			continue
+		}
+		seenNewEdges[key] = true
+		edge := domain.NodeEdge{FromNode: ce.from, ToNode: ce.to, Kind: ce.kind}
+		newEdges = append(newEdges, edge)
+		allEdges = append(allEdges, edge)
+	}
+
+	// Reject dependency cycles across the combined graph before any write.
+	adj := make(map[string][]string)
+	for _, edge := range allEdges {
+		if edge.Kind == "" || edge.Kind == domain.EdgeDependsOn {
+			adj[edge.FromNode] = append(adj[edge.FromNode], edge.ToNode)
+		}
+	}
+	nodeIDs := make([]string, 0, len(existing)+len(newIDs))
+	for _, n := range existing {
+		nodeIDs = append(nodeIDs, n.ID)
+	}
+	for _, id := range newIDs {
+		nodeIDs = append(nodeIDs, id)
+	}
+	visitState := make(map[string]uint8, len(nodeIDs))
+	var visit func(string) error
+	visit = func(id string) error {
+		switch visitState[id] {
+		case 1:
+			return fmt.Errorf("engine: replan introduces dependency cycle involving node %s", id)
+		case 2:
+			return nil
+		}
+		visitState[id] = 1
+		for _, next := range adj[id] {
+			if err := visit(next); err != nil {
+				return err
+			}
+		}
+		visitState[id] = 2
+		return nil
+	}
+	for _, id := range nodeIDs {
+		if err := visit(id); err != nil {
+			return err
+		}
+	}
+
+	now := e.now()
+	nextNodeTime := func() time.Time {
+		ts := now
+		if !lastNodeTime.IsZero() && !ts.After(lastNodeTime) {
+			ts = lastNodeTime.Add(time.Nanosecond)
+		}
+		lastNodeTime = ts
+		return ts
+	}
+	newNodes := make([]domain.Node, 0, len(plan.AddNodes))
+	addedNodeIDs := make([]string, 0, len(plan.AddNodes))
+	for _, n := range plan.AddNodes {
+		title := strings.TrimSpace(n.Title)
+		id := newIDs[title]
+		input := workerNodeInput{
+			Instructions:    n.Instructions,
+			SuccessCriteria: n.SuccessCriteria,
+			ToolIntent:      n.ToolIntent,
+			ExpectedOutput:  n.ExpectedOutput,
+		}
+		inputJSON, merr := json.Marshal(input)
+		if merr != nil {
+			return fmt.Errorf("engine: encode replan node input for %q: %w", title, merr)
+		}
+		status := domain.NodeReady
+		if len(resolvedDeps[title]) > 0 {
+			status = domain.NodePending
+		}
+		createdAt := nextNodeTime()
+		newNodes = append(newNodes, domain.Node{
+			ID:         id,
+			RunID:      run.ID,
+			Type:       domain.NodeAgent,
+			AgentRole:  n.AgentRole,
+			Status:     status,
+			Title:      title,
+			InputJSON:  string(inputJSON),
+			OutputJSON: "{}",
+			CreatedAt:  createdAt,
+			UpdatedAt:  createdAt,
+		})
+		addedNodeIDs = append(addedNodeIDs, id)
+	}
+	updateNodes := make([]domain.Node, 0, len(cancelTargets))
+	cancelledNodeIDs := make([]string, 0, len(cancelTargets))
+	for _, target := range cancelTargets {
+		updated := target
+		updated.Status = domain.NodeCancelled
+		updated.UpdatedAt = now
+		updateNodes = append(updateNodes, updated)
+		cancelledNodeIDs = append(cancelledNodeIDs, updated.ID)
+	}
+	eventPayload, err := json.Marshal(map[string]any{
+		"run_id":             runID,
+		"added_nodes":        len(newNodes),
+		"cancelled_nodes":    len(cancelledNodeIDs),
+		"added_edges":        len(newEdges),
+		"edges":              len(newEdges),
+		"added_node_ids":     addedNodeIDs,
+		"cancelled_node_ids": cancelledNodeIDs,
+	})
+	if err != nil {
+		return fmt.Errorf("engine: encode plan_replanned event: %w", err)
+	}
+
+	return e.Store.WithImmediateTx(ctx, func(conn *sql.Conn) error {
+		for _, n := range newNodes {
+			if _, err := conn.ExecContext(ctx, `INSERT INTO nodes (id, run_id, type, agent_role, status, title, input_json, output_json, attempts, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
+				n.ID, n.RunID, string(n.Type), n.AgentRole, string(n.Status), n.Title, n.InputJSON, n.OutputJSON, n.Attempts,
+				n.CreatedAt.UTC().Format(replanTimeLayout), n.UpdatedAt.UTC().Format(replanTimeLayout)); err != nil {
+				return fmt.Errorf("engine: insert replan node %s: %w", n.ID, err)
+			}
+		}
+		for _, edge := range newEdges {
+			if _, err := conn.ExecContext(ctx, `INSERT INTO node_edges (from_node, to_node, kind) VALUES (?,?,?)`,
+				edge.FromNode, edge.ToNode, edge.Kind); err != nil {
+				return fmt.Errorf("engine: insert replan edge %s->%s: %w", edge.FromNode, edge.ToNode, err)
+			}
+		}
+		for _, n := range updateNodes {
+			res, err := conn.ExecContext(ctx, `UPDATE nodes SET status=?, updated_at=? WHERE id=? AND status=?`,
+				string(domain.NodeCancelled), n.UpdatedAt.UTC().Format(replanTimeLayout), n.ID, string(domain.NodePending))
+			if err != nil {
+				return fmt.Errorf("engine: cancel replan node %s: %w", n.ID, err)
+			}
+			rows, err := res.RowsAffected()
+			if err != nil {
+				return err
+			}
+			if rows == 0 {
+				return fmt.Errorf("%w: node %s is no longer pending", store.ErrConflict, n.ID)
+			}
+		}
+		if _, err := e.Store.AppendEventTx(ctx, conn, domain.Event{
+			RunID:       &runID,
+			Ts:          now,
+			Kind:        "plan_replanned",
+			ActorType:   domain.EventActorSystem,
+			ActorID:     "engine",
+			PayloadJSON: string(eventPayload),
+		}); err != nil {
+			return fmt.Errorf("engine: append plan_replanned event: %w", err)
+		}
+		return nil
+	})
 }
 
 const reportNarrativeDiscardWarning = "reporter narrative discarded: failed grounding validation"
