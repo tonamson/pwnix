@@ -667,37 +667,114 @@ func TestSecurityM7LicenseMetadataManifestsDescriptorsAndWebENVIParity(t *testin
 		require.NotEmpty(t, tool["reason"], name)
 	}
 
-	// Docs/runbooks are owned by Task 12; verify them per guide when present so
-	// the license contract stays enforced after docs land.
+	// Docs/runbooks contract: both guides must exist and document every
+	// manifest/descriptor/skipped tool with its verified license on the same
+	// line/table row, plus the exact skip reasons and live env gates. No
+	// conditional skip: absent or drifted docs fail this test.
 	docChecks := []struct {
-		file     string
-		names    []string
-		licenses []string
+		file               string
+		toolLicenses       map[string]string
+		licenses           []string
+		skippedTools       []string
+		skippedReasonHints []string
+		requiredText       []string
 	}{
 		{
-			file:     "cloud-pack.md",
-			names:    []string{"prowler_scan", "scoutsuite_scan", "pacu_action", "stratus_run", "cloud_enum_scan"},
+			file: "cloud-pack.md",
+			toolLicenses: map[string]string{
+				"prowler_scan":    "Apache-2.0",
+				"scoutsuite_scan": "GPL-2.0-only",
+				"pacu_action":     "BSD-3-Clause",
+				"stratus_run":     "Apache-2.0",
+				"cloud_enum_scan": "MIT",
+			},
 			licenses: []string{"Apache-2.0", "GPL-2.0", "BSD-3-Clause", "MIT"},
+			requiredText: []string{
+				"RT_TOOLS_BUILD_LIVE",
+				"RT_M7_LAB_SMOKE",
+				"RT_LAB_CLOUD_LIVE",
+				"RT_KEEP_LAB_CLOUD",
+				"attach_lab_cloud_to_dind",
+				"CloudToolCapabilitySkips",
+			},
 		},
 		{
-			file:     "phase3-lab.md",
-			names:    []string{"metasploit_run", "atomic_run", "sliver", "chisel", "ligolo-ng", "hashcat_crack", "rubeus_action", "mimikatz_action"},
-			licenses: []string{"BSD-3-Clause", "MIT", "GPL-3.0", "CC-BY-4.0"},
+			file: "phase3-lab.md",
+			toolLicenses: map[string]string{
+				"metasploit_run":    "BSD-3-Clause",
+				"atomic_run":        "MIT",
+				"sliver":            "GPL-3.0",
+				"caldera":           "Apache-2.0",
+				"mythic":            "BSD-3-Clause",
+				"empire":            "BSD-3-Clause",
+				"responder":         "GPL-3.0-only",
+				"chisel":            "MIT",
+				"ligolo-ng":         "GPL-3.0",
+				"hashcat_crack":     "MIT",
+				"rubeus_action":     "BSD-3-Clause",
+				"mimikatz_action":   "CC-BY-4.0",
+				"rt-lab-wine:local": "LGPL-2.1-or-later",
+			},
+			licenses: []string{"BSD-3-Clause", "MIT", "GPL-3.0", "GPL-3.0-only", "CC-BY-4.0", "LGPL-2.1-or-later", "Apache-2.0"},
+			skippedTools: []string{
+				"hashcat_crack", "rubeus_action", "mimikatz_action", "responder",
+				"caldera", "mythic", "empire", "rt-lab-wine:local",
+			},
+			skippedReasonHints: []string{
+				"no pinned CPU-only hashcat build verified",
+				"no prebuilt Rubeus.exe binary",
+				"Mimikatz 2.2.0",
+				"Responder.py exits unless run as root",
+				"excludes required git submodules",
+				"multi-container Postgres/RabbitMQ/Hasura stack",
+				"PowerShell/Mono/JDK/runtime installer closure",
+			},
+			requiredText: []string{
+				"RT_TOOLS_BUILD_LIVE",
+				"RT_M7_LAB_SMOKE",
+				"RT_LAB_CLOUD_LIVE",
+				"RT_LAB_RECONCILE_SECONDS",
+				"RT_LAB_WINE_IMAGE",
+				"RT_LAB_QEMU_IMAGE",
+				"attach_lab_cloud_to_dind",
+				"NET_RAW",
+				"NET_ADMIN",
+				"notconfigured",
+				"pivot_tunnel_requested",
+				"record_only_baseline",
+				"U3",
+			},
 		},
 	}
 	for _, check := range docChecks {
-		content, err := os.ReadFile(filepath.Join("..", "..", "docs", "guides", check.file))
-		if errors.Is(err, os.ErrNotExist) {
-			t.Logf("docs/guides/%s not present yet (Task 12 owns runbooks)", check.file)
-			continue
+		raw, err := os.ReadFile(filepath.Join("..", "..", "docs", "guides", check.file))
+		require.NoError(t, err, "docs/guides/%s must exist", check.file)
+		text := string(raw)
+		lines := strings.Split(text, "\n")
+		lineHasBoth := func(a, b string) bool {
+			for _, line := range lines {
+				if strings.Contains(line, a) && strings.Contains(line, b) {
+					return true
+				}
+			}
+			return false
 		}
-		require.NoError(t, err)
-		text := string(content)
-		for _, name := range check.names {
+		for name, license := range check.toolLicenses {
 			require.Contains(t, text, name, "docs/guides/%s must document %s", check.file, name)
+			require.True(t, lineHasBoth(name, license),
+				"docs/guides/%s must document %s with verified license %s on the same line/table row", check.file, name, license)
+		}
+		for _, skipped := range check.skippedTools {
+			require.Contains(t, text, skipped, "docs/guides/%s must list skipped tool %s", check.file, skipped)
+		}
+		for _, hint := range check.skippedReasonHints {
+			require.Contains(t, text, hint, "docs/guides/%s must record exact skip reason containing %q", check.file, hint)
 		}
 		for _, needle := range check.licenses {
 			require.Contains(t, text, needle, "docs/guides/%s must include verified license %s", check.file, needle)
+		}
+		for _, needle := range check.requiredText {
+			require.Contains(t, text, needle, "docs/guides/%s must document %s", check.file, needle)
 		}
 	}
 
