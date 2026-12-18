@@ -2,6 +2,7 @@ package sandbox
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -39,6 +40,36 @@ func newContractStore(t *testing.T) *store.Store {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = st.Close() })
 	return st
+}
+
+func newManualL3Manager(t *testing.T, fe *fakeEngine) *Manager {
+	t.Helper()
+	m := newNetGuardTestManager(t, fe)
+	m.RtNetContainerID = "rtnet-existing"
+	m.RTNetAdminURL = "http://rtnet.test:18081"
+	return m
+}
+
+func addFakeNetworkWithDriver(t *testing.T, fe *fakeEngine, name, driver, subnet, gateway string, labels map[string]string, internal bool) {
+	t.Helper()
+	addFakeNetwork(t, fe, name, subnet, gateway, labels, internal)
+	fe.mu.Lock()
+	defer fe.mu.Unlock()
+	netObj := fe.networks[name]
+	require.NotNil(t, netObj)
+	var body map[string]any
+	require.NoError(t, json.Unmarshal(netObj.CreateBody, &body))
+	body["Driver"] = driver
+	raw, err := json.Marshal(body)
+	require.NoError(t, err)
+	netObj.CreateBody = raw
+}
+
+func fakeNetworkExists(fe *fakeEngine, name string) bool {
+	fe.mu.Lock()
+	defer fe.mu.Unlock()
+	_, ok := fe.networks[name]
+	return ok
 }
 
 func TestEnsureNetRequiresTokenAndReturnsGuardEndpoint(t *testing.T) {
@@ -111,8 +142,12 @@ func TestEnsureNetRequiresTokenAndReturnsGuardEndpoint(t *testing.T) {
 	require.NotEmpty(t, fe2.requestsFor("container-remove"))
 
 	// Non-200 health response also fails closed.
+	authHeader := make(chan string, 1)
 	failing := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		require.Equal(t, "Bearer contract-net-token", r.Header.Get("Authorization"))
+		select {
+		case authHeader <- r.Header.Get("Authorization"):
+		default:
+		}
 		w.WriteHeader(http.StatusInternalServerError)
 	}))
 	t.Cleanup(failing.Close)
@@ -125,6 +160,12 @@ func TestEnsureNetRequiresTokenAndReturnsGuardEndpoint(t *testing.T) {
 	require.Error(t, err)
 	require.Empty(t, m3.RtNetContainerID)
 	require.NotEmpty(t, fe3.requestsFor("container-remove"))
+	select {
+	case got := <-authHeader:
+		require.Equal(t, "Bearer contract-net-token", got)
+	default:
+		require.Fail(t, "failing health handler was not called")
+	}
 }
 
 func TestEnsureL3SegmentValidatesCIDRAndReusesGuardEndpoint(t *testing.T) {
@@ -265,11 +306,14 @@ func TestEnsureL3SegmentValidatesCIDRAndReusesGuardEndpoint(t *testing.T) {
 	require.Len(t, fe.requestsFor("network-create"), 2)
 
 	// Without EnsureNet (no token and no existing container) the manager fails
-	// closed with ErrNoRTNetContainer.
-	mNoNet := newNetGuardTestManager(t, newFakeEngine(t))
+	// closed with ErrNoRTNetContainer before any Docker network call.
+	feNoNet := newFakeEngine(t)
+	mNoNet := newNetGuardTestManager(t, feNoNet)
 	_, err = mNoNet.EnsureL3Segment(ctx, st, engID, "seg-1", "internal", "10.10.0.0/24")
 	require.Error(t, err)
 	require.ErrorIs(t, err, ErrNoRTNetContainer)
+	require.Empty(t, feNoNet.requestsFor("network-inspect"))
+	require.Empty(t, feNoNet.requestsFor("network-create"))
 
 	// A manager with an already-provisioned container ID reuses the existing
 	// GuardEndpoint admin URL without requiring a token.
@@ -280,4 +324,318 @@ func TestEnsureL3SegmentValidatesCIDRAndReusesGuardEndpoint(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, adminSrv.URL, manual.AdminURL)
 	require.Equal(t, "rtnet-existing", mManual.RtNetContainerID)
+}
+
+func TestEnsureL3SegmentCIDRValidationAndOverlap(t *testing.T) {
+	ctx := context.Background()
+	st := newContractStore(t)
+	const engID = "eng-l3-validate"
+	const otherEngID = "eng-l3-other"
+	seedContractEngagement(t, st, engID)
+	seedContractEngagement(t, st, otherEngID)
+	fe := newFakeEngine(t)
+	m := newManualL3Manager(t, fe)
+
+	// Invalid CIDR syntax is rejected before any Docker call.
+	seedContractSegment(t, st, engID, "seg-invalid", "invalid", "10.10.0.0/24")
+	for _, bad := range []string{"not-a-cidr", "10.10.0.0/33", "10.10.0", "10.10.0.0/24/8", "010.10.0.0/24"} {
+		_, err := m.EnsureL3Segment(ctx, st, engID, "seg-invalid", "invalid", bad)
+		require.Error(t, err, bad)
+	}
+
+	// IPv6 and too-small IPv4 prefixes (/31, /32) are rejected.
+	for _, tc := range []struct{ id, name, cidr string }{
+		{"seg-v31", "v31", "10.31.0.0/31"},
+		{"seg-v32", "v32", "10.32.0.0/32"},
+		{"seg-v6", "v6", "2001:db8:10::/64"},
+	} {
+		seedContractSegment(t, st, engID, tc.id, tc.name, tc.cidr)
+		_, err := m.EnsureL3Segment(ctx, st, engID, tc.id, tc.name, tc.cidr)
+		require.Error(t, err, tc.cidr)
+		require.Contains(t, err.Error(), "/30")
+	}
+
+	// Cross-engagement stored segment overlap is rejected.
+	seedContractSegment(t, st, otherEngID, "seg-foreign", "foreign", "10.60.0.128/25")
+	seedContractSegment(t, st, engID, "seg-cross", "cross", "10.60.0.0/24")
+	_, err := m.EnsureL3Segment(ctx, st, engID, "seg-cross", "cross", "10.60.0.0/24")
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "overlaps")
+	require.Contains(t, err.Error(), "seg-foreign")
+	require.Empty(t, fe.requestsFor("network-create"))
+
+	// Malformed stored segment rows are skipped (they cannot represent a
+	// network pool) so unrelated valid provisioning still succeeds. Host-bit
+	// input CIDR is canonicalized to the stored network prefix.
+	_, err = st.DB().ExecContext(ctx,
+		`INSERT INTO segments (id, engagement_id, name, zone, cidr, profile, pivot_via_session_id, attributes_json, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?)`,
+		"seg-malformed", engID, "malformed", "internal", "not-a-cidr", "internal", "", "{}", "2026-01-01T00:00:00Z", "2026-01-01T00:00:00Z")
+	require.NoError(t, err)
+	seedContractSegment(t, st, engID, "seg-hostbits", "hostbits", "10.40.0.0/24")
+	got, err := m.EnsureL3Segment(ctx, st, engID, "seg-hostbits", "hostbits", "10.40.0.7/24")
+	require.NoError(t, err)
+	require.Equal(t, "10.40.0.0/24", got.SegmentCIDR)
+	require.NotEmpty(t, got.NetworkID)
+	createReqs := fe.requestsFor("network-create")
+	require.Len(t, createReqs, 1)
+	body := decodeBodyMap(t, createReqs[0].Body)
+	require.Equal(t, l3SegmentNetworkName(engID, "seg-hostbits"), body["Name"])
+	ipam := body["IPAM"].(map[string]any)
+	conf := ipam["Config"].([]any)[0].(map[string]any)
+	require.Equal(t, "10.40.0.0/24", conf["Subnet"])
+	require.Equal(t, "10.40.0.1", conf["Gateway"])
+}
+
+func TestEnsureL3SegmentRejectsConflictingExistingNetworks(t *testing.T) {
+	ctx := context.Background()
+	const engID = "eng-l3-conflict"
+	const segID = "seg-conflict"
+	const segName = "conflict"
+	const cidr = "10.10.0.0/24"
+	networkName := l3SegmentNetworkName(engID, segID)
+	correctLabels := func() map[string]string {
+		return map[string]string{
+			"rt.profile":      "l3",
+			"rt.engagement":   engID,
+			"rt.segment":      segID,
+			"rt.segment_id":   segID,
+			"rt.segment_name": segName,
+			"rt.segment_cidr": cidr,
+		}
+	}
+	cases := []struct {
+		name     string
+		driver   string
+		subnet   string
+		gateway  string
+		labels   map[string]string
+		internal bool
+		emptyID  bool
+		wantErr  string
+	}{
+		{
+			name: "wrong profile label", driver: "bridge", subnet: cidr, gateway: "10.10.0.1", internal: true,
+			labels: func() map[string]string {
+				labels := correctLabels()
+				labels["rt.profile"] = "l2"
+				return labels
+			}(),
+			wantErr: "not the L3 network",
+		},
+		{
+			name: "wrong engagement label", driver: "bridge", subnet: cidr, gateway: "10.10.0.1", internal: true,
+			labels: func() map[string]string {
+				labels := correctLabels()
+				labels["rt.engagement"] = "eng-other"
+				return labels
+			}(),
+			wantErr: "not the L3 network",
+		},
+		{
+			name: "wrong segment label", driver: "bridge", subnet: cidr, gateway: "10.10.0.1", internal: true,
+			labels: func() map[string]string {
+				labels := correctLabels()
+				labels["rt.segment"] = "seg-other"
+				return labels
+			}(),
+			wantErr: "not the L3 network",
+		},
+		{
+			name: "wrong driver", driver: "macvlan", subnet: cidr, gateway: "10.10.0.1",
+			labels: correctLabels(), internal: true, wantErr: "driver",
+		},
+		{
+			name: "not internal", driver: "bridge", subnet: cidr, gateway: "10.10.0.1",
+			labels: correctLabels(), internal: false, wantErr: "not internal",
+		},
+		{
+			name: "wrong subnet prefix", driver: "bridge", subnet: "10.99.0.0/24", gateway: "10.99.0.1",
+			labels: func() map[string]string {
+				labels := correctLabels()
+				labels["rt.segment_cidr"] = "10.99.0.0/24"
+				return labels
+			}(),
+			internal: true, wantErr: "subnet does not match",
+		},
+		{
+			name: "conflicting subnet label", driver: "bridge", subnet: cidr, gateway: "10.10.0.1",
+			labels: func() map[string]string {
+				labels := correctLabels()
+				labels["rt.segment_cidr"] = "10.99.0.0/24"
+				return labels
+			}(),
+			internal: true, wantErr: "subnet does not match",
+		},
+		{
+			name: "wrong gateway", driver: "bridge", subnet: cidr, gateway: "10.10.0.254",
+			labels: correctLabels(), internal: true, wantErr: "gateway",
+		},
+		{
+			name: "missing gateway", driver: "bridge", subnet: cidr, gateway: "",
+			labels: correctLabels(), internal: true, wantErr: "gateway",
+		},
+		{
+			name: "empty network id", driver: "bridge", subnet: cidr, gateway: "10.10.0.1",
+			labels: correctLabels(), internal: true, emptyID: true, wantErr: "has no id",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			st := newContractStore(t)
+			seedContractEngagement(t, st, engID)
+			seedContractSegment(t, st, engID, segID, segName, cidr)
+			fe := newFakeEngine(t)
+			addFakeNetworkWithDriver(t, fe, networkName, tc.driver, tc.subnet, tc.gateway, tc.labels, tc.internal)
+			if tc.emptyID {
+				fe.mu.Lock()
+				fe.networks[networkName].ID = ""
+				fe.mu.Unlock()
+			}
+			m := newManualL3Manager(t, fe)
+			_, err := m.EnsureL3Segment(ctx, st, engID, segID, segName, cidr)
+			require.Error(t, err)
+			require.Contains(t, err.Error(), tc.wantErr)
+			require.Empty(t, fe.requestsFor("network-create"))
+			require.Empty(t, fe.requestsFor("network-connect"))
+		})
+	}
+}
+
+func TestEnsureL3SegmentDockerFailures(t *testing.T) {
+	ctx := context.Background()
+	const engID = "eng-l3-failure"
+	const segID = "seg-failure"
+	const segName = "failure"
+	const cidr = "10.10.0.0/24"
+	networkName := l3SegmentNetworkName(engID, segID)
+	cases := []struct {
+		name       string
+		setup      func(fe *fakeEngine)
+		wantErrors []string
+		check      func(t *testing.T, fe *fakeEngine)
+	}{
+		{
+			name: "inspect failure",
+			setup: func(fe *fakeEngine) {
+				fe.failNetworkInspect(networkName, http.StatusInternalServerError)
+			},
+			wantErrors: []string{"inspect L3 segment network"},
+		},
+		{
+			name: "network list failure",
+			setup: func(fe *fakeEngine) {
+				fe.fail("network-list", http.StatusInternalServerError)
+			},
+			wantErrors: []string{"list dind networks before L3 segment allocation"},
+		},
+		{
+			name: "network create failure",
+			setup: func(fe *fakeEngine) {
+				fe.fail("network-create", http.StatusInternalServerError)
+			},
+			wantErrors: []string{"create L3 segment network"},
+		},
+		{
+			name: "network connect failure removes created network",
+			setup: func(fe *fakeEngine) {
+				fe.fail("network-connect", http.StatusInternalServerError)
+			},
+			wantErrors: []string{"connect rtnet to L3 segment network"},
+			check: func(t *testing.T, fe *fakeEngine) {
+				removeReqs := fe.requestsFor("network-remove")
+				require.Len(t, removeReqs, 1)
+				require.Equal(t, http.MethodDelete, removeReqs[0].Method)
+				require.Equal(t, "/networks/"+networkName, removeReqs[0].Path)
+				require.False(t, fakeNetworkExists(fe, networkName))
+			},
+		},
+		{
+			name: "connect failure cleanup error is joined",
+			setup: func(fe *fakeEngine) {
+				fe.fail("network-connect", http.StatusInternalServerError)
+				fe.fail("network-remove", http.StatusInternalServerError)
+			},
+			wantErrors: []string{"connect rtnet to L3 segment network", "remove failed L3 segment network"},
+			check: func(t *testing.T, fe *fakeEngine) {
+				require.Len(t, fe.requestsFor("network-remove"), 1)
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			st := newContractStore(t)
+			seedContractEngagement(t, st, engID)
+			seedContractSegment(t, st, engID, segID, segName, cidr)
+			fe := newFakeEngine(t)
+			tc.setup(fe)
+			m := newManualL3Manager(t, fe)
+			_, err := m.EnsureL3Segment(ctx, st, engID, segID, segName, cidr)
+			require.Error(t, err)
+			for _, want := range tc.wantErrors {
+				require.Contains(t, err.Error(), want)
+			}
+			if tc.check != nil {
+				tc.check(t, fe)
+			}
+		})
+	}
+}
+
+func TestEnsureL3SegmentConcurrentWithFirstEnsureNet(t *testing.T) {
+	ctx := context.Background()
+	st := newContractStore(t)
+	const engID = "eng-l3-race"
+	const segID = "seg-race"
+	const segName = "race"
+	const cidr = "10.90.0.0/24"
+	seedContractEngagement(t, st, engID)
+	seedContractSegment(t, st, engID, segID, segName, cidr)
+
+	fe := newFakeEngine(t)
+	addFakeNetwork(t, fe, "rt-egress", "172.29.0.0/24", "172.29.0.1", nil, false)
+	adminSrv := newNetGuardAdminServer(t, "race-token")
+	m := newNetGuardTestManager(t, fe)
+	m.RTNetAdminURL = adminSrv.URL
+	m.RTNetAdminPort = 28081
+	m.healthPollInterval = time.Millisecond
+	m.guardReadyTimeout = 5 * time.Second
+
+	start := make(chan struct{})
+	const workers = 8
+	var wg sync.WaitGroup
+	var netEndpoint GuardEndpoint
+	var netErr error
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		<-start
+		netEndpoint, netErr = m.EnsureNet(ctx, "race-token")
+	}()
+	results := make([]L3Segment, workers)
+	errs := make([]error, workers)
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			<-start
+			results[idx], errs[idx] = m.EnsureL3Segment(ctx, st, engID, segID, segName, cidr)
+		}(i)
+	}
+	close(start)
+	wg.Wait()
+	require.NoError(t, netErr)
+	require.NotEmpty(t, netEndpoint.ContainerID)
+
+	final, err := m.EnsureL3Segment(ctx, st, engID, segID, segName, cidr)
+	require.NoError(t, err)
+	require.NotEmpty(t, final.NetworkID)
+	require.Equal(t, netEndpoint.AdminURL, final.AdminURL)
+	for i := 0; i < workers; i++ {
+		if errs[i] != nil {
+			require.ErrorIs(t, errs[i], ErrNoRTNetContainer)
+			continue
+		}
+		require.Equal(t, final, results[i])
+	}
+	require.Len(t, fe.requestsFor("network-create"), 1)
 }

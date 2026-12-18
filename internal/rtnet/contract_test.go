@@ -451,6 +451,21 @@ func TestRtnetBaselineContract(t *testing.T) {
 		require.Equal(t, http.StatusOK, status)
 		require.Contains(t, string(body), `"version":1`)
 
+		// A lower positive version (stale) is rejected with 409 once a newer
+		// version has been accepted.
+		mu.Lock()
+		applyErr = nil
+		mu.Unlock()
+		status, body = adminRequest(t, http.MethodPost, server.URL+"/admin/policy", token, pushSnapshotBody(t, next))
+		require.Equal(t, http.StatusOK, status, string(body))
+		stale := snap
+		stale.Version = 1
+		status, _ = adminRequest(t, http.MethodPost, server.URL+"/admin/policy", token, pushSnapshotBody(t, stale))
+		require.Equal(t, http.StatusConflict, status)
+		status, body = adminRequest(t, http.MethodGet, server.URL+"/admin/health", token, nil)
+		require.Equal(t, http.StatusOK, status)
+		require.Contains(t, string(body), `"version":2`)
+
 		status, body = adminRequest(t, http.MethodGet, server.URL+"/admin/audit", token, nil)
 		require.Equal(t, http.StatusOK, status)
 		require.Contains(t, string(body), `"entries"`)
@@ -461,6 +476,10 @@ func TestRtnetBaselineContract(t *testing.T) {
 		// implements Apply(ctx, script) with last-good/base drop restoration;
 		// TestNftApplierFailClosedRecovery covers that runtime behavior. Here
 		// assert the exported contract shape and fail-closed handler semantics.
+		base, err := rtnet.GenerateBaseNftablesWithOptions(rtnet.NftablesOptions{})
+		require.NoError(t, err)
+		require.Contains(t, base, "policy drop")
+		require.Contains(t, base, "rt_default_drop")
 		var applier rtnet.Applier = contractApplierFunc(func(context.Context, string) error {
 			return errors.New("reject")
 		})

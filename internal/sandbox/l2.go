@@ -62,6 +62,9 @@ func (m *Manager) EnsureL2Segment(ctx context.Context, engagementID, segmentID s
 			existing.Labels["rt.segment"] != segmentID {
 			return "", fmt.Errorf("sandbox: network %q exists but is not the L2 network for engagement %q segment %q", name, engagementID, segmentID)
 		}
+		if existing.Driver != "bridge" {
+			return "", fmt.Errorf("sandbox: existing L2 segment network %q has driver %q, want bridge", name, existing.Driver)
+		}
 		if !existing.Internal {
 			return "", fmt.Errorf("sandbox: existing L2 segment network %q is not internal", name)
 		}

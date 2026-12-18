@@ -170,10 +170,17 @@ func parseProvisionSegmentPrefix(raw string) (netip.Prefix, error) {
 
 // EnsureL3Segment validates the engagement/segment rows in st, validates the
 // segment CIDR against existing segment rows and all dind network pools,
-// ensures the shared rtnet container is running via EnsureNet, and creates or
+// requires the shared rtnet endpoint to be available, and creates or
 // idempotently reuses the deterministic internal L3 network for the
 // (engagement, segment). The rtnet container is attached at static .2 with
 // alias "rtnet". It returns the network ID and GuardEndpoint.AdminURL.
+//
+// Precondition: callers must run EnsureNet(ctx, adminToken) first and retain
+// the admin token on the manager (Task 15/U2/U3 callers), or set the
+// RtNetContainerID fixture field directly (RTNetAdminURL optionally overrides
+// the default admin URL). The signature has no admin token, so a fresh manager
+// without a prior EnsureNet or fixture ID fails closed with
+// ErrNoRTNetContainer before making any Docker network call.
 func (m *Manager) EnsureL3Segment(
 	ctx context.Context,
 	st *store.Store,
@@ -255,22 +262,29 @@ func (m *Manager) EnsureL3Segment(
 		return L3Segment{}, fmt.Errorf("sandbox: close existing segment cursor: %w", err)
 	}
 
-	// EnsureNet must have established the shared rtnet container and retained
-	// its admin token in memory. Calling EnsureNet again is idempotent and
-	// re-checks that the container is still present. When a container ID was
-	// already provisioned directly (for example by an existing fixture), reuse
-	// that endpoint without a token rather than inventing credentials.
+	// Snapshot the shared rtnet endpoint state under rtnetMu so concurrent
+	// first-time EnsureNet cannot race these reads: EnsureNet writes
+	// RtNetContainerID, RTNetContainerID and rtnetToken under the same mutex.
+	// When a token was established by EnsureNet, call EnsureNet again: for the
+	// same token the baseline EnsureNet short-circuits to its cached container
+	// ID and admin endpoint (it does not inspect or health-check the live
+	// container). When only a container ID was pre-provisioned (for example by
+	// an existing fixture), reuse that endpoint snapshot without a token rather
+	// than inventing credentials.
 	m.rtnetMu.Lock()
 	adminToken := m.rtnetToken
+	hasToken := strings.TrimSpace(adminToken) != ""
+	provisionedID := strings.TrimSpace(m.rtnetContainerID())
+	provisionedAdminURL := m.rtnetAdminURL()
 	m.rtnetMu.Unlock()
 	var endpoint GuardEndpoint
-	if strings.TrimSpace(adminToken) != "" {
+	if hasToken {
 		endpoint, err = m.EnsureNet(ctx, adminToken)
 		if err != nil {
 			return L3Segment{}, fmt.Errorf("sandbox: ensure rtnet for L3 segment %q: %w", segmentID, err)
 		}
-	} else if id := strings.TrimSpace(m.rtnetContainerID()); id != "" {
-		endpoint = GuardEndpoint{AdminURL: m.rtnetAdminURL(), ContainerID: id}
+	} else if provisionedID != "" {
+		endpoint = GuardEndpoint{AdminURL: provisionedAdminURL, ContainerID: provisionedID}
 	} else {
 		return L3Segment{}, fmt.Errorf("%w: call EnsureNet before EnsureL3Segment", ErrNoRTNetContainer)
 	}
@@ -296,11 +310,17 @@ func (m *Manager) EnsureL3Segment(
 			existing.Labels["rt.segment"] != segmentID {
 			return L3Segment{}, fmt.Errorf("sandbox: network %q exists but is not the L3 network for engagement %q segment %q", name, engagementID, segmentID)
 		}
+		if existing.Driver != "bridge" {
+			return L3Segment{}, fmt.Errorf("sandbox: existing L3 segment network %q has driver %q, want bridge", name, existing.Driver)
+		}
 		if !existing.Internal {
 			return L3Segment{}, fmt.Errorf("sandbox: existing L3 segment network %q is not internal", name)
 		}
 		if !networkHasSegmentPrefix(existing, prefix) {
 			return L3Segment{}, fmt.Errorf("sandbox: existing L3 segment network %q subnet does not match %s", name, prefix)
+		}
+		if !networkMatchesL3Gateway(existing, dot1) {
+			return L3Segment{}, fmt.Errorf("sandbox: existing L3 segment network %q gateway does not match %s", name, dot1)
 		}
 		if strings.TrimSpace(existing.ID) == "" {
 			return L3Segment{}, fmt.Errorf("sandbox: existing L3 segment network %q has no id", name)
@@ -390,7 +410,13 @@ func (m *Manager) EnsureL3Segment(
 		Aliases:     []string{"rtnet"},
 		IPv4Address: dot2,
 	}); err != nil && !isAlreadyConnectedError(err) {
-		return L3Segment{}, fmt.Errorf("connect rtnet to L3 segment network %q: %w", name, err)
+		connectErr := fmt.Errorf("connect rtnet to L3 segment network %q: %w", name, err)
+		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
+		defer cancel()
+		if removeErr := engine.NetworkRemove(cleanupCtx, name); removeErr != nil {
+			connectErr = errors.Join(connectErr, fmt.Errorf("remove failed L3 segment network %q: %w", name, removeErr))
+		}
+		return L3Segment{}, connectErr
 	}
 	return L3Segment{
 		EngagementID: engagementID,
@@ -407,12 +433,36 @@ func networkHasSegmentPrefix(info dind.NetworkInfo, prefix netip.Prefix) bool {
 		parsed, err := netip.ParsePrefix(strings.TrimSpace(raw))
 		return err == nil && parsed.Masked() == prefix
 	}
+	seen := false
 	for _, subnet := range info.Subnets {
-		if check(subnet) {
-			return true
+		if strings.TrimSpace(subnet) == "" {
+			continue
+		}
+		seen = true
+		if !check(subnet) {
+			return false
 		}
 	}
-	return check(info.Labels["rt.segment_cidr"])
+	if labelCIDR := strings.TrimSpace(info.Labels["rt.segment_cidr"]); labelCIDR != "" {
+		seen = true
+		if !check(labelCIDR) {
+			return false
+		}
+	}
+	return seen
+}
+
+func networkMatchesL3Gateway(info dind.NetworkInfo, want string) bool {
+	want = strings.TrimSpace(want)
+	if want == "" || len(info.Gateways) == 0 {
+		return false
+	}
+	for _, gateway := range info.Gateways {
+		if strings.TrimSpace(gateway) != want {
+			return false
+		}
+	}
+	return true
 }
 
 // ToolRunSpec describes one ephemeral sandboxed tool execution.
