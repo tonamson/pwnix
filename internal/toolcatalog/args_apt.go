@@ -175,7 +175,7 @@ func aptRequireBinary(m Manifest, want string) error {
 	return nil
 }
 
-func buildNmapScanArgs(m Manifest, obj map[string]any) ([]string, error) {
+func buildNmapScanArgs(m Manifest, obj map[string]any, _ ArgBuildContext) ([]string, error) {
 	if err := aptRequireBinary(m, nmapBinary); err != nil {
 		return nil, err
 	}
@@ -243,7 +243,7 @@ func buildNmapScanArgs(m Manifest, obj map[string]any) ([]string, error) {
 	return argv, nil
 }
 
-func buildImpacketActionArgs(m Manifest, obj map[string]any) ([]string, error) {
+func buildImpacketActionArgs(m Manifest, obj map[string]any, _ ArgBuildContext) ([]string, error) {
 	if err := aptRequireBinary(m, impacketSecrets); err != nil {
 		return nil, err
 	}
@@ -371,7 +371,7 @@ func buildImpacketActionArgs(m Manifest, obj map[string]any) ([]string, error) {
 	}
 }
 
-func buildBloodHoundCollectArgs(m Manifest, obj map[string]any) ([]string, error) {
+func buildBloodHoundCollectArgs(m Manifest, obj map[string]any, _ ArgBuildContext) ([]string, error) {
 	if err := aptRequireBinary(m, bloodhoundBinary); err != nil {
 		return nil, err
 	}
@@ -442,7 +442,7 @@ func buildBloodHoundCollectArgs(m Manifest, obj map[string]any) ([]string, error
 	return argv, nil
 }
 
-func buildCertipyActionArgs(m Manifest, obj map[string]any) ([]string, error) {
+func buildCertipyActionArgs(m Manifest, obj map[string]any, _ ArgBuildContext) ([]string, error) {
 	if err := aptRequireBinary(m, certipyBinary); err != nil {
 		return nil, err
 	}
@@ -489,7 +489,7 @@ func buildCertipyActionArgs(m Manifest, obj map[string]any) ([]string, error) {
 	return argv, nil
 }
 
-func buildKerbruteEnumArgs(m Manifest, obj map[string]any) ([]string, error) {
+func buildKerbruteEnumArgs(m Manifest, obj map[string]any, _ ArgBuildContext) ([]string, error) {
 	if err := aptRequireBinary(m, kerbruteBinary); err != nil {
 		return nil, err
 	}
