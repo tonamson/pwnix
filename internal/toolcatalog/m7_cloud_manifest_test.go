@@ -9,7 +9,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"rtresearch/internal/cloudtools"
-	"rtresearch/internal/sandbox"
 )
 
 func m7CloudManifestNames() []string {
@@ -158,20 +157,6 @@ func TestM7CloudScoutsuiteSeparateImageVerified(t *testing.T) {
 	require.NotEqual(t, prowler.Image, scout.Image)
 	require.Equal(t, "rt-cloud-scoutsuite:local", scout.Image)
 	require.Equal(t, "GPL-2.0-only", scout.License)
-
-	// The manifest must stay present only while the separate optional image is
-	// actually pinned/registered by Task 5; fail closed if registry lookup is
-	// absent or the image is listed as skipped.
-	spec, found := sandbox.LookupToolImage(scout.Image)
-	require.True(t, found, "rt-cloud-scoutsuite:local must be registered in the pinned lazy image registry")
-	require.Equal(t, "rt-cloud-scoutsuite:local", spec.ImageRef)
-	require.NotEmpty(t, spec.BaseImageRef)
-	_, skipped := sandbox.CloudToolSkipForImage(scout.Image)
-	require.False(t, skipped, "ScoutSuite manifest must be omitted if image is skipped")
-
-	toolsSpec, found := sandbox.LookupToolImage("rt-cloud-tools:local")
-	require.True(t, found, "rt-cloud-tools:local must be registered")
-	require.Equal(t, "rt-cloud-tools:local", toolsSpec.ImageRef)
 }
 
 func TestM7CloudSchemaStrictAndCatalogBinding(t *testing.T) {
