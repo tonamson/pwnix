@@ -82,6 +82,10 @@
   "gateway_protocols": [
     "tcp"
   ],
+  "platform": "linux",
+  "requires_capabilities": [
+    "l3_gateway"
+  ],
   "approval_class": "recon",
   "action_classes": {
     "_default": "recon"

@@ -22,6 +22,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"rtresearch/internal/approval"
 	"rtresearch/internal/approvalhash"
 	"rtresearch/internal/artifacts"
 	"rtresearch/internal/domain"
@@ -36,6 +37,7 @@ import (
 	"rtresearch/internal/scope"
 	"rtresearch/internal/store"
 	"rtresearch/internal/toolcatalog"
+	"rtresearch/internal/vault"
 )
 
 // lookupManifest is a seam for catalog lookups (tests may inject additional
@@ -140,8 +142,10 @@ var (
 // approval before it can execute. The pending approval and its linked
 // needs_approval tool invocation have already been persisted.
 type ApprovalRequiredError struct {
-	ApprovalID string
-	Approval   domain.Approval
+	ApprovalID      string
+	Approval        domain.Approval
+	ApprovalHash    string
+	RequiredClasses []string
 }
 
 func (e *ApprovalRequiredError) Error() string {
@@ -149,6 +153,13 @@ func (e *ApprovalRequiredError) Error() string {
 		return "toolexec: approval required"
 	}
 	return fmt.Sprintf("toolexec: approval required: %s", e.ApprovalID)
+}
+
+// CapChecker enforces V2 blast-radius caps. *policy.CapTracker satisfies this
+// interface; U2 Task 11 wires it into the executor dispatch path.
+type CapChecker interface {
+	Check(ctx context.Context, engagementID, runID string) error
+	IncrementAndCheck(ctx context.Context, engagementID, runID, metric string, delta int) error
 }
 
 // ExecuteRequest is the full policy/scope/rate context for one tool call.
@@ -162,7 +173,18 @@ type ExecuteRequest struct {
 	NodeID       string
 	ToolName     string
 	Args         json.RawMessage
-	ApprovalID   string
+	// ValidatedArgs is an optional schema-validated argument map used when
+	// Args is empty (validation still runs again in the executor).
+	ValidatedArgs map[string]any
+	ApprovalID    string
+	ApprovalHash  string
+	// SegmentID and TargetHost carry engagement topology/scope context for
+	// policy v2 evaluation and approval hashing where available.
+	SegmentID  string
+	TargetHost string
+	// Resolved is the caller-visible resolved policy; the executor always
+	// recomputes it via toolcatalog.ActionPolicyForManifest from Args.
+	Resolved toolcatalog.ResolvedActionPolicy
 }
 
 // ExecuteResult reports the persisted invocation, sanitized output snippet,
@@ -189,6 +211,21 @@ type Executor struct {
 	// material. Production M6 wires nil so credential tools fail closed until
 	// V2 U1 vault integration.
 	CredentialResolver CredentialResolver
+	// CredInjector is the V2 vault-backed credential resolver/injector
+	// (implements CredentialResolver; Task 2 extends preparation).
+	CredInjector CredentialResolver
+	// Vault and Redactor expose the shared U1 vault service and exact-secret
+	// redactor for U2 credential/redaction wiring.
+	Vault    *vault.Service
+	Redactor *vault.Redactor
+	// Approvals is the shared U1 approval service. Nil defaults to a service
+	// backed by Store so legacy callers keep the durable shared workflow.
+	Approvals *approval.Service
+	// Caps enforces V2 blast-radius caps (Task 11 wiring).
+	Caps CapChecker
+	// PolicyV2Enabled selects V2 policy evaluation per manifest. Nil defaults
+	// to len(manifest.ActionClasses) > 0, keeping non-APT manifests legacy.
+	PolicyV2Enabled func(domain.Engagement, toolcatalog.Manifest) bool
 	// CloudBroker resolves non-secret cloud scope previews and (only after
 	// approval consumption) decrypts/records single-use leases.
 	CloudBroker CloudBroker
@@ -320,11 +357,19 @@ func (e *Executor) Execute(ctx context.Context, req ExecuteRequest) (ExecuteResu
 		}
 	}
 
-	argv, err := manifest.BuildArgs(req.Args)
+	rawArgs := req.Args
+	if len(bytes.TrimSpace(rawArgs)) == 0 && len(req.ValidatedArgs) > 0 {
+		encoded, merr := marshalJSONNoEscape(req.ValidatedArgs)
+		if merr != nil {
+			return ExecuteResult{}, fmt.Errorf("toolexec: encode validated args for %s: %w", manifest.Name, merr)
+		}
+		rawArgs = encoded
+	}
+	argv, err := manifest.BuildArgs(rawArgs)
 	if err != nil {
 		return ExecuteResult{}, fmt.Errorf("toolexec: invalid args for %s: %w", manifest.Name, err)
 	}
-	canonicalArgs, argsObj, err := canonicalizeArgs(req.Args)
+	canonicalArgs, argsObj, err := canonicalizeArgs(rawArgs)
 	if err != nil {
 		return ExecuteResult{}, fmt.Errorf("toolexec: invalid args for %s: %w", manifest.Name, err)
 	}
@@ -372,13 +417,52 @@ func (e *Executor) Execute(ctx context.Context, req ExecuteRequest) (ExecuteResu
 		LabProfile:       effective.LabProfile,
 		LabOnly:          effective.LabOnly,
 	}
-	decision := policy.Evaluate(req.Engagement, req.Policy, meta, now)
-	switch decision.Kind {
-	case policy.DecisionDeny:
-		return ExecuteResult{}, fmt.Errorf("%w: %s", ErrDenied, decision.Reason)
-	case policy.DecisionAllow, policy.DecisionRequireApproval:
-	default:
-		return ExecuteResult{}, fmt.Errorf("%w: unknown policy decision %q", ErrDenied, decision.Kind)
+	usePolicyV2 := e.policyV2Enabled(req.Engagement, manifest)
+	requireApproval := false
+	targetHost := strings.TrimSpace(req.TargetHost)
+	if targetHost == "" {
+		targetHost = deriveTargetHost(argsObj)
+	}
+	if usePolicyV2 {
+		caps, _ := policy.EffectiveCaps(req.Policy)
+		v2Decision := policy.EvaluateToolV2(policy.ToolV2Context{
+			Tool:          manifest.Name,
+			Pack:          manifest.Pack,
+			ActionClass:   effective.ActionClass,
+			ApprovalClass: effective.ApprovalClass,
+			Risk:          effective.Risk,
+			LabProfile:    effective.LabProfile,
+			LabOnly:       effective.LabOnly,
+			NetworkMode:   effective.NetworkMode,
+			Engagement:    req.Engagement,
+			Policy:        req.Policy,
+			TargetHost:    targetHost,
+			SegmentID:     req.SegmentID,
+			Caps:          caps,
+			Now:           now,
+		})
+		switch v2Decision.Decision {
+		case policy.DecisionDeny:
+			return ExecuteResult{}, fmt.Errorf("%w: %s", ErrDenied, v2Decision.Reason)
+		case policy.DecisionStepUp:
+			requireApproval = true
+		case policy.DecisionAutoAllow:
+			requireApproval = false
+		default:
+			return ExecuteResult{}, fmt.Errorf("%w: unknown policy decision %q", ErrDenied, v2Decision.Decision)
+		}
+	} else {
+		decision := policy.Evaluate(req.Engagement, req.Policy, meta, now)
+		switch decision.Kind {
+		case policy.DecisionDeny:
+			return ExecuteResult{}, fmt.Errorf("%w: %s", ErrDenied, decision.Reason)
+		case policy.DecisionAllow:
+			requireApproval = false
+		case policy.DecisionRequireApproval:
+			requireApproval = true
+		default:
+			return ExecuteResult{}, fmt.Errorf("%w: unknown policy decision %q", ErrDenied, decision.Kind)
+		}
 	}
 
 	if needsCredential && strings.TrimSpace(credentialRef) == "" {
@@ -387,7 +471,7 @@ func (e *Executor) Execute(ctx context.Context, req ExecuteRequest) (ExecuteResu
 		})
 		return ExecuteResult{}, fmt.Errorf("%w: credential_ref is required", ErrCredentialUnavailable)
 	}
-	if needsCredential && e.CredentialResolver == nil {
+	if needsCredential && e.effectiveCredentialResolver() == nil {
 		_ = e.appendGatewayEvent(ctx, req, nil, "credential_unavailable", map[string]any{
 			"tool": manifest.Name, "run_id": req.RunID, "reason": "resolver_not_configured",
 		})
@@ -470,18 +554,30 @@ func (e *Executor) Execute(ctx context.Context, req ExecuteRequest) (ExecuteResu
 	if gatewayPlanRes != nil {
 		l3HashJSON = gatewayPlanRes.L3PolicyJSON
 	}
-	invocationHash, err := computeInvocationHash(req.Engagement.ID, manifest, canonicalArgs, argsObj, effective, scopeHashJSON, imageID, l3HashJSON)
+	var invocationHash string
+	if usePolicyV2 {
+		invocationHash, err = e.computeInvocationHashV2(ctx, req.Engagement.ID, manifest, canonicalArgs, argsObj, effective, scopeHashJSON, imageID, l3HashJSON)
+	} else {
+		invocationHash, err = computeInvocationHash(req.Engagement.ID, manifest, canonicalArgs, argsObj, effective, scopeHashJSON, imageID, l3HashJSON)
+	}
 	if err != nil {
 		return ExecuteResult{}, fmt.Errorf("toolexec: compute approval hash for %s: %w", manifest.Name, err)
 	}
 
 	var inv domain.ToolInvocation
 	approvalID := strings.TrimSpace(req.ApprovalID)
-	if decision.Kind == policy.DecisionRequireApproval {
+	if requireApproval {
 		if approvalID == "" {
+			if usePolicyV2 {
+				return e.requestApprovalV2(ctx, req, manifest, effective, now, canonicalArgs, string(argvJSON), storedArgv, scopeCheckJSON, invocationHash, imageID, gatewayPlanRes, limits, argsObj, targetHost)
+			}
 			return e.requestApproval(ctx, req, manifest, effective, now, canonicalArgs, string(argvJSON), storedArgv, scopeCheckJSON, invocationHash, imageID, gatewayPlanRes, limits)
 		}
-		inv, err = e.resolveApprovedInvocation(ctx, req, manifest, effective, approvalID, now, canonicalArgs, string(argvJSON), scopeCheckJSON, invocationHash)
+		if usePolicyV2 {
+			inv, err = e.resolveApprovedInvocationV2(ctx, req, manifest, effective, approvalID, now, canonicalArgs, string(argvJSON), scopeCheckJSON, invocationHash)
+		} else {
+			inv, err = e.resolveApprovedInvocation(ctx, req, manifest, effective, approvalID, now, canonicalArgs, string(argvJSON), scopeCheckJSON, invocationHash)
+		}
 		if err != nil {
 			return ExecuteResult{}, err
 		}
@@ -934,6 +1030,469 @@ func (e *Executor) resolveApprovedInvocation(
 	return inv, nil
 }
 
+func (e *Executor) effectiveCredentialResolver() CredentialResolver {
+	if e == nil {
+		return nil
+	}
+	if e.CredInjector != nil {
+		return e.CredInjector
+	}
+	return e.CredentialResolver
+}
+
+func (e *Executor) effectiveApprovals() (*approval.Service, error) {
+	if e == nil {
+		return nil, errors.New("toolexec: approval service is not configured")
+	}
+	if e.Approvals != nil {
+		if e.Approvals.Store == nil {
+			return nil, errors.New("toolexec: approval service is not configured")
+		}
+		if e.Approvals.Now == nil {
+			cp := *e.Approvals
+			cp.Now = e.now
+			return &cp, nil
+		}
+		return e.Approvals, nil
+	}
+	if e.Store == nil {
+		return nil, errors.New("toolexec: approval store is not configured")
+	}
+	return &approval.Service{Store: e.Store, Now: e.now}, nil
+}
+
+func (e *Executor) policyV2Enabled(engagement domain.Engagement, manifest toolcatalog.Manifest) bool {
+	if e != nil && e.PolicyV2Enabled != nil {
+		return e.PolicyV2Enabled(engagement, manifest)
+	}
+	return len(manifest.ActionClasses) > 0
+}
+
+func approvalInvalidError(cause error, format string, args ...any) error {
+	msg := fmt.Sprintf(format, args...)
+	if cause != nil {
+		return fmt.Errorf("%w: %s: %w", ErrApprovalInvalid, msg, cause)
+	}
+	return fmt.Errorf("%w: %s", ErrApprovalInvalid, msg)
+}
+
+func deriveTargetHost(argsObj map[string]any) string {
+	if s, ok := argsObj["target"].(string); ok && strings.TrimSpace(s) != "" {
+		return strings.TrimSpace(s)
+	}
+	if arr, ok := argsObj["targets"].([]any); ok {
+		for _, item := range arr {
+			if s, ok := item.(string); ok && strings.TrimSpace(s) != "" {
+				return strings.TrimSpace(s)
+			}
+		}
+	}
+	for _, key := range []string{"dc", "domain"} {
+		if s, ok := argsObj[key].(string); ok && strings.TrimSpace(s) != "" {
+			return strings.TrimSpace(s)
+		}
+	}
+	return ""
+}
+
+func credentialRefFields(argsObj map[string]any) []struct {
+	Field string
+	Value string
+} {
+	var out []struct {
+		Field string
+		Value string
+	}
+	for _, field := range []string{"credential_ref", "key_credential_ref", "cert_password_credential_ref"} {
+		if raw, ok := argsObj[field]; ok {
+			s, _ := raw.(string)
+			s = strings.TrimSpace(s)
+			if s != "" {
+				out = append(out, struct {
+					Field string
+					Value string
+				}{Field: field, Value: s})
+			}
+		}
+	}
+	return out
+}
+
+func (e *Executor) credentialHashScope(ctx context.Context, engagementID string, argsObj map[string]any) ([]map[string]any, error) {
+	refs := credentialRefFields(argsObj)
+	out := make([]map[string]any, 0, len(refs))
+	sort.Slice(refs, func(i, j int) bool {
+		if refs[i].Field != refs[j].Field {
+			return refs[i].Field < refs[j].Field
+		}
+		return refs[i].Value < refs[j].Value
+	})
+	for _, ref := range refs {
+		entry := map[string]any{
+			"field":          ref.Field,
+			"credential_ref": ref.Value,
+			"status":         "missing",
+		}
+		if e.Store != nil {
+			cred, err := e.Store.GetCredential(ctx, ref.Value)
+			if err == nil && cred != nil {
+				entry["kind"] = string(cred.Kind)
+				entry["status"] = string(cred.Status)
+				if cred.EngagementID != engagementID {
+					entry["engagement_match"] = false
+				} else {
+					entry["engagement_match"] = true
+				}
+				if !cred.UpdatedAt.IsZero() {
+					entry["updated_at"] = cred.UpdatedAt.UTC().Format(time.RFC3339Nano)
+				}
+			} else if err != nil && !errors.Is(err, store.ErrNotFound) {
+				return nil, fmt.Errorf("toolexec: load credential metadata for %s: %w", ref.Field, err)
+			}
+		}
+		out = append(out, entry)
+	}
+	return out, nil
+}
+
+// computeInvocationHashV2 computes the U2 canonical invocation approval hash
+// binding resolved action policy, validated args, image ref/digest, network
+// mode, gateway L3 policy (when present), credential refs with non-secret
+// metadata, account scope, action/service refs and scope rules. Secrets never
+// enter the payload.
+func (e *Executor) computeInvocationHashV2(
+	ctx context.Context,
+	engagementID string,
+	manifest toolcatalog.Manifest,
+	canonicalArgs string,
+	argsObj map[string]any,
+	effective toolcatalog.ResolvedActionPolicy,
+	sortedScopeRulesJSON, imageID string,
+	l3PolicyJSON json.RawMessage,
+) (string, error) {
+	validatedAny, err := approval.DecodeInvocationJSON(json.RawMessage(canonicalArgs))
+	if err != nil {
+		return "", fmt.Errorf("toolexec: decode validated args for hash: %w", err)
+	}
+	l3Any, err := approval.DecodeInvocationJSON(l3PolicyJSON)
+	if err != nil {
+		return "", fmt.Errorf("toolexec: decode l3 policy for hash: %w", err)
+	}
+	var scopeRulesAny any
+	if strings.TrimSpace(sortedScopeRulesJSON) != "" {
+		scopeRulesAny, err = approval.DecodeInvocationJSON(json.RawMessage(sortedScopeRulesJSON))
+		if err != nil {
+			return "", fmt.Errorf("toolexec: decode scope rules for hash: %w", err)
+		}
+	} else {
+		scopeRulesAny = []any{}
+	}
+	credScope, err := e.credentialHashScope(ctx, engagementID, argsObj)
+	if err != nil {
+		return "", err
+	}
+	actionRefs := []string{}
+	if action, ok := argsObj["action"].(string); ok && strings.TrimSpace(action) != "" {
+		actionRefs = append(actionRefs, strings.TrimSpace(action))
+	}
+	accountScope, _ := argsObj["cloud_account_id"].(string)
+	extra := map[string]any{
+		"scope_rules": scopeRulesAny,
+		"image_ref":   manifest.Image,
+	}
+	payload := approval.InvocationPayload{
+		EngagementID:         engagementID,
+		ToolName:             manifest.Name,
+		ResolvedActionPolicy: effective,
+		ValidatedArgs:        validatedAny,
+		ImageRef:             manifest.Image,
+		ImageDigest:          imageID,
+		NetworkMode:          effective.NetworkMode,
+		L3Policy:             l3Any,
+		CredentialScope:      credScope,
+		AccountScope:         accountScope,
+		ServiceActionRefs: map[string]any{
+			"action_refs":  actionRefs,
+			"service_refs": []string{},
+		},
+		Extra: extra,
+	}
+	hash, err := approval.ComputeInvocationHash(string(domain.ApprovalKindToolInvocation), payload)
+	if err != nil {
+		return "", err
+	}
+	return hash, nil
+}
+
+func requiredStepUpClasses(effective toolcatalog.ResolvedActionPolicy) []string {
+	seen := map[string]bool{}
+	out := []string{}
+	for _, class := range []string{effective.ActionClass, effective.ApprovalClass} {
+		class = strings.TrimSpace(class)
+		if class == "" || seen[class] {
+			continue
+		}
+		seen[class] = true
+		out = append(out, class)
+	}
+	return out
+}
+
+func (e *Executor) requestApprovalV2(
+	ctx context.Context,
+	req ExecuteRequest,
+	manifest toolcatalog.Manifest,
+	effective toolcatalog.ResolvedActionPolicy,
+	now time.Time,
+	canonicalArgs, argvJSON string,
+	argv []string,
+	scopeCheckJSON, invocationHash, imageID string,
+	plan *gatewayPlan,
+	limits effectiveSandboxLimits,
+	argsObj map[string]any,
+	targetHost string,
+) (ExecuteResult, error) {
+	svc, err := e.effectiveApprovals()
+	if err != nil {
+		return ExecuteResult{}, err
+	}
+	approvalID := uuid.NewString()
+	invocationID := uuid.NewString()
+	proposed := proposedAction{
+		Tool:             manifest.Name,
+		Args:             json.RawMessage(canonicalArgs),
+		NormalizedArgv:   append([]string(nil), argv...),
+		Argv:             append([]string(nil), argv...),
+		Image:            manifest.Image,
+		ImageID:          imageID,
+		ScopeRuleCount:   len(req.ScopeRules),
+		NetworkMode:      effective.NetworkMode,
+		Risk:             effective.Risk,
+		Class:            effective.Class,
+		ActionClass:      effective.ActionClass,
+		ApprovalClass:    effective.ApprovalClass,
+		ActionKey:        effective.ActionKey,
+		LabProfile:       effective.LabProfile,
+		LabOnly:          effective.LabOnly,
+		RequiresApproval: effective.RequiresApproval,
+		SandboxLimits:    &limits,
+	}
+	if plan != nil {
+		proposed.L3Policy = json.RawMessage(append([]byte(nil), plan.L3PolicyJSON...))
+		proposed.EffectiveL3Caps = &plan.EffectiveCaps
+		proposed.ResolvedIPs = append([]string(nil), plan.ResolvedIPs...)
+		proposed.MatchedScopeRuleIDs = append([]string(nil), plan.MatchedScopeRuleIDs...)
+		proposed.GatewayProtocols = append([]string(nil), plan.Protocols...)
+	}
+	proposedJSON, err := marshalJSONNoEscape(proposed)
+	if err != nil {
+		return ExecuteResult{}, fmt.Errorf("toolexec: encode proposed action: %w", err)
+	}
+	hosts := []string{}
+	if strings.TrimSpace(targetHost) != "" {
+		hosts = append(hosts, strings.TrimSpace(targetHost))
+	}
+	accounts := []string{}
+	seenAccounts := map[string]bool{}
+	for _, ref := range credentialRefFields(argsObj) {
+		if !seenAccounts[ref.Value] {
+			seenAccounts[ref.Value] = true
+			accounts = append(accounts, ref.Value)
+		}
+	}
+	sort.Strings(accounts)
+	blastJSON, err := marshalJSONNoEscape(map[string]any{
+		"hosts":    hosts,
+		"accounts": accounts,
+		"actions":  1,
+	})
+	if err != nil {
+		return ExecuteResult{}, fmt.Errorf("toolexec: encode blast radius: %w", err)
+	}
+	cleanupJSON, err := marshalJSONNoEscape(map[string]any{
+		"kind":              "ephemeral_container",
+		"remove":            true,
+		"revoke_temp_creds": true,
+	})
+	if err != nil {
+		return ExecuteResult{}, fmt.Errorf("toolexec: encode cleanup plan: %w", err)
+	}
+	inv := domain.ToolInvocation{
+		ID:                    invocationID,
+		RunID:                 req.RunID,
+		NodeID:                req.NodeID,
+		ToolName:              manifest.Name,
+		ArgsJSON:              canonicalArgs,
+		NormalizedArgvJSON:    argvJSON,
+		Status:                domain.InvocationNeedsApproval,
+		Risk:                  effective.Risk,
+		ScopeCheckJSON:        scopeCheckJSON,
+		ApprovalID:            approvalID,
+		RateLimitSnapshotJSON: "{}",
+		CreatedAt:             now,
+		UpdatedAt:             now,
+	}
+	if err := e.Store.CreateToolInvocation(ctx, inv); err != nil {
+		return ExecuteResult{}, fmt.Errorf("toolexec: create invocation: %w", err)
+	}
+	created, err := svc.Request(ctx, approval.RequestInput{
+		ID:                 approvalID,
+		EngagementID:       req.Engagement.ID,
+		ApprovalKind:       domain.ApprovalKindToolInvocation,
+		RunID:              req.RunID,
+		NodeID:             req.NodeID,
+		ToolInvocationID:   invocationID,
+		Description:        fmt.Sprintf("%s tool %s: %s", effective.Risk, manifest.Name, manifest.Description),
+		Risk:               effective.Risk,
+		ProposedActionJSON: string(proposedJSON),
+		InvocationHash:     invocationHash,
+		BlastRadiusJSON:    string(blastJSON),
+		CleanupPlanJSON:    string(cleanupJSON),
+		RequestedAt:        now,
+		ExpiresAt:          now.Add(approval.DefaultActionApprovalTTL),
+	})
+	if err != nil {
+		failedInv, _ := e.markFailed(ctx, inv)
+		return ExecuteResult{Invocation: failedInv}, fmt.Errorf("toolexec: request approval: %w", err)
+	}
+	return ExecuteResult{}, &ApprovalRequiredError{
+		ApprovalID:      created.ID,
+		Approval:        *created,
+		ApprovalHash:    invocationHash,
+		RequiredClasses: requiredStepUpClasses(effective),
+	}
+}
+
+func (e *Executor) resolveApprovedInvocationV2(
+	ctx context.Context,
+	req ExecuteRequest,
+	manifest toolcatalog.Manifest,
+	effective toolcatalog.ResolvedActionPolicy,
+	approvalID string,
+	now time.Time,
+	canonicalArgs, argvJSON, scopeCheckJSON, invocationHash string,
+) (domain.ToolInvocation, error) {
+	var zero domain.ToolInvocation
+	apr, err := e.Store.GetApproval(ctx, approvalID)
+	if errors.Is(err, store.ErrNotFound) {
+		return zero, approvalInvalidError(approval.ErrApprovalInvalid, "approval %q not found", approvalID)
+	}
+	if err != nil {
+		return zero, fmt.Errorf("toolexec: load approval %q: %w", approvalID, err)
+	}
+	if apr.EngagementID != "" && apr.EngagementID != req.Engagement.ID {
+		return zero, approvalInvalidError(approval.ErrApprovalInvalid, "approval %q belongs to another engagement", approvalID)
+	}
+	if apr.ApprovalKind != "" && apr.ApprovalKind != domain.ApprovalKindToolInvocation {
+		return zero, approvalInvalidError(approval.ErrApprovalInvalid, "approval %q has unsupported kind %q", approvalID, apr.ApprovalKind)
+	}
+	switch apr.Status {
+	case domain.ApprovalApproved:
+	case domain.ApprovalExpired:
+		return zero, approvalInvalidError(approval.ErrApprovalExpired, "approval %q expired", approvalID)
+	default:
+		return zero, approvalInvalidError(approval.ErrApprovalInvalid, "approval %q is %s", approvalID, apr.Status)
+	}
+	if apr.RunID != req.RunID {
+		return zero, approvalInvalidError(approval.ErrApprovalInvalid, "approval %q belongs to run %q", approvalID, apr.RunID)
+	}
+	if apr.NodeID != req.NodeID {
+		return zero, approvalInvalidError(approval.ErrApprovalInvalid, "approval %q belongs to node %q", approvalID, apr.NodeID)
+	}
+	expectedHash := invocationHash
+	if provided := strings.TrimSpace(req.ApprovalHash); provided != "" {
+		if provided != invocationHash {
+			return zero, approvalInvalidError(approval.ErrApprovalHashMismatch, "approval %q hash does not match invocation", approvalID)
+		}
+		expectedHash = provided
+	}
+	if apr.InvocationHash != expectedHash {
+		return zero, approvalInvalidError(approval.ErrApprovalHashMismatch, "approval %q does not match invocation", approvalID)
+	}
+	if !apr.ExpiresAt.IsZero() && !now.Before(apr.ExpiresAt) {
+		return zero, approvalInvalidError(approval.ErrApprovalExpired, "approval %q expired", approvalID)
+	}
+	if strings.TrimSpace(apr.ToolInvocationID) == "" {
+		return zero, approvalInvalidError(approval.ErrApprovalInvalid, "approval %q has no linked invocation", approvalID)
+	}
+	invPtr, err := e.Store.GetToolInvocation(ctx, apr.ToolInvocationID)
+	if errors.Is(err, store.ErrNotFound) {
+		return zero, approvalInvalidError(approval.ErrApprovalInvalid, "approval %q linked invocation not found", approvalID)
+	}
+	if err != nil {
+		return zero, fmt.Errorf("toolexec: load linked invocation: %w", err)
+	}
+	inv := *invPtr
+	if inv.ID != apr.ToolInvocationID || inv.RunID != req.RunID || inv.NodeID != req.NodeID {
+		return zero, approvalInvalidError(approval.ErrApprovalInvalid, "approval %q linked invocation mismatch", approvalID)
+	}
+	if inv.Status != domain.InvocationNeedsApproval {
+		if !apr.ConsumedAt.IsZero() {
+			return zero, approvalInvalidError(approval.ErrApprovalConsumed, "approval %q was already consumed", approvalID)
+		}
+		return zero, approvalInvalidError(approval.ErrApprovalInvalid, "invocation %q is already %s", inv.ID, inv.Status)
+	}
+	if inv.ApprovalID != "" && inv.ApprovalID != apr.ID {
+		return zero, approvalInvalidError(approval.ErrApprovalInvalid, "invocation %q is linked to another approval", inv.ID)
+	}
+	if inv.ToolName != manifest.Name {
+		return zero, approvalInvalidError(approval.ErrApprovalInvalid, "invocation %q tool does not match approval", inv.ID)
+	}
+
+	if !apr.ConsumedAt.IsZero() {
+		// The engine worker may consume the shared approval immediately before
+		// invoking the executor on resume. Accept only that exact single-use
+		// consumption for this still-unclaimed invocation; any other replay is
+		// rejected with the U1 consumed sentinel.
+		if apr.ConsumedRef != "invocation:"+inv.ID {
+			return zero, approvalInvalidError(approval.ErrApprovalConsumed, "approval %q was already consumed", approvalID)
+		}
+	} else {
+		svc, serr := e.effectiveApprovals()
+		if serr != nil {
+			return zero, serr
+		}
+		if _, cerr := svc.Consume(ctx, apr.ID, expectedHash, "toolexec", "invocation:"+inv.ID); cerr != nil {
+			switch {
+			case errors.Is(cerr, approval.ErrApprovalConsumed):
+				return zero, approvalInvalidError(approval.ErrApprovalConsumed, "approval %q was already consumed", approvalID)
+			case errors.Is(cerr, approval.ErrApprovalExpired):
+				return zero, approvalInvalidError(approval.ErrApprovalExpired, "approval %q expired", approvalID)
+			case errors.Is(cerr, approval.ErrApprovalHashMismatch):
+				return zero, approvalInvalidError(approval.ErrApprovalHashMismatch, "approval %q does not match invocation", approvalID)
+			case errors.Is(cerr, approval.ErrApprovalInvalid):
+				return zero, approvalInvalidError(approval.ErrApprovalInvalid, "approval %q is invalid", approvalID)
+			default:
+				return zero, fmt.Errorf("toolexec: consume approval %q: %w", apr.ID, cerr)
+			}
+		}
+	}
+
+	claimed, err := e.Store.ClaimToolInvocation(ctx, inv.ID, domain.InvocationNeedsApproval, domain.InvocationApproved, now)
+	if err != nil {
+		return zero, fmt.Errorf("toolexec: claim invocation approved: %w", err)
+	}
+	if !claimed {
+		return zero, approvalInvalidError(approval.ErrApprovalConsumed, "invocation %q was already claimed", inv.ID)
+	}
+	inv.ToolName = manifest.Name
+	inv.ArgsJSON = canonicalArgs
+	inv.NormalizedArgvJSON = argvJSON
+	inv.ScopeCheckJSON = scopeCheckJSON
+	inv.Risk = effective.Risk
+	inv.ApprovalID = apr.ID
+	inv.Status = domain.InvocationApproved
+	inv.UpdatedAt = now
+	if err := e.Store.UpdateToolInvocation(ctx, inv); err != nil {
+		wrapped := fmt.Errorf("toolexec: mark invocation approved: %w", err)
+		if _, updErr := e.markFailed(ctx, inv); updErr != nil {
+			wrapped = errors.Join(wrapped, updErr)
+		}
+		return zero, wrapped
+	}
+	return inv, nil
+}
+
 type runPreparation struct {
 	timeout          time.Duration
 	files            map[string][]byte
@@ -1051,7 +1610,7 @@ func (e *Executor) prepareRun(
 	needsCredential := manifest.UsesCredentials &&
 		(strings.TrimSpace(credentialRef) != "" || argvUsesCredentialPlaceholder(argv))
 	if needsCredential {
-		material, err := resolveCredentialMaterial(ctx, e.CredentialResolver, engagementID, credentialRef, argv)
+		material, err := resolveCredentialMaterial(ctx, e.effectiveCredentialResolver(), engagementID, credentialRef, argv)
 		if err != nil {
 			return nil, err
 		}
@@ -1568,6 +2127,7 @@ type proposedAction struct {
 	NetworkMode            string                  `json:"network_mode,omitempty"`
 	Risk                   string                  `json:"risk,omitempty"`
 	Class                  string                  `json:"class,omitempty"`
+	ActionClass            string                  `json:"action_class,omitempty"`
 	ApprovalClass          string                  `json:"approval_class,omitempty"`
 	ActionKey              string                  `json:"action_key,omitempty"`
 	LabProfile             string                  `json:"lab_profile,omitempty"`

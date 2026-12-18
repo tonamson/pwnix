@@ -113,6 +113,7 @@ func (e *Engine) loadToolContext(ctx context.Context, run *domain.Run, node *dom
 	} else if rs != nil {
 		rateSettings = *rs
 	}
+	targetHost, segmentID := e.toolCallTargetAndSegment(ctx, eng.ID, call.Arguments)
 	return toolexec.ExecuteRequest{
 		Engagement:   *eng,
 		Policy:       pol,
@@ -124,7 +125,59 @@ func (e *Engine) loadToolContext(ctx context.Context, run *domain.Run, node *dom
 		ToolName:     call.Name,
 		Args:         json.RawMessage(call.Arguments),
 		ApprovalID:   approvalID,
+		TargetHost:   targetHost,
+		SegmentID:    segmentID,
 	}, nil
+}
+
+// toolCallTargetAndSegment derives TargetHost and SegmentID for policy v2 and
+// approval hashing from the validated-shape call arguments and engagement
+// topology where available. Missing topology simply leaves SegmentID empty;
+// the L3 gateway path still enforces explicit segment policy fail-closed.
+func (e *Engine) toolCallTargetAndSegment(ctx context.Context, engagementID, rawArgs string) (string, string) {
+	target := ""
+	segment := ""
+	if args, ok := decodeJSONUseNumber(rawArgs); ok {
+		if obj, ok := args.(map[string]any); ok {
+			for _, key := range []string{"target", "dc", "domain", "hostname"} {
+				if s, ok := obj[key].(string); ok && strings.TrimSpace(s) != "" {
+					target = strings.TrimSpace(s)
+					break
+				}
+			}
+			if target == "" {
+				if arr, ok := obj["targets"].([]any); ok {
+					for _, item := range arr {
+						if s, ok := item.(string); ok && strings.TrimSpace(s) != "" {
+							target = strings.TrimSpace(s)
+							break
+						}
+					}
+				}
+			}
+			if s, ok := obj["segment_id"].(string); ok {
+				segment = strings.TrimSpace(s)
+			}
+		}
+	}
+	if e == nil || e.Store == nil || target == "" || segment != "" {
+		return target, segment
+	}
+	assets, err := e.Store.ListAssetsByEngagement(ctx, engagementID)
+	if err != nil {
+		return target, ""
+	}
+	for _, a := range assets {
+		if assertTargetEqual(a.IP, target) || assertTargetEqual(a.Hostname, target) || assertTargetEqual(a.Name, target) {
+			return target, strings.TrimSpace(a.SegmentID)
+		}
+	}
+	return target, ""
+}
+
+func assertTargetEqual(a, b string) bool {
+	a, b = strings.TrimSpace(a), strings.TrimSpace(b)
+	return a != "" && b != "" && strings.EqualFold(a, b)
 }
 
 func (e *Engine) isInternalTool(name string) bool {

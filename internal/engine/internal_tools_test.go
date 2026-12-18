@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"rtresearch/internal/agents"
+	"rtresearch/internal/approval"
 	"rtresearch/internal/domain"
 	"rtresearch/internal/intel"
 	"rtresearch/internal/inteltools"
@@ -380,4 +381,67 @@ func TestInternalToolRegistryToolSpecsAndRoles(t *testing.T) {
 	for _, ts := range toolSpecsForRole(agents.RoleAnalyst) {
 		require.NotEqual(t, name, ts.Name)
 	}
+}
+
+func TestPolicyV2InternalToolApprovalPayloadParity(t *testing.T) {
+	name := fmt.Sprintf("m6_internal_payload_%d", internalToolTestSeq.Add(1))
+	meta := policy.ToolMeta{
+		Name: name, Pack: policy.PackCVEResearch, Class: policy.ClassInternal,
+		Risk: "low", RequiresApproval: true, NetworkMode: "research",
+		ApprovalClass: "research", ActionKey: "_default",
+		ActionClasses: map[string]string{"_default": "recon"},
+	}
+	canonical := json.RawMessage(`{"note":"payload parity"}`)
+	extra := atomic.Value{}
+	extra.Store("spec-v1")
+	spec := testInternalToolSpec(name, meta, func(string, json.RawMessage, policy.ToolMeta) (string, error) {
+		return extra.Load().(string), nil
+	}, func(context.Context, InternalToolRequest) (InternalToolResult, error) {
+		return InternalToolResult{Output: `{}`}, nil
+	})
+	spec.ApprovalPayload = func(_ context.Context, _ string, _ json.RawMessage, _ policy.ToolMeta) (map[string]any, error) {
+		return map[string]any{
+			"payload_digest": "sha256:pinned",
+			"nested":         map[string]any{"b": 2, "a": 1},
+		}, nil
+	}
+	require.NoError(t, RegisterInternalTool(spec))
+
+	got, err := computeInternalApprovalHash(spec, testEngagementID, name, canonical, meta)
+	require.NoError(t, err)
+	require.Len(t, got, 64)
+
+	// Expected value uses the shared U2 approval.ComputeInvocationHash with the
+	// exact canonical payload fields exposed by InternalToolSpec.ApprovalPayload,
+	// matching the sandbox invocation hash builder.
+	want, err := approval.ComputeInvocationHash(string(domain.ApprovalKindToolInvocation), approval.InvocationPayload{
+		EngagementID:         testEngagementID,
+		ToolName:             name,
+		ResolvedActionPolicy: internalEffectivePolicyFromMeta(meta),
+		ValidatedArgs:        map[string]any{"note": "payload parity"},
+		ImageRef:             "",
+		ImageDigest:          "",
+		NetworkMode:          meta.NetworkMode,
+		L3Policy:             map[string]any{},
+		CredentialScope:      []any{},
+		AccountScope:         "",
+		ServiceActionRefs: map[string]any{
+			"action_refs":  []string{},
+			"service_refs": []string{},
+		},
+		Extra: map[string]any{
+			"spec_approval_hash": "spec-v1",
+			"payload_digest":     "sha256:pinned",
+			"nested":             map[string]any{"b": 2, "a": 1},
+		},
+	})
+	require.NoError(t, err)
+	require.Equal(t, want, got)
+
+	// Changing either the canonical payload fields or spec approval hash
+	// invalidates the approval binding.
+	extra.Store("spec-v2")
+	changed, err := computeInternalApprovalHash(spec, testEngagementID, name, canonical, meta)
+	require.NoError(t, err)
+	require.NotEqual(t, got, changed)
 }

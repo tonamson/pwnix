@@ -65,6 +65,10 @@
     "tcp",
     "udp"
   ],
+  "platform": "linux",
+  "requires_capabilities": [
+    "l3_gateway"
+  ],
   "approval_class": "kerberos_abuse",
   "action_classes": {
     "userenum": "kerberos_abuse"

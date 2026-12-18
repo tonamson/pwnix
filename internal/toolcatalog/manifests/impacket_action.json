@@ -115,6 +115,16 @@
   "gateway_protocols": [
     "tcp"
   ],
+  "platform": "linux",
+  "requires_capabilities": [
+    "l3_gateway"
+  ],
+  "secret_extractors": [
+    "impacket-secrets"
+  ],
+  "command_fields": [
+    "command"
+  ],
   "approval_class": "credential_access",
   "action_classes": {
     "secretsdump": "credential_access",

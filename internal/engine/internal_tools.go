@@ -13,7 +13,7 @@ import (
 	"strings"
 	"sync"
 
-	"rtresearch/internal/approvalhash"
+	"rtresearch/internal/approval"
 	"rtresearch/internal/datatools"
 	"rtresearch/internal/domain"
 	"rtresearch/internal/intel"
@@ -45,7 +45,11 @@ type InternalToolSpec struct {
 	Validate     func(raw json.RawMessage) (json.RawMessage, error)
 	Sanitize     func(canonical json.RawMessage, eng domain.Engagement, scopeRules []domain.ScopeRule, redactor intel.Redactor) (json.RawMessage, error)
 	ApprovalHash func(engagementID string, validatedArgs json.RawMessage, meta policy.ToolMeta) (string, error)
-	Execute      func(ctx context.Context, req InternalToolRequest) (InternalToolResult, error)
+	// ApprovalPayload optionally returns extra canonical payload fields bound
+	// by approval.ComputeInvocationHash, sharing the U2 sandbox invocation hash
+	// structure for internal tools (e.g. pinned dataset digest metadata).
+	ApprovalPayload func(ctx context.Context, engagementID string, validatedArgs json.RawMessage, meta policy.ToolMeta) (map[string]any, error)
+	Execute         func(ctx context.Context, req InternalToolRequest) (InternalToolResult, error)
 	// Optional context-aware variants used instead of the pure hooks when set.
 	// They allow control-plane tools (for example Phase 3 lab service tools)
 	// to resolve persisted descriptors and engagement scope before approval
@@ -273,12 +277,24 @@ func internalToolSanitizeArgsContext(ctx context.Context, spec InternalToolSpec,
 	return spec.Sanitize(canonical, eng, scopeRules, redactor)
 }
 
-func internalEffectivePolicyFromMeta(meta policy.ToolMeta) toolcatalog.EffectivePolicy {
+func internalEffectivePolicyFromMeta(meta policy.ToolMeta) toolcatalog.ResolvedActionPolicy {
 	actionKey := meta.ActionKey
 	if actionKey == "" {
 		actionKey = "_default"
 	}
-	return toolcatalog.EffectivePolicy{
+	actionClass := ""
+	if meta.ActionClasses != nil {
+		if class, ok := meta.ActionClasses[actionKey]; ok {
+			actionClass = class
+		} else if class, ok := meta.ActionClasses["_default"]; ok {
+			actionClass = class
+		}
+	}
+	if actionClass == "" {
+		actionClass = meta.ApprovalClass
+	}
+	return toolcatalog.ResolvedActionPolicy{
+		ActionClass:      actionClass,
 		ApprovalClass:    meta.ApprovalClass,
 		ActionKey:        actionKey,
 		Risk:             meta.Risk,
@@ -295,7 +311,7 @@ func computeInternalApprovalHash(spec InternalToolSpec, engagementID, toolName s
 }
 
 func computeInternalApprovalHashContext(ctx context.Context, spec InternalToolSpec, engagementID, toolName string, canonicalArgs json.RawMessage, meta policy.ToolMeta) (string, error) {
-	extra := map[string]string{}
+	extra := map[string]any{}
 	if spec.ApprovalHashContext != nil {
 		specHash, err := spec.ApprovalHashContext(ctx, engagementID, canonicalArgs, meta)
 		if err != nil {
@@ -313,14 +329,48 @@ func computeInternalApprovalHashContext(ctx context.Context, spec InternalToolSp
 			extra["spec_approval_hash"] = specHash
 		}
 	}
-	return approvalhash.Compute(approvalhash.Binding{
-		EngagementID:    engagementID,
-		ToolName:        toolName,
-		ValidatedArgs:   canonicalArgs,
-		EffectivePolicy: internalEffectivePolicyFromMeta(meta),
-		NetworkMode:     meta.NetworkMode,
-		Extra:           extra,
-	})
+	if spec.ApprovalPayload != nil {
+		fields, err := spec.ApprovalPayload(ctx, engagementID, canonicalArgs, meta)
+		if err != nil {
+			return "", err
+		}
+		for k, v := range fields {
+			if k == "" || k == "spec_approval_hash" {
+				continue
+			}
+			extra[k] = v
+		}
+	}
+	validatedAny, err := approval.DecodeInvocationJSON(canonicalArgs)
+	if err != nil {
+		return "", fmt.Errorf("engine: decode internal tool args for approval hash: %w", err)
+	}
+	actionRefs := []string{}
+	if meta.ActionKey != "" && meta.ActionKey != "_default" {
+		actionRefs = append(actionRefs, meta.ActionKey)
+	}
+	payload := approval.InvocationPayload{
+		EngagementID:         engagementID,
+		ToolName:             toolName,
+		ResolvedActionPolicy: internalEffectivePolicyFromMeta(meta),
+		ValidatedArgs:        validatedAny,
+		ImageRef:             "",
+		ImageDigest:          "",
+		NetworkMode:          meta.NetworkMode,
+		L3Policy:             map[string]any{},
+		CredentialScope:      []any{},
+		AccountScope:         "",
+		ServiceActionRefs: map[string]any{
+			"action_refs":  actionRefs,
+			"service_refs": []string{},
+		},
+		Extra: extra,
+	}
+	hash, err := approval.ComputeInvocationHash(string(domain.ApprovalKindToolInvocation), payload)
+	if err != nil {
+		return "", fmt.Errorf("engine: compute internal approval hash: %w", err)
+	}
+	return hash, nil
 }
 
 // computeInternalInvocationHash preserves the historical test/helper

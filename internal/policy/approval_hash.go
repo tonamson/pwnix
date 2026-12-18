@@ -73,6 +73,24 @@ func CanonicalApprovalHash(kind string, payload any) (string, error) {
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
+// CanonicalApprovalJSON encodes payload as deterministic canonical JSON using
+// the shared canonicalization implementation (sorted object/map keys, no
+// insignificant whitespace, no HTML escaping). Raw JSON payloads are decoded
+// and re-encoded so textual formatting never affects a hash.
+func CanonicalApprovalJSON(payload any) ([]byte, error) {
+	if payload == nil {
+		return nil, errors.New("canonical approval JSON: payload is required")
+	}
+	v := reflect.ValueOf(payload)
+	switch v.Kind() {
+	case reflect.Chan, reflect.Func, reflect.Interface, reflect.Map, reflect.Ptr, reflect.Slice:
+		if v.IsNil() {
+			return nil, errors.New("canonical approval JSON: payload is nil")
+		}
+	}
+	return canonicalApprovalJSON(payload)
+}
+
 func canonicalApprovalJSON(payload any) ([]byte, error) {
 	// A raw JSON payload is decoded and re-encoded so object key order and
 	// whitespace do not affect the hash.

@@ -339,6 +339,9 @@ func validateManifestPolicy(m Manifest, info inputSchemaInfo) error {
 	if err := validateResearchHosts(m); err != nil {
 		return err
 	}
+	if err := validateAPTManifest(m, info); err != nil {
+		return err
+	}
 	return nil
 }
 

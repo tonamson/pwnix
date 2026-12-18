@@ -67,6 +67,10 @@
   "gateway_protocols": [
     "tcp"
   ],
+  "platform": "linux",
+  "requires_capabilities": [
+    "l3_gateway"
+  ],
   "approval_class": "ad_graph",
   "action_classes": {
     "_default": "ad_graph"
