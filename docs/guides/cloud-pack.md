@@ -343,7 +343,8 @@ the opt-in `lab-cloud` compose profile:
 - It attaches only to `lab-cloud-net`, declared `internal: true`. It is never
   attached to `control` or `dind-net`, and no default service (including
   `dind`) joins `lab-cloud-net`. Default `docker compose config --services`
-  remains `dind rtd rtw`; `lab-cloud` appears only with `--profile lab-cloud`.
+  lists only the default services (`dind`, `rtd`, `rtw`); `lab-cloud` appears
+  only with `--profile lab-cloud`.
 - **LocalStack** is not bundled. If you run a LocalStack or other mock provider
   separately, attach it only to `lab-cloud-net` (or an equivalent isolated
   network), keep it off host/control networks, and configure the double opt-in:

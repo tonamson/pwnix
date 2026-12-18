@@ -247,9 +247,10 @@ fail-closed gates:
   Start failure cleans up (retried once), marks row failed/cleanup state,
   records `lab_service_failed` and escalation `lab_service_cleanup_failed` if
   cleanup fails.
-- `lab_service_stop({service_id})` — roles `exploit`. Queues
-  `lab_service_stop` job (deduplicated active job) and runs Manager
-  `StopService` cleanup with attestation events.
+- `lab_service_stop({service_id})` — roles `exploit`. Only enqueues a
+  deduplicated `lab_service_stop` job; the rtw job handler
+  (`handleLabServiceStop`) asynchronously runs Manager `StopService` cleanup
+  and emits attestation events.
 - `lab_service_status({service_id})` — roles `exploit`/`verifier`, risk low.
   Returns persisted metadata/status/health only (no secrets/dind calls).
 - `lab_service_action({service_id, action, params})` — roles `exploit`.
@@ -278,9 +279,10 @@ Startup reconcile failure logs a warning but does not fake availability.
 ### TTL, cleanup retries, reconcile, and events
 
 - **TTL cleanup** (`CleanupExpired`): stops active services whose `expires_at`
-  is at/after now, drives `stopping` rows to completion even if stop enqueue
-  failed/was lost, and reaps stale zero-expiry `creating`/active rows after a
-  grace period (`creatingRecoveryMargin` 1m + descriptor timeout).
+  is at or before now (now is at/after `expires_at`), drives `stopping` rows
+  to completion even if stop enqueue failed/was lost, and reaps stale
+  zero-expiry `creating`/active rows after a grace period (`creatingRecoveryMargin`
+  1m + descriptor timeout).
 - **Cleanup** (`StopService` → `cleanupResources`): stops (10s graceful) and
   force-removes container, removes volume(s), then removes network(s) with a
   30s per-attempt timeout. Cleanup attempts total 2 (one retry). Verified
@@ -289,8 +291,12 @@ Startup reconcile failure logs a warning but does not fake availability.
   (reason, container_removed, networks, volumes). If cleanup still fails:
   `status=failed`, `cleanup_state=failed`, health unknown, `last_error`
   bounded, emits `lab_service_cleanup_failed` with `escalation:true`, and no
-  `lab_service_stopped` attestation is claimed; later stop/reconcile can
-  retry to convergence.
+  `lab_service_stopped` attestation is claimed. The failed row is terminal for
+  the operator stop API (409; UI **Retry stop** is shown only while
+  `Stopping`): remediate dind and use periodic/startup reconcile (orphan sweep
+  of leftover `rt.m7.*` resources, which leaves the terminal failed row as
+  audit) or an approved `lab_service_stop` tool call (its rtw job handler
+  retries `StopService`).
 - **Run cleanup**: engine terminal paths (`failStartRun`, `markStopped`,
   `failRun`, `finalizeCompleted` / scheduler stop) invoke
   `cleanupPhase3Run` with a detached 30s bounded context, calling
@@ -322,8 +328,13 @@ Startup reconcile failure logs a warning but does not fake availability.
   2. For a single service: click **Stop service** in `Settings → Lab` (or
      `POST /api/v1/engagements/{id}/lab/services/{serviceID}/stop`), confirm;
      verify row moves to `Stopping`/`Requested` then `Cleaned`/`Done` and the
-     toast shows the queued job ID. On repeated failure use **Retry stop**
-     (idempotent).
+     toast shows the queued job ID. **Retry stop** (idempotent) is available
+     while the row is `Stopping` (for example lost/queued stop); if cleanup
+     ends `Failed` with `cleanup_state=failed`, the row is terminal and the
+     operator stop API returns 409 — remediate dind, then use
+     periodic/startup reconcile (orphan sweep of leftover `rt.m7.*` resources,
+     leaving the terminal failed row as audit) or an approved
+     `lab_service_stop` tool call (its rtw job handler retries `StopService`).
   3. For a run: use the run **Stop** kill-switch action (confirm); run
      terminal hooks clean up all Phase 3 services/containers owned by that
      run and emit run-scoped `lab_service_cleanup`. Works even if rtw's
@@ -338,8 +349,11 @@ Startup reconcile failure logs a warning but does not fake availability.
      never touching non-lab containers.
   5. Inspect `GET .../lab/services` and `/api/v1/logs/events` for
      `lab_service_cleanup_failed` (`escalation:true`) and remediate dind
-     availability before a later stop/reconcile converges. Missing
-     availability rows show unavailable/unknown and deny new starts.
+     availability; the operator stop API returns 409 on terminal `Failed`
+     rows, so use periodic/startup reconcile (orphan sweep of leftover
+     `rt.m7.*` resources, leaving the failed row as audit) or an approved
+     `lab_service_stop` tool call (its rtw job handler retries `StopService`).
+     Missing availability rows show unavailable/unknown and deny new starts.
 
 ### Ephemeral tools (Metasploit and Atomic Red Team)
 
@@ -433,7 +447,7 @@ Unified bounds (shared across manifests, descriptors and runners):
 | Service TTL | per descriptor (`sliver`/`caldera`/`mythic`/`empire` 30m; `chisel`/`ligolo-ng`/`responder` 15m) | descriptor `60s..7200s` | `CleanupExpired` stops at expiry; maintenance interval `RT_LAB_RECONCILE_SECONDS` default 60 |
 | Service timeout / health wait | per descriptor 60s | `1s..3600s` | Health polling until timeout; failure cleans up |
 | Ephemeral timeout | manifest max (300s) or request | `1..timeout_max_s` | Container wait timeout kills and force-removes container/volume |
-| Output | manifest max (256 KiB Phase 3 ephemeral; 1 MiB shared lab tool) | runner caps output | Bounded logs, redacted, collected files capped (max 8 files, 4 MiB each, 12 MiB total) |
+| Output | manifest max (256 KiB Phase 3 ephemeral); runner default 1 MiB (`labrunner.DefaultLogLimitBytes`) when manifest `MaxOutputBytes` is unset | runner caps output | Bounded logs, redacted, collected files capped (max 8 files, 4 MiB each, 12 MiB total) |
 
 Capabilities: only `NET_RAW` and `NET_ADMIN` are allowlisted
 (`labrunner.CapabilityNetRaw`, `CapabilityNetAdmin`), declared only by the
