@@ -786,25 +786,25 @@ func TestAssembleRunConcurrentCreatesOneTrajectory(t *testing.T) {
 func TestAssembleRunBoundsLargeLinkPayloads(t *testing.T) {
 	h := newAssemblyHarness(t, domain.EngagementProfileWeb, domain.EnvironmentLab, domain.TraceCaptureOff, domain.RunCompleted)
 	ctx := h.ctx
-	_, err := h.st.DB().ExecContext(ctx, `
-		CREATE TABLE findings (id TEXT PRIMARY KEY, engagement_id TEXT, run_id TEXT, node_id TEXT, title TEXT, severity TEXT, status TEXT);
-		CREATE TABLE evidence (id TEXT PRIMARY KEY, engagement_id TEXT, run_id TEXT, finding_id TEXT, kind TEXT, artifact_id TEXT);
-	`)
+	_, err := h.st.DB().ExecContext(ctx, `CREATE TABLE IF NOT EXISTS findings (id TEXT PRIMARY KEY, engagement_id TEXT, run_id TEXT, node_id TEXT, title TEXT, severity TEXT, status TEXT)`)
 	require.NoError(t, err)
+	_, err = h.st.DB().ExecContext(ctx, `CREATE TABLE IF NOT EXISTS evidence (id TEXT PRIMARY KEY, engagement_id TEXT, run_id TEXT, finding_id TEXT, kind TEXT, artifact_id TEXT)`)
+	require.NoError(t, err)
+	ts := h.now.UTC().Format("2006-01-02T15:04:05.000000000Z")
 	tx, err := h.st.DB().Begin()
 	require.NoError(t, err)
-	stmtFinding, err := tx.Prepare(`INSERT INTO findings (id, engagement_id, run_id, node_id, title, severity, status) VALUES (?,?,?,?,?,?,?)`)
+	stmtFinding, err := tx.Prepare(`INSERT INTO findings (id, engagement_id, run_id, node_id, title, severity, status, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?)`)
 	require.NoError(t, err)
-	stmtEvidence, err := tx.Prepare(`INSERT INTO evidence (id, engagement_id, run_id, finding_id, kind, artifact_id) VALUES (?,?,?,?,?,?)`)
+	stmtEvidence, err := tx.Prepare(`INSERT INTO evidence (id, engagement_id, run_id, finding_id, kind, artifact_id, created_at) VALUES (?,?,?,?,?,?,?)`)
 	require.NoError(t, err)
 	const count = 200
 	for i := 0; i < count; i++ {
 		findingID := fmt.Sprintf("f%06d%s", i, strings.Repeat("a", 100))
 		evidenceID := fmt.Sprintf("e%06d%s", i, strings.Repeat("b", 100))
 		artifactID := fmt.Sprintf("r%06d%s", i, strings.Repeat("c", 100))
-		_, err = stmtFinding.ExecContext(ctx, findingID, h.engagementID, h.runID, "node-canon", "Canonical", "low", "candidate")
+		_, err = stmtFinding.ExecContext(ctx, findingID, h.engagementID, h.runID, "node-canon", "Canonical", "low", "candidate", ts, ts)
 		require.NoError(t, err)
-		_, err = stmtEvidence.ExecContext(ctx, evidenceID, h.engagementID, h.runID, findingID, "artifact", artifactID)
+		_, err = stmtEvidence.ExecContext(ctx, evidenceID, h.engagementID, h.runID, findingID, "artifact", artifactID, ts)
 		require.NoError(t, err)
 	}
 	require.NoError(t, stmtFinding.Close())

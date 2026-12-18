@@ -518,27 +518,41 @@ func TestComputeRewardsCanonicalTablesWhenPresent(t *testing.T) {
 	// Simulate the canonical U1/U4 tables becoming available after U1/U4 land
 	// (no migrations are modified; this only proves the forward-compatible
 	// read path in the temporary test DB).
+	for _, stmt := range []string{
+		`CREATE TABLE IF NOT EXISTS findings (id TEXT PRIMARY KEY, engagement_id TEXT, run_id TEXT, node_id TEXT, title TEXT, severity TEXT, status TEXT)`,
+		`CREATE TABLE IF NOT EXISTS evidence (id TEXT PRIMARY KEY, engagement_id TEXT, run_id TEXT, finding_id TEXT, kind TEXT, artifact_id TEXT)`,
+		`CREATE TABLE IF NOT EXISTS poc_runs (id TEXT PRIMARY KEY, poc_id TEXT, finding_id TEXT, run_id TEXT, mode TEXT, result TEXT)`,
+		`CREATE TABLE IF NOT EXISTS cleanup_actions (id TEXT PRIMARY KEY, engagement_id TEXT, run_id TEXT, kind TEXT, status TEXT)`,
+	} {
+		_, err := h.st.DB().ExecContext(ctx, stmt)
+		require.NoError(t, err)
+	}
+	ts := h.now.UTC().Format("2006-01-02T15:04:05.000000000Z")
 	_, err := h.st.DB().ExecContext(ctx, `
-		CREATE TABLE findings (id TEXT PRIMARY KEY, engagement_id TEXT, run_id TEXT, node_id TEXT, title TEXT, severity TEXT, status TEXT);
-		CREATE TABLE evidence (id TEXT PRIMARY KEY, engagement_id TEXT, run_id TEXT, finding_id TEXT, kind TEXT, artifact_id TEXT);
-		CREATE TABLE poc_runs (id TEXT PRIMARY KEY, poc_id TEXT, finding_id TEXT, run_id TEXT, mode TEXT, result TEXT);
-		CREATE TABLE cleanup_actions (id TEXT PRIMARY KEY, engagement_id TEXT, run_id TEXT, kind TEXT, status TEXT);
-	`)
+		INSERT INTO findings (id, engagement_id, run_id, node_id, title, severity, status, created_at, updated_at) VALUES
+			('f-canon', ?, ?, 'node-canon', 'Canonical High', 'high', 'verified', ?, ?),
+			('f-canon-open', ?, ?, 'node-canon', 'Canonical Medium', 'medium', 'candidate', ?, ?)`,
+		h.engagementID, h.runID, ts, ts, h.engagementID, h.runID, ts, ts)
 	require.NoError(t, err)
 	_, err = h.st.DB().ExecContext(ctx, `
-		INSERT INTO findings (id, engagement_id, run_id, node_id, title, severity, status) VALUES
-			('f-canon', ?, ?, 'node-canon', 'Canonical High', 'high', 'verified'),
-			('f-canon-open', ?, ?, 'node-canon', 'Canonical Medium', 'medium', 'candidate');
-		INSERT INTO evidence (id, engagement_id, run_id, finding_id, kind, artifact_id) VALUES
-			('ev-canon', ?, ?, 'f-canon', 'artifact', 'art-canon');
+		INSERT INTO evidence (id, engagement_id, run_id, finding_id, kind, artifact_id, created_at) VALUES
+			('ev-canon', ?, ?, 'f-canon', 'artifact', 'art-canon', ?)`,
+		h.engagementID, h.runID, ts)
+	require.NoError(t, err)
+	_, err = h.st.DB().ExecContext(ctx, `
+		INSERT INTO pocs (id, finding_id, title, language, created_at, updated_at) VALUES
+			('poc-canon', 'f-canon', 'Canonical PoC', 'python', ?, ?)`,
+		ts, ts)
+	require.NoError(t, err)
+	_, err = h.st.DB().ExecContext(ctx, `
 		INSERT INTO poc_runs (id, poc_id, finding_id, run_id, mode, result) VALUES
-			('pr-canon', 'poc-canon', 'f-canon', ?, 'lab_replica', 'pass');
+			('pr-canon', 'poc-canon', 'f-canon', ?, 'lab_replica', 'pass')`,
+		h.runID)
+	require.NoError(t, err)
+	_, err = h.st.DB().ExecContext(ctx, `
 		INSERT INTO cleanup_actions (id, engagement_id, run_id, kind, status) VALUES
 			('ca-done', ?, ?, 'session', 'done'),
-			('ca-fail', ?, ?, 'file', 'failed');
-	`, h.engagementID, h.runID, h.engagementID, h.runID,
-		h.engagementID, h.runID,
-		h.runID,
+			('ca-fail', ?, ?, 'file', 'failed')`,
 		h.engagementID, h.runID, h.engagementID, h.runID)
 	require.NoError(t, err)
 	// Legacy lab service row exists too; canonical cleanup_actions must win
