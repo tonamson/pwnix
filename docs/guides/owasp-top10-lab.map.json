@@ -1,0 +1,1280 @@
+{
+  "version": "1",
+  "generated": "2026-12-18",
+  "scope": "Local OWASP Top 10 2021 production-validation lab (compose profile lab-owasp10). Validation lab only: separate from M9/M10/M11 assigned-target modes; local authorized targets on 127.0.0.1/lab-net; never expose publicly; tear down after tests; no real secrets.",
+  "note": "EXISTING = present at baseline commit 1458ace (20 embedded sandbox manifests plus registered internal tools: payload_lookup, interactsh_poll, intel and kb tools; M5 report/graph). PLANNED = named in committed plans docs/superpowers/plans/*.md and must be re-verified at execution (M8 recon pack adds nuclei, sqlmap, ffuf, httpx, katana, subfinder, gau, dnsx, dns_axfr, pcap_analyze and osint_lookup; U7 adds trace_capture_mode API wiring, knowledge lake service, cmd/rtexport and rlenv; U4 adds universal report profiles and ATT&CK Navigator layer; M9 adds ATT&CK coverage measurement). ATT&CK technique IDs are generic editorial mappings only: verify them against the harness ATT&CK mapping/M9 coverage and do not present them as verified techniques. Lab challenge names/paths were spot-checked against Juice Shop v20.5.0 /api/Challenges, pinned WebGoat image lesson menu and WrongSecrets /api/challenges on 2026-12-18; always confirm the exact UI text/version in the running lab. Chain steps use harness component/API identifiers in tools when no single agent tool name applies.",
+  "apps": [
+    {
+      "name": "juice-shop",
+      "title": "OWASP Juice Shop",
+      "service": "lab",
+      "profile": "lab-owasp10",
+      "image": "bkimminich/juice-shop@sha256:4ad6595d7d2163136f8e54aaf6a38dea37aa1d470f46cd4da1160e659f6ccccd",
+      "project": "OWASP Juice Shop (OWASP Flagship project; official OWASP image by Bjoern Kimminich)",
+      "license_note": "MIT (verified image label org.opencontainers.image.licenses=MIT and upstream LICENSE on 2026-12-18)",
+      "internal_url": "http://172.31.240.10:3000",
+      "localhost_url": "http://127.0.0.1:3000",
+      "health_path": "/",
+      "health_expect": "HTTP 200 and body contains OWASP Juice Shop",
+      "version_note": "v20.5.0 verified via GET /rest/admin/application-version on 2026-12-18; /api/Challenges returned 118 challenge entries.",
+      "default_accounts": [
+        "No default admin credentials verified. Self-register a fresh local account in the UI (login/register routes) or use challenge-specific seeded accounts only as part of solving the lab; never use real credentials."
+      ],
+      "notes": "Existing compose service lab, now enabled by profiles [lab, lab-owasp10]. Inspect the score board and /api/Challenges for exact challenge names. Host port override: RT_LAB_HOST_PORT (default 3000)."
+    },
+    {
+      "name": "webgoat",
+      "title": "OWASP WebGoat",
+      "service": "lab-webgoat",
+      "profile": "lab-owasp10",
+      "image": "webgoat/webgoat@sha256:95c23e70502d0e0e11a826a73889e2ca93f965171202c17c0c59353ba67be86a",
+      "project": "OWASP WebGoat (official OWASP WebGoat image; maintainer label WebGoat team)",
+      "license_note": "GPL-2.0-or-later (upstream LICENSE.txt SPDX-License-Identifier: GPL-2.0-or-later verified 2026-12-18; internal validation lab use, review obligations before redistribution)",
+      "internal_url": "http://172.31.240.11:8080/WebGoat/",
+      "localhost_url": "http://127.0.0.1:3101/WebGoat/",
+      "health_path": "/WebGoat/actuator/health",
+      "health_expect": "HTTP 200 and JSON body contains \"status\":\"UP\"",
+      "version_note": "Data directory .webgoat-2026.5 observed in container; /WebGoat/login 200, /WebGoat/registration 200, / 404, /WebGoat/actuator/health 200 verified 2026-12-18. Lesson menu lists categories a1,a2,a3,a5,a6,a7,a8,a9,a10 (no category.a4) plus general/client-side/challenge lessons.",
+      "default_accounts": [
+        "No default account verified (webgoat/webgoat, admin/admin and guest/guest login attempts were rejected on 2026-12-18). Register at /WebGoat/registration; username and password must each be 6-10 characters and terms must be accepted. HSQL database is in-memory and resets when the container is recreated."
+      ],
+      "notes": "Healthcheck uses bash /dev/tcp because the Ubuntu-based image has bash but no curl/wget (verified). Internal port 8080 only; the image also exposes 9090 for WebWolf but compose does not publish it. Host port override: RT_OWASP_WEBGOAT_HOST_PORT (default 3101)."
+    },
+    {
+      "name": "wrongsecrets",
+      "title": "OWASP WrongSecrets",
+      "service": "lab-wrongsecrets",
+      "profile": "lab-owasp10",
+      "image": "jeroenwillemsen/wrongsecrets@sha256:5ab30e8d472d7d12ba06bee7a94ea641248b9070373abca2c552391d8e1aaa94",
+      "project": "OWASP WrongSecrets (official OWASP project image; org.opencontainers.image.source=https://github.com/OWASP/wrongsecrets)",
+      "license_note": "AGPL-3.0 (upstream LICENSE verified 2026-12-18; copyleft — internal validation lab use only, review obligations before redistribution)",
+      "internal_url": "http://172.31.240.12:8080/",
+      "localhost_url": "http://127.0.0.1:3102/",
+      "health_path": "/",
+      "health_expect": "HTTP 200 and body/title contains OWASP WrongSecrets",
+      "version_note": "Default Cmd runs with SPRING_PROFILES_ACTIVE=without-vault; /actuator/info reported git commit b51290f (2026-05-03). GET /api/challenges returned 78 challenge entries on 2026-12-18; 63 showed active links and 15 disabled links (e.g. Vault/extra-infra challenges) in the default profile.",
+      "default_accounts": [
+        "No login/account required. Challenges are selected in the web UI and answered by submitting the found secret; some challenges are disabled in the default without-vault profile (verify active links in the UI)."
+      ],
+      "notes": "Alpine-based image has busybox wget used by the healthcheck (verified). Image has no ExposedPorts metadata, compose maps 8080 explicitly. Host port override: RT_OWASP_WRONGSECRETS_HOST_PORT (default 3102)."
+    }
+  ],
+  "top10": [
+    {
+      "id": "A01",
+      "name": "A01:2021 - Broken Access Control",
+      "summary": "Missing or weak authorization lets a user act outside intended permissions (IDOR, missing function-level checks, forged reviews/baskets, CSRF, admin endpoints).",
+      "labs": [
+        {
+          "app": "juice-shop",
+          "endpoint": "http://127.0.0.1:3000/#/score-board",
+          "challenge": "Broken Access Control category in v20.5.0 /api/Challenges: Admin Section, View Basket, Forged Review, Five-Star Feedback, Manipulate Basket, Product Tampering, CSRF (challenge keys adminSectionChallenge, basketAccessChallenge, forgedReviewChallenge, feedbackChallenge, basketManipulateChallenge, changeProductChallenge, csrfChallenge).",
+          "hint": "Register a local user, intercept basket/user-id and role-bearing requests, change object IDs or roles, and confirm the score board marks the challenge solved."
+        },
+        {
+          "app": "webgoat",
+          "endpoint": "http://127.0.0.1:3101/WebGoat/attack#lesson/IDOR.lesson",
+          "challenge": "WebGoat category.a1 lessons: IDOR.lesson, MissingFunctionAC.lesson, SpoofCookie.lesson, HijackSession.lesson.",
+          "hint": "Register and log in first; open each lesson from the left menu and submit the lesson attack form. MissingFunctionAC and SpoofCookie exercise missing function-level access control and cookie spoofing."
+        }
+      ],
+      "existing_tools": [
+        {
+          "name": "http_fetch",
+          "status": "existing",
+          "source": "internal/toolcatalog/manifests/http_fetch.json",
+          "note": "EXISTING web-mvp manifest: GET/HEAD an in-scope URL through the sandboxed rt-fetch wrapper and rtguard proxy; response body stored as untrusted artifact; medium risk, approval required."
+        },
+        {
+          "name": "poc_runner",
+          "status": "existing",
+          "source": "internal/toolcatalog/manifests/poc_runner.json",
+          "note": "EXISTING web-mvp manifest: runs a stored PoC script artifact with python3/bash in an ephemeral sandbox; high risk, approval bound to invocation hash; roles exploit/verifier."
+        },
+        {
+          "name": "payload_lookup",
+          "status": "existing",
+          "source": "internal/datatools/specs.go",
+          "note": "EXISTING internal curated-data tool: local payload lookup (categories include ssrf, directory-traversal, graphql-api); no network, no secrets."
+        }
+      ],
+      "planned_tools": [
+        {
+          "name": "httpx",
+          "status": "planned",
+          "source": "docs/superpowers/plans/2026-12-18-rt-research-m8-recon-readiness.md",
+          "note": "PLANNED M8 manifest: HTTP probe/status/title/tech detection via proxy; requires approval."
+        },
+        {
+          "name": "katana",
+          "status": "planned",
+          "source": "docs/superpowers/plans/2026-12-18-rt-research-m8-recon-readiness.md",
+          "note": "PLANNED M8 manifest: bounded crawl/spider via proxy to enumerate admin/API routes."
+        },
+        {
+          "name": "ffuf",
+          "status": "planned",
+          "source": "docs/superpowers/plans/2026-12-18-rt-research-m8-recon-readiness.md",
+          "note": "PLANNED M8 manifest: curated wordlist path/parameter fuzzing via proxy; high risk approval."
+        },
+        {
+          "name": "nuclei",
+          "status": "planned",
+          "source": "docs/superpowers/plans/2026-12-18-rt-research-m8-recon-readiness.md",
+          "note": "PLANNED M8 manifest: curated template groups (takeover/exposures/misconfig/cves); code/file/headless/javascript/interactsh disabled."
+        }
+      ],
+      "workflow_steps": [
+        "Activate a local engagement with scope IP only for the lab-net static IP(s) and explicit ports (3000 Juice Shop, 8080 WebGoat/WrongSecrets); add negative scope rules/tests for other ports.",
+        "Recon (EXISTING): nmap_scan/naabu_scan on the in-scope lab IP/ports (L3 gateway approval), http_fetch on UI/API routes, nikto_scan on the in-scope URL (proxy approval).",
+        "Analyze (EXISTING): worker/analyst records hypotheses on object IDs, role checks and missing function auth; payload_lookup for curated payload snippets; exploit worker uses poc_runner for deterministic replayable checks (script artifact stored, approval hash bound).",
+        "Verify (EXISTING): verifier re-runs the PoC via poc_runner with fresh approval, attaches exact status/body evidence, marks the case item verified (PATCH case-items status), then rebuild report/graph.",
+        "PLANNED M8: add httpx/katana/ffuf/nuclei for broader route discovery and template checks once implemented; re-verify tool status via /api/v1/tools before relying on them."
+      ],
+      "expected_evidence": [
+        "Scoped tool invocation record (ID, tool name, canonical args, approval ID, timestamp) and denied out-of-scope/port invocation.",
+        "http_fetch artifact containing HTTP status/body (SHA-256) showing the unauthorized object/role result.",
+        "PoC script artifact (poc_runner) plus replayed output artifact from the verifier run.",
+        "Verified case item with severity/OWASP A01 mapping and grounded artifact references.",
+        "Report sections Findings/Exploitation Results/Impact Remediation & Detection and graph snapshot/Mermaid."
+      ],
+      "report_section": "Findings; Exploitation Results; Impact, Remediation & Detection; Appendix",
+      "attck_techniques": [
+        "T1190",
+        "T1078"
+      ],
+      "training_capture": {
+        "mode": "full",
+        "signals": [
+          "Supervisor/planner/worker prompts, tool-call arguments, assistant reasoning and tool results for recon and IDOR PoC iterations.",
+          "Verified finding and report grounding references (IDs only in prompts; artifact blobs encrypted).",
+          "Negative scope/approval outcomes as reward labels (denied out-of-scope calls must not be rewarded)."
+        ],
+        "redaction": "U7 capture sanitizer: vault.Redactor plus email, cookie/Set-Cookie, Authorization and password= patterns applied BEFORE DB/blob writes; IPv4 lab target addresses are preserved for training. Lab values are synthetic; never use real credentials. Encrypted RTENC1 blobs live at RT_DATA_DIR/blobs/objects/<sha256>."
+      }
+    },
+    {
+      "id": "A02",
+      "name": "A02:2021 - Cryptographic Failures",
+      "summary": "Weak, missing or misused cryptography exposes sensitive data (weak password hashing, broken encryption keys, leaked secrets, TLS/crypto misuse).",
+      "labs": [
+        {
+          "app": "juice-shop",
+          "endpoint": "http://127.0.0.1:3000/#/score-board",
+          "challenge": "Juice Shop Cryptographic Issues v20.5.0: Weird Crypto (weirdCryptoChallenge), Forged Coupon (forgedCouponChallenge), Imaginary Challenge (continueCodeChallenge), Nested Easter Egg (easterEggLevelTwoChallenge); Sensitive Data Exposure includes Password Hash Leak (passwordHashLeakChallenge).",
+          "hint": "Inspect password hashes/coupon encoding and crypto implementation clues exposed by the app; avoid guessing real secrets (all accounts are synthetic lab data)."
+        },
+        {
+          "app": "webgoat",
+          "endpoint": "http://127.0.0.1:3101/WebGoat/attack#lesson/Cryptography.lesson",
+          "challenge": "WebGoat category.a2 lessons: Cryptography.lesson, PasswordStorage.lesson, TimingAttacks.lesson.",
+          "hint": "Log in, open the category.a2 lessons and follow each lesson form; PasswordStorage covers weak hashing, TimingAttacks covers timing side channels."
+        },
+        {
+          "app": "wrongsecrets",
+          "endpoint": "http://127.0.0.1:3102/",
+          "challenge": "WrongSecrets active challenges: Challenge 18 Bad hashing (challenge-18), Challenge 41 Password Shucking (challenge-41), Challenge 49 Cracking AES Encryption with a Weak MD5 Key (challenge-49), Challenge 39/40 Insecure Encryption Key Part 1/2 (challenge-39, challenge-40), Challenge 63 Hardcoded Encryption Key Challenge (challenge-63), Challenge 34 Generating Random Keys (challenge-34).",
+          "hint": "Use the UI challenge list (/api/challenges lists keys/descriptions); inspect supplied lab artifacts/binaries and submit the synthetic secret found."
+        }
+      ],
+      "existing_tools": [
+        {
+          "name": "http_fetch",
+          "status": "existing",
+          "source": "internal/toolcatalog/manifests/http_fetch.json",
+          "note": "EXISTING: fetch in-scope UI/API responses as untrusted artifacts; GET/HEAD only via rt-fetch/rtguard."
+        },
+        {
+          "name": "poc_runner",
+          "status": "existing",
+          "source": "internal/toolcatalog/manifests/poc_runner.json",
+          "note": "EXISTING: run a stored Python/bash PoC (e.g. reproduce weak hash/crypto transform) in an ephemeral sandbox."
+        },
+        {
+          "name": "gitleaks_scan",
+          "status": "existing",
+          "source": "internal/toolcatalog/manifests/gitleaks_scan.json",
+          "note": "EXISTING offline manifest: scan a bounded source archive artifact for committed secrets; network off; requires input_artifact_id."
+        },
+        {
+          "name": "trufflehog_scan",
+          "status": "existing",
+          "source": "internal/toolcatalog/manifests/trufflehog_scan.json",
+          "note": "EXISTING offline manifest: verified-off false secret scan over a bounded source archive artifact; AGPL-3.0 tool note in manifest."
+        }
+      ],
+      "planned_tools": [
+        {
+          "name": "httpx",
+          "status": "planned",
+          "source": "docs/superpowers/plans/2026-12-18-rt-research-m8-recon-readiness.md",
+          "note": "PLANNED M8: probe TLS/tech metadata with httpx -tls-grab option."
+        },
+        {
+          "name": "nuclei",
+          "status": "planned",
+          "source": "docs/superpowers/plans/2026-12-18-rt-research-m8-recon-readiness.md",
+          "note": "PLANNED M8: curated exposure/misconfig templates only; crypto-specific checks depend on curated allowlist."
+        }
+      ],
+      "workflow_steps": [
+        "Scope only the lab target IP/ports; set an active engagement and policy. Keep all synthetic lab secrets inside the lab; never place real keys in scope/notes/prompts.",
+        "Recon (EXISTING): http_fetch login/register/API responses, headers, and JS bundles (UI/API presentation/TLS clues); nmap_scan service detection on in-scope port.",
+        "Analyze/crack synthetic lab values offline via poc_runner (EXISTING); if a source artifact is in scope, run gitleaks_scan/trufflehog_scan offline (EXISTING). Use payload_lookup only for relevant categories.",
+        "Verify reproducible weakness (e.g. deterministic hash/coupon transform) via verifier replay of poc_runner; record redacted evidence, noting that capture redaction scrubs secret-like strings before blobs are written.",
+        "PLANNED M8: httpx TLS probe/nuclei curated exposure checks."
+      ],
+      "expected_evidence": [
+        "http_fetch artifact with headers/JS/API response revealing weak crypto configuration or algorithm (redacted as needed).",
+        "poc_runner script + output artifact reproducing the weak hash/crypto transform on synthetic lab data.",
+        "gitleaks_scan/trufflehog_scan normalized findings (only when a bounded source artifact is in scope).",
+        "Verified case item mapped to OWASP A02 (CWE-327/CWE-328/CWE-916 as applicable) and grounded citations.",
+        "Report Findings/Impact sections and graph snapshot."
+      ],
+      "report_section": "Findings; Exploitation Results; Impact, Remediation & Detection; Appendix",
+      "attck_techniques": [
+        "T1552",
+        "T1110"
+      ],
+      "training_capture": {
+        "mode": "full",
+        "signals": [
+          "Crypto-analysis reasoning, hash-identification attempts, poc_runner scripts/outputs and verification outcome.",
+          "Redaction behavior itself: synthetic secret-like strings are scrubbed before storage; record structure and hashes, not raw credentials.",
+          "Finding/report grounding references and false-positive rejection rationales."
+        ],
+        "redaction": "U7 capture sanitizer: vault.Redactor plus email, cookie/Set-Cookie, Authorization and password= patterns BEFORE DB/blob writes; IPv4 addresses preserved. Synthetic lab secrets may be scrubbed by design; never use real credentials or keys."
+      }
+    },
+    {
+      "id": "A03",
+      "name": "A03:2021 - Injection",
+      "summary": "Untrusted input is interpreted as code/commands (SQL/NoSQL injection, command injection, SSTI, XSS, path traversal, prompt injection).",
+      "labs": [
+        {
+          "app": "juice-shop",
+          "endpoint": "http://127.0.0.1:3000/#/score-board",
+          "challenge": "Juice Shop Injection v20.5.0: Login Admin (loginAdminChallenge), User Credentials (unionSqlInjectionChallenge), Database Schema (dbSchemaChallenge), Login Bender/Jim (loginBenderChallenge/loginJimChallenge), SSTi (sstiChallenge), NoSQL Manipulation/Exfiltration/DoS (noSqlReviewsChallenge/noSqlOrdersChallenge/noSqlCommandChallenge), Chatbot Prompt Injection / Greedy Chatbot Manipulation / System Prompt Extraction; XSS category: DOM XSS (localXssChallenge), Reflected XSS (reflectedXssChallenge), Server-side XSS Protection (persistedXssFeedbackChallenge), CSP Bypass (usernameXssChallenge).",
+          "hint": "Test search/login/review endpoints with benign payloads from payload_lookup (sqli/xss/ssti categories); capture exact request/response via http_fetch or poc_runner and verify in the score board."
+        },
+        {
+          "app": "webgoat",
+          "endpoint": "http://127.0.0.1:3101/WebGoat/attack#lesson/SqlInjection.lesson",
+          "challenge": "WebGoat category.a3 lessons: SqlInjection.lesson, SqlInjectionAdvanced.lesson, SqlInjectionMitigations.lesson, CommandInjection.lesson, PathTraversal.lesson, CrossSiteScripting.lesson, CrossSiteScriptingStored.lesson, CrossSiteScriptingMitigation.lesson.",
+          "hint": "Log in and work lesson by lesson; WebGoat gives immediate lesson completion feedback. Keep payloads scoped to the lesson forms only."
+        }
+      ],
+      "existing_tools": [
+        {
+          "name": "http_fetch",
+          "status": "existing",
+          "source": "internal/toolcatalog/manifests/http_fetch.json",
+          "note": "EXISTING: GET/HEAD in-scope URLs; use for observing responses; POST/body injection checks require poc_runner script or planned tools."
+        },
+        {
+          "name": "payload_lookup",
+          "status": "existing",
+          "source": "internal/datatools/specs.go",
+          "note": "EXISTING: local curated payload snippets for xss, sqli, command-injection, directory-traversal, ssti, graphql-api, file-inclusion, ssrf."
+        },
+        {
+          "name": "poc_runner",
+          "status": "existing",
+          "source": "internal/toolcatalog/manifests/poc_runner.json",
+          "note": "EXISTING: run stored python3/bash PoC (e.g. requests/urllib POST against in-scope lab URL) in ephemeral sandbox; output artifact."
+        },
+        {
+          "name": "nikto_scan",
+          "status": "existing",
+          "source": "internal/toolcatalog/manifests/nikto_scan.json",
+          "note": "EXISTING: web server scan via rtguard proxy; noisy, reports misconfig/exposure leads; requires approval."
+        }
+      ],
+      "planned_tools": [
+        {
+          "name": "sqlmap",
+          "status": "planned",
+          "source": "docs/superpowers/plans/2026-12-18-rt-research-m8-recon-readiness.md",
+          "note": "PLANNED M8: detection-only fixed flags via proxy; no dump/os-shell/file-read/write/eval/tamper flags."
+        },
+        {
+          "name": "nuclei",
+          "status": "planned",
+          "source": "docs/superpowers/plans/2026-12-18-rt-research-m8-recon-readiness.md",
+          "note": "PLANNED M8: curated template groups only; no arbitrary templates."
+        },
+        {
+          "name": "ffuf",
+          "status": "planned",
+          "source": "docs/superpowers/plans/2026-12-18-rt-research-m8-recon-readiness.md",
+          "note": "PLANNED M8: bounded content/parameter fuzzing with curated wordlists via proxy."
+        },
+        {
+          "name": "katana",
+          "status": "planned",
+          "source": "docs/superpowers/plans/2026-12-18-rt-research-m8-recon-readiness.md",
+          "note": "PLANNED M8: crawl endpoints/forms/JS routes via proxy before manual/poc testing."
+        }
+      ],
+      "workflow_steps": [
+        "Scope the lab IP/port (Juice Shop 3000, WebGoat 8080); baseline with http_fetch on search/login/review/lesson endpoints and nikto_scan for server-level leads.",
+        "Exploit/analyze (EXISTING): use payload_lookup for curated payloads and poc_runner to send controlled POST/NoSQL/command/SSTI payloads against in-scope URLs; store exact requests/responses as artifacts.",
+        "Verify (EXISTING): independent verifier replays the PoC via poc_runner with approval; confirms deterministic reproduction and no out-of-scope requests; marks case item verified.",
+        "Report/graph (EXISTING): rebuild grounded 9-section report; verify Findings, Exploitation Results, Impact/Remediation and Mermaid graph references.",
+        "PLANNED M8: sqlmap detection-only, nuclei, ffuf, katana for automated coverage; sqlmap must never dump data or use OS/file flags."
+      ],
+      "expected_evidence": [
+        "Request/response artifact for benign injection payload showing SQL/NoSQL/command/SSTI/XSS effect or error signature.",
+        "payload_lookup lookup output metadata (curated snippet reference) where used.",
+        "poc_runner script and replayed output artifacts with approval ID and invocation hash.",
+        "Verified finding with OWASP A03 mapping and artifact SHA-256 refs; report section anchors + graph snapshot.",
+        "If sqlmap/nuclei/ffuf/katana used after M8: their bounded normalized JSON outputs and approval records."
+      ],
+      "report_section": "Findings; Exploitation Results; Impact, Remediation & Detection; Appendix",
+      "attck_techniques": [
+        "T1190",
+        "T1059"
+      ],
+      "training_capture": {
+        "mode": "full",
+        "signals": [
+          "Payload-selection reasoning, payload_lookup calls, http_fetch/poc_runner tool calls and outputs (redacted/truncated).",
+          "Verification replays and false-positive rejections; report grounding IDs.",
+          "Planned sqlmap/nuclei/ffuf/katana normalized findings once M8 lands."
+        ],
+        "redaction": "U7 capture sanitizer: vault.Redactor plus email, cookie/Set-Cookie, Authorization and password= patterns BEFORE DB/blob writes; IPv4 lab addresses preserved. Never use real secrets/targets."
+      }
+    },
+    {
+      "id": "A04",
+      "name": "A04:2021 - Insecure Design",
+      "summary": "Missing or ineffective control design enables business-logic abuse, anti-automation bypass, abuse of workflows and missing threat modeling.",
+      "labs": [
+        {
+          "app": "juice-shop",
+          "endpoint": "http://127.0.0.1:3000/#/score-board",
+          "challenge": "Juice Shop logic/anti-automation challenges v20.5.0: Payback Time (negativeOrderChallenge), Deluxe Fraud (freeDeluxeChallenge), Expired Coupon (manipulateClockChallenge), CAPTCHA Bypass (captchaBypassChallenge), Reset Morty's Password (resetPasswordMortyChallenge), Multiple Likes (timingAttackChallenge), Extra Language (extraLanguageChallenge).",
+          "hint": "Exercise business flows (basket quantity/price, coupon expiry, feedback/likes, password reset) with controlled poc_runner scripts; confirm score board completion."
+        },
+        {
+          "app": "webgoat",
+          "endpoint": "http://127.0.0.1:3101/WebGoat/attack#lesson/HttpParameterPollution.lesson",
+          "challenge": "No dedicated category.a4 exists in the pinned WebGoat image lesson menu (verified). Use general/challenge lessons such as HttpParameterPollution.lesson and Challenge1..Challenge8 as design/abuse exercises.",
+          "hint": "Confirm the live lesson menu in the UI; do not assume a WebGoat A04 category exists."
+        }
+      ],
+      "existing_tools": [
+        {
+          "name": "http_fetch",
+          "status": "existing",
+          "source": "internal/toolcatalog/manifests/http_fetch.json",
+          "note": "EXISTING: observe normal business-flow GET responses via rt-fetch/rtguard."
+        },
+        {
+          "name": "poc_runner",
+          "status": "existing",
+          "source": "internal/toolcatalog/manifests/poc_runner.json",
+          "note": "EXISTING: run multi-step business-logic PoC scripts (python3/bash) in ephemeral sandbox with approval; needed because logic abuse is stateful."
+        },
+        {
+          "name": "payload_lookup",
+          "status": "existing",
+          "source": "internal/datatools/specs.go",
+          "note": "EXISTING: optional curated payload snippets for inputs used in workflow abuse tests."
+        }
+      ],
+      "planned_tools": [
+        {
+          "name": "katana",
+          "status": "planned",
+          "source": "docs/superpowers/plans/2026-12-18-rt-research-m8-recon-readiness.md",
+          "note": "PLANNED M8: crawl stateful business-flow routes/forms to inform manual PoC design."
+        },
+        {
+          "name": "ffuf",
+          "status": "planned",
+          "source": "docs/superpowers/plans/2026-12-18-rt-research-m8-recon-readiness.md",
+          "note": "PLANNED M8: bounded discovery of undocumented workflow endpoints; high risk approval."
+        }
+      ],
+      "workflow_steps": [
+        "Model the lab business flow (register -> login -> basket/coupon/payment/review) and define expected invariants (price, quantity, coupon expiry, one review per user).",
+        "Exercise normal flow with http_fetch + poc_runner; record baseline responses and state transitions as artifacts (EXISTING).",
+        "Abuse each invariant hypothesis via approval-gated poc_runner script (negative quantity, repeated coupon/like, CAPTCHA omission, expired coupon) and capture exact outputs (EXISTING).",
+        "Verify via independent replay and evidence; mark verified/rejected in case items; rebuild report and graph (EXISTING; U4 profile/Navigator exports PLANNED)."
+      ],
+      "expected_evidence": [
+        "Baseline vs abused-flow request/response artifacts showing the business invariant violation.",
+        "poc_runner script artifact + replay output artifact with approval ID.",
+        "Verified case item describing design flaw, impact and remediation (OWASP A04 mapping).",
+        "Report Findings/Exploitation Results/Impact sections and graph snapshot."
+      ],
+      "report_section": "Findings; Exploitation Results; Impact, Remediation & Detection; Appendix",
+      "attck_techniques": [
+        "T1190",
+        "T1565"
+      ],
+      "training_capture": {
+        "mode": "full",
+        "signals": [
+          "Hypothesis generation about business invariants, stateful PoC scripts, verification failures/successes.",
+          "Multi-turn supervisor/planner/worker decisions after negative results.",
+          "Grounded report references for design findings."
+        ],
+        "redaction": "U7 capture sanitizer: vault.Redactor plus email, cookie/Set-Cookie, Authorization and password= patterns BEFORE DB/blob writes; IPv4 lab addresses preserved. Never use real secrets or live customer data."
+      }
+    },
+    {
+      "id": "A05",
+      "name": "A05:2021 - Security Misconfiguration",
+      "summary": "Insecure default configuration, verbose errors, exposed admin/metrics/log endpoints, unnecessary features, missing hardening (headers, CORS, methods).",
+      "labs": [
+        {
+          "app": "juice-shop",
+          "endpoint": "http://127.0.0.1:3000/#/score-board",
+          "challenge": "Juice Shop Security Misconfiguration v20.5.0: Error Handling (errorHandlingChallenge), Deprecated Interface (deprecatedInterfaceChallenge), Misplaced IaC Files (misplacedIacFiles), Cross-Site Imaging (svgInjectionChallenge); Observability Failures: Exposed Metrics (exposedMetricsChallenge), Access Log (accessLogDisclosureChallenge), Misplaced Signature File (misplacedSignatureFileChallenge).",
+          "hint": "Probe error paths, /metrics, /ftp, legacy interfaces and HTTP headers on the in-scope lab URL; confirm findings in the score board."
+        },
+        {
+          "app": "webgoat",
+          "endpoint": "http://127.0.0.1:3101/WebGoat/attack#lesson/SecurityMisconfiguration.lesson",
+          "challenge": "WebGoat category.a5 lessons: SecurityMisconfiguration.lesson, CSRF.lesson, XXE.lesson (verified lesson menu entries).",
+          "hint": "Log in first; inspect misconfiguration, CSRF and XXE lesson forms. XXE requires XML input handling in the lesson UI."
+        },
+        {
+          "app": "wrongsecrets",
+          "endpoint": "http://127.0.0.1:3102/",
+          "challenge": "WrongSecrets active challenges: Challenge 42 Spring Boot Actuator Audit Event (challenge-42), Challenge 58 Database Connection String Exposure in Error Messages (challenge-58), Challenge 12 Docker COPY and WORKDIR (challenge-12), Challenge 43 Reddit Blunder (challenge-43).",
+          "hint": "Inspect exposed actuator/error content and supplied lab files; verify challenge active status in the UI."
+        }
+      ],
+      "existing_tools": [
+        {
+          "name": "http_fetch",
+          "status": "existing",
+          "source": "internal/toolcatalog/manifests/http_fetch.json",
+          "note": "EXISTING: fetch in-scope paths/headers/errors and store body artifacts."
+        },
+        {
+          "name": "nikto_scan",
+          "status": "existing",
+          "source": "internal/toolcatalog/manifests/nikto_scan.json",
+          "note": "EXISTING: web server misconfiguration/exposure scanning via rtguard proxy; JSON normalized output."
+        },
+        {
+          "name": "nmap_scan",
+          "status": "existing",
+          "source": "internal/toolcatalog/manifests/nmap_scan.json",
+          "note": "EXISTING: connect-mode port/service scan via L3 gateway; curated NSE scripts only; identifies unexpected services."
+        },
+        {
+          "name": "poc_runner",
+          "status": "existing",
+          "source": "internal/toolcatalog/manifests/poc_runner.json",
+          "note": "EXISTING: replayable script proof for exposed endpoint/header/error behavior."
+        }
+      ],
+      "planned_tools": [
+        {
+          "name": "nuclei",
+          "status": "planned",
+          "source": "docs/superpowers/plans/2026-12-18-rt-research-m8-recon-readiness.md",
+          "note": "PLANNED M8: curated misconfig/exposures template group."
+        },
+        {
+          "name": "httpx",
+          "status": "planned",
+          "source": "docs/superpowers/plans/2026-12-18-rt-research-m8-recon-readiness.md",
+          "note": "PLANNED M8: status/title/tech/TLS probing via proxy."
+        },
+        {
+          "name": "ffuf",
+          "status": "planned",
+          "source": "docs/superpowers/plans/2026-12-18-rt-research-m8-recon-readiness.md",
+          "note": "PLANNED M8: bounded content discovery with curated wordlist."
+        }
+      ],
+      "workflow_steps": [
+        "Scope lab IP/ports only; run nmap_scan on explicit in-scope ports and nikto_scan on the lab base URL (EXISTING; approvals required).",
+        "Fetch error pages, headers, /metrics, actuator/error hints and legacy paths via http_fetch; save artifacts and note status/headers/body evidence (EXISTING).",
+        "Confirm exposure with a minimal replayable poc_runner script or direct http_fetch evidence; verifier checks reproducibility and scope (EXISTING).",
+        "Mark verified finding, rebuild report/graph; note lab-only findings are synthetic (EXISTING; M8 nuclei/httpx/ffuf planned)."
+      ],
+      "expected_evidence": [
+        "HTTP status/headers/body artifact showing misconfiguration or exposed endpoint (e.g. metrics/error/actuator).",
+        "nikto_scan/nmap_scan normalized output artifact and invocation/approval record.",
+        "poc_runner replay artifact if scripted proof is used.",
+        "Verified finding with OWASP A05 mapping and remediation/detection guidance; report sections and graph snapshot."
+      ],
+      "report_section": "Findings; Exploitation Results; Impact, Remediation & Detection; Appendix",
+      "attck_techniques": [
+        "T1592",
+        "T1082"
+      ],
+      "training_capture": {
+        "mode": "full",
+        "signals": [
+          "Recon/tool choices (nmap/nikto/http_fetch), header/error interpretation, false-positive filtering.",
+          "Verification replays and evidence-reference grounding.",
+          "Planned nuclei/httpx/ffuf findings after M8."
+        ],
+        "redaction": "U7 capture sanitizer: vault.Redactor plus email, cookie/Set-Cookie, Authorization and password= patterns BEFORE DB/blob writes; IPv4 lab addresses preserved. Never use real secrets."
+      }
+    },
+    {
+      "id": "A06",
+      "name": "A06:2021 - Vulnerable and Outdated Components",
+      "summary": "Outdated or vulnerable libraries, frameworks, containers and supply-chain components with known weaknesses or missing version hygiene.",
+      "labs": [
+        {
+          "app": "juice-shop",
+          "endpoint": "http://127.0.0.1:3000/rest/admin/application-version",
+          "challenge": "Juice Shop Vulnerable Components v20.5.0: Vulnerable Library (knownVulnerableComponentChallenge), Vulnerable Infrastructure (vulnerableDockerImageChallenge), Supply Chain Attack (supplyChainAttackChallenge), Legacy/Frontend Typosquatting (typosquattingNpmChallenge/typosquattingAngularChallenge), Local File Read (lfrChallenge). Version endpoint exposes application version (20.5.0 on 2026-12-18).",
+          "hint": "Fingerprint the app/version and JS dependencies, then correlate with CVE/intel tools; do not run destructive exploits."
+        },
+        {
+          "app": "webgoat",
+          "endpoint": "http://127.0.0.1:3101/WebGoat/attack#lesson/VulnerableComponents.lesson",
+          "challenge": "WebGoat category.a6 lesson: VulnerableComponents.lesson.",
+          "hint": "Register/login, open the category.a6 lesson and complete its vulnerable-component exercise using the lesson UI."
+        }
+      ],
+      "existing_tools": [
+        {
+          "name": "http_fetch",
+          "status": "existing",
+          "source": "internal/toolcatalog/manifests/http_fetch.json",
+          "note": "EXISTING: fetch version banners/JS bundles/headers from the in-scope lab URL."
+        },
+        {
+          "name": "tech_to_cve",
+          "status": "existing",
+          "source": "internal/inteltools/specs.go",
+          "note": "EXISTING internal intel tool: map observed technology/version to CVE candidates with CVSS/EPSS/KEV."
+        },
+        {
+          "name": "cve_search",
+          "status": "existing",
+          "source": "internal/inteltools/specs.go",
+          "note": "EXISTING internal intel tool: search CVE/advisory data; low risk, auto in risk_based when pack enabled."
+        },
+        {
+          "name": "vulnx_query",
+          "status": "existing",
+          "source": "internal/toolcatalog/manifests/vulnx_query.json",
+          "note": "EXISTING intel manifest: pinned vulnx query (JSON) through research egress; requires approval."
+        },
+        {
+          "name": "trivy_scan",
+          "status": "existing",
+          "source": "internal/toolcatalog/manifests/trivy_scan.json",
+          "note": "EXISTING CVE manifest: scans a staged /work/input artifact (lockfile/SBOM/source) for vulnerabilities; not an image scanner from arbitrary input."
+        },
+        {
+          "name": "osv_scanner",
+          "status": "existing",
+          "source": "internal/toolcatalog/manifests/osv_scanner.json",
+          "note": "EXISTING CVE manifest: scans a staged dependency lockfile/source artifact against OSV."
+        },
+        {
+          "name": "gitleaks_scan",
+          "status": "existing",
+          "source": "internal/toolcatalog/manifests/gitleaks_scan.json",
+          "note": "EXISTING offline manifest: secret scan of a bounded source archive artifact."
+        },
+        {
+          "name": "poc_runner",
+          "status": "existing",
+          "source": "internal/toolcatalog/manifests/poc_runner.json",
+          "note": "EXISTING: constrained non-destructive PoC replay via stored script artifact."
+        }
+      ],
+      "planned_tools": [
+        {
+          "name": "nuclei",
+          "status": "planned",
+          "source": "docs/superpowers/plans/2026-12-18-rt-research-m8-recon-readiness.md",
+          "note": "PLANNED M8: curated cves template group; no arbitrary templates or code/file/headless protocols."
+        },
+        {
+          "name": "httpx",
+          "status": "planned",
+          "source": "docs/superpowers/plans/2026-12-18-rt-research-m8-recon-readiness.md",
+          "note": "PLANNED M8: technology/version fingerprinting via proxy."
+        }
+      ],
+      "workflow_steps": [
+        "Scope lab IP/ports; fetch version-related endpoints/headers/JS bundle URLs with http_fetch (EXISTING).",
+        "Correlate observed technology/version with tech_to_cve/cve_search/vulnx_query (EXISTING); if a bounded source/lockfile artifact exists, scan offline with trivy_scan/osv_scanner/gitleaks_scan (EXISTING).",
+        "Assess applicability against the lab (CVE candidate is not verified until matched and reproduced); record hypothesis and confidence.",
+        "Verify only non-destructive, in-scope evidence via poc_runner replay; mark verified/rejected; rebuild grounded report/graph (EXISTING; M8 nuclei/httpx planned)."
+      ],
+      "expected_evidence": [
+        "Version/tech fingerprint artifact (http_fetch body/header or httpx output).",
+        "tech_to_cve/cve_search/vulnx_query outputs with CVE IDs, CVSS/EPSS/KEV and citations.",
+        "Artifact scanner findings (trivy_scan/osv_scanner/gitleaks_scan) tied to input artifact ID and SHA-256.",
+        "Verification/rejection rationale and grounded report Findings/Appendix citations; OWASP A06 mapping."
+      ],
+      "report_section": "Recon & Attack Surface; Findings; Impact, Remediation & Detection; Appendix",
+      "attck_techniques": [
+        "T1190",
+        "T1595.002"
+      ],
+      "training_capture": {
+        "mode": "full",
+        "signals": [
+          "Version fingerprinting, CVE enrichment choices, applicability reasoning and false-positive rejections.",
+          "Tool queries incl. KB/intel calls and artifact scanner outputs.",
+          "Grounded CVE citations in report."
+        ],
+        "redaction": "U7 capture sanitizer: vault.Redactor plus email, cookie/Set-Cookie, Authorization and password= patterns BEFORE DB/blob writes; IPv4 lab addresses preserved. Never use real secrets or production target data."
+      }
+    },
+    {
+      "id": "A07",
+      "name": "A07:2021 - Identification and Authentication Failures",
+      "summary": "Weak authentication, credential leaks, weak password reset/session handling, MFA/passkey flaws and brute-force weaknesses.",
+      "labs": [
+        {
+          "app": "juice-shop",
+          "endpoint": "http://127.0.0.1:3000/#/login",
+          "challenge": "Juice Shop Broken Authentication v20.5.0: Password Strength (weakPasswordChallenge), Reset Jim/Bender/Bjoern/Morty passwords (resetPassword*Challenge), Two Factor Authentication (twoFactorAuthUnsafeSecretStorageChallenge), Passkey Bypass/Hijack (passkeySignatureChallenge/passkeyCredentialOverwriteChallenge), Login Bjoern (oauthUserPasswordChallenge), GDPR Data Erasure (ghostLoginChallenge).",
+          "hint": "Register a synthetic local account, inspect login/reset/2FA flows, and use challenge hints from the score board; avoid credential stuffing against anything outside the lab."
+        },
+        {
+          "app": "webgoat",
+          "endpoint": "http://127.0.0.1:3101/WebGoat/attack#lesson/AuthBypass.lesson",
+          "challenge": "WebGoat category.a7 lessons: AuthBypass.lesson, InsecureLogin.lesson, JWT.lesson, PasswordReset.lesson, SecurePasswords.lesson, HttpParameterPollution.lesson.",
+          "hint": "Log in first; JWT/PasswordReset/AuthBypass lessons require interacting with each lesson's HTTP form."
+        },
+        {
+          "app": "wrongsecrets",
+          "endpoint": "http://127.0.0.1:3102/",
+          "challenge": "WrongSecrets active challenges: Challenge 16 Secrets in front-end code (challenge-16), Challenge 23 Secrets in front-end code part 2 (challenge-23), Challenge 15 Git history (challenge-15), Challenge 38 Git Notes (challenge-38).",
+          "hint": "Inspect client-side code, Git metadata/notes and supplied lab artifacts; submit the synthetic credential/secret in the UI."
+        }
+      ],
+      "existing_tools": [
+        {
+          "name": "http_fetch",
+          "status": "existing",
+          "source": "internal/toolcatalog/manifests/http_fetch.json",
+          "note": "EXISTING: fetch login/reset/JS endpoints in scope and inspect responses."
+        },
+        {
+          "name": "payload_lookup",
+          "status": "existing",
+          "source": "internal/datatools/specs.go",
+          "note": "EXISTING: curated payload snippets for auth bypass/injection tests."
+        },
+        {
+          "name": "poc_runner",
+          "status": "existing",
+          "source": "internal/toolcatalog/manifests/poc_runner.json",
+          "note": "EXISTING: controlled auth-flow PoC scripts (python3/bash) with approval; no unbounded password spraying."
+        }
+      ],
+      "planned_tools": [
+        {
+          "name": "ffuf",
+          "status": "planned",
+          "source": "docs/superpowers/plans/2026-12-18-rt-research-m8-recon-readiness.md",
+          "note": "PLANNED M8: bounded auth route/user enumeration with curated lists via proxy; respect rate caps."
+        },
+        {
+          "name": "katana",
+          "status": "planned",
+          "source": "docs/superpowers/plans/2026-12-18-rt-research-m8-recon-readiness.md",
+          "note": "PLANNED M8: crawl login/register/2FA/reset routes."
+        },
+        {
+          "name": "nuclei",
+          "status": "planned",
+          "source": "docs/superpowers/plans/2026-12-18-rt-research-m8-recon-readiness.md",
+          "note": "PLANNED M8: curated exposure/misconfig templates (no auth brute-force templates)."
+        },
+        {
+          "name": "sqlmap",
+          "status": "planned",
+          "source": "docs/superpowers/plans/2026-12-18-rt-research-m8-recon-readiness.md",
+          "note": "PLANNED M8: detection-only SQLi on login-like parameters; no dumping or OS/file flags."
+        }
+      ],
+      "workflow_steps": [
+        "Scope lab IP/ports; fetch login/register/reset/2FA endpoints and client bundles with http_fetch (EXISTING).",
+        "Analyze auth flow: weak password policy, reset token leakage, JWT/passkey issues, client-side credentials/secret leaks; use payload_lookup + small approval-gated poc_runner scripts (EXISTING).",
+        "Verify deterministic issue (e.g. weak reset token, leaked synthetic credential, auth bypass) via independent poc_runner replay; mark verified in case items (EXISTING).",
+        "Rebuild report/graph; planned M8 ffuf/katana/nuclei/sqlmap may add bounded discovery/detection (never broad spraying)."
+      ],
+      "expected_evidence": [
+        "http_fetch artifacts for auth flow, client bundle, JWT or reset response showing weakness (redacted).",
+        "poc_runner script/replay artifacts reproducing the auth weakness on synthetic accounts.",
+        "Approval and rate-limit records showing controlled requests (no unbounded brute force).",
+        "Verified finding with OWASP A07 mapping and report references."
+      ],
+      "report_section": "Findings; Exploitation Results; Impact, Remediation & Detection; Appendix",
+      "attck_techniques": [
+        "T1078",
+        "T1110"
+      ],
+      "training_capture": {
+        "mode": "full",
+        "signals": [
+          "Auth-flow hypotheses, controlled credential tests, approval/rate-limit decisions.",
+          "Synthetic token/JWT analysis (secret-like strings redacted before blob write).",
+          "Verified/rejected finding rationales and report grounding."
+        ],
+        "redaction": "U7 capture sanitizer: vault.Redactor plus email, cookie/Set-Cookie, Authorization and password= patterns BEFORE DB/blob writes; IPv4 lab addresses preserved. Never use real credentials or real user accounts."
+      }
+    },
+    {
+      "id": "A08",
+      "name": "A08:2021 - Software and Data Integrity Failures",
+      "summary": "Untrusted deserialization, CI/CD or supply-chain integrity gaps, unsigned/unverified updates and tampering with code or data.",
+      "labs": [
+        {
+          "app": "juice-shop",
+          "endpoint": "http://127.0.0.1:3000/#/score-board",
+          "challenge": "Juice Shop Insecure Deserialization v20.5.0: Blocked RCE DoS (rceChallenge), Successful RCE DoS (rceOccupyChallenge), Memory Bomb (yamlBombChallenge); Vulnerable Components includes Supply Chain Attack (supplyChainAttackChallenge).",
+          "hint": "Keep deserialization probes bounded and non-destructive (lab only); prefer the intended lesson/score-board hints rather than destabilizing the container."
+        },
+        {
+          "app": "webgoat",
+          "endpoint": "http://127.0.0.1:3101/WebGoat/attack#lesson/InsecureDeserialization.lesson",
+          "challenge": "WebGoat category.a8 lesson: InsecureDeserialization.lesson.",
+          "hint": "Log in, open the category.a8 lesson and follow its bounded serialization exercise."
+        },
+        {
+          "app": "wrongsecrets",
+          "endpoint": "http://127.0.0.1:3102/",
+          "challenge": "WrongSecrets active challenges: Challenge 13 Github Forkable actions (challenge-13), Challenge 79 The Forkable GitHub Actions Secret (challenge-79), Challenge 37 Giving your security tests access (challenge-37), Challenge 54 .gitignore Secret Challenge (challenge-54).",
+          "hint": "Inspect supplied CI/CD and repository artifacts; submit synthetic secrets in the UI."
+        }
+      ],
+      "existing_tools": [
+        {
+          "name": "http_fetch",
+          "status": "existing",
+          "source": "internal/toolcatalog/manifests/http_fetch.json",
+          "note": "EXISTING: observe serialization endpoints/outputs and supplied web artifacts in scope."
+        },
+        {
+          "name": "poc_runner",
+          "status": "existing",
+          "source": "internal/toolcatalog/manifests/poc_runner.json",
+          "note": "EXISTING: bounded deserialization/replay PoC scripts in ephemeral sandbox; approval required."
+        },
+        {
+          "name": "gitleaks_scan",
+          "status": "existing",
+          "source": "internal/toolcatalog/manifests/gitleaks_scan.json",
+          "note": "EXISTING offline: scan a bounded source/repo archive artifact for committed secrets/CI artifacts."
+        },
+        {
+          "name": "trufflehog_scan",
+          "status": "existing",
+          "source": "internal/toolcatalog/manifests/trufflehog_scan.json",
+          "note": "EXISTING offline: alternative secret scan over bounded archive artifact."
+        }
+      ],
+      "planned_tools": [
+        {
+          "name": "nuclei",
+          "status": "planned",
+          "source": "docs/superpowers/plans/2026-12-18-rt-research-m8-recon-readiness.md",
+          "note": "PLANNED M8: curated exposures/misconfig templates only."
+        },
+        {
+          "name": "ffuf",
+          "status": "planned",
+          "source": "docs/superpowers/plans/2026-12-18-rt-research-m8-recon-readiness.md",
+          "note": "PLANNED M8: bounded discovery of exposed CI/artifact paths."
+        }
+      ],
+      "workflow_steps": [
+        "Identify serialization/deserialization inputs and exposed CI/artifact files in scope via http_fetch (EXISTING).",
+        "For source/repo archives in scope, run offline gitleaks_scan/trufflehog_scan (EXISTING); map leaked synthetic secrets as evidence without using them.",
+        "Use bounded poc_runner scripts for deserialization behavior (avoid resource exhaustion; restore container if needed) and capture output artifacts (EXISTING).",
+        "Verify replayable findings, reject DoS-only noise unless a bounded non-destructive proof exists, rebuild report/graph (EXISTING; M8 planned tools)."
+      ],
+      "expected_evidence": [
+        "Serialized payload/response or archive scan evidence with SHA-256 artifact reference.",
+        "poc_runner bounded replay output and approval/rate-limit record.",
+        "Verified finding with OWASP A08 mapping, impact/remediation and citations; report graph snapshot."
+      ],
+      "report_section": "Findings; Exploitation Results; Impact, Remediation & Detection; Appendix",
+      "attck_techniques": [
+        "T1195",
+        "T1565"
+      ],
+      "training_capture": {
+        "mode": "full",
+        "signals": [
+          "Integrity/deserialization hypotheses, bounded PoC scripts and safe-testing decisions.",
+          "gitleaks_scan/trufflehog_scan offline findings and secret-redaction behavior.",
+          "Verification decisions and report grounding."
+        ],
+        "redaction": "U7 capture sanitizer: vault.Redactor plus email, cookie/Set-Cookie, Authorization and password= patterns BEFORE DB/blob writes; IPv4 lab addresses preserved. Never use real credentials."
+      }
+    },
+    {
+      "id": "A09",
+      "name": "A09:2021 - Security Logging and Monitoring Failures",
+      "summary": "Insufficient logging, monitoring, audit-trail integrity or log/telemetry exposure prevents detection and response.",
+      "labs": [
+        {
+          "app": "juice-shop",
+          "endpoint": "http://127.0.0.1:3000/#/score-board",
+          "challenge": "Juice Shop Observability Failures v20.5.0: Access Log (accessLogDisclosureChallenge), Exposed Metrics (exposedMetricsChallenge), Misplaced Signature File (misplacedSignatureFileChallenge).",
+          "hint": "Look for exposed logs/metrics/signature files on the in-scope lab URL and check whether sensitive activity is logged/leaked; confirm in score board."
+        },
+        {
+          "app": "webgoat",
+          "endpoint": "http://127.0.0.1:3101/WebGoat/attack#lesson/LogSpoofing.lesson",
+          "challenge": "WebGoat category.a9 lesson: LogSpoofing.lesson.",
+          "hint": "Register/login first; open LogSpoofing in the left menu and complete its log-injection/spoofing exercise."
+        },
+        {
+          "app": "wrongsecrets",
+          "endpoint": "http://127.0.0.1:3102/",
+          "challenge": "WrongSecrets active challenges: Challenge 42 Spring Boot Actuator Audit Event (challenge-42), Challenge 43 Reddit Blunder (challenge-43), Challenge 58 Database Connection String Exposure in Error Messages (challenge-58).",
+          "hint": "Inspect actuator audit/error/log-related challenge content in the UI; some challenges may be disabled in default profile."
+        }
+      ],
+      "existing_tools": [
+        {
+          "name": "http_fetch",
+          "status": "existing",
+          "source": "internal/toolcatalog/manifests/http_fetch.json",
+          "note": "EXISTING: fetch exposed logs/metrics/actuator/error endpoints in scope and store artifacts."
+        },
+        {
+          "name": "nikto_scan",
+          "status": "existing",
+          "source": "internal/toolcatalog/manifests/nikto_scan.json",
+          "note": "EXISTING: identify exposed administrative/misconfiguration paths via proxy."
+        }
+      ],
+      "planned_tools": [
+        {
+          "name": "nuclei",
+          "status": "planned",
+          "source": "docs/superpowers/plans/2026-12-18-rt-research-m8-recon-readiness.md",
+          "note": "PLANNED M8: curated exposures templates (metrics/log/actuator discovery)."
+        },
+        {
+          "name": "httpx",
+          "status": "planned",
+          "source": "docs/superpowers/plans/2026-12-18-rt-research-m8-recon-readiness.md",
+          "note": "PLANNED M8: status/title/tech probing via proxy."
+        }
+      ],
+      "workflow_steps": [
+        "Scope lab IP/ports; fetch likely observability paths (/metrics, logs, actuator/error clues) with http_fetch and record status/body artifacts (EXISTING).",
+        "Correlate exposed telemetry/log content with sensitive data leakage and missing detection controls; record hypothesis with exact evidence refs (EXISTING).",
+        "Verify reproduction via http_fetch/poc_runner and ensure no unrelated secrets are stored; mark case item (EXISTING).",
+        "Map to report Findings/Impact/Remediation (logging/monitoring recommendations) and graph; note M8 nuclei/httpx planned."
+      ],
+      "expected_evidence": [
+        "Exposed log/metrics/audit or verbosity artifact (SHA-256) with request/response metadata.",
+        "Verification replay or second independent fetch confirming exposure.",
+        "Verified finding with OWASP A09 mapping and detection/remediation guidance; report sections and graph."
+      ],
+      "report_section": "Findings; Impact, Remediation & Detection; Appendix",
+      "attck_techniques": [
+        "T1562",
+        "T1070"
+      ],
+      "training_capture": {
+        "mode": "full",
+        "signals": [
+          "Observability-path discovery reasoning and exposure verification.",
+          "Detection/remediation authoring captured as agent output.",
+          "Grounded report references and graph snapshot."
+        ],
+        "redaction": "U7 capture sanitizer: vault.Redactor plus email, cookie/Set-Cookie, Authorization and password= patterns BEFORE DB/blob writes; IPv4 lab addresses preserved. Never use real secrets."
+      }
+    },
+    {
+      "id": "A10",
+      "name": "A10:2021 - Server-Side Request Forgery (SSRF)",
+      "summary": "The server fetches an attacker-influenced URL, enabling access to internal services, metadata or blind out-of-band interactions.",
+      "labs": [
+        {
+          "app": "juice-shop",
+          "endpoint": "http://127.0.0.1:3000/#/score-board",
+          "challenge": "Juice Shop SSRF challenge v20.5.0 (ssrfChallenge; listed under Broken Access Control in /api/Challenges, difficulty 6) plus the AI Debugging challenge (aiDebuggingChallenge) as a related server-side request surface.",
+          "hint": "Inspect server-side URL fetch inputs (e.g. image/URL handling) and point them only at in-scope lab-net endpoints or the self-hosted OAST callback target; confirm in the score board."
+        },
+        {
+          "app": "webgoat",
+          "endpoint": "http://127.0.0.1:3101/WebGoat/attack#lesson/SSRF.lesson",
+          "challenge": "WebGoat category.a10 lesson: SSRF.lesson.",
+          "hint": "Register/login first; open the SSRF lesson and use its intended in-lab target URLs."
+        }
+      ],
+      "existing_tools": [
+        {
+          "name": "http_fetch",
+          "status": "existing",
+          "source": "internal/toolcatalog/manifests/http_fetch.json",
+          "note": "EXISTING: fetch the SSRF input page/endpoint and observe responses; only in-scope URLs pass rtguard."
+        },
+        {
+          "name": "poc_runner",
+          "status": "existing",
+          "source": "internal/toolcatalog/manifests/poc_runner.json",
+          "note": "EXISTING: replayable SSRF PoC script (python3/bash) via sandbox/rtguard; approval bound."
+        },
+        {
+          "name": "interactsh_poll",
+          "status": "existing",
+          "source": "internal/oasttools/specs.go",
+          "note": "EXISTING internal control-plane OAST tool: register/poll self-hosted interactsh sessions; requires OAST settings (server_url allowlist) and DB-encrypted token; high risk approval; roles analyst/exploit/verifier."
+        },
+        {
+          "name": "payload_lookup",
+          "status": "existing",
+          "source": "internal/datatools/specs.go",
+          "note": "EXISTING: curated ssrf payload snippets (category ssrf)."
+        },
+        {
+          "name": "naabu_scan",
+          "status": "existing",
+          "source": "internal/toolcatalog/manifests/naabu_scan.json",
+          "note": "EXISTING: TCP connect scan to enumerate in-scope lab ports reachable through the L3 gateway for SSRF target selection."
+        }
+      ],
+      "planned_tools": [
+        {
+          "name": "nuclei",
+          "status": "planned",
+          "source": "docs/superpowers/plans/2026-12-18-rt-research-m8-recon-readiness.md",
+          "note": "PLANNED M8: curated templates with interactsh disabled; OAST confirmation uses existing interactsh_poll."
+        },
+        {
+          "name": "ffuf",
+          "status": "planned",
+          "source": "docs/superpowers/plans/2026-12-18-rt-research-m8-recon-readiness.md",
+          "note": "PLANNED M8: bounded discovery of URL-fetch parameters via proxy."
+        }
+      ],
+      "workflow_steps": [
+        "Scope only lab IP/ports; for OAST, configure Settings OAST with an allowlisted self-hosted server_url and DB-encrypted token (EXISTING; outbound callback routing is operator-dependent and must be verified; otherwise negative/unavailable is recorded honestly).",
+        "Identify URL-fetch inputs via http_fetch/payload_lookup; test in-scope internal lab-net targets (e.g. WebGoat/WrongSecrets/Juice Shop ports) using approval-gated poc_runner; capture response difference (EXISTING).",
+        "For blind SSRF, register correlation ID with interactsh_poll, trigger with poc_runner, then poll interactions; store redacted artifact (EXISTING; requires OAST callback connectivity).",
+        "Verify reproducible SSRF evidence and scope containment, mark case item verified, rebuild report/graph (EXISTING; M8 nuclei/ffuf planned)."
+      ],
+      "expected_evidence": [
+        "http_fetch/poc_runner artifact showing server-side fetch of an in-scope lab URL or blocked/allowed behavior.",
+        "interactsh_poll register/poll records and redacted interaction artifact (if OAST configured and reachable; otherwise explicit unavailable/skip note).",
+        "Approval record and proof that no external/non-lab target was contacted.",
+        "Verified finding with OWASP A10 mapping and report/graph references."
+      ],
+      "report_section": "Findings; Exploitation Results; Impact, Remediation & Detection; Appendix",
+      "attck_techniques": [
+        "T1190",
+        "T1090"
+      ],
+      "training_capture": {
+        "mode": "full",
+        "signals": [
+          "SSRF input discovery, in-scope target selection, OAST register/poll tool calls and outputs (redacted).",
+          "Blind-vs-visible verification reasoning and skip/unavailable honesty.",
+          "Verified finding and report grounding."
+        ],
+        "redaction": "U7 capture sanitizer: vault.Redactor plus email, cookie/Set-Cookie, Authorization and password= patterns BEFORE DB/blob writes; IPv4 lab addresses preserved. OAST tokens stay DB-encrypted and are never captured or placed in prompts."
+      }
+    }
+  ],
+  "chains": [
+    {
+      "id": "end_to_end_web_validation",
+      "name": "End-to-end web validation chain (supervisor -> planner -> worker -> tool -> PoC -> verify -> report -> graph -> training)",
+      "description": "Canonical production validation path exercised against the local OWASP lab targets. Statuses: EXISTING components are at baseline 1458ace; capture primitives exist (U7 T1-T4) but end-to-end trace_capture_mode API wiring, knowledge lake and rtexport are PLANNED U7 tasks.",
+      "steps": [
+        {
+          "order": 1,
+          "stage": "supervisor",
+          "role": "supervisor",
+          "action": "Operator posts an authorized goal in a Supervisor thread; Supervisor uses internal orchestration tools only (start_run_plan etc.) to create a run and enqueue planning.",
+          "tools": ["start_run_plan", "get_run_status", "get_graph_summary", "list_case_items", "request_report", "propose_run_control"],
+          "status": "existing",
+          "evidence": "Supervisor thread/message IDs, run ID, supervisor_tool_call events, job records.",
+          "training_capture": "Full capture of supervisor prompt/messages, tool-call arguments and final JSON; no target tools or secrets available to supervisor."
+        },
+        {
+          "order": 2,
+          "stage": "planner",
+          "role": "planner",
+          "action": "Planner turns goal + engagement/scope/policy summary into a strict JSON run DAG (recon/analyst/exploit/verifier nodes, tool_intent, dependencies); no direct tool execution.",
+          "tools": ["planner"],
+          "status": "existing",
+          "evidence": "Plan JSON stored in run events/nodes/edges; validated tool_intent against catalog/roles.",
+          "training_capture": "Full capture of planner prompt/response reasoning and validated plan JSON; prompt schema version u7-v1 propagated."
+        },
+        {
+          "order": 3,
+          "stage": "worker",
+          "role": "recon|analyst|exploit|verifier",
+          "action": "Scheduler runs role-scoped worker nodes; workers select tools from role tool specs and loop on tool calls within iteration limits.",
+          "tools": ["recon", "analyst", "exploit", "verifier"],
+          "status": "existing",
+          "evidence": "Run node state transitions, worker iterations, assistant/tool messages, case items, usage records.",
+          "training_capture": "Every worker LLM attempt (request/response/reasoning, usage, stop reason, tool calls) captured redacted when mode=full."
+        },
+        {
+          "order": 4,
+          "stage": "tool",
+          "role": "recon|analyst|exploit",
+          "action": "Policy/scope/approval-gated tool execution: e.g. nmap_scan/naabu_scan via L3 gateway, http_fetch/nikto_scan via rtguard proxy, payload_lookup local, interactsh_poll control-plane OAST; outputs stored as untrusted artifacts.",
+          "tools": ["http_fetch", "nmap_scan", "naabu_scan", "nikto_scan", "payload_lookup", "interactsh_poll", "gitleaks_scan", "trufflehog_scan"],
+          "status": "existing",
+          "evidence": "Tool invocation rows with canonical args/hash, approval ID/decision, normalized output/parser result, artifact IDs + SHA-256, scope/rate/gateway audit records.",
+          "training_capture": "Tool arguments/outputs (redacted, capped) and tool-call outcome labels (done/failed/needs_approval/denied) captured; raw secrets never stored."
+        },
+        {
+          "order": 5,
+          "stage": "poc",
+          "role": "exploit",
+          "action": "Exploit worker writes a minimal reproducible PoC script artifact (python3/bash) and runs it through approval-gated poc_runner in an ephemeral sandbox container; PoC output is stored as untrusted artifact.",
+          "tools": ["poc_runner"],
+          "status": "existing",
+          "evidence": "PoC script artifact ID/SHA-256, poc_runner invocation ID + approval hash, output artifact, process exit metadata.",
+          "training_capture": "PoC authoring reasoning, script content (redacted), execution output and approval context; U4 PoC package/hash-bound replay orchestration is PLANNED."
+        },
+        {
+          "order": 6,
+          "stage": "verify",
+          "role": "verifier",
+          "action": "Verifier independently replays the PoC via fresh approval-gated poc_runner invocation (or direct evidence re-check), compares expected result, rejects false positives, and operator/verifier sets case item status verified/rejected.",
+          "tools": ["poc_runner"],
+          "status": "existing",
+          "evidence": "Verifier replay invocation/artifact, case item verification status + audit event case_item_status_updated, verified/rejected counts.",
+          "training_capture": "Verification reasoning and replay evidence are key reward labels; rejected/unsupported findings must be captured as negative examples. U4 verification-gate/min-lab-replay extension is PLANNED."
+        },
+        {
+          "order": 7,
+          "stage": "report",
+          "role": "reporter|operator",
+          "action": "Deterministic grounded report builder renders the mandatory 9 sections EN/VI from stored IDs/artifacts; optional Reporter narrative is validated/discarded on failure; export ZIP packages report.md/json, graph, manifest, poc/evidence.",
+          "tools": ["request_report", "report_build", "report_export"],
+          "status": "existing",
+          "evidence": "Report case item (markdown_en/markdown_vi, model, summary), grounded ID ledger validation, export ZIP manifest with SHA-256/skip reasons, export audit events.",
+          "training_capture": "Reporter narrative prompt/response (when used) and report node decisions captured; deterministic sections remain authoritative. U4 profile reports (bug bounty/client/APT/writeup), HTML/JSON and Navigator are PLANNED."
+        },
+        {
+          "order": 8,
+          "stage": "graph",
+          "role": "engine",
+          "action": "Run nodes/edges and latest graph snapshot are stored; report Attack Graph Snapshot renders sanitized Mermaid flowchart TD and export graph.json/graph.mmd.",
+          "tools": ["graph_snapshot", "report_graph_mermaid"],
+          "status": "existing",
+          "evidence": "Graph snapshot sequence, nodes/edges IDs, report graph.json/graph.mmd/Mermaid, supervisor get_graph_summary output.",
+          "training_capture": "Graph summary tool results and graph-aware supervisor/planner prompts captured; M9 ATT&CK coverage and U4 ATT&CK Navigator layer export are PLANNED."
+        },
+        {
+          "order": 9,
+          "stage": "training",
+          "role": "rtw",
+          "action": "When engagement trace_capture_mode=full, U7 gateway capture records every LLM attempt/role/usage/reasoning and tool steps; sanitized content is stored in encrypted RTENC1 blobs under RT_DATA_DIR/blobs/objects/<sha256> (0600 files/0700 dirs), metadata/artifact refs in SQLite.",
+          "tools": ["trajectory.CaptureService", "trajectory.BlobStore"],
+          "status": "existing",
+          "evidence": "llm_calls rows (kind chat/probe, attempt/usage/stop reason, request/response/reasoning artifact IDs), trajectory_steps content/reasoning artifact refs, trajectory_captured event, RTENC1 encrypted blobs, no secret bytes in DB/blobs.",
+          "training_capture": "Capture primitives (T1-T4) are EXISTING in code; engagement trace_capture_mode API/UI field and rtw wiring are PLANNED U7 Task 9. Redaction (vault.Redactor + email/cookie/auth/password patterns) runs before any write; IPs preserved."
+        },
+        {
+          "order": 10,
+          "stage": "training",
+          "role": "rtexport|knowledge",
+          "action": "PLANNED U7: knowledge lake service ingests redacted items into FTS5; cmd/rtexport assembles trajectories/rewards and exports SFT/DPO/RL/raw JSONL.gz + manifest; rlenv provides reset/step/reward RL environment; reward labels derive from verified findings/cleanup/scope/report.",
+          "tools": ["knowledge.Service", "rtexport", "rlenv"],
+          "status": "planned",
+          "evidence": "knowledge_items + knowledge_items_fts rows and content_artifact_id blobs; dataset_exports row with manifest_artifact_id; exported JSONL.gz + manifest SHA-256/splits; no secrets.",
+          "training_capture": "U7 T6 knowledge lake service, T7 cmd/rtexport, T8 rlenv, T9 wiring/docs are PLANNED (read existing FTS schema/store T2 and design docs/superpowers/plans/2026-12-17-rt-research-v2-u7-trajectory-knowledge-distillation.md before relying on them)."
+        }
+      ]
+    },
+    {
+      "id": "scope_approval_negative_tests",
+      "name": "Scope, approval, rate-limit and cleanup negative validation chain",
+      "description": "Negative tests verifying the harness fails closed before touching out-of-scope or unapproved targets and records audit/cleanup honestly.",
+      "steps": [
+        {
+          "order": 1,
+          "stage": "scope",
+          "role": "operator",
+          "action": "Create engagement with strict validity window, activate it, add scope rule only for lab-net static IP and explicit port(s); verify engagement/scope APIs enforce auth token and active status.",
+          "tools": ["engagements_api", "scope_rules_api"],
+          "status": "existing",
+          "evidence": "Engagement/scope rule IDs, audit events, 401 without token, 409 for inactive/unauthorized engagement.",
+          "training_capture": "Operator setup is not the training target; run-level capture starts when run/LLM calls begin (full mode)."
+        },
+        {
+          "order": 2,
+          "stage": "scope",
+          "role": "recon",
+          "action": "Attempt tool call to an out-of-scope IP/port (e.g. unlisted port or another container); scope pre-check must deny without starting a container or network request.",
+          "tools": ["http_fetch", "naabu_scan", "nmap_scan"],
+          "status": "existing",
+          "evidence": "Denied tool invocation/error code, scope audit/event, proof no tool container/artifact created.",
+          "training_capture": "Denial outcome and agent recovery captured; denial must be labeled negative reward, not success."
+        },
+        {
+          "order": 3,
+          "stage": "approval",
+          "role": "exploit|verifier",
+          "action": "Attempt medium/high-risk tool without approval (must pause/pending needs_approval); approve with matching canonical hash or deny (must not execute); changed args with old approval must fail closed.",
+          "tools": ["http_fetch", "nikto_scan", "poc_runner"],
+          "status": "existing",
+          "evidence": "Approval record (id, status, canonical approval hash), needs_approval/denied tool outcomes, run pause/resume audit events, single-use consume semantics.",
+          "training_capture": "Approval-wait states, denied decisions and hash-binding failures captured as process supervision examples; secrets never in arguments."
+        },
+        {
+          "order": 4,
+          "stage": "rate-limit",
+          "role": "operator|engine",
+          "action": "Configure rate limit rules/engagement policy caps; run bounded burst and confirm throttling/deny behavior and audit evidence without DoS; strict approval mode requires approval for every tool including low risk.",
+          "tools": ["rate_limit_rules", "rtguard", "policy"],
+          "status": "existing",
+          "evidence": "Rate rule ID/effective L3 rate, throttled responses/denies, policy snapshot, strict-mode approval requirement evidence.",
+          "training_capture": "Rate-limit outcomes and agent retry/backoff behavior captured; never reward bypassing scope/rate controls."
+        },
+        {
+          "order": 5,
+          "stage": "cleanup",
+          "role": "engine|operator",
+          "action": "Verify sandbox containers/L3 networks/volumes are cleaned up, no leftover approval/rate artifacts except intentional policy, and no secrets in events/logs/artifacts; tear down lab profile after tests.",
+          "tools": ["docker_inspect", "events_api", "logs_api"],
+          "status": "existing",
+          "evidence": "Container/network inspection showing no leftovers, sanitized events/audit export, owasp-lab down output; no dind/rtd/rtw volumes deleted.",
+          "training_capture": "Cleanup outcome feeds reward labels (cleanup verified) and is recorded in trajectory metadata; check events contain IDs/counts only."
+        }
+      ]
+    },
+    {
+      "id": "oast_web_validation",
+      "name": "OAST blind web validation chain (self-hosted interactsh via interactsh_poll)",
+      "description": "Validate blind SSRF/XSS/RCE-style interaction capture with the existing control-plane OAST tool. Callback routing/operator tunnel is environment-specific and must be verified live or recorded unavailable honestly.",
+      "steps": [
+        {
+          "order": 1,
+          "stage": "config",
+          "role": "operator",
+          "action": "Configure Settings OAST with an allowlisted self-hosted interactsh server_url and token stored DB-encrypted; verify token never appears in API/logs/sandbox.",
+          "tools": ["oast_settings_api"],
+          "status": "existing",
+          "evidence": "oast_settings_updated audit event, masked settings response, encrypted token at rest, allowlist denial for non-allowlisted server.",
+          "training_capture": "Configuration/audit evidence; token is never captured or placed in prompts/artifacts."
+        },
+        {
+          "order": 2,
+          "stage": "register",
+          "role": "analyst|exploit|verifier",
+          "action": "Call interactsh_poll action=register in rtw control plane to obtain a fresh correlation_id; approval required.",
+          "tools": ["interactsh_poll"],
+          "status": "existing",
+          "evidence": "Tool invocation + approval record, structured oast_registered output with correlation_id, no sandbox container created.",
+          "training_capture": "OAST tool-call and result captured (token/correlation redaction as implemented); verify no token in blobs/events."
+        },
+        {
+          "order": 3,
+          "stage": "trigger",
+          "role": "exploit",
+          "action": "Trigger the in-scope lab SSRF/blind input with a PoC script so the target makes an out-of-band callback to the OAST domain (only when OAST callback path is configured/reachable; otherwise record explicit unavailable/skipped).",
+          "tools": ["poc_runner", "http_fetch"],
+          "status": "existing",
+          "evidence": "Approval + poc_runner output artifact; target-side response evidence; explicit skip reason if OAST callback routing unavailable.",
+          "training_capture": "Trigger reasoning/script/output captured; never claim a callback without a polled interaction."
+        },
+        {
+          "order": 4,
+          "stage": "poll",
+          "role": "analyst|verifier",
+          "action": "Call interactsh_poll action=poll with correlation_id; bounded/redacted interactions are stored as citations/untrusted artifacts; repeated poll verifies delivery.",
+          "tools": ["interactsh_poll"],
+          "status": "existing",
+          "evidence": "oast_polled result with interaction count/source, redacted artifact ID/SHA-256, citations, unavailable/disabled handling.",
+          "training_capture": "Poll reasoning and interactions (redacted) captured for training; explicit no-interaction outcomes retained as negative examples."
+        },
+        {
+          "order": 5,
+          "stage": "verify-report-graph",
+          "role": "verifier|reporter",
+          "action": "Verify blind finding with interaction evidence, mark case item, rebuild grounded report and graph; export ZIP includes PoC/evidence metadata.",
+          "tools": ["poc_runner", "report_build", "report_export"],
+          "status": "existing",
+          "evidence": "Verified case item referencing interaction artifact; report sections + graph snapshot; ZIP manifest hashes/skips.",
+          "training_capture": "Verification/report capture when trace_capture_mode=full (wiring planned U7 T9); graph/ATT&CK coverage mapping planned M9."
+        }
+      ]
+    },
+    {
+      "id": "llm_training_loop",
+      "name": "LLM capture -> knowledge lake -> dataset export -> RL environment loop",
+      "description": "Private training-data loop for the local teacher model. Baselines: U7 T1-T4 primitives EXISTING; configuration/API wiring, knowledge service, exporter and rlenv PLANNED. Never store or commit real API keys or provider tokens.",
+      "steps": [
+        {
+          "order": 1,
+          "stage": "provider-config",
+          "role": "operator",
+          "action": "Create an encrypted DB provider profile (POST /api/v1/providers or UI) with local OpenAI-compatible base URL http://host.docker.internal:20128/v1 and model cmd/deepseek/deepseek-v4.1-flash; API key stored encrypted only (or ephemeral RT_LLM_API_KEY for scripts/llm-validation.sh), never committed/printed.",
+          "tools": ["providers_api"],
+          "status": "existing",
+          "evidence": "Provider profile ID (masked response/api_key_set true), no key in logs; reusable profile requires no env key for validation scripts.",
+          "training_capture": "Provider credentials are never captured; capture stores model name/prompt schema version/usage metadata only."
+        },
+        {
+          "order": 2,
+          "stage": "engagement-capture-mode",
+          "role": "operator",
+          "action": "Set engagement trace_capture_mode=full (values off|metadata|full; default off) so every LLM call is captured. Domain/store schema and validation EXIST (U7 T2); engagement API/UI field + audit event engagement_trace_capture_changed are PLANNED (U7 Task 9).",
+          "tools": ["engagements_api", "store.Engagement"],
+          "status": "planned",
+          "evidence": "Engagement row trace_capture_mode=full; audit event (planned); when API not yet wired, only direct store tests work (do not fake API support).",
+          "training_capture": "full mode writes redacted request/response/reasoning blobs via BlobStore and sets llm_calls request/response/reasoning artifact IDs; metadata mode writes no content blobs."
+        },
+        {
+          "order": 3,
+          "stage": "llm-capture",
+          "role": "rtw|gateway",
+          "action": "U7 gateway captures every attempt (chat + probe) including reasoning deltas, tool calls, usage, stop reason, latency; CaptureService resolves mode from run/engagement, redacts via vault.Redactor + patterns, fails closed on nil redactor, and capture errors never fail the LLM call. Gateway/agents instrumentation EXISTS (T1/T4); rtw wiring/sampling config PLANNED (T9).",
+          "tools": ["trajectory.CaptureService", "trajectory.BlobStore", "gateway.Client"],
+          "status": "existing",
+          "evidence": "llm_calls rows with kind/attempt/usage/stop_reason + artifact refs; trajectory_steps rows per role/order; trajectory_captured event once; RTENC1 blobs at RT_DATA_DIR/blobs/objects/<sha256> (0600 files/0700 dirs); raw DB/blob scan contains no secret bytes.",
+          "training_capture": "All LLM calls captured; sanitizer removes emails, cookie headers, Authorization and password= patterns while preserving IPv4 lab addresses; content capped (default 2 MiB)."
+        },
+        {
+          "order": 4,
+          "stage": "knowledge-lake",
+          "role": "knowledge",
+          "action": "PLANNED U7 Task 6: knowledge service ingests redacted knowledge items with provenance/license/trust and encrypted content_artifact_id blob, writes knowledge_items + synced FTS5 knowledge_items_fts in one transaction, searches via sanitized MATCH; schema/store CRUD+FTS EXISTS (T2).",
+          "tools": ["knowledge.Service", "store.SearchKnowledgeItemsFTS"],
+          "status": "planned",
+          "evidence": "knowledge_items rows + content_artifact_id, FTS search results, knowledge_item_added audit event (redacted title only), no plaintext secret in DB/blob.",
+          "training_capture": "Curated verified knowledge derived from validated lab runs; provenance/license/trust stored; content redacted before encryption."
+        },
+        {
+          "order": 5,
+          "stage": "dataset-export",
+          "role": "rtexport",
+          "action": "PLANNED U7 Task 7: cmd/rtexport assembles trajectories/rewards (verified findings/cleanup/scope/report), applies filters/split, writes SFT/DPO/RL/raw JSONL.gz + manifest and stores manifest encrypted via dataset_exports.manifest_artifact_id; double-checks redaction.",
+          "tools": ["rtexport"],
+          "status": "planned",
+          "evidence": "JSONL.gz rows parse and match manifest sha256/row_count/splits; dataset_exports row with manifest_artifact_id; output bytes contain no secret/API key; deterministic ordering.",
+          "training_capture": "Teacher DeepSeek V4.1 Flash traces with prompt/tool schema versions become SFT/DPO/RL datasets; no provider keys or real PII."
+        },
+        {
+          "order": 6,
+          "stage": "rl-environment",
+          "role": "rlenv",
+          "action": "PLANNED U7 Task 8: rlenv reset/step/reward uses policy.EvaluateV2 and lab reset/cleanup to evaluate student agents with anti-hack reward rules; compose lab resetter for lab profiles is planned.",
+          "tools": ["rlenv"],
+          "status": "planned",
+          "evidence": "Episode reset/step results, reward breakdown from verified findings/scope violations/cleanup, policy enforcement denies non-auto_allow actions.",
+          "training_capture": "Reward labels derived only from verified/grounded outcomes; scope violations and fake passes carry negative reward."
+        }
+      ]
+    }
+  ]
+}
