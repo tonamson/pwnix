@@ -11,18 +11,19 @@ const reportCaseItemCols = `c.id, c.run_id, c.kind, c.trust, c.status, c.title, 
 	c.provenance_agent, c.provenance_node, c.provenance_source, c.artifact_refs_json,
 	c.created_at, c.updated_at`
 
-// ListReportCaseItems returns every report-kind case note belonging to runs of
-// the engagement (or all engagements when engagementID is empty), ordered by
-// creation time and ID. The SQL filter matches report.IsReportCaseItem
-// semantics: kind=note, reporter provenance (agent or source), valid JSON
-// content with report_kind=report. Callers still re-check IsReportCaseItem.
+// ListReportCaseItems returns reporter-provenance case note candidates
+// belonging to runs of the engagement (or all engagements when engagementID is
+// empty), ordered by creation time and ID. The SQL filter only narrows to
+// kind=note, reporter provenance (agent or source), and syntactically valid
+// JSON; callers must apply report.IsReportCaseItem, which performs the
+// canonical report_kind=report check across normalized JSON key spellings
+// (for example Report_Kind or reportKind) and rejects non-report content.
 func (s *Store) ListReportCaseItems(ctx context.Context, engagementID string) ([]domain.CaseItem, error) {
 	q := `SELECT ` + reportCaseItemCols + `
 		FROM case_items c JOIN runs r ON r.id = c.run_id
 		WHERE c.kind = 'note'
 		  AND (c.provenance_agent = 'reporter' OR c.provenance_source = 'reporter')
-		  AND json_valid(c.content_json)
-		  AND json_extract(c.content_json, '$.report_kind') = 'report'`
+		  AND json_valid(c.content_json)`
 	var args []any
 	if id := strings.TrimSpace(engagementID); id != "" {
 		q += ` AND r.engagement_id = ?`

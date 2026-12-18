@@ -3,6 +3,7 @@ package report
 import (
 	"archive/zip"
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -371,6 +372,124 @@ func TestExportRunZIPSkipsMissingUnreadableOversizedAndDuplicates(t *testing.T) 
 func sha256Hex(data []byte) string {
 	sum := sha256.Sum256(data)
 	return hex.EncodeToString(sum[:])
+}
+
+func TestExportRunZIPVerifiesArtifactIntegrityAndFailsClosedOnCancellation(t *testing.T) {
+	f := newFixture(t)
+
+	// Tampered on-disk content (same length, different SHA) -> integrity_mismatch.
+	originalBytes := []byte("original-content")
+	tampered := addReferencedArtifact(t, f, "evidence:tampered", originalBytes)
+	tamperedBytes := []byte("tampered-content")
+	require.Equal(t, len(originalBytes), len(tamperedBytes))
+	require.NoError(t, os.WriteFile(tampered.Path, tamperedBytes, 0o600))
+
+	// Stale metadata SHA: metadata claims it matches valid artifact A, but the
+	// actual content is distinct. It must fail integrity, not dedupe as duplicate.
+	artA := addReferencedArtifact(t, f, "evidence:valid-a", []byte("first-valid-content"))
+	staleBytes := []byte("second-valid-content")
+	staleBase, err := f.art.Put(f.ctx, f.runID, "evidence:stale-base", domain.ArtifactUntrusted, "text/plain", staleBytes)
+	require.NoError(t, err)
+	staleID := "art-stale-sha"
+	require.NoError(t, f.st.CreateArtifact(f.ctx, domain.Artifact{
+		ID: staleID, RunID: f.runID, Path: staleBase.Path, MediaType: "text/plain",
+		Size: int64(len(staleBytes)), SHA256: artA.SHA256,
+		Provenance: "evidence:stale", Trust: domain.ArtifactUntrusted, CreatedAt: f.now,
+	}))
+	addReferencedArtifactRecord(t, f, staleID, "Stale metadata artifact", []string{staleID})
+
+	// Under-cap metadata size mismatch -> integrity_mismatch (size is verified).
+	sizeBase, err := f.art.Put(f.ctx, f.runID, "evidence:size-base", domain.ArtifactUntrusted, "text/plain", []byte("size-meta-mismatch"))
+	require.NoError(t, err)
+	sizeID := "art-bad-size"
+	require.NoError(t, f.st.CreateArtifact(f.ctx, domain.Artifact{
+		ID: sizeID, RunID: f.runID, Path: sizeBase.Path, MediaType: "text/plain",
+		Size: 3, SHA256: sizeBase.SHA256,
+		Provenance: "evidence:bad-size", Trust: domain.ArtifactUntrusted, CreatedAt: f.now,
+	}))
+	addReferencedArtifactRecord(t, f, sizeID, "Bad size artifact", []string{sizeID})
+
+	// Symlink escaping the artifact directory is rejected as unreadable.
+	outsideDir := t.TempDir()
+	outsideFile := filepath.Join(outsideDir, "outside-secret.txt")
+	outsideBytes := []byte("symlink-outside-secret")
+	require.NoError(t, os.WriteFile(outsideFile, outsideBytes, 0o600))
+	linkPath := filepath.Join(f.art.Dir, "symlink-escape")
+	require.NoError(t, os.Symlink(outsideFile, linkPath))
+	symlinkID := "art-symlink"
+	require.NoError(t, f.st.CreateArtifact(f.ctx, domain.Artifact{
+		ID: symlinkID, RunID: f.runID, Path: linkPath, MediaType: "text/plain",
+		Size: int64(len(outsideBytes)), SHA256: sha256Hex(outsideBytes),
+		Provenance: "evidence:symlink", Trust: domain.ArtifactUntrusted, CreatedAt: f.now,
+	}))
+	addReferencedArtifactRecord(t, f, symlinkID, "Symlink artifact", []string{symlinkID})
+
+	zipBytes, manifest, err := ExportRunZIP(f.ctx, f.deps, f.runID, "en")
+	require.NoError(t, err)
+	z := readExportZip(t, zipBytes)
+
+	require.Equal(t, []string{ExportSkipIntegrityMismatch}, skippedByArtifact(manifest, tampered.ID))
+	require.Equal(t, []string{ExportSkipIntegrityMismatch}, skippedByArtifact(manifest, staleID))
+	require.Equal(t, []string{ExportSkipIntegrityMismatch}, skippedByArtifact(manifest, sizeID))
+	require.Equal(t, []string{ExportSkipUnreadable}, skippedByArtifact(manifest, symlinkID))
+	require.Empty(t, skippedByArtifact(manifest, artA.ID))
+
+	// Valid artifact is included; tampered/stale/outside bytes never appear.
+	foundValid := false
+	for _, mf := range manifest.Files {
+		if mf.SHA256 == sha256Hex([]byte("first-valid-content")) {
+			foundValid = true
+		}
+		require.NotEqual(t, tampered.ID, mf.Path)
+	}
+	require.True(t, foundValid)
+	for _, data := range z.files {
+		require.NotContains(t, string(data), string(tamperedBytes))
+		require.NotContains(t, string(data), string(staleBytes))
+		require.NotContains(t, string(data), string(outsideBytes))
+	}
+
+	// Understated metadata size cannot bypass the actual per-artifact cap:
+	// bounded Read(cap+1) sees the real oversized length -> too_large.
+	fCap := newFixture(t)
+	bigBytes := bytes.Repeat([]byte("U"), 101)
+	bigBase, err := fCap.art.Put(fCap.ctx, fCap.runID, "evidence:understated-base", domain.ArtifactUntrusted, "text/plain", bigBytes)
+	require.NoError(t, err)
+	understatedID := "art-understated-size"
+	require.NoError(t, fCap.st.CreateArtifact(fCap.ctx, domain.Artifact{
+		ID: understatedID, RunID: fCap.runID, Path: bigBase.Path, MediaType: "text/plain",
+		Size: 5, SHA256: bigBase.SHA256,
+		Provenance: "evidence:understated", Trust: domain.ArtifactUntrusted, CreatedAt: fCap.now,
+	}))
+	addReferencedArtifactRecord(t, fCap, understatedID, "Understated size artifact", []string{understatedID})
+	_, capMan, err := exportRunZIP(fCap.ctx, fCap.deps, fCap.runID, "en", exportLimits{
+		maxArtifactBytes: 100, maxTotalBytes: 1 << 20, maxZipBytes: 1 << 20,
+	})
+	require.NoError(t, err)
+	require.Equal(t, []string{ExportSkipTooLarge}, skippedByArtifact(capMan, understatedID))
+
+	// Context cancellation during artifact reads fails closed with a fixed
+	// sentinel error rather than silently skipping artifacts.
+	fCancel := newFixture(t)
+	canceledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	input := exportInput{
+		kind: "run_report", language: "en", generatedAt: fCancel.now,
+		markdown: []byte("# md\n"), modelJSON: []byte("{}\n"), graphJSON: []byte("{}\n"), graphMMD: []byte("graph\n"),
+		appendix: AppendixSection{Artifacts: []ArtifactRef{{ID: fCancel.proofArt.ID}}},
+	}
+	zipOut, manOut, err := packageExport(canceledCtx, fCancel.deps, defaultExportLimits(), input)
+	require.ErrorIs(t, err, errExportInterrupted)
+	require.Nil(t, zipOut)
+	require.Equal(t, ExportManifest{}, manOut)
+
+	// DeadlineExceeded is likewise fail-closed.
+	expiredCtx, cancelExpired := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer cancelExpired()
+	zipOut, manOut, err = packageExport(expiredCtx, fCancel.deps, defaultExportLimits(), input)
+	require.ErrorIs(t, err, errExportInterrupted)
+	require.Nil(t, zipOut)
+	require.Equal(t, ExportManifest{}, manOut)
 }
 
 func TestExportRunZIPSanitizesTraversalNamesAndNeverExecutesPoC(t *testing.T) {

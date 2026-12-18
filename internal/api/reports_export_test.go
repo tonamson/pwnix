@@ -8,6 +8,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -16,8 +18,10 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"rtresearch/internal/artifacts"
 	"rtresearch/internal/domain"
 	"rtresearch/internal/report"
+	"rtresearch/internal/secrets"
 	"rtresearch/internal/store"
 )
 
@@ -373,6 +377,10 @@ func TestEngagementReportAndExportRoutes(t *testing.T) {
 	require.Equal(t, eng.ID, manifest.EngagementID)
 	require.Empty(t, manifest.RunID)
 	require.Equal(t, "en", manifest.Language)
+	// No stored finding secret appears in raw ZIP bytes, entry names, or entries.
+	for _, raw := range append([][]byte{data, []byte(strings.Join(z.names, "\n"))}, mapValues(z.files)...) {
+		require.NotContains(t, string(raw), apiReportSecret)
+	}
 
 	evs, err := st.ListEvents(ctx, nil, 0, 1000)
 	require.NoError(t, err)
@@ -529,7 +537,7 @@ func TestReportsListRouteFiltersPaginationLegacyAndPredicate(t *testing.T) {
 	})
 	require.ElementsMatch(t, []string{
 		"run_id", "engagement_id", "engagement_name", "run_status", "run_goal",
-		"report_case_item_id", "summary", "verified_findings", "unverified_findings",
+		"report_case_item_id", "title", "summary", "verified_findings", "unverified_findings",
 		"rejected_findings", "persistence", "languages", "created_at", "updated_at",
 	}, mapKeys(list.Data[0]))
 
@@ -539,6 +547,7 @@ func TestReportsListRouteFiltersPaginationLegacyAndPredicate(t *testing.T) {
 	require.Equal(t, "completed", a1["run_status"])
 	require.Equal(t, "Run A1 goal", a1["run_goal"])
 	require.Equal(t, "report-a1-new", a1["report_case_item_id"])
+	require.Equal(t, "Report", a1["title"])
 	require.Equal(t, "two verified findings", a1["summary"])
 	require.Equal(t, float64(2), a1["verified_findings"])
 	require.Equal(t, float64(1), a1["unverified_findings"])
@@ -603,4 +612,163 @@ func TestReportsListRouteFiltersPaginationLegacyAndPredicate(t *testing.T) {
 	// Limit boundary 100 accepted.
 	resp, data = doJSON(t, http.MethodGet, ts.URL+"/api/v1/reports?limit=100", token, nil)
 	require.Equal(t, http.StatusOK, resp.StatusCode, string(data))
+}
+
+func TestReportsListNormalizedReportKindAndBoundedTitle(t *testing.T) {
+	ts, st, token, _ := newM2Env(t)
+	ctx := context.Background()
+	t0 := time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC)
+	require.NoError(t, st.CreateEngagement(ctx, domain.Engagement{ID: "eng-norm", Name: "Normalized", Status: domain.EngagementActive, CreatedAt: t0, UpdatedAt: t0}))
+	for _, id := range []string{"run-norm", "run-other", "run-fallback"} {
+		require.NoError(t, st.CreateRun(ctx, domain.Run{
+			ID: id, EngagementID: "eng-norm", Goal: "goal " + id, Origin: domain.OriginAPI,
+			Status: domain.RunCompleted, ModelRoutingJSON: "{}", CreatedAt: t0,
+		}))
+	}
+	longTitle := strings.Repeat("T", 250) + "\u0007\n<script>alert(1)</script>"
+	require.NoError(t, st.CreateCaseItem(ctx, domain.CaseItem{
+		ID: "report-norm", RunID: "run-norm", Kind: domain.CaseNote, Trust: domain.CaseTrustDerived,
+		Status: domain.CaseStatusOpen, Title: longTitle,
+		ContentJSON:     `{"Report_Kind":"report","summary":"normalized summary","markdown":"# EN"}`,
+		ProvenanceAgent: "reporter", ProvenanceSource: "reporter", ArtifactRefsJSON: "[]",
+		CreatedAt: t0.Add(2 * time.Minute), UpdatedAt: t0.Add(2 * time.Minute),
+	}))
+	// Normalized key with a non-report value must be excluded.
+	require.NoError(t, st.CreateCaseItem(ctx, domain.CaseItem{
+		ID: "report-other", RunID: "run-other", Kind: domain.CaseNote, Trust: domain.CaseTrustDerived,
+		Status: domain.CaseStatusOpen, Title: "Other",
+		ContentJSON:     `{"reportKind":"other","summary":"should not list","markdown":"# EN"}`,
+		ProvenanceAgent: "reporter", ProvenanceSource: "reporter", ArtifactRefsJSON: "[]",
+		CreatedAt: t0.Add(3 * time.Minute), UpdatedAt: t0.Add(3 * time.Minute),
+	}))
+	// Empty case item title falls back to the bounded sanitized summary.
+	require.NoError(t, st.CreateCaseItem(ctx, domain.CaseItem{
+		ID: "report-fallback", RunID: "run-fallback", Kind: domain.CaseNote, Trust: domain.CaseTrustDerived,
+		Status: domain.CaseStatusOpen, Title: "",
+		ContentJSON:     `{"report_kind":"report","summary":"fallback summary","markdown":"# EN"}`,
+		ProvenanceAgent: "reporter", ProvenanceSource: "reporter", ArtifactRefsJSON: "[]",
+		CreatedAt: t0.Add(1 * time.Minute), UpdatedAt: t0.Add(1 * time.Minute),
+	}))
+
+	resp, data := doJSON(t, http.MethodGet, ts.URL+"/api/v1/reports?engagement_id=eng-norm", token, nil)
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(data))
+	var list struct {
+		Data   []map[string]any `json:"data"`
+		Total  int              `json:"total"`
+		Limit  int              `json:"limit"`
+		Offset int              `json:"offset"`
+	}
+	require.NoError(t, json.Unmarshal(data, &list))
+	require.Equal(t, 2, list.Total)
+	require.Len(t, list.Data, 2)
+	require.Equal(t, "run-norm", list.Data[0]["run_id"])
+	require.Equal(t, "report-norm", list.Data[0]["report_case_item_id"])
+	require.Equal(t, "normalized summary", list.Data[0]["summary"])
+	title, _ := list.Data[0]["title"].(string)
+	require.NotEmpty(t, title)
+	require.LessOrEqual(t, len([]rune(title)), 200)
+	require.NotContains(t, title, "\u0007")
+	require.NotContains(t, title, "\n")
+	require.Equal(t, "fallback summary", list.Data[1]["title"])
+	require.NotContains(t, string(data), "should not list")
+}
+
+func TestSanitizeFilenamePartStrictAndExportHeaderInjection(t *testing.T) {
+	require.Equal(t, "safe-id_1", sanitizeFilenamePart("safe-id_1"))
+	require.Equal(t, "etc_passwd", sanitizeFilenamePart("../../etc/passwd"))
+	require.Equal(t, "unknown", sanitizeFilenamePart(""))
+	require.Equal(t, "unknown", sanitizeFilenamePart(".."))
+	require.Equal(t, "evil_x_1_X-Injected_yes", sanitizeFilenamePart("evil\";x=1\r\nX-Injected: yes"))
+	long := sanitizeFilenamePart(strings.Repeat("a", 200))
+	require.Len(t, long, maxReportFilenamePart)
+	require.Regexp(t, `^[A-Za-z0-9_-]+$`, sanitizeFilenamePart("evil\"\r\n;../x"))
+
+	t0 := time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC)
+	dir := t.TempDir()
+	ctx := context.Background()
+	st, err := store.Open(ctx, filepath.Join(dir, "rt.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = st.Close() })
+	sealer, err := secrets.New(bytes.Repeat([]byte{8}, 32))
+	require.NoError(t, err)
+	token, err := LoadOrCreateToken(filepath.Join(dir, "auth.token"))
+	require.NoError(t, err)
+	art := &artifacts.Store{Records: st, Dir: filepath.Join(dir, "artifacts")}
+	srv := New(Deps{Store: st, Sealer: sealer, Auth: NewAuth(token), Artifacts: art, Now: func() time.Time { return t0 }})
+	handler := srv.Handler()
+
+	eng := seedActiveEngagement(t, st)
+	evilRunID := `evil";x=1`
+	require.NoError(t, st.CreateRun(ctx, domain.Run{
+		ID: evilRunID, EngagementID: eng.ID, Goal: "evil run", Origin: domain.OriginAPI,
+		Status: domain.RunCompleted, ModelRoutingJSON: "{}", CreatedAt: t0,
+	}))
+	seedReportCaseItem(t, st, "report-evil-run", evilRunID,
+		`{"report_kind":"report","summary":"evil run report","markdown":"# EN","markdown_en":"# EN"}`,
+		t0.Add(time.Second), t0.Add(time.Second), "reporter", "reporter")
+
+	do := func(rawPath string) *httptest.ResponseRecorder {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, "http://example.test/api/v1/health", nil)
+		req.URL.Path = rawPath
+		req.URL.RawPath = ""
+		req.Header.Set("Authorization", "Bearer "+token)
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		return rec
+	}
+
+	rec := do("/api/v1/runs/" + evilRunID + "/report/export")
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	cd := rec.Header().Get("Content-Disposition")
+	require.Equal(t, `attachment; filename="report-evil_x_1.zip"`, cd)
+	require.NotContains(t, cd, "\r")
+	require.NotContains(t, cd, "\n")
+	require.NotContains(t, cd, `evil"`)
+
+	evilEngID := `eng";x=1`
+	require.NoError(t, st.CreateEngagement(ctx, domain.Engagement{
+		ID: evilEngID, Name: "Evil Engagement", Status: domain.EngagementActive, CreatedAt: t0, UpdatedAt: t0,
+	}))
+	rec = do("/api/v1/engagements/" + evilEngID + "/report/export")
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	cd = rec.Header().Get("Content-Disposition")
+	require.Equal(t, `attachment; filename="engagement-report-eng_x_1.zip"`, cd)
+	require.NotContains(t, cd, "\r")
+	require.NotContains(t, cd, "\n")
+	require.NotContains(t, cd, `eng"`)
+}
+
+func TestExportAuditContextSurvivesCanceledRequest(t *testing.T) {
+	_, st, _, _ := newM2Env(t)
+	parent, cancelParent := context.WithCancel(context.Background())
+	cancelParent()
+	auditCtx, done := exportAuditContext(parent)
+	defer done()
+	require.NoError(t, auditCtx.Err())
+	_, hasDeadline := auditCtx.Deadline()
+	require.True(t, hasDeadline)
+
+	srv := &Server{deps: Deps{Store: st}}
+	srv.recordReportExportEvent(auditCtx, "engagement_report_exported", "", "eng-audit", "en", report.ExportManifest{
+		Files: []report.ExportFile{{Path: "report.md", Size: 4}},
+	}, 123)
+	evs, err := st.ListEvents(context.Background(), nil, 0, 50)
+	require.NoError(t, err)
+	found := false
+	for _, ev := range evs {
+		if ev.Kind != "engagement_report_exported" {
+			continue
+		}
+		found = true
+		require.Nil(t, ev.RunID)
+		require.Equal(t, domain.EventActorOperator, ev.ActorType)
+		var payload map[string]any
+		require.NoError(t, json.Unmarshal([]byte(ev.PayloadJSON), &payload))
+		require.Equal(t, "eng-audit", payload["engagement_id"])
+		require.Equal(t, "en", payload["lang"])
+		require.Equal(t, float64(1), payload["file_count"])
+		require.Equal(t, float64(123), payload["size_bytes"])
+	}
+	require.True(t, found)
 }

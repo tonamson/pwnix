@@ -35,10 +35,16 @@ func TestListReportCaseItemsFiltersProvenanceKindAndEngagement(t *testing.T) {
 		{ID: "report-a1", RunID: "run-a1", Kind: domain.CaseNote, Trust: domain.CaseTrustDerived, Status: domain.CaseStatusOpen, Title: "Report", ContentJSON: `{"report_kind":"report"}`, ProvenanceAgent: "reporter", ProvenanceSource: "x", ArtifactRefsJSON: "[]", CreatedAt: t0, UpdatedAt: t0},
 		{ID: "report-a2", RunID: "run-a2", Kind: domain.CaseNote, Trust: domain.CaseTrustDerived, Status: domain.CaseStatusOpen, Title: "Report", ContentJSON: `{"report_kind":"report"}`, ProvenanceAgent: "x", ProvenanceSource: "reporter", ArtifactRefsJSON: "[]", CreatedAt: t0.Add(time.Second), UpdatedAt: t0.Add(time.Second)},
 		{ID: "report-b1", RunID: "run-b1", Kind: domain.CaseNote, Trust: domain.CaseTrustDerived, Status: domain.CaseStatusOpen, Title: "Report", ContentJSON: `{"report_kind":"report"}`, ProvenanceAgent: "reporter", ProvenanceSource: "reporter", ArtifactRefsJSON: "[]", CreatedAt: t0.Add(2 * time.Second), UpdatedAt: t0.Add(2 * time.Second)},
-		// Excluded: wrong kind, wrong provenance, wrong report_kind, invalid JSON.
+		// Normalized report_kind key spellings are returned as candidates and
+		// accepted by report.IsReportCaseItem (canonical filtering lives in Go).
+		{ID: "report-a1-normalized", RunID: "run-a1", Kind: domain.CaseNote, Trust: domain.CaseTrustDerived, Status: domain.CaseStatusOpen, Title: "Report", ContentJSON: `{"Report_Kind":"report"}`, ProvenanceAgent: "reporter", ProvenanceSource: "reporter", ArtifactRefsJSON: "[]", CreatedAt: t0.Add(3 * time.Second), UpdatedAt: t0.Add(3 * time.Second)},
+		{ID: "report-a2-normalized", RunID: "run-a2", Kind: domain.CaseNote, Trust: domain.CaseTrustDerived, Status: domain.CaseStatusOpen, Title: "Report", ContentJSON: `{"reportKind":"report"}`, ProvenanceAgent: "reporter", ProvenanceSource: "reporter", ArtifactRefsJSON: "[]", CreatedAt: t0.Add(4 * time.Second), UpdatedAt: t0.Add(4 * time.Second)},
+		// A reporter note with a non-report marker is still a candidate at the
+		// store layer; callers filter it out via report.IsReportCaseItem.
+		{ID: "other-note", RunID: "run-a1", Kind: domain.CaseNote, Trust: domain.CaseTrustDerived, Status: domain.CaseStatusOpen, Title: "note", ContentJSON: `{"report_kind":"other"}`, ProvenanceAgent: "reporter", ProvenanceSource: "reporter", ArtifactRefsJSON: "[]", CreatedAt: t0.Add(5 * time.Second), UpdatedAt: t0.Add(5 * time.Second)},
+		// Excluded at the store layer: wrong kind, wrong provenance, invalid JSON.
 		{ID: "obs", RunID: "run-a1", Kind: domain.CaseObservation, Trust: domain.CaseTrustDerived, Status: domain.CaseStatusOpen, Title: "obs", ContentJSON: `{"report_kind":"report"}`, ProvenanceAgent: "reporter", ProvenanceSource: "reporter", ArtifactRefsJSON: "[]", CreatedAt: t0, UpdatedAt: t0},
 		{ID: "analyst-note", RunID: "run-a1", Kind: domain.CaseNote, Trust: domain.CaseTrustDerived, Status: domain.CaseStatusOpen, Title: "note", ContentJSON: `{"report_kind":"report"}`, ProvenanceAgent: "analyst", ProvenanceSource: "agent_report", ArtifactRefsJSON: "[]", CreatedAt: t0, UpdatedAt: t0},
-		{ID: "other-note", RunID: "run-a1", Kind: domain.CaseNote, Trust: domain.CaseTrustDerived, Status: domain.CaseStatusOpen, Title: "note", ContentJSON: `{"report_kind":"other"}`, ProvenanceAgent: "reporter", ProvenanceSource: "reporter", ArtifactRefsJSON: "[]", CreatedAt: t0, UpdatedAt: t0},
 		{ID: "bad-json", RunID: "run-a1", Kind: domain.CaseNote, Trust: domain.CaseTrustDerived, Status: domain.CaseStatusOpen, Title: "note", ContentJSON: `{not-json`, ProvenanceAgent: "reporter", ProvenanceSource: "reporter", ArtifactRefsJSON: "[]", CreatedAt: t0, UpdatedAt: t0},
 	}
 	for _, it := range items {
@@ -51,7 +57,7 @@ func TestListReportCaseItemsFiltersProvenanceKindAndEngagement(t *testing.T) {
 	for _, it := range all {
 		ids = append(ids, it.ID)
 	}
-	require.Equal(t, []string{"report-a1", "report-a2", "report-b1"}, ids)
+	require.Equal(t, []string{"report-a1", "report-a2", "report-b1", "report-a1-normalized", "report-a2-normalized", "other-note"}, ids)
 
 	a, err := st.ListReportCaseItems(ctx, "eng-a")
 	require.NoError(t, err)
@@ -59,7 +65,7 @@ func TestListReportCaseItemsFiltersProvenanceKindAndEngagement(t *testing.T) {
 	for _, it := range a {
 		ids = append(ids, it.ID)
 	}
-	require.Equal(t, []string{"report-a1", "report-a2"}, ids)
+	require.Equal(t, []string{"report-a1", "report-a2", "report-a1-normalized", "report-a2-normalized", "other-note"}, ids)
 
 	b, err := st.ListReportCaseItems(ctx, "eng-b")
 	require.NoError(t, err)

@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"rtresearch/internal/domain"
 	"rtresearch/internal/store"
 )
 
@@ -28,9 +29,6 @@ const (
 	MaxExportTotalEvidenceBytes int64 = 32 << 20 // 32 MiB total PoC + evidence
 	MaxExportZIPBytes           int64 = 64 << 20 // 64 MiB total ZIP
 	maxExportNameLength               = 96
-
-	MaxExportArtifacts = MaxArtifacts
-	MaxExportPOCs      = MaxPOCs
 )
 
 // Export file kinds recorded in the manifest.
@@ -48,11 +46,12 @@ const (
 
 // Export skip reasons recorded in the manifest.
 const (
-	ExportSkipMissing         = "missing"
-	ExportSkipUnreadable      = "unreadable"
-	ExportSkipTooLarge        = "too_large"
-	ExportSkipTotalCapReached = "total_cap_reached"
-	ExportSkipDuplicate       = "duplicate"
+	ExportSkipMissing           = "missing"
+	ExportSkipUnreadable        = "unreadable"
+	ExportSkipTooLarge          = "too_large"
+	ExportSkipTotalCapReached   = "total_cap_reached"
+	ExportSkipDuplicate         = "duplicate"
+	ExportSkipIntegrityMismatch = "integrity_mismatch"
 )
 
 var (
@@ -65,6 +64,7 @@ var (
 	errExportRenderFailed        = errors.New("report: export render failed")
 	errExportZipFailed           = errors.New("report: export archive failed")
 	errExportTooLarge            = errors.New("report: export exceeds size cap")
+	errExportInterrupted         = errors.New("report: export interrupted")
 	errInvalidReportJSONValue    = errors.New("report: unsupported report value")
 )
 
@@ -368,8 +368,14 @@ func packageExport(ctx context.Context, deps Deps, limits exportLimits, in expor
 		manifest.Skipped = append(manifest.Skipped, ExportSkipped{ArtifactID: id, Reason: reason})
 	}
 	for _, c := range candidates {
+		if ctxErr := exportContextError(ctx, nil); ctxErr != nil {
+			return nil, ExportManifest{}, ctxErr
+		}
 		meta, err := deps.Store.GetArtifact(ctx, c.id)
 		if err != nil {
+			if ctxErr := exportContextError(ctx, err); ctxErr != nil {
+				return nil, ExportManifest{}, ctxErr
+			}
 			if errors.Is(err, store.ErrNotFound) {
 				skip(c.id, ExportSkipMissing)
 			} else {
@@ -377,25 +383,18 @@ func packageExport(ctx context.Context, deps Deps, limits exportLimits, in expor
 			}
 			continue
 		}
-		metaSHA := strings.ToLower(strings.TrimSpace(meta.SHA256))
-		if metaSHA != "" && seenSHA[metaSHA] {
-			skip(c.id, ExportSkipDuplicate)
-			continue
-		}
-		if meta.Size > limits.maxArtifactBytes {
-			skip(c.id, ExportSkipTooLarge)
-			continue
-		}
-		if meta.Size > 0 && totalEvidence+meta.Size > limits.maxTotalBytes {
-			skip(c.id, ExportSkipTotalCapReached)
-			continue
-		}
 		if deps.Artifacts == nil {
 			skip(c.id, ExportSkipUnreadable)
 			continue
 		}
-		data, _, err := deps.Artifacts.Read(ctx, c.id, limits.maxArtifactBytes+1)
+		// Always read bounded actual bytes: metadata size/SHA are never
+		// trusted for caps or dedupe decisions. The cap+1 read distinguishes
+		// an exact-cap artifact from an oversized one.
+		data, rec, err := deps.Artifacts.Read(ctx, c.id, limits.maxArtifactBytes+1)
 		if err != nil {
+			if ctxErr := exportContextError(ctx, err); ctxErr != nil {
+				return nil, ExportManifest{}, ctxErr
+			}
 			if errors.Is(err, store.ErrNotFound) || errors.Is(err, os.ErrNotExist) {
 				skip(c.id, ExportSkipMissing)
 			} else {
@@ -409,7 +408,15 @@ func packageExport(ctx context.Context, deps Deps, limits exportLimits, in expor
 		}
 		sum := sha256.Sum256(data)
 		shaHex := hex.EncodeToString(sum[:])
-		if seenSHA[shaHex] || (metaSHA != "" && seenSHA[metaSHA]) {
+		// Fail closed when stored metadata disagrees with actual content
+		// (SHA256 when present, byte length), whether from the metadata read
+		// above or the record returned by Read.
+		if !artifactIntegrityMatches(meta, shaHex, int64(len(data))) ||
+			!artifactIntegrityMatches(rec, shaHex, int64(len(data))) {
+			skip(c.id, ExportSkipIntegrityMismatch)
+			continue
+		}
+		if seenSHA[shaHex] {
 			skip(c.id, ExportSkipDuplicate)
 			continue
 		}
@@ -461,6 +468,29 @@ func packageExport(ctx context.Context, deps Deps, limits exportLimits, in expor
 		return nil, ExportManifest{}, errExportTooLarge
 	}
 	return zipBytes, manifest, nil
+}
+
+func exportContextError(ctx context.Context, err error) error {
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return errExportInterrupted
+	}
+	if ctx != nil && ctx.Err() != nil {
+		return errExportInterrupted
+	}
+	return nil
+}
+
+func artifactIntegrityMatches(rec *domain.Artifact, shaHex string, size int64) bool {
+	if rec == nil {
+		return true
+	}
+	if rec.Size != size {
+		return false
+	}
+	if expected := strings.ToLower(strings.TrimSpace(rec.SHA256)); expected != "" && expected != shaHex {
+		return false
+	}
+	return true
 }
 
 func sanitizeExportTrust(s string) string {

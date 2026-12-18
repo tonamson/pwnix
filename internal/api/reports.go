@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -25,7 +26,11 @@ const (
 	maxReportListLimit                   = 100
 	maxReportListOffset                  = 1_000_000
 	reportExportTimeout                  = 30 * time.Second
+	reportExportAuditTimeout             = 5 * time.Second
+	maxReportFilenamePart                = 96
 )
+
+var reportFilenameSanitizer = regexp.MustCompile(`[^A-Za-z0-9_-]+`)
 
 type runReportResponse struct {
 	Report caseItemResponse `json:"report"`
@@ -292,9 +297,17 @@ func parseReportLangParam(raw string) (string, error) {
 	return "", errors.New("lang must be en or vi")
 }
 
+// sanitizeFilenamePart confines a download filename component to a strict
+// ASCII [A-Za-z0-9_-] alphabet with a bounded length. Quotes, CR/LF, path
+// separators, dots, and all other characters are collapsed to underscores so
+// malicious IDs cannot inject into Content-Disposition headers or path walk.
 func sanitizeFilenamePart(id string) string {
-	name := artifactFilenameSanitizer.ReplaceAllString(id, "_")
-	if name == "" || name == "." || name == ".." {
+	name := reportFilenameSanitizer.ReplaceAllString(id, "_")
+	name = strings.Trim(name, "_-")
+	if len(name) > maxReportFilenamePart {
+		name = strings.Trim(name[:maxReportFilenamePart], "_-")
+	}
+	if name == "" {
 		return "unknown"
 	}
 	return name
@@ -310,7 +323,17 @@ func writeZipDownload(w http.ResponseWriter, filename string, data []byte) {
 	_, _ = w.Write(data)
 }
 
-func (s *Server) recordReportExportEvent(r *http.Request, kind, runID, engagementID, lang string, manifest report.ExportManifest, sizeBytes int) {
+// exportAuditContext returns a bounded context detached from client
+// cancellation so a best-effort export audit event is not lost when the
+// client disconnects or the export request context is canceled.
+func exportAuditContext(parent context.Context) (context.Context, context.CancelFunc) {
+	if parent == nil {
+		parent = context.Background()
+	}
+	return context.WithTimeout(context.WithoutCancel(parent), reportExportAuditTimeout)
+}
+
+func (s *Server) recordReportExportEvent(ctx context.Context, kind, runID, engagementID, lang string, manifest report.ExportManifest, sizeBytes int) {
 	if s.deps.Store == nil {
 		return
 	}
@@ -337,7 +360,7 @@ func (s *Server) recordReportExportEvent(r *http.Request, kind, runID, engagemen
 	if nowFn == nil {
 		nowFn = time.Now
 	}
-	_, _ = s.deps.Store.AppendEvent(r.Context(), domain.Event{
+	_, _ = s.deps.Store.AppendEvent(ctx, domain.Event{
 		RunID:       rid,
 		Ts:          nowFn().UTC(),
 		Kind:        kind,
@@ -374,8 +397,10 @@ func (s *Server) exportRunReport(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal_error", "failed to export report")
 		return
 	}
+	auditCtx, auditCancel := exportAuditContext(r.Context())
+	s.recordReportExportEvent(auditCtx, "report_exported", run.ID, "", lang, manifest, len(zipBytes))
+	auditCancel()
 	writeZipDownload(w, "report-"+sanitizeFilenamePart(run.ID)+".zip", zipBytes)
-	s.recordReportExportEvent(r, "report_exported", run.ID, "", lang, manifest, len(zipBytes))
 }
 
 type engagementReportResponse struct {
@@ -459,8 +484,10 @@ func (s *Server) exportEngagementReport(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusInternalServerError, "internal_error", "failed to export engagement report")
 		return
 	}
+	auditCtx, auditCancel := exportAuditContext(r.Context())
+	s.recordReportExportEvent(auditCtx, "engagement_report_exported", "", engagementID, lang, manifest, len(zipBytes))
+	auditCancel()
 	writeZipDownload(w, "engagement-report-"+sanitizeFilenamePart(engagementID)+".zip", zipBytes)
-	s.recordReportExportEvent(r, "engagement_report_exported", "", engagementID, lang, manifest, len(zipBytes))
 }
 
 type reportListEntry struct {
@@ -470,6 +497,7 @@ type reportListEntry struct {
 	RunStatus          string    `json:"run_status"`
 	RunGoal            string    `json:"run_goal"`
 	ReportCaseItemID   string    `json:"report_case_item_id"`
+	Title              string    `json:"title"`
 	Summary            string    `json:"summary"`
 	VerifiedFindings   int       `json:"verified_findings"`
 	UnverifiedFindings int       `json:"unverified_findings"`
@@ -656,6 +684,10 @@ func (s *Server) listReports(w http.ResponseWriter, r *http.Request) {
 	for runID, item := range latest {
 		run := runMap[runID]
 		summary, verified, unverified, rejected, persistence, languages := parseReportListContent(item.ContentJSON)
+		title := sanitizeListText(item.Title, 200)
+		if title == "" {
+			title = sanitizeListText(summary, 200)
+		}
 		entries = append(entries, reportListEntry{
 			RunID:              run.ID,
 			EngagementID:       run.EngagementID,
@@ -663,6 +695,7 @@ func (s *Server) listReports(w http.ResponseWriter, r *http.Request) {
 			RunStatus:          string(run.Status),
 			RunGoal:            sanitizeListText(run.Goal, 500),
 			ReportCaseItemID:   item.ID,
+			Title:              title,
 			Summary:            summary,
 			VerifiedFindings:   verified,
 			UnverifiedFindings: unverified,
