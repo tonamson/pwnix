@@ -1333,6 +1333,221 @@ func TestExportRedactionDoubleCheck(t *testing.T) {
 	}
 }
 
+func seedExportReportCaseItem(t *testing.T, st *store.Store, runID string, at time.Time) {
+	t.Helper()
+	require.NoError(t, st.CreateCaseItem(context.Background(), domain.CaseItem{
+		ID:               uuid.NewString(),
+		RunID:            runID,
+		Kind:             domain.CaseNote,
+		Trust:            domain.CaseTrustDerived,
+		Status:           domain.CaseStatusOpen,
+		Title:            "Report",
+		ContentJSON:      `{"report_kind":"report","markdown":"assembled report","summary":"assembled report"}`,
+		ProvenanceAgent:  "reporter",
+		ProvenanceNode:   "node-report",
+		ProvenanceSource: "reporter",
+		ArtifactRefsJSON: "[]",
+		CreatedAt:        at,
+		UpdatedAt:        at,
+	}))
+}
+
+func TestExportAssemblesMissingAndOutdatedTrajectoriesBeforeExport(t *testing.T) {
+	h := newExportHarness(t)
+	ctx := context.Background()
+	engID := "eng-assemble"
+	h.ensureEngagement(engID, domain.EngagementProfileWeb, domain.EnvironmentLab, domain.TraceCaptureFull, h.now)
+
+	// Run 1: captured chat call exists for the run but no trajectory row yet.
+	runMissing := "run-assemble-missing"
+	h.createRun(engID, runMissing, "assemble missing goal", 5000, h.now)
+	requestBlob := h.putBlob([]byte(`{"model":"deepseek-v4.1-flash","system":"sys","messages":[],"max_tokens":100}`), "application/json")
+	responseBlob := h.putBlob([]byte(`{"text":"missing trajectory response","stop_reason":"stop","usage":{"input_tokens":10,"output_tokens":5,"total_tokens":15},"reasoning_available":true}`), "application/json")
+	reasoningBlob := h.putBlob([]byte("missing trajectory reasoning"), "text/plain")
+	require.NoError(t, h.st.CreateLLMCall(ctx, domain.LLMCall{
+		ID: uuid.NewString(), TrajectoryID: "unassembled-placeholder", RunID: runMissing,
+		NodeID: "node-recon", EngagementID: engID, AgentRole: "recon",
+		ProviderProfileID: "prof-1", Protocol: "openai_chat", Model: "deepseek-v4.1-flash",
+		PromptVersion: "u7-v1", Attempt: 0, RequestHash: "reqhash",
+		RequestArtifactID: requestBlob, ResponseArtifactID: responseBlob, ReasoningArtifactID: reasoningBlob,
+		SamplingParamsJSON: `{"max_tokens":100}`, UsageJSON: `{"input_tokens":10,"output_tokens":5,"total_tokens":15}`,
+		StopReason: "stop", LatencyMS: 10, ReasoningAvailable: true, Kind: domain.LLMCallKindChat, CreatedAt: h.now,
+	}))
+
+	// Run 2: trajectory exists from capture, but rewards are missing and
+	// assembly is stale (active/in_progress while the run is completed).
+	existingTr := h.seedCaptured(trajectorySeed{
+		engID: engID, runID: "run-assemble-existing", response: "existing rewardless response", reward: 0,
+	})
+	seedExportReportCaseItem(t, h.st, "run-assemble-existing", h.now)
+	rewardsBefore, err := h.st.ListTrajectoryRewards(ctx, existingTr.ID)
+	require.NoError(t, err)
+	require.Empty(t, rewardsBefore)
+
+	// A run outside the -engagement filter must not be assembled or exported.
+	otherEng := "eng-assemble-other"
+	h.ensureEngagement(otherEng, domain.EngagementProfileWeb, domain.EnvironmentLab, domain.TraceCaptureFull, h.now)
+	h.createRun(otherEng, "run-assemble-excluded", "excluded goal", 1000, h.now)
+	require.NoError(t, h.st.CreateLLMCall(ctx, domain.LLMCall{
+		ID: uuid.NewString(), TrajectoryID: "placeholder-excluded", RunID: "run-assemble-excluded",
+		NodeID: "node-1", EngagementID: otherEng, AgentRole: "recon",
+		ProviderProfileID: "prof-1", Protocol: "openai_chat", Model: "deepseek-v4.1-flash",
+		PromptVersion: "u7-v1", SamplingParamsJSON: "{}", UsageJSON: "{}", Kind: domain.LLMCallKindChat, CreatedAt: h.now,
+	}))
+
+	// An orphan chat capture whose run row is missing must not fail the export.
+	require.NoError(t, h.st.CreateLLMCall(ctx, domain.LLMCall{
+		ID: uuid.NewString(), TrajectoryID: "placeholder-orphan", RunID: "run-does-not-exist",
+		NodeID: "node-1", EngagementID: engID, AgentRole: "recon",
+		ProviderProfileID: "prof-1", Protocol: "openai_chat", Model: "deepseek-v4.1-flash",
+		PromptVersion: "u7-v1", SamplingParamsJSON: "{}", UsageJSON: "{}", Kind: domain.LLMCallKindChat, CreatedAt: h.now,
+	}))
+
+	code, _, stderr := h.run("-out", "assemble-raw", "-format", "raw", "-engagement", engID)
+	require.Equal(t, 0, code, stderr)
+	out := h.readOutput("assemble-raw")
+	h.verifyManifestAndExport(out, domain.DatasetKindRaw, 2)
+
+	// Missing trajectory was created, linked, and rewarded.
+	missingTrajs, err := h.st.ListTrajectoriesByRun(ctx, runMissing)
+	require.NoError(t, err)
+	require.Len(t, missingTrajs, 1)
+	missingTr := missingTrajs[0]
+	require.Equal(t, engID, missingTr.EngagementID)
+	require.Equal(t, "completed", missingTr.Status)
+	require.Equal(t, "success", missingTr.Outcome)
+	require.Equal(t, "deepseek-v4.1-flash", missingTr.TeacherModel)
+	require.Equal(t, "u7-v1", missingTr.PromptVersion)
+	missingSteps, err := h.st.ListTrajectorySteps(ctx, missingTr.ID)
+	require.NoError(t, err)
+	require.NotEmpty(t, missingSteps)
+	missingRewards, err := h.st.ListTrajectoryRewards(ctx, missingTr.ID)
+	require.NoError(t, err)
+	require.NotEmpty(t, missingRewards)
+
+	// Existing trajectory was refreshed and rewards were computed.
+	existingTrajs, err := h.st.ListTrajectoriesByRun(ctx, "run-assemble-existing")
+	require.NoError(t, err)
+	require.Len(t, existingTrajs, 1)
+	require.Equal(t, "completed", existingTrajs[0].Status)
+	existingRewards, err := h.st.ListTrajectoryRewards(ctx, existingTr.ID)
+	require.NoError(t, err)
+	require.NotEmpty(t, existingRewards)
+
+	// Excluded run was not assembled; orphan run failed gracefully.
+	excluded, err := h.st.ListTrajectoriesByRun(ctx, "run-assemble-excluded")
+	require.NoError(t, err)
+	require.Empty(t, excluded)
+
+	// Exported rows parse and reference the assembled trajectories with rewards.
+	byID := map[string]map[string]any{}
+	for _, row := range out.rows {
+		byID[row["id"].(string)] = row
+	}
+	require.Contains(t, byID, missingTr.ID)
+	require.Contains(t, byID, existingTr.ID)
+	require.Greater(t, byID[missingTr.ID]["trajectory"].(map[string]any)["reward_total"].(float64), 0.0)
+	require.Greater(t, byID[existingTr.ID]["trajectory"].(map[string]any)["reward_total"].(float64), 0.0)
+	missingJSON, _ := json.Marshal(byID[missingTr.ID])
+	require.Contains(t, string(missingJSON), "missing trajectory response")
+
+	// Re-export is idempotent: no duplicate trajectories/reward rows and
+	// identical JSONL output.
+	missingRewardCount := len(missingRewards)
+	existingRewardCount := len(existingRewards)
+	code, _, stderr = h.run("-out", "assemble-raw-2", "-format", "raw", "-engagement", engID)
+	require.Equal(t, 0, code, stderr)
+	out2 := h.readOutput("assemble-raw-2")
+	require.Equal(t, out.jsonlBytes, out2.jsonlBytes)
+	allTrajs, err := h.st.DB().QueryContext(ctx, `SELECT COUNT(*) FROM trajectories WHERE engagement_id=?`, engID)
+	require.NoError(t, err)
+	var trajCount int
+	require.True(t, allTrajs.Next())
+	require.NoError(t, allTrajs.Scan(&trajCount))
+	allTrajs.Close()
+	require.Equal(t, 2, trajCount)
+	missingRewards2, err := h.st.ListTrajectoryRewards(ctx, missingTr.ID)
+	require.NoError(t, err)
+	require.Len(t, missingRewards2, missingRewardCount)
+	existingRewards2, err := h.st.ListTrajectoryRewards(ctx, existingTr.ID)
+	require.NoError(t, err)
+	require.Len(t, existingRewards2, existingRewardCount)
+}
+
+func TestExportPreservesCorrectedRewardsAndDoesNotDoubleCount(t *testing.T) {
+	h := newExportHarness(t)
+	ctx := context.Background()
+	engID := "eng-corrected"
+	h.ensureEngagement(engID, domain.EngagementProfileWeb, domain.EnvironmentLab, domain.TraceCaptureFull, h.now)
+
+	tr := h.seedCaptured(trajectorySeed{
+		engID: engID, runID: "run-corrected", response: "corrected response", reward: 2.0,
+	})
+	require.NoError(t, h.st.CreateTrajectoryReward(ctx, domain.TrajectoryReward{
+		ID: uuid.NewString(), TrajectoryID: tr.ID, Source: domain.RewardSourceOperator,
+		Metric: "operator_feedback", Value: 1, Weight: 5, DetailsJSON: `{"note":"corrected"}`,
+		CreatedAt: h.now,
+	}))
+	seedExportReportCaseItem(t, h.st, "run-corrected", h.now)
+
+	for i, outName := range []string{"corrected-sft-1", "corrected-sft-2"} {
+		code, _, stderr := h.run("-out", outName, "-format", "sft")
+		require.Equal(t, 0, code, "export %d: %s", i, stderr)
+		out := h.readOutput(outName)
+		h.verifyManifestAndExport(out, domain.DatasetKindSFT, 1)
+		require.Equal(t, 7.0, out.rows[0]["reward"])
+	}
+	rewards, err := h.st.ListTrajectoryRewards(ctx, tr.ID)
+	require.NoError(t, err)
+	require.Len(t, rewards, 2)
+	var operatorCount int
+	for _, r := range rewards {
+		if r.Source == domain.RewardSourceOperator {
+			operatorCount++
+			require.Equal(t, "operator_feedback", r.Metric)
+			require.Equal(t, 5.0, r.Weight)
+		}
+	}
+	require.Equal(t, 1, operatorCount)
+	events, err := h.st.ListEvents(ctx, nil, 0, 500)
+	require.NoError(t, err)
+	rewardedEvents := 0
+	for _, ev := range events {
+		if ev.Kind == "trajectory_rewarded" {
+			rewardedEvents++
+		}
+	}
+	require.Zero(t, rewardedEvents, "preserved rewards must not trigger reward recomputation events")
+
+	// Auto-computed rewards are computed once and not duplicated on re-export.
+	h2 := newExportHarness(t)
+	h2.ensureEngagement(engID, domain.EngagementProfileWeb, domain.EnvironmentLab, domain.TraceCaptureFull, h2.now)
+	tr2 := h2.seedCaptured(trajectorySeed{
+		engID: engID, runID: "run-auto-rewards", response: "auto response", reward: 0,
+	})
+	seedExportReportCaseItem(t, h2.st, "run-auto-rewards", h2.now)
+	code, _, stderr := h2.run("-out", "auto-sft-1", "-format", "sft")
+	require.Equal(t, 0, code, stderr)
+	rewards2, err := h2.st.ListTrajectoryRewards(ctx, tr2.ID)
+	require.NoError(t, err)
+	require.NotEmpty(t, rewards2)
+	before := len(rewards2)
+	code, _, stderr = h2.run("-out", "auto-sft-2", "-format", "sft")
+	require.Equal(t, 0, code, stderr)
+	rewards2, err = h2.st.ListTrajectoryRewards(ctx, tr2.ID)
+	require.NoError(t, err)
+	require.Len(t, rewards2, before)
+	events2, err := h2.st.ListEvents(ctx, nil, 0, 500)
+	require.NoError(t, err)
+	rewardedEvents2 := 0
+	for _, ev := range events2 {
+		if ev.Kind == "trajectory_rewarded" {
+			rewardedEvents2++
+		}
+	}
+	require.Equal(t, 1, rewardedEvents2)
+}
+
 func TestExportKnowledgeMissingBlobGraceful(t *testing.T) {
 	h := newExportHarness(t)
 	ctx := context.Background()

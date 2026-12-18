@@ -18,35 +18,48 @@ import (
 )
 
 type engagementRequest struct {
-	Name         string `json:"name"`
-	Client       string `json:"client"`
-	ContractRef  string `json:"contract_ref"`
-	AuthorizedBy string `json:"authorized_by"`
-	ValidFrom    string `json:"valid_from"`
-	ValidTo      string `json:"valid_to"`
-	Notes        string `json:"notes"`
+	Name             string                  `json:"name"`
+	Client           string                  `json:"client"`
+	ContractRef      string                  `json:"contract_ref"`
+	AuthorizedBy     string                  `json:"authorized_by"`
+	ValidFrom        string                  `json:"valid_from"`
+	ValidTo          string                  `json:"valid_to"`
+	Notes            string                  `json:"notes"`
+	TraceCaptureMode domain.TraceCaptureMode `json:"trace_capture_mode"`
 }
 
 type engagementResponse struct {
-	ID           string                  `json:"id"`
-	Name         string                  `json:"name"`
-	Client       string                  `json:"client"`
-	ContractRef  string                  `json:"contract_ref"`
-	AuthorizedBy string                  `json:"authorized_by"`
-	ValidFrom    time.Time               `json:"valid_from"`
-	ValidTo      time.Time               `json:"valid_to"`
-	Status       domain.EngagementStatus `json:"status"`
-	Notes        string                  `json:"notes"`
-	CreatedAt    time.Time               `json:"created_at"`
-	UpdatedAt    time.Time               `json:"updated_at"`
+	ID               string                  `json:"id"`
+	Name             string                  `json:"name"`
+	Client           string                  `json:"client"`
+	ContractRef      string                  `json:"contract_ref"`
+	AuthorizedBy     string                  `json:"authorized_by"`
+	ValidFrom        time.Time               `json:"valid_from"`
+	ValidTo          time.Time               `json:"valid_to"`
+	Status           domain.EngagementStatus `json:"status"`
+	Notes            string                  `json:"notes"`
+	TraceCaptureMode domain.TraceCaptureMode `json:"trace_capture_mode"`
+	CreatedAt        time.Time               `json:"created_at"`
+	UpdatedAt        time.Time               `json:"updated_at"`
 }
 
 func engagementResponseFrom(e domain.Engagement) engagementResponse {
 	return engagementResponse{
 		ID: e.ID, Name: e.Name, Client: e.Client, ContractRef: e.ContractRef,
 		AuthorizedBy: e.AuthorizedBy, ValidFrom: e.ValidFrom, ValidTo: e.ValidTo,
-		Status: e.Status, Notes: e.Notes, CreatedAt: e.CreatedAt, UpdatedAt: e.UpdatedAt,
+		Status: e.Status, Notes: e.Notes, TraceCaptureMode: e.TraceCaptureMode.Effective(),
+		CreatedAt: e.CreatedAt, UpdatedAt: e.UpdatedAt,
 	}
+}
+
+const engagementTraceCaptureAuditChanged = "engagement_trace_capture_changed"
+
+func validateTraceCaptureMode(raw domain.TraceCaptureMode) (domain.TraceCaptureMode, error) {
+	mode := raw.Effective()
+	if !mode.Valid() {
+		return "", errors.New("trace_capture_mode must be off, metadata, or full")
+	}
+	return mode, nil
 }
 
 // parseOptionalRFC3339 parses an optional RFC3339 timestamp; an empty string
@@ -104,23 +117,32 @@ func (s *Server) createEngagement(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
 		return
 	}
+	mode, err := validateTraceCaptureMode(req.TraceCaptureMode)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+		return
+	}
 	now := s.deps.Now().UTC()
 	e := domain.Engagement{
-		ID:           uuid.NewString(),
-		Name:         strings.TrimSpace(req.Name),
-		Client:       strings.TrimSpace(req.Client),
-		ContractRef:  strings.TrimSpace(req.ContractRef),
-		AuthorizedBy: strings.TrimSpace(req.AuthorizedBy),
-		Notes:        strings.TrimSpace(req.Notes),
-		ValidFrom:    from,
-		ValidTo:      to,
-		Status:       domain.EngagementDraft,
-		CreatedAt:    now,
-		UpdatedAt:    now,
+		ID:               uuid.NewString(),
+		Name:             strings.TrimSpace(req.Name),
+		Client:           strings.TrimSpace(req.Client),
+		ContractRef:      strings.TrimSpace(req.ContractRef),
+		AuthorizedBy:     strings.TrimSpace(req.AuthorizedBy),
+		Notes:            strings.TrimSpace(req.Notes),
+		ValidFrom:        from,
+		ValidTo:          to,
+		Status:           domain.EngagementDraft,
+		TraceCaptureMode: mode,
+		CreatedAt:        now,
+		UpdatedAt:        now,
 	}
 	if err := s.deps.Store.CreateEngagement(r.Context(), e); err != nil {
 		writeStoreErr(w, err, "engagement not found")
 		return
+	}
+	if mode != domain.TraceCaptureOff {
+		s.appendTraceCaptureAudit(r, e.ID, domain.TraceCaptureOff, mode, now)
 	}
 	writeJSON(w, http.StatusCreated, engagementResponseFrom(e))
 }
@@ -150,6 +172,12 @@ func (s *Server) updateEngagement(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
 		return
 	}
+	mode, err := validateTraceCaptureMode(req.TraceCaptureMode)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+		return
+	}
+	oldMode := existing.TraceCaptureMode.Effective()
 	existing.Name = strings.TrimSpace(req.Name)
 	existing.Client = strings.TrimSpace(req.Client)
 	existing.ContractRef = strings.TrimSpace(req.ContractRef)
@@ -157,12 +185,24 @@ func (s *Server) updateEngagement(w http.ResponseWriter, r *http.Request) {
 	existing.Notes = strings.TrimSpace(req.Notes)
 	existing.ValidFrom = from
 	existing.ValidTo = to
+	existing.TraceCaptureMode = mode
 	existing.UpdatedAt = s.deps.Now().UTC()
 	if err := s.deps.Store.UpdateEngagement(r.Context(), *existing); err != nil {
 		writeStoreErr(w, err, "engagement not found")
 		return
 	}
+	if oldMode != mode {
+		s.appendTraceCaptureAudit(r, existing.ID, oldMode, mode, existing.UpdatedAt)
+	}
 	writeJSON(w, http.StatusOK, engagementResponseFrom(*existing))
+}
+
+func (s *Server) appendTraceCaptureAudit(r *http.Request, engagementID string, oldMode, newMode domain.TraceCaptureMode, ts time.Time) {
+	s.recordOperatorAuditEvent(r, engagementTraceCaptureAuditChanged, map[string]any{
+		"engagement_id": engagementID,
+		"old_mode":      string(oldMode.Effective()),
+		"new_mode":      string(newMode.Effective()),
+	}, ts)
 }
 
 func (s *Server) deleteEngagement(w http.ResponseWriter, r *http.Request) {

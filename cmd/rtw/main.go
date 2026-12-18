@@ -4,9 +4,11 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
+	mathrand "math/rand/v2"
 	"net"
 	"os"
 	"os/signal"
@@ -23,6 +25,7 @@ import (
 	"rtresearch/internal/curator"
 	"rtresearch/internal/datatools"
 	"rtresearch/internal/dind"
+	"rtresearch/internal/domain"
 	"rtresearch/internal/engine"
 	"rtresearch/internal/gateway"
 	"rtresearch/internal/intel"
@@ -42,6 +45,8 @@ import (
 	"rtresearch/internal/secrets"
 	"rtresearch/internal/store"
 	"rtresearch/internal/toolexec"
+	"rtresearch/internal/trajectory"
+	"rtresearch/internal/vault"
 )
 
 const (
@@ -58,7 +63,9 @@ type workerRuntime struct {
 	admin   *rtguard.AdminClient
 	// lab holds the Phase 3 lab runners and service manager wired into the
 	// engine, toolexec and periodic reconcile/TTL sweeps.
-	lab *labServiceRuntime
+	lab      *labServiceRuntime
+	vault    *vault.Service
+	redactor *vault.Redactor
 }
 
 // labServiceRuntime groups the baseline lab runners and service manager.
@@ -280,7 +287,19 @@ func run() error {
 	}
 
 	q := queue.NewSQLite(st.DB())
+	vaultSvc := &vault.Service{Store: st, Sealer: sealer}
+	redactor := vault.NewRedactor()
+	vaultSvc.Redactor = redactor
+	seedCaptureRedactor(ctx, st, sealer, redactor)
+	captureSvc := &trajectory.CaptureService{
+		Store:    st,
+		Blobs:    &trajectory.BlobStore{Dir: cfg.TrajectoryBlobDir, Sealer: sealer, MaxBytes: cfg.TraceMaxBlobBytes},
+		Redactor: redactor,
+		Now:      time.Now,
+		Mode:     captureModeResolver(st, domain.TraceCaptureMode(cfg.TraceCaptureMode), cfg.TraceSampleRate, nil),
+	}
 	gwClient := gateway.New(providers.NewRegistry(), st)
+	gwClient.Capturer = captureSvc
 	agentSet := agents.NewSet(gwClient)
 	artStore := &artifacts.Store{Records: st, Dir: filepath.Join(cfg.DataDir, "artifacts")}
 	proxySecrets := &proxySecretStore{}
@@ -304,6 +323,7 @@ func run() error {
 		Store:     st,
 		Artifacts: artStore,
 		Client:    intelClient,
+		Redactor:  redactor,
 	}
 	internalTools := inteltools.NewInternalTools(intelSvc, webResearchSvc)
 	kbSvc := kb.NewService(st, artStore, time.Now)
@@ -348,12 +368,14 @@ func run() error {
 	}
 
 	runtime = &workerRuntime{
-		cfg:     cfg,
-		store:   st,
-		manager: manager,
-		guard:   guard,
-		admin:   adminClient,
-		lab:     labRuntime,
+		cfg:      cfg,
+		store:    st,
+		manager:  manager,
+		guard:    guard,
+		admin:    adminClient,
+		lab:      labRuntime,
+		vault:    vaultSvc,
+		redactor: redactor,
 	}
 	if err := runLabMaintenanceOnce(ctx, st, labRuntime.Manager); err != nil {
 		logger.Warn("startup lab reconcile failed", "error", err)
@@ -423,6 +445,94 @@ func run() error {
 		return runErr
 	}
 	return nil
+}
+
+// captureModeResolver derives the per-call capture mode from the global
+// RT_TRACE_CAPTURE gate (off|metadata|full), the engagement trace_capture_mode
+// override, and the TraceSampleRate probability using math/rand/v2 per
+// process. The global mode acts as a ceiling and default-off kill switch: both
+// global and engagement modes must be non-off, so the default configuration
+// captures nothing. Sampling is skipped for rate 1.0 (tests) and skipped when
+// either mode is off.
+func captureModeResolver(st *store.Store, global domain.TraceCaptureMode, sampleRate float64, sample func() float64) func(context.Context, string) domain.TraceCaptureMode {
+	globalMode := global.Effective()
+	if !globalMode.Valid() || globalMode == domain.TraceCaptureOff || st == nil || sampleRate <= 0 {
+		return func(context.Context, string) domain.TraceCaptureMode { return domain.TraceCaptureOff }
+	}
+	if sampleRate > 1 {
+		sampleRate = 1
+	}
+	if sample == nil {
+		sample = mathrand.Float64
+	}
+	return func(ctx context.Context, engagementID string) domain.TraceCaptureMode {
+		if ctx == nil || ctx.Err() != nil {
+			return domain.TraceCaptureOff
+		}
+		eng, err := st.GetEngagement(ctx, engagementID)
+		if err != nil || eng == nil {
+			return domain.TraceCaptureOff
+		}
+		engMode := eng.TraceCaptureMode.Effective()
+		if !engMode.Valid() || engMode == domain.TraceCaptureOff {
+			return domain.TraceCaptureOff
+		}
+		mode := engMode
+		if globalMode == domain.TraceCaptureMetadata {
+			mode = domain.TraceCaptureMetadata
+		}
+		if sampleRate < 1 && sample() >= sampleRate {
+			return domain.TraceCaptureOff
+		}
+		return mode
+	}
+}
+
+// seedCaptureRedactor registers exact provider keys, extra header values and
+// vault credential secrets known at startup into the shared in-memory
+// redactor. Values are decrypted in memory only and never logged or persisted.
+// Errors are ignored: capture remains fail-closed on redaction failure.
+func seedCaptureRedactor(ctx context.Context, st *store.Store, sealer *secrets.Sealer, redactor *vault.Redactor) {
+	if st == nil || sealer == nil || redactor == nil {
+		return
+	}
+	if profiles, err := st.ListProviderProfiles(ctx); err == nil {
+		for _, p := range profiles {
+			if len(p.APIKeyEncrypted) > 0 {
+				if plain, err := sealer.Open(p.APIKeyEncrypted); err == nil {
+					redactor.AddSecretBytes(plain)
+				}
+			}
+			if len(p.ExtraHeadersEncrypted) > 0 {
+				if plain, err := sealer.Open(p.ExtraHeadersEncrypted); err == nil {
+					var headers map[string]string
+					if json.Unmarshal(plain, &headers) == nil {
+						for _, value := range headers {
+							redactor.AddSecret(value)
+						}
+					} else {
+						redactor.AddSecretBytes(plain)
+					}
+				}
+			}
+		}
+	}
+	if engagements, err := st.ListEngagements(ctx); err == nil {
+		for _, e := range engagements {
+			creds, err := st.ListCredentialsByEngagement(ctx, e.ID)
+			if err != nil {
+				continue
+			}
+			for _, c := range creds {
+				if len(c.SecretEncrypted) == 0 {
+					continue
+				}
+				if plain, err := sealer.Open(c.SecretEncrypted); err == nil {
+					redactor.AddSecretBytes(plain)
+				}
+			}
+		}
+	}
 }
 
 // buildCuratorPipeline assembles the production curator pipeline wired to the

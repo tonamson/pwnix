@@ -1,11 +1,16 @@
 package api
 
 import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/url"
 	"slices"
+	"sort"
 	"strings"
 	"time"
 
@@ -14,6 +19,7 @@ import (
 	"rtresearch/internal/domain"
 	"rtresearch/internal/providers"
 	"rtresearch/internal/store"
+	"rtresearch/internal/vault"
 )
 
 type providerRequest struct {
@@ -360,4 +366,459 @@ func (s *Server) testProvider(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "usage": usage})
+}
+
+// --- Provider format probe (V2 U7) ---
+
+const (
+	probeToolMaxTokens  = 1024
+	probeJSONMaxTokens  = 256
+	probeMaxOutputBytes = 64 * 1024
+	probeMaxTextBytes   = 4096
+	probeRequestTimeout = 30 * time.Second
+	probeRecordTimeout  = 2 * time.Second
+)
+
+const (
+	probeWarningStreamingUnavailable   = "streaming_unavailable"
+	probeWarningToolCallsMissing       = "tool_calls_missing"
+	probeWarningToolArgsInvalidJSON    = "tool_arguments_invalid_json"
+	probeWarningUsageNotReported       = "usage_not_reported"
+	probeWarningStrictJSONFailed       = "strict_json_failed"
+	probeWarningReasoningUsesAllBudget = "reasoning_uses_all_output_budget"
+)
+
+// providerProbeReport is the sanitized capability report returned by the
+// provider format probe. It never contains provider keys, raw secrets or
+// captured response text.
+type providerProbeReport struct {
+	StreamingOK       bool     `json:"streaming_ok"`
+	ReasoningContent  bool     `json:"reasoning_content"`
+	ToolCalls         bool     `json:"tool_calls"`
+	ToolArgumentsJSON bool     `json:"tool_arguments_json"`
+	UsageReported     bool     `json:"usage_reported"`
+	FinishReason      string   `json:"finish_reason"`
+	StrictJSONOK      bool     `json:"strict_json_ok"`
+	LatencyMS         int      `json:"latency_ms"`
+	OutputTokens      int      `json:"output_tokens"`
+	ReasoningTokens   int      `json:"reasoning_tokens"`
+	Warnings          []string `json:"warnings"`
+}
+
+// providerAdapterRegistry is implemented by *providers.Registry and exposed
+// through Deps.Tester so the probe endpoint uses the same registry/fake-adapter
+// seam as TestConnection.
+type providerAdapterRegistry interface {
+	Adapter(domain.Protocol) (providers.Adapter, error)
+}
+
+type probeStreamResult struct {
+	sawStreamEvent bool
+	sawDone        bool
+	sawReasoning   bool
+	text           strings.Builder
+	toolCalls      []providers.ToolCall
+	usage          *providers.Usage
+	stopReason     string
+}
+
+func runProviderProbe(ctx context.Context, adapter providers.Adapter, profile domain.ProviderProfile, creds providers.Credentials, model string) (providerProbeReport, error) {
+	report := providerProbeReport{Warnings: []string{}}
+	start := time.Now()
+
+	toolSchema := json.RawMessage(`{"type":"object","properties":{"value":{"type":"string"}},"required":["value"],"additionalProperties":false}`)
+	toolReq := providers.Request{
+		Model:  model,
+		System: "You are a provider capability probe. Call the probe_echo tool exactly once with arguments {\"value\":\"ok\"}. Do not reply with prose.",
+		Messages: []providers.Message{{
+			Role:    providers.RoleUser,
+			Content: []providers.ContentPart{{Type: "text", Text: "Run the probe now."}},
+		}},
+		Tools: []providers.ToolSpec{{
+			Name:        "probe_echo",
+			Description: "Echo the probe value.",
+			InputSchema: toolSchema,
+		}},
+		MaxTokens: probeToolMaxTokens,
+	}
+	toolRes, err := consumeProbeStream(ctx, adapter, profile, creds, toolReq)
+	if err != nil {
+		return report, err
+	}
+
+	strictReq := providers.Request{
+		Model:  model,
+		System: "Return only a single JSON object with exactly the key ok set to true. No markdown, no code fences, no prose.",
+		Messages: []providers.Message{{
+			Role:    providers.RoleUser,
+			Content: []providers.ContentPart{{Type: "text", Text: "Return the JSON object now."}},
+		}},
+		MaxTokens: probeJSONMaxTokens,
+	}
+	strictRes, strictErr := consumeProbeStream(ctx, adapter, profile, creds, strictReq)
+
+	elapsed := time.Since(start)
+	if elapsed > 0 {
+		report.LatencyMS = int(elapsed / time.Millisecond)
+	}
+	if report.LatencyMS < 0 {
+		report.LatencyMS = 0
+	}
+
+	report.StreamingOK = toolRes.sawStreamEvent && toolRes.sawDone
+	report.ReasoningContent = toolRes.sawReasoning
+	report.ToolCalls = false
+	for _, call := range toolRes.toolCalls {
+		if strings.TrimSpace(call.Name) != "" {
+			report.ToolCalls = true
+			break
+		}
+	}
+	report.ToolArgumentsJSON = false
+	if report.ToolCalls {
+		for _, call := range toolRes.toolCalls {
+			args := strings.TrimSpace(call.Arguments)
+			if args != "" && json.Valid([]byte(args)) {
+				report.ToolArgumentsJSON = true
+				break
+			}
+		}
+	}
+	report.FinishReason = sanitizeProbeFinishReason(toolRes.stopReason)
+
+	chosenUsage := selectProbeUsage(toolRes.usage, strictRes.usage)
+	if chosenUsage != nil {
+		report.UsageReported = true
+		report.OutputTokens = chosenUsage.OutputTokens
+		report.ReasoningTokens = chosenUsage.ReasoningTokens
+	}
+	report.StrictJSONOK = strictErr == nil && strictJSONProbeValid(strictRes.text.String())
+
+	warnings := make([]string, 0, 6)
+	if !report.StreamingOK {
+		warnings = append(warnings, probeWarningStreamingUnavailable)
+	}
+	if !report.ToolCalls {
+		warnings = append(warnings, probeWarningToolCallsMissing)
+	} else if !report.ToolArgumentsJSON {
+		warnings = append(warnings, probeWarningToolArgsInvalidJSON)
+	}
+	if !report.UsageReported {
+		warnings = append(warnings, probeWarningUsageNotReported)
+	}
+	if !report.StrictJSONOK {
+		warnings = append(warnings, probeWarningStrictJSONFailed)
+	}
+	reasoningBudgetStop := report.FinishReason == "length" || report.FinishReason == "max_tokens"
+	if (report.ReasoningTokens > 0 && report.OutputTokens > 0 && report.ReasoningTokens >= report.OutputTokens) ||
+		(toolRes.sawReasoning && !report.ToolCalls && toolRes.text.Len() == 0 && reasoningBudgetStop) {
+		warnings = append(warnings, probeWarningReasoningUsesAllBudget)
+	}
+	sort.Strings(warnings)
+	deduped := warnings[:0]
+	for _, w := range warnings {
+		if len(deduped) == 0 || deduped[len(deduped)-1] != w {
+			deduped = append(deduped, w)
+		}
+	}
+	report.Warnings = append(report.Warnings, deduped...)
+	if report.Warnings == nil {
+		report.Warnings = []string{}
+	}
+	return report, nil
+}
+
+func consumeProbeStream(ctx context.Context, adapter providers.Adapter, profile domain.ProviderProfile, creds providers.Credentials, req providers.Request) (probeStreamResult, error) {
+	var res probeStreamResult
+	if ctx == nil {
+		return res, errors.New("context is required")
+	}
+	ch, err := adapter.Stream(ctx, profile, creds, req)
+	if err != nil {
+		return res, err
+	}
+	if ch == nil {
+		return res, errors.New("provider adapter returned nil stream")
+	}
+	drain := func() {
+		go func() {
+			for range ch {
+			}
+		}()
+	}
+	for {
+		select {
+		case <-ctx.Done():
+			drain()
+			return res, ctx.Err()
+		case ev, ok := <-ch:
+			if !ok {
+				if !res.sawDone {
+					// Stream closed without a done event: capability fields stay
+					// false and the report carries a warning rather than leaking
+					// partial provider text.
+					res.sawStreamEvent = res.sawStreamEvent && res.sawDone
+				}
+				return res, nil
+			}
+			switch ev.Type {
+			case providers.EventTextDelta:
+				res.sawStreamEvent = true
+				appendProbeText(&res.text, ev.Text)
+			case providers.EventReasoningDelta:
+				res.sawStreamEvent = true
+				if strings.TrimSpace(ev.Text) != "" {
+					res.sawReasoning = true
+				}
+			case providers.EventToolCall:
+				res.sawStreamEvent = true
+				if ev.ToolCall != nil {
+					tc := *ev.ToolCall
+					res.toolCalls = append(res.toolCalls, tc)
+				}
+			case providers.EventUsage:
+				if ev.Usage != nil {
+					res.sawStreamEvent = true
+					u := *ev.Usage
+					res.usage = &u
+				}
+			case providers.EventDone:
+				res.sawDone = true
+				res.stopReason = ev.StopReason
+				drain()
+				return res, nil
+			case providers.EventError:
+				msg := strings.TrimSpace(ev.Error)
+				if msg == "" {
+					msg = "provider stream error"
+				}
+				drain()
+				return res, errors.New(msg)
+			}
+		}
+	}
+}
+
+func appendProbeText(b *strings.Builder, delta string) {
+	if delta == "" || b.Len() >= probeMaxOutputBytes {
+		return
+	}
+	remaining := probeMaxOutputBytes - b.Len()
+	if len(delta) > remaining {
+		delta = delta[:remaining]
+	}
+	b.WriteString(delta)
+}
+
+func selectProbeUsage(primary, strict *providers.Usage) *providers.Usage {
+	if primary != nil && !primary.Estimated {
+		u := *primary
+		return &u
+	}
+	if strict != nil && !strict.Estimated {
+		u := *strict
+		return &u
+	}
+	return nil
+}
+
+func strictJSONProbeValid(raw string) bool {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || !strings.HasPrefix(trimmed, "{") {
+		return false
+	}
+	type strictProbe struct {
+		OK bool `json:"ok"`
+	}
+	var v strictProbe
+	dec := json.NewDecoder(strings.NewReader(trimmed))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&v); err != nil {
+		return false
+	}
+	var trailing any
+	if err := dec.Decode(&trailing); err != io.EOF {
+		return false
+	}
+	return v.OK
+}
+
+func sanitizeProbeFinishReason(raw string) string {
+	s := strings.ToLower(strings.TrimSpace(strings.ToValidUTF8(raw, "")))
+	switch s {
+	case "", "stop", "length", "tool_calls", "tool_use", "function_call", "end_turn",
+		"max_tokens", "stop_sequence", "content_filter", "complete", "completed",
+		"incomplete", "error":
+		return s
+	default:
+		return "other"
+	}
+}
+
+func probeRedactor(creds providers.Credentials) *vault.Redactor {
+	r := vault.NewRedactor()
+	if creds.APIKey != "" {
+		r.AddSecret(creds.APIKey)
+	}
+	for _, value := range creds.ExtraHeaders {
+		if value != "" {
+			r.AddSecret(value)
+		}
+	}
+	return r
+}
+
+func cleanProbeText(raw string, max int) string {
+	s := strings.ToValidUTF8(raw, "\uFFFD")
+	var b strings.Builder
+	b.Grow(len(s))
+	for _, r := range s {
+		switch {
+		case r == '\t' || r == '\n' || r == '\r':
+			b.WriteRune(r)
+		case r < 0x20 || r == 0x7f:
+		default:
+			b.WriteRune(r)
+		}
+	}
+	out := b.String()
+	if max > 0 && len(out) > max {
+		out = out[:max]
+	}
+	return out
+}
+
+func sanitizeProbeError(err error, creds providers.Credentials) string {
+	if err == nil {
+		return ""
+	}
+	msg := probeRedactor(creds).RedactString(err.Error())
+	msg = cleanProbeText(msg, probeMaxTextBytes)
+	if strings.TrimSpace(msg) == "" {
+		return "provider probe failed"
+	}
+	return msg
+}
+
+func probeRequestHash(profile domain.ProviderProfile, model string) string {
+	payload, _ := json.Marshal(map[string]any{
+		"probe":    "u7-provider-probe-v1",
+		"protocol": string(profile.Protocol),
+		"model":    model,
+		"tools":    true,
+		"strict":   true,
+	})
+	sum := sha256.Sum256(payload)
+	return hex.EncodeToString(sum[:])
+}
+
+func (s *Server) recordProbeCall(ctx context.Context, profile domain.ProviderProfile, creds providers.Credentials, model string, report *providerProbeReport, probeErr error) {
+	if s.deps.Store == nil {
+		return
+	}
+	r := probeRedactor(creds)
+	now := s.deps.Now().UTC()
+	call := domain.LLMCall{
+		ID:                 uuid.NewString(),
+		TrajectoryID:       "",
+		RunID:              "",
+		NodeID:             "provider_probe",
+		ThreadID:           "",
+		EngagementID:       "",
+		AgentRole:          "probe",
+		ProviderProfileID:  cleanProbeText(profile.ID, 255),
+		Protocol:           cleanProbeText(string(profile.Protocol), 128),
+		Model:              cleanProbeText(model, 255),
+		PromptVersion:      "",
+		HarnessVersion:     "",
+		Attempt:            0,
+		RequestHash:        probeRequestHash(profile, model),
+		ToolsHash:          "",
+		SamplingParamsJSON: `{"probe":true,"max_tokens":1024}`,
+		UsageJSON:          `{}`,
+		StopReason:         "",
+		Error:              "",
+		LatencyMS:          0,
+		ReasoningAvailable: false,
+		Kind:               domain.LLMCallKindProbe,
+		CreatedAt:          now,
+	}
+	if report != nil {
+		call.LatencyMS = report.LatencyMS
+		if call.LatencyMS < 0 {
+			call.LatencyMS = 0
+		}
+		call.StopReason = sanitizeProbeFinishReason(report.FinishReason)
+		call.ReasoningAvailable = report.ReasoningContent
+		usageJSON, err := json.Marshal(map[string]any{
+			"input_tokens":     0,
+			"output_tokens":    report.OutputTokens,
+			"reasoning_tokens": report.ReasoningTokens,
+			"total_tokens":     report.OutputTokens,
+			"estimated":        !report.UsageReported,
+		})
+		if err == nil {
+			call.UsageJSON = string(usageJSON)
+		}
+	}
+	if probeErr != nil {
+		call.Error = cleanProbeText(r.RedactString(probeErr.Error()), probeMaxTextBytes)
+		if strings.TrimSpace(call.Error) == "" {
+			call.Error = "provider probe failed"
+		}
+	}
+	recCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), probeRecordTimeout)
+	defer cancel()
+	_ = s.deps.Store.CreateLLMCall(recCtx, call)
+}
+
+func (s *Server) probeProvider(w http.ResponseWriter, r *http.Request) {
+	p, err := s.deps.Store.GetProviderProfile(r.Context(), chi.URLParam(r, "id"))
+	if errors.Is(err, store.ErrNotFound) {
+		writeError(w, http.StatusNotFound, "not_found", "provider profile not found")
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		return
+	}
+	creds, err := s.decryptCreds(*p)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal_error", "could not decrypt provider credentials")
+		return
+	}
+	model := strings.TrimSpace(p.DefaultModel)
+	if model == "" && len(p.Models) > 0 {
+		model = strings.TrimSpace(p.Models[0])
+	}
+	if model == "" {
+		writeError(w, http.StatusBadRequest, "bad_request", "default_model or models[0] is required")
+		return
+	}
+	var registry providerAdapterRegistry
+	if s.deps.Tester != nil {
+		registry, _ = s.deps.Tester.(providerAdapterRegistry)
+	}
+	if registry == nil {
+		writeError(w, http.StatusInternalServerError, "internal_error", "provider probe not configured")
+		return
+	}
+	adapter, err := registry.Adapter(p.Protocol)
+	if err != nil {
+		safe := sanitizeProbeError(err, creds)
+		s.recordProbeCall(r.Context(), *p, creds, model, nil, errors.New(safe))
+		writeError(w, http.StatusBadGateway, "provider_error", safe)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), probeRequestTimeout)
+	defer cancel()
+	report, probeErr := runProviderProbe(ctx, adapter, *p, creds, model)
+	if probeErr != nil {
+		safe := sanitizeProbeError(probeErr, creds)
+		s.recordProbeCall(r.Context(), *p, creds, model, &report, errors.New(safe))
+		writeError(w, http.StatusBadGateway, "provider_error", safe)
+		return
+	}
+	s.recordProbeCall(r.Context(), *p, creds, model, &report, nil)
+	writeJSON(w, http.StatusOK, report)
 }

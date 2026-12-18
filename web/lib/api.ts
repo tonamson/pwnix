@@ -62,6 +62,7 @@ import type {
   PolicyInput,
   PostSupervisorMessageResponse,
   ProviderInput,
+  ProviderProbeResponse,
   ProviderProfile,
   ProviderTestResponse,
   RateLimitRule,
@@ -276,6 +277,10 @@ export async function deleteProvider(id: string): Promise<void> {
 
 export function testProvider(id: string): Promise<ProviderTestResponse> {
   return apiFetch<ProviderTestResponse>(apiPaths.providerTest(id), {method: 'POST'});
+}
+
+export function probeProvider(id: string): Promise<ProviderProbeResponse> {
+  return apiFetch<ProviderProbeResponse>(apiPaths.providerProbe(id), {method: 'POST'});
 }
 
 // ---------------------------------------------------------------------------

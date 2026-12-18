@@ -90,6 +90,7 @@ func New(deps Deps) *Server {
 			pr.Put("/{id}", s.updateProvider)
 			pr.Delete("/{id}", s.deleteProvider)
 			pr.Post("/{id}/test", s.testProvider)
+			pr.Post("/{id}/probe", s.probeProvider)
 		})
 		pr.Get("/api/v1/stats/usage", s.usageStats)
 		pr.Get("/api/v1/stats/overview", s.statsOverview)

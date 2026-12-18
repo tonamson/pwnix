@@ -455,6 +455,13 @@ func runExport(ctx context.Context, opts exportOptions) (exportSummary, error) {
 	blobs := &trajectory.BlobStore{Dir: opts.BlobDir, Sealer: sealer}
 	redactor, exactSecrets := buildExportRedactor(ctx, st, sealer, opts.EnvSecrets)
 
+	// Capture data may exist without a trajectory or with missing/outdated
+	// assembly and rewards (for example when export runs after an engine run
+	// without an explicit assembly call). Best-effort refresh before loading
+	// records; existing/corrected reward rows are preserved unless missing or
+	// stale relative to newer chat captures.
+	assembleTrajectoriesBeforeExport(ctx, st, opts)
+
 	knowledge, err := loadKnowledgeItems(ctx, st)
 	if err != nil {
 		return zero, fmt.Errorf("load knowledge metadata: %w", err)
@@ -664,6 +671,219 @@ func buildExportRedactor(ctx context.Context, st *store.Store, sealer *secrets.S
 		}
 	}
 	return r, exact
+}
+
+const exportTimeLayout = "2006-01-02T15:04:05.000000000Z"
+
+// assembleTrajectoriesBeforeExport refreshes trajectory assembly/rewards for
+// runs with chat capture data before dataset rows are loaded. It is
+// best-effort: missing/malformed optional tables or per-run errors never fail
+// the export. Only runs matching the export engagement/profile/time/split
+// filters are touched. Existing reward rows (including operator-corrected
+// rewards) are never overwritten unless they are absent, stale relative to a
+// newer chat capture, or an auto-computed summary whose trajectory metadata
+// changed.
+func assembleTrajectoriesBeforeExport(ctx context.Context, st *store.Store, opts exportOptions) {
+	if st == nil {
+		return
+	}
+	runIDs, err := listCaptureRunIDs(ctx, st)
+	if err != nil {
+		return
+	}
+	sort.Strings(runIDs)
+	for _, runID := range runIDs {
+		assembleRunForExport(ctx, st, opts, runID)
+	}
+}
+
+func listCaptureRunIDs(ctx context.Context, st *store.Store) ([]string, error) {
+	rows, err := st.DB().QueryContext(ctx, `SELECT DISTINCT run_id FROM llm_calls WHERE kind='chat' AND run_id <> '' ORDER BY run_id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		if strings.TrimSpace(id) != "" {
+			out = append(out, id)
+		}
+	}
+	return out, rows.Err()
+}
+
+func assembleRunForExport(ctx context.Context, st *store.Store, opts exportOptions, runID string) {
+	run, err := st.GetRun(ctx, runID)
+	if err != nil || run == nil {
+		return
+	}
+	eng, err := st.GetEngagement(ctx, run.EngagementID)
+	if err != nil || eng == nil {
+		return
+	}
+	if opts.EngagementID != "" && run.EngagementID != opts.EngagementID {
+		return
+	}
+	if opts.Profile != "" && eng.Profile.Effective() != opts.Profile {
+		return
+	}
+	split := splitForEngagement(run.EngagementID)
+	if opts.Split != splitAll && opts.Split != split {
+		return
+	}
+	existing, err := st.ListTrajectoriesByRun(ctx, runID)
+	if err != nil {
+		return
+	}
+	var existingTraj *domain.Trajectory
+	if len(existing) > 0 {
+		cp := existing[0]
+		existingTraj = &cp
+	}
+	candidateTime := run.CreatedAt
+	if existingTraj != nil && !existingTraj.CreatedAt.IsZero() {
+		candidateTime = existingTraj.CreatedAt
+	}
+	if opts.Since != nil && candidateTime.Before(*opts.Since) {
+		return
+	}
+	if opts.Until != nil && candidateTime.After(*opts.Until) {
+		return
+	}
+	nowFn := time.Now
+	if existingTraj == nil && !candidateTime.IsZero() {
+		created := candidateTime.UTC()
+		nowFn = func() time.Time { return created }
+	}
+	assembler := &trajectory.Assembler{Store: st, Now: nowFn}
+	assembled, err := assembler.AssembleRun(ctx, runID)
+	if err != nil {
+		return
+	}
+	rewards, err := st.ListTrajectoryRewards(ctx, assembled.ID)
+	if err != nil {
+		return
+	}
+	if existingTraj != nil && len(rewards) == 0 && !hasRunFactsForRewards(ctx, st, runID) {
+		// Capture-only trajectories with no verifiable run facts (for example
+		// manually seeded zero-reward fixtures) keep their zero reward rather
+		// than gaining a scope-only reward from bare chat capture rows.
+		return
+	}
+	latestCall, _ := latestChatCallTime(ctx, st, runID)
+	assemblyChanged := existingTraj == nil || trajectoryAssemblyChanged(*existingTraj, assembled)
+	if rewardsNeedRefresh(rewards, latestCall, assemblyChanged, assembled.RewardJSON) {
+		_, _ = assembler.ComputeRewards(ctx, runID, trajectory.DefaultRewardWeights())
+	}
+}
+
+// hasRunFactsForRewards reports whether a run has durable verifiable facts
+// beyond bare chat capture rows. Missing optional tables are treated as empty.
+func hasRunFactsForRewards(ctx context.Context, st *store.Store, runID string) bool {
+	tableExists := func(name string) bool {
+		var n int
+		err := st.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?`, name).Scan(&n)
+		return err == nil && n > 0
+	}
+	countRun := func(table string) int {
+		if !tableExists(table) {
+			return 0
+		}
+		var n int
+		if err := st.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM `+table+` WHERE run_id=?`, runID).Scan(&n); err != nil {
+			return 0
+		}
+		return n
+	}
+	for _, table := range []string{
+		"case_items", "findings", "evidence", "poc_runs", "cleanup_actions",
+		"tool_invocations", "approvals", "usage_records",
+	} {
+		if countRun(table) > 0 {
+			return true
+		}
+	}
+	if tableExists("events") {
+		var n int
+		if err := st.DB().QueryRowContext(ctx,
+			`SELECT COUNT(*) FROM events WHERE run_id=? AND kind NOT IN ('trajectory_captured','trajectory_rewarded')`,
+			runID).Scan(&n); err == nil && n > 0 {
+			return true
+		}
+	}
+	if tableExists("agent_messages") && tableExists("agent_threads") {
+		var n int
+		if err := st.DB().QueryRowContext(ctx,
+			`SELECT COUNT(*) FROM agent_messages m JOIN agent_threads t ON t.id=m.thread_id WHERE t.run_id=?`,
+			runID).Scan(&n); err == nil && n > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func trajectoryAssemblyChanged(old, updated domain.Trajectory) bool {
+	return old.Status != updated.Status ||
+		old.Outcome != updated.Outcome ||
+		old.TeacherModel != updated.TeacherModel ||
+		old.PromptVersion != updated.PromptVersion ||
+		old.HarnessVersion != updated.HarnessVersion ||
+		old.ThreadID != updated.ThreadID ||
+		old.Profile.Effective() != updated.Profile.Effective() ||
+		old.Environment.Effective() != updated.Environment.Effective()
+}
+
+func rewardsNeedRefresh(existing []domain.TrajectoryReward, latestChat time.Time, assemblyChanged bool, rewardJSON string) bool {
+	if len(existing) == 0 {
+		return true
+	}
+	var maxRewardTime time.Time
+	for _, reward := range existing {
+		if reward.Source == domain.RewardSourceOperator {
+			// Operator corrections are authoritative; never overwrite them.
+			return false
+		}
+		if reward.CreatedAt.After(maxRewardTime) {
+			maxRewardTime = reward.CreatedAt
+		}
+	}
+	if !latestChat.IsZero() && latestChat.After(maxRewardTime) {
+		return true
+	}
+	return assemblyChanged && rewardJSONHasSummary(rewardJSON)
+}
+
+func rewardJSONHasSummary(raw string) bool {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || trimmed[0] != '{' {
+		return false
+	}
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(trimmed), &obj); err != nil {
+		return false
+	}
+	_, hasTotal := obj["total"]
+	_, hasCount := obj["reward_count"]
+	return hasTotal && hasCount
+}
+
+func latestChatCallTime(ctx context.Context, st *store.Store, runID string) (time.Time, error) {
+	var raw string
+	err := st.DB().QueryRowContext(ctx, `SELECT COALESCE(MAX(created_at), '') FROM llm_calls WHERE run_id=? AND kind='chat'`, runID).Scan(&raw)
+	if err != nil || strings.TrimSpace(raw) == "" {
+		return time.Time{}, err
+	}
+	if t, err := time.Parse(exportTimeLayout, raw); err == nil {
+		return t.UTC(), nil
+	}
+	if t, err := time.Parse(time.RFC3339Nano, raw); err == nil {
+		return t.UTC(), nil
+	}
+	return time.Time{}, nil
 }
 
 func loadKnowledgeItems(ctx context.Context, st *store.Store) ([]domain.KnowledgeItem, error) {

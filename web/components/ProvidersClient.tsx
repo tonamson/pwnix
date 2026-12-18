@@ -6,6 +6,7 @@ import {
   createProvider,
   deleteProvider,
   listProviders,
+  probeProvider,
   testProvider,
   updateProvider,
 } from '@/lib/api';
@@ -14,6 +15,7 @@ import {errorMessage} from '@/lib/run';
 import {useToken} from '@/lib/token';
 import type {
   ProviderInput,
+  ProviderProbeResponse,
   ProviderProfile,
   ProviderProtocol,
   ProviderUsage,
@@ -73,6 +75,12 @@ type TestResult = {
   ok: boolean;
   message?: string;
   usage?: ProviderUsage;
+};
+
+type ProbeResult = {
+  ok: boolean;
+  message?: string;
+  report?: ProviderProbeResponse;
 };
 
 function defaultAuthStyle(protocol: string): AuthStyle {
@@ -605,6 +613,9 @@ export default function ProvidersClient() {
   const [testingId, setTestingId] = useState<string | null>(null);
   const [testResults, setTestResults] = useState<Record<string, TestResult>>({});
 
+  const [probingId, setProbingId] = useState<string | null>(null);
+  const [probeResults, setProbeResults] = useState<Record<string, ProbeResult>>({});
+
   const loadList = useCallback(
     async (signal?: AbortSignal) => {
       if (!token) {
@@ -664,6 +675,29 @@ export default function ProvidersClient() {
     return usage.estimated ? `${base} · ${t('estimated')}` : base;
   }
 
+  function probeBool(value: boolean): string {
+    return value ? t('probeYes') : t('probeNo');
+  }
+
+  function probeWarningText(code: string): string {
+    switch (code) {
+      case 'streaming_unavailable':
+        return t('probeWarningStreamingUnavailable');
+      case 'tool_calls_missing':
+        return t('probeWarningToolCallsMissing');
+      case 'tool_arguments_invalid_json':
+        return t('probeWarningToolArgumentsInvalidJson');
+      case 'usage_not_reported':
+        return t('probeWarningUsageNotReported');
+      case 'strict_json_failed':
+        return t('probeWarningStrictJsonFailed');
+      case 'reasoning_uses_all_output_budget':
+        return t('probeWarningReasoningUsesAllOutputBudget');
+      default:
+        return code;
+    }
+  }
+
   async function handleCreate(input: ProviderInput) {
     setCreating(true);
     setCreateError('');
@@ -688,6 +722,12 @@ export default function ProvidersClient() {
       await updateProvider(editedId, input);
       setEditTarget(null);
       setTestResults((current) => {
+        if (!(editedId in current)) return current;
+        const next = {...current};
+        delete next[editedId];
+        return next;
+      });
+      setProbeResults((current) => {
         if (!(editedId in current)) return current;
         const next = {...current};
         delete next[editedId];
@@ -728,6 +768,27 @@ export default function ProvidersClient() {
     }
   }
 
+  async function handleProbe(provider: ProviderProfile) {
+    setProbingId(provider.id);
+    try {
+      const report = await probeProvider(provider.id);
+      setProbeResults((current) => ({
+        ...current,
+        [provider.id]: {ok: true, report},
+      }));
+      toast({title: t('probeOk'), tone: 'success'});
+    } catch (err) {
+      const message = errorMessage(err);
+      setProbeResults((current) => ({
+        ...current,
+        [provider.id]: {ok: false, message},
+      }));
+      toast({title: t('probeError'), description: message, tone: 'danger'});
+    } finally {
+      setProbingId((current) => (current === provider.id ? null : current));
+    }
+  }
+
   async function confirmDelete() {
     if (!deleteTarget) return;
     setDeleting(true);
@@ -736,6 +797,11 @@ export default function ProvidersClient() {
       const deletedId = deleteTarget.id;
       setDeleteTarget(null);
       setTestResults((current) => {
+        const next = {...current};
+        delete next[deletedId];
+        return next;
+      });
+      setProbeResults((current) => {
         const next = {...current};
         delete next[deletedId];
         return next;
@@ -841,7 +907,9 @@ export default function ProvidersClient() {
         <section aria-label={t('listLabel')} className="grid gap-4 lg:grid-cols-2">
           {providers.map((provider) => {
             const testing = testingId === provider.id;
+            const probing = probingId === provider.id;
             const result = testResults[provider.id];
+            const probeResult = probeResults[provider.id];
             const extraHeaders = Array.isArray(provider.extra_header_names)
               ? provider.extra_header_names
               : [];
@@ -945,7 +1013,100 @@ export default function ProvidersClient() {
                     </div>
                   ) : null}
 
+                  {probeResult ? (
+                    <div
+                      role={probeResult.ok ? 'status' : 'alert'}
+                      data-testid="provider-probe-result"
+                      className={
+                        probeResult.ok
+                          ? 'rounded-card border border-primary/40 bg-primary/10 px-3 py-2 text-xs text-text'
+                          : 'rounded-card border border-danger/40 bg-danger/10 px-3 py-2 text-xs text-danger'
+                      }
+                    >
+                      {probeResult.ok && probeResult.report ? (
+                        <>
+                          <div className="font-semibold">{t('probeReportTitle')}</div>
+                          <dl className="mt-2 grid grid-cols-2 gap-x-3 gap-y-1 sm:grid-cols-3">
+                            <div>
+                              <dt className="font-medium text-muted">{t('probeStreamingOk')}</dt>
+                              <dd>{probeBool(probeResult.report.streaming_ok)}</dd>
+                            </div>
+                            <div>
+                              <dt className="font-medium text-muted">{t('probeReasoningContent')}</dt>
+                              <dd>{probeBool(probeResult.report.reasoning_content)}</dd>
+                            </div>
+                            <div>
+                              <dt className="font-medium text-muted">{t('probeToolCalls')}</dt>
+                              <dd>{probeBool(probeResult.report.tool_calls)}</dd>
+                            </div>
+                            <div>
+                              <dt className="font-medium text-muted">{t('probeToolArgumentsJson')}</dt>
+                              <dd>{probeBool(probeResult.report.tool_arguments_json)}</dd>
+                            </div>
+                            <div>
+                              <dt className="font-medium text-muted">{t('probeUsageReported')}</dt>
+                              <dd>{probeBool(probeResult.report.usage_reported)}</dd>
+                            </div>
+                            <div>
+                              <dt className="font-medium text-muted">{t('probeStrictJsonOk')}</dt>
+                              <dd>{probeBool(probeResult.report.strict_json_ok)}</dd>
+                            </div>
+                            <div>
+                              <dt className="font-medium text-muted">{t('probeFinishReason')}</dt>
+                              <dd>
+                                {probeResult.report.finish_reason || t('probeFinishReasonNone')}
+                              </dd>
+                            </div>
+                            <div>
+                              <dt className="font-medium text-muted">{t('probeLatencyMs')}</dt>
+                              <dd>{probeResult.report.latency_ms}</dd>
+                            </div>
+                            <div>
+                              <dt className="font-medium text-muted">{t('probeOutputTokens')}</dt>
+                              <dd>{probeResult.report.output_tokens}</dd>
+                            </div>
+                            <div>
+                              <dt className="font-medium text-muted">{t('probeReasoningTokens')}</dt>
+                              <dd>{probeResult.report.reasoning_tokens}</dd>
+                            </div>
+                          </dl>
+                          {Array.isArray(probeResult.report.warnings) &&
+                          probeResult.report.warnings.length > 0 ? (
+                            <div className="mt-2" data-testid="provider-probe-warnings">
+                              <div className="font-semibold">{t('probeWarnings')}</div>
+                              <ul className="mt-1 list-disc pl-4">
+                                {probeResult.report.warnings.map((warning, index) => (
+                                  <li key={`${warning}-${index}`}>{probeWarningText(warning)}</li>
+                                ))}
+                              </ul>
+                            </div>
+                          ) : null}
+                        </>
+                      ) : (
+                        <>
+                          <div className="font-semibold">{t('probeError')}</div>
+                          <div className="mt-0.5 break-words">{probeResult.message}</div>
+                        </>
+                      )}
+                    </div>
+                  ) : null}
+
                   <div className="mt-auto flex flex-wrap items-center justify-end gap-1.5 border-t border-border pt-3">
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      onClick={() => {
+                        void handleProbe(provider);
+                      }}
+                      loading={probing}
+                      disabled={
+                        testing ||
+                        (probingId !== null && !probing) ||
+                        (testingId !== null && !testing)
+                      }
+                    >
+                      {probing ? t('probing') : t('probe')}
+                    </Button>
                     <Button
                       variant="secondary"
                       size="sm"
@@ -953,7 +1114,10 @@ export default function ProvidersClient() {
                         void handleTest(provider);
                       }}
                       loading={testing}
-                      disabled={testingId !== null && !testing}
+                      disabled={
+                        (testingId !== null && !testing) ||
+                        probingId !== null
+                      }
                     >
                       {testing ? t('testing') : t('test')}
                     </Button>
@@ -964,7 +1128,7 @@ export default function ProvidersClient() {
                         setEditError('');
                         setEditTarget(provider);
                       }}
-                      disabled={testing}
+                      disabled={testing || probing}
                     >
                       {t('edit')}
                     </Button>
@@ -973,7 +1137,7 @@ export default function ProvidersClient() {
                       size="sm"
                       className="text-danger hover:bg-danger/10"
                       onClick={() => setDeleteTarget(provider)}
-                      disabled={testing}
+                      disabled={testing || probing}
                     >
                       {t('delete')}
                     </Button>

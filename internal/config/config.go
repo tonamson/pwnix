@@ -9,8 +9,13 @@ import (
 	"strings"
 	"time"
 
+	"rtresearch/internal/domain"
 	"rtresearch/internal/labrunner"
 )
+
+// DefaultTraceMaxBlobBytes is the default per-field plaintext capture blob
+// limit (2 MiB) matching trajectory.DefaultMaxBlobBytes.
+const DefaultTraceMaxBlobBytes int64 = 2 << 20
 
 type Config struct {
 	DataDir       string
@@ -58,6 +63,23 @@ type Config struct {
 	// when RT_LAB_QEMU_IMAGE is set. Empty means the baseline notconfigured
 	// QEMU adapter.
 	LabQEMUImage string
+	// TraceCaptureMode is the global trajectory capture gate and ceiling
+	// (off|metadata|full). Individual engagements must also opt in via
+	// trace_capture_mode. Override with RT_TRACE_CAPTURE (default off).
+	TraceCaptureMode string
+	// DatasetDir is the default directory for exported dataset files.
+	// Override with RT_DATASET_DIR (default <DataDir>/datasets).
+	DatasetDir string
+	// TrajectoryBlobDir is the encrypted capture blob store root; blobs live
+	// at <TrajectoryBlobDir>/objects/<sha256>. Override with
+	// RT_TRAJECTORY_BLOB_DIR (default <DataDir>/blobs).
+	TrajectoryBlobDir string
+	// TraceMaxBlobBytes is the per-field plaintext capture blob cap. Override
+	// with RT_TRACE_MAX_BLOB_BYTES (default 2 MiB).
+	TraceMaxBlobBytes int64
+	// TraceSampleRate is the per-call capture sampling probability in
+	// [0,1] (default 1.0). Override with RT_TRACE_SAMPLE_RATE.
+	TraceSampleRate float64
 }
 
 // DefaultLabWineImage is the canonical local Wine runner image ref.
@@ -122,6 +144,30 @@ func Load() (Config, error) {
 			return Config{}, err
 		}
 	}
+	traceModeRaw := strings.ToLower(strings.TrimSpace(os.Getenv("RT_TRACE_CAPTURE")))
+	if traceModeRaw == "" {
+		traceModeRaw = string(domain.TraceCaptureOff)
+	}
+	traceMode := domain.TraceCaptureMode(traceModeRaw)
+	if !traceMode.Valid() {
+		return Config{}, fmt.Errorf("RT_TRACE_CAPTURE must be one of off, metadata, or full")
+	}
+	datasetDir, err := resolveDataSubdir(abs, "RT_DATASET_DIR", "datasets")
+	if err != nil {
+		return Config{}, err
+	}
+	trajectoryBlobDir, err := resolveDataSubdir(abs, "RT_TRAJECTORY_BLOB_DIR", "blobs")
+	if err != nil {
+		return Config{}, err
+	}
+	traceMaxBlobBytes, err := envIntRange("RT_TRACE_MAX_BLOB_BYTES", DefaultTraceMaxBlobBytes, 1, math.MaxInt64)
+	if err != nil {
+		return Config{}, err
+	}
+	traceSampleRate, err := envFloatRange("RT_TRACE_SAMPLE_RATE", 1.0, 0, 1)
+	if err != nil {
+		return Config{}, err
+	}
 	return Config{
 		DataDir:                   abs,
 		DBPath:                    filepath.Join(abs, "rt.db"),
@@ -141,7 +187,38 @@ func Load() (Config, error) {
 		LabReconcileInterval:      labReconcile,
 		LabWineImage:              labWineImage,
 		LabQEMUImage:              labQEMUImage,
+		TraceCaptureMode:          string(traceMode),
+		DatasetDir:                datasetDir,
+		TrajectoryBlobDir:         trajectoryBlobDir,
+		TraceMaxBlobBytes:         traceMaxBlobBytes,
+		TraceSampleRate:           traceSampleRate,
 	}, nil
+}
+
+// resolveDataSubdir resolves an optional path override relative to the
+// current working directory, defaulting to <dataDir>/<fallback>.
+func resolveDataSubdir(dataDir, key, fallback string) (string, error) {
+	raw := strings.TrimSpace(os.Getenv(key))
+	if raw == "" {
+		return filepath.Join(dataDir, fallback), nil
+	}
+	abs, err := filepath.Abs(raw)
+	if err != nil {
+		return "", fmt.Errorf("resolve %s: %w", key, err)
+	}
+	return abs, nil
+}
+
+func envFloatRange(key string, fallback, min, max float64) (float64, error) {
+	raw := strings.TrimSpace(os.Getenv(key))
+	if raw == "" {
+		return fallback, nil
+	}
+	v, err := strconv.ParseFloat(raw, 64)
+	if err != nil || math.IsNaN(v) || math.IsInf(v, 0) || v < min || v > max {
+		return 0, fmt.Errorf("%s must be a number between %g and %g", key, min, max)
+	}
+	return v, nil
 }
 
 // validateLocalLabImage validates a local-only image ref override for lab

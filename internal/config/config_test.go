@@ -23,6 +23,11 @@ func TestLoadUsesEnvAndDefaults(t *testing.T) {
 	t.Setenv("RT_LOG_MAX_MB", "")
 	t.Setenv("RT_LOG_MAX_FILES", "")
 	t.Setenv("RT_ALLOW_INSECURE_LAB_ENDPOINTS", "")
+	t.Setenv("RT_TRACE_CAPTURE", "")
+	t.Setenv("RT_DATASET_DIR", "")
+	t.Setenv("RT_TRAJECTORY_BLOB_DIR", "")
+	t.Setenv("RT_TRACE_MAX_BLOB_BYTES", "")
+	t.Setenv("RT_TRACE_SAMPLE_RATE", "")
 
 	cfg, err := Load()
 	require.NoError(t, err)
@@ -40,6 +45,11 @@ func TestLoadUsesEnvAndDefaults(t *testing.T) {
 	require.Equal(t, 300*time.Second, cfg.CVEWatchTickInterval)
 	require.Equal(t, 60*time.Second, cfg.CuratorTickInterval)
 	require.False(t, cfg.AllowInsecureLabEndpoints)
+	require.Equal(t, "off", cfg.TraceCaptureMode)
+	require.Equal(t, filepath.Join(dir, "data", "datasets"), cfg.DatasetDir)
+	require.Equal(t, filepath.Join(dir, "data", "blobs"), cfg.TrajectoryBlobDir)
+	require.Equal(t, int64(2<<20), cfg.TraceMaxBlobBytes)
+	require.Equal(t, 1.0, cfg.TraceSampleRate)
 }
 
 func TestLoadDockerHostAndAssetsDirFromEnv(t *testing.T) {
@@ -213,5 +223,110 @@ func TestLoadAllowInsecureLabEndpointsFromEnv(t *testing.T) {
 		_, err = Load()
 		require.Error(t, err, raw)
 		require.Contains(t, err.Error(), "RT_ALLOW_INSECURE_LAB_ENDPOINTS")
+	}
+}
+
+func TestConfigTraceDefaultsAndOverrides(t *testing.T) {
+	dir := t.TempDir()
+	dataDir := filepath.Join(dir, "data")
+	t.Setenv("RT_DATA_DIR", dataDir)
+	t.Setenv("RT_CVE_WATCH_TICK_SECONDS", "")
+	t.Setenv("RT_CURATOR_TICK_SECONDS", "")
+	t.Setenv("RT_TRACE_CAPTURE", "")
+	t.Setenv("RT_DATASET_DIR", "")
+	t.Setenv("RT_TRAJECTORY_BLOB_DIR", "")
+	t.Setenv("RT_TRACE_MAX_BLOB_BYTES", "")
+	t.Setenv("RT_TRACE_SAMPLE_RATE", "")
+
+	cfg, err := Load()
+	require.NoError(t, err)
+	require.Equal(t, "off", cfg.TraceCaptureMode)
+	require.Equal(t, filepath.Join(dataDir, "datasets"), cfg.DatasetDir)
+	require.Equal(t, filepath.Join(dataDir, "blobs"), cfg.TrajectoryBlobDir)
+	require.Equal(t, int64(2<<20), cfg.TraceMaxBlobBytes)
+	require.Equal(t, 1.0, cfg.TraceSampleRate)
+
+	for _, raw := range []string{"metadata", "full", "OFF", " Full "} {
+		t.Setenv("RT_TRACE_CAPTURE", raw)
+		cfg, err = Load()
+		require.NoError(t, err, raw)
+		require.Equal(t, strings.ToLower(strings.TrimSpace(raw)), cfg.TraceCaptureMode)
+	}
+	t.Setenv("RT_TRACE_CAPTURE", "metadata")
+
+	customDatasets := filepath.Join(dir, "custom-datasets")
+	customBlobs := filepath.Join(dir, "custom-blobs")
+	t.Setenv("RT_DATASET_DIR", customDatasets)
+	t.Setenv("RT_TRAJECTORY_BLOB_DIR", customBlobs)
+	t.Setenv("RT_TRACE_MAX_BLOB_BYTES", "12345")
+	t.Setenv("RT_TRACE_SAMPLE_RATE", "0.25")
+	cfg, err = Load()
+	require.NoError(t, err)
+	require.Equal(t, "metadata", cfg.TraceCaptureMode)
+	require.Equal(t, customDatasets, cfg.DatasetDir)
+	require.Equal(t, customBlobs, cfg.TrajectoryBlobDir)
+	require.Equal(t, int64(12345), cfg.TraceMaxBlobBytes)
+	require.Equal(t, 0.25, cfg.TraceSampleRate)
+
+	// Boundaries accepted.
+	for _, rate := range []string{"0", "1", "1.0"} {
+		t.Setenv("RT_TRACE_SAMPLE_RATE", rate)
+		cfg, err = Load()
+		require.NoError(t, err, rate)
+		require.Equal(t, map[string]float64{"0": 0, "1": 1, "1.0": 1}[rate], cfg.TraceSampleRate)
+	}
+	t.Setenv("RT_TRACE_SAMPLE_RATE", "")
+
+	// Relative overrides resolve to absolute paths.
+	t.Setenv("RT_DATASET_DIR", filepath.Join("relative", "datasets"))
+	t.Setenv("RT_TRAJECTORY_BLOB_DIR", filepath.Join("relative", "blobs"))
+	cfg, err = Load()
+	require.NoError(t, err)
+	require.True(t, filepath.IsAbs(cfg.DatasetDir))
+	require.True(t, filepath.IsAbs(cfg.TrajectoryBlobDir))
+	require.True(t, strings.HasSuffix(cfg.DatasetDir, filepath.Join("relative", "datasets")))
+	require.True(t, strings.HasSuffix(cfg.TrajectoryBlobDir, filepath.Join("relative", "blobs")))
+}
+
+func TestConfigTraceInvalidValues(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("RT_DATA_DIR", filepath.Join(dir, "data"))
+	t.Setenv("RT_CVE_WATCH_TICK_SECONDS", "")
+	t.Setenv("RT_CURATOR_TICK_SECONDS", "")
+
+	resetTraceEnv := func() {
+		t.Setenv("RT_TRACE_CAPTURE", "")
+		t.Setenv("RT_DATASET_DIR", "")
+		t.Setenv("RT_TRAJECTORY_BLOB_DIR", "")
+		t.Setenv("RT_TRACE_MAX_BLOB_BYTES", "")
+		t.Setenv("RT_TRACE_SAMPLE_RATE", "")
+	}
+
+	for _, raw := range []string{"on", "none", "chat", "true", "0"} {
+		t.Run("RT_TRACE_CAPTURE="+raw, func(t *testing.T) {
+			resetTraceEnv()
+			t.Setenv("RT_TRACE_CAPTURE", raw)
+			_, err := Load()
+			require.Error(t, err)
+			require.Contains(t, err.Error(), "RT_TRACE_CAPTURE")
+		})
+	}
+	for _, raw := range []string{"0", "-1", "abc", "1.5", "9223372036854775808"} {
+		t.Run("RT_TRACE_MAX_BLOB_BYTES="+raw, func(t *testing.T) {
+			resetTraceEnv()
+			t.Setenv("RT_TRACE_MAX_BLOB_BYTES", raw)
+			_, err := Load()
+			require.Error(t, err)
+			require.Contains(t, err.Error(), "RT_TRACE_MAX_BLOB_BYTES")
+		})
+	}
+	for _, raw := range []string{"-0.1", "1.1", "abc", "NaN", "Inf", "+Inf", "-Inf"} {
+		t.Run("RT_TRACE_SAMPLE_RATE="+raw, func(t *testing.T) {
+			resetTraceEnv()
+			t.Setenv("RT_TRACE_SAMPLE_RATE", raw)
+			_, err := Load()
+			require.Error(t, err)
+			require.Contains(t, err.Error(), "RT_TRACE_SAMPLE_RATE")
+		})
 	}
 }

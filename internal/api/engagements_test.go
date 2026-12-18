@@ -141,8 +141,10 @@ func TestEngagementCRUDAndValidation(t *testing.T) {
 	created := decodeObject(t, data)
 	require.ElementsMatch(t, []string{
 		"id", "name", "client", "contract_ref", "authorized_by",
-		"valid_from", "valid_to", "status", "notes", "created_at", "updated_at",
+		"valid_from", "valid_to", "status", "notes", "trace_capture_mode",
+		"created_at", "updated_at",
 	}, mapKeys(created))
+	require.Equal(t, "off", created["trace_capture_mode"])
 	require.Equal(t, "Acme Q1", created["name"])
 	require.Equal(t, "Acme", created["client"])
 	require.Equal(t, "C-2026-01", created["contract_ref"])
@@ -641,4 +643,103 @@ func TestEngagementPolicyPreservesV2FieldsOnLabUiPayload(t *testing.T) {
 	require.Equal(t, explicit["caps_json"], stored.CapsJSON)
 	require.Equal(t, explicit["step_up_classes_json"], stored.StepUpClassesJSON)
 	require.Equal(t, explicit["allowed_capabilities_json"], stored.AllowedCapabilitiesJSON)
+}
+
+func TestEngagementTraceCaptureModeValidationPersistAudit(t *testing.T) {
+	ts, st, token, _ := newM2Env(t)
+
+	// Default is off and creates no capture audit event for off -> off.
+	engID := createTestEngagement(t, ts, token, map[string]any{"name": "Trace target"})
+	resp, data := doJSON(t, http.MethodGet, ts.URL+"/api/v1/engagements/"+engID, token, nil)
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(data))
+	require.Equal(t, "off", decodeObject(t, data)["trace_capture_mode"])
+	require.Empty(t, eventsByKind(allEvents(t, st), engagementTraceCaptureAuditChanged))
+
+	// Invalid create/update values are rejected without persisting.
+	resp, data = doJSON(t, http.MethodPost, ts.URL+"/api/v1/engagements", token, map[string]any{
+		"name": "bad mode", "trace_capture_mode": "everything",
+	})
+	require.Equal(t, http.StatusBadRequest, resp.StatusCode, string(data))
+	require.Equal(t, "bad_request", errorCode(t, data))
+	resp, data = doJSON(t, http.MethodPut, ts.URL+"/api/v1/engagements/"+engID, token, map[string]any{
+		"name": "Trance target", "trace_capture_mode": "bogus",
+	})
+	require.Equal(t, http.StatusBadRequest, resp.StatusCode, string(data))
+	resp, data = doJSON(t, http.MethodGet, ts.URL+"/api/v1/engagements/"+engID, token, nil)
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(data))
+	require.Equal(t, "off", decodeObject(t, data)["trace_capture_mode"])
+
+	// Update to metadata persists and audits old/new enum values only.
+	resp, data = doJSON(t, http.MethodPut, ts.URL+"/api/v1/engagements/"+engID, token, map[string]any{
+		"name": "Trace target", "trace_capture_mode": "metadata",
+	})
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(data))
+	require.Equal(t, "metadata", decodeObject(t, data)["trace_capture_mode"])
+	stored, err := st.GetEngagement(context.Background(), engID)
+	require.NoError(t, err)
+	require.Equal(t, domain.TraceCaptureMetadata, stored.TraceCaptureMode)
+
+	resp, data = doJSON(t, http.MethodPut, ts.URL+"/api/v1/engagements/"+engID, token, map[string]any{
+		"name": "Trace target", "trace_capture_mode": "full",
+	})
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(data))
+	require.Equal(t, "full", decodeObject(t, data)["trace_capture_mode"])
+	stored, err = st.GetEngagement(context.Background(), engID)
+	require.NoError(t, err)
+	require.Equal(t, domain.TraceCaptureFull, stored.TraceCaptureMode)
+	resp, data = doJSON(t, http.MethodGet, ts.URL+"/api/v1/engagements/"+engID, token, nil)
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(data))
+	require.Equal(t, "full", decodeObject(t, data)["trace_capture_mode"])
+
+	// Unchanged mode does not append another event.
+	resp, data = doJSON(t, http.MethodPut, ts.URL+"/api/v1/engagements/"+engID, token, map[string]any{
+		"name": "Trace target", "trace_capture_mode": "full",
+	})
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(data))
+
+	// Omitting trace_capture_mode defaults to off.
+	resp, data = doJSON(t, http.MethodPut, ts.URL+"/api/v1/engagements/"+engID, token, map[string]any{
+		"name": "Trace target",
+	})
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(data))
+	require.Equal(t, "off", decodeObject(t, data)["trace_capture_mode"])
+
+	events := eventsByKind(allEvents(t, st), engagementTraceCaptureAuditChanged)
+	require.Len(t, events, 3)
+	wantPayloads := []map[string]any{
+		{"engagement_id": engID, "old_mode": "off", "new_mode": "metadata"},
+		{"engagement_id": engID, "old_mode": "metadata", "new_mode": "full"},
+		{"engagement_id": engID, "old_mode": "full", "new_mode": "off"},
+	}
+	for i, ev := range events {
+		require.Equal(t, domain.EventActorOperator, ev.ActorType)
+		var payload map[string]any
+		require.NoError(t, json.Unmarshal([]byte(ev.PayloadJSON), &payload))
+		require.Equal(t, wantPayloads[i], payload)
+		require.NotContains(t, ev.PayloadJSON, "Trace target")
+	}
+
+	// Creating with a non-off mode audits off -> mode.
+	createdID := createTestEngagement(t, ts, token, map[string]any{
+		"name": "Created full", "trace_capture_mode": "full",
+	})
+	resp, data = doJSON(t, http.MethodGet, ts.URL+"/api/v1/engagements/"+createdID, token, nil)
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(data))
+	require.Equal(t, "full", decodeObject(t, data)["trace_capture_mode"])
+	events = eventsByKind(allEvents(t, st), engagementTraceCaptureAuditChanged)
+	require.Len(t, events, 4)
+	var last map[string]any
+	require.NoError(t, json.Unmarshal([]byte(events[3].PayloadJSON), &last))
+	require.Equal(t, map[string]any{
+		"engagement_id": createdID, "old_mode": "off", "new_mode": "full",
+	}, last)
+}
+
+func TestEngagementTraceCaptureRouteAuth(t *testing.T) {
+	ts, _, _, _ := newM2Env(t)
+	resp, data := doJSON(t, http.MethodPost, ts.URL+"/api/v1/engagements", "", map[string]any{
+		"name": "unauthorized", "trace_capture_mode": "full",
+	})
+	require.Equal(t, http.StatusUnauthorized, resp.StatusCode, string(data))
+	require.Equal(t, "unauthorized", errorCode(t, data))
 }

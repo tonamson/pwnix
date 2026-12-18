@@ -81,6 +81,7 @@ export type ApiPaths = {
   providers: () => string;
   provider: (id: string) => string;
   providerTest: (id: string) => string;
+  providerProbe: (id: string) => string;
   engagements: () => string;
   engagement: (id: string) => string;
   engagementActivate: (id: string) => string;

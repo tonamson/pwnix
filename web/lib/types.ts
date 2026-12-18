@@ -157,6 +157,20 @@ export type ProviderTestResponse = {
   usage: ProviderUsage;
 };
 
+export type ProviderProbeResponse = {
+  streaming_ok: boolean;
+  reasoning_content: boolean;
+  tool_calls: boolean;
+  tool_arguments_json: boolean;
+  usage_reported: boolean;
+  finish_reason: string;
+  strict_json_ok: boolean;
+  latency_ms: number;
+  output_tokens: number;
+  reasoning_tokens: number;
+  warnings: string[];
+};
+
 export type RunStatus =
   | 'queued'
   | 'running'
