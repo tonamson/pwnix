@@ -449,3 +449,365 @@ export type UsageStats = {
 export type Health = {
   status: string;
 };
+
+// ---------------------------------------------------------------------------
+// Knowledge base (CVE Library)
+// ---------------------------------------------------------------------------
+
+export type KBStatus = 'pending' | 'ready' | 'needs_review' | 'stale';
+
+export type KBCitation = {
+  source?: string;
+  kind?: string;
+  url?: string;
+  title?: string;
+  ref_id?: string;
+  fetched_at?: string;
+  sha256?: string;
+  artifact_id?: string;
+  license_note?: string;
+  trust?: string;
+};
+
+export type KBHit = {
+  cve_id: string;
+  title?: string;
+  summary?: string;
+  severity?: string;
+  cvss_score: number;
+  kev: boolean;
+  epss: number;
+  published_at?: string;
+  updated_at?: string;
+  status?: KBStatus | string;
+  confidence?: number;
+  has_poc: boolean;
+  has_writeup: boolean;
+  vendors?: string[];
+  products?: string[];
+  tags?: string[];
+  vuln_class?: string;
+  source_primary?: string;
+  score?: number;
+  last_checked_at?: string;
+  stale?: boolean;
+  freshness_note?: string;
+  citations?: KBCitation[];
+};
+
+export type KBSearchResponse = {
+  items: KBHit[];
+  total: number;
+  limit: number;
+  offset: number;
+  sort: string;
+  has_more: boolean;
+  stale?: boolean;
+  last_checked_at?: string;
+  freshness_note?: string;
+  fallback_recommended?: boolean;
+  untrusted?: boolean;
+  trust?: string;
+};
+
+export type KBProduct = {
+  id?: string;
+  cve_id?: string;
+  vendor: string;
+  product: string;
+  versions: string[];
+  cpes: string[];
+  source?: string;
+};
+
+export type KBSource = {
+  id: string;
+  cve_id: string;
+  kind: string;
+  url: string;
+  title: string;
+  fetched_at: string;
+  artifact_id?: string;
+  sha256?: string;
+  license_note?: string;
+  trust: string;
+};
+
+export type KBWriteup = {
+  id: string;
+  cve_id: string;
+  source_id?: string;
+  title: string;
+  summary?: string;
+  language?: string;
+  extracted_steps: string[];
+  artifact_id?: string;
+  sha256?: string;
+  created_at: string;
+  source_url?: string;
+  license_note?: string;
+  trust?: string;
+  citation?: KBCitation | null;
+};
+
+export type KBPocInfo = {
+  id: string;
+  cve_id: string;
+  source_id?: string;
+  repo_url?: string;
+  file_url?: string;
+  language?: string;
+  artifact_id?: string;
+  sha256?: string;
+  license_note?: string;
+  summary?: string;
+  created_at: string;
+  trust: string;
+  untrusted: boolean;
+  text_only: boolean;
+  source_url?: string;
+  citation?: KBCitation | null;
+};
+
+export type KBFreshness = {
+  stale: boolean;
+  reason?: string;
+  last_checked_at?: string;
+  age_days: number;
+  stale_after_days: number;
+  fallback_recommended: boolean;
+  note: string;
+};
+
+export type KBEntry = {
+  id: string;
+  cve_id: string;
+  title: string;
+  summary: string;
+  description: string;
+  cvss_score: number;
+  cvss_vector: string;
+  severity: string;
+  cisa_kev: boolean;
+  epss_score: number;
+  published_at: string;
+  updated_at: string;
+  status: KBStatus | string;
+  confidence: number;
+  last_checked_at: string;
+  created_at: string;
+  vuln_class: string;
+  poc_summary: string;
+  detection: string;
+  remediation: string;
+  has_poc: boolean;
+  has_writeup: boolean;
+  source_primary: string;
+  tags: string[];
+  prerequisites: string[];
+  exploitation_steps: string[];
+  references: string[];
+  products: KBProduct[];
+  sources: KBSource[];
+  writeups: KBWriteup[];
+  pocs: KBPocInfo[];
+  citations: KBCitation[];
+  freshness: KBFreshness;
+  freshness_note: string;
+  stale: boolean;
+  fallback_recommended: boolean;
+  untrusted: boolean;
+  trust: string;
+  kev: boolean;
+  epss: number;
+};
+
+export type KBPOCResult = {
+  metadata: KBPocInfo;
+  code_text: string;
+  truncated: boolean;
+  untrusted: boolean;
+  trust: string;
+  text_only: boolean;
+  sanitized: boolean;
+  executed: boolean;
+  size: number;
+  returned_bytes: number;
+  citation: KBCitation;
+  citations: KBCitation[];
+};
+
+export type KBStats = {
+  total: number;
+  ready: number;
+  pending: number;
+  needs_review: number;
+  stale: number;
+  kev: number;
+  has_poc: number;
+  has_writeup: number;
+  products: number;
+  sources: number;
+  writeups: number;
+  pocs: number;
+  last_updated?: string;
+  last_checked_at?: string;
+};
+
+export type KBRebuildFTSResponse = {
+  ok: boolean;
+  entries: number;
+};
+
+// ---------------------------------------------------------------------------
+// Curator settings, status, runs and control responses
+// ---------------------------------------------------------------------------
+
+export type CuratorRouteConfig = {
+  provider_profile_id?: string;
+  profile_id?: string;
+  model?: string;
+};
+
+export type CuratorSettings = {
+  enabled: boolean;
+  interval_minutes: number;
+  initial_backfill_days: number;
+  pending_recheck_days: number;
+  max_items_per_run: number;
+  token_budget_per_run: number;
+  model_routing: Record<string, CuratorRouteConfig>;
+  model_routing_json: Record<string, CuratorRouteConfig>;
+  enabled_sources: string[];
+  enabled_sources_json: string[];
+  paused: boolean;
+  last_run_at: string | null;
+  updated_at: string;
+  updated_by: string;
+};
+
+export type CuratorSettingsInput = {
+  enabled?: boolean;
+  interval_minutes?: number;
+  initial_backfill_days?: number;
+  pending_recheck_days?: number;
+  max_items_per_run?: number;
+  token_budget_per_run?: number;
+  model_routing?: Record<string, CuratorRouteConfig>;
+  enabled_sources?: string[];
+};
+
+export type CuratorRunCounters = {
+  discovered: number;
+  new: number;
+  updated: number;
+  processed: number;
+  enriched: number;
+  fetched: number;
+  writeups: number;
+  pocs: number;
+  kb_sources: number;
+  sources: number;
+  ready: number;
+  pending: number;
+  needs_review: number;
+  failed: number;
+  skipped: number;
+  source_errors: number;
+  stale: number;
+  warnings: number;
+  rechecked?: number;
+  candidates_deferred?: number;
+  warning_details?: string[];
+};
+
+export type CuratorRunItemAttempt = {
+  cve_id: string;
+  attempt: number;
+  valid: boolean;
+  error?: string;
+  usage_record_id?: number;
+};
+
+export type CuratorRunUsage = {
+  tokens: number;
+  budget_baseline?: number;
+  usage_record_ids: number[];
+  extraction_attempts: number;
+  extraction_failures: number;
+  extraction_retries: number;
+  item_attempts?: CuratorRunItemAttempt[];
+};
+
+export type CuratorRun = {
+  id: string;
+  trigger: string;
+  status: string;
+  counters: CuratorRunCounters;
+  usage: CuratorRunUsage;
+  cursor: Record<string, Record<string, unknown>>;
+  error: string;
+  started_at: string;
+  ended_at: string;
+};
+
+export type CuratorRunsResponse = {
+  data: CuratorRun[];
+  total: number;
+  limit: number;
+  offset: number;
+};
+
+export type CuratorActiveJob = {
+  id: string;
+  kind: string;
+  status: string;
+  trigger?: string;
+  run_id?: string;
+  max_items?: number;
+};
+
+export type CuratorPendingNoPOC = {
+  cve_id: string;
+  title: string;
+  severity: string;
+  cvss_score: number;
+  last_checked_at: string;
+  recheck_after?: string;
+  recheck_due: boolean;
+};
+
+export type CuratorStatus = {
+  enabled: boolean;
+  paused: boolean;
+  settings: CuratorSettings;
+  last_run: CuratorRun | null;
+  active_run: CuratorRun | null;
+  paused_run: CuratorRun | null;
+  active_job: CuratorActiveJob | null;
+  counts: KBStats;
+  pending_no_poc: CuratorPendingNoPOC[];
+  pending_no_poc_count: number;
+  tokens_total: number;
+  usage: {
+    tokens_total: number;
+    last_run_tokens: number;
+  };
+};
+
+export type CuratorRunTriggerResponse = {
+  job_id: string;
+  status: string;
+  trigger: string;
+};
+
+export type CuratorControlResponse = {
+  status: string;
+  paused?: boolean;
+  run_id?: string;
+  job_id?: string;
+  canceled_jobs?: number;
+  stopped?: boolean;
+  existing?: boolean;
+  run?: CuratorRun | null;
+};

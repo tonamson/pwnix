@@ -22,15 +22,20 @@ import {
 import {
   createIntelProvider,
   deleteIntelProvider,
+  getCuratorSettings,
   getIntelSettings,
   testIntelProvider,
+  updateCuratorSettings,
   updateIntelProvider,
   updateIntelSettings,
 } from '@/lib/api';
+import {parseCuratorRoutingText} from '@/lib/curator.mjs';
 import {formatDateTimeLocal} from '@/lib/format';
 import {errorMessage} from '@/lib/run';
 import {useToken} from '@/lib/token';
 import type {
+  CuratorSettings,
+  CuratorSettingsInput,
   IntelProvider,
   IntelProviderInput,
   IntelSettings,
@@ -45,6 +50,16 @@ const SOURCE_OPTIONS = [
   {value: 'kev', labelKey: 'sourceKev'},
   {value: 'epss', labelKey: 'sourceEpss'},
   {value: 'exploitdb', labelKey: 'sourceExploitdb'},
+] as const;
+
+const CURATOR_SOURCE_OPTIONS = [
+  {value: 'nvd', labelKey: 'curatorSourceNvd'},
+  {value: 'nvd_published', labelKey: 'curatorSourceNvdPublished'},
+  {value: 'nvd_modified', labelKey: 'curatorSourceNvdModified'},
+  {value: 'cve_list', labelKey: 'curatorSourceCveList'},
+  {value: 'osv', labelKey: 'curatorSourceOsv'},
+  {value: 'ghsa', labelKey: 'curatorSourceGhsa'},
+  {value: 'kev', labelKey: 'curatorSourceKev'},
 ] as const;
 
 const PROVIDER_KINDS = [
@@ -107,6 +122,57 @@ const EMPTY_SETTINGS_FORM: SettingsForm = {
   auto_web_research: false,
   allowlistText: '',
 };
+
+type CuratorForm = {
+  enabled: boolean;
+  interval_minutes: string;
+  initial_backfill_days: string;
+  pending_recheck_days: string;
+  max_items_per_run: string;
+  token_budget_per_run: string;
+  modelRoutingText: string;
+  enabled_sources: string[];
+};
+
+const EMPTY_CURATOR_FORM: CuratorForm = {
+  enabled: false,
+  interval_minutes: '360',
+  initial_backfill_days: '30',
+  pending_recheck_days: '30',
+  max_items_per_run: '100',
+  token_budget_per_run: '200000',
+  modelRoutingText: '{}',
+  enabled_sources: [],
+};
+
+function curatorSettingsToForm(settings: CuratorSettings): CuratorForm {
+  const sources = Array.isArray(settings.enabled_sources)
+    ? settings.enabled_sources.filter((value) =>
+        CURATOR_SOURCE_OPTIONS.some((option) => option.value === value),
+      )
+    : [];
+  const routing = settings.model_routing ?? settings.model_routing_json ?? {};
+  let routingText = '{}';
+  try {
+    routingText = JSON.stringify(
+      routing && typeof routing === 'object' && !Array.isArray(routing) ? routing : {},
+      null,
+      2,
+    );
+  } catch {
+    routingText = '{}';
+  }
+  return {
+    enabled: Boolean(settings.enabled),
+    interval_minutes: String(settings.interval_minutes ?? 360),
+    initial_backfill_days: String(settings.initial_backfill_days ?? 30),
+    pending_recheck_days: String(settings.pending_recheck_days ?? 30),
+    max_items_per_run: String(settings.max_items_per_run ?? 100),
+    token_budget_per_run: String(settings.token_budget_per_run ?? 200000),
+    modelRoutingText: routingText,
+    enabled_sources: sources,
+  };
+}
 
 type ProviderFormValues = {
   kind: string;
@@ -466,6 +532,20 @@ export default function CveResearchClient() {
   const [togglingId, setTogglingId] = useState<string | null>(null);
   const [testResults, setTestResults] = useState<Record<string, ProviderTestState>>({});
 
+  const [curatorForm, setCuratorForm] = useState<CuratorForm>(EMPTY_CURATOR_FORM);
+  const [curatorUpdatedAt, setCuratorUpdatedAt] = useState('');
+  const [curatorError, setCuratorError] = useState('');
+  const [curatorLoading, setCuratorLoading] = useState(false);
+  const [curatorLoaded, setCuratorLoaded] = useState(false);
+  const [curatorSaving, setCuratorSaving] = useState(false);
+  const [curatorSettingsError, setCuratorSettingsError] = useState('');
+  const [curatorRetryTick, setCuratorRetryTick] = useState(0);
+
+  function applyCuratorSettings(settings: CuratorSettings) {
+    setCuratorForm(curatorSettingsToForm(settings));
+    setCuratorUpdatedAt(settings.updated_at ?? '');
+  }
+
   function applySettings(settings: IntelSettings) {
     setForm(settingsToForm(settings));
     setProviders(Array.isArray(settings.providers) ? settings.providers : []);
@@ -505,6 +585,45 @@ export default function CveResearchClient() {
     void load();
     return () => controller.abort();
   }, [ready, token, retryTick]);
+
+  useEffect(() => {
+    if (!ready) return;
+    if (!token) {
+      setCuratorForm(EMPTY_CURATOR_FORM);
+      setCuratorUpdatedAt('');
+      setCuratorLoading(false);
+      setCuratorLoaded(false);
+      setCuratorError('');
+      return;
+    }
+    const controller = new AbortController();
+    const {signal} = controller;
+    async function load() {
+      setCuratorLoading(true);
+      setCuratorError('');
+      try {
+        const settings = await getCuratorSettings({signal});
+        if (signal.aborted) return;
+        applyCuratorSettings(settings);
+        setCuratorLoaded(true);
+      } catch (err) {
+        if (signal.aborted) return;
+        if (
+          typeof err === 'object' &&
+          err !== null &&
+          (err as {name?: unknown}).name === 'AbortError'
+        ) {
+          return;
+        }
+        setCuratorError(errorMessage(err));
+        setCuratorLoaded(true);
+      } finally {
+        if (!signal.aborted) setCuratorLoading(false);
+      }
+    }
+    void load();
+    return () => controller.abort();
+  }, [ready, token, curatorRetryTick]);
 
   function toggleSource(value: string) {
     setForm((current) => ({
@@ -551,6 +670,62 @@ export default function CveResearchClient() {
       toast({title: t('settingsSaveError'), description: message, tone: 'danger'});
     } finally {
       setSavingSettings(false);
+    }
+  }
+
+  function toggleCuratorSource(value: string) {
+    setCuratorForm((current) => ({
+      ...current,
+      enabled_sources: current.enabled_sources.includes(value)
+        ? current.enabled_sources.filter((item) => item !== value)
+        : [...current.enabled_sources, value],
+    }));
+  }
+
+  async function saveCuratorSettings(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const interval = parseInRange(curatorForm.interval_minutes, 1, 1440);
+    const backfill = parseInRange(curatorForm.initial_backfill_days, 1, 365);
+    const recheck = parseInRange(curatorForm.pending_recheck_days, 1, 365);
+    const maxItems = parseInRange(curatorForm.max_items_per_run, 1, 500);
+    const budget = parseInRange(curatorForm.token_budget_per_run, 0, 1000000000);
+    if (
+      interval === null ||
+      backfill === null ||
+      recheck === null ||
+      maxItems === null ||
+      budget === null
+    ) {
+      setCuratorSettingsError(t('curatorValidationRanges'));
+      return;
+    }
+    const routing = parseCuratorRoutingText(curatorForm.modelRoutingText);
+    if (!routing.ok) {
+      setCuratorSettingsError(t('curatorValidationRouting'));
+      return;
+    }
+    const payload: CuratorSettingsInput = {
+      enabled: curatorForm.enabled,
+      interval_minutes: interval,
+      initial_backfill_days: backfill,
+      pending_recheck_days: recheck,
+      max_items_per_run: maxItems,
+      token_budget_per_run: budget,
+      model_routing: routing.routing,
+      enabled_sources: curatorForm.enabled_sources,
+    };
+    setCuratorSettingsError('');
+    setCuratorSaving(true);
+    try {
+      const saved = await updateCuratorSettings(payload);
+      applyCuratorSettings(saved);
+      toast({title: t('curatorSaved'), tone: 'success'});
+    } catch (err) {
+      const message = errorMessage(err);
+      setCuratorSettingsError(message);
+      toast({title: t('curatorSaveError'), description: message, tone: 'danger'});
+    } finally {
+      setCuratorSaving(false);
     }
   }
 
@@ -911,6 +1086,261 @@ export default function CveResearchClient() {
                   </Button>
                 </div>
               </form>
+            </CardContent>
+          </Card>
+
+          <Card>
+            <CardHeader>
+              <CardTitle as="h3">{t('curatorTitle')}</CardTitle>
+              <p className="text-xs text-muted">{t('curatorHint')}</p>
+              {curatorUpdatedAt ? (
+                <p className="text-xs text-muted">
+                  {t('curatorUpdatedMeta', {
+                    time: formatDateTimeLocal(curatorUpdatedAt, locale),
+                  })}
+                </p>
+              ) : null}
+            </CardHeader>
+            <CardContent>
+              {curatorError ? (
+                <ErrorState
+                  title={t('curatorLoadErrorTitle')}
+                  message={curatorError}
+                  onRetry={() => setCuratorRetryTick((value) => value + 1)}
+                  retryLabel={t('retry')}
+                />
+              ) : !curatorLoaded || (curatorLoading && !curatorUpdatedAt) ? (
+                <div className="space-y-3" aria-busy="true">
+                  <p role="status" className="sr-only">
+                    {t('loading')}
+                  </p>
+                  <Skeleton className="h-48" />
+                </div>
+              ) : (
+                <form className="space-y-5" onSubmit={saveCuratorSettings}>
+                  <div className="space-y-1">
+                    <label className="flex items-center gap-2 text-sm text-text">
+                      <input
+                        id="curator-enabled"
+                        type="checkbox"
+                        className="h-4 w-4 rounded border-border"
+                        checked={curatorForm.enabled}
+                        onChange={(event) =>
+                          setCuratorForm((current) => ({
+                            ...current,
+                            enabled: event.target.checked,
+                          }))
+                        }
+                        aria-describedby="curator-enabled-hint"
+                      />
+                      {t('curatorEnabled')}
+                    </label>
+                    <p id="curator-enabled-hint" className="text-xs text-muted">
+                      {t('curatorEnabledHint')}
+                    </p>
+                    <p className="text-xs text-muted">{t('curatorPausedNote')}</p>
+                  </div>
+
+                  <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
+                    <div className="space-y-1">
+                      <label
+                        htmlFor="curator-interval"
+                        className="block text-xs font-medium text-muted"
+                      >
+                        {t('curatorInterval')}
+                      </label>
+                      <Input
+                        id="curator-interval"
+                        type="number"
+                        min={1}
+                        max={1440}
+                        step={1}
+                        value={curatorForm.interval_minutes}
+                        onChange={(event) =>
+                          setCuratorForm((current) => ({
+                            ...current,
+                            interval_minutes: event.target.value,
+                          }))
+                        }
+                        aria-describedby="curator-interval-hint"
+                      />
+                      <p id="curator-interval-hint" className="text-xs text-muted">
+                        {t('curatorIntervalHint')}
+                      </p>
+                    </div>
+                    <div className="space-y-1">
+                      <label
+                        htmlFor="curator-backfill"
+                        className="block text-xs font-medium text-muted"
+                      >
+                        {t('curatorInitialBackfillDays')}
+                      </label>
+                      <Input
+                        id="curator-backfill"
+                        type="number"
+                        min={1}
+                        max={365}
+                        step={1}
+                        value={curatorForm.initial_backfill_days}
+                        onChange={(event) =>
+                          setCuratorForm((current) => ({
+                            ...current,
+                            initial_backfill_days: event.target.value,
+                          }))
+                        }
+                        aria-describedby="curator-backfill-hint"
+                      />
+                      <p id="curator-backfill-hint" className="text-xs text-muted">
+                        {t('curatorInitialBackfillDaysHint')}
+                      </p>
+                    </div>
+                    <div className="space-y-1">
+                      <label
+                        htmlFor="curator-recheck"
+                        className="block text-xs font-medium text-muted"
+                      >
+                        {t('curatorPendingRecheckDays')}
+                      </label>
+                      <Input
+                        id="curator-recheck"
+                        type="number"
+                        min={1}
+                        max={365}
+                        step={1}
+                        value={curatorForm.pending_recheck_days}
+                        onChange={(event) =>
+                          setCuratorForm((current) => ({
+                            ...current,
+                            pending_recheck_days: event.target.value,
+                          }))
+                        }
+                        aria-describedby="curator-recheck-hint"
+                      />
+                      <p id="curator-recheck-hint" className="text-xs text-muted">
+                        {t('curatorPendingRecheckDaysHint')}
+                      </p>
+                    </div>
+                    <div className="space-y-1">
+                      <label
+                        htmlFor="curator-max-items"
+                        className="block text-xs font-medium text-muted"
+                      >
+                        {t('curatorMaxItemsPerRun')}
+                      </label>
+                      <Input
+                        id="curator-max-items"
+                        type="number"
+                        min={1}
+                        max={500}
+                        step={1}
+                        value={curatorForm.max_items_per_run}
+                        onChange={(event) =>
+                          setCuratorForm((current) => ({
+                            ...current,
+                            max_items_per_run: event.target.value,
+                          }))
+                        }
+                        aria-describedby="curator-max-items-hint"
+                      />
+                      <p id="curator-max-items-hint" className="text-xs text-muted">
+                        {t('curatorMaxItemsPerRunHint')}
+                      </p>
+                    </div>
+                    <div className="space-y-1">
+                      <label
+                        htmlFor="curator-token-budget"
+                        className="block text-xs font-medium text-muted"
+                      >
+                        {t('curatorTokenBudgetPerRun')}
+                      </label>
+                      <Input
+                        id="curator-token-budget"
+                        type="number"
+                        min={0}
+                        max={1000000000}
+                        step={1}
+                        value={curatorForm.token_budget_per_run}
+                        onChange={(event) =>
+                          setCuratorForm((current) => ({
+                            ...current,
+                            token_budget_per_run: event.target.value,
+                          }))
+                        }
+                        aria-describedby="curator-token-budget-hint"
+                      />
+                      <p id="curator-token-budget-hint" className="text-xs text-muted">
+                        {t('curatorTokenBudgetPerRunHint')}
+                      </p>
+                    </div>
+                  </div>
+
+                  <fieldset className="space-y-2">
+                    <legend className="text-xs font-medium text-muted">
+                      {t('curatorSourcesLabel')}
+                    </legend>
+                    <p className="text-xs text-muted">{t('curatorSourcesHint')}</p>
+                    <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-3">
+                      {CURATOR_SOURCE_OPTIONS.map((option) => {
+                        const checked = curatorForm.enabled_sources.includes(option.value);
+                        const inputId = `curator-source-${option.value}`;
+                        return (
+                          <label
+                            key={option.value}
+                            htmlFor={inputId}
+                            className="flex items-center gap-2 rounded-card border border-border px-3 py-2 text-sm text-text"
+                          >
+                            <input
+                              id={inputId}
+                              type="checkbox"
+                              className="h-4 w-4 rounded border-border"
+                              checked={checked}
+                              onChange={() => toggleCuratorSource(option.value)}
+                            />
+                            {t(option.labelKey)}
+                          </label>
+                        );
+                      })}
+                    </div>
+                  </fieldset>
+
+                  <div className="space-y-1">
+                    <label
+                      htmlFor="curator-model-routing"
+                      className="block text-xs font-medium text-muted"
+                    >
+                      {t('curatorModelRouting')}
+                    </label>
+                    <Textarea
+                      id="curator-model-routing"
+                      rows={5}
+                      className="font-mono text-xs"
+                      value={curatorForm.modelRoutingText}
+                      onChange={(event) =>
+                        setCuratorForm((current) => ({
+                          ...current,
+                          modelRoutingText: event.target.value,
+                        }))
+                      }
+                      placeholder={t('curatorModelRoutingPlaceholder')}
+                      aria-describedby="curator-model-routing-hint"
+                    />
+                    <p id="curator-model-routing-hint" className="text-xs text-muted">
+                      {t('curatorModelRoutingHint')}
+                    </p>
+                  </div>
+
+                  {curatorSettingsError ? (
+                    <p role="alert" className="text-sm text-danger">
+                      {curatorSettingsError}
+                    </p>
+                  ) : null}
+                  <div>
+                    <Button type="submit" size="sm" loading={curatorSaving}>
+                      {curatorSaving ? t('curatorSaving') : t('curatorSave')}
+                    </Button>
+                  </div>
+                </form>
+              )}
             </CardContent>
           </Card>
 

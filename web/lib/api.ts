@@ -1,14 +1,31 @@
 import {getToken, setToken} from '@/lib/token';
 import {apiPaths} from '@/lib/apiPaths.mjs';
-import type {LogEventsQuery, UsageStatsQuery} from '@/lib/apiPaths.mjs';
+import type {
+  CuratorRunsQuery,
+  KBSearchQuery,
+  LogEventsQuery,
+  UsageStatsQuery,
+} from '@/lib/apiPaths.mjs';
 import type {
   Approval,
   Artifact,
   CaseItem,
+  CuratorControlResponse,
+  CuratorRun,
+  CuratorRunTriggerResponse,
+  CuratorRunsResponse,
+  CuratorSettings,
+  CuratorSettingsInput,
+  CuratorStatus,
   Engagement,
   EngagementInput,
   GraphSnapshot,
   Health,
+  KBEntry,
+  KBPOCResult,
+  KBRebuildFTSResponse,
+  KBSearchResponse,
+  KBStats,
   ListResponse,
   LogEventsResponse,
   Node,
@@ -42,8 +59,9 @@ import type {
 
 export {getToken, setToken};
 export {apiPaths};
-export type {LogEventsQuery, UsageStatsQuery};
+export type {CuratorRunsQuery, KBSearchQuery, LogEventsQuery, UsageStatsQuery};
 export type UsageStatsParams = UsageStatsQuery;
+export type KBSearchParams = KBSearchQuery;
 
 export const API_BASE = process.env.NEXT_PUBLIC_API_BASE ?? '';
 
@@ -538,4 +556,92 @@ export function getLogEvents(
   options: ApiRequestOptions = {},
 ): Promise<LogEventsResponse> {
   return apiFetch<LogEventsResponse>(apiPaths.logsEvents(params), {signal: options.signal});
+}
+
+// ---------------------------------------------------------------------------
+// Knowledge base (CVE Library)
+// ---------------------------------------------------------------------------
+
+export function searchKB(
+  params: KBSearchQuery = {},
+  options: ApiRequestOptions = {},
+): Promise<KBSearchResponse> {
+  return apiFetch<KBSearchResponse>(apiPaths.kbSearch(params), {signal: options.signal});
+}
+
+export function getKBEntry(cveId: string, options: ApiRequestOptions = {}): Promise<KBEntry> {
+  return apiFetch<KBEntry>(apiPaths.kbEntry(cveId), {signal: options.signal});
+}
+
+export function getKBPOC(pocId: string, options: ApiRequestOptions = {}): Promise<KBPOCResult> {
+  return apiFetch<KBPOCResult>(apiPaths.kbPOC(pocId), {signal: options.signal});
+}
+
+export async function deleteKBEntry(cveId: string): Promise<void> {
+  await apiFetch<null>(apiPaths.kbEntry(cveId), {method: 'DELETE'});
+}
+
+export function rebuildKBFTS(): Promise<KBRebuildFTSResponse> {
+  return apiFetch<KBRebuildFTSResponse>(apiPaths.kbRebuildFTS(), {method: 'POST'});
+}
+
+export function getKBStats(options: ApiRequestOptions = {}): Promise<KBStats> {
+  return apiFetch<KBStats>(apiPaths.kbStats(), {signal: options.signal});
+}
+
+// ---------------------------------------------------------------------------
+// Curator settings, status, runs and controls
+// ---------------------------------------------------------------------------
+
+export function getCuratorSettings(options: ApiRequestOptions = {}): Promise<CuratorSettings> {
+  return apiFetch<CuratorSettings>(apiPaths.cveResearchCuratorSettings(), {
+    signal: options.signal,
+  });
+}
+
+export function updateCuratorSettings(input: CuratorSettingsInput): Promise<CuratorSettings> {
+  return apiFetch<CuratorSettings>(
+    apiPaths.cveResearchCuratorSettings(),
+    jsonInit('PUT', input),
+  );
+}
+
+export function getCuratorStatus(options: ApiRequestOptions = {}): Promise<CuratorStatus> {
+  return apiFetch<CuratorStatus>(apiPaths.curatorStatus(), {signal: options.signal});
+}
+
+export function runCurator(input: {
+  trigger?: string;
+  max_items?: number;
+} = {}): Promise<CuratorRunTriggerResponse> {
+  return apiFetch<CuratorRunTriggerResponse>(
+    apiPaths.curatorRunTrigger(),
+    jsonInit('POST', input),
+  );
+}
+
+export function pauseCurator(): Promise<CuratorControlResponse> {
+  return apiFetch<CuratorControlResponse>(apiPaths.curatorPause(), {method: 'POST'});
+}
+
+export function resumeCurator(): Promise<CuratorControlResponse> {
+  return apiFetch<CuratorControlResponse>(apiPaths.curatorResume(), {method: 'POST'});
+}
+
+export function stopCurator(): Promise<CuratorControlResponse> {
+  return apiFetch<CuratorControlResponse>(apiPaths.curatorStop(), {method: 'POST'});
+}
+
+export function listCuratorRuns(
+  params: CuratorRunsQuery = {},
+  options: ApiRequestOptions = {},
+): Promise<CuratorRunsResponse> {
+  return apiFetch<CuratorRunsResponse>(apiPaths.curatorRuns(params), {signal: options.signal});
+}
+
+export function getCuratorRun(
+  id: string,
+  options: ApiRequestOptions = {},
+): Promise<CuratorRun> {
+  return apiFetch<CuratorRun>(apiPaths.curatorRun(id), {signal: options.signal});
 }

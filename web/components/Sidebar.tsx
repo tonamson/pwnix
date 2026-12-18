@@ -13,6 +13,8 @@ export type NavIconName =
   | 'reports'
   | 'stats'
   | 'logs'
+  | 'cveLibrary'
+  | 'curator'
   | 'providers'
   | 'settings';
 
@@ -40,6 +42,7 @@ export const NAV_GROUPS: NavGroup[] = [
       {href: '/engagements', labelKey: 'engagements', icon: 'engagements'},
       {href: '/runs', labelKey: 'runs', icon: 'runs'},
       {href: '/approvals', labelKey: 'approvals', icon: 'approvals'},
+      {href: '/curator', labelKey: 'curator', icon: 'curator'},
     ],
   },
   {
@@ -47,6 +50,7 @@ export const NAV_GROUPS: NavGroup[] = [
     items: [
       {href: '/reports', labelKey: 'reports', icon: 'reports'},
       {href: '/stats', labelKey: 'stats', icon: 'stats'},
+      {href: '/cve-library', labelKey: 'cveLibrary', icon: 'cveLibrary'},
       {href: '/logs', labelKey: 'logs', icon: 'logs'},
     ],
   },
@@ -146,6 +150,21 @@ function NavIcon({name}: {name: NavIconName}) {
       return (
         <svg {...common}>
           <path d="M4 6h16M4 12h16M4 18h10" />
+        </svg>
+      );
+    case 'cveLibrary':
+      return (
+        <svg {...common}>
+          <path d="M5 4h11a3 3 0 013 3v13H8a3 3 0 01-3-3z" />
+          <path d="M5 17a3 3 0 013-3h11M9 8h6M9 11h4" />
+        </svg>
+      );
+    case 'curator':
+      return (
+        <svg {...common}>
+          <path d="M4 7h10M4 12h7M4 17h9" />
+          <path d="M17 3l1.2 2.8L21 7l-2.8 1.2L17 11l-1.2-2.8L13 7l2.8-1.2z" />
+          <path d="M18 15l.8 1.7L20.5 18l-1.7.8L18 20.5l-.8-1.7L15.5 18l1.7-.8z" />
         </svg>
       );
     case 'providers':

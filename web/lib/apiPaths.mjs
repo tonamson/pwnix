@@ -73,10 +73,53 @@ export const apiPaths = {
 
   // CVE research settings and intel providers.
   cveResearchSettings: () => '/api/v1/settings/cve-research',
+  cveResearchCuratorSettings: () => '/api/v1/settings/cve-research/curator',
   cveResearchProviders: () => '/api/v1/settings/cve-research/providers',
   cveResearchProvider: (id) => `/api/v1/settings/cve-research/providers/${encodeId(id)}`,
   cveResearchProviderTest: (id) =>
     `/api/v1/settings/cve-research/providers/${encodeId(id)}/test`,
+
+  // Curator dashboard and controls.
+  curatorStatus: () => '/api/v1/curator/status',
+  curatorRuns: (params = {}) =>
+    `/api/v1/curator/runs${queryString({
+      limit: params.limit,
+      offset: params.offset,
+      status: params.status,
+    })}`,
+  curatorRun: (id) => `/api/v1/curator/runs/${encodeId(id)}`,
+  curatorRunTrigger: () => '/api/v1/curator/run',
+  curatorPause: () => '/api/v1/curator/pause',
+  curatorResume: () => '/api/v1/curator/resume',
+  curatorStop: () => '/api/v1/curator/stop',
+
+  // Knowledge base search, entries, PoC text view and maintenance.
+  kbSearch: (params = {}) =>
+    `/api/v1/kb/search${queryString({
+      query: params.query,
+      cve_id: params.cve_id,
+      vendor: params.vendor,
+      product: params.product,
+      cpe: params.cpe,
+      cvss_min: params.cvss_min,
+      epss_min: params.epss_min,
+      kev: params.kev,
+      has_poc: params.has_poc,
+      has_writeup: params.has_writeup,
+      vuln_class: params.vuln_class,
+      severity: params.severity,
+      since_days: params.since_days,
+      since: params.since,
+      until: params.until,
+      status: params.status,
+      sort: params.sort,
+      limit: params.limit,
+      offset: params.offset,
+    })}`,
+  kbStats: () => '/api/v1/kb/stats',
+  kbRebuildFTS: () => '/api/v1/kb/rebuild-fts',
+  kbEntry: (id) => `/api/v1/kb/${encodeId(id)}`,
+  kbPOC: (id) => `/api/v1/kb/pocs/${encodeId(id)}`,
 
   // Tools, artifacts, stats, logs.
   tools: () => '/api/v1/tools',

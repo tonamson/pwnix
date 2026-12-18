@@ -19,6 +19,34 @@ export type RunsQuery = {
   engagement_id?: string;
 };
 
+export type KBSearchQuery = {
+  query?: string;
+  cve_id?: string;
+  vendor?: string;
+  product?: string;
+  cpe?: string;
+  cvss_min?: number | string;
+  epss_min?: number | string;
+  kev?: boolean;
+  has_poc?: boolean;
+  has_writeup?: boolean;
+  vuln_class?: string;
+  severity?: string;
+  since_days?: number | string;
+  since?: string;
+  until?: string;
+  status?: string;
+  sort?: string;
+  limit?: number | string;
+  offset?: number | string;
+};
+
+export type CuratorRunsQuery = {
+  limit?: number | string;
+  offset?: number | string;
+  status?: string;
+};
+
 export type ApiPaths = {
   health: () => string;
   providers: () => string;
@@ -54,9 +82,22 @@ export type ApiPaths = {
   rateLimitRules: () => string;
   rateLimitRule: (id: string) => string;
   cveResearchSettings: () => string;
+  cveResearchCuratorSettings: () => string;
   cveResearchProviders: () => string;
   cveResearchProvider: (id: string) => string;
   cveResearchProviderTest: (id: string) => string;
+  curatorStatus: () => string;
+  curatorRuns: (params?: CuratorRunsQuery) => string;
+  curatorRun: (id: string) => string;
+  curatorRunTrigger: () => string;
+  curatorPause: () => string;
+  curatorResume: () => string;
+  curatorStop: () => string;
+  kbSearch: (params?: KBSearchQuery) => string;
+  kbStats: () => string;
+  kbRebuildFTS: () => string;
+  kbEntry: (id: string) => string;
+  kbPOC: (id: string) => string;
   tools: () => string;
   artifact: (id: string) => string;
   artifactContent: (id: string) => string;
