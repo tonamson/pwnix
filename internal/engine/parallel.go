@@ -42,6 +42,89 @@ type parallelNodeResult struct {
 	err    error
 }
 
+// parallelNodeContextKey marks a node execution context belonging to the
+// parallel scheduler. Node goroutines use it to defer run-level transitions
+// (pause/stop/failure) to the scheduler after sibling drain.
+type parallelNodeContextKey struct{}
+
+func withParallelNodeContext(ctx context.Context) context.Context {
+	return context.WithValue(ctx, parallelNodeContextKey{}, true)
+}
+
+func isParallelNodeContext(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	v, _ := ctx.Value(parallelNodeContextKey{}).(bool)
+	return v
+}
+
+// parallelNodeFailure defers failRun to the scheduler so sibling nodes are
+// cancelled and drained before the final snapshot/cleanup finalization.
+type parallelNodeFailure struct {
+	nodeID string
+	cause  error
+}
+
+func (f *parallelNodeFailure) Error() string {
+	if f == nil || f.cause == nil {
+		return "engine: run failed"
+	}
+	return f.cause.Error()
+}
+
+func (f *parallelNodeFailure) Unwrap() error {
+	if f == nil {
+		return nil
+	}
+	return f.cause
+}
+
+func asParallelNodeFailure(err error) (*parallelNodeFailure, bool) {
+	var failure *parallelNodeFailure
+	if errors.As(err, &failure) {
+		return failure, true
+	}
+	return nil, false
+}
+
+// parallelPauseSignal defers a pause transition (approval/budget/pause flag)
+// from a node goroutine to the scheduler after siblings are cancelled/drained.
+type parallelPauseSignal struct {
+	reason     string
+	budget     bool
+	usedTokens int64
+}
+
+func (p *parallelPauseSignal) Error() string {
+	if p != nil && p.budget {
+		return fmt.Sprintf("%v: budget exceeded", errPaused)
+	}
+	if p != nil && p.reason != "" {
+		return fmt.Sprintf("%v: %s", errPaused, p.reason)
+	}
+	return errPaused.Error()
+}
+
+func (p *parallelPauseSignal) Unwrap() error { return errPaused }
+
+// parallelApprovalPause defers pauseForApproval's run transition and events to
+// the scheduler after siblings are cancelled/drained.
+type parallelApprovalPause struct {
+	nodeID     string
+	approvalID string
+	toolName   string
+}
+
+func (p *parallelApprovalPause) Error() string {
+	if p == nil {
+		return errPaused.Error()
+	}
+	return fmt.Sprintf("%v: approval %s required for node %s", errPaused, p.approvalID, p.nodeID)
+}
+
+func (p *parallelApprovalPause) Unwrap() error { return errPaused }
+
 type resourceLockRenewState struct {
 	mu  sync.Mutex
 	err error
@@ -168,8 +251,9 @@ func readyParallelCandidates(nodes []domain.Node, edges []domain.NodeEdge, activ
 // runParallelNode executes one node with resource locks held, renewing them
 // while running and always releasing before reporting the result.
 func (e *Engine) runParallelNode(groupCtx context.Context, run domain.Run, node domain.Node, keys []string, results chan<- parallelNodeResult) {
-	execCtx, cancelExec := context.WithCancel(groupCtx)
+	baseCtx, cancelExec := context.WithCancel(groupCtx)
 	defer cancelExec()
+	execCtx := withParallelNodeContext(baseCtx)
 	err := func() (err error) {
 		var renewStop func() error
 		var renewState *resourceLockRenewState
@@ -208,6 +292,8 @@ func (e *Engine) runParallelNode(groupCtx context.Context, run domain.Run, node 
 // concurrently executing nodes, enforcing resource locks. It preserves the
 // serial scheduler's plan-before-agents ordering, report creation only after
 // all non-report nodes are terminal, pause/stop handling and error surfacing.
+// All active node goroutines are cancelled and drained before any run-level
+// pause/stop/failure transition, snapshot or cleanup is applied.
 func (e *Engine) executeParallelNodes(ctx context.Context, run *domain.Run, cancelRun context.CancelFunc) error {
 	if run == nil {
 		return errors.New("engine: run is nil")
@@ -222,9 +308,37 @@ func (e *Engine) executeParallelNodes(ctx context.Context, run *domain.Run, canc
 	drain := func() {
 		for len(active) > 0 {
 			res := <-results
-			delete(active, res.nodeID)
-			<-sem
+			if active[res.nodeID] {
+				delete(active, res.nodeID)
+				<-sem
+			}
 		}
+	}
+	abort := func(err error, nodeID string) error {
+		isControl := errors.Is(err, errPaused) || errors.Is(err, errStopped)
+		if isControl {
+			if cancelRun != nil {
+				cancelRun()
+			}
+		}
+		cancelGroup()
+		drain()
+		if isControl {
+			return e.applyParallelControlSignal(ctx, run.ID, err)
+		}
+		if failure, ok := asParallelNodeFailure(err); ok {
+			if ctx.Err() == nil {
+				return e.failRun(ctx, run, failure.nodeID, failure.cause)
+			}
+			if failure.cause != nil {
+				return failure.cause
+			}
+			return err
+		}
+		if nodeID != "" && ctx.Err() == nil {
+			return e.failRun(ctx, run, nodeID, err)
+		}
+		return err
 	}
 	handleResult := func(res parallelNodeResult) error {
 		if active[res.nodeID] {
@@ -234,24 +348,7 @@ func (e *Engine) executeParallelNodes(ctx context.Context, run *domain.Run, canc
 		if res.err == nil {
 			return nil
 		}
-		if errors.Is(res.err, errPaused) || errors.Is(res.err, errStopped) {
-			if cancelRun != nil {
-				cancelRun()
-			}
-		}
-		cancelGroup()
-		drain()
-		return res.err
-	}
-	abort := func(err error) error {
-		if errors.Is(err, errPaused) || errors.Is(err, errStopped) {
-			if cancelRun != nil {
-				cancelRun()
-			}
-		}
-		cancelGroup()
-		drain()
-		return err
+		return abort(res.err, res.nodeID)
 	}
 
 	waitInterval := parallelWaitInterval
@@ -268,19 +365,19 @@ func (e *Engine) executeParallelNodes(ctx context.Context, run *domain.Run, canc
 			drain()
 			return err
 		}
-		if err := e.checkRunControl(ctx, run.ID); err != nil {
-			return abort(err)
+		if err := e.peekRunControl(ctx, run.ID); err != nil {
+			return abort(err, "")
 		}
 		nodes, err := e.Store.ListNodesByRun(ctx, run.ID)
 		if err != nil {
-			return abort(fmt.Errorf("engine: list nodes: %w", err))
+			return abort(fmt.Errorf("engine: list nodes: %w", err), "")
 		}
 		edges, err := e.Store.ListNodeEdgesByRun(ctx, run.ID)
 		if err != nil {
-			return abort(fmt.Errorf("engine: list node edges: %w", err))
+			return abort(fmt.Errorf("engine: list node edges: %w", err), "")
 		}
 		if err := e.promoteReadyNodes(ctx, run.ID, nodes, edges); err != nil {
-			return abort(err)
+			return abort(err, "")
 		}
 
 		// Planner nodes run before any agent nodes.
@@ -342,13 +439,13 @@ func (e *Engine) executeParallelNodes(ctx context.Context, run *domain.Run, canc
 		if allNonReportTerminal && len(active) == 0 {
 			if !reportExists {
 				if err := e.createReportNode(ctx, run); err != nil {
-					return abort(err)
+					return abort(err, "")
 				}
 				continue
 			}
 			if reportTerminal {
 				if err := e.finalizeCompleted(ctx, run); err != nil {
-					return abort(err)
+					return abort(err, "")
 				}
 				return nil
 			}
@@ -365,7 +462,7 @@ func (e *Engine) executeParallelNodes(ctx context.Context, run *domain.Run, canc
 				continue
 			}
 			if err := e.failUnschedulable(ctx, run); err != nil {
-				return abort(err)
+				return abort(err, "")
 			}
 			return errors.New("engine: run has no schedulable nodes")
 		}
@@ -373,13 +470,14 @@ func (e *Engine) executeParallelNodes(ctx context.Context, run *domain.Run, canc
 		candidates := readyParallelCandidates(nodes, edges, active)
 		if len(active) == 0 && len(candidates) == 0 {
 			if err := e.failUnschedulable(ctx, run); err != nil {
-				return abort(err)
+				return abort(err, "")
 			}
 			return errors.New("engine: run has no schedulable nodes")
 		}
 
 		blocked := false
 		var fatalErr error
+		var fatalNodeID string
 		for i := range candidates {
 			if len(active) >= limit {
 				break
@@ -392,7 +490,7 @@ func (e *Engine) executeParallelNodes(ctx context.Context, run *domain.Run, canc
 			keys, perr := domain.ParseNodeResources(*cand)
 			if perr != nil {
 				fatalErr = fmt.Errorf("engine: parse node resources for node %s: %w", cand.ID, perr)
-				_ = e.failRun(ctx, run, cand.ID, fatalErr)
+				fatalNodeID = cand.ID
 				break
 			}
 			acquired := false
@@ -400,7 +498,7 @@ func (e *Engine) executeParallelNodes(ctx context.Context, run *domain.Run, canc
 				ok, _, aerr := e.Store.AcquireResourceLocks(ctx, keys, run.ID, cand.ID, e.resourceLockTTL(), e.now())
 				if aerr != nil {
 					fatalErr = fmt.Errorf("engine: acquire resource locks for node %s: %w", cand.ID, aerr)
-					_ = e.failRun(ctx, run, cand.ID, fatalErr)
+					fatalNodeID = cand.ID
 					break
 				}
 				if !ok {
@@ -418,6 +516,7 @@ func (e *Engine) executeParallelNodes(ctx context.Context, run *domain.Run, canc
 					cancelRel()
 				}
 				fatalErr = errors.New("engine: parallel scheduler semaphore out of sync")
+				fatalNodeID = cand.ID
 				break
 			}
 			if fatalErr != nil {
@@ -430,7 +529,7 @@ func (e *Engine) executeParallelNodes(ctx context.Context, run *domain.Run, canc
 			go e.runParallelNode(groupCtx, runCopy, nodeCopy, keysCopy, results)
 		}
 		if fatalErr != nil {
-			return abort(fatalErr)
+			return abort(fatalErr, fatalNodeID)
 		}
 
 		if len(active) > 0 {
@@ -470,8 +569,93 @@ func (e *Engine) executeParallelNodes(ctx context.Context, run *domain.Run, canc
 		// No active nodes, no dispatchable candidates and all non-report nodes
 		// were not terminal: fail closed rather than spin forever.
 		if err := e.failUnschedulable(ctx, run); err != nil {
-			return abort(err)
+			return abort(err, "")
 		}
 		return errors.New("engine: run has no schedulable nodes")
 	}
+}
+
+// applyParallelControlSignal applies a deferred pause/stop/approval/budget
+// transition after the parallel scheduler has cancelled and drained all active
+// node goroutines. It always uses a detached context so the transition stays
+// durable even when the run context was cancelled.
+func (e *Engine) applyParallelControlSignal(parent context.Context, runID string, signal error) error {
+	if parent == nil {
+		parent = context.Background()
+	}
+	dctx, cancel := detachedContext(parent)
+	defer cancel()
+	var stoppedNow bool
+	var result error
+	func() {
+		if e != nil {
+			e.stateMu.Lock()
+			defer e.stateMu.Unlock()
+		}
+		fresh, err := e.Store.GetRun(dctx, runID)
+		if err != nil {
+			result = err
+			return
+		}
+		if fresh.StopRequested || fresh.Status == domain.RunStopped {
+			if fresh.Status != domain.RunStopped && !isTerminalRun(fresh.Status) {
+				stoppedNow, err = e.markStoppedLocked(dctx, fresh)
+				if err != nil {
+					result = err
+					return
+				}
+			}
+			result = errStopped
+			return
+		}
+		if fresh.Status == domain.RunCompleted || fresh.Status == domain.RunFailed {
+			result = signal
+			return
+		}
+		var approval *parallelApprovalPause
+		if errors.As(signal, &approval) {
+			stoppedNow, result = e.pauseForApprovalLocked(dctx, fresh, approval.nodeID, approval.approvalID, approval.toolName)
+			return
+		}
+		var pause *parallelPauseSignal
+		if errors.As(signal, &pause) {
+			if pause.budget {
+				if err := e.markBudgetExceededLocked(dctx, fresh, pause.usedTokens); err != nil {
+					result = err
+					return
+				}
+				result = fmt.Errorf("%w: budget exceeded", errPaused)
+				return
+			}
+			reason := pause.reason
+			if reason == "" {
+				reason = "pause_requested"
+			}
+			if fresh.Status != domain.RunPaused {
+				if err := e.markPausedLocked(dctx, fresh, reason); err != nil {
+					result = err
+					return
+				}
+			}
+			result = errPaused
+			return
+		}
+		if errors.Is(signal, errStopped) {
+			result = errStopped
+			return
+		}
+		if fresh.Status != domain.RunPaused {
+			if err := e.markPausedLocked(dctx, fresh, "pause_requested"); err != nil {
+				result = err
+				return
+			}
+		}
+		result = errPaused
+	}()
+	if stoppedNow {
+		if cleanupErr := e.cleanupPhase3Run(dctx, runID, "run_stopped"); cleanupErr != nil {
+			return cleanupErr
+		}
+	}
+	return result
 }

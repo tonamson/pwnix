@@ -564,7 +564,9 @@ func (e *Engine) agentSet(run *domain.Run) *agents.Set {
 // guardBoundary checks stop/pause requests and the token budget for runID.
 // It returns nil when execution may continue, or a sentinel (errStopped,
 // errPaused, possibly wrapping budget context) after persisting the state
-// transition.
+// transition. Inside a parallel node goroutine the run-level transition is
+// deferred to the scheduler (after sibling cancellation/drain) and returned as
+// a typed pause/stop signal instead of being applied here.
 func (e *Engine) guardBoundary(ctx context.Context, runID string) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -581,7 +583,11 @@ func (e *Engine) guardBoundary(ctx context.Context, runID string) error {
 	case domain.RunFailed:
 		return fmt.Errorf("engine: run %s has failed", runID)
 	}
+	parallel := isParallelNodeContext(ctx)
 	if run.StopRequested {
+		if parallel {
+			return errStopped
+		}
 		if run.Status != domain.RunStopped {
 			if err := e.markStopped(ctx, run); err != nil {
 				return err
@@ -590,6 +596,9 @@ func (e *Engine) guardBoundary(ctx context.Context, runID string) error {
 		return errStopped
 	}
 	if run.PauseRequested {
+		if parallel {
+			return &parallelPauseSignal{reason: "pause_requested"}
+		}
 		if run.Status != domain.RunPaused {
 			if err := e.markPaused(ctx, run, "pause_requested"); err != nil {
 				return err
@@ -605,6 +614,9 @@ func (e *Engine) guardBoundary(ctx context.Context, runID string) error {
 		return err
 	}
 	if run.BudgetTokens > 0 && used >= int64(run.BudgetTokens) {
+		if parallel {
+			return &parallelPauseSignal{budget: true, usedTokens: used}
+		}
 		if err := e.markBudgetExceeded(ctx, run, used); err != nil {
 			return err
 		}

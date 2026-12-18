@@ -794,26 +794,35 @@ func (e *Engine) saveAwaitingApproval(ctx context.Context, engagementID string, 
 	return nil
 }
 
-func (e *Engine) pauseForApproval(ctx context.Context, run *domain.Run, nodeID, approvalID, toolName string) error {
-	if e != nil {
-		e.stateMu.Lock()
-		defer e.stateMu.Unlock()
-	}
+// pauseForApprovalLocked pauses the run for an approval request with the
+// caller holding stateMu. It reports whether this call transitioned the run
+// to stopped (so cleanupPhase3Run can run after stateMu is released).
+func (e *Engine) pauseForApprovalLocked(ctx context.Context, run *domain.Run, nodeID, approvalID, toolName string) (bool, error) {
 	fresh, err := e.reloadRun(ctx, run)
 	if err != nil {
-		return err
+		return false, err
 	}
 	run = fresh
+	if run.Status == domain.RunStopped {
+		return false, errStopped
+	}
 	if run.StopRequested {
-		if err := e.markStopped(ctx, run); err != nil {
-			return err
+		stoppedNow, err := e.markStoppedLocked(ctx, run)
+		if err != nil {
+			return false, err
 		}
-		return errStopped
+		return stoppedNow, errStopped
+	}
+	if run.Status == domain.RunCompleted || run.Status == domain.RunFailed {
+		return false, fmt.Errorf("engine: run %s is %s and cannot pause for approval", run.ID, run.Status)
+	}
+	if err := e.resetRunningNodes(ctx, run.ID, domain.NodeReady); err != nil {
+		return false, err
 	}
 	if run.Status != domain.RunPaused {
 		run.Status = domain.RunPaused
 		if err := e.Store.UpdateRun(ctx, *run); err != nil {
-			return fmt.Errorf("engine: update run paused for approval: %w", err)
+			return false, fmt.Errorf("engine: update run paused for approval: %w", err)
 		}
 	}
 	if err := e.appendEvent(ctx, &run.ID, nodeID, "approval_requested", domain.EventActorSystem, "", map[string]any{
@@ -821,7 +830,7 @@ func (e *Engine) pauseForApproval(ctx context.Context, run *domain.Run, nodeID, 
 		"approval_id": approvalID,
 		"tool_name":   toolName,
 	}); err != nil {
-		return err
+		return false, err
 	}
 	if err := e.saveCheckpointLocked(ctx, run, "awaiting_approval", map[string]any{
 		"node_id":              nodeID,
@@ -829,7 +838,7 @@ func (e *Engine) pauseForApproval(ctx context.Context, run *domain.Run, nodeID, 
 		"pending_approval_id":  approvalID,
 		"pending_approval_ids": []string{approvalID},
 	}); err != nil {
-		return err
+		return false, err
 	}
 	if err := e.appendEvent(ctx, &run.ID, nodeID, "run_paused", domain.EventActorSystem, "", map[string]any{
 		"run_id":      run.ID,
@@ -837,9 +846,36 @@ func (e *Engine) pauseForApproval(ctx context.Context, run *domain.Run, nodeID, 
 		"node_id":     nodeID,
 		"approval_id": approvalID,
 	}); err != nil {
+		return false, err
+	}
+	return false, errPaused
+}
+
+func (e *Engine) pauseForApproval(ctx context.Context, run *domain.Run, nodeID, approvalID, toolName string) error {
+	if isParallelNodeContext(ctx) {
+		// Parallel node goroutines must not mutate run state while sibling
+		// nodes may still be executing. The scheduler drains siblings first and
+		// then applies pauseForApprovalLocked under stateMu.
+		return &parallelApprovalPause{nodeID: nodeID, approvalID: approvalID, toolName: toolName}
+	}
+	var stoppedNow bool
+	var err error
+	func() {
+		if e != nil {
+			e.stateMu.Lock()
+			defer e.stateMu.Unlock()
+		}
+		stoppedNow, err = e.pauseForApprovalLocked(ctx, run, nodeID, approvalID, toolName)
+	}()
+	if err != nil && !stoppedNow {
 		return err
 	}
-	return errPaused
+	if stoppedNow {
+		if cerr := e.cleanupPhase3Run(ctx, run.ID, "run_stopped"); cerr != nil {
+			return cerr
+		}
+	}
+	return err
 }
 
 // executeWorkerNode runs one worker agent node from durable state, including
@@ -847,7 +883,7 @@ func (e *Engine) pauseForApproval(ctx context.Context, run *domain.Run, nodeID, 
 // AgentReport -> case item persistence.
 func (e *Engine) executeWorkerNode(ctx context.Context, run *domain.Run, node *domain.Node) error {
 	if !agents.ValidWorkerRole(node.AgentRole) {
-		return e.failRun(ctx, run, node.ID, fmt.Errorf("engine: invalid worker role %q", node.AgentRole))
+		return e.failNode(ctx, run, node.ID, fmt.Errorf("engine: invalid worker role %q", node.AgentRole))
 	}
 	if err := e.guardBoundary(ctx, run.ID); err != nil {
 		return err
@@ -855,7 +891,7 @@ func (e *Engine) executeWorkerNode(ctx context.Context, run *domain.Run, node *d
 	var state workerNodeState
 	if trimmed := strings.TrimSpace(node.OutputJSON); trimmed != "" && trimmed != "{}" {
 		if err := json.Unmarshal([]byte(trimmed), &state); err != nil {
-			return e.failRun(ctx, run, node.ID, fmt.Errorf("engine: decode node state: %w", err))
+			return e.failNode(ctx, run, node.ID, fmt.Errorf("engine: decode node state: %w", err))
 		}
 	}
 	awaiting := node.Status == domain.NodeWaitingApproval || state.Phase == "awaiting_approval"
@@ -873,7 +909,7 @@ func (e *Engine) executeWorkerNode(ctx context.Context, run *domain.Run, node *d
 	for _, m := range rawMessages {
 		var pm providers.Message
 		if err := json.Unmarshal([]byte(m.ContentJSON), &pm); err != nil {
-			return e.failRun(ctx, run, node.ID, fmt.Errorf("engine: decode agent message %s: %w", m.ID, err))
+			return e.failNode(ctx, run, node.ID, fmt.Errorf("engine: decode agent message %s: %w", m.ID, err))
 		}
 		if pm.Role == "" {
 			pm.Role = providers.Role(m.Role)
@@ -930,12 +966,12 @@ func (e *Engine) executeWorkerNode(ctx context.Context, run *domain.Run, node *d
 
 	if awaiting {
 		if strings.TrimSpace(state.ApprovalID) == "" || state.ToolCall == nil {
-			return e.failRun(ctx, run, node.ID, errors.New("engine: awaiting-approval node is missing approval state"))
+			return e.failNode(ctx, run, node.ID, errors.New("engine: awaiting-approval node is missing approval state"))
 		}
 		approval, err := e.Store.GetApproval(ctx, state.ApprovalID)
 		if err != nil {
 			if errors.Is(err, store.ErrNotFound) {
-				return e.failRun(ctx, run, node.ID, fmt.Errorf("engine: approval %q not found", state.ApprovalID))
+				return e.failNode(ctx, run, node.ID, fmt.Errorf("engine: approval %q not found", state.ApprovalID))
 			}
 			return fmt.Errorf("engine: load approval: %w", err)
 		}
@@ -948,6 +984,9 @@ func (e *Engine) executeWorkerNode(ctx context.Context, run *domain.Run, node *d
 				if err := e.Store.UpdateNode(ctx, *node); err != nil {
 					return fmt.Errorf("engine: restore waiting approval node: %w", err)
 				}
+			}
+			if isParallelNodeContext(ctx) {
+				return &parallelPauseSignal{reason: "approval_pending"}
 			}
 			if err := e.markPaused(ctx, run, "approval_pending"); err != nil {
 				return err
@@ -965,7 +1004,7 @@ func (e *Engine) executeWorkerNode(ctx context.Context, run *domain.Run, node *d
 				if ctx.Err() != nil {
 					return ctx.Err()
 				}
-				return e.failRun(ctx, run, node.ID, err)
+				return e.failNode(ctx, run, node.ID, err)
 			}
 			if err := appendPersisted(ctx, toolResultMessageFromOutcome(call, outcome, nonce)); err != nil {
 				return err
@@ -1007,7 +1046,7 @@ func (e *Engine) executeWorkerNode(ctx context.Context, run *domain.Run, node *d
 			state = workerNodeState{}
 			awaiting = false
 		default:
-			return e.failRun(ctx, run, node.ID, fmt.Errorf("engine: approval %q has unsupported status %q", approval.ID, approval.Status))
+			return e.failNode(ctx, run, node.ID, fmt.Errorf("engine: approval %q has unsupported status %q", approval.ID, approval.Status))
 		}
 	} else {
 		if err := startAttempt(); err != nil {
@@ -1029,11 +1068,11 @@ func (e *Engine) executeWorkerNode(ctx context.Context, run *domain.Run, node *d
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
-			return e.failRun(ctx, run, node.ID, err)
+			return e.failNode(ctx, run, node.ID, err)
 		}
 		if outcome.Status == agents.ToolStatusNeedsApproval {
 			if strings.TrimSpace(outcome.ApprovalID) == "" {
-				return e.failRun(ctx, run, node.ID, fmt.Errorf("engine: tool %q requires approval but no approval id was returned", call.Name))
+				return e.failNode(ctx, run, node.ID, fmt.Errorf("engine: tool %q requires approval but no approval id was returned", call.Name))
 			}
 			if err := e.saveAwaitingApproval(ctx, run.EngagementID, node, call, outcome.ApprovalID, nonce); err != nil {
 				return err
@@ -1046,22 +1085,22 @@ func (e *Engine) executeWorkerNode(ctx context.Context, run *domain.Run, node *d
 	}
 
 	if e.Router == nil {
-		return e.failRun(ctx, run, node.ID, errors.New("engine: router is not configured"))
+		return e.failNode(ctx, run, node.ID, errors.New("engine: router is not configured"))
 	}
 	if e.Agents == nil {
-		return e.failRun(ctx, run, node.ID, errors.New("engine: agents are not configured"))
+		return e.failNode(ctx, run, node.ID, errors.New("engine: agents are not configured"))
 	}
 	route, err := e.Router.Route(ctx, *run, node.AgentRole)
 	if err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		return e.failRun(ctx, run, node.ID, err)
+		return e.failNode(ctx, run, node.ID, err)
 	}
 	var input workerNodeInput
 	if trimmed := strings.TrimSpace(node.InputJSON); trimmed != "" && trimmed != "{}" {
 		if err := json.Unmarshal([]byte(trimmed), &input); err != nil {
-			return e.failRun(ctx, run, node.ID, fmt.Errorf("engine: decode node input: %w", err))
+			return e.failNode(ctx, run, node.ID, fmt.Errorf("engine: decode node input: %w", err))
 		}
 	}
 	instructions := strings.TrimSpace(input.Instructions)
@@ -1117,7 +1156,7 @@ func (e *Engine) executeWorkerNode(ctx context.Context, run *domain.Run, node *d
 		var pending *agents.ToolApprovalPendingError
 		if errors.As(err, &pending) {
 			if strings.TrimSpace(pending.ApprovalID) == "" {
-				return e.failRun(ctx, run, node.ID, errors.New("engine: tool approval pending without approval id"))
+				return e.failNode(ctx, run, node.ID, errors.New("engine: tool approval pending without approval id"))
 			}
 			if serr := e.saveAwaitingApproval(ctx, run.EngagementID, node, pending.ToolCall, pending.ApprovalID, nonce); serr != nil {
 				return serr
@@ -1130,18 +1169,18 @@ func (e *Engine) executeWorkerNode(ctx context.Context, run *domain.Run, node *d
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		return e.failRun(ctx, run, node.ID, err)
+		return e.failNode(ctx, run, node.ID, err)
 	}
 
 	report := res.Report
 	outputJSON, err := json.Marshal(report)
 	if err != nil {
-		return e.failRun(ctx, run, node.ID, fmt.Errorf("encode agent report output: %w", err))
+		return e.failNode(ctx, run, node.ID, fmt.Errorf("encode agent report output: %w", err))
 	}
 	now := e.now()
 	items, err := e.caseItemsFromReport(ctx, run.ID, node, report)
 	if err != nil {
-		return e.failRun(ctx, run, node.ID, fmt.Errorf("build case items: %w", err))
+		return e.failNode(ctx, run, node.ID, fmt.Errorf("build case items: %w", err))
 	}
 	node.Status = domain.NodeDone
 	node.OutputJSON = string(outputJSON)

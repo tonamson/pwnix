@@ -270,73 +270,109 @@ func (e *Engine) executeRun(parentCtx context.Context, runID, owner string) erro
 		return e.handleRunError(parentCtx, runCtx, runID, leaseState, err)
 	}
 
-	if run.StopRequested {
-		if err := e.markStopped(runCtx, run); err != nil {
-			return finish(err)
+	var firstStart bool
+	var stopNow, stopCleanup, pausedNow, noOp bool
+	err = func() error {
+		if e != nil {
+			e.stateMu.Lock()
+			defer e.stateMu.Unlock()
 		}
-		return nil
-	}
-	if run.PauseRequested {
-		if run.Status == domain.RunPaused {
+		fresh, ferr := e.Store.GetRun(runCtx, runID)
+		if ferr != nil {
+			return ferr
+		}
+		run = fresh
+		if isTerminalRun(run.Status) {
+			noOp = true
 			return nil
 		}
-		if err := e.markPaused(runCtx, run, "pause_requested"); err != nil {
-			return finish(err)
+		if run.StopRequested {
+			stopNow = true
+			stoppedNow, serr := e.markStoppedLocked(runCtx, run)
+			if serr != nil {
+				return serr
+			}
+			stopCleanup = stoppedNow
+			return nil
+		}
+		if run.PauseRequested {
+			pausedNow = true
+			if run.Status != domain.RunPaused {
+				if perr := e.markPausedLocked(runCtx, run, "pause_requested"); perr != nil {
+					return perr
+				}
+			}
+			return nil
+		}
+		// A paused run must stay paused without emitting duplicate events when:
+		//  - its token budget is still exceeded, or
+		//  - a waiting_approval node's approval is still pending.
+		// ResumeRun re-queues the run (clearing paused) before a resume job runs.
+		if run.Status == domain.RunPaused {
+			if run.BudgetTokens > 0 {
+				used, uerr := e.Store.SumUsageTokensByRun(runCtx, runID)
+				if uerr != nil {
+					return fmt.Errorf("engine: sum usage: %w", uerr)
+				}
+				if used >= int64(run.BudgetTokens) {
+					noOp = true
+					return nil
+				}
+			}
+			nodes, nerr := e.Store.ListNodesByRun(runCtx, runID)
+			if nerr != nil {
+				return fmt.Errorf("engine: list nodes: %w", nerr)
+			}
+			for i := range nodes {
+				n := nodes[i]
+				if n.Status != domain.NodeWaitingApproval {
+					continue
+				}
+				var state workerNodeState
+				if uerr := json.Unmarshal([]byte(n.OutputJSON), &state); uerr != nil || state.Phase != "awaiting_approval" || state.ApprovalID == "" {
+					continue
+				}
+				approval, aerr := e.Store.GetApproval(runCtx, state.ApprovalID)
+				if aerr == nil && approval.Status == domain.ApprovalPending {
+					noOp = true
+					return nil
+				}
+				if aerr != nil && !errors.Is(aerr, store.ErrNotFound) {
+					return fmt.Errorf("engine: load approval: %w", aerr)
+				}
+			}
+		}
+		if cp, cerr := e.Store.GetLatestCheckpoint(runCtx, runID); cerr == nil {
+			if run.CheckpointID != cp.ID {
+				run.CheckpointID = cp.ID
+			}
+		} else if !errors.Is(cerr, store.ErrNotFound) {
+			return fmt.Errorf("engine: load latest checkpoint: %w", cerr)
+		}
+		firstStart = run.StartedAt.IsZero()
+		run.Status = domain.RunRunning
+		run.EndedAt = time.Time{}
+		if firstStart {
+			run.StartedAt = e.now()
+		}
+		if uerr := e.Store.UpdateRun(runCtx, *run); uerr != nil {
+			return fmt.Errorf("engine: mark run running: %w", uerr)
+		}
+		return nil
+	}()
+	if err != nil {
+		return finish(err)
+	}
+	if stopNow {
+		if stopCleanup {
+			if cerr := e.cleanupPhase3Run(runCtx, runID, "run_stopped"); cerr != nil {
+				return finish(cerr)
+			}
 		}
 		return nil
 	}
-	// A paused run must stay paused without emitting duplicate events when:
-	//  - its token budget is still exceeded, or
-	//  - a waiting_approval node's approval is still pending.
-	// ResumeRun re-queues the run (clearing paused) before a resume job runs.
-	if run.Status == domain.RunPaused {
-		if run.BudgetTokens > 0 {
-			used, err := e.Store.SumUsageTokensByRun(runCtx, runID)
-			if err != nil {
-				return finish(fmt.Errorf("engine: sum usage: %w", err))
-			}
-			if used >= int64(run.BudgetTokens) {
-				return nil
-			}
-		}
-		nodes, err := e.Store.ListNodesByRun(runCtx, runID)
-		if err != nil {
-			return finish(fmt.Errorf("engine: list nodes: %w", err))
-		}
-		for i := range nodes {
-			n := nodes[i]
-			if n.Status != domain.NodeWaitingApproval {
-				continue
-			}
-			var state workerNodeState
-			if err := json.Unmarshal([]byte(n.OutputJSON), &state); err != nil || state.Phase != "awaiting_approval" || state.ApprovalID == "" {
-				continue
-			}
-			approval, err := e.Store.GetApproval(runCtx, state.ApprovalID)
-			if err == nil && approval.Status == domain.ApprovalPending {
-				return nil
-			}
-			if err != nil && !errors.Is(err, store.ErrNotFound) {
-				return finish(fmt.Errorf("engine: load approval: %w", err))
-			}
-		}
-	}
-	if cp, err := e.Store.GetLatestCheckpoint(runCtx, runID); err == nil {
-		if run.CheckpointID != cp.ID {
-			run.CheckpointID = cp.ID
-		}
-	} else if !errors.Is(err, store.ErrNotFound) {
-		return finish(fmt.Errorf("engine: load latest checkpoint: %w", err))
-	}
-
-	firstStart := run.StartedAt.IsZero()
-	run.Status = domain.RunRunning
-	run.EndedAt = time.Time{}
-	if firstStart {
-		run.StartedAt = e.now()
-	}
-	if err := e.Store.UpdateRun(runCtx, *run); err != nil {
-		return finish(fmt.Errorf("engine: mark run running: %w", err))
+	if pausedNow || noOp {
+		return nil
 	}
 	if firstStart {
 		if err := e.appendEvent(runCtx, &run.ID, "", "run_started", domain.EventActorSystem, "", map[string]any{
@@ -465,28 +501,66 @@ func (e *Engine) recoverStaleNodes(ctx context.Context, runID string) error {
 	return nil
 }
 
-func (e *Engine) checkRunControl(ctx context.Context, runID string) error {
+// peekRunControl reports a pending stop/pause control request without mutating
+// run state. Parallel callers use it to cancel/drain active node goroutines
+// before any run-level transition is applied.
+func (e *Engine) peekRunControl(ctx context.Context, runID string) error {
 	run, err := e.Store.GetRun(ctx, runID)
 	if err != nil {
 		return err
 	}
-	if run.StopRequested {
-		if run.Status != domain.RunStopped {
-			if err := e.markStopped(ctx, run); err != nil {
-				return err
-			}
-		}
+	if run.StopRequested || run.Status == domain.RunStopped {
 		return errStopped
 	}
-	if run.PauseRequested {
-		if run.Status != domain.RunPaused {
-			if err := e.markPaused(ctx, run, "pause_requested"); err != nil {
-				return err
-			}
-		}
+	if run.PauseRequested || run.Status == domain.RunPaused {
 		return errPaused
 	}
 	return nil
+}
+
+// checkRunControl observes a stop/pause request and applies the transition
+// under stateMu via the locked helpers. Stop takes priority over pause.
+func (e *Engine) checkRunControl(ctx context.Context, runID string) error {
+	var stoppedNow bool
+	var result error
+	func() {
+		if e != nil {
+			e.stateMu.Lock()
+			defer e.stateMu.Unlock()
+		}
+		run, err := e.Store.GetRun(ctx, runID)
+		if err != nil {
+			result = err
+			return
+		}
+		if run.StopRequested {
+			if run.Status != domain.RunStopped && !isTerminalRun(run.Status) {
+				stoppedNow, err = e.markStoppedLocked(ctx, run)
+				if err != nil {
+					result = err
+					return
+				}
+			}
+			result = errStopped
+			return
+		}
+		if run.PauseRequested {
+			if run.Status != domain.RunPaused && !isTerminalRun(run.Status) {
+				if err := e.markPausedLocked(ctx, run, "pause_requested"); err != nil {
+					result = err
+					return
+				}
+			}
+			result = errPaused
+			return
+		}
+	}()
+	if stoppedNow {
+		if cleanupErr := e.cleanupPhase3Run(ctx, runID, "run_stopped"); cleanupErr != nil {
+			return cleanupErr
+		}
+	}
+	return result
 }
 
 func dependsOnPrereqs(edges []domain.NodeEdge) map[string][]string {
@@ -589,9 +663,9 @@ func (e *Engine) executeNode(ctx context.Context, run *domain.Run, node *domain.
 	case domain.NodeReport:
 		return e.executeReportNode(ctx, run, node)
 	case domain.NodeTool, domain.NodeApprovalGate:
-		return e.failRun(ctx, run, node.ID, fmt.Errorf("engine: node type %q is not supported by the M3 scheduler", node.Type))
+		return e.failNode(ctx, run, node.ID, fmt.Errorf("engine: node type %q is not supported by the M3 scheduler", node.Type))
 	default:
-		return e.failRun(ctx, run, node.ID, fmt.Errorf("engine: unknown node type %q", node.Type))
+		return e.failNode(ctx, run, node.ID, fmt.Errorf("engine: unknown node type %q", node.Type))
 	}
 }
 
@@ -637,32 +711,38 @@ func (e *Engine) failUnschedulable(ctx context.Context, run *domain.Run) error {
 }
 
 func (e *Engine) finalizeCompleted(ctx context.Context, run *domain.Run) error {
-	if e != nil {
-		e.stateMu.Lock()
-		defer e.stateMu.Unlock()
-	}
-	if fresh, err := e.reloadRun(ctx, run); err != nil {
-		return err
-	} else {
-		run = fresh
-	}
-	if err := e.ensureFinalGraphSnapshot(ctx, run.ID); err != nil {
-		return err
-	}
-	run.Status = domain.RunCompleted
-	run.EndedAt = e.now()
-	run.Error = ""
-	run.PauseRequested = false
-	if err := e.Store.UpdateRun(ctx, *run); err != nil {
-		return fmt.Errorf("engine: mark run completed: %w", err)
-	}
-	if err := e.saveCheckpointLocked(ctx, run, "completed", nil); err != nil {
-		return err
-	}
-	if err := e.appendEvent(ctx, &run.ID, "", "run_completed", domain.EventActorSystem, "", map[string]any{
-		"run_id": run.ID,
-		"status": string(domain.RunCompleted),
-	}); err != nil {
+	err := func() error {
+		if e != nil {
+			e.stateMu.Lock()
+			defer e.stateMu.Unlock()
+		}
+		if fresh, err := e.reloadRun(ctx, run); err != nil {
+			return err
+		} else {
+			run = fresh
+		}
+		if err := e.ensureFinalGraphSnapshot(ctx, run.ID); err != nil {
+			return err
+		}
+		run.Status = domain.RunCompleted
+		run.EndedAt = e.now()
+		run.Error = ""
+		run.PauseRequested = false
+		if err := e.Store.UpdateRun(ctx, *run); err != nil {
+			return fmt.Errorf("engine: mark run completed: %w", err)
+		}
+		if err := e.saveCheckpointLocked(ctx, run, "completed", nil); err != nil {
+			return err
+		}
+		if err := e.appendEvent(ctx, &run.ID, "", "run_completed", domain.EventActorSystem, "", map[string]any{
+			"run_id": run.ID,
+			"status": string(domain.RunCompleted),
+		}); err != nil {
+			return err
+		}
+		return nil
+	}()
+	if err != nil {
 		return err
 	}
 	return e.cleanupPhase3Run(ctx, run.ID, "run_completed")
@@ -757,28 +837,28 @@ func (e *Engine) executePlannerNode(ctx context.Context, run *domain.Run, node *
 		return err
 	}
 	if e.Router == nil {
-		return e.failRun(ctx, run, node.ID, errors.New("engine: router is not configured"))
+		return e.failNode(ctx, run, node.ID, errors.New("engine: router is not configured"))
 	}
 	if e.Agents == nil {
-		return e.failRun(ctx, run, node.ID, errors.New("engine: agents are not configured"))
+		return e.failNode(ctx, run, node.ID, errors.New("engine: agents are not configured"))
 	}
 	route, err := e.Router.Route(ctx, *run, agents.RolePlanner)
 	if err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		return e.failRun(ctx, run, node.ID, err)
+		return e.failNode(ctx, run, node.ID, err)
 	}
 	eng, err := e.Store.GetEngagement(ctx, run.EngagementID)
 	if err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		return e.failRun(ctx, run, node.ID, err)
+		return e.failNode(ctx, run, node.ID, err)
 	}
 	engSummary, err := marshalEngagementSummary(*eng)
 	if err != nil {
-		return e.failRun(ctx, run, node.ID, err)
+		return e.failNode(ctx, run, node.ID, err)
 	}
 	supCtx, err := e.supervisorContextDigest(ctx, run.EngagementID)
 	if err != nil {
@@ -824,12 +904,12 @@ func (e *Engine) executePlannerNode(ctx context.Context, run *domain.Run, node *
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		return e.failRun(ctx, run, node.ID, err)
+		return e.failNode(ctx, run, node.ID, err)
 	}
 
 	planJSON, err := json.Marshal(plan)
 	if err != nil {
-		return e.failRun(ctx, run, node.ID, fmt.Errorf("encode plan output: %w", err))
+		return e.failNode(ctx, run, node.ID, fmt.Errorf("encode plan output: %w", err))
 	}
 	now := e.now()
 	created, cancelled, err := e.applyPlan(ctx, run, node, plan, string(planJSON), now)
@@ -837,7 +917,7 @@ func (e *Engine) executePlannerNode(ctx context.Context, run *domain.Run, node *
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		return e.failRun(ctx, run, node.ID, err)
+		return e.failNode(ctx, run, node.ID, err)
 	}
 	node.Status = domain.NodeDone
 	node.OutputJSON = string(planJSON)
@@ -1082,28 +1162,28 @@ func (e *Engine) executeReportNode(ctx context.Context, run *domain.Run, node *d
 		return err
 	}
 	if e.Router == nil {
-		return e.failRun(ctx, run, node.ID, errors.New("engine: router is not configured"))
+		return e.failNode(ctx, run, node.ID, errors.New("engine: router is not configured"))
 	}
 	if e.Agents == nil {
-		return e.failRun(ctx, run, node.ID, errors.New("engine: agents are not configured"))
+		return e.failNode(ctx, run, node.ID, errors.New("engine: agents are not configured"))
 	}
 	route, err := e.Router.Route(ctx, *run, agents.RoleReporter)
 	if err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		return e.failRun(ctx, run, node.ID, err)
+		return e.failNode(ctx, run, node.ID, err)
 	}
 	eng, err := e.Store.GetEngagement(ctx, run.EngagementID)
 	if err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		return e.failRun(ctx, run, node.ID, err)
+		return e.failNode(ctx, run, node.ID, err)
 	}
 	engSummary, err := marshalEngagementSummary(*eng)
 	if err != nil {
-		return e.failRun(ctx, run, node.ID, err)
+		return e.failNode(ctx, run, node.ID, err)
 	}
 	caseItems, err := e.Store.ListCaseItemsByRun(ctx, run.ID)
 	if err != nil {
@@ -1148,21 +1228,21 @@ func (e *Engine) executeReportNode(ctx context.Context, run *domain.Run, node *d
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		return e.failRun(ctx, run, node.ID, errors.New("engine: build grounded report failed"))
+		return e.failNode(ctx, run, node.ID, errors.New("engine: build grounded report failed"))
 	}
 	ledger, err := report.BuildLedger(ctx, e.Store, run.ID)
 	if err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		return e.failRun(ctx, run, node.ID, errors.New("engine: build report grounding ledger failed"))
+		return e.failNode(ctx, run, node.ID, errors.New("engine: build report grounding ledger failed"))
 	}
 	if errs := report.ValidateModel(model, *ledger); len(errs) > 0 {
-		return e.failRun(ctx, run, node.ID, errors.New("engine: report grounding validation failed"))
+		return e.failNode(ctx, run, node.ID, errors.New("engine: report grounding validation failed"))
 	}
 	digest, err := marshalReporterDigest(model)
 	if err != nil {
-		return e.failRun(ctx, run, node.ID, errors.New("engine: encode reporter structured digest failed"))
+		return e.failNode(ctx, run, node.ID, errors.New("engine: encode reporter structured digest failed"))
 	}
 
 	set := e.agentSet(run)
@@ -1191,7 +1271,7 @@ func (e *Engine) executeReportNode(ctx context.Context, run *domain.Run, node *d
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		return e.failRun(ctx, run, node.ID, err)
+		return e.failNode(ctx, run, node.ID, err)
 	}
 
 	// Narrative is optional and only inserted after passing grounding
@@ -1217,7 +1297,7 @@ func (e *Engine) executeReportNode(ctx context.Context, run *domain.Run, node *d
 		model.Narrative = ""
 		addReportWarning(model, reportNarrativeDiscardWarning)
 		if errs := report.ValidateModel(model, *ledger); len(errs) > 0 {
-			return e.failRun(ctx, run, node.ID, errors.New("engine: report grounding validation failed"))
+			return e.failNode(ctx, run, node.ID, errors.New("engine: report grounding validation failed"))
 		}
 	}
 
@@ -1232,12 +1312,12 @@ func (e *Engine) executeReportNode(ctx context.Context, run *domain.Run, node *d
 			addReportWarning(model, reportNarrativeDiscardWarning)
 		}
 		if errs := report.ValidateModel(model, *ledger); len(errs) > 0 {
-			return e.failRun(ctx, run, node.ID, errors.New("engine: report grounding validation failed"))
+			return e.failNode(ctx, run, node.ID, errors.New("engine: report grounding validation failed"))
 		}
 		enMD, viMD, renderErr = renderValidatedReport(model, ledger)
 	}
 	if renderErr != nil {
-		return e.failRun(ctx, run, node.ID, errors.New("engine: report validation failed"))
+		return e.failNode(ctx, run, node.ID, errors.New("engine: report validation failed"))
 	}
 
 	summary := report.DeriveSummary(model)
@@ -1263,7 +1343,7 @@ func (e *Engine) executeReportNode(ctx context.Context, run *domain.Run, node *d
 		"model":               model,
 	})
 	if err != nil {
-		return e.failRun(ctx, run, node.ID, fmt.Errorf("encode report case item: %w", err))
+		return e.failNode(ctx, run, node.ID, fmt.Errorf("encode report case item: %w", err))
 	}
 	itemTime := now
 	for _, it := range caseItems {
@@ -1307,10 +1387,10 @@ func (e *Engine) executeReportNode(ctx context.Context, run *domain.Run, node *d
 	node.UpdatedAt = now
 	snap, created, err := e.nextGraphSnapshot(ctx, run.ID, node)
 	if err != nil {
-		return e.failRun(ctx, run, node.ID, err)
+		return e.failNode(ctx, run, node.ID, err)
 	}
 	if !created {
-		return e.failRun(ctx, run, node.ID, errors.New("final graph snapshot already exists before report completion"))
+		return e.failNode(ctx, run, node.ID, errors.New("final graph snapshot already exists before report completion"))
 	}
 	if err := e.Store.CompleteReportNode(ctx, node.ID, string(output), item, *snap, now); err != nil {
 		return fmt.Errorf("engine: complete report node transactionally: %w", err)

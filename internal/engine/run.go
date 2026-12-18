@@ -164,55 +164,88 @@ func (e *Engine) failStartRun(ctx context.Context, run *domain.Run, cause error)
 }
 
 // markStopped transitions run to stopped, cancels stale running nodes and
-// emits run_stopped. Idempotent when already stopped.
+// emits run_stopped. Idempotent when already stopped. Phase3 cleanup runs
+// outside stateMu after the durable transition commits.
 func (e *Engine) markStopped(ctx context.Context, run *domain.Run) error {
 	if run == nil {
 		return errors.New("engine: run is nil")
 	}
-	// Stop transitions must stay durable even when racing context
-	// cancellation from the control watcher or an in-flight worker.
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	dctx, cancel := detachedContext(ctx)
 	defer cancel()
-	ctx = dctx
-	if e != nil {
-		e.stateMu.Lock()
-		defer e.stateMu.Unlock()
-	}
-	fresh, err := e.reloadRun(ctx, run)
+	var stoppedNow bool
+	var err error
+	func() {
+		if e != nil {
+			e.stateMu.Lock()
+			defer e.stateMu.Unlock()
+		}
+		stoppedNow, err = e.markStoppedLocked(dctx, run)
+	}()
 	if err != nil {
 		return err
 	}
+	if stoppedNow {
+		return e.cleanupPhase3Run(dctx, run.ID, "run_stopped")
+	}
+	return nil
+}
+
+// markStoppedLocked is markStopped with the caller holding stateMu. It reports
+// whether this call performed the stopped transition (false when already
+// terminal/stopped) so the caller can run cleanupPhase3Run after releasing
+// stateMu.
+func (e *Engine) markStoppedLocked(ctx context.Context, run *domain.Run) (bool, error) {
+	if run == nil {
+		return false, errors.New("engine: run is nil")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	// Stop transitions must stay durable even when racing context
+	// cancellation from the control watcher or an in-flight worker.
+	dctx, cancel := detachedContext(ctx)
+	defer cancel()
+	ctx = dctx
+	fresh, err := e.reloadRun(ctx, run)
+	if err != nil {
+		return false, err
+	}
 	run = fresh
 	if run.Status == domain.RunStopped {
-		return nil
+		return false, nil
+	}
+	if run.Status == domain.RunCompleted || run.Status == domain.RunFailed {
+		return false, nil
 	}
 	if err := e.resetRunningNodes(ctx, run.ID, domain.NodeCancelled); err != nil {
-		return err
+		return false, err
 	}
 	run.Status = domain.RunStopped
 	run.EndedAt = e.now()
 	if err := e.Store.UpdateRun(ctx, *run); err != nil {
-		return fmt.Errorf("engine: update run stopped: %w", err)
+		return false, fmt.Errorf("engine: update run stopped: %w", err)
 	}
 	if err := e.saveCheckpointLocked(ctx, run, "stopped", map[string]any{
 		"reason": "stop_requested",
 	}); err != nil {
-		return err
+		return false, err
 	}
 	if err := e.appendEvent(ctx, &run.ID, "", "run_stopped", domain.EventActorSystem, "", map[string]any{
 		"run_id": run.ID,
 		"status": string(domain.RunStopped),
 	}); err != nil {
-		return err
+		return false, err
 	}
-	return e.cleanupPhase3Run(ctx, run.ID, "run_stopped")
+	return true, nil
 }
 
 // markPaused transitions run to paused, resets stale running nodes to ready,
-// saves a checkpoint and emits run_paused. Idempotent when already paused.
+// saves a checkpoint and emits run_paused. Idempotent when already paused or
+// terminal (a concurrent stop/failure must never be overwritten by a stale
+// pause transition).
 func (e *Engine) markPaused(ctx context.Context, run *domain.Run, reason string) error {
 	if run == nil {
 		return errors.New("engine: run is nil")
@@ -221,12 +254,20 @@ func (e *Engine) markPaused(ctx context.Context, run *domain.Run, reason string)
 		e.stateMu.Lock()
 		defer e.stateMu.Unlock()
 	}
+	return e.markPausedLocked(ctx, run, reason)
+}
+
+// markPausedLocked is markPaused with the caller holding stateMu.
+func (e *Engine) markPausedLocked(ctx context.Context, run *domain.Run, reason string) error {
+	if run == nil {
+		return errors.New("engine: run is nil")
+	}
 	fresh, err := e.reloadRun(ctx, run)
 	if err != nil {
 		return err
 	}
 	run = fresh
-	if run.Status == domain.RunPaused {
+	if run.Status == domain.RunPaused || isTerminalRun(run.Status) {
 		return nil
 	}
 	if err := e.resetRunningNodes(ctx, run.ID, domain.NodeReady); err != nil {
@@ -254,12 +295,21 @@ func (e *Engine) markBudgetExceeded(ctx context.Context, run *domain.Run, used i
 		e.stateMu.Lock()
 		defer e.stateMu.Unlock()
 	}
+	return e.markBudgetExceededLocked(ctx, run, used)
+}
+
+// markBudgetExceededLocked is markBudgetExceeded with the caller holding
+// stateMu. Terminal runs are never overwritten.
+func (e *Engine) markBudgetExceededLocked(ctx context.Context, run *domain.Run, used int64) error {
+	if run == nil {
+		return errors.New("engine: run is nil")
+	}
 	fresh, err := e.reloadRun(ctx, run)
 	if err != nil {
 		return err
 	}
 	run = fresh
-	if run.Status == domain.RunPaused {
+	if run.Status == domain.RunPaused || isTerminalRun(run.Status) {
 		return nil
 	}
 	if err := e.resetRunningNodes(ctx, run.ID, domain.NodeReady); err != nil {
@@ -282,6 +332,7 @@ func (e *Engine) markBudgetExceeded(ctx context.Context, run *domain.Run, used i
 
 // failRun marks a node (when nodeID non-empty) and the run failed, records
 // node_failed/run_failed events and a failed checkpoint, and returns cause.
+// Phase3 cleanup runs outside stateMu after the durable transition commits.
 func (e *Engine) failRun(ctx context.Context, run *domain.Run, nodeID string, cause error) error {
 	if cause == nil {
 		cause = errors.New("engine: run failed")
@@ -289,54 +340,56 @@ func (e *Engine) failRun(ctx context.Context, run *domain.Run, nodeID string, ca
 	if run == nil {
 		return cause
 	}
-	if e != nil {
-		e.stateMu.Lock()
-		defer e.stateMu.Unlock()
-	}
 	var errs []error
-	if fresh, err := e.reloadRun(ctx, run); err != nil {
-		errs = append(errs, err)
-	} else {
-		run = fresh
-	}
-	now := e.now()
-	if nodeID != "" {
-		if n, err := e.Store.GetNode(ctx, nodeID); err == nil {
-			n.Status = domain.NodeFailed
-			n.UpdatedAt = now
-			if err := e.Store.UpdateNode(ctx, *n); err != nil {
+	func() {
+		if e != nil {
+			e.stateMu.Lock()
+			defer e.stateMu.Unlock()
+		}
+		if fresh, err := e.reloadRun(ctx, run); err != nil {
+			errs = append(errs, err)
+		} else {
+			run = fresh
+		}
+		now := e.now()
+		if nodeID != "" {
+			if n, err := e.Store.GetNode(ctx, nodeID); err == nil {
+				n.Status = domain.NodeFailed
+				n.UpdatedAt = now
+				if err := e.Store.UpdateNode(ctx, *n); err != nil {
+					errs = append(errs, err)
+				}
+			} else if !errors.Is(err, store.ErrNotFound) {
 				errs = append(errs, err)
 			}
-		} else if !errors.Is(err, store.ErrNotFound) {
+			if err := e.appendEvent(ctx, &run.ID, nodeID, "node_failed", domain.EventActorSystem, "", map[string]any{
+				"node_id": nodeID,
+				"error":   cause.Error(),
+			}); err != nil {
+				errs = append(errs, err)
+			}
+		}
+		if err := e.ensureFinalGraphSnapshot(ctx, run.ID); err != nil {
 			errs = append(errs, err)
 		}
-		if err := e.appendEvent(ctx, &run.ID, nodeID, "node_failed", domain.EventActorSystem, "", map[string]any{
+		run.Status = domain.RunFailed
+		run.Error = cause.Error()
+		run.EndedAt = now
+		if err := e.Store.UpdateRun(ctx, *run); err != nil {
+			errs = append(errs, err)
+		}
+		if err := e.saveCheckpointLocked(ctx, run, "failed", map[string]any{
 			"node_id": nodeID,
 			"error":   cause.Error(),
 		}); err != nil {
 			errs = append(errs, err)
 		}
-	}
-	if err := e.ensureFinalGraphSnapshot(ctx, run.ID); err != nil {
-		errs = append(errs, err)
-	}
-	run.Status = domain.RunFailed
-	run.Error = cause.Error()
-	run.EndedAt = now
-	if err := e.Store.UpdateRun(ctx, *run); err != nil {
-		errs = append(errs, err)
-	}
-	if err := e.saveCheckpointLocked(ctx, run, "failed", map[string]any{
-		"node_id": nodeID,
-		"error":   cause.Error(),
-	}); err != nil {
-		errs = append(errs, err)
-	}
-	if err := e.appendEvent(ctx, &run.ID, nodeID, "run_failed", domain.EventActorSystem, "", map[string]any{
-		"error": cause.Error(),
-	}); err != nil {
-		errs = append(errs, err)
-	}
+		if err := e.appendEvent(ctx, &run.ID, nodeID, "run_failed", domain.EventActorSystem, "", map[string]any{
+			"error": cause.Error(),
+		}); err != nil {
+			errs = append(errs, err)
+		}
+	}()
 	if cleanupErr := e.cleanupPhase3Run(ctx, run.ID, "run_failed"); cleanupErr != nil {
 		errs = append(errs, cleanupErr)
 	}
@@ -346,47 +399,53 @@ func (e *Engine) failRun(ctx context.Context, run *domain.Run, nodeID string, ca
 	return cause
 }
 
+// failNode finalizes a node failure immediately in serial execution. In a
+// parallel node goroutine it records the failing node/error and returns a
+// deferred failure error so the scheduler can cancel/drain sibling nodes before
+// failRun creates the final snapshot, run_failed event and cleanup.
+func (e *Engine) failNode(ctx context.Context, run *domain.Run, nodeID string, cause error) error {
+	if isParallelNodeContext(ctx) {
+		if cause == nil {
+			cause = errors.New("engine: run failed")
+		}
+		return &parallelNodeFailure{nodeID: nodeID, cause: cause}
+	}
+	return e.failRun(ctx, run, nodeID, cause)
+}
+
 // PauseRun requests a pause. Running runs observe the flag at the next step
-// boundary; queued runs pause immediately.
+// boundary; queued runs pause immediately. The flag update and queued pause
+// transition happen under the same stateMu critical section so concurrent
+// StopRun calls cannot be overwritten by a stale pause reload.
 func (e *Engine) PauseRun(ctx context.Context, runID string) error {
-	var queuedRun *domain.Run
-	err := func() error {
-		if e != nil {
-			e.stateMu.Lock()
-			defer e.stateMu.Unlock()
-		}
-		run, err := e.Store.GetRun(ctx, runID)
-		if err != nil {
-			return err
-		}
-		switch run.Status {
-		case domain.RunCompleted, domain.RunStopped, domain.RunFailed:
-			return fmt.Errorf("%w: run %s is %s and cannot be paused", store.ErrConflict, runID, run.Status)
-		case domain.RunPaused:
-			return fmt.Errorf("%w: run %s is already paused", store.ErrConflict, runID)
-		}
-		if run.PauseRequested {
-			return nil
-		}
-		run.PauseRequested = true
-		if err := e.Store.UpdateRun(ctx, *run); err != nil {
-			return fmt.Errorf("engine: update run pause request: %w", err)
-		}
-		if err := e.appendEvent(ctx, &run.ID, "", "pause_requested", domain.EventActorOperator, "", map[string]any{
-			"run_id": run.ID,
-		}); err != nil {
-			return err
-		}
-		if run.Status == domain.RunQueued {
-			queuedRun = run
-		}
-		return nil
-	}()
+	if e != nil {
+		e.stateMu.Lock()
+		defer e.stateMu.Unlock()
+	}
+	run, err := e.Store.GetRun(ctx, runID)
 	if err != nil {
 		return err
 	}
-	if queuedRun != nil {
-		return e.markPaused(ctx, queuedRun, "pause_requested")
+	switch run.Status {
+	case domain.RunCompleted, domain.RunStopped, domain.RunFailed:
+		return fmt.Errorf("%w: run %s is %s and cannot be paused", store.ErrConflict, runID, run.Status)
+	case domain.RunPaused:
+		return fmt.Errorf("%w: run %s is already paused", store.ErrConflict, runID)
+	}
+	if run.PauseRequested {
+		return nil
+	}
+	run.PauseRequested = true
+	if err := e.Store.UpdateRun(ctx, *run); err != nil {
+		return fmt.Errorf("engine: update run pause request: %w", err)
+	}
+	if err := e.appendEvent(ctx, &run.ID, "", "pause_requested", domain.EventActorOperator, "", map[string]any{
+		"run_id": run.ID,
+	}); err != nil {
+		return err
+	}
+	if run.Status == domain.RunQueued {
+		return e.markPausedLocked(ctx, run, "pause_requested")
 	}
 	return nil
 }
@@ -451,45 +510,56 @@ func (e *Engine) ResumeRun(ctx context.Context, runID string) error {
 }
 
 // StopRun requests a stop. Running runs observe the flag at the next step
-// boundary; queued/paused runs stop immediately.
+// boundary; queued/paused runs stop immediately. The flag update and immediate
+// stop transition happen under one stateMu critical section; phase3 cleanup is
+// invoked outside the lock after the durable transition commits.
 func (e *Engine) StopRun(ctx context.Context, runID string) error {
-	var stopRun *domain.Run
-	err := func() error {
+	var stoppedNow bool
+	var stopRunErr error
+	func() {
 		if e != nil {
 			e.stateMu.Lock()
 			defer e.stateMu.Unlock()
 		}
 		run, err := e.Store.GetRun(ctx, runID)
 		if err != nil {
-			return err
+			stopRunErr = err
+			return
 		}
 		switch run.Status {
 		case domain.RunStopped:
-			return nil
+			return
 		case domain.RunCompleted, domain.RunFailed:
-			return fmt.Errorf("%w: run %s is %s and cannot be stopped", store.ErrConflict, runID, run.Status)
+			stopRunErr = fmt.Errorf("%w: run %s is %s and cannot be stopped", store.ErrConflict, runID, run.Status)
+			return
 		}
 		if !run.StopRequested {
 			run.StopRequested = true
 			if err := e.Store.UpdateRun(ctx, *run); err != nil {
-				return fmt.Errorf("engine: update run stop request: %w", err)
+				stopRunErr = fmt.Errorf("engine: update run stop request: %w", err)
+				return
 			}
 			if err := e.appendEvent(ctx, &run.ID, "", "stop_requested", domain.EventActorOperator, "", map[string]any{
 				"run_id": run.ID,
 			}); err != nil {
-				return err
+				stopRunErr = err
+				return
 			}
 		}
 		if run.Status == domain.RunQueued || run.Status == domain.RunPaused {
-			stopRun = run
+			var err error
+			stoppedNow, err = e.markStoppedLocked(ctx, run)
+			if err != nil {
+				stopRunErr = err
+				return
+			}
 		}
-		return nil
 	}()
-	if err != nil {
-		return err
+	if stopRunErr != nil {
+		return stopRunErr
 	}
-	if stopRun != nil {
-		return e.markStopped(ctx, stopRun)
+	if stoppedNow {
+		return e.cleanupPhase3Run(ctx, runID, "run_stopped")
 	}
 	return nil
 }
