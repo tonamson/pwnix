@@ -46,7 +46,7 @@ func TestEvaluatePacksConstantsAndApprovalMatrix(t *testing.T) {
 	t.Run("critical risk always requires approval", func(t *testing.T) {
 		for _, pol := range []domain.EngagementPolicy{riskPolicy(), strictPolicy()} {
 			got := policy.Evaluate(activeEngagement(), pol, policy.ToolMeta{
-				Name: "crit_tool", Risk: "critical", Class: policy.ClassInternal,
+				Name: "crit_tool", Risk: "critical", Class: policy.ClassInternal, ApprovalClass: "recon",
 			}, testNow)
 			require.Equal(t, policy.DecisionRequireApproval, got.Kind)
 		}

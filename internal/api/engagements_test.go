@@ -365,10 +365,16 @@ func TestEngagementPolicyDefaultsAndUpsert(t *testing.T) {
 		"l3_gateway_enabled", "l3_max_packets_per_second", "l3_max_packet_burst",
 		"l3_max_connections_per_minute", "l3_max_connection_burst", "l3_max_concurrent",
 		"l3_dns_queries_per_minute", "l3_dns_burst",
+		"cloud_enabled", "phase3_enabled", "lab_profiles",
 		"updated_at",
 	}, mapKeys(policy))
 	require.Equal(t, engID, policy["engagement_id"])
 	require.Equal(t, "risk_based", policy["approval_mode"])
+	require.Equal(t, false, policy["cloud_enabled"])
+	require.Equal(t, false, policy["phase3_enabled"])
+	labProfiles, ok := policy["lab_profiles"].([]any)
+	require.True(t, ok, "lab_profiles must be a JSON array")
+	require.Empty(t, labProfiles)
 	passive, ok := policy["passive_sources_enabled"].([]any)
 	require.True(t, ok, "passive_sources_enabled must be a JSON array")
 	require.Empty(t, passive)
@@ -438,4 +444,62 @@ func TestEngagementPolicyDefaultsAndUpsert(t *testing.T) {
 	require.Empty(t, cleared["allowed_packs_tools"])
 	require.Equal(t, float64(0), cleared["max_rate_per_min"])
 	require.Equal(t, false, cleared["auto_web_research"])
+}
+
+func TestEngagementPolicyM7OptInFieldsAndAudit(t *testing.T) {
+	ts, st, token, _ := newM2Env(t)
+	engID := createTestEngagement(t, ts, token, map[string]any{"name": "M7 policy target"})
+
+	// Unknown or duplicated lab profiles are rejected.
+	for _, body := range []map[string]any{
+		{"approval_mode": "risk_based", "lab_profiles": []string{"lab-home"}},
+		{"approval_mode": "risk_based", "lab_profiles": []string{"lab-cloud", "lab-cloud"}},
+		{"approval_mode": "risk_based", "lab_profiles": []string{"lab-cloud "}},
+	} {
+		resp, data := doJSON(t, http.MethodPut, ts.URL+"/api/v1/engagements/"+engID+"/policy", token, body)
+		require.Equal(t, http.StatusBadRequest, resp.StatusCode, "body: %v: %s", body, string(data))
+		require.Equal(t, "bad_request", errorCode(t, data))
+	}
+
+	resp, data := doJSON(t, http.MethodPut, ts.URL+"/api/v1/engagements/"+engID+"/policy", token, map[string]any{
+		"approval_mode":       "strict",
+		"cloud_enabled":       true,
+		"phase3_enabled":      true,
+		"lab_profiles":        []string{"lab-cloud", "lab-isolated", "lab-windows"},
+		"allowed_packs_tools": []string{"cloud", "phase3"},
+	})
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(data))
+	updated := decodeObject(t, data)
+	require.Equal(t, true, updated["cloud_enabled"])
+	require.Equal(t, true, updated["phase3_enabled"])
+	require.Equal(t, []any{"lab-cloud", "lab-isolated", "lab-windows"}, updated["lab_profiles"])
+	require.Equal(t, []any{"cloud", "phase3"}, updated["allowed_packs_tools"])
+	require.Equal(t, "strict", updated["approval_mode"])
+
+	resp, data = doJSON(t, http.MethodGet, ts.URL+"/api/v1/engagements/"+engID+"/policy", token, nil)
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(data))
+	persisted := decodeObject(t, data)
+	require.Equal(t, true, persisted["cloud_enabled"])
+	require.Equal(t, true, persisted["phase3_enabled"])
+	require.Equal(t, []any{"lab-cloud", "lab-isolated", "lab-windows"}, persisted["lab_profiles"])
+
+	events := eventsByKind(allEvents(t, st), "engagement_policy_updated")
+	require.NotEmpty(t, events)
+	latest := events[len(events)-1]
+	var payload map[string]any
+	require.NoError(t, json.Unmarshal([]byte(latest.PayloadJSON), &payload))
+	require.Equal(t, engID, payload["engagement_id"])
+	require.Equal(t, true, payload["cloud_enabled"])
+	require.Equal(t, true, payload["phase3_enabled"])
+	require.Equal(t, float64(3), payload["lab_profiles_count"])
+
+	// Legacy-shaped update omits new fields -> defaults off/empty.
+	resp, data = doJSON(t, http.MethodPut, ts.URL+"/api/v1/engagements/"+engID+"/policy", token, map[string]any{
+		"approval_mode": "risk_based",
+	})
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(data))
+	cleared := decodeObject(t, data)
+	require.Equal(t, false, cleared["cloud_enabled"])
+	require.Equal(t, false, cleared["phase3_enabled"])
+	require.Equal(t, []any{}, cleared["lab_profiles"])
 }

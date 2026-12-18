@@ -168,7 +168,7 @@ func TestEvaluate(t *testing.T) {
 		{
 			name: "risk_based critical risk requires approval",
 			eng:  activeEngagement(), pol: riskPolicy(),
-			tool:     policy.ToolMeta{Name: "mystery", Risk: "critical", Class: policy.ClassInternal},
+			tool:     policy.ToolMeta{Name: "mystery", Risk: "critical", Class: policy.ClassInternal, ApprovalClass: "recon"},
 			wantKind: policy.DecisionRequireApproval, reasonHas: "critical",
 		},
 		{

@@ -11,6 +11,12 @@ import (
 // ErrConflict is returned for duplicate records and illegal state transitions.
 var ErrConflict = errors.New("conflict")
 
+// M7 cloud/lab sentinel errors.
+var (
+	ErrCloudProviderMismatch = errors.New("cloud provider/account mismatch")
+	ErrAccountDenied         = errors.New("cloud account denied")
+)
+
 // mapConstraintErr maps SQLite UNIQUE/PRIMARY KEY constraint failures to
 // ErrConflict while leaving other errors (including foreign key violations)
 // untouched.

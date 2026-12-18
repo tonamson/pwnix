@@ -209,7 +209,7 @@ func TestL3MigrationDownThenUpRoundTrip(t *testing.T) {
 	_, err = db.ExecContext(ctx, `INSERT INTO rtnet_audit_cursors (engagement_id, last_seq, updated_at) VALUES ('eng-down', 9, ?)`, ts)
 	require.NoError(t, err)
 
-	require.NoError(t, goose.DownContext(ctx, db, "migrations"))
+	require.NoError(t, goose.DownToContext(ctx, db, "migrations", 6))
 
 	require.False(t, tableColumns(t, db, "rate_limit_settings")["default_l3_packets_per_second"])
 	require.False(t, tableColumns(t, db, "engagement_policies")["l3_gateway_enabled"])

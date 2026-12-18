@@ -26,34 +26,56 @@ const manifestsDir = "manifests"
 // Checksum identifies the tool asset/image revision. It is optional and, when
 // present, must be "sha256:" followed by exactly 64 lowercase hex characters.
 type Manifest struct {
-	Name               string            `json:"name"`
-	Description        string            `json:"description"`
-	Pack               string            `json:"pack"`
-	Class              string            `json:"class"`
-	Image              string            `json:"image"`
-	Binary             string            `json:"binary"`
-	ArgvPrefix         []string          `json:"argv_prefix"`
-	InputSchema        json.RawMessage   `json:"input_schema"`
-	Risk               string            `json:"risk"`
-	NetworkMode        string            `json:"network_mode"`
-	OutputParser       string            `json:"output_parser"`
-	AllowedRoles       []string          `json:"allowed_roles"`
-	TimeoutMaxS        int               `json:"timeout_max_s"`
-	MaxOutputBytes     int               `json:"max_output_bytes"`
-	RequiresApproval   bool              `json:"requires_approval"`
-	Version            string            `json:"version"`
-	Checksum           string            `json:"checksum"`
-	License            string            `json:"license,omitempty"`
-	LicenseNote        string            `json:"license_note,omitempty"`
-	UsesCredentials    bool              `json:"uses_credentials,omitempty"`
-	DataInputs         []string          `json:"data_inputs,omitempty"`
-	GatewayProtocols   []string          `json:"gateway_protocols,omitempty"`
-	ApprovalClass      string            `json:"approval_class,omitempty"`
-	ActionClasses      map[string]string `json:"action_classes,omitempty"`
-	LabProfile         string            `json:"lab_profile,omitempty"`
-	LabLimits          *LabLimits        `json:"lab_limits,omitempty"`
-	SandboxLimits      *SandboxLimits    `json:"sandbox_limits,omitempty"`
-	AttackTechniqueIDs []string          `json:"attack_technique_ids,omitempty"`
+	Name               string                          `json:"name"`
+	Description        string                          `json:"description"`
+	Pack               string                          `json:"pack"`
+	Class              string                          `json:"class"`
+	Image              string                          `json:"image"`
+	Binary             string                          `json:"binary"`
+	ArgvPrefix         []string                        `json:"argv_prefix"`
+	InputSchema        json.RawMessage                 `json:"input_schema"`
+	Risk               string                          `json:"risk"`
+	NetworkMode        string                          `json:"network_mode"`
+	OutputParser       string                          `json:"output_parser"`
+	AllowedRoles       []string                        `json:"allowed_roles"`
+	TimeoutMaxS        int                             `json:"timeout_max_s"`
+	MaxOutputBytes     int                             `json:"max_output_bytes"`
+	RequiresApproval   bool                            `json:"requires_approval"`
+	Version            string                          `json:"version"`
+	Checksum           string                          `json:"checksum"`
+	License            string                          `json:"license,omitempty"`
+	LicenseNote        string                          `json:"license_note,omitempty"`
+	UsesCredentials    bool                            `json:"uses_credentials,omitempty"`
+	DataInputs         []string                        `json:"data_inputs,omitempty"`
+	GatewayProtocols   []string                        `json:"gateway_protocols,omitempty"`
+	ApprovalClass      string                          `json:"approval_class,omitempty"`
+	ActionClasses      map[string]string               `json:"action_classes,omitempty"`
+	ActionPolicy       map[string]ActionPolicyOverride `json:"action_policy,omitempty"`
+	VariantPolicy      []VariantPolicy                 `json:"variant_policy,omitempty"`
+	LabProfile         string                          `json:"lab_profile,omitempty"`
+	LabOnly            bool                            `json:"lab_only,omitempty"`
+	LabLimits          *LabLimits                      `json:"lab_limits,omitempty"`
+	SandboxLimits      *SandboxLimits                  `json:"sandbox_limits,omitempty"`
+	AttackTechniqueIDs []string                        `json:"attack_technique_ids,omitempty"`
+	ResearchHosts      []string                        `json:"research_hosts,omitempty"`
+}
+
+// ActionPolicyOverride is a per-action/variant manifest policy override.
+type ActionPolicyOverride struct {
+	ApprovalClass string `json:"approval_class,omitempty"`
+	Risk          string `json:"risk,omitempty"`
+	LabProfile    string `json:"lab_profile,omitempty"`
+	LabOnly       bool   `json:"lab_only,omitempty"`
+	NetworkMode   string `json:"network_mode,omitempty"`
+	ImageRef      string `json:"image_ref,omitempty"`
+}
+
+// VariantPolicy applies an override when a validated argument equals
+// WhenValue. WhenField must be an enum or boolean schema property.
+type VariantPolicy struct {
+	WhenField string `json:"when_field"`
+	WhenValue any    `json:"when_value"`
+	ActionPolicyOverride
 }
 
 // SandboxLimits bounds the runtime resources for a tool container. Task 5
@@ -176,6 +198,7 @@ func cloneManifest(m Manifest) Manifest {
 	m.DataInputs = cloneStrings(m.DataInputs)
 	m.GatewayProtocols = cloneStrings(m.GatewayProtocols)
 	m.AttackTechniqueIDs = cloneStrings(m.AttackTechniqueIDs)
+	m.ResearchHosts = cloneStrings(m.ResearchHosts)
 	if m.InputSchema != nil {
 		m.InputSchema = append(json.RawMessage(nil), m.InputSchema...)
 	}
@@ -185,6 +208,18 @@ func cloneManifest(m Manifest) Manifest {
 			classes[k] = v
 		}
 		m.ActionClasses = classes
+	}
+	if m.ActionPolicy != nil {
+		policies := make(map[string]ActionPolicyOverride, len(m.ActionPolicy))
+		for k, v := range m.ActionPolicy {
+			policies[k] = v
+		}
+		m.ActionPolicy = policies
+	}
+	if m.VariantPolicy != nil {
+		variants := make([]VariantPolicy, len(m.VariantPolicy))
+		copy(variants, m.VariantPolicy)
+		m.VariantPolicy = variants
 	}
 	if m.LabLimits != nil {
 		cp := *m.LabLimits

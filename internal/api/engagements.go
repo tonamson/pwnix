@@ -332,6 +332,9 @@ type policyRequest struct {
 	L3MaxConcurrent           int                 `json:"l3_max_concurrent"`
 	L3DNSQueriesPerMinute     int                 `json:"l3_dns_queries_per_minute"`
 	L3DNSBurst                int                 `json:"l3_dns_burst"`
+	CloudEnabled              bool                `json:"cloud_enabled"`
+	Phase3Enabled             bool                `json:"phase3_enabled"`
+	LabProfiles               []string            `json:"lab_profiles"`
 }
 
 type policyResponse struct {
@@ -351,6 +354,9 @@ type policyResponse struct {
 	L3MaxConcurrent           int                 `json:"l3_max_concurrent"`
 	L3DNSQueriesPerMinute     int                 `json:"l3_dns_queries_per_minute"`
 	L3DNSBurst                int                 `json:"l3_dns_burst"`
+	CloudEnabled              bool                `json:"cloud_enabled"`
+	Phase3Enabled             bool                `json:"phase3_enabled"`
+	LabProfiles               []string            `json:"lab_profiles"`
 	UpdatedAt                 time.Time           `json:"updated_at"`
 }
 
@@ -384,6 +390,9 @@ func policyResponseFrom(p domain.EngagementPolicy) policyResponse {
 		L3MaxConcurrent:           p.L3MaxConcurrent,
 		L3DNSQueriesPerMinute:     p.L3DNSQueriesPerMinute,
 		L3DNSBurst:                p.L3DNSBurst,
+		CloudEnabled:              p.CloudEnabled,
+		Phase3Enabled:             p.Phase3Enabled,
+		LabProfiles:               normalizeStringList(p.LabProfiles),
 		UpdatedAt:                 p.UpdatedAt,
 	}
 }
@@ -394,6 +403,7 @@ func defaultPolicy(engagementID string) domain.EngagementPolicy {
 		ApprovalMode:          domain.ApprovalModeRiskBased,
 		PassiveSourcesEnabled: []string{},
 		AllowedPacksTools:     []string{},
+		LabProfiles:           []string{},
 	}
 }
 
@@ -438,6 +448,15 @@ func (s *Server) updatePolicy(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "bad_request", "default_budget_tokens must not be negative")
 		return
 	}
+	labProfiles := normalizeStringList(req.LabProfiles)
+	if err := domain.ValidateLabProfiles(req.LabProfiles); err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+		return
+	}
+	if err := domain.ValidateLabProfiles(labProfiles); err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+		return
+	}
 	settings, err := s.deps.Store.GetRateLimitSettings(r.Context())
 	if errors.Is(err, store.ErrNotFound) {
 		def := defaultRateLimitSettings()
@@ -477,6 +496,9 @@ func (s *Server) updatePolicy(w http.ResponseWriter, r *http.Request) {
 		L3MaxConcurrent:           req.L3MaxConcurrent,
 		L3DNSQueriesPerMinute:     req.L3DNSQueriesPerMinute,
 		L3DNSBurst:                req.L3DNSBurst,
+		CloudEnabled:              req.CloudEnabled,
+		Phase3Enabled:             req.Phase3Enabled,
+		LabProfiles:               labProfiles,
 		UpdatedAt:                 now,
 	}
 	if err := s.deps.Store.UpsertEngagementPolicy(r.Context(), p); err != nil {
@@ -500,6 +522,9 @@ func (s *Server) updatePolicy(w http.ResponseWriter, r *http.Request) {
 		"l3_max_concurrent":             p.L3MaxConcurrent,
 		"l3_dns_queries_per_minute":     p.L3DNSQueriesPerMinute,
 		"l3_dns_burst":                  p.L3DNSBurst,
+		"cloud_enabled":                 p.CloudEnabled,
+		"phase3_enabled":                p.Phase3Enabled,
+		"lab_profiles_count":            len(p.LabProfiles),
 	}, now)
 	writeJSON(w, http.StatusOK, policyResponseFrom(p))
 }

@@ -42,13 +42,17 @@ var attackTechniqueIDPattern = regexp.MustCompile(`^T[0-9]{4}(\.[0-9]{3})?$`)
 
 var (
 	validClasses = map[string]bool{
-		"internal":     true,
-		"passive":      true,
-		"active":       true,
-		"web_research": true,
-		"intel":        true,
-		"kb":           true,
-		"apt":          true,
+		"internal":       true,
+		"passive":        true,
+		"active":         true,
+		"web_research":   true,
+		"intel":          true,
+		"kb":             true,
+		"apt":            true,
+		"cloud":          true,
+		"cloud_osint":    true,
+		"phase3":         true,
+		"windows_native": true,
 	}
 	validRisks = map[string]bool{
 		"low":      true,
@@ -57,12 +61,17 @@ var (
 		"critical": true,
 	}
 	validNetworkModes = map[string]bool{
-		"none":     true,
-		"proxy":    true,
-		"gateway":  true,
-		"research": true,
-		"local":    true,
-		"offline":  true,
+		"none":         true,
+		"proxy":        true,
+		"gateway":      true,
+		"research":     true,
+		"local":        true,
+		"offline":      true,
+		"cloud":        true,
+		"cloud_lab":    true,
+		"lab_isolated": true,
+		"lab_windows":  true,
+		"l2_isolated":  true,
 	}
 	validRoles = map[string]bool{
 		"supervisor": true,
@@ -95,10 +104,24 @@ type inputSchemaInfo struct {
 
 func isNewPack(pack string) bool {
 	switch pack {
-	case policy.PackAPTInternal, policy.PackWebPhase2, policy.PackCuratedData:
+	case policy.PackAPTInternal, policy.PackWebPhase2, policy.PackCuratedData,
+		policy.PackCloud, policy.PackPhase3:
 		return true
 	}
 	return false
+}
+
+var allowedResearchHosts = map[string]bool{
+	"s3.amazonaws.com":         true,
+	"*.s3.amazonaws.com":       true,
+	"blob.core.windows.net":    true,
+	"*.blob.core.windows.net":  true,
+	"storage.googleapis.com":   true,
+	"*.storage.googleapis.com": true,
+	"digitaloceanspaces.com":   true,
+	"*.digitaloceanspaces.com": true,
+	"cloudflarestorage.com":    true,
+	"*.cloudflarestorage.com":  true,
 }
 
 func inspectInputSchema(raw json.RawMessage) (inputSchemaInfo, error) {
@@ -253,6 +276,9 @@ func validateManifestPolicy(m Manifest, info inputSchemaInfo) error {
 	if m.LabProfile != "" && !validLabProfiles[m.LabProfile] {
 		return fmt.Errorf("lab_profile must be empty or one of lab-cloud, lab-isolated, lab-windows; got %q", m.LabProfile)
 	}
+	if m.LabOnly && m.LabProfile == "" {
+		return fmt.Errorf("lab_only requires a non-empty lab_profile")
+	}
 	if m.LabLimits != nil {
 		if m.LabLimits.TTLSeconds < minLabTTLSeconds || m.LabLimits.TTLSeconds > maxLabTTLSeconds {
 			return fmt.Errorf("lab_limits.ttl_seconds must be between %d and %d; got %d", minLabTTLSeconds, maxLabTTLSeconds, m.LabLimits.TTLSeconds)
@@ -283,6 +309,18 @@ func validateManifestPolicy(m Manifest, info inputSchemaInfo) error {
 		if !info.requiredSet["credential_ref"] {
 			return fmt.Errorf("uses_credentials requires credential_ref to be listed in input_schema required")
 		}
+		if m.Pack == policy.PackCloud || m.Class == "cloud" || m.Class == "cloud_osint" {
+			acct, ok := info.property("cloud_account_id")
+			if !ok {
+				return fmt.Errorf("cloud credential manifests require schema property cloud_account_id")
+			}
+			if typ, _ := acct["type"].(string); typ != "string" {
+				return fmt.Errorf("cloud credential manifests require cloud_account_id schema property of type string; got %q", typ)
+			}
+			if !info.requiredSet["cloud_account_id"] {
+				return fmt.Errorf("cloud credential manifests require cloud_account_id to be listed in input_schema required")
+			}
+		}
 	}
 	if m.DataInputs != nil {
 		if err := validateDataInputs(m.DataInputs, info); err != nil {
@@ -291,6 +329,182 @@ func validateManifestPolicy(m Manifest, info inputSchemaInfo) error {
 	}
 	if err := validateActionClasses(m, info); err != nil {
 		return err
+	}
+	if err := validateActionPolicy(m, info); err != nil {
+		return err
+	}
+	if err := validateVariantPolicy(m, info); err != nil {
+		return err
+	}
+	if err := validateResearchHosts(m); err != nil {
+		return err
+	}
+	return nil
+}
+
+func validateImageRefValue(ref string) error {
+	if strings.TrimSpace(ref) == "" || len(ref) > 512 || ref != strings.TrimSpace(ref) {
+		return fmt.Errorf("image_ref is invalid")
+	}
+	for _, r := range ref {
+		if r <= 0x20 || r == 0x7f {
+			return fmt.Errorf("image_ref is invalid")
+		}
+	}
+	return nil
+}
+
+func validatePolicyOverrideFields(prefix string, override ActionPolicyOverride) error {
+	if override.ApprovalClass != "" && !policy.ValidApprovalClass(override.ApprovalClass) {
+		return fmt.Errorf("%s approval_class is invalid; got %q", prefix, override.ApprovalClass)
+	}
+	if override.Risk != "" && !validRisks[override.Risk] {
+		return fmt.Errorf("%s risk is invalid; got %q", prefix, override.Risk)
+	}
+	if override.LabProfile != "" && !validLabProfiles[override.LabProfile] {
+		return fmt.Errorf("%s lab_profile is invalid; got %q", prefix, override.LabProfile)
+	}
+	if override.NetworkMode != "" && !validNetworkModes[override.NetworkMode] {
+		return fmt.Errorf("%s network_mode is invalid; got %q", prefix, override.NetworkMode)
+	}
+	if override.ImageRef != "" {
+		if err := validateImageRefValue(override.ImageRef); err != nil {
+			return fmt.Errorf("%s %w", prefix, err)
+		}
+	}
+	return nil
+}
+
+func validateActionPolicy(m Manifest, info inputSchemaInfo) error {
+	for key, override := range m.ActionPolicy {
+		if key == "" || key != strings.TrimSpace(key) {
+			return fmt.Errorf("action_policy contains an empty or malformed action key")
+		}
+		if !info.hasAction {
+			if key != "_default" {
+				return fmt.Errorf("action_policy key %q is not allowed for an action-less schema; only _default is allowed", key)
+			}
+		} else if key != "_default" && !info.actionEnumSet[key] {
+			return fmt.Errorf("action_policy key %q is not in schema action enum", key)
+		}
+		if err := validatePolicyOverrideFields(fmt.Sprintf("action_policy[%q]", key), override); err != nil {
+			return err
+		}
+		if override.Risk == "critical" {
+			if !m.RequiresApproval {
+				return fmt.Errorf("action_policy[%q] critical risk requires requires_approval:true", key)
+			}
+			resolved := override.ApprovalClass
+			if resolved == "" && m.ActionClasses != nil {
+				if c, ok := m.ActionClasses[key]; ok {
+					resolved = c
+				} else if c, ok := m.ActionClasses["_default"]; ok {
+					resolved = c
+				}
+			}
+			if resolved == "" {
+				resolved = m.ApprovalClass
+			}
+			if strings.TrimSpace(resolved) == "" {
+				return fmt.Errorf("action_policy[%q] critical risk requires a non-empty approval_class", key)
+			}
+		}
+	}
+	return nil
+}
+
+func validateVariantPolicy(m Manifest, info inputSchemaInfo) error {
+	for i, variant := range m.VariantPolicy {
+		prefix := fmt.Sprintf("variant_policy[%d]", i)
+		if variant.WhenField == "" || variant.WhenField != strings.TrimSpace(variant.WhenField) {
+			return fmt.Errorf("%s when_field is required", prefix)
+		}
+		prop, ok := info.property(variant.WhenField)
+		if !ok {
+			return fmt.Errorf("%s when_field %q does not exist in input_schema properties", prefix, variant.WhenField)
+		}
+		typ, _ := prop["type"].(string)
+		switch typ {
+		case "string":
+			enumRaw, ok := prop["enum"].([]any)
+			if !ok || len(enumRaw) == 0 {
+				return fmt.Errorf("%s when_field %q must be an enum property", prefix, variant.WhenField)
+			}
+			val, ok := variant.WhenValue.(string)
+			if !ok {
+				return fmt.Errorf("%s when_value must be a string matching %q enum", prefix, variant.WhenField)
+			}
+			found := false
+			for _, item := range enumRaw {
+				if s, ok := item.(string); ok && s == val {
+					found = true
+					break
+				}
+			}
+			if !found {
+				return fmt.Errorf("%s when_value %q is not in %q enum", prefix, val, variant.WhenField)
+			}
+		case "boolean":
+			if _, ok := variant.WhenValue.(bool); !ok {
+				return fmt.Errorf("%s when_value must be a boolean for %q", prefix, variant.WhenField)
+			}
+		default:
+			return fmt.Errorf("%s when_field %q must be an enum string or boolean property", prefix, variant.WhenField)
+		}
+		if err := validatePolicyOverrideFields(prefix, variant.ActionPolicyOverride); err != nil {
+			return err
+		}
+		if variant.Risk == "critical" {
+			if !m.RequiresApproval {
+				return fmt.Errorf("%s critical risk requires requires_approval:true", prefix)
+			}
+			resolved := variant.ApprovalClass
+			if resolved == "" {
+				resolved = m.ApprovalClass
+			}
+			if resolved == "" {
+				if m.ActionClasses != nil && len(m.ActionClasses) > 0 {
+					resolved = "declared"
+				}
+				if m.ActionPolicy != nil {
+					for _, ov := range m.ActionPolicy {
+						if ov.ApprovalClass != "" {
+							resolved = "declared"
+							break
+						}
+					}
+				}
+			}
+			if strings.TrimSpace(resolved) == "" {
+				return fmt.Errorf("%s critical risk requires a non-empty approval_class", prefix)
+			}
+		}
+	}
+	return nil
+}
+
+func validateResearchHosts(m Manifest) error {
+	if len(m.ResearchHosts) > 0 {
+		if m.NetworkMode != "research" || m.Class != "cloud_osint" {
+			return fmt.Errorf("research_hosts is only allowed for cloud_osint manifests with network_mode research")
+		}
+		if len(m.ResearchHosts) > 32 {
+			return fmt.Errorf("research_hosts exceeds 32 entries")
+		}
+		seen := map[string]bool{}
+		for _, host := range m.ResearchHosts {
+			if !allowedResearchHosts[host] {
+				return fmt.Errorf("research_hosts contains host %q outside the fixed allowlist", host)
+			}
+			if seen[host] {
+				return fmt.Errorf("research_hosts contains duplicate host %q", host)
+			}
+			seen[host] = true
+		}
+		return nil
+	}
+	if m.Class == "cloud_osint" && m.NetworkMode == "research" {
+		return fmt.Errorf("research_hosts is required for cloud_osint manifests with network_mode research")
 	}
 	return nil
 }
@@ -307,6 +521,41 @@ func validateSandboxLimits(limits *SandboxLimits) error {
 		return fmt.Errorf("sandbox_limits.pids_limit must be between %d and %d; got %d", minSandboxPidsLimit, maxSandboxPidsLimit, limits.PidsLimit)
 	}
 	return nil
+}
+
+const (
+	defaultSandboxMemoryBytes    int64 = 512 * 1024 * 1024
+	defaultSandboxNanoCPUs             = 0.5
+	defaultSandboxPidsLimit            = 256
+	maxEffectiveSandboxPidsLimit       = 1024
+)
+
+// EffectiveSandboxLimits resolves the runtime resource limits for a manifest.
+// Defaults are 512MiB, 0.5 CPU, 256 pids; effective pids are capped at 1024
+// (manifest pids bounds are 32..2048). Invalid manifest bounds fail closed.
+func EffectiveSandboxLimits(manifest Manifest) (SandboxLimits, error) {
+	defaults := SandboxLimits{
+		MemoryBytes: defaultSandboxMemoryBytes,
+		NanoCPUs:    defaultSandboxNanoCPUs,
+		PidsLimit:   defaultSandboxPidsLimit,
+	}
+	if manifest.SandboxLimits == nil {
+		return defaults, nil
+	}
+	if err := validateSandboxLimits(manifest.SandboxLimits); err != nil {
+		return SandboxLimits{}, err
+	}
+	effective := *manifest.SandboxLimits
+	if effective.MemoryBytes > maxSandboxMemoryBytes {
+		effective.MemoryBytes = maxSandboxMemoryBytes
+	}
+	if effective.NanoCPUs > maxSandboxNanoCPUs {
+		effective.NanoCPUs = maxSandboxNanoCPUs
+	}
+	if effective.PidsLimit > maxEffectiveSandboxPidsLimit {
+		effective.PidsLimit = maxEffectiveSandboxPidsLimit
+	}
+	return effective, nil
 }
 
 func validateGatewayProtocols(m Manifest) error {

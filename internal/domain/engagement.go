@@ -109,5 +109,8 @@ type EngagementPolicy struct {
 	L3MaxConcurrent           int
 	L3DNSQueriesPerMinute     int
 	L3DNSBurst                int
+	CloudEnabled              bool
+	Phase3Enabled             bool
+	LabProfiles               []string
 	UpdatedAt                 time.Time
 }

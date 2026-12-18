@@ -13,13 +13,17 @@ import (
 type ToolClass string
 
 const (
-	ClassInternal    ToolClass = "internal"
-	ClassPassive     ToolClass = "passive"
-	ClassActive      ToolClass = "active"
-	ClassWebResearch ToolClass = "web_research"
-	ClassIntel       ToolClass = "intel"
-	ClassKB          ToolClass = "kb"
-	ClassAPT         ToolClass = "apt"
+	ClassInternal      ToolClass = "internal"
+	ClassPassive       ToolClass = "passive"
+	ClassActive        ToolClass = "active"
+	ClassWebResearch   ToolClass = "web_research"
+	ClassIntel         ToolClass = "intel"
+	ClassKB            ToolClass = "kb"
+	ClassAPT           ToolClass = "apt"
+	ClassCloud         ToolClass = "cloud"
+	ClassCloudOSINT    ToolClass = "cloud_osint"
+	ClassPhase3        ToolClass = "phase3"
+	ClassWindowsNative ToolClass = "windows_native"
 )
 
 // PackCVEResearch is the pack name for the built-in CVE/web research tool
@@ -40,6 +44,8 @@ const (
 	PackAPTInternal = "apt-internal"
 	PackWebPhase2   = "web-phase2"
 	PackCuratedData = "curated-data"
+	PackCloud       = "cloud"
+	PackPhase3      = "phase3"
 )
 
 type approvalClassSet map[string]bool
@@ -172,6 +178,36 @@ func Evaluate(engagement domain.Engagement, p domain.EngagementPolicy, tool Tool
 		return Decision{Kind: DecisionDeny, Reason: fmt.Sprintf("unknown risk level %q", tool.Risk)}
 	}
 
+	// M7 opt-in gates fail closed before any approval requirement.
+	if err := domain.ValidateLabProfiles(p.LabProfiles); err != nil {
+		return Decision{Kind: DecisionDeny, Reason: "engagement lab profile policy is invalid"}
+	}
+	if tool.Class == ClassCloud || tool.Class == ClassCloudOSINT || tool.Pack == PackCloud {
+		if !p.CloudEnabled {
+			return Decision{Kind: DecisionDeny, Reason: "cloud tools are disabled for this engagement"}
+		}
+	}
+	if tool.Class == ClassPhase3 || tool.Class == ClassWindowsNative || tool.Pack == PackPhase3 {
+		if !p.Phase3Enabled {
+			return Decision{Kind: DecisionDeny, Reason: "phase3 tools are disabled for this engagement"}
+		}
+	}
+	if tool.LabProfile != "" && !domain.ValidLabProfile(tool.LabProfile) {
+		return Decision{Kind: DecisionDeny, Reason: fmt.Sprintf("unknown lab profile %q", tool.LabProfile)}
+	}
+	if tool.LabOnly && tool.LabProfile == "" {
+		return Decision{Kind: DecisionDeny, Reason: "lab-only tool requires a resolved lab profile"}
+	}
+	if tool.LabProfile != "" && !containsString(p.LabProfiles, tool.LabProfile) {
+		return Decision{Kind: DecisionDeny, Reason: fmt.Sprintf("lab profile %q is not enabled for this engagement", tool.LabProfile)}
+	}
+	if tool.ApprovalClass != "" && !ValidApprovalClass(tool.ApprovalClass) {
+		return Decision{Kind: DecisionDeny, Reason: fmt.Sprintf("unknown approval class %q", tool.ApprovalClass)}
+	}
+	if risk == "critical" && strings.TrimSpace(tool.ApprovalClass) == "" {
+		return Decision{Kind: DecisionDeny, Reason: "critical-risk tool requires a known approval class"}
+	}
+
 	if risk == "critical" {
 		return Decision{Kind: DecisionRequireApproval, Reason: "critical-risk tools require approval"}
 	}
@@ -228,6 +264,8 @@ func evaluateRiskBased(p domain.EngagementPolicy, tool ToolMeta, risk string) De
 			return Decision{Kind: DecisionRequireApproval, Reason: "intel tools require approval under risk_based policy"}
 		case ClassAPT:
 			return Decision{Kind: DecisionRequireApproval, Reason: "apt tools require approval"}
+		case ClassCloud, ClassCloudOSINT, ClassPhase3, ClassWindowsNative:
+			return Decision{Kind: DecisionRequireApproval, Reason: fmt.Sprintf("%s tools require approval under risk_based policy", tool.Class)}
 		default:
 			return Decision{Kind: DecisionDeny, Reason: fmt.Sprintf("tool class %q is not permitted under risk_based policy", tool.Class)}
 		}
@@ -260,4 +298,13 @@ func displayName(tool ToolMeta) string {
 		return tool.Name
 	}
 	return tool.Pack
+}
+
+func containsString(list []string, target string) bool {
+	for _, item := range list {
+		if item == target {
+			return true
+		}
+	}
+	return false
 }
