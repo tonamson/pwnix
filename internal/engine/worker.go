@@ -11,6 +11,8 @@ import (
 	"github.com/google/uuid"
 
 	"rtresearch/internal/agents"
+	"rtresearch/internal/approval"
+	"rtresearch/internal/approvalhash"
 	"rtresearch/internal/domain"
 	"rtresearch/internal/intel"
 	"rtresearch/internal/inteltools"
@@ -42,10 +44,18 @@ type workerStateToolCall struct {
 }
 
 type workerNodeState struct {
-	Phase      string               `json:"phase,omitempty"`
-	ApprovalID string               `json:"approval_id,omitempty"`
-	ToolCall   *workerStateToolCall `json:"tool_call,omitempty"`
-	Nonce      string               `json:"nonce,omitempty"`
+	Phase      string `json:"phase,omitempty"`
+	ApprovalID string `json:"approval_id,omitempty"`
+	// ApprovalHash is the canonical/single-use approval binding saved with the
+	// awaiting-approval node state. HashCanonical marks hashes computed/filled
+	// by the engine that must be re-verified on resume. ApprovalEventPending
+	// marks parallel waiting nodes whose approval_requested event/checkpoint is
+	// emitted by the scheduler at pause/drain time.
+	ApprovalHash         string               `json:"approval_hash,omitempty"`
+	HashCanonical        bool                 `json:"hash_canonical,omitempty"`
+	ApprovalEventPending bool                 `json:"approval_event_pending,omitempty"`
+	ToolCall             *workerStateToolCall `json:"tool_call,omitempty"`
+	Nonce                string               `json:"nonce,omitempty"`
 }
 
 func toolSpecsForRole(role string) []providers.ToolSpec {
@@ -342,12 +352,33 @@ func (e *Engine) executeInternalToolCall(ctx context.Context, run *domain.Run, n
 		if herr != nil {
 			return fail(fmt.Sprintf("approval hash for %s failed: %v", call.Name, herr))
 		}
-		invID := uuid.NewString()
-		newApprovalID := uuid.NewString()
 		proposedJSON, merr := internalToolProposedActionJSON(toolCtx, spec, call.Name, canonicalArgs, meta)
 		if merr != nil {
 			return fail(fmt.Sprintf("approval preview for %s failed: %v", call.Name, merr))
 		}
+		// Reuse a pending approval for the same node/tool/args instead of
+		// creating duplicate pending rows while an operator decision is pending.
+		if existing, lerr := e.Store.ListApprovalsByRun(ctx, run.ID); lerr != nil {
+			return outcome, fmt.Errorf("engine: list approvals for reuse: %w", lerr)
+		} else {
+			for i := range existing {
+				a := existing[i]
+				if a.Status != domain.ApprovalPending || a.NodeID != node.ID || a.InvocationHash != hash || strings.TrimSpace(a.ToolInvocationID) == "" {
+					continue
+				}
+				invPtr, ierr := e.Store.GetToolInvocation(ctx, a.ToolInvocationID)
+				if ierr != nil || invPtr == nil || invPtr.Status != domain.InvocationNeedsApproval {
+					continue
+				}
+				if invPtr.RunID == run.ID && invPtr.NodeID == node.ID && invPtr.ToolName == call.Name && invPtr.ArgsJSON == string(canonicalArgs) {
+					outcome.Status = agents.ToolStatusNeedsApproval
+					outcome.ApprovalID = a.ID
+					return finish(invPtr.ID, "")
+				}
+			}
+		}
+		invID := uuid.NewString()
+		newApprovalID := uuid.NewString()
 		inv := domain.ToolInvocation{
 			ID:                    invID,
 			RunID:                 run.ID,
@@ -366,8 +397,17 @@ func (e *Engine) executeInternalToolCall(ctx context.Context, run *domain.Run, n
 		if err := e.Store.CreateToolInvocation(ctx, inv); err != nil {
 			return outcome, fmt.Errorf("engine: create internal tool invocation: %w", err)
 		}
-		approval := domain.Approval{
+		svc := e.effectiveApprovals()
+		if svc == nil {
+			inv.Status = domain.InvocationFailed
+			inv.UpdatedAt = e.now()
+			_ = e.Store.UpdateToolInvocation(ctx, inv)
+			return outcome, errors.New("engine: approval service is not configured")
+		}
+		created, rerr := svc.Request(ctx, approval.RequestInput{
 			ID:                 newApprovalID,
+			EngagementID:       run.EngagementID,
+			ApprovalKind:       domain.ApprovalKindToolInvocation,
 			RunID:              run.ID,
 			NodeID:             node.ID,
 			ToolInvocationID:   invID,
@@ -375,18 +415,17 @@ func (e *Engine) executeInternalToolCall(ctx context.Context, run *domain.Run, n
 			Risk:               meta.Risk,
 			ProposedActionJSON: string(proposedJSON),
 			InvocationHash:     hash,
-			Status:             domain.ApprovalPending,
 			RequestedAt:        now,
 			ExpiresAt:          now.Add(toolexec.ApprovalTTL),
-		}
-		if err := e.Store.CreateApproval(ctx, approval); err != nil {
+		})
+		if rerr != nil {
 			inv.Status = domain.InvocationFailed
 			inv.UpdatedAt = e.now()
 			_ = e.Store.UpdateToolInvocation(ctx, inv)
-			return outcome, fmt.Errorf("engine: create internal tool approval: %w", err)
+			return outcome, fmt.Errorf("engine: create internal tool approval: %w", rerr)
 		}
 		outcome.Status = agents.ToolStatusNeedsApproval
-		outcome.ApprovalID = newApprovalID
+		outcome.ApprovalID = created.ID
 		return finish(invID, "")
 	}
 
@@ -416,39 +455,39 @@ func (e *Engine) claimInternalApprovedInvocation(ctx context.Context, run *domai
 	if approvalID == "" {
 		return zero, "approval id is required for an approved internal tool call", nil
 	}
-	approval, err := e.Store.GetApproval(ctx, approvalID)
+	apr, err := e.Store.GetApproval(ctx, approvalID)
 	if errors.Is(err, store.ErrNotFound) {
 		return zero, fmt.Sprintf("approval %q not found", approvalID), nil
 	}
 	if err != nil {
 		return zero, "", fmt.Errorf("engine: load approval: %w", err)
 	}
-	if approval.Status != domain.ApprovalApproved {
-		if approval.Status == domain.ApprovalExpired {
+	if apr.Status != domain.ApprovalApproved {
+		if apr.Status == domain.ApprovalExpired {
 			return zero, fmt.Sprintf("approval %q expired", approvalID), nil
 		}
-		return zero, fmt.Sprintf("approval %q is %s", approvalID, approval.Status), nil
+		return zero, fmt.Sprintf("approval %q is %s", approvalID, apr.Status), nil
 	}
-	if approval.RunID != run.ID {
-		return zero, fmt.Sprintf("approval %q belongs to run %q", approvalID, approval.RunID), nil
+	if apr.RunID != run.ID {
+		return zero, fmt.Sprintf("approval %q belongs to run %q", approvalID, apr.RunID), nil
 	}
-	if approval.NodeID != node.ID {
-		return zero, fmt.Sprintf("approval %q belongs to node %q", approvalID, approval.NodeID), nil
+	if apr.NodeID != node.ID {
+		return zero, fmt.Sprintf("approval %q belongs to node %q", approvalID, apr.NodeID), nil
 	}
 	expectedHash, hashErr := computeInternalApprovalHashContext(ctx, spec, run.EngagementID, toolName, json.RawMessage(canonicalArgs), meta)
 	if hashErr != nil {
 		return zero, fmt.Sprintf("approval %q hash validation failed", approvalID), nil
 	}
-	if approval.InvocationHash != expectedHash {
+	if apr.InvocationHash != expectedHash {
 		return zero, fmt.Sprintf("approval %q does not match invocation", approvalID), nil
 	}
-	if !now.Before(approval.ExpiresAt) {
+	if !now.Before(apr.ExpiresAt) {
 		return zero, fmt.Sprintf("approval %q expired", approvalID), nil
 	}
-	if strings.TrimSpace(approval.ToolInvocationID) == "" {
+	if strings.TrimSpace(apr.ToolInvocationID) == "" {
 		return zero, fmt.Sprintf("approval %q has no linked invocation", approvalID), nil
 	}
-	invPtr, err := e.Store.GetToolInvocation(ctx, approval.ToolInvocationID)
+	invPtr, err := e.Store.GetToolInvocation(ctx, apr.ToolInvocationID)
 	if errors.Is(err, store.ErrNotFound) {
 		return zero, fmt.Sprintf("approval %q linked invocation not found", approvalID), nil
 	}
@@ -462,11 +501,29 @@ func (e *Engine) claimInternalApprovedInvocation(ctx context.Context, run *domai
 	if inv.ToolName != toolName {
 		return zero, "linked invocation tool does not match approval", nil
 	}
-	if inv.ApprovalID != "" && inv.ApprovalID != approval.ID {
+	if inv.ApprovalID != "" && inv.ApprovalID != apr.ID {
 		return zero, "linked invocation is linked to another approval", nil
 	}
 	if inv.Status != domain.InvocationNeedsApproval {
 		return zero, fmt.Sprintf("approval %q was already used or invocation is %s", approvalID, inv.Status), nil
+	}
+	svc := e.effectiveApprovals()
+	if svc == nil {
+		return zero, "", errors.New("engine: approval service is not configured")
+	}
+	if _, cerr := svc.Consume(ctx, apr.ID, expectedHash, "engine", "invocation:"+inv.ID); cerr != nil {
+		switch {
+		case errors.Is(cerr, approval.ErrApprovalConsumed):
+			return zero, fmt.Sprintf("approval %q was already used or consumed", approvalID), nil
+		case errors.Is(cerr, approval.ErrApprovalExpired):
+			return zero, fmt.Sprintf("approval %q expired", approvalID), nil
+		case errors.Is(cerr, approval.ErrApprovalHashMismatch):
+			return zero, fmt.Sprintf("approval %q does not match invocation", approvalID), nil
+		case errors.Is(cerr, approval.ErrApprovalInvalid):
+			return zero, fmt.Sprintf("approval %q is invalid", approvalID), nil
+		default:
+			return zero, "", fmt.Errorf("engine: consume approval %q: %w", apr.ID, cerr)
+		}
 	}
 	claimed, err := e.Store.ClaimToolInvocation(ctx, inv.ID, domain.InvocationNeedsApproval, domain.InvocationApproved, now)
 	if err != nil {
@@ -545,7 +602,10 @@ func (e *Engine) runInternalToolExecution(
 func (e *Engine) executeToolCall(ctx context.Context, run *domain.Run, node *domain.Node, call providers.ToolCall, nonce, approvalID string) (agents.ToolCallOutcome, error) {
 	_ = nonce
 	var outcome agents.ToolCallOutcome
-	if err := e.guardBoundary(ctx, run.ID); err != nil {
+	if err := e.guardBoundary(ctx, run.ID, node.ID); err != nil {
+		return outcome, err
+	}
+	if err := e.checkToolCaps(ctx, run, node.ID); err != nil {
 		return outcome, err
 	}
 	if e.isInternalTool(call.Name) {
@@ -569,8 +629,13 @@ func (e *Engine) executeToolCall(ctx context.Context, run *domain.Run, node *dom
 		var apprErr *toolexec.ApprovalRequiredError
 		switch {
 		case errors.As(execErr, &apprErr):
+			hint := apprErr.Approval
+			ensured, eerr := e.ensurePendingToolApproval(ctx, run, node, call, apprErr.ApprovalID, &hint)
+			if eerr != nil {
+				return outcome, eerr
+			}
 			outcome.Status = agents.ToolStatusNeedsApproval
-			outcome.ApprovalID = apprErr.ApprovalID
+			outcome.ApprovalID = ensured.Approval.ID
 		case errors.Is(execErr, toolexec.ErrDenied), errors.Is(execErr, toolexec.ErrScopeDenied):
 			outcome.Status = agents.ToolStatusDenied
 			outcome.Error = execErr.Error()
@@ -615,8 +680,15 @@ func (e *Engine) executeToolCall(ctx context.Context, run *domain.Run, node *dom
 }
 
 func (e *Engine) executeApprovedToolCall(ctx context.Context, run *domain.Run, node *domain.Node, call providers.ToolCall, approvalID string) (agents.ToolCallOutcome, error) {
+	return e.executeApprovedToolCallWithState(ctx, run, node, call, approvalID, "", false)
+}
+
+func (e *Engine) executeApprovedToolCallWithState(ctx context.Context, run *domain.Run, node *domain.Node, call providers.ToolCall, approvalID, expectedHash string, hashCanonical bool) (agents.ToolCallOutcome, error) {
 	var outcome agents.ToolCallOutcome
-	if err := e.guardBoundary(ctx, run.ID); err != nil {
+	if err := e.guardBoundary(ctx, run.ID, node.ID); err != nil {
+		return outcome, err
+	}
+	if err := e.checkToolCaps(ctx, run, node.ID); err != nil {
 		return outcome, err
 	}
 	if e.isInternalTool(call.Name) {
@@ -625,14 +697,23 @@ func (e *Engine) executeApprovedToolCall(ctx context.Context, run *domain.Run, n
 	if e.Tools == nil {
 		return outcome, errors.New("engine: tool runner is not configured")
 	}
-	req, err := e.loadToolContext(ctx, run, node, call, approvalID)
+	approval, denial, aerr := e.validateAndConsumeExternalApproval(ctx, run, node, call, approvalID, expectedHash, hashCanonical)
+	if aerr != nil {
+		return outcome, aerr
+	}
+	if denial != "" {
+		outcome.Status = agents.ToolStatusDenied
+		outcome.Error = denial
+		return outcome, nil
+	}
+	req, err := e.loadToolContext(ctx, run, node, call, approval.ID)
 	if err != nil {
 		return outcome, err
 	}
 	if err := e.appendEvent(ctx, &run.ID, node.ID, "tool_call", domain.EventActorTool, call.Name, map[string]any{
 		"node_id":     node.ID,
 		"tool_name":   call.Name,
-		"approval_id": approvalID,
+		"approval_id": approval.ID,
 	}); err != nil {
 		return outcome, err
 	}
@@ -643,7 +724,7 @@ func (e *Engine) executeApprovedToolCall(ctx context.Context, run *domain.Run, n
 		case errors.As(execErr, &apprErr):
 			return outcome, fmt.Errorf("engine: approved tool %q unexpectedly requires approval again: %w", call.Name, execErr)
 		case errors.Is(execErr, toolexec.ErrApprovalInvalid):
-			return outcome, fmt.Errorf("engine: approval %q is invalid: %w", approvalID, execErr)
+			return outcome, fmt.Errorf("engine: approval %q is invalid: %w", approval.ID, execErr)
 		case errors.Is(execErr, toolexec.ErrDenied), errors.Is(execErr, toolexec.ErrScopeDenied):
 			outcome.Status = agents.ToolStatusDenied
 			outcome.Error = execErr.Error()
@@ -673,7 +754,7 @@ func (e *Engine) executeApprovedToolCall(ctx context.Context, run *domain.Run, n
 		"tool_name":     call.Name,
 		"status":        outcome.Status,
 		"invocation_id": res.Invocation.ID,
-		"approval_id":   approvalID,
+		"approval_id":   approval.ID,
 	}
 	if execErr != nil {
 		payload["error"] = truncateRunes(execErr.Error(), maxEventTextRunes)
@@ -762,7 +843,17 @@ func nextDanglingToolCall(messages []providers.Message) (providers.ToolCall, boo
 	return providers.ToolCall{}, false
 }
 
+type approvalAwaitMeta struct {
+	Hash         string
+	Canonical    bool
+	EventPending bool
+}
+
 func (e *Engine) saveAwaitingApproval(ctx context.Context, engagementID string, node *domain.Node, call providers.ToolCall, approvalID, nonce string) error {
+	return e.saveAwaitingApprovalWithMeta(ctx, engagementID, node, call, approvalID, nonce, approvalAwaitMeta{})
+}
+
+func (e *Engine) saveAwaitingApprovalWithMeta(ctx context.Context, engagementID string, node *domain.Node, call providers.ToolCall, approvalID, nonce string, meta approvalAwaitMeta) error {
 	args := call.Arguments
 	if isInternalToolName(call.Name) {
 		sanitized, err := e.sanitizeInternalCallArgs(ctx, engagementID, call.Name, call.Arguments)
@@ -772,8 +863,11 @@ func (e *Engine) saveAwaitingApproval(ctx context.Context, engagementID string, 
 		args = sanitized
 	}
 	st := workerNodeState{
-		Phase:      "awaiting_approval",
-		ApprovalID: approvalID,
+		Phase:                "awaiting_approval",
+		ApprovalID:           approvalID,
+		ApprovalHash:         meta.Hash,
+		HashCanonical:        meta.Canonical,
+		ApprovalEventPending: meta.EventPending,
 		ToolCall: &workerStateToolCall{
 			ID:        call.ID,
 			Name:      call.Name,
@@ -794,10 +888,524 @@ func (e *Engine) saveAwaitingApproval(ctx context.Context, engagementID string, 
 	return nil
 }
 
-// pauseForApprovalLocked pauses the run for an approval request with the
-// caller holding stateMu. It reports whether this call transitioned the run
-// to stopped (so cleanupPhase3Run can run after stateMu is released).
-func (e *Engine) pauseForApprovalLocked(ctx context.Context, run *domain.Run, nodeID, approvalID, toolName string) (bool, error) {
+type approvalWaitInfo struct {
+	NodeID       string
+	ApprovalID   string
+	ApprovalHash string
+	ToolName     string
+}
+
+func approvalAwaitInfoFromNode(node domain.Node) (workerNodeState, approvalWaitInfo, bool) {
+	var st workerNodeState
+	if strings.TrimSpace(node.OutputJSON) == "" {
+		return st, approvalWaitInfo{}, false
+	}
+	if err := json.Unmarshal([]byte(node.OutputJSON), &st); err != nil {
+		return st, approvalWaitInfo{}, false
+	}
+	if st.Phase != "awaiting_approval" || strings.TrimSpace(st.ApprovalID) == "" {
+		return st, approvalWaitInfo{}, false
+	}
+	info := approvalWaitInfo{NodeID: node.ID, ApprovalID: st.ApprovalID, ApprovalHash: st.ApprovalHash}
+	if st.ToolCall != nil {
+		info.ToolName = st.ToolCall.Name
+	}
+	return st, info, true
+}
+
+func approvalCheckpointExtra(infos []approvalWaitInfo) map[string]any {
+	extra := map[string]any{"reason": "approval_required"}
+	ids := make([]string, 0, len(infos))
+	for _, info := range infos {
+		ids = append(ids, info.ApprovalID)
+	}
+	if len(infos) > 0 {
+		first := infos[0]
+		extra["node_id"] = first.NodeID
+		extra["approval_id"] = first.ApprovalID
+		extra["approval_hash"] = first.ApprovalHash
+		extra["pending_approval_id"] = first.ApprovalID
+		extra["pending_approval_ids"] = ids
+	}
+	return extra
+}
+
+func (e *Engine) appendApprovalRequestedEvent(ctx context.Context, runID string, info approvalWaitInfo) error {
+	return e.appendEvent(ctx, &runID, info.NodeID, "approval_requested", domain.EventActorSystem, "", map[string]any{
+		"run_id":        runID,
+		"node_id":       info.NodeID,
+		"approval_id":   info.ApprovalID,
+		"approval_hash": info.ApprovalHash,
+		"tool_name":     info.ToolName,
+	})
+}
+
+// emitPendingApprovalEventsLocked emits deferred approval_requested events for
+// parallel waiting nodes and returns every waiting approval state. The caller
+// holds stateMu (or is the sole serial writer).
+func (e *Engine) emitPendingApprovalEventsLocked(ctx context.Context, runID string) ([]approvalWaitInfo, error) {
+	nodes, err := e.Store.ListNodesByRun(ctx, runID)
+	if err != nil {
+		return nil, fmt.Errorf("engine: list nodes for approval events: %w", err)
+	}
+	infos := make([]approvalWaitInfo, 0)
+	for i := range nodes {
+		node := nodes[i]
+		if node.Status != domain.NodeWaitingApproval {
+			continue
+		}
+		st, info, ok := approvalAwaitInfoFromNode(node)
+		if !ok {
+			continue
+		}
+		infos = append(infos, info)
+		if !st.ApprovalEventPending {
+			continue
+		}
+		if err := e.appendApprovalRequestedEvent(ctx, runID, info); err != nil {
+			return nil, err
+		}
+		st.ApprovalEventPending = false
+		b, merr := json.Marshal(st)
+		if merr != nil {
+			return nil, fmt.Errorf("engine: encode approval state: %w", merr)
+		}
+		node.OutputJSON = string(b)
+		node.UpdatedAt = e.now()
+		if err := e.Store.UpdateNode(ctx, node); err != nil {
+			return nil, fmt.Errorf("engine: persist approval event state: %w", err)
+		}
+	}
+	return infos, nil
+}
+
+func (e *Engine) emitPendingApprovalEventsWithCheckpoint(ctx context.Context, run *domain.Run) error {
+	if e != nil {
+		e.stateMu.Lock()
+		defer e.stateMu.Unlock()
+	}
+	infos, err := e.emitPendingApprovalEventsLocked(ctx, run.ID)
+	if err != nil {
+		return err
+	}
+	if len(infos) == 0 {
+		return nil
+	}
+	return e.saveCheckpointLocked(ctx, run, "awaiting_approval", approvalCheckpointExtra(infos))
+}
+
+type ensuredToolApproval struct {
+	Approval  *domain.Approval
+	Hash      string
+	Canonical bool
+}
+
+func effectivePolicyBindingJSON(pol domain.EngagementPolicy) (string, error) {
+	binding := map[string]any{
+		"approval_mode":             string(pol.ApprovalMode),
+		"campaign_rules_json":       pol.CampaignRulesJSON,
+		"caps_json":                 pol.CapsJSON,
+		"step_up_classes_json":      pol.StepUpClassesJSON,
+		"allowed_capabilities_json": pol.AllowedCapabilitiesJSON,
+		"allowed_packs_tools":       pol.AllowedPacksTools,
+		"passive_sources_enabled":   pol.PassiveSourcesEnabled,
+		"auto_web_research":         pol.AutoWebResearch,
+		"cve_watch_enabled":         pol.CVEWatchEnabled,
+		"max_rate_per_min":          pol.MaxRatePerMin,
+		"l3_gateway_enabled":        pol.L3GatewayEnabled,
+		"cloud_enabled":             pol.CloudEnabled,
+		"phase3_enabled":            pol.Phase3Enabled,
+		"lab_profiles":              pol.LabProfiles,
+	}
+	b, err := json.Marshal(binding)
+	if err != nil {
+		return "", err
+	}
+	return string(b), nil
+}
+
+func proposedString(m map[string]any, keys ...string) string {
+	for _, k := range keys {
+		if v, ok := m[k]; ok {
+			if s, ok := v.(string); ok && strings.TrimSpace(s) != "" {
+				return s
+			}
+		}
+	}
+	return ""
+}
+
+func proposedBool(m map[string]any, key string) bool {
+	if v, ok := m[key]; ok {
+		switch t := v.(type) {
+		case bool:
+			return t
+		case string:
+			return strings.EqualFold(strings.TrimSpace(t), "true")
+		}
+	}
+	return false
+}
+
+func decodeJSONUseNumber(raw string) (any, bool) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return nil, false
+	}
+	dec := json.NewDecoder(strings.NewReader(trimmed))
+	dec.UseNumber()
+	var v any
+	if err := dec.Decode(&v); err != nil {
+		return nil, false
+	}
+	return v, true
+}
+
+func canonicalJSONString(v any) string {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return ""
+	}
+	return string(b)
+}
+
+func proposedActionHasToolRunnerBinding(raw string) bool {
+	if strings.TrimSpace(raw) == "" {
+		return false
+	}
+	v, ok := decodeJSONUseNumber(raw)
+	if !ok {
+		return false
+	}
+	obj, ok := v.(map[string]any)
+	if !ok {
+		return false
+	}
+	// toolexec.requestApproval always embeds these fields in its proposed
+	// action preview; engine-created minimal previews do not.
+	for _, k := range []string{"scope_rule_count", "sandbox_limits", "normalized_argv"} {
+		if _, exists := obj[k]; exists {
+			return true
+		}
+	}
+	return false
+}
+
+func proposedActionMatchesCall(raw string, call providers.ToolCall) bool {
+	if strings.TrimSpace(raw) == "" {
+		return true
+	}
+	v, ok := decodeJSONUseNumber(raw)
+	if !ok {
+		return false
+	}
+	obj, ok := v.(map[string]any)
+	if !ok {
+		return false
+	}
+	if rawTool, exists := obj["tool"]; exists {
+		tool, _ := rawTool.(string)
+		if tool != call.Name {
+			return false
+		}
+	}
+	if rawArgs, exists := obj["args"]; exists {
+		callArgs, ok := decodeJSONUseNumber(call.Arguments)
+		if !ok {
+			return false
+		}
+		if canonicalJSONString(rawArgs) != canonicalJSONString(callArgs) {
+			return false
+		}
+	}
+	return true
+}
+
+// computeEngineToolApprovalHash computes the shared canonical approval hash
+// (policy.CanonicalApprovalHash via approvalhash.Compute) binding engagement,
+// effective action class/policy, validated args, preview image digest/network
+// mode and the current engagement policy configuration.
+func (e *Engine) computeEngineToolApprovalHash(ctx context.Context, run *domain.Run, node *domain.Node, call providers.ToolCall, apr *domain.Approval) (string, error) {
+	if run == nil {
+		return "", errors.New("engine: run is nil for approval hash")
+	}
+	pol, err := e.loadPolicy(ctx, run.EngagementID)
+	if err != nil {
+		return "", err
+	}
+	policyJSON, err := effectivePolicyBindingJSON(pol)
+	if err != nil {
+		return "", err
+	}
+	proposed := map[string]any{}
+	rawProposed := ""
+	risk := "medium"
+	if apr != nil {
+		rawProposed = strings.TrimSpace(apr.ProposedActionJSON)
+		if apr.Risk != "" {
+			risk = apr.Risk
+		}
+		if rawProposed != "" {
+			if v, ok := decodeJSONUseNumber(rawProposed); ok {
+				if obj, ok := v.(map[string]any); ok && obj != nil {
+					proposed = obj
+				}
+			}
+		}
+	}
+	if r := proposedString(proposed, "risk"); r != "" {
+		risk = r
+	}
+	effective := toolcatalog.EffectivePolicy{
+		ApprovalClass:    proposedString(proposed, "approval_class", "approvalClass"),
+		ActionKey:        proposedString(proposed, "action_key", "actionKey"),
+		Risk:             risk,
+		Class:            proposedString(proposed, "class"),
+		LabProfile:       proposedString(proposed, "lab_profile", "labProfile"),
+		LabOnly:          proposedBool(proposed, "lab_only"),
+		NetworkMode:      proposedString(proposed, "network_mode", "networkMode"),
+		RequiresApproval: true,
+	}
+	if _, ok := proposed["requires_approval"]; ok {
+		effective.RequiresApproval = proposedBool(proposed, "requires_approval")
+	}
+	if effective.ActionKey == "" {
+		effective.ActionKey = "_default"
+	}
+	imageRef := proposedString(proposed, "image_ref", "image")
+	imageDigest := proposedString(proposed, "image_id", "image_digest", "imageDigest")
+	networkMode := proposedString(proposed, "network_mode", "networkMode")
+	l3Raw := json.RawMessage(nil)
+	if v, ok := proposed["l3_policy"]; ok {
+		if b, merr := json.Marshal(v); merr == nil {
+			l3Raw = json.RawMessage(b)
+		}
+	}
+	credScope := proposedString(proposed, "credential_ref", "credential_scope")
+	accountScope := proposedString(proposed, "cloud_account_id", "account_scope")
+	actionRefs := []string(nil)
+	if act := proposedString(proposed, "action"); act != "" {
+		actionRefs = []string{act}
+	} else if argsObj, ok := decodeJSONUseNumber(call.Arguments); ok {
+		if m, ok := argsObj.(map[string]any); ok {
+			if act := proposedString(m, "action"); act != "" {
+				actionRefs = []string{act}
+			}
+		}
+	}
+	previewCanon := ""
+	if rawProposed != "" {
+		previewCanon = canonicalJSONString(proposed)
+	}
+	callArgs := json.RawMessage(call.Arguments)
+	if strings.TrimSpace(call.Arguments) == "" {
+		callArgs = json.RawMessage(`{}`)
+	}
+	return approvalhash.Compute(approvalhash.Binding{
+		EngagementID:    run.EngagementID,
+		ToolName:        call.Name,
+		ValidatedArgs:   callArgs,
+		EffectivePolicy: effective,
+		ImageRef:        imageRef,
+		ImageDigest:     imageDigest,
+		NetworkMode:     networkMode,
+		L3PolicyJSON:    l3Raw,
+		CredentialScope: credScope,
+		AccountScope:    accountScope,
+		ActionRefs:      actionRefs,
+		Extra: map[string]string{
+			"policy_binding":  policyJSON,
+			"proposed_action": previewCanon,
+			"node_id":         node.ID,
+		},
+	})
+}
+
+// ensurePendingToolApproval creates or reuses a pending tool_invocation
+// approval through the shared approval.Service with a canonical hash. An
+// existing pending row with a non-empty issuer hash is preserved (legacy/M6-M7
+// toolrunner bindings); an empty hash is filled with the canonical hash.
+func (e *Engine) ensurePendingToolApproval(ctx context.Context, run *domain.Run, node *domain.Node, call providers.ToolCall, approvalID string, hint *domain.Approval) (*ensuredToolApproval, error) {
+	svc := e.effectiveApprovals()
+	if svc == nil {
+		return nil, errors.New("engine: approval service is not configured")
+	}
+	approvalID = strings.TrimSpace(approvalID)
+	now := e.now()
+	if approvalID != "" {
+		existing, err := e.Store.GetApproval(ctx, approvalID)
+		if err == nil {
+			if existing.Status != domain.ApprovalPending {
+				return nil, fmt.Errorf("%w: approval %s is %s", approval.ErrApprovalInvalid, existing.ID, existing.Status)
+			}
+			if existing.RunID != "" && existing.RunID != run.ID {
+				return nil, fmt.Errorf("%w: approval %s belongs to run %s", approval.ErrApprovalInvalid, existing.ID, existing.RunID)
+			}
+			if existing.NodeID != "" && existing.NodeID != node.ID {
+				return nil, fmt.Errorf("%w: approval %s belongs to node %s", approval.ErrApprovalInvalid, existing.ID, existing.NodeID)
+			}
+			hash := strings.TrimSpace(existing.InvocationHash)
+			canonical := false
+			computed, cerr := e.computeEngineToolApprovalHash(ctx, run, node, call, existing)
+			switch {
+			case cerr != nil:
+				if hash == "" {
+					return nil, fmt.Errorf("engine: compute approval hash: %w", cerr)
+				}
+			case hash == "":
+				if err := e.Store.SetPendingApprovalInvocationHash(ctx, existing.ID, computed); err != nil {
+					return nil, fmt.Errorf("engine: fill approval hash: %w", err)
+				}
+				existing.InvocationHash = computed
+				hash = computed
+				canonical = true
+			case hash == computed:
+				canonical = true
+			}
+			if hash == "" {
+				return nil, fmt.Errorf("engine: approval %s has no invocation hash", existing.ID)
+			}
+			return &ensuredToolApproval{Approval: existing, Hash: hash, Canonical: canonical}, nil
+		}
+		if !errors.Is(err, store.ErrNotFound) {
+			return nil, fmt.Errorf("engine: load approval: %w", err)
+		}
+	}
+	candidate := domain.Approval{Risk: "medium"}
+	if hint != nil {
+		candidate = *hint
+		if candidate.Risk == "" {
+			candidate.Risk = "medium"
+		}
+	}
+	if strings.TrimSpace(candidate.ProposedActionJSON) == "" {
+		args := json.RawMessage(call.Arguments)
+		if strings.TrimSpace(call.Arguments) == "" {
+			args = json.RawMessage(`{}`)
+		}
+		b, merr := json.Marshal(map[string]any{"tool": call.Name, "args": args})
+		if merr != nil {
+			return nil, fmt.Errorf("engine: encode approval preview: %w", merr)
+		}
+		candidate.ProposedActionJSON = string(b)
+	}
+	hash, err := e.computeEngineToolApprovalHash(ctx, run, node, call, &candidate)
+	if err != nil {
+		return nil, fmt.Errorf("engine: compute approval hash: %w", err)
+	}
+	if existingList, lerr := e.Store.ListApprovalsByRun(ctx, run.ID); lerr != nil {
+		return nil, fmt.Errorf("engine: list approvals for reuse: %w", lerr)
+	} else {
+		for i := range existingList {
+			a := existingList[i]
+			if a.Status != domain.ApprovalPending || a.NodeID != node.ID || a.InvocationHash != hash {
+				continue
+			}
+			if a.ApprovalKind != "" && a.ApprovalKind != domain.ApprovalKindToolInvocation {
+				continue
+			}
+			aprCopy := a
+			return &ensuredToolApproval{Approval: &aprCopy, Hash: hash, Canonical: true}, nil
+		}
+	}
+	id := approvalID
+	if id == "" {
+		id = uuid.NewString()
+	}
+	desc := strings.TrimSpace(candidate.Description)
+	if desc == "" {
+		desc = fmt.Sprintf("%s tool %s requires approval", candidate.Risk, call.Name)
+	}
+	created, rerr := svc.Request(ctx, approval.RequestInput{
+		ID:                 id,
+		EngagementID:       run.EngagementID,
+		ApprovalKind:       domain.ApprovalKindToolInvocation,
+		RunID:              run.ID,
+		NodeID:             node.ID,
+		ToolInvocationID:   candidate.ToolInvocationID,
+		Description:        desc,
+		Risk:               candidate.Risk,
+		ProposedActionJSON: candidate.ProposedActionJSON,
+		InvocationHash:     hash,
+		RequestedAt:        now,
+		ExpiresAt:          now.Add(approval.DefaultActionApprovalTTL),
+	})
+	if rerr != nil {
+		return nil, fmt.Errorf("engine: request approval: %w", rerr)
+	}
+	return &ensuredToolApproval{Approval: created, Hash: hash, Canonical: true}, nil
+}
+
+func approvalWaitForNode(node *domain.Node) approvalWaitInfo {
+	_, info, _ := approvalAwaitInfoFromNode(*node)
+	return info
+}
+
+func (e *Engine) waitForApproval(ctx context.Context, run *domain.Run, node *domain.Node, call providers.ToolCall, approvalID, nonce string) error {
+	approvalID = strings.TrimSpace(approvalID)
+	hash := ""
+	canonical := false
+	if e.isInternalTool(call.Name) {
+		apr, err := e.Store.GetApproval(ctx, approvalID)
+		if err != nil {
+			return fmt.Errorf("engine: load internal tool approval: %w", err)
+		}
+		if apr.Status != domain.ApprovalPending {
+			return fmt.Errorf("engine: internal tool approval %s is %s", apr.ID, apr.Status)
+		}
+		hash = apr.InvocationHash
+	} else {
+		ensured, err := e.ensurePendingToolApproval(ctx, run, node, call, approvalID, nil)
+		if err != nil {
+			return err
+		}
+		if ensured.Approval == nil {
+			return errors.New("engine: approval request returned no pending approval")
+		}
+		approvalID = ensured.Approval.ID
+		hash = ensured.Hash
+		canonical = ensured.Canonical
+	}
+	parallel := isParallelNodeContext(ctx)
+	if !parallel {
+		fresh, err := e.Store.GetRun(ctx, run.ID)
+		if err != nil {
+			return err
+		}
+		if fresh.Status == domain.RunStopped {
+			return errStopped
+		}
+		if fresh.StopRequested {
+			if err := e.markStopped(ctx, fresh); err != nil {
+				return err
+			}
+			return errStopped
+		}
+	}
+	if err := e.saveAwaitingApprovalWithMeta(ctx, run.EngagementID, node, call, approvalID, nonce, approvalAwaitMeta{
+		Hash:         hash,
+		Canonical:    canonical,
+		EventPending: parallel,
+	}); err != nil {
+		return err
+	}
+	if parallel {
+		return &parallelApprovalPause{nodeID: node.ID, approvalID: approvalID, approvalHash: hash, toolName: call.Name}
+	}
+	info := approvalWaitForNode(node)
+	if err := e.appendApprovalRequestedEvent(ctx, run.ID, info); err != nil {
+		return err
+	}
+	if err := e.saveCheckpoint(ctx, run, "awaiting_approval", approvalCheckpointExtra([]approvalWaitInfo{info})); err != nil {
+		return err
+	}
+	return errWaitingApproval
+}
+
+// pauseForApprovalsLocked marks the run paused with reason approval_required
+// after all ready/running work is done (caller holds stateMu). Waiting nodes
+// remain waiting_approval; checkpoint phase stays awaiting_approval.
+func (e *Engine) pauseForApprovalsLocked(ctx context.Context, run *domain.Run) (bool, error) {
 	fresh, err := e.reloadRun(ctx, run)
 	if err != nil {
 		return false, err
@@ -819,45 +1427,35 @@ func (e *Engine) pauseForApprovalLocked(ctx context.Context, run *domain.Run, no
 	if err := e.resetRunningNodes(ctx, run.ID, domain.NodeReady); err != nil {
 		return false, err
 	}
+	infos, err := e.emitPendingApprovalEventsLocked(ctx, run.ID)
+	if err != nil {
+		return false, err
+	}
 	if run.Status != domain.RunPaused {
 		run.Status = domain.RunPaused
 		if err := e.Store.UpdateRun(ctx, *run); err != nil {
 			return false, fmt.Errorf("engine: update run paused for approval: %w", err)
 		}
 	}
-	if err := e.appendEvent(ctx, &run.ID, nodeID, "approval_requested", domain.EventActorSystem, "", map[string]any{
-		"node_id":     nodeID,
-		"approval_id": approvalID,
-		"tool_name":   toolName,
-	}); err != nil {
+	if err := e.saveCheckpointLocked(ctx, run, "awaiting_approval", approvalCheckpointExtra(infos)); err != nil {
 		return false, err
 	}
-	if err := e.saveCheckpointLocked(ctx, run, "awaiting_approval", map[string]any{
-		"node_id":              nodeID,
-		"approval_id":          approvalID,
-		"pending_approval_id":  approvalID,
-		"pending_approval_ids": []string{approvalID},
-	}); err != nil {
+	payload := map[string]any{
+		"run_id": run.ID,
+		"reason": "approval_required",
+	}
+	if len(infos) > 0 {
+		payload["node_id"] = infos[0].NodeID
+		payload["approval_id"] = infos[0].ApprovalID
+		payload["approval_hash"] = infos[0].ApprovalHash
+	}
+	if err := e.appendEvent(ctx, &run.ID, "", "run_paused", domain.EventActorSystem, "", payload); err != nil {
 		return false, err
 	}
-	if err := e.appendEvent(ctx, &run.ID, nodeID, "run_paused", domain.EventActorSystem, "", map[string]any{
-		"run_id":      run.ID,
-		"reason":      "approval_required",
-		"node_id":     nodeID,
-		"approval_id": approvalID,
-	}); err != nil {
-		return false, err
-	}
-	return false, errPaused
+	return false, nil
 }
 
-func (e *Engine) pauseForApproval(ctx context.Context, run *domain.Run, nodeID, approvalID, toolName string) error {
-	if isParallelNodeContext(ctx) {
-		// Parallel node goroutines must not mutate run state while sibling
-		// nodes may still be executing. The scheduler drains siblings first and
-		// then applies pauseForApprovalLocked under stateMu.
-		return &parallelApprovalPause{nodeID: nodeID, approvalID: approvalID, toolName: toolName}
-	}
+func (e *Engine) pauseForApprovals(ctx context.Context, run *domain.Run) error {
 	var stoppedNow bool
 	var err error
 	func() {
@@ -865,7 +1463,7 @@ func (e *Engine) pauseForApproval(ctx context.Context, run *domain.Run, nodeID, 
 			e.stateMu.Lock()
 			defer e.stateMu.Unlock()
 		}
-		stoppedNow, err = e.pauseForApprovalLocked(ctx, run, nodeID, approvalID, toolName)
+		stoppedNow, err = e.pauseForApprovalsLocked(ctx, run)
 	}()
 	if err != nil && !stoppedNow {
 		return err
@@ -878,6 +1476,89 @@ func (e *Engine) pauseForApproval(ctx context.Context, run *domain.Run, nodeID, 
 	return err
 }
 
+func (e *Engine) validateAndConsumeExternalApproval(ctx context.Context, run *domain.Run, node *domain.Node, call providers.ToolCall, approvalID, expectedHash string, hashCanonical bool) (*domain.Approval, string, error) {
+	approvalID = strings.TrimSpace(approvalID)
+	if approvalID == "" {
+		return nil, "approval id is required", nil
+	}
+	apr, err := e.Store.GetApproval(ctx, approvalID)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil, fmt.Sprintf("approval %q not found", approvalID), nil
+	}
+	if err != nil {
+		return nil, "", fmt.Errorf("engine: load approval: %w", err)
+	}
+	if apr.Status != domain.ApprovalApproved {
+		if apr.Status == domain.ApprovalExpired {
+			return nil, fmt.Sprintf("approval %q expired", approvalID), nil
+		}
+		return nil, fmt.Sprintf("approval %q is %s", approvalID, apr.Status), nil
+	}
+	if apr.RunID != "" && apr.RunID != run.ID {
+		return nil, fmt.Sprintf("approval %q belongs to run %q", approvalID, apr.RunID), nil
+	}
+	if apr.NodeID != "" && apr.NodeID != node.ID {
+		return nil, fmt.Sprintf("approval %q belongs to node %q", approvalID, apr.NodeID), nil
+	}
+	now := e.now()
+	if !apr.ExpiresAt.IsZero() && !now.Before(apr.ExpiresAt) {
+		return nil, fmt.Sprintf("approval %q expired", approvalID), nil
+	}
+	if !proposedActionMatchesCall(apr.ProposedActionJSON, call) {
+		return nil, fmt.Sprintf("approval %q does not match invocation", approvalID), nil
+	}
+	expected := strings.TrimSpace(expectedHash)
+	if expected != "" && hashCanonical {
+		computed, cerr := e.computeEngineToolApprovalHash(ctx, run, node, call, apr)
+		if cerr != nil {
+			return nil, "", fmt.Errorf("engine: compute approval hash: %w", cerr)
+		}
+		if computed != expected {
+			return nil, fmt.Sprintf("approval %q does not match invocation", approvalID), nil
+		}
+	}
+	if expected == "" {
+		computed, cerr := e.computeEngineToolApprovalHash(ctx, run, node, call, apr)
+		if cerr != nil {
+			return nil, "", fmt.Errorf("engine: compute approval hash: %w", cerr)
+		}
+		if computed == apr.InvocationHash {
+			expected = computed
+		} else {
+			if !proposedActionHasToolRunnerBinding(apr.ProposedActionJSON) {
+				return nil, fmt.Sprintf("approval %q does not match invocation", approvalID), nil
+			}
+			expected = apr.InvocationHash
+		}
+	}
+	if expected == "" {
+		return nil, fmt.Sprintf("approval %q has no invocation hash", approvalID), nil
+	}
+	svc := e.effectiveApprovals()
+	if svc == nil {
+		return nil, "", errors.New("engine: approval service is not configured")
+	}
+	refID := strings.TrimSpace(apr.ToolInvocationID)
+	if refID == "" {
+		refID = apr.ID
+	}
+	if _, cerr := svc.Consume(ctx, apr.ID, expected, "engine", "invocation:"+refID); cerr != nil {
+		switch {
+		case errors.Is(cerr, approval.ErrApprovalConsumed):
+			return nil, fmt.Sprintf("approval %q was already used or consumed", approvalID), nil
+		case errors.Is(cerr, approval.ErrApprovalExpired):
+			return nil, fmt.Sprintf("approval %q expired", approvalID), nil
+		case errors.Is(cerr, approval.ErrApprovalHashMismatch):
+			return nil, fmt.Sprintf("approval %q does not match invocation", approvalID), nil
+		case errors.Is(cerr, approval.ErrApprovalInvalid):
+			return nil, fmt.Sprintf("approval %q is invalid", approvalID), nil
+		default:
+			return nil, "", fmt.Errorf("engine: consume approval %q: %w", apr.ID, cerr)
+		}
+	}
+	return apr, "", nil
+}
+
 // executeWorkerNode runs one worker agent node from durable state, including
 // approval resume, dangling tool-call resolution, tool callback execution and
 // AgentReport -> case item persistence.
@@ -885,8 +1566,11 @@ func (e *Engine) executeWorkerNode(ctx context.Context, run *domain.Run, node *d
 	if !agents.ValidWorkerRole(node.AgentRole) {
 		return e.failNode(ctx, run, node.ID, fmt.Errorf("engine: invalid worker role %q", node.AgentRole))
 	}
-	if err := e.guardBoundary(ctx, run.ID); err != nil {
-		return err
+	if err := e.guardBoundary(ctx, run.ID, node.ID); err != nil {
+		if errors.Is(err, errPaused) || errors.Is(err, errStopped) || errors.Is(err, errWaitingApproval) {
+			return err
+		}
+		return e.failNode(ctx, run, node.ID, err)
 	}
 	var state workerNodeState
 	if trimmed := strings.TrimSpace(node.OutputJSON); trimmed != "" && trimmed != "{}" {
@@ -968,7 +1652,10 @@ func (e *Engine) executeWorkerNode(ctx context.Context, run *domain.Run, node *d
 		if strings.TrimSpace(state.ApprovalID) == "" || state.ToolCall == nil {
 			return e.failNode(ctx, run, node.ID, errors.New("engine: awaiting-approval node is missing approval state"))
 		}
-		approval, err := e.Store.GetApproval(ctx, state.ApprovalID)
+		if err := e.Store.ExpireApprovals(ctx, e.now()); err != nil {
+			return fmt.Errorf("engine: expire approvals: %w", err)
+		}
+		apr, err := e.Store.GetApproval(ctx, state.ApprovalID)
 		if err != nil {
 			if errors.Is(err, store.ErrNotFound) {
 				return e.failNode(ctx, run, node.ID, fmt.Errorf("engine: approval %q not found", state.ApprovalID))
@@ -976,7 +1663,7 @@ func (e *Engine) executeWorkerNode(ctx context.Context, run *domain.Run, node *d
 			return fmt.Errorf("engine: load approval: %w", err)
 		}
 		call := providers.ToolCall{ID: state.ToolCall.ID, Name: state.ToolCall.Name, Arguments: state.ToolCall.Arguments}
-		switch approval.Status {
+		switch apr.Status {
 		case domain.ApprovalPending:
 			if node.Status != domain.NodeWaitingApproval {
 				node.Status = domain.NodeWaitingApproval
@@ -986,19 +1673,16 @@ func (e *Engine) executeWorkerNode(ctx context.Context, run *domain.Run, node *d
 				}
 			}
 			if isParallelNodeContext(ctx) {
-				return &parallelPauseSignal{reason: "approval_pending"}
+				return &parallelApprovalPause{nodeID: node.ID, approvalID: apr.ID, approvalHash: state.ApprovalHash, toolName: call.Name}
 			}
-			if err := e.markPaused(ctx, run, "approval_pending"); err != nil {
-				return err
-			}
-			return errPaused
+			return errWaitingApproval
 		case domain.ApprovalApproved:
 			if err := startAttempt(); err != nil {
 				return err
 			}
-			outcome, err := e.executeApprovedToolCall(ctx, run, node, call, approval.ID)
+			outcome, err := e.executeApprovedToolCallWithState(ctx, run, node, call, apr.ID, state.ApprovalHash, state.HashCanonical)
 			if err != nil {
-				if errors.Is(err, errPaused) || errors.Is(err, errStopped) {
+				if errors.Is(err, errPaused) || errors.Is(err, errStopped) || errors.Is(err, errWaitingApproval) {
 					return err
 				}
 				if ctx.Err() != nil {
@@ -1020,9 +1704,9 @@ func (e *Engine) executeWorkerNode(ctx context.Context, run *domain.Run, node *d
 			if err := startAttempt(); err != nil {
 				return err
 			}
-			reason := strings.TrimSpace(approval.Reason)
+			reason := strings.TrimSpace(apr.Reason)
 			if reason == "" {
-				if approval.Status == domain.ApprovalExpired {
+				if apr.Status == domain.ApprovalExpired {
 					reason = "approval expired"
 				} else {
 					reason = "approval denied by operator"
@@ -1046,7 +1730,7 @@ func (e *Engine) executeWorkerNode(ctx context.Context, run *domain.Run, node *d
 			state = workerNodeState{}
 			awaiting = false
 		default:
-			return e.failNode(ctx, run, node.ID, fmt.Errorf("engine: approval %q has unsupported status %q", approval.ID, approval.Status))
+			return e.failNode(ctx, run, node.ID, fmt.Errorf("engine: approval %q has unsupported status %q", apr.ID, apr.Status))
 		}
 	} else {
 		if err := startAttempt(); err != nil {
@@ -1062,7 +1746,7 @@ func (e *Engine) executeWorkerNode(ctx context.Context, run *domain.Run, node *d
 		}
 		outcome, err := e.executeToolCall(ctx, run, node, call, nonce, "")
 		if err != nil {
-			if errors.Is(err, errPaused) || errors.Is(err, errStopped) {
+			if errors.Is(err, errPaused) || errors.Is(err, errStopped) || errors.Is(err, errWaitingApproval) {
 				return err
 			}
 			if ctx.Err() != nil {
@@ -1074,10 +1758,7 @@ func (e *Engine) executeWorkerNode(ctx context.Context, run *domain.Run, node *d
 			if strings.TrimSpace(outcome.ApprovalID) == "" {
 				return e.failNode(ctx, run, node.ID, fmt.Errorf("engine: tool %q requires approval but no approval id was returned", call.Name))
 			}
-			if err := e.saveAwaitingApproval(ctx, run.EngagementID, node, call, outcome.ApprovalID, nonce); err != nil {
-				return err
-			}
-			return e.pauseForApproval(ctx, run, node.ID, outcome.ApprovalID, call.Name)
+			return e.waitForApproval(ctx, run, node, call, outcome.ApprovalID, nonce)
 		}
 		if err := appendPersisted(ctx, toolResultMessageFromOutcome(call, outcome, nonce)); err != nil {
 			return err
@@ -1150,7 +1831,7 @@ func (e *Engine) executeWorkerNode(ctx context.Context, run *domain.Run, node *d
 			return appendPersisted(mctx, msg)
 		},
 	}
-	set := e.agentSet(run)
+	set := e.agentSet(run, node.ID)
 	res, err := set.RunWorker(ctx, req)
 	if err != nil {
 		var pending *agents.ToolApprovalPendingError
@@ -1158,12 +1839,9 @@ func (e *Engine) executeWorkerNode(ctx context.Context, run *domain.Run, node *d
 			if strings.TrimSpace(pending.ApprovalID) == "" {
 				return e.failNode(ctx, run, node.ID, errors.New("engine: tool approval pending without approval id"))
 			}
-			if serr := e.saveAwaitingApproval(ctx, run.EngagementID, node, pending.ToolCall, pending.ApprovalID, nonce); serr != nil {
-				return serr
-			}
-			return e.pauseForApproval(ctx, run, node.ID, pending.ApprovalID, pending.ToolCall.Name)
+			return e.waitForApproval(ctx, run, node, pending.ToolCall, pending.ApprovalID, nonce)
 		}
-		if errors.Is(err, errPaused) || errors.Is(err, errStopped) {
+		if errors.Is(err, errPaused) || errors.Is(err, errStopped) || errors.Is(err, errWaitingApproval) {
 			return err
 		}
 		if ctx.Err() != nil {

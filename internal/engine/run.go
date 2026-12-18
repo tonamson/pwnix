@@ -450,10 +450,11 @@ func (e *Engine) PauseRun(ctx context.Context, runID string) error {
 	return nil
 }
 
-// ResumeRun clears the pause flag and re-queues only paused runs, appending
-// run_resume_requested and enqueueing exactly one resume job. Queued/running
-// runs only clear a pending PauseRequested without enqueueing; terminal runs
-// and runs with a pending stop request conflict.
+// ResumeRun clears the pause flag, re-queues paused runs, and enqueues a
+// resume job for a running run that still has waiting_approval nodes so an
+// operator approval decision triggers progress. Terminal runs and runs with a
+// pending stop request conflict. Queued runs only clear a pending pause
+// request without enqueueing (their run job is already queued).
 func (e *Engine) ResumeRun(ctx context.Context, runID string) error {
 	enqueue := false
 	err := func() error {
@@ -487,14 +488,42 @@ func (e *Engine) ResumeRun(ctx context.Context, runID string) error {
 			}
 			enqueue = true
 			return nil
-		default:
-			// queued/running (or transient pausing/stopping): only clear a pending
-			// pause request; scheduling is already active or a stop is pending.
+		case domain.RunQueued:
+			// queued (or transient pausing/stopping): only clear a pending
+			// pause request; the run job is already schedulable.
 			if run.PauseRequested {
 				run.PauseRequested = false
 				if err := e.Store.UpdateRun(ctx, *run); err != nil {
 					return fmt.Errorf("engine: update run resume: %w", err)
 				}
+			}
+			return nil
+		default:
+			// running (or transient state): clear any pending pause flag and
+			// enqueue a resume job when approval-gated nodes are waiting so
+			// their decision can progress the DAG.
+			if run.PauseRequested {
+				run.PauseRequested = false
+				if err := e.Store.UpdateRun(ctx, *run); err != nil {
+					return fmt.Errorf("engine: update run resume: %w", err)
+				}
+			}
+			nodes, nerr := e.Store.ListNodesByRun(ctx, run.ID)
+			if nerr != nil {
+				return fmt.Errorf("engine: list nodes for resume: %w", nerr)
+			}
+			for _, n := range nodes {
+				if n.Status != domain.NodeWaitingApproval {
+					continue
+				}
+				if err := e.appendEvent(ctx, &run.ID, "", "run_resume_requested", domain.EventActorOperator, "", map[string]any{
+					"run_id": run.ID,
+					"reason": "waiting_approval",
+				}); err != nil {
+					return err
+				}
+				enqueue = true
+				break
 			}
 			return nil
 		}

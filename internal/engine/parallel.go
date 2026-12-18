@@ -2,12 +2,15 @@ package engine
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
 	"rtresearch/internal/domain"
+	"rtresearch/internal/store"
 )
 
 const (
@@ -108,22 +111,25 @@ func (p *parallelPauseSignal) Error() string {
 
 func (p *parallelPauseSignal) Unwrap() error { return errPaused }
 
-// parallelApprovalPause defers pauseForApproval's run transition and events to
-// the scheduler after siblings are cancelled/drained.
+// parallelApprovalPause defers the approval pause transition/events to the
+// parallel scheduler after siblings are cancelled/drained (or allows the
+// scheduler to emit deferred approval events while continuing independent
+// unstarted ready nodes).
 type parallelApprovalPause struct {
-	nodeID     string
-	approvalID string
-	toolName   string
+	nodeID       string
+	approvalID   string
+	approvalHash string
+	toolName     string
 }
 
 func (p *parallelApprovalPause) Error() string {
 	if p == nil {
-		return errPaused.Error()
+		return errWaitingApproval.Error()
 	}
-	return fmt.Sprintf("%v: approval %s required for node %s", errPaused, p.approvalID, p.nodeID)
+	return fmt.Sprintf("%v: approval %s required for node %s", errWaitingApproval, p.approvalID, p.nodeID)
 }
 
-func (p *parallelApprovalPause) Unwrap() error { return errPaused }
+func (p *parallelApprovalPause) Unwrap() error { return errWaitingApproval }
 
 type resourceLockRenewState struct {
 	mu  sync.Mutex
@@ -248,6 +254,101 @@ func readyParallelCandidates(nodes []domain.Node, edges []domain.NodeEdge, activ
 	return out
 }
 
+// parallelCandidates returns ready nodes plus action-able waiting_approval
+// agent nodes (approval approved/denied/expired). Pending waiting approvals
+// are excluded and reported via waitingPending.
+func (e *Engine) parallelCandidates(ctx context.Context, nodes []domain.Node, edges []domain.NodeEdge, active map[string]bool) ([]*domain.Node, bool, error) {
+	prereqs := dependsOnPrereqs(edges)
+	byID := make(map[string]domain.Node, len(nodes))
+	for _, n := range nodes {
+		byID[n.ID] = n
+	}
+	depsSatisfied := func(id string) bool {
+		for _, depID := range prereqs[id] {
+			dep, exists := byID[depID]
+			if !exists || (dep.Status != domain.NodeDone && dep.Status != domain.NodeSkipped) {
+				return false
+			}
+		}
+		return true
+	}
+	out := make([]*domain.Node, 0, len(nodes))
+	waitingPending := false
+	for i := range nodes {
+		n := &nodes[i]
+		if n.Type == domain.NodePlan || n.Type == domain.NodeReport || active[n.ID] {
+			continue
+		}
+		if n.Status == domain.NodeReady && depsSatisfied(n.ID) {
+			out = append(out, n)
+		}
+	}
+	for i := range nodes {
+		n := &nodes[i]
+		if n.Type != domain.NodeAgent || n.Status != domain.NodeWaitingApproval || active[n.ID] || !depsSatisfied(n.ID) {
+			continue
+		}
+		var st workerNodeState
+		if strings.TrimSpace(n.OutputJSON) != "" {
+			if err := json.Unmarshal([]byte(n.OutputJSON), &st); err != nil {
+				out = append(out, n)
+				continue
+			}
+		}
+		if strings.TrimSpace(st.ApprovalID) == "" {
+			out = append(out, n)
+			continue
+		}
+		apr, err := e.Store.GetApproval(ctx, st.ApprovalID)
+		if err != nil {
+			if errors.Is(err, store.ErrNotFound) {
+				out = append(out, n)
+				continue
+			}
+			return nil, false, fmt.Errorf("engine: load approval for waiting node %s: %w", n.ID, err)
+		}
+		if apr.Status == domain.ApprovalPending && (apr.ExpiresAt.IsZero() || e.now().Before(apr.ExpiresAt)) {
+			waitingPending = true
+			continue
+		}
+		out = append(out, n)
+	}
+	return out, waitingPending, nil
+}
+
+func (e *Engine) hasUnstartedReadyParallel(ctx context.Context, runID string, active map[string]bool) (bool, error) {
+	nodes, err := e.Store.ListNodesByRun(ctx, runID)
+	if err != nil {
+		return false, fmt.Errorf("engine: list nodes: %w", err)
+	}
+	edges, err := e.Store.ListNodeEdgesByRun(ctx, runID)
+	if err != nil {
+		return false, fmt.Errorf("engine: list node edges: %w", err)
+	}
+	prereqs := dependsOnPrereqs(edges)
+	byID := make(map[string]domain.Node, len(nodes))
+	for _, n := range nodes {
+		byID[n.ID] = n
+	}
+	for _, n := range nodes {
+		if n.Type == domain.NodePlan || n.Type == domain.NodeReport || active[n.ID] || n.Status != domain.NodeReady {
+			continue
+		}
+		ok := true
+		for _, depID := range prereqs[n.ID] {
+			dep, exists := byID[depID]
+			if !exists || (dep.Status != domain.NodeDone && dep.Status != domain.NodeSkipped) {
+				ok = false
+				break
+			}
+		}
+		if ok {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 // runParallelNode executes one node with resource locks held, renewing them
 // while running and always releasing before reporting the result.
 func (e *Engine) runParallelNode(groupCtx context.Context, run domain.Run, node domain.Node, keys []string, results chan<- parallelNodeResult) {
@@ -315,7 +416,9 @@ func (e *Engine) executeParallelNodes(ctx context.Context, run *domain.Run, canc
 		}
 	}
 	abort := func(err error, nodeID string) error {
-		isControl := errors.Is(err, errPaused) || errors.Is(err, errStopped)
+		var apprPause *parallelApprovalPause
+		isControl := errors.Is(err, errPaused) || errors.Is(err, errStopped) ||
+			errors.Is(err, errWaitingApproval) || errors.As(err, &apprPause)
 		if isControl {
 			if cancelRun != nil {
 				cancelRun()
@@ -347,6 +450,19 @@ func (e *Engine) executeParallelNodes(ctx context.Context, run *domain.Run, canc
 		}
 		if res.err == nil {
 			return nil
+		}
+		var apprPause *parallelApprovalPause
+		if errors.Is(res.err, errWaitingApproval) || errors.As(res.err, &apprPause) {
+			hasReady, rerr := e.hasUnstartedReadyParallel(ctx, run.ID, active)
+			if rerr != nil {
+				return abort(rerr, "")
+			}
+			if hasReady {
+				if err := e.emitPendingApprovalEventsWithCheckpoint(ctx, run); err != nil {
+					return abort(err, "")
+				}
+				return nil
+			}
 		}
 		return abort(res.err, res.nodeID)
 	}
@@ -467,8 +583,20 @@ func (e *Engine) executeParallelNodes(ctx context.Context, run *domain.Run, canc
 			return errors.New("engine: run has no schedulable nodes")
 		}
 
-		candidates := readyParallelCandidates(nodes, edges, active)
+		candidates, waitingPending, cerr := e.parallelCandidates(ctx, nodes, edges, active)
+		if cerr != nil {
+			return abort(cerr, "")
+		}
 		if len(active) == 0 && len(candidates) == 0 {
+			if waitingPending {
+				if err := e.pauseForApprovals(ctx, run); err != nil {
+					if errors.Is(err, errStopped) {
+						return nil
+					}
+					return err
+				}
+				return nil
+			}
 			if err := e.failUnschedulable(ctx, run); err != nil {
 				return abort(err, "")
 			}
@@ -613,8 +741,13 @@ func (e *Engine) applyParallelControlSignal(parent context.Context, runID string
 			return
 		}
 		var approval *parallelApprovalPause
-		if errors.As(signal, &approval) {
-			stoppedNow, result = e.pauseForApprovalLocked(dctx, fresh, approval.nodeID, approval.approvalID, approval.toolName)
+		if errors.As(signal, &approval) || errors.Is(signal, errWaitingApproval) {
+			stoppedNow, err = e.pauseForApprovalsLocked(dctx, fresh)
+			if err != nil {
+				result = err
+				return
+			}
+			result = errPaused
 			return
 		}
 		var pause *parallelPauseSignal

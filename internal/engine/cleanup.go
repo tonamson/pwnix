@@ -767,8 +767,11 @@ func (e *Engine) executeVerificationNode(ctx context.Context, run *domain.Run, n
 	if err := validateNodeInputJSON(node); err != nil {
 		return e.failNode(ctx, run, node.ID, err)
 	}
-	if err := e.guardBoundary(ctx, run.ID); err != nil {
-		return err
+	if err := e.guardBoundary(ctx, run.ID, node.ID); err != nil {
+		if errors.Is(err, errPaused) || errors.Is(err, errStopped) || errors.Is(err, errWaitingApproval) {
+			return err
+		}
+		return e.failNode(ctx, run, node.ID, err)
 	}
 	if e.VerificationRunner == nil {
 		return e.failNode(ctx, run, node.ID, errors.New("engine: verification runner is not configured"))
@@ -801,8 +804,11 @@ func (e *Engine) executeCleanupNode(ctx context.Context, run *domain.Run, node *
 	if err := validateNodeInputJSON(node); err != nil {
 		return e.failNode(ctx, run, node.ID, err)
 	}
-	if err := e.guardBoundary(ctx, run.ID); err != nil {
-		return err
+	if err := e.guardBoundary(ctx, run.ID, node.ID); err != nil {
+		if errors.Is(err, errPaused) || errors.Is(err, errStopped) || errors.Is(err, errWaitingApproval) {
+			return err
+		}
+		return e.failNode(ctx, run, node.ID, err)
 	}
 	if e.Cleanup == nil {
 		return e.failNode(ctx, run, node.ID, errors.New("engine: cleanup orchestrator is not configured"))
@@ -840,8 +846,11 @@ func (e *Engine) executeHandlerNode(ctx context.Context, run *domain.Run, node *
 	if err := validateNodeInputJSON(node); err != nil {
 		return e.failNode(ctx, run, node.ID, err)
 	}
-	if err := e.guardBoundary(ctx, run.ID); err != nil {
-		return err
+	if err := e.guardBoundary(ctx, run.ID, node.ID); err != nil {
+		if errors.Is(err, errPaused) || errors.Is(err, errStopped) || errors.Is(err, errWaitingApproval) {
+			return err
+		}
+		return e.failNode(ctx, run, node.ID, err)
 	}
 	var handler NodeHandler
 	if e.NodeHandlers != nil {

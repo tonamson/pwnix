@@ -124,6 +124,31 @@ func (s *Store) GetApproval(ctx context.Context, id string) (*domain.Approval, e
 	return &a, nil
 }
 
+// SetPendingApprovalInvocationHash fills the invocation hash for a pending,
+// unconsumed approval whose hash was not supplied at creation (legacy/fake
+// tool runners). Approved/denied/expired/consumed rows are never modified.
+func (s *Store) SetPendingApprovalInvocationHash(ctx context.Context, id, hash string) error {
+	id = strings.TrimSpace(id)
+	hash = strings.TrimSpace(hash)
+	if id == "" || hash == "" {
+		return fmt.Errorf("%w: approval id and hash are required", ErrApprovalInvalid)
+	}
+	res, err := s.db.ExecContext(ctx,
+		`UPDATE approvals SET invocation_hash=? WHERE id=? AND status=? AND consumed_at=''`,
+		hash, id, string(domain.ApprovalPending))
+	if err != nil {
+		return mapConstraintErr(err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return fmt.Errorf("%w: approval %s is not pending or was already consumed", ErrApprovalInvalid, id)
+	}
+	return nil
+}
+
 func (s *Store) ListApprovalsByStatus(ctx context.Context, status domain.ApprovalStatus) ([]domain.Approval, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT `+approvalCols+` FROM approvals WHERE status=? ORDER BY requested_at, id`, string(status))
 	if err != nil {

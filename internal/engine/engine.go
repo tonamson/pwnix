@@ -20,6 +20,7 @@ import (
 	"github.com/google/uuid"
 
 	"rtresearch/internal/agents"
+	"rtresearch/internal/approval"
 	"rtresearch/internal/artifacts"
 	"rtresearch/internal/datatools"
 	"rtresearch/internal/domain"
@@ -46,8 +47,9 @@ const (
 // or stops. ExecuteRun turns them into a nil return so the leased job finishes
 // cleanly.
 var (
-	errPaused  = errors.New("engine: run paused")
-	errStopped = errors.New("engine: run stopped")
+	errPaused          = errors.New("engine: run paused")
+	errStopped         = errors.New("engine: run stopped")
+	errWaitingApproval = errors.New("engine: waiting for approval")
 )
 
 // ErrLeaseLost is returned when a run execution lease cannot be claimed,
@@ -147,12 +149,19 @@ type Config struct {
 	// NodeHandlers executes session/vm/experiment/report_render nodes. Missing
 	// handlers fail the node closed.
 	NodeHandlers map[domain.NodeType]NodeHandler
-	// Caps enforces engagement caps (sessions/vms) before session/vm node
-	// handler side effects. Nil fails those nodes closed.
+	// Caps enforces engagement caps (actions/time_box_minutes/max_tokens at
+	// tool/model boundaries and sessions/vms before handler side effects).
+	// Nil disables cap enforcement for legacy tests/callers; non-nil is
+	// enforced fail-closed (including a nil/nonfunctional Store).
 	Caps *policy.CapTracker
 	// CapTracker is a compatibility alias for Caps. New prefers Caps and falls
 	// back to CapTracker when Caps is nil.
 	CapTracker *policy.CapTracker
+	// Approvals is the shared approval workflow service used to request,
+	// reuse, verify and atomically consume tool approvals. Nil defaults to a
+	// service backed by Store and the engine clock; an explicitly configured
+	// service with a nil Store fails closed on use.
+	Approvals *approval.Service
 }
 
 // Engine is the durable run engine.
@@ -186,10 +195,12 @@ type Engine struct {
 	Runtimes map[string]runtime.RuntimeProvider
 	// NodeHandlers executes session/vm/experiment/report_render nodes.
 	NodeHandlers map[domain.NodeType]NodeHandler
-	// Caps enforces sessions/vms caps before session/vm node handler side effects.
+	// Caps enforces caps before tool/model and session/vm node side effects.
 	Caps *policy.CapTracker
 	// CapTracker is a compatibility alias for Caps.
 	CapTracker *policy.CapTracker
+	// Approvals is the shared approval workflow service.
+	Approvals *approval.Service
 
 	// stateMu serializes run/node durable state transitions (checkpoints,
 	// pause/stop/fail/finalize and control mutations) while parallel node
@@ -253,6 +264,7 @@ func New(cfg Config) *Engine {
 		Runtimes:           cfg.Runtimes,
 		NodeHandlers:       cfg.NodeHandlers,
 		Caps:               cfg.Caps,
+		Approvals:          cfg.Approvals,
 	}
 	if e.Caps == nil {
 		e.Caps = cfg.CapTracker
@@ -567,6 +579,7 @@ func isTerminalNode(status domain.NodeStatus) bool {
 type guardedGateway struct {
 	engine *Engine
 	runID  string
+	nodeID string
 	base   agents.Gateway
 }
 
@@ -575,16 +588,26 @@ func (g *guardedGateway) Call(ctx context.Context, req gateway.CallRequest) (gat
 		return gateway.CallResult{}, errors.New("engine: agent gateway is not configured")
 	}
 	if g.engine != nil && g.runID != "" {
-		if err := g.engine.guardBoundary(ctx, g.runID); err != nil {
+		if err := g.engine.guardBoundary(ctx, g.runID, g.nodeID); err != nil {
 			return gateway.CallResult{}, err
 		}
 	}
-	return g.base.Call(ctx, req)
+	res, err := g.base.Call(ctx, req)
+	if err != nil {
+		return res, err
+	}
+	if g.engine != nil && g.runID != "" {
+		if cerr := g.engine.recordModelUsageCap(ctx, g.runID, g.nodeID, res); cerr != nil {
+			return res, cerr
+		}
+	}
+	return res, nil
 }
 
 // agentSet returns a shallow copy of the configured agents.Set whose gateway
 // is wrapped with the run boundary guard. The copy shares Store/Now/Nonce.
-func (e *Engine) agentSet(run *domain.Run) *agents.Set {
+// An optional nodeID attributes cap/approval events to the executing node.
+func (e *Engine) agentSet(run *domain.Run, nodeID ...string) *agents.Set {
 	if e.Agents == nil {
 		return nil
 	}
@@ -599,7 +622,11 @@ func (e *Engine) agentSet(run *domain.Run) *agents.Set {
 	if run != nil {
 		runID = run.ID
 	}
-	cp.Gateway = &guardedGateway{engine: e, runID: runID, base: e.Agents.Gateway}
+	nid := ""
+	if len(nodeID) > 0 {
+		nid = nodeID[0]
+	}
+	cp.Gateway = &guardedGateway{engine: e, runID: runID, nodeID: nid, base: e.Agents.Gateway}
 	return &cp
 }
 
@@ -609,7 +636,7 @@ func (e *Engine) agentSet(run *domain.Run) *agents.Set {
 // transition. Inside a parallel node goroutine the run-level transition is
 // deferred to the scheduler (after sibling cancellation/drain) and returned as
 // a typed pause/stop signal instead of being applied here.
-func (e *Engine) guardBoundary(ctx context.Context, runID string) error {
+func (e *Engine) guardBoundary(ctx context.Context, runID string, nodeID ...string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -663,6 +690,213 @@ func (e *Engine) guardBoundary(ctx context.Context, runID string) error {
 			return err
 		}
 		return fmt.Errorf("%w: budget exceeded", errPaused)
+	}
+	nid := ""
+	if len(nodeID) > 0 {
+		nid = nodeID[0]
+	}
+	return e.checkRunCapsBoundary(ctx, run, nid)
+}
+
+// effectiveApprovals returns the shared approval service used by the engine.
+// A nil configured service defaults to the durable store + engine clock so
+// legacy callers/tests keep working; an explicitly configured service with a
+// nil Store fails closed inside approval.Service.
+func (e *Engine) effectiveApprovals() *approval.Service {
+	if e == nil {
+		return nil
+	}
+	if e.Approvals == nil {
+		if e.Store == nil {
+			return nil
+		}
+		return &approval.Service{Store: e.Store, Now: e.now}
+	}
+	if e.Approvals.Store == nil || e.Approvals.Now != nil {
+		return e.Approvals
+	}
+	cp := *e.Approvals
+	cp.Now = e.now
+	return &cp
+}
+
+// handleCapExceeded emits a structured cap_reached event and pauses the run
+// (or defers the pause as a parallel control signal) without executing the
+// guarded side effect. The returned error wraps errPaused.
+func (e *Engine) handleCapExceeded(ctx context.Context, run *domain.Run, nodeID string, capErr *policy.CapExceededError) error {
+	if capErr == nil {
+		capErr = &policy.CapExceededError{}
+	}
+	metric := capErr.Metric
+	limit := capErr.Limit
+	value := capErr.Value
+	payload := map[string]any{
+		"engagement_id": run.EngagementID,
+		"run_id":        run.ID,
+		"node_id":       nodeID,
+		"metric":        metric,
+		"limit":         limit,
+		"value":         value,
+	}
+	if err := e.appendEvent(ctx, &run.ID, nodeID, "cap_reached", domain.EventActorSystem, "", payload); err != nil {
+		return fmt.Errorf("engine: append cap_reached event: %w", err)
+	}
+	if isParallelNodeContext(ctx) {
+		return &parallelPauseSignal{reason: "cap_reached"}
+	}
+	if err := e.markPaused(ctx, run, "cap_reached"); err != nil {
+		return err
+	}
+	return errPaused
+}
+
+// handleCapCounterError records any non-cap-exceeded tracker/store failure and
+// returns a clear fail-closed error (no guarded side effect may run).
+func (e *Engine) handleCapCounterError(ctx context.Context, run *domain.Run, nodeID, metric string, cause error) error {
+	if cause == nil {
+		cause = errors.New("cap check failed")
+	}
+	safe := sanitizeCleanupText(cause.Error())
+	if metric == "" {
+		metric = "cap_check"
+	}
+	_ = e.appendEvent(ctx, &run.ID, nodeID, "cap_counter_error", domain.EventActorSystem, "", map[string]any{
+		"engagement_id": run.EngagementID,
+		"run_id":        run.ID,
+		"node_id":       nodeID,
+		"metric":        metric,
+		"error":         safe,
+	})
+	return fmt.Errorf("engine: cap check failed for %s: %s", metric, safe)
+}
+
+// checkRunCapsBoundary enforces time_box_minutes and max_tokens at a run
+// boundary (tool/model/tool-handler entry). Caps nil is legacy opt-in disabled;
+// a configured tracker with a nil Store is skipped here so the metric-specific
+// IncrementAndCheck path (actions/sessions/vms) emits its own fail-closed
+// counter error.
+func (e *Engine) checkRunCapsBoundary(ctx context.Context, run *domain.Run, nodeID string) error {
+	if e == nil || run == nil {
+		return nil
+	}
+	tracker := e.effectiveCapTracker()
+	if tracker == nil || tracker.Store == nil {
+		return nil
+	}
+	caps, err := tracker.EffectiveCaps(ctx, run.EngagementID)
+	if err != nil {
+		return e.handleCapCounterError(ctx, run, nodeID, "caps", err)
+	}
+	if caps.TimeBoxMinutes > 0 {
+		start := run.StartedAt
+		if start.IsZero() {
+			start = run.CreatedAt
+		}
+		if !start.IsZero() {
+			elapsed := e.now().Sub(start)
+			if elapsed < 0 {
+				elapsed = 0
+			}
+			elapsedMinutes := int((elapsed + time.Minute - 1) / time.Minute)
+			if elapsed >= time.Duration(caps.TimeBoxMinutes)*time.Minute {
+				if elapsedMinutes < 1 {
+					elapsedMinutes = 1
+				}
+				return e.handleCapExceeded(ctx, run, nodeID, &policy.CapExceededError{
+					Metric: domain.CapMetricTimeBox,
+					Limit:  caps.TimeBoxMinutes,
+					Value:  elapsedMinutes,
+				})
+			}
+		}
+	}
+	if caps.MaxTokens > 0 {
+		used, uerr := e.Store.SumUsageTokensByRun(ctx, run.ID)
+		if uerr != nil {
+			return e.handleCapCounterError(ctx, run, nodeID, domain.CapMetricTokens, fmt.Errorf("sum run usage: %w", uerr))
+		}
+		counter, cerr := tracker.Store.GetCapCounter(ctx, run.EngagementID, run.ID, domain.CapMetricTokens)
+		if cerr != nil {
+			return e.handleCapCounterError(ctx, run, nodeID, domain.CapMetricTokens, cerr)
+		}
+		value := counter
+		if used > int64(value) {
+			value = int(used)
+		}
+		if value >= caps.MaxTokens {
+			return e.handleCapExceeded(ctx, run, nodeID, &policy.CapExceededError{
+				Metric: domain.CapMetricTokens,
+				Limit:  caps.MaxTokens,
+				Value:  value,
+			})
+		}
+	}
+	return nil
+}
+
+// checkToolCaps increments the run's actions counter before each tool attempt
+// and re-checks time/token caps at the tool boundary. Any non-exceeded tracker
+// error fails closed.
+func (e *Engine) checkToolCaps(ctx context.Context, run *domain.Run, nodeID string) error {
+	if e == nil || run == nil {
+		return nil
+	}
+	tracker := e.effectiveCapTracker()
+	if tracker == nil {
+		return nil
+	}
+	if err := tracker.IncrementAndCheck(ctx, run.EngagementID, run.ID, domain.CapMetricActions, 1); err != nil {
+		if errors.Is(err, policy.ErrCapExceeded) {
+			var capErr *policy.CapExceededError
+			if !errors.As(err, &capErr) || capErr == nil {
+				capErr = &policy.CapExceededError{Metric: domain.CapMetricActions}
+			}
+			return e.handleCapExceeded(ctx, run, nodeID, capErr)
+		}
+		return e.handleCapCounterError(ctx, run, nodeID, domain.CapMetricActions, err)
+	}
+	return e.checkRunCapsBoundary(ctx, run, nodeID)
+}
+
+// recordModelUsageCap accounts model tokens into the max_tokens cap counter
+// immediately after a provider response and pauses before the next step when
+// the increment exceeds the limit. Providers/tests without usage accounting
+// report zero tokens and are skipped (no fabricated usage).
+func (e *Engine) recordModelUsageCap(ctx context.Context, runID, nodeID string, res gateway.CallResult) error {
+	if e == nil || runID == "" {
+		return nil
+	}
+	tracker := e.effectiveCapTracker()
+	if tracker == nil {
+		return nil
+	}
+	tokens := res.Usage.TotalTokens
+	if tokens <= 0 {
+		tokens = res.Usage.InputTokens + res.Usage.OutputTokens
+	}
+	if tokens <= 0 {
+		return nil
+	}
+	if tracker.Store == nil {
+		run, err := e.Store.GetRun(ctx, runID)
+		if err != nil {
+			return err
+		}
+		return e.handleCapCounterError(ctx, run, nodeID, domain.CapMetricTokens, errors.New("cap tracker: store is not configured"))
+	}
+	run, err := e.Store.GetRun(ctx, runID)
+	if err != nil {
+		return err
+	}
+	if err := tracker.IncrementAndCheck(ctx, run.EngagementID, run.ID, domain.CapMetricTokens, tokens); err != nil {
+		if errors.Is(err, policy.ErrCapExceeded) {
+			var capErr *policy.CapExceededError
+			if !errors.As(err, &capErr) || capErr == nil {
+				capErr = &policy.CapExceededError{Metric: domain.CapMetricTokens, Value: tokens}
+			}
+			return e.handleCapExceeded(ctx, run, nodeID, capErr)
+		}
+		return e.handleCapCounterError(ctx, run, nodeID, domain.CapMetricTokens, err)
 	}
 	return nil
 }

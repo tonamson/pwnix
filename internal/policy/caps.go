@@ -130,6 +130,14 @@ func (t *CapTracker) now() time.Time {
 	return time.Now().UTC()
 }
 
+// EffectiveCaps exposes the effective caps for engagementID using the same
+// missing-policy/default and fail-closed rules as IncrementAndCheck. Callers
+// that evaluate time- or usage-based caps at a boundary use it together with
+// IncrementAndCheck/Check without duplicating policy parsing.
+func (t *CapTracker) EffectiveCaps(ctx context.Context, engagementID string) (domain.Caps, error) {
+	return t.effectiveCaps(ctx, engagementID)
+}
+
 func (t *CapTracker) effectiveCaps(ctx context.Context, engagementID string) (domain.Caps, error) {
 	if t == nil || t.Store == nil {
 		return domain.Caps{}, errors.New("cap tracker: store is not configured")

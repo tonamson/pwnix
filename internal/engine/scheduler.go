@@ -312,6 +312,9 @@ func (e *Engine) executeRun(parentCtx context.Context, runID, owner string) erro
 		//  - a waiting_approval node's approval is still pending.
 		// ResumeRun re-queues the run (clearing paused) before a resume job runs.
 		if run.Status == domain.RunPaused {
+			if xerr := e.Store.ExpireApprovals(runCtx, e.now()); xerr != nil {
+				return fmt.Errorf("engine: expire approvals: %w", xerr)
+			}
 			if run.BudgetTokens > 0 {
 				used, uerr := e.Store.SumUsageTokensByRun(runCtx, runID)
 				if uerr != nil {
@@ -430,6 +433,9 @@ func (e *Engine) executeRun(parentCtx context.Context, runID, owner string) erro
 		}
 		if planNode != nil {
 			if err := e.executeNode(runCtx, run, planNode); err != nil {
+				if errors.Is(err, errWaitingApproval) {
+					continue
+				}
 				if errors.Is(err, errPaused) || errors.Is(err, errStopped) {
 					return nil
 				}
@@ -438,7 +444,19 @@ func (e *Engine) executeRun(parentCtx context.Context, runID, owner string) erro
 			continue
 		}
 
-		candidate := pickReadyNode(nodes, edges)
+		candidate, waitingPending, perr := e.pickSerialNode(runCtx, runID, nodes, edges)
+		if perr != nil {
+			return finish(perr)
+		}
+		if candidate == nil && waitingPending {
+			if err := e.pauseForApprovals(runCtx, run); err != nil {
+				if errors.Is(err, errStopped) {
+					return nil
+				}
+				return finish(err)
+			}
+			return nil
+		}
 		if candidate == nil {
 			allNonReportTerminal := true
 			reportExists := false
@@ -474,6 +492,9 @@ func (e *Engine) executeRun(parentCtx context.Context, runID, owner string) erro
 			return finish(errors.New("engine: run has no schedulable nodes"))
 		}
 		if err := e.executeNode(runCtx, run, candidate); err != nil {
+			if errors.Is(err, errWaitingApproval) {
+				continue
+			}
 			if errors.Is(err, errPaused) || errors.Is(err, errStopped) {
 				return nil
 			}
@@ -655,6 +676,65 @@ func pickReadyNode(nodes []domain.Node, edges []domain.NodeEdge) *domain.Node {
 		}
 	}
 	return nil
+}
+
+// pickSerialNode returns the next ready node (priority) or an actionable
+// waiting_approval agent node (approval approved/denied/expired). Waiting nodes
+// whose approval is still pending are skipped and reported via waitingPending
+// so the serial scheduler can continue independent ready nodes and pause only
+// when no ready/running work remains.
+func (e *Engine) pickSerialNode(ctx context.Context, runID string, nodes []domain.Node, edges []domain.NodeEdge) (*domain.Node, bool, error) {
+	_ = runID
+	prereqs := dependsOnPrereqs(edges)
+	byID := make(map[string]domain.Node, len(nodes))
+	for _, n := range nodes {
+		byID[n.ID] = n
+	}
+	depsSatisfied := func(id string) bool {
+		for _, depID := range prereqs[id] {
+			dep, exists := byID[depID]
+			if !exists || (dep.Status != domain.NodeDone && dep.Status != domain.NodeSkipped) {
+				return false
+			}
+		}
+		return true
+	}
+	for i := range nodes {
+		n := &nodes[i]
+		if n.Type == domain.NodePlan || n.Status != domain.NodeReady || !depsSatisfied(n.ID) {
+			continue
+		}
+		return n, false, nil
+	}
+	waitingPending := false
+	for i := range nodes {
+		n := &nodes[i]
+		if n.Status != domain.NodeWaitingApproval || n.Type != domain.NodeAgent || !depsSatisfied(n.ID) {
+			continue
+		}
+		var st workerNodeState
+		if strings.TrimSpace(n.OutputJSON) != "" {
+			if err := json.Unmarshal([]byte(n.OutputJSON), &st); err != nil {
+				return n, false, nil
+			}
+		}
+		if strings.TrimSpace(st.ApprovalID) == "" {
+			return n, false, nil
+		}
+		apr, err := e.Store.GetApproval(ctx, st.ApprovalID)
+		if err != nil {
+			if errors.Is(err, store.ErrNotFound) {
+				return n, false, nil
+			}
+			return nil, false, fmt.Errorf("engine: load approval for waiting node %s: %w", n.ID, err)
+		}
+		if apr.Status == domain.ApprovalPending && (apr.ExpiresAt.IsZero() || e.now().Before(apr.ExpiresAt)) {
+			waitingPending = true
+			continue
+		}
+		return n, false, nil
+	}
+	return nil, waitingPending, nil
 }
 
 func (e *Engine) executeNode(ctx context.Context, run *domain.Run, node *domain.Node) error {
@@ -842,8 +922,11 @@ func (e *Engine) ExecuteReport(ctx context.Context, runID string) error {
 // executePlannerNode runs the Planner for the plan node, validates the plan
 // and materializes agent nodes/edges/cancellations.
 func (e *Engine) executePlannerNode(ctx context.Context, run *domain.Run, node *domain.Node) error {
-	if err := e.guardBoundary(ctx, run.ID); err != nil {
-		return err
+	if err := e.guardBoundary(ctx, run.ID, node.ID); err != nil {
+		if errors.Is(err, errPaused) || errors.Is(err, errStopped) || errors.Is(err, errWaitingApproval) {
+			return err
+		}
+		return e.failNode(ctx, run, node.ID, err)
 	}
 	if e.Router == nil {
 		return e.failNode(ctx, run, node.ID, errors.New("engine: router is not configured"))
@@ -889,7 +972,7 @@ func (e *Engine) executePlannerNode(ctx context.Context, run *domain.Run, node *
 		return err
 	}
 
-	set := e.agentSet(run)
+	set := e.agentSet(run, node.ID)
 	plan, err := set.Plan(ctx, agents.PlannerRequest{
 		Call: agents.CallContext{
 			Profile:   route.Profile,
@@ -1537,8 +1620,11 @@ const reportNarrativeDiscardWarning = "reporter narrative discarded: failed grou
 // renders authoritative EN/VI Markdown, stores the report as a case note and
 // marks the report node done. The scheduler finalizes the run afterwards.
 func (e *Engine) executeReportNode(ctx context.Context, run *domain.Run, node *domain.Node) error {
-	if err := e.guardBoundary(ctx, run.ID); err != nil {
-		return err
+	if err := e.guardBoundary(ctx, run.ID, node.ID); err != nil {
+		if errors.Is(err, errPaused) || errors.Is(err, errStopped) || errors.Is(err, errWaitingApproval) {
+			return err
+		}
+		return e.failNode(ctx, run, node.ID, err)
 	}
 	if e.Router == nil {
 		return e.failNode(ctx, run, node.ID, errors.New("engine: router is not configured"))
@@ -1624,7 +1710,7 @@ func (e *Engine) executeReportNode(ctx context.Context, run *domain.Run, node *d
 		return e.failNode(ctx, run, node.ID, errors.New("engine: encode reporter structured digest failed"))
 	}
 
-	set := e.agentSet(run)
+	set := e.agentSet(run, node.ID)
 	res, err := set.Report(ctx, agents.ReporterRequest{
 		Call: agents.CallContext{
 			Profile:   route.Profile,
