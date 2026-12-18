@@ -20,3 +20,8 @@ func New(level string, w io.Writer) *slog.Logger {
 	}
 	return slog.New(slog.NewJSONHandler(w, &slog.HandlerOptions{Level: lvl}))
 }
+
+// NewWithWriter is an explicit-named alias for New.
+func NewWithWriter(level string, w io.Writer) *slog.Logger {
+	return New(level, w)
+}

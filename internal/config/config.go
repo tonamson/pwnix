@@ -29,6 +29,15 @@ type Config struct {
 	// disables periodic scheduling. Override with RT_CURATOR_TICK_SECONDS
 	// (default 60).
 	CuratorTickInterval time.Duration
+	// LogDir is the directory for rotating JSONL system logs. Override with
+	// RT_LOG_DIR (default <DataDir>/logs).
+	LogDir string
+	// LogMaxBytes is the maximum active system log size before rotation.
+	// Override with RT_LOG_MAX_MB (1..1000 MiB, default 10 MiB).
+	LogMaxBytes int64
+	// LogMaxFiles is the maximum total number of rotated system log files
+	// (active plus backups). Override with RT_LOG_MAX_FILES (1..50, default 5).
+	LogMaxFiles int
 }
 
 func Load() (Config, error) {
@@ -52,6 +61,23 @@ func Load() (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
+	logDir := strings.TrimSpace(os.Getenv("RT_LOG_DIR"))
+	if logDir == "" {
+		logDir = filepath.Join(abs, "logs")
+	} else {
+		logDir, err = filepath.Abs(logDir)
+		if err != nil {
+			return Config{}, fmt.Errorf("abs log dir: %w", err)
+		}
+	}
+	logMaxMB, err := envIntRange("RT_LOG_MAX_MB", 10, 1, 1000)
+	if err != nil {
+		return Config{}, err
+	}
+	logMaxFiles, err := envIntRange("RT_LOG_MAX_FILES", 5, 1, 50)
+	if err != nil {
+		return Config{}, err
+	}
 	return Config{
 		DataDir:              abs,
 		DBPath:               filepath.Join(abs, "rt.db"),
@@ -64,7 +90,22 @@ func Load() (Config, error) {
 		AssetsDir:            envOr("RT_ASSETS_DIR", "/opt/rt-assets"),
 		CVEWatchTickInterval: watchTick,
 		CuratorTickInterval:  curatorTick,
+		LogDir:               logDir,
+		LogMaxBytes:          logMaxMB * 1024 * 1024,
+		LogMaxFiles:          int(logMaxFiles),
 	}, nil
+}
+
+func envIntRange(key string, fallback, min, max int64) (int64, error) {
+	raw := strings.TrimSpace(os.Getenv(key))
+	if raw == "" {
+		return fallback, nil
+	}
+	v, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || v < min || v > max {
+		return 0, fmt.Errorf("%s must be an integer between %d and %d", key, min, max)
+	}
+	return v, nil
 }
 
 func envSeconds(key string, fallback time.Duration) (time.Duration, error) {

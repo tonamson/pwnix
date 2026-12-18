@@ -88,9 +88,16 @@ func run() error {
 	if err != nil {
 		panic(err)
 	}
-	logger := logging.New(cfg.LogLevel, os.Stdout)
+	logger, logWriter, logErr := logging.NewFileLogger(cfg.LogLevel, cfg.LogDir, "rtw.jsonl", cfg.LogMaxBytes, cfg.LogMaxFiles)
+	if logErr != nil {
+		logger = logging.New(cfg.LogLevel, os.Stdout)
+		logger.Warn("system log file unavailable; continuing with stdout", "error", logErr)
+	} else {
+		defer logWriter.Close()
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+	logger.Info("rtw starting", "worker_id", cfg.WorkerID, "data_dir", cfg.DataDir, "log_dir", cfg.LogDir, "log_level", cfg.LogLevel)
 	if err := os.MkdirAll(cfg.DataDir, 0o700); err != nil {
 		logger.Error("create data dir", "error", err)
 		return err

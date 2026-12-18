@@ -17,6 +17,98 @@ const eventCols = `seq, run_id, ts, kind, actor_type, actor_id, node_id, payload
 
 const defaultEventListLimit = 200
 const maxEventListLimit = 1000
+const defaultFilteredEventLimit = 100
+const maxFilteredEventLimit = 10000
+
+// ErrInvalidEventQuery is returned when an EventFilter has invalid bounds or
+// limit values.
+var ErrInvalidEventQuery = errors.New("invalid event query")
+
+// EventFilter selects events for ListEventsFiltered. Empty string filters are
+// ignored. Since and Until bound the stored UTC timestamp inclusively; Since
+// after Until is invalid. Limit <= 0 defaults to 100 and values above 10000 are
+// capped at 10000. Negative Limit or AfterSeq values are rejected with
+// ErrInvalidEventQuery.
+type EventFilter struct {
+	RunID     string
+	Kind      string
+	ActorType string
+	ActorID   string
+	Since     *time.Time
+	Until     *time.Time
+	AfterSeq  int64
+	Limit     int
+}
+
+// ListEventsFiltered returns events matching all non-empty filters in
+// ascending sequence order. It is additive to ListEvents and leaves that
+// method's behavior unchanged.
+func (s *Store) ListEventsFiltered(ctx context.Context, f EventFilter) ([]domain.Event, error) {
+	if f.AfterSeq < 0 {
+		return nil, fmt.Errorf("%w: after_seq must be non-negative", ErrInvalidEventQuery)
+	}
+	if f.Limit < 0 {
+		return nil, fmt.Errorf("%w: limit must be non-negative", ErrInvalidEventQuery)
+	}
+	if f.Since != nil && f.Until != nil && f.Since.After(*f.Until) {
+		return nil, fmt.Errorf("%w: since must not be after until", ErrInvalidEventQuery)
+	}
+	limit := f.Limit
+	if limit == 0 {
+		limit = defaultFilteredEventLimit
+	}
+	if limit > maxFilteredEventLimit {
+		limit = maxFilteredEventLimit
+	}
+
+	q := `SELECT ` + eventCols + ` FROM events WHERE 1=1`
+	var args []any
+	if f.RunID != "" {
+		q += ` AND run_id = ?`
+		args = append(args, f.RunID)
+	}
+	if f.Kind != "" {
+		q += ` AND kind = ?`
+		args = append(args, f.Kind)
+	}
+	if f.ActorType != "" {
+		q += ` AND actor_type = ?`
+		args = append(args, f.ActorType)
+	}
+	if f.ActorID != "" {
+		q += ` AND actor_id = ?`
+		args = append(args, f.ActorID)
+	}
+	if f.Since != nil {
+		q += ` AND ts >= ?`
+		args = append(args, formatTime(f.Since.UTC()))
+	}
+	if f.Until != nil {
+		q += ` AND ts <= ?`
+		args = append(args, formatTime(f.Until.UTC()))
+	}
+	if f.AfterSeq > 0 {
+		q += ` AND seq > ?`
+		args = append(args, f.AfterSeq)
+	}
+	q += ` ORDER BY seq ASC LIMIT ?`
+	args = append(args, limit)
+
+	rows, err := s.db.QueryContext(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []domain.Event{}
+	for rows.Next() {
+		e, err := scanEvent(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, e)
+	}
+	return out, rows.Err()
+}
 
 // eventHash computes the canonical chain hash:
 // sha256(prev_hash + "\n" + kind + "\n" + actor_type + "\n" + actor_id +

@@ -42,6 +42,9 @@ type Deps struct {
 	Engine      RunController
 	KB          *kb.Service
 	Now         func() time.Time
+	// LogDir is the directory containing rotating rtd/rtw JSONL system logs
+	// exposed by the system logs endpoints. Empty disables file reads.
+	LogDir string
 }
 
 type Server struct {
@@ -162,6 +165,9 @@ func New(deps Deps) *Server {
 		})
 		pr.Get("/api/v1/tools", s.listTools)
 		pr.Get("/api/v1/logs/events", s.listLogEvents)
+		pr.Get("/api/v1/logs/audit/export", s.exportAuditLog)
+		pr.Get("/api/v1/logs/system", s.listSystemLogs)
+		pr.Get("/api/v1/logs/system/export", s.exportSystemLogs)
 		pr.Route("/api/v1/artifacts", func(pr chi.Router) {
 			pr.Get("/{id}", s.getArtifact)
 			pr.Get("/{id}/content", s.getArtifactContent)

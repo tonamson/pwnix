@@ -36,7 +36,13 @@ func main() {
 	if err != nil {
 		panic(err)
 	}
-	logger := logging.New(cfg.LogLevel, os.Stdout)
+	logger, logWriter, logErr := logging.NewFileLogger(cfg.LogLevel, cfg.LogDir, "rtd.jsonl", cfg.LogMaxBytes, cfg.LogMaxFiles)
+	if logErr != nil {
+		logger = logging.New(cfg.LogLevel, os.Stdout)
+		logger.Warn("system log file unavailable; continuing with stdout", "error", logErr)
+	} else {
+		defer logWriter.Close()
+	}
 	if err := run(cfg, logger); err != nil {
 		logger.Error("rtd exited", "error", err)
 		os.Exit(1)
@@ -47,6 +53,7 @@ func run(cfg config.Config, logger *slog.Logger) error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
+	logger.Info("rtd starting", "data_dir", cfg.DataDir, "log_dir", cfg.LogDir, "http_addr", cfg.HTTPAddr, "log_level", cfg.LogLevel)
 	if err := os.MkdirAll(cfg.DataDir, 0o700); err != nil {
 		return err
 	}
@@ -125,6 +132,10 @@ func buildAPIDeps(cfg config.Config, st *store.Store, sealer *secrets.Sealer, to
 		WorkerID:  "rtd",
 		Artifacts: artStore,
 	})
+	logDir := strings.TrimSpace(cfg.LogDir)
+	if logDir == "" && strings.TrimSpace(cfg.DataDir) != "" {
+		logDir = filepath.Join(cfg.DataDir, "logs")
+	}
 	return api.Deps{
 		Store:       st,
 		Sealer:      sealer,
@@ -134,5 +145,6 @@ func buildAPIDeps(cfg config.Config, st *store.Store, sealer *secrets.Sealer, to
 		Artifacts:   artStore,
 		Engine:      runEngine,
 		KB:          kb.NewService(st, artStore, time.Now),
+		LogDir:      logDir,
 	}
 }

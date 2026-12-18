@@ -2,6 +2,7 @@ package config
 
 import (
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -18,9 +19,15 @@ func TestLoadUsesEnvAndDefaults(t *testing.T) {
 	t.Setenv("RT_ASSETS_DIR", "")
 	t.Setenv("RT_CVE_WATCH_TICK_SECONDS", "")
 	t.Setenv("RT_CURATOR_TICK_SECONDS", "")
+	t.Setenv("RT_LOG_DIR", "")
+	t.Setenv("RT_LOG_MAX_MB", "")
+	t.Setenv("RT_LOG_MAX_FILES", "")
 
 	cfg, err := Load()
 	require.NoError(t, err)
+	require.Equal(t, filepath.Join(dir, "data", "logs"), cfg.LogDir)
+	require.Equal(t, int64(10*1024*1024), cfg.LogMaxBytes)
+	require.Equal(t, 5, cfg.LogMaxFiles)
 	require.Equal(t, filepath.Join(dir, "data", "rt.db"), cfg.DBPath)
 	require.Equal(t, filepath.Join(dir, "data", "master.key"), cfg.MasterKeyPath)
 	require.Equal(t, filepath.Join(dir, "data", "auth.token"), cfg.AuthTokenPath)
@@ -45,6 +52,74 @@ func TestLoadDockerHostAndAssetsDirFromEnv(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "tcp://127.0.0.1:2375", cfg.DockerHost)
 	require.Equal(t, "/srv/rt-assets", cfg.AssetsDir)
+}
+
+func TestLoadLogConfigFromEnv(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("RT_DATA_DIR", filepath.Join(dir, "data"))
+	t.Setenv("RT_CVE_WATCH_TICK_SECONDS", "")
+	t.Setenv("RT_CURATOR_TICK_SECONDS", "")
+
+	customDir := filepath.Join(dir, "custom-logs")
+	t.Setenv("RT_LOG_DIR", customDir)
+	t.Setenv("RT_LOG_MAX_MB", "25")
+	t.Setenv("RT_LOG_MAX_FILES", "7")
+	cfg, err := Load()
+	require.NoError(t, err)
+	require.Equal(t, customDir, cfg.LogDir)
+	require.Equal(t, int64(25*1024*1024), cfg.LogMaxBytes)
+	require.Equal(t, 7, cfg.LogMaxFiles)
+
+	// Boundaries accepted.
+	t.Setenv("RT_LOG_MAX_MB", "1")
+	t.Setenv("RT_LOG_MAX_FILES", "1")
+	cfg, err = Load()
+	require.NoError(t, err)
+	require.Equal(t, int64(1024*1024), cfg.LogMaxBytes)
+	require.Equal(t, 1, cfg.LogMaxFiles)
+
+	t.Setenv("RT_LOG_MAX_MB", "1000")
+	t.Setenv("RT_LOG_MAX_FILES", "50")
+	cfg, err = Load()
+	require.NoError(t, err)
+	require.Equal(t, int64(1000*1024*1024), cfg.LogMaxBytes)
+	require.Equal(t, 50, cfg.LogMaxFiles)
+
+	invalid := []struct {
+		key   string
+		value string
+	}{
+		{"RT_LOG_MAX_MB", "0"},
+		{"RT_LOG_MAX_MB", "-1"},
+		{"RT_LOG_MAX_MB", "1001"},
+		{"RT_LOG_MAX_MB", "abc"},
+		{"RT_LOG_MAX_MB", "9223372036854775808"},
+		{"RT_LOG_MAX_FILES", "0"},
+		{"RT_LOG_MAX_FILES", "-3"},
+		{"RT_LOG_MAX_FILES", "51"},
+		{"RT_LOG_MAX_FILES", "abc"},
+	}
+	for _, tc := range invalid {
+		t.Run(tc.key+"="+tc.value, func(t *testing.T) {
+			t.Setenv("RT_LOG_MAX_MB", "10")
+			t.Setenv("RT_LOG_MAX_FILES", "5")
+			t.Setenv(tc.key, tc.value)
+			_, err := Load()
+			require.Error(t, err)
+			require.Contains(t, err.Error(), tc.key)
+		})
+	}
+
+	// Relative RT_LOG_DIR is resolved to an absolute path.
+	t.Run("relative dir", func(t *testing.T) {
+		t.Setenv("RT_LOG_MAX_MB", "")
+		t.Setenv("RT_LOG_MAX_FILES", "")
+		t.Setenv("RT_LOG_DIR", filepath.Join("relative", "logs"))
+		cfg, err := Load()
+		require.NoError(t, err)
+		require.True(t, filepath.IsAbs(cfg.LogDir))
+		require.True(t, strings.HasSuffix(cfg.LogDir, filepath.Join("relative", "logs")))
+	})
 }
 
 func TestLoadCuratorTickSecondsFromEnv(t *testing.T) {

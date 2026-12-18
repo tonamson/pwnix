@@ -42,6 +42,7 @@ func TestBuildAPIDepsWiresArtifactStore(t *testing.T) {
 	require.Equal(t, filepath.Join(dir, "artifacts"), deps.Artifacts.Dir)
 	require.NotNil(t, deps.KB)
 	require.Same(t, st, deps.KB.Store)
+	require.Equal(t, filepath.Join(dir, "logs"), deps.LogDir)
 
 	rec, err := deps.Artifacts.Put(ctx, "run-wire", "wiring-test", domain.ArtifactUntrusted, "text/plain", []byte("wired artifact"))
 	require.NoError(t, err)
@@ -66,6 +67,21 @@ func TestBuildAPIDepsWiresArtifactStore(t *testing.T) {
 	info, err := os.Stat(filepath.Join(dir, "artifacts"))
 	require.NoError(t, err)
 	require.True(t, info.IsDir())
+}
+
+func TestBuildAPIDepsWiresConfiguredLogDir(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	customLogDir := filepath.Join(dir, "custom-logs")
+	cfg := config.Config{DataDir: dir, LogDir: customLogDir}
+	st, err := store.Open(ctx, filepath.Join(dir, "rt.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, st.Close()) })
+	sealer, err := secrets.New(bytes.Repeat([]byte{9}, 32))
+	require.NoError(t, err)
+
+	deps := buildAPIDeps(cfg, st, sealer, "logdir-token")
+	require.Equal(t, customLogDir, deps.LogDir)
 }
 
 func TestBuildAPIDepsWiresEngineRunControl(t *testing.T) {
