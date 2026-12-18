@@ -1,0 +1,2288 @@
+package report
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/url"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+	"unicode"
+
+	"rtresearch/internal/artifacts"
+	"rtresearch/internal/domain"
+	"rtresearch/internal/store"
+)
+
+// Deps are the dependencies for building grounded reports.
+type Deps struct {
+	Store     *store.Store
+	Artifacts *artifacts.Store
+	Now       func() time.Time
+}
+
+const maxReportEvents = 5000
+
+var (
+	cvePattern        = regexp.MustCompile(`(?i)\bCVE-\d{4}-\d{4,}\b`)
+	techniquePattern  = regexp.MustCompile(`(?i)^T\d{4}(?:\.\d{3})?$`)
+	techniqueAnywhere = regexp.MustCompile(`(?i)\bT\d{4}(?:\.\d{3})?\b`)
+)
+
+func (d Deps) now() time.Time {
+	if d.Now != nil {
+		return d.Now().UTC()
+	}
+	return time.Now().UTC()
+}
+
+// truncateRunes caps a string to max runes including the ellipsis suffix.
+func truncateRunes(s string, max int) string {
+	if max <= 0 {
+		return ""
+	}
+	if utf8Len(s) <= max {
+		return s
+	}
+	if max == 1 {
+		return "…"
+	}
+	runes := []rune(s)
+	return string(runes[:max-1]) + "…"
+}
+
+func utf8Len(s string) int {
+	n := 0
+	for range s {
+		n++
+	}
+	return n
+}
+
+// sanitizeInline strips control/format characters, collapses all whitespace
+// (including newlines) to single spaces, normalizes UTF-8 and caps runes.
+func sanitizeInline(s string, max int) string {
+	if max <= 0 {
+		return ""
+	}
+	s = strings.ToValidUTF8(s, "\uFFFD")
+	var b strings.Builder
+	lastSpace := false
+	for _, r := range s {
+		if r == '\r' || r == '\n' || r == '\t' || r == '\v' || r == '\f' {
+			r = ' '
+		}
+		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) || unicode.Is(unicode.Zl, r) || unicode.Is(unicode.Zp, r) {
+			continue
+		}
+		if r == ' ' {
+			if lastSpace || b.Len() == 0 {
+				continue
+			}
+			lastSpace = true
+			b.WriteRune(r)
+			continue
+		}
+		lastSpace = false
+		b.WriteRune(r)
+	}
+	return truncateRunes(strings.TrimSpace(b.String()), max)
+}
+
+func sanitizeMultiline(s string, max int) string {
+	if max <= 0 {
+		return ""
+	}
+	s = strings.ToValidUTF8(s, "\uFFFD")
+	var b strings.Builder
+	for _, r := range s {
+		if r == '\r' {
+			continue
+		}
+		if r == '\n' || r == '\t' {
+			b.WriteRune(r)
+			continue
+		}
+		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
+			continue
+		}
+		b.WriteRune(r)
+	}
+	return truncateRunes(strings.TrimSpace(b.String()), max)
+}
+
+func safeHTTPURL(raw string) (string, bool) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || len(raw) > MaxURLRunes {
+		return "", false
+	}
+	for _, r := range raw {
+		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) || unicode.IsSpace(r) {
+			return "", false
+		}
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" {
+		return "", false
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return "", false
+	}
+	u.Scheme = scheme
+	return u.String(), true
+}
+
+func parseJSONMap(s string) map[string]any {
+	s = strings.TrimSpace(s)
+	if s == "" || s[0] != '{' {
+		return nil
+	}
+	var m map[string]any
+	if err := json.Unmarshal([]byte(s), &m); err != nil {
+		return nil
+	}
+	return m
+}
+
+func normalizedKeys(m map[string]any) map[string]any {
+	out := make(map[string]any, len(m))
+	for k, v := range m {
+		key := strings.ToLower(strings.ReplaceAll(strings.ReplaceAll(k, "_", ""), "-", ""))
+		if _, exists := out[key]; !exists {
+			out[key] = v
+		}
+	}
+	return out
+}
+
+func mapString(m map[string]any, keys ...string) string {
+	if m == nil {
+		return ""
+	}
+	nk := normalizedKeys(m)
+	for _, k := range keys {
+		v, ok := nk[strings.ToLower(strings.ReplaceAll(strings.ReplaceAll(k, "_", ""), "-", ""))]
+		if !ok || v == nil {
+			continue
+		}
+		switch t := v.(type) {
+		case string:
+			if strings.TrimSpace(t) != "" {
+				return t
+			}
+		case float64:
+			if t != 0 {
+				return strconv.FormatFloat(t, 'f', -1, 64)
+			}
+		case bool:
+			if t {
+				return "true"
+			}
+		case json.Number:
+			return t.String()
+		}
+	}
+	return ""
+}
+
+func mapAny(m map[string]any, keys ...string) (any, bool) {
+	if m == nil {
+		return nil, false
+	}
+	nk := normalizedKeys(m)
+	for _, k := range keys {
+		v, ok := nk[strings.ToLower(strings.ReplaceAll(strings.ReplaceAll(k, "_", ""), "-", ""))]
+		if ok && v != nil {
+			return v, true
+		}
+	}
+	return nil, false
+}
+
+func mapStringList(m map[string]any, keys ...string) []string {
+	if m == nil {
+		return nil
+	}
+	out := []string{}
+	for _, k := range keys {
+		v, ok := mapAny(m, k)
+		if !ok {
+			continue
+		}
+		switch t := v.(type) {
+		case string:
+			if strings.TrimSpace(t) != "" {
+				out = append(out, strings.TrimSpace(t))
+			}
+		case []any:
+			for _, e := range t {
+				if s, ok := e.(string); ok && strings.TrimSpace(s) != "" {
+					out = append(out, strings.TrimSpace(s))
+				}
+			}
+		case []string:
+			for _, s := range t {
+				if strings.TrimSpace(s) != "" {
+					out = append(out, strings.TrimSpace(s))
+				}
+			}
+		}
+	}
+	return out
+}
+
+func mapBoolTrue(m map[string]any, keys ...string) bool {
+	for _, k := range keys {
+		if v, ok := mapAny(m, k); ok {
+			if b, isBool := v.(bool); isBool && b {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func mapMeaningful(m map[string]any, keys ...string) bool {
+	for _, k := range keys {
+		v, ok := mapAny(m, k)
+		if !ok {
+			continue
+		}
+		switch t := v.(type) {
+		case string:
+			if strings.TrimSpace(t) != "" {
+				return true
+			}
+		case bool:
+			if t {
+				return true
+			}
+		case []any:
+			if len(t) > 0 {
+				return true
+			}
+		case []string:
+			if len(t) > 0 {
+				return true
+			}
+		case map[string]any:
+			if len(t) > 0 {
+				return true
+			}
+		case float64:
+			if t != 0 {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func extractCVEs(s string) []string {
+	matches := cvePattern.FindAllString(s, -1)
+	if len(matches) == 0 {
+		return nil
+	}
+	seen := map[string]bool{}
+	out := make([]string, 0, len(matches))
+	for _, m := range matches {
+		m = strings.ToUpper(m)
+		if !seen[m] {
+			seen[m] = true
+			out = append(out, m)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+func extractTechniques(m map[string]any) []string {
+	raw := mapStringList(m, "attack_techniques", "mitre_techniques", "techniques", "attack_technique", "mitre_tech", "mitre_technique", "technique")
+	seen := map[string]bool{}
+	out := make([]string, 0, len(raw))
+	for _, item := range raw {
+		item = strings.TrimSpace(item)
+		if item == "" {
+			continue
+		}
+		if techniquePattern.MatchString(item) {
+			t := strings.ToUpper(item)
+			if !seen[t] {
+				seen[t] = true
+				out = append(out, t)
+			}
+			continue
+		}
+		for _, found := range techniqueAnywhere.FindAllString(item, -1) {
+			t := strings.ToUpper(found)
+			if !seen[t] {
+				seen[t] = true
+				out = append(out, t)
+			}
+		}
+	}
+	sort.Strings(out)
+	if len(out) > MaxTechniques {
+		out = out[:MaxTechniques]
+	}
+	return out
+}
+
+// loadRunEvents loads up to max events in ascending seq order using bounded
+// pagination. It returns truncated=true when more events exist.
+func loadRunEvents(ctx context.Context, st *store.Store, runID string, max int) ([]domain.Event, bool, error) {
+	out := []domain.Event{}
+	after := int64(0)
+	for len(out) < max {
+		limit := 1000
+		if remaining := max - len(out); remaining < limit {
+			limit = remaining
+		}
+		batch, err := st.ListEvents(ctx, &runID, after, limit)
+		if err != nil {
+			return nil, false, err
+		}
+		if len(batch) == 0 {
+			return out, false, nil
+		}
+		out = append(out, batch...)
+		after = batch[len(batch)-1].Seq
+		if len(batch) < limit {
+			return out, false, nil
+		}
+	}
+	more, err := st.ListEvents(ctx, &runID, after, 1)
+	if err != nil {
+		return nil, false, err
+	}
+	return out, len(more) > 0, nil
+}
+
+func loadAllRunEvents(ctx context.Context, st *store.Store, runID string) ([]domain.Event, bool, error) {
+	return loadRunEvents(ctx, st, runID, MaxLedgerEvents)
+}
+
+func caseArtifactIDs(item domain.CaseItem, content map[string]any) []string {
+	seen := map[string]bool{}
+	add := func(s string) {
+		s = strings.TrimSpace(s)
+		if s != "" && !strings.ContainsAny(s, "\x00\r\n\t ") {
+			seen[s] = true
+		}
+	}
+	raw := strings.TrimSpace(item.ArtifactRefsJSON)
+	if raw != "" && raw != "[]" {
+		var strs []string
+		if err := json.Unmarshal([]byte(raw), &strs); err == nil {
+			for _, s := range strs {
+				add(s)
+			}
+		} else {
+			var objs []map[string]any
+			if err := json.Unmarshal([]byte(raw), &objs); err == nil {
+				for _, obj := range objs {
+					add(mapString(obj, "id", "artifact_id"))
+				}
+			} else {
+				var generic []any
+				if err := json.Unmarshal([]byte(raw), &generic); err == nil {
+					for _, e := range generic {
+						if s, ok := e.(string); ok {
+							add(s)
+						} else if obj, ok := e.(map[string]any); ok {
+							add(mapString(obj, "id", "artifact_id"))
+						}
+					}
+				}
+			}
+		}
+	}
+	for _, k := range []string{"artifact_id", "artifact_ids", "artifact_refs", "evidence_artifact_ids", "evidence_artifact_id", "poc_artifact_id", "poc_artifact_ids", "proof_artifact_id", "exploit_artifact_id"} {
+		if v, ok := mapAny(content, k); ok {
+			switch t := v.(type) {
+			case string:
+				add(t)
+			case []any:
+				for _, e := range t {
+					if s, ok := e.(string); ok {
+						add(s)
+					} else if obj, ok := e.(map[string]any); ok {
+						add(mapString(obj, "id", "artifact_id"))
+					}
+				}
+			case map[string]any:
+				add(mapString(t, "id", "artifact_id"))
+			}
+		}
+	}
+	out := make([]string, 0, len(seen))
+	for id := range seen {
+		out = append(out, id)
+	}
+	sort.Strings(out)
+	return out
+}
+
+func caseInvocationIDs(item domain.CaseItem, content map[string]any) []string {
+	seen := map[string]bool{}
+	for _, k := range []string{"invocation_id", "invocation_ids", "tool_invocation_id", "tool_invocation_ids"} {
+		if v, ok := mapAny(content, k); ok {
+			switch t := v.(type) {
+			case string:
+				if strings.TrimSpace(t) != "" {
+					seen[strings.TrimSpace(t)] = true
+				}
+			case []any:
+				for _, e := range t {
+					if s, ok := e.(string); ok && strings.TrimSpace(s) != "" {
+						seen[strings.TrimSpace(s)] = true
+					}
+				}
+			}
+		}
+	}
+	out := make([]string, 0, len(seen))
+	for id := range seen {
+		out = append(out, id)
+	}
+	sort.Strings(out)
+	return out
+}
+
+func caseEventSeqs(content map[string]any) []int64 {
+	seen := map[int64]bool{}
+	var add func(any)
+	add = func(v any) {
+		switch t := v.(type) {
+		case float64:
+			if t > 0 && t == float64(int64(t)) {
+				seen[int64(t)] = true
+			}
+		case string:
+			if n, err := strconv.ParseInt(strings.TrimSpace(t), 10, 64); err == nil && n > 0 {
+				seen[n] = true
+			}
+		case []any:
+			for _, e := range t {
+				add(e)
+			}
+		}
+	}
+	for _, k := range []string{"event_seq", "event_seqs"} {
+		if v, ok := mapAny(content, k); ok {
+			add(v)
+		}
+	}
+	out := make([]int64, 0, len(seen))
+	for s := range seen {
+		out = append(out, s)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i] < out[j] })
+	return out
+}
+
+func caseVerified(item domain.CaseItem) bool {
+	return item.Status == domain.CaseStatusVerified || item.Trust == domain.CaseTrustVerified
+}
+
+func buildCVECitations(ctx context.Context, st *store.Store, cve string) ([]Citation, error) {
+	entry, err := st.GetKBEntry(ctx, cve)
+	if errors.Is(err, store.ErrNotFound) {
+		return []Citation{{ID: "cve:" + cve, Kind: "cve", Title: cve, CVEID: cve, Trust: "untrusted"}}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	out := []Citation{}
+	for _, src := range entry.Sources {
+		u, ok := safeHTTPURL(src.URL)
+		if !ok {
+			continue
+		}
+		title := sanitizeInline(src.Title, MaxTitleRunes)
+		if title == "" {
+			title = cve
+		}
+		trust := sanitizeInline(src.Trust, 40)
+		if trust == "" {
+			trust = "untrusted"
+		}
+		out = append(out, Citation{
+			ID:          "kb:" + cve + ":" + sanitizeInline(src.ID, 120),
+			Kind:        "kb_source",
+			Title:       title,
+			URL:         u,
+			CVEID:       cve,
+			FetchedAt:   src.FetchedAt,
+			SHA256:      sanitizeInline(src.SHA256, 128),
+			LicenseNote: sanitizeInline(src.LicenseNote, MaxShortRunes),
+			Trust:       trust,
+		})
+	}
+	for _, poc := range entry.POCs {
+		raw := poc.FileURL
+		if strings.TrimSpace(raw) == "" {
+			raw = poc.RepoURL
+		}
+		u, ok := safeHTTPURL(raw)
+		if !ok {
+			continue
+		}
+		title := sanitizeInline(poc.Summary, MaxTitleRunes)
+		if title == "" {
+			title = cve + " PoC"
+		}
+		out = append(out, Citation{
+			ID:          "kb_poc:" + cve + ":" + sanitizeInline(poc.ID, 120),
+			Kind:        "kb_poc",
+			Title:       title,
+			URL:         u,
+			CVEID:       cve,
+			FetchedAt:   poc.CreatedAt,
+			SHA256:      sanitizeInline(poc.SHA256, 128),
+			LicenseNote: sanitizeInline(poc.LicenseNote, MaxShortRunes),
+			Trust:       "untrusted",
+		})
+	}
+	if len(out) == 0 {
+		title := sanitizeInline(entry.CVE.Title, MaxTitleRunes)
+		if title == "" {
+			title = cve
+		}
+		out = append(out, Citation{
+			ID:        "cve:" + cve,
+			Kind:      "cve",
+			Title:     title,
+			CVEID:     cve,
+			FetchedAt: entry.CVE.LastCheckedAt,
+			Trust:     "untrusted",
+		})
+	}
+	sort.SliceStable(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out, nil
+}
+
+func citationIDsForCVE(cve string, cveCits map[string][]Citation) []string {
+	cits := cveCits[cve]
+	ids := make([]string, 0, len(cits))
+	for _, c := range cits {
+		ids = append(ids, c.ID)
+	}
+	sort.Strings(ids)
+	return ids
+}
+
+func citationCopiesForCVE(cve string, cveCits map[string][]Citation) []Citation {
+	cits := cveCits[cve]
+	out := append([]Citation(nil), cits...)
+	sort.SliceStable(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out
+}
+
+func citationsForCVEs(cves []string, cveCits map[string][]Citation) []Citation {
+	seen := map[string]bool{}
+	out := []Citation{}
+	for _, cve := range cves {
+		for _, c := range citationCopiesForCVE(cve, cveCits) {
+			if !seen[c.ID] {
+				seen[c.ID] = true
+				out = append(out, c)
+			}
+		}
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].CVEID != out[j].CVEID {
+			return out[i].CVEID < out[j].CVEID
+		}
+		return out[i].ID < out[j].ID
+	})
+	return out
+}
+
+func guessLanguage(mediaType, provenance, title string) string {
+	all := strings.ToLower(mediaType + " " + provenance + " " + title)
+	switch {
+	case strings.Contains(all, "python"), strings.Contains(all, ".py"):
+		return "python"
+	case strings.Contains(all, "javascript"), strings.Contains(all, "node"), strings.Contains(all, ".js"):
+		return "javascript"
+	case strings.Contains(all, "shell"), strings.Contains(all, "bash"), strings.Contains(all, "sh "), strings.Contains(all, ".sh"):
+		return "shell"
+	case strings.Contains(all, "ruby"), strings.Contains(all, ".rb"):
+		return "ruby"
+	case strings.Contains(all, "go "), strings.Contains(all, "golang"), strings.Contains(all, ".go"):
+		return "go"
+	case strings.Contains(all, "php"):
+		return "php"
+	case strings.Contains(all, "yaml"), strings.Contains(all, "yml"):
+		return "yaml"
+	case strings.Contains(all, "json"):
+		return "json"
+	default:
+		return "text"
+	}
+}
+
+type builder struct {
+	deps        Deps
+	ctx         context.Context
+	run         *domain.Run
+	engagement  *domain.Engagement
+	now         time.Time
+	warnings    []string
+	warnSeen    map[string]bool
+	arts        map[string]domain.Artifact
+	artList     []domain.Artifact
+	invocations []domain.ToolInvocation
+	invByID     map[string]domain.ToolInvocation
+	invByNode   map[string][]domain.ToolInvocation
+	events      []domain.Event
+	eventSeq    map[int64]bool
+	items       []domain.CaseItem
+	cveCits     map[string][]Citation
+	pocsByItem  map[string][]POCRef
+	pocArtIDs   map[string]bool
+}
+
+func (b *builder) warn(msg string) {
+	if b.warnSeen == nil {
+		b.warnSeen = map[string]bool{}
+	}
+	if !b.warnSeen[msg] {
+		b.warnSeen[msg] = true
+		b.warnings = append(b.warnings, msg)
+	}
+}
+
+func BuildRunReport(ctx context.Context, deps Deps, runID string) (*Model, error) {
+	if deps.Store == nil {
+		return nil, errors.New("report: store is required")
+	}
+	runID = strings.TrimSpace(runID)
+	if runID == "" {
+		return nil, errors.New("report: run id is required")
+	}
+	run, err := deps.Store.GetRun(ctx, runID)
+	if err != nil {
+		return nil, fmt.Errorf("report: load run %q: %w", runID, err)
+	}
+	eng, err := deps.Store.GetEngagement(ctx, run.EngagementID)
+	if err != nil {
+		return nil, fmt.Errorf("report: load engagement %q: %w", run.EngagementID, err)
+	}
+	b := &builder{
+		deps:       deps,
+		ctx:        ctx,
+		run:        run,
+		engagement: eng,
+		now:        deps.now(),
+		warnSeen:   map[string]bool{},
+		invByID:    map[string]domain.ToolInvocation{},
+		invByNode:  map[string][]domain.ToolInvocation{},
+		eventSeq:   map[int64]bool{},
+		cveCits:    map[string][]Citation{},
+		pocsByItem: map[string][]POCRef{},
+		pocArtIDs:  map[string]bool{},
+	}
+
+	scope, err := b.buildScope()
+	if err != nil {
+		return nil, err
+	}
+
+	events, truncated, err := loadRunEvents(ctx, deps.Store, runID, maxReportEvents)
+	if err != nil {
+		return nil, fmt.Errorf("report: list events: %w", err)
+	}
+	b.events = events
+	if truncated {
+		b.warn(fmt.Sprintf("events truncated at %d records", maxReportEvents))
+	}
+	for _, ev := range events {
+		b.eventSeq[ev.Seq] = true
+	}
+
+	items, err := deps.Store.ListCaseItemsByRun(ctx, runID)
+	if err != nil {
+		return nil, fmt.Errorf("report: list case items: %w", err)
+	}
+	b.items = items
+
+	invs, err := deps.Store.ListToolInvocationsByRun(ctx, runID)
+	if err != nil {
+		return nil, fmt.Errorf("report: list tool invocations: %w", err)
+	}
+	b.invocations = invs
+	for _, inv := range invs {
+		b.invByID[inv.ID] = inv
+		b.invByNode[inv.NodeID] = append(b.invByNode[inv.NodeID], inv)
+	}
+
+	arts, err := deps.Store.ListArtifactsByRun(ctx, runID)
+	if err != nil {
+		return nil, fmt.Errorf("report: list artifacts: %w", err)
+	}
+	b.artList = arts
+	b.arts = make(map[string]domain.Artifact, len(arts))
+	for _, a := range arts {
+		b.arts[a.ID] = a
+	}
+
+	// Collect all CVEs referenced in case item content, then ground citations
+	// in stored KB entries (or a CVE-only citation when no KB entry exists).
+	cveSet := map[string]bool{}
+	for _, item := range items {
+		for _, cve := range extractCVEs(item.ContentJSON) {
+			cveSet[cve] = true
+		}
+	}
+	allCVEs := make([]string, 0, len(cveSet))
+	for cve := range cveSet {
+		allCVEs = append(allCVEs, cve)
+	}
+	sort.Strings(allCVEs)
+	for _, cve := range allCVEs {
+		cits, err := buildCVECitations(ctx, deps.Store, cve)
+		if err != nil {
+			return nil, fmt.Errorf("report: load KB citations for %s: %w", cve, err)
+		}
+		b.cveCits[cve] = cits
+	}
+
+	verified, unverified, rejected := b.buildFindings()
+	recon := b.buildRecon(allCVEs)
+	exploits := b.buildExploits()
+	persistence := b.buildPersistence()
+	appendix := b.buildAppendix(verified, unverified, rejected)
+	graph := b.buildGraph()
+
+	if len(appendix.References) > MaxCitations {
+		appendix.References = appendix.References[:MaxCitations]
+		b.warn(fmt.Sprintf("citations truncated at %d records", MaxCitations))
+	}
+	keptCitations := map[string]bool{}
+	for _, c := range appendix.References {
+		keptCitations[c.ID] = true
+	}
+	filterFindingCitations := func(list []Finding) {
+		for i := range list {
+			filtered := list[i].CVERefs[:0]
+			for _, c := range list[i].CVERefs {
+				if keptCitations[c.ID] {
+					filtered = append(filtered, c)
+				}
+			}
+			list[i].CVERefs = filtered
+		}
+	}
+	filterFindingCitations(verified)
+	filterFindingCitations(unverified)
+	filterFindingCitations(rejected)
+	for i := range recon {
+		filtered := recon[i].CitationIDs[:0]
+		for _, id := range recon[i].CitationIDs {
+			if keptCitations[id] {
+				filtered = append(filtered, id)
+			}
+		}
+		recon[i].CitationIDs = filtered
+	}
+
+	impact := append([]Finding(nil), verified...)
+	if len(verified) == 0 {
+		impact = []Finding{}
+	}
+
+	m := &Model{
+		Version:                 ModelVersion,
+		GeneratedAt:             b.now,
+		RunID:                   run.ID,
+		EngagementID:            run.EngagementID,
+		Goal:                    sanitizeInline(run.Goal, MaxSummaryRunes),
+		Status:                  sanitizeInline(string(run.Status), 60),
+		Scope:                   scope,
+		Recon:                   recon,
+		VerifiedFindings:        verified,
+		UnverifiedFindings:      unverified,
+		RejectedFindings:        rejected,
+		Exploits:                exploits,
+		PersistenceTimeline:     persistence,
+		PersistenceNotPerformed: len(persistence) == 0,
+		ImpactRemediation:       impact,
+		Graph:                   graph,
+		Appendix:                appendix,
+		Warnings:                b.warnings,
+	}
+	if m.Warnings == nil {
+		m.Warnings = []string{}
+	}
+	return m, nil
+}
+
+func (b *builder) buildScope() (ScopeSection, error) {
+	rules, err := b.deps.Store.ListScopeRules(b.ctx, b.engagement.ID)
+	if err != nil {
+		return ScopeSection{}, fmt.Errorf("report: list scope rules: %w", err)
+	}
+	cleanRules := make([]domain.ScopeRule, 0, len(rules))
+	for _, r := range rules {
+		cleanRules = append(cleanRules, domain.ScopeRule{
+			ID:           sanitizeInline(r.ID, 120),
+			EngagementID: sanitizeInline(r.EngagementID, 120),
+			Type:         domain.ScopeRuleType(sanitizeInline(string(r.Type), 40)),
+			Value:        sanitizeInline(r.Value, 500),
+			Ports:        sanitizeInline(r.Ports, 120),
+			Note:         sanitizeInline(r.Note, MaxShortRunes),
+			CreatedAt:    r.CreatedAt,
+		})
+	}
+	sort.SliceStable(cleanRules, func(i, j int) bool {
+		if cleanRules[i].Type != cleanRules[j].Type {
+			return cleanRules[i].Type < cleanRules[j].Type
+		}
+		if cleanRules[i].Value != cleanRules[j].Value {
+			return cleanRules[i].Value < cleanRules[j].Value
+		}
+		return cleanRules[i].ID < cleanRules[j].ID
+	})
+	policy := PolicySummary{
+		ApprovalMode:          "risk_based",
+		PassiveSourcesEnabled: []string{},
+		AllowedPacksTools:     []string{},
+	}
+	p, err := b.deps.Store.GetEngagementPolicy(b.ctx, b.engagement.ID)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		return ScopeSection{}, fmt.Errorf("report: load engagement policy: %w", err)
+	}
+	if err == nil && p != nil {
+		policy.Present = true
+		policy.ApprovalMode = sanitizeInline(string(p.ApprovalMode), 60)
+		for _, s := range p.PassiveSourcesEnabled {
+			if v := sanitizeInline(s, MaxShortRunes); v != "" {
+				policy.PassiveSourcesEnabled = append(policy.PassiveSourcesEnabled, v)
+			}
+		}
+		for _, s := range p.AllowedPacksTools {
+			if v := sanitizeInline(s, MaxShortRunes); v != "" {
+				policy.AllowedPacksTools = append(policy.AllowedPacksTools, v)
+			}
+		}
+		policy.MaxRatePerMin = p.MaxRatePerMin
+		policy.AutoWebResearch = p.AutoWebResearch
+		policy.CVEWatchEnabled = p.CVEWatchEnabled
+		policy.DefaultBudgetTokens = p.DefaultBudgetTokens
+	}
+	return ScopeSection{
+		EngagementName: sanitizeInline(b.engagement.Name, MaxTitleRunes),
+		Client:         sanitizeInline(b.engagement.Client, MaxTitleRunes),
+		ContractRef:    sanitizeInline(b.engagement.ContractRef, MaxTitleRunes),
+		AuthorizedBy:   sanitizeInline(b.engagement.AuthorizedBy, MaxTitleRunes),
+		ValidFrom:      b.engagement.ValidFrom,
+		ValidTo:        b.engagement.ValidTo,
+		ScopeRules:     cleanRules,
+		PolicySummary:  policy,
+	}, nil
+}
+
+func (b *builder) pocRefsForItem(item domain.CaseItem, content map[string]any) []POCRef {
+	refs := []POCRef{}
+	artIDs := caseArtifactIDs(item, content)
+	// Explicit PoC artifact references from content.
+	explicit := map[string]bool{}
+	for _, k := range []string{"poc_artifact_id", "poc_artifact_ids", "poc_id", "poc", "proof_artifact_id", "exploit_artifact_id"} {
+		if v, ok := mapAny(content, k); ok {
+			switch t := v.(type) {
+			case string:
+				if _, exists := b.arts[t]; exists {
+					explicit[t] = true
+				}
+			case []any:
+				for _, e := range t {
+					if s, ok := e.(string); ok {
+						if _, exists := b.arts[s]; exists {
+							explicit[s] = true
+						}
+					}
+				}
+			}
+		}
+	}
+	// Linked poc_runner invocations for this case item's node.
+	linkedInvs := []domain.ToolInvocation{}
+	for _, inv := range b.invByNode[item.ProvenanceNode] {
+		if inv.ToolName == "poc_runner" {
+			linkedInvs = append(linkedInvs, inv)
+		}
+	}
+	for _, candidate := range caseInvocationIDs(item, content) {
+		if inv, ok := b.invByID[candidate]; ok && inv.ToolName == "poc_runner" {
+			linkedInvs = append(linkedInvs, inv)
+		}
+	}
+	sort.SliceStable(linkedInvs, func(i, j int) bool { return linkedInvs[i].ID < linkedInvs[j].ID })
+	linkedInvForArt := func(artID string) string {
+		for _, inv := range linkedInvs {
+			if inv.StdoutArtifactID == artID || inv.StderrArtifactID == artID {
+				return inv.ID
+			}
+		}
+		if len(linkedInvs) == 1 && linkedInvs[0].StdoutArtifactID == "" && linkedInvs[0].StderrArtifactID == "" {
+			return linkedInvs[0].ID
+		}
+		return ""
+	}
+	selected := map[string]bool{}
+	for id := range explicit {
+		selected[id] = true
+	}
+	for _, id := range artIDs {
+		art, ok := b.arts[id]
+		if !ok {
+			continue
+		}
+		lower := strings.ToLower(art.Provenance + " " + art.MediaType)
+		if strings.Contains(lower, "poc") || linkedInvForArt(id) != "" {
+			selected[id] = true
+		}
+	}
+	for _, inv := range linkedInvs {
+		if inv.StdoutArtifactID != "" {
+			if _, ok := b.arts[inv.StdoutArtifactID]; ok {
+				selected[inv.StdoutArtifactID] = true
+			}
+		}
+		if inv.StderrArtifactID != "" {
+			if _, ok := b.arts[inv.StderrArtifactID]; ok {
+				selected[inv.StderrArtifactID] = true
+			}
+		}
+	}
+	ids := make([]string, 0, len(selected))
+	for id := range selected {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	representedInvs := map[string]bool{}
+	for _, artID := range ids {
+		art := b.arts[artID]
+		lang := guessLanguage(art.MediaType, art.Provenance, "")
+		invID := linkedInvForArt(artID)
+		if invID != "" {
+			representedInvs[invID] = true
+		}
+		b.pocArtIDs[artID] = true
+		refs = append(refs, POCRef{
+			ID:                art.ID,
+			ArtifactID:        art.ID,
+			Title:             sanitizeInline("PoC artifact: "+firstNonEmpty(art.Provenance, art.MediaType, art.ID), MaxTitleRunes),
+			Language:          lang,
+			SHA256:            sanitizeInline(art.SHA256, 128),
+			Trust:             sanitizeInline(art.Trust, 40),
+			ReplayRequirement: ReplayRequirement,
+			CaseItemID:        item.ID,
+			InvocationID:      invID,
+		})
+	}
+	for _, inv := range linkedInvs {
+		if representedInvs[inv.ID] {
+			continue
+		}
+		if inv.Status != domain.InvocationDone && inv.Status != domain.InvocationFailed && inv.Status != domain.InvocationInterrupted {
+			continue
+		}
+		artID := ""
+		sha := ""
+		trust := "untrusted"
+		lang := "text"
+		title := "poc_runner invocation"
+		if inv.StdoutArtifactID != "" {
+			if art, ok := b.arts[inv.StdoutArtifactID]; ok {
+				artID = art.ID
+				sha = sanitizeInline(art.SHA256, 128)
+				trust = sanitizeInline(art.Trust, 40)
+				lang = guessLanguage(art.MediaType, art.Provenance, "")
+				b.pocArtIDs[artID] = true
+			}
+		}
+		ref := POCRef{
+			ID:                "poc-inv:" + inv.ID,
+			ArtifactID:        artID,
+			Title:             sanitizeInline(title+" ("+inv.ToolName+")", MaxTitleRunes),
+			Language:          lang,
+			SHA256:            sha,
+			Trust:             trust,
+			ReplayRequirement: ReplayRequirement,
+			CaseItemID:        item.ID,
+			InvocationID:      inv.ID,
+		}
+		refs = append(refs, ref)
+	}
+	return refs
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, v := range values {
+		if strings.TrimSpace(v) != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+func (b *builder) buildFindings() (verified, unverified, rejected []Finding) {
+	verified, unverified, rejected = []Finding{}, []Finding{}, []Finding{}
+	for _, item := range b.items {
+		if item.Kind != domain.CaseFinding {
+			continue
+		}
+		content := parseJSONMap(item.ContentJSON)
+		cves := extractCVEs(item.ContentJSON)
+		contentEvidence := sanitizeInline(mapString(content, "evidence"), MaxSummaryRunes)
+		f := Finding{
+			ID:                sanitizeInline(item.ID, 120),
+			RunID:             b.run.ID,
+			Title:             sanitizeInline(firstNonEmpty(item.Title, mapString(content, "title")), MaxTitleRunes),
+			Severity:          sanitizeInline(firstNonEmpty(mapString(content, "severity"), "unknown"), MaxShortRunes),
+			AffectedAsset:     sanitizeInline(mapString(content, "affected_asset", "asset", "target", "host", "url"), MaxShortRunes),
+			Summary:           sanitizeInline(firstNonEmpty(mapString(content, "summary", "description", "text", "evidence"), item.Title), MaxSummaryRunes),
+			ReproductionSteps: []string{},
+			Evidence:          []EvidenceRef{},
+			Impact:            sanitizeInline(mapString(content, "impact"), MaxImpactRunes),
+			Remediation:       sanitizeInline(mapString(content, "remediation"), MaxImpactRunes),
+			DetectionGuidance: sanitizeInline(mapString(content, "detection_guidance", "detection"), MaxSummaryRunes),
+			CVERefs:           citationsForCVEs(cves, b.cveCits),
+			ATTACKTechniques:  extractTechniques(content),
+			Confidence:        sanitizeInline(mapString(content, "confidence", "match_confidence"), MaxShortRunes),
+			ProvenanceAgent:   sanitizeInline(item.ProvenanceAgent, 80),
+			ProvenanceNode:    sanitizeInline(item.ProvenanceNode, 120),
+		}
+		if f.Title == "" {
+			f.Title = "Finding"
+		}
+		if len(f.CVERefs) > MaxCitations {
+			f.CVERefs = f.CVERefs[:MaxCitations]
+		}
+		steps := mapStringList(content, "reproduction_steps", "steps", "repro_steps")
+		for _, step := range steps {
+			v := sanitizeInline(step, MaxExcerptRunes)
+			if v != "" {
+				f.ReproductionSteps = append(f.ReproductionSteps, v)
+			}
+			if len(f.ReproductionSteps) >= MaxStepsPerFinding {
+				break
+			}
+		}
+
+		evidence := []EvidenceRef{}
+		evSeen := map[string]bool{}
+		addEv := func(e EvidenceRef) {
+			key := e.Kind + "\x00" + e.ID + "\x00" + e.ArtifactID + "\x00" + e.InvocationID
+			if e.EventSeq != nil {
+				key += "\x00" + strconv.FormatInt(*e.EventSeq, 10)
+			}
+			if evSeen[key] || len(evidence) >= MaxEvidencePerFinding {
+				return
+			}
+			evSeen[key] = true
+			evidence = append(evidence, e)
+		}
+		addEv(EvidenceRef{Kind: "case_item", ID: f.ID, Excerpt: truncateRunes(firstNonEmpty(contentEvidence, f.Summary), MaxExcerptRunes)})
+		for _, artID := range caseArtifactIDs(item, content) {
+			art, ok := b.arts[artID]
+			if !ok {
+				continue
+			}
+			addEv(EvidenceRef{
+				Kind:       "artifact",
+				ID:         art.ID,
+				ArtifactID: art.ID,
+				Excerpt:    sanitizeInline(firstNonEmpty(art.Provenance, art.MediaType), MaxExcerptRunes),
+			})
+		}
+		for _, invID := range caseInvocationIDs(item, content) {
+			inv, ok := b.invByID[invID]
+			if !ok {
+				continue
+			}
+			addEv(EvidenceRef{
+				Kind:         "invocation",
+				ID:           inv.ID,
+				InvocationID: inv.ID,
+				Excerpt:      sanitizeInline(inv.ToolName+" "+string(inv.Status), MaxExcerptRunes),
+			})
+		}
+		for _, seq := range caseEventSeqs(content) {
+			if !b.eventSeq[seq] {
+				continue
+			}
+			s := seq
+			addEv(EvidenceRef{
+				Kind:     "event",
+				ID:       strconv.FormatInt(seq, 10),
+				EventSeq: &s,
+				Excerpt:  "event seq " + strconv.FormatInt(seq, 10),
+			})
+		}
+		f.Evidence = evidence
+
+		pocs := b.pocRefsForItem(item, content)
+		if len(pocs) > 0 {
+			p := pocs[0]
+			f.POC = &p
+		}
+		b.pocsByItem[item.ID] = pocs
+
+		if item.Status == domain.CaseStatusRejected {
+			f.VerificationStatus = "rejected"
+			if len(rejected) < MaxFindingsPerBucket {
+				rejected = append(rejected, f)
+			} else {
+				b.warn(fmt.Sprintf("rejected findings truncated at %d", MaxFindingsPerBucket))
+			}
+		} else if caseVerified(item) {
+			f.VerificationStatus = "verified"
+			if len(verified) < MaxFindingsPerBucket {
+				verified = append(verified, f)
+			} else {
+				b.warn(fmt.Sprintf("verified findings truncated at %d", MaxFindingsPerBucket))
+			}
+		} else {
+			f.VerificationStatus = "unverified"
+			if len(unverified) < MaxFindingsPerBucket {
+				unverified = append(unverified, f)
+			} else {
+				b.warn(fmt.Sprintf("unverified findings truncated at %d", MaxFindingsPerBucket))
+			}
+		}
+	}
+	return verified, unverified, rejected
+}
+
+func (b *builder) buildRecon(allCVEs []string) []ReconItem {
+	out := []ReconItem{}
+	seenTech := map[string]bool{}
+	seenCVE := map[string]bool{}
+	truncated := false
+	add := func(item ReconItem) {
+		if len(out) >= MaxReconItems {
+			truncated = true
+			return
+		}
+		out = append(out, item)
+	}
+	for _, item := range b.items {
+		if item.Kind == domain.CaseFinding || item.Kind == domain.CaseQuestion {
+			continue
+		}
+		content := parseJSONMap(item.ContentJSON)
+		text := sanitizeInline(firstNonEmpty(mapString(content, "summary", "description", "text", "observation"), item.Title), ReconSummaryRunes)
+		asset := sanitizeInline(mapString(content, "asset", "host", "target", "url", "affected_asset"), MaxShortRunes)
+		product := sanitizeInline(mapString(content, "product", "technology", "tech", "name"), MaxShortRunes)
+		version := sanitizeInline(mapString(content, "version"), MaxShortRunes)
+		confidence := sanitizeInline(mapString(content, "confidence", "match_confidence"), MaxShortRunes)
+		source := sanitizeInline(firstNonEmpty(item.ProvenanceSource, "case_item"), 120)
+		verified := caseVerified(item)
+		cves := extractCVEs(item.ContentJSON)
+
+		obsTechCount := 0
+		if raw, ok := mapAny(content, "observed_tech"); ok {
+			if arr, ok := raw.([]any); ok {
+				for _, e := range arr {
+					obj, ok := e.(map[string]any)
+					if !ok {
+						continue
+					}
+					name := sanitizeInline(mapString(obj, "name", "product"), MaxShortRunes)
+					vendor := sanitizeInline(mapString(obj, "vendor"), MaxShortRunes)
+					ver := sanitizeInline(mapString(obj, "version"), MaxShortRunes)
+					if name == "" && ver == "" {
+						continue
+					}
+					key := strings.ToLower(asset + "|" + name + "|" + ver)
+					if seenTech[key] {
+						continue
+					}
+					seenTech[key] = true
+					obsTechCount++
+					prod := name
+					if vendor != "" && !strings.Contains(strings.ToLower(name), strings.ToLower(vendor)) {
+						prod = vendor + " " + name
+					}
+					add(ReconItem{
+						Asset:       asset,
+						Product:     prod,
+						Version:     ver,
+						Confidence:  confidence,
+						Source:      "observed_tech:" + source,
+						Verified:    verified,
+						CitationIDs: []string{},
+						Summary:     text,
+					})
+				}
+			}
+		}
+		if len(cves) > 0 {
+			for _, cve := range cves {
+				if seenCVE[cve] && obsTechCount > 0 {
+					continue
+				}
+				seenCVE[cve] = true
+				add(ReconItem{
+					Asset:       asset,
+					Product:     product,
+					Version:     version,
+					CVEID:       cve,
+					Confidence:  firstNonEmpty(confidence, "candidate"),
+					Source:      "cve_candidate:" + source,
+					Verified:    false,
+					CitationIDs: citationIDsForCVE(cve, b.cveCits),
+					Summary:     text,
+				})
+			}
+			continue
+		}
+		if obsTechCount > 0 {
+			continue
+		}
+		add(ReconItem{
+			Asset:       asset,
+			Product:     product,
+			Version:     version,
+			Confidence:  confidence,
+			Source:      source,
+			Verified:    verified,
+			CitationIDs: []string{},
+			Summary:     text,
+		})
+	}
+
+	// Observed tech from node_done events when not already captured in a case
+	// item.
+	for _, ev := range b.events {
+		if ev.Kind != "node_done" {
+			continue
+		}
+		payload := parseJSONMap(ev.PayloadJSON)
+		raw, ok := mapAny(payload, "observed_tech")
+		if !ok {
+			continue
+		}
+		arr, ok := raw.([]any)
+		if !ok {
+			continue
+		}
+		for _, e := range arr {
+			obj, ok := e.(map[string]any)
+			if !ok {
+				continue
+			}
+			name := sanitizeInline(mapString(obj, "name", "product"), MaxShortRunes)
+			vendor := sanitizeInline(mapString(obj, "vendor"), MaxShortRunes)
+			ver := sanitizeInline(mapString(obj, "version"), MaxShortRunes)
+			if name == "" && ver == "" {
+				continue
+			}
+			key := "|" + strings.ToLower(name) + "|" + strings.ToLower(ver)
+			if seenTech[key] {
+				continue
+			}
+			seenTech[key] = true
+			prod := name
+			if vendor != "" && !strings.Contains(strings.ToLower(name), strings.ToLower(vendor)) {
+				prod = vendor + " " + name
+			}
+			add(ReconItem{
+				Asset:       "",
+				Product:     prod,
+				Version:     ver,
+				Confidence:  "",
+				Source:      "observed_tech_event",
+				Verified:    false,
+				CitationIDs: []string{},
+				Summary:     sanitizeInline(mapString(payload, "summary"), ReconSummaryRunes),
+			})
+		}
+	}
+
+	// Ensure every CVE found anywhere in case content is represented as a
+	// clearly labeled, unverified candidate (never auto-verified).
+	for _, cve := range allCVEs {
+		if seenCVE[cve] {
+			continue
+		}
+		seenCVE[cve] = true
+		add(ReconItem{
+			CVEID:       cve,
+			Confidence:  "candidate",
+			Source:      "case_content",
+			Verified:    false,
+			CitationIDs: citationIDsForCVE(cve, b.cveCits),
+			Summary:     "CVE candidate referenced in case content",
+		})
+	}
+	if truncated {
+		b.warn(fmt.Sprintf("recon items truncated at %d", MaxReconItems))
+	}
+	return out
+}
+
+func (b *builder) buildExploits() []ActionRecord {
+	invResultSeq := map[string]int64{}
+	for _, ev := range b.events {
+		if ev.Kind != "tool_result" && !strings.Contains(ev.Kind, "tool") {
+			continue
+		}
+		payload := parseJSONMap(ev.PayloadJSON)
+		invID := mapString(payload, "invocation_id")
+		if invID != "" {
+			if _, ok := invResultSeq[invID]; !ok {
+				invResultSeq[invID] = ev.Seq
+			}
+		}
+	}
+	out := []ActionRecord{}
+	for _, inv := range b.invocations {
+		switch inv.Status {
+		case domain.InvocationDone, domain.InvocationFailed, domain.InvocationInterrupted:
+		default:
+			continue
+		}
+		ts := inv.UpdatedAt
+		if ts.IsZero() {
+			ts = inv.CreatedAt
+		}
+		arts := []string{}
+		if inv.StdoutArtifactID != "" {
+			if _, ok := b.arts[inv.StdoutArtifactID]; ok {
+				arts = append(arts, inv.StdoutArtifactID)
+			}
+		}
+		if inv.StderrArtifactID != "" && inv.StderrArtifactID != inv.StdoutArtifactID {
+			if _, ok := b.arts[inv.StderrArtifactID]; ok {
+				arts = append(arts, inv.StderrArtifactID)
+			}
+		}
+		tool := sanitizeInline(inv.ToolName, MaxShortRunes)
+		summary := fmt.Sprintf("tool %s status %s exit_code %d", tool, sanitizeInline(string(inv.Status), 40), inv.ExitCode)
+		toolSeq := invResultSeq[inv.ID]
+		out = append(out, ActionRecord{
+			RunID:             b.run.ID,
+			EventSeq:          toolSeq,
+			Timestamp:         ts,
+			Kind:              "tool_invocation",
+			Actor:             "tool",
+			NodeID:            sanitizeInline(inv.NodeID, 120),
+			ToolName:          tool,
+			InvocationID:      inv.ID,
+			Status:            sanitizeInline(string(inv.Status), 40),
+			Summary:           sanitizeInline(summary, ToolSummaryRunes),
+			ArtifactIDs:       arts,
+			ATTACKTechniques:  []string{},
+			Cleanup:           "",
+			DetectionGuidance: "",
+		})
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		if !out[i].Timestamp.Equal(out[j].Timestamp) {
+			return out[i].Timestamp.Before(out[j].Timestamp)
+		}
+		if out[i].InvocationID != out[j].InvocationID {
+			return out[i].InvocationID < out[j].InvocationID
+		}
+		return out[i].EventSeq < out[j].EventSeq
+	})
+	if len(out) > MaxActionRecords {
+		out = out[:MaxActionRecords]
+		b.warn(fmt.Sprintf("exploit actions truncated at %d", MaxActionRecords))
+	}
+	return out
+}
+
+func persistenceMarkerFromMap(m map[string]any, kind string, isFinding bool) (ok bool, summary string, techniques []string, cleanup, detection string) {
+	markerKeys := []string{"persistence", "evasion", "attack_technique", "attack_techniques", "mitre_tech", "mitre_technique", "technique", "techniques", "cleanup", "detection_guidance"}
+	hasPersistenceOrEvasion := mapMeaningful(m, "persistence", "evasion")
+	hasOther := mapMeaningful(m, "attack_technique", "attack_techniques", "mitre_tech", "mitre_technique", "technique", "techniques", "cleanup", "detection_guidance")
+	if isFinding {
+		// Findings commonly carry ATT&CK technique tags for exploitation; only an
+		// explicit persistence/evasion marker turns a finding into a timeline
+		// record.
+		if !hasPersistenceOrEvasion {
+			return false, "", nil, "", ""
+		}
+	} else if !hasPersistenceOrEvasion && !hasOther && !kindMarker(kind) {
+		return false, "", nil, "", ""
+	} else if !hasPersistenceOrEvasion && !hasOther && kindMarker(kind) {
+		// kind-only marker; ok.
+	} else if !hasPersistenceOrEvasion && !hasOther {
+		_ = markerKeys
+		return false, "", nil, "", ""
+	}
+	summary = mapString(m, "summary", "description", "action", "text", "note", "message")
+	if p := mapString(m, "persistence", "evasion"); p != "" {
+		summary = firstNonEmpty(p, summary)
+	}
+	if summary == "" {
+		summary = kind
+	}
+	techniques = extractTechniques(m)
+	cleanup = sanitizeInline(mapString(m, "cleanup", "rollback"), PersistenceSummaryRuns)
+	detection = sanitizeInline(mapString(m, "detection_guidance", "detection"), PersistenceSummaryRuns)
+	summary = sanitizeInline(summary, PersistenceSummaryRuns)
+	if summary == "" {
+		summary = sanitizeInline(kind, 120)
+	}
+	return true, summary, techniques, cleanup, detection
+}
+
+func kindMarker(kind string) bool {
+	k := strings.ToLower(kind)
+	for _, token := range []string{"persistence", "evasion", "cleanup", "technique"} {
+		if strings.Contains(k, token) {
+			return true
+		}
+	}
+	return false
+}
+
+func (b *builder) buildPersistence() []ActionRecord {
+	out := []ActionRecord{}
+	for _, ev := range b.events {
+		payload := parseJSONMap(ev.PayloadJSON)
+		kindHit := kindMarker(ev.Kind)
+		ok, summary, techniques, cleanup, detection := persistenceMarkerFromMap(payload, ev.Kind, false)
+		if !ok && !kindHit {
+			continue
+		}
+		if !ok && kindHit {
+			summary = sanitizeInline(mapString(payload, "summary", "description", "action", "text", "note", "message"), PersistenceSummaryRuns)
+			if summary == "" {
+				summary = sanitizeInline(ev.Kind, PersistenceSummaryRuns)
+			}
+			techniques = extractTechniques(payload)
+			cleanup = sanitizeInline(mapString(payload, "cleanup", "rollback"), PersistenceSummaryRuns)
+			detection = sanitizeInline(mapString(payload, "detection_guidance", "detection"), PersistenceSummaryRuns)
+		}
+		invID := mapString(payload, "invocation_id")
+		if _, exists := b.invByID[invID]; !exists {
+			invID = ""
+		}
+		arts := []string{}
+		for _, id := range mapStringList(payload, "artifact_ids") {
+			if _, exists := b.arts[id]; exists {
+				arts = append(arts, id)
+			}
+		}
+		out = append(out, ActionRecord{
+			RunID:             b.run.ID,
+			EventSeq:          ev.Seq,
+			Timestamp:         ev.Ts,
+			Kind:              sanitizeInline(ev.Kind, 120),
+			Actor:             sanitizeInline(ev.ActorType, 60),
+			NodeID:            sanitizeInline(ev.NodeID, 120),
+			ToolName:          sanitizeInline(mapString(payload, "tool_name"), MaxShortRunes),
+			InvocationID:      invID,
+			Status:            sanitizeInline(mapString(payload, "status"), 60),
+			Summary:           summary,
+			ArtifactIDs:       arts,
+			ATTACKTechniques:  techniques,
+			Cleanup:           cleanup,
+			DetectionGuidance: detection,
+		})
+	}
+	for _, item := range b.items {
+		content := parseJSONMap(item.ContentJSON)
+		ok, summary, techniques, cleanup, detection := persistenceMarkerFromMap(content, string(item.Kind), item.Kind == domain.CaseFinding)
+		if !ok {
+			continue
+		}
+		out = append(out, ActionRecord{
+			RunID:             b.run.ID,
+			CaseItemID:        item.ID,
+			Timestamp:         item.CreatedAt,
+			Kind:              "case_item",
+			Actor:             sanitizeInline(item.ProvenanceAgent, 60),
+			NodeID:            sanitizeInline(item.ProvenanceNode, 120),
+			Status:            sanitizeInline(string(item.Status), 40),
+			Summary:           summary,
+			ArtifactIDs:       []string{},
+			ATTACKTechniques:  techniques,
+			Cleanup:           cleanup,
+			DetectionGuidance: detection,
+		})
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		if !out[i].Timestamp.Equal(out[j].Timestamp) {
+			return out[i].Timestamp.Before(out[j].Timestamp)
+		}
+		if out[i].EventSeq != out[j].EventSeq {
+			return out[i].EventSeq < out[j].EventSeq
+		}
+		return out[i].CaseItemID < out[j].CaseItemID
+	})
+	if len(out) > MaxPersistenceRecords {
+		out = out[:MaxPersistenceRecords]
+		b.warn(fmt.Sprintf("persistence timeline truncated at %d", MaxPersistenceRecords))
+	}
+	return out
+}
+
+func artifactKind(a domain.Artifact, pocIDs, toolOutIDs map[string]bool) string {
+	if pocIDs[a.ID] {
+		return "poc"
+	}
+	if toolOutIDs[a.ID] {
+		return "tool_output"
+	}
+	lower := strings.ToLower(a.Provenance + " " + a.MediaType)
+	switch {
+	case strings.Contains(lower, "poc"):
+		return "poc"
+	case strings.Contains(lower, "tool"):
+		return "tool_output"
+	case strings.Contains(lower, "json"):
+		return "data"
+	default:
+		return "artifact"
+	}
+}
+
+func (b *builder) buildAppendix(verified, unverified, rejected []Finding) AppendixSection {
+	referenced := map[string]bool{}
+	for _, item := range b.items {
+		content := parseJSONMap(item.ContentJSON)
+		for _, id := range caseArtifactIDs(item, content) {
+			if _, ok := b.arts[id]; ok {
+				referenced[id] = true
+			}
+		}
+	}
+	toolOut := map[string]bool{}
+	for _, inv := range b.invocations {
+		for _, id := range []string{inv.StdoutArtifactID, inv.StderrArtifactID} {
+			if id != "" {
+				if _, ok := b.arts[id]; ok {
+					referenced[id] = true
+					toolOut[id] = true
+				}
+			}
+		}
+	}
+	// Collect POCs referenced by any case item (findings and observations).
+	pocByID := map[string]POCRef{}
+	for _, item := range b.items {
+		content := parseJSONMap(item.ContentJSON)
+		pocs := b.pocRefsForItem(item, content)
+		b.pocsByItem[item.ID] = pocs
+		for _, p := range pocs {
+			if _, exists := pocByID[p.ID]; !exists {
+				pocByID[p.ID] = p
+			}
+			if p.ArtifactID != "" {
+				if _, ok := b.arts[p.ArtifactID]; ok {
+					referenced[p.ArtifactID] = true
+					b.pocArtIDs[p.ArtifactID] = true
+				}
+			}
+		}
+	}
+	// Include any remaining executed poc_runner invocation linked to no case
+	// item (grounded by the invocation itself).
+	for _, inv := range b.invocations {
+		if inv.ToolName != "poc_runner" {
+			continue
+		}
+		if inv.Status != domain.InvocationDone && inv.Status != domain.InvocationFailed && inv.Status != domain.InvocationInterrupted {
+			continue
+		}
+		id := "poc-inv:" + inv.ID
+		exists := false
+		for _, p := range pocByID {
+			if p.InvocationID == inv.ID || p.ID == id {
+				exists = true
+				break
+			}
+		}
+		if exists {
+			continue
+		}
+		artID := ""
+		sha := ""
+		trust := "untrusted"
+		lang := "text"
+		if inv.StdoutArtifactID != "" {
+			if art, ok := b.arts[inv.StdoutArtifactID]; ok {
+				artID = art.ID
+				sha = sanitizeInline(art.SHA256, 128)
+				trust = sanitizeInline(art.Trust, 40)
+				lang = guessLanguage(art.MediaType, art.Provenance, "")
+				referenced[art.ID] = true
+				b.pocArtIDs[art.ID] = true
+			}
+		}
+		pocByID[id] = POCRef{
+			ID:                id,
+			ArtifactID:        artID,
+			Title:             "poc_runner invocation",
+			Language:          lang,
+			SHA256:            sha,
+			Trust:             trust,
+			ReplayRequirement: ReplayRequirement,
+			InvocationID:      inv.ID,
+		}
+	}
+	if len(pocByID) > MaxPOCs {
+		b.warn(fmt.Sprintf("PoC references truncated at %d", MaxPOCs))
+	}
+	pocIDs := make([]string, 0, len(pocByID))
+	for id := range pocByID {
+		pocIDs = append(pocIDs, id)
+	}
+	sort.Strings(pocIDs)
+	pocs := make([]POCRef, 0, len(pocIDs))
+	for _, id := range pocIDs {
+		if len(pocs) >= MaxPOCs {
+			break
+		}
+		pocs = append(pocs, pocByID[id])
+	}
+
+	artIDs := make([]string, 0, len(referenced))
+	for id := range referenced {
+		artIDs = append(artIDs, id)
+	}
+	sort.Strings(artIDs)
+	if len(artIDs) > MaxArtifacts {
+		artIDs = artIDs[:MaxArtifacts]
+		b.warn(fmt.Sprintf("artifacts truncated at %d", MaxArtifacts))
+	}
+	artifacts := make([]ArtifactRef, 0, len(artIDs))
+	for _, id := range artIDs {
+		art, ok := b.arts[id]
+		if !ok {
+			continue
+		}
+		artifacts = append(artifacts, ArtifactRef{
+			ID:         art.ID,
+			Kind:       artifactKind(art, b.pocArtIDs, toolOut),
+			MediaType:  sanitizeInline(art.MediaType, 120),
+			SHA256:     sanitizeInline(art.SHA256, 128),
+			Size:       art.Size,
+			Trust:      sanitizeInline(art.Trust, 40),
+			Provenance: sanitizeInline(art.Provenance, 300),
+			CreatedAt:  art.CreatedAt,
+		})
+	}
+
+	// References: all KB/CVE citations for CVEs found in case content, plus
+	// artifact provenance URLs when they are valid http/https URLs.
+	refByID := map[string]Citation{}
+	addRef := func(c Citation) {
+		if c.ID == "" {
+			return
+		}
+		if c.URL != "" {
+			u, ok := safeHTTPURL(c.URL)
+			if !ok {
+				return
+			}
+			c.URL = u
+		}
+		if _, exists := refByID[c.ID]; !exists {
+			refByID[c.ID] = c
+		}
+	}
+	cveIDs := make([]string, 0, len(b.cveCits))
+	for cve := range b.cveCits {
+		cveIDs = append(cveIDs, cve)
+	}
+	sort.Strings(cveIDs)
+	for _, cve := range cveIDs {
+		for _, c := range b.cveCits[cve] {
+			addRef(c)
+		}
+	}
+	for _, art := range artifacts {
+		u, ok := safeHTTPURL(art.Provenance)
+		if !ok {
+			continue
+		}
+		addRef(Citation{
+			ID:        "artifact:" + art.ID,
+			Kind:      "artifact",
+			Title:     sanitizeInline("Artifact provenance "+art.ID, MaxTitleRunes),
+			URL:       u,
+			FetchedAt: art.CreatedAt,
+			SHA256:    art.SHA256,
+			Trust:     art.Trust,
+		})
+	}
+	ids := make([]string, 0, len(refByID))
+	for id := range refByID {
+		ids = append(ids, id)
+	}
+	sort.Slice(ids, func(i, j int) bool {
+		a, c := refByID[ids[i]], refByID[ids[j]]
+		if a.CVEID != c.CVEID {
+			return a.CVEID < c.CVEID
+		}
+		return a.ID < c.ID
+	})
+	refs := make([]Citation, 0, len(ids))
+	for _, id := range ids {
+		refs = append(refs, refByID[id])
+	}
+	return AppendixSection{Artifacts: artifacts, PoCs: pocs, References: refs}
+}
+
+func parseSnapshotNodes(raw string) ([]GraphNode, bool) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil, false
+	}
+	var arr []map[string]any
+	if err := json.Unmarshal([]byte(raw), &arr); err != nil {
+		return nil, false
+	}
+	out := make([]GraphNode, 0, len(arr))
+	for _, obj := range arr {
+		out = append(out, GraphNode{
+			ID:        mapString(obj, "id", "node_id"),
+			Type:      mapString(obj, "type", "node_type"),
+			AgentRole: mapString(obj, "agent_role", "role"),
+			Status:    mapString(obj, "status"),
+			Title:     mapString(obj, "title"),
+		})
+	}
+	return out, true
+}
+
+func parseSnapshotEdges(raw string) ([]GraphEdge, bool) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil, false
+	}
+	var arr []map[string]any
+	if err := json.Unmarshal([]byte(raw), &arr); err != nil {
+		return nil, false
+	}
+	out := make([]GraphEdge, 0, len(arr))
+	for _, obj := range arr {
+		out = append(out, GraphEdge{
+			From: mapString(obj, "from", "from_node", "fromnode"),
+			To:   mapString(obj, "to", "to_node", "tonode"),
+			Kind: mapString(obj, "kind", "type", "edge_kind"),
+		})
+	}
+	return out, true
+}
+
+func (b *builder) buildGraph() GraphSection {
+	nodes := []GraphNode{}
+	edges := []GraphEdge{}
+	seq := 0
+	usedSnapshot := false
+	snap, err := b.deps.Store.GetLatestGraphSnapshot(b.ctx, b.run.ID)
+	if err == nil && snap != nil {
+		sn, okN := parseSnapshotNodes(snap.NodesJSON)
+		se, okE := parseSnapshotEdges(snap.EdgesJSON)
+		if okN && okE {
+			nodes = sn
+			edges = se
+			seq = snap.Seq
+			usedSnapshot = true
+		} else {
+			b.warn("graph snapshot metadata was invalid; rebuilt clean graph from run nodes")
+		}
+	} else if err != nil && !errors.Is(err, store.ErrNotFound) {
+		b.warn("graph snapshot could not be loaded; rebuilt clean graph from run nodes")
+	}
+	if !usedSnapshot {
+		storeNodes, err := b.deps.Store.ListNodesByRun(b.ctx, b.run.ID)
+		if err == nil {
+			for _, n := range storeNodes {
+				nodes = append(nodes, GraphNode{
+					ID:        n.ID,
+					Type:      string(n.Type),
+					AgentRole: n.AgentRole,
+					Status:    string(n.Status),
+					Title:     n.Title,
+				})
+			}
+		}
+		storeEdges, err := b.deps.Store.ListNodeEdgesByRun(b.ctx, b.run.ID)
+		if err == nil {
+			for _, e := range storeEdges {
+				edges = append(edges, GraphEdge{From: e.FromNode, To: e.ToNode, Kind: e.Kind})
+			}
+		}
+	}
+	clean := cleanGraphSection(nodes, edges, seq)
+	if len(clean.Nodes) > MaxGraphNodes {
+		clean.Nodes = clean.Nodes[:MaxGraphNodes]
+		b.warn(fmt.Sprintf("graph nodes truncated at %d", MaxGraphNodes))
+	}
+	if len(clean.Edges) > MaxGraphEdges {
+		clean.Edges = clean.Edges[:MaxGraphEdges]
+		b.warn(fmt.Sprintf("graph edges truncated at %d", MaxGraphEdges))
+	}
+	// Re-clean after truncation to drop dangling edges and regenerate Mermaid.
+	return cleanGraphSection(clean.Nodes, clean.Edges, seq)
+}
+
+// BuildEngagementRollup aggregates all runs of an engagement deterministically.
+func BuildEngagementRollup(ctx context.Context, deps Deps, engagementID string) (*EngagementRollup, error) {
+	if deps.Store == nil {
+		return nil, errors.New("report: store is required")
+	}
+	engagementID = strings.TrimSpace(engagementID)
+	if engagementID == "" {
+		return nil, errors.New("report: engagement id is required")
+	}
+	eng, err := deps.Store.GetEngagement(ctx, engagementID)
+	if err != nil {
+		return nil, fmt.Errorf("report: load engagement %q: %w", engagementID, err)
+	}
+	runs, err := deps.Store.ListRunsByEngagement(ctx, engagementID)
+	if err != nil {
+		return nil, fmt.Errorf("report: list runs for engagement: %w", err)
+	}
+	scopeBuilder := &builder{deps: deps, ctx: ctx, engagement: eng, now: deps.now(), warnSeen: map[string]bool{}}
+	scope, err := scopeBuilder.buildScope()
+	if err != nil {
+		return nil, err
+	}
+
+	rollup := &EngagementRollup{
+		Version:                 ModelVersion,
+		GeneratedAt:             deps.now(),
+		EngagementID:            engagementID,
+		Scope:                   scope,
+		Runs:                    []RollupRunRef{},
+		VerifiedFindings:        []Finding{},
+		UnverifiedFindings:      []Finding{},
+		RejectedFindings:        []Finding{},
+		Exploits:                []ActionRecord{},
+		PersistenceTimeline:     []ActionRecord{},
+		PersistenceNotPerformed: true,
+		ImpactRemediation:       []Finding{},
+		Graph: GraphSection{
+			Nodes:   []GraphNode{},
+			Edges:   []GraphEdge{},
+			Mermaid: RenderGraphMMD(GraphSection{Nodes: []GraphNode{}, Edges: []GraphEdge{}}),
+		},
+		Appendix: AppendixSection{Artifacts: []ArtifactRef{}, PoCs: []POCRef{}, References: []Citation{}},
+		Warnings: []string{},
+	}
+
+	warnSet := map[string]bool{}
+	warn := func(msg string) {
+		if !warnSet[msg] {
+			warnSet[msg] = true
+			rollup.Warnings = append(rollup.Warnings, msg)
+		}
+	}
+
+	models := make([]*Model, 0, len(runs))
+	for _, r := range runs {
+		m, err := BuildRunReport(ctx, deps, r.ID)
+		if err != nil {
+			return nil, fmt.Errorf("report: rollup run %q: %w", r.ID, err)
+		}
+		models = append(models, m)
+		rollup.Runs = append(rollup.Runs, RollupRunRef{
+			RunID:              m.RunID,
+			Goal:               m.Goal,
+			Status:             m.Status,
+			GeneratedAt:        m.GeneratedAt,
+			VerifiedFindings:   len(m.VerifiedFindings),
+			UnverifiedFindings: len(m.UnverifiedFindings),
+			RejectedFindings:   len(m.RejectedFindings),
+			Exploits:           len(m.Exploits),
+			PersistenceEvents:  len(m.PersistenceTimeline),
+		})
+		for _, w := range m.Warnings {
+			warn(m.RunID + ": " + w)
+		}
+	}
+
+	rollup.VerifiedFindings = mergeFindings(models, func(m *Model) []Finding { return m.VerifiedFindings })
+	rollup.UnverifiedFindings = mergeFindings(models, func(m *Model) []Finding { return m.UnverifiedFindings })
+	rollup.RejectedFindings = mergeFindings(models, func(m *Model) []Finding { return m.RejectedFindings })
+	rollup.ImpactRemediation = append([]Finding(nil), rollup.VerifiedFindings...)
+	if len(rollup.VerifiedFindings) == 0 {
+		rollup.ImpactRemediation = []Finding{}
+	}
+
+	// Exploits and persistence timelines unioned across runs.
+	artSeen := map[string]ArtifactRef{}
+	pocSeen := map[string]POCRef{}
+	refSeen := map[string]Citation{}
+	techSeen := map[string]GraphNode{}
+	for i, m := range models {
+		runID := runs[i].ID
+		for _, a := range m.Exploits {
+			a.RunID = runID
+			rollup.Exploits = append(rollup.Exploits, a)
+		}
+		for _, p := range m.PersistenceTimeline {
+			p.RunID = runID
+			rollup.PersistenceTimeline = append(rollup.PersistenceTimeline, p)
+		}
+		for _, art := range m.Appendix.Artifacts {
+			if _, ok := artSeen[art.ID]; !ok {
+				artSeen[art.ID] = art
+			}
+		}
+		for _, p := range m.Appendix.PoCs {
+			if _, ok := pocSeen[p.ID]; !ok {
+				pocSeen[p.ID] = p
+			}
+		}
+		for _, c := range m.Appendix.References {
+			if _, ok := refSeen[c.ID]; !ok {
+				refSeen[c.ID] = c
+			}
+		}
+		for _, f := range append(append(append([]Finding{}, m.VerifiedFindings...), m.UnverifiedFindings...), m.RejectedFindings...) {
+			for _, c := range f.CVERefs {
+				if c.ID != "" {
+					if _, ok := refSeen[c.ID]; !ok {
+						refSeen[c.ID] = c
+					}
+				}
+			}
+		}
+		// Prefix graph node IDs per run to keep the rollup graph collision-free.
+		idMap := map[string]string{}
+		for _, n := range m.Graph.Nodes {
+			newID := "run_" + sanitizeInline(runID, 64) + "_" + n.ID
+			idMap[n.ID] = newID
+			node := n
+			node.ID = newID
+			techSeen[newID] = node
+		}
+		for _, e := range m.Graph.Edges {
+			from, okF := idMap[e.From]
+			to, okT := idMap[e.To]
+			if !okF || !okT {
+				continue
+			}
+			rollup.Graph.Edges = append(rollup.Graph.Edges, GraphEdge{From: from, To: to, Kind: e.Kind})
+		}
+	}
+	if len(rollup.Exploits) > MaxActionRecords {
+		rollup.Exploits = rollup.Exploits[:MaxActionRecords]
+		warn(fmt.Sprintf("exploit actions truncated at %d", MaxActionRecords))
+	}
+	sort.SliceStable(rollup.Exploits, func(i, j int) bool {
+		if !rollup.Exploits[i].Timestamp.Equal(rollup.Exploits[j].Timestamp) {
+			return rollup.Exploits[i].Timestamp.Before(rollup.Exploits[j].Timestamp)
+		}
+		if rollup.Exploits[i].RunID != rollup.Exploits[j].RunID {
+			return rollup.Exploits[i].RunID < rollup.Exploits[j].RunID
+		}
+		if rollup.Exploits[i].InvocationID != rollup.Exploits[j].InvocationID {
+			return rollup.Exploits[i].InvocationID < rollup.Exploits[j].InvocationID
+		}
+		return rollup.Exploits[i].EventSeq < rollup.Exploits[j].EventSeq
+	})
+	if len(rollup.PersistenceTimeline) > MaxPersistenceRecords {
+		rollup.PersistenceTimeline = rollup.PersistenceTimeline[:MaxPersistenceRecords]
+		warn(fmt.Sprintf("persistence timeline truncated at %d", MaxPersistenceRecords))
+	}
+	sort.SliceStable(rollup.PersistenceTimeline, func(i, j int) bool {
+		a, c := rollup.PersistenceTimeline[i], rollup.PersistenceTimeline[j]
+		if !a.Timestamp.Equal(c.Timestamp) {
+			return a.Timestamp.Before(c.Timestamp)
+		}
+		if a.RunID != c.RunID {
+			return a.RunID < c.RunID
+		}
+		if a.EventSeq != c.EventSeq {
+			return a.EventSeq < c.EventSeq
+		}
+		return a.CaseItemID < c.CaseItemID
+	})
+	rollup.PersistenceNotPerformed = len(rollup.PersistenceTimeline) == 0
+
+	// Appendix aggregation with caps and deterministic ordering.
+	artIDs := make([]string, 0, len(artSeen))
+	for id := range artSeen {
+		artIDs = append(artIDs, id)
+	}
+	sort.Strings(artIDs)
+	if len(artIDs) > MaxArtifacts {
+		artIDs = artIDs[:MaxArtifacts]
+		warn(fmt.Sprintf("artifacts truncated at %d", MaxArtifacts))
+	}
+	for _, id := range artIDs {
+		rollup.Appendix.Artifacts = append(rollup.Appendix.Artifacts, artSeen[id])
+	}
+	pocIDs := make([]string, 0, len(pocSeen))
+	for id := range pocSeen {
+		pocIDs = append(pocIDs, id)
+	}
+	sort.Strings(pocIDs)
+	if len(pocIDs) > MaxPOCs {
+		pocIDs = pocIDs[:MaxPOCs]
+		warn(fmt.Sprintf("PoC references truncated at %d", MaxPOCs))
+	}
+	for _, id := range pocIDs {
+		rollup.Appendix.PoCs = append(rollup.Appendix.PoCs, pocSeen[id])
+	}
+	refIDs := make([]string, 0, len(refSeen))
+	for id := range refSeen {
+		refIDs = append(refIDs, id)
+	}
+	sort.Slice(refIDs, func(i, j int) bool {
+		a, c := refSeen[refIDs[i]], refSeen[refIDs[j]]
+		if a.CVEID != c.CVEID {
+			return a.CVEID < c.CVEID
+		}
+		return a.ID < c.ID
+	})
+	if len(refIDs) > MaxCitations {
+		refIDs = refIDs[:MaxCitations]
+		warn(fmt.Sprintf("citations truncated at %d", MaxCitations))
+	}
+	kept := map[string]bool{}
+	for _, id := range refIDs {
+		kept[id] = true
+		rollup.Appendix.References = append(rollup.Appendix.References, refSeen[id])
+	}
+	filterFindingCits := func(list []Finding) {
+		for i := range list {
+			filtered := list[i].CVERefs[:0]
+			for _, c := range list[i].CVERefs {
+				if kept[c.ID] {
+					filtered = append(filtered, c)
+				}
+			}
+			list[i].CVERefs = filtered
+		}
+	}
+	filterFindingCits(rollup.VerifiedFindings)
+	filterFindingCits(rollup.UnverifiedFindings)
+	filterFindingCits(rollup.RejectedFindings)
+	rollup.ImpactRemediation = append(rollup.ImpactRemediation[:0], rollup.VerifiedFindings...)
+	if len(rollup.VerifiedFindings) == 0 {
+		rollup.ImpactRemediation = []Finding{}
+	}
+
+	// Graph aggregation.
+	nodes := make([]GraphNode, 0, len(techSeen))
+	for _, n := range techSeen {
+		nodes = append(nodes, n)
+	}
+	clean := cleanGraphSection(nodes, rollup.Graph.Edges, 0)
+	if len(clean.Nodes) > MaxGraphNodes {
+		clean.Nodes = clean.Nodes[:MaxGraphNodes]
+		warn(fmt.Sprintf("graph nodes truncated at %d", MaxGraphNodes))
+	}
+	if len(clean.Edges) > MaxGraphEdges {
+		clean.Edges = clean.Edges[:MaxGraphEdges]
+		warn(fmt.Sprintf("graph edges truncated at %d", MaxGraphEdges))
+	}
+	rollup.Graph = cleanGraphSection(clean.Nodes, clean.Edges, 0)
+	rollup.Warnings = append(rollup.Warnings, scopeBuilder.warnings...)
+	return rollup, nil
+}
+
+// mergeFindings aggregates findings across runs, deduplicating by shared CVE
+// references, normalized title, or shared artifact evidence while retaining
+// provenance (all contributing runs and merged evidence).
+func mergeFindings(models []*Model, get func(*Model) []Finding) []Finding {
+	out := []Finding{}
+	for _, m := range models {
+		for _, f := range get(m) {
+			f = cloneFinding(f)
+			if f.RunID == "" {
+				f.RunID = m.RunID
+			}
+			idx := findDuplicateFinding(out, f)
+			if idx < 0 {
+				out = append(out, f)
+				continue
+			}
+			merged := &out[idx]
+			mergeFindingInto(merged, f)
+		}
+	}
+	if len(out) > MaxFindingsPerBucket {
+		out = out[:MaxFindingsPerBucket]
+	}
+	return out
+}
+
+func cloneFinding(f Finding) Finding {
+	out := f
+	out.ReproductionSteps = append([]string(nil), f.ReproductionSteps...)
+	out.Evidence = append([]EvidenceRef(nil), f.Evidence...)
+	out.CVERefs = append([]Citation(nil), f.CVERefs...)
+	out.ATTACKTechniques = append([]string(nil), f.ATTACKTechniques...)
+	out.RelatedRunIDs = append([]string(nil), f.RelatedRunIDs...)
+	if f.POC != nil {
+		p := *f.POC
+		out.POC = &p
+	}
+	return out
+}
+
+func normTitle(s string) string {
+	return strings.ToLower(strings.Join(strings.Fields(s), " "))
+}
+
+func findingCVEs(f Finding) map[string]bool {
+	out := map[string]bool{}
+	for _, c := range f.CVERefs {
+		if c.CVEID != "" {
+			out[strings.ToUpper(c.CVEID)] = true
+		}
+	}
+	for _, cve := range extractCVEs(f.Title + " " + f.Summary) {
+		out[cve] = true
+	}
+	return out
+}
+
+func findingArtifacts(f Finding) map[string]bool {
+	out := map[string]bool{}
+	if f.POC != nil {
+		if f.POC.ArtifactID != "" {
+			out["a:"+f.POC.ArtifactID] = true
+		}
+		if f.POC.SHA256 != "" {
+			out["s:"+f.POC.SHA256] = true
+		}
+	}
+	for _, ev := range f.Evidence {
+		if ev.ArtifactID != "" {
+			out["a:"+ev.ArtifactID] = true
+		}
+	}
+	return out
+}
+
+func findDuplicateFinding(list []Finding, f Finding) int {
+	fTitle := normTitle(f.Title)
+	fCVEs := findingCVEs(f)
+	fArts := findingArtifacts(f)
+	for i := range list {
+		cand := list[i]
+		if fTitle != "" && fTitle == normTitle(cand.Title) {
+			return i
+		}
+		if len(fCVEs) > 0 && len(fArts) > 0 {
+			candCVEs := findingCVEs(cand)
+			for cve := range fCVEs {
+				if candCVEs[cve] {
+					return i
+				}
+			}
+		}
+		if len(fArts) > 0 {
+			candArts := findingArtifacts(cand)
+			for a := range fArts {
+				if candArts[a] {
+					return i
+				}
+			}
+		}
+	}
+	return -1
+}
+
+func mergeFindingInto(dst *Finding, src Finding) {
+	if src.RunID != "" && src.RunID != dst.RunID {
+		exists := false
+		for _, r := range dst.RelatedRunIDs {
+			if r == src.RunID {
+				exists = true
+				break
+			}
+		}
+		if !exists {
+			dst.RelatedRunIDs = append(dst.RelatedRunIDs, src.RunID)
+			sort.Strings(dst.RelatedRunIDs)
+		}
+	}
+	if dst.ProvenanceAgent == "" {
+		dst.ProvenanceAgent = src.ProvenanceAgent
+	}
+	if dst.ProvenanceNode == "" {
+		dst.ProvenanceNode = src.ProvenanceNode
+	}
+	if dst.Summary == "" {
+		dst.Summary = src.Summary
+	}
+	if dst.Impact == "" {
+		dst.Impact = src.Impact
+	}
+	if dst.Remediation == "" {
+		dst.Remediation = src.Remediation
+	}
+	if dst.DetectionGuidance == "" {
+		dst.DetectionGuidance = src.DetectionGuidance
+	}
+	for _, step := range src.ReproductionSteps {
+		if len(dst.ReproductionSteps) >= MaxStepsPerFinding {
+			break
+		}
+		dup := false
+		for _, s := range dst.ReproductionSteps {
+			if s == step {
+				dup = true
+				break
+			}
+		}
+		if !dup {
+			dst.ReproductionSteps = append(dst.ReproductionSteps, step)
+		}
+	}
+	for _, ev := range src.Evidence {
+		if len(dst.Evidence) >= MaxEvidencePerFinding {
+			break
+		}
+		dup := false
+		for _, e := range dst.Evidence {
+			if e.Kind == ev.Kind && e.ID == ev.ID && e.ArtifactID == ev.ArtifactID && e.InvocationID == ev.InvocationID {
+				dup = true
+				break
+			}
+		}
+		if !dup {
+			dst.Evidence = append(dst.Evidence, ev)
+		}
+	}
+	cveSeen := map[string]bool{}
+	for _, c := range dst.CVERefs {
+		cveSeen[c.ID] = true
+	}
+	for _, c := range src.CVERefs {
+		if !cveSeen[c.ID] && len(dst.CVERefs) < MaxCitations {
+			cveSeen[c.ID] = true
+			dst.CVERefs = append(dst.CVERefs, c)
+		}
+	}
+	sort.SliceStable(dst.CVERefs, func(i, j int) bool { return dst.CVERefs[i].ID < dst.CVERefs[j].ID })
+	techSeen := map[string]bool{}
+	for _, t := range dst.ATTACKTechniques {
+		techSeen[t] = true
+	}
+	for _, t := range src.ATTACKTechniques {
+		if !techSeen[t] && len(dst.ATTACKTechniques) < MaxTechniques {
+			techSeen[t] = true
+			dst.ATTACKTechniques = append(dst.ATTACKTechniques, t)
+		}
+	}
+	sort.Strings(dst.ATTACKTechniques)
+	if dst.POC == nil && src.POC != nil {
+		p := *src.POC
+		dst.POC = &p
+	}
+}
