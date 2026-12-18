@@ -283,15 +283,19 @@ test('oastFormFromSettings and validateOastSettingsForm preserve write-only toke
   assert.equal(disabled.ok, true);
   assert.equal(disabled.payload.server_url, '');
 
+  const labHTTP = validateOastSettingsForm({
+    enabled: true,
+    server_url: 'http://oast.example.test',
+    allow_private: true,
+    token: '',
+  });
+  assert.equal(labHTTP.ok, true, '.test HTTP is allowed with allow_private');
+
   const cases = [
     [{enabled: true, server_url: '', allow_private: false, token: ''}, 'urlRequired'],
     [
       {enabled: true, server_url: 'http://oast.example.test', allow_private: false, token: ''},
       'urlHttpPrivate',
-    ],
-    [
-      {enabled: true, server_url: 'http://oast.example.test', allow_private: true, token: ''},
-      'urlScheme',
     ],
     [
       {enabled: true, server_url: 'ftp://oast.example.test', allow_private: false, token: ''},
@@ -346,6 +350,142 @@ test('oastFormFromSettings and validateOastSettingsForm preserve write-only toke
   }
 });
 
+test('OAST URL validation mirrors backend lab host and metadata classification', () => {
+  const check = (serverUrl, allowPrivate, expected) => {
+    const result = validateOastSettingsForm({
+      enabled: true,
+      server_url: serverUrl,
+      allow_private: allowPrivate,
+      token: '',
+    });
+    if (expected === null) {
+      assert.equal(
+        result.ok,
+        true,
+        `${serverUrl} allow_private=${allowPrivate} should be accepted`,
+      );
+    } else {
+      assert.equal(
+        result.ok,
+        false,
+        `${serverUrl} allow_private=${allowPrivate} should be rejected`,
+      );
+      assert.equal(
+        result.error,
+        expected,
+        `${serverUrl} allow_private=${allowPrivate} expected ${expected}`,
+      );
+    }
+  };
+
+  for (const host of [
+    'rt-oast',
+    'localhost',
+    'oast.localhost',
+    'oast.local',
+    'oast.lab',
+    'oast.internal',
+    'oast.lan',
+    'oast.home.arpa',
+    'host.docker.internal',
+  ]) {
+    for (const scheme of ['http', 'https']) {
+      check(`${scheme}://${host}:8080`, true, null);
+      check(`${scheme}://${host}:8080`, false, 'urlHttpPrivate');
+    }
+  }
+
+  // Reserved .test names: HTTP requires allow_private, HTTPS does not.
+  for (const host of ['test', 'oast.test', 'oast.example.test']) {
+    check(`http://${host}:8080`, true, null);
+    check(`http://${host}:8080`, false, 'urlHttpPrivate');
+    check(`https://${host}:8443`, true, null);
+  }
+  for (const host of ['oast.test', 'oast.example.test']) {
+    check(`https://${host}:8443`, false, null);
+  }
+  check('https://test:8443', false, 'urlHttpPrivate');
+
+  // Public/non-lab hosts cannot use HTTP even with allow_private.
+  for (const url of [
+    'http://oast.example.com',
+    'http://8.8.8.8',
+    'http://[64:ff9b::a00:1]',
+    'http://[64:ff9b::808:808]',
+  ]) {
+    check(url, true, 'urlScheme');
+  }
+
+  // Loopback, RFC1918, IPv6 ULA and NAT64-embedded private addresses.
+  for (const host of ['127.0.0.1', '10.0.0.5', '172.16.0.5', '192.168.1.10']) {
+    check(`http://${host}:8080`, true, null);
+    check(`https://${host}:8443`, true, null);
+    check(`http://${host}:8080`, false, 'urlHttpPrivate');
+    check(`https://${host}:8443`, false, 'urlHttpPrivate');
+  }
+  check('http://[::1]:8080', true, null);
+  check('https://[::1]', true, null);
+  check('http://[::1]:8080', false, 'urlHttpPrivate');
+  check('https://[::1]', false, 'urlHttpPrivate');
+  check('http://[fd12:3456::1]:8080', true, null);
+  check('https://[fc00::1]', true, null);
+  check('https://[fc00::1]', false, 'urlHttpPrivate');
+  check('https://[64:ff9b::808:808]', false, null);
+  check('https://[64:ff9b::808:808]', true, null);
+  check('https://[64:ff9b::a00:1]', true, null);
+  check('https://[64:ff9b::a00:1]', false, 'urlHttpPrivate');
+  check('https://[64:ff9b::7f00:1]', true, null);
+  check('https://[64:ff9b::7f00:1]', false, 'urlHttpPrivate');
+  check('https://[::ffff:10.0.0.1]', true, null);
+  check('https://[::ffff:10.0.0.1]', false, 'urlHttpPrivate');
+  check('http://[::ffff:10.0.0.1]', true, null);
+  check('https://[::ffff:8.8.8.8]', false, null);
+  check('http://[::ffff:8.8.8.8]', true, 'urlScheme');
+
+  // Metadata hostnames are always rejected, even with allow_private and HTTPS.
+  for (const host of [
+    'metadata',
+    'metadata.goog',
+    'metadata.google.internal',
+    'instance-data',
+    'instance-data.ec2.internal',
+  ]) {
+    for (const scheme of ['http', 'https']) {
+      for (const allowPrivate of [false, true]) {
+        check(`${scheme}://${host}:8080`, allowPrivate, 'urlInvalid');
+      }
+    }
+  }
+
+  // Metadata/link-local/unspecified/multicast/reserved IPs are always rejected.
+  for (const url of [
+    'https://169.254.169.254',
+    'http://169.254.169.254',
+    'https://169.254.1.2',
+    'https://[fd00:ec2::254]',
+    'https://[fe80::1]',
+    'https://[febf::1]',
+    'https://0.0.0.0',
+    'http://0.0.0.0',
+    'https://0.1.2.3',
+    'https://[::]',
+    'https://224.0.0.1',
+    'https://[ff02::1]',
+    'https://255.255.255.255',
+    'https://100.64.0.1',
+    'https://192.0.0.8',
+    'https://198.18.0.5',
+    'https://240.0.0.1',
+    'https://[64:ff9b::a9fe:a9fe]',
+    'https://[64:ff9b::6440:1]',
+    'https://[::ffff:169.254.169.254]',
+  ]) {
+    for (const allowPrivate of [false, true]) {
+      check(url, allowPrivate, 'urlInvalid');
+    }
+  }
+});
+
 test('effectiveL3Preview inherits, overrides and clamps to global caps', () => {
   const global = {
     packets_per_second: 100,
@@ -383,6 +523,34 @@ test('effectiveL3Preview inherits, overrides and clamps to global caps', () => {
   assert.equal(clamped.source.packets_per_second, 'clamped');
   assert.equal(clamped.source.dns_burst, 'clamped');
   assert.equal(clamped.clamped, true);
+
+  const zeroDNSGlobal = {...global, dns_queries_per_minute: 0, dns_burst: 0};
+  const defaulted = effectiveL3Preview(zeroDNSGlobal, {});
+  assert.equal(defaulted.effective.dns_queries_per_minute, 60);
+  assert.equal(defaulted.effective.dns_burst, 10);
+  assert.equal(defaulted.source.dns_queries_per_minute, 'global');
+  assert.equal(defaulted.source.dns_burst, 'global');
+  assert.equal(defaulted.clamped, false);
+
+  const defaultedOverride = effectiveL3Preview(zeroDNSGlobal, {
+    dns_queries_per_minute: 20,
+    dns_burst: 0,
+  });
+  assert.equal(defaultedOverride.effective.dns_queries_per_minute, 20);
+  assert.equal(defaultedOverride.effective.dns_burst, 10);
+  assert.equal(defaultedOverride.source.dns_queries_per_minute, 'override');
+  assert.equal(defaultedOverride.source.dns_burst, 'global');
+  assert.equal(defaultedOverride.clamped, false);
+
+  const defaultedClamped = effectiveL3Preview(zeroDNSGlobal, {
+    dns_queries_per_minute: 90,
+    dns_burst: 99,
+  });
+  assert.equal(defaultedClamped.effective.dns_queries_per_minute, 60);
+  assert.equal(defaultedClamped.effective.dns_burst, 10);
+  assert.equal(defaultedClamped.source.dns_queries_per_minute, 'clamped');
+  assert.equal(defaultedClamped.source.dns_burst, 'clamped');
+  assert.equal(defaultedClamped.clamped, true);
 });
 
 test('ToolsClient consumes all tool metadata safely and preserves states', () => {

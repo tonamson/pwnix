@@ -244,44 +244,197 @@ function parseIPv4(host) {
   return octets;
 }
 
-function isLoopbackOrPrivateHost(host) {
-  const lower = host.toLowerCase();
-  if (lower === 'localhost' || lower.endsWith('.localhost') || lower === 'host.docker.internal') {
-    return true;
+const METADATA_HOSTNAMES = new Set([
+  'metadata',
+  'metadata.google.internal',
+  'metadata.goog',
+  'instance-data',
+  'instance-data.ec2.internal',
+]);
+
+const LAB_HOSTNAME_SUFFIXES = [
+  '.localhost',
+  '.local',
+  '.lab',
+  '.internal',
+  '.lan',
+  '.home.arpa',
+];
+
+function stripBrackets(host) {
+  return host.startsWith('[') && host.endsWith(']') ? host.slice(1, -1) : host;
+}
+
+function parseIPv6(host) {
+  if (!host.includes(':')) return null;
+  let input = host;
+  const lastColon = input.lastIndexOf(':');
+  const tail = input.slice(lastColon + 1);
+  if (tail.includes('.')) {
+    const ipv4 = parseIPv4(tail);
+    if (!ipv4) return null;
+    input =
+      input.slice(0, lastColon + 1) +
+      ((ipv4[0] << 8) | ipv4[1]).toString(16) +
+      ':' +
+      ((ipv4[2] << 8) | ipv4[3]).toString(16);
   }
-  const ipv4 = parseIPv4(lower);
-  if (ipv4) {
-    const [a, b] = ipv4;
-    if (a === 127 || a === 10) return true;
-    if (a === 172 && b >= 16 && b <= 31) return true;
-    if (a === 192 && b === 168) return true;
+  const parts = input.split('::');
+  if (parts.length > 2) return null;
+  const hasDoubleColon = parts.length === 2;
+  const leftRaw = parts[0];
+  const rightRaw = parts.length === 2 ? parts[1] : '';
+  const left = leftRaw === '' ? [] : leftRaw.split(':');
+  const right = rightRaw === '' ? [] : rightRaw.split(':');
+  if (!hasDoubleColon && left.length !== 8) return null;
+  if (hasDoubleColon && left.length + right.length >= 8) return null;
+  if (!left.every((group) => /^[0-9a-f]{1,4}$/.test(group))) return null;
+  if (!right.every((group) => /^[0-9a-f]{1,4}$/.test(group))) return null;
+  const missing = 8 - left.length - right.length;
+  const groups = [
+    ...left,
+    ...Array(hasDoubleColon ? missing : 0).fill('0'),
+    ...right,
+  ].map((group) => parseInt(group, 16));
+  if (groups.length !== 8) return null;
+  const bytes = new Uint8Array(16);
+  for (let i = 0; i < 8; i += 1) {
+    bytes[i * 2] = groups[i] >> 8;
+    bytes[i * 2 + 1] = groups[i] & 0xff;
+  }
+  return bytes;
+}
+
+function ipv4MappedOctets(bytes) {
+  for (let i = 0; i < 10; i += 1) {
+    if (bytes[i] !== 0) return null;
+  }
+  if (bytes[10] !== 0xff || bytes[11] !== 0xff) return null;
+  return [bytes[12], bytes[13], bytes[14], bytes[15]];
+}
+
+function nat64EmbeddedOctets(bytes) {
+  if (bytes[0] !== 0x00 || bytes[1] !== 0x64 || bytes[2] !== 0xff || bytes[3] !== 0x9b) {
+    return null;
+  }
+  for (let i = 4; i < 12; i += 1) {
+    if (bytes[i] !== 0) return null;
+  }
+  return [bytes[12], bytes[13], bytes[14], bytes[15]];
+}
+
+function isDangerousIPv4([a, b, c]) {
+  if (a === 0) return true; // 0.0.0.0/8 including unspecified
+  if (a === 169 && b === 254) return true; // link-local including metadata 169.254.169.254
+  if (a >= 224) return true; // multicast 224/4, reserved 240/4, broadcast
+  if (a === 100 && b >= 64 && b <= 127) return true; // 100.64.0.0/10 CGNAT
+  if (a === 192 && b === 0 && c === 0) return true; // 192.0.0.0/24
+  if (a === 198 && (b === 18 || b === 19)) return true; // 198.18.0.0/15
+  return false;
+}
+
+function isMetadataIPv6(bytes) {
+  if (bytes[0] !== 0xfd || bytes[1] !== 0x00 || bytes[2] !== 0x0e || bytes[3] !== 0xc2) {
     return false;
   }
-  const stripped = lower.startsWith('[') && lower.endsWith(']') ? lower.slice(1, -1) : lower;
-  if (stripped === '::1') return true;
-  if (/^f[cd][0-9a-f]{2}:/i.test(stripped)) return true;
-  if (/^fe80:/i.test(stripped)) return true; // link-local rejected below
+  for (let i = 4; i < 14; i += 1) {
+    if (bytes[i] !== 0) return false;
+  }
+  return bytes[14] === 0x02 && bytes[15] === 0x54;
+}
+
+function isDangerousIPv6(bytes) {
+  if (isMetadataIPv6(bytes)) return true; // fd00:ec2::254
+  if (bytes.every((byte) => byte === 0)) return true; // ::
+  if (bytes[0] === 0xff) return true; // multicast  ff00::/8
+  if (bytes[0] === 0xfe && (bytes[1] & 0xc0) === 0x80) return true; // link-local fe80::/10
+  const embedded = nat64EmbeddedOctets(bytes);
+  if (embedded && isDangerousIPv4(embedded)) return true;
   return false;
+}
+
+function isMetadataHostname(host) {
+  return METADATA_HOSTNAMES.has(host.toLowerCase().replace(/\.$/, ''));
+}
+
+function isPrivateOrLoopbackIPv4(octets) {
+  const [a, b] = octets;
+  if (a === 127 || a === 10) return true;
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  if (a === 192 && b === 168) return true;
+  return false;
+}
+
+function isLoopbackIPv6(bytes) {
+  for (let i = 0; i < 15; i += 1) {
+    if (bytes[i] !== 0) return false;
+  }
+  return bytes[15] === 1;
+}
+
+function isPrivateOrLoopbackIPv6(bytes) {
+  if (isLoopbackIPv6(bytes)) return true;
+  return (bytes[0] & 0xfe) === 0xfc; // fc00::/7 unique local
+}
+
+function isLabHostnamePrivate(host) {
+  const lower = host.toLowerCase();
+  if (lower === 'localhost') return true;
+  if (!lower.includes('.')) return true; // Docker Compose/service name e.g. rt-oast
+  for (const suffix of LAB_HOSTNAME_SUFFIXES) {
+    if (lower === suffix.slice(1) || lower.endsWith(suffix)) return true;
+  }
+  return false;
+}
+
+function isLabHostnameForHTTP(host) {
+  const lower = host.toLowerCase();
+  if (isLabHostnamePrivate(lower)) return true;
+  return lower === 'test' || lower.endsWith('.test');
+}
+
+function isLoopbackOrPrivateHost(host) {
+  const lower = host.toLowerCase();
+  const stripped = stripBrackets(lower);
+  const ipv4 = parseIPv4(stripped);
+  if (ipv4) return isPrivateOrLoopbackIPv4(ipv4);
+  const ipv6 = stripped.includes(':') ? parseIPv6(stripped) : null;
+  if (ipv6) {
+    const mapped = ipv4MappedOctets(ipv6);
+    if (mapped) return isPrivateOrLoopbackIPv4(mapped);
+    const nat64 = nat64EmbeddedOctets(ipv6);
+    if (nat64) return isPrivateOrLoopbackIPv4(nat64);
+    return isPrivateOrLoopbackIPv6(ipv6);
+  }
+  return isLabHostnamePrivate(lower);
+}
+
+function isHTTPAllowedHost(host) {
+  const lower = host.toLowerCase();
+  const stripped = stripBrackets(lower);
+  const ipv4 = parseIPv4(stripped);
+  if (ipv4) return isPrivateOrLoopbackIPv4(ipv4);
+  const ipv6 = stripped.includes(':') ? parseIPv6(stripped) : null;
+  if (ipv6) {
+    const mapped = ipv4MappedOctets(ipv6);
+    if (mapped) return isPrivateOrLoopbackIPv4(mapped);
+    // NAT64 is not accepted for HTTP: the backend checks the literal address.
+    return isPrivateOrLoopbackIPv6(ipv6);
+  }
+  return isLabHostnameForHTTP(lower);
 }
 
 function isAlwaysBlockedHost(host) {
   const lower = host.toLowerCase();
-  const stripped = lower.startsWith('[') && lower.endsWith(']') ? lower.slice(1, -1) : lower;
-  if (
-    stripped === '169.254.169.254' ||
-    stripped === 'fd00:ec2::254' ||
-    stripped.startsWith('fe80:') ||
-    stripped.startsWith('169.254.') ||
-    stripped === '0.0.0.0' ||
-    stripped === '::'
-  ) {
-    return true;
-  }
-  return (
-    lower === 'metadata.google.internal' ||
-    lower === 'metadata' ||
-    lower.endsWith('.metadata.google.internal')
-  );
+  const stripped = stripBrackets(lower);
+  if (isMetadataHostname(stripped)) return true;
+  const ipv4 = parseIPv4(stripped);
+  if (ipv4) return isDangerousIPv4(ipv4);
+  const ipv6 = stripped.includes(':') ? parseIPv6(stripped) : null;
+  if (!ipv6) return false;
+  const mapped = ipv4MappedOctets(ipv6);
+  if (mapped) return isDangerousIPv4(mapped);
+  return isDangerousIPv6(ipv6);
 }
 
 function validateOastServerUrl(raw, allowPrivate) {
@@ -308,8 +461,7 @@ function validateOastServerUrl(raw, allowPrivate) {
     return {error: 'urlHost'};
   }
   if (isAlwaysBlockedHost(hostLower)) return {error: 'urlInvalid'};
-  const bareHost =
-    hostLower.startsWith('[') && hostLower.endsWith(']') ? hostLower.slice(1, -1) : hostLower;
+  const bareHost = stripBrackets(hostLower);
   const isIpv4 = parseIPv4(bareHost) !== null;
   const isIpv6 = !isIpv4 && bareHost.includes(':');
   if (!isIpv4 && !isIpv6) {
@@ -324,7 +476,7 @@ function validateOastServerUrl(raw, allowPrivate) {
   if (privateHost && !allowPrivate) return {error: 'urlHttpPrivate'};
   if (scheme === 'http') {
     if (!allowPrivate) return {error: 'urlHttpPrivate'};
-    if (!privateHost) return {error: 'urlScheme'};
+    if (!isHTTPAllowedHost(hostLower)) return {error: 'urlScheme'};
   }
   return {ok: true};
 }
@@ -363,15 +515,25 @@ export function validateOastSettingsForm(values) {
 export function effectiveL3Preview(globalCaps, overrideCaps) {
   const globalRecord = asRecord(globalCaps) ?? {};
   const overrideRecord = asRecord(overrideCaps) ?? {};
+  const globalValues = {};
+  for (const key of L3_CAP_KEYS) {
+    globalValues[key] = asFiniteNumber(globalRecord[key]) ?? 0;
+  }
+  // Match internal/l3policy.EffectiveL3Rate: a zero global DNS pair is
+  // normalized to the conservative 60/min + burst 10 defaults before
+  // overrides are inherited or clamped.
+  if (globalValues.dns_queries_per_minute === 0 && globalValues.dns_burst === 0) {
+    globalValues.dns_queries_per_minute = 60;
+    globalValues.dns_burst = 10;
+  }
   const effective = {};
   const source = {};
   let clamped = false;
   for (const key of L3_CAP_KEYS) {
-    const globalValue = asFiniteNumber(globalRecord[key]);
     const rawOverride = asFiniteNumber(overrideRecord[key]);
     const overrideValue =
       rawOverride !== null && rawOverride >= 0 ? Math.floor(rawOverride) : 0;
-    const base = globalValue !== null ? globalValue : 0;
+    const base = globalValues[key];
     if (overrideValue === 0) {
       effective[key] = base;
       source[key] = 'global';
