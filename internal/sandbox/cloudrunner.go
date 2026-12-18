@@ -129,18 +129,18 @@ type CloudToolRunSpec struct {
 	// ProxyHosts is validated non-secret metadata. It is bound into the
 	// approval preview/hash by toolexec; egress enforcement happens in rtguard
 	// scope rules, not through this field.
-	ProxyHosts       []string
-	Cmd              []string
-	SecretFiles      []CloudSecretFile
-	Env              map[string]string
+	ProxyHosts  []string
+	Cmd         []string
+	SecretFiles []CloudSecretFile
+	Env         map[string]string
 	// CollectFiles lists allowlisted paths under /work/out copied out of the
 	// container after exit and before removal. Entries are exact files or
 	// directories (e.g. /work/out); at most MaxCollectFiles regular files,
 	// MaxCollectFileBytes each and MaxCollectTotalBytes total are returned.
-	CollectFiles     []string
-	MaxOutputBytes   int64
-	Timeout          time.Duration
-	Limits           *EffectiveLimits
+	CollectFiles   []string
+	MaxOutputBytes int64
+	Timeout        time.Duration
+	Limits         *EffectiveLimits
 }
 
 // RunCloudTool creates a hardened cloud tool container, starts it with the
