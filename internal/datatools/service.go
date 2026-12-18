@@ -88,9 +88,20 @@ type Service struct {
 	Reader   DataFileReader
 	Redactor intel.Redactor
 
-	mu     sync.Mutex
-	loaded bool
-	index  *payloadIndex
+	mu       sync.Mutex
+	loaded   bool
+	index    *payloadIndex
+	inflight *indexLoad
+}
+
+// indexLoad tracks one in-flight lazy index load so concurrent Lookup calls
+// wait for it without holding Service.mu across Reader I/O. Waiters still
+// select on their own context so cancellation is never blocked by another
+// caller's read.
+type indexLoad struct {
+	done  chan struct{}
+	index *payloadIndex
+	err   error
 }
 
 // NewService constructs a lazy payload lookup service over reader.
@@ -213,19 +224,70 @@ func (s *Service) loadIndex(ctx context.Context) (*payloadIndex, error) {
 	if s == nil {
 		return nil, errors.New("datatools: payload lookup service is not configured")
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.loaded && s.index != nil {
-		return s.index, nil
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		s.mu.Lock()
+		if s.loaded && s.index != nil {
+			index := s.index
+			s.mu.Unlock()
+			return index, nil
+		}
+		if flight := s.inflight; flight != nil {
+			s.mu.Unlock()
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-flight.done:
+			}
+			if flight.err == nil {
+				return flight.index, nil
+			}
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			if errors.Is(flight.err, context.Canceled) || errors.Is(flight.err, context.DeadlineExceeded) {
+				// The in-flight load belonged to a caller whose context
+				// expired; retry with this caller's still-live context.
+				continue
+			}
+			return nil, flight.err
+		}
+		reader := s.Reader
+		if reader == nil {
+			s.mu.Unlock()
+			return nil, errors.New("datatools: payload lookup data reader is not configured")
+		}
+		ds, ok := toolcatalog.GetDataSet(PayloadIndexDatasetID)
+		if !ok {
+			s.mu.Unlock()
+			return nil, errors.New("datatools: payloads-index dataset is not in the curated data catalog")
+		}
+		flight := &indexLoad{done: make(chan struct{})}
+		s.inflight = flight
+		s.mu.Unlock()
+
+		index, err := loadPayloadIndex(ctx, reader, ds)
+
+		s.mu.Lock()
+		if err == nil {
+			s.index = index
+			s.loaded = true
+		}
+		if s.inflight == flight {
+			s.inflight = nil
+		}
+		flight.index = index
+		flight.err = err
+		close(flight.done)
+		s.mu.Unlock()
+		return index, err
 	}
-	if s.Reader == nil {
-		return nil, errors.New("datatools: payload lookup data reader is not configured")
-	}
-	ds, ok := toolcatalog.GetDataSet(PayloadIndexDatasetID)
-	if !ok {
-		return nil, errors.New("datatools: payloads-index dataset is not in the curated data catalog")
-	}
-	data, err := s.Reader.ReadDataFile(ctx, PayloadIndexDatasetID)
+}
+
+func loadPayloadIndex(ctx context.Context, reader DataFileReader, ds toolcatalog.DataSet) (*payloadIndex, error) {
+	data, err := reader.ReadDataFile(ctx, PayloadIndexDatasetID)
 	if err != nil {
 		return nil, fmt.Errorf("datatools: load dataset %q: %w", PayloadIndexDatasetID, err)
 	}
@@ -251,9 +313,7 @@ func (s *Service) loadIndex(ctx context.Context) (*payloadIndex, error) {
 	if err := validatePayloadIndex(&index); err != nil {
 		return nil, fmt.Errorf("datatools: invalid payload index: %w", err)
 	}
-	s.index = &index
-	s.loaded = true
-	return s.index, nil
+	return &index, nil
 }
 
 func (s *Service) sanitizeText(text string) string {

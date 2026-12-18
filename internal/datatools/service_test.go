@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -422,5 +423,118 @@ func TestPayloadLookupIndexValidationAndDoS(t *testing.T) {
 			require.NoError(t, err)
 		}
 		require.Equal(t, []string{PayloadIndexDatasetID}, reader.callSnapshot())
+	})
+}
+
+func TestPayloadLookupWaitersCanCancelAndRetryAfterLeaderCancellation(t *testing.T) {
+	t.Run("waiter honors own context cancellation during in-flight load", func(t *testing.T) {
+		valid := makeFixtureIndexJSON(t, defaultFixtureEntries())
+		entered := make(chan struct{}, 1)
+		release := make(chan struct{})
+		reader := &fixtureFileReader{data: map[string][]byte{PayloadIndexDatasetID: valid}}
+		reader.callFn = func(id string) ([]byte, error) {
+			select {
+			case entered <- struct{}{}:
+			default:
+			}
+			<-release
+			return append([]byte(nil), valid...), nil
+		}
+		svc := NewService(reader)
+
+		firstErr := make(chan error, 1)
+		go func() {
+			_, err := svc.Lookup(context.Background(), PayloadLookupArgs{Query: "xss"})
+			firstErr <- err
+		}()
+		select {
+		case <-entered:
+		case <-time.After(2 * time.Second):
+			t.Fatal("reader was not invoked")
+		}
+
+		waitCtx, cancelWait := context.WithCancel(context.Background())
+		waitErr := make(chan error, 1)
+		go func() {
+			_, err := svc.Lookup(waitCtx, PayloadLookupArgs{Query: "xss"})
+			waitErr <- err
+		}()
+		time.Sleep(20 * time.Millisecond)
+		cancelWait()
+		select {
+		case err := <-waitErr:
+			require.ErrorIs(t, err, context.Canceled)
+		case <-time.After(2 * time.Second):
+			t.Fatal("concurrent lookup blocked awaiting in-flight load despite context cancellation")
+		}
+		close(release)
+		select {
+		case err := <-firstErr:
+			require.NoError(t, err)
+		case <-time.After(2 * time.Second):
+			t.Fatal("first lookup did not complete")
+		}
+		require.Equal(t, []string{PayloadIndexDatasetID}, reader.callSnapshot())
+
+		_, err := svc.Lookup(context.Background(), PayloadLookupArgs{Query: "xss"})
+		require.NoError(t, err)
+		require.Len(t, reader.callSnapshot(), 1)
+	})
+
+	t.Run("live waiter retries when leader context expires", func(t *testing.T) {
+		valid := makeFixtureIndexJSON(t, defaultFixtureEntries())
+		reader := &fixtureFileReader{data: map[string][]byte{PayloadIndexDatasetID: valid}}
+		entered := make(chan struct{}, 1)
+		var mu sync.Mutex
+		calls := 0
+		reader.context = func(ctx context.Context, id string) error {
+			mu.Lock()
+			calls++
+			n := calls
+			mu.Unlock()
+			if n == 1 {
+				entered <- struct{}{}
+				<-ctx.Done()
+				return ctx.Err()
+			}
+			return nil
+		}
+		svc := NewService(reader)
+
+		leaderCtx, cancelLeader := context.WithCancel(context.Background())
+		leaderErr := make(chan error, 1)
+		go func() {
+			_, err := svc.Lookup(leaderCtx, PayloadLookupArgs{Query: "xss"})
+			leaderErr <- err
+		}()
+		select {
+		case <-entered:
+		case <-time.After(2 * time.Second):
+			t.Fatal("leader did not reach reader")
+		}
+
+		waiterErr := make(chan error, 1)
+		go func() {
+			_, err := svc.Lookup(context.Background(), PayloadLookupArgs{Query: "xss"})
+			waiterErr <- err
+		}()
+		time.Sleep(20 * time.Millisecond)
+		cancelLeader()
+		select {
+		case err := <-leaderErr:
+			require.ErrorIs(t, err, context.Canceled)
+		case <-time.After(2 * time.Second):
+			t.Fatal("leader lookup did not return after cancellation")
+		}
+		select {
+		case err := <-waiterErr:
+			require.NoError(t, err)
+		case <-time.After(2 * time.Second):
+			t.Fatal("waiter lookup did not retry after leader cancellation")
+		}
+		mu.Lock()
+		gotCalls := calls
+		mu.Unlock()
+		require.Equal(t, 2, gotCalls)
 	})
 }

@@ -142,9 +142,8 @@ func TestDataPackReadDataFileHardenedHelperAndCache(t *testing.T) {
 	removeReqs := fe.requestsFor("container-remove")
 	require.Len(t, removeReqs, 1)
 	id := strings.TrimPrefix(removeReqs[0].Path, "/containers/")
-	view := fe.containerView(id)
-	require.True(t, view.Started)
-	require.True(t, view.Removed)
+	require.True(t, fe.containerView(id).Started)
+	fe.requireRemovedWithVolumes(t, id)
 
 	// Cache hit: no second helper container and returned bytes are defensive copies.
 	fe.setLogsBody([]byte("changed-upstream-content"))
@@ -187,7 +186,7 @@ func TestDataPackReadDataFileOversizeAndErrorsCleanup(t *testing.T) {
 		removeReqs := fe.requestsFor("container-remove")
 		require.Len(t, removeReqs, 1)
 		id := strings.TrimPrefix(removeReqs[0].Path, "/containers/")
-		require.True(t, fe.containerView(id).Removed)
+		fe.requireRemovedWithVolumes(t, id)
 		require.Len(t, m.dataCache, 0, "failed oversize read must not be cached")
 
 		fe.setLogsBody([]byte("small-ok"))
@@ -209,7 +208,7 @@ func TestDataPackReadDataFileOversizeAndErrorsCleanup(t *testing.T) {
 		removeReqs := fe.requestsFor("container-remove")
 		require.Len(t, removeReqs, 1)
 		id := strings.TrimPrefix(removeReqs[0].Path, "/containers/")
-		require.True(t, fe.containerView(id).Removed)
+		fe.requireRemovedWithVolumes(t, id)
 	})
 
 	t.Run("start failure removes helper", func(t *testing.T) {
@@ -223,7 +222,7 @@ func TestDataPackReadDataFileOversizeAndErrorsCleanup(t *testing.T) {
 		removeReqs := fe.requestsFor("container-remove")
 		require.Len(t, removeReqs, 1)
 		id := strings.TrimPrefix(removeReqs[0].Path, "/containers/")
-		require.True(t, fe.containerView(id).Removed)
+		fe.requireRemovedWithVolumes(t, id)
 		require.False(t, fe.containerView(id).Started)
 	})
 

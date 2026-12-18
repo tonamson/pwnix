@@ -22,8 +22,10 @@
 #
 # Total dataset files are <=25 MiB, all exported paths are under
 # /opt/rt-data/files/<dataset path> and readable by non-root uid 65532 on a
-# read-only rootfs. No secrets or network clients are present in the final
-# stage; only /bin/cat is used by the sandbox data helper.
+# read-only rootfs. The final stage adds no extra network tooling or scripts
+# beyond the digest-pinned Alpine base (whose BusyBox includes wget/nc/sh);
+# the sandbox data helper runs with network none, fixed argv
+# ["/bin/cat", "/opt/rt-data/files/<path>"] and container hardening.
 FROM alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f AS builder
 
 ENV PYTHONDONTWRITEBYTECODE=1
