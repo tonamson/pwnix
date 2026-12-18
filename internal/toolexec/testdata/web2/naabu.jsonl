@@ -1,0 +1,4 @@
+{"ip":"10.0.0.1","timestamp":"2026-12-18T10:00:00.1Z","port":80,"protocol":"tcp","tls":false}
+{"ip":"10.0.0.1","timestamp":"2026-12-18T10:00:00.2Z","port":80,"protocol":"tcp","tls":false}
+{"host":"10.0.0.2","timestamp":"2026-12-18T10:00:00.3Z","port":443,"protocol":"TCP","tls":true}
+{"ip":"10.0.0.3","port":0,"protocol":"tcp"}

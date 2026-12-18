@@ -11,6 +11,7 @@ import (
 	"rtresearch/internal/domain"
 	"rtresearch/internal/engine"
 	"rtresearch/internal/kb"
+	"rtresearch/internal/oast"
 	"rtresearch/internal/providers"
 	"rtresearch/internal/secrets"
 	"rtresearch/internal/store"
@@ -50,6 +51,7 @@ type Deps struct {
 type Server struct {
 	deps   Deps
 	router chi.Router
+	oast   *oast.Service
 }
 
 func New(deps Deps) *Server {
@@ -59,7 +61,7 @@ func New(deps Deps) *Server {
 	if deps.KB == nil && deps.Store != nil {
 		deps.KB = kb.NewService(deps.Store, deps.Artifacts, deps.Now)
 	}
-	s := &Server{deps: deps}
+	s := &Server{deps: deps, oast: oast.NewService(deps.Store, deps.Sealer)}
 	r := chi.NewRouter()
 	r.Get("/api/v1/health", s.handleHealth)
 	r.Post("/api/v1/auth/login", deps.Auth.Login)
@@ -141,6 +143,10 @@ func New(deps Deps) *Server {
 			pr.Put("/providers/{id}", s.updateIntelProvider)
 			pr.Delete("/providers/{id}", s.deleteIntelProvider)
 			pr.Post("/providers/{id}/test", s.testIntelProvider)
+		})
+		pr.Route("/api/v1/settings/oast", func(pr chi.Router) {
+			pr.Get("/", s.getOASTSettings)
+			pr.Put("/", s.updateOASTSettings)
 		})
 		pr.Route("/api/v1/curator", func(pr chi.Router) {
 			pr.Get("/status", s.curatorStatus)

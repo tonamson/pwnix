@@ -1,0 +1,81 @@
+{
+  "name": "naabu_scan",
+  "description": "Run pinned ProjectDiscovery naabu 2.8.0 in TCP connect mode through the L3 gateway against validated IP/CIDR targets and explicit ports. Fixed rate/concurrency flags only; no SYN/raw sockets, no update checks, no proxy; returns bounded JSONL port results.",
+  "pack": "web-phase2",
+  "class": "active",
+  "image": "rt-tools-web2:local",
+  "binary": "/usr/local/bin/naabu",
+  "argv_prefix": [
+    "/usr/local/bin/naabu",
+    "-scan-type",
+    "c",
+    "-silent",
+    "-json",
+    "-disable-update-check",
+    "-timeout",
+    "1000",
+    "-rate",
+    "10",
+    "-c",
+    "1",
+    "-p"
+  ],
+  "input_schema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "targets": {
+        "type": "array",
+        "minItems": 1,
+        "maxItems": 16,
+        "uniqueItems": true,
+        "items": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[0-9A-Fa-f:.]+(/[0-9]{1,3})?$"
+        }
+      },
+      "ports": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 128,
+        "pattern": "^[0-9]{1,5}(-[0-9]{1,5})?(,[0-9]{1,5}(-[0-9]{1,5})?)*$"
+      }
+    },
+    "required": [
+      "targets",
+      "ports"
+    ]
+  },
+  "risk": "high",
+  "network_mode": "gateway",
+  "gateway_protocols": [
+    "tcp"
+  ],
+  "output_parser": "naabu-jsonl",
+  "allowed_roles": [
+    "recon",
+    "analyst",
+    "exploit"
+  ],
+  "timeout_max_s": 300,
+  "max_output_bytes": 262144,
+  "requires_approval": true,
+  "version": "1",
+  "checksum": "sha256:72db5b21d548447b0f4951a06179bc59406eacf7e32274120b981e482050879c",
+  "license": "MIT",
+  "license_note": "naabu 2.8.0 (projectdiscovery/naabu) MIT license; pinned musl release binary verified by SHA-256 and built into internal image rt-tools-web2:local; internal-only, not redistributed",
+  "approval_class": "scan",
+  "action_classes": {
+    "_default": "scan"
+  },
+  "sandbox_limits": {
+    "memory_bytes": 536870912,
+    "nano_cpus": 0.5,
+    "pids_limit": 256
+  },
+  "attack_technique_ids": [
+    "T1046"
+  ]
+}

@@ -1,0 +1,55 @@
+{
+  "name": "nikto_scan",
+  "description": "Run pinned nikto 2.6.1 web server scanner against one in-scope HTTP(S) URL with fixed non-interactive flags, JSON report output, update checks disabled, and the runtime-only rtguard proxy URL placeholder. Returns bounded redacted JSON findings.",
+  "pack": "web-phase2",
+  "class": "active",
+  "image": "rt-tools-web2:local",
+  "binary": "/usr/local/bin/nikto",
+  "argv_prefix": [
+    "/usr/local/bin/nikto"
+  ],
+  "input_schema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "url": {
+        "type": "string",
+        "format": "uri",
+        "pattern": "(?i)^https?://",
+        "minLength": 1,
+        "maxLength": 2048
+      }
+    },
+    "required": [
+      "url"
+    ]
+  },
+  "risk": "high",
+  "network_mode": "proxy",
+  "output_parser": "nikto-json",
+  "allowed_roles": [
+    "recon",
+    "analyst",
+    "exploit"
+  ],
+  "timeout_max_s": 180,
+  "max_output_bytes": 262144,
+  "requires_approval": true,
+  "version": "1",
+  "checksum": "sha256:72db5b21d548447b0f4951a06179bc59406eacf7e32274120b981e482050879c",
+  "license": "GPL-3.0-only",
+  "license_note": "nikto 2.6.1 (sullo/nikto) GPL-3.0-only verified from upstream COPYING; internal-only, not redistributed by default; pinned commit source built into rt-tools-web2:local",
+  "approval_class": "web_scan",
+  "action_classes": {
+    "_default": "web_scan"
+  },
+  "sandbox_limits": {
+    "memory_bytes": 536870912,
+    "nano_cpus": 0.5,
+    "pids_limit": 256
+  },
+  "attack_technique_ids": [
+    "T1190",
+    "T1595.002"
+  ]
+}

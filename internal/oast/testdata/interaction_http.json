@@ -1,0 +1,9 @@
+{
+  "protocol": "http",
+  "unique-id": "abcdefghij0123456789abcd",
+  "full-id": "abcdefghij0123456789abcd.oast.example.test",
+  "raw-request": "GET /hook HTTP/1.1\r\nHost: abcdefghij0123456789abcd.oast.example.test\r\nAuthorization: Bearer sk-abcdef1234567890\r\nX-Test: bad\u0007value\r\n\r\n",
+  "raw-response": "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nOK",
+  "remote-address": "192.0.2.5",
+  "timestamp": "2026-12-18T10:00:00.123456789Z"
+}

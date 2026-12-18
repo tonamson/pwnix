@@ -30,6 +30,7 @@ import (
 	"rtresearch/internal/labrunner"
 	"rtresearch/internal/labservice"
 	"rtresearch/internal/logging"
+	"rtresearch/internal/oast"
 	"rtresearch/internal/providers"
 	"rtresearch/internal/queue"
 	"rtresearch/internal/rtguard"
@@ -210,6 +211,7 @@ func run() error {
 	kbSvc := kb.NewService(st, artStore, time.Now)
 	kbTools := kbtools.New(kbSvc)
 	payloadLookup := buildPayloadLookupService(manager)
+	oastService := oast.NewService(st, sealer)
 	curatorPipeline := buildCuratorPipeline(st, sealer, artStore, intelSvc, intelClient, agentSet, kbSvc)
 	router := &engine.StoreRouter{Store: st, Sealer: sealer}
 	eng := engine.New(engine.Config{
@@ -222,6 +224,7 @@ func run() error {
 		InternalTools: internalTools,
 		KBTools:       kbTools,
 		PayloadLookup: payloadLookup,
+		OAST:          oastService,
 		WatchIntel:    intelSvc,
 		Curator:       curatorPipeline,
 		Artifacts:     artStore,

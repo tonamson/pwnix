@@ -19,6 +19,7 @@ import (
 	"rtresearch/internal/intel"
 	"rtresearch/internal/inteltools"
 	"rtresearch/internal/kbtools"
+	"rtresearch/internal/oast"
 	"rtresearch/internal/policy"
 	"rtresearch/internal/providers"
 	"rtresearch/internal/toolcatalog"
@@ -45,6 +46,11 @@ type InternalToolSpec struct {
 	Sanitize     func(canonical json.RawMessage, eng domain.Engagement, scopeRules []domain.ScopeRule, redactor intel.Redactor) (json.RawMessage, error)
 	ApprovalHash func(engagementID string, validatedArgs json.RawMessage, meta policy.ToolMeta) (string, error)
 	Execute      func(ctx context.Context, req InternalToolRequest) (InternalToolResult, error)
+	// Optional metadata surfaced by /api/v1/tools for registered internal tools
+	// (pack tools such as interactsh_poll). Empty values are omitted by the API.
+	License            string
+	LicenseNote        string
+	AttackTechniqueIDs []string
 }
 
 // InternalToolRequest is the execution context passed to an internal tool.
@@ -200,6 +206,11 @@ func cloneInternalToolSpec(spec InternalToolSpec) InternalToolSpec {
 	if spec.Schema != nil {
 		spec.Schema = append(json.RawMessage(nil), spec.Schema...)
 	}
+	if spec.AttackTechniqueIDs != nil {
+		ids := make([]string, len(spec.AttackTechniqueIDs))
+		copy(ids, spec.AttackTechniqueIDs)
+		spec.AttackTechniqueIDs = ids
+	}
 	return spec
 }
 
@@ -286,6 +297,7 @@ type internalToolExecutorSet struct {
 	intel         inteltools.Executor
 	kb            kbtools.Executor
 	payloadLookup *datatools.Service
+	oast          *oast.Service
 }
 
 type internalToolExecutorKey struct{}
@@ -298,6 +310,7 @@ func withInternalToolExecutors(ctx context.Context, e *Engine) context.Context {
 		intel:         e.InternalTools,
 		kb:            e.KBTools,
 		payloadLookup: e.PayloadLookup,
+		oast:          e.OAST,
 	})
 }
 

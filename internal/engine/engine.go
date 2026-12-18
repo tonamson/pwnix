@@ -26,6 +26,7 @@ import (
 	"rtresearch/internal/gateway"
 	"rtresearch/internal/inteltools"
 	"rtresearch/internal/kbtools"
+	"rtresearch/internal/oast"
 	"rtresearch/internal/providers"
 	"rtresearch/internal/queue"
 	"rtresearch/internal/store"
@@ -107,6 +108,9 @@ type Config struct {
 	// PayloadLookup executes the local payload_lookup internal tool over the
 	// curated data image (read-only, no network/exec). Nil fails closed.
 	PayloadLookup *datatools.Service
+	// OAST executes the control-plane interactsh_poll internal tool. Nil
+	// returns structured oast_unavailable without touching any sandbox.
+	OAST *oast.Service
 	// WatchIntel supplies the CVE freshness query used by ExecuteCVEWatch.
 	// Production wires the shared *intel.Service; nil causes cve_watch jobs
 	// to fail with a clear configuration error.
@@ -134,6 +138,7 @@ type Engine struct {
 	InternalTools  inteltools.Executor
 	KBTools        kbtools.Executor
 	PayloadLookup  *datatools.Service
+	OAST           *oast.Service
 	WatchIntel     WatchIntel
 	NotifyCVEWatch func(ctx context.Context, engagementID string, matches []WatchMatch) error
 	Curator        Curator
@@ -183,6 +188,7 @@ func New(cfg Config) *Engine {
 		InternalTools:  cfg.InternalTools,
 		KBTools:        cfg.KBTools,
 		PayloadLookup:  cfg.PayloadLookup,
+		OAST:           cfg.OAST,
 		WatchIntel:     cfg.WatchIntel,
 		NotifyCVEWatch: cfg.NotifyCVEWatch,
 		Curator:        cfg.Curator,

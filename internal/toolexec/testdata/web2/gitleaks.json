@@ -1,0 +1,30 @@
+[
+  {
+    "RuleID": "generic-api-key",
+    "Description": "Detected a Generic API Key",
+    "StartLine": 2,
+    "EndLine": 2,
+    "StartColumn": 1,
+    "EndColumn": 44,
+    "Match": "AWS_SECRET_ACCESS_KEY=raw-super-secret-value-123",
+    "Secret": "raw-super-secret-value-123",
+    "File": "/work/input/src/config.env",
+    "Entropy": 5.2,
+    "Fingerprint": "/work/input/src/config.env:generic-api-key:2",
+    "Tags": ["key", "AWS"]
+  },
+  {
+    "RuleID": "stripe-access-token",
+    "Description": "Found a Stripe Access Token",
+    "StartLine": 4,
+    "EndLine": 4,
+    "StartColumn": 20,
+    "EndColumn": 65,
+    "Match": "REDACTED",
+    "Secret": "REDACTED",
+    "File": "/work/input/src/config.env",
+    "Entropy": 5.3,
+    "Fingerprint": "/work/input/src/config.env:stripe-access-token:4",
+    "Tags": []
+  }
+]

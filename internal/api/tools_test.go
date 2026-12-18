@@ -180,6 +180,25 @@ func TestListTools(t *testing.T) {
 		require.Equal(t, false, schema["additionalProperties"])
 	}
 
+	oastTool, ok := byName["interactsh_poll"]
+	require.True(t, ok, "missing internal OAST tool interactsh_poll")
+	require.Equal(t, true, oastTool["internal"])
+	require.Equal(t, "web-phase2", oastTool["pack"])
+	require.Equal(t, "web_research", oastTool["class"])
+	require.Equal(t, "high", oastTool["risk"])
+	require.Equal(t, "local", oastTool["network_mode"])
+	require.Equal(t, "web_scan", oastTool["approval_class"])
+	require.Equal(t, map[string]any{"_default": "web_scan"}, oastTool["action_classes"])
+	require.Equal(t, true, oastTool["requires_approval"])
+	require.ElementsMatch(t, []any{"analyst", "exploit", "verifier"}, oastTool["allowed_roles"])
+	require.ElementsMatch(t, []any{"T1190"}, oastTool["attack_technique_ids"])
+	require.NotEmpty(t, oastTool["license"])
+	require.NotEmpty(t, oastTool["license_note"])
+	oastSchema, ok := oastTool["input_schema"].(map[string]any)
+	require.True(t, ok)
+	require.Equal(t, "object", oastSchema["type"])
+	require.Equal(t, false, oastSchema["additionalProperties"])
+
 	for _, name := range []string{"osv_scanner", "trivy_scan", "vulnx_query", "vulnx_scan"} {
 		tool, ok := byName[name]
 		require.True(t, ok, "missing CLI intel tool %s", name)

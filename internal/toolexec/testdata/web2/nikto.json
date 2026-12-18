@@ -1,0 +1,24 @@
+[
+  {
+    "end_time": "2026-12-18 10:00:05 +0000",
+    "host": "app.example.test",
+    "ip": "10.0.0.1",
+    "port": 80,
+    "server_banner": "Apache/2.4.49",
+    "ssl_info": {"ciphers": "TLS_AES", "issuer": "CN=Test", "subject": "CN=app", "cn": "app", "altnames": "app.example.test"},
+    "start_time": "2026-12-18 10:00:00 +0000",
+    "vulnerabilities": [
+      {"id": "999986", "references": "OSVDB-3233", "method": "GET", "url": "/admin/", "msg": "Admin panel found\u0007 with Authorization: Bearer sk-abcdef1234567890"},
+      {"id": 123, "references": {"CVE": ["CVE-2021-41773"]}, "method": "HEAD", "url": "/cgi-bin/.%2e", "msg": "Path traversal \u0000 candidate"}
+    ]
+  },
+  {
+    "end_time": "2026-12-18 10:00:06 +0000",
+    "host": "api.example.test",
+    "ip": "10.0.0.2",
+    "port": 443,
+    "server_banner": null,
+    "start_time": "2026-12-18 10:00:01 +0000",
+    "vulnerabilities": []
+  }
+]
