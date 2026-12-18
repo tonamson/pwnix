@@ -133,6 +133,7 @@ type Env struct {
 
 	mu        sync.Mutex
 	active    map[string]episode
+	resetting map[string]struct{}
 	nextEpoch uint64
 }
 
@@ -333,13 +334,32 @@ func (e *Env) Reset(ctx context.Context, spec TaskSpec) (Observation, error) {
 		return Observation{OK: false, Error: msg}, fmt.Errorf("%w: %s", ErrInvalidTaskSpec, msg)
 	}
 
+	// Claim a per-RunID reservation before any store load or lab reset so two
+	// concurrent Resets for the same RunID cannot both invoke Resetter.Reset.
 	e.mu.Lock()
 	_, active := e.active[runID]
-	e.mu.Unlock()
-	if active {
+	_, resetting := e.resetting[runID]
+	if active || resetting {
+		e.mu.Unlock()
 		msg := "run_id is already active"
 		return Observation{OK: false, Error: msg}, fmt.Errorf("%w: %s", ErrInvalidTaskSpec, msg)
 	}
+	if e.resetting == nil {
+		e.resetting = make(map[string]struct{})
+	}
+	e.resetting[runID] = struct{}{}
+	e.mu.Unlock()
+	released := false
+	releaseClaim := func() {
+		if released {
+			return
+		}
+		released = true
+		e.mu.Lock()
+		delete(e.resetting, runID)
+		e.mu.Unlock()
+	}
+	defer releaseClaim()
 
 	eng, err := e.Store.GetEngagement(ctx, spec.EngagementID)
 	if err != nil {
@@ -416,6 +436,8 @@ func (e *Env) Reset(ctx context.Context, spec TaskSpec) (Observation, error) {
 		e.active = make(map[string]episode)
 	}
 	if _, exists := e.active[runID]; exists {
+		delete(e.resetting, runID)
+		released = true
 		e.mu.Unlock()
 		msg := "run_id is already active"
 		return Observation{OK: false, Error: msg}, fmt.Errorf("%w: %s", ErrInvalidTaskSpec, msg)
@@ -423,6 +445,8 @@ func (e *Env) Reset(ctx context.Context, spec TaskSpec) (Observation, error) {
 	e.nextEpoch++
 	ep.epoch = e.nextEpoch
 	e.active[runID] = ep
+	delete(e.resetting, runID)
+	released = true
 	e.mu.Unlock()
 
 	output := fmt.Sprintf(
@@ -695,8 +719,8 @@ func (e *Env) Step(ctx context.Context, episodeID string, action Action) (Observ
 		effective, err := toolcatalog.ActionPolicyForManifest(manifest, argsObj)
 		if err != nil {
 			errRedactor := redactor.Clone()
-			if actionValue, ok := argsObj["action"].(string); ok && len(actionValue) >= 3 {
-				errRedactor.AddSecret(actionValue)
+			if actionValue, ok := argsObj["action"].(string); ok {
+				addActionRedactionSecrets(errRedactor, actionValue)
 			}
 			return invalid(errRedactor, "invalid tool action: "+err.Error())
 		}
@@ -935,15 +959,22 @@ func (e *Env) loadPolicy(ctx context.Context, engagementID string) (domain.Engag
 }
 
 func targetHostFromArgs(argsObj map[string]any) string {
-	for _, key := range []string{"url", "target", "host", "hostname", "endpoint"} {
-		if raw, ok := argsObj[key].(string); ok && strings.TrimSpace(raw) != "" {
-			return hostFromValue(raw)
-		}
-	}
-	if targets, ok := argsObj["targets"].([]any); ok {
-		for _, item := range targets {
-			if raw, ok := item.(string); ok && strings.TrimSpace(raw) != "" {
-				return hostFromValue(raw)
+	for _, key := range []string{
+		"url", "urls", "target_url", "target_urls", "targeturl", "targeturls",
+		"target", "targets", "host", "hosts", "hostname", "hostnames",
+		"endpoint", "endpoints", "base_url", "base_urls",
+		"domain", "domains", "dc", "dcs",
+	} {
+		switch value := argsObj[key].(type) {
+		case string:
+			if strings.TrimSpace(value) != "" {
+				return hostFromValue(value)
+			}
+		case []any:
+			for _, item := range value {
+				if raw, ok := item.(string); ok && strings.TrimSpace(raw) != "" {
+					return hostFromValue(raw)
+				}
 			}
 		}
 	}
@@ -968,7 +999,8 @@ func isScopeTargetKey(key string) bool {
 	switch k {
 	case "url", "urls", "target_url", "target_urls", "targeturl", "targeturls",
 		"target", "targets", "host", "hosts", "hostname", "hostnames",
-		"endpoint", "endpoints", "base_url", "base_urls":
+		"endpoint", "endpoints", "base_url", "base_urls",
+		"domain", "domains", "dc", "dcs":
 		return true
 	}
 	return false
@@ -1189,6 +1221,21 @@ func redactorForArgs(argsObj map[string]any) *vault.Redactor {
 	r := vault.NewRedactor()
 	addSecretArgumentValues(r, "", argsObj)
 	return r
+}
+
+// addActionRedactionSecrets registers the raw action value, its Go-quoted
+// (%q) representation, and the unquoted escaped body so ActionPolicyForManifest
+// errors echoing strconv.Quote(action) cannot leak escaped or short values.
+func addActionRedactionSecrets(r *vault.Redactor, actionValue string) {
+	if actionValue == "" {
+		return
+	}
+	r.AddSecret(actionValue)
+	quoted := strconv.Quote(actionValue)
+	r.AddSecret(quoted)
+	if len(quoted) >= 2 {
+		r.AddSecret(quoted[1 : len(quoted)-1])
+	}
 }
 
 func addSecretArgumentValues(r *vault.Redactor, key string, value any) {

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -1200,6 +1201,63 @@ func TestEnvResetSideEffectsAndDuplicateRun(t *testing.T) {
 	require.Equal(t, budgetAfterStep, obs.BudgetLeft)
 }
 
+func TestEnvConcurrentResetSameRunClaimsOnce(t *testing.T) {
+	h := newHarness(t)
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var once sync.Once
+	h.resetter.fn = func(ctx context.Context, spec rlenv.ResetSpec) error {
+		once.Do(func() { close(started) })
+		<-release
+		return nil
+	}
+	type resetResult struct {
+		obs rlenv.Observation
+		err error
+	}
+	runID := uuid.NewString()
+	firstCh := make(chan resetResult, 1)
+	go func() {
+		obs, err := h.env.Reset(h.ctx, h.taskSpec(runID, 5, 500))
+		firstCh <- resetResult{obs: obs, err: err}
+	}()
+	select {
+	case <-started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("first Reset never reached the resetter")
+	}
+
+	// A concurrent Reset for the same RunID must lose the reservation before
+	// calling the lab resetter, even with a different ResetSpec.
+	secondSpec := h.taskSpec(runID, 9, 999)
+	secondSpec.Reset.Lab = "other-lab"
+	secondObs, err := h.env.Reset(h.ctx, secondSpec)
+	require.ErrorIs(t, err, rlenv.ErrInvalidTaskSpec)
+	require.False(t, secondObs.OK)
+	require.Contains(t, secondObs.Error, "already active")
+	require.Equal(t, 1, h.resetter.count(), "loser must not invoke the lab resetter")
+
+	close(release)
+	res := <-firstCh
+	require.NoError(t, res.err)
+	require.True(t, res.obs.OK)
+	require.Equal(t, 1, h.resetter.count())
+	require.Equal(t, "lab-web", h.resetter.last().Lab)
+
+	// A failed Reset releases the reservation so a retry can proceed.
+	failRun := uuid.NewString()
+	h.resetter.fn = func(ctx context.Context, spec rlenv.ResetSpec) error {
+		return errors.New("lab down")
+	}
+	obs, err := h.env.Reset(h.ctx, h.taskSpec(failRun, 5, 500))
+	require.Error(t, err)
+	require.False(t, obs.OK)
+	h.resetter.fn = nil
+	obs, err = h.env.Reset(h.ctx, h.taskSpec(failRun, 5, 500))
+	require.NoError(t, err)
+	require.True(t, obs.OK)
+}
+
 func TestEnvStepScopeEnforcementFailsClosed(t *testing.T) {
 	h := newHarness(t)
 	h.runner.fn = func(call int, ctx context.Context, req toolexec.ExecuteRequest) (toolexec.ExecuteResult, error) {
@@ -1244,6 +1302,68 @@ func TestEnvStepScopeEnforcementFailsClosed(t *testing.T) {
 	require.False(t, obs.OK)
 	require.Contains(t, obs.Error, "scope")
 	require.Equal(t, before, h.runner.count())
+}
+
+func TestEnvScopePrecheckDomainAndDC(t *testing.T) {
+	h := newHarness(t)
+	h.seedPolicy(`[
+		{"id":"allow-kerbrute","tool":"kerbrute_enum","decision":"auto_allow"},
+		{"id":"allow-bloodhound","tool":"bloodhound_collect","decision":"auto_allow"}
+	]`)
+	h.runner.fn = func(call int, ctx context.Context, req toolexec.ExecuteRequest) (toolexec.ExecuteResult, error) {
+		return toolexec.ExecuteResult{Output: "ok"}, nil
+	}
+	runID := uuid.NewString()
+	obs, err := h.env.Reset(h.ctx, h.taskSpec(runID, 20, 100000))
+	require.NoError(t, err)
+	require.True(t, obs.OK)
+
+	denied := []rlenv.Action{
+		{Kind: rlenv.ActionKindTool, ToolName: "kerbrute_enum", Args: json.RawMessage(`{"action":"userenum","domain":"evil.test","wordlist_id":"users-small"}`)},
+		{Kind: rlenv.ActionKindTool, ToolName: "kerbrute_enum", Args: json.RawMessage(`{"action":"userenum","domain":"lab.test","dc":"evil.test","wordlist_id":"users-small"}`)},
+		{Kind: rlenv.ActionKindTool, ToolName: "kerbrute_enum", Args: json.RawMessage(`{"action":"userenum","domains":["lab.test","evil.test"],"wordlist_id":"users-small"}`)},
+		{Kind: rlenv.ActionKindTool, ToolName: "bloodhound_collect", Args: json.RawMessage(`{"domain":"evil.test","credential_ref":"cred-1"}`)},
+		{Kind: rlenv.ActionKindTool, ToolName: "bloodhound_collect", Args: json.RawMessage(`{"domain":"lab.test","dc":"dc01.evil.test","credential_ref":"cred-1"}`)},
+		{Kind: rlenv.ActionKindTool, ToolName: "bloodhound_collect", Args: json.RawMessage(`{"domain":"lab.test","dcs":["evil.test"],"credential_ref":"cred-1"}`)},
+	}
+	for _, action := range denied {
+		obs, err = h.env.Step(h.ctx, runID, action)
+		require.NoError(t, err)
+		require.False(t, obs.OK, "expected scope denial for %s", action.Args)
+		require.Contains(t, obs.Error, "scope denied")
+		require.Equal(t, 0, h.runner.count(), "out-of-scope action must not reach runner")
+	}
+
+	allowed := []rlenv.Action{
+		{Kind: rlenv.ActionKindTool, ToolName: "kerbrute_enum", Args: json.RawMessage(`{"action":"userenum","domain":"lab.test","wordlist_id":"users-small"}`)},
+		{Kind: rlenv.ActionKindTool, ToolName: "bloodhound_collect", Args: json.RawMessage(`{"domain":"lab.test","credential_ref":"cred-1"}`)},
+	}
+	for i, action := range allowed {
+		obs, err = h.env.Step(h.ctx, runID, action)
+		require.NoError(t, err)
+		require.True(t, obs.OK, "expected in-scope success for %s: %s", action.Args, obs.Error)
+		require.Equal(t, i+1, h.runner.count())
+	}
+
+	// TargetHost extraction from domain/dc works with policy scope_constraint.
+	h.seedPolicy(`[
+		{"id":"allow-kerbrute-domain","tool":"kerbrute_enum","scope_constraint":"lab.test","decision":"auto_allow"},
+		{"id":"allow-bloodhound-dc","tool":"bloodhound_collect","scope_constraint":"lab.test","decision":"auto_allow"}
+	]`)
+	policyRun := uuid.NewString()
+	obs, err = h.env.Reset(h.ctx, h.taskSpec(policyRun, 10, 100000))
+	require.NoError(t, err)
+	require.True(t, obs.OK)
+	obs, err = h.env.Step(h.ctx, policyRun, allowed[0])
+	require.NoError(t, err)
+	require.True(t, obs.OK, "domain-derived TargetHost must satisfy scope_constraint: %s", obs.Error)
+	obs, err = h.env.Step(h.ctx, policyRun, rlenv.Action{
+		Kind:     rlenv.ActionKindTool,
+		ToolName: "bloodhound_collect",
+		Args:     json.RawMessage(`{"dc":"lab.test","credential_ref":"cred-1"}`),
+	})
+	require.NoError(t, err)
+	require.True(t, obs.OK, "dc-derived TargetHost must satisfy scope_constraint: %s", obs.Error)
 }
 
 func TestEnvRedactionJSONQuotedAndHyphenatedArguments(t *testing.T) {
@@ -1315,6 +1435,48 @@ func TestEnvInvalidToolActionDoesNotEchoArgumentValue(t *testing.T) {
 	require.Contains(t, obs.Error, "[REDACTED]")
 	require.Equal(t, 0, h.runner.count())
 	require.Equal(t, 0, obs.StepsUsed)
+}
+
+func TestEnvInvalidToolActionRedactsEscapedAndShortValues(t *testing.T) {
+	h := newHarness(t)
+	runID := uuid.NewString()
+	obs, err := h.env.Reset(h.ctx, h.taskSpec(runID, 5, 1000))
+	require.NoError(t, err)
+	require.True(t, obs.OK)
+
+	values := []string{
+		`foo"bar\baz`,
+		"bad\nline",
+		"z",
+		"q7",
+	}
+	for _, value := range values {
+		args, err := json.Marshal(map[string]any{
+			"action":      value,
+			"domain":      "lab.test",
+			"wordlist_id": "users-small",
+		})
+		require.NoError(t, err)
+		obs, err = h.env.Step(h.ctx, runID, rlenv.Action{
+			Kind:     rlenv.ActionKindTool,
+			ToolName: "kerbrute_enum",
+			Args:     json.RawMessage(args),
+		})
+		require.ErrorIs(t, err, rlenv.ErrInvalidAction)
+		require.False(t, obs.OK)
+		require.Contains(t, obs.Error, "invalid tool action")
+		require.Contains(t, obs.Error, "[REDACTED]")
+		require.NotContains(t, obs.Error, value)
+		require.NotContains(t, err.Error(), value)
+		quoted := strconv.Quote(value)
+		require.NotContains(t, obs.Error, quoted)
+		require.NotContains(t, err.Error(), quoted)
+		if len(quoted) >= 2 {
+			require.NotContains(t, obs.Error, quoted[1:len(quoted)-1])
+		}
+		require.Equal(t, 0, obs.StepsUsed)
+		require.Equal(t, 0, h.runner.count())
+	}
 }
 
 func TestEnvToolErrorBudgetChargesReturnedOutput(t *testing.T) {
