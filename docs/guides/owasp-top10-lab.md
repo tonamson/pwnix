@@ -395,7 +395,7 @@ spec: `docs/superpowers/specs/2026-12-17-rt-research-training-knowledge-addendum
   đọc/link; test `TestDocsMapJSONMatchesCanonical` parse strict và so sánh
   deep-equal với canonical để chống drift. Khi sửa map, sửa canonical rồi copy
   sang docs (`cp internal/owasplab/labmap.json docs/guides/owasp-top10-lab.map.json`).
-- **Schema chính:** `version`, `scope`, `note`, `apps[]` (name/title/service/
+- **Schema chính:** `version`, `generated`, `scope`, `note`, `apps[]` (name/title/service/
   profile/image digest/project/license/internal+localhost URL/health/version/
   default_accounts), `top10[]` A01–A10 (id/name/summary/labs[]/existing_tools[]/
   planned_tools[]/workflow_steps[]/expected_evidence[]/report_section/
