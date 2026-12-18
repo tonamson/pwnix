@@ -3,6 +3,8 @@ package toolexec
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -18,6 +20,7 @@ import (
 	"rtresearch/internal/l3policy"
 	"rtresearch/internal/rtnet"
 	"rtresearch/internal/sandbox"
+	"rtresearch/internal/store"
 	"rtresearch/internal/toolcatalog"
 )
 
@@ -1003,8 +1006,49 @@ const storedGatewayPolicySchemaVersion = 1
 // tcp-only engagement to tcp+udp).
 type storedGatewayPolicy struct {
 	SchemaVersion int                       `json:"schema_version"`
+	Fingerprint   string                    `json:"fingerprint"`
 	Protocols     []string                  `json:"protocols"`
 	Policy        rtnet.EngagementNetPolicy `json:"policy"`
+}
+
+type gatewayStoredPolicyFingerprintPayload struct {
+	ScopeRules                json.RawMessage `json:"scope_rules"`
+	L3GatewayEnabled          bool            `json:"l3_gateway_enabled"`
+	L3MaxPacketsPerSecond     int             `json:"l3_max_packets_per_second"`
+	L3MaxPacketBurst          int             `json:"l3_max_packet_burst"`
+	L3MaxConnectionsPerMinute int             `json:"l3_max_connections_per_minute"`
+	L3MaxConnectionBurst      int             `json:"l3_max_connection_burst"`
+	L3MaxConcurrent           int             `json:"l3_max_concurrent"`
+	L3DNSQueriesPerMinute     int             `json:"l3_dns_queries_per_minute"`
+	L3DNSBurst                int             `json:"l3_dns_burst"`
+}
+
+// gatewayStoredPolicyFingerprint binds a stored compiled policy to the exact
+// L3-relevant scope rules (type/value/ports) and engagement L3 policy fields
+// (gateway toggle and cap overrides) that were approved when it was compiled.
+// Global rate settings are intentionally not part of the fingerprint because
+// the stored effective rate is only ever clamped downward against them.
+func gatewayStoredPolicyFingerprint(scopeRules []domain.ScopeRule, policy domain.EngagementPolicy) (string, error) {
+	scopeJSON, err := canonicalScopeRulesJSON(scopeRules)
+	if err != nil {
+		return "", fmt.Errorf("canonicalize scope rules for fingerprint: %w", err)
+	}
+	encoded, err := json.Marshal(gatewayStoredPolicyFingerprintPayload{
+		ScopeRules:                json.RawMessage(scopeJSON),
+		L3GatewayEnabled:          policy.L3GatewayEnabled,
+		L3MaxPacketsPerSecond:     policy.L3MaxPacketsPerSecond,
+		L3MaxPacketBurst:          policy.L3MaxPacketBurst,
+		L3MaxConnectionsPerMinute: policy.L3MaxConnectionsPerMinute,
+		L3MaxConnectionBurst:      policy.L3MaxConnectionBurst,
+		L3MaxConcurrent:           policy.L3MaxConcurrent,
+		L3DNSQueriesPerMinute:     policy.L3DNSQueriesPerMinute,
+		L3DNSBurst:                policy.L3DNSBurst,
+	})
+	if err != nil {
+		return "", fmt.Errorf("encode scope/L3 policy fingerprint: %w", err)
+	}
+	sum := sha256.Sum256(encoded)
+	return hex.EncodeToString(sum[:]), nil
 }
 
 func storedGatewayPolicyKey(engagementID string) string {
@@ -1040,7 +1084,7 @@ func buildRTNetExcludeList(excludes []parsedExcludeRule) []string {
 	return excludeList
 }
 
-func (e *Executor) persistGatewayPolicy(ctx context.Context, engagementID string, protocols []string, policy rtnet.EngagementNetPolicy) error {
+func (e *Executor) persistGatewayPolicy(ctx context.Context, engagementID string, protocols []string, policy rtnet.EngagementNetPolicy, scopeRules []domain.ScopeRule, engagementPolicy domain.EngagementPolicy) error {
 	if e.Store == nil {
 		return errors.New("toolexec: store is not configured")
 	}
@@ -1054,8 +1098,13 @@ func (e *Executor) persistGatewayPolicy(ctx context.Context, engagementID string
 	}); err != nil {
 		return fmt.Errorf("persist gateway policy validation: %w", err)
 	}
+	fingerprint, err := gatewayStoredPolicyFingerprint(scopeRules, engagementPolicy)
+	if err != nil {
+		return fmt.Errorf("persist gateway policy fingerprint: %w", err)
+	}
 	encoded, err := json.Marshal(storedGatewayPolicy{
 		SchemaVersion: storedGatewayPolicySchemaVersion,
+		Fingerprint:   fingerprint,
 		Protocols:     normalized,
 		Policy:        policy,
 	})
@@ -1064,6 +1113,23 @@ func (e *Executor) persistGatewayPolicy(ctx context.Context, engagementID string
 	}
 	if err := e.Store.PutSetting(ctx, storedGatewayPolicyKey(engagementID), string(encoded), e.now()); err != nil {
 		return fmt.Errorf("persist compiled gateway policy for %q: %w", engagementID, err)
+	}
+	return nil
+}
+
+// invalidateStoredGatewayPolicy removes a previously persisted compiled policy
+// after a post-push persistence failure, or overwrites it with an invalid
+// marker if deletion fails, so a stale record can never be rebuilt.
+func (e *Executor) invalidateStoredGatewayPolicy(ctx context.Context, engagementID string) error {
+	if e.Store == nil {
+		return errors.New("toolexec: store is not configured")
+	}
+	key := storedGatewayPolicyKey(engagementID)
+	if err := e.Store.DeleteSetting(ctx, key); err != nil && !errors.Is(err, store.ErrNotFound) {
+		markerErr := e.Store.PutSetting(ctx, key, "invalidated:post-push-persist-failure", e.now())
+		if markerErr != nil {
+			return errors.Join(err, fmt.Errorf("write invalidation marker: %w", markerErr))
+		}
 	}
 	return nil
 }
@@ -1113,6 +1179,20 @@ func (e *Executor) compileStoredEngagementPolicy(ctx context.Context, engagement
 	}
 	if stored.SchemaVersion != storedGatewayPolicySchemaVersion {
 		return rtnet.EngagementNetPolicy{}, fmt.Errorf("stored compiled L3 policy for %q has unsupported schema version %d", engagementID, stored.SchemaVersion)
+	}
+	if strings.TrimSpace(stored.Fingerprint) == "" {
+		return rtnet.EngagementNetPolicy{}, fmt.Errorf("stored compiled L3 policy for %q is missing scope/L3 policy fingerprint", engagementID)
+	}
+	scopeRules, err := e.Store.ListScopeRules(ctx, engagementID)
+	if err != nil {
+		return rtnet.EngagementNetPolicy{}, fmt.Errorf("load scope rules for %q: %w", engagementID, err)
+	}
+	currentFingerprint, err := gatewayStoredPolicyFingerprint(scopeRules, *policyRow)
+	if err != nil {
+		return rtnet.EngagementNetPolicy{}, fmt.Errorf("fingerprint scope/L3 policy for %q: %w", engagementID, err)
+	}
+	if stored.Fingerprint != currentFingerprint {
+		return rtnet.EngagementNetPolicy{}, fmt.Errorf("stored compiled L3 policy for %q does not match current scope/L3 policy fingerprint", engagementID)
 	}
 	protocols, err := normalizeGatewayProtocols(stored.Protocols)
 	if err != nil {

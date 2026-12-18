@@ -486,6 +486,9 @@ func (e *Executor) Execute(ctx context.Context, req ExecuteRequest) (ExecuteResu
 			return ExecuteResult{Invocation: failedInv}, wrapped
 		}
 		if err := e.pushL3Snapshot(ctx, req, gatewayPlanRes); err != nil {
+			_ = e.appendGatewayEvent(ctx, req, nil, "l3_gateway_policy_failed", map[string]any{
+				"tool": manifest.Name, "reason": boundedSummaryString(err.Error()),
+			})
 			failedInv, updErr := e.markFailed(ctx, inv)
 			if updErr != nil {
 				err = errors.Join(err, updErr)
@@ -646,11 +649,6 @@ func (e *Executor) requestApproval(
 	proposedJSON, err := json.Marshal(proposed)
 	if err != nil {
 		return ExecuteResult{}, fmt.Errorf("toolexec: encode proposed action: %w", err)
-	}
-	if plan != nil {
-		if err := e.persistGatewayPolicy(ctx, req.Engagement.ID, plan.Protocols, plan.Policy); err != nil {
-			return ExecuteResult{}, fmt.Errorf("toolexec: persist L3 gateway policy: %w", err)
-		}
 	}
 	inv := domain.ToolInvocation{
 		ID:                    invocationID,
@@ -1329,12 +1327,21 @@ func (e *Executor) pushL3Snapshot(ctx context.Context, req ExecuteRequest, plan 
 	if err != nil {
 		return fmt.Errorf("toolexec: push rtnet policy snapshot: %w", err)
 	}
-	if err := e.persistGatewayPolicy(ctx, req.Engagement.ID, plan.Protocols, plan.Policy); err != nil {
-		return fmt.Errorf("toolexec: persist L3 gateway policy after push: %w", err)
-	}
+	// The new snapshot is published in rtnet; advance the local version even if
+	// persistence subsequently fails so later pushes stay strictly monotonic.
 	e.l3Version = nextVersion
 	if returned > e.l3Version {
 		e.l3Version = returned
+	}
+	if err := e.persistGatewayPolicy(ctx, req.Engagement.ID, plan.Protocols, plan.Policy, req.ScopeRules, req.Policy); err != nil {
+		cleanupCtx := context.Background()
+		if ctx != nil {
+			cleanupCtx = context.WithoutCancel(ctx)
+		}
+		if cleanupErr := e.invalidateStoredGatewayPolicy(cleanupCtx, req.Engagement.ID); cleanupErr != nil {
+			return fmt.Errorf("toolexec: persist L3 gateway policy after push: %w", errors.Join(err, cleanupErr))
+		}
+		return fmt.Errorf("toolexec: persist L3 gateway policy after push (previous stored policy invalidated): %w", err)
 	}
 	return nil
 }

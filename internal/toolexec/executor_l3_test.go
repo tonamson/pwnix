@@ -868,35 +868,48 @@ func TestGatewayFullSnapshotPreservesOtherEngagements(t *testing.T) {
 	t.Run("concurrent A/B both preserved", func(t *testing.T) {
 		withGatewayManifest(t, gatewayTestManifest(true))
 		h, guard, _, _ := setupGatewayHarness(t)
+		h.sb.setRunResult(sandbox.ToolRunResult{ContainerID: "cid-x", ExitCode: 0, Stdout: []byte("ok\n")})
+		// Prime A then B so both have stored compiled policies (persistence is
+		// post-push now; pre-approval persistence is intentionally absent).
+		areA0 := h.requireApproval(gatewayRequest(h, "", `{"target":"10.20.30.40","ports":"8080"}`))
+		h.approve(areA0.ApprovalID)
+		_, err := h.ex.Execute(h.ctx, gatewayRequest(h, areA0.ApprovalID, `{"target":"10.20.30.40","ports":"8080"}`))
+		require.NoError(t, err)
 		addSecondEngagement(t, h, "eng-2", "10.20.30.41", "172.30.2.0/24")
-		areA := h.requireApproval(gatewayRequest(h, "", `{"target":"10.20.30.40","ports":"8080"}`))
-		h.approve(areA.ApprovalID)
 		eng2, err := h.records.GetEngagement(h.ctx, "eng-2")
 		require.NoError(t, err)
 		pol2, err := h.records.GetEngagementPolicy(h.ctx, "eng-2")
 		require.NoError(t, err)
-		h.sb.l3Info = h.sb.l3ByEng["eng-2"]
-		reqB := ExecuteRequest{
-			Engagement: *eng2, Policy: *pol2, RateRules: h.rateRules, RateSettings: h.rateSettings,
-			RunID: "run-2", NodeID: "node-2", ToolName: gatewayTestToolName,
-			Args: json.RawMessage(`{"target":"10.20.30.41","ports":"9090"}`),
+		scope2, err := h.records.ListScopeRules(h.ctx, "eng-2")
+		require.NoError(t, err)
+		reqB0 := ExecuteRequest{
+			Engagement: *eng2, Policy: *pol2, ScopeRules: scope2,
+			RateRules: h.rateRules, RateSettings: h.rateSettings,
+			RunID: "run-2a", NodeID: "node-2",
+			ToolName: gatewayTestToolName, Args: json.RawMessage(`{"target":"10.20.30.41","ports":"9090"}`),
 		}
-		reqB.ScopeRules = h.scopeRules
-		// Add the scope rule id expected by B's scope.
-		reqB.ScopeRules = []domain.ScopeRule{{ID: "rule-eng-2", EngagementID: "eng-2", Type: domain.ScopeIP, Value: "10.20.30.41", Ports: "9090"}}
+		areB0 := h.requireApproval(reqB0)
+		h.approve(areB0.ApprovalID)
+		reqB0.ApprovalID = areB0.ApprovalID
+		_, err = h.ex.Execute(h.ctx, reqB0)
+		require.NoError(t, err)
+
+		// Both engagements have stored policies; concurrent execution must
+		// preserve both.
+		reqA := gatewayRequest(h, "", `{"target":"10.20.30.40","ports":"8080"}`)
+		reqA.RunID = "run-concurrent-a"
+		reqB := ExecuteRequest{
+			Engagement: *eng2, Policy: *pol2, ScopeRules: scope2,
+			RateRules: h.rateRules, RateSettings: h.rateSettings,
+			RunID: "run-concurrent-b", NodeID: "node-2",
+			ToolName: gatewayTestToolName, Args: json.RawMessage(`{"target":"10.20.30.41","ports":"9090"}`),
+		}
+		areA := h.requireApproval(reqA)
 		areB := h.requireApproval(reqB)
+		h.approve(areA.ApprovalID)
 		h.approve(areB.ApprovalID)
+		reqA.ApprovalID = areA.ApprovalID
 		reqB.ApprovalID = areB.ApprovalID
-		reqA := gatewayRequest(h, areA.ApprovalID, `{"target":"10.20.30.40","ports":"8080"}`)
-		h.sb.setRunResult(sandbox.ToolRunResult{ContainerID: "cid-x", ExitCode: 0, Stdout: []byte("ok\n")})
-		// Make both EnsureL3Network calls return their respective info.
-		h.sb.mu.Lock()
-		orig := h.sb.l3Info
-		h.sb.listL3 = []sandbox.L3NetworkInfo{h.sb.l3ByEng[testEngagementID], h.sb.l3ByEng["eng-2"]}
-		h.sb.mu.Unlock()
-		h.sb.l3Info = orig
-		// Execute sequentially-prepped concurrently; fake returns same l3Info for
-		// direct field unless we use per-engagement map in EnsureL3Network.
 		var wg sync.WaitGroup
 		errs := make(chan error, 2)
 		wg.Add(2)
@@ -916,7 +929,7 @@ func TestGatewayFullSnapshotPreservesOtherEngagements(t *testing.T) {
 			require.NoError(t, err)
 		}
 		snaps := guard.getSnapshots()
-		require.NotEmpty(t, snaps)
+		require.GreaterOrEqual(t, len(snaps), 4)
 		last := snaps[len(snaps)-1]
 		require.Contains(t, last.Engagements, testEngagementID)
 		require.Contains(t, last.Engagements, "eng-2")
@@ -925,8 +938,13 @@ func TestGatewayFullSnapshotPreservesOtherEngagements(t *testing.T) {
 	t.Run("new executor restart rebuilds both from store and dind network list", func(t *testing.T) {
 		withGatewayManifest(t, gatewayTestManifest(true))
 		h, _, _, _ := setupGatewayHarness(t)
+		h.sb.setRunResult(sandbox.ToolRunResult{ContainerID: "cid-a", ExitCode: 0, Stdout: []byte("ok\n")})
+		// Prime A first, then add/execute B so both stored compiled policies exist.
+		are := h.requireApproval(gatewayRequest(h, "", `{"target":"10.20.30.40","ports":"8080"}`))
+		h.approve(are.ApprovalID)
+		_, err := h.ex.Execute(h.ctx, gatewayRequest(h, are.ApprovalID, `{"target":"10.20.30.40","ports":"8080"}`))
+		require.NoError(t, err)
 		addSecondEngagement(t, h, "eng-2", "10.20.30.41", "172.30.2.0/24")
-		// A snapshot includes both networks.
 		h.sb.mu.Lock()
 		h.sb.listL3 = []sandbox.L3NetworkInfo{h.sb.l3ByEng[testEngagementID], h.sb.l3ByEng["eng-2"]}
 		h.sb.mu.Unlock()
@@ -936,19 +954,24 @@ func TestGatewayFullSnapshotPreservesOtherEngagements(t *testing.T) {
 		require.NoError(t, err)
 		scope2, err := h.records.ListScopeRules(h.ctx, "eng-2")
 		require.NoError(t, err)
+		reqB0 := ExecuteRequest{
+			Engagement: *eng2, Policy: *pol2, ScopeRules: scope2,
+			RateRules: h.rateRules, RateSettings: h.rateSettings,
+			RunID: "run-3-prime", NodeID: "node-3",
+			ToolName: gatewayTestToolName, Args: json.RawMessage(`{"target":"10.20.30.41","ports":"9090"}`),
+		}
+		areB0 := h.requireApproval(reqB0)
+		h.approve(areB0.ApprovalID)
+		reqB0.ApprovalID = areB0.ApprovalID
+		_, err = h.ex.Execute(h.ctx, reqB0)
+		require.NoError(t, err)
+
 		reqB := ExecuteRequest{
 			Engagement: *eng2, Policy: *pol2, ScopeRules: scope2,
 			RateRules: h.rateRules, RateSettings: h.rateSettings,
 			RunID: "run-3", NodeID: "node-3",
 			ToolName: gatewayTestToolName, Args: json.RawMessage(`{"target":"10.20.30.41","ports":"9090"}`),
 		}
-		are := h.requireApproval(gatewayRequest(h, "", `{"target":"10.20.30.40","ports":"8080"}`))
-		areB := h.requireApproval(reqB)
-		h.approve(are.ApprovalID)
-		h.sb.setRunResult(sandbox.ToolRunResult{ContainerID: "cid-a", ExitCode: 0, Stdout: []byte("ok\n")})
-		_, err = h.ex.Execute(h.ctx, gatewayRequest(h, are.ApprovalID, `{"target":"10.20.30.40","ports":"8080"}`))
-		require.NoError(t, err)
-
 		// New Executor sharing store/artifacts/sandbox and a fresh guard.
 		guard2 := &fakeNetGuard{}
 		ex2 := &Executor{
@@ -959,6 +982,7 @@ func TestGatewayFullSnapshotPreservesOtherEngagements(t *testing.T) {
 			RTNetAdminToken: "net-admin-token",
 		}
 		// Use B in the new executor; A is rebuilt from its stored compiled policy.
+		areB := h.requireApproval(reqB)
 		h.approve(areB.ApprovalID)
 		reqB.ApprovalID = areB.ApprovalID
 		_, err = ex2.Execute(h.ctx, reqB)
@@ -1434,6 +1458,12 @@ func TestGatewayStoredPolicyMissingOrCorruptFailsClosed(t *testing.T) {
 	t.Run("missing stored policy row does not fall back to in-memory cache", func(t *testing.T) {
 		withGatewayManifest(t, gatewayTestManifest(true))
 		h, guard, _, _ := setupGatewayHarness(t)
+		h.sb.setRunResult(sandbox.ToolRunResult{ContainerID: "cid-a", ExitCode: 0, Stdout: []byte("ok\n")})
+		// Prime A first so its post-push stored compiled policy exists.
+		areA0 := h.requireApproval(gatewayRequest(h, "", `{"target":"10.20.30.40","ports":"8080"}`))
+		h.approve(areA0.ApprovalID)
+		_, err := h.ex.Execute(h.ctx, gatewayRequest(h, areA0.ApprovalID, `{"target":"10.20.30.40","ports":"8080"}`))
+		require.NoError(t, err)
 		addSecondEngagement(t, h, "eng-2", "10.20.30.41", "172.30.2.0/24")
 		eng2, err := h.records.GetEngagement(h.ctx, "eng-2")
 		require.NoError(t, err)
@@ -1447,15 +1477,13 @@ func TestGatewayStoredPolicyMissingOrCorruptFailsClosed(t *testing.T) {
 			RunID: "run-b-cache", NodeID: "node-b",
 			ToolName: gatewayTestToolName, Args: json.RawMessage(`{"target":"10.20.30.41","ports":"9090"}`),
 		}
-		reqA := gatewayRequest(h, "", `{"target":"10.20.30.40","ports":"8080"}`)
-		areA := h.requireApproval(reqA)
 		areB := h.requireApproval(reqB)
 		h.approve(areB.ApprovalID)
 		reqB.ApprovalID = areB.ApprovalID
 		h.sb.setRunResult(sandbox.ToolRunResult{ContainerID: "cid-b", ExitCode: 0, Stdout: []byte("ok\n")})
 		_, err = h.ex.Execute(h.ctx, reqB)
 		require.NoError(t, err)
-		require.Len(t, guard.getSnapshots(), 1)
+		require.Len(t, guard.getSnapshots(), 2)
 
 		// Remove B's stored policy row and compiled policy record; older code
 		// would have fallen back to the in-memory l3Policies cache.
@@ -1463,14 +1491,18 @@ func TestGatewayStoredPolicyMissingOrCorruptFailsClosed(t *testing.T) {
 		require.NoError(t, err)
 		require.NoError(t, h.records.DeleteSetting(h.ctx, storedGatewayPolicyKey("eng-2")))
 
+		reqA2 := gatewayRequest(h, "", `{"target":"10.20.30.40","ports":"8080"}`)
+		reqA2.RunID = "run-a-cache-2"
+		areA := h.requireApproval(reqA2)
 		h.approve(areA.ApprovalID)
+		reqA2.ApprovalID = areA.ApprovalID
 		h.sb.setRunResult(sandbox.ToolRunResult{ContainerID: "cid-a", ExitCode: 0, Stdout: []byte("ok\n")})
-		res, err := h.ex.Execute(h.ctx, gatewayRequest(h, areA.ApprovalID, `{"target":"10.20.30.40","ports":"8080"}`))
+		res, err := h.ex.Execute(h.ctx, reqA2)
 		require.Error(t, err)
 		require.Contains(t, err.Error(), "eng-2")
 		require.Equal(t, domain.InvocationFailed, res.Invocation.Status)
-		require.Len(t, guard.getSnapshots(), 1, "failed push must not publish a new snapshot")
-		require.Len(t, h.sb.getRunSpecs(), 1, "only B's earlier container may have run")
+		require.Len(t, guard.getSnapshots(), 2, "failed push must not publish a new snapshot")
+		require.Len(t, h.sb.getRunSpecs(), 2, "only A/B's earlier containers may have run")
 	})
 }
 
@@ -1642,6 +1674,439 @@ func TestGatewayArtifactStoreFailureStillDrainsAudit(t *testing.T) {
 		require.Equal(t, int64(0), cursor)
 		require.Len(t, guard.getSnapshots(), 1)
 	})
+}
+
+func TestGatewayStoredPolicyFingerprintBindsScopeAndL3Policy(t *testing.T) {
+	t.Run("scope change after persist fails closed on other engagement push", func(t *testing.T) {
+		withGatewayManifest(t, gatewayTestManifest(true))
+		h, guard, _, _ := setupGatewayHarness(t)
+		h.sb.setRunResult(sandbox.ToolRunResult{ContainerID: "cid-a", ExitCode: 0, Stdout: []byte("ok\n")})
+		areA := h.requireApproval(gatewayRequest(h, "", `{"target":"10.20.30.40","ports":"8080"}`))
+		h.approve(areA.ApprovalID)
+		_, err := h.ex.Execute(h.ctx, gatewayRequest(h, areA.ApprovalID, `{"target":"10.20.30.40","ports":"8080"}`))
+		require.NoError(t, err)
+		require.Len(t, guard.getSnapshots(), 1)
+
+		// Narrow A's scope after its compiled policy was persisted: add a
+		// port-scoped exclusion and change the include rule's ports.
+		require.NoError(t, h.records.AddScopeRule(h.ctx, domain.ScopeRule{
+			ID: "exclude-late", EngagementID: testEngagementID,
+			Type: domain.ScopeExclude, Value: "10.20.30.40", Ports: "8080",
+		}))
+		require.NoError(t, h.records.DeleteScopeRule(h.ctx, "rule-ip-1"))
+		require.NoError(t, h.records.AddScopeRule(h.ctx, domain.ScopeRule{
+			ID: "rule-ip-1", EngagementID: testEngagementID,
+			Type: domain.ScopeIP, Value: "10.20.30.40", Ports: "8080,8443",
+		}))
+
+		addSecondEngagement(t, h, "eng-2", "10.20.30.41", "172.30.2.0/24")
+		eng2, err := h.records.GetEngagement(h.ctx, "eng-2")
+		require.NoError(t, err)
+		pol2, err := h.records.GetEngagementPolicy(h.ctx, "eng-2")
+		require.NoError(t, err)
+		scope2, err := h.records.ListScopeRules(h.ctx, "eng-2")
+		require.NoError(t, err)
+		reqB := ExecuteRequest{
+			Engagement: *eng2, Policy: *pol2, ScopeRules: scope2,
+			RateRules: h.rateRules, RateSettings: h.rateSettings,
+			RunID: "run-stale-scope", NodeID: "node-2",
+			ToolName: gatewayTestToolName, Args: json.RawMessage(`{"target":"10.20.30.41","ports":"9090"}`),
+		}
+		areB := h.requireApproval(reqB)
+		h.approve(areB.ApprovalID)
+		reqB.ApprovalID = areB.ApprovalID
+		res, err := h.ex.Execute(h.ctx, reqB)
+		require.Error(t, err)
+		require.Contains(t, err.Error(), testEngagementID)
+		require.Contains(t, err.Error(), "fingerprint")
+		require.Equal(t, domain.InvocationFailed, res.Invocation.Status)
+		require.Len(t, guard.getSnapshots(), 1, "stale A must not be republished")
+		require.Len(t, h.sb.getRunSpecs(), 1)
+		events, err := h.records.ListEventsByKindAndActor(h.ctx, "l3_gateway_policy_failed", "eng-2")
+		require.NoError(t, err)
+		require.NotEmpty(t, events)
+		require.Contains(t, events[len(events)-1].PayloadJSON, "fingerprint")
+	})
+
+	t.Run("engagement L3 policy change after persist fails closed", func(t *testing.T) {
+		cases := []struct {
+			name   string
+			mutate func(*domain.EngagementPolicy)
+			want   string
+		}{
+			{
+				name: "lowered cap override",
+				mutate: func(p *domain.EngagementPolicy) {
+					p.L3MaxPacketsPerSecond = 50
+				},
+				want: "fingerprint",
+			},
+			{
+				name: "gateway disabled",
+				mutate: func(p *domain.EngagementPolicy) {
+					p.L3GatewayEnabled = false
+				},
+				want: "disabled",
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				withGatewayManifest(t, gatewayTestManifest(true))
+				h, guard, _, _ := setupGatewayHarness(t)
+				h.sb.setRunResult(sandbox.ToolRunResult{ContainerID: "cid-a", ExitCode: 0, Stdout: []byte("ok\n")})
+				areA := h.requireApproval(gatewayRequest(h, "", `{"target":"10.20.30.40","ports":"8080"}`))
+				h.approve(areA.ApprovalID)
+				_, err := h.ex.Execute(h.ctx, gatewayRequest(h, areA.ApprovalID, `{"target":"10.20.30.40","ports":"8080"}`))
+				require.NoError(t, err)
+
+				polA, err := h.records.GetEngagementPolicy(h.ctx, testEngagementID)
+				require.NoError(t, err)
+				tc.mutate(polA)
+				polA.UpdatedAt = h.clock.Now()
+				require.NoError(t, h.records.UpsertEngagementPolicy(h.ctx, *polA))
+
+				addSecondEngagement(t, h, "eng-2", "10.20.30.41", "172.30.2.0/24")
+				eng2, err := h.records.GetEngagement(h.ctx, "eng-2")
+				require.NoError(t, err)
+				pol2, err := h.records.GetEngagementPolicy(h.ctx, "eng-2")
+				require.NoError(t, err)
+				scope2, err := h.records.ListScopeRules(h.ctx, "eng-2")
+				require.NoError(t, err)
+				reqB := ExecuteRequest{
+					Engagement: *eng2, Policy: *pol2, ScopeRules: scope2,
+					RateRules: h.rateRules, RateSettings: h.rateSettings,
+					RunID: "run-stale-policy", NodeID: "node-2",
+					ToolName: gatewayTestToolName, Args: json.RawMessage(`{"target":"10.20.30.41","ports":"9090"}`),
+				}
+				areB := h.requireApproval(reqB)
+				h.approve(areB.ApprovalID)
+				reqB.ApprovalID = areB.ApprovalID
+				res, err := h.ex.Execute(h.ctx, reqB)
+				require.Error(t, err)
+				require.Contains(t, err.Error(), testEngagementID)
+				require.Contains(t, err.Error(), tc.want)
+				require.Equal(t, domain.InvocationFailed, res.Invocation.Status)
+				require.Len(t, guard.getSnapshots(), 1, "stale A must not be republished")
+				require.Len(t, h.sb.getRunSpecs(), 1)
+			})
+		}
+	})
+
+	t.Run("missing or corrupt fingerprint fails closed", func(t *testing.T) {
+		cases := []struct {
+			name   string
+			mutate func(map[string]any)
+			want   string
+		}{
+			{
+				name: "missing fingerprint",
+				mutate: func(raw map[string]any) {
+					delete(raw, "fingerprint")
+				},
+				want: "missing scope/L3 policy fingerprint",
+			},
+			{
+				name: "corrupt fingerprint",
+				mutate: func(raw map[string]any) {
+					raw["fingerprint"] = "0000000000000000000000000000000000000000000000000000000000000000"
+				},
+				want: "does not match current scope/L3 policy fingerprint",
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				withGatewayManifest(t, gatewayTestManifest(true))
+				h, guard, _, _ := setupGatewayHarness(t)
+				h.sb.setRunResult(sandbox.ToolRunResult{ContainerID: "cid-a", ExitCode: 0, Stdout: []byte("ok\n")})
+				areA := h.requireApproval(gatewayRequest(h, "", `{"target":"10.20.30.40","ports":"8080"}`))
+				h.approve(areA.ApprovalID)
+				_, err := h.ex.Execute(h.ctx, gatewayRequest(h, areA.ApprovalID, `{"target":"10.20.30.40","ports":"8080"}`))
+				require.NoError(t, err)
+
+				storedRaw, err := h.records.GetSetting(h.ctx, storedGatewayPolicyKey(testEngagementID))
+				require.NoError(t, err)
+				var decoded map[string]any
+				require.NoError(t, json.Unmarshal([]byte(storedRaw), &decoded))
+				tc.mutate(decoded)
+				encoded, err := json.Marshal(decoded)
+				require.NoError(t, err)
+				require.NoError(t, h.records.PutSetting(h.ctx, storedGatewayPolicyKey(testEngagementID), string(encoded), h.clock.Now()))
+
+				addSecondEngagement(t, h, "eng-2", "10.20.30.41", "172.30.2.0/24")
+				eng2, err := h.records.GetEngagement(h.ctx, "eng-2")
+				require.NoError(t, err)
+				pol2, err := h.records.GetEngagementPolicy(h.ctx, "eng-2")
+				require.NoError(t, err)
+				scope2, err := h.records.ListScopeRules(h.ctx, "eng-2")
+				require.NoError(t, err)
+				reqB := ExecuteRequest{
+					Engagement: *eng2, Policy: *pol2, ScopeRules: scope2,
+					RateRules: h.rateRules, RateSettings: h.rateSettings,
+					RunID: "run-bad-fingerprint", NodeID: "node-2",
+					ToolName: gatewayTestToolName, Args: json.RawMessage(`{"target":"10.20.30.41","ports":"9090"}`),
+				}
+				areB := h.requireApproval(reqB)
+				h.approve(areB.ApprovalID)
+				reqB.ApprovalID = areB.ApprovalID
+				res, err := h.ex.Execute(h.ctx, reqB)
+				require.Error(t, err)
+				require.Contains(t, err.Error(), testEngagementID)
+				require.Contains(t, err.Error(), tc.want)
+				require.Equal(t, domain.InvocationFailed, res.Invocation.Status)
+				require.Len(t, guard.getSnapshots(), 1)
+			})
+		}
+	})
+
+	t.Run("unchanged scope rebuilds and global cap lowering clamps downward", func(t *testing.T) {
+		withGatewayManifest(t, gatewayTestManifest(true))
+		h, guard, _, _ := setupGatewayHarness(t)
+		h.sb.setRunResult(sandbox.ToolRunResult{ContainerID: "cid-a", ExitCode: 0, Stdout: []byte("ok\n")})
+		areA := h.requireApproval(gatewayRequest(h, "", `{"target":"10.20.30.40","ports":"8080"}`))
+		h.approve(areA.ApprovalID)
+		_, err := h.ex.Execute(h.ctx, gatewayRequest(h, areA.ApprovalID, `{"target":"10.20.30.40","ports":"8080"}`))
+		require.NoError(t, err)
+
+		// Global rate settings are intentionally outside the stored policy
+		// fingerprint and are applied only as a downward clamp on rebuild.
+		h.rateSettings.DefaultL3PacketsPerSecond = 40
+		h.rateSettings.DefaultL3PacketBurst = 80
+		h.rateSettings.UpdatedAt = h.clock.Now()
+		require.NoError(t, h.records.UpsertRateLimitSettings(h.ctx, h.rateSettings))
+
+		addSecondEngagement(t, h, "eng-2", "10.20.30.41", "172.30.2.0/24")
+		eng2, err := h.records.GetEngagement(h.ctx, "eng-2")
+		require.NoError(t, err)
+		pol2, err := h.records.GetEngagementPolicy(h.ctx, "eng-2")
+		require.NoError(t, err)
+		scope2, err := h.records.ListScopeRules(h.ctx, "eng-2")
+		require.NoError(t, err)
+		reqB := ExecuteRequest{
+			Engagement: *eng2, Policy: *pol2, ScopeRules: scope2,
+			RateRules: h.rateRules, RateSettings: h.rateSettings,
+			RunID: "run-clamp-b", NodeID: "node-2",
+			ToolName: gatewayTestToolName, Args: json.RawMessage(`{"target":"10.20.30.41","ports":"9090"}`),
+		}
+		areB := h.requireApproval(reqB)
+		h.approve(areB.ApprovalID)
+		reqB.ApprovalID = areB.ApprovalID
+		_, err = h.ex.Execute(h.ctx, reqB)
+		require.NoError(t, err)
+		snaps := guard.getSnapshots()
+		require.Len(t, snaps, 2)
+		engA := snaps[1].Engagements[testEngagementID]
+		require.Equal(t, []rtnet.AllowRule{{IP: "10.20.30.40", Port: "8080", Protocol: "tcp"}}, engA.Allow)
+		require.Equal(t, 40, engA.Rate.PacketsPerSecond)
+		require.Equal(t, 80, engA.Rate.PacketBurst)
+		require.Equal(t, 60, engA.Rate.ConnectionsPerMinute)
+	})
+}
+
+func TestGatewayStoredPolicyPersistedOnlyAfterApprovalAndPush(t *testing.T) {
+	t.Run("pending approval does not persist", func(t *testing.T) {
+		withGatewayManifest(t, gatewayTestManifest(true))
+		h, guard, _, _ := setupGatewayHarness(t)
+		h.requireApproval(gatewayRequest(h, "", `{"target":"10.20.30.40","ports":"8080"}`))
+		_, err := h.records.GetSetting(h.ctx, storedGatewayPolicyKey(testEngagementID))
+		require.ErrorIs(t, err, store.ErrNotFound)
+		require.Empty(t, guard.getSnapshots())
+	})
+
+	t.Run("denied approval does not persist", func(t *testing.T) {
+		withGatewayManifest(t, gatewayTestManifest(true))
+		h, guard, _, _ := setupGatewayHarness(t)
+		are := h.requireApproval(gatewayRequest(h, "", `{"target":"10.20.30.40","ports":"8080"}`))
+		require.NoError(t, h.records.DecideApproval(h.ctx, are.ApprovalID, domain.ApprovalDenied, "no", h.clock.Now()))
+		_, err := h.ex.Execute(h.ctx, gatewayRequest(h, are.ApprovalID, `{"target":"10.20.30.40","ports":"8080"}`))
+		require.ErrorIs(t, err, ErrApprovalInvalid)
+		_, getErr := h.records.GetSetting(h.ctx, storedGatewayPolicyKey(testEngagementID))
+		require.ErrorIs(t, getErr, store.ErrNotFound)
+		require.Empty(t, guard.getSnapshots())
+		require.Empty(t, h.sb.getRunSpecs())
+	})
+
+	t.Run("expired approval does not persist", func(t *testing.T) {
+		withGatewayManifest(t, gatewayTestManifest(true))
+		h, guard, _, _ := setupGatewayHarness(t)
+		are := h.requireApproval(gatewayRequest(h, "", `{"target":"10.20.30.40","ports":"8080"}`))
+		h.approve(are.ApprovalID)
+		h.clock.Advance(ApprovalTTL + time.Second)
+		_, err := h.ex.Execute(h.ctx, gatewayRequest(h, are.ApprovalID, `{"target":"10.20.30.40","ports":"8080"}`))
+		require.ErrorIs(t, err, ErrApprovalInvalid)
+		_, getErr := h.records.GetSetting(h.ctx, storedGatewayPolicyKey(testEngagementID))
+		require.ErrorIs(t, getErr, store.ErrNotFound)
+		require.Empty(t, guard.getSnapshots())
+		require.Empty(t, h.sb.getRunSpecs())
+	})
+
+	t.Run("failed push leaves no newly stored policy", func(t *testing.T) {
+		withGatewayManifest(t, gatewayTestManifest(true))
+		h, guard, _, _ := setupGatewayHarness(t)
+		are := h.requireApproval(gatewayRequest(h, "", `{"target":"10.20.30.40","ports":"8080"}`))
+		h.approve(are.ApprovalID)
+		guard.setError(errors.New("rtnet push rejected"))
+		res, err := h.ex.Execute(h.ctx, gatewayRequest(h, are.ApprovalID, `{"target":"10.20.30.40","ports":"8080"}`))
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "rtnet push rejected")
+		require.Equal(t, domain.InvocationFailed, res.Invocation.Status)
+		_, getErr := h.records.GetSetting(h.ctx, storedGatewayPolicyKey(testEngagementID))
+		require.ErrorIs(t, getErr, store.ErrNotFound)
+		require.Empty(t, guard.getSnapshots())
+		require.Empty(t, h.sb.getRunSpecs())
+	})
+
+	t.Run("failed push preserves previous valid stored policy", func(t *testing.T) {
+		withGatewayManifest(t, gatewayTestManifest(true))
+		h, guard, _, _ := setupGatewayHarness(t)
+		h.sb.setRunResult(sandbox.ToolRunResult{ContainerID: "cid-a", ExitCode: 0, Stdout: []byte("ok\n")})
+		are := h.requireApproval(gatewayRequest(h, "", `{"target":"10.20.30.40","ports":"8080"}`))
+		h.approve(are.ApprovalID)
+		_, err := h.ex.Execute(h.ctx, gatewayRequest(h, are.ApprovalID, `{"target":"10.20.30.40","ports":"8080"}`))
+		require.NoError(t, err)
+		rawOld, err := h.records.GetSetting(h.ctx, storedGatewayPolicyKey(testEngagementID))
+		require.NoError(t, err)
+		require.NotEmpty(t, rawOld)
+
+		reqFail := gatewayRequest(h, "", `{"target":"10.20.30.40","ports":"8080"}`)
+		reqFail.RunID = "run-push-fail"
+		areFail := h.requireApproval(reqFail)
+		h.approve(areFail.ApprovalID)
+		reqFail.ApprovalID = areFail.ApprovalID
+		guard.setError(errors.New("rtnet down"))
+		_, err = h.ex.Execute(h.ctx, reqFail)
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "rtnet down")
+		rawAfter, err := h.records.GetSetting(h.ctx, storedGatewayPolicyKey(testEngagementID))
+		require.NoError(t, err)
+		require.Equal(t, rawOld, rawAfter)
+		require.Len(t, guard.getSnapshots(), 1)
+
+		// The preserved record still rebuilds successfully once rtnet recovers.
+		guard.setError(nil)
+		addSecondEngagement(t, h, "eng-2", "10.20.30.41", "172.30.2.0/24")
+		eng2, err := h.records.GetEngagement(h.ctx, "eng-2")
+		require.NoError(t, err)
+		pol2, err := h.records.GetEngagementPolicy(h.ctx, "eng-2")
+		require.NoError(t, err)
+		scope2, err := h.records.ListScopeRules(h.ctx, "eng-2")
+		require.NoError(t, err)
+		reqB := ExecuteRequest{
+			Engagement: *eng2, Policy: *pol2, ScopeRules: scope2,
+			RateRules: h.rateRules, RateSettings: h.rateSettings,
+			RunID: "run-after-fail", NodeID: "node-2",
+			ToolName: gatewayTestToolName, Args: json.RawMessage(`{"target":"10.20.30.41","ports":"9090"}`),
+		}
+		areB := h.requireApproval(reqB)
+		h.approve(areB.ApprovalID)
+		reqB.ApprovalID = areB.ApprovalID
+		_, err = h.ex.Execute(h.ctx, reqB)
+		require.NoError(t, err)
+		require.Len(t, guard.getSnapshots(), 2)
+	})
+
+	t.Run("successful push persists fingerprint and rebuilds exact", func(t *testing.T) {
+		withGatewayManifest(t, gatewayTestManifest(true))
+		h, guard, _, _ := setupGatewayHarness(t)
+		h.sb.setRunResult(sandbox.ToolRunResult{ContainerID: "cid-a", ExitCode: 0, Stdout: []byte("ok\n")})
+		are := h.requireApproval(gatewayRequest(h, "", `{"target":"10.20.30.40","ports":"8080"}`))
+		h.approve(are.ApprovalID)
+		_, err := h.ex.Execute(h.ctx, gatewayRequest(h, are.ApprovalID, `{"target":"10.20.30.40","ports":"8080"}`))
+		require.NoError(t, err)
+		require.Len(t, guard.getSnapshots(), 1)
+		raw, err := h.records.GetSetting(h.ctx, storedGatewayPolicyKey(testEngagementID))
+		require.NoError(t, err)
+		var stored storedGatewayPolicy
+		require.NoError(t, json.Unmarshal([]byte(raw), &stored))
+		require.Len(t, stored.Fingerprint, 64)
+		require.Equal(t, []string{"tcp"}, stored.Protocols)
+		require.NotEmpty(t, stored.Policy.Allow)
+
+		// Later rebuild of this persisted engagement reproduces it exactly.
+		addSecondEngagement(t, h, "eng-2", "10.20.30.41", "172.30.2.0/24")
+		eng2, err := h.records.GetEngagement(h.ctx, "eng-2")
+		require.NoError(t, err)
+		pol2, err := h.records.GetEngagementPolicy(h.ctx, "eng-2")
+		require.NoError(t, err)
+		scope2, err := h.records.ListScopeRules(h.ctx, "eng-2")
+		require.NoError(t, err)
+		reqB := ExecuteRequest{
+			Engagement: *eng2, Policy: *pol2, ScopeRules: scope2,
+			RateRules: h.rateRules, RateSettings: h.rateSettings,
+			RunID: "run-success-rebuild", NodeID: "node-2",
+			ToolName: gatewayTestToolName, Args: json.RawMessage(`{"target":"10.20.30.41","ports":"9090"}`),
+		}
+		areB := h.requireApproval(reqB)
+		h.approve(areB.ApprovalID)
+		reqB.ApprovalID = areB.ApprovalID
+		_, err = h.ex.Execute(h.ctx, reqB)
+		require.NoError(t, err)
+		snaps := guard.getSnapshots()
+		require.Len(t, snaps, 2)
+		require.Equal(t, stored.Policy.Allow, snaps[1].Engagements[testEngagementID].Allow)
+	})
+}
+
+func TestGatewayPostPushPersistFailureInvalidatesStoredPolicy(t *testing.T) {
+	withGatewayManifest(t, gatewayTestManifest(true))
+	h, guard, _, _ := setupGatewayHarness(t)
+	h.sb.setRunResult(sandbox.ToolRunResult{ContainerID: "cid-a", ExitCode: 0, Stdout: []byte("ok\n")})
+	are := h.requireApproval(gatewayRequest(h, "", `{"target":"10.20.30.40","ports":"8080"}`))
+	h.approve(are.ApprovalID)
+	_, err := h.ex.Execute(h.ctx, gatewayRequest(h, are.ApprovalID, `{"target":"10.20.30.40","ports":"8080"}`))
+	require.NoError(t, err)
+	require.Len(t, guard.getSnapshots(), 1)
+
+	key := storedGatewayPolicyKey(testEngagementID)
+	_, err = h.records.DB().ExecContext(h.ctx, `CREATE TRIGGER fail_l3_policy_insert BEFORE INSERT ON settings WHEN NEW.key = '`+key+`' BEGIN SELECT RAISE(ABORT, 'injected persist failure'); END`)
+	require.NoError(t, err)
+	_, err = h.records.DB().ExecContext(h.ctx, `CREATE TRIGGER fail_l3_policy_update BEFORE UPDATE ON settings WHEN NEW.key = '`+key+`' BEGIN SELECT RAISE(ABORT, 'injected persist failure'); END`)
+	require.NoError(t, err)
+
+	req2 := gatewayRequest(h, "", `{"target":"10.20.30.40","ports":"8080"}`)
+	req2.RunID = "run-persist-fail"
+	are2 := h.requireApproval(req2)
+	h.approve(are2.ApprovalID)
+	req2.ApprovalID = are2.ApprovalID
+	res, err := h.ex.Execute(h.ctx, req2)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "persist L3 gateway policy after push")
+	require.Contains(t, err.Error(), "injected persist failure")
+	require.Equal(t, domain.InvocationFailed, res.Invocation.Status)
+	// The post-push rtnet snapshot was applied and the previous stored policy
+	// was invalidated rather than left stale.
+	require.Len(t, guard.getSnapshots(), 2)
+	_, getErr := h.records.GetSetting(h.ctx, key)
+	require.ErrorIs(t, getErr, store.ErrNotFound)
+	events, err := h.records.ListEventsByKindAndActor(h.ctx, "l3_gateway_policy_failed", testEngagementID)
+	require.NoError(t, err)
+	require.NotEmpty(t, events)
+	require.Contains(t, events[len(events)-1].PayloadJSON, "persist L3 gateway policy after push")
+
+	// A later push rebuilding A from store must fail closed instead of
+	// resurrecting the stale pre-failure stored policy.
+	addSecondEngagement(t, h, "eng-2", "10.20.30.41", "172.30.2.0/24")
+	eng2, err := h.records.GetEngagement(h.ctx, "eng-2")
+	require.NoError(t, err)
+	pol2, err := h.records.GetEngagementPolicy(h.ctx, "eng-2")
+	require.NoError(t, err)
+	scope2, err := h.records.ListScopeRules(h.ctx, "eng-2")
+	require.NoError(t, err)
+	reqB := ExecuteRequest{
+		Engagement: *eng2, Policy: *pol2, ScopeRules: scope2,
+		RateRules: h.rateRules, RateSettings: h.rateSettings,
+		RunID: "run-after-persist-fail", NodeID: "node-2",
+		ToolName: gatewayTestToolName, Args: json.RawMessage(`{"target":"10.20.30.41","ports":"9090"}`),
+	}
+	areB := h.requireApproval(reqB)
+	h.approve(areB.ApprovalID)
+	reqB.ApprovalID = areB.ApprovalID
+	resB, errB := h.ex.Execute(h.ctx, reqB)
+	require.Error(t, errB)
+	require.Contains(t, errB.Error(), testEngagementID)
+	require.Contains(t, errB.Error(), "stored compiled L3 policy")
+	require.Equal(t, domain.InvocationFailed, resB.Invocation.Status)
+	require.Len(t, guard.getSnapshots(), 2, "failed rebuild must not publish a snapshot")
+	require.Len(t, h.sb.getRunSpecs(), 1, "only A's earlier container may have run")
 }
 
 // TestL3GatewayLabSmoke is the guarded real-dind smoke for the L3 gateway.
