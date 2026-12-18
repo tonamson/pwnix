@@ -90,6 +90,34 @@ func (k TrajectoryStepKind) Valid() bool {
 	return false
 }
 
+// Severity is the canonical finding severity shared by trajectory rewards and
+// (as U1 lands) canonical findings. Zero/unknown values normalize to info when
+// a reward label needs a concrete severity bucket.
+type Severity string
+
+const (
+	SeverityInfo     Severity = "info"
+	SeverityLow      Severity = "low"
+	SeverityMedium   Severity = "medium"
+	SeverityHigh     Severity = "high"
+	SeverityCritical Severity = "critical"
+)
+
+func (s Severity) Valid() bool {
+	switch s {
+	case SeverityInfo, SeverityLow, SeverityMedium, SeverityHigh, SeverityCritical:
+		return true
+	}
+	return false
+}
+
+func (s Severity) Effective() Severity {
+	if s == "" {
+		return SeverityInfo
+	}
+	return s
+}
+
 // RewardSource identifies which verifier produced a trajectory reward.
 type RewardSource string
 
