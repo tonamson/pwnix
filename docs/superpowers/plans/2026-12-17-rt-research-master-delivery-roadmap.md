@@ -13,7 +13,8 @@ Vai trò: Bản đồ điều phối toàn bộ công việc còn lại. Mỗi m
   - UI redesign Task 1 design system foundation (`6e1edd5`)
   - Docs/spec/plans: V2 spec (`1185d92`, `3bc5162`, `e525e09`, `78ab4da` + U7/U8 phases), V2 U1 plan (`c536a14`), V2 U7 plan (`1cdce19`/`eaea128`), UI redesign plan (`6597722`), V2 U8 plan (`b91a2bb`), training addendum (`1cdce19`/`eaea128`), Telegram/chaining addendum (`78ab4da`).
 - M3 Task 8 live validation report hoàn tất (`docs/superpowers/reports/2026-12-17-llm-validation-report.md`, commit `710d83a`); UI redesign hoàn tất (`6e1edd5..6ec4a15`); M2b CVE Research hoàn tất 8/8 task (commits `234498d..82543ed`).
-- **Đang thực thi:** M4 CVE Curator + Knowledge Base (Task 1 trở đi).
+- M4 CVE Curator + Knowledge Base hoàn tất 7/7 task (commits `3689bbe..9a5ccb6`, review clean).
+- **Đang thực thi:** M5 Writeup/PoC Report + Stats/Logs/Audit + hardening (plan đã viết, Task 1 trở đi).
 
 ## Nguyên tắc chung (mọi milestone)
 
@@ -45,15 +46,15 @@ Vai trò: Bản đồ điều phối toàn bộ công việc còn lại. Mỗi m
 - Scope dự kiến: intel service trong `rtw` (NVD 2.0, CVE.org/CVE List, OSV.dev, GHSA, CISA KEV, FIRST EPSS, Exploit-DB, optional Vulners); SSRF guard + TLS verify + timeout + size cap + redirect allowlist + strict JSON; SQLite `intel_cache` `(source, cache_key)` TTL + batch EPSS + Retry-After/backoff + stale flag; quota riêng không trừ bucket target; settings/API/UI Settings→CVE Research (providers keys mã hoá, source toggles, cache TTL, quota, fresh_since_days, auto_web_research, watch_interval_hours, research allowlist, test connection); tool wrappers `tech_to_cve`, `cve_search`, `cve_fresh`, `cve_enrich`, `advisory_search`, `web_search` (query sanitizer strip hostname/IP/email/token + approval/auto theo policy + audit), `web_fetch` (research allowlist + SSRF + readability extract + artifact untrusted + citation); CLI intel tools manifests/images (vulnx, cve-bin-scanner, trivy, osv-scanner) khi image pinned; CVE watch job + case item/notification; tests fixture/cache/quota/allowlist/query sanitizer/secret redaction; EN/VI UI.
 - Exit: mọi tool intel/web chạy trong lab fixtures + test; keys không lộ; API/UI cấu hình; docs cập nhật.
 
-### 3. M4 — CVE Curator + Knowledge Base — IN PROGRESS (2026-12-18)
+### 3. M4 — CVE Curator + Knowledge Base — COMPLETE (2026-12-18)
 - Spec: base spec §6.7.
-- Plan: `docs/superpowers/plans/2026-12-17-rt-research-m4-cve-curator-kb.md` (7 task; đang thực thi task 1, migration `00006_m4_kb.sql`).
+- Plan: `docs/superpowers/plans/2026-12-17-rt-research-m4-cve-curator-kb.md` (7/7 task DONE, review clean; commits `3689bbe..9a5ccb6`; migration `00006_m4_kb.sql`; ledger `.superpowers/sdd/2026-12-17-rt-research-m4-cve-curator-kb/progress.md`).
 - Scope dự kiến: schema `kb_*` + FTS5 + artifacts + FTS rebuild test; curator pipeline discover (cursor/window/backfill) → enrich (CVSS/CPE/EPSS/KEV) → writeup/PoC discovery (PoC-in-GitHub, trickest/cve, Exploit-DB, GHSA refs, GitHub API token) → fetch allowlist/SSRF/size → LLM extract strict schema (retry N → needs_review) → normalize/dedupe/index (kb_cves/products/sources/writeups/pocs/fts) → publish event; scheduler `cve_curate` job + interval + manual "Update now" + pause/resume/kill + max items/run + token budget; `kb_search`, `kb_get`, `kb_poc_get`, `kb_tech_lookup`, `kb_recent`, `kb_related` local low-auto tools; KB-first prompts; CVE Library + Curator dashboard UI; tests fixtures/pending recheck/dedupe/FTS/ranking/no-exec/secret/license; EN/VI parity.
 - Exit: curator e2e fixtures + KB tools tests; CVE Library/Curator UI; KB-first agent integration; settings.
 
-### 4. M5 — Writeup/PoC Report + Stats/Logs/Audit + hardening
+### 4. M5 — Writeup/PoC Report + Stats/Logs/Audit + hardening — IN PROGRESS (2026-12-18)
 - Spec: base spec §8, §10, §12.
-- Plan cần viết (`...-m5-reports-stats-logs-hardening.md`).
+- Plan: `docs/superpowers/plans/2026-12-17-rt-research-m5-reports-stats-logs-hardening.md` (7 task; đang thực thi Task 1).
 - Scope dự kiến: Reporter report generator đủ 9 section bắt buộc (found/exploited/persistence-evasion + graph snapshot Mermaid/JSON, PoC explanation, citations) EN/VI độc lập ngôn ngữ UI; per-run + per-engagement rollup; export ZIP (`report.md + graph.json + graph.mmd + poc/ + evidence/`); PoC artifact/templates; verification gating (verified main / unverified appendix); token stats API/UI breakdown model/profile/agent/run/day + budget; log viewer/audit hash-chain viewer/export JSONL + system logs file/rotation `/data/logs/`; EN/VI parity; security tests (key leak, scope mismatch, approval hash mismatch, prompt injection fixtures, container assertions); full suite + docs.
 - Exit: report tests đủ sections/chỉ actions có trong event log/no fabrications; rollup/export ZIP; stats/logs UI/API; security/e2e tests pass; docs.
 
