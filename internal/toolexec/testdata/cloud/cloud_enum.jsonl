@@ -1,0 +1,3 @@
+{"provider":"aws","type":"bucket","name":"acme-logs","url":"https://acme-logs.s3.amazonaws.com","status":"open","region":"us-east-1"}
+{"provider":"azure","type":"container","name":"acme-backups","url":"https://acme.blob.core.windows.net/backups","status":"public"}
+{"provider":"gcp","type":"bucket","name":"acme-gcp","url":"https://storage.googleapis.com/acme-gcp","status":"open"}

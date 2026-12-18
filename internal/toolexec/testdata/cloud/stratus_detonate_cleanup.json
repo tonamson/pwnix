@@ -1,0 +1,2 @@
+{"phase":"detonate","technique_id":"aws.defense-evasion.cloudtrail-stop","provider":"aws","account_ref":"acct-a1","status":"success","resources":[{"id":"tg-1","type":"cloudtrail-trail","name":"acme-trail","region":"us-east-1"}]}
+{"phase":"cleanup","technique_id":"aws.defense-evasion.cloudtrail-stop","provider":"aws","account_ref":"acct-a1","status":"success"}

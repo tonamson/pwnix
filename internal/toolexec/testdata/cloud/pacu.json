@@ -1,0 +1,13 @@
+{
+  "module": "enum_s3",
+  "provider": "aws",
+  "account_ref": "acct-a1",
+  "status": "success",
+  "data": {
+    "buckets": [
+      {"name": "acme-logs", "region": "us-east-1", "url": "https://acme-logs.s3.amazonaws.com", "status": "open"},
+      {"name": "acme-backups", "region": "us-west-2"}
+    ]
+  },
+  "resources": []
+}

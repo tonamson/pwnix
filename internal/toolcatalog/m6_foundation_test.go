@@ -476,12 +476,12 @@ func TestRegistryArgBuildersDispatchDuplicateAndFallback(t *testing.T) {
 	m.Name = name
 	m.InputSchema = json.RawMessage(`{"type":"object","properties":{"x":{"type":"string"}},"additionalProperties":false}`)
 
-	require.Error(t, RegisterArgBuilder("", func(Manifest, map[string]any) ([]string, error) { return nil, nil }))
-	require.Error(t, RegisterArgBuilder("   ", func(Manifest, map[string]any) ([]string, error) { return nil, nil }))
+	require.Error(t, RegisterArgBuilder("", func(Manifest, map[string]any, ArgBuildContext) ([]string, error) { return nil, nil }))
+	require.Error(t, RegisterArgBuilder("   ", func(Manifest, map[string]any, ArgBuildContext) ([]string, error) { return nil, nil }))
 	require.Error(t, RegisterArgBuilder(name, nil))
 
 	called := false
-	fn := func(man Manifest, args map[string]any) ([]string, error) {
+	fn := func(man Manifest, args map[string]any, _ ArgBuildContext) ([]string, error) {
 		called = true
 		require.Equal(t, name, man.Name)
 		return []string{man.Binary, args["x"].(string)}, nil
@@ -513,7 +513,7 @@ func TestRegistryArgBuildersDispatchDuplicateAndFallback(t *testing.T) {
 
 	// Credential placeholders in builder output are allowlisted only.
 	credName := fmt.Sprintf("m6_test_builder_cred_%d", testBuilderSeq.Add(1))
-	require.NoError(t, RegisterArgBuilder(credName, func(man Manifest, args map[string]any) ([]string, error) {
+	require.NoError(t, RegisterArgBuilder(credName, func(man Manifest, args map[string]any, _ ArgBuildContext) ([]string, error) {
 		return []string{man.Binary, "{{RT_CRED_USER}}", "{{RT_CRED_DOMAIN}}", "{{RT_CRED_PASSWORD}}", "{{RT_CRED_NTHASH}}", "{{RT_PROXY_URL}}"}, nil
 	}))
 	cm := validHTTPFetch(t)
@@ -522,7 +522,7 @@ func TestRegistryArgBuildersDispatchDuplicateAndFallback(t *testing.T) {
 	require.NoError(t, err)
 
 	badName := fmt.Sprintf("m6_test_builder_badcred_%d", testBuilderSeq.Add(1))
-	require.NoError(t, RegisterArgBuilder(badName, func(man Manifest, args map[string]any) ([]string, error) {
+	require.NoError(t, RegisterArgBuilder(badName, func(man Manifest, args map[string]any, _ ArgBuildContext) ([]string, error) {
 		return []string{man.Binary, "{{RT_CRED_PASSWORD}}", "{{UNKNOWN_TOKEN}}"}, nil
 	}))
 	bm := validHTTPFetch(t)
@@ -532,7 +532,7 @@ func TestRegistryArgBuildersDispatchDuplicateAndFallback(t *testing.T) {
 	require.Contains(t, err.Error(), "placeholder")
 
 	unclosedName := fmt.Sprintf("m6_test_builder_unclosed_%d", testBuilderSeq.Add(1))
-	require.NoError(t, RegisterArgBuilder(unclosedName, func(man Manifest, args map[string]any) ([]string, error) {
+	require.NoError(t, RegisterArgBuilder(unclosedName, func(man Manifest, args map[string]any, _ ArgBuildContext) ([]string, error) {
 		return []string{man.Binary, "{{RT_CRED_USER"}, nil
 	}))
 	um := validHTTPFetch(t)
@@ -543,7 +543,7 @@ func TestRegistryArgBuildersDispatchDuplicateAndFallback(t *testing.T) {
 
 func TestBuildArgsUsesCredentialsRequiresCredentialPlaceholder(t *testing.T) {
 	noCredName := fmt.Sprintf("m6_test_builder_nocred_%d", testBuilderSeq.Add(1))
-	require.NoError(t, RegisterArgBuilder(noCredName, func(man Manifest, args map[string]any) ([]string, error) {
+	require.NoError(t, RegisterArgBuilder(noCredName, func(man Manifest, args map[string]any, _ ArgBuildContext) ([]string, error) {
 		return []string{man.Binary, "scan"}, nil
 	}))
 	noCred := validHTTPFetch(t)
@@ -554,7 +554,7 @@ func TestBuildArgsUsesCredentialsRequiresCredentialPlaceholder(t *testing.T) {
 	require.Contains(t, strings.ToLower(err.Error()), "credential placeholder")
 
 	proxyOnlyName := fmt.Sprintf("m6_test_builder_proxyonly_%d", testBuilderSeq.Add(1))
-	require.NoError(t, RegisterArgBuilder(proxyOnlyName, func(man Manifest, args map[string]any) ([]string, error) {
+	require.NoError(t, RegisterArgBuilder(proxyOnlyName, func(man Manifest, args map[string]any, _ ArgBuildContext) ([]string, error) {
 		return []string{man.Binary, "{{RT_PROXY_URL}}"}, nil
 	}))
 	proxyOnly := validHTTPFetch(t)
@@ -565,7 +565,7 @@ func TestBuildArgsUsesCredentialsRequiresCredentialPlaceholder(t *testing.T) {
 	require.Contains(t, strings.ToLower(err.Error()), "credential placeholder")
 
 	credName := fmt.Sprintf("m6_test_builder_usescred_%d", testBuilderSeq.Add(1))
-	require.NoError(t, RegisterArgBuilder(credName, func(man Manifest, args map[string]any) ([]string, error) {
+	require.NoError(t, RegisterArgBuilder(credName, func(man Manifest, args map[string]any, _ ArgBuildContext) ([]string, error) {
 		return []string{man.Binary, "-u", "{{RT_CRED_USER}}", "-p", "{{RT_CRED_PASSWORD}}"}, nil
 	}))
 	cred := validHTTPFetch(t)

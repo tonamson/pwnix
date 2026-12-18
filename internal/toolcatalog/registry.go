@@ -4,12 +4,28 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+
+	"rtresearch/internal/policy"
 )
 
+// ArgBuildContext carries non-secret, already-validated resolution context
+// for argument builders (for example the cloud provider/account/region/endpoint
+// resolved from PreviewScope). Secrets never appear here.
+type ArgBuildContext struct {
+	CloudProvider          string
+	CloudProviderAccountID string
+	CloudAccountID         string
+	Region                 string
+	Endpoint               string
+	CredentialRef          string
+}
+
 // ArgBuilder builds the fixed argv for one tool manifest from an already
-// schema-validated argument map. Builders must return separate argv elements
-// and may only emit allowlisted credential/proxy placeholders.
-type ArgBuilder func(Manifest, map[string]any) ([]string, error)
+// schema-validated argument map and non-secret build context. Builders must
+// return separate argv elements and may only emit allowlisted credential/proxy
+// placeholders for non-cloud credential tools; cloud tools use injected
+// credential files and emit no credential placeholder.
+type ArgBuilder func(Manifest, map[string]any, ArgBuildContext) ([]string, error)
 
 var (
 	argBuildersMu sync.RWMutex
@@ -18,7 +34,7 @@ var (
 
 // RegisterArgBuilder registers a named argument builder (keyed by manifest
 // name). Duplicate, empty, or nil registrations are rejected. Pack
-// implementations register in init() from args_apt.go/args_web2.go.
+// implementations register in init() from args_*.go.
 func RegisterArgBuilder(name string, fn ArgBuilder) error {
 	if strings.TrimSpace(name) == "" || name != strings.TrimSpace(name) {
 		return fmt.Errorf("toolcatalog: arg builder name is required")
@@ -42,16 +58,23 @@ func lookupArgBuilder(name string) (ArgBuilder, bool) {
 	return fn, ok
 }
 
-// BuildArgs returns the complete argv for manifest and validated args. It
-// consults the builder registry first, then the existing built-in builders,
-// and validates credential placeholders in the resulting argv.
-func BuildArgs(manifest Manifest, args map[string]any) ([]string, error) {
+// BuildArgs returns the complete argv for manifest and validated args. An
+// optional ArgBuildContext supplies non-secret resolution context (required by
+// cloud builders). It consults the builder registry first, then the existing
+// built-in builders, and validates credential placeholders in the resulting
+// argv. Cloud manifests use post-start credential file injection and must not
+// place credential placeholders in argv.
+func BuildArgs(manifest Manifest, args map[string]any, ctx ...ArgBuildContext) ([]string, error) {
 	var (
 		argv []string
 		err  error
 	)
 	if fn, ok := lookupArgBuilder(manifest.Name); ok {
-		argv, err = fn(manifest, args)
+		var buildCtx ArgBuildContext
+		if len(ctx) > 0 {
+			buildCtx = ctx[0]
+		}
+		argv, err = fn(manifest, args, buildCtx)
 	} else {
 		argv, err = builtinArgBuilder(manifest, args)
 	}
@@ -61,7 +84,11 @@ func BuildArgs(manifest Manifest, args map[string]any) ([]string, error) {
 	if err := ValidateCredentialPlaceholders(argv); err != nil {
 		return nil, fmt.Errorf("invalid credential placeholder in argv: %w", err)
 	}
-	if manifest.UsesCredentials && !argvUsesCredentialPlaceholder(argv) {
+	cloudFileCreds := manifest.Pack == policy.PackCloud && manifest.UsesCredentials
+	if cloudFileCreds && argvUsesCredentialPlaceholder(argv) {
+		return nil, fmt.Errorf("manifest %q uses injected credential files and must not place credential placeholders in argv", manifest.Name)
+	}
+	if manifest.UsesCredentials && !cloudFileCreds && !argvUsesCredentialPlaceholder(argv) {
 		return nil, fmt.Errorf("manifest %q uses_credentials but builder argv contains no credential placeholder", manifest.Name)
 	}
 	return argv, nil

@@ -1,0 +1,81 @@
+{
+  "name": "stratus_run",
+  "description": "Detonate one curated Stratus Red Team cloud adversary-emulation technique and always request cleanup; lab-cloud only, cloud_write step-up, emits cleanup status JSON.",
+  "pack": "cloud",
+  "class": "cloud",
+  "image": "rt-cloud-tools:local",
+  "binary": "/usr/local/bin/rt-stratus",
+  "argv_prefix": [
+    "/usr/local/bin/rt-stratus"
+  ],
+  "input_schema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "cloud_account_id": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 128,
+        "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$"
+      },
+      "credential_ref": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 128,
+        "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$"
+      },
+      "technique_id": {
+        "type": "string",
+        "enum": [
+          "aws.credential-access.ec2-steal-instance-credentials",
+          "aws.defense-evasion.cloudtrail-delete",
+          "aws.defense-evasion.cloudtrail-stop",
+          "aws.persistence.iam-create-admin-user",
+          "aws.persistence.iam-create-user-login-profile",
+          "aws.exfiltration.ec2-security-group-open-port-22-ingress",
+          "azure.persistence.create-user-account",
+          "azure.persistence.add-user-to-group",
+          "azure.defense-evasion.delete-webapp",
+          "gcp.persistence.create-admin-service-account",
+          "gcp.persistence.create-service-account-key",
+          "gcp.privilege-escalation.impersonate-service-accounts"
+        ]
+      },
+      "region": {
+        "type": "string",
+        "pattern": "^(us|eu|ap|sa|ca|me|af|il|cn|gov|au|br|jp|sg|uk|de|fr|in|kr|europe|asia|australia|southamerica|northamerica)-(east|west|north|south|central|northeast|northwest|southeast|southwest)([0-9]|-[0-9])$|^(eastus|eastus2|westus|westus2|westus3|centralus|northcentralus|southcentralus|westcentralus|canadacentral|canadaeast|brazilsouth|northeurope|westeurope|uksouth|ukwest|francecentral|germanywestcentral|switzerlandnorth|norwayeast|swedencentral|uaenorth|qatarcentral|southafricanorth|centralindia|southindia|westindia|japaneast|japanwest|koreacentral|koreasouth|australiaeast|australiasoutheast|southeastasia|eastasia)$"
+      },
+      "timeout_s": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 900
+      }
+    },
+    "required": [
+      "cloud_account_id",
+      "credential_ref",
+      "technique_id"
+    ]
+  },
+  "risk": "high",
+  "network_mode": "cloud_lab",
+  "output_parser": "stratus-json",
+  "allowed_roles": [
+    "exploit"
+  ],
+  "timeout_max_s": 900,
+  "max_output_bytes": 524288,
+  "requires_approval": true,
+  "version": "1",
+  "license": "Apache-2.0",
+  "license_note": "Stratus Red Team upstream DataDog/stratus-red-team LICENSE (Apache-2.0); pinned release version recorded in image labels",
+  "uses_credentials": true,
+  "approval_class": "cloud_write",
+  "lab_profile": "lab-cloud",
+  "lab_only": true,
+  "sandbox_limits": {
+    "memory_bytes": 536870912,
+    "nano_cpus": 0.5,
+    "pids_limit": 256
+  }
+}

@@ -1,0 +1,94 @@
+{
+  "name": "pacu_action",
+  "description": "Run one curated Pacu AWS module action with fixed wrapper argv and broker-injected credential files in the lab-cloud profile; read actions are cloud_read/medium and mutating actions are cloud_write/high requiring step-up approval.",
+  "pack": "cloud",
+  "class": "cloud",
+  "image": "rt-cloud-tools:local",
+  "binary": "/usr/local/bin/rt-pacu",
+  "argv_prefix": [
+    "/usr/local/bin/rt-pacu"
+  ],
+  "input_schema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "cloud_account_id": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 128,
+        "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$"
+      },
+      "credential_ref": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 128,
+        "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$"
+      },
+      "action": {
+        "type": "string",
+        "enum": [
+          "whoami",
+          "list_services",
+          "enum_iam",
+          "enum_s3",
+          "enum_ec2",
+          "enum_lambda",
+          "enum_cloudtrail",
+          "privesc_scan",
+          "iam_backdoor_users_keys",
+          "iam_backdoor_assume_role",
+          "lambda_backdoor_new_roles"
+        ]
+      },
+      "region": {
+        "type": "string",
+        "pattern": "^(us|eu|ap|sa|ca|me|af|il|cn|gov|au|br|jp|sg|uk|de|fr|in|kr|europe|asia|australia|southamerica|northamerica)-(east|west|north|south|central|northeast|northwest|southeast|southwest)([0-9]|-[0-9])$|^(eastus|eastus2|westus|westus2|westus3|centralus|northcentralus|southcentralus|westcentralus|canadacentral|canadaeast|brazilsouth|northeurope|westeurope|uksouth|ukwest|francecentral|germanywestcentral|switzerlandnorth|norwayeast|swedencentral|uaenorth|qatarcentral|southafricanorth|centralindia|southindia|westindia|japaneast|japanwest|koreacentral|koreasouth|australiaeast|australiasoutheast|southeastasia|eastasia)$"
+      },
+      "timeout_s": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 900
+      }
+    },
+    "required": [
+      "cloud_account_id",
+      "credential_ref",
+      "action"
+    ]
+  },
+  "risk": "medium",
+  "network_mode": "cloud_lab",
+  "output_parser": "pacu-json",
+  "allowed_roles": [
+    "exploit"
+  ],
+  "timeout_max_s": 900,
+  "max_output_bytes": 524288,
+  "requires_approval": true,
+  "version": "1",
+  "license": "BSD-3-Clause",
+  "license_note": "Pacu upstream RhinoSecurityLabs/pacu LICENSE (BSD-3-Clause); pinned release version recorded in image labels",
+  "uses_credentials": true,
+  "approval_class": "cloud_read",
+  "action_policy": {
+    "iam_backdoor_users_keys": {
+      "approval_class": "cloud_write",
+      "risk": "high"
+    },
+    "iam_backdoor_assume_role": {
+      "approval_class": "cloud_write",
+      "risk": "high"
+    },
+    "lambda_backdoor_new_roles": {
+      "approval_class": "cloud_write",
+      "risk": "high"
+    }
+  },
+  "lab_profile": "lab-cloud",
+  "lab_only": true,
+  "sandbox_limits": {
+    "memory_bytes": 536870912,
+    "nano_cpus": 0.5,
+    "pids_limit": 256
+  }
+}

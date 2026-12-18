@@ -26,7 +26,7 @@ const (
 // returns the complete argv: the fixed argv prefix plus tool-specific flags
 // (or the interpreter argv for poc_runner). Agent-provided values are always
 // separate argv elements, never shell text.
-func (m Manifest) BuildArgs(args json.RawMessage) ([]string, error) {
+func (m Manifest) BuildArgs(args json.RawMessage, ctx ...ArgBuildContext) ([]string, error) {
 	if err := Validate(m); err != nil {
 		return nil, fmt.Errorf("invalid manifest %q: %w", m.Name, err)
 	}
@@ -45,7 +45,7 @@ func (m Manifest) BuildArgs(args json.RawMessage) ([]string, error) {
 	if err := schema.Validate(value); err != nil {
 		return nil, fmt.Errorf("args schema validation failed: %w", err)
 	}
-	return BuildArgs(m, obj)
+	return BuildArgs(m, obj, ctx...)
 }
 
 func builtinArgBuilder(m Manifest, obj map[string]any) ([]string, error) {

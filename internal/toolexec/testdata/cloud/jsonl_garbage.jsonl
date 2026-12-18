@@ -1,0 +1,2 @@
+{"provider":"aws","type":"bucket","name":"acme-logs","url":"https://acme-logs.s3.amazonaws.com","status":"open"}
+not-json-line

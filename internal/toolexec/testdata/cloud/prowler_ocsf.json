@@ -1,0 +1,26 @@
+[
+  {
+    "id": "prowler-s3-public",
+    "finding_info": {"uid": "prowler-s3-public", "title": "S3 bucket allows public read"},
+    "severity_id": 4,
+    "status": "FAIL",
+    "provider": "aws",
+    "account_id": "123456789012",
+    "resource": "arn:aws:s3:::acme-logs",
+    "region": "us-east-1",
+    "service_name": "s3",
+    "description": "Bucket policy grants public read; leaked AKIAIOSFODNN7EXAMPLE token=supersecretvalue"
+  },
+  {
+    "id": "prowler-iam-root",
+    "title": "Root account lacks MFA",
+    "severity": "medium",
+    "status": "FAIL",
+    "provider": "aws",
+    "account_id": "123456789012",
+    "resource": "arn:aws:iam::123456789012:root",
+    "region": "global",
+    "service_name": "iam",
+    "description": "Enable MFA on root"
+  }
+]

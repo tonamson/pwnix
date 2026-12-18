@@ -1,0 +1,26 @@
+{
+  "provider": "aws",
+  "account_id": "acct-a1",
+  "services": {
+    "iam": {
+      "findings": {
+        "iam-root-mfa": {
+          "description": "Root account without MFA token=scoutsecret",
+          "level": "danger",
+          "flagged_items": ["arn:aws:iam::123456789012:root"]
+        }
+      },
+      "resources": [
+        {"id": "arn:aws:iam::123456789012:root", "name": "root", "type": "user", "region": "global"}
+      ]
+    },
+    "s3": {
+      "findings": [
+        {"id": "s3-bucket-public", "title": "Public bucket", "severity": "high", "status": "flagged", "resource": "arn:aws:s3:::acme-logs", "region": "us-east-1"}
+      ]
+    }
+  },
+  "resources": [
+    {"id": "arn:aws:s3:::acme-logs", "name": "acme-logs", "type": "bucket", "region": "us-east-1"}
+  ]
+}

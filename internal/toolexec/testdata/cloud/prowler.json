@@ -1,0 +1,8 @@
+{
+  "provider": "aws",
+  "account_ref": "acct-a1",
+  "findings": [
+    {"id": "check-1", "title": "CloudTrail not encrypted", "severity": "high", "status": "FAIL", "resource": "trail/acme", "region": "us-east-1", "service": "cloudtrail"},
+    {"id": "check-2", "title": "GuardDuty enabled", "severity": "low", "status": "PASS", "resource": "detector/acme", "region": "us-east-1", "service": "guardduty"}
+  ]
+}

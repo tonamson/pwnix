@@ -29,7 +29,7 @@ import (
 const gatewayTestToolName = "gateway_test_probe"
 
 func init() {
-	_ = toolcatalog.RegisterArgBuilder(gatewayTestToolName, func(m toolcatalog.Manifest, args map[string]any) ([]string, error) {
+	_ = toolcatalog.RegisterArgBuilder(gatewayTestToolName, func(m toolcatalog.Manifest, args map[string]any, _ toolcatalog.ArgBuildContext) ([]string, error) {
 		argv := append([]string(nil), m.ArgvPrefix...)
 		if target, ok := args["target"].(string); ok && target != "" {
 			argv = append(argv, target)

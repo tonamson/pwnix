@@ -1,0 +1,4 @@
+GARBAGE OUTPUT
+Authorization: Bearer supersecrettoken123
+password=topsecretvalue
+AKIAIOSFODNN7EXAMPLE end

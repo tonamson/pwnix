@@ -1,0 +1,7 @@
+{
+  "technique_id": "aws.persistence.iam-create-admin-user",
+  "provider": "aws",
+  "account_ref": "acct-a1",
+  "detonate": {"status": "success", "resources": [{"id": "user/admin", "type": "iam-user", "region": "us-east-1"}]},
+  "cleanup": {"status": "success"}
+}

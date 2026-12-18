@@ -1,0 +1,64 @@
+{
+  "name": "scoutsuite_scan",
+  "description": "Run pinned ScoutSuite multi-cloud security audit with fixed wrapper argv and broker-injected credential files; writes JSON reports to /work/out for collected-file parsing. Uses the separate GPL-2.0-only image.",
+  "pack": "cloud",
+  "class": "cloud",
+  "image": "rt-cloud-scoutsuite:local",
+  "binary": "/usr/local/bin/rt-cloud-scoutsuite",
+  "argv_prefix": [
+    "/usr/local/bin/rt-cloud-scoutsuite"
+  ],
+  "input_schema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "cloud_account_id": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 128,
+        "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$"
+      },
+      "credential_ref": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 128,
+        "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$"
+      },
+      "region": {
+        "type": "string",
+        "pattern": "^(us|eu|ap|sa|ca|me|af|il|cn|gov|au|br|jp|sg|uk|de|fr|in|kr|europe|asia|australia|southamerica|northamerica)-(east|west|north|south|central|northeast|northwest|southeast|southwest)([0-9]|-[0-9])$|^(eastus|eastus2|westus|westus2|westus3|centralus|northcentralus|southcentralus|westcentralus|canadacentral|canadaeast|brazilsouth|northeurope|westeurope|uksouth|ukwest|francecentral|germanywestcentral|switzerlandnorth|norwayeast|swedencentral|uaenorth|qatarcentral|southafricanorth|centralindia|southindia|westindia|japaneast|japanwest|koreacentral|koreasouth|australiaeast|australiasoutheast|southeastasia|eastasia)$"
+      },
+      "timeout_s": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 1800
+      }
+    },
+    "required": [
+      "cloud_account_id",
+      "credential_ref"
+    ]
+  },
+  "risk": "medium",
+  "network_mode": "cloud",
+  "output_parser": "scoutsuite-json",
+  "allowed_roles": [
+    "recon",
+    "analyst",
+    "exploit",
+    "verifier"
+  ],
+  "timeout_max_s": 1800,
+  "max_output_bytes": 1048576,
+  "requires_approval": true,
+  "version": "1",
+  "license": "GPL-2.0-only",
+  "license_note": "ScoutSuite upstream nccgroup/ScoutSuite LICENSE (GPL-2.0); internal-only, not redistributed; separate optional image; manifest present only when image pin/build verified, else omitted and documented skip",
+  "uses_credentials": true,
+  "approval_class": "cloud_read",
+  "sandbox_limits": {
+    "memory_bytes": 536870912,
+    "nano_cpus": 0.5,
+    "pids_limit": 256
+  }
+}

@@ -40,7 +40,7 @@ func mustRegisterPackParser(name string, fn ParserFunc) {
 }
 
 func init() {
-	mustRegisterPackBuilder(packCredTool, func(m toolcatalog.Manifest, args map[string]any) ([]string, error) {
+	mustRegisterPackBuilder(packCredTool, func(m toolcatalog.Manifest, args map[string]any, _ toolcatalog.ArgBuildContext) ([]string, error) {
 		if _, ok := args["credential_ref"].(string); !ok {
 			return nil, fmt.Errorf("credential_ref is required")
 		}
@@ -52,21 +52,21 @@ func init() {
 			"-H", "{{RT_CRED_NTHASH}}",
 		}, nil
 	})
-	mustRegisterPackBuilder(packProxyTool, func(m toolcatalog.Manifest, args map[string]any) ([]string, error) {
+	mustRegisterPackBuilder(packProxyTool, func(m toolcatalog.Manifest, args map[string]any, _ toolcatalog.ArgBuildContext) ([]string, error) {
 		target, ok := args["target"].(string)
 		if !ok || strings.TrimSpace(target) == "" {
 			return nil, fmt.Errorf("target is required")
 		}
 		return []string{m.Binary, "--proxy", "{{RT_PROXY_URL}}", "--target", target}, nil
 	})
-	mustRegisterPackBuilder(packDataTool, func(m toolcatalog.Manifest, args map[string]any) ([]string, error) {
+	mustRegisterPackBuilder(packDataTool, func(m toolcatalog.Manifest, args map[string]any, _ toolcatalog.ArgBuildContext) ([]string, error) {
 		id, ok := args["wordlist_id"].(string)
 		if !ok || id == "" {
 			return nil, fmt.Errorf("wordlist_id is required")
 		}
 		return []string{m.Binary, "--wordlist", "/work/data/" + id}, nil
 	})
-	mustRegisterPackBuilder(packDataThree, func(m toolcatalog.Manifest, args map[string]any) ([]string, error) {
+	mustRegisterPackBuilder(packDataThree, func(m toolcatalog.Manifest, args map[string]any, _ toolcatalog.ArgBuildContext) ([]string, error) {
 		out := []string{m.Binary}
 		for _, field := range []string{"a", "b", "c"} {
 			id, ok := args[field].(string)
@@ -77,13 +77,13 @@ func init() {
 		}
 		return out, nil
 	})
-	mustRegisterPackBuilder(packCollectTool, func(m toolcatalog.Manifest, args map[string]any) ([]string, error) {
+	mustRegisterPackBuilder(packCollectTool, func(m toolcatalog.Manifest, args map[string]any, _ toolcatalog.ArgBuildContext) ([]string, error) {
 		return []string{m.Binary, "-u", "{{RT_CRED_USER}}", "-p", "{{RT_CRED_PASSWORD}}"}, nil
 	})
-	mustRegisterPackBuilder(packArchiveTool, func(m toolcatalog.Manifest, args map[string]any) ([]string, error) {
+	mustRegisterPackBuilder(packArchiveTool, func(m toolcatalog.Manifest, args map[string]any, _ toolcatalog.ArgBuildContext) ([]string, error) {
 		return []string{m.Binary, "/work/input"}, nil
 	})
-	mustRegisterPackBuilder(packLimitsTool, func(m toolcatalog.Manifest, args map[string]any) ([]string, error) {
+	mustRegisterPackBuilder(packLimitsTool, func(m toolcatalog.Manifest, args map[string]any, _ toolcatalog.ArgBuildContext) ([]string, error) {
 		query, ok := args["query"].(string)
 		if !ok || strings.TrimSpace(query) == "" {
 			return nil, fmt.Errorf("query is required")

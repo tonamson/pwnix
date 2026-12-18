@@ -1,0 +1,60 @@
+{
+  "name": "cloud_enum_scan",
+  "description": "Run pinned cloud_enum public-resource OSINT for one strict keyword; credential-free and restricted to the declared public cloud-storage host allowlist over research egress.",
+  "pack": "cloud",
+  "class": "cloud_osint",
+  "image": "rt-cloud-tools:local",
+  "binary": "/usr/local/bin/rt-cloud-enum",
+  "argv_prefix": [
+    "/usr/local/bin/rt-cloud-enum"
+  ],
+  "input_schema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "keyword": {
+        "type": "string",
+        "pattern": "^[a-z0-9][a-z0-9-]{1,62}$"
+      },
+      "timeout_s": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 300
+      }
+    },
+    "required": [
+      "keyword"
+    ]
+  },
+  "risk": "medium",
+  "network_mode": "research",
+  "output_parser": "cloud-enum-json",
+  "allowed_roles": [
+    "recon",
+    "analyst"
+  ],
+  "timeout_max_s": 300,
+  "max_output_bytes": 524288,
+  "requires_approval": true,
+  "version": "1",
+  "license": "MIT",
+  "license_note": "cloud_enum upstream initstring/cloud_enum LICENSE (MIT); pinned release version recorded in image labels",
+  "approval_class": "cloud_read",
+  "research_hosts": [
+    "s3.amazonaws.com",
+    "*.s3.amazonaws.com",
+    "blob.core.windows.net",
+    "*.blob.core.windows.net",
+    "storage.googleapis.com",
+    "*.storage.googleapis.com",
+    "digitaloceanspaces.com",
+    "*.digitaloceanspaces.com",
+    "cloudflarestorage.com",
+    "*.cloudflarestorage.com"
+  ],
+  "sandbox_limits": {
+    "memory_bytes": 536870912,
+    "nano_cpus": 0.5,
+    "pids_limit": 256
+  }
+}
