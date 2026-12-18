@@ -76,7 +76,7 @@
   "max_output_bytes": 262144,
   "requires_approval": true,
   "version": "1",
-  "checksum": "sha256:33e5a217f75819147303c4afb371dc74ba1c8af07ede208f535f8a7fd73281d0",
+  "checksum": "sha256:2906721226a1178684acf2d414f6dcabc447520a737ebc595aab9cb5db3024d7",
   "license": "Nmap Public Source License",
   "license_note": "NPSL 0.95 (GPLv2-derived); internal-only, not redistributed by default; upstream NPSL notice bundled in rt-tools-apt:local at /usr/share/licenses/rt-tools-apt/nmap-NPSL.txt. The curated six-script subset only is installed; vulners (requires API key) and vulscan (GPL-3.0 offline CSV not bundled) are excluded.",
   "gateway_protocols": [

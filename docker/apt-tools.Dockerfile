@@ -26,6 +26,12 @@
 #
 # The image contains no API keys/secrets. Runtime smoke checks run at build
 # time as well as in TestBuildToolImageInDind.
+# Two fixed-path wrappers normalize pinned upstream output behavior:
+#   - /usr/local/bin/bloodhound-collect normalizes BloodHound.py 1.9.0
+#     timestamped JSON outputs to /work/out/bh/*.json or /work/out/bh.zip.
+#   - /opt/venv/bin/certipy runs pinned Certipy 5.1.0 with relative output
+#     prefix "certipy" in /work/out so /work/out/certipy_Certipy.json is
+#     written despite Certipy's output-path slash sanitization.
 FROM alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f AS builder
 
 ENV PIP_NO_CACHE_DIR=1 \
@@ -187,16 +193,22 @@ COPY --from=builder /opt/ruby-gems /opt/ruby-gems
 COPY --from=builder /usr/local/bin/kerbrute /usr/local/bin/kerbrute
 COPY --from=builder /out/nmap/scripts/ /usr/share/nmap/scripts/
 COPY --from=builder /out/licenses/ /usr/share/licenses/rt-tools-apt/
+COPY bloodhound-collect.py /usr/local/bin/bloodhound-collect
+COPY certipy-wrapper.py /opt/venv/bin/certipy-wrapper
 
 # Impacket 0.13.1 installs sealed-script entry points named <script>.py; expose
 # the fixed impacket-* command names used by the APT manifests as symlinks.
+# Install the Certipy output-path wrapper around the pinned entry point.
 RUN set -eux; \
     ln -sf /opt/venv/bin/secretsdump.py /usr/local/bin/impacket-secretsdump; \
     ln -sf /opt/venv/bin/GetNPUsers.py /usr/local/bin/impacket-GetNPUsers; \
     ln -sf /opt/venv/bin/GetUserSPNs.py /usr/local/bin/impacket-GetUserSPNs; \
     ln -sf /opt/venv/bin/smbclient.py /usr/local/bin/impacket-smbclient; \
     ln -sf /opt/venv/bin/wmiexec.py /usr/local/bin/impacket-wmiexec; \
-    chmod 0755 /usr/local/bin/kerbrute; \
+    mv /opt/venv/bin/certipy /opt/venv/bin/certipy-real; \
+    install -m 0755 /opt/venv/bin/certipy-wrapper /opt/venv/bin/certipy; \
+    rm -f /opt/venv/bin/certipy-wrapper; \
+    chmod 0755 /usr/local/bin/bloodhound-collect /usr/local/bin/kerbrute; \
     addgroup -g 65532 rt; \
     adduser -D -u 65532 -G rt -H -h /tmp -s /sbin/nologin rt; \
     mkdir -p /work /tmp/cache /tmp/config /tmp/data; \
@@ -229,6 +241,10 @@ RUN set -eux; \
     nxc smb --help >/dev/null; \
     nxc ldap --help >/dev/null; \
     bloodhound-python --help >/dev/null; \
+    test -x /usr/local/bin/bloodhound-collect; \
+    test -x /opt/venv/bin/certipy; \
+    test -x /opt/venv/bin/certipy-real; \
+    python3 -c 'import ast; ast.parse(open("/usr/local/bin/bloodhound-collect").read()); ast.parse(open("/opt/venv/bin/certipy").read()); ast.parse(open("/opt/venv/bin/certipy-real").read()); print("apt-wrappers-syntax-ok")'; \
     kerbrute --help >/dev/null; \
     evil-winrm --version 2>&1 | grep -q "4.1"; \
     evil-winrm --help >/dev/null; \

@@ -55,7 +55,7 @@
   "max_output_bytes": 262144,
   "requires_approval": true,
   "version": "1",
-  "checksum": "sha256:33e5a217f75819147303c4afb371dc74ba1c8af07ede208f535f8a7fd73281d0",
+  "checksum": "sha256:2906721226a1178684acf2d414f6dcabc447520a737ebc595aab9cb5db3024d7",
   "license": "Apache-2.0",
   "license_note": "Kerbrute 1.0.3 is Apache-2.0; upstream LICENSE bundled in rt-tools-apt:local at /usr/share/licenses/rt-tools-apt/kerbrute-LICENSE.txt. Action allowlist v1 is userenum only; passwordspray is deferred to V2.",
   "data_inputs": [

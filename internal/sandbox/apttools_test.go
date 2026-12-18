@@ -51,6 +51,8 @@ func TestAPTToolImageEmbeddedSyncAndSpec(t *testing.T) {
 	repoRequirements := readRepoFile(t, "docker", "apt-requirements.txt")
 	repoBuildRequirements := readRepoFile(t, "docker", "apt-build-requirements.txt")
 	repoGems := readRepoFile(t, "docker", "apt-gems.txt")
+	repoBloodHoundCollect := readRepoFile(t, "docker", "bloodhound-collect.py")
+	repoCertipyWrapper := readRepoFile(t, "docker", "certipy-wrapper.py")
 
 	require.Equal(t, repoDockerfile, aptToolsDockerfile,
 		"docker/apt-tools.Dockerfile and internal/sandbox/apttools.go must stay in sync")
@@ -58,11 +60,15 @@ func TestAPTToolImageEmbeddedSyncAndSpec(t *testing.T) {
 	require.Equal(t, repoRequirements, aptToolsRequirements)
 	require.Equal(t, repoBuildRequirements, aptToolsBuildRequirements)
 	require.Equal(t, repoGems, aptToolsGems)
+	require.Equal(t, repoBloodHoundCollect, aptToolsBloodHoundCollect)
+	require.Equal(t, repoCertipyWrapper, aptToolsCertipyWrapper)
 
 	require.Equal(t, map[string][]byte{
 		"apt-build-requirements.txt": []byte(repoBuildRequirements),
 		"apt-requirements.txt":       []byte(repoRequirements),
 		"apt-gems.txt":               []byte(repoGems),
+		"bloodhound-collect.py":      []byte(repoBloodHoundCollect),
+		"certipy-wrapper.py":         []byte(repoCertipyWrapper),
 	}, spec.BuildFiles)
 
 	// Checksum is the real sha256 of the embedded Dockerfile in the registry
@@ -288,6 +294,16 @@ func TestAPTToolImageCapabilityAndSkips(t *testing.T) {
 		require.Contains(t, aptToolsDockerfile, script)
 	}
 	require.NotContains(t, aptToolsDockerfile, "nmap-scripts=")
+
+	// Pinned output-normalization wrappers are installed and syntax-checked in
+	// the image build smoke.
+	for _, want := range []string{
+		"/usr/local/bin/bloodhound-collect",
+		"/opt/venv/bin/certipy-real",
+		"apt-wrappers-syntax-ok",
+	} {
+		require.Contains(t, aptToolsDockerfile, want)
+	}
 }
 
 func TestAPTToolImageLazyBuildAndStartupUnaffected(t *testing.T) {
@@ -315,12 +331,15 @@ func TestAPTToolImageLazyBuildAndStartupUnaffected(t *testing.T) {
 	entries := tarEntriesMap(t, builds[0].Tar)
 	require.ElementsMatch(t, []string{
 		"Dockerfile", "apt-build-requirements.txt", "apt-requirements.txt", "apt-gems.txt",
+		"bloodhound-collect.py", "certipy-wrapper.py",
 	}, tarEntryNames(entries))
 	require.Equal(t, spec.Dockerfile, string(entries["Dockerfile"].Data))
 	require.Equal(t, int64(0o644), entries["Dockerfile"].Mode)
 	require.Equal(t, aptToolsRequirements, string(entries["apt-requirements.txt"].Data))
 	require.Equal(t, aptToolsBuildRequirements, string(entries["apt-build-requirements.txt"].Data))
 	require.Equal(t, aptToolsGems, string(entries["apt-gems.txt"].Data))
+	require.Equal(t, aptToolsBloodHoundCollect, string(entries["bloodhound-collect.py"].Data))
+	require.Equal(t, aptToolsCertipyWrapper, string(entries["certipy-wrapper.py"].Data))
 
 	// Subsequent calls are no-ops.
 	require.NoError(t, m.EnsureToolImage(context.Background(), aptToolsExpectedImageRef))

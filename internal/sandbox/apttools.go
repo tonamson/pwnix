@@ -26,6 +26,8 @@ var aptToolsExpectedPaths = []string{
 	"/opt/venv/bin/nxc",
 	"/opt/venv/bin/certipy",
 	"/opt/venv/bin/bloodhound-python",
+	"/usr/local/bin/bloodhound-collect",
+	"/opt/venv/bin/certipy-real",
 	"/usr/local/bin/kerbrute",
 	"/opt/ruby-gems/bin/evil-winrm",
 	"/usr/local/bin/impacket-secretsdump",
@@ -81,6 +83,12 @@ const aptToolsDockerfile = `# Pinned APT/internal tool image built lazily inside
 #
 # The image contains no API keys/secrets. Runtime smoke checks run at build
 # time as well as in TestBuildToolImageInDind.
+# Two fixed-path wrappers normalize pinned upstream output behavior:
+#   - /usr/local/bin/bloodhound-collect normalizes BloodHound.py 1.9.0
+#     timestamped JSON outputs to /work/out/bh/*.json or /work/out/bh.zip.
+#   - /opt/venv/bin/certipy runs pinned Certipy 5.1.0 with relative output
+#     prefix "certipy" in /work/out so /work/out/certipy_Certipy.json is
+#     written despite Certipy's output-path slash sanitization.
 FROM alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f AS builder
 
 ENV PIP_NO_CACHE_DIR=1 \
@@ -242,16 +250,22 @@ COPY --from=builder /opt/ruby-gems /opt/ruby-gems
 COPY --from=builder /usr/local/bin/kerbrute /usr/local/bin/kerbrute
 COPY --from=builder /out/nmap/scripts/ /usr/share/nmap/scripts/
 COPY --from=builder /out/licenses/ /usr/share/licenses/rt-tools-apt/
+COPY bloodhound-collect.py /usr/local/bin/bloodhound-collect
+COPY certipy-wrapper.py /opt/venv/bin/certipy-wrapper
 
 # Impacket 0.13.1 installs sealed-script entry points named <script>.py; expose
 # the fixed impacket-* command names used by the APT manifests as symlinks.
+# Install the Certipy output-path wrapper around the pinned entry point.
 RUN set -eux; \
     ln -sf /opt/venv/bin/secretsdump.py /usr/local/bin/impacket-secretsdump; \
     ln -sf /opt/venv/bin/GetNPUsers.py /usr/local/bin/impacket-GetNPUsers; \
     ln -sf /opt/venv/bin/GetUserSPNs.py /usr/local/bin/impacket-GetUserSPNs; \
     ln -sf /opt/venv/bin/smbclient.py /usr/local/bin/impacket-smbclient; \
     ln -sf /opt/venv/bin/wmiexec.py /usr/local/bin/impacket-wmiexec; \
-    chmod 0755 /usr/local/bin/kerbrute; \
+    mv /opt/venv/bin/certipy /opt/venv/bin/certipy-real; \
+    install -m 0755 /opt/venv/bin/certipy-wrapper /opt/venv/bin/certipy; \
+    rm -f /opt/venv/bin/certipy-wrapper; \
+    chmod 0755 /usr/local/bin/bloodhound-collect /usr/local/bin/kerbrute; \
     addgroup -g 65532 rt; \
     adduser -D -u 65532 -G rt -H -h /tmp -s /sbin/nologin rt; \
     mkdir -p /work /tmp/cache /tmp/config /tmp/data; \
@@ -284,6 +298,10 @@ RUN set -eux; \
     nxc smb --help >/dev/null; \
     nxc ldap --help >/dev/null; \
     bloodhound-python --help >/dev/null; \
+    test -x /usr/local/bin/bloodhound-collect; \
+    test -x /opt/venv/bin/certipy; \
+    test -x /opt/venv/bin/certipy-real; \
+    python3 -c 'import ast; ast.parse(open("/usr/local/bin/bloodhound-collect").read()); ast.parse(open("/opt/venv/bin/certipy").read()); ast.parse(open("/opt/venv/bin/certipy-real").read()); print("apt-wrappers-syntax-ok")'; \
     kerbrute --help >/dev/null; \
     evil-winrm --version 2>&1 | grep -q "4.1"; \
     evil-winrm --help >/dev/null; \
@@ -616,6 +634,242 @@ xmltodict==1.1.1 \
     --hash=sha256:3a039b00d42d599c1d558cfde30e53b803f3cb4328631b56cd2b154f86998445
 `
 
+// aptToolsBloodHoundCollect is the embedded fixed-path wrapper around pinned
+// BloodHound.py 1.9.0 that normalizes timestamped output files to
+// /work/out/bh/<kind>.json or /work/out/bh.zip. It must stay byte-identical to
+// docker/bloodhound-collect.py (verified by tests).
+const aptToolsBloodHoundCollect = `#!/opt/venv/bin/python3
+"""Fixed-argv wrapper around pinned BloodHound.py 1.9.0 output collection.
+
+BloodHound.py 1.9.0 treats -op as a filename prefix (not a directory),
+writes timestamped files such as /work/out/bh_<YYYYMMDDHHMMSS>_users.json,
+and its --zip mode only zips files found in the current working directory
+whose names start with the absolute prefix, producing an empty archive.
+
+This wrapper keeps the fixed manifest argv, strips upstream --zip handling,
+and normalizes completed outputs to the exact paths collected by sandbox:
+  - zip=false: /work/out/bh/<kind>.json
+  - zip=true:  /work/out/bh.zip with <kind>.json members
+All arguments are passed to the pinned binary as an argv list (never a shell).
+"""
+
+import os
+import re
+import subprocess
+import sys
+import zipfile
+
+REAL_BINARY = "/opt/venv/bin/bloodhound-python"
+OUT_DIR = "/work/out"
+PREFIX = "/work/out/bh"
+KINDS_DEFAULT = ("users", "groups", "computers", "domains")
+KINDS_ALL = KINDS_DEFAULT + ("gpos", "ous", "containers")
+OUTPUT_FILE_RE = re.compile(r"^bh_\d{14}_([a-z]+)(_\d{2})?\.json$")
+
+
+class WrapperError(Exception):
+    pass
+
+
+def parse_args(argv):
+    real_args = []
+    want_zip = False
+    collection = None
+    prefix_count = 0
+    i = 0
+    while i < len(argv):
+        arg = argv[i]
+        if arg == "--zip":
+            if want_zip:
+                raise WrapperError("duplicate --zip")
+            want_zip = True
+            i += 1
+            continue
+        if arg in ("-op", "--outputprefix"):
+            if i + 1 >= len(argv) or argv[i + 1] != PREFIX:
+                raise WrapperError("output prefix must be /work/out/bh")
+            prefix_count += 1
+            real_args.extend([arg, argv[i + 1]])
+            i += 2
+            continue
+        if arg.startswith("-op=") or arg.startswith("--outputprefix="):
+            raise WrapperError("output prefix must use separate -op value arguments")
+        if arg in ("-c", "--collectionmethod"):
+            if collection is not None:
+                raise WrapperError("duplicate collection method")
+            if i + 1 >= len(argv) or argv[i + 1] not in ("Default", "All"):
+                raise WrapperError("collection method must be Default or All")
+            collection = argv[i + 1]
+            real_args.extend([arg, collection])
+            i += 2
+            continue
+        if arg.startswith("-c=") or arg.startswith("--collectionmethod="):
+            raise WrapperError("collection method must use separate -c value arguments")
+        real_args.append(arg)
+        i += 1
+    if prefix_count != 1:
+        raise WrapperError("exactly one -op /work/out/bh prefix is required")
+    if collection is None:
+        raise WrapperError("collection method is required")
+    return real_args, want_zip, collection
+
+
+def normalize_outputs(out_dir, kinds, want_zip):
+    by_kind = {}
+    rotated = []
+    for name in sorted(os.listdir(out_dir)):
+        match = OUTPUT_FILE_RE.match(name)
+        if not match:
+            continue
+        kind = match.group(1)
+        if match.group(2):
+            rotated.append(name)
+            continue
+        if kind in kinds:
+            by_kind.setdefault(kind, []).append(name)
+    if rotated:
+        raise WrapperError("rotated bloodhound output files are not supported")
+    missing = [kind for kind in kinds if len(by_kind.get(kind, [])) != 1]
+    if missing:
+        raise WrapperError(
+            "missing or duplicate bloodhound outputs: " + ",".join(missing)
+        )
+    if want_zip:
+        zip_path = os.path.join(out_dir, "bh.zip")
+        if os.path.exists(zip_path) or os.path.islink(zip_path):
+            raise WrapperError("refusing to overwrite existing /work/out/bh.zip")
+        tmp_path = zip_path + ".tmp"
+        try:
+            with zipfile.ZipFile(
+                tmp_path, "w", compression=zipfile.ZIP_DEFLATED
+            ) as archive:
+                for kind in kinds:
+                    src = os.path.join(out_dir, by_kind[kind][0])
+                    archive.write(src, arcname=kind + ".json")
+            os.replace(tmp_path, zip_path)
+        except Exception:
+            if os.path.exists(tmp_path):
+                os.unlink(tmp_path)
+            raise
+        for kind in kinds:
+            os.unlink(os.path.join(out_dir, by_kind[kind][0]))
+        return
+    dest_dir = os.path.join(out_dir, "bh")
+    os.makedirs(dest_dir, exist_ok=True)
+    for kind in kinds:
+        dest = os.path.join(dest_dir, kind + ".json")
+        if os.path.exists(dest) or os.path.islink(dest):
+            raise WrapperError(
+                "refusing to overwrite existing /work/out/bh/" + kind + ".json"
+            )
+        os.replace(os.path.join(out_dir, by_kind[kind][0]), dest)
+
+
+def main(argv):
+    try:
+        real_args, want_zip, collection = parse_args(argv)
+    except WrapperError as exc:
+        sys.stderr.write("bloodhound-collect: " + str(exc) + "\n")
+        return 2
+    kinds = KINDS_ALL if collection == "All" else KINDS_DEFAULT
+    try:
+        os.makedirs(OUT_DIR, exist_ok=True)
+    except OSError:
+        sys.stderr.write("bloodhound-collect: cannot create output directory\n")
+        return 1
+    completed = subprocess.run([REAL_BINARY] + real_args)
+    if completed.returncode != 0:
+        if completed.returncode < 0:
+            return 128 + (-completed.returncode)
+        return completed.returncode
+    try:
+        normalize_outputs(OUT_DIR, kinds, want_zip)
+    except (WrapperError, OSError) as exc:
+        sys.stderr.write("bloodhound-collect: normalize failed: " + str(exc) + "\n")
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
+`
+
+// aptToolsCertipyWrapper is the embedded fixed-output wrapper around pinned
+// Certipy 5.1.0 that rewrites the fixed -output /work/out/certipy prefix to a
+// relative prefix in /work/out so /work/out/certipy_Certipy.json is written
+// despite Certipy's slash sanitization. It must stay byte-identical to
+// docker/certipy-wrapper.py (verified by tests).
+const aptToolsCertipyWrapper = `#!/opt/venv/bin/python3
+"""Output-path wrapper around pinned Certipy 5.1.0.
+
+Certipy 5.1.0's file writer replaces "/" (and "\\", ":") with "_" in output
+paths, so the fixed ` + "`find ... -output /work/out/certipy`" + ` argument would write
+/work/_work_out_certipy_Certipy.json instead of the collected path
+/work/out/certipy_Certipy.json. This wrapper rewrites only that exact fixed
+argument to the relative prefix "certipy" and runs the pinned binary with cwd
+/work/out, producing /work/out/certipy_Certipy.json. Arguments are passed as
+an argv list (never a shell); other invocations pass through unchanged.
+"""
+
+import os
+import subprocess
+import sys
+
+REAL_BINARY = "/opt/venv/bin/certipy-real"
+OUT_DIR = "/work/out"
+FIXED_OUTPUT = "/work/out/certipy"
+RELATIVE_OUTPUT = "certipy"
+
+
+def rewrite_args(argv):
+    rewritten = []
+    changed = False
+    i = 0
+    while i < len(argv):
+        arg = argv[i]
+        if arg == "-output":
+            if i + 1 >= len(argv):
+                rewritten.append(arg)
+                i += 1
+                continue
+            value = argv[i + 1]
+            if value == FIXED_OUTPUT:
+                rewritten.extend(["-output", RELATIVE_OUTPUT])
+                changed = True
+            else:
+                rewritten.extend([arg, value])
+            i += 2
+            continue
+        if arg == "-output=" + FIXED_OUTPUT:
+            rewritten.append("-output=" + RELATIVE_OUTPUT)
+            changed = True
+            i += 1
+            continue
+        rewritten.append(arg)
+        i += 1
+    return rewritten, changed
+
+
+def main(argv):
+    real_args, changed = rewrite_args(argv)
+    cwd = None
+    if changed:
+        try:
+            os.makedirs(OUT_DIR, exist_ok=True)
+        except OSError:
+            sys.stderr.write("certipy-wrapper: cannot create output directory\n")
+            return 1
+        cwd = OUT_DIR
+    completed = subprocess.run([REAL_BINARY] + real_args, cwd=cwd)
+    if completed.returncode < 0:
+        return 128 + (-completed.returncode)
+    return completed.returncode
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
+`
+
 // aptToolsGems is the embedded sha256sum manifest for the 18 pinned RubyGems
 // installed locally for evil-winrm 4.1 (including the gem itself).
 const aptToolsGems = `27337aeabad6ffae05c265c450490628ef3ebd4b67be58257393227588f5a97b  base64-0.3.0.gem
@@ -651,6 +905,8 @@ func aptToolImageSpec() ToolImageSpec {
 			"apt-build-requirements.txt": []byte(aptToolsBuildRequirements),
 			"apt-requirements.txt":       []byte(aptToolsRequirements),
 			"apt-gems.txt":               []byte(aptToolsGems),
+			"bloodhound-collect.py":      []byte(aptToolsBloodHoundCollect),
+			"certipy-wrapper.py":         []byte(aptToolsCertipyWrapper),
 		},
 		Checksum: "sha256:" + hex.EncodeToString(sum[:]),
 	}

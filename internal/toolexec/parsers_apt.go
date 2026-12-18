@@ -47,6 +47,11 @@ var (
 
 func init() {
 	mustRegisterAPTParser("nmap-xml", parseNmapXMLOutput)
+	// Extension-only parser contracts: no Task 9 manifest references
+	// netexec-json or evil-winrm-text because pinned NetExec 1.5.1 has no
+	// --json flag and pinned evil-winrm 4.1 has no non-interactive command
+	// flag (see toolcatalog.APTSkippedManifests). They stay registered for a
+	// future pinned version that makes those manifests safe to enable.
 	mustRegisterAPTParser("netexec-json", parseNetExecJSONOutput)
 	mustRegisterAPTParser("impacket-secretsdump", parseImpacketSecretsdumpOutput)
 	mustRegisterAPTParser("impacket-GetNPUsers", parseImpacketGetNPUsersOutput)
@@ -111,15 +116,23 @@ func bloodhoundCollectFiles(_ toolcatalog.Manifest, args map[string]any) ([]stri
 	if zipOutput {
 		return []string{"/work/out/bh.zip"}, nil
 	}
-	return []string{
+	// Pinned BloodHound.py Default collection writes users/groups/computers/
+	// domains; All adds gpos/ous/containers. The wrapper normalizes these
+	// timestamped outputs to /work/out/bh/<kind>.json.
+	paths := []string{
 		"/work/out/bh/users.json",
 		"/work/out/bh/groups.json",
 		"/work/out/bh/computers.json",
 		"/work/out/bh/domains.json",
-		"/work/out/bh/gpos.json",
-		"/work/out/bh/ous.json",
-		"/work/out/bh/containers.json",
-	}, nil
+	}
+	if collection, _ := args["collection"].(string); collection == "all" {
+		paths = append(paths,
+			"/work/out/bh/gpos.json",
+			"/work/out/bh/ous.json",
+			"/work/out/bh/containers.json",
+		)
+	}
+	return paths, nil
 }
 
 func certipyCollectFiles(_ toolcatalog.Manifest, args map[string]any) ([]string, error) {
@@ -127,7 +140,9 @@ func certipyCollectFiles(_ toolcatalog.Manifest, args map[string]any) ([]string,
 	if action != "find" {
 		return nil, fmt.Errorf("certipy_action only allows JSON collection for action find")
 	}
-	return []string{"/work/out/certipy.json"}, nil
+	// Pinned Certipy 5.1.0 writes <prefix>_Certipy.json; the image wrapper
+	// keeps the fixed /work/out/certipy prefix relative to /work/out.
+	return []string{"/work/out/certipy_Certipy.json"}, nil
 }
 
 func aptParseJSONString(v any) (string, bool) {
@@ -301,9 +316,7 @@ func parseNmapXMLOutput(input []byte, maxBytes int) (string, bool) {
 				}
 				addrType := strings.ToLower(nmapAttr(t.Attr, "addrtype"))
 				if currentHost.Address == "" || addrType == "ipv4" || addrType == "ipv6" {
-					if currentHost.Address == "" || addrType == "ipv4" || addrType == "ipv6" {
-						currentHost.Address = addr
-					}
+					currentHost.Address = addr
 				}
 			case "hostname":
 				if currentHost == nil {
@@ -381,8 +394,8 @@ func parseNmapXMLOutput(input []byte, maxBytes int) (string, bool) {
 }
 
 // ---------------------------------------------------------------------------
-// NetExec JSON (strict parser kept for contract tests; manifest omitted because
-// pinned NetExec 1.5.1 has no --json output option)
+// NetExec JSON (extension-only parser contract; no Task 9 manifest references
+// this parser because pinned NetExec 1.5.1 has no --json output option)
 // ---------------------------------------------------------------------------
 
 type netexecParsed struct {
@@ -1138,6 +1151,9 @@ func parseKerbruteTextOutput(input []byte, maxBytes int) (string, bool) {
 	return aptMarshalNormalized("kerbrute-text", out)
 }
 
+// parseEvilWinRMTextOutput is an extension-only parser contract; no Task 9
+// manifest references it because pinned evil-winrm 4.1 has no non-interactive
+// command flag.
 func parseEvilWinRMTextOutput(input []byte, maxBytes int) (string, bool) {
 	return parseImpacketText("evil-winrm-text", input, maxBytes)
 }

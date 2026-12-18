@@ -251,6 +251,20 @@ func TestBloodHoundSummaryAndFileParsers(t *testing.T) {
 	require.False(t, ok)
 	require.Empty(t, out)
 
+	// BloodHound.py logs its summary to stderr; the executor feeds combined
+	// stdout/stderr to bloodhound-summary so live output parses as structured.
+	h := newHarness(t)
+	formatted, extra, err := h.ex.formatOutput(h.ctx, testRunID, "bloodhound_collect", map[string]any{
+		"domain": "corp.example", "credential_ref": "cred-1",
+	}, sandbox.ToolRunResult{ExitCode: 0, Stderr: readTestFixture(t, "bloodhound.txt")}, &domain.ToolInvocation{})
+	require.NoError(t, err)
+	require.Empty(t, extra)
+	var viaStderr bloodhoundSummaryParsed
+	require.NoError(t, json.Unmarshal([]byte(formatted), &viaStderr))
+	require.Equal(t, "bloodhound-summary", viaStderr.Parser)
+	require.Equal(t, 42, viaStderr.Users)
+	require.Equal(t, 1, viaStderr.Domains)
+
 	files := []CollectedFile{
 		{Path: "/work/out/bh/users.json", Data: readTestFixture(t, "bloodhound/users.json")},
 		{Path: "/work/out/bh/groups.json", Data: readTestFixture(t, "bloodhound/groups.json")},
@@ -451,7 +465,23 @@ func TestAPTCollectFilesResolvers(t *testing.T) {
 	require.Equal(t, []string{"/work/out/bh.zip"}, paths)
 	paths, err = fn(bh, map[string]any{"zip": false})
 	require.NoError(t, err)
-	require.Len(t, paths, 7)
+	require.Equal(t, []string{
+		"/work/out/bh/users.json",
+		"/work/out/bh/groups.json",
+		"/work/out/bh/computers.json",
+		"/work/out/bh/domains.json",
+	}, paths)
+	paths, err = fn(bh, map[string]any{"zip": false, "collection": "all"})
+	require.NoError(t, err)
+	require.Equal(t, []string{
+		"/work/out/bh/users.json",
+		"/work/out/bh/groups.json",
+		"/work/out/bh/computers.json",
+		"/work/out/bh/domains.json",
+		"/work/out/bh/gpos.json",
+		"/work/out/bh/ous.json",
+		"/work/out/bh/containers.json",
+	}, paths)
 	for _, p := range paths {
 		require.True(t, strings.HasPrefix(p, "/work/out/bh/"), p)
 		require.True(t, strings.HasSuffix(p, ".json"), p)
@@ -464,7 +494,7 @@ func TestAPTCollectFilesResolvers(t *testing.T) {
 	require.True(t, ok)
 	paths, err = fn(certipy, map[string]any{"action": "find"})
 	require.NoError(t, err)
-	require.Equal(t, []string{"/work/out/certipy.json"}, paths)
+	require.Equal(t, []string{"/work/out/certipy_Certipy.json"}, paths)
 	_, err = fn(certipy, map[string]any{"action": "req"})
 	require.Error(t, err)
 }

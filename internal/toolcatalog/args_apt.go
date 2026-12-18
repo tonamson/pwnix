@@ -26,7 +26,7 @@ const (
 	impacketGetSPN    = "/usr/local/bin/impacket-GetUserSPNs"
 	impacketSMBClient = "/usr/local/bin/impacket-smbclient"
 	impacketWMIExec   = "/usr/local/bin/impacket-wmiexec"
-	bloodhoundBinary  = "/opt/venv/bin/bloodhound-python"
+	bloodhoundBinary  = "/usr/local/bin/bloodhound-collect"
 	certipyBinary     = "/opt/venv/bin/certipy"
 	kerbruteBinary    = "/usr/local/bin/kerbrute"
 
@@ -247,7 +247,7 @@ func buildImpacketActionArgs(m Manifest, obj map[string]any) ([]string, error) {
 	if err := aptRequireBinary(m, impacketSecrets); err != nil {
 		return nil, err
 	}
-	if err := aptRejectUnknownFields(obj, "action", "target", "credential_ref", "wordlist_id", "share", "command", "just_dc"); err != nil {
+	if err := aptRejectUnknownFields(obj, "action", "target", "credential_ref", "share", "command", "just_dc"); err != nil {
 		return nil, err
 	}
 	action, err := aptRequiredString(obj, "action")
@@ -274,13 +274,6 @@ func buildImpacketActionArgs(m Manifest, obj map[string]any) ([]string, error) {
 		if err != nil {
 			return nil, err
 		}
-	}
-	wordlistID, hasWordlist, err := aptOptionalString(obj, "wordlist_id")
-	if err != nil {
-		return nil, err
-	}
-	if hasWordlist && wordlistID != "users-small" {
-		return nil, fmt.Errorf("wordlist_id %q is not allowlisted", wordlistID)
 	}
 	share, hasShare, err := aptOptionalString(obj, "share")
 	if err != nil {
@@ -317,9 +310,6 @@ func buildImpacketActionArgs(m Manifest, obj map[string]any) ([]string, error) {
 		if !hasCred {
 			return nil, fmt.Errorf("credential_ref is required for secretsdump")
 		}
-		if hasWordlist {
-			return nil, fmt.Errorf("wordlist_id is only allowed for GetNPUsers")
-		}
 		if hasCommand {
 			return nil, fmt.Errorf("command is only allowed for wmiexec")
 		}
@@ -333,17 +323,11 @@ func buildImpacketActionArgs(m Manifest, obj map[string]any) ([]string, error) {
 		argv = append(argv, credTarget+"@"+target)
 		return argv, nil
 	case "GetNPUsers":
+		if !hasCred {
+			return nil, fmt.Errorf("credential_ref is required for GetNPUsers")
+		}
 		if hasCommand || hasShare || justDCPresent {
-			return nil, fmt.Errorf("only credential_ref or wordlist_id are allowed for GetNPUsers")
-		}
-		if hasCred == hasWordlist {
-			return nil, fmt.Errorf("GetNPUsers requires exactly one of credential_ref or wordlist_id")
-		}
-		if hasWordlist {
-			return []string{
-				impacketGetNP, "-request", "-no-pass", "-dc-ip", target,
-				"-usersfile", "/work/data/users-small", "{{RT_CRED_DOMAIN}}/",
-			}, nil
+			return nil, fmt.Errorf("only credential_ref is allowed for GetNPUsers")
 		}
 		return []string{
 			impacketGetNP, "-request", "-dc-ip", target, credTarget,
@@ -352,7 +336,7 @@ func buildImpacketActionArgs(m Manifest, obj map[string]any) ([]string, error) {
 		if !hasCred {
 			return nil, fmt.Errorf("credential_ref is required for GetUserSPNs")
 		}
-		if hasWordlist || hasCommand || hasShare {
+		if hasCommand || hasShare {
 			return nil, fmt.Errorf("only credential_ref is allowed for GetUserSPNs")
 		}
 		return []string{
@@ -362,7 +346,7 @@ func buildImpacketActionArgs(m Manifest, obj map[string]any) ([]string, error) {
 		if !hasCred {
 			return nil, fmt.Errorf("credential_ref is required for smbclient_ls")
 		}
-		if hasWordlist || hasCommand {
+		if hasCommand {
 			return nil, fmt.Errorf("only credential_ref and optional share are allowed for smbclient_ls")
 		}
 		return []string{
@@ -376,7 +360,7 @@ func buildImpacketActionArgs(m Manifest, obj map[string]any) ([]string, error) {
 		if !hasCommand {
 			return nil, fmt.Errorf("command is required for wmiexec")
 		}
-		if hasWordlist || hasShare {
+		if hasShare {
 			return nil, fmt.Errorf("only credential_ref and command are allowed for wmiexec")
 		}
 		return []string{

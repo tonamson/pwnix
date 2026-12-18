@@ -530,19 +530,49 @@ func schemaRequiresPropertyValue(value any, name string, depth int) bool {
 				}
 			}
 		}
-		for _, key := range []string{"allOf", "anyOf", "oneOf", "then", "else", "if", "dependentSchemas", "dependencies"} {
-			if child, ok := typed[key]; ok && schemaRequiresPropertyValue(child, name, depth+1) {
+		// allOf: any branch requiring the property makes it unconditional.
+		if allOf, ok := typed["allOf"].([]any); ok {
+			for _, branch := range allOf {
+				if schemaRequiresPropertyValue(branch, name, depth+1) {
+					return true
+				}
+			}
+		}
+		// anyOf/oneOf: every branch must require the property; a single branch
+		// requiring it does not prevent a valid invocation without it.
+		for _, key := range []string{"anyOf", "oneOf"} {
+			branches, ok := typed[key].([]any)
+			if !ok || len(branches) == 0 {
+				continue
+			}
+			allRequire := true
+			for _, branch := range branches {
+				if !schemaRequiresPropertyValue(branch, name, depth+1) {
+					allRequire = false
+					break
+				}
+			}
+			if allRequire {
 				return true
 			}
 		}
+		// Conditional keywords (if/then/else, dependentSchemas, dependencies)
+		// are intentionally ignored: they cannot prove that every valid
+		// invocation requires the property.
+		return false
 	case []any:
+		if len(typed) == 0 {
+			return false
+		}
 		for _, item := range typed {
-			if schemaRequiresPropertyValue(item, name, depth+1) {
-				return true
+			if !schemaRequiresPropertyValue(item, name, depth+1) {
+				return false
 			}
 		}
+		return true
+	default:
+		return false
 	}
-	return false
 }
 
 func validateSandboxLimits(limits *SandboxLimits) error {

@@ -61,7 +61,7 @@ func aptManifestArgs(t *testing.T, name string) json.RawMessage {
 
 func TestAPTManifestsValidAndMetadata(t *testing.T) {
 	expectedChecksum := aptDockerfileChecksum(t)
-	require.Equal(t, expectedChecksum, "sha256:33e5a217f75819147303c4afb371dc74ba1c8af07ede208f535f8a7fd73281d0",
+	require.Equal(t, expectedChecksum, "sha256:2906721226a1178684acf2d414f6dcabc447520a737ebc595aab9cb5db3024d7",
 		"apt-tools.Dockerfile changed; update APT manifest checksums and tool image metadata")
 
 	expectedRoles := map[string][]string{
@@ -286,6 +286,8 @@ func TestNmapScanManifestAndBuildArgs(t *testing.T) {
 func TestImpacketActionManifestAndBuildArgs(t *testing.T) {
 	m, ok := Get("impacket_action")
 	require.True(t, ok)
+	require.NotContains(t, string(m.InputSchema), "wordlist_id")
+	require.Empty(t, m.DataInputs)
 	secretTarget := "{{RT_CRED_DOMAIN}}/{{RT_CRED_USER}}:{{RT_CRED_PASSWORD}}"
 
 	cases := []struct {
@@ -307,11 +309,6 @@ func TestImpacketActionManifestAndBuildArgs(t *testing.T) {
 			"GetNPUsers cred",
 			`{"action":"GetNPUsers","target":"10.0.0.5","credential_ref":"cred-1"}`,
 			[]string{"/usr/local/bin/impacket-GetNPUsers", "-request", "-dc-ip", "10.0.0.5", secretTarget},
-		},
-		{
-			"GetNPUsers wordlist",
-			`{"action":"GetNPUsers","target":"10.0.0.5","wordlist_id":"users-small"}`,
-			[]string{"/usr/local/bin/impacket-GetNPUsers", "-request", "-no-pass", "-dc-ip", "10.0.0.5", "-usersfile", "/work/data/users-small", "{{RT_CRED_DOMAIN}}/"},
 		},
 		{
 			"GetUserSPNs",
@@ -369,10 +366,10 @@ func TestImpacketActionManifestAndBuildArgs(t *testing.T) {
 		`{"action":"secretsdump","target":"10.0.0.5\n","credential_ref":"c"}`,
 		`{"action":"secretsdump","target":"-10.0.0.5","credential_ref":"c"}`,
 		`{"action":"GetNPUsers","target":"10.0.0.5"}`,
+		`{"action":"GetNPUsers","target":"10.0.0.5","wordlist_id":"users-small"}`,
 		`{"action":"GetNPUsers","target":"10.0.0.5","credential_ref":"c","wordlist_id":"users-small"}`,
-		`{"action":"GetNPUsers","target":"10.0.0.5","wordlist_id":"dir-small"}`,
-		`{"action":"GetNPUsers","target":"10.0.0.5","wordlist_id":"users-small","share":"IPC$"}`,
-		`{"action":"GetNPUsers","target":"10.0.0.5","wordlist_id":"users-small","just_dc":false}`,
+		`{"action":"GetNPUsers","target":"10.0.0.5","credential_ref":"c","share":"IPC$"}`,
+		`{"action":"GetNPUsers","target":"10.0.0.5","credential_ref":"c","just_dc":false}`,
 		`{"action":"GetUserSPNs","target":"10.0.0.5"}`,
 		`{"action":"GetUserSPNs","target":"10.0.0.5","credential_ref":"c","wordlist_id":"users-small"}`,
 		`{"action":"smbclient_ls","target":"10.0.0.5"}`,
@@ -405,7 +402,7 @@ func TestBloodHoundCollectManifestAndBuildArgs(t *testing.T) {
 	argv, err := m.BuildArgs(json.RawMessage(`{"domain":"corp.example","credential_ref":"cred-1"}`))
 	require.NoError(t, err)
 	require.Equal(t, []string{
-		"/opt/venv/bin/bloodhound-python", "-d", "corp.example",
+		"/usr/local/bin/bloodhound-collect", "-d", "corp.example",
 		"-u", "{{RT_CRED_USER}}", "-p", "{{RT_CRED_PASSWORD}}",
 		"-c", "Default", "-op", "/work/out/bh",
 	}, argv)
@@ -413,7 +410,7 @@ func TestBloodHoundCollectManifestAndBuildArgs(t *testing.T) {
 	argv, err = m.BuildArgs(json.RawMessage(`{"domain":"corp.example","dc":"dc01.corp.example","credential_ref":"cred-1","collection":"all","zip":true}`))
 	require.NoError(t, err)
 	require.Equal(t, []string{
-		"/opt/venv/bin/bloodhound-python", "-d", "corp.example",
+		"/usr/local/bin/bloodhound-collect", "-d", "corp.example",
 		"-u", "{{RT_CRED_USER}}", "-p", "{{RT_CRED_PASSWORD}}",
 		"-c", "All", "-op", "/work/out/bh", "-dc", "dc01.corp.example", "--zip",
 	}, argv)
@@ -532,6 +529,116 @@ func TestKerbruteEnumManifestAndBuildArgs(t *testing.T) {
 	for _, raw := range bad {
 		_, err := m.BuildArgs(json.RawMessage(raw))
 		require.Error(t, err, raw)
+	}
+}
+
+func TestAPTUsesCredentialsRequiresUnconditionalCredentialRef(t *testing.T) {
+	props := `"properties":{"credential_ref":{"type":"string"},"other":{"type":"string"}},"additionalProperties":false`
+	cases := []struct {
+		name    string
+		schema  string
+		wantErr bool
+	}{
+		{
+			name:    "conditional if/then is not unconditional",
+			schema:  `{"type":"object",` + props + `,"required":["other"],"if":{"properties":{"other":{"const":"x"}}},"then":{"required":["credential_ref"]}}`,
+			wantErr: true,
+		},
+		{
+			name:    "anyOf single branch requiring is insufficient",
+			schema:  `{"type":"object",` + props + `,"required":["other"],"anyOf":[{"required":["credential_ref"]},{"required":["other"]}]}`,
+			wantErr: true,
+		},
+		{
+			name:    "oneOf single branch requiring is insufficient",
+			schema:  `{"type":"object",` + props + `,"required":["other"],"oneOf":[{"required":["credential_ref"]},{"required":["other"]}]}`,
+			wantErr: true,
+		},
+		{
+			name:    "anyOf all branches requiring is accepted",
+			schema:  `{"type":"object",` + props + `,"required":["other"],"anyOf":[{"required":["credential_ref"]},{"required":["credential_ref","other"]}]}`,
+			wantErr: false,
+		},
+		{
+			name:    "allOf branch requiring is accepted",
+			schema:  `{"type":"object",` + props + `,"required":["other"],"allOf":[{"required":["credential_ref"]}]}`,
+			wantErr: false,
+		},
+		{
+			name:    "top-level required is accepted",
+			schema:  `{"type":"object",` + props + `,"required":["credential_ref"]}`,
+			wantErr: false,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			m := newPackValidManifest(t, "apt-internal")
+			m.UsesCredentials = true
+			m.ActionClasses = nil
+			m.InputSchema = json.RawMessage(tc.schema)
+			err := Validate(m)
+			if tc.wantErr {
+				require.Error(t, err)
+				require.Contains(t, strings.ToLower(err.Error()), "credential_ref")
+				return
+			}
+			require.NoError(t, err)
+		})
+	}
+}
+
+func TestBloodHoundManifestSchemaRejectsIPDomainAndDC(t *testing.T) {
+	m, ok := Get("bloodhound_collect")
+	require.True(t, ok)
+	require.Equal(t, "/usr/local/bin/bloodhound-collect", m.Binary)
+	schema, err := compileInputSchema(m.InputSchema)
+	require.NoError(t, err)
+
+	valid := map[string]any{"domain": "corp.example", "credential_ref": "cred-1", "dc": "dc01.corp.example"}
+	require.NoError(t, schema.Validate(valid))
+	for _, tc := range []map[string]any{
+		{"domain": "corp.example", "credential_ref": "cred-1", "dc": "10.0.0.5"},
+		{"domain": "corp.example", "credential_ref": "cred-1", "dc": "dc01.123"},
+		{"domain": "10.0.0.5", "credential_ref": "cred-1"},
+		{"domain": "localhost", "credential_ref": "cred-1"},
+	} {
+		require.Error(t, schema.Validate(tc), "%v", tc)
+	}
+}
+
+func TestAPTDockerWrappersSourceInvariants(t *testing.T) {
+	read := func(name string) string {
+		t.Helper()
+		data, err := os.ReadFile(filepath.Join("..", "..", "docker", name))
+		require.NoError(t, err)
+		return string(data)
+	}
+	bloodhound := read("bloodhound-collect.py")
+	for _, want := range []string{
+		`REAL_BINARY = "/opt/venv/bin/bloodhound-python"`,
+		`PREFIX = "/work/out/bh"`,
+		`OUTPUT_FILE_RE = re.compile`,
+		`zipfile.ZipFile`,
+		`os.replace`,
+		`arg == "--zip"`,
+		`subprocess.run([REAL_BINARY] + real_args)`,
+	} {
+		require.Contains(t, bloodhound, want)
+	}
+	certipy := read("certipy-wrapper.py")
+	for _, want := range []string{
+		`REAL_BINARY = "/opt/venv/bin/certipy-real"`,
+		`FIXED_OUTPUT = "/work/out/certipy"`,
+		`RELATIVE_OUTPUT = "certipy"`,
+		`cwd = OUT_DIR`,
+		`subprocess.run([REAL_BINARY] + real_args, cwd=cwd)`,
+	} {
+		require.Contains(t, certipy, want)
+	}
+	for name, source := range map[string]string{"bloodhound": bloodhound, "certipy": certipy} {
+		for _, forbidden := range []string{"shell=True", "os.system", "eval(", "exec("} {
+			require.NotContains(t, source, forbidden, "%s wrapper must not use shell interpolation", name)
+		}
 	}
 }
 

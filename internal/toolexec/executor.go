@@ -1343,7 +1343,7 @@ func (e *Executor) formatOutputWithRedactor(
 	}
 	if parserName := outputParserForToolWithArgs(toolName, argsObj); parserName != "" {
 		if result.ExitCode == 0 {
-			if out, ok := ParseToolOutputWithRedactor(parserName, result.Stdout, maxBytes, redactor); ok {
+			if out, ok := ParseToolOutputWithRedactor(parserName, parserInputForTool(parserName, result), maxBytes, redactor); ok {
 				return redactString(redactor, out), nil, nil
 			}
 		}
@@ -1392,6 +1392,31 @@ func (e *Executor) formatOutputWithRedactor(
 			out += "\n" + artifacts.SanitizeSnippet(result.Stderr, snippetMaxChars)
 		}
 		return redactString(redactor, fmt.Sprintf("exit_code: %d\n%s", result.ExitCode, out)), nil, nil
+	}
+}
+
+// parserInputForTool selects parser input bytes. BloodHound.py 1.9.0 writes
+// its INFO summary and Found counts to stderr (not stdout), so the
+// bloodhound-summary parser consumes combined stdout/stderr; JSON-based
+// parsers continue to see stdout only so stderr warnings cannot corrupt strict
+// JSON parsing.
+func parserInputForTool(parserName string, result sandbox.ToolRunResult) []byte {
+	if parserName != "bloodhound-summary" {
+		return result.Stdout
+	}
+	stdout := bytes.TrimSpace(result.Stdout)
+	stderr := bytes.TrimSpace(result.Stderr)
+	switch {
+	case len(stdout) == 0:
+		return result.Stderr
+	case len(stderr) == 0:
+		return result.Stdout
+	default:
+		combined := make([]byte, 0, len(stdout)+1+len(stderr))
+		combined = append(combined, stdout...)
+		combined = append(combined, '\n')
+		combined = append(combined, stderr...)
+		return combined
 	}
 }
 

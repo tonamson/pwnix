@@ -1,6 +1,6 @@
 {
   "name": "certipy_action",
-  "description": "Enumerate AD CS certificate templates, certificate authorities, and issuance policies with pinned Certipy 5.1.0. Action allowlist v1 is find only; certificate request/PFX and private-key material (req) are deferred until V2 vault support, and no ccache/key/PFX output is ever collected. Only bounded JSON output is parsed.",
+  "description": "Enumerate AD CS certificate templates, certificate authorities, and issuance policies with pinned Certipy 5.1.0 (wrapped to normalize the fixed /work/out/certipy output prefix to /work/out/certipy_Certipy.json). Action allowlist v1 is find only; certificate request/PFX and private-key material (req) are deferred until V2 vault support, and no ccache/key/PFX output is ever collected. Only bounded JSON output is parsed.",
   "pack": "apt-internal",
   "class": "apt",
   "image": "rt-tools-apt:local",
@@ -53,7 +53,7 @@
   "max_output_bytes": 262144,
   "requires_approval": true,
   "version": "1",
-  "checksum": "sha256:33e5a217f75819147303c4afb371dc74ba1c8af07ede208f535f8a7fd73281d0",
+  "checksum": "sha256:2906721226a1178684acf2d414f6dcabc447520a737ebc595aab9cb5db3024d7",
   "license": "MIT",
   "license_note": "Certipy (certipy-ad 5.1.0) is MIT; upstream Certipy LICENSE bundled in rt-tools-apt:local at /usr/share/licenses/rt-tools-apt/certipy-LICENSE.txt. Action allowlist v1 is find only; req/PFX/private-key material and ccache outputs are deferred/excluded.",
   "uses_credentials": true,

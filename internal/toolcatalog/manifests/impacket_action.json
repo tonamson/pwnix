@@ -1,6 +1,6 @@
 {
   "name": "impacket_action",
-  "description": "Allowlisted Impacket 0.13.1 actions over fixed argv: secretsdump remote/local hash and secret extraction, GetNPUsers AS-REP enumeration/request, GetUserSPNs Kerberoasting, smbclient share listing, and wmiexec single-command execution. Excludes psexec/smbexec/atexec/dcomexec/ntlmrelayx, hash authentication, hive/file reads, and arbitrary flags; secrets and hashes are redacted from parsed output.",
+  "description": "Allowlisted Impacket 0.13.1 actions over fixed argv: secretsdump remote/local hash and secret extraction, GetNPUsers authenticated AS-REP enumeration/request (unauthenticated wordlist-only mode omitted because it required a credential placeholder without credential_ref), GetUserSPNs Kerberoasting, smbclient share listing, and wmiexec single-command execution. Excludes psexec/smbexec/atexec/dcomexec/ntlmrelayx, hash authentication, hive/file reads, and arbitrary flags; secrets and hashes are redacted from parsed output.",
   "pack": "apt-internal",
   "class": "apt",
   "image": "rt-tools-apt:local",
@@ -34,12 +34,6 @@
         "maxLength": 128,
         "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
       },
-      "wordlist_id": {
-        "type": "string",
-        "enum": [
-          "users-small"
-        ]
-      },
       "share": {
         "type": "string",
         "minLength": 1,
@@ -58,7 +52,8 @@
     },
     "required": [
       "action",
-      "target"
+      "target",
+      "credential_ref"
     ],
     "allOf": [
       {
@@ -75,54 +70,6 @@
         "then": {
           "required": [
             "command"
-          ]
-        }
-      },
-      {
-        "if": {
-          "properties": {
-            "action": {
-              "enum": [
-                "secretsdump",
-                "GetUserSPNs",
-                "smbclient_ls",
-                "wmiexec"
-              ]
-            }
-          },
-          "required": [
-            "action"
-          ]
-        },
-        "then": {
-          "required": [
-            "credential_ref"
-          ]
-        }
-      },
-      {
-        "if": {
-          "properties": {
-            "action": {
-              "const": "GetNPUsers"
-            }
-          },
-          "required": [
-            "action"
-          ]
-        },
-        "then": {
-          "oneOf": [
-            {
-              "required": [
-                "credential_ref"
-              ]
-            },
-            {
-              "required": [
-                "wordlist_id"
-              ]
-            }
           ]
         }
       },
@@ -161,7 +108,7 @@
   "max_output_bytes": 262144,
   "requires_approval": true,
   "version": "1",
-  "checksum": "sha256:33e5a217f75819147303c4afb371dc74ba1c8af07ede208f535f8a7fd73281d0",
+  "checksum": "sha256:2906721226a1178684acf2d414f6dcabc447520a737ebc595aab9cb5db3024d7",
   "license": "Apache-2.0 (modified)",
   "license_note": "Upstream Impacket LICENSE is a slightly modified Apache Software License; internal-only, not redistributed; upstream Impacket LICENSE bundled in rt-tools-apt:local at /usr/share/licenses/rt-tools-apt/impacket-LICENSE.txt.",
   "uses_credentials": true,
