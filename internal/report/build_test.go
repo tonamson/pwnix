@@ -124,7 +124,7 @@ func newFixture(t *testing.T) *fixture {
 	}))
 
 	// Artifacts: referenced proof, PoC script, and an unreferenced decoy.
-	proof, err := art.Put(ctx, f.runID, "tool:http_fetch", domain.ArtifactUntrusted, "text/plain", []byte("HTTP/1.1 200 OK\nadmin panel body "+fxFakeSecret))
+	proof, err := art.Put(ctx, f.runID, "tool:http_fetch", domain.ArtifactUntrusted, "text/plain", []byte("HTTP/1.1 200 OK\nadmin panel body"))
 	require.NoError(t, err)
 	poc, err := art.Put(ctx, f.runID, "poc:script", domain.ArtifactUntrusted, "text/x-python", []byte("print('poc')\n"))
 	require.NoError(t, err)

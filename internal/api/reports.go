@@ -2,18 +2,30 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
+	"sort"
+	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
+	"github.com/go-chi/chi/v5"
 	"rtresearch/internal/domain"
 	"rtresearch/internal/report"
 	"rtresearch/internal/store"
 )
 
-const reportRebuildNarrativeDroppedWarning = "reporter narrative dropped on rebuild"
+const (
+	reportRebuildNarrativeDroppedWarning = "reporter narrative dropped on rebuild"
+	defaultReportListLimit               = 20
+	maxReportListLimit                   = 100
+	maxReportListOffset                  = 1_000_000
+	reportExportTimeout                  = 30 * time.Second
+)
 
 type runReportResponse struct {
 	Report caseItemResponse `json:"report"`
@@ -26,22 +38,17 @@ type runReportModelResponse struct {
 }
 
 // latestReportItem scans the run's case items in reverse chronological order
-// and returns the latest report-kind case item.
+// and returns the latest report-kind case item, using the same strict
+// report.IsReportCaseItem predicate as the report builder (note kind, reporter
+// provenance and report_kind=report content marker).
 func (s *Server) latestReportItem(r *http.Request, runID string) (*domain.CaseItem, error) {
 	items, err := s.deps.Store.ListCaseItemsByRun(r.Context(), runID)
 	if err != nil {
 		return nil, err
 	}
 	for i := len(items) - 1; i >= 0; i-- {
-		item := items[i]
-		var header struct {
-			ReportKind string `json:"report_kind"`
-		}
-		if err := json.Unmarshal([]byte(item.ContentJSON), &header); err != nil {
-			continue
-		}
-		if header.ReportKind == "report" {
-			found := item
+		if report.IsReportCaseItem(items[i]) {
+			found := items[i]
 			return &found, nil
 		}
 	}
@@ -263,5 +270,428 @@ func (s *Server) recordReportRebuiltEvent(r *http.Request, runID, itemID string,
 		Kind:        "report_rebuilt",
 		ActorType:   domain.EventActorOperator,
 		PayloadJSON: string(payload),
+	})
+}
+
+func (s *Server) reportDeps() report.Deps {
+	nowFn := s.deps.Now
+	if nowFn == nil {
+		nowFn = time.Now
+	}
+	return report.Deps{Store: s.deps.Store, Artifacts: s.deps.Artifacts, Now: nowFn}
+}
+
+func parseReportLangParam(raw string) (string, error) {
+	v := strings.TrimSpace(raw)
+	if v == "" {
+		return "en", nil
+	}
+	if v == "en" || v == "vi" {
+		return v, nil
+	}
+	return "", errors.New("lang must be en or vi")
+}
+
+func sanitizeFilenamePart(id string) string {
+	name := artifactFilenameSanitizer.ReplaceAllString(id, "_")
+	if name == "" || name == "." || name == ".." {
+		return "unknown"
+	}
+	return name
+}
+
+func writeZipDownload(w http.ResponseWriter, filename string, data []byte) {
+	w.Header().Set("Content-Type", "application/zip")
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, filename))
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Content-Length", strconv.Itoa(len(data)))
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(data)
+}
+
+func (s *Server) recordReportExportEvent(r *http.Request, kind, runID, engagementID, lang string, manifest report.ExportManifest, sizeBytes int) {
+	if s.deps.Store == nil {
+		return
+	}
+	payload := map[string]any{
+		"lang":          lang,
+		"file_count":    len(manifest.Files),
+		"size_bytes":    sizeBytes,
+		"skipped_count": len(manifest.Skipped),
+	}
+	var rid *string
+	if runID != "" {
+		payload["run_id"] = runID
+		id := runID
+		rid = &id
+	}
+	if engagementID != "" {
+		payload["engagement_id"] = engagementID
+	}
+	b, err := json.Marshal(payload)
+	if err != nil {
+		return
+	}
+	nowFn := s.deps.Now
+	if nowFn == nil {
+		nowFn = time.Now
+	}
+	_, _ = s.deps.Store.AppendEvent(r.Context(), domain.Event{
+		RunID:       rid,
+		Ts:          nowFn().UTC(),
+		Kind:        kind,
+		ActorType:   domain.EventActorOperator,
+		PayloadJSON: string(b),
+	})
+}
+
+// exportRunReport serves GET /api/v1/runs/{id}/report/export?lang=en|vi,
+// returning a validated deterministic ZIP of the latest run report, graph,
+// manifest and referenced PoC/evidence artifacts.
+func (s *Server) exportRunReport(w http.ResponseWriter, r *http.Request) {
+	lang, err := parseReportLangParam(r.URL.Query().Get("lang"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+		return
+	}
+	run, ok := s.loadRun(w, r)
+	if !ok {
+		return
+	}
+	if _, err := s.latestReportItem(r, run.ID); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "not_found", "report not found")
+			return
+		}
+		writeStoreErr(w, err, "run not found")
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), reportExportTimeout)
+	defer cancel()
+	zipBytes, manifest, err := report.ExportRunZIP(ctx, s.reportDeps(), run.ID, lang)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal_error", "failed to export report")
+		return
+	}
+	writeZipDownload(w, "report-"+sanitizeFilenamePart(run.ID)+".zip", zipBytes)
+	s.recordReportExportEvent(r, "report_exported", run.ID, "", lang, manifest, len(zipBytes))
+}
+
+type engagementReportResponse struct {
+	EngagementID string          `json:"engagement_id"`
+	GeneratedAt  time.Time       `json:"generated_at"`
+	Model        json.RawMessage `json:"model"`
+	MarkdownEN   string          `json:"markdown_en"`
+	MarkdownVI   string          `json:"markdown_vi"`
+}
+
+// getEngagementReport serves GET /api/v1/engagements/{id}/report with the
+// validated engagement rollup model and markdown in English and Vietnamese.
+func (s *Server) getEngagementReport(w http.ResponseWriter, r *http.Request) {
+	engagementID := chi.URLParam(r, "id")
+	if _, err := s.deps.Store.GetEngagement(r.Context(), engagementID); err != nil {
+		writeStoreErr(w, err, "engagement not found")
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), reportExportTimeout)
+	defer cancel()
+	rollup, err := report.BuildEngagementRollup(ctx, s.reportDeps(), engagementID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal_error", "failed to build engagement report")
+		return
+	}
+	ledger, err := report.BuildEngagementLedger(ctx, s.deps.Store, engagementID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal_error", "failed to build engagement report")
+		return
+	}
+	if len(report.ValidateRollup(rollup, *ledger)) > 0 {
+		writeError(w, http.StatusInternalServerError, "internal_error", "failed to validate engagement report")
+		return
+	}
+	enMD, err := report.RenderRollupMarkdown(rollup, "en")
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal_error", "failed to render engagement report")
+		return
+	}
+	viMD, err := report.RenderRollupMarkdown(rollup, "vi")
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal_error", "failed to render engagement report")
+		return
+	}
+	if len(report.ValidateRollupMarkdown(enMD, rollup, "en", *ledger)) > 0 ||
+		len(report.ValidateRollupMarkdown(viMD, rollup, "vi", *ledger)) > 0 {
+		writeError(w, http.StatusInternalServerError, "internal_error", "failed to validate engagement report")
+		return
+	}
+	modelJSON, err := report.ReportJSON(rollup)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal_error", "failed to encode engagement report")
+		return
+	}
+	writeJSON(w, http.StatusOK, engagementReportResponse{
+		EngagementID: rollup.EngagementID,
+		GeneratedAt:  rollup.GeneratedAt,
+		Model:        json.RawMessage(bytes.TrimSpace(modelJSON)),
+		MarkdownEN:   enMD,
+		MarkdownVI:   viMD,
+	})
+}
+
+// exportEngagementReport serves GET /api/v1/engagements/{id}/report/export
+// with the deterministic engagement rollup ZIP export.
+func (s *Server) exportEngagementReport(w http.ResponseWriter, r *http.Request) {
+	lang, err := parseReportLangParam(r.URL.Query().Get("lang"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+		return
+	}
+	engagementID := chi.URLParam(r, "id")
+	if _, err := s.deps.Store.GetEngagement(r.Context(), engagementID); err != nil {
+		writeStoreErr(w, err, "engagement not found")
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), reportExportTimeout)
+	defer cancel()
+	zipBytes, manifest, err := report.ExportEngagementZIP(ctx, s.reportDeps(), engagementID, lang)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal_error", "failed to export engagement report")
+		return
+	}
+	writeZipDownload(w, "engagement-report-"+sanitizeFilenamePart(engagementID)+".zip", zipBytes)
+	s.recordReportExportEvent(r, "engagement_report_exported", "", engagementID, lang, manifest, len(zipBytes))
+}
+
+type reportListEntry struct {
+	RunID              string    `json:"run_id"`
+	EngagementID       string    `json:"engagement_id"`
+	EngagementName     string    `json:"engagement_name"`
+	RunStatus          string    `json:"run_status"`
+	RunGoal            string    `json:"run_goal"`
+	ReportCaseItemID   string    `json:"report_case_item_id"`
+	Summary            string    `json:"summary"`
+	VerifiedFindings   int       `json:"verified_findings"`
+	UnverifiedFindings int       `json:"unverified_findings"`
+	RejectedFindings   int       `json:"rejected_findings"`
+	Persistence        string    `json:"persistence"`
+	Languages          []string  `json:"languages"`
+	CreatedAt          time.Time `json:"created_at"`
+	UpdatedAt          time.Time `json:"updated_at"`
+}
+
+type reportsListResponse struct {
+	Data   []reportListEntry `json:"data"`
+	Total  int               `json:"total"`
+	Limit  int               `json:"limit"`
+	Offset int               `json:"offset"`
+}
+
+func parseReportListQuery(r *http.Request) (engagementID string, limit, offset int, err error) {
+	q := r.URL.Query()
+	engagementID = strings.TrimSpace(q.Get("engagement_id"))
+	limit = defaultReportListLimit
+	if raw := strings.TrimSpace(q.Get("limit")); raw != "" {
+		n, perr := strconv.Atoi(raw)
+		if perr != nil || n < 1 || n > maxReportListLimit {
+			return "", 0, 0, fmt.Errorf("limit must be an integer between 1 and %d", maxReportListLimit)
+		}
+		limit = n
+	}
+	offset = 0
+	if raw := strings.TrimSpace(q.Get("offset")); raw != "" {
+		n, perr := strconv.Atoi(raw)
+		if perr != nil || n < 0 || n > maxReportListOffset {
+			return "", 0, 0, fmt.Errorf("offset must be an integer between 0 and %d", maxReportListOffset)
+		}
+		offset = n
+	}
+	return engagementID, limit, offset, nil
+}
+
+func sanitizeListText(s string, max int) string {
+	s = strings.ToValidUTF8(s, "\uFFFD")
+	var b strings.Builder
+	for _, r := range s {
+		if r == '\r' || r == '\n' || r == '\t' {
+			r = ' '
+		}
+		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
+			continue
+		}
+		b.WriteRune(r)
+	}
+	out := strings.TrimSpace(b.String())
+	if max <= 0 {
+		return ""
+	}
+	runes := []rune(out)
+	if len(runes) > max {
+		if max == 1 {
+			return "…"
+		}
+		out = string(runes[:max-1]) + "…"
+	}
+	return out
+}
+
+func parseReportListContent(content string) (summary string, verified, unverified, rejected int, persistence string, languages []string) {
+	languages = []string{}
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(content), &raw); err != nil {
+		return "", 0, 0, 0, "", languages
+	}
+	getString := func(key string) string {
+		v, ok := raw[key]
+		if !ok {
+			return ""
+		}
+		var s string
+		if err := json.Unmarshal(v, &s); err != nil {
+			return ""
+		}
+		return s
+	}
+	getCount := func(key string) int {
+		v, ok := raw[key]
+		if !ok {
+			return 0
+		}
+		var n int
+		if err := json.Unmarshal(v, &n); err == nil && n >= 0 {
+			return n
+		}
+		var f float64
+		if err := json.Unmarshal(v, &f); err == nil && f >= 0 && f == float64(int(f)) {
+			return int(f)
+		}
+		return 0
+	}
+	summary = sanitizeListText(getString("summary"), 300)
+	verified = getCount("verified_findings")
+	unverified = getCount("unverified_findings")
+	rejected = getCount("rejected_findings")
+	switch p := getString("persistence"); p {
+	case "present", "not_performed":
+		persistence = p
+	}
+	if strings.TrimSpace(getString("markdown_en")) != "" || strings.TrimSpace(getString("markdown")) != "" {
+		languages = append(languages, "en")
+	}
+	if strings.TrimSpace(getString("markdown_vi")) != "" {
+		languages = append(languages, "vi")
+	}
+	return summary, verified, unverified, rejected, persistence, languages
+}
+
+// listReports serves GET /api/v1/reports: runs with a latest report case item,
+// optionally filtered by engagement, ordered by latest report updated_at desc
+// then run_id asc, with bounded pagination.
+func (s *Server) listReports(w http.ResponseWriter, r *http.Request) {
+	engagementID, limit, offset, err := parseReportListQuery(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+		return
+	}
+	ctx := r.Context()
+	engNames := map[string]string{}
+	runMap := map[string]domain.Run{}
+	if engagementID != "" {
+		eng, err := s.deps.Store.GetEngagement(ctx, engagementID)
+		if err != nil {
+			writeStoreErr(w, err, "engagement not found")
+			return
+		}
+		engNames[eng.ID] = eng.Name
+		runs, err := s.deps.Store.ListRunsByEngagement(ctx, engagementID)
+		if err != nil {
+			writeStoreErr(w, err, "engagement not found")
+			return
+		}
+		for _, run := range runs {
+			runMap[run.ID] = run
+		}
+	} else {
+		engs, err := s.deps.Store.ListEngagements(ctx)
+		if err != nil {
+			writeStoreErr(w, err, "reports not found")
+			return
+		}
+		for _, eng := range engs {
+			engNames[eng.ID] = eng.Name
+			runs, err := s.deps.Store.ListRunsByEngagement(ctx, eng.ID)
+			if err != nil {
+				writeStoreErr(w, err, "reports not found")
+				return
+			}
+			for _, run := range runs {
+				runMap[run.ID] = run
+			}
+		}
+	}
+	items, err := s.deps.Store.ListReportCaseItems(ctx, engagementID)
+	if err != nil {
+		writeStoreErr(w, err, "reports not found")
+		return
+	}
+	latest := map[string]domain.CaseItem{}
+	for _, item := range items {
+		if !report.IsReportCaseItem(item) {
+			continue
+		}
+		run, ok := runMap[item.RunID]
+		if !ok {
+			continue
+		}
+		if engagementID != "" && run.EngagementID != engagementID {
+			continue
+		}
+		cur, exists := latest[item.RunID]
+		if !exists || item.CreatedAt.After(cur.CreatedAt) ||
+			(item.CreatedAt.Equal(cur.CreatedAt) && item.ID > cur.ID) {
+			latest[item.RunID] = item
+		}
+	}
+	entries := make([]reportListEntry, 0, len(latest))
+	for runID, item := range latest {
+		run := runMap[runID]
+		summary, verified, unverified, rejected, persistence, languages := parseReportListContent(item.ContentJSON)
+		entries = append(entries, reportListEntry{
+			RunID:              run.ID,
+			EngagementID:       run.EngagementID,
+			EngagementName:     engNames[run.EngagementID],
+			RunStatus:          string(run.Status),
+			RunGoal:            sanitizeListText(run.Goal, 500),
+			ReportCaseItemID:   item.ID,
+			Summary:            summary,
+			VerifiedFindings:   verified,
+			UnverifiedFindings: unverified,
+			RejectedFindings:   rejected,
+			Persistence:        persistence,
+			Languages:          languages,
+			CreatedAt:          item.CreatedAt,
+			UpdatedAt:          item.UpdatedAt,
+		})
+	}
+	sort.SliceStable(entries, func(i, j int) bool {
+		if !entries[i].UpdatedAt.Equal(entries[j].UpdatedAt) {
+			return entries[i].UpdatedAt.After(entries[j].UpdatedAt)
+		}
+		if entries[i].RunID != entries[j].RunID {
+			return entries[i].RunID < entries[j].RunID
+		}
+		return entries[i].ReportCaseItemID < entries[j].ReportCaseItemID
+	})
+	total := len(entries)
+	out := []reportListEntry{}
+	if offset < total {
+		end := offset + limit
+		if end > total {
+			end = total
+		}
+		out = append(out, entries[offset:end]...)
+	}
+	writeJSON(w, http.StatusOK, reportsListResponse{
+		Data: out, Total: total, Limit: limit, Offset: offset,
 	})
 }

@@ -89,6 +89,8 @@ func New(deps Deps) *Server {
 			pr.Get("/{id}/threads", s.listSupervisorThreads)
 			pr.Post("/{id}/runs", s.createRun)
 			pr.Post("/{id}/cve-watch/run", s.runCVEWatch)
+			pr.Get("/{id}/report", s.getEngagementReport)
+			pr.Get("/{id}/report/export", s.exportEngagementReport)
 		})
 		pr.Route("/api/v1/supervisor/threads", func(pr chi.Router) {
 			pr.Post("/", s.createSupervisorThreadFromBody)
@@ -112,8 +114,10 @@ func New(deps Deps) *Server {
 			pr.Get("/{id}/report", s.getRunReport)
 			pr.Get("/{id}/report/model", s.getRunReportModel)
 			pr.Post("/{id}/report/rebuild", s.rebuildRunReport)
+			pr.Get("/{id}/report/export", s.exportRunReport)
 			pr.Get("/{id}/events", s.runEvents)
 		})
+		pr.Get("/api/v1/reports", s.listReports)
 		pr.Route("/api/v1/settings/rate-limits", func(pr chi.Router) {
 			pr.Get("/", s.getRateLimitSettings)
 			pr.Put("/", s.updateRateLimitSettings)
