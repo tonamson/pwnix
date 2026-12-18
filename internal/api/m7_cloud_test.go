@@ -122,13 +122,19 @@ func TestM7CloudRoutesFailClosedWithoutBroker(t *testing.T) {
 	cases := []struct {
 		method string
 		path   string
+		body   any
 	}{
-		{http.MethodGet, "/api/v1/settings/cloud"},
-		{http.MethodGet, "/api/v1/engagements/" + engagementID + "/cloud/accounts"},
-		{http.MethodGet, "/api/v1/engagements/" + engagementID + "/cloud/credentials"},
+		{http.MethodGet, "/api/v1/settings/cloud", nil},
+		{http.MethodPut, "/api/v1/settings/cloud", map[string]any{}},
+		{http.MethodGet, "/api/v1/engagements/" + engagementID + "/cloud/accounts", nil},
+		{http.MethodPost, "/api/v1/engagements/" + engagementID + "/cloud/accounts", map[string]any{}},
+		{http.MethodDelete, "/api/v1/engagements/" + engagementID + "/cloud/accounts/some-account", nil},
+		{http.MethodGet, "/api/v1/engagements/" + engagementID + "/cloud/credentials", nil},
+		{http.MethodPost, "/api/v1/engagements/" + engagementID + "/cloud/credentials", map[string]any{}},
+		{http.MethodPost, "/api/v1/engagements/" + engagementID + "/cloud/credentials/some-cred/revoke", nil},
 	}
 	for _, tc := range cases {
-		resp, data := doJSON(t, tc.method, ts.URL+tc.path, token, nil)
+		resp, data := doJSON(t, tc.method, ts.URL+tc.path, token, tc.body)
 		require.Equal(t, http.StatusServiceUnavailable, resp.StatusCode, tc.method+" "+tc.path+": "+string(data))
 		require.Equal(t, "unavailable", errorCode(t, data))
 		require.Contains(t, decodeObject(t, data)["error"].(map[string]any)["message"], "cloud broker")
@@ -254,6 +260,49 @@ func TestM7CloudSettingsDefaultsValidationAndAudit(t *testing.T) {
 	require.Contains(t, events[1].PayloadJSON, `"allow_insecure_lab_endpoints":true`)
 }
 
+func TestM7CloudSettingsPersistsExplicitEmptyAllowlist(t *testing.T) {
+	env := newM7CloudEnv(t)
+	base := env.TS.URL + "/api/v1/settings/cloud"
+	body := map[string]any{
+		"endpoint_allowlist":           map[string]any{"aws": []string{}},
+		"lab_cloud_enabled":            false,
+		"allow_insecure_lab_endpoints": false,
+		"credential_ttl_seconds":       300,
+		"rate_limit": map[string]any{
+			"requests_per_minute": 60, "burst": 10, "max_concurrent": 2,
+		},
+	}
+	resp, data := doJSON(t, http.MethodPut, base, env.Token, body)
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(data))
+	require.Equal(t, map[string]any{"aws": []any{}}, decodeObject(t, data)["endpoint_allowlist"])
+
+	resp, data = doJSON(t, http.MethodGet, base, env.Token, nil)
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(data))
+	require.Equal(t, map[string]any{"aws": []any{}}, decodeObject(t, data)["endpoint_allowlist"])
+}
+
+func TestM7CloudSettingsPersistenceFailureIsGeneric500(t *testing.T) {
+	env := newM7CloudEnv(t)
+	base := env.TS.URL + "/api/v1/settings/cloud"
+	require.NoError(t, env.Store.Close())
+	body := map[string]any{
+		"endpoint_allowlist":           map[string]any{},
+		"lab_cloud_enabled":            false,
+		"allow_insecure_lab_endpoints": false,
+		"credential_ttl_seconds":       300,
+		"rate_limit": map[string]any{
+			"requests_per_minute": 60, "burst": 10, "max_concurrent": 2,
+		},
+	}
+	resp, data := doJSON(t, http.MethodPut, base, env.Token, body)
+	require.Equal(t, http.StatusInternalServerError, resp.StatusCode, string(data))
+	require.Equal(t, "internal_error", errorCode(t, data))
+	require.Contains(t, string(data), "internal server error")
+	for _, leak := range []string{"database is closed", "sql", "cloud_settings", "endpoint_allowlist_json"} {
+		require.NotContains(t, string(data), leak)
+	}
+}
+
 func TestM7CloudAccountsCRUDValidationAndAudit(t *testing.T) {
 	env := newM7CloudEnv(t)
 	engagementID := env.createEngagement(t, "Cloud accounts")
@@ -269,6 +318,9 @@ func TestM7CloudAccountsCRUDValidationAndAudit(t *testing.T) {
 		{"provider": "aws", "account_id": ""},
 		{"provider": "aws", "account_id": " 123456789012 "},
 		{"provider": "aws", "account_id": "123456789012", "regions": []string{"us-east-1", "us-east-1"}},
+		// Broker display_name validation errors must map to 400, not 500.
+		{"provider": "aws", "account_id": "123456789012", "display_name": strings.Repeat("a", 257)},
+		{"provider": "aws", "account_id": "123456789012", "display_name": "bad\u0001name"},
 	}
 	for _, body := range invalid {
 		resp, data := doJSON(t, http.MethodPost, base, env.Token, body)
@@ -415,9 +467,36 @@ func TestM7CloudCredentialsMaskedWriteOnlyAndAudit(t *testing.T) {
 	revoked, err := env.Store.GetCloudCredential(context.Background(), credentialID)
 	require.NoError(t, err)
 	require.Equal(t, domain.CloudCredentialStatusRevoked, revoked.Status)
+	revokedAt := revoked.RevokedAt
 	revokedEvents := listEventsByKind(t, env.Store, cloudAuditCredentialRevoked)
 	require.Len(t, revokedEvents, 1)
 	require.NotContains(t, revokedEvents[0].PayloadJSON, "wJalrXUtnFEMI")
+
+	// Repeating revoke through the API succeeds idempotently and preserves
+	// revoked_at; the repeated operator request is still audited without secrets.
+	resp, data = doJSON(t, http.MethodPost, base+"/"+credentialID+"/revoke", env.Token, nil)
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(data))
+	require.Equal(t, "revoked", decodeObject(t, data)["status"])
+	revokedAgain, err := env.Store.GetCloudCredential(context.Background(), credentialID)
+	require.NoError(t, err)
+	require.Equal(t, domain.CloudCredentialStatusRevoked, revokedAgain.Status)
+	require.True(t, revokedAt.Equal(revokedAgain.RevokedAt))
+	revokedEvents = listEventsByKind(t, env.Store, cloudAuditCredentialRevoked)
+	require.Len(t, revokedEvents, 2)
+	for _, event := range revokedEvents {
+		require.NotContains(t, event.PayloadJSON, "wJalrXUtnFEMI")
+	}
+}
+
+func TestM7CloudErrorMappingEncryptionFailureIs500(t *testing.T) {
+	rec := httptest.NewRecorder()
+	writeCloudAPIErr(rec, errors.New("encrypt cloud credential failed"))
+	require.Equal(t, http.StatusInternalServerError, rec.Code)
+	data := rec.Body.Bytes()
+	require.Equal(t, "internal_error", errorCode(t, data))
+	require.Contains(t, string(data), "internal server error")
+	require.NotContains(t, string(data), "encrypt")
+	require.NotContains(t, string(data), "cloud credential")
 }
 
 func TestM7CloudCredentialRequestBodyAbsentFromRequestLogs(t *testing.T) {

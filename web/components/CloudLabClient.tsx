@@ -37,6 +37,12 @@ import {
   revokeCloudCredential,
   updateCloudSettings,
 } from '@/lib/api';
+import {
+  allowlistFormFromSettings,
+  allowlistFromForm,
+  splitList,
+} from '@/lib/cloudAllowlist.mjs';
+import type {CloudAllowlistPresent} from '@/lib/cloudAllowlist.mjs';
 import {formatDateTimeLocal} from '@/lib/format';
 import {errorMessage} from '@/lib/run';
 import {useToken} from '@/lib/token';
@@ -136,13 +142,6 @@ function credentialTypesFor(provider: CloudProvider | string): CredentialTypeCon
   return CREDENTIAL_TYPES[provider as CloudProvider] ?? [];
 }
 
-function splitList(value: string): string[] {
-  return value
-    .split(/[,\n]/)
-    .map((item) => item.trim())
-    .filter((item) => item !== '');
-}
-
 function parseWhole(value: string): number | null {
   const trimmed = value.trim();
   if (!/^\d+$/.test(trimmed)) return null;
@@ -174,12 +173,18 @@ const EMPTY_SETTINGS_FORM: SettingsForm = {
   max_concurrent: '2',
 };
 
+const EMPTY_ALLOWLIST_PRESENT: CloudAllowlistPresent = {
+  aws: false,
+  azure: false,
+  gcp: false,
+};
+
 function settingsToForm(settings: CloudSettings): SettingsForm {
-  const allowlist = settings.endpoint_allowlist ?? {};
+  const {hosts} = allowlistFormFromSettings(settings.endpoint_allowlist);
   return {
-    awsHosts: (allowlist.aws ?? []).join(', '),
-    azureHosts: (allowlist.azure ?? []).join(', '),
-    gcpHosts: (allowlist.gcp ?? []).join(', '),
+    awsHosts: hosts.aws,
+    azureHosts: hosts.azure,
+    gcpHosts: hosts.gcp,
     lab_cloud_enabled: Boolean(settings.lab_cloud_enabled),
     allow_insecure_lab_endpoints: Boolean(settings.allow_insecure_lab_endpoints),
     credential_ttl_seconds: String(settings.credential_ttl_seconds ?? 300),
@@ -189,15 +194,8 @@ function settingsToForm(settings: CloudSettings): SettingsForm {
   };
 }
 
-function allowlistFromForm(form: SettingsForm): Record<string, string[]> {
-  const allowlist: Record<string, string[]> = {};
-  const aws = splitList(form.awsHosts);
-  const azure = splitList(form.azureHosts);
-  const gcp = splitList(form.gcpHosts);
-  if (aws.length > 0) allowlist.aws = aws;
-  if (azure.length > 0) allowlist.azure = azure;
-  if (gcp.length > 0) allowlist.gcp = gcp;
-  return allowlist;
+function allowlistPresentFromSettings(settings: CloudSettings): CloudAllowlistPresent {
+  return allowlistFormFromSettings(settings.endpoint_allowlist).present;
 }
 
 type AccountForm = {
@@ -251,6 +249,8 @@ export default function CloudLabClient() {
   const {toast} = useToast();
 
   const [settingsForm, setSettingsForm] = useState<SettingsForm>(EMPTY_SETTINGS_FORM);
+  const [allowlistPresent, setAllowlistPresent] =
+    useState<CloudAllowlistPresent>(EMPTY_ALLOWLIST_PRESENT);
   const [settingsMeta, setSettingsMeta] = useState<CloudSettings | null>(null);
   const [settingsLoading, setSettingsLoading] = useState(false);
   const [settingsLoaded, setSettingsLoaded] = useState(false);
@@ -291,6 +291,17 @@ export default function CloudLabClient() {
   const [retryTick, setRetryTick] = useState(0);
   const [reloadTick, setReloadTick] = useState(0);
 
+  const resetEngagementData = useCallback(() => {
+    setPolicy(null);
+    setPolicyError('');
+    setAccounts([]);
+    setAccountsLoaded(false);
+    setAccountsError('');
+    setCredentials([]);
+    setCredentialsLoaded(false);
+    setCredentialsError('');
+  }, []);
+
   useEffect(() => {
     if (!ready) return;
     if (!token) {
@@ -316,6 +327,7 @@ export default function CloudLabClient() {
       if (signal.aborted) return;
       if (settingsResult.status === 'fulfilled') {
         setSettingsForm(settingsToForm(settingsResult.value));
+        setAllowlistPresent(allowlistPresentFromSettings(settingsResult.value));
         setSettingsMeta(settingsResult.value);
       } else {
         setSettingsError(errorMessage(settingsResult.reason));
@@ -341,25 +353,18 @@ export default function CloudLabClient() {
 
   useEffect(() => {
     if (!ready || !token || !selectedEngagementId) {
-      setPolicy(null);
-      setPolicyError('');
-      setAccounts([]);
-      setAccountsLoaded(false);
-      setAccountsError('');
-      setCredentials([]);
-      setCredentialsLoaded(false);
-      setCredentialsError('');
+      resetEngagementData();
+      setAccountsLoading(false);
+      setCredentialsLoading(false);
       return;
     }
     const engagementId = selectedEngagementId;
     const controller = new AbortController();
     const {signal} = controller;
     async function load() {
+      resetEngagementData();
       setAccountsLoading(true);
       setCredentialsLoading(true);
-      setAccountsError('');
-      setCredentialsError('');
-      setPolicyError('');
       const [policyResult, accountsResult, credentialsResult] = await Promise.allSettled([
         getPolicy(engagementId, {signal}),
         listCloudAccounts(engagementId, {signal}),
@@ -407,7 +412,15 @@ export default function CloudLabClient() {
     }
     void load();
     return () => controller.abort();
-  }, [ready, token, selectedEngagementId, reloadTick]);
+  }, [ready, token, selectedEngagementId, reloadTick, resetEngagementData]);
+
+  function selectEngagement(engagementId: string) {
+    if (engagementId === selectedEngagementId) return;
+    resetEngagementData();
+    setAccountsLoading(true);
+    setCredentialsLoading(true);
+    setSelectedEngagementId(engagementId);
+  }
 
   const selectedEngagement = useMemo(
     () => engagements.find((engagement) => engagement.id === selectedEngagementId) ?? null,
@@ -464,7 +477,14 @@ export default function CloudLabClient() {
       return;
     }
     const payload: CloudSettingsInput = {
-      endpoint_allowlist: allowlistFromForm(settingsForm),
+      endpoint_allowlist: allowlistFromForm(
+        {
+          aws: settingsForm.awsHosts,
+          azure: settingsForm.azureHosts,
+          gcp: settingsForm.gcpHosts,
+        },
+        allowlistPresent,
+      ),
       lab_cloud_enabled: settingsForm.lab_cloud_enabled,
       allow_insecure_lab_endpoints: settingsForm.allow_insecure_lab_endpoints,
       credential_ttl_seconds: ttl,
@@ -479,6 +499,7 @@ export default function CloudLabClient() {
     try {
       const saved = await updateCloudSettings(payload);
       setSettingsForm(settingsToForm(saved));
+      setAllowlistPresent(allowlistPresentFromSettings(saved));
       setSettingsMeta(saved);
       toast({title: t('saved'), tone: 'success'});
     } catch (err) {
@@ -636,7 +657,10 @@ export default function CloudLabClient() {
           variant="secondary"
           size="sm"
           loading={settingsLoading}
-          onClick={() => setRetryTick((value) => value + 1)}
+          onClick={() => {
+            setRetryTick((value) => value + 1);
+            setReloadTick((value) => value + 1);
+          }}
         >
           {t('refresh')}
         </Button>
@@ -714,6 +738,11 @@ export default function CloudLabClient() {
                           setSettingsForm({...settingsForm, awsHosts: event.target.value})
                         }
                       />
+                      {settingsForm.awsHosts.trim() === '' ? (
+                        <p className="text-xs text-muted">
+                          {allowlistPresent.aws ? t('endpointDenyAllHint') : t('endpointDefaultsHint')}
+                        </p>
+                      ) : null}
                     </div>
                     <div className="space-y-1">
                       <label htmlFor="cloud-allow-azure" className="block text-xs font-medium text-muted">
@@ -727,6 +756,13 @@ export default function CloudLabClient() {
                           setSettingsForm({...settingsForm, azureHosts: event.target.value})
                         }
                       />
+                      {settingsForm.azureHosts.trim() === '' ? (
+                        <p className="text-xs text-muted">
+                          {allowlistPresent.azure
+                            ? t('endpointDenyAllHint')
+                            : t('endpointDefaultsHint')}
+                        </p>
+                      ) : null}
                     </div>
                     <div className="space-y-1">
                       <label htmlFor="cloud-allow-gcp" className="block text-xs font-medium text-muted">
@@ -740,6 +776,11 @@ export default function CloudLabClient() {
                           setSettingsForm({...settingsForm, gcpHosts: event.target.value})
                         }
                       />
+                      {settingsForm.gcpHosts.trim() === '' ? (
+                        <p className="text-xs text-muted">
+                          {allowlistPresent.gcp ? t('endpointDenyAllHint') : t('endpointDefaultsHint')}
+                        </p>
+                      ) : null}
                     </div>
                   </div>
                 </fieldset>
@@ -902,7 +943,7 @@ export default function CloudLabClient() {
                     <Select
                       id="cloud-engagement"
                       value={selectedEngagementId}
-                      onChange={(event) => setSelectedEngagementId(event.target.value)}
+                      onChange={(event) => selectEngagement(event.target.value)}
                     >
                       {engagements.map((engagement) => (
                         <option key={engagement.id} value={engagement.id}>
@@ -966,7 +1007,7 @@ export default function CloudLabClient() {
                       <Skeleton className="h-16" />
                     )}
                     <Link
-                      href="/engagements"
+                      href={{pathname: '/engagements', query: {id: selectedEngagementId}}}
                       className="inline-flex text-sm font-medium text-primary hover:underline"
                     >
                       {t('managePolicy')}
@@ -1080,7 +1121,7 @@ export default function CloudLabClient() {
                       onRetry={() => setReloadTick((value) => value + 1)}
                       retryLabel={t('retry')}
                     />
-                  ) : accountsLoading && !accountsLoaded ? (
+                  ) : accountsLoading || !accountsLoaded ? (
                     <Skeleton className="h-24" />
                   ) : accounts.length === 0 ? (
                     <EmptyState title={t('accountsEmpty')} description={t('accountsEmptyHint')} />
@@ -1141,7 +1182,9 @@ export default function CloudLabClient() {
                   <p className="text-xs text-muted">{t('credentialsHint')}</p>
                 </CardHeader>
                 <CardContent className="space-y-5">
-                  {accounts.length === 0 ? (
+                  {accountsLoading || !accountsLoaded ? (
+                    <Skeleton className="h-24" />
+                  ) : accounts.length === 0 ? (
                     <EmptyState
                       title={t('credentialsEmpty')}
                       description={t('credentialNoAccounts')}
@@ -1289,7 +1332,7 @@ export default function CloudLabClient() {
                       onRetry={() => setReloadTick((value) => value + 1)}
                       retryLabel={t('retry')}
                     />
-                  ) : credentialsLoading && !credentialsLoaded ? (
+                  ) : credentialsLoading || !credentialsLoaded ? (
                     <Skeleton className="h-24" />
                   ) : credentials.length === 0 ? (
                     <EmptyState

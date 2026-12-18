@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync, existsSync} from 'node:fs';
 import {apiPaths} from '../lib/apiPaths.mjs';
+import {allowlistFormFromSettings, allowlistFromForm} from '../lib/cloudAllowlist.mjs';
 
 const read = (relative) => readFileSync(new URL(relative, import.meta.url), 'utf8');
 const readJSON = (relative) => JSON.parse(read(relative));
@@ -22,7 +23,10 @@ const CLOUD_MESSAGE_KEYS = [
   'securityWarningTitle',
   'securityWarning',
   'settingsTitle',
+  'settingsHint',
   'endpointAllowlistTitle',
+  'endpointDefaultsHint',
+  'endpointDenyAllHint',
   'labCloudEnabled',
   'allowInsecure',
   'credentialTTL',
@@ -112,6 +116,56 @@ test('Cloud UI page is a static settings route rendering the client component', 
   assert.ok(en.Settings.tabCloud && vi.Settings.tabCloud, 'Cloud tab translated in EN and VI');
 });
 
+test('endpoint allowlist form round-trips defaults and explicit deny-all lists', () => {
+  const defaults = allowlistFormFromSettings({});
+  assert.deepEqual(defaults.hosts, {aws: '', azure: '', gcp: ''});
+  assert.deepEqual(defaults.present, {aws: false, azure: false, gcp: false});
+  assert.deepEqual(allowlistFromForm(defaults.hosts, defaults.present), {});
+
+  const denyAll = allowlistFormFromSettings({aws: []});
+  assert.deepEqual(denyAll.hosts, {aws: '', azure: '', gcp: ''});
+  assert.deepEqual(denyAll.present, {aws: true, azure: false, gcp: false});
+  assert.deepEqual(allowlistFromForm(denyAll.hosts, denyAll.present), {aws: []});
+
+  const mixed = allowlistFormFromSettings({
+    aws: ['sts.amazonaws.com', '*.amazonaws.com'],
+    azure: [],
+  });
+  assert.deepEqual(allowlistFromForm(mixed.hosts, mixed.present), {
+    aws: ['sts.amazonaws.com', '*.amazonaws.com'],
+    azure: [],
+  });
+
+  assert.deepEqual(
+    allowlistFromForm(
+      {aws: '', azure: '', gcp: ''},
+      {aws: true, azure: false, gcp: false},
+    ),
+    {aws: []},
+    'clearing a present provider stays explicit deny-all',
+  );
+  assert.deepEqual(
+    allowlistFromForm(
+      {aws: ' sts.amazonaws.com , s3.amazonaws.com\n', azure: '', gcp: ''},
+      {aws: false, azure: false, gcp: false},
+    ),
+    {aws: ['sts.amazonaws.com', 's3.amazonaws.com']},
+    'typing hosts for an absent provider adds it explicitly',
+  );
+  assert.deepEqual(
+    allowlistFromForm({aws: '', azure: 'management.azure.com', gcp: ''}, {}),
+    {azure: ['management.azure.com']},
+    'absent providers without hosts stay omitted',
+  );
+
+  assert.ok(client.includes("from '@/lib/cloudAllowlist.mjs'"), 'CloudLabClient imports allowlist helpers');
+  assert.ok(client.includes('allowlistFormFromSettings('), 'CloudLabClient loads the present provider map');
+  assert.ok(client.includes('allowlistFromForm('), 'CloudLabClient builds the allowlist from form state');
+  assert.ok(client.includes('allowlistPresent'), 'CloudLabClient tracks loaded provider keys');
+  assert.ok(client.includes("t('endpointDefaultsHint')"), 'defaults hint rendered');
+  assert.ok(client.includes("t('endpointDenyAllHint')"), 'explicit deny-all hint rendered');
+});
+
 test('CloudLabClient covers settings, accounts, write-only credentials and confirmations', () => {
   for (const fn of [
     'getCloudSettings',
@@ -158,6 +212,54 @@ test('CloudLabClient covers settings, accounts, write-only credentials and confi
   assert.ok(!client.includes('secret_encrypted'), 'ciphertext field is never referenced');
   assert.ok(!client.includes('dangerouslySetInnerHTML'), 'no raw HTML injection');
   assert.ok(!/<h4[\s>]/.test(client), 'no skipped h4 headings');
+});
+
+test('CloudLabClient refresh reloads engagement data and resets stale state', () => {
+  const headerStart = client.indexOf('const header = (');
+  const headerEnd = client.indexOf('if (!ready)', headerStart);
+  const headerSource = client.slice(headerStart, headerEnd);
+  assert.ok(headerSource.includes('setRetryTick'), 'Refresh reloads settings and engagements');
+  assert.ok(headerSource.includes('setReloadTick'), 'Refresh reloads policy, accounts and credentials');
+
+  const resetMatch = client.match(
+    /const resetEngagementData = useCallback\(\(\) => \{([\s\S]*?)\}, \[\]\);/,
+  );
+  assert.ok(resetMatch, 'engagement data reset helper exists');
+  for (const resetCall of [
+    'setPolicy(null)',
+    "setPolicyError('')",
+    'setAccounts([])',
+    'setAccountsLoaded(false)',
+    "setAccountsError('')",
+    'setCredentials([])',
+    'setCredentialsLoaded(false)',
+    "setCredentialsError('')",
+  ]) {
+    assert.ok(resetMatch[1].includes(resetCall), `reset clears ${resetCall}`);
+  }
+
+  const effectStart = client.indexOf('if (!ready || !token || !selectedEngagementId)');
+  assert.ok(effectStart >= 0, 'engagement effect found');
+  const effectLoadStart = client.slice(
+    effectStart,
+    client.indexOf('const [policyResult', effectStart),
+  );
+  assert.ok(effectLoadStart.includes('resetEngagementData()'), 'engagement load resets before fetching');
+  assert.ok(effectLoadStart.includes('setAccountsLoading(true)'), 'accounts loading state set');
+  assert.ok(effectLoadStart.includes('setCredentialsLoading(true)'), 'credentials loading state set');
+
+  const resetCalls = client.match(/resetEngagementData\(\)/g) ?? [];
+  assert.ok(resetCalls.length >= 3, 'resets on empty selection, engagement load and selection change');
+  assert.ok(
+    client.includes('onChange={(event) => selectEngagement(event.target.value)}'),
+    'engagement select clears previous data before loading',
+  );
+  assert.ok(client.includes('accountsLoading || !accountsLoaded'), 'accounts skeleton until loaded');
+  assert.ok(client.includes('credentialsLoading || !credentialsLoaded'), 'credentials skeleton until loaded');
+  assert.ok(
+    client.includes("href={{pathname: '/engagements', query: {id: selectedEngagementId}}}"),
+    'policy link targets the selected engagement',
+  );
 });
 
 test('Cloud types and API client are wired', () => {
@@ -223,6 +325,8 @@ test('Cloud message keys exist in EN and VI with matching non-empty values', () 
   assert.match(en.CloudLab.securityWarning, /denied by default/i);
   assert.match(en.CloudLab.securityWarning, /never displayed again/i);
   assert.match(en.CloudLab.credentialWriteOnly, /write-only/i);
+  assert.match(en.CloudLab.settingsHint, /official defaults/i);
+  assert.match(en.CloudLab.settingsHint, /denies all endpoints/i);
 });
 
 test('Cloud settings UI keeps static export constraints', () => {

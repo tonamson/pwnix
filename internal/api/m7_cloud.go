@@ -132,31 +132,11 @@ func writeCloudAPIErr(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusBadRequest, "cloud_endpoint_denied", "cloud endpoint is not allowed")
 	case errors.Is(err, cloudbroker.ErrScopePreviewInvalid):
 		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+	case errors.Is(err, cloudbroker.ErrValidation):
+		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
 	default:
-		// Broker validation errors are sanitized (no secret values) and are
-		// client input problems; anything else is a generic server error.
-		if isCloudValidationError(err) {
-			writeError(w, http.StatusBadRequest, "bad_request", err.Error())
-			return
-		}
 		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
 	}
-}
-
-// isCloudValidationError distinguishes broker input-validation errors (plain
-// errors from AddAccount/AddCredential) from unexpected internal failures.
-func isCloudValidationError(err error) bool {
-	msg := err.Error()
-	for _, marker := range []string{
-		"cloud credential", "cloud account", "secret field", "secret JSON",
-		"credential type", "credential label", "engagement_id", "cloud_account_id",
-		"metadata_json",
-	} {
-		if strings.Contains(msg, marker) {
-			return true
-		}
-	}
-	return false
 }
 
 // ---------------------------------------------------------------------------
@@ -296,7 +276,9 @@ func (s *Server) updateCloudSettings(w http.ResponseWriter, r *http.Request) {
 	now := s.deps.Now().UTC()
 	settings.UpdatedAt = now
 	if err := s.deps.Store.UpsertCloudSettings(r.Context(), settings); err != nil {
-		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+		// Settings were already validated above; a persistence failure is an
+		// internal error whose details must not be echoed to the client.
+		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
 		return
 	}
 	s.recordOperatorAuditEvent(r, cloudAuditSettingsUpdated, map[string]any{

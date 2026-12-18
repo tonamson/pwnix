@@ -202,6 +202,29 @@ func TestBrokerAccountCRUDAndOwnership(t *testing.T) {
 		Enabled:      true,
 	})
 	require.Error(t, err)
+	_, err = b.AddAccount(ctx, domain.CloudAccount{
+		EngagementID: "eng-a",
+		Provider:     domain.CloudProviderAWS,
+		AccountID:    "123456789012",
+		DisplayName:  strings.Repeat("a", 257),
+		Enabled:      true,
+	})
+	require.ErrorIs(t, err, ErrValidation)
+	_, err = b.AddAccount(ctx, domain.CloudAccount{
+		EngagementID: "eng-a",
+		Provider:     domain.CloudProviderAWS,
+		AccountID:    "123456789012",
+		DisplayName:  "bad\x01name",
+		Enabled:      true,
+	})
+	require.ErrorIs(t, err, ErrValidation)
+	_, err = b.AddAccount(ctx, domain.CloudAccount{
+		EngagementID: "eng-a",
+		Provider:     domain.CloudProviderAWS,
+		AccountID:    "bad id",
+		Enabled:      true,
+	})
+	require.ErrorIs(t, err, ErrValidation)
 
 	// List is scoped to engagement.
 	listA, err := b.ListAccounts(ctx, "eng-a")
@@ -336,6 +359,7 @@ func TestBrokerCredentialSchemasStrictValidation(t *testing.T) {
 				MetadataJSON:   json.RawMessage(metadata),
 			})
 			require.Error(t, err)
+			require.ErrorIs(t, err, ErrValidation)
 			require.Nil(t, cred)
 			require.NotContains(t, err.Error(), leakMarker)
 		})
@@ -463,6 +487,7 @@ func TestBrokerAddCredentialDenialsAndRevokeOwnership(t *testing.T) {
 		SecretJSON: awsSecretJSON(testAWSAccessKeyID, testAWSSecretKey),
 	})
 	require.Error(t, err)
+	require.NotErrorIs(t, err, ErrValidation)
 
 	// Valid credential for revoke ownership tests.
 	cred, err := b.AddCredential(ctx, AddCredentialInput{

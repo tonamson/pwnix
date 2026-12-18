@@ -27,7 +27,26 @@ var (
 	ErrEndpointDenied        = errors.New("cloud endpoint denied")
 	ErrScopePreviewInvalid   = errors.New("cloud scope preview invalid")
 	ErrLeaseExpired          = errors.New("cloud credential lease expired")
+	// ErrValidation marks malformed caller-supplied account/credential input.
+	// Internal failures (for example credential encryption or storage errors)
+	// never wrap it, so API handlers can map it to a 400 response safely.
+	ErrValidation = errors.New("cloud validation failed")
 )
+
+// validationError preserves the sanitized error message while matching both
+// ErrValidation and any wrapped sentinel with errors.Is.
+type validationError struct{ err error }
+
+func (e validationError) Error() string { return e.err.Error() }
+
+func (e validationError) Unwrap() []error { return []error{ErrValidation, e.err} }
+
+func validationErr(err error) error {
+	if err == nil {
+		return nil
+	}
+	return validationError{err: err}
+}
 
 const (
 	// SecretMasked is the only secret representation returned by masked
@@ -196,7 +215,7 @@ func (b *Broker) AddAccount(ctx context.Context, account domain.CloudAccount) (*
 		return nil, fmt.Errorf("%w: %v", ErrScopePreviewInvalid, err)
 	}
 	if err := validateCloudAccountInput(account); err != nil {
-		return nil, err
+		return nil, validationErr(err)
 	}
 	if account.ID == "" {
 		account.ID = uuid.NewString()
@@ -676,10 +695,10 @@ func (b *Broker) AddCredential(ctx context.Context, input AddCredentialInput) (*
 		return nil, fmt.Errorf("%w: %v", ErrScopePreviewInvalid, err)
 	}
 	if err := validateOptionalText("credential label", input.Label, maxCredentialLabelLen); err != nil {
-		return nil, err
+		return nil, validationErr(err)
 	}
 	if strings.TrimSpace(input.CredentialType) == "" || len(input.CredentialType) > 128 || strings.TrimSpace(input.CredentialType) != input.CredentialType {
-		return nil, errors.New("cloud credential credential_type is required")
+		return nil, validationErr(errors.New("cloud credential credential_type is required"))
 	}
 
 	metadata := bytes.TrimSpace(input.MetadataJSON)
@@ -688,7 +707,7 @@ func (b *Broker) AddCredential(ctx context.Context, input AddCredentialInput) (*
 	}
 	metadataCopy := append([]byte(nil), metadata...)
 	if err := domain.ValidateMetadataJSON(metadataCopy); err != nil {
-		return nil, fmt.Errorf("cloud credential metadata_json: %w", err)
+		return nil, validationErr(fmt.Errorf("cloud credential metadata_json: %w", err))
 	}
 
 	acct, err := b.Store.GetCloudAccount(ctx, input.CloudAccountID)
@@ -707,7 +726,7 @@ func (b *Broker) AddCredential(ctx context.Context, input AddCredentialInput) (*
 
 	secretTrimmed := bytes.TrimSpace(input.SecretJSON)
 	if _, err := parseCredentialSecret(acct.Provider, input.CredentialType, secretTrimmed); err != nil {
-		return nil, fmt.Errorf("cloud credential secret: %w", err)
+		return nil, validationErr(fmt.Errorf("cloud credential secret: %w", err))
 	}
 	sealed, err := b.Sealer.Seal(secretTrimmed)
 	if err != nil {
