@@ -4,8 +4,10 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -18,6 +20,7 @@ import (
 	"go.yaml.in/yaml/v3"
 
 	"rtresearch/internal/dind"
+	"rtresearch/internal/phase3"
 )
 
 func m7RepoFile(t *testing.T, rel string) []byte {
@@ -748,4 +751,142 @@ func TestM7LabCloudSmoke(t *testing.T) {
 	output := string(stdout) + string(stderr)
 	require.Equal(t, 0, exitCode, "lab-cloud endpoint smoke failed: %s", output)
 	require.Contains(t, output, "rt-lab-cloud-mock")
+}
+
+func realDindImageLabelsForTest(t *testing.T, imageRef string) map[string]string {
+	t.Helper()
+	host := strings.TrimSpace(os.Getenv("RT_DIND_HOST"))
+	if host == "" {
+		host = strings.TrimSpace(os.Getenv("DOCKER_HOST"))
+	}
+	if host == "" {
+		host = "tcp://dind:2375"
+	}
+	base := host
+	if strings.HasPrefix(base, "tcp://") {
+		base = "http://" + strings.TrimPrefix(base, "tcp://")
+	} else if !strings.HasPrefix(base, "http://") && !strings.HasPrefix(base, "https://") {
+		base = "http://" + base
+	}
+	client := &http.Client{Timeout: 15 * time.Second}
+	resp, err := client.Get(strings.TrimRight(base, "/") + "/images/" + url.PathEscape(imageRef) + "/json")
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	var payload struct {
+		Config struct {
+			Labels map[string]string `json:"Labels"`
+		} `json:"Config"`
+	}
+	require.NoError(t, json.NewDecoder(resp.Body).Decode(&payload))
+	return payload.Config.Labels
+}
+
+func TestM7LabImageLiveBuild(t *testing.T) {
+	if os.Getenv("RT_TOOLS_BUILD_LIVE") != "1" {
+		t.Skip("reason: RT_TOOLS_BUILD_LIVE not set; live dind build and version/license label verification of Phase 3 lab images skipped")
+	}
+	client := realDindClientForTest(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Minute)
+	defer cancel()
+	require.NoError(t, client.Ping(ctx))
+	m := NewManager(client, "")
+
+	cases := []struct {
+		ref    string
+		labels map[string]string
+		script string
+	}{
+		{
+			ref: LabToolsImage,
+			labels: map[string]string{
+				"org.opencontainers.image.title":    "rt-lab-tools",
+				"org.opencontainers.image.version":  "atomic-red-team=" + phase3.AtomicPinnedCommit + ",responder=" + phase3.ResponderPinnedVersion + ",metasploit=" + phase3.MetasploitPinnedVersion,
+				"org.opencontainers.image.licenses": "MIT,GPL-3.0-only,BSD-3-Clause",
+				"org.opencontainers.image.source":   "https://github.com/redcanaryco/atomic-red-team,https://github.com/lgandx/Responder,https://github.com/rapid7/metasploit-framework",
+			},
+			script: `set -eu
+id -u
+exec 2>&1
+if [ "$(id -u)" != "65532" ]; then echo bad-uid; exit 8; fi
+if touch /usr/local/bin/rt-write-check 2>/dev/null; then echo rootfs-writable; exit 7; fi
+if [ ! -d /work ] || [ "$(stat -c %u /work)" != "65532" ]; then echo bad-work; exit 6; fi
+if ! touch /work/.rt-smoke; then echo work-unwritable; exit 5; fi
+rm -f /work/.rt-smoke
+if ! test -f /usr/share/licenses/rt-lab-tools/atomic-LICENSE.txt; then echo no-atomic-license; exit 4; fi
+if ! test -f /usr/share/licenses/rt-lab-tools/responder-LICENSE.txt; then echo no-responder-license; exit 3; fi
+if ! test -f /usr/share/licenses/rt-lab-tools/metasploit-LICENSE.txt; then echo no-msf-license; exit 3; fi
+if [ -e /usr/local/bin/rt-hashcat ]; then echo skipped-hashcat-present; exit 2; fi
+rt-atomic --version
+rt-responder --version
+rt-msf --version | grep -q '6.5.15'
+rt-msf --help >/dev/null
+rt-atomic --technique-id T1082 --target-profile linux | grep -q '"technique_id":"T1082"'
+if rt-responder --interface eth9 2>/dev/null; then echo accepted-bad-interface; exit 9; fi
+if rt-atomic --technique-id T1059.001 --target-profile linux 2>/dev/null; then echo accepted-bad-technique; exit 10; fi
+if rt-msf --module-id exploit/multi/handler --target 10.0.0.5 2>/dev/null; then echo accepted-bad-module; exit 11; fi
+if rt-responder --interface eth0 --arbitrary 2>/dev/null; then echo accepted-bad-flag; exit 12; fi
+`,
+		},
+		{
+			ref: LabSliverImage,
+			labels: map[string]string{
+				"org.opencontainers.image.title":    "rt-lab-sliver",
+				"org.opencontainers.image.version":  "sliver=" + phase3.SliverPinnedVersion,
+				"org.opencontainers.image.licenses": "GPL-3.0",
+				"org.opencontainers.image.source":   "https://github.com/BishopFox/sliver",
+			},
+			script: `set -eu
+id -u
+exec 2>&1
+if [ "$(id -u)" != "65532" ]; then echo bad-uid; exit 8; fi
+if touch /usr/local/bin/rt-write-check 2>/dev/null; then echo rootfs-writable; exit 7; fi
+if [ ! -d /work ] || [ "$(stat -c %u /work)" != "65532" ]; then echo bad-work; exit 6; fi
+if ! touch /work/.rt-smoke; then echo work-unwritable; exit 5; fi
+rm -f /work/.rt-smoke
+if ! test -f /usr/share/licenses/rt-lab-sliver/sliver-LICENSE.txt; then echo no-license; exit 4; fi
+sliver-server version | grep -q '1.6.0'
+`,
+		},
+		{
+			ref: LabPivotImage,
+			labels: map[string]string{
+				"org.opencontainers.image.title":    "rt-lab-pivot",
+				"org.opencontainers.image.version":  "chisel=" + phase3.PivotChiselVersion + ",ligolo-ng=" + phase3.PivotLigoloVersion,
+				"org.opencontainers.image.licenses": "MIT,GPL-3.0",
+				"org.opencontainers.image.source":   "https://github.com/jpillora/chisel,https://github.com/nicocha30/ligolo-ng",
+			},
+			script: `set -eu
+id -u
+exec 2>&1
+if [ "$(id -u)" != "65532" ]; then echo bad-uid; exit 8; fi
+if touch /usr/local/bin/rt-write-check 2>/dev/null; then echo rootfs-writable; exit 7; fi
+if [ ! -d /work ] || [ "$(stat -c %u /work)" != "65532" ]; then echo bad-work; exit 6; fi
+if ! touch /work/.rt-smoke; then echo work-unwritable; exit 5; fi
+rm -f /work/.rt-smoke
+if ! test -f /usr/share/licenses/rt-lab-pivot/chisel-LICENSE.txt; then echo no-chisel-license; exit 4; fi
+if ! test -f /usr/share/licenses/rt-lab-pivot/ligolo-ng-LICENSE.txt; then echo no-ligolo-license; exit 3; fi
+cd /tmp
+chisel --version | grep -qx '1.10.1'
+ligolo-proxy --version 2>&1 | grep -q 'Ligolo-ng 0.9.3'
+ligolo-agent --version 2>&1 | grep -q 'Ligolo-ng 0.9.3'
+rm -f /tmp/ligolo-ng.yaml
+`,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.ref, func(t *testing.T) {
+			require.NoError(t, m.EnsureToolImage(ctx, tc.ref))
+			present, err := client.ImageInspect(ctx, tc.ref)
+			require.NoError(t, err)
+			require.True(t, present, "%s must exist after EnsureToolImage", tc.ref)
+			labels := realDindImageLabelsForTest(t, tc.ref)
+			for key, want := range tc.labels {
+				require.Equal(t, want, labels[key], "%s label %s", tc.ref, key)
+			}
+			exitCode, output := runHardenedImageSmokeInDind(t, client, tc.ref, tc.script)
+			require.Equal(t, 0, exitCode, "%s hardened smoke failed: %s", tc.ref, output)
+			require.True(t, strings.HasPrefix(output, "65532\n"), "%s must run as uid 65532, got: %s", tc.ref, output)
+		})
+	}
 }

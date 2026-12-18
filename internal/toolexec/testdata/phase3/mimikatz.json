@@ -1,0 +1,9 @@
+{
+  "tool": "mimikatz-json",
+  "action": "sekurlsa_logonpasswords",
+  "status": "completed",
+  "exit_code": 0,
+  "credentials": [{"user": "alice", "password": "Sup3rS3cret!"}],
+  "output": "Authentication Id : 0 ; 515764\nUser Name : alice\nDomain : CORP\nNTLM : 8846f7eaee8fb117ad06bdd830b7586c\nPassword : Sup3rS3cret!\nKerberos : doIGAAoCAQoCAQbG9uZ3RpY2tldGJsb2I=",
+  "redacted": false
+}

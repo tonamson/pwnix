@@ -1,0 +1,20 @@
+{
+  "tool": "metasploit-json",
+  "module_id": "auxiliary/scanner/http/http_version",
+  "target": "10.0.0.5",
+  "status": "completed",
+  "exit_code": 0,
+  "actions": ["module_run"],
+  "summary": {
+    "module_id": "auxiliary/scanner/http/http_version",
+    "target": "10.0.0.5",
+    "options": "RPORT=8080,SSL=true",
+    "sessions": 1
+  },
+  "evidence": [
+    "[+] 10.0.0.5:8080 Apache httpd 2.4.58",
+    "password=hunter2secret",
+    "Authorization: Bearer sk-evilsecret123456"
+  ],
+  "redacted": false
+}

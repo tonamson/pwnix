@@ -1,0 +1,51 @@
+#!/bin/sh
+# Fixed-path wrapper for Responder (GPL-3.0-only, pinned commit
+# fb29fe25db9135a9487c961783254b56a20f58ac). Runs only the fixed Responder
+# entry point with an allowlisted interface (eth0|eth1) and optional analyze
+# flag; arbitrary flags or shell fragments are rejected.
+set -eu
+
+usage() {
+  echo "usage: rt-responder --interface eth0|eth1 [--analyze] | --version | --help"
+}
+
+if [ "$#" -eq 1 ] && [ "$1" = "--version" ]; then
+  echo "Responder 3.2.2.0"
+  exit 0
+fi
+if [ "$#" -eq 1 ] && { [ "$1" = "--help" ] || [ "$1" = "-h" ]; }; then
+  usage
+  exit 0
+fi
+
+iface=""
+analyze="0"
+if [ "$#" -lt 2 ] || [ "$#" -gt 3 ]; then
+  usage >&2
+  exit 64
+fi
+if [ "$1" != "--interface" ]; then
+  usage >&2
+  exit 64
+fi
+iface="$2"
+case "$iface" in
+  eth0|eth1) ;;
+  *) echo "rt-responder: interface must be eth0 or eth1" >&2; exit 64 ;;
+esac
+shift 2
+if [ "$#" -eq 1 ]; then
+  if [ "$1" != "--analyze" ]; then
+    echo "rt-responder: only --analyze is accepted" >&2
+    exit 64
+  fi
+  analyze="1"
+fi
+
+export HOME="${HOME:-/tmp}"
+export PYTHONDONTWRITEBYTECODE=1
+cd /opt/responder
+if [ "$analyze" = "1" ]; then
+  exec python3 /opt/responder/Responder.py -I "$iface" -A
+fi
+exec python3 /opt/responder/Responder.py -I "$iface"

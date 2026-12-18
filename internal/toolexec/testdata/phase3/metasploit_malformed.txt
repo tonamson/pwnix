@@ -1,0 +1,2 @@
+msf6 > not json output
+[!] leaked password=supersecret123 and NTLM 8846f7eaee8fb117ad06bdd830b7586c

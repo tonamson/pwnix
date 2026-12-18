@@ -1,0 +1,19 @@
+{
+  "tool": "atomic-json",
+  "technique_id": "T1082",
+  "target_profile": "linux",
+  "test_guid": "486e88ea-4f56-470f-9b57-3f4d73f39133",
+  "status": "completed",
+  "exit_code": 0,
+  "actions": ["execute"],
+  "summary": {
+    "technique_id": "T1082",
+    "target_profile": "linux",
+    "exit_code": 0
+  },
+  "evidence": [
+    "hostname: lab-container",
+    "password=notleaked"
+  ],
+  "redacted": false
+}

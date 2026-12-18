@@ -315,7 +315,7 @@ var phase3Descriptors = []ServiceDescriptor{
 	},
 	{
 		Name: "responder", Title: "Responder LLMNR/NBT-NS Poisoner", Pack: PackPhase3,
-		Image: "rt-lab-tools:local", Version: "1.3.0", License: "GPL-3.0",
+		Image: "rt-lab-tools:local", Version: "3.2.2.0", License: "GPL-3.0",
 		LabProfile: domain.LabProfileIsolated, LabOnly: true, ProductionAllowable: false,
 		ApprovalClass: "l2_poisoning", NetworkProfile: NetworkProfileIsolatedL2,
 		Capabilities: []string{labrunner.CapabilityNetRaw, labrunner.CapabilityNetAdmin},
@@ -356,7 +356,7 @@ var phase3Descriptors = []ServiceDescriptor{
 	},
 	{
 		Name: "ligolo-ng", Title: "Ligolo-ng Pivot Agent (privileged network required)", Pack: PackPhase3,
-		Image: "rt-lab-pivot:local", Version: "0.7.0", License: "GPL-3.0",
+		Image: "rt-lab-pivot:local", Version: "0.9.3", License: "GPL-3.0",
 		LabProfile: domain.LabProfileIsolated, LabOnly: true, ProductionAllowable: false,
 		ApprovalClass: "pivot_tunnel", NetworkProfile: NetworkProfileMulti,
 		RequiresPrivilegedNetwork: true,

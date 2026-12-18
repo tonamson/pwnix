@@ -1,0 +1,94 @@
+{
+  "name": "metasploit_run",
+  "description": "Run one curated Metasploit auxiliary/scanner module against an in-scope lab target using strict allowlisted scalar options; the fixed wrapper generates a resource script without a shell, payload, listener or post-exploitation options.",
+  "pack": "phase3",
+  "class": "phase3",
+  "image": "rt-lab-tools:local",
+  "binary": "/usr/local/bin/rt-msf",
+  "argv_prefix": [
+    "/usr/local/bin/rt-msf"
+  ],
+  "input_schema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "module_id": {
+        "type": "string",
+        "enum": [
+          "auxiliary/scanner/http/http_version",
+          "auxiliary/scanner/smb/smb_version",
+          "auxiliary/scanner/ssh/ssh_version",
+          "auxiliary/scanner/ftp/ftp_version",
+          "auxiliary/scanner/portscan/tcp"
+        ]
+      },
+      "target": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 255
+      },
+      "options": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "PORTS": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "pattern": "^[0-9]{1,5}(-[0-9]{1,5})?(,[0-9]{1,5}(-[0-9]{1,5})?){0,15}$"
+          },
+          "RPORT": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 65535
+          },
+          "SSL": {
+            "type": "boolean"
+          },
+          "THREADS": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 16
+          },
+          "TIMEOUT": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 60
+          },
+          "VERBOSE": {
+            "type": "boolean"
+          }
+        }
+      },
+      "timeout_s": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 300
+      }
+    },
+    "required": [
+      "module_id",
+      "target"
+    ]
+  },
+  "risk": "high",
+  "network_mode": "lab_isolated",
+  "output_parser": "metasploit-json",
+  "allowed_roles": [
+    "exploit"
+  ],
+  "timeout_max_s": 300,
+  "max_output_bytes": 262144,
+  "requires_approval": true,
+  "version": "1",
+  "license": "BSD-3-Clause",
+  "license_note": "Metasploit Framework upstream rapid7/metasploit-framework LICENSE (BSD-3-Clause; third-party components listed in upstream LICENSE); pinned release version 6.5.15 recorded in image labels; internal-only, not redistributed",
+  "approval_class": "exploit",
+  "lab_profile": "lab-isolated",
+  "lab_only": true,
+  "sandbox_limits": {
+    "memory_bytes": 536870912,
+    "nano_cpus": 0.5,
+    "pids_limit": 256
+  }
+}

@@ -1,0 +1,7 @@
+#!/bin/sh
+# Fixed-path wrapper for the curated Atomic Red Team technique subset pinned
+# to commit a0e3f9bc69fed2fd711bd1f1aa87a40c33482fe6. Only allowlisted
+# technique IDs and the pinned executor command are executed; no arbitrary
+# flags, shell fragments or input overrides are accepted.
+set -eu
+exec python3 /opt/rt-lab-tools/rt_atomic.py "$@"

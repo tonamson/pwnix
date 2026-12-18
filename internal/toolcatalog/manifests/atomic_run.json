@@ -1,0 +1,90 @@
+{
+  "name": "atomic_run",
+  "description": "Run one curated Atomic Red Team technique pinned to an upstream YAML commit in the lab-isolated Linux profile (rt-lab-tools:local) or the lab-windows Wine profile (rt-lab-wine:local). Only allowlisted technique IDs and their pinned executor command are accepted; arbitrary flags, input overrides and extra fields are rejected.",
+  "pack": "phase3",
+  "class": "phase3",
+  "image": "rt-lab-tools:local",
+  "binary": "/usr/local/bin/rt-atomic",
+  "argv_prefix": [
+    "/usr/local/bin/rt-atomic"
+  ],
+  "input_schema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "technique_id": {
+        "type": "string",
+        "enum": [
+          "T1016",
+          "T1033",
+          "T1049",
+          "T1057",
+          "T1082",
+          "T1083"
+        ]
+      },
+      "target_profile": {
+        "type": "string",
+        "enum": [
+          "linux",
+          "windows_wine"
+        ]
+      },
+      "timeout_s": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 300
+      }
+    },
+    "required": [
+      "technique_id",
+      "target_profile"
+    ]
+  },
+  "risk": "high",
+  "network_mode": "lab_isolated",
+  "output_parser": "atomic-json",
+  "allowed_roles": [
+    "exploit"
+  ],
+  "timeout_max_s": 300,
+  "max_output_bytes": 262144,
+  "requires_approval": true,
+  "version": "1",
+  "license": "MIT",
+  "license_note": "Atomic Red Team upstream redcanaryco/atomic-red-team LICENSE (MIT); pinned YAML commit a0e3f9bc69fed2fd711bd1f1aa87a40c33482fe6 recorded in image labels; internal-only, not redistributed",
+  "approval_class": "exploit",
+  "lab_profile": "lab-isolated",
+  "lab_only": true,
+  "variant_policy": [
+    {
+      "when_field": "target_profile",
+      "when_value": "linux",
+      "lab_profile": "lab-isolated",
+      "lab_only": true,
+      "network_mode": "lab_isolated",
+      "image_ref": "rt-lab-tools:local"
+    },
+    {
+      "when_field": "target_profile",
+      "when_value": "windows_wine",
+      "lab_profile": "lab-windows",
+      "lab_only": true,
+      "network_mode": "lab_windows",
+      "image_ref": "rt-lab-wine:local"
+    }
+  ],
+  "sandbox_limits": {
+    "memory_bytes": 536870912,
+    "nano_cpus": 0.5,
+    "pids_limit": 256
+  },
+  "attack_technique_ids": [
+    "T1016",
+    "T1033",
+    "T1049",
+    "T1057",
+    "T1082",
+    "T1083"
+  ]
+}

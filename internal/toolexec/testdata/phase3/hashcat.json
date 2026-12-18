@@ -1,0 +1,14 @@
+{
+  "tool": "hashcat-json",
+  "mode": "ntlm",
+  "wordlist_id": "common-small",
+  "status": "exhausted",
+  "exit_code": 0,
+  "recovered": 2,
+  "total": 5,
+  "cracked": [
+    {"hash": "0123456789abcdef0123456789abcdef", "plaintext": "hunter2"},
+    {"hash": "fedcba9876543210fedcba9876543210", "plaintext": "letmein"}
+  ],
+  "evidence": ["password=leak"]
+}

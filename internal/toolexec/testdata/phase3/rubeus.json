@@ -1,0 +1,12 @@
+{
+  "tool": "rubeus-json",
+  "action": "asktgt",
+  "domain": "corp.example",
+  "dc": "dc01.corp.example",
+  "status": "completed",
+  "exit_code": 0,
+  "tickets": ["doIGAAoCAQoCAQ...bG9uZ3RpY2tldGJsb2I...=="],
+  "hashes": ["$krb5asrep$23$alice@CORP.EXAMPLE:0123456789abcdef0123456789abcdef$deadbeef"],
+  "output": "[*] User: alice\n[*] Password: Sup3rS3cret!\n[*] Ticket: doIGAAoCAQoCAQ...bG9uZ3RpY2tldGJsb2I...==",
+  "redacted": false
+}
