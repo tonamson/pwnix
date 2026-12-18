@@ -61,5 +61,8 @@ func BuildArgs(manifest Manifest, args map[string]any) ([]string, error) {
 	if err := ValidateCredentialPlaceholders(argv); err != nil {
 		return nil, fmt.Errorf("invalid credential placeholder in argv: %w", err)
 	}
+	if manifest.UsesCredentials && !argvUsesCredentialPlaceholder(argv) {
+		return nil, fmt.Errorf("manifest %q uses_credentials but builder argv contains no credential placeholder", manifest.Name)
+	}
 	return argv, nil
 }

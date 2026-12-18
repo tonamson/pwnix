@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -197,4 +198,44 @@ func TestToolImageIntelToolsMigrationAndStartupRegression(t *testing.T) {
 	entries := tarEntriesMap(t, fe.buildCalls()[0].Tar)
 	require.ElementsMatch(t, []string{"Dockerfile"}, tarEntryNames(entries))
 	require.Equal(t, intelToolsDockerfile, string(entries["Dockerfile"].Data))
+}
+
+func TestToolImageCustomIntelToolsImageBuildsRequestedRef(t *testing.T) {
+	fe := newFakeEngine(t)
+	fe.markImage("rtguard:local")
+	fe.markImage("rt-sandbox-web:local")
+	fe.markImage(intelToolsBaseImageRef)
+	m := NewManager(fe.client(t), t.TempDir())
+	customRef := testToolImageRef("custom-intel")
+	m.IntelToolsImage = customRef
+
+	require.NoError(t, m.EnsureImages(context.Background()))
+	require.False(t, fe.imagePresent(customRef))
+	require.Empty(t, fe.buildCalls())
+
+	require.NoError(t, m.EnsureIntelToolsImage(context.Background()))
+	require.True(t, fe.imagePresent(customRef), "requested custom ref must exist after build")
+	require.False(t, fe.imagePresent("rt-intel-tools:local"), "default ref must not be built for custom ref")
+	builds := fe.buildCalls()
+	require.Len(t, builds, 1)
+	require.Equal(t, customRef, builds[0].Tag)
+	entries := tarEntriesMap(t, builds[0].Tar)
+	require.ElementsMatch(t, []string{"Dockerfile"}, tarEntryNames(entries))
+	require.Equal(t, intelToolsDockerfile, string(entries["Dockerfile"].Data))
+
+	// Inspect requests must target the custom ref (pre-build and post-build
+	// verification), not the legacy default ref.
+	customPath := "/images/" + url.PathEscape(customRef) + "/json"
+	var customInspects int
+	for _, req := range fe.requestsFor("image-inspect") {
+		require.NotEqual(t, "/images/rt-intel-tools:local/json", req.Path)
+		if req.Path == customPath {
+			customInspects++
+		}
+	}
+	require.GreaterOrEqual(t, customInspects, 2, "must inspect requested ref before and after build")
+
+	// Subsequent call is a no-op.
+	require.NoError(t, m.EnsureIntelToolsImage(context.Background()))
+	require.Len(t, fe.buildCalls(), 1)
 }

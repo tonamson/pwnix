@@ -147,7 +147,9 @@ func (m *Manager) EnsureToolImage(ctx context.Context, imageRef string) error {
 	}
 	spec, ok := LookupToolImage(ref)
 	if !ok && ref == m.intelToolsImage() {
-		spec, ok = legacyIntelToolImageSpec(), true
+		fallback := legacyIntelToolImageSpec()
+		fallback.ImageRef = ref
+		spec, ok = fallback, true
 	}
 	if !ok {
 		return fmt.Errorf("ensure tool image %q: no lazy builder registered for this image", ref)

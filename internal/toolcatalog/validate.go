@@ -87,6 +87,7 @@ var (
 
 type inputSchemaInfo struct {
 	properties    map[string]any
+	requiredSet   map[string]bool
 	hasAction     bool
 	actionEnum    []string
 	actionEnumSet map[string]bool
@@ -109,9 +110,22 @@ func inspectInputSchema(raw json.RawMessage) (inputSchemaInfo, error) {
 	if !ok {
 		return inputSchemaInfo{}, fmt.Errorf("top-level value must be an object")
 	}
-	info := inputSchemaInfo{actionEnumSet: map[string]bool{}}
+	info := inputSchemaInfo{requiredSet: map[string]bool{}, actionEnumSet: map[string]bool{}}
 	if props, ok := obj["properties"].(map[string]any); ok {
 		info.properties = props
+	}
+	if reqRaw, exists := obj["required"]; exists {
+		arr, ok := reqRaw.([]any)
+		if !ok {
+			return inputSchemaInfo{}, fmt.Errorf("required must be an array of strings")
+		}
+		for _, item := range arr {
+			s, ok := item.(string)
+			if !ok || strings.TrimSpace(s) == "" {
+				return inputSchemaInfo{}, fmt.Errorf("required must contain non-empty strings")
+			}
+			info.requiredSet[s] = true
+		}
 	}
 	if actionRaw, exists := info.properties["action"]; exists {
 		info.hasAction = true
@@ -266,6 +280,9 @@ func validateManifestPolicy(m Manifest, info inputSchemaInfo) error {
 		if typ, _ := prop["type"].(string); typ != "string" {
 			return fmt.Errorf("uses_credentials requires credential_ref schema property of type string; got %q", typ)
 		}
+		if !info.requiredSet["credential_ref"] {
+			return fmt.Errorf("uses_credentials requires credential_ref to be listed in input_schema required")
+		}
 	}
 	if m.DataInputs != nil {
 		if err := validateDataInputs(m.DataInputs, info); err != nil {
@@ -361,6 +378,7 @@ func validateDataInputs(inputs []string, info inputSchemaInfo) error {
 		if !ok || len(enumArr) == 0 {
 			return fmt.Errorf("data_inputs field %q must declare a non-empty enum of curated data IDs", field)
 		}
+		seenEnum := map[string]bool{}
 		for _, item := range enumArr {
 			id, ok := item.(string)
 			if !ok {
@@ -369,6 +387,10 @@ func validateDataInputs(inputs []string, info inputSchemaInfo) error {
 			if _, exists := GetDataSet(id); !exists {
 				return fmt.Errorf("data_inputs field %q enum contains unknown curated data ID %q", field, id)
 			}
+			if seenEnum[id] {
+				return fmt.Errorf("data_inputs field %q enum contains duplicate curated data ID %q", field, id)
+			}
+			seenEnum[id] = true
 		}
 	}
 	return nil

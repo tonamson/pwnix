@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
+	"reflect"
 	"strings"
 	"sync"
 
@@ -212,27 +214,315 @@ func redactCollectedFiles(files []CollectedFile, redactor intel.Redactor) []Coll
 	return out
 }
 
-func redactResultValue(v any, redactor intel.Redactor) any {
-	switch x := v.(type) {
-	case string:
-		out := intel.RedactSecrets(x, nil)
-		if redactor != nil {
-			out = redactor.RedactString(out)
+const maxRedactionDepth = 64
+
+var (
+	rawMessageType = reflect.TypeOf(json.RawMessage(nil))
+	jsonNumberType = reflect.TypeOf(json.Number(""))
+)
+
+type redactionVisit struct {
+	typ reflect.Type
+	ptr uintptr
+}
+
+func redactStringValue(s string, redactor intel.Redactor) string {
+	out := intel.RedactSecrets(s, nil)
+	if redactor != nil {
+		out = redactor.RedactString(out)
+	}
+	return out
+}
+
+func redactBytesValue(b []byte, redactor intel.Redactor) []byte {
+	out := []byte(intel.RedactSecrets(string(b), nil))
+	if redactor != nil {
+		out = redactor.RedactBytes(out)
+	}
+	return out
+}
+
+// redactResultValue recursively redacts parser results while preserving their
+// Go shape where possible. It handles typed structs, pointers, maps (including
+// string keys), slices, arrays, interfaces, json.RawMessage, plain byte slices
+// and named string types. Containers are copied rather than mutated in place.
+// Cycles, excessive nesting, and reflection/marshaling failures fail closed.
+func redactResultValue(v any, redactor intel.Redactor) (out any) {
+	if v == nil {
+		return nil
+	}
+	defer func() {
+		if recover() != nil {
+			out = nil
+		}
+	}()
+	rv := redactReflectValue(reflect.ValueOf(v), redactor, 0, map[redactionVisit]bool{})
+	if !rv.IsValid() {
+		return nil
+	}
+	return rv.Interface()
+}
+
+func redactReflectValue(v reflect.Value, redactor intel.Redactor, depth int, active map[redactionVisit]bool) reflect.Value {
+	if !v.IsValid() {
+		return v
+	}
+	t := v.Type()
+	if t == rawMessageType {
+		return redactRawMessageValue(v, redactor)
+	}
+	if t == jsonNumberType {
+		return v
+	}
+	switch v.Kind() {
+	case reflect.Interface:
+		if v.IsNil() {
+			return v
+		}
+		elem := redactReflectValue(v.Elem(), redactor, depth, active)
+		out := reflect.New(t).Elem()
+		if elem.IsValid() && elem.Type().AssignableTo(t) {
+			out.Set(elem)
+		} else {
+			out.Set(v)
 		}
 		return out
-	case map[string]any:
-		out := make(map[string]any, len(x))
-		for k, val := range x {
-			out[k] = redactResultValue(val, redactor)
+	case reflect.Pointer:
+		if v.IsNil() {
+			return v
+		}
+		if depth >= maxRedactionDepth {
+			return reflect.Zero(t)
+		}
+		key := redactionVisit{typ: t, ptr: v.Pointer()}
+		if active[key] {
+			return reflect.Zero(t)
+		}
+		active[key] = true
+		defer delete(active, key)
+		elem := redactReflectValue(v.Elem(), redactor, depth+1, active)
+		out := reflect.New(t.Elem())
+		if elem.IsValid() && elem.Type().AssignableTo(t.Elem()) {
+			out.Elem().Set(elem)
 		}
 		return out
-	case []any:
-		out := make([]any, len(x))
-		for i, val := range x {
-			out[i] = redactResultValue(val, redactor)
+	case reflect.Struct:
+		if depth >= maxRedactionDepth {
+			return reflect.Zero(t)
 		}
+		out := reflect.New(t).Elem()
+		out.Set(v)
+		for i := 0; i < v.NumField(); i++ {
+			// Unexported fields are skipped safely; encoding/json omits them
+			// from serialized output unless a custom marshaler is involved.
+			if t.Field(i).PkgPath != "" {
+				continue
+			}
+			fv := v.Field(i)
+			if !fv.CanInterface() {
+				continue
+			}
+			redacted := redactReflectValue(fv, redactor, depth+1, active)
+			dest := out.Field(i)
+			if redacted.IsValid() && dest.CanSet() && redacted.Type().AssignableTo(dest.Type()) {
+				dest.Set(redacted)
+			}
+		}
+		return out
+	case reflect.Map:
+		if v.IsNil() {
+			return v
+		}
+		if depth >= maxRedactionDepth {
+			return reflect.Zero(t)
+		}
+		key := redactionVisit{typ: t, ptr: v.Pointer()}
+		if active[key] {
+			return reflect.Zero(t)
+		}
+		active[key] = true
+		defer delete(active, key)
+		out := reflect.MakeMapWithSize(t, v.Len())
+		iter := v.MapRange()
+		for iter.Next() {
+			k := iter.Key()
+			val := iter.Value()
+			rk := redactMapKey(k, redactor, depth+1, active)
+			rv := redactReflectValue(val, redactor, depth+1, active)
+			if !rv.IsValid() || !rv.Type().AssignableTo(t.Elem()) {
+				rv = reflect.Zero(t.Elem())
+			}
+			if !rk.IsValid() || !rk.Type().AssignableTo(t.Key()) {
+				rk = k
+			}
+			out.SetMapIndex(rk, rv)
+		}
+		return out
+	case reflect.Slice:
+		if v.IsNil() {
+			return v
+		}
+		if t.Elem().Kind() == reflect.Uint8 {
+			raw := make([]byte, v.Len())
+			for i := 0; i < v.Len(); i++ {
+				raw[i] = byte(v.Index(i).Uint())
+			}
+			redacted := redactByteSlice(raw, redactor)
+			out := reflect.MakeSlice(t, len(redacted), len(redacted))
+			for i, b := range redacted {
+				out.Index(i).SetUint(uint64(b))
+			}
+			return out
+		}
+		if depth >= maxRedactionDepth {
+			return reflect.Zero(t)
+		}
+		if ptr := v.Pointer(); ptr != 0 {
+			key := redactionVisit{typ: t, ptr: ptr}
+			if active[key] {
+				return reflect.Zero(t)
+			}
+			active[key] = true
+			defer delete(active, key)
+		}
+		out := reflect.MakeSlice(t, v.Len(), v.Len())
+		for i := 0; i < v.Len(); i++ {
+			redacted := redactReflectValue(v.Index(i), redactor, depth+1, active)
+			if redacted.IsValid() && redacted.Type().AssignableTo(t.Elem()) {
+				out.Index(i).Set(redacted)
+			}
+		}
+		return out
+	case reflect.Array:
+		if depth >= maxRedactionDepth {
+			return reflect.Zero(t)
+		}
+		out := reflect.New(t).Elem()
+		for i := 0; i < v.Len(); i++ {
+			redacted := redactReflectValue(v.Index(i), redactor, depth+1, active)
+			dest := out.Index(i)
+			if redacted.IsValid() && dest.CanSet() && redacted.Type().AssignableTo(dest.Type()) {
+				dest.Set(redacted)
+			}
+		}
+		return out
+	case reflect.String:
+		s := redactStringValue(v.String(), redactor)
+		if s == v.String() {
+			return v
+		}
+		out := reflect.New(t).Elem()
+		out.SetString(s)
 		return out
 	default:
 		return v
 	}
+}
+
+func redactMapKey(k reflect.Value, redactor intel.Redactor, depth int, active map[redactionVisit]bool) reflect.Value {
+	if !k.IsValid() {
+		return k
+	}
+	if k.Type() == jsonNumberType {
+		return k
+	}
+	switch k.Kind() {
+	case reflect.String:
+		s := redactStringValue(k.String(), redactor)
+		if s == k.String() {
+			return k
+		}
+		out := reflect.New(k.Type()).Elem()
+		out.SetString(s)
+		return out
+	case reflect.Interface:
+		if k.IsNil() || depth > maxRedactionDepth {
+			return k
+		}
+		elem := k.Elem()
+		if elem.Kind() == reflect.String {
+			redacted := redactMapKey(elem, redactor, depth, active)
+			out := reflect.New(k.Type()).Elem()
+			if redacted.IsValid() && redacted.Type().AssignableTo(k.Type()) {
+				out.Set(redacted)
+				return out
+			}
+		}
+	}
+	return k
+}
+
+func redactRawMessageValue(v reflect.Value, redactor intel.Redactor) reflect.Value {
+	if v.IsNil() {
+		return v
+	}
+	raw := make([]byte, v.Len())
+	for i := 0; i < v.Len(); i++ {
+		raw[i] = byte(v.Index(i).Uint())
+	}
+	redacted := redactRawJSONBytes(raw, redactor)
+	return reflect.ValueOf(json.RawMessage(redacted))
+}
+
+func redactByteSlice(raw []byte, redactor intel.Redactor) []byte {
+	if len(raw) == 0 {
+		return []byte{}
+	}
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) > 0 && (trimmed[0] == '{' || trimmed[0] == '[' || trimmed[0] == '"') {
+		if parsed, ok := parseSingleJSONValue(trimmed); ok {
+			red := redactReflectValue(reflect.ValueOf(parsed), redactor, 0, map[redactionVisit]bool{})
+			if !red.IsValid() {
+				return []byte("null")
+			}
+			encoded, err := json.Marshal(red.Interface())
+			if err != nil {
+				return []byte("null")
+			}
+			return encoded
+		}
+	}
+	return redactBytesValue(raw, redactor)
+}
+
+// redactRawJSONBytes redacts a json.RawMessage payload. Valid JSON is decoded
+// (preserving numbers), recursively redacted, and re-encoded. Invalid JSON
+// fails closed by JSON-encoding the redacted raw text as a JSON string so the
+// field remains valid JSON without passing through arbitrary bytes.
+func redactRawJSONBytes(raw []byte, redactor intel.Redactor) []byte {
+	parsed, ok := parseSingleJSONValue(raw)
+	if !ok {
+		sanitized := redactStringValue(string(raw), redactor)
+		encoded, err := json.Marshal(sanitized)
+		if err != nil {
+			return []byte("null")
+		}
+		return encoded
+	}
+	if parsed == nil {
+		return []byte("null")
+	}
+	red := redactReflectValue(reflect.ValueOf(parsed), redactor, 0, map[redactionVisit]bool{})
+	if !red.IsValid() {
+		return []byte("null")
+	}
+	encoded, err := json.Marshal(red.Interface())
+	if err != nil {
+		return []byte("null")
+	}
+	return encoded
+}
+
+func parseSingleJSONValue(raw []byte) (any, bool) {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	var value any
+	if err := dec.Decode(&value); err != nil {
+		return nil, false
+	}
+	var extra any
+	if err := dec.Decode(&extra); err != io.EOF {
+		return nil, false
+	}
+	return value, true
 }

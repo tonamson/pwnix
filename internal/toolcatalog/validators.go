@@ -38,6 +38,26 @@ var allowedCredentialPlaceholders = map[string]bool{
 	"{{RT_PROXY_URL}}":     true,
 }
 
+var credentialPlaceholderTokens = []string{
+	"{{RT_CRED_USER}}",
+	"{{RT_CRED_DOMAIN}}",
+	"{{RT_CRED_PASSWORD}}",
+	"{{RT_CRED_NTHASH}}",
+}
+
+// argvUsesCredentialPlaceholder reports whether any argv element contains an
+// allowlisted credential placeholder (proxy URL placeholders do not count).
+func argvUsesCredentialPlaceholder(argv []string) bool {
+	for _, arg := range argv {
+		for _, token := range credentialPlaceholderTokens {
+			if strings.Contains(arg, token) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 var metadataIPs = map[netip.Addr]bool{
 	netip.MustParseAddr("169.254.169.254"): true,
 	netip.MustParseAddr("fd00:ec2::254"):   true,

@@ -45,7 +45,7 @@ func schemaWithAction(actions ...string) json.RawMessage {
 			"wordlist_id":{"type":"string","enum":["users-small","passwords-small"]},
 			"share":{"type":"string"}
 		},
-		"required":["action"]
+		"required":["action","credential_ref"]
 	}`, strings.Join(quoted, ",")))
 }
 
@@ -192,9 +192,18 @@ func TestManifestM6NewFieldsInvalid(t *testing.T) {
 			m.InputSchema = json.RawMessage(`{"type":"object","additionalProperties":false,"properties":{"credential_ref":{"type":"integer"}}}`)
 			m.ActionClasses = nil
 		}, "credential_ref"},
+		{"uses credentials without required credential_ref", func(m *Manifest) {
+			m.UsesCredentials = true
+			m.InputSchema = json.RawMessage(`{"type":"object","additionalProperties":false,"properties":{"credential_ref":{"type":"string"},"share":{"type":"string"}},"required":["share"]}`)
+			m.ActionClasses = nil
+		}, "credential_ref"},
 		{"data inputs duplicate", func(m *Manifest) {
 			m.InputSchema = actionlessSchemaWithCredential()
 			m.DataInputs = []string{"wordlist_id", "wordlist_id"}
+		}, "data_inputs"},
+		{"data inputs duplicate enum id", func(m *Manifest) {
+			m.InputSchema = json.RawMessage(`{"type":"object","additionalProperties":false,"properties":{"credential_ref":{"type":"string"},"wordlist_id":{"type":"string","enum":["users-small","users-small"]}},"required":["credential_ref"]}`)
+			m.DataInputs = []string{"wordlist_id"}
 		}, "data_inputs"},
 		{"data inputs explicit empty", func(m *Manifest) {
 			m.InputSchema = actionlessSchemaWithCredential()
@@ -463,6 +472,42 @@ func TestRegistryArgBuildersDispatchDuplicateAndFallback(t *testing.T) {
 	um.Name = unclosedName
 	_, err = BuildArgs(um, map[string]any{})
 	require.Error(t, err)
+}
+
+func TestBuildArgsUsesCredentialsRequiresCredentialPlaceholder(t *testing.T) {
+	noCredName := fmt.Sprintf("m6_test_builder_nocred_%d", testBuilderSeq.Add(1))
+	require.NoError(t, RegisterArgBuilder(noCredName, func(man Manifest, args map[string]any) ([]string, error) {
+		return []string{man.Binary, "scan"}, nil
+	}))
+	noCred := validHTTPFetch(t)
+	noCred.Name = noCredName
+	noCred.UsesCredentials = true
+	_, err := BuildArgs(noCred, map[string]any{})
+	require.Error(t, err)
+	require.Contains(t, strings.ToLower(err.Error()), "credential placeholder")
+
+	proxyOnlyName := fmt.Sprintf("m6_test_builder_proxyonly_%d", testBuilderSeq.Add(1))
+	require.NoError(t, RegisterArgBuilder(proxyOnlyName, func(man Manifest, args map[string]any) ([]string, error) {
+		return []string{man.Binary, "{{RT_PROXY_URL}}"}, nil
+	}))
+	proxyOnly := validHTTPFetch(t)
+	proxyOnly.Name = proxyOnlyName
+	proxyOnly.UsesCredentials = true
+	_, err = BuildArgs(proxyOnly, map[string]any{})
+	require.Error(t, err)
+	require.Contains(t, strings.ToLower(err.Error()), "credential placeholder")
+
+	credName := fmt.Sprintf("m6_test_builder_usescred_%d", testBuilderSeq.Add(1))
+	require.NoError(t, RegisterArgBuilder(credName, func(man Manifest, args map[string]any) ([]string, error) {
+		return []string{man.Binary, "-u", "{{RT_CRED_USER}}", "-p", "{{RT_CRED_PASSWORD}}"}, nil
+	}))
+	cred := validHTTPFetch(t)
+	cred.Name = credName
+	cred.UsesCredentials = true
+	argv, err := BuildArgs(cred, map[string]any{})
+	require.NoError(t, err)
+	require.Contains(t, argv, "{{RT_CRED_USER}}")
+	require.Contains(t, argv, "{{RT_CRED_PASSWORD}}")
 }
 
 func TestValidatorsInjectionCorpus(t *testing.T) {
