@@ -407,6 +407,8 @@ func TestEnvResetValidationAndErrors(t *testing.T) {
 
 	badSpecs := map[string]func(*rlenv.TaskSpec){
 		"missing engagement":        func(s *rlenv.TaskSpec) { s.EngagementID = ""; s.Reset.EngagementID = "" },
+		"empty run id":              func(s *rlenv.TaskSpec) { s.RunID = "" },
+		"whitespace run id":         func(s *rlenv.TaskSpec) { s.RunID = "  \t  " },
 		"max steps zero":            func(s *rlenv.TaskSpec) { s.MaxSteps = 0 },
 		"max steps negative":        func(s *rlenv.TaskSpec) { s.MaxSteps = -3 },
 		"max steps too large":       func(s *rlenv.TaskSpec) { s.MaxSteps = 1_000_001 },
@@ -415,16 +417,20 @@ func TestEnvResetValidationAndErrors(t *testing.T) {
 		"budget too large":          func(s *rlenv.TaskSpec) { s.BudgetTokens = 1_000_000_001 },
 		"invalid profile":           func(s *rlenv.TaskSpec) { s.Profile = "bogus" },
 		"invalid environment":       func(s *rlenv.TaskSpec) { s.Environment = "mars" },
+		"profile mismatch":          func(s *rlenv.TaskSpec) { s.Profile = string(domain.EngagementProfileWeb) },
+		"environment mismatch":      func(s *rlenv.TaskSpec) { s.Environment = string(domain.EnvironmentProduction) },
 		"reset engagement mismatch": func(s *rlenv.TaskSpec) { s.Reset.EngagementID = uuid.NewString() },
 	}
 	for name, mutate := range badSpecs {
 		t.Run(name, func(t *testing.T) {
+			before := h.resetter.count()
 			spec := h.taskSpec(uuid.NewString(), 2, 100)
 			mutate(&spec)
 			obs, err := h.env.Reset(h.ctx, spec)
 			require.ErrorIs(t, err, rlenv.ErrInvalidTaskSpec)
 			require.False(t, obs.OK)
 			require.NotEmpty(t, obs.Error)
+			require.Equal(t, before, h.resetter.count(), "invalid spec must not reset the lab")
 		})
 	}
 
@@ -507,6 +513,7 @@ func TestEnvResetValidationAndErrors(t *testing.T) {
 	spec := h.taskSpec(uuid.NewString(), 2, 100)
 	spec.EngagementID = noScopeEng
 	spec.Reset.EngagementID = noScopeEng
+	spec.Profile = string(domain.EngagementProfileWeb)
 	before = h.resetter.count()
 	_, err = h.env.Reset(h.ctx, spec)
 	require.Error(t, err)
@@ -521,6 +528,7 @@ func TestEnvResetValidationAndErrors(t *testing.T) {
 	spec = h.taskSpec(uuid.NewString(), 2, 100)
 	spec.EngagementID = badScopeEng
 	spec.Reset.EngagementID = badScopeEng
+	spec.Profile = string(domain.EngagementProfileWeb)
 	_, err = h.env.Reset(h.ctx, spec)
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "scope")
@@ -548,9 +556,13 @@ func TestEnvResetValidationAndErrors(t *testing.T) {
 	spec = h.taskSpec(uuid.NewString(), 2, 100)
 	spec.EngagementID = liveEng
 	spec.Reset.EngagementID = liveEng
+	spec.Profile = string(domain.EngagementProfileWeb)
+	spec.Environment = ""
 	obs, err = liveEnv.Reset(h.ctx, spec)
 	require.NoError(t, err)
 	require.True(t, obs.OK)
+	require.Contains(t, obs.Output, "profile=web")
+	require.Contains(t, obs.Output, "environment=lab")
 }
 
 func TestEnvStepValidationActionsAndClose(t *testing.T) {
@@ -616,6 +628,22 @@ func TestEnvStepValidationActionsAndClose(t *testing.T) {
 	require.NotContains(t, obs.Output, "Sup3rSecret!")
 	require.NotContains(t, obs.Output, "sk-1234567890abcdef")
 	require.NotContains(t, obs.Error, "Sup3rSecret!")
+	reportItems, err := h.st.ListCaseItemsByRun(h.ctx, h.runID)
+	require.NoError(t, err)
+	require.Len(t, reportItems, 1)
+	reportItem := reportItems[0]
+	require.Equal(t, domain.CaseNote, reportItem.Kind)
+	require.Equal(t, "Report", reportItem.Title)
+	require.Equal(t, "reporter", reportItem.ProvenanceAgent)
+	require.Equal(t, "reporter", reportItem.ProvenanceSource)
+	var reportContent map[string]any
+	require.NoError(t, json.Unmarshal([]byte(reportItem.ContentJSON), &reportContent))
+	require.Equal(t, "report", reportContent["report_kind"])
+	storedMarkdown, ok := reportContent["markdown"].(string)
+	require.True(t, ok)
+	require.NotEmpty(t, storedMarkdown)
+	require.NotContains(t, storedMarkdown, "Sup3rSecret!")
+	require.NotContains(t, storedMarkdown, "sk-1234567890abcdef")
 
 	// Stop action: Done=true, OK=true, costs no budget, no tool execution.
 	obs, err = h.env.Step(h.ctx, h.runID, rlenv.Action{Kind: rlenv.ActionKindStop})
@@ -895,6 +923,7 @@ func TestEnvDeterministicNodesScopeRateAndTargetPolicy(t *testing.T) {
 	// Risk-high nmap_scan only auto-allows when the campaign rule scope
 	// constraint matches the extracted target host (or resolved segment).
 	h.seedPolicy(`[{"id":"allow-nmap","tool":"nmap_scan","scope_constraint":"10.10.0.5","decision":"auto_allow"}]`)
+	h.seedScope(h.engID, "scope-cidr", domain.ScopeCIDR, "10.10.0.0/24", "")
 
 	// Seed topology asset in segment seg-1 for SegmentID resolution.
 	require.NoError(t, h.st.CreateSegment(h.ctx, domain.Segment{
@@ -1107,4 +1136,337 @@ func TestEnvRewardNegativeAndIdempotent(t *testing.T) {
 	require.NoError(t, err)
 	require.InDelta(t, total, total2, 1e-9)
 	require.Len(t, rewards2, len(rewards))
+}
+
+func TestEnvResetSideEffectsAndDuplicateRun(t *testing.T) {
+	h := newHarness(t)
+
+	// A run row owned by another engagement is rejected before the lab resetter
+	// runs and leaves no active episode.
+	otherEngID := h.seedEngagement("other-engagement", domain.EngagementProfileWeb, domain.EnvironmentLab, h.now.Add(-time.Hour), h.now.Add(time.Hour), domain.EngagementActive, h.now)
+	h.seedScope(otherEngID, "scope-other", domain.ScopeDomain, "lab.test", "80")
+	foreignRunID := uuid.NewString()
+	require.NoError(t, h.st.CreateRun(h.ctx, domain.Run{
+		ID:               foreignRunID,
+		EngagementID:     otherEngID,
+		Goal:             "foreign run",
+		Origin:           domain.OriginAPI,
+		Status:           domain.RunRunning,
+		BudgetTokens:     100,
+		ModelRoutingJSON: "{}",
+		CreatedAt:        h.now,
+		StartedAt:        h.now,
+	}))
+	beforeReset := h.resetter.count()
+	obs, err := h.env.Reset(h.ctx, h.taskSpec(foreignRunID, 2, 100))
+	require.Error(t, err)
+	require.False(t, obs.OK)
+	require.Contains(t, err.Error(), "different engagement")
+	require.Equal(t, beforeReset, h.resetter.count(), "foreign run must not reset the lab")
+	_, err = h.env.Step(h.ctx, foreignRunID, rlenv.Action{Kind: rlenv.ActionKindStop})
+	require.ErrorIs(t, err, rlenv.ErrUnknownEpisode)
+
+	// Duplicate Reset for an already-active RunID is rejected without resetting
+	// the lab or overwriting active episode accounting/configuration.
+	runID := uuid.NewString()
+	obs, err = h.env.Reset(h.ctx, h.taskSpec(runID, 5, 500))
+	require.NoError(t, err)
+	require.True(t, obs.OK)
+	h.runner.fn = func(call int, ctx context.Context, req toolexec.ExecuteRequest) (toolexec.ExecuteResult, error) {
+		return toolexec.ExecuteResult{Output: "ok"}, nil
+	}
+	obs, err = h.env.Step(h.ctx, runID, httpFetchAction("http://lab.test/"))
+	require.NoError(t, err)
+	require.True(t, obs.OK)
+	require.Equal(t, 1, obs.StepsUsed)
+	budgetAfterStep := obs.BudgetLeft
+	beforeDuplicate := h.resetter.count()
+	duplicate := h.taskSpec(runID, 99, 99999)
+	duplicate.Reset.Lab = "other-lab"
+	duplicate.Goal = "overwrite goal"
+	obs, err = h.env.Reset(h.ctx, duplicate)
+	require.ErrorIs(t, err, rlenv.ErrInvalidTaskSpec)
+	require.False(t, obs.OK)
+	require.Contains(t, obs.Error, "already active")
+	require.Equal(t, beforeDuplicate, h.resetter.count())
+	require.Equal(t, "lab-web", h.resetter.last().Lab)
+
+	// Original episode state (steps/budget/done) remains intact.
+	obs, err = h.env.Step(h.ctx, runID, rlenv.Action{Kind: rlenv.ActionKindStop})
+	require.NoError(t, err)
+	require.True(t, obs.OK)
+	require.True(t, obs.Done)
+	require.Equal(t, 2, obs.StepsUsed)
+	require.Equal(t, budgetAfterStep, obs.BudgetLeft)
+}
+
+func TestEnvStepScopeEnforcementFailsClosed(t *testing.T) {
+	h := newHarness(t)
+	h.runner.fn = func(call int, ctx context.Context, req toolexec.ExecuteRequest) (toolexec.ExecuteResult, error) {
+		return toolexec.ExecuteResult{Output: "ok"}, nil
+	}
+	runID := uuid.NewString()
+	obs, err := h.env.Reset(h.ctx, h.taskSpec(runID, 10, 1000))
+	require.NoError(t, err)
+	require.True(t, obs.OK)
+
+	// A fake runner that ignores ScopeRules must still not receive out-of-scope
+	// tool targets because Env validates and pre-checks scope itself.
+	obs, err = h.env.Step(h.ctx, runID, httpFetchAction("http://evil.test/"))
+	require.NoError(t, err)
+	require.False(t, obs.OK)
+	require.Contains(t, obs.Error, "scope denied")
+	require.Equal(t, 1, obs.StepsUsed)
+	require.Equal(t, 0, h.runner.count())
+
+	obs, err = h.env.Step(h.ctx, runID, httpFetchAction("http://lab.test/"))
+	require.NoError(t, err)
+	require.True(t, obs.OK)
+	require.Equal(t, 1, h.runner.count())
+	require.Equal(t, 2, obs.StepsUsed)
+
+	// Scope deleted between Reset and Step: Step fails closed without execute.
+	require.NoError(t, h.st.DeleteScopeRule(h.ctx, "scope-1"))
+	before := h.runner.count()
+	obs, err = h.env.Step(h.ctx, runID, httpFetchAction("http://lab.test/"))
+	require.Error(t, err)
+	require.False(t, obs.OK)
+	require.Contains(t, obs.Error, "scope")
+	require.Equal(t, before, h.runner.count())
+
+	// Invalid scope rule added between Reset and Step: Step fails closed too.
+	require.NoError(t, h.st.AddScopeRule(h.ctx, domain.ScopeRule{
+		ID: "bad-step-scope", EngagementID: h.engID, Type: domain.ScopeRuleType("bogus"),
+		Value: "lab.test", CreatedAt: h.now,
+	}))
+	obs, err = h.env.Step(h.ctx, runID, httpFetchAction("http://lab.test/"))
+	require.Error(t, err)
+	require.False(t, obs.OK)
+	require.Contains(t, obs.Error, "scope")
+	require.Equal(t, before, h.runner.count())
+}
+
+func TestEnvRedactionJSONQuotedAndHyphenatedArguments(t *testing.T) {
+	h := newHarness(t)
+	runID := uuid.NewString()
+	obs, err := h.env.Reset(h.ctx, h.taskSpec(runID, 10, 10000))
+	require.NoError(t, err)
+	require.True(t, obs.OK)
+
+	quotedSecrets := []string{
+		"JsonApiKeySecret123",
+		"JsonAccessKeySecret456",
+		"JsonPrivateKeySecret789",
+		"JsonClientSecret012",
+		"JsonAuthToken345",
+		"JsonHeaderKeySecret678",
+	}
+	jsonOutput := `{"api_key":"JsonApiKeySecret123","access_key":"JsonAccessKeySecret456","private_key":"JsonPrivateKeySecret789","client_secret":"JsonClientSecret012","auth_token":"JsonAuthToken345","x-api-key":"JsonHeaderKeySecret678"}`
+	h.runner.fn = func(call int, ctx context.Context, req toolexec.ExecuteRequest) (toolexec.ExecuteResult, error) {
+		return toolexec.ExecuteResult{Output: jsonOutput}, nil
+	}
+	obs, err = h.env.Step(h.ctx, runID, httpFetchAction("http://lab.test/"))
+	require.NoError(t, err)
+	require.True(t, obs.OK)
+	require.Contains(t, obs.Output, "[REDACTED]")
+	require.True(t, json.Valid([]byte(obs.Output)), "quoted-key redaction must keep JSON valid: %s", obs.Output)
+	for _, secret := range quotedSecrets {
+		require.NotContains(t, obs.Output, secret)
+	}
+
+	headerSecretA := "HeaderApiKeyUnique123"
+	headerSecretB := "HeaderAccessKeyUnique456"
+	args := json.RawMessage(`{"url":"http://lab.test/","headers":{"X-API-Key":"` + headerSecretA + `","access-key":"` + headerSecretB + `"}}`)
+	h.runner.fn = func(call int, ctx context.Context, req toolexec.ExecuteRequest) (toolexec.ExecuteResult, error) {
+		return toolexec.ExecuteResult{
+			Output: "echo headers " + headerSecretA + " " + headerSecretB,
+		}, fmt.Errorf("runner failed with %s and %s", headerSecretA, headerSecretB)
+	}
+	obs, err = h.env.Step(h.ctx, runID, rlenv.Action{Kind: rlenv.ActionKindTool, ToolName: "http_fetch", Args: args})
+	require.NoError(t, err)
+	require.False(t, obs.OK)
+	require.Contains(t, obs.Output, "[REDACTED]")
+	require.Contains(t, obs.Error, "[REDACTED]")
+	for _, secret := range []string{headerSecretA, headerSecretB} {
+		require.NotContains(t, obs.Output, secret)
+		require.NotContains(t, obs.Error, secret)
+	}
+}
+
+func TestEnvInvalidToolActionDoesNotEchoArgumentValue(t *testing.T) {
+	h := newHarness(t)
+	runID := uuid.NewString()
+	obs, err := h.env.Reset(h.ctx, h.taskSpec(runID, 5, 1000))
+	require.NoError(t, err)
+	require.True(t, obs.OK)
+
+	const rawActionValue = "RawActionSecretValue!"
+	action := rlenv.Action{
+		Kind:     rlenv.ActionKindTool,
+		ToolName: "kerbrute_enum",
+		Args:     json.RawMessage(`{"action":"` + rawActionValue + `","domain":"lab.test","wordlist_id":"users-small"}`),
+	}
+	obs, err = h.env.Step(h.ctx, runID, action)
+	require.ErrorIs(t, err, rlenv.ErrInvalidAction)
+	require.False(t, obs.OK)
+	require.Contains(t, obs.Error, "invalid tool action")
+	require.NotContains(t, obs.Error, rawActionValue)
+	require.NotContains(t, err.Error(), rawActionValue)
+	require.Contains(t, obs.Error, "[REDACTED]")
+	require.Equal(t, 0, h.runner.count())
+	require.Equal(t, 0, obs.StepsUsed)
+}
+
+func TestEnvToolErrorBudgetChargesReturnedOutput(t *testing.T) {
+	h := newHarness(t)
+	runID := uuid.NewString()
+	obs, err := h.env.Reset(h.ctx, h.taskSpec(runID, 5, 1000))
+	require.NoError(t, err)
+	require.True(t, obs.OK)
+
+	h.runner.fn = func(call int, ctx context.Context, req toolexec.ExecuteRequest) (toolexec.ExecuteResult, error) {
+		return toolexec.ExecuteResult{Output: "abc"}, errors.New(strings.Repeat("E", 400))
+	}
+	action := httpFetchAction("http://lab.test/")
+	obs, err = h.env.Step(h.ctx, runID, action)
+	require.NoError(t, err)
+	require.False(t, obs.OK)
+	require.Equal(t, "abc", obs.Output)
+	require.NotEmpty(t, obs.Error)
+	inputCost := (len(action.Args) + 3) / 4
+	outputCost := (len(obs.Output) + 3) / 4
+	if outputCost < 1 {
+		outputCost = 1
+	}
+	require.Equal(t, 1000-inputCost-outputCost, obs.BudgetLeft, "error path must charge returned observation output, not raw error text")
+}
+
+func TestEnvReportActionGroundingReward(t *testing.T) {
+	h := newHarness(t)
+	runID := uuid.NewString()
+	obs, err := h.env.Reset(h.ctx, h.taskSpec(runID, 5, 1000))
+	require.NoError(t, err)
+	require.True(t, obs.OK)
+	obs, err = h.env.Step(h.ctx, runID, rlenv.Action{
+		Kind:           rlenv.ActionKindReport,
+		ReportMarkdown: "# Grounded report\n\nReport body with no ungrounded claims.",
+	})
+	require.NoError(t, err)
+	require.True(t, obs.OK)
+	require.Contains(t, obs.Output, "report recorded")
+
+	total, rewards, err := h.env.Reward(h.ctx, runID)
+	require.NoError(t, err)
+	require.NotEmpty(t, rewards)
+	metrics := map[string]domain.TrajectoryReward{}
+	for _, r := range rewards {
+		metrics[r.Metric] = r
+	}
+	require.Contains(t, metrics, "grounding_ok")
+	require.Greater(t, total, 0.0)
+}
+
+func TestEnvRunnerCanReenterAndOverlapsAcrossEpisodes(t *testing.T) {
+	h := newHarness(t)
+	runA := uuid.NewString()
+	runB := uuid.NewString()
+	for _, runID := range []string{runA, runB} {
+		obs, err := h.env.Reset(h.ctx, h.taskSpec(runID, 3, 10000))
+		require.NoError(t, err)
+		require.True(t, obs.OK)
+	}
+
+	started := make(chan string, 2)
+	release := make(chan struct{})
+	h.runner.fn = func(call int, ctx context.Context, req toolexec.ExecuteRequest) (toolexec.ExecuteResult, error) {
+		started <- req.RunID
+		select {
+		case <-release:
+			return toolexec.ExecuteResult{Output: "ok " + req.RunID}, nil
+		case <-ctx.Done():
+			return toolexec.ExecuteResult{}, ctx.Err()
+		}
+	}
+	type stepResult struct {
+		obs rlenv.Observation
+		err error
+	}
+	results := make(chan stepResult, 2)
+	for _, runID := range []string{runA, runB} {
+		go func(id string) {
+			obs, err := h.env.Step(h.ctx, id, httpFetchAction("http://lab.test/"))
+			results <- stepResult{obs: obs, err: err}
+		}(runID)
+	}
+	seen := map[string]bool{}
+	deadline := time.After(3 * time.Second)
+	for len(seen) < 2 {
+		select {
+		case id := <-started:
+			seen[id] = true
+		case <-deadline:
+			t.Fatalf("ToolRunner.Execute calls were serialized across episodes; started=%v", seen)
+		}
+	}
+	close(release)
+	for i := 0; i < 2; i++ {
+		select {
+		case res := <-results:
+			require.NoError(t, res.err)
+			require.True(t, res.obs.OK)
+		case <-time.After(3 * time.Second):
+			t.Fatal("Step did not complete")
+		}
+	}
+}
+
+func TestEnvCloseAndResetDuringInFlightExecutionDoNotCorruptState(t *testing.T) {
+	h := newHarness(t)
+	runID := uuid.NewString()
+	obs, err := h.env.Reset(h.ctx, h.taskSpec(runID, 5, 1000))
+	require.NoError(t, err)
+	require.True(t, obs.OK)
+
+	started := make(chan struct{})
+	release := make(chan struct{})
+	h.runner.fn = func(call int, ctx context.Context, req toolexec.ExecuteRequest) (toolexec.ExecuteResult, error) {
+		close(started)
+		<-release
+		return toolexec.ExecuteResult{Output: "late result"}, nil
+	}
+	type stepResult struct {
+		obs rlenv.Observation
+		err error
+	}
+	resultCh := make(chan stepResult, 1)
+	go func() {
+		obs, err := h.env.Step(h.ctx, runID, httpFetchAction("http://lab.test/"))
+		resultCh <- stepResult{obs: obs, err: err}
+	}()
+	<-started
+	h.env.Close(runID)
+
+	// Reset the same RunID while the old execution is still in flight; it gets
+	// a new episode epoch with fresh state.
+	obs, err = h.env.Reset(h.ctx, h.taskSpec(runID, 2, 200))
+	require.NoError(t, err)
+	require.True(t, obs.OK)
+	close(release)
+
+	select {
+	case res := <-resultCh:
+		require.ErrorIs(t, res.err, rlenv.ErrUnknownEpisode)
+		require.False(t, res.obs.OK)
+		require.NotContains(t, res.obs.Output, "late result")
+	case <-time.After(3 * time.Second):
+		t.Fatal("in-flight Step did not complete")
+	}
+
+	// New episode state was not mutated by the stale completion.
+	obs, err = h.env.Step(h.ctx, runID, rlenv.Action{Kind: rlenv.ActionKindStop})
+	require.NoError(t, err)
+	require.True(t, obs.OK)
+	require.True(t, obs.Done)
+	require.Equal(t, 1, obs.StepsUsed)
+	require.Equal(t, 200, obs.BudgetLeft)
 }

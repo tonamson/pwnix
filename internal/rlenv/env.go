@@ -15,8 +15,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -101,10 +103,12 @@ type Observation struct {
 	BudgetLeft  int
 }
 
-// TaskSpec describes one RL episode task. EngagementID, MaxSteps and
-// BudgetTokens are required; Profile/Environment, when set, must be valid
-// enum values. Reset.EngagementID is filled from EngagementID when empty and
-// must match otherwise.
+// TaskSpec describes one RL episode task. EngagementID, RunID, MaxSteps and
+// BudgetTokens are required; RunID must be non-empty because Reset does not
+// return a generated ID. Profile/Environment, when set, must be valid enum
+// values and must match the stored engagement's effective profile/environment;
+// empty values inherit the engagement values. Reset.EngagementID is filled
+// from EngagementID when empty and must match otherwise.
 type TaskSpec struct {
 	EngagementID string
 	RunID        string
@@ -127,8 +131,9 @@ type Env struct {
 	Rewards  *trajectory.Assembler
 	Now      func() time.Time
 
-	mu     sync.Mutex
-	active map[string]episode
+	mu        sync.Mutex
+	active    map[string]episode
+	nextEpoch uint64
 }
 
 type episode struct {
@@ -143,6 +148,7 @@ type episode struct {
 	budgetLeft   int
 	done         bool
 	reset        ResetSpec
+	epoch        uint64
 }
 
 // baseEnvRedactor is immutable after initialization: only default secret/PII
@@ -150,13 +156,24 @@ type episode struct {
 // secret-shaped argument values.
 var baseEnvRedactor = vault.NewRedactor()
 
-// envExtraSecretPatterns cover common API-key spellings not in the vault
-// defaults and standalone Basic/Digest credentials.
-var envExtraSecretPatterns = []*regexp.Regexp{
-	regexp.MustCompile(`(?i)\b(?:api[_-]?key|access[_-]?key|secret[_-]?key|private[_-]?key|x-api-key|client[_-]?secret|auth[_-]?token)\s*[:=]\s*(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s&,;}"']+)`),
+// envSecretPattern is one extra redaction pattern. A positive group redacts
+// only that submatch (used for JSON quoted-key values so surrounding quotes
+// stay balanced); group 0 redacts the whole match.
+type envSecretPattern struct {
+	re    *regexp.Regexp
+	group int
 }
 
-var secretArgumentAssignment = regexp.MustCompile(`(?i)(?:password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|credential|auth[_-]?token)\s*[:=]\s*([^&\s"',;]+)`)
+// envExtraSecretPatterns cover common API-key spellings not in the vault
+// defaults, including quoted JSON keys, and standalone Basic/Digest
+// credentials.
+var envExtraSecretPatterns = []envSecretPattern{
+	{re: regexp.MustCompile(`(?i)\b(?:api[_-]?key|access[_-]?key|secret[_-]?key|private[_-]?key|x-api-key|client[_-]?secret|auth[_-]?token)\s*[:=]\s*(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s&,;}"']+)`)},
+	{re: regexp.MustCompile(`(?i)["'](?:api[_-]?key|access[_-]?key|secret[_-]?key|private[_-]?key|x-api-key|client[_-]?secret|auth[_-]?token)["']\s*[:=]\s*"((?:[^"\\\r\n]|\\.)*)"`), group: 1},
+	{re: regexp.MustCompile(`(?i)["'](?:api[_-]?key|access[_-]?key|secret[_-]?key|private[_-]?key|x-api-key|client[_-]?secret|auth[_-]?token)["']\s*[:=]\s*'((?:[^'\\\r\n]|\\.)*)'`), group: 1},
+}
+
+var secretArgumentAssignment = regexp.MustCompile(`(?i)(?:password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|secret[_-]?key|private[_-]?key|client[_-]?secret|credential|auth[_-]?token)\s*[:=]\s*([^&\s"',;]+)`)
 
 func (e *Env) now() time.Time {
 	if e != nil && e.Now != nil {
@@ -188,11 +205,41 @@ func sanitizeWithRedactor(r *vault.Redactor, s string, maxBytes int) string {
 	if err != nil {
 		return vault.RedactionMarker
 	}
-	str := string(out)
-	for _, pattern := range envExtraSecretPatterns {
-		str = pattern.ReplaceAllString(str, vault.RedactionMarker)
-	}
+	str := redactEnvExtraPatterns(string(out))
 	return truncateText(str, maxBytes)
+}
+
+func redactEnvExtraPatterns(s string) string {
+	for _, pattern := range envExtraSecretPatterns {
+		if pattern.group == 0 {
+			s = pattern.re.ReplaceAllString(s, vault.RedactionMarker)
+			continue
+		}
+		matches := pattern.re.FindAllStringSubmatchIndex(s, -1)
+		if len(matches) == 0 {
+			continue
+		}
+		var b strings.Builder
+		cursor := 0
+		for _, m := range matches {
+			gi := 2 * pattern.group
+			if gi+1 >= len(m) {
+				continue
+			}
+			gs, ge := m[gi], m[gi+1]
+			if gs < 0 || ge < gs || gs < cursor {
+				continue
+			}
+			b.WriteString(s[cursor:gs])
+			if ge > gs {
+				b.WriteString(vault.RedactionMarker)
+			}
+			cursor = ge
+		}
+		b.WriteString(s[cursor:])
+		s = b.String()
+	}
+	return s
 }
 
 func sanitizeEnvText(s string, maxBytes int) string {
@@ -223,7 +270,11 @@ func estimateTokens(n int) int {
 // Reset validates the task spec, verifies the engagement is active and within
 // its authorized window with configured scope, resets the lab, ensures a run
 // row exists for the episode run ID, and registers the in-memory episode.
-// MaxSteps and BudgetTokens must be positive and within bounds. The initial
+// MaxSteps and BudgetTokens must be positive and within bounds; RunID is
+// required (Reset does not return a generated episode ID) and duplicate Reset
+// for an already-active RunID is rejected without resetting the lab or
+// overwriting episode state. Existing run ownership and profile/environment
+// compatibility are checked before the lab resetter runs. The initial
 // observation carries only bounded sanitized metadata (never goal/target
 // secrets) and starts with OK=true, StepsUsed=0, BudgetLeft=BudgetTokens,
 // Done=false.
@@ -253,6 +304,11 @@ func (e *Env) Reset(ctx context.Context, spec TaskSpec) (Observation, error) {
 		msg := "engagement_id is required"
 		return Observation{OK: false, Error: msg}, fmt.Errorf("%w: %s", ErrInvalidTaskSpec, msg)
 	}
+	runID := strings.TrimSpace(spec.RunID)
+	if runID == "" {
+		msg := "run_id is required"
+		return Observation{OK: false, Error: msg}, fmt.Errorf("%w: %s", ErrInvalidTaskSpec, msg)
+	}
 	if spec.MaxSteps < 1 || spec.MaxSteps > maxMaxSteps {
 		msg := fmt.Sprintf("max_steps must be between 1 and %d", maxMaxSteps)
 		return Observation{OK: false, Error: msg}, fmt.Errorf("%w: %s", ErrInvalidTaskSpec, msg)
@@ -277,6 +333,14 @@ func (e *Env) Reset(ctx context.Context, spec TaskSpec) (Observation, error) {
 		return Observation{OK: false, Error: msg}, fmt.Errorf("%w: %s", ErrInvalidTaskSpec, msg)
 	}
 
+	e.mu.Lock()
+	_, active := e.active[runID]
+	e.mu.Unlock()
+	if active {
+		msg := "run_id is already active"
+		return Observation{OK: false, Error: msg}, fmt.Errorf("%w: %s", ErrInvalidTaskSpec, msg)
+	}
+
 	eng, err := e.Store.GetEngagement(ctx, spec.EngagementID)
 	if err != nil {
 		msg := sanitizeEnvText("load engagement: "+err.Error(), maxErrorBytes)
@@ -286,6 +350,16 @@ func (e *Env) Reset(ctx context.Context, spec TaskSpec) (Observation, error) {
 	if eng == nil || !eng.Authorized(now) {
 		msg := "engagement is not active or outside its authorized validity window"
 		return Observation{OK: false, Error: msg}, errors.New("rlenv: " + msg)
+	}
+	profile := eng.Profile.Effective()
+	if spec.Profile != "" && domain.EngagementProfile(spec.Profile) != profile {
+		msg := "profile must match engagement profile"
+		return Observation{OK: false, Error: msg}, fmt.Errorf("%w: %s", ErrInvalidTaskSpec, msg)
+	}
+	environment := eng.Environment.Effective()
+	if spec.Environment != "" && domain.Environment(spec.Environment) != environment {
+		msg := "environment must match engagement environment"
+		return Observation{OK: false, Error: msg}, fmt.Errorf("%w: %s", ErrInvalidTaskSpec, msg)
 	}
 
 	scopeRules, err := e.Store.ListScopeRules(ctx, eng.ID)
@@ -302,9 +376,11 @@ func (e *Env) Reset(ctx context.Context, spec TaskSpec) (Observation, error) {
 		return Observation{OK: false, Error: msg}, errors.New("rlenv: " + msg)
 	}
 
-	runID := strings.TrimSpace(spec.RunID)
-	if runID == "" {
-		runID = uuid.NewString()
+	// Validate existing run ownership before resetting the lab so a run that
+	// belongs to another engagement fails without side effects.
+	if _, err := e.checkEpisodeRun(ctx, eng.ID, runID); err != nil {
+		msg := sanitizeEnvText(err.Error(), maxErrorBytes)
+		return Observation{OK: false, Error: msg}, fmt.Errorf("rlenv: %s", msg)
 	}
 
 	if err := e.Resetter.Reset(ctx, resetSpec); err != nil {
@@ -323,14 +399,6 @@ func (e *Env) Reset(ctx context.Context, spec TaskSpec) (Observation, error) {
 		return Observation{OK: false, Error: msg}, errors.New("rlenv: " + msg)
 	}
 
-	profile := domain.EngagementProfile(spec.Profile)
-	if profile == "" {
-		profile = eng.Profile.Effective()
-	}
-	environment := domain.Environment(spec.Environment)
-	if environment == "" {
-		environment = eng.Environment.Effective()
-	}
 	ep := episode{
 		episodeID:    runID,
 		runID:        runID,
@@ -347,6 +415,13 @@ func (e *Env) Reset(ctx context.Context, spec TaskSpec) (Observation, error) {
 	if e.active == nil {
 		e.active = make(map[string]episode)
 	}
+	if _, exists := e.active[runID]; exists {
+		e.mu.Unlock()
+		msg := "run_id is already active"
+		return Observation{OK: false, Error: msg}, fmt.Errorf("%w: %s", ErrInvalidTaskSpec, msg)
+	}
+	e.nextEpoch++
+	ep.epoch = e.nextEpoch
 	e.active[runID] = ep
 	e.mu.Unlock()
 
@@ -363,16 +438,30 @@ func (e *Env) Reset(ctx context.Context, spec TaskSpec) (Observation, error) {
 	}, nil
 }
 
-func (e *Env) ensureEpisodeRun(ctx context.Context, engagementID, runID, goal string, budgetTokens int, now time.Time) error {
+func (e *Env) checkEpisodeRun(ctx context.Context, engagementID, runID string) (*domain.Run, error) {
 	run, err := e.Store.GetRun(ctx, runID)
-	if err == nil && run != nil {
-		if run.EngagementID != engagementID {
-			return fmt.Errorf("rlenv: run %s belongs to a different engagement", runID)
-		}
-		return nil
+	if errors.Is(err, store.ErrNotFound) {
+		return nil, nil
 	}
-	if err != nil && !errors.Is(err, store.ErrNotFound) {
-		return fmt.Errorf("rlenv: load run: %w", err)
+	if err != nil {
+		return nil, fmt.Errorf("load run: %w", err)
+	}
+	if run == nil {
+		return nil, fmt.Errorf("load run: empty result")
+	}
+	if run.EngagementID != engagementID {
+		return nil, fmt.Errorf("run %s belongs to a different engagement", runID)
+	}
+	return run, nil
+}
+
+func (e *Env) ensureEpisodeRun(ctx context.Context, engagementID, runID, goal string, budgetTokens int, now time.Time) error {
+	run, err := e.checkEpisodeRun(ctx, engagementID, runID)
+	if err != nil {
+		return fmt.Errorf("rlenv: %w", err)
+	}
+	if run != nil {
+		return nil
 	}
 	run = &domain.Run{
 		ID:               runID,
@@ -386,7 +475,7 @@ func (e *Env) ensureEpisodeRun(ctx context.Context, engagementID, runID, goal st
 		StartedAt:        now,
 	}
 	if err := e.Store.CreateRun(ctx, *run); err != nil {
-		if existing, getErr := e.Store.GetRun(ctx, runID); getErr == nil && existing != nil && existing.EngagementID == engagementID {
+		if existing, getErr := e.checkEpisodeRun(ctx, engagementID, runID); getErr == nil && existing != nil {
 			return nil
 		}
 		return fmt.Errorf("rlenv: create episode run: %w", err)
@@ -402,33 +491,57 @@ func (e *Env) ensureEpisodeRun(ctx context.Context, engagementID, runID, goal st
 // ErrBudgetExceeded). A successful stop action sets Done=true and returns
 // nil error; subsequent calls return ErrEpisodeDone. Tool, report, and stop
 // actions each consume one deterministic step count after validation; policy
-// denials and tool failures also consume a step (they are model actions), but
-// malformed action shapes do not.
+// denials, scope denials and tool failures also consume a step (they are model
+// actions), but malformed action shapes do not.
 //
-// Policy: tool actions resolve manifest effective risk/class and target
-// host/segment context, then call policy.EvaluateV2 with ActionContext
+// Policy and scope: tool actions resolve manifest effective risk/class and
+// target host/segment context, then call policy.EvaluateV2 with ActionContext
 // {Tool, ActionClass, Risk, Engagement, Policy, TargetHost, SegmentID, Now}.
-// Only decision auto_allow executes. deny and step_up return an error
+// Only decision auto_allow proceeds. deny and step_up return an error
 // observation (OK=false, sanitized Error) without calling ToolRunner; no
-// approval is ever synthesized (ApprovalID stays empty). Tool requests are
-// built like engine.loadToolContext from fresh engagement/policy/scope/rate
-// store state, the episode run ID, and deterministic 1-based node IDs
+// approval is ever synthesized (ApprovalID stays empty). Step also reloads,
+// validates (non-empty and compilable) and enforces scope rules in Env against
+// target URL/host arguments before executing, so a runner that ignores
+// ScopeRules still cannot run an out-of-scope target. Tool requests are built
+// like engine.loadToolContext from fresh engagement/policy/scope/rate store
+// state, the episode run ID, and deterministic 1-based node IDs
 // "node-rl-<n>" where n is the step number.
+//
+// Report: report actions validate non-empty markdown <= maxReportBytes (and
+// never echo it in the observation), persist a redacted reporter-provenance
+// report case note (report_kind=report) for the episode run so
+// trajectory/reward assembly can link and ground reports, consume one step and
+// cost zero tokens.
 //
 // Budget: report and stop actions have zero token cost. Tool actions estimate
 // tokens as ceil(bytes/4), minimum 1 for the action arguments and minimum 1 for
-// the returned output/error text. The input estimate must fit in BudgetLeft
-// before execution; after execution the total is subtracted and clamped at 0.
-// A rejected input estimate or any later step at BudgetLeft<=0 marks the
-// episode done and returns ErrBudgetExceeded.
+// the returned observation output text. The input estimate is checked and
+// reserved in BudgetLeft before execution; after execution the returned
+// observation output cost (for success, failed invocation and runner-error
+// results alike) is subtracted and clamped at 0. A rejected input estimate or
+// any later step at BudgetLeft<=0 marks the episode done and returns
+// ErrBudgetExceeded.
 //
 // Redaction: every observation output/error is sanitized with the vault
-// default secret patterns plus capture PII/cookie/authorization patterns, and
-// secret-shaped argument values are registered for the action. Output is
+// default secret patterns plus capture PII/cookie/authorization patterns, JSON
+// quoted-key API-key forms, and secret-shaped argument values (including
+// hyphenated keys such as X-API-Key) registered for the action. Malformed
+// action errors, including ActionPolicyForManifest errors that would echo an
+// argument value, are sanitized with the per-action redactor. Output is
 // bounded and truncated with a marker; errors never include raw secrets. A
 // tool runner error is returned as an Observation with OK=false and redacted
 // Error (nil Go error) unless the context was canceled, in which case the Go
 // error wraps context.Canceled/DeadlineExceeded.
+//
+// Concurrency/cancellation: Env.mu guards only short critical sections. Step
+// rechecks ctx.Err immediately after acquiring Env.mu (a canceled waiter never
+// mutates state or executes), reserves the step number and input budget under
+// the lock, and releases the lock around ToolRunner.Execute so independent
+// actions/episodes are not serialized and a runner may re-enter Env safely;
+// results are committed after reacquiring the lock. Each episode carries an
+// epoch token: if Close removed it or Reset replaced it while Execute was in
+// flight, the stale completion does not mutate or resurrect episode state and
+// returns ErrUnknownEpisode.
 func (e *Env) Step(ctx context.Context, episodeID string, action Action) (Observation, error) {
 	if ctx == nil {
 		msg := "context is required"
@@ -444,43 +557,52 @@ func (e *Env) Step(ctx context.Context, episodeID string, action Action) (Observ
 	}
 
 	e.mu.Lock()
-	defer e.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		e.mu.Unlock()
+		obs := Observation{OK: false, Error: sanitizeEnvText(err.Error(), maxErrorBytes)}
+		return obs, fmt.Errorf("rlenv: step: %w", err)
+	}
 
 	ep, ok := e.active[episodeID]
 	if !ok {
+		e.mu.Unlock()
 		msg := ErrUnknownEpisode.Error()
 		return Observation{OK: false, Error: msg}, fmt.Errorf("%w: %q", ErrUnknownEpisode, episodeID)
 	}
-	// Keep the in-memory map consistent on every return path while the value
-	// episode copy is mutated below.
-	defer func() {
-		if e.active != nil {
-			e.active[episodeID] = ep
-		}
-	}()
 
 	if ep.done {
 		obs := ep.observation(false, "", nil, sanitizeEnvText(ErrEpisodeDone.Error(), maxErrorBytes))
 		obs.Done = true
+		e.mu.Unlock()
 		return obs, ErrEpisodeDone
 	}
 	if ep.stepsUsed >= ep.maxSteps {
 		ep.done = true
 		obs := ep.observation(false, "", nil, sanitizeEnvText(ErrMaxSteps.Error(), maxErrorBytes))
 		obs.Done = true
+		e.active[episodeID] = ep
+		e.mu.Unlock()
 		return obs, ErrMaxSteps
 	}
 	if ep.budgetLeft <= 0 {
 		ep.done = true
 		obs := ep.observation(false, "", nil, sanitizeEnvText(ErrBudgetExceeded.Error(), maxErrorBytes))
 		obs.Done = true
+		e.active[episodeID] = ep
+		e.mu.Unlock()
 		return obs, ErrBudgetExceeded
 	}
 
-	invalid := func(msg string) (Observation, error) {
-		safe := sanitizeEnvText(msg, maxErrorBytes)
+	invalid := func(r *vault.Redactor, msg string) (Observation, error) {
+		safe := sanitizeWithRedactor(r, msg, maxErrorBytes)
 		obs := ep.observation(false, "", nil, safe)
-		return obs, fmt.Errorf("%w: %s", ErrInvalidAction, safe)
+		err := fmt.Errorf("%w: %s", ErrInvalidAction, safe)
+		e.mu.Unlock()
+		return obs, err
+	}
+	saveAndUnlock := func() {
+		e.active[episodeID] = ep
+		e.mu.Unlock()
 	}
 
 	switch action.Kind {
@@ -489,74 +611,146 @@ func (e *Env) Step(ctx context.Context, episodeID string, action Action) (Observ
 		ep.done = true
 		obs := ep.observation(true, "episode stopped", nil, "")
 		obs.Done = true
+		saveAndUnlock()
 		return obs, nil
 
 	case ActionKindReport:
 		if strings.TrimSpace(action.ReportMarkdown) == "" {
-			return invalid("report markdown is required")
+			return invalid(nil, "report markdown is required")
 		}
 		if len(action.ReportMarkdown) > maxReportBytes {
-			return invalid(fmt.Sprintf("report markdown exceeds %d bytes", maxReportBytes))
+			return invalid(nil, fmt.Sprintf("report markdown exceeds %d bytes", maxReportBytes))
 		}
 		ep.stepsUsed++
+		stepNumber := ep.stepsUsed
+		redactedMarkdown := sanitizeEnvText(action.ReportMarkdown, maxReportBytes)
+		reportContent, err := json.Marshal(map[string]any{
+			"report_kind":    "report",
+			"schema_version": "rlenv-v1",
+			"markdown":       redactedMarkdown,
+		})
+		if err != nil {
+			return invalid(nil, "encode report")
+		}
+		itemTime := e.now()
+		item := domain.CaseItem{
+			ID:               uuid.NewString(),
+			RunID:            ep.runID,
+			Kind:             domain.CaseNote,
+			Trust:            domain.CaseTrustDerived,
+			Status:           domain.CaseStatusOpen,
+			Title:            "Report",
+			ContentJSON:      string(reportContent),
+			ProvenanceAgent:  "reporter",
+			ProvenanceNode:   fmt.Sprintf("node-rl-%d", stepNumber),
+			ProvenanceSource: "reporter",
+			ArtifactRefsJSON: "[]",
+			CreatedAt:        itemTime,
+			UpdatedAt:        itemTime,
+		}
+		if err := e.Store.CreateCaseItem(ctx, item); err != nil {
+			e.active[episodeID] = ep
+			e.mu.Unlock()
+			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+				obs := ep.observation(false, "", nil, sanitizeEnvText(err.Error(), maxErrorBytes))
+				obs.StepsUsed = stepNumber
+				return obs, fmt.Errorf("rlenv: persist report: %w", err)
+			}
+			msg := sanitizeEnvText("persist report: "+err.Error(), maxErrorBytes)
+			obs := ep.observation(false, "", nil, msg)
+			obs.StepsUsed = stepNumber
+			return obs, errors.New("rlenv: " + msg)
+		}
 		output := fmt.Sprintf("report recorded: %d bytes", len(action.ReportMarkdown))
-		return ep.observation(true, sanitizeEnvText(output, maxOutputBytes), nil, ""), nil
+		obs := ep.observation(true, sanitizeEnvText(output, maxOutputBytes), nil, "")
+		obs.StepsUsed = stepNumber
+		saveAndUnlock()
+		return obs, nil
 
 	case ActionKindTool:
 		if strings.TrimSpace(action.ToolName) == "" {
-			return invalid("tool name is required")
+			return invalid(nil, "tool name is required")
 		}
 		args := action.Args
 		if len(bytes.TrimSpace(args)) == 0 {
 			args = json.RawMessage(`{}`)
 		}
 		if len(args) > maxActionArgs {
-			return invalid(fmt.Sprintf("tool args exceed %d bytes", maxActionArgs))
+			return invalid(nil, fmt.Sprintf("tool args exceed %d bytes", maxActionArgs))
 		}
 		trimmedArgs := bytes.TrimSpace(args)
 		if len(trimmedArgs) == 0 || trimmedArgs[0] != '{' || !json.Valid(trimmedArgs) {
-			return invalid("tool args must be a valid JSON object")
+			return invalid(nil, "tool args must be a valid JSON object")
 		}
 		args = append(json.RawMessage(nil), args...)
 		var argsObj map[string]any
 		if err := json.Unmarshal(trimmedArgs, &argsObj); err != nil || argsObj == nil {
-			return invalid("tool args must be a valid JSON object")
+			return invalid(nil, "tool args must be a valid JSON object")
 		}
+		redactor := redactorForArgs(argsObj)
 		manifest, found := toolcatalog.Get(action.ToolName)
 		if !found {
-			return invalid("unknown tool")
+			return invalid(redactor, "unknown tool")
 		}
 		effective, err := toolcatalog.ActionPolicyForManifest(manifest, argsObj)
 		if err != nil {
-			return invalid("invalid tool action: " + err.Error())
+			errRedactor := redactor.Clone()
+			if actionValue, ok := argsObj["action"].(string); ok && len(actionValue) >= 3 {
+				errRedactor.AddSecret(actionValue)
+			}
+			return invalid(errRedactor, "invalid tool action: "+err.Error())
 		}
 		if e.ToolRunner == nil {
 			msg := ErrNoToolRunner.Error()
 			obs := ep.observation(false, "", nil, msg)
+			e.mu.Unlock()
 			return obs, ErrNoToolRunner
 		}
 
 		eng, err := e.Store.GetEngagement(ctx, ep.engagementID)
 		if err != nil {
-			return e.failureObs(ep, "load engagement", err), fmt.Errorf("rlenv: load engagement: %w", err)
+			obs := e.failureObs(ep, "load engagement", err)
+			e.mu.Unlock()
+			return obs, fmt.Errorf("rlenv: load engagement: %w", err)
 		}
 		pol, err := e.loadPolicy(ctx, ep.engagementID)
 		if err != nil {
-			return e.failureObs(ep, "load engagement policy", err), err
+			obs := e.failureObs(ep, "load engagement policy", err)
+			e.mu.Unlock()
+			return obs, err
 		}
 		scopeRules, err := e.Store.ListScopeRules(ctx, ep.engagementID)
 		if err != nil {
-			return e.failureObs(ep, "load scope rules", err), err
+			obs := e.failureObs(ep, "load scope rules", err)
+			e.mu.Unlock()
+			return obs, err
+		}
+		if len(scopeRules) == 0 {
+			msg := sanitizeEnvText("scope rules: engagement scope is not configured", maxErrorBytes)
+			obs := ep.observation(false, "", nil, msg)
+			e.mu.Unlock()
+			return obs, errors.New("rlenv: " + msg)
+		}
+		scopeMatcher, err := scope.Compile(scopeRules)
+		if err != nil {
+			msg := sanitizeEnvText("invalid engagement scope: "+err.Error(), maxErrorBytes)
+			obs := ep.observation(false, "", nil, msg)
+			e.mu.Unlock()
+			return obs, errors.New("rlenv: " + msg)
 		}
 		rateRules, err := e.Store.ListRateLimitRules(ctx)
 		if err != nil {
-			return e.failureObs(ep, "load rate limit rules", err), err
+			obs := e.failureObs(ep, "load rate limit rules", err)
+			e.mu.Unlock()
+			return obs, err
 		}
 		var rateSettings domain.RateLimitSettings
 		rs, err := e.Store.GetRateLimitSettings(ctx)
 		if err != nil {
 			if !errors.Is(err, store.ErrNotFound) {
-				return e.failureObs(ep, "load rate limit settings", err), err
+				obs := e.failureObs(ep, "load rate limit settings", err)
+				e.mu.Unlock()
+				return obs, err
 			}
 		} else if rs != nil {
 			rateSettings = *rs
@@ -592,7 +786,16 @@ func (e *Env) Step(ctx context.Context, episodeID string, action Action) (Observ
 				reason += " (rule " + decision.RuleID + ")"
 			}
 			msg := sanitizeEnvText(reason, maxErrorBytes)
-			return ep.observation(false, "", nil, msg), nil
+			obs := ep.observation(false, "", nil, msg)
+			saveAndUnlock()
+			return obs, nil
+		}
+		if err := checkArgsInScope(scopeMatcher, argsObj); err != nil {
+			ep.stepsUsed++
+			msg := sanitizeEnvText("scope denied: "+err.Error(), maxErrorBytes)
+			obs := ep.observation(false, "", nil, msg)
+			saveAndUnlock()
+			return obs, nil
 		}
 
 		inputCost := estimateTokens(len(args))
@@ -603,11 +806,19 @@ func (e *Env) Step(ctx context.Context, episodeID string, action Action) (Observ
 			ep.done = true
 			obs := ep.observation(false, "", nil, sanitizeEnvText(ErrBudgetExceeded.Error(), maxErrorBytes))
 			obs.Done = true
+			saveAndUnlock()
 			return obs, ErrBudgetExceeded
 		}
 
 		ep.stepsUsed++
-		nodeID := fmt.Sprintf("node-rl-%d", ep.stepsUsed)
+		stepNumber := ep.stepsUsed
+		ep.budgetLeft -= inputCost
+		if ep.budgetLeft < 0 {
+			ep.budgetLeft = 0
+		}
+		reservedBudget := ep.budgetLeft
+		reservedEpoch := ep.epoch
+		nodeID := fmt.Sprintf("node-rl-%d", stepNumber)
 		req := toolexec.ExecuteRequest{
 			Engagement:   *eng,
 			Policy:       pol,
@@ -620,10 +831,23 @@ func (e *Env) Step(ctx context.Context, episodeID string, action Action) (Observ
 			Args:         args,
 			ApprovalID:   "",
 		}
+		// Commit the reserved step number and input budget before releasing
+		// Env.mu so concurrent Step calls observe deterministic accounting.
+		e.active[episodeID] = ep
+		e.mu.Unlock()
 
 		result, runErr := e.ToolRunner.Execute(ctx, req)
-		redactor := redactorForArgs(argsObj)
 		artifactIDs := collectArtifactIDs(result)
+		out := sanitizeWithRedactor(redactor, result.Output, maxOutputBytes)
+
+		e.mu.Lock()
+		cur, exists := e.active[episodeID]
+		if !exists || cur.epoch != reservedEpoch {
+			e.mu.Unlock()
+			msg := ErrUnknownEpisode.Error()
+			obs := Observation{OK: false, Error: msg, StepsUsed: stepNumber, BudgetLeft: reservedBudget}
+			return obs, fmt.Errorf("%w: %q", ErrUnknownEpisode, episodeID)
+		}
 		if runErr != nil {
 			if errors.Is(runErr, context.Canceled) || errors.Is(runErr, context.DeadlineExceeded) || ctx.Err() != nil {
 				ctxErr := ctx.Err()
@@ -634,49 +858,55 @@ func (e *Env) Step(ctx context.Context, episodeID string, action Action) (Observ
 						ctxErr = context.DeadlineExceeded
 					}
 				}
-				ep.budgetLeft -= inputCost
-				if ep.budgetLeft < 0 {
-					ep.budgetLeft = 0
-				}
-				out := sanitizeWithRedactor(redactor, result.Output, maxOutputBytes)
 				msg := sanitizeEnvText("tool execution canceled", maxErrorBytes)
-				return ep.observation(false, out, artifactIDs, msg), fmt.Errorf("rlenv: tool execution: %w", ctxErr)
+				obs := cur.observation(false, out, artifactIDs, msg)
+				obs.StepsUsed = stepNumber
+				e.active[episodeID] = cur
+				e.mu.Unlock()
+				return obs, fmt.Errorf("rlenv: tool execution: %w", ctxErr)
 			}
 			errMsg := sanitizeWithRedactor(redactor, runErr.Error(), maxErrorBytes)
 			if errMsg == "" {
 				errMsg = "tool execution failed"
 			}
-			out := sanitizeWithRedactor(redactor, result.Output, maxOutputBytes)
-			charge := inputCost + max(1, estimateTokens(len(errMsg)))
-			ep.budgetLeft -= charge
-			if ep.budgetLeft < 0 {
-				ep.budgetLeft = 0
+			cur.budgetLeft -= max(1, estimateTokens(len(out)))
+			if cur.budgetLeft < 0 {
+				cur.budgetLeft = 0
 			}
-			return ep.observation(false, out, artifactIDs, errMsg), nil
+			obs := cur.observation(false, out, artifactIDs, errMsg)
+			obs.StepsUsed = stepNumber
+			e.active[episodeID] = cur
+			e.mu.Unlock()
+			return obs, nil
 		}
 
-		out := sanitizeWithRedactor(redactor, result.Output, maxOutputBytes)
 		failedStatus := result.Invocation.Status == domain.InvocationFailed ||
 			result.Invocation.Status == domain.InvocationDenied ||
 			result.Invocation.Status == domain.InvocationInterrupted
 		if failedStatus {
 			errMsg := sanitizeWithRedactor(redactor, fmt.Sprintf("tool invocation %s", result.Invocation.Status), maxErrorBytes)
-			charge := inputCost + max(1, estimateTokens(len(out)))
-			ep.budgetLeft -= charge
-			if ep.budgetLeft < 0 {
-				ep.budgetLeft = 0
+			cur.budgetLeft -= max(1, estimateTokens(len(out)))
+			if cur.budgetLeft < 0 {
+				cur.budgetLeft = 0
 			}
-			return ep.observation(false, out, artifactIDs, errMsg), nil
+			obs := cur.observation(false, out, artifactIDs, errMsg)
+			obs.StepsUsed = stepNumber
+			e.active[episodeID] = cur
+			e.mu.Unlock()
+			return obs, nil
 		}
-		charge := inputCost + max(1, estimateTokens(len(out)))
-		ep.budgetLeft -= charge
-		if ep.budgetLeft < 0 {
-			ep.budgetLeft = 0
+		cur.budgetLeft -= max(1, estimateTokens(len(out)))
+		if cur.budgetLeft < 0 {
+			cur.budgetLeft = 0
 		}
-		return ep.observation(true, out, artifactIDs, ""), nil
+		obs := cur.observation(true, out, artifactIDs, "")
+		obs.StepsUsed = stepNumber
+		e.active[episodeID] = cur
+		e.mu.Unlock()
+		return obs, nil
 
 	default:
-		return invalid("invalid action kind")
+		return invalid(nil, "invalid action kind")
 	}
 }
 
@@ -728,6 +958,165 @@ func hostFromValue(raw string) string {
 		}
 	}
 	return s
+}
+
+// isScopeTargetKey reports whether an argument key carries a network target
+// that Env should pre-check against the engagement scope.
+func isScopeTargetKey(key string) bool {
+	k := strings.ToLower(strings.TrimSpace(key))
+	k = strings.NewReplacer("-", "_", " ", "_").Replace(k)
+	switch k {
+	case "url", "urls", "target_url", "target_urls", "targeturl", "targeturls",
+		"target", "targets", "host", "hosts", "hostname", "hostnames",
+		"endpoint", "endpoints", "base_url", "base_urls":
+		return true
+	}
+	return false
+}
+
+func collectTargetStrings(value any, out *[]string) {
+	switch v := value.(type) {
+	case string:
+		*out = append(*out, v)
+	case []any:
+		for _, item := range v {
+			collectTargetStrings(item, out)
+		}
+	case map[string]any:
+		for k, child := range v {
+			if isScopeTargetKey(k) {
+				collectTargetStrings(child, out)
+			}
+		}
+	}
+}
+
+func collectScopeTargets(argsObj map[string]any) []string {
+	var out []string
+	var walk func(any)
+	walk = func(value any) {
+		switch v := value.(type) {
+		case map[string]any:
+			for k, child := range v {
+				if isScopeTargetKey(k) {
+					collectTargetStrings(child, &out)
+					continue
+				}
+				walk(child)
+			}
+		case []any:
+			for _, item := range v {
+				walk(item)
+			}
+		}
+	}
+	walk(argsObj)
+	return out
+}
+
+func scopeReason(res scope.MatchResult) string {
+	if strings.TrimSpace(res.Reason) != "" {
+		return res.Reason
+	}
+	return "target is not allowed by scope"
+}
+
+func checkTargetInScope(matcher *scope.Matcher, raw string) error {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return nil
+	}
+	lower := strings.ToLower(s)
+	if strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://") {
+		res := matcher.CheckURL(s)
+		if !res.Allowed {
+			return errors.New(scopeReason(res))
+		}
+		return nil
+	}
+	if strings.Contains(s, "://") {
+		u, err := url.Parse(s)
+		if err != nil || u.Host == "" {
+			return errors.New("invalid target URL")
+		}
+		host := u.Hostname()
+		port := 80
+		if strings.EqualFold(u.Scheme, "https") || strings.EqualFold(u.Scheme, "wss") || strings.EqualFold(u.Scheme, "ldaps") {
+			port = 443
+		}
+		if p := u.Port(); p != "" {
+			parsed, err := strconv.Atoi(p)
+			if err != nil || parsed < 1 || parsed > 65535 {
+				return errors.New("invalid target port")
+			}
+			port = parsed
+		}
+		res := matcher.CheckHost(host, port)
+		if !res.Allowed {
+			return errors.New(scopeReason(res))
+		}
+		return nil
+	}
+	if strings.Contains(s, "/") {
+		_, network, err := net.ParseCIDR(s)
+		if err != nil {
+			return errors.New("invalid target")
+		}
+		for _, ip := range []net.IP{network.IP, lastIPInNetwork(network)} {
+			res := matcher.CheckHost(ip.String(), 80)
+			if !res.Allowed {
+				return errors.New(scopeReason(res))
+			}
+		}
+		return nil
+	}
+	host := s
+	port := 80
+	if withoutPort, rawPort, err := splitHostPort(s); err == nil {
+		host = withoutPort
+		if rawPort != "" {
+			parsed, err := strconv.Atoi(rawPort)
+			if err != nil || parsed < 1 || parsed > 65535 {
+				return errors.New("invalid target port")
+			}
+			port = parsed
+		}
+	}
+	res := matcher.CheckHost(host, port)
+	if !res.Allowed {
+		return errors.New(scopeReason(res))
+	}
+	return nil
+}
+
+func lastIPInNetwork(network *net.IPNet) net.IP {
+	if ip4 := network.IP.To4(); ip4 != nil {
+		out := make(net.IP, len(ip4))
+		copy(out, ip4)
+		for i := range out {
+			out[i] |= ^network.Mask[i]
+		}
+		return out
+	}
+	ip16 := network.IP.To16()
+	if ip16 == nil {
+		return network.IP
+	}
+	out := make(net.IP, len(ip16))
+	copy(out, ip16)
+	for i := range out {
+		out[i] |= ^network.Mask[i]
+	}
+	return out
+}
+
+func checkArgsInScope(matcher *scope.Matcher, argsObj map[string]any) error {
+	for _, target := range collectScopeTargets(argsObj) {
+		if err := checkTargetInScope(matcher, target); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (e *Env) resolveSegmentID(ctx context.Context, engagementID, targetHost string) string {
@@ -830,10 +1219,12 @@ func addSecretArgumentValues(r *vault.Redactor, key string, value any) {
 }
 
 func secretishArgumentKey(key string) bool {
-	k := strings.ToLower(key)
+	k := strings.ToLower(strings.TrimSpace(key))
+	k = strings.NewReplacer("-", "_", " ", "_", "\t", "_").Replace(k)
 	for _, needle := range []string{
 		"password", "passwd", "pwd", "secret", "token", "credential",
-		"authorization", "cookie", "api_key", "apikey", "access_key", "private_key",
+		"authorization", "cookie", "api_key", "apikey", "access_key",
+		"private_key", "client_secret", "auth_token",
 	} {
 		if strings.Contains(k, needle) {
 			return true
