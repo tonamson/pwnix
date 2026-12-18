@@ -4,9 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -99,7 +102,23 @@ func (h *assemblyHarness) seedLabServiceCleanup(id, name string, state domain.La
 	}))
 }
 
+func (h *assemblyHarness) registerArtifact(id string) {
+	h.t.Helper()
+	if existing, err := h.st.GetArtifact(h.ctx, id); err == nil && existing != nil {
+		return
+	}
+	require.NoError(h.t, h.st.CreateArtifact(h.ctx, domain.Artifact{
+		ID: id, RunID: h.runID, Path: "test/" + id, MediaType: "text/plain",
+		Size: 1, SHA256: id, Provenance: "test", Trust: "generated", CreatedAt: h.now,
+	}))
+}
+
 func (h *assemblyHarness) seedFindingCaseItem(id, title, severity, status string, contentExtra map[string]any, at time.Time) {
+	h.t.Helper()
+	h.seedFindingCaseItemWithArtifactRefs(id, title, severity, status, contentExtra, nil, at)
+}
+
+func (h *assemblyHarness) seedFindingCaseItemWithArtifactRefs(id, title, severity, status string, contentExtra map[string]any, artifactRefs []string, at time.Time) {
 	h.t.Helper()
 	content := map[string]any{"title": title, "severity": severity, "summary": "finding summary Sup3rSecret!"}
 	for k, v := range contentExtra {
@@ -107,10 +126,19 @@ func (h *assemblyHarness) seedFindingCaseItem(id, title, severity, status string
 	}
 	raw, err := json.Marshal(content)
 	require.NoError(h.t, err)
+	for _, ref := range artifactRefs {
+		h.registerArtifact(ref)
+	}
+	refsJSON := "[]"
+	if len(artifactRefs) > 0 {
+		encoded, err := json.Marshal(artifactRefs)
+		require.NoError(h.t, err)
+		refsJSON = string(encoded)
+	}
 	require.NoError(h.t, h.st.CreateCaseItem(h.ctx, domain.CaseItem{
 		ID: id, RunID: h.runID, Kind: domain.CaseFinding, Trust: domain.CaseTrustDerived,
 		Status: domain.CaseStatusOpen, Title: title + " Sup3rSecret!", ContentJSON: string(raw),
-		ProvenanceAgent: "analyst", ProvenanceNode: "node-finding", ArtifactRefsJSON: "[]",
+		ProvenanceAgent: "analyst", ProvenanceNode: "node-finding", ArtifactRefsJSON: refsJSON,
 		CreatedAt: at, UpdatedAt: at,
 	}))
 	if status != "" && status != string(domain.CaseStatusOpen) {
@@ -120,6 +148,7 @@ func (h *assemblyHarness) seedFindingCaseItem(id, title, severity, status string
 
 func (h *assemblyHarness) seedObservationCaseItem(id, artifactRef string, at time.Time) {
 	h.t.Helper()
+	h.registerArtifact(artifactRef)
 	require.NoError(h.t, h.st.CreateCaseItem(h.ctx, domain.CaseItem{
 		ID: id, RunID: h.runID, Kind: domain.CaseObservation, Trust: domain.CaseTrustDerived,
 		Status: domain.CaseStatusOpen, Title: "observation Sup3rSecret!",
@@ -209,7 +238,7 @@ func TestAssembleRunIdempotentUpdatesAndPreservesCaptureSteps(t *testing.T) {
 		"req-artifact-2", "resp-artifact-2", "", `{"total_tokens":12}`, h.now.Add(time.Minute))
 	h.seedProbeLLMCall("probe-1", "probe-node", "probe-model", h.now.Add(2*time.Minute))
 
-	h.seedFindingCaseItem("finding-1", "High finding", "high", string(domain.CaseStatusVerified), map[string]any{"evidence": "ev-ref-1"}, h.now.Add(3*time.Minute))
+	h.seedFindingCaseItemWithArtifactRefs("finding-1", "High finding", "high", string(domain.CaseStatusVerified), map[string]any{"evidence": "ev-ref-1"}, []string{"art-finding-1"}, h.now.Add(3*time.Minute))
 	h.seedObservationCaseItem("obs-1", "art-e1", h.now.Add(4*time.Minute))
 	h.seedReportCaseItem("report-1", map[string]any{"report_kind": "report", "summary": "grounded Sup3rSecret!"}, h.now.Add(5*time.Minute))
 	h.seedLabServiceCleanup("cleanup-1", "lab-web", domain.LabServiceCleanupStateDone, domain.LabServiceStatusCleaned, h.now.Add(6*time.Minute))
@@ -259,18 +288,22 @@ func TestAssembleRunIdempotentUpdatesAndPreservesCaptureSteps(t *testing.T) {
 	require.Equal(t, "verified", findings[0].(map[string]any)["status"])
 	evidence := links["evidence"].([]any)
 	require.NotEmpty(t, evidence)
-	foundObs := false
+	foundObs, foundFindingArt := false, false
 	for _, e := range evidence {
 		em := e.(map[string]any)
 		if em["id"] == "obs-1" {
 			foundObs = true
 			require.Equal(t, "art-e1", em["artifact_id"])
 		}
-		if em["id"] == "ev-ref-1" {
-			require.Equal(t, "finding-1", em["finding_id"])
+		if em["id"] == "finding-1" {
+			foundFindingArt = true
+			require.Equal(t, "art-finding-1", em["artifact_id"])
+			require.Equal(t, "finding", em["kind"])
 		}
 	}
 	require.True(t, foundObs)
+	require.True(t, foundFindingArt)
+	require.NotContains(t, got.RewardJSON, "ev-ref-1", "free-text content_json.evidence must not become a link ID")
 	cleanup := links["cleanup_actions"].([]any)
 	require.Len(t, cleanup, 1)
 	require.Equal(t, "cleanup-1", cleanup[0].(map[string]any)["id"])
@@ -544,4 +577,272 @@ func TestAssemblyHelpersDoNotCopyContentOrSecrets(t *testing.T) {
 	// The step kind/role are metadata-only; no content artifact was fabricated.
 	require.Empty(t, steps[0].ContentArtifactID)
 	require.Empty(t, steps[0].ReasoningArtifactID)
+}
+
+func TestAssembleRunLinksOmitCaseItemEvidenceAndUnsafeEventStrings(t *testing.T) {
+	h := newAssemblyHarness(t, domain.EngagementProfileWeb, domain.EnvironmentLab, domain.TraceCaptureOff, domain.RunCompleted)
+	ctx := h.ctx
+
+	h.seedFindingCaseItem("finding-secret-evidence", "Credential finding", "high", string(domain.CaseStatusVerified), map[string]any{
+		"evidence": "Authorization: Bearer Sup3rSecret!",
+	}, h.now.Add(time.Minute))
+	// A case item artifact_refs entry containing narrative text must not be
+	// copied into links even before any registry/format check.
+	require.NoError(t, h.st.CreateCaseItem(ctx, domain.CaseItem{
+		ID: "finding-secret-artifact", RunID: h.runID, Kind: domain.CaseFinding, Trust: domain.CaseTrustDerived,
+		Status: domain.CaseStatusVerified, Title: "Artifact finding",
+		ContentJSON:     `{"title":"Artifact finding","severity":"medium","summary":"s"}`,
+		ProvenanceAgent: "analyst", ProvenanceNode: "node-finding",
+		ArtifactRefsJSON: `["Authorization: Bearer Sup3rSecret!"]`,
+		CreatedAt:        h.now.Add(2 * time.Minute), UpdatedAt: h.now.Add(2 * time.Minute),
+	}))
+	h.seedObservationCaseItem("obs-safe", "art-safe", h.now.Add(3*time.Minute))
+	h.appendEvent("finding_verified", domain.EventActorSystem, "verifier", "node-v",
+		`{"finding_id":"Bearer Sup3rSecret!","severity":"critical"}`, h.now.Add(4*time.Minute))
+	h.appendEvent("poc_replayed", domain.EventActorSystem, "verify", "node-v",
+		`{"poc_id":"poc Sup3rSecret!","finding_id":"f Sup3rSecret!","mode":"Authorization: Bearer Sup3rSecret!","result":"Sup3rSecret!"}`,
+		h.now.Add(5*time.Minute))
+	h.appendEvent("session_cleanup", domain.EventActorSystem, "labservice", "node-v",
+		`{"kind":"Sup3rSecret!","status":"done","note":"Sup3rSecret!"}`, h.now.Add(6*time.Minute))
+
+	h.now = h.now.Add(10 * time.Minute)
+	tr, err := h.assembler.AssembleRun(ctx, h.runID)
+	require.NoError(t, err)
+	require.NotContains(t, tr.RewardJSON, "Sup3rSecret!")
+	require.NotContains(t, tr.RewardJSON, "Authorization")
+	state := parseRewardJSON(t, tr.RewardJSON)
+	links, ok := state["links"].(map[string]any)
+	require.True(t, ok, "expected links in reward_json: %s", tr.RewardJSON)
+
+	evidence := links["evidence"].([]any)
+	require.Len(t, evidence, 1)
+	ev := evidence[0].(map[string]any)
+	require.Equal(t, "obs-safe", ev["id"])
+	require.Equal(t, "art-safe", ev["artifact_id"])
+
+	pocs := links["poc_runs"].([]any)
+	require.Len(t, pocs, 1)
+	pm := pocs[0].(map[string]any)
+	require.True(t, strings.HasPrefix(pm["id"].(string), "event:"))
+	require.NotContains(t, pm, "poc_id")
+	require.NotContains(t, pm, "finding_id")
+	require.NotContains(t, pm, "mode")
+	require.NotContains(t, pm, "result")
+
+	cleanup := links["cleanup_actions"].([]any)
+	require.Len(t, cleanup, 1)
+	cm := cleanup[0].(map[string]any)
+	require.Equal(t, "cleanup_event", cm["kind"])
+	require.Equal(t, "done", cm["status"])
+}
+
+func TestAssembleRunFallbackSkipsInternalAuditEvents(t *testing.T) {
+	h := newAssemblyHarness(t, domain.EngagementProfileWeb, domain.EnvironmentLab, domain.TraceCaptureOff, domain.RunRunning)
+	base := time.Date(2026, 12, 18, 15, 0, 0, 0, time.UTC)
+	require.NoError(t, h.st.CreateAgentThread(h.ctx, domain.AgentThread{
+		ID: "thread-audit", RunID: h.runID, NodeID: "node-a", CreatedAt: base, UpdatedAt: base,
+	}))
+	require.NoError(t, h.st.AppendAgentMessage(h.ctx, domain.AgentMessage{
+		ID: "msg-audit", ThreadID: "thread-audit", Role: "user",
+		ContentJSON: `{"role":"user","content":[{"type":"text","text":"input"}]}`, CreatedAt: base,
+	}))
+	h.appendEvent("trajectory_captured", domain.EventActorSystem, "trajectory_capture", "node-a",
+		`{"trajectory_id":"tr-1","engagement_id":"eng-1"}`, base.Add(time.Second))
+	h.appendEvent("trajectory_rewarded", domain.EventActorSystem, "trajectory_rewards", "node-a",
+		`{"trajectory_id":"tr-1","reward_count":1,"total":1.0}`, base.Add(2*time.Second))
+	h.now = base.Add(time.Minute)
+	tr, err := h.assembler.AssembleRun(h.ctx, h.runID)
+	require.NoError(t, err)
+	steps, err := h.st.ListTrajectorySteps(h.ctx, tr.ID)
+	require.NoError(t, err)
+	require.Len(t, steps, 1)
+	require.Equal(t, domain.TrajectoryStepUser, steps[0].Kind)
+	require.Empty(t, steps[0].EventID)
+}
+
+func TestAssembleRunRollsBackNewTrajectoryOnStepFailure(t *testing.T) {
+	h := newAssemblyHarness(t, domain.EngagementProfileWeb, domain.EnvironmentLab, domain.TraceCaptureOff, domain.RunRunning)
+	base := time.Date(2026, 12, 18, 15, 10, 0, 0, time.UTC)
+	require.NoError(t, h.st.CreateAgentThread(h.ctx, domain.AgentThread{
+		ID: "thread-rb-new", RunID: h.runID, NodeID: "node-a", CreatedAt: base, UpdatedAt: base,
+	}))
+	for i := 0; i < 2; i++ {
+		require.NoError(t, h.st.AppendAgentMessage(h.ctx, domain.AgentMessage{
+			ID: fmt.Sprintf("msg-rb-new-%d", i), ThreadID: "thread-rb-new", Role: "user",
+			ContentJSON: `{"role":"user","content":[{"type":"text","text":"input"}]}`,
+			CreatedAt:   base.Add(time.Duration(i) * time.Second),
+		}))
+	}
+	_, err := h.st.DB().ExecContext(h.ctx, `CREATE TRIGGER fail_second_step BEFORE INSERT ON trajectory_steps WHEN NEW.seq >= 1 BEGIN SELECT RAISE(ABORT, 'step insert blocked'); END`)
+	require.NoError(t, err)
+
+	h.now = base.Add(time.Minute)
+	_, err = h.assembler.AssembleRun(h.ctx, h.runID)
+	require.Error(t, err)
+	trajectories, err := h.st.ListTrajectoriesByRun(h.ctx, h.runID)
+	require.NoError(t, err)
+	require.Empty(t, trajectories)
+	var stepCount int
+	require.NoError(t, h.st.DB().QueryRowContext(h.ctx, `SELECT COUNT(*) FROM trajectory_steps`).Scan(&stepCount))
+	require.Equal(t, 0, stepCount)
+
+	_, err = h.st.DB().ExecContext(h.ctx, `DROP TRIGGER fail_second_step`)
+	require.NoError(t, err)
+	tr, err := h.assembler.AssembleRun(h.ctx, h.runID)
+	require.NoError(t, err)
+	steps, err := h.st.ListTrajectorySteps(h.ctx, tr.ID)
+	require.NoError(t, err)
+	require.Len(t, steps, 2)
+}
+
+func TestAssembleRunRollsBackUpdateOnStepFailure(t *testing.T) {
+	h := newAssemblyHarness(t, domain.EngagementProfileWeb, domain.EnvironmentLab, domain.TraceCaptureOff, domain.RunRunning)
+	tr, err := h.assembler.AssembleRun(h.ctx, h.runID)
+	require.NoError(t, err)
+	before := tr
+	steps, err := h.st.ListTrajectorySteps(h.ctx, tr.ID)
+	require.NoError(t, err)
+	require.Empty(t, steps)
+
+	base := time.Date(2026, 12, 18, 15, 20, 0, 0, time.UTC)
+	require.NoError(t, h.st.CreateAgentThread(h.ctx, domain.AgentThread{
+		ID: "thread-rb-update", RunID: h.runID, NodeID: "node-a", CreatedAt: base, UpdatedAt: base,
+	}))
+	for i := 0; i < 2; i++ {
+		require.NoError(t, h.st.AppendAgentMessage(h.ctx, domain.AgentMessage{
+			ID: fmt.Sprintf("msg-rb-update-%d", i), ThreadID: "thread-rb-update", Role: "user",
+			ContentJSON: `{"role":"user","content":[{"type":"text","text":"input"}]}`,
+			CreatedAt:   base.Add(time.Duration(i) * time.Second),
+		}))
+	}
+	require.NoError(t, h.st.UpdateRunStatus(h.ctx, h.runID, domain.RunCompleted, ""))
+	_, err = h.st.DB().ExecContext(h.ctx, `CREATE TRIGGER fail_second_step_update BEFORE INSERT ON trajectory_steps WHEN NEW.seq >= 1 BEGIN SELECT RAISE(ABORT, 'step insert blocked'); END`)
+	require.NoError(t, err)
+
+	h.now = base.Add(time.Minute)
+	_, err = h.assembler.AssembleRun(h.ctx, h.runID)
+	require.Error(t, err)
+	got, err := h.st.GetTrajectory(h.ctx, tr.ID)
+	require.NoError(t, err)
+	require.Equal(t, before, *got)
+	steps, err = h.st.ListTrajectorySteps(h.ctx, tr.ID)
+	require.NoError(t, err)
+	require.Empty(t, steps)
+}
+
+func TestAssembleRunConcurrentCreatesOneTrajectory(t *testing.T) {
+	h := newAssemblyHarness(t, domain.EngagementProfileWeb, domain.EnvironmentLab, domain.TraceCaptureOff, domain.RunRunning)
+	base := time.Date(2026, 12, 18, 15, 30, 0, 0, time.UTC)
+	require.NoError(t, h.st.CreateAgentThread(h.ctx, domain.AgentThread{
+		ID: "thread-concurrent", RunID: h.runID, NodeID: "node-a", CreatedAt: base, UpdatedAt: base,
+	}))
+	for i := 0; i < 3; i++ {
+		require.NoError(t, h.st.AppendAgentMessage(h.ctx, domain.AgentMessage{
+			ID: fmt.Sprintf("msg-concurrent-%d", i), ThreadID: "thread-concurrent", Role: "user",
+			ContentJSON: `{"role":"user","content":[{"type":"text","text":"input"}]}`,
+			CreatedAt:   base.Add(time.Duration(i) * time.Second),
+		}))
+	}
+	h.now = base.Add(time.Minute)
+
+	const workers = 8
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	ids := make(chan string, workers)
+	errs := make(chan error, workers)
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			tr, err := h.assembler.AssembleRun(h.ctx, h.runID)
+			if err != nil {
+				errs <- err
+				return
+			}
+			ids <- tr.ID
+		}()
+	}
+	close(start)
+	wg.Wait()
+	close(ids)
+	close(errs)
+	for err := range errs {
+		require.NoError(t, err)
+	}
+	seen := map[string]bool{}
+	for id := range ids {
+		seen[id] = true
+	}
+	require.Len(t, seen, 1)
+	trajectories, err := h.st.ListTrajectoriesByRun(h.ctx, h.runID)
+	require.NoError(t, err)
+	require.Len(t, trajectories, 1)
+	steps, err := h.st.ListTrajectorySteps(h.ctx, trajectories[0].ID)
+	require.NoError(t, err)
+	require.Len(t, steps, 3)
+}
+
+func TestAssembleRunBoundsLargeLinkPayloads(t *testing.T) {
+	h := newAssemblyHarness(t, domain.EngagementProfileWeb, domain.EnvironmentLab, domain.TraceCaptureOff, domain.RunCompleted)
+	ctx := h.ctx
+	_, err := h.st.DB().ExecContext(ctx, `
+		CREATE TABLE findings (id TEXT PRIMARY KEY, engagement_id TEXT, run_id TEXT, node_id TEXT, title TEXT, severity TEXT, status TEXT);
+		CREATE TABLE evidence (id TEXT PRIMARY KEY, engagement_id TEXT, run_id TEXT, finding_id TEXT, kind TEXT, artifact_id TEXT);
+	`)
+	require.NoError(t, err)
+	tx, err := h.st.DB().Begin()
+	require.NoError(t, err)
+	stmtFinding, err := tx.Prepare(`INSERT INTO findings (id, engagement_id, run_id, node_id, title, severity, status) VALUES (?,?,?,?,?,?,?)`)
+	require.NoError(t, err)
+	stmtEvidence, err := tx.Prepare(`INSERT INTO evidence (id, engagement_id, run_id, finding_id, kind, artifact_id) VALUES (?,?,?,?,?,?)`)
+	require.NoError(t, err)
+	const count = 200
+	for i := 0; i < count; i++ {
+		findingID := fmt.Sprintf("f%06d%s", i, strings.Repeat("a", 100))
+		evidenceID := fmt.Sprintf("e%06d%s", i, strings.Repeat("b", 100))
+		artifactID := fmt.Sprintf("r%06d%s", i, strings.Repeat("c", 100))
+		_, err = stmtFinding.ExecContext(ctx, findingID, h.engagementID, h.runID, "node-canon", "Canonical", "low", "candidate")
+		require.NoError(t, err)
+		_, err = stmtEvidence.ExecContext(ctx, evidenceID, h.engagementID, h.runID, findingID, "artifact", artifactID)
+		require.NoError(t, err)
+	}
+	require.NoError(t, stmtFinding.Close())
+	require.NoError(t, stmtEvidence.Close())
+	require.NoError(t, tx.Commit())
+
+	h.now = h.now.Add(time.Minute)
+	tr, err := h.assembler.AssembleRun(ctx, h.runID)
+	require.NoError(t, err)
+	require.LessOrEqual(t, len(tr.RewardJSON), 64*1024)
+	state := parseRewardJSON(t, tr.RewardJSON)
+	links, ok := state["links"].(map[string]any)
+	require.True(t, ok, "expected bounded links in reward_json")
+	overflow, ok := links["overflow"].(map[string]any)
+	require.True(t, ok, "expected overflow summary: %s", tr.RewardJSON)
+	require.NotEmpty(t, overflow)
+	seenFindingIDs := map[string]bool{}
+	for _, f := range links["findings"].([]any) {
+		id := f.(map[string]any)["id"].(string)
+		require.False(t, seenFindingIDs[id])
+		seenFindingIDs[id] = true
+	}
+	seenEvidenceIDs := map[string]bool{}
+	for _, e := range links["evidence"].([]any) {
+		id := e.(map[string]any)["id"].(string)
+		require.False(t, seenEvidenceIDs[id])
+		seenEvidenceIDs[id] = true
+	}
+
+	rewards, err := h.assembler.ComputeRewards(ctx, h.runID, trajectory.DefaultRewardWeights())
+	require.NoError(t, err)
+	require.Empty(t, rewards)
+	after, err := h.st.GetTrajectory(ctx, tr.ID)
+	require.NoError(t, err)
+	require.LessOrEqual(t, len(after.RewardJSON), 64*1024)
+	afterState := parseRewardJSON(t, after.RewardJSON)
+	require.Equal(t, float64(0), afterState["total"])
+	require.Equal(t, float64(0), afterState["reward_count"])
+	_, ok = afterState["links"].(map[string]any)
+	require.True(t, ok, "ComputeRewards must preserve bounded links")
 }

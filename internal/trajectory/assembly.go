@@ -24,22 +24,37 @@ import (
 // runs/cleanup/report links and no migration changes are allowed in U7 Task 5.
 // Assembler therefore maps links into trajectories.reward_json under a "links"
 // object while preserving any other reward_json keys written by
-// ComputeRewards (total/reward_count). Only IDs and enum labels are stored in
-// links — never titles, payloads, commands or other content.
+// ComputeRewards (total/reward_count). Links store only validated opaque IDs,
+// enum labels and registry-validated artifact references — never case-item
+// titles, narrative fields (including free-text content_json.evidence),
+// payloads, commands or other content. Link payloads are bounded to the
+// trajectory reward_json size limit with an overflow count summary.
 //
 // Steps captured by CaptureService are preserved unchanged (including their
 // content/reasoning artifact references and seq order). When a trajectory has
 // no steps yet, AssembleRun builds metadata-only fallback steps from
 // agent_messages, events, tool_invocations, report case items and, as a last
-// resort, chat llm_calls. Provider probe calls (llm_calls.kind='probe') are
-// always excluded.
+// resort, chat llm_calls. Internal trajectory audit events
+// (trajectory_captured/trajectory_rewarded) never become steps. Provider probe
+// calls (llm_calls.kind='probe') are always excluded.
+//
+// Assembly and reward replacement run in immediate SQLite transactions so
+// concurrent callers share one trajectory, fallback steps are inserted
+// atomically and rewards plus the trajectory_rewarded event commit together.
 
 const trajectoryTimeLayout = "2006-01-02T15:04:05.000000000Z"
 
 const (
 	eventKindTrajectoryRewarded = "trajectory_rewarded"
 	legacyEventListLimit        = 1000
+
+	maxTrajectoryRewardJSONBytes  = 64 * 1024
+	rewardSummaryReserveBytes     = 256
+	maxTrajectoryLinksPerCategory = 128
+	maxOpaqueLinkTokenLength      = 128
 )
+
+const trajectoryRowCols = `id, engagement_id, run_id, thread_id, profile, environment, teacher_model, prompt_version, harness_version, status, outcome, reward_json, created_at, updated_at`
 
 // Assembler builds and refreshes one trajectory per run from durable store
 // facts. Now (UTC) is injectable for deterministic tests.
@@ -54,6 +69,15 @@ type trajectoryLinks struct {
 	POCRuns           []pocRunLink        `json:"poc_runs,omitempty"`
 	CleanupActions    []cleanupActionLink `json:"cleanup_actions,omitempty"`
 	ReportCaseItemIDs []string            `json:"report_case_item_ids,omitempty"`
+	Overflow          *linkOverflow       `json:"overflow,omitempty"`
+}
+
+type linkOverflow struct {
+	Findings          int `json:"findings,omitempty"`
+	Evidence          int `json:"evidence,omitempty"`
+	POCRuns           int `json:"poc_runs,omitempty"`
+	CleanupActions    int `json:"cleanup_actions,omitempty"`
+	ReportCaseItemIDs int `json:"report_case_item_ids,omitempty"`
 }
 
 type findingLink struct {
@@ -169,12 +193,87 @@ func checkAssemblerContext(ctx context.Context, a *Assembler) error {
 	return ctx.Err()
 }
 
+// withImmediateTx runs fn inside a BEGIN IMMEDIATE SQLite transaction on a
+// dedicated connection. Immediate acquisition serializes concurrent writers
+// (including read-then-create races) across connections and processes, and any
+// error rolls the whole transaction back.
+func withImmediateTx(ctx context.Context, db *sql.DB, fn func(conn *sql.Conn) error) error {
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	if _, err := conn.ExecContext(ctx, `BEGIN IMMEDIATE`); err != nil {
+		return err
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			_, _ = conn.ExecContext(context.Background(), `ROLLBACK`)
+		}
+	}()
+	if err := fn(conn); err != nil {
+		return err
+	}
+	if _, err := conn.ExecContext(ctx, `COMMIT`); err != nil {
+		return err
+	}
+	committed = true
+	return nil
+}
+
+func scanTrajectoryRow(sc interface{ Scan(...any) error }) (domain.Trajectory, error) {
+	var t domain.Trajectory
+	var profile, environment, createdAt, updatedAt string
+	if err := sc.Scan(&t.ID, &t.EngagementID, &t.RunID, &t.ThreadID, &profile, &environment,
+		&t.TeacherModel, &t.PromptVersion, &t.HarnessVersion, &t.Status, &t.Outcome,
+		&t.RewardJSON, &createdAt, &updatedAt); err != nil {
+		return t, err
+	}
+	t.Profile = domain.EngagementProfile(profile).Effective()
+	if !t.Profile.Valid() {
+		return domain.Trajectory{}, fmt.Errorf("stored trajectory %s has invalid profile %q", t.ID, profile)
+	}
+	t.Environment = domain.Environment(environment).Effective()
+	if !t.Environment.Valid() {
+		return domain.Trajectory{}, fmt.Errorf("stored trajectory %s has invalid environment %q", t.ID, environment)
+	}
+	t.CreatedAt = parseTrajectoryTime(createdAt)
+	t.UpdatedAt = parseTrajectoryTime(updatedAt)
+	return t, nil
+}
+
+func getTrajectoryByRunConn(ctx context.Context, conn *sql.Conn, runID string) (*domain.Trajectory, error) {
+	row := conn.QueryRowContext(ctx, `SELECT `+trajectoryRowCols+` FROM trajectories WHERE run_id=? ORDER BY created_at, id LIMIT 1`, runID)
+	t, err := scanTrajectoryRow(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &t, nil
+}
+
+func getTrajectoryByIDConn(ctx context.Context, conn *sql.Conn, id string) (*domain.Trajectory, error) {
+	row := conn.QueryRowContext(ctx, `SELECT `+trajectoryRowCols+` FROM trajectories WHERE id=?`, id)
+	t, err := scanTrajectoryRow(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, store.ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &t, nil
+}
+
 // AssembleRun creates or updates the trajectory for runID. It snapshots the
 // engagement profile/environment, derives teacher model and prompt/harness
 // versions from chat llm_calls (excluding probes), derives status/outcome
 // from the run status, links findings/evidence/poc_runs/cleanup/report records
 // in reward_json.links, and preserves or builds ordered trajectory steps.
-// Repeated calls are idempotent.
+// Repeated and concurrent calls are idempotent: trajectory mutation and
+// fallback step insertion happen in one immediate transaction.
 func (a *Assembler) AssembleRun(ctx context.Context, runID string) (domain.Trajectory, error) {
 	if err := checkAssemblerContext(ctx, a); err != nil {
 		return domain.Trajectory{}, err
@@ -200,99 +299,108 @@ func (a *Assembler) AssembleRun(ctx context.Context, runID string) (domain.Traje
 	derivedModel, derivedPrompt, derivedHarness, derivedThread := deriveTrajectoryMetadata(facts.ChatCalls)
 	status, outcome := trajectoryOutcomeForRunStatus(run.Status)
 
-	existingList, err := a.Store.ListTrajectoriesByRun(ctx, runID)
-	if err != nil {
-		return domain.Trajectory{}, fmt.Errorf("trajectory: assemble list trajectories: %w", err)
-	}
-	var existing *domain.Trajectory
-	if len(existingList) > 0 {
-		cp := existingList[0]
-		existing = &cp
-	}
-
-	if existing == nil {
-		rewardJSON, err := mergeLinksIntoRewardJSON("", links)
+	var result domain.Trajectory
+	err = withImmediateTx(ctx, a.Store.DB(), func(conn *sql.Conn) error {
+		existing, err := getTrajectoryByRunConn(ctx, conn, runID)
 		if err != nil {
-			return domain.Trajectory{}, err
+			return fmt.Errorf("trajectory: assemble list trajectories: %w", err)
 		}
-		t := domain.Trajectory{
-			ID:             uuid.NewString(),
-			EngagementID:   engagement.ID,
-			RunID:          run.ID,
-			ThreadID:       cleanTrajectoryText(derivedThread, 128),
-			Profile:        engagement.Profile.Effective(),
-			Environment:    engagement.Environment.Effective(),
-			TeacherModel:   cleanTrajectoryText(derivedModel, 255),
-			PromptVersion:  cleanTrajectoryText(derivedPrompt, 1024),
-			HarnessVersion: cleanTrajectoryText(derivedHarness, 1024),
-			Status:         status,
-			Outcome:        outcome,
-			RewardJSON:     rewardJSON,
-			CreatedAt:      now,
-			UpdatedAt:      now,
+		if existing == nil {
+			rewardJSON, err := mergeLinksIntoRewardJSON("", links)
+			if err != nil {
+				return err
+			}
+			t := domain.Trajectory{
+				ID:             uuid.NewString(),
+				EngagementID:   engagement.ID,
+				RunID:          run.ID,
+				ThreadID:       cleanTrajectoryText(derivedThread, 128),
+				Profile:        engagement.Profile.Effective(),
+				Environment:    engagement.Environment.Effective(),
+				TeacherModel:   cleanTrajectoryText(derivedModel, 255),
+				PromptVersion:  cleanTrajectoryText(derivedPrompt, 1024),
+				HarnessVersion: cleanTrajectoryText(derivedHarness, 1024),
+				Status:         status,
+				Outcome:        outcome,
+				RewardJSON:     rewardJSON,
+				CreatedAt:      now,
+				UpdatedAt:      now,
+			}
+			if err := t.Validate(); err != nil {
+				return fmt.Errorf("trajectory: assemble validate trajectory: %w", err)
+			}
+			if _, err := conn.ExecContext(ctx, `INSERT INTO trajectories (`+trajectoryRowCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+				t.ID, t.EngagementID, t.RunID, t.ThreadID, string(t.Profile), string(t.Environment),
+				t.TeacherModel, t.PromptVersion, t.HarnessVersion, t.Status, t.Outcome, t.RewardJSON,
+				formatTrajectoryTime(t.CreatedAt), formatTrajectoryTime(t.UpdatedAt)); err != nil {
+				return fmt.Errorf("trajectory: assemble create trajectory: %w", err)
+			}
+			if err := ensureFallbackStepsTx(ctx, conn, t.ID, facts, now); err != nil {
+				return err
+			}
+			created, err := getTrajectoryByIDConn(ctx, conn, t.ID)
+			if err != nil {
+				return fmt.Errorf("trajectory: assemble reload trajectory: %w", err)
+			}
+			result = *created
+			return nil
 		}
-		if err := a.Store.CreateTrajectory(ctx, t); err != nil {
-			return domain.Trajectory{}, fmt.Errorf("trajectory: assemble create trajectory: %w", err)
-		}
-		if err := a.ensureSteps(ctx, t.ID, facts, now); err != nil {
-			return domain.Trajectory{}, err
-		}
-		created, err := a.Store.GetTrajectory(ctx, t.ID)
-		if err != nil {
-			return domain.Trajectory{}, fmt.Errorf("trajectory: assemble reload trajectory: %w", err)
-		}
-		return *created, nil
-	}
 
-	updated := *existing
-	updated.EngagementID = engagement.ID
-	updated.RunID = run.ID
-	if updated.ThreadID == "" && derivedThread != "" {
-		updated.ThreadID = cleanTrajectoryText(derivedThread, 128)
-	}
-	updated.Profile = engagement.Profile.Effective()
-	updated.Environment = engagement.Environment.Effective()
-	if derivedModel != "" {
-		updated.TeacherModel = cleanTrajectoryText(derivedModel, 255)
-	}
-	if derivedPrompt != "" {
-		updated.PromptVersion = cleanTrajectoryText(derivedPrompt, 1024)
-	}
-	if derivedHarness != "" {
-		updated.HarnessVersion = cleanTrajectoryText(derivedHarness, 1024)
-	}
-	updated.Status = status
-	updated.Outcome = outcome
-	rewardJSON, err := mergeLinksIntoRewardJSON(existing.RewardJSON, links)
+		updated := *existing
+		updated.EngagementID = engagement.ID
+		updated.RunID = run.ID
+		if updated.ThreadID == "" && derivedThread != "" {
+			updated.ThreadID = cleanTrajectoryText(derivedThread, 128)
+		}
+		updated.Profile = engagement.Profile.Effective()
+		updated.Environment = engagement.Environment.Effective()
+		if derivedModel != "" {
+			updated.TeacherModel = cleanTrajectoryText(derivedModel, 255)
+		}
+		if derivedPrompt != "" {
+			updated.PromptVersion = cleanTrajectoryText(derivedPrompt, 1024)
+		}
+		if derivedHarness != "" {
+			updated.HarnessVersion = cleanTrajectoryText(derivedHarness, 1024)
+		}
+		updated.Status = status
+		updated.Outcome = outcome
+		rewardJSON, err := mergeLinksIntoRewardJSON(existing.RewardJSON, links)
+		if err != nil {
+			return err
+		}
+		updated.RewardJSON = rewardJSON
+
+		if trajectoryChanged(*existing, updated) {
+			updated.UpdatedAt = now
+			if err := updated.Validate(); err != nil {
+				return fmt.Errorf("trajectory: assemble validate trajectory: %w", err)
+			}
+			res, err := conn.ExecContext(ctx, `UPDATE trajectories SET engagement_id=?, run_id=?, thread_id=?, profile=?, environment=?, teacher_model=?, prompt_version=?, harness_version=?, status=?, outcome=?, reward_json=?, updated_at=? WHERE id=?`,
+				updated.EngagementID, updated.RunID, updated.ThreadID, string(updated.Profile), string(updated.Environment),
+				updated.TeacherModel, updated.PromptVersion, updated.HarnessVersion, updated.Status, updated.Outcome,
+				updated.RewardJSON, formatTrajectoryTime(updated.UpdatedAt), updated.ID)
+			if err != nil {
+				return fmt.Errorf("trajectory: assemble update trajectory: %w", err)
+			}
+			if n, _ := res.RowsAffected(); n == 0 {
+				return fmt.Errorf("trajectory: assemble update trajectory: %w", store.ErrNotFound)
+			}
+		}
+		if err := ensureFallbackStepsTx(ctx, conn, updated.ID, facts, now); err != nil {
+			return err
+		}
+		reloaded, err := getTrajectoryByIDConn(ctx, conn, updated.ID)
+		if err != nil {
+			return fmt.Errorf("trajectory: assemble reload trajectory: %w", err)
+		}
+		result = *reloaded
+		return nil
+	})
 	if err != nil {
 		return domain.Trajectory{}, err
 	}
-	updated.RewardJSON = rewardJSON
-
-	if trajectoryChanged(*existing, updated) {
-		updated.UpdatedAt = now
-		if err := updated.Validate(); err != nil {
-			return domain.Trajectory{}, fmt.Errorf("trajectory: assemble validate trajectory: %w", err)
-		}
-		res, err := a.Store.DB().ExecContext(ctx, `UPDATE trajectories SET engagement_id=?, run_id=?, thread_id=?, profile=?, environment=?, teacher_model=?, prompt_version=?, harness_version=?, status=?, outcome=?, reward_json=?, updated_at=? WHERE id=?`,
-			updated.EngagementID, updated.RunID, updated.ThreadID, string(updated.Profile), string(updated.Environment),
-			updated.TeacherModel, updated.PromptVersion, updated.HarnessVersion, updated.Status, updated.Outcome,
-			updated.RewardJSON, formatTrajectoryTime(updated.UpdatedAt), updated.ID)
-		if err != nil {
-			return domain.Trajectory{}, fmt.Errorf("trajectory: assemble update trajectory: %w", err)
-		}
-		if n, _ := res.RowsAffected(); n == 0 {
-			return domain.Trajectory{}, fmt.Errorf("trajectory: assemble update trajectory: %w", store.ErrNotFound)
-		}
-	}
-	if err := a.ensureSteps(ctx, updated.ID, facts, now); err != nil {
-		return domain.Trajectory{}, err
-	}
-	reloaded, err := a.Store.GetTrajectory(ctx, updated.ID)
-	if err != nil {
-		return domain.Trajectory{}, fmt.Errorf("trajectory: assemble reload trajectory: %w", err)
-	}
-	return *reloaded, nil
+	return result, nil
 }
 
 func deriveTrajectoryMetadata(calls []domain.LLMCall) (model, promptVersion, harnessVersion, threadID string) {
@@ -370,14 +478,16 @@ func mergeLinksIntoRewardJSON(existing string, links trajectoryLinks) (string, e
 			obj = map[string]json.RawMessage{}
 		}
 	}
-	if trajectoryLinksEmpty(links) {
-		delete(obj, "links")
-	} else {
-		raw, err := json.Marshal(links)
+	delete(obj, "links")
+	if !trajectoryLinksEmpty(links) {
+		raw, combined, err := fitLinksToRewardJSON(obj, links)
 		if err != nil {
-			return "", fmt.Errorf("trajectory: encode trajectory links: %w", err)
+			return "", err
 		}
-		obj["links"] = raw
+		if len(raw) > 0 {
+			obj["links"] = raw
+			return string(combined), nil
+		}
 	}
 	if len(obj) == 0 {
 		return "{}", nil
@@ -385,6 +495,9 @@ func mergeLinksIntoRewardJSON(existing string, links trajectoryLinks) (string, e
 	raw, err := json.Marshal(obj)
 	if err != nil {
 		return "", fmt.Errorf("trajectory: encode reward_json: %w", err)
+	}
+	if len(raw) > maxTrajectoryRewardJSONBytes {
+		return "", fmt.Errorf("trajectory: reward_json exceeds %d bytes", maxTrajectoryRewardJSONBytes)
 	}
 	return string(raw), nil
 }
@@ -395,33 +508,159 @@ func trajectoryLinksEmpty(links trajectoryLinks) bool {
 		len(links.ReportCaseItemIDs) == 0
 }
 
+// fitLinksToRewardJSON caps and, when needed, deterministically trims link
+// entries so the merged reward_json stays below the domain size limit with
+// headroom reserved for ComputeRewards' total/reward_count merge. Dropped
+// entries are summarized by count in links.overflow. If no link entry fits,
+// nil raw bytes signals the caller to omit links entirely.
+func fitLinksToRewardJSON(obj map[string]json.RawMessage, links trajectoryLinks) ([]byte, []byte, error) {
+	totalFindings := len(links.Findings)
+	totalEvidence := len(links.Evidence)
+	totalPOCs := len(links.POCRuns)
+	totalCleanup := len(links.CleanupActions)
+	totalReports := len(links.ReportCaseItemIDs)
+	if len(links.Findings) > maxTrajectoryLinksPerCategory {
+		links.Findings = links.Findings[:maxTrajectoryLinksPerCategory]
+	}
+	if len(links.Evidence) > maxTrajectoryLinksPerCategory {
+		links.Evidence = links.Evidence[:maxTrajectoryLinksPerCategory]
+	}
+	if len(links.POCRuns) > maxTrajectoryLinksPerCategory {
+		links.POCRuns = links.POCRuns[:maxTrajectoryLinksPerCategory]
+	}
+	if len(links.CleanupActions) > maxTrajectoryLinksPerCategory {
+		links.CleanupActions = links.CleanupActions[:maxTrajectoryLinksPerCategory]
+	}
+	if len(links.ReportCaseItemIDs) > maxTrajectoryLinksPerCategory {
+		links.ReportCaseItemIDs = links.ReportCaseItemIDs[:maxTrajectoryLinksPerCategory]
+	}
+	limit := maxTrajectoryRewardJSONBytes - rewardSummaryReserveBytes
+	for {
+		if trajectoryLinksEmpty(links) {
+			return nil, nil, nil
+		}
+		links.Overflow = nil
+		omitted := linkOverflow{
+			Findings:          totalFindings - len(links.Findings),
+			Evidence:          totalEvidence - len(links.Evidence),
+			POCRuns:           totalPOCs - len(links.POCRuns),
+			CleanupActions:    totalCleanup - len(links.CleanupActions),
+			ReportCaseItemIDs: totalReports - len(links.ReportCaseItemIDs),
+		}
+		if omitted != (linkOverflow{}) {
+			links.Overflow = &omitted
+		}
+		linksRaw, err := json.Marshal(links)
+		if err != nil {
+			return nil, nil, fmt.Errorf("trajectory: encode trajectory links: %w", err)
+		}
+		probe := make(map[string]json.RawMessage, len(obj)+1)
+		for k, v := range obj {
+			probe[k] = v
+		}
+		probe["links"] = linksRaw
+		combined, err := json.Marshal(probe)
+		if err != nil {
+			return nil, nil, fmt.Errorf("trajectory: encode reward_json: %w", err)
+		}
+		if len(combined) <= limit {
+			return linksRaw, combined, nil
+		}
+		if !dropOneLargestLinkList(&links) {
+			return nil, nil, nil
+		}
+	}
+}
+
+func dropOneLargestLinkList(links *trajectoryLinks) bool {
+	lengths := []int{
+		len(links.Findings), len(links.Evidence), len(links.POCRuns),
+		len(links.CleanupActions), len(links.ReportCaseItemIDs),
+	}
+	bestIdx, bestLen := -1, 0
+	for i, n := range lengths {
+		if n > bestLen {
+			bestIdx, bestLen = i, n
+		}
+	}
+	if bestIdx < 0 {
+		return false
+	}
+	switch bestIdx {
+	case 0:
+		links.Findings = links.Findings[:len(links.Findings)-1]
+	case 1:
+		links.Evidence = links.Evidence[:len(links.Evidence)-1]
+	case 2:
+		links.POCRuns = links.POCRuns[:len(links.POCRuns)-1]
+	case 3:
+		links.CleanupActions = links.CleanupActions[:len(links.CleanupActions)-1]
+	case 4:
+		links.ReportCaseItemIDs = links.ReportCaseItemIDs[:len(links.ReportCaseItemIDs)-1]
+	}
+	return true
+}
+
 func buildTrajectoryLinks(facts *collectedRunFacts) trajectoryLinks {
 	var links trajectoryLinks
 	if facts == nil {
 		return links
 	}
+	seenFindings := map[string]bool{}
 	for _, f := range facts.Findings {
+		id := sanitizeOpaqueLinkToken(f.ID)
+		if id == "" || seenFindings[id] {
+			continue
+		}
+		seenFindings[id] = true
 		links.Findings = append(links.Findings, findingLink{
-			ID: f.ID, Severity: string(normalizeSeverity(string(f.Severity))), Status: f.Status, Source: f.Source,
+			ID: id, Severity: string(normalizeSeverity(string(f.Severity))),
+			Status: sanitizeFindingStatus(f.Status), Source: sanitizeFindingSource(f.Source),
 		})
 	}
+	seenEvidence := map[string]bool{}
 	for _, e := range facts.Evidence {
+		id := sanitizeOpaqueLinkToken(e.ID)
+		if id == "" || seenEvidence[id] {
+			continue
+		}
+		seenEvidence[id] = true
 		links.Evidence = append(links.Evidence, evidenceLink{
-			ID: e.ID, FindingID: e.FindingID, Kind: e.Kind, ArtifactID: e.ArtifactID,
+			ID: id, FindingID: sanitizeOpaqueLinkToken(e.FindingID),
+			Kind: sanitizeEvidenceKind(e.Kind), ArtifactID: sanitizeOpaqueLinkToken(e.ArtifactID),
 		})
 	}
+	seenPOC := map[string]bool{}
 	for _, p := range facts.POCRuns {
+		id := sanitizeOpaqueLinkToken(p.ID)
+		if id == "" || seenPOC[id] {
+			continue
+		}
+		seenPOC[id] = true
 		links.POCRuns = append(links.POCRuns, pocRunLink{
-			ID: p.ID, POCID: p.POCID, FindingID: p.FindingID, Mode: p.Mode, Result: p.Result,
+			ID: id, POCID: sanitizeOpaqueLinkToken(p.POCID), FindingID: sanitizeOpaqueLinkToken(p.FindingID),
+			Mode: sanitizePOCMode(p.Mode), Result: sanitizePOCResult(p.Result),
 		})
 	}
+	seenCleanup := map[string]bool{}
 	for _, c := range facts.Cleanup {
+		id := sanitizeOpaqueLinkToken(c.ID)
+		if id == "" || seenCleanup[id] {
+			continue
+		}
+		seenCleanup[id] = true
 		links.CleanupActions = append(links.CleanupActions, cleanupActionLink{
-			ID: c.ID, Kind: c.Kind, Status: c.Status,
+			ID: id, Kind: sanitizeCleanupKind(c.Kind, "cleanup_action"), Status: sanitizeCleanupStatus(c.Status),
 		})
 	}
+	seenReports := map[string]bool{}
 	for _, r := range facts.ReportItems {
-		links.ReportCaseItemIDs = append(links.ReportCaseItemIDs, r.ID)
+		id := sanitizeOpaqueLinkToken(r.ID)
+		if id == "" || seenReports[id] {
+			continue
+		}
+		seenReports[id] = true
+		links.ReportCaseItemIDs = append(links.ReportCaseItemIDs, id)
 	}
 	sort.Slice(links.Findings, func(i, j int) bool { return links.Findings[i].ID < links.Findings[j].ID })
 	sort.Slice(links.Evidence, func(i, j int) bool { return links.Evidence[i].ID < links.Evidence[j].ID })
@@ -451,39 +690,42 @@ type fallbackStepCandidate struct {
 	step     domain.TrajectoryStep
 }
 
-func (a *Assembler) ensureSteps(ctx context.Context, trajectoryID string, facts *collectedRunFacts, now time.Time) error {
-	existing, err := a.Store.ListTrajectorySteps(ctx, trajectoryID)
-	if err != nil {
+func ensureFallbackStepsTx(ctx context.Context, conn *sql.Conn, trajectoryID string, facts *collectedRunFacts, now time.Time) error {
+	if facts == nil || facts.Run == nil {
+		return nil
+	}
+	var existing int
+	if err := conn.QueryRowContext(ctx, `SELECT COUNT(*) FROM trajectory_steps WHERE trajectory_id=?`, trajectoryID).Scan(&existing); err != nil {
 		return fmt.Errorf("trajectory: assemble list steps: %w", err)
 	}
-	if len(existing) > 0 {
+	if existing > 0 {
 		// Preserve captured steps and their artifact references unchanged.
 		return nil
 	}
-	steps, err := buildFallbackSteps(ctx, a.Store, trajectoryID, facts, now)
+	messages, err := loadAgentMessagesForRun(ctx, conn, facts.Run.ID)
 	if err != nil {
-		return err
+		return fmt.Errorf("trajectory: assemble load agent messages: %w", err)
 	}
+	steps := buildFallbackSteps(trajectoryID, facts, messages, now)
 	for i := range steps {
 		if err := steps[i].Validate(); err != nil {
 			return fmt.Errorf("trajectory: assemble validate fallback step: %w", err)
 		}
 	}
 	for _, st := range steps {
-		if err := a.Store.CreateTrajectoryStep(ctx, st); err != nil {
+		if _, err := conn.ExecContext(ctx, `INSERT INTO trajectory_steps (id, trajectory_id, seq, kind, role, node_id, tool_name, tool_call_id, content_artifact_id, reasoning_artifact_id, usage_record_id, event_id, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			st.ID, st.TrajectoryID, st.Seq, string(st.Kind), st.Role, st.NodeID,
+			st.ToolName, st.ToolCallID, st.ContentArtifactID, st.ReasoningArtifactID,
+			st.UsageRecordID, st.EventID, formatTrajectoryTime(st.CreatedAt)); err != nil {
 			return fmt.Errorf("trajectory: assemble create fallback step: %w", err)
 		}
 	}
 	return nil
 }
 
-func buildFallbackSteps(ctx context.Context, st *store.Store, trajectoryID string, facts *collectedRunFacts, now time.Time) ([]domain.TrajectoryStep, error) {
+func buildFallbackSteps(trajectoryID string, facts *collectedRunFacts, messages []fallbackAgentMessage, now time.Time) []domain.TrajectoryStep {
 	if facts == nil || facts.Run == nil {
-		return nil, nil
-	}
-	messages, err := loadAgentMessagesForRun(ctx, st, facts.Run.ID)
-	if err != nil {
-		return nil, fmt.Errorf("trajectory: assemble load agent messages: %w", err)
+		return nil
 	}
 
 	invocationSeqs := map[string]int64{}
@@ -542,6 +784,10 @@ func buildFallbackSteps(ctx context.Context, st *store.Store, trajectoryID strin
 	for _, ev := range facts.Events {
 		payload := eventPayload(ev)
 		kindNorm := normKey(ev.Kind)
+		if kindNorm == normKey(eventKindTrajectoryCaptured) || kindNorm == normKey(eventKindTrajectoryRewarded) {
+			// Internal trajectory audit events are not execution steps.
+			continue
+		}
 		if id := objString(payload, "invocationid"); id != "" && invocationIDs[id] {
 			continue
 		}
@@ -647,7 +893,7 @@ func buildFallbackSteps(ctx context.Context, st *store.Store, trajectoryID strin
 		st.Seq = i
 		steps = append(steps, st)
 	}
-	return steps, nil
+	return steps
 }
 
 func fallbackStepFromAgentMessage(m fallbackAgentMessage, trajectoryID string, now time.Time) domain.TrajectoryStep {
@@ -709,8 +955,8 @@ func fallbackStepFromAgentMessage(m fallbackAgentMessage, trajectoryID string, n
 	}
 }
 
-func loadAgentMessagesForRun(ctx context.Context, st *store.Store, runID string) ([]fallbackAgentMessage, error) {
-	rows, err := st.DB().QueryContext(ctx, `SELECT m.id, m.thread_id, t.node_id, m.role, m.content_json, m.usage_record_id, m.created_at
+func loadAgentMessagesForRun(ctx context.Context, conn *sql.Conn, runID string) ([]fallbackAgentMessage, error) {
+	rows, err := conn.QueryContext(ctx, `SELECT m.id, m.thread_id, t.node_id, m.role, m.content_json, m.usage_record_id, m.created_at
 		FROM agent_messages m JOIN agent_threads t ON t.id = m.thread_id
 		WHERE t.run_id = ? ORDER BY m.created_at ASC, m.id ASC`, runID)
 	if err != nil {
@@ -774,15 +1020,19 @@ func collectRunFacts(ctx context.Context, st *store.Store, run *domain.Run) (*co
 	if err != nil {
 		return nil, err
 	}
+	// Canonical findings rows are authoritative for the run when present; legacy
+	// case-item findings and finding events are skipped so the same finding is
+	// never counted twice once U1 lands.
+	canonicalFindingsAuthoritative := len(canonicalFindings) > 0
 	for _, f := range canonicalFindings {
-		if !seenFindings[f.ID] {
+		if f.ID != "" && !seenFindings[f.ID] {
 			facts.Findings = append(facts.Findings, f)
 			seenFindings[f.ID] = true
 		}
 	}
 	for _, item := range facts.CaseItems {
 		content := parseJSONObject(item.ContentJSON)
-		if item.Kind == domain.CaseFinding {
+		if item.Kind == domain.CaseFinding && !canonicalFindingsAuthoritative {
 			if !seenFindings[item.ID] {
 				severity := normalizeSeverity(objString(content, "severity"))
 				facts.Findings = append(facts.Findings, findingFact{
@@ -796,21 +1046,23 @@ func collectRunFacts(ctx context.Context, st *store.Store, run *domain.Run) (*co
 			facts.ReportItems = append(facts.ReportItems, reportFact{ID: item.ID, Item: item, Content: content})
 		}
 	}
-	for _, ev := range facts.Events {
-		kind := normKey(ev.Kind)
-		if kind != "findingverified" && kind != "findingapproved" {
-			continue
+	if !canonicalFindingsAuthoritative {
+		for _, ev := range facts.Events {
+			kind := normKey(ev.Kind)
+			if kind != "findingverified" && kind != "findingapproved" {
+				continue
+			}
+			payload := eventPayload(ev)
+			id := sanitizeOpaqueLinkToken(objString(payload, "findingid", "id"))
+			if id == "" || seenFindings[id] {
+				continue
+			}
+			facts.Findings = append(facts.Findings, findingFact{
+				ID: id, Severity: normalizeSeverity(objString(payload, "severity")),
+				Status: "verified", NodeID: ev.NodeID, Source: "event",
+			})
+			seenFindings[id] = true
 		}
-		payload := eventPayload(ev)
-		id := objString(payload, "findingid", "id")
-		if id == "" || seenFindings[id] {
-			continue
-		}
-		facts.Findings = append(facts.Findings, findingFact{
-			ID: id, Severity: normalizeSeverity(objString(payload, "severity")),
-			Status: "verified", NodeID: ev.NodeID, Source: "event",
-		})
-		seenFindings[id] = true
 	}
 
 	findingIDs := make([]string, 0, len(facts.Findings))
@@ -823,25 +1075,46 @@ func collectRunFacts(ctx context.Context, st *store.Store, run *domain.Run) (*co
 		return nil, err
 	}
 	for _, e := range canonicalEvidence {
-		if e.ID != "" && !seenEvidence[e.ID] {
-			facts.Evidence = append(facts.Evidence, e)
-			seenEvidence[e.ID] = true
+		e.ID = sanitizeOpaqueLinkToken(e.ID)
+		if e.ID == "" || seenEvidence[e.ID] {
+			continue
+		}
+		e.FindingID = sanitizeOpaqueLinkToken(e.FindingID)
+		e.ArtifactID = sanitizeOpaqueLinkToken(e.ArtifactID)
+		e.Kind = sanitizeEvidenceKind(e.Kind)
+		facts.Evidence = append(facts.Evidence, e)
+		seenEvidence[e.ID] = true
+	}
+	runArtifactIDs := map[string]bool{}
+	runArtifacts, err := st.ListArtifactsByRun(ctx, run.ID)
+	if err != nil {
+		return nil, err
+	}
+	for _, a := range runArtifacts {
+		if id := sanitizeOpaqueLinkToken(a.ID); id != "" {
+			runArtifactIDs[id] = true
 		}
 	}
 	for _, item := range facts.CaseItems {
+		if item.Kind == domain.CaseFinding && canonicalFindingsAuthoritative {
+			continue
+		}
+		itemID := sanitizeOpaqueLinkToken(item.ID)
+		if itemID == "" || seenEvidence[itemID] {
+			continue
+		}
+		art := firstRegisteredArtifactRef(item.ArtifactRefsJSON, runArtifactIDs)
+		if art == "" {
+			continue
+		}
 		content := parseJSONObject(item.ContentJSON)
-		if item.Kind == domain.CaseFinding {
-			if ref := objString(content, "evidence"); ref != "" && len(ref) <= 128 && !seenEvidence[ref] {
-				facts.Evidence = append(facts.Evidence, evidenceFact{ID: ref, FindingID: item.ID, Kind: "finding_evidence_ref"})
-				seenEvidence[ref] = true
-			}
-		}
-		if art := firstArtifactRef(item.ArtifactRefsJSON); art != "" && !seenEvidence[item.ID] {
-			facts.Evidence = append(facts.Evidence, evidenceFact{
-				ID: item.ID, FindingID: objString(content, "findingid"), Kind: string(item.Kind), ArtifactID: art,
-			})
-			seenEvidence[item.ID] = true
-		}
+		facts.Evidence = append(facts.Evidence, evidenceFact{
+			ID:         itemID,
+			FindingID:  sanitizeOpaqueLinkToken(objString(content, "findingid")),
+			Kind:       sanitizeEvidenceKind(string(item.Kind)),
+			ArtifactID: art,
+		})
+		seenEvidence[itemID] = true
 	}
 
 	seenPOC := map[string]bool{}
@@ -850,10 +1123,16 @@ func collectRunFacts(ctx context.Context, st *store.Store, run *domain.Run) (*co
 		return nil, err
 	}
 	for _, p := range canonicalPOCs {
-		if p.ID != "" && !seenPOC[p.ID] {
-			facts.POCRuns = append(facts.POCRuns, p)
-			seenPOC[p.ID] = true
+		p.ID = sanitizeOpaqueLinkToken(p.ID)
+		if p.ID == "" || seenPOC[p.ID] {
+			continue
 		}
+		p.POCID = sanitizeOpaqueLinkToken(p.POCID)
+		p.FindingID = sanitizeOpaqueLinkToken(p.FindingID)
+		p.Mode = sanitizePOCMode(p.Mode)
+		p.Result = sanitizePOCResult(p.Result)
+		facts.POCRuns = append(facts.POCRuns, p)
+		seenPOC[p.ID] = true
 	}
 	if len(facts.POCRuns) == 0 {
 		for _, ev := range facts.Events {
@@ -874,13 +1153,19 @@ func collectRunFacts(ctx context.Context, st *store.Store, run *domain.Run) (*co
 		facts.Cleanup = append(facts.Cleanup, canonicalCleanup...)
 	} else if len(facts.LabServices) > 0 {
 		for _, svc := range facts.LabServices {
-			status := string(svc.CleanupState)
-			if status == "" || status == string(domain.LabServiceCleanupStateNone) {
+			id := sanitizeOpaqueLinkToken(svc.ID)
+			if id == "" {
+				continue
+			}
+			status := normalizeCleanupStatus(string(svc.CleanupState))
+			if status == "" || status == "none" {
 				if svc.Status == domain.LabServiceStatusCleaned {
 					status = "done"
+				} else {
+					status = "none"
 				}
 			}
-			facts.Cleanup = append(facts.Cleanup, cleanupFact{ID: svc.ID, Kind: "lab_service", Status: status})
+			facts.Cleanup = append(facts.Cleanup, cleanupFact{ID: id, Kind: "lab_service", Status: status})
 		}
 	} else {
 		for _, ev := range facts.Events {
@@ -997,7 +1282,14 @@ func queryCanonicalFindings(ctx context.Context, st *store.Store, runID string) 
 		if err := rows.Scan(&id, &severity, &status, &nodeID); err != nil {
 			return nil, err
 		}
-		out = append(out, findingFact{ID: id, Severity: normalizeSeverity(severity), Status: status, NodeID: nodeID, Source: "finding"})
+		id = sanitizeOpaqueLinkToken(id)
+		if id == "" {
+			continue
+		}
+		out = append(out, findingFact{
+			ID: id, Severity: normalizeSeverity(severity), Status: sanitizeFindingStatus(status),
+			NodeID: nodeID, Source: "finding",
+		})
 	}
 	return out, rows.Err()
 }
@@ -1084,8 +1376,14 @@ func queryCanonicalPOCRuns(ctx context.Context, st *store.Store, runID string, f
 		if err := rows.Scan(&p.ID, &p.POCID, &p.FindingID, &p.Mode, &p.Result); err != nil {
 			return nil, err
 		}
-		p.Mode = strings.ToLower(strings.TrimSpace(p.Mode))
-		p.Result = normalizePOCResult(p.Result)
+		p.ID = sanitizeOpaqueLinkToken(p.ID)
+		if p.ID == "" {
+			continue
+		}
+		p.POCID = sanitizeOpaqueLinkToken(p.POCID)
+		p.FindingID = sanitizeOpaqueLinkToken(p.FindingID)
+		p.Mode = sanitizePOCMode(p.Mode)
+		p.Result = sanitizePOCResult(p.Result)
 		out = append(out, p)
 	}
 	return out, rows.Err()
@@ -1111,17 +1409,106 @@ func queryCanonicalCleanupActions(ctx context.Context, st *store.Store, runID st
 		if err := rows.Scan(&c.ID, &c.Kind, &c.Status); err != nil {
 			return nil, err
 		}
-		c.Kind = strings.TrimSpace(c.Kind)
-		if c.Kind == "" {
-			c.Kind = "cleanup_action"
+		c.ID = sanitizeOpaqueLinkToken(c.ID)
+		if c.ID == "" {
+			continue
 		}
-		c.Status = strings.ToLower(strings.TrimSpace(c.Status))
+		c.Kind = sanitizeCleanupKind(c.Kind, "cleanup_action")
+		c.Status = sanitizeCleanupStatus(c.Status)
 		out = append(out, c)
 	}
 	return out, rows.Err()
 }
 
 // --- Event/report classification helpers ---
+
+func sanitizeOpaqueLinkToken(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" || len(s) > maxOpaqueLinkTokenLength {
+		return ""
+	}
+	for _, r := range s {
+		switch {
+		case r >= 'a' && r <= 'z':
+		case r >= 'A' && r <= 'Z':
+		case r >= '0' && r <= '9':
+		case r == '-', r == '_', r == '.', r == ':':
+		default:
+			return ""
+		}
+	}
+	return s
+}
+
+func sanitizeFindingStatus(raw string) string {
+	switch v := strings.ToLower(strings.TrimSpace(raw)); v {
+	case "candidate", "unverified", "verified", "rejected", "open", "closed":
+		return v
+	}
+	return "unknown"
+}
+
+func sanitizeFindingSource(raw string) string {
+	switch v := strings.ToLower(strings.TrimSpace(raw)); v {
+	case "case_item", "finding", "event":
+		return v
+	}
+	return "unknown"
+}
+
+func sanitizeEvidenceKind(raw string) string {
+	switch v := strings.ToLower(strings.TrimSpace(raw)); v {
+	case "http_request", "http_response", "tool_invocation", "artifact", "transcript",
+		"screenshot", "crash", "poc_run", "log", "evidence",
+		"observation", "hypothesis", "finding", "question", "note":
+		return v
+	}
+	return "evidence"
+}
+
+func sanitizePOCMode(raw string) string {
+	switch v := strings.ToLower(strings.TrimSpace(raw)); v {
+	case "lab_replica", "in_scope_target":
+		return v
+	}
+	return ""
+}
+
+func sanitizePOCResult(raw string) string {
+	switch v := strings.ToLower(strings.TrimSpace(raw)); v {
+	case "pass", "passed", "ok", "success":
+		return "pass"
+	case "fail", "failed":
+		return "fail"
+	case "error":
+		return "error"
+	}
+	return ""
+}
+
+func normalizeCleanupStatus(raw string) string {
+	switch v := strings.ToLower(strings.TrimSpace(raw)); v {
+	case "pending", "running", "done", "failed", "skipped", "requested", "none":
+		return v
+	}
+	return ""
+}
+
+func sanitizeCleanupStatus(raw string) string {
+	if v := normalizeCleanupStatus(raw); v != "" {
+		return v
+	}
+	return "unknown"
+}
+
+func sanitizeCleanupKind(raw, fallback string) string {
+	switch v := strings.ToLower(strings.TrimSpace(raw)); v {
+	case "session", "persistence", "account", "cloud_resource", "file", "dns", "other",
+		"lab_service", "cleanup_event", "cleanup_action":
+		return v
+	}
+	return fallback
+}
 
 func normKey(s string) string {
 	s = strings.ToLower(strings.TrimSpace(s))
@@ -1196,28 +1583,46 @@ func eventPayload(ev domain.Event) map[string]any {
 	return parseJSONObject(ev.PayloadJSON)
 }
 
-func firstArtifactRef(raw string) string {
+func artifactRefsFromJSON(raw string) []string {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" || trimmed == "[]" {
-		return ""
+		return nil
 	}
 	var arr []any
 	if err := json.Unmarshal([]byte(trimmed), &arr); err != nil {
-		return ""
+		return nil
+	}
+	seen := map[string]bool{}
+	var out []string
+	add := func(s string) {
+		if id := sanitizeOpaqueLinkToken(s); id != "" && !seen[id] {
+			seen[id] = true
+			out = append(out, id)
+		}
 	}
 	for _, item := range arr {
 		switch v := item.(type) {
 		case string:
-			if strings.TrimSpace(v) != "" {
-				return strings.TrimSpace(v)
-			}
+			add(v)
 		case map[string]any:
 			nm := normalizedObject(v)
 			for _, key := range []string{"artifactid", "artifact", "id"} {
-				if s, ok := nm[key].(string); ok && strings.TrimSpace(s) != "" {
-					return strings.TrimSpace(s)
+				if s, ok := nm[key].(string); ok {
+					add(s)
 				}
 			}
+		}
+	}
+	return out
+}
+
+func firstRegisteredArtifactRef(raw string, registry map[string]bool) string {
+	if len(registry) == 0 {
+		return ""
+	}
+	for _, ref := range artifactRefsFromJSON(raw) {
+		if registry[ref] {
+			return ref
 		}
 	}
 	return ""
@@ -1229,19 +1634,6 @@ func normalizeSeverity(raw string) domain.Severity {
 		return domain.SeverityInfo
 	}
 	return s
-}
-
-func normalizePOCResult(raw string) string {
-	r := strings.ToLower(strings.TrimSpace(raw))
-	switch r {
-	case "pass", "passed", "ok", "success":
-		return "pass"
-	case "fail", "failed":
-		return "fail"
-	case "error":
-		return "error"
-	}
-	return r
 }
 
 func isReportCaseItem(content map[string]any) bool {
@@ -1269,11 +1661,11 @@ func pocRunFactFromEvent(ev domain.Event) (pocRunFact, bool) {
 		return pocRunFact{}, false
 	}
 	payload := eventPayload(ev)
-	mode := strings.ToLower(objString(payload, "mode"))
+	mode := sanitizePOCMode(objString(payload, "mode"))
 	if mode == "" && strings.Contains(kind, "labreplica") {
 		mode = "lab_replica"
 	}
-	result := normalizePOCResult(objString(payload, "result", "status"))
+	result := sanitizePOCResult(objString(payload, "result", "status"))
 	if result == "" {
 		if b, ok := objBool(payload, "pass", "passed"); ok && b {
 			result = "pass"
@@ -1291,8 +1683,8 @@ func pocRunFactFromEvent(ev domain.Event) (pocRunFact, bool) {
 	}
 	return pocRunFact{
 		ID:        fmt.Sprintf("event:%d", ev.Seq),
-		POCID:     objString(payload, "pocid"),
-		FindingID: objString(payload, "findingid"),
+		POCID:     sanitizeOpaqueLinkToken(objString(payload, "pocid")),
+		FindingID: sanitizeOpaqueLinkToken(objString(payload, "findingid")),
 		Mode:      mode,
 		Result:    result,
 	}, true
@@ -1308,9 +1700,6 @@ func cleanupFactFromEvent(ev domain.Event) (cleanupFact, bool) {
 	if status != "done" && status != "failed" && status != "skipped" {
 		return cleanupFact{}, false
 	}
-	factKind := objString(payload, "kind")
-	if factKind == "" {
-		factKind = "cleanup_event"
-	}
+	factKind := sanitizeCleanupKind(objString(payload, "kind"), "cleanup_event")
 	return cleanupFact{ID: fmt.Sprintf("event:%d", ev.Seq), Kind: factKind, Status: status}, true
 }

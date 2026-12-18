@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"math"
+	"sync"
 	"testing"
 	"time"
 
@@ -543,6 +544,17 @@ func TestComputeRewardsCanonicalTablesWhenPresent(t *testing.T) {
 	// Legacy lab service row exists too; canonical cleanup_actions must win
 	// without double counting.
 	h.seedLabServiceCleanup("ls-done", "lab-web", domain.LabServiceCleanupStateDone, domain.LabServiceStatusCleaned, h.now.Add(time.Minute))
+	// Legacy verified finding case item and legacy finding/POC events with
+	// different IDs must also be ignored once canonical findings/poc_runs rows
+	// exist for the run.
+	h.seedFindingCaseItem("f-legacy-case", "Legacy case high", "high", string(domain.CaseStatusVerified), map[string]any{
+		"evidence": "Bearer Sup3rSecret!",
+	}, h.now.Add(time.Minute))
+	h.appendEvent("finding_verified", domain.EventActorSystem, "verifier", "node-legacy",
+		`{"finding_id":"f-legacy-event","severity":"critical"}`, h.now.Add(2*time.Minute))
+	h.appendEvent("poc_replayed", domain.EventActorSystem, "verify", "node-legacy",
+		`{"poc_id":"poc-legacy-event","finding_id":"f-legacy-case","mode":"lab_replica","result":"pass"}`,
+		h.now.Add(3*time.Minute))
 
 	h.now = h.now.Add(5 * time.Minute)
 	rewards, err := h.assembler.ComputeRewards(ctx, h.runID, trajectory.DefaultRewardWeights())
@@ -592,6 +604,100 @@ func TestComputeRewardsCanonicalTablesWhenPresent(t *testing.T) {
 	require.Len(t, cleanup, 2)
 	cleanupIDs := []string{cleanup[0].(map[string]any)["id"].(string), cleanup[1].(map[string]any)["id"].(string)}
 	require.ElementsMatch(t, []string{"ca-done", "ca-fail"}, cleanupIDs)
+	for _, legacy := range []string{"f-legacy-case", "f-legacy-event", "poc-legacy-event", "ls-done", "Sup3rSecret!"} {
+		require.NotContains(t, trajectories[0].RewardJSON, legacy)
+	}
+}
+
+func TestComputeRewardsRollsBackWhenEventAppendFails(t *testing.T) {
+	h := newAssemblyHarness(t, domain.EngagementProfileWeb, domain.EnvironmentLab, domain.TraceCaptureOff, domain.RunCompleted)
+	ctx := h.ctx
+	h.seedFindingCaseItem("finding-event-rb", "Event rollback", "high", string(domain.CaseStatusVerified), nil, h.now.Add(time.Minute))
+	weights := trajectory.DefaultRewardWeights()
+	rewards, err := h.assembler.ComputeRewards(ctx, h.runID, weights)
+	require.NoError(t, err)
+	require.Len(t, rewards, 1)
+
+	trajectories, err := h.st.ListTrajectoriesByRun(ctx, h.runID)
+	require.NoError(t, err)
+	require.Len(t, trajectories, 1)
+	beforeTraj := trajectories[0]
+	beforeRewards, err := h.st.ListTrajectoryRewards(ctx, beforeTraj.ID)
+	require.NoError(t, err)
+	require.Len(t, beforeRewards, 1)
+	require.Equal(t, 1, countRewardedEvents(t, h.st, h.runID))
+
+	_, err = h.st.DB().ExecContext(ctx, `CREATE TRIGGER fail_rewarded_event BEFORE INSERT ON events WHEN NEW.kind = 'trajectory_rewarded' BEGIN SELECT RAISE(ABORT, 'event insert blocked'); END`)
+	require.NoError(t, err)
+	// Change reward count/total so a new trajectory_rewarded event would be
+	// appended; the blocked event must roll back the reward replacement too.
+	h.seedFindingCaseItem("finding-event-rb-2", "Second finding", "critical", string(domain.CaseStatusVerified), nil, h.now.Add(2*time.Minute))
+	h.now = h.now.Add(3 * time.Minute)
+	_, err = h.assembler.ComputeRewards(ctx, h.runID, weights)
+	require.Error(t, err)
+
+	afterRewards, err := h.st.ListTrajectoryRewards(ctx, beforeTraj.ID)
+	require.NoError(t, err)
+	require.Equal(t, beforeRewards, afterRewards)
+	afterTraj, err := h.st.GetTrajectory(ctx, beforeTraj.ID)
+	require.NoError(t, err)
+	require.Equal(t, beforeTraj, *afterTraj)
+	require.Equal(t, 1, countRewardedEvents(t, h.st, h.runID))
+	require.NoError(t, h.st.VerifyEventChain(ctx))
+}
+
+func TestComputeRewardsConcurrentAppendsSingleRewardEvent(t *testing.T) {
+	h := newAssemblyHarness(t, domain.EngagementProfileWeb, domain.EnvironmentLab, domain.TraceCaptureOff, domain.RunCompleted)
+	ctx := h.ctx
+	h.seedFindingCaseItem("finding-concurrent", "Concurrent finding", "high", string(domain.CaseStatusVerified), nil, h.now.Add(time.Minute))
+	h.appendEvent("poc_replayed", domain.EventActorSystem, "verify", "node-verify",
+		`{"poc_id":"poc-concurrent","finding_id":"finding-concurrent","mode":"lab_replica","result":"pass"}`,
+		h.now.Add(2*time.Minute))
+	h.seedLabServiceCleanup("cleanup-concurrent", "lab-web", domain.LabServiceCleanupStateDone, domain.LabServiceStatusCleaned, h.now.Add(3*time.Minute))
+	weights := trajectory.DefaultRewardWeights()
+	tr, err := h.assembler.AssembleRun(ctx, h.runID)
+	require.NoError(t, err)
+
+	const workers = 8
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	errs := make(chan error, workers)
+	results := make(chan int, workers)
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			rewards, err := h.assembler.ComputeRewards(ctx, h.runID, weights)
+			if err != nil {
+				errs <- err
+				return
+			}
+			results <- len(rewards)
+		}()
+	}
+	close(start)
+	wg.Wait()
+	close(errs)
+	close(results)
+	for err := range errs {
+		require.NoError(t, err)
+	}
+	counts := map[int]bool{}
+	for n := range results {
+		counts[n] = true
+	}
+	require.Equal(t, map[int]bool{3: true}, counts)
+
+	trajectories, err := h.st.ListTrajectoriesByRun(ctx, h.runID)
+	require.NoError(t, err)
+	require.Len(t, trajectories, 1)
+	require.Equal(t, tr.ID, trajectories[0].ID)
+	listed, err := h.st.ListTrajectoryRewards(ctx, tr.ID)
+	require.NoError(t, err)
+	require.Len(t, listed, 3)
+	require.Equal(t, 1, countRewardedEvents(t, h.st, h.runID))
+	require.NoError(t, h.st.VerifyEventChain(ctx))
 }
 
 func TestComputeRewardsReplacesStaleRowsAndRollsBackOnValidationError(t *testing.T) {

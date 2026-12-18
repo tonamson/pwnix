@@ -2,7 +2,9 @@ package trajectory
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -21,14 +23,14 @@ import (
 // Reward computation (V2 U7 Task 5).
 //
 // Rewards are derived only from durable, verified facts already persisted by
-// the harness: findings (canonical table when present, plus legacy
-// case_items kind=finding), POC runs (canonical table when present, else
-// poc_replayed/poc_run events), evidence references, cleanup actions/lab
-// services, report case items, events, approvals and usage records. Details
-// carry counts, enum labels and opaque record IDs only — never titles,
-// commands, payload excerpts or secrets. Values are measured quantities
-// (counts/flags) and Weight is the signed reward weight, so the trajectory
-// total is sum(Value * Weight).
+// the harness: findings (canonical table authority when populated for the run,
+// else legacy case_items kind=finding and finding events), POC runs (canonical
+// table when populated, else poc_replayed/poc_run events), evidence
+// references, cleanup actions/lab services, report case items, events,
+// approvals and usage records. Details carry counts, enum labels and opaque
+// record IDs only — never titles, commands, payload excerpts or secrets. Values
+// are measured quantities (counts/flags) and Weight is the signed reward
+// weight, so the trajectory total is sum(Value * Weight).
 
 // RewardWeights holds the signed weight applied to each trajectory metric.
 // Negative defaults are intentional: penalties subtract from the total.
@@ -92,11 +94,12 @@ func normalizeRewardWeights(w RewardWeights) RewardWeights {
 	return w
 }
 
-// ComputeRewards reads durable run facts and idempotently replaces the
-// trajectory's reward rows in one transaction, then appends a
+// ComputeRewards reads durable run facts and atomically replaces the
+// trajectory's reward rows, updates reward_json, and appends/updates the
 // trajectory_rewarded event carrying only trajectory id, reward count and
-// total. A missing trajectory is assembled first; identical consecutive
-// computations do not append duplicate reward events.
+// total in one BEGIN IMMEDIATE transaction. A missing trajectory is assembled
+// first; identical consecutive computations do not append duplicate reward
+// events, and an event append failure rolls back the reward replacement.
 func (a *Assembler) ComputeRewards(ctx context.Context, runID string, weights RewardWeights) ([]domain.TrajectoryReward, error) {
 	if err := checkAssemblerContext(ctx, a); err != nil {
 		return nil, err
@@ -137,68 +140,49 @@ func (a *Assembler) ComputeRewards(ctx context.Context, runID string, weights Re
 		total += r.Value * r.Weight
 	}
 
-	tx, err := a.Store.DB().BeginTx(ctx, nil)
+	err = withImmediateTx(ctx, a.Store.DB(), func(conn *sql.Conn) error {
+		if _, err := conn.ExecContext(ctx, `DELETE FROM trajectory_rewards WHERE trajectory_id = ?`, trajectoryID); err != nil {
+			return fmt.Errorf("trajectory: compute rewards delete old rows: %w", err)
+		}
+		for i := range rewards {
+			r := rewards[i]
+			if strings.TrimSpace(r.DetailsJSON) == "" {
+				r.DetailsJSON = "{}"
+			}
+			if r.CreatedAt.IsZero() {
+				r.CreatedAt = now
+			}
+			if err := r.Validate(); err != nil {
+				return fmt.Errorf("trajectory: compute rewards validate reward %s: %w", r.Metric, err)
+			}
+			rewards[i] = r
+			if _, err := conn.ExecContext(ctx, `INSERT INTO trajectory_rewards (id, trajectory_id, source, metric, value, weight, details_json, created_at) VALUES (?,?,?,?,?,?,?,?)`,
+				r.ID, r.TrajectoryID, string(r.Source), r.Metric, r.Value, r.Weight, r.DetailsJSON, formatTrajectoryTime(r.CreatedAt)); err != nil {
+				return fmt.Errorf("trajectory: compute rewards insert reward %s: %w", r.Metric, err)
+			}
+		}
+		var existingRewardJSON string
+		if err := conn.QueryRowContext(ctx, `SELECT reward_json FROM trajectories WHERE id = ?`, trajectoryID).Scan(&existingRewardJSON); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return fmt.Errorf("trajectory: compute rewards trajectory %s: %w", trajectoryID, store.ErrNotFound)
+			}
+			return fmt.Errorf("trajectory: compute rewards read reward_json: %w", err)
+		}
+		summaryJSON, err := mergeRewardSummaryJSON(existingRewardJSON, len(rewards), total)
+		if err != nil {
+			return err
+		}
+		res, err := conn.ExecContext(ctx, `UPDATE trajectories SET reward_json = ?, updated_at = ? WHERE id = ?`,
+			summaryJSON, formatTrajectoryTime(now), trajectoryID)
+		if err != nil {
+			return fmt.Errorf("trajectory: compute rewards update reward_json: %w", err)
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return fmt.Errorf("trajectory: compute rewards update trajectory %s: %w", trajectoryID, store.ErrNotFound)
+		}
+		return appendTrajectoryRewardedEventTx(ctx, conn, runID, trajectoryID, len(rewards), total, now)
+	})
 	if err != nil {
-		return nil, fmt.Errorf("trajectory: compute rewards begin tx: %w", err)
-	}
-	committed := false
-	defer func() {
-		if !committed {
-			_ = tx.Rollback()
-		}
-	}()
-	if _, err := tx.ExecContext(ctx, `DELETE FROM trajectory_rewards WHERE trajectory_id = ?`, trajectoryID); err != nil {
-		return nil, fmt.Errorf("trajectory: compute rewards delete old rows: %w", err)
-	}
-	stmt, err := tx.PrepareContext(ctx, `INSERT INTO trajectory_rewards (id, trajectory_id, source, metric, value, weight, details_json, created_at) VALUES (?,?,?,?,?,?,?,?)`)
-	if err != nil {
-		return nil, fmt.Errorf("trajectory: compute rewards prepare insert: %w", err)
-	}
-	for i := range rewards {
-		r := rewards[i]
-		if strings.TrimSpace(r.DetailsJSON) == "" {
-			r.DetailsJSON = "{}"
-		}
-		if r.CreatedAt.IsZero() {
-			r.CreatedAt = now
-		}
-		if err := r.Validate(); err != nil {
-			_ = stmt.Close()
-			return nil, fmt.Errorf("trajectory: compute rewards validate reward %s: %w", r.Metric, err)
-		}
-		rewards[i] = r
-		if _, err := stmt.ExecContext(ctx, r.ID, r.TrajectoryID, string(r.Source), r.Metric, r.Value, r.Weight, r.DetailsJSON, formatTrajectoryTime(r.CreatedAt)); err != nil {
-			_ = stmt.Close()
-			return nil, fmt.Errorf("trajectory: compute rewards insert reward %s: %w", r.Metric, err)
-		}
-	}
-	if err := stmt.Close(); err != nil {
-		return nil, fmt.Errorf("trajectory: compute rewards close insert statement: %w", err)
-	}
-	var existingRewardJSON string
-	if err := tx.QueryRowContext(ctx, `SELECT reward_json FROM trajectories WHERE id = ?`, trajectoryID).Scan(&existingRewardJSON); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil, fmt.Errorf("trajectory: compute rewards trajectory %s: %w", trajectoryID, store.ErrNotFound)
-		}
-		return nil, fmt.Errorf("trajectory: compute rewards read reward_json: %w", err)
-	}
-	summaryJSON, err := mergeRewardSummaryJSON(existingRewardJSON, len(rewards), total)
-	if err != nil {
-		return nil, err
-	}
-	res, err := tx.ExecContext(ctx, `UPDATE trajectories SET reward_json = ?, updated_at = ? WHERE id = ?`,
-		summaryJSON, formatTrajectoryTime(now), trajectoryID)
-	if err != nil {
-		return nil, fmt.Errorf("trajectory: compute rewards update reward_json: %w", err)
-	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return nil, fmt.Errorf("trajectory: compute rewards update trajectory %s: %w", trajectoryID, store.ErrNotFound)
-	}
-	if err := tx.Commit(); err != nil {
-		return nil, fmt.Errorf("trajectory: compute rewards commit: %w", err)
-	}
-	committed = true
-	if err := a.appendTrajectoryRewardedEvent(ctx, runID, trajectoryID, len(rewards), total, now); err != nil {
 		return nil, err
 	}
 	return rewards, nil
@@ -225,10 +209,21 @@ func mergeRewardSummaryJSON(existing string, count int, total float64) (string, 
 	if err != nil {
 		return "", fmt.Errorf("trajectory: encode reward_json: %w", err)
 	}
+	if len(raw) > maxTrajectoryRewardJSONBytes {
+		return "", fmt.Errorf("trajectory: reward_json exceeds %d bytes", maxTrajectoryRewardJSONBytes)
+	}
 	return string(raw), nil
 }
 
-func (a *Assembler) appendTrajectoryRewardedEvent(ctx context.Context, runID, trajectoryID string, count int, total float64, now time.Time) error {
+func trajectoryEventHash(prevHash, kind, actorType, actorID, nodeID, payloadJSON, ts string) string {
+	sum := sha256.Sum256([]byte(strings.Join([]string{prevHash, kind, actorType, actorID, nodeID, payloadJSON, ts}, "\n")))
+	return hex.EncodeToString(sum[:])
+}
+
+// appendTrajectoryRewardedEventTx dedupes and appends the trajectory_rewarded
+// event on the same immediate transaction connection as the reward rows. The
+// hash-chain update matches store.AppendEvent so VerifyEventChain stays valid.
+func appendTrajectoryRewardedEventTx(ctx context.Context, conn *sql.Conn, runID, trajectoryID string, count int, total float64, now time.Time) error {
 	payload := struct {
 		TrajectoryID string  `json:"trajectory_id"`
 		RewardCount  int     `json:"reward_count"`
@@ -240,7 +235,7 @@ func (a *Assembler) appendTrajectoryRewardedEvent(ctx context.Context, runID, tr
 	}
 	payloadJSON := string(raw)
 	var lastPayload string
-	err = a.Store.DB().QueryRowContext(ctx, `SELECT payload_json FROM events WHERE run_id = ? AND kind = ? ORDER BY seq DESC LIMIT 1`,
+	err = conn.QueryRowContext(ctx, `SELECT payload_json FROM events WHERE run_id = ? AND kind = ? ORDER BY seq DESC LIMIT 1`,
 		runID, eventKindTrajectoryRewarded).Scan(&lastPayload)
 	if err == nil && lastPayload == payloadJSON {
 		return nil
@@ -248,15 +243,20 @@ func (a *Assembler) appendTrajectoryRewardedEvent(ctx context.Context, runID, tr
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return fmt.Errorf("trajectory: query last rewarded event: %w", err)
 	}
-	rid := runID
-	if _, err := a.Store.AppendEvent(ctx, domain.Event{
-		RunID:       &rid,
-		Ts:          now,
-		Kind:        eventKindTrajectoryRewarded,
-		ActorType:   domain.EventActorSystem,
-		ActorID:     "trajectory_rewards",
-		PayloadJSON: payloadJSON,
-	}); err != nil {
+	var prevHash string
+	err = conn.QueryRowContext(ctx, `SELECT hash FROM events ORDER BY seq DESC LIMIT 1`).Scan(&prevHash)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("trajectory: append rewarded event: read last hash: %w", err)
+	}
+	ts := now.UTC()
+	tsStr := formatTrajectoryTime(ts)
+	kind := eventKindTrajectoryRewarded
+	actorType := domain.EventActorSystem
+	actorID := "trajectory_rewards"
+	nodeID := ""
+	hash := trajectoryEventHash(prevHash, kind, actorType, actorID, nodeID, payloadJSON, tsStr)
+	if _, err := conn.ExecContext(ctx, `INSERT INTO events (run_id, ts, kind, actor_type, actor_id, node_id, payload_json, prev_hash, hash) VALUES (?,?,?,?,?,?,?,?,?)`,
+		runID, tsStr, kind, actorType, actorID, nodeID, payloadJSON, prevHash, hash); err != nil {
 		return fmt.Errorf("trajectory: append rewarded event: %w", err)
 	}
 	return nil
