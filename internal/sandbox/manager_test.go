@@ -66,25 +66,27 @@ type fakePullCall struct {
 }
 
 type fakeContainer struct {
-	ID           string
-	Name         string
-	CreateBody   []byte
-	ArchiveCalls []fakeArchiveCall
-	Started      bool
-	Killed       bool
-	Removed      bool
-	ExitCode     int
-	waitCh       chan int
+	ID             string
+	Name           string
+	CreateBody     []byte
+	ArchiveCalls   []fakeArchiveCall
+	Started        bool
+	Killed         bool
+	Removed        bool
+	VolumesRemoved bool
+	ExitCode       int
+	waitCh         chan int
 }
 
 type fakeContainerView struct {
-	ID           string
-	Name         string
-	CreateBody   []byte
-	ArchiveCalls []fakeArchiveCall
-	Started      bool
-	Killed       bool
-	Removed      bool
+	ID             string
+	Name           string
+	CreateBody     []byte
+	ArchiveCalls   []fakeArchiveCall
+	Started        bool
+	Killed         bool
+	Removed        bool
+	VolumesRemoved bool
 }
 
 type fakeNetwork struct {
@@ -302,6 +304,26 @@ func (fe *fakeEngine) lastOp(t *testing.T) string {
 	return ops[len(ops)-1]
 }
 
+func (fe *fakeEngine) requireRemovedWithVolumes(t *testing.T, id string) {
+	t.Helper()
+	view := fe.containerView(id)
+	require.True(t, view.Removed, "container %q must be removed", id)
+	require.True(t, view.VolumesRemoved, "anonymous volumes for container %q must be removed (v=1)", id)
+	removeReqs := fe.requestsFor("container-remove")
+	require.NotEmpty(t, removeReqs)
+	found := false
+	for _, req := range removeReqs {
+		if req.Path == "/containers/"+id {
+			found = true
+			require.Equal(t, http.MethodDelete, req.Method)
+			require.Equal(t, "1", req.Query.Get("force"))
+			require.Equal(t, "1", req.Query.Get("v"))
+			require.Equal(t, "force=1&v=1", req.RawQuery)
+		}
+	}
+	require.True(t, found, "expected remove request for container %q in %v", id, removeReqs)
+}
+
 func (fe *fakeEngine) containerView(id string) fakeContainerView {
 	t := fe.t
 	t.Helper()
@@ -310,12 +332,13 @@ func (fe *fakeEngine) containerView(id string) fakeContainerView {
 	c := fe.containers[id]
 	require.NotNil(t, c, "container %q was not created", id)
 	view := fakeContainerView{
-		ID:         c.ID,
-		Name:       c.Name,
-		CreateBody: append([]byte(nil), c.CreateBody...),
-		Started:    c.Started,
-		Killed:     c.Killed,
-		Removed:    c.Removed,
+		ID:             c.ID,
+		Name:           c.Name,
+		CreateBody:     append([]byte(nil), c.CreateBody...),
+		Started:        c.Started,
+		Killed:         c.Killed,
+		Removed:        c.Removed,
+		VolumesRemoved: c.VolumesRemoved,
 	}
 	for _, call := range c.ArchiveCalls {
 		view.ArchiveCalls = append(view.ArchiveCalls, fakeArchiveCall{Path: call.Path, Tar: append([]byte(nil), call.Tar...)})
@@ -798,6 +821,7 @@ func (fe *fakeEngine) handleContainer(w http.ResponseWriter, r *http.Request, bo
 		}
 		if c != nil {
 			c.Removed = true
+			c.VolumesRemoved = r.URL.Query().Get("v") == "1"
 			for name, id := range fe.containersByName {
 				if id == c.ID {
 					delete(fe.containersByName, name)
@@ -2070,6 +2094,8 @@ func TestRunToolHappyPath(t *testing.T) {
 	require.Equal(t, http.MethodDelete, removeReqs[0].Method)
 	require.Equal(t, "/containers/cid-1", removeReqs[0].Path)
 	require.Equal(t, "1", removeReqs[0].Query.Get("force"))
+	require.Equal(t, "1", removeReqs[0].Query.Get("v"))
+	require.True(t, fe.containerView("cid-1").VolumesRemoved)
 	require.Equal(t, "container-remove", fe.lastOp(t))
 }
 
@@ -2263,6 +2289,8 @@ func TestRunToolTimeoutKillsAndRemoves(t *testing.T) {
 		removeReqs := fe.requestsFor("container-remove")
 		require.Len(t, removeReqs, 1)
 		require.Equal(t, "1", removeReqs[0].Query.Get("force"))
+		require.Equal(t, "1", removeReqs[0].Query.Get("v"))
+		require.True(t, view.VolumesRemoved)
 		require.Equal(t, "container-remove", fe.lastOp(t))
 	})
 
@@ -2410,7 +2438,10 @@ func TestRunToolErrorPaths(t *testing.T) {
 		require.Equal(t, "cid-1", result.ContainerID)
 		require.Equal(t, 0, result.ExitCode)
 		require.Equal(t, "output\n", string(result.Stdout))
-		require.Len(t, fe.requestsFor("container-remove"), 1)
+		removeReqs := fe.requestsFor("container-remove")
+		require.Len(t, removeReqs, 1)
+		require.Equal(t, "1", removeReqs[0].Query.Get("force"))
+		require.Equal(t, "1", removeReqs[0].Query.Get("v"))
 		view := fe.containerView("cid-1")
 		require.False(t, view.Removed)
 	})

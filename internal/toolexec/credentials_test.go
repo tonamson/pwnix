@@ -1,7 +1,9 @@
 package toolexec
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -14,6 +16,14 @@ import (
 	"rtresearch/internal/sandbox"
 	"rtresearch/internal/toolcatalog"
 )
+
+type redactionTestError struct {
+	message string
+}
+
+func (e *redactionTestError) Error() string {
+	return e.message
+}
 
 const (
 	packCredUser        = "packalice"
@@ -376,4 +386,129 @@ func TestCredentialApprovalHashBindsCredentialScopeAndLimitsProposal(t *testing.
 	require.Contains(t, are1.Approval.ProposedActionJSON, `"sandbox_limits"`)
 	require.Contains(t, are1.Approval.ProposedActionJSON, `"pids_limit":1024`)
 	require.Contains(t, are1.Approval.ProposedActionJSON, `"pids_limit_requested":2048`)
+}
+
+func jsonEscapedInteriorForTest(t *testing.T, s string) string {
+	t.Helper()
+	b, err := json.Marshal(s)
+	require.NoError(t, err)
+	require.GreaterOrEqual(t, len(b), 2)
+	return string(b[1 : len(b)-1])
+}
+
+func TestRunRedactorOneCharAndMarkerSubstringSecrets(t *testing.T) {
+	t.Run("one char secret", func(t *testing.T) {
+		r := newRunRedactor("x")
+		out := r.RedactString("value=x xx <redacted> <credential_ref>")
+		require.NotContains(t, out, "x")
+		require.Contains(t, out, "<redacted>")
+		require.Contains(t, out, "<credential_ref>")
+	})
+
+	t.Run("marker substring secret red", func(t *testing.T) {
+		r := newRunRedactor("red")
+		simple := r.RedactString("value=red")
+		require.NotEqual(t, "value=red", simple)
+		require.Contains(t, simple, "<hidden>")
+		require.NotContains(t, strings.ToLower(simple), "red")
+
+		out := r.RedactString("value=red marker=<redacted> ref=<credential_ref>")
+		require.NotContains(t, out, "value=red")
+		require.Contains(t, out, "marker=<redacted>")
+		require.Contains(t, out, "ref=<credential_ref>")
+		// Existing redaction marker is protected, not re-redacted/corrupted.
+		require.Equal(t, "marker=<redacted>", strings.TrimSpace(r.RedactString("marker=<redacted>")))
+	})
+
+	t.Run("marker substring secret act", func(t *testing.T) {
+		r := newRunRedactor("act")
+		out := r.RedactString("value=act marker=<redacted> ref=<credential_ref>")
+		require.NotContains(t, out, "value=act")
+		require.Contains(t, out, "marker=<redacted>")
+		require.Contains(t, out, "ref=<credential_ref>")
+	})
+
+	t.Run("secret equals marker", func(t *testing.T) {
+		r := newRunRedactor("<redacted>")
+		in := "value=<redacted> ref=<credential_ref>"
+		out1 := r.RedactString(in)
+		out2 := r.RedactString(in)
+		require.Equal(t, out1, out2, "redaction must be deterministic")
+		require.NotContains(t, out1, "<redacted>")
+		require.Contains(t, out1, "<hidden>")
+		require.Contains(t, out1, "ref=<credential_ref>")
+	})
+}
+
+func TestRunRedactorProtectsJSONKeysAndStructuralMarkers(t *testing.T) {
+	r := newRunRedactor("user", "cred")
+	in := `{"users":[{"user":"user","label":"user account","ref":"<credential_ref>"}]} value=cred`
+	out := r.RedactString(in)
+	require.Contains(t, out, `"users":[{"user":"<redacted>","label":"<redacted> account","ref":"<credential_ref>"}]`)
+	require.NotContains(t, out, `"<redacted>s"`)
+	require.Contains(t, out, "value=<redacted>")
+}
+
+func TestRunRedactorEscapedQuotedAndNewlineSecrets(t *testing.T) {
+	secret := "p\"a\\ss\nword<&>"
+	r := newRunRedactor(secret)
+	escaped := jsonEscapedInteriorForTest(t, secret)
+
+	encoded, err := json.Marshal(map[string]string{"password": secret, "echo": secret})
+	require.NoError(t, err)
+	outJSON := r.RedactString(string(encoded))
+	require.NotContains(t, outJSON, secret)
+	require.NotContains(t, outJSON, escaped)
+	require.NotContains(t, outJSON, `word<&>`)
+	require.Contains(t, outJSON, "<redacted>")
+
+	outRaw := r.RedactString("value=" + secret)
+	require.NotContains(t, outRaw, secret)
+	require.Contains(t, outRaw, "<redacted>")
+}
+
+func TestCredentialSecretValuesAndRedactionIncludeLargeAndBinaryFiles(t *testing.T) {
+	bigText := "BIG_FILE_PREFIX_5e1" + strings.Repeat("A", 5000) + "\n\"quoted\"\\tail"
+	binary := []byte{0x00, 0xff, 0xfe, 0x01, 'b', 'i', 'n', 's', 'e', 'c', 'r', 'e', 't', 0x80}
+	material := CredentialMaterial{
+		User:  "red",
+		Files: map[string][]byte{"big": []byte(bigText), "bin": binary},
+	}
+	values := credentialSecretValues(material)
+	require.Contains(t, values, "red")
+	require.Contains(t, values, bigText)
+	require.Contains(t, values, string(binary))
+
+	r := newRunRedactor(values...)
+	escapedBig := jsonEscapedInteriorForTest(t, bigText)
+	out := r.RedactString("text=" + bigText + "\njson=" + escapedBig)
+	require.NotContains(t, out, "BIG_FILE_PREFIX_5e1")
+	require.NotContains(t, out, bigText)
+	require.NotContains(t, out, escapedBig)
+
+	rawOut := r.RedactBytes(append(append([]byte("pre"), binary...), []byte("post")...))
+	require.False(t, bytes.Contains(rawOut, binary))
+	require.True(t, bytes.Contains(rawOut, []byte("pre")))
+	require.True(t, bytes.Contains(rawOut, []byte("post")))
+}
+
+func TestRedactErrorSanitizesWrappedChain(t *testing.T) {
+	sentinel := errors.New("sentinel")
+	secret := "SECRET-LEAK-123"
+	original := fmt.Errorf("outer %w: %s", sentinel, &redactionTestError{message: "token=" + secret})
+	r := newRunRedactor(secret)
+
+	err := redactError(original, r)
+	require.Error(t, err)
+	require.ErrorIs(t, err, sentinel)
+	require.NotContains(t, err.Error(), secret)
+	unwrapped := errors.Unwrap(err)
+	require.NotNil(t, unwrapped)
+	require.NotContains(t, unwrapped.Error(), secret)
+	var typed *redactionTestError
+	require.False(t, errors.As(err, &typed))
+	require.NotContains(t, fmt.Sprintf("%+v", err), secret)
+
+	plain := &redactionTestError{message: "plain failure"}
+	require.True(t, redactError(plain, r) == plain)
 }

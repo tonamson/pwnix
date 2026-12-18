@@ -473,6 +473,91 @@ func buildSourceZip(t *testing.T, entries map[string]string) []byte {
 	return buf.Bytes()
 }
 
+func TestPackCredentialEdgeCasesRedactedEverywhere(t *testing.T) {
+	withPackManifest(t, packCollectManifest(t))
+	h := newHarness(t)
+	// "acted" is a substring of "<redacted>" but not of structural field
+	// names, proving collision-free marker selection across the full pipeline.
+	edgeUser := "acted"
+	edgePassword := "p\"a\\ss\nword<&>"
+	bigMarker := "PACK_LONG_CREDENTIAL_FILE_MARKER_7a1c"
+	bigFile := bigMarker + strings.Repeat("0123456789abcdef", 300) + "\n\"quoted\\tail"
+	binaryFile := []byte{0x00, 0xff, 0xfe, 0x01, 'b', 'i', 'n', '-', 'l', 'e', 'a', 'k', 0x80}
+	h.ex.CredentialResolver = &fakeCredentialResolver{materials: map[string]CredentialMaterial{
+		"cred-edge": {
+			User:     edgeUser,
+			Domain:   "EDGEDOM",
+			Password: edgePassword,
+			NTHash:   "edgehash",
+			Files: map[string][]byte{
+				"big.key": []byte(bigFile),
+				"bin.key": binaryFile,
+			},
+		},
+	}}
+	req := packRequest(h, packCollectTool, `{"credential_ref":"cred-edge"}`, "")
+	are := h.requireApproval(req)
+	h.approve(are.ApprovalID)
+
+	jsonEcho, err := json.Marshal(map[string]string{
+		"user": edgeUser, "password": edgePassword, "file": bigFile,
+	})
+	require.NoError(t, err)
+	stdout := append([]byte("raw="+bigFile+"\n"), jsonEcho...)
+	stderr := append([]byte("stderr user="+edgeUser+" pass="+edgePassword+" bin="), binaryFile...)
+	collected, err := json.Marshal(map[string]string{
+		"user": edgeUser, "password": edgePassword, "file": bigFile,
+	})
+	require.NoError(t, err)
+	h.sb.setRunResult(sandbox.ToolRunResult{
+		ContainerID: "cid-edge",
+		ExitCode:    0,
+		Stdout:      stdout,
+		Stderr:      stderr,
+		CollectedFiles: []sandbox.CollectedFile{
+			{Path: "/work/out/report.json", Data: collected},
+		},
+	})
+
+	res, err := h.ex.Execute(h.ctx, packRequest(h, packCollectTool, `{"credential_ref":"cred-edge"}`, are.ApprovalID))
+	require.NoError(t, err)
+	require.Equal(t, domain.InvocationDone, res.Invocation.Status)
+
+	escapedPassword := jsonEscapedInteriorForTest(t, edgePassword)
+	requireNoSecretAnywhere(t, h, edgeUser, edgePassword, escapedPassword, bigMarker, bigFile)
+	require.NotContains(t, res.Output, edgeUser)
+	require.NotContains(t, res.Output, edgePassword)
+	require.NotContains(t, res.Output, escapedPassword)
+	require.NotContains(t, res.Output, bigMarker)
+	require.Contains(t, res.Output, "report.json")
+
+	stdoutData, _, err := h.art.Read(h.ctx, res.Invocation.StdoutArtifactID, 0)
+	require.NoError(t, err)
+	for _, secret := range []string{edgeUser, edgePassword, escapedPassword, bigMarker} {
+		require.NotContains(t, string(stdoutData), secret)
+	}
+	stderrData, _, err := h.art.Read(h.ctx, res.Invocation.StderrArtifactID, 0)
+	require.NoError(t, err)
+	require.False(t, bytes.Contains(stderrData, binaryFile), "binary credential file bytes must be redacted")
+	for _, secret := range []string{edgeUser, edgePassword, escapedPassword} {
+		require.NotContains(t, string(stderrData), secret)
+	}
+
+	var collectedArt *domain.Artifact
+	for i := range res.Artifacts {
+		if res.Artifacts[i].Provenance == "tool:"+packCollectTool+":out:report.json" {
+			collectedArt = &res.Artifacts[i]
+			break
+		}
+	}
+	require.NotNil(t, collectedArt)
+	collectedData, _, err := h.art.Read(h.ctx, collectedArt.ID, 0)
+	require.NoError(t, err)
+	for _, secret := range []string{edgeUser, edgePassword, escapedPassword, bigMarker} {
+		require.NotContains(t, string(collectedData), secret)
+	}
+}
+
 func TestPackArchiveStagingForSourceScanner(t *testing.T) {
 	t.Run("extracted readonly files staged", func(t *testing.T) {
 		withPackManifest(t, packArchiveManifest(t))

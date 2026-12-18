@@ -62,6 +62,7 @@ func TestPackRunToolReadOnlyAndCredentialFilesUpload(t *testing.T) {
 	view := fe.containerView(result.ContainerID)
 	require.True(t, view.Removed)
 	require.Len(t, view.ArchiveCalls, 3)
+	fe.requireRemovedWithVolumes(t, result.ContainerID)
 
 	type got struct {
 		dir   string
@@ -98,6 +99,71 @@ func TestPackRunToolCredentialFileUploadErrorRemovesContainer(t *testing.T) {
 	view := fe.containerView("cid-1")
 	require.True(t, view.Removed)
 	require.False(t, view.Started)
+	fe.requireRemovedWithVolumes(t, "cid-1")
+}
+
+func TestPackRunToolFailurePathsRemoveAnonymousVolume(t *testing.T) {
+	cases := []struct {
+		name   string
+		setup  func(*fakeEngine)
+		mutate func(*ToolRunSpec)
+		want   string
+	}{
+		{
+			name: "start failure",
+			setup: func(fe *fakeEngine) {
+				fe.fail("container-start", http.StatusInternalServerError)
+			},
+			want: "start tool container",
+		},
+		{
+			name: "wait failure",
+			setup: func(fe *fakeEngine) {
+				fe.fail("container-wait", http.StatusInternalServerError)
+			},
+			want: "wait for tool container",
+		},
+		{
+			name: "collect failure",
+			setup: func(fe *fakeEngine) {
+				fe.setCopiedArchive(packTarBytes(t, []packedTarHeader{{
+					Name:     "evil.json",
+					Typeflag: tar.TypeSymlink,
+					Linkname: "/etc/passwd",
+				}}))
+			},
+			mutate: func(s *ToolRunSpec) {
+				s.CollectFiles = []string{"/work/out/evil.json"}
+			},
+			want: "non-regular",
+		},
+		{
+			name: "timeout",
+			setup: func(fe *fakeEngine) {
+				fe.setWaitBlock(true)
+			},
+			mutate: func(s *ToolRunSpec) {
+				s.Timeout = 40 * time.Millisecond
+			},
+			want: "timed out",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			fe := newFakeEngine(t)
+			tc.setup(fe)
+			m := NewManager(fe.client(t), t.TempDir())
+			spec := validToolSpec()
+			spec.CredentialFiles = map[string][]byte{"/work/creds/secretfile": []byte("cred-data")}
+			if tc.mutate != nil {
+				tc.mutate(&spec)
+			}
+			_, err := m.RunTool(context.Background(), spec)
+			require.Error(t, err)
+			require.Contains(t, err.Error(), tc.want)
+			fe.requireRemovedWithVolumes(t, "cid-1")
+		})
+	}
 }
 
 func TestPackRunToolRejectsConflictingOrUnsafeFileMaps(t *testing.T) {
@@ -124,6 +190,15 @@ func TestPackRunToolRejectsConflictingOrUnsafeFileMaps(t *testing.T) {
 		{name: "readonly and credential collision", mutate: func(s *ToolRunSpec) {
 			s.ReadOnlyFiles = map[string][]byte{"/work/same": []byte("a")}
 			s.CredentialFiles = map[string][]byte{"/work/same": []byte("b")}
+		}},
+		{name: "writable backslash", mutate: func(s *ToolRunSpec) {
+			s.Files = map[string][]byte{"/work/bad\\path": []byte("x")}
+		}},
+		{name: "readonly control character", mutate: func(s *ToolRunSpec) {
+			s.ReadOnlyFiles = map[string][]byte{"/work/bad\npath": []byte("x")}
+		}},
+		{name: "credential DEL control character", mutate: func(s *ToolRunSpec) {
+			s.CredentialFiles = map[string][]byte{"/work/creds/bad\x7fpath": []byte("x")}
 		}},
 	}
 	for _, tc := range cases {
@@ -212,6 +287,7 @@ func TestPackRunToolCollectFilesMissingFailsClosed(t *testing.T) {
 	view := fe.containerView("cid-1")
 	require.True(t, view.Removed)
 	require.Equal(t, "container-remove", fe.lastOp(t))
+	fe.requireRemovedWithVolumes(t, "cid-1")
 }
 
 func TestPackRunToolCollectFilesRejectsUnsafeArchives(t *testing.T) {

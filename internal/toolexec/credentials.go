@@ -1,15 +1,19 @@
 package toolexec
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"rtresearch/internal/intel"
@@ -25,10 +29,13 @@ const (
 	maxCredentialFiles      = 8
 	maxCredentialFileBytes  = 1 << 20
 	maxCredentialTotalBytes = 4 << 20
-	maxRedactorSecretBytes  = 4096
+	// maxCaseInsensitiveSecretBytes bounds regexp compilation for known
+	// secrets. Large/binary secrets still get exact literal redaction below.
+	maxCaseInsensitiveSecretBytes = 4096
 
 	redactedMarker     = "<redacted>"
 	credentialRefToken = "<credential_ref>"
+	builtInMarker      = "[REDACTED]"
 )
 
 // CredentialResolver resolves a credential reference to runtime-only secret
@@ -318,9 +325,11 @@ func credentialSecretValues(material CredentialMaterial) []string {
 		keys = append(keys, k)
 	}
 	sort.Strings(keys)
+	// Include every resolver file content (validated to <=1 MiB/file and
+	// <=4 MiB total): large, NUL-containing and binary files must still be
+	// redacted from outputs/artifacts.
 	for _, k := range keys {
-		data := material.Files[k]
-		if len(data) >= 2 && len(data) <= maxRedactorSecretBytes && utf8.Valid(data) && !strings.ContainsRune(string(data), '\x00') {
+		if data := material.Files[k]; len(data) > 0 {
 			out = append(out, string(data))
 		}
 	}
@@ -343,49 +352,350 @@ func proxySecretValues(proxyURL, proxySecret string) []string {
 	return out
 }
 
-// runRedactor replaces known resolved secrets with "<redacted>" and applies
-// the built-in intel secret patterns to every persisted/output byte.
+// secretVariants returns the raw secret plus, when escaping can change its
+// representation, JSON/Go string-escaped interiors so secrets echoed inside
+// JSON or quoted logs are also redacted.
+func secretVariants(secret string) []string {
+	if secret == "" {
+		return nil
+	}
+	out := []string{secret}
+	if !utf8.ValidString(secret) || !needsEscapedVariant(secret) {
+		return out
+	}
+	if encoded, err := json.Marshal(secret); err == nil && len(encoded) >= 2 {
+		out = append(out, string(encoded[1:len(encoded)-1]))
+	}
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(secret); err == nil {
+		b := bytes.TrimSuffix(buf.Bytes(), []byte("\n"))
+		if len(b) >= 2 && b[0] == '"' && b[len(b)-1] == '"' {
+			out = append(out, string(b[1:len(b)-1]))
+		}
+	}
+	if quoted := strconv.Quote(secret); len(quoted) >= 2 {
+		out = append(out, quoted[1:len(quoted)-1])
+	}
+	return out
+}
+
+func needsEscapedVariant(s string) bool {
+	for _, r := range s {
+		if r < 0x20 || r == 0x7f || r == '"' || r == '\\' || r == '<' || r == '>' || r == '&' || r == '\u2028' || r == '\u2029' {
+			return true
+		}
+	}
+	return false
+}
+
+func containsCaseFold(haystack, needle string) bool {
+	if needle == "" {
+		return false
+	}
+	if strings.Contains(haystack, needle) {
+		return true
+	}
+	lh := strings.ToLower(haystack)
+	ln := strings.ToLower(needle)
+	if lh == haystack && ln == needle {
+		return false
+	}
+	return strings.Contains(lh, ln)
+}
+
+// markerCollidesWith reports whether marker contains a secret substring or a
+// secret contains marker, case-insensitively. A safe marker must not collide
+// in either direction so replacing secrets can never re-match the marker.
+func markerCollidesWith(marker string, variants []string) bool {
+	if marker == "" {
+		return true
+	}
+	for _, v := range variants {
+		if v == "" {
+			continue
+		}
+		if containsCaseFold(marker, v) || containsCaseFold(v, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+// chooseRedactionMarker prefers "<redacted>" but selects a collision-free
+// marker when a secret is a substring of it (e.g. "red"/"acted"), equals it,
+// or is short enough to collide. Structural markers are never chosen.
+func chooseRedactionMarker(variants []string) string {
+	candidates := []string{
+		redactedMarker,
+		"<hidden>",
+		"<masked>",
+		"<removed>",
+		"<secret>",
+		"‹redacted›",
+		"••••••••",
+	}
+	for _, c := range candidates {
+		if c == credentialRefToken {
+			continue
+		}
+		if !markerCollidesWith(c, variants) {
+			return c
+		}
+	}
+	// Deterministic fallback composed only of non-letter runes absent from
+	// every secret variant, so no secret can be a substring of the marker and
+	// the marker cannot appear inside a secret.
+	var chosen []rune
+	for r := rune(0x2032); r <= 0x2FFFF && len(chosen) < 2; r++ {
+		if r >= 0xD800 && r <= 0xDFFF {
+			continue
+		}
+		if unicode.IsSpace(r) || unicode.IsControl(r) {
+			continue
+		}
+		s := string(r)
+		if strings.ToLower(s) != s {
+			continue
+		}
+		if s == "<" || s == ">" || s == "[" || s == "]" {
+			continue
+		}
+		present := false
+		for _, v := range variants {
+			if strings.Contains(v, s) || strings.Contains(strings.ToLower(v), s) {
+				present = true
+				break
+			}
+		}
+		if !present {
+			chosen = append(chosen, r)
+		}
+	}
+	if len(chosen) >= 2 {
+		return string(chosen[0]) + strings.Repeat(string(chosen[1]), 2)
+	}
+	if len(chosen) == 1 {
+		return strings.Repeat(string(chosen[0]), 3)
+	}
+	return "‹‹‹‹"
+}
+
+func (r *runRedactor) secretContainsMarker(marker string) bool {
+	if r == nil || marker == "" {
+		return false
+	}
+	for _, lit := range r.literals {
+		if containsCaseFold(lit, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+type protectedSpan struct {
+	start int
+	end   int
+}
+
+func mergeProtectedSpans(spans []protectedSpan) []protectedSpan {
+	if len(spans) < 2 {
+		return spans
+	}
+	sort.Slice(spans, func(i, j int) bool {
+		if spans[i].start != spans[j].start {
+			return spans[i].start < spans[j].start
+		}
+		return spans[i].end > spans[j].end
+	})
+	merged := spans[:1]
+	for _, sp := range spans[1:] {
+		last := &merged[len(merged)-1]
+		if sp.start <= last.end {
+			if sp.end > last.end {
+				last.end = sp.end
+			}
+			continue
+		}
+		merged = append(merged, sp)
+	}
+	return merged
+}
+
+// protectedSpans finds structural markers (credential_ref placeholder and
+// redaction markers) plus JSON object keys. Secrets are never substituted
+// inside these spans, preventing marker corruption and over-redaction of JSON
+// keys (e.g. user="user" must not turn the "users" key into "<redacted>s").
+func (r *runRedactor) protectedSpans(s string) []protectedSpan {
+	var spans []protectedSpan
+	marker := r.marker
+	if marker == "" {
+		marker = redactedMarker
+	}
+	markers := []string{credentialRefToken, marker}
+	if marker != redactedMarker && !r.secretContainsMarker(redactedMarker) {
+		markers = append(markers, redactedMarker)
+	}
+	if marker != builtInMarker && !r.secretContainsMarker(builtInMarker) {
+		markers = append(markers, builtInMarker)
+	}
+	for _, m := range markers {
+		if m == "" {
+			continue
+		}
+		offset := 0
+		for offset <= len(s)-len(m) {
+			idx := strings.Index(s[offset:], m)
+			if idx < 0 {
+				break
+			}
+			start := offset + idx
+			spans = append(spans, protectedSpan{start: start, end: start + len(m)})
+			offset = start + len(m)
+		}
+	}
+	// JSON string literal followed by ':' is an object key; preserve it.
+	for i := 0; i < len(s); {
+		if s[i] != '"' {
+			i++
+			continue
+		}
+		j := i + 1
+		escaped := false
+		closed := false
+		for j < len(s) {
+			c := s[j]
+			if escaped {
+				escaped = false
+				j++
+				continue
+			}
+			if c == '\\' {
+				escaped = true
+				j++
+				continue
+			}
+			if c == '"' {
+				closed = true
+				break
+			}
+			j++
+		}
+		if !closed {
+			break
+		}
+		k := j + 1
+		for k < len(s) && (s[k] == ' ' || s[k] == '\t' || s[k] == '\n' || s[k] == '\r') {
+			k++
+		}
+		if k < len(s) && s[k] == ':' {
+			spans = append(spans, protectedSpan{start: i, end: j + 1})
+		}
+		i = j + 1
+	}
+	return mergeProtectedSpans(spans)
+}
+
+func (r *runRedactor) replaceSegment(segment, marker string) string {
+	if segment == "" {
+		return segment
+	}
+	out := segment
+	// Literals are sorted longest-first; the marker is collision-free so a
+	// replacement can never re-match a later secret.
+	for _, lit := range r.literals {
+		if strings.Contains(out, lit) {
+			out = strings.ReplaceAll(out, lit, marker)
+		}
+	}
+	for _, re := range r.patterns {
+		out = re.ReplaceAllString(out, marker)
+	}
+	return out
+}
+
+// runRedactor replaces known resolved secrets (and escaped variants) with a
+// collision-free marker and applies the built-in intel secret patterns to
+// every persisted/output byte. Structural markers and JSON keys are protected
+// from secret substitution.
 type runRedactor struct {
+	literals []string
 	patterns []*regexp.Regexp
+	marker   string
 }
 
 func newRunRedactor(secrets ...string) *runRedactor {
-	seen := map[string]bool{}
-	var unique []string
+	var variants []string
+	seenVariant := map[string]bool{}
+	var patternRaw []string
+	seenPattern := map[string]bool{}
 	for _, raw := range secrets {
-		if len(raw) < 2 || seen[raw] {
+		if raw == "" {
 			continue
 		}
-		if strings.Contains(raw, redactedMarker) || strings.Contains(raw, "[REDACTED]") || strings.Contains(redactedMarker, raw) {
-			continue
+		for _, v := range secretVariants(raw) {
+			if v == "" || seenVariant[v] {
+				continue
+			}
+			seenVariant[v] = true
+			variants = append(variants, v)
 		}
-		seen[raw] = true
-		unique = append(unique, raw)
+		if len(raw) <= maxCaseInsensitiveSecretBytes && utf8.ValidString(raw) && !strings.ContainsRune(raw, '\x00') {
+			if !seenPattern[raw] {
+				seenPattern[raw] = true
+				patternRaw = append(patternRaw, raw)
+			}
+		}
 	}
-	sort.Slice(unique, func(i, j int) bool {
-		if len(unique[i]) != len(unique[j]) {
-			return len(unique[i]) > len(unique[j])
+	sort.Slice(variants, func(i, j int) bool {
+		if len(variants[i]) != len(variants[j]) {
+			return len(variants[i]) > len(variants[j])
 		}
-		return unique[i] < unique[j]
+		return variants[i] < variants[j]
 	})
-	patterns := make([]*regexp.Regexp, 0, len(unique))
-	for _, secret := range unique {
-		patterns = append(patterns, regexp.MustCompile(`(?i)`+regexp.QuoteMeta(secret)))
+	sort.Slice(patternRaw, func(i, j int) bool {
+		if len(patternRaw[i]) != len(patternRaw[j]) {
+			return len(patternRaw[i]) > len(patternRaw[j])
+		}
+		return patternRaw[i] < patternRaw[j]
+	})
+	patterns := make([]*regexp.Regexp, 0, len(patternRaw))
+	for _, raw := range patternRaw {
+		patterns = append(patterns, regexp.MustCompile(`(?i)`+regexp.QuoteMeta(raw)))
 	}
-	return &runRedactor{patterns: patterns}
+	return &runRedactor{
+		literals: variants,
+		patterns: patterns,
+		marker:   chooseRedactionMarker(variants),
+	}
 }
 
 func (r *runRedactor) RedactString(s string) string {
 	if s == "" {
 		return s
 	}
-	out := s
-	if r != nil {
-		for _, re := range r.patterns {
-			out = re.ReplaceAllString(out, redactedMarker)
-		}
+	if r == nil || (len(r.literals) == 0 && len(r.patterns) == 0) {
+		return intel.RedactSecrets(s, nil)
 	}
-	return intel.RedactSecrets(out, nil)
+	marker := r.marker
+	if marker == "" {
+		marker = redactedMarker
+	}
+	spans := r.protectedSpans(s)
+	if len(spans) == 0 {
+		return intel.RedactSecrets(r.replaceSegment(s, marker), nil)
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	last := 0
+	for _, sp := range spans {
+		b.WriteString(r.replaceSegment(s[last:sp.start], marker))
+		b.WriteString(s[sp.start:sp.end])
+		last = sp.end
+	}
+	b.WriteString(r.replaceSegment(s[last:], marker))
+	return intel.RedactSecrets(b.String(), nil)
 }
 
 func (r *runRedactor) RedactBytes(b []byte) []byte {
@@ -410,8 +720,9 @@ func redactString(redactor intel.Redactor, s string) string {
 }
 
 type redactedError struct {
-	msg string
-	err error
+	msg      string
+	cause    error
+	original error
 }
 
 func (e *redactedError) Error() string {
@@ -421,16 +732,38 @@ func (e *redactedError) Error() string {
 	return e.msg
 }
 
+// Unwrap returns a sanitized cause; the original error chain may contain
+// secret material and is never exposed through Unwrap.
 func (e *redactedError) Unwrap() error {
 	if e == nil {
 		return nil
 	}
-	return e.err
+	return e.cause
 }
 
+// Is preserves errors.Is sentinel matching against the original chain without
+// exposing its secret-bearing error text.
+func (e *redactedError) Is(target error) bool {
+	if e == nil || e.original == nil {
+		return false
+	}
+	return errors.Is(e.original, target)
+}
+
+// As is intentionally not delegated to the original error: returning a typed
+// value from the original chain could expose unredacted secret text. errors.As
+// only inspects the sanitized cause.
 func redactError(err error, redactor intel.Redactor) error {
 	if err == nil || redactor == nil {
 		return err
 	}
-	return &redactedError{msg: redactor.RedactString(err.Error()), err: err}
+	redacted := redactor.RedactString(err.Error())
+	if redacted == err.Error() {
+		return err
+	}
+	return &redactedError{
+		msg:      redacted,
+		cause:    errors.New(redacted),
+		original: err,
+	}
 }

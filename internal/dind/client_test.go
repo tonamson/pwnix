@@ -1106,6 +1106,30 @@ func TestContainerRemove(t *testing.T) {
 		require.Empty(t, req.RawQuery)
 	})
 
+	t.Run("force with anonymous volumes", func(t *testing.T) {
+		c, rec := setupClient(t, func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusNoContent)
+		})
+		require.NoError(t, c.ContainerRemoveWithVolumes(context.Background(), "cid-1", true, true))
+		req := rec.single(t)
+		require.Equal(t, http.MethodDelete, req.Method)
+		require.Equal(t, "/containers/cid-1", req.Path)
+		require.Equal(t, "force=1&v=1", req.RawQuery)
+		require.Equal(t, "1", req.Query.Get("force"))
+		require.Equal(t, "1", req.Query.Get("v"))
+	})
+
+	t.Run("volumes without force", func(t *testing.T) {
+		c, rec := setupClient(t, func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusNoContent)
+		})
+		require.NoError(t, c.ContainerRemoveWithVolumes(context.Background(), "cid-1", false, true))
+		req := rec.single(t)
+		require.Equal(t, http.MethodDelete, req.Method)
+		require.Equal(t, "/containers/cid-1", req.Path)
+		require.Equal(t, "v=1", req.RawQuery)
+	})
+
 	t.Run("not found treated as success", func(t *testing.T) {
 		c, _ := setupClient(t, func(w http.ResponseWriter, r *http.Request) {
 			jsonResponse(w, http.StatusNotFound, `{"message":"No such container"}`)

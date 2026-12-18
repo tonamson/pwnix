@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -13,6 +14,8 @@ import (
 	"rtresearch/internal/sandbox"
 	"rtresearch/internal/toolcatalog"
 )
+
+var registerCollectFilesTestSeq atomic.Int64
 
 type fakeDataStager struct {
 	mu       sync.Mutex
@@ -48,6 +51,23 @@ func (f *fakeDataStager) callsSnapshot() []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return append([]string(nil), f.calls...)
+}
+
+func TestRegisterCollectFilesValidation(t *testing.T) {
+	fn := func(toolcatalog.Manifest, map[string]any) ([]string, error) {
+		return []string{"/work/out/report.json"}, nil
+	}
+	require.Error(t, RegisterCollectFiles("", fn))
+	require.Error(t, RegisterCollectFiles(" leading", fn))
+	require.Error(t, RegisterCollectFiles("trailing ", fn))
+	toolName := fmt.Sprintf("pack_m6_collect_validation_probe_%d", registerCollectFilesTestSeq.Add(1))
+	require.Error(t, RegisterCollectFiles(toolName, nil))
+
+	require.NoError(t, RegisterCollectFiles(toolName, fn))
+	require.Error(t, RegisterCollectFiles(toolName, fn), "duplicate registration must fail closed")
+	got, ok := lookupCollectFiles(toolName)
+	require.True(t, ok)
+	require.NotNil(t, got)
 }
 
 func TestDataStageSuccessReadOnlyAndEventMetadata(t *testing.T) {

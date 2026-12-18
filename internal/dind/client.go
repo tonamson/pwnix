@@ -1100,8 +1100,18 @@ func (c *Client) ContainerKill(ctx context.Context, id string) error {
 }
 
 // ContainerRemove removes a container. When force is true Docker is asked to
-// kill it first. A 404 response is treated as success.
+// kill it first. Anonymous volumes are left untouched; use
+// ContainerRemoveWithVolumes when the container may have ephemeral volumes
+// holding credential material. A 404 response is treated as success.
 func (c *Client) ContainerRemove(ctx context.Context, id string, force bool) error {
+	return c.ContainerRemoveWithVolumes(ctx, id, force, false)
+}
+
+// ContainerRemoveWithVolumes removes a container. When force is true Docker is
+// asked to kill it first. When removeVolumes is true anonymous volumes are
+// removed with the container (v=1), so ephemeral /work credential files cannot
+// persist in an orphan volume. A 404 response is treated as success.
+func (c *Client) ContainerRemoveWithVolumes(ctx context.Context, id string, force, removeVolumes bool) error {
 	path, err := containerPath(id, "")
 	if err != nil {
 		return err
@@ -1109,6 +1119,9 @@ func (c *Client) ContainerRemove(ctx context.Context, id string, force bool) err
 	query := url.Values{}
 	if force {
 		query.Set("force", "1")
+	}
+	if removeVolumes {
+		query.Set("v", "1")
 	}
 	resp, err := c.doRequest(ctx, http.MethodDelete, path, query, nil, "")
 	if err != nil {

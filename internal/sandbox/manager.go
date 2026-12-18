@@ -23,6 +23,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"rtresearch/internal/dind"
 	"rtresearch/internal/rtguard"
@@ -784,6 +785,14 @@ func validateArchivePath(p string) error {
 	if strings.ContainsRune(p, '\x00') {
 		return fmt.Errorf("sandbox: archive path %q must not contain NUL bytes", p)
 	}
+	if strings.Contains(p, "\\") {
+		return fmt.Errorf("sandbox: archive path %q must not contain backslashes", p)
+	}
+	for _, r := range p {
+		if unicode.IsControl(r) {
+			return fmt.Errorf("sandbox: archive path %q must not contain control characters", p)
+		}
+	}
 	clean := path.Clean(p)
 	if clean != p {
 		return fmt.Errorf("sandbox: archive path %q must be clean (got %q)", p, clean)
@@ -873,7 +882,8 @@ func generateContainerName() (string, error) {
 
 // RunTool creates an ephemeral hardened container on the engagement network,
 // uploads files via PutArchive, starts it, waits with the spec timeout (killing
-// on timeout), reads logs, and always force-removes the container.
+// on timeout), reads logs, and always force-removes the container and its
+// anonymous /work volume.
 func (m *Manager) RunTool(ctx context.Context, spec ToolRunSpec) (ToolRunResult, error) {
 	engine, err := m.requireEngine()
 	if err != nil {
@@ -1039,7 +1049,10 @@ func (m *Manager) RunTool(ctx context.Context, spec ToolRunSpec) (ToolRunResult,
 	cleanup := func() error {
 		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
 		defer cancel()
-		if err := engine.ContainerRemove(cleanupCtx, id, true); err != nil {
+		// Remove anonymous volumes with the container (v=1) so ephemeral
+		// /work/creds credential files never persist after cleanup, on success
+		// or any failure path.
+		if err := engine.ContainerRemoveWithVolumes(cleanupCtx, id, true, true); err != nil {
 			return fmt.Errorf("remove tool container %q: %w", id, err)
 		}
 		return nil
@@ -1057,6 +1070,12 @@ func (m *Manager) RunTool(ctx context.Context, spec ToolRunSpec) (ToolRunResult,
 			return fail(fmt.Errorf("build archive for %q: %w", upload.path, err))
 		}
 		dir := path.Dir(upload.path)
+		// Docker's PUT /containers/{id}/archive extracts into dir and is relied
+		// on to create missing parents (/work/data, /work/creds, nested
+		// /work/input/...). Fake-dind tests cannot prove that engine behavior:
+		// guarded Task 8/11 real-dind tests must verify staging creates these
+		// directories. Any upload failure here fails closed via fail(), which
+		// removes the container and its anonymous /work volume.
 		if err := engine.ContainerPutArchive(ctx, id, dir, archiveData); err != nil {
 			return fail(fmt.Errorf("upload file %q: %w", upload.path, err))
 		}
