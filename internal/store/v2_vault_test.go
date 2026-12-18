@@ -327,6 +327,56 @@ func TestVaultMigrationFreshUpAndCascade(t *testing.T) {
 	require.Equal(t, []int{0, 1}, []int{uses, loot})
 }
 
+func TestVaultCredentialStatusTransitions(t *testing.T) {
+	ctx := context.Background()
+	st := newTestStore(t)
+	engID := seedV2Engagement(t, st)
+	now := time.Date(2026, 12, 18, 15, 0, 0, 0, time.UTC)
+
+	newCred := func(id string) {
+		t.Helper()
+		require.NoError(t, st.CreateCredential(ctx, domain.Credential{
+			ID: id, EngagementID: engID, Kind: domain.CredentialPassword,
+			SecretEncrypted: []byte("ciphertext"),
+			Status:          domain.CredentialStatusActive,
+			CreatedAt:       now, UpdatedAt: now,
+		}))
+	}
+	status := func(id string) domain.CredentialStatus {
+		t.Helper()
+		c, err := st.GetCredential(ctx, id)
+		require.NoError(t, err)
+		return c.Status
+	}
+
+	// active -> expired -> revoked is allowed.
+	newCred("cred-expire")
+	require.NoError(t, st.UpdateCredentialStatus(ctx, "cred-expire", domain.CredentialStatusExpired, now))
+	require.Equal(t, domain.CredentialStatusExpired, status("cred-expire"))
+	require.NoError(t, st.UpdateCredentialStatus(ctx, "cred-expire", domain.CredentialStatusRevoked, now))
+	require.Equal(t, domain.CredentialStatusRevoked, status("cred-expire"))
+	// Revocation is terminal: no path back to active or expired.
+	require.ErrorIs(t, st.UpdateCredentialStatus(ctx, "cred-expire", domain.CredentialStatusActive, now), ErrConflict)
+	require.ErrorIs(t, st.UpdateCredentialStatus(ctx, "cred-expire", domain.CredentialStatusExpired, now), ErrConflict)
+	require.Equal(t, domain.CredentialStatusRevoked, status("cred-expire"))
+
+	// active -> revoked is allowed, and re-revoking is idempotent.
+	newCred("cred-revoke")
+	require.NoError(t, st.UpdateCredentialStatus(ctx, "cred-revoke", domain.CredentialStatusRevoked, now))
+	require.NoError(t, st.UpdateCredentialStatus(ctx, "cred-revoke", domain.CredentialStatusRevoked, now))
+	require.ErrorIs(t, st.UpdateCredentialStatus(ctx, "cred-revoke", domain.CredentialStatusActive, now), ErrConflict)
+
+	// expired -> active is allowed (renewal after revalidation).
+	newCred("cred-renew")
+	require.NoError(t, st.UpdateCredentialStatus(ctx, "cred-renew", domain.CredentialStatusExpired, now))
+	require.NoError(t, st.UpdateCredentialStatus(ctx, "cred-renew", domain.CredentialStatusActive, now))
+	require.Equal(t, domain.CredentialStatusActive, status("cred-renew"))
+
+	// Unknown statuses and missing rows keep their existing errors.
+	require.Error(t, st.UpdateCredentialStatus(ctx, "cred-renew", "bogus", now))
+	require.ErrorIs(t, st.UpdateCredentialStatus(ctx, "missing", domain.CredentialStatusRevoked, now), ErrNotFound)
+}
+
 func TestVaultMigrationUpgradeFrom9(t *testing.T) {
 	ctx := context.Background()
 	db := openL3MigrationDB(t)
@@ -368,7 +418,9 @@ func TestVaultMigrationDownAndReup(t *testing.T) {
 	_, err = db.ExecContext(ctx, `INSERT INTO secret_uses (id, credential_id, engagement_id, used_at) VALUES ('use-down', 'cred-down', 'eng-down', ?)`, ts)
 	require.NoError(t, err)
 
-	require.NoError(t, goose.DownContext(ctx, db, "migrations"))
+	// Roll back past the vault migration specifically: later migrations sit
+	// above it, so a single DownContext would only revert the newest one.
+	require.NoError(t, goose.DownToContext(ctx, db, "migrations", 9))
 	for _, table := range []string{"credentials", "loot_items", "secret_uses"} {
 		require.False(t, tableExists(t, db, table), "table %s should be dropped", table)
 	}

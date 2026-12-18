@@ -30,6 +30,33 @@ func TestRedactorExactAndPatterns(t *testing.T) {
 	require.Equal(t, "", r.RedactString(""))
 }
 
+func TestRedactorQuotedAssignmentKeys(t *testing.T) {
+	r := NewRedactor()
+
+	// JSON-style double-quoted keys: only the value contents are replaced so
+	// the document stays valid JSON.
+	require.Equal(t, `{"token": "[REDACTED]", "user": "alice"}`,
+		r.RedactString(`{"token": "abcdef123456", "user": "alice"}`))
+	require.Equal(t, `"password":"[REDACTED]"`, r.RedactString(`"password":"hunter2"`))
+
+	// Single-quoted keys and values.
+	require.Equal(t, `'secret': '[REDACTED]'`, r.RedactString(`'secret': 'hunter2'`))
+
+	// Mixed quoting around the key.
+	require.Equal(t, `"pwd"="[REDACTED]"`, r.RedactString(`"pwd"="hunter2"`))
+
+	// Non-regression: unquoted assignments keep the whole pair redacted.
+	require.Equal(t, RedactionMarker+" "+RedactionMarker, r.RedactString("password=hunter2 token: abcdef"))
+
+	// Non-secret JSON is untouched.
+	require.Equal(t, `{"user": "alice"}`, r.RedactString(`{"user": "alice"}`))
+
+	// An existing marker is never corrupted by quoted-key matching.
+	short := NewRedactor()
+	short.AddSecret("RED")
+	require.Equal(t, `{"password":"`+RedactionMarker+`"}`, short.RedactString(`{"password":"`+RedactionMarker+`"}`))
+}
+
 func TestRedactorLongestFirstAndMarkerProtection(t *testing.T) {
 	r := NewRedactor()
 	r.AddSecret("abcd")

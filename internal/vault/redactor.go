@@ -23,16 +23,30 @@ type Redactor struct {
 	mu       sync.RWMutex
 	secrets  map[string]struct{}
 	ordered  []string // longest first, then lexicographic for determinism
-	patterns []*regexp.Regexp
+	patterns []redactionPattern
+}
+
+// redactionPattern is a compiled pattern plus the submatch that is actually
+// redacted (group 0 means the whole match). Quoted-key assignments use a group
+// so only the value contents are replaced and the surrounding JSON stays valid.
+type redactionPattern struct {
+	re    *regexp.Regexp
+	group int
 }
 
 // defaultRedactionPatterns are the documented secret shapes: bearer tokens,
-// OpenAI-style sk- keys, AWS access key IDs, and key/value assignments.
-var defaultRedactionPatterns = []*regexp.Regexp{
-	regexp.MustCompile(`(?i)bearer\s+[A-Za-z0-9._~+/=-]+`),
-	regexp.MustCompile(`sk-[A-Za-z0-9_-]{8,}`),
-	regexp.MustCompile(`AKIA[0-9A-Z]{16}`),
-	regexp.MustCompile(`(?i)(password|passwd|pwd|secret|token)\s*[:=]\s*("[^"]{3,}"|[^\s,;]{4,})`),
+// OpenAI-style sk- keys, AWS access key IDs, and key/value assignments
+// (unquoted and quoted keys).
+var defaultRedactionPatterns = []redactionPattern{
+	{re: regexp.MustCompile(`(?i)bearer\s+[A-Za-z0-9._~+/=-]+`)},
+	{re: regexp.MustCompile(`sk-[A-Za-z0-9_-]{8,}`)},
+	{re: regexp.MustCompile(`AKIA[0-9A-Z]{16}`)},
+	// Unquoted assignments keep redacting the whole key/value pair.
+	{re: regexp.MustCompile(`(?i)(password|passwd|pwd|secret|token)\s*[:=]\s*("[^"]{3,}"|[^\s,;]{4,})`)},
+	// Quoted keys (JSON and similar): redact only the value contents so the
+	// quotes stay balanced and the surrounding document remains parseable.
+	{re: regexp.MustCompile(`(?i)["'](password|passwd|pwd|secret|token)["']\s*[:=]\s*"([^"]{3,})"`), group: 2},
+	{re: regexp.MustCompile(`(?i)["'](password|passwd|pwd|secret|token)["']\s*[:=]\s*'([^']{3,})'`), group: 2},
 }
 
 // NewRedactor returns a redactor with the default pattern set and no exact
@@ -40,7 +54,7 @@ var defaultRedactionPatterns = []*regexp.Regexp{
 func NewRedactor() *Redactor {
 	return &Redactor{
 		secrets:  map[string]struct{}{},
-		patterns: append([]*regexp.Regexp(nil), defaultRedactionPatterns...),
+		patterns: append([]redactionPattern(nil), defaultRedactionPatterns...),
 	}
 }
 
@@ -84,7 +98,7 @@ func (r *Redactor) Clone() *Redactor {
 	clone := &Redactor{
 		secrets:  make(map[string]struct{}, len(r.secrets)),
 		ordered:  append([]string(nil), r.ordered...),
-		patterns: append([]*regexp.Regexp(nil), r.patterns...),
+		patterns: append([]redactionPattern(nil), r.patterns...),
 	}
 	for k := range r.secrets {
 		clone.secrets[k] = struct{}{}
@@ -126,13 +140,13 @@ func (r *Redactor) redactChunk(s string) string {
 		return s
 	}
 	var secrets []string
-	var patterns []*regexp.Regexp
+	var patterns []redactionPattern
 	if r == nil {
 		patterns = defaultRedactionPatterns
 	} else {
 		r.mu.RLock()
 		secrets = append([]string(nil), r.ordered...)
-		patterns = append([]*regexp.Regexp(nil), r.patterns...)
+		patterns = append([]redactionPattern(nil), r.patterns...)
 		r.mu.RUnlock()
 	}
 
@@ -150,8 +164,14 @@ func (r *Redactor) redactChunk(s string) string {
 		}
 	}
 	for _, pattern := range patterns {
-		for _, loc := range pattern.FindAllStringIndex(s, -1) {
-			spans = append(spans, span{loc[0], loc[1]})
+		for _, m := range pattern.re.FindAllStringSubmatchIndex(s, -1) {
+			start, end := m[0], m[1]
+			if pattern.group > 0 && 2*pattern.group+1 < len(m) {
+				if gs, ge := m[2*pattern.group], m[2*pattern.group+1]; gs >= 0 && ge > gs {
+					start, end = gs, ge
+				}
+			}
+			spans = append(spans, span{start, end})
 		}
 	}
 	if len(spans) == 0 {

@@ -96,14 +96,51 @@ func (s *Store) ListCredentialsByEngagement(ctx context.Context, engagementID st
 	return out, rows.Err()
 }
 
+// credentialStatusTransitionAllowed is the lifecycle matrix enforced by
+// UpdateCredentialStatus:
+//
+//	active  -> active (no-op), expired, revoked
+//	expired -> expired (no-op), active (renewal after revalidation), revoked
+//	revoked -> revoked (idempotent re-revoke) only
+//
+// Revocation is terminal on purpose: a revoked credential must never become
+// active or expired again, so a leaked secret cannot be resurrected by a
+// status update.
+func credentialStatusTransitionAllowed(from, to domain.CredentialStatus) bool {
+	switch from {
+	case domain.CredentialStatusActive:
+		return to == domain.CredentialStatusActive || to == domain.CredentialStatusExpired || to == domain.CredentialStatusRevoked
+	case domain.CredentialStatusExpired:
+		return to == domain.CredentialStatusExpired || to == domain.CredentialStatusActive || to == domain.CredentialStatusRevoked
+	case domain.CredentialStatusRevoked:
+		return to == domain.CredentialStatusRevoked
+	default:
+		return false
+	}
+}
+
 // UpdateCredentialStatus changes the lifecycle status. A zero now is
-// normalized to the current UTC time.
+// normalized to the current UTC time. Illegal transitions (notably any attempt
+// to leave the terminal revoked state) return ErrConflict; a missing
+// credential returns ErrNotFound.
 func (s *Store) UpdateCredentialStatus(ctx context.Context, id string, status domain.CredentialStatus, now time.Time) error {
 	if !status.Valid() {
 		return fmt.Errorf("unknown credential status %q", status)
 	}
 	if now.IsZero() {
 		now = time.Now().UTC()
+	}
+	var current string
+	err := s.db.QueryRowContext(ctx, `SELECT status FROM credentials WHERE id=?`, id).Scan(&current)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return err
+	}
+	from := domain.CredentialStatus(current)
+	if !credentialStatusTransitionAllowed(from, status) {
+		return fmt.Errorf("%w: credential %s cannot transition from %q to %q (revocation is terminal)", ErrConflict, id, from, status)
 	}
 	res, err := s.db.ExecContext(ctx, `UPDATE credentials SET status=?, updated_at=? WHERE id=?`,
 		string(status), formatTime(now), id)
