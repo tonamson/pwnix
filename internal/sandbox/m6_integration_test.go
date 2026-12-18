@@ -10,8 +10,10 @@ import (
 	"encoding/binary"
 	"fmt"
 	"net"
+	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"net/url"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -201,14 +203,56 @@ func TestM6IntegrationRTGuardSnapshot(t *testing.T) {
 	require.NoError(t, err)
 	require.Greater(t, version, int64(0))
 
+	// Drive a denied request through the real proxy handler so AuditSince has
+	// a real entry to return. The snapshot only permits example.com:443, so a
+	// request to 127.0.0.1:1 is denied before any dial and audited against
+	// eng-guard.
+	proxySrv := httptest.NewServer(server.ProxyHandler())
+	t.Cleanup(proxySrv.Close)
+	proxyURL, err := url.Parse(proxySrv.URL)
+	require.NoError(t, err)
+	proxyURL.User = url.UserPassword("eng-guard", "proxy-secret-eng-guard")
+	proxyClient := &http.Client{
+		Timeout: 5 * time.Second,
+		Transport: &http.Transport{
+			Proxy:             http.ProxyURL(proxyURL),
+			DisableKeepAlives: true,
+		},
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+	resp, err := proxyClient.Get("http://127.0.0.1:1/out-of-scope")
+	require.NoError(t, err)
+	require.Equal(t, http.StatusForbidden, resp.StatusCode)
+	require.NoError(t, resp.Body.Close())
+
 	entries, next, err := client.AuditSince(ctx, 0)
 	require.NoError(t, err)
-	require.GreaterOrEqual(t, next, int64(0))
-	_ = entries
+	require.NotEmpty(t, entries)
+	require.Greater(t, next, int64(0))
+	var matched *rtguard.AuditEntry
+	for i := range entries {
+		if entries[i].EngagementID == "eng-guard" {
+			matched = &entries[i]
+			break
+		}
+	}
+	require.NotNil(t, matched, "expected audit entry for eng-guard, got %+v", entries)
+	require.Equal(t, "deny", matched.Action)
+	require.Equal(t, "127.0.0.1", matched.Host)
+	require.Equal(t, http.MethodGet, matched.Method)
+	require.Equal(t, http.StatusForbidden, matched.Status)
+	require.Equal(t, entries[len(entries)-1].Seq, next)
+
+	entries2, next2, err := client.AuditSince(ctx, next)
+	require.NoError(t, err)
+	require.Empty(t, entries2)
+	require.Equal(t, next, next2)
 
 	bad := rtguard.NewAdminClient(ts.URL, "wrong-token", ts.Client())
 	require.Error(t, bad.Health(ctx))
 	_, err = bad.PushPolicy(ctx, snapshot)
+	require.Error(t, err)
+	_, _, err = bad.AuditSince(ctx, 0)
 	require.Error(t, err)
 }
 

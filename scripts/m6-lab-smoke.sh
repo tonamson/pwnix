@@ -5,28 +5,41 @@
 # guarded: it only runs when RT_M6_LAB_SMOKE=1; otherwise it prints an explicit
 # SKIP and exits 0.
 #
-# Live flow (documented, non-destructive):
+# Live flow (documented, non-destructive, NARROWED coverage):
 #   1. Reuse an already-running compose `dind` container; only start it with
 #      `docker compose --profile dind up -d dind` when it is absent. This script
 #      NEVER runs `docker compose down`/`stop` and never touches unrelated
 #      stacks or containers.
 #   2. Run the guarded Go smoke from `gotool-dind` (attached to dind-net):
 #        go test ./internal/toolexec -run TestL3GatewayLabSmoke -count=1 -v
-#      The test provisions rtnet + the per-engagement L3 segment inside dind,
-#      creates the target container attached ONLY to the egress/target network
-#      (`rt-egress`) via the documented helper `labAttachTargetToEgress`
-#      (mirrors internal/sandbox attachTargetToEgress), never to the L3 segment
-#      network, then verifies: allowed port 3000 connect via the L3 gateway,
-#      another port denied, connection rate cap drops bursts, and rtnet audit
-#      entries are readable. The tool containers/network/rtnet are removed by
-#      the test's t.Cleanup.
+#      This is a raw L3 probe, not the full Task 11 lab-smoke matrix. The test
+#      provisions rtnet + the per-engagement L3 segment inside dind, creates the
+#      target container attached ONLY to the egress/target network (`rt-egress`)
+#      via the documented helper `labAttachTargetToEgress` (mirrors
+#      internal/sandbox attachTargetToEgress), never to the L3 segment network,
+#      and drives raw `wget` probes through sandbox.Manager.RunTool(gateway).
+#      ONLY on a routing-capable dind does it verify: allowed port 3000 connect
+#      via the L3 gateway, another port denied, connection rate cap drops bursts,
+#      and rtnet audit entries are readable via AuditSince. The tool containers,
+#      L3 network and rtnet container are removed by the test's t.Cleanup; the
+#      script then inspects dind and fails if cleanup cannot be verified.
+#   2a. NOT covered by this live script (covered only by fake/unit tests in the
+#      normal `go test ./...` suite, never live here): engine approval ->
+#      nmap_scan/naabu_scan gateway execution path; DNS rate cap; rtguard
+#      proxy/rate limiting; persistent rtnet audit cursor/events and
+#      no-secrets-in-events checks; whatweb_scan/gobuster_scan via proxy (both
+#      manifests are Task 10 skips: proxy env unsupported / no JSON output). A
+#      PASS here is a narrowed raw L3 probe PASS, not full brief coverage.
 #   3. Optional APT image version smoke with RT_M6_APT_SMOKE=1:
 #        go test ./internal/sandbox -run TestBuildToolImageInDind -count=1 -v
 #      (requires the image build to be available in dind).
 #
 # If this dind cannot route L3-gateway traffic (known Task 3 limitation), the
 # script reports BLOCKED with the exact test output and exits non-zero; it never
-# claims a pass. No external hosts are attacked; all traffic is inside dind.
+# claims a pass. In that case only rtnet provisioning, initial policy push,
+# target/L3 setup and cleanup verification were reached; the denied-port,
+# connection rate-cap and audit read checks and no-secrets-in-events were NOT
+# reached. No external hosts are attacked; all traffic is inside dind.
 #
 # Environment:
 #   RT_M6_LAB_SMOKE=1    run the live smoke (unset => skip after static checks)
@@ -50,8 +63,10 @@ Static checks (always): bash -n of this script and `docker compose config`
 (plus `--profile dind config` when docker compose is available).
 
 Live smoke only with RT_M6_LAB_SMOKE=1; reuses a running dind, never tears down
-stacks. Optional APT image smoke with RT_M6_APT_SMOKE=1. See the script header
-for the exact flow and the documented target placement.
+stacks. Live coverage is narrowed to the raw L3 gateway probe (allowed/denied/
+connection rate cap/rtnet audit read) plus cleanup; see the script header for
+the exact flow, the uncovered checks and the documented target placement.
+Optional APT image smoke with RT_M6_APT_SMOKE=1.
 EOF
 }
 
@@ -120,7 +135,8 @@ for svc in rtw lab; do
 done
 
 tmp_out="$(mktemp)"
-trap 'rm -f "$tmp_out"' EXIT
+inspect_err="$(mktemp)"
+trap 'rm -f "$tmp_out" "$inspect_err"' EXIT
 
 # --- 2. Guarded Go L3 gateway smoke ----------------------------------------
 echo "[m6-lab-smoke] running TestL3GatewayLabSmoke in gotool-dind"
@@ -134,23 +150,52 @@ if grep -q "m6-lab-smoke-admin-token" "$tmp_out"; then
   fail "smoke output leaked the rtnet admin token"
 fi
 
-# Leftover tool/target containers inside dind would mean cleanup failed.
-leftovers="$(docker compose exec -T dind docker ps -a --format '{{.Names}}' 2>/dev/null | grep -E '^(rt-tool-|rt-lab-target-)' || true)"
+# Leftover tool/target/rtnet containers or the lab L3 network inside dind would
+# mean cleanup failed. Capture inspection failures separately so a failed
+# `docker compose exec` can never be mistaken for a clean dind.
+set +e
+container_out="$(docker compose exec -T dind docker ps -a --format '{{.Names}}' 2>"$inspect_err")"
+container_rc=$?
+set -e
+if [ "$container_rc" -ne 0 ]; then
+  fail "could not inspect dind for leftover containers (exit ${container_rc}): $(cat "$inspect_err")"
+fi
+leftovers="$(printf '%s\n' "$container_out" | grep -E '^(rtnet|rt-tool-|rt-lab-target-)' || true)"
 if [ -n "$leftovers" ]; then
   fail "smoke left containers behind in dind: ${leftovers}"
 fi
-echo "[m6-lab-smoke] cleanup verified: no rt-tool-/rt-lab-target- containers remain in dind"
+
+: >"$inspect_err"
+set +e
+network_out="$(docker compose exec -T dind docker network ls --format '{{.Name}}' 2>"$inspect_err")"
+network_rc=$?
+set -e
+if [ "$network_rc" -ne 0 ]; then
+  fail "could not inspect dind for leftover L3 networks (exit ${network_rc}): $(cat "$inspect_err")"
+fi
+network_leftovers="$(printf '%s\n' "$network_out" | grep -E '^rt-l3-lab-smoke-' || true)"
+if [ -n "$network_leftovers" ]; then
+  fail "smoke left L3 networks behind in dind: ${network_leftovers}"
+fi
+echo "[m6-lab-smoke] cleanup verified: no rtnet/rt-tool-/rt-lab-target- containers and no rt-l3-lab-smoke-* networks remain in dind"
 
 if [ "$smoke_rc" -ne 0 ]; then
   if grep -qE "L3 gateway capability unavailable|Network unreachable|endpoint gateway routing/nftables not supported" "$tmp_out"; then
     echo "[m6-lab-smoke] BLOCKED: this dind cannot route L3-gateway traffic (known Task 3 limitation)." >&2
-    echo "[m6-lab-smoke] BLOCKED: exact failure is the allowed-flow probe above (wget: Network unreachable to the egress target)." >&2
-    echo "[m6-lab-smoke] BLOCKED: not claiming a pass; rtnet policy push/audit and container cleanup did run." >&2
+    if grep -q "allowed flow to .*:3000 failed" "$tmp_out"; then
+      echo "[m6-lab-smoke] BLOCKED: exact failure is the allowed-flow probe above (wget: Network unreachable to the egress target)." >&2
+      echo "[m6-lab-smoke] BLOCKED: reached before failure: rtnet provisioning, L3 network/target setup, initial policy push, and post-test cleanup verification." >&2
+    else
+      echo "[m6-lab-smoke] BLOCKED: failed during rtnet/L3 provisioning or the allowed-flow probe; see exact test output above; post-test cleanup was inspected/verified." >&2
+    fi
+    echo "[m6-lab-smoke] BLOCKED: NOT reached due to this early routing/provisioning failure: denied-port probe, connection rate-cap probe, rtnet audit read (AuditSince), audit cursor persistence, no-secrets-in-events, engine nmap_scan/naabu_scan gateway flow, DNS rate cap, rtguard proxy/rate limiting, whatweb_scan/gobuster_scan proxy." >&2
+    echo "[m6-lab-smoke] BLOCKED: not claiming a pass." >&2
     exit 2
   fi
   fail "TestL3GatewayLabSmoke failed (exit ${smoke_rc}); see output above"
 fi
-echo "[m6-lab-smoke] PASS: L3 gateway allowed/denied/rate-cap/audit smoke"
+echo "[m6-lab-smoke] PASS: raw L3 gateway probe (allowed/denied/rate-cap/audit)"
+echo "[m6-lab-smoke] NOTE: narrowed coverage only; engine nmap_scan/naabu_scan gateway path, DNS rate cap, rtguard proxy/rate limiting, persistent audit cursor/events and no-secrets-in-events are covered by unit/fake tests, not this live probe; whatweb_scan/gobuster_scan are skipped manifests."
 
 # --- 3. Optional APT image version smoke ------------------------------------
 if [ "${RT_M6_APT_SMOKE:-0}" = "1" ]; then

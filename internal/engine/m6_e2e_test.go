@@ -293,10 +293,11 @@ func TestM6EngineGatewayApprovalEndToEnd(t *testing.T) {
 	require.Equal(t, "sha256:"+strings.Repeat("a", 64), proposed["image_id"])
 	argv, ok := proposed["normalized_argv"].([]any)
 	require.True(t, ok)
-	require.NotEmpty(t, argv)
-	require.Equal(t, "/usr/bin/nmap", argv[0])
-	require.Contains(t, argv, "172.31.240.10")
-	require.Contains(t, argv, "3000")
+	require.Equal(t, []any{
+		"/usr/bin/nmap", "-n", "-Pn", "-sT", "--reason", "-T3",
+		"--max-retries", "2", "--host-timeout", "30s",
+		"-p", "3000", "-oX", "-", "--", "172.31.240.10",
+	}, argv)
 	var caps map[string]any
 	require.NoError(t, json.Unmarshal(mustMarshal(t, proposed["effective_l3_caps"]), &caps))
 	require.Equal(t, float64(100), caps["packets_per_second"])

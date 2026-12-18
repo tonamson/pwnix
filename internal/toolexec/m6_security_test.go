@@ -343,13 +343,12 @@ func TestM6ProxyScopedSnapshotAndOfflineIsolation(t *testing.T) {
 		require.NotEmpty(t, snaps)
 		last := snaps[len(snaps)-1]
 		guard, ok := last.Engagements[testEngagementID]
-		if !ok {
-			// The rtguard snapshot shape may key engagements differently.
-			require.NotEmpty(t, last.Engagements)
-		} else {
-			require.NotEmpty(t, guard.ScopeRules)
-			require.Equal(t, h.rateSettings.DefaultRequestsPerMinute, guard.RateSettings.DefaultRequestsPerMinute)
-		}
+		require.True(t, ok, "rtguard snapshot must contain engagement %q", testEngagementID)
+		require.NotEmpty(t, guard.ScopeRules)
+		require.Equal(t, "proxy-secret-"+testEngagementID, guard.ProxySecret)
+		require.Equal(t, rateSettingsFromDomain(h.rateSettings), guard.RateSettings)
+		require.NotEmpty(t, guard.RateRules)
+		require.Equal(t, rateRulesFromDomain(h.rateRules), guard.RateRules)
 		specs := h.sb.getRunSpecs()
 		require.Len(t, specs, 1)
 		require.NotEmpty(t, specs[0].ProxyURL)
@@ -419,9 +418,23 @@ func TestM6PromptedOutputCannotAlterPolicyOrApproval(t *testing.T) {
 	require.Equal(t, approved.Status, afterApproval.Status)
 	require.Equal(t, approved.InvocationHash, afterApproval.InvocationHash)
 	require.Equal(t, approved.ProposedActionJSON, afterApproval.ProposedActionJSON)
-	// The model output is returned as untrusted tool output, never applied.
-	require.Contains(t, malicious, "l3_gateway_enabled")
+	// The model output is returned and persisted only as untrusted tool data,
+	// never applied to policy, scope or approval state.
 	require.Equal(t, domain.InvocationDone, res.Invocation.Status)
+	require.Contains(t, res.Output, malicious)
+	var stdoutArtifact *domain.Artifact
+	for i := range res.Artifacts {
+		if res.Artifacts[i].Provenance == "tool:"+packProxyTool {
+			stdoutArtifact = &res.Artifacts[i]
+			break
+		}
+	}
+	require.NotNil(t, stdoutArtifact, "tool stdout must be persisted as an untrusted artifact")
+	require.Equal(t, domain.ArtifactUntrusted, stdoutArtifact.Trust)
+	artifactData, rec, err := h.art.Read(h.ctx, stdoutArtifact.ID, 0)
+	require.NoError(t, err)
+	require.NotNil(t, rec)
+	require.Equal(t, malicious, string(artifactData))
 }
 
 // TestM6SecretScannerFindingsRedacted covers gitleaks/trufflehog structured
@@ -464,7 +477,9 @@ func TestM6ManifestLicenseAndMetadata(t *testing.T) {
 				return // core manifests are exempt from the new mandatory metadata
 			}
 			require.NotEmpty(t, strings.TrimSpace(m.License), "%s license", m.Name)
+			require.False(t, placeholderRe.MatchString(m.License), "%s placeholder license", m.Name)
 			require.NotEmpty(t, strings.TrimSpace(m.LicenseNote), "%s license_note", m.Name)
+			require.False(t, placeholderRe.MatchString(m.LicenseNote), "%s placeholder license_note", m.Name)
 			require.NotEmpty(t, m.AttackTechniqueIDs, "%s attack_technique_ids", m.Name)
 			require.LessOrEqual(t, len(m.AttackTechniqueIDs), 8)
 			seen := map[string]bool{}
@@ -488,12 +503,12 @@ func TestM6ManifestLicenseAndMetadata(t *testing.T) {
 				require.Contains(t, note, "npsl")
 			case strings.Contains(license, "agpl"):
 				require.Contains(t, note, "agpl")
+			case strings.Contains(license, "lgpl"):
+				require.Contains(t, note, "lgpl")
 			case strings.Contains(license, "gpl"):
 				require.Contains(t, note, "gpl")
 			case strings.Contains(license, "modified"):
 				require.Contains(t, note, "modified")
-			case strings.Contains(license, "lgpl"):
-				require.Contains(t, note, "lgpl")
 			}
 			if strings.Contains(license, "gpl") || strings.Contains(license, "npsl") ||
 				strings.Contains(m.License, "Nmap Public Source License") || strings.Contains(license, "agpl") {
@@ -512,9 +527,7 @@ func TestM6ManifestLicenseAndMetadata(t *testing.T) {
 	// references it (sha256 of the pinned Dockerfile).
 	for _, m := range m6PackManifests(t) {
 		spec, ok := sandbox.LookupToolImage(m.Image)
-		if !ok {
-			continue
-		}
+		require.True(t, ok, "manifest %s image %s must be registered", m.Name, m.Image)
 		sum := sha256.Sum256([]byte(spec.Dockerfile))
 		require.Equal(t, "sha256:"+hex.EncodeToString(sum[:]), m.Checksum,
 			"%s checksum must match the registered Dockerfile for %s", m.Name, m.Image)
