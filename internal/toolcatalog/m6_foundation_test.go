@@ -270,6 +270,73 @@ func TestManifestM6NewFieldsInvalid(t *testing.T) {
 	}
 }
 
+func TestInspectInputSchemaRejectsMalformedRequired(t *testing.T) {
+	cases := []struct {
+		name         string
+		schema       string
+		wantErr      string
+		wantRequired []string
+	}{
+		{"valid array", `{"type":"object","required":["a","b"]}`, "", []string{"a", "b"}},
+		{"valid empty array", `{"type":"object","required":[]}`, "", nil},
+		{"object", `{"type":"object","required":{"a":true}}`, "required must be an array of strings", nil},
+		{"string", `{"type":"object","required":"a"}`, "required must be an array of strings", nil},
+		{"number", `{"type":"object","required":1}`, "required must be an array of strings", nil},
+		{"null", `{"type":"object","required":null}`, "required must be an array of strings", nil},
+		{"non-string entry", `{"type":"object","required":[1]}`, "required must contain non-empty strings", nil},
+		{"mixed entries", `{"type":"object","required":["a",1]}`, "required must contain non-empty strings", nil},
+		{"empty entry", `{"type":"object","required":[""]}`, "required must contain non-empty strings", nil},
+		{"whitespace entry", `{"type":"object","required":["  "]}`, "required must contain non-empty strings", nil},
+		{"nested entry", `{"type":"object","required":[["a"]]}`, "required must contain non-empty strings", nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var info inputSchemaInfo
+			var err error
+			require.NotPanics(t, func() {
+				info, err = inspectInputSchema(json.RawMessage(tc.schema))
+			})
+			if tc.wantErr != "" {
+				require.Error(t, err)
+				require.Contains(t, err.Error(), tc.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			for _, key := range tc.wantRequired {
+				require.True(t, info.requiredSet[key], "expected required key %q", key)
+			}
+		})
+	}
+}
+
+func TestManifestUsesCredentialsRejectsMalformedRequired(t *testing.T) {
+	cases := map[string]string{
+		"object":     `{}`,
+		"string":     `"credential_ref"`,
+		"non-string": `[1]`,
+		"mixed":      `["credential_ref",1]`,
+		"null":       `null`,
+	}
+	for name, required := range cases {
+		t.Run(name, func(t *testing.T) {
+			m := newPackValidManifest(t, "apt-internal")
+			m.UsesCredentials = true
+			m.ActionClasses = nil
+			m.InputSchema = json.RawMessage(fmt.Sprintf(`{
+				"type":"object",
+				"additionalProperties":false,
+				"properties":{"credential_ref":{"type":"string"}},
+				"required":%s
+			}`, required))
+			var err error
+			require.NotPanics(t, func() {
+				err = Validate(m)
+			})
+			require.Error(t, err)
+		})
+	}
+}
+
 func TestActionPolicyForManifestResolutionAndEscalation(t *testing.T) {
 	m := newPackValidManifest(t, "web-phase2")
 	m.Class = "active"

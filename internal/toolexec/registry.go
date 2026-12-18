@@ -310,11 +310,13 @@ func redactReflectValue(v reflect.Value, redactor intel.Redactor, depth int, act
 		if depth >= maxRedactionDepth {
 			return reflect.Zero(t)
 		}
+		// Build from zero so unexported fields are not copied. Named
+		// unexported fields are ignored by encoding/json, while anonymous
+		// unexported struct (or pointer-to-struct) fields can promote their
+		// exported fields into JSON; reflection cannot safely rewrite those
+		// unexported fields, so zeroing them fails closed without leaking.
 		out := reflect.New(t).Elem()
-		out.Set(v)
 		for i := 0; i < v.NumField(); i++ {
-			// Unexported fields are skipped safely; encoding/json omits them
-			// from serialized output unless a custom marshaler is involved.
 			if t.Field(i).PkgPath != "" {
 				continue
 			}
@@ -396,6 +398,23 @@ func redactReflectValue(v reflect.Value, redactor intel.Redactor, depth int, act
 	case reflect.Array:
 		if depth >= maxRedactionDepth {
 			return reflect.Zero(t)
+		}
+		if t.Elem().Kind() == reflect.Uint8 {
+			raw := make([]byte, v.Len())
+			for i := 0; i < v.Len(); i++ {
+				raw[i] = byte(v.Index(i).Uint())
+			}
+			redacted := redactByteSlice(raw, redactor)
+			// Fixed-size byte arrays cannot represent a changed redacted
+			// length; fail closed rather than retaining original bytes.
+			if len(redacted) != v.Len() {
+				return reflect.Zero(t)
+			}
+			out := reflect.New(t).Elem()
+			for i, b := range redacted {
+				out.Index(i).SetUint(uint64(b))
+			}
+			return out
 		}
 		out := reflect.New(t).Elem()
 		for i := 0; i < v.Len(); i++ {

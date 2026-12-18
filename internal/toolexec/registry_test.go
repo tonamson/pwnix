@@ -29,6 +29,41 @@ func (r fixedRedactor) RedactBytes(b []byte) []byte {
 
 var _ intel.Redactor = fixedRedactor{}
 
+type embeddedSecretInner struct {
+	Secret string `json:"secret"`
+	Safe   string `json:"safe"`
+}
+
+type embeddedSecretValue struct {
+	Public string `json:"public"`
+	embeddedSecretInner
+	named  embeddedSecretInner
+	hidden string
+}
+
+type embeddedSecretPointer struct {
+	Public string `json:"public"`
+	*embeddedSecretInner
+	named *embeddedSecretInner
+}
+
+type embeddedLeakResult struct {
+	Token      string                           `json:"token"`
+	Value      embeddedSecretValue              `json:"value"`
+	Pointer    embeddedSecretPointer            `json:"pointer"`
+	NilPointer embeddedSecretPointer            `json:"nil_pointer"`
+	Slice      []embeddedSecretValue            `json:"slice"`
+	Map        map[string]embeddedSecretPointer `json:"map"`
+}
+
+type byteArrayRecord struct {
+	ByteArr    [16]byte  `json:"byte_arr"`
+	Uint8Arr   [16]uint8 `json:"uint8_arr"`
+	SafeBytes  [5]byte   `json:"safe_bytes"`
+	SafeUint8  [5]uint8  `json:"safe_uint8"`
+	FailClosed [16]byte  `json:"fail_closed"`
+}
+
 type redactionNested struct {
 	Token string `json:"token"`
 }
@@ -318,4 +353,129 @@ func TestRegistryFileParserMapSliceAndNilRedactorRedaction(t *testing.T) {
 	require.NoError(t, err)
 	require.NotContains(t, string(encoded), "topsecret")
 	require.Contains(t, string(encoded), "[MASKED]")
+}
+
+func TestRegistryRedactsEmbeddedUnexportedStructs(t *testing.T) {
+	tool := fmt.Sprintf("m6-test-embedded-struct-tool-%d", registryTestSeq.Add(1))
+	orig := &embeddedLeakResult{
+		Token: "topsecret",
+		Value: embeddedSecretValue{
+			Public: "value-public-keep",
+			embeddedSecretInner: embeddedSecretInner{
+				Secret: "embedded-value-secret",
+				Safe:   "embedded-value-safe",
+			},
+			named:  embeddedSecretInner{Secret: "named-unexported-secret", Safe: "named-unexported-safe"},
+			hidden: "named-hidden-field",
+		},
+		Pointer: embeddedSecretPointer{
+			Public:              "pointer-public-keep",
+			embeddedSecretInner: &embeddedSecretInner{Secret: "embedded-pointer-secret", Safe: "embedded-pointer-safe"},
+			named:               &embeddedSecretInner{Secret: "named-pointer-secret", Safe: "named-pointer-safe"},
+		},
+		NilPointer: embeddedSecretPointer{
+			Public:              "nil-pointer-public-keep",
+			embeddedSecretInner: nil,
+			named:               nil,
+		},
+		Slice: []embeddedSecretValue{{
+			Public: "slice-public-keep",
+			embeddedSecretInner: embeddedSecretInner{
+				Secret: "slice-embedded-secret",
+				Safe:   "slice-embedded-safe",
+			},
+			named: embeddedSecretInner{Secret: "slice-named-secret", Safe: "slice-named-safe"},
+		}},
+		Map: map[string]embeddedSecretPointer{
+			"entry": {
+				Public:              "map-public-keep",
+				embeddedSecretInner: &embeddedSecretInner{Secret: "map-embedded-secret", Safe: "map-embedded-safe"},
+				named:               &embeddedSecretInner{Secret: "map-named-secret", Safe: "map-named-safe"},
+			},
+		},
+	}
+	require.NoError(t, RegisterFileParser(tool, func(files []CollectedFile) (any, error) {
+		return orig, nil
+	}))
+	redactor := fixedRedactor{replacements: [][2]string{{"topsecret", "[MASKED]"}}}
+	res, err := ParseToolOutputFilesWithRedactor(tool, []CollectedFile{{Path: "/work/out/a.txt", Data: []byte("x")}}, redactor)
+	require.NoError(t, err)
+	got, ok := res.(*embeddedLeakResult)
+	require.True(t, ok, "typed result must be preserved, got %T", res)
+	require.NotSame(t, orig, got)
+
+	encoded, err := json.Marshal(got)
+	require.NoError(t, err)
+	require.True(t, json.Valid(encoded))
+	text := string(encoded)
+	for _, leaked := range []string{
+		"topsecret",
+		"embedded-value-secret", "embedded-value-safe",
+		"named-unexported-secret", "named-unexported-safe",
+		"embedded-pointer-secret", "embedded-pointer-safe",
+		"named-pointer-secret", "named-pointer-safe",
+		"slice-embedded-secret", "slice-embedded-safe",
+		"slice-named-secret", "slice-named-safe",
+		"map-embedded-secret", "map-embedded-safe",
+		"map-named-secret", "map-named-safe",
+	} {
+		require.NotContains(t, text, leaked)
+	}
+	for _, kept := range []string{
+		"value-public-keep",
+		"pointer-public-keep",
+		"nil-pointer-public-keep",
+		"slice-public-keep",
+		"map-public-keep",
+		"[MASKED]",
+	} {
+		require.Contains(t, text, kept)
+	}
+	require.True(t, got.NilPointer.embeddedSecretInner == nil)
+	require.Equal(t, "value-public-keep", got.Value.Public)
+
+	// Originals remain untouched.
+	require.Equal(t, "embedded-value-secret", orig.Value.embeddedSecretInner.Secret)
+	require.Equal(t, "embedded-pointer-secret", orig.Pointer.embeddedSecretInner.Secret)
+	require.Equal(t, "topsecret", orig.Token)
+}
+
+func TestRegistryRedactsByteArrays(t *testing.T) {
+	tool := fmt.Sprintf("m6-test-byte-array-tool-%d", registryTestSeq.Add(1))
+	orig := &byteArrayRecord{}
+	copy(orig.ByteArr[:], "value=topsecret!")
+	copy(orig.Uint8Arr[:], "u=topsecret-0000")
+	copy(orig.SafeBytes[:], "keep!")
+	copy(orig.SafeUint8[:], "safe!")
+	copy(orig.FailClosed[:], "boom-12345678901")
+	require.NoError(t, RegisterFileParser(tool, func(files []CollectedFile) (any, error) {
+		return orig, nil
+	}))
+	redactor := fixedRedactor{replacements: [][2]string{
+		{"topsecret", "XXXXXXXXX"},
+		{"boom", "[MASKED]"},
+	}}
+	res, err := ParseToolOutputFilesWithRedactor(tool, []CollectedFile{{Path: "/work/out/a.bin", Data: []byte("x")}}, redactor)
+	require.NoError(t, err)
+	got, ok := res.(*byteArrayRecord)
+	require.True(t, ok, "typed result must be preserved, got %T", res)
+	require.NotSame(t, orig, got)
+	require.Equal(t, "value=XXXXXXXXX!", string(got.ByteArr[:]))
+	require.NotContains(t, string(got.ByteArr[:]), "topsecret")
+	require.Equal(t, "u=XXXXXXXXX-0000", string(got.Uint8Arr[:]))
+	require.NotContains(t, string(got.Uint8Arr[:]), "topsecret")
+	require.Equal(t, "keep!", string(got.SafeBytes[:]))
+	require.Equal(t, "safe!", string(got.SafeUint8[:]))
+	require.Equal(t, [16]byte{}, got.FailClosed, "length-changing array redaction must fail closed")
+
+	encoded, err := json.Marshal(got)
+	require.NoError(t, err)
+	require.NotContains(t, string(encoded), "topsecret")
+	require.NotContains(t, string(encoded), "boom")
+	require.Contains(t, string(encoded), `"fail_closed":[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]`)
+
+	// Originals remain untouched.
+	require.Equal(t, "value=topsecret!", string(orig.ByteArr[:]))
+	require.Equal(t, "u=topsecret-0000", string(orig.Uint8Arr[:]))
+	require.Equal(t, "boom-12345678901", string(orig.FailClosed[:]))
 }
