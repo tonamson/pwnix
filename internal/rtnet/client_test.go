@@ -247,3 +247,55 @@ func TestAdminClientRoundTripWithAdminHandler(t *testing.T) {
 	require.Empty(t, entries)
 	require.Equal(t, int64(0), next)
 }
+
+func TestAdminClientHealthRequiresAdminPathAndDefaultsHTTPClient(t *testing.T) {
+	var paths []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		paths = append(paths, r.URL.Path)
+		if r.URL.Path == "/health" {
+			_, _ = io.WriteString(w, `{"status":"ok"}`)
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = io.WriteString(w, `{"error":"not found"}`)
+	}))
+	t.Cleanup(srv.Close)
+
+	// nil *http.Client must fall back to the bounded default client and Health
+	// must call /admin/health (never the unauthenticated /health alias).
+	client := rtnet.NewAdminClient(srv.URL, "net-secret", nil)
+	require.Nil(t, client.HTTP)
+	err := client.Health(context.Background())
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "404")
+	require.Equal(t, []string{"/admin/health"}, paths)
+
+	// The default client is not installed globally on http.DefaultClient.
+	require.Zero(t, http.DefaultClient.Timeout)
+}
+
+func TestAdminClientAccepts2xxPolicyAndAuditAndRejects401(t *testing.T) {
+	t.Run("created policy response is 2xx", func(t *testing.T) {
+		client, hit := newRTNetAdminClientTestServer(t, func(w http.ResponseWriter, r *http.Request, _ adminClientHit) {
+			require.Equal(t, http.MethodPost, r.Method)
+			require.Equal(t, "/admin/policy", r.URL.Path)
+			require.Equal(t, "Bearer net-secret", r.Header.Get("Authorization"))
+			w.WriteHeader(http.StatusCreated)
+			_, _ = io.WriteString(w, `{"version":9}`)
+		})
+		version, err := client.PushPolicy(context.Background(), rtnet.PolicySnapshot{Version: 9})
+		require.NoError(t, err)
+		require.Equal(t, int64(9), version)
+		require.Equal(t, http.MethodPost, hit.Method)
+	})
+
+	t.Run("unauthorized audit surfaces 401", func(t *testing.T) {
+		client, _ := newRTNetAdminClientTestServer(t, func(w http.ResponseWriter, r *http.Request, _ adminClientHit) {
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = io.WriteString(w, `{"error":"unauthorized"}`)
+		})
+		_, _, err := client.AuditSince(context.Background(), 0)
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "401")
+	})
+}

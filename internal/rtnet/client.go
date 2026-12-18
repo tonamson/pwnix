@@ -14,7 +14,7 @@ import (
 )
 
 const (
-	defaultAdminClientTimeout = 10 * time.Second
+	defaultAdminClientTimeout = 5 * time.Second
 	maxAdminResponseBytes     = 8 << 20
 	maxAdminErrorBytes        = 4 << 10
 )
@@ -117,7 +117,7 @@ func (c *AdminClient) PushPolicy(ctx context.Context, snapshot PolicySnapshot) (
 		return 0, err
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return 0, adminResponseError(resp)
 	}
 	var out struct {
@@ -148,7 +148,7 @@ func (c *AdminClient) AuditSince(ctx context.Context, since int64) ([]AuditEntry
 		return nil, 0, err
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return nil, 0, adminResponseError(resp)
 	}
 	var out struct {

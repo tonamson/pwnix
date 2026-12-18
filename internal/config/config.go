@@ -80,6 +80,35 @@ type Config struct {
 	// TraceSampleRate is the per-call capture sampling probability in
 	// [0,1] (default 1.0). Override with RT_TRACE_SAMPLE_RATE.
 	TraceSampleRate float64
+	// MaxConcurrentNodes bounds concurrently executing DAG nodes in rtw
+	// (V2 U1 parallel scheduler). Override with RT_MAX_CONCURRENT_NODES
+	// (default 4; must be > 0).
+	MaxConcurrentNodes int
+	// SessionTTL is the default V2 session/VM lifetime. Override with
+	// RT_SESSION_TTL as a positive Go duration (default 60m).
+	SessionTTL time.Duration
+	// ReconcileInterval controls how often rtw reconciles orphan runtime
+	// workloads after the startup pass. Override with RT_RECONCILE_INTERVAL
+	// as a positive Go duration (default 60s).
+	ReconcileInterval time.Duration
+	// MinLabReplays is the minimum number of matching lab_replica PoC replay
+	// passes required by the verification gate. Override with
+	// RT_MIN_LAB_REPLAYS (default 1; must be >= 1).
+	MinLabReplays int
+	// QEMUImageDir is the rtw-visible directory where runtime.QEMURuntime
+	// validates base qcow2 images (ImageDir/<ref>). Override with
+	// RT_QEMU_IMAGE_DIR (default <DataDir>/vm-images). Operators must also
+	// provision the same base image into the dind DataVolume
+	// QEMUDataVolume (/data/<ref>) before creating real QEMU VMs.
+	QEMUImageDir string
+	// QEMURunnerImage is the local QEMU runner/helper image used by
+	// runtime.QEMURuntime. Override with RT_QEMU_RUNNER_IMAGE (default
+	// RT_LAB_QEMU_IMAGE when set, otherwise rt-qemu-runner:local).
+	QEMURunnerImage string
+	// QEMUDataVolume is the dind named volume mounted at /data for QEMU
+	// helpers/runners. Override with RT_QEMU_DATA_VOLUME (default
+	// rt-lab-vm-images).
+	QEMUDataVolume string
 }
 
 // DefaultLabWineImage is the canonical local Wine runner image ref.
@@ -168,6 +197,44 @@ func Load() (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
+	maxConcurrentNodes, err := envIntRange("RT_MAX_CONCURRENT_NODES", 4, 1, math.MaxInt32)
+	if err != nil {
+		return Config{}, err
+	}
+	sessionTTL, err := envPositiveDuration("RT_SESSION_TTL", 60*time.Minute)
+	if err != nil {
+		return Config{}, err
+	}
+	reconcileInterval, err := envPositiveDuration("RT_RECONCILE_INTERVAL", 60*time.Second)
+	if err != nil {
+		return Config{}, err
+	}
+	minLabReplays, err := envIntRange("RT_MIN_LAB_REPLAYS", 1, 1, math.MaxInt32)
+	if err != nil {
+		return Config{}, err
+	}
+	qemuImageDir, err := resolveDataSubdir(abs, "RT_QEMU_IMAGE_DIR", "vm-images")
+	if err != nil {
+		return Config{}, err
+	}
+	qemuRunnerImage := strings.TrimSpace(os.Getenv("RT_QEMU_RUNNER_IMAGE"))
+	if qemuRunnerImage == "" {
+		if labQEMUImage != "" {
+			qemuRunnerImage = labQEMUImage
+		} else {
+			qemuRunnerImage = DefaultQEMURunnerImage
+		}
+	}
+	if err := validateLocalLabImage("RT_QEMU_RUNNER_IMAGE", qemuRunnerImage); err != nil {
+		return Config{}, err
+	}
+	qemuDataVolume := strings.TrimSpace(os.Getenv("RT_QEMU_DATA_VOLUME"))
+	if qemuDataVolume == "" {
+		qemuDataVolume = DefaultQEMUDataVolume
+	}
+	if err := validateQEMUDataVolume(qemuDataVolume); err != nil {
+		return Config{}, err
+	}
 	return Config{
 		DataDir:                   abs,
 		DBPath:                    filepath.Join(abs, "rt.db"),
@@ -192,7 +259,41 @@ func Load() (Config, error) {
 		TrajectoryBlobDir:         trajectoryBlobDir,
 		TraceMaxBlobBytes:         traceMaxBlobBytes,
 		TraceSampleRate:           traceSampleRate,
+		MaxConcurrentNodes:        int(maxConcurrentNodes),
+		SessionTTL:                sessionTTL,
+		ReconcileInterval:         reconcileInterval,
+		MinLabReplays:             int(minLabReplays),
+		QEMUImageDir:              qemuImageDir,
+		QEMURunnerImage:           qemuRunnerImage,
+		QEMUDataVolume:            qemuDataVolume,
 	}, nil
+}
+
+// DefaultQEMURunnerImage is the canonical local QEMU runner/helper image ref.
+const DefaultQEMURunnerImage = "rt-qemu-runner:local"
+
+// DefaultQEMUDataVolume is the dind named volume mounted at /data for QEMU
+// base images and per-VM overlays (matches compose rt-lab-vm-images).
+const DefaultQEMUDataVolume = "rt-lab-vm-images"
+
+func validateQEMUDataVolume(name string) error {
+	if name == "" || len(name) > 255 || name == "." || name == ".." || strings.Contains(name, "..") {
+		return fmt.Errorf("RT_QEMU_DATA_VOLUME must be a valid Docker volume name")
+	}
+	for i := 0; i < len(name); i++ {
+		c := name[i]
+		switch {
+		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z':
+		case c >= '0' && c <= '9':
+		case c == '.', c == '_', c == '-':
+			if i == 0 {
+				return fmt.Errorf("RT_QEMU_DATA_VOLUME must be a valid Docker volume name")
+			}
+		default:
+			return fmt.Errorf("RT_QEMU_DATA_VOLUME must be a valid Docker volume name")
+		}
+	}
+	return nil
 }
 
 // resolveDataSubdir resolves an optional path override relative to the
@@ -256,6 +357,21 @@ func envIntRange(key string, fallback, min, max int64) (int64, error) {
 		return 0, fmt.Errorf("%s must be an integer between %d and %d", key, min, max)
 	}
 	return v, nil
+}
+
+// envPositiveDuration parses a positive Go duration (for example "60m" or
+// "30s"). Zero, negative, or unparseable values fail closed with the env key
+// named in the error.
+func envPositiveDuration(key string, fallback time.Duration) (time.Duration, error) {
+	raw := strings.TrimSpace(os.Getenv(key))
+	if raw == "" {
+		return fallback, nil
+	}
+	d, err := time.ParseDuration(raw)
+	if err != nil || d <= 0 {
+		return 0, fmt.Errorf("%s must be a positive duration (for example 60m or 30s)", key)
+	}
+	return d, nil
 }
 
 func envSeconds(key string, fallback time.Duration) (time.Duration, error) {

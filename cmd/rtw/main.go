@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	mathrand "math/rand/v2"
 	"net"
+	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -19,6 +20,7 @@ import (
 	"time"
 
 	"rtresearch/internal/agents"
+	"rtresearch/internal/approval"
 	"rtresearch/internal/artifacts"
 	"rtresearch/internal/cloudbroker"
 	"rtresearch/internal/config"
@@ -37,16 +39,19 @@ import (
 	"rtresearch/internal/logging"
 	"rtresearch/internal/oast"
 	"rtresearch/internal/phase3tools"
+	"rtresearch/internal/policy"
 	"rtresearch/internal/providers"
 	"rtresearch/internal/queue"
 	"rtresearch/internal/rtguard"
 	"rtresearch/internal/rtnet"
+	runtimepkg "rtresearch/internal/runtime"
 	"rtresearch/internal/sandbox"
 	"rtresearch/internal/secrets"
 	"rtresearch/internal/store"
 	"rtresearch/internal/toolexec"
 	"rtresearch/internal/trajectory"
 	"rtresearch/internal/vault"
+	"rtresearch/internal/verify"
 )
 
 const (
@@ -286,6 +291,26 @@ func run() error {
 		return err
 	}
 
+	// V2 U1: after rtguard health succeeds, generate a second random admin
+	// token, ensure the shared rtnet container via EnsureNet (returns the
+	// existing GuardEndpoint), and fail closed unless the single rtnet admin
+	// client answers bearer-authenticated GET /admin/health.
+	netAdminToken, err := generateAdminToken()
+	if err != nil {
+		logger.Error("generate rtnet admin token", "error", err)
+		return err
+	}
+	netEndpoint, err := manager.EnsureNet(ctx, netAdminToken)
+	if err != nil {
+		logger.Error("ensure rtnet", "error", err)
+		return err
+	}
+	netAdminClient, err := newRTNetAdminClient(ctx, netEndpoint, netAdminToken, nil)
+	if err != nil {
+		logger.Error("verify rtnet admin", "error", err)
+		return err
+	}
+
 	q := queue.NewSQLite(st.DB())
 	vaultSvc := &vault.Service{Store: st, Sealer: sealer}
 	redactor := vault.NewRedactor()
@@ -303,16 +328,6 @@ func run() error {
 	agentSet := agents.NewSet(gwClient)
 	artStore := &artifacts.Store{Records: st, Dir: filepath.Join(cfg.DataDir, "artifacts")}
 	proxySecrets := &proxySecretStore{}
-	// rtnet is deliberately NOT provisioned or health-checked here: it is built
-	// and started lazily by sandbox.Manager.EnsureNet on the first gateway tool
-	// call. The admin client uses the deterministic dind admin endpoint and is
-	// only contacted after EnsureNet succeeds.
-	netAdminToken, err := generateAdminToken()
-	if err != nil {
-		logger.Error("generate rtnet admin token", "error", err)
-		return err
-	}
-	netAdminClient := rtnet.NewAdminClient(rtnetAdminURLForManager(manager), netAdminToken, nil)
 	tools := buildToolExecutor(st, artStore, manager, adminClient, netAdminClient, proxySecrets.get, netAdminToken)
 	cloudBroker := buildCloudBroker(st, sealer, cfg.AllowInsecureLabEndpoints)
 	configureCloudExecutor(tools, cloudBroker, manager, st)
@@ -344,7 +359,12 @@ func run() error {
 		Artifacts: artStore,
 		Now:       time.Now,
 	}
-	eng := engine.New(engine.Config{
+	v2Wiring, err := buildV2Wiring(st, dindClient, vaultSvc, redactor, cfg)
+	if err != nil {
+		logger.Error("build v2 runtime wiring", "error", err)
+		return err
+	}
+	eng := newWorkerEngine(cfg, engine.Config{
 		Store:         st,
 		Queue:         q,
 		Agents:        agentSet,
@@ -360,7 +380,7 @@ func run() error {
 		Artifacts:     artStore,
 		Phase3Tools:   phase3Exec,
 		LabServices:   labRuntime.Manager,
-	})
+	}, v2Wiring)
 	phase3Exec.Jobs = eng
 	if err := registerPhase3InternalTools(phase3Exec); err != nil {
 		logger.Error("register phase3 internal tools", "error", err)
@@ -380,7 +400,11 @@ func run() error {
 	if err := runLabMaintenanceOnce(ctx, st, labRuntime.Manager); err != nil {
 		logger.Warn("startup lab reconcile failed", "error", err)
 	}
+	if err := runOrphanReconcileOnce(ctx, st, v2Wiring.Runtimes, logger); err != nil {
+		logger.Warn("startup orphan reconcile failed", "error", err)
+	}
 	logger.Info("rtguard ready", "admin_url", guard.AdminURL, "container_id", guard.ContainerID)
+	logger.Info("rtnet ready", "admin_url", netEndpoint.AdminURL, "container_id", netEndpoint.ContainerID)
 	logger.Info("rtw ready", "worker_id", cfg.WorkerID)
 
 	schedCtx, cancelSched := context.WithCancel(ctx)
@@ -412,6 +436,15 @@ func run() error {
 	} else {
 		close(labSchedDone)
 	}
+	reconcileDone := make(chan struct{})
+	if cfg.ReconcileInterval > 0 {
+		go func() {
+			defer close(reconcileDone)
+			runOrphanReconcileScheduler(schedCtx, cfg.ReconcileInterval, logger, st, v2Wiring.Runtimes)
+		}()
+	} else {
+		close(reconcileDone)
+	}
 
 	loop := engine.NewWorkerLoop(eng, logger)
 	loopErr := make(chan error, 1)
@@ -435,6 +468,7 @@ func run() error {
 	<-schedDone
 	<-curatorSchedDone
 	<-labSchedDone
+	<-reconcileDone
 	if labRuntime != nil {
 		if cleanupErr := cleanupLabServicesOnShutdown(ctx, labRuntime.Manager); cleanupErr != nil {
 			logger.Warn("shutdown lab cleanup failed", "error", cleanupErr)
@@ -637,6 +671,164 @@ func configureCloudExecutor(
 	ex.CloudBroker = broker
 	ex.CloudRunner = runner
 	ex.CloudSettings = settings
+}
+
+// v2Wiring groups the V2 U1 runtime, cleanup and verification services shared
+// by the rtw worker engine and periodic orphan reconciler.
+type v2Wiring struct {
+	Vault     *vault.Service
+	Redactor  *vault.Redactor
+	Approvals *approval.Service
+	Verify    *verify.Service
+	Caps      *policy.CapTracker
+	Runtimes  map[string]runtimepkg.RuntimeProvider
+	Cleanup   *engine.CleanupOrchestrator
+}
+
+// newRTNetAdminClient builds the single rtnet AdminClient for a validated
+// EnsureNet endpoint and fails closed unless bearer-authenticated
+// GET /admin/health succeeds. It never falls back to an unauthenticated
+// /health path or a second admin client type.
+func newRTNetAdminClient(ctx context.Context, endpoint sandbox.GuardEndpoint, token string, httpClient *http.Client) (*rtnet.AdminClient, error) {
+	baseURL := strings.TrimSpace(endpoint.AdminURL)
+	if baseURL == "" {
+		return nil, errors.New("rtw: rtnet admin endpoint is not configured")
+	}
+	if strings.TrimSpace(token) == "" {
+		return nil, errors.New("rtw: rtnet admin token is required")
+	}
+	client := rtnet.NewAdminClient(baseURL, token, httpClient)
+	if err := client.Health(ctx); err != nil {
+		return nil, fmt.Errorf("rtw: verify rtnet admin health: %w", err)
+	}
+	return client, nil
+}
+
+// buildV2Wiring constructs the V2 U1 services/runtimes passed into the worker
+// engine. Construction performs no dind or network calls. QEMURuntime expects
+// matching base qcow2 images in cfg.QEMUImageDir (rtw-visible ImageDir/<ref>)
+// AND in the dind named DataVolume cfg.QEMUDataVolume (/data/<ref>); see
+// compose.yaml for the operator provisioning contract. QEMU Reset requires a
+// prior Snapshot and a stopped/quiesced runner (Task 6 contract).
+func buildV2Wiring(st *store.Store, dindClient *dind.Client, vaultSvc *vault.Service, redactor *vault.Redactor, cfg config.Config) (*v2Wiring, error) {
+	if st == nil {
+		return nil, errors.New("rtw: store is not configured")
+	}
+	if dindClient == nil {
+		return nil, errors.New("rtw: dind client is not configured")
+	}
+	if vaultSvc == nil {
+		return nil, errors.New("rtw: vault service is not configured")
+	}
+	if vaultSvc.Store == nil {
+		return nil, errors.New("rtw: vault store is not configured")
+	}
+	if vaultSvc.Sealer == nil {
+		return nil, errors.New("rtw: vault sealer is not configured")
+	}
+	if vaultSvc.Redactor == nil && redactor != nil {
+		vaultSvc.Redactor = redactor
+	}
+	now := time.Now
+	approvals := &approval.Service{Store: st, Now: now}
+	verifySvc := &verify.Service{Store: st, Now: now, MinLabReplays: cfg.MinLabReplays}
+	capTracker := &policy.CapTracker{Store: st, Now: now}
+	dindRuntime := &runtimepkg.DindRuntime{
+		Engine:   dindClient,
+		Vault:    vaultSvc,
+		Redactor: redactor,
+		Now:      now,
+	}
+	imageDir := strings.TrimSpace(cfg.QEMUImageDir)
+	if imageDir == "" {
+		imageDir = filepath.Join(cfg.DataDir, "vm-images")
+	}
+	runnerImage := strings.TrimSpace(cfg.QEMURunnerImage)
+	if runnerImage == "" {
+		runnerImage = config.DefaultQEMURunnerImage
+	}
+	dataVolume := strings.TrimSpace(cfg.QEMUDataVolume)
+	if dataVolume == "" {
+		dataVolume = config.DefaultQEMUDataVolume
+	}
+	qemuRuntime := &runtimepkg.QEMURuntime{
+		Engine:      dindClient,
+		ImageDir:    imageDir,
+		RunnerImage: runnerImage,
+		DataVolume:  dataVolume,
+		Now:         now,
+	}
+	runtimes := map[string]runtimepkg.RuntimeProvider{
+		runtimepkg.ProviderDind: dindRuntime,
+		runtimepkg.ProviderQEMU: qemuRuntime,
+	}
+	// The cleanup orchestrator's built-in default session executor executes
+	// domain.CleanupKindSession actions against Runtimes[provider] and
+	// force-cleans the container/VM; no duplicate executor is registered.
+	cleanup := &engine.CleanupOrchestrator{
+		Store:    st,
+		Runtimes: runtimes,
+		Now:      now,
+	}
+	return &v2Wiring{
+		Vault:     vaultSvc,
+		Redactor:  redactor,
+		Approvals: approvals,
+		Verify:    verifySvc,
+		Caps:      capTracker,
+		Runtimes:  runtimes,
+		Cleanup:   cleanup,
+	}, nil
+}
+
+// newWorkerEngine constructs the rtw worker engine with the V2 U1 scheduler,
+// session TTL, runtimes, cleanup, vault, approvals, caps, redactor and verify
+// wiring applied to ec.
+func newWorkerEngine(cfg config.Config, ec engine.Config, wiring *v2Wiring) *engine.Engine {
+	ec.MaxConcurrentNodes = cfg.MaxConcurrentNodes
+	ec.SessionTTL = cfg.SessionTTL
+	if wiring != nil {
+		ec.Runtimes = wiring.Runtimes
+		ec.Cleanup = wiring.Cleanup
+		ec.Caps = wiring.Caps
+		ec.Approvals = wiring.Approvals
+		ec.Vault = wiring.Vault
+		ec.Redactor = wiring.Redactor
+		ec.Verify = wiring.Verify
+	}
+	return engine.New(ec)
+}
+
+// runOrphanReconcileOnce performs one startup/periodic orphan reconciliation
+// pass over active engagements using the configured runtime providers.
+func runOrphanReconcileOnce(ctx context.Context, st *store.Store, runtimes map[string]runtimepkg.RuntimeProvider, logger *slog.Logger) error {
+	return engine.ReconcileOrphans(ctx, st, runtimes, logger, time.Now().UTC())
+}
+
+// runOrphanReconcileScheduler ticks ReconcileOrphans until ctx is cancelled.
+// Interval <= 0 disables periodic scheduling.
+func runOrphanReconcileScheduler(ctx context.Context, interval time.Duration, logger *slog.Logger, st *store.Store, runtimes map[string]runtimepkg.RuntimeProvider) {
+	if interval <= 0 {
+		return
+	}
+	if logger == nil {
+		logger = slog.Default()
+	}
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			if ctx.Err() != nil {
+				return
+			}
+			if err := runOrphanReconcileOnce(ctx, st, runtimes, logger); err != nil && ctx.Err() == nil {
+				logger.Warn("orphan reconcile pass failed", "error", err)
+			}
+		}
+	}
 }
 
 // generateAdminToken returns a random 32-byte hex token for the rtguard admin

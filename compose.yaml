@@ -239,6 +239,74 @@ services:
       timeout: 3s
       retries: 10
 
+  # Hybrid APT lab (V2 U1): Samba AD DC + Alpine Linux member client on an
+  # isolated bridge network. Profile-gated so the default stack stays
+  # dind/rtd/rtw-only; never attached to control or dind-net.
+  #
+  # lab-apt-net defaults to subnet 172.33.10.0/24 with static IP:
+  #   samba-ad  172.33.10.10 (RT_SAMBA_REALM=LAB.RT, RT_SAMBA_DOMAIN=LAB)
+  # Override RT_LAB_APT_SUBNET and RT_LAB_APT_IP together when that subnet is
+  # already allocated. RT_SAMBA_ADMIN_PASSWORD defaults to "LabPassw0rd!" for
+  # isolated lab use only; never reuse that value outside the lab or expose
+  # this profile to an untrusted network.
+  samba-ad:
+    build:
+      context: .
+      dockerfile: docker/lab-samba-ad.Dockerfile
+    profiles: ["lab-apt"]
+    hostname: samba-ad
+    environment:
+      RT_SAMBA_REALM: LAB.RT
+      RT_SAMBA_DOMAIN: LAB
+      RT_SAMBA_ADMIN_PASSWORD: "${RT_SAMBA_ADMIN_PASSWORD:-LabPassw0rd!}"
+    networks:
+      lab-apt-net:
+        ipv4_address: "${RT_LAB_APT_IP:-172.33.10.10}"
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - >-
+          ldapsearch -x -H ldap://127.0.0.1:389 -s base namingContexts
+          >/dev/null 2>&1 && bash -c 'exec 3<>/dev/tcp/127.0.0.1/445'
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 20s
+
+  member:
+    build:
+      context: .
+      dockerfile: docker/lab-apt-member.Dockerfile
+    profiles: ["lab-apt"]
+    depends_on:
+      samba-ad:
+        condition: service_healthy
+    networks: [lab-apt-net]
+
+  # Optional QEMU Windows VM profile (V2 U1 skeleton; no host KVM/network
+  # privileges). The named volume holds windows.qcow2 and any VM overlays.
+  # Base image provisioning contract for runtime.QEMURuntime: Create validates
+  # <DataDir>/vm-images/<ref> (or RT_QEMU_IMAGE_DIR when wired) on the rtw
+  # filesystem AND the qemu-img/qemu-system-x86_64 helpers read /data/<ref>
+  # from dind's named DataVolume matching RT_QEMU_DATA_VOLUME (default
+  # rt-lab-vm-images). Operators must provision the same base qcow2 into both
+  # locations before creating a VM; otherwise real helpers fail closed with a
+  # missing backing file. QEMU Reset also requires a prior Snapshot and a
+  # stopped/quiesced runner. Never attached to control or dind-net.
+  qemu-windows:
+    build:
+      context: .
+      dockerfile: docker/qemu-runner.Dockerfile
+    profiles: ["qemu-windows"]
+    network_mode: none
+    # The runner image defaults ENTRYPOINT to ["/bin/sh","-c"] for helper
+    # executions; clear it here so the compose command runs qemu directly
+    # (otherwise only the first token would be interpreted as the script).
+    entrypoint: []
+    volumes:
+      - rt-lab-vm-images:/data
+    command: qemu-system-x86_64 -m 4096 -smp 2 -drive file=/data/windows.qcow2,if=virtio -nographic -no-reboot
+
 networks:
   control: {}
   dind-net: {}
@@ -248,6 +316,10 @@ networks:
         - subnet: "${RT_LAB_SUBNET:-172.31.240.0/24}"
   lab-cloud-net:
     internal: true
+  lab-apt-net:
+    ipam:
+      config:
+        - subnet: "${RT_LAB_APT_SUBNET:-172.33.10.0/24}"
 
 volumes:
   go-mod:
@@ -256,3 +328,4 @@ volumes:
   npm-cache:
   rt-data:
   dind-data:
+  rt-lab-vm-images:

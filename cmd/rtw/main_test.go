@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"testing"
 	"time"
@@ -25,10 +27,12 @@ import (
 	"rtresearch/internal/phase3tools"
 	"rtresearch/internal/rtguard"
 	"rtresearch/internal/rtnet"
+	runtimepkg "rtresearch/internal/runtime"
 	"rtresearch/internal/sandbox"
 	"rtresearch/internal/secrets"
 	"rtresearch/internal/store"
 	"rtresearch/internal/toolexec"
+	"rtresearch/internal/vault"
 )
 
 func TestBuildCuratorPipelineWiresDependencies(t *testing.T) {
@@ -69,6 +73,201 @@ func TestGenerateAdminToken(t *testing.T) {
 	other, err := generateAdminToken()
 	require.NoError(t, err)
 	require.NotEqual(t, token, other)
+}
+
+func TestRtwConfigDefaultsUsedByV2Wiring(t *testing.T) {
+	t.Setenv("RT_DATA_DIR", filepath.Join(t.TempDir(), "data"))
+	for _, key := range []string{
+		"RT_MAX_CONCURRENT_NODES", "RT_SESSION_TTL", "RT_RECONCILE_INTERVAL", "RT_MIN_LAB_REPLAYS",
+		"RT_QEMU_IMAGE_DIR", "RT_QEMU_RUNNER_IMAGE", "RT_QEMU_DATA_VOLUME",
+	} {
+		t.Setenv(key, "")
+	}
+	cfg, err := config.Load()
+	require.NoError(t, err)
+	require.Equal(t, 4, cfg.MaxConcurrentNodes)
+	require.Equal(t, 60*time.Minute, cfg.SessionTTL)
+	require.Equal(t, 60*time.Second, cfg.ReconcileInterval)
+	require.Equal(t, 1, cfg.MinLabReplays)
+
+	ctx := context.Background()
+	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "rt.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, st.Close()) })
+	sealer, err := secrets.New(bytes.Repeat([]byte{0x62}, 32))
+	require.NoError(t, err)
+	engineClient, err := dind.New("http://127.0.0.1:1", nil)
+	require.NoError(t, err)
+	vaultSvc := &vault.Service{Store: st, Sealer: sealer}
+	wiring, err := buildV2Wiring(st, engineClient, vaultSvc, vault.NewRedactor(), cfg)
+	require.NoError(t, err)
+	require.Equal(t, 1, wiring.Verify.MinLabReplays)
+	qemuRT, ok := wiring.Runtimes[runtimepkg.ProviderQEMU].(*runtimepkg.QEMURuntime)
+	require.True(t, ok)
+	require.Equal(t, filepath.Join(cfg.DataDir, "vm-images"), qemuRT.ImageDir)
+	require.Equal(t, "rt-qemu-runner:local", qemuRT.RunnerImage)
+	require.Equal(t, "rt-lab-vm-images", qemuRT.DataVolume)
+	eng := newWorkerEngine(cfg, engine.Config{Store: st, WorkerID: "rtw-defaults"}, wiring)
+	require.Equal(t, 4, eng.MaxConcurrentNodes)
+	require.Equal(t, 60*time.Minute, eng.SessionTTL)
+}
+
+func TestRtwRTNetAdminClientEndpointHealthFailClosed(t *testing.T) {
+	ctx := context.Background()
+	var gotPath, gotAuth string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		gotAuth = r.Header.Get("Authorization")
+		if r.URL.Path == "/admin/health" && r.Header.Get("Authorization") == "Bearer net-admin-token" {
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"status":"ok"}`))
+			return
+		}
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write([]byte(`{"error":"unauthorized"}`))
+	}))
+	t.Cleanup(srv.Close)
+
+	client, err := newRTNetAdminClient(ctx, sandbox.GuardEndpoint{AdminURL: srv.URL}, "net-admin-token", srv.Client())
+	require.NoError(t, err)
+	require.NotNil(t, client)
+	require.Equal(t, "/admin/health", gotPath)
+	require.Equal(t, "Bearer net-admin-token", gotAuth)
+	require.Equal(t, srv.URL, client.BaseURL)
+	require.Equal(t, "net-admin-token", client.Token)
+	require.Same(t, srv.Client(), client.HTTP)
+
+	// Wrong bearer token fails closed.
+	_, err = newRTNetAdminClient(ctx, sandbox.GuardEndpoint{AdminURL: srv.URL}, "wrong-token", srv.Client())
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "401")
+
+	// The unauthenticated /health alias must never satisfy the admin health
+	// gate; only /admin/health does.
+	aliasSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		if r.URL.Path == "/health" {
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"status":"ok"}`))
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = w.Write([]byte(`{"error":"not found"}`))
+	}))
+	t.Cleanup(aliasSrv.Close)
+	_, err = newRTNetAdminClient(ctx, sandbox.GuardEndpoint{AdminURL: aliasSrv.URL}, "net-admin-token", aliasSrv.Client())
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "404")
+	require.Equal(t, "/admin/health", gotPath)
+
+	// Missing endpoint/token and unreachable endpoint fail closed.
+	_, err = newRTNetAdminClient(ctx, sandbox.GuardEndpoint{}, "net-admin-token", srv.Client())
+	require.Error(t, err)
+	_, err = newRTNetAdminClient(ctx, sandbox.GuardEndpoint{AdminURL: srv.URL}, "", srv.Client())
+	require.Error(t, err)
+	closed := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	closedURL := closed.URL
+	closed.Close()
+	_, err = newRTNetAdminClient(ctx, sandbox.GuardEndpoint{AdminURL: closedURL}, "net-admin-token", nil)
+	require.Error(t, err)
+}
+
+func TestRtwV2WiringRuntimeEngineAndVerifyConfig(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	st, err := store.Open(ctx, filepath.Join(dir, "rt.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, st.Close()) })
+	sealer, err := secrets.New(bytes.Repeat([]byte{0x61}, 32))
+	require.NoError(t, err)
+	engineClient, err := dind.New("http://127.0.0.1:1", nil)
+	require.NoError(t, err)
+	vaultSvc := &vault.Service{Store: st, Sealer: sealer}
+	redactor := vault.NewRedactor()
+	vaultSvc.Redactor = redactor
+
+	cfg := config.Config{
+		DataDir:            dir,
+		MaxConcurrentNodes: 6,
+		SessionTTL:         45 * time.Minute,
+		ReconcileInterval:  20 * time.Second,
+		MinLabReplays:      3,
+		QEMUImageDir:       filepath.Join(dir, "custom-vm-images"),
+		QEMURunnerImage:    "rt-qemu-runner:test",
+		QEMUDataVolume:     "rt-lab-vm-images-test",
+	}
+	wiring, err := buildV2Wiring(st, engineClient, vaultSvc, redactor, cfg)
+	require.NoError(t, err)
+	require.Same(t, vaultSvc, wiring.Vault)
+	require.Same(t, redactor, wiring.Redactor)
+	require.NotNil(t, wiring.Approvals)
+	require.Same(t, st, wiring.Approvals.Store)
+	require.NotNil(t, wiring.Approvals.Now)
+	require.NotNil(t, wiring.Verify)
+	require.Same(t, st, wiring.Verify.Store)
+	require.Equal(t, 3, wiring.Verify.MinLabReplays)
+	require.NotNil(t, wiring.Verify.Now)
+	require.NotNil(t, wiring.Caps)
+	require.Same(t, st, wiring.Caps.Store)
+	require.NotNil(t, wiring.Caps.Now)
+	require.Len(t, wiring.Runtimes, 2)
+
+	dindRT, ok := wiring.Runtimes[runtimepkg.ProviderDind].(*runtimepkg.DindRuntime)
+	require.True(t, ok, "dind runtime must be wired")
+	require.Same(t, engineClient, dindRT.Engine)
+	require.Same(t, vaultSvc, dindRT.Vault)
+	require.Same(t, redactor, dindRT.Redactor)
+	require.NotNil(t, dindRT.Now)
+
+	qemuRT, ok := wiring.Runtimes[runtimepkg.ProviderQEMU].(*runtimepkg.QEMURuntime)
+	require.True(t, ok, "qemu runtime must be wired")
+	require.Same(t, engineClient, qemuRT.Engine)
+	require.Equal(t, filepath.Join(dir, "custom-vm-images"), qemuRT.ImageDir)
+	require.Equal(t, "rt-qemu-runner:test", qemuRT.RunnerImage)
+	require.Equal(t, "rt-lab-vm-images-test", qemuRT.DataVolume)
+	require.NotNil(t, qemuRT.Now)
+
+	require.NotNil(t, wiring.Cleanup)
+	require.Same(t, st, wiring.Cleanup.Store)
+	require.Equal(t, wiring.Runtimes, wiring.Cleanup.Runtimes)
+	require.NotNil(t, wiring.Cleanup.Now)
+	require.Empty(t, wiring.Cleanup.Executors, "built-in default session executor handles cleanup_kind=session")
+
+	eng := newWorkerEngine(cfg, engine.Config{Store: st, WorkerID: "rtw-test"}, wiring)
+	require.NotNil(t, eng)
+	require.Equal(t, 6, eng.MaxConcurrentNodes)
+	require.Equal(t, 45*time.Minute, eng.SessionTTL)
+	require.Equal(t, wiring.Runtimes, eng.Runtimes)
+	require.Same(t, wiring.Cleanup, eng.Cleanup)
+	require.Same(t, wiring.Caps, eng.Caps)
+	require.Same(t, wiring.Caps, eng.CapTracker)
+	require.Same(t, wiring.Approvals, eng.Approvals)
+	require.Same(t, wiring.Vault, eng.Vault)
+	require.Same(t, redactor, eng.Redactor)
+	require.Same(t, wiring.Verify, eng.Verify)
+
+	// Empty QEMU config fields fall back to defaults derived from DataDir and
+	// config constants so the runtime validates host images under
+	// <DataDir>/vm-images and uses the compose volume name rt-lab-vm-images.
+	defaultWiring, err := buildV2Wiring(st, engineClient, vaultSvc, redactor, config.Config{DataDir: dir, MinLabReplays: 1})
+	require.NoError(t, err)
+	defaultQEMU, ok := defaultWiring.Runtimes[runtimepkg.ProviderQEMU].(*runtimepkg.QEMURuntime)
+	require.True(t, ok)
+	require.Equal(t, filepath.Join(dir, "vm-images"), defaultQEMU.ImageDir)
+	require.Equal(t, config.DefaultQEMURunnerImage, defaultQEMU.RunnerImage)
+	require.Equal(t, config.DefaultQEMUDataVolume, defaultQEMU.DataVolume)
+	require.Equal(t, "rt-lab-vm-images", defaultQEMU.DataVolume)
+	require.Equal(t, "rt-qemu-runner:local", defaultQEMU.RunnerImage)
+
+	// Missing dependencies fail closed at construction.
+	_, err = buildV2Wiring(nil, engineClient, vaultSvc, redactor, cfg)
+	require.Error(t, err)
+	_, err = buildV2Wiring(st, nil, vaultSvc, redactor, cfg)
+	require.Error(t, err)
+	_, err = buildV2Wiring(st, engineClient, nil, redactor, cfg)
+	require.Error(t, err)
+	_, err = buildV2Wiring(st, engineClient, &vault.Service{Store: st}, redactor, cfg)
+	require.Error(t, err)
 }
 
 func TestProxySecretStoreStablePerEngagement(t *testing.T) {

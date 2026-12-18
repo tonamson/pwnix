@@ -1,0 +1,140 @@
+#!/usr/bin/env bash
+# Optional lab-apt smoke checks for the hybrid Samba AD + Linux member lab.
+#
+# Always runs script syntax + compose config checks (when docker compose is
+# available). Live smoke is opt-in via RT_LAB_APT_LIVE=1: brings up the
+# isolated lab-apt profile, verifies LDAP namingContexts DC=lab,DC=rt and
+# Kerberos/LDAP/SMB ports 88/389/445 from inside the member container, then
+# stops/removes only lab-apt services/network unless RT_KEEP_LAB_APT=1.
+# No external hosts are contacted (LDAP/port checks target the lab IP only).
+set -eu
+
+SELF_DIR="$(cd "$(dirname "$0")" && pwd)"
+ROOT="$(cd "${SELF_DIR}/.." && pwd)"
+SELF="${SELF_DIR}/$(basename "$0")"
+RT_LAB_APT_SCRIPT="${SELF_DIR}/rt-lab-apt.sh"
+cd "$ROOT"
+
+export COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME:-rt-research}"
+LAB_APT_IP="${RT_LAB_APT_IP:-172.33.10.10}"
+
+usage() {
+  cat <<'EOF'
+Usage: scripts/lab-apt-smoke.sh [--help]
+
+Checks:
+  1. bash/sh syntax check of this script and scripts/rt-lab-apt.sh (always).
+  2. `docker compose config` for default and
+     `--profile lab-apt --profile qemu-windows` when docker compose is
+     available; default compose stays dind/rtd/rtw.
+  3. Live optional smoke only when RT_LAB_APT_LIVE=1:
+     - starts `docker compose --profile lab-apt up -d --wait` (samba-ad +
+       member on lab-apt-net, never control/dind-net);
+     - runs `ldapsearch -x -H ldap://<RT_LAB_APT_IP> -s base namingContexts`
+       from the member container and requires DC=lab,DC=rt;
+     - checks `nc -z <RT_LAB_APT_IP> 88`, 389 and 445 from member;
+     - stops/removes only the lab-apt services/network on exit unless
+       RT_KEEP_LAB_APT=1 (never global compose down, never deletes volumes).
+
+Environment:
+  RT_LAB_APT_LIVE=1     enable the live smoke (unset => explicit SKIP, exit 0)
+  RT_KEEP_LAB_APT=1     keep lab-apt running after the smoke
+  RT_LAB_APT_IP         samba-ad IP (default 172.33.10.10)
+  RT_LAB_APT_SUBNET     lab-apt-net subnet (default 172.33.10.0/24)
+  COMPOSE_PROJECT_NAME  compose project (default rt-research)
+
+When RT_LAB_APT_LIVE is not 1 the script prints an explicit SKIP reason and
+exits 0 after syntax/compose checks. When enabled and docker/compose are
+unavailable the script fails clearly (non-zero).
+EOF
+}
+
+case "${1:-}" in
+  -h|--help)
+    usage
+    exit 0
+    ;;
+  "")
+    ;;
+  *)
+    echo "[lab-apt-smoke] unknown argument: $1 (use --help)" >&2
+    exit 2
+    ;;
+esac
+
+fail() {
+  echo "[lab-apt-smoke] FAIL: $*" >&2
+  exit 1
+}
+
+# Always syntax-check this script and the helper.
+if command -v bash >/dev/null 2>&1; then
+  bash -n "$SELF" || fail "bash -n syntax check failed for $SELF"
+  if [ -f "$RT_LAB_APT_SCRIPT" ]; then
+    bash -n "$RT_LAB_APT_SCRIPT" || fail "bash -n syntax check failed for $RT_LAB_APT_SCRIPT"
+  fi
+else
+  sh -n "$SELF" || fail "sh -n syntax check failed for $SELF"
+fi
+echo "[lab-apt-smoke] PASS: script syntax checks"
+
+compose_available=0
+if command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; then
+  compose_available=1
+  if ! docker compose config >/dev/null; then
+    fail "docker compose config (default) failed"
+  fi
+  if ! docker compose --profile lab-apt --profile qemu-windows config >/dev/null; then
+    fail "docker compose --profile lab-apt --profile qemu-windows config failed"
+  fi
+  echo "[lab-apt-smoke] PASS: compose config valid (default + lab-apt + qemu-windows)"
+else
+  echo "[lab-apt-smoke] SKIP: docker/docker compose unavailable; compose config checks skipped"
+fi
+
+if [ "${RT_LAB_APT_LIVE:-0}" != "1" ]; then
+  echo "[lab-apt-smoke] SKIP: RT_LAB_APT_LIVE not set; live lab-apt smoke skipped (syntax/compose checks ran)"
+  exit 0
+fi
+
+[ "$compose_available" -eq 1 ] || fail "RT_LAB_APT_LIVE=1 requires docker and docker compose"
+docker info >/dev/null 2>&1 || fail "Docker daemon is not running (required for RT_LAB_APT_LIVE=1)"
+
+cleanup() {
+  if [ "${RT_KEEP_LAB_APT:-0}" = "1" ]; then
+    echo "[lab-apt-smoke] RT_KEEP_LAB_APT=1: keeping lab-apt running"
+    return
+  fi
+  docker compose --profile lab-apt stop samba-ad member >/dev/null 2>&1 || true
+  docker compose --profile lab-apt rm -f samba-ad member >/dev/null 2>&1 || true
+  docker network rm "${COMPOSE_PROJECT_NAME}_lab-apt-net" >/dev/null 2>&1 || true
+  echo "[lab-apt-smoke] stopped/removed lab-apt services and network (volumes untouched)"
+}
+trap cleanup EXIT INT TERM
+
+echo "[lab-apt-smoke] starting lab-apt profile (samba-ad, member)"
+if ! docker compose --profile lab-apt up -d --wait samba-ad member; then
+  fail "docker compose --profile lab-apt up -d --wait samba-ad member failed"
+fi
+
+MEMBER_CONTAINER="$(docker compose --profile lab-apt ps -q member 2>/dev/null | head -n 1 || true)"
+[ -n "$MEMBER_CONTAINER" ] || fail "member container not found after compose up"
+
+echo "[lab-apt-smoke] verifying LDAP namingContexts via member (ldap://${LAB_APT_IP}:389)"
+ldap_output="$(docker compose --profile lab-apt exec -T member \
+  ldapsearch -x -H "ldap://${LAB_APT_IP}" -s base namingContexts 2>&1)" \
+  || fail "ldapsearch from member failed: ${ldap_output}"
+if ! printf '%s\n' "$ldap_output" | grep -qi 'DC=lab,DC=rt'; then
+  fail "ldapsearch namingContexts did not contain DC=lab,DC=rt: ${ldap_output}"
+fi
+echo "[lab-apt-smoke] PASS: LDAP namingContexts contains DC=lab,DC=rt"
+
+echo "[lab-apt-smoke] verifying ports 88/389/445 on ${LAB_APT_IP} via member (nc -z)"
+for port in 88 389 445; do
+  docker compose --profile lab-apt exec -T member \
+    sh -c "nc -z -w 5 ${LAB_APT_IP} ${port}" \
+    || fail "nc -z ${LAB_APT_IP} ${port} failed from member"
+done
+echo "[lab-apt-smoke] PASS: ports 88/389/445 reachable from member"
+
+echo "[lab-apt-smoke] PASS: live lab-apt smoke completed"

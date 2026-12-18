@@ -133,9 +133,9 @@ func buildAPIDeps(cfg config.Config, st *store.Store, sealer *secrets.Sealer, to
 	artStore := &artifacts.Store{Records: st, Dir: filepath.Join(cfg.DataDir, "artifacts")}
 	redactor := vault.NewRedactor()
 	vaultSvc := &vault.Service{Store: st, Sealer: sealer, Redactor: redactor}
-	verifySvc := &verify.Service{Store: st, MinLabReplays: 1}
-	approvalSvc := &approval.Service{Store: st}
-	capTracker := &policy.CapTracker{Store: st}
+	verifySvc := &verify.Service{Store: st, Now: time.Now, MinLabReplays: cfg.MinLabReplays}
+	approvalSvc := &approval.Service{Store: st, Now: time.Now}
+	capTracker := &policy.CapTracker{Store: st, Now: time.Now}
 	runEngine := engine.New(engine.Config{
 		Store:     st,
 		Queue:     queue.NewSQLite(st.DB()),
