@@ -1,0 +1,190 @@
+{
+  "name": "impacket_action",
+  "description": "Allowlisted Impacket 0.13.1 actions over fixed argv: secretsdump remote/local hash and secret extraction, GetNPUsers AS-REP enumeration/request, GetUserSPNs Kerberoasting, smbclient share listing, and wmiexec single-command execution. Excludes psexec/smbexec/atexec/dcomexec/ntlmrelayx, hash authentication, hive/file reads, and arbitrary flags; secrets and hashes are redacted from parsed output.",
+  "pack": "apt-internal",
+  "class": "apt",
+  "image": "rt-tools-apt:local",
+  "binary": "/usr/local/bin/impacket-secretsdump",
+  "argv_prefix": [
+    "/usr/local/bin/impacket-secretsdump"
+  ],
+  "input_schema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "action": {
+        "type": "string",
+        "enum": [
+          "secretsdump",
+          "GetNPUsers",
+          "GetUserSPNs",
+          "smbclient_ls",
+          "wmiexec"
+        ]
+      },
+      "target": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 64,
+        "pattern": "^[0-9A-Fa-f:.]+$"
+      },
+      "credential_ref": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 128,
+        "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+      },
+      "wordlist_id": {
+        "type": "string",
+        "enum": [
+          "users-small"
+        ]
+      },
+      "share": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 128,
+        "default": "IPC$"
+      },
+      "command": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 2048
+      },
+      "just_dc": {
+        "type": "boolean",
+        "default": false
+      }
+    },
+    "required": [
+      "action",
+      "target"
+    ],
+    "allOf": [
+      {
+        "if": {
+          "properties": {
+            "action": {
+              "const": "wmiexec"
+            }
+          },
+          "required": [
+            "action"
+          ]
+        },
+        "then": {
+          "required": [
+            "command"
+          ]
+        }
+      },
+      {
+        "if": {
+          "properties": {
+            "action": {
+              "enum": [
+                "secretsdump",
+                "GetUserSPNs",
+                "smbclient_ls",
+                "wmiexec"
+              ]
+            }
+          },
+          "required": [
+            "action"
+          ]
+        },
+        "then": {
+          "required": [
+            "credential_ref"
+          ]
+        }
+      },
+      {
+        "if": {
+          "properties": {
+            "action": {
+              "const": "GetNPUsers"
+            }
+          },
+          "required": [
+            "action"
+          ]
+        },
+        "then": {
+          "oneOf": [
+            {
+              "required": [
+                "credential_ref"
+              ]
+            },
+            {
+              "required": [
+                "wordlist_id"
+              ]
+            }
+          ]
+        }
+      },
+      {
+        "if": {
+          "properties": {
+            "action": {
+              "not": {
+                "const": "secretsdump"
+              }
+            }
+          },
+          "required": [
+            "action"
+          ]
+        },
+        "then": {
+          "properties": {
+            "just_dc": {
+              "const": false
+            }
+          }
+        }
+      }
+    ]
+  },
+  "risk": "high",
+  "network_mode": "gateway",
+  "output_parser": "impacket-secretsdump",
+  "allowed_roles": [
+    "analyst",
+    "exploit",
+    "verifier"
+  ],
+  "timeout_max_s": 180,
+  "max_output_bytes": 262144,
+  "requires_approval": true,
+  "version": "1",
+  "checksum": "sha256:33e5a217f75819147303c4afb371dc74ba1c8af07ede208f535f8a7fd73281d0",
+  "license": "Apache-2.0 (modified)",
+  "license_note": "Upstream Impacket LICENSE is a slightly modified Apache Software License; internal-only, not redistributed; upstream Impacket LICENSE bundled in rt-tools-apt:local at /usr/share/licenses/rt-tools-apt/impacket-LICENSE.txt.",
+  "uses_credentials": true,
+  "gateway_protocols": [
+    "tcp"
+  ],
+  "approval_class": "credential_access",
+  "action_classes": {
+    "secretsdump": "credential_access",
+    "GetNPUsers": "credential_access",
+    "GetUserSPNs": "credential_access",
+    "smbclient_ls": "auth_check",
+    "wmiexec": "remote_exec"
+  },
+  "sandbox_limits": {
+    "memory_bytes": 268435456,
+    "nano_cpus": 0.5,
+    "pids_limit": 256
+  },
+  "attack_technique_ids": [
+    "T1003.006",
+    "T1558.003",
+    "T1021.002",
+    "T1047"
+  ]
+}

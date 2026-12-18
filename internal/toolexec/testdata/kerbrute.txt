@@ -1,0 +1,10 @@
+    __             __               __     
+   / /_____  _____/ /_  _______  __/ /____ 
+  / //_/ _ \/ ___/ __ \/ ___/ / / / __/ _ \
+ / ,< /  __/ /  / /_/ / /  / /_/ / /_/  __/
+/_/|_|\___/_/  /_.___/_/   \__,_/\__/\___/
+
+Version: 1.0.3 (fixturecommit) - fixturebuild - ropnop
+2026/12/18 12:00:00 >  [+] VALID USERNAME:	 jdoe@CORP.EXAMPLE
+2026/12/18 12:00:01 >  [+] VALID USERNAME:	 svc_sql@CORP.EXAMPLE
+2026/12/18 12:00:02 >  Done! Tested 100 usernames (2 valid) in 1.234 seconds

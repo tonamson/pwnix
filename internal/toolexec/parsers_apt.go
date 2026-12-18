@@ -1,0 +1,1143 @@
+package toolexec
+
+import (
+	"bytes"
+	"encoding/json"
+	"encoding/xml"
+	"fmt"
+	"io"
+	"path"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+	"unicode/utf8"
+
+	"rtresearch/internal/toolcatalog"
+)
+
+const (
+	maxAptParserInputBytes = 4 << 20
+	maxAptTextInputBytes   = 2 << 20
+	maxAptTextLines        = 200
+	maxAptTextLineRunes    = 512
+	maxAptPrincipals       = 500
+	maxNmapHosts           = 200
+	maxNmapPorts           = 2000
+	maxBloodHoundFiles     = 8
+	maxBloodHoundEntries   = 10000
+	maxCertipyFindings     = 500
+)
+
+var (
+	aptANSIRe            = regexp.MustCompile(`\x1b\[[0-9;?]*[ -/]*[@-~]`)
+	nmapBenignDoctypeRe  = regexp.MustCompile(`(?i)^<!DOCTYPE\s+nmaprun\s*>$`)
+	secretsdumpHashRe    = regexp.MustCompile(`^([^:\s]+):([0-9]+):([^:]*):([^:]*):`)
+	secretsdumpDCC2Re    = regexp.MustCompile(`^\$DCC2\$\d+#([^#]+)#`)
+	secretsdumpKerberoRe = regexp.MustCompile(`^([^:\s]+):((?:des|aes|rc4)[A-Za-z0-9-]*):`)
+	secretsdumpLSAUserRe = regexp.MustCompile(`^([A-Za-z0-9_.-]+\\[A-Za-z0-9_.$-]+):`)
+	secretsdumpSectionRe = regexp.MustCompile(`^\[\*\]\s+(.+)$`)
+	aptHexValueRe        = regexp.MustCompile(`(?i)0x[0-9a-f]{8,}`)
+	krb5ASREPRe          = regexp.MustCompile(`\$krb5asrep\$(?:[0-9]+\$)?([^:$]+):`)
+	krb5TGSRe            = regexp.MustCompile(`\$krb5tgs\$`)
+	bloodhoundFoundRe    = regexp.MustCompile(`(?i)\bFound\s+([0-9]+)\s+(users|groups|computers|domains|gpos|ous|containers)\b`)
+	kerbruteValidRe      = regexp.MustCompile(`VALID USERNAME:\s*([^\s]+)`)
+	kerbruteDoneRe       = regexp.MustCompile(`Done!\s+Tested\s+([0-9]+)\s+usernames\s+\(([0-9]+)\s+valid\)`)
+)
+
+func init() {
+	mustRegisterAPTParser("nmap-xml", parseNmapXMLOutput)
+	mustRegisterAPTParser("netexec-json", parseNetExecJSONOutput)
+	mustRegisterAPTParser("impacket-secretsdump", parseImpacketSecretsdumpOutput)
+	mustRegisterAPTParser("impacket-GetNPUsers", parseImpacketGetNPUsersOutput)
+	mustRegisterAPTParser("impacket-GetUserSPNs", parseImpacketGetUserSPNsOutput)
+	mustRegisterAPTParser("impacket-smbclient", parseImpacketSmbclientOutput)
+	mustRegisterAPTParser("impacket-wmiexec", parseImpacketWmiexecOutput)
+	mustRegisterAPTParser("bloodhound-summary", parseBloodHoundSummaryOutput)
+	mustRegisterAPTParser("certipy-json", parseCertipyJSONOutput)
+	mustRegisterAPTParser("kerbrute-text", parseKerbruteTextOutput)
+	mustRegisterAPTParser("evil-winrm-text", parseEvilWinRMTextOutput)
+
+	mustRegisterAPTFileParser("bloodhound_collect", parseBloodHoundFiles)
+	mustRegisterAPTFileParser("bloodhound-files", parseBloodHoundFiles)
+	mustRegisterAPTFileParser("certipy_action", parseCertipyFiles)
+	mustRegisterAPTFileParser("certipy-json", parseCertipyFiles)
+
+	mustRegisterAPTCollectFiles("bloodhound_collect", bloodhoundCollectFiles)
+	mustRegisterAPTCollectFiles("certipy_action", certipyCollectFiles)
+}
+
+// outputParserForToolWithArgs chooses the registered parser for pack tools
+// whose manifest exposes multiple actions with distinct output formats.
+func outputParserForToolWithArgs(toolName string, argsObj map[string]any) string {
+	if toolName == "impacket_action" {
+		action, _ := argsObj["action"].(string)
+		switch action {
+		case "secretsdump":
+			return "impacket-secretsdump"
+		case "GetNPUsers":
+			return "impacket-GetNPUsers"
+		case "GetUserSPNs":
+			return "impacket-GetUserSPNs"
+		case "smbclient_ls":
+			return "impacket-smbclient"
+		case "wmiexec":
+			return "impacket-wmiexec"
+		}
+	}
+	return outputParserForTool(toolName)
+}
+
+func mustRegisterAPTParser(name string, fn ParserFunc) {
+	if err := RegisterParser(name, fn); err != nil {
+		panic(fmt.Sprintf("toolexec: register APT parser %s: %v", name, err))
+	}
+}
+
+func mustRegisterAPTFileParser(tool string, fn FileParserFunc) {
+	if err := RegisterFileParser(tool, fn); err != nil {
+		panic(fmt.Sprintf("toolexec: register APT file parser %s: %v", tool, err))
+	}
+}
+
+func mustRegisterAPTCollectFiles(tool string, fn CollectFilesFunc) {
+	if err := RegisterCollectFiles(tool, fn); err != nil {
+		panic(fmt.Sprintf("toolexec: register APT collect files resolver %s: %v", tool, err))
+	}
+}
+
+func bloodhoundCollectFiles(_ toolcatalog.Manifest, args map[string]any) ([]string, error) {
+	zipOutput, _ := args["zip"].(bool)
+	if zipOutput {
+		return []string{"/work/out/bh.zip"}, nil
+	}
+	return []string{
+		"/work/out/bh/users.json",
+		"/work/out/bh/groups.json",
+		"/work/out/bh/computers.json",
+		"/work/out/bh/domains.json",
+		"/work/out/bh/gpos.json",
+		"/work/out/bh/ous.json",
+		"/work/out/bh/containers.json",
+	}, nil
+}
+
+func certipyCollectFiles(_ toolcatalog.Manifest, args map[string]any) ([]string, error) {
+	action, _ := args["action"].(string)
+	if action != "find" {
+		return nil, fmt.Errorf("certipy_action only allows JSON collection for action find")
+	}
+	return []string{"/work/out/certipy.json"}, nil
+}
+
+func aptParseJSONString(v any) (string, bool) {
+	encoded, err := json.Marshal(v)
+	if err != nil {
+		return "", false
+	}
+	return string(encoded), true
+}
+
+func aptStripANSI(s string) string {
+	return aptANSIRe.ReplaceAllString(s, "")
+}
+
+func aptCleanLine(raw string, maxRunes int) string {
+	line := aptStripANSI(raw)
+	line = strings.TrimRight(line, "\r")
+	line = strings.ReplaceAll(line, "\x00", " ")
+	return cleanParsedText(line, maxRunes)
+}
+
+func aptInputRawLines(input []byte) ([]string, bool) {
+	if len(input) == 0 || !utf8.Valid(input) {
+		return nil, len(input) == 0
+	}
+	truncated := false
+	data := input
+	if len(data) > maxAptTextInputBytes {
+		data = data[:maxAptTextInputBytes]
+		truncated = true
+	}
+	rawLines := strings.Split(string(data), "\n")
+	if len(rawLines) > maxAptTextLines*10 {
+		rawLines = rawLines[:maxAptTextLines*10]
+		truncated = true
+	}
+	lines := make([]string, 0, len(rawLines))
+	for _, raw := range rawLines {
+		line := aptStripANSI(raw)
+		line = strings.TrimRight(line, "\r")
+		line = strings.ReplaceAll(line, "\x00", " ")
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		lines = append(lines, line)
+	}
+	return lines, truncated
+}
+
+func aptInputLines(input []byte) ([]string, bool) {
+	rawLines, truncated := aptInputRawLines(input)
+	lines := make([]string, 0, len(rawLines))
+	for _, raw := range rawLines {
+		line := aptCleanLine(raw, maxAptTextLineRunes)
+		if line == "" {
+			continue
+		}
+		lines = append(lines, line)
+	}
+	return lines, truncated
+}
+
+func aptMarshalNormalized(name string, v any) (string, bool) {
+	_ = name
+	return aptParseJSONString(v)
+}
+
+// ---------------------------------------------------------------------------
+// nmap XML
+// ---------------------------------------------------------------------------
+
+type nmapScript struct {
+	ID     string `json:"id"`
+	Output string `json:"output"`
+}
+
+type nmapPort struct {
+	Port     int          `json:"port"`
+	Protocol string       `json:"protocol"`
+	State    string       `json:"state"`
+	Service  string       `json:"service"`
+	Product  string       `json:"product"`
+	Version  string       `json:"version"`
+	Scripts  []nmapScript `json:"scripts,omitempty"`
+}
+
+type nmapHost struct {
+	Address   string     `json:"address"`
+	Hostnames []string   `json:"hostnames"`
+	Ports     []nmapPort `json:"ports"`
+}
+
+type nmapParsed struct {
+	Parser    string     `json:"parser"`
+	Hosts     []nmapHost `json:"hosts"`
+	Truncated bool       `json:"truncated"`
+}
+
+func nmapAttr(attrs []xml.Attr, local string) string {
+	for _, attr := range attrs {
+		if strings.EqualFold(attr.Name.Local, local) {
+			return attr.Value
+		}
+	}
+	return ""
+}
+
+func parseNmapXMLOutput(input []byte, maxBytes int) (string, bool) {
+	_ = maxBytes
+	trimmed := bytes.TrimSpace(input)
+	if len(trimmed) == 0 || len(input) > maxAptParserInputBytes || !utf8.Valid(input) || bytes.ContainsRune(input, 0) {
+		return "", false
+	}
+	if bytes.Contains(bytes.ToLower(input), []byte("<!entity")) {
+		return "", false
+	}
+	dec := xml.NewDecoder(bytes.NewReader(input))
+	dec.Strict = true
+	dec.CharsetReader = nil
+	out := nmapParsed{Parser: "nmap-xml", Hosts: []nmapHost{}}
+	var (
+		rootSeen    bool
+		currentHost *nmapHost
+		currentPort *nmapPort
+		totalPorts  int
+		stop        bool
+	)
+	for !stop {
+		tok, err := dec.Token()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return "", false
+		}
+		switch t := tok.(type) {
+		case xml.Directive:
+			raw := strings.TrimSpace(string(t))
+			upper := strings.ToUpper(raw)
+			if strings.Contains(upper, "ENTITY") || strings.Contains(upper, "SYSTEM") || strings.Contains(upper, "PUBLIC") || strings.ContainsAny(raw, "[]()") {
+				return "", false
+			}
+			if strings.HasPrefix(upper, "<!DOCTYPE") && !nmapBenignDoctypeRe.MatchString(raw) {
+				return "", false
+			}
+		case xml.StartElement:
+			name := strings.ToLower(t.Name.Local)
+			if !rootSeen {
+				if name != "nmaprun" {
+					return "", false
+				}
+				rootSeen = true
+			}
+			switch name {
+			case "host":
+				if len(out.Hosts) >= maxNmapHosts {
+					out.Truncated = true
+					stop = true
+					continue
+				}
+				out.Hosts = append(out.Hosts, nmapHost{Hostnames: []string{}, Ports: []nmapPort{}})
+				currentHost = &out.Hosts[len(out.Hosts)-1]
+				currentPort = nil
+			case "address":
+				if currentHost == nil {
+					continue
+				}
+				addr := cleanParsedText(nmapAttr(t.Attr, "addr"), 64)
+				if addr == "" {
+					continue
+				}
+				addrType := strings.ToLower(nmapAttr(t.Attr, "addrtype"))
+				if currentHost.Address == "" || addrType == "ipv4" || addrType == "ipv6" {
+					if currentHost.Address == "" || addrType == "ipv4" || addrType == "ipv6" {
+						currentHost.Address = addr
+					}
+				}
+			case "hostname":
+				if currentHost == nil {
+					continue
+				}
+				if len(currentHost.Hostnames) >= 16 {
+					out.Truncated = true
+					continue
+				}
+				nameVal := cleanParsedText(nmapAttr(t.Attr, "name"), 253)
+				if nameVal != "" {
+					currentHost.Hostnames = append(currentHost.Hostnames, nameVal)
+				}
+			case "port":
+				if currentHost == nil {
+					continue
+				}
+				totalPorts++
+				if totalPorts > maxNmapPorts {
+					out.Truncated = true
+					stop = true
+					continue
+				}
+				portNum, err := strconv.Atoi(nmapAttr(t.Attr, "portid"))
+				if err != nil || portNum < 0 || portNum > 65535 {
+					return "", false
+				}
+				port := nmapPort{
+					Port:     portNum,
+					Protocol: cleanParsedText(nmapAttr(t.Attr, "protocol"), 16),
+					Service:  "",
+				}
+				currentHost.Ports = append(currentHost.Ports, port)
+				currentPort = &currentHost.Ports[len(currentHost.Ports)-1]
+			case "state":
+				if currentPort != nil {
+					currentPort.State = cleanParsedText(nmapAttr(t.Attr, "state"), 32)
+				}
+			case "service":
+				if currentPort != nil {
+					currentPort.Service = cleanParsedText(nmapAttr(t.Attr, "name"), 64)
+					currentPort.Product = cleanParsedText(nmapAttr(t.Attr, "product"), 128)
+					currentPort.Version = cleanParsedText(nmapAttr(t.Attr, "version"), 64)
+				}
+			case "script":
+				if currentPort == nil {
+					continue
+				}
+				if len(currentPort.Scripts) >= 8 {
+					out.Truncated = true
+					continue
+				}
+				id := cleanParsedText(nmapAttr(t.Attr, "id"), 64)
+				scriptOut := cleanParsedText(nmapAttr(t.Attr, "output"), 512)
+				if id == "" && scriptOut == "" {
+					continue
+				}
+				currentPort.Scripts = append(currentPort.Scripts, nmapScript{ID: id, Output: scriptOut})
+			}
+		case xml.EndElement:
+			name := strings.ToLower(t.Name.Local)
+			switch name {
+			case "port":
+				currentPort = nil
+			case "host":
+				currentHost = nil
+				currentPort = nil
+			}
+		}
+	}
+	if !rootSeen {
+		return "", false
+	}
+	return aptMarshalNormalized("nmap-xml", out)
+}
+
+// ---------------------------------------------------------------------------
+// NetExec JSON (strict parser kept for contract tests; manifest omitted because
+// pinned NetExec 1.5.1 has no --json output option)
+// ---------------------------------------------------------------------------
+
+type netexecParsed struct {
+	Parser    string   `json:"parser"`
+	Protocol  string   `json:"protocol,omitempty"`
+	Targets   []string `json:"targets,omitempty"`
+	Entries   []any    `json:"entries"`
+	Truncated bool     `json:"truncated"`
+}
+
+func aptSanitizeJSONValue(v any, depth int, truncated *bool) any {
+	if depth > 16 {
+		*truncated = true
+		return nil
+	}
+	switch typed := v.(type) {
+	case map[string]any:
+		if len(typed) > 200 {
+			*truncated = true
+		}
+		keys := make([]string, 0, len(typed))
+		for k := range typed {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		out := make(map[string]any, len(typed))
+		for i, k := range keys {
+			if i >= 200 {
+				break
+			}
+			cleanKey := cleanParsedText(k, 128)
+			lower := strings.ToLower(k)
+			if strings.Contains(lower, "password") || strings.Contains(lower, "hash") ||
+				strings.Contains(lower, "secret") || strings.Contains(lower, "token") ||
+				strings.Contains(lower, "credential") {
+				out[cleanKey] = "[REDACTED]"
+				continue
+			}
+			out[cleanKey] = aptSanitizeJSONValue(typed[k], depth+1, truncated)
+		}
+		return out
+	case []any:
+		if len(typed) > 200 {
+			*truncated = true
+		}
+		out := make([]any, 0, len(typed))
+		for i, item := range typed {
+			if i >= 200 {
+				break
+			}
+			out = append(out, aptSanitizeJSONValue(item, depth+1, truncated))
+		}
+		return out
+	case string:
+		return cleanParsedText(typed, 512)
+	case json.Number:
+		return typed
+	case bool, nil:
+		return typed
+	case float64:
+		return typed
+	default:
+		return cleanParsedText(fmt.Sprint(typed), 256)
+	}
+}
+
+func parseNetExecJSONOutput(input []byte, maxBytes int) (string, bool) {
+	_ = maxBytes
+	if len(input) == 0 || len(input) > maxAptParserInputBytes || !utf8.Valid(input) {
+		return "", false
+	}
+	dec := json.NewDecoder(bytes.NewReader(input))
+	dec.UseNumber()
+	var raw any
+	if err := dec.Decode(&raw); err != nil {
+		return "", false
+	}
+	var extra any
+	if err := dec.Decode(&extra); err != io.EOF {
+		return "", false
+	}
+	out := netexecParsed{Parser: "netexec-json", Entries: []any{}}
+	switch typed := raw.(type) {
+	case map[string]any:
+		if proto, ok := typed["protocol"].(string); ok {
+			out.Protocol = cleanParsedText(proto, 32)
+		}
+		if targets, ok := typed["targets"].([]any); ok {
+			for i, rawTarget := range targets {
+				if i >= 16 {
+					out.Truncated = true
+					break
+				}
+				if s, ok := rawTarget.(string); ok {
+					out.Targets = append(out.Targets, cleanParsedText(s, 253))
+				}
+			}
+		}
+		if entries, ok := typed["entries"].([]any); ok {
+			for i, entry := range entries {
+				if i >= 200 {
+					out.Truncated = true
+					break
+				}
+				out.Entries = append(out.Entries, aptSanitizeJSONValue(entry, 0, &out.Truncated))
+			}
+		} else {
+			safe := aptSanitizeJSONValue(typed, 0, &out.Truncated)
+			out.Entries = append(out.Entries, safe)
+		}
+	case []any:
+		for i, entry := range typed {
+			if i >= 200 {
+				out.Truncated = true
+				break
+			}
+			out.Entries = append(out.Entries, aptSanitizeJSONValue(entry, 0, &out.Truncated))
+		}
+	default:
+		return "", false
+	}
+	return aptMarshalNormalized("netexec-json", out)
+}
+
+// ---------------------------------------------------------------------------
+// Impacket parsers
+// ---------------------------------------------------------------------------
+
+type impacketSecretsdumpParsed struct {
+	Parser           string   `json:"parser"`
+	Principals       []string `json:"principals"`
+	HashCount        int      `json:"hash_count"`
+	SecretCount      int      `json:"secret_count"`
+	KerberosKeyCount int      `json:"kerberos_key_count,omitempty"`
+	Sections         []string `json:"sections,omitempty"`
+	Redacted         string   `json:"redacted,omitempty"`
+	Truncated        bool     `json:"truncated"`
+}
+
+func appendUniqueAptString(list []string, seen map[string]bool, s string) []string {
+	s = strings.TrimSpace(s)
+	if s == "" || seen[s] || len(list) >= maxAptPrincipals {
+		return list
+	}
+	seen[s] = true
+	return append(list, s)
+}
+
+func aptPrincipalName(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if idx := strings.Index(raw, "@"); idx > 0 {
+		raw = raw[:idx]
+	}
+	return cleanParsedText(raw, 256)
+}
+
+func parseImpacketSecretsdumpOutput(input []byte, maxBytes int) (string, bool) {
+	_ = maxBytes
+	lines, inputTruncated := aptInputRawLines(input)
+	if len(lines) == 0 {
+		return "", false
+	}
+	out := impacketSecretsdumpParsed{
+		Parser:     "impacket-secretsdump",
+		Principals: []string{},
+		Truncated:  inputTruncated,
+	}
+	seenPrincipals := map[string]bool{}
+	seenSections := map[string]bool{}
+	recognized := false
+	for _, rawLine := range lines {
+		line := strings.TrimSpace(rawLine)
+		if len(out.Sections) < 50 {
+			if m := secretsdumpSectionRe.FindStringSubmatch(line); m != nil {
+				section := aptHexValueRe.ReplaceAllString(m[1], "[REDACTED]")
+				section = cleanParsedText(section, 256)
+				if section != "" && !seenSections[section] {
+					seenSections[section] = true
+					out.Sections = append(out.Sections, section)
+				}
+				recognized = true
+			}
+		}
+		if m := secretsdumpHashRe.FindStringSubmatch(line); m != nil {
+			out.Principals = appendUniqueAptString(out.Principals, seenPrincipals, aptPrincipalName(m[1]))
+			out.HashCount++
+			recognized = true
+			continue
+		}
+		if m := secretsdumpDCC2Re.FindStringSubmatch(line); m != nil {
+			out.Principals = appendUniqueAptString(out.Principals, seenPrincipals, aptPrincipalName(m[1]))
+			out.HashCount++
+			recognized = true
+			continue
+		}
+		if m := secretsdumpKerberoRe.FindStringSubmatch(line); m != nil {
+			out.Principals = appendUniqueAptString(out.Principals, seenPrincipals, aptPrincipalName(m[1]))
+			out.KerberosKeyCount++
+			recognized = true
+			continue
+		}
+		if m := secretsdumpLSAUserRe.FindStringSubmatch(line); m != nil {
+			out.Principals = appendUniqueAptString(out.Principals, seenPrincipals, aptPrincipalName(m[1]))
+			out.SecretCount++
+			recognized = true
+			continue
+		}
+		if strings.HasPrefix(line, "Impacket v") || strings.Contains(line, "Dumping ") {
+			recognized = true
+		}
+	}
+	if !recognized {
+		return "", false
+	}
+	if out.HashCount > 0 || out.SecretCount > 0 || out.KerberosKeyCount > 0 || len(out.Sections) > 0 {
+		out.Redacted = "[REDACTED]"
+	}
+	return aptMarshalNormalized("impacket-secretsdump", out)
+}
+
+type impacketKerberosParsed struct {
+	Parser     string   `json:"parser"`
+	Principals []string `json:"principals"`
+	HashCount  int      `json:"hash_count"`
+	Redacted   string   `json:"redacted,omitempty"`
+	Truncated  bool     `json:"truncated"`
+}
+
+func parseImpacketGetNPUsersOutput(input []byte, maxBytes int) (string, bool) {
+	_ = maxBytes
+	lines, inputTruncated := aptInputRawLines(input)
+	if len(lines) == 0 {
+		return "", false
+	}
+	out := impacketKerberosParsed{
+		Parser:     "impacket-GetNPUsers",
+		Principals: []string{},
+		Truncated:  inputTruncated,
+	}
+	seen := map[string]bool{}
+	recognized := false
+	for _, rawLine := range lines {
+		line := strings.TrimSpace(rawLine)
+		if strings.Contains(line, "$krb5asrep$") {
+			out.HashCount++
+			recognized = true
+			if m := krb5ASREPRe.FindStringSubmatch(line); m != nil {
+				out.Principals = appendUniqueAptString(out.Principals, seen, aptPrincipalName(m[1]))
+			}
+			continue
+		}
+		if strings.Contains(line, "Impacket v") || strings.Contains(line, "No entries found!") || strings.Contains(line, "PasswordLastSet") {
+			recognized = true
+		}
+	}
+	if !recognized {
+		return "", false
+	}
+	if out.HashCount > 0 {
+		out.Redacted = "[REDACTED]"
+	}
+	return aptMarshalNormalized("impacket-GetNPUsers", out)
+}
+
+func parseImpacketGetUserSPNsOutput(input []byte, maxBytes int) (string, bool) {
+	_ = maxBytes
+	lines, inputTruncated := aptInputRawLines(input)
+	if len(lines) == 0 {
+		return "", false
+	}
+	out := impacketKerberosParsed{
+		Parser:     "impacket-GetUserSPNs",
+		Principals: []string{},
+		Truncated:  inputTruncated,
+	}
+	seen := map[string]bool{}
+	recognized := false
+	for _, rawLine := range lines {
+		line := strings.TrimSpace(rawLine)
+		if krb5TGSRe.MatchString(line) {
+			out.HashCount++
+			recognized = true
+			parts := strings.Split(line, "$")
+			if len(parts) >= 5 {
+				user := strings.TrimPrefix(parts[3], "*")
+				realm := strings.TrimSuffix(strings.TrimPrefix(parts[4], "*"), "*")
+				_ = realm
+				out.Principals = appendUniqueAptString(out.Principals, seen, aptPrincipalName(user))
+			}
+			continue
+		}
+		if strings.Contains(line, "Impacket v") || strings.Contains(line, "No entries found!") || strings.Contains(line, "ServicePrincipalName") {
+			recognized = true
+		}
+	}
+	if !recognized {
+		return "", false
+	}
+	if out.HashCount > 0 {
+		out.Redacted = "[REDACTED]"
+	}
+	return aptMarshalNormalized("impacket-GetUserSPNs", out)
+}
+
+type impacketTextParsed struct {
+	Parser    string   `json:"parser"`
+	Lines     []string `json:"lines"`
+	Truncated bool     `json:"truncated"`
+}
+
+func parseImpacketText(name string, input []byte, maxBytes int) (string, bool) {
+	_ = maxBytes
+	lines, truncated := aptInputLines(input)
+	if len(lines) == 0 {
+		return "", false
+	}
+	if len(lines) > maxAptTextLines {
+		lines = lines[:maxAptTextLines]
+		truncated = true
+	}
+	out := impacketTextParsed{Parser: name, Lines: lines, Truncated: truncated}
+	return aptMarshalNormalized(name, out)
+}
+
+func parseImpacketSmbclientOutput(input []byte, maxBytes int) (string, bool) {
+	return parseImpacketText("impacket-smbclient", input, maxBytes)
+}
+
+func parseImpacketWmiexecOutput(input []byte, maxBytes int) (string, bool) {
+	return parseImpacketText("impacket-wmiexec", input, maxBytes)
+}
+
+// ---------------------------------------------------------------------------
+// BloodHound summary and collected JSON files
+// ---------------------------------------------------------------------------
+
+type bloodhoundSummaryParsed struct {
+	Parser     string   `json:"parser"`
+	Users      int      `json:"users"`
+	Groups     int      `json:"groups"`
+	Computers  int      `json:"computers"`
+	Domains    int      `json:"domains"`
+	Gpos       int      `json:"gpos"`
+	Ous        int      `json:"ous"`
+	Containers int      `json:"containers"`
+	Messages   []string `json:"messages,omitempty"`
+	Truncated  bool     `json:"truncated"`
+}
+
+func parseBloodHoundSummaryOutput(input []byte, maxBytes int) (string, bool) {
+	_ = maxBytes
+	lines, truncated := aptInputRawLines(input)
+	if len(lines) == 0 {
+		return "", false
+	}
+	out := bloodhoundSummaryParsed{Parser: "bloodhound-summary", Truncated: truncated}
+	recognized := false
+	for _, rawLine := range lines {
+		line := strings.TrimSpace(rawLine)
+		lower := strings.ToLower(line)
+		if strings.Contains(lower, "bloodhound.py") || strings.Contains(lower, "done in") || strings.Contains(lower, "done!") {
+			recognized = true
+		}
+		if m := bloodhoundFoundRe.FindStringSubmatch(line); m != nil {
+			recognized = true
+			n, err := strconv.Atoi(m[1])
+			if err == nil {
+				switch strings.ToLower(m[2]) {
+				case "users":
+					out.Users += n
+				case "groups":
+					out.Groups += n
+				case "computers":
+					out.Computers += n
+				case "domains":
+					out.Domains += n
+				case "gpos":
+					out.Gpos += n
+				case "ous":
+					out.Ous += n
+				case "containers":
+					out.Containers += n
+				}
+			}
+		}
+		if len(out.Messages) < 50 {
+			out.Messages = append(out.Messages, cleanParsedText(line, 256))
+		}
+	}
+	if !recognized {
+		return "", false
+	}
+	return aptMarshalNormalized("bloodhound-summary", out)
+}
+
+type bloodhoundFileSummary struct {
+	Name       string `json:"name"`
+	Users      int    `json:"users"`
+	Groups     int    `json:"groups"`
+	Computers  int    `json:"computers"`
+	Domains    int    `json:"domains"`
+	Gpos       int    `json:"gpos"`
+	Ous        int    `json:"ous"`
+	Containers int    `json:"containers"`
+}
+
+type bloodhoundFilesParsed struct {
+	Files     []bloodhoundFileSummary `json:"files"`
+	Truncated bool                    `json:"truncated"`
+}
+
+func bloodhoundFileKind(name string) string {
+	lower := strings.ToLower(name)
+	for _, kind := range []string{"users", "groups", "computers", "domains", "gpos", "ous", "containers"} {
+		if strings.HasSuffix(strings.TrimSuffix(lower, ".json"), kind) || strings.Contains(lower, "_"+kind+".") || strings.Contains(lower, "-"+kind+".") {
+			return kind
+		}
+	}
+	return ""
+}
+
+func parseBloodHoundFiles(files []CollectedFile) (any, error) {
+	if len(files) == 0 || len(files) > maxBloodHoundFiles {
+		return nil, fmt.Errorf("toolexec: bloodhound files must contain 1..%d JSON files", maxBloodHoundFiles)
+	}
+	out := bloodhoundFilesParsed{Files: make([]bloodhoundFileSummary, 0, len(files))}
+	for _, file := range files {
+		if !strings.HasPrefix(file.Path, "/work/out/") || strings.Contains(file.Path, "..") || strings.ContainsAny(file.Path, "\\\x00") {
+			return nil, fmt.Errorf("toolexec: invalid bloodhound output path %q", file.Path)
+		}
+		base := path.Base(file.Path)
+		if !strings.HasSuffix(strings.ToLower(base), ".json") {
+			return nil, fmt.Errorf("toolexec: bloodhound output %q must be JSON", file.Path)
+		}
+		if len(file.Data) == 0 || len(file.Data) > maxAptParserInputBytes || !utf8.Valid(file.Data) {
+			return nil, fmt.Errorf("toolexec: bloodhound output %q is empty, invalid or oversize", file.Path)
+		}
+		dec := json.NewDecoder(bytes.NewReader(file.Data))
+		dec.UseNumber()
+		var top map[string]json.RawMessage
+		if err := dec.Decode(&top); err != nil {
+			return nil, fmt.Errorf("toolexec: bloodhound output %q is not a JSON object", file.Path)
+		}
+		var extra any
+		if err := dec.Decode(&extra); err != io.EOF {
+			return nil, fmt.Errorf("toolexec: bloodhound output %q has trailing content", file.Path)
+		}
+		dataRaw, ok := top["data"]
+		if !ok {
+			return nil, fmt.Errorf("toolexec: bloodhound output %q is missing data array", file.Path)
+		}
+		trimmed := bytes.TrimSpace(dataRaw)
+		if len(trimmed) == 0 || trimmed[0] != '[' {
+			return nil, fmt.Errorf("toolexec: bloodhound output %q data must be an array", file.Path)
+		}
+		var entries []json.RawMessage
+		if err := json.Unmarshal(dataRaw, &entries); err != nil {
+			return nil, fmt.Errorf("toolexec: bloodhound output %q data invalid: %w", file.Path, err)
+		}
+		count := len(entries)
+		if count > maxBloodHoundEntries {
+			count = maxBloodHoundEntries
+			out.Truncated = true
+		}
+		for i, entry := range entries {
+			if i >= maxBloodHoundEntries {
+				break
+			}
+			trimmedEntry := bytes.TrimSpace(entry)
+			if len(trimmedEntry) == 0 || trimmedEntry[0] != '{' {
+				return nil, fmt.Errorf("toolexec: bloodhound output %q contains non-object entry", file.Path)
+			}
+			var obj map[string]json.RawMessage
+			if err := json.Unmarshal(entry, &obj); err != nil {
+				return nil, fmt.Errorf("toolexec: bloodhound output %q contains invalid object: %w", file.Path, err)
+			}
+		}
+		kind := ""
+		if metaRaw, ok := top["meta"]; ok {
+			var meta struct {
+				Type  string `json:"type"`
+				Count *int   `json:"count"`
+			}
+			if err := json.Unmarshal(metaRaw, &meta); err == nil {
+				kind = strings.ToLower(cleanParsedText(meta.Type, 64))
+			}
+		}
+		if kind == "" || bloodhoundFileKind("x_"+kind+".json") == "" {
+			kind = bloodhoundFileKind(base)
+		}
+		summary := bloodhoundFileSummary{Name: cleanParsedText(base, 128)}
+		switch kind {
+		case "users":
+			summary.Users = count
+		case "groups":
+			summary.Groups = count
+		case "computers":
+			summary.Computers = count
+		case "domains":
+			summary.Domains = count
+		case "gpos":
+			summary.Gpos = count
+		case "ous":
+			summary.Ous = count
+		case "containers":
+			summary.Containers = count
+		}
+		out.Files = append(out.Files, summary)
+	}
+	return out, nil
+}
+
+// ---------------------------------------------------------------------------
+// Certipy JSON
+// ---------------------------------------------------------------------------
+
+type certipyFinding struct {
+	Category      string `json:"category"`
+	Name          string `json:"name"`
+	Vulnerability string `json:"vulnerability"`
+	Detail        string `json:"detail,omitempty"`
+}
+
+type certipyParsed struct {
+	Parser    string           `json:"parser"`
+	Findings  []certipyFinding `json:"findings"`
+	Truncated bool             `json:"truncated"`
+}
+
+func certipyStringField(obj map[string]json.RawMessage, names ...string) string {
+	for _, name := range names {
+		raw, ok := obj[name]
+		if !ok {
+			continue
+		}
+		var s string
+		if err := json.Unmarshal(raw, &s); err == nil && strings.TrimSpace(s) != "" {
+			return s
+		}
+	}
+	return ""
+}
+
+func parseCertipyJSONBytes(input []byte) (certipyParsed, error) {
+	if len(input) == 0 || len(input) > maxAptParserInputBytes || !utf8.Valid(input) {
+		return certipyParsed{}, fmt.Errorf("certipy output is empty, invalid or oversize")
+	}
+	dec := json.NewDecoder(bytes.NewReader(input))
+	dec.UseNumber()
+	var top map[string]json.RawMessage
+	if err := dec.Decode(&top); err != nil {
+		return certipyParsed{}, fmt.Errorf("certipy output is not a JSON object: %w", err)
+	}
+	var extra any
+	if err := dec.Decode(&extra); err != io.EOF {
+		return certipyParsed{}, fmt.Errorf("certipy output has trailing content")
+	}
+	out := certipyParsed{Parser: "certipy-json", Findings: []certipyFinding{}}
+	recognized := false
+	sections := []struct {
+		key      string
+		category string
+	}{
+		{"Certificate Templates", "certificate_template"},
+		{"Certificate Authorities", "certificate_authority"},
+		{"Issuance Policies", "issuance_policy"},
+	}
+	for _, section := range sections {
+		raw, ok := top[section.key]
+		if !ok {
+			continue
+		}
+		recognized = true
+		trimmed := bytes.TrimSpace(raw)
+		if len(trimmed) == 0 {
+			return certipyParsed{}, fmt.Errorf("certipy %s is empty", section.key)
+		}
+		if trimmed[0] == '"' {
+			var note string
+			if err := json.Unmarshal(raw, &note); err != nil || !strings.HasPrefix(strings.TrimSpace(note), "[!]") {
+				return certipyParsed{}, fmt.Errorf("certipy %s must be an object", section.key)
+			}
+			// Certipy emits a "[!] Could not find ..." informational string
+			// when no objects were found.
+			continue
+		}
+		if trimmed[0] != '{' {
+			return certipyParsed{}, fmt.Errorf("certipy %s must be an object", section.key)
+		}
+		var entries map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &entries); err != nil {
+			return certipyParsed{}, fmt.Errorf("certipy %s is invalid: %w", section.key, err)
+		}
+		keys := make([]string, 0, len(entries))
+		for k := range entries {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, key := range keys {
+			entryRaw := bytes.TrimSpace(entries[key])
+			if len(entryRaw) == 0 || entryRaw[0] != '{' {
+				return certipyParsed{}, fmt.Errorf("certipy %s entry %q must be an object", section.key, key)
+			}
+			var entry map[string]json.RawMessage
+			if err := json.Unmarshal(entries[key], &entry); err != nil {
+				return certipyParsed{}, fmt.Errorf("certipy %s entry %q is invalid: %w", section.key, key, err)
+			}
+			name := certipyStringField(entry, "Template Name", "CA Name", "Issuance Policy Name", "name", "displayName", "CN", "cn")
+			if name == "" {
+				name = key
+			}
+			name = cleanParsedText(name, 256)
+			var vulnRaw json.RawMessage
+			for _, vk := range []string{"[!] Vulnerabilities", "vulnerabilities", "Vulnerabilities"} {
+				if r, ok := entry[vk]; ok {
+					vulnRaw = r
+					break
+				}
+			}
+			if len(vulnRaw) == 0 {
+				continue
+			}
+			var vulnMap map[string]json.RawMessage
+			if err := json.Unmarshal(vulnRaw, &vulnMap); err != nil {
+				var vulnList []string
+				if err2 := json.Unmarshal(vulnRaw, &vulnList); err2 != nil {
+					return certipyParsed{}, fmt.Errorf("certipy vulnerabilities for %q must be an object or string array", key)
+				}
+				for _, vuln := range vulnList {
+					if len(out.Findings) >= maxCertipyFindings {
+						out.Truncated = true
+						break
+					}
+					out.Findings = append(out.Findings, certipyFinding{
+						Category:      section.category,
+						Name:          name,
+						Vulnerability: cleanParsedText(vuln, 64),
+					})
+				}
+				continue
+			}
+			vulnKeys := make([]string, 0, len(vulnMap))
+			for vk := range vulnMap {
+				vulnKeys = append(vulnKeys, vk)
+			}
+			sort.Strings(vulnKeys)
+			for _, vk := range vulnKeys {
+				if len(out.Findings) >= maxCertipyFindings {
+					out.Truncated = true
+					break
+				}
+				var detail string
+				if err := json.Unmarshal(vulnMap[vk], &detail); err != nil {
+					var detailAny any
+					if err2 := json.Unmarshal(vulnMap[vk], &detailAny); err2 == nil {
+						detail = fmt.Sprint(detailAny)
+					}
+				}
+				out.Findings = append(out.Findings, certipyFinding{
+					Category:      section.category,
+					Name:          name,
+					Vulnerability: cleanParsedText(vk, 64),
+					Detail:        cleanParsedText(detail, 512),
+				})
+			}
+		}
+	}
+	if !recognized {
+		return certipyParsed{}, fmt.Errorf("certipy output does not contain certificate findings sections")
+	}
+	return out, nil
+}
+
+func parseCertipyJSONOutput(input []byte, maxBytes int) (string, bool) {
+	_ = maxBytes
+	parsed, err := parseCertipyJSONBytes(input)
+	if err != nil {
+		return "", false
+	}
+	return aptMarshalNormalized("certipy-json", parsed)
+}
+
+func parseCertipyFiles(files []CollectedFile) (any, error) {
+	if len(files) != 1 {
+		return nil, fmt.Errorf("toolexec: certipy_action requires exactly one JSON output file")
+	}
+	file := files[0]
+	if !strings.HasPrefix(file.Path, "/work/out/") || strings.Contains(file.Path, "..") || strings.ContainsAny(file.Path, "\\\x00") {
+		return nil, fmt.Errorf("toolexec: invalid certipy output path %q", file.Path)
+	}
+	base := strings.ToLower(path.Base(file.Path))
+	for _, bad := range []string{".pfx", ".p12", ".key", ".pem", ".ccache", ".kirbi"} {
+		if strings.HasSuffix(base, bad) {
+			return nil, fmt.Errorf("toolexec: certipy non-JSON key/credential output %q is not collected", file.Path)
+		}
+	}
+	if !strings.HasSuffix(base, ".json") {
+		return nil, fmt.Errorf("toolexec: certipy output %q must be JSON", file.Path)
+	}
+	parsed, err := parseCertipyJSONBytes(file.Data)
+	if err != nil {
+		return nil, err
+	}
+	return parsed, nil
+}
+
+// ---------------------------------------------------------------------------
+// Kerbrute and evil-winrm sanitized text
+// ---------------------------------------------------------------------------
+
+type kerbruteParsed struct {
+	Parser     string   `json:"parser"`
+	ValidUsers []string `json:"valid_users"`
+	Tested     int      `json:"tested"`
+	Valid      int      `json:"valid"`
+	Truncated  bool     `json:"truncated"`
+}
+
+func parseKerbruteTextOutput(input []byte, maxBytes int) (string, bool) {
+	_ = maxBytes
+	lines, truncated := aptInputRawLines(input)
+	if len(lines) == 0 {
+		return "", false
+	}
+	out := kerbruteParsed{Parser: "kerbrute-text", ValidUsers: []string{}, Truncated: truncated}
+	seen := map[string]bool{}
+	recognized := false
+	for _, rawLine := range lines {
+		line := strings.TrimSpace(rawLine)
+		if m := kerbruteValidRe.FindStringSubmatch(line); m != nil {
+			user := aptPrincipalName(m[1])
+			if user != "" && !seen[user] && len(out.ValidUsers) < 1000 {
+				seen[user] = true
+				out.ValidUsers = append(out.ValidUsers, user)
+			}
+			recognized = true
+		}
+		if m := kerbruteDoneRe.FindStringSubmatch(line); m != nil {
+			tested, _ := strconv.Atoi(m[1])
+			valid, _ := strconv.Atoi(m[2])
+			out.Tested = tested
+			out.Valid = valid
+			recognized = true
+		}
+		lower := strings.ToLower(line)
+		if strings.Contains(lower, "version:") && strings.Contains(lower, "ropnop") {
+			recognized = true
+		}
+	}
+	if !recognized {
+		return "", false
+	}
+	return aptMarshalNormalized("kerbrute-text", out)
+}
+
+func parseEvilWinRMTextOutput(input []byte, maxBytes int) (string, bool) {
+	return parseImpacketText("evil-winrm-text", input, maxBytes)
+}

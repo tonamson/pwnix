@@ -1,0 +1,6 @@
+Evil-WinRM shell v4.1
+Info: Establishing connection to remote endpoint
+*Evil-WinRM* PS C:\Users\Administrator> whoami
+corp\administrator
+password=EvilFixtureSecret
+*Evil-WinRM* PS C:\Users\Administrator> exit

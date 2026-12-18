@@ -975,6 +975,21 @@ func (e *Executor) prepareRun(
 			return nil, err
 		}
 		prep.readOnlyFiles = readOnly
+	case manifest.Name == "impacket_action":
+		action, _ := argsObj["action"].(string)
+		if action == "smbclient_ls" {
+			share := "IPC$"
+			if raw, ok := argsObj["share"].(string); ok {
+				share = raw
+			}
+			share, err := toolcatalog.ValidateSafeName(share)
+			if err != nil {
+				return nil, fmt.Errorf("toolexec: invalid smbclient share: %w", err)
+			}
+			prep.readOnlyFiles = map[string][]byte{
+				"/work/input/smbclient-ls.txt": []byte("use " + share + "\nls\n"),
+			}
+		}
 	}
 
 	stageReadOnly, datasetIDs, err := e.stageDataInputs(ctx, manifest, argsObj)
@@ -1326,7 +1341,7 @@ func (e *Executor) formatOutputWithRedactor(
 			}
 		}
 	}
-	if parserName := outputParserForTool(toolName); parserName != "" {
+	if parserName := outputParserForToolWithArgs(toolName, argsObj); parserName != "" {
 		if result.ExitCode == 0 {
 			if out, ok := ParseToolOutputWithRedactor(parserName, result.Stdout, maxBytes, redactor); ok {
 				return redactString(redactor, out), nil, nil

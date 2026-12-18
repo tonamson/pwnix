@@ -1,0 +1,9 @@
+INFO: BloodHound.py for BloodHound LEGACY (BloodHound 4.2 and 4.3)
+INFO: Found 1 domains
+INFO: Found 42 users
+INFO: Found 7 groups
+INFO: Found 3 computers
+INFO: Found 2 gpos
+INFO: Found 4 ous
+INFO: Found 2 containers
+INFO: Done in 00M 01S

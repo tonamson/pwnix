@@ -1,0 +1,5 @@
+Impacket v0.13.1 - Copyright 2024 Fortra, LLC and its group of companies. All rights reserved.
+[*] Sending command (whoami /all)
+corp\administrator
+password=WmiFixtureSecret
+[*] Process finished

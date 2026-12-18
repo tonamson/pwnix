@@ -1,0 +1,1 @@
+{"data":[{"ObjectIdentifier":"OU=Admins,DC=corp,DC=example"},{"ObjectIdentifier":"OU=Workstations,DC=corp,DC=example"},{"ObjectIdentifier":"OU=Servers,DC=corp,DC=example"},{"ObjectIdentifier":"OU=ServiceAccounts,DC=corp,DC=example"}],"meta":{"type":"ous","count":4,"version":5}}

@@ -1,0 +1,9 @@
+Impacket v0.13.1 - Copyright 2024 Fortra, LLC and its group of companies. All rights reserved.
+Type help for list of commands
+# use IPC$
+-rw-rw-rw-          0  Fri Dec 18 12:00:00 2026 .
+Share Name                Type            Comment
+----------------------------------------------
+IPC$                      IPC             Remote IPC
+# ls
+token=SmbFixtureSecret

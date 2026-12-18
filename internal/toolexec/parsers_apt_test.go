@@ -1,0 +1,655 @@
+package toolexec
+
+import (
+	"bytes"
+	"encoding/json"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+
+	"rtresearch/internal/domain"
+	"rtresearch/internal/sandbox"
+	"rtresearch/internal/toolcatalog"
+)
+
+func TestNmapXMLParserFixtureAndBounds(t *testing.T) {
+	out, ok := ParseToolOutput("nmap-xml", readTestFixture(t, "nmap.xml"), parsedOutputDefaultMaxBytes)
+	require.True(t, ok)
+	require.True(t, json.Valid([]byte(out)))
+	require.NotContains(t, out, "NmapFixtureSecret")
+	require.Contains(t, out, "[REDACTED]")
+
+	var parsed nmapParsed
+	require.NoError(t, json.Unmarshal([]byte(out), &parsed))
+	require.Equal(t, "nmap-xml", parsed.Parser)
+	require.False(t, parsed.Truncated)
+	require.Len(t, parsed.Hosts, 1)
+	host := parsed.Hosts[0]
+	require.Equal(t, "10.0.0.5", host.Address)
+	require.Equal(t, []string{"dc01.corp.example"}, host.Hostnames)
+	require.Len(t, host.Ports, 2)
+	require.Equal(t, 22, host.Ports[0].Port)
+	require.Equal(t, "tcp", host.Ports[0].Protocol)
+	require.Equal(t, "open", host.Ports[0].State)
+	require.Equal(t, "ssh", host.Ports[0].Service)
+	require.Equal(t, "OpenSSH", host.Ports[0].Product)
+	require.Equal(t, "9.6p1", host.Ports[0].Version)
+	require.Len(t, host.Ports[0].Scripts, 1)
+	require.Equal(t, "http-title", host.Ports[0].Scripts[0].ID)
+	require.Equal(t, 445, host.Ports[1].Port)
+	require.Equal(t, "microsoft-ds", host.Ports[1].Service)
+
+	// Malformed, external-entity, HTML, control/NUL, and truncated XML fail closed.
+	for _, bad := range [][]byte{
+		[]byte(``),
+		[]byte(`   `),
+		[]byte(`<html><body>not nmap</body></html>`),
+		[]byte(`<nmaprun><host><address addr="10.0.0.5"/></host>`),
+		[]byte(`<?xml version="1.0"?><!DOCTYPE foo [<!ENTITY xxe SYSTEM "file:///etc/passwd">]><nmaprun/>`),
+		[]byte(`<?xml version="1.0"?><!DOCTYPE nmaprun SYSTEM "http://evil/dtd"><nmaprun/>`),
+		[]byte("<?xml version=\"1.0\"?><nmaprun><host><address addr=\"10.0.0.5\x00\"/></host></nmaprun>"),
+		[]byte(`<nmaprun><host><port protocol="tcp" portid="notaport"/></host></nmaprun>`),
+		append([]byte(`<nmaprun>`), bytes.Repeat([]byte("A"), maxAptParserInputBytes+1)...),
+		[]byte{0xff, 0xfe, 0x00},
+	} {
+		got, ok := ParseToolOutput("nmap-xml", bad, parsedOutputDefaultMaxBytes)
+		require.False(t, ok, "input %q", string(bad[:min(len(bad), 80)]))
+		require.Empty(t, got)
+	}
+
+	// More than 200 hosts is truncated and bounded.
+	var many bytes.Buffer
+	many.WriteString(`<nmaprun>`)
+	for i := 0; i < 205; i++ {
+		many.WriteString(`<host><address addr="10.0.0.5"/><ports><port protocol="tcp" portid="80"><state state="open"/></port></ports></host>`)
+	}
+	many.WriteString(`</nmaprun>`)
+	out, ok = ParseToolOutput("nmap-xml", many.Bytes(), 2<<20)
+	require.True(t, ok)
+	require.True(t, json.Valid([]byte(out)))
+	parsed = nmapParsed{}
+	require.NoError(t, json.Unmarshal([]byte(out), &parsed))
+	require.True(t, parsed.Truncated)
+	require.Len(t, parsed.Hosts, maxNmapHosts)
+
+	// More than 2000 ports is truncated and bounded.
+	var manyPorts bytes.Buffer
+	manyPorts.WriteString(`<nmaprun><host><address addr="10.0.0.5"/><ports>`)
+	for i := 0; i < maxNmapPorts+5; i++ {
+		manyPorts.WriteString(`<port protocol="tcp" portid="80"><state state="open"/></port>`)
+	}
+	manyPorts.WriteString(`</ports></host></nmaprun>`)
+	out, ok = ParseToolOutput("nmap-xml", manyPorts.Bytes(), 2<<20)
+	require.True(t, ok)
+	parsed = nmapParsed{}
+	require.NoError(t, json.Unmarshal([]byte(out), &parsed))
+	require.True(t, parsed.Truncated)
+	require.Len(t, parsed.Hosts[0].Ports, maxNmapPorts)
+}
+
+func TestNetExecJSONParserStrictAndRedacted(t *testing.T) {
+	out, ok := ParseToolOutput("netexec-json", readTestFixture(t, "netexec.json"), parsedOutputDefaultMaxBytes)
+	require.True(t, ok)
+	require.True(t, json.Valid([]byte(out)))
+	require.NotContains(t, out, "NetExecFixtureSecret")
+	require.NotContains(t, out, "31d6cfe0d16ae931b73c59d7e0c089c0")
+	require.Contains(t, out, "[REDACTED]")
+	var parsed netexecParsed
+	require.NoError(t, json.Unmarshal([]byte(out), &parsed))
+	require.Equal(t, "netexec-json", parsed.Parser)
+	require.Equal(t, "smb", parsed.Protocol)
+	require.Equal(t, []string{"10.0.0.5"}, parsed.Targets)
+	require.Len(t, parsed.Entries, 1)
+
+	for _, bad := range [][]byte{
+		[]byte(`{`),
+		[]byte(`{"protocol":"smb"} trailing`),
+		[]byte(`<html>not json</html>`),
+		[]byte(`null`),
+		[]byte(`{"entries":`),
+	} {
+		out, ok := ParseToolOutput("netexec-json", bad, parsedOutputDefaultMaxBytes)
+		require.False(t, ok, string(bad))
+		require.Empty(t, out)
+	}
+
+	// Oversize JSON arrays are truncated to bounded entries.
+	var many []map[string]any
+	for i := 0; i < 600; i++ {
+		many = append(many, map[string]any{"host": "10.0.0.5", "password": "secret"})
+	}
+	raw, err := json.Marshal(many)
+	require.NoError(t, err)
+	out, ok = ParseToolOutput("netexec-json", raw, parsedOutputDefaultMaxBytes)
+	require.True(t, ok)
+	require.NoError(t, json.Unmarshal([]byte(out), &parsed))
+	require.True(t, parsed.Truncated)
+	require.LessOrEqual(t, len(parsed.Entries), 200)
+	require.NotContains(t, out, "secret")
+}
+
+func TestImpacketParsersFixturesRedactSecrets(t *testing.T) {
+	t.Run("secretsdump", func(t *testing.T) {
+		out, ok := ParseToolOutput("impacket-secretsdump", readTestFixture(t, "impacket_secretsdump.txt"), parsedOutputDefaultMaxBytes)
+		require.True(t, ok)
+		require.True(t, json.Valid([]byte(out)))
+		for _, leaked := range []string{
+			"31d6cfe0d16ae931b73c59d7e0c089c0",
+			"aad3b435b51404eeaad3b435b51404ee",
+			"1234567890abcdef1234567890abcdef",
+			"1234567890abcdef",
+			"PlainFixturePassword123",
+		} {
+			require.NotContains(t, strings.ToLower(out), strings.ToLower(leaked))
+		}
+		var parsed impacketSecretsdumpParsed
+		require.NoError(t, json.Unmarshal([]byte(out), &parsed))
+		require.Equal(t, "impacket-secretsdump", parsed.Parser)
+		require.GreaterOrEqual(t, parsed.HashCount, 2)
+		require.GreaterOrEqual(t, parsed.SecretCount, 1)
+		require.GreaterOrEqual(t, parsed.KerberosKeyCount, 1)
+		require.Contains(t, parsed.Principals, "Administrator")
+		require.Contains(t, parsed.Principals, "alice")
+		require.Contains(t, parsed.Principals, "CORP\\svc_backup")
+		for _, section := range parsed.Sections {
+			require.NotContains(t, strings.ToLower(section), "0x1234567890abcdef")
+		}
+	})
+
+	t.Run("GetNPUsers", func(t *testing.T) {
+		out, ok := ParseToolOutput("impacket-GetNPUsers", readTestFixture(t, "impacket_GetNPUsers.txt"), parsedOutputDefaultMaxBytes)
+		require.True(t, ok)
+		require.NotContains(t, strings.ToLower(out), "deadbeefdeadbeef")
+		require.NotContains(t, strings.ToLower(out), "1234567890abcdef")
+		var parsed impacketKerberosParsed
+		require.NoError(t, json.Unmarshal([]byte(out), &parsed))
+		require.Equal(t, "impacket-GetNPUsers", parsed.Parser)
+		require.Equal(t, 1, parsed.HashCount)
+		require.Contains(t, parsed.Principals, "jdoe")
+	})
+
+	t.Run("GetUserSPNs", func(t *testing.T) {
+		out, ok := ParseToolOutput("impacket-GetUserSPNs", readTestFixture(t, "impacket_GetUserSPNs.txt"), parsedOutputDefaultMaxBytes)
+		require.True(t, ok)
+		require.NotContains(t, strings.ToLower(out), "aabbccddeeff")
+		require.NotContains(t, strings.ToLower(out), "deadbeefdeadbeef")
+		var parsed impacketKerberosParsed
+		require.NoError(t, json.Unmarshal([]byte(out), &parsed))
+		require.Equal(t, "impacket-GetUserSPNs", parsed.Parser)
+		require.Equal(t, 1, parsed.HashCount)
+		require.Contains(t, parsed.Principals, "svc_sql")
+	})
+
+	t.Run("smbclient", func(t *testing.T) {
+		out, ok := ParseToolOutput("impacket-smbclient", readTestFixture(t, "impacket_smbclient.txt"), parsedOutputDefaultMaxBytes)
+		require.True(t, ok)
+		require.True(t, json.Valid([]byte(out)))
+		require.NotContains(t, out, "SmbFixtureSecret")
+		require.Contains(t, out, "IPC$")
+		var parsed impacketTextParsed
+		require.NoError(t, json.Unmarshal([]byte(out), &parsed))
+		require.Equal(t, "impacket-smbclient", parsed.Parser)
+		require.NotEmpty(t, parsed.Lines)
+
+		// HTML/control/oversize text stays bounded and HTML-escaped/sanitized.
+		out, ok = ParseToolOutput("impacket-smbclient", []byte("<script>alert(1)</script>\x00\x1b[31mred"), 128)
+		require.True(t, ok)
+		require.LessOrEqual(t, len(out), 128)
+		require.NotContains(t, out, "<script>")
+		require.NotContains(t, out, "\x00")
+		require.NotContains(t, out, "\x1b")
+		require.True(t, json.Valid([]byte(out)))
+	})
+
+	t.Run("wmiexec", func(t *testing.T) {
+		out, ok := ParseToolOutput("impacket-wmiexec", readTestFixture(t, "impacket_wmiexec.txt"), parsedOutputDefaultMaxBytes)
+		require.True(t, ok)
+		require.NotContains(t, out, "WmiFixtureSecret")
+		require.Contains(t, out, "corp\\\\administrator")
+		var parsed impacketTextParsed
+		require.NoError(t, json.Unmarshal([]byte(out), &parsed))
+		require.Equal(t, "impacket-wmiexec", parsed.Parser)
+		require.NotEmpty(t, parsed.Lines)
+
+		many := strings.Repeat("whoami output line\n", 5000)
+		out, ok = ParseToolOutput("impacket-wmiexec", []byte(many), 1024)
+		require.True(t, ok)
+		require.LessOrEqual(t, len(out), 1024)
+		require.True(t, json.Valid([]byte(out)))
+	})
+
+	for _, name := range []string{"impacket-secretsdump", "impacket-GetNPUsers", "impacket-GetUserSPNs"} {
+		for _, bad := range [][]byte{
+			[]byte(`<html><body>login failed</body></html>`),
+			[]byte("\x00\x01\x02"),
+		} {
+			out, ok := ParseToolOutput(name, bad, parsedOutputDefaultMaxBytes)
+			require.False(t, ok, "%s %q", name, string(bad))
+			require.Empty(t, out)
+		}
+	}
+}
+
+func TestBloodHoundSummaryAndFileParsers(t *testing.T) {
+	out, ok := ParseToolOutput("bloodhound-summary", readTestFixture(t, "bloodhound.txt"), parsedOutputDefaultMaxBytes)
+	require.True(t, ok)
+	require.True(t, json.Valid([]byte(out)))
+	var summary bloodhoundSummaryParsed
+	require.NoError(t, json.Unmarshal([]byte(out), &summary))
+	require.Equal(t, "bloodhound-summary", summary.Parser)
+	require.Equal(t, 42, summary.Users)
+	require.Equal(t, 7, summary.Groups)
+	require.Equal(t, 3, summary.Computers)
+	require.Equal(t, 1, summary.Domains)
+	require.Equal(t, 2, summary.Gpos)
+	require.Equal(t, 4, summary.Ous)
+	require.Equal(t, 2, summary.Containers)
+	require.False(t, summary.Truncated)
+
+	out, ok = ParseToolOutput("bloodhound-summary", []byte("<html>not bloodhound</html>"), parsedOutputDefaultMaxBytes)
+	require.False(t, ok)
+	require.Empty(t, out)
+
+	files := []CollectedFile{
+		{Path: "/work/out/bh/users.json", Data: readTestFixture(t, "bloodhound/users.json")},
+		{Path: "/work/out/bh/groups.json", Data: readTestFixture(t, "bloodhound/groups.json")},
+		{Path: "/work/out/bh/computers.json", Data: readTestFixture(t, "bloodhound/computers.json")},
+		{Path: "/work/out/bh/domains.json", Data: readTestFixture(t, "bloodhound/domains.json")},
+		{Path: "/work/out/bh/gpos.json", Data: readTestFixture(t, "bloodhound/gpos.json")},
+		{Path: "/work/out/bh/ous.json", Data: readTestFixture(t, "bloodhound/ous.json")},
+		{Path: "/work/out/bh/containers.json", Data: readTestFixture(t, "bloodhound/containers.json")},
+	}
+	res, err := ParseToolOutputFiles("bloodhound_collect", files)
+	require.NoError(t, err)
+	encoded, err := json.Marshal(res)
+	require.NoError(t, err)
+	require.True(t, json.Valid(encoded))
+	for _, leaked := range []string{"bhFixtureSecret", "jdoe@CORP.EXAMPLE", "Domain Admins"} {
+		require.NotContains(t, string(encoded), leaked)
+	}
+	var parsed bloodhoundFilesParsed
+	require.NoError(t, json.Unmarshal(encoded, &parsed))
+	require.False(t, parsed.Truncated)
+	require.Len(t, parsed.Files, 7)
+	byName := map[string]bloodhoundFileSummary{}
+	for _, f := range parsed.Files {
+		byName[f.Name] = f
+	}
+	require.Equal(t, 2, byName["users.json"].Users)
+	require.Equal(t, 1, byName["groups.json"].Groups)
+	require.Equal(t, 3, byName["computers.json"].Computers)
+	require.Equal(t, 1, byName["domains.json"].Domains)
+	require.Equal(t, 2, byName["gpos.json"].Gpos)
+	require.Equal(t, 4, byName["ous.json"].Ous)
+	require.Equal(t, 2, byName["containers.json"].Containers)
+
+	// Alias used by parser-name callers is registered too.
+	res, err = ParseToolOutputFiles("bloodhound-files", files[:1])
+	require.NoError(t, err)
+	require.NotNil(t, res)
+
+	// Oversize/malformed/bad paths fail closed.
+	badCases := []struct {
+		name  string
+		files []CollectedFile
+	}{
+		{"no files", nil},
+		{"too many files", append(append(append([]CollectedFile(nil), files...), files[0]), files[0])},
+		{"non-json", []CollectedFile{{Path: "/work/out/bh/users.txt", Data: []byte(`{}`)}}},
+		{"traversal path", []CollectedFile{{Path: "/work/out/bh/../users.json", Data: readTestFixture(t, "bloodhound/users.json")}}},
+		{"invalid json", []CollectedFile{{Path: "/work/out/bh/users.json", Data: []byte(`{`)}}},
+		{"trailing json", []CollectedFile{{Path: "/work/out/bh/users.json", Data: []byte(`{"data":[]} trailing`)}}},
+		{"missing data", []CollectedFile{{Path: "/work/out/bh/users.json", Data: []byte(`{"meta":{"type":"users"}}`)}}},
+		{"data not array", []CollectedFile{{Path: "/work/out/bh/users.json", Data: []byte(`{"data":{}}`)}}},
+		{"entry not object", []CollectedFile{{Path: "/work/out/bh/users.json", Data: []byte(`{"data":[1]}`)}}},
+		{"oversize entry", []CollectedFile{{Path: "/work/out/bh/users.json", Data: bytes.Repeat([]byte(" "), maxAptParserInputBytes+1)}}},
+		{"oversize data", []CollectedFile{{Path: "/work/out/bh/users.json", Data: []byte(`{"data":[` + strings.Repeat(`{"x":1},`, maxBloodHoundEntries+5) + `{"x":1}]}`)}}},
+	}
+	for _, tc := range badCases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := ParseToolOutputFiles("bloodhound_collect", tc.files)
+			if tc.name == "oversize data" {
+				require.NoError(t, err)
+				return
+			}
+			require.Error(t, err)
+		})
+	}
+}
+
+func TestCertipyJSONParserAndFileParser(t *testing.T) {
+	fixture := readTestFixture(t, "certipy.json")
+	out, ok := ParseToolOutput("certipy-json", fixture, parsedOutputDefaultMaxBytes)
+	require.True(t, ok)
+	require.True(t, json.Valid([]byte(out)))
+	require.NotContains(t, out, "CertipyFixtureSecret")
+	require.Contains(t, out, "[REDACTED]")
+	var parsed certipyParsed
+	require.NoError(t, json.Unmarshal([]byte(out), &parsed))
+	require.Equal(t, "certipy-json", parsed.Parser)
+	require.False(t, parsed.Truncated)
+	require.NotEmpty(t, parsed.Findings)
+	var foundESC1, foundESC7, foundESC13 bool
+	for _, f := range parsed.Findings {
+		switch f.Vulnerability {
+		case "ESC1":
+			foundESC1 = true
+			require.Equal(t, "certificate_template", f.Category)
+			require.Equal(t, "VulnTemplate", f.Name)
+		case "ESC7":
+			foundESC7 = true
+			require.Equal(t, "certificate_authority", f.Category)
+			require.NotContains(t, f.Detail, "CertipyFixtureSecret")
+		case "ESC13":
+			foundESC13 = true
+			require.Equal(t, "issuance_policy", f.Category)
+		}
+	}
+	require.True(t, foundESC1 && foundESC7 && foundESC13)
+
+	for _, tc := range []CollectedFile{
+		{Path: "/work/out/certipy.json", Data: fixture},
+		{Path: "/work/out/certipy_Certipy.json", Data: fixture},
+	} {
+		res, err := ParseToolOutputFiles("certipy_action", []CollectedFile{tc})
+		require.NoError(t, err, tc.Path)
+		encoded, err := json.Marshal(res)
+		require.NoError(t, err)
+		require.Contains(t, string(encoded), "ESC1")
+		require.NotContains(t, string(encoded), "CertipyFixtureSecret")
+		res, err = ParseToolOutputFiles("certipy-json", []CollectedFile{tc})
+		require.NoError(t, err)
+		require.NotNil(t, res)
+	}
+
+	badFiles := []struct {
+		name  string
+		files []CollectedFile
+	}{
+		{"no files", nil},
+		{"multiple files", []CollectedFile{{Path: "/work/out/certipy.json", Data: fixture}, {Path: "/work/out/other.json", Data: fixture}}},
+		{"pfx rejected", []CollectedFile{{Path: "/work/out/certipy.pfx", Data: fixture}}},
+		{"key rejected", []CollectedFile{{Path: "/work/out/certipy.key", Data: fixture}}},
+		{"ccache rejected", []CollectedFile{{Path: "/work/out/certipy.ccache", Data: fixture}}},
+		{"pem rejected", []CollectedFile{{Path: "/work/out/certipy.pem", Data: fixture}}},
+		{"non json ext", []CollectedFile{{Path: "/work/out/certipy.txt", Data: fixture}}},
+		{"traversal", []CollectedFile{{Path: "/work/out/../certipy.json", Data: fixture}}},
+		{"malformed json", []CollectedFile{{Path: "/work/out/certipy.json", Data: []byte(`{`)}}},
+		{"trailing", []CollectedFile{{Path: "/work/out/certipy.json", Data: []byte(`{"Certificate Templates":{}} trailing`)}}},
+		{"wrong section type", []CollectedFile{{Path: "/work/out/certipy.json", Data: []byte(`{"Certificate Templates":"oops"}`)}}},
+		{"entry not object", []CollectedFile{{Path: "/work/out/certipy.json", Data: []byte(`{"Certificate Templates":{"0":"oops"}}`)}}},
+		{"unrecognized json", []CollectedFile{{Path: "/work/out/certipy.json", Data: []byte(`{"hello":"world"}`)}}},
+		{"oversize", []CollectedFile{{Path: "/work/out/certipy.json", Data: bytes.Repeat([]byte(" "), maxAptParserInputBytes+1)}}},
+	}
+	for _, tc := range badFiles {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := ParseToolOutputFiles("certipy_action", tc.files)
+			require.Error(t, err)
+		})
+	}
+	for _, bad := range [][]byte{
+		[]byte(`{`),
+		[]byte(`{"Certificate Templates":{}} trailing`),
+		[]byte(`{"hello":"world"}`),
+		[]byte(`<html>not json</html>`),
+	} {
+		out, ok := ParseToolOutput("certipy-json", bad, parsedOutputDefaultMaxBytes)
+		require.False(t, ok, string(bad))
+		require.Empty(t, out)
+	}
+}
+
+func TestKerbruteParserAndEvilWinRMText(t *testing.T) {
+	out, ok := ParseToolOutput("kerbrute-text", readTestFixture(t, "kerbrute.txt"), parsedOutputDefaultMaxBytes)
+	require.True(t, ok)
+	require.True(t, json.Valid([]byte(out)))
+	var parsed kerbruteParsed
+	require.NoError(t, json.Unmarshal([]byte(out), &parsed))
+	require.Equal(t, "kerbrute-text", parsed.Parser)
+	require.Equal(t, []string{"jdoe", "svc_sql"}, parsed.ValidUsers)
+	require.Equal(t, 100, parsed.Tested)
+	require.Equal(t, 2, parsed.Valid)
+	require.False(t, parsed.Truncated)
+
+	for _, bad := range [][]byte{
+		[]byte(`<html>not kerbrute</html>`),
+		[]byte("\x00\x01"),
+		[]byte(""),
+	} {
+		out, ok := ParseToolOutput("kerbrute-text", bad, parsedOutputDefaultMaxBytes)
+		require.False(t, ok, string(bad))
+		require.Empty(t, out)
+	}
+
+	// Valid output with malicious control/HTML/secret content is bounded and
+	// sanitized/redacted.
+	raw := []byte("Version: 1.0.3\n2026/12/18 > [+] VALID USERNAME: user@CORP.EXAMPLE\x1b[31m\npassword=KerbruteSecret\n")
+	out, ok = ParseToolOutput("kerbrute-text", raw, parsedOutputDefaultMaxBytes)
+	require.True(t, ok)
+	require.NotContains(t, out, "KerbruteSecret")
+	require.NotContains(t, out, "\x1b")
+
+	out, ok = ParseToolOutput("evil-winrm-text", readTestFixture(t, "evil_winrm.txt"), parsedOutputDefaultMaxBytes)
+	require.True(t, ok)
+	require.True(t, json.Valid([]byte(out)))
+	require.NotContains(t, out, "EvilFixtureSecret")
+	require.Contains(t, out, "corp\\\\administrator")
+	var textParsed impacketTextParsed
+	require.NoError(t, json.Unmarshal([]byte(out), &textParsed))
+	require.Equal(t, "evil-winrm-text", textParsed.Parser)
+	require.NotEmpty(t, textParsed.Lines)
+}
+
+func TestAPTCollectFilesResolvers(t *testing.T) {
+	bh, ok := toolcatalog.Get("bloodhound_collect")
+	require.True(t, ok)
+	fn, ok := lookupCollectFiles("bloodhound_collect")
+	require.True(t, ok)
+	paths, err := fn(bh, map[string]any{"zip": true})
+	require.NoError(t, err)
+	require.Equal(t, []string{"/work/out/bh.zip"}, paths)
+	paths, err = fn(bh, map[string]any{"zip": false})
+	require.NoError(t, err)
+	require.Len(t, paths, 7)
+	for _, p := range paths {
+		require.True(t, strings.HasPrefix(p, "/work/out/bh/"), p)
+		require.True(t, strings.HasSuffix(p, ".json"), p)
+		require.NotContains(t, p, "..")
+	}
+
+	certipy, ok := toolcatalog.Get("certipy_action")
+	require.True(t, ok)
+	fn, ok = lookupCollectFiles("certipy_action")
+	require.True(t, ok)
+	paths, err = fn(certipy, map[string]any{"action": "find"})
+	require.NoError(t, err)
+	require.Equal(t, []string{"/work/out/certipy.json"}, paths)
+	_, err = fn(certipy, map[string]any{"action": "req"})
+	require.Error(t, err)
+}
+
+func TestAPTParserRegistryDuplicateFailClosed(t *testing.T) {
+	// Registered parsers must not be silently overwritten; re-registering a
+	// built-in APT parser fails closed.
+	for _, name := range []string{
+		"nmap-xml", "netexec-json", "impacket-secretsdump", "impacket-GetNPUsers",
+		"impacket-GetUserSPNs", "impacket-smbclient", "impacket-wmiexec",
+		"bloodhound-summary", "certipy-json", "kerbrute-text", "evil-winrm-text",
+	} {
+		require.Error(t, RegisterParser(name, func([]byte, int) (string, bool) { return "", false }), name)
+	}
+	for _, tool := range []string{"bloodhound_collect", "bloodhound-files", "certipy_action", "certipy-json"} {
+		require.Error(t, RegisterFileParser(tool, func([]CollectedFile) (any, error) { return nil, nil }), tool)
+	}
+}
+
+func TestAPTManifestImageRegistryChecksum(t *testing.T) {
+	spec, ok := sandbox.LookupToolImage("rt-tools-apt:local")
+	require.True(t, ok, "rt-tools-apt:local must be registered in the lazy tool image registry")
+	for _, name := range []string{"nmap_scan", "impacket_action", "bloodhound_collect", "certipy_action", "kerbrute_enum"} {
+		m, ok := toolcatalog.Get(name)
+		require.True(t, ok, name)
+		require.Equal(t, spec.ImageRef, m.Image, name)
+		require.Equal(t, spec.Checksum, m.Checksum, name)
+	}
+}
+
+func TestAPTParserSelectionAndManifestParsers(t *testing.T) {
+	for action, want := range map[string]string{
+		"secretsdump":  "impacket-secretsdump",
+		"GetNPUsers":   "impacket-GetNPUsers",
+		"GetUserSPNs":  "impacket-GetUserSPNs",
+		"smbclient_ls": "impacket-smbclient",
+		"wmiexec":      "impacket-wmiexec",
+	} {
+		require.Equal(t, want, outputParserForToolWithArgs("impacket_action", map[string]any{"action": action}), action)
+	}
+	require.Equal(t, "nmap-xml", outputParserForTool("nmap_scan"))
+
+	for name, fixture := range map[string]string{
+		"nmap_scan":          "nmap.xml",
+		"impacket_action":    "impacket_secretsdump.txt",
+		"bloodhound_collect": "bloodhound.txt",
+		"certipy_action":     "certipy.json",
+		"kerbrute_enum":      "kerbrute.txt",
+	} {
+		m, ok := toolcatalog.Get(name)
+		require.True(t, ok, name)
+		out, ok := ParseToolOutput(m.OutputParser, readTestFixture(t, fixture), parsedOutputDefaultMaxBytes)
+		require.True(t, ok, "%s parser %q", name, m.OutputParser)
+		require.True(t, json.Valid([]byte(out)), name)
+	}
+}
+
+func TestAPTGatewayManifestScopePortsAndL3(t *testing.T) {
+	nmap, ok := toolcatalog.Get("nmap_scan")
+	require.True(t, ok)
+	withGatewayManifest(t, nmap)
+	requestFor := func(h *harness, args, approvalID string) ExecuteRequest {
+		req := gatewayRequest(h, approvalID, args)
+		req.ToolName = nmap.Name
+		return req
+	}
+
+	t.Run("l3 gateway disabled denies before container", func(t *testing.T) {
+		h, guard, _, _ := setupGatewayHarness(t)
+		req := requestFor(h, `{"targets":["10.20.30.40"],"ports":"8080"}`, "")
+		req.Policy.L3GatewayEnabled = false
+		_, err := h.ex.Execute(h.ctx, req)
+		require.Error(t, err)
+		require.ErrorIs(t, err, ErrDenied)
+		require.Empty(t, h.sb.getRunSpecs())
+		require.Empty(t, guard.getSnapshots())
+	})
+
+	t.Run("manifest ports subset of explicit scope ports allowed", func(t *testing.T) {
+		h, guard, _, _ := setupGatewayHarness(t)
+		args := `{"targets":["10.20.30.40"],"ports":"8080"}`
+		are := h.requireApproval(requestFor(h, args, ""))
+		h.approve(are.ApprovalID)
+		h.sb.setRunResult(sandbox.ToolRunResult{ContainerID: "cid-nmap", ExitCode: 0, Stdout: []byte("<nmaprun/>")})
+		_, err := h.ex.Execute(h.ctx, requestFor(h, args, are.ApprovalID))
+		require.NoError(t, err)
+		specs := h.sb.getRunSpecs()
+		require.Len(t, specs, 1)
+		require.True(t, specs[0].Gateway)
+		snaps := guard.getSnapshots()
+		require.Len(t, snaps, 1)
+		eng := snaps[0].Engagements[testEngagementID]
+		require.Empty(t, eng.DNSAllow)
+		require.Equal(t, 1, len(eng.Allow))
+		require.Equal(t, "10.20.30.40", eng.Allow[0].IP)
+		require.Equal(t, "8080", eng.Allow[0].Port)
+		require.Equal(t, "tcp", eng.Allow[0].Protocol)
+	})
+
+	t.Run("manifest ports outside scope ports denied", func(t *testing.T) {
+		h, guard, _, _ := setupGatewayHarness(t)
+		_, err := h.ex.Execute(h.ctx, requestFor(h, `{"targets":["10.20.30.40"],"ports":"8080,9090"}`, ""))
+		require.Error(t, err)
+		require.ErrorIs(t, err, ErrDenied)
+		require.ErrorIs(t, err, ErrScopeDenied)
+		require.Empty(t, h.sb.getRunSpecs())
+		require.Empty(t, guard.getSnapshots())
+	})
+
+	t.Run("scope rule without explicit ports denied", func(t *testing.T) {
+		h, guard, _, _ := setupGatewayHarness(t)
+		h.scopeRules = []domain.ScopeRule{{
+			ID: "rule-no-ports", EngagementID: testEngagementID,
+			Type: domain.ScopeIP, Value: "10.20.30.40",
+		}}
+		_, err := h.ex.Execute(h.ctx, requestFor(h, `{"targets":["10.20.30.40"],"ports":"8080"}`, ""))
+		require.Error(t, err)
+		require.ErrorIs(t, err, ErrDenied)
+		require.ErrorIs(t, err, ErrScopeDenied)
+		require.Empty(t, h.sb.getRunSpecs())
+		require.Empty(t, guard.getSnapshots())
+	})
+
+	t.Run("manifest without ports relies on scope rule ports", func(t *testing.T) {
+		certipy, ok := toolcatalog.Get("certipy_action")
+		require.True(t, ok)
+		withGatewayManifest(t, certipy)
+		h, guard, _, resolver := setupGatewayHarness(t)
+		resolver.set("dc01.corp.example", "10.20.30.51")
+		h.scopeRules = []domain.ScopeRule{{
+			ID: "rule-dc", EngagementID: testEngagementID,
+			Type: domain.ScopeDomain, Value: "dc01.corp.example", Ports: "636",
+		}}
+		h.ex.CredentialResolver = &fakeCredentialResolver{materials: map[string]CredentialMaterial{
+			"cred-1": {User: "analyst", Domain: "corp.example", Password: "fixture-pass"},
+		}}
+		req := func(approvalID string) ExecuteRequest {
+			r := gatewayRequest(h, approvalID, `{"action":"find","target":"dc01.corp.example","credential_ref":"cred-1"}`)
+			r.ToolName = certipy.Name
+			return r
+		}
+		are := h.requireApproval(req(""))
+		h.approve(are.ApprovalID)
+		h.sb.setRunResult(sandbox.ToolRunResult{ContainerID: "cid-certipy", ExitCode: 0, Stdout: []byte(`{"Certificate Templates":{}}`)})
+		_, err := h.ex.Execute(h.ctx, req(are.ApprovalID))
+		require.NoError(t, err)
+		snaps := guard.getSnapshots()
+		require.Len(t, snaps, 1)
+		eng := snaps[0].Engagements[testEngagementID]
+		require.Equal(t, 1, len(eng.Allow))
+		require.Equal(t, "10.20.30.51", eng.Allow[0].IP)
+		require.Equal(t, "636", eng.Allow[0].Port)
+		require.Equal(t, []string{"dc01.corp.example"}, eng.DNSAllow)
+		require.NotEmpty(t, h.sb.getRunSpecs())
+	})
+}
+
+func TestAPTKerbruteDataStagingManifest(t *testing.T) {
+	h := newHarness(t)
+	m, ok := toolcatalog.Get("kerbrute_enum")
+	require.True(t, ok)
+	stager := &fakeDataStager{data: map[string][]byte{"users-small": []byte("jdoe\n")}}
+	h.ex.DataStager = stager
+	readOnly, ids, err := h.ex.stageDataInputs(h.ctx, m, map[string]any{
+		"action": "userenum", "domain": "corp.example", "wordlist_id": "users-small",
+	})
+	require.NoError(t, err)
+	require.Equal(t, []string{"users-small"}, ids)
+	require.Equal(t, []string{"users-small"}, stager.callsSnapshot())
+	require.Equal(t, "jdoe\n", string(readOnly["/work/data/users-small"]))
+}
+
+func TestAPTImpacketSmbclientReadOnlyInputStaging(t *testing.T) {
+	h := newHarness(t)
+	m, ok := toolcatalog.Get("impacket_action")
+	require.True(t, ok)
+	h.ex.CredentialResolver = &fakeCredentialResolver{materials: map[string]CredentialMaterial{
+		"cred-1": {User: "analyst", Domain: "corp.example", Password: "fixture-pass"},
+	}}
+	raw := json.RawMessage(`{"action":"smbclient_ls","target":"10.20.30.40","credential_ref":"cred-1","share":"C$"}`)
+	argv, err := m.BuildArgs(raw)
+	require.NoError(t, err)
+	var argsObj map[string]any
+	require.NoError(t, json.Unmarshal(raw, &argsObj))
+	prep, err := h.ex.prepareRun(h.ctx, m, argsObj, argv, "cred-1", testEngagementID)
+	require.NoError(t, err)
+	require.Equal(t, "use C$\nls\n", string(prep.readOnlyFiles["/work/input/smbclient-ls.txt"]))
+}

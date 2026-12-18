@@ -1,0 +1,1 @@
+{"data":[{"ObjectIdentifier":"CN=Users,DC=corp,DC=example"},{"ObjectIdentifier":"CN=Computers,DC=corp,DC=example"}],"meta":{"type":"containers","count":2,"version":5}}

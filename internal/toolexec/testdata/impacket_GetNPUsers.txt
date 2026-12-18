@@ -1,0 +1,5 @@
+Impacket v0.13.1 - Copyright 2024 Fortra, LLC and its group of companies. All rights reserved.
+Name                  MemberOf  PasswordLastSet  LastLogon  UAC
+--------------------- --------- -------------  ---------  ---
+jdoe                             <never>        <never>    0x10
+$krb5asrep$23$jdoe@CORP.EXAMPLE:deadbeefdeadbeefdeadbeefdeadbeef$1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef

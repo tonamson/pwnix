@@ -306,8 +306,8 @@ func validateManifestPolicy(m Manifest, info inputSchemaInfo) error {
 		if typ, _ := prop["type"].(string); typ != "string" {
 			return fmt.Errorf("uses_credentials requires credential_ref schema property of type string; got %q", typ)
 		}
-		if !info.requiredSet["credential_ref"] {
-			return fmt.Errorf("uses_credentials requires credential_ref to be listed in input_schema required")
+		if !schemaRequiresProperty(m.InputSchema, "credential_ref") {
+			return fmt.Errorf("uses_credentials requires credential_ref to be required by input_schema")
 		}
 		if m.Pack == policy.PackCloud || m.Class == "cloud" || m.Class == "cloud_osint" {
 			acct, ok := info.property("cloud_account_id")
@@ -507,6 +507,42 @@ func validateResearchHosts(m Manifest) error {
 		return fmt.Errorf("research_hosts is required for cloud_osint manifests with network_mode research")
 	}
 	return nil
+}
+
+func schemaRequiresProperty(raw json.RawMessage, name string) bool {
+	value, err := decodeJSONValue(raw)
+	if err != nil {
+		return false
+	}
+	return schemaRequiresPropertyValue(value, name, 0)
+}
+
+func schemaRequiresPropertyValue(value any, name string, depth int) bool {
+	if depth > 32 {
+		return false
+	}
+	switch typed := value.(type) {
+	case map[string]any:
+		if req, ok := typed["required"].([]any); ok {
+			for _, item := range req {
+				if s, ok := item.(string); ok && s == name {
+					return true
+				}
+			}
+		}
+		for _, key := range []string{"allOf", "anyOf", "oneOf", "then", "else", "if", "dependentSchemas", "dependencies"} {
+			if child, ok := typed[key]; ok && schemaRequiresPropertyValue(child, name, depth+1) {
+				return true
+			}
+		}
+	case []any:
+		for _, item := range typed {
+			if schemaRequiresPropertyValue(item, name, depth+1) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func validateSandboxLimits(limits *SandboxLimits) error {

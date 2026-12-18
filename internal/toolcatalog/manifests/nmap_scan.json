@@ -1,0 +1,98 @@
+{
+  "name": "nmap_scan",
+  "description": "Connect-mode TCP port and service scan with pinned Nmap 7.97 (no SYN/raw sockets or OS fingerprinting). Uses fixed allowlisted flags and curated NSE scripts only; XML output is normalized as untrusted data.",
+  "pack": "apt-internal",
+  "class": "apt",
+  "image": "rt-tools-apt:local",
+  "binary": "/usr/bin/nmap",
+  "argv_prefix": [
+    "/usr/bin/nmap",
+    "-n",
+    "-Pn",
+    "-sT",
+    "--reason",
+    "-T3",
+    "--max-retries",
+    "2",
+    "--host-timeout",
+    "30s"
+  ],
+  "input_schema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "targets": {
+        "type": "array",
+        "minItems": 1,
+        "maxItems": 16,
+        "items": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[0-9A-Fa-f:.]+(/[0-9]{1,3})?$"
+        }
+      },
+      "ports": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 128,
+        "pattern": "^[0-9][0-9,-]*$"
+      },
+      "service_detect": {
+        "type": "boolean",
+        "default": false
+      },
+      "scripts_ids": {
+        "type": "array",
+        "maxItems": 4,
+        "items": {
+          "type": "string",
+          "enum": [
+            "http-title",
+            "http-headers",
+            "smb-os-discovery",
+            "smb-security-mode",
+            "ldap-rootdse",
+            "ssl-cert"
+          ]
+        }
+      }
+    },
+    "required": [
+      "targets",
+      "ports"
+    ]
+  },
+  "risk": "high",
+  "network_mode": "gateway",
+  "output_parser": "nmap-xml",
+  "allowed_roles": [
+    "recon",
+    "analyst",
+    "exploit",
+    "verifier"
+  ],
+  "timeout_max_s": 180,
+  "max_output_bytes": 262144,
+  "requires_approval": true,
+  "version": "1",
+  "checksum": "sha256:33e5a217f75819147303c4afb371dc74ba1c8af07ede208f535f8a7fd73281d0",
+  "license": "Nmap Public Source License",
+  "license_note": "NPSL 0.95 (GPLv2-derived); internal-only, not redistributed by default; upstream NPSL notice bundled in rt-tools-apt:local at /usr/share/licenses/rt-tools-apt/nmap-NPSL.txt. The curated six-script subset only is installed; vulners (requires API key) and vulscan (GPL-3.0 offline CSV not bundled) are excluded.",
+  "gateway_protocols": [
+    "tcp"
+  ],
+  "approval_class": "recon",
+  "action_classes": {
+    "_default": "recon"
+  },
+  "sandbox_limits": {
+    "memory_bytes": 268435456,
+    "nano_cpus": 0.5,
+    "pids_limit": 256
+  },
+  "attack_technique_ids": [
+    "T1046",
+    "T1595"
+  ]
+}

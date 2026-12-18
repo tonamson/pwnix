@@ -1,0 +1,1 @@
+{"protocol":"smb","targets":["10.0.0.5"],"entries":[{"host":"10.0.0.5","port":445,"protocol":"smb","result":"Pwn3d!","password":"NetExecFixtureSecret!","hashes":"31d6cfe0d16ae931b73c59d7e0c089c0"}]}

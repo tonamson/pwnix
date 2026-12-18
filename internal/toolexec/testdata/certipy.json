@@ -1,0 +1,31 @@
+{
+  "Certificate Authorities": {
+    "0": {
+      "CA Name": "CORP-CA",
+      "DNS Name": "ca01.corp.example",
+      "Certificate Subject": "CN=CORP-CA, DC=corp, DC=example",
+      "[!] Vulnerabilities": {
+        "ESC7": "User has dangerous permissions token=CertipyFixtureSecret"
+      }
+    }
+  },
+  "Certificate Templates": {
+    "0": {
+      "Template Name": "VulnTemplate",
+      "[!] Vulnerabilities": {
+        "ESC1": "Enrollee can supply subject in request."
+      }
+    },
+    "1": {
+      "Template Name": "SafeUserTemplate"
+    }
+  },
+  "Issuance Policies": {
+    "0": {
+      "Issuance Policy Name": "Policy1",
+      "[!] Vulnerabilities": {
+        "ESC13": "Issuance Policy OID is owned by user."
+      }
+    }
+  }
+}
