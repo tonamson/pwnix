@@ -15,7 +15,7 @@ Vai trò: Bản đồ điều phối toàn bộ công việc còn lại. Mỗi m
 - M3 Task 8 live validation report hoàn tất (`docs/superpowers/reports/2026-12-17-llm-validation-report.md`, commit `710d83a`); UI redesign hoàn tất (`6e1edd5..6ec4a15`); M2b CVE Research hoàn tất 8/8 task (commits `234498d..82543ed`).
 - M4 CVE Curator + Knowledge Base hoàn tất 7/7 task (commits `3689bbe..9a5ccb6`, review clean).
 - M5 Writeup/PoC Report + Stats/Logs/Audit + hardening hoàn tất 7/7 task (commits `4d7111b..3412372`, review clean).
-- **Đang làm:** viết plan chi tiết M6/M7/V2 U2–U6 song song (docs-only), sau đó thực thi M6 → M7 → V2.
+- **Đang làm:** thực thi M6 (Task 1, 2, 4 landed; Task 4 fix `7563265`; review loop); toàn bộ plan M6/M7/V2 U1–U8 đã viết và qua review/fix; M8 Recon Pack & Harness Closeout đã có spec/plan và review. Order: `M6 → M7 → U1 → U7 → U2 → U3 → U4 → U5 → U8 → U6 → Production hardening → M8`. M8 là milestone cuối cùng.
 
 ## Nguyên tắc chung (mọi milestone)
 
@@ -81,10 +81,17 @@ Vai trò: Bản đồ điều phối toàn bộ công việc còn lại. Mỗi m
 - **U6 Hardening/certification** — plan `docs/superpowers/plans/2026-12-17-rt-research-v2-u6-hardening-certification.md` (12 task, đã viết).
 - **U7 Trajectory Capture, Knowledge Lake & Teacher–Student Dataset** — plan `docs/superpowers/plans/2026-12-17-rt-research-v2-u7-trajectory-knowledge-distillation.md` (9 task; teacher DeepSeek V4.1 Flash 1214 DB profile; capture all LLM calls/reasoning visible; knowledge lake FTS; rewards; rtexport SFT/DPO/RL/raw; rlenv; provider format probe; wiring/e2e/docs).
 - **U8 Telegram Notifications & Gadget-Chain Composition** — plan `docs/superpowers/plans/2026-12-17-rt-research-v2-u8-telegram-notifications-gadget-chains.md` (8 task; Telegram bot DB-encrypted token/chat IDs/severity filter; async notify job/dedupe/retry/redaction; AI gadget-chain prompts/schema; chain verification end-to-end + severity evidence gate; APIs/UI; e2e fake Telegram + docs).
-- Order: U1 → U7 (capture hooks as early as feasible) → U2/U3/U4/U5/U6; U8 after U4 (or notify settings can follow U1); mọi phase dùng plan riêng khi tới lượt, cập nhật master roadmap này.
+- Order: `M6 → M7 → U1 → U7 → U2 → U3 → U4 → U5 → U8 → U6 → Production hardening → M8`; U8 after U4; mọi phase dùng plan riêng khi tới lượt, cập nhật master roadmap này.
 
-### 8. Production hardening / vận hành (cuối cùng)
+### 8. Production hardening / vận hành
 - Pin digest mọi base/tool image; README/operator docs (token `/data/auth.token`, compose flows, backup/restore/retention); CI-like deterministic container tests; soak/security review; Docker deploy scripts; secret handling checks.
+
+### 9. M8 — Recon MVP Pack & Harness Closeout (runs LAST, after U6 + production hardening)
+- Spec: `docs/superpowers/specs/2026-12-18-rt-research-recon-readiness-addendum.md`.
+- Plan: `docs/superpowers/plans/2026-12-18-rt-research-m8-recon-readiness.md` (14 task; grounded at planning HEAD `58dbb39` / M6 Task 4 landed `31789a0`; subsequent M6 Task 4 fix `7563265`; Task 1 re-verifies final post-U6 HEAD; migration baseline `00001`–`00007_m6_l3.sql`).
+- Execution order: LAST — `M6 → M7 → U1 → U7 → U2 → U3 → U4 → U5 → U8 → U6 → Production hardening → M8`.
+- Scope: Web MVP recon pack manifests/builders/parsers/fixtures/tests for `subfinder`, `dnsx`, `httpx`, `katana`, `gau`, `ffuf`, `nuclei` (+ pinned curated templates), `sqlmap` (detection-only fixed flags); recon extensions `dns_axfr`, takeover via nuclei, controlled OSINT providers through existing `internal/intel` (encrypted keys, no migration) + `osint_lookup` internal tool, offline `pcap_analyze`; lazy pinned images `rt-tools-web:local`, `rt-tools-web-gpl:local`, `rt-tools-pcap:local` (optional documented skip); policy v2/legacy enforcement, scope/approval/rate/gateway segment/multi-target integration; Planner/worker tool-spec sync across all post-U6 roles and registered internal tools; race-enabled `gotool-race` profile + Docker-only CI workflow/script; recon evaluation harness extending U5 `BenchmarkRunner`/`lab-web` + truthful dated acceptance report; docs/runbooks/non-goals; `cve_bin_scan` documented skip with no manifest.
+- Status: NOT STARTED. M8 spec/plan committed; Task 13 only adds docs/runbook cross-links; Task 14 updates M8 status/evidence after all gates pass (no fake success, truthful skips).
 
 ## Cập nhật tiến độ
 
