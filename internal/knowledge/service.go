@@ -1,0 +1,495 @@
+// Package knowledge implements the V2 U7 knowledge lake service: redacted
+// ingest into the encrypted capture blob store with FTS5 indexing, plus
+// metadata/content reads and kind listing. Content is always sanitized before
+// any blob, DB row, FTS entry or audit event is written; the service never
+// logs content or secrets.
+package knowledge
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/google/uuid"
+
+	"rtresearch/internal/domain"
+	"rtresearch/internal/store"
+	"rtresearch/internal/trajectory"
+	"rtresearch/internal/vault"
+)
+
+const (
+	eventKindKnowledgeItemAdded = "knowledge_item_added"
+	eventActorIDKnowledge       = "knowledge"
+	defaultKnowledgeMediaType   = "text/plain"
+	maxMediaTypeBytes           = 255
+	// maxProvenanceJSONBytes mirrors domain.maxTrajectoryJSON (64 KiB).
+	maxProvenanceJSONBytes = 64 * 1024
+	knowledgeTimeLayout    = "2006-01-02T15:04:05.000000000Z"
+
+	knowledgeDefaultListLimit = 20
+	knowledgeMaxListLimit     = 100
+)
+
+const knowledgeItemCols = `id, kind, title, content_artifact_id, sha256, provenance_json, license_note, trust, source_ref, version, created_at, updated_at`
+
+// IngestInput is one knowledge-lake ingest request.
+//
+// Kind and Trust use the domain enums; Trust's zero value normalizes to
+// untrusted and Version's zero value normalizes to 1, matching the
+// domain/store defaults (Version maps to domain.KnowledgeItem.Version, an int
+// >= 1, rather than the free-form string sketched in the plan). ProvenanceJSON
+// must be a JSON object and blank normalizes to "{}". MediaType defaults to
+// "text/plain" when blank. All metadata strings and the content are redacted
+// before any write; content is truncated at the BlobStore limit and the
+// sanitized stored bytes are what gets hashed and indexed.
+type IngestInput struct {
+	Kind           domain.KnowledgeKind
+	Title          string
+	Content        []byte
+	MediaType      string
+	ProvenanceJSON string
+	LicenseNote    string
+	Trust          domain.KnowledgeTrust
+	SourceRef      string
+	Version        int
+}
+
+// Service ingests, searches and reads knowledge lake items. Store, Blobs and
+// Redactor are required; a nil Redactor fails closed with
+// trajectory.ErrRedactorRequired and writes nothing. Now defaults to
+// time.Now().UTC() when nil.
+type Service struct {
+	Store    *store.Store
+	Blobs    *trajectory.BlobStore
+	Redactor *vault.Redactor
+	Now      func() time.Time
+
+	// mu serializes ingest writes and failure compensation so a failed write
+	// never deletes a blob or row owned by a concurrent ingest.
+	mu sync.Mutex
+}
+
+type knowledgeItemAddedPayload struct {
+	Title string `json:"title"`
+}
+
+func (s *Service) nowUTC() time.Time {
+	if s != nil && s.Now != nil {
+		return s.Now().UTC()
+	}
+	return time.Now().UTC()
+}
+
+func checkKnowledgeContext(ctx context.Context) error {
+	if ctx == nil {
+		return errors.New("knowledge: context is required")
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return nil
+}
+
+func parseKnowledgeTime(raw string) time.Time {
+	if strings.TrimSpace(raw) == "" {
+		return time.Time{}
+	}
+	t, err := time.Parse(knowledgeTimeLayout, raw)
+	if err != nil {
+		return time.Time{}
+	}
+	return t.UTC()
+}
+
+// storedContent mirrors trajectory.BlobStore.Put's truncation so the service
+// can validate and hash the exact stored plaintext before writing the blob.
+func storedContent(redacted []byte, maxBytes int64) ([]byte, bool) {
+	if maxBytes <= 0 {
+		maxBytes = trajectory.DefaultMaxBlobBytes
+	}
+	if int64(len(redacted)) <= maxBytes {
+		out := append([]byte(nil), redacted...)
+		if out == nil {
+			out = []byte{}
+		}
+		return out, false
+	}
+	out := make([]byte, 0, int(maxBytes)+len(trajectory.TruncationMarker))
+	out = append(out, redacted[:int(maxBytes)]...)
+	out = append(out, trajectory.TruncationMarker...)
+	return out, true
+}
+
+func sanitizeMetadata(redactor *vault.Redactor, field, value string) (string, error) {
+	if value == "" {
+		return "", nil
+	}
+	out, err := trajectory.SanitizeForCapture(redactor, []byte(value))
+	if err != nil {
+		return "", fmt.Errorf("knowledge: redact %s: %w", field, err)
+	}
+	return string(out), nil
+}
+
+func sanitizeProvenance(redactor *vault.Redactor, raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "{}", nil
+	}
+	if len(trimmed) > maxProvenanceJSONBytes {
+		return "", fmt.Errorf("knowledge: provenance_json exceeds %d bytes", maxProvenanceJSONBytes)
+	}
+	if !json.Valid([]byte(trimmed)) || trimmed[0] != '{' {
+		return "", errors.New("knowledge: provenance_json must be a JSON object")
+	}
+	out, err := trajectory.SanitizeForCapture(redactor, []byte(trimmed))
+	if err != nil {
+		return "", fmt.Errorf("knowledge: redact provenance_json: %w", err)
+	}
+	sanitized := strings.TrimSpace(string(out))
+	if sanitized == "" || sanitized[0] != '{' || !json.Valid([]byte(sanitized)) {
+		return "", errors.New("knowledge: provenance_json is not a valid JSON object after redaction")
+	}
+	return sanitized, nil
+}
+
+// Ingest redacts the content and metadata, stores the sanitized content in the
+// encrypted blob store (objects/<sha256>), creates the knowledge_items row and
+// its FTS entry atomically via store.CreateKnowledgeItem, then appends the
+// run-less knowledge_item_added event with the redacted title only. On any
+// failure after the blob was written, a blob that did not exist before this
+// call is removed and, on event failure, the row+FTS entry are rolled back so
+// no orphan row/FTS entry remains. An encrypted blob that already existed
+// (shared content-addressed artifact) is never deleted.
+func (s *Service) Ingest(ctx context.Context, in IngestInput) (domain.KnowledgeItem, error) {
+	var zero domain.KnowledgeItem
+	if s == nil || s.Store == nil {
+		return zero, errors.New("knowledge: store is required")
+	}
+	if err := checkKnowledgeContext(ctx); err != nil {
+		return zero, err
+	}
+	if s.Redactor == nil {
+		return zero, fmt.Errorf("knowledge: redact content: %w", trajectory.ErrRedactorRequired)
+	}
+	if s.Blobs == nil {
+		return zero, errors.New("knowledge: blob store is required")
+	}
+	if strings.TrimSpace(s.Blobs.Dir) == "" || strings.ContainsRune(s.Blobs.Dir, 0) {
+		return zero, errors.New("knowledge: blob store dir is required")
+	}
+	if s.Blobs.Sealer == nil {
+		return zero, errors.New("knowledge: blob sealer is required")
+	}
+
+	if !in.Kind.Valid() {
+		return zero, fmt.Errorf("knowledge: unknown kind %q", in.Kind)
+	}
+	if strings.TrimSpace(in.Title) == "" {
+		return zero, errors.New("knowledge: title is required")
+	}
+	version := in.Version
+	if version == 0 {
+		version = 1
+	}
+	if version < 1 {
+		return zero, fmt.Errorf("knowledge: version must be >= 1")
+	}
+	trust := in.Trust.Effective()
+	if !trust.Valid() {
+		return zero, fmt.Errorf("knowledge: unknown trust %q", trust)
+	}
+
+	if strings.ContainsAny(in.MediaType, "\x00\r\n") {
+		return zero, errors.New("knowledge: media_type contains control characters")
+	}
+	mediaType := strings.TrimSpace(in.MediaType)
+	if mediaType == "" {
+		mediaType = defaultKnowledgeMediaType
+	}
+	if len(mediaType) > maxMediaTypeBytes {
+		return zero, fmt.Errorf("knowledge: media_type exceeds %d bytes", maxMediaTypeBytes)
+	}
+
+	redactedContent, err := trajectory.SanitizeForCapture(s.Redactor, in.Content)
+	if err != nil {
+		return zero, fmt.Errorf("knowledge: redact content: %w", err)
+	}
+	stored, truncated := storedContent(redactedContent, s.Blobs.MaxBytes)
+
+	title, err := sanitizeMetadata(s.Redactor, "title", in.Title)
+	if err != nil {
+		return zero, err
+	}
+	provenance, err := sanitizeProvenance(s.Redactor, in.ProvenanceJSON)
+	if err != nil {
+		return zero, err
+	}
+	license, err := sanitizeMetadata(s.Redactor, "license_note", in.LicenseNote)
+	if err != nil {
+		return zero, err
+	}
+	sourceRef, err := sanitizeMetadata(s.Redactor, "source_ref", in.SourceRef)
+	if err != nil {
+		return zero, err
+	}
+
+	now := s.nowUTC()
+	item := domain.KnowledgeItem{
+		ID:             uuid.NewString(),
+		Kind:           in.Kind,
+		Title:          title,
+		ProvenanceJSON: provenance,
+		LicenseNote:    license,
+		Trust:          trust,
+		SourceRef:      sourceRef,
+		Version:        version,
+		CreatedAt:      now,
+		UpdatedAt:      now,
+		Content:        string(stored),
+	}
+	// Validate metadata, content size/encoding and field bounds before writing
+	// any blob or row (ContentArtifactID/SHA256 are filled after Put).
+	if err := item.Validate(); err != nil {
+		return zero, fmt.Errorf("knowledge: invalid item: %w", err)
+	}
+
+	sum := sha256.Sum256(stored)
+	artifactID := hex.EncodeToString(sum[:])
+	blobPath := filepath.Join(s.Blobs.Dir, "objects", artifactID)
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := checkKnowledgeContext(ctx); err != nil {
+		return zero, err
+	}
+
+	existedBefore := false
+	if _, statErr := os.Stat(blobPath); statErr == nil {
+		existedBefore = true
+	} else if !errors.Is(statErr, os.ErrNotExist) {
+		return zero, fmt.Errorf("knowledge: stat content blob: %w", statErr)
+	}
+
+	ref, err := s.Blobs.Put(ctx, redactedContent, mediaType)
+	if err != nil {
+		if !existedBefore {
+			_ = s.Blobs.Delete(artifactID)
+		}
+		return zero, fmt.Errorf("knowledge: store content blob: %w", err)
+	}
+	if ref.ID != artifactID || ref.SHA256 != artifactID || ref.Size != len(stored) || ref.Truncated != truncated {
+		if !existedBefore {
+			_ = s.Blobs.Delete(artifactID)
+		}
+		return zero, errors.New("knowledge: content blob metadata mismatch")
+	}
+	item.ContentArtifactID = ref.ID
+	item.SHA256 = ref.SHA256
+
+	if err := s.Store.CreateKnowledgeItem(ctx, item); err != nil {
+		cleanupErr := s.cleanupNewBlob(existedBefore, artifactID)
+		err = fmt.Errorf("knowledge: create knowledge item: %w", err)
+		if cleanupErr != nil {
+			err = errors.Join(err, cleanupErr)
+		}
+		return zero, err
+	}
+
+	payload, err := json.Marshal(knowledgeItemAddedPayload{Title: item.Title})
+	if err != nil {
+		rollbackErr := s.rollbackKnowledgeItem(ctx, item.ID)
+		cleanupErr := error(nil)
+		if rollbackErr == nil {
+			cleanupErr = s.cleanupNewBlob(existedBefore, artifactID)
+		}
+		err = fmt.Errorf("knowledge: encode event payload: %w", err)
+		if rollbackErr != nil {
+			err = errors.Join(err, fmt.Errorf("knowledge: rollback item: %w", rollbackErr))
+		}
+		if cleanupErr != nil {
+			err = errors.Join(err, cleanupErr)
+		}
+		return zero, err
+	}
+	ev := domain.Event{
+		Ts:          now,
+		Kind:        eventKindKnowledgeItemAdded,
+		ActorType:   domain.EventActorSystem,
+		ActorID:     eventActorIDKnowledge,
+		PayloadJSON: string(payload),
+	}
+	if _, err := s.Store.AppendEvent(ctx, ev); err != nil {
+		rollbackErr := s.rollbackKnowledgeItem(ctx, item.ID)
+		cleanupErr := error(nil)
+		if rollbackErr == nil {
+			cleanupErr = s.cleanupNewBlob(existedBefore, artifactID)
+		}
+		joined := fmt.Errorf("knowledge: append event: %w", err)
+		if rollbackErr != nil {
+			joined = errors.Join(joined, fmt.Errorf("knowledge: rollback item: %w", rollbackErr))
+		}
+		if cleanupErr != nil {
+			joined = errors.Join(joined, cleanupErr)
+		}
+		return zero, joined
+	}
+
+	// The knowledge_items row stores only the artifact reference; Content is
+	// FTS-only index text, so the returned metadata mirrors a store read.
+	item.Content = ""
+	return item, nil
+}
+
+func (s *Service) cleanupNewBlob(existedBefore bool, artifactID string) error {
+	if existedBefore {
+		return nil
+	}
+	if err := s.Blobs.Delete(artifactID); err != nil {
+		return fmt.Errorf("knowledge: cleanup blob: %w", err)
+	}
+	return nil
+}
+
+// rollbackKnowledgeItem removes the just-inserted knowledge_items row and its
+// FTS entry in one transaction. It uses a detached, bounded context so cleanup
+// still runs when the ingest context was canceled.
+func (s *Service) rollbackKnowledgeItem(ctx context.Context, id string) error {
+	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	tx, err := s.Store.DB().BeginTx(cleanupCtx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(cleanupCtx, `DELETE FROM knowledge_items_fts WHERE rowid = (SELECT rowid FROM knowledge_items WHERE id=?)`, id); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(cleanupCtx, `DELETE FROM knowledge_items WHERE id=?`, id); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// Search runs the store's sanitized FTS5 search (operators/quotes stripped,
+// empty query returns an empty slice, limit defaults to 20 and caps at 100).
+func (s *Service) Search(ctx context.Context, query string, limit int) ([]domain.KnowledgeItem, error) {
+	if s == nil || s.Store == nil {
+		return nil, errors.New("knowledge: store is required")
+	}
+	if err := checkKnowledgeContext(ctx); err != nil {
+		return nil, err
+	}
+	items, err := s.Store.SearchKnowledgeItemsFTS(ctx, query, limit)
+	if err != nil {
+		return nil, fmt.Errorf("knowledge: search: %w", err)
+	}
+	if items == nil {
+		items = []domain.KnowledgeItem{}
+	}
+	return items, nil
+}
+
+// Get returns the item metadata and its decrypted, redacted content blob. It
+// verifies that the stored artifact reference and sha256 agree with the blob
+// decrypted/authenticated by BlobStore.Get.
+func (s *Service) Get(ctx context.Context, id string) (domain.KnowledgeItem, []byte, error) {
+	var zero domain.KnowledgeItem
+	if s == nil || s.Store == nil {
+		return zero, nil, errors.New("knowledge: store is required")
+	}
+	if err := checkKnowledgeContext(ctx); err != nil {
+		return zero, nil, err
+	}
+	if s.Blobs == nil {
+		return zero, nil, errors.New("knowledge: blob store is required")
+	}
+	if strings.TrimSpace(id) == "" {
+		return zero, nil, store.ErrNotFound
+	}
+	item, err := s.Store.GetKnowledgeItem(ctx, id)
+	if err != nil {
+		return zero, nil, fmt.Errorf("knowledge: get item: %w", err)
+	}
+	if item.ContentArtifactID == "" {
+		return zero, nil, fmt.Errorf("knowledge: item %s has no content artifact", item.ID)
+	}
+	if item.SHA256 != "" && !strings.EqualFold(item.SHA256, item.ContentArtifactID) {
+		return zero, nil, fmt.Errorf("knowledge: item %s content artifact does not match stored sha256", item.ID)
+	}
+	content, err := s.Blobs.Get(ctx, item.ContentArtifactID)
+	if err != nil {
+		return zero, nil, fmt.Errorf("knowledge: read content blob: %w", err)
+	}
+	sum := sha256.Sum256(content)
+	gotHash := hex.EncodeToString(sum[:])
+	if !strings.EqualFold(gotHash, item.ContentArtifactID) || (item.SHA256 != "" && !strings.EqualFold(item.SHA256, gotHash)) {
+		return zero, nil, fmt.Errorf("knowledge: item %s content blob hash mismatch", item.ID)
+	}
+	out := *item
+	out.Content = ""
+	return out, content, nil
+}
+
+// ListByKind lists knowledge item metadata for one valid kind in deterministic
+// created_at, id order. Limit <= 0 defaults to 20 and values above 100 cap at
+// 100, matching Search's bounds. Content is not loaded (blobs are read via Get).
+func (s *Service) ListByKind(ctx context.Context, kind string, limit int) ([]domain.KnowledgeItem, error) {
+	if s == nil || s.Store == nil {
+		return nil, errors.New("knowledge: store is required")
+	}
+	if err := checkKnowledgeContext(ctx); err != nil {
+		return nil, err
+	}
+	k := domain.KnowledgeKind(kind)
+	if !k.Valid() {
+		return nil, fmt.Errorf("knowledge: unknown kind %q", kind)
+	}
+	if limit <= 0 {
+		limit = knowledgeDefaultListLimit
+	}
+	if limit > knowledgeMaxListLimit {
+		limit = knowledgeMaxListLimit
+	}
+	rows, err := s.Store.DB().QueryContext(ctx,
+		`SELECT `+knowledgeItemCols+` FROM knowledge_items WHERE kind=? ORDER BY created_at, id LIMIT ?`,
+		string(k), limit)
+	if err != nil {
+		return nil, fmt.Errorf("knowledge: list by kind: %w", err)
+	}
+	defer rows.Close()
+	out := []domain.KnowledgeItem{}
+	for rows.Next() {
+		var item domain.KnowledgeItem
+		var kindStr, trustStr, createdAt, updatedAt string
+		if err := rows.Scan(&item.ID, &kindStr, &item.Title, &item.ContentArtifactID,
+			&item.SHA256, &item.ProvenanceJSON, &item.LicenseNote, &trustStr,
+			&item.SourceRef, &item.Version, &createdAt, &updatedAt); err != nil {
+			return nil, fmt.Errorf("knowledge: list by kind scan: %w", err)
+		}
+		item.Kind = domain.KnowledgeKind(kindStr)
+		if !item.Kind.Valid() {
+			return nil, fmt.Errorf("knowledge: stored item %s has invalid kind %q", item.ID, kindStr)
+		}
+		item.Trust = domain.KnowledgeTrust(trustStr).Effective()
+		if !item.Trust.Valid() {
+			return nil, fmt.Errorf("knowledge: stored item %s has invalid trust %q", item.ID, trustStr)
+		}
+		item.CreatedAt = parseKnowledgeTime(createdAt)
+		item.UpdatedAt = parseKnowledgeTime(updatedAt)
+		out = append(out, item)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("knowledge: list by kind: %w", err)
+	}
+	return out, nil
+}
