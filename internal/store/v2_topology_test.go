@@ -422,7 +422,6 @@ func TestV2TopologyMigrationDownAndReup(t *testing.T) {
 	_, err = db.ExecContext(ctx, `INSERT INTO asset_edges (id, engagement_id, from_asset_id, to_asset_id, kind, created_at) VALUES ('e-down', 'eng-down', 'a-down', 'a-down', 'reachable', ?)`, ts)
 	require.NoError(t, err)
 
-
 	// Roll back past the topology migration specifically: later migrations
 	// (vault, ...) sit above it, so a single DownContext would only revert the
 	// newest one.
