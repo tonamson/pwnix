@@ -22,6 +22,7 @@ func TestLoadUsesEnvAndDefaults(t *testing.T) {
 	t.Setenv("RT_LOG_DIR", "")
 	t.Setenv("RT_LOG_MAX_MB", "")
 	t.Setenv("RT_LOG_MAX_FILES", "")
+	t.Setenv("RT_ALLOW_INSECURE_LAB_ENDPOINTS", "")
 
 	cfg, err := Load()
 	require.NoError(t, err)
@@ -38,6 +39,7 @@ func TestLoadUsesEnvAndDefaults(t *testing.T) {
 	require.Equal(t, "/opt/rt-assets", cfg.AssetsDir)
 	require.Equal(t, 300*time.Second, cfg.CVEWatchTickInterval)
 	require.Equal(t, 60*time.Second, cfg.CuratorTickInterval)
+	require.False(t, cfg.AllowInsecureLabEndpoints)
 }
 
 func TestLoadDockerHostAndAssetsDirFromEnv(t *testing.T) {
@@ -180,4 +182,36 @@ func TestLoadCVEWatchTickSecondsFromEnv(t *testing.T) {
 	_, err = Load()
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "RT_CVE_WATCH_TICK_SECONDS")
+}
+
+func TestLoadAllowInsecureLabEndpointsFromEnv(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("RT_DATA_DIR", filepath.Join(dir, "data"))
+	t.Setenv("RT_CVE_WATCH_TICK_SECONDS", "")
+	t.Setenv("RT_CURATOR_TICK_SECONDS", "")
+
+	// Default is off (deny insecure lab endpoints).
+	t.Setenv("RT_ALLOW_INSECURE_LAB_ENDPOINTS", "")
+	cfg, err := Load()
+	require.NoError(t, err)
+	require.False(t, cfg.AllowInsecureLabEndpoints)
+
+	for _, raw := range []string{"1", "true", "TRUE"} {
+		t.Setenv("RT_ALLOW_INSECURE_LAB_ENDPOINTS", raw)
+		cfg, err = Load()
+		require.NoError(t, err, raw)
+		require.True(t, cfg.AllowInsecureLabEndpoints, raw)
+	}
+	for _, raw := range []string{"0", "false", "FALSE"} {
+		t.Setenv("RT_ALLOW_INSECURE_LAB_ENDPOINTS", raw)
+		cfg, err = Load()
+		require.NoError(t, err, raw)
+		require.False(t, cfg.AllowInsecureLabEndpoints, raw)
+	}
+	for _, raw := range []string{"yes", "on", "2", "abc"} {
+		t.Setenv("RT_ALLOW_INSECURE_LAB_ENDPOINTS", raw)
+		_, err = Load()
+		require.Error(t, err, raw)
+		require.Contains(t, err.Error(), "RT_ALLOW_INSECURE_LAB_ENDPOINTS")
+	}
 }

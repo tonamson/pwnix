@@ -38,6 +38,12 @@ type Config struct {
 	// LogMaxFiles is the maximum total number of rotated system log files
 	// (active plus backups). Override with RT_LOG_MAX_FILES (1..50, default 5).
 	LogMaxFiles int
+	// AllowInsecureLabEndpoints is the lab-only deployment opt-in required in
+	// addition to cloud_settings.lab_cloud_enabled,
+	// cloud_settings.allow_insecure_lab_endpoints, and the engagement
+	// lab-cloud profile before insecure/private/metadata cloud endpoints are
+	// accepted. Override with RT_ALLOW_INSECURE_LAB_ENDPOINTS (default false).
+	AllowInsecureLabEndpoints bool
 }
 
 func Load() (Config, error) {
@@ -78,22 +84,42 @@ func Load() (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
+	allowInsecureLabEndpoints, err := envBool("RT_ALLOW_INSECURE_LAB_ENDPOINTS", false)
+	if err != nil {
+		return Config{}, err
+	}
 	return Config{
-		DataDir:              abs,
-		DBPath:               filepath.Join(abs, "rt.db"),
-		MasterKeyPath:        filepath.Join(abs, "master.key"),
-		AuthTokenPath:        filepath.Join(abs, "auth.token"),
-		HTTPAddr:             envOr("RT_HTTP_ADDR", "127.0.0.1:8787"),
-		LogLevel:             envOr("RT_LOG_LEVEL", "info"),
-		WorkerID:             envOr("RT_WORKER_ID", defaultWorkerID()),
-		DockerHost:           envOr("RT_DOCKER_HOST", "tcp://dind:2375"),
-		AssetsDir:            envOr("RT_ASSETS_DIR", "/opt/rt-assets"),
-		CVEWatchTickInterval: watchTick,
-		CuratorTickInterval:  curatorTick,
-		LogDir:               logDir,
-		LogMaxBytes:          logMaxMB * 1024 * 1024,
-		LogMaxFiles:          int(logMaxFiles),
+		DataDir:                   abs,
+		DBPath:                    filepath.Join(abs, "rt.db"),
+		MasterKeyPath:             filepath.Join(abs, "master.key"),
+		AuthTokenPath:             filepath.Join(abs, "auth.token"),
+		HTTPAddr:                  envOr("RT_HTTP_ADDR", "127.0.0.1:8787"),
+		LogLevel:                  envOr("RT_LOG_LEVEL", "info"),
+		WorkerID:                  envOr("RT_WORKER_ID", defaultWorkerID()),
+		DockerHost:                envOr("RT_DOCKER_HOST", "tcp://dind:2375"),
+		AssetsDir:                 envOr("RT_ASSETS_DIR", "/opt/rt-assets"),
+		CVEWatchTickInterval:      watchTick,
+		CuratorTickInterval:       curatorTick,
+		LogDir:                    logDir,
+		LogMaxBytes:               logMaxMB * 1024 * 1024,
+		LogMaxFiles:               int(logMaxFiles),
+		AllowInsecureLabEndpoints: allowInsecureLabEndpoints,
 	}, nil
+}
+
+func envBool(key string, fallback bool) (bool, error) {
+	raw := strings.TrimSpace(strings.ToLower(os.Getenv(key)))
+	if raw == "" {
+		return fallback, nil
+	}
+	switch raw {
+	case "1", "true":
+		return true, nil
+	case "0", "false":
+		return false, nil
+	default:
+		return false, fmt.Errorf("%s must be a boolean (1/0/true/false)", key)
+	}
 }
 
 func envIntRange(key string, fallback, min, max int64) (int64, error) {
