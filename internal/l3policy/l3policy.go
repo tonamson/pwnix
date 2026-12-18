@@ -27,6 +27,10 @@ const (
 	MaxDNSBurst             = 10000
 )
 
+// RatePolicy is the neutral name for the L3 rate caps used at the M6 boundary.
+// RateCaps is retained as the canonical struct name used by existing M6 code.
+type RatePolicy = RateCaps
+
 // RateCaps mirrors the packet, connection and DNS rate caps enforced by the
 // L3 gateway. Override structs use zero fields to mean "inherit global".
 type RateCaps struct {

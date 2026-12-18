@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -14,10 +15,12 @@ import (
 	"math"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -27,6 +30,7 @@ import (
 
 	"rtresearch/internal/dind"
 	"rtresearch/internal/rtguard"
+	"rtresearch/internal/store"
 )
 
 const (
@@ -113,6 +117,302 @@ type GuardEndpoint struct {
 type NetworkInfo struct {
 	Name     string
 	ProxyURL string
+}
+
+// L3Segment describes a provisioned per-segment internal L3 network and the
+// shared rtnet admin endpoint. AdminURL is the existing GuardEndpoint.AdminURL.
+type L3Segment struct {
+	EngagementID string
+	SegmentID    string
+	SegmentName  string
+	SegmentCIDR  string
+	NetworkID    string
+	AdminURL     string
+}
+
+var (
+	l3ProvisionEngagementPattern  = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
+	l3ProvisionSegmentNamePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{1,24}$`)
+)
+
+func l3SegmentNetworkName(engagementID, segmentID string) string {
+	sum := sha256.Sum256([]byte("l3-segment\x00" + engagementID + "\x00" + segmentID))
+	return "rt-l3seg-" + hex.EncodeToString(sum[:8])
+}
+
+func parseProvisionSegmentPrefix(raw string) (netip.Prefix, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return netip.Prefix{}, errors.New("segment CIDR is required")
+	}
+	prefix, err := netip.ParsePrefix(trimmed)
+	if err != nil {
+		return netip.Prefix{}, fmt.Errorf("invalid segment CIDR %q", raw)
+	}
+	if prefix.Addr().Is4In6() || prefix.Addr().Zone() != "" {
+		return netip.Prefix{}, fmt.Errorf("unsupported segment CIDR %q", raw)
+	}
+	if prefix.Bits() <= 0 {
+		return netip.Prefix{}, fmt.Errorf("segment CIDR %q must be more specific than /0", raw)
+	}
+	prefix = prefix.Masked()
+	if prefix.Addr().IsMulticast() {
+		return netip.Prefix{}, fmt.Errorf("multicast segment CIDR %s is not allowed", prefix)
+	}
+	if prefix.Addr().IsLoopback() {
+		return netip.Prefix{}, fmt.Errorf("loopback segment CIDR %s is not allowed", prefix)
+	}
+	if prefix.Addr().IsUnspecified() {
+		return netip.Prefix{}, fmt.Errorf("unspecified segment CIDR %s is not allowed", prefix)
+	}
+	return prefix, nil
+}
+
+// EnsureL3Segment validates the engagement/segment rows in st, validates the
+// segment CIDR against existing segment rows and all dind network pools,
+// ensures the shared rtnet container is running via EnsureNet, and creates or
+// idempotently reuses the deterministic internal L3 network for the
+// (engagement, segment). The rtnet container is attached at static .2 with
+// alias "rtnet". It returns the network ID and GuardEndpoint.AdminURL.
+func (m *Manager) EnsureL3Segment(
+	ctx context.Context,
+	st *store.Store,
+	engagementID, segmentID, segmentName, segmentCIDR string,
+) (L3Segment, error) {
+	if st == nil {
+		return L3Segment{}, errors.New("sandbox: store is required for L3 segment provisioning")
+	}
+	if strings.TrimSpace(engagementID) == "" || !l3ProvisionEngagementPattern.MatchString(engagementID) {
+		return L3Segment{}, fmt.Errorf("sandbox: invalid engagement id %q for L3 segment", engagementID)
+	}
+	if !segmentIDPattern.MatchString(segmentID) {
+		return L3Segment{}, fmt.Errorf("sandbox: invalid segment id %q for L3 segment", segmentID)
+	}
+	if !l3ProvisionSegmentNamePattern.MatchString(segmentName) {
+		return L3Segment{}, fmt.Errorf("sandbox: invalid segment name %q for L3 segment", segmentName)
+	}
+	if _, err := st.GetEngagement(ctx, engagementID); err != nil {
+		return L3Segment{}, fmt.Errorf("sandbox: load engagement %q for L3 segment: %w", engagementID, err)
+	}
+	segmentRow, err := st.GetSegment(ctx, segmentID)
+	if err != nil {
+		return L3Segment{}, fmt.Errorf("sandbox: load segment %q for L3 segment: %w", segmentID, err)
+	}
+	if segmentRow.EngagementID != engagementID {
+		return L3Segment{}, fmt.Errorf("sandbox: segment %q belongs to engagement %q, not %q", segmentID, segmentRow.EngagementID, engagementID)
+	}
+	if segmentRow.Name != segmentName {
+		return L3Segment{}, fmt.Errorf("sandbox: segment %q name mismatch: store has %q, request has %q", segmentID, segmentRow.Name, segmentName)
+	}
+	prefix, err := parseProvisionSegmentPrefix(segmentCIDR)
+	if err != nil {
+		return L3Segment{}, fmt.Errorf("sandbox: L3 segment %q: %w", segmentID, err)
+	}
+	rowPrefix, err := parseProvisionSegmentPrefix(segmentRow.CIDR)
+	if err != nil {
+		return L3Segment{}, fmt.Errorf("sandbox: stored segment %q: %w", segmentID, err)
+	}
+	if rowPrefix != prefix {
+		return L3Segment{}, fmt.Errorf("sandbox: segment %q CIDR mismatch: store has %s, request has %s", segmentID, rowPrefix, prefix)
+	}
+	dot1, dot2, err := gatewayIPsForCIDR(prefix.String())
+	if err != nil {
+		return L3Segment{}, err
+	}
+
+	// Reject overlaps with any other segment row across all engagements. The
+	// current segment is skipped because its stored CIDR is the requested one.
+	segRows, err := st.DB().QueryContext(ctx, `SELECT id, cidr FROM segments`)
+	if err != nil {
+		return L3Segment{}, fmt.Errorf("sandbox: list existing segment CIDRs: %w", err)
+	}
+	for segRows.Next() {
+		var id, rawCIDR string
+		if err := segRows.Scan(&id, &rawCIDR); err != nil {
+			_ = segRows.Close()
+			return L3Segment{}, fmt.Errorf("sandbox: scan existing segment CIDRs: %w", err)
+		}
+		if id == segmentID {
+			continue
+		}
+		other, parseErr := netip.ParsePrefix(strings.TrimSpace(rawCIDR))
+		if parseErr != nil || other.Addr().Is4In6() || other.Addr().Zone() != "" {
+			// Malformed stored rows cannot represent a usable network pool;
+			// each row's own provisioning request is still validated strictly.
+			continue
+		}
+		other = other.Masked()
+		if prefix.Overlaps(other) {
+			_ = segRows.Close()
+			return L3Segment{}, fmt.Errorf("sandbox: L3 segment CIDR %s overlaps existing segment %q CIDR %s", prefix, id, other)
+		}
+	}
+	if err := segRows.Err(); err != nil {
+		_ = segRows.Close()
+		return L3Segment{}, fmt.Errorf("sandbox: list existing segment CIDRs: %w", err)
+	}
+	if err := segRows.Close(); err != nil {
+		return L3Segment{}, fmt.Errorf("sandbox: close existing segment cursor: %w", err)
+	}
+
+	// EnsureNet must have established the shared rtnet container and retained
+	// its admin token in memory. Calling EnsureNet again is idempotent and
+	// re-checks that the container is still present. When a container ID was
+	// already provisioned directly (for example by an existing fixture), reuse
+	// that endpoint without a token rather than inventing credentials.
+	m.rtnetMu.Lock()
+	adminToken := m.rtnetToken
+	m.rtnetMu.Unlock()
+	var endpoint GuardEndpoint
+	if strings.TrimSpace(adminToken) != "" {
+		endpoint, err = m.EnsureNet(ctx, adminToken)
+		if err != nil {
+			return L3Segment{}, fmt.Errorf("sandbox: ensure rtnet for L3 segment %q: %w", segmentID, err)
+		}
+	} else if id := strings.TrimSpace(m.rtnetContainerID()); id != "" {
+		endpoint = GuardEndpoint{AdminURL: m.rtnetAdminURL(), ContainerID: id}
+	} else {
+		return L3Segment{}, fmt.Errorf("%w: call EnsureNet before EnsureL3Segment", ErrNoRTNetContainer)
+	}
+	if strings.TrimSpace(endpoint.ContainerID) == "" {
+		return L3Segment{}, fmt.Errorf("%w: rtnet container id missing", ErrNoRTNetContainer)
+	}
+	engine, err := m.requireEngine()
+	if err != nil {
+		return L3Segment{}, err
+	}
+	name := l3SegmentNetworkName(engagementID, segmentID)
+
+	m.l3Mu.Lock()
+	defer m.l3Mu.Unlock()
+
+	existing, exists, err := engine.NetworkInspectInfo(ctx, name)
+	if err != nil {
+		return L3Segment{}, fmt.Errorf("inspect L3 segment network %q: %w", name, err)
+	}
+	if exists {
+		if existing.Labels["rt.profile"] != "l3" ||
+			existing.Labels["rt.engagement"] != engagementID ||
+			existing.Labels["rt.segment"] != segmentID {
+			return L3Segment{}, fmt.Errorf("sandbox: network %q exists but is not the L3 network for engagement %q segment %q", name, engagementID, segmentID)
+		}
+		if !existing.Internal {
+			return L3Segment{}, fmt.Errorf("sandbox: existing L3 segment network %q is not internal", name)
+		}
+		if !networkHasSegmentPrefix(existing, prefix) {
+			return L3Segment{}, fmt.Errorf("sandbox: existing L3 segment network %q subnet does not match %s", name, prefix)
+		}
+		if strings.TrimSpace(existing.ID) == "" {
+			return L3Segment{}, fmt.Errorf("sandbox: existing L3 segment network %q has no id", name)
+		}
+		if err := engine.NetworkConnectWithConfig(ctx, name, endpoint.ContainerID, dind.EndpointConfig{
+			Aliases:     []string{"rtnet"},
+			IPv4Address: dot2,
+		}); err != nil && !isAlreadyConnectedError(err) {
+			return L3Segment{}, fmt.Errorf("connect rtnet to L3 segment network %q: %w", name, err)
+		}
+		return L3Segment{
+			EngagementID: engagementID,
+			SegmentID:    segmentID,
+			SegmentName:  segmentName,
+			SegmentCIDR:  prefix.String(),
+			NetworkID:    existing.ID,
+			AdminURL:     endpoint.AdminURL,
+		}, nil
+	}
+
+	allNetworks, err := engine.NetworkList(ctx)
+	if err != nil {
+		return L3Segment{}, fmt.Errorf("list dind networks before L3 segment allocation: %w", err)
+	}
+	for _, network := range allNetworks {
+		subnets := network.Subnets
+		labels := network.Labels
+		if len(subnets) == 0 || len(labels) == 0 {
+			inspected, found, inspectErr := engine.NetworkInspectInfo(ctx, network.Name)
+			if inspectErr != nil {
+				return L3Segment{}, fmt.Errorf("inspect network %q during L3 segment collision scan: %w", network.Name, inspectErr)
+			}
+			if !found {
+				return L3Segment{}, fmt.Errorf("network %q disappeared during L3 segment collision scan", network.Name)
+			}
+			if len(subnets) == 0 {
+				subnets = inspected.Subnets
+			}
+			if len(labels) == 0 {
+				labels = inspected.Labels
+			}
+		}
+		candidates := append([]string(nil), subnets...)
+		if labelCIDR := strings.TrimSpace(labels["rt.segment_cidr"]); labelCIDR != "" {
+			candidates = append(candidates, labelCIDR)
+		}
+		for _, subnet := range candidates {
+			if strings.TrimSpace(subnet) == "" {
+				continue
+			}
+			other, parseErr := netip.ParsePrefix(subnet)
+			if parseErr != nil {
+				continue
+			}
+			if prefix.Overlaps(other.Masked()) {
+				return L3Segment{}, fmt.Errorf("sandbox: L3 segment CIDR %s overlaps dind network %q pool %s", prefix, network.Name, other.Masked())
+			}
+		}
+	}
+
+	labels := map[string]string{
+		"rt.profile":      "l3",
+		"rt.engagement":   engagementID,
+		"rt.segment":      segmentID,
+		"rt.segment_id":   segmentID,
+		"rt.segment_name": segmentName,
+		"rt.segment_cidr": prefix.String(),
+	}
+	networkID, err := engine.NetworkCreateWithOptions(ctx, dind.NetworkCreateOptions{
+		Name:     name,
+		Driver:   "bridge",
+		Internal: true,
+		Subnet:   prefix.String(),
+		Gateway:  dot1,
+		Options: map[string]string{
+			"com.docker.network.bridge.enable_ip_masquerade": "false",
+		},
+		Labels: labels,
+	})
+	if err != nil {
+		return L3Segment{}, fmt.Errorf("create L3 segment network %q: %w", name, err)
+	}
+	if strings.TrimSpace(networkID) == "" {
+		return L3Segment{}, fmt.Errorf("create L3 segment network %q: missing network id", name)
+	}
+	if err := engine.NetworkConnectWithConfig(ctx, name, endpoint.ContainerID, dind.EndpointConfig{
+		Aliases:     []string{"rtnet"},
+		IPv4Address: dot2,
+	}); err != nil && !isAlreadyConnectedError(err) {
+		return L3Segment{}, fmt.Errorf("connect rtnet to L3 segment network %q: %w", name, err)
+	}
+	return L3Segment{
+		EngagementID: engagementID,
+		SegmentID:    segmentID,
+		SegmentName:  segmentName,
+		SegmentCIDR:  prefix.String(),
+		NetworkID:    networkID,
+		AdminURL:     endpoint.AdminURL,
+	}, nil
+}
+
+func networkHasSegmentPrefix(info dind.NetworkInfo, prefix netip.Prefix) bool {
+	check := func(raw string) bool {
+		parsed, err := netip.ParsePrefix(strings.TrimSpace(raw))
+		return err == nil && parsed.Masked() == prefix
+	}
+	for _, subnet := range info.Subnets {
+		if check(subnet) {
+			return true
+		}
+	}
+	return check(info.Labels["rt.segment_cidr"])
 }
 
 // ToolRunSpec describes one ephemeral sandboxed tool execution.
