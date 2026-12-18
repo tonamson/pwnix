@@ -8,6 +8,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"rtresearch/internal/domain"
+	"rtresearch/internal/policy"
 	"rtresearch/internal/toolcatalog"
 )
 
@@ -130,4 +132,36 @@ func TestApprovalHashTamperSensitivity(t *testing.T) {
 
 	// Field labels and domain separation: hashes are not plain concatenations.
 	require.True(t, strings.HasPrefix(baseHash, "") && len(baseHash) == 64)
+}
+
+func TestApprovalHashIsSharedPolicyCanonicalHash(t *testing.T) {
+	b := baseBinding()
+	hash, err := Compute(b)
+	require.NoError(t, err)
+	fields, err := CanonicalFields(b)
+	require.NoError(t, err)
+	require.Equal(t, string(domain.ApprovalKindToolInvocation), fields.Kind)
+	require.Equal(t, policy.ApprovalHashDomainSeparator, DomainSeparator)
+	canonical, err := policy.CanonicalApprovalHash(fields.Kind, fields)
+	require.NoError(t, err)
+	require.Equal(t, canonical, hash)
+
+	// An explicit kind changes the canonical binding/domain-separated hash.
+	kinded := baseBinding()
+	kinded.Kind = string(domain.ApprovalKindCloudAction)
+	kindedHash, err := Compute(kinded)
+	require.NoError(t, err)
+	require.NotEqual(t, hash, kindedHash)
+	kindedFields, err := CanonicalFields(kinded)
+	require.NoError(t, err)
+	kindedCanonical, err := policy.CanonicalApprovalHash(kindedFields.Kind, kindedFields)
+	require.NoError(t, err)
+	require.Equal(t, kindedCanonical, kindedHash)
+
+	// Reordered/whitespace raw JSON stays deterministic through the adapter.
+	reordered := baseBinding()
+	reordered.ValidatedArgs = json.RawMessage("{\n  \"targets\": [\"10.0.0.5\"], \"action\": \"scan\"\n}")
+	reorderedHash, err := Compute(reordered)
+	require.NoError(t, err)
+	require.Equal(t, hash, reorderedHash)
 }

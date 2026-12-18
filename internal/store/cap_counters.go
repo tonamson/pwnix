@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"math"
 	"time"
 
 	"rtresearch/internal/domain"
@@ -73,10 +74,17 @@ func (s *Store) IncrementCapCounter(ctx context.Context, engagementID, runID, me
 	} else if err != nil {
 		return 0, fmt.Errorf("cap counter: read: %w", err)
 	}
-	next := current + delta
-	if limit > 0 && next > limit {
-		return next, fmt.Errorf("%w: metric %s limit %d value %d", ErrCapCounterExceeded, metric, limit, next)
+	if limit > 0 && (current > limit || delta > limit-current) {
+		attempted := math.MaxInt
+		if current <= math.MaxInt-delta {
+			attempted = current + delta
+		}
+		return attempted, fmt.Errorf("%w: metric %s limit %d value %d", ErrCapCounterExceeded, metric, limit, attempted)
 	}
+	if current > math.MaxInt-delta {
+		return 0, fmt.Errorf("cap counter: increment overflow for metric %s", metric)
+	}
+	next := current + delta
 	_, err = conn.ExecContext(ctx, `INSERT INTO cap_counters (engagement_id, run_id, metric, value, updated_at)
 		VALUES (?,?,?,?,?)
 		ON CONFLICT(engagement_id, run_id, metric) DO UPDATE SET

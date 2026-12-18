@@ -1,10 +1,13 @@
 package policy
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"strings"
+	"time"
 
 	"rtresearch/internal/domain"
 )
@@ -17,6 +20,8 @@ const (
 )
 
 // ActionContext is the input to the V2 campaign/step-up policy evaluation.
+// Now is used to enforce the engagement validity window (Engagement.Authorized);
+// a zero Now falls back to the current UTC time.
 type ActionContext struct {
 	Tool        string
 	ActionClass string
@@ -25,6 +30,7 @@ type ActionContext struct {
 	Policy      domain.EngagementPolicy
 	TargetHost  string
 	SegmentID   string
+	Now         time.Time
 }
 
 // DecisionV2 is the structured result of EvaluateV2.
@@ -35,14 +41,39 @@ type DecisionV2 struct {
 	Class    string
 }
 
+// campaignRule is the strict §3.7 campaign-rule schema. Unknown/typo fields
+// (for example "tool_name") are rejected by DisallowUnknownFields so a
+// misconfigured rule fails closed instead of matching every action.
+//
+// scope_constraint is a string naming an exact target host or segment ID, or
+// a CIDR matching an IP target host. constraints is an object with optional
+// hosts/cidrs/segments lists; all configured groups must match (AND) and the
+// rule never matches when the required target/segment context is absent.
 type campaignRule struct {
-	ID          string `json:"id"`
-	ActionClass string `json:"action_class"`
-	Tool        string `json:"tool"`
-	RiskMin     string `json:"risk_min"`
-	RiskMax     string `json:"risk_max"`
-	Environment string `json:"environment"`
-	Decision    string `json:"decision"`
+	ID              string          `json:"id"`
+	ActionClass     string          `json:"action_class"`
+	Tool            string          `json:"tool"`
+	RiskMin         string          `json:"risk_min"`
+	RiskMax         string          `json:"risk_max"`
+	ScopeConstraint json.RawMessage `json:"scope_constraint"`
+	Environment     string          `json:"environment"`
+	Decision        string          `json:"decision"`
+	Constraints     json.RawMessage `json:"constraints"`
+
+	scope campaignRuleScope
+}
+
+type campaignRuleScope struct {
+	active bool
+	// scope_constraint (single string): either one CIDR or an exact host/segment.
+	scopeCIDR   *net.IPNet
+	scopeExact  string
+	hasHosts    bool
+	hosts       []string
+	hasCIDRs    bool
+	cidrs       []*net.IPNet
+	hasSegments bool
+	segments    []string
 }
 
 var riskRank = map[string]int{
@@ -54,16 +85,17 @@ var riskRank = map[string]int{
 
 // EvaluateV2 applies V2 campaign rules and step-up policy.
 //
-// Precedence is deny > step_up > auto_allow. The engagement must be active
-// with a valid profile/environment; unknown approval modes and malformed
+// Precedence is deny > step_up > auto_allow. The engagement must be active and
+// within its authorized validity window at ctx.Now (zero Now uses the current
+// time) with a valid profile/environment; unknown approval modes and malformed
 // campaign-rule or step-up-class JSON fail closed as deny. Matching explicit
 // deny rules always win (including over strict mode and step-up classes).
-// After deny rules, strict mode always yields step_up. Step-up classes
-// (configured list, or the §3.11 defaults when empty) and matching step_up
-// rules yield step_up even when an auto_allow rule also matches. A matching
-// auto_allow rule applies before the risk/environment fallback: low risk
-// auto_allow; medium risk auto_allow in lab and step_up in production;
-// high/critical/unknown risk step_up.
+// After deny rules, strict mode always yields step_up. The seven §3.11 default
+// step-up classes are a binding floor that configured classes can only extend;
+// step-up classes and matching step_up rules yield step_up even when an
+// auto_allow rule also matches. A matching auto_allow rule applies before the
+// risk/environment fallback: low risk auto_allow; medium risk auto_allow in lab
+// and step_up in production; high/critical/unknown risk step_up.
 func EvaluateV2(ctx ActionContext) DecisionV2 {
 	class := normalizeToken(ctx.ActionClass)
 	deny := func(reason string) DecisionV2 {
@@ -73,6 +105,13 @@ func EvaluateV2(ctx ActionContext) DecisionV2 {
 	eng := ctx.Engagement
 	if eng.Status != domain.EngagementActive {
 		return deny("engagement is not active")
+	}
+	now := ctx.Now
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	if !eng.Authorized(now) {
+		return deny("engagement is outside its authorized validity window")
 	}
 	env := eng.Environment.Effective()
 	if !env.Valid() {
@@ -211,6 +250,7 @@ func parseCampaignRules(raw string) ([]campaignRule, error) {
 		return nil, fmt.Errorf("campaign rules must be a JSON array")
 	}
 	dec := json.NewDecoder(strings.NewReader(trimmed))
+	dec.DisallowUnknownFields()
 	var rules []campaignRule
 	if err := dec.Decode(&rules); err != nil {
 		return nil, err
@@ -218,12 +258,17 @@ func parseCampaignRules(raw string) ([]campaignRule, error) {
 	if err := requireJSONEOF(dec); err != nil {
 		return nil, err
 	}
+	seenIDs := make(map[string]bool, len(rules))
 	for i := range rules {
 		r := &rules[i]
 		r.ID = strings.TrimSpace(r.ID)
 		if r.ID == "" {
 			return nil, fmt.Errorf("rule %d is missing id", i)
 		}
+		if seenIDs[r.ID] {
+			return nil, fmt.Errorf("duplicate campaign rule id %q", r.ID)
+		}
+		seenIDs[r.ID] = true
 		r.ActionClass = normalizeToken(r.ActionClass)
 		r.Tool = strings.TrimSpace(r.Tool)
 		r.RiskMin = normalizeToken(r.RiskMin)
@@ -254,28 +299,129 @@ func parseCampaignRules(raw string) ([]campaignRule, error) {
 				return nil, fmt.Errorf("rule %q has invalid environment %q", r.ID, r.Environment)
 			}
 		}
+		scope, err := parseCampaignRuleScope(r.ScopeConstraint, r.Constraints)
+		if err != nil {
+			return nil, fmt.Errorf("rule %q: %w", r.ID, err)
+		}
+		r.scope = scope
 	}
 	return rules, nil
 }
 
-func parseStepUpClasses(raw string) (map[string]bool, error) {
-	trimmed := strings.TrimSpace(raw)
-	var list []string
-	if trimmed == "" {
-		list = domain.DefaultStepUpClasses()
-	} else {
-		if !strings.HasPrefix(trimmed, "[") {
-			return nil, fmt.Errorf("step-up classes must be a JSON array")
+func parseCampaignRuleScope(scopeRaw, constraintsRaw json.RawMessage) (campaignRuleScope, error) {
+	var scope campaignRuleScope
+
+	if raw := bytes.TrimSpace(scopeRaw); len(raw) > 0 && !bytes.Equal(raw, []byte("null")) {
+		var value string
+		if err := json.Unmarshal(raw, &value); err != nil {
+			return scope, fmt.Errorf("scope_constraint must be a string: %w", err)
 		}
-		dec := json.NewDecoder(strings.NewReader(trimmed))
-		if err := dec.Decode(&list); err != nil {
-			return nil, err
+		value = strings.TrimSpace(value)
+		if value == "" {
+			return scope, fmt.Errorf("scope_constraint must not be empty")
 		}
-		if err := requireJSONEOF(dec); err != nil {
-			return nil, err
+		scope.active = true
+		if strings.Contains(value, "/") {
+			_, network, err := net.ParseCIDR(value)
+			if err != nil {
+				return scope, fmt.Errorf("invalid scope_constraint CIDR %q: %w", value, err)
+			}
+			scope.scopeCIDR = network
+		} else {
+			scope.scopeExact = value
 		}
 	}
-	set := make(map[string]bool, len(list))
+
+	if raw := bytes.TrimSpace(constraintsRaw); len(raw) > 0 && !bytes.Equal(raw, []byte("null")) {
+		if !bytes.HasPrefix(raw, []byte("{")) {
+			return scope, fmt.Errorf("constraints must be a JSON object")
+		}
+		type constraintsWire struct {
+			Hosts    *[]string `json:"hosts"`
+			CIDRs    *[]string `json:"cidrs"`
+			Segments *[]string `json:"segments"`
+		}
+		dec := json.NewDecoder(bytes.NewReader(raw))
+		dec.DisallowUnknownFields()
+		var w constraintsWire
+		if err := dec.Decode(&w); err != nil {
+			return scope, fmt.Errorf("constraints: %w", err)
+		}
+		if err := requireJSONEOF(dec); err != nil {
+			return scope, fmt.Errorf("constraints: %w", err)
+		}
+		if w.Hosts == nil && w.CIDRs == nil && w.Segments == nil {
+			return scope, fmt.Errorf("constraints must declare hosts, cidrs or segments")
+		}
+		scope.active = true
+		if w.Hosts != nil {
+			if len(*w.Hosts) == 0 {
+				return scope, fmt.Errorf("constraints.hosts must not be empty")
+			}
+			scope.hasHosts = true
+			for _, host := range *w.Hosts {
+				host = strings.TrimSpace(host)
+				if host == "" {
+					return scope, fmt.Errorf("constraints.hosts must not contain empty values")
+				}
+				scope.hosts = append(scope.hosts, host)
+			}
+		}
+		if w.CIDRs != nil {
+			if len(*w.CIDRs) == 0 {
+				return scope, fmt.Errorf("constraints.cidrs must not be empty")
+			}
+			scope.hasCIDRs = true
+			for _, cidr := range *w.CIDRs {
+				cidr = strings.TrimSpace(cidr)
+				_, network, err := net.ParseCIDR(cidr)
+				if err != nil {
+					return scope, fmt.Errorf("constraints.cidrs contains invalid CIDR %q: %w", cidr, err)
+				}
+				scope.cidrs = append(scope.cidrs, network)
+			}
+		}
+		if w.Segments != nil {
+			if len(*w.Segments) == 0 {
+				return scope, fmt.Errorf("constraints.segments must not be empty")
+			}
+			scope.hasSegments = true
+			for _, segment := range *w.Segments {
+				segment = strings.TrimSpace(segment)
+				if segment == "" {
+					return scope, fmt.Errorf("constraints.segments must not contain empty values")
+				}
+				scope.segments = append(scope.segments, segment)
+			}
+		}
+	}
+	return scope, nil
+}
+
+// parseStepUpClasses resolves the configured step-up classes on top of the
+// binding §3.11 default floor. An explicitly empty array (or custom subset)
+// can add classes but never remove the seven mandatory high-impact classes.
+func parseStepUpClasses(raw string) (map[string]bool, error) {
+	set := make(map[string]bool)
+	for _, class := range domain.DefaultStepUpClasses() {
+		set[class] = true
+	}
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return set, nil
+	}
+	if !strings.HasPrefix(trimmed, "[") {
+		return nil, fmt.Errorf("step-up classes must be a JSON array")
+	}
+	dec := json.NewDecoder(strings.NewReader(trimmed))
+	var list []string
+	if err := dec.Decode(&list); err != nil {
+		return nil, err
+	}
+	if err := requireJSONEOF(dec); err != nil {
+		return nil, err
+	}
+	seen := make(map[string]bool, len(list))
 	for _, entry := range list {
 		class := normalizeToken(entry)
 		if class == "" {
@@ -284,6 +430,10 @@ func parseStepUpClasses(raw string) (map[string]bool, error) {
 		if !ValidApprovalClass(class) {
 			return nil, fmt.Errorf("unknown step-up class %q", entry)
 		}
+		if seen[class] {
+			return nil, fmt.Errorf("duplicate step-up class %q", entry)
+		}
+		seen[class] = true
 		set[class] = true
 	}
 	return set, nil
@@ -311,7 +461,99 @@ func campaignRuleMatches(r *campaignRule, ctx ActionContext, env domain.Environm
 			return false
 		}
 	}
+	return campaignScopeMatches(r.scope, ctx)
+}
+
+func campaignScopeMatches(scope campaignRuleScope, ctx ActionContext) bool {
+	if !scope.active {
+		return true
+	}
+	targetHost := strings.TrimSpace(ctx.TargetHost)
+	segmentID := strings.TrimSpace(ctx.SegmentID)
+
+	if scope.scopeCIDR != nil {
+		ip := targetHostIP(targetHost)
+		if ip == nil || !scope.scopeCIDR.Contains(ip) {
+			return false
+		}
+	}
+	if scope.scopeExact != "" {
+		if !hostEqual(scope.scopeExact, targetHost) && scope.scopeExact != segmentID {
+			return false
+		}
+	}
+	if scope.hasHosts {
+		matched := false
+		for _, host := range scope.hosts {
+			if hostEqual(host, targetHost) {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			return false
+		}
+	}
+	if scope.hasCIDRs {
+		ip := targetHostIP(targetHost)
+		if ip == nil {
+			return false
+		}
+		matched := false
+		for _, network := range scope.cidrs {
+			if network.Contains(ip) {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			return false
+		}
+	}
+	if scope.hasSegments {
+		matched := false
+		for _, segment := range scope.segments {
+			if segment == segmentID {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			return false
+		}
+	}
 	return true
+}
+
+func targetHostIP(host string) net.IP {
+	host = strings.TrimSpace(host)
+	if host == "" {
+		return nil
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		return ip
+	}
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		if ip := net.ParseIP(strings.Trim(h, "[]")); ip != nil {
+			return ip
+		}
+	}
+	return nil
+}
+
+func hostEqual(a, b string) bool {
+	a = strings.TrimSpace(a)
+	b = strings.TrimSpace(b)
+	if a == "" || b == "" {
+		return false
+	}
+	if strings.EqualFold(a, b) {
+		return true
+	}
+	if h, _, err := net.SplitHostPort(b); err == nil {
+		return strings.EqualFold(a, strings.Trim(h, "[]"))
+	}
+	return false
 }
 
 func normalizeToken(v string) string {

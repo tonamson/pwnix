@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"path/filepath"
 	"sync"
 	"sync/atomic"
@@ -169,6 +170,25 @@ func TestCapTrackerExceededAndMetrics(t *testing.T) {
 		require.NoError(t, tracker.Check(ctx, eng, "run-b"))
 	})
 
+	t.Run("missing engagement fails closed while policy-less engagement uses defaults", func(t *testing.T) {
+		st := newCapsStore(t)
+		tracker := &policy.CapTracker{Store: st, Now: fixedNow}
+		require.Error(t, tracker.Check(ctx, "missing-engagement", "run"))
+		require.Error(t, tracker.IncrementAndCheck(ctx, "missing-engagement", "run", "actions", 1))
+		require.Error(t, tracker.Check(ctx, "", "run"))
+		var count int
+		require.NoError(t, st.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM cap_counters`).Scan(&count))
+		require.Equal(t, 0, count)
+
+		// An existing engagement without a policy row uses binding defaults.
+		eng := seedCapsEngagement(t, st)
+		require.NoError(t, tracker.Check(ctx, eng, "run-default"))
+		require.NoError(t, tracker.IncrementAndCheck(ctx, eng, "run-default", "actions", 1))
+		value, err := st.GetCapCounter(ctx, eng, "run-default", "actions")
+		require.NoError(t, err)
+		require.Equal(t, 1, value)
+	})
+
 	t.Run("store errors fail closed", func(t *testing.T) {
 		var nilTracker *policy.CapTracker
 		require.Error(t, nilTracker.IncrementAndCheck(ctx, "eng", "run", "actions", 1))
@@ -256,6 +276,30 @@ func TestCapTrackerStoreHelpers(t *testing.T) {
 	require.ErrorIs(t, err, store.ErrCapCounterExceeded)
 	require.Equal(t, 8, value) // attempted value, not persisted
 	stored, err := st.GetCapCounter(ctx, eng, "run-h", "hosts")
+	require.NoError(t, err)
+	require.Equal(t, 3, stored)
+
+	// Huge deltas must never wrap into a negative persisted value.
+	value, err = st.IncrementCapCounter(ctx, eng, "run-h", "hosts", math.MaxInt, 5, now)
+	require.ErrorIs(t, err, store.ErrCapCounterExceeded)
+	require.Positive(t, value)
+	stored, err = st.GetCapCounter(ctx, eng, "run-h", "hosts")
+	require.NoError(t, err)
+	require.Equal(t, 3, stored)
+	value, err = st.IncrementCapCounter(ctx, eng, "run-h", "hosts", math.MaxInt, 0, now)
+	require.Error(t, err)
+	require.NotErrorIs(t, err, store.ErrCapCounterExceeded)
+	require.Equal(t, 0, value)
+	stored, err = st.GetCapCounter(ctx, eng, "run-h", "hosts")
+	require.NoError(t, err)
+	require.Equal(t, 3, stored)
+
+	// CapTracker enforces the overflow as exceeded for finite caps too.
+	setCapsPolicy(t, st, eng, `{"max_hosts":5}`)
+	tracker := &policy.CapTracker{Store: st, Now: fixedNow}
+	err = tracker.IncrementAndCheck(ctx, eng, "run-h", "hosts", math.MaxInt)
+	require.ErrorIs(t, err, policy.ErrCapExceeded)
+	stored, err = st.GetCapCounter(ctx, eng, "run-h", "hosts")
 	require.NoError(t, err)
 	require.Equal(t, 3, stored)
 

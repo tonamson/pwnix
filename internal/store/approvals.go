@@ -33,6 +33,12 @@ func aliasedApprovalCols(alias string) string {
 }
 
 func (s *Store) insertApproval(ctx context.Context, a domain.Approval) error {
+	if a.ApprovalKind == "" {
+		a.ApprovalKind = domain.ApprovalKindToolInvocation
+	}
+	if !a.ApprovalKind.Valid() {
+		return fmt.Errorf("%w: invalid approval kind %q", ErrApprovalInvalid, a.ApprovalKind)
+	}
 	_, err := s.db.ExecContext(ctx, `INSERT INTO approvals (`+approvalCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		a.ID, a.RunID, a.NodeID, a.ToolInvocationID, a.Description, a.Risk, a.ProposedActionJSON,
 		a.InvocationHash, string(a.Status), a.Reason,
@@ -43,9 +49,10 @@ func (s *Store) insertApproval(ctx context.Context, a domain.Approval) error {
 	return mapConstraintErr(err)
 }
 
-// CreateApproval preserves the pre-V2 contract: fields are stored verbatim so
-// existing callers/tests keep exact round-trip behavior. New code should use
-// RequestApproval or approval.Service.Request for V2 defaults.
+// CreateApproval preserves the pre-V2 contract for legacy callers: new JSON
+// fields are stored verbatim and an empty ApprovalKind is normalized to the
+// documented tool_invocation default. New code should use RequestApproval or
+// approval.Service.Request for V2 defaults.
 func (s *Store) CreateApproval(ctx context.Context, a domain.Approval) error {
 	if a.ApprovalKind != "" && !a.ApprovalKind.Valid() {
 		return fmt.Errorf("%w: invalid approval kind %q", ErrApprovalInvalid, a.ApprovalKind)
@@ -230,6 +237,23 @@ func (s *Store) DecideApproval(ctx context.Context, id string, status domain.App
 	return fmt.Errorf("%w: approval %s is already %s", ErrConflict, id, current)
 }
 
+// parseApprovalExpiresAt validates the raw expires_at column. Empty or the
+// canonical zero-time layout means no expiry; malformed values fail closed.
+func parseApprovalExpiresAt(raw string) (time.Time, bool) {
+	if raw == "" {
+		return time.Time{}, true
+	}
+	t, err := time.Parse(timeLayout, raw)
+	if err != nil {
+		return time.Time{}, false
+	}
+	t = t.UTC()
+	if t.IsZero() {
+		return time.Time{}, true
+	}
+	return t, true
+}
+
 // ConsumeApproval atomically validates and consumes an approved approval in a
 // single BEGIN IMMEDIATE SQLite transaction. The row must exist, be approved,
 // not expired, unconsumed, and its invocation hash must match approvalHash in
@@ -277,16 +301,22 @@ func (s *Store) ConsumeApproval(ctx context.Context, id, approvalHash, actorKind
 		return nil, fmt.Errorf("%w: approval %s is %s", ErrApprovalInvalid, id, a.Status)
 	}
 
-	// Check the raw column rather than only the parsed time so a malformed
-	// non-empty timestamp still counts as consumed (fail closed).
-	var rawConsumedAt string
-	if err := conn.QueryRowContext(ctx, `SELECT consumed_at FROM approvals WHERE id=?`, id).Scan(&rawConsumedAt); err != nil {
-		return nil, fmt.Errorf("approval consume: read consumed_at: %w", err)
+	// Check the raw columns rather than only the parsed values so a malformed
+	// non-empty timestamp still fails closed. Only an empty string or the
+	// canonical zero-time layout means "no expiry"; any other malformed value
+	// is treated as expired.
+	var rawConsumedAt, rawExpiresAt string
+	if err := conn.QueryRowContext(ctx, `SELECT consumed_at, expires_at FROM approvals WHERE id=?`, id).Scan(&rawConsumedAt, &rawExpiresAt); err != nil {
+		return nil, fmt.Errorf("approval consume: read timestamps: %w", err)
 	}
 	if rawConsumedAt != "" || !a.ConsumedAt.IsZero() {
 		return nil, fmt.Errorf("%w: approval %s", ErrApprovalConsumed, id)
 	}
-	if !a.ExpiresAt.IsZero() && !a.ExpiresAt.After(now) {
+	expiresAt, ok := parseApprovalExpiresAt(rawExpiresAt)
+	if !ok {
+		return nil, fmt.Errorf("%w: approval %s has malformed expires_at", ErrApprovalExpired, id)
+	}
+	if !expiresAt.IsZero() && !expiresAt.After(now) {
 		return nil, fmt.Errorf("%w: approval %s", ErrApprovalExpired, id)
 	}
 	if approvalHash == "" || a.InvocationHash == "" ||

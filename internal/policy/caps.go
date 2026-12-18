@@ -136,6 +136,11 @@ func (t *CapTracker) effectiveCaps(ctx context.Context, engagementID string) (do
 	}
 	p, err := t.Store.GetEngagementPolicy(ctx, engagementID)
 	if errors.Is(err, store.ErrNotFound) {
+		// Missing policy falls back to defaults only when the engagement
+		// itself exists; unknown/deleted engagements fail closed.
+		if _, engErr := t.Store.GetEngagement(ctx, engagementID); engErr != nil {
+			return domain.Caps{}, fmt.Errorf("cap tracker: engagement %q: %w", engagementID, engErr)
+		}
 		return domain.DefaultCaps(), nil
 	}
 	if err != nil {

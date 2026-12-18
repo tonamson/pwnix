@@ -2,6 +2,7 @@ package approval_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -13,8 +14,11 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"rtresearch/internal/approval"
+	"rtresearch/internal/approvalhash"
 	"rtresearch/internal/domain"
+	"rtresearch/internal/policy"
 	"rtresearch/internal/store"
+	"rtresearch/internal/toolcatalog"
 )
 
 var approvalTestNow = time.Date(2026, 12, 19, 10, 0, 0, 0, time.UTC)
@@ -356,4 +360,52 @@ func TestApprovalRequestApproveConsumeSingleUse(t *testing.T) {
 		require.Error(t, err)
 		require.False(t, errors.Is(err, approval.ErrApprovalInvalid))
 	})
+}
+
+func TestExecutorApprovalHashConsumesViaCanonicalApprovalHelper(t *testing.T) {
+	ctx := context.Background()
+	env := newApprovalEnv(t)
+
+	// This binding is the same shape M6/M7 executors pass to
+	// approvalhash.Compute when storing an invocation approval hash.
+	binding := approvalhash.Binding{
+		EngagementID:  env.engID,
+		ToolName:      "nmap_scan",
+		ValidatedArgs: json.RawMessage(`{"action":"scan","targets":["10.0.0.5"]}`),
+		EffectivePolicy: toolcatalog.EffectivePolicy{
+			ApprovalClass: "recon", ActionKey: "scan", Risk: "high", Class: "apt",
+			LabProfile: "lab-isolated", LabOnly: true, NetworkMode: "gateway",
+			RequiresApproval: true,
+		},
+		ImageRef:        "rt-tools-apt:local",
+		ImageDigest:     "sha256:abc",
+		NetworkMode:     "gateway",
+		L3PolicyJSON:    json.RawMessage(`{"version":1}`),
+		CredentialScope: "cred-1",
+		AccountScope:    "acct-1",
+		ActionRefs:      []string{"scan"},
+		ServiceRefs:     []string{"svc-1"},
+		Extra:           map[string]string{"scope_rules": "[]"},
+	}
+	storedHash, err := approvalhash.Compute(binding)
+	require.NoError(t, err)
+	fields, err := approvalhash.CanonicalFields(binding)
+	require.NoError(t, err)
+	canonicalHash, err := policy.CanonicalApprovalHash(fields.Kind, fields)
+	require.NoError(t, err)
+	require.Equal(t, storedHash, canonicalHash)
+
+	created, err := env.svc.Request(ctx, approval.RequestInput{
+		EngagementID: env.engID, InvocationHash: storedHash,
+		Description: "executor stored approval hash",
+	})
+	require.NoError(t, err)
+	_, err = env.svc.Decide(ctx, created.ID, domain.ApprovalApproved, "approved")
+	require.NoError(t, err)
+	consumed, err := env.svc.Consume(ctx, created.ID, canonicalHash, "engine", "invocation:ti-1")
+	require.NoError(t, err)
+	require.Equal(t, storedHash, consumed.InvocationHash)
+	require.Equal(t, "invocation:ti-1", consumed.ConsumedRef)
+	_, err = env.svc.Consume(ctx, created.ID, canonicalHash, "engine", "invocation:ti-2")
+	require.ErrorIs(t, err, approval.ErrApprovalConsumed)
 }

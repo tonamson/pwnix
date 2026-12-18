@@ -1,26 +1,30 @@
-// Package approvalhash computes the canonical, domain-separated approval hash
-// binding an invocation's engagement, tool, validated args, effective policy,
-// image identity, network/L3 policy, and credential/account/action/service
-// scopes.
+// Package approvalhash adapts M6/M7 invocation approval bindings onto the
+// shared V2 policy.CanonicalApprovalHash implementation. Every hash is the
+// canonical approval hash ("rt-approval-v1\x00" + kind + "\x00" + canonical
+// JSON) so approvals created by existing executors and consumed by the shared
+// approval.Service use one domain-separated binding.
 package approvalhash
 
 import (
 	"bytes"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 
+	"rtresearch/internal/domain"
+	"rtresearch/internal/policy"
 	"rtresearch/internal/toolcatalog"
 )
 
-// DomainSeparator prefixes the canonical JSON bytes before hashing.
-const DomainSeparator = "rtresearch.approval.v1\x00"
+// DomainSeparator is the shared policy canonical approval hash domain
+// separator (kept exported for compatibility with earlier callers/tests).
+const DomainSeparator = policy.ApprovalHashDomainSeparator
 
-// Binding is the complete set of fields bound into an approval hash.
+// Binding is the complete set of fields bound into an M6/M7 approval hash.
+// Kind defaults to tool_invocation when empty.
 type Binding struct {
+	Kind            string
 	EngagementID    string
 	ToolName        string
 	ValidatedArgs   json.RawMessage
@@ -36,50 +40,88 @@ type Binding struct {
 	Extra           map[string]string
 }
 
-// Compute returns hex SHA-256 over DomainSeparator + canonical JSON of b:
-// sorted object keys, no HTML escaping, no insignificant whitespace, and
-// deterministic canonicalization of nil/empty fields.
-func Compute(b Binding) (string, error) {
+// CanonicalFields converts b into the policy.ApprovalHashFields payload hashed
+// by Compute. Raw JSON inputs are canonicalized so whitespace/key order do not
+// affect the digest, and nil/empty collections encode deterministically.
+func CanonicalFields(b Binding) (policy.ApprovalHashFields, error) {
+	kind := b.Kind
+	if kind == "" {
+		kind = string(domain.ApprovalKindToolInvocation)
+	}
 	validatedArgs, err := canonicalRawJSON(b.ValidatedArgs)
 	if err != nil {
-		return "", fmt.Errorf("approvalhash: validated args: %w", err)
+		return policy.ApprovalHashFields{}, fmt.Errorf("approvalhash: validated args: %w", err)
+	}
+	validatedArgsJSON, err := canonicalJSON(validatedArgs)
+	if err != nil {
+		return policy.ApprovalHashFields{}, fmt.Errorf("approvalhash: validated args canonical encode: %w", err)
 	}
 	l3Policy, err := canonicalRawJSON(b.L3PolicyJSON)
 	if err != nil {
-		return "", fmt.Errorf("approvalhash: l3 policy: %w", err)
+		return policy.ApprovalHashFields{}, fmt.Errorf("approvalhash: l3 policy: %w", err)
 	}
-	payload := map[string]any{
-		"engagement_id":  b.EngagementID,
-		"tool_name":      b.ToolName,
-		"validated_args": validatedArgs,
-		"effective_policy": map[string]any{
-			"approval_class":    b.EffectivePolicy.ApprovalClass,
-			"action_key":        b.EffectivePolicy.ActionKey,
-			"risk":              b.EffectivePolicy.Risk,
-			"class":             b.EffectivePolicy.Class,
-			"lab_profile":       b.EffectivePolicy.LabProfile,
-			"lab_only":          b.EffectivePolicy.LabOnly,
-			"network_mode":      b.EffectivePolicy.NetworkMode,
-			"requires_approval": b.EffectivePolicy.RequiresApproval,
-		},
-		"image_ref":        b.ImageRef,
-		"image_digest":     b.ImageDigest,
-		"network_mode":     b.NetworkMode,
-		"l3_policy":        l3Policy,
-		"credential_scope": b.CredentialScope,
-		"account_scope":    b.AccountScope,
-		"action_refs":      canonicalStrings(b.ActionRefs),
-		"service_refs":     canonicalStrings(b.ServiceRefs),
-		"extra":            canonicalStringMap(b.Extra),
-	}
-	canonical, err := canonicalJSON(payload)
+	l3PolicyJSON, err := canonicalJSON(l3Policy)
 	if err != nil {
-		return "", fmt.Errorf("approvalhash: canonical encode: %w", err)
+		return policy.ApprovalHashFields{}, fmt.Errorf("approvalhash: l3 policy canonical encode: %w", err)
 	}
-	h := sha256.New()
-	_, _ = h.Write([]byte(DomainSeparator))
-	_, _ = h.Write(canonical)
-	return hex.EncodeToString(h.Sum(nil)), nil
+	effectivePolicy := map[string]any{
+		"approval_class":    b.EffectivePolicy.ApprovalClass,
+		"action_key":        b.EffectivePolicy.ActionKey,
+		"risk":              b.EffectivePolicy.Risk,
+		"class":             b.EffectivePolicy.Class,
+		"lab_profile":       b.EffectivePolicy.LabProfile,
+		"lab_only":          b.EffectivePolicy.LabOnly,
+		"network_mode":      b.EffectivePolicy.NetworkMode,
+		"requires_approval": b.EffectivePolicy.RequiresApproval,
+	}
+	effectivePolicyJSON, err := canonicalJSON(effectivePolicy)
+	if err != nil {
+		return policy.ApprovalHashFields{}, fmt.Errorf("approvalhash: effective policy canonical encode: %w", err)
+	}
+	serviceActionRefsJSON, err := canonicalJSON(map[string]any{
+		"action_refs":  canonicalStrings(b.ActionRefs),
+		"service_refs": canonicalStrings(b.ServiceRefs),
+	})
+	if err != nil {
+		return policy.ApprovalHashFields{}, fmt.Errorf("approvalhash: refs canonical encode: %w", err)
+	}
+	credentialScopeJSON, err := canonicalJSON(b.CredentialScope)
+	if err != nil {
+		return policy.ApprovalHashFields{}, fmt.Errorf("approvalhash: credential scope canonical encode: %w", err)
+	}
+	return policy.ApprovalHashFields{
+		Kind:                  kind,
+		EngagementID:          b.EngagementID,
+		ActionClass:           b.EffectivePolicy.ApprovalClass,
+		Risk:                  b.EffectivePolicy.Risk,
+		EffectivePolicyJSON:   string(effectivePolicyJSON),
+		ValidatedArgsJSON:     string(validatedArgsJSON),
+		ImageDigest:           b.ImageDigest,
+		NetworkMode:           b.NetworkMode,
+		L3PolicyJSON:          string(l3PolicyJSON),
+		CredentialScopeJSON:   string(credentialScopeJSON),
+		ServiceActionRefsJSON: string(serviceActionRefsJSON),
+		Extra: map[string]any{
+			"tool_name":     b.ToolName,
+			"image_ref":     b.ImageRef,
+			"account_scope": b.AccountScope,
+			"extra":         canonicalStringMap(b.Extra),
+		},
+	}, nil
+}
+
+// Compute returns the shared canonical approval hash for b:
+// policy.CanonicalApprovalHash(kind, CanonicalFields(b)).
+func Compute(b Binding) (string, error) {
+	fields, err := CanonicalFields(b)
+	if err != nil {
+		return "", err
+	}
+	hash, err := policy.CanonicalApprovalHash(fields.Kind, fields)
+	if err != nil {
+		return "", fmt.Errorf("approvalhash: %w", err)
+	}
+	return hash, nil
 }
 
 func canonicalRawJSON(raw json.RawMessage) (any, error) {

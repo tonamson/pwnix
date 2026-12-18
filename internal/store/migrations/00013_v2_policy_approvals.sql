@@ -5,7 +5,7 @@ ALTER TABLE engagement_policies ADD COLUMN step_up_classes_json TEXT NOT NULL DE
 ALTER TABLE engagement_policies ADD COLUMN allowed_capabilities_json TEXT NOT NULL DEFAULT '[]';
 
 ALTER TABLE approvals ADD COLUMN engagement_id TEXT NOT NULL DEFAULT '';
-ALTER TABLE approvals ADD COLUMN approval_kind TEXT NOT NULL DEFAULT 'tool_invocation';
+ALTER TABLE approvals ADD COLUMN approval_kind TEXT NOT NULL DEFAULT 'tool_invocation' CHECK (approval_kind IN ('tool_invocation','session_action','batch','phase','cloud_action','service_action','poc_replay','research_action','report_export'));
 ALTER TABLE approvals ADD COLUMN session_id TEXT NOT NULL DEFAULT '';
 ALTER TABLE approvals ADD COLUMN session_action_id TEXT NOT NULL DEFAULT '';
 ALTER TABLE approvals ADD COLUMN plan_node_ids_json TEXT NOT NULL DEFAULT '[]';
@@ -13,6 +13,7 @@ ALTER TABLE approvals ADD COLUMN blast_radius_json TEXT NOT NULL DEFAULT '{}';
 ALTER TABLE approvals ADD COLUMN cleanup_plan_json TEXT NOT NULL DEFAULT '{}';
 ALTER TABLE approvals ADD COLUMN consumed_at TEXT NOT NULL DEFAULT '';
 ALTER TABLE approvals ADD COLUMN consumed_ref TEXT NOT NULL DEFAULT '';
+UPDATE approvals SET engagement_id = COALESCE((SELECT r.engagement_id FROM runs r WHERE r.id = approvals.run_id), '') WHERE engagement_id = '' AND run_id != '';
 CREATE INDEX idx_approvals_engagement_id ON approvals(engagement_id);
 CREATE INDEX idx_approvals_session_id ON approvals(session_id);
 

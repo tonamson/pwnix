@@ -340,7 +340,9 @@ func TestApprovalsCRUDAndDecision(t *testing.T) {
 
 	got, err := st.GetApproval(ctx, "apr-1")
 	require.NoError(t, err)
-	require.Equal(t, a1, *got)
+	expectedA1 := a1
+	expectedA1.ApprovalKind = domain.ApprovalKindToolInvocation
+	require.Equal(t, expectedA1, *got)
 	require.True(t, got.DecidedAt.IsZero())
 
 	// Raw UTC timestamp format in the DB.

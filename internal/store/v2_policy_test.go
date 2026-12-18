@@ -159,6 +159,33 @@ func TestApprovalStoreRequestDecideConsumeSentinels(t *testing.T) {
 	badStatus.Status = "bogus"
 	require.ErrorIs(t, st.RequestApproval(ctx, badStatus), ErrApprovalInvalid)
 	require.ErrorIs(t, st.CreateApproval(ctx, badKind), ErrApprovalInvalid)
+
+	// Legacy CreateApproval normalizes an empty kind to tool_invocation.
+	legacy := req("apr-legacy-kind", "hash-legacy", now.Add(15*time.Minute))
+	legacy.ApprovalKind = ""
+	require.NoError(t, st.CreateApproval(ctx, legacy))
+	gotLegacy, err := st.GetApproval(ctx, "apr-legacy-kind")
+	require.NoError(t, err)
+	require.Equal(t, domain.ApprovalKindToolInvocation, gotLegacy.ApprovalKind)
+
+	// Malformed non-empty expires_at fails closed on consume (never treated
+	// as never-expiring). Empty and zero-time layouts remain no-expiry.
+	_, err = st.DB().ExecContext(ctx, `INSERT INTO approvals (id, run_id, status, requested_at, expires_at, invocation_hash) VALUES (?,?,?,?,?,?)`,
+		"apr-malformed-expiry", "", "approved", formatTime(now), "not-a-timestamp", "hash-malformed")
+	require.NoError(t, err)
+	_, err = st.ConsumeApproval(ctx, "apr-malformed-expiry", "hash-malformed", "operator", "ref", now)
+	require.ErrorIs(t, err, ErrApprovalExpired)
+	afterMalformed, err := st.GetApproval(ctx, "apr-malformed-expiry")
+	require.NoError(t, err)
+	require.True(t, afterMalformed.ConsumedAt.IsZero())
+	require.Empty(t, afterMalformed.ConsumedRef)
+
+	_, err = st.DB().ExecContext(ctx, `INSERT INTO approvals (id, run_id, status, requested_at, expires_at, invocation_hash) VALUES (?,?,?,?,?,?)`,
+		"apr-empty-expiry", "", "approved", formatTime(now), "", "hash-empty")
+	require.NoError(t, err)
+	consumedEmpty, err := st.ConsumeApproval(ctx, "apr-empty-expiry", "hash-empty", "operator", "ref-empty", now)
+	require.NoError(t, err)
+	require.Equal(t, "ref-empty", consumedEmpty.ConsumedRef)
 }
 
 func TestApprovalStoreListByEngagementAndLegacyRunJoin(t *testing.T) {
@@ -187,7 +214,12 @@ func TestApprovalStoreListByEngagementAndLegacyRunJoin(t *testing.T) {
 	}))
 	legacy := approval("apr-legacy", "", "h4")
 	legacy.RunID = "run-legacy"
+	legacy.ApprovalKind = ""
 	require.NoError(t, st.CreateApproval(ctx, legacy))
+	gotLegacy, err := st.GetApproval(ctx, "apr-legacy")
+	require.NoError(t, err)
+	require.Equal(t, domain.ApprovalKindToolInvocation, gotLegacy.ApprovalKind)
+	require.Empty(t, gotLegacy.EngagementID)
 
 	pendingA, err := st.ListApprovals(ctx, domain.ApprovalPending, engA)
 	require.NoError(t, err)
@@ -268,6 +300,8 @@ func TestV2PolicyMigrationFreshUpAndDefaults(t *testing.T) {
 		Scan(&engID, &kind, &sessionID, &sessionActionID, &planNodes, &blast, &cleanup, &consumedAt, &consumedRef))
 	require.Equal(t, []string{"", "tool_invocation", "", "", "[]", "{}", "{}", "", ""},
 		[]string{engID, kind, sessionID, sessionActionID, planNodes, blast, cleanup, consumedAt, consumedRef})
+	_, err = db.ExecContext(ctx, `INSERT INTO approvals (id, requested_at, expires_at, approval_kind) VALUES ('apr-bad-kind', ?, ?, 'bogus')`, ts, ts)
+	require.Error(t, err, "approval_kind CHECK must reject unknown kinds")
 
 	// cap_counters enum CHECK, value CHECK, PK and FK cascade.
 	_, err = db.ExecContext(ctx, `INSERT INTO cap_counters (engagement_id, run_id, metric, value, updated_at) VALUES ('eng-v2-policy', 'run-1', 'actions', 0, ?)`, ts)
@@ -301,10 +335,18 @@ func TestV2PolicyMigrationUpgradeFromExisting(t *testing.T) {
 		  default_budget_tokens, updated_at, l3_gateway_enabled, cloud_enabled)
 		VALUES ('eng-existing', 'strict', '["crt.sh"]', '["http_fetch"]', 21, 1, 0, 777, ?, 1, 1)`, ts)
 	require.NoError(t, err)
+	_, err = db.ExecContext(ctx, `INSERT INTO runs (id, engagement_id, goal, origin, status, created_at) VALUES ('run-old', 'eng-existing', 'legacy', 'api', 'queued', ?)`, ts)
+	require.NoError(t, err)
 	_, err = db.ExecContext(ctx, `
 		INSERT INTO approvals (id, run_id, description, risk, proposed_action_json, invocation_hash,
 		  status, requested_at, expires_at)
 		VALUES ('apr-existing', 'run-old', 'legacy approval', 'high', '{"tool":"x"}', 'hash-old',
+		  'pending', ?, ?)`, ts, ts)
+	require.NoError(t, err)
+	_, err = db.ExecContext(ctx, `
+		INSERT INTO approvals (id, run_id, description, risk, proposed_action_json, invocation_hash,
+		  status, requested_at, expires_at)
+		VALUES ('apr-orphan', 'run-missing', 'orphan approval', 'low', '{}', 'hash-orphan',
 		  'pending', ?, ?)`, ts, ts)
 	require.NoError(t, err)
 
@@ -332,19 +374,23 @@ func TestV2PolicyMigrationUpgradeFromExisting(t *testing.T) {
 		[]string{campaign, caps, stepUp, capabilities})
 
 	var desc, risk, hash, status string
-	var approvalKind, sessionID, planNodes, consumedAt string
+	var approvalKind, engagementID, sessionID, planNodes, consumedAt string
 	require.NoError(t, db.QueryRowContext(ctx, `
-		SELECT description, risk, invocation_hash, status, approval_kind, session_id, plan_node_ids_json, consumed_at
+		SELECT description, risk, invocation_hash, status, approval_kind, engagement_id, session_id, plan_node_ids_json, consumed_at
 		FROM approvals WHERE id='apr-existing'`).
-		Scan(&desc, &risk, &hash, &status, &approvalKind, &sessionID, &planNodes, &consumedAt))
+		Scan(&desc, &risk, &hash, &status, &approvalKind, &engagementID, &sessionID, &planNodes, &consumedAt))
 	require.Equal(t, "legacy approval", desc)
 	require.Equal(t, "high", risk)
 	require.Equal(t, "hash-old", hash)
 	require.Equal(t, "pending", status)
 	require.Equal(t, "tool_invocation", approvalKind)
+	require.Equal(t, "eng-existing", engagementID)
 	require.Equal(t, "", sessionID)
 	require.Equal(t, "[]", planNodes)
 	require.Equal(t, "", consumedAt)
+	// An approval whose linked run no longer exists stays unlinked.
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT engagement_id, approval_kind FROM approvals WHERE id='apr-orphan'`).Scan(&engagementID, &approvalKind))
+	require.Equal(t, []string{"", "tool_invocation"}, []string{engagementID, approvalKind})
 
 	// cap_counters is usable post-upgrade.
 	_, err = db.ExecContext(ctx, `INSERT INTO cap_counters (engagement_id, run_id, metric, value, updated_at) VALUES ('eng-existing', '', 'hosts', 3, ?)`, ts)
@@ -358,6 +404,8 @@ func TestV2PolicyMigrationDownAndReup(t *testing.T) {
 
 	ts := formatTime(time.Date(2026, 12, 19, 13, 0, 0, 0, time.UTC))
 	_, err := db.ExecContext(ctx, `INSERT INTO engagements (id, name, status, created_at, updated_at) VALUES ('eng-down', 'Down', 'active', ?, ?)`, ts, ts)
+	require.NoError(t, err)
+	_, err = db.ExecContext(ctx, `INSERT INTO runs (id, engagement_id, goal, origin, status, created_at) VALUES ('run-down', 'eng-down', 'down', 'api', 'queued', ?)`, ts)
 	require.NoError(t, err)
 	_, err = db.ExecContext(ctx, `
 		INSERT INTO engagement_policies (engagement_id, approval_mode, max_rate_per_min, updated_at,
@@ -420,13 +468,13 @@ func TestV2PolicyMigrationDownAndReup(t *testing.T) {
 		Scan(&campaign, &caps, &stepUp, &capabilities))
 	require.Equal(t, []string{"[]", "{}", v2DefaultStepUpClassesJSON, "[]"},
 		[]string{campaign, caps, stepUp, capabilities})
-	var approvalKind, planNodes, consumedAt, consumedRef string
+	var approvalKind, engagementID, planNodes, consumedAt, consumedRef string
 	require.NoError(t, db.QueryRowContext(ctx, `
-		SELECT approval_kind, plan_node_ids_json, consumed_at, consumed_ref
+		SELECT approval_kind, engagement_id, plan_node_ids_json, consumed_at, consumed_ref
 		FROM approvals WHERE id='apr-down'`).
-		Scan(&approvalKind, &planNodes, &consumedAt, &consumedRef))
-	require.Equal(t, []string{"tool_invocation", "[]", "", ""},
-		[]string{approvalKind, planNodes, consumedAt, consumedRef})
+		Scan(&approvalKind, &engagementID, &planNodes, &consumedAt, &consumedRef))
+	require.Equal(t, []string{"tool_invocation", "eng-down", "[]", "", ""},
+		[]string{approvalKind, engagementID, planNodes, consumedAt, consumedRef})
 	var counterCount int
 	require.NoError(t, db.QueryRowContext(ctx, `SELECT COUNT(*) FROM cap_counters`).Scan(&counterCount))
 	require.Equal(t, 0, counterCount)
