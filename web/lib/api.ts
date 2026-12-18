@@ -43,6 +43,11 @@ import type {
   GraphSnapshot,
   Health,
   KBEntry,
+  LabService,
+  LabServiceActions,
+  LabServiceStopResponse,
+  LabSettings,
+  LabSettingsInput,
   KBPOCResult,
   KBRebuildFTSResponse,
   KBSearchResponse,
@@ -739,6 +744,48 @@ export function revokeCloudCredential(
     {method: 'POST'},
   );
 }
+
+// ---------------------------------------------------------------------------
+// Phase 3 lab settings, services and service action metadata
+// ---------------------------------------------------------------------------
+
+export function getLabSettings(options: ApiRequestOptions = {}): Promise<LabSettings> {
+  return apiFetch<LabSettings>(apiPaths.labSettings(), {signal: options.signal});
+}
+
+export function updateLabSettings(input: LabSettingsInput): Promise<LabSettings> {
+  return apiFetch<LabSettings>(apiPaths.labSettings(), jsonInit('PUT', input));
+}
+
+export function listLabServices(
+  engagementId: string,
+  options: ApiRequestOptions = {},
+): Promise<LabService[]> {
+  return apiList<LabService>(apiPaths.labServices(engagementId), options);
+}
+
+export function stopLabService(
+  engagementId: string,
+  serviceId: string,
+): Promise<LabServiceStopResponse> {
+  return apiFetch<LabServiceStopResponse>(
+    apiPaths.labServiceStop(engagementId, serviceId),
+    {method: 'POST'},
+  );
+}
+
+export function getLabServiceActions(
+  engagementId: string,
+  serviceId: string,
+  options: ApiRequestOptions = {},
+): Promise<LabServiceActions> {
+  return apiFetch<LabServiceActions>(
+    apiPaths.labServiceActions(engagementId, serviceId),
+    {signal: options.signal},
+  );
+}
+
+export const listLabServiceActions = getLabServiceActions;
 
 // ---------------------------------------------------------------------------
 // Tools, artifacts, stats, logs

@@ -101,6 +101,15 @@ export const apiPaths = {
   cloudCredentialRevoke: (engagementId, credentialId) =>
     `/api/v1/engagements/${encodeId(engagementId)}/cloud/credentials/${encodeId(credentialId)}/revoke`,
 
+  // Phase 3 lab settings, engagement-scoped services and service actions.
+  labSettings: () => '/api/v1/settings/lab',
+  labServices: (engagementId) =>
+    `/api/v1/engagements/${encodeId(engagementId)}/lab/services`,
+  labServiceStop: (engagementId, serviceId) =>
+    `/api/v1/engagements/${encodeId(engagementId)}/lab/services/${encodeId(serviceId)}/stop`,
+  labServiceActions: (engagementId, serviceId) =>
+    `/api/v1/engagements/${encodeId(engagementId)}/lab/services/${encodeId(serviceId)}/actions`,
+
   // OAST / Interactsh settings (token is write-only and never returned).
   oastSettings: () => '/api/v1/settings/oast',
 

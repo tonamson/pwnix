@@ -151,6 +151,9 @@ func buildAPIDeps(cfg config.Config, st *store.Store, sealer *secrets.Sealer, to
 		Engine:      runEngine,
 		KB:          kb.NewService(st, artStore, time.Now),
 		CloudBroker: cloudBroker,
-		LogDir:      logDir,
+		// rtd enqueues lab_service_stop jobs on the same SQLite queue that rtw
+		// claims from; it never touches dind or lab runners.
+		LabCommander: runEngine,
+		LogDir:       logDir,
 	}
 }

@@ -34,6 +34,13 @@ type RunController interface {
 	EnqueueSupervisorTurn(ctx context.Context, threadID, messageID string) (string, error)
 }
 
+// LabCommander enqueues Phase 3 lab service stop jobs on rtd's SQLite queue.
+// It is implemented by *engine.Engine; rtd never talks to dind or the lab
+// runners directly.
+type LabCommander interface {
+	EnqueueLabServiceStop(ctx context.Context, engagementID, serviceID, actorID string) (string, error)
+}
+
 type Deps struct {
 	Store       *store.Store
 	Sealer      *secrets.Sealer
@@ -47,7 +54,10 @@ type Deps struct {
 	// settings/accounts/credentials API. Cloud routes fail closed with 503
 	// when it is not wired.
 	CloudBroker *cloudbroker.Broker
-	Now         func() time.Time
+	// LabCommander enqueues lab_service_stop jobs for the Phase 3 services API.
+	// Stop routes fail closed with 503 when it is not wired.
+	LabCommander LabCommander
+	Now          func() time.Time
 	// LogDir is the directory containing rotating rtd/rtw JSONL system logs
 	// exposed by the system logs endpoints. Empty disables file reads.
 	LogDir string
@@ -104,6 +114,11 @@ func New(deps Deps) *Server {
 				pr.Post("/credentials", s.createCloudCredential)
 				pr.Post("/credentials/{credID}/revoke", s.revokeCloudCredential)
 			})
+			pr.Route("/{id}/lab", func(pr chi.Router) {
+				pr.Get("/services", s.listLabServices)
+				pr.Post("/services/{serviceID}/stop", s.stopLabService)
+				pr.Get("/services/{serviceID}/actions", s.listLabServiceActions)
+			})
 			pr.Post("/{id}/threads", s.createSupervisorThread)
 			pr.Get("/{id}/threads", s.listSupervisorThreads)
 			pr.Post("/{id}/runs", s.createRun)
@@ -149,6 +164,10 @@ func New(deps Deps) *Server {
 		pr.Route("/api/v1/settings/cloud", func(pr chi.Router) {
 			pr.Get("/", s.getCloudSettings)
 			pr.Put("/", s.updateCloudSettings)
+		})
+		pr.Route("/api/v1/settings/lab", func(pr chi.Router) {
+			pr.Get("/", s.getLabSettings)
+			pr.Put("/", s.updateLabSettings)
 		})
 		pr.Route("/api/v1/settings/cve-research", func(pr chi.Router) {
 			pr.Get("/", s.getIntelSettings)

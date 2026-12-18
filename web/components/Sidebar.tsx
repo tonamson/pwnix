@@ -64,6 +64,16 @@ export const NAV_GROUPS: NavGroup[] = [
         icon: 'settings',
         matchPrefix: '/settings',
       },
+      {
+        href: '/settings/lab',
+        labelKey: 'lab',
+        icon: 'settings',
+      },
+      {
+        href: '/settings/cloud',
+        labelKey: 'cloud',
+        icon: 'settings',
+      },
     ],
   },
 ];
@@ -74,6 +84,29 @@ export function isNavItemActive(pathname: string, item: NavItem): boolean {
   const base = item.matchPrefix ?? item.href;
   if (base === '/') return normalized === '/';
   return normalized === base || normalized.startsWith(`${base}/`);
+}
+
+// The Settings parent entry matches every /settings/* route while the Lab and
+// Cloud entries match their own prefix. Pick the most specific match (exact
+// match first, then the longest matched prefix) so only one nav item is
+// highlighted at a time.
+export function activeNavHref(pathname: string): string {
+  const normalized = pathname || '/';
+  let bestHref = '';
+  let bestScore = -1;
+  for (const group of NAV_GROUPS) {
+    for (const item of group.items) {
+      if (!isNavItemActive(pathname, item)) continue;
+      const base = item.matchPrefix ?? item.href;
+      const exact = Boolean(item.exact) || normalized === item.href;
+      const score = (exact ? 100000 : 0) + base.length;
+      if (score > bestScore) {
+        bestScore = score;
+        bestHref = item.href;
+      }
+    }
+  }
+  return bestHref;
 }
 
 export interface ActiveNavMatch {
@@ -198,6 +231,7 @@ function SidebarNav({
   idPrefix: string;
 }) {
   const t = useTranslations('Nav');
+  const activeHref = activeNavHref(pathname);
   return (
     <nav aria-label={t('navigation')} className="flex-1 overflow-y-auto px-3 py-4">
       <div className="space-y-6">
@@ -213,7 +247,7 @@ function SidebarNav({
               </span>
               <ul className="space-y-1">
                 {group.items.map((item) => {
-                  const active = isNavItemActive(pathname, item);
+                  const active = isNavItemActive(pathname, item) && item.href === activeHref;
                   return (
                     <li key={item.href}>
                       <Link

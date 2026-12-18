@@ -580,6 +580,124 @@ export type CloudCredentialRevokeResponse = {
   status: string;
 };
 
+// Phase 3 lab settings, availability overlays, services and actions. Responses
+// carry metadata only; no secrets or credential material is exposed.
+export type LabProfile = 'lab-cloud' | 'lab-isolated' | 'lab-windows';
+
+export type LabDescriptorAction = {
+  name: string;
+  risk: string;
+  requires_approval: boolean;
+  mutating: boolean;
+  input_schema?: Record<string, unknown> | null;
+};
+
+export type LabDescriptor = {
+  name: string;
+  title: string;
+  version?: string;
+  license: string;
+  license_note?: string;
+  lab_profile: LabProfile | string;
+  lab_only: boolean;
+  production_allowable?: boolean;
+  approval_class: string;
+  risk: string;
+  network_profile?: string;
+  requires_privileged_network?: boolean;
+  capabilities?: string[];
+  optional?: boolean;
+  actions: LabDescriptorAction[];
+  image: string;
+  availability: boolean;
+  availability_reason: string;
+  max_instances_per_engagement?: number;
+};
+
+export type LabAvailabilityEntry = {
+  name: string;
+  available: boolean;
+  reason: string;
+  updated_at: string;
+};
+
+export type LabSkippedTool = {
+  name: string;
+  image_ref: string;
+  reason: string;
+  license?: string;
+  license_note?: string;
+};
+
+export type LabSettings = {
+  allowed_lab_profiles: string[];
+  enabled_services: string[];
+  updated_at: string;
+  descriptors: LabDescriptor[];
+  runner_availability: LabAvailabilityEntry[];
+  image_build_status: LabAvailabilityEntry[];
+  skipped_tools: LabSkippedTool[];
+};
+
+export type LabSettingsInput = {
+  allowed_lab_profiles: string[];
+  enabled_services: string[];
+  confirm: boolean;
+};
+
+export type LabServiceStatus =
+  | 'creating'
+  | 'running'
+  | 'stopping'
+  | 'stopped'
+  | 'failed'
+  | 'cleaned'
+  | string;
+
+export type LabService = {
+  id: string;
+  engagement_id: string;
+  run_id: string;
+  node_id: string;
+  service_name: string;
+  image_ref: string;
+  status: LabServiceStatus;
+  health: string;
+  cleanup_state: string;
+  last_error: string;
+  lab_profile: string;
+  container_id: string;
+  expires_at: string;
+  created_at: string;
+  updated_at: string;
+  stopped_at: string;
+  labels: Record<string, string>;
+};
+
+export type LabServiceStopResponse = {
+  job_id: string;
+  status: string;
+};
+
+export type LabRecordedServiceAction = {
+  id: string;
+  action: string;
+  status: string;
+  approval_id: string;
+  output_artifact_id: string;
+  created_at: string;
+  ended_at: string;
+};
+
+export type LabServiceActions = {
+  service_id: string;
+  service_name: string;
+  lab_profile: string;
+  approval_class: string;
+  actions: LabDescriptorAction[];
+  recorded_actions: LabRecordedServiceAction[];
+};
+
 export type IntelProviderKind =
   | 'nvd'
   | 'osv'
