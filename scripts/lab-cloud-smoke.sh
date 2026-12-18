@@ -5,8 +5,10 @@
 # available). The live mock smoke is double-gated: RT_LAB_CLOUD_LIVE=1 enables
 # starting the isolated lab-cloud mock and explicitly attaching the dind
 # container to lab-cloud-net; RT_M7_LAB_SMOKE=1 additionally runs the Go dind
-# smoke (TestM7LabCloudSmoke). All credentials used here are dummy test values
-# and the endpoint is the local mock (no live cloud provider calls).
+# smokes (TestM7LabCloudSmoke for lab-cloud reachability plus
+# TestM7RunnerLiveSmoke for post-start secret injection visibility/mode and
+# hardened lab service resource lifecycle). All credentials used here are dummy
+# test values and the endpoint is the local mock (no live cloud provider calls).
 set -eu
 
 SELF_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -43,8 +45,10 @@ Checks:
        AWS_SECRET_ACCESS_KEY=test, AWS_SESSION_TOKEN=test,
        AWS_DEFAULT_REGION=us-east-1) and endpoint RT_LAB_CLOUD_ENDPOINT;
      - verifies reachability from inside dind (wget over the attached
-       lab-cloud-net) and, when RT_M7_LAB_SMOKE=1, runs the Go dind smoke
-       TestM7LabCloudSmoke via gotool-dind;
+       lab-cloud-net) and, when RT_M7_LAB_SMOKE=1, runs the Go dind smokes
+       TestM7LabCloudSmoke (lab-cloud reachability) and TestM7RunnerLiveSmoke
+       (secret injection visibility/mode + hardened service lifecycle) via
+       gotool-dind;
      - disconnects dind from lab-cloud-net and stops lab-cloud in a trap
        unless RT_KEEP_LAB_CLOUD=1.
 
@@ -170,15 +174,15 @@ esac
 echo "[lab-cloud-smoke] PASS: dind reached lab-cloud mock at ${ENDPOINT}/"
 
 if [ "${RT_M7_LAB_SMOKE:-0}" = "1" ]; then
-  echo "[lab-cloud-smoke] running Go dind smoke TestM7LabCloudSmoke (RT_M7_LAB_SMOKE=1)"
+  echo "[lab-cloud-smoke] running Go dind smokes TestM7LabCloudSmoke + TestM7RunnerLiveSmoke (RT_M7_LAB_SMOKE=1)"
   if ! docker compose --profile dind run --rm \
       -e RT_M7_LAB_SMOKE=1 \
       -e RT_LAB_CLOUD_ENDPOINT="$ENDPOINT" \
-      gotool-dind go test ./internal/sandbox -run TestM7LabCloudSmoke -count=1 -v; then
-    fail "Go dind smoke TestM7LabCloudSmoke failed"
+      gotool-dind go test ./internal/sandbox ./internal/labrunner -run 'TestM7LabCloudSmoke|TestM7RunnerLiveSmoke' -count=1 -v; then
+    fail "Go dind smokes TestM7LabCloudSmoke/TestM7RunnerLiveSmoke failed (requires RT_TOOLS_BUILD_LIVE=1 built rt-cloud-tools:local and rt-lab-tools:local images in dind)"
   fi
 else
-  echo "[lab-cloud-smoke] SKIP: RT_M7_LAB_SMOKE not set; Go dind smoke skipped"
+  echo "[lab-cloud-smoke] SKIP: RT_M7_LAB_SMOKE not set; Go dind smokes (secret injection visibility/mode, service lifecycle, lab-cloud reachability) skipped"
 fi
 
 echo "[lab-cloud-smoke] PASS: lab-cloud smoke completed (endpoint=${ENDPOINT})"

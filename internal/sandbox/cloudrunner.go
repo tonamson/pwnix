@@ -50,6 +50,7 @@ const (
 	defaultCloudPids        int64         = 256
 	minCloudPids            int64         = 32
 	maxCloudPids            int64         = 1024
+	maxSchemaCloudPids      int64         = 2048
 	maxCloudSecretFiles                   = 16
 	maxCloudSecretFileBytes               = 256 << 10
 	maxCloudSecretTotal                   = 512 << 10
@@ -525,6 +526,8 @@ func validateCloudLimits(limits *EffectiveLimits) (int64, int64, int64, error) {
 		pids = defaultCloudPids
 	case pids < 0 || pids < minCloudPids:
 		return 0, 0, 0, fmt.Errorf("sandbox: cloud pids_limit %d is below minimum %d", pids, minCloudPids)
+	case pids > maxSchemaCloudPids:
+		return 0, 0, 0, fmt.Errorf("sandbox: cloud pids_limit %d exceeds schema maximum %d", pids, maxSchemaCloudPids)
 	case pids > maxCloudPids:
 		pids = maxCloudPids
 	}

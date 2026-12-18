@@ -7,10 +7,14 @@ import (
 )
 
 var (
-	pemPrivateKeyRe   = regexp.MustCompile(`(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----`)
-	awsAccessKeyRe    = regexp.MustCompile(`\bAKIA[A-Z0-9]{16}\b`)
-	bearerTokenRe     = regexp.MustCompile(`(?i)\b(bearer\s+)[A-Za-z0-9._~+/=-]+`)
-	awsSecretAssignRe = regexp.MustCompile(
+	pemPrivateKeyRe = regexp.MustCompile(`(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----`)
+	// Open/truncated PEM blocks have no END marker (for example a truncated
+	// tool output or log tail). Redact from the BEGIN marker to the end of the
+	// string rather than leaving private-key material exposed.
+	pemPrivateKeyOpenRe = regexp.MustCompile(`(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*`)
+	awsAccessKeyRe      = regexp.MustCompile(`\bAKIA[A-Z0-9]{16}\b`)
+	bearerTokenRe       = regexp.MustCompile(`(?i)\b(bearer\s+)[A-Za-z0-9._~+/=-]+`)
+	awsSecretAssignRe   = regexp.MustCompile(
 		`(?i)((?:^|[^a-z0-9])["']?aws_secret_access_key["']?\s*[:=]\s*)("[^"]*"|'[^']*'|[^\s,;}]+)`,
 	)
 	secretAssignRe = regexp.MustCompile(
@@ -62,6 +66,7 @@ func (r *Redactor) RedactString(s string) string {
 		}
 	}
 	out = pemPrivateKeyRe.ReplaceAllString(out, RedactedMarker)
+	out = pemPrivateKeyOpenRe.ReplaceAllString(out, RedactedMarker)
 	out = awsAccessKeyRe.ReplaceAllString(out, RedactedMarker)
 	out = bearerTokenRe.ReplaceAllString(out, "${1}"+RedactedMarker)
 	out = awsSecretAssignRe.ReplaceAllString(out, "${1}"+RedactedMarker)

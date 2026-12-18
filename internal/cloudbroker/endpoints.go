@@ -47,6 +47,7 @@ var defaultProviderEndpointAllowlist = map[domain.CloudProvider][]string{
 
 var nonPublicIPNets = func() []*net.IPNet {
 	cidrs := []string{
+		"0.0.0.0/8",       // "this network" / unspecified range
 		"100.64.0.0/10",   // carrier-grade NAT
 		"192.0.0.0/24",    // IETF protocol assignments
 		"192.0.2.0/24",    // TEST-NET-1
@@ -127,8 +128,16 @@ func parseEndpointURL(raw string) (*parsedEndpoint, error) {
 	var ip net.IP
 	if parsed := net.ParseIP(host); parsed != nil {
 		ip = parsed
-	} else if !validHostname(host) {
-		return nil, ErrEndpointDenied
+	} else {
+		if !validHostname(host) {
+			return nil, ErrEndpointDenied
+		}
+		// Reject non-canonical numeric host aliases (127.1, 0x7f.1,
+		// 0177.0.0.1, 2130706433) outright: they look like DNS labels but are
+		// interpreted as loopback/private IPv4 literals by many HTTP stacks.
+		if numericHostAlias(host) {
+			return nil, ErrEndpointDenied
+		}
 	}
 	ep := &parsedEndpoint{
 		raw:         raw,
@@ -140,6 +149,40 @@ func parseEndpointURL(raw string) (*parsedEndpoint, error) {
 		schemeHTTPS: scheme == "https",
 	}
 	return ep, nil
+}
+
+// numericHostAlias reports whether every dot-separated label is a decimal or
+// 0x-hex numeric token (for example 127.1, 0x7f.1, 0177.0.0.1). Such hosts
+// are never valid public DNS names and are rejected as endpoint hosts.
+func numericHostAlias(host string) bool {
+	labels := strings.Split(host, ".")
+	if len(labels) == 0 {
+		return false
+	}
+	for _, label := range labels {
+		if label == "" {
+			return false
+		}
+		if strings.HasPrefix(label, "0x") || strings.HasPrefix(label, "0X") {
+			hex := label[2:]
+			if hex == "" {
+				return false
+			}
+			for _, r := range hex {
+				if (r >= '0' && r <= '9') || (r >= 'a' && r <= 'f') || (r >= 'A' && r <= 'F') {
+					continue
+				}
+				return false
+			}
+			continue
+		}
+		for _, r := range label {
+			if r < '0' || r > '9' {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 func validHostname(host string) bool {
