@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"rtresearch/internal/labrunner"
 )
 
 type Config struct {
@@ -143,27 +145,11 @@ func Load() (Config, error) {
 }
 
 // validateLocalLabImage validates a local-only image ref override for lab
-// runners (name:tag; no registry host, scheme, path, whitespace or traversal).
+// runners using the same validator as the Wine runner, so config load rejects
+// exactly the refs NewWineRunner would reject at startup.
 func validateLocalLabImage(key, ref string) error {
-	if ref == "" || len(ref) > 256 || strings.ContainsAny(ref, " \t\r\n\x00") || strings.Contains(ref, "..") {
-		return fmt.Errorf("%s must be a valid local image reference (name:tag)", key)
-	}
-	for i, r := range ref {
-		if i == 0 {
-			if !(r >= 'a' && r <= 'z') && !(r >= '0' && r <= '9') {
-				return fmt.Errorf("%s must be a valid local image reference (name:tag)", key)
-			}
-			continue
-		}
-		switch {
-		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '.', r == '_', r == '-', r == ':':
-		default:
-			return fmt.Errorf("%s must be a valid local image reference (name:tag)", key)
-		}
-	}
-	colon := strings.IndexByte(ref, ':')
-	if colon <= 0 || colon == len(ref)-1 || strings.Contains(ref[colon+1:], ":") {
-		return fmt.Errorf("%s must be a valid local image reference (name:tag)", key)
+	if err := labrunner.ValidateLocalImageRef(ref); err != nil {
+		return fmt.Errorf("%s must be a valid local image reference (name:tag): %w", key, err)
 	}
 	return nil
 }

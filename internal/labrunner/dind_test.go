@@ -424,6 +424,8 @@ func TestDindRunnerHardenedContainerLifecycle(t *testing.T) {
 	require.Equal(t, true, l2Body["Internal"])
 	opts := bodyMap(t, l2Body["Options"])
 	require.Equal(t, "false", opts["com.docker.network.bridge.enable_ip_masquerade"])
+	require.Equal(t, "none", opts["com.docker.network.bridge.gateway_mode_ipv4"])
+	require.Equal(t, "none", opts["com.docker.network.bridge.gateway_mode_ipv6"])
 	require.NotContains(t, l2Body, "IPAM")
 
 	_, err = runner.NetworkEnsure(ctx, NetworkSpec{Name: "control", EngagementID: "eng1", Profile: NetworkProfileIsolated})

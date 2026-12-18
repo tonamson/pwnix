@@ -51,6 +51,7 @@ func TestLoadLabConfigEnvOverridesAndValidation(t *testing.T) {
 		{"RT_LAB_WINE_IMAGE", "rt-lab-wine:local:extra"},
 		{"RT_LAB_WINE_IMAGE", "rt-lab-wine:local..x"},
 		{"RT_LAB_WINE_IMAGE", "RT_LAB-wine:local"},
+		{"RT_LAB_WINE_IMAGE", "rt-Lab-wine:local"},
 		{"RT_LAB_WINE_IMAGE", "rt-lab-wine:bad/tag"},
 		{"RT_LAB_QEMU_IMAGE", "http://rt-lab-qemu:local"},
 		{"RT_LAB_QEMU_IMAGE", "rt-lab-qemu:local:extra"},

@@ -134,7 +134,9 @@ func TestWineRunnerAvailabilityAndHardening(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "rt-lab-wine-override:local", wineOverride.ImageRef)
 	t.Setenv(WineImageEnv, "")
-	require.Equal(t, WineImageRef, WineImageRef)
+	wineEnvDefault, err := NewWineRunnerFromEnv(client, nil)
+	require.NoError(t, err)
+	require.Equal(t, WineImageRef, wineEnvDefault.ImageRef)
 
 	// Missing/unregistered image fails closed with clear ErrRunnerUnavailable.
 	unregistered := "rt-lab-wine-unregistered:local"

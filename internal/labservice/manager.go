@@ -25,6 +25,12 @@ const (
 	cleanupOperationTimeout  = 30 * time.Second
 	containerStopGracePeriod = 10 * time.Second
 	maxStoredErrorLen        = 1024
+
+	// Health polling bounds for a container whose HEALTHCHECK is still
+	// starting. The overall wait is capped by the descriptor timeout (or an
+	// earlier context deadline); the interval backs off from initial to max.
+	healthPollInitial = 50 * time.Millisecond
+	healthPollMax     = 500 * time.Millisecond
 )
 
 // ErrServiceUnavailable indicates a gate, policy, capability, runner or image
@@ -289,6 +295,63 @@ func (m *Manager) appendEvent(ctx context.Context, runID, nodeID, kind, actorTyp
 	return err
 }
 
+// waitContainerHealthy polls InspectContainer until the container is healthy.
+// A HEALTHCHECK in "starting" is pending, not a failure. It fails fast when
+// the container is not running or reports unhealthy, and gives up once timeout
+// (or an earlier context deadline) elapses.
+func (m *Manager) waitContainerHealthy(ctx context.Context, containerID string, timeout time.Duration) (labrunner.ContainerInfo, error) {
+	if timeout <= 0 {
+		timeout = labrunner.DefaultTimeout
+	}
+	if deadline, ok := ctx.Deadline(); ok {
+		if remaining := time.Until(deadline); remaining > 0 && remaining < timeout {
+			timeout = remaining
+		}
+	}
+	deadline := time.Now().Add(timeout)
+	interval := healthPollInitial
+	var last labrunner.ContainerInfo
+	for {
+		info, err := m.Runner.InspectContainer(ctx, containerID)
+		if err != nil {
+			return labrunner.ContainerInfo{}, err
+		}
+		last = info
+		if !info.Running {
+			return info, errors.New("lab container is not running after start")
+		}
+		switch info.Health {
+		case "unhealthy":
+			return info, fmt.Errorf("lab container is unhealthy after start: %s", safeText(info.Health, 128))
+		case "starting":
+			// Healthcheck still pending; keep polling.
+		case "", "none":
+			// No healthcheck configured: running is the only contract.
+			return info, nil
+		default:
+			if info.Healthy {
+				return info, nil
+			}
+		}
+		if !time.Now().Before(deadline) {
+			return last, fmt.Errorf("lab container health check timed out after %s (last health %q)", timeout, safeText(last.Health, 128))
+		}
+		timer := time.NewTimer(interval)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return last, ctx.Err()
+		case <-timer.C:
+		}
+		if interval < healthPollMax {
+			interval *= 2
+			if interval > healthPollMax {
+				interval = healthPollMax
+			}
+		}
+	}
+}
+
 // StartService enforces all default-deny gates and starts one lab service.
 // Any failure after row creation marks the row failed and cleans up all
 // resources with one retry; cleanup failure is escalated and never reported
@@ -452,25 +515,37 @@ func (m *Manager) StartService(ctx context.Context, input StartInput) (*domain.L
 		row.UpdatedAt = m.now()
 		row.StoppedAt = m.now()
 		row.Health = domain.LabServiceHealthUnknown
-		_ = m.Store.UpdateLabService(ctx, *row)
-		_ = m.appendEvent(ctx, row.RunID, row.NodeID, "lab_service_failed", actorType, actorID, map[string]any{
+		// Bookkeeping failures must not hide the start/cleanup cause, but they
+		// are never silently dropped either: an unwritable escalation event is
+		// reported in the joined error.
+		var bookkeepingErrs []error
+		if err := m.Store.UpdateLabService(ctx, *row); err != nil {
+			bookkeepingErrs = append(bookkeepingErrs, fmt.Errorf("persist failed lab service state: %w", err))
+		}
+		if err := m.appendEvent(ctx, row.RunID, row.NodeID, "lab_service_failed", actorType, actorID, map[string]any{
 			"service_id": row.ID, "engagement_id": row.EngagementID, "service_name": row.ServiceName,
 			"image_ref": row.ImageRef, "lab_profile": row.LabProfile, "status": row.Status,
 			"cleanup_state": row.CleanupState, "error": row.LastError,
-		})
+		}); err != nil {
+			bookkeepingErrs = append(bookkeepingErrs, fmt.Errorf("record lab_service_failed event: %w", err))
+		}
 		if cleanupErr != nil {
-			_ = m.appendEvent(ctx, row.RunID, row.NodeID, "lab_service_cleanup_failed", actorType, actorID, map[string]any{
+			if err := m.appendEvent(ctx, row.RunID, row.NodeID, "lab_service_cleanup_failed", actorType, actorID, map[string]any{
 				"service_id": row.ID, "engagement_id": row.EngagementID, "service_name": row.ServiceName,
 				"status": row.Status, "cleanup_state": row.CleanupState,
 				"error": safeText(cleanupErr.Error(), maxStoredErrorLen), "escalation": true,
-			})
+			}); err != nil {
+				bookkeepingErrs = append(bookkeepingErrs, fmt.Errorf("record lab_service_cleanup_failed escalation: %w", err))
+			}
 		}
-		_ = m.UpdateAvailability(ctx)
+		if err := m.UpdateAvailability(ctx); err != nil {
+			bookkeepingErrs = append(bookkeepingErrs, fmt.Errorf("update lab availability: %w", err))
+		}
+		causeErr := fmt.Errorf("start lab service %q: %w", descriptor.Name, cause)
 		if cleanupErr != nil {
-			return row, errors.Join(fmt.Errorf("start lab service %q: %w", descriptor.Name, cause),
-				fmt.Errorf("lab service cleanup failed: %w", cleanupErr))
+			causeErr = errors.Join(causeErr, fmt.Errorf("lab service cleanup failed: %w", cleanupErr))
 		}
-		return row, fmt.Errorf("start lab service %q: %w", descriptor.Name, cause)
+		return row, errors.Join(append([]error{causeErr}, bookkeepingErrs...)...)
 	}
 
 	serviceLabels := map[string]string{
@@ -528,26 +603,31 @@ func (m *Manager) StartService(ctx context.Context, input StartInput) (*domain.L
 	if err := m.Runner.StartContainer(ctx, containerID); err != nil {
 		return fail(fmt.Errorf("start lab container: %w", err))
 	}
-	info, err := m.Runner.InspectContainer(ctx, containerID)
-	if err != nil {
-		return fail(fmt.Errorf("inspect lab container: %w", err))
-	}
-	if !info.Running {
-		return fail(errors.New("lab container is not running after start"))
-	}
-	if !info.Healthy || info.Health == "unhealthy" {
-		return fail(fmt.Errorf("lab container is unhealthy after start: %s", safeText(info.Health, 128)))
+	if _, err := m.waitContainerHealthy(ctx, containerID, descriptor.ResourceLimits.Timeout); err != nil {
+		return fail(fmt.Errorf("wait for lab container health: %w", err))
 	}
 	now = m.now()
+	expiresAt := now.Add(descriptor.ResourceLimits.TTL)
+	if err := m.Store.UpdateLabServiceRunningIfCreating(ctx, row.ID, now, expiresAt); err != nil {
+		if errors.Is(err, store.ErrConflict) {
+			// A concurrent stop or reconcile won while the container was
+			// starting. Never resurrect the row as running; honor the winner
+			// and make sure the resources are cleaned up.
+			stopErr := m.StopService(ctx, input.EngagementID, row.ID, "concurrent_stop")
+			conflictErr := fmt.Errorf("start lab service %q: concurrent stop won: %w", descriptor.Name, err)
+			if stopErr != nil {
+				return row, errors.Join(conflictErr, stopErr)
+			}
+			return row, conflictErr
+		}
+		return fail(fmt.Errorf("persist running state: %w", err))
+	}
 	row.Status = domain.LabServiceStatusRunning
 	row.Health = domain.LabServiceHealthHealthy
 	row.CleanupState = domain.LabServiceCleanupStateNone
 	row.LastError = ""
-	row.ExpiresAt = now.Add(descriptor.ResourceLimits.TTL)
+	row.ExpiresAt = expiresAt
 	row.UpdatedAt = now
-	if err := m.Store.UpdateLabService(ctx, *row); err != nil {
-		return fail(fmt.Errorf("persist running state: %w", err))
-	}
 	_ = m.appendEvent(ctx, row.RunID, row.NodeID, "lab_service_started", actorType, actorID, map[string]any{
 		"service_id": row.ID, "engagement_id": row.EngagementID, "service_name": row.ServiceName,
 		"image_ref": row.ImageRef, "lab_profile": row.LabProfile, "container_id": row.ContainerID,
@@ -658,17 +738,22 @@ func (m *Manager) StopService(ctx context.Context, engagementID, serviceID, reas
 		svc.LastError = safeText(cleanupErr.Error(), maxStoredErrorLen)
 		svc.UpdatedAt = now
 		svc.StoppedAt = now
+		var bookkeepingErrs []error
 		if err := m.Store.UpdateLabService(ctx, *svc); err != nil {
-			return errors.Join(fmt.Errorf("cleanup lab service %q failed: %w", svc.ID, cleanupErr), err)
+			bookkeepingErrs = append(bookkeepingErrs, fmt.Errorf("persist failed lab service %q: %w", svc.ID, err))
 		}
-		_ = m.appendEvent(ctx, svc.RunID, svc.NodeID, "lab_service_cleanup_failed", domain.EventActorSystem, "labservice", map[string]any{
+		if err := m.appendEvent(ctx, svc.RunID, svc.NodeID, "lab_service_cleanup_failed", domain.EventActorSystem, "labservice", map[string]any{
 			"service_id": svc.ID, "engagement_id": svc.EngagementID, "run_id": svc.RunID,
 			"service_name": svc.ServiceName, "container_id": svc.ContainerID,
 			"status": svc.Status, "cleanup_state": svc.CleanupState,
 			"reason": reasonText, "error": svc.LastError, "escalation": true,
-		})
-		_ = m.UpdateAvailability(ctx)
-		return fmt.Errorf("cleanup lab service %q failed: %w", svc.ID, cleanupErr)
+		}); err != nil {
+			bookkeepingErrs = append(bookkeepingErrs, fmt.Errorf("record lab_service_cleanup_failed escalation for %q: %w", svc.ID, err))
+		}
+		if err := m.UpdateAvailability(ctx); err != nil {
+			bookkeepingErrs = append(bookkeepingErrs, fmt.Errorf("update lab availability: %w", err))
+		}
+		return errors.Join(append([]error{fmt.Errorf("cleanup lab service %q failed: %w", svc.ID, cleanupErr)}, bookkeepingErrs...)...)
 	}
 	svc.Status = domain.LabServiceStatusCleaned
 	svc.CleanupState = domain.LabServiceCleanupStateDone
@@ -685,16 +770,23 @@ func (m *Manager) StopService(ctx context.Context, engagementID, serviceID, reas
 		"status": svc.Status, "cleanup_state": svc.CleanupState,
 		"reason": reasonText, "attestation": true,
 	}
-	_ = m.appendEvent(ctx, svc.RunID, svc.NodeID, "lab_service_stopped", domain.EventActorSystem, "labservice", payload)
+	var bookkeepingErrs []error
+	if err := m.appendEvent(ctx, svc.RunID, svc.NodeID, "lab_service_stopped", domain.EventActorSystem, "labservice", payload); err != nil {
+		bookkeepingErrs = append(bookkeepingErrs, fmt.Errorf("record lab_service_stopped event for %q: %w", svc.ID, err))
+	}
 	cleanupPayload := map[string]any{
 		"service_id": svc.ID, "engagement_id": svc.EngagementID, "run_id": svc.RunID,
 		"service_name": svc.ServiceName, "status": svc.Status, "cleanup_state": svc.CleanupState,
 		"reason": reasonText, "attestation": true,
 		"networks": res.Networks, "volumes": res.Volumes, "container_removed": svc.ContainerID != "",
 	}
-	_ = m.appendEvent(ctx, svc.RunID, svc.NodeID, "lab_service_cleanup", domain.EventActorSystem, "labservice", cleanupPayload)
-	_ = m.UpdateAvailability(ctx)
-	return nil
+	if err := m.appendEvent(ctx, svc.RunID, svc.NodeID, "lab_service_cleanup", domain.EventActorSystem, "labservice", cleanupPayload); err != nil {
+		bookkeepingErrs = append(bookkeepingErrs, fmt.Errorf("record lab_service_cleanup event for %q: %w", svc.ID, err))
+	}
+	if err := m.UpdateAvailability(ctx); err != nil {
+		bookkeepingErrs = append(bookkeepingErrs, fmt.Errorf("update lab availability: %w", err))
+	}
+	return errors.Join(bookkeepingErrs...)
 }
 
 // RequestStop atomically transitions an active service to stopping with
@@ -818,12 +910,13 @@ func (m *Manager) RecordAction(ctx context.Context, action domain.LabServiceActi
 	if action.NodeID == "" {
 		action.NodeID = svc.NodeID
 	}
-	if action.Status == "" {
-		action.Status = domain.LabServiceActionStatusPending
-	}
-	if !action.Status.Valid() {
+	// Creation is always pending: terminal statuses are reachable only through
+	// UpdateAction after execution, so a caller-supplied terminal status must
+	// not skip the run.
+	if action.Status != "" && !action.Status.Valid() {
 		return nil, fmt.Errorf("%w: invalid action status %q", ErrInvalidInput, action.Status)
 	}
+	action.Status = domain.LabServiceActionStatusPending
 	action.InputJSON = append(json.RawMessage(nil), action.InputJSON...)
 	action.CreatedAt = m.now()
 	action.EndedAt = time.Time{}
@@ -853,6 +946,25 @@ func (m *Manager) UpdateAction(ctx context.Context, action domain.LabServiceActi
 	if svc.EngagementID != action.EngagementID {
 		return nil, fmt.Errorf("%w: lab service not found in engagement", store.ErrNotFound)
 	}
+	// Prove the action belongs to this service before trusting any of its
+	// fields; the store update repeats the ownership predicate.
+	storedActions, err := m.Store.ListLabServiceActions(ctx, action.ServiceID)
+	if err != nil {
+		return nil, err
+	}
+	var stored *domain.LabServiceAction
+	for i := range storedActions {
+		if storedActions[i].ID == action.ID {
+			stored = &storedActions[i]
+			break
+		}
+	}
+	if stored == nil {
+		return nil, ErrActionDenied{Reason: fmt.Sprintf("action %q does not belong to service %q", action.ID, action.ServiceID)}
+	}
+	action.Action = stored.Action
+	action.RunID = stored.RunID
+	action.NodeID = stored.NodeID
 	descriptor, ok := LookupDescriptor(svc.ServiceName)
 	if !ok {
 		return nil, ErrActionDenied{Reason: "service descriptor not found"}

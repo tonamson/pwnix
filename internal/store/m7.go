@@ -751,6 +751,33 @@ func (s *Store) UpdateLabService(ctx context.Context, svc domain.LabService) err
 	return nil
 }
 
+// UpdateLabServiceRunningIfCreating atomically transitions a creating service
+// with no cleanup requested to running/healthy with the given expiry. It
+// returns ErrConflict when a concurrent stop or reconcile already changed the
+// row, so a late starter can never overwrite a stop request.
+func (s *Store) UpdateLabServiceRunningIfCreating(ctx context.Context, id string, now, expiresAt time.Time) error {
+	res, err := s.db.ExecContext(ctx, `
+		UPDATE lab_services SET status='running', health='healthy', cleanup_state='none',
+			last_error='', expires_at=?, updated_at=?
+		WHERE id=? AND status='creating' AND cleanup_state='none'`,
+		formatOptionalTime(expiresAt), formatTime(now), id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n > 0 {
+		return nil
+	}
+	var exists int
+	err = s.db.QueryRowContext(ctx, `SELECT 1 FROM lab_services WHERE id=?`, id).Scan(&exists)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return err
+	}
+	return ErrConflict
+}
+
 func (s *Store) UpdateLabServiceStatus(ctx context.Context, id string, status domain.LabServiceStatus, now time.Time) error {
 	if !status.Valid() {
 		return fmt.Errorf("unknown lab service status %q", status)
@@ -882,9 +909,9 @@ func (s *Store) UpdateLabServiceAction(ctx context.Context, action domain.LabSer
 	}
 	res, err := s.db.ExecContext(ctx, `
 		UPDATE lab_service_actions SET status=?, approval_id=?, output_artifact_id=?, error=?, ended_at=?
-		WHERE id=?`,
+		WHERE id=? AND service_id=? AND engagement_id=?`,
 		string(action.Status), action.ApprovalID, action.OutputArtifactID, action.Error,
-		formatOptionalTime(action.EndedAt), action.ID)
+		formatOptionalTime(action.EndedAt), action.ID, action.ServiceID, action.EngagementID)
 	if err != nil {
 		return err
 	}

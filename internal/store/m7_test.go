@@ -416,6 +416,29 @@ func TestM7LabSettingsServicesActionsAvailability(t *testing.T) {
 	_, err = st.ListLabServicesByEngagement(ctx, "eng-other")
 	require.Error(t, err)
 
+	// Conditional running transition never resurrects a stopped row.
+	casSvc := minimal
+	casSvc.ID = "svc-cas"
+	require.NoError(t, st.CreateLabService(ctx, casSvc))
+	require.NoError(t, st.UpdateLabServiceRunningIfCreating(ctx, "svc-cas", now.Add(5*time.Minute), now.Add(35*time.Minute)))
+	casGot, err := st.GetLabService(ctx, "svc-cas")
+	require.NoError(t, err)
+	require.Equal(t, domain.LabServiceStatusRunning, casGot.Status)
+	require.Equal(t, domain.LabServiceHealthHealthy, casGot.Health)
+	require.Equal(t, domain.LabServiceCleanupStateNone, casGot.CleanupState)
+	require.Equal(t, now.Add(35*time.Minute), casGot.ExpiresAt)
+	require.ErrorIs(t, st.UpdateLabServiceRunningIfCreating(ctx, "svc-cas", now.Add(6*time.Minute), now.Add(time.Hour)), ErrConflict)
+	require.ErrorIs(t, st.UpdateLabServiceRunningIfCreating(ctx, "missing", now, now), ErrNotFound)
+	casStopped := minimal
+	casStopped.ID = "svc-cas-stopped"
+	require.NoError(t, st.CreateLabService(ctx, casStopped))
+	require.NoError(t, st.RequestLabServiceStop(ctx, "svc-cas-stopped", now.Add(time.Minute)))
+	require.ErrorIs(t, st.UpdateLabServiceRunningIfCreating(ctx, "svc-cas-stopped", now.Add(2*time.Minute), now.Add(time.Hour)), ErrConflict)
+	casStoppedGot, err := st.GetLabService(ctx, "svc-cas-stopped")
+	require.NoError(t, err)
+	require.Equal(t, domain.LabServiceStatusStopping, casStoppedGot.Status)
+	require.Equal(t, domain.LabServiceCleanupStateRequested, casStoppedGot.CleanupState)
+
 	// Lab service actions validate schema input and ownership.
 	schema := []byte(`{"type":"object","additionalProperties":false,"properties":{"target":{"type":"string","minLength":1},"count":{"type":"integer","minimum":1,"maximum":10}},"required":["target"]}`)
 	action := domain.LabServiceAction{
@@ -473,6 +496,15 @@ func TestM7LabSettingsServicesActionsAvailability(t *testing.T) {
 	missingAction := updatedAction
 	missingAction.ID = "missing"
 	require.ErrorIs(t, st.UpdateLabServiceAction(ctx, missingAction), ErrNotFound)
+	// Ownership predicate: an action cannot be updated through another service.
+	crossService := updatedAction
+	crossService.ServiceID = "svc-other"
+	crossService.EngagementID = "eng-other"
+	require.ErrorIs(t, st.UpdateLabServiceAction(ctx, crossService), ErrNotFound)
+	actions, err = st.ListLabServiceActions(ctx, "svc-1")
+	require.NoError(t, err)
+	require.Equal(t, domain.LabServiceActionStatusDone, actions[0].Status)
+	require.Equal(t, "art-1", actions[0].OutputArtifactID)
 
 	// Cascades on service deletion.
 	_, err = st.DB().ExecContext(ctx, `DELETE FROM lab_services WHERE id='svc-1'`)

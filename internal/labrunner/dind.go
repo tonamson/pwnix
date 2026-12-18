@@ -218,8 +218,15 @@ func (r *DindRunner) NetworkEnsure(ctx context.Context, spec NetworkSpec) (Netwo
 		Labels:   labels,
 	}
 	if spec.Profile == NetworkProfileIsolatedL2 {
+		// L2 isolation: no NAT and no bridge gateway/default route. Internal
+		// already blocks external routing; gateway_mode=none additionally
+		// removes the bridge gateway address. Docker 28+ honors gateway_mode;
+		// older daemons ignore unknown bridge options, with Internal=true
+		// remaining the enforced isolation.
 		opts.Options = map[string]string{
 			"com.docker.network.bridge.enable_ip_masquerade": "false",
+			"com.docker.network.bridge.gateway_mode_ipv4":    "none",
+			"com.docker.network.bridge.gateway_mode_ipv6":    "none",
 		}
 	}
 	id, err := engine.NetworkCreateWithOptions(ctx, opts)

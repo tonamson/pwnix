@@ -73,6 +73,12 @@ type fakeLabRunner struct {
 	containerSeq    int
 	supportsCaps    bool
 	runEphemeralErr error
+
+	// Hooks used by concurrency/health/bookkeeping tests.
+	onStart         func(containerID string)
+	onNetworkRemove func(name string)
+	healthSeq       []string
+	forceHealth     string
 }
 
 func newFakeLabRunner() *fakeLabRunner {
@@ -147,6 +153,9 @@ func (f *fakeLabRunner) NetworkEnsure(ctx context.Context, spec labrunner.Networ
 
 func (f *fakeLabRunner) NetworkRemove(ctx context.Context, name string) error {
 	f.record("network_remove:" + name)
+	if f.onNetworkRemove != nil {
+		f.onNetworkRemove(name)
+	}
 	f.networkRemoveAttempts[name]++
 	if n := f.networkRemoveFailures[name]; n > 0 {
 		f.networkRemoveFailures[name] = n - 1
@@ -203,6 +212,9 @@ func (f *fakeLabRunner) StartContainer(ctx context.Context, containerID string) 
 		return labrunner.ErrContainerNotFound
 	}
 	c.Running = true
+	if f.onStart != nil {
+		f.onStart(containerID)
+	}
 	return nil
 }
 
@@ -234,9 +246,18 @@ func (f *fakeLabRunner) InspectContainer(ctx context.Context, containerID string
 	if !ok {
 		return labrunner.ContainerInfo{}, fmt.Errorf("%w: %s", labrunner.ErrContainerNotFound, containerID)
 	}
+	health := c.Health
+	if len(f.healthSeq) > 0 {
+		health = f.healthSeq[0]
+		f.healthSeq = f.healthSeq[1:]
+		c.Health = health
+	}
+	if f.forceHealth != "" {
+		health = f.forceHealth
+	}
 	return labrunner.ContainerInfo{
 		ID: containerID, Name: c.Spec.ServiceName, Running: c.Running,
-		Healthy: c.Healthy && c.Running, Health: c.Health, Labels: c.Spec.Labels,
+		Healthy: c.Running && health == "healthy", Health: health, Labels: c.Spec.Labels,
 	}, nil
 }
 
@@ -879,6 +900,42 @@ func TestRecordActionAndUpdateAction(t *testing.T) {
 	require.Equal(t, "art-1", stored.OutputArtifactID)
 	require.False(t, stored.EndedAt.IsZero())
 
+	// Caller-supplied terminal status is ignored on create: always pending.
+	terminal, err := m.RecordAction(ctx, domain.LabServiceAction{
+		ServiceID: svc.ID, EngagementID: "eng-1", Action: "list_sessions",
+		InputJSON: json.RawMessage(`{}`), ApprovalID: "appr-term",
+		Status: domain.LabServiceActionStatusDone,
+	})
+	require.NoError(t, err)
+	require.Equal(t, domain.LabServiceActionStatusPending, terminal.Status)
+	persistedActions, err := st.ListLabServiceActions(ctx, svc.ID)
+	require.NoError(t, err)
+	for _, a := range persistedActions {
+		if a.ID == terminal.ID {
+			require.Equal(t, domain.LabServiceActionStatusPending, a.Status)
+		}
+	}
+
+	// UpdateAction rejects an action that belongs to another service.
+	otherSvc, err := m.StartService(ctx, StartInput{EngagementID: "eng-1", RunID: "run-2", ServiceName: "chisel", ApprovalID: "a2"})
+	require.NoError(t, err)
+	crossUpdate := *action
+	crossUpdate.ServiceID = otherSvc.ID
+	crossUpdate.Status = domain.LabServiceActionStatusDenied
+	_, err = m.UpdateAction(ctx, crossUpdate)
+	require.Error(t, err)
+	var crossDenied ErrActionDenied
+	require.ErrorAs(t, err, &crossDenied)
+	persistedActions, err = st.ListLabServiceActions(ctx, svc.ID)
+	require.NoError(t, err)
+	for _, a := range persistedActions {
+		if a.ID == action.ID {
+			require.Equal(t, domain.LabServiceActionStatusDone, a.Status, "cross-service update must not touch the action")
+			require.Equal(t, "art-1", a.OutputArtifactID, "cross-service update must not touch the action")
+		}
+	}
+	require.NoError(t, m.StopService(ctx, "eng-1", otherSvc.ID, "done"))
+
 	badUpdate := stored
 	badUpdate.InputJSON = json.RawMessage(`{"protocol":"tcp","port":4444,"evil":true}`)
 	_, err = m.UpdateAction(ctx, badUpdate)
@@ -944,4 +1001,109 @@ func TestUpdateAvailabilityPersisted(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, runnerAv.Available)
 	require.Contains(t, runnerAv.Reason, "no lab runner configured")
+}
+
+func TestStartServiceHealthPolling(t *testing.T) {
+	ctx := context.Background()
+	m, st, fr, clk := newTestManager(t)
+	enableAllLab(t, st, clk.t)
+
+	// HEALTHCHECK "starting" is pending; poll until healthy.
+	fr.healthSeq = []string{"starting", "starting", "healthy"}
+	row, err := m.StartService(ctx, StartInput{EngagementID: "eng-1", RunID: "run-1", ServiceName: "sliver", ApprovalID: "a1"})
+	require.NoError(t, err)
+	require.Equal(t, domain.LabServiceStatusRunning, row.Status)
+	require.Equal(t, domain.LabServiceHealthHealthy, row.Health)
+	require.Empty(t, fr.healthSeq)
+	require.NoError(t, m.StopService(ctx, "eng-1", row.ID, "done"))
+
+	// "unhealthy" fails fast and cleans up every resource.
+	fr.forceHealth = "unhealthy"
+	_, err = m.StartService(ctx, StartInput{EngagementID: "eng-1", RunID: "run-2", ServiceName: "sliver", ApprovalID: "a2"})
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "unhealthy")
+	require.Empty(t, fr.containers)
+	require.Empty(t, fr.networks)
+	require.Empty(t, fr.volumes)
+	rows, err := st.ListLabServicesByEngagement(ctx, "eng-1")
+	require.NoError(t, err)
+	require.Len(t, rows, 2)
+	for _, r := range rows {
+		if r.RunID == "run-2" {
+			require.Equal(t, domain.LabServiceStatusFailed, r.Status)
+			require.Equal(t, domain.LabServiceCleanupStateDone, r.CleanupState)
+		}
+	}
+	fr.forceHealth = ""
+
+	// A healthcheck stuck in "starting" times out within the bound.
+	cid, err := fr.CreateContainer(ctx, labrunner.ContainerSpec{
+		EngagementID: "eng-1", ServiceName: "sliver", Image: "rt-lab-sliver:local",
+		Networks:       []labrunner.NetworkAttachment{{Name: "rt-lab-eng-1-sliver-net", Profile: labrunner.NetworkProfileIsolated, Internal: true}},
+		ReadOnlyRootfs: true,
+	})
+	require.NoError(t, err)
+	require.NoError(t, fr.StartContainer(ctx, cid))
+	fr.forceHealth = "starting"
+	_, err = m.waitContainerHealthy(ctx, cid, 120*time.Millisecond)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "timed out")
+}
+
+func TestStartServiceConcurrentStopWins(t *testing.T) {
+	ctx := context.Background()
+	m, st, fr, clk := newTestManager(t)
+	enableAllLab(t, st, clk.t)
+	var serviceID string
+	fr.onStart = func(containerID string) {
+		serviceID = fr.containers[containerID].Spec.ServiceID
+		require.NoError(t, st.RequestLabServiceStop(ctx, serviceID, clk.t))
+	}
+	_, err := m.StartService(ctx, StartInput{EngagementID: "eng-1", RunID: "run-1", ServiceName: "sliver", ApprovalID: "a1"})
+	require.Error(t, err)
+	require.ErrorIs(t, err, store.ErrConflict)
+	require.NotEmpty(t, serviceID)
+	svc, err := st.GetLabService(ctx, serviceID)
+	require.NoError(t, err)
+	require.Equal(t, domain.LabServiceStatusCleaned, svc.Status)
+	require.Equal(t, domain.LabServiceCleanupStateDone, svc.CleanupState)
+	require.Empty(t, fr.containers)
+	require.Empty(t, fr.networks)
+	require.Empty(t, fr.volumes)
+}
+
+func TestStartFailureBookkeepingErrorsJoined(t *testing.T) {
+	ctx := context.Background()
+	m, st, fr, clk := newTestManager(t)
+	enableAllLab(t, st, clk.t)
+	fr.onStart = func(string) { _ = st.Close() }
+	fr.failInspect = errors.New("inspect boom")
+	_, err := m.StartService(ctx, StartInput{EngagementID: "eng-1", RunID: "run-1", ServiceName: "sliver", ApprovalID: "a1"})
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "inspect boom")
+	require.Contains(t, err.Error(), "persist failed lab service state")
+	require.Contains(t, err.Error(), "record lab_service_failed event")
+	require.Contains(t, err.Error(), "update lab availability")
+}
+
+func TestStopCleanupFailureBookkeepingErrorsJoined(t *testing.T) {
+	ctx := context.Background()
+	m, st, fr, clk := newTestManager(t)
+	enableAllLab(t, st, clk.t)
+	row, err := m.StartService(ctx, StartInput{EngagementID: "eng-1", RunID: "run-1", ServiceName: "sliver", ApprovalID: "a1"})
+	require.NoError(t, err)
+	fr.networkRemoveFailures[row.NetworkName] = 5
+	closed := false
+	fr.onNetworkRemove = func(name string) {
+		if name == row.NetworkName && !closed {
+			closed = true
+			_ = st.Close()
+		}
+	}
+	err = m.StopService(ctx, "eng-1", row.ID, "stop")
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "cleanup lab service")
+	require.Contains(t, err.Error(), "persist failed lab service")
+	require.Contains(t, err.Error(), "record lab_service_cleanup_failed escalation")
+	require.Contains(t, err.Error(), "update lab availability")
 }
