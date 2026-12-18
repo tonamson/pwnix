@@ -795,6 +795,10 @@ func (e *Engine) saveAwaitingApproval(ctx context.Context, engagementID string, 
 }
 
 func (e *Engine) pauseForApproval(ctx context.Context, run *domain.Run, nodeID, approvalID, toolName string) error {
+	if e != nil {
+		e.stateMu.Lock()
+		defer e.stateMu.Unlock()
+	}
 	fresh, err := e.reloadRun(ctx, run)
 	if err != nil {
 		return err
@@ -819,7 +823,7 @@ func (e *Engine) pauseForApproval(ctx context.Context, run *domain.Run, nodeID, 
 	}); err != nil {
 		return err
 	}
-	if err := e.saveCheckpoint(ctx, run, "awaiting_approval", map[string]any{
+	if err := e.saveCheckpointLocked(ctx, run, "awaiting_approval", map[string]any{
 		"node_id":              nodeID,
 		"approval_id":          approvalID,
 		"pending_approval_id":  approvalID,

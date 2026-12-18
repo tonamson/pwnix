@@ -169,6 +169,18 @@ func (e *Engine) markStopped(ctx context.Context, run *domain.Run) error {
 	if run == nil {
 		return errors.New("engine: run is nil")
 	}
+	// Stop transitions must stay durable even when racing context
+	// cancellation from the control watcher or an in-flight worker.
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	dctx, cancel := detachedContext(ctx)
+	defer cancel()
+	ctx = dctx
+	if e != nil {
+		e.stateMu.Lock()
+		defer e.stateMu.Unlock()
+	}
 	fresh, err := e.reloadRun(ctx, run)
 	if err != nil {
 		return err
@@ -185,7 +197,7 @@ func (e *Engine) markStopped(ctx context.Context, run *domain.Run) error {
 	if err := e.Store.UpdateRun(ctx, *run); err != nil {
 		return fmt.Errorf("engine: update run stopped: %w", err)
 	}
-	if err := e.saveCheckpoint(ctx, run, "stopped", map[string]any{
+	if err := e.saveCheckpointLocked(ctx, run, "stopped", map[string]any{
 		"reason": "stop_requested",
 	}); err != nil {
 		return err
@@ -205,6 +217,10 @@ func (e *Engine) markPaused(ctx context.Context, run *domain.Run, reason string)
 	if run == nil {
 		return errors.New("engine: run is nil")
 	}
+	if e != nil {
+		e.stateMu.Lock()
+		defer e.stateMu.Unlock()
+	}
 	fresh, err := e.reloadRun(ctx, run)
 	if err != nil {
 		return err
@@ -220,7 +236,7 @@ func (e *Engine) markPaused(ctx context.Context, run *domain.Run, reason string)
 	if err := e.Store.UpdateRun(ctx, *run); err != nil {
 		return fmt.Errorf("engine: update run paused: %w", err)
 	}
-	if err := e.saveCheckpoint(ctx, run, "paused", map[string]any{"reason": reason}); err != nil {
+	if err := e.saveCheckpointLocked(ctx, run, "paused", map[string]any{"reason": reason}); err != nil {
 		return err
 	}
 	return e.appendEvent(ctx, &run.ID, "", "run_paused", domain.EventActorSystem, "", map[string]any{
@@ -233,6 +249,10 @@ func (e *Engine) markPaused(ctx context.Context, run *domain.Run, reason string)
 func (e *Engine) markBudgetExceeded(ctx context.Context, run *domain.Run, used int64) error {
 	if run == nil {
 		return errors.New("engine: run is nil")
+	}
+	if e != nil {
+		e.stateMu.Lock()
+		defer e.stateMu.Unlock()
 	}
 	fresh, err := e.reloadRun(ctx, run)
 	if err != nil {
@@ -254,7 +274,7 @@ func (e *Engine) markBudgetExceeded(ctx context.Context, run *domain.Run, used i
 		"budget_tokens": run.BudgetTokens,
 		"used_tokens":   used,
 	}
-	if err := e.saveCheckpoint(ctx, run, "budget_exceeded", payload); err != nil {
+	if err := e.saveCheckpointLocked(ctx, run, "budget_exceeded", payload); err != nil {
 		return err
 	}
 	return e.appendEvent(ctx, &run.ID, "", "budget_exceeded", domain.EventActorSystem, "", payload)
@@ -268,6 +288,10 @@ func (e *Engine) failRun(ctx context.Context, run *domain.Run, nodeID string, ca
 	}
 	if run == nil {
 		return cause
+	}
+	if e != nil {
+		e.stateMu.Lock()
+		defer e.stateMu.Unlock()
 	}
 	var errs []error
 	if fresh, err := e.reloadRun(ctx, run); err != nil {
@@ -302,7 +326,7 @@ func (e *Engine) failRun(ctx context.Context, run *domain.Run, nodeID string, ca
 	if err := e.Store.UpdateRun(ctx, *run); err != nil {
 		errs = append(errs, err)
 	}
-	if err := e.saveCheckpoint(ctx, run, "failed", map[string]any{
+	if err := e.saveCheckpointLocked(ctx, run, "failed", map[string]any{
 		"node_id": nodeID,
 		"error":   cause.Error(),
 	}); err != nil {
@@ -325,30 +349,44 @@ func (e *Engine) failRun(ctx context.Context, run *domain.Run, nodeID string, ca
 // PauseRun requests a pause. Running runs observe the flag at the next step
 // boundary; queued runs pause immediately.
 func (e *Engine) PauseRun(ctx context.Context, runID string) error {
-	run, err := e.Store.GetRun(ctx, runID)
+	var queuedRun *domain.Run
+	err := func() error {
+		if e != nil {
+			e.stateMu.Lock()
+			defer e.stateMu.Unlock()
+		}
+		run, err := e.Store.GetRun(ctx, runID)
+		if err != nil {
+			return err
+		}
+		switch run.Status {
+		case domain.RunCompleted, domain.RunStopped, domain.RunFailed:
+			return fmt.Errorf("%w: run %s is %s and cannot be paused", store.ErrConflict, runID, run.Status)
+		case domain.RunPaused:
+			return fmt.Errorf("%w: run %s is already paused", store.ErrConflict, runID)
+		}
+		if run.PauseRequested {
+			return nil
+		}
+		run.PauseRequested = true
+		if err := e.Store.UpdateRun(ctx, *run); err != nil {
+			return fmt.Errorf("engine: update run pause request: %w", err)
+		}
+		if err := e.appendEvent(ctx, &run.ID, "", "pause_requested", domain.EventActorOperator, "", map[string]any{
+			"run_id": run.ID,
+		}); err != nil {
+			return err
+		}
+		if run.Status == domain.RunQueued {
+			queuedRun = run
+		}
+		return nil
+	}()
 	if err != nil {
 		return err
 	}
-	switch run.Status {
-	case domain.RunCompleted, domain.RunStopped, domain.RunFailed:
-		return fmt.Errorf("%w: run %s is %s and cannot be paused", store.ErrConflict, runID, run.Status)
-	case domain.RunPaused:
-		return fmt.Errorf("%w: run %s is already paused", store.ErrConflict, runID)
-	}
-	if run.PauseRequested {
-		return nil
-	}
-	run.PauseRequested = true
-	if err := e.Store.UpdateRun(ctx, *run); err != nil {
-		return fmt.Errorf("engine: update run pause request: %w", err)
-	}
-	if err := e.appendEvent(ctx, &run.ID, "", "pause_requested", domain.EventActorOperator, "", map[string]any{
-		"run_id": run.ID,
-	}); err != nil {
-		return err
-	}
-	if run.Status == domain.RunQueued {
-		return e.markPaused(ctx, run, "pause_requested")
+	if queuedRun != nil {
+		return e.markPaused(ctx, queuedRun, "pause_requested")
 	}
 	return nil
 }
@@ -358,71 +396,100 @@ func (e *Engine) PauseRun(ctx context.Context, runID string) error {
 // runs only clear a pending PauseRequested without enqueueing; terminal runs
 // and runs with a pending stop request conflict.
 func (e *Engine) ResumeRun(ctx context.Context, runID string) error {
-	run, err := e.Store.GetRun(ctx, runID)
-	if err != nil {
-		return err
-	}
-	switch run.Status {
-	case domain.RunCompleted, domain.RunStopped, domain.RunFailed:
-		return fmt.Errorf("%w: run %s is %s and cannot be resumed", store.ErrConflict, runID, run.Status)
-	}
-	if run.StopRequested {
-		return fmt.Errorf("%w: run %s has a pending stop request and cannot be resumed", store.ErrConflict, runID)
-	}
-	switch run.Status {
-	case domain.RunPaused:
-		run.PauseRequested = false
-		run.Status = domain.RunQueued
-		run.EndedAt = time.Time{}
-		if err := e.Store.UpdateRun(ctx, *run); err != nil {
-			return fmt.Errorf("engine: update run resume: %w", err)
+	enqueue := false
+	err := func() error {
+		if e != nil {
+			e.stateMu.Lock()
+			defer e.stateMu.Unlock()
 		}
-		if err := e.appendEvent(ctx, &run.ID, "", "run_resume_requested", domain.EventActorOperator, "", map[string]any{
-			"run_id": run.ID,
-		}); err != nil {
+		run, err := e.Store.GetRun(ctx, runID)
+		if err != nil {
 			return err
 		}
-		_, err = e.EnqueueResume(ctx, run.ID)
-		return err
-	default:
-		// queued/running (or transient pausing/stopping): only clear a pending
-		// pause request; scheduling is already active or a stop is pending.
-		if run.PauseRequested {
+		switch run.Status {
+		case domain.RunCompleted, domain.RunStopped, domain.RunFailed:
+			return fmt.Errorf("%w: run %s is %s and cannot be resumed", store.ErrConflict, runID, run.Status)
+		}
+		if run.StopRequested {
+			return fmt.Errorf("%w: run %s has a pending stop request and cannot be resumed", store.ErrConflict, runID)
+		}
+		switch run.Status {
+		case domain.RunPaused:
 			run.PauseRequested = false
+			run.Status = domain.RunQueued
+			run.EndedAt = time.Time{}
 			if err := e.Store.UpdateRun(ctx, *run); err != nil {
 				return fmt.Errorf("engine: update run resume: %w", err)
 			}
+			if err := e.appendEvent(ctx, &run.ID, "", "run_resume_requested", domain.EventActorOperator, "", map[string]any{
+				"run_id": run.ID,
+			}); err != nil {
+				return err
+			}
+			enqueue = true
+			return nil
+		default:
+			// queued/running (or transient pausing/stopping): only clear a pending
+			// pause request; scheduling is already active or a stop is pending.
+			if run.PauseRequested {
+				run.PauseRequested = false
+				if err := e.Store.UpdateRun(ctx, *run); err != nil {
+					return fmt.Errorf("engine: update run resume: %w", err)
+				}
+			}
+			return nil
 		}
-		return nil
+	}()
+	if err != nil {
+		return err
 	}
+	if enqueue {
+		_, err = e.EnqueueResume(ctx, runID)
+		return err
+	}
+	return nil
 }
 
 // StopRun requests a stop. Running runs observe the flag at the next step
 // boundary; queued/paused runs stop immediately.
 func (e *Engine) StopRun(ctx context.Context, runID string) error {
-	run, err := e.Store.GetRun(ctx, runID)
+	var stopRun *domain.Run
+	err := func() error {
+		if e != nil {
+			e.stateMu.Lock()
+			defer e.stateMu.Unlock()
+		}
+		run, err := e.Store.GetRun(ctx, runID)
+		if err != nil {
+			return err
+		}
+		switch run.Status {
+		case domain.RunStopped:
+			return nil
+		case domain.RunCompleted, domain.RunFailed:
+			return fmt.Errorf("%w: run %s is %s and cannot be stopped", store.ErrConflict, runID, run.Status)
+		}
+		if !run.StopRequested {
+			run.StopRequested = true
+			if err := e.Store.UpdateRun(ctx, *run); err != nil {
+				return fmt.Errorf("engine: update run stop request: %w", err)
+			}
+			if err := e.appendEvent(ctx, &run.ID, "", "stop_requested", domain.EventActorOperator, "", map[string]any{
+				"run_id": run.ID,
+			}); err != nil {
+				return err
+			}
+		}
+		if run.Status == domain.RunQueued || run.Status == domain.RunPaused {
+			stopRun = run
+		}
+		return nil
+	}()
 	if err != nil {
 		return err
 	}
-	switch run.Status {
-	case domain.RunStopped:
-		return nil
-	case domain.RunCompleted, domain.RunFailed:
-		return fmt.Errorf("%w: run %s is %s and cannot be stopped", store.ErrConflict, runID, run.Status)
-	}
-	if !run.StopRequested {
-		run.StopRequested = true
-		if err := e.Store.UpdateRun(ctx, *run); err != nil {
-			return fmt.Errorf("engine: update run stop request: %w", err)
-		}
-		if err := e.appendEvent(ctx, &run.ID, "", "stop_requested", domain.EventActorOperator, "", map[string]any{
-			"run_id": run.ID,
-		}); err != nil {
-			return err
-		}
-	}
-	if run.Status == domain.RunQueued || run.Status == domain.RunPaused {
-		return e.markStopped(ctx, run)
+	if stopRun != nil {
+		return e.markStopped(ctx, stopRun)
 	}
 	return nil
 }

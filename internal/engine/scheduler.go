@@ -350,6 +350,14 @@ func (e *Engine) executeRun(parentCtx context.Context, runID, owner string) erro
 		return finish(err)
 	}
 
+	if e.maxConcurrentNodes() > 1 {
+		err := e.executeParallelNodes(runCtx, run, cancelRun)
+		if err == nil || errors.Is(err, errPaused) || errors.Is(err, errStopped) {
+			return nil
+		}
+		return finish(err)
+	}
+
 	for {
 		if err := runCtx.Err(); err != nil {
 			return finish(err)
@@ -629,6 +637,10 @@ func (e *Engine) failUnschedulable(ctx context.Context, run *domain.Run) error {
 }
 
 func (e *Engine) finalizeCompleted(ctx context.Context, run *domain.Run) error {
+	if e != nil {
+		e.stateMu.Lock()
+		defer e.stateMu.Unlock()
+	}
 	if fresh, err := e.reloadRun(ctx, run); err != nil {
 		return err
 	} else {
@@ -644,7 +656,7 @@ func (e *Engine) finalizeCompleted(ctx context.Context, run *domain.Run) error {
 	if err := e.Store.UpdateRun(ctx, *run); err != nil {
 		return fmt.Errorf("engine: mark run completed: %w", err)
 	}
-	if err := e.saveCheckpoint(ctx, run, "completed", nil); err != nil {
+	if err := e.saveCheckpointLocked(ctx, run, "completed", nil); err != nil {
 		return err
 	}
 	if err := e.appendEvent(ctx, &run.ID, "", "run_completed", domain.EventActorSystem, "", map[string]any{

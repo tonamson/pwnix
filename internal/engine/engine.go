@@ -130,6 +130,10 @@ type Config struct {
 	// LabServices is the Phase 3 lab service manager used by lab_service_*
 	// queue job handlers. Nil causes those jobs to fail closed.
 	LabServices *labservice.Manager
+	// MaxConcurrentNodes bounds concurrently executing DAG nodes. Zero or
+	// negative is treated as 1 and preserves the M3 serial scheduler; values
+	// >= 2 enable resource-lock-aware parallel dispatch.
+	MaxConcurrentNodes int
 }
 
 // Engine is the durable run engine.
@@ -151,6 +155,15 @@ type Engine struct {
 	Curator        Curator
 	Phase3Tools    Phase3ToolRuntime
 	LabServices    *labservice.Manager
+
+	// MaxConcurrentNodes bounds concurrent ready-node execution. 0 or 1 uses
+	// the serial M3 scheduler.
+	MaxConcurrentNodes int
+
+	// stateMu serializes run/node durable state transitions (checkpoints,
+	// pause/stop/fail/finalize and control mutations) while parallel node
+	// goroutines execute. Node execution itself runs outside this lock.
+	stateMu sync.Mutex
 
 	// HeartbeatInterval and LeaseTTL are optional overrides used by HandleJob
 	// when it heartbeats a leased job and by ExecuteRun when it holds a run
@@ -186,23 +199,24 @@ type Engine struct {
 // New constructs an Engine with production clock/worker defaults.
 func New(cfg Config) *Engine {
 	e := &Engine{
-		Store:          cfg.Store,
-		Queue:          cfg.Queue,
-		Agents:         cfg.Agents,
-		Tools:          cfg.Tools,
-		Router:         cfg.Router,
-		Now:            cfg.Now,
-		WorkerID:       cfg.WorkerID,
-		Artifacts:      cfg.Artifacts,
-		InternalTools:  cfg.InternalTools,
-		KBTools:        cfg.KBTools,
-		PayloadLookup:  cfg.PayloadLookup,
-		OAST:           cfg.OAST,
-		WatchIntel:     cfg.WatchIntel,
-		NotifyCVEWatch: cfg.NotifyCVEWatch,
-		Curator:        cfg.Curator,
-		Phase3Tools:    cfg.Phase3Tools,
-		LabServices:    cfg.LabServices,
+		Store:              cfg.Store,
+		Queue:              cfg.Queue,
+		Agents:             cfg.Agents,
+		Tools:              cfg.Tools,
+		Router:             cfg.Router,
+		Now:                cfg.Now,
+		WorkerID:           cfg.WorkerID,
+		Artifacts:          cfg.Artifacts,
+		InternalTools:      cfg.InternalTools,
+		KBTools:            cfg.KBTools,
+		PayloadLookup:      cfg.PayloadLookup,
+		OAST:               cfg.OAST,
+		WatchIntel:         cfg.WatchIntel,
+		NotifyCVEWatch:     cfg.NotifyCVEWatch,
+		Curator:            cfg.Curator,
+		Phase3Tools:        cfg.Phase3Tools,
+		LabServices:        cfg.LabServices,
+		MaxConcurrentNodes: cfg.MaxConcurrentNodes,
 	}
 	if e.Now == nil {
 		e.Now = time.Now
@@ -287,7 +301,17 @@ func (e *Engine) appendEvent(ctx context.Context, runID *string, nodeID, kind, a
 
 // saveCheckpoint persists a small durable checkpoint capturing the run phase,
 // node status counts and usage totals, then updates the run's CheckpointID.
+// Durable run-state mutations are serialized by stateMu for parallel workers.
 func (e *Engine) saveCheckpoint(ctx context.Context, run *domain.Run, phase string, extra map[string]any) error {
+	if e != nil {
+		e.stateMu.Lock()
+		defer e.stateMu.Unlock()
+	}
+	return e.saveCheckpointLocked(ctx, run, phase, extra)
+}
+
+// saveCheckpointLocked is saveCheckpoint with the caller holding stateMu.
+func (e *Engine) saveCheckpointLocked(ctx context.Context, run *domain.Run, phase string, extra map[string]any) error {
 	if run == nil {
 		return errors.New("engine: run is nil")
 	}
