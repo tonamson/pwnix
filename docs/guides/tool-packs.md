@@ -141,7 +141,8 @@ to the pack allowlist.
 
 For gateway manifests, the engagement policy must also have
 `l3_gateway_enabled=true`; otherwise the invocation is denied before container
-creation (`l3_gateway_unavailable`/denied). See the
+creation (`ErrDenied`, or `ErrApprovalInvalid` when an approval ID is
+supplied) and emits no `l3_gateway_unavailable` event. See the
 [L3 Scope Gateway guide](l3-gateway.md).
 
 ### Approval proposal and hash
@@ -214,8 +215,10 @@ per-run credential/proxy redactor.
 registry-only and fail-closed: unknown tools return an error; collected file
 paths must be clean, non-empty and traversal-free; caps are **max 8 files, 4
 MiB per file, 12 MiB total** (matching sandbox collection limits); built-in
-secret redaction is always applied to file bytes and result strings before the
-file parser runs. Executor output prefers a successful file parser when
+secret redaction is always applied to collected file bytes before the file
+parser runs, and to parser result strings/values after parsing (the
+`WithRedactor` variant additionally applies the per-run credential/proxy
+redactor at both stages). Executor output prefers a successful file parser when
 collected files exist and exit code is 0, otherwise it uses the per-action
 stdout parser, and otherwise returns a sanitized snippet.
 
@@ -224,8 +227,9 @@ stdout parser, and otherwise returns a sanitized snippet.
 #### `nmap_scan`
 
 - **Schema:** `targets` (array of 1–16 IP/CIDR strings, validated and
-  deduplicated), `ports` (required validated port spec, max 128 chars), optional
-  `service_detect` (bool), optional `scripts_ids` (array max 4, unique, enum
+  canonicalized; duplicates are not rejected, unlike `naabu_scan`), `ports`
+  (required validated port spec, max 128 chars), optional `service_detect`
+  (bool), optional `scripts_ids` (array max 4, unique, enum
   from the six installed NSE scripts above).
 - **Fixed argv:** `/usr/bin/nmap -n -Pn -sT --reason -T3 --max-retries 2
   --host-timeout 30s -p <ports> -oX -` + optional `-sV --version-light` +
@@ -431,7 +435,9 @@ L3 gateway rules.
   `secrets.Sealer` (base64), never returned by GET/PUT/audit/logs/args/events,
   and preserved when omitted or empty on PUT. `GET` returns only
   `{enabled, server_url, allow_private, token_set}`. PUT records audit event
-  `oast_settings_updated` with `token_set` only.
+  `oast_settings_updated` with `{enabled, server_url, allow_private,
+  token_set}`; token state is reported only via `token_set` (never the token
+  or ciphertext).
 - **Server URL/SSRF validation:** `https://` required for public hosts;
   `http://` allowed only when `allow_private:true` and the target is
   loopback/RFC1918/lab hostname (`.localhost`, `.local`, `.lab`, `.internal`,
@@ -521,7 +527,8 @@ an anonymous `/work` volume (removed together with the container using
 `force=1&v=1` on every path), no host mounts/Docker socket, no secrets in the
 environment (`RT_GUARD_*`, `RT_RTNET_*`, provider/API keys and secret-like env
 names are filtered), and proxy env only for proxy-mode tools. Gateway tools
-additionally have no proxy env/DNS override and no `NET_RAW`.
+additionally have no proxy env, no caller-supplied DNS override (DNS is pinned
+to gateway `.2`), and no `NET_RAW`.
 
 Executor defaults: 512 MiB memory, 0.5 CPU, 256 pids. Manifest
 `sandbox_limits` are schema-bounded (`memory_bytes` 64 MiB..4 GiB, `nano_cpus`
@@ -591,7 +598,7 @@ embedded copy in `internal/sandbox/datapack.go`):
 
 - **SecLists** commit `5f007371eecc99c4a2c335b806f78cf5fc03cf57`; commit
   tarball SHA-256
-  `4dbaf5eaac0a06963cb0ddc66b841d654f97adf2ed526598f0f7a4ab4f1b20`.
+  `4dbaf5eaac0a06963cb0ddc66b841d654f97adf2efed526598f0f7a4ab4f1b20`.
 - **PayloadsAllTheThings** commit `40ec65b3d4b2d48f7879791ef5066b4e481f42cb`;
   commit tarball SHA-256
   `391e1a9b69b7cd84384470f4ab8cc044090261024988449a8f7f10fb75a072ec`.
@@ -745,10 +752,13 @@ Gateway-mode tools (`nmap_scan`, `impacket_action`, `bloodhound_collect`,
    target ports. Domain/wildcard targets are resolved at execution time;
    include the target domain in scope for private resolved IPs.
 2. Enable the gateway in the engagement policy:
-   `PUT /api/v1/engagements/{id}/policy` with `l3_gateway_enabled: true` (and
-   optional per-engagement L3 cap overrides; zero fields inherit global caps),
-   or use **Engagement → Scope & Policy → L3 Gateway** in the UI. The global
-   L3 rate caps live in **Settings → Rate limits → L3 Gateway Rate Caps**
+   `PUT /api/v1/engagements/{id}/policy` with required
+   `approval_mode: "risk_based"` (or `"strict"`; missing/invalid returns 400)
+   and `l3_gateway_enabled: true`, plus optional per-engagement L3 cap
+   overrides (zero fields inherit global caps). PUT replaces all policy fields,
+   so clients must preserve existing fields (GET first; the UI does this).
+   Alternatively use **Engagement → Scope & Policy → L3 Gateway** in the UI.
+   The global L3 rate caps live in **Settings → Rate limits → L3 Gateway Rate Caps**
    (`/api/v1/settings/rate-limits`), with effective preview via
    `GET /api/v1/settings/rate-limits/effective-l3?engagement_id=<id>`.
 3. Invoke the tool through the normal engine/worker path. The executor validates
@@ -802,7 +812,7 @@ result.
 | Tool runs denied before approval or `ErrApprovalInvalid` | Approval expired (15 min), was already used/denied, or args/scope/image/network/L3 caps/policy changed after approval (hash mismatch); request a new approval. Pack allowlist denial always wins; gateway requires `l3_gateway_enabled=true`; strict mode requires approval for every tool. |
 | `credential_unavailable` | Production M6 has `CredentialResolver=nil` by design until V2 U1 Task 15 vault wiring; credential-requiring actions cannot run yet. Missing `credential_ref`, hash-only `NTHash` for a password placeholder, resolver error/empty material also fail closed before container creation. |
 | Rate-limit/429/dropped traffic | Proxy-mode tools (nikto) use rtguard rate rules/settings; gateway tools use L3 packet/connection/DNS caps and drop excess packets/connections. Check `GET /api/v1/settings/rate-limits` and `effective-l3`; engagement overrides must be 0 (inherit) or ≤ current global (400 if above); lowering global defaults clamps effective caps and invalidates pending gateway approvals. |
-| `l3_gateway_unavailable` / `l3_gateway_policy_failed` | Missing NetGuard/NetAudit/AuditStore wiring, `EnsureNet`/`EnsureL3Network` failure, missing/disabled stored compiled policy for another L3 engagement, fingerprint mismatch after scope/engagement L3 changes, or push error. See [L3 guide](l3-gateway.md#operations-and-troubleshooting). Known dind routing limitation currently blocks live dataplane verification; no host/proxy fallback exists. |
+| `l3_gateway_unavailable` / `l3_gateway_policy_failed` | A disabled toggle (`l3_gateway_enabled=false`) returns `ErrDenied`/`ErrApprovalInvalid` with no event. `l3_gateway_unavailable` means missing NetGuard/NetAudit/AuditStore wiring or `EnsureNet`/`EnsureL3Network` failure; `l3_gateway_policy_failed` means full-snapshot rebuild/push/persist failure after compilation (e.g., missing/disabled stored compiled policy for another L3 engagement, fingerprint mismatch after scope/engagement L3 changes, or PushPolicy/nft apply error); compile-time policy denials emit no event. See [L3 guide](l3-gateway.md#operations-and-troubleshooting). Known dind routing limitation currently blocks live dataplane verification; no host/proxy fallback exists. |
 | `l3_audit_read_failed` | Audit cursor read, `/admin/audit` read, or transactional cursor commit failed; invocation is marked failed, artifacts retained, approval consumed, event `l3_audit_read_failed` emitted best-effort. Check rtnet admin connectivity/token/cursor table; retry requires a new approval. |
 | `data_stage_failed` / curated data missing | DataStager not configured, unknown/invalid dataset ID, data helper failed, or bytes exceed `MaxBytes`. Ensure `rt-data:local` builds and `ReadDataFile` succeeds; kerbrute only allows `users-small`. |
 | OAST PUT returns 400 `server_url host is not in the research allowlist` or tool status `oast_allowlist_denied` | Add the exact OAST server host to the CVE research allowlist (`IntelSettings.ResearchAllowlistJSON`; Settings → CVE Research allowlist or `PUT /api/v1/settings/cve-research`). OAST uses exact normalized host matching; include the host again if you override the built-in allowlist. |

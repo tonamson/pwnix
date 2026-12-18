@@ -43,12 +43,14 @@ dind engine (inside Docker-in-Docker)
     `ReadOnlyRootfs:true`, tmpfs `/tmp` (`rw,noexec,nosuid,size=16m`),
     memory 256 MiB/pids 128 CPU 0.25, no host mounts/socket;
   - env `RT_RTNET_ADMIN_TOKEN`, `RT_RTNET_ADMIN_ADDR=0.0.0.0:<port>`,
-    `RT_RTNET_ADMIN_PORT=<port>`, `RT_RTNET_DNS_ADDR=0.0.0.0:53`;
+    `RT_RTNET_ADMIN_PORT=<port>` (still passed by `EnsureNet` but ignored by
+    the current `cmd/rtnet` binary), `RT_RTNET_DNS_ADDR=0.0.0.0:53`;
   - admin port published only on the resolved dind host IP (default **18081**;
     parameterized by `sandbox.Manager.RTNetAdminPort`, default
-    `DefaultRTNetAdminPort = 18081`; `cmd/rtnet` accepts
-    `RT_RTNET_ADMIN_PORT`/address-derived port and `RT_RTNET_ADMIN_TOKEN` is
-    required);
+    `DefaultRTNetAdminPort = 18081`; `cmd/rtnet` derives the admin listener
+    and nft input-rule port solely from `RT_RTNET_ADMIN_ADDR`, default
+    `0.0.0.0:18081`, with port `0` falling back to 18081 for tests, and
+    `RT_RTNET_ADMIN_TOKEN` is required);
   - waits for bearer-authenticated `GET /admin/health` before succeeding;
   - removes failed containers; on success, reconnects a freshly started rtnet
     container to every existing `rt.profile=l3` network at static `.2` alias
@@ -82,10 +84,13 @@ dind engine (inside Docker-in-Docker)
 
 `rtnet.PolicySnapshot{Version int64; Engagements map[string]
 EngagementNetPolicy}` is validated fail-closed by `ValidateSnapshot`:
-positive version, non-empty engagements, safe IDs/segment names
-(`^[a-z0-9][a-z0-9-]{1,24}$`), unique segment names/CIDRs, no overlapping
-segment prefixes across engagements, no multicast/loopback/unspecified
-segment prefixes, valid CIDRs/IPs, ports (`any`, `N`, `N-M`, no commas),
+positive version, non-empty engagements, safe IDs/segment names (segment
+name `^[a-z0-9][a-z0-9-]{1,24}$`, segment ID
+`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`, engagement ID
+`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`), unique segment names/CIDRs, no
+overlapping segment prefixes across engagements, no
+multicast/loopback/unspecified segment prefixes, valid CIDRs/IPs, ports
+(`any`, `N`, `N-M`, no commas),
 protocols (`tcp|udp`), and rate bounds. `EngagementNetPolicy` contains
 `SegmentName`, `SegmentID`, `SegmentCIDR`, `Allow []AllowRule`, `Exclude
 []string`, `DNSAllow []string`, `Rate RatePolicy`.
@@ -149,10 +154,11 @@ default egress `eth0`, admin port 18081):
   the previous snapshot remains current. A post-startup apply failure returns
   500 to the admin client and leaves routing fail-closed.
 - Startup env in `cmd/rtnet`: `RT_RTNET_ADMIN_TOKEN` (required),
-  `RT_RTNET_ADMIN_ADDR` (default `0.0.0.0:18081`), `RT_RTNET_ADMIN_PORT`
-  (default 18081, used for the nft input rules),
-  `RT_RTNET_DNS_ADDR` (default `0.0.0.0:53`), `RT_RTNET_EGRESS_IFACE`
-  (default `eth0`).
+  `RT_RTNET_ADMIN_ADDR` (default `0.0.0.0:18081`; its port supplies both the
+  admin listener and the nft input rules; port `0` falls back to 18081 for
+  tests), `RT_RTNET_DNS_ADDR` (default `0.0.0.0:53`),
+  `RT_RTNET_EGRESS_IFACE` (default `eth0`). `RT_RTNET_ADMIN_PORT` is passed
+  by `EnsureNet` but ignored by the current `cmd/rtnet` binary.
 - `internal/rtnet/client.go` provides the single shared `AdminClient`
   (`Health`, `PushPolicy`, `AuditSince`) used by `toolexec` and reused by V2
   U1 Task 15; no duplicate client exists.
@@ -167,11 +173,14 @@ default egress `eth0`, admin port 18081):
   fallback when only one engagement exists); refuses when no engagement maps
   (`REFUSED`, `source_not_in_segment`). Only DNS class IN A/AAAA queries are
   answered.
-- Validates QNAME against the engagement's `DNSAllow` exact domains or
-  leading `*.` wildcards; validates every resolved answer IP against the
-  engagement allow CIDRs, excludes, and dangerous-address rules (metadata
-  `169.254.169.254`/`fd00:ec2::254`, loopback/link-local/multicast/unspecified
-  unless explicitly allowed are blocked). Mixed answers return only permitted
+- Validates QNAME against the engagement's `DNSAllow`: a bare domain entry
+  matches that domain and its subdomains (`example.com` matches `example.com`
+  and `a.example.com`), while a leading `*.` entry (`*.suffix`) matches strict
+  subdomains only and excludes the apex; validates every resolved answer IP
+  against the engagement allow CIDRs, excludes, and dangerous-address rules
+  (metadata `169.254.169.254`/`fd00:ec2::254`,
+  loopback/link-local/multicast/unspecified unless explicitly allowed are
+  blocked). Mixed answers return only permitted
   IPs; denied names/sources/IPs return `REFUSED`, resolver failures return
   `SERVFAIL`, with DNS audit
   reasons (`dns_name_not_allowed`, `dns_resolved_ip_not_allowed`,
@@ -280,7 +289,8 @@ default egress `eth0`, admin port 18081):
      `naabu_scan`), the validated `ports` argument is required and every port
      must be a subset of the matched scope ports; if the schema has no `ports`
      argument, the matched scope rule's explicit ports supply the allow ports.
-     Optional scope `port` rules additionally intersect allowed ports. Empty
+     When scope `port` rules exist, every effective port must be allowed by
+     them; any effective port outside the allowed port rules denies. Empty
      ports/zero effective ports deny.
    - exclude rules are evaluated for every effective port; an applicable
      exclusion denies the invocation (hostname/URL exclusions that cannot be
@@ -289,10 +299,12 @@ default egress `eth0`, admin port 18081):
    - IP targets add literal IP allow rules; CIDR targets add CIDR rules; domain
      targets are resolved at execution time via `HostResolver` (default
      `net.DefaultResolver`): zero/unresolvable or dangerous answers deny; every
-     resolved IP is pinned as an allow rule (plus `DNSAllow` exact host or
-     wildcard suffix for wildcard scope) and private resolved IPs require a
-     matched explicit domain/wildcard scope rule. Resolved addresses are
-     checked against excludes per port.
+     resolved IP is pinned as an allow rule; compilation always adds the target
+     host as a bare `DNSAllow` entry (matching the host and its subdomains),
+     plus a `*.suffix` entry only when a matching wildcard scope rule authorized
+     the target (`*.suffix` matches strict subdomains only, excluding the apex);
+     and private resolved IPs require a matched explicit domain/wildcard scope
+     rule. Resolved addresses are checked against excludes per port.
    - allow rules combine every effective port and manifest protocol; deduped/
      sorted; **max 64 allow rules** and **max 64 DNS allow entries** per
      engagement; zero allow rules fail closed.
@@ -302,6 +314,10 @@ default egress `eth0`, admin port 18081):
    - canonical L3 policy JSON (gateway/network_mode/segment/allow/exclude/
      DNSAllow/rate/effective caps/matched scope IDs/resolved IPs) is included
      in the approval proposal and approval hash.
+   - compile-time validation failures (scope/ports/targets/excludes/no allow
+     rules/>64 limits/caps) return from `compileGatewayPlan` with errors
+     matching `ErrScopeDenied`/`ErrDenied` before approval request/consumption
+     or container creation and emit **no** `l3_gateway_policy_failed` event.
 4. **Approval**: gateway decisions require approval (`apt`/high/dangerous
    always; strict always; approval proposal contains exact redacted argv,
    image digest, effective policy/approval class, L3 policy/effective caps/
@@ -314,8 +330,9 @@ default egress `eth0`, admin port 18081):
    restarts), push via `NetGuard.PushPolicy`. Push or rebuild failure denies
    the invocation before container creation and records
    `l3_gateway_policy_failed` (bounded reason). The compiled policy is persisted
-   only after successful push; a post-push persistence failure invalidates it
-   and fails the invocation.
+   only after successful push; a post-push persistence failure invalidates it,
+   fails the invocation, and also records `l3_gateway_policy_failed` via the
+   same push-error path.
 6. **Execution**: `RunTool` with `Gateway:true` (internal L3 network only,
    DNS `.2`, no proxy/env, cap-drop ALL). Collected artifacts are persisted as
    untrusted files as usual.
@@ -482,8 +499,9 @@ renumber existing migrations.
   or verified live**. The live script is also explicitly narrowed to this raw
   probe; engine `nmap_scan`/`naabu_scan` gateway approval flow, DNS cap,
   rtguard proxy rate limiting, persistent audit events and proxy tools
-  (`whatweb_scan`/`gobuster_scan`, both skipped manifests) are covered only by
-  unit/fake tests. Fixing the routing limitation requires a production
+  (`whatweb_scan`/`gobuster_scan`, both skipped manifests with no executable
+  tool contract) are covered by unit/fake tests or skipped manifests. Fixing
+  the routing limitation requires a production
   networking design change outside the task scope.
 
 **Gateway capability fail-closed behavior:** when `rtnet` cannot be verified
@@ -498,8 +516,8 @@ verified.
 
 | Symptom | Cause / checks / action |
 |---|---|
-| `l3_gateway_unavailable` event / denied before approval | `l3_gateway_enabled` false; `NetGuard`/`NetAudit`/`AuditStore` not configured; `EnsureNet` failed (rtnet image build failure, `/opt/rt-assets/rtnet` missing in rtw image, admin port/token conflict, `/admin/health` timeout); `EnsureL3Network` failed (rtnet container not running, L3 subnet range exhausted, network name/labels conflict, collision-scan inspect error). Check `cmd/rtw` wiring (single `rtnet.AdminClient`, generated token, manager runner), dind logs/network list, and manager admin URL/port. |
-| `l3_gateway_policy_failed` | Invalid/empty scope ports or target, insufficient scope rules, excludes fail-closed, no allow rules, >64 rules, L3 caps invalid, another L3 engagement's stored policy missing/corrupt/disabled/fingerprint mismatch, nft apply/push failed, or post-push persistence failure. Inspect the bounded event reason; verify scope rules have explicit ports and engagement L3 fields were not changed since another engagement's last successful run. |
+| `l3_gateway_unavailable` event or denied before approval | A disabled toggle (`l3_gateway_enabled` false) denies before approval/container creation with `ErrDenied` (or `ErrApprovalInvalid` when an approval ID was supplied) and emits **no** `l3_gateway_unavailable` event. The `l3_gateway_unavailable` event is emitted only when `NetGuard`/`NetAudit`/`AuditStore` are not configured; `EnsureNet` failed (rtnet image build failure, `/opt/rt-assets/rtnet` missing in rtw image, admin port/token conflict, `/admin/health` timeout); or `EnsureL3Network` failed (rtnet container not running, L3 subnet range exhausted, network name/labels conflict, collision-scan inspect error). Check `cmd/rtw` wiring (single `rtnet.AdminClient`, generated token, manager runner), dind logs/network list, and manager admin URL/port. |
+| `l3_gateway_policy_failed` | Emitted only when the full-snapshot push (`pushL3Snapshot`) fails after compilation: listing L3 networks/conflicting network info failed, another active L3 engagement's stored compiled policy is missing/corrupt/disabled/fingerprint-mismatched, snapshot validation failed, rtnet `PushPolicy`/nft apply failed, or post-push persistence/invalidation failed. Compile-time policy denials (invalid/empty ports or target, insufficient scope rules, exclude fail-closed, no allow rules, >64 allow/DNS rules, invalid L3 caps) fail earlier in `compileGatewayPlan` with `ErrScopeDenied`/`ErrDenied` and emit no `l3_gateway_policy_failed` event. Inspect the bounded event reason; verify stored policies and engagement L3 fields were not changed since another engagement's last successful run. |
 | `l3_audit_read_failed` | Cursor read, `/admin/audit` read or transactional cursor commit failed. Invocation is failed with artifacts retained and approval consumed; check admin URL/token/connectivity and `rtnet_audit_cursors`; request a new approval to retry. Do not expect silent audit drop. |
 | DNS REFUSED/SERVFAIL or DNS rate-limited | QNAME not in `DNSAllow`, resolved IP outside allow CIDRs/blocked as dangerous, source not in segment CIDR (when no unique engagement mapping exists), no policy snapshot, or DNS token bucket exhausted (default 60/min burst 10). Verify domain/wildcard scope rules + explicit ports and rebuild via a new invocation. |
 | Packets/connections unexpectedly dropped | L3 rate caps are active: defaults 100 pps/200 burst, 60 conn/min/10 burst, max concurrent 2, DNS 60/10. Check effective caps via `/api/v1/settings/rate-limits/effective-l3?engagement_id=...`; engagement override must be 0 or ≤ global; lowering global clamps pending approvals and invalidates them. |
@@ -508,6 +526,6 @@ verified.
 | Live smoke `BLOCKED` / `Network unreachable` | Known Docker 29.10.2 dind limitation described above (endpoint gateway override not honored, IPAM gateway `.2` conflict). Do not claim live L3 pass; gateway tools remain fail-closed. Fake/unit suites validate policy/nftables/DNS/audit logic. |
 | Admin API 401/403/404 | All admin endpoints require `Authorization: Bearer <RT_RTNET_ADMIN_TOKEN>`; there is no unauthenticated health endpoint. 404 on unknown path; 405 wrong method. Token is generated/wired in `rtw`, not logged. |
 | Admin API 409 on policy push | Snapshot version is not strictly greater than the current/accepted version. Executor uses `max(last+1, now.UnixNano())`; a restarted executor clock should be newer; inspect duplicate/stale clients. |
-| nft apply failed / fail-closed drop | The applier restored last-good/base drop table. Check `nft` errors in rtnet logs, egress interface name (`RT_RTNET_EGRESS_IFACE`, default `eth0`), admin port consistency (`RT_RTNET_ADMIN_PORT`/addr), and Docker NET_ADMIN capability/sysctl ip_forward. |
+| nft apply failed / fail-closed drop | The applier restored last-good/base drop table. Check `nft` errors in rtnet logs, egress interface name (`RT_RTNET_EGRESS_IFACE`, default `eth0`), admin port consistency (`RT_RTNET_ADMIN_ADDR`; `cmd/rtnet` derives the nft input port from the address port and ignores `RT_RTNET_ADMIN_PORT`), and Docker NET_ADMIN capability/sysctl ip_forward. |
 | Subnet allocation exhausted | All 256 `/24` candidates in the engagement's bounded probe sequence overlap existing dind networks; remove stale `rt-l3-*` networks or inspect IPAM collisions. Allocation never widens outside `172.30.0.0/16`. |
-| `l3_gateway_enabled` toggle/UI mismatch | `PUT /engagements/{id}/policy` replaces the policy fields; ensure clients send existing fields (the UI preserves cloud/phase3 fields) and check effective preview endpoint/audit events. |
+| `l3_gateway_enabled` toggle/UI mismatch | `PUT /engagements/{id}/policy` replaces the policy fields and requires valid `approval_mode` (`risk_based`/`strict`); ensure clients send existing fields (the UI preserves cloud/phase3 fields) and check effective preview endpoint/audit events. |
