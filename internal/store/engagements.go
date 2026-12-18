@@ -189,8 +189,8 @@ func (s *Store) UpsertEngagementPolicy(ctx context.Context, p domain.EngagementP
 	if err != nil {
 		return err
 	}
-	_, err = s.db.ExecContext(ctx, `INSERT INTO engagement_policies (engagement_id, approval_mode, passive_sources_enabled, allowed_packs_tools, max_rate_per_min, auto_web_research, cve_watch_enabled, default_budget_tokens, updated_at, l3_gateway_enabled, l3_max_packets_per_second, l3_max_packet_burst, l3_max_connections_per_minute, l3_max_connection_burst, l3_max_concurrent, l3_dns_queries_per_minute, l3_dns_burst, cloud_enabled, phase3_enabled, lab_profiles_json)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+	_, err = s.db.ExecContext(ctx, `INSERT INTO engagement_policies (engagement_id, approval_mode, passive_sources_enabled, allowed_packs_tools, max_rate_per_min, auto_web_research, cve_watch_enabled, default_budget_tokens, updated_at, l3_gateway_enabled, l3_max_packets_per_second, l3_max_packet_burst, l3_max_connections_per_minute, l3_max_connection_burst, l3_max_concurrent, l3_dns_queries_per_minute, l3_dns_burst, cloud_enabled, phase3_enabled, lab_profiles_json, campaign_rules_json, caps_json, step_up_classes_json, allowed_capabilities_json)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 		ON CONFLICT(engagement_id) DO UPDATE SET
 		  approval_mode=excluded.approval_mode,
 		  passive_sources_enabled=excluded.passive_sources_enabled,
@@ -210,13 +210,18 @@ func (s *Store) UpsertEngagementPolicy(ctx context.Context, p domain.EngagementP
 		  l3_dns_burst=excluded.l3_dns_burst,
 		  cloud_enabled=excluded.cloud_enabled,
 		  phase3_enabled=excluded.phase3_enabled,
-		  lab_profiles_json=excluded.lab_profiles_json`,
+		  lab_profiles_json=excluded.lab_profiles_json,
+		  campaign_rules_json=excluded.campaign_rules_json,
+		  caps_json=excluded.caps_json,
+		  step_up_classes_json=excluded.step_up_classes_json,
+		  allowed_capabilities_json=excluded.allowed_capabilities_json`,
 		p.EngagementID, string(p.ApprovalMode), passive, allowed, p.MaxRatePerMin,
 		boolInt(p.AutoWebResearch), boolInt(p.CVEWatchEnabled), p.DefaultBudgetTokens, formatTime(p.UpdatedAt),
 		boolInt(p.L3GatewayEnabled), p.L3MaxPacketsPerSecond, p.L3MaxPacketBurst,
 		p.L3MaxConnectionsPerMinute, p.L3MaxConnectionBurst, p.L3MaxConcurrent,
 		p.L3DNSQueriesPerMinute, p.L3DNSBurst,
-		boolInt(p.CloudEnabled), boolInt(p.Phase3Enabled), labProfilesJSON)
+		boolInt(p.CloudEnabled), boolInt(p.Phase3Enabled), labProfilesJSON,
+		p.CampaignRulesJSON, p.CapsJSON, p.StepUpClassesJSON, p.AllowedCapabilitiesJSON)
 	return err
 }
 
@@ -224,11 +229,12 @@ func (s *Store) GetEngagementPolicy(ctx context.Context, engagementID string) (*
 	var p domain.EngagementPolicy
 	var mode, passiveJSON, allowedJSON, updatedAt, labProfilesJSON string
 	var auto, cve, gateway, cloudEnabled, phase3Enabled int
-	err := s.db.QueryRowContext(ctx, `SELECT engagement_id, approval_mode, passive_sources_enabled, allowed_packs_tools, max_rate_per_min, auto_web_research, cve_watch_enabled, default_budget_tokens, updated_at, l3_gateway_enabled, l3_max_packets_per_second, l3_max_packet_burst, l3_max_connections_per_minute, l3_max_connection_burst, l3_max_concurrent, l3_dns_queries_per_minute, l3_dns_burst, cloud_enabled, phase3_enabled, lab_profiles_json FROM engagement_policies WHERE engagement_id=?`, engagementID).
+	err := s.db.QueryRowContext(ctx, `SELECT engagement_id, approval_mode, passive_sources_enabled, allowed_packs_tools, max_rate_per_min, auto_web_research, cve_watch_enabled, default_budget_tokens, updated_at, l3_gateway_enabled, l3_max_packets_per_second, l3_max_packet_burst, l3_max_connections_per_minute, l3_max_connection_burst, l3_max_concurrent, l3_dns_queries_per_minute, l3_dns_burst, cloud_enabled, phase3_enabled, lab_profiles_json, campaign_rules_json, caps_json, step_up_classes_json, allowed_capabilities_json FROM engagement_policies WHERE engagement_id=?`, engagementID).
 		Scan(&p.EngagementID, &mode, &passiveJSON, &allowedJSON, &p.MaxRatePerMin, &auto, &cve, &p.DefaultBudgetTokens, &updatedAt,
 			&gateway, &p.L3MaxPacketsPerSecond, &p.L3MaxPacketBurst, &p.L3MaxConnectionsPerMinute,
 			&p.L3MaxConnectionBurst, &p.L3MaxConcurrent, &p.L3DNSQueriesPerMinute, &p.L3DNSBurst,
-			&cloudEnabled, &phase3Enabled, &labProfilesJSON)
+			&cloudEnabled, &phase3Enabled, &labProfilesJSON,
+			&p.CampaignRulesJSON, &p.CapsJSON, &p.StepUpClassesJSON, &p.AllowedCapabilitiesJSON)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}

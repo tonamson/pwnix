@@ -124,8 +124,11 @@ type ToolMeta struct {
 	LabOnly          bool
 }
 
-// DecisionKind is the outcome of a policy evaluation.
-type DecisionKind string
+// DecisionKind is the outcome of a policy evaluation. It is an alias for
+// string so the V2 DecisionV2.Decision string field and the shared decision
+// constants compare without type conversions while keeping legacy callers
+// source-compatible.
+type DecisionKind = string
 
 const (
 	DecisionAllow           DecisionKind = "allow"

@@ -146,4 +146,76 @@ type EngagementPolicy struct {
 	Phase3Enabled             bool
 	LabProfiles               []string
 	UpdatedAt                 time.Time
+	// V2 campaign policy (U1 Task 7). Empty JSON strings are treated as the
+	// documented defaults by policy evaluation (no rules, default caps/default
+	// step-up classes, no allowed capabilities).
+	CampaignRulesJSON       string
+	CapsJSON                string
+	StepUpClassesJSON       string
+	AllowedCapabilitiesJSON string
+}
+
+// Caps is the effective blast-radius budget for an engagement/run. A zero
+// TimeBoxMinutes or MaxTokens means unlimited; all other caps are finite and
+// default to the documented values in DefaultCaps.
+type Caps struct {
+	MaxHosts          int `json:"max_hosts"`
+	MaxAccounts       int `json:"max_accounts"`
+	MaxSessions       int `json:"max_sessions"`
+	MaxVMs            int `json:"max_vms"`
+	MaxCloudResources int `json:"max_cloud_resources"`
+	MaxActions        int `json:"max_actions"`
+	TimeBoxMinutes    int `json:"time_box_minutes"`
+	MaxTokens         int `json:"max_tokens"`
+}
+
+// DefaultCaps returns the §3.11 binding cap defaults.
+func DefaultCaps() Caps {
+	return Caps{
+		MaxHosts:          50,
+		MaxAccounts:       20,
+		MaxSessions:       10,
+		MaxVMs:            4,
+		MaxCloudResources: 50,
+		MaxActions:        500,
+		TimeBoxMinutes:    0,
+		MaxTokens:         0,
+	}
+}
+
+// DefaultStepUpClasses returns the §3.11 binding default classes that require
+// explicit step-up approval. A fresh slice is returned so callers cannot
+// mutate shared state.
+func DefaultStepUpClasses() []string {
+	return []string{
+		"c2_listener",
+		"credential_dump",
+		"persistence",
+		"destructive",
+		"cloud_write",
+		"l2_poisoning",
+		"pivot_tunnel",
+	}
+}
+
+// Cap counter metric names (stored in cap_counters.metric).
+const (
+	CapMetricActions       = "actions"
+	CapMetricHosts         = "hosts"
+	CapMetricAccounts      = "accounts"
+	CapMetricSessions      = "sessions"
+	CapMetricVMs           = "vms"
+	CapMetricCloudResource = "cloud_resources"
+	CapMetricTimeBox       = "time_box_minutes"
+	CapMetricTokens        = "max_tokens"
+)
+
+// ValidCapMetric reports whether metric is one of the supported cap counters.
+func ValidCapMetric(metric string) bool {
+	switch metric {
+	case CapMetricActions, CapMetricHosts, CapMetricAccounts, CapMetricSessions,
+		CapMetricVMs, CapMetricCloudResource, CapMetricTimeBox, CapMetricTokens:
+		return true
+	}
+	return false
 }

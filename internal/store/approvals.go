@@ -2,37 +2,106 @@ package store
 
 import (
 	"context"
+	"crypto/subtle"
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"rtresearch/internal/domain"
 )
 
-const approvalCols = `id, run_id, node_id, tool_invocation_id, description, risk, proposed_action_json, invocation_hash, status, reason, requested_at, expires_at, decided_at`
+// Shared approval workflow sentinels (V2 U1 Task 7). Callers match them with
+// errors.Is; missing approvals and non-approved rows map to ErrApprovalInvalid
+// so callers cannot distinguish a missing id from a non-actionable one.
+var (
+	ErrApprovalConsumed     = errors.New("approval already consumed")
+	ErrApprovalExpired      = errors.New("approval expired")
+	ErrApprovalInvalid      = errors.New("approval invalid")
+	ErrApprovalHashMismatch = errors.New("approval hash mismatch")
+)
 
-func (s *Store) CreateApproval(ctx context.Context, a domain.Approval) error {
-	_, err := s.db.ExecContext(ctx, `INSERT INTO approvals (`+approvalCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+const approvalCols = `id, run_id, node_id, tool_invocation_id, description, risk, proposed_action_json, invocation_hash, status, reason, requested_at, expires_at, decided_at, engagement_id, approval_kind, session_id, session_action_id, plan_node_ids_json, blast_radius_json, cleanup_plan_json, consumed_at, consumed_ref`
+
+func aliasedApprovalCols(alias string) string {
+	parts := strings.Split(approvalCols, ", ")
+	for i := range parts {
+		parts[i] = alias + "." + parts[i]
+	}
+	return strings.Join(parts, ", ")
+}
+
+func (s *Store) insertApproval(ctx context.Context, a domain.Approval) error {
+	_, err := s.db.ExecContext(ctx, `INSERT INTO approvals (`+approvalCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		a.ID, a.RunID, a.NodeID, a.ToolInvocationID, a.Description, a.Risk, a.ProposedActionJSON,
 		a.InvocationHash, string(a.Status), a.Reason,
-		formatTime(a.RequestedAt), formatTime(a.ExpiresAt), formatTime(a.DecidedAt))
+		formatTime(a.RequestedAt), formatTime(a.ExpiresAt), formatTime(a.DecidedAt),
+		a.EngagementID, string(a.ApprovalKind), a.SessionID, a.SessionActionID,
+		a.PlanNodeIDsJSON, a.BlastRadiusJSON, a.CleanupPlanJSON,
+		formatTimeOrEmpty(a.ConsumedAt), a.ConsumedRef)
 	return mapConstraintErr(err)
+}
+
+// CreateApproval preserves the pre-V2 contract: fields are stored verbatim so
+// existing callers/tests keep exact round-trip behavior. New code should use
+// RequestApproval or approval.Service.Request for V2 defaults.
+func (s *Store) CreateApproval(ctx context.Context, a domain.Approval) error {
+	if a.ApprovalKind != "" && !a.ApprovalKind.Valid() {
+		return fmt.Errorf("%w: invalid approval kind %q", ErrApprovalInvalid, a.ApprovalKind)
+	}
+	return s.insertApproval(ctx, a)
+}
+
+// RequestApproval inserts a shared-workflow approval, defaulting an empty
+// kind/status and empty JSON payloads to the documented defaults.
+func (s *Store) RequestApproval(ctx context.Context, a domain.Approval) error {
+	if a.ApprovalKind == "" {
+		a.ApprovalKind = domain.ApprovalKindToolInvocation
+	}
+	if !a.ApprovalKind.Valid() {
+		return fmt.Errorf("%w: invalid approval kind %q", ErrApprovalInvalid, a.ApprovalKind)
+	}
+	if a.Status == "" {
+		a.Status = domain.ApprovalPending
+	}
+	if !a.Status.Valid() {
+		return fmt.Errorf("%w: invalid approval status %q", ErrApprovalInvalid, a.Status)
+	}
+	if a.ProposedActionJSON == "" {
+		a.ProposedActionJSON = "{}"
+	}
+	if a.PlanNodeIDsJSON == "" {
+		a.PlanNodeIDsJSON = "[]"
+	}
+	if a.BlastRadiusJSON == "" {
+		a.BlastRadiusJSON = "{}"
+	}
+	if a.CleanupPlanJSON == "" {
+		a.CleanupPlanJSON = "{}"
+	}
+	return s.insertApproval(ctx, a)
 }
 
 func scanApproval(sc interface{ Scan(...any) error }) (domain.Approval, error) {
 	var a domain.Approval
-	var status, requestedAt, expiresAt, decidedAt string
+	var status, requestedAt, expiresAt, decidedAt, consumedAt string
+	var approvalKind string
 	err := sc.Scan(&a.ID, &a.RunID, &a.NodeID, &a.ToolInvocationID, &a.Description, &a.Risk,
 		&a.ProposedActionJSON, &a.InvocationHash, &status, &a.Reason,
-		&requestedAt, &expiresAt, &decidedAt)
+		&requestedAt, &expiresAt, &decidedAt,
+		&a.EngagementID, &approvalKind, &a.SessionID, &a.SessionActionID,
+		&a.PlanNodeIDsJSON, &a.BlastRadiusJSON, &a.CleanupPlanJSON,
+		&consumedAt, &a.ConsumedRef)
 	if err != nil {
 		return a, err
 	}
 	a.Status = domain.ApprovalStatus(status)
+	a.ApprovalKind = domain.ApprovalKind(approvalKind)
 	a.RequestedAt = parseTime(requestedAt)
 	a.ExpiresAt = parseTime(expiresAt)
 	a.DecidedAt = parseTime(decidedAt)
+	a.ConsumedAt = parseTime(consumedAt)
 	return a, nil
 }
 
@@ -67,6 +136,43 @@ func (s *Store) ListApprovalsByStatus(ctx context.Context, status domain.Approva
 
 func (s *Store) ListApprovalsByRun(ctx context.Context, runID string) ([]domain.Approval, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT `+approvalCols+` FROM approvals WHERE run_id=? ORDER BY requested_at, id`, runID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []domain.Approval{}
+	for rows.Next() {
+		a, err := scanApproval(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, a)
+	}
+	return out, rows.Err()
+}
+
+// ListApprovals lists approvals optionally filtered by status (empty means
+// all statuses) and engagement. Engagement filtering matches the stored
+// engagement_id first and falls back to the linked run/session for legacy
+// rows created before V2 stored engagement_id on approvals.
+func (s *Store) ListApprovals(ctx context.Context, status domain.ApprovalStatus, engagementID string) ([]domain.Approval, error) {
+	q := `SELECT ` + aliasedApprovalCols("a") + ` FROM approvals a WHERE 1=1`
+	args := []any{}
+	if status != "" {
+		if !status.Valid() {
+			return nil, fmt.Errorf("%w: invalid approval status %q", ErrApprovalInvalid, status)
+		}
+		q += ` AND a.status=?`
+		args = append(args, string(status))
+	}
+	if engagementID != "" {
+		q += ` AND (a.engagement_id=?
+			OR EXISTS (SELECT 1 FROM runs r WHERE r.id=a.run_id AND a.run_id!='' AND r.engagement_id=?)
+			OR EXISTS (SELECT 1 FROM sessions s WHERE s.id=a.session_id AND a.session_id!='' AND s.engagement_id=?))`
+		args = append(args, engagementID, engagementID, engagementID)
+	}
+	q += ` ORDER BY a.requested_at, a.id`
+	rows, err := s.db.QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -122,4 +228,88 @@ func (s *Store) DecideApproval(ctx context.Context, id string, status domain.App
 		return err
 	}
 	return fmt.Errorf("%w: approval %s is already %s", ErrConflict, id, current)
+}
+
+// ConsumeApproval atomically validates and consumes an approved approval in a
+// single BEGIN IMMEDIATE SQLite transaction. The row must exist, be approved,
+// not expired, unconsumed, and its invocation hash must match approvalHash in
+// constant time. On success consumed_at is set to now and consumed_ref to ref.
+// Replay returns ErrApprovalConsumed; a wrong hash returns
+// ErrApprovalHashMismatch without consuming; expired rows return
+// ErrApprovalExpired; pending/denied/missing rows return ErrApprovalInvalid.
+// actorKind is reserved for audit correlation (the schema records consumed_ref
+// only).
+func (s *Store) ConsumeApproval(ctx context.Context, id, approvalHash, actorKind, ref string, now time.Time) (*domain.Approval, error) {
+	_ = actorKind
+	if strings.TrimSpace(id) == "" {
+		return nil, fmt.Errorf("%w: approval id is required", ErrApprovalInvalid)
+	}
+	conn, err := s.db.Conn(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("approval consume: acquire conn: %w", err)
+	}
+	defer conn.Close()
+
+	if _, err := conn.ExecContext(ctx, `BEGIN IMMEDIATE`); err != nil {
+		return nil, fmt.Errorf("approval consume: begin: %w", err)
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			_, _ = conn.ExecContext(context.Background(), `ROLLBACK`)
+		}
+	}()
+
+	row := conn.QueryRowContext(ctx, `SELECT `+approvalCols+` FROM approvals WHERE id=?`, id)
+	a, err := scanApproval(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, fmt.Errorf("%w: approval %s not found", ErrApprovalInvalid, id)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("approval consume: load: %w", err)
+	}
+
+	switch a.Status {
+	case domain.ApprovalApproved:
+	case domain.ApprovalExpired:
+		return nil, fmt.Errorf("%w: approval %s is expired", ErrApprovalExpired, id)
+	default:
+		return nil, fmt.Errorf("%w: approval %s is %s", ErrApprovalInvalid, id, a.Status)
+	}
+
+	// Check the raw column rather than only the parsed time so a malformed
+	// non-empty timestamp still counts as consumed (fail closed).
+	var rawConsumedAt string
+	if err := conn.QueryRowContext(ctx, `SELECT consumed_at FROM approvals WHERE id=?`, id).Scan(&rawConsumedAt); err != nil {
+		return nil, fmt.Errorf("approval consume: read consumed_at: %w", err)
+	}
+	if rawConsumedAt != "" || !a.ConsumedAt.IsZero() {
+		return nil, fmt.Errorf("%w: approval %s", ErrApprovalConsumed, id)
+	}
+	if !a.ExpiresAt.IsZero() && !a.ExpiresAt.After(now) {
+		return nil, fmt.Errorf("%w: approval %s", ErrApprovalExpired, id)
+	}
+	if approvalHash == "" || a.InvocationHash == "" ||
+		subtle.ConstantTimeCompare([]byte(a.InvocationHash), []byte(approvalHash)) != 1 {
+		return nil, fmt.Errorf("%w: approval %s", ErrApprovalHashMismatch, id)
+	}
+
+	consumedAt := now.UTC()
+	res, err := conn.ExecContext(ctx, `UPDATE approvals SET consumed_at=?, consumed_ref=? WHERE id=?`,
+		formatTime(consumedAt), ref, id)
+	if err != nil {
+		return nil, fmt.Errorf("approval consume: update: %w", err)
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return nil, fmt.Errorf("approval consume: rows affected: %w", err)
+	} else if n != 1 {
+		return nil, fmt.Errorf("approval consume: expected 1 updated row, got %d", n)
+	}
+	if _, err := conn.ExecContext(ctx, `COMMIT`); err != nil {
+		return nil, fmt.Errorf("approval consume: commit: %w", err)
+	}
+	committed = true
+	a.ConsumedAt = consumedAt
+	a.ConsumedRef = ref
+	return &a, nil
 }

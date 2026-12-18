@@ -19,11 +19,45 @@ func (s ApprovalStatus) Valid() bool {
 	return false
 }
 
+// ApprovalKind identifies the shared approval workflow action being approved.
+// U1 implements request/decide/consume for every kind; U2-U5/U8 reuse them
+// through the shared approval service rather than adding approval tables.
+type ApprovalKind string
+
+const (
+	ApprovalKindToolInvocation ApprovalKind = "tool_invocation"
+	ApprovalKindSessionAction  ApprovalKind = "session_action"
+	ApprovalKindBatch          ApprovalKind = "batch"
+	ApprovalKindPhase          ApprovalKind = "phase"
+	ApprovalKindCloudAction    ApprovalKind = "cloud_action"
+	ApprovalKindServiceAction  ApprovalKind = "service_action"
+	ApprovalKindPocReplay      ApprovalKind = "poc_replay"
+	ApprovalKindResearchAction ApprovalKind = "research_action"
+	ApprovalKindReportExport   ApprovalKind = "report_export"
+)
+
+func (k ApprovalKind) Valid() bool {
+	switch k {
+	case ApprovalKindToolInvocation, ApprovalKindSessionAction, ApprovalKindBatch,
+		ApprovalKindPhase, ApprovalKindCloudAction, ApprovalKindServiceAction,
+		ApprovalKindPocReplay, ApprovalKindResearchAction, ApprovalKindReportExport:
+		return true
+	}
+	return false
+}
+
 type Approval struct {
 	ID                 string
+	EngagementID       string
+	ApprovalKind       ApprovalKind
 	RunID              string
 	NodeID             string
 	ToolInvocationID   string
+	SessionID          string
+	SessionActionID    string
+	PlanNodeIDsJSON    string
+	BlastRadiusJSON    string
+	CleanupPlanJSON    string
 	Description        string
 	Risk               string
 	ProposedActionJSON string
@@ -33,6 +67,8 @@ type Approval struct {
 	RequestedAt        time.Time
 	ExpiresAt          time.Time
 	DecidedAt          time.Time
+	ConsumedAt         time.Time
+	ConsumedRef        string
 }
 
 type RateLimitSettings struct {
