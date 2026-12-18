@@ -54,14 +54,15 @@ func (c *Client) ContainerInspect(ctx context.Context, id string) (ContainerInsp
 	switch resp.StatusCode {
 	case http.StatusOK:
 	case http.StatusNotFound:
-		drain(resp.Body)
-		return ContainerInspectInfo{}, fmt.Errorf("%w: container %q", ErrNotFound, id)
+		apiErr := apiError(resp)
+		return ContainerInspectInfo{}, fmt.Errorf("%w: container %q: %w", ErrNotFound, id, apiErr)
 	default:
 		return ContainerInspectInfo{}, apiError(resp)
 	}
 	var out struct {
 		ID     string `json:"Id"`
 		Name   string `json:"Name"`
+		Image  string `json:"Image"`
 		Config struct {
 			Image  string            `json:"Image"`
 			Labels map[string]string `json:"Labels"`
@@ -81,10 +82,14 @@ func (c *Client) ContainerInspect(ctx context.Context, id string) (ContainerInsp
 	if out.ID == "" {
 		return ContainerInspectInfo{}, errors.New("dind: container inspect response missing Id")
 	}
+	image := out.Config.Image
+	if image == "" {
+		image = out.Image
+	}
 	info := ContainerInspectInfo{
 		ID:       out.ID,
 		Name:     strings.TrimPrefix(out.Name, "/"),
-		Image:    out.Config.Image,
+		Image:    image,
 		Status:   out.State.Status,
 		Running:  out.State.Running,
 		ExitCode: out.State.ExitCode,

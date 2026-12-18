@@ -18,6 +18,7 @@ import (
 	"net/url"
 	"os"
 	"path"
+	"sort"
 	"strings"
 	"time"
 )
@@ -961,9 +962,13 @@ func validLogHeader(header []byte) bool {
 }
 
 func readBoundedRaw(r io.Reader, maxBytes int64) (stdout []byte, truncated bool, err error) {
+	return readBoundedRawLabeled(r, maxBytes, "container logs")
+}
+
+func readBoundedRawLabeled(r io.Reader, maxBytes int64, what string) (stdout []byte, truncated bool, err error) {
 	data, err := io.ReadAll(io.LimitReader(r, maxBytes+1))
 	if err != nil {
-		return nil, false, fmt.Errorf("dind: read container logs: %w", err)
+		return nil, false, fmt.Errorf("dind: read %s: %w", what, err)
 	}
 	if int64(len(data)) > maxBytes {
 		return data[:maxBytes], true, nil
@@ -974,32 +979,16 @@ func readBoundedRaw(r io.Reader, maxBytes int64) (stdout []byte, truncated bool,
 	return data, false, nil
 }
 
-// ContainerLogsLimited fetches a container's logs while bounding captured
-// output to maxBytes across stdout and stderr. Multiplexed frames are decoded
-// incrementally so a large declared frame size never causes an unbounded
-// allocation. A non-multiplexed payload is returned as stdout. truncated is
-// true when output was cut off or more output remained after maxBytes.
-func (c *Client) ContainerLogsLimited(ctx context.Context, id string, maxBytes int64) (stdout, stderr []byte, truncated bool, err error) {
-	path, err := containerPath(id, "/logs")
-	if err != nil {
-		return nil, nil, false, err
-	}
-	if maxBytes <= 0 {
-		maxBytes = DefaultLogLimitBytes
-	}
-	resp, err := c.doRequest(ctx, http.MethodGet, path+"?stdout=1&stderr=1&follow=0", nil, nil, "")
-	if err != nil {
-		return nil, nil, false, err
-	}
-	defer resp.Body.Close()
-	if !isSuccess(resp.StatusCode) {
-		return nil, nil, false, apiError(resp)
-	}
-
-	br := bufio.NewReaderSize(resp.Body, 32*1024)
+// readBoundedStream decodes Docker's attach/log stream up to maxBytes across
+// stdout and stderr. Multiplexed frames are decoded incrementally so a large
+// declared frame size never causes an unbounded allocation. A non-multiplexed
+// payload is returned as stdout. truncated is true when output was cut off or
+// more output remained after maxBytes.
+func readBoundedStream(r io.Reader, maxBytes int64, readLabel, streamName string) (stdout, stderr []byte, truncated bool, err error) {
+	br := bufio.NewReaderSize(r, 32*1024)
 	header, peekErr := br.Peek(8)
 	if peekErr != nil || !validLogHeader(header) {
-		stdout, truncated, err = readBoundedRaw(br, maxBytes)
+		stdout, truncated, err = readBoundedRawLabeled(br, maxBytes, readLabel)
 		return stdout, nil, truncated, err
 	}
 
@@ -1016,10 +1005,10 @@ frames:
 				truncated = true
 				break
 			}
-			return nil, nil, truncated, fmt.Errorf("dind: read container logs: %w", err)
+			return nil, nil, truncated, fmt.Errorf("dind: read %s: %w", readLabel, err)
 		}
 		if !validLogHeader(h[:]) {
-			return nil, nil, truncated, errors.New("dind: malformed container log stream")
+			return nil, nil, truncated, fmt.Errorf("dind: malformed %s stream", streamName)
 		}
 		size := int64(binary.BigEndian.Uint32(h[4:8]))
 		if size == 0 {
@@ -1071,11 +1060,36 @@ frames:
 					truncated = true
 					break frames
 				}
-				return nil, nil, truncated, fmt.Errorf("dind: read container logs: %w", readErr)
+				return nil, nil, truncated, fmt.Errorf("dind: read %s: %w", readLabel, readErr)
 			}
 		}
 	}
 	return stdout, stderr, truncated, nil
+}
+
+// ContainerLogsLimited fetches a container's logs while bounding captured
+// output to maxBytes across stdout and stderr. Multiplexed frames are decoded
+// incrementally so a large declared frame size never causes an unbounded
+// allocation. A non-multiplexed payload is returned as stdout. truncated is
+// true when output was cut off or more output remained after maxBytes.
+func (c *Client) ContainerLogsLimited(ctx context.Context, id string, maxBytes int64) (stdout, stderr []byte, truncated bool, err error) {
+	path, err := containerPath(id, "/logs")
+	if err != nil {
+		return nil, nil, false, err
+	}
+	if maxBytes <= 0 {
+		maxBytes = DefaultLogLimitBytes
+	}
+	resp, err := c.doRequest(ctx, http.MethodGet, path+"?stdout=1&stderr=1&follow=0", nil, nil, "")
+	if err != nil {
+		return nil, nil, false, err
+	}
+	defer resp.Body.Close()
+	if !isSuccess(resp.StatusCode) {
+		return nil, nil, false, apiError(resp)
+	}
+	stdout, stderr, truncated, err = readBoundedStream(resp.Body, maxBytes, "container logs", "container log")
+	return stdout, stderr, truncated, err
 }
 
 // demuxLogs decodes Docker's 8-byte multiplexed stream header
@@ -1173,6 +1187,225 @@ func (c *Client) ContainerRemoveWithVolumes(ctx context.Context, id string, forc
 		return nil
 	}
 	return apiError(resp)
+}
+
+// ContainerInfo is the normalized container view returned by ContainerInspect
+// and ContainerListByLabels. It aliases ContainerInspectInfo (defined in
+// lab.go) so existing M6/M7 callers retain the lab lifecycle Status, ExitCode
+// and Health fields without duplicating the type.
+type ContainerInfo = ContainerInspectInfo
+
+// ExecResult is the bounded outcome of ContainerExec. A non-zero ExitCode is
+// returned in the result, not as an error.
+type ExecResult struct {
+	ExitCode  int
+	Stdout    []byte
+	Stderr    []byte
+	Truncated bool
+}
+
+type containerExecCreateRequest struct {
+	AttachStdout bool     `json:"AttachStdout"`
+	AttachStderr bool     `json:"AttachStderr"`
+	Cmd          []string `json:"Cmd"`
+	Env          []string `json:"Env"`
+	Tty          bool     `json:"Tty"`
+}
+
+type containerExecStartRequest struct {
+	Detach bool `json:"Detach"`
+	Tty    bool `json:"Tty"`
+}
+
+func execContextError(ctx context.Context, err error) error {
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return fmt.Errorf("dind: container exec: %w", ctxErr)
+	}
+	return err
+}
+
+// ContainerExec runs cmd inside container id and returns bounded stdout/stderr
+// plus the exec exit code. A non-zero exit code is a valid result, not an
+// error. timeout bounds the whole create/start/inspect operation; cancellation
+// or timeout returns an error wrapping the context error. Env values are never
+// included in errors.
+func (c *Client) ContainerExec(ctx context.Context, id string, cmd, env []string, timeout time.Duration, maxBytes int64) (ExecResult, error) {
+	if len(cmd) == 0 {
+		return ExecResult{}, errors.New("dind: exec command is required")
+	}
+	execContainerPath, err := containerPath(id, "/exec")
+	if err != nil {
+		return ExecResult{}, err
+	}
+	if maxBytes <= 0 {
+		maxBytes = DefaultLogLimitBytes
+	}
+	execCtx := ctx
+	if timeout > 0 {
+		var cancel context.CancelFunc
+		execCtx, cancel = context.WithTimeout(ctx, timeout)
+		defer cancel()
+	}
+	createBody, err := json.Marshal(containerExecCreateRequest{
+		AttachStdout: true,
+		AttachStderr: true,
+		Cmd:          append([]string(nil), cmd...),
+		Env:          append([]string{}, env...),
+		Tty:          false,
+	})
+	if err != nil {
+		return ExecResult{}, fmt.Errorf("dind: encode exec create request: %w", err)
+	}
+	createResp, err := c.doRequest(execCtx, http.MethodPost, execContainerPath, nil, bytes.NewReader(createBody), contentTypeJSON)
+	if err != nil {
+		return ExecResult{}, execContextError(execCtx, err)
+	}
+	defer createResp.Body.Close()
+	if createResp.StatusCode == http.StatusNotFound {
+		apiErr := apiError(createResp)
+		return ExecResult{}, fmt.Errorf("%w: create exec in container %q: %w", ErrNotFound, id, apiErr)
+	}
+	if !isSuccess(createResp.StatusCode) {
+		return ExecResult{}, apiError(createResp)
+	}
+	var created struct {
+		ID string `json:"Id"`
+	}
+	if err := json.NewDecoder(createResp.Body).Decode(&created); err != nil {
+		return ExecResult{}, execContextError(execCtx, fmt.Errorf("dind: decode exec create response: %w", err))
+	}
+	createResp.Body.Close()
+	if strings.TrimSpace(created.ID) == "" {
+		return ExecResult{}, errors.New("dind: exec create response missing Id")
+	}
+
+	execID := created.ID
+	startPath := "/exec/" + url.PathEscape(execID) + "/start"
+	startBody, err := json.Marshal(containerExecStartRequest{Detach: false, Tty: false})
+	if err != nil {
+		return ExecResult{}, fmt.Errorf("dind: encode exec start request: %w", err)
+	}
+	startResp, err := c.doRequest(execCtx, http.MethodPost, startPath, nil, bytes.NewReader(startBody), contentTypeJSON)
+	if err != nil {
+		return ExecResult{}, execContextError(execCtx, err)
+	}
+	if startResp.StatusCode == http.StatusNotFound {
+		apiErr := apiError(startResp)
+		startResp.Body.Close()
+		return ExecResult{}, fmt.Errorf("%w: start exec %q: %w", ErrNotFound, execID, apiErr)
+	}
+	if !isSuccess(startResp.StatusCode) {
+		apiErr := apiError(startResp)
+		startResp.Body.Close()
+		return ExecResult{}, apiErr
+	}
+	stdout, stderr, truncated, err := readBoundedStream(startResp.Body, maxBytes, "exec output", "exec")
+	startResp.Body.Close()
+	if err != nil {
+		return ExecResult{}, execContextError(execCtx, err)
+	}
+
+	inspectPath := "/exec/" + url.PathEscape(execID) + "/json"
+	inspectResp, err := c.doRequest(execCtx, http.MethodGet, inspectPath, nil, nil, "")
+	if err != nil {
+		return ExecResult{}, execContextError(execCtx, err)
+	}
+	defer inspectResp.Body.Close()
+	if inspectResp.StatusCode == http.StatusNotFound {
+		apiErr := apiError(inspectResp)
+		return ExecResult{}, fmt.Errorf("%w: inspect exec %q: %w", ErrNotFound, execID, apiErr)
+	}
+	if !isSuccess(inspectResp.StatusCode) {
+		return ExecResult{}, apiError(inspectResp)
+	}
+	var inspected struct {
+		ExitCode int  `json:"ExitCode"`
+		Running  bool `json:"Running"`
+	}
+	if err := json.NewDecoder(inspectResp.Body).Decode(&inspected); err != nil {
+		return ExecResult{}, execContextError(execCtx, fmt.Errorf("dind: decode exec inspect response: %w", err))
+	}
+	if inspected.Running {
+		return ExecResult{}, fmt.Errorf("dind: exec %q is still running", execID)
+	}
+	return ExecResult{
+		ExitCode:  inspected.ExitCode,
+		Stdout:    stdout,
+		Stderr:    stderr,
+		Truncated: truncated,
+	}, nil
+}
+
+// ContainerListByLabels lists containers matching all label key=value pairs.
+// Label filters are sorted before encoding for deterministic requests and the
+// returned containers are sorted by ID. Labels in the result are never nil.
+func (c *Client) ContainerListByLabels(ctx context.Context, match map[string]string) ([]ContainerInfo, error) {
+	var filters map[string][]string
+	if len(match) > 0 {
+		keys := make([]string, 0, len(match))
+		for k, v := range match {
+			if strings.TrimSpace(k) == "" {
+				return nil, errors.New("dind: label filter key is required")
+			}
+			if strings.ContainsRune(k, '\x00') || strings.ContainsRune(v, '\x00') {
+				return nil, errors.New("dind: label filter must not contain NUL")
+			}
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		labels := make([]string, 0, len(keys))
+		for _, k := range keys {
+			labels = append(labels, k+"="+match[k])
+		}
+		filters = map[string][]string{"label": labels}
+	}
+	items, err := c.ContainerList(ctx, filters)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]ContainerInfo, 0, len(items))
+	for _, item := range items {
+		name := ""
+		if len(item.Names) > 0 {
+			name = strings.TrimPrefix(item.Names[0], "/")
+		}
+		labels := item.Labels
+		if labels == nil {
+			labels = map[string]string{}
+		}
+		out = append(out, ContainerInfo{
+			ID:      item.ID,
+			Name:    name,
+			Image:   item.Image,
+			Running: item.State == "running",
+			Labels:  labels,
+		})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].ID == out[j].ID {
+			return out[i].Name < out[j].Name
+		}
+		return out[i].ID < out[j].ID
+	})
+	return out, nil
+}
+
+// ContainerPutFile is the V2 post-start single-file archive upload contract:
+// it uploads one regular file into destDir inside an already-running container
+// with tar header uid/gid 65532 and the requested mode (0400 for credential
+// files, 0444 for read-only data). It reuses PutArchiveFiles, which rejects
+// absolute/traversal/NUL paths and oversized payloads before any Docker
+// request and inspects State.Running before PUT so files are never injected
+// into a stopped container. The existing low-level ContainerPutArchive helper
+// is intentionally unchanged for M6/M7 callers.
+func (c *Client) ContainerPutFile(ctx context.Context, id, destDir, filename string, data []byte, mode int64) error {
+	return c.PutArchiveFiles(ctx, id, destDir, []ArchiveFile{{
+		Path: filename,
+		Data: data,
+		Mode: mode,
+		UID:  65532,
+		GID:  65532,
+	}})
 }
 
 // ContainerPutArchive copies a tar archive into a container filesystem path.
