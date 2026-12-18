@@ -46,18 +46,17 @@ func RenderGraphMMD(g GraphSection) string {
 		return b.String()
 	}
 	idMap := make(map[string]string, len(nodes))
-	used := make(map[string]int, len(nodes))
-	for i, n := range nodes {
+	usedIDs := make(map[string]bool, len(nodes))
+	for _, n := range nodes {
 		base := "n_" + mermaidID(n.ID)
 		if base == "n_" {
 			base = "n_node"
 		}
-		count := used[base]
-		used[base] = count + 1
 		id := base
-		if count > 0 {
-			id = fmt.Sprintf("%s_%d", base, i)
+		for suffix := 2; usedIDs[id]; suffix++ {
+			id = fmt.Sprintf("%s_%d", base, suffix)
 		}
+		usedIDs[id] = true
 		idMap[n.ID] = id
 		label := n.Title
 		if label == "" {
@@ -113,6 +112,8 @@ func escapeMermaidLabel(s string) string {
 			b.WriteString("'")
 		case '`':
 			continue
+		case '\\':
+			b.WriteString("\\\\")
 		case '|':
 			b.WriteString("/")
 		case '[', ']', '{', '}', '(', ')':

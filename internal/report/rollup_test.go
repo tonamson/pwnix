@@ -2,6 +2,7 @@ package report
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -204,4 +205,300 @@ func TestBuildEngagementRollupEmptyEngagement(t *testing.T) {
 	}
 	_, err = BuildEngagementRollup(f.ctx, f.deps, "missing-engagement")
 	require.Error(t, err)
+}
+
+func TestRollupDedupeSymmetricAndDeterministic(t *testing.T) {
+	mkFinding := func(runID, id, title, asset, severity string, cves []string, artifact string) Finding {
+		f := Finding{
+			ID: id, RunID: runID, Title: title, Severity: severity, AffectedAsset: asset,
+			Summary: "finding summary " + id, VerificationStatus: "verified",
+		}
+		for _, cve := range cves {
+			f.CVERefs = append(f.CVERefs, Citation{ID: "cve:" + cve, Kind: "cve", Title: cve, CVEID: cve, Trust: "untrusted"})
+		}
+		if artifact != "" {
+			f.Evidence = []EvidenceRef{{Kind: "artifact", ID: artifact, ArtifactID: artifact}}
+		}
+		return f
+	}
+	model := func(runID string, findings ...Finding) *Model {
+		for i := range findings {
+			findings[i].RunID = runID
+		}
+		return &Model{RunID: runID, VerifiedFindings: findings}
+	}
+	all := func(get func(*Model) []Finding) func([]*Model) []Finding {
+		return func(models []*Model) []Finding {
+			return mergeFindings(models, "verified findings", get, nil)
+		}
+	}
+	getVerified := func(m *Model) []Finding { return m.VerifiedFindings }
+
+	t.Run("distinct generic-title findings remain", func(t *testing.T) {
+		models := []*Model{
+			model("run-1", mkFinding("run-1", "id-1", "Finding", "a.test", "low", nil, "")),
+			model("run-2", mkFinding("run-2", "id-2", "", "b.test", "low", nil, "")),
+			model("run-3", mkFinding("run-3", "id-3", "Finding", "a.test", "low", nil, "")),
+		}
+		out := all(getVerified)(models)
+		require.Len(t, out, 3)
+	})
+
+	t.Run("same cve merges without artifacts", func(t *testing.T) {
+		models := []*Model{
+			model("run-1", mkFinding("run-1", "id-1", "First view", "a.test", "high", []string{"CVE-2021-41773"}, "")),
+			model("run-2", mkFinding("run-2", "id-2", "Second view", "b.test", "high", []string{"CVE-2021-41773"}, "")),
+		}
+		out := all(getVerified)(models)
+		require.Len(t, out, 1)
+		require.Equal(t, "run-1", out[0].RunID)
+		require.Equal(t, []string{"run-2"}, out[0].RelatedRunIDs)
+	})
+
+	t.Run("shared artifact unrelated findings do not merge", func(t *testing.T) {
+		models := []*Model{
+			model("run-1", mkFinding("run-1", "id-1", "Reflected XSS", "a.test", "high", nil, "art-1")),
+			model("run-2", mkFinding("run-2", "id-2", "Open S3 bucket", "b.test", "high", nil, "art-1")),
+		}
+		out := all(getVerified)(models)
+		require.Len(t, out, 2)
+	})
+
+	t.Run("same title and same asset merges", func(t *testing.T) {
+		models := []*Model{
+			model("run-1", mkFinding("run-1", "id-1", "Admin  Bypass", "https://app.example.test/", "high", nil, "")),
+			model("run-2", mkFinding("run-2", "id-2", "admin bypass", "https://app.example.test", "high", nil, "")),
+		}
+		out := all(getVerified)(models)
+		require.Len(t, out, 1)
+	})
+
+	t.Run("same title different assets do not merge", func(t *testing.T) {
+		models := []*Model{
+			model("run-1", mkFinding("run-1", "id-1", "Admin Bypass", "a.test", "high", nil, "")),
+			model("run-2", mkFinding("run-2", "id-2", "Admin Bypass", "b.test", "high", nil, "")),
+		}
+		out := all(getVerified)(models)
+		require.Len(t, out, 2)
+	})
+
+	t.Run("artifact plus same asset merges", func(t *testing.T) {
+		models := []*Model{
+			model("run-1", mkFinding("run-1", "id-1", "First wording", "a.test", "high", nil, "art-1")),
+			model("run-2", mkFinding("run-2", "id-2", "Other wording", "a.test", "high", nil, "art-1")),
+		}
+		out := all(getVerified)(models)
+		require.Len(t, out, 1)
+	})
+
+	t.Run("missing severity and asset merged", func(t *testing.T) {
+		models := []*Model{
+			model("run-1", mkFinding("run-1", "id-1", "First view", "", "unknown", []string{"CVE-2021-41773"}, "")),
+			model("run-2", mkFinding("run-2", "id-2", "Second view", "https://app.example.test/admin", "high", []string{"CVE-2021-41773"}, "")),
+		}
+		out := all(getVerified)(models)
+		require.Len(t, out, 1)
+		require.Equal(t, "high", out[0].Severity)
+		require.Equal(t, "https://app.example.test/admin", out[0].AffectedAsset)
+	})
+
+	t.Run("order independent and shuffled inputs", func(t *testing.T) {
+		f1 := mkFinding("run-b", "id-b1", "Shared CVE", "b.test", "high", []string{"CVE-2022-0001"}, "")
+		f2 := mkFinding("run-b", "id-b2", "Distinct finding", "b.test", "low", nil, "")
+		f3 := mkFinding("run-a", "id-a1", "Shared CVE other view", "a.test", "high", []string{"CVE-2022-0001"}, "")
+		f4 := mkFinding("run-a", "id-a2", "Distinct finding two", "a.test", "medium", nil, "")
+		m1 := &Model{RunID: "run-b", VerifiedFindings: []Finding{f1, f2}}
+		m2 := &Model{RunID: "run-a", VerifiedFindings: []Finding{f3, f4}}
+		out1 := mergeFindings([]*Model{m1, m2}, "verified findings", getVerified, nil)
+		// Reverse model order and shuffle findings inside each model.
+		shuf1 := f2
+		m1s := &Model{RunID: "run-b", VerifiedFindings: []Finding{shuf1, f1}}
+		m2s := &Model{RunID: "run-a", VerifiedFindings: []Finding{f4, f3}}
+		out2 := mergeFindings([]*Model{m2s, m1s}, "verified findings", getVerified, nil)
+		b1, err := json.Marshal(out1)
+		require.NoError(t, err)
+		b2, err := json.Marshal(out2)
+		require.NoError(t, err)
+		require.Equal(t, string(b1), string(b2))
+		require.Len(t, out1, 3)
+	})
+
+	t.Run("truncation warns", func(t *testing.T) {
+		findings := make([]Finding, 0, MaxFindingsPerBucket+5)
+		for i := 0; i < MaxFindingsPerBucket+5; i++ {
+			findings = append(findings, mkFinding("run-1", fmt.Sprintf("id-%03d", i), fmt.Sprintf("Unique title %03d", i), fmt.Sprintf("host%03d.test", i), "low", nil, ""))
+		}
+		m := &Model{RunID: "run-1", VerifiedFindings: findings}
+		var warnings []string
+		warn := func(msg string) { warnings = append(warnings, msg) }
+		out := mergeFindings([]*Model{m}, "verified findings", getVerified, warn)
+		require.Len(t, out, MaxFindingsPerBucket)
+		require.Contains(t, strings.Join(warnings, "\n"), "verified findings truncated at 50")
+	})
+}
+
+func TestValidateRollupRejectsTampering(t *testing.T) {
+	f := newFixture(t)
+	r, err := BuildEngagementRollup(f.ctx, f.deps, f.engID)
+	require.NoError(t, err)
+	l, err := BuildEngagementLedger(f.ctx, f.st, f.engID)
+	require.NoError(t, err)
+	require.Empty(t, ValidateRollup(r, *l))
+	require.NotEmpty(t, r.VerifiedFindings)
+	require.NotEmpty(t, r.Appendix.References)
+	require.NotEmpty(t, r.Appendix.PoCs)
+	require.NotEmpty(t, r.Graph.Nodes)
+	require.NotEmpty(t, r.Graph.Edges)
+	require.NotEmpty(t, r.Exploits)
+
+	cloneRollup := func() *EngagementRollup {
+		b, err := json.Marshal(r)
+		require.NoError(t, err)
+		var out EngagementRollup
+		require.NoError(t, json.Unmarshal(b, &out))
+		return &out
+	}
+	findRef := func(rr *EngagementRollup, id string) *Citation {
+		for i := range rr.Appendix.References {
+			if rr.Appendix.References[i].ID == id {
+				return &rr.Appendix.References[i]
+			}
+		}
+		return nil
+	}
+	tests := []struct {
+		name   string
+		mutate func(rr *EngagementRollup)
+	}{
+		{"fabricated run ref", func(rr *EngagementRollup) {
+			rr.Runs = append(rr.Runs, RollupRunRef{
+				RunID: "99999999-0000-0000-0000-000000000000", Goal: "fake", Status: "completed",
+				GeneratedAt: r.GeneratedAt,
+			})
+		}},
+		{"replace run id", func(rr *EngagementRollup) { rr.Runs[0].RunID = "99999999-0000-0000-0000-000000000000" }},
+		{"missing stored run", func(rr *EngagementRollup) { rr.Runs = nil }},
+		{"tamper run goal", func(rr *EngagementRollup) { rr.Runs[0].Goal = "rewritten goal" }},
+		{"tamper run status", func(rr *EngagementRollup) { rr.Runs[0].Status = "failed" }},
+		{"tamper run verified count", func(rr *EngagementRollup) { rr.Runs[0].VerifiedFindings = 0 }},
+		{"tamper run unverified count", func(rr *EngagementRollup) { rr.Runs[0].UnverifiedFindings = 9 }},
+		{"tamper run exploit count", func(rr *EngagementRollup) { rr.Runs[0].Exploits = 0 }},
+		{"negative run count", func(rr *EngagementRollup) { rr.Runs[0].PersistenceEvents = -1 }},
+		{"fabricated related run id", func(rr *EngagementRollup) {
+			rr.VerifiedFindings[0].RelatedRunIDs = append(rr.VerifiedFindings[0].RelatedRunIDs, "99999999-0000-0000-0000-000000000000")
+		}},
+		{"fabricated finding run id", func(rr *EngagementRollup) {
+			rr.VerifiedFindings[0].RunID = "99999999-0000-0000-0000-000000000000"
+		}},
+		{"verified findings cap", func(rr *EngagementRollup) {
+			for len(rr.VerifiedFindings) <= MaxFindingsPerBucket {
+				rr.VerifiedFindings = append(rr.VerifiedFindings, rr.VerifiedFindings[0])
+			}
+		}},
+		{"exploits cap", func(rr *EngagementRollup) {
+			for len(rr.Exploits) <= MaxActionRecords {
+				rr.Exploits = append(rr.Exploits, rr.Exploits[0])
+			}
+		}},
+		{"tamper graph node title", func(rr *EngagementRollup) {
+			for i := range rr.Graph.Nodes {
+				if rr.Graph.Nodes[i].Title != "" {
+					rr.Graph.Nodes[i].Title = "Tampered title"
+					return
+				}
+			}
+		}},
+		{"tamper graph node role", func(rr *EngagementRollup) {
+			for i := range rr.Graph.Nodes {
+				if rr.Graph.Nodes[i].AgentRole != "" {
+					rr.Graph.Nodes[i].AgentRole = "tampered"
+					return
+				}
+			}
+		}},
+		{"fabricated graph node", func(rr *EngagementRollup) {
+			rr.Graph.Nodes = append(rr.Graph.Nodes, GraphNode{ID: "run_x_node_fake", Type: "agent", AgentRole: "recon", Status: "done", Title: "Fake"})
+			rr.Graph.Mermaid = RenderGraphMMD(rr.Graph)
+		}},
+		{"tamper graph edge kind", func(rr *EngagementRollup) {
+			rr.Graph.Edges[0].Kind = "depends_on"
+			rr.Graph.Mermaid = RenderGraphMMD(rr.Graph)
+		}},
+		{"flip citation trust", func(rr *EngagementRollup) {
+			findRef(rr, "kb:CVE-2021-41773:src-nvd").Trust = "verified"
+		}},
+		{"tamper citation sha256", func(rr *EngagementRollup) {
+			findRef(rr, "kb:CVE-2021-41773:src-nvd").SHA256 = strings.Repeat("c", 64)
+		}},
+		{"tamper citation title", func(rr *EngagementRollup) {
+			findRef(rr, "kb:CVE-2021-41773:src-nvd").Title = "Tampered title"
+		}},
+		{"flip poc trust", func(rr *EngagementRollup) {
+			rr.Appendix.PoCs[0].Trust = "trusted"
+		}},
+		{"tamper poc title", func(rr *EngagementRollup) {
+			rr.Appendix.PoCs[0].Title = "Tampered PoC title"
+		}},
+		{"tamper scope client", func(rr *EngagementRollup) { rr.Scope.Client = "Other Corp" }},
+		{"tamper scope rule", func(rr *EngagementRollup) { rr.Scope.ScopeRules[0].Value = "evil.example.test" }},
+		{"tamper policy", func(rr *EngagementRollup) { rr.Scope.PolicySummary.MaxRatePerMin = 999 }},
+		{"too many warnings", func(rr *EngagementRollup) {
+			for i := 0; i < 55; i++ {
+				rr.Warnings = append(rr.Warnings, fmt.Sprintf("warning %d", i))
+			}
+		}},
+		{"oversized warning", func(rr *EngagementRollup) { rr.Warnings = []string{strings.Repeat("w", 301)} }},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			rr := cloneRollup()
+			tc.mutate(rr)
+			require.NotEmpty(t, ValidateRollup(rr, *l), "expected rejection for %s", tc.name)
+		})
+	}
+}
+
+func TestValidateRollupMarkdownStructureAndGrounding(t *testing.T) {
+	f := newFixture(t)
+	r, err := BuildEngagementRollup(f.ctx, f.deps, f.engID)
+	require.NoError(t, err)
+	l, err := BuildEngagementLedger(f.ctx, f.st, f.engID)
+	require.NoError(t, err)
+	for _, lang := range []string{"en", "vi"} {
+		md, err := RenderRollupMarkdown(r, lang)
+		require.NoError(t, err)
+		require.Empty(t, ValidateRollupMarkdown(md, r, lang, *l))
+		require.Empty(t, ValidateRollupMarkdown(md, r, lang))
+	}
+	md, err := RenderRollupMarkdown(r, "en")
+	require.NoError(t, err)
+	require.NotEmpty(t, ValidateRollupMarkdown(md, nil, "en", *l))
+	require.NotEmpty(t, ValidateRollupMarkdown("", r, "en", *l))
+	require.NotEmpty(t, ValidateRollupMarkdown(md, r, "fr", *l))
+	runIDCode := mdCode(r.Runs[0].RunID)
+
+	tests := []struct {
+		name   string
+		mutate func(s string) string
+	}{
+		{"missing heading", func(s string) string { return strings.Replace(s, "## Appendix\n", "", 1) }},
+		{"missing not performed", func(s string) string { return strings.ReplaceAll(s, "not performed", "none") }},
+		{"unverified finding in main findings", func(s string) string {
+			return strings.Replace(s, "## Findings\n", "## Findings\n\n- Case Item ID: `"+fxUnverifiedID+"`\n", 1)
+		}},
+		{"unknown uuid", func(s string) string { return s + "\nsee 99999999-0000-0000-0000-000000000000\n" }},
+		{"ungrounded url", func(s string) string { return s + "\n[x](https://evil.example/x)\n" }},
+		{"javascript link", func(s string) string { return s + "\n[x](javascript:alert(1))\n" }},
+		{"raw html", func(s string) string { return s + "\n<script>alert(1)</script>\n" }},
+		{"missing mermaid", func(s string) string { return strings.Replace(s, "```mermaid", "```text", 1) }},
+		{"tampered run id in table", func(s string) string {
+			return strings.Replace(s, runIDCode, mdCode("fake-run-id"), 1)
+		}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			bad := tc.mutate(md)
+			require.NotEmpty(t, ValidateRollupMarkdown(bad, r, "en", *l), "expected rejection for %s", tc.name)
+		})
+	}
 }

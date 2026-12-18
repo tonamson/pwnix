@@ -262,3 +262,312 @@ func TestValidateMarkdownPersistencePopulatedSection(t *testing.T) {
 	require.NotContains(t, secs["Persistence & Evasion Timeline"], "not performed")
 	require.Contains(t, secs["Persistence & Evasion Timeline"], "T1070.002")
 }
+
+func TestValidateModelNarrativeGroundingAndRendering(t *testing.T) {
+	f := newFixture(t)
+	base := f.build()
+	l := *f.ledger()
+
+	clean := cloneModel(t, base)
+	clean.Narrative = "The review confirmed the admin bypass with *emphasis* and [brackets]."
+	require.Empty(t, ValidateModel(clean, l))
+	md, err := RenderMarkdown(clean, "en")
+	require.NoError(t, err)
+	require.Contains(t, md, "> The review confirmed the admin bypass")
+	require.Contains(t, md, `\*emphasis\*`)
+	require.Empty(t, ValidateMarkdown(md, clean, "en"))
+
+	bad := []struct {
+		name string
+		text string
+	}{
+		{"fabricated uuid", "See 99999999-0000-0000-0000-000000000000 for details."},
+		{"bare https url", "Visit https://evil.example/path for details."},
+		{"bare http url", "Visit http://evil.example/path for details."},
+		{"bare www url", "Visit www.evil.example for details."},
+		{"cve id", "This confirms CVE-2021-41773 on the host."},
+		{"markdown link", "See [details](https://evil.example/path)."},
+		{"markdown image", "See ![image](https://evil.example/path.png)."},
+		{"raw html", "See <script>alert(1)</script>."},
+		{"oversized narrative", strings.Repeat("a", MaxNarrativeRunes+1)},
+	}
+	for _, tc := range bad {
+		t.Run(tc.name, func(t *testing.T) {
+			m := cloneModel(t, base)
+			m.Narrative = tc.text
+			require.NotEmpty(t, ValidateModel(m, l), "expected rejection for %s", tc.name)
+		})
+	}
+	// A UUID in narrative must not whitelist an unknown UUID in rendered markdown.
+	m := cloneModel(t, base)
+	m.Narrative = "See 99999999-0000-0000-0000-000000000000."
+	badMD := "## Executive Summary\n\n> See 99999999-0000-0000-0000-000000000000.\n"
+	require.NotEmpty(t, ValidateMarkdown(badMD, m, "en"))
+}
+
+func TestValidateModelUntrustedProseIsNotFalsePositive(t *testing.T) {
+	f := newFixture(t)
+	base := f.build()
+	l := *f.ledger()
+	m := cloneModel(t, base)
+	m.VerifiedFindings[0].Summary = "Observed javascript:alert(1), UUID 99999999-9999-9999-9999-999999999999, " +
+		"event seq: 123, data:text/html, [x](javascript:alert(1)) and https://internal.example/path."
+	require.Empty(t, ValidateModel(m, l))
+	for _, lang := range []string{"en", "vi"} {
+		md, err := RenderMarkdown(m, lang)
+		require.NoError(t, err)
+		require.Empty(t, ValidateMarkdown(md, m, lang), "lang=%s", lang)
+		require.NotContains(t, md, "](javascript:")
+		require.NotContains(t, md, "<script>")
+		require.Contains(t, md, `https\://internal.example/path`)
+	}
+}
+
+func TestValidateModelRejectsPromotedNonFindingCaseItems(t *testing.T) {
+	f := newFixture(t)
+	noteID := "aaaaaaaa-0000-0000-0000-0000000000a1"
+	require.NoError(t, f.st.CreateCaseItem(f.ctx, domain.CaseItem{
+		ID: noteID, RunID: f.runID, Kind: domain.CaseNote, Trust: domain.CaseTrustDerived,
+		Status: domain.CaseStatusVerified, Title: "A note", ContentJSON: `{"text":"note"}`,
+		ProvenanceAgent: "analyst", ProvenanceNode: "node-recon", ProvenanceSource: "agent_report",
+		ArtifactRefsJSON: "[]", CreatedAt: f.now, UpdatedAt: f.now,
+	}))
+	require.NoError(t, f.st.UpdateCaseItemStatus(f.ctx, fxObsID, domain.CaseStatusVerified, f.now))
+	require.NoError(t, f.st.UpdateCaseItemStatus(f.ctx, fxHypID, domain.CaseStatusVerified, f.now))
+	base := f.build()
+	l := *f.ledger()
+	require.Empty(t, ValidateModel(base, l))
+
+	for _, id := range []string{fxObsID, fxHypID, noteID} {
+		t.Run("forge "+id, func(t *testing.T) {
+			m := cloneModel(t, base)
+			forged := cloneModel(t, base).VerifiedFindings[0]
+			forged.ID = id
+			forged.Title = "Forged finding"
+			forged.Evidence = []EvidenceRef{{Kind: "case_item", ID: id, Excerpt: "forged"}}
+			m.VerifiedFindings = append(m.VerifiedFindings, forged)
+			require.NotEmpty(t, ValidateModel(m, l))
+		})
+	}
+}
+
+func TestValidateModelCitationMetadataBinding(t *testing.T) {
+	f := newFixture(t)
+	base := f.build()
+	l := *f.ledger()
+	require.Empty(t, ValidateModel(base, l))
+
+	findRef := func(m *Model, id string) *Citation {
+		for i := range m.Appendix.References {
+			if m.Appendix.References[i].ID == id {
+				return &m.Appendix.References[i]
+			}
+		}
+		return nil
+	}
+	tests := []struct {
+		name   string
+		mutate func(m *Model)
+	}{
+		{"flip trust to verified", func(m *Model) {
+			c := findRef(m, "kb:CVE-2021-41773:src-nvd")
+			c.Trust = "verified"
+		}},
+		{"change sha256", func(m *Model) {
+			c := findRef(m, "kb:CVE-2021-41773:src-nvd")
+			c.SHA256 = strings.Repeat("f", 64)
+		}},
+		{"change license", func(m *Model) {
+			c := findRef(m, "kb:CVE-2021-41773:src-nvd")
+			c.LicenseNote = "changed license"
+		}},
+		{"change title", func(m *Model) {
+			c := findRef(m, "kb:CVE-2021-41773:src-nvd")
+			c.Title = "Changed title"
+		}},
+		{"swap grounded url", func(m *Model) {
+			a := findRef(m, "kb:CVE-2021-41773:src-nvd")
+			b := findRef(m, "kb_poc:CVE-2021-41773:poc-kb-1")
+			require.NotNil(t, b)
+			a.URL = b.URL
+		}},
+		{"swap grounded id", func(m *Model) {
+			a := findRef(m, "kb:CVE-2021-41773:src-nvd")
+			b := findRef(m, "kb_poc:CVE-2021-41773:poc-kb-1")
+			require.NotNil(t, b)
+			a.ID = b.ID
+		}},
+		{"change fetched_at", func(m *Model) {
+			c := findRef(m, "kb:CVE-2021-41773:src-nvd")
+			c.FetchedAt = c.FetchedAt.Add(time.Hour)
+		}},
+		{"fabricated cve ref", func(m *Model) {
+			m.VerifiedFindings[0].CVERefs = append(m.VerifiedFindings[0].CVERefs, Citation{
+				ID: "cve:CVE-2021-41773", Kind: "kb_source", Title: "NVD entry",
+				URL: "https://nvd.nist.gov/vuln/detail/CVE-2021-41773", CVEID: "CVE-2021-41773", Trust: "verified",
+			})
+		}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			m := cloneModel(t, base)
+			tc.mutate(m)
+			require.NotEmpty(t, ValidateModel(m, l))
+		})
+	}
+}
+
+func TestValidateModelPOCGroundingAndMetadataBinding(t *testing.T) {
+	f := newFixture(t)
+	base := f.build()
+	l := *f.ledger()
+	require.Empty(t, ValidateModel(base, l))
+	require.NotNil(t, base.VerifiedFindings[0].POC)
+
+	tests := []struct {
+		name   string
+		mutate func(m *Model)
+	}{
+		{"fabricated poc id with arbitrary artifact", func(m *Model) {
+			m.Appendix.PoCs = append(m.Appendix.PoCs, POCRef{
+				ID: "poc-inv:" + fxInvHTTP, ArtifactID: f.proofArt.ID,
+				Title: "poc_runner invocation (poc_runner)", Language: "text", SHA256: f.proofArt.SHA256,
+				Trust: "untrusted", ReplayRequirement: ReplayRequirement, InvocationID: fxInvHTTP,
+			})
+		}},
+		{"flip poc trust", func(m *Model) {
+			m.VerifiedFindings[0].POC.Trust = "verified"
+		}},
+		{"change poc sha256", func(m *Model) {
+			m.VerifiedFindings[0].POC.SHA256 = strings.Repeat("e", 64)
+		}},
+		{"change poc title", func(m *Model) {
+			m.VerifiedFindings[0].POC.Title = "Rewritten PoC title"
+		}},
+		{"point poc at non-poc artifact", func(m *Model) {
+			p := *m.VerifiedFindings[0].POC
+			p.ID = f.proofArt.ID
+			p.ArtifactID = f.proofArt.ID
+			m.VerifiedFindings[0].POC = &p
+		}},
+		{"poc non poc_runner invocation", func(m *Model) {
+			m.Appendix.PoCs = append(m.Appendix.PoCs, POCRef{
+				ID: "poc-inv:" + fxInvHTTP, ArtifactID: f.pocArt.ID,
+				Title: "poc_runner invocation (http_fetch)", Language: "python", SHA256: f.pocArt.SHA256,
+				Trust: "untrusted", ReplayRequirement: ReplayRequirement, InvocationID: fxInvHTTP,
+			})
+		}},
+		{"fabricated poc id substring", func(m *Model) {
+			m.Appendix.PoCs = append(m.Appendix.PoCs, POCRef{
+				ID: "poc-inv:prefix-" + fxInvPOC, ArtifactID: f.pocArt.ID,
+				Title: "poc_runner invocation (poc_runner)", Language: "python", SHA256: f.pocArt.SHA256,
+				Trust: "untrusted", ReplayRequirement: ReplayRequirement, InvocationID: fxInvPOC,
+			})
+		}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			m := cloneModel(t, base)
+			tc.mutate(m)
+			require.NotEmpty(t, ValidateModel(m, l))
+		})
+	}
+	// PoC artifact bytes are never embedded in the model JSON.
+	mb, err := json.Marshal(base)
+	require.NoError(t, err)
+	require.NotContains(t, string(mb), "print('poc')")
+}
+
+func TestValidateModelGraphGrounding(t *testing.T) {
+	f := newFixture(t)
+	base := f.build()
+	l := *f.ledger()
+	require.Empty(t, ValidateModel(base, l))
+
+	findNode := func(m *Model, id string) *GraphNode {
+		for i := range m.Graph.Nodes {
+			if m.Graph.Nodes[i].ID == id {
+				return &m.Graph.Nodes[i]
+			}
+		}
+		return nil
+	}
+	tests := []struct {
+		name   string
+		mutate func(m *Model)
+	}{
+		{"tamper node title", func(m *Model) { findNode(m, "node-verify").Title = "Verified all clear" }},
+		{"tamper node role", func(m *Model) { findNode(m, "node-verify").AgentRole = "reporter" }},
+		{"tamper node type", func(m *Model) { findNode(m, "node-verify").Type = "report" }},
+		{"tamper node status", func(m *Model) { findNode(m, "node-verify").Status = "failed" }},
+		{"fabricated node", func(m *Model) {
+			m.Graph.Nodes = append(m.Graph.Nodes, GraphNode{ID: "node-fake", Type: "agent", AgentRole: "recon", Status: "done", Title: "Fake"})
+			m.Graph.Edges = append(m.Graph.Edges, GraphEdge{From: "node-plan", To: "node-fake", Kind: "handoff"})
+			m.Graph.Mermaid = RenderGraphMMD(m.Graph)
+		}},
+		{"tamper edge kind", func(m *Model) {
+			m.Graph.Edges[0].Kind = "depends_on"
+			m.Graph.Mermaid = RenderGraphMMD(m.Graph)
+		}},
+		{"tamper edge direction", func(m *Model) {
+			m.Graph.Edges[0].From, m.Graph.Edges[0].To = m.Graph.Edges[0].To, m.Graph.Edges[0].From
+			m.Graph.Mermaid = RenderGraphMMD(m.Graph)
+		}},
+		{"tamper snapshot seq", func(m *Model) { m.Graph.SnapshotSeq = 9 }},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			m := cloneModel(t, base)
+			tc.mutate(m)
+			require.NotEmpty(t, ValidateModel(m, l))
+		})
+	}
+}
+
+func TestValidateModelScopeMetadataGrounding(t *testing.T) {
+	f := newFixture(t)
+	base := f.build()
+	l := *f.ledger()
+	require.Empty(t, ValidateModel(base, l))
+	tests := []struct {
+		name   string
+		mutate func(m *Model)
+	}{
+		{"client", func(m *Model) { m.Scope.Client = "Other Corp" }},
+		{"contract", func(m *Model) { m.Scope.ContractRef = "CTR-FAKE" }},
+		{"authorized by", func(m *Model) { m.Scope.AuthorizedBy = "Nobody" }},
+		{"validity", func(m *Model) { m.Scope.ValidTo = m.Scope.ValidTo.Add(time.Hour) }},
+		{"scope rule", func(m *Model) { m.Scope.ScopeRules[0].Value = "evil.example.test" }},
+		{"extra scope rule", func(m *Model) {
+			m.Scope.ScopeRules = append(m.Scope.ScopeRules, domain.ScopeRule{ID: "sr-x", EngagementID: f.engID, Type: domain.ScopeDomain, Value: "extra.test"})
+		}},
+		{"policy max rate", func(m *Model) { m.Scope.PolicySummary.MaxRatePerMin = 99 }},
+		{"policy approval mode", func(m *Model) { m.Scope.PolicySummary.ApprovalMode = "strict" }},
+		{"policy sources", func(m *Model) {
+			m.Scope.PolicySummary.PassiveSourcesEnabled = append(m.Scope.PolicySummary.PassiveSourcesEnabled, "evil")
+		}},
+		{"policy packs", func(m *Model) { m.Scope.PolicySummary.AllowedPacksTools = []string{"evil_tool"} }},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			m := cloneModel(t, base)
+			tc.mutate(m)
+			require.NotEmpty(t, ValidateModel(m, l))
+		})
+	}
+}
+
+func TestRenderGraphJavaScriptLabelAndTrailingBackslash(t *testing.T) {
+	g := GraphSection{
+		Nodes: []GraphNode{
+			{ID: "a b", Type: "agent", AgentRole: "recon", Status: "done", Title: "javascript:alert(1)"},
+			{ID: "a-b", Title: `trailing\`},
+		},
+		Edges: []GraphEdge{{From: "a b", To: "a-b", Kind: `handoff\`}},
+	}
+	mmd := RenderGraphMMD(g)
+	require.Contains(t, mmd, `n_a_b["javascript:alert 1 agent/recon/done"]`)
+	require.Contains(t, mmd, `n_a_b_2["trailing\\"]`)
+	require.Contains(t, mmd, `-->|handoff\\|`)
+	require.NotContains(t, mmd, `<script`)
+}

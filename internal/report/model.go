@@ -33,6 +33,9 @@ const (
 	MaxCitations           = 100
 	MaxGraphNodes          = 100
 	MaxGraphEdges          = 200
+	MaxScopeRules          = 200
+	MaxPolicyListEntries   = 200
+	MaxRollupRuns          = 500
 	MaxTechniques          = 20
 	MaxTitleRunes          = 200
 	MaxSummaryRunes        = 1000

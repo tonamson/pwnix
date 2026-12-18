@@ -4,56 +4,169 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"regexp"
 	"sort"
 	"strconv"
 	"strings"
-	"time"
 	"unicode"
 
 	"rtresearch/internal/domain"
 	"rtresearch/internal/store"
 )
 
-// Ledger is the grounding ledger: the complete set of stored IDs, URLs,
-// CVEs and timestamps that a report may reference. Build it from the store
-// with BuildLedger (run) or BuildEngagementLedger (rollup).
+// LedgerRunRef is the stored ground truth for one run included in an
+// engagement rollup.
+type LedgerRunRef struct {
+	Goal               string
+	Status             string
+	VerifiedFindings   int
+	UnverifiedFindings int
+	RejectedFindings   int
+	Exploits           int
+	PersistenceEvents  int
+}
+
+// Ledger is the grounding ledger: the complete set of stored IDs, metadata,
+// URLs, CVEs, graph nodes/edges and timestamps that a report may reference.
+// Build it from the store with BuildLedger (run) or BuildEngagementLedger
+// (rollup).
 type Ledger struct {
-	RunID           string
-	EngagementID    string
-	CaseItems       map[string]bool
-	Artifacts       map[string]bool
-	Invocations     map[string]bool
-	Events          map[int64]bool
-	Nodes           map[string]bool
-	Citations       map[string]bool
-	URLs            map[string]bool
-	CVEs            map[string]bool
-	POCs            map[string]bool
-	CaseStatusKnown bool
-	VerifiedCases   map[string]bool
-	UnverifiedCases map[string]bool
-	RejectedCases   map[string]bool
+	RunID            string
+	EngagementID     string
+	RunIDs           map[string]bool
+	CaseItems        map[string]bool
+	CaseKinds        map[string]domain.CaseKind
+	FindingCases     map[string]bool
+	Artifacts        map[string]bool
+	Invocations      map[string]bool
+	InvocationTools  map[string]string
+	Events           map[int64]bool
+	CaseRuns         map[string]string
+	InvocationRuns   map[string]string
+	EventRuns        map[int64]string
+	Nodes            map[string]bool
+	GraphNodes       map[string]GraphNode
+	GraphEdges       map[string]GraphEdge
+	GraphGroundKnown bool
+	GraphSnapshotSeq int
+	Citations        map[string]bool
+	CitationRecords  map[string]Citation
+	URLs             map[string]bool
+	CVEs             map[string]bool
+	POCs             map[string]bool
+	POCRecords       map[string]POCRef
+	CaseStatusKnown  bool
+	ScopeKnown       bool
+	Scope            ScopeSection
+	RunRefs          map[string]LedgerRunRef
+	VerifiedCases    map[string]bool
+	UnverifiedCases  map[string]bool
+	RejectedCases    map[string]bool
 }
 
 func newLedger() *Ledger {
-	return &Ledger{
-		CaseItems:       map[string]bool{},
-		Artifacts:       map[string]bool{},
-		Invocations:     map[string]bool{},
-		Events:          map[int64]bool{},
-		Nodes:           map[string]bool{},
-		Citations:       map[string]bool{},
-		URLs:            map[string]bool{},
-		CVEs:            map[string]bool{},
-		POCs:            map[string]bool{},
-		VerifiedCases:   map[string]bool{},
-		UnverifiedCases: map[string]bool{},
-		RejectedCases:   map[string]bool{},
+	l := &Ledger{}
+	l.normalize()
+	return l
+}
+
+func (l *Ledger) normalize() {
+	if l.RunIDs == nil {
+		l.RunIDs = map[string]bool{}
+	}
+	if l.CaseItems == nil {
+		l.CaseItems = map[string]bool{}
+	}
+	if l.CaseKinds == nil {
+		l.CaseKinds = map[string]domain.CaseKind{}
+	}
+	if l.FindingCases == nil {
+		l.FindingCases = map[string]bool{}
+	}
+	if l.Artifacts == nil {
+		l.Artifacts = map[string]bool{}
+	}
+	if l.Invocations == nil {
+		l.Invocations = map[string]bool{}
+	}
+	if l.InvocationTools == nil {
+		l.InvocationTools = map[string]string{}
+	}
+	if l.Events == nil {
+		l.Events = map[int64]bool{}
+	}
+	if l.CaseRuns == nil {
+		l.CaseRuns = map[string]string{}
+	}
+	if l.InvocationRuns == nil {
+		l.InvocationRuns = map[string]string{}
+	}
+	if l.EventRuns == nil {
+		l.EventRuns = map[int64]string{}
+	}
+	if l.Nodes == nil {
+		l.Nodes = map[string]bool{}
+	}
+	if l.GraphNodes == nil {
+		l.GraphNodes = map[string]GraphNode{}
+	}
+	if l.GraphEdges == nil {
+		l.GraphEdges = map[string]GraphEdge{}
+	}
+	if l.Citations == nil {
+		l.Citations = map[string]bool{}
+	}
+	if l.CitationRecords == nil {
+		l.CitationRecords = map[string]Citation{}
+	}
+	if l.URLs == nil {
+		l.URLs = map[string]bool{}
+	}
+	if l.CVEs == nil {
+		l.CVEs = map[string]bool{}
+	}
+	if l.POCs == nil {
+		l.POCs = map[string]bool{}
+	}
+	if l.POCRecords == nil {
+		l.POCRecords = map[string]POCRef{}
+	}
+	if l.RunRefs == nil {
+		l.RunRefs = map[string]LedgerRunRef{}
+	}
+	if l.VerifiedCases == nil {
+		l.VerifiedCases = map[string]bool{}
+	}
+	if l.UnverifiedCases == nil {
+		l.UnverifiedCases = map[string]bool{}
+	}
+	if l.RejectedCases == nil {
+		l.RejectedCases = map[string]bool{}
 	}
 }
 
-// BuildLedger loads all grounding IDs for one run from the store.
+func graphEdgeKey(from, to, kind string) string {
+	return from + "\x00" + to + "\x00" + kind
+}
+
+func (l *Ledger) addCitation(c Citation) {
+	if c.ID == "" {
+		return
+	}
+	if _, exists := l.CitationRecords[c.ID]; !exists {
+		l.CitationRecords[c.ID] = c
+	}
+	l.Citations[c.ID] = true
+	if c.URL != "" {
+		l.URLs[c.URL] = true
+	}
+	if c.CVEID != "" {
+		l.CVEs[strings.ToUpper(c.CVEID)] = true
+	}
+}
+
+// BuildLedger loads all grounding IDs and metadata for one run from the store.
 func BuildLedger(ctx context.Context, st *store.Store, runID string) (*Ledger, error) {
 	if st == nil {
 		return nil, errors.New("report: store is required")
@@ -66,23 +179,55 @@ func BuildLedger(ctx context.Context, st *store.Store, runID string) (*Ledger, e
 	if err != nil {
 		return nil, fmt.Errorf("report: ledger load run: %w", err)
 	}
+	eng, err := st.GetEngagement(ctx, run.EngagementID)
+	if err != nil {
+		return nil, fmt.Errorf("report: ledger load engagement: %w", err)
+	}
 	l := newLedger()
 	l.RunID = run.ID
 	l.EngagementID = run.EngagementID
+	l.RunIDs[run.ID] = true
+
+	b := &builder{
+		deps:       Deps{Store: st},
+		ctx:        ctx,
+		run:        run,
+		engagement: eng,
+		warnSeen:   map[string]bool{},
+		arts:       map[string]domain.Artifact{},
+		invByID:    map[string]domain.ToolInvocation{},
+		invByNode:  map[string][]domain.ToolInvocation{},
+		eventSeq:   map[int64]bool{},
+		cveCits:    map[string][]Citation{},
+		pocsByItem: map[string][]POCRef{},
+		pocArtIDs:  map[string]bool{},
+	}
+	scope, err := b.buildScope()
+	if err != nil {
+		return nil, err
+	}
+	l.Scope = scope
+	l.ScopeKnown = true
 
 	items, err := st.ListCaseItemsByRun(ctx, runID)
 	if err != nil {
 		return nil, fmt.Errorf("report: ledger list case items: %w", err)
 	}
+	b.items = items
 	cveSet := map[string]bool{}
 	for _, item := range items {
 		l.CaseItems[item.ID] = true
-		if item.Status == domain.CaseStatusRejected {
-			l.RejectedCases[item.ID] = true
-		} else if caseVerified(item) {
-			l.VerifiedCases[item.ID] = true
-		} else {
-			l.UnverifiedCases[item.ID] = true
+		l.CaseKinds[item.ID] = item.Kind
+		l.CaseRuns[item.ID] = run.ID
+		if item.Kind == domain.CaseFinding {
+			l.FindingCases[item.ID] = true
+			if item.Status == domain.CaseStatusRejected {
+				l.RejectedCases[item.ID] = true
+			} else if caseVerified(item) {
+				l.VerifiedCases[item.ID] = true
+			} else {
+				l.UnverifiedCases[item.ID] = true
+			}
 		}
 		for _, cve := range extractCVEs(item.ContentJSON) {
 			cveSet[cve] = true
@@ -95,11 +240,12 @@ func BuildLedger(ctx context.Context, st *store.Store, runID string) (*Ledger, e
 	if err != nil {
 		return nil, fmt.Errorf("report: ledger list artifacts: %w", err)
 	}
+	b.artList = arts
 	for _, a := range arts {
 		l.Artifacts[a.ID] = true
-		if u, ok := safeHTTPURL(a.Provenance); ok {
-			l.URLs[u] = true
-			l.Citations["artifact:"+a.ID] = true
+		b.arts[a.ID] = a
+		if c, ok := artifactCitation(a.ID, sanitizeInline(a.Provenance, 300), sanitizeInline(a.SHA256, 128), sanitizeInline(a.Trust, 40), a.CreatedAt); ok {
+			l.addCitation(c)
 		}
 	}
 
@@ -107,17 +253,25 @@ func BuildLedger(ctx context.Context, st *store.Store, runID string) (*Ledger, e
 	if err != nil {
 		return nil, fmt.Errorf("report: ledger list tool invocations: %w", err)
 	}
+	b.invocations = invs
 	for _, inv := range invs {
 		l.Invocations[inv.ID] = true
-		l.POCs["poc-inv:"+inv.ID] = true
+		l.InvocationTools[inv.ID] = inv.ToolName
+		l.InvocationRuns[inv.ID] = run.ID
+		b.invByID[inv.ID] = inv
+		b.invByNode[inv.NodeID] = append(b.invByNode[inv.NodeID], inv)
 	}
 
-	nodes, err := st.ListNodesByRun(ctx, runID)
-	if err != nil {
-		return nil, fmt.Errorf("report: ledger list nodes: %w", err)
-	}
-	for _, n := range nodes {
+	srcNodes, srcEdges, seq, _ := loadGraphSource(ctx, st, runID)
+	cleanGraph := cleanGraphSection(srcNodes, srcEdges, seq)
+	l.GraphGroundKnown = true
+	l.GraphSnapshotSeq = seq
+	for _, n := range cleanGraph.Nodes {
 		l.Nodes[n.ID] = true
+		l.GraphNodes[n.ID] = n
+	}
+	for _, e := range cleanGraph.Edges {
+		l.GraphEdges[graphEdgeKey(e.From, e.To, e.Kind)] = e
 	}
 
 	events, _, err := loadAllRunEvents(ctx, st, runID)
@@ -126,6 +280,7 @@ func BuildLedger(ctx context.Context, st *store.Store, runID string) (*Ledger, e
 	}
 	for _, ev := range events {
 		l.Events[ev.Seq] = true
+		l.EventRuns[ev.Seq] = run.ID
 	}
 
 	cveList := make([]string, 0, len(cveSet))
@@ -139,20 +294,19 @@ func BuildLedger(ctx context.Context, st *store.Store, runID string) (*Ledger, e
 			return nil, fmt.Errorf("report: ledger load KB citations for %s: %w", cve, err)
 		}
 		for _, c := range cits {
-			l.Citations[c.ID] = true
-			if c.URL != "" {
-				l.URLs[c.URL] = true
-			}
-			if c.CVEID != "" {
-				l.CVEs[strings.ToUpper(c.CVEID)] = true
-			}
+			l.addCitation(c)
 		}
+	}
+
+	for id, p := range b.collectPOCRefs() {
+		l.POCs[id] = true
+		l.POCRecords[id] = p
 	}
 	return l, nil
 }
 
-// BuildEngagementLedger loads the union grounding IDs for all runs of an
-// engagement (used to validate engagement rollups).
+// BuildEngagementLedger loads the union grounding IDs and metadata for all
+// runs of an engagement (used to validate engagement rollups).
 func BuildEngagementLedger(ctx context.Context, st *store.Store, engagementID string) (*Ledger, error) {
 	if st == nil {
 		return nil, errors.New("report: store is required")
@@ -161,7 +315,8 @@ func BuildEngagementLedger(ctx context.Context, st *store.Store, engagementID st
 	if engagementID == "" {
 		return nil, errors.New("report: engagement id is required")
 	}
-	if _, err := st.GetEngagement(ctx, engagementID); err != nil {
+	eng, err := st.GetEngagement(ctx, engagementID)
+	if err != nil {
 		return nil, fmt.Errorf("report: ledger load engagement: %w", err)
 	}
 	runs, err := st.ListRunsByEngagement(ctx, engagementID)
@@ -170,13 +325,30 @@ func BuildEngagementLedger(ctx context.Context, st *store.Store, engagementID st
 	}
 	out := newLedger()
 	out.EngagementID = engagementID
+	scopeBuilder := &builder{deps: Deps{Store: st}, ctx: ctx, engagement: eng, warnSeen: map[string]bool{}}
+	scope, err := scopeBuilder.buildScope()
+	if err != nil {
+		return nil, err
+	}
+	out.Scope = scope
+	out.ScopeKnown = true
+	out.GraphGroundKnown = true
+	out.GraphSnapshotSeq = 0
+
 	for _, r := range runs {
 		l, err := BuildLedger(ctx, st, r.ID)
 		if err != nil {
 			return nil, err
 		}
+		out.RunIDs[r.ID] = true
 		for id := range l.CaseItems {
 			out.CaseItems[id] = true
+		}
+		for id, kind := range l.CaseKinds {
+			out.CaseKinds[id] = kind
+		}
+		for id := range l.FindingCases {
+			out.FindingCases[id] = true
 		}
 		for id := range l.Artifacts {
 			out.Artifacts[id] = true
@@ -184,11 +356,28 @@ func BuildEngagementLedger(ctx context.Context, st *store.Store, engagementID st
 		for id := range l.Invocations {
 			out.Invocations[id] = true
 		}
+		for id, tool := range l.InvocationTools {
+			out.InvocationTools[id] = tool
+		}
 		for seq := range l.Events {
 			out.Events[seq] = true
 		}
+		for id, run := range l.CaseRuns {
+			out.CaseRuns[id] = run
+		}
+		for id, run := range l.InvocationRuns {
+			out.InvocationRuns[id] = run
+		}
+		for seq, run := range l.EventRuns {
+			out.EventRuns[seq] = run
+		}
 		for id := range l.Nodes {
 			out.Nodes[id] = true
+		}
+		for id, c := range l.CitationRecords {
+			if _, exists := out.CitationRecords[id]; !exists {
+				out.CitationRecords[id] = c
+			}
 		}
 		for id := range l.Citations {
 			out.Citations[id] = true
@@ -202,6 +391,11 @@ func BuildEngagementLedger(ctx context.Context, st *store.Store, engagementID st
 		for id := range l.POCs {
 			out.POCs[id] = true
 		}
+		for id, p := range l.POCRecords {
+			if _, exists := out.POCRecords[id]; !exists {
+				out.POCRecords[id] = p
+			}
+		}
 		for id := range l.VerifiedCases {
 			out.VerifiedCases[id] = true
 		}
@@ -210,6 +404,44 @@ func BuildEngagementLedger(ctx context.Context, st *store.Store, engagementID st
 		}
 		for id := range l.RejectedCases {
 			out.RejectedCases[id] = true
+		}
+		// Prefixed graph ground truth matches the rollup's collision-free IDs.
+		prefix := "run_" + sanitizeInline(r.ID, 64) + "_"
+		for id, n := range l.GraphNodes {
+			newID := sanitizeInline(prefix+id, GraphIDRunes)
+			node := n
+			node.ID = newID
+			out.Nodes[newID] = true
+			out.GraphNodes[newID] = node
+		}
+		for _, e := range l.GraphEdges {
+			from := sanitizeInline(prefix+e.From, GraphIDRunes)
+			to := sanitizeInline(prefix+e.To, GraphIDRunes)
+			kind := sanitizeInline(e.Kind, 40)
+			if kind == "" {
+				kind = "edge"
+			}
+			if _, okF := out.GraphNodes[from]; !okF {
+				continue
+			}
+			if _, okT := out.GraphNodes[to]; !okT {
+				continue
+			}
+			edge := GraphEdge{From: from, To: to, Kind: kind}
+			out.GraphEdges[graphEdgeKey(from, to, kind)] = edge
+		}
+		m, err := BuildRunReport(ctx, Deps{Store: st}, r.ID)
+		if err != nil {
+			return nil, fmt.Errorf("report: ledger run %q: %w", r.ID, err)
+		}
+		out.RunRefs[r.ID] = LedgerRunRef{
+			Goal:               m.Goal,
+			Status:             m.Status,
+			VerifiedFindings:   len(m.VerifiedFindings),
+			UnverifiedFindings: len(m.UnverifiedFindings),
+			RejectedFindings:   len(m.RejectedFindings),
+			Exploits:           len(m.Exploits),
+			PersistenceEvents:  len(m.PersistenceTimeline),
 		}
 	}
 	out.CaseStatusKnown = len(runs) > 0
@@ -228,16 +460,15 @@ func hasControlOrFormat(s string, allowNewline bool) bool {
 	return false
 }
 
-func (l *Ledger) hasCaseItem(id string) bool { return l != nil && l.CaseItems[id] }
-func (l *Ledger) hasArtifact(id string) bool { return l != nil && l.Artifacts[id] }
-func (l *Ledger) hasInvocation(id string) bool {
-	return l != nil && l.Invocations[id]
-}
-func (l *Ledger) hasEvent(seq int64) bool    { return l != nil && l.Events[seq] }
-func (l *Ledger) hasCitation(id string) bool { return l != nil && l.Citations[id] }
-func (l *Ledger) hasURL(u string) bool       { return l != nil && l.URLs[u] }
-func (l *Ledger) hasCVE(cve string) bool     { return l != nil && l.CVEs[strings.ToUpper(cve)] }
-func (l *Ledger) hasPOC(id string) bool      { return l != nil && l.POCs[id] }
+func (l *Ledger) hasRun(id string) bool        { return l != nil && l.RunIDs[id] }
+func (l *Ledger) hasCaseItem(id string) bool   { return l != nil && l.CaseItems[id] }
+func (l *Ledger) hasArtifact(id string) bool   { return l != nil && l.Artifacts[id] }
+func (l *Ledger) hasInvocation(id string) bool { return l != nil && l.Invocations[id] }
+func (l *Ledger) hasEvent(seq int64) bool      { return l != nil && l.Events[seq] }
+func (l *Ledger) hasCitation(id string) bool   { return l != nil && l.Citations[id] }
+func (l *Ledger) hasURL(u string) bool         { return l != nil && l.URLs[u] }
+func (l *Ledger) hasCVE(cve string) bool       { return l != nil && l.CVEs[strings.ToUpper(cve)] }
+func (l *Ledger) hasPOC(id string) bool        { return l != nil && l.POCs[id] }
 
 type validator struct {
 	errs []error
@@ -256,11 +487,15 @@ func (v *validator) text(path, s string, max int, allowNewline bool) {
 	}
 }
 
+func citationMatches(c, rec Citation) bool {
+	return c.ID == rec.ID && c.Kind == rec.Kind && c.Title == rec.Title && c.URL == rec.URL &&
+		c.CVEID == rec.CVEID && c.FetchedAt.Equal(rec.FetchedAt) && c.SHA256 == rec.SHA256 &&
+		c.LicenseNote == rec.LicenseNote && c.Trust == rec.Trust
+}
+
 func (v *validator) citation(path string, c Citation, l *Ledger) {
 	if strings.TrimSpace(c.ID) == "" {
 		v.addf("%s: citation id is required", path)
-	} else if !l.hasCitation(c.ID) && !(c.Kind == "cve" && c.URL == "" && c.CVEID != "" && l.hasCVE(c.CVEID)) {
-		v.addf("%s: citation %q is not grounded in stored references", path, c.ID)
 	}
 	v.text(path+".id", c.ID, 300, false)
 	v.text(path+".kind", c.Kind, 60, false)
@@ -285,6 +520,48 @@ func (v *validator) citation(path string, c Citation, l *Ledger) {
 			v.addf("%s: citation CVE %q is not present in stored case/KB data", path, c.CVEID)
 		}
 	}
+	if strings.TrimSpace(c.ID) != "" {
+		rec, ok := l.CitationRecords[c.ID]
+		if !ok {
+			v.addf("%s: citation %q is not grounded in stored references", path, c.ID)
+			return
+		}
+		if !citationMatches(c, rec) {
+			if c.Kind != rec.Kind {
+				v.addf("%s: citation %q kind %q does not match stored kind %q", path, c.ID, c.Kind, rec.Kind)
+			}
+			if c.Title != rec.Title {
+				v.addf("%s: citation %q title does not match stored metadata", path, c.ID)
+			}
+			if c.URL != rec.URL {
+				v.addf("%s: citation %q URL does not match stored metadata", path, c.ID)
+			}
+			if c.CVEID != rec.CVEID {
+				v.addf("%s: citation %q CVE does not match stored metadata", path, c.ID)
+			}
+			if !c.FetchedAt.Equal(rec.FetchedAt) {
+				v.addf("%s: citation %q fetched_at does not match stored metadata", path, c.ID)
+			}
+			if c.SHA256 != rec.SHA256 {
+				v.addf("%s: citation %q sha256 does not match stored metadata", path, c.ID)
+			}
+			if c.LicenseNote != rec.LicenseNote {
+				v.addf("%s: citation %q license does not match stored metadata", path, c.ID)
+			}
+			if c.Trust != rec.Trust {
+				v.addf("%s: citation %q trust %q does not match stored trust %q", path, c.ID, c.Trust, rec.Trust)
+			}
+		}
+	}
+}
+
+// pocMatches binds the PoC to the stored PoC/artifact metadata. CaseItemID and
+// InvocationID differ legitimately per referencing finding and are grounded
+// separately.
+func pocMatches(p, rec POCRef) bool {
+	return p.ID == rec.ID && p.ArtifactID == rec.ArtifactID && p.Title == rec.Title &&
+		p.Language == rec.Language && p.SHA256 == rec.SHA256 && p.Trust == rec.Trust &&
+		p.ReplayRequirement == rec.ReplayRequirement
 }
 
 func (v *validator) poc(path string, p POCRef, l *Ledger) {
@@ -303,8 +580,12 @@ func (v *validator) poc(path string, p POCRef, l *Ledger) {
 	if p.ArtifactID != "" && !l.hasArtifact(p.ArtifactID) {
 		v.addf("%s: PoC %q references unknown artifact %q", path, p.ID, p.ArtifactID)
 	}
-	if p.InvocationID != "" && !l.hasInvocation(p.InvocationID) {
-		v.addf("%s: PoC %q references unknown invocation %q", path, p.ID, p.InvocationID)
+	if p.InvocationID != "" {
+		if !l.hasInvocation(p.InvocationID) {
+			v.addf("%s: PoC %q references unknown invocation %q", path, p.ID, p.InvocationID)
+		} else if tool, ok := l.InvocationTools[p.InvocationID]; ok && tool != "poc_runner" {
+			v.addf("%s: PoC %q invocation %q is not a poc_runner invocation", path, p.ID, p.InvocationID)
+		}
 	}
 	if p.CaseItemID != "" && !l.hasCaseItem(p.CaseItemID) {
 		v.addf("%s: PoC %q references unknown case item %q", path, p.ID, p.CaseItemID)
@@ -312,21 +593,32 @@ func (v *validator) poc(path string, p POCRef, l *Ledger) {
 	if !strings.Contains(p.ReplayRequirement, "poc_runner") || !strings.Contains(strings.ToLower(p.ReplayRequirement), "approval") {
 		v.addf("%s: PoC %q must state poc_runner + approval replay requirement", path, p.ID)
 	}
-	groundedID := false
-	if p.ArtifactID != "" && p.ID == p.ArtifactID {
-		groundedID = true
-	}
-	if p.ID != "" && l.hasPOC(p.ID) {
-		groundedID = true
-	}
-	if p.ID != "" && l.hasArtifact(p.ID) {
-		groundedID = true
-	}
-	if p.ID != "" && p.InvocationID != "" && strings.Contains(p.ID, p.InvocationID) {
-		groundedID = true
-	}
-	if !groundedID {
-		v.addf("%s: PoC %q id is not grounded", path, p.ID)
+	if strings.TrimSpace(p.ID) != "" {
+		rec, ok := l.POCRecords[p.ID]
+		if !ok {
+			v.addf("%s: PoC %q is not grounded in stored PoC references", path, p.ID)
+			return
+		}
+		if !pocMatches(p, rec) {
+			if p.Title != rec.Title {
+				v.addf("%s: PoC %q title does not match stored metadata", path, p.ID)
+			}
+			if p.ArtifactID != rec.ArtifactID {
+				v.addf("%s: PoC %q artifact does not match stored metadata", path, p.ID)
+			}
+			if p.SHA256 != rec.SHA256 {
+				v.addf("%s: PoC %q sha256 does not match stored metadata", path, p.ID)
+			}
+			if p.Trust != rec.Trust {
+				v.addf("%s: PoC %q trust does not match stored metadata", path, p.ID)
+			}
+			if p.Language != rec.Language {
+				v.addf("%s: PoC %q language does not match stored metadata", path, p.ID)
+			}
+			if p.ReplayRequirement != rec.ReplayRequirement {
+				v.addf("%s: PoC %q replay requirement does not match stored metadata", path, p.ID)
+			}
+		}
 	}
 }
 
@@ -403,8 +695,34 @@ func (v *validator) action(path string, a ActionRecord, l *Ledger, persistence b
 	if a.InvocationID == "" && a.EventSeq == 0 && a.CaseItemID == "" {
 		v.addf("%s: action record has no stored source (invocation, event or case item)", path)
 	}
-	if a.RunID != "" && l != nil && l.RunID != "" && a.RunID != l.RunID {
-		v.addf("%s: action run_id %q does not belong to ledger run %q", path, a.RunID, l.RunID)
+	if l != nil {
+		if l.RunID != "" {
+			if a.RunID != "" && a.RunID != l.RunID {
+				v.addf("%s: action run_id %q does not belong to ledger run %q", path, a.RunID, l.RunID)
+			}
+		} else {
+			if a.RunID == "" {
+				v.addf("%s: action run_id is required for an engagement rollup", path)
+			} else if !l.hasRun(a.RunID) {
+				v.addf("%s: action run_id %q is not a known engagement run", path, a.RunID)
+			} else {
+				if a.EventSeq > 0 {
+					if owner, ok := l.EventRuns[a.EventSeq]; ok && owner != a.RunID {
+						v.addf("%s: event seq %d belongs to run %q, not %q", path, a.EventSeq, owner, a.RunID)
+					}
+				}
+				if a.InvocationID != "" {
+					if owner, ok := l.InvocationRuns[a.InvocationID]; ok && owner != a.RunID {
+						v.addf("%s: invocation %q belongs to run %q, not %q", path, a.InvocationID, owner, a.RunID)
+					}
+				}
+				if a.CaseItemID != "" {
+					if owner, ok := l.CaseRuns[a.CaseItemID]; ok && owner != a.RunID {
+						v.addf("%s: case item %q belongs to run %q, not %q", path, a.CaseItemID, owner, a.RunID)
+					}
+				}
+			}
+		}
 	}
 	if len(a.ArtifactIDs) > 20 {
 		v.addf("%s: too many artifact ids (%d)", path, len(a.ArtifactIDs))
@@ -459,6 +777,9 @@ func (v *validator) finding(path string, f Finding, l *Ledger, expectedStatus st
 		v.addf("%s: verification_status must be %q, got %q", path, expectedStatus, f.VerificationStatus)
 	}
 	if l != nil && l.CaseStatusKnown && f.ID != "" {
+		if !l.FindingCases[f.ID] {
+			v.addf("%s: finding %q is not a finding-kind case item", path, f.ID)
+		}
 		switch expectedStatus {
 		case "verified":
 			if !l.VerifiedCases[f.ID] {
@@ -472,6 +793,37 @@ func (v *validator) finding(path string, f Finding, l *Ledger, expectedStatus st
 			if !l.RejectedCases[f.ID] {
 				v.addf("%s: finding %q is not rejected in stored case state", path, f.ID)
 			}
+		}
+	}
+	if l != nil {
+		if l.RunID != "" {
+			if f.RunID != "" && f.RunID != l.RunID {
+				v.addf("%s: finding run_id %q does not belong to ledger run %q", path, f.RunID, l.RunID)
+			}
+		} else {
+			if f.RunID == "" {
+				v.addf("%s: finding run_id is required for an engagement rollup", path)
+			} else if !l.hasRun(f.RunID) {
+				v.addf("%s: finding run_id %q is not a known engagement run", path, f.RunID)
+			}
+		}
+	}
+	if len(f.RelatedRunIDs) > MaxRollupRuns {
+		v.addf("%s: too many related run ids (%d)", path, len(f.RelatedRunIDs))
+	}
+	relatedSeen := map[string]bool{}
+	for i, rid := range f.RelatedRunIDs {
+		p := fmt.Sprintf("%s.related_run_ids[%d]", path, i)
+		v.text(p, rid, 120, false)
+		if rid == "" {
+			v.addf("%s: related run id is empty", p)
+		}
+		if relatedSeen[rid] {
+			v.addf("%s: duplicate related run id %q", p, rid)
+		}
+		relatedSeen[rid] = true
+		if l != nil && len(l.RunIDs) > 0 && !l.hasRun(rid) {
+			v.addf("%s: related run id %q is not a known engagement run", p, rid)
 		}
 	}
 	if len(f.ReproductionSteps) > MaxStepsPerFinding {
@@ -506,13 +858,10 @@ func (v *validator) finding(path string, f Finding, l *Ledger, expectedStatus st
 	if f.POC != nil {
 		v.poc(path+".poc", *f.POC, l)
 	}
-	for i, rid := range f.RelatedRunIDs {
-		v.text(fmt.Sprintf("%s.related_run_ids[%d]", path, i), rid, 120, false)
-	}
 }
 
 func validateStatsRules(v *validator, rules []string, path string) {
-	if len(rules) > 200 {
+	if len(rules) > MaxPolicyListEntries {
 		v.addf("%s: too many entries (%d)", path, len(rules))
 	}
 	for i, r := range rules {
@@ -525,7 +874,7 @@ func validateScope(v *validator, s ScopeSection) {
 	v.text("scope.client", s.Client, MaxTitleRunes, false)
 	v.text("scope.contract_ref", s.ContractRef, MaxTitleRunes, false)
 	v.text("scope.authorized_by", s.AuthorizedBy, MaxTitleRunes, false)
-	if len(s.ScopeRules) > 200 {
+	if len(s.ScopeRules) > MaxScopeRules {
 		v.addf("scope.scope_rules: too many rules (%d)", len(s.ScopeRules))
 	}
 	for i, r := range s.ScopeRules {
@@ -541,9 +890,64 @@ func validateScope(v *validator, s ScopeSection) {
 	validateStatsRules(v, s.PolicySummary.AllowedPacksTools, "scope.policy_summary.allowed_packs_tools")
 }
 
-func validateGraph(v *validator, g GraphSection) {
+func validateScopeGround(v *validator, s ScopeSection, l *Ledger) {
+	if l == nil || !l.ScopeKnown {
+		return
+	}
+	want := l.Scope
+	if s.EngagementName != want.EngagementName {
+		v.addf("scope.engagement_name does not match stored engagement metadata")
+	}
+	if s.Client != want.Client {
+		v.addf("scope.client does not match stored engagement metadata")
+	}
+	if s.ContractRef != want.ContractRef {
+		v.addf("scope.contract_ref does not match stored engagement metadata")
+	}
+	if s.AuthorizedBy != want.AuthorizedBy {
+		v.addf("scope.authorized_by does not match stored engagement metadata")
+	}
+	if !s.ValidFrom.Equal(want.ValidFrom) {
+		v.addf("scope.valid_from does not match stored engagement metadata")
+	}
+	if !s.ValidTo.Equal(want.ValidTo) {
+		v.addf("scope.valid_to does not match stored engagement metadata")
+	}
+	if !reflect.DeepEqual(s.ScopeRules, want.ScopeRules) {
+		v.addf("scope.scope_rules does not match stored scope rules")
+	}
+	if s.PolicySummary.Present != want.PolicySummary.Present {
+		v.addf("scope.policy_summary.present does not match stored policy")
+	}
+	if s.PolicySummary.ApprovalMode != want.PolicySummary.ApprovalMode {
+		v.addf("scope.policy_summary.approval_mode does not match stored policy")
+	}
+	if !reflect.DeepEqual(s.PolicySummary.PassiveSourcesEnabled, want.PolicySummary.PassiveSourcesEnabled) {
+		v.addf("scope.policy_summary.passive_sources_enabled does not match stored policy")
+	}
+	if !reflect.DeepEqual(s.PolicySummary.AllowedPacksTools, want.PolicySummary.AllowedPacksTools) {
+		v.addf("scope.policy_summary.allowed_packs_tools does not match stored policy")
+	}
+	if s.PolicySummary.MaxRatePerMin != want.PolicySummary.MaxRatePerMin {
+		v.addf("scope.policy_summary.max_rate_per_min does not match stored policy")
+	}
+	if s.PolicySummary.AutoWebResearch != want.PolicySummary.AutoWebResearch {
+		v.addf("scope.policy_summary.auto_web_research does not match stored policy")
+	}
+	if s.PolicySummary.CVEWatchEnabled != want.PolicySummary.CVEWatchEnabled {
+		v.addf("scope.policy_summary.cve_watch_enabled does not match stored policy")
+	}
+	if s.PolicySummary.DefaultBudgetTokens != want.PolicySummary.DefaultBudgetTokens {
+		v.addf("scope.policy_summary.default_budget_tokens does not match stored policy")
+	}
+}
+
+func validateGraph(v *validator, g GraphSection, l *Ledger) {
 	if g.SnapshotSeq < 0 {
 		v.addf("graph.snapshot_seq must be >= 0")
+	}
+	if l != nil && l.GraphGroundKnown && g.SnapshotSeq != l.GraphSnapshotSeq {
+		v.addf("graph.snapshot_seq %d does not match grounded snapshot seq %d", g.SnapshotSeq, l.GraphSnapshotSeq)
 	}
 	if len(g.Nodes) > MaxGraphNodes {
 		v.addf("graph.nodes exceeds %d (%d)", MaxGraphNodes, len(g.Nodes))
@@ -565,6 +969,25 @@ func validateGraph(v *validator, g GraphSection) {
 		v.text(p+".agent_role", n.AgentRole, 60, false)
 		v.text(p+".status", n.Status, 40, false)
 		v.text(p+".title", n.Title, MaxTitleRunes, false)
+		if l != nil {
+			rec, ok := l.GraphNodes[n.ID]
+			if !ok {
+				v.addf("%s: node %q is not grounded in stored graph data", p, n.ID)
+			} else {
+				if n.Type != rec.Type {
+					v.addf("%s: node %q type %q does not match stored type %q", p, n.ID, n.Type, rec.Type)
+				}
+				if n.AgentRole != rec.AgentRole {
+					v.addf("%s: node %q agent_role %q does not match stored role %q", p, n.ID, n.AgentRole, rec.AgentRole)
+				}
+				if n.Status != rec.Status {
+					v.addf("%s: node %q status %q does not match stored status %q", p, n.ID, n.Status, rec.Status)
+				}
+				if n.Title != rec.Title {
+					v.addf("%s: node %q title does not match stored title", p, n.ID)
+				}
+			}
+		}
 	}
 	for i, e := range g.Edges {
 		p := fmt.Sprintf("graph.edges[%d]", i)
@@ -573,6 +996,17 @@ func validateGraph(v *validator, g GraphSection) {
 		}
 		if !nodeIDs[e.To] {
 			v.addf("%s: to node %q does not exist", p, e.To)
+		}
+		if l != nil {
+			if _, ok := l.GraphNodes[e.From]; !ok {
+				v.addf("%s: from node %q is not grounded in stored graph data", p, e.From)
+			}
+			if _, ok := l.GraphNodes[e.To]; !ok {
+				v.addf("%s: to node %q is not grounded in stored graph data", p, e.To)
+			}
+			if _, ok := l.GraphEdges[graphEdgeKey(e.From, e.To, e.Kind)]; !ok {
+				v.addf("%s: edge %q -> %q (%q) is not grounded in stored graph edges", p, e.From, e.To, e.Kind)
+			}
 		}
 		v.text(p+".kind", e.Kind, 40, false)
 	}
@@ -585,7 +1019,7 @@ func validateGraph(v *validator, g GraphSection) {
 		if hasControlOrFormat(g.Mermaid, true) {
 			v.addf("graph.mermaid contains control or format characters")
 		}
-		if strings.Contains(strings.ToLower(g.Mermaid), "<script") || strings.Contains(strings.ToLower(g.Mermaid), "javascript:") {
+		if strings.Contains(strings.ToLower(g.Mermaid), "<script") {
 			v.addf("graph.mermaid contains unsafe markup")
 		}
 		if utf8Len(g.Mermaid) > 200000 {
@@ -646,40 +1080,534 @@ func validateAppendix(v *validator, a AppendixSection, l *Ledger) {
 	}
 }
 
+var (
+	rawHTMLPattern    = regexp.MustCompile(`(?i)<\s*/?\s*[a-z][a-z0-9]*(?:\s[^>]*)?>`)
+	mdLinkPattern     = regexp.MustCompile(`\]\(([^)\s]*)\)`)
+	mdLabelPattern    = regexp.MustCompile("(?i)(Case Item|Finding|Artifact|Invocation|PoC|Citation) ID: `([^`]+)`")
+	mdLabelPatternVI  = regexp.MustCompile("(?i)(Mã case item|Mã artifact|Mã invocation|Mã PoC|Mã trích dẫn): `([^`]+)`")
+	mdEventSeqPattern = regexp.MustCompile(`(?i)event[_ ]seq\s*[:=]\s*(\d+)`)
+	uuidPattern       = regexp.MustCompile(`(?i)[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`)
+	narrativeURLRe    = regexp.MustCompile(`(?i)\b(?:https?://|www\.)`)
+	narrativeMDLinkRe = regexp.MustCompile(`!?\[[^\]\n]*\]\s*(?:\([^)\n]*\)|\[[^\]\n]*\])`)
+)
+
+func collectUUIDs(s string, set map[string]bool) {
+	for _, m := range uuidPattern.FindAllString(s, -1) {
+		set[strings.ToLower(m)] = true
+	}
+}
+
+func validateNarrative(v *validator, s string) {
+	v.text("model.narrative", s, MaxNarrativeRunes, true)
+	if strings.TrimSpace(s) == "" {
+		return
+	}
+	if uuidPattern.MatchString(s) {
+		v.addf("model.narrative must not contain raw UUIDs")
+	}
+	if narrativeURLRe.MatchString(s) {
+		v.addf("model.narrative must not contain bare URLs")
+	}
+	if cvePattern.MatchString(s) {
+		v.addf("model.narrative must not contain bare CVE identifiers")
+	}
+	if narrativeMDLinkRe.MatchString(s) {
+		v.addf("model.narrative must not contain markdown link or image syntax")
+	}
+	if rawHTMLPattern.MatchString(s) {
+		v.addf("model.narrative must not contain raw HTML")
+	}
+}
+
+type markdownGrounding struct {
+	known        map[string]bool
+	labelSets    map[string]map[string]bool
+	eventSeqs    map[int64]bool
+	allowedLinks map[string]bool
+	proseUUIDs   map[string]bool
+	proseSeqs    map[int64]bool
+}
+
+func newMarkdownGrounding() *markdownGrounding {
+	return &markdownGrounding{
+		known:        map[string]bool{},
+		eventSeqs:    map[int64]bool{},
+		allowedLinks: map[string]bool{},
+		proseUUIDs:   map[string]bool{},
+		proseSeqs:    map[int64]bool{},
+		labelSets: map[string]map[string]bool{
+			"case item":  {},
+			"artifact":   {},
+			"invocation": {},
+			"poc":        {},
+			"citation":   {},
+		},
+	}
+}
+
+func (g *markdownGrounding) add(s string) {
+	if s == "" {
+		return
+	}
+	g.known[s] = true
+	collectUUIDs(s, g.known)
+}
+
+func (g *markdownGrounding) addURL(raw string) {
+	if raw == "" {
+		return
+	}
+	if target, ok := mdLinkTarget(raw); ok {
+		g.allowedLinks[target] = true
+	}
+}
+
+func (g *markdownGrounding) addEventSeq(seq int64) {
+	if seq > 0 {
+		g.eventSeqs[seq] = true
+	}
+}
+
+func (g *markdownGrounding) addProse(s string) {
+	if s == "" {
+		return
+	}
+	collectUUIDs(s, g.proseUUIDs)
+	for _, match := range mdEventSeqPattern.FindAllStringSubmatch(s, -1) {
+		if seq, err := strconv.ParseInt(match[1], 10, 64); err == nil {
+			g.proseSeqs[seq] = true
+		}
+	}
+}
+
+func (g *markdownGrounding) addProseList(list []string) {
+	for _, s := range list {
+		g.addProse(s)
+	}
+}
+
+func (g *markdownGrounding) addScopeProse(s ScopeSection) {
+	g.addProse(s.EngagementName)
+	g.addProse(s.Client)
+	g.addProse(s.ContractRef)
+	g.addProse(s.AuthorizedBy)
+	for _, r := range s.ScopeRules {
+		g.addProse(r.ID)
+		g.addProse(string(r.Type))
+		g.addProse(r.Value)
+		g.addProse(r.Ports)
+		g.addProse(r.Note)
+	}
+	g.addProse(s.PolicySummary.ApprovalMode)
+	g.addProseList(s.PolicySummary.PassiveSourcesEnabled)
+	g.addProseList(s.PolicySummary.AllowedPacksTools)
+}
+
+func (g *markdownGrounding) addPOC(p POCRef) {
+	g.add(p.ID)
+	g.add(p.ArtifactID)
+	g.add(p.InvocationID)
+	g.add(p.CaseItemID)
+	g.labelSets["poc"][p.ID] = true
+	if p.ArtifactID != "" {
+		g.labelSets["artifact"][p.ArtifactID] = true
+	}
+	if p.InvocationID != "" {
+		g.labelSets["invocation"][p.InvocationID] = true
+	}
+	if p.CaseItemID != "" {
+		g.labelSets["case item"][p.CaseItemID] = true
+	}
+	g.addProse(p.Title)
+	g.addProse(p.Language)
+	g.addProse(p.SHA256)
+	g.addProse(p.Trust)
+}
+
+func (g *markdownGrounding) addFinding(f Finding, includeIDs bool) {
+	if includeIDs {
+		g.add(f.ID)
+		if f.ID != "" {
+			g.labelSets["case item"][f.ID] = true
+		}
+		for _, ev := range f.Evidence {
+			g.add(ev.ID)
+			g.add(ev.ArtifactID)
+			g.add(ev.InvocationID)
+			if ev.Kind == "case_item" && ev.ID != "" {
+				g.labelSets["case item"][ev.ID] = true
+			}
+			if ev.ArtifactID != "" {
+				g.labelSets["artifact"][ev.ArtifactID] = true
+			}
+			if ev.Kind == "artifact" && ev.ID != "" {
+				g.labelSets["artifact"][ev.ID] = true
+			}
+			if ev.InvocationID != "" {
+				g.labelSets["invocation"][ev.InvocationID] = true
+			}
+			if ev.Kind == "invocation" && ev.ID != "" {
+				g.labelSets["invocation"][ev.ID] = true
+			}
+			if ev.EventSeq != nil {
+				g.addEventSeq(*ev.EventSeq)
+			}
+		}
+		for _, c := range f.CVERefs {
+			g.add(c.ID)
+			g.add(c.URL)
+			g.addURL(c.URL)
+			g.labelSets["citation"][c.ID] = true
+		}
+		if f.POC != nil {
+			g.addPOC(*f.POC)
+		}
+	}
+	g.addProse(f.Title)
+	g.addProse(f.Severity)
+	g.addProse(f.AffectedAsset)
+	g.addProse(f.Summary)
+	g.addProse(f.Impact)
+	g.addProse(f.Remediation)
+	g.addProse(f.DetectionGuidance)
+	g.addProse(f.Confidence)
+	g.addProse(f.ProvenanceAgent)
+	g.addProse(f.ProvenanceNode)
+	g.addProseList(f.ReproductionSteps)
+	for _, ev := range f.Evidence {
+		g.addProse(ev.Excerpt)
+	}
+	for _, c := range f.CVERefs {
+		g.addProse(c.Title)
+		g.addProse(c.LicenseNote)
+	}
+	if f.POC != nil {
+		g.addProse(f.POC.Title)
+	}
+}
+
+func (g *markdownGrounding) addActions(actions []ActionRecord) {
+	for _, a := range actions {
+		g.add(a.InvocationID)
+		g.add(a.CaseItemID)
+		g.add(a.RunID)
+		g.addEventSeq(a.EventSeq)
+		for _, id := range a.ArtifactIDs {
+			g.add(id)
+			g.labelSets["artifact"][id] = true
+		}
+		if a.InvocationID != "" {
+			g.labelSets["invocation"][a.InvocationID] = true
+		}
+		if a.CaseItemID != "" {
+			g.labelSets["case item"][a.CaseItemID] = true
+		}
+		g.addProse(a.Kind)
+		g.addProse(a.Actor)
+		g.addProse(a.NodeID)
+		g.addProse(a.ToolName)
+		g.addProse(a.Status)
+		g.addProse(a.Summary)
+		g.addProse(a.Cleanup)
+		g.addProse(a.DetectionGuidance)
+	}
+}
+
+func (g *markdownGrounding) addGraph(graph GraphSection) {
+	for _, n := range graph.Nodes {
+		g.add(n.ID)
+		g.addProse(n.Title)
+		g.addProse(n.Type)
+		g.addProse(n.AgentRole)
+		g.addProse(n.Status)
+	}
+	for _, e := range graph.Edges {
+		g.addProse(e.Kind)
+	}
+}
+
+func (g *markdownGrounding) addAppendix(a AppendixSection) {
+	for _, art := range a.Artifacts {
+		g.add(art.ID)
+		g.labelSets["artifact"][art.ID] = true
+		g.addProse(art.Kind)
+		g.addProse(art.MediaType)
+		g.addProse(art.SHA256)
+		g.addProse(art.Trust)
+		g.addProse(art.Provenance)
+	}
+	for _, p := range a.PoCs {
+		g.addPOC(p)
+	}
+	for _, c := range a.References {
+		g.add(c.ID)
+		g.add(c.URL)
+		g.addURL(c.URL)
+		g.labelSets["citation"][c.ID] = true
+		g.addProse(c.Title)
+		g.addProse(c.LicenseNote)
+		g.addProse(c.Trust)
+	}
+}
+
+// modelKnownIDs gathers every structured ID, URL and event seq referenced by a
+// model, plus untrusted prose identifiers that must not trigger false
+// positives during markdown validation. Narrative is deliberately excluded so
+// it can never whitelist arbitrary identifiers.
+func modelKnownIDs(m *Model) *markdownGrounding {
+	g := newMarkdownGrounding()
+	g.add(m.RunID)
+	g.add(m.EngagementID)
+	g.addProse(m.Goal)
+	g.addProse(m.Status)
+	// Narrative is validated separately (and must not contain raw UUIDs, URLs,
+	// CVEs or markup), but event-seq-like phrases in its prose must not trigger
+	// markdown false positives.
+	for _, match := range mdEventSeqPattern.FindAllStringSubmatch(m.Narrative, -1) {
+		if seq, err := strconv.ParseInt(match[1], 10, 64); err == nil {
+			g.proseSeqs[seq] = true
+		}
+	}
+	g.addScopeProse(m.Scope)
+	for _, r := range m.Scope.ScopeRules {
+		g.add(r.ID)
+	}
+	for _, r := range m.Recon {
+		g.addProse(r.Asset)
+		g.addProse(r.Product)
+		g.addProse(r.Version)
+		g.addProse(r.CVEID)
+		g.addProse(r.Confidence)
+		g.addProse(r.Source)
+		g.addProse(r.Summary)
+		for _, id := range r.CitationIDs {
+			g.add(id)
+			g.labelSets["citation"][id] = true
+		}
+	}
+	for _, list := range [][]Finding{m.VerifiedFindings, m.UnverifiedFindings, m.RejectedFindings, m.ImpactRemediation} {
+		for _, f := range list {
+			g.addFinding(f, true)
+		}
+	}
+	g.addActions(m.Exploits)
+	g.addActions(m.PersistenceTimeline)
+	g.addGraph(m.Graph)
+	g.addAppendix(m.Appendix)
+	for _, w := range m.Warnings {
+		g.addProse(w)
+	}
+	return g
+}
+
+func rollupKnownIDs(r *EngagementRollup) *markdownGrounding {
+	g := newMarkdownGrounding()
+	g.add(r.EngagementID)
+	g.addScopeProse(r.Scope)
+	for _, rr := range r.Scope.ScopeRules {
+		g.add(rr.ID)
+	}
+	for _, run := range r.Runs {
+		g.add(run.RunID)
+		g.addProse(run.Goal)
+		g.addProse(run.Status)
+	}
+	for _, list := range [][]Finding{r.VerifiedFindings, r.UnverifiedFindings, r.RejectedFindings, r.ImpactRemediation} {
+		for _, f := range list {
+			g.addFinding(f, true)
+		}
+	}
+	g.addActions(r.Exploits)
+	g.addActions(r.PersistenceTimeline)
+	g.addGraph(r.Graph)
+	g.addAppendix(r.Appendix)
+	for _, w := range r.Warnings {
+		g.addProse(w)
+	}
+	return g
+}
+
+func validateMarkdownCommon(md, lang string) (*validator, []string, []string, bool) {
+	v := &validator{}
+	lang = strings.ToLower(strings.TrimSpace(lang))
+	headings := SectionHeadings(lang)
+	if len(headings) != 9 {
+		v.addf("report: unsupported language %q", lang)
+		return v, nil, headings, false
+	}
+	if strings.TrimSpace(md) == "" {
+		v.addf("markdown is empty")
+		return v, nil, headings, false
+	}
+	if len(md) > MaxMarkdownBytes {
+		v.addf("markdown exceeds max size %d bytes (%d)", MaxMarkdownBytes, len(md))
+	}
+	if hasControlOrFormat(md, true) {
+		v.addf("markdown contains control or format characters")
+	}
+	if rawHTMLPattern.MatchString(md) {
+		v.addf("markdown contains raw HTML markup")
+	}
+	for _, match := range mdLinkPattern.FindAllStringSubmatch(md, -1) {
+		target := strings.TrimSpace(match[1])
+		if target == "" {
+			continue
+		}
+		if _, ok := safeHTTPURL(target); !ok {
+			v.addf("markdown link uses non-http(s) URL %q", target)
+		}
+	}
+
+	lines := strings.Split(md, "\n")
+	h2 := []string{}
+	idx := map[string]int{}
+	for i, line := range lines {
+		if strings.HasPrefix(line, "## ") {
+			name := strings.TrimPrefix(line, "## ")
+			h2 = append(h2, name)
+			if _, dup := idx[name]; !dup {
+				idx[name] = i
+			}
+		}
+	}
+	if len(h2) != len(headings) {
+		v.addf("markdown must contain exactly %d mandatory section headings, found %d", len(headings), len(h2))
+	}
+	for i, want := range headings {
+		if i < len(h2) && h2[i] != want {
+			v.addf("section heading %d is %q, expected %q (missing or reordered)", i+1, h2[i], want)
+		}
+	}
+	for _, want := range headings {
+		if _, ok := idx[want]; !ok {
+			v.addf("missing mandatory section heading %q", want)
+		}
+	}
+	sections := make([]string, len(headings))
+	for i, h := range headings {
+		start, ok := idx[h]
+		if !ok {
+			continue
+		}
+		end := len(lines)
+		for j := start + 1; j < len(lines); j++ {
+			if strings.HasPrefix(lines[j], "## ") {
+				end = j
+				break
+			}
+		}
+		sections[i] = strings.Join(lines[start+1:end], "\n")
+	}
+	if len(sections) < 9 || sections[5] == "" || sections[7] == "" {
+		return v, sections, headings, false
+	}
+	if !strings.Contains(sections[7], "```mermaid") {
+		v.addf("attack graph section must include a ```mermaid code block")
+	} else if rest := sections[7][strings.Index(sections[7], "```mermaid")+len("```mermaid"):]; !strings.Contains(rest, "```") {
+		v.addf("mermaid code block is not closed")
+	}
+	return v, sections, headings, true
+}
+
+func validateMarkdownGating(v *validator, md, appendixHeading, appendixSec, findingsSec string, verified, unverified, rejected []Finding) {
+	appendixPos := strings.Index(md, "## "+appendixHeading)
+	preAppendix := md
+	if appendixPos >= 0 {
+		preAppendix = md[:appendixPos]
+	}
+	for _, f := range unverified {
+		if f.ID == "" {
+			continue
+		}
+		if strings.Contains(preAppendix, f.ID) {
+			v.addf("unverified finding %q appears outside Appendix", f.ID)
+		}
+		if !strings.Contains(appendixSec, f.ID) {
+			v.addf("unverified finding %q is missing from Appendix", f.ID)
+		}
+	}
+	for _, f := range rejected {
+		if f.ID == "" {
+			continue
+		}
+		if strings.Contains(preAppendix, f.ID) {
+			v.addf("rejected finding %q appears outside Appendix", f.ID)
+		}
+		if !strings.Contains(appendixSec, f.ID) {
+			v.addf("rejected finding %q is missing from Appendix", f.ID)
+		}
+	}
+	for _, f := range verified {
+		if f.ID == "" {
+			continue
+		}
+		if !strings.Contains(findingsSec, f.ID) {
+			v.addf("verified finding %q is missing from Findings section", f.ID)
+		}
+	}
+}
+
+func validateMarkdownGrounding(v *validator, md string, g *markdownGrounding) {
+	for _, match := range uuidPattern.FindAllString(md, -1) {
+		lower := strings.ToLower(match)
+		if g.known[lower] || g.proseUUIDs[lower] {
+			continue
+		}
+		v.addf("markdown references unknown id %q", match)
+	}
+	for _, match := range mdLinkPattern.FindAllStringSubmatch(md, -1) {
+		target := strings.TrimSpace(match[1])
+		if target == "" {
+			continue
+		}
+		if _, ok := safeHTTPURL(target); !ok {
+			continue
+		}
+		if !g.allowedLinks[target] {
+			v.addf("markdown references ungrounded URL %q", target)
+		}
+	}
+	for _, match := range mdLabelPattern.FindAllStringSubmatch(md, -1) {
+		kind := strings.ToLower(match[1])
+		if kind == "finding" {
+			kind = "case item"
+		}
+		id := match[2]
+		set := g.labelSets[kind]
+		if set == nil || !set[id] {
+			v.addf("markdown references unknown %s id %q", kind, id)
+		}
+	}
+	for _, match := range mdLabelPatternVI.FindAllStringSubmatch(md, -1) {
+		kind := strings.ToLower(strings.TrimPrefix(match[1], "Mã "))
+		switch kind {
+		case "trích dẫn":
+			kind = "citation"
+		case "case item":
+			kind = "case item"
+		}
+		id := match[2]
+		set := g.labelSets[kind]
+		if set == nil || !set[id] {
+			v.addf("markdown references unknown %s id %q", kind, id)
+		}
+	}
+	for _, match := range mdEventSeqPattern.FindAllStringSubmatch(md, -1) {
+		seq, err := strconv.ParseInt(match[1], 10, 64)
+		if err != nil || (!g.eventSeqs[seq] && !g.proseSeqs[seq]) {
+			v.addf("markdown references unknown event seq %s", match[1])
+		}
+	}
+}
+
 // ValidateModel validates a run report model against its grounding ledger.
 func ValidateModel(m *Model, ledger Ledger) []error {
-	v := &validator{}
 	if m == nil {
 		return []error{errors.New("report: model is nil")}
 	}
 	l := &ledger
-	if l.CaseItems == nil {
-		l.CaseItems = map[string]bool{}
-	}
-	if l.Artifacts == nil {
-		l.Artifacts = map[string]bool{}
-	}
-	if l.Invocations == nil {
-		l.Invocations = map[string]bool{}
-	}
-	if l.Events == nil {
-		l.Events = map[int64]bool{}
-	}
-	if l.Nodes == nil {
-		l.Nodes = map[string]bool{}
-	}
-	if l.Citations == nil {
-		l.Citations = map[string]bool{}
-	}
-	if l.URLs == nil {
-		l.URLs = map[string]bool{}
-	}
-	if l.CVEs == nil {
-		l.CVEs = map[string]bool{}
-	}
-	if l.POCs == nil {
-		l.POCs = map[string]bool{}
-	}
+	l.normalize()
+	v := &validator{}
 
 	if m.Version != ModelVersion {
 		v.addf("model.version must be %d, got %d", ModelVersion, m.Version)
@@ -703,8 +1631,9 @@ func ValidateModel(m *Model, ledger Ledger) []error {
 	v.text("model.engagement_id", m.EngagementID, 120, false)
 	v.text("model.goal", m.Goal, MaxSummaryRunes, false)
 	v.text("model.status", m.Status, 60, false)
-	v.text("model.narrative", m.Narrative, MaxNarrativeRunes, true)
+	validateNarrative(v, m.Narrative)
 	validateScope(v, m.Scope)
+	validateScopeGround(v, m.Scope, l)
 
 	if len(m.Recon) > MaxReconItems {
 		v.addf("recon exceeds %d items (%d)", MaxReconItems, len(m.Recon))
@@ -789,6 +1718,9 @@ func ValidateModel(m *Model, ledger Ledger) []error {
 	for _, f := range m.RejectedFindings {
 		rejectedIDs[f.ID] = true
 	}
+	if len(m.ImpactRemediation) > MaxFindingsPerBucket {
+		v.addf("impact_remediation exceeds %d (%d)", MaxFindingsPerBucket, len(m.ImpactRemediation))
+	}
 	for i, f := range m.ImpactRemediation {
 		p := fmt.Sprintf("impact_remediation[%d]", i)
 		if !verifiedIDs[f.ID] {
@@ -802,7 +1734,7 @@ func ValidateModel(m *Model, ledger Ledger) []error {
 		v.text(p+".remediation", f.Remediation, MaxImpactRunes, false)
 		v.text(p+".detection_guidance", f.DetectionGuidance, MaxSummaryRunes, false)
 	}
-	validateGraph(v, m.Graph)
+	validateGraph(v, m.Graph, l)
 	validateAppendix(v, m.Appendix, l)
 
 	if len(m.Warnings) > 50 {
@@ -814,41 +1746,86 @@ func ValidateModel(m *Model, ledger Ledger) []error {
 	return v.errs
 }
 
+func validateRollupRuns(v *validator, runs []RollupRunRef, l *Ledger) {
+	if len(runs) > MaxRollupRuns {
+		v.addf("rollup.runs exceeds %d (%d)", MaxRollupRuns, len(runs))
+	}
+	seen := map[string]bool{}
+	for i, rr := range runs {
+		p := fmt.Sprintf("rollup.runs[%d]", i)
+		if strings.TrimSpace(rr.RunID) == "" {
+			v.addf("%s: run_id is required", p)
+		} else {
+			if seen[rr.RunID] {
+				v.addf("%s: duplicate run_id %q", p, rr.RunID)
+			}
+			seen[rr.RunID] = true
+			if !l.hasRun(rr.RunID) {
+				v.addf("%s: run_id %q is not a known engagement run", p, rr.RunID)
+			}
+		}
+		v.text(p+".run_id", rr.RunID, 120, false)
+		v.text(p+".goal", rr.Goal, MaxSummaryRunes, false)
+		v.text(p+".status", rr.Status, 60, false)
+		if rr.GeneratedAt.IsZero() {
+			v.addf("%s: generated_at is required", p)
+		}
+		for name, val := range map[string]int{
+			"verified_findings":   rr.VerifiedFindings,
+			"unverified_findings": rr.UnverifiedFindings,
+			"rejected_findings":   rr.RejectedFindings,
+			"exploits":            rr.Exploits,
+			"persistence_events":  rr.PersistenceEvents,
+		} {
+			if val < 0 {
+				v.addf("%s.%s: count must be non-negative", p, name)
+			}
+		}
+		if rr.VerifiedFindings > MaxFindingsPerBucket {
+			v.addf("%s.verified_findings exceeds %d", p, MaxFindingsPerBucket)
+		}
+		if rr.UnverifiedFindings > MaxFindingsPerBucket {
+			v.addf("%s.unverified_findings exceeds %d", p, MaxFindingsPerBucket)
+		}
+		if rr.RejectedFindings > MaxFindingsPerBucket {
+			v.addf("%s.rejected_findings exceeds %d", p, MaxFindingsPerBucket)
+		}
+		if rr.Exploits > MaxActionRecords {
+			v.addf("%s.exploits exceeds %d", p, MaxActionRecords)
+		}
+		if rr.PersistenceEvents > MaxPersistenceRecords {
+			v.addf("%s.persistence_events exceeds %d", p, MaxPersistenceRecords)
+		}
+		if want, ok := l.RunRefs[rr.RunID]; ok {
+			if rr.Goal != want.Goal {
+				v.addf("%s: goal does not match stored run goal", p)
+			}
+			if rr.Status != want.Status {
+				v.addf("%s: status does not match stored run status", p)
+			}
+			if rr.VerifiedFindings != want.VerifiedFindings || rr.UnverifiedFindings != want.UnverifiedFindings ||
+				rr.RejectedFindings != want.RejectedFindings || rr.Exploits != want.Exploits ||
+				rr.PersistenceEvents != want.PersistenceEvents {
+				v.addf("%s: counts do not match stored run report counts", p)
+			}
+		}
+	}
+	for id := range l.RunIDs {
+		if !seen[id] {
+			v.addf("rollup.runs is missing stored engagement run %q", id)
+		}
+	}
+}
+
 // ValidateRollup validates an engagement rollup model against its union
 // grounding ledger.
 func ValidateRollup(r *EngagementRollup, ledger Ledger) []error {
-	v := &validator{}
 	if r == nil {
 		return []error{errors.New("report: rollup is nil")}
 	}
 	l := &ledger
-	if l.CaseItems == nil {
-		l.CaseItems = map[string]bool{}
-	}
-	if l.Artifacts == nil {
-		l.Artifacts = map[string]bool{}
-	}
-	if l.Invocations == nil {
-		l.Invocations = map[string]bool{}
-	}
-	if l.Events == nil {
-		l.Events = map[int64]bool{}
-	}
-	if l.Nodes == nil {
-		l.Nodes = map[string]bool{}
-	}
-	if l.Citations == nil {
-		l.Citations = map[string]bool{}
-	}
-	if l.URLs == nil {
-		l.URLs = map[string]bool{}
-	}
-	if l.CVEs == nil {
-		l.CVEs = map[string]bool{}
-	}
-	if l.POCs == nil {
-		l.POCs = map[string]bool{}
-	}
+	l.normalize()
+	v := &validator{}
 	if r.Version != ModelVersion {
 		v.addf("rollup.version must be %d, got %d", ModelVersion, r.Version)
 	}
@@ -861,10 +1838,23 @@ func ValidateRollup(r *EngagementRollup, ledger Ledger) []error {
 	if l.EngagementID != "" && r.EngagementID != l.EngagementID {
 		v.addf("rollup.engagement_id %q does not match ledger %q", r.EngagementID, l.EngagementID)
 	}
+	v.text("rollup.engagement_id", r.EngagementID, 120, false)
 	validateScope(v, r.Scope)
+	validateScopeGround(v, r.Scope, l)
+	validateRollupRuns(v, r.Runs, l)
+
 	seen := map[string]string{}
+	if len(r.VerifiedFindings) > MaxFindingsPerBucket {
+		v.addf("verified_findings exceeds %d (%d)", MaxFindingsPerBucket, len(r.VerifiedFindings))
+	}
 	for i, f := range r.VerifiedFindings {
 		v.finding(fmt.Sprintf("verified_findings[%d]", i), f, l, "verified", seen)
+	}
+	if len(r.UnverifiedFindings) > MaxFindingsPerBucket {
+		v.addf("unverified_findings exceeds %d (%d)", MaxFindingsPerBucket, len(r.UnverifiedFindings))
+	}
+	if len(r.RejectedFindings) > MaxFindingsPerBucket {
+		v.addf("rejected_findings exceeds %d (%d)", MaxFindingsPerBucket, len(r.RejectedFindings))
 	}
 	for i, f := range r.UnverifiedFindings {
 		v.finding(fmt.Sprintf("unverified_findings[%d]", i), f, l, "unverified", seen)
@@ -872,8 +1862,14 @@ func ValidateRollup(r *EngagementRollup, ledger Ledger) []error {
 	for i, f := range r.RejectedFindings {
 		v.finding(fmt.Sprintf("rejected_findings[%d]", i), f, l, "rejected", seen)
 	}
+	if len(r.Exploits) > MaxActionRecords {
+		v.addf("exploits exceeds %d (%d)", MaxActionRecords, len(r.Exploits))
+	}
 	for i, a := range r.Exploits {
 		v.action(fmt.Sprintf("exploits[%d]", i), a, l, false)
+	}
+	if len(r.PersistenceTimeline) > MaxPersistenceRecords {
+		v.addf("persistence_timeline exceeds %d (%d)", MaxPersistenceRecords, len(r.PersistenceTimeline))
 	}
 	for i, a := range r.PersistenceTimeline {
 		v.action(fmt.Sprintf("persistence_timeline[%d]", i), a, l, true)
@@ -888,378 +1884,90 @@ func ValidateRollup(r *EngagementRollup, ledger Ledger) []error {
 	for _, f := range r.VerifiedFindings {
 		verifiedIDs[f.ID] = true
 	}
+	unverifiedIDs := map[string]bool{}
+	for _, f := range r.UnverifiedFindings {
+		unverifiedIDs[f.ID] = true
+	}
+	rejectedIDs := map[string]bool{}
+	for _, f := range r.RejectedFindings {
+		rejectedIDs[f.ID] = true
+	}
+	if len(r.ImpactRemediation) > MaxFindingsPerBucket {
+		v.addf("impact_remediation exceeds %d (%d)", MaxFindingsPerBucket, len(r.ImpactRemediation))
+	}
 	for i, f := range r.ImpactRemediation {
 		p := fmt.Sprintf("impact_remediation[%d]", i)
 		if !verifiedIDs[f.ID] {
 			v.addf("%s: finding %q is not in verified_findings", p, f.ID)
 		}
+		if unverifiedIDs[f.ID] || rejectedIDs[f.ID] {
+			v.addf("%s: unverified/rejected finding %q must not appear in impact section", p, f.ID)
+		}
 		v.text(p+".title", f.Title, MaxTitleRunes, false)
 		v.text(p+".impact", f.Impact, MaxImpactRunes, false)
 		v.text(p+".remediation", f.Remediation, MaxImpactRunes, false)
+		v.text(p+".detection_guidance", f.DetectionGuidance, MaxSummaryRunes, false)
 	}
-	validateGraph(v, r.Graph)
+	validateGraph(v, r.Graph, l)
 	validateAppendix(v, r.Appendix, l)
+	if len(r.Warnings) > 50 {
+		v.addf("warnings exceeds 50 entries (%d)", len(r.Warnings))
+	}
+	for i, w := range r.Warnings {
+		v.text(fmt.Sprintf("warnings[%d]", i), w, 300, false)
+	}
 	return v.errs
-}
-
-var (
-	rawHTMLPattern    = regexp.MustCompile(`(?i)<\s*/?\s*[a-z][a-z0-9]*(?:\s[^>]*)?>`)
-	mdLinkPattern     = regexp.MustCompile(`\]\(([^)\s]*)\)`)
-	mdLabelPattern    = regexp.MustCompile("(?i)(Case Item|Finding|Artifact|Invocation|PoC|Citation) ID: `([^`]+)`")
-	mdLabelPatternVI  = regexp.MustCompile("(?i)(Mã case item|Mã artifact|Mã invocation|Mã PoC|Mã trích dẫn): `([^`]+)`")
-	mdEventSeqPattern = regexp.MustCompile(`(?i)event[_ ]seq\s*[:=]\s*(\d+)`)
-	uuidPattern       = regexp.MustCompile(`(?i)[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`)
-	unsafeSchemeRe    = regexp.MustCompile(`(?i)\b(?:javascript|vbscript)\s*:|data\s*:\s*text/html`)
-)
-
-func collectUUIDs(s string, set map[string]bool) {
-	for _, m := range uuidPattern.FindAllString(s, -1) {
-		set[strings.ToLower(m)] = true
-	}
-}
-
-// modelKnownIDs gathers every ID, URL and event seq referenced by a model so
-// markdown validation can reject unknown/fabricated identifiers.
-func modelKnownIDs(m *Model) (known map[string]bool, labelSets map[string]map[string]bool, eventSeqs map[int64]bool, allowedLinkTargets map[string]bool) {
-	known = map[string]bool{}
-	eventSeqs = map[int64]bool{}
-	allowedLinkTargets = map[string]bool{}
-	labelSets = map[string]map[string]bool{
-		"case item":  {},
-		"artifact":   {},
-		"invocation": {},
-		"poc":        {},
-		"citation":   {},
-	}
-	addURL := func(raw string) {
-		if raw == "" {
-			return
-		}
-		if target, ok := mdLinkTarget(raw); ok {
-			allowedLinkTargets[target] = true
-		}
-	}
-	addEventSeq := func(seq int64) {
-		if seq > 0 {
-			eventSeqs[seq] = true
-		}
-	}
-	add := func(s string) {
-		if s == "" {
-			return
-		}
-		known[s] = true
-		collectUUIDs(s, known)
-	}
-	add(m.RunID)
-	add(m.EngagementID)
-	for _, r := range m.Scope.ScopeRules {
-		add(r.ID)
-	}
-	for _, r := range m.Recon {
-		for _, id := range r.CitationIDs {
-			add(id)
-			labelSets["citation"][id] = true
-		}
-	}
-	var addPOC func(POCRef)
-	addFinding := func(f Finding) {
-		add(f.ID)
-		if f.ID != "" {
-			labelSets["case item"][f.ID] = true
-		}
-		for _, ev := range f.Evidence {
-			add(ev.ID)
-			add(ev.ArtifactID)
-			add(ev.InvocationID)
-			if ev.Kind == "case_item" && ev.ID != "" {
-				labelSets["case item"][ev.ID] = true
-			}
-			if ev.ArtifactID != "" {
-				labelSets["artifact"][ev.ArtifactID] = true
-			}
-			if ev.Kind == "artifact" && ev.ID != "" {
-				labelSets["artifact"][ev.ID] = true
-			}
-			if ev.InvocationID != "" {
-				labelSets["invocation"][ev.InvocationID] = true
-			}
-			if ev.Kind == "invocation" && ev.ID != "" {
-				labelSets["invocation"][ev.ID] = true
-			}
-		}
-		for _, c := range f.CVERefs {
-			add(c.ID)
-			add(c.URL)
-			addURL(c.URL)
-			labelSets["citation"][c.ID] = true
-		}
-		if f.POC != nil {
-			addPOC(*f.POC)
-		}
-		for _, ev := range f.Evidence {
-			if ev.EventSeq != nil {
-				addEventSeq(*ev.EventSeq)
-			}
-		}
-	}
-	addPOC = func(p POCRef) {
-		add(p.ID)
-		add(p.ArtifactID)
-		add(p.InvocationID)
-		add(p.CaseItemID)
-		labelSets["poc"][p.ID] = true
-		if p.ArtifactID != "" {
-			labelSets["artifact"][p.ArtifactID] = true
-		}
-		if p.InvocationID != "" {
-			labelSets["invocation"][p.InvocationID] = true
-		}
-		if p.CaseItemID != "" {
-			labelSets["case item"][p.CaseItemID] = true
-		}
-	}
-	for _, f := range m.VerifiedFindings {
-		addFinding(f)
-	}
-	for _, f := range m.UnverifiedFindings {
-		addFinding(f)
-	}
-	for _, f := range m.RejectedFindings {
-		addFinding(f)
-	}
-	for _, f := range m.ImpactRemediation {
-		addFinding(f)
-	}
-	for _, a := range append(append([]ActionRecord{}, m.Exploits...), m.PersistenceTimeline...) {
-		add(a.InvocationID)
-		add(a.CaseItemID)
-		add(a.RunID)
-		addEventSeq(a.EventSeq)
-		for _, id := range a.ArtifactIDs {
-			add(id)
-			labelSets["artifact"][id] = true
-		}
-		if a.InvocationID != "" {
-			labelSets["invocation"][a.InvocationID] = true
-		}
-		if a.CaseItemID != "" {
-			labelSets["case item"][a.CaseItemID] = true
-		}
-	}
-	for _, n := range m.Graph.Nodes {
-		add(n.ID)
-	}
-	for _, art := range m.Appendix.Artifacts {
-		add(art.ID)
-		labelSets["artifact"][art.ID] = true
-	}
-	for _, p := range m.Appendix.PoCs {
-		addPOC(p)
-	}
-	for _, c := range m.Appendix.References {
-		add(c.ID)
-		add(c.URL)
-		addURL(c.URL)
-		labelSets["citation"][c.ID] = true
-	}
-	for _, w := range m.Warnings {
-		add(w)
-	}
-	add(m.Narrative)
-	return known, labelSets, eventSeqs, allowedLinkTargets
 }
 
 // ValidateMarkdown checks rendered markdown for structure, gating, escaping,
 // grounding and size against the model and language.
 func ValidateMarkdown(md string, m *Model, lang string) []error {
-	v := &validator{}
 	if m == nil {
 		return []error{errors.New("report: model is nil")}
 	}
-	lang = strings.ToLower(strings.TrimSpace(lang))
-	headings := SectionHeadings(lang)
-	if len(headings) != 9 {
-		return []error{fmt.Errorf("report: unsupported language %q", lang)}
-	}
-	if strings.TrimSpace(md) == "" {
-		v.addf("markdown is empty")
+	v, sections, headings, ok := validateMarkdownCommon(md, lang)
+	if !ok {
 		return v.errs
 	}
-	if len(md) > MaxMarkdownBytes {
-		v.addf("markdown exceeds max size %d bytes (%d)", MaxMarkdownBytes, len(md))
-	}
-	if hasControlOrFormat(md, true) {
-		v.addf("markdown contains control or format characters")
-	}
-	lower := strings.ToLower(md)
-	if rawHTMLPattern.MatchString(md) {
-		v.addf("markdown contains raw HTML markup")
-	}
-	if unsafeSchemeRe.MatchString(md) {
-		v.addf("markdown contains a disallowed URL scheme")
-	}
-	for _, match := range mdLinkPattern.FindAllStringSubmatch(md, -1) {
-		target := strings.TrimSpace(match[1])
-		if target == "" {
-			continue
-		}
-		if _, ok := safeHTTPURL(target); !ok {
-			v.addf("markdown link uses non-http(s) URL %q", target)
-		}
-	}
-
-	// Headings must be exactly the 9 required headings in order, once each.
-	lines := strings.Split(md, "\n")
-	h2 := []string{}
-	idx := map[string]int{}
-	for i, line := range lines {
-		if strings.HasPrefix(line, "## ") {
-			name := strings.TrimPrefix(line, "## ")
-			h2 = append(h2, name)
-			if _, dup := idx[name]; !dup {
-				idx[name] = i
-			}
-		}
-	}
-	if len(h2) != len(headings) {
-		v.addf("markdown must contain exactly %d mandatory section headings, found %d", len(headings), len(h2))
-	}
-	for i, want := range headings {
-		if i < len(h2) && h2[i] != want {
-			v.addf("section heading %d is %q, expected %q (missing or reordered)", i+1, h2[i], want)
-		}
-	}
-	for _, want := range headings {
-		if _, ok := idx[want]; !ok {
-			v.addf("missing mandatory section heading %q", want)
-		}
-	}
-	sections := make([]string, len(headings))
-	for i, h := range headings {
-		start, ok := idx[h]
-		if !ok {
-			continue
-		}
-		end := len(lines)
-		for j := start + 1; j < len(lines); j++ {
-			if strings.HasPrefix(lines[j], "## ") {
-				end = j
-				break
-			}
-		}
-		sections[i] = strings.Join(lines[start+1:end], "\n")
-	}
-	if len(sections) < 9 || sections[5] == "" || sections[7] == "" {
-		return v.errs
-	}
-
-	// Persistence marker.
 	if m.PersistenceNotPerformed && !strings.Contains(sections[5], "not performed") {
 		v.addf("persistence section must state \"not performed\"")
 	}
-
-	// Mermaid fenced block in Attack Graph Snapshot.
-	if !strings.Contains(sections[7], "```mermaid") {
-		v.addf("attack graph section must include a ```mermaid code block")
-	} else if rest := sections[7][strings.Index(sections[7], "```mermaid")+len("```mermaid"):]; !strings.Contains(rest, "```") {
-		v.addf("mermaid code block is not closed")
-	}
-
-	// Gating: unverified/rejected findings only in Appendix; verified findings
-	// in main Findings section.
-	appendixPos := strings.Index(md, "## "+headings[8])
-	preAppendix := md
-	appendixSec := sections[8]
-	if appendixPos >= 0 {
-		preAppendix = md[:appendixPos]
-	}
-	for _, f := range m.UnverifiedFindings {
-		if f.ID == "" {
-			continue
-		}
-		if strings.Contains(preAppendix, f.ID) {
-			v.addf("unverified finding %q appears outside Appendix", f.ID)
-		}
-		if !strings.Contains(appendixSec, f.ID) {
-			v.addf("unverified finding %q is missing from Appendix", f.ID)
-		}
-	}
-	for _, f := range m.RejectedFindings {
-		if f.ID == "" {
-			continue
-		}
-		if strings.Contains(preAppendix, f.ID) {
-			v.addf("rejected finding %q appears outside Appendix", f.ID)
-		}
-		if !strings.Contains(appendixSec, f.ID) {
-			v.addf("rejected finding %q is missing from Appendix", f.ID)
-		}
-	}
-	for _, f := range m.VerifiedFindings {
-		if f.ID == "" {
-			continue
-		}
-		if !strings.Contains(sections[3], f.ID) {
-			v.addf("verified finding %q is missing from Findings section", f.ID)
-		}
-	}
-
-	// ID grounding: UUIDs in markdown must belong to model IDs/URLs; labelled
-	// IDs must exist in the corresponding model set; links and event seqs must
-	// be grounded in the model.
-	known, labelSets, eventSeqs, allowedLinkTargets := modelKnownIDs(m)
-	for _, match := range uuidPattern.FindAllString(md, -1) {
-		if !known[strings.ToLower(match)] {
-			v.addf("markdown references unknown id %q", match)
-		}
-	}
-	for _, match := range mdLinkPattern.FindAllStringSubmatch(md, -1) {
-		target := strings.TrimSpace(match[1])
-		if target == "" {
-			continue
-		}
-		if _, ok := safeHTTPURL(target); !ok {
-			continue
-		}
-		if !allowedLinkTargets[target] {
-			v.addf("markdown references ungrounded URL %q", target)
-		}
-	}
-	for _, match := range mdLabelPattern.FindAllStringSubmatch(md, -1) {
-		kind := strings.ToLower(match[1])
-		if kind == "finding" {
-			kind = "case item"
-		}
-		id := match[2]
-		set := labelSets[kind]
-		if set == nil || !set[id] {
-			v.addf("markdown references unknown %s id %q", kind, id)
-		}
-	}
-	for _, match := range mdLabelPatternVI.FindAllStringSubmatch(md, -1) {
-		kind := strings.ToLower(strings.TrimPrefix(match[1], "Mã "))
-		switch kind {
-		case "trích dẫn":
-			kind = "citation"
-		case "case item":
-			kind = "case item"
-		}
-		id := match[2]
-		set := labelSets[kind]
-		if set == nil || !set[id] {
-			v.addf("markdown references unknown %s id %q", kind, id)
-		}
-	}
-	for _, match := range mdEventSeqPattern.FindAllStringSubmatch(md, -1) {
-		seq, err := strconv.ParseInt(match[1], 10, 64)
-		if err != nil || !eventSeqs[seq] {
-			v.addf("markdown references unknown event seq %s", match[1])
-		}
-	}
-	_ = lower
+	validateMarkdownGating(v, md, headings[8], sections[8], sections[3], m.VerifiedFindings, m.UnverifiedFindings, m.RejectedFindings)
+	validateMarkdownGrounding(v, md, modelKnownIDs(m))
 	return v.errs
 }
 
-// ensure time import retained for ledger timestamp helpers.
-var _ = time.Time{}
+// ValidateRollupMarkdown checks rendered engagement rollup markdown for the
+// same structure, gating, grounding and persistence guarantees as
+// ValidateMarkdown, plus the rollup run table run IDs. An optional ledger can
+// be supplied to additionally ground run IDs against the stored engagement.
+func ValidateRollupMarkdown(md string, r *EngagementRollup, lang string, ledgers ...Ledger) []error {
+	if r == nil {
+		return []error{errors.New("report: rollup is nil")}
+	}
+	var l *Ledger
+	if len(ledgers) > 0 {
+		l = &ledgers[0]
+		l.normalize()
+	}
+	v, sections, headings, ok := validateMarkdownCommon(md, lang)
+	if !ok {
+		return v.errs
+	}
+	if r.PersistenceNotPerformed && !strings.Contains(sections[5], "not performed") {
+		v.addf("persistence section must state \"not performed\"")
+	}
+	validateMarkdownGating(v, md, headings[8], sections[8], sections[3], r.VerifiedFindings, r.UnverifiedFindings, r.RejectedFindings)
+	execSection := sections[0]
+	for _, rr := range r.Runs {
+		code := mdCode(rr.RunID)
+		if !strings.Contains(execSection, code) {
+			v.addf("rollup markdown is missing run %q in Executive Summary", rr.RunID)
+		}
+		if l != nil && len(l.RunIDs) > 0 && !l.hasRun(rr.RunID) {
+			v.addf("rollup markdown references unknown engagement run %q", rr.RunID)
+		}
+	}
+	validateMarkdownGrounding(v, md, rollupKnownIDs(r))
+	return v.errs
+}

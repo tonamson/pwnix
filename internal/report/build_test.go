@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -691,4 +692,148 @@ func TestBuildRunReportGraphFallbackWithoutSnapshot(t *testing.T) {
 	require.Len(t, m.Graph.Nodes, 2)
 	require.Len(t, m.Graph.Edges, 1)
 	require.Contains(t, m.Graph.Mermaid, "flowchart TD")
+}
+
+func TestBuildRunReportPersistenceIgnoresTechniqueCleanupAndNegativeMarkers(t *testing.T) {
+	f := newFixture(t)
+	f.appendEvent("run.note", domain.EventActorSystem, "", "node-recon", map[string]any{
+		"summary": "ATT&CK tag only", "attack_technique": "T1053.003",
+		"cleanup": "removed cron entry", "detection_guidance": "monitor cron",
+	})
+	f.appendEvent("run.note", domain.EventActorSystem, "", "node-recon", map[string]any{
+		"persistence": "none", "evasion": "false", "attack_technique": "T1053.003",
+	})
+	f.appendEvent("persistence.cancelled", domain.EventActorTool, "exploit", "node-verify", map[string]any{
+		"persistence": "not performed", "evasion": false, "attack_technique": "T1543.003",
+		"cleanup": "none",
+	})
+	negativeContent := mustJSON(map[string]any{
+		"text": "observation", "attack_technique": "T1053.003", "cleanup": "nothing",
+		"detection_guidance": "watch cron", "persistence": "n/a",
+	})
+	require.NoError(t, f.st.CreateCaseItem(f.ctx, domain.CaseItem{
+		ID: "aaaaaaaa-0000-0000-0000-000000000020", RunID: f.runID,
+		Kind: domain.CaseObservation, Trust: domain.CaseTrustDerived, Status: domain.CaseStatusOpen,
+		Title: "Negative persistence observation", ContentJSON: negativeContent,
+		ProvenanceAgent: "recon", ProvenanceNode: "node-recon", ProvenanceSource: "agent_report",
+		ArtifactRefsJSON: "[]", CreatedAt: f.now.Add(20 * time.Second), UpdatedAt: f.now,
+	}))
+	m := f.build()
+	require.True(t, m.PersistenceNotPerformed)
+	require.Empty(t, m.PersistenceTimeline)
+	require.Empty(t, ValidateModel(m, *f.ledger()))
+
+	// Explicit truthy persistence marker on an event kind without persistence
+	// in its name still counts, and enriches with technique/cleanup/detection.
+	f.appendEvent("attack.lifecycle", domain.EventActorTool, "exploit", "node-verify", map[string]any{
+		"persistence": true, "summary": "installed service unit",
+		"attack_technique": "T1543.003", "cleanup": "unit removed",
+		"detection_guidance": "watch unit installs",
+	})
+	// A non-finding case item with explicit persistence true also counts.
+	positiveContent := mustJSON(map[string]any{
+		"text": "cron job persisted", "persistence": true, "attack_technique": "T1053.003",
+		"cleanup": "crontab cleared",
+	})
+	require.NoError(t, f.st.CreateCaseItem(f.ctx, domain.CaseItem{
+		ID: "aaaaaaaa-0000-0000-0000-000000000021", RunID: f.runID,
+		Kind: domain.CaseObservation, Trust: domain.CaseTrustDerived, Status: domain.CaseStatusOpen,
+		Title: "Positive persistence observation", ContentJSON: positiveContent,
+		ProvenanceAgent: "exploit", ProvenanceNode: "node-verify", ProvenanceSource: "agent_report",
+		ArtifactRefsJSON: "[]", CreatedAt: f.now.Add(25 * time.Second), UpdatedAt: f.now,
+	}))
+	m2 := f.build()
+	require.False(t, m2.PersistenceNotPerformed)
+	require.Len(t, m2.PersistenceTimeline, 2)
+	sawEvent, sawCase := false, false
+	for _, a := range m2.PersistenceTimeline {
+		if a.Kind == "attack.lifecycle" {
+			sawEvent = true
+			require.Equal(t, []string{"T1543.003"}, a.ATTACKTechniques)
+			require.Equal(t, "unit removed", a.Cleanup)
+			require.Equal(t, "watch unit installs", a.DetectionGuidance)
+			require.Contains(t, a.Summary, "installed service unit")
+		}
+		if a.CaseItemID == "aaaaaaaa-0000-0000-0000-000000000021" {
+			sawCase = true
+			require.Equal(t, []string{"T1053.003"}, a.ATTACKTechniques)
+			require.Equal(t, "crontab cleared", a.Cleanup)
+			require.Contains(t, a.Summary, "cron job persisted")
+		}
+	}
+	require.True(t, sawEvent)
+	require.True(t, sawCase)
+	require.Empty(t, ValidateModel(m2, *f.ledger()))
+}
+
+func TestBuildRunReportScopeAndPolicyCapsAlignWithValidator(t *testing.T) {
+	f := newFixture(t)
+	for i := 0; i < MaxScopeRules+5; i++ {
+		require.NoError(t, f.st.AddScopeRule(f.ctx, domain.ScopeRule{
+			ID: fmt.Sprintf("sr-extra-%03d", i), EngagementID: f.engID,
+			Type: domain.ScopeDomain, Value: fmt.Sprintf("host%03d.example.test", i),
+			CreatedAt: f.now,
+		}))
+	}
+	sources := make([]string, 0, MaxPolicyListEntries+5)
+	tools := make([]string, 0, MaxPolicyListEntries+5)
+	for i := 0; i < MaxPolicyListEntries+5; i++ {
+		sources = append(sources, fmt.Sprintf("source-%03d", i))
+		tools = append(tools, fmt.Sprintf("tool-%03d", i))
+	}
+	require.NoError(t, f.st.UpsertEngagementPolicy(f.ctx, domain.EngagementPolicy{
+		EngagementID: f.engID, ApprovalMode: domain.ApprovalModeStrict,
+		PassiveSourcesEnabled: sources, AllowedPacksTools: tools,
+		MaxRatePerMin: 3, AutoWebResearch: true, CVEWatchEnabled: false,
+		DefaultBudgetTokens: 12345, UpdatedAt: f.now,
+	}))
+	m := f.build()
+	require.Len(t, m.Scope.ScopeRules, MaxScopeRules)
+	require.Len(t, m.Scope.PolicySummary.PassiveSourcesEnabled, MaxPolicyListEntries)
+	require.Len(t, m.Scope.PolicySummary.AllowedPacksTools, MaxPolicyListEntries)
+	joinedWarnings := strings.Join(m.Warnings, "\n")
+	require.Contains(t, joinedWarnings, "scope rules truncated at 200")
+	require.Contains(t, joinedWarnings, "policy passive sources truncated at 200")
+	require.Contains(t, joinedWarnings, "policy allowed packs/tools truncated at 200")
+	require.Empty(t, ValidateModel(m, *f.ledger()))
+	md, err := RenderMarkdown(m, "en")
+	require.NoError(t, err)
+	require.Empty(t, ValidateMarkdown(md, m, "en"))
+}
+
+func TestBuildRunReportEventCapWarningAndCaseEventSeq(t *testing.T) {
+	f := newFixture(t)
+	runID := "88888888-0000-0000-0000-000000000077"
+	require.NoError(t, f.st.CreateRun(f.ctx, domain.Run{
+		ID: runID, EngagementID: f.engID, Goal: "event capped run", Origin: domain.OriginAPI,
+		Status: domain.RunCompleted, CreatedAt: f.now, StartedAt: f.now, EndedAt: f.now,
+	}))
+	r := runID
+	var lastSeq int64
+	for i := 0; i < maxReportEvents+1; i++ {
+		ev, err := f.st.AppendEvent(f.ctx, domain.Event{
+			RunID: &r, Ts: f.now.Add(time.Duration(i) * time.Millisecond),
+			Kind: "run.note", ActorType: domain.EventActorSystem, PayloadJSON: "{}",
+		})
+		require.NoError(t, err)
+		lastSeq = ev.Seq
+	}
+	content := mustJSON(map[string]any{
+		"title": "Cap finding", "severity": "low", "evidence": "ev", "event_seq": lastSeq,
+	})
+	require.NoError(t, f.st.CreateCaseItem(f.ctx, domain.CaseItem{
+		ID: "cccccccc-0000-0000-0000-0000000000ee", RunID: runID,
+		Kind: domain.CaseFinding, Trust: domain.CaseTrustDerived, Status: domain.CaseStatusVerified,
+		Title: "Cap finding", ContentJSON: content,
+		ProvenanceAgent: "verifier", ProvenanceNode: "n", ProvenanceSource: "agent_report",
+		ArtifactRefsJSON: "[]", CreatedAt: f.now, UpdatedAt: f.now,
+	}))
+	m, err := BuildRunReport(f.ctx, f.deps, runID)
+	require.NoError(t, err)
+	joinedWarnings := strings.Join(m.Warnings, "\n")
+	require.Contains(t, joinedWarnings, fmt.Sprintf("events truncated at %d records", maxReportEvents))
+	require.Contains(t, joinedWarnings, "event_seq values beyond the 5000-event report cap")
+	l, err := BuildLedger(f.ctx, f.st, runID)
+	require.NoError(t, err)
+	require.Empty(t, ValidateModel(m, *l))
 }

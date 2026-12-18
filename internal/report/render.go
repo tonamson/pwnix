@@ -392,6 +392,38 @@ func normalizeLang(lang string) (string, error) {
 	return lang, nil
 }
 
+// neutralizeProseAutolinks breaks bare http(s):// and www. URLs inside
+// escaped prose with a Markdown backslash escape so prose can never turn into
+// an autolink while remaining readable text. It is applied only to untrusted
+// prose output, never to generated link targets.
+func neutralizeProseAutolinks(s string) string {
+	lower := strings.ToLower(s)
+	var b strings.Builder
+	for i := 0; i < len(s); {
+		switch {
+		case i+7 <= len(s) && lower[i:i+7] == "http://":
+			b.WriteString(s[i : i+4])
+			b.WriteByte('\\')
+			b.WriteString(s[i+4 : i+7])
+			i += 7
+		case i+8 <= len(s) && lower[i:i+8] == "https://":
+			b.WriteString(s[i : i+5])
+			b.WriteByte('\\')
+			b.WriteString(s[i+5 : i+8])
+			i += 8
+		case i+4 <= len(s) && lower[i:i+4] == "www.":
+			b.WriteString(s[i : i+3])
+			b.WriteByte('\\')
+			b.WriteString(s[i+3 : i+4])
+			i += 4
+		default:
+			b.WriteByte(s[i])
+			i++
+		}
+	}
+	return b.String()
+}
+
 func mdText(s string) string {
 	s = sanitizeInline(s, MaxSummaryRunes)
 	var b strings.Builder
@@ -403,14 +435,14 @@ func mdText(s string) string {
 			b.WriteString("&lt;")
 		case '>':
 			b.WriteString("&gt;")
-		case '\\', '`', '*', '_', '[', ']', '|':
+		case '\\', '`', '*', '_', '[', ']', '|', '(', ')':
 			b.WriteByte('\\')
 			b.WriteRune(r)
 		default:
 			b.WriteRune(r)
 		}
 	}
-	return b.String()
+	return neutralizeProseAutolinks(b.String())
 }
 
 func mdLong(s string, max int) string {
@@ -424,14 +456,14 @@ func mdLong(s string, max int) string {
 			b.WriteString("&lt;")
 		case '>':
 			b.WriteString("&gt;")
-		case '\\', '`', '*', '_', '[', ']', '|':
+		case '\\', '`', '*', '_', '[', ']', '|', '(', ')':
 			b.WriteByte('\\')
 			b.WriteRune(r)
 		default:
 			b.WriteRune(r)
 		}
 	}
-	return b.String()
+	return neutralizeProseAutolinks(b.String())
 }
 
 func mdCode(s string) string {
