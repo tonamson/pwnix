@@ -16,7 +16,6 @@ import (
 	"rtresearch/internal/domain"
 	"rtresearch/internal/policy"
 	"rtresearch/internal/store"
-	"rtresearch/internal/vault"
 )
 
 type approvalCreateRequest struct {
@@ -201,7 +200,7 @@ func (s *Server) createApproval(w http.ResponseWriter, r *http.Request) {
 	if proposed == "" {
 		proposed = "{}"
 	}
-	redactor := vault.NewRedactor()
+	redactor := s.vaultRedactor().Clone()
 	description := redactor.RedactString(strings.TrimSpace(req.Description))
 	risk := strings.ToLower(strings.TrimSpace(req.Risk))
 	redactJSON := func(raw string) string {

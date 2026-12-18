@@ -104,11 +104,15 @@ func (s *Server) createFinding(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
 		return
 	}
+	runID := strings.TrimSpace(req.RunID)
+	if !s.validateEngagementRunRef(w, r, engagementID, runID) {
+		return
+	}
 	now := s.deps.Now().UTC()
 	finding := domain.Finding{
 		ID:                     uuid.NewString(),
 		EngagementID:           engagementID,
-		RunID:                  strings.TrimSpace(req.RunID),
+		RunID:                  runID,
 		NodeID:                 strings.TrimSpace(req.NodeID),
 		Title:                  strings.TrimSpace(req.Title),
 		Severity:               req.Severity,
@@ -207,6 +211,9 @@ func (s *Server) createFindingEvidence(w http.ResponseWriter, r *http.Request) {
 	runID := strings.TrimSpace(req.RunID)
 	if runID == "" {
 		runID = finding.RunID
+	}
+	if !s.validateEngagementRunRef(w, r, engagementID, runID) {
+		return
 	}
 	now := s.deps.Now().UTC()
 	ev := domain.Evidence{

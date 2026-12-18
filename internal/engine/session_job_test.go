@@ -359,6 +359,9 @@ func TestSessionOpsStartHealthRotateExecFilesStop(t *testing.T) {
 	rotatedEvents := sessionEventKind(t, env.st, "session_rotated")
 	require.Len(t, rotatedEvents, 1)
 	require.NotContains(t, rotatedEvents[0].PayloadJSON, sessionTestSecret)
+	rotatedPayload := sessionPayload(t, rotatedEvents[0])
+	require.Equal(t, env.engagementID, rotatedPayload["engagement_id"])
+	require.Equal(t, "sess-main", rotatedPayload["session_id"])
 
 	// exec -> output artifact untrusted/redacted, action done, secret-free event.
 	env.seedAction("act-exec", "sess-main", "exec", `{"cmd":["cat","/work/out"]}`)
@@ -501,8 +504,14 @@ func TestSessionOpsStartHealthRotateExecFilesStop(t *testing.T) {
 func TestSessionOperationsEnqueueFailuresAndValidation(t *testing.T) {
 	env := newSessionTestEnv(t, `{"max_sessions":10}`)
 	// Queue claims compare run_at with the real wall clock; use real time for
-	// the enqueue/dispatch subtest.
+	// the enqueue/dispatch subtest and keep the engagement authorization
+	// window aligned with the engine clock used by sessionStart policy checks.
 	env.eng.Now = func() time.Time { return time.Now().UTC() }
+	eng, gerr := env.st.GetEngagement(env.ctx, env.engagementID)
+	require.NoError(t, gerr)
+	eng.ValidFrom = time.Now().UTC().Add(-time.Hour)
+	eng.ValidTo = time.Now().UTC().Add(time.Hour)
+	require.NoError(t, env.st.UpdateEngagement(env.ctx, *eng))
 
 	// Payload validation rejects unknown ops and missing fields.
 	require.Error(t, ValidateSessionOp(SessionOpPayload{Op: "bogus", SessionID: "s"}))
@@ -622,6 +631,96 @@ func TestSessionOperationsEnqueueFailuresAndValidation(t *testing.T) {
 		require.NotContains(t, a.InputJSON, sessionTestSecret)
 	}
 	require.NoError(t, env.st.VerifyEventChain(env.ctx))
+}
+
+func TestSessionOpsStartFinalizesWrongStatusPolicyDenyAndStepUp(t *testing.T) {
+	t.Run("wrong status finalizes pending start action", func(t *testing.T) {
+		env := newSessionTestEnv(t, `{"max_sessions":10}`)
+		env.seedSession("sess-wrong-start", domain.SessionKindShell, `{}`)
+		require.NoError(t, env.st.UpdateSessionStatus(env.ctx, "sess-wrong-start", domain.SessionStatusRunning, "cid-running", ""))
+		env.seedAction("act-start-wrong", "sess-wrong-start", SessionOpStart, `{}`)
+		err := env.eng.ExecuteSessionOp(env.ctx, SessionOpPayload{
+			Op: SessionOpStart, SessionID: "sess-wrong-start", ActionID: "act-start-wrong",
+		})
+		require.ErrorIs(t, err, store.ErrConflict)
+		acts, gerr := env.st.ListSessionActionsBySession(env.ctx, "sess-wrong-start")
+		require.NoError(t, gerr)
+		require.Len(t, acts, 1)
+		require.Equal(t, domain.SessionActionFailed, acts[0].Status)
+		require.NotEmpty(t, acts[0].Error)
+		require.Empty(t, env.rt.snapshotCreates())
+	})
+
+	t.Run("direct enqueue policy deny fails closed", func(t *testing.T) {
+		env := newSessionTestEnv(t, `{"max_sessions":10}`)
+		pol, err := env.st.GetEngagementPolicy(env.ctx, env.engagementID)
+		require.NoError(t, err)
+		pol.CampaignRulesJSON = `[{"id":"deny-session","action_class":"session_action","decision":"deny"}]`
+		require.NoError(t, env.st.UpsertEngagementPolicy(env.ctx, *pol))
+		env.seedSession("sess-deny-start", domain.SessionKindShell, `{}`)
+		env.seedAction("act-deny-start", "sess-deny-start", SessionOpStart, `{}`)
+		err = env.eng.ExecuteSessionOp(env.ctx, SessionOpPayload{
+			Op: SessionOpStart, SessionID: "sess-deny-start", ActionID: "act-deny-start",
+		})
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "denied")
+		failed, gerr := env.st.GetSession(env.ctx, "sess-deny-start")
+		require.NoError(t, gerr)
+		require.Equal(t, domain.SessionStatusFailed, failed.Status)
+		acts, gerr := env.st.ListSessionActionsBySession(env.ctx, "sess-deny-start")
+		require.NoError(t, gerr)
+		require.Len(t, acts, 1)
+		require.Equal(t, domain.SessionActionFailed, acts[0].Status)
+		require.Empty(t, env.rt.snapshotCreates())
+	})
+
+	t.Run("direct enqueue step-up without approval fails closed", func(t *testing.T) {
+		env := newSessionTestEnv(t, `{"max_sessions":10}`)
+		eng, err := env.st.GetEngagement(env.ctx, env.engagementID)
+		require.NoError(t, err)
+		eng.Environment = domain.EnvironmentProduction
+		require.NoError(t, env.st.UpdateEngagement(env.ctx, *eng))
+		env.seedSession("sess-stepup-start", domain.SessionKindShell, `{}`)
+		err = env.eng.ExecuteSessionOp(env.ctx, SessionOpPayload{Op: SessionOpStart, SessionID: "sess-stepup-start"})
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "step-up")
+		failed, gerr := env.st.GetSession(env.ctx, "sess-stepup-start")
+		require.NoError(t, gerr)
+		require.Equal(t, domain.SessionStatusFailed, failed.Status)
+		require.Empty(t, env.rt.snapshotCreates())
+	})
+}
+
+func TestSessionOpsUnsupportedUploadFailsClosed(t *testing.T) {
+	env := newSessionTestEnv(t, `{"max_sessions":10}`)
+	env.seedSession("sess-no-upload", domain.SessionKindShell, `{"secret_refs":["`+env.credID+`"],"secret_files":{"`+env.credID+`":"/work/creds/pw"}}`)
+	require.NoError(t, env.eng.ExecuteSessionOp(env.ctx, SessionOpPayload{Op: SessionOpStart, SessionID: "sess-no-upload"}))
+
+	// Provider exposing only the RuntimeProvider interface (no PutFile) must
+	// fail closed with ErrUnsupported rather than relying on reflection.
+	env.eng.Runtimes["dind"] = struct{ runtime.RuntimeProvider }{env.rt}
+
+	env.seedAction("act-no-upload", "sess-no-upload", SessionOpFileUpload, `{"path":"note.txt","content":"hello"}`)
+	err := env.eng.ExecuteSessionOp(env.ctx, SessionOpPayload{
+		Op: SessionOpFileUpload, SessionID: "sess-no-upload", ActionID: "act-no-upload",
+	})
+	require.ErrorIs(t, err, runtime.ErrUnsupported)
+	acts, gerr := env.st.ListSessionActionsBySession(env.ctx, "sess-no-upload")
+	require.NoError(t, gerr)
+	for _, a := range acts {
+		if a.ID == "act-no-upload" {
+			require.Equal(t, domain.SessionActionFailed, a.Status)
+		}
+	}
+	require.Empty(t, env.rt.snapshotUploads())
+
+	env.seedAction("act-no-rotate", "sess-no-upload", SessionOpRotate, `{}`)
+	err = env.eng.ExecuteSessionOp(env.ctx, SessionOpPayload{
+		Op: SessionOpRotate, SessionID: "sess-no-upload", ActionID: "act-no-rotate",
+	})
+	require.ErrorIs(t, err, runtime.ErrUnsupported)
+	require.ErrorIs(t, err, runtime.ErrSecretUnavailable)
+	require.Empty(t, env.rt.snapshotUploads())
 }
 
 func TestSessionExecOutputArtifactStorePutFailureAndTruncation(t *testing.T) {

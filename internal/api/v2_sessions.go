@@ -185,6 +185,14 @@ func (s *Server) createSession(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	runID := strings.TrimSpace(req.RunID)
+	nodeID := strings.TrimSpace(req.NodeID)
+	if !s.validateEngagementRunRef(w, r, engagementID, runID) {
+		return
+	}
+	if !s.validateEngagementNodeRef(w, r, engagementID, nodeID) {
+		return
+	}
 	approvalID := strings.TrimSpace(req.ApprovalID)
 	approvalHash := strings.TrimSpace(req.ApprovalHash)
 	if (approvalID == "") != (approvalHash == "") {
@@ -195,8 +203,8 @@ func (s *Server) createSession(w http.ResponseWriter, r *http.Request) {
 	session := domain.Session{
 		ID:              uuid.NewString(),
 		EngagementID:    engagementID,
-		RunID:           strings.TrimSpace(req.RunID),
-		NodeID:          strings.TrimSpace(req.NodeID),
+		RunID:           runID,
+		NodeID:          nodeID,
 		Provider:        provider,
 		Kind:            req.Kind,
 		Status:          domain.SessionStatusCreating,
@@ -225,6 +233,8 @@ func (s *Server) createSession(w http.ResponseWriter, r *http.Request) {
 	}
 	argsMap := map[string]any{
 		"engagement_id": engagementID,
+		"run_id":        session.RunID,
+		"node_id":       session.NodeID,
 		"kind":          string(session.Kind),
 		"image_ref":     session.ImageRef,
 		"segment_id":    segmentID,
@@ -242,6 +252,7 @@ func (s *Server) createSession(w http.ResponseWriter, r *http.Request) {
 			proposal, _ := canonicalJSONString(v2JSONMarshalBytes(map[string]any{
 				"op": "start", "engagement_id": engagementID, "kind": string(session.Kind),
 				"provider": string(provider), "image_ref": session.ImageRef,
+				"run_id": session.RunID, "node_id": session.NodeID,
 				"segment_id": segmentID, "metadata": metadata,
 			}))
 			svc := s.approvalsService()
@@ -527,6 +538,10 @@ func (s *Server) createSessionAction(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "bad_request", "unknown session action")
 		return
 	}
+	if action == engine.SessionOpStart && session.Status != domain.SessionStatusCreating {
+		writeError(w, http.StatusConflict, "conflict", "session is "+string(session.Status)+" and cannot be started")
+		return
+	}
 	approvalID := strings.TrimSpace(req.ApprovalID)
 	approvalHash := strings.TrimSpace(req.ApprovalHash)
 	if (approvalID == "") != (approvalHash == "") {
@@ -536,6 +551,8 @@ func (s *Server) createSessionAction(w http.ResponseWriter, r *http.Request) {
 	redactor := s.apiRedactor()
 	var inputJSON string
 	var argsMap map[string]any
+	var deferredUploadPath, deferredUploadContent string
+	hasDeferredUpload := false
 	hasCommand := len(bytes.TrimSpace(req.Command)) > 0 && string(bytes.TrimSpace(req.Command)) != "null"
 	hasCmd := len(bytes.TrimSpace(req.Cmd)) > 0 && string(bytes.TrimSpace(req.Cmd)) != "null"
 	switch action {
@@ -592,18 +609,14 @@ func (s *Server) createSessionAction(w http.ResponseWriter, r *http.Request) {
 			redactedContent := redactor.RedactString(*req.Content)
 			argsMap = map[string]any{"path": rel, "content_sha256": sha256Hex(*req.Content)}
 			if len(redactedContent) > 60*1024 {
-				if s.deps.Artifacts == nil {
-					writeError(w, http.StatusServiceUnavailable, "unavailable", "artifact store is not configured")
-					return
-				}
-				art, aerr := s.deps.Artifacts.Put(r.Context(), session.RunID, "session_upload_input:"+session.ID, domain.ArtifactUntrusted, "text/plain", []byte(redactedContent))
-				if aerr != nil {
-					writeError(w, http.StatusInternalServerError, "internal_error", "failed to stage upload content")
-					return
-				}
-				b, _ := json.Marshal(map[string]any{"path": rel, "artifact_id": art.ID})
-				inputJSON = string(b)
-				argsMap["artifact_id"] = art.ID
+				// Stage only after policy allow / approval consume so 403/409
+				// responses never leave orphan artifact rows or files behind.
+				// The approval hash binds content_sha256 (stable across retries)
+				// rather than the staged artifact ID generated later.
+				hasDeferredUpload = true
+				deferredUploadPath = rel
+				deferredUploadContent = redactedContent
+				inputJSON = "{}"
 			} else {
 				b, _ := json.Marshal(map[string]any{"path": rel, "content": redactedContent})
 				inputJSON = string(b)
@@ -662,6 +675,10 @@ func (s *Server) createSessionAction(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, "policy_denied", decision.Reason)
 		return
 	}
+	if hasDeferredUpload && s.deps.Artifacts == nil {
+		writeError(w, http.StatusServiceUnavailable, "unavailable", "artifact store is not configured")
+		return
+	}
 	argsJSON, _ := canonicalJSONString(v2JSONMarshalBytes(argsMap))
 	hash, err := sessionApprovalHash(action, session.EngagementID, session.ID, risk, argsJSON, session.ImageRef, session.SegmentID)
 	if err != nil {
@@ -688,6 +705,15 @@ func (s *Server) createSessionAction(w http.ResponseWriter, r *http.Request) {
 		act.ApprovalID = approvalID
 	} else if approvalID == "" {
 		act.ApprovalID = ""
+	}
+	if hasDeferredUpload {
+		art, aerr := s.deps.Artifacts.Put(r.Context(), session.RunID, "session_upload_input:"+session.ID, domain.ArtifactUntrusted, "text/plain", []byte(deferredUploadContent))
+		if aerr != nil {
+			writeError(w, http.StatusInternalServerError, "internal_error", "failed to stage upload content")
+			return
+		}
+		b, _ := json.Marshal(map[string]any{"path": deferredUploadPath, "artifact_id": art.ID})
+		act.InputJSON = string(b)
 	}
 	if err := s.deps.Store.CreateSessionAction(r.Context(), act); err != nil {
 		if errors.Is(err, store.ErrConflict) {

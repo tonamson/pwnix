@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"path"
-	"reflect"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -507,51 +506,82 @@ func (e *Engine) failSession(ctx context.Context, s *domain.Session, opKind stri
 	return cause
 }
 
+// failSessionOp fails the session and finalizes any pending start action
+// referenced by the operation so direct/queued failures never leave an action
+// pending forever.
+func (e *Engine) failSessionOp(ctx context.Context, s *domain.Session, op SessionOpPayload, cause error, redactor *vault.Redactor) error {
+	if strings.TrimSpace(op.ActionID) != "" {
+		_ = e.finishSessionActionFromID(ctx, s.ID, op.ActionID, domain.SessionActionFailed, "", cause.Error(), redactor)
+	}
+	return e.failSession(ctx, s, op.Op, cause, redactor)
+}
+
 func (e *Engine) sessionStart(ctx context.Context, op SessionOpPayload) error {
 	s, err := e.Store.GetSession(ctx, op.SessionID)
 	if err != nil {
 		return err
 	}
 	if s.Status != domain.SessionStatusCreating {
-		return fmt.Errorf("%w: session %s is %s and cannot be started", store.ErrConflict, s.ID, s.Status)
+		cause := fmt.Errorf("%w: session %s is %s and cannot be started", store.ErrConflict, s.ID, s.Status)
+		_ = e.finishSessionActionFromID(ctx, s.ID, op.ActionID, domain.SessionActionFailed, "", cause.Error(), nil)
+		return cause
 	}
 	eng, err := e.Store.GetEngagement(ctx, s.EngagementID)
 	if err != nil {
-		return e.failSession(ctx, s, op.Op, err, nil)
+		return e.failSessionOp(ctx, s, op, err, nil)
 	}
 	pol, err := e.loadPolicy(ctx, s.EngagementID)
 	if err != nil {
-		return e.failSession(ctx, s, op.Op, err, nil)
+		return e.failSessionOp(ctx, s, op, err, nil)
+	}
+	// Defense in depth for direct queue enqueue: re-evaluate the session
+	// create policy in the worker instead of trusting the API-side check.
+	decision := policy.EvaluateV2(policy.ActionContext{
+		Tool:        "session_create",
+		ActionClass: "session_action",
+		Risk:        "medium",
+		Engagement:  *eng,
+		Policy:      pol,
+		SegmentID:   s.SegmentID,
+		Now:         e.now(),
+	})
+	if decision.Decision == policy.DecisionDeny {
+		cause := fmt.Errorf("engine: session start denied by policy: %s", decision.Reason)
+		return e.failSessionOp(ctx, s, op, cause, nil)
+	}
+	if decision.Decision == policy.DecisionStepUp && strings.TrimSpace(op.ApprovalID) == "" {
+		cause := fmt.Errorf("engine: session start requires step-up approval: %s", decision.Reason)
+		return e.failSessionOp(ctx, s, op, cause, nil)
 	}
 	allowedCaps, err := parseAllowedCapabilities(pol.AllowedCapabilitiesJSON)
 	if err != nil {
-		return e.failSession(ctx, s, op.Op, err, nil)
+		return e.failSessionOp(ctx, s, op, err, nil)
 	}
 	meta, err := parseSessionMetadata(s.MetadataJSON)
 	if err != nil {
-		return e.failSession(ctx, s, op.Op, err, nil)
+		return e.failSessionOp(ctx, s, op, err, nil)
 	}
 	resolved, err := e.resolveSessionSecrets(ctx, *s, meta)
 	if err != nil {
-		return e.failSession(ctx, s, op.Op, err, nil)
+		return e.failSessionOp(ctx, s, op, err, nil)
 	}
 	if !op.CapsReserved {
 		if err := e.reserveSessionCap(ctx, *s, domain.CapMetricSessions); err != nil {
 			if errors.Is(err, policy.ErrCapExceeded) {
-				return e.failSession(ctx, s, op.Op, err, resolved.redactor)
+				return e.failSessionOp(ctx, s, op, err, resolved.redactor)
 			}
-			return e.failSession(ctx, s, op.Op, err, resolved.redactor)
+			return e.failSessionOp(ctx, s, op, err, resolved.redactor)
 		}
 		if s.Kind == domain.SessionKindVM {
 			if err := e.reserveSessionCap(ctx, *s, domain.CapMetricVMs); err != nil {
-				return e.failSession(ctx, s, op.Op, err, resolved.redactor)
+				return e.failSessionOp(ctx, s, op, err, resolved.redactor)
 			}
 		}
 	}
 
 	rt, err := e.runtimeForSession(*s)
 	if err != nil {
-		return e.failSession(ctx, s, op.Op, err, resolved.redactor)
+		return e.failSessionOp(ctx, s, op, err, resolved.redactor)
 	}
 	ttl := e.sessionTTL()
 	networks := meta.networks
@@ -578,14 +608,14 @@ func (e *Engine) sessionStart(ctx context.Context, op SessionOpPayload) error {
 	}
 	ref, err := rt.Create(ctx, spec)
 	if err != nil {
-		return e.failSession(ctx, s, op.Op, err, resolved.redactor)
+		return e.failSessionOp(ctx, s, op, err, resolved.redactor)
 	}
 	if err := rt.Start(ctx, ref); err != nil {
 		cleanupCtx, cancel := detachedContext(ctx)
 		_ = rt.Stop(cleanupCtx, ref, true)
 		_ = rt.Cleanup(cleanupCtx, ref)
 		cancel()
-		return e.failSession(ctx, s, op.Op, err, resolved.redactor)
+		return e.failSessionOp(ctx, s, op, err, resolved.redactor)
 	}
 	now := e.now()
 	s.Status = domain.SessionStatusRunning
@@ -601,7 +631,7 @@ func (e *Engine) sessionStart(ctx context.Context, op SessionOpPayload) error {
 		_ = rt.Stop(cleanupCtx, ref, true)
 		_ = rt.Cleanup(cleanupCtx, ref)
 		cancel()
-		return e.failSession(ctx, s, op.Op, err, resolved.redactor)
+		return e.failSessionOp(ctx, s, op, err, resolved.redactor)
 	}
 	_, _ = e.ensureSessionCleanupAction(ctx, *s)
 	_ = e.finishSessionActionFromID(ctx, s.ID, op.ActionID, domain.SessionActionDone, "", "", resolved.redactor)
@@ -788,6 +818,9 @@ func (e *Engine) sessionRotate(ctx context.Context, op SessionOpPayload) error {
 		if err := e.uploadSessionFile(ctx, *s, b.FilePath, data, mode, resolved.bindings); err != nil {
 			safe := resolved.redactor.RedactString(err.Error())
 			_ = e.finishSessionActionFromID(ctx, s.ID, op.ActionID, domain.SessionActionFailed, "", safe, resolved.redactor)
+			if errors.Is(err, runtime.ErrUnsupported) {
+				return fmt.Errorf("%w: %w: re-inject secret file: %s", runtime.ErrSecretUnavailable, runtime.ErrUnsupported, safe)
+			}
 			return fmt.Errorf("%w: re-inject secret file: %s", runtime.ErrSecretUnavailable, safe)
 		}
 		filesUpdated++
@@ -1199,8 +1232,12 @@ func (e *Engine) sessionFileUpload(ctx context.Context, op SessionOpPayload) err
 	if err := e.uploadSessionFileWithBindings(ctx, *s, fullPath, data, mode, resolved.bindings); err != nil {
 		safe := resolved.redactor.RedactString(err.Error())
 		_ = e.finishSessionAction(ctx, action, domain.SessionActionFailed, "", safe, resolved.redactor)
-		_ = e.appendSessionActionEvent(ctx, *s, action, domain.SessionActionFailed, "", 0, "", errors.New(safe))
-		return errors.New(safe)
+		actionErr := errors.New(safe)
+		if errors.Is(err, runtime.ErrUnsupported) {
+			actionErr = fmt.Errorf("%w: %s", runtime.ErrUnsupported, safe)
+		}
+		_ = e.appendSessionActionEvent(ctx, *s, action, domain.SessionActionFailed, "", 0, "", actionErr)
+		return actionErr
 	}
 	if err := e.finishSessionAction(ctx, action, domain.SessionActionDone, "", "", resolved.redactor); err != nil {
 		return err
@@ -1416,106 +1453,12 @@ func (e *Engine) uploadSessionFileWithBindings(ctx context.Context, s domain.Ses
 	}
 	destDir := path.Dir(clean)
 	filename := path.Base(clean)
-	if injector, ok := rt.(sessionFileInjector); ok {
-		if err := injector.PutFile(ctx, ref, destDir, filename, data, mode); err != nil {
-			return fmt.Errorf("session file upload: %w", err)
-		}
-		return nil
+	injector, ok := rt.(sessionFileInjector)
+	if !ok {
+		return fmt.Errorf("session file upload: %w: runtime provider does not support post-start archive upload", runtime.ErrUnsupported)
 	}
-	if err := callProviderUploadMethod(ctx, rt, ref, destDir, filename, clean, data, mode); err != nil {
-		return err
+	if err := injector.PutFile(ctx, ref, destDir, filename, data, mode); err != nil {
+		return fmt.Errorf("session file upload: %w", err)
 	}
 	return nil
-}
-
-// callProviderUploadMethod supports alternative provider upload method shapes that
-// were not known when the engine was built (the engine owns no provider
-// internals). It looks for an exported PutFile/UploadFile/PutArchiveFile style
-// method and adapts ctx/ref/path/data/mode arguments to its signature. The
-// concrete runtime.DindRuntime implements sessionFileInjector directly; this
-// helper only bridges test/extension providers.
-func callProviderUploadMethod(ctx context.Context, provider runtime.RuntimeProvider, ref runtime.WorkloadRef, destDir, filename, fullPath string, data []byte, mode int64) error {
-	if provider == nil {
-		return errors.New("session file upload: runtime provider is not configured")
-	}
-	v := reflect.ValueOf(provider)
-	if !v.IsValid() {
-		return errors.New("session file upload: runtime provider is not configured")
-	}
-	t := v.Type()
-	candidateNames := []string{"putfile", "uploadfile", "putarchivefile", "putarchive", "archivefile", "injectfile", "writefile", "putcontainerfile"}
-	for _, name := range candidateNames {
-		for i := 0; i < t.NumMethod(); i++ {
-			m := t.Method(i)
-			if strings.ToLower(m.Name) != name {
-				continue
-			}
-			mv := v.Method(i)
-			mt := mv.Type()
-			stringCount := 0
-			for p := 0; p < mt.NumIn(); p++ {
-				if mt.In(p).Kind() == reflect.String {
-					stringCount++
-				}
-			}
-			args := make([]reflect.Value, 0, mt.NumIn())
-			stringIdx := 0
-			supported := true
-			for p := 0; p < mt.NumIn(); p++ {
-				pt := mt.In(p)
-				switch {
-				case pt == reflect.TypeOf(ref):
-					args = append(args, reflect.ValueOf(ref))
-				case pt == reflect.TypeOf(data):
-					args = append(args, reflect.ValueOf(data))
-				case pt.Kind() == reflect.String:
-					var val string
-					if stringCount <= 1 {
-						val = fullPath
-					} else if stringIdx == 0 {
-						val = destDir
-					} else if stringIdx == 1 {
-						val = filename
-					} else {
-						val = fullPath
-					}
-					stringIdx++
-					args = append(args, reflect.ValueOf(val).Convert(pt))
-				case pt.Kind() == reflect.Int64 || pt.Kind() == reflect.Int || pt.Kind() == reflect.Int32:
-					args = append(args, reflect.ValueOf(mode).Convert(pt))
-				case pt.Kind() == reflect.Bool:
-					args = append(args, reflect.ValueOf(false).Convert(pt))
-				case pt.Kind() == reflect.Interface && pt.Implements(reflect.TypeOf((*context.Context)(nil)).Elem()):
-					args = append(args, reflect.ValueOf(ctx))
-				default:
-					if pt.Implements(reflect.TypeOf((*context.Context)(nil)).Elem()) {
-						args = append(args, reflect.ValueOf(ctx))
-						continue
-					}
-					supported = false
-				}
-				if !supported {
-					break
-				}
-			}
-			if !supported {
-				continue
-			}
-			var out []reflect.Value
-			func() {
-				defer func() { _ = recover() }()
-				out = mv.Call(args)
-			}()
-			if out == nil {
-				continue
-			}
-			for _, rv := range out {
-				if rv.IsValid() && rv.Type().Implements(reflect.TypeOf((*error)(nil)).Elem()) && !rv.IsNil() {
-					return fmt.Errorf("session file upload: %w", rv.Interface().(error))
-				}
-			}
-			return nil
-		}
-	}
-	return errors.New("session file upload: runtime provider does not support post-start archive upload")
 }

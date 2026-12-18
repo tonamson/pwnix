@@ -261,14 +261,16 @@ type AddLootInput struct {
 }
 
 // UpdateLootInput patches a loot item. Empty Title/MetadataJSON/SecretKind
-// leave the stored value unchanged; a non-nil Secret replaces the stored
+// leave the stored value unchanged unless ClearSecretKind is set, which
+// explicitly clears secret_kind; a non-nil Secret replaces the stored
 // secret (an empty non-nil slice clears it).
 type UpdateLootInput struct {
-	ID           string
-	Title        string
-	MetadataJSON string
-	SecretKind   string
-	Secret       []byte
+	ID              string
+	Title           string
+	MetadataJSON    string
+	SecretKind      string
+	ClearSecretKind bool
+	Secret          []byte
 }
 
 // sanitizeLoot redacts title/metadata again for the response and fills the
@@ -351,7 +353,9 @@ func (s *Service) UpdateLootItem(ctx context.Context, in UpdateLootInput) (*doma
 	if in.MetadataJSON != "" {
 		existing.MetadataJSON = in.MetadataJSON
 	}
-	if in.SecretKind != "" {
+	if in.ClearSecretKind {
+		existing.SecretKind = ""
+	} else if in.SecretKind != "" {
 		existing.SecretKind = in.SecretKind
 	}
 	if in.Secret != nil {

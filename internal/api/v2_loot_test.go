@@ -89,12 +89,27 @@ func TestLootAPIRawDBSecretScanAndCrossEngagement(t *testing.T) {
 	require.Equal(t, before.MetadataJSON, after.MetadataJSON)
 	require.Equal(t, eventsBefore, len(eventsOfKind(t, env.st, lootAuditUpdated)))
 
-	// Clearing the secret is allowed with empty secret.
+	// Clearing the secret is allowed with empty secret and must also clear
+	// secret_kind in both the response and the stored row.
 	resp, data = env.do(http.MethodPut, "/api/v1/loot/"+id, map[string]any{"secret": ""})
 	require.Equal(t, http.StatusOK, resp.StatusCode, string(data))
 	cleared := decodeObject(t, data)
 	require.Equal(t, false, cleared["has_secret"])
 	require.Equal(t, "", cleared["secret_masked"])
+	require.Equal(t, "", cleared["secret_kind"])
+	storedCleared, err := env.st.GetLootItem(env.ctx, id)
+	require.NoError(t, err)
+	require.Empty(t, storedCleared.SecretEncrypted)
+	require.Equal(t, "", storedCleared.SecretKind)
+	resp, data = env.do(http.MethodGet, "/api/v1/loot?engagement_id="+engID, nil)
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(data))
+	var clearedList struct {
+		Data []vault.MaskedLootItem `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(data, &clearedList))
+	require.Len(t, clearedList.Data, 1)
+	require.False(t, clearedList.Data[0].HasSecret)
+	require.Equal(t, "", clearedList.Data[0].SecretKind)
 
 	// Validation and list errors.
 	resp, _ = env.do(http.MethodGet, "/api/v1/loot", nil)

@@ -141,6 +141,14 @@ func (s *Server) createLoot(w http.ResponseWriter, r *http.Request) {
 		writeStoreErr(w, err, "engagement not found")
 		return
 	}
+	assetID := strings.TrimSpace(req.AssetID)
+	artifactID := strings.TrimSpace(req.ArtifactID)
+	if !s.validateEngagementAssetRef(w, r, engagementID, assetID) {
+		return
+	}
+	if !s.validateEngagementArtifactRef(w, r, engagementID, artifactID) {
+		return
+	}
 	metadata, err := normalizeOptionalJSON(req.MetadataJSON, "metadata_json", "object", "{}")
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
@@ -165,8 +173,8 @@ func (s *Server) createLoot(w http.ResponseWriter, r *http.Request) {
 		EngagementID:           engagementID,
 		Kind:                   strings.TrimSpace(req.Kind),
 		Title:                  strings.TrimSpace(req.Title),
-		AssetID:                strings.TrimSpace(req.AssetID),
-		ArtifactID:             strings.TrimSpace(req.ArtifactID),
+		AssetID:                assetID,
+		ArtifactID:             artifactID,
 		ProvenanceInvocationID: strings.TrimSpace(req.ProvenanceInvocationID),
 		MetadataJSON:           metadata,
 		SecretKind:             secretKind,
@@ -277,6 +285,9 @@ func (s *Server) updateLoot(w http.ResponseWriter, r *http.Request) {
 	if req.SecretKind != nil {
 		kind := strings.TrimSpace(*req.SecretKind)
 		upd.SecretKind = kind
+		if kind == "" {
+			upd.ClearSecretKind = true
+		}
 		candidate.SecretKind = kind
 	}
 	if req.Secret != nil {
@@ -284,6 +295,7 @@ func (s *Server) updateLoot(w http.ResponseWriter, r *http.Request) {
 			upd.Secret = make([]byte, 0)
 			if req.SecretKind == nil {
 				upd.SecretKind = ""
+				upd.ClearSecretKind = true
 				candidate.SecretKind = ""
 			}
 		} else {
