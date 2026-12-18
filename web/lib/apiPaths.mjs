@@ -101,6 +101,9 @@ export const apiPaths = {
   cloudCredentialRevoke: (engagementId, credentialId) =>
     `/api/v1/engagements/${encodeId(engagementId)}/cloud/credentials/${encodeId(credentialId)}/revoke`,
 
+  // OAST / Interactsh settings (token is write-only and never returned).
+  oastSettings: () => '/api/v1/settings/oast',
+
   // CVE research settings and intel providers.
   cveResearchSettings: () => '/api/v1/settings/cve-research',
   cveResearchCuratorSettings: () => '/api/v1/settings/cve-research/curator',

@@ -5,8 +5,15 @@ import {useLocale, useTranslations} from 'next-intl';
 import {Link} from '@/i18n/navigation';
 import {Badge, Button, Input} from '@/components/ui';
 import {approveApproval, denyApproval} from '@/lib/api';
-import {formatDateTimeLocal, humanizeEnum, severityTone, statusTone, truncate} from '@/lib/format';
-import {errorMessage, prettyJSON} from '@/lib/run';
+import {
+  formatDateTimeLocal,
+  humanizeEnum,
+  severityTone,
+  statusTone,
+  truncate,
+} from '@/lib/format';
+import {parseApprovalProposalAction} from '@/lib/m6Ui.mjs';
+import {errorMessage} from '@/lib/run';
 import type {Approval} from '@/lib/types';
 
 export type ApprovalListProps = {
@@ -26,6 +33,262 @@ const RISK_KEYS: Record<string, string> = {
   high: 'riskHigh',
   critical: 'riskCritical',
 };
+
+const NETWORK_KEYS: Record<string, string> = {
+  gateway: 'networkGateway',
+  proxy: 'networkProxy',
+  offline: 'networkOffline',
+  research: 'networkResearch',
+  local: 'networkLocal',
+  none: 'networkNone',
+};
+
+const CAP_FIELDS: Array<{key: string; labelKey: string}> = [
+  {key: 'packets_per_second', labelKey: 'capPacketsPerSecond'},
+  {key: 'packet_burst', labelKey: 'capPacketBurst'},
+  {key: 'connections_per_minute', labelKey: 'capConnectionsPerMinute'},
+  {key: 'connection_burst', labelKey: 'capConnectionBurst'},
+  {key: 'max_concurrent', labelKey: 'capMaxConcurrent'},
+  {key: 'dns_queries_per_minute', labelKey: 'capDNSQueriesPerMinute'},
+  {key: 'dns_burst', labelKey: 'capDNSBurst'},
+];
+
+// Parsing of proposed_action_json fields (normalized_argv, image_id,
+// scope_rule_count, matched_scope_rule_ids, network_mode, approval_class,
+// l3_policy, effective_l3_caps) lives in parseApprovalProposalAction so the
+// component only receives validated plain strings/numbers for React text nodes.
+export function ApprovalProposalSummary({approval}: {approval: Approval}) {
+  const t = useTranslations('Approvals');
+  const tTools = useTranslations('Tools');
+  const view = parseApprovalProposalAction(approval.proposed_action_json);
+
+  if (!view.valid) {
+    if (!view.rawText) {
+      return <p className="text-xs text-muted">{t('proposedActionEmpty')}</p>;
+    }
+    return (
+      <div className="space-y-1.5">
+        <p className="text-xs text-warning">{t('proposedActionMalformed')}</p>
+        <pre className="max-h-64 overflow-auto whitespace-pre-wrap break-words rounded-card border border-border bg-surface-2 p-2.5 font-mono text-xs text-text">
+          {view.rawText}
+        </pre>
+      </div>
+    );
+  }
+
+  const risk = view.risk || approval.risk || '';
+  const riskKey = RISK_KEYS[risk.trim().toLowerCase()];
+  const riskText = riskKey ? t(riskKey) : humanizeEnum(risk);
+  const networkKey = NETWORK_KEYS[view.networkMode.trim().toLowerCase()];
+  const networkText = view.networkMode
+    ? networkKey
+      ? tTools(networkKey)
+      : humanizeEnum(view.networkMode)
+    : '';
+  const matchedCount = view.matchedScopeRuleIds.length;
+
+  return (
+    <div className="space-y-3 text-xs" data-testid="approval-proposal-summary">
+      <dl className="grid gap-x-4 gap-y-2 sm:grid-cols-2">
+        {view.tool ? (
+          <div className="min-w-0">
+            <dt className="text-muted">{t('toolLabel')}</dt>
+            <dd className="mt-0.5 break-all font-mono text-text">{view.tool}</dd>
+          </div>
+        ) : null}
+        <div className="min-w-0">
+          <dt className="text-muted">{t('effectiveRiskLabel')}</dt>
+          <dd className="mt-0.5">
+            <Badge tone={severityTone(risk)}>{riskText}</Badge>
+          </dd>
+        </div>
+        <div className="min-w-0">
+          <dt className="text-muted">{t('effectiveApprovalClassLabel')}</dt>
+          <dd className="mt-0.5 break-all font-mono text-text">
+            {view.approvalClass || '—'}
+          </dd>
+        </div>
+        {view.networkMode ? (
+          <div className="min-w-0">
+            <dt className="text-muted">{t('networkModeLabel')}</dt>
+            <dd className="mt-0.5">
+              <Badge
+                tone={view.networkMode.trim().toLowerCase() === 'gateway' ? 'warning' : 'neutral'}
+                data-testid="approval-network-mode"
+                title={view.networkMode}
+              >
+                {networkText}
+              </Badge>
+            </dd>
+          </div>
+        ) : null}
+        {view.toolClass ? (
+          <div className="min-w-0">
+            <dt className="text-muted">{t('toolClassLabel')}</dt>
+            <dd className="mt-0.5 break-all font-mono text-text">{view.toolClass}</dd>
+          </div>
+        ) : null}
+        {view.actionKey ? (
+          <div className="min-w-0">
+            <dt className="text-muted">{t('actionKeyLabel')}</dt>
+            <dd className="mt-0.5 break-all font-mono text-text">{view.actionKey}</dd>
+          </div>
+        ) : null}
+      </dl>
+
+      {view.argv.length > 0 ? (
+        <div>
+          <div className="text-muted">{t('argvLabel')}</div>
+          <pre
+            data-testid="approval-argv"
+            className="mt-1 max-h-48 overflow-auto whitespace-pre-wrap break-words rounded-card border border-border bg-surface-2 p-2.5 font-mono text-text"
+          >
+            {view.argv.join('\n')}
+          </pre>
+        </div>
+      ) : null}
+
+      {view.image || view.imageId ? (
+        <dl className="grid gap-x-4 gap-y-2 sm:grid-cols-2">
+          {view.image ? (
+            <div className="min-w-0">
+              <dt className="text-muted">{t('imageLabel')}</dt>
+              <dd className="mt-0.5 break-all font-mono text-text">{view.image}</dd>
+            </div>
+          ) : null}
+          {view.imageId ? (
+            <div className="min-w-0">
+              <dt className="text-muted">{t('imageDigestLabel')}</dt>
+              <dd className="mt-0.5 break-all font-mono text-text">{view.imageId}</dd>
+            </div>
+          ) : null}
+        </dl>
+      ) : null}
+
+      <dl className="grid gap-x-4 gap-y-2 sm:grid-cols-2">
+        {view.scopeRuleCount !== null ? (
+          <div className="min-w-0">
+            <dt className="text-muted">{t('scopeRulesLabel')}</dt>
+            <dd className="mt-0.5 tabular-nums text-text">{view.scopeRuleCount}</dd>
+          </div>
+        ) : null}
+        {view.matchedScopeRuleIds.length > 0 || view.scopeRuleCount !== null ? (
+          <div className="min-w-0">
+            <dt className="text-muted">{t('matchedRulesLabel')}</dt>
+            <dd className="mt-0.5 tabular-nums text-text">{matchedCount}</dd>
+          </div>
+        ) : null}
+        {view.matchedScopeRuleIds.length > 0 ? (
+          <div className="min-w-0 sm:col-span-2">
+            <dt className="text-muted">{t('matchedRuleIdsLabel')}</dt>
+            <dd className="mt-0.5 break-all font-mono text-text">
+              {view.matchedScopeRuleIds.join(', ')}
+            </dd>
+          </div>
+        ) : null}
+        {view.resolvedIps.length > 0 ? (
+          <div className="min-w-0 sm:col-span-2">
+            <dt className="text-muted">{t('resolvedIPsLabel')}</dt>
+            <dd className="mt-0.5 break-all font-mono text-text">
+              {view.resolvedIps.join(', ')}
+            </dd>
+          </div>
+        ) : null}
+      </dl>
+
+      {view.l3Available ? (
+        <section
+          className="space-y-2 rounded-card border border-border bg-surface-2/40 p-3"
+          data-testid="approval-l3-summary"
+        >
+          <div className="font-medium uppercase tracking-wide text-muted">{t('l3SummaryTitle')}</div>
+          <dl className="grid gap-x-4 gap-y-2 sm:grid-cols-2">
+            {view.gatewayProtocols.length > 0 ? (
+              <div className="min-w-0">
+                <dt className="text-muted">{t('gatewayProtocolsLabel')}</dt>
+                <dd className="mt-0.5 break-all font-mono text-text">
+                  {view.gatewayProtocols.join(', ')}
+                </dd>
+              </div>
+            ) : null}
+            {view.l3SegmentName || view.l3SegmentCidr ? (
+              <div className="min-w-0">
+                <dt className="text-muted">{t('l3SegmentLabel')}</dt>
+                <dd className="mt-0.5 break-all font-mono text-text">
+                  {[view.l3SegmentName, view.l3SegmentCidr].filter(Boolean).join(' · ')}
+                </dd>
+              </div>
+            ) : null}
+          </dl>
+
+          <div>
+            <div className="text-muted">{t('l3AllowRulesLabel')}</div>
+            {view.l3Allow.length > 0 ? (
+              <ul className="mt-1 space-y-1 font-mono text-text">
+                {view.l3Allow.map((rule, index) => (
+                  <li
+                    key={`${rule.target}-${rule.protocol}-${rule.port}-${index}`}
+                    className="break-all"
+                    data-testid="approval-l3-allow-rule"
+                  >
+                    {rule.target || '—'} {rule.protocol || '—'}/{rule.port || '—'}
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p className="mt-1 text-muted">{t('l3NoAllowRules')}</p>
+            )}
+          </div>
+
+          {view.l3DnsAllow.length > 0 ? (
+            <div>
+              <div className="text-muted">{t('l3DnsAllowLabel')}</div>
+              <div className="mt-1 break-all font-mono text-text">
+                {view.l3DnsAllow.join(', ')}
+              </div>
+            </div>
+          ) : null}
+
+          {view.l3Exclude.length > 0 ? (
+            <div>
+              <div className="text-muted">{t('l3ExcludesLabel')}</div>
+              <div className="mt-1 break-all font-mono text-text">
+                {view.l3Exclude.join(', ')}
+              </div>
+            </div>
+          ) : null}
+
+          {view.caps ? (
+            <div>
+              <div className="text-muted">{t('effectiveCapsTitle')}</div>
+              <dl className="mt-1 grid gap-x-4 gap-y-1 sm:grid-cols-2">
+                {CAP_FIELDS.map(({key, labelKey}) => (
+                  <div key={key} className="flex items-baseline justify-between gap-2">
+                    <dt className="text-muted">{t(labelKey)}</dt>
+                    <dd className="font-medium tabular-nums text-text">
+                      {view.caps
+                        ? ((view.caps as Record<string, number | null>)[key] ?? '—')
+                        : '—'}
+                    </dd>
+                  </div>
+                ))}
+              </dl>
+            </div>
+          ) : null}
+        </section>
+      ) : null}
+
+      <details className="rounded-card border border-border bg-surface-2/60">
+        <summary className="cursor-pointer px-3 py-2 text-muted">
+          {t('rawProposedAction')}
+        </summary>
+        <pre className="max-h-56 overflow-auto border-t border-border p-3 font-mono text-text">
+          {view.parsedText || view.rawText}
+        </pre>
+      </details>
+    </div>
+  );
+}
 
 export default function ApprovalList({
   approvals,
@@ -159,7 +422,6 @@ export default function ApprovalList({
       <div className="space-y-3">
         {approvals.map((approval) => {
           const isPending = approval.status === 'pending';
-          const proposed = prettyJSON(approval.proposed_action_json);
           return (
             <article
               key={approval.id}
@@ -230,9 +492,9 @@ export default function ApprovalList({
                 <div className="text-xs font-medium uppercase tracking-wide text-muted">
                   {t('proposedAction')}
                 </div>
-                <pre className="mt-1 max-h-64 overflow-auto whitespace-pre-wrap break-words rounded-card border border-border bg-surface-2 p-2.5 font-mono text-xs text-text">
-                  {proposed || approval.proposed_action_json || '—'}
-                </pre>
+                <div className="mt-1">
+                  <ApprovalProposalSummary approval={approval} />
+                </div>
               </div>
 
               <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted">

@@ -32,6 +32,7 @@ import {
   updatePolicy,
 } from '@/lib/api';
 import {humanizeEnum} from '@/lib/format';
+import {effectiveL3Preview} from '@/lib/m6Ui.mjs';
 import {errorMessage} from '@/lib/run';
 import type {EffectiveL3Rate, L3RateCaps, Policy, ScopeRule} from '@/lib/types';
 import {useToken} from '@/lib/token';
@@ -374,6 +375,11 @@ export default function ScopePolicyPanel({engagementId}: ScopePolicyPanelProps) 
         l3_max_concurrent: l3Values.l3_max_concurrent,
         l3_dns_queries_per_minute: l3Values.l3_dns_queries_per_minute,
         l3_dns_burst: l3Values.l3_dns_burst,
+        // Preserve cloud/phase3 policy fields owned by the cloud settings UI
+        // so saving L3/scope settings never silently resets them.
+        cloud_enabled: Boolean(policy?.cloud_enabled),
+        phase3_enabled: Boolean(policy?.phase3_enabled),
+        lab_profiles: Array.isArray(policy?.lab_profiles) ? [...policy.lab_profiles] : [],
       });
       setPolicy(saved);
       setPolicyErrors({});
@@ -390,6 +396,18 @@ export default function ScopePolicyPanel({engagementId}: ScopePolicyPanelProps) 
       setSavingPolicy(false);
     }
   }
+
+  const previewOverride: Partial<Record<keyof L3RateCaps, number>> = {};
+  for (const {field, globalKey} of L3_OVERRIDE_FIELDS) {
+    const parsed = parseCount(policyForm[field]);
+    previewOverride[globalKey] = parsed === null ? 0 : parsed;
+  }
+  const livePreview = effectiveL3
+    ? effectiveL3Preview(effectiveL3.global, previewOverride)
+    : null;
+  const effectiveCaps = livePreview ? livePreview.effective : effectiveL3?.effective;
+  const capSources = livePreview ? livePreview.source : effectiveL3?.source;
+  const previewClamped = Boolean(livePreview?.clamped || effectiveL3?.clamped);
 
   if (!ready || (loading && rules.length === 0 && !policy)) {
     return (
@@ -694,6 +712,12 @@ export default function ScopePolicyPanel({engagementId}: ScopePolicyPanelProps) 
                 {t('l3GatewayHint')}
               </p>
               <p className="text-xs text-muted">{t('l3OverridesHint')}</p>
+              <p
+                role="note"
+                className="rounded-card border border-warning/40 bg-warning/10 p-2.5 text-xs text-warning"
+              >
+                {t('l3InvalidateApprovalsWarning')}
+              </p>
               <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
                 {L3_OVERRIDE_FIELDS.map(({field, globalKey, labelKey}) => (
                   <div key={field} className="space-y-1">
@@ -728,25 +752,47 @@ export default function ScopePolicyPanel({engagementId}: ScopePolicyPanelProps) 
               </div>
             </fieldset>
 
-            {effectiveL3 ? (
+            {effectiveL3 && effectiveCaps ? (
               <div className="space-y-2 rounded-card border border-border bg-surface-2/40 p-4 sm:col-span-2">
                 <p className="text-xs font-medium uppercase tracking-wide text-muted">
                   {t('l3EffectivePreview')}
                 </p>
-                {effectiveL3.clamped ? (
+                <p className="text-xs text-muted">{t('l3PreviewHint')}</p>
+                {previewClamped ? (
                   <p role="note" className="text-xs text-muted">
                     {t('l3ClampedNotice')}
                   </p>
                 ) : null}
                 <dl className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-                  {L3_EFFECTIVE_FIELDS.map(({capsKey, labelKey}) => (
-                    <div key={capsKey} className="min-w-0">
-                      <dt className="text-xs text-muted">{t(labelKey)}</dt>
-                      <dd className="text-sm font-medium tabular-nums text-text">
-                        {effectiveL3.effective[capsKey]}
-                      </dd>
-                    </div>
-                  ))}
+                  {L3_EFFECTIVE_FIELDS.map(({capsKey, labelKey}) => {
+                    const src = capSources?.[capsKey] ?? 'global';
+                    const sourceLabelKey =
+                      src === 'override'
+                        ? 'l3SourceOverride'
+                        : src === 'clamped'
+                          ? 'l3SourceClamped'
+                          : 'l3SourceGlobal';
+                    const sourceTone =
+                      src === 'clamped' ? 'warning' : src === 'override' ? 'info' : 'neutral';
+                    return (
+                      <div key={capsKey} className="min-w-0">
+                        <dt className="text-xs text-muted">{t(labelKey)}</dt>
+                        <dd
+                          className="text-sm font-medium tabular-nums text-text"
+                          data-testid={`l3-effective-${capsKey}`}
+                        >
+                          {effectiveCaps[capsKey]}
+                        </dd>
+                        <dd className="mt-1 flex flex-wrap items-center gap-1.5 text-xs text-muted">
+                          <span>{t('l3SourceLabel')}:</span>
+                          <Badge tone={sourceTone}>{t(sourceLabelKey)}</Badge>
+                        </dd>
+                        <dd className="mt-1 text-xs text-muted">
+                          {t('l3GlobalValue', {value: effectiveL3.global[capsKey]})}
+                        </dd>
+                      </div>
+                    );
+                  })}
                 </dl>
               </div>
             ) : null}

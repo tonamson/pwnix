@@ -51,6 +51,8 @@ import type {
   LogEventsResponse,
   Node,
   NodeEdge,
+  OastSettings,
+  OastSettingsInput,
   Policy,
   PolicyInput,
   PostSupervisorMessageResponse,
@@ -662,6 +664,21 @@ export function runEngagementCVEWatch(id: string): Promise<{job_id: string; stat
 export async function deleteRateLimitRule(id: string): Promise<void> {
   await apiFetch<null>(apiPaths.rateLimitRule(id), {method: 'DELETE'});
 }
+
+// ---------------------------------------------------------------------------
+// OAST / Interactsh settings
+// ---------------------------------------------------------------------------
+
+export function getOASTSettings(options: ApiRequestOptions = {}): Promise<OastSettings> {
+  return apiFetch<OastSettings>(apiPaths.oastSettings(), {signal: options.signal});
+}
+
+export function updateOASTSettings(input: OastSettingsInput): Promise<OastSettings> {
+  return apiFetch<OastSettings>(apiPaths.oastSettings(), jsonInit('PUT', input));
+}
+
+export const getOastSettings = getOASTSettings;
+export const updateOastSettings = updateOASTSettings;
 
 // ---------------------------------------------------------------------------
 // Cloud settings, accounts and credentials

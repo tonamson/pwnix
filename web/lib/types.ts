@@ -658,7 +658,39 @@ export type Tool = {
   timeout_max_s: number;
   max_output_bytes: number;
   version: string;
+  internal?: boolean;
+  license?: string;
+  license_note?: string;
+  uses_credentials?: boolean;
+  data_inputs?: string[];
+  gateway_protocols?: string[];
+  approval_class?: string;
+  action_classes?: Record<string, string>;
+  lab_profile?: string;
+  lab_limits?: unknown;
+  sandbox_limits?: unknown;
+  attack_technique_ids?: string[];
 };
+
+// OAST / Interactsh settings. The API only returns token_set; the token is
+// write-only and must never be rendered or echoed back by the client.
+export type OastSettings = {
+  enabled: boolean;
+  server_url: string;
+  allow_private: boolean;
+  token_set: boolean;
+};
+
+export type OastSettingsInput = {
+  enabled: boolean;
+  server_url: string;
+  allow_private: boolean;
+  token?: string;
+};
+
+// Acronym-preserving aliases for callers that prefer uppercase naming.
+export type OASTSettings = OastSettings;
+export type OASTSettingsInput = OastSettingsInput;
 
 export type Artifact = {
   id: string;

@@ -642,6 +642,7 @@ export default function RateLimitsClient() {
                 >
                   {t('l3Warning')}
                 </p>
+                <p className="text-xs text-muted">{t('l3EffectiveRule')}</p>
                 <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
                   {L3_FIELD_CONFIG.map(({field, labelKey, max}) => (
                     <div key={field} className="space-y-1">

@@ -123,6 +123,7 @@ export type ApiPaths = {
   cloudAccount: (engagementId: string, accountId: string) => string;
   cloudCredentials: (engagementId: string) => string;
   cloudCredentialRevoke: (engagementId: string, credentialId: string) => string;
+  oastSettings: () => string;
   cveResearchSettings: () => string;
   cveResearchCuratorSettings: () => string;
   cveResearchProviders: () => string;

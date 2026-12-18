@@ -2,7 +2,7 @@
 
 import {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {useLocale, useTranslations} from 'next-intl';
-import ApprovalList from '@/components/ApprovalList';
+import ApprovalList, {ApprovalProposalSummary} from '@/components/ApprovalList';
 import {Link} from '@/i18n/navigation';
 import {
   Badge,
@@ -29,7 +29,7 @@ import {
   statusTone,
   truncate,
 } from '@/lib/format';
-import {errorMessage, prettyJSON} from '@/lib/run';
+import {errorMessage} from '@/lib/run';
 import {useToken} from '@/lib/token';
 import type {Approval, ApprovalStatus} from '@/lib/types';
 
@@ -344,11 +344,6 @@ export default function ApprovalsClient() {
   }
 
   const activeList = byStatus[activeTab];
-  const proposedText = selected
-    ? selected.proposed_action_json
-      ? prettyJSON(selected.proposed_action_json) || selected.proposed_action_json
-      : '—'
-    : '';
   const remainingMs = selected ? Date.parse(selected.expires_at) - now : 0;
   const hasDecided = selected
     ? !!selected.decided_at && !selected.decided_at.startsWith('0001-01-01')
@@ -582,9 +577,9 @@ export default function ApprovalsClient() {
               <div className="text-xs font-medium uppercase tracking-wide text-muted">
                 {t('proposedAction')}
               </div>
-              <pre className="mt-1 max-h-64 overflow-auto whitespace-pre-wrap break-words rounded-card border border-border bg-surface-2 p-2.5 font-mono text-xs text-text">
-                {proposedText}
-              </pre>
+              <div className="mt-1">
+                <ApprovalProposalSummary approval={selected} />
+              </div>
             </div>
 
             {selected.status === 'pending' ? (

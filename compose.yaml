@@ -48,6 +48,23 @@ services:
     command: ["tail", "-f", "/dev/null"]
     networks: [control]
 
+  # Optional browser smoke for the M6 UI. The image is pinned to the same
+  # Playwright version as @playwright/test (docker/web-e2e.Dockerfile). Runs
+  # against the static export baked into the image with mocked API routes; set
+  # RT_WEB_BROWSER_SMOKE=1 to run, otherwise the spec logs SKIP and exits.
+  # Usage: RT_WEB_BROWSER_SMOKE=1 docker compose --profile e2e run --rm web-e2e \
+  #   sh -c 'npm ci && npm run test:browser'
+  web-e2e:
+    build:
+      context: .
+      dockerfile: docker/web-e2e.Dockerfile
+    profiles: ["e2e"]
+    working_dir: /src/web
+    environment:
+      RT_WEB_BROWSER_SMOKE: "${RT_WEB_BROWSER_SMOKE:-}"
+    command: ["npm", "run", "test:browser"]
+    networks: [control]
+
   dind:
     image: docker:29-dind
     privileged: true
