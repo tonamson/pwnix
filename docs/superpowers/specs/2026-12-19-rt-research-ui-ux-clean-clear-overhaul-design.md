@@ -159,27 +159,30 @@ Screenshots must include: evidence list masked, evidence detail revealed with pr
 
 ### 5.1 Product character
 
-An operator console, not a marketing dashboard: quiet surfaces, strong typography, high information density where it matters, no decoration that competes with status. "Clean & Clear" means fewer boxes, fewer colors, fewer words, one primary action, and every number traceable to an API.
+**Design read:** a dense red-team harness console for a technical single operator, using a **Tactical Telemetry / Industrial CRT Terminal** language (industrial-brutalist-ui) with taste-skill anti-slop discipline: it must feel engineered, machine-like, unique and unmistakably a security harness, not a generic SaaS dashboard. "Clean & Clear" still wins: fewer boxes/words/colors, one primary action, every number traceable to an API; the harness aesthetic is structural, never decorative clutter.
+
+Dials: `DESIGN_VARIANCE: 7`, `MOTION_INTENSITY: 4` (functional/state feedback only), `VISUAL_DENSITY: 8` (cockpit/terminal density with calm negative-space bands around macro headers). No AI-default purple/blue glow, no soft glassmorphism, no rounded marketing cards, no generic centered hero or equal-card walls.
 
 ### 5.2 Tokens, typography, color, spacing
 
-Keep the existing Tailwind v4 CSS-variable system and `web/components/ui` primitives; refine rather than replace.
+Use the Tailwind v4 CSS-variable system + `web/components/ui` primitives; overhaul tokens/primitives to the tactical harness system rather than keeping the old blue-slate rounded look.
 
 | Token area | Decision |
 |---|---|
-| Type family | System UI stack for text; monospace only for evidence, hashes, IDs, JSON, code. No display font, no condensed font, no all-caps body. |
-| Type scale | Page title 24/32 semibold; section 18/26 semibold; card title 16/24 semibold; body 14/21; meta 12/18; table 13/20; no text below 12px in interactive controls. |
-| Number/ID | Tabular numerals for tables/stats; hashes/IDs in monospace with copy affordance, truncated in lists, full in detail. |
-| Color | Neutral surface base; primary only for the single primary action/link focus; semantic colors for status only. Status must always include text, never color-only. Add `--info` only if a real information state needs it; otherwise reuse primary. |
-| Status mapping | success = active/completed/verified/approved; info = running/planned/in_progress; warning = paused/waiting/blocked/pending; danger = failed/denied/expired/error; neutral = draft/archived/not_vulnerable/untested; muted = skipped. Campaign state and engagement status never share equal visual weight (see §6). |
-| Surface | Flat cards with 1px border; remove card shadows except popovers/modals; no nested cards; no gradients; no glass/blur; no decorative illustrations on operational pages. |
-| Spacing | 4px base; page sections 24px; card padding 20px; form row gap 16px; table row 40–48px; page gutter 16px mobile / 24–32px desktop. |
-| Radius | 10px cards/inputs; 6px badges; no pill-shaped primary buttons. |
-| Width | App max 1280px; readable prose max 72ch; forms max 640px; tables full content width; optional metadata rail 280px. |
-| Motion | 120–160ms ease-out for disclosure/modal; no entrance animations on data; SSE updates never animate row layout; `prefers-reduced-motion` disables all non-essential motion. |
-| Icons | 16/20px stroke icons; always paired with text in nav/actions; no emoji; no icon-only destructive actions. |
+| Substrate | **Canonical dark Tactical Telemetry**: `--bg #0A0A0A` (or `#121212`, never pure `#000`), `--surface #111214`/`#141414`, `--surface-2 #1A1A1A`, `--border #2A2A2A`, `--text #EAEAEA`, `--muted #9A9A9A`. If the existing light theme toggle is retained, it uses a separate **Swiss Industrial Print** substrate (`#F4F4F0` paper, `#111` ink, same hazard red) and never mixes tokens within a session; default/dark is the product identity. |
+| Accent | **One** hazard red `--primary #E61919` / hover `#FF2A2A` for primary action, focus/active, critical status and structural alert rules. Optional terminal green `#4AF626` is reserved for a single semantic readout class (e.g., live/verified status indicator) only; no rainbow status colors. No AI purple/blue glow. |
+| Typography | Micro/data/telemetry: monospace (`JetBrains Mono`/`IBM Plex Mono` if self-hosted under `web/public/fonts` with license, else `ui-monospace`/`SFMono-Regular`/`Menlo` fallback) at 10–14px, uppercase tracking 0.05–0.1em for labels/metadata/IDs/coordinates. Macro headings: heavy neo-grotesk uppercase (`Archivo Black`/`Roboto Flex Heavy` if self-hosted else system heavy stack), tight tracking `-0.03em` to `-0.06em`, compressed leading `0.9–1.0`, fluid `clamp()` scale. Body prose uses readable sans/mono-console 13–14px with `1.4–1.55` line-height; no all-caps long prose; no serif except an optional rare editorial accent (not Fraunces/Instrument Serif); no default Inter body. |
+| Number/ID | Tabular numerals for tables/stats; hashes/IDs/commands/evidence in monospace with copy affordance, truncated in lists, full in detail. ASCII framing markers such as `[ SECTION ]`, `>>>`, `::`, crosshair `+` and unit codes are allowed as structure (semantic, not decorative spam). |
+| Status mapping | success/live = terminal green only where one readout is justified, otherwise #EAEAEA/red accents; info = #EAEAEA/border; warning = amber `#D97706`/hazard red; danger = hazard red `#FF2A2A`; neutral = muted #9A9A9A; status always includes text and a square code tag, never color-only. |
+| Surface | Flat, visible compartmentalization: 1px/2px solid borders, deterministic CSS Grid with `gap:1px` contrasting parent/child backgrounds for razor-thin dividers; **border-radius: 0** on cards/buttons/inputs/badges (except circular icon-only reset if unavoidable); **no gradients, no soft shadows, no glass/blur, no card shadows**; no nested cards; flat offset/inset 1px highlight allowed only for focus. |
+| Texture | Subtle CRT scanline repeating-linear-gradient and low-opacity SVG grain/noise may be applied globally or to terminal panels (static, not animated); must be disabled under `prefers-reduced-motion`/reduced transparency and must preserve WCAG contrast; no rainbow/neon glow. |
+| Spacing | 4px base; dense telemetry bands 8–12px; page sections 24–32px; macro header zones may use large negative space (clamp); table rows 28–36px (dense, with 40px touch mode on mobile); page gutter 16px mobile / 24–32px desktop. |
+| Width | App max 1440px; readable prose max 72ch; forms max 640px; tables full content width; optional metadata rail 280px; data grids may scroll horizontally on mobile with sticky identity column. |
+| Motion | 80–140ms ease-out for disclosure/modal/pressed states only; tactile `translate-y-px`/`scale-[0.99]` on active; no entrance animations on data, no infinite marquees; SSE updates update text/status without layout animation; `prefers-reduced-motion` disables scanline motion/all non-essential motion. |
+| Icons | 16/20px stroke icons from the allowed existing/one icon library (Phosphor/Tabler/Radix preferred; no hand-rolled SVG paths), always paired with text in nav/actions; no emoji; no icon-only destructive actions. |
+| Copy | No em-dashes (`—`/`–`) anywhere in visible UI copy; grammar-clean technical English/Vietnamese; ASCII markers/brackets are structural, not filler; no fake version/coordinates/random string decoration unless real data. |
 
-Contrast: every foreground/background token pair used for text must pass WCAG 2.2 AA (4.5:1 normal, 3:1 large) in both themes. A Node test computes the ratios for the token pairs and fails the build on a regression.
+Contrast: every foreground/background token pair used for text must pass WCAG 2.2 AA (4.5:1 normal, 3:1 large) in both themes (dark canonical + optional Swiss print light). A Node test computes the ratios for token pairs and fails the build on regression, and asserts the banned tokens (`border-radius>0` on harness surfaces, gradients/shadows) are absent from shared primitives.
 
 ### 5.3 Layout and hierarchy
 
@@ -191,7 +194,7 @@ Contrast: every foreground/background token pair used for text must pass WCAG 2.
 
 ### 5.4 Anti-patterns explicitly banned
 
-Gradient hero cards; metric-card walls with no decision value; multiple primary buttons; cards inside cards; duplicated tables for the same entity; icon-only toolbars; full JSON dumps as primary content; fake sparkline/trend data; status color without label; "Coming soon" tabs; disabled buttons without a reason; default values invented by the client; blanket secret masking; masking target evidence in report views.
+Gradient hero cards; metric-card walls with no decision value; multiple primary buttons; cards inside cards; duplicated tables for the same entity; icon-only toolbars; full JSON dumps as primary content; fake sparkline/trend data; status color without label; "Coming soon" tabs; disabled buttons without a reason; default values invented by the client; blanket secret masking; masking target evidence in report views; AI purple/blue glow; rounded pill cards/buttons; soft glassmorphism/blur; decorative emoji; generic centered marketing hero or equal three-card feature rows; Inter body default; em-dashes in visible copy; fake coordinates/version strings/random telemetry decoration that is not real data.
 
 ## 6. Information architecture and navigation
 
