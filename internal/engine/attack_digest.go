@@ -106,28 +106,34 @@ func (e *Engine) attackIdeasDigest(ctx context.Context, goal, engagementSummary 
 	if len(scopes) > 0 {
 		scope = scopes[0]
 	}
-	digest := e.searchAttackIdeasDigest(ctx, query, scope)
-	if digest != "" || strings.TrimSpace(goal) == "" {
+	digest, ok := e.searchAttackIdeasDigest(ctx, query, scope)
+	if !ok || digest != "" || strings.TrimSpace(goal) == "" {
 		return digest
 	}
 	// The corpus FTS query is AND-combined: every sanitized token must match.
 	// A realistic engagement summary adds many unrelated tokens, so the
 	// combined best-effort query can legitimately return nothing even though
-	// the goal matches an idea. Retry with the goal alone so planner grounding
-	// does not silently disappear; both attempts stay bounded, read-only and
-	// non-fatal.
+	// the goal matches an idea. Retry once with the goal alone so planner
+	// grounding does not silently disappear. Tool execution and parse errors
+	// never trigger the second search: only a valid empty result does. Both
+	// attempts stay bounded, read-only and non-fatal.
 	goalOnly := strings.TrimSpace(goal)
 	if truncateRunes(goalOnly, attackIdeasDigestQueryMaxRunes) ==
 		truncateRunes(query, attackIdeasDigestQueryMaxRunes) {
 		return ""
 	}
-	return e.searchAttackIdeasDigest(ctx, goalOnly, scope)
+	retryDigest, _ := e.searchAttackIdeasDigest(ctx, goalOnly, scope)
+	return retryDigest
 }
 
-func (e *Engine) searchAttackIdeasDigest(ctx context.Context, query string, scope attackDigestScope) string {
+// searchAttackIdeasDigest runs one bounded attack corpus search. The bool is
+// false when the request could not be validated, executed or decoded; callers
+// must not retry those failures. A valid search with no matching ideas returns
+// ("", true).
+func (e *Engine) searchAttackIdeasDigest(ctx context.Context, query string, scope attackDigestScope) (string, bool) {
 	query = truncateRunes(strings.TrimSpace(query), attackIdeasDigestQueryMaxRunes)
 	if query == "" {
-		return ""
+		return "", true
 	}
 	rawArgs, err := json.Marshal(map[string]any{
 		"query": query,
@@ -135,12 +141,12 @@ func (e *Engine) searchAttackIdeasDigest(ctx context.Context, query string, scop
 	})
 	if err != nil {
 		slog.Default().Warn("engine: encode attack ideas digest request", "error", err)
-		return ""
+		return "", false
 	}
 	canonical, err := attackkb.ValidateArgs(attackkb.ToolKnowledgeAttackSearch, rawArgs)
 	if err != nil {
 		slog.Default().Warn("engine: invalid attack ideas digest request", "error", err)
-		return ""
+		return "", false
 	}
 	res, err := e.AttackKB.Execute(ctx, attackkb.Request{
 		ToolName:     attackkb.ToolKnowledgeAttackSearch,
@@ -152,17 +158,17 @@ func (e *Engine) searchAttackIdeasDigest(ctx context.Context, query string, scop
 	})
 	if err != nil {
 		if ctx != nil && ctx.Err() != nil {
-			return ""
+			return "", false
 		}
 		slog.Default().Warn("engine: attack ideas digest unavailable", "error", err)
-		return ""
+		return "", false
 	}
 	digest, err := compactAttackIdeasDigest(res.Output)
 	if err != nil {
 		slog.Default().Warn("engine: attack ideas digest decode failed", "error", err)
-		return ""
+		return "", false
 	}
-	return digest
+	return digest, true
 }
 
 func compactAttackIdeasDigest(output string) (string, error) {

@@ -165,7 +165,7 @@ func (e *Engine) EnqueueDistill(ctx context.Context, cveID, trigger, runID strin
 	if err != nil {
 		return "", false, fmt.Errorf("engine: encode cve_distill job payload: %w", err)
 	}
-	enqueuedAt := time.Now().UTC()
+	enqueuedAt := e.now().UTC()
 	e.distillEnqueueMu.Lock()
 	defer e.distillEnqueueMu.Unlock()
 	if atomicQ, ok := e.Queue.(distillAtomicEnqueuer); ok {
@@ -709,7 +709,7 @@ func (e *Engine) enqueueDistillAuto(ctx context.Context, cveID string) (bool, er
 		}
 		return strings.EqualFold(strings.TrimSpace(existing.CVEID), p.CVEID)
 	}
-	enqueuedAt := time.Now().UTC()
+	enqueuedAt := e.now().UTC()
 	e.distillEnqueueMu.Lock()
 	defer e.distillEnqueueMu.Unlock()
 	if atomicQ, ok := e.Queue.(distillAtomicEnqueuer); ok {
@@ -1095,7 +1095,7 @@ func (e *Engine) markDistillDocPending(ctx context.Context, p CVEDistillJobPaylo
 	if e == nil || e.Store == nil {
 		return
 	}
-	now := time.Now().UTC()
+	now := e.now().UTC()
 	stamp := now.Format(distillSQLTimeLayout)
 	doc, err := e.Store.GetDistillDocByCVE(ctx, p.CVEID)
 	switch {

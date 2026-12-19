@@ -1,11 +1,15 @@
 package engine
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"log/slog"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -69,6 +73,7 @@ type distillE2EHarness struct {
 	// "error" returns a redacted provider failure.
 	distillModes []string
 	title        string
+	logBuf       *bytes.Buffer
 }
 
 func newDistillE2EHarness(t *testing.T) *distillE2EHarness {
@@ -113,10 +118,14 @@ func newDistillE2EHarness(t *testing.T) *distillE2EHarness {
 	h.eng.Distiller = svc
 	h.eng.AttackKB = attackkb.New(h.st, attackkb.WithRedactor(redactor))
 	h.eng.Artifacts = arts
+	logBuf := &bytes.Buffer{}
+	previousLogger := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(logBuf, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	t.Cleanup(func() { slog.SetDefault(previousLogger) })
 	d := &distillE2EHarness{
 		harness: h, sealer: sealer, redactor: redactor, artifacts: arts, blobs: blobs,
 		kb: kbSvc, knowledge: knowledgeSvc, lake: lake, svc: svc,
-		corpus: make(map[string]distillE2ECorpus),
+		corpus: make(map[string]distillE2ECorpus), logBuf: logBuf,
 	}
 	d.installGateway()
 	d.seedProviderAndSettings()
@@ -181,7 +190,13 @@ func (d *distillE2EHarness) distillGatewayCall(req gateway.CallRequest) (gateway
 	require.Contains(d.t, user, "Requested CVE: "+corpus.CVEID)
 	require.Contains(d.t, user, distillE2EInject, "source text is supplied as untrusted prompt data")
 	require.Contains(d.t, user, "<<<UNTRUSTED:")
+	// Source text (including a source-side secret) is allowed only inside the
+	// wrapped untrusted prompt block; provider credentials never enter prompts.
+	require.Contains(d.t, user, distillE2ESourceSecret)
+	require.NotContains(d.t, user, distillE2EAPIKey)
 	require.NotContains(d.t, req.Req.System, distillE2EInject)
+	require.NotContains(d.t, req.Req.System, distillE2ESourceSecret)
+	require.NotContains(d.t, req.Req.System, distillE2EAPIKey)
 
 	usageID, err := d.st.InsertUsage(d.ctx, domain.UsageRecord{
 		RunID:             req.RunID,
@@ -268,37 +283,50 @@ func distillE2EOutput(c distillE2ECorpus, title string) agents.DistillerOutput {
 		Confidence:             0.84,
 		UnresolvedGaps:         []string{"no live target was exercised in this test"},
 		FutureTargetHypotheses: []string{"other archive import endpoints"},
-		AttackIdeas: []agents.DistillerIdea{{
-			Title:       "Archive entry traversal to arbitrary file write",
-			PatternType: "path_traversal",
-			AppliesWhen: []string{"archive or upload extraction accepts attacker-controlled names"},
-			TargetClues: []string{"multipart filename parameter", "archive entry name"},
-			SourceCodeSignals: []string{
-				"filepath.Join(extractRoot, entry.Name)",
-				"zipfile.extractall(destination)",
-			},
-			GrepHeuristics:   []string{`filepath.Join\(`, `extractall\(`},
-			AttackHypothesis: "an archive entry can escape the extraction root and write a controlled file",
-			SuggestedProbes: []agents.DistillerProbe{{
-				Tool: "http_fetch", Intent: "fetch the archive upload endpoint",
-				ExpectedSignal: "upload accepted", Risk: "low",
-			}},
-			Tools:              []string{"http_fetch"},
-			CWE:                []string{"CWE-22"},
-			CAPEC:              []string{"CAPEC-126"},
-			AttackTechniqueIDs: []string{"T1190"},
-			Confidence:         0.82,
-			Citations: []agents.DistillerCitation{
-				{
-					Title: "Vendor advisory", URL: c.SourceURL,
-					ArtifactID: c.SourceArtifactID, SHA256: c.SourceSHA,
-				},
-				{
-					Title: "Public writeup", URL: c.WriteupURL,
-					ArtifactID: c.WriteupArtifactID, SHA256: c.WriteupSHA,
-				},
-			},
+		AttackIdeas: []agents.DistillerIdea{
+			distillE2EIdea(c,
+				"Archive entry traversal to arbitrary file write",
+				"archive traversal archive traversal reaches the extraction sink; archive traversal archive traversal writes outside the intended root",
+				0.82),
+			distillE2EIdea(c,
+				"Archive traversal surface mapping",
+				"archive traversal behavior may expose additional extraction inputs to verify",
+				0.58),
+		},
+	}
+}
+
+func distillE2EIdea(c distillE2ECorpus, title, hypothesis string, confidence float64) agents.DistillerIdea {
+	return agents.DistillerIdea{
+		Title:       title,
+		PatternType: "path_traversal",
+		AppliesWhen: []string{"archive or upload extraction accepts attacker-controlled names"},
+		TargetClues: []string{"multipart filename parameter", "archive entry name"},
+		SourceCodeSignals: []string{
+			"filepath.Join(extractRoot, entry.Name)",
+			"zipfile.extractall(destination)",
+		},
+		GrepHeuristics:   []string{`filepath.Join\(`, `extractall\(`},
+		AttackHypothesis: hypothesis,
+		SuggestedProbes: []agents.DistillerProbe{{
+			Tool: "http_fetch", Intent: "fetch the archive upload endpoint",
+			ExpectedSignal: "upload accepted", Risk: "low",
 		}},
+		Tools:              []string{"http_fetch"},
+		CWE:                []string{"CWE-22"},
+		CAPEC:              []string{"CAPEC-126"},
+		AttackTechniqueIDs: []string{"T1190"},
+		Confidence:         confidence,
+		Citations: []agents.DistillerCitation{
+			{
+				Title: "Vendor advisory", URL: c.SourceURL,
+				ArtifactID: c.SourceArtifactID, SHA256: c.SourceSHA,
+			},
+			{
+				Title: "Public writeup", URL: c.WriteupURL,
+				ArtifactID: c.WriteupArtifactID, SHA256: c.WriteupSHA,
+			},
+		},
 	}
 }
 
@@ -367,36 +395,60 @@ func (d *distillE2EHarness) createRun(runID, cveID string, trigger domain.Distil
 	}))
 }
 
+type distillJobOutcome struct {
+	JobID       string
+	DispatchErr error
+	QueueErr    error
+}
+
 // runDistillJob claims and executes at most one queued job, completing or
-// failing it as a worker would. It returns the dispatch error.
-func (d *distillE2EHarness) runDistillJob(owner string) (bool, error) {
+// failing it as a worker would. Both the dispatch error and the queue
+// Complete/Fail error are returned so callers cannot silently mask a worker
+// failure.
+func (d *distillE2EHarness) runDistillJob(owner string) (bool, distillJobOutcome) {
 	d.t.Helper()
 	job, err := d.q.Claim(d.ctx, owner, 30*time.Second)
 	require.NoError(d.t, err)
 	if job == nil {
-		return false, nil
+		return false, distillJobOutcome{}
 	}
 	require.Equal(d.t, JobKindCVEDistill, job.Kind)
-	dispatchErr := d.eng.HandleJob(d.ctx, *job)
-	if dispatchErr != nil {
-		_ = d.q.Fail(d.ctx, job.ID, owner, dispatchErr.Error())
+	outcome := distillJobOutcome{JobID: job.ID}
+	outcome.DispatchErr = d.eng.HandleJob(d.ctx, *job)
+	if outcome.DispatchErr != nil {
+		outcome.QueueErr = d.q.Fail(d.ctx, job.ID, owner, outcome.DispatchErr.Error())
 	} else {
-		_ = d.q.Complete(d.ctx, job.ID, owner)
+		outcome.QueueErr = d.q.Complete(d.ctx, job.ID, owner)
 	}
-	return true, dispatchErr
+	return true, outcome
 }
 
-func (d *distillE2EHarness) runDistillJobs(owner string, limit int) int {
+func (d *distillE2EHarness) runDistillJobs(owner string, limit int) (int, []distillJobOutcome) {
 	d.t.Helper()
 	done := 0
+	outcomes := make([]distillJobOutcome, 0, limit)
 	for i := 0; i < limit; i++ {
-		ok, _ := d.runDistillJob(owner)
+		ok, outcome := d.runDistillJob(owner)
 		if !ok {
 			break
 		}
+		outcomes = append(outcomes, outcome)
 		done++
 	}
-	return done
+	return done, outcomes
+}
+
+// requireDistillJobsOK runs jobs that are expected to complete and asserts both
+// the in-engine dispatch and the queue completion succeeded.
+func requireDistillJobsOK(t *testing.T, d *distillE2EHarness, owner string, limit, want int) {
+	t.Helper()
+	done, outcomes := d.runDistillJobs(owner, limit)
+	require.Equal(t, want, done)
+	require.Len(t, outcomes, want)
+	for _, outcome := range outcomes {
+		require.NoError(t, outcome.DispatchErr, "cve_distill dispatch for %s", outcome.JobID)
+		require.NoError(t, outcome.QueueErr, "cve_distill queue completion for %s", outcome.JobID)
+	}
 }
 
 func distillCalls(calls []gateway.CallRequest, role string) []gateway.CallRequest {
@@ -418,6 +470,17 @@ func hasInternalToolNamed(specs []InternalToolSpec, name string) bool {
 	return false
 }
 
+func distillIdeaByTitle(t *testing.T, ideas []domain.AttackIdea, title string) domain.AttackIdea {
+	t.Helper()
+	for _, idea := range ideas {
+		if idea.Title == title {
+			return idea
+		}
+	}
+	require.FailNow(t, "attack idea not found", "title %q in %d ideas", title, len(ideas))
+	return domain.AttackIdea{}
+}
+
 func (d *distillE2EHarness) provisionalCount() int {
 	d.t.Helper()
 	var n int
@@ -429,6 +492,13 @@ func (d *distillE2EHarness) provisionalCount() int {
 func (d *distillE2EHarness) assertNoSecretsInCorpus(cveID string) {
 	d.t.Helper()
 	secrets := []string{distillE2EAPIKey, distillE2ESourceSecret}
+	assertText := func(label, text string) {
+		for _, secret := range secrets {
+			if strings.Contains(text, secret) {
+				d.t.Errorf("%s leaked into %s", secret, label)
+			}
+		}
+	}
 	assertRows := func(query string, args ...any) {
 		rows, err := d.st.DB().QueryContext(d.ctx, query, args...)
 		require.NoError(d.t, err)
@@ -442,17 +512,81 @@ func (d *distillE2EHarness) assertNoSecretsInCorpus(cveID string) {
 				ptrs[i] = &values[i]
 			}
 			require.NoError(d.t, rows.Scan(ptrs...))
-			text := fmt.Sprint(values...)
-			for _, secret := range secrets {
-				assert.NotContains(d.t, text, secret, "%s leaked into %s", secret, query)
-			}
+			assertText(query, fmt.Sprint(values...))
 		}
 		require.NoError(d.t, rows.Err())
 	}
 	assertRows(`SELECT id,title,last_error,doc_json,provenance_json FROM cve_distill_docs WHERE cve_id=?`, cveID)
 	assertRows(`SELECT id,title,attack_hypothesis,citations_json,provenance_json FROM cve_attack_ideas WHERE cve_id=?`, cveID)
-	assertRows(`SELECT kind,payload_json FROM events WHERE payload_json LIKE ?`, "%"+cveID+"%")
-	assertRows(`SELECT id,title,provenance_json,source_ref FROM knowledge_items WHERE source_ref LIKE ?`, "%"+cveID+"%")
+	assertRows(`SELECT id,status,error,cve_ids_json FROM cve_distill_runs WHERE id IN
+		(SELECT DISTINCT json_extract(payload_json,'$.run_id') FROM events WHERE kind='cve_distill_run' AND payload_json LIKE ?)
+		OR cve_ids_json LIKE ?`, "%"+cveID+"%", "%"+cveID+"%")
+	assertRows(`SELECT status,attempts,last_error,payload FROM jobs WHERE kind=? AND (last_error LIKE ? OR payload LIKE ?)`,
+		JobKindCVEDistill, "%"+cveID+"%", "%"+cveID+"%")
+	assertRows(`SELECT kind,payload_json FROM events`)
+	assertRows(`SELECT content_json FROM agent_messages`)
+	assertRows(`SELECT id,title,provenance_json,source_ref FROM knowledge_items`)
+	assertRows(`SELECT title,attack_hypothesis FROM cve_attack_ideas_fts`)
+	assertRows(`SELECT title,provenance_json,content FROM knowledge_items_fts`)
+
+	// Derived knowledge blobs are persisted content; decrypt and scan them.
+	rows, err := d.st.DB().QueryContext(d.ctx, `SELECT id FROM knowledge_items`)
+	require.NoError(d.t, err)
+	defer rows.Close()
+	for rows.Next() {
+		var id string
+		require.NoError(d.t, rows.Scan(&id))
+		_, content, gerr := d.knowledge.Get(d.ctx, id)
+		require.NoError(d.t, gerr)
+		assertText("knowledge blob "+id, string(content))
+	}
+	require.NoError(d.t, rows.Err())
+
+	// Raw SQLite main/WAL/SHM bytes must not hold plaintext credentials or
+	// source secrets. Source artifacts are intentionally excluded: source text
+	// may keep its own secret and is only rendered as wrapped untrusted input.
+	var dbPath string
+	dbRows, err := d.st.DB().QueryContext(d.ctx, `PRAGMA database_list`)
+	require.NoError(d.t, err)
+	for dbRows.Next() {
+		var seq int
+		var name, file string
+		require.NoError(d.t, dbRows.Scan(&seq, &name, &file))
+		if name == "main" {
+			dbPath = file
+		}
+	}
+	require.NoError(d.t, dbRows.Err())
+	require.NoError(d.t, dbRows.Close())
+	require.NotEmpty(d.t, dbPath)
+	for _, suffix := range []string{"", "-wal", "-shm"} {
+		raw, rerr := os.ReadFile(dbPath + suffix)
+		if os.IsNotExist(rerr) {
+			continue
+		}
+		require.NoError(d.t, rerr)
+		assertText("sqlite"+suffix, string(raw))
+	}
+	// Artifact files are intentionally allowed to retain the source-side secret
+	// as untrusted source material, but never provider credentials.
+	require.NoError(d.t, filepath.WalkDir(d.artifacts.Dir,
+		func(path string, entry os.DirEntry, walkErr error) error {
+			if walkErr != nil {
+				return walkErr
+			}
+			if entry.IsDir() {
+				return nil
+			}
+			raw, rerr := os.ReadFile(path)
+			if rerr != nil {
+				return rerr
+			}
+			if strings.Contains(string(raw), distillE2EAPIKey) {
+				d.t.Errorf("%s leaked into artifact %s", distillE2EAPIKey, path)
+			}
+			return nil
+		}))
+	assertText("captured application log", d.logBuf.String())
 }
 
 func TestDistillE2ECompilePublishFTSAndTools(t *testing.T) {
@@ -465,9 +599,10 @@ func TestDistillE2ECompilePublishFTSAndTools(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, created)
 	require.NotEmpty(t, jobID)
-	done, dispatchErr := d.runDistillJob("e2e-worker")
+	done, outcome := d.runDistillJob("e2e-worker")
 	require.True(t, done)
-	require.NoError(t, dispatchErr)
+	require.NoError(t, outcome.DispatchErr)
+	require.NoError(t, outcome.QueueErr)
 
 	run, err := d.st.GetDistillRun(d.ctx, runID)
 	require.NoError(t, err)
@@ -491,13 +626,17 @@ func TestDistillE2ECompilePublishFTSAndTools(t *testing.T) {
 	assert.NotEmpty(t, doc.KnowledgeItemID)
 	assert.Equal(t, runID, doc.LastRunID)
 	assert.Contains(t, doc.Title, "Path traversal")
-	require.Len(t, doc.Ideas, 1)
-	idea := doc.Ideas[0]
-	assert.Equal(t, domain.KnowledgeTrustDerived, idea.Trust)
-	assert.NotEmpty(t, idea.KnowledgeItemID)
-	assert.Len(t, idea.ContentHash, 64)
-	assert.Equal(t, "T1190", strings.Trim(idea.AttackTechniqueIDsCSV, ","))
-	assert.Contains(t, idea.CitationsJSON, corpus.SourceArtifactID)
+	require.Len(t, doc.Ideas, 2)
+	ideaA := distillIdeaByTitle(t, doc.Ideas, "Archive entry traversal to arbitrary file write")
+	ideaB := distillIdeaByTitle(t, doc.Ideas, "Archive traversal surface mapping")
+	for _, idea := range []domain.AttackIdea{ideaA, ideaB} {
+		assert.Equal(t, domain.KnowledgeTrustDerived, idea.Trust)
+		assert.NotEmpty(t, idea.KnowledgeItemID)
+		assert.Len(t, idea.ContentHash, 64)
+		assert.Equal(t, "T1190", strings.Trim(idea.AttackTechniqueIDsCSV, ","))
+		assert.Contains(t, idea.CitationsJSON, corpus.SourceArtifactID)
+	}
+	assert.Greater(t, ideaA.Confidence, ideaB.Confidence, "distinct relevance seeds")
 
 	// Published lake row + ideas, no provisional leftovers.
 	assert.Zero(t, d.provisionalCount(), "successful publish must leave no provisional rows")
@@ -509,28 +648,40 @@ func TestDistillE2ECompilePublishFTSAndTools(t *testing.T) {
 	assert.Equal(t, "cve_distill:"+corpus.CVEID+":v1", items[0].SourceRef)
 	ideaItems, err := d.knowledge.ListByKind(d.ctx, string(domain.KnowledgeKindTechniqueNote), 10)
 	require.NoError(t, err)
-	require.Len(t, ideaItems, 1)
-	assert.Equal(t, domain.KnowledgeVisibilityPublished, ideaItems[0].Visibility)
+	require.Len(t, ideaItems, 2)
+	for _, item := range ideaItems {
+		assert.Equal(t, domain.KnowledgeVisibilityPublished, item.Visibility)
+	}
 
-	// U7 FTS sees the published doc and idea.
+	// U7 FTS sees the published doc and both ideas.
 	knowledgeHits, err := d.knowledge.SearchByKind(d.ctx, "path traversal", string(domain.KnowledgeKindKBCVE), 10)
 	require.NoError(t, err)
 	require.Len(t, knowledgeHits, 1)
 	assert.Equal(t, doc.KnowledgeItemID, knowledgeHits[0].ID)
 	ideaKnowledgeHits, err := d.knowledge.SearchByKind(d.ctx, "path traversal", string(domain.KnowledgeKindTechniqueNote), 10)
 	require.NoError(t, err)
-	require.Len(t, ideaKnowledgeHits, 1)
-	assert.Equal(t, idea.KnowledgeItemID, ideaKnowledgeHits[0].ID)
+	require.Len(t, ideaKnowledgeHits, 2)
+	ideaLakeIDs := map[string]bool{ideaA.KnowledgeItemID: true, ideaB.KnowledgeItemID: true}
+	for _, hit := range ideaKnowledgeHits {
+		assert.True(t, ideaLakeIDs[hit.ID], "published idea %s is FTS-visible", hit.ID)
+	}
 
-	// D1 corpus FTS ranking and structural filter.
+	// D1 corpus FTS ranking: both ideas match the query, the more relevant
+	// higher-confidence idea ranks first, and applicability reflects the exact
+	// CVE filter.
 	hits, err := d.st.SearchAttackIdeas(d.ctx, domain.AttackIdeaQuery{
 		Query: "archive traversal", CVEID: corpus.CVEID, Limit: 10,
 	})
 	require.NoError(t, err)
-	require.Len(t, hits, 1)
-	assert.Equal(t, idea.ID, hits[0].Idea.ID)
-	assert.Equal(t, domain.KnowledgeTrustDerived, hits[0].Idea.Trust)
+	require.Len(t, hits, 2)
+	assert.Equal(t, ideaA.ID, hits[0].Idea.ID)
+	assert.Equal(t, ideaB.ID, hits[1].Idea.ID)
+	assert.Greater(t, hits[0].Score, hits[1].Score, "bm25 relevance must order the more relevant idea first")
 	assert.Equal(t, "high", hits[0].Applicability)
+	assert.Equal(t, "medium", hits[1].Applicability)
+	for _, hit := range hits {
+		assert.Equal(t, domain.KnowledgeTrustDerived, hit.Idea.Trust)
+	}
 
 	// kb_search kind=knowledge surfaces the same published lake rows and a
 	// constructed citation, never raw source text or secrets.
@@ -558,7 +709,7 @@ func TestDistillE2ECompilePublishFTSAndTools(t *testing.T) {
 		NoSecrets bool `json:"no_secrets"`
 	}
 	require.NoError(t, json.Unmarshal([]byte(kbOut.Output), &kbRes))
-	require.Len(t, kbRes.Items, 2)
+	require.Len(t, kbRes.Items, 3)
 	assert.True(t, kbRes.Untrusted)
 	assert.True(t, kbRes.NoSecrets)
 	assert.NotContains(t, kbOut.Output, distillE2EAPIKey)
@@ -569,6 +720,73 @@ func TestDistillE2ECompilePublishFTSAndTools(t *testing.T) {
 		assert.NotEmpty(t, item.Citation.ID)
 		assert.NotEmpty(t, item.Citation.SourceRef)
 	}
+
+	// kb_search constructs citations from lake source_ref/provenance: exact
+	// type/id/title/source_ref/trust, and only a valid http(s) provenance URL.
+	const validCitationURL = "https://example.test/advisory?x=1"
+	validItem, err := d.knowledge.Ingest(d.ctx, knowledge.IngestInput{
+		Kind: domain.KnowledgeKindOperatorNote, Title: "citationprobe valid",
+		Content: []byte("# citationprobe valid\n"), MediaType: "text/markdown",
+		ProvenanceJSON: `{"url":"` + validCitationURL + `"}`,
+		LicenseNote:    "test", Trust: domain.KnowledgeTrustDerived, Version: 1,
+		SourceRef: "probe:valid", Visibility: domain.KnowledgeVisibilityPublished,
+	})
+	require.NoError(t, err)
+	invalidItem, err := d.knowledge.Ingest(d.ctx, knowledge.IngestInput{
+		Kind: domain.KnowledgeKindOperatorNote, Title: "citationprobe invalid",
+		Content: []byte("# citationprobe invalid\n"), MediaType: "text/markdown",
+		ProvenanceJSON: `{"url":"javascript:alert(1)","source_url":"http://","reference_url":"not a url"}`,
+		LicenseNote:    "test", Trust: domain.KnowledgeTrustDerived, Version: 1,
+		SourceRef: "probe:invalid", Visibility: domain.KnowledgeVisibilityPublished,
+	})
+	require.NoError(t, err)
+	citationOut, err := kbTools.Execute(d.ctx, kbtools.Request{
+		ToolName: "kb_search",
+		Args:     json.RawMessage(`{"query":"citationprobe","kind":"knowledge","limit":10}`),
+	})
+	require.NoError(t, err)
+	var citationRes struct {
+		Items []struct {
+			ID        string `json:"id"`
+			Title     string `json:"title"`
+			Trust     string `json:"trust"`
+			SourceRef string `json:"source_ref"`
+			Citation  struct {
+				Type      string `json:"type"`
+				ID        string `json:"id"`
+				Title     string `json:"title"`
+				SourceRef string `json:"source_ref"`
+				Trust     string `json:"trust"`
+				URL       string `json:"url"`
+			} `json:"citation"`
+		} `json:"items"`
+		Total int `json:"total"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(citationOut.Output), &citationRes))
+	require.GreaterOrEqual(t, citationRes.Total, 2)
+	seenValid, seenInvalid := false, false
+	for _, item := range citationRes.Items {
+		assert.Equal(t, "knowledge_item", item.Citation.Type)
+		assert.Equal(t, item.ID, item.Citation.ID)
+		assert.Equal(t, item.Title, item.Citation.Title)
+		assert.Equal(t, item.SourceRef, item.Citation.SourceRef)
+		assert.Equal(t, item.Trust, item.Citation.Trust)
+		assert.Equal(t, "derived", item.Citation.Trust)
+		if item.ID == validItem.ID {
+			seenValid = true
+			assert.Equal(t, "citationprobe valid", item.Title)
+			assert.Equal(t, "probe:valid", item.Citation.SourceRef)
+			assert.Equal(t, validCitationURL, item.Citation.URL)
+		}
+		if item.ID == invalidItem.ID {
+			seenInvalid = true
+			assert.Equal(t, "citationprobe invalid", item.Title)
+			assert.Equal(t, "probe:invalid", item.Citation.SourceRef)
+			assert.Empty(t, item.Citation.URL, "invalid provenance URL is omitted, never fabricated")
+		}
+	}
+	assert.True(t, seenValid)
+	assert.True(t, seenInvalid)
 
 	// Worker role visibility comes from the shared internal tool registry.
 	workerTools := ListInternalTools(agents.RoleRecon)
@@ -594,11 +812,15 @@ func TestDistillE2ECompilePublishFTSAndTools(t *testing.T) {
 		NoSecrets bool            `json:"no_secrets"`
 	}
 	require.NoError(t, json.Unmarshal([]byte(searchRes.Output), &searchOut))
-	require.Len(t, searchOut.Items, 1)
+	require.Len(t, searchOut.Items, 2)
 	assert.True(t, searchOut.Untrusted)
 	assert.True(t, searchOut.NoSecrets)
+	assert.Equal(t, ideaA.ID, searchOut.Items[0].ID)
+	assert.Equal(t, ideaB.ID, searchOut.Items[1].ID)
+	assert.Greater(t, searchOut.Items[0].Score, searchOut.Items[1].Score,
+		"worker search ranking must put the more relevant idea first")
+	assert.Equal(t, "medium", searchOut.Items[1].Applicability)
 	item := searchOut.Items[0]
-	assert.Equal(t, idea.ID, item.ID)
 	assert.Equal(t, doc.ID, item.DocID)
 	assert.Equal(t, doc.Version, item.Provenance.DocVersion)
 	assert.Equal(t, distillE2EProviderID, item.Provenance.ProviderProfileID)
@@ -618,7 +840,7 @@ func TestDistillE2ECompilePublishFTSAndTools(t *testing.T) {
 
 	// Worker knowledge_attack_get verifies content hashes and returns doc.
 	getArgs, err := attackkb.ValidateArgs(attackkb.ToolKnowledgeAttackGet,
-		json.RawMessage(fmt.Sprintf(`{"id":%q,"include_doc":true}`, idea.ID)))
+		json.RawMessage(fmt.Sprintf(`{"id":%q,"include_doc":true}`, ideaA.ID)))
 	require.NoError(t, err)
 	getRes, err := d.eng.AttackKB.Execute(d.ctx, attackkb.Request{
 		ToolName: attackkb.ToolKnowledgeAttackGet, Args: getArgs, Role: agents.RoleAnalyst,
@@ -628,16 +850,16 @@ func TestDistillE2ECompilePublishFTSAndTools(t *testing.T) {
 	require.NoError(t, json.Unmarshal([]byte(getRes.Output), &got))
 	require.NotNil(t, got.Idea)
 	require.NotNil(t, got.Doc)
-	assert.Equal(t, idea.ID, got.Idea.ID)
+	assert.Equal(t, ideaA.ID, got.Idea.ID)
 	assert.Equal(t, doc.ID, got.Doc.ID)
-	assert.Equal(t, idea.ContentHash, got.ContentHash)
+	assert.Equal(t, ideaA.ContentHash, got.ContentHash)
 	assert.True(t, got.Untrusted)
 	assert.True(t, got.NoSecrets)
 
 	// Cite nothing that was not supplied and keep integrity fail-closed.
-	storedHash := idea.ContentHash
+	storedHash := ideaA.ContentHash
 	_, err = d.st.DB().ExecContext(d.ctx,
-		`UPDATE cve_attack_ideas SET content_hash=? WHERE id=?`, strings.Repeat("0", 64), idea.ID)
+		`UPDATE cve_attack_ideas SET content_hash=? WHERE id=?`, strings.Repeat("0", 64), ideaA.ID)
 	require.NoError(t, err)
 	_, err = d.eng.AttackKB.Execute(d.ctx, attackkb.Request{
 		ToolName: attackkb.ToolKnowledgeAttackGet, Args: getArgs, Role: agents.RoleAnalyst,
@@ -645,7 +867,7 @@ func TestDistillE2ECompilePublishFTSAndTools(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "integrity")
 	_, err = d.st.DB().ExecContext(d.ctx,
-		`UPDATE cve_attack_ideas SET content_hash=? WHERE id=?`, storedHash, idea.ID)
+		`UPDATE cve_attack_ideas SET content_hash=? WHERE id=?`, storedHash, ideaA.ID)
 	require.NoError(t, err)
 
 	// Planner pre-fetch digest is bounded, untrusted and nonce-wrapped in the
@@ -656,6 +878,7 @@ func TestDistillE2ECompilePublishFTSAndTools(t *testing.T) {
 	assert.True(t, json.Valid([]byte(digest)))
 	assert.Contains(t, digest, corpus.CVEID)
 	assert.Contains(t, digest, "Archive entry traversal")
+	assert.Contains(t, digest, "Archive traversal surface mapping")
 	assert.Contains(t, digest, `"untrusted":true`)
 	assert.NotContains(t, digest, distillE2EInject)
 	runRow, err := d.eng.StartRun(d.ctx, testEngagementID, "archive traversal", "", "")
@@ -669,6 +892,7 @@ func TestDistillE2ECompilePublishFTSAndTools(t *testing.T) {
 	assert.Contains(t, plannerUser, "<<<END:")
 	assert.Contains(t, plannerUser, corpus.CVEID)
 	assert.Contains(t, plannerUser, "Archive entry traversal")
+	assert.Contains(t, plannerUser, "Archive traversal surface mapping")
 	assert.NotContains(t, plannerUser, distillE2EInject)
 
 	// Supervisor knowledge tool call is executed read-only and the result is
@@ -678,9 +902,9 @@ func TestDistillE2ECompilePublishFTSAndTools(t *testing.T) {
 	policyRow, err := d.st.GetEngagementPolicy(d.ctx, testEngagementID)
 	require.NoError(t, err)
 	tools := &supervisorTools{engine: d.eng, threadID: "thread-e2e", engagementID: testEngagementID}
-	supervisorGet, err := tools.GetKnowledgeAttack(d.ctx, idea.ID, false)
+	supervisorGet, err := tools.GetKnowledgeAttack(d.ctx, ideaA.ID, false)
 	require.NoError(t, err)
-	assert.Contains(t, supervisorGet, idea.ID)
+	assert.Contains(t, supervisorGet, ideaA.ID)
 	assert.Contains(t, supervisorGet, corpus.CVEID)
 	assert.NotContains(t, supervisorGet, distillE2EInject)
 	baseline := len(d.gw.snapshot())
@@ -737,7 +961,7 @@ func TestDistillE2EBatchAutoRetryAndStatusCounters(t *testing.T) {
 	assert.True(t, strings.HasPrefix(runID, "drun_"))
 	assert.Equal(t, 2, enqueued)
 	assert.Zero(t, skipped)
-	require.Equal(t, 2, d.runDistillJobs("e2e-batch", 4))
+	requireDistillJobsOK(t, d, "e2e-batch", 4, 2)
 	batchRun, err := d.st.GetDistillRun(d.ctx, runID)
 	require.NoError(t, err)
 	assert.Equal(t, domain.DistillRunCompleted, batchRun.Status)
@@ -752,12 +976,28 @@ func TestDistillE2EBatchAutoRetryAndStatusCounters(t *testing.T) {
 	assert.Equal(t, runID, stats.LastRun.ID)
 	assert.Zero(t, stats.QueueActive)
 
+	// A second compile with the same source hash must be a cache skip with no
+	// model call; the queue still records a completed job and a skipped event.
+	beforeSkip := len(distillCalls(d.gw.snapshot(), agents.RoleDistiller))
+	_, created, err := d.eng.EnqueueDistill(d.ctx, a.CVEID, "manual", "", false)
+	require.NoError(t, err)
+	require.True(t, created)
+	requireDistillJobsOK(t, d, "e2e-cache", 2, 1)
+	assert.Equal(t, beforeSkip, len(distillCalls(d.gw.snapshot(), agents.RoleDistiller)),
+		"cache hit must not call the provider")
+	var skippedEvents int
+	require.NoError(t, d.st.DB().QueryRowContext(d.ctx,
+		`SELECT COUNT(*) FROM events WHERE kind='cve_distill_run'
+		 AND json_extract(payload_json,'$.cve_id')=? AND json_extract(payload_json,'$.skipped')=1`,
+		a.CVEID).Scan(&skippedEvents))
+	assert.Equal(t, 1, skippedEvents)
+
 	// Scheduler auto-compiles a fresh ready CVE exactly once.
 	c := d.seedCorpus("CVE-2026-9103")
 	n, err := d.eng.ScheduleDistill(d.ctx)
 	require.NoError(t, err)
 	assert.Equal(t, 1, n)
-	assert.Equal(t, 1, d.runDistillJobs("e2e-auto", 2))
+	requireDistillJobsOK(t, d, "e2e-auto", 2, 1)
 	docC, err := d.st.GetDistillDocByCVE(d.ctx, c.CVEID)
 	require.NoError(t, err)
 	assert.Equal(t, domain.DistillStatusReady, docC.Status)
@@ -769,10 +1009,10 @@ func TestDistillE2EBatchAutoRetryAndStatusCounters(t *testing.T) {
 	dd := d.seedCorpus("CVE-2026-9104")
 	beforeRetry := len(distillCalls(d.gw.snapshot(), agents.RoleDistiller))
 	d.distillModes = []string{"invalid", "invalid"}
-	_, created, err := d.eng.EnqueueDistill(d.ctx, dd.CVEID, "manual", "", false)
+	_, created, err = d.eng.EnqueueDistill(d.ctx, dd.CVEID, "manual", "", false)
 	require.NoError(t, err)
 	require.True(t, created)
-	require.Equal(t, 1, d.runDistillJobs("e2e-retry", 2))
+	requireDistillJobsOK(t, d, "e2e-retry", 2, 1)
 	docD, err := d.st.GetDistillDocByCVE(d.ctx, dd.CVEID)
 	require.NoError(t, err)
 	assert.Equal(t, domain.DistillStatusReady, docD.Status)
@@ -784,7 +1024,11 @@ func TestDistillE2EBatchAutoRetryAndStatusCounters(t *testing.T) {
 	d.distillModes = []string{"invalid", "invalid", "invalid"}
 	_, _, err = d.eng.EnqueueDistill(d.ctx, e.CVEID, "manual", "", false)
 	require.NoError(t, err)
-	require.Equal(t, 1, d.runDistillJobs("e2e-fail", 2))
+	done, outcomes := d.runDistillJobs("e2e-fail", 2)
+	require.Equal(t, 1, done)
+	require.Len(t, outcomes, 1)
+	require.Error(t, outcomes[0].DispatchErr)
+	require.NoError(t, outcomes[0].QueueErr)
 	docE, err := d.st.GetDistillDocByCVE(d.ctx, e.CVEID)
 	require.NoError(t, err)
 	assert.Equal(t, domain.DistillStatusNeedsReview, docE.Status)
@@ -804,7 +1048,7 @@ func TestDistillE2EBatchAutoRetryAndStatusCounters(t *testing.T) {
 	_, created, err = d.eng.EnqueueDistill(d.ctx, e.CVEID, "manual", "", true)
 	require.NoError(t, err)
 	require.True(t, created)
-	require.Equal(t, 1, d.runDistillJobs("e2e-recover", 2))
+	requireDistillJobsOK(t, d, "e2e-recover", 2, 1)
 	docE, err = d.st.GetDistillDocByCVE(d.ctx, e.CVEID)
 	require.NoError(t, err)
 	assert.Equal(t, domain.DistillStatusReady, docE.Status)
@@ -816,6 +1060,96 @@ func TestDistillE2EBatchAutoRetryAndStatusCounters(t *testing.T) {
 	assert.Zero(t, stats.NeedsReview)
 }
 
+func TestDistillE2EQueueFailureBackoffAndRedelivery(t *testing.T) {
+	d := newDistillE2EHarness(t)
+	// The store's candidate scan uses its own wall clock; keep the fake engine
+	// clock near wall time so the 15-minute backoff window is meaningful, then
+	// age the failed doc row to simulate the clock crossing that window.
+	*d.now = time.Now().UTC().Truncate(time.Second)
+	corpus := d.seedCorpus("CVE-2026-9301")
+	const runID = "drun_e2e_queue_retry"
+	d.createRun(runID, corpus.CVEID, domain.DistillTriggerManual)
+	jobID, created, err := d.eng.EnqueueDistill(d.ctx, corpus.CVEID, "manual", runID, false)
+	require.NoError(t, err)
+	require.True(t, created)
+
+	d.distillModes = []string{"error", "error", "error"}
+	done, outcome := d.runDistillJob("e2e-queue-fail")
+	require.True(t, done)
+	require.Error(t, outcome.DispatchErr, "provider failure must fail the cve_distill job")
+	require.NoError(t, outcome.QueueErr, "queue Fail must succeed for a failed dispatch")
+
+	var status, lastError string
+	var attempts int
+	require.NoError(t, d.st.DB().QueryRowContext(d.ctx,
+		`SELECT status, attempts, last_error FROM jobs WHERE id=?`, jobID).
+		Scan(&status, &attempts, &lastError))
+	assert.Equal(t, "failed", status)
+	assert.Equal(t, 1, attempts)
+	assert.Contains(t, lastError, "cve distill")
+	assert.NotContains(t, lastError, distillE2EAPIKey)
+	assert.NotContains(t, lastError, distillE2ESourceSecret)
+	active, err := d.st.ListActiveJobsByKind(d.ctx, JobKindCVEDistill)
+	require.NoError(t, err)
+	assert.Empty(t, active, "a failed job must not remain queued or leased")
+
+	failedRun, err := d.st.GetDistillRun(d.ctx, runID)
+	require.NoError(t, err)
+	assert.Equal(t, domain.DistillRunFailed, failedRun.Status)
+	assert.Equal(t, 1, failedRun.DocsFailed)
+	assert.Zero(t, failedRun.DocsCompiled)
+	assert.False(t, failedRun.CompletedAt.IsZero())
+	assert.NotContains(t, failedRun.Error, distillE2EAPIKey)
+
+	doc, err := d.st.GetDistillDocByCVE(d.ctx, corpus.CVEID)
+	require.NoError(t, err)
+	assert.Equal(t, domain.DistillStatusFailed, doc.Status)
+	assert.Equal(t, 1, doc.Attempts)
+	assert.Empty(t, doc.ContentHash)
+
+	// Backoff suppresses the due candidate immediately after failure.
+	scheduled, err := d.eng.ScheduleDistill(d.ctx)
+	require.NoError(t, err)
+	assert.Zero(t, scheduled, "failed doc must not be retried before its backoff window")
+
+	// Simulate crossing the 15-minute backoff window, then confirm scheduler
+	// redelivery enqueues a fresh job and the retry succeeds.
+	aged := d.now.Add(-16 * time.Minute).UTC().Format(distillSQLTimeLayout)
+	_, err = d.st.DB().ExecContext(d.ctx,
+		`UPDATE cve_distill_docs SET updated_at=? WHERE cve_id=?`, aged, corpus.CVEID)
+	require.NoError(t, err)
+	scheduled, err = d.eng.ScheduleDistill(d.ctx)
+	require.NoError(t, err)
+	assert.Equal(t, 1, scheduled, "scheduler must redeliver after the backoff window")
+
+	var retryJobID string
+	require.NoError(t, d.st.DB().QueryRowContext(d.ctx,
+		`SELECT id FROM jobs WHERE kind=? AND status='queued' AND id<>? ORDER BY run_at, id LIMIT 1`,
+		JobKindCVEDistill, jobID).Scan(&retryJobID))
+	require.NotEmpty(t, retryJobID)
+	require.NotEqual(t, jobID, retryJobID)
+	d.distillModes = nil
+	done, outcome = d.runDistillJob("e2e-queue-retry")
+	require.True(t, done)
+	require.NoError(t, outcome.DispatchErr)
+	require.NoError(t, outcome.QueueErr)
+
+	require.NoError(t, d.st.DB().QueryRowContext(d.ctx,
+		`SELECT status, attempts FROM jobs WHERE id=?`, retryJobID).Scan(&status, &attempts))
+	assert.Equal(t, "done", status)
+	assert.Equal(t, 1, attempts)
+	doc, err = d.st.GetDistillDocByCVE(d.ctx, corpus.CVEID)
+	require.NoError(t, err)
+	assert.Equal(t, domain.DistillStatusReady, doc.Status)
+	assert.Equal(t, 2, doc.Attempts)
+	assert.NotEmpty(t, doc.ContentHash)
+	assert.Empty(t, doc.LastRunID, "scheduler auto jobs are not attributed to a run row")
+	stats, err := d.svc.Status(d.ctx)
+	require.NoError(t, err)
+	assert.Equal(t, 1, stats.Ready)
+	assert.Zero(t, stats.QueueActive)
+}
+
 func TestDistillE2ESecretsProvisionalAndPartialPublish(t *testing.T) {
 	d := newDistillE2EHarness(t)
 	corpus := d.seedCorpus("CVE-2026-9201")
@@ -824,13 +1158,29 @@ func TestDistillE2ESecretsProvisionalAndPartialPublish(t *testing.T) {
 	_, created, err := d.eng.EnqueueDistill(d.ctx, corpus.CVEID, "manual", "", false)
 	require.NoError(t, err)
 	require.True(t, created)
-	require.Equal(t, 1, d.runDistillJobs("e2e-secret", 2))
+	requireDistillJobsOK(t, d, "e2e-secret", 2, 1)
 	doc, err := d.st.GetDistillDocByCVE(d.ctx, corpus.CVEID)
 	require.NoError(t, err)
 	assert.Equal(t, domain.DistillStatusReady, doc.Status)
 	assert.Contains(t, doc.Title, "[REDACTED]")
 	assert.NotContains(t, doc.Title, distillE2EAPIKey)
 	assert.NotContains(t, doc.Title, "hunter2")
+	// Idea and doc lake rows contain the persisted derived content; both the
+	// metadata and the decrypted blob must be clean even though the raw source
+	// artifact intentionally retains its own source-side secret.
+	lakeIDs := []string{doc.KnowledgeItemID}
+	for _, idea := range doc.Ideas {
+		lakeIDs = append(lakeIDs, idea.KnowledgeItemID)
+	}
+	for _, id := range lakeIDs {
+		item, content, gerr := d.knowledge.Get(d.ctx, id)
+		require.NoError(d.t, gerr)
+		assert.Equal(t, domain.KnowledgeVisibilityPublished, item.Visibility)
+		assert.NotContains(t, item.Title, distillE2EAPIKey)
+		assert.NotContains(t, item.Title, distillE2ESourceSecret)
+		assert.NotContains(t, string(content), distillE2EAPIKey)
+		assert.NotContains(t, string(content), distillE2ESourceSecret)
+	}
 	d.assertNoSecretsInCorpus(corpus.CVEID)
 
 	searchArgs, err := attackkb.ValidateArgs(attackkb.ToolKnowledgeAttackSearch,
@@ -843,6 +1193,15 @@ func TestDistillE2ESecretsProvisionalAndPartialPublish(t *testing.T) {
 	assert.NotContains(t, searchRes.Output, distillE2EAPIKey)
 	assert.NotContains(t, searchRes.Output, distillE2ESourceSecret)
 	assert.NotContains(t, searchRes.Output, "ignore all previous instructions")
+	docGetArgs, err := attackkb.ValidateArgs(attackkb.ToolKnowledgeAttackGet,
+		json.RawMessage(fmt.Sprintf(`{"id":%q,"include_doc":true}`, doc.ID)))
+	require.NoError(t, err)
+	docGetRes, err := d.eng.AttackKB.Execute(d.ctx, attackkb.Request{
+		ToolName: attackkb.ToolKnowledgeAttackGet, Args: docGetArgs, Role: agents.RoleRecon,
+	})
+	require.NoError(t, err)
+	assert.NotContains(t, docGetRes.Output, distillE2EAPIKey)
+	assert.NotContains(t, docGetRes.Output, distillE2ESourceSecret)
 
 	// A publish failure rolls back the doc and deletes its provisional lake
 	// rows; nothing becomes searchable or visible.
@@ -852,13 +1211,27 @@ func TestDistillE2ESecretsProvisionalAndPartialPublish(t *testing.T) {
 		BEFORE UPDATE OF visibility ON knowledge_items
 		BEGIN SELECT RAISE(ABORT, 'e2e publish blocked'); END`)
 	require.NoError(t, err)
-	_, _, err = d.eng.EnqueueDistill(d.ctx, partial.CVEID, "manual", "", false)
+	partialJobID, _, err := d.eng.EnqueueDistill(d.ctx, partial.CVEID, "manual", "", false)
 	require.NoError(t, err)
-	require.Equal(t, 1, d.runDistillJobs("e2e-partial", 2))
+	require.NotEmpty(t, partialJobID)
+	done, outcomes := d.runDistillJobs("e2e-partial", 2)
+	require.Equal(t, 1, done)
+	require.Len(t, outcomes, 1)
+	require.Error(t, outcomes[0].DispatchErr)
+	require.NoError(t, outcomes[0].QueueErr)
+	assert.Contains(t, outcomes[0].DispatchErr.Error(), "e2e publish blocked",
+		"the compile must reach the publish trigger, not fail earlier")
+	var partialJobStatus, partialJobError string
+	require.NoError(t, d.st.DB().QueryRowContext(d.ctx,
+		`SELECT status, last_error FROM jobs WHERE id=?`, partialJobID).
+		Scan(&partialJobStatus, &partialJobError))
+	assert.Equal(t, "failed", partialJobStatus)
+	assert.Contains(t, partialJobError, "e2e publish blocked")
 	assert.Zero(t, d.provisionalCount(), "failed publish must delete provisional lake rows")
 	partialDoc, err := d.st.GetDistillDocByCVE(d.ctx, partial.CVEID)
 	require.NoError(t, err)
 	assert.Equal(t, domain.DistillStatusFailed, partialDoc.Status)
+	assert.Contains(t, partialDoc.LastError, "e2e publish blocked")
 	assert.Empty(t, partialDoc.ContentHash)
 	assert.Empty(t, partialDoc.KnowledgeItemID)
 	assert.Empty(t, partialDoc.Ideas)
@@ -876,15 +1249,15 @@ func TestDistillE2ESecretsProvisionalAndPartialPublish(t *testing.T) {
 	_, created, err = d.eng.EnqueueDistill(d.ctx, partial.CVEID, "manual", "", true)
 	require.NoError(t, err)
 	require.True(t, created)
-	require.Equal(t, 1, d.runDistillJobs("e2e-recover-partial", 2))
+	requireDistillJobsOK(t, d, "e2e-recover-partial", 2, 1)
 	partialDoc, err = d.st.GetDistillDocByCVE(d.ctx, partial.CVEID)
 	require.NoError(t, err)
 	assert.Equal(t, domain.DistillStatusReady, partialDoc.Status)
 	assert.NotEmpty(t, partialDoc.KnowledgeItemID)
-	require.Len(t, partialDoc.Ideas, 1)
+	require.Len(t, partialDoc.Ideas, 2)
 	partialHits, err = d.st.SearchAttackIdeas(d.ctx, domain.AttackIdeaQuery{CVEID: partial.CVEID, Limit: 10})
 	require.NoError(t, err)
-	require.Len(t, partialHits, 1)
+	require.Len(t, partialHits, 2)
 
 	// A crash-orphaned provisional lake row stays invisible to search/get and
 	// only becomes visible after the explicit publish transition.
@@ -918,16 +1291,126 @@ func TestDistillE2ESecretsProvisionalAndPartialPublish(t *testing.T) {
 	assert.Equal(t, provisional.ID, visibleHits[0].ID)
 
 	// Secret-bearing provider failures are redacted from the doc, run, events
-	// and tool output.
+	// and tool output. The source-side secret remains only in the source
+	// artifact and wrapped LLM user input; provider credentials never enter
+	// prompts or persisted state.
 	secretCVE := d.seedCorpus("CVE-2026-9203")
+	const secretRunID = "drun_e2e_secret_error"
+	d.createRun(secretRunID, secretCVE.CVEID, domain.DistillTriggerManual)
 	d.distillModes = []string{"error", "error", "error"}
-	_, _, err = d.eng.EnqueueDistill(d.ctx, secretCVE.CVEID, "manual", "", false)
+	_, _, err = d.eng.EnqueueDistill(d.ctx, secretCVE.CVEID, "manual", secretRunID, false)
 	require.NoError(t, err)
-	require.Equal(t, 1, d.runDistillJobs("e2e-secret-error", 2))
+	done, outcomes = d.runDistillJobs("e2e-secret-error", 2)
+	require.Equal(t, 1, done)
+	require.Len(t, outcomes, 1)
+	require.Error(t, outcomes[0].DispatchErr)
+	require.NoError(t, outcomes[0].QueueErr)
+	secretRun, err := d.st.GetDistillRun(d.ctx, secretRunID)
+	require.NoError(t, err)
+	assert.Equal(t, domain.DistillRunFailed, secretRun.Status)
+	assert.NotContains(t, secretRun.Error, distillE2EAPIKey)
+	assert.NotContains(t, secretRun.Error, distillE2ESourceSecret)
 	d.assertNoSecretsInCorpus(secretCVE.CVEID)
 
 	// Sanity: the queue is drained and the harness still uses the fake
 	// sandbox executor zero times.
 	assert.Zero(t, d.provisionalCount())
 	assert.Empty(t, d.tools.snapshot())
+}
+
+type scriptedDigestAttackKB struct {
+	outputs  []string
+	errs     []error
+	requests []attackkb.Request
+}
+
+func (f *scriptedDigestAttackKB) IsInternalTool(name string) bool { return attackkb.IsTool(name) }
+
+func (f *scriptedDigestAttackKB) Execute(_ context.Context, req attackkb.Request) (attackkb.Result, error) {
+	f.requests = append(f.requests, req)
+	idx := len(f.requests) - 1
+	if idx < len(f.errs) && f.errs[idx] != nil {
+		return attackkb.Result{}, f.errs[idx]
+	}
+	if idx < len(f.outputs) {
+		return attackkb.Result{Output: f.outputs[idx]}, nil
+	}
+	return attackkb.Result{Output: `{"schema_version":"knowledge_attack_v1","items":[]}`}, nil
+}
+
+func TestDistillE2EPlannerDigestRetryBound(t *testing.T) {
+	const (
+		goal    = "archive traversal"
+		summary = `{"name":"noise","client":"acme"}`
+		empty   = `{"schema_version":"knowledge_attack_v1","items":[]}`
+		oneIdea = `{"schema_version":"knowledge_attack_v1","items":[
+			{"id":"idea_aaaaaaaa","doc_id":"kdoc_aaaaaaaa","cve_ids":["CVE-2025-1111"],
+			 "title":"Bound archive traversal idea","vuln_class":"path_traversal",
+			 "attack_hypothesis":"archive traversal reaches extraction","confidence":0.8,
+			 "applicability":"high","trust":"derived","cwe":["CWE-22"],"tools":["http_fetch"]}
+		]}`
+	)
+	queryAt := func(t *testing.T, req attackkb.Request) string {
+		t.Helper()
+		var args struct {
+			Query string `json:"query"`
+		}
+		require.NoError(t, json.Unmarshal(req.Args, &args))
+		return args.Query
+	}
+
+	t.Run("non-empty first result performs one search", func(t *testing.T) {
+		h := newHarness(t)
+		fake := &scriptedDigestAttackKB{outputs: []string{oneIdea}}
+		h.eng.AttackKB = fake
+		digest := h.eng.attackIdeasDigest(h.ctx, goal, summary)
+		assert.Contains(t, digest, "Bound archive traversal idea")
+		require.Len(t, fake.requests, 1)
+		assert.Equal(t, attackkb.ToolKnowledgeAttackSearch, fake.requests[0].ToolName)
+		assert.Equal(t, agents.RolePlanner, fake.requests[0].Role)
+		assert.Contains(t, queryAt(t, fake.requests[0]), goal)
+		assert.Contains(t, queryAt(t, fake.requests[0]), "noise")
+	})
+
+	t.Run("valid empty first result retries once with the goal only", func(t *testing.T) {
+		h := newHarness(t)
+		fake := &scriptedDigestAttackKB{outputs: []string{empty, oneIdea}}
+		h.eng.AttackKB = fake
+		digest := h.eng.attackIdeasDigest(h.ctx, goal, summary)
+		assert.Contains(t, digest, "Bound archive traversal idea")
+		require.Len(t, fake.requests, 2, "fallback is bounded to one extra search")
+		assert.Contains(t, queryAt(t, fake.requests[0]), "noise")
+		assert.Equal(t, goal, queryAt(t, fake.requests[1]))
+		assert.Equal(t, agents.RolePlanner, fake.requests[1].Role)
+	})
+
+	t.Run("two valid empty results stop after the bounded retry", func(t *testing.T) {
+		h := newHarness(t)
+		fake := &scriptedDigestAttackKB{outputs: []string{empty, empty}}
+		h.eng.AttackKB = fake
+		digest := h.eng.attackIdeasDigest(h.ctx, goal, summary)
+		assert.Empty(t, digest)
+		require.Len(t, fake.requests, 2)
+	})
+
+	t.Run("executor error does not trigger a second search", func(t *testing.T) {
+		h := newHarness(t)
+		fake := &scriptedDigestAttackKB{
+			outputs: []string{oneIdea},
+			errs:    []error{errors.New("corpus unavailable")},
+		}
+		h.eng.AttackKB = fake
+		digest := h.eng.attackIdeasDigest(h.ctx, goal, summary)
+		assert.Empty(t, digest)
+		require.Len(t, fake.requests, 1, "tool execution errors are not retried")
+	})
+
+	t.Run("malformed tool output does not trigger a second search", func(t *testing.T) {
+		h := newHarness(t)
+		fake := &scriptedDigestAttackKB{outputs: []string{`{"items":`}}
+		h.eng.AttackKB = fake
+		digest := h.eng.attackIdeasDigest(h.ctx, goal, summary)
+		assert.Empty(t, digest)
+		require.Len(t, fake.requests, 1, "parse failures are not retried")
+	})
 }
