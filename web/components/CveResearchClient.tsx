@@ -21,6 +21,7 @@ import {
   useToast,
 } from '@/components/ui';
 import ApiUnavailable from '@/components/ApiUnavailable';
+import DistillerSettingsCard from '@/components/DistillerSettingsCard';
 import {
   createIntelProvider,
   deleteIntelProvider,
@@ -987,6 +988,8 @@ export default function CveResearchClient() {
   return (
     <div className={`space-y-6 ${harness.harness}`}>
       {header}
+
+      <DistillerSettingsCard />
 
       {loadError ? (
         <ErrorState

@@ -54,6 +54,8 @@ import type {
   CuratorSettings,
   CuratorSettingsInput,
   CuratorStatus,
+  DistillBatchInput,
+  DistillBatchResponse,
   DistillCompileResponse,
   DistillControlResponse,
   DistillDocResponse,
@@ -1213,6 +1215,13 @@ export function compileDistill(input: {
 }): Promise<DistillCompileResponse> {
   return apiFetch<DistillCompileResponse>(
     apiPaths.distillCompile(),
+    jsonInit('POST', input),
+  );
+}
+
+export function batchDistill(input: DistillBatchInput): Promise<DistillBatchResponse> {
+  return apiFetch<DistillBatchResponse>(
+    apiPaths.distillBatch(),
     jsonInit('POST', input),
   );
 }

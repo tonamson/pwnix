@@ -1560,6 +1560,19 @@ export type DistillCompileResponse = {
   status: DistillDocStatus | string;
 };
 
+export type DistillBatchInput = {
+  cve_ids?: string[];
+  limit?: number;
+  force?: boolean;
+};
+
+export type DistillBatchResponse = {
+  run_id: string;
+  enqueued: number;
+  skipped: number;
+  cve_ids?: string[];
+};
+
 export type DistillControlResponse = {
   paused?: boolean;
   status?: DistillStatusCounts;
