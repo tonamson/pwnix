@@ -280,9 +280,9 @@ func TestNmapScanFallbackOutputSanitized(t *testing.T) {
 			}
 			are := h.requireApproval(requestFor(""))
 			h.approve(are.ApprovalID)
-			// A non-nmaprun root forces parser failure; ExitCode 1 forces the
+			// Truncated XML forces parser failure; ExitCode 1 forces the
 			// nonzero-exit fallback. Both must use sanitized stdout.
-			stdout := []byte(`<script output="pass&#x9;word=FallbackSecret password=&quot;FallbackQuotedSecret&quot;"/>`)
+			stdout := []byte(`<nmaprun><host><script output="pass&#x9;word=FallbackSecret password=&quot;FallbackQuotedSecret&amp;quot;"`)
 			stderr := []byte(`password=&quot;FallbackStderrSecret&quot;`)
 			h.sb.setRunResult(sandbox.ToolRunResult{ContainerID: "cid-nmap-fallback", ExitCode: exitCode, Stdout: stdout, Stderr: stderr})
 			res, err := h.ex.Execute(h.ctx, requestFor(are.ApprovalID))
@@ -303,6 +303,64 @@ func TestNmapScanFallbackOutputSanitized(t *testing.T) {
 			require.NotContains(t, stored, "&quot;Fallback")
 		})
 	}
+}
+
+func TestNmapSanitizeRawText(t *testing.T) {
+	for _, in := range []string{
+		`password=&amp;quot;FallbackDoubleSecret&amp;quot;`,
+		`pass&#x9;word=FallbackSplitSecret&`,
+		`password=&quot;FallbackQuotedSecret&quot; tail &quo`,
+	} {
+		out := string(nmapSanitizeRawText([]byte(in), nil))
+		require.NotContains(t, out, "FallbackDoubleSecret")
+		require.NotContains(t, out, "FallbackSplitSecret")
+		require.NotContains(t, out, "FallbackQuotedSecret")
+		require.NotContains(t, out, "&amp;quot")
+		require.NotContains(t, out, "&#x9;")
+		require.False(t, strings.HasSuffix(strings.TrimSpace(out), "&"))
+		require.False(t, strings.ContainsFunc(out, func(r rune) bool {
+			return r < 0x20 || r == 0x7f
+		}))
+	}
+}
+
+func TestNmapScanNestedEntityAndCDATASanitized(t *testing.T) {
+	nmap, ok := toolcatalog.Get("nmap_scan")
+	require.True(t, ok)
+	withGatewayManifest(t, nmap)
+	h, _, _, _ := setupGatewayHarness(t)
+	args := `{"targets":["10.20.30.40"],"ports":"8080"}`
+	requestFor := func(approvalID string) ExecuteRequest {
+		req := gatewayRequest(h, approvalID, args)
+		req.ToolName = nmap.Name
+		return req
+	}
+	are := h.requireApproval(requestFor(""))
+	h.approve(are.ApprovalID)
+	stdout := []byte(`<nmaprun><!-- password=&quot;E2ECommentSecret&quot; --><?evil password=&quot;E2EPISecret&quot;?>` +
+		`<host><address addr="10.0.0.5"/><ports><port protocol="tcp" portid="443"><state state="open"/>` +
+		`<script id="http-title" output="password=&amp;quot;E2EDoubleSecret&amp;quot;"/></port></ports>` +
+		`<script><![CDATA[pass&#x9;word=E2ECdataSecret]]></script></host></nmaprun>`)
+	h.sb.setRunResult(sandbox.ToolRunResult{ContainerID: "cid-nmap-nested", ExitCode: 0, Stdout: stdout})
+	res, err := h.ex.Execute(h.ctx, requestFor(are.ApprovalID))
+	require.NoError(t, err)
+	require.True(t, json.Valid([]byte(res.Output)), "parser output must stay valid JSON: %s", res.Output)
+	for _, secret := range []string{"E2ECommentSecret", "E2EPISecret", "E2EDoubleSecret", "E2ECdataSecret"} {
+		require.NotContains(t, res.Output, secret)
+	}
+	raw := findArtifact(res.Artifacts, "tool:"+nmap.Name)
+	require.NotNil(t, raw)
+	require.Equal(t, domain.ArtifactUntrusted, raw.Trust)
+	data, _, err := h.art.Read(h.ctx, raw.ID, 0)
+	require.NoError(t, err)
+	stored := string(data)
+	for _, secret := range []string{"E2ECommentSecret", "E2EPISecret", "E2EDoubleSecret", "E2ECdataSecret"} {
+		require.NotContains(t, stored, secret)
+	}
+	require.NotContains(t, stored, "&amp;quot")
+	require.NotContains(t, stored, "&#x9;")
+	var parsedXML any
+	require.NoError(t, xml.Unmarshal(data, &parsedXML), "stored artifact must remain valid XML: %s", stored)
 }
 
 func TestNmapGatewayPortsAndDomainFailClosed(t *testing.T) {

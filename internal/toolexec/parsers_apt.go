@@ -303,9 +303,41 @@ func nmapScriptOutput(raw string, maxBytes int) (string, bool) {
 	return bounded, true
 }
 
-// nmapSanitizeValue applies control/ANSI stripping and generic plus exact
-// redaction to one decoded XML value (attribute, text, comment).
-func nmapSanitizeValue(s string, redactor intel.Redactor) string {
+// nmapDropIncompleteEntity removes a trailing unterminated entity reference
+// that malformed/truncated XML fallback text can contain.
+func nmapDropIncompleteEntity(s string) string {
+	idx := strings.LastIndex(s, "&")
+	if idx < 0 || strings.Contains(s[idx:], ";") {
+		return s
+	}
+	for _, r := range s[idx+1:] {
+		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '#' || r == 'x' || r == 'X') {
+			return s
+		}
+	}
+	return s[:idx]
+}
+
+// nmapDecodeText repeatedly decodes named/numeric XML references to a stable
+// point (nmap XML-escapes NSE output, so a second entity layer is common),
+// stripping controls on every pass. Exact redaction runs before the first
+// strip so secrets containing tabs/newlines still match, then again after
+// generic redaction.
+func nmapDecodeText(s string, redactor intel.Redactor) string {
+	// Decode entities before any redaction: generic/byte redaction on a
+	// half-decoded value stops at the entity semicolon and leaves the tail.
+	// Exact redaction runs before controls are stripped so secrets containing
+	// tabs/newlines still match; generic redaction then sees joined keys.
+	for i := 0; i < 4; i++ {
+		next := html.UnescapeString(s)
+		if next == s {
+			break
+		}
+		s = next
+	}
+	if redactor != nil {
+		s = redactor.RedactString(s)
+	}
 	s = nmapStripControls(s)
 	s = intel.RedactSecrets(s, nil)
 	if redactor != nil {
@@ -314,12 +346,19 @@ func nmapSanitizeValue(s string, redactor intel.Redactor) string {
 	return s
 }
 
+// nmapSanitizeValue applies bounded entity decoding, control/ANSI stripping
+// and generic plus exact redaction to one decoded XML value.
+func nmapSanitizeValue(s string, redactor intel.Redactor) string {
+	return nmapDecodeText(s, redactor)
+}
+
 // nmapSanitizeRawText is the fallback for malformed XML: decode named/numeric
-// references first so encoded credentials become visible to redaction.
+// references first so encoded credentials become visible to redaction, and
+// drop trailing incomplete entity references.
 func nmapSanitizeRawText(input []byte, redactor intel.Redactor) []byte {
-	s := strings.ToValidUTF8(string(input), "")
-	s = html.UnescapeString(s)
-	s = nmapSanitizeValue(s, redactor)
+	s := nmapDropIncompleteEntity(strings.ToValidUTF8(string(input), ""))
+	s = nmapDecodeText(s, redactor)
+	s = nmapDropIncompleteEntity(s)
 	return []byte(s)
 }
 
@@ -367,14 +406,22 @@ func nmapSanitizeRawXML(input []byte, redactor intel.Redactor) []byte {
 				return nmapSanitizeRawText(input, redactor)
 			}
 		case xml.Comment:
-			if err := enc.EncodeToken(xml.Comment(nmapSanitizeValue(string(t), redactor))); err != nil {
-				return nmapSanitizeRawText(input, redactor)
-			}
+			// The nmap parser ignores comments; dropping avoids --/trailing -
+			// re-encoding hazards and comment-held secret text.
+			continue
 		case xml.Directive:
+			if !nmapBenignDoctypeRe.MatchString(strings.TrimSpace(string(t))) {
+				continue
+			}
 			if err := enc.EncodeToken(xml.Directive(nmapSanitizeValue(string(t), redactor))); err != nil {
 				return nmapSanitizeRawText(input, redactor)
 			}
 		case xml.ProcInst:
+			// Keep only the XML declaration; arbitrary PIs are ignored by the
+			// nmap parser and can carry entity-obfuscated text.
+			if !strings.EqualFold(t.Target, "xml") {
+				continue
+			}
 			t.Inst = []byte(nmapSanitizeValue(string(t.Inst), redactor))
 			if err := enc.EncodeToken(t); err != nil {
 				return nmapSanitizeRawText(input, redactor)
