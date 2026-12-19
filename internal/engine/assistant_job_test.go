@@ -1,10 +1,15 @@
 package engine
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -214,6 +219,166 @@ func TestAssistantTurnContextFallsBackToThread(t *testing.T) {
 	require.Len(t, calls, 1)
 	require.Contains(t, callText(calls[0]), "page_path: /runs")
 	require.Contains(t, callText(calls[0]), "locale: vi")
+}
+
+func TestAssistantTurnCompletionIsAtomicOnEventFailure(t *testing.T) {
+	h := newHarness(t)
+	seedAssistantTurnThread(t, h, "th-atomic", `{"locale":"en"}`)
+	seedAssistantTurnMessage(t, h, "th-atomic", "msg-atomic", domain.AssistantRoleOperator, `{"text":"create a campaign"}`, "")
+	h.gw.script = func(req gateway.CallRequest, idx int) (gateway.CallResult, error) {
+		if idx%2 == 0 {
+			return gateway.CallResult{
+				ToolCalls:     []providers.ToolCall{{ID: fmt.Sprintf("propose-%d", idx), Name: "propose_create_engagement", Arguments: `{"name":"Atomic Campaign"}`}},
+				UsageRecordID: int64(60 + idx), StopReason: "tool_calls", Attempts: 1,
+			}, nil
+		}
+		return gateway.CallResult{Text: "Proposal ready for review.", UsageRecordID: int64(60 + idx), StopReason: "stop"}, nil
+	}
+	_, err := h.st.DB().ExecContext(h.ctx, `CREATE TRIGGER fail_assistant_reply BEFORE INSERT ON events
+		WHEN NEW.kind='assistant_reply' BEGIN SELECT RAISE(ABORT, 'forced reply event failure'); END`)
+	require.NoError(t, err)
+
+	err = h.eng.ExecuteAssistantTurn(h.ctx, "th-atomic", "msg-atomic")
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "persist assistant reply")
+	messages := assistantTurnMessages(t, h, "th-atomic")
+	require.Len(t, messages, 1, "reply insert must roll back with the failed event")
+	events, listErr := h.st.ListEvents(h.ctx, nil, 0, 1000)
+	require.NoError(t, listErr)
+	require.False(t, hasEventKind(events, "assistant_reply"))
+	actions, listErr := h.st.ListAssistantActionsByThread(h.ctx, "th-atomic", nil, 50)
+	require.NoError(t, listErr)
+	require.Len(t, actions, 1)
+	require.Equal(t, domain.AssistantActionPending, actions[0].Status)
+	require.Empty(t, actions[0].ReplyMessageID, "attachment must roll back with the reply")
+	require.NoError(t, h.st.VerifyEventChain(h.ctx))
+
+	_, err = h.st.DB().ExecContext(h.ctx, `DROP TRIGGER fail_assistant_reply`)
+	require.NoError(t, err)
+	require.NoError(t, h.eng.ExecuteAssistantTurn(h.ctx, "th-atomic", "msg-atomic"))
+
+	messages = assistantTurnMessages(t, h, "th-atomic")
+	require.Len(t, messages, 2)
+	require.Equal(t, domain.AssistantRoleAssistant, messages[1].Role)
+	events, listErr = h.st.ListEvents(h.ctx, nil, 0, 1000)
+	require.NoError(t, listErr)
+	require.Equal(t, 1, eventCount(events, "assistant_reply"))
+	actions, listErr = h.st.ListAssistantActionsByThread(h.ctx, "th-atomic", nil, 50)
+	require.NoError(t, listErr)
+	require.Len(t, actions, 1)
+	require.Equal(t, messages[1].ID, actions[0].ReplyMessageID)
+	require.NoError(t, h.st.VerifyEventChain(h.ctx))
+
+	callsBefore := len(h.gw.snapshot())
+	require.NoError(t, h.eng.ExecuteAssistantTurn(h.ctx, "th-atomic", "msg-atomic"))
+	require.Len(t, h.gw.snapshot(), callsBefore, "redelivery after completion must not call the model")
+	require.Equal(t, 2, len(assistantTurnMessages(t, h, "th-atomic")))
+}
+
+func TestAssistantTurnConcurrentDuplicatesRunModelOnce(t *testing.T) {
+	h := newHarness(t)
+	seedAssistantTurnThread(t, h, "th-conc", `{"locale":"en"}`)
+	seedAssistantTurnMessage(t, h, "th-conc", "msg-conc", domain.AssistantRoleOperator, `{"text":"concurrent hello"}`, "")
+	var modelCalls atomic.Int32
+	h.gw.script = func(req gateway.CallRequest, idx int) (gateway.CallResult, error) {
+		modelCalls.Add(1)
+		time.Sleep(25 * time.Millisecond)
+		return gateway.CallResult{Text: "one concurrent reply", UsageRecordID: 81, StopReason: "stop"}, nil
+	}
+
+	start := make(chan struct{})
+	errs := make(chan error, 2)
+	var wg sync.WaitGroup
+	for i := 0; i < 2; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			errs <- h.eng.ExecuteAssistantTurn(h.ctx, "th-conc", "msg-conc")
+		}()
+	}
+	close(start)
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		require.NoError(t, err)
+	}
+
+	require.EqualValues(t, 1, modelCalls.Load(), "concurrent duplicate must not call the model twice")
+	messages := assistantTurnMessages(t, h, "th-conc")
+	require.Len(t, messages, 2)
+	events, err := h.st.ListEvents(h.ctx, nil, 0, 1000)
+	require.NoError(t, err)
+	require.Equal(t, 1, eventCount(events, "assistant_reply"))
+	actions, err := h.st.ListAssistantActionsByThread(h.ctx, "th-conc", nil, 50)
+	require.NoError(t, err)
+	require.Empty(t, actions)
+	require.NoError(t, h.st.VerifyEventChain(h.ctx))
+}
+
+type assistantBlockingGateway struct {
+	calls atomic.Int32
+}
+
+func (g *assistantBlockingGateway) Call(ctx context.Context, req gateway.CallRequest) (gateway.CallResult, error) {
+	g.calls.Add(1)
+	<-ctx.Done()
+	return gateway.CallResult{}, ctx.Err()
+}
+
+func TestAssistantTurnTimeoutLeavesNoReply(t *testing.T) {
+	h := newHarness(t)
+	seedAssistantTurnThread(t, h, "th-timeout", `{"locale":"en"}`)
+	seedAssistantTurnMessage(t, h, "th-timeout", "msg-timeout", domain.AssistantRoleOperator, `{"text":"slow question"}`, "")
+	gw := &assistantBlockingGateway{}
+	h.eng.Agents = agents.NewSet(gw)
+
+	ctx, cancel := context.WithTimeout(h.ctx, 100*time.Millisecond)
+	defer cancel()
+	err := h.eng.ExecuteAssistantTurn(ctx, "th-timeout", "msg-timeout")
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	require.EqualValues(t, 1, gw.calls.Load())
+
+	messages := assistantTurnMessages(t, h, "th-timeout")
+	require.Len(t, messages, 1)
+	require.Equal(t, domain.AssistantRoleOperator, messages[0].Role)
+	events, listErr := h.st.ListEvents(h.ctx, nil, 0, 1000)
+	require.NoError(t, listErr)
+	require.False(t, hasEventKind(events, "assistant_reply"))
+}
+
+func TestAssistantTurnHistoryKeepsRequestWithinPromptWindow(t *testing.T) {
+	for _, newer := range []int{40, 45, 49} {
+		t.Run(fmt.Sprintf("%d-newer-messages", newer), func(t *testing.T) {
+			h := newHarness(t)
+			base := *h.now
+			threadID := fmt.Sprintf("th-window-%d", newer)
+			messageID := fmt.Sprintf("msg-window-%d", newer)
+			seedAssistantTurnThread(t, h, threadID, `{"locale":"en"}`)
+			seedAssistantTurnMessage(t, h, threadID, messageID, domain.AssistantRoleOperator, `{"text":"oldest operator question"}`, "")
+			for i := 0; i < newer; i++ {
+				require.NoError(t, h.st.AppendAssistantMessage(h.ctx, domain.AssistantMessage{
+					ID:          fmt.Sprintf("later-%d-%02d", newer, i),
+					ThreadID:    threadID,
+					Role:        domain.AssistantRoleOperator,
+					ContentJSON: fmt.Sprintf(`{"text":"later message %d"}`, i),
+					CreatedAt:   base.Add(time.Duration(i+1) * time.Nanosecond),
+				}))
+			}
+			h.gw.script = func(req gateway.CallRequest, idx int) (gateway.CallResult, error) {
+				return gateway.CallResult{Text: "answered the request", UsageRecordID: 71, StopReason: "stop"}, nil
+			}
+
+			require.NoError(t, h.eng.ExecuteAssistantTurn(h.ctx, threadID, messageID))
+			calls := h.gw.snapshot()
+			require.Len(t, calls, 1)
+			require.NotEmpty(t, calls[0].Req.Messages)
+			last := calls[0].Req.Messages[len(calls[0].Req.Messages)-1]
+			require.Equal(t, providers.RoleUser, last.Role)
+			require.Contains(t, callText(calls[0]), "oldest operator question")
+			require.Equal(t, 1, strings.Count(callText(calls[0]), "oldest operator question"))
+		})
+	}
 }
 
 func TestAssistantTurnProposalStaysPendingAndToolOutputIsUntrusted(t *testing.T) {

@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -20,9 +21,43 @@ import (
 
 const (
 	assistantTurnTimeout      = 120 * time.Second
-	assistantTurnHistoryLimit = 50
+	assistantTurnHistoryLimit = 40
 	assistantTurnIterations   = 6
 )
+
+// assistantTurnLock serializes one request's turn inside this process so two
+// concurrent duplicate deliveries do not both call the model. Cross-process
+// duplicates still rely on CompleteAssistantTurn's transaction.
+type assistantTurnLock struct {
+	mu   sync.Mutex
+	refs int
+}
+
+var (
+	assistantTurnLocksMu sync.Mutex
+	assistantTurnLocks   = map[string]*assistantTurnLock{}
+)
+
+func lockAssistantTurn(key string) func() {
+	assistantTurnLocksMu.Lock()
+	lock := assistantTurnLocks[key]
+	if lock == nil {
+		lock = &assistantTurnLock{}
+		assistantTurnLocks[key] = lock
+	}
+	lock.refs++
+	assistantTurnLocksMu.Unlock()
+	lock.mu.Lock()
+	return func() {
+		lock.mu.Unlock()
+		assistantTurnLocksMu.Lock()
+		lock.refs--
+		if lock.refs == 0 {
+			delete(assistantTurnLocks, key)
+		}
+		assistantTurnLocksMu.Unlock()
+	}
+}
 
 // decodeAssistantTurnJobPayload strictly decodes and validates an
 // assistant_turn queue payload: no unknown fields, no trailing JSON and
@@ -68,7 +103,7 @@ func validateAssistantTurnID(field, value string) error {
 // ExecuteAssistantTurn runs one global assistant turn for an already-persisted
 // operator message. It only reads data and creates pending action proposals;
 // it never confirms or executes an action. A duplicate delivery returns
-// without a second model call once an assistant reply follows the request.
+// without a second model call once the request's assistant reply is durable.
 func (e *Engine) ExecuteAssistantTurn(ctx context.Context, threadID, messageID string) error {
 	if e == nil || e.Store == nil {
 		return errors.New("engine: store is not configured")
@@ -78,6 +113,8 @@ func (e *Engine) ExecuteAssistantTurn(ctx context.Context, threadID, messageID s
 	if threadID == "" || messageID == "" {
 		return errors.New("engine: assistant_turn requires thread_id and message_id")
 	}
+	unlock := lockAssistantTurn(fmt.Sprintf("%p|%s|%s", e.Store, threadID, messageID))
+	defer unlock()
 	thread, err := e.Store.GetAssistantThread(ctx, threadID)
 	if err != nil {
 		return err
@@ -100,7 +137,7 @@ func (e *Engine) ExecuteAssistantTurn(ctx context.Context, threadID, messageID s
 	if err != nil {
 		return err
 	}
-	answered, err := e.assistantTurnAnswered(ctx, thread.ID, message.ID)
+	answered, err := e.Store.AssistantReplyExists(ctx, thread.ID, message.ID)
 	if err != nil {
 		return err
 	}
@@ -181,12 +218,6 @@ func (e *Engine) ExecuteAssistantTurn(ctx context.Context, threadID, messageID s
 		UsageRecordID: usageID,
 		CreatedAt:     replyAt,
 	}
-	if err := e.Store.AppendAssistantMessage(ctx, replyMessage); err != nil {
-		return fmt.Errorf("engine: append assistant reply: %w", err)
-	}
-	if err := e.Store.AttachAssistantActionsToReply(ctx, thread.ID, message.ID, replyMessageID); err != nil {
-		return fmt.Errorf("engine: attach assistant proposals: %w", err)
-	}
 	payload := map[string]any{
 		"thread_id":        thread.ID,
 		"message_id":       message.ID,
@@ -197,8 +228,18 @@ func (e *Engine) ExecuteAssistantTurn(ctx context.Context, threadID, messageID s
 		"tool_calls_count": len(reply.ToolCalls),
 		"citation_count":   len(reply.Citations),
 	}
-	if err := e.appendEvent(ctx, nil, "", "assistant_reply", domain.EventActorAssistant, thread.ID, payload); err != nil {
-		return err
+	payloadJSON, err := json.Marshal(payload)
+	if err != nil {
+		return fmt.Errorf("engine: encode assistant_reply event: %w", err)
+	}
+	if _, err := e.Store.CompleteAssistantTurn(ctx, replyMessage, message.ID, domain.Event{
+		Ts:          e.now(),
+		Kind:        "assistant_reply",
+		ActorType:   domain.EventActorAssistant,
+		ActorID:     thread.ID,
+		PayloadJSON: string(payloadJSON),
+	}); err != nil {
+		return fmt.Errorf("engine: persist assistant reply: %w", err)
 	}
 	return nil
 }
@@ -228,27 +269,6 @@ func assistantTurnContext(thread domain.AssistantThread, message domain.Assistan
 	}
 	sort.Strings(keys)
 	return string(normalized), keys, nil
-}
-
-// assistantTurnAnswered reports whether a durable assistant_reply audit event
-// already names this request message, which makes a duplicate job a no-op.
-func (e *Engine) assistantTurnAnswered(ctx context.Context, threadID, messageID string) (bool, error) {
-	events, err := e.Store.ListEventsByKindAndActor(ctx, "assistant_reply", threadID)
-	if err != nil {
-		return false, err
-	}
-	for _, ev := range events {
-		var payload struct {
-			MessageID string `json:"message_id"`
-		}
-		if err := json.Unmarshal([]byte(ev.PayloadJSON), &payload); err != nil {
-			continue
-		}
-		if payload.MessageID == messageID {
-			return true, nil
-		}
-	}
-	return false, nil
 }
 
 func assistantHistoryHasMessage(messages []domain.AssistantMessage, messageID string) bool {

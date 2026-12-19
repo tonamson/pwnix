@@ -33,7 +33,32 @@ const (
 		confirmed_at, confirmed_by, executed_at`
 
 	assistantExecutingRecovery = 5 * time.Minute
+	assistantReplyEventKind    = "assistant_reply"
 )
+
+type assistantRowQueryer interface {
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}
+
+// assistantReplyExists is the bounded idempotency lookup used both before a
+// turn (to skip a completed request without a model call) and inside the
+// completion transaction.
+func assistantReplyExists(ctx context.Context, q assistantRowQueryer, threadID, requestMessageID string) (bool, error) {
+	var exists int
+	err := q.QueryRowContext(ctx,
+		`SELECT 1 FROM events
+		 WHERE kind=? AND actor_type=? AND actor_id=?
+		   AND (CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.message_id') END)=?
+		 LIMIT 1`,
+		assistantReplyEventKind, domain.EventActorAssistant, threadID, requestMessageID).Scan(&exists)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return true, nil
+}
 
 func assistantLimit(limit, def, max int) int {
 	if limit <= 0 {
@@ -169,53 +194,139 @@ func (s *Store) UpdateAssistantThreadTitle(ctx context.Context, id, title string
 
 // --- Messages ---
 
-func (s *Store) AppendAssistantMessage(ctx context.Context, m domain.AssistantMessage) error {
+// prepareAssistantMessage validates a message and returns its normalized
+// content and context. Callers persist it with appendAssistantMessageTx.
+func (s *Store) prepareAssistantMessage(m domain.AssistantMessage) (domain.AssistantMessage, string, error) {
 	if strings.TrimSpace(m.ID) == "" || strings.TrimSpace(m.ThreadID) == "" {
-		return fmt.Errorf("assistant message id and thread_id are required")
+		return m, "", fmt.Errorf("assistant message id and thread_id are required")
 	}
 	if m.Role != domain.AssistantRoleOperator && m.Role != domain.AssistantRoleAssistant {
-		return fmt.Errorf("assistant message role must be operator or assistant")
+		return m, "", fmt.Errorf("assistant message role must be operator or assistant")
 	}
 	content := strings.TrimSpace(m.ContentJSON)
 	if content == "" {
 		content = "{}"
 	}
 	if !json.Valid([]byte(content)) {
-		return fmt.Errorf("assistant message content_json is invalid")
+		return m, "", fmt.Errorf("assistant message content_json is invalid")
 	}
 	contextJSON, err := domain.NormalizeAssistantContext(json.RawMessage(m.ContextJSON))
 	if err != nil {
-		return err
+		return m, "", err
 	}
 	createdAt := m.CreatedAt
 	if createdAt.IsZero() {
 		createdAt = s.assistantNow()
 	}
-	return s.WithImmediateTx(ctx, func(conn *sql.Conn) error {
-		res, err := conn.ExecContext(ctx,
-			`UPDATE assistant_threads
-			 SET updated_at=CASE WHEN updated_at < ? THEN ? ELSE updated_at END
-			 WHERE id=?`, formatTime(createdAt), formatTime(createdAt), m.ThreadID)
+	m.ContentJSON = content
+	m.ContextJSON = string(contextJSON)
+	m.CreatedAt = createdAt
+	return m, content, nil
+}
+
+func appendAssistantMessageTx(ctx context.Context, conn *sql.Conn, m domain.AssistantMessage, content string) error {
+	res, err := conn.ExecContext(ctx,
+		`UPDATE assistant_threads
+		 SET updated_at=CASE WHEN updated_at < ? THEN ? ELSE updated_at END
+		 WHERE id=?`, formatTime(m.CreatedAt), formatTime(m.CreatedAt), m.ThreadID)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		var exists int
+		err := conn.QueryRowContext(ctx, `SELECT 1 FROM assistant_threads WHERE id=?`, m.ThreadID).Scan(&exists)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
 		if err != nil {
 			return err
 		}
-		if n, _ := res.RowsAffected(); n == 0 {
-			var exists int
-			err := conn.QueryRowContext(ctx, `SELECT 1 FROM assistant_threads WHERE id=?`, m.ThreadID).Scan(&exists)
-			if errors.Is(err, sql.ErrNoRows) {
-				return ErrNotFound
-			}
-			if err != nil {
-				return err
-			}
+	}
+	if _, err := conn.ExecContext(ctx,
+		`INSERT INTO assistant_messages (`+assistantMessageCols+`) VALUES (?,?,?,?,?,?,?)`,
+		m.ID, m.ThreadID, m.Role, content, m.ContextJSON, m.UsageRecordID, formatTime(m.CreatedAt)); err != nil {
+		return mapConstraintErr(err)
+	}
+	return nil
+}
+
+func (s *Store) AppendAssistantMessage(ctx context.Context, m domain.AssistantMessage) error {
+	m, content, err := s.prepareAssistantMessage(m)
+	if err != nil {
+		return err
+	}
+	return s.WithImmediateTx(ctx, func(conn *sql.Conn) error {
+		return appendAssistantMessageTx(ctx, conn, m, content)
+	})
+}
+
+// AssistantReplyExists reports whether the assistant_reply event for a request
+// message is already durable. It is a bounded lookup, not an event scan.
+func (s *Store) AssistantReplyExists(ctx context.Context, threadID, requestMessageID string) (bool, error) {
+	threadID = strings.TrimSpace(threadID)
+	requestMessageID = strings.TrimSpace(requestMessageID)
+	if threadID == "" || requestMessageID == "" {
+		return false, fmt.Errorf("assistant reply lookup requires thread_id and request_message_id")
+	}
+	return assistantReplyExists(ctx, s.db, threadID, requestMessageID)
+}
+
+// CompleteAssistantTurn atomically appends one assistant reply, attaches the
+// request's pending action proposals to it and appends the assistant_reply
+// event. A duplicate delivery for a request that already has an assistant_reply
+// event is a no-op (inserted=false). Any error rolls back the reply, the
+// attachment and the event together.
+func (s *Store) CompleteAssistantTurn(ctx context.Context, reply domain.AssistantMessage, requestMessageID string, ev domain.Event) (bool, error) {
+	requestMessageID = strings.TrimSpace(requestMessageID)
+	if reply.Role != domain.AssistantRoleAssistant {
+		return false, fmt.Errorf("assistant completion requires an assistant message")
+	}
+	if requestMessageID == "" {
+		return false, fmt.Errorf("assistant completion requires request_message_id")
+	}
+	if ev.Kind != assistantReplyEventKind || ev.ActorType != domain.EventActorAssistant {
+		return false, fmt.Errorf("assistant completion requires an assistant_reply event")
+	}
+	if strings.TrimSpace(ev.ActorID) == "" {
+		return false, fmt.Errorf("assistant completion requires a complete event")
+	}
+	if ev.ActorID != reply.ThreadID {
+		return false, fmt.Errorf("assistant completion event actor must match the thread")
+	}
+	reply, content, err := s.prepareAssistantMessage(reply)
+	if err != nil {
+		return false, err
+	}
+	s.eventMu.Lock()
+	defer s.eventMu.Unlock()
+	inserted := false
+	err = s.WithImmediateTx(ctx, func(conn *sql.Conn) error {
+		exists, err := assistantReplyExists(ctx, conn, ev.ActorID, requestMessageID)
+		if err != nil {
+			return err
+		}
+		if exists {
+			return nil
+		}
+		if err := appendAssistantMessageTx(ctx, conn, reply, content); err != nil {
+			return err
 		}
 		if _, err := conn.ExecContext(ctx,
-			`INSERT INTO assistant_messages (`+assistantMessageCols+`) VALUES (?,?,?,?,?,?,?)`,
-			m.ID, m.ThreadID, m.Role, content, string(contextJSON), m.UsageRecordID, formatTime(createdAt)); err != nil {
-			return mapConstraintErr(err)
+			`UPDATE assistant_actions SET reply_message_id=?
+			 WHERE thread_id=? AND request_message_id=? AND reply_message_id=''`,
+			reply.ID, reply.ThreadID, requestMessageID); err != nil {
+			return err
 		}
+		if _, err := s.AppendEventTx(ctx, conn, ev); err != nil {
+			return err
+		}
+		inserted = true
 		return nil
 	})
+	if err != nil {
+		return false, err
+	}
+	return inserted, nil
 }
 
 func scanAssistantMessage(sc scanner) (domain.AssistantMessage, error) {
