@@ -56,13 +56,15 @@ type startPlaybookRunCall struct {
 type fakeRunController struct {
 	mu sync.Mutex
 
-	startCalls    []startRunCall
-	playbookCalls []startPlaybookRunCall
-	pauseCalls    []string
-	resumeCalls   []string
-	stopCalls     []string
-	enqueueCalls  []enqueueSupervisorCall
-	sessionCalls  []sessionOpCall
+	startCalls     []startRunCall
+	playbookCalls  []startPlaybookRunCall
+	pauseCalls     []string
+	resumeCalls    []string
+	stopCalls      []string
+	enqueueCalls   []enqueueSupervisorCall
+	assistantCalls []enqueueSupervisorCall
+	reportCalls    []string
+	sessionCalls   []sessionOpCall
 
 	startResult    *domain.Run
 	startErr       error
@@ -73,6 +75,9 @@ type fakeRunController struct {
 	stopErr        error
 	jobID          string
 	enqueueErr     error
+	assistantErr   error
+	reportErr      error
+	reportJobID    string
 }
 
 func (f *fakeRunController) StartRun(_ context.Context, engagementID, goal, origin, modelRouting string) (*domain.Run, error) {
@@ -158,6 +163,38 @@ func (f *fakeRunController) EnqueueSupervisorTurn(_ context.Context, threadID, m
 		return "job-fake", nil
 	}
 	return f.jobID, nil
+}
+
+func (f *fakeRunController) EnqueueAssistantTurn(_ context.Context, threadID, messageID string) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.assistantCalls = append(f.assistantCalls, enqueueSupervisorCall{ThreadID: threadID, MessageID: messageID})
+	if f.assistantErr != nil {
+		return "", f.assistantErr
+	}
+	if f.jobID == "" {
+		return "job-assistant-fake", nil
+	}
+	return f.jobID, nil
+}
+
+func (f *fakeRunController) EnqueueReport(_ context.Context, runID string) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.reportCalls = append(f.reportCalls, runID)
+	if f.reportErr != nil {
+		return "", f.reportErr
+	}
+	if f.reportJobID == "" {
+		return "job-report-fake", nil
+	}
+	return f.reportJobID, nil
+}
+
+func (f *fakeRunController) assistantCallsSnapshot() []enqueueSupervisorCall {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]enqueueSupervisorCall(nil), f.assistantCalls...)
 }
 
 func (f *fakeRunController) EnqueueSessionOp(_ context.Context, op engine.SessionOpPayload) (string, error) {

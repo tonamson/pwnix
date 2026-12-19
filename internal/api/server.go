@@ -38,6 +38,8 @@ type RunController interface {
 	ResumeRun(ctx context.Context, runID string) error
 	StopRun(ctx context.Context, runID string) error
 	EnqueueSupervisorTurn(ctx context.Context, threadID, messageID string) (string, error)
+	EnqueueAssistantTurn(ctx context.Context, threadID, messageID string) (string, error)
+	EnqueueReport(ctx context.Context, runID string) (string, error)
 	EnqueueSessionOp(ctx context.Context, op engine.SessionOpPayload) (string, error)
 	// StartPlaybookRun creates an engine run from a compiled ATT&CK playbook.
 	// The API never auto-approves tool actions; per-node policy and approvals
@@ -175,6 +177,15 @@ func New(deps Deps) *Server {
 			pr.Get("/{id}/messages", s.listSupervisorMessages)
 			pr.Post("/{id}/messages", s.postSupervisorMessage)
 			pr.Get("/{id}/events", s.supervisorThreadEvents)
+		})
+		pr.Route("/api/v1/assistant", func(pr chi.Router) {
+			pr.Get("/threads", s.listAssistantThreads)
+			pr.Post("/threads", s.createAssistantThread)
+			pr.Get("/threads/{id}", s.getAssistantThread)
+			pr.Get("/threads/{id}/messages", s.listAssistantMessages)
+			pr.Post("/threads/{id}/messages", s.postAssistantMessage)
+			pr.Get("/threads/{id}/events", s.assistantThreadEvents)
+			pr.Get("/threads/{id}/actions", s.listAssistantActions)
 		})
 		pr.Route("/api/v1/runs", func(pr chi.Router) {
 			pr.Get("/", s.listRuns)
@@ -316,11 +327,35 @@ func (s *Server) requireEngine(w http.ResponseWriter) bool {
 	return true
 }
 
+// httpStatusError carries an explicit API envelope for validation errors
+// returned by shared record helpers. Handlers use writeStoreErr so the same
+// helper path works for both HTTP requests and assistant action execution.
+type httpStatusError struct {
+	status  int
+	code    string
+	message string
+}
+
+func (e *httpStatusError) Error() string { return e.message }
+
+func badRequestErr(message string) error {
+	return &httpStatusError{status: http.StatusBadRequest, code: "bad_request", message: message}
+}
+
+func internalStatusErr(message string) error {
+	return &httpStatusError{status: http.StatusInternalServerError, code: "internal_error", message: message}
+}
+
 // writeStoreErr maps store/engine sentinel errors to the JSON error envelope:
 // engine.ErrEngagementNotAuthorized -> 409 engagement_not_authorized,
 // ErrNotFound -> 404, ErrConflict -> 409, anything else -> 500 with a static
 // generic message (raw internal errors are never echoed to clients).
 func writeStoreErr(w http.ResponseWriter, err error, notFoundMsg string) {
+	var apiErr *httpStatusError
+	if errors.As(err, &apiErr) {
+		writeError(w, apiErr.status, apiErr.code, apiErr.message)
+		return
+	}
 	switch {
 	case errors.Is(err, engine.ErrEngagementNotAuthorized):
 		writeError(w, http.StatusConflict, "engagement_not_authorized", "engagement is not active or authorization is invalid")

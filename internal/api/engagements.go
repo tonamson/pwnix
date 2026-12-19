@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -130,20 +131,29 @@ func (s *Server) createEngagement(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
 		return
 	}
+	e, err := s.createEngagementRecord(r.Context(), req)
+	if err != nil {
+		writeStoreErr(w, err, "engagement not found")
+		return
+	}
+	writeJSON(w, http.StatusCreated, engagementResponseFrom(*e))
+}
+
+// createEngagementRecord validates and persists a new draft engagement. It is
+// shared by the UI route and the assistant action executor so both paths run
+// the exact same validation and trace-capture audit.
+func (s *Server) createEngagementRecord(ctx context.Context, req engagementRequest) (*domain.Engagement, error) {
 	from, to, err := validateEngagementRequest(req)
 	if err != nil {
-		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
-		return
+		return nil, badRequestErr(err.Error())
 	}
 	mode, err := validateTraceCaptureMode(req.TraceCaptureMode)
 	if err != nil {
-		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
-		return
+		return nil, badRequestErr(err.Error())
 	}
 	profile, env, err := validateEngagementProfileEnvironment(req.Profile, req.Environment)
 	if err != nil {
-		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
-		return
+		return nil, badRequestErr(err.Error())
 	}
 	now := s.deps.Now().UTC()
 	e := domain.Engagement{
@@ -162,14 +172,13 @@ func (s *Server) createEngagement(w http.ResponseWriter, r *http.Request) {
 		CreatedAt:        now,
 		UpdatedAt:        now,
 	}
-	if err := s.deps.Store.CreateEngagement(r.Context(), e); err != nil {
-		writeStoreErr(w, err, "engagement not found")
-		return
+	if err := s.deps.Store.CreateEngagement(ctx, e); err != nil {
+		return nil, err
 	}
 	if mode != domain.TraceCaptureOff {
-		s.appendTraceCaptureAudit(r, e.ID, domain.TraceCaptureOff, mode, now)
+		s.appendTraceCaptureAuditContext(ctx, e.ID, domain.TraceCaptureOff, mode, now)
 	}
-	writeJSON(w, http.StatusCreated, engagementResponseFrom(e))
+	return &e, nil
 }
 
 func (s *Server) getEngagement(w http.ResponseWriter, r *http.Request) {
@@ -182,8 +191,10 @@ func (s *Server) getEngagement(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) updateEngagement(w http.ResponseWriter, r *http.Request) {
-	existing, err := s.deps.Store.GetEngagement(r.Context(), chi.URLParam(r, "id"))
-	if err != nil {
+	id := chi.URLParam(r, "id")
+	// Preserve the existing precedence: unknown engagement is 404 before the
+	// request body is decoded.
+	if _, err := s.deps.Store.GetEngagement(r.Context(), id); err != nil {
 		writeStoreErr(w, err, "engagement not found")
 		return
 	}
@@ -192,20 +203,32 @@ func (s *Server) updateEngagement(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
 		return
 	}
+	e, err := s.updateEngagementRecord(r.Context(), id, req)
+	if err != nil {
+		writeStoreErr(w, err, "engagement not found")
+		return
+	}
+	writeJSON(w, http.StatusOK, engagementResponseFrom(*e))
+}
+
+// updateEngagementRecord applies a full engagement update after re-validating
+// the merged request exactly like the UI route.
+func (s *Server) updateEngagementRecord(ctx context.Context, id string, req engagementRequest) (*domain.Engagement, error) {
+	existing, err := s.deps.Store.GetEngagement(ctx, id)
+	if err != nil {
+		return nil, err
+	}
 	from, to, err := validateEngagementRequest(req)
 	if err != nil {
-		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
-		return
+		return nil, badRequestErr(err.Error())
 	}
 	mode, err := validateTraceCaptureMode(req.TraceCaptureMode)
 	if err != nil {
-		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
-		return
+		return nil, badRequestErr(err.Error())
 	}
 	profile, env, err := validateEngagementProfileEnvironment(req.Profile, req.Environment)
 	if err != nil {
-		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
-		return
+		return nil, badRequestErr(err.Error())
 	}
 	oldMode := existing.TraceCaptureMode.Effective()
 	existing.Name = strings.TrimSpace(req.Name)
@@ -219,18 +242,21 @@ func (s *Server) updateEngagement(w http.ResponseWriter, r *http.Request) {
 	existing.Environment = env
 	existing.TraceCaptureMode = mode
 	existing.UpdatedAt = s.deps.Now().UTC()
-	if err := s.deps.Store.UpdateEngagement(r.Context(), *existing); err != nil {
-		writeStoreErr(w, err, "engagement not found")
-		return
+	if err := s.deps.Store.UpdateEngagement(ctx, *existing); err != nil {
+		return nil, err
 	}
 	if oldMode != mode {
-		s.appendTraceCaptureAudit(r, existing.ID, oldMode, mode, existing.UpdatedAt)
+		s.appendTraceCaptureAuditContext(ctx, existing.ID, oldMode, mode, existing.UpdatedAt)
 	}
-	writeJSON(w, http.StatusOK, engagementResponseFrom(*existing))
+	return existing, nil
 }
 
 func (s *Server) appendTraceCaptureAudit(r *http.Request, engagementID string, oldMode, newMode domain.TraceCaptureMode, ts time.Time) {
-	s.recordOperatorAuditEvent(r, engagementTraceCaptureAuditChanged, map[string]any{
+	s.appendTraceCaptureAuditContext(r.Context(), engagementID, oldMode, newMode, ts)
+}
+
+func (s *Server) appendTraceCaptureAuditContext(ctx context.Context, engagementID string, oldMode, newMode domain.TraceCaptureMode, ts time.Time) {
+	s.recordOperatorAuditEventContext(ctx, engagementTraceCaptureAuditChanged, map[string]any{
 		"engagement_id": engagementID,
 		"old_mode":      string(oldMode.Effective()),
 		"new_mode":      string(newMode.Effective()),
@@ -247,45 +273,56 @@ func (s *Server) deleteEngagement(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) activateEngagement(w http.ResponseWriter, r *http.Request) {
-	e, err := s.deps.Store.GetEngagement(r.Context(), chi.URLParam(r, "id"))
+	e, err := s.activateEngagementRecord(r.Context(), chi.URLParam(r, "id"))
 	if err != nil {
-		writeStoreErr(w, err, "engagement not found")
-		return
-	}
-	if !e.Status.Valid() {
-		writeError(w, http.StatusInternalServerError, "internal_error", "engagement has invalid status")
-		return
-	}
-	if !e.ValidFrom.IsZero() && !e.ValidTo.IsZero() && !e.ValidTo.After(e.ValidFrom) {
-		writeError(w, http.StatusBadRequest, "bad_request", "valid_to must be after valid_from")
-		return
-	}
-	e.Status = domain.EngagementActive
-	e.UpdatedAt = s.deps.Now().UTC()
-	if err := s.deps.Store.UpdateEngagement(r.Context(), *e); err != nil {
 		writeStoreErr(w, err, "engagement not found")
 		return
 	}
 	writeJSON(w, http.StatusOK, engagementResponseFrom(*e))
 }
 
+func (s *Server) activateEngagementRecord(ctx context.Context, id string) (*domain.Engagement, error) {
+	e, err := s.deps.Store.GetEngagement(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if !e.Status.Valid() {
+		return nil, internalStatusErr("engagement has invalid status")
+	}
+	if !e.ValidFrom.IsZero() && !e.ValidTo.IsZero() && !e.ValidTo.After(e.ValidFrom) {
+		return nil, badRequestErr("valid_to must be after valid_from")
+	}
+	e.Status = domain.EngagementActive
+	e.UpdatedAt = s.deps.Now().UTC()
+	if err := s.deps.Store.UpdateEngagement(ctx, *e); err != nil {
+		return nil, err
+	}
+	return e, nil
+}
+
 func (s *Server) archiveEngagement(w http.ResponseWriter, r *http.Request) {
-	e, err := s.deps.Store.GetEngagement(r.Context(), chi.URLParam(r, "id"))
+	e, err := s.archiveEngagementRecord(r.Context(), chi.URLParam(r, "id"))
 	if err != nil {
 		writeStoreErr(w, err, "engagement not found")
 		return
 	}
+	writeJSON(w, http.StatusOK, engagementResponseFrom(*e))
+}
+
+func (s *Server) archiveEngagementRecord(ctx context.Context, id string) (*domain.Engagement, error) {
+	e, err := s.deps.Store.GetEngagement(ctx, id)
+	if err != nil {
+		return nil, err
+	}
 	if !e.Status.Valid() {
-		writeError(w, http.StatusInternalServerError, "internal_error", "engagement has invalid status")
-		return
+		return nil, internalStatusErr("engagement has invalid status")
 	}
 	e.Status = domain.EngagementArchived
 	e.UpdatedAt = s.deps.Now().UTC()
-	if err := s.deps.Store.UpdateEngagement(r.Context(), *e); err != nil {
-		writeStoreErr(w, err, "engagement not found")
-		return
+	if err := s.deps.Store.UpdateEngagement(ctx, *e); err != nil {
+		return nil, err
 	}
-	writeJSON(w, http.StatusOK, engagementResponseFrom(*e))
+	return e, nil
 }
 
 type scopeRuleRequest struct {
@@ -332,6 +369,8 @@ func (s *Server) listScopeRules(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) createScopeRule(w http.ResponseWriter, r *http.Request) {
 	engagementID := chi.URLParam(r, "id")
+	// Preserve the existing precedence: unknown engagement is 404 before the
+	// request body is decoded.
 	if _, err := s.deps.Store.GetEngagement(r.Context(), engagementID); err != nil {
 		writeStoreErr(w, err, "engagement not found")
 		return
@@ -341,14 +380,25 @@ func (s *Server) createScopeRule(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
 		return
 	}
-	if !req.Type.Valid() {
-		writeError(w, http.StatusBadRequest, "bad_request", "type must be domain, wildcard, url, ip, cidr, port, or exclude")
+	rule, err := s.addScopeRuleRecord(r.Context(), engagementID, req)
+	if err != nil {
+		writeStoreErr(w, err, "engagement not found")
 		return
+	}
+	writeJSON(w, http.StatusCreated, scopeRuleResponseFrom(*rule))
+}
+
+// addScopeRuleRecord re-validates the engagement and rule before inserting.
+func (s *Server) addScopeRuleRecord(ctx context.Context, engagementID string, req scopeRuleRequest) (*domain.ScopeRule, error) {
+	if _, err := s.deps.Store.GetEngagement(ctx, engagementID); err != nil {
+		return nil, err
+	}
+	if !req.Type.Valid() {
+		return nil, badRequestErr("type must be domain, wildcard, url, ip, cidr, port, or exclude")
 	}
 	value := strings.TrimSpace(req.Value)
 	if value == "" {
-		writeError(w, http.StatusBadRequest, "bad_request", "value is required")
-		return
+		return nil, badRequestErr("value is required")
 	}
 	rule := domain.ScopeRule{
 		ID:           uuid.NewString(),
@@ -359,20 +409,26 @@ func (s *Server) createScopeRule(w http.ResponseWriter, r *http.Request) {
 		Note:         strings.TrimSpace(req.Note),
 		CreatedAt:    s.deps.Now().UTC(),
 	}
-	if err := s.deps.Store.AddScopeRule(r.Context(), rule); err != nil {
-		writeStoreErr(w, err, "engagement not found")
-		return
+	if err := s.deps.Store.AddScopeRule(ctx, rule); err != nil {
+		return nil, err
 	}
-	writeJSON(w, http.StatusCreated, scopeRuleResponseFrom(rule))
+	return &rule, nil
 }
 
 func (s *Server) deleteScopeRule(w http.ResponseWriter, r *http.Request) {
 	engagementID := chi.URLParam(r, "id")
 	ruleID := chi.URLParam(r, "ruleID")
-	rules, err := s.deps.Store.ListScopeRules(r.Context(), engagementID)
-	if err != nil {
-		writeStoreErr(w, err, "engagement not found")
+	if err := s.deleteScopeRuleRecord(r.Context(), engagementID, ruleID); err != nil {
+		writeStoreErr(w, err, "scope rule not found")
 		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) deleteScopeRuleRecord(ctx context.Context, engagementID, ruleID string) error {
+	rules, err := s.deps.Store.ListScopeRules(ctx, engagementID)
+	if err != nil {
+		return err
 	}
 	found := false
 	for _, rule := range rules {
@@ -382,14 +438,9 @@ func (s *Server) deleteScopeRule(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if !found {
-		writeError(w, http.StatusNotFound, "not_found", "scope rule not found")
-		return
+		return &httpStatusError{status: http.StatusNotFound, code: "not_found", message: "scope rule not found"}
 	}
-	if err := s.deps.Store.DeleteScopeRule(r.Context(), ruleID); err != nil {
-		writeStoreErr(w, err, "scope rule not found")
-		return
-	}
-	w.WriteHeader(http.StatusNoContent)
+	return s.deps.Store.DeleteScopeRule(ctx, ruleID)
 }
 
 type policyRequest struct {
@@ -592,6 +643,8 @@ func (s *Server) getPolicy(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) updatePolicy(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
+	// Preserve the existing precedence: unknown engagement is 404 before the
+	// request body is decoded.
 	if _, err := s.deps.Store.GetEngagement(r.Context(), id); err != nil {
 		writeStoreErr(w, err, "engagement not found")
 		return
@@ -601,38 +654,45 @@ func (s *Server) updatePolicy(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
 		return
 	}
-	if !req.ApprovalMode.Valid() {
-		writeError(w, http.StatusBadRequest, "bad_request", "approval_mode must be risk_based or strict")
+	p, err := s.applyPolicyUpdate(r.Context(), id, req)
+	if err != nil {
+		writeStoreErr(w, err, "engagement not found")
 		return
+	}
+	writeJSON(w, http.StatusOK, policyResponseFrom(*p))
+}
+
+// applyPolicyUpdate validates and upserts a full policy request, merging
+// omitted V2 JSON fields over the stored policy exactly like the UI route.
+func (s *Server) applyPolicyUpdate(ctx context.Context, id string, req policyRequest) (*domain.EngagementPolicy, error) {
+	if _, err := s.deps.Store.GetEngagement(ctx, id); err != nil {
+		return nil, err
+	}
+	if !req.ApprovalMode.Valid() {
+		return nil, badRequestErr("approval_mode must be risk_based or strict")
 	}
 	if req.MaxRatePerMin < 0 {
-		writeError(w, http.StatusBadRequest, "bad_request", "max_rate_per_min must not be negative")
-		return
+		return nil, badRequestErr("max_rate_per_min must not be negative")
 	}
 	if req.DefaultBudgetTokens < 0 {
-		writeError(w, http.StatusBadRequest, "bad_request", "default_budget_tokens must not be negative")
-		return
+		return nil, badRequestErr("default_budget_tokens must not be negative")
 	}
 	labProfiles := normalizeStringList(req.LabProfiles)
 	if err := domain.ValidateLabProfiles(req.LabProfiles); err != nil {
-		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
-		return
+		return nil, badRequestErr(err.Error())
 	}
 	if err := domain.ValidateLabProfiles(labProfiles); err != nil {
-		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
-		return
+		return nil, badRequestErr(err.Error())
 	}
 	if err := validatePolicyV2Request(req); err != nil {
-		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
-		return
+		return nil, badRequestErr(err.Error())
 	}
-	settings, err := s.deps.Store.GetRateLimitSettings(r.Context())
+	settings, err := s.deps.Store.GetRateLimitSettings(ctx)
 	if errors.Is(err, store.ErrNotFound) {
 		def := defaultRateLimitSettings()
 		settings = &def
 	} else if err != nil {
-		writeStoreErr(w, err, "rate limit settings not found")
-		return
+		return nil, err
 	}
 	override := l3policy.RateCaps{
 		PacketsPerSecond:     req.L3MaxPacketsPerSecond,
@@ -644,16 +704,14 @@ func (s *Server) updatePolicy(w http.ResponseWriter, r *http.Request) {
 		DNSBurst:             req.L3DNSBurst,
 	}
 	if err := validateL3Overrides(override, l3CapsFromSettings(*settings)); err != nil {
-		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
-		return
+		return nil, badRequestErr(err.Error())
 	}
-	existingPolicy, err := s.deps.Store.GetEngagementPolicy(r.Context(), id)
+	existingPolicy, err := s.deps.Store.GetEngagementPolicy(ctx, id)
 	if errors.Is(err, store.ErrNotFound) {
 		def := defaultPolicy(id)
 		existingPolicy = &def
 	} else if err != nil {
-		writeStoreErr(w, err, "engagement not found")
-		return
+		return nil, err
 	}
 	campaignRulesJSON := existingPolicy.CampaignRulesJSON
 	if req.CampaignRulesJSON != nil {
@@ -698,11 +756,10 @@ func (s *Server) updatePolicy(w http.ResponseWriter, r *http.Request) {
 		AllowedCapabilitiesJSON:   allowedCapabilitiesJSON,
 		UpdatedAt:                 now,
 	}
-	if err := s.deps.Store.UpsertEngagementPolicy(r.Context(), p); err != nil {
-		writeStoreErr(w, err, "engagement not found")
-		return
+	if err := s.deps.Store.UpsertEngagementPolicy(ctx, p); err != nil {
+		return nil, err
 	}
-	s.recordOperatorAuditEvent(r, engagementPolicyAuditUpdated, map[string]any{
+	s.recordOperatorAuditEventContext(ctx, engagementPolicyAuditUpdated, map[string]any{
 		"engagement_id":                 p.EngagementID,
 		"approval_mode":                 string(p.ApprovalMode),
 		"max_rate_per_min":              p.MaxRatePerMin,
@@ -723,5 +780,5 @@ func (s *Server) updatePolicy(w http.ResponseWriter, r *http.Request) {
 		"phase3_enabled":                p.Phase3Enabled,
 		"lab_profiles_count":            len(p.LabProfiles),
 	}, now)
-	writeJSON(w, http.StatusOK, policyResponseFrom(p))
+	return &p, nil
 }

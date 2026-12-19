@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -163,6 +164,12 @@ func validateL3Overrides(override, global l3policy.RateCaps) error {
 }
 
 func (s *Server) recordOperatorAuditEvent(r *http.Request, kind string, payload map[string]any, ts time.Time) {
+	s.recordOperatorAuditEventContext(r.Context(), kind, payload, ts)
+}
+
+// recordOperatorAuditEventContext is the context-only form used by shared
+// validation helpers that also run outside an HTTP request (action executor).
+func (s *Server) recordOperatorAuditEventContext(ctx context.Context, kind string, payload map[string]any, ts time.Time) {
 	if s.deps.Store == nil {
 		return
 	}
@@ -170,7 +177,7 @@ func (s *Server) recordOperatorAuditEvent(r *http.Request, kind string, payload 
 	if err != nil {
 		return
 	}
-	_, _ = s.deps.Store.AppendEvent(r.Context(), domain.Event{
+	_, _ = s.deps.Store.AppendEvent(ctx, domain.Event{
 		Ts:          ts,
 		Kind:        kind,
 		ActorType:   domain.EventActorOperator,
