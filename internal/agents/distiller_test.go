@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -509,20 +510,24 @@ func TestDistillRetryLimitTransportToolCallsAndRedaction(t *testing.T) {
 		require.ErrorIs(t, err, ErrDistillNeedsReview)
 		var extractionErr *DistillerExtractionError
 		require.ErrorAs(t, err, &extractionErr)
-		require.Len(t, gw.calls, 6)
-		require.Len(t, extractionErr.Attempts, 6)
+		require.Len(t, gw.calls, 5)
+		require.Len(t, extractionErr.Attempts, 5)
 	})
 
-	t.Run("gateway transport error returned immediately", func(t *testing.T) {
-		gw := &fakeGateway{errs: []error{errors.New("transport down")}}
+	t.Run("gateway transport error returned immediately and redacted", func(t *testing.T) {
+		sentinel := errors.New("transport down sk-test-secret-key")
+		gw := &fakeGateway{errs: []error{sentinel}}
 		_, err := NewSet(gw).Distill(context.Background(), DistillerRequest{
-			Call:       testCallContext(),
-			CVEID:      distillTestCVE,
-			MaxRetries: 5,
+			Call:        testCallContext(),
+			CVEID:       distillTestCVE,
+			MaxAttempts: 1,
 		})
 		require.Error(t, err)
 		require.NotErrorIs(t, err, ErrDistillNeedsReview)
+		require.ErrorIs(t, err, sentinel)
 		require.Contains(t, err.Error(), "distiller: gateway call")
+		require.NotContains(t, err.Error(), "sk-test-secret-key")
+		require.Contains(t, err.Error(), "[redacted]")
 		require.Len(t, gw.calls, 1)
 	})
 
@@ -552,7 +557,7 @@ func TestDistillRetryLimitTransportToolCallsAndRedaction(t *testing.T) {
 	t.Run("output credentials are redacted", func(t *testing.T) {
 		req := distillTestRequest()
 		req.Call.Creds.APIKey = "sk-live-secret-123456"
-		req.MaxRetries = 0
+		req.MaxAttempts = 1
 		out := distillTestValidOutput()
 		out.Title = "Example Server RCE sk-live-secret-123456"
 		gw := &fakeGateway{results: []gateway.CallResult{{Text: distillTestJSON(t, out), UsageRecordID: 51, StopReason: "stop"}}}
@@ -564,7 +569,75 @@ func TestDistillRetryLimitTransportToolCallsAndRedaction(t *testing.T) {
 		require.Len(t, attempts, 1)
 		require.True(t, attempts[0].Valid)
 		require.NotEmpty(t, attempts[0].Warnings)
+		_, _, err = ValidateDistillerOutput(got, req)
+		require.NoError(t, err, "redacted output must still pass the public validator")
 	})
+}
+
+func TestDistillMaxAttemptsMapping(t *testing.T) {
+	cases := []struct {
+		name        string
+		maxAttempts int
+		maxRetries  int
+		wantCalls   int
+	}{
+		{name: "default is three", wantCalls: 3},
+		{name: "max attempts one", maxAttempts: 1, wantCalls: 1},
+		{name: "max attempts five", maxAttempts: 5, wantCalls: 5},
+		{name: "max attempts clamps above five", maxAttempts: 99, wantCalls: 5},
+		{name: "max attempts wins over retries", maxAttempts: 1, maxRetries: 99, wantCalls: 1},
+		{name: "legacy retries two", maxRetries: 2, wantCalls: 3},
+		{name: "legacy retries clamp", maxRetries: 99, wantCalls: 5},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			gw := &fakeGateway{onCall: func(_ gateway.CallRequest, index int) (gateway.CallResult, error) {
+				return gateway.CallResult{Text: `{"schema_version":"1"}`, UsageRecordID: int64(400 + index), StopReason: "stop"}, nil
+			}}
+			var usage []int64
+			req := distillTestRequest()
+			req.MaxAttempts = tc.maxAttempts
+			req.MaxRetries = tc.maxRetries
+			req.OnUsage = func(id int64) { usage = append(usage, id) }
+			_, err := NewSet(gw).Distill(context.Background(), req)
+			require.ErrorIs(t, err, ErrDistillNeedsReview)
+			var extractionErr *DistillerExtractionError
+			require.ErrorAs(t, err, &extractionErr)
+			require.Len(t, gw.calls, tc.wantCalls)
+			require.Len(t, extractionErr.Attempts, tc.wantCalls)
+			require.Len(t, usage, tc.wantCalls)
+		})
+	}
+}
+
+func TestDistillPostRedactionValidationRejectsCorruptedCitations(t *testing.T) {
+	req := distillTestRequest()
+	secretURL := "https://example.test/sk-live-secret-123456"
+	req.Sources[0].URL = secretURL
+	req.MaxAttempts = 1
+
+	out := distillTestValidOutput()
+	out.References[0].URL = secretURL
+	out.AttackIdeas[0].Citations[0].URL = secretURL
+
+	_, _, err := ValidateDistillerOutput(out, req)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "post-redaction validation failed")
+	require.NotContains(t, err.Error(), "sk-live-secret-123456")
+
+	gw := &fakeGateway{onCall: func(_ gateway.CallRequest, index int) (gateway.CallResult, error) {
+		return gateway.CallResult{Text: distillTestJSON(t, out), UsageRecordID: int64(450 + index), StopReason: "stop"}, nil
+	}}
+	var attempts []DistillerAttempt
+	req.OnAttempt = func(a DistillerAttempt) { attempts = append(attempts, a) }
+	_, err = NewSet(gw).Distill(context.Background(), req)
+	require.ErrorIs(t, err, ErrDistillNeedsReview)
+	require.Len(t, gw.calls, 1)
+	require.Len(t, attempts, 1)
+	require.Contains(t, attempts[0].Error, "post-redaction validation failed")
+	require.NotContains(t, attempts[0].Error, "sk-live-secret-123456")
+	require.LessOrEqual(t, utf8.RuneCountInString(attempts[0].Error), 400)
 }
 
 func TestDistillCapsAndEmptySourceBundle(t *testing.T) {
@@ -599,6 +672,14 @@ func TestDistillCapsAndEmptySourceBundle(t *testing.T) {
 		require.Error(t, err)
 	})
 
+	t.Run("typed validator rejects nil required arrays", func(t *testing.T) {
+		out := distillTestValidOutput()
+		out.References = nil
+		_, _, err := ValidateDistillerOutput(out, req)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "schema")
+	})
+
 	t.Run("empty source bundle has no citation requirement", func(t *testing.T) {
 		req := distillTestRequest()
 		req.Sources = nil
@@ -619,6 +700,18 @@ func TestDistillCapsAndEmptySourceBundle(t *testing.T) {
 		require.NoError(t, err)
 		user := rawTextMessage(gw.calls[0].Req.Messages)
 		assert.NotContains(t, user, ":source_0>>>")
+
+		invalid := out
+		invalid.UnresolvedGaps = []string{}
+		_, _, err = ValidateDistillerOutput(invalid, req)
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "unresolved_gaps")
+
+		req.MaxAttempts = 1
+		gw = &fakeGateway{results: []gateway.CallResult{{Text: distillTestJSON(t, invalid), UsageRecordID: 611, StopReason: "stop"}}}
+		_, err = NewSet(gw).Distill(context.Background(), req)
+		require.ErrorIs(t, err, ErrDistillNeedsReview)
+		require.Len(t, gw.calls, 1)
 	})
 
 	t.Run("source bundle caps and deduplication", func(t *testing.T) {
@@ -662,6 +755,59 @@ func TestDistillCapsAndEmptySourceBundle(t *testing.T) {
 		user = rawTextMessage(gw.calls[0].Req.Messages)
 		assert.NotContains(t, user, "POC_TAIL_SECRET")
 	})
+}
+
+func TestDistillRejectsMalformedAndMissingRequiredOutput(t *testing.T) {
+	valid := distillTestValidOutput()
+	validJSON := distillTestJSON(t, valid)
+
+	duplicate := strings.Replace(validJSON, `"title":`, `"title":"first","title":`, 1)
+	fenced := "```json\n" + validJSON + "\n```"
+	huge := strings.Repeat("A", maxDistillerResponseBytes+1)
+	cveMismatch := valid
+	cveMismatch.CVEID = "CVE-2025-9999"
+	missingReferences := removeTopLevelJSONField(t, validJSON, "references")
+
+	cases := []struct {
+		name string
+		body string
+		want string
+	}{
+		{name: "duplicate JSON key", body: duplicate, want: "duplicate"},
+		{name: "markdown fenced JSON", body: fenced, want: "malformed"},
+		{name: "response over size cap", body: huge, want: "response too large"},
+		{name: "cve_id mismatch", body: distillTestJSON(t, cveMismatch), want: "cve_id"},
+		{name: "missing required references", body: missingReferences, want: "schema"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			req := distillTestRequest()
+			req.MaxAttempts = 1
+			var attempts []DistillerAttempt
+			req.OnAttempt = func(a DistillerAttempt) { attempts = append(attempts, a) }
+			gw := &fakeGateway{results: []gateway.CallResult{{Text: tc.body, UsageRecordID: 501, StopReason: "stop"}}}
+			_, err := NewSet(gw).Distill(context.Background(), req)
+			require.ErrorIs(t, err, ErrDistillNeedsReview)
+			var extractionErr *DistillerExtractionError
+			require.ErrorAs(t, err, &extractionErr)
+			require.Len(t, gw.calls, 1)
+			require.Len(t, attempts, 1)
+			require.Contains(t, attempts[0].Error, tc.want)
+			require.LessOrEqual(t, utf8.RuneCountInString(attempts[0].Error), 400)
+			require.NotContains(t, attempts[0].Error, "sk-test-secret-key")
+		})
+	}
+}
+
+func removeTopLevelJSONField(t *testing.T, body, field string) string {
+	t.Helper()
+	var doc map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal([]byte(body), &doc))
+	delete(doc, field)
+	data, err := json.Marshal(doc)
+	require.NoError(t, err)
+	return string(data)
 }
 
 func TestDistillURLNormalizationAndArtifactPairing(t *testing.T) {

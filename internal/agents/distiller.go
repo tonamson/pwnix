@@ -20,13 +20,23 @@ import (
 
 const (
 	// DefaultDistillMaxRetries is the number of retries after the initial
-	// extraction attempt when DistillerRequest.MaxRetries <= 0. The total
-	// number of model calls is therefore DefaultDistillMaxRetries+1 (3).
+	// extraction attempt when DistillerRequest.MaxAttempts is 0 and
+	// MaxRetries <= 0. The total number of model calls is therefore
+	// DefaultDistillMaxRetries+1 (3).
 	DefaultDistillMaxRetries = 2
 
-	// maxDistillMaxRetries bounds explicit retry requests so a caller cannot
-	// trigger unbounded model calls.
-	maxDistillMaxRetries = 5
+	// DefaultDistillMaxAttempts is the default total number of model calls
+	// (initial attempt plus DefaultDistillMaxRetries).
+	DefaultDistillMaxAttempts = DefaultDistillMaxRetries + 1
+
+	// maxDistillMaxAttempts bounds total model calls (initial + retries) so a
+	// caller cannot trigger unbounded provider usage.
+	maxDistillMaxAttempts = 5
+
+	// maxDistillMaxRetries is the largest compatible retry count when only the
+	// legacy MaxRetries field is used. Total calls remain capped at
+	// maxDistillMaxAttempts.
+	maxDistillMaxRetries = maxDistillMaxAttempts - 1
 
 	// maxDistillerResponseBytes bounds model response text before decoding.
 	maxDistillerResponseBytes = 256 * 1024
@@ -66,9 +76,11 @@ type DistillerTechnique struct {
 
 // DistillerRequest is the input to one strict CVE knowledge distillation.
 //
-// MaxRetries is the number of retries after the initial attempt; when <= 0,
-// DefaultDistillMaxRetries is used (3 total attempts) and values above 5 are
-// capped. MaxTokens overrides the distiller default output budget when > 0.
+// MaxAttempts is the total number of model calls including the initial call.
+// When > 0 it takes precedence over MaxRetries and is clamped to 5. When 0,
+// the legacy MaxRetries field applies: MaxRetries <= 0 means the default 3
+// total attempts, otherwise MaxRetries+1 attempts capped at 5. MaxTokens
+// overrides the distiller default output budget when > 0.
 //
 // OnAttempt and OnUsage are called after each evaluated model response
 // (invalid and valid alike) so the pipeline can persist attempts, usage record
@@ -82,6 +94,7 @@ type DistillerRequest struct {
 	TechniqueCatalog []DistillerTechnique
 	ProbeTools       []string
 	Nonce            string
+	MaxAttempts      int
 	MaxRetries       int
 	MaxTokens        int
 	OnAttempt        func(DistillerAttempt)
@@ -198,6 +211,31 @@ func (e *DistillerExtractionError) Error() string {
 
 // Unwrap reports ErrDistillNeedsReview so callers can use errors.Is.
 func (e *DistillerExtractionError) Unwrap() error { return ErrDistillNeedsReview }
+
+// distillerGatewayError wraps a gateway transport failure with a bounded,
+// credential-redacted message while preserving Unwrap so errors.Is/As still
+// reach the original error (for example context cancellation).
+type distillerGatewayError struct {
+	msg string
+	err error
+}
+
+func (e *distillerGatewayError) Error() string {
+	if e == nil {
+		return "distiller: gateway call failed"
+	}
+	if e.msg == "" {
+		return "distiller: gateway call: provider error"
+	}
+	return "distiller: gateway call: " + e.msg
+}
+
+func (e *distillerGatewayError) Unwrap() error {
+	if e == nil {
+		return nil
+	}
+	return e.err
+}
 
 const distillerSchemaJSON = `{
   "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -474,6 +512,25 @@ func isSupportedDistillPromptVersion(v string) bool {
 	return strings.TrimSpace(v) == DistillPromptVersion
 }
 
+// distillTotalAttempts maps the public request limits to a bounded total call
+// count. MaxAttempts (when > 0) wins; otherwise the legacy MaxRetries mapping
+// is retained. Total attempts never exceed maxDistillMaxAttempts (5).
+func distillTotalAttempts(req DistillerRequest) int {
+	if req.MaxAttempts > 0 {
+		if req.MaxAttempts > maxDistillMaxAttempts {
+			return maxDistillMaxAttempts
+		}
+		return req.MaxAttempts
+	}
+	if req.MaxRetries > 0 {
+		if req.MaxRetries > maxDistillMaxRetries {
+			return maxDistillMaxAttempts
+		}
+		return req.MaxRetries + 1
+	}
+	return DefaultDistillMaxAttempts
+}
+
 // Distill calls the distiller model with untrusted CVE/source/catalog content
 // wrapped in nonce delimiters and parses the response with a strict JSON
 // schema plus fail-closed citation, ATT&CK, probe-tool and required-field
@@ -489,14 +546,7 @@ func (s *Set) Distill(ctx context.Context, req DistillerRequest) (DistillerOutpu
 		return zero, err
 	}
 
-	maxRetries := req.MaxRetries
-	if maxRetries <= 0 {
-		maxRetries = DefaultDistillMaxRetries
-	}
-	if maxRetries > maxDistillMaxRetries {
-		maxRetries = maxDistillMaxRetries
-	}
-	totalAttempts := maxRetries + 1
+	totalAttempts := distillTotalAttempts(req)
 
 	nonce := req.Nonce
 	if nonce == "" {
@@ -533,7 +583,7 @@ func (s *Set) Distill(ctx context.Context, req DistillerRequest) (DistillerOutpu
 			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 				return zero, err
 			}
-			return zero, fmt.Errorf("distiller: gateway call: %w", err)
+			return zero, &distillerGatewayError{msg: safeAttemptError(err.Error(), cc.Creds), err: err}
 		}
 
 		if req.OnUsage != nil {
@@ -645,12 +695,11 @@ func ValidateDistillerOutput(out DistillerOutput, req DistillerRequest) (Distill
 }
 
 func validateDistillerSchema(out DistillerOutput) error {
-	// A typed output cannot distinguish a missing array from a nil empty
-	// array. Normalize nil slices to [] so direct ValidateDistillerOutput
-	// callers are not forced to construct empty slices, while parsed model
-	// responses still validate the raw JSON (where null/missing arrays fail)
-	// before reaching this helper.
-	data, err := marshalJSON(normalizeDistillerOutputSlices(out))
+	// Typed validation is strict: required arrays must be non-nil so a
+	// caller cannot silently pass a struct with missing required fields. The
+	// model-response path validates the raw JSON first, where missing/null
+	// arrays are rejected by the schema as well.
+	data, err := marshalJSON(out)
 	if err != nil {
 		return fmt.Errorf("encode output: %w", err)
 	}
@@ -666,76 +715,6 @@ func validateDistillerSchema(out DistillerOutput) error {
 		return fmt.Errorf("schema validation failed: %s", summarizeDistillerSchemaError(err))
 	}
 	return nil
-}
-
-func normalizeDistillerOutputSlices(out DistillerOutput) DistillerOutput {
-	if out.CWE == nil {
-		out.CWE = []string{}
-	}
-	if out.CAPEC == nil {
-		out.CAPEC = []string{}
-	}
-	if out.Preconditions == nil {
-		out.Preconditions = []string{}
-	}
-	if out.ExploitationMethodology == nil {
-		out.ExploitationMethodology = []string{}
-	}
-	if out.Constraints == nil {
-		out.Constraints = []string{}
-	}
-	if out.FailureModes == nil {
-		out.FailureModes = []string{}
-	}
-	if out.References == nil {
-		out.References = []DistillerReference{}
-	}
-	if out.UnresolvedGaps == nil {
-		out.UnresolvedGaps = []string{}
-	}
-	if out.AttackIdeas == nil {
-		out.AttackIdeas = []DistillerIdea{}
-	} else {
-		ideas := make([]DistillerIdea, len(out.AttackIdeas))
-		copy(ideas, out.AttackIdeas)
-		for i := range ideas {
-			if ideas[i].AppliesWhen == nil {
-				ideas[i].AppliesWhen = []string{}
-			}
-			if ideas[i].TargetClues == nil {
-				ideas[i].TargetClues = []string{}
-			}
-			if ideas[i].SourceCodeSignals == nil {
-				ideas[i].SourceCodeSignals = []string{}
-			}
-			if ideas[i].GrepHeuristics == nil {
-				ideas[i].GrepHeuristics = []string{}
-			}
-			if ideas[i].SuggestedProbes == nil {
-				ideas[i].SuggestedProbes = []DistillerProbe{}
-			}
-			if ideas[i].Tools == nil {
-				ideas[i].Tools = []string{}
-			}
-			if ideas[i].CWE == nil {
-				ideas[i].CWE = []string{}
-			}
-			if ideas[i].CAPEC == nil {
-				ideas[i].CAPEC = []string{}
-			}
-			if ideas[i].AttackTechniqueIDs == nil {
-				ideas[i].AttackTechniqueIDs = []string{}
-			}
-			if ideas[i].Citations == nil {
-				ideas[i].Citations = []DistillerCitation{}
-			}
-		}
-		out.AttackIdeas = ideas
-	}
-	if out.FutureTargetHypotheses == nil {
-		out.FutureTargetHypotheses = []string{}
-	}
-	return out
 }
 
 func validateDistillerConfidence(v float64, name string) error {
@@ -754,6 +733,35 @@ type distillerSourceArtifact struct {
 }
 
 func validateDistillerOutputSemantics(out DistillerOutput, req DistillerRequest) (DistillerOutput, []string, error) {
+	normalized, warnings, err := validateDistillerOutputSemanticsNoRedaction(out, req)
+	if err != nil {
+		return DistillerOutput{}, nil, err
+	}
+	redacted, err := redactDistillerOutput(&normalized, req.Call.Creds)
+	if err != nil {
+		return DistillerOutput{}, nil, fmt.Errorf("redaction failed: %w", err)
+	}
+	if !redacted {
+		return normalized, warnings, nil
+	}
+
+	// Redaction can corrupt structural fields (URLs, enum values, ATT&CK IDs,
+	// pattern types). Re-run the strict schema and semantic checks against the
+	// redacted output without redacting again so callers never receive output
+	// that fails ValidateDistillerOutput.
+	if err := validateDistillerSchema(normalized); err != nil {
+		return DistillerOutput{}, nil, fmt.Errorf("post-redaction validation failed: %s", err)
+	}
+	revalidated, reWarnings, err := validateDistillerOutputSemanticsNoRedaction(normalized, req)
+	if err != nil {
+		return DistillerOutput{}, nil, fmt.Errorf("post-redaction validation failed: %v", err)
+	}
+	warnings = append(warnings, reWarnings...)
+	warnings = append(warnings, "output redacted secret-shaped values")
+	return revalidated, warnings, nil
+}
+
+func validateDistillerOutputSemanticsNoRedaction(out DistillerOutput, req DistillerRequest) (DistillerOutput, []string, error) {
 	var zero DistillerOutput
 	var warnings []string
 
@@ -802,6 +810,9 @@ func validateDistillerOutputSemantics(out DistillerOutput, req DistillerRequest)
 
 	sourceIndex := buildDistillerSourceIndex(req.Sources)
 	hasCitableSource := len(sourceIndex) > 0
+	if !hasCitableSource && len(out.UnresolvedGaps) == 0 {
+		return zero, nil, errors.New("unresolved_gaps must mention missing sources when no citable sources were supplied")
+	}
 
 	references := out.References
 	out.References = make([]DistillerReference, 0, len(references))
@@ -921,14 +932,6 @@ func validateDistillerOutputSemantics(out DistillerOutput, req DistillerRequest)
 
 	if err := validateDistillerConfidence(out.Confidence, "confidence"); err != nil {
 		return zero, nil, err
-	}
-
-	redacted, err := redactDistillerOutput(&out, req.Call.Creds)
-	if err != nil {
-		return zero, nil, fmt.Errorf("redaction failed: %w", err)
-	}
-	if redacted {
-		warnings = append(warnings, "output redacted secret-shaped values")
 	}
 
 	return out, warnings, nil
