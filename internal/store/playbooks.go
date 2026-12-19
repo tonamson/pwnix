@@ -80,7 +80,8 @@ func (s *Store) UpsertPlaybook(ctx context.Context, p domain.Playbook) (domain.P
 		  spec_json=excluded.spec_json,
 		  license=excluded.license,
 		  license_note=excluded.license_note,
-		  trust=CASE WHEN playbooks.trust='verified' THEN playbooks.trust ELSE excluded.trust END,
+		  trust=CASE WHEN playbooks.trust='verified' AND playbooks.content_hash=excluded.content_hash
+		    THEN playbooks.trust ELSE excluded.trust END,
 		  provenance_json=excluded.provenance_json,
 		  content_hash=excluded.content_hash,
 		  enabled=excluded.enabled,
@@ -150,7 +151,7 @@ func (s *Store) ListPlaybooks(ctx context.Context, profile string, enabled *bool
 
 func (s *Store) SetPlaybookEnabled(ctx context.Context, id string, enabled bool) error {
 	res, err := s.db.ExecContext(ctx, `UPDATE playbooks SET enabled=?, updated_at=? WHERE id=?`,
-		boolInt(enabled), formatTime(time.Now().UTC()), id)
+		boolInt(enabled), formatTime(s.nowUTC()), id)
 	if err != nil {
 		return mapConstraintErr(err)
 	}
@@ -233,7 +234,7 @@ func (s *Store) UpdatePlaybookRunStatus(ctx context.Context, id, status, errMsg 
 	if !endedAt.IsZero() {
 		candidate.EndedAt = endedAt.UTC()
 	}
-	candidate.UpdatedAt = time.Now().UTC()
+	candidate.UpdatedAt = s.nowUTC()
 	if err := candidate.Validate(); err != nil {
 		return err
 	}

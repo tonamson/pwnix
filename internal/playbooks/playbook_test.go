@@ -5,6 +5,7 @@ import (
 	"sort"
 	"strings"
 	"testing"
+	"testing/fstest"
 
 	"github.com/stretchr/testify/require"
 )
@@ -392,6 +393,102 @@ func catalogParams(spec PlaybookSpec) map[string]string {
 		}
 	}
 	return params
+}
+
+func TestCatalogLateralToolInputAlignment(t *testing.T) {
+	spec, err := LoadCatalogSpec("ad-lateral-movement-lab")
+	require.NoError(t, err)
+	byID := map[string]PlaybookTechnique{}
+	for _, tech := range spec.Techniques {
+		byID[tech.ID] = tech
+	}
+	winrm := byID["T1021.006"]
+	require.Equal(t, []string{"evil_winrm_exec"}, winrm.ToolAllowlist)
+	require.Equal(t, "whoami", winrm.Inputs["command"])
+	require.Equal(t, "{{target}}", winrm.Inputs["target"])
+	require.Equal(t, "{{credential_ref}}", winrm.Inputs["credential_ref"])
+	require.NotContains(t, winrm.Inputs, "script")
+
+	smb := byID["T1021.002"]
+	require.Equal(t, []string{"netexec_action"}, smb.ToolAllowlist)
+	require.Equal(t, "enum_shares", smb.Inputs["action"])
+	require.Equal(t, "smb", smb.Inputs["protocol"])
+	require.Contains(t, smb.Instructions, "smbclient_ls")
+}
+
+func TestLoadCatalogFromFSRejectsDuplicates(t *testing.T) {
+	first, err := MarshalSpec(baseSpec())
+	require.NoError(t, err)
+	other := baseSpec()
+	other.Name = "other-playbook"
+	second, err := MarshalSpec(other)
+	require.NoError(t, err)
+
+	valid := fstest.MapFS{
+		"a.json": {Data: first},
+		"b.json": {Data: second},
+	}
+	specs, err := loadCatalogFromFS(valid, "*.json")
+	require.NoError(t, err)
+	require.Len(t, specs, 2)
+
+	duplicate := fstest.MapFS{
+		"a.json": {Data: first},
+		"b.json": {Data: first},
+	}
+	_, err = loadCatalogFromFS(duplicate, "*.json")
+	require.ErrorContains(t, err, "duplicate playbook test-playbook v1")
+
+	_, err = loadCatalogFromFS(fstest.MapFS{}, "*.json")
+	require.ErrorContains(t, err, "catalog is empty")
+}
+
+func TestRegisterToolRoles(t *testing.T) {
+	const name = "rt_test_internal_tool"
+	require.Error(t, RegisterToolRoles("", []string{"verifier"}))
+	require.Error(t, RegisterToolRoles(name, nil))
+	require.Error(t, RegisterToolRoles(name, []string{"not-a-role"}))
+
+	require.NoError(t, RegisterToolRoles(name, []string{"verifier"}))
+	ok, err := toolAllowsRole(name, "verifier")
+	require.NoError(t, err)
+	require.True(t, ok)
+	_, err = toolAllowsRole(name, "recon")
+	require.ErrorContains(t, err, "does not allow agent role")
+	_, err = toolAllowsRole("rt_test_still_unknown_tool", "verifier")
+	require.ErrorContains(t, err, "unknown tool")
+
+	spec := baseSpec()
+	spec.Techniques[0].NodeRole = "verifier"
+	spec.Techniques[0].ToolAllowlist = []string{name}
+	require.NoError(t, ValidateSpec(spec))
+}
+
+func TestParamValuesRejectSecretLike(t *testing.T) {
+	const (
+		awsKey  = "AKIAIOSFODNN7EXAMPLE"
+		jwt     = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U"
+		assign  = "password=hunter2"
+		goodRef = "cred-1"
+	)
+	for _, typ := range []string{"credential_ref", "cloud_credential_ref"} {
+		spec := baseSpec()
+		spec.Params = append(spec.Params, PlaybookParam{Name: "reference", Type: typ, Required: true})
+		params := validParams()
+		for _, bad := range []string{awsKey, jwt, assign} {
+			params["reference"] = bad
+			err := ValidateParams(spec, params)
+			require.ErrorContains(t, err, "looks like a secret", "%s %q", typ, bad)
+		}
+		params["reference"] = goodRef
+		require.NoError(t, ValidateParams(spec, params))
+	}
+
+	spec := baseSpec()
+	spec.Params = append(spec.Params, PlaybookParam{Name: "cloud_account_id", Type: "cloud_account_id", Required: true})
+	params := validParams()
+	params["cloud_account_id"] = awsKey
+	require.ErrorContains(t, ValidateParams(spec, params), "looks like a secret")
 }
 
 func TestCompilePlaybookToPlanNodes(t *testing.T) {

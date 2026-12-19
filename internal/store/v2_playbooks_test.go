@@ -229,6 +229,17 @@ func TestPlaybookStoreCRUD(t *testing.T) {
 	require.Equal(t, domain.PlaybookTrustVerified, stored.Trust)
 	require.Equal(t, "again", stored.Description)
 
+	// Verified trust is not carried across a content change: the row falls
+	// back to the incoming (lower) trust until an operator re-verifies it.
+	changedContent := stored
+	changedContent.ContentHash = hashA
+	changedContent.Trust = domain.PlaybookTrustUntrusted
+	changedContent.Description = "new content"
+	stored, err = st.UpsertPlaybook(ctx, changedContent)
+	require.NoError(t, err)
+	require.Equal(t, domain.PlaybookTrustUntrusted, stored.Trust)
+	require.Equal(t, hashA, stored.ContentHash)
+
 	other := p
 	other.ID = "pb-cloud"
 	other.Name = "cloud-enum"
@@ -247,7 +258,12 @@ func TestPlaybookStoreCRUD(t *testing.T) {
 	require.Len(t, list, 2)
 
 	require.ErrorIs(t, st.SetPlaybookEnabled(ctx, "missing", false), ErrNotFound)
+	fixedClock := time.Date(2030, 1, 2, 3, 4, 5, 0, time.UTC)
+	st.now = func() time.Time { return fixedClock }
 	require.NoError(t, st.SetPlaybookEnabled(ctx, "pb-1", false))
+	enabledRow, err := st.GetPlaybook(ctx, "pb-1")
+	require.NoError(t, err)
+	require.Equal(t, fixedClock, enabledRow.UpdatedAt)
 	disabled := false
 	list, err = st.ListPlaybooks(ctx, "apt", &disabled)
 	require.NoError(t, err)

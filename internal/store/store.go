@@ -23,6 +23,17 @@ type Store struct {
 	// observe a single linear chain (cross-process safety comes from the
 	// BEGIN IMMEDIATE transaction in AppendEvent).
 	eventMu sync.Mutex
+	// now is an optional clock used by store methods that stamp updated_at
+	// without a caller-supplied timestamp. Tests may replace it; production
+	// leaves it nil and uses time.Now.
+	now func() time.Time
+}
+
+func (s *Store) nowUTC() time.Time {
+	if s.now == nil {
+		return time.Now().UTC()
+	}
+	return s.now().UTC()
 }
 
 func Open(ctx context.Context, path string) (*Store, error) {

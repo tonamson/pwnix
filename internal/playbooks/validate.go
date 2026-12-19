@@ -72,17 +72,52 @@ var plannedToolRoles = map[string][]string{
 }
 
 var (
-	toolRolesOnce sync.Once
-	toolRoles     map[string]map[string]bool
-	toolRolesErr  error
+	baseToolRolesOnce sync.Once
+	baseToolRoles     map[string]map[string]bool
+	baseToolRolesErr  error
+
+	registeredToolRolesMu sync.RWMutex
+	registeredToolRoles   = map[string]map[string]bool{}
 )
 
-func loadToolRoles() (map[string]map[string]bool, error) {
-	toolRolesOnce.Do(func() {
+// RegisterToolRoles adds or extends the allowed-role set for one internal tool
+// name. It exists because internal/playbooks cannot import internal/engine
+// (the engine imports playbooks); the engine/Task 11 must register its
+// control-plane internal tools here (for example lab_service_status and
+// run_playbook) before validating playbooks that allowlist them. Registrations
+// union with embedded manifest roles when a name exists in both registries and
+// are concurrency-safe. Empty names or empty role sets are rejected.
+func RegisterToolRoles(name string, roles []string) error {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return fmt.Errorf("internal tool name is required")
+	}
+	if len(name) > 128 || strings.ContainsAny(name, " \t\r\n") {
+		return fmt.Errorf("internal tool name %q is invalid", name)
+	}
+	if len(roles) == 0 {
+		return fmt.Errorf("internal tool %q requires at least one role", name)
+	}
+	set := make(map[string]bool, len(roles))
+	for _, role := range roles {
+		role = strings.TrimSpace(role)
+		if !agents.ValidWorkerRole(role) {
+			return fmt.Errorf("internal tool %q has invalid role %q", name, role)
+		}
+		set[role] = true
+	}
+	registeredToolRolesMu.Lock()
+	registeredToolRoles[name] = set
+	registeredToolRolesMu.Unlock()
+	return nil
+}
+
+func loadBaseToolRoles() (map[string]map[string]bool, error) {
+	baseToolRolesOnce.Do(func() {
 		roles := map[string]map[string]bool{}
 		manifests, err := toolcatalog.Load()
 		if err != nil {
-			toolRolesErr = fmt.Errorf("load tool catalog: %w", err)
+			baseToolRolesErr = fmt.Errorf("load tool catalog: %w", err)
 			return
 		}
 		for _, m := range manifests {
@@ -93,7 +128,7 @@ func loadToolRoles() (map[string]map[string]bool, error) {
 			roles[m.Name] = set
 		}
 		for _, name := range []string{
-			"payload_lookup", "interactsh_poll",
+			datatools.ToolName, oasttools.ToolName,
 		} {
 			if _, ok := roles[name]; !ok {
 				roles[name] = map[string]bool{}
@@ -115,17 +150,41 @@ func loadToolRoles() (map[string]map[string]bool, error) {
 			}
 			roles[name] = set
 		}
-		toolRoles = roles
+		baseToolRoles = roles
 	})
-	return toolRoles, toolRolesErr
+	return baseToolRoles, baseToolRolesErr
+}
+
+func toolRolesFor(name string) (map[string]bool, bool, error) {
+	base, err := loadBaseToolRoles()
+	if err != nil {
+		return nil, false, err
+	}
+	registeredToolRolesMu.RLock()
+	registered, hasRegistered := registeredToolRoles[name]
+	registeredCopy := make(map[string]bool, len(registered))
+	for role := range registered {
+		registeredCopy[role] = true
+	}
+	registeredToolRolesMu.RUnlock()
+	baseSet, inBase := base[name]
+	if !inBase && !hasRegistered {
+		return nil, false, nil
+	}
+	if !hasRegistered {
+		return baseSet, true, nil
+	}
+	for role := range baseSet {
+		registeredCopy[role] = true
+	}
+	return registeredCopy, true, nil
 }
 
 func toolAllowsRole(name, role string) (bool, error) {
-	roles, err := loadToolRoles()
+	set, ok, err := toolRolesFor(name)
 	if err != nil {
 		return false, err
 	}
-	set, ok := roles[name]
 	if !ok {
 		return false, fmt.Errorf("unknown tool %q in tool_allowlist", name)
 	}
@@ -537,6 +596,9 @@ func validateParamValue(p PlaybookParam, value string) error {
 	}
 	if strings.ContainsAny(value, "{};|&$`<>\"'") {
 		return fmt.Errorf("param %q contains forbidden characters", p.Name)
+	}
+	if looksLikeSecretValue(value) {
+		return fmt.Errorf("param %q looks like a secret; store it in the vault and pass a credential reference ID", p.Name)
 	}
 	switch p.Type {
 	case "string":

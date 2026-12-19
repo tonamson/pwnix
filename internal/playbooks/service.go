@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 
@@ -115,9 +116,14 @@ func (s *Service) SyncCatalog(ctx context.Context) (SyncResult, error) {
 			updated.ProvenanceJSON = string(provenance)
 			updated.ContentHash = hash
 			updated.UpdatedAt = now
-			// Preserve operator state and any verified trust upgrade.
+			// Preserve operator enablement. Verified trust survives only while
+			// the content hash is unchanged; changed content must be re-verified.
 			updated.Enabled = existing.Enabled
-			updated.Trust = existing.Trust
+			if existing.ContentHash == hash {
+				updated.Trust = existing.Trust
+			} else {
+				updated.Trust = domain.PlaybookTrustDerived
+			}
 			if existing.ContentHash == hash &&
 				existing.Description == spec.Description &&
 				existing.License == spec.License &&
@@ -278,12 +284,16 @@ func (s *Service) MarkRunStatus(ctx context.Context, playbookRunID, runID, statu
 	if runID != "" && current.RunID != "" && current.RunID != runID {
 		return fmt.Errorf("%w: playbook run %s belongs to run %s, not %s", store.ErrConflict, playbookRunID, current.RunID, runID)
 	}
+	if current.Status.Terminal() {
+		if current.Status == next && current.Error == errMsg {
+			return nil
+		}
+		return fmt.Errorf("%w: playbook run %s is already %s and terminal states are immutable", store.ErrConflict, playbookRunID, current.Status)
+	}
 	if current.Status == next {
 		if current.Error == errMsg {
 			return nil
 		}
-	} else if current.Status.Terminal() {
-		return fmt.Errorf("%w: playbook run %s is already %s", store.ErrConflict, playbookRunID, current.Status)
 	} else if !validRunTransition(current.Status, next) {
 		return fmt.Errorf("%w: playbook run %s cannot transition %s -> %s", store.ErrConflict, playbookRunID, current.Status, next)
 	}
@@ -413,8 +423,15 @@ func compareVersions(a, b string) int {
 }
 
 func truncate(v string, max int) string {
+	if max <= 0 {
+		return ""
+	}
 	if len(v) <= max {
 		return v
 	}
-	return v[:max]
+	b := []byte(v[:max])
+	for len(b) > 0 && !utf8.Valid(b) {
+		b = b[:len(b)-1]
+	}
+	return string(b)
 }

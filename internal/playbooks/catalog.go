@@ -17,17 +17,25 @@ var catalogFS embed.FS
 // LoadCatalog reads, strictly decodes and validates every embedded playbook
 // spec. Files are processed in sorted filename order for deterministic sync.
 func LoadCatalog() ([]PlaybookSpec, error) {
-	entries, err := fs.Glob(catalogFS, "catalog/*.json")
+	return loadCatalogFromFS(catalogFS, "catalog/*.json")
+}
+
+// loadCatalogFromFS is the testable catalog loader. It rejects duplicate
+// (name, version) pairs, which would otherwise collide on the playbooks unique
+// key during sync.
+func loadCatalogFromFS(fsys fs.FS, pattern string) ([]PlaybookSpec, error) {
+	entries, err := fs.Glob(fsys, pattern)
 	if err != nil {
-		return nil, fmt.Errorf("glob embedded playbooks: %w", err)
+		return nil, fmt.Errorf("glob playbooks: %w", err)
 	}
 	sort.Strings(entries)
 	if len(entries) == 0 {
-		return nil, fmt.Errorf("embedded playbook catalog is empty")
+		return nil, fmt.Errorf("playbook catalog is empty")
 	}
 	specs := make([]PlaybookSpec, 0, len(entries))
+	seen := map[string]string{}
 	for _, name := range entries {
-		data, err := catalogFS.ReadFile(name)
+		data, err := fs.ReadFile(fsys, name)
 		if err != nil {
 			return nil, fmt.Errorf("read %s: %w", name, err)
 		}
@@ -38,6 +46,11 @@ func LoadCatalog() ([]PlaybookSpec, error) {
 		if strings.TrimSpace(spec.License) == "" || strings.TrimSpace(spec.LicenseNote) == "" {
 			return nil, fmt.Errorf("%s: catalog specs require license and license_note metadata", name)
 		}
+		key := spec.Name + "\x00" + spec.Version
+		if prev, ok := seen[key]; ok {
+			return nil, fmt.Errorf("%s: duplicate playbook %s v%s (already defined in %s)", name, spec.Name, spec.Version, prev)
+		}
+		seen[key] = name
 		specs = append(specs, spec)
 	}
 	return specs, nil

@@ -5,8 +5,10 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/stretchr/testify/require"
 
@@ -91,6 +93,18 @@ func TestPlaybookServiceSyncAndRunTracking(t *testing.T) {
 	require.Equal(t, domain.PlaybookTrustVerified, verified.Trust)
 	require.True(t, verified.Enabled)
 
+	// A content change on a verified row drops trust back to derived until an
+	// operator re-verifies the new content.
+	verified.ContentHash = strings.Repeat("f", 64)
+	_, err = st.UpsertPlaybook(ctx, verified)
+	require.NoError(t, err)
+	res, err = svc.SyncCatalog(ctx)
+	require.NoError(t, err)
+	require.Equal(t, SyncResult{Updated: 1, Unchanged: 3}, res)
+	verified, err = svc.Get(ctx, pb.ID)
+	require.NoError(t, err)
+	require.Equal(t, domain.PlaybookTrustDerived, verified.Trust)
+
 	paramsJSON := `{"domain":"lab.rt","dc_ip":"10.10.0.5","credential_ref":"cred-1"}`
 	prepared, err := svc.PrepareRun(ctx, "ad-enumeration", "", paramsJSON)
 	require.NoError(t, err)
@@ -162,6 +176,12 @@ func TestPlaybookServiceSyncAndRunTracking(t *testing.T) {
 	require.Equal(t, domain.PlaybookRunCompleted, done.Status)
 	require.Equal(t, fixed, done.EndedAt)
 	require.NoError(t, svc.MarkRunStatus(ctx, "pbr-1", "run-1", "completed", ""))
+	require.NoError(t, svc.MarkRunStatus(ctx, "pbr-1", "run-1", "completed", ""))
+	require.ErrorIs(t, svc.MarkRunStatus(ctx, "pbr-1", "run-1", "completed", "different error"), store.ErrConflict)
+	unchanged, err := st.GetPlaybookRun(ctx, "pbr-1")
+	require.NoError(t, err)
+	require.Equal(t, fixed, unchanged.EndedAt)
+	require.Empty(t, unchanged.Error)
 	require.ErrorIs(t, svc.MarkRunStatus(ctx, "pbr-1", "run-1", "failed", "late"), store.ErrConflict)
 	require.ErrorIs(t, svc.MarkRunStatus(ctx, "missing", "run-1", "running", ""), store.ErrNotFound)
 	require.Error(t, svc.MarkRunStatus(ctx, "pbr-1", "other-run", "running", ""))
@@ -227,6 +247,19 @@ func insertVersionedPlaybook(t *testing.T, st *store.Store, name, version string
 		Enabled: true, CreatedAt: now, UpdatedAt: now,
 	})
 	require.NoError(t, err)
+}
+
+func TestTruncateUTF8(t *testing.T) {
+	v := "ab€cd"
+	require.Equal(t, "ab", truncate(v, 3))
+	require.Equal(t, "ab€", truncate(v, 5))
+	require.Equal(t, "ab€c", truncate(v, 6))
+	require.Equal(t, v, truncate(v, 100))
+	require.Equal(t, "", truncate(v, 0))
+	out := truncate(strings.Repeat("é", 3000), 4096)
+	require.LessOrEqual(t, len(out), 4096)
+	require.True(t, utf8.ValidString(out))
+	require.Equal(t, strings.Repeat("é", 2048), out)
 }
 
 func TestCompareVersions(t *testing.T) {
