@@ -26,9 +26,11 @@ type fakeDistillCall struct {
 }
 
 type fakeDistiller struct {
-	mu    sync.Mutex
-	calls []fakeDistillCall
-	fn    func(ctx context.Context, cveID string, opts distill.CompileOptions) (distill.CompileResult, error)
+	mu         sync.Mutex
+	calls      []fakeDistillCall
+	fn         func(ctx context.Context, cveID string, opts distill.CompileOptions) (distill.CompileResult, error)
+	sourceHash string
+	sourceErr  error
 }
 
 func (f *fakeDistiller) Compile(ctx context.Context, cveID string, opts distill.CompileOptions) (distill.CompileResult, error) {
@@ -48,6 +50,15 @@ func (f *fakeDistiller) snapshot() []fakeDistillCall {
 	out := make([]fakeDistillCall, len(f.calls))
 	copy(out, f.calls)
 	return out
+}
+
+func (f *fakeDistiller) ComputeSourceHash(_ context.Context, _ string) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.sourceErr != nil {
+		return "", f.sourceErr
+	}
+	return f.sourceHash, nil
 }
 
 func seedDistillSettings(t *testing.T, h *harness, mutate func(*domain.DistillSettings)) {
@@ -107,13 +118,39 @@ func seedDistillRun(t *testing.T, h *harness, id string, cves []string, tokensIn
 
 func insertDistillUsage(t *testing.T, h *harness, runID string, in, out int) int64 {
 	t.Helper()
+	return insertDistillUsageAt(t, h, runID, in, out, time.Now().UTC())
+}
+
+func insertDistillUsageAt(t *testing.T, h *harness, runID string, in, out int, createdAt time.Time) int64 {
+	t.Helper()
 	id, err := h.st.InsertUsage(h.ctx, domain.UsageRecord{
 		RunID: runID, AgentRole: agents.RoleDistiller, ProviderProfileID: "profile-d1",
 		Model: "distill-model", InputTokens: in, OutputTokens: out, TotalTokens: in + out,
-		CreatedAt: time.Now().UTC(),
+		CreatedAt: createdAt,
 	})
 	require.NoError(t, err)
 	return id
+}
+
+func seedReadyDistillDoc(t *testing.T, h *harness, cveID, model, prompt, sourceHash, contentHash, trust string) {
+	t.Helper()
+	now := h.now.UTC().Format("2006-01-02T15:04:05.000000000Z")
+	_, err := h.st.DB().ExecContext(h.ctx, `INSERT INTO cve_distill_docs
+		(id,cve_id,status,version,source_hash,model,prompt_version,schema_version,provider_profile_id,
+		 trust,content_hash,knowledge_item_id,title,created_at,updated_at,completed_at)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		"kdoc_"+cveID, cveID, "ready", 1, sourceHash, model, prompt, "1", "profile-d1",
+		trust, contentHash, "kitem_"+cveID, "Doc "+cveID, now, now, now)
+	require.NoError(t, err)
+}
+
+type failingEnqueueQueue struct {
+	queue.Queue
+	err error
+}
+
+func (f failingEnqueueQueue) Enqueue(context.Context, string, []byte, time.Time) (string, error) {
+	return "", f.err
 }
 
 func distillEvents(t *testing.T, h *harness) []domain.Event {
@@ -359,6 +396,8 @@ func TestExecuteDistillJobUpdatesRunAndDoc(t *testing.T) {
 		assert.Equal(t, domain.DistillRunCompleted, run.Status)
 		assert.Equal(t, 1, run.DocsCompiled)
 		assert.Equal(t, 1, run.DocsSkipped)
+		assert.EqualValues(t, 30, run.TokensInput, "second job must not re-add prior run usage")
+		assert.EqualValues(t, 12, run.TokensOutput)
 		assert.False(t, run.CompletedAt.IsZero())
 
 		evs := distillEvents(t, h)
@@ -371,6 +410,7 @@ func TestExecuteDistillJobUpdatesRunAndDoc(t *testing.T) {
 		assert.EqualValues(t, 1, first["usage_records"])
 		assert.EqualValues(t, 30, first["tokens_input"])
 		assert.EqualValues(t, 12, first["tokens_output"])
+		assert.Equal(t, true, first["accounted"])
 		second := decodeDistillEvent(t, evs[1])
 		assert.Equal(t, true, second["skipped"])
 		assert.Equal(t, "cache_hit", second["reason"])
@@ -446,7 +486,7 @@ func TestExecuteDistillJobUpdatesRunAndDoc(t *testing.T) {
 		assert.Equal(t, 1, doc.Attempts, "service-recorded failure must not be incremented twice")
 	})
 
-	t.Run("visible doc is preserved on failure", func(t *testing.T) {
+	t.Run("stale doc preserved while tracking backoff", func(t *testing.T) {
 		h := newHarness(t)
 		seedDistillCandidate(t, h, "CVE-2025-5301")
 		h.eng.Distiller = &fakeDistiller{fn: func(ctx context.Context, cveID string, opts distill.CompileOptions) (distill.CompileResult, error) {
@@ -461,7 +501,152 @@ func TestExecuteDistillJobUpdatesRunAndDoc(t *testing.T) {
 		doc, derr := h.st.GetDistillDocByCVE(h.ctx, "CVE-2025-5301")
 		require.NoError(t, derr)
 		assert.Equal(t, domain.DistillStatusStale, doc.Status)
-		assert.Equal(t, 2, doc.Attempts)
+		assert.Equal(t, 3, doc.Attempts)
+		assert.Contains(t, doc.LastError, "boom")
+	})
+
+	t.Run("ready doc content is preserved on failure", func(t *testing.T) {
+		h := newHarness(t)
+		seedDistillCandidate(t, h, "CVE-2025-5302")
+		seedReadyDistillDoc(t, h, "CVE-2025-5302", "distill-model", domain.DistillPromptVersionV1,
+			strings.Repeat("a", 64), strings.Repeat("b", 64), "derived")
+		h.eng.Distiller = &fakeDistiller{fn: func(ctx context.Context, cveID string, opts distill.CompileOptions) (distill.CompileResult, error) {
+			return distill.CompileResult{CVEID: cveID, Status: domain.DistillStatusFailed}, errors.New("boom")
+		}}
+		err := h.eng.HandleJob(h.ctx, queue.Job{
+			ID: "job-5r", Kind: JobKindCVEDistill, LeaseOwner: "w",
+			Payload: []byte(`{"cve_id":"CVE-2025-5302","trigger":"manual"}`),
+		})
+		require.Error(t, err)
+		doc, derr := h.st.GetDistillDocByCVE(h.ctx, "CVE-2025-5302")
+		require.NoError(t, derr)
+		assert.Equal(t, domain.DistillStatusReady, doc.Status)
+		assert.Equal(t, 0, doc.Attempts)
+		assert.Equal(t, strings.Repeat("b", 64), doc.ContentHash)
+	})
+
+	t.Run("cancellation preserves pending doc and run counters", func(t *testing.T) {
+		h := newHarness(t)
+		seedDistillCandidate(t, h, "CVE-2025-5351")
+		h.eng.Distiller = &fakeDistiller{fn: func(ctx context.Context, cveID string, opts distill.CompileOptions) (distill.CompileResult, error) {
+			return distill.CompileResult{CVEID: cveID}, context.Canceled
+		}}
+		require.NoError(t, h.st.CreateDistillRun(h.ctx, domain.DistillRun{
+			ID: "drun_cancel", Trigger: domain.DistillTriggerManual, Status: domain.DistillRunQueued,
+			CVEIDsJSON: `["CVE-2025-5351"]`, CreatedAt: *h.now, UpdatedAt: *h.now,
+		}))
+		err := h.eng.HandleJob(h.ctx, queue.Job{
+			ID: "job-cancel", Kind: JobKindCVEDistill, LeaseOwner: "w",
+			Payload: []byte(`{"cve_id":"CVE-2025-5351","trigger":"manual","run_id":"drun_cancel"}`),
+		})
+		require.ErrorIs(t, err, context.Canceled)
+		doc, derr := h.st.GetDistillDocByCVE(h.ctx, "CVE-2025-5351")
+		require.NoError(t, derr)
+		assert.Equal(t, domain.DistillStatusPending, doc.Status)
+		assert.Equal(t, 0, doc.Attempts)
+		run, rerr := h.st.GetDistillRun(h.ctx, "drun_cancel")
+		require.NoError(t, rerr)
+		assert.Equal(t, domain.DistillRunRunning, run.Status)
+		assert.Equal(t, 0, run.DocsFailed)
+		assert.EqualValues(t, 0, run.TokensInput+run.TokensOutput)
+		ev := decodeDistillEvent(t, distillEvents(t, h)[0])
+		assert.Equal(t, false, ev["accounted"])
+	})
+
+	t.Run("reclaimed job cannot double count a run", func(t *testing.T) {
+		h := newHarness(t)
+		var calls int
+		h.eng.Distiller = &fakeDistiller{fn: func(ctx context.Context, cveID string, opts distill.CompileOptions) (distill.CompileResult, error) {
+			calls++
+			return distill.CompileResult{CVEID: cveID, Status: domain.DistillStatusReady, Version: 1}, nil
+		}}
+		require.NoError(t, h.st.CreateDistillRun(h.ctx, domain.DistillRun{
+			ID: "drun_reclaim", Trigger: domain.DistillTriggerManual, Status: domain.DistillRunQueued,
+			CVEIDsJSON: `["CVE-2025-5361"]`, CreatedAt: *h.now, UpdatedAt: *h.now,
+		}))
+		job := queue.Job{
+			ID: "job-reclaim", Kind: JobKindCVEDistill, LeaseOwner: "w",
+			Payload: []byte(`{"cve_id":"CVE-2025-5361","trigger":"manual","run_id":"drun_reclaim"}`),
+		}
+		require.NoError(t, h.eng.HandleJob(h.ctx, job))
+		require.NoError(t, h.eng.HandleJob(h.ctx, job))
+		assert.Equal(t, 1, calls)
+		run, err := h.st.GetDistillRun(h.ctx, "drun_reclaim")
+		require.NoError(t, err)
+		assert.Equal(t, 1, run.DocsCompiled)
+		assert.Len(t, distillEvents(t, h), 1)
+	})
+
+	t.Run("run membership is enforced", func(t *testing.T) {
+		h := newHarness(t)
+		fake := &fakeDistiller{}
+		h.eng.Distiller = fake
+		require.NoError(t, h.st.CreateDistillRun(h.ctx, domain.DistillRun{
+			ID: "drun_other", Trigger: domain.DistillTriggerBatch, Status: domain.DistillRunQueued,
+			CVEIDsJSON: `["CVE-2025-5000"]`, CreatedAt: *h.now, UpdatedAt: *h.now,
+		}))
+		err := h.eng.HandleJob(h.ctx, queue.Job{
+			ID: "job-member", Kind: JobKindCVEDistill, LeaseOwner: "w",
+			Payload: []byte(`{"cve_id":"CVE-2025-5362","trigger":"manual","run_id":"drun_other"}`),
+		})
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "does not include")
+		require.Empty(t, fake.snapshot())
+		require.Empty(t, distillEvents(t, h))
+		_, _, eerr := h.eng.EnqueueDistill(h.ctx, "CVE-2025-5363", "manual", "drun_other", false)
+		require.Error(t, eerr)
+		require.Contains(t, eerr.Error(), "does not include")
+	})
+
+	t.Run("pending then running transitions preserve content", func(t *testing.T) {
+		h := newHarness(t)
+		seedDistillCandidate(t, h, "CVE-2025-5371")
+		var during domain.DistillStatus
+		h.eng.Distiller = &fakeDistiller{fn: func(ctx context.Context, cveID string, opts distill.CompileOptions) (distill.CompileResult, error) {
+			doc, derr := h.st.GetDistillDocByCVE(ctx, cveID)
+			require.NoError(t, derr)
+			during = doc.Status
+			return distill.CompileResult{CVEID: cveID, Status: domain.DistillStatusReady, Version: 1}, nil
+		}}
+		_, _, err := h.eng.EnqueueDistill(h.ctx, "CVE-2025-5371", "manual", "drun_trans", false)
+		require.NoError(t, err)
+		doc, derr := h.st.GetDistillDocByCVE(h.ctx, "CVE-2025-5371")
+		require.NoError(t, derr)
+		assert.Equal(t, domain.DistillStatusPending, doc.Status)
+		require.NoError(t, h.eng.HandleJob(h.ctx, queue.Job{
+			ID: "job-trans", Kind: JobKindCVEDistill, LeaseOwner: "w",
+			Payload: []byte(`{"cve_id":"CVE-2025-5371","trigger":"manual","run_id":"drun_trans"}`),
+		}))
+		assert.Equal(t, domain.DistillStatusRunning, during)
+	})
+
+	t.Run("partial finalization", func(t *testing.T) {
+		h := newHarness(t)
+		seedDistillCandidate(t, h, "CVE-2025-5381")
+		seedDistillCandidate(t, h, "CVE-2025-5382")
+		h.eng.Distiller = &fakeDistiller{fn: func(ctx context.Context, cveID string, opts distill.CompileOptions) (distill.CompileResult, error) {
+			if cveID == "CVE-2025-5382" {
+				return distill.CompileResult{CVEID: cveID, Status: domain.DistillStatusFailed}, errors.New("boom")
+			}
+			return distill.CompileResult{CVEID: cveID, Status: domain.DistillStatusReady, Version: 1}, nil
+		}}
+		require.NoError(t, h.st.CreateDistillRun(h.ctx, domain.DistillRun{
+			ID: "drun_partial", Trigger: domain.DistillTriggerBatch, Status: domain.DistillRunQueued,
+			CVEIDsJSON: `["CVE-2025-5381","CVE-2025-5382"]`, CreatedAt: *h.now, UpdatedAt: *h.now,
+		}))
+		require.NoError(t, h.eng.HandleJob(h.ctx, queue.Job{
+			ID: "job-p1", Kind: JobKindCVEDistill, LeaseOwner: "w",
+			Payload: []byte(`{"cve_id":"CVE-2025-5381","trigger":"batch","run_id":"drun_partial"}`),
+		}))
+		require.Error(t, h.eng.HandleJob(h.ctx, queue.Job{
+			ID: "job-p2", Kind: JobKindCVEDistill, LeaseOwner: "w",
+			Payload: []byte(`{"cve_id":"CVE-2025-5382","trigger":"batch","run_id":"drun_partial"}`),
+		}))
+		run, err := h.st.GetDistillRun(h.ctx, "drun_partial")
+		require.NoError(t, err)
+		assert.Equal(t, domain.DistillRunPartial, run.Status)
+		assert.Equal(t, 1, run.DocsCompiled)
+		assert.Equal(t, 1, run.DocsFailed)
 	})
 
 	t.Run("nil distiller fails without fake success", func(t *testing.T) {
@@ -509,7 +694,7 @@ func TestScheduleDistillRespectsSettingsBacklogAndBackoff(t *testing.T) {
 		for _, cve := range []string{"CVE-2025-6101", "CVE-2025-6102", "CVE-2025-6103"} {
 			seedDistillCandidate(t, h, cve)
 		}
-		_, _, err := h.eng.EnqueueDistill(h.ctx, "CVE-2025-6101", "auto", "", false)
+		_, _, err := h.eng.EnqueueDistill(h.ctx, "CVE-2025-6101", "manual", "drun_active", false)
 		require.NoError(t, err)
 		n, err := h.eng.ScheduleDistill(h.ctx)
 		require.NoError(t, err)
@@ -520,6 +705,9 @@ func TestScheduleDistillRespectsSettingsBacklogAndBackoff(t *testing.T) {
 		for _, job := range active {
 			var p CVEDistillJobPayload
 			require.NoError(t, json.Unmarshal(job.Payload, &p))
+			if p.RunID == "drun_active" {
+				continue
+			}
 			assert.Equal(t, "auto", p.Trigger)
 			assert.False(t, p.Force)
 			assert.Empty(t, p.RunID)
@@ -589,6 +777,184 @@ func TestScheduleDistillRespectsSettingsBacklogAndBackoff(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, 2, n)
 	})
+
+	t.Run("exhausted budget advances anchor and recovers", func(t *testing.T) {
+		h := newHarness(t)
+		seedDistillSettings(t, h, func(s *domain.DistillSettings) { s.TokenBudgetPerRun = 50 })
+		h.eng.Distiller = &fakeDistiller{}
+		seedDistillCandidate(t, h, "CVE-2025-6551")
+		seedDistillCandidate(t, h, "CVE-2025-6552")
+		seedDistillRun(t, h, "drun_budget", []string{"CVE-2025-6098"}, 30, 10, 1)
+		insertDistillUsageAt(t, h, "drun_budget", 40, 20, h.now.Add(-30*time.Minute))
+		require.NoError(t, h.st.UpdateDistillSettingsLastRun(h.ctx, h.now.Add(-time.Hour)))
+		n, err := h.eng.ScheduleDistill(h.ctx)
+		require.NoError(t, err)
+		require.Zero(t, n, "exhausted window skips this tick")
+		settings, serr := h.st.GetDistillSettings(h.ctx)
+		require.NoError(t, serr)
+		require.Equal(t, *h.now, settings.LastRunAt, "exhaustion must advance the budget anchor")
+		n, err = h.eng.ScheduleDistill(h.ctx)
+		require.NoError(t, err)
+		require.Equal(t, 1, n, "a fresh window may schedule again")
+	})
+
+	t.Run("zero anchor ignores historical usage", func(t *testing.T) {
+		h := newHarness(t)
+		seedDistillSettings(t, h, func(s *domain.DistillSettings) { s.TokenBudgetPerRun = 50 })
+		h.eng.Distiller = &fakeDistiller{}
+		seedDistillCandidate(t, h, "CVE-2025-6561")
+		seedDistillRun(t, h, "drun_history", []string{"CVE-2025-6097"}, 30, 10, 1)
+		insertDistillUsageAt(t, h, "drun_history", 900, 100, h.now.Add(-48*time.Hour))
+		n, err := h.eng.ScheduleDistill(h.ctx)
+		require.NoError(t, err)
+		require.Equal(t, 1, n, "enabling a budget must not count all historical usage")
+	})
+
+	t.Run("stale drift is marked and backoff is applied", func(t *testing.T) {
+		h := newHarness(t)
+		seedDistillSettings(t, h, nil)
+		h.eng.Distiller = &fakeDistiller{}
+		seedDistillCandidate(t, h, "CVE-2025-6601")
+		seedDistillCandidate(t, h, "CVE-2025-6602")
+		seedReadyDistillDoc(t, h, "CVE-2025-6601", "old-model", domain.DistillPromptVersionV1,
+			strings.Repeat("a", 64), strings.Repeat("b", 64), "derived")
+		seedReadyDistillDoc(t, h, "CVE-2025-6602", "old-model", domain.DistillPromptVersionV1,
+			strings.Repeat("a", 64), strings.Repeat("b", 64), "verified")
+		n, err := h.eng.ScheduleDistill(h.ctx)
+		require.NoError(t, err)
+		require.Equal(t, 1, n)
+		doc, derr := h.st.GetDistillDocByCVE(h.ctx, "CVE-2025-6601")
+		require.NoError(t, derr)
+		assert.Equal(t, domain.DistillStatusStale, doc.Status)
+		verified, verr := h.st.GetDistillDocByCVE(h.ctx, "CVE-2025-6602")
+		require.NoError(t, verr)
+		assert.Equal(t, domain.DistillStatusReady, verified.Status, "verified docs are never auto-marked stale")
+
+		// A stale doc with recent attempts is not retried until backoff elapses.
+		h2 := newHarness(t)
+		seedDistillSettings(t, h2, nil)
+		h2.eng.Distiller = &fakeDistiller{}
+		seedDistillCandidate(t, h2, "CVE-2025-6611")
+		seedDistillDocState(t, h2, "CVE-2025-6611", domain.DistillStatusStale, 1, time.Now().UTC())
+		n, err = h2.eng.ScheduleDistill(h2.ctx)
+		require.NoError(t, err)
+		require.Zero(t, n, "stale retry respects backoff")
+		_, uerr := h2.st.DB().ExecContext(h2.ctx,
+			`UPDATE cve_distill_docs SET updated_at=? WHERE cve_id=?`,
+			time.Now().UTC().Add(-16*time.Minute).Format("2006-01-02T15:04:05.000000000Z"), "CVE-2025-6611")
+		require.NoError(t, uerr)
+		n, err = h2.eng.ScheduleDistill(h2.ctx)
+		require.NoError(t, err)
+		require.Equal(t, 1, n, "stale retry resumes after backoff")
+	})
+
+	t.Run("source hash drift marks stale", func(t *testing.T) {
+		h := newHarness(t)
+		seedDistillSettings(t, h, nil)
+		h.eng.Distiller = &fakeDistiller{sourceHash: strings.Repeat("c", 64)}
+		seedDistillCandidate(t, h, "CVE-2025-6621")
+		seedReadyDistillDoc(t, h, "CVE-2025-6621", "distill-model", domain.DistillPromptVersionV1,
+			strings.Repeat("a", 64), strings.Repeat("b", 64), "derived")
+		_, err := h.eng.ScheduleDistill(h.ctx)
+		require.NoError(t, err)
+		doc, derr := h.st.GetDistillDocByCVE(h.ctx, "CVE-2025-6621")
+		require.NoError(t, derr)
+		assert.Equal(t, domain.DistillStatusStale, doc.Status)
+	})
+
+	t.Run("abandoned run is finalized", func(t *testing.T) {
+		h := newHarness(t)
+		seedDistillSettings(t, h, nil)
+		h.eng.Distiller = &fakeDistiller{}
+		require.NoError(t, h.st.CreateDistillRun(h.ctx, domain.DistillRun{
+			ID: "drun_abandoned", Trigger: domain.DistillTriggerBatch, Status: domain.DistillRunRunning,
+			CVEIDsJSON: `["CVE-2025-6631"]`, CreatedAt: h.now.Add(-2 * time.Hour), UpdatedAt: h.now.Add(-2 * time.Hour),
+		}))
+		n, err := h.eng.ScheduleDistill(h.ctx)
+		require.NoError(t, err)
+		require.Zero(t, n)
+		run, rerr := h.st.GetDistillRun(h.ctx, "drun_abandoned")
+		require.NoError(t, rerr)
+		assert.Equal(t, domain.DistillRunFailed, run.Status)
+		assert.Contains(t, run.Error, "abandoned")
+	})
+}
+
+func TestBatchDistillBudgetAndEnqueueFailure(t *testing.T) {
+	t.Run("batch enforces token budget", func(t *testing.T) {
+		h := newHarness(t)
+		seedDistillSettings(t, h, func(s *domain.DistillSettings) { s.TokenBudgetPerRun = 100 })
+		seedDistillRun(t, h, "drun_batchavg", []string{"CVE-2025-6700"}, 30, 10, 1)
+		runID, enqueued, skipped, err := h.eng.EnqueueDistillBatch(h.ctx,
+			[]string{"CVE-2025-6701", "CVE-2025-6702", "CVE-2025-6703"}, "batch", 3, false)
+		require.NoError(t, err)
+		require.True(t, strings.HasPrefix(runID, "drun_"))
+		require.Equal(t, 2, enqueued)
+		require.Equal(t, 1, skipped)
+		active, aerr := h.st.ListActiveJobsByKind(h.ctx, JobKindCVEDistill)
+		require.NoError(t, aerr)
+		require.Len(t, active, 2)
+	})
+
+	t.Run("exhausted batch budget returns without a run", func(t *testing.T) {
+		h := newHarness(t)
+		seedDistillSettings(t, h, func(s *domain.DistillSettings) { s.TokenBudgetPerRun = 40 })
+		seedDistillRun(t, h, "drun_batchfull", []string{"CVE-2025-6710"}, 30, 10, 1)
+		insertDistillUsageAt(t, h, "drun_batchfull", 20, 20, h.now.Add(-10*time.Minute))
+		require.NoError(t, h.st.UpdateDistillSettingsLastRun(h.ctx, h.now.Add(-time.Hour)))
+		_, _, _, err := h.eng.EnqueueDistillBatch(h.ctx, []string{"CVE-2025-6711"}, "batch", 1, false)
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "token budget exhausted")
+		active, aerr := h.st.ListActiveJobsByKind(h.ctx, JobKindCVEDistill)
+		require.NoError(t, aerr)
+		require.Empty(t, active)
+	})
+
+	t.Run("enqueue failure terminalizes the run", func(t *testing.T) {
+		h := newHarness(t)
+		seedDistillSettings(t, h, nil)
+		h.eng.Queue = failingEnqueueQueue{Queue: h.q, err: errors.New("queue down")}
+		runID, enqueued, _, err := h.eng.EnqueueDistillBatch(h.ctx,
+			[]string{"CVE-2025-6721", "CVE-2025-6722"}, "batch", 2, false)
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "queue down")
+		require.Zero(t, enqueued)
+		run, rerr := h.st.GetDistillRun(h.ctx, runID)
+		require.NoError(t, rerr)
+		assert.Equal(t, domain.DistillRunFailed, run.Status)
+		assert.JSONEq(t, `[]`, run.CVEIDsJSON)
+		assert.False(t, run.CompletedAt.IsZero())
+		assert.Contains(t, run.Error, "queue down")
+	})
+}
+
+func TestRunDistillSchedulerLoop(t *testing.T) {
+	h := newHarness(t)
+	seedDistillSettings(t, h, func(s *domain.DistillSettings) { s.BatchSize = 1 })
+	h.eng.Distiller = &fakeDistiller{}
+	seedDistillCandidate(t, h, "CVE-2025-6801")
+	ctx, cancel := context.WithCancel(h.ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		h.eng.RunDistillScheduler(ctx, 5*time.Millisecond, nil)
+	}()
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		active, err := h.st.ListActiveJobsByKind(h.ctx, JobKindCVEDistill)
+		require.NoError(t, err)
+		if len(active) > 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			cancel()
+			<-done
+			require.FailNow(t, "scheduler did not enqueue a job")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	cancel()
+	<-done
 }
 
 func TestCurateCompletionTriggersDistillSchedule(t *testing.T) {
@@ -636,5 +1002,14 @@ func TestCurateCompletionTriggersDistillSchedule(t *testing.T) {
 		active, err := h.st.ListActiveJobsByKind(h.ctx, JobKindCVEDistill)
 		require.NoError(t, err)
 		require.Empty(t, active)
+	})
+
+	t.Run("schedule error is warning-only", func(t *testing.T) {
+		h := newHarness(t)
+		seedDistillSettings(t, h, nil)
+		h.eng.Distiller = &fakeDistiller{}
+		seedDistillCandidate(t, h, "CVE-2025-7004")
+		h.eng.Queue = nil
+		curateCompleted(t, h)
 	})
 }
