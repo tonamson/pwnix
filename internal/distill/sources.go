@@ -375,8 +375,7 @@ func (s *Service) assembleSources(ctx context.Context, candidates []sourceCandid
 			warn("candidate source %d has an invalid URL; skipped", idx)
 			continue
 		}
-		urlKey := u + "\x00" + sourceFamily(cand.Kind)
-		if _, ok := seenURL[urlKey]; ok {
+		if _, ok := seenURL[u]; ok {
 			continue
 		}
 		if cand.ArtifactID != "" {
@@ -435,7 +434,7 @@ func (s *Service) assembleSources(ctx context.Context, candidates []sourceCandid
 		}
 		totalText += len(perSource)
 
-		seenURL[urlKey] = struct{}{}
+		seenURL[u] = struct{}{}
 		if cand.ArtifactID != "" {
 			seenArtifact[cand.ArtifactID] = struct{}{}
 		}
@@ -576,17 +575,6 @@ func hashSources(sources []agents.DistillerSource) []hashSource {
 		})
 	}
 	return out
-}
-
-func sourceFamily(kind string) string {
-	switch kind {
-	case "kb_writeup":
-		return "writeup"
-	case "kb_poc":
-		return "poc"
-	default:
-		return "source"
-	}
 }
 
 func perSourceCap(poc bool) int {

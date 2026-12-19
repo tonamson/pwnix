@@ -3,6 +3,7 @@ package distill
 import (
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -29,6 +30,7 @@ const (
 	distillMinPromoteNote   = 10
 	distillTrustPromotedEvt = "cve_distill_trust_promoted"
 	distillDeletedEvt       = "cve_distill_deleted"
+	distillCleanupFailedEvt = "cve_distill_cleanup_failed"
 )
 
 type distillProvenance struct {
@@ -83,6 +85,15 @@ type distillDeletedEventPayload struct {
 	DocID       string `json:"doc_id"`
 	Version     int    `json:"version"`
 	ContentHash string `json:"content_hash"`
+}
+
+type distillCleanupFailedEventPayload struct {
+	CVEID            string   `json:"cve_id"`
+	DocID            string   `json:"doc_id"`
+	Version          int      `json:"version"`
+	Phase            string   `json:"phase"`
+	KnowledgeItemIDs []string `json:"knowledge_item_ids"`
+	Error            string   `json:"error"`
 }
 
 // sanitizeDistillerOutput applies the capture sanitizer plus the operator
@@ -399,43 +410,128 @@ func distillCSVValue(values []string, upper bool) string {
 	return "," + strings.Join(out, ",") + ","
 }
 
-// recordCompileFailure persists the failed attempt while keeping any prior
-// document content/version in the row. The status becomes failed or
-// needs_review so the scheduler can retry and the old corpus version is not
-// served as the current result.
+// recordCompileFailure records a failed attempt without clobbering a
+// concurrent/newer publish. A previously ready/stale document keeps its
+// status, content and visibility; only a first-time placeholder (or an
+// already failed/needs_review row) is updated via a compare-and-set.
 func (s *Service) recordCompileFailure(ctx context.Context, existing *domain.DistillDoc, cveID string, status domain.DistillStatus, safeError, runID string) (string, int, domain.DistillStatus, error) {
 	attempts := 1
-	docID := ""
-	version := 1
 	if existing != nil {
-		docID = existing.ID
-		if existing.Version > 0 {
-			version = existing.Version
-		}
 		attempts = existing.Attempts + 1
-	}
-	if docID == "" {
-		docID = "kdoc_" + uuid.NewString()
 	}
 	if safeError == "" {
 		safeError = "distiller error"
 	}
 	safeError, _ = truncateBytesWithFlag(safeError, distillMaxErrorBytes)
-	state := domain.DistillDoc{
-		ID:            docID,
-		CVEID:         cveID,
-		Status:        status,
-		Version:       version,
-		SchemaVersion: domain.DistillSchemaVersion,
-		Trust:         domain.KnowledgeTrustDerived,
-		Attempts:      attempts,
-		LastError:     safeError,
-		LastRunID:     runID,
+	// A failed recompile must not hide a previously publishable corpus
+	// document. Leave ready/stale content (including verified) untouched and
+	// let the job/run record own the failure.
+	if existing != nil && existing.ContentHash != "" && existing.Status.Visible() {
+		if current, err := s.currentDistillState(ctx, cveID); err == nil {
+			return current.ID, current.Version, current.Status, nil
+		}
+		return existing.ID, existing.Version, existing.Status, nil
 	}
-	if err := s.Store.UpdateDistillDocState(ctx, state); err != nil {
+	if existing == nil {
+		return s.insertFailureStateIfAbsent(ctx, cveID, status, safeError, runID)
+	}
+	return s.updateFailureStateIfCurrent(ctx, existing, cveID, status, safeError, runID, attempts)
+}
+
+func (s *Service) insertFailureStateIfAbsent(ctx context.Context, cveID string, status domain.DistillStatus, safeError, runID string) (string, int, domain.DistillStatus, error) {
+	docID := "kdoc_" + uuid.NewString()
+	version := 1
+	finalStatus := status
+	now := s.nowUTC().Format(distillSQLTimeLayout)
+	err := s.Store.WithImmediateTx(ctx, func(conn *sql.Conn) error {
+		res, err := conn.ExecContext(ctx, `INSERT INTO cve_distill_docs
+			(id, cve_id, status, version, attempts, last_error, last_run_id, created_at, updated_at)
+			SELECT ?,?,?,?,?,?,?,?,?
+			WHERE NOT EXISTS (SELECT 1 FROM cve_distill_docs WHERE cve_id=?)`,
+			docID, cveID, string(status), version, 1, safeError, runID, now, now, cveID)
+		if err != nil {
+			return err
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			snap, err := queryDistillStateTx(ctx, conn, cveID)
+			if err == nil {
+				docID, version, finalStatus = snap.ID, snap.Version, snap.Status
+			}
+		}
+		return nil
+	})
+	if err != nil {
 		return docID, version, status, fmt.Errorf("distill: record failure state: %w", err)
 	}
-	return docID, version, status, nil
+	return docID, version, finalStatus, nil
+}
+
+func (s *Service) updateFailureStateIfCurrent(ctx context.Context, existing *domain.DistillDoc, cveID string, status domain.DistillStatus, safeError, runID string, attempts int) (string, int, domain.DistillStatus, error) {
+	finalID := existing.ID
+	finalVersion := existing.Version
+	finalStatus := status
+	now := s.nowUTC().Format(distillSQLTimeLayout)
+	err := s.Store.WithImmediateTx(ctx, func(conn *sql.Conn) error {
+		res, err := conn.ExecContext(ctx, `UPDATE cve_distill_docs SET status=?, attempts=?,
+			last_error=?, last_run_id=CASE WHEN ?<>'' THEN ? ELSE last_run_id END,
+			updated_at=?, completed_at=''
+			WHERE id=? AND cve_id=? AND version=? AND content_hash=? AND status=?`,
+			string(status), attempts, safeError, runID, runID, now,
+			existing.ID, cveID, existing.Version, existing.ContentHash, string(existing.Status))
+		if err != nil {
+			return err
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			// Another compile published or changed this document; never
+			// overwrite the winner with a stale failure state.
+			snap, err := queryDistillStateTx(ctx, conn, cveID)
+			if err == nil {
+				finalID, finalVersion, finalStatus = snap.ID, snap.Version, snap.Status
+			}
+			return nil
+		}
+		return nil
+	})
+	if err != nil {
+		return finalID, finalVersion, status, fmt.Errorf("distill: record failure state: %w", err)
+	}
+	return finalID, finalVersion, finalStatus, nil
+}
+
+func (s *Service) currentDistillState(ctx context.Context, cveID string) (distillStateSnapshot, error) {
+	var snap distillStateSnapshot
+	var status string
+	if err := s.Store.DB().QueryRowContext(ctx, `SELECT id, version, status FROM cve_distill_docs WHERE cve_id=?`, cveID).
+		Scan(&snap.ID, &snap.Version, &status); err != nil {
+		return snap, err
+	}
+	snap.Status = domain.DistillStatus(status)
+	return snap, nil
+}
+
+type distillStateSnapshot struct {
+	ID      string
+	Version int
+	Status  domain.DistillStatus
+}
+
+func queryDistillStateTx(ctx context.Context, conn *sql.Conn, cveID string) (distillStateSnapshot, error) {
+	var snap distillStateSnapshot
+	var status string
+	if err := conn.QueryRowContext(ctx, `SELECT id, version, status FROM cve_distill_docs WHERE cve_id=?`, cveID).
+		Scan(&snap.ID, &snap.Version, &status); err != nil {
+		return snap, err
+	}
+	snap.Status = domain.DistillStatus(status)
+	return snap, nil
 }
 
 func (s *Service) cleanupNewLakeItems(doc domain.DistillDoc, ideas []domain.AttackIdea) {
@@ -453,7 +549,16 @@ func (s *Service) cleanupSupersededLakeItems(previous *domain.DistillDoc) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), distillCleanupTimeout)
 	defer cancel()
-	_ = s.Lake.DeleteLakeItems(ctx, *previous, previous.Ideas)
+	if err := s.Lake.DeleteLakeItems(ctx, *previous, previous.Ideas); err != nil {
+		_ = s.appendDistillEvent(ctx, distillCleanupFailedEvt, distillCleanupFailedEventPayload{
+			CVEID:            previous.CVEID,
+			DocID:            previous.ID,
+			Version:          previous.Version,
+			Phase:            "superseded_lake_cleanup",
+			KnowledgeItemIDs: docKnowledgeItemIDs(*previous),
+			Error:            sanitizeErrorText(s.Redactor, "", nil, err),
+		})
+	}
 }
 
 // PromoteTrust moves a ready document, its ideas and their lake rows to
@@ -474,6 +579,11 @@ func (s *Service) PromoteTrust(ctx context.Context, cveID, note string) (domain.
 	if runes := len([]rune(note)); runes < distillMinPromoteNote || runes > distillMaxPromoteNote {
 		return zero, fmt.Errorf("distill: promotion note must be between %d and %d characters", distillMinPromoteNote, distillMaxPromoteNote)
 	}
+	release, err := s.acquireCompileLock(ctx, cveID)
+	if err != nil {
+		return zero, err
+	}
+	defer release()
 	doc, err := s.Store.GetDistillDocByCVE(ctx, cveID)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
@@ -494,7 +604,7 @@ func (s *Service) PromoteTrust(ctx context.Context, cveID, note string) (domain.
 		return *doc, err
 	}
 	now := s.nowUTC()
-	if err := s.promoteTrustRows(ctx, doc, now); err != nil {
+	if err := s.promoteTrustAtomic(ctx, doc, now); err != nil {
 		return *doc, err
 	}
 	doc.Trust = domain.KnowledgeTrustVerified
@@ -503,51 +613,59 @@ func (s *Service) PromoteTrust(ctx context.Context, cveID, note string) (domain.
 		doc.Ideas[idx].Trust = domain.KnowledgeTrustVerified
 		doc.Ideas[idx].UpdatedAt = now
 	}
-	if err := s.appendDistillEvent(ctx, distillTrustPromotedEvt, distillTrustEventPayload{
-		CVEID:            doc.CVEID,
-		DocID:            doc.ID,
-		Version:          doc.Version,
-		ContentHash:      doc.ContentHash,
-		KnowledgeItemIDs: docKnowledgeItemIDs(*doc),
-		From:             string(domain.KnowledgeTrustDerived),
-		To:               string(domain.KnowledgeTrustVerified),
-	}); err != nil {
-		return *doc, err
-	}
 	return *doc, nil
 }
 
-func (s *Service) promoteTrustRows(ctx context.Context, doc *domain.DistillDoc, now time.Time) error {
+func (s *Service) promoteTrustAtomic(ctx context.Context, doc *domain.DistillDoc, now time.Time) error {
 	// The corpus store exposes state/publish but not a trust-only update; this
-	// transaction promotes the doc and its ideas together without touching
-	// content, version, visibility or FTS text.
-	tx, err := s.Store.DB().BeginTx(ctx, nil)
+	// immediate transaction promotes the doc, its ideas and the audit event
+	// together without touching content, version, visibility or FTS text.
+	err := s.Store.WithImmediateTx(ctx, func(conn *sql.Conn) error {
+		formatted := now.Format(distillSQLTimeLayout)
+		res, err := conn.ExecContext(ctx, `UPDATE cve_distill_docs SET trust=?, updated_at=?
+			WHERE id=? AND version=? AND content_hash=? AND status=? AND trust=?`,
+			string(domain.KnowledgeTrustVerified), formatted, doc.ID, doc.Version, doc.ContentHash,
+			string(domain.DistillStatusReady), string(domain.KnowledgeTrustDerived))
+		if err != nil {
+			return fmt.Errorf("distill: promote document trust: %w", err)
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if n != 1 {
+			return fmt.Errorf("%w: document changed before promotion", ErrDistillPublishConflict)
+		}
+		if _, err := conn.ExecContext(ctx, `UPDATE cve_attack_ideas SET trust=?, updated_at=?
+			WHERE doc_id=? AND trust=?`, string(domain.KnowledgeTrustVerified), formatted,
+			doc.ID, string(domain.KnowledgeTrustDerived)); err != nil {
+			return fmt.Errorf("distill: promote idea trust: %w", err)
+		}
+		raw, err := json.Marshal(distillTrustEventPayload{
+			CVEID:            doc.CVEID,
+			DocID:            doc.ID,
+			Version:          doc.Version,
+			ContentHash:      doc.ContentHash,
+			KnowledgeItemIDs: docKnowledgeItemIDs(*doc),
+			From:             string(domain.KnowledgeTrustDerived),
+			To:               string(domain.KnowledgeTrustVerified),
+		})
+		if err != nil {
+			return fmt.Errorf("distill: encode trust audit event: %w", err)
+		}
+		if _, err := s.Store.AppendEventTx(ctx, conn, domain.Event{
+			Ts:          now,
+			Kind:        distillTrustPromotedEvt,
+			ActorType:   domain.EventActorSystem,
+			ActorID:     "distiller",
+			PayloadJSON: string(raw),
+		}); err != nil {
+			return fmt.Errorf("distill: append trust audit event: %w", err)
+		}
+		return nil
+	})
 	if err != nil {
 		return fmt.Errorf("distill: promote trust: %w", err)
-	}
-	defer tx.Rollback()
-	formatted := now.Format(distillSQLTimeLayout)
-	res, err := tx.ExecContext(ctx, `UPDATE cve_distill_docs SET trust=?, updated_at=?
-		WHERE id=? AND version=? AND content_hash=? AND status=? AND trust=?`,
-		string(domain.KnowledgeTrustVerified), formatted, doc.ID, doc.Version, doc.ContentHash,
-		string(domain.DistillStatusReady), string(domain.KnowledgeTrustDerived))
-	if err != nil {
-		return fmt.Errorf("distill: promote document trust: %w", err)
-	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return err
-	}
-	if n != 1 {
-		return fmt.Errorf("%w: document changed before promotion", ErrDistillPublishConflict)
-	}
-	if _, err := tx.ExecContext(ctx, `UPDATE cve_attack_ideas SET trust=?, updated_at=?
-		WHERE doc_id=? AND trust=?`, string(domain.KnowledgeTrustVerified), formatted,
-		doc.ID, string(domain.KnowledgeTrustDerived)); err != nil {
-		return fmt.Errorf("distill: promote idea trust: %w", err)
-	}
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("distill: promote trust commit: %w", err)
 	}
 	return nil
 }
@@ -565,6 +683,11 @@ func (s *Service) DeleteDoc(ctx context.Context, cveID string) error {
 	if !distillCVEPattern.MatchString(cveID) {
 		return fmt.Errorf("%w: %s", ErrDistillCVENotFound, cveID)
 	}
+	release, err := s.acquireCompileLock(ctx, cveID)
+	if err != nil {
+		return err
+	}
+	defer release()
 	doc, err := s.Store.GetDistillDocByCVE(ctx, cveID)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
@@ -575,18 +698,49 @@ func (s *Service) DeleteDoc(ctx context.Context, cveID string) error {
 	if err := s.Lake.DeleteLakeItems(ctx, *doc, doc.Ideas); err != nil {
 		return err
 	}
-	if err := s.Store.DeleteDistillDoc(ctx, cveID); err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			return fmt.Errorf("%w: %w", ErrDistillCVENotFound, err)
+	return s.deleteDocAtomic(ctx, doc)
+}
+
+func (s *Service) deleteDocAtomic(ctx context.Context, doc *domain.DistillDoc) error {
+	now := s.nowUTC()
+	err := s.Store.WithImmediateTx(ctx, func(conn *sql.Conn) error {
+		res, err := conn.ExecContext(ctx, `DELETE FROM cve_distill_docs
+			WHERE cve_id=? AND id=? AND version=? AND content_hash=?`,
+			doc.CVEID, doc.ID, doc.Version, doc.ContentHash)
+		if err != nil {
+			return fmt.Errorf("distill: delete document: %w", err)
 		}
-		return err
-	}
-	return s.appendDistillEvent(ctx, distillDeletedEvt, distillDeletedEventPayload{
-		CVEID:       doc.CVEID,
-		DocID:       doc.ID,
-		Version:     doc.Version,
-		ContentHash: doc.ContentHash,
+		n, err := res.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if n != 1 {
+			return fmt.Errorf("%w: document changed before deletion", ErrDistillPublishConflict)
+		}
+		raw, err := json.Marshal(distillDeletedEventPayload{
+			CVEID:       doc.CVEID,
+			DocID:       doc.ID,
+			Version:     doc.Version,
+			ContentHash: doc.ContentHash,
+		})
+		if err != nil {
+			return fmt.Errorf("distill: encode delete audit event: %w", err)
+		}
+		if _, err := s.Store.AppendEventTx(ctx, conn, domain.Event{
+			Ts:          now,
+			Kind:        distillDeletedEvt,
+			ActorType:   domain.EventActorSystem,
+			ActorID:     "distiller",
+			PayloadJSON: string(raw),
+		}); err != nil {
+			return fmt.Errorf("distill: append delete audit event: %w", err)
+		}
+		return nil
 	})
+	if err != nil {
+		return fmt.Errorf("distill: delete document: %w", err)
+	}
+	return nil
 }
 
 func docKnowledgeItemIDs(doc domain.DistillDoc) []string {

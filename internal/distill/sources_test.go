@@ -98,7 +98,7 @@ func TestSourceBundleCapsDedupAndMissingSources(t *testing.T) {
 	require.Equal(t, distillPOCBytes, len(pocBundle.Sources[0].Text))
 
 	h.seedCVE("CVE-2025-2003", nil)
-	source := h.seedSource("CVE-2025-2003", "src_writeup", "https://example.test/writeup", "Writeup source", "advisory", "summary")
+	source := h.seedSource("CVE-2025-2003", "src_writeup", "", "Writeup source", "advisory", "summary")
 	h.seedWriteup("CVE-2025-2003", "writeup_big", source, strings.Repeat("W", 20*1024))
 	writeupBundle, err := h.svc.BuildSourceBundle(ctx, "CVE-2025-2003")
 	require.NoError(t, err)
@@ -135,6 +135,19 @@ func TestSourceBundleCapsDedupAndMissingSources(t *testing.T) {
 
 	_, err = h.svc.BuildSourceBundle(ctx, "CVE-2099-0000")
 	require.ErrorIs(t, err, ErrDistillCVENotFound)
+}
+
+func TestSourceBundleDedupesSameURLSourceAndWriteup(t *testing.T) {
+	h := newCompileHarness(t)
+	ctx := context.Background()
+	h.seedCVE("CVE-2025-2025", nil)
+	source := h.seedSource("CVE-2025-2025", "src_same", "https://example.test/same", "Same source", "advisory", "source body")
+	h.seedWriteup("CVE-2025-2025", "writeup_same", source, "writeup body")
+	bundle, err := h.svc.BuildSourceBundle(ctx, "CVE-2025-2025")
+	require.NoError(t, err)
+	require.Len(t, bundle.Sources, 1, "URL dedupe applies across source and writeup")
+	require.Equal(t, "https://example.test/same", bundle.Sources[0].URL)
+	require.Equal(t, "kb_source:advisory", bundle.Sources[0].Kind)
 }
 
 func TestSourceBundleMetadataCap(t *testing.T) {

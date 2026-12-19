@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"rtresearch/internal/agents"
@@ -21,7 +22,7 @@ import (
 // provider key never appears in any error.
 var (
 	ErrProviderNotFound       = errors.New("distill: provider profile not found")
-	ErrProviderInvalid        = errors.New("distill: provider profile invalid")
+	ErrProviderInvalid        = errors.New("distill: provider profile invalid or inactive")
 	ErrDistillerUnavailable   = errors.New("distill: service unavailable")
 	ErrDistillInputTooLarge   = errors.New("distill: source bundle exceeds limits")
 	ErrDistillCVENotFound     = errors.New("distill: CVE not found")
@@ -44,6 +45,63 @@ type Service struct {
 	ProbeTools func() []string
 	Techniques func(ctx context.Context) ([]agents.DistillerTechnique, error)
 	Now        func() time.Time
+
+	compileLocks *compileLockRegistry
+}
+
+var compileLocksInit sync.Mutex
+
+type compileLockRegistry struct {
+	mu      sync.Mutex
+	entries map[string]*compileLock
+}
+
+type compileLock struct {
+	sem  chan struct{}
+	refs int
+}
+
+func (s *Service) acquireCompileLock(ctx context.Context, cveID string) (func(), error) {
+	if s == nil {
+		return nil, ErrDistillerUnavailable
+	}
+	compileLocksInit.Lock()
+	if s.compileLocks == nil {
+		s.compileLocks = &compileLockRegistry{entries: make(map[string]*compileLock)}
+	}
+	reg := s.compileLocks
+	compileLocksInit.Unlock()
+	return reg.acquire(ctx, cveID)
+}
+
+func (r *compileLockRegistry) acquire(ctx context.Context, key string) (func(), error) {
+	r.mu.Lock()
+	lock := r.entries[key]
+	if lock == nil {
+		lock = &compileLock{sem: make(chan struct{}, 1)}
+		r.entries[key] = lock
+	}
+	lock.refs++
+	r.mu.Unlock()
+	select {
+	case lock.sem <- struct{}{}:
+		return func() {
+			<-lock.sem
+			r.release(key, lock)
+		}, nil
+	case <-ctx.Done():
+		r.release(key, lock)
+		return nil, ctx.Err()
+	}
+}
+
+func (r *compileLockRegistry) release(key string, lock *compileLock) {
+	r.mu.Lock()
+	lock.refs--
+	if lock.refs == 0 {
+		delete(r.entries, key)
+	}
+	r.mu.Unlock()
 }
 
 // CompileOptions controls one compile attempt. Force recompiles even a
@@ -119,8 +177,17 @@ func (s *Service) Compile(ctx context.Context, cveID string, opts CompileOptions
 		return result, fmt.Errorf("%w: provider_profile_id is required", ErrProviderNotFound)
 	}
 	if err := s.ValidateSettings(ctx, settings); err != nil {
+		if errors.Is(err, ErrProviderNotFound) || errors.Is(err, ErrProviderInvalid) || errors.Is(err, ErrDistillerUnavailable) {
+			return result, err
+		}
+		return result, fmt.Errorf("%w: %v", ErrProviderInvalid, err)
+	}
+
+	release, err := s.acquireCompileLock(ctx, cveID)
+	if err != nil {
 		return result, err
 	}
+	defer release()
 
 	existing, err := s.Store.GetDistillDocByCVE(ctx, cveID)
 	if err != nil && !errors.Is(err, store.ErrNotFound) {

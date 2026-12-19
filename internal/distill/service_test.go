@@ -29,17 +29,37 @@ import (
 const compileTestProviderKey = "sk-live-compile-secret-1234567890"
 
 type fakeDistillGateway struct {
-	mu      sync.Mutex
-	calls   []gateway.CallRequest
-	results []gateway.CallResult
-	errs    []error
+	mu        sync.Mutex
+	calls     []gateway.CallRequest
+	results   []gateway.CallResult
+	errs      []error
+	delay     time.Duration
+	active    int
+	maxActive int
 }
 
 func (g *fakeDistillGateway) Call(ctx context.Context, req gateway.CallRequest) (gateway.CallResult, error) {
 	g.mu.Lock()
 	idx := len(g.calls)
 	g.calls = append(g.calls, req)
+	g.active++
+	if g.active > g.maxActive {
+		g.maxActive = g.active
+	}
+	delay := g.delay
 	g.mu.Unlock()
+	defer func() {
+		g.mu.Lock()
+		g.active--
+		g.mu.Unlock()
+	}()
+	if delay > 0 {
+		select {
+		case <-time.After(delay):
+		case <-ctx.Done():
+			return gateway.CallResult{}, ctx.Err()
+		}
+	}
 	if err := ctx.Err(); err != nil {
 		return gateway.CallResult{}, err
 	}
@@ -66,6 +86,27 @@ func (g *fakeDistillGateway) setResult(result gateway.CallResult) {
 	defer g.mu.Unlock()
 	g.results = []gateway.CallResult{result}
 	g.errs = nil
+}
+
+func (g *fakeDistillGateway) setDelay(delay time.Duration) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.delay = delay
+}
+
+func (g *fakeDistillGateway) maxConcurrent() int {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.maxActive
+}
+
+func (g *fakeDistillGateway) callAt(index int) gateway.CallRequest {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if index < 0 || index >= len(g.calls) {
+		return gateway.CallRequest{}
+	}
+	return g.calls[index]
 }
 
 func (g *fakeDistillGateway) setError(err error) {
@@ -279,6 +320,20 @@ func (h *compileHarness) doc(cveID string) *domain.DistillDoc {
 	return doc
 }
 
+func (h *compileHarness) eventCount(kind string) int {
+	h.t.Helper()
+	var count int
+	require.NoError(h.t, h.st.DB().QueryRow(`SELECT COUNT(*) FROM events WHERE kind=?`, kind).Scan(&count))
+	return count
+}
+
+func (h *compileHarness) attackHits(query string) int {
+	h.t.Helper()
+	hits, err := h.st.SearchAttackIdeas(context.Background(), domain.AttackIdeaQuery{Query: query, Limit: 10})
+	require.NoError(h.t, err)
+	return len(hits)
+}
+
 func (h *compileHarness) knowledgeCount() int {
 	h.t.Helper()
 	var count int
@@ -351,6 +406,162 @@ func gateResult(t *testing.T, out agents.DistillerOutput, usageID int64) gateway
 	return gateway.CallResult{Text: string(raw), UsageRecordID: usageID, StopReason: "stop"}
 }
 
+func TestCompileConcurrentSameCVE(t *testing.T) {
+	h := newCompileHarness(t)
+	ctx := context.Background()
+	h.seedProvider("profile-main", "active", domain.ProtocolOpenAIChat, []string{"model-a"})
+	h.seedSettings("profile-main", "model-a")
+	source := h.seedFullCVE("CVE-2025-1600")
+	h.gateway.setResult(gateResult(t, compileOutput("CVE-2025-1600", source.URL, source.ArtifactID, source.SHA256, []string{"http_probe"}), 601))
+	h.gateway.setDelay(120 * time.Millisecond)
+
+	var wg sync.WaitGroup
+	results := make([]CompileResult, 2)
+	errs := make([]error, 2)
+	for i := 0; i < 2; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			results[idx], errs[idx] = h.svc.Compile(ctx, "CVE-2025-1600", CompileOptions{Force: true})
+		}(i)
+	}
+	wg.Wait()
+	require.NoError(t, errs[0])
+	require.NoError(t, errs[1])
+	require.Equal(t, 1, h.gateway.maxConcurrent(), "same-CVE compiles must be serialized")
+	require.Equal(t, 2, h.gateway.callCount())
+	doc := h.doc("CVE-2025-1600")
+	require.NotNil(t, doc)
+	require.Equal(t, domain.DistillStatusReady, doc.Status)
+	require.Equal(t, 2, doc.Version)
+	require.Len(t, doc.Ideas, 1)
+	require.Equal(t, 2, h.knowledgeCount(), "only the winner's doc+idea lake rows remain")
+	require.Zero(t, h.provisionalCount())
+	require.Equal(t, 1, h.attackHits("shell"))
+	items, err := h.knowledge.ListByKind(ctx, string(domain.KnowledgeKindKBCVE), 10)
+	require.NoError(t, err)
+	require.Len(t, items, 1)
+	require.Equal(t, doc.KnowledgeItemID, items[0].ID)
+}
+
+func TestPromoteDeleteAuditAtomic(t *testing.T) {
+	h := newCompileHarness(t)
+	ctx := context.Background()
+	h.seedProvider("profile-main", "active", domain.ProtocolOpenAIChat, []string{"model-a"})
+	h.seedSettings("profile-main", "model-a")
+	source := h.seedFullCVE("CVE-2025-1700")
+	h.gateway.setResult(gateResult(t, compileOutput("CVE-2025-1700", source.URL, source.ArtifactID, source.SHA256, []string{"http_probe"}), 701))
+	_, err := h.svc.Compile(ctx, "CVE-2025-1700", CompileOptions{})
+	require.NoError(t, err)
+
+	_, err = h.st.DB().Exec(`CREATE TRIGGER fail_promote_event BEFORE INSERT ON events
+		WHEN NEW.kind='cve_distill_trust_promoted'
+		BEGIN SELECT RAISE(ABORT, 'forced trust audit failure'); END`)
+	require.NoError(t, err)
+	_, err = h.svc.PromoteTrust(ctx, "CVE-2025-1700", "verified by lab replay")
+	require.Error(t, err)
+	doc := h.doc("CVE-2025-1700")
+	require.Equal(t, domain.KnowledgeTrustDerived, doc.Trust, "failed audit must roll back doc trust")
+	require.Equal(t, domain.KnowledgeTrustDerived, doc.Ideas[0].Trust, "failed audit must roll back idea trust")
+	require.Zero(t, h.eventCount(distillTrustPromotedEvt))
+	_, err = h.st.DB().Exec(`DROP TRIGGER fail_promote_event`)
+	require.NoError(t, err)
+
+	_, err = h.svc.PromoteTrust(ctx, "CVE-2025-1700", "verified by lab replay")
+	require.NoError(t, err)
+	require.Equal(t, 1, h.eventCount(distillTrustPromotedEvt))
+
+	_, err = h.st.DB().Exec(`CREATE TRIGGER fail_delete_event BEFORE INSERT ON events
+		WHEN NEW.kind='cve_distill_deleted'
+		BEGIN SELECT RAISE(ABORT, 'forced delete audit failure'); END`)
+	require.NoError(t, err)
+	require.Error(t, h.svc.DeleteDoc(ctx, "CVE-2025-1700"))
+	require.NotNil(t, h.doc("CVE-2025-1700"), "failed audit must roll back doc deletion")
+	require.Zero(t, h.eventCount(distillDeletedEvt))
+	_, err = h.st.DB().Exec(`DROP TRIGGER fail_delete_event`)
+	require.NoError(t, err)
+	require.NoError(t, h.svc.DeleteDoc(ctx, "CVE-2025-1700"))
+	require.Nil(t, h.doc("CVE-2025-1700"))
+	require.Equal(t, 1, h.eventCount(distillDeletedEvt))
+}
+
+func TestSanitizeDistillerOutputRequiresRedactor(t *testing.T) {
+	h := newCompileHarness(t)
+	h.seedProvider("profile-main", "active", domain.ProtocolOpenAIChat, []string{"model-a"})
+	out := compileOutput("CVE-2025-1800", "", "", "", nil)
+	h.svc.Redactor = nil
+	_, err := h.svc.sanitizeDistillerOutput(out, "", nil)
+	require.ErrorIs(t, err, trajectory.ErrRedactorRequired)
+}
+
+func TestCompileWrapsStoredSettingsValidationErrors(t *testing.T) {
+	h := newCompileHarness(t)
+	ctx := context.Background()
+	h.seedProvider("profile-main", "active", domain.ProtocolOpenAIChat, []string{"model-a"})
+	h.seedSettings("profile-main", "model-a")
+	h.seedFullCVE("CVE-2025-1900")
+
+	_, err := h.st.DB().Exec(`UPDATE cve_distill_settings SET prompt_version='distill_v2' WHERE id=1`)
+	require.NoError(t, err)
+	_, err = h.svc.Compile(ctx, "CVE-2025-1900", CompileOptions{})
+	require.ErrorIs(t, err, ErrProviderInvalid)
+	require.NotErrorIs(t, err, ErrDistillerUnavailable)
+
+}
+
+func TestSupersededCleanupFailureAudited(t *testing.T) {
+	h := newCompileHarness(t)
+	ctx := context.Background()
+	h.seedProvider("profile-main", "active", domain.ProtocolOpenAIChat, []string{"model-a"})
+	h.seedSettings("profile-main", "model-a")
+	source := h.seedFullCVE("CVE-2025-1750")
+	h.gateway.setResult(gateResult(t, compileOutput("CVE-2025-1750", source.URL, source.ArtifactID, source.SHA256, []string{"http_probe"}), 711))
+	_, err := h.svc.Compile(ctx, "CVE-2025-1750", CompileOptions{})
+	require.NoError(t, err)
+	baseline := h.doc("CVE-2025-1750")
+	require.NotEmpty(t, baseline.KnowledgeItemID)
+	_, err = h.st.DB().Exec(fmt.Sprintf(`CREATE TRIGGER fail_old_lake_delete BEFORE DELETE ON knowledge_items
+		WHEN OLD.id='%s' BEGIN SELECT RAISE(ABORT, 'forced cleanup failure'); END`, baseline.KnowledgeItemID))
+	require.NoError(t, err)
+
+	h.gateway.setResult(gateResult(t, compileOutput("CVE-2025-1750", source.URL, source.ArtifactID, source.SHA256, []string{"http_probe"}), 712))
+	forced, err := h.svc.Compile(ctx, "CVE-2025-1750", CompileOptions{Force: true})
+	require.NoError(t, err)
+	require.Equal(t, 2, forced.Version)
+	require.Equal(t, 1, h.eventCount(distillCleanupFailedEvt))
+	_, err = h.st.DB().Exec(`DROP TRIGGER fail_old_lake_delete`)
+	require.NoError(t, err)
+}
+
+func TestRecordCompileFailureSkipsNewerDoc(t *testing.T) {
+	h := newCompileHarness(t)
+	ctx := context.Background()
+	h.seedProvider("profile-main", "active", domain.ProtocolOpenAIChat, []string{"model-a"})
+	h.seedSettings("profile-main", "model-a")
+	source := h.seedFullCVE("CVE-2025-1650")
+	h.gateway.setResult(gateResult(t, compileOutput("CVE-2025-1650", source.URL, source.ArtifactID, source.SHA256, []string{"http_probe"}), 801))
+	_, err := h.svc.Compile(ctx, "CVE-2025-1650", CompileOptions{})
+	require.NoError(t, err)
+	stale := h.doc("CVE-2025-1650")
+
+	h.gateway.setResult(gateResult(t, compileOutput("CVE-2025-1650", source.URL, source.ArtifactID, source.SHA256, []string{"http_probe"}), 802))
+	_, err = h.svc.Compile(ctx, "CVE-2025-1650", CompileOptions{Force: true})
+	require.NoError(t, err)
+	winner := h.doc("CVE-2025-1650")
+	require.Equal(t, 2, winner.Version)
+
+	id, version, status, err := h.svc.recordCompileFailure(ctx, stale, "CVE-2025-1650", domain.DistillStatusFailed, "stale failure", "drun_stale")
+	require.NoError(t, err)
+	require.Equal(t, winner.ID, id)
+	require.Equal(t, winner.Version, version)
+	require.Equal(t, winner.Status, status)
+	after := h.doc("CVE-2025-1650")
+	require.Equal(t, winner.Version, after.Version, "stale failure must not overwrite a newer publish")
+	require.Equal(t, winner.ContentHash, after.ContentHash)
+	require.Equal(t, domain.DistillStatusReady, after.Status)
+	require.Empty(t, after.LastError)
+}
+
 func TestCompileCacheAndProviderValidation(t *testing.T) {
 	h := newCompileHarness(t)
 	ctx := context.Background()
@@ -366,6 +577,9 @@ func TestCompileCacheAndProviderValidation(t *testing.T) {
 	require.Equal(t, 1, first.Version)
 	require.Equal(t, []int64{101}, first.UsageRecordIDs)
 	require.NotEmpty(t, first.DocID)
+	firstCall := h.gateway.callAt(0)
+	require.Equal(t, agents.RoleDistiller, firstCall.AgentRole)
+	require.Equal(t, agents.DistillPromptVersion, firstCall.PromptVersion)
 
 	doc := h.doc("CVE-2025-1001")
 	require.NotNil(t, doc)
@@ -525,20 +739,21 @@ func TestCompileNoPartialPublish(t *testing.T) {
 	baselineHash := baseline.ContentHash
 	baselineItems := h.knowledgeCount()
 
-	// Lake-ingest failure publishes nothing; the old content/version remains in
-	// the row but the doc is failed so it is not served as current.
+	// Lake-ingest failure publishes nothing and preserves the previous ready
+	// document status/content/version so it remains searchable.
 	h.svc.Lake = &LakeIngestor{Knowledge: &knowledge.Service{}}
 	h.gateway.setResult(gateResult(t, compileOutput("CVE-2025-9003", okSource.URL, okSource.ArtifactID, okSource.SHA256, []string{"http_probe"}), 203))
 	_, err = h.svc.Compile(ctx, "CVE-2025-9003", CompileOptions{Force: true})
 	require.Error(t, err)
 	h.svc.Lake = h.lake
 	doc = h.doc("CVE-2025-9003")
-	require.Equal(t, domain.DistillStatusFailed, doc.Status)
+	require.Equal(t, domain.DistillStatusReady, doc.Status)
 	require.Equal(t, 1, doc.Version)
 	require.Equal(t, baselineHash, doc.ContentHash)
-	require.NotEmpty(t, doc.LastError)
+	require.Empty(t, doc.LastError)
 	require.Equal(t, baselineItems, h.knowledgeCount())
 	require.Zero(t, h.provisionalCount())
+	require.Equal(t, 1, h.attackHits("shell"))
 
 	// Publish failure after provisional ingest: rollback keeps the old doc and
 	// the new provisional rows are hidden and cleaned up.
@@ -551,10 +766,11 @@ func TestCompileNoPartialPublish(t *testing.T) {
 	_, err = h.st.DB().Exec(`DROP TRIGGER fail_idea_insert`)
 	require.NoError(t, err)
 	doc = h.doc("CVE-2025-9003")
-	require.Equal(t, domain.DistillStatusFailed, doc.Status)
+	require.Equal(t, domain.DistillStatusReady, doc.Status)
 	require.Equal(t, 1, doc.Version)
 	require.Equal(t, baselineHash, doc.ContentHash)
 	require.Len(t, doc.Ideas, 1, "previous idea rows must survive rollback")
+	require.Equal(t, 1, h.attackHits("shell"))
 	require.Equal(t, baselineItems, h.knowledgeCount(), "new provisional rows must be removed")
 	require.Zero(t, h.provisionalCount())
 	items, err := h.knowledge.ListByKind(ctx, string(domain.KnowledgeKindKBCVE), 10)
@@ -593,6 +809,11 @@ func TestCompileVerifiedForcePromoteAndDelete(t *testing.T) {
 	ideaItems, err := h.knowledge.ListByKind(ctx, string(domain.KnowledgeKindTechniqueNote), 10)
 	require.NoError(t, err)
 	require.Equal(t, domain.KnowledgeTrustVerified, ideaItems[0].Trust)
+	require.Equal(t, 1, h.eventCount(distillTrustPromotedEvt))
+	require.Equal(t, 1, h.attackHits("shell"))
+	item, _, err := h.knowledge.Get(ctx, doc.KnowledgeItemID)
+	require.NoError(t, err)
+	blobID := item.ContentArtifactID
 
 	calls := h.gateway.callCount()
 	skipped, err := h.svc.Compile(ctx, "CVE-2025-1100", CompileOptions{})
@@ -601,6 +822,8 @@ func TestCompileVerifiedForcePromoteAndDelete(t *testing.T) {
 	require.Equal(t, "verified", skipped.Reason)
 	require.Equal(t, calls, h.gateway.callCount())
 
+	beforeVersion := doc.Version
+	beforeHash := doc.ContentHash
 	h.gateway.setResult(gateResult(t, compileOutput("CVE-2025-1100", source.URL, source.ArtifactID, source.SHA256, []string{"http_probe"}), 302))
 	forced, err := h.svc.Compile(ctx, "CVE-2025-1100", CompileOptions{Force: true})
 	require.NoError(t, err)
@@ -608,12 +831,23 @@ func TestCompileVerifiedForcePromoteAndDelete(t *testing.T) {
 	require.Equal(t, 2, forced.Version)
 	docPtr := h.doc("CVE-2025-1100")
 	require.Equal(t, domain.KnowledgeTrustDerived, docPtr.Trust)
-	require.Contains(t, docPtr.ProvenanceJSON, `"superseded_trust":"verified"`)
 	require.Equal(t, 2, h.knowledgeCount(), "old lake rows must be replaced")
+	var provenance map[string]any
+	require.NoError(t, json.Unmarshal([]byte(docPtr.ProvenanceJSON), &provenance))
+	require.Equal(t, "verified", provenance["superseded_trust"])
+	require.Equal(t, float64(beforeVersion), provenance["superseded_version"])
+	require.Equal(t, beforeHash, provenance["superseded_content_hash"])
+	require.Equal(t, 1, h.attackHits("shell"))
 
 	require.NoError(t, h.svc.DeleteDoc(ctx, "CVE-2025-1100"))
 	require.Nil(t, h.doc("CVE-2025-1100"))
 	require.Zero(t, h.knowledgeCount())
+	require.Equal(t, 0, h.attackHits("shell"))
+	require.Equal(t, 1, h.eventCount(distillDeletedEvt))
+	_, _, err = h.knowledge.Get(ctx, doc.KnowledgeItemID)
+	require.ErrorIs(t, err, store.ErrNotFound)
+	_, err = h.blobs.Get(ctx, blobID)
+	require.NoError(t, err, "content-addressed blob must be retained after deletion")
 	require.ErrorIs(t, h.svc.DeleteDoc(ctx, "CVE-2025-1100"), ErrDistillCVENotFound)
 }
 
