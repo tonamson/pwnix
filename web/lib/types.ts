@@ -1575,7 +1575,7 @@ export type DistillBatchResponse = {
 
 export type DistillControlResponse = {
   paused?: boolean;
-  status?: DistillStatusCounts;
+  status?: 'paused' | 'resumed' | string;
 };
 
 export type DistillRun = {
@@ -1598,15 +1598,10 @@ export type DistillRun = {
   updated_at?: string;
 };
 
-export type DistillStatus = {
-  ready: number;
-  pending: number;
-  running: number;
-  needs_review: number;
-  failed: number;
-  stale: number;
-  queue_active: number;
-  counts?: DistillStatusCounts;
+export type DistillStatusResponse = {
+  enabled: boolean;
+  paused: boolean;
+  status: DistillStatusCounts;
   runs?: {
     queued: number;
     running: number;
@@ -1616,6 +1611,8 @@ export type DistillStatus = {
   };
   last_run?: DistillRun | null;
 };
+
+export type DistillStatus = DistillStatusResponse;
 
 export type DistillDocsResponse = {
   data: DistillDocSummary[];

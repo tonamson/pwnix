@@ -207,8 +207,10 @@ export function distillRunStatusKey(status) {
 
 export function distillStatusCounts(status, settings) {
   const source = status && typeof status === 'object' ? status : {};
+  const nested =
+    source.status && typeof source.status === 'object' ? source.status : {};
   const counts =
-    source.counts && typeof source.counts === 'object' ? source.counts : source;
+    source.counts && typeof source.counts === 'object' ? source.counts : {};
   const fallback =
     settings &&
     settings.status &&
@@ -217,7 +219,12 @@ export function distillStatusCounts(status, settings) {
       : {};
 
   const pick = (key) => {
-    for (const candidate of [counts[key], source[key], fallback[key]]) {
+    for (const candidate of [
+      nested[key],
+      counts[key],
+      source[key],
+      fallback[key],
+    ]) {
       if (typeof candidate === 'number' && Number.isFinite(candidate)) {
         return candidate;
       }

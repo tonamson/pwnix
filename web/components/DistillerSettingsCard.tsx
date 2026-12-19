@@ -718,7 +718,14 @@ export default function DistillerSettingsCard() {
                 const counts = distillStatusCounts(status, settings);
                 const runQueue =
                   (status?.runs?.queued ?? 0) + (status?.runs?.running ?? 0);
-                const queueActive = counts.queue_active || runQueue;
+                const freshQueue = status?.status?.queue_active;
+                const hasFreshRuns = Boolean(status?.runs);
+                const queueActive =
+                  typeof freshQueue === 'number' && Number.isFinite(freshQueue)
+                    ? freshQueue
+                    : hasFreshRuns
+                      ? runQueue
+                      : counts.queue_active;
                 const lastRun = status?.last_run;
                 const lastRunAt = realTimestamp(
                   lastRun?.completed_at ||
