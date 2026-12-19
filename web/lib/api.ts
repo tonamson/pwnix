@@ -4,6 +4,9 @@ import {ApiError, parseErrorEnvelope} from '@/lib/apiErrors.mjs';
 import type {ApiErrorDetails} from '@/lib/apiErrors.mjs';
 import type {
   CuratorRunsQuery,
+  DistillDocsQuery,
+  DistillIdeasQuery,
+  DistillRunsQuery,
   KBSearchQuery,
   LogAuditExportQuery,
   LogEventsQuery,
@@ -51,6 +54,15 @@ import type {
   CuratorSettings,
   CuratorSettingsInput,
   CuratorStatus,
+  DistillCompileResponse,
+  DistillControlResponse,
+  DistillDocResponse,
+  DistillDocsResponse,
+  DistillIdeaResponse,
+  DistillPromoteResponse,
+  DistillSettings,
+  DistillSettingsInput,
+  DistillStatus,
   DownloadFile,
   EffectiveL3Rate,
   Engagement,
@@ -126,6 +138,9 @@ export {getToken, setToken};
 export {apiPaths};
 export type {
   CuratorRunsQuery,
+  DistillDocsQuery,
+  DistillIdeasQuery,
+  DistillRunsQuery,
   KBSearchQuery,
   LogAuditExportQuery,
   LogEventsQuery,
@@ -1173,6 +1188,84 @@ export function getCuratorRun(
   options: ApiRequestOptions = {},
 ): Promise<CuratorRun> {
   return apiFetch<CuratorRun>(apiPaths.curatorRun(id), {signal: options.signal});
+}
+
+// ---------------------------------------------------------------------------
+// CVE knowledge distiller settings, compile controls, docs and ideas
+// ---------------------------------------------------------------------------
+
+export function getDistillSettings(
+  options: ApiRequestOptions = {},
+): Promise<DistillSettings> {
+  return apiFetch<DistillSettings>(apiPaths.distillSettings(), {signal: options.signal});
+}
+
+export function updateDistillSettings(input: DistillSettingsInput): Promise<DistillSettings> {
+  return apiFetch<DistillSettings>(
+    apiPaths.distillSettings(),
+    jsonInit('PUT', input),
+  );
+}
+
+export function compileDistill(input: {
+  cve_id: string;
+  force?: boolean;
+}): Promise<DistillCompileResponse> {
+  return apiFetch<DistillCompileResponse>(
+    apiPaths.distillCompile(),
+    jsonInit('POST', input),
+  );
+}
+
+export function pauseDistill(): Promise<DistillControlResponse> {
+  return apiFetch<DistillControlResponse>(apiPaths.distillPause(), {method: 'POST'});
+}
+
+export function resumeDistill(): Promise<DistillControlResponse> {
+  return apiFetch<DistillControlResponse>(apiPaths.distillResume(), {method: 'POST'});
+}
+
+export function getDistillStatus(
+  options: ApiRequestOptions = {},
+): Promise<DistillStatus> {
+  return apiFetch<DistillStatus>(apiPaths.distillStatus(), {signal: options.signal});
+}
+
+export function getDistillDoc(
+  cveID: string,
+  options: ApiRequestOptions = {},
+): Promise<DistillDocResponse> {
+  return apiFetch<DistillDocResponse>(apiPaths.distillDoc(cveID), {signal: options.signal});
+}
+
+export function listDistillDocs(
+  params: DistillDocsQuery = {},
+  options: ApiRequestOptions = {},
+): Promise<DistillDocsResponse> {
+  return apiFetch<DistillDocsResponse>(apiPaths.distillDocs(params), {
+    signal: options.signal,
+  });
+}
+
+export function getDistillIdea(
+  id: string,
+  options: ApiRequestOptions = {},
+): Promise<DistillIdeaResponse> {
+  return apiFetch<DistillIdeaResponse>(apiPaths.distillIdea(id), {signal: options.signal});
+}
+
+export function promoteDistillDoc(
+  cveID: string,
+  input: {trust: 'verified'; note: string},
+): Promise<DistillPromoteResponse> {
+  return apiFetch<DistillPromoteResponse>(
+    apiPaths.distillPromote(cveID),
+    jsonInit('POST', input),
+  );
+}
+
+export async function deleteDistillDoc(cveID: string): Promise<void> {
+  await apiFetch<null>(apiPaths.distillDoc(cveID), {method: 'DELETE'});
 }
 
 // ---------------------------------------------------------------------------

@@ -1,0 +1,219 @@
+/* CVE distiller dossier additions. Scoped module classes only; the parent
+   CVE Library harness already supplies the page shell and type tokens. */
+
+.frame {
+  display: grid;
+  gap: 1rem;
+}
+
+.marker {
+  color: var(--muted);
+  font-size: 0.66rem;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+}
+
+.microLabel {
+  color: var(--muted);
+  font-size: 0.65rem;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+
+.notice {
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  padding: 0.6rem 0.75rem;
+  color: var(--muted);
+  font-size: 0.75rem;
+  line-height: 1.5;
+}
+
+.attention {
+  display: grid;
+  gap: 0.65rem;
+  border: 1px solid var(--warning);
+  background: color-mix(in srgb, var(--warning) 10%, transparent);
+  padding: 0.75rem;
+  color: var(--text);
+  font-size: 0.8rem;
+}
+
+.statusRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.emptyActions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.settingsLink {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  padding: 0.4rem 0.65rem;
+  color: var(--text);
+  font-size: 0.7rem;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  text-decoration: none;
+}
+
+.settingsLink:hover {
+  border-color: var(--primary);
+  color: var(--primary);
+}
+
+.settingsLink:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+
+.sectionGrid {
+  display: grid;
+  gap: 0.75rem;
+  border-top: 1px solid var(--border);
+  padding-top: 0.75rem;
+}
+
+.provenanceGrid {
+  display: grid;
+  gap: 1px;
+  border: 1px solid var(--border);
+  background: var(--border);
+}
+
+.provenanceCell {
+  background: var(--surface-2);
+  padding: 0.55rem 0.65rem;
+}
+
+.hash {
+  overflow-wrap: anywhere;
+  color: var(--muted);
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 0.65rem;
+  line-height: 1.5;
+}
+
+.chipList {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  list-style: none;
+  padding: 0;
+}
+
+.chip {
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  padding: 0.15rem 0.4rem;
+  color: var(--text);
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 0.65rem;
+  overflow-wrap: anywhere;
+}
+
+.ideaList {
+  display: grid;
+  gap: 0.75rem;
+  list-style: none;
+  padding: 0;
+}
+
+.idea {
+  border: 1px solid var(--border);
+  background: color-mix(in srgb, var(--surface-2) 60%, transparent);
+  padding: 0.75rem;
+}
+
+.docLink {
+  color: var(--primary);
+  font-size: 0.68rem;
+  letter-spacing: 0.06em;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.probeList {
+  display: grid;
+  gap: 0.5rem;
+  list-style: none;
+  padding: 0;
+}
+
+.probe {
+  border: 1px solid var(--border);
+  background: var(--surface);
+}
+
+.probeGrid {
+  display: grid;
+  gap: 1px;
+  background: var(--border);
+}
+
+.probeCell {
+  background: var(--surface);
+  padding: 0.45rem 0.55rem;
+  font-size: 0.72rem;
+}
+
+.raw {
+  border: 1px solid var(--border);
+  background: var(--surface);
+}
+
+.raw summary {
+  cursor: pointer;
+  padding: 0.65rem 0.75rem;
+  color: var(--text);
+  font-size: 0.7rem;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+
+.raw summary:hover {
+  color: var(--primary);
+}
+
+.rawPre {
+  max-height: 28rem;
+  overflow: auto;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  padding: 0.65rem;
+  color: var(--text);
+  font-size: 0.68rem;
+  line-height: 1.5;
+}
+
+@media (min-width: 640px) {
+  .sectionGrid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .provenanceGrid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .probeGrid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .frame,
+  .frame * {
+    animation: none !important;
+    transition: none !important;
+    scroll-behavior: auto !important;
+  }
+}

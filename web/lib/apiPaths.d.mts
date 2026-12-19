@@ -114,6 +114,33 @@ export type CuratorRunsQuery = {
   status?: string;
 };
 
+export type DistillRunsQuery = {
+  limit?: number | string;
+  offset?: number | string;
+  status?: string;
+};
+
+export type DistillDocsQuery = {
+  status?: string;
+  trust?: string;
+  cve_id?: string;
+  limit?: number | string;
+  offset?: number | string;
+};
+
+export type DistillIdeasQuery = {
+  query?: string;
+  target_context?: string;
+  stack?: string;
+  vuln_class?: string;
+  cwe?: string;
+  cve_id?: string;
+  tool?: string;
+  tactic?: string;
+  limit?: number | string;
+  offset?: number | string;
+};
+
 export type ApiPaths = {
   health: () => string;
   providers: () => string;
@@ -207,6 +234,19 @@ export type ApiPaths = {
   curatorPause: () => string;
   curatorResume: () => string;
   curatorStop: () => string;
+  distillSettings: () => string;
+  distillCompile: () => string;
+  distillBatch: () => string;
+  distillPause: () => string;
+  distillResume: () => string;
+  distillStatus: () => string;
+  distillRuns: (params?: DistillRunsQuery) => string;
+  distillRun: (id: string) => string;
+  distillDocs: (params?: DistillDocsQuery) => string;
+  distillDoc: (cveID: string) => string;
+  distillPromote: (cveID: string) => string;
+  distillIdeas: (params?: DistillIdeasQuery) => string;
+  distillIdea: (id: string) => string;
   kbSearch: (params?: KBSearchQuery) => string;
   kbStats: () => string;
   kbRebuildFTS: () => string;

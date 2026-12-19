@@ -1,0 +1,826 @@
+'use client';
+
+import {useEffect, useState, type ReactNode} from 'react';
+import {useLocale, useTranslations} from 'next-intl';
+import {Link} from '@/i18n/navigation';
+import {
+  Badge,
+  Button,
+  Card,
+  CardContent,
+  CardHeader,
+  CardTitle,
+  ErrorState,
+  Skeleton,
+  useToast,
+} from '@/components/ui';
+import {ApiError, compileDistill, getDistillDoc} from '@/lib/api';
+import {
+  formatDateTimeLocal,
+  formatNumber,
+  humanizeEnum,
+  statusTone,
+  type Tone,
+} from '@/lib/format';
+import {errorMessage} from '@/lib/run';
+import {isSafeUrl} from '@/lib/safeMarkdown.mjs';
+import {useToken} from '@/lib/token';
+import type {
+  AttackIdea,
+  DistillDoc,
+  DistillDocResponse,
+  DistillDocStatus,
+  DistillProbe,
+  DistillProvenance,
+  DistillReference,
+} from '@/lib/types';
+import distill from './distillHarness.module.css';
+
+const STATUS_LABEL_KEYS: Record<string, string> = {
+  pending: 'statusPending',
+  running: 'statusRunning',
+  ready: 'statusReady',
+  needs_review: 'statusNeedsReview',
+  failed: 'statusFailed',
+  stale: 'statusStale',
+};
+
+const TRUST_LABEL_KEYS: Record<string, string> = {
+  untrusted: 'trustUntrusted',
+  derived: 'trustDerived',
+  verified: 'trustVerified',
+};
+
+const RISK_LABEL_KEYS: Record<string, string> = {
+  low: 'riskLow',
+  medium: 'riskMedium',
+  high: 'riskHigh',
+};
+
+function asRecord(value: unknown): Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : {};
+}
+
+function parsedArray(value: unknown): unknown[] {
+  if (Array.isArray(value)) return value;
+  if (typeof value !== 'string' || value.trim() === '') return [];
+  try {
+    const parsed = JSON.parse(value);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function splitText(value: string): string[] {
+  return value
+    .split(/\r?\n|,\s*/)
+    .map((item) => item.trim())
+    .filter(Boolean);
+}
+
+function stringList(value: unknown): string[] {
+  const source = Array.isArray(value)
+    ? value
+    : typeof value === 'string'
+      ? splitText(value)
+      : parsedArray(value);
+  return source.filter(
+    (item): item is string => typeof item === 'string' && item.trim() !== '',
+  );
+}
+
+function fieldList(record: Record<string, unknown>, key: string): string[] {
+  const direct = stringList(record[key]);
+  if (direct.length > 0) return direct;
+  const json = stringList(record[`${key}_json`]);
+  if (json.length > 0) return json;
+  const text = stringList(record[`${key}_text`]);
+  if (text.length > 0) return text;
+  return stringList(record[`${key}_csv`]);
+}
+
+function referenceList(value: unknown): DistillReference[] {
+  const source = Array.isArray(value) ? value : parsedArray(value);
+  return source.filter(
+    (item): item is DistillReference =>
+      item !== null && typeof item === 'object' && !Array.isArray(item),
+  );
+}
+
+function probeList(value: unknown): DistillProbe[] {
+  const source = Array.isArray(value) ? value : parsedArray(value);
+  return source.filter(
+    (item): item is DistillProbe =>
+      item !== null && typeof item === 'object' && !Array.isArray(item),
+  );
+}
+
+function readProvenance(
+  response: DistillDocResponse,
+  doc: DistillDoc,
+): DistillProvenance {
+  const candidate = response.provenance ?? doc.provenance ?? doc.provenance_json;
+  if (candidate !== null && typeof candidate === 'object' && !Array.isArray(candidate)) {
+    return candidate as DistillProvenance;
+  }
+  if (typeof candidate === 'string' && candidate.trim() !== '') {
+    try {
+      return asRecord(JSON.parse(candidate)) as DistillProvenance;
+    } catch {
+      return {};
+    }
+  }
+  return {};
+}
+
+function provenanceString(
+  provenance: DistillProvenance,
+  key: string,
+  fallback?: string,
+): string {
+  const value = provenance[key];
+  if (typeof value === 'string' && value.trim() !== '') return value;
+  return fallback && fallback.trim() !== '' ? fallback : '';
+}
+
+function statusLabel(
+  status: DistillDocStatus | string | undefined,
+  t: (key: string) => string,
+): string {
+  const key = STATUS_LABEL_KEYS[status ?? ''];
+  if (key) return t(key);
+  return status ? humanizeEnum(status) : t('none');
+}
+
+function trustLabel(
+  trust: string | undefined,
+  t: (key: string) => string,
+): string {
+  const key = TRUST_LABEL_KEYS[trust ?? ''];
+  if (key) return t(key);
+  return trust ? humanizeEnum(trust) : t('none');
+}
+
+function trustTone(trust: string | undefined): Tone {
+  if (trust === 'verified') return 'success';
+  if (trust === 'derived') return 'warning';
+  if (trust === 'untrusted') return 'danger';
+  return 'neutral';
+}
+
+function riskLabel(
+  risk: string | undefined,
+  t: (key: string) => string,
+): string {
+  const key = RISK_LABEL_KEYS[risk ?? ''];
+  if (key) return t(key);
+  return risk ? humanizeEnum(risk) : t('none');
+}
+
+function isNotFound(err: unknown): boolean {
+  return (
+    err instanceof ApiError &&
+    (err.status === 404 || err.code === 'not_found' || err.code === 'cve_not_found')
+  );
+}
+
+function SafeExternalLink({href, children}: {href?: string; children: ReactNode}) {
+  if (!href) return null;
+  if (!isSafeUrl(href)) {
+    return <span className={distill.hash}>{children || href}</span>;
+  }
+  return (
+    <a
+      href={href}
+      target="_blank"
+      rel="noopener noreferrer"
+      className="break-all text-primary underline underline-offset-2 hover:opacity-80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+    >
+      {children || href}
+    </a>
+  );
+}
+
+function Field({label, value}: {label: string; value?: string}) {
+  if (!value) return null;
+  return (
+    <div className="min-w-0 space-y-1">
+      <dt className={distill.microLabel}>{label}</dt>
+      <dd className="whitespace-pre-wrap break-words text-sm text-text">{value}</dd>
+    </div>
+  );
+}
+
+function ListBlock({
+  label,
+  items,
+  ordered = false,
+}: {
+  label: string;
+  items: string[];
+  ordered?: boolean;
+}) {
+  if (items.length === 0) return null;
+  const List = ordered ? 'ol' : 'ul';
+  return (
+    <div className="space-y-1">
+      <h3 className={distill.microLabel}>{label}</h3>
+      <List
+        className={`${ordered ? 'list-decimal' : 'list-disc'} space-y-1 pl-5 text-sm text-text`}
+      >
+        {items.map((item, index) => (
+          <li key={`${item}-${index}`} className="break-words whitespace-pre-wrap">
+            {item}
+          </li>
+        ))}
+      </List>
+    </div>
+  );
+}
+
+function Chips({label, items}: {label: string; items: string[]}) {
+  if (items.length === 0) return null;
+  return (
+    <div className="space-y-1">
+      <span className={distill.microLabel}>{label}</span>
+      <ul className={distill.chipList}>
+        {items.map((item, index) => (
+          <li key={`${item}-${index}`} className={distill.chip}>
+            {item}
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+function ReferenceList({
+  label,
+  references,
+}: {
+  label: string;
+  references: DistillReference[];
+}) {
+  if (references.length === 0) return null;
+  return (
+    <div className="space-y-2">
+      <h3 className={distill.microLabel}>{label}</h3>
+      <ul className="space-y-2">
+        {references.map((reference, index) => (
+          <li key={`${reference.ref_id || reference.url || 'ref'}-${index}`} className="text-xs">
+            <SafeExternalLink href={reference.url}>
+              {reference.title || reference.ref_id || reference.url}
+            </SafeExternalLink>
+            {reference.sha256 ? (
+              <span className={`${distill.hash} block`}>{reference.sha256}</span>
+            ) : null}
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+function IdeaCard({idea, locale}: {idea: AttackIdea; locale: string}) {
+  const t = useTranslations('CveLibrary');
+  const record = idea as unknown as Record<string, unknown>;
+  const probes = probeList(record.suggested_probes);
+  if (probes.length === 0) probes.push(...probeList(record.suggested_probes_json));
+  const citations = referenceList(idea.citations);
+  if (citations.length === 0) citations.push(...referenceList(record.citations_json));
+  const trust = idea.trust || 'derived';
+
+  return (
+    <li className={distill.idea}>
+      <div className="space-y-3">
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          <div className="min-w-0 space-y-1">
+            <h3 className="break-words text-sm font-semibold text-text">{idea.title}</h3>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <Badge tone="neutral">{idea.pattern_type}</Badge>
+              <Badge tone={trustTone(trust)}>{trustLabel(trust, t)}</Badge>
+              <span className={distill.microLabel}>
+                {t('distiller.ideaConfidence')}:{' '}
+                {formatNumber(idea.confidence, locale)}
+              </span>
+            </div>
+          </div>
+          <a href="#distiller-knowledge-doc" className={distill.docLink}>
+            {t('distiller.viewFullDoc')}
+          </a>
+        </div>
+
+        <Field
+          label={t('distiller.hypothesis')}
+          value={idea.attack_hypothesis || ''}
+        />
+        <ListBlock
+          label={t('distiller.appliesWhen')}
+          items={fieldList(record, 'applies_when')}
+        />
+        <ListBlock
+          label={t('distiller.targetClues')}
+          items={fieldList(record, 'target_clues')}
+        />
+        <ListBlock
+          label={t('distiller.sourceSignals')}
+          items={fieldList(record, 'source_code_signals')}
+        />
+        <ListBlock
+          label={t('distiller.grepHeuristics')}
+          items={fieldList(record, 'grep_heuristics')}
+        />
+
+        {probes.length > 0 ? (
+          <div className="space-y-2">
+            <h3 className={distill.microLabel}>{t('distiller.probes')}</h3>
+            <ul className={distill.probeList}>
+              {probes.map((probe, index) => (
+                <li key={`${probe.tool || 'probe'}-${index}`} className={distill.probe}>
+                  <dl className={distill.probeGrid}>
+                    <div className={distill.probeCell}>
+                      <dt className={distill.microLabel}>{t('distiller.probeTool')}</dt>
+                      <dd className="break-words text-text">{probe.tool || t('none')}</dd>
+                    </div>
+                    <div className={distill.probeCell}>
+                      <dt className={distill.microLabel}>{t('distiller.probeIntent')}</dt>
+                      <dd className="break-words text-text">{probe.intent || t('none')}</dd>
+                    </div>
+                    <div className={distill.probeCell}>
+                      <dt className={distill.microLabel}>{t('distiller.probeSignal')}</dt>
+                      <dd className="break-words text-text">
+                        {probe.expected_signal || t('none')}
+                      </dd>
+                    </div>
+                    <div className={distill.probeCell}>
+                      <dt className={distill.microLabel}>{t('distiller.probeRisk')}</dt>
+                      <dd className="break-words text-text">
+                        {probe.risk ? riskLabel(probe.risk, t) : t('none')}
+                      </dd>
+                    </div>
+                  </dl>
+                </li>
+              ))}
+            </ul>
+          </div>
+        ) : null}
+
+        <Chips label={t('distiller.tools')} items={fieldList(record, 'tools')} />
+        <Chips label={t('distiller.cwe')} items={fieldList(record, 'cwe')} />
+        <Chips label={t('distiller.capec')} items={fieldList(record, 'capec')} />
+        <Chips
+          label={t('distiller.attackIds')}
+          items={fieldList(record, 'attack_technique_ids')}
+        />
+        <ReferenceList label={t('distiller.citations')} references={citations} />
+      </div>
+    </li>
+  );
+}
+
+export default function DistillerDossier({cveID}: {cveID: string}) {
+  const t = useTranslations('CveLibrary');
+  const locale = useLocale();
+  const {toast} = useToast();
+  const {token, ready} = useToken();
+
+  const [data, setData] = useState<DistillDocResponse | null>(null);
+  const [absent, setAbsent] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [loaded, setLoaded] = useState(false);
+  const [error, setError] = useState('');
+  const [retryTick, setRetryTick] = useState(0);
+  const [compiling, setCompiling] = useState(false);
+  const [queuedRun, setQueuedRun] = useState('');
+
+  useEffect(() => {
+    if (!ready || !token) return;
+    const controller = new AbortController();
+    let active = true;
+    setLoading(true);
+    setLoaded(false);
+    setError('');
+    setAbsent(false);
+    setData(null);
+
+    void (async () => {
+      try {
+        const result = await getDistillDoc(cveID, {signal: controller.signal});
+        if (!active || controller.signal.aborted) return;
+        if (result?.doc) {
+          setData(result);
+          setAbsent(false);
+        } else {
+          setData(null);
+          setAbsent(true);
+        }
+        setLoaded(true);
+      } catch (err) {
+        if (!active || controller.signal.aborted) return;
+        if (isNotFound(err)) {
+          setData(null);
+          setAbsent(true);
+        } else {
+          setError(errorMessage(err));
+        }
+        setLoaded(true);
+      } finally {
+        if (active) setLoading(false);
+      }
+    })();
+
+    return () => {
+      active = false;
+      controller.abort();
+    };
+  }, [cveID, ready, token, retryTick]);
+
+  async function handleCompile() {
+    setCompiling(true);
+    try {
+      const result = await compileDistill({
+        cve_id: cveID,
+        force: Boolean(data?.doc),
+      });
+      setQueuedRun(result.run_id);
+      toast({
+        title: t('distiller.compileQueued'),
+        description: t('distiller.compileQueuedDescription', {runId: result.run_id}),
+        tone: 'info',
+      });
+      setRetryTick((value) => value + 1);
+    } catch (err) {
+      toast({
+        title: t('distiller.compileError'),
+        description: errorMessage(err),
+        tone: 'danger',
+      });
+    } finally {
+      setCompiling(false);
+    }
+  }
+
+  const refresh = () => setRetryTick((value) => value + 1);
+
+  const shell = (children: ReactNode) => (
+    <section className={distill.frame} data-testid="distiller-dossier">
+      {children}
+    </section>
+  );
+
+  if (!ready) {
+    return shell(
+      <div className="space-y-3" aria-busy="true">
+        <p role="status" className="sr-only">
+          {t('distiller.loading')}
+        </p>
+        <Skeleton className="h-20" />
+        <Skeleton className="h-40" />
+      </div>,
+    );
+  }
+
+  if (!token) {
+    return shell(
+      <Card>
+        <CardHeader>
+          <CardTitle as="h3">{t('distiller.docTitle')}</CardTitle>
+        </CardHeader>
+        <CardContent className="space-y-3">
+          <p className="font-medium text-text">{t('distiller.unavailableTitle')}</p>
+          <p className="text-sm text-muted">{t('distiller.unavailableDescription')}</p>
+          <div className={distill.emptyActions}>
+            <Link href="/settings/cve-research" className={distill.settingsLink}>
+              {t('distiller.settingsLink')}
+            </Link>
+          </div>
+        </CardContent>
+      </Card>,
+    );
+  }
+
+  if (loading || !loaded) {
+    return shell(
+      <div className="space-y-3" aria-busy="true">
+        <p role="status" className="sr-only">
+          {t('distiller.loading')}
+        </p>
+        <Skeleton className="h-24" />
+        <Skeleton className="h-48" />
+      </div>,
+    );
+  }
+
+  if (error) {
+    return shell(
+      <ErrorState
+        title={t('distiller.loadErrorTitle')}
+        message={error}
+        onRetry={refresh}
+        retryLabel={t('distiller.retry')}
+      />,
+    );
+  }
+
+  if (absent || !data?.doc) {
+    return shell(
+      <Card data-testid="distiller-absent">
+        <CardHeader>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <CardTitle as="h3">{t('distiller.docTitle')}</CardTitle>
+            <Badge tone="warning">{t('distiller.absentStatus')}</Badge>
+          </div>
+        </CardHeader>
+        <CardContent className="space-y-3">
+          <p className="font-medium text-text">{t('distiller.absentTitle')}</p>
+          <p className="text-sm text-muted">{t('distiller.absentDescription')}</p>
+          {queuedRun ? (
+            <p role="status" className={distill.notice}>
+              {t('distiller.queuedRun', {runId: queuedRun})}
+            </p>
+          ) : null}
+          <div className={distill.emptyActions}>
+            <Button
+              size="sm"
+              loading={compiling}
+              disabled={compiling}
+              onClick={() => void handleCompile()}
+              data-testid="distiller-compile"
+            >
+              {compiling ? t('distiller.compiling') : t('distiller.compileKnowledge')}
+            </Button>
+            <Button variant="secondary" size="sm" onClick={refresh} disabled={loading}>
+              {t('distiller.refresh')}
+            </Button>
+            <Link href="/settings/cve-research" className={distill.settingsLink}>
+              {t('distiller.settingsLink')}
+            </Link>
+          </div>
+          <p className={distill.notice}>{t('distiller.staleSettingsHint')}</p>
+        </CardContent>
+      </Card>,
+    );
+  }
+
+  const doc = data.doc;
+  const record = doc as unknown as Record<string, unknown>;
+  const status = doc.status;
+  const stale = Boolean(data.stale) || status === 'stale';
+  const trust = doc.trust || data.trust || 'derived';
+  const ideas = Array.isArray(data.ideas) ? data.ideas : Array.isArray(doc.ideas) ? doc.ideas : [];
+  const references = referenceList(doc.references);
+  if (references.length === 0) references.push(...referenceList(record.references_json));
+  const citations = referenceList(data.citations);
+  const provenance = readProvenance(data, doc);
+  const contentHash = provenanceString(
+    provenance,
+    'content_hash',
+    doc.content_hash,
+  );
+  const sourceHash = provenanceString(provenance, 'source_hash', doc.source_hash);
+  const model = provenanceString(provenance, 'model', doc.model);
+  const promptVersion = provenanceString(
+    provenance,
+    'prompt_version',
+    doc.prompt_version,
+  );
+  const schemaVersion = provenanceString(
+    provenance,
+    'schema_version',
+    doc.schema_version,
+  );
+  const provider = provenanceString(
+    provenance,
+    'provider_name',
+    provenanceString(provenance, 'provider_profile_id', doc.provider_profile_id),
+  );
+  const generatedAt = provenanceString(
+    provenance,
+    'generated_at',
+    doc.completed_at || doc.updated_at,
+  );
+  const methodologyItems = fieldList(record, 'exploitation_methodology');
+  const methodology =
+    methodologyItems.length > 0
+      ? methodologyItems
+      : doc.methodology_text
+        ? splitText(doc.methodology_text)
+        : [];
+
+  const notice =
+    stale
+      ? t('distiller.staleNotice')
+      : status === 'needs_review'
+        ? t('distiller.needsReviewNotice')
+        : status === 'failed'
+          ? t('distiller.failedNotice')
+          : status === 'pending' || status === 'running'
+            ? t('distiller.pendingNotice')
+            : '';
+  const needsCompile = stale || status === 'needs_review' || status === 'failed';
+
+  return shell(
+    <>
+      <Card id="distiller-knowledge-doc" data-testid="distiller-knowledge-doc">
+        <CardHeader>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <CardTitle as="h3">{t('distiller.docTitle')}</CardTitle>
+            <span className={distill.marker}>{t('distiller.marker')}</span>
+          </div>
+          <p className="text-sm text-muted">{t('distiller.subtitle')}</p>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          <p className={distill.notice}>{t('distiller.readOnlyNotice')}</p>
+
+          <div className={distill.statusRow}>
+            <Badge tone={statusTone(status)}>{statusLabel(status, t)}</Badge>
+            <Badge tone={trustTone(trust)}>
+              {t('distiller.trustLabel')}: {trustLabel(trust, t)}
+            </Badge>
+            {data.untrusted !== false ? (
+              <Badge tone="warning">{t('distiller.untrustedBadge')}</Badge>
+            ) : null}
+            <span className={distill.microLabel}>
+              {t('distiller.versionLabel')}: {formatNumber(doc.version, locale)}
+            </span>
+            <span className={distill.microLabel}>
+              {t('distiller.confidence')}: {formatNumber(doc.confidence, locale)}
+            </span>
+          </div>
+
+          {queuedRun && (status === 'pending' || status === 'running' || stale) ? (
+            <p role="status" className={distill.notice}>
+              {t('distiller.queuedRun', {runId: queuedRun})}
+            </p>
+          ) : null}
+
+          {notice ? (
+            <div role="status" className={distill.attention}>
+              <p>{notice}</p>
+              <div className={distill.emptyActions}>
+                {needsCompile ? (
+                  <Button
+                    size="sm"
+                    loading={compiling}
+                    disabled={compiling}
+                    onClick={() => void handleCompile()}
+                    data-testid="distiller-compile"
+                  >
+                    {compiling
+                      ? t('distiller.compiling')
+                      : t('distiller.compileKnowledge')}
+                  </Button>
+                ) : null}
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={refresh}
+                  disabled={loading}
+                >
+                  {t('distiller.refresh')}
+                </Button>
+                <Link href="/settings/cve-research" className={distill.settingsLink}>
+                  {t('distiller.settingsLink')}
+                </Link>
+              </div>
+            </div>
+          ) : null}
+
+          <div className="flex flex-wrap items-center gap-2">
+            <h3 className="break-words text-base font-semibold text-text">
+              {doc.title || t('untitled')}
+            </h3>
+            {doc.vuln_class ? (
+              <span className="flex flex-wrap items-center gap-1.5">
+                <span className={distill.microLabel}>{t('distiller.classLabel')}</span>
+                <Badge tone="neutral">{doc.vuln_class}</Badge>
+              </span>
+            ) : null}
+          </div>
+
+          <Chips label={t('distiller.cwe')} items={fieldList(record, 'cwe')} />
+          <Chips label={t('distiller.capec')} items={fieldList(record, 'capec')} />
+
+          <dl className={distill.sectionGrid}>
+            <Field label={t('distiller.rootCause')} value={doc.root_cause} />
+            <Field label={t('distiller.component')} value={doc.affected_component} />
+            <Field label={t('distiller.primitive')} value={doc.attack_primitive} />
+            <Field label={t('distiller.dataFlow')} value={doc.data_flow} />
+          </dl>
+
+          <ListBlock
+            label={t('distiller.preconditions')}
+            items={fieldList(record, 'preconditions')}
+          />
+          <ListBlock
+            label={t('distiller.methodology')}
+            items={methodology}
+            ordered
+          />
+          <ListBlock
+            label={t('distiller.constraints')}
+            items={fieldList(record, 'constraints')}
+          />
+          <ListBlock
+            label={t('distiller.failureModes')}
+            items={fieldList(record, 'failure_modes')}
+          />
+
+          <dl className={distill.sectionGrid}>
+            <Field label={t('distiller.detection')} value={doc.detection} />
+            <Field label={t('distiller.remediation')} value={doc.remediation} />
+          </dl>
+
+          <ListBlock
+            label={t('distiller.futureHypotheses')}
+            items={fieldList(record, 'future_target_hypotheses')}
+          />
+          <ListBlock
+            label={t('distiller.gaps')}
+            items={fieldList(record, 'unresolved_gaps')}
+          />
+          <ReferenceList label={t('distiller.references')} references={references} />
+          {citations.length > 0 ? (
+            <ReferenceList label={t('distiller.citations')} references={citations} />
+          ) : null}
+
+          <div className="space-y-2">
+            <h3 className={distill.microLabel}>{t('distiller.provenance')}</h3>
+            <dl className={distill.provenanceGrid}>
+              <div className={distill.provenanceCell}>
+                <dt className={distill.microLabel}>{t('distiller.provider')}</dt>
+                <dd className="break-words text-text">{provider || t('none')}</dd>
+              </div>
+              <div className={distill.provenanceCell}>
+                <dt className={distill.microLabel}>{t('distiller.model')}</dt>
+                <dd className="break-words text-text">{model || t('none')}</dd>
+              </div>
+              <div className={distill.provenanceCell}>
+                <dt className={distill.microLabel}>{t('distiller.promptVersion')}</dt>
+                <dd className="break-words text-text">
+                  {promptVersion || t('none')}
+                </dd>
+              </div>
+              <div className={distill.provenanceCell}>
+                <dt className={distill.microLabel}>{t('distiller.schemaVersion')}</dt>
+                <dd className="break-words text-text">
+                  {schemaVersion || t('none')}
+                </dd>
+              </div>
+              <div className={distill.provenanceCell}>
+                <dt className={distill.microLabel}>{t('distiller.generatedAt')}</dt>
+                <dd className="break-words text-text">
+                  {generatedAt
+                    ? formatDateTimeLocal(generatedAt, locale)
+                    : t('none')}
+                </dd>
+              </div>
+              <div className={distill.provenanceCell}>
+                <dt className={distill.microLabel}>{t('distiller.contentHash')}</dt>
+                <dd className={distill.hash}>{contentHash || t('none')}</dd>
+              </div>
+              <div className={distill.provenanceCell}>
+                <dt className={distill.microLabel}>{t('distiller.sourceHash')}</dt>
+                <dd className={distill.hash}>{sourceHash || t('none')}</dd>
+              </div>
+            </dl>
+          </div>
+        </CardContent>
+      </Card>
+
+      <Card data-testid="distiller-attack-ideas">
+        <CardHeader>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <CardTitle as="h3">{t('distiller.ideasTitle')}</CardTitle>
+            <Badge tone="neutral">{formatNumber(ideas.length, locale)}</Badge>
+          </div>
+          <p className="text-sm text-muted">{t('distiller.ideasSubtitle')}</p>
+        </CardHeader>
+        <CardContent>
+          {ideas.length === 0 ? (
+            <p className="text-sm text-muted">{t('distiller.noIdeas')}</p>
+          ) : (
+            <ul className={distill.ideaList}>
+              {ideas.map((idea) => (
+                <IdeaCard key={idea.id} idea={idea} locale={locale} />
+              ))}
+            </ul>
+          )}
+        </CardContent>
+      </Card>
+
+      <details className={distill.raw} data-testid="distiller-raw">
+        <summary>{t('distiller.advancedRaw')}</summary>
+        <div className="space-y-2 p-3 pt-0">
+          <p className={distill.notice}>{t('distiller.advancedRawHint')}</p>
+          <pre className={distill.rawPre}>
+            <code>{JSON.stringify(data, null, 2)}</code>
+          </pre>
+        </div>
+      </details>
+    </>,
+  );
+}

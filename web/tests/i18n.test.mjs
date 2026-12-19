@@ -49,6 +49,26 @@ test('all message values are non-empty and keep matching placeholders', () => {
   }
 });
 
+test('CveLibrary distiller copy has EN/VI parity and independent translations', () => {
+  const en = JSON.parse(readFileSync(new URL('../messages/en.json', import.meta.url), 'utf8'));
+  const vi = JSON.parse(readFileSync(new URL('../messages/vi.json', import.meta.url), 'utf8'));
+  assert.ok(en.CveLibrary.distiller, 'en.CveLibrary.distiller exists');
+  assert.ok(vi.CveLibrary.distiller, 'vi.CveLibrary.distiller exists');
+  assert.deepEqual(
+    flatten(vi.CveLibrary.distiller).sort(),
+    flatten(en.CveLibrary.distiller).sort(),
+    'CveLibrary.distiller key parity',
+  );
+  for (const key of ['docTitle', 'ideasTitle', 'compileKnowledge', 'readOnlyNotice', 'riskLow']) {
+    assert.notEqual(
+      vi.CveLibrary.distiller[key],
+      en.CveLibrary.distiller[key],
+      `CveLibrary.distiller.${key} has independent VI copy`,
+    );
+  }
+});
+
+
 test('V2 V1 namespaces are present in both locales with independent copy', () => {
   const en = JSON.parse(readFileSync(new URL('../messages/en.json', import.meta.url), 'utf8'));
   const vi = JSON.parse(readFileSync(new URL('../messages/vi.json', import.meta.url), 'utf8'));

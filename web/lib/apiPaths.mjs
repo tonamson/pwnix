@@ -196,6 +196,45 @@ export const apiPaths = {
   curatorResume: () => '/api/v1/curator/resume',
   curatorStop: () => '/api/v1/curator/stop',
 
+  // CVE knowledge distiller settings, compile controls, corpus and ideas.
+  distillSettings: () => '/api/v1/settings/cve-knowledge-distiller',
+  distillCompile: () => '/api/v1/cve-distill/compile',
+  distillBatch: () => '/api/v1/cve-distill/batch',
+  distillPause: () => '/api/v1/cve-distill/pause',
+  distillResume: () => '/api/v1/cve-distill/resume',
+  distillStatus: () => '/api/v1/cve-distill/status',
+  distillRuns: (params = {}) =>
+    `/api/v1/cve-distill/runs${queryString({
+      limit: params.limit,
+      offset: params.offset,
+      status: params.status,
+    })}`,
+  distillRun: (id) => `/api/v1/cve-distill/runs/${encodeId(id)}`,
+  distillDocs: (params = {}) =>
+    `/api/v1/cve-distill/docs${queryString({
+      status: params.status,
+      trust: params.trust,
+      cve_id: params.cve_id,
+      limit: params.limit,
+      offset: params.offset,
+    })}`,
+  distillDoc: (cveID) => `/api/v1/cve-distill/docs/${encodeId(cveID)}`,
+  distillPromote: (cveID) => `/api/v1/cve-distill/docs/${encodeId(cveID)}/promote`,
+  distillIdeas: (params = {}) =>
+    `/api/v1/cve-distill/ideas${queryString({
+      query: params.query,
+      target_context: params.target_context,
+      stack: params.stack,
+      vuln_class: params.vuln_class,
+      cwe: params.cwe,
+      cve_id: params.cve_id,
+      tool: params.tool,
+      tactic: params.tactic,
+      limit: params.limit,
+      offset: params.offset,
+    })}`,
+  distillIdea: (id) => `/api/v1/cve-distill/ideas/${encodeId(id)}`,
+
   // Knowledge base search, entries, PoC text view and maintenance.
   kbSearch: (params = {}) =>
     `/api/v1/kb/search${queryString({

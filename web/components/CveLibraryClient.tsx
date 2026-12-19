@@ -40,6 +40,7 @@ import {statusHelpKey, statusLabelKey, severityLabelKey} from '@/lib/cveUiSimple
 import {isSafeUrl} from '@/lib/safeMarkdown.mjs';
 import {useToken} from '@/lib/token';
 import harness from './cveHarness.module.css';
+import DistillerDossier from './DistillerDossier';
 import type {
   KBEntry,
   KBHit,
@@ -940,6 +941,7 @@ function KbEntryDetail({
         </Card>
       </div>
 
+      <DistillerDossier cveID={cveId} />
 
       <div className="grid gap-6 lg:grid-cols-2">
         <Card>

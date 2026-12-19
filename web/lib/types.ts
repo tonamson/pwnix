@@ -1243,6 +1243,302 @@ export type KBRebuildFTSResponse = {
 };
 
 // ---------------------------------------------------------------------------
+// CVE knowledge distiller (dossier doc, attack ideas, settings, status)
+// ---------------------------------------------------------------------------
+
+export type DistillDocStatus =
+  | 'pending'
+  | 'running'
+  | 'ready'
+  | 'needs_review'
+  | 'failed'
+  | 'stale';
+
+export type DistillTrust = 'untrusted' | 'derived' | 'verified';
+
+export type DistillStatusCounts = {
+  ready: number;
+  pending: number;
+  running: number;
+  needs_review: number;
+  failed: number;
+  stale: number;
+  queue_active: number;
+};
+
+export type DistillReference = {
+  url?: string;
+  title?: string;
+  ref_id?: string;
+  artifact_id?: string;
+  sha256?: string;
+  license_note?: string;
+  trust?: string;
+};
+
+export type DistillCitation = DistillReference & {
+  kind?: string;
+  source?: string;
+};
+
+export type DistillProbe = {
+  tool?: string;
+  intent?: string;
+  expected_signal?: string;
+  risk?: string;
+};
+
+export type DistillProvenance = {
+  provider_profile_id?: string;
+  provider_name?: string;
+  model?: string;
+  prompt_version?: string;
+  schema_version?: string;
+  source_hash?: string;
+  content_hash?: string;
+  generated_at?: string;
+  [key: string]: unknown;
+};
+
+export type DistillSettings = {
+  enabled: boolean;
+  provider_profile_id: string;
+  provider_name?: string;
+  model: string;
+  models?: string[];
+  prompt_version: string;
+  max_output_tokens: number;
+  token_budget_per_run: number;
+  max_backlog: number;
+  batch_size: number;
+  max_attempts: number;
+  paused: boolean;
+  last_run_at?: string | null;
+  status?: DistillStatusCounts;
+  updated_at?: string;
+  updated_by?: string;
+};
+
+export type DistillSettingsInput = Partial<{
+  enabled: boolean;
+  provider_profile_id: string;
+  model: string;
+  prompt_version: string;
+  max_output_tokens: number;
+  token_budget_per_run: number;
+  max_backlog: number;
+  batch_size: number;
+  max_attempts: number;
+}>;
+
+export type DistillDoc = {
+  id: string;
+  cve_id: string;
+  status: DistillDocStatus;
+  version: number;
+  source_hash?: string;
+  model?: string;
+  prompt_version?: string;
+  schema_version?: string;
+  provider_profile_id?: string;
+  trust?: DistillTrust | string;
+  license_note?: string;
+  content_hash?: string;
+  knowledge_item_id?: string;
+  title?: string;
+  vuln_class?: string;
+  cwe?: string[];
+  capec?: string[];
+  root_cause?: string;
+  affected_component?: string;
+  preconditions?: string[];
+  attack_primitive?: string;
+  data_flow?: string;
+  exploitation_methodology?: string[];
+  methodology_text?: string;
+  constraints?: string[];
+  failure_modes?: string[];
+  detection?: string;
+  remediation?: string;
+  references?: DistillReference[];
+  future_target_hypotheses?: string[];
+  unresolved_gaps?: string[];
+  sources?: unknown[];
+  provenance?: DistillProvenance | string;
+  confidence?: number;
+  attempts?: number;
+  last_error?: string;
+  last_run_id?: string;
+  created_at?: string;
+  updated_at?: string;
+  completed_at?: string;
+  ideas?: AttackIdea[];
+  cwe_json?: string;
+  capec_json?: string;
+  preconditions_json?: string;
+  exploitation_methodology_json?: string;
+  constraints_json?: string;
+  failure_modes_json?: string;
+  references_json?: string;
+  future_target_hypotheses_json?: string;
+  unresolved_gaps_json?: string;
+  sources_json?: string;
+  provenance_json?: string;
+  doc_json?: string;
+};
+
+export type AttackIdea = {
+  id: string;
+  doc_id?: string;
+  cve_id: string;
+  vuln_class?: string;
+  title: string;
+  pattern_type: string;
+  applies_when?: string[];
+  target_clues?: string[];
+  source_code_signals?: string[];
+  grep_heuristics?: string[];
+  attack_hypothesis?: string;
+  suggested_probes?: DistillProbe[];
+  citations?: DistillCitation[];
+  tools?: string[];
+  cwe?: string[];
+  capec?: string[];
+  attack_technique_ids?: string[];
+  confidence?: number;
+  trust?: DistillTrust | string;
+  content_hash?: string;
+  knowledge_item_id?: string;
+  provenance?: DistillProvenance | string;
+  created_at?: string;
+  updated_at?: string;
+  applies_when_json?: string;
+  applies_when_text?: string;
+  target_clues_json?: string;
+  target_clues_text?: string;
+  source_code_signals_json?: string;
+  source_code_signals_text?: string;
+  grep_heuristics_json?: string;
+  grep_heuristics_text?: string;
+  suggested_probes_json?: string;
+  citations_json?: string;
+  tools_json?: string;
+  tools_csv?: string;
+  tools_text?: string;
+  cwe_json?: string;
+  cwe_csv?: string;
+  cwe_text?: string;
+  capec_json?: string;
+  capec_csv?: string;
+  capec_text?: string;
+  attack_technique_ids_json?: string;
+  attack_technique_ids_csv?: string;
+  attack_techniques_text?: string;
+  provenance_json?: string;
+};
+
+export type DistillDocResponse = {
+  doc: DistillDoc;
+  ideas?: AttackIdea[];
+  citations?: DistillCitation[];
+  provenance?: DistillProvenance | string;
+  knowledge_item_id?: string;
+  status?: DistillDocStatus;
+  stale?: boolean;
+  untrusted?: boolean;
+  trust?: DistillTrust | string;
+};
+
+export type DistillDocSummary = {
+  id: string;
+  cve_id: string;
+  status: DistillDocStatus;
+  version: number;
+  title?: string;
+  vuln_class?: string;
+  model?: string;
+  trust?: string;
+  confidence?: number;
+  content_hash?: string;
+  updated_at?: string;
+  completed_at?: string;
+};
+
+export type DistillIdeaResponse = {
+  idea: AttackIdea;
+  doc?: DistillDoc;
+  citations?: DistillCitation[];
+  provenance?: DistillProvenance | string;
+  content_hash?: string;
+  doc_version?: number;
+  trust?: DistillTrust | string;
+  untrusted?: boolean;
+};
+
+export type DistillCompileResponse = {
+  run_id: string;
+  job_id?: string;
+  cve_id: string;
+  status: DistillDocStatus | string;
+};
+
+export type DistillControlResponse = {
+  paused?: boolean;
+  status?: DistillStatusCounts;
+};
+
+export type DistillRun = {
+  id: string;
+  trigger?: string;
+  status?: string;
+  requested_by?: string;
+  model?: string;
+  prompt_version?: string;
+  cve_ids?: string[];
+  docs_compiled?: number;
+  docs_skipped?: number;
+  docs_failed?: number;
+  tokens_input?: number;
+  tokens_output?: number;
+  error?: string;
+  started_at?: string;
+  completed_at?: string;
+  created_at?: string;
+  updated_at?: string;
+};
+
+export type DistillStatus = {
+  ready: number;
+  pending: number;
+  running: number;
+  needs_review: number;
+  failed: number;
+  stale: number;
+  queue_active: number;
+  counts?: DistillStatusCounts;
+  runs?: {
+    queued: number;
+    running: number;
+    completed: number;
+    failed: number;
+    partial: number;
+  };
+  last_run?: DistillRun | null;
+};
+
+export type DistillDocsResponse = {
+  data: DistillDocSummary[];
+  total?: number;
+  limit?: number;
+  offset?: number;
+};
+
+export type DistillPromoteResponse = {
+  trust: string;
+  doc?: DistillDoc;
+};
+
+// ---------------------------------------------------------------------------
 // Curator settings, status, runs and control responses
 // ---------------------------------------------------------------------------
 
