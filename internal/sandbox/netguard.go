@@ -44,7 +44,7 @@ ENTRYPOINT ["/usr/local/bin/rtnet"]
 `
 
 var (
-	// ErrNoRTNetContainer is returned when EnsureL3Network is called before
+	// ErrNoRTNetContainer is returned when an L3 network provisioner is called before
 	// EnsureNet has started the rtnet container.
 	ErrNoRTNetContainer = errors.New("sandbox: rtnet container is not running")
 	segmentIDPattern    = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
@@ -405,13 +405,13 @@ func l3InfoFromNetwork(netInfo dind.NetworkInfo) (L3NetworkInfo, error) {
 	}, nil
 }
 
-// EnsureL3Network creates or reuses a deterministic internal per-engagement
+// EnsureEngagementL3Network creates or reuses a deterministic internal per-engagement
 // L3 segment network (rt-l3-<sanitized>) with a non-overlapping /24 allocated
 // inside 172.30.0.0/16, and attaches the rtnet container at static .2 with
 // alias "rtnet". Existing dind networks (egress/lab/default/L3) are inspected
 // before allocation; collisions bump within the bounded range and exhaustion
 // fails closed.
-func (m *Manager) EnsureL3Network(ctx context.Context, engagementID string) (L3NetworkInfo, error) {
+func (m *Manager) EnsureEngagementL3Network(ctx context.Context, engagementID string) (L3NetworkInfo, error) {
 	engine, err := m.requireEngine()
 	if err != nil {
 		return L3NetworkInfo{}, err
@@ -422,7 +422,7 @@ func (m *Manager) EnsureL3Network(ctx context.Context, engagementID string) (L3N
 	}
 	containerID := m.rtnetContainerID()
 	if strings.TrimSpace(containerID) == "" {
-		return L3NetworkInfo{}, fmt.Errorf("%w: call EnsureNet before EnsureL3Network", ErrNoRTNetContainer)
+		return L3NetworkInfo{}, fmt.Errorf("%w: call EnsureNet before EnsureEngagementL3Network", ErrNoRTNetContainer)
 	}
 
 	m.l3Mu.Lock()

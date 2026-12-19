@@ -114,8 +114,12 @@ func (s *sandboxWithoutEnsureNet) EnsureOfflineNetwork(ctx context.Context, enga
 	return s.inner.EnsureOfflineNetwork(ctx, engagementID)
 }
 
-func (s *sandboxWithoutEnsureNet) EnsureL3Network(ctx context.Context, engagementID string) (sandbox.L3NetworkInfo, error) {
-	return s.inner.EnsureL3Network(ctx, engagementID)
+func (s *sandboxWithoutEnsureNet) EnsureL3Network(ctx context.Context, st *store.Store, engagementID, segmentID string) (sandbox.L3NetworkInfo, error) {
+	return s.inner.EnsureL3Network(ctx, st, engagementID, segmentID)
+}
+
+func (s *sandboxWithoutEnsureNet) EnsureEngagementL3Network(ctx context.Context, engagementID string) (sandbox.L3NetworkInfo, error) {
+	return s.inner.EnsureEngagementL3Network(ctx, engagementID)
 }
 
 func (s *sandboxWithoutEnsureNet) ListL3Networks(ctx context.Context) ([]sandbox.L3NetworkInfo, error) {
@@ -2172,7 +2176,7 @@ func TestL3GatewayLabSmoke(t *testing.T) {
 	netClient := rtnet.NewAdminClient(endpoint.AdminURL, token, nil)
 	require.NoError(t, netClient.Health(ctx))
 	const engagementID = "lab-smoke"
-	info, err := manager.EnsureL3Network(ctx, engagementID)
+	info, err := manager.EnsureEngagementL3Network(ctx, engagementID)
 	if err != nil {
 		t.Fatalf("L3 gateway capability unavailable: EnsureL3Network failed: %v", err)
 	}

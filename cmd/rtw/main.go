@@ -292,24 +292,24 @@ func run() error {
 		return err
 	}
 
-	// V2 U1: after rtguard health succeeds, generate a second random admin
-	// token, ensure the shared rtnet container via EnsureNet (returns the
-	// existing GuardEndpoint), and fail closed unless the single rtnet admin
-	// client answers bearer-authenticated GET /admin/health.
+	// V2 U1/U2: generate a second random admin token and try to ensure the
+	// shared rtnet container. rtnet unavailability must only fail gateway-mode
+	// manifests closed; non-gateway tools and the rest of rtw keep running.
 	netAdminToken, err := generateAdminToken()
 	if err != nil {
 		logger.Error("generate rtnet admin token", "error", err)
 		return err
 	}
-	netEndpoint, err := manager.EnsureNet(ctx, netAdminToken)
-	if err != nil {
-		logger.Error("ensure rtnet", "error", err)
-		return err
-	}
-	netAdminClient, err := newRTNetAdminClient(ctx, netEndpoint, netAdminToken, nil)
-	if err != nil {
-		logger.Error("verify rtnet admin", "error", err)
-		return err
+	var netAdminClient *rtnet.AdminClient
+	netEndpoint, netErr := manager.EnsureNet(ctx, netAdminToken)
+	if netErr != nil {
+		logger.Warn("rtnet unavailable; gateway tools will fail closed", "error", netErr)
+	} else {
+		netAdminClient, netErr = newRTNetAdminClient(ctx, netEndpoint, netAdminToken, nil)
+		if netErr != nil {
+			logger.Warn("rtnet health check failed; gateway tools will fail closed", "error", netErr)
+			netAdminClient = nil
+		}
 	}
 
 	q := queue.NewSQLite(st.DB())
@@ -406,7 +406,11 @@ func run() error {
 		logger.Warn("startup orphan reconcile failed", "error", err)
 	}
 	logger.Info("rtguard ready", "admin_url", guard.AdminURL, "container_id", guard.ContainerID)
-	logger.Info("rtnet ready", "admin_url", netEndpoint.AdminURL, "container_id", netEndpoint.ContainerID)
+	if netErr == nil && netAdminClient != nil {
+		logger.Info("rtnet ready", "admin_url", netEndpoint.AdminURL, "container_id", netEndpoint.ContainerID)
+	} else {
+		logger.Warn("rtnet degraded; only gateway-mode tools are affected")
+	}
 	logger.Info("rtw ready", "worker_id", cfg.WorkerID)
 
 	schedCtx, cancelSched := context.WithCancel(ctx)
@@ -623,13 +627,21 @@ func buildToolExecutor(
 	netAdminToken string,
 ) *toolexec.Executor {
 	return &toolexec.Executor{
-		Store:           st,
-		Artifacts:       artStore,
-		Sandbox:         manager,
-		Guard:           guard,
-		NetGuard:        netClient,
-		NetAudit:        netClient,
-		AuditStore:      st,
+		Store:      st,
+		Artifacts:  artStore,
+		Sandbox:    manager,
+		Guard:      guard,
+		NetGuard:   netClient,
+		NetAudit:   netClient,
+		AuditStore: st,
+		L3: &toolexec.L3Gateway{
+			Store:   st,
+			Sandbox: manager,
+			Client:  netClient,
+			Rates:   toolexec.StoreRateResolver{Store: st},
+			Now:     time.Now,
+			Events:  st,
+		},
 		Resolver:        net.DefaultResolver,
 		Now:             time.Now,
 		ProxySecret:     proxySecret,

@@ -67,10 +67,32 @@ type AllowRule struct {
 	Protocol string `json:"protocol"`
 }
 
-// EngagementNetPolicy is the L3 network policy for one engagement.
+// EngagementNetPolicy is the L3 network policy for one engagement. The
+// legacy single-segment fields are retained for M6 compatibility and mirror
+// the first/default segment; Segments is the additive U2 per-segment map
+// keyed by segment ID.
 type EngagementNetPolicy struct {
 	SegmentName string      `json:"segment_name"`
 	SegmentID   string      `json:"segment_id"`
+	SegmentCIDR string      `json:"segment_cidr"`
+	Allow       []AllowRule `json:"allow"`
+	Exclude     []string    `json:"exclude"`
+	DNSAllow    []string    `json:"dns_allow"`
+	Rate        RatePolicy  `json:"rate"`
+
+	// Segments is the U2 additive per-(engagement, segment) policy map. A
+	// map entry with the same segment ID as the legacy top-level fields must
+	// be identical (the admin handler mirrors them on segment pushes).
+	Segments map[string]SegmentPolicy `json:"segments,omitempty"`
+}
+
+// SegmentPolicy is the L3 policy for exactly one engagement segment. Every
+// allow rule emitted by U2 gateway preparation has an explicit single port or
+// port range and a tcp/udp protocol; the legacy Port:"any" form remains valid
+// only for M6 compatibility snapshots.
+type SegmentPolicy struct {
+	SegmentID   string      `json:"segment_id"`
+	SegmentName string      `json:"segment_name"`
 	SegmentCIDR string      `json:"segment_cidr"`
 	Allow       []AllowRule `json:"allow"`
 	Exclude     []string    `json:"exclude"`
@@ -100,6 +122,8 @@ func (s PolicySnapshot) Validate() error {
 }
 
 // ValidateSnapshot performs strict, fail-closed validation of every field.
+// It validates both the M6 legacy engagement-level fields and the additive
+// per-segment map.
 func ValidateSnapshot(snapshot PolicySnapshot) error {
 	if snapshot.Version <= 0 {
 		return errors.New("snapshot version must be positive")
@@ -112,10 +136,11 @@ func ValidateSnapshot(snapshot PolicySnapshot) error {
 		ids = append(ids, id)
 	}
 	sort.Strings(ids)
-	seenSegments := make(map[string]string, len(ids))
+	seenSegmentNames := make(map[string]string, len(ids))
 	type seenSegmentPrefix struct {
-		id     string
-		prefix netip.Prefix
+		engagementID string
+		segmentID    string
+		prefix       netip.Prefix
 	}
 	seenPrefixes := make([]seenSegmentPrefix, 0, len(ids))
 	for _, id := range ids {
@@ -123,62 +148,166 @@ func ValidateSnapshot(snapshot PolicySnapshot) error {
 			return fmt.Errorf("engagement %q: %w", id, err)
 		}
 		policy := snapshot.Engagements[id]
-		if err := validateEngagementNetPolicy(policy); err != nil {
+		segments, err := effectiveSegmentPolicies(policy)
+		if err != nil {
 			return fmt.Errorf("engagement %q: %w", id, err)
 		}
-		if other, ok := seenSegments[policy.SegmentName]; ok && other != id {
-			return fmt.Errorf("engagement %q: segment name %q already used by engagement %q", id, policy.SegmentName, other)
-		}
-		seenSegments[policy.SegmentName] = id
-		prefix, err := parseSegmentPrefix(policy.SegmentCIDR)
-		if err != nil {
-			return fmt.Errorf("engagement %q: invalid segment cidr: %w", id, err)
-		}
-		for _, other := range seenPrefixes {
-			if prefix.Overlaps(other.prefix) {
-				return fmt.Errorf("engagement %q: segment cidr %s overlaps engagement %q segment cidr %s",
-					id, prefix, other.id, other.prefix)
+		seenIDs := make(map[string]bool, len(segments))
+		for _, segment := range segments {
+			if seenIDs[segment.SegmentID] {
+				return fmt.Errorf("engagement %q: duplicate segment id %q", id, segment.SegmentID)
 			}
+			seenIDs[segment.SegmentID] = true
+			if other, ok := seenSegmentNames[segment.SegmentName]; ok {
+				return fmt.Errorf("engagement %q: segment name %q already used by engagement %q", id, segment.SegmentName, other)
+			}
+			seenSegmentNames[segment.SegmentName] = id
+			prefix, err := parseSegmentPrefix(segment.SegmentCIDR)
+			if err != nil {
+				return fmt.Errorf("engagement %q segment %q: invalid segment cidr: %w", id, segment.SegmentID, err)
+			}
+			for _, other := range seenPrefixes {
+				if prefix.Overlaps(other.prefix) {
+					return fmt.Errorf("engagement %q segment %q cidr %s overlaps engagement %q segment %q cidr %s",
+						id, segment.SegmentID, prefix, other.engagementID, other.segmentID, other.prefix)
+				}
+			}
+			seenPrefixes = append(seenPrefixes, seenSegmentPrefix{engagementID: id, segmentID: segment.SegmentID, prefix: prefix})
 		}
-		seenPrefixes = append(seenPrefixes, seenSegmentPrefix{id: id, prefix: prefix})
 	}
 	return nil
+}
+
+// ValidateSegmentPolicy validates one U2 gateway segment policy. Unlike
+// ValidateSnapshot it rejects the legacy Port:"any" form: every allow rule
+// pushed through /admin/policy/segment must name an explicit single port or
+// port range and a tcp/udp protocol.
+func ValidateSegmentPolicy(segment SegmentPolicy) error {
+	return validateSegmentPolicy(segment, true)
+}
+
+func effectiveSegmentPolicies(policy EngagementNetPolicy) ([]SegmentPolicy, error) {
+	hasLegacy := policy.SegmentID != "" || policy.SegmentName != "" || policy.SegmentCIDR != ""
+	if !hasLegacy && len(policy.Segments) == 0 {
+		return nil, errors.New("engagement must contain at least one segment")
+	}
+	byID := make(map[string]SegmentPolicy, len(policy.Segments)+1)
+	if hasLegacy {
+		legacy := SegmentPolicy{
+			SegmentID:   policy.SegmentID,
+			SegmentName: policy.SegmentName,
+			SegmentCIDR: policy.SegmentCIDR,
+			Allow:       policy.Allow,
+			Exclude:     policy.Exclude,
+			DNSAllow:    policy.DNSAllow,
+			Rate:        policy.Rate,
+		}
+		if err := validateSegmentPolicy(legacy, false); err != nil {
+			return nil, fmt.Errorf("legacy segment: %w", err)
+		}
+		byID[legacy.SegmentID] = legacy
+	}
+	for key, segment := range policy.Segments {
+		if key != segment.SegmentID {
+			return nil, fmt.Errorf("segment map key %q does not match segment id %q", key, segment.SegmentID)
+		}
+		if err := validateSegmentPolicy(segment, false); err != nil {
+			return nil, fmt.Errorf("segment %q: %w", segment.SegmentID, err)
+		}
+		if existing, ok := byID[segment.SegmentID]; ok {
+			if !segmentPoliciesEquivalent(existing, segment) {
+				return nil, fmt.Errorf("segment %q does not match its mirrored legacy top-level fields", segment.SegmentID)
+			}
+			continue
+		}
+		byID[segment.SegmentID] = segment
+	}
+	ids := make([]string, 0, len(byID))
+	for id := range byID {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	out := make([]SegmentPolicy, 0, len(ids))
+	for _, id := range ids {
+		out = append(out, byID[id])
+	}
+	return out, nil
+}
+
+func validateSegmentPolicy(segment SegmentPolicy, strictPorts bool) error {
+	if strings.TrimSpace(segment.SegmentID) == "" || !segmentIDRe.MatchString(segment.SegmentID) {
+		return fmt.Errorf("invalid segment id %q", segment.SegmentID)
+	}
+	if !segmentNameRe.MatchString(segment.SegmentName) {
+		return fmt.Errorf("invalid segment name %q", segment.SegmentName)
+	}
+	if _, err := parseSegmentPrefix(segment.SegmentCIDR); err != nil {
+		return fmt.Errorf("invalid segment cidr: %w", err)
+	}
+	for i, rule := range segment.Allow {
+		if err := validateAllowRule(rule); err != nil {
+			return fmt.Errorf("allow[%d]: %w", i, err)
+		}
+		if strictPorts {
+			if rule.Port == "any" {
+				return fmt.Errorf("allow[%d]: port \"any\" is not allowed for segment pushes", i)
+			}
+			if _, _, any, err := parsePortSpec(rule.Port); err != nil || any {
+				return fmt.Errorf("allow[%d]: explicit port or range is required", i)
+			}
+		}
+	}
+	for i, exclude := range segment.Exclude {
+		if _, err := canonicalAddrOrPrefix(exclude, true); err != nil {
+			return fmt.Errorf("exclude[%d]: %w", i, err)
+		}
+	}
+	for i, domainName := range segment.DNSAllow {
+		if err := validateDNSAllow(domainName); err != nil {
+			return fmt.Errorf("dns_allow[%d]: %w", i, err)
+		}
+	}
+	if err := validateRatePolicy(segment.Rate); err != nil {
+		return fmt.Errorf("rate: %w", err)
+	}
+	return nil
+}
+
+func segmentPoliciesEquivalent(a, b SegmentPolicy) bool {
+	if a.SegmentID != b.SegmentID || a.SegmentName != b.SegmentName ||
+		a.SegmentCIDR != b.SegmentCIDR || a.Rate != b.Rate {
+		return false
+	}
+	aAllow := make([]string, 0, len(a.Allow))
+	for _, rule := range a.Allow {
+		aAllow = append(aAllow, allowRuleSortKey(rule))
+	}
+	bAllow := make([]string, 0, len(b.Allow))
+	for _, rule := range b.Allow {
+		bAllow = append(bAllow, allowRuleSortKey(rule))
+	}
+	sort.Strings(aAllow)
+	sort.Strings(bAllow)
+	if strings.Join(aAllow, "\x00") != strings.Join(bAllow, "\x00") {
+		return false
+	}
+	aExclude := append([]string(nil), a.Exclude...)
+	bExclude := append([]string(nil), b.Exclude...)
+	sort.Strings(aExclude)
+	sort.Strings(bExclude)
+	if strings.Join(aExclude, "\x00") != strings.Join(bExclude, "\x00") {
+		return false
+	}
+	aDNS := append([]string(nil), a.DNSAllow...)
+	bDNS := append([]string(nil), b.DNSAllow...)
+	sort.Strings(aDNS)
+	sort.Strings(bDNS)
+	return strings.Join(aDNS, "\x00") == strings.Join(bDNS, "\x00")
 }
 
 func validateEngagementID(id string) error {
 	if !engagementIDRe.MatchString(id) {
 		return fmt.Errorf("invalid engagement id %q", id)
-	}
-	return nil
-}
-
-func validateEngagementNetPolicy(policy EngagementNetPolicy) error {
-	if !segmentNameRe.MatchString(policy.SegmentName) {
-		return fmt.Errorf("invalid segment name %q", policy.SegmentName)
-	}
-	if !segmentIDRe.MatchString(policy.SegmentID) {
-		return fmt.Errorf("invalid segment id %q", policy.SegmentID)
-	}
-	if _, err := parseSegmentPrefix(policy.SegmentCIDR); err != nil {
-		return fmt.Errorf("invalid segment cidr: %w", err)
-	}
-	for i, rule := range policy.Allow {
-		if err := validateAllowRule(rule); err != nil {
-			return fmt.Errorf("allow[%d]: %w", i, err)
-		}
-	}
-	for i, exclude := range policy.Exclude {
-		if _, err := canonicalAddrOrPrefix(exclude, true); err != nil {
-			return fmt.Errorf("exclude[%d]: %w", i, err)
-		}
-	}
-	for i, domain := range policy.DNSAllow {
-		if err := validateDNSAllow(domain); err != nil {
-			return fmt.Errorf("dns_allow[%d]: %w", i, err)
-		}
-	}
-	if err := validateRatePolicy(policy.Rate); err != nil {
-		return fmt.Errorf("rate: %w", err)
 	}
 	return nil
 }

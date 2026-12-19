@@ -91,9 +91,16 @@ type SandboxRunner interface {
 	EnsureEngagementNetwork(ctx context.Context, engagementID, proxySecret string) (sandbox.NetworkInfo, error)
 	EnsureResearchNetwork(ctx context.Context, engagementID, proxySecret string) (sandbox.NetworkInfo, error)
 	EnsureOfflineNetwork(ctx context.Context, engagementID string) (sandbox.NetworkInfo, error)
-	EnsureL3Network(ctx context.Context, engagementID string) (sandbox.L3NetworkInfo, error)
+	EnsureL3Network(ctx context.Context, st *store.Store, engagementID, segmentID string) (sandbox.L3NetworkInfo, error)
 	ListL3Networks(ctx context.Context) ([]sandbox.L3NetworkInfo, error)
 	RunTool(ctx context.Context, spec sandbox.ToolRunSpec) (sandbox.ToolRunResult, error)
+}
+
+// engagementL3Provider is the M6/U1 per-engagement L3 compatibility surface.
+// Gateway execution prefers GatewayController (per U2 segment) when wired and
+// otherwise falls back to this path for legacy callers/tests.
+type engagementL3Provider interface {
+	EnsureEngagementL3Network(ctx context.Context, engagementID string) (sandbox.L3NetworkInfo, error)
 }
 
 // NetGuard abstracts the rtnet admin policy push API.
@@ -198,14 +205,17 @@ type ExecuteResult struct {
 
 // Executor performs the complete tool execution pipeline.
 type Executor struct {
-	Store       *store.Store
-	Artifacts   *artifacts.Store
-	Sandbox     SandboxRunner
-	Guard       GuardPusher
-	NetGuard    NetGuard
-	NetAudit    NetAudit
-	AuditStore  RTNetAuditStore
-	Resolver    HostResolver
+	Store      *store.Store
+	Artifacts  *artifacts.Store
+	Sandbox    SandboxRunner
+	Guard      GuardPusher
+	NetGuard   NetGuard
+	NetAudit   NetAudit
+	AuditStore RTNetAuditStore
+	Resolver   HostResolver
+	// L3 is the U2 per-segment gateway controller. When nil, gateway
+	// manifests use the legacy M6/U1 per-engagement L3 path.
+	L3          GatewayController
 	Now         func() time.Time
 	ProxySecret func(engagementID string) string
 	// CredentialResolver resolves credential_ref to runtime-only secret
@@ -357,6 +367,9 @@ func (e *Executor) Execute(ctx context.Context, req ExecuteRequest) (ExecuteResu
 	gatewayMode := strings.EqualFold(strings.TrimSpace(manifest.NetworkMode), "gateway")
 	if gatewayMode {
 		if _, err := normalizeGatewayProtocols(manifest.GatewayProtocols); err != nil {
+			_ = e.appendGatewayEvent(ctx, req, nil, "gateway_denied", map[string]any{
+				"tool": manifest.Name, "reason": boundedSummaryString(err.Error()),
+			})
 			return ExecuteResult{}, fmt.Errorf("%w: manifest %s: %v", ErrDenied, manifest.Name, err)
 		}
 	}
@@ -521,31 +534,93 @@ func (e *Executor) Execute(ctx context.Context, req ExecuteRequest) (ExecuteResu
 			})
 			return ExecuteResult{}, fmt.Errorf("%w: ensure rtnet: %v", ErrDenied, err)
 		}
-		info, err := e.Sandbox.EnsureL3Network(ctx, req.Engagement.ID)
-		if err != nil {
-			_ = e.appendGatewayEvent(ctx, req, nil, "l3_gateway_unavailable", map[string]any{
-				"tool": manifest.Name, "reason": err.Error(),
-			})
-			return ExecuteResult{}, fmt.Errorf("%w: ensure L3 network: %v", ErrDenied, err)
+		if e.L3 != nil {
+			if strings.TrimSpace(req.SegmentID) == "" {
+				_ = e.appendGatewayEvent(ctx, req, nil, "gateway_denied", map[string]any{
+					"tool": manifest.Name, "reason": "gateway_segment_required",
+				})
+				return ExecuteResult{}, fmt.Errorf("%w: gateway requires a verified segment", ErrDenied)
+			}
+			if err := gatewayArgsTargetHost(argsObj, targetHost); err != nil {
+				_ = e.appendGatewayEvent(ctx, req, nil, "gateway_denied", map[string]any{
+					"tool": manifest.Name, "reason": boundedSummaryString(err.Error()),
+				})
+				return ExecuteResult{}, fmt.Errorf("%w: %v", ErrDenied, err)
+			}
+			argPorts, err := gatewayArgPorts(manifest, argsObj)
+			if err != nil {
+				_ = e.appendGatewayEvent(ctx, req, nil, "gateway_denied", map[string]any{
+					"tool": manifest.Name, "reason": boundedSummaryString(err.Error()),
+				})
+				return ExecuteResult{}, fmt.Errorf("%w: %v", ErrDenied, err)
+			}
+			info, _, err := e.L3.PrepareGateway(ctx, req.Engagement.ID, req.SegmentID, targetHost, argPorts, manifest.GatewayProtocols)
+			if err != nil {
+				_ = e.appendGatewayEvent(ctx, req, nil, "gateway_denied", map[string]any{
+					"tool": manifest.Name, "reason": boundedSummaryString(err.Error()),
+				})
+				return ExecuteResult{}, fmt.Errorf("%w: gateway policy denied: %v", ErrDenied, err)
+			}
+			caps, err := e.effectiveCapsForRequest(ctx, req)
+			if err != nil {
+				return ExecuteResult{}, fmt.Errorf("%w: gateway rate caps: %v", ErrDenied, err)
+			}
+			protocols, err := normalizeGatewayProtocols(manifest.GatewayProtocols)
+			if err != nil {
+				return ExecuteResult{}, fmt.Errorf("%w: %v", ErrDenied, err)
+			}
+			plan, err := gatewayPlanFromSegment(info, caps, targetHost, argPorts, protocols)
+			if err != nil {
+				return ExecuteResult{}, fmt.Errorf("%w: gateway policy denied: %v", ErrDenied, err)
+			}
+			plan.Controller = true
+			gatewayPlanRes = plan
+			record := map[string]any{
+				"allowed":                true,
+				"reason":                 "scope enforced by rtnet per-segment L3 gateway",
+				"delegated_to_guard":     false,
+				"matched_scope_rule_ids": plan.MatchedScopeRuleIDs,
+				"resolved_ips":           plan.ResolvedIPs,
+			}
+			encoded, err := json.Marshal(record)
+			if err != nil {
+				return ExecuteResult{}, fmt.Errorf("toolexec: encode gateway scope check: %w", err)
+			}
+			scopeCheckJSON = string(encoded)
+		} else {
+			provider, ok := e.Sandbox.(engagementL3Provider)
+			if !ok {
+				_ = e.appendGatewayEvent(ctx, req, nil, "l3_gateway_unavailable", map[string]any{
+					"tool": manifest.Name, "reason": "sandbox runner does not support L3 network provisioning",
+				})
+				return ExecuteResult{}, fmt.Errorf("%w: L3 gateway is unavailable", ErrDenied)
+			}
+			info, err := provider.EnsureEngagementL3Network(ctx, req.Engagement.ID)
+			if err != nil {
+				_ = e.appendGatewayEvent(ctx, req, nil, "l3_gateway_unavailable", map[string]any{
+					"tool": manifest.Name, "reason": err.Error(),
+				})
+				return ExecuteResult{}, fmt.Errorf("%w: ensure L3 network: %v", ErrDenied, err)
+			}
+			plan, err := e.compileGatewayPlan(ctx, req, manifest, argsObj, info)
+			if err != nil {
+				return ExecuteResult{}, fmt.Errorf("%w: %w: gateway policy denied: %v", ErrDenied, ErrScopeDenied, err)
+			}
+			gatewayPlanRes = plan
+			e.rememberGatewayPlan(req.Engagement.ID, info)
+			record := map[string]any{
+				"allowed":                true,
+				"reason":                 "scope enforced by rtnet L3 gateway",
+				"delegated_to_guard":     false,
+				"matched_scope_rule_ids": plan.MatchedScopeRuleIDs,
+				"resolved_ips":           plan.ResolvedIPs,
+			}
+			encoded, err := json.Marshal(record)
+			if err != nil {
+				return ExecuteResult{}, fmt.Errorf("toolexec: encode gateway scope check: %w", err)
+			}
+			scopeCheckJSON = string(encoded)
 		}
-		plan, err := e.compileGatewayPlan(ctx, req, manifest, argsObj, info)
-		if err != nil {
-			return ExecuteResult{}, fmt.Errorf("%w: %w: gateway policy denied: %v", ErrDenied, ErrScopeDenied, err)
-		}
-		gatewayPlanRes = plan
-		e.rememberGatewayPlan(req.Engagement.ID, info)
-		record := map[string]any{
-			"allowed":                true,
-			"reason":                 "scope enforced by rtnet L3 gateway",
-			"delegated_to_guard":     false,
-			"matched_scope_rule_ids": plan.MatchedScopeRuleIDs,
-			"resolved_ips":           plan.ResolvedIPs,
-		}
-		encoded, err := json.Marshal(record)
-		if err != nil {
-			return ExecuteResult{}, fmt.Errorf("toolexec: encode gateway scope check: %w", err)
-		}
-		scopeCheckJSON = string(encoded)
 	} else {
 		if e.Guard == nil {
 			return ExecuteResult{}, errors.New("toolexec: guard pusher is not configured")
@@ -719,11 +794,13 @@ func (e *Executor) Execute(ctx context.Context, req ExecuteRequest) (ExecuteResu
 		if gatewayPlanRes == nil {
 			return failPrepared(fmt.Errorf("%w: gateway policy was not prepared", ErrDenied))
 		}
-		if err := e.pushL3Snapshot(ctx, req, gatewayPlanRes); err != nil {
-			_ = e.appendGatewayEventRedacted(ctx, req, nil, "l3_gateway_policy_failed", map[string]any{
-				"tool": manifest.Name, "reason": boundedSummaryString(err.Error()),
-			}, preRedactor)
-			return failPrepared(err)
+		if !gatewayPlanRes.Controller {
+			if err := e.pushL3Snapshot(ctx, req, gatewayPlanRes); err != nil {
+				_ = e.appendGatewayEventRedacted(ctx, req, nil, "l3_gateway_policy_failed", map[string]any{
+					"tool": manifest.Name, "reason": boundedSummaryString(err.Error()),
+				}, preRedactor)
+				return failPrepared(err)
+			}
 		}
 		network = sandbox.NetworkInfo{Name: gatewayPlanRes.Info.Name}
 	default:

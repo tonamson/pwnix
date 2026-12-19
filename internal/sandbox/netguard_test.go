@@ -247,7 +247,7 @@ func TestEnsureL3NetworkDeterministicLabelsAndStaticGateway(t *testing.T) {
 	m := newNetGuardTestManager(t, fe)
 	m.RtNetContainerID = "rtnet-cid"
 
-	info, err := m.EnsureL3Network(context.Background(), engagementID)
+	info, err := m.EnsureEngagementL3Network(context.Background(), engagementID)
 	require.NoError(t, err)
 	require.Equal(t, engagementID, info.EngagementID)
 	require.Equal(t, expectedName, info.Name)
@@ -290,7 +290,7 @@ func TestEnsureL3NetworkDeterministicLabelsAndStaticGateway(t *testing.T) {
 	require.Equal(t, dot2, ep["IPAMConfig"].(map[string]any)["IPv4Address"])
 
 	// Reuse returns identical info without creating a second network.
-	info2, err := m.EnsureL3Network(context.Background(), engagementID)
+	info2, err := m.EnsureEngagementL3Network(context.Background(), engagementID)
 	require.NoError(t, err)
 	require.Equal(t, info, info2)
 	require.Len(t, fe.requestsFor("network-create"), 1)
@@ -300,11 +300,11 @@ func TestEnsureL3NetworkDeterministicLabelsAndStaticGateway(t *testing.T) {
 	m2.RtNetContainerID = "rtnet-cid"
 	// The engagement network now exists; check a second engagement gets a
 	// deterministic non-overlapping subnet across managers.
-	infoB1, err := m.EnsureL3Network(context.Background(), "eng-b")
+	infoB1, err := m.EnsureEngagementL3Network(context.Background(), "eng-b")
 	require.NoError(t, err)
 	m3 := newNetGuardTestManager(t, fe)
 	m3.RtNetContainerID = "rtnet-cid"
-	infoB2, err := m3.EnsureL3Network(context.Background(), "eng-b")
+	infoB2, err := m3.EnsureEngagementL3Network(context.Background(), "eng-b")
 	require.NoError(t, err)
 	require.Equal(t, infoB1.SegmentCIDR, infoB2.SegmentCIDR)
 	require.Equal(t, infoB1.Name, infoB2.Name)
@@ -317,7 +317,7 @@ func TestEnsureL3NetworkRejectsOverlapAndExhaustion(t *testing.T) {
 	addFakeNetwork(t, fe, "broad", "172.30.0.0/16", "172.30.0.1", nil, false)
 	m := newNetGuardTestManager(t, fe)
 	m.RtNetContainerID = "rtnet-cid"
-	_, err := m.EnsureL3Network(context.Background(), "eng-exhausted")
+	_, err := m.EnsureEngagementL3Network(context.Background(), "eng-exhausted")
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "exhaust")
 	require.Empty(t, fe.requestsFor("network-create"))
@@ -326,9 +326,9 @@ func TestEnsureL3NetworkRejectsOverlapAndExhaustion(t *testing.T) {
 func TestEnsureL3NetworkErrors(t *testing.T) {
 	fe := newFakeEngine(t)
 	m := newNetGuardTestManager(t, fe)
-	_, err := m.EnsureL3Network(context.Background(), "  ")
+	_, err := m.EnsureEngagementL3Network(context.Background(), "  ")
 	require.Error(t, err)
-	_, err = m.EnsureL3Network(context.Background(), "eng-1")
+	_, err = m.EnsureEngagementL3Network(context.Background(), "eng-1")
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "rtnet")
 	require.Empty(t, fe.requestsFor("network-list"))
@@ -393,7 +393,7 @@ func TestEnsureL3NetworkFailsClosedWhenCollisionInspectFails(t *testing.T) {
 	fe.failNetworkInspect("opaque-net", http.StatusInternalServerError)
 	m := newNetGuardTestManager(t, fe)
 	m.RtNetContainerID = "rtnet-cid"
-	_, err := m.EnsureL3Network(context.Background(), "eng-inspect-fail")
+	_, err := m.EnsureEngagementL3Network(context.Background(), "eng-inspect-fail")
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "opaque-net")
 	require.Contains(t, err.Error(), "collision scan")

@@ -26,6 +26,7 @@ import (
 	"rtresearch/internal/providers"
 	"rtresearch/internal/rtnet"
 	"rtresearch/internal/sandbox"
+	"rtresearch/internal/store"
 	"rtresearch/internal/toolexec"
 )
 
@@ -65,11 +66,19 @@ func (f *m6FakeSandbox) EnsureNet(_ context.Context, adminToken string) (sandbox
 	return sandbox.GuardEndpoint{AdminURL: "http://rtnet:18081", ContainerID: "rtnet-cid"}, nil
 }
 
-func (f *m6FakeSandbox) EnsureL3Network(_ context.Context, engagementID string) (sandbox.L3NetworkInfo, error) {
+func (f *m6FakeSandbox) EnsureL3Network(_ context.Context, _ *store.Store, engagementID, segmentID string) (sandbox.L3NetworkInfo, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.ensureL3Calls = append(f.ensureL3Calls, engagementID)
+	record := engagementID
+	if segmentID != "" {
+		record += "/" + segmentID
+	}
+	f.ensureL3Calls = append(f.ensureL3Calls, record)
 	return f.l3, nil
+}
+
+func (f *m6FakeSandbox) EnsureEngagementL3Network(_ context.Context, engagementID string) (sandbox.L3NetworkInfo, error) {
+	return f.EnsureL3Network(context.Background(), nil, engagementID, "")
 }
 
 func (f *m6FakeSandbox) ListL3Networks(context.Context) ([]sandbox.L3NetworkInfo, error) {

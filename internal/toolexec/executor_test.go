@@ -149,10 +149,14 @@ func (f *fakeSandbox) EnsureNet(_ context.Context, adminToken string) (sandbox.G
 	return sandbox.GuardEndpoint{AdminURL: "http://dind:18081", ContainerID: "rtnet-cid"}, nil
 }
 
-func (f *fakeSandbox) EnsureL3Network(_ context.Context, engagementID string) (sandbox.L3NetworkInfo, error) {
+func (f *fakeSandbox) EnsureL3Network(_ context.Context, _ *store.Store, engagementID, segmentID string) (sandbox.L3NetworkInfo, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.ensureL3Calls = append(f.ensureL3Calls, engagementID)
+	record := engagementID
+	if segmentID != "" {
+		record += "/" + segmentID
+	}
+	f.ensureL3Calls = append(f.ensureL3Calls, record)
 	if f.ensureL3Err != nil {
 		return sandbox.L3NetworkInfo{}, f.ensureL3Err
 	}
@@ -164,6 +168,10 @@ func (f *fakeSandbox) EnsureL3Network(_ context.Context, engagementID string) (s
 		info.EngagementID = engagementID
 	}
 	return info, nil
+}
+
+func (f *fakeSandbox) EnsureEngagementL3Network(_ context.Context, engagementID string) (sandbox.L3NetworkInfo, error) {
+	return f.EnsureL3Network(context.Background(), nil, engagementID, "")
 }
 
 func (f *fakeSandbox) ListL3Networks(_ context.Context) ([]sandbox.L3NetworkInfo, error) {

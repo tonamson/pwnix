@@ -18,6 +18,7 @@ import (
 	"rtresearch/internal/domain"
 	"rtresearch/internal/rtguard"
 	"rtresearch/internal/sandbox"
+	"rtresearch/internal/store"
 	"rtresearch/internal/toolcatalog"
 	"rtresearch/internal/toolexec"
 	"rtresearch/internal/vault"
@@ -108,7 +109,7 @@ func (s *captureSandbox) EnsureOfflineNetwork(_ context.Context, id string) (san
 	return sandbox.NetworkInfo{Name: "rt-offline-" + id}, nil
 }
 
-func (s *captureSandbox) EnsureL3Network(_ context.Context, id string) (sandbox.L3NetworkInfo, error) {
+func (s *captureSandbox) EnsureL3Network(_ context.Context, _ *store.Store, id, segmentID string) (sandbox.L3NetworkInfo, error) {
 	return sandbox.L3NetworkInfo{EngagementID: id, Name: "rt-l3-" + id, SegmentCIDR: "10.20.30.0/24"}, nil
 }
 

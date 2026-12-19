@@ -133,6 +133,41 @@ func (c *AdminClient) PushPolicy(ctx context.Context, snapshot PolicySnapshot) (
 	return out.Version, nil
 }
 
+// PushSegmentPolicy sends one engagement segment policy via
+// POST /admin/policy/segment and returns the version reported by the server.
+func (c *AdminClient) PushSegmentPolicy(ctx context.Context, engagementID string, segment SegmentPolicy) (int64, error) {
+	payload, err := json.Marshal(struct {
+		EngagementID string        `json:"engagement_id"`
+		Segment      SegmentPolicy `json:"segment"`
+	}{EngagementID: engagementID, Segment: segment})
+	if err != nil {
+		return 0, fmt.Errorf("rtnet: encode segment policy: %w", err)
+	}
+	req, err := c.newRequest(ctx, http.MethodPost, "/admin/policy/segment", bytes.NewReader(payload))
+	if err != nil {
+		return 0, err
+	}
+	resp, err := c.do(req)
+	if err != nil {
+		return 0, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return 0, adminResponseError(resp)
+	}
+	var out struct {
+		Version int64 `json:"version"`
+	}
+	dec := json.NewDecoder(io.LimitReader(resp.Body, maxAdminResponseBytes))
+	if err := dec.Decode(&out); err != nil {
+		return 0, fmt.Errorf("rtnet: decode segment policy response: %w", err)
+	}
+	if out.Version <= 0 {
+		return 0, fmt.Errorf("rtnet: invalid segment policy version %d", out.Version)
+	}
+	return out.Version, nil
+}
+
 // AuditSince calls GET /admin/audit?since=<n> and returns entries after since
 // together with the next sequence cursor.
 func (c *AdminClient) AuditSince(ctx context.Context, since int64) ([]AuditEntry, int64, error) {

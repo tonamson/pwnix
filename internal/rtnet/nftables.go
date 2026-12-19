@@ -93,6 +93,31 @@ func counterNameDeny(engagementID, segment, exclude string) string {
 	return counterDenyPrefix + counterHash("deny", engagementID, segment, exclude)
 }
 
+type effectiveSegment struct {
+	EngagementID string
+	Policy       SegmentPolicy
+}
+
+func sortedEffectiveSegments(snapshot PolicySnapshot) ([]effectiveSegment, error) {
+	var out []effectiveSegment
+	for _, engagementID := range sortedEngagementIDs(snapshot) {
+		segments, err := effectiveSegmentPolicies(snapshot.Engagements[engagementID])
+		if err != nil {
+			return nil, fmt.Errorf("engagement %q: %w", engagementID, err)
+		}
+		for _, segment := range segments {
+			out = append(out, effectiveSegment{EngagementID: engagementID, Policy: segment})
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].EngagementID != out[j].EngagementID {
+			return out[i].EngagementID < out[j].EngagementID
+		}
+		return out[i].Policy.SegmentID < out[j].Policy.SegmentID
+	})
+	return out, nil
+}
+
 // BuildCounterCatalog maps deterministic counter names to rule metadata so
 // /admin/audit can turn nft counter deltas into rule-level audit entries.
 func BuildCounterCatalog(snapshot PolicySnapshot) (map[string]CounterMeta, error) {
@@ -103,11 +128,13 @@ func BuildCounterCatalog(snapshot PolicySnapshot) (map[string]CounterMeta, error
 			Rule:   reasonDefaultDrop,
 		},
 	}
-	for _, engagementID := range sortedEngagementIDs(snapshot) {
-		policy := snapshot.Engagements[engagementID]
-		if err := validateEngagementNetPolicy(policy); err != nil {
-			return nil, fmt.Errorf("engagement %q: %w", engagementID, err)
-		}
+	segments, err := sortedEffectiveSegments(snapshot)
+	if err != nil {
+		return nil, err
+	}
+	for _, effective := range segments {
+		engagementID := effective.EngagementID
+		policy := effective.Policy
 		excludes, err := sortedCanonicalExcludes(policy.Exclude)
 		if err != nil {
 			return nil, err
@@ -277,13 +304,17 @@ func renderNftables(snapshot PolicySnapshot, egressInterface string, adminPort i
 	b.WriteString("        type filter hook forward priority 0; policy drop;\n")
 	b.WriteString("        ct state established,related accept\n")
 
-	engagementIDs := sortedEngagementIDs(snapshot)
-	for _, engagementID := range engagementIDs {
-		policy := snapshot.Engagements[engagementID]
+	segments, err := sortedEffectiveSegments(snapshot)
+	if err != nil {
+		return "", err
+	}
+	for _, effective := range segments {
+		engagementID := effective.EngagementID
+		policy := effective.Policy
 		segment := policy.SegmentName
 		srcMatch, err := sourceAddrMatch(policy.SegmentCIDR)
 		if err != nil {
-			return "", fmt.Errorf("engagement %q: %w", engagementID, err)
+			return "", fmt.Errorf("engagement %q segment %q: %w", engagementID, policy.SegmentID, err)
 		}
 		excludes, err := sortedCanonicalExcludes(policy.Exclude)
 		if err != nil {
@@ -328,21 +359,21 @@ func renderNftables(snapshot PolicySnapshot, egressInterface string, adminPort i
 	b.WriteString("        ct state established,related accept\n")
 	// Admin API access is permitted only on loopback and the egress/trusted
 	// host interface, never from an engagement segment prefix.
-	for _, engagementID := range engagementIDs {
-		policy := snapshot.Engagements[engagementID]
+	for _, effective := range segments {
+		policy := effective.Policy
 		srcMatch, err := sourceAddrMatch(policy.SegmentCIDR)
 		if err != nil {
-			return "", fmt.Errorf("engagement %q: %w", engagementID, err)
+			return "", fmt.Errorf("engagement %q segment %q: %w", effective.EngagementID, policy.SegmentID, err)
 		}
 		fmt.Fprintf(&b, "        %s tcp dport %d drop\n", srcMatch, adminPort)
 	}
 	fmt.Fprintf(&b, "        iifname %q tcp dport %d accept\n", "lo", adminPort)
 	fmt.Fprintf(&b, "        iifname %q tcp dport %d accept\n", egressInterface, adminPort)
-	for _, engagementID := range engagementIDs {
-		policy := snapshot.Engagements[engagementID]
+	for _, effective := range segments {
+		policy := effective.Policy
 		srcMatch, err := sourceAddrMatch(policy.SegmentCIDR)
 		if err != nil {
-			return "", fmt.Errorf("engagement %q: %w", engagementID, err)
+			return "", fmt.Errorf("engagement %q segment %q: %w", effective.EngagementID, policy.SegmentID, err)
 		}
 		fmt.Fprintf(&b, "        %s udp dport %s accept\n", srcMatch, protocolInputDNS)
 		fmt.Fprintf(&b, "        %s tcp dport %s accept\n", srcMatch, protocolInputDNS)

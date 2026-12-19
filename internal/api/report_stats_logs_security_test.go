@@ -482,7 +482,7 @@ func (s *m5SecSandbox) EnsureOfflineNetwork(context.Context, string) (sandbox.Ne
 	return sandbox.NetworkInfo{Name: "rt-offline-sec"}, nil
 }
 
-func (s *m5SecSandbox) EnsureL3Network(context.Context, string) (sandbox.L3NetworkInfo, error) {
+func (s *m5SecSandbox) EnsureL3Network(context.Context, *store.Store, string, string) (sandbox.L3NetworkInfo, error) {
 	return sandbox.L3NetworkInfo{}, nil
 }
 

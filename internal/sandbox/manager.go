@@ -135,9 +135,36 @@ var (
 	l3ProvisionSegmentNamePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{1,24}$`)
 )
 
+func l3NetworkNameFragment(raw string) string {
+	var b strings.Builder
+	for _, r := range strings.ToLower(raw) {
+		switch {
+		case r >= 'a' && r <= 'z', r >= '0' && r <= '9', r == '-':
+			b.WriteRune(r)
+		default:
+			b.WriteByte('-')
+		}
+	}
+	fragment := strings.Trim(b.String(), "-")
+	if fragment == "" {
+		sum := sha256.Sum256([]byte(raw))
+		return hex.EncodeToString(sum[:4])
+	}
+	if len(fragment) > 8 {
+		// Keep a readable 4-character prefix plus 4 hash characters so two
+		// engagement/segment IDs sharing a long prefix cannot collide.
+		sum := sha256.Sum256([]byte(raw))
+		fragment = strings.TrimRight(fragment[:4], "-") + hex.EncodeToString(sum[:2])
+		if len(fragment) < 2 {
+			sum := sha256.Sum256([]byte(raw))
+			fragment = hex.EncodeToString(sum[:4])
+		}
+	}
+	return fragment
+}
+
 func l3SegmentNetworkName(engagementID, segmentID string) string {
-	sum := sha256.Sum256([]byte("l3-segment\x00" + engagementID + "\x00" + segmentID))
-	return "rt-l3seg-" + hex.EncodeToString(sum[:8])
+	return "rt-l3-" + l3NetworkNameFragment(engagementID) + "-" + l3NetworkNameFragment(segmentID)
 }
 
 func parseProvisionSegmentPrefix(raw string) (netip.Prefix, error) {

@@ -46,9 +46,9 @@ func TestM6IntegrationDindNetworkListAllocationCollision(t *testing.T) {
 
 	m := newNetGuardTestManager(t, fe)
 	m.RtNetContainerID = "rtnet-cid"
-	infoA, err := m.EnsureL3Network(context.Background(), engA)
+	infoA, err := m.EnsureEngagementL3Network(context.Background(), engA)
 	require.NoError(t, err)
-	infoB, err := m.EnsureL3Network(context.Background(), engB)
+	infoB, err := m.EnsureEngagementL3Network(context.Background(), engB)
 	require.NoError(t, err)
 
 	prefixA, err := netip.ParsePrefix(infoA.SegmentCIDR)
@@ -61,7 +61,7 @@ func TestM6IntegrationDindNetworkListAllocationCollision(t *testing.T) {
 	require.NotEqual(t, infoA.Name, infoB.Name)
 
 	// Idempotent re-allocation returns identical info for both engagements.
-	infoA2, err := m.EnsureL3Network(context.Background(), engA)
+	infoA2, err := m.EnsureEngagementL3Network(context.Background(), engA)
 	require.NoError(t, err)
 	require.Equal(t, infoA, infoA2)
 

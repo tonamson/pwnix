@@ -45,7 +45,9 @@ type adminHandler struct {
 // NewAdminHandler returns the bearer-authenticated admin API:
 //
 //	GET  /admin/health
+//	GET  /admin/policy
 //	POST /admin/policy
+//	POST /admin/policy/segment
 //	GET  /admin/audit?since=<seq>
 //	GET  /health (authenticated liveness alias)
 func NewAdminHandler(token string, current func() PolicySnapshot, apply func(PolicySnapshot) error, opts AdminOptions) http.Handler {
@@ -121,11 +123,20 @@ func (h *adminHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	case "/admin/policy":
+		switch r.Method {
+		case http.MethodGet:
+			h.handleGetPolicy(w, r)
+		case http.MethodPost:
+			h.handlePolicy(w, r)
+		default:
+			writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
+		}
+	case "/admin/policy/segment":
 		if r.Method != http.MethodPost {
 			writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 			return
 		}
-		h.handlePolicy(w, r)
+		h.handleSegmentPolicy(w, r)
 	case "/admin/audit":
 		if r.Method != http.MethodGet {
 			writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
@@ -184,6 +195,136 @@ func (h *adminHandler) handlePolicy(w http.ResponseWriter, r *http.Request) {
 	}
 	h.lastAcceptedVersion = snapshot.Version
 	writeJSON(w, http.StatusOK, map[string]int64{"version": snapshot.Version})
+}
+
+func (h *adminHandler) handleGetPolicy(w http.ResponseWriter, r *http.Request) {
+	snapshot := PolicySnapshot{Version: 0, Engagements: map[string]EngagementNetPolicy{}}
+	if h.current != nil {
+		snapshot = h.current()
+		if snapshot.Engagements == nil {
+			snapshot.Engagements = map[string]EngagementNetPolicy{}
+		}
+	}
+	writeJSON(w, http.StatusOK, snapshot)
+}
+
+func (h *adminHandler) handleSegmentPolicy(w http.ResponseWriter, r *http.Request) {
+	body, err := io.ReadAll(io.LimitReader(r.Body, maxPolicyBodyBytes+1))
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid segment policy")
+		return
+	}
+	if len(body) > maxPolicyBodyBytes {
+		writeJSONError(w, http.StatusBadRequest, "invalid segment policy: too large")
+		return
+	}
+	decoder := json.NewDecoder(bytes.NewReader(body))
+	decoder.DisallowUnknownFields()
+	var request struct {
+		EngagementID string        `json:"engagement_id"`
+		Segment      SegmentPolicy `json:"segment"`
+	}
+	if err := decoder.Decode(&request); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid segment policy")
+		return
+	}
+	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+		writeJSONError(w, http.StatusBadRequest, "invalid segment policy: trailing data")
+		return
+	}
+	if err := validateEngagementID(request.EngagementID); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid segment policy: "+err.Error())
+		return
+	}
+	if err := ValidateSegmentPolicy(request.Segment); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid segment policy: "+err.Error())
+		return
+	}
+
+	h.policyMu.Lock()
+	defer h.policyMu.Unlock()
+	current := PolicySnapshot{Version: h.currentVersion(), Engagements: map[string]EngagementNetPolicy{}}
+	if h.current != nil {
+		loaded := h.current()
+		if loaded.Engagements != nil {
+			current = clonePolicySnapshot(loaded)
+		}
+	}
+	version := current.Version
+	if h.lastAcceptedVersion > version {
+		version = h.lastAcceptedVersion
+	}
+	version++
+	next, err := mergeSegmentPolicy(current, request.EngagementID, request.Segment, version)
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid segment policy: "+err.Error())
+		return
+	}
+	if _, err := GenerateNftables(next); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid segment policy: "+err.Error())
+		return
+	}
+	if h.apply == nil {
+		writeJSONError(w, http.StatusInternalServerError, "policy apply failed")
+		return
+	}
+	if err := h.apply(next); err != nil {
+		writeJSONError(w, http.StatusInternalServerError, "policy apply failed")
+		return
+	}
+	h.lastAcceptedVersion = next.Version
+	writeJSON(w, http.StatusOK, map[string]int64{"version": next.Version})
+}
+
+func clonePolicySnapshot(snapshot PolicySnapshot) PolicySnapshot {
+	out := PolicySnapshot{Version: snapshot.Version, Engagements: make(map[string]EngagementNetPolicy, len(snapshot.Engagements))}
+	for id, policy := range snapshot.Engagements {
+		copied := policy
+		copied.Allow = append([]AllowRule(nil), policy.Allow...)
+		copied.Exclude = append([]string(nil), policy.Exclude...)
+		copied.DNSAllow = append([]string(nil), policy.DNSAllow...)
+		if policy.Segments != nil {
+			copied.Segments = make(map[string]SegmentPolicy, len(policy.Segments))
+			for key, segment := range policy.Segments {
+				segment.Allow = append([]AllowRule(nil), segment.Allow...)
+				segment.Exclude = append([]string(nil), segment.Exclude...)
+				segment.DNSAllow = append([]string(nil), segment.DNSAllow...)
+				copied.Segments[key] = segment
+			}
+		}
+		out.Engagements[id] = copied
+	}
+	return out
+}
+
+func mergeSegmentPolicy(snapshot PolicySnapshot, engagementID string, segment SegmentPolicy, version int64) (PolicySnapshot, error) {
+	next := clonePolicySnapshot(snapshot)
+	next.Version = version
+	if next.Engagements == nil {
+		next.Engagements = map[string]EngagementNetPolicy{}
+	}
+	policy := next.Engagements[engagementID]
+	if policy.Segments == nil {
+		policy.Segments = map[string]SegmentPolicy{}
+	}
+	// Mirror the pushed segment into the legacy top-level fields when the
+	// engagement has no legacy segment yet, or when the push updates the
+	// legacy segment. All other legacy segments are preserved.
+	if policy.SegmentID == "" || policy.SegmentID == segment.SegmentID {
+		policy.SegmentName = segment.SegmentName
+		policy.SegmentID = segment.SegmentID
+		policy.SegmentCIDR = segment.SegmentCIDR
+		policy.Allow = append([]AllowRule(nil), segment.Allow...)
+		policy.Exclude = append([]string(nil), segment.Exclude...)
+		policy.DNSAllow = append([]string(nil), segment.DNSAllow...)
+		policy.Rate = segment.Rate
+	}
+	policy.Segments[segment.SegmentID] = segment
+	next.Engagements[engagementID] = policy
+	if err := ValidateSnapshot(next); err != nil {
+		return PolicySnapshot{}, err
+	}
+	return next, nil
 }
 
 func (h *adminHandler) handleAudit(w http.ResponseWriter, r *http.Request) {

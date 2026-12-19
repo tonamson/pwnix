@@ -41,6 +41,9 @@ type gatewayPlan struct {
 	Targets             []string
 	Protocols           []string
 	L3PolicyJSON        []byte
+	// Controller is true when the per-segment GatewayController already
+	// provisioned the network and pushed the segment policy before approval.
+	Controller bool
 }
 
 type approvalL3Policy struct {
@@ -56,6 +59,8 @@ type approvalL3Policy struct {
 	EffectiveCaps       l3policy.RateCaps `json:"effective_caps"`
 	MatchedScopeRuleIDs []string          `json:"matched_scope_rule_ids"`
 	ResolvedIPs         []string          `json:"resolved_ips"`
+	Ports               []int             `json:"ports,omitempty"`
+	Protocols           []string          `json:"protocols,omitempty"`
 }
 
 type gatewayTarget struct {
