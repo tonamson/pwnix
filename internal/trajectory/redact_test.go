@@ -30,12 +30,69 @@ func TestSanitizeForCaptureRedactsSecrets(t *testing.T) {
 
 func TestSanitizeForCaptureRedactsInlineCookieHeadersAndKeepsJSON(t *testing.T) {
 	r := vault.NewRedactor()
-	input := []byte(`{"note":"Cookie: session=inline-cookie-secret; theme=dark","header":"Set-Cookie: sid=inline-set-cookie-secret"}`)
-	out, err := trajectory.SanitizeForCapture(r, input)
+	cases := []struct {
+		name  string
+		input string
+		bad   []string
+	}{
+		{
+			name:  "secret second pair",
+			input: `{"note":"Cookie: theme=dark; session=inline-cookie-secret; Path=/"}`,
+			bad:   []string{"theme=dark", "inline-cookie-secret", "Path=/"},
+		},
+		{
+			name:  "secret third pair",
+			input: `{"note":"Cookie: a=1; b=2; session=inline-third-secret"}`,
+			bad:   []string{"a=1", "b=2", "inline-third-secret"},
+		},
+		{
+			name:  "set-cookie attributes",
+			input: `{"header":"Set-Cookie: theme=dark; session=inline-set-cookie-secret; HttpOnly; Path=/"}`,
+			bad:   []string{"theme=dark", "inline-set-cookie-secret", "HttpOnly"},
+		},
+		{
+			name:  "escaped quote and backslash",
+			input: `{"note":"Cookie: session=abc\"def\\tail"}`,
+			bad:   []string{"abc", "def", "tail"},
+		},
+		{
+			name:  "escaped backslash before closing quote",
+			input: `{"note":"Cookie: session=abc\\"}`,
+			bad:   []string{"abc"},
+		},
+		{
+			name:  "json cookie key",
+			input: `{"cookie":"session=json-key-secret","other":"keep"}`,
+			bad:   []string{"json-key-secret"},
+		},
+		{
+			name:  "apostrophe inside json string",
+			input: `{"note":"Cookie: session=abc'def-apostrophe-secret"}`,
+			bad:   []string{"abc", "def-apostrophe-secret"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			out, err := trajectory.SanitizeForCapture(r, []byte(tc.input))
+			require.NoError(t, err)
+			require.True(t, json.Valid(out), "inline cookie redaction must keep JSON parseable: %s", out)
+			var decoded map[string]string
+			require.NoError(t, json.Unmarshal(out, &decoded))
+			for _, value := range decoded {
+				for _, bad := range tc.bad {
+					require.NotContains(t, value, bad, "leaked %q in %s", bad, out)
+				}
+			}
+		})
+	}
+
+	// Plain-text headers (not a JSON string) redact every pair through the end
+	// of the line.
+	plain, err := trajectory.SanitizeForCapture(r, []byte("Cookie: theme=dark; session=plain-second-secret\nnext line"))
 	require.NoError(t, err)
-	require.NotContains(t, string(out), "inline-cookie-secret")
-	require.NotContains(t, string(out), "inline-set-cookie-secret")
-	require.True(t, json.Valid(out), "inline cookie redaction must keep JSON parseable: %s", out)
+	require.NotContains(t, string(plain), "theme=dark")
+	require.NotContains(t, string(plain), "plain-second-secret")
+	require.Contains(t, string(plain), "next line")
 }
 
 func TestSanitizeForCapturePatternsPreserveIPsAndMarkers(t *testing.T) {

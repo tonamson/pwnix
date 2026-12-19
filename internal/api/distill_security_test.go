@@ -182,7 +182,9 @@ func TestDistillSecurityTrustNoteBoundsAndDeleteCleanupAbort(t *testing.T) {
 		return doJSON(t, http.MethodPost, env.ts.URL+"/api/v1/cve-distill/docs/"+cveID+"/promote", env.token,
 			map[string]any{"trust": "verified", "note": note})
 	}
-	resp, data := promote("CVE-2026-2001", strings.Repeat("a", 9))
+	// 9 Unicode runes (18 bytes) is below the rune bound, so a byte-count
+	// validator would incorrectly accept it.
+	resp, data := promote("CVE-2026-2001", strings.Repeat("é", 9))
 	require.Equal(t, http.StatusBadRequest, resp.StatusCode, string(data))
 	resp, data = promote("CVE-2026-2001", strings.Repeat("a", 501))
 	require.Equal(t, http.StatusBadRequest, resp.StatusCode, string(data))
@@ -193,7 +195,7 @@ func TestDistillSecurityTrustNoteBoundsAndDeleteCleanupAbort(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, domain.KnowledgeTrustDerived, unpromoted.Trust)
 
-	// Exactly 10 Unicode runes is accepted (bytes would be 20).
+	// Exactly 10 Unicode runes is accepted; its 20 bytes prove rune counting.
 	resp, data = promote("CVE-2026-2001", strings.Repeat("é", 10))
 	require.Equal(t, http.StatusOK, resp.StatusCode, string(data))
 	require.Equal(t, "verified", decodeObject(t, data)["trust"])
@@ -205,7 +207,7 @@ func TestDistillSecurityTrustNoteBoundsAndDeleteCleanupAbort(t *testing.T) {
 	events, err := env.store.ListEventsFiltered(context.Background(), store.EventFilter{Kind: "cve_distill_trust_promoted", Limit: 10})
 	require.NoError(t, err)
 	for _, event := range events {
-		require.NotContains(t, event.PayloadJSON, strings.Repeat("a", 10))
+		require.NotContains(t, event.PayloadJSON, strings.Repeat("é", 10))
 		require.NotContains(t, event.PayloadJSON, "sk-")
 	}
 
