@@ -96,6 +96,7 @@ func New(deps Deps) *Server {
 	s := &Server{deps: deps, oast: oast.NewService(deps.Store, deps.Sealer)}
 	r := chi.NewRouter()
 	r.Get("/api/v1/health", s.handleHealth)
+	r.Post("/api/v1/auth/bootstrap", deps.Auth.BootstrapToken)
 	r.Post("/api/v1/auth/login", deps.Auth.Login)
 	r.Group(func(pr chi.Router) {
 		pr.Use(deps.Auth.Middleware)

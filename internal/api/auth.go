@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -62,6 +63,37 @@ func (a *Auth) Middleware(next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// sameOriginBootstrap permits browser-local token bootstrap only for
+// same-origin requests (or non-browser local callers with no cross-origin
+// headers). Cross-site browser requests always carry Sec-Fetch-Site or a
+// mismatched Origin and are denied before the token is returned.
+func sameOriginBootstrap(r *http.Request) bool {
+	if site := strings.ToLower(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site"))); site != "" {
+		return site == "same-origin" || site == "none"
+	}
+	if origin := strings.TrimSpace(r.Header.Get("Origin")); origin != "" {
+		u, err := url.Parse(origin)
+		if err != nil || u.Host == "" {
+			return false
+		}
+		return strings.EqualFold(u.Host, r.Host)
+	}
+	return true
+}
+
+// BootstrapToken returns the local operator token to the same-origin web UI so
+// a local single-operator install needs no manual token-entry setup step. The
+// bearer/cookie middleware remains required for every protected API route and
+// cross-site requests are rejected.
+func (a *Auth) BootstrapToken(w http.ResponseWriter, r *http.Request) {
+	if !sameOriginBootstrap(r) {
+		writeError(w, http.StatusForbidden, "forbidden", "cross-origin token bootstrap is not allowed")
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, map[string]string{"token": a.token})
 }
 
 func (a *Auth) Login(w http.ResponseWriter, r *http.Request) {
