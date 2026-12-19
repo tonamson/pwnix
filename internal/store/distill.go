@@ -514,11 +514,11 @@ func (s *Store) CountDistillDocsByStatus(ctx context.Context) (map[domain.Distil
 	return out, rows.Err()
 }
 
-// UpdateDistillDocState creates a placeholder row or updates only state fields
-// (status/attempts/error/completed/knowledge IDs). It never writes a ready doc:
-// ready rows must go through PublishDistillDoc so ideas, lake visibility and
-// FTS publish atomically. State updates preserve the existing version and
-// content metadata.
+// UpdateDistillDocState creates a state-only placeholder row or updates only
+// state fields (status/attempts/error/completed/knowledge IDs). It never writes
+// a ready doc: ready rows must go through PublishDistillDoc so ideas, lake
+// visibility and FTS publish atomically. State updates preserve the existing
+// document identity, version and content metadata.
 func (s *Store) UpdateDistillDocState(ctx context.Context, doc domain.DistillDoc) error {
 	doc.CVEID = normalizeCVEID(doc.CVEID)
 	if doc.Status == "" {
@@ -530,8 +530,7 @@ func (s *Store) UpdateDistillDocState(ctx context.Context, doc domain.DistillDoc
 	if doc.Status == domain.DistillStatusReady {
 		return fmt.Errorf("distill doc state cannot set status ready; use PublishDistillDoc")
 	}
-	generatedID := doc.ID == ""
-	if generatedID {
+	if doc.ID == "" {
 		doc.ID = "kdoc_" + uuid.NewString()
 	}
 	if doc.Version == 0 {
@@ -565,19 +564,11 @@ func (s *Store) UpdateDistillDocState(ctx context.Context, doc domain.DistillDoc
 		if err := doc.Validate(); err != nil {
 			return err
 		}
-		_, err = tx.ExecContext(ctx, `INSERT INTO cve_distill_docs (`+distillDocCols+`)
-			VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-			doc.ID, doc.CVEID, string(doc.Status), doc.Version, doc.SourceHash, doc.Model,
-			doc.PromptVersion, doc.SchemaVersion, doc.ProviderProfileID, string(doc.Trust),
-			doc.LicenseNote, doc.ContentHash, doc.KnowledgeItemID, doc.Title, doc.VulnClass,
-			defaultJSON(doc.CWEJSON, "[]"), defaultJSON(doc.CAPECJSON, "[]"), doc.RootCause,
-			doc.AffectedComponent, defaultJSON(doc.PreconditionsJSON, "[]"), doc.AttackPrimitive,
-			doc.DataFlow, defaultJSON(doc.ExploitationMethodologyJSON, "[]"), doc.MethodologyText,
-			defaultJSON(doc.ConstraintsJSON, "[]"), defaultJSON(doc.FailureModesJSON, "[]"),
-			doc.Detection, doc.Remediation, defaultJSON(doc.ReferencesJSON, "[]"),
-			defaultJSON(doc.FutureTargetHypothesesJSON, "[]"), defaultJSON(doc.UnresolvedGapsJSON, "[]"),
-			defaultJSON(doc.SourcesJSON, "[]"), defaultJSON(doc.ProvenanceJSON, "{}"),
-			defaultJSON(doc.DocJSON, "{}"), doc.Confidence, doc.Attempts, doc.LastError,
+		_, err = tx.ExecContext(ctx, `INSERT INTO cve_distill_docs
+			(id, cve_id, status, version, attempts, last_error, last_run_id,
+			 created_at, updated_at, completed_at)
+			VALUES (?,?,?,?,?,?,?,?,?,?)`,
+			doc.ID, doc.CVEID, string(doc.Status), doc.Version, doc.Attempts, doc.LastError,
 			doc.LastRunID, formatTime(doc.CreatedAt), formatTime(doc.UpdatedAt),
 			formatOptionalTime(doc.CompletedAt))
 		if err != nil {
@@ -586,9 +577,7 @@ func (s *Store) UpdateDistillDocState(ctx context.Context, doc domain.DistillDoc
 	case err != nil:
 		return err
 	default:
-		if generatedID {
-			doc.ID = existingID
-		}
+		doc.ID = existingID
 		doc.Version = existingVersion
 		doc.CreatedAt = parseTime(existingCreated)
 		if doc.CreatedAt.IsZero() {
@@ -598,7 +587,7 @@ func (s *Store) UpdateDistillDocState(ctx context.Context, doc domain.DistillDoc
 		if err := doc.Validate(); err != nil {
 			return err
 		}
-		_, err = tx.ExecContext(ctx, `UPDATE cve_distill_docs SET status=?, attempts=?,
+		res, err := tx.ExecContext(ctx, `UPDATE cve_distill_docs SET status=?, attempts=?,
 			last_error=?, last_run_id=?,
 			knowledge_item_id=CASE WHEN ?<>'' THEN ? ELSE knowledge_item_id END,
 			completed_at=?, updated_at=? WHERE id=?`,
@@ -607,6 +596,13 @@ func (s *Store) UpdateDistillDocState(ctx context.Context, doc domain.DistillDoc
 			formatTime(doc.UpdatedAt), doc.ID)
 		if err != nil {
 			return mapConstraintErr(err)
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if n != 1 {
+			return fmt.Errorf("%w: distill doc %s state update affected %d rows", ErrConflict, doc.ID, n)
 		}
 	}
 	return tx.Commit()
@@ -621,8 +617,7 @@ func (s *Store) PublishDistillDoc(ctx context.Context, doc domain.DistillDoc, id
 	}
 	now := s.nowUTC()
 	doc = normalizeDistillDoc(doc, now)
-	generatedID := doc.ID == ""
-	if generatedID {
+	if doc.ID == "" {
 		doc.ID = "kdoc_" + uuid.NewString()
 	}
 	if doc.Status != domain.DistillStatusReady {
@@ -635,14 +630,20 @@ func (s *Store) PublishDistillDoc(ctx context.Context, doc domain.DistillDoc, id
 		ideas = doc.Ideas
 	}
 	normalizedIdeas := make([]domain.AttackIdea, 0, len(ideas))
+	ideaLakeIDs := make(map[string]string, len(ideas))
 	for _, idea := range ideas {
 		idea = normalizeAttackIdea(idea, doc, now)
-		if strings.TrimSpace(idea.KnowledgeItemID) == "" {
+		lakeID := strings.TrimSpace(idea.KnowledgeItemID)
+		if lakeID == "" {
 			return fmt.Errorf("publish: idea %s has no knowledge item id", idea.ID)
 		}
 		if strings.TrimSpace(idea.ContentHash) == "" {
 			return fmt.Errorf("publish: idea %s has no content hash", idea.ID)
 		}
+		if prev, ok := ideaLakeIDs[lakeID]; ok {
+			return fmt.Errorf("publish: ideas %s and %s share knowledge item %s", prev, idea.ID, lakeID)
+		}
+		ideaLakeIDs[lakeID] = idea.ID
 		normalizedIdeas = append(normalizedIdeas, idea)
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -661,9 +662,7 @@ func (s *Store) PublishDistillDoc(ctx context.Context, doc domain.DistillDoc, id
 	case err != nil:
 		return err
 	default:
-		if generatedID {
-			doc.ID = existingID
-		}
+		doc.ID = existingID
 		for idx := range normalizedIdeas {
 			normalizedIdeas[idx].DocID = doc.ID
 		}
@@ -683,7 +682,7 @@ func (s *Store) PublishDistillDoc(ctx context.Context, doc domain.DistillDoc, id
 		if err := doc.Validate(); err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, `UPDATE cve_distill_docs SET id=?, status=?, version=?,
+		res, err := tx.ExecContext(ctx, `UPDATE cve_distill_docs SET id=?, status=?, version=?,
 			source_hash=?, model=?, prompt_version=?, schema_version=?, provider_profile_id=?,
 			trust=?, license_note=?, content_hash=?, knowledge_item_id=?, title=?, vuln_class=?,
 			cwe_json=?, capec_json=?, root_cause=?, affected_component=?, preconditions_json=?,
@@ -701,8 +700,16 @@ func (s *Store) PublishDistillDoc(ctx context.Context, doc domain.DistillDoc, id
 			doc.ReferencesJSON, doc.FutureTargetHypothesesJSON, doc.UnresolvedGapsJSON,
 			doc.SourcesJSON, doc.ProvenanceJSON, doc.DocJSON, doc.Confidence, doc.Attempts,
 			doc.LastError, doc.LastRunID, formatTime(doc.CreatedAt), formatTime(doc.UpdatedAt),
-			formatTime(doc.CompletedAt), existingID); err != nil {
+			formatTime(doc.CompletedAt), existingID)
+		if err != nil {
 			return mapConstraintErr(err)
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if n != 1 {
+			return fmt.Errorf("%w: distill doc %s publish affected %d rows", ErrConflict, doc.ID, n)
 		}
 	}
 	if errors.Is(err, sql.ErrNoRows) {

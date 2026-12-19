@@ -713,11 +713,12 @@ func TestDistillSearchLimitCapAndOffset(t *testing.T) {
 	st := newTestStore(t)
 	seedDistillCVE(t, st, "CVE-2025-6000", domain.KBStatusReady)
 	seedDistillKnowledgeItem(t, st, "ki_doc", "kb_cve", "derived", "provisional")
-	seedDistillKnowledgeItem(t, st, "ki_idea", "technique_note", "derived", "provisional")
 	doc := distillReadyDoc("CVE-2025-6000", "kdoc_limit", "ki_doc")
 	ideas := make([]domain.AttackIdea, 0, 25)
 	for i := 0; i < 25; i++ {
-		idea := distillIdea(doc, fmt.Sprintf("idea_%02d", i), "ki_idea",
+		lakeID := fmt.Sprintf("ki_idea_%02d", i)
+		seedDistillKnowledgeItem(t, st, lakeID, "technique_note", "derived", "provisional")
+		idea := distillIdea(doc, fmt.Sprintf("idea_%02d", i), lakeID,
 			fmt.Sprintf("Needle probe %02d", i), "path_traversal")
 		idea.Confidence = 0.5 + float64(i)/100
 		ideas = append(ideas, idea)
@@ -845,7 +846,7 @@ func TestDistillPublishVersionAndIdentityHardening(t *testing.T) {
 		[]domain.AttackIdea{distillIdea(third, "idea_v3", "ki_idea", "Version three", "path_traversal")}))
 	got, err = st.GetDistillDocByCVE(ctx, "CVE-2025-7200")
 	require.NoError(t, err)
-	require.Equal(t, "kdoc_renamed", got.ID)
+	require.Equal(t, "kdoc_orig", got.ID, "explicit different IDs must not rename an existing document")
 	require.Equal(t, 3, got.Version)
 }
 
@@ -867,14 +868,28 @@ func TestDistillUpdateStateRejectsReadyAndPreservesVersion(t *testing.T) {
 	pending := domain.DistillDoc{
 		ID: "kdoc_state", CVEID: "CVE-2025-7300", Status: domain.DistillStatusPending,
 		Version: 1, SchemaVersion: domain.DistillSchemaVersion, Trust: domain.KnowledgeTrustDerived,
+		Title: "must not be persisted", VulnClass: "must not be persisted",
+		SourceHash: distillTestHashA, Model: "must-not-persist", PromptVersion: domain.DistillPromptVersionV1,
+		ContentHash: distillTestHashB, KnowledgeItemID: "ki_state_must_not_persist",
+		MethodologyText: "must not be persisted",
 	}
 	require.NoError(t, st.UpdateDistillDocState(ctx, pending))
 	got, err := st.GetDistillDocByCVE(ctx, "CVE-2025-7300")
 	require.NoError(t, err)
 	require.Equal(t, "kdoc_state", got.ID)
+	require.Empty(t, got.Title, "state-only insert must not persist content fields")
+	require.Empty(t, got.VulnClass)
+	require.Empty(t, got.SourceHash)
+	require.Empty(t, got.Model)
+	require.Empty(t, got.PromptVersion)
+	require.Empty(t, got.ContentHash)
+	require.Empty(t, got.KnowledgeItemID)
+	require.Empty(t, got.MethodologyText)
+	require.Equal(t, domain.KnowledgeTrustDerived, got.Trust)
+	require.Equal(t, domain.DistillSchemaVersion, got.SchemaVersion)
 
 	state := *got
-	state.ID = ""
+	state.ID = "kdoc_other"
 	state.Status = domain.DistillStatusFailed
 	state.Version = 9
 	state.Title = "must not be written"
@@ -885,7 +900,7 @@ func TestDistillUpdateStateRejectsReadyAndPreservesVersion(t *testing.T) {
 	require.NoError(t, st.UpdateDistillDocState(ctx, state))
 	got, err = st.GetDistillDocByCVE(ctx, "CVE-2025-7300")
 	require.NoError(t, err)
-	require.Equal(t, "kdoc_state", got.ID)
+	require.Equal(t, "kdoc_state", got.ID, "explicit different IDs must not rename the state row")
 	require.Equal(t, 1, got.Version, "state-only updates must preserve version")
 	require.Equal(t, domain.DistillStatusFailed, got.Status)
 	require.Equal(t, 2, got.Attempts)
@@ -900,13 +915,14 @@ func TestDistillDeleteDocCascadesIdeasAndFTS(t *testing.T) {
 	st := newTestStore(t)
 	seedDistillCVE(t, st, "CVE-2025-7400", domain.KBStatusReady)
 	seedDistillKnowledgeItem(t, st, "ki_doc", "kb_cve", "derived", "provisional")
-	seedDistillKnowledgeItem(t, st, "ki_idea", "technique_note", "derived", "provisional")
+	seedDistillKnowledgeItem(t, st, "ki_idea_1", "technique_note", "derived", "provisional")
+	seedDistillKnowledgeItem(t, st, "ki_idea_2", "technique_note", "derived", "provisional")
 
 	doc := distillReadyDoc("CVE-2025-7400", "kdoc_cascade", "ki_doc")
 	doc.Title = "cascadeuniquedoc"
 	ideas := []domain.AttackIdea{
-		distillIdea(doc, "idea_cascade_1", "ki_idea", "cascadeuniqueidea", "path_traversal"),
-		distillIdea(doc, "idea_cascade_2", "ki_idea", "cascadeuniqueidea2", "path_traversal"),
+		distillIdea(doc, "idea_cascade_1", "ki_idea_1", "cascadeuniqueidea", "path_traversal"),
+		distillIdea(doc, "idea_cascade_2", "ki_idea_2", "cascadeuniqueidea2", "path_traversal"),
 	}
 	require.NoError(t, st.PublishDistillDoc(ctx, doc, ideas))
 	require.Equal(t, 1, ftsCount(t, st.DB(), "cve_distill_docs_fts", `"cascadeuniquedoc"`))
@@ -918,4 +934,24 @@ func TestDistillDeleteDocCascadesIdeasAndFTS(t *testing.T) {
 	require.Zero(t, count)
 	require.Equal(t, 0, ftsCount(t, st.DB(), "cve_distill_docs_fts", `"cascadeuniquedoc"`))
 	require.Equal(t, 0, ftsCount(t, st.DB(), "cve_attack_ideas_fts", `"cascadeuniqueidea"`))
+}
+
+func TestDistillPublishRejectsDuplicateIdeaLakeIDs(t *testing.T) {
+	ctx := context.Background()
+	st := newTestStore(t)
+	seedDistillCVE(t, st, "CVE-2025-7500", domain.KBStatusReady)
+	seedDistillKnowledgeItem(t, st, "ki_doc", "kb_cve", "derived", "provisional")
+	seedDistillKnowledgeItem(t, st, "ki_shared", "technique_note", "derived", "provisional")
+
+	doc := distillReadyDoc("CVE-2025-7500", "kdoc_dup_lake", "ki_doc")
+	ideas := []domain.AttackIdea{
+		distillIdea(doc, "idea_dup_a", "ki_shared", "Duplicate A", "path_traversal"),
+		distillIdea(doc, "idea_dup_b", "ki_shared", "Duplicate B", "path_traversal"),
+	}
+	require.ErrorContains(t, st.PublishDistillDoc(ctx, doc, ideas), "share knowledge item")
+	var docs, ideaRows int
+	require.NoError(t, st.DB().QueryRow(`SELECT COUNT(*) FROM cve_distill_docs`).Scan(&docs))
+	require.NoError(t, st.DB().QueryRow(`SELECT COUNT(*) FROM cve_attack_ideas`).Scan(&ideaRows))
+	require.Zero(t, docs)
+	require.Zero(t, ideaRows)
 }
