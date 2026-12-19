@@ -2,6 +2,7 @@ package trajectory_test
 
 import (
 	"bytes"
+	"encoding/json"
 	"strings"
 	"testing"
 
@@ -25,6 +26,16 @@ func TestSanitizeForCaptureRedactsSecrets(t *testing.T) {
 	out, err = trajectory.SanitizeForCapture(nil, []byte("x"))
 	require.ErrorIs(t, err, trajectory.ErrRedactorRequired)
 	require.Nil(t, out)
+}
+
+func TestSanitizeForCaptureRedactsInlineCookieHeadersAndKeepsJSON(t *testing.T) {
+	r := vault.NewRedactor()
+	input := []byte(`{"note":"Cookie: session=inline-cookie-secret; theme=dark","header":"Set-Cookie: sid=inline-set-cookie-secret"}`)
+	out, err := trajectory.SanitizeForCapture(r, input)
+	require.NoError(t, err)
+	require.NotContains(t, string(out), "inline-cookie-secret")
+	require.NotContains(t, string(out), "inline-set-cookie-secret")
+	require.True(t, json.Valid(out), "inline cookie redaction must keep JSON parseable: %s", out)
 }
 
 func TestSanitizeForCapturePatternsPreserveIPsAndMarkers(t *testing.T) {

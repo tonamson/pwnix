@@ -23,6 +23,9 @@ const MaxCaptureBytes = 2 << 20
 var captureExtraPatterns = []*regexp.Regexp{
 	// Cookie headers: redact the whole header line (session IDs, tracking).
 	regexp.MustCompile(`(?im)^[ \t]*(?:set-cookie|cookie)[ \t]*:[^\r\n]*`),
+	// Inline cookie headers outside header position (JSON strings, curl -H,
+	// model output fields). Quotes are excluded so JSON stays parseable.
+	regexp.MustCompile(`(?i)\b(?:set-cookie|cookie)\s*:\s*[^\s"']+(?:\s*;\s*[^\s"']+)*`),
 	// Authorization header lines: redact the whole line.
 	regexp.MustCompile(`(?im)^[ \t]*(?:proxy-)?authorization[ \t]*:[^\r\n]*`),
 	// Inline Authorization values outside header position (e.g. curl -H).
