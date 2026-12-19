@@ -13,6 +13,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"rtresearch/internal/intel"
 	"rtresearch/internal/toolcatalog"
 )
 
@@ -36,6 +37,7 @@ const (
 var (
 	aptANSIRe            = regexp.MustCompile(`\x1b\[[0-9;?]*[ -/]*[@-~]`)
 	nmapBenignDoctypeRe  = regexp.MustCompile(`(?i)^<!DOCTYPE\s+nmaprun\s*>$`)
+	nmapNumericCharRefRe = regexp.MustCompile(`(?i)&#(?:x([0-9a-f]+)|([0-9]+));`)
 	secretsdumpHashRe    = regexp.MustCompile(`^([^:\s]+):([0-9]+):([^:]*):([^:]*):`)
 	secretsdumpDCC2Re    = regexp.MustCompile(`^\$DCC2\$\d+#([^#]+)#`)
 	secretsdumpKerberoRe = regexp.MustCompile(`^([^:\s]+):((?:des|aes|rc4)[A-Za-z0-9-]*):`)
@@ -299,6 +301,47 @@ func nmapScriptOutput(raw string, maxBytes int) (string, bool) {
 		bounded = truncateUTF8Bytes(bounded, maxBytes)
 	}
 	return bounded, true
+}
+
+// nmapSanitizeRawXML applies the parser's control/entity normalization to the
+// raw XML before it is stored as an untrusted artifact. XML numeric character
+// references can obfuscate secret keys ("pass&#x9;word=...") in bytes that the
+// generic redactor sees before XML decoding, so drop control-character refs and
+// raw controls, then redact. The result remains XML but may lose formatting
+// whitespace; nmap_scan artifacts are untrusted evidence only.
+func nmapSanitizeRawXML(input []byte) []byte {
+	if len(input) == 0 {
+		return input
+	}
+	s := aptStripANSI(strings.ToValidUTF8(string(input), ""))
+	s = nmapNumericCharRefRe.ReplaceAllStringFunc(s, func(ref string) string {
+		match := nmapNumericCharRefRe.FindStringSubmatch(ref)
+		if match == nil {
+			return ref
+		}
+		base := 10
+		digits := match[2]
+		if match[1] != "" {
+			base = 16
+			digits = match[1]
+		}
+		value, err := strconv.ParseInt(digits, base, 32)
+		if err != nil {
+			return ref
+		}
+		if value < 0x20 || value == 0x7f {
+			return ""
+		}
+		return ref
+	})
+	s = strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f {
+			return -1
+		}
+		return r
+	}, s)
+	s = intel.RedactSecrets(s, nil)
+	return []byte(s)
 }
 
 func parseNmapXMLOutput(input []byte, maxBytes int) (string, bool) {

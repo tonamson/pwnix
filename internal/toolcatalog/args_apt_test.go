@@ -397,6 +397,18 @@ func TestBuildNmapArgsAllowlist(t *testing.T) {
 	_, err = BuildArgs(m, map[string]any{"targets": []any{"10.10.0.5"}, "ports": strings.Join(thirtyThree, ",")})
 	require.Error(t, err)
 	require.ErrorContains(t, err, "32")
+
+	// 32 four-digit ports is 159 chars: within the schema superset and the
+	// expanded-port count, but over the gateway 128-character bound.
+	widePorts := make([]string, 0, 32)
+	for i := 0; i < 32; i++ {
+		widePorts = append(widePorts, strconv.Itoa(1000+i))
+	}
+	wide := strings.Join(widePorts, ",")
+	require.Len(t, wide, 159)
+	_, err = BuildArgs(m, map[string]any{"targets": []any{"10.10.0.5"}, "ports": wide})
+	require.Error(t, err)
+	require.ErrorContains(t, err, "128")
 }
 
 func TestNmapManifestSupersetMetadata(t *testing.T) {

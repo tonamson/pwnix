@@ -170,6 +170,54 @@ func TestNmapScanEndToEndUntrustedArtifact(t *testing.T) {
 	require.Contains(t, string(data), "[REDACTED]")
 }
 
+func TestNmapSanitizeRawXMLObfuscatedSecret(t *testing.T) {
+	in := []byte(`<nmaprun><script output="pass&#x9;word=NmapSplitSecret&#x7f; tail"/></nmaprun>`)
+	out := string(nmapSanitizeRawXML(in))
+	require.NotContains(t, out, "NmapSplitSecret")
+	require.Contains(t, out, "[REDACTED]")
+	require.NotContains(t, out, "&#x9;")
+	require.False(t, strings.ContainsFunc(out, func(r rune) bool {
+		return r < 0x20 || r == 0x7f
+	}))
+}
+
+func TestNmapScanRawArtifactSanitizedEdge(t *testing.T) {
+	nmap, ok := toolcatalog.Get("nmap_scan")
+	require.True(t, ok)
+	withGatewayManifest(t, nmap)
+	h, _, _, _ := setupGatewayHarness(t)
+	args := `{"targets":["10.20.30.40"],"ports":"8080"}`
+	requestFor := func(approvalID string) ExecuteRequest {
+		req := gatewayRequest(h, approvalID, args)
+		req.ToolName = nmap.Name
+		return req
+	}
+	are := h.requireApproval(requestFor(""))
+	h.approve(are.ApprovalID)
+	fixture := readTestFixture(t, "apt/nmap_edge.xml")
+	h.sb.setRunResult(sandbox.ToolRunResult{ContainerID: "cid-nmap-edge", ExitCode: 0, Stdout: fixture})
+	res, err := h.ex.Execute(h.ctx, requestFor(are.ApprovalID))
+	require.NoError(t, err)
+	require.Equal(t, domain.InvocationDone, res.Invocation.Status)
+	require.Contains(t, res.Output, "nmap-xml")
+	require.NotContains(t, res.Output, "NmapEdgeSecret")
+
+	raw := findArtifact(res.Artifacts, "tool:"+nmap.Name)
+	require.NotNil(t, raw, "raw XML must be retained as an untrusted artifact")
+	require.Equal(t, domain.ArtifactUntrusted, raw.Trust)
+	data, _, err := h.art.Read(h.ctx, raw.ID, 0)
+	require.NoError(t, err)
+	stored := string(data)
+	require.Contains(t, stored, "<nmaprun")
+	require.Contains(t, stored, "[REDACTED]")
+	require.NotContains(t, stored, "NmapEdgeSecret")
+	require.NotContains(t, stored, "pass&#x9;word")
+	require.NotContains(t, stored, "&#x9;")
+	require.False(t, strings.ContainsFunc(stored, func(r rune) bool {
+		return r < 0x20 || r == 0x7f
+	}), "stored raw artifact must not contain control characters")
+}
+
 func TestNmapGatewayPortsAndDomainFailClosed(t *testing.T) {
 	nmap, ok := toolcatalog.Get("nmap_scan")
 	require.True(t, ok)
@@ -327,6 +375,24 @@ func TestNmapCapPrecheck(t *testing.T) {
 		require.NoError(t, aerr)
 		require.Empty(t, approvals)
 		require.Equal(t, 1, eventKinds(t, h)["cap_reached"])
+	})
+
+	t.Run("read-only precheck counter error fails closed without increment or approval", func(t *testing.T) {
+		h, guard, _, _ := setupGatewayHarness(t)
+		caps := &fakeCapChecker{checkErr: errors.New("synthetic precheck counter failure")}
+		h.ex.Caps = caps
+		_, err := h.ex.Execute(h.ctx, requestFor(h, "", `{"targets":["10.20.30.40"],"ports":"8080"}`))
+		require.Error(t, err)
+		require.ErrorIs(t, err, ErrDenied)
+		require.Empty(t, caps.getIncrements())
+		require.Equal(t, 1, caps.getCheckCalls())
+		require.Empty(t, h.sb.getRunSpecs())
+		require.Empty(t, h.sb.getEnsureNetCalls())
+		require.Empty(t, guard.getSnapshots())
+		approvals, aerr := h.records.ListApprovalsByRun(h.ctx, testRunID)
+		require.NoError(t, aerr)
+		require.Empty(t, approvals)
+		require.Equal(t, 1, eventKinds(t, h)["cap_counter_error"])
 	})
 
 	t.Run("approved retry increments exactly once", func(t *testing.T) {

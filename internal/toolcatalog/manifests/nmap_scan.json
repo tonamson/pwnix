@@ -38,7 +38,8 @@
         "type": "string",
         "minLength": 1,
         "maxLength": 512,
-        "pattern": "^[0-9][0-9,-]*$"
+        "pattern": "^[0-9][0-9,-]*$",
+        "description": "Schema superset accepts up to 512 characters; the gateway builder/executor enforces the landed Task 9 128-character/32-expanded-port bound and rejects longer lists before approval."
       },
       "service_detect": {
         "type": "boolean",

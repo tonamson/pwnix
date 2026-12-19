@@ -584,4 +584,34 @@ func TestCapsReachedToolCallDenied(t *testing.T) {
 	require.True(t, got.CapsActionsReserved, "engine already charged actions before dispatch")
 }
 
+func TestCapsReachedApprovedToolCallDenied(t *testing.T) {
+	h := newHarness(t)
+	h.seedAll(0)
+	h.eng.Approvals = &approval.Service{Store: h.st, Now: func() time.Time { return *h.now }}
+	run, node := newInternalRunNode(h, agents.RoleRecon)
+	call := providers.ToolCall{ID: "call-cap-approved", Name: "http_fetch", Arguments: `{"url":"http://example.com"}`}
+	h.tools.fn = func(_ context.Context, req toolexec.ExecuteRequest, _ int) (toolexec.ExecuteResult, error) {
+		return toolexec.ExecuteResult{}, &toolexec.ApprovalRequiredError{
+			ApprovalID: "appr-cap-approved",
+			Approval: domain.Approval{
+				RunID: req.RunID, NodeID: req.NodeID, ToolInvocationID: "inv-cap-approved",
+				Risk: "medium", ProposedActionJSON: `{"tool":"http_fetch","args":{"url":"http://example.com"}}`,
+			},
+		}
+	}
+	outcome, err := h.eng.executeToolCall(h.ctx, run, node, call, "nonce", "")
+	require.NoError(t, err)
+	require.Equal(t, agents.ToolStatusNeedsApproval, outcome.Status)
+	require.NoError(t, h.st.DecideApproval(h.ctx, "appr-cap-approved", domain.ApprovalApproved, "ok", *h.now))
+
+	h.tools.fn = func(context.Context, toolexec.ExecuteRequest, int) (toolexec.ExecuteResult, error) {
+		return toolexec.ExecuteResult{}, fmt.Errorf("%w: actions", toolexec.ErrCapReached)
+	}
+	outcome, err = h.eng.executeApprovedToolCall(h.ctx, run, node, call, "appr-cap-approved")
+	require.NoError(t, err)
+	require.Equal(t, agents.ToolStatusDenied, outcome.Status)
+	require.Contains(t, outcome.Error, "cap")
+	require.Len(t, h.tools.snapshot(), 2, "approval request + approved retry only; no sandbox path")
+}
+
 var _ = json.Valid
