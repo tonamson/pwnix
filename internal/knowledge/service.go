@@ -17,6 +17,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 
@@ -509,8 +510,8 @@ func (s *Service) UpdateTrust(ctx context.Context, id string, trust domain.Knowl
 	if note == "" {
 		return zero, errors.New("knowledge: trust promotion note is required")
 	}
-	if len(note) > knowledgeMaxTrustNote {
-		return zero, fmt.Errorf("knowledge: trust note exceeds %d bytes", knowledgeMaxTrustNote)
+	if utf8.RuneCountInString(note) > knowledgeMaxTrustNote {
+		return zero, fmt.Errorf("knowledge: trust note exceeds %d characters", knowledgeMaxTrustNote)
 	}
 	now := s.nowUTC()
 	previous, err := s.Store.GetKnowledgeItem(ctx, id)

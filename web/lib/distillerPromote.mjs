@@ -1,6 +1,6 @@
 // Pure helpers for the operator trust promotion form on the distiller
 // dossier. Kept in plain ESM so Node tests can exercise the same trim and
-// Unicode code-point bounds the Go service applies to the audit note.
+// Unicode code-point bounds the Go service applies to the promotion note.
 
 export const DISTILL_PROMOTE_NOTE_MIN = 10;
 export const DISTILL_PROMOTE_NOTE_MAX = 500;

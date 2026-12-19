@@ -845,3 +845,49 @@ func TestKnowledgeDeleteSearchByKindAndTrust(t *testing.T) {
 	require.Equal(t, map[string]bool{prov.ID: true, pubNote.ID: true}, deleted)
 	require.NoError(t, h.st.VerifyEventChain(ctx))
 }
+
+func TestKnowledgeUpdateTrustNoteRuneBounds(t *testing.T) {
+	ctx := context.Background()
+	h := newKnowledgeHarness(t)
+	item, err := h.svc.Ingest(ctx, knowledge.IngestInput{
+		Kind:           domain.KnowledgeKindTechniqueNote,
+		Title:          "Rune bound trust note",
+		Content:        []byte("rune bound trust note content"),
+		ProvenanceJSON: `{"source":"test"}`,
+		LicenseNote:    "MIT",
+		Trust:          domain.KnowledgeTrustUntrusted,
+		SourceRef:      "test/rune-bound-trust-note",
+		Version:        1,
+		Visibility:     domain.KnowledgeVisibilityProvisional,
+	})
+	require.NoError(t, err)
+
+	// The trust note cap is 500 Unicode code points, not UTF-8 bytes: 501
+	// accented runes (1002 bytes) must fail, while 500 runes after trimming
+	// (1000 bytes) must pass even though the byte length exceeds 500.
+	_, err = h.svc.UpdateTrust(ctx, item.ID, domain.KnowledgeTrustDerived, strings.Repeat("é", 501))
+	require.Error(t, err)
+	require.ErrorContains(t, err, "500 characters")
+	require.NotContains(t, err.Error(), "bytes")
+	unpromoted, err := h.st.GetKnowledgeItem(ctx, item.ID)
+	require.NoError(t, err)
+	require.Equal(t, domain.KnowledgeTrustUntrusted, unpromoted.Trust)
+
+	promoted, err := h.svc.UpdateTrust(ctx, item.ID, domain.KnowledgeTrustDerived,
+		"  "+strings.Repeat("é", 500)+"  ")
+	require.NoError(t, err)
+	require.Equal(t, domain.KnowledgeTrustDerived, promoted.Trust)
+
+	events, err := h.st.ListEvents(ctx, nil, 0, 100)
+	require.NoError(t, err)
+	trustEvents := 0
+	for _, ev := range events {
+		if ev.Kind != "knowledge_item_trust_changed" {
+			continue
+		}
+		trustEvents++
+		require.NotContains(t, ev.PayloadJSON, "é", "trust note must stay out of the audit trail")
+	}
+	require.Equal(t, 1, trustEvents)
+	require.NoError(t, h.st.VerifyEventChain(ctx))
+}

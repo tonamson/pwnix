@@ -2069,7 +2069,7 @@
       "trustDerived": "Derived",
       "trustVerified": "Verified",
       "promoteTitle": "Mark this knowledge doc as verified",
-      "promoteHint": "Promote only after you have checked the content against the local sources. Verification records your operator note in the audit trail.",
+      "promoteHint": "Promote only after you have checked the content against the local sources. The promotion is recorded in the audit trail; the note is required to confirm it and is not stored.",
       "promoteNoteLabel": "Verification note",
       "promoteNotePlaceholder": "Summarize the evidence you checked, such as source sections or a lab replay.",
       "promoteNoteCount": "{count} of 500 characters",
@@ -2079,7 +2079,7 @@
       "promoteConfirmDescription": "This records a trust promotion in the audit trail. The knowledge doc and its attack ideas stop being treated as untrusted AI output.",
       "promoteConfirmAction": "Mark verified",
       "promoteSuccess": "Knowledge doc verified",
-      "promoteSuccessDescription": "Trust moved to verified and the audit trail recorded your note.",
+      "promoteSuccessDescription": "Trust moved to verified and the audit trail recorded the promotion.",
       "promoteError": "Could not verify knowledge doc"
     }
   },

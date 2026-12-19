@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -833,7 +834,11 @@ func TestCompileVerifiedForcePromoteAndDelete(t *testing.T) {
 
 	_, err = h.svc.PromoteTrust(ctx, "CVE-2025-1100", "short")
 	require.Error(t, err)
-	doc, err := h.svc.PromoteTrust(ctx, "CVE-2025-1100", "verified by lab replay")
+	_, err = h.svc.PromoteTrust(ctx, "CVE-2025-1100", strings.Repeat("é", 501))
+	require.ErrorContains(t, err, "between 10 and 500 characters")
+	// 500 multibyte runes (1000 bytes) must pass through to the lake trust
+	// update, which counts the same Unicode code-point bound.
+	doc, err := h.svc.PromoteTrust(ctx, "CVE-2025-1100", strings.Repeat("é", 500))
 	require.NoError(t, err)
 	require.Equal(t, domain.KnowledgeTrustVerified, doc.Trust)
 	require.Len(t, doc.Ideas, 1)

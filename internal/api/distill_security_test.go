@@ -194,7 +194,7 @@ func TestDistillSecurityTrustNoteBoundsAndDeleteCleanupAbort(t *testing.T) {
 	// validator would incorrectly accept it.
 	resp, data := promote("CVE-2026-2001", strings.Repeat("é", 9))
 	require.Equal(t, http.StatusBadRequest, resp.StatusCode, string(data))
-	resp, data = promote("CVE-2026-2001", strings.Repeat("a", 501))
+	resp, data = promote("CVE-2026-2001", strings.Repeat("é", 501))
 	require.Equal(t, http.StatusBadRequest, resp.StatusCode, string(data))
 	resp, data = promote("CVE-2026-2003", "derived")
 	require.Equal(t, http.StatusBadRequest, resp.StatusCode, string(data))
@@ -209,7 +209,9 @@ func TestDistillSecurityTrustNoteBoundsAndDeleteCleanupAbort(t *testing.T) {
 	require.Equal(t, "verified", decodeObject(t, data)["trust"])
 	resp, data = promote("CVE-2026-2001", "verified by lab replay on the target")
 	require.Equal(t, http.StatusConflict, resp.StatusCode, string(data))
-	resp, data = promote("CVE-2026-2002", strings.Repeat("b", 500))
+	// 500 multibyte runes (1000 bytes) must survive the full API, distiller and
+	// knowledge trust-update path rather than tripping a byte-counted cap.
+	resp, data = promote("CVE-2026-2002", strings.Repeat("é", 500))
 	require.Equal(t, http.StatusOK, resp.StatusCode, string(data))
 	require.Equal(t, 2, distillEventCount(t, env.store, "cve_distill_trust_promoted"))
 	events, err := env.store.ListEventsFiltered(context.Background(), store.EventFilter{Kind: "cve_distill_trust_promoted", Limit: 10})

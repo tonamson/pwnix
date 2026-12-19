@@ -1,6 +1,6 @@
 'use client';
 
-import {useEffect, useState, type FormEvent, type ReactNode} from 'react';
+import {useEffect, useRef, useState, type FormEvent, type ReactNode} from 'react';
 import {useLocale, useTranslations} from 'next-intl';
 import {Link} from '@/i18n/navigation';
 import {
@@ -412,11 +412,19 @@ export default function DistillerDossier({cveID}: {cveID: string}) {
   const [promoteError, setPromoteError] = useState('');
   const [promoteOpen, setPromoteOpen] = useState(false);
   const [promoting, setPromoting] = useState(false);
+  const activeCveIDRef = useRef(cveID);
+  const promoteRequestSeqRef = useRef(0);
 
   useEffect(() => {
+    activeCveIDRef.current = cveID;
+    promoteRequestSeqRef.current += 1;
     setPromoteNote('');
     setPromoteError('');
     setPromoteOpen(false);
+    setPromoting(false);
+    return () => {
+      promoteRequestSeqRef.current += 1;
+    };
   }, [cveID]);
 
   useEffect(() => {
@@ -505,9 +513,16 @@ export default function DistillerDossier({cveID}: {cveID: string}) {
       setPromoteError(t('distiller.promoteNoteInvalid'));
       return;
     }
+    const requestCveID = cveID;
+    const requestSeq = promoteRequestSeqRef.current + 1;
+    promoteRequestSeqRef.current = requestSeq;
+    const isCurrentRequest = () =>
+      activeCveIDRef.current === requestCveID &&
+      promoteRequestSeqRef.current === requestSeq;
     setPromoting(true);
     try {
-      await promoteDistillDoc(cveID, {trust: 'verified', note});
+      await promoteDistillDoc(requestCveID, {trust: 'verified', note});
+      if (!isCurrentRequest()) return;
       setPromoteOpen(false);
       setPromoteNote('');
       setPromoteError('');
@@ -529,6 +544,7 @@ export default function DistillerDossier({cveID}: {cveID: string}) {
       });
       setRetryTick((value) => value + 1);
     } catch (err) {
+      if (!isCurrentRequest()) return;
       setPromoteOpen(false);
       setPromoteError(errorMessage(err));
       toast({
@@ -537,7 +553,7 @@ export default function DistillerDossier({cveID}: {cveID: string}) {
         tone: 'danger',
       });
     } finally {
-      setPromoting(false);
+      if (isCurrentRequest()) setPromoting(false);
     }
   }
 
@@ -916,13 +932,18 @@ export default function DistillerDossier({cveID}: {cveID: string}) {
                 <Textarea
                   id="distiller-promote-note"
                   value={promoteNote}
-                  onChange={(event) => setPromoteNote(event.target.value)}
+                  onChange={(event) => {
+                    setPromoteNote(event.target.value);
+                    setPromoteError('');
+                  }}
                   placeholder={t('distiller.promoteNotePlaceholder')}
-                  minLength={10}
-                  maxLength={500}
                   required
                   aria-invalid={promoteError ? true : undefined}
-                  aria-describedby="distiller-promote-count"
+                  aria-describedby={
+                    promoteError
+                      ? 'distiller-promote-count distiller-promote-error'
+                      : 'distiller-promote-count'
+                  }
                   disabled={promoting}
                 />
                 <p id="distiller-promote-count" className="text-xs text-muted">
@@ -931,7 +952,11 @@ export default function DistillerDossier({cveID}: {cveID: string}) {
                   })}
                 </p>
                 {promoteError ? (
-                  <p role="alert" className="text-sm text-danger">
+                  <p
+                    id="distiller-promote-error"
+                    role="alert"
+                    className="text-sm text-danger"
+                  >
                     {promoteError}
                   </p>
                 ) : null}
