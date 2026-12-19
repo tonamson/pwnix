@@ -352,16 +352,23 @@ func validateAssistantActionForCreate(a domain.AssistantAction) (domain.Assistan
 	if !strings.HasPrefix(strings.TrimSpace(a.PayloadJSON), "{") {
 		return a, fmt.Errorf("assistant action payload_json must be a JSON object")
 	}
-	if a.PayloadHash == "" {
-		a.PayloadHash = domain.HashAssistantActionPayload([]byte(a.PayloadJSON))
+	// The hash is always derived from the exact stored canonical payload bytes.
+	// A caller-supplied hash is accepted only when it matches; mismatch is a
+	// create-time conflict, never a claim-time stale action.
+	computedHash := domain.HashAssistantActionPayload([]byte(a.PayloadJSON))
+	if a.PayloadHash != "" && !assistantHashEqual(a.PayloadHash, computedHash) {
+		return a, fmt.Errorf("%w: payload_hash does not match payload_json", ErrConflict)
 	}
+	a.PayloadHash = computedHash
 	summary, err := decodeAssistantSummary(a.SummaryJSON)
 	if err != nil {
 		return a, err
 	}
-	if err := domain.ValidateAssistantActionSummary(summary); err != nil {
+	canonicalSummary, err := domain.MarshalAssistantActionSummary(summary)
+	if err != nil {
 		return a, err
 	}
+	a.SummaryJSON = string(canonicalSummary)
 	contextJSON, err := domain.NormalizeAssistantContext(json.RawMessage(a.ContextJSON))
 	if err != nil {
 		return a, err
@@ -424,9 +431,13 @@ func (s *Store) CreateAssistantAction(ctx context.Context, a domain.AssistantAct
 	if createdAt.IsZero() {
 		createdAt = s.assistantNow()
 	}
+	maxExpiresAt := createdAt.Add(domain.AssistantActionTTL)
 	expiresAt := a.ExpiresAt
-	if expiresAt.IsZero() || !expiresAt.After(createdAt) {
-		expiresAt = createdAt.Add(domain.AssistantActionTTL)
+	switch {
+	case expiresAt.IsZero() || !expiresAt.After(createdAt):
+		expiresAt = maxExpiresAt
+	case expiresAt.After(maxExpiresAt):
+		return nil, false, fmt.Errorf("%w: assistant action expires_at exceeds %s TTL", ErrConflict, domain.AssistantActionTTL)
 	}
 	a.CreatedAt = createdAt
 	a.UpdatedAt = createdAt
@@ -623,24 +634,14 @@ func (s *Store) RejectAssistantAction(ctx context.Context, id, reason string, no
 
 // ExpireAssistantActions expires overdue pending cards and fails executing
 // cards older than five minutes so a crashed confirm cannot block the thread.
+// Both transitions run in one immediate transaction.
 func (s *Store) ExpireAssistantActions(ctx context.Context, threadID string, now time.Time) error {
 	if now.IsZero() {
 		now = s.assistantNow()
 	}
-	nowStr := formatTime(now)
-	if _, err := s.db.ExecContext(ctx,
-		`UPDATE assistant_actions SET status=?, updated_at=?, executed_at=?
-		 WHERE thread_id=? AND status=? AND expires_at != '' AND expires_at <= ?`,
-		domain.AssistantActionExpired, nowStr, nowStr, threadID, domain.AssistantActionPending, nowStr); err != nil {
-		return err
-	}
-	cutoff := formatTime(now.Add(-assistantExecutingRecovery))
-	_, err := s.db.ExecContext(ctx,
-		`UPDATE assistant_actions
-		 SET status=?, error_code='interrupted', error_message='interrupted', updated_at=?, executed_at=?
-		 WHERE thread_id=? AND status=? AND updated_at < ?`,
-		domain.AssistantActionFailed, nowStr, nowStr, threadID, domain.AssistantActionExecuting, cutoff)
-	return err
+	return s.WithImmediateTx(ctx, func(conn *sql.Conn) error {
+		return expireAssistantActionsTx(ctx, conn, threadID, now)
+	})
 }
 
 func (s *Store) AttachAssistantActionsToReply(ctx context.Context, threadID, requestMessageID, replyMessageID string) error {

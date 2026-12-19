@@ -2,7 +2,10 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
+	"path/filepath"
+	"strings"
 	"testing"
 	"testing/fstest"
 
@@ -35,7 +38,7 @@ func TestMigrationSequenceAcceptsContiguousMigrations(t *testing.T) {
 	require.Error(t, validateMigrationSequence(duplicate, "migrations"))
 }
 
-func TestOpenRejects19Without18(t *testing.T) {
+func TestVerifyRequiredMigrationPredecessorRejects19Without18(t *testing.T) {
 	ctx := context.Background()
 	db := openL3MigrationDB(t)
 	_, err := db.ExecContext(ctx, `CREATE TABLE goose_db_version (
@@ -58,4 +61,24 @@ func TestOpenRejects19Without18(t *testing.T) {
 	_, err = db.ExecContext(ctx, `INSERT INTO goose_db_version (version_id, is_applied) VALUES (17, 1)`)
 	require.NoError(t, err)
 	require.NoError(t, verifyRequiredMigrationPredecessor(ctx, db, 18, 17))
+}
+
+func TestOpenRejects19Without18(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "rt.db")
+	st, err := Open(ctx, path)
+	require.NoError(t, err)
+	require.Equal(t, int64(19), assistantMigrationVersion(t, st.DB()))
+	require.NoError(t, st.Close())
+
+	db, err := sql.Open("sqlite", fmt.Sprintf("file:%s?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)", path))
+	require.NoError(t, err)
+	_, err = db.ExecContext(ctx, `DELETE FROM goose_db_version WHERE version_id=18`)
+	require.NoError(t, err)
+	require.NoError(t, db.Close())
+
+	st, err = Open(ctx, path)
+	require.Error(t, err)
+	require.Nil(t, st)
+	require.True(t, strings.Contains(err.Error(), "migrate"), "Open must fail closed: %v", err)
 }

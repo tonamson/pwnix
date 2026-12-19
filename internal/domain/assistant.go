@@ -404,10 +404,24 @@ func (s AssistantActionSummary) Validate() error {
 	return ValidateAssistantActionSummary(s)
 }
 
+// normalizeAssistantActionSummary returns a copy with nil slices rendered as
+// empty JSON arrays. A complete summary always carries both arrays.
+func normalizeAssistantActionSummary(s AssistantActionSummary) AssistantActionSummary {
+	if s.Fields == nil {
+		s.Fields = []AssistantActionField{}
+	}
+	if s.Consequences == nil {
+		s.Consequences = []string{}
+	}
+	return s
+}
+
 // ValidateAssistantActionSummary rejects an incomplete, unbounded or malformed
 // summary. A proposal whose full change set cannot be shown must not be
-// inserted; there is no truncation path.
+// inserted; there is no truncation path. Nil fields/consequences normalize to
+// empty arrays and the 16 KiB bound is checked against canonical JSON bytes.
 func ValidateAssistantActionSummary(s AssistantActionSummary) error {
+	s = normalizeAssistantActionSummary(s)
 	if !s.Complete {
 		return fmt.Errorf("%w: complete must be true", ErrAssistantSummaryInvalid)
 	}
@@ -499,10 +513,13 @@ func validateAssistantSummaryValue(value any) error {
 }
 
 // MarshalAssistantActionSummary validates and marshals a complete summary.
+// Nil fields/consequences serialize as empty arrays; the returned bytes are
+// the canonical bytes that must be persisted.
 func MarshalAssistantActionSummary(s AssistantActionSummary) (json.RawMessage, error) {
 	if err := ValidateAssistantActionSummary(s); err != nil {
 		return nil, err
 	}
+	s = normalizeAssistantActionSummary(s)
 	encoded, err := json.Marshal(s)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrAssistantSummaryInvalid, err)

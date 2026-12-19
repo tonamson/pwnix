@@ -240,6 +240,16 @@ func TestAssistantActionSummaryValidation(t *testing.T) {
 	badArray := valid
 	badArray.Fields = []AssistantActionField{{Key: "ports", Value: []any{"443", 1}}}
 	require.ErrorIs(t, badArray.Validate(), ErrAssistantSummaryInvalid)
+
+	nilArrays := AssistantActionSummary{
+		Complete: true,
+		Target:   AssistantActionTarget{Kind: AssistantActionTargetRun, Label: "Run"},
+	}
+	require.NoError(t, nilArrays.Validate())
+	encoded, err = MarshalAssistantActionSummary(nilArrays)
+	require.NoError(t, err)
+	require.Contains(t, string(encoded), `"fields":[]`)
+	require.Contains(t, string(encoded), `"consequences":[]`)
 }
 
 func TestAssistantContextErrorsAreStable(t *testing.T) {

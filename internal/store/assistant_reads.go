@@ -41,7 +41,7 @@ func (s *Store) AssistantSiteCounts(ctx context.Context) (AssistantSiteCounts, e
 		     WHERE c.kind='note'
 		       AND (c.provenance_agent='reporter' OR c.provenance_source='reporter')
 		       AND json_valid(c.content_json)
-		       AND json_extract(c.content_json,'$.report_kind')='report'),
+		       AND `+assistantReportKindSQL+`),
 		  (SELECT COUNT(*) FROM approvals WHERE status='pending'),
 		  (SELECT COUNT(*) FROM playbooks),
 		  (SELECT COUNT(*) FROM playbooks WHERE enabled=1),
@@ -163,11 +163,22 @@ func (s *Store) ListCaseItemsByRunLimited(ctx context.Context, runID, kind strin
 	return out, rows.Err()
 }
 
+// assistantReportKindSQL marks reporter notes carrying a report_kind marker
+// under any accepted key spelling (report_kind, Report_Kind, reportKind,
+// report-kind). report.IsReportCaseItem remains the canonical final check in
+// the tool layer; this predicate is the SQL candidate prefilter.
+const assistantReportKindSQL = `
+		EXISTS (
+		  SELECT 1 FROM json_each(c.content_json) AS j
+		  WHERE lower(replace(replace(CAST(j.key AS TEXT),'_',''),'-',''))='reportkind'
+		    AND CAST(j.value AS TEXT)='report'
+		)`
+
 func assistantReportCaseWhere() string {
 	return `c.kind='note'
 		AND (c.provenance_agent='reporter' OR c.provenance_source='reporter')
 		AND json_valid(c.content_json)
-		AND json_extract(c.content_json,'$.report_kind')='report'`
+		AND ` + assistantReportKindSQL
 }
 
 func (s *Store) ListReportCaseItemsByRunLimited(ctx context.Context, runID string, limit int) ([]domain.CaseItem, error) {

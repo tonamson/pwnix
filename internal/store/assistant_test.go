@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -170,6 +171,70 @@ func TestAssistantActionCreateDedupeSupersedeAndExpiry(t *testing.T) {
 	require.Equal(t, domain.AssistantActionExpired, expired.Status)
 }
 
+func TestAssistantActionCreateRejectsHashMismatchAndLongTTL(t *testing.T) {
+	ctx := context.Background()
+	st := newTestStore(t)
+	base := mustAssistantTime()
+	newAssistantTestThread(t, st, "th-1", base)
+	countActions := func() int {
+		var count int
+		require.NoError(t, st.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM assistant_actions`).Scan(&count))
+		return count
+	}
+
+	badHash := newAssistantTestAction("act-bad-hash", "th-1", "msg-1", domain.AssistantActionRunStart, "run:new:eng-bad", `{"engagement_id":"eng-bad","goal":"recon"}`)
+	badHash.CreatedAt = base
+	badHash.PayloadHash = "deadbeef"
+	_, _, err := st.CreateAssistantAction(ctx, badHash)
+	require.ErrorIs(t, err, ErrConflict)
+	require.Zero(t, countActions())
+
+	longTTL := newAssistantTestAction("act-long-ttl", "th-1", "msg-1", domain.AssistantActionRunStart, "run:new:eng-long", `{"engagement_id":"eng-long","goal":"recon"}`)
+	longTTL.CreatedAt = base
+	longTTL.ExpiresAt = base.Add(domain.AssistantActionTTL + time.Minute)
+	_, _, err = st.CreateAssistantAction(ctx, longTTL)
+	require.ErrorIs(t, err, ErrConflict)
+	require.Zero(t, countActions())
+
+	exactTTL := newAssistantTestAction("act-exact-ttl", "th-1", "msg-1", domain.AssistantActionRunStart, "run:new:eng-exact", `{"engagement_id":"eng-exact","goal":"recon"}`)
+	exactTTL.CreatedAt = base
+	exactTTL.ExpiresAt = base.Add(domain.AssistantActionTTL)
+	created, ok, err := st.CreateAssistantAction(ctx, exactTTL)
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.True(t, created.ExpiresAt.Equal(base.Add(domain.AssistantActionTTL)))
+
+	noHash := newAssistantTestAction("act-computed", "th-1", "msg-1", domain.AssistantActionEngagementUpdate, "engagement:eng-computed", `{"engagement_id":"eng-computed","name":"Computed"}`)
+	noHash.CreatedAt = base
+	noHash.PayloadHash = ""
+	created, ok, err = st.CreateAssistantAction(ctx, noHash)
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.Equal(t, domain.HashAssistantActionPayload([]byte(noHash.PayloadJSON)), created.PayloadHash)
+}
+
+func TestAssistantActionSummaryCanonicalized(t *testing.T) {
+	ctx := context.Background()
+	st := newTestStore(t)
+	base := mustAssistantTime()
+	newAssistantTestThread(t, st, "th-1", base)
+
+	action := newAssistantTestAction("act-canonical", "th-1", "msg-1", domain.AssistantActionRunStart, "run:new:eng-1", `{"engagement_id":"eng-1","goal":"recon"}`)
+	action.CreatedAt = base
+	action.SummaryJSON = strings.Repeat(" ", 20*1024) + `{"complete":true,"target":{"kind":"run","label":"Recon"}}`
+	created, ok, err := st.CreateAssistantAction(ctx, action)
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.Less(t, len(created.SummaryJSON), 200, "summary must be canonical, not raw whitespace-padded input")
+	require.Contains(t, created.SummaryJSON, `"fields":[]`)
+	require.Contains(t, created.SummaryJSON, `"consequences":[]`)
+	require.JSONEq(t, `{"complete":true,"target":{"kind":"run","label":"Recon"},"fields":[],"consequences":[]}`, created.SummaryJSON)
+
+	stored, err := st.GetAssistantAction(ctx, "act-canonical")
+	require.NoError(t, err)
+	require.Equal(t, created.SummaryJSON, stored.SummaryJSON)
+}
+
 func TestAssistantActionClaimFinishRejectAndRecovery(t *testing.T) {
 	ctx := context.Background()
 	st := newTestStore(t)
@@ -251,6 +316,11 @@ func TestAssistantActionClaimFinishRejectAndRecovery(t *testing.T) {
 	recoverAction.CreatedAt = base
 	_, _, err = st.CreateAssistantAction(ctx, recoverAction)
 	require.NoError(t, err)
+	expiring := newAssistantTestAction("act-6", "th-1", "msg-6", domain.AssistantActionRunStart, "run:new:eng-5", `{"engagement_id":"eng-5","goal":"recon"}`)
+	expiring.CreatedAt = base
+	expiring.ExpiresAt = base.Add(time.Minute)
+	_, _, err = st.CreateAssistantAction(ctx, expiring)
+	require.NoError(t, err)
 	_, err = st.ClaimAssistantAction(ctx, "act-5", recoverAction.PayloadHash, base.Add(time.Minute))
 	require.NoError(t, err)
 	require.NoError(t, st.ExpireAssistantActions(ctx, "th-1", base.Add(10*time.Minute)))
@@ -258,6 +328,9 @@ func TestAssistantActionClaimFinishRejectAndRecovery(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, domain.AssistantActionFailed, recovered.Status)
 	require.Equal(t, "interrupted", recovered.ErrorCode)
+	expiredPending, err := st.GetAssistantAction(ctx, "act-6")
+	require.NoError(t, err)
+	require.Equal(t, domain.AssistantActionExpired, expiredPending.Status, "pending expiry and executing recovery must both apply")
 }
 
 func TestAssistantActionSummaryIncompleteCreatesNoRow(t *testing.T) {
@@ -292,6 +365,16 @@ func TestAssistantActionListOrderingPendingFirst(t *testing.T) {
 	pending.CreatedAt = base
 	_, _, err := st.CreateAssistantAction(ctx, pending)
 	require.NoError(t, err)
+	executingPayload := `{"engagement_id":"eng-1","goal":"recon-executing"}`
+	executingAt := base.Add(30 * time.Minute)
+	_, err = st.DB().ExecContext(ctx, `INSERT INTO assistant_actions
+		(id, thread_id, request_message_id, context_json, action_type, target_key, status,
+		 payload_json, payload_hash, summary_json, created_at, updated_at, expires_at, confirmed_at, confirmed_by)
+		VALUES ('act-executing', 'th-1', 'msg-1', '{}', 'run.start', 'run:new:eng-executing', 'executing',
+		 ?, ?, ?, ?, ?, ?, ?, 'operator')`,
+		executingPayload, domain.HashAssistantActionPayload([]byte(executingPayload)),
+		assistantTestSummary, formatTime(executingAt), formatTime(executingAt), formatTime(executingAt.Add(time.Hour)), formatTime(executingAt))
+	require.NoError(t, err)
 	for i := 0; i < 25; i++ {
 		id := fmt.Sprintf("act-terminal-%02d", i)
 		payload := fmt.Sprintf(`{"engagement_id":"eng-1","goal":"recon-%d"}`, i)
@@ -309,13 +392,18 @@ func TestAssistantActionListOrderingPendingFirst(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, actions, 10)
 	require.Equal(t, "act-pending", actions[0].ID)
-	require.Equal(t, "act-terminal-24", actions[1].ID)
-	require.Equal(t, "act-terminal-23", actions[2].ID)
+	require.Equal(t, "act-executing", actions[1].ID)
+	require.Equal(t, "act-terminal-24", actions[2].ID)
+	require.Equal(t, "act-terminal-23", actions[3].ID)
 
 	filtered, err := st.ListAssistantActionsByThread(ctx, "th-1", []string{domain.AssistantActionPending}, 10)
 	require.NoError(t, err)
 	require.Len(t, filtered, 1)
 	require.Equal(t, "act-pending", filtered[0].ID)
+	filtered, err = st.ListAssistantActionsByThread(ctx, "th-1", []string{domain.AssistantActionExecuting}, 10)
+	require.NoError(t, err)
+	require.Len(t, filtered, 1)
+	require.Equal(t, "act-executing", filtered[0].ID)
 	_, err = st.ListAssistantActionsByThread(ctx, "th-1", []string{"confirmed"}, 10)
 	require.Error(t, err)
 }
@@ -382,7 +470,7 @@ func TestAssistantBoundedReadsFiltersAndCounts(t *testing.T) {
 		}))
 	}
 	caseItem("case-1", "run-1", domain.CaseObservation, "analyst", `{"note":"ok"}`, base.Add(time.Minute))
-	caseItem("case-2", "run-1", domain.CaseNote, "reporter", `{"report_kind":"report"}`, base.Add(2*time.Minute))
+	caseItem("case-2", "run-1", domain.CaseNote, "reporter", `{"Report_Kind":"report"}`, base.Add(2*time.Minute))
 	caseItem("case-3", "run-2", domain.CaseFinding, "analyst", `{"note":"finding"}`, base.Add(3*time.Minute))
 	caseItem("case-4", "run-2", domain.CaseNote, "reporter", `{"report_kind":"report"}`, base.Add(4*time.Minute))
 
