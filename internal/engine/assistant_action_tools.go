@@ -62,11 +62,28 @@ func (t *assistantTools) storeProposalError(err error) agents.AssistantToolResul
 	return t.proposalError("unavailable", "")
 }
 
-func (t *assistantTools) secretChanged(value string) bool {
+// jsonSecretChanged decodes a JSON document and compares its canonical form
+// with the same document after redacting every string value and map key. The
+// marshal-time bytes are never searched directly: Go escapes characters such as
+// &, <, > and quotes, which would let a registered secret containing those
+// bytes bypass an exact-string pre-check.
+func (t *assistantTools) jsonSecretChanged(raw []byte) (bool, error) {
 	if t == nil || t.redactor == nil {
-		return false
+		return false, nil
 	}
-	return t.redactor.RedactString(value) != value
+	var decoded any
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		return false, err
+	}
+	original, err := json.Marshal(decoded)
+	if err != nil {
+		return false, err
+	}
+	redacted, err := json.Marshal(redactJSONKeysAndValues(decoded, t.redactor))
+	if err != nil {
+		return false, err
+	}
+	return string(original) != string(redacted), nil
 }
 
 func assistantTargetKindForAction(actionType string) string {
@@ -126,7 +143,15 @@ func (t *assistantTools) propose(ctx context.Context, actionType, targetKey stri
 	if err != nil {
 		return t.proposalError("invalid_argument", "summary_incomplete"), nil
 	}
-	if t.secretChanged(string(payloadJSON)) || t.secretChanged(string(summaryJSON)) {
+	payloadSecret, err := t.jsonSecretChanged(payloadJSON)
+	if err != nil {
+		return t.proposalError("invalid_argument", ""), nil
+	}
+	summarySecret, err := t.jsonSecretChanged(summaryJSON)
+	if err != nil {
+		return t.proposalError("invalid_argument", ""), nil
+	}
+	if payloadSecret || summarySecret {
 		return t.proposalError("invalid_argument", "secret_material"), nil
 	}
 
@@ -170,7 +195,7 @@ func (t *assistantTools) propose(ctx context.Context, actionType, targetKey stri
 			"target_id":          summary.Target.ID,
 		})
 	}
-	result, err := t.boundedJSON(map[string]any{
+	return t.readResult(map[string]any{
 		"action_id":             createdAction.ID,
 		"action_type":           createdAction.ActionType,
 		"status":                createdAction.Status,
@@ -178,11 +203,7 @@ func (t *assistantTools) propose(ctx context.Context, actionType, targetKey stri
 		"summary":               json.RawMessage(createdAction.SummaryJSON),
 		"confirmation_required": true,
 		"deduplicated":          !created,
-	}, assistantToolHardBytes)
-	if err != nil {
-		return t.proposalError("unavailable", ""), nil
-	}
-	return agents.AssistantToolResult{Payload: result}, nil
+	}), nil
 }
 
 func (t *assistantTools) loadEngagement(ctx context.Context, engagementID string) (*domain.Engagement, agents.AssistantToolResult) {
@@ -860,7 +881,9 @@ func canonicalAssistantRouting(raw json.RawMessage) (map[string]routeEntry, json
 	}
 	normalized := make(map[string]routeEntry, len(entries))
 	for role, entry := range entries {
-		role = strings.TrimSpace(role)
+		if role != strings.TrimSpace(role) {
+			return nil, nil, errors.New("model_routing role has surrounding whitespace")
+		}
 		if role == "" || utf8.RuneCountInString(role) > 64 {
 			return nil, nil, errors.New("model_routing role is invalid")
 		}
@@ -981,18 +1004,19 @@ func (t *assistantTools) proposeRunPlaybook(ctx context.Context, raw json.RawMes
 		return t.proposalError("invalid_argument", ""), nil
 	}
 	if len(args.Params) > assistantActionMaxParams {
-		return t.proposalError("invalid_argument", ""), nil
+		return t.proposalError("invalid_argument", "params_invalid"), nil
 	}
 	params := make(map[string]string, len(args.Params))
 	for key, value := range args.Params {
-		key = strings.TrimSpace(key)
-		if key == "" || utf8.RuneCountInString(key) > 64 {
-			return t.proposalError("invalid_argument", ""), nil
+		// Do not trim: the schema permits whitespace and trimming would collapse
+		// distinct keys such as " port " and "port" into one silently.
+		if key != strings.TrimSpace(key) || key == "" || utf8.RuneCountInString(key) > 64 {
+			return t.proposalError("invalid_argument", "params_invalid"), nil
 		}
 		params[key] = value
 	}
 	if err := playbooks.ValidateRunParams(params); err != nil {
-		return t.proposalError("invalid_argument", ""), nil
+		return t.proposalError("invalid_argument", "params_invalid"), nil
 	}
 	playbook, failure, err := t.enabledPlaybook(ctx, name, version)
 	if err != nil || failure.Payload != nil {

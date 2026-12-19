@@ -603,3 +603,88 @@ func TestAssistantActionProposalStoresNoPayloadInToolViews(t *testing.T) {
 	require.NotContains(t, payload, "payload_json")
 	require.NotContains(t, payload, "payload_hash")
 }
+
+func TestAssistantActionProposalSecretCheckDecodesJSONEscapes(t *testing.T) {
+	h := newHarness(t)
+	h.seedAll(0)
+	seedAssistantActionThread(t, h)
+	redactor := vault.NewRedactor()
+	for _, secret := range []string{"a&b", "x<y", `q"z`, `p\q`, "role&secret"} {
+		redactor.AddSecret(secret)
+	}
+	h.eng.Redactor = redactor
+	tools := newAssistantTools(t, h)
+
+	for _, notes := range []string{"a&b", "x<y", `q"z`, `p\q`} {
+		t.Run("value "+notes, func(t *testing.T) {
+			before := assistantThreadActionCount(t, h, assistantActionThreadID)
+			payload, isErr := invokeAssistantTool(t, tools, "propose_create_engagement", assistantArgs(t, map[string]any{
+				"name": "Escaped Secret", "notes": notes,
+			}))
+			require.True(t, isErr, payload)
+			require.Equal(t, "invalid_argument", payload["error"])
+			require.Equal(t, "secret_material", payload["detail"])
+			require.Equal(t, before, assistantThreadActionCount(t, h, assistantActionThreadID))
+		})
+	}
+
+	before := assistantThreadActionCount(t, h, assistantActionThreadID)
+	payload, isErr := invokeAssistantTool(t, tools, "propose_start_run", assistantArgs(t, map[string]any{
+		"engagement_id": testEngagementID,
+		"goal":          "route secret check",
+		"model_routing": map[string]any{
+			"role&secret": map[string]any{"provider_profile_id": "provider-1", "model": "model-1"},
+		},
+	}))
+	require.True(t, isErr, payload)
+	require.Equal(t, "invalid_argument", payload["error"])
+	require.Equal(t, "secret_material", payload["detail"])
+	require.Equal(t, before, assistantThreadActionCount(t, h, assistantActionThreadID))
+}
+
+func TestAssistantActionProposalPlaybookParamKeysAreNotTrimmed(t *testing.T) {
+	h := newHarness(t)
+	h.seedAll(0)
+	seedAssistantActionThread(t, h)
+	tools := newAssistantTools(t, h)
+
+	base := func(params map[string]string) map[string]any {
+		return map[string]any{
+			"engagement_id": testEngagementID,
+			"playbook":      "ad-enumeration",
+			"version":       "1",
+			"params":        params,
+		}
+	}
+	cases := []struct {
+		name   string
+		params map[string]string
+	}{
+		{name: "whitespace and trimmed collision", params: map[string]string{" port ": "1", "port": "2"}},
+		{name: "leading whitespace", params: map[string]string{" port": "1"}},
+		{name: "trailing whitespace", params: map[string]string{"port ": "1"}},
+		{name: "empty key", params: map[string]string{"": "1"}},
+		{name: "too many", params: assistantPlaybookParams(51)},
+		{name: "secret value", params: map[string]string{"note": "token=supersecretvalue"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			before := assistantThreadActionCount(t, h, assistantActionThreadID)
+			payload, isErr := invokeAssistantTool(t, tools, "propose_run_playbook", assistantArgs(t, base(tc.params)))
+			require.True(t, isErr, payload)
+			require.Equal(t, "invalid_argument", payload["error"])
+			require.Equal(t, "params_invalid", payload["detail"])
+			require.Equal(t, before, assistantThreadActionCount(t, h, assistantActionThreadID))
+		})
+	}
+
+	payload, isErr := invokeAssistantTool(t, tools, "propose_start_run", assistantArgs(t, map[string]any{
+		"engagement_id": testEngagementID,
+		"goal":          "routing whitespace",
+		"model_routing": map[string]any{
+			" role-1 ": map[string]any{"provider_profile_id": "provider-1", "model": "model-1"},
+		},
+	}))
+	require.True(t, isErr, payload)
+	require.Equal(t, "invalid_argument", payload["error"])
+}
