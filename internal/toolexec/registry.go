@@ -104,10 +104,7 @@ func parseToolOutput(parserName string, stdout []byte, maxBytes int, redactor in
 	if !ok || out == "" {
 		return "", false
 	}
-	out = intel.RedactSecrets(out, nil)
-	if redactor != nil {
-		out = redactor.RedactString(out)
-	}
+	out = redactParsedOutput(out, redactor)
 	if len(out) > maxBytes {
 		if json.Valid([]byte(out)) {
 			out = boundedPartialJSON(parserName, out, maxBytes)
@@ -116,6 +113,60 @@ func parseToolOutput(parserName string, stdout []byte, maxBytes int, redactor in
 		}
 	}
 	return out, true
+}
+
+// redactParsedOutput applies generic and exact redaction to parser output.
+// JSON output is walked value-by-value so replacing an escaped string cannot
+// corrupt JSON syntax (for example password=&quot;secret&quot;).
+func redactParsedOutput(out string, redactor intel.Redactor) string {
+	trimmed := strings.TrimSpace(out)
+	if trimmed == "" || !json.Valid([]byte(trimmed)) {
+		return redactParsedString(out, redactor)
+	}
+	dec := json.NewDecoder(strings.NewReader(trimmed))
+	dec.UseNumber()
+	var value any
+	if err := dec.Decode(&value); err != nil {
+		return redactParsedString(out, redactor)
+	}
+	encoded, err := json.Marshal(redactParsedValue(value, redactor))
+	if err != nil {
+		return redactParsedString(out, redactor)
+	}
+	// Keep fixed redaction markers readable while leaving all other text
+	// HTML-escaped (so injected <script> stays escaped in JSON strings).
+	encoded = bytes.ReplaceAll(encoded, []byte(`\u003credacted\u003e`), []byte("<redacted>"))
+	encoded = bytes.ReplaceAll(encoded, []byte(`\u003ccredential_ref\u003e`), []byte("<credential_ref>"))
+	return string(encoded)
+}
+
+func redactParsedString(s string, redactor intel.Redactor) string {
+	s = intel.RedactSecrets(s, nil)
+	if redactor != nil {
+		s = redactor.RedactString(s)
+	}
+	return s
+}
+
+func redactParsedValue(value any, redactor intel.Redactor) any {
+	switch typed := value.(type) {
+	case string:
+		return redactParsedString(typed, redactor)
+	case []any:
+		out := make([]any, len(typed))
+		for i, item := range typed {
+			out[i] = redactParsedValue(item, redactor)
+		}
+		return out
+	case map[string]any:
+		out := make(map[string]any, len(typed))
+		for key, item := range typed {
+			out[key] = redactParsedValue(item, redactor)
+		}
+		return out
+	default:
+		return value
+	}
 }
 
 // RegisterFileParser registers a collected-file parser by tool name.

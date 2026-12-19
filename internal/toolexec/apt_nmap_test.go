@@ -3,7 +3,9 @@ package toolexec
 import (
 	"context"
 	"encoding/json"
+	"encoding/xml"
 	"errors"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -15,6 +17,7 @@ import (
 	"rtresearch/internal/policy"
 	"rtresearch/internal/sandbox"
 	"rtresearch/internal/toolcatalog"
+	"rtresearch/internal/vault"
 )
 
 func TestParseNmapXMLFixture(t *testing.T) {
@@ -61,6 +64,18 @@ func TestParseNmapXMLFixture(t *testing.T) {
 		require.False(t, ok, "%q", string(bad))
 		require.Empty(t, got)
 	}
+}
+
+func TestParseNmapXMLQuotedSecretValidJSON(t *testing.T) {
+	doc := `<nmaprun><host><address addr="10.0.0.5"/><ports><port protocol="tcp" portid="443"><state state="open"/><script id="http-title" output="password=&quot;QuotedSecret&quot;"/></port></ports></host></nmaprun>`
+	out, ok := ParseToolOutput("nmap-xml", []byte(doc), parsedOutputDefaultMaxBytes)
+	require.True(t, ok)
+	require.True(t, json.Valid([]byte(out)), "quoted credential redaction must keep JSON valid: %s", out)
+	require.NotContains(t, out, "QuotedSecret")
+	require.Contains(t, out, "[REDACTED]")
+	var parsed nmapParsed
+	require.NoError(t, json.Unmarshal([]byte(out), &parsed))
+	require.Equal(t, "http-title", parsed.Hosts[0].Ports[0].Scripts[0].ID)
 }
 
 func TestParseNmapXMLEdgeSanitized(t *testing.T) {
@@ -171,14 +186,41 @@ func TestNmapScanEndToEndUntrustedArtifact(t *testing.T) {
 }
 
 func TestNmapSanitizeRawXMLObfuscatedSecret(t *testing.T) {
-	in := []byte(`<nmaprun><script output="pass&#x9;word=NmapSplitSecret&#x7f; tail"/></nmaprun>`)
-	out := string(nmapSanitizeRawXML(in))
-	require.NotContains(t, out, "NmapSplitSecret")
+	cases := []string{
+		`<nmaprun><script output="pass&#x9;word=NmapSplitSecret&#x7f; tail"/></nmaprun>`,
+		`<nmaprun><script output="password=&quot;NmapQuotedSecret&quot;"/></nmaprun>`,
+		`<nmaprun><script output="password=&apos;NmapAposSecret&apos;"/></nmaprun>`,
+		`<nmaprun><script output="password=Nmap&amp;Secret"/></nmaprun>`,
+		`<nmaprun><script output="password=&lt;NmapLtSecret&gt;"/></nmaprun>`,
+		`<nmaprun><script output="password=&#112;NmapNumericSecret"/></nmaprun>`,
+		`<nmaprun><script output="password=&#xe4;NmapUtf8Secret"/></nmaprun>`,
+	}
+	for _, in := range cases {
+		out := nmapSanitizeRawXML([]byte(in), nil)
+		require.False(t, strings.ContainsFunc(string(out), func(r rune) bool {
+			return r < 0x20 || r == 0x7f
+		}), "control character in %s", out)
+		require.NotContains(t, string(out), "NmapSplitSecret")
+		require.NotContains(t, string(out), "NmapQuotedSecret")
+		require.NotContains(t, string(out), "NmapAposSecret")
+		require.NotContains(t, string(out), "Nmap&Secret")
+		require.NotContains(t, string(out), "NmapLtSecret")
+		require.NotContains(t, string(out), "NmapNumericSecret")
+		require.NotContains(t, string(out), "NmapUtf8Secret")
+		require.Contains(t, string(out), "[REDACTED]")
+		var parsed any
+		require.NoError(t, xml.Unmarshal(out, &parsed), "sanitized raw output must remain XML: %s", out)
+	}
+
+	// Exact vault secrets encoded by XML entities are redacted at token level.
+	redactor := vault.NewRedactor()
+	redactor.AddSecret(`NmapExact"Secret`)
+	in := []byte(`<nmaprun><script output="value=NmapExact&quot;Secret"/></nmaprun>`)
+	out := string(nmapSanitizeRawXML(in, redactor))
+	require.NotContains(t, out, "NmapExact")
 	require.Contains(t, out, "[REDACTED]")
-	require.NotContains(t, out, "&#x9;")
-	require.False(t, strings.ContainsFunc(out, func(r rune) bool {
-		return r < 0x20 || r == 0x7f
-	}))
+	var parsed any
+	require.NoError(t, xml.Unmarshal([]byte(out), &parsed))
 }
 
 func TestNmapScanRawArtifactSanitizedEdge(t *testing.T) {
@@ -201,6 +243,7 @@ func TestNmapScanRawArtifactSanitizedEdge(t *testing.T) {
 	require.Equal(t, domain.InvocationDone, res.Invocation.Status)
 	require.Contains(t, res.Output, "nmap-xml")
 	require.NotContains(t, res.Output, "NmapEdgeSecret")
+	require.NotContains(t, res.Output, "NmapQuotedSecret")
 
 	raw := findArtifact(res.Artifacts, "tool:"+nmap.Name)
 	require.NotNil(t, raw, "raw XML must be retained as an untrusted artifact")
@@ -211,11 +254,55 @@ func TestNmapScanRawArtifactSanitizedEdge(t *testing.T) {
 	require.Contains(t, stored, "<nmaprun")
 	require.Contains(t, stored, "[REDACTED]")
 	require.NotContains(t, stored, "NmapEdgeSecret")
+	require.NotContains(t, stored, "NmapQuotedSecret")
 	require.NotContains(t, stored, "pass&#x9;word")
 	require.NotContains(t, stored, "&#x9;")
 	require.False(t, strings.ContainsFunc(stored, func(r rune) bool {
 		return r < 0x20 || r == 0x7f
 	}), "stored raw artifact must not contain control characters")
+	var parsedXML any
+	require.NoError(t, xml.Unmarshal(data, &parsedXML), "stored raw artifact must remain valid XML")
+}
+
+func TestNmapScanFallbackOutputSanitized(t *testing.T) {
+	nmap, ok := toolcatalog.Get("nmap_scan")
+	require.True(t, ok)
+	withGatewayManifest(t, nmap)
+	for _, exitCode := range []int{0, 1} {
+		exitCode := exitCode
+		t.Run("exit_"+strconv.Itoa(exitCode), func(t *testing.T) {
+			h, _, _, _ := setupGatewayHarness(t)
+			args := `{"targets":["10.20.30.40"],"ports":"8080"}`
+			requestFor := func(approvalID string) ExecuteRequest {
+				req := gatewayRequest(h, approvalID, args)
+				req.ToolName = nmap.Name
+				return req
+			}
+			are := h.requireApproval(requestFor(""))
+			h.approve(are.ApprovalID)
+			// A non-nmaprun root forces parser failure; ExitCode 1 forces the
+			// nonzero-exit fallback. Both must use sanitized stdout.
+			stdout := []byte(`<script output="pass&#x9;word=FallbackSecret password=&quot;FallbackQuotedSecret&quot;"/>`)
+			stderr := []byte(`password=&quot;FallbackStderrSecret&quot;`)
+			h.sb.setRunResult(sandbox.ToolRunResult{ContainerID: "cid-nmap-fallback", ExitCode: exitCode, Stdout: stdout, Stderr: stderr})
+			res, err := h.ex.Execute(h.ctx, requestFor(are.ApprovalID))
+			require.NoError(t, err)
+			for _, secret := range []string{"FallbackSecret", "FallbackQuotedSecret", "FallbackStderrSecret"} {
+				require.NotContains(t, res.Output, secret)
+			}
+			raw := findArtifact(res.Artifacts, "tool:"+nmap.Name)
+			require.NotNil(t, raw)
+			require.Equal(t, domain.ArtifactUntrusted, raw.Trust)
+			data, _, err := h.art.Read(h.ctx, raw.ID, 0)
+			require.NoError(t, err)
+			stored := string(data)
+			for _, secret := range []string{"FallbackSecret", "FallbackQuotedSecret"} {
+				require.NotContains(t, stored, secret)
+			}
+			require.NotContains(t, stored, "&#x9;")
+			require.NotContains(t, stored, "&quot;Fallback")
+		})
+	}
 }
 
 func TestNmapGatewayPortsAndDomainFailClosed(t *testing.T) {

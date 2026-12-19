@@ -957,6 +957,14 @@ func (e *Executor) Execute(ctx context.Context, req ExecuteRequest) (ExecuteResu
 	inv.ContainerID = result.ContainerID
 	inv.ExitCode = result.ExitCode
 	inv.DurationMS = durationMS
+	if manifest.Name == "nmap_scan" {
+		// Tokenize/sanitize before generic byte redaction: byte-level
+		// redaction on raw XML can partially consume entity references
+		// (password=&quot;...&quot;) and leave the rest recoverable. Doing it
+		// here covers formatted output parser fallbacks and artifact storage.
+		result.Stdout = nmapSanitizeRawXML(result.Stdout, redactor)
+		result.Stderr = nmapSanitizeRawText(result.Stderr, redactor)
+	}
 	redactedResult := redactToolRunResult(result, redactor)
 
 	if runErr != nil {
@@ -2123,13 +2131,6 @@ func (e *Executor) attachRunArtifacts(
 ) ([]domain.Artifact, error) {
 	created := make([]domain.Artifact, 0, 2+len(result.CollectedFiles))
 	stdout := redactBytes(redactor, result.Stdout)
-	if toolName == "nmap_scan" {
-		// Generic redaction runs on raw bytes before XML decoding, so
-		// entity/control-obfuscated keys (pass&#x9;word=...) survive it.
-		// Normalize the raw XML with the parser's rules, then re-redact.
-		stdout = nmapSanitizeRawXML(stdout)
-		stdout = redactBytes(redactor, stdout)
-	}
 	// trufflehog's raw JSONL carries Raw/RawV2/SecretParts fields whose secret
 	// values generic pattern redaction cannot reliably mask. Store only the
 	// parser-normalized (metadata + [REDACTED]) form for its stdout artifact.
