@@ -196,7 +196,7 @@ Domain types live in `internal/domain/campaign.go` with `Valid()`/`Validate()`; 
 
 ## 9. APIs & Supervisor Tools
 
-All new routes require existing bearer auth; strict JSON decode; cross-engagement ownership checks; no secrets in responses/events.
+All new routes require existing bearer auth; strict JSON decode; cross-engagement ownership checks; operator/system secrets never in responses/events; authorized `SecretClassTargetEvidence` values are returned only through authenticated evidence/report endpoints with access control and scoped raw-evidence exemption.
 
 ### 9.1 Campaign API (`internal/api/campaign.go`)
 
@@ -257,7 +257,7 @@ All new routes require existing bearer auth; strict JSON decode; cross-engagemen
 - Supervisor/engine/API: tool schemas/validation; `start_run_plan` gated until approved brief/plan; `request_report` gated by convergence/waiver; confirm routes operator-only (401/403/409); LLM cannot confirm; proposal/approval replay/tamper; SSE events/cards; draft engagement no tool runs; mid-campaign plan update/follow-up run; Campaign Review triggers after node/run; Telegram trigger event emission/dedup/redaction/fake delivery/gated real sender.
 - Lab replay: fake runtime/engine tests for lab spec/start/replay/promote/stop; source safe-extract traversal/symlink/oversize; isolated network/no egress checks; seeded credential vault/masking; gated real Docker lab fixture (XenForo-like minimal fixture or provided source) verifying stored-XSS chain replay/evidence/verification; live promotion approval gate; cleanup.
 - Web: node component/API/helper tests, EN/VI parity, static export, Playwright flow with mocked API and screenshots; masked secrets never in DOM/localStorage/console; no raw HTML.
-- Security/e2e: prompt-injection corpus, secret scans (DB/events/logs/artifacts/Telegram/UI), approval/scope bypass negatives, report-last guard, OPSEC plan assertions; full Docker gates `go test ./... -count=1`, `go vet`, `go build`, `gofmt`, `npm test`, `npm run build` (restore tsconfig/next-env, clean tsbuildinfo/out); live-gated checks documented honestly with exact skip reasons; `-race` when available.
+- Security/e2e: prompt-injection corpus, secret scans (`SecretClassOperator` absent from DB/events/logs/artifacts/Telegram/UI; `SecretClassTargetEvidence` retained/readable in authenticated evidence/report with provenance/hash/custody/exemption), approval/scope bypass negatives, report-last guard, OPSEC plan assertions; full Docker gates `go test ./... -count=1`, `go vet`, `go build`, `gofmt`, `npm test`, `npm run build` (restore tsconfig/next-env, clean tsbuildinfo/out); live-gated checks documented honestly with exact skip reasons; `-race` when available.
 - Evidence discipline: each task report records exact commands/outputs/test counts/commit hashes/artifacts/screenshots; independent reviewer APPROVED before cherry-pick to main; no fake/skip pass.
 
 ## 13. Rollout & Dependencies
