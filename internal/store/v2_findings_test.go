@@ -35,7 +35,6 @@ func TestFindingStoreCRUDValidationAndDefaults(t *testing.T) {
 	st := newTestStore(t)
 	engID := seedV2Engagement(t, st)
 	otherEng := seedV2Engagement(t, st)
-	t0 := time.Date(2026, 12, 19, 8, 0, 0, 0, time.UTC)
 
 	// Missing optional defaults normalize before validation.
 	f := domain.Finding{ID: "f-1", EngagementID: engID, RunID: "run-1", Title: "SQL injection", Severity: domain.SeverityHigh}
@@ -54,6 +53,10 @@ func TestFindingStoreCRUDValidationAndDefaults(t *testing.T) {
 	require.False(t, got.UpdatedAt.IsZero())
 	require.Equal(t, "run-1", got.RunID)
 
+	// Anchor the explicit timestamps to the defaulted row's clock so ordering
+	// expectations stay deterministic regardless of the wall clock.
+	t0 := got.CreatedAt.UTC()
+
 	// Explicit fields and timestamps round-trip.
 	full := domain.Finding{
 		ID: "f-full", EngagementID: engID, RunID: "run-1", NodeID: "node-x",
@@ -64,7 +67,7 @@ func TestFindingStoreCRUDValidationAndDefaults(t *testing.T) {
 		Confidence: 0.75, ProvenanceAgent: "exploit", ProvenanceNode: "node-x",
 		VerificationPolicy:     domain.VerificationPolicyResearchRepro,
 		VerificationRecordJSON: `{"note":"x"}`, MetadataJSON: `{"cvss_score":9.8}`,
-		CreatedAt: t0, UpdatedAt: t0.Add(time.Minute),
+		CreatedAt: t0.Add(time.Minute), UpdatedAt: t0.Add(2 * time.Minute),
 	}
 	require.NoError(t, st.CreateFinding(ctx, full))
 	gotFull, err := st.GetFinding(ctx, full.ID)
@@ -75,8 +78,8 @@ func TestFindingStoreCRUDValidationAndDefaults(t *testing.T) {
 	require.Equal(t, domain.VerificationPolicyResearchRepro, gotFull.VerificationPolicy)
 	require.Equal(t, `["CWE-502"]`, gotFull.CWEIDsJSON)
 	require.Equal(t, 0.75, gotFull.Confidence)
-	require.True(t, gotFull.CreatedAt.Equal(t0))
-	require.True(t, gotFull.UpdatedAt.Equal(t0.Add(time.Minute)))
+	require.True(t, gotFull.CreatedAt.Equal(t0.Add(time.Minute)))
+	require.True(t, gotFull.UpdatedAt.Equal(t0.Add(2*time.Minute)))
 
 	// Deterministic ordering by created_at then id; engagement isolation.
 	earlier := domain.Finding{ID: "f-a", EngagementID: engID, Title: "A", Severity: domain.SeverityLow, CreatedAt: t0.Add(-time.Hour), UpdatedAt: t0.Add(-time.Hour)}
@@ -90,7 +93,7 @@ func TestFindingStoreCRUDValidationAndDefaults(t *testing.T) {
 	byEng, err := st.ListFindingsByEngagement(ctx, engID)
 	require.NoError(t, err)
 	require.Len(t, byEng, 4)
-	require.Equal(t, []string{"f-1", "f-a", "f-b", "f-full"}, []string{byEng[0].ID, byEng[1].ID, byEng[2].ID, byEng[3].ID})
+	require.Equal(t, []string{"f-a", "f-b", "f-1", "f-full"}, []string{byEng[0].ID, byEng[1].ID, byEng[2].ID, byEng[3].ID})
 	otherList, err := st.ListFindingsByEngagement(ctx, otherEng)
 	require.NoError(t, err)
 	require.NotNil(t, otherList)
