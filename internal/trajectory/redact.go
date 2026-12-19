@@ -72,13 +72,20 @@ func redactInlineCookieHeaders(s string) string {
 			continue
 		}
 		jsonContext := oddUnescapedQuotesBefore(s, i)
-		if s[i] == '"' && jsonContext {
+		if s[i] == '"' && jsonContext && jsonQuoteTerminatesValue(s, i) {
 			// This is the outer JSON string's closing quote, so the header has
 			// an empty value. Keep the quote so JSON stays parseable.
 			b.WriteString(vault.RedactionMarker)
 			b.WriteByte(s[i])
 			i++
 			continue
+		}
+		if s[i] == '"' && jsonContext {
+			// An odd quote count alone does not prove this quote closes a JSON
+			// string: prose can contain an earlier unmatched quote. Unless the
+			// quote is followed by JSON punctuation/end-of-line, scan it using
+			// plain-text quoted-value rules so the suffix cannot leak.
+			jsonContext = false
 		}
 		end, quoted, closed := scanInlineCookieValue(s, i, jsonContext)
 		if end <= i {
@@ -163,6 +170,23 @@ func skipOneCookieNewline(s string, i int) int {
 		i++
 	}
 	return i
+}
+
+// jsonQuoteTerminatesValue reports whether the quote at quoteIndex is followed
+// only by spaces/tabs and then a JSON value delimiter or end-of-input. This
+// distinguishes a real empty JSON string value from a prose quote that merely
+// happens after an unmatched quote earlier on the line.
+func jsonQuoteTerminatesValue(s string, quoteIndex int) bool {
+	j := skipCookieSpaces(s, quoteIndex+1)
+	if j >= len(s) {
+		return true
+	}
+	switch s[j] {
+	case ',', '}', ']', '\n', '\r':
+		return true
+	default:
+		return false
+	}
 }
 
 // oddUnescapedQuotesBefore reports whether pos sits inside a double-quoted

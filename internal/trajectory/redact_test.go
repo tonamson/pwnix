@@ -122,6 +122,8 @@ func TestSanitizeForCaptureRedactsInlineCookieHeadersAndKeepsJSON(t *testing.T) 
 		{"quoted value and attributes", `prefix Cookie: "a=1"; b=2; session=plain-quoted-secret`, []string{"a=1", "b=2", "plain-quoted-secret"}},
 		{"folded name", "prefix Cookie\n: session=FOLDEDNAME", []string{"FOLDEDNAME"}},
 		{"folded value", "prefix Cookie :\nsession=FOLDEDVALUE", []string{"FOLDEDVALUE"}},
+		{"prose quote cookie", `He said "Cookie: "LEAKPLAIN"`, []string{"LEAKPLAIN"}},
+		{"prose quote set-cookie", `notes "Set-Cookie: "ABC123"`, []string{"ABC123"}},
 	}
 	for _, tc := range plainCases {
 		t.Run(tc.name, func(t *testing.T) {
