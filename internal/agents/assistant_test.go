@@ -212,6 +212,43 @@ func TestAssistantSchemasAreStrict(t *testing.T) {
 		"run_id": "run-1",
 		"action": "delete",
 	}))
+	require.NoError(t, schemas["propose_run_control"].Validate(map[string]any{
+		"run_id": "run-1",
+		"action": "stop",
+	}))
+	require.NoError(t, schemas["propose_run_control"].Validate(map[string]any{
+		"run_id": "run-1",
+		"action": "pause",
+		"reason": "",
+	}))
+	require.NoError(t, schemas["propose_run_control"].Validate(map[string]any{
+		"run_id": "run-1",
+		"action": "resume",
+		"reason": strings.Repeat("r", 300),
+	}))
+	require.Error(t, schemas["propose_run_control"].Validate(map[string]any{
+		"run_id": "run-1",
+		"action": "resume",
+		"reason": strings.Repeat("r", 301),
+	}))
+	require.NoError(t, schemas["list_attack_steps"].Validate(map[string]any{
+		"technique_id": strings.Repeat("T", 128),
+	}))
+	require.Error(t, schemas["list_attack_steps"].Validate(map[string]any{
+		"technique_id": strings.Repeat("T", 129),
+	}))
+	require.NoError(t, schemas["kb_search"].Validate(map[string]any{
+		"cve_id": strings.Repeat("C", 128),
+	}))
+	require.Error(t, schemas["kb_search"].Validate(map[string]any{
+		"cve_id": strings.Repeat("C", 129),
+	}))
+	require.NoError(t, schemas["kb_get"].Validate(map[string]any{
+		"cve_id": strings.Repeat("C", 128),
+	}))
+	require.Error(t, schemas["kb_get"].Validate(map[string]any{
+		"cve_id": strings.Repeat("C", 129),
+	}))
 	require.NoError(t, schemas["propose_start_run"].Validate(map[string]any{
 		"engagement_id": "eng-1",
 		"goal":          "Enumerate the lab",
@@ -662,6 +699,7 @@ func TestAssistantCitationValidation(t *testing.T) {
 		"/settings/cloud",
 		"/policy#approvals",
 		"/vault?engagement_id=eng-1",
+		"/runs?next=%2e%2e",
 	}
 	for _, href := range validHrefs {
 		assert.True(t, validAssistantCitationHref(href), "expected valid href %q", href)
@@ -680,6 +718,14 @@ func TestAssistantCitationValidation(t *testing.T) {
 		"/admin",
 		"/runs//evil",
 		"/runs/../admin",
+		"/runs/%2e%2e/admin",
+		"/runs/%2E%2E/admin",
+		"/runs/%2e./admin",
+		"/runs/.%2e/admin",
+		"/runs/%2e%2fadmin",
+		"/runs/%5cadmin",
+		"/runs/%00admin",
+		"/runs/%zz",
 		"/" + strings.Repeat("a", assistantMaxCitationHrefBytes),
 	}
 	for _, href := range invalidHrefs {
@@ -698,6 +744,20 @@ func TestAssistantCitationValidation(t *testing.T) {
 	assert.False(t, ok)
 	_, ok = normalizeAssistantCitation(AssistantCitation{Label: "Run", Href: "/runs?id=1"})
 	assert.True(t, ok)
+}
+
+func TestAssistantForcesRoleAndPromptVersion(t *testing.T) {
+	gw := &fakeGateway{results: []gateway.CallResult{
+		assistantFinalResult(`{"text":"ok","citations":[]}`, 1),
+	}}
+	req := assistantTestRequest(nil)
+	req.Call.AgentRole = "planner"
+	req.Call.PromptVersion = "u7-v1"
+	_, err := newAssistantTestSet(gw).AssistantRespond(context.Background(), req)
+	require.NoError(t, err)
+	require.Len(t, gw.calls, 1)
+	assert.Equal(t, RoleAssistant, gw.calls[0].AgentRole)
+	assert.Equal(t, AssistantPromptVersion, gw.calls[0].PromptVersion)
 }
 
 func TestAssistantContextMessage(t *testing.T) {

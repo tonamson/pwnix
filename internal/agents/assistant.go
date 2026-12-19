@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"strings"
 	"sync"
 	"unicode"
@@ -171,7 +172,7 @@ var assistantToolSpecList = []providers.ToolSpec{
 	{
 		Name:        "list_attack_steps",
 		Description: "Read-only. List up to 50 attack steps, optionally filtered by engagement, run or technique id.",
-		InputSchema: json.RawMessage(`{"type":"object","additionalProperties":false,"required":[],"properties":{"engagement_id":{"type":"string","minLength":1,"maxLength":128},"run_id":{"type":"string","minLength":1,"maxLength":128},"technique_id":{"type":"string","minLength":1,"maxLength":32},"limit":{"type":"integer","minimum":1,"maximum":50}}}`),
+		InputSchema: json.RawMessage(`{"type":"object","additionalProperties":false,"required":[],"properties":{"engagement_id":{"type":"string","minLength":1,"maxLength":128},"run_id":{"type":"string","minLength":1,"maxLength":128},"technique_id":{"type":"string","minLength":1,"maxLength":128},"limit":{"type":"integer","minimum":1,"maximum":50}}}`),
 	},
 	{
 		Name:        "get_topology",
@@ -186,12 +187,12 @@ var assistantToolSpecList = []providers.ToolSpec{
 	{
 		Name:        "kb_search",
 		Description: "Read-only. Search the CVE knowledge base; an empty query requires at least one structural filter.",
-		InputSchema: json.RawMessage(`{"type":"object","additionalProperties":false,"required":[],"anyOf":[{"required":["query"]},{"required":["cve_id"]},{"required":["vendor"]},{"required":["product"]},{"required":["vuln_class"]},{"required":["cvss_min"]},{"required":["epss_min"]},{"required":["kev_only"]},{"required":["has_poc"]},{"required":["status"]}],"properties":{"query":{"type":"string","minLength":1,"maxLength":200},"cve_id":{"type":"string","minLength":1,"maxLength":32},"vendor":{"type":"string","maxLength":128},"product":{"type":"string","maxLength":128},"vuln_class":{"type":"string","maxLength":128},"cvss_min":{"type":"number","minimum":0,"maximum":10},"epss_min":{"type":"number","minimum":0,"maximum":1},"kev_only":{"type":"boolean"},"has_poc":{"type":"boolean"},"status":{"type":"string","minLength":1,"maxLength":32},"limit":{"type":"integer","minimum":1,"maximum":20}}}`),
+		InputSchema: json.RawMessage(`{"type":"object","additionalProperties":false,"required":[],"anyOf":[{"required":["query"]},{"required":["cve_id"]},{"required":["vendor"]},{"required":["product"]},{"required":["vuln_class"]},{"required":["cvss_min"]},{"required":["epss_min"]},{"required":["kev_only"]},{"required":["has_poc"]},{"required":["status"]}],"properties":{"query":{"type":"string","minLength":1,"maxLength":200},"cve_id":{"type":"string","minLength":1,"maxLength":128},"vendor":{"type":"string","maxLength":128},"product":{"type":"string","maxLength":128},"vuln_class":{"type":"string","maxLength":128},"cvss_min":{"type":"number","minimum":0,"maximum":10},"epss_min":{"type":"number","minimum":0,"maximum":1},"kev_only":{"type":"boolean"},"has_poc":{"type":"boolean"},"status":{"type":"string","minLength":1,"maxLength":32},"limit":{"type":"integer","minimum":1,"maximum":20}}}`),
 	},
 	{
 		Name:        "kb_get",
 		Description: "Read-only. Read one CVE knowledge-base entry, its references and ATT&CK ideas.",
-		InputSchema: json.RawMessage(`{"type":"object","additionalProperties":false,"required":["cve_id"],"properties":{"cve_id":{"type":"string","minLength":1,"maxLength":32}}}`),
+		InputSchema: json.RawMessage(`{"type":"object","additionalProperties":false,"required":["cve_id"],"properties":{"cve_id":{"type":"string","minLength":1,"maxLength":128}}}`),
 	},
 	{
 		Name:        "kb_stats",
@@ -331,7 +332,7 @@ var assistantToolSpecList = []providers.ToolSpec{
 	{
 		Name:        "propose_run_control",
 		Description: "Proposes pause, resume or stop for one run. Creates a pending action only; operator must confirm it before anything executes.",
-		InputSchema: json.RawMessage(`{"type":"object","additionalProperties":false,"required":["run_id","action"],"properties":{"run_id":{"type":"string","minLength":1,"maxLength":128},"action":{"type":"string","enum":["pause","resume","stop"]},"reason":{"type":"string","minLength":1,"maxLength":300}}}`),
+		InputSchema: json.RawMessage(`{"type":"object","additionalProperties":false,"required":["run_id","action"],"properties":{"run_id":{"type":"string","minLength":1,"maxLength":128},"action":{"type":"string","enum":["pause","resume","stop"]},"reason":{"type":"string","maxLength":300}}}`),
 	},
 	{
 		Name:        "propose_cleanup",
@@ -427,12 +428,8 @@ func (s *Set) AssistantRespond(ctx context.Context, req AssistantRequest) (Assis
 		maxIterations = assistantMaxIterations
 	}
 	cc := req.Call
-	if strings.TrimSpace(cc.AgentRole) == "" {
-		cc.AgentRole = RoleAssistant
-	}
-	if strings.TrimSpace(cc.PromptVersion) == "" {
-		cc.PromptVersion = AssistantPromptVersion
-	}
+	cc.AgentRole = RoleAssistant
+	cc.PromptVersion = AssistantPromptVersion
 	schemas, err := compiledAssistantSchemas()
 	if err != nil {
 		return reply, err
@@ -825,8 +822,20 @@ func validAssistantCitationHref(href string) bool {
 		pathPart = pathPart[:i]
 	}
 	for _, segment := range strings.Split(pathPart, "/") {
-		if segment == ".." || segment == "." {
+		decoded, err := url.PathUnescape(segment)
+		if err != nil {
 			return false
+		}
+		if decoded == "." || decoded == ".." {
+			return false
+		}
+		if strings.ContainsAny(decoded, "/\\") {
+			return false
+		}
+		for _, r := range decoded {
+			if unicode.IsControl(r) || unicode.IsSpace(r) {
+				return false
+			}
 		}
 	}
 	for _, prefix := range assistantCitationPrefixes {
