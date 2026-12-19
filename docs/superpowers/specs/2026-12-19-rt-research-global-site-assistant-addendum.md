@@ -3,7 +3,7 @@
 - Date: 2026-12-19
 - Status: Binding addendum to `docs/superpowers/specs/2026-12-17-rt-research-v2-apt-research-upgrade-design.md` (V2), the U2 Supervisor chat contract, the U1 policy/approval/cap contracts and the M4 CVE Knowledge Base contract.
 - Ordering: operator-requested feature inserted immediately after U2 and before D1. It is a parallel product capability, not a replacement for D1 or V3.
-- Base: `main@1e9028d` (`fix(curator): preserve unseen GHSA pages on legacy backlog restart`). Last merged migration at planning: `internal/store/migrations/00017_v2_playbooks.sql`. D1 Task 1 is being implemented in parallel and owns `00018_cve_knowledge_distiller.sql` (expected merged first); global assistant uses `00019_global_assistant.sql`.
+- Base: `main@dd93b29` (`docs(roadmap): mark U2 complete after task 15 merge`). Last merged migration at planning: `internal/store/migrations/00017_v2_playbooks.sql`. D1 Task 1 is being implemented in parallel and owns `00018_cve_knowledge_distiller.sql` (expected merged first); global assistant uses `00019_global_assistant.sql`.
 - Language: every persisted canonical document, prompt, tool description, action summary field, error code and guide remains English. UI chrome follows the static UI locale. Operator chat text, assistant replies, thread titles and action reasons may be Vietnamese and are exempt from the English-canonical policy exactly like operator-provided chat/raw evidence (`docs/superpowers/specs/2026-12-19-rt-research-english-canonical-storage-policy.md`).
 - Related plan: `docs/superpowers/plans/2026-12-19-rt-research-global-site-assistant.md` (9 tasks).
 
@@ -58,7 +58,7 @@ The operator requirement is explicit: chatting outside an engagement must still 
 | D11 | Reuse the active provider profile/default model through `Engine.Router.Route` with role `assistant`; empty routing JSON falls back to the first active profile. | No new model UI or duplicated credential handling. |
 | D12 | Record usage with `agent_role = "assistant"` and prompt version `assistant_v1`; `run_id` stays NULL. | Keeps site chat cost visible in Stats without polluting run budgets. |
 | D13 | New engine job kind `assistant_turn`, payload `{thread_id,message_id}`, executed by the `rtw` worker. | Durable, restart-safe, same queue/lease model as `supervisor_turn`. |
-| D14 | Read tools return bounded, redacted, nonce-wrapped results; no secret values. | Prompt-injection and secret boundary. |
+| D14 | Read tools return bounded, redacted, nonce-wrapped results; dedicated secret fields are never read. Free-text redaction is pattern + seeded exact-secret best effort; residual arbitrary-secret risk is documented. | Prompt-injection and honest secret boundary. |
 | D15 | Context is a small whitelisted string map, not arbitrary JSON. Unknown keys are rejected. | Prevents prompt bloat, accidental secret leakage and client-controlled authority. |
 | D16 | `assistant_message`/`assistant_reply`/action audit events carry IDs, role, context key names, lengths, counts and statuses only; never raw text, payload or secrets. | Auditability without duplicating chat/action content. |
 | D17 | Panel is a non-modal, docked `role="dialog"` drawer; action cards are server-summary driven, never model HTML. | Accessible, static-export compatible, injection-safe. |
@@ -123,17 +123,17 @@ Context is derived from the locale-less pathname and whitelisted query keys. `we
 | `/findings` | `findings` | `engagement_id`, `run_id`, `finding_id` | `findingsSummary`, `findingDetail` |
 | `/reports` | `reports` | `engagement_id`, `run_id` ← `id` | `reportsLatest`, `reportSummary` |
 | `/approvals` | `approvals` | `approval_id` ← `id`; `engagement_id` | `approvalsPending`, `approvalDetail` |
-| `/playbooks` | `playbooks` | `playbook_id` ← `id` (reserved) | `playbooksAvailable`, `playbookSteps` |
+| `/playbooks` | `playbooks` | — (catalog; select by id via tool arg) | `playbooksAvailable`, `playbookSteps` |
 | `/cve-library` | `cveLibrary` | `cve_id` ← `id` (uppercased) | `cveSummary`, `cveExploitability` |
 | `/curator` | `curator` | `curator_run_id` ← `run` | `curatorStatus`, `kbCoverage` |
 | `/stats` | `stats` | — | `usageSummary`, `costDrivers` |
-| `/logs` | `logs` | `run_id` | `logsRecent`, `logsErrors` |
-| `/tools` | `tools` | — | `toolsOverview`, `toolLookup` |
+| `/logs` | `logs` | — (filters are local UI state; no URL params) | `logsRecent`, `logsErrors` |
+| `/settings/tools` | `tools` | — | `toolsOverview`, `toolLookup` |
 | `/topology` | `topology` | `engagement_id`, `asset_id` | `topologySummary`, `topologyAssets` |
 | `/policy` | `policy` | `engagement_id`; `selected_tab` ← `tab` (`policy|approvals`) | `policySummary`, `policyApprovalMode` |
 | `/vault` | `vault` | `engagement_id`, `loot_id` | `vaultEntries`, `lootSummary` |
-| `/settings/lab` | `lab` | `engagement_id` | `labServices`, `labSettings` |
-| `/settings/cloud` | `cloud` | `engagement_id` | `cloudSettings`, `cloudAccounts` |
+| `/settings/lab` | `lab` | — (no URL params) | `labServices`, `labSettings` |
+| `/settings/cloud` | `cloud` | — (no URL params) | `cloudSettings`, `cloudAccounts` |
 | `/settings/rate-limits` | `rateLimits` | — | `rateLimitSummary`, `rateLimitRules` |
 | `/settings/cve-research` | `cveResearch` | — | `cveResearchStatus`, `cveCuratorStatus` |
 | `/providers` | `providers` | — | `providersStatus`, `providerModels` |
@@ -152,7 +152,7 @@ Rules:
 `web/lib/assistantContext.mjs` exports:
 
 ```js
-export const ASSISTANT_CONTEXT_KEYS = [...];
+export const ASSISTANT_CONTEXT_KEYS = ['page_path','locale','engagement_id','run_id','finding_id','cve_id','approval_id','loot_id','curator_run_id','asset_id','selected_tab'];
 export function detectAssistantContext({pathname, search, locale}) -> {
   pagePath: string,
   pageKey: string,
@@ -174,9 +174,9 @@ export function assistantContextLabelKey(pageKey) -> string
 
 - Text is rendered with the existing `SafeMarkdown` component, which only emits text/strong/em/code/link nodes and rejects unsafe URLs. Heading base is 3.
 - `SafeMarkdown` drops relative links, so citations are **not** embedded in markdown. The backend reply content JSON carries `citations: [{label, href}]`; the component renders them as a separate "Sources" row of `next-intl` `<Link>` chips.
-- Citation hrefs must be relative UI paths starting with `/`, max 512 chars, no `//`, no scheme, no backslash. Client re-validates with `isSafeAssistantHref` and falls back to plain text if invalid. Allowed prefixes: `/`, `/engagements`, `/runs`, `/findings`, `/reports`, `/approvals`, `/playbooks`, `/cve-library`, `/curator`, `/stats`, `/logs`, `/tools`, `/topology`, `/policy`, `/vault`, `/settings`, `/providers`.
+- Citation hrefs must be relative UI paths starting with `/`, max 512 chars, no `//`, no scheme, no backslash. Client re-validates with `isSafeAssistantHref` and falls back to plain text if invalid. Allowed prefixes: `/`, `/engagements`, `/runs`, `/findings`, `/reports`, `/approvals`, `/playbooks`, `/cve-library`, `/curator`, `/stats`, `/logs`, `/settings/tools`, `/topology`, `/policy`, `/vault`, `/settings`, `/providers`.
 - No `dangerouslySetInnerHTML`, no raw HTML, no `javascript:`/`data:` URLs.
-- Messages are bubbles with role label and timestamp (`formatDateTimeLocal`). Assistant messages show an "AI" badge and a read-only note; action cards are the only executable UI.
+- Messages are bubbles with role label and timestamp (`formatDateTimeLocal`). Assistant messages show an "AI" badge and an assistant note; action cards are the only executable UI.
 - The assistant must never claim an action is done. Until the action is `succeeded`, wording is "proposed/prepared, review and confirm"; after success the card shows the result.
 
 ### 2.6 Action cards and confirmation
@@ -190,7 +190,7 @@ export function assistantContextLabelKey(pageKey) -> string
   - consequence list (localized keys such as `createsDraft`, `activates`, `startsRun`, `existingApprovalsApply`, `cleanupAdvisory`);
   - expiry countdown (`expires_at`), status badge;
   - actions: `Review` expands details; `Confirm action` and `Reject` buttons. No model-rendered button or link is trusted.
-- Confirm sends `{thread_id, payload_hash}` from the card. While executing, buttons disabled. On 409 stale/expired, refresh and show `Assistant.actionStale`.
+- Confirm is disabled when `summary_json.complete !== true` (defense in depth; proposer should reject incomplete summaries). Confirm sends `{thread_id, payload_hash}` from the card. While executing, buttons disabled. On 409 stale/expired/superseded/cross-thread, refresh and show the matching error.
 - Reject sends `{thread_id, reason?}`; card becomes rejected.
 - Result links: `engagement_id` → `/engagements?id=...`, `run_id` → `/runs?id=...`, `playbook_run_id`/`report_id` → run/report UI paths. All validated by `isSafeAssistantHref`.
 - Prompt-injected text cannot confirm: only the operator click calls the confirm endpoint, and the endpoint requires operator authentication. The model has no confirm tool.
@@ -211,7 +211,19 @@ export function assistantContextLabelKey(pageKey) -> string
 
 ## 3. Data model
 
-Migration `internal/store/migrations/00019_global_assistant.sql`. At execution, run `ls internal/store/migrations`; D1 Task 1 is expected to have applied `00018_cve_knowledge_distiller.sql` first, so `00019` is the next free number. If `00019` is already taken, use the next free sequential number and update both docs/ledger, never reuse or edit an applied migration. At planning the last merged migration is `00017_v2_playbooks.sql`.
+Migration `internal/store/migrations/00019_global_assistant.sql`.
+
+**Hard precondition (no silent skip):** `00018_cve_knowledge_distiller.sql` must exist and be recorded as applied before GA `00019` may run. `store.Open` must call a shared `validateMigrationSequence(migrationsFS, "migrations")` before `goose.Up` and `verifyRequiredMigrationPredecessor(ctx, db, 19, 18)` after `goose.Up`; either check fails closed with a clear error. The sequence validator parses every embedded `NNNNN_name.sql`, requires a contiguous sequence from `00001`, and requires 18 before 19. The predecessor verifier reads `goose_db_version` and fails if 19 is applied while 18 is absent. This prevents a DB at goose version 19 from silently skipping D1 `00018`.
+
+GA does **not** renumber itself around D1. If `00019` is already taken, stop and reconcile with the D1/merge owner; never apply GA out of order, never edit an applied migration, and never use a gap. At planning the last merged migration is `00017_v2_playbooks.sql`; D1 Task 1 owns `00018`.
+
+**Migration-continuity contract (not just Up/Down/Up):**
+
+- `TestMigrationSequenceRejectsGap` uses `fstest.MapFS` containing 1..17 and 19 but no 18 → `validateMigrationSequence` returns an error.
+- `TestMigrationPredecessorRecorded` migrates a fresh DB to 17, then to 19, and asserts both 18 and 19 are recorded (D1 schema present).
+- `TestOpenRejects19Without18` feeds `verifyRequiredMigrationPredecessor` a version set `{19:true}` → error; `{18:true,19:true}` → nil.
+- The normal `TestAssistantMigrationUpDownUp` still asserts 19 → Down → Up.
+- A full `store.Open` on the real embedded FS succeeds only when 18 and 19 are both present.
 
 ### 3.1 `assistant_threads`
 
@@ -354,7 +366,7 @@ const (
 
 `NormalizeAssistantContext` accepts only these string keys:
 
-`page_path`, `locale`, `engagement_id`, `run_id`, `finding_id`, `report_id`, `playbook_id`, `cve_id`, `approval_id`, `session_id`, `loot_id`, `curator_run_id`, `asset_id`, `selected_tab`.
+`page_path`, `locale`, `engagement_id`, `run_id`, `finding_id`, `cve_id`, `approval_id`, `loot_id`, `curator_run_id`, `asset_id`, `selected_tab`.
 
 Validation:
 
@@ -398,10 +410,10 @@ Semantics:
 
 - Thread/message list and cursors exactly as previously specified (threads newest first, messages chronological, `limit+1` page detection).
 - `AppendAssistantMessage`: transaction inserts the message and bumps `assistant_threads.updated_at` monotonically.
-- `CreateAssistantAction`: one immediate transaction. (1) If an identical pending `(thread_id, action_type, payload_hash)` exists, return it and `created=false`. (2) Mark any other pending action with the same `(thread_id, action_type, target_key)` as `superseded` (`updated_at/executed_at=now`). (3) Insert the new pending row and return it with `created=true`. `created_at/updated_at/expires_at` set by caller; `summary_json` already sanitized; `payload_json`/hash immutable.
+- `CreateAssistantAction`: one immediate transaction; `a.CreatedAt` is the transaction now. (0) First mark this thread's pending rows with `expires_at <= a.CreatedAt` as `expired` (or recover stale executing) so an expired card can never be returned by dedupe. (1) If an identical **non-expired** pending `(thread_id, action_type, payload_hash)` exists (`expires_at > a.CreatedAt`), return it and `created=false`. (2) Mark any other non-expired pending action with the same `(thread_id, action_type, target_key)` as `superseded` (`updated_at/executed_at=a.CreatedAt`). (3) Insert the new pending row and return it with `created=true`. `created_at/updated_at/expires_at` set by caller; `summary_json` already sanitized; `payload_json`/hash immutable. Test: a proposal at T+16m must create a fresh pending row, never return the expired one.
 - `ClaimAssistantAction`: one immediate transaction:
   1. load the action;
-  2. compare the supplied payload hash (constant-time) with the stored hash; mismatch → `ErrAssistantActionStale` (even for a terminal action);
+  2. recompute `HashAssistantActionPayload([]byte(action.PayloadJSON))`; require recomputed == stored `payload_hash` == supplied hash (constant-time compares); any mismatch → `ErrAssistantActionStale` (even for a terminal action). This detects a DB/tamper change to `payload_json`;
   3. if `status='succeeded'`, return it with nil error; the caller detects terminal success and returns the idempotent 200 response;
   4. if `status='pending'` and `expires_at <= now`, set `expired` and return typed `ErrAssistantActionExpired`;
   5. reject any non-pending status with typed `ErrAssistantActionNotPending` (`executing`, `failed`, `rejected`, `superseded`);
@@ -411,21 +423,21 @@ Semantics:
 - Supersede is store-internal on proposal creation; the old card is read-only in the UI and cannot be confirmed (`action_superseded`).
 - `ExpireAssistantActions`: `UPDATE ... SET status='expired', updated_at=?, executed_at=? WHERE thread_id=? AND status='pending' AND expires_at<=?`. Also recover `executing` older than 5 minutes as `failed` with `error_code='interrupted'` to unstick crashed confirms. Called before list/confirm.
 - `AttachAssistantActionsToReply`: set `reply_message_id` for actions of this thread with `request_message_id` and empty reply id; best-effort after reply persistence.
-- `ListAssistantActionsByThread`: statuses optional; default pending/executing/failed/rejected/expired/superseded/succeeded; limit default 20 max 50; newest first except pending/executing may be sorted oldest first by caller. UI uses one call.
+- `ListAssistantActionsByThread`: statuses optional; default pending/executing/failed/rejected/expired/superseded/succeeded; limit default 20 max 50. Ordering is **pending first, then executing, then terminal**, so a single pending card is never hidden by newer terminal cards: `CASE status pending=0, executing=1, else=2`, pending/executing oldest-first, terminal newest-first, id tie-break. The limit applies after this ordering. Test with 25 terminal + 1 pending returns the pending card.
 
 Bounded read helpers for tools (`internal/store/assistant_reads.go`), all `LIMIT`-bounded and ordered newest-first:
 
 ```go
 func (s *Store) AssistantSiteCounts(ctx context.Context) (AssistantSiteCounts, error)
-func (s *Store) ListRunsForAssistant(ctx context.Context, engagementID string, limit int) ([]domain.Run, error)
-func (s *Store) ListFindingsForAssistant(ctx context.Context, engagementID string, limit int) ([]domain.Finding, error)
-func (s *Store) ListCaseItemsByRunLimited(ctx context.Context, runID string, limit int) ([]domain.CaseItem, error)
+func (s *Store) ListRunsForAssistant(ctx context.Context, engagementID, status string, limit int) ([]domain.Run, error)
+func (s *Store) ListFindingsForAssistant(ctx context.Context, engagementID, runID, severity, status string, limit int) ([]domain.Finding, error)
+func (s *Store) ListCaseItemsByRunLimited(ctx context.Context, runID, kind string, limit int) ([]domain.CaseItem, error)
 func (s *Store) ListReportCaseItemsByRunLimited(ctx context.Context, runID string, limit int) ([]domain.CaseItem, error)
 func (s *Store) ListReportCaseItemsLimited(ctx context.Context, engagementID string, limit int) ([]domain.CaseItem, error)
-func (s *Store) ListApprovalsLimited(ctx context.Context, status domain.ApprovalStatus, engagementID string, limit int) ([]domain.Approval, error)
+func (s *Store) ListApprovalsLimited(ctx context.Context, status domain.ApprovalStatus, engagementID, runID string, limit int) ([]domain.Approval, error)
 func (s *Store) ListCredentialsByEngagementLimited(ctx context.Context, engagementID string, limit int) ([]domain.Credential, error)
-func (s *Store) ListLootItemsByEngagementLimited(ctx context.Context, engagementID string, limit int) ([]domain.LootItem, error)
-func (s *Store) ListSessionsByEngagementLimited(ctx context.Context, engagementID string, limit int) ([]domain.Session, error)
+func (s *Store) ListLootItemsByEngagementLimited(ctx context.Context, engagementID, lootID string, limit int) ([]domain.LootItem, error)
+func (s *Store) ListSessionsByEngagementLimited(ctx context.Context, engagementID, runID string, limit int) ([]domain.Session, error)
 func (s *Store) ListCloudAccountsByEngagementLimited(ctx context.Context, engagementID string, limit int) ([]domain.CloudAccount, error)
 func (s *Store) ListCloudCredentialsByEngagementLimited(ctx context.Context, engagementID string, limit int) ([]domain.CloudCredential, error)
 ```
@@ -498,7 +510,7 @@ Message:
 
 ### 4.3 Thread/message validation
 
-- `POST /threads`: both fields optional; empty body allowed. `title` ≤200 runes after trim, control chars rejected. `context` via `NormalizeAssistantContext`. 201; 400 unknown fields/invalid/trailing/body >1 MiB; 401.
+- `POST /threads`: both fields optional. An entirely empty body (`io.EOF` on first decode) is treated as `{}`; any other malformed/trailing body is 400. `title` ≤200 runes after trim, control chars rejected. `context` via `NormalizeAssistantContext`. 201; 400 unknown fields/invalid/trailing/body >1 MiB; 401.
 - `GET /threads`: `limit` default 20 max 50; `before` opaque; invalid → 400.
 - `GET /messages`: `limit` default 100 max 200; `before`; 404 unknown thread; 400 invalid cursor.
 - `POST /messages`: `text` required 1..8000 runes, whitespace/control-only rejected; `context` optional; unknown fields → 400; unknown thread → 404; no engine → 503 **before** persisting. Persist message, best-effort title update, `assistant_message` audit event, enqueue `assistant_turn`, 202 `{message,job_id}`. Enqueue failure after persist → 500; message stays durable.
@@ -524,6 +536,7 @@ Message:
   "action_type": "engagement.create",
   "status": "pending",
   "summary_json": {
+    "complete": true,
     "target": {"kind": "engagement", "id": "", "label": "Acme Q1"},
     "fields": [{"key": "name", "value": "Acme Q1"}, {"key": "profile", "value": "web"}],
     "consequences": ["createsDraft"]
@@ -713,7 +726,7 @@ Final reply parsing:
 
 ### 5.5 Read-only tool catalog (36 tools)
 
-All tools in this table are read-only. Every schema has `"type":"object"`, `"additionalProperties":false` and explicit `required`. IDs max 128 unless noted. Common optional `limit` is integer 1..50, default 20. Tools never accept a URL, shell command, path, SQL, raw JSON blob or secret.
+All tools in this table are read-only. Every schema has `"type":"object"`, `"additionalProperties":false` and explicit `required`. IDs max 128 unless noted. Common optional `limit` is integer 1..50, default 20; explicit exceptions are `list_audit_events`/`list_system_logs` (1..100) and the listed list-tool caps. Tools never accept a URL, shell command, path, SQL, raw JSON blob or secret.
 
 | # | Tool | Args (strict) | Returns (sanitized, capped) |
 |---|---|---|---|
@@ -728,29 +741,29 @@ All tools in this table are read-only. Every schema has `"type":"object"`, `"add
 | 9 | `list_findings` | `{engagement_id?, run_id?, severity?, status?, limit?}` | Up to 50: id, engagement/run, title, severity, vuln_class, status, CWE/CVE/ATT&CK IDs, confidence, verification policy, timestamps. No evidence/metadata JSON. |
 | 10 | `get_finding` | `{finding_id}` | Full sanitized finding: title, severity, class, status, summary/impact/remediation excerpts (≤4 KiB each), CWE/CVE/ATT&CK/asset IDs, confidence, provenance, verification policy, timestamps; evidence count. No raw evidence/metadata/verification record. |
 | 11 | `list_reports` | `{engagement_id?, limit?}` | Up to 20 newest report case items: report id, run/engagement, title, summary excerpt 500, language flags, verified counts, times, UI path. |
-| 12 | `get_report_summary` | `{run_id?, report_id?, include_excerpt?: bool}` | Report metadata/counts/languages; latest report for run_id; optional markdown excerpt ≤8 KiB (redacted, truncated flag). Never full ZIP/artifacts. |
-| 13 | `list_approvals` | `{status?, engagement_id?, run_id?, limit?}` | Up to 50: id, kind, engagement/run/session ids, status, risk, description/reason excerpts ≤500, times. No proposed action JSON/hash/blast radius. |
-| 14 | `list_playbooks` | `{profile?, enabled_only?: bool, limit?}` | Up to 50 catalog rows: id, name, version, profile, description excerpt 500, license/trust/enabled/timestamps. No full spec JSON. |
+| 12 | `get_report_summary` | `{run_id?, report_id?, include_excerpt?: bool}` (exactly one of run_id/report_id required; neither/both → `invalid_argument`) | Report metadata/counts/languages; latest report for run_id; optional markdown excerpt ≤8 KiB (redacted, truncated flag). Never full ZIP/artifacts. |
+| 13 | `list_approvals` | `{status?, engagement_id?, run_id?, approval_id?, limit?}` | Up to 50: id, kind, engagement/run/session ids, status, risk, description/reason excerpts ≤500, times. No proposed action JSON/hash/blast radius. |
+| 14 | `list_playbooks` | `{profile?, enabled_only?: bool, playbook_id?, limit?}` | Up to 50 catalog rows: id, name, version, profile, description excerpt 500, license/trust/enabled/timestamps. No full spec JSON. |
 | 15 | `list_attack_steps` | `{engagement_id?, run_id?, technique_id?, limit?}` | Up to 50: id, engagement/run/node, technique, tactic, target, status, description excerpt 500, timestamps. No artifacts. |
-| 16 | `get_topology` | `{engagement_id, asset_limit?: 1..50}` | Segments (≤50), assets (≤asset_limit), services per asset (≤20), edges (≤100). No raw ports/tech JSON beyond parsed fields. |
-| 17 | `list_tools` | `{query?: string(≤100), name?: string(≤128), include_schema?: bool, limit?}` | Up to 100 catalog/internal tools: name, kind, pack, description excerpt 300, class/risk, roles, requires_approval, enabled. Exact `name` + `include_schema` adds schema ≤4 KiB. |
+| 16 | `get_topology` | `{engagement_id, asset_id?, asset_limit?: 1..50}` | Segments (≤50), assets (≤asset_limit), services per asset (≤20), edges (≤100). `asset_id` selects one asset + its services (not found → `not_found`); segments remain for labels. No raw ports/tech JSON beyond parsed fields. |
+| 17 | `list_tools` | `{query?: string(≤100), name?: string(≤128), include_schema?: bool, limit?: 1..50}` | Up to 50 catalog/internal tools: name, kind, pack, description excerpt 300, class/risk, roles, requires_approval, enabled. Exact `name` + `include_schema` adds schema ≤4 KiB. |
 | 18 | `kb_search` | `{query?: string(≤200), cve_id?, vendor?, product?, vuln_class?, cvss_min?: 0..10, epss_min?: 0..1, kev_only?: bool, has_poc?: bool, status?, limit?}` | Up to 20 hits: cve_id, title, severity, CVSS/EPSS/KEV, status, vuln_class, confidence, has_poc/writeup, tags, updated_at. Empty query needs a structural filter. |
 | 19 | `kb_get` | `{cve_id}` | Full normalized dossier: metadata, summary/description excerpt 8 KiB, vuln_class, products, prerequisites excerpt 4 KiB, exploitation steps excerpt 8 KiB, POC summary, detection, remediation, tags, references, confidence/sources, has_poc/writeup, status, timestamps. No raw PoC artifact text. |
-| 20 | `kb_stats` | `{}` | Total/ready/pending/needs_review/stale/rejected, products/sources/writeups/POCs, TTP/detection/playbook counts, last updated. |
+| 20 | `kb_stats` | `{}` | Total/ready/pending/needs_review/stale/rejected, products/sources/writeups/POCs, last updated. No TTP/detection/playbook counts (not in `store.GetKBStats`; use `list_playbooks`/`kb_search`). |
 | 21 | `cve_curator_status` | `{}` | Curator settings/counters/last/active run + KB stats. No provider keys. |
-| 22 | `list_curator_runs` | `{status?, trigger?, limit?}` | Up to 20 runs: id, trigger, status, counters/usage excerpts 2 KiB, error excerpt 500, times. No cursors/raw payloads. |
+| 22 | `list_curator_runs` | `{status?, trigger?, curator_run_id?, limit?}` | Up to 20 runs: id, trigger, status, counters/usage excerpts 2 KiB, error excerpt 500, times. No cursors/raw payloads. |
 | 23 | `cve_research_status` | `{}` | Intel settings (enabled sources, cache TTL, fresh days, auto web research, watch interval, allowlist, quota) + masked providers (id/kind/base_url/enabled/api_key_set/masked `****`, updated_at). No API key/config JSON. |
 | 24 | `list_audit_events` | `{run_id?, kind?, actor_type?, after_seq?: ≥0, limit?: 1..100}` | Up to 100: seq/id, ts, kind, actor_type/id, run_id, payload excerpt ≤2 KiB (redacted, truncated). Hash/prev_hash omitted. |
-| 25 | `list_system_logs` | `{file?: "rtd.jsonl"\|"rtw.jsonl"\|rotation, level?, limit?: 1..100}` | Up to 100 parsed JSON lines, each ≤4 KiB, level filter, no arbitrary paths. Empty log dir → `unavailable`. |
+| 25 | `list_system_logs` | `{file?: "rtd.jsonl"\|"rtw.jsonl", rotation?: 0..9, level?, limit?: 1..100}` | Up to 100 parsed JSON lines, each ≤4 KiB, level filter, no arbitrary paths. Empty log dir → `unavailable`. |
 | 26 | `list_vault_entries` | `{engagement_id, limit?}` | Up to 50 credentials: id, engagement_id, kind, status, principal, domain, target, source_host, confidence, valid_until, provenance ids, has_secret. Never encrypted secret/metadata/hash. |
-| 27 | `list_loot` | `{engagement_id, limit?}` | Up to 50 loot: id, engagement_id, kind, title, asset_id, artifact_id, secret_kind, has_secret, secret_masked, timestamps. Never metadata JSON/encrypted bytes. |
+| 27 | `list_loot` | `{engagement_id, loot_id?, limit?}` | Up to 50 loot: id, engagement_id, kind, title, asset_id, artifact_id, secret_kind, has_secret, secret_masked, timestamps. Never metadata JSON/encrypted bytes. |
 | 28 | `list_providers` | `{}` | Provider profiles: id, name, protocol, base_url, default_model, models (≤50), status, timestamps. Never API key/extra headers/encrypted fields. |
 | 29 | `list_lab_services` | `{engagement_id, run_id?, limit?}` | Up to 50: id, service name, image ref, status/health, profile, run/node, expires_at, error excerpt 500. No container IDs/secrets. |
 | 30 | `list_lab_settings` | `{}` | Allowed profiles/services, dind/network flags, updated_at. No secrets. |
 | 31 | `list_cloud_settings` | `{}` | Endpoint allowlist excerpt 4 KiB, lab cloud enabled, allow insecure lab endpoints, credential TTL, rate policy, updated_at. No broker keys/accounts. |
 | 32 | `list_cloud_accounts` | `{engagement_id, limit?}` | Up to 50: id, provider, account_id, display_name, regions, labels excerpt 1 KiB, enabled, timestamps. |
 | 33 | `list_cloud_credentials` | `{engagement_id, limit?}` | Up to 50 masked metadata: id, cloud_account_id, provider, label, credential_type, status, times. Never secret/encrypted/metadata JSON. |
-| 34 | `list_sessions` | `{engagement_id, run_id?, limit?}` | Up to 50: id, engagement/run/node, provider, kind, status, segment/network ids, image_ref, expires/created/stopped. No metadata/cleanup/secret refs/container ids. |
+| 34 | `list_sessions` | `{engagement_id, run_id?, session_id?, limit?}` | Up to 50: id, engagement/run/node, provider, kind, status, segment/network ids, image_ref, expires/created/stopped. No metadata/cleanup/secret refs/container ids. |
 | 35 | `get_policy_summary` | `{engagement_id}` | Approval mode, passive sources, allowed packs/tools, max rate, auto web research, CVE watch, budget, L3/cloud/phase3 flags, lab profiles, campaign/caps/step-up/capabilities JSON excerpts ≤4 KiB. No audit/secrets. |
 | 36 | `list_rate_limits` | `{}` | Default rate settings + up to 50 rules. No secrets. |
 
@@ -779,15 +792,15 @@ Every action schema has `additionalProperties:false`, explicit `required`, and `
 
 | Tool | Action type | Args (strict) | Proposal behavior |
 |---|---|---|---|
-| `propose_create_engagement` | `engagement.create` | `{name, client?, contract_ref?, authorized_by?, valid_from?, valid_to?, notes?, profile?, environment?, trace_capture_mode?}` | Validates name/dates/profile/env/trace mode like the UI. Always draft; no activation, no scope. |
-| `propose_update_engagement` | `engagement.update` | `{engagement_id, name?, client?, contract_ref?, authorized_by?, valid_from?, valid_to?, notes?, profile?, environment?, trace_capture_mode?}` | At least one mutable field; loads target; status cannot be changed here. |
+| `propose_create_engagement` | `engagement.create` | `{name, client?, contract_ref?, authorized_by?, valid_from?, valid_to?, notes? ≤2000, profile?, environment?, trace_capture_mode?}` | Validates name/dates/profile/env/trace mode like the UI. Always draft; no activation, no scope. |
+| `propose_update_engagement` | `engagement.update` | `{engagement_id, name?, client?, contract_ref?, authorized_by?, valid_from?, valid_to?, notes? ≤2000, profile?, environment?, trace_capture_mode?}` | At least one mutable field; loads target; status cannot be changed here. |
 | `propose_activate_engagement` | `engagement.activate` | `{engagement_id}` | Loads target; validates dates/status like the UI. Explicit operator action. |
 | `propose_archive_engagement` | `engagement.archive` | `{engagement_id}` | Loads target; explicit operator action. |
 | `propose_add_scope_rule` | `scope.add` | `{engagement_id, type: "domain"\|"wildcard"\|"url"\|"ip"\|"cidr"\|"port"\|"exclude", value, ports?, note?}` | Loads engagement; validates type/value/ports/note bounds; no auto-activate. |
 | `propose_delete_scope_rule` | `scope.delete` | `{engagement_id, rule_id}` | Loads engagement + rule, verifies rule belongs to it. |
 | `propose_update_policy` | `policy.update` | `{engagement_id, approval_mode?, passive_sources_enabled?, allowed_packs_tools?, max_rate_per_min?, auto_web_research?, cve_watch_enabled?, default_budget_tokens?, l3_gateway_enabled?, l3_max_packets_per_second?, l3_max_packet_burst?, l3_max_connections_per_minute?, l3_max_connection_burst?, l3_max_concurrent?, l3_dns_queries_per_minute?, l3_dns_burst?, cloud_enabled?, phase3_enabled?, lab_profiles?, campaign_rules_json?, caps_json?, step_up_classes_json?, allowed_capabilities_json?}` | At least one field; loads target; validates obvious enums/ranges; full validation at confirm. |
-| `propose_start_run` | `run.start` | `{engagement_id, goal (1..2000), model_routing?: object}` | Loads engagement and requires `Authorized(now)`; validates routing object; no run created. |
-| `propose_run_playbook` | `playbook.run` | `{engagement_id, playbook (1..128), version?, params?: object<string,string> ≤50 entries, key≤64, value≤256}` | Loads engagement, requires authorized, loads enabled playbook/environment compatibility; no run created. |
+| `propose_start_run` | `run.start` | `{engagement_id, goal (1..2000), model_routing?: object ≤20 entries, role≤64, provider_profile_id≤128, model≤128}` | Loads engagement and requires `Authorized(now)`; validates routing object; no run created. |
+| `propose_run_playbook` | `playbook.run` | `{engagement_id, playbook (1..128), version?, params?: object<string,string> ≤50 entries, key≤64, value≤256}` | Loads engagement, requires authorized, loads enabled playbook/version, checks environment compatibility and `playbooks.ValidateRunParams`; rejects secret-like param values; no run created. |
 | `propose_request_report` | `report.request` | `{run_id}` | Loads run; no report job yet. |
 | `propose_run_control` | `run.control` | `{run_id, action: "pause"\|"resume"\|"stop", reason? ≤300}` | Loads run; no control call yet. |
 | `propose_cleanup` | `cleanup.propose` | `{engagement_id, run_id, reason (1..300)}` | Loads engagement/run and verifies linkage; advisory only. |
@@ -813,13 +826,13 @@ Proposal-time semantic checks are intentionally a subset of confirm-time validat
 
 ### 5.7 Shared rules for read and propose tools
 
-- **Output caps:** each handler caps arrays/excerpts before marshaling; the common wrapper rejects >32 KiB with `{"error":"result_too_large","limit_bytes":32768}`. Agent enforces 64 KiB/turn.
-- **Redaction:** every payload passes through the engine `vault.Redactor` (cloned per turn) and `json.Valid`; if redaction breaks JSON or remains oversized, return `{"error":"unavailable"}`. Tool-level allowlists omit secret fields before redaction.
-- **No raw secrets:** explicit omit lists per tool; tests seed fake `sk-...`, `Bearer ...`, `password=...`, `token=...`, encrypted bytes and assert absence. Vault/loot/provider/cloud/session tools have dedicated leak tests.
+- **Output caps:** handlers target ≤24 KiB and hard-cap 32 KiB per call; agent enforces 64 KiB/turn. Over-budget list results drop tail items and set `truncated:true`/`omitted_count`; over-budget text results drop optional excerpts in a documented priority order and set `truncated:true`. Tools never return `result_too_large` for normal data; only if required scalar metadata alone exceeds 32 KiB do they return `unavailable`.
+- **Redaction:** `ExecuteAssistantTurn` clones `e.redactor()` once per turn into a turn redactor. In production that shared redactor is seeded at startup with exact provider keys/extra headers/vault credential secrets and receives new vault credential secrets on add; loot/cloud secret values are not registered but their dedicated fields are never read. Every tool JSON string passes through the turn redactor and `json.Valid`. Free-text (logs/audit/finding summaries) is best-effort pattern + seeded exact redaction; arbitrary unregistered secrets in free text remain a documented residual risk. If redaction breaks JSON, return `unavailable`.
+- **No dedicated secret fields:** explicit omit lists per tool; tests seed fake `sk-...`, `Bearer ...`, `password=...`, `token=...`, encrypted bytes and assert absence. Vault/loot/provider/cloud/session tools have dedicated leak tests. Add a seeded exact-secret fixture `supersecretvalue` in an audit event and system log line, with the turn redactor seeded, and assert absence. Do not claim arbitrary unregistered free-text secrets are guaranteed removed.
 - **Reads only for data tools:** read handlers call `Get*`/`List*`/`Count*`/`Search*`/`Usage*`. No `ToolRunner`, `toolexec`, sandbox, session, queue, approval, provider test or filesystem writer.
 - **Proposals only for action tools:** action handlers call `CreateAssistantAction` exactly once and never `StartRun`, `StartPlaybookRun`, `Pause/Resume/Stop`, store create/update/delete, or policy/scope writers. Tests enforce this.
 - **No SSRF/network:** no URL/path/shell args; KB is local; system logs are local allowlisted files.
-- **Errors:** read tools return `{"error":"not_found"|"invalid_argument"|"unavailable"|"denied"}`; proposal tools return `{"error":"invalid_argument"|"not_found"|"unauthorized"|"unavailable"|"duplicate_pending"}` where `duplicate_pending` includes the existing action id. No raw errors.
+- **Errors:** read tools return `{"error":"not_found"|"invalid_argument"|"unavailable"|"denied"}`; proposal tools return `{"error":"invalid_argument"|"not_found"|"unauthorized"|"unavailable"|"duplicate_pending"}` where `duplicate_pending` includes the existing action id and invalid-argument details include `summary_incomplete`/`secret_material`/`params_invalid` as applicable. No raw errors.
 - **Citations:** read outputs include `ui_path` where a detail view exists. Paths are built from validated IDs, never model text.
 - **Determinism:** stable ordering, field names, UTC timestamps.
 - **Empty results:** `{"data":[],"count":0}` rather than an error.
@@ -842,9 +855,10 @@ type AssistantActionField struct {
     Value any    `json:"value,omitempty"`
 }
 type AssistantActionSummary struct {
-    Target       AssistantActionTarget  `json:"target"`
-    Fields       []AssistantActionField `json:"fields"`
-    Consequences []string               `json:"consequences"`
+    Complete     bool                    `json:"complete"`
+    Target       AssistantActionTarget   `json:"target"`
+    Fields       []AssistantActionField  `json:"fields"`
+    Consequences []string                `json:"consequences"`
 }
 ```
 
@@ -852,6 +866,7 @@ Example:
 
 ```json
 {
+  "complete": true,
   "target": {"kind":"engagement","id":"eng-1","label":"Acme Q1","ui_path":"/engagements?id=eng-1"},
   "fields": [
     {"key":"status","from":"draft","to":"active"},
@@ -863,9 +878,19 @@ Example:
 
 Rules:
 
+- `complete` MUST be `true`. The summary must be a **complete, bounded change set for every accepted field**; a proposal that cannot be displayed completely is rejected with `invalid_argument: summary_incomplete` and creates no action row. Never silently truncate, omit or summarize away a field that weakens scope/policy/caps or changes execution. The action card summary is the operator preview; v1 has no separate preview endpoint.
 - `target.kind` ∈ `engagement|scope|policy|run|playbook|report|cleanup`.
 - `label` is an existing name/title/goal excerpt (≤200 runes) or a proposed name; no secrets.
-- `fields` max 20; values are strings/numbers/bools/arrays of strings, each ≤500 runes; no free-form HTML.
+- `fields` max 64; values are strings/numbers/bools/arrays of strings, each ≤2048 runes; no free-form HTML. The complete `summary_json` is ≤16 KiB; a proposal whose complete summary would exceed 16 KiB is rejected `summary_incomplete` (never truncated). `fields` must include:
+  - `engagement.create`: every supplied field (name/client/contract_ref/authorized_by/valid_from/valid_to/notes/profile/environment/trace_capture_mode) plus `status=draft`; notes ≤2000 chars;
+  - `engagement.update`: every supplied field, including each changed value;
+  - `activation/archive`: current and target status, authorization window;
+  - `scope.add`: type, value, ports, note; `scope.delete`: rule id/type/value/ports;
+  - `policy.update`: **every supplied policy field**, including `approval_mode`, `passive_sources_enabled`, `allowed_packs_tools`, `max_rate_per_min`, `auto_web_research`, `cve_watch_enabled`, `default_budget_tokens`, all `l3_*` fields, `cloud_enabled`, `phase3_enabled`, `lab_profiles`, `campaign_rules_json`, `caps_json`, `step_up_classes_json`, `allowed_capabilities_json` (full canonical JSON, ≤2048 bytes each; reject if larger);
+  - `run.start`: full goal (≤2000 runes) and every `model_routing` role/model entry (role + model + provider profile id, ≤20 entries; reject more);
+  - `playbook.run`: playbook/version and **every param key/value** (≤50 entries; value ≤256; reject more/larger);
+  - `report.request`: run id/goal text; `run.control`: action + run status + full reason (≤300); `cleanup.propose`: run id + full reason (≤300).
+- `payload_json` and `summary_json` both contain the same bounded field values; summaries never truncate a field silently. If a full value cannot be represented within the summary caps, reject the proposal instead of truncating. Proposal-time free-text fields are passed through the redactor: if redaction would change a field, reject `invalid_argument: secret_material` (no silent redaction/hidden value). Dedicated secret fields are never accepted.
 - `consequences` are stable localization keys: `createsDraft`, `updatesFields`, `activates`, `archives`, `addsScope`, `deletesScope`, `updatesPolicy`, `startsRun`, `startsPlaybook`, `requestsReport`, `controlsRun`, `cleanupAdvisory`, `existingApprovalsApply`, `authorizationWindowApplies`, `capsApply`.
 - `ui_path` only if the target already exists; create proposals have empty id/path.
 - No `payload_json`, no raw args, no secrets, no provider keys.
@@ -926,7 +951,7 @@ Validation: non-empty thread/message; queue configured; JSON encode; `Queue.Enqu
 1. Load thread and operator message; verify `message.ThreadID == thread.ID`, role operator.
 2. Load last 40 messages (newest page, reverse to chronological).
 3. Context = message context if non-empty, else thread context.
-4. `e.Agents`/`e.Router` configured; route role assistant; `agents.AssistantRequest` with `Tools: &assistantTools{engine:e, threadID:thread.ID, requestMessageID:message.ID}`, nonce, `MaxIterations:6`.
+4. `e.Agents`/`e.Router` configured; route role assistant; `agents.AssistantRequest` with `Tools: &assistantTools{engine:e, threadID:thread.ID, requestMessageID:message.ID, redactor:e.redactor().Clone()}`, nonce, `MaxIterations:6`.
 5. `context.WithTimeout(ctx, 120*time.Second)`; call `agentSet.AssistantRespond`.
 6. Persist one assistant message (`content_json`, last usage id, timestamp after operator message).
 7. `AttachAssistantActionsToReply(threadID, message.ID, replyMessageID)` best-effort.
@@ -956,11 +981,12 @@ Helpers are extracted from the existing engagement/scope/policy handlers so the 
 
 Trace-capture audit: when a create/update changes `trace_capture_mode`, the shared helper (or its caller) must still emit `engagement_trace_capture_changed` with actor operator and the action id context. The action itself always emits `assistant_action_succeeded`; neither event contains secrets.
 
-Free-text action fields (`notes`, `goal`, `reason`) are stored in `payload_json` for execution but are never echoed in action list responses, events or logs. Summaries may include a redacted `goal`/`reason` excerpt ≤200 runes; `notes` is never included in the summary.
+Free-text action fields (`notes`, `goal`, `reason`) are stored in `payload_json` and appear in `summary_json` at their full bounded proposal values so Confirm is faithful. They are never echoed in events or logs; action list responses return only `summary_json`, never `payload_json`.
 
 `RunController` adds:
 
 ```go
+EnqueueAssistantTurn(ctx context.Context, threadID, messageID string) (string, error)
 EnqueueReport(ctx context.Context, runID string) (string, error)
 ```
 
@@ -1014,7 +1040,7 @@ No changes to `SupervisorChat.tsx` or its API paths.
 `web/lib/apiPaths.mjs`:
 
 ```js
-assistantThreads: () => '/api/v1/assistant/threads',
+assistantThreads: (params = {}) => `/api/v1/assistant/threads${queryString({limit: params.limit, before: params.before})}`,
 assistantThread: (id) => `/api/v1/assistant/threads/${encodeURIComponent(id)}`,
 assistantThreadMessages: (id, params = {}) => `/api/v1/assistant/threads/${encodeURIComponent(id)}/messages${queryString({limit: params.limit, before: params.before})}`,
 assistantThreadEvents: (id) => `/api/v1/assistant/threads/${encodeURIComponent(id)}/events`,
@@ -1023,7 +1049,7 @@ assistantActionConfirm: (id) => `/api/v1/assistant/actions/${encodeURIComponent(
 assistantActionReject: (id) => `/api/v1/assistant/actions/${encodeURIComponent(id)}/reject`,
 ```
 
-`api.ts` uses existing `apiJSON`/`apiList` helpers with token/signal; never logs bodies. Confirm sends `{thread_id, payload_hash}`; reject sends `{thread_id, reason}`.
+`api.ts` uses existing `apiFetch`/`apiList` helpers with token/signal; never logs bodies. Confirm sends `{thread_id, payload_hash}`; reject sends `{thread_id, reason}`.
 
 ### 7.3 Component behavior
 
@@ -1048,37 +1074,71 @@ assistantActionReject: (id) => `/api/v1/assistant/actions/${encodeURIComponent(i
 
 ### 7.4 EN/VI copy
 
-`Assistant` keys (names indicative, exact keys finalized in implementation):
+`Assistant` exact required keys:
 
 ```
 launcherLabel, panelTitle, panelSubtitle, close, newChat, threads, threadPickerLabel,
 emptyTitle, emptyBody, contextLabel, contextHint, untrustedContext, suggestionsLabel,
 inputLabel, placeholder, send, sending, loading, loadingThreads, errorTitle, retry,
 sendError, liveConnected, liveReconnecting, liveOffline, citationsLabel, noToken,
-apiUnavailable, characterCount, readOnlyNote, actionTrayLabel, actionPendingCount,
+apiUnavailable, characterCount, assistantNote, actionTrayLabel, actionPendingCount,
 reviewAction, confirmAction, rejectAction, actionConfirming, actionSucceeded,
-actionFailed, actionRejected, actionExpired, actionStale, actionInProgress,
-actionExpiresIn, actionConfirmHint, actionRejectReason, actionRejectPlaceholder,
-actionResultOpen, actionNoResult, cancel,
+actionFailed, actionRejected, actionExpired, actionSuperseded, actionStale,
+actionInProgress, actionCrossThread, actionExpiresIn, actionConfirmHint,
+actionRejectReason, actionRejectPlaceholder, actionResultOpen, actionNoResult, cancel,
+status.pending, status.executing, status.succeeded, status.failed, status.rejected,
+status.expired, status.superseded,
 actions.engagementCreate, actions.engagementUpdate, actions.engagementActivate,
 actions.engagementArchive, actions.scopeAdd, actions.scopeDelete, actions.policyUpdate,
 actions.runStart, actions.playbookRun, actions.reportRequest, actions.runControl,
 actions.cleanupPropose,
 fields.name, fields.client, fields.contractRef, fields.authorizedBy, fields.validFrom,
 fields.validTo, fields.profile, fields.environment, fields.traceCaptureMode, fields.status,
+fields.notes,
 fields.scopeType, fields.scopeValue, fields.ports, fields.note, fields.approvalMode,
-fields.maxRatePerMin, fields.defaultBudgetTokens, fields.labProfiles, fields.goal,
-fields.playbook, fields.version, fields.runAction, fields.reason,
+fields.passiveSourcesEnabled, fields.allowedPacksTools, fields.maxRatePerMin,
+fields.autoWebResearch, fields.cveWatchEnabled, fields.defaultBudgetTokens,
+fields.l3GatewayEnabled, fields.l3MaxPacketsPerSecond, fields.l3MaxPacketBurst,
+fields.l3MaxConnectionsPerMinute, fields.l3MaxConnectionBurst, fields.l3MaxConcurrent,
+fields.l3DNSQueriesPerMinute, fields.l3DNSBurst, fields.cloudEnabled,
+fields.phase3Enabled, fields.labProfiles, fields.campaignRulesJson, fields.capsJson,
+fields.stepUpClassesJson, fields.allowedCapabilitiesJson, fields.goal,
+fields.modelRouting, fields.modelRoutingRole, fields.playbook, fields.version,
+fields.playbookParam, fields.runAction, fields.reason,
 consequences.createsDraft, consequences.updatesFields, consequences.activates,
 consequences.archives, consequences.addsScope, consequences.deletesScope,
 consequences.updatesPolicy, consequences.startsRun, consequences.startsPlaybook,
 consequences.requestsReport, consequences.controlsRun, consequences.cleanupAdvisory,
 consequences.existingApprovalsApply, consequences.authorizationWindowApplies,
 consequences.capsApply,
-pages.dashboard …, suggestions.dashboardOverview …
+pages.dashboard, pages.engagements, pages.runs, pages.findings, pages.reports,
+pages.approvals, pages.playbooks, pages.cveLibrary, pages.curator, pages.stats,
+pages.logs, pages.tools, pages.topology, pages.policy, pages.vault, pages.lab,
+pages.cloud, pages.rateLimits, pages.cveResearch, pages.providers, pages.settings,
+suggestions.dashboardOverview, suggestions.dashboardAttention,
+suggestions.engagementsSummary, suggestions.createCampaign,
+suggestions.runStatus, suggestions.runFailure,
+suggestions.findingsSummary, suggestions.findingDetail,
+suggestions.reportsLatest, suggestions.reportSummary,
+suggestions.approvalsPending, suggestions.approvalDetail,
+suggestions.playbooksAvailable, suggestions.playbookSteps,
+suggestions.cveSummary, suggestions.cveExploitability,
+suggestions.curatorStatus, suggestions.kbCoverage,
+suggestions.usageSummary, suggestions.costDrivers,
+suggestions.logsRecent, suggestions.logsErrors,
+suggestions.toolsOverview, suggestions.toolLookup,
+suggestions.topologySummary, suggestions.topologyAssets,
+suggestions.policySummary, suggestions.policyApprovalMode,
+suggestions.vaultEntries, suggestions.lootSummary,
+suggestions.labServices, suggestions.labSettings,
+suggestions.cloudSettings, suggestions.cloudAccounts,
+suggestions.rateLimitSummary, suggestions.rateLimitRules,
+suggestions.cveResearchStatus, suggestions.cveCuratorStatus,
+suggestions.providersStatus, suggestions.providerModels,
+suggestions.settingsSummary, suggestions.settingsHelp
 ```
 
-English and Vietnamese are independent copy, same placeholders, non-empty. Page/suggestion keys only via the helper; missing keys fail tests.
+English and Vietnamese are independent copy, same placeholders, non-empty. `fields.playbookParam` uses `{key}`; `fields.modelRoutingRole` uses `{role}`. Page/suggestion keys only via the helper; missing keys fail tests.
 
 ### 7.5 Stats/log labels
 
@@ -1098,10 +1158,10 @@ English and Vietnamese are independent copy, same placeholders, non-empty. Page/
 - `GlobalAssistant.tsx` source: `'use client'`, `useToken`, `useTranslations('Assistant')`, `subscribeSSE`, localStorage key, `role="dialog"`, `aria-expanded`, Escape, `SafeMarkdown`, `Link`, `AssistantActionCard`, no `dangerouslySetInnerHTML`, no token input, no `setToken(`, no Authorization header.
 - `AssistantActionCard.tsx` source: Confirm sends `{thread_id,payload_hash}`, Reject sends `{thread_id,reason}`, buttons `type="button"`, disabled while executing, no model text as href, no `dangerouslySetInnerHTML`.
 - `AppShell.tsx` renders `<GlobalAssistant />` once; `SupervisorChat` still used by `EngagementDetail`.
-- i18n parity + explicit Assistant/Events/Stats keys and EN≠VI samples.
+- i18n parity + exact Assistant/Events/Stats keys and EN≠VI for every key. Fixture-driven test: one `summary_json` per action type with every policy field, playbook param (`fields.playbookParam` `{key}`), model-routing role (`fields.modelRoutingRole` `{role}`), status and consequence; each key resolves EN/VI with matching placeholders, no ellipsis/fallback.
 - API helpers/types exist; build compiles.
 
-Optional `web/tests/browser/global-assistant.spec.mjs` (env-gated `RT_WEB_BROWSER_SMOKE`): serve `web/out`, mock auth/threads/messages/actions/SSE; open from `/en/cve-library?id=CVE-...`, assert context chip, send, see reply + citation; verify action card Confirm sends hash and shows success; Reject; Escape/focus; no console errors. Mock-only result recorded.
+Optional `web/tests/browser/global-assistant.spec.mjs` (env-gated `RT_WEB_BROWSER_SMOKE`): serve `web/out`, mock auth/threads/messages/actions/SSE; open from `/en/cve-library?id=CVE-...`, assert context chip, send, see reply + citation; verify action card Confirm sends `{thread_id,payload_hash}` and shows success; Reject; Escape/focus; no console errors. Mock-only result recorded.
 
 ## 8. Security, privacy and cost
 
@@ -1126,7 +1186,7 @@ Optional `web/tests/browser/global-assistant.spec.mjs` (env-gated `RT_WEB_BROWSE
 
 ### 8.3 Secret boundary
 
-Never emitted by tools/actions/audit/logs/prompts:
+Never emitted by tools/actions/audit/logs/prompts (dedicated secret fields and explicit omit lists):
 
 - `provider_profiles.api_key_encrypted`, `extra_headers_encrypted`, decrypted creds.
 - `credentials.secret_encrypted`, `loot_items.secret_encrypted`, `metadata_json`.
@@ -1138,7 +1198,9 @@ Never emitted by tools/actions/audit/logs/prompts:
 - Auth token, cookies, CSRF/session state.
 - Any field named/typed password/hash/seed/private key/token/secret.
 
-Masked values only if the UI already shows them masked (`has_secret`, `secret_masked`, `api_key_set=true` → `****`). Action payloads store only the operator-visible fields; no credential_ref values are resolved by the assistant. If a playbook param is a credential ref ID, it is stored by reference only; no secret value is ever accepted.
+Masked values only if the UI already shows them masked (`has_secret`, `secret_masked`, `api_key_set=true` → `****`). Action payloads store only the operator-visible fields; no credential_ref values are resolved by the assistant. If a playbook param is a credential ref ID, it is stored by reference only; secret-like param values are rejected at proposal time.
+
+Residual free-text risk: read tools may return operator-authored free text (finding summaries, CVE/report text, audit/system log payloads). That text is pattern-redacted and exact-redacted with the turn redactor (seeded provider keys/extra headers/vault credentials), but an arbitrary secret pasted into free text and never registered cannot be guaranteed removed. The guide states this; dedicated secret fields are never read and are the hard boundary. Tests cover the seeded `supersecretvalue` case and do not claim arbitrary unregistered secrets.
 
 ### 8.4 Prompt injection
 
@@ -1179,7 +1241,7 @@ Masked values only if the UI already shows them masked (`has_secret`, `secret_ma
 | Engine action tools | every propose tool creates exactly one pending action with canonical hash/summary; no target mutation; authorized/inactive checks; duplicate pending; `get/list` scoped to thread; no confirm/execute path |
 | Engine job | enqueue payload, ExecuteAssistantTurn persists reply/event/usage, attaches actions, missing message/thread, provider error, timeout, no partial reply |
 | API threads | 401, create/list/get, cursor, 400 unknown/oversize/bad context, 404 thread, 503 nil engine, 202 enqueue, SSE events/cursor, audit has no text |
-| API actions | list/confirm/reject; hash mismatch/stale/expired/superseded/in-progress/replay; cross-thread/unknown; execution of each action type; shared validation parity; failed action sanitized; audit/SSE; no self-confirm route |
+| API actions | list/confirm/reject; hash mismatch/stale/expired/superseded/in-progress/replay; cross-thread/unknown; execution of each action type; shared validation parity; stale-state confirms (target archived/authorization expired/rule deleted/policy invalid) fail with no side effect; crash claim → stale recovery → 409; failed action sanitized; audit/SSE; no self-confirm route |
 | Security | prompt injection cannot confirm; model/tool names include no confirm; action payloads/secrets absent from events/logs; replay no duplicate; scope/policy/authorization bypass attempts rejected; run/playbook caps/approvals still enforced |
 | Web | helpers/context/citations/actions, source contract, i18n parity, stats/log labels, `npm test`, `npm run build` (all exported HTML preserved) |
 | E2E | fake gateway + temp store: create thread → VI question → create-engagement proposal → card → confirm → draft exists; start-run proposal on inactive engagement rejected; SSE action updates; no engine/sandbox invoked by proposal; optional browser mock |
@@ -1199,8 +1261,8 @@ After web build, restore `web/tsconfig.json`/`web/next-env.d.ts`, remove untrack
 - Operator guide `docs/guides/global-ai-assistant.md`: what it does, how to open, context, language, read coverage, **action proposal/confirm/reject**, which actions exist, draft/no-auto-activation rule, approvals/caps still apply, difference from SupervisorChat, privacy/secret boundary, troubleshooting, API endpoints, limits, V3 boundary.
 - Master roadmap:
   - insert `### 7.4 GA — Global Site AI Assistant` **before** existing `### 7.5 D1` (keep that heading);
-  - add **9 tasks**; update totals from **278 total / 64 done / 214 remaining** (after U2 T12/T13) to **287 total / 64 done / 223 remaining**;
-  - after all 9 tasks pass, completion becomes **73 done / 214 remaining**;
+  - add **9 tasks**; update totals from **278 total / 65 done / 213 remaining** (after U2 T15) to **287 total / 65 done / 222 remaining**;
+  - after all 9 tasks pass, completion becomes **74 done / 213 remaining**;
   - update every execution-order string from `U2 → D1` to `U2 → GA → D1`;
   - update the status paragraph and D1 status note to reference the new totals without rewriting D1's historical plan.
 - Spec/plan links in roadmap and guide. No duplicate roadmap heading.
@@ -1236,4 +1298,4 @@ After web build, restore `web/tsconfig.json`/`web/next-env.d.ts`, remove untrack
 9. Audit events contain ids/type/status/context keys/lengths/counts only; DB/log/prompt/event have no secret values or raw action payloads.
 10. Migration Up/Down/Up, domain/store/agents/engine/API tests pass; web tests/build pass with exported HTML preserved and EN/VI parity.
 11. Existing Supervisor chat, run control, approvals and all prior tests remain green.
-12. Guide + roadmap updated with accurate totals (287/64/223 → 73/214); no placeholders; truthful verification evidence recorded.
+12. Guide + roadmap updated with accurate totals (287/65/222 → 74/213); no placeholders; truthful verification evidence recorded.

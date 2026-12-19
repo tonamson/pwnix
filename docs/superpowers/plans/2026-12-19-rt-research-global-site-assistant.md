@@ -8,9 +8,11 @@
 
 **Tech stack:** Go 1.26 (`rtresearch` module), chi v5, goose migrations, SQLite (modernc), `santhosh-tekuri/jsonschema/v5`, existing provider gateway/router/queue; Next.js 15 static export (`output: 'export'`), React 19, next-intl, Tailwind tokens, node:test, optional Playwright.
 
-**Base:** `main@1e9028d`. Last merged migration at planning: `00017_v2_playbooks.sql`. D1 Task 1 is being implemented in parallel and owns `00018_cve_knowledge_distiller.sql` (expected merged first); use `00019_global_assistant.sql`. Re-run `ls internal/store/migrations` before Task 1 and renumber only if `00019` is already taken. No placeholders elsewhere.
+**Base:** `main@dd93b29`. Last merged migration at planning: `00017_v2_playbooks.sql`. D1 Task 1 owns `00018_cve_knowledge_distiller.sql` and is a hard prerequisite for GA `00019_global_assistant.sql`; GA never renumbers around D1. Re-run `ls internal/store/migrations` before Task 1; if 18 is missing or 19 is taken, stop and reconcile, do not apply out of order. No placeholders elsewhere.
 
-**Planning totals:** master roadmap currently **278 total / 64 done / 214 remaining** (after U2 T12/T13). This plan adds **9 tasks** → **287 total / 64 done / 223 remaining**. When all 9 pass → **73 done / 214 remaining**.
+**Migration/order precondition:** D1 Task 1 (`00018_cve_knowledge_distiller.sql`) must be merged and recorded before GA Task 1 creates/applies `00019`; the rest of D1 stays after GA per roadmap order.
+
+**Planning totals:** master roadmap currently **278 total / 65 done / 213 remaining** (after U2 T15). This plan adds **9 tasks** → **287 total / 65 done / 222 remaining**. When all 9 pass → **74 done / 213 remaining**.
 
 **Docs contract:** `docs/superpowers/specs/2026-12-19-rt-research-global-site-assistant-addendum.md`.
 
@@ -65,7 +67,9 @@
 - Create: `internal/store/migrations/00019_global_assistant.sql`
 - Create: `internal/domain/assistant.go`, `internal/domain/assistant_action_payloads.go`, `internal/domain/assistant_test.go`
 - Create: `internal/store/assistant.go`, `internal/store/assistant_reads.go`
+- Create: `internal/store/migrations_guard.go`, `internal/store/migrations_guard_test.go`
 - Create: `internal/store/assistant_test.go`, `internal/store/assistant_migration_test.go`
+- Modify: `internal/store/store.go` (sequence/predecessor guard before/after goose.Up)
 
 **Interfaces (must match)**
 
@@ -88,6 +92,8 @@ func ValidateAssistantTitle(string) (string, error)
 func ValidateAssistantText(string) (string, error)
 func HashAssistantActionPayload([]byte) string
 func (AssistantCursor) Encode() string
+func validateMigrationSequence(fsys fs.FS, dir string) error
+func verifyRequiredMigrationPredecessor(ctx context.Context, db *sql.DB, requiredVersion, appliedVersion int64) error
 func ParseAssistantCursor(string) (AssistantCursor, error)
 ```
 
@@ -106,16 +112,19 @@ Action payload structs in `assistant_action_payloads.go` (shared by proposer/exe
 - `AssistantReportRequestPayload` (run_id)
 - `AssistantRunControlPayload` (run_id/action/reason)
 - `AssistantCleanupProposePayload` (engagement_id/run_id/reason)
-- `AssistantActionTarget`, `AssistantActionField`, `AssistantActionSummary` (`Target`, `Fields`, `Consequences`)
+- `AssistantActionTarget`, `AssistantActionField`, `AssistantActionSummary` (`Complete`, `Target`, `Fields`, `Consequences`)
 
 Store methods exactly as spec §3.5, including `ClaimAssistantAction`, `FinishAssistantAction`, `RejectAssistantAction`, `ExpireAssistantActions`, `AttachAssistantActionsToReply`, and the bounded read helpers.
 
 **Steps**
 
-- [ ] Re-verify migration number: `ls internal/store/migrations | tail -5`. Use `00019_global_assistant.sql` unless taken.
+- [ ] **Hard precondition:** `test -f internal/store/migrations/00018_cve_knowledge_distiller.sql` must pass; D1 Task 1 must be merged before GA Task 1. If missing, stop — do not create `00019`, do not renumber, do not apply GA out of order.
+- [ ] Verify predecessor state through the new Go guard/test (`verifyRequiredMigrationPredecessor` reads `goose_db_version`); do not assume a host `goose` CLI. If 18 is absent/not recorded, stop.
+- [ ] Add migration-continuity guard: `validateMigrationSequence(fsys, dir)` (contiguous from 1, 18 before 19) before `goose.Up`, and `verifyRequiredMigrationPredecessor(ctx, db, 19, 18)` after. Missing/gap/19-without-18 fails closed.
+- [ ] Add tests `TestMigrationSequenceRejectsGap` (MapFS 1..17 + 19, no 18), `TestMigrationPredecessorRecorded` (17→19 records 18 and 19), `TestOpenRejects19Without18`, plus normal Up/Down/Up.
 - [ ] Write migration Up/Down exactly as spec §3.1-3.3, including `target_key`, status CHECK including `superseded`, indexes, partial unique pending index, FK cascade.
 - [ ] Write failing domain tests: context whitelist/unknown/oversize/bad locale/bad CVE/bad `selected_tab`; title 200/201; text empty/8000/8001; cursor round-trip/invalid; payload hash stable; payload structs reject unknown keys in strict decode.
-- [ ] Write failing store tests: Up/Down/Up via goose; thread/message CRUD; cursor tie-break; chronological messages; `updated_at` bump; cascade; action create dedupe/supersede; claim once (pending/expired/stale hash/not-pending/replay); finish only executing; reject only pending; stale executing recovery; attach reply; bounded helpers.
+- [ ] Write failing store tests: Up/Down/Up via goose; thread/message CRUD; cursor tie-break; chronological messages; `updated_at` bump; cascade; action create dedupe/supersede/expire-before-dedupe (16-minute reproposal); 25-terminal+1-pending ordering; claim once (pending/expired/stale hash/not-pending/replay); DB mutation of `payload_json` → `action_stale` with no side effect; finish only executing; reject only pending; stale executing recovery; attach reply; bounded helpers with exact filters (runs status, findings run/severity/status, case kind, approvals run/approval, sessions run/session, loot id).
 - [ ] Run failing: `docker compose run --rm gotool sh -c 'go test ./internal/domain ./internal/store -run "TestAssistant" -count=1'`.
 - [ ] Implement domain then store; use `WithImmediateTx` for claim/create/append where required; no unbounded reads.
 - [ ] Verify: `docker compose run --rm gotool sh -c 'go test ./internal/domain ./internal/store -count=1 && go vet ./internal/domain ./internal/store && test -z "$(gofmt -l internal/domain internal/store)"'`.
@@ -124,7 +133,7 @@ Store methods exactly as spec §3.5, including `ClaimAssistantAction`, `FinishAs
 
 **Security/acceptance**
 
-- Migration Down explicitly drops all three tables and indexes; no data migration.
+- Migration Down explicitly drops all three tables and indexes; no data migration. Sequence/predecessor guards fail closed for a missing/gapped 18 or a DB at 19 without 18.
 - No secret columns in assistant tables; `payload_json` stores only operator-visible action fields (never encrypted blobs, tokens, passwords or hashes).
 - Action claim is atomic and one-shot; supersede/dedupe cannot create duplicate pending cards.
 - All list helpers are `LIMIT`-bounded; cursor is opaque and validated.
@@ -217,6 +226,7 @@ type assistantTools struct {
     engine *Engine
     threadID string
     requestMessageID string
+    redactor *vault.Redactor // cloned once per turn from e.redactor()
 }
 func (t *assistantTools) Invoke(ctx context.Context, req agents.AssistantToolRequest) (agents.AssistantToolResult, error)
 ```
@@ -235,11 +245,12 @@ func (t *assistantTools) uiPath(kind, id string) string
 
 **Steps**
 
-- [ ] Write failing tests with a seeded temp store (engagement, scope, policy, run/nodes/edges/case, finding, report case item, approval, playbook, attack step, topology, tool catalog, KB entry, curator/intel settings, events, vault/loot, provider, lab/cloud, sessions, rate limits). For each tool: happy path, bounded count, not-found/error code, and no secret fields.
-- [ ] Include dedicated leak tests: fake `sk-...`, `Bearer ...`, `password=...`, `token=...`, encrypted bytes in vault/loot/provider/cloud/session rows; assert absent from all outputs.
-- [ ] Include `list_system_logs` path allowlist/rotation/level/limit/sanitizer tests (create temp `rtd.jsonl`, `rtw.jsonl`, `evil.txt`, symlink).
+- [ ] Write failing tests with a seeded temp store (engagement, scope, policy, run/nodes/edges/case, finding, report case item, approval, playbook, attack step, topology, tool catalog, KB entry, curator/intel settings, events, vault/loot, provider, lab/cloud, sessions, rate limits). For each tool: happy path, bounded count, not-found/error code, and no secret fields. Explicitly cover the ID filters: `get_topology.asset_id`, `list_approvals.approval_id/run_id`, `list_playbooks.playbook_id`, `list_loot.loot_id`, `list_sessions.session_id/run_id`, `list_curator_runs.curator_run_id`; `list_runs.status`, `list_findings.run_id/severity/status`, `list_case_items.kind`.
+- [ ] Include over-budget tests: 60-item lists drop tail with `truncated:true`/`omitted_count`; a large `kb_get`/`get_report_summary` omits optional sections in priority order with `truncated:true`; no normal result returns `result_too_large`.
+- [ ] Include dedicated leak tests: fake `sk-...`, `Bearer ...`, `password=...`, `token=...`, encrypted bytes in vault/loot/provider/cloud/session rows; assert absent from all outputs. Register `supersecretvalue` in the turn redactor fixture, place it in an audit event and a system-log line, and assert absence; add a comment/test documenting the residual for unregistered arbitrary free-text secrets.
+- [ ] Include `list_system_logs` base-file + `rotation` 0..9 allowlist/level/limit/sanitizer tests (create temp `rtd.jsonl`, `rtw.jsonl`, `rtw.jsonl.1`, `evil.txt`, symlink); `get_report_summary` rejects neither/both run_id+report_id; `list_tools` caps at 50.
 - [ ] Run failing: `docker compose run --rm gotool sh -c 'go test ./internal/engine -run "TestAssistantTools" -count=1'`.
-- [ ] Implement tools 1-36 exactly as spec §5.5; use bounded store helpers, parse JSON fields defensively, truncate excerpts, redact via `e.redactor()`, reject >32 KiB, return stable error codes.
+- [ ] Implement tools 1-36 exactly as spec §5.5; use the filter-aware bounded store helpers, parse JSON fields defensively, truncate optional excerpts with `truncated:true`/`omitted_count` (never `result_too_large`), clone the shared redactor per turn, and return stable error codes. `kb_stats` must not claim TTP/detection/playbook counts; use `list_playbooks`/`kb_search`.
 - [ ] Verify: `docker compose run --rm gotool sh -c 'go test ./internal/engine -run "TestAssistantTools" -count=1 && go vet ./internal/engine && test -z "$(gofmt -l internal/engine)"'`.
 - [ ] Commit: `git add internal/engine && git commit -m "feat(assistant): add read-only site data tools"`.
 - [ ] Reviewer/fix loop. Main gate: `docker compose run --rm gotool sh -c 'go test ./internal/engine -count=1'`.
@@ -274,8 +285,8 @@ func (t *assistantTools) propose(ctx context.Context, actionType, targetKey stri
 
 1. Validate proposal-time semantics (target exists; engagement authorized for run start/playbook; rule belongs; run exists; action enums/ranges; at most one allowed target).
 2. Marshal typed payload to canonical JSON.
-3. Build summary from validated fields/snapshots (no model prose, no secrets).
-4. Hash payload, set `expires_at = now+15m`, request/reply ids, pending status.
+3. Build `summary_json` with `complete:true` and every accepted field before any insert: policy adds `approval_mode`, `passive_sources_enabled`, `allowed_packs_tools`, `max_rate_per_min`, `auto_web_research`, `cve_watch_enabled`, `default_budget_tokens`, all `l3_*`, `cloud_enabled`, `phase3_enabled`, `lab_profiles`, `campaign_rules_json`, `caps_json`, `step_up_classes_json`, `allowed_capabilities_json`; run.start adds full goal + every routing role/model/provider entry; playbook adds playbook/version + every param; engagement adds every supplied field incl. notes/status. Reject `summary_incomplete` if the complete summary would exceed 16 KiB or any field exceeds its cap; never silently truncate or omit a scope/policy/cap/execution value.
+4. Hash payload, set `created_at/updated_at = now`, `expires_at = now+15m`, request/reply ids, pending status.
 5. Copy the turn context JSON into the action, call `Store.CreateAssistantAction` once (returns `action, created, err`); return `{action_id, action_type, status, expires_at, summary, confirmation_required:true, deduplicated:!created}`.
 6. Append `assistant_action_proposed` event with ids/type/target only (best-effort).
 
@@ -284,7 +295,8 @@ func (t *assistantTools) propose(ctx context.Context, actionType, targetKey stri
 **Steps**
 
 - [ ] Write failing tests:
-  - each propose tool creates exactly one pending action with expected type/target_key/hash/summary;
+  - `propose_run_playbook` validates params at proposal time with `playbooks.ValidateRunParams`, enabled playbook/version and `engine.checkPlaybookEnvironment`; `password=...`/`token=...` param returns `invalid_argument` and creates no action row; >50 params or >256 value rejected;
+  - each propose tool creates exactly one pending action with expected type/target_key/hash/summary; a policy.update summary includes all 22 supplied policy fields, a playbook summary includes all 50 params, and run.start includes goal + every routing entry; `summary_incomplete`/oversized summary creates no row;
   - no target mutation (engagement count/status/scope/policy/runs unchanged before/after);
   - inactive/expired engagement rejected for run start/playbook; cross-engagement run rejected; missing run/rule/playbook rejected;
   - duplicate identical proposal returns existing id; different same-target proposal supersedes the old pending card;
@@ -300,8 +312,9 @@ func (t *assistantTools) propose(ctx context.Context, actionType, targetKey stri
 **Security/acceptance**
 
 - Proposal tools never call `StartRun`, `StartPlaybookRun`, `Pause/Resume/Stop`, `Create/Update/DeleteEngagement`, `AddScopeRule`, `DeleteScopeRule`, `UpsertEngagementPolicy` or `EnqueueReport`.
+- Playbook proposals validate params/environment before inserting; secret-like params are rejected, not persisted.
 - Creating an engagement proposal never activates or adds scope.
-- Action summaries are structured, bounded and free of payload hashes/secrets; `payload_json` stays server-side.
+- Action summaries are structured, `complete:true`, include every accepted field, are bounded without silent truncation, and are free of payload hashes/secrets; `payload_json` stays server-side. Incomplete/oversized summaries reject the proposal.
 - A model cannot confirm; tests assert no such tool exists.
 
 ---
@@ -330,7 +343,7 @@ func (e *Engine) ExecuteAssistantTurn(ctx context.Context, threadID, messageID s
 - [ ] Write failing tests: enqueue payload/kind; HandleJob dispatch; missing fields error; Execute loads thread/message; wrong thread/role error; last-40 history; context fallback; route role assistant; reply persisted; action attach; `assistant_reply` event has no text; last usage id stored; provider error/timeout leaves no assistant message; action proposals remain pending on model failure.
 - [ ] Use a fake gateway/tool set and temp store; assert `CallContext.PromptVersion == assistant_v1`, `AgentRole == assistant`, `RunID/NodeID` empty, `Origin` unchanged.
 - [ ] Run failing: `docker compose run --rm gotool sh -c 'go test ./internal/engine -run "TestAssistantTurn" -count=1'`.
-- [ ] Implement enqueue/execute/attach/event; add `LogDir` to `cmd/rtw/main.go` engine config.
+- [ ] Implement enqueue/execute/attach/event; construct `assistantTools` with `redactor: e.redactor().Clone()` once per turn; add `LogDir` to `cmd/rtw/main.go` engine config.
 - [ ] Verify: `docker compose run --rm gotool sh -c 'go test ./internal/engine ./cmd/rtw -count=1 && go vet ./internal/engine ./cmd/rtw && test -z "$(gofmt -l internal/engine cmd/rtw)"'`.
 - [ ] Commit: `git add internal/engine cmd/rtw && git commit -m "feat(assistant): add assistant_turn job and worker wiring"`.
 - [ ] Reviewer/fix loop. Main gate: `docker compose run --rm gotool sh -c 'go test ./internal/... ./cmd/... -count=1'`.
@@ -349,7 +362,7 @@ func (e *Engine) ExecuteAssistantTurn(ctx context.Context, threadID, messageID s
 **Files**
 
 - Create: `internal/api/assistant.go`, `internal/api/assistant_test.go`
-- Modify: `internal/api/server.go` (routes)
+- Modify: `internal/api/server.go` (routes; add `RunController.EnqueueAssistantTurn`)
 - Modify: `internal/api/engagements.go` (extract helpers)
 - Modify: `internal/api/m3_test.go`/fake controllers only if interface changes
 
@@ -377,7 +390,7 @@ Existing handlers become thin wrappers that preserve current status mapping. Add
 
 **Steps**
 
-- [ ] Write failing API tests: 401; create/list/get; cursor; 400 unknown field/oversize/bad context/bad cursor; 404 thread; 503 nil engine POST; 202 enqueue; title auto-set; SSE `assistant_message`/`assistant_reply` + resume cursor; action list scoping; audit payloads contain no text.
+- [ ] Write failing API tests: 401; create/list/get; empty-body create special-cased as `{}`; cursor; 400 unknown field/oversize/bad context/bad cursor; 404 thread; 503 nil engine POST; 202 enqueue; title auto-set; SSE `assistant_message`/`assistant_reply` + resume cursor; action list scoping; audit payloads contain no text.
 - [ ] Write parity tests for extracted helpers vs existing handler responses.
 - [ ] Run failing: `docker compose run --rm gotool sh -c 'go test ./internal/api -run "TestAssistant" -count=1'`.
 - [ ] Implement handlers, validation/size caps, SSE filter, audit event, thread→engine enqueue; extract helpers and update handlers.
@@ -400,7 +413,7 @@ Existing handlers become thin wrappers that preserve current status mapping. Add
 
 - Create: `internal/api/assistant_actions.go`, `assistant_actions_test.go`
 - Modify: `internal/api/server.go` (`RunController.EnqueueReport`, action routes)
-- Modify: `internal/api/m3_test.go` and other fake controllers
+- Modify: `internal/api/m3_test.go` and other fake controllers (`EnqueueReport`; `EnqueueAssistantTurn` already added in Task 6)
 - Modify: `cmd/rtd/main.go` only if wiring needs the interface (usually no change)
 
 **Routes**
@@ -416,7 +429,7 @@ func (s *Server) executeAssistantAction(ctx context.Context, a domain.AssistantA
 Decode `payload_json` strictly into the domain payload struct. Switch on action type:
 
 - create/update/activate/archive/scope/policy → shared helpers from Task 6. Update/policy payloads are partial: merge provided fields over the current row/policy, never reset omitted fields, then run the exact UI validation. Preserve trace-capture audit.
-- free-text `notes`/`goal`/`reason` stay in `payload_json`; summaries may include redacted `goal`/`reason` excerpts only, never `notes`.
+- free-text `notes`/`goal`/`reason` appear in both `payload_json` and the complete `summary_json` at their bounded proposal values (proposal rejects secret-like values); events/logs never echo them.
 - run start/playbook/report/control → `RunController` (`StartRun`/`StartPlaybookRun`/`EnqueueReport`/`PauseRun`/`ResumeRun`/`StopRun`) with `domain.OriginSupervisor`.
 - cleanup.propose → `{acknowledged:true, run_id, engagement_id}`; no cleanup execution.
 
@@ -431,6 +444,7 @@ Result JSON (safe IDs only): engagement actions → `{engagement_id,ui_path}`; s
   - thread mismatch `action_cross_thread`; hash mismatch `action_stale`; expired `action_expired`; superseded/non-pending; executing `action_in_progress`;
   - replay after succeeded returns same result, executor called once; rejected cannot confirm; concurrent confirm one winner;
   - each action type executes through expected helper/engine method and writes expected result ids;
+  - stale-state: propose run/playbook while active then archive/expire authorization → confirm fails, no run/playbook; scope.delete after rule removal → fails; policy.update with now-invalid payload → fails with no partial write;
   - create engagement stays draft with no scope; activate confirms only with valid dates; run start on inactive engagement fails and marks failed; playbook caps/approval behavior unchanged; run control works; report enqueue; cleanup advisory no-op;
   - prompt/model cannot confirm (no route called by assistant tools); cross-thread/unknown action rejected;
   - audit/SSE action events metadata-only; failed error sanitized.
@@ -464,7 +478,8 @@ Result JSON (safe IDs only): engagement actions → `{engagement_id,ui_path}`; s
 
 **Component contract**
 
-- `GlobalAssistant` is default export, `'use client'`, uses `useToken`/`useTranslations('Assistant')`/`useLocale`/`usePathname`, `subscribeSSE`, localStorage `rt.assistant.threadId`.
+- API helpers use existing `apiFetch`/`apiList`; never log bodies.
+- `GlobalAssistant` is default export, `'use client'`, uses `useToken`/`useTranslations('Assistant')`/`useLocale`/`usePathname`, `subscribeSSE`, localStorage `rt.assistant.threadId`. Thread list calls `apiPaths.assistantThreads({limit:30})`; no hand-appended query string.
 - `AssistantActionCard` receives a server `AssistantAction`; renders localized title/fields/consequences/status/expiry; Confirm sends `{thread_id, payload_hash}`; Reject sends `{thread_id, reason?}`; buttons `type="button"`, disabled while executing; result links via safe `Link`.
 - Panel non-modal `role="dialog"`, Escape/focus return, launcher `aria-expanded`, action tray pending badge, retry states.
 - No token input, no `setToken(`, no `dangerouslySetInnerHTML`, no raw HTML, no model-generated buttons/links.
@@ -472,7 +487,7 @@ Result JSON (safe IDs only): engagement actions → `{engagement_id,ui_path}`; s
 
 **Steps**
 
-- [ ] Write failing helper tests for context table, href safety, message parsing, action ordering/view parsing, i18n keys.
+- [ ] Write failing helper tests for context table, href safety, message parsing, action ordering/view parsing, `summary.complete===false` disables Confirm, and the fixture-driven i18n key set (every action/status/policy/playbook/routing/consequence/page/suggestion).
 - [ ] Write failing source tests for component/AppShell/API paths/types/action card/no-token/no-HTML/safe links.
 - [ ] Run failing: `docker compose run --rm web sh -c 'npm test'`.
 - [ ] Implement helpers, API client, components, AppShell integration, Stats/Events labels, messages.
@@ -515,9 +530,12 @@ Result JSON (safe IDs only): engagement actions → `{engagement_id,ui_path}`; s
 1. Create thread → POST VI message → assistant calls `propose_create_engagement` → pending action card.
 2. Confirm action → draft engagement exists, no scope, not active; audit present.
 3. Ask to start run on the draft → proposal rejected `unauthorized` (not active).
-4. Confirm activate action → active; propose start run → confirm → run created with origin supervisor; action result links.
-5. Start-run proposal on inactive engagement fails; replay confirm returns same result without duplicate run.
-6. SSE emits message/reply/action events; no secret text.
+4. Confirm scope add → confirm scope delete → confirm policy update → confirm activate → active.
+5. Propose start run → confirm → run created with origin supervisor; propose playbook (validated params) → confirm; propose report → confirm; propose pause/resume/stop → confirm; archive engagement → confirm; cleanup proposal → confirm advisory.
+6. Start-run proposal on inactive/expired engagement fails; replay confirm returns same result without duplicate run.
+7. Stale-state: propose run/playbook while active, then archive or expire authorization, confirm → failed, no run/playbook; propose scope.delete then delete rule via another path, confirm → failed, no side effect; policy update after validation-changing state → failed, no partial write.
+8. Crash: claim an action, advance clock past 5m stale-executing threshold, `ExpireAssistantActions` marks failed `interrupted`, confirm returns 409 and no side effect.
+9. SSE emits message/reply/action events; no secret text; 25 terminal + 1 pending returns pending first.
 
 **Docs guide** must cover: open/context, language, read coverage, proposal/confirm/reject, action types, draft/no-auto-activation, approvals/caps still apply, cleanup advisory, V3 boundary, privacy/secrets, troubleshooting (no token/no reply/no provider/SSE), API endpoints/limits.
 
@@ -525,8 +543,8 @@ Result JSON (safe IDs only): engagement actions → `{engagement_id,ui_path}`; s
 
 - Insert a new `### 7.4 GA — Global Site AI Assistant` section **before** the existing `### 7.5 D1` heading; keep the D1 heading unchanged.
 - Section content: NOT STARTED; spec/plan links; 9 tasks; scope (site-wide Supervisor, read tools + confirmation-gated create/update/scope/policy/run/playbook/report/control/cleanup proposals); migration `00019` (after D1 `00018`); boundaries (no auto-activation, no implicit scope, no approval bypass, V3 lifecycle later).
-- Counts: base 278/64/214 after U2 T12/T13; `+ GA 9` → **287 total / 64 done / 223 remaining**; after all 9 pass → **73 done / 214 remaining**.
-- Replace every execution-order string `U2 → D1` with `U2 → GA → D1` (status paragraph, section order lines, D1/V3 notes). Update the D1 status note to say GA is inserted before D1 and the master totals are 287/64/223; do not rewrite D1's historical plan counts.
+- Counts: base 278/65/213 after U2 T15; `+ GA 9` → **287 total / 65 done / 222 remaining**; after all 9 pass → **74 done / 213 remaining**.
+- Replace every execution-order string `U2 → D1` with `U2 → GA → D1` (status paragraph, section order lines, D1/V3 notes). Update the D1 status note to say GA is inserted before D1 and the master totals are 287/65/222; do not rewrite D1's historical plan counts.
 - No duplicate roadmap heading, no unrelated milestone changes.
 
 **Steps**
