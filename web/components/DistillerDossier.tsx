@@ -152,7 +152,7 @@ function statusLabel(
 ): string {
   const key = STATUS_LABEL_KEYS[status ?? ''];
   if (key) return t(key);
-  return status ? humanizeEnum(status) : t('none');
+  return status ? humanizeEnum(status) : t('distiller.none');
 }
 
 function trustLabel(
@@ -161,7 +161,7 @@ function trustLabel(
 ): string {
   const key = TRUST_LABEL_KEYS[trust ?? ''];
   if (key) return t(key);
-  return trust ? humanizeEnum(trust) : t('none');
+  return trust ? humanizeEnum(trust) : t('distiller.none');
 }
 
 function trustTone(trust: string | undefined): Tone {
@@ -177,7 +177,7 @@ function riskLabel(
 ): string {
   const key = RISK_LABEL_KEYS[risk ?? ''];
   if (key) return t(key);
-  return risk ? humanizeEnum(risk) : t('none');
+  return risk ? humanizeEnum(risk) : t('distiller.none');
 }
 
 function isNotFound(err: unknown): boolean {
@@ -291,6 +291,10 @@ function IdeaCard({idea, locale}: {idea: AttackIdea; locale: string}) {
   if (probes.length === 0) probes.push(...probeList(record.suggested_probes_json));
   const citations = referenceList(idea.citations);
   if (citations.length === 0) citations.push(...referenceList(record.citations_json));
+  const attackIds = fieldList(record, 'attack_technique_ids');
+  if (attackIds.length === 0) {
+    attackIds.push(...stringList(record.attack_techniques_text));
+  }
   const trust = idea.trust || 'derived';
 
   return (
@@ -343,22 +347,22 @@ function IdeaCard({idea, locale}: {idea: AttackIdea; locale: string}) {
                   <dl className={distill.probeGrid}>
                     <div className={distill.probeCell}>
                       <dt className={distill.microLabel}>{t('distiller.probeTool')}</dt>
-                      <dd className="break-words text-text">{probe.tool || t('none')}</dd>
+                      <dd className="break-words text-text">{probe.tool || t('distiller.none')}</dd>
                     </div>
                     <div className={distill.probeCell}>
                       <dt className={distill.microLabel}>{t('distiller.probeIntent')}</dt>
-                      <dd className="break-words text-text">{probe.intent || t('none')}</dd>
+                      <dd className="break-words text-text">{probe.intent || t('distiller.none')}</dd>
                     </div>
                     <div className={distill.probeCell}>
                       <dt className={distill.microLabel}>{t('distiller.probeSignal')}</dt>
                       <dd className="break-words text-text">
-                        {probe.expected_signal || t('none')}
+                        {probe.expected_signal || t('distiller.none')}
                       </dd>
                     </div>
                     <div className={distill.probeCell}>
                       <dt className={distill.microLabel}>{t('distiller.probeRisk')}</dt>
                       <dd className="break-words text-text">
-                        {probe.risk ? riskLabel(probe.risk, t) : t('none')}
+                        {probe.risk ? riskLabel(probe.risk, t) : t('distiller.none')}
                       </dd>
                     </div>
                   </dl>
@@ -371,10 +375,7 @@ function IdeaCard({idea, locale}: {idea: AttackIdea; locale: string}) {
         <Chips label={t('distiller.tools')} items={fieldList(record, 'tools')} />
         <Chips label={t('distiller.cwe')} items={fieldList(record, 'cwe')} />
         <Chips label={t('distiller.capec')} items={fieldList(record, 'capec')} />
-        <Chips
-          label={t('distiller.attackIds')}
-          items={fieldList(record, 'attack_technique_ids')}
-        />
+        <Chips label={t('distiller.attackIds')} items={attackIds} />
         <ReferenceList label={t('distiller.citations')} references={citations} />
       </div>
     </li>
@@ -752,22 +753,22 @@ export default function DistillerDossier({cveID}: {cveID: string}) {
             <dl className={distill.provenanceGrid}>
               <div className={distill.provenanceCell}>
                 <dt className={distill.microLabel}>{t('distiller.provider')}</dt>
-                <dd className="break-words text-text">{provider || t('none')}</dd>
+                <dd className="break-words text-text">{provider || t('distiller.none')}</dd>
               </div>
               <div className={distill.provenanceCell}>
                 <dt className={distill.microLabel}>{t('distiller.model')}</dt>
-                <dd className="break-words text-text">{model || t('none')}</dd>
+                <dd className="break-words text-text">{model || t('distiller.none')}</dd>
               </div>
               <div className={distill.provenanceCell}>
                 <dt className={distill.microLabel}>{t('distiller.promptVersion')}</dt>
                 <dd className="break-words text-text">
-                  {promptVersion || t('none')}
+                  {promptVersion || t('distiller.none')}
                 </dd>
               </div>
               <div className={distill.provenanceCell}>
                 <dt className={distill.microLabel}>{t('distiller.schemaVersion')}</dt>
                 <dd className="break-words text-text">
-                  {schemaVersion || t('none')}
+                  {schemaVersion || t('distiller.none')}
                 </dd>
               </div>
               <div className={distill.provenanceCell}>
@@ -775,16 +776,16 @@ export default function DistillerDossier({cveID}: {cveID: string}) {
                 <dd className="break-words text-text">
                   {generatedAt
                     ? formatDateTimeLocal(generatedAt, locale)
-                    : t('none')}
+                    : t('distiller.none')}
                 </dd>
               </div>
               <div className={distill.provenanceCell}>
                 <dt className={distill.microLabel}>{t('distiller.contentHash')}</dt>
-                <dd className={distill.hash}>{contentHash || t('none')}</dd>
+                <dd className={distill.hash}>{contentHash || t('distiller.none')}</dd>
               </div>
               <div className={distill.provenanceCell}>
                 <dt className={distill.microLabel}>{t('distiller.sourceHash')}</dt>
-                <dd className={distill.hash}>{sourceHash || t('none')}</dd>
+                <dd className={distill.hash}>{sourceHash || t('distiller.none')}</dd>
               </div>
             </dl>
           </div>

@@ -1289,6 +1289,8 @@ export type DistillProbe = {
 };
 
 export type DistillProvenance = {
+  cve_id?: string;
+  doc_version?: number;
   provider_profile_id?: string;
   provider_name?: string;
   model?: string;
@@ -1456,23 +1458,99 @@ export type DistillDocSummary = {
   version: number;
   title?: string;
   vuln_class?: string;
+  stale?: boolean;
+  idea_count?: number;
+  provider_name?: string;
   model?: string;
+  prompt_version?: string;
   trust?: string;
   confidence?: number;
+  source_hash?: string;
   content_hash?: string;
+  updated_at?: string;
+  completed_at?: string;
+  last_error?: string;
+};
+
+export type DistillIdeaItem = {
+  id: string;
+  doc_id: string;
+  cve_ids: string[];
+  title: string;
+  pattern_type: string;
+  vuln_class?: string;
+  applies_when?: string[];
+  target_clues?: string[];
+  source_code_signals?: string[];
+  grep_heuristics?: string[];
+  attack_hypothesis?: string;
+  suggested_probes?: DistillProbe[];
+  tools?: string[];
+  cwe?: string[];
+  capec?: string[];
+  attack_technique_ids?: string[];
+  confidence?: number;
+  applicability?: string;
+  trust?: DistillTrust | string;
+  citations?: DistillCitation[];
+  provenance?: DistillProvenance;
+  content_hash?: string;
+  score?: number;
+  updated_at?: string;
+};
+
+export type DistillCorpusDoc = {
+  id: string;
+  cve_id: string;
+  status: string;
+  version: number;
+  title: string;
+  vuln_class: string;
+  source_hash?: string;
+  model?: string;
+  prompt_version?: string;
+  schema_version?: string;
+  provider_profile_id?: string;
+  trust: string;
+  license_note?: string;
+  content_hash: string;
+  root_cause?: string;
+  affected_component?: string;
+  attack_primitive?: string;
+  data_flow?: string;
+  detection?: string;
+  remediation?: string;
+  methodology?: string;
+  cwe?: string[];
+  capec?: string[];
+  preconditions?: string[];
+  exploitation_methodology?: string[];
+  constraints?: string[];
+  failure_modes?: string[];
+  future_target_hypotheses?: string[];
+  unresolved_gaps?: string[];
+  references?: DistillReference[];
+  provenance?: DistillProvenance;
+  confidence?: number;
+  created_at?: string;
   updated_at?: string;
   completed_at?: string;
 };
 
 export type DistillIdeaResponse = {
-  idea: AttackIdea;
-  doc?: DistillDoc;
-  citations?: DistillCitation[];
-  provenance?: DistillProvenance | string;
-  content_hash?: string;
-  doc_version?: number;
-  trust?: DistillTrust | string;
-  untrusted?: boolean;
+  schema_version: string;
+  id: string;
+  kind: 'idea' | 'kdoc' | string;
+  doc: DistillCorpusDoc | null;
+  idea: DistillIdeaItem | null;
+  ideas: DistillIdeaItem[];
+  citations: DistillCitation[];
+  provenance: DistillProvenance;
+  version: number;
+  content_hash: string;
+  truncated?: boolean;
+  untrusted: boolean;
+  no_secrets: boolean;
 };
 
 export type DistillCompileResponse = {
