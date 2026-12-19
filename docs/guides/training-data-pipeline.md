@@ -289,6 +289,38 @@ them.)
   and approval bypass. Operator corrections stored with source `operator` are
   preserved by export assembly.
 
+### Distiller corpus visibility and trust (D1)
+
+The CVE Knowledge Distiller writes into the same lake but uses a stricter
+publication gate. Existing U7 ingest keeps the default `published` visibility;
+only distiller docs/ideas start as `provisional`.
+
+- `knowledge_items.visibility` is `published` or `provisional` (default
+  `published` for existing rows and normal U7 ingest).
+- The distiller ingests one `kb_cve` item for the document and one
+  `technique_note` item per attack idea with `visibility='provisional'`.
+- The distiller publish transaction flips the doc, every idea and their lake
+  rows to `published` only after the doc/ideas/FTS are ready. A failure leaves
+  the new rows hidden; the previous published version remains intact.
+- U7 `knowledge.Service` search/list/get, `kb_search kind=knowledge`, default
+  lake export and `rtexport` filter to `published`. `Get` by ID and
+  `UpdateTrust`/`Delete` remain addressable for maintenance, but provisional
+  rows never appear in normal retrieval or export.
+- Distiller artifacts default to `derived` trust. `verified` is an explicit,
+  audited operator promotion; it is never inferred from confidence or a
+  successful model response. A verified lake item is still reference data, not
+  a finding or execution authorization.
+- Lake content is stored in the encrypted content-addressed blob store
+  (`knowledge_items.content_artifact_id`); FTS holds sanitized text only.
+  Backup/restore must include `rt.db`, `master.key` and the blob store as
+  described in §2. A DB-only restore cannot decrypt the lake content.
+- `rtexport` remains published-only. This guard applies to distiller rows; it
+  does not change U7 rows that are already `published`, and there is no
+  duplicate canonical English/Vietnamese record.
+
+See the [CVE Knowledge Distiller guide](cve-knowledge-distiller.md) for the
+compile, trust and troubleshooting details.
+
 ## 6. External student training (LoRA SFT → DPO → GRPO)
 
 Training runs outside the harness on GPU infrastructure (separate repo or
