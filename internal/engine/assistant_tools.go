@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"rtresearch/internal/agents"
+	"rtresearch/internal/domain"
 	"rtresearch/internal/store"
 	"rtresearch/internal/vault"
 )
@@ -22,13 +23,16 @@ const (
 	assistantToolHardBytes   = 32 << 10
 )
 
-// assistantTools dispatches the global assistant's read-only site tools. It
-// never touches the sandbox, target network or operator action path. Each turn
-// gets its own redactor clone so adding a secret cannot mutate the shared one.
+// assistantTools dispatches the global assistant's read tools and its
+// confirmation-gated action proposal tools. Proposal tools only persist a
+// pending assistant_actions row; they never touch the sandbox, target network
+// or operator action path. Each turn gets its own redactor clone so adding a
+// secret cannot mutate the shared one.
 type assistantTools struct {
 	engine           *Engine
 	threadID         string
 	requestMessageID string
+	contextJSON      string
 	redactor         *vault.Redactor
 }
 
@@ -115,6 +119,34 @@ func (t *assistantTools) Invoke(ctx context.Context, req agents.AssistantToolReq
 		return t.getPolicySummary(ctx, req.Args), nil
 	case "list_rate_limits":
 		return t.listRateLimits(ctx, req.Args), nil
+	case "propose_create_engagement":
+		return t.proposeCreateEngagement(ctx, req.Args)
+	case "propose_update_engagement":
+		return t.proposeUpdateEngagement(ctx, req.Args)
+	case "propose_activate_engagement":
+		return t.proposeEngagementStatus(ctx, req.Args, domain.AssistantActionEngagementActivate)
+	case "propose_archive_engagement":
+		return t.proposeEngagementStatus(ctx, req.Args, domain.AssistantActionEngagementArchive)
+	case "propose_add_scope_rule":
+		return t.proposeAddScopeRule(ctx, req.Args)
+	case "propose_delete_scope_rule":
+		return t.proposeDeleteScopeRule(ctx, req.Args)
+	case "propose_update_policy":
+		return t.proposeUpdatePolicy(ctx, req.Args)
+	case "propose_start_run":
+		return t.proposeStartRun(ctx, req.Args)
+	case "propose_run_playbook":
+		return t.proposeRunPlaybook(ctx, req.Args)
+	case "propose_request_report":
+		return t.proposeRequestReport(ctx, req.Args)
+	case "propose_run_control":
+		return t.proposeRunControl(ctx, req.Args)
+	case "propose_cleanup":
+		return t.proposeCleanup(ctx, req.Args)
+	case "get_assistant_action":
+		return t.getAssistantAction(ctx, req.Args), nil
+	case "list_assistant_actions":
+		return t.listAssistantActions(ctx, req.Args), nil
 	default:
 		return t.readError("invalid_argument"), nil
 	}
