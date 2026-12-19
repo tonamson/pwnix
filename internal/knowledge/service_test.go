@@ -824,4 +824,24 @@ func TestKnowledgeDeleteSearchByKindAndTrust(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, hits)
 	require.FileExists(t, filepath.Join(h.blobsDir, "objects", pubNote.ContentArtifactID))
+
+	// Each committed deletion is audited with the ID only (a missing retry is
+	// not an audited deletion).
+	events, err = h.st.ListEvents(ctx, nil, 0, 100)
+	require.NoError(t, err)
+	deleted := map[string]bool{}
+	for _, ev := range events {
+		if ev.Kind != "knowledge_item_deleted" {
+			continue
+		}
+		require.Equal(t, "knowledge", ev.ActorID)
+		require.NotContains(t, ev.PayloadJSON, "Widget")
+		require.NotContains(t, ev.PayloadJSON, "widget")
+		var payload map[string]string
+		require.NoError(t, json.Unmarshal([]byte(ev.PayloadJSON), &payload))
+		require.Len(t, payload, 1)
+		deleted[payload["id"]] = true
+	}
+	require.Equal(t, map[string]bool{prov.ID: true, pubNote.ID: true}, deleted)
+	require.NoError(t, h.st.VerifyEventChain(ctx))
 }

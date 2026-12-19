@@ -187,6 +187,41 @@ func (s *LakeIngestor) DeleteLakeItems(ctx context.Context, doc domain.DistillDo
 	return errors.Join(errs...)
 }
 
+// SweepProvisionalOrphans deletes provisional lake rows created before the
+// cutoff, oldest first, and returns how many were deleted and audited. It is
+// the audited hard-crash recovery path for Task 4: each row is removed through
+// knowledge.Service.Delete, which emits an ID-only knowledge_item_deleted
+// event. Deletion is best effort; errors are joined after the remaining rows
+// are attempted. A zero cutoff is rejected.
+func (s *LakeIngestor) SweepProvisionalOrphans(ctx context.Context, olderThan time.Time, limit int) (int, error) {
+	if err := s.check(); err != nil {
+		return 0, err
+	}
+	if ctx == nil {
+		return 0, errors.New("distill: context is required")
+	}
+	if olderThan.IsZero() {
+		return 0, errors.New("distill: provisional sweep cutoff is required")
+	}
+	ids, err := s.Knowledge.Store.ListProvisionalKnowledgeItemIDsBefore(ctx, olderThan, limit)
+	if err != nil {
+		return 0, fmt.Errorf("distill: list provisional orphans: %w", err)
+	}
+	deleted := 0
+	var errs []error
+	for _, id := range ids {
+		if err := s.Knowledge.Delete(ctx, id); err != nil {
+			if errors.Is(err, store.ErrNotFound) {
+				continue
+			}
+			errs = append(errs, fmt.Errorf("distill: sweep provisional orphan %s: %w", id, err))
+			continue
+		}
+		deleted++
+	}
+	return deleted, errors.Join(errs...)
+}
+
 // PromoteLakeTrust promotes the linked document/idea rows from derived to
 // verified. Every linked row must already be published (provisional rows are
 // not promotable); already verified rows are left unchanged so retries are
@@ -385,6 +420,8 @@ func lakeDocPayload(doc domain.DistillDoc) ([]byte, string, error) {
 	writeTextSection(&b, "Remediation", doc.Remediation)
 	writeListSection(&b, "Future target hypotheses", doc.FutureTargetHypothesesJSON, "")
 	writeListSection(&b, "Unresolved gaps", doc.UnresolvedGapsJSON, "")
+	writeListSection(&b, "CWE", doc.CWEJSON, "")
+	writeListSection(&b, "CAPEC", doc.CAPECJSON, "")
 	writeJSONSection(&b, "References", doc.ReferencesJSON)
 	writeJSONSection(&b, "Sources", doc.SourcesJSON)
 	writeJSONSection(&b, "Structured document snapshot", doc.DocJSON)

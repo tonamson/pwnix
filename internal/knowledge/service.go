@@ -28,6 +28,7 @@ import (
 
 const (
 	eventKindKnowledgeItemAdded        = "knowledge_item_added"
+	eventKindKnowledgeItemDeleted      = "knowledge_item_deleted"
 	eventKindKnowledgeItemTrustChanged = "knowledge_item_trust_changed"
 	eventActorIDKnowledge              = "knowledge"
 	defaultKnowledgeMediaType          = "text/plain"
@@ -434,7 +435,11 @@ func (s *Service) SearchByKind(ctx context.Context, query, kind string, limit in
 
 // Delete removes one knowledge item and its FTS entry atomically. It operates
 // by ID regardless of visibility so provisional orphan cleanup works. The
-// encrypted content-addressed blob is retained because it may be shared.
+// encrypted content-addressed blob is retained because it may be shared. A
+// knowledge_item_deleted audit event carries only the item ID. The row
+// deletion is committed before that append: if the event append fails, Delete
+// returns the audit error and the deletion is already committed; a retry
+// returns store.ErrNotFound, so callers must surface the unaudited cleanup.
 func (s *Service) Delete(ctx context.Context, id string) error {
 	if s == nil || s.Store == nil {
 		return errors.New("knowledge: store is required")
@@ -442,13 +447,31 @@ func (s *Service) Delete(ctx context.Context, id string) error {
 	if err := checkKnowledgeContext(ctx); err != nil {
 		return err
 	}
-	if strings.TrimSpace(id) == "" {
+	id = strings.TrimSpace(id)
+	if id == "" {
 		return store.ErrNotFound
 	}
 	if err := s.Store.DeleteKnowledgeItem(ctx, id); err != nil {
 		return fmt.Errorf("knowledge: delete item: %w", err)
 	}
+	payload, err := json.Marshal(knowledgeItemDeletedPayload{ID: id})
+	if err != nil {
+		return fmt.Errorf("knowledge: encode delete event: %w", err)
+	}
+	if _, err := s.Store.AppendEvent(ctx, domain.Event{
+		Ts:          s.nowUTC(),
+		Kind:        eventKindKnowledgeItemDeleted,
+		ActorType:   domain.EventActorSystem,
+		ActorID:     eventActorIDKnowledge,
+		PayloadJSON: string(payload),
+	}); err != nil {
+		return fmt.Errorf("knowledge: append delete event: %w", err)
+	}
 	return nil
+}
+
+type knowledgeItemDeletedPayload struct {
+	ID string `json:"id"`
 }
 
 type knowledgeTrustChangedPayload struct {
@@ -461,7 +484,11 @@ type knowledgeTrustChangedPayload struct {
 // (untrusted -> derived -> verified). A non-empty note is required for every
 // promotion; equal/downgrade/unknown targets are rejected. The item is updated
 // by ID regardless of visibility, then knowledge_item_trust_changed is
-// appended with IDs/trust only (never the note or content).
+// appended with IDs/trust only (never the note or content). The trust update
+// commits before the append: if the append fails, the returned item already
+// carries the new trust and the error reports the unaudited promotion; because
+// equal targets are rejected, callers must not blindly retry the same target
+// but surface the returned item plus the audit failure.
 func (s *Service) UpdateTrust(ctx context.Context, id string, trust domain.KnowledgeTrust, note string) (domain.KnowledgeItem, error) {
 	var zero domain.KnowledgeItem
 	if s == nil || s.Store == nil {

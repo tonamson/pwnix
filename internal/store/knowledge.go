@@ -97,6 +97,10 @@ func scanKnowledgeItem(sc scanner) (domain.KnowledgeItem, error) {
 	return k, nil
 }
 
+// GetKnowledgeItem returns one item by ID regardless of visibility. Default
+// lake reads apply the published filter in the service; this raw read exists
+// for publish/promotion/export-adjacent paths and must not be exposed directly
+// to agents.
 func (s *Store) GetKnowledgeItem(ctx context.Context, id string) (*domain.KnowledgeItem, error) {
 	k, err := scanKnowledgeItem(s.db.QueryRowContext(ctx, `SELECT `+knowledgeItemCols+` FROM knowledge_items WHERE id=?`, id))
 	if errors.Is(err, sql.ErrNoRows) {
@@ -237,6 +241,38 @@ func (s *Store) PublishKnowledgeItems(ctx context.Context, ids []string) error {
 		}
 	}
 	return tx.Commit()
+}
+
+// ListProvisionalKnowledgeItemIDsBefore returns provisional lake IDs created
+// before the cutoff, oldest first, for audited crash-orphan sweeps. Limit
+// defaults to 100 and caps at 1000. A zero cutoff is rejected so an accidental
+// call cannot sweep every unpublished row.
+func (s *Store) ListProvisionalKnowledgeItemIDsBefore(ctx context.Context, before time.Time, limit int) ([]string, error) {
+	if before.IsZero() {
+		return nil, errors.New("provisional sweep cutoff is required")
+	}
+	if limit <= 0 {
+		limit = 100
+	}
+	if limit > 1000 {
+		limit = 1000
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT id FROM knowledge_items
+		WHERE visibility=? AND created_at < ? ORDER BY created_at, id LIMIT ?`,
+		domain.KnowledgeVisibilityProvisional, formatTime(before.UTC()), limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []string{}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
 }
 
 // DeleteKnowledgeItem removes one lake row and its FTS entry in one

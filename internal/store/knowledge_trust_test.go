@@ -64,6 +64,11 @@ func TestKnowledgeVisibilitySearchDeleteAndTrustStore(t *testing.T) {
 	require.Empty(t, hits)
 	_, err = st.SearchKnowledgeItemsFTSByKind(ctx, "kerberoast", "not-a-kind", 10)
 	require.Error(t, err)
+	provisionalIDs, err := st.ListProvisionalKnowledgeItemIDsBefore(ctx, time.Now().UTC().Add(time.Hour), 10)
+	require.NoError(t, err)
+	require.Equal(t, []string{"k-prov"}, provisionalIDs)
+	_, err = st.ListProvisionalKnowledgeItemIDsBefore(ctx, time.Time{}, 10)
+	require.Error(t, err)
 
 	// Trust promotion is monotonic and leaves the FTS row untouched.
 	got, err := st.UpdateKnowledgeItemTrust(ctx, "k-pub", domain.KnowledgeTrustDerived, time.Time{})
