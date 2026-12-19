@@ -381,6 +381,7 @@ func run() error {
 		OAST:          oastService,
 		WatchIntel:    intelSvc,
 		Curator:       curatorPipeline,
+		KBPacks:       &curator.OfflinePackStore{Store: st, Dir: cfg.KBPacksDir, Now: time.Now},
 		Artifacts:     artStore,
 		Phase3Tools:   phase3Exec,
 		LabServices:   labRuntime.Manager,

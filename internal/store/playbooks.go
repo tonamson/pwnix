@@ -24,9 +24,7 @@ func normalizePlaybook(p domain.Playbook) domain.Playbook {
 	if p.Trust == "" {
 		p.Trust = domain.PlaybookTrustDerived
 	}
-	if strings.TrimSpace(p.ProvenanceJSON) == "" {
-		p.ProvenanceJSON = "{}"
-	}
+	p.ProvenanceJSON = normalizeKBJSON(p.ProvenanceJSON, "{}")
 	p.CreatedAt, p.UpdatedAt = normalizeCreatedUpdated(p.CreatedAt, p.UpdatedAt)
 	return p
 }

@@ -19,6 +19,7 @@ func TestLoadUsesEnvAndDefaults(t *testing.T) {
 	t.Setenv("RT_ASSETS_DIR", "")
 	t.Setenv("RT_CVE_WATCH_TICK_SECONDS", "")
 	t.Setenv("RT_CURATOR_TICK_SECONDS", "")
+	t.Setenv("RT_KB_PACKS_DIR", "")
 	t.Setenv("RT_LOG_DIR", "")
 	t.Setenv("RT_LOG_MAX_MB", "")
 	t.Setenv("RT_LOG_MAX_FILES", "")
@@ -44,6 +45,7 @@ func TestLoadUsesEnvAndDefaults(t *testing.T) {
 	require.Equal(t, "/opt/rt-assets", cfg.AssetsDir)
 	require.Equal(t, 300*time.Second, cfg.CVEWatchTickInterval)
 	require.Equal(t, 60*time.Second, cfg.CuratorTickInterval)
+	require.Empty(t, cfg.KBPacksDir)
 	require.False(t, cfg.AllowInsecureLabEndpoints)
 	require.Equal(t, "off", cfg.TraceCaptureMode)
 	require.Equal(t, filepath.Join(dir, "data", "datasets"), cfg.DatasetDir)
@@ -59,6 +61,7 @@ func TestLoadDockerHostAndAssetsDirFromEnv(t *testing.T) {
 	t.Setenv("RT_ASSETS_DIR", "/srv/rt-assets")
 	t.Setenv("RT_CVE_WATCH_TICK_SECONDS", "")
 	t.Setenv("RT_CURATOR_TICK_SECONDS", "")
+	t.Setenv("RT_KB_PACKS_DIR", "")
 
 	cfg, err := Load()
 	require.NoError(t, err)
@@ -71,6 +74,7 @@ func TestLoadLogConfigFromEnv(t *testing.T) {
 	t.Setenv("RT_DATA_DIR", filepath.Join(dir, "data"))
 	t.Setenv("RT_CVE_WATCH_TICK_SECONDS", "")
 	t.Setenv("RT_CURATOR_TICK_SECONDS", "")
+	t.Setenv("RT_KB_PACKS_DIR", "")
 
 	customDir := filepath.Join(dir, "custom-logs")
 	t.Setenv("RT_LOG_DIR", customDir)
@@ -168,6 +172,7 @@ func TestLoadCVEWatchTickSecondsFromEnv(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("RT_DATA_DIR", filepath.Join(dir, "data"))
 	t.Setenv("RT_CURATOR_TICK_SECONDS", "")
+	t.Setenv("RT_KB_PACKS_DIR", "")
 
 	t.Setenv("RT_CVE_WATCH_TICK_SECONDS", "45")
 	cfg, err := Load()
@@ -199,6 +204,7 @@ func TestLoadAllowInsecureLabEndpointsFromEnv(t *testing.T) {
 	t.Setenv("RT_DATA_DIR", filepath.Join(dir, "data"))
 	t.Setenv("RT_CVE_WATCH_TICK_SECONDS", "")
 	t.Setenv("RT_CURATOR_TICK_SECONDS", "")
+	t.Setenv("RT_KB_PACKS_DIR", "")
 
 	// Default is off (deny insecure lab endpoints).
 	t.Setenv("RT_ALLOW_INSECURE_LAB_ENDPOINTS", "")
@@ -232,6 +238,7 @@ func TestConfigTraceDefaultsAndOverrides(t *testing.T) {
 	t.Setenv("RT_DATA_DIR", dataDir)
 	t.Setenv("RT_CVE_WATCH_TICK_SECONDS", "")
 	t.Setenv("RT_CURATOR_TICK_SECONDS", "")
+	t.Setenv("RT_KB_PACKS_DIR", "")
 	t.Setenv("RT_TRACE_CAPTURE", "")
 	t.Setenv("RT_DATASET_DIR", "")
 	t.Setenv("RT_TRAJECTORY_BLOB_DIR", "")
@@ -293,6 +300,7 @@ func TestConfigTraceInvalidValues(t *testing.T) {
 	t.Setenv("RT_DATA_DIR", filepath.Join(dir, "data"))
 	t.Setenv("RT_CVE_WATCH_TICK_SECONDS", "")
 	t.Setenv("RT_CURATOR_TICK_SECONDS", "")
+	t.Setenv("RT_KB_PACKS_DIR", "")
 
 	resetTraceEnv := func() {
 		t.Setenv("RT_TRACE_CAPTURE", "")

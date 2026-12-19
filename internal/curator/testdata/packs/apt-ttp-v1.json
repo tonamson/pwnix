@@ -1,0 +1,91 @@
+{
+  "format_version": 1,
+  "pack_id": "apt-ttp-demo",
+  "name": "APT TTP demo pack",
+  "version": "1",
+  "license": "Apache-2.0",
+  "license_note": "ATT&CK technique descriptions derive from MITRE ATT&CK (CC BY 4.0). Tool licenses apply to referenced playbooks.",
+  "trust": "untrusted",
+  "provenance": {
+    "source": "mitre-attack",
+    "source_url": "https://attack.mitre.org/techniques/T1046/",
+    "source_version": "v15",
+    "fetched_at": "2026-12-18T00:00:00Z"
+  },
+  "ttps": [
+    {
+      "technique_id": "T1046",
+      "tactic": "discovery",
+      "platform": "linux",
+      "name": "Network Service Discovery",
+      "description": "Adversaries enumerate services on an authorized lab target to identify reachable listeners. Reference content only; the playbook stays disabled until an operator reviews it.",
+      "detection_refs": [
+        "sigma-network-service-scan"
+      ],
+      "playbook_ids": [
+        "kb-apt-ttp-demo"
+      ]
+    }
+  ],
+  "detection_rules": [
+    {
+      "technique_id": "T1046",
+      "source": "sigma",
+      "name": "Network Service Scan Detection",
+      "description": "Detects repeated connection attempts consistent with lab service scanning.",
+      "content": "title: Network Service Scan Detection\nid: 3f1c2b9a-0000-4000-8000-000000000001\nstatus: experimental\nlogsource:\n  product: windows\n  service: security\ndetection:\n  selection:\n    EventID: 5156\n  condition: selection\n"
+    }
+  ],
+  "playbooks": [
+    {
+      "name": "kb-apt-ttp-demo",
+      "version": "1",
+      "profile": "apt",
+      "description": "Read-only ATT&CK discovery demo for an authorized lab.",
+      "environment": "lab",
+      "license": "Apache-2.0",
+      "license_note": "ATT&CK references are CC BY 4.0; the nmap license applies to the referenced tool.",
+      "params": [],
+      "techniques": [
+        {
+          "id": "T1046",
+          "tactic": "discovery",
+          "name": "Network Service Discovery",
+          "node_role": "recon",
+          "title": "Enumerate exposed lab services",
+          "instructions": "Use nmap_scan against the authorized lab target only.",
+          "tool_allowlist": [
+            "nmap_scan"
+          ],
+          "requires_capabilities": [
+            "lab_environment"
+          ],
+          "requires_credentials": [],
+          "preconditions": [
+            "Authorized lab target"
+          ],
+          "inputs": {
+            "target": "10.0.0.5",
+            "ports": "80,443"
+          },
+          "expected_evidence": [
+            "Service inventory"
+          ],
+          "risk": "low",
+          "approval_hint": "none",
+          "step_up_classes": [],
+          "cleanup": [],
+          "detection": [
+            "Monitor for port scanning"
+          ],
+          "verification": "Confirm inventory matches expected lab services",
+          "depends_on": []
+        }
+      ],
+      "stop_conditions": [
+        "Target unreachable"
+      ],
+      "cleanup": []
+    }
+  ]
+}

@@ -22,6 +22,7 @@ import (
 	"rtresearch/internal/agents"
 	"rtresearch/internal/approval"
 	"rtresearch/internal/artifacts"
+	"rtresearch/internal/curator"
 	"rtresearch/internal/datatools"
 	"rtresearch/internal/domain"
 	"rtresearch/internal/gateway"
@@ -130,6 +131,9 @@ type Config struct {
 	// wires *curator.Pipeline; nil causes cve_curate jobs to fail with a clear
 	// configuration error.
 	Curator Curator
+	// KBPacks ingests offline ATT&CK TTP/detection/playbook packs for the
+	// kb_pack_refresh job. Nil causes the job and API enqueue to fail closed.
+	KBPacks *curator.OfflinePackStore
 	// Phase3Tools is the Phase 3 service runtime cleanup hook called on run
 	// terminal paths. Nil disables run-scoped lab cleanup/events.
 	Phase3Tools Phase3ToolRuntime
@@ -198,6 +202,7 @@ type Engine struct {
 	WatchIntel     WatchIntel
 	NotifyCVEWatch func(ctx context.Context, engagementID string, matches []WatchMatch) error
 	Curator        Curator
+	KBPacks        *curator.OfflinePackStore
 	Phase3Tools    Phase3ToolRuntime
 	LabServices    *labservice.Manager
 
@@ -264,6 +269,10 @@ type Engine struct {
 	activeCurateMu  sync.Mutex
 	activeCurate    bool
 	curateEnqueueMu sync.Mutex
+
+	// kbPackEnqueueMu serializes the fallback non-atomic kb_pack_refresh
+	// enqueue check+insert; the SQLite queue provides an atomic transaction.
+	kbPackEnqueueMu sync.Mutex
 }
 
 // New constructs an Engine with production clock/worker defaults.
@@ -284,6 +293,7 @@ func New(cfg Config) *Engine {
 		WatchIntel:         cfg.WatchIntel,
 		NotifyCVEWatch:     cfg.NotifyCVEWatch,
 		Curator:            cfg.Curator,
+		KBPacks:            cfg.KBPacks,
 		Phase3Tools:        cfg.Phase3Tools,
 		LabServices:        cfg.LabServices,
 		MaxConcurrentNodes: cfg.MaxConcurrentNodes,

@@ -36,6 +36,10 @@ type Config struct {
 	// disables periodic scheduling. Override with RT_CURATOR_TICK_SECONDS
 	// (default 60).
 	CuratorTickInterval time.Duration
+	// KBPacksDir is the offline ATT&CK TTP/detection/playbook pack directory
+	// read by kb_pack_refresh jobs. Override with RT_KB_PACKS_DIR (default
+	// empty: offline pack ingest/refresh fail closed).
+	KBPacksDir string
 	// LogDir is the directory for rotating JSONL system logs. Override with
 	// RT_LOG_DIR (default <DataDir>/logs).
 	LogDir string
@@ -134,6 +138,10 @@ func Load() (Config, error) {
 	curatorTick, err := envSeconds("RT_CURATOR_TICK_SECONDS", 60*time.Second)
 	if err != nil {
 		return Config{}, err
+	}
+	kbPacksDir := strings.TrimSpace(os.Getenv("RT_KB_PACKS_DIR"))
+	if kbPacksDir != "" && !filepath.IsAbs(kbPacksDir) {
+		return Config{}, fmt.Errorf("RT_KB_PACKS_DIR must be an absolute path")
 	}
 	logDir := strings.TrimSpace(os.Getenv("RT_LOG_DIR"))
 	if logDir == "" {
@@ -247,6 +255,7 @@ func Load() (Config, error) {
 		AssetsDir:                 envOr("RT_ASSETS_DIR", "/opt/rt-assets"),
 		CVEWatchTickInterval:      watchTick,
 		CuratorTickInterval:       curatorTick,
+		KBPacksDir:                kbPacksDir,
 		LogDir:                    logDir,
 		LogMaxBytes:               logMaxMB * 1024 * 1024,
 		LogMaxFiles:               int(logMaxFiles),

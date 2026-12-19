@@ -14,6 +14,7 @@ func resetV2ConfigEnv(t *testing.T) {
 	t.Setenv("RT_MAX_CONCURRENT_NODES", "")
 	t.Setenv("RT_SESSION_TTL", "")
 	t.Setenv("RT_RECONCILE_INTERVAL", "")
+	t.Setenv("RT_KB_PACKS_DIR", "")
 	t.Setenv("RT_MIN_LAB_REPLAYS", "")
 	t.Setenv("RT_QEMU_IMAGE_DIR", "")
 	t.Setenv("RT_QEMU_RUNNER_IMAGE", "")
@@ -27,6 +28,7 @@ func TestConfigV2Defaults(t *testing.T) {
 	require.Equal(t, 4, cfg.MaxConcurrentNodes)
 	require.Equal(t, 60*time.Minute, cfg.SessionTTL)
 	require.Equal(t, 60*time.Second, cfg.ReconcileInterval)
+	require.Empty(t, cfg.KBPacksDir)
 	require.Equal(t, 1, cfg.MinLabReplays)
 	require.Equal(t, filepath.Join(cfg.DataDir, "vm-images"), cfg.QEMUImageDir)
 	require.Equal(t, "rt-qemu-runner:local", cfg.QEMURunnerImage)
@@ -39,12 +41,15 @@ func TestConfigV2Overrides(t *testing.T) {
 	t.Setenv("RT_SESSION_TTL", "90m")
 	t.Setenv("RT_RECONCILE_INTERVAL", "15s")
 	t.Setenv("RT_MIN_LAB_REPLAYS", "3")
+	packsDir := filepath.Join(t.TempDir(), "kb-packs")
+	t.Setenv("RT_KB_PACKS_DIR", packsDir)
 	cfg, err := Load()
 	require.NoError(t, err)
 	require.Equal(t, 8, cfg.MaxConcurrentNodes)
 	require.Equal(t, 90*time.Minute, cfg.SessionTTL)
 	require.Equal(t, 15*time.Second, cfg.ReconcileInterval)
 	require.Equal(t, 3, cfg.MinLabReplays)
+	require.Equal(t, packsDir, cfg.KBPacksDir)
 
 	qemuImages := filepath.Join(t.TempDir(), "qemu-images")
 	t.Setenv("RT_QEMU_IMAGE_DIR", qemuImages)
@@ -111,4 +116,12 @@ func TestConfigV2InvalidValues(t *testing.T) {
 			require.Contains(t, err.Error(), tc.key)
 		})
 	}
+}
+
+func TestConfigV2RejectsRelativeKBPacksDir(t *testing.T) {
+	resetV2ConfigEnv(t)
+	t.Setenv("RT_KB_PACKS_DIR", "relative/kb-packs")
+	_, err := Load()
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "RT_KB_PACKS_DIR must be an absolute path")
 }

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"path/filepath"
 	"strings"
 	"time"
 	"unicode"
@@ -132,6 +133,125 @@ func decodeCVECurateJobPayload(raw []byte) (CVECurateJobPayload, error) {
 		return p, fmt.Errorf("unexpected trailing data: %w", err)
 	}
 	return ValidateCVECuratePayload(p)
+}
+
+// EventKBPackRefresh is emitted for every kb_pack_refresh job attempt with a
+// sanitized summary. Pack content and host paths are never included.
+const EventKBPackRefresh = "kb_pack_refresh"
+
+// KBPackRefreshJobPayload is the payload of a "kb_pack_refresh" job. PackDir
+// must match the configured RT_KB_PACKS_DIR; arbitrary paths are rejected.
+type KBPackRefreshJobPayload struct {
+	PackDir string `json:"pack_dir,omitempty"`
+}
+
+func decodeKBPackRefreshJobPayload(raw []byte) (KBPackRefreshJobPayload, error) {
+	var p KBPackRefreshJobPayload
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		return p, nil
+	}
+	dec := json.NewDecoder(bytes.NewReader(trimmed))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&p); err != nil {
+		return p, err
+	}
+	var trailing any
+	if err := dec.Decode(&trailing); err != io.EOF {
+		if err == nil {
+			return p, errors.New("unexpected trailing JSON")
+		}
+		return p, fmt.Errorf("unexpected trailing data: %w", err)
+	}
+	p.PackDir = strings.TrimSpace(p.PackDir)
+	if len(p.PackDir) > 4096 {
+		return p, errors.New("pack_dir exceeds 4096 characters")
+	}
+	for _, r := range p.PackDir {
+		if unicode.IsControl(r) {
+			return p, errors.New("pack_dir contains control characters")
+		}
+	}
+	return p, nil
+}
+
+// EnqueueKBPackRefresh enqueues one offline KB pack refresh. The configured
+// pack directory travels in the payload only so the worker can verify it
+// matches its own configuration; requests cannot supply a path.
+func (e *Engine) EnqueueKBPackRefresh(ctx context.Context) (string, error) {
+	if e == nil || e.Queue == nil {
+		return "", errors.New("engine: queue is not configured")
+	}
+	if e.KBPacks == nil {
+		return "", errors.New("engine: kb pack store is not configured")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	raw, err := json.Marshal(KBPackRefreshJobPayload{PackDir: strings.TrimSpace(e.KBPacks.Dir)})
+	if err != nil {
+		return "", fmt.Errorf("engine: encode kb_pack_refresh job payload: %w", err)
+	}
+	e.kbPackEnqueueMu.Lock()
+	defer e.kbPackEnqueueMu.Unlock()
+	if atomicQ, ok := e.Queue.(curateAtomicEnqueuer); ok {
+		same := func(existing []byte) bool {
+			return bytes.Equal(bytes.TrimSpace(existing), bytes.TrimSpace(raw))
+		}
+		id, _, qerr := atomicQ.EnqueueIfAbsent(ctx, JobKindKBPackRefresh, raw, e.now(), same)
+		return id, qerr
+	}
+	if e.Store == nil {
+		return "", errors.New("engine: store is not configured for deduplicated enqueue")
+	}
+	active, aerr := e.Store.ListActiveJobsByKind(ctx, JobKindKBPackRefresh)
+	if aerr != nil {
+		return "", aerr
+	}
+	if len(active) > 0 {
+		return active[0].ID, nil
+	}
+	return e.Queue.Enqueue(ctx, JobKindKBPackRefresh, raw, e.now())
+}
+
+func (e *Engine) executeKBPackRefresh(ctx context.Context, p KBPackRefreshJobPayload) error {
+	if e == nil || e.Store == nil {
+		return errors.New("engine: store is not configured")
+	}
+	if e.KBPacks == nil {
+		return errors.New("engine: kb pack store is not configured")
+	}
+	if p.PackDir != "" && filepath.Clean(p.PackDir) != filepath.Clean(e.KBPacks.Dir) {
+		return errors.New("engine: kb_pack_refresh pack_dir does not match the configured directory")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	result, refreshErr := e.KBPacks.Refresh(ctx)
+	payload := map[string]any{
+		"status":                  "completed",
+		"files":                   result.Files,
+		"ttps_created":            result.TTPs.Created,
+		"ttps_updated":            result.TTPs.Updated,
+		"ttps_skipped":            result.TTPs.Skipped,
+		"detection_rules_created": result.DetectionRules.Created,
+		"detection_rules_updated": result.DetectionRules.Updated,
+		"detection_rules_skipped": result.DetectionRules.Skipped,
+		"playbooks_created":       result.Playbooks.Created,
+		"playbooks_updated":       result.Playbooks.Updated,
+		"playbooks_skipped":       result.Playbooks.Skipped,
+	}
+	if refreshErr != nil {
+		payload["status"] = "failed"
+		payload["error"] = "kb pack refresh failed"
+	}
+	if err := e.appendEvent(ctx, nil, "", EventKBPackRefresh, domain.EventActorCurator, "curator", payload); err != nil {
+		if refreshErr != nil {
+			return errors.Join(refreshErr, err)
+		}
+		return err
+	}
+	return refreshErr
 }
 
 // EnqueueCVECurate enqueues a cve_curate job idempotently. If any queued or

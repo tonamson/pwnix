@@ -835,16 +835,52 @@ type SearchResult struct {
 	Total int           `json:"total"`
 }
 
-// buildKBFTSQuery quotes every whitespace-separated term as an FTS5 phrase so
-// operators/syntax characters cannot break or inject into MATCH. A trailing
-// '*' on a term becomes a prefix query. Punctuation other than -_./ splits
-// terms; at most 16 terms are used.
+// Shared FTS5 query sanitizer bounds. Every term is quoted and kept short so a
+// hostile query can never reach the MATCH parser as syntax.
+const (
+	ftsMaxInputRunes = 256
+	ftsMaxTerms      = 32
+	ftsMaxTermRunes  = 64
+	kbFTSMaxTerms    = 16
+)
+
+// ftsReservedTerms are FTS5 bare-word operators that are dropped before
+// quoting; quoting them is safe but dropping matches operator intent without
+// turning user text into query syntax.
+var ftsReservedTerms = map[string]struct{}{
+	"and": {}, "or": {}, "not": {}, "near": {},
+}
+
+// sanitizeFTSQuery normalizes free text into a bounded, fully quoted FTS5
+// expression (terms are implicitly ANDed). Empty/syntax-only input returns "".
+func sanitizeFTSQuery(raw string) string {
+	return buildFTSQuery(raw)
+}
+
+// buildFTSQuery is the strict variant used by the U2 KB TTP/detection/playbook
+// search: up to 32 terms, no prefix syntax.
+func buildFTSQuery(raw string) string {
+	return buildFTSQueryOpts(raw, ftsMaxTerms, false)
+}
+
+// buildKBFTSQuery preserves the M4 CVE search behavior: up to 16 terms and a
+// trailing '*' on a term becomes an FTS5 prefix query.
 func buildKBFTSQuery(raw string) string {
+	return buildFTSQueryOpts(raw, kbFTSMaxTerms, true)
+}
+
+func buildFTSQueryOpts(raw string, maxTerms int, allowPrefix bool) string {
+	raw = strings.ToValidUTF8(raw, " ")
+	if runes := []rune(raw); len(runes) > ftsMaxInputRunes {
+		raw = string(runes[:ftsMaxInputRunes])
+	}
 	fields := strings.Fields(raw)
 	parts := make([]string, 0, len(fields))
 	for _, field := range fields {
-		prefix := strings.HasSuffix(field, "*")
-		field = strings.TrimRight(field, "*")
+		prefix := allowPrefix && strings.HasSuffix(field, "*")
+		if prefix {
+			field = strings.TrimRight(field, "*")
+		}
 		cleaned := strings.Map(func(r rune) rune {
 			if unicode.IsLetter(r) || unicode.IsDigit(r) || r == '-' || r == '_' || r == '.' {
 				return r
@@ -856,15 +892,18 @@ func buildKBFTSQuery(raw string) string {
 			if tok == "" {
 				continue
 			}
-			if utf8.RuneCountInString(tok) > 64 {
-				tok = string([]rune(tok)[:64])
+			if _, reserved := ftsReservedTerms[strings.ToLower(tok)]; reserved {
+				continue
+			}
+			if utf8.RuneCountInString(tok) > ftsMaxTermRunes {
+				tok = string([]rune(tok)[:ftsMaxTermRunes])
 			}
 			q := `"` + strings.ReplaceAll(tok, `"`, `""`) + `"`
 			if prefix {
 				q += "*"
 			}
 			parts = append(parts, q)
-			if len(parts) >= 16 {
+			if len(parts) >= maxTerms {
 				return strings.Join(parts, " ")
 			}
 		}

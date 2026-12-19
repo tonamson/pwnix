@@ -21,6 +21,7 @@ import (
 	"rtresearch/internal/artifacts"
 	"rtresearch/internal/cloudbroker"
 	"rtresearch/internal/config"
+	"rtresearch/internal/curator"
 	"rtresearch/internal/engine"
 	"rtresearch/internal/kb"
 	"rtresearch/internal/logging"
@@ -165,6 +166,8 @@ func buildAPIDeps(cfg config.Config, st *store.Store, sealer *secrets.Sealer, to
 		Engine:      runEngine,
 		KB:          kb.NewService(st, artStore, time.Now),
 		CloudBroker: cloudBroker,
+		KBPacks:     &curator.OfflinePackStore{Store: st, Dir: cfg.KBPacksDir, Now: time.Now},
+		KBRefresh:   runEngine,
 		// rtd enqueues lab_service_stop jobs on the same SQLite queue that rtw
 		// claims from; it never touches dind or lab runners.
 		LabCommander: runEngine,

@@ -97,6 +97,7 @@ services:
       RT_QEMU_IMAGE_DIR: "${RT_QEMU_IMAGE_DIR:-/data/vm-images}"
       RT_QEMU_RUNNER_IMAGE: "${RT_QEMU_RUNNER_IMAGE:-rt-qemu-runner:local}"
       RT_QEMU_DATA_VOLUME: "${RT_QEMU_DATA_VOLUME:-rt-lab-vm-images}"
+      RT_KB_PACKS_DIR: "${RT_KB_PACKS_DIR:-}"
     ports:
       - "127.0.0.1:8787:8787"
     volumes:
@@ -125,6 +126,7 @@ services:
       RT_QEMU_IMAGE_DIR: "${RT_QEMU_IMAGE_DIR:-/data/vm-images}"
       RT_QEMU_RUNNER_IMAGE: "${RT_QEMU_RUNNER_IMAGE:-rt-qemu-runner:local}"
       RT_QEMU_DATA_VOLUME: "${RT_QEMU_DATA_VOLUME:-rt-lab-vm-images}"
+      RT_KB_PACKS_DIR: "${RT_KB_PACKS_DIR:-}"
     volumes:
       - rt-data:/data
     networks: [control, dind-net]

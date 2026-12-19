@@ -10,6 +10,7 @@ import (
 	"rtresearch/internal/approval"
 	"rtresearch/internal/artifacts"
 	"rtresearch/internal/cloudbroker"
+	"rtresearch/internal/curator"
 	"rtresearch/internal/domain"
 	"rtresearch/internal/engine"
 	"rtresearch/internal/kb"
@@ -72,6 +73,11 @@ type Deps struct {
 	// LogDir is the directory containing rotating rtd/rtw JSONL system logs
 	// exposed by the system logs endpoints. Empty disables file reads.
 	LogDir string
+	// KBPacks is the offline KB pack ingester. Ingest routes fail closed with
+	// 503 when it is not wired.
+	KBPacks *curator.OfflinePackStore
+	// KBRefresh enqueues kb_pack_refresh jobs on the shared queue.
+	KBRefresh KBRefreshEnqueuer
 }
 
 type Server struct {
@@ -225,6 +231,11 @@ func New(deps Deps) *Server {
 			pr.Get("/search", s.searchKB)
 			pr.Get("/stats", s.kbStats)
 			pr.Post("/rebuild-fts", s.rebuildKBFTS)
+			pr.Get("/ttps", s.searchKBTTPs)
+			pr.Get("/detection-rules", s.searchKBDetectionRules)
+			pr.Get("/playbooks", s.searchKBPlaybooks)
+			pr.Post("/packs/ingest", s.ingestKBPack)
+			pr.Post("/packs/refresh", s.refreshKBPacks)
 			pr.Get("/pocs/{poc_id}", s.getKBPOC)
 			pr.Get("/{cve_id}", s.getKBCVE)
 			pr.Delete("/{cve_id}", s.deleteKBCVE)
