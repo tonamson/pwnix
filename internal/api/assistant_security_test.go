@@ -279,6 +279,14 @@ func TestAssistantActionCapsAndApprovalsNoAutoApproval(t *testing.T) {
 	_, err = pb.SyncCatalog(ctx)
 	require.NoError(t, err)
 
+	require.NoError(t, st.CreateApproval(ctx, domain.Approval{
+		ID: "approval-pending-cap", EngagementID: engagement.ID,
+		ApprovalKind: domain.ApprovalKindToolInvocation,
+		Description:  "pending tool approval", Risk: "medium",
+		ProposedActionJSON: `{"tool":"nmap_scan"}`, Status: domain.ApprovalPending,
+		RequestedAt: now, ExpiresAt: now.Add(time.Hour),
+	}))
+
 	playbookThread, playbookAction := newAssistantAction(t, st, domain.AssistantActionPlaybookRun,
 		domain.AssistantPlaybookRunPayload{
 			EngagementID: engagement.ID, Playbook: "ad-enumeration", Version: "1",
@@ -295,7 +303,9 @@ func TestAssistantActionCapsAndApprovalsNoAutoApproval(t *testing.T) {
 	require.Empty(t, playbookRuns)
 	approvals, err := st.ListApprovals(ctx, "", engagement.ID)
 	require.NoError(t, err)
-	require.Empty(t, approvals, "assistant confirmation must never auto-approve tool actions")
+	require.Len(t, approvals, 1, "assistant confirmation must not create approvals")
+	require.Equal(t, domain.ApprovalPending, approvals[0].Status,
+		"assistant confirmation must not approve an existing tool action")
 
 	// A run start uses the live authorization/policy path and leaves approval
 	// decisions to the worker/operator, not to the assistant.
@@ -310,7 +320,8 @@ func TestAssistantActionCapsAndApprovalsNoAutoApproval(t *testing.T) {
 	require.Equal(t, domain.OriginSupervisor, run.Origin)
 	approvals, err = st.ListApprovals(ctx, "", engagement.ID)
 	require.NoError(t, err)
-	require.Empty(t, approvals)
+	require.Len(t, approvals, 1)
+	require.Equal(t, domain.ApprovalPending, approvals[0].Status)
 }
 
 func TestAssistantSecurityActionPayloadNeverReturnedByAPI(t *testing.T) {
@@ -345,13 +356,16 @@ func TestAssistantSecurityActionPayloadNeverReturnedByAPI(t *testing.T) {
 	require.NotContains(t, string(data), "payload_json")
 	require.NotContains(t, string(data), "target_key")
 
-	// Confirm with a stale hash fails before execution and still does not echo
-	// either the stored payload or the supplied hash.
-	resp, data = confirmActionAPI(t, ts, token, action.ID, threadID, strings.Repeat("0", 64))
+	// A fresh pending action with a stale hash fails before execution and still
+	// does not echo either the stored payload or the supplied hash.
+	stale := seedTypedAssistantAction(t, st, threadID, domain.AssistantActionEngagementCreate,
+		"engagement:new:payload-security-stale", secretPayload)
+	resp, data = confirmActionAPI(t, ts, token, stale.ID, threadID, strings.Repeat("0", 64))
 	require.Equal(t, http.StatusConflict, resp.StatusCode, string(data))
+	require.Equal(t, "action_stale", errorCode(t, data))
 	require.NotContains(t, string(data), "securitysweeppassword")
 	require.NotContains(t, string(data), "securitysweeptoken")
-	require.NotContains(t, string(data), action.PayloadHash)
+	require.NotContains(t, string(data), stale.PayloadHash)
 
 	events, err := st.ListEvents(context.Background(), nil, 0, 1000)
 	require.NoError(t, err)

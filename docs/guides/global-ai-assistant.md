@@ -13,7 +13,7 @@ Open **Ask AI** from the launcher in the app shell. The panel is non-modal (`rol
 
 - Threads are global and independent of any engagement or run.
 - Page context (route, visible entity IDs, locale) is an advisory hint only. It is never authorization, scope proof or a substitute for a tool read.
-- The UI language follows the static UI locale. The operator may write Vietnamese or English; the assistant replies in the operator's language and may store Vietnamese chat text, reply text, thread titles and rejection reasons. Canonical documents, prompts, tool descriptions, action summaries and audit events remain English.
+- The UI language follows the static UI locale. The operator may write Vietnamese or English; the assistant replies in the operator's language and may store Vietnamese chat text, reply text, thread titles and rejection reasons. Canonical documents, prompts, tool descriptions, generated summary labels/keys and audit events remain English; operator-supplied values inside summaries (notes, goals, reason text, scope notes and playbook parameter values) are preserved verbatim in the operator's language.
 - The browser stores only the last thread ID in `localStorage` (`rt.assistant.threadId`). Chat history and actions are server-side.
 - The panel streams thread events with SSE and can reconnect using `after_seq`.
 - Action cards render server-provided titles, fields, consequences, status and expiry. The browser never invents model-generated buttons or links.
@@ -90,8 +90,9 @@ Creating an engagement always produces a draft. Activation, scope and policy rem
 Confirmation is not an approval shortcut.
 
 - Tool invocations still pass the normal scope, policy, approval and sandbox pipeline in the worker.
-- Confirming an assistant action never creates an approval row and never auto-approves a pending tool action.
-- Engine caps are enforced at the same boundaries as UI/API starts. A cap failure returns an action failure (`cap_reached`) and leaves no run/playbook row behind.
+- Confirming an assistant action never creates an approval row, never approves an existing approval and never consumes a pending approval.
+- Playbook dispatch caps are checked before any run/playbook rows are created. A playbook cap failure returns an action failure (`cap_reached`) and leaves no playbook run behind.
+- Run start itself has no pre-create cap check: `Engine.StartRun` queues the run normally, and worker tool-action caps/approvals still apply later. A later cap failure can therefore leave a failed run with its audit trail; confirmation never bypasses the cap.
 - Run start rechecks live engagement authorization at confirm time; an archived, expired or otherwise unauthorized engagement fails closed.
 - Playbook start rechecks the catalog, parameters and engagement environment.
 - `cleanup.propose` is advisory only. Actual cleanup remains the existing cleanup orchestrator/tool path with its own approvals and evidence.
@@ -102,7 +103,7 @@ The global assistant is a site-wide supervisor, not V3 Campaign Concierge. It do
 
 ## 6. Privacy and secret handling
 
-- Tool outputs, action summaries, audit events and SSE payloads never include `payload_json`, model text, tool output, reason text, hashes (except action IDs) or secrets.
+- Tool outputs, audit events and SSE payloads never include `payload_json`, model text, tool output, reason text, hashes (except action IDs) or secrets. Action summaries intentionally contain the operator-supplied values the operator is confirming, including notes, goals and reason text, but never `payload_json` or secret material.
 - Vault/loot/provider/cloud/session/approval rows are read through bounded projections. Encrypted blobs and dedicated secret fields are omitted; free text is passed through the shared redactor.
 - Fake keys, bearer tokens, passwords and encrypted bytes are covered by the Task 9 secret sweep across read tools, action payloads/summaries, events, API responses and logs.
 - System and audit log lines are parsed and redacted; arbitrary raw lines are returned as bounded, untrusted strings.
@@ -111,7 +112,7 @@ The global assistant is a site-wide supervisor, not V3 Campaign Concierge. It do
 
 ## 7. API routes and limits
 
-All routes require the normal bearer token. Mutations require the authenticated operator session.
+All routes accept the normal app authentication: either a `Bearer` token or the `rt_token` HttpOnly cookie. Mutations require the authenticated operator session.
 
 | Method and path | Purpose | Limits/behavior |
 |---|---|---|
@@ -139,7 +140,7 @@ Action summaries are capped at 64 fields / 16 KiB. Payloads are typed, canonical
 
 **Action card expired or superseded.** `action_expired` means the 15-minute TTL passed; ask again. `action_superseded` means a newer card targets the same resource; review the newest card. `action_stale` means the stored payload changed after review; refresh and review the latest action. `action_cross_thread` means the card belongs to another conversation. `action_not_pending` means it already succeeded/failed/rejected/expired.
 
-**Confirm failed with `cap_reached`, `engagement_not_authorized`, `playbook_*` or `invalid_argument`.** Nothing was partially written. Fix the underlying engagement/scope/policy/cap or provide valid parameters, then create a fresh card. Confirm always revalidates against current state; it does not trust proposal-time facts.
+**Confirm failed with `cap_reached`, `engagement_not_authorized`, `playbook_*` or `invalid_argument`.** Validation failures write nothing. Playbook cap failures create no playbook/run rows. Run starts are not capped at creation; a later worker cap failure can leave a failed run with its audit trail. Fix the underlying engagement/scope/policy/cap or provide valid parameters, then create a fresh card. Confirm always revalidates against current state; it does not trust proposal-time facts.
 
 **No action card appears.** The model only creates cards through proposal tools. If a read failed (`not_found`/`unavailable`) or authorization rejected the proposal, no card exists. Check the assistant reply and audit events.
 
@@ -147,16 +148,19 @@ Action summaries are capped at 64 fields / 16 KiB. Payloads are typed, canonical
 
 ## 9. Verification commands
 
-Run from the repository root with the isolated Compose project name used by the task worktree:
+Run from the repository root. Docker Compose derives the isolated worktree project name from the directory (`rt-research-wt-ga-t9`); do not reuse the main stack's `rt-research` project.
 
 ```bash
-COMPOSE_PROJECT_NAME=rt-research docker compose run --rm gotool sh -c \
+docker compose run --rm gotool sh -c \
   'go test ./internal/engine ./internal/api -run "TestAssistantSecurity|TestAssistantE2E|TestAssistantAction" -count=1'
 
-COMPOSE_PROJECT_NAME=rt-research docker compose run --rm gotool sh -c \
+docker compose run --rm gotool sh -c \
   'go test ./... -count=1 -p 1 && go vet ./... && go build ./... && test -z "$(gofmt -l $(find . -name "*.go" -not -path "./web/*"))"'
 
-COMPOSE_PROJECT_NAME=rt-research docker compose run --rm web sh -c 'npm test && npm run build'
+# Fresh web volume: install dependencies before the first gate. A missing
+# tailwind-merge install manifests as a node_modules resolution failure.
+docker compose run --rm web sh -c 'npm ci'
+docker compose run --rm web sh -c 'npm test && npm run build'
 ```
 
 After the web build, restore generated files (`web/tsconfig.json`, `web/next-env.d.ts`) and remove `web/out`, `web/.next`, `web/test-results` and `web/tsconfig.tsbuildinfo`. The expected static HTML page count is 45.
