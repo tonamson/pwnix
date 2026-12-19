@@ -7,10 +7,11 @@
 #   - nmap 7.97-r0 (Alpine package, Nmap Public Source License / NPSL 0.95,
 #     GPLv2-derived; internal-only, not redistributed by default; upstream NPSL
 #     notice is bundled at /usr/share/licenses/rt-tools-apt/nmap-NPSL.txt and
-#     repeated in image labels). Only the six curated NSE scripts allowed by the
-#     rt-tools-apt manifests are installed (http-title, http-headers,
-#     smb-os-discovery, smb-security-mode, ldap-rootdse, ssl-cert); the full
-#     nmap-scripts package is not installed.
+#     repeated in image labels). Only the eight curated NSE scripts allowed by
+#     the rt-tools-apt/U2 manifests are installed (http-title, http-headers,
+#     smb-os-discovery, smb-security-mode, smb2-security-mode, ldap-rootdse,
+#     ssl-cert, krb5-enum-users); the full nmap-scripts package is not installed.
+#     The exact IDs are also written to /opt/rt-nse/allowlist.json.
 #   - impacket 0.13.1 (PyPI, Apache-2.0 modified; upstream Impacket LICENSE is a
 #     slightly modified Apache Software License; internal-only, not
 #     redistributed; upstream LICENSE bundled in the image)
@@ -23,15 +24,25 @@
 #     go.sum-verified module graph)
 #   - evil-winrm 4.1 (RubyGems gem + 17 pinned runtime gem files, LGPL-3.0;
 #     internal-only, not redistributed; upstream LICENSE bundled in the image)
+#   - pywinrm 0.5.0 (PyPI, MIT) with the pinned requests-ntlm 1.3.0 dependency
+#     used by the U2 rt-winrm-ps.py helper; the pywinrm LICENSE is bundled.
 #
 # The image contains no API keys/secrets. Runtime smoke checks run at build
-# time as well as in TestBuildToolImageInDind.
+# time as well as in TestBuildToolImageInDind and TestAPTToolImagesBuildLive.
 # Two fixed-path wrappers normalize pinned upstream output behavior:
 #   - /usr/local/bin/bloodhound-collect normalizes BloodHound.py 1.9.0
 #     timestamped JSON outputs to /work/out/bh/*.json or /work/out/bh.zip.
 #   - /opt/venv/bin/certipy runs pinned Certipy 5.1.0 with relative output
 #     prefix "certipy" in /work/out so /work/out/certipy_Certipy.json is
 #     written despite Certipy's output-path slash sanitization.
+# U2 fixed-argv helpers are installed under /opt/rt/bin/:
+#   - rt-winrm-ps.py (bounded pywinrm NTLM PowerShell runner)
+#   - rt-impacket-smbclient-ls.py (list-only Impacket SMB helper)
+#   - rt-kerbrute-run.sh (rate-limited Kerbrute wrapper)
+#   - rt-certipy-auth.py (PFX auth wrapper; no ccache/private-key collection)
+# Upstream license copies required by the U2 manifests are installed at
+# /opt/rt/licenses/{impacket,evil-winrm,netexec,certipy,bloodhound,kerbrute,nmap}
+# (plus pywinrm). The build fails if any required license file is missing.
 FROM alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f AS builder
 
 ENV PIP_NO_CACHE_DIR=1 \
@@ -94,8 +105,9 @@ RUN set -eux; \
     POETRY_DYNAMIC_VERSIONING_BYPASS=1.5.1 /opt/venv/bin/pip install --no-cache-dir --disable-pip-version-check --no-deps --no-build-isolation /tmp/build/netexec; \
     rm -rf /tmp/build/netexec.tar.gz /tmp/build/netexec /tmp/build/oscrypto.tar.gz /tmp/build/oscrypto /tmp/build/nfsclient.tar.gz /tmp/build/nfsclient
 
-# Pinned Nmap source tarball: extract only the six curated NSE scripts and the
-# upstream NPSL LICENSE (the Alpine nmap-nselibs package supplies script libs).
+# Pinned Nmap source tarball: extract only the eight curated NSE scripts and
+# the upstream NPSL LICENSE (the Alpine nmap-nselibs package supplies script
+# libs).
 RUN set -eux; \
     cd /tmp/build; \
     wget -qO nmap.tar.bz2 https://nmap.org/dist/nmap-7.97.tar.bz2; \
@@ -107,8 +119,10 @@ RUN set -eux; \
       nmap-7.97/scripts/http-headers.nse \
       nmap-7.97/scripts/smb-os-discovery.nse \
       nmap-7.97/scripts/smb-security-mode.nse \
+      nmap-7.97/scripts/smb2-security-mode.nse \
       nmap-7.97/scripts/ldap-rootdse.nse \
-      nmap-7.97/scripts/ssl-cert.nse; \
+      nmap-7.97/scripts/ssl-cert.nse \
+      nmap-7.97/scripts/krb5-enum-users.nse; \
     cp /tmp/build/nmap-7.97/scripts/*.nse /out/nmap/scripts/; \
     cp /tmp/build/nmap-7.97/LICENSE /out/licenses/nmap-NPSL.txt; \
     rm -rf /tmp/build/nmap.tar.bz2 /tmp/build/nmap-7.97
@@ -154,19 +168,32 @@ RUN set -eux; \
       /tmp/build/gems/*.gem; \
     rm -rf /tmp/build/gems /tmp/build/apt-gems.txt
 
-# Collect upstream license files for the bundled main tools.
+# Collect upstream license files for the bundled main tools and the U2
+# /opt/rt/licenses/<tool> copies required by the APT manifests. The explicit
+# install commands fail the build if any pinned upstream license is missing.
 RUN set -eux; \
     cp /opt/venv/lib/python3.12/site-packages/impacket-0.13.1.dist-info/licenses/LICENSE /out/licenses/impacket-LICENSE.txt; \
     cp /opt/venv/lib/python3.12/site-packages/certipy_ad-5.1.0.dist-info/licenses/LICENSE /out/licenses/certipy-LICENSE.txt; \
     cp /opt/venv/lib/python3.12/site-packages/bloodhound-1.9.0.dist-info/licenses/LICENSE /out/licenses/bloodhound-LICENSE.txt; \
+    cp /opt/venv/lib/python3.12/site-packages/pywinrm-0.5.0.dist-info/LICENSE /out/licenses/pywinrm-LICENSE.txt; \
     cp /opt/ruby-gems/gems/evil-winrm-4.1/LICENSE /out/licenses/evil-winrm-LICENSE.txt; \
-    ls -l /out/licenses
+    mkdir -p /out/rt-licenses; \
+    install -m 0644 /out/licenses/impacket-LICENSE.txt /out/rt-licenses/impacket; \
+    install -m 0644 /out/licenses/evil-winrm-LICENSE.txt /out/rt-licenses/evil-winrm; \
+    install -m 0644 /out/licenses/netexec-LICENSE.txt /out/rt-licenses/netexec; \
+    install -m 0644 /out/licenses/certipy-LICENSE.txt /out/rt-licenses/certipy; \
+    install -m 0644 /out/licenses/bloodhound-LICENSE.txt /out/rt-licenses/bloodhound; \
+    install -m 0644 /out/licenses/kerbrute-LICENSE.txt /out/rt-licenses/kerbrute; \
+    install -m 0644 /out/licenses/nmap-NPSL.txt /out/rt-licenses/nmap; \
+    install -m 0644 /out/licenses/pywinrm-LICENSE.txt /out/rt-licenses/pywinrm; \
+    for f in /out/rt-licenses/*; do test -s "$f"; done; \
+    ls -l /out/licenses /out/rt-licenses
 
 FROM alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f
 
 LABEL org.opencontainers.image.title="rt-tools-apt" \
-      org.opencontainers.image.description="Pinned APT/internal toolset (nmap, Impacket, NetExec, Certipy, BloodHound.py, Kerbrute, evil-winrm)" \
-      org.opencontainers.image.version="nmap=7.97-r0,impacket=0.13.1,netexec=1.5.1,certipy-ad=5.1.0,bloodhound=1.9.0,kerbrute=1.0.3,evil-winrm=4.1" \
+      org.opencontainers.image.description="Pinned APT/internal toolset (nmap, Impacket, NetExec, Certipy, BloodHound.py, Kerbrute, evil-winrm, pywinrm)" \
+      org.opencontainers.image.version="nmap=7.97-r0,impacket=0.13.1,netexec=1.5.1,certipy-ad=5.1.0,bloodhound=1.9.0,kerbrute=1.0.3,evil-winrm=4.1,pywinrm=0.5.0,requests-ntlm=1.3.0" \
       org.opencontainers.image.licenses="NPSL-0.95,LGPL-3.0-only,Apache-2.0,BSD-2-Clause,MIT" \
       org.opencontainers.image.source="https://nmap.org,https://github.com/fortra/impacket,https://github.com/Pennyw0rth/NetExec,https://github.com/ly4k/Certipy,https://github.com/dirkjanm/BloodHound.py,https://github.com/ropnop/kerbrute,https://github.com/Hackplayers/evil-winrm" \
       rt.rt-tools.apt.nmap.license="Nmap Public Source License (NPSL 0.95, GPLv2-derived); internal-only, not redistributed by default; upstream NPSL notice at /usr/share/licenses/rt-tools-apt/nmap-NPSL.txt" \
@@ -193,8 +220,13 @@ COPY --from=builder /opt/ruby-gems /opt/ruby-gems
 COPY --from=builder /usr/local/bin/kerbrute /usr/local/bin/kerbrute
 COPY --from=builder /out/nmap/scripts/ /usr/share/nmap/scripts/
 COPY --from=builder /out/licenses/ /usr/share/licenses/rt-tools-apt/
+COPY --from=builder /out/rt-licenses/ /opt/rt/licenses/
 COPY bloodhound-collect.py /usr/local/bin/bloodhound-collect
 COPY certipy-wrapper.py /opt/venv/bin/certipy-wrapper
+COPY rt-winrm-ps.py /opt/rt/bin/rt-winrm-ps.py
+COPY rt-impacket-smbclient-ls.py /opt/rt/bin/rt-impacket-smbclient-ls.py
+COPY rt-kerbrute-run.sh /opt/rt/bin/rt-kerbrute-run.sh
+COPY rt-certipy-auth.py /opt/rt/bin/rt-certipy-auth.py
 
 # Impacket 0.13.1 installs sealed-script entry points named <script>.py; expose
 # the fixed impacket-* command names used by the APT manifests as symlinks.
@@ -208,6 +240,11 @@ RUN set -eux; \
     mv /opt/venv/bin/certipy /opt/venv/bin/certipy-real; \
     install -m 0755 /opt/venv/bin/certipy-wrapper /opt/venv/bin/certipy; \
     rm -f /opt/venv/bin/certipy-wrapper; \
+    mkdir -p /opt/rt/bin /opt/rt-nse /opt/rt/licenses; \
+    printf '%s\n' '["http-title","http-headers","smb-os-discovery","smb-security-mode","smb2-security-mode","ldap-rootdse","ssl-cert","krb5-enum-users"]' > /opt/rt-nse/allowlist.json; \
+    chmod 0755 /opt/rt/bin /opt/rt/bin/rt-winrm-ps.py /opt/rt/bin/rt-impacket-smbclient-ls.py /opt/rt/bin/rt-kerbrute-run.sh /opt/rt/bin/rt-certipy-auth.py; \
+    chmod 0644 /opt/rt-nse/allowlist.json /opt/rt/licenses/*; \
+    chown 0:0 /opt/rt/bin /opt/rt/bin/* /opt/rt-nse /opt/rt-nse/allowlist.json /opt/rt/licenses /opt/rt/licenses/*; \
     chmod 0755 /usr/local/bin/bloodhound-collect /usr/local/bin/kerbrute; \
     addgroup -g 65532 rt; \
     adduser -D -u 65532 -G rt -H -h /tmp -s /sbin/nologin rt; \
@@ -215,7 +252,7 @@ RUN set -eux; \
     chown -R 65532:65532 /work /tmp/cache /tmp/config /tmp/data; \
     chmod 0755 /work /tmp/cache /tmp/config /tmp/data; \
     chmod 1777 /tmp; \
-    for f in /usr/share/licenses/rt-tools-apt/* /usr/share/nmap/scripts/*.nse; do chmod 0644 "$f"; done
+    for f in /usr/share/licenses/rt-tools-apt/* /usr/share/nmap/scripts/*.nse /opt/rt/licenses/*; do chmod 0644 "$f"; done
 
 ENV HOME=/tmp \
     XDG_CACHE_HOME=/tmp/cache \
@@ -223,21 +260,34 @@ ENV HOME=/tmp \
     XDG_DATA_HOME=/tmp/data \
     GEM_HOME=/opt/ruby-gems \
     GEM_PATH=/opt/ruby-gems:/usr/lib/ruby/gems/3.4.0 \
-    PATH=/opt/venv/bin:/opt/ruby-gems/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+    PATH=/opt/rt/bin:/opt/venv/bin:/opt/ruby-gems/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
 WORKDIR /work
 
-# Build-time smoke: versions, imports, fixed command paths, curated NSE scripts.
+# Build-time smoke: versions, imports, fixed command paths, curated NSE scripts,
+# allowlist/license files, and fixed-argv U2 helper syntax/help checks.
 RUN set -eux; \
     export HOME=/tmp/apt-smoke-home; \
     mkdir -p /tmp/apt-smoke-home; \
     nmap --version 2>&1 | grep -q "Nmap version 7.97"; \
-    test "$(ls /usr/share/nmap/scripts/*.nse | wc -l)" -eq 6; \
-    for s in http-title http-headers smb-os-discovery smb-security-mode ldap-rootdse ssl-cert; do test -f "/usr/share/nmap/scripts/$s.nse"; done; \
+    test "$(ls /usr/share/nmap/scripts/*.nse | wc -l)" -eq 8; \
+    for s in http-title http-headers smb-os-discovery smb-security-mode smb2-security-mode ldap-rootdse ssl-cert krb5-enum-users; do test -f "/usr/share/nmap/scripts/$s.nse"; done; \
+    test -f /opt/rt-nse/allowlist.json; \
+    python3 -c 'import json; ids = json.load(open("/opt/rt-nse/allowlist.json")); assert ids == ["http-title", "http-headers", "smb-os-discovery", "smb-security-mode", "smb2-security-mode", "ldap-rootdse", "ssl-cert", "krb5-enum-users"], ids; print("apt-nse-allowlist-ok")'; \
+    test -s /opt/rt/licenses/impacket; \
+    test -s /opt/rt/licenses/evil-winrm; \
+    test -s /opt/rt/licenses/netexec; \
+    test -s /opt/rt/licenses/certipy; \
+    test -s /opt/rt/licenses/bloodhound; \
+    test -s /opt/rt/licenses/kerbrute; \
+    test -s /opt/rt/licenses/nmap; \
+    test -s /opt/rt/licenses/pywinrm; \
+    for f in impacket evil-winrm netexec certipy bloodhound kerbrute nmap pywinrm; do test -s "/opt/rt/licenses/$f"; done; \
     nmap -n -Pn -sT -p 1 --script http-title 127.0.0.1 -oX - >/dev/null; \
-    python3 -c 'import impacket, nxc, certipy, bloodhound, pyNfsClient, oscrypto; from oscrypto.keys import parse_pkcs12; print("apt-python-imports-ok")'; \
+    python3 -c "import impacket, nxc, certipy, bloodhound, winrm"; \
+    python3 -c 'import impacket, nxc, certipy, bloodhound, winrm, pyNfsClient, oscrypto; from oscrypto.keys import parse_pkcs12; print("apt-python-imports-ok")'; \
     certipy --version 2>&1 | grep -q "Certipy v5.1.0"; \
-    nxc_version="$(nxc --version 2>&1 || true)"; echo "$nxc_version" | grep -q "1.5.1"; \
+    nxc --version 2>&1 | grep -q "1.5.1"; \
     nxc smb --help >/dev/null; \
     nxc ldap --help >/dev/null; \
     bloodhound-python --help >/dev/null; \
@@ -245,6 +295,7 @@ RUN set -eux; \
     test -x /opt/venv/bin/certipy; \
     test -x /opt/venv/bin/certipy-real; \
     python3 -c 'import ast; ast.parse(open("/usr/local/bin/bloodhound-collect").read()); ast.parse(open("/opt/venv/bin/certipy").read()); ast.parse(open("/opt/venv/bin/certipy-real").read()); print("apt-wrappers-syntax-ok")'; \
+    kerbrute version >/dev/null; \
     kerbrute --help >/dev/null; \
     evil-winrm --version 2>&1 | grep -q "4.1"; \
     evil-winrm --help >/dev/null; \
@@ -253,6 +304,20 @@ RUN set -eux; \
     impacket-GetUserSPNs -h >/dev/null; \
     impacket-smbclient -h >/dev/null; \
     impacket-wmiexec -h >/dev/null; \
+    certipy auth -h 2>&1 | grep -q -- "-pfx"; \
+    certipy auth -h 2>&1 | grep -q -- "-password"; \
+    certipy auth -h 2>&1 | grep -q -- "-dc-ip"; \
+    if certipy auth -h 2>&1 | grep -q -- "-stdout"; then certipy auth -h 2>&1 | grep -q -- "-json"; echo "certipy-auth-json-flags-supported"; else echo "certipy-auth-json-flags-absent-pinned-5.1.0"; fi; \
+    test -x /opt/rt/bin/rt-winrm-ps.py; \
+    test -x /opt/rt/bin/rt-impacket-smbclient-ls.py; \
+    test -x /opt/rt/bin/rt-kerbrute-run.sh; \
+    test -x /opt/rt/bin/rt-certipy-auth.py; \
+    /opt/rt/bin/rt-winrm-ps.py --help >/dev/null; \
+    /opt/rt/bin/rt-impacket-smbclient-ls.py --help >/dev/null; \
+    /opt/rt/bin/rt-kerbrute-run.sh --help >/dev/null; \
+    /opt/rt/bin/rt-certipy-auth.py --help >/dev/null; \
+    python3 -c 'import ast; paths = ("/opt/rt/bin/rt-winrm-ps.py", "/opt/rt/bin/rt-impacket-smbclient-ls.py", "/opt/rt/bin/rt-certipy-auth.py"); [ast.parse(open(p, encoding="utf-8").read()) for p in paths]; print("apt-u2-helpers-syntax-ok")'; \
+    sh -n /opt/rt/bin/rt-kerbrute-run.sh; \
     rm -rf /tmp/apt-smoke-home /root/.nxc /root/.cache /tmp/.nxc /tmp/cache /tmp/config /tmp/data; \
     mkdir -p /tmp/cache /tmp/config /tmp/data; \
     chown -R 65532:65532 /tmp/cache /tmp/config /tmp/data; \

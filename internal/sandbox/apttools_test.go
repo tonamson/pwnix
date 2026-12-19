@@ -53,6 +53,10 @@ func TestAPTToolImageEmbeddedSyncAndSpec(t *testing.T) {
 	repoGems := readRepoFile(t, "docker", "apt-gems.txt")
 	repoBloodHoundCollect := readRepoFile(t, "docker", "bloodhound-collect.py")
 	repoCertipyWrapper := readRepoFile(t, "docker", "certipy-wrapper.py")
+	repoWinRM := readRepoFile(t, "docker", "rt-winrm-ps.py")
+	repoSMBCLIENT := readRepoFile(t, "docker", "rt-impacket-smbclient-ls.py")
+	repoKerbruteRun := readRepoFile(t, "docker", "rt-kerbrute-run.sh")
+	repoCertipyAuth := readRepoFile(t, "docker", "rt-certipy-auth.py")
 
 	require.Equal(t, repoDockerfile, aptToolsDockerfile,
 		"docker/apt-tools.Dockerfile and internal/sandbox/apttools.go must stay in sync")
@@ -62,13 +66,21 @@ func TestAPTToolImageEmbeddedSyncAndSpec(t *testing.T) {
 	require.Equal(t, repoGems, aptToolsGems)
 	require.Equal(t, repoBloodHoundCollect, aptToolsBloodHoundCollect)
 	require.Equal(t, repoCertipyWrapper, aptToolsCertipyWrapper)
+	require.Equal(t, repoWinRM, aptHelperWinRMPS)
+	require.Equal(t, repoSMBCLIENT, aptHelperImpacketSMBCLIENTLS)
+	require.Equal(t, repoKerbruteRun, aptHelperKerbruteRun)
+	require.Equal(t, repoCertipyAuth, aptHelperCertipyAuth)
 
 	require.Equal(t, map[string][]byte{
-		"apt-build-requirements.txt": []byte(repoBuildRequirements),
-		"apt-requirements.txt":       []byte(repoRequirements),
-		"apt-gems.txt":               []byte(repoGems),
-		"bloodhound-collect.py":      []byte(repoBloodHoundCollect),
-		"certipy-wrapper.py":         []byte(repoCertipyWrapper),
+		"apt-build-requirements.txt":  []byte(repoBuildRequirements),
+		"apt-requirements.txt":        []byte(repoRequirements),
+		"apt-gems.txt":                []byte(repoGems),
+		"bloodhound-collect.py":       []byte(repoBloodHoundCollect),
+		"certipy-wrapper.py":          []byte(repoCertipyWrapper),
+		"rt-winrm-ps.py":              []byte(repoWinRM),
+		"rt-impacket-smbclient-ls.py": []byte(repoSMBCLIENT),
+		"rt-kerbrute-run.sh":          []byte(repoKerbruteRun),
+		"rt-certipy-auth.py":          []byte(repoCertipyAuth),
 	}, spec.BuildFiles)
 
 	// Checksum is the real sha256 of the embedded Dockerfile in the registry
@@ -123,6 +135,7 @@ func TestAPTToolImageEmbeddedSyncAndSpec(t *testing.T) {
 		`bloodhound=1.9.0`,
 		`kerbrute=1.0.3`,
 		`evil-winrm=4.1`,
+		`pywinrm=0.5.0`,
 		`Nmap Public Source License`,
 		`NPSL 0.95`,
 		`internal-only, not redistributed by default`,
@@ -180,8 +193,18 @@ func TestAPTToolImagePinnedHashesAndNoFakeClaims(t *testing.T) {
 		"impacket==0.13.1",
 		"certipy-ad==5.1.0",
 		"bloodhound==1.9.0",
+		"pywinrm==0.5.0",
+		"requests-ntlm==1.3.0",
 	} {
 		require.Contains(t, aptToolsRequirements, pin+" \\")
+	}
+	for _, want := range []string{
+		"c267046d281de613fc7c8a528cdd261564d9b99bdb7c2926221eff3263b700c8",
+		"5428eb1e494af7954546cd4ff15c9ef1a30a75e05b25a39fd606cef22201e9f1",
+		"4c7534a7d0e482bb0928531d621be4b2c74ace437e88c5a357ceb7452d25a510",
+		"b29cc2462623dffdf9b88c43e180ccb735b4007228a542220e882c58ae56c668",
+	} {
+		require.Contains(t, aptToolsRequirements, want)
 	}
 	require.NotContains(t, aptToolsRequirements, "netexec==",
 		"NetExec is not published on PyPI; it is pinned from the verified v1.5.1 source tarball")
@@ -274,7 +297,7 @@ func TestAPTToolImageCapabilityAndSkips(t *testing.T) {
 	// aptToolsSkippedTools (Task 13 docs + capability test).
 	require.Empty(t, aptToolsSkippedTools)
 	for _, tool := range []string{
-		"nmap", "impacket", "nxc", "certipy", "bloodhound-python", "kerbrute", "evil-winrm",
+		"nmap", "impacket", "nxc", "certipy", "bloodhound-python", "kerbrute", "evil-winrm", "winrm",
 	} {
 		require.Contains(t, aptToolsDockerfile, tool)
 	}
@@ -289,18 +312,27 @@ func TestAPTToolImageCapabilityAndSkips(t *testing.T) {
 	// Curated NSE scripts only; full nmap-scripts package is not installed.
 	for _, script := range []string{
 		"http-title.nse", "http-headers.nse", "smb-os-discovery.nse",
-		"smb-security-mode.nse", "ldap-rootdse.nse", "ssl-cert.nse",
+		"smb-security-mode.nse", "smb2-security-mode.nse", "ldap-rootdse.nse",
+		"ssl-cert.nse", "krb5-enum-users.nse",
 	} {
 		require.Contains(t, aptToolsDockerfile, script)
 	}
 	require.NotContains(t, aptToolsDockerfile, "nmap-scripts=")
 
-	// Pinned output-normalization wrappers are installed and syntax-checked in
-	// the image build smoke.
+	// U2 helper wrappers, allowlist, and required license copies are installed
+	// and checked by the image build smoke.
 	for _, want := range []string{
 		"/usr/local/bin/bloodhound-collect",
 		"/opt/venv/bin/certipy-real",
+		"/opt/rt/bin/rt-winrm-ps.py",
+		"/opt/rt/bin/rt-impacket-smbclient-ls.py",
+		"/opt/rt/bin/rt-kerbrute-run.sh",
+		"/opt/rt/bin/rt-certipy-auth.py",
+		"/opt/rt-nse/allowlist.json",
+		"/opt/rt/licenses/nmap",
+		"/opt/rt/licenses/netexec",
 		"apt-wrappers-syntax-ok",
+		"apt-u2-helpers-syntax-ok",
 	} {
 		require.Contains(t, aptToolsDockerfile, want)
 	}
@@ -332,6 +364,7 @@ func TestAPTToolImageLazyBuildAndStartupUnaffected(t *testing.T) {
 	require.ElementsMatch(t, []string{
 		"Dockerfile", "apt-build-requirements.txt", "apt-requirements.txt", "apt-gems.txt",
 		"bloodhound-collect.py", "certipy-wrapper.py",
+		"rt-winrm-ps.py", "rt-impacket-smbclient-ls.py", "rt-kerbrute-run.sh", "rt-certipy-auth.py",
 	}, tarEntryNames(entries))
 	require.Equal(t, spec.Dockerfile, string(entries["Dockerfile"].Data))
 	require.Equal(t, int64(0o644), entries["Dockerfile"].Mode)
@@ -340,6 +373,10 @@ func TestAPTToolImageLazyBuildAndStartupUnaffected(t *testing.T) {
 	require.Equal(t, aptToolsGems, string(entries["apt-gems.txt"].Data))
 	require.Equal(t, aptToolsBloodHoundCollect, string(entries["bloodhound-collect.py"].Data))
 	require.Equal(t, aptToolsCertipyWrapper, string(entries["certipy-wrapper.py"].Data))
+	require.Equal(t, aptHelperWinRMPS, string(entries["rt-winrm-ps.py"].Data))
+	require.Equal(t, aptHelperImpacketSMBCLIENTLS, string(entries["rt-impacket-smbclient-ls.py"].Data))
+	require.Equal(t, aptHelperKerbruteRun, string(entries["rt-kerbrute-run.sh"].Data))
+	require.Equal(t, aptHelperCertipyAuth, string(entries["rt-certipy-auth.py"].Data))
 
 	// Subsequent calls are no-ops.
 	require.NoError(t, m.EnsureToolImage(context.Background(), aptToolsExpectedImageRef))
@@ -412,13 +449,25 @@ id -u
 test "$(id -u)" = "65532"
 for p in %s; do test -x "$p" || test -f "$p"; done
 nmap --version 2>&1 | grep -q "Nmap version 7.97"
-test "$(ls /usr/share/nmap/scripts/*.nse | wc -l)" -eq 6
-python3 -c 'import impacket, nxc, certipy, bloodhound, pyNfsClient, oscrypto; from oscrypto.keys import parse_pkcs12; print("apt-python-imports-ok")'
+test "$(ls /usr/share/nmap/scripts/*.nse | wc -l)" -eq 8
+for s in http-title http-headers smb-os-discovery smb-security-mode smb2-security-mode ldap-rootdse ssl-cert krb5-enum-users; do test -f "/usr/share/nmap/scripts/$s.nse"; done
+test -f /opt/rt-nse/allowlist.json
+for f in impacket evil-winrm netexec certipy bloodhound kerbrute nmap pywinrm; do test -s "/opt/rt/licenses/$f"; done
+python3 -c 'import impacket, nxc, certipy, bloodhound, winrm, pyNfsClient, oscrypto; from oscrypto.keys import parse_pkcs12; print("apt-python-imports-ok")'
 certipy --version 2>&1 | grep -q "Certipy v5.1.0"
-nxc_out="$(nxc --version 2>&1 || true)"; echo "$nxc_out" | grep -q "1.5.1"
+nxc --version 2>&1 | grep -q "1.5.1"
+kerbrute version >/dev/null
 kerbrute --help >/dev/null
 evil-winrm --version 2>&1 | grep -q "4.1"
 impacket-secretsdump -h >/dev/null
+certipy auth -h 2>&1 | grep -q -- "-pfx"
+certipy auth -h 2>&1 | grep -q -- "-dc-ip"
+/opt/rt/bin/rt-winrm-ps.py --help >/dev/null
+/opt/rt/bin/rt-impacket-smbclient-ls.py --help >/dev/null
+/opt/rt/bin/rt-kerbrute-run.sh --help >/dev/null
+/opt/rt/bin/rt-certipy-auth.py --help >/dev/null
+sh -n /opt/rt/bin/rt-kerbrute-run.sh
+python3 -c 'import ast; paths=("/opt/rt/bin/rt-winrm-ps.py", "/opt/rt/bin/rt-impacket-smbclient-ls.py", "/opt/rt/bin/rt-certipy-auth.py"); [ast.parse(open(p, encoding="utf-8").read()) for p in paths]; print("apt-u2-helpers-ok")'
 echo hello > /tmp/write-test
 test "$(cat /tmp/write-test)" = hello
 if touch /etc/rt-readonly-probe 2>/dev/null; then exit 1; fi
@@ -457,6 +506,7 @@ echo apt-dind-smoke-ok`, paths)
 	require.Contains(t, combined, "65532")
 	require.Contains(t, combined, "Nmap version 7.97")
 	require.Contains(t, combined, "apt-python-imports-ok")
+	require.Contains(t, combined, "apt-u2-helpers-ok")
 	require.Contains(t, combined, "Certipy v5.1.0")
 	require.Contains(t, combined, "apt-dind-smoke-ok")
 }
