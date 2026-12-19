@@ -417,14 +417,6 @@ func (p *Pipeline) RunWithOptions(ctx context.Context, runID string, trigger str
 				outcome = out
 				break
 			}
-			if errors.Is(itemErr, context.Canceled) || errors.Is(itemErr, context.DeadlineExceeded) {
-				retErr := itemErr
-				if ctx.Err() != nil {
-					retErr = ctx.Err()
-				}
-				outcome = &controlOutcome{status: domain.KBCurationStatusPaused, errMsg: "context canceled", retErr: retErr}
-				break
-			}
 			if isStoreError(itemErr) {
 				_ = state.persistDetached(ctx, domain.KBCurationStatusFailed, sanitizeMessage(itemErr.Error(), 500), true)
 				return *state.run, itemErr
@@ -1076,8 +1068,8 @@ func (s *pipelineRun) processItem(ctx context.Context, cand *discoveryCandidate)
 	candidates := collectWriteupPOCCandidates(rec, exploitRefs)
 	ghCandidates, ghWarnings, ghErr := s.p.discoverGitHubCandidates(ctx, cveID, now)
 	if ghErr != nil {
-		if errors.Is(ghErr, context.Canceled) || errors.Is(ghErr, context.DeadlineExceeded) {
-			return ghErr
+		if ctx.Err() != nil {
+			return ctx.Err()
 		}
 		s.addWarning("github api %s: %s", cveID, ghErr.Error())
 	}
@@ -1099,12 +1091,11 @@ func (s *pipelineRun) processItem(ctx context.Context, cand *discoveryCandidate)
 	for _, candSrc := range candidates {
 		fs, reason, ferr := s.p.fetchCandidate(ctx, s.run.ID, candSrc, now)
 		if ferr != nil {
-			if errors.Is(ferr, context.Canceled) || errors.Is(ferr, context.DeadlineExceeded) {
-				return ferr
+			if ctx.Err() != nil {
+				return ctx.Err()
 			}
-			if isStoreError(ferr) {
-				return ferr
-			}
+			// Store failures fail the run; any other fetch error fails this
+			// item without pausing the batch.
 			return ferr
 		}
 		if fs == nil {
@@ -1202,11 +1193,8 @@ func (s *pipelineRun) runExtraction(ctx context.Context, cveID string, rec intel
 		return nil, "", err
 	}
 	if eerr != nil {
-		if errors.Is(eerr, context.Canceled) || errors.Is(eerr, context.DeadlineExceeded) || ctx.Err() != nil {
-			if ctx.Err() != nil {
-				return nil, "", ctx.Err()
-			}
-			return nil, "", eerr
+		if ctx.Err() != nil {
+			return nil, "", ctx.Err()
 		}
 		msg := "extraction failed: " + eerr.Error()
 		var ce *agents.CuratorExtractionError

@@ -1072,6 +1072,76 @@ func TestPipelineFetchBlockedOversizeAndSanitized(t *testing.T) {
 	assert.True(t, reasons["blocked"])
 }
 
+func TestFetchCandidatePerRequestTimeoutSkips(t *testing.T) {
+	env := newTestEnv(t)
+	now := env.clock.Now()
+	srv := startWebServer(t, map[string]http.HandlerFunc{
+		"/slow": func(w http.ResponseWriter, r *http.Request) {
+			<-r.Context().Done()
+		},
+		"/writeup": htmlHandler("<html><body><p>Writeup content</p></body></html>"),
+	})
+	env.p.HTTP.HTTP = &http.Client{Timeout: 100 * time.Millisecond}
+
+	fs, reason, err := env.p.fetchCandidate(context.Background(), "run-timeout", sourceCandidate{
+		URL:  srv.URL + "/slow",
+		Kind: "writeup",
+	}, now)
+	require.NoError(t, err)
+	assert.Nil(t, fs)
+	assert.Equal(t, "timeout", reason)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	fs, reason, err = env.p.fetchCandidate(ctx, "run-timeout", sourceCandidate{
+		URL:  srv.URL + "/writeup",
+		Kind: "writeup",
+	}, now)
+	require.ErrorIs(t, err, context.Canceled)
+	assert.Nil(t, fs)
+	assert.Empty(t, reason)
+}
+
+func TestPipelinePerRequestFetchTimeoutDoesNotPauseRun(t *testing.T) {
+	env := newTestEnv(t)
+	now := env.clock.Now()
+	env.settings.EnabledSourcesJSON = `["nvd_published"]`
+	srv := startWebServer(t, map[string]http.HandlerFunc{
+		"/slow": func(w http.ResponseWriter, r *http.Request) {
+			<-r.Context().Done()
+		},
+		"/writeup": htmlHandler("<html><head><title>Fast Writeup</title></head><body><p>Fast writeup content</p></body></html>"),
+	})
+	env.p.HTTP.HTTP = &http.Client{Timeout: 100 * time.Millisecond}
+	env.adapter.nvdFn = func(ctx context.Context, q intel.NVDQuery, apiKey string) ([]intel.CVERecord, int, error) {
+		return []intel.CVERecord{
+			testRecord(now, "CVE-2026-9811", []string{srv.URL + "/slow"}),
+			testRecord(now, "CVE-2026-9812", []string{srv.URL + "/writeup"}),
+		}, 2, nil
+	}
+
+	run, err := env.p.Run(context.Background(), "", "manual")
+	require.NoError(t, err)
+	require.Equal(t, domain.KBCurationStatusCompleted, run.Status)
+	assert.Empty(t, run.Error)
+	counters := parseCounters(t, run)
+	assert.Equal(t, 2, counters.Discovered)
+	assert.Equal(t, 2, counters.Processed)
+	assert.Equal(t, 1, counters.Ready)
+	assert.Equal(t, 1, counters.Pending)
+	assert.Equal(t, 1, counters.Skipped)
+	assert.GreaterOrEqual(t, counters.Warnings, 1)
+	assert.Contains(t, strings.Join(counters.WarningDetails, "\n"), "timeout")
+	assert.NotContains(t, strings.Join(counters.WarningDetails, "\n"), "context canceled")
+
+	slowEntry, err := env.st.GetKBEntry(context.Background(), "CVE-2026-9811")
+	require.NoError(t, err)
+	assert.Equal(t, domain.KBStatusPending, slowEntry.CVE.Status)
+	fastEntry, err := env.st.GetKBEntry(context.Background(), "CVE-2026-9812")
+	require.NoError(t, err)
+	assert.Equal(t, domain.KBStatusReady, fastEntry.CVE.Status)
+}
+
 func TestPipelineSSRFPrivateHostBlockedWithoutAllowlist(t *testing.T) {
 	env := newTestEnv(t)
 	now := env.clock.Now()

@@ -123,9 +123,8 @@ func (p *Pipeline) fetchCandidate(ctx context.Context, runID string, cand source
 			if ctx.Err() != nil {
 				return nil, "", ctx.Err()
 			}
-			if errors.Is(derr, context.Canceled) || errors.Is(derr, context.DeadlineExceeded) {
-				return nil, "", derr
-			}
+			// DoRaw applies a per-request timeout; a slow or unreachable host
+			// is a skip reason, never a fatal run error.
 			return nil, fetchSkipReason(derr), nil
 		}
 		if len(data) == 0 {
