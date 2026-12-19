@@ -28,6 +28,7 @@ const (
 	JobKindReport              = "report"
 	JobKindCVEWatch            = "cve_watch"
 	JobKindCVECurate           = "cve_curate"
+	JobKindCVEDistill          = "cve_distill"
 	JobKindKBPackRefresh       = "kb_pack_refresh"
 	JobKindLabServiceStart     = "lab_service_start"
 	JobKindLabServiceStop      = "lab_service_stop"
@@ -351,6 +352,12 @@ func (e *Engine) dispatchJob(ctx context.Context, job queue.Job) error {
 			return fmt.Errorf("engine: decode cve_curate job payload: %w", err)
 		}
 		return e.executeCVECurate(ctx, p)
+	case JobKindCVEDistill:
+		p, err := decodeCVEDistillJobPayload(job.Payload)
+		if err != nil {
+			return fmt.Errorf("engine: decode cve_distill job payload: %w", err)
+		}
+		return e.executeCVEDistill(ctx, p)
 	case JobKindKBPackRefresh:
 		p, err := decodeKBPackRefreshJobPayload(job.Payload)
 		if err != nil {

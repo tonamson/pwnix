@@ -137,6 +137,10 @@ type Config struct {
 	// wires *curator.Pipeline; nil causes cve_curate jobs to fail with a clear
 	// configuration error.
 	Curator Curator
+	// Distiller compiles one CVE into a derived distiller document for a
+	// cve_distill job. Production wires *distill.Service; nil fails jobs with
+	// distill.ErrDistillerUnavailable and disables the backlog scheduler.
+	Distiller Distiller
 	// KBPacks ingests offline ATT&CK TTP/detection/playbook packs for the
 	// kb_pack_refresh job. Nil causes the job and API enqueue to fail closed.
 	KBPacks *curator.OfflinePackStore
@@ -221,6 +225,7 @@ type Engine struct {
 	WatchIntel     WatchIntel
 	NotifyCVEWatch func(ctx context.Context, engagementID string, matches []WatchMatch) error
 	Curator        Curator
+	Distiller      Distiller
 	KBPacks        *curator.OfflinePackStore
 	Phase3Tools    Phase3ToolRuntime
 	LabServices    *labservice.Manager
@@ -300,6 +305,10 @@ type Engine struct {
 	// kbPackEnqueueMu serializes the fallback non-atomic kb_pack_refresh
 	// enqueue check+insert; the SQLite queue provides an atomic transaction.
 	kbPackEnqueueMu sync.Mutex
+
+	// distillEnqueueMu serializes the fallback non-atomic cve_distill enqueue
+	// check+insert; the SQLite queue provides an atomic transaction.
+	distillEnqueueMu sync.Mutex
 }
 
 // New constructs an Engine with production clock/worker defaults.
@@ -321,6 +330,7 @@ func New(cfg Config) *Engine {
 		WatchIntel:         cfg.WatchIntel,
 		NotifyCVEWatch:     cfg.NotifyCVEWatch,
 		Curator:            cfg.Curator,
+		Distiller:          cfg.Distiller,
 		KBPacks:            cfg.KBPacks,
 		Phase3Tools:        cfg.Phase3Tools,
 		LabServices:        cfg.LabServices,

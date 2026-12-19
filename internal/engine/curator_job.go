@@ -434,6 +434,18 @@ func (e *Engine) executeCVECurate(ctx context.Context, payload CVECurateJobPaylo
 		}
 		return fmt.Errorf("engine: cve curate: %w", &redactedWatchError{msg: msg, cause: runErr})
 	}
+	// Newly ready CVEs become distiller candidates. This is best effort: a
+	// scheduler problem must never turn a successful curation into a failure.
+	if !disabled {
+		sctx, cancel := detachedContext(ctx)
+		n, serr := e.ScheduleDistill(sctx)
+		cancel()
+		if serr != nil {
+			slog.Default().Warn("distill auto-schedule after curator failed", "error", serr)
+		} else if n > 0 {
+			slog.Default().Info("distill auto-schedule after curator enqueued", "count", n)
+		}
+	}
 	return nil
 }
 

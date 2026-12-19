@@ -488,6 +488,7 @@ func TestHandleJobDispatchValidation(t *testing.T) {
 	require.Error(t, h.eng.HandleJob(h.ctx, queue.Job{Kind: JobKindSupervisorTurn, Payload: []byte(`{}`)}))
 	require.Error(t, h.eng.HandleJob(h.ctx, queue.Job{Kind: JobKindReport, Payload: []byte(`{}`)}))
 	require.ErrorIs(t, h.eng.HandleJob(h.ctx, queue.Job{Kind: JobKindReport, Payload: []byte(`{"run_id":"missing"}`)}), store.ErrNotFound)
+	require.Error(t, h.eng.HandleJob(h.ctx, queue.Job{Kind: JobKindCVEDistill, Payload: []byte(`{}`)}))
 }
 
 func TestHandleJobHeartbeat(t *testing.T) {

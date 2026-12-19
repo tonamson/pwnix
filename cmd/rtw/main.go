@@ -30,6 +30,7 @@ import (
 	"rtresearch/internal/curator"
 	"rtresearch/internal/datatools"
 	"rtresearch/internal/dind"
+	"rtresearch/internal/distill"
 	"rtresearch/internal/domain"
 	"rtresearch/internal/engine"
 	"rtresearch/internal/gateway"
@@ -53,6 +54,7 @@ import (
 	"rtresearch/internal/sandbox"
 	"rtresearch/internal/secrets"
 	"rtresearch/internal/store"
+	"rtresearch/internal/toolcatalog"
 	"rtresearch/internal/toolexec"
 	"rtresearch/internal/trajectory"
 	"rtresearch/internal/vault"
@@ -372,6 +374,18 @@ func run() error {
 	}
 	kbTools.SetKnowledge(knowledgeSvc)
 	attackKBTools := attackkb.New(st, attackkb.WithRedactor(redactor))
+	distillSvc := &distill.Service{
+		Store:      st,
+		KB:         kbSvc,
+		Artifacts:  artStore,
+		Lake:       &distill.LakeIngestor{Knowledge: knowledgeSvc, Now: time.Now},
+		Agents:     agentSet,
+		Sealer:     sealer,
+		Redactor:   redactor,
+		ProbeTools: distillProbeTools,
+		Techniques: distillTechniques(st),
+		Now:        time.Now,
+	}
 	payloadLookup := buildPayloadLookupService(manager)
 	oastService := oast.NewService(st, sealer)
 	curatorPipeline := buildCuratorPipeline(st, sealer, artStore, intelSvc, intelClient, agentSet, kbSvc)
@@ -417,6 +431,7 @@ func run() error {
 		OAST:            oastService,
 		WatchIntel:      intelSvc,
 		Curator:         curatorPipeline,
+		Distiller:       distillSvc,
 		KBPacks:         &curator.OfflinePackStore{Store: st, Dir: cfg.KBPacksDir, Now: time.Now},
 		Artifacts:       artStore,
 		Phase3Tools:     phase3Exec,
@@ -472,6 +487,18 @@ func run() error {
 	} else {
 		close(curatorSchedDone)
 	}
+	// The distiller backlog shares the curator tick. There is no separate env:
+	// when the curator tick is disabled, auto-compile still runs only after a
+	// successful curator pass (hook) and through manual/batch enqueues.
+	distillSchedDone := make(chan struct{})
+	if cfg.CuratorTickInterval > 0 {
+		go func() {
+			defer close(distillSchedDone)
+			eng.RunDistillScheduler(schedCtx, cfg.CuratorTickInterval, logger)
+		}()
+	} else {
+		close(distillSchedDone)
+	}
 	labSchedDone := make(chan struct{})
 	if cfg.LabReconcileInterval > 0 && labRuntime != nil {
 		go func() {
@@ -512,6 +539,7 @@ func run() error {
 	cancelSched()
 	<-schedDone
 	<-curatorSchedDone
+	<-distillSchedDone
 	<-labSchedDone
 	<-reconcileDone
 	if labRuntime != nil {
@@ -611,6 +639,32 @@ func seedCaptureRedactor(ctx context.Context, st *store.Store, sealer *secrets.S
 				}
 			}
 		}
+	}
+}
+
+// distillProbeTools returns the sandbox tool catalog allowed in distiller
+// attack ideas. It is a snapshot read of the embedded manifest list.
+func distillProbeTools() []string {
+	manifests := toolcatalog.List()
+	out := make([]string, 0, len(manifests))
+	for _, m := range manifests {
+		out = append(out, m.Name)
+	}
+	return out
+}
+
+// distillTechniques loads the bounded local ATT&CK catalog from kb_ttps.
+func distillTechniques(st *store.Store) func(context.Context) ([]agents.DistillerTechnique, error) {
+	return func(ctx context.Context) ([]agents.DistillerTechnique, error) {
+		ids, err := st.KBTTPTechniqueIDs(ctx)
+		if err != nil {
+			return nil, err
+		}
+		out := make([]agents.DistillerTechnique, 0, len(ids))
+		for _, id := range ids {
+			out = append(out, agents.DistillerTechnique{ID: id})
+		}
+		return out, nil
 	}
 }
 
