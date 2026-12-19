@@ -426,20 +426,21 @@ func (e *Executor) Execute(ctx context.Context, req ExecuteRequest) (ExecuteResu
 	if usePolicyV2 {
 		caps, _ := policy.EffectiveCaps(req.Policy)
 		v2Decision := policy.EvaluateToolV2(policy.ToolV2Context{
-			Tool:          manifest.Name,
-			Pack:          manifest.Pack,
-			ActionClass:   effective.ActionClass,
-			ApprovalClass: effective.ApprovalClass,
-			Risk:          effective.Risk,
-			LabProfile:    effective.LabProfile,
-			LabOnly:       effective.LabOnly,
-			NetworkMode:   effective.NetworkMode,
-			Engagement:    req.Engagement,
-			Policy:        req.Policy,
-			TargetHost:    targetHost,
-			SegmentID:     req.SegmentID,
-			Caps:          caps,
-			Now:           now,
+			Tool:             manifest.Name,
+			Pack:             manifest.Pack,
+			ActionClass:      effective.ActionClass,
+			ApprovalClass:    effective.ApprovalClass,
+			Risk:             effective.Risk,
+			LabProfile:       effective.LabProfile,
+			LabOnly:          effective.LabOnly,
+			NetworkMode:      effective.NetworkMode,
+			RequiresApproval: effective.RequiresApproval,
+			Engagement:       req.Engagement,
+			Policy:           req.Policy,
+			TargetHost:       targetHost,
+			SegmentID:        req.SegmentID,
+			Caps:             caps,
+			Now:              now,
 		})
 		switch v2Decision.Decision {
 		case policy.DecisionDeny:
@@ -447,7 +448,9 @@ func (e *Executor) Execute(ctx context.Context, req ExecuteRequest) (ExecuteResu
 		case policy.DecisionStepUp:
 			requireApproval = true
 		case policy.DecisionAutoAllow:
-			requireApproval = false
+			// Defense in depth: EvaluateToolV2 already forces step-up when
+			// RequiresApproval is true, but never auto-allow it here.
+			requireApproval = effective.RequiresApproval
 		default:
 			return ExecuteResult{}, fmt.Errorf("%w: unknown policy decision %q", ErrDenied, v2Decision.Decision)
 		}
@@ -481,6 +484,13 @@ func (e *Executor) Execute(ctx context.Context, req ExecuteRequest) (ExecuteResu
 	secret := ""
 	var gatewayPlanRes *gatewayPlan
 	if gatewayMode {
+		// Gateway plans bind the rtnet L3 policy (segment name/id/CIDR) into
+		// the canonical approval hash and proposed action, so the network must
+		// be ensured before requestApprovalV2 returns a pending approval.
+		// Deferring provisioning until after approval would either drop that
+		// binding or compute a different hash on resume; step-up for
+		// non-gateway manifests never reaches this block and provisions no L3
+		// network.
 		if !req.Policy.L3GatewayEnabled {
 			if strings.TrimSpace(req.ApprovalID) != "" {
 				return ExecuteResult{}, fmt.Errorf("%w: L3 gateway is disabled for this engagement", ErrApprovalInvalid)

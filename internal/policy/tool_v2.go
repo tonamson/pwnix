@@ -12,20 +12,21 @@ import (
 // the resolved action policy (from toolcatalog.ActionPolicyForManifest, never
 // recomputed here) plus the engagement/policy/target/segment context.
 type ToolV2Context struct {
-	Tool          string
-	Pack          string
-	ActionClass   string
-	ApprovalClass string
-	Risk          string
-	LabProfile    string
-	LabOnly       bool
-	NetworkMode   string
-	Engagement    domain.Engagement
-	Policy        domain.EngagementPolicy
-	TargetHost    string
-	SegmentID     string
-	Caps          domain.Caps
-	Now           time.Time
+	Tool             string
+	Pack             string
+	ActionClass      string
+	ApprovalClass    string
+	Risk             string
+	LabProfile       string
+	LabOnly          bool
+	NetworkMode      string
+	RequiresApproval bool
+	Engagement       domain.Engagement
+	Policy           domain.EngagementPolicy
+	TargetHost       string
+	SegmentID        string
+	Caps             domain.Caps
+	Now              time.Time
 }
 
 // EvaluateToolV2 adapts a resolved tool manifest invocation onto the shared
@@ -97,6 +98,12 @@ func EvaluateToolV2(ctx ToolV2Context) DecisionV2 {
 			Reason:   reason,
 			Class:    class,
 		}
+	}
+	if ctx.RequiresApproval {
+		if decision.Decision != DecisionStepUp {
+			return forceStepUp("manifest requires_approval requires explicit approval")
+		}
+		return decision
 	}
 	if risk != "low" && risk != "medium" {
 		if decision.Decision != DecisionStepUp {

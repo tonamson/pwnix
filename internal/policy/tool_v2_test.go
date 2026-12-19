@@ -147,6 +147,41 @@ func TestPolicyV2AdapterPrecedenceAndFailClosed(t *testing.T) {
 	require.Equal(t, policy.DecisionDeny, d.Decision)
 }
 
+func TestPolicyV2RequiresApprovalForcesStepUpInLab(t *testing.T) {
+	eng := domain.Engagement{
+		Status: domain.EngagementActive, Profile: domain.EngagementProfileWeb,
+		Environment: domain.EnvironmentLab,
+		ValidFrom:   testNow.Add(-time.Hour), ValidTo: testNow.Add(time.Hour),
+	}
+	pol := domain.EngagementPolicy{
+		EngagementID: "eng-1", ApprovalMode: domain.ApprovalModeRiskBased,
+		CampaignRulesJSON: `[{"id":"allow-scan","action_class":"scan","decision":"auto_allow"}]`,
+	}
+	ctx := policy.ToolV2Context{
+		Tool: "gitleaks_scan", Pack: "web-phase2", ActionClass: "scan", ApprovalClass: "scan",
+		Risk: "medium", RequiresApproval: true,
+		Engagement: eng, Policy: pol, TargetHost: "10.10.0.5", Now: testNow,
+	}
+	d := policy.EvaluateToolV2(ctx)
+	require.Equal(t, policy.DecisionStepUp, d.Decision)
+	require.Contains(t, strings.ToLower(d.Reason), "requires_approval")
+
+	// The same medium-risk tool auto-allows in a lab only when the manifest
+	// does not declare requires_approval.
+	ctx.RequiresApproval = false
+	d = policy.EvaluateToolV2(ctx)
+	require.Equal(t, policy.DecisionAutoAllow, d.Decision)
+
+	// Explicit deny still wins over requires_approval.
+	deny := pol
+	deny.CampaignRulesJSON = `[{"id":"deny-scan","action_class":"scan","decision":"deny"}]`
+	ctx.RequiresApproval = true
+	ctx.Policy = deny
+	d = policy.EvaluateToolV2(ctx)
+	require.Equal(t, policy.DecisionDeny, d.Decision)
+	require.Equal(t, "deny-scan", d.RuleID)
+}
+
 func TestLegacyPolicyEvaluateUnchangedRegression(t *testing.T) {
 	eng := domain.Engagement{
 		ID: "eng-1", Name: "legacy", Status: domain.EngagementActive,

@@ -63,6 +63,13 @@ func commandTokens(s string) []string {
 
 func commandTokenBase(tok string) string {
 	tok = strings.Trim(tok, "\"'`")
+	// Path-qualified invocations must classify by basename, including
+	// Windows drive/backslash paths and POSIX multi-component paths. A single
+	// leading slash can also be a Windows-style flag (/create), so only strip
+	// when a separator appears after the first character.
+	if idx := strings.LastIndexAny(tok, `/\`); idx > 0 {
+		tok = tok[idx+1:]
+	}
 	tok = strings.TrimSuffix(tok, ".exe")
 	return tok
 }

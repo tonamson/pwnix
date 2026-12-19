@@ -113,7 +113,10 @@ func (e *Engine) loadToolContext(ctx context.Context, run *domain.Run, node *dom
 	} else if rs != nil {
 		rateSettings = *rs
 	}
-	targetHost, segmentID := e.toolCallTargetAndSegment(ctx, eng.ID, call.Arguments)
+	targetHost, segmentID, err := e.toolCallTargetAndSegment(ctx, eng.ID, call.Arguments)
+	if err != nil {
+		return req, err
+	}
 	return toolexec.ExecuteRequest{
 		Engagement:   *eng,
 		Policy:       pol,
@@ -131,48 +134,97 @@ func (e *Engine) loadToolContext(ctx context.Context, run *domain.Run, node *dom
 }
 
 // toolCallTargetAndSegment derives TargetHost and SegmentID for policy v2 and
-// approval hashing from the validated-shape call arguments and engagement
-// topology where available. Missing topology simply leaves SegmentID empty;
-// the L3 gateway path still enforces explicit segment policy fail-closed.
-func (e *Engine) toolCallTargetAndSegment(ctx context.Context, engagementID, rawArgs string) (string, string) {
-	target := ""
-	segment := ""
+// approval hashing from the validated-shape call arguments and verified
+// engagement topology. SegmentID is never taken from model-supplied args: it
+// is resolved only from matching engagement assets. A single unverified target
+// leaves SegmentID empty (missing topology); multiple targets must all resolve
+// to assets in one verified segment or the tool call fails closed.
+func (e *Engine) toolCallTargetAndSegment(ctx context.Context, engagementID, rawArgs string) (string, string, error) {
+	var targets []string
 	if args, ok := decodeJSONUseNumber(rawArgs); ok {
 		if obj, ok := args.(map[string]any); ok {
 			for _, key := range []string{"target", "dc", "domain", "hostname"} {
 				if s, ok := obj[key].(string); ok && strings.TrimSpace(s) != "" {
-					target = strings.TrimSpace(s)
-					break
+					targets = appendUniqueTarget(targets, strings.TrimSpace(s))
 				}
 			}
-			if target == "" {
-				if arr, ok := obj["targets"].([]any); ok {
-					for _, item := range arr {
-						if s, ok := item.(string); ok && strings.TrimSpace(s) != "" {
-							target = strings.TrimSpace(s)
-							break
-						}
+			if arr, ok := obj["targets"].([]any); ok {
+				for _, item := range arr {
+					if s, ok := item.(string); ok && strings.TrimSpace(s) != "" {
+						targets = appendUniqueTarget(targets, strings.TrimSpace(s))
 					}
 				}
 			}
-			if s, ok := obj["segment_id"].(string); ok {
-				segment = strings.TrimSpace(s)
-			}
 		}
 	}
-	if e == nil || e.Store == nil || target == "" || segment != "" {
-		return target, segment
+	if len(targets) == 0 {
+		return "", "", nil
+	}
+	target := targets[0]
+	if e == nil || e.Store == nil {
+		if len(targets) > 1 {
+			return "", "", fmt.Errorf("engine: cannot verify multiple tool targets without engagement topology")
+		}
+		return target, "", nil
 	}
 	assets, err := e.Store.ListAssetsByEngagement(ctx, engagementID)
 	if err != nil {
-		return target, ""
+		return "", "", fmt.Errorf("engine: load engagement assets for tool target verification: %w", err)
 	}
-	for _, a := range assets {
-		if assertTargetEqual(a.IP, target) || assertTargetEqual(a.Hostname, target) || assertTargetEqual(a.Name, target) {
-			return target, strings.TrimSpace(a.SegmentID)
+	if len(targets) == 1 {
+		segment, matched, err := resolveTargetSegment(assets, target)
+		if err != nil {
+			return "", "", err
+		}
+		if !matched {
+			return target, "", nil
+		}
+		return target, segment, nil
+	}
+	common := ""
+	for _, candidate := range targets {
+		segment, matched, err := resolveTargetSegment(assets, candidate)
+		if err != nil {
+			return "", "", err
+		}
+		if !matched || segment == "" {
+			return "", "", fmt.Errorf("engine: tool target %q is not verified in engagement topology", candidate)
+		}
+		if common == "" {
+			common = segment
+			continue
+		}
+		if segment != common {
+			return "", "", fmt.Errorf("engine: tool targets span multiple segments (%q and %q); refusing", common, segment)
 		}
 	}
-	return target, ""
+	return target, common, nil
+}
+
+func appendUniqueTarget(targets []string, target string) []string {
+	for _, existing := range targets {
+		if assertTargetEqual(existing, target) {
+			return targets
+		}
+	}
+	return append(targets, target)
+}
+
+func resolveTargetSegment(assets []domain.Asset, target string) (string, bool, error) {
+	segment := ""
+	matched := false
+	for _, a := range assets {
+		if !(assertTargetEqual(a.IP, target) || assertTargetEqual(a.Hostname, target) || assertTargetEqual(a.Name, target)) {
+			continue
+		}
+		next := strings.TrimSpace(a.SegmentID)
+		if matched && next != segment {
+			return "", false, fmt.Errorf("engine: tool target %q maps to conflicting engagement segments", target)
+		}
+		segment = next
+		matched = true
+	}
+	return segment, matched, nil
 }
 
 func assertTargetEqual(a, b string) bool {

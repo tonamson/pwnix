@@ -64,6 +64,61 @@ func TestAPTManifestActionClassesRequiredAndDefaultKey(t *testing.T) {
 	require.ErrorContains(t, Validate(actionless), "action_classes")
 }
 
+func TestAPTInternalManifestFixedClassAndApprovalEnforcement(t *testing.T) {
+	base := validAPTStrictManifest(`{"type":"object","additionalProperties":false,"properties":{"action":{"type":"string","enum":["scan","exploit"]}},"required":["action"]}`)
+	base.Pack = "apt-internal"
+	base.Class = "apt"
+	base.AttackTechniqueIDs = []string{"T1046"}
+	base.ApprovalClass = "recon"
+	base.ActionClasses = map[string]string{"scan": "recon", "exploit": "remote_exec"}
+	require.NoError(t, Validate(base))
+
+	// apt-internal must use the same fixed APT class set as pack apt.
+	badClass := base
+	badClass.ActionClasses = map[string]string{"_default": "scan"}
+	require.ErrorContains(t, Validate(badClass), "fixed APT action class set")
+
+	missingApproval := base
+	missingApproval.ApprovalClass = ""
+	require.ErrorContains(t, Validate(missingApproval), "approval_class")
+
+	scanApproval := base
+	scanApproval.ApprovalClass = "scan"
+	require.ErrorContains(t, Validate(scanApproval), "fixed APT action class set")
+
+	literalApt := base
+	literalApt.Pack = "apt"
+	literalApt.AttackTechniqueIDs = nil
+	literalApt.ApprovalClass = ""
+	require.ErrorContains(t, Validate(literalApt), "approval_class")
+
+	// action_policy and variant_policy overrides cannot escape the fixed set.
+	override := base
+	override.ActionPolicy = map[string]ActionPolicyOverride{"scan": {ApprovalClass: "scan"}}
+	require.ErrorContains(t, Validate(override), "fixed APT action class set")
+
+	variant := base
+	variant.VariantPolicy = []VariantPolicy{{
+		WhenField: "action", WhenValue: "scan",
+		ActionPolicyOverride: ActionPolicyOverride{ApprovalClass: "scan"},
+	}}
+	require.ErrorContains(t, Validate(variant), "fixed APT action class set")
+
+	// apt-internal may omit action_classes for legacy M6 fixture compatibility,
+	// but runtime resolution must fail closed instead of falling back to the
+	// manifest approval class.
+	noMapping := validAPTStrictManifest(`{"type":"object","additionalProperties":false,"properties":{"action":{"type":"string"}},"required":["action"]}`)
+	noMapping.Pack = "apt-internal"
+	noMapping.Class = "apt"
+	noMapping.AttackTechniqueIDs = []string{"T1046"}
+	noMapping.ApprovalClass = "recon"
+	noMapping.ActionClasses = nil
+	require.NoError(t, Validate(noMapping))
+	_, err := ActionPolicyForManifest(noMapping, map[string]any{"action": "scan"})
+	require.Error(t, err)
+	require.Contains(t, strings.ToLower(err.Error()), "action_classes")
+}
+
 func TestAPTManifestAdditiveFieldValidation(t *testing.T) {
 	base := validAPTStrictManifest(`{"type":"object","additionalProperties":false,"properties":{"action":{"type":"string","enum":["run"]},"target":{"type":"string"},"command":{"type":"string"}},"required":["action","target"]}`)
 	base.ActionClasses = map[string]string{"run": "remote_exec"}

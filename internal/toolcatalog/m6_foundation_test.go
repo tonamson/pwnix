@@ -85,7 +85,7 @@ func TestManifestM6NewFieldsValid(t *testing.T) {
 	m.LabLimits = &LabLimits{TTLSeconds: 60, MaxInstancesPerEngagement: 1}
 	m.SandboxLimits = &SandboxLimits{MemoryBytes: 64 * 1024 * 1024, NanoCPUs: 0.05, PidsLimit: 32}
 	m.InputSchema = schemaWithAction("scan", "exploit")
-	m.ActionClasses = map[string]string{"scan": "recon", "exploit": "exploit"}
+	m.ActionClasses = map[string]string{"scan": "recon", "exploit": "remote_exec"}
 	m.UsesCredentials = true
 	m.DataInputs = []string{"wordlist_id"}
 	m.AttackTechniqueIDs = []string{"T1558.003"}
@@ -236,6 +236,7 @@ func TestManifestM6NewFieldsInvalid(t *testing.T) {
 		{"action classes missing action resolution", func(m *Manifest) {
 			// Core pack may omit approval_class, so "exploit" cannot resolve.
 			m.Pack = "web-mvp"
+			m.Class = "active"
 			m.License = ""
 			m.LicenseNote = ""
 			m.ApprovalClass = ""
@@ -246,6 +247,7 @@ func TestManifestM6NewFieldsInvalid(t *testing.T) {
 		{"action classes with default resolves all", func(m *Manifest) {
 			// This mutation is valid; ensure table runner expects error only below.
 			m.Pack = "web-mvp"
+			m.Class = "active"
 			m.License = ""
 			m.LicenseNote = ""
 			m.ApprovalClass = ""
@@ -390,15 +392,22 @@ func TestActionPolicyForManifestResolutionAndEscalation(t *testing.T) {
 	require.True(t, ep.LabOnly)
 	require.False(t, ep.RequiresApproval)
 
-	// Critical and apt always require approval.
+	// Critical requires explicit approval; full manifest validation rejects a
+	// critical manifest that omits requires_approval:true.
 	m.Risk = "critical"
 	m.RequiresApproval = false
+	_, err = ActionPolicyForManifest(m, map[string]any{})
+	require.Error(t, err)
+	require.Contains(t, strings.ToLower(err.Error()), "requires_approval")
+	m.RequiresApproval = true
+	m.ApprovalClass = "credential_dump"
 	ep, err = ActionPolicyForManifest(m, map[string]any{})
 	require.NoError(t, err)
 	require.Equal(t, "critical", ep.Risk)
 	require.True(t, ep.RequiresApproval)
 
 	m.Risk = "low"
+	m.ApprovalClass = "recon"
 	m.Class = "apt"
 	ep, err = ActionPolicyForManifest(m, map[string]any{})
 	require.NoError(t, err)

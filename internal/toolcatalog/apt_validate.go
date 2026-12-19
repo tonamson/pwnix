@@ -134,9 +134,13 @@ func isAPTManifest(m Manifest) bool {
 
 // validateAPTManifest applies U2 additive field validation plus the reconciled
 // APT manifest contract. Core M1-M5 manifests remain valid without these
-// fields. Some legacy M6 test fixtures use pack apt-internal without
-// action_classes; the strict required-action_classes rule applies to the plan's
-// "apt" pack and to every manifest that declares action_classes, while the
+// fields. APT manifests (pack apt/apt-internal or class apt) require
+// license/license_note and a fixed-set approval_class, and every declared
+// action_classes value must stay in the fixed APT set. Some legacy M6 test
+// fixtures use pack apt-internal without action_classes; the strict
+// required-action_classes rule applies to the plan's "apt" pack and to every
+// manifest that declares action_classes, while ActionPolicyForManifest fails
+// closed on any missing APT action-class mapping at invocation time. The
 // embedded catalog compatibility test asserts every shipped APT manifest has
 // action_classes.
 func validateAPTManifest(m Manifest, info inputSchemaInfo) error {
@@ -152,27 +156,35 @@ func validateAPTManifest(m Manifest, info inputSchemaInfo) error {
 	if err := validateCommandFields(m, info); err != nil {
 		return err
 	}
-	if m.Risk == "critical" && !defaultStepUpActionClasses[m.ApprovalClass] {
-		return fmt.Errorf("critical risk requires a step-up approval_class; got %q", m.ApprovalClass)
-	}
-	if !isAPTManifest(m) {
+	apt := isAPTManifest(m)
+	if !apt {
+		if m.Risk == "critical" && !defaultStepUpActionClasses[m.ApprovalClass] {
+			return fmt.Errorf("critical risk requires a step-up approval_class; got %q", m.ApprovalClass)
+		}
 		return nil
 	}
-	if m.Pack == "apt" {
-		if strings.TrimSpace(m.License) == "" {
-			return fmt.Errorf("license is required for pack %q", m.Pack)
-		}
-		if strings.TrimSpace(m.LicenseNote) == "" {
-			return fmt.Errorf("license_note is required for pack %q", m.Pack)
-		}
-		if len(m.ActionClasses) == 0 {
-			return fmt.Errorf("action_classes is required for pack %q", m.Pack)
-		}
+	if strings.TrimSpace(m.License) == "" {
+		return fmt.Errorf("license is required for APT manifests")
+	}
+	if strings.TrimSpace(m.LicenseNote) == "" {
+		return fmt.Errorf("license_note is required for APT manifests")
+	}
+	if strings.TrimSpace(m.ApprovalClass) == "" {
+		return fmt.Errorf("approval_class is required for APT manifests")
+	}
+	if !fixedAPTApprovalClasses[m.ApprovalClass] {
+		return fmt.Errorf("approval_class %q is not in the fixed APT action class set", m.ApprovalClass)
+	}
+	if m.Pack == "apt" && len(m.ActionClasses) == 0 {
+		return fmt.Errorf("action_classes is required for pack %q", m.Pack)
 	}
 	for _, role := range m.AllowedRoles {
 		if !aptAllowedRoles[role] {
 			return fmt.Errorf("allowed_roles contains role %q not permitted for APT manifests (allowed: recon, analyst, exploit, verifier)", role)
 		}
+	}
+	if m.Risk == "critical" && !defaultStepUpActionClasses[m.ApprovalClass] {
+		return fmt.Errorf("critical risk requires a step-up approval_class; got %q", m.ApprovalClass)
 	}
 	if m.ActionClasses == nil {
 		return nil
@@ -206,11 +218,9 @@ func validateAPTManifest(m Manifest, info inputSchemaInfo) error {
 			return fmt.Errorf("action_classes does not map schema action %q and has no _default", action)
 		}
 	}
-	if m.Pack == "apt" {
-		for key, class := range m.ActionClasses {
-			if !fixedAPTApprovalClasses[class] {
-				return fmt.Errorf("action_classes[%q] value %q is not in the fixed APT action class set", key, class)
-			}
+	for key, class := range m.ActionClasses {
+		if !fixedAPTApprovalClasses[class] {
+			return fmt.Errorf("action_classes[%q] value %q is not in the fixed APT action class set", key, class)
 		}
 	}
 	return nil

@@ -378,6 +378,16 @@ func validatePolicyOverrideFields(prefix string, override ActionPolicyOverride) 
 	return nil
 }
 
+func validateOverrideAPTClass(m Manifest, prefix string, override ActionPolicyOverride) error {
+	if !isAPTManifest(m) || override.ApprovalClass == "" {
+		return nil
+	}
+	if !fixedAPTApprovalClasses[override.ApprovalClass] {
+		return fmt.Errorf("%s approval_class %q is not in the fixed APT action class set", prefix, override.ApprovalClass)
+	}
+	return nil
+}
+
 func validateActionPolicy(m Manifest, info inputSchemaInfo) error {
 	for key, override := range m.ActionPolicy {
 		if key == "" || key != strings.TrimSpace(key) {
@@ -391,6 +401,9 @@ func validateActionPolicy(m Manifest, info inputSchemaInfo) error {
 			return fmt.Errorf("action_policy key %q is not in schema action enum", key)
 		}
 		if err := validatePolicyOverrideFields(fmt.Sprintf("action_policy[%q]", key), override); err != nil {
+			return err
+		}
+		if err := validateOverrideAPTClass(m, fmt.Sprintf("action_policy[%q]", key), override); err != nil {
 			return err
 		}
 		if override.Risk == "critical" {
@@ -455,6 +468,9 @@ func validateVariantPolicy(m Manifest, info inputSchemaInfo) error {
 			return fmt.Errorf("%s when_field %q must be an enum string or boolean property", prefix, variant.WhenField)
 		}
 		if err := validatePolicyOverrideFields(prefix, variant.ActionPolicyOverride); err != nil {
+			return err
+		}
+		if err := validateOverrideAPTClass(m, prefix, variant.ActionPolicyOverride); err != nil {
 			return err
 		}
 		if variant.Risk == "critical" {
@@ -730,7 +746,7 @@ func validateActionClasses(m Manifest, info inputSchemaInfo) error {
 			return fmt.Errorf("action_classes key %q is not in schema action enum", key)
 		}
 		if !policy.ValidApprovalClass(class) {
-			return fmt.Errorf("action_classes[%q] must be a valid approval class; got %q", key, class)
+			return fmt.Errorf("action_classes[%q] must be a valid approval_class; got %q", key, class)
 		}
 	}
 	if info.hasAction && len(info.actionEnum) > 0 {
