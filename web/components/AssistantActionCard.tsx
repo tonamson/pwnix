@@ -8,12 +8,15 @@ import {formatDateTimeLocal, humanizeEnum, statusTone} from '@/lib/format';
 import {errorMessage} from '@/lib/run';
 import type {AssistantAction, AssistantActionField, AssistantActionSummary} from '@/lib/types';
 import {
+  assistantActionCardRefresh,
   assistantActionErrorKey,
   assistantActionTitleKey,
   assistantResultLinks,
   assistantStatusKey,
   assistantConsequenceKey,
   assistantFieldLabel,
+  canConfirmAssistantAction,
+  mergeAssistantActionResult,
   parseAssistantAction,
   parseAssistantSummary,
 } from '@/lib/assistantUi.mjs';
@@ -64,20 +67,29 @@ export default function AssistantActionCard({
   const t = useTranslations('Assistant');
   const locale = useLocale();
   const [current, setCurrent] = useState(action);
-  const [review, setReview] = useState(false);
-  const [rejecting, setRejecting] = useState(false);
-  const [reason, setReason] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
+  const [cardUi, setCardUi] = useState(() => assistantActionCardRefresh(null, action.id));
   const [now, setNow] = useState(() => Date.now());
+  const {review, rejecting, reason, busy, error} = cardUi;
+
+  function setReview(value: boolean) {
+    setCardUi((previous) => ({...previous, review: value}));
+  }
+  function setRejecting(value: boolean) {
+    setCardUi((previous) => ({...previous, rejecting: value}));
+  }
+  function setReason(value: string) {
+    setCardUi((previous) => ({...previous, reason: value}));
+  }
+  function setBusy(value: boolean) {
+    setCardUi((previous) => ({...previous, busy: value}));
+  }
+  function setError(value: string) {
+    setCardUi((previous) => ({...previous, error: value}));
+  }
 
   useEffect(() => {
     setCurrent(action);
-    setError('');
-    setReview(false);
-    setRejecting(false);
-    setReason('');
-    setBusy(false);
+    setCardUi((previous) => assistantActionCardRefresh(previous, action.id));
   }, [action]);
 
   useEffect(() => {
@@ -91,9 +103,10 @@ export default function AssistantActionCard({
   const title = titleKey ? t(titleKey) : humanizeEnum(current.action_type);
   const statusKey = assistantStatusKey(current.status);
   const statusLabel = statusKey ? t(statusKey) : humanizeEnum(current.status);
-  const canConfirm =
-    current.status === 'pending' && summary.complete && current.payload_hash.trim() !== '';
-  const canReject = current.status === 'pending';
+  const isExecuting = current.status === 'executing';
+  const controlsVisible = current.status === 'pending' || isExecuting;
+  const canConfirm = canConfirmAssistantAction(current, summary, busy);
+  const canReject = current.status === 'pending' && !busy;
   const resultLinks = current.status === 'succeeded' ? assistantResultLinks(current) : [];
   const expiresAt = current.expires_at ? Date.parse(current.expires_at) : Number.NaN;
   let expiryText = '';
@@ -114,9 +127,11 @@ export default function AssistantActionCard({
         thread_id: threadId,
         payload_hash: current.payload_hash,
       });
-      const parsed = parseAssistantAction(response.action);
-      if (parsed) setCurrent(parsed);
-      else setCurrent((value) => ({...value, status: 'succeeded'}));
+      const merged = mergeAssistantActionResult(response.action, response.result);
+      if (merged) setCurrent(merged);
+      else if (response.result) {
+        setCurrent((value) => ({...value, status: 'succeeded', result_json: response.result}));
+      } else setCurrent((value) => ({...value, status: 'succeeded'}));
       onChanged?.();
     } catch (err) {
       const code = err instanceof ApiError ? err.code : '';
@@ -164,7 +179,7 @@ export default function AssistantActionCard({
 
   return (
     <article
-      aria-busy={busy || undefined}
+      aria-busy={busy || isExecuting || undefined}
       className="rounded-card border border-border bg-surface p-3 text-sm"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -204,7 +219,7 @@ export default function AssistantActionCard({
           variant="ghost"
           size="sm"
           aria-expanded={review}
-          onClick={() => setReview((value) => !value)}
+          onClick={() => setReview(!review)}
         >
           {t('reviewAction')}
         </Button>
@@ -276,25 +291,25 @@ export default function AssistantActionCard({
         </p>
       ) : null}
 
-      {canConfirm || canReject ? (
+      {controlsVisible ? (
         <div className="mt-2 space-y-1.5">
           <p className="m-0 text-xs text-muted">{t('actionConfirmHint')}</p>
           <div className="flex flex-wrap items-center gap-2">
             <Button
               type="button"
               size="sm"
-              loading={busy}
-              disabled={!canConfirm || busy}
+              loading={busy || isExecuting}
+              disabled={!canConfirm || busy || isExecuting}
               onClick={() => void confirm()}
             >
-              {busy ? t('actionConfirming') : t('confirmAction')}
+              {busy || isExecuting ? t('actionConfirming') : t('confirmAction')}
             </Button>
             <Button
               type="button"
               variant="secondary"
               size="sm"
               disabled={!canReject || busy}
-              onClick={() => setRejecting((value) => !value)}
+              onClick={() => setRejecting(!rejecting)}
             >
               {t('rejectAction')}
             </Button>

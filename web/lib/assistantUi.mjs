@@ -322,6 +322,36 @@ function asString(value) {
   return typeof value === 'string' ? value : '';
 }
 
+export function assistantActionCardRefresh(state, nextActionId) {
+  if (state && state.actionId === nextActionId) return state;
+  return {
+    actionId: nextActionId,
+    review: false,
+    rejecting: false,
+    reason: '',
+    busy: false,
+    error: '',
+  };
+}
+
+export function isCurrentAssistantRequest(requestId, latestRequestId, threadId, activeThreadId) {
+  return requestId === latestRequestId && threadId === activeThreadId;
+}
+
+export function isActiveAssistantThread(threadId, activeThreadId) {
+  return typeof threadId === 'string' && threadId !== '' && threadId === activeThreadId;
+}
+
+export function assistantTextLength(value) {
+  return Array.from(typeof value === 'string' ? value : '').length;
+}
+
+export function canConfirmAssistantAction(action, summary, busy = false) {
+  if (!action || action.status !== 'pending' || busy) return false;
+  if (!summary || summary.complete !== true) return false;
+  return typeof action.payload_hash === 'string' && action.payload_hash.trim() !== '';
+}
+
 export function parseAssistantAction(value) {
   const record = asRecord(value);
   if (!record) return null;
@@ -356,6 +386,16 @@ function timestamp(value) {
   if (typeof value !== 'string' || value.trim() === '') return 0;
   const parsed = Date.parse(value);
   return Number.isFinite(parsed) ? parsed : 0;
+}
+
+export function mergeAssistantActionResult(action, result) {
+  const parsed = parseAssistantAction(action);
+  if (!parsed) return null;
+  const mergedResult = asRecord(result);
+  return {
+    ...parsed,
+    result_json: mergedResult ?? parsed.result_json,
+  };
 }
 
 export function orderAssistantActions(values) {
@@ -408,13 +448,14 @@ export function assistantResultLinks(action) {
   const target = summary ? asRecord(summary.target) : null;
   const links = [];
   const seen = new Set();
+  const jobId = asString(result.job_id);
   function add(href, label) {
     if (!isSafeAssistantHref(href) || seen.has(href)) return;
     seen.add(href);
     links.push({href, label: label || ''});
   }
-  add(asString(result.ui_path), '');
-  if (target) add(asString(target.ui_path), '');
+  add(asString(result.ui_path), jobId);
+  if (target) add(asString(target.ui_path), jobId);
   const engagementId = asString(result.engagement_id);
   if (engagementId) {
     add(`/engagements?id=${encodeURIComponent(engagementId)}`, engagementId);
@@ -425,8 +466,6 @@ export function assistantResultLinks(action) {
   if (playbookRunId) {
     add(`/playbooks?run=${encodeURIComponent(playbookRunId)}`, playbookRunId);
   }
-  const reportId = asString(result.report_id);
-  if (reportId) add(`/reports?id=${encodeURIComponent(reportId)}`, reportId);
   return links;
 }
 

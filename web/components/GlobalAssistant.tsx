@@ -8,6 +8,7 @@ import {
   apiFetch,
   apiPaths,
   createAssistantThread,
+  getAssistantThread,
   listAssistantActions,
   listAssistantMessages,
   postAssistantMessage,
@@ -23,6 +24,9 @@ import {
   parseAssistantEventKind,
   isAssistantEventKind,
   assistantPendingCount,
+  assistantTextLength,
+  isActiveAssistantThread,
+  isCurrentAssistantRequest,
 } from '@/lib/assistantUi.mjs';
 import {formatDateTimeLocal, humanizeEnum} from '@/lib/format';
 import {errorMessage} from '@/lib/run';
@@ -102,6 +106,9 @@ export default function GlobalAssistant() {
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
   const threadsLoadedRef = useRef(false);
+  const conversationRequestRef = useRef(0);
+  const activeThreadIdRef = useRef(activeThread?.id ?? '');
+  activeThreadIdRef.current = activeThread?.id ?? '';
 
   const orderedActions = useMemo(() => orderAssistantActions(actions), [actions]);
   const pendingCount = useMemo(() => assistantPendingCount(actions), [actions]);
@@ -126,11 +133,21 @@ export default function GlobalAssistant() {
     window.setTimeout(() => launcherRef.current?.focus(), 0);
   }
 
-  async function loadConversation(threadId: string) {
+  async function loadConversation(threadId: string, requestId: number) {
     const [messageList, actionList] = await Promise.all([
       listAssistantMessages(threadId, {limit: 100}),
       listAssistantActions(threadId, {limit: 20}),
     ]);
+    if (
+      !isCurrentAssistantRequest(
+        requestId,
+        conversationRequestRef.current,
+        threadId,
+        activeThreadIdRef.current,
+      )
+    ) {
+      return;
+    }
     setMessages(messageList);
     setActions(actionList);
     setLiveError('');
@@ -147,10 +164,25 @@ export default function GlobalAssistant() {
       try {
         const list = await fetchAssistantThreads();
         if (cancelled) return;
-        setThreads(list);
         const storedId = readStoredThreadId();
-        const stored = storedId ? list.find((thread) => thread.id === storedId) : undefined;
-        const selected = stored ?? list[0] ?? null;
+        let stored = storedId ? list.find((thread) => thread.id === storedId) : undefined;
+        let threadList = list;
+        if (storedId && !stored) {
+          try {
+            const fetched = await getAssistantThread(storedId);
+            if (cancelled) return;
+            if (fetched?.id === storedId) {
+              stored = fetched;
+              threadList = [fetched, ...list];
+            }
+          } catch {
+            // Stored thread is gone; fall back to the newest thread.
+          }
+        }
+        if (cancelled) return;
+        setThreads(threadList);
+        const selected = stored ?? threadList[0] ?? null;
+        activeThreadIdRef.current = selected?.id ?? '';
         setActiveThread(selected);
         if (selected) writeStoredThreadId(selected.id);
         else {
@@ -183,24 +215,48 @@ export default function GlobalAssistant() {
   }, [ready, token]);
 
   useEffect(() => {
-    if (!open || !ready || !token || !activeThread?.id) {
-      if (!activeThread?.id) {
+    const threadId = activeThread?.id ?? '';
+    if (!open || !ready || !token || !threadId) {
+      conversationRequestRef.current += 1;
+      if (!threadId) {
         setMessages([]);
         setActions([]);
         setLoadingMessages(false);
       }
       return;
     }
+    const requestId = conversationRequestRef.current + 1;
+    conversationRequestRef.current = requestId;
     let cancelled = false;
     setLoadingMessages(true);
     setError('');
     void (async () => {
       try {
-        await loadConversation(activeThread.id);
+        await loadConversation(threadId, requestId);
       } catch (err) {
-        if (!cancelled) setError(errorMessage(err));
+        if (
+          !cancelled &&
+          isCurrentAssistantRequest(
+            requestId,
+            conversationRequestRef.current,
+            threadId,
+            activeThreadIdRef.current,
+          )
+        ) {
+          setError(errorMessage(err));
+        }
       } finally {
-        if (!cancelled) setLoadingMessages(false);
+        if (
+          !cancelled &&
+          isCurrentAssistantRequest(
+            requestId,
+            conversationRequestRef.current,
+            threadId,
+            activeThreadIdRef.current,
+          )
+        ) {
+          setLoadingMessages(false);
+        }
       }
     })();
     return () => {
@@ -242,6 +298,8 @@ export default function GlobalAssistant() {
         if (timer) clearTimeout(timer);
         timer = setTimeout(() => {
           timer = null;
+          const requestId = conversationRequestRef.current + 1;
+          conversationRequestRef.current = requestId;
           void (async () => {
             try {
               const [messageList, actionList, threadList] = await Promise.all([
@@ -249,12 +307,25 @@ export default function GlobalAssistant() {
                 listAssistantActions(threadId, {limit: 20}),
                 fetchAssistantThreads(),
               ]);
-              if (cancelled) return;
+              if (
+                cancelled ||
+                !isCurrentAssistantRequest(
+                  requestId,
+                  conversationRequestRef.current,
+                  threadId,
+                  activeThreadIdRef.current,
+                )
+              ) {
+                return;
+              }
               setMessages(messageList);
               setActions(actionList);
               setThreads(threadList);
               const refreshed = threadList.find((thread) => thread.id === threadId);
-              if (refreshed) setActiveThread(refreshed);
+              if (refreshed) {
+                activeThreadIdRef.current = refreshed.id;
+                setActiveThread(refreshed);
+              }
               if (kind === 'assistant_reply' || kind.startsWith('assistant_action')) {
                 setSending(false);
               }
@@ -317,6 +388,8 @@ export default function GlobalAssistant() {
   }, [input, open]);
 
   function handleNewChat() {
+    conversationRequestRef.current += 1;
+    activeThreadIdRef.current = '';
     writeStoredThreadId(null);
     setActiveThread(null);
     setMessages([]);
@@ -336,29 +409,47 @@ export default function GlobalAssistant() {
     }
     const selected = threads.find((thread) => thread.id === threadId);
     if (!selected) return;
+    conversationRequestRef.current += 1;
+    activeThreadIdRef.current = selected.id;
     writeStoredThreadId(selected.id);
     setMessages([]);
     setActions([]);
     setActiveThread(selected);
     setSendError('');
+    setSending(false);
   }
 
   async function refreshAfterAction() {
     const threadId = activeThread?.id;
     if (!threadId) return;
+    const requestId = conversationRequestRef.current + 1;
+    conversationRequestRef.current = requestId;
     try {
       const [messageList, actionList, threadList] = await Promise.all([
         listAssistantMessages(threadId, {limit: 100}),
         listAssistantActions(threadId, {limit: 20}),
         fetchAssistantThreads(),
       ]);
+      if (
+        !isCurrentAssistantRequest(
+          requestId,
+          conversationRequestRef.current,
+          threadId,
+          activeThreadIdRef.current,
+        )
+      ) {
+        return;
+      }
       setMessages(messageList);
       setActions(actionList);
       setThreads(threadList);
       const refreshed = threadList.find((thread) => thread.id === threadId);
-      if (refreshed) setActiveThread(refreshed);
+      if (refreshed) {
+        activeThreadIdRef.current = refreshed.id;
+        setActiveThread(refreshed);
+      }
     } catch (err) {
-      setLiveError(errorMessage(err));
+      if (threadId === activeThreadIdRef.current) setLiveError(errorMessage(err));
     }
   }
 
@@ -367,8 +458,10 @@ export default function GlobalAssistant() {
     if (sending) return;
     const text = input.trim();
     if (text === '') return;
-    if (text.length > MAX_MESSAGE_LENGTH) {
-      setSendError(t('characterCount', {count: text.length, max: MAX_MESSAGE_LENGTH}));
+    if (assistantTextLength(text) > MAX_MESSAGE_LENGTH) {
+      setSendError(
+        t('characterCount', {count: assistantTextLength(text), max: MAX_MESSAGE_LENGTH}),
+      );
       return;
     }
     const detected = updateContext();
@@ -377,8 +470,14 @@ export default function GlobalAssistant() {
     setInput('');
     let thread = activeThread;
     if (!thread) {
+      const sendEpoch = conversationRequestRef.current;
       try {
         thread = await createAssistantThread({context: detected.context});
+        if (conversationRequestRef.current !== sendEpoch) {
+          setSending(false);
+          return;
+        }
+        activeThreadIdRef.current = thread.id;
         setActiveThread(thread);
         writeStoredThreadId(thread.id);
         setThreads((current) => [thread as AssistantThread, ...current]);
@@ -389,13 +488,15 @@ export default function GlobalAssistant() {
         return;
       }
     }
-    const optimistic = optimisticAssistantMessage({threadId: thread.id, text});
+    const sendThreadId = thread.id;
+    const optimistic = optimisticAssistantMessage({threadId: sendThreadId, text});
     setMessages((current) => [...current, optimistic]);
     try {
-      const response = await postAssistantMessage(thread.id, {
+      const response = await postAssistantMessage(sendThreadId, {
         text,
         context: detected.context,
       });
+      if (!isActiveAssistantThread(sendThreadId, activeThreadIdRef.current)) return;
       setMessages((current) => {
         const withoutOptimistic = current.filter((message) => message.id !== optimistic.id);
         if (response?.message && !withoutOptimistic.some((message) => message.id === response.message.id)) {
@@ -404,6 +505,7 @@ export default function GlobalAssistant() {
         return withoutOptimistic;
       });
     } catch (err) {
+      if (!isActiveAssistantThread(sendThreadId, activeThreadIdRef.current)) return;
       setMessages((current) => current.filter((message) => message.id !== optimistic.id));
       setInput(text);
       setSending(false);
@@ -451,7 +553,7 @@ export default function GlobalAssistant() {
           role="dialog"
           aria-labelledby="global-assistant-title"
           aria-busy={loadingThreads || loadingMessages || undefined}
-          className="fixed inset-x-2 bottom-2 z-50 flex max-h-[calc(100vh-1rem)] flex-col overflow-hidden rounded-card border border-border bg-surface shadow-xl sm:inset-x-auto sm:bottom-4 sm:right-4 sm:max-h-[min(40rem,calc(100vh-2rem))] sm:w-[min(28rem,calc(100vw-2rem))]"
+          className="fixed inset-x-2 bottom-2 z-50 flex max-h-[calc(100vh-1rem)] flex-col overflow-hidden rounded-card border border-border bg-surface shadow-xl supports-[height:100dvh]:max-h-[calc(100dvh-1rem)] sm:inset-x-auto sm:bottom-4 sm:right-4 sm:max-h-[min(40rem,calc(100vh-2rem))] sm:w-[min(28rem,calc(100vw-2rem))]"
         >
           <header className="space-y-2 border-b border-border p-3">
             <div className="flex items-start justify-between gap-2">
@@ -495,7 +597,7 @@ export default function GlobalAssistant() {
                 id="global-assistant-thread"
                 value={activeThread?.id ?? ''}
                 onChange={(event) => handleThreadChange(event.target.value)}
-                disabled={loadingThreads}
+                disabled={loadingThreads || sending}
                 className="h-8 min-w-0 flex-1 rounded-card border border-border bg-surface px-2 text-xs text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               >
                 <option value="">{loadingThreads ? t('loadingThreads') : t('newChat')}</option>
@@ -505,7 +607,13 @@ export default function GlobalAssistant() {
                   </option>
                 ))}
               </select>
-              <Button type="button" variant="secondary" size="sm" onClick={handleNewChat}>
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                disabled={loadingThreads || sending}
+                onClick={handleNewChat}
+              >
                 {t('newChat')}
               </Button>
             </div>
@@ -720,7 +828,7 @@ export default function GlobalAssistant() {
               <div className="space-y-0.5">
                 <p className="m-0 text-[11px] text-muted">{t('inputHint')}</p>
                 <p className="m-0 text-[11px] text-muted">
-                  {t('characterCount', {count: input.length, max: MAX_MESSAGE_LENGTH})}
+                  {t('characterCount', {count: assistantTextLength(input), max: MAX_MESSAGE_LENGTH})}
                 </p>
               </div>
               <Button

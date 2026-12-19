@@ -134,7 +134,8 @@ export type {
   ReportsListQuery,
   SystemLogsQuery,
   UsageStatsQuery,
-};export type UsageStatsParams = UsageStatsQuery;
+};
+export type UsageStatsParams = UsageStatsQuery;
 export type KBSearchParams = KBSearchQuery;
 
 export {ApiError, parseErrorEnvelope};

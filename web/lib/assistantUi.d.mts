@@ -32,8 +32,44 @@ export function assistantActionErrorKey(code: string): string;
 export function parseAssistantContent(value: unknown): AssistantParsedContent & {invalid: boolean};
 
 export function parseAssistantSummary(value: unknown): AssistantActionSummary;
+export type AssistantActionCardUiState = {
+  actionId: string;
+  review: boolean;
+  rejecting: boolean;
+  reason: string;
+  busy: boolean;
+  error: string;
+};
+
+export function assistantActionCardRefresh(
+  state: AssistantActionCardUiState | null,
+  nextActionId: string,
+): AssistantActionCardUiState;
+
+export function isCurrentAssistantRequest(
+  requestId: number,
+  latestRequestId: number,
+  threadId: string,
+  activeThreadId: string,
+): boolean;
+
+export function isActiveAssistantThread(threadId: string, activeThreadId: string): boolean;
+
+export function assistantTextLength(value: string): number;
+
+export function canConfirmAssistantAction(
+  action: AssistantAction | null | undefined,
+  summary: AssistantActionSummary | null | undefined,
+  busy?: boolean,
+): boolean;
+
 
 export function parseAssistantAction(value: unknown): AssistantAction | null;
+
+export function mergeAssistantActionResult(
+  action: unknown,
+  result: unknown,
+): AssistantAction | null;
 
 export function orderAssistantActions(values: unknown[]): AssistantAction[];
 

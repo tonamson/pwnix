@@ -13,6 +13,7 @@ import {
   ASSISTANT_CONSEQUENCE_KEYS,
   ASSISTANT_FIELD_LABEL_KEYS,
   ASSISTANT_STATUS_LABEL_KEYS,
+  assistantActionCardRefresh,
   assistantActionErrorKey,
   assistantActionTitleKey,
   assistantConsequenceKey,
@@ -20,8 +21,13 @@ import {
   assistantPendingCount,
   assistantResultLinks,
   assistantStatusKey,
+  assistantTextLength,
+  canConfirmAssistantAction,
+  isActiveAssistantThread,
   isAssistantEventKind,
+  isCurrentAssistantRequest,
   isSafeAssistantHref,
+  mergeAssistantActionResult,
   optimisticAssistantMessage,
   orderAssistantActions,
   parseAssistantAction,
@@ -132,6 +138,7 @@ test('assistant apiPaths build exact encoded routes and queries', () => {
   assert.ok(api.includes('apiPaths.assistantThreadMessages(threadId, params)'));
   assert.ok(api.includes('apiPaths.assistantActionConfirm(actionId)'));
   assert.ok(api.includes('apiPaths.assistantActionReject(actionId)'));
+  assert.ok(api.includes('};\nexport type UsageStatsParams'), 'api.ts keeps a newline before exported types');
   assert.ok(!api.includes('payload_json'), 'client API never accepts payload_json');
   assert.ok(!api.includes('console.log'), 'API client never logs bodies');
   for (const typeName of [
@@ -604,6 +611,82 @@ test('orderAssistantActions keeps pending oldest first and terminals newest firs
   assert.equal(assistantPendingCount([{status: 'succeeded'}]), 0);
 });
 
+test('action card refresh preserves same-id error/busy/reject state and resets on id change', () => {
+  const state = {
+    actionId: 'act-1',
+    review: true,
+    rejecting: true,
+    reason: 'not safe',
+    busy: true,
+    error: 'action_stale',
+  };
+  assert.equal(assistantActionCardRefresh(state, 'act-1'), state);
+  const preserved = assistantActionCardRefresh(state, 'act-1');
+  assert.equal(preserved.error, 'action_stale');
+  assert.equal(preserved.busy, true);
+  assert.equal(preserved.rejecting, true);
+  assert.equal(preserved.review, true);
+  assert.equal(preserved.reason, 'not safe');
+  assert.deepEqual(assistantActionCardRefresh(state, 'act-2'), {
+    actionId: 'act-2',
+    review: false,
+    rejecting: false,
+    reason: '',
+    busy: false,
+    error: '',
+  });
+});
+
+test('assistant request and send guards reject stale thread/request completions', () => {
+  assert.equal(isCurrentAssistantRequest(2, 2, 'thr-1', 'thr-1'), true);
+  assert.equal(isCurrentAssistantRequest(1, 2, 'thr-1', 'thr-1'), false);
+  assert.equal(isCurrentAssistantRequest(2, 2, 'thr-1', 'thr-2'), false);
+  assert.equal(isCurrentAssistantRequest(2, 2, '', ''), true);
+  assert.equal(isActiveAssistantThread('thr-1', 'thr-1'), true);
+  assert.equal(isActiveAssistantThread('thr-1', 'thr-2'), false);
+  assert.equal(isActiveAssistantThread('', ''), false);
+});
+
+test('confirm gating requires pending, complete summary and a payload hash', () => {
+  const action = makeAction();
+  const complete = parseAssistantSummary(action.summary_json);
+  assert.equal(canConfirmAssistantAction(action, complete, false), true);
+  assert.equal(canConfirmAssistantAction(action, complete, true), false);
+  assert.equal(canConfirmAssistantAction(action, {...complete, complete: false}, false), false);
+  assert.equal(canConfirmAssistantAction({...action, status: 'executing'}, complete, false), false);
+  assert.equal(canConfirmAssistantAction({...action, payload_hash: '  '}, complete, false), false);
+  assert.equal(canConfirmAssistantAction(null, complete, false), false);
+  assert.equal(canConfirmAssistantAction(action, null, false), false);
+  assert.equal(assistantTextLength('abc'), 3);
+  assert.equal(assistantTextLength('a😀'), 2);
+  assert.equal(assistantTextLength(''), 0);
+});
+
+test('confirm result merges above action result for contract result links', () => {
+  const action = makeAction({
+    status: 'succeeded',
+    result_json: {ui_path: '/runs?id=stale'},
+  });
+  const merged = mergeAssistantActionResult(action, {
+    run_id: 'run-1',
+    job_id: 'job-1',
+    ui_path: '/runs?id=run-1',
+  });
+  assert.ok(merged);
+  assert.deepEqual(merged.result_json, {
+    run_id: 'run-1',
+    job_id: 'job-1',
+    ui_path: '/runs?id=run-1',
+  });
+  const links = assistantResultLinks(merged);
+  assert.ok(links.some((link) => link.href === '/runs?id=run-1' && link.label === 'job-1'));
+  assert.ok(!links.some((link) => link.href === '/runs?id=stale'));
+  const fallback = mergeAssistantActionResult(action, null);
+  assert.ok(fallback);
+  assert.deepEqual(fallback.result_json, {ui_path: '/runs?id=stale'});
+  assert.equal(mergeAssistantActionResult(null, {run_id: 'run-1'}), null);
+});
+
 test('assistant labels, result links and event parsing stay safe', () => {
   for (const actionType of ACTION_TYPES) {
     assert.equal(assistantActionTitleKey(actionType), ASSISTANT_ACTION_TITLE_KEYS[actionType]);
@@ -641,16 +724,16 @@ test('assistant labels, result links and event parsing stay safe', () => {
       engagement_id: 'eng 1',
       run_id: 'run/1',
       playbook_run_id: 'pb-1',
-      report_id: 'rep-1',
+      job_id: 'job-1',
     },
   });
   const links = assistantResultLinks(action);
   assert.ok(links.every((link) => isSafeAssistantHref(link.href)));
-  assert.ok(links.some((link) => link.href === '/runs?id=run-1'));
+  assert.ok(links.some((link) => link.href === '/runs?id=run-1' && link.label === 'job-1'));
   assert.ok(links.some((link) => link.href === '/engagements?id=eng%201'));
   assert.ok(links.some((link) => link.href === '/runs?id=run%2F1'));
   assert.ok(links.some((link) => link.href === '/playbooks?run=pb-1'));
-  assert.ok(links.some((link) => link.href === '/reports?id=rep-1'));
+  assert.ok(!links.some((link) => link.href.startsWith('/reports')), 'no non-contract report_id fallback');
   const unsafe = assistantResultLinks(
     makeAction({
       status: 'succeeded',
@@ -1025,6 +1108,13 @@ test('GlobalAssistant and AssistantActionCard source follow the safety contract'
   assert.ok(globalAssistant.includes('orderAssistantActions'));
   assert.ok(globalAssistant.includes('parseAssistantEventKind'));
   assert.ok(globalAssistant.includes('isSafeAssistantHref') === false, 'href safety lives in helper');
+  assert.ok(globalAssistant.includes('isCurrentAssistantRequest'));
+  assert.ok(globalAssistant.includes('isActiveAssistantThread(sendThreadId, activeThreadIdRef.current)'));
+  assert.ok(globalAssistant.includes('sendEpoch'), 'thread creation is bound to the send epoch');
+  assert.ok(globalAssistant.includes('assistantTextLength(text) > MAX_MESSAGE_LENGTH'));
+  assert.ok(globalAssistant.includes('getAssistantThread(storedId)'));
+  assert.ok(globalAssistant.includes('disabled={loadingThreads || sending}'));
+  assert.ok(globalAssistant.includes('supports-[height:100dvh]:max-h-[calc(100dvh-1rem)]'));
   assert.ok(!globalAssistant.includes('dangerouslySetInnerHTML'));
   assert.ok(!globalAssistant.includes('setToken('));
   assert.ok(!globalAssistant.includes('Authorization'));
@@ -1037,7 +1127,12 @@ test('GlobalAssistant and AssistantActionCard source follow the safety contract'
   assert.ok(actionCard.includes('payload_hash: current.payload_hash'));
   assert.ok(actionCard.includes('reason: reason.trim() || undefined'));
   assert.ok(actionCard.includes('type="button"'));
-  assert.ok(actionCard.includes('disabled={!canConfirm || busy}'));
+  assert.ok(actionCard.includes('assistantActionCardRefresh(previous, action.id)'));
+  assert.ok(actionCard.includes('disabled={!canConfirm || busy || isExecuting}'));
+  assert.ok(actionCard.includes('loading={busy || isExecuting}'));
+  assert.ok(actionCard.includes('controlsVisible'));
+  assert.ok(actionCard.includes('canConfirmAssistantAction(current, summary, busy)'));
+  assert.ok(actionCard.includes('mergeAssistantActionResult(response.action, response.result)'));
   assert.ok(actionCard.includes('parseAssistantSummary'));
   assert.ok(actionCard.includes('assistantResultLinks'));
   assert.ok(!actionCard.includes('dangerouslySetInnerHTML'));
