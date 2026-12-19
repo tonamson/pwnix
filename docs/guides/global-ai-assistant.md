@@ -13,7 +13,7 @@ Open **Ask AI** from the launcher in the app shell. The panel is non-modal (`rol
 
 - Threads are global and independent of any engagement or run.
 - Page context (route, visible entity IDs, locale) is an advisory hint only. It is never authorization, scope proof or a substitute for a tool read.
-- The UI language follows the static UI locale. The operator may write Vietnamese or English; the assistant replies in the operator's language and may store Vietnamese chat text, reply text, thread titles and rejection reasons. Canonical documents, prompts, tool descriptions, generated summary labels/keys and audit events remain English; operator-supplied values inside summaries (notes, goals, reason text, scope notes and playbook parameter values) are preserved verbatim in the operator's language.
+- The UI language follows the static UI locale. The operator may write Vietnamese or English; the assistant replies in the operator's language and may store Vietnamese chat text, reply text, thread titles and rejection reasons. Canonical documents, prompts, tool descriptions, generated summary labels/keys and audit events remain English; operator-supplied values inside summaries (notes, goals, reason text, scope notes and playbook parameter values) are preserved in the operator's language, trimmed and bounded but never translated.
 - The browser stores only the last thread ID in `localStorage` (`rt.assistant.threadId`). Chat history and actions are server-side.
 - The panel streams thread events with SSE and can reconnect using `after_seq`.
 - Action cards render server-provided titles, fields, consequences, status and expiry. The browser never invents model-generated buttons or links.
@@ -103,7 +103,7 @@ The global assistant is a site-wide supervisor, not V3 Campaign Concierge. It do
 
 ## 6. Privacy and secret handling
 
-- Tool outputs, audit events and SSE payloads never include `payload_json`, model text, tool output, reason text, hashes (except action IDs) or secrets. Action summaries intentionally contain the operator-supplied values the operator is confirming, including notes, goals and reason text, but never `payload_json` or secret material.
+- Tool outputs, audit events and SSE payloads never include `payload_json`, model text, raw tool output, payload hashes or secret material. The action-read tools `get_assistant_action` and `list_assistant_actions` do return the bounded action summary, and that summary intentionally contains the operator-supplied values being confirmed, including notes, goals and reason text. Generated summary labels/keys remain English; operator values remain in their original language.
 - Vault/loot/provider/cloud/session/approval rows are read through bounded projections. Encrypted blobs and dedicated secret fields are omitted; free text is passed through the shared redactor.
 - Fake keys, bearer tokens, passwords and encrypted bytes are covered by the Task 9 secret sweep across read tools, action payloads/summaries, events, API responses and logs.
 - System and audit log lines are parsed and redacted; arbitrary raw lines are returned as bounded, untrusted strings.

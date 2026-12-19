@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -20,6 +21,8 @@ import (
 // Task 9 API security tests. They exercise the only mutation path (operator
 // confirm/reject) and prove terminal states, cross-thread isolation,
 // revalidation, caps and response/event redaction.
+
+var assistantAPIEncryptedBlob = []byte{0x00, 0xde, 0xad, 0xbe, 0xef, 0x10, 0x20, 0xff}
 
 func assistantActionEvents(t *testing.T, st interface {
 	ListEvents(context.Context, *string, int64, int) ([]domain.Event, error)
@@ -327,8 +330,11 @@ func TestAssistantActionCapsAndApprovalsNoAutoApproval(t *testing.T) {
 func TestAssistantSecurityActionPayloadNeverReturnedByAPI(t *testing.T) {
 	ts, st, token := newM3Env(t, &fakeRunController{})
 	threadID := assistantTestThread(t, st)
+	encryptedB64 := base64.StdEncoding.EncodeToString(assistantAPIEncryptedBlob)
 	secretPayload := domain.AssistantEngagementCreatePayload{
-		Name: "Payload Security", Notes: "password=securitysweeppassword token=securitysweeptoken",
+		Name: "Payload Security",
+		Notes: fmt.Sprintf("password=securitysweeppassword token=securitysweeptoken encrypted=%s",
+			encryptedB64),
 		Profile: domain.EngagementProfileWeb, Environment: domain.EnvironmentLab,
 	}
 	action := seedTypedAssistantAction(t, st, threadID, domain.AssistantActionEngagementCreate,
@@ -339,6 +345,7 @@ func TestAssistantSecurityActionPayloadNeverReturnedByAPI(t *testing.T) {
 	require.Equal(t, http.StatusOK, resp.StatusCode, string(data))
 	require.NotContains(t, string(data), "securitysweeppassword")
 	require.NotContains(t, string(data), "securitysweeptoken")
+	require.NotContains(t, string(data), encryptedB64)
 	require.NotContains(t, string(data), "payload_json")
 	require.NotContains(t, string(data), "target_key")
 	require.NotContains(t, string(data), "context_json")
@@ -353,6 +360,7 @@ func TestAssistantSecurityActionPayloadNeverReturnedByAPI(t *testing.T) {
 	require.Equal(t, http.StatusOK, resp.StatusCode, string(data))
 	require.NotContains(t, string(data), "securitysweeppassword")
 	require.NotContains(t, string(data), "securitysweeptoken")
+	require.NotContains(t, string(data), encryptedB64)
 	require.NotContains(t, string(data), "payload_json")
 	require.NotContains(t, string(data), "target_key")
 
@@ -365,6 +373,7 @@ func TestAssistantSecurityActionPayloadNeverReturnedByAPI(t *testing.T) {
 	require.Equal(t, "action_stale", errorCode(t, data))
 	require.NotContains(t, string(data), "securitysweeppassword")
 	require.NotContains(t, string(data), "securitysweeptoken")
+	require.NotContains(t, string(data), encryptedB64)
 	require.NotContains(t, string(data), stale.PayloadHash)
 
 	events, err := st.ListEvents(context.Background(), nil, 0, 1000)
@@ -375,6 +384,7 @@ func TestAssistantSecurityActionPayloadNeverReturnedByAPI(t *testing.T) {
 		}
 		require.NotContains(t, ev.PayloadJSON, "securitysweeppassword")
 		require.NotContains(t, ev.PayloadJSON, "securitysweeptoken")
+		require.NotContains(t, ev.PayloadJSON, encryptedB64)
 	}
 }
 
