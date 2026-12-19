@@ -187,6 +187,10 @@ type Config struct {
 	Redactor *vault.Redactor
 	// Verify is the canonical findings/evidence verification service.
 	Verify *verify.Service
+	// LogDir is the directory containing rotating rtd/rtw JSONL system logs
+	// read by the global assistant's list_system_logs tool. Empty disables the
+	// tool with a stable unavailable result.
+	LogDir string
 	// SessionTTL is the default session lifetime. Zero/negative defaults to
 	// 60 minutes.
 	SessionTTL time.Duration
@@ -246,6 +250,8 @@ type Engine struct {
 	Redactor *vault.Redactor
 	// Verify is the canonical findings/evidence verification service.
 	Verify *verify.Service
+	// LogDir is the directory containing rotating rtd/rtw JSONL system logs.
+	LogDir string
 	// SessionTTL is the default session lifetime (default 60m).
 	SessionTTL time.Duration
 	// SessionOpHandlers registers additive session operations for later phases.
@@ -325,6 +331,7 @@ func New(cfg Config) *Engine {
 		Vault:              cfg.Vault,
 		Redactor:           cfg.Redactor,
 		Verify:             cfg.Verify,
+		LogDir:             cfg.LogDir,
 		SessionTTL:         cfg.SessionTTL,
 		SessionOpHandlers:  cfg.SessionOpHandlers,
 	}
