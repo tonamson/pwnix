@@ -21,6 +21,10 @@ func TestSupervisorKnowledgeToolsDelegateReadOnly(t *testing.T) {
 	assert.Equal(t, fake.output, out)
 	require.Len(t, fake.requests, 1)
 	assert.Equal(t, attackkb.ToolKnowledgeAttackSearch, fake.requests[0].ToolName)
+	assert.Equal(t, "supervisor", fake.requests[0].Role)
+	assert.Equal(t, testEngagementID, fake.requests[0].EngagementID)
+	assert.Equal(t, "thread-1", fake.requests[0].ThreadID)
+	assert.Empty(t, fake.requests[0].RunID)
 	assert.JSONEq(t, `{"query":"path traversal","limit":5}`, string(fake.requests[0].Args))
 	assert.Empty(t, h.tools.snapshot(), "supervisor knowledge search must not touch the sandbox")
 
@@ -29,6 +33,9 @@ func TestSupervisorKnowledgeToolsDelegateReadOnly(t *testing.T) {
 	assert.Equal(t, fake.output, out)
 	require.Len(t, fake.requests, 2)
 	assert.Equal(t, attackkb.ToolKnowledgeAttackGet, fake.requests[1].ToolName)
+	assert.Equal(t, "supervisor", fake.requests[1].Role)
+	assert.Equal(t, testEngagementID, fake.requests[1].EngagementID)
+	assert.Equal(t, "thread-1", fake.requests[1].ThreadID)
 	assert.JSONEq(t, `{"id":"idea_12345678","include_doc":true}`, string(fake.requests[1].Args))
 	assert.Empty(t, h.tools.snapshot())
 }

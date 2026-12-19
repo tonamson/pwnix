@@ -1,6 +1,7 @@
 package agents
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -344,11 +345,38 @@ var (
 	knowledgeAttackIDPattern  = regexp.MustCompile(`^(idea|kdoc)_[A-Za-z0-9-]{8,64}$`)
 )
 
+var knowledgeAttackSearchFields = map[string]bool{
+	"query": true, "target_context": true, "stack": true, "vuln_class": true,
+	"cwe": true, "cve_id": true, "tool": true, "tactic": true, "limit": true,
+}
+
+var knowledgeAttackGetFields = map[string]bool{"id": true, "include_doc": true}
+
 func withinKnowledgeAttackRunes(s string, max int) bool {
 	return utf8.RuneCountInString(s) <= max
 }
 
+func parseKnowledgeAttackObject(raw string, allowed map[string]bool) (map[string]json.RawMessage, error) {
+	var fields map[string]json.RawMessage
+	if err := parseStrictJSON(raw, &fields); err != nil {
+		return nil, err
+	}
+	for key, value := range fields {
+		if !allowed[key] {
+			return nil, fmt.Errorf("unknown field %q", key)
+		}
+		if bytes.Equal(bytes.TrimSpace(value), []byte("null")) {
+			return nil, fmt.Errorf("%s must not be null", key)
+		}
+	}
+	return fields, nil
+}
+
 func validateKnowledgeAttackSearchArgs(raw string) (json.RawMessage, error) {
+	fields, err := parseKnowledgeAttackObject(raw, knowledgeAttackSearchFields)
+	if err != nil {
+		return nil, err
+	}
 	var args knowledgeAttackSearchArgs
 	if err := parseStrictJSON(raw, &args); err != nil {
 		return nil, err
@@ -360,11 +388,22 @@ func validateKnowledgeAttackSearchArgs(raw string) (json.RawMessage, error) {
 	args.CVEID = strings.TrimSpace(args.CVEID)
 	args.Tool = strings.TrimSpace(args.Tool)
 	args.Tactic = strings.TrimSpace(args.Tactic)
+	for key, value := range map[string]string{
+		"query": args.Query, "target_context": args.TargetContext, "vuln_class": args.VulnClass,
+		"cwe": args.CWE, "cve_id": args.CVEID, "tool": args.Tool, "tactic": args.Tactic,
+	} {
+		if _, present := fields[key]; present && value == "" {
+			return nil, fmt.Errorf("%s must not be empty", key)
+		}
+	}
 	for i := range args.Stack {
 		args.Stack[i] = strings.TrimSpace(args.Stack[i])
 		if args.Stack[i] == "" || !withinKnowledgeAttackRunes(args.Stack[i], 128) {
 			return nil, errors.New("stack entries must be 1-128 characters")
 		}
+	}
+	if _, present := fields["stack"]; present && len(args.Stack) == 0 {
+		return nil, errors.New("stack must not be empty")
 	}
 	if len(args.Stack) > 10 {
 		return nil, errors.New("stack supports at most 10 entries")
@@ -391,18 +430,25 @@ func validateKnowledgeAttackSearchArgs(raw string) (json.RawMessage, error) {
 	if !withinKnowledgeAttackRunes(args.Tool, 64) || !withinKnowledgeAttackRunes(args.Tactic, 64) {
 		return nil, errors.New("tool/tactic must be at most 64 characters")
 	}
-	if args.Limit < 0 || args.Limit > 20 {
+	if _, present := fields["limit"]; present && (args.Limit < 1 || args.Limit > 20) {
 		return nil, errors.New("limit must be between 1 and 20")
 	}
 	return json.Marshal(args)
 }
 
 func validateKnowledgeAttackGetArgs(raw string) (json.RawMessage, error) {
+	fields, err := parseKnowledgeAttackObject(raw, knowledgeAttackGetFields)
+	if err != nil {
+		return nil, err
+	}
 	var args knowledgeAttackGetArgs
 	if err := parseStrictJSON(raw, &args); err != nil {
 		return nil, err
 	}
 	args.ID = strings.TrimSpace(args.ID)
+	if _, present := fields["id"]; present && args.ID == "" {
+		return nil, errors.New("id must not be empty")
+	}
 	if !knowledgeAttackIDPattern.MatchString(args.ID) {
 		return nil, errors.New("id must be idea_* or kdoc_* with 8-64 alphanumeric characters")
 	}

@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"strings"
 
+	"rtresearch/internal/agents"
 	"rtresearch/internal/attackkb"
 )
 
@@ -21,22 +22,47 @@ const (
 )
 
 type attackIdeasDigestItem struct {
-	ID            string                   `json:"id"`
-	DocID         string                   `json:"doc_id,omitempty"`
-	CVEIDs        []string                 `json:"cve_ids,omitempty"`
-	Title         string                   `json:"title"`
-	VulnClass     string                   `json:"vuln_class,omitempty"`
-	CWE           []string                 `json:"cwe,omitempty"`
-	Tools         []string                 `json:"tools,omitempty"`
-	Confidence    float64                  `json:"confidence,omitempty"`
-	Applicability string                   `json:"applicability,omitempty"`
-	Hypothesis    string                   `json:"hypothesis,omitempty"`
-	Probes        []attackIdeasDigestProbe `json:"probes,omitempty"`
+	ID             string                       `json:"id"`
+	DocID          string                       `json:"doc_id,omitempty"`
+	CVEIDs         []string                     `json:"cve_ids,omitempty"`
+	Title          string                       `json:"title"`
+	VulnClass      string                       `json:"vuln_class,omitempty"`
+	CWE            []string                     `json:"cwe,omitempty"`
+	Tools          []string                     `json:"tools,omitempty"`
+	Confidence     float64                      `json:"confidence,omitempty"`
+	Applicability  string                       `json:"applicability,omitempty"`
+	Trust          string                       `json:"trust,omitempty"`
+	AppliesWhen    []string                     `json:"applies_when,omitempty"`
+	TargetClues    []string                     `json:"target_clues,omitempty"`
+	SourceSignals  []string                     `json:"source_code_signals,omitempty"`
+	GrepHeuristics []string                     `json:"grep_heuristics,omitempty"`
+	Hypothesis     string                       `json:"hypothesis,omitempty"`
+	Probes         []attackIdeasDigestProbe     `json:"probes,omitempty"`
+	Citations      []attackIdeasDigestCitation  `json:"citations,omitempty"`
+	Provenance     *attackIdeasDigestProvenance `json:"provenance,omitempty"`
 }
 
 type attackIdeasDigestProbe struct {
 	Tool   string `json:"tool,omitempty"`
 	Intent string `json:"intent,omitempty"`
+}
+
+type attackIdeasDigestCitation struct {
+	Title      string `json:"title,omitempty"`
+	URL        string `json:"url,omitempty"`
+	ArtifactID string `json:"artifact_id,omitempty"`
+	SHA256     string `json:"sha256,omitempty"`
+}
+
+type attackIdeasDigestProvenance struct {
+	CVEID             string `json:"cve_id,omitempty"`
+	DocVersion        int    `json:"doc_version,omitempty"`
+	ProviderProfileID string `json:"provider_profile_id,omitempty"`
+	Model             string `json:"model,omitempty"`
+	PromptVersion     string `json:"prompt_version,omitempty"`
+	SchemaVersion     string `json:"schema_version,omitempty"`
+	SourceHash        string `json:"source_hash,omitempty"`
+	ContentHash       string `json:"content_hash,omitempty"`
 }
 
 type attackIdeasDigestPayload struct {
@@ -48,12 +74,25 @@ type attackIdeasDigestPayload struct {
 	Truncated     bool                    `json:"truncated,omitempty"`
 }
 
+// attackDigestScope threads run/engagement attribution from the scheduler into
+// the planner digest so the corpus audit event is scoped like worker calls.
+type attackDigestScope struct {
+	RunID        string
+	NodeID       string
+	EngagementID string
+}
+
 // attackIdeasDigest performs the planner's bounded knowledge_attack_search
 // pre-fetch and returns a compact, untrusted digest for PlannerRequest.
 // Empty/unavailable corpus and tool errors are non-fatal: planning continues
 // without a digest. It never uses approvals, the sandbox or the network.
-func (e *Engine) attackIdeasDigest(ctx context.Context, goal, engagementSummary string) string {
+func (e *Engine) attackIdeasDigest(ctx context.Context, goal, engagementSummary string, scopes ...attackDigestScope) string {
 	if e == nil || e.AttackKB == nil {
+		return ""
+	}
+	spec, ok := LookupInternalTool(attackkb.ToolKnowledgeAttackSearch)
+	if !ok || !internalToolAllowsRole(spec.Roles, agents.RolePlanner) {
+		slog.Default().Warn("engine: attack ideas digest tool is not visible to the planner role")
 		return ""
 	}
 	query := strings.TrimSpace(strings.Join([]string{
@@ -77,9 +116,17 @@ func (e *Engine) attackIdeasDigest(ctx context.Context, goal, engagementSummary 
 		slog.Default().Warn("engine: invalid attack ideas digest request", "error", err)
 		return ""
 	}
+	var scope attackDigestScope
+	if len(scopes) > 0 {
+		scope = scopes[0]
+	}
 	res, err := e.AttackKB.Execute(ctx, attackkb.Request{
-		ToolName: attackkb.ToolKnowledgeAttackSearch,
-		Args:     canonical,
+		ToolName:     attackkb.ToolKnowledgeAttackSearch,
+		Args:         canonical,
+		RunID:        scope.RunID,
+		NodeID:       scope.NodeID,
+		Role:         agents.RolePlanner,
+		EngagementID: scope.EngagementID,
 	})
 	if err != nil {
 		if ctx != nil && ctx.Err() != nil {
@@ -119,17 +166,24 @@ func compactAttackIdeasDigest(output string) (string, error) {
 			break
 		}
 		out.Items = append(out.Items, attackIdeasDigestItem{
-			ID:            truncateRunes(item.ID, 128),
-			DocID:         truncateRunes(item.DocID, 128),
-			CVEIDs:        clipDigestStrings(item.CVEIDs, 5, 32),
-			Title:         truncateRunes(item.Title, 200),
-			VulnClass:     truncateRunes(item.VulnClass, 128),
-			CWE:           clipDigestStrings(item.CWE, 8, 32),
-			Tools:         clipDigestStrings(item.Tools, 8, 64),
-			Confidence:    item.Confidence,
-			Applicability: truncateRunes(item.Applicability, 32),
-			Hypothesis:    truncateRunes(item.AttackHypothesis, 400),
-			Probes:        clipDigestProbes(item.SuggestedProbes),
+			ID:             truncateRunes(item.ID, 128),
+			DocID:          truncateRunes(item.DocID, 128),
+			CVEIDs:         clipDigestStrings(item.CVEIDs, 5, 32),
+			Title:          truncateRunes(item.Title, 200),
+			VulnClass:      truncateRunes(item.VulnClass, 128),
+			CWE:            clipDigestStrings(item.CWE, 8, 32),
+			Tools:          clipDigestStrings(item.Tools, 8, 64),
+			Confidence:     item.Confidence,
+			Applicability:  truncateRunes(item.Applicability, 32),
+			Trust:          truncateRunes(item.Trust, 32),
+			AppliesWhen:    clipDigestStrings(item.AppliesWhen, 6, 300),
+			TargetClues:    clipDigestStrings(item.TargetClues, 6, 300),
+			SourceSignals:  clipDigestStrings(item.SourceSignals, 6, 300),
+			GrepHeuristics: clipDigestStrings(item.GrepHeuristics, 6, 300),
+			Hypothesis:     truncateRunes(item.AttackHypothesis, 400),
+			Probes:         clipDigestProbes(item.SuggestedProbes),
+			Citations:      clipDigestCitations(item.Citations),
+			Provenance:     clipDigestProvenance(item.Provenance),
 		})
 	}
 	out.Count = len(out.Items)
@@ -165,6 +219,41 @@ func clipDigestProbes(probes []attackkb.Probe) []attackIdeasDigestProbe {
 		}
 	}
 	return out
+}
+
+func clipDigestCitations(citations []attackkb.Citation) []attackIdeasDigestCitation {
+	if len(citations) == 0 {
+		return nil
+	}
+	if len(citations) > 5 {
+		citations = citations[:5]
+	}
+	out := make([]attackIdeasDigestCitation, len(citations))
+	for i, citation := range citations {
+		out[i] = attackIdeasDigestCitation{
+			Title:      truncateRunes(citation.Title, 160),
+			URL:        truncateRunes(citation.URL, 400),
+			ArtifactID: truncateRunes(citation.ArtifactID, 128),
+			SHA256:     truncateRunes(citation.SHA256, 64),
+		}
+	}
+	return out
+}
+
+func clipDigestProvenance(provenance attackkb.Provenance) *attackIdeasDigestProvenance {
+	if provenance == (attackkb.Provenance{}) {
+		return nil
+	}
+	return &attackIdeasDigestProvenance{
+		CVEID:             truncateRunes(provenance.CVEID, 32),
+		DocVersion:        provenance.DocVersion,
+		ProviderProfileID: truncateRunes(provenance.ProviderProfileID, 128),
+		Model:             truncateRunes(provenance.Model, 128),
+		PromptVersion:     truncateRunes(provenance.PromptVersion, 64),
+		SchemaVersion:     truncateRunes(provenance.SchemaVersion, 32),
+		SourceHash:        truncateRunes(provenance.SourceHash, 64),
+		ContentHash:       truncateRunes(provenance.ContentHash, 64),
+	}
 }
 
 func marshalBoundedAttackDigest(out attackIdeasDigestPayload) (string, error) {

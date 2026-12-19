@@ -704,6 +704,7 @@ func (e *Engine) runInternalToolExecution(
 		EngagementID:  run.EngagementID,
 		RunID:         run.ID,
 		NodeID:        node.ID,
+		Role:          node.AgentRole,
 		ToolName:      toolName,
 		CanonicalArgs: canonicalArgs,
 		ApprovalID:    approvalID,

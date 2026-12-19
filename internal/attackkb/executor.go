@@ -21,6 +21,11 @@ type Request struct {
 	Args     json.RawMessage
 	RunID    string
 	NodeID   string
+	// Role, EngagementID and ThreadID are audit attribution. They never affect
+	// retrieval and are only emitted as bounded metadata in the audit event.
+	Role         string
+	EngagementID string
+	ThreadID     string
 }
 
 // Result is the serialized compact JSON output of an attack corpus tool.
@@ -141,8 +146,10 @@ func (d *Default) Execute(ctx context.Context, req Request) (Result, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	started := time.Now()
 	canonical, err := ValidateArgs(req.ToolName, req.Args)
 	if err != nil {
+		d.audit(ctx, req, "invalid_arguments", req.Args, "", started)
 		return Result{}, &ToolError{Code: "invalid_arguments", Message: err.Error(), Err: ErrInvalid}
 	}
 	var output string
@@ -150,6 +157,7 @@ func (d *Default) Execute(ctx context.Context, req Request) (Result, error) {
 	case ToolKnowledgeAttackSearch:
 		var args searchArgs
 		if err := decodeStrict(canonical, &args); err != nil {
+			d.audit(ctx, req, "invalid_arguments", canonical, "", started)
 			return Result{}, &ToolError{Code: "invalid_arguments", Message: err.Error(), Err: ErrInvalid}
 		}
 		res, serr := d.Search(ctx, SearchQuery{
@@ -164,54 +172,167 @@ func (d *Default) Execute(ctx context.Context, req Request) (Result, error) {
 			Limit:         args.Limit,
 		})
 		if serr != nil {
+			d.audit(ctx, req, "error", canonical, "", started)
 			return Result{}, d.sanitizeErr(serr)
 		}
 		output, err = d.encodeSearch(res)
 	case ToolKnowledgeAttackGet:
 		var args getArgs
 		if err := decodeStrict(canonical, &args); err != nil {
+			d.audit(ctx, req, "invalid_arguments", canonical, "", started)
 			return Result{}, &ToolError{Code: "invalid_arguments", Message: err.Error(), Err: ErrInvalid}
 		}
 		res, gerr := d.Get(ctx, args.ID, args.IncludeDoc)
 		if gerr != nil {
+			d.audit(ctx, req, "error", canonical, "", started)
 			return Result{}, d.sanitizeErr(gerr)
 		}
 		output, err = d.encodeGet(res)
 	default:
+		d.audit(ctx, req, "unknown_tool", canonical, "", started)
 		return Result{}, &ToolError{Code: "unknown_tool", Message: fmt.Sprintf("unknown attack corpus tool %q", req.ToolName), Err: ErrInvalid}
 	}
 	if err != nil {
+		d.audit(ctx, req, "error", canonical, "", started)
 		return Result{}, fmt.Errorf("attackkb: encode %s result: %w", req.ToolName, err)
 	}
-	d.audit(ctx, req, "ok")
+	d.audit(ctx, req, "ok", canonical, output, started)
 	return Result{Output: output}, nil
 }
 
-// audit appends a best-effort hash-only tool audit event. Query text never
-// enters the event payload; only the canonical argument SHA-256 does.
-func (d *Default) audit(ctx context.Context, req Request, status string) {
-	if d == nil || d.Store == nil || strings.TrimSpace(req.RunID) == "" {
+// audit appends a best-effort hash-only tool audit event. Query/content text
+// never enters the payload; only canonical argument hashes, bounded filter
+// metadata and result counts do. Events are emitted for run-scoped planner
+// calls and engagement/thread-scoped supervisor calls.
+func (d *Default) audit(ctx context.Context, req Request, status string, args json.RawMessage, output string, started time.Time) {
+	runID := strings.TrimSpace(req.RunID)
+	engagementID := strings.TrimSpace(req.EngagementID)
+	threadID := strings.TrimSpace(req.ThreadID)
+	if d == nil || d.Store == nil || (runID == "" && engagementID == "" && threadID == "") {
 		return
 	}
-	sum := sha256.Sum256(req.Args)
-	payload, err := json.Marshal(map[string]any{
+	sum := sha256.Sum256(args)
+	payload := map[string]any{
 		"tool_name":   req.ToolName,
 		"args_sha256": hex.EncodeToString(sum[:]),
 		"status":      status,
-	})
+	}
+	if role := strings.TrimSpace(req.Role); role != "" {
+		payload["role"] = role
+	}
+	if runID != "" {
+		payload["run_id"] = runID
+	}
+	if nodeID := strings.TrimSpace(req.NodeID); nodeID != "" {
+		payload["node_id"] = nodeID
+	}
+	if engagementID != "" {
+		payload["engagement_id"] = engagementID
+	}
+	if threadID != "" {
+		payload["thread_id"] = threadID
+	}
+	if queryHash := attackQueryHash(req.ToolName, args); queryHash != "" {
+		payload["query_sha256"] = queryHash
+	}
+	if filters := attackFilters(req.ToolName, args); len(filters) > 0 {
+		payload["filters"] = filters
+	}
+	count, total := attackResultCount(req.ToolName, output)
+	payload["result_count"] = count
+	if total > 0 {
+		payload["total"] = total
+	}
+	payload["duration_ms"] = time.Since(started).Milliseconds()
+	raw, err := json.Marshal(payload)
 	if err != nil {
 		return
 	}
-	runID := req.RunID
+	var runPtr *string
+	if runID != "" {
+		runPtr = &runID
+	}
 	_, _ = d.Store.AppendEvent(ctx, domain.Event{
-		RunID:       &runID,
+		RunID:       runPtr,
 		Ts:          time.Now().UTC(),
 		Kind:        "knowledge_attack_tool",
 		ActorType:   string(domain.EventActorTool),
 		ActorID:     req.ToolName,
-		NodeID:      req.NodeID,
-		PayloadJSON: string(payload),
+		NodeID:      strings.TrimSpace(req.NodeID),
+		PayloadJSON: string(raw),
 	})
+}
+
+func attackQueryHash(toolName string, args json.RawMessage) string {
+	if toolName != ToolKnowledgeAttackSearch {
+		return ""
+	}
+	var parsed searchArgs
+	if err := json.Unmarshal(args, &parsed); err != nil {
+		return ""
+	}
+	query := strings.TrimSpace(parsed.Query)
+	if query == "" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(query))
+	return hex.EncodeToString(sum[:])
+}
+
+func attackFilters(toolName string, args json.RawMessage) map[string]any {
+	filters := map[string]any{}
+	switch toolName {
+	case ToolKnowledgeAttackSearch:
+		var parsed searchArgs
+		if err := json.Unmarshal(args, &parsed); err != nil {
+			return filters
+		}
+		for key, value := range map[string]string{
+			"cve_id":     parsed.CVEID,
+			"cwe":        parsed.CWE,
+			"tool":       parsed.Tool,
+			"tactic":     parsed.Tactic,
+			"vuln_class": parsed.VulnClass,
+		} {
+			if strings.TrimSpace(value) != "" {
+				filters[key] = value
+			}
+		}
+		if parsed.Limit > 0 {
+			filters["limit"] = parsed.Limit
+		}
+		if len(parsed.Stack) > 0 {
+			filters["stack_count"] = len(parsed.Stack)
+		}
+	case ToolKnowledgeAttackGet:
+		var parsed getArgs
+		if err := json.Unmarshal(args, &parsed); err != nil {
+			return filters
+		}
+		filters["include_doc"] = parsed.IncludeDoc
+	}
+	return filters
+}
+
+func attackResultCount(toolName, output string) (count, total int) {
+	if strings.TrimSpace(output) == "" {
+		return 0, 0
+	}
+	switch toolName {
+	case ToolKnowledgeAttackSearch:
+		var parsed struct {
+			Items []json.RawMessage `json:"items"`
+			Total int               `json:"total"`
+		}
+		if err := json.Unmarshal([]byte(output), &parsed); err != nil {
+			return 0, 0
+		}
+		return len(parsed.Items), parsed.Total
+	case ToolKnowledgeAttackGet:
+		return 1, 1
+	default:
+		return 0, 0
+	}
 }
 
 func (d *Default) encodeSearch(res SearchResult) (string, error) {

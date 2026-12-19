@@ -33,7 +33,7 @@ func (f *digestAttackKB) Execute(_ context.Context, req attackkb.Request) (attac
 
 func TestPlannerInjectsBoundedAttackIdeasDigest(t *testing.T) {
 	ideas := `{"schema_version":"knowledge_attack_v1","items":[
-		{"id":"idea_aaaaaaaa","doc_id":"kdoc_aaaaaaaa","cve_ids":["CVE-2025-1111"],"title":"Deserialization gadget chain","vuln_class":"deserialization","attack_hypothesis":"reachable unsafe deserializer","confidence":0.8,"applicability":"high","cwe":["CWE-502"],"tools":["http_fetch","poc_runner"],"suggested_probes":[{"tool":"http_fetch","intent":"fetch serialized endpoint"},{"tool":"poc_runner","intent":"safe marker only"}]},
+		{"id":"idea_aaaaaaaa","doc_id":"kdoc_aaaaaaaa","cve_ids":["CVE-2025-1111"],"title":"Deserialization gadget chain","vuln_class":"deserialization","applies_when":["signed session cookie decoded server-side"],"target_clues":["X-Deserialize header"],"source_code_signals":["ObjectInputStream.readObject"],"grep_heuristics":["readObject\\("],"attack_hypothesis":"reachable unsafe deserializer","confidence":0.8,"applicability":"high","trust":"verified","cwe":["CWE-502"],"tools":["http_fetch","poc_runner"],"citations":[{"title":"Vendor advisory","url":"https://vendor.example/advisory","sha256":"abc123"}],"provenance":{"cve_id":"CVE-2025-1111","doc_version":2,"provider_profile_id":"prof-1","model":"model-1","prompt_version":"distill_v1","schema_version":"1"},"content_hash":"deadbeef","suggested_probes":[{"tool":"http_fetch","intent":"fetch serialized endpoint"},{"tool":"poc_runner","intent":"safe marker only"}]},
 		{"id":"idea_bbbbbbbb","doc_id":"kdoc_bbbbbbbb","cve_ids":["CVE-2025-2222"],"title":"Path traversal upload","vuln_class":"path traversal","attack_hypothesis":"filename traversal reaches storage","confidence":0.6,"applicability":"medium","cwe":["CWE-22"],"tools":["ffuf"]}
 	]}`
 
@@ -62,10 +62,22 @@ func TestPlannerInjectsBoundedAttackIdeasDigest(t *testing.T) {
 		assert.Contains(t, user, "Deserialization gadget chain")
 		assert.Contains(t, user, "Path traversal upload")
 		assert.Contains(t, user, "CVE-2025-1111")
+		assert.Contains(t, user, `"trust":"verified"`)
+		assert.Contains(t, user, "Vendor advisory")
+		assert.Contains(t, user, "https://vendor.example/advisory")
+		assert.Contains(t, user, `"provider_profile_id":"prof-1"`)
+		assert.Contains(t, user, "signed session cookie decoded server-side")
+		assert.Contains(t, user, "X-Deserialize header")
+		assert.Contains(t, user, "ObjectInputStream.readObject")
+		assert.Contains(t, user, `readObject\\(`)
 		assert.LessOrEqual(t, len(user), attackIdeasDigestMaxBytes+4096, "digest plus prompt framing stays bounded")
 
 		require.Len(t, fake.requests, 1)
 		assert.Equal(t, attackkb.ToolKnowledgeAttackSearch, fake.requests[0].ToolName)
+		assert.Equal(t, agents.RolePlanner, fake.requests[0].Role)
+		assert.Equal(t, run.ID, fake.requests[0].RunID)
+		assert.Equal(t, planNode.ID, fake.requests[0].NodeID)
+		assert.Equal(t, run.EngagementID, fake.requests[0].EngagementID)
 		var args map[string]any
 		require.NoError(t, json.Unmarshal(fake.requests[0].Args, &args))
 		assert.EqualValues(t, 5, args["limit"])
@@ -75,6 +87,9 @@ func TestPlannerInjectsBoundedAttackIdeasDigest(t *testing.T) {
 		require.NotEmpty(t, digest)
 		assert.LessOrEqual(t, len(digest), attackIdeasDigestMaxBytes)
 		assert.True(t, json.Valid([]byte(digest)))
+		assert.Contains(t, digest, `"trust":"verified"`)
+		assert.Contains(t, digest, `"target_clues"`)
+		assert.Contains(t, digest, `"grep_heuristics"`)
 	})
 
 	t.Run("empty corpus and unavailable executor continue without digest", func(t *testing.T) {

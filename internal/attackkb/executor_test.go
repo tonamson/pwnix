@@ -537,3 +537,85 @@ func TestAttackKBGetEmptyCitationsEncodeArrays(t *testing.T) {
 	require.NoError(t, json.Unmarshal([]byte(out.Output), &raw))
 	require.JSONEq(t, `[]`, string(raw["citations"]))
 }
+
+func TestAttackKBAuditRoleScopedHashOnly(t *testing.T) {
+	st, ctx := newAttackStore(t)
+	_, ideaIDs := publishCorpus(t, st, "CVE-2025-7777", "audit", corpusOptions{ideaCount: 1, tool: "nuclei"})
+	ex := New(st)
+
+	runID := "run-audit"
+	_, err := ex.Execute(ctx, Request{
+		ToolName:     ToolKnowledgeAttackSearch,
+		Args:         json.RawMessage(`{"query":"path traversal","cve_id":"CVE-2025-7777","limit":1}`),
+		Role:         "planner",
+		RunID:        runID,
+		NodeID:       "node-audit",
+		EngagementID: "eng-audit",
+	})
+	require.NoError(t, err)
+	events, err := st.ListEvents(ctx, &runID, 0, 100)
+	require.NoError(t, err)
+	var searchEvent *domain.Event
+	for i := range events {
+		if events[i].Kind == "knowledge_attack_tool" {
+			searchEvent = &events[i]
+			break
+		}
+	}
+	require.NotNil(t, searchEvent)
+	require.Equal(t, "node-audit", searchEvent.NodeID)
+	assertNotContainsRawQuery(t, searchEvent.PayloadJSON)
+	var payload map[string]any
+	require.NoError(t, json.Unmarshal([]byte(searchEvent.PayloadJSON), &payload))
+	require.Equal(t, ToolKnowledgeAttackSearch, payload["tool_name"])
+	require.Equal(t, "planner", payload["role"])
+	require.Equal(t, runID, payload["run_id"])
+	require.Equal(t, "node-audit", payload["node_id"])
+	require.Equal(t, "eng-audit", payload["engagement_id"])
+	require.Equal(t, "ok", payload["status"])
+	require.EqualValues(t, 1, payload["result_count"])
+	require.NotEmpty(t, payload["args_sha256"])
+	require.NotEmpty(t, payload["query_sha256"])
+	require.NotEqual(t, "path traversal", payload["query_sha256"])
+	filters, ok := payload["filters"].(map[string]any)
+	require.True(t, ok)
+	require.Equal(t, "CVE-2025-7777", filters["cve_id"])
+	require.NotNil(t, payload["duration_ms"])
+
+	runID = ""
+	_, err = ex.Execute(ctx, Request{
+		ToolName:     ToolKnowledgeAttackGet,
+		Args:         json.RawMessage(`{"id":"` + ideaIDs[0] + `"}`),
+		Role:         "supervisor",
+		EngagementID: "eng-audit",
+		ThreadID:     "thread-audit",
+	})
+	require.NoError(t, err)
+	events, err = st.ListEvents(ctx, nil, 0, 200)
+	require.NoError(t, err)
+	var supervisorEvent *domain.Event
+	for i := range events {
+		var p map[string]any
+		if events[i].Kind != "knowledge_attack_tool" || json.Unmarshal([]byte(events[i].PayloadJSON), &p) != nil {
+			continue
+		}
+		if p["role"] == "supervisor" {
+			supervisorEvent = &events[i]
+			break
+		}
+	}
+	require.NotNil(t, supervisorEvent)
+	require.Nil(t, supervisorEvent.RunID)
+	require.NoError(t, json.Unmarshal([]byte(supervisorEvent.PayloadJSON), &payload))
+	require.Equal(t, "supervisor", payload["role"])
+	require.Equal(t, "eng-audit", payload["engagement_id"])
+	require.Equal(t, "thread-audit", payload["thread_id"])
+	require.EqualValues(t, 1, payload["result_count"])
+	require.NotEmpty(t, payload["args_sha256"])
+}
+
+func assertNotContainsRawQuery(t *testing.T, payload string) {
+	t.Helper()
+	require.NotContains(t, payload, "path traversal")
+	require.NotContains(t, payload, `"query":`)
+}

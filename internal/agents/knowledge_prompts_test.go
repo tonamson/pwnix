@@ -116,8 +116,17 @@ func TestSupervisorKnowledgeToolsAreReadOnlyAndWrapped(t *testing.T) {
 		{name: "unknown field", call: providers.ToolCall{Name: ToolKnowledgeAttackSearch, Arguments: `{"query":"x","unknown":true}`}},
 		{name: "empty args", call: providers.ToolCall{Name: ToolKnowledgeAttackSearch, Arguments: `{}`}},
 		{name: "bad limit", call: providers.ToolCall{Name: ToolKnowledgeAttackSearch, Arguments: `{"query":"x","limit":21}`}},
+		{name: "zero limit", call: providers.ToolCall{Name: ToolKnowledgeAttackSearch, Arguments: `{"query":"x","limit":0}`}},
+		{name: "null query", call: providers.ToolCall{Name: ToolKnowledgeAttackSearch, Arguments: `{"query":null,"cwe":"CWE-22"}`}},
+		{name: "null optional", call: providers.ToolCall{Name: ToolKnowledgeAttackSearch, Arguments: `{"query":"x","tool":null}`}},
+		{name: "empty stack", call: providers.ToolCall{Name: ToolKnowledgeAttackSearch, Arguments: `{"query":"x","stack":[]}`}},
+		{name: "empty stack entry", call: providers.ToolCall{Name: ToolKnowledgeAttackSearch, Arguments: `{"query":"x","stack":[" "]}`}},
+		{name: "empty string", call: providers.ToolCall{Name: ToolKnowledgeAttackSearch, Arguments: `{"query":"x","cwe":""}`}},
 		{name: "bad cve", call: providers.ToolCall{Name: ToolKnowledgeAttackSearch, Arguments: `{"cve_id":"2025-1234"}`}},
 		{name: "bad id", call: providers.ToolCall{Name: ToolKnowledgeAttackGet, Arguments: `{"id":"idea_1"}`}},
+		{name: "null id", call: providers.ToolCall{Name: ToolKnowledgeAttackGet, Arguments: `{"id":null}`}},
+		{name: "null include_doc", call: providers.ToolCall{Name: ToolKnowledgeAttackGet, Arguments: `{"id":"idea_12345678","include_doc":null}`}},
+		{name: "empty id", call: providers.ToolCall{Name: ToolKnowledgeAttackGet, Arguments: `{"id":""}`}},
 		{name: "trailing", call: providers.ToolCall{Name: ToolKnowledgeAttackGet, Arguments: `{"id":"idea_12345678"} trailing`}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

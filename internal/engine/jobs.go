@@ -950,7 +950,13 @@ func (t *supervisorTools) executeKnowledgeAttack(ctx context.Context, tool strin
 	if err != nil {
 		return "", err
 	}
-	res, err := t.engine.AttackKB.Execute(ctx, attackkb.Request{ToolName: tool, Args: canonical})
+	res, err := t.engine.AttackKB.Execute(ctx, attackkb.Request{
+		ToolName:     tool,
+		Args:         canonical,
+		Role:         agents.RoleSupervisor,
+		EngagementID: t.engagementID,
+		ThreadID:     t.threadID,
+	})
 	if err != nil {
 		return "", err
 	}

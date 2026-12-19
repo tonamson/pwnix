@@ -73,6 +73,7 @@ type InternalToolRequest struct {
 	EngagementID  string
 	RunID         string
 	NodeID        string
+	Role          string
 	ToolName      string
 	CanonicalArgs string
 	ApprovalID    string
@@ -560,10 +561,12 @@ func executeAdaptedBuiltin(ctx context.Context, family string, req InternalToolR
 			nodeID = req.NodeID
 		}
 		res, err := set.attack.Execute(ctx, attackkb.Request{
-			ToolName: req.ToolName,
-			Args:     json.RawMessage(req.CanonicalArgs),
-			RunID:    runID,
-			NodeID:   nodeID,
+			ToolName:     req.ToolName,
+			Args:         json.RawMessage(req.CanonicalArgs),
+			RunID:        runID,
+			NodeID:       nodeID,
+			Role:         req.Role,
+			EngagementID: req.EngagementID,
 		})
 		if err != nil {
 			return InternalToolResult{}, err

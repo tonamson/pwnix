@@ -963,7 +963,9 @@ func (e *Engine) executePlannerNode(ctx context.Context, run *domain.Run, node *
 	}
 	// Bounded, non-fatal corpus pre-fetch. An empty/unavailable corpus simply
 	// yields no digest and planning continues.
-	attackDigest := e.attackIdeasDigest(ctx, run.Goal, engSummary)
+	attackDigest := e.attackIdeasDigest(ctx, run.Goal, engSummary, attackDigestScope{
+		RunID: run.ID, NodeID: node.ID, EngagementID: run.EngagementID,
+	})
 
 	node.Status = domain.NodeRunning
 	node.Attempts++
