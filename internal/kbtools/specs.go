@@ -104,12 +104,13 @@ func loadSpecs() ([]Spec, error) {
 		}{
 			{
 				name:        ToolKBSearch,
-				description: "Search the local CVE Knowledge Base (FTS5 BM25 + KEV/EPSS/recency boost) with structured filters, deterministic sort and pagination. Returns compact untrusted entries with citations/provenance, score and freshness note. Local only: no network/sandbox. KB-first before online fallback.",
+				description: "Search the local CVE Knowledge Base (FTS5 BM25 + KEV/EPSS/recency boost) with structured filters, deterministic sort and pagination, or the published U7 knowledge lake with kind=knowledge. Returns compact untrusted entries with citations/provenance, score and freshness note. Local only: no network/sandbox. KB-first before online fallback.",
 				schema: `{
   "type": "object",
   "additionalProperties": false,
   "properties": {
     "query": {"type": "string", "minLength": 1, "maxLength": 500},
+    "kind": {"type": "string", "enum": ["cve", "knowledge"], "default": "cve"},
     "filters": {
       "type": "object",
       "additionalProperties": false,
@@ -400,11 +401,48 @@ func ValidateArgs(name string, raw json.RawMessage) (json.RawMessage, error) {
 	if err := schema.Validate(value); err != nil {
 		return nil, fmt.Errorf("args schema validation failed: %w", err)
 	}
+	if name == ToolKBSearch {
+		if err := validateKBSearchKind(value); err != nil {
+			return nil, err
+		}
+	}
 	canonical, err := json.Marshal(value)
 	if err != nil {
 		return nil, fmt.Errorf("encode args: %w", err)
 	}
 	return json.RawMessage(canonical), nil
+}
+
+// validateKBSearchKind enforces kind=knowledge argument constraints before the
+// KB service guard: query is required and CVE-only filters/sort/offset are
+// rejected.
+func validateKBSearchKind(value any) error {
+	obj, ok := value.(map[string]any)
+	if !ok {
+		return nil
+	}
+	kind, _ := obj["kind"].(string)
+	if strings.ToLower(strings.TrimSpace(kind)) != "knowledge" {
+		return nil
+	}
+	query, _ := obj["query"].(string)
+	if strings.TrimSpace(query) == "" {
+		return errors.New("query is required with kind=knowledge")
+	}
+	if _, ok := obj["filters"]; ok {
+		return errors.New("filters are not supported with kind=knowledge")
+	}
+	if sortValue, ok := obj["sort"].(string); ok && strings.TrimSpace(sortValue) != "" {
+		return errors.New("sort is not supported with kind=knowledge")
+	}
+	if offsetValue, ok := obj["offset"]; ok {
+		if n, ok := offsetValue.(json.Number); ok {
+			if i, err := n.Int64(); err == nil && i != 0 {
+				return errors.New("offset is not supported with kind=knowledge")
+			}
+		}
+	}
+	return nil
 }
 
 func decodeStrict(raw json.RawMessage, out any) error {

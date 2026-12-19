@@ -313,3 +313,53 @@ func TestListToolsIncludesRegistryInternalToolsAndOmitsEmptyMetadata(t *testing.
 		require.False(t, present, "zero field %s must be omitted", k)
 	}
 }
+
+func TestListToolsIncludesAttackCorpusTools(t *testing.T) {
+	ts, _, token, _ := newM2Env(t)
+	resp, data := doJSON(t, http.MethodGet, ts.URL+"/api/v1/tools", token, nil)
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(data))
+	var body struct {
+		Data []map[string]any `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(data, &body))
+	byName := map[string]map[string]any{}
+	for _, tool := range body.Data {
+		name, _ := tool["name"].(string)
+		byName[name] = tool
+	}
+	for _, name := range []string{"knowledge_attack_search", "knowledge_attack_get"} {
+		tool, ok := byName[name]
+		require.True(t, ok, "missing attack corpus tool %s", name)
+		require.Equal(t, true, tool["internal"])
+		require.Equal(t, policy.PackCVEKnowledgeBase, tool["pack"])
+		require.Equal(t, "kb", tool["class"])
+		require.Equal(t, "low", tool["risk"])
+		require.Equal(t, "local", tool["network_mode"])
+		require.Equal(t, false, tool["requires_approval"])
+		roles, ok := tool["allowed_roles"].([]any)
+		require.True(t, ok, "roles for %s", name)
+		roleSet := map[string]bool{}
+		for _, role := range roles {
+			roleSet[role.(string)] = true
+		}
+		require.True(t, roleSet["supervisor"])
+		require.True(t, roleSet["planner"])
+		require.True(t, roleSet["analyst"])
+		require.False(t, roleSet["reporter"])
+		require.False(t, roleSet["curator"])
+		schema, ok := tool["input_schema"].(map[string]any)
+		require.True(t, ok, "schema for %s", name)
+		require.Equal(t, "object", schema["type"])
+		require.Equal(t, false, schema["additionalProperties"])
+	}
+
+	// kb_search remains a worker-only internal tool.
+	kb, ok := byName["kb_search"]
+	require.True(t, ok)
+	kbRoles, ok := kb["allowed_roles"].([]any)
+	require.True(t, ok)
+	for _, role := range kbRoles {
+		require.NotEqual(t, "supervisor", role)
+		require.NotEqual(t, "planner", role)
+	}
+}

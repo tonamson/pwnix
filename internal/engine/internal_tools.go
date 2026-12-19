@@ -15,6 +15,7 @@ import (
 
 	"rtresearch/internal/agents"
 	"rtresearch/internal/approval"
+	"rtresearch/internal/attackkb"
 	"rtresearch/internal/datatools"
 	"rtresearch/internal/domain"
 	"rtresearch/internal/intel"
@@ -456,6 +457,7 @@ func init() {
 type internalToolExecutorSet struct {
 	intel         inteltools.Executor
 	kb            kbtools.Executor
+	attack        attackkb.Executor
 	payloadLookup *datatools.Service
 	oast          *oast.Service
 }
@@ -476,6 +478,7 @@ func withInternalToolExecutors(ctx context.Context, e *Engine) context.Context {
 	return context.WithValue(ctx, internalToolExecutorKey{}, internalToolExecutorSet{
 		intel:         e.InternalTools,
 		kb:            e.KBTools,
+		attack:        e.AttackKB,
 		payloadLookup: e.PayloadLookup,
 		oast:          e.OAST,
 	})
@@ -545,6 +548,28 @@ func executeAdaptedBuiltin(ctx context.Context, family string, req InternalToolR
 		}
 		return InternalToolResult{Output: res.Output, ArtifactIDs: append([]string(nil), res.ArtifactIDs...)}, nil
 	}
+	if family == internalFamilyAttack {
+		if set.attack == nil {
+			return InternalToolResult{}, errors.New("engine: attack knowledge tool runner is not configured")
+		}
+		runID, nodeID := InternalToolRunInfo(ctx)
+		if runID == "" {
+			runID = req.RunID
+		}
+		if nodeID == "" {
+			nodeID = req.NodeID
+		}
+		res, err := set.attack.Execute(ctx, attackkb.Request{
+			ToolName: req.ToolName,
+			Args:     json.RawMessage(req.CanonicalArgs),
+			RunID:    runID,
+			NodeID:   nodeID,
+		})
+		if err != nil {
+			return InternalToolResult{}, err
+		}
+		return InternalToolResult{Output: res.Output}, nil
+	}
 	if set.intel == nil {
 		return InternalToolResult{}, errors.New("engine: internal tool runner is not configured")
 	}
@@ -600,6 +625,27 @@ func registerBuiltinInternalTools() {
 		})
 		if err != nil {
 			panic(fmt.Sprintf("engine: register builtin kb tool %s: %v", name, err))
+		}
+	}
+	for _, base := range attackkb.List() {
+		aspec := base
+		name := aspec.Name
+		err := RegisterInternalTool(InternalToolSpec{
+			Name:        name,
+			Description: aspec.Description,
+			Roles:       append([]string(nil), aspec.AllowedRoles...),
+			Schema:      append(json.RawMessage(nil), aspec.InputSchema...),
+			PolicyMeta:  func(json.RawMessage) (policy.ToolMeta, error) { return aspec.PolicyMeta(), nil },
+			Validate:    func(raw json.RawMessage) (json.RawMessage, error) { return attackkb.ValidateArgs(name, raw) },
+			Sanitize: func(canonical json.RawMessage, eng domain.Engagement, scopeRules []domain.ScopeRule, redactor intel.Redactor) (json.RawMessage, error) {
+				return attackkb.SanitizeArgsForExecution(name, canonical, redactor)
+			},
+			Execute: func(ctx context.Context, req InternalToolRequest) (InternalToolResult, error) {
+				return executeAdaptedBuiltin(ctx, internalFamilyAttack, req)
+			},
+		})
+		if err != nil {
+			panic(fmt.Sprintf("engine: register builtin attack corpus tool %s: %v", name, err))
 		}
 	}
 }

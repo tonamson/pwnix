@@ -23,6 +23,7 @@ import (
 	"rtresearch/internal/approval"
 	"rtresearch/internal/artifacts"
 	"rtresearch/internal/attack"
+	"rtresearch/internal/attackkb"
 	"rtresearch/internal/cloudbroker"
 	"rtresearch/internal/config"
 	"rtresearch/internal/credinject"
@@ -36,6 +37,7 @@ import (
 	"rtresearch/internal/inteltools"
 	"rtresearch/internal/kb"
 	"rtresearch/internal/kbtools"
+	"rtresearch/internal/knowledge"
 	"rtresearch/internal/labrunner"
 	"rtresearch/internal/labservice"
 	"rtresearch/internal/logging"
@@ -365,6 +367,11 @@ func run() error {
 	internalTools := inteltools.NewInternalTools(intelSvc, webResearchSvc)
 	kbSvc := kb.NewService(st, artStore, time.Now)
 	kbTools := kbtools.New(kbSvc)
+	knowledgeSvc := &knowledge.Service{
+		Store: st, Blobs: captureSvc.Blobs, Redactor: redactor, Now: time.Now,
+	}
+	kbTools.SetKnowledge(knowledgeSvc)
+	attackKBTools := attackkb.New(st, attackkb.WithRedactor(redactor))
 	payloadLookup := buildPayloadLookupService(manager)
 	oastService := oast.NewService(st, sealer)
 	curatorPipeline := buildCuratorPipeline(st, sealer, artStore, intelSvc, intelClient, agentSet, kbSvc)
@@ -405,6 +412,7 @@ func run() error {
 		WorkerID:        cfg.WorkerID,
 		InternalTools:   internalTools,
 		KBTools:         kbTools,
+		AttackKB:        attackKBTools,
 		PayloadLookup:   payloadLookup,
 		OAST:            oastService,
 		WatchIntel:      intelSvc,

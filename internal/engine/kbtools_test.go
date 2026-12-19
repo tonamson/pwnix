@@ -641,3 +641,158 @@ func TestKBToolsOutputCap(t *testing.T) {
 		require.True(t, wrapper.Truncated)
 	})
 }
+
+type fakeKBService struct{}
+
+func (f *fakeKBService) Search(context.Context, kb.SearchQuery) (kb.SearchResult, error) {
+	return kb.SearchResult{
+		Items: []kb.Hit{}, Total: 0, Limit: 10, Offset: 0, Sort: "relevance",
+		FreshnessNote: "KB freshness: test", Untrusted: true, Trust: "derived",
+	}, nil
+}
+func (f *fakeKBService) Get(context.Context, string) (kb.Entry, error) { return kb.Entry{}, nil }
+func (f *fakeKBService) POCGet(context.Context, string) (kb.POCResult, error) {
+	return kb.POCResult{}, nil
+}
+func (f *fakeKBService) TechLookup(context.Context, []kb.TechSpec) (kb.TechLookupResult, error) {
+	return kb.TechLookupResult{}, nil
+}
+func (f *fakeKBService) Recent(context.Context, kb.RecentQuery) (kb.RecentResult, error) {
+	return kb.RecentResult{}, nil
+}
+func (f *fakeKBService) Related(context.Context, string, int) (kb.RelatedResult, error) {
+	return kb.RelatedResult{}, nil
+}
+
+type fakeKnowledgeSearcher struct {
+	calls []string
+	items []domain.KnowledgeItem
+}
+
+func (f *fakeKnowledgeSearcher) SearchByKind(_ context.Context, query, kind string, limit int) ([]domain.KnowledgeItem, error) {
+	f.calls = append(f.calls, kind+"|"+query)
+	return append([]domain.KnowledgeItem(nil), f.items...), nil
+}
+
+func TestKBSearchKindKnowledgeBackwardCompatible(t *testing.T) {
+	ctx := context.Background()
+	ex := kbtools.New(&fakeKBService{})
+
+	legacy, err := ex.Execute(ctx, kbtools.Request{
+		ToolName: kbtools.ToolKBSearch,
+		Args:     json.RawMessage(`{"query":"apache"}`),
+	})
+	require.NoError(t, err)
+	typed, err := ex.Execute(ctx, kbtools.Request{
+		ToolName: kbtools.ToolKBSearch,
+		Args:     json.RawMessage(`{"query":"apache","kind":"cve"}`),
+	})
+	require.NoError(t, err)
+	require.JSONEq(t, legacy.Output, typed.Output, "kind=cve must keep the legacy response shape")
+	var legacyBody struct {
+		Items     []any  `json:"items"`
+		Untrusted bool   `json:"untrusted"`
+		Trust     string `json:"trust"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(legacy.Output), &legacyBody))
+	require.NotNil(t, legacyBody.Items)
+	require.True(t, legacyBody.Untrusted)
+	require.Equal(t, "derived", legacyBody.Trust)
+
+	searcher := &fakeKnowledgeSearcher{items: []domain.KnowledgeItem{
+		{
+			ID: "ki_pub", Kind: domain.KnowledgeKindKBCVE, Title: "Distilled CVE",
+			SourceRef: "cve_distill:CVE-2025-1234:v1", Version: 2,
+			Trust:          domain.KnowledgeTrustDerived,
+			ProvenanceJSON: `{"source":"distill","url":"https://nvd.test/CVE-2025-1234"}`,
+			UpdatedAt:      time.Date(2026, 12, 19, 9, 0, 0, 0, time.UTC),
+			Visibility:     domain.KnowledgeVisibilityPublished,
+		},
+		{
+			ID: "ki_prov", Kind: domain.KnowledgeKindTechniqueNote, Title: "Provisional idea",
+			Trust:      domain.KnowledgeTrustDerived,
+			Visibility: domain.KnowledgeVisibilityProvisional,
+		},
+		{
+			ID: "ki_badurl", Kind: domain.KnowledgeKindWriteup, Title: "Bad URL",
+			Trust:          domain.KnowledgeTrustDerived,
+			ProvenanceJSON: `{"url":"javascript:alert(1)"}`,
+			Visibility:     domain.KnowledgeVisibilityPublished,
+		},
+	}}
+	ex.SetKnowledge(searcher)
+	out, err := ex.Execute(ctx, kbtools.Request{
+		ToolName: kbtools.ToolKBSearch,
+		Args:     json.RawMessage(`{"query":"distilled","kind":"knowledge","limit":20}`),
+	})
+	require.NoError(t, err)
+	require.NotEmpty(t, searcher.calls)
+	require.Equal(t, "kb_cve|distilled", searcher.calls[0])
+	var body struct {
+		Items []struct {
+			ID       string `json:"id"`
+			Kind     string `json:"kind"`
+			Trust    string `json:"trust"`
+			Citation struct {
+				Type      string `json:"type"`
+				ID        string `json:"id"`
+				Title     string `json:"title"`
+				SourceRef string `json:"source_ref"`
+				Trust     string `json:"trust"`
+				URL       string `json:"url"`
+			} `json:"citation"`
+		} `json:"items"`
+		Untrusted bool `json:"untrusted"`
+		NoSecrets bool `json:"no_secrets"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(out.Output), &body))
+	require.True(t, body.Untrusted)
+	require.True(t, body.NoSecrets)
+	require.Len(t, body.Items, 2, "provisional rows are hidden")
+	require.Equal(t, "ki_pub", body.Items[0].ID)
+	require.Equal(t, "knowledge_item", body.Items[0].Citation.Type)
+	require.Equal(t, "ki_pub", body.Items[0].Citation.ID)
+	require.Equal(t, "Distilled CVE", body.Items[0].Citation.Title)
+	require.Equal(t, "cve_distill:CVE-2025-1234:v1", body.Items[0].Citation.SourceRef)
+	require.Equal(t, "derived", body.Items[0].Citation.Trust)
+	require.Equal(t, "https://nvd.test/CVE-2025-1234", body.Items[0].Citation.URL)
+	require.Empty(t, body.Items[1].Citation.URL, "invalid provenance URLs are not fabricated")
+
+	for _, args := range []string{
+		`{"query":"x","kind":"knowledge","filters":{"cve_id":"CVE-2025-1234"}}`,
+		`{"query":"x","kind":"knowledge","sort":"recent"}`,
+		`{"query":"x","kind":"knowledge","offset":1}`,
+	} {
+		_, err := ex.Execute(ctx, kbtools.Request{ToolName: kbtools.ToolKBSearch, Args: json.RawMessage(args)})
+		require.Error(t, err, args)
+		require.Contains(t, err.Error(), "kind=knowledge", args)
+	}
+	_, err = ex.Execute(ctx, kbtools.Request{
+		ToolName: kbtools.ToolKBSearch,
+		Args:     json.RawMessage(`{"kind":"knowledge","query":"   "}`),
+	})
+	require.Error(t, err)
+
+	// Roles remain worker-only; supervisor/planner get no kb_search escalation.
+	spec, ok := kbtools.Get(kbtools.ToolKBSearch)
+	require.True(t, ok)
+	require.ElementsMatch(t, agents.KBToolRoles(), spec.AllowedRoles)
+	require.NotContains(t, spec.AllowedRoles, agents.RoleSupervisor)
+	require.NotContains(t, spec.AllowedRoles, agents.RolePlanner)
+
+	nilKB := kbtools.New(nil)
+	_, err = nilKB.Execute(ctx, kbtools.Request{
+		ToolName: kbtools.ToolKBSearch,
+		Args:     json.RawMessage(`{"query":"apache"}`),
+	})
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "kb service is not configured")
+
+	nilKnowledge, err := kbtools.New(&fakeKBService{}).Execute(ctx, kbtools.Request{
+		ToolName: kbtools.ToolKBSearch,
+		Args:     json.RawMessage(`{"query":"x","kind":"knowledge"}`),
+	})
+	require.NoError(t, err)
+	require.Contains(t, nilKnowledge.Output, `"knowledge_unavailable"`)
+	require.True(t, json.Valid([]byte(nilKnowledge.Output)))
+}

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -15,9 +16,11 @@ import (
 
 	"rtresearch/internal/agents"
 	"rtresearch/internal/approval"
+	"rtresearch/internal/attackkb"
 	"rtresearch/internal/domain"
 	"rtresearch/internal/intel"
 	"rtresearch/internal/inteltools"
+	"rtresearch/internal/kbtools"
 	"rtresearch/internal/policy"
 	"rtresearch/internal/toolexec"
 )
@@ -444,4 +447,127 @@ func TestPolicyV2InternalToolApprovalPayloadParity(t *testing.T) {
 	changed, err := computeInternalApprovalHash(spec, testEngagementID, name, canonical, meta)
 	require.NoError(t, err)
 	require.NotEqual(t, got, changed)
+}
+
+func TestEngineInternalToolRegistryIncludesAttackTools(t *testing.T) {
+	all := ListInternalTools("")
+	names := map[string]InternalToolSpec{}
+	for _, spec := range all {
+		names[spec.Name] = spec
+	}
+	for _, name := range []string{
+		attackkb.ToolKnowledgeAttackSearch,
+		attackkb.ToolKnowledgeAttackGet,
+	} {
+		spec, ok := names[name]
+		require.True(t, ok, "missing internal tool %s", name)
+		require.NotEmpty(t, spec.Description)
+		require.NotEmpty(t, spec.Schema)
+		require.Len(t, spec.Roles, 6)
+		require.Contains(t, spec.Roles, agents.RoleSupervisor)
+		require.Contains(t, spec.Roles, agents.RolePlanner)
+		require.Contains(t, spec.Roles, agents.RoleExploit)
+		require.NotContains(t, spec.Roles, agents.RoleReporter)
+		require.NotContains(t, spec.Roles, agents.RoleCurator)
+		meta, err := spec.PolicyMeta(json.RawMessage(`{}`))
+		require.NoError(t, err)
+		require.Equal(t, policy.PackCVEKnowledgeBase, meta.Pack)
+		require.Equal(t, policy.ClassKB, meta.Class)
+		require.Equal(t, "low", meta.Risk)
+		require.Equal(t, "local", meta.NetworkMode)
+		require.False(t, meta.RequiresApproval)
+		validated, err := spec.Validate(json.RawMessage(`{"query":"path traversal"}`))
+		if name == attackkb.ToolKnowledgeAttackGet {
+			validated, err = spec.Validate(json.RawMessage(`{"id":"idea_12345678"}`))
+		}
+		require.NoError(t, err)
+		require.True(t, json.Valid(validated))
+		sanitized, err := spec.Sanitize(validated, domain.Engagement{}, nil, nil)
+		require.NoError(t, err)
+		require.True(t, json.Valid(sanitized))
+	}
+
+	// Role visibility: supervisor/planner see the attack corpus but still not
+	// kb_poc_get or sandbox/http tools; reporter/curator see none.
+	supervisor := toolSpecsForRole(agents.RoleSupervisor)
+	names = map[string]InternalToolSpec{}
+	for _, spec := range supervisor {
+		names[spec.Name] = InternalToolSpec{Name: spec.Name}
+	}
+	require.Contains(t, names, attackkb.ToolKnowledgeAttackSearch)
+	require.Contains(t, names, attackkb.ToolKnowledgeAttackGet)
+	require.NotContains(t, names, kbtools.ToolKBPOCGet)
+	require.NotContains(t, names, "http_fetch")
+	require.NotContains(t, names, "poc_runner")
+	require.NotContains(t, names, "kb_search")
+
+	planner := toolSpecsForRole(agents.RolePlanner)
+	plannerNames := map[string]bool{}
+	for _, spec := range planner {
+		plannerNames[spec.Name] = true
+	}
+	require.True(t, plannerNames[attackkb.ToolKnowledgeAttackSearch])
+	require.True(t, plannerNames[attackkb.ToolKnowledgeAttackGet])
+
+	for _, role := range []string{agents.RoleReporter, agents.RoleCurator} {
+		specs := ListInternalTools(role)
+		for _, spec := range specs {
+			require.NotEqual(t, attackkb.ToolKnowledgeAttackSearch, spec.Name, role)
+			require.NotEqual(t, attackkb.ToolKnowledgeAttackGet, spec.Name, role)
+		}
+		for _, spec := range toolSpecsForRole(role) {
+			require.NotEqual(t, kbtools.ToolKBSearch, spec.Name, role)
+		}
+	}
+
+	// A registered attack tool with no executor fails closed and never reaches
+	// the sandbox.
+	h := newHarness(t)
+	h.seedEngagement()
+	h.eng.AttackKB = nil
+	run, node := newInternalRunNode(h, agents.RoleSupervisor)
+	outcome, err := h.eng.executeToolCall(h.ctx, run, node, internalToolCall(attackkb.ToolKnowledgeAttackSearch, `{"query":"x"}`), "nonce", "")
+	require.NoError(t, err)
+	require.Equal(t, agents.ToolStatusFailed, outcome.Status)
+	require.Contains(t, outcome.Error, "not configured")
+	require.Empty(t, h.tools.snapshot())
+}
+
+type fakeAttackKBExecutor struct {
+	mu    sync.Mutex
+	calls []attackkb.Request
+}
+
+func (f *fakeAttackKBExecutor) IsInternalTool(name string) bool { return attackkb.IsTool(name) }
+
+func (f *fakeAttackKBExecutor) Execute(_ context.Context, req attackkb.Request) (attackkb.Result, error) {
+	f.mu.Lock()
+	f.calls = append(f.calls, req)
+	f.mu.Unlock()
+	return attackkb.Result{Output: `{"schema_version":"knowledge_attack_v1","items":[],"total":0,"limit":10,"offset":0,"truncated":false,"untrusted":true,"trust":"derived","no_secrets":true}`}, nil
+}
+
+func TestEngineDispatchesAttackKnowledgeTools(t *testing.T) {
+	h := newHarness(t)
+	seedKBPolicy(t, h, nil)
+	fake := &fakeAttackKBExecutor{}
+	h.eng.AttackKB = fake
+	run, node := newInternalRunNode(h, agents.RoleAnalyst)
+	outcome, err := h.eng.executeToolCall(h.ctx, run, node,
+		internalToolCall(attackkb.ToolKnowledgeAttackSearch, `{"query":"path traversal"}`), "nonce", "")
+	require.NoError(t, err)
+	require.Equal(t, agents.ToolStatusDone, outcome.Status, outcome.Error)
+	require.True(t, json.Valid([]byte(outcome.Output)))
+	require.Contains(t, outcome.Output, `"schema_version":"knowledge_attack_v1"`)
+	fake.mu.Lock()
+	calls := append([]attackkb.Request(nil), fake.calls...)
+	fake.mu.Unlock()
+	require.Len(t, calls, 1)
+	require.Equal(t, attackkb.ToolKnowledgeAttackSearch, calls[0].ToolName)
+	require.Equal(t, run.ID, calls[0].RunID)
+	require.Equal(t, node.ID, calls[0].NodeID)
+	require.Empty(t, h.tools.snapshot(), "sandbox Tools.Execute must not be called")
+	approvals, err := h.st.ListApprovalsByRun(h.ctx, run.ID)
+	require.NoError(t, err)
+	require.Empty(t, approvals)
 }

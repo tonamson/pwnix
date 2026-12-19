@@ -23,6 +23,7 @@ import (
 	"rtresearch/internal/approval"
 	"rtresearch/internal/artifacts"
 	"rtresearch/internal/attack"
+	"rtresearch/internal/attackkb"
 	"rtresearch/internal/curator"
 	"rtresearch/internal/datatools"
 	"rtresearch/internal/domain"
@@ -115,6 +116,9 @@ type Config struct {
 	// before any sandbox dispatch. Nil disables KB tool execution (calls fail
 	// as a structured tool failure without touching the sandbox/network).
 	KBTools kbtools.Executor
+	// AttackKB executes the read-only knowledge_attack_* corpus tools inside
+	// the control plane. Nil fails closed without touching the sandbox/network.
+	AttackKB attackkb.Executor
 	// PayloadLookup executes the local payload_lookup internal tool over the
 	// curated data image (read-only, no network/exec). Nil fails closed.
 	PayloadLookup *datatools.Service
@@ -211,6 +215,7 @@ type Engine struct {
 	Artifacts      *artifacts.Store
 	InternalTools  inteltools.Executor
 	KBTools        kbtools.Executor
+	AttackKB       attackkb.Executor
 	PayloadLookup  *datatools.Service
 	OAST           *oast.Service
 	WatchIntel     WatchIntel
@@ -310,6 +315,7 @@ func New(cfg Config) *Engine {
 		Artifacts:          cfg.Artifacts,
 		InternalTools:      cfg.InternalTools,
 		KBTools:            cfg.KBTools,
+		AttackKB:           cfg.AttackKB,
 		PayloadLookup:      cfg.PayloadLookup,
 		OAST:               cfg.OAST,
 		WatchIntel:         cfg.WatchIntel,

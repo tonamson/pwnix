@@ -6,9 +6,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"strings"
 	"time"
 
+	"rtresearch/internal/domain"
 	"rtresearch/internal/intel"
 	"rtresearch/internal/inteltools"
 	"rtresearch/internal/kb"
@@ -45,11 +47,18 @@ type KBService interface {
 	Related(ctx context.Context, cveID string, limit int) (kb.RelatedResult, error)
 }
 
+// KnowledgeSearcher is the subset of the U7 knowledge lake used by
+// kb_search kind=knowledge. Implementations must return published rows only.
+type KnowledgeSearcher interface {
+	SearchByKind(ctx context.Context, query, kind string, limit int) ([]domain.KnowledgeItem, error)
+}
+
 // Default is the production KB tool executor. It delegates queries to the local
 // KB service, never touches the network/sandbox, redacts secrets from
 // output/errors and caps output size.
 type Default struct {
 	KB             KBService
+	Knowledge      KnowledgeSearcher
 	Redactor       intel.Redactor
 	MaxOutputBytes int
 	ExtraSecrets   []string
@@ -88,6 +97,173 @@ func New(service KBService, opts ...Option) *Default {
 		}
 	}
 	return d
+}
+
+// SetKnowledge installs the optional U7 knowledge lake searcher used by
+// kb_search kind=knowledge. A nil searcher keeps kind=knowledge structured
+// unavailable without affecting kind=cve.
+func (d *Default) SetKnowledge(k KnowledgeSearcher) {
+	if d != nil {
+		d.Knowledge = k
+	}
+}
+
+type knowledgeCitation struct {
+	Type      string `json:"type"`
+	ID        string `json:"id"`
+	Title     string `json:"title"`
+	SourceRef string `json:"source_ref"`
+	Trust     string `json:"trust"`
+	URL       string `json:"url,omitempty"`
+}
+
+type knowledgeHit struct {
+	ID        string            `json:"id"`
+	Kind      string            `json:"kind"`
+	Title     string            `json:"title"`
+	Trust     string            `json:"trust"`
+	SourceRef string            `json:"source_ref"`
+	Version   int               `json:"version"`
+	UpdatedAt string            `json:"updated_at"`
+	Citation  knowledgeCitation `json:"citation"`
+}
+
+type knowledgeSearchOutput struct {
+	Items         []knowledgeHit `json:"items"`
+	Total         int            `json:"total"`
+	Limit         int            `json:"limit"`
+	Untrusted     bool           `json:"untrusted"`
+	Trust         string         `json:"trust"`
+	NoSecrets     bool           `json:"no_secrets"`
+	FreshnessNote string         `json:"freshness_note"`
+}
+
+// knowledgeSearchKinds is the fixed lake kind order searched by
+// kb_search kind=knowledge. SearchByKind already filters provisional rows.
+var knowledgeSearchKinds = []domain.KnowledgeKind{
+	domain.KnowledgeKindKBCVE,
+	domain.KnowledgeKindTechniqueNote,
+	domain.KnowledgeKindWriteup,
+	domain.KnowledgeKindReportExample,
+	domain.KnowledgeKindSourceDoc,
+	domain.KnowledgeKindIntelSnapshot,
+	domain.KnowledgeKindPlaybook,
+	domain.KnowledgeKindKBTTP,
+	domain.KnowledgeKindOperatorNote,
+}
+
+func (d *Default) searchKnowledge(ctx context.Context, args kbSearchArgs) (Result, error) {
+	if strings.TrimSpace(args.Query) == "" {
+		return Result{}, errors.New("kbtools: invalid arguments: query is required with kind=knowledge")
+	}
+	if args.Filters != nil {
+		return Result{}, errors.New("kbtools: invalid arguments: filters are not supported with kind=knowledge")
+	}
+	if strings.TrimSpace(args.Sort) != "" {
+		return Result{}, errors.New("kbtools: invalid arguments: sort is not supported with kind=knowledge")
+	}
+	if args.Offset != 0 {
+		return Result{}, errors.New("kbtools: invalid arguments: offset is not supported with kind=knowledge")
+	}
+	limit := args.Limit
+	if limit <= 0 {
+		limit = 10
+	}
+	if limit > 20 {
+		limit = 20
+	}
+	if d == nil || d.Knowledge == nil {
+		return Result{Output: `{"status":"knowledge_unavailable","code":"knowledge_unavailable","tool":"kb_search","message":"knowledge lake is not configured","untrusted":true,"no_secrets":true}`}, nil
+	}
+	items := make([]knowledgeHit, 0, limit)
+	seen := map[string]bool{}
+	total := 0
+	for _, kind := range knowledgeSearchKinds {
+		hits, err := d.Knowledge.SearchByKind(ctx, args.Query, string(kind), limit)
+		if err != nil {
+			return Result{}, d.sanitizeErr(err)
+		}
+		for _, item := range hits {
+			if item.ID == "" || seen[item.ID] {
+				continue
+			}
+			if item.Visibility != "" && item.Visibility != domain.KnowledgeVisibilityPublished {
+				continue
+			}
+			seen[item.ID] = true
+			total++
+			if len(items) >= limit {
+				continue
+			}
+			hit := knowledgeHit{
+				ID:        item.ID,
+				Kind:      string(item.Kind),
+				Title:     item.Title,
+				Trust:     string(item.Trust.Effective()),
+				SourceRef: item.SourceRef,
+				Version:   item.Version,
+				UpdatedAt: item.UpdatedAt.UTC().Format(time.RFC3339Nano),
+				Citation: knowledgeCitation{
+					Type:      "knowledge_item",
+					ID:        item.ID,
+					Title:     item.Title,
+					SourceRef: item.SourceRef,
+					Trust:     string(item.Trust.Effective()),
+					URL:       knowledgeProvenanceURL(item.ProvenanceJSON),
+				},
+			}
+			items = append(items, hit)
+		}
+	}
+	out := knowledgeSearchOutput{
+		Items:         items,
+		Total:         total,
+		Limit:         limit,
+		Untrusted:     true,
+		Trust:         "derived",
+		NoSecrets:     true,
+		FreshnessNote: "Knowledge lake results are untrusted reference data; verify before acting.",
+	}
+	for _, hit := range items {
+		if hit.Trust == "untrusted" {
+			out.Trust = "untrusted"
+			break
+		}
+	}
+	output, err := d.encodeOutput(out)
+	if err != nil {
+		return Result{}, fmt.Errorf("kbtools: encode %s result: %w", ToolKBSearch, err)
+	}
+	return Result{Output: output}, nil
+}
+
+// knowledgeProvenanceURL returns only a valid http(s) URL stored in
+// provenance_json. It never fabricates a citation URL.
+func knowledgeProvenanceURL(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	var fields map[string]any
+	if err := json.Unmarshal([]byte(raw), &fields); err != nil {
+		return ""
+	}
+	for _, key := range []string{"url", "source_url", "reference_url"} {
+		value, ok := fields[key].(string)
+		if !ok {
+			continue
+		}
+		value = strings.TrimSpace(value)
+		u, err := url.Parse(value)
+		if err != nil || u.Host == "" {
+			continue
+		}
+		if u.Scheme != "http" && u.Scheme != "https" {
+			continue
+		}
+		return value
+	}
+	return ""
 }
 
 // IsInternalTool reports whether name is a built-in KB tool.
@@ -131,6 +307,7 @@ type searchFilters struct {
 
 type kbSearchArgs struct {
 	Query   string         `json:"query"`
+	Kind    string         `json:"kind"`
 	Filters *searchFilters `json:"filters"`
 	Sort    string         `json:"sort"`
 	Limit   int            `json:"limit"`
@@ -174,9 +351,6 @@ type kbRelatedArgs struct {
 // returned as sanitized errors; the engine converts them into structured tool
 // failures without failing the run. No network or sandbox call is ever made.
 func (d *Default) Execute(ctx context.Context, req Request) (Result, error) {
-	if d == nil || d.KB == nil {
-		return Result{}, errors.New("kbtools: kb service is not configured")
-	}
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -184,12 +358,27 @@ func (d *Default) Execute(ctx context.Context, req Request) (Result, error) {
 	if err != nil {
 		return Result{}, fmt.Errorf("kbtools: invalid arguments: %w", err)
 	}
+	if req.ToolName != ToolKBSearch && (d == nil || d.KB == nil) {
+		return Result{}, errors.New("kbtools: kb service is not configured")
+	}
 	var outcome any
 	switch req.ToolName {
 	case ToolKBSearch:
 		var args kbSearchArgs
 		if err := decodeStrict(canonical, &args); err != nil {
 			return Result{}, fmt.Errorf("kbtools: invalid arguments: %w", err)
+		}
+		// Parse kind before the KB guard so kind=knowledge does not require a
+		// configured CVE KB service (and nil Knowledge stays structured).
+		kind := strings.ToLower(strings.TrimSpace(args.Kind))
+		if kind == "" {
+			kind = "cve"
+		}
+		if kind == "knowledge" {
+			return d.searchKnowledge(ctx, args)
+		}
+		if d == nil || d.KB == nil {
+			return Result{}, errors.New("kbtools: kb service is not configured")
 		}
 		q := kb.SearchQuery{
 			Query:  args.Query,
