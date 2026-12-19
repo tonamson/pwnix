@@ -1,6 +1,6 @@
 'use client';
 
-import {useEffect, useState, type FormEvent, type ReactNode} from 'react';
+import {useEffect, useId, useState, type FormEvent, type ReactNode} from 'react';
 import {useLocale, useTranslations} from 'next-intl';
 import {Link} from '@/i18n/navigation';
 import {
@@ -35,6 +35,7 @@ import {
   statusTone,
 } from '@/lib/format';
 import {errorMessage} from '@/lib/run';
+import {statusHelpKey, statusLabelKey, severityLabelKey} from '@/lib/cveUiSimple.mjs';
 import {isSafeUrl} from '@/lib/safeMarkdown.mjs';
 import {useToken} from '@/lib/token';
 import harness from './cveHarness.module.css';
@@ -134,50 +135,20 @@ function parseIntRange(value: string, min: number, max: number): number | null |
 }
 
 function statusLabel(status: string | undefined, t: (key: string) => string): string {
-  switch (status) {
-    case 'pending':
-      return t('statusPending');
-    case 'ready':
-      return t('statusReady');
-    case 'needs_review':
-      return t('statusNeedsReview');
-    case 'stale':
-      return t('statusStale');
-    default:
-      return status ? humanizeEnum(status) : '—';
-  }
+  const key = statusLabelKey(status);
+  if (key) return t(key);
+  return status ? humanizeEnum(status) : 'N/A';
 }
 
 function statusHelp(status: string | undefined, t: (key: string) => string): string {
-  switch (status) {
-    case 'pending':
-      return t('statusPendingHelp');
-    case 'ready':
-      return t('statusReadyHelp');
-    case 'needs_review':
-      return t('statusNeedsReviewHelp');
-    case 'stale':
-      return t('statusStaleHelp');
-    default:
-      return '';
-  }
+  const key = statusHelpKey(status);
+  return key ? t(key) : '';
 }
 
 function severityLabel(severity: string | undefined, t: (key: string) => string): string {
-  switch ((severity ?? '').trim().toLowerCase()) {
-    case 'critical':
-      return t('severityCritical');
-    case 'high':
-      return t('severityHigh');
-    case 'medium':
-      return t('severityMedium');
-    case 'low':
-      return t('severityLow');
-    case 'none':
-      return t('severityNone');
-    default:
-      return severity ? humanizeEnum(severity) : '—';
-  }
+  const key = severityLabelKey(severity);
+  if (key) return t(key);
+  return severity ? humanizeEnum(severity) : 'N/A';
 }
 
 function ExternalLink({href, children}: {href?: string; children: ReactNode}) {
@@ -222,6 +193,7 @@ function HitCard({
   openLabel: string;
 }) {
   const t = useTranslations('CveLibrary');
+  const statusHelpId = useId();
   const vendors = Array.isArray(hit.vendors) ? hit.vendors : [];
   const products = Array.isArray(hit.products) ? hit.products : [];
   const context = [...vendors, ...products].filter(Boolean).slice(0, 4);
@@ -257,14 +229,35 @@ function HitCard({
       ) : null}
       <div className="flex flex-wrap items-center gap-2">
         {hit.status ? (
-          <Badge tone={statusTone(hit.status)} title={statusHelp(hit.status, t)}>
+          <Badge
+            tone={statusTone(hit.status)}
+            title={statusHelp(hit.status, t)}
+            tabIndex={0}
+            aria-describedby={hit.status ? statusHelpId : undefined}
+          >
             {statusLabel(hit.status, t)}
           </Badge>
+        ) : null}
+        {hit.status ? (
+          <span id={statusHelpId} className="sr-only">
+            {statusHelp(hit.status, t)}
+          </span>
         ) : null}
         {hit.kev ? <Badge tone="danger">{t('kevBadge')}</Badge> : null}
         {hit.has_poc ? <Badge tone="info">{t('pocBadge')}</Badge> : null}
         {hit.has_writeup ? <Badge tone="info">{t('writeupBadge')}</Badge> : null}
         {hit.stale ? <Badge tone="warning">{t('staleBadge')}</Badge> : null}
+      </div>
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted">
+        <span className={harness.data}>
+          {t('epssLabel', {score: formatNumber(hit.epss, locale)})}
+        </span>
+        {hit.vuln_class ? <span className="break-words">{hit.vuln_class}</span> : null}
+        {hit.last_checked_at ? (
+          <span className={harness.data}>
+            {t('lastChecked', {time: formatDateTimeLocal(hit.last_checked_at, locale)})}
+          </span>
+        ) : null}
       </div>
       <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted">
         <span className="break-words">{context.join(' / ')}</span>
@@ -292,6 +285,7 @@ function KbEntryDetail({
   const t = useTranslations('CveLibrary');
   const locale = useLocale();
   const {toast} = useToast();
+  const statusHelpId = useId();
 
   const [entry, setEntry] = useState<KBEntry | null>(null);
   const [loading, setLoading] = useState(false);
@@ -414,7 +408,7 @@ function KbEntryDetail({
   const freshness = entry.freshness;
 
   return (
-    <div className={`space-y-6 ${harness.harness}`}>
+    <div className="space-y-6">
       <Card>
         <CardHeader>
           <p className={harness.marker}>{t('detailMarker')}</p>
@@ -425,16 +419,24 @@ function KbEntryDetail({
                   {t('backToList')}
                 </Button>
                 <Badge tone="warning">{t('freshUntrusted')}</Badge>
-                <Badge tone={statusTone(entry.status)} title={statusHelp(entry.status, t)}>
+                <Badge
+                  tone={statusTone(entry.status)}
+                  title={statusHelp(entry.status, t)}
+                  tabIndex={0}
+                  aria-describedby={entry.status ? statusHelpId : undefined}
+                >
                   {statusLabel(entry.status, t)}
                 </Badge>
+                <span id={statusHelpId} className="sr-only">
+                  {statusHelp(entry.status, t)}
+                </span>
                 {entry.stale ? <Badge tone="warning">{t('staleBadge')}</Badge> : null}
               </div>
               <h2 className="break-all font-mono text-lg font-semibold text-text">
                 {entry.cve_id}
               </h2>
               <p className="break-words text-base font-semibold text-text">
-                {entry.title || '—'}
+                {entry.title || 'N/A'}
               </p>
               <div className="flex flex-wrap gap-1.5">
                 {entry.severity ? (
@@ -482,7 +484,7 @@ function KbEntryDetail({
               {t('detailSummaryLabel')}
             </h3>
             <p className="whitespace-pre-wrap break-words text-sm text-text">
-              {entry.summary || '—'}
+              {entry.summary || 'N/A'}
             </p>
           </div>
           <div className="space-y-1">
@@ -490,7 +492,7 @@ function KbEntryDetail({
               {t('detailDescription')}
             </h3>
             <p className="whitespace-pre-wrap break-words text-sm text-text">
-              {entry.description || '—'}
+              {entry.description || 'N/A'}
             </p>
           </div>
         </CardContent>
@@ -505,7 +507,7 @@ function KbEntryDetail({
             <div className={harness.readoutCell}>
               <dt className={harness.microLabel}>{t('metaSeverity')}</dt>
               <dd className="text-sm text-text">
-                {entry.severity ? severityLabel(entry.severity, t) : '—'}
+                {entry.severity ? severityLabel(entry.severity, t) : 'N/A'}
               </dd>
             </div>
             <div className={harness.readoutCell}>
@@ -528,7 +530,13 @@ function KbEntryDetail({
             </div>
             <div className={harness.readoutCell}>
               <dt className={harness.microLabel}>{t('metaStatus')}</dt>
-              <dd className="text-sm text-text">{statusLabel(entry.status, t)}</dd>
+              <dd
+                className="text-sm text-text"
+                tabIndex={0}
+                aria-describedby={entry.status ? statusHelpId : undefined}
+              >
+                {statusLabel(entry.status, t)}
+              </dd>
             </div>
           </dl>
           {entry.poc_summary ? (
@@ -560,7 +568,7 @@ function KbEntryDetail({
                     className="space-y-2 rounded-card border border-border bg-surface-2/40 p-3"
                   >
                     <p className="break-words text-sm font-semibold text-text">
-                      {[product.vendor, product.product].filter(Boolean).join(' / ') || '—'}
+                      {[product.vendor, product.product].filter(Boolean).join(' / ') || 'N/A'}
                     </p>
                     {product.versions.length > 0 ? (
                       <div className="text-xs">
@@ -722,7 +730,7 @@ function KbEntryDetail({
                       <div>
                         <dt className="font-medium text-muted">{t('pocTrust')}</dt>
                         <dd className="break-words text-text">
-                          {poc.source_url || poc.trust || '—'}
+                          {poc.source_url || poc.trust || 'N/A'}
                         </dd>
                       </div>
                     </dl>
@@ -735,7 +743,7 @@ function KbEntryDetail({
                       <div className="space-y-2">
                         <div className="flex flex-wrap gap-1.5">
                           <Badge tone="warning">{t('pocUntrusted')}</Badge>
-                          <Badge tone={view.executed ? 'danger' : 'success'}>
+                          <Badge tone={view.executed ? 'danger' : 'neutral'}>
                             {view.executed ? t('pocExecutedTrue') : t('pocExecutedFalse')}
                           </Badge>
                           {view.truncated ? <Badge tone="warning">{t('pocTruncated')}</Badge> : null}
@@ -862,7 +870,7 @@ function KbEntryDetail({
                     className="text-xs"
                   >
                     <div className="flex flex-wrap items-center gap-1.5">
-                      <Badge tone="neutral">{citation.kind || citation.source || '—'}</Badge>
+                      <Badge tone="neutral">{citation.kind || citation.source || 'N/A'}</Badge>
                       {citation.trust ? <Badge tone="neutral">{citation.trust}</Badge> : null}
                     </div>
                     {citation.title ? (
@@ -960,7 +968,7 @@ function KbEntryDetail({
                 <div>
                   <dt className="font-medium text-muted">{t('freshTrust')}</dt>
                   <dd className="break-words text-text">
-                    {freshness.reason || freshness.note || '—'}
+                    {freshness.reason || freshness.note || 'N/A'}
                   </dd>
                 </div>
                 <div>
@@ -1041,11 +1049,11 @@ function KbEntryDetail({
           <dl className="grid gap-2 sm:grid-cols-2 xl:grid-cols-4">
             <div>
               <dt className={harness.microLabel}>{t('metaSource')}</dt>
-              <dd className="break-words text-text">{entry.source_primary || '—'}</dd>
+              <dd className="break-words text-text">{entry.source_primary || 'N/A'}</dd>
             </div>
             <div>
               <dt className={harness.microLabel}>{t('metaVulnClass')}</dt>
-              <dd className="break-words text-text">{entry.vuln_class || '—'}</dd>
+              <dd className="break-words text-text">{entry.vuln_class || 'N/A'}</dd>
             </div>
             <div>
               <dt className={harness.microLabel}>{t('metaPublished')}</dt>

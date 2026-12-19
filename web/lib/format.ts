@@ -20,7 +20,7 @@ export function formatDateTime(
   options: {locale?: string; timeZone?: string} = {},
 ): string {
   const date = toDate(value);
-  if (!date) return '—';
+  if (!date) return 'N/A';
   try {
     return new Intl.DateTimeFormat(options.locale, {
       dateStyle: 'medium',
@@ -45,7 +45,7 @@ export function formatDate(
   options: {locale?: string; timeZone?: string} = {},
 ): string {
   const date = toDate(value);
-  if (!date) return '—';
+  if (!date) return 'N/A';
   try {
     return new Intl.DateTimeFormat(options.locale, {
       dateStyle: 'medium',
@@ -57,9 +57,9 @@ export function formatDate(
 }
 
 export function formatNumber(value: number | string | null | undefined, locale?: string): string {
-  if (value === null || value === undefined || value === '') return '—';
+  if (value === null || value === undefined || value === '') return 'N/A';
   const numeric = typeof value === 'number' ? value : Number(value);
-  if (!Number.isFinite(numeric)) return '—';
+  if (!Number.isFinite(numeric)) return 'N/A';
   try {
     return new Intl.NumberFormat(locale).format(numeric);
   } catch {
@@ -75,9 +75,9 @@ export function formatCompactNumber(
   value: number | string | null | undefined,
   locale?: string,
 ): string {
-  if (value === null || value === undefined || value === '') return '—';
+  if (value === null || value === undefined || value === '') return 'N/A';
   const numeric = typeof value === 'number' ? value : Number(value);
-  if (!Number.isFinite(numeric)) return '—';
+  if (!Number.isFinite(numeric)) return 'N/A';
   try {
     return new Intl.NumberFormat(locale, {notation: 'compact', maximumFractionDigits: 1}).format(
       numeric,
@@ -88,7 +88,7 @@ export function formatCompactNumber(
 }
 
 export function formatBytes(value: number | null | undefined, locale?: string): string {
-  if (value === null || value === undefined || !Number.isFinite(value) || value < 0) return '—';
+  if (value === null || value === undefined || !Number.isFinite(value) || value < 0) return 'N/A';
   const units = ['B', 'KB', 'MB', 'GB', 'TB'];
   let size = value;
   let unit = 0;
@@ -113,7 +113,7 @@ export function truncate(value: string | null | undefined, maxLength = 80): stri
 // the UI never shows a bare snake_case/dotted token.
 export function humanizeEnum(value: string | null | undefined): string {
   const text = (value ?? '').trim();
-  if (!text) return '—';
+  if (!text) return 'N/A';
   const spaced = text.replace(/[._-]+/g, ' ').replace(/\s+/g, ' ').trim();
   if (!spaced) return text;
   return spaced.charAt(0).toUpperCase() + spaced.slice(1);

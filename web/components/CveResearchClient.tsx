@@ -33,6 +33,7 @@ import {
   updateIntelSettings,
 } from '@/lib/api';
 import {ApiError} from '@/lib/apiErrors.mjs';
+import {scanAvailability, scanErrorKey} from '@/lib/cveUiSimple.mjs';
 import {parseCuratorRoutingText} from '@/lib/curator.mjs';
 import {formatDateTimeLocal, formatNumber} from '@/lib/format';
 import {errorMessage} from '@/lib/run';
@@ -802,22 +803,20 @@ export default function CveResearchClient() {
       const result = await runCurator({trigger: 'manual'});
       setScanMessage({
         tone: 'success',
-        text: t('curatorScanQueued', {job: result.job_id || '—'}),
+        text: t('curatorScanQueued', {job: result.job_id || 'N/A'}),
       });
       toast({
         title: t('curatorScanQueuedTitle'),
-        description: t('curatorScanQueued', {job: result.job_id || '—'}),
+        description: t('curatorScanQueued', {job: result.job_id || 'N/A'}),
         tone: 'success',
       });
       setCuratorStatusTick((value) => value + 1);
     } catch (err) {
       const message = errorMessage(err);
-      const conflict = err instanceof ApiError && err.status === 409;
+      const errorKey = scanErrorKey(err instanceof ApiError ? err.status : 0);
       setScanMessage({
         tone: 'danger',
-        text: conflict
-          ? t('curatorScanConflict', {message})
-          : t('curatorScanFailed', {message}),
+        text: t(errorKey, {message}),
       });
       toast({
         title: t('curatorScanFailedTitle'),
@@ -937,26 +936,15 @@ export default function CveResearchClient() {
     }
   }
 
-  const scanBlocked =
-    scanPending ||
-    !curatorForm.enabled ||
-    Boolean(
-      curatorStatus &&
-        (!curatorStatus.enabled ||
-          curatorStatus.paused ||
-          curatorStatus.active_run ||
-          curatorStatus.active_job ||
-          curatorStatus.paused_run),
-    );
-  const scanBlockedHint = !curatorForm.enabled
-    ? t('curatorScanDisabledHint')
-    : curatorStatus && !curatorStatus.enabled
-      ? t('curatorScanDisabledHint')
-      : curatorStatus?.paused
-        ? t('curatorScanPausedHint')
-        : curatorStatus?.active_run || curatorStatus?.active_job || curatorStatus?.paused_run
-          ? t('curatorScanBusyHint')
-          : '';
+  const scanState = scanAvailability({
+    enabled: curatorForm.enabled && (curatorStatus ? curatorStatus.enabled : true),
+    paused: Boolean(curatorStatus?.paused),
+    activeRun: Boolean(curatorStatus?.active_run),
+    activeJob: Boolean(curatorStatus?.active_job),
+    pausedRun: Boolean(curatorStatus?.paused_run),
+  });
+  const scanBlocked = scanPending || scanState.blocked;
+  const scanBlockedHint = scanState.hintKey ? t(scanState.hintKey) : '';
 
   const header = (
     <header className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
@@ -1692,10 +1680,10 @@ export default function CveResearchClient() {
                           </div>
                           <div className="flex flex-wrap gap-1.5">
                             <Badge tone="info">{kindLabel(provider.kind, t)}</Badge>
-                            <Badge tone={provider.enabled ? 'success' : 'neutral'}>
+                            <Badge tone="neutral">
                               {provider.enabled ? t('providerEnabled') : t('providerDisabled')}
                             </Badge>
-                            <Badge tone={provider.api_key_set ? 'success' : 'neutral'}>
+                            <Badge tone="neutral">
                               {provider.api_key_set ? t('providerKeySet') : t('providerKeyNotSet')}
                             </Badge>
                           </div>
@@ -1705,7 +1693,9 @@ export default function CveResearchClient() {
                           <div>
                             <dt className="font-medium text-muted">{t('providerApiKey')}</dt>
                             <dd className="break-all font-mono text-text">
-                              {provider.api_key_set ? provider.api_key_masked || '****' : '—'}
+                              {provider.api_key_set
+                                ? provider.api_key_masked || '****'
+                                : t('providerKeyNotSet')}
                             </dd>
                           </div>
                           <div>
