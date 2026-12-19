@@ -1,6 +1,6 @@
 {
   "name": "impacket_action",
-  "description": "Allowlisted Impacket 0.13.1 actions over fixed argv: secretsdump remote/local hash and secret extraction, GetNPUsers authenticated AS-REP enumeration/request (unauthenticated wordlist-only mode omitted because it required a credential placeholder without credential_ref), GetUserSPNs Kerberoasting, smbclient share listing, and wmiexec single-command execution. Excludes psexec/smbexec/atexec/dcomexec/ntlmrelayx, hash authentication, hive/file reads, and arbitrary flags; secrets and hashes are redacted from parsed output.",
+  "description": "Allowlisted Impacket 0.13.1 actions over fixed argv: secretsdump hash/secret extraction, GetNPUsers AS-REP enumeration, GetUserSPNs Kerberoasting, smbclient share listing, wmiexec single-command execution, and lookupsid SID enumeration. Excludes psexec/smbexec/atexec/dcomexec/ntlmrelayx, arbitrary flags, hive/file reads, and shell execution; extracted hashes are stored in the encrypted vault and every secret is redacted from output and artifacts.",
   "pack": "apt-internal",
   "class": "apt",
   "image": "rt-tools-apt:local",
@@ -19,14 +19,28 @@
           "GetNPUsers",
           "GetUserSPNs",
           "smbclient_ls",
-          "wmiexec"
+          "wmiexec",
+          "lookupsid"
         ]
       },
       "target": {
         "type": "string",
         "minLength": 1,
-        "maxLength": 64,
-        "pattern": "^[0-9A-Fa-f:.]+$"
+        "maxLength": 253,
+        "pattern": "^[A-Za-z0-9][A-Za-z0-9.:-]{0,252}$"
+      },
+      "domain": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 253,
+        "pattern": "^[A-Za-z0-9][A-Za-z0-9.-]{0,252}$"
+      },
+      "username": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 128,
+        "pattern": "^[A-Za-z0-9][A-Za-z0-9._$-]{0,127}$",
+        "description": "Reserved principal hint. The fixed-argv contract authenticates only with credential_ref; this field never reaches argv."
       },
       "credential_ref": {
         "type": "string",
@@ -34,41 +48,144 @@
         "maxLength": 128,
         "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
       },
+      "key_credential_ref": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 128,
+        "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+        "description": "Reserved key credential reference. No allowlisted Impacket action consumes a keytab or key credential in argv yet."
+      },
+      "auth_kind": {
+        "type": "string",
+        "enum": [
+          "password",
+          "nthash",
+          "ccache"
+        ],
+        "default": "password"
+      },
+      "wordlist_id": {
+        "type": "string",
+        "enum": [
+          "users-small"
+        ],
+        "default": "users-small"
+      },
       "share": {
         "type": "string",
         "minLength": 1,
         "maxLength": 128,
+        "pattern": "^[A-Za-z0-9][A-Za-z0-9._$-]{0,127}$",
         "default": "IPC$"
+      },
+      "path": {
+        "type": "string",
+        "maxLength": 512,
+        "pattern": "^$|^[A-Za-z0-9._$@%+ -][A-Za-z0-9._$@%+ /-]{0,511}$",
+        "not": {
+          "pattern": "\\.\\."
+        },
+        "description": "Safe relative path. The schema plus builder reject leading slash, backslash, NUL/control, and '..' traversal."
       },
       "command": {
         "type": "string",
         "minLength": 1,
-        "maxLength": 2048
+        "maxLength": 2048,
+        "pattern": "^[^{}\\x00-\\x1f\\x7f]+$",
+        "description": "Single remote command argv. Placeholder/brace syntax, including PowerShell script blocks, is intentionally rejected to prevent credential placeholder substitution; use simple commands."
       },
       "just_dc": {
         "type": "boolean",
         "default": false
+      },
+      "timeout_s": {
+        "type": "integer",
+        "minimum": 5,
+        "maximum": 300,
+        "default": 180
       }
     },
     "required": [
       "action",
-      "target",
-      "credential_ref"
+      "target"
     ],
     "allOf": [
       {
         "if": {
           "properties": {
             "action": {
-              "const": "wmiexec"
+              "const": "secretsdump"
             }
-          },
-          "required": [
-            "action"
-          ]
+          }
         },
         "then": {
           "required": [
+            "credential_ref"
+          ]
+        }
+      },
+      {
+        "if": {
+          "properties": {
+            "action": {
+              "const": "GetNPUsers"
+            }
+          }
+        },
+        "then": {
+          "required": [
+            "domain"
+          ]
+        }
+      },
+      {
+        "if": {
+          "properties": {
+            "action": {
+              "const": "GetUserSPNs"
+            }
+          }
+        },
+        "then": {
+          "required": [
+            "credential_ref",
+            "domain"
+          ]
+        }
+      },
+      {
+        "if": {
+          "properties": {
+            "action": {
+              "const": "smbclient_ls"
+            }
+          }
+        },
+        "then": {
+          "required": [
+            "credential_ref"
+          ],
+          "properties": {
+            "auth_kind": {
+              "enum": [
+                "password",
+                "nthash"
+              ]
+            }
+          }
+        }
+      },
+      {
+        "if": {
+          "properties": {
+            "action": {
+              "const": "wmiexec"
+            }
+          }
+        },
+        "then": {
+          "required": [
+            "credential_ref",
             "command"
           ]
         }
@@ -77,43 +194,40 @@
         "if": {
           "properties": {
             "action": {
-              "not": {
-                "const": "secretsdump"
-              }
-            }
-          },
-          "required": [
-            "action"
-          ]
-        },
-        "then": {
-          "properties": {
-            "just_dc": {
-              "const": false
+              "const": "lookupsid"
             }
           }
+        },
+        "then": {
+          "required": [
+            "credential_ref"
+          ]
         }
       }
     ]
   },
   "risk": "high",
   "network_mode": "gateway",
-  "output_parser": "impacket-secretsdump",
+  "output_parser": "impacket-secrets",
   "allowed_roles": [
     "analyst",
     "exploit",
     "verifier"
   ],
-  "timeout_max_s": 180,
-  "max_output_bytes": 262144,
+  "timeout_max_s": 300,
+  "max_output_bytes": 4194304,
   "requires_approval": true,
   "version": "1",
   "checksum": "sha256:85500570b0ba8fc30b707e3f54308c7668e79fff40f250f588225dbf6ff8bfdd",
-  "license": "Apache-2.0 (modified)",
-  "license_note": "Upstream Impacket LICENSE is a slightly modified Apache Software License; internal-only, not redistributed; upstream Impacket LICENSE bundled in rt-tools-apt:local at /usr/share/licenses/rt-tools-apt/impacket-LICENSE.txt.",
+  "license": "Other",
+  "license_note": "Fortra Impacket upstream license (non-redistributed internal-only; exact LICENSE at /opt/rt/licenses/impacket)",
   "uses_credentials": true,
+  "data_inputs": [
+    "users-small"
+  ],
   "gateway_protocols": [
-    "tcp"
+    "tcp",
+    "udp"
   ],
   "platform": "linux",
   "requires_capabilities": [
@@ -125,12 +239,13 @@
   "command_fields": [
     "command"
   ],
-  "approval_class": "credential_access",
+  "approval_class": "recon",
   "action_classes": {
-    "secretsdump": "credential_access",
-    "GetNPUsers": "credential_access",
-    "GetUserSPNs": "credential_access",
-    "smbclient_ls": "auth_check",
+    "lookupsid": "recon",
+    "GetNPUsers": "kerberos_abuse",
+    "GetUserSPNs": "credential_dump",
+    "secretsdump": "credential_dump",
+    "smbclient_ls": "recon",
     "wmiexec": "remote_exec"
   },
   "sandbox_limits": {

@@ -62,10 +62,13 @@ func (e *Executor) stageDataInputs(ctx context.Context, manifest toolcatalog.Man
 	var stagedIDs []string
 	seen := make(map[string]bool)
 	for _, field := range manifest.DataInputs {
-		raw, ok := argsObj[field]
-		id, ok := raw.(string)
-		if !ok || strings.TrimSpace(id) == "" {
-			return nil, nil, fmt.Errorf("toolexec: data input %q must be a dataset ID string", field)
+		id := field
+		if _, direct := toolcatalog.GetDataSet(field); !direct {
+			raw, ok := argsObj[field]
+			id, ok = raw.(string)
+			if !ok || strings.TrimSpace(id) == "" {
+				return nil, nil, fmt.Errorf("toolexec: data input %q must be a dataset ID string", field)
+			}
 		}
 		id, err := toolcatalog.ValidateDatasetID(id)
 		if err != nil {

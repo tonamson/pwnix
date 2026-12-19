@@ -1,0 +1,5 @@
+Impacket v0.13.1 - Copyright 2024 Fortra, LLC and its group of companies. All rights reserved.
+ServicePrincipalName                 Name     MemberOf  PasswordLastSet  LastLogon  Delegation
+------------------------------------ -------- --------- -------------  --------- ----------
+MSSQLSvc/sql01.corp.example:1433     svc_sql            <never>        <never>
+$krb5tgs$23$*svc_sql$CORP.EXAMPLE$MSSQLSvc/sql01.corp.example:1433*$aabbccddeeff00112233445566778899$deadbeefdeadbeefdeadbeefdeadbeef

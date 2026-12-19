@@ -59,8 +59,9 @@ func TestActionPolicyForManifestAPTRules(t *testing.T) {
 	impacket, ok := Get("impacket_action")
 	require.True(t, ok)
 	for action, want := range map[string]string{
-		"secretsdump": "credential_access", "GetNPUsers": "credential_access",
-		"GetUserSPNs": "credential_access", "smbclient_ls": "auth_check", "wmiexec": "remote_exec",
+		"secretsdump": "credential_dump", "GetNPUsers": "kerberos_abuse",
+		"GetUserSPNs": "credential_dump", "smbclient_ls": "recon", "wmiexec": "remote_exec",
+		"lookupsid": "recon",
 	} {
 		pol, perr := ActionPolicyForManifest(impacket, map[string]any{
 			"action": action, "target": "10.0.0.5", "credential_ref": "cred-1",

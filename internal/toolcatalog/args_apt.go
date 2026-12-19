@@ -39,11 +39,15 @@ const (
 	impacketGetSPN        = "/usr/local/bin/impacket-GetUserSPNs"
 	impacketSMBClient     = "/usr/local/bin/impacket-smbclient"
 	impacketWMIExec       = "/usr/local/bin/impacket-wmiexec"
-	bloodhoundBinary      = "/usr/local/bin/bloodhound-collect"
-	certipyBinary         = "/opt/venv/bin/certipy"
-	kerbruteBinary        = "/usr/local/bin/kerbrute"
-
-	impacketLSInputPath = "/work/input/smbclient-ls.txt"
+	// lookupsid.py is installed by the pinned Impacket wheel in the apt image;
+	// the image does not add a /usr/local/bin/impacket-lookupsid symlink.
+	impacketLookupSID = "/opt/venv/bin/lookupsid.py"
+	impacketSMBList   = "/opt/rt/bin/rt-impacket-smbclient-ls.py"
+	impacketSPNsPath  = "/work/out/spns.txt"
+	impacketUsersFile = "/work/data/users-small"
+	bloodhoundBinary  = "/usr/local/bin/bloodhound-collect"
+	certipyBinary     = "/opt/venv/bin/certipy"
+	kerbruteBinary    = "/usr/local/bin/kerbrute"
 )
 
 var (
@@ -64,8 +68,25 @@ var (
 		"GetUserSPNs":  true,
 		"smbclient_ls": true,
 		"wmiexec":      true,
+		"lookupsid":    true,
 	}
 )
+
+var impacketActionPorts = map[string][]int{
+	"secretsdump":  {135, 445},
+	"GetNPUsers":   {88},
+	"GetUserSPNs":  {88, 389, 445},
+	"smbclient_ls": {445},
+	"wmiexec":      {135, 445},
+	"lookupsid":    {135, 445},
+}
+
+// ImpacketRequiredPorts returns the fixed TCP ports one action needs so the
+// gateway compiler can fail closed when the scope does not authorize them.
+func ImpacketRequiredPorts(action string) []int {
+	ports := impacketActionPorts[action]
+	return append([]int(nil), ports...)
+}
 
 func init() {
 	mustRegisterAPTBuilder("nmap_scan", buildNmapScanArgs)
@@ -359,6 +380,29 @@ func aptValidateNmapPorts(raw string) (string, error) {
 	return raw, nil
 }
 
+func aptValidateImpacketUsername(raw string) (string, error) {
+	if len(raw) > 128 || !regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._$-]{0,127}$`).MatchString(raw) {
+		return "", fmt.Errorf("username must be 1..128 safe account characters")
+	}
+	return raw, nil
+}
+
+func aptValidateImpacketPath(raw string) (string, error) {
+	if raw == "" {
+		return "", nil
+	}
+	if len(raw) > 512 || strings.HasPrefix(raw, "/") || strings.Contains(raw, "..") ||
+		strings.Contains(raw, "\\") || strings.ContainsRune(raw, 0) {
+		return "", fmt.Errorf("path must be a safe relative path without traversal")
+	}
+	for _, r := range raw {
+		if r < 0x20 || r == 0x7f {
+			return "", fmt.Errorf("path must not contain control characters")
+		}
+	}
+	return raw, nil
+}
+
 // aptOptionalInt decodes an optional integer argument (json.Number, float64,
 // int, or int64) and enforces the inclusive min/max range. Missing keys return
 // def. Non-integer, out-of-range, or unsupported values fail closed.
@@ -393,11 +437,25 @@ func aptOptionalInt(obj map[string]any, key string, minValue, maxValue, def int)
 	return value, true, nil
 }
 
+func impacketCredentialTarget(target, authKind string) ([]string, string) {
+	spec := "{{RT_CRED_DOMAIN}}/{{RT_CRED_USER}}@"
+	switch authKind {
+	case "password":
+		return nil, "{{RT_CRED_DOMAIN}}/{{RT_CRED_USER}}:{{RT_CRED_PASSWORD}}@" + target
+	case "nthash":
+		return []string{"-hashes", ":{{RT_CRED_NTHASH}}"}, spec + target
+	case "ccache":
+		return []string{"-k", "-no-pass"}, spec + target
+	}
+	return nil, ""
+}
+
 func buildImpacketActionArgs(m Manifest, obj map[string]any, _ ArgBuildContext) ([]string, error) {
 	if err := aptRequireBinary(m, impacketSecrets); err != nil {
 		return nil, err
 	}
-	if err := aptRejectUnknownFields(obj, "action", "target", "credential_ref", "share", "command", "just_dc"); err != nil {
+	if err := aptRejectUnknownFields(obj, "action", "target", "domain", "username", "credential_ref",
+		"key_credential_ref", "auth_kind", "wordlist_id", "share", "path", "command", "just_dc", "timeout_s"); err != nil {
 		return nil, err
 	}
 	action, err := aptRequiredString(obj, "action")
@@ -411,19 +469,55 @@ func buildImpacketActionArgs(m Manifest, obj map[string]any, _ ArgBuildContext) 
 	if err != nil {
 		return nil, err
 	}
-	target, err := ValidateIP(targetRaw)
+	target, err := aptValidateHostOrIP(targetRaw)
 	if err != nil {
 		return nil, fmt.Errorf("target: %w", err)
+	}
+	domain, hasDomain, err := aptOptionalString(obj, "domain")
+	if err != nil {
+		return nil, err
+	}
+	if hasDomain {
+		domain, err = ValidateHostname(domain)
+		if err != nil {
+			return nil, fmt.Errorf("domain: %w", err)
+		}
+	}
+	if _, hasUsername, err := aptOptionalString(obj, "username"); err != nil {
+		return nil, err
+	} else if hasUsername {
+		if _, err := aptValidateImpacketUsername(obj["username"].(string)); err != nil {
+			return nil, err
+		}
 	}
 	credentialRef, hasCred, err := aptOptionalString(obj, "credential_ref")
 	if err != nil {
 		return nil, err
 	}
 	if hasCred {
-		credentialRef, err = aptValidateCredentialRef(credentialRef)
-		if err != nil {
+		if _, err := aptValidateCredentialRef(credentialRef); err != nil {
 			return nil, err
 		}
+	}
+	if keyRef, hasKey, err := aptOptionalString(obj, "key_credential_ref"); err != nil {
+		return nil, err
+	} else if hasKey {
+		if _, err := aptValidateCredentialRef(keyRef); err != nil {
+			return nil, err
+		}
+	}
+	authKind := "password"
+	authKindPresent := false
+	if raw, ok := obj["auth_kind"]; ok {
+		s, ok := raw.(string)
+		if !ok || (s != "password" && s != "nthash" && s != "ccache") {
+			return nil, fmt.Errorf("auth_kind must be password, nthash, or ccache")
+		}
+		authKind = s
+		authKindPresent = true
+	}
+	if authKindPresent && action == "GetNPUsers" && !hasCred {
+		return nil, fmt.Errorf("auth_kind requires credential_ref for GetNPUsers")
 	}
 	share, hasShare, err := aptOptionalString(obj, "share")
 	if err != nil {
@@ -435,11 +529,25 @@ func buildImpacketActionArgs(m Manifest, obj map[string]any, _ ArgBuildContext) 
 			return nil, fmt.Errorf("share: %w", err)
 		}
 	}
+	pathValue := ""
+	if raw, ok := obj["path"]; ok {
+		s, ok := raw.(string)
+		if !ok {
+			return nil, fmt.Errorf("path must be a string")
+		}
+		pathValue, err = aptValidateImpacketPath(s)
+		if err != nil {
+			return nil, err
+		}
+	}
 	command, hasCommand, err := aptOptionalString(obj, "command")
 	if err != nil {
 		return nil, err
 	}
 	if hasCommand {
+		if strings.ContainsAny(command, "{}") {
+			return nil, fmt.Errorf("command must not contain placeholder braces")
+		}
 		command, err = ValidateCommandString(command)
 		if err != nil {
 			return nil, fmt.Errorf("command: %w", err)
@@ -453,55 +561,82 @@ func buildImpacketActionArgs(m Manifest, obj map[string]any, _ ArgBuildContext) 
 	if justDCPresent && action != "secretsdump" {
 		return nil, fmt.Errorf("just_dc is only allowed for secretsdump")
 	}
+	if raw, ok := obj["wordlist_id"]; ok {
+		if s, ok := raw.(string); !ok || s != "users-small" {
+			return nil, fmt.Errorf("wordlist_id must be users-small")
+		}
+		if action != "GetNPUsers" {
+			return nil, fmt.Errorf("wordlist_id is only allowed for GetNPUsers")
+		}
+	}
+	if hasShare && action != "smbclient_ls" {
+		return nil, fmt.Errorf("share is only allowed for smbclient_ls")
+	}
+	if pathValue != "" && action != "smbclient_ls" {
+		return nil, fmt.Errorf("path is only allowed for smbclient_ls")
+	}
+	if hasCommand && action != "wmiexec" {
+		return nil, fmt.Errorf("command is only allowed for wmiexec")
+	}
 
-	credTarget := "{{RT_CRED_DOMAIN}}/{{RT_CRED_USER}}:{{RT_CRED_PASSWORD}}"
 	switch action {
 	case "secretsdump":
 		if !hasCred {
 			return nil, fmt.Errorf("credential_ref is required for secretsdump")
 		}
-		if hasCommand {
-			return nil, fmt.Errorf("command is only allowed for wmiexec")
-		}
-		if hasShare {
-			return nil, fmt.Errorf("share is only allowed for smbclient_ls")
-		}
-		argv := []string{impacketSecrets, "-dc-ip", target}
+		authArgs, spec := impacketCredentialTarget(target, authKind)
+		argv := []string{impacketSecrets}
 		if justDC {
 			argv = append(argv, "-just-dc")
 		}
-		argv = append(argv, credTarget+"@"+target)
+		argv = append(argv, "-dc-ip", target)
+		argv = append(argv, authArgs...)
+		argv = append(argv, spec)
 		return argv, nil
 	case "GetNPUsers":
-		if !hasCred {
-			return nil, fmt.Errorf("credential_ref is required for GetNPUsers")
+		if !hasDomain {
+			return nil, fmt.Errorf("domain is required for GetNPUsers")
 		}
-		if hasCommand || hasShare || justDCPresent {
-			return nil, fmt.Errorf("only credential_ref is allowed for GetNPUsers")
+		argv := []string{impacketGetNP, "-dc-ip", target}
+		if hasCred {
+			if authKind != "ccache" {
+				return nil, fmt.Errorf("GetNPUsers credential_ref requires auth_kind ccache")
+			}
+			argv = append(argv, "-k")
 		}
-		return []string{
-			impacketGetNP, "-request", "-dc-ip", target, credTarget,
-		}, nil
+		argv = append(argv, "-no-pass", "-format", "json", domain+"/", "-usersfile", impacketUsersFile)
+		return argv, nil
 	case "GetUserSPNs":
 		if !hasCred {
 			return nil, fmt.Errorf("credential_ref is required for GetUserSPNs")
 		}
-		if hasCommand || hasShare {
-			return nil, fmt.Errorf("only credential_ref is allowed for GetUserSPNs")
+		if !hasDomain {
+			return nil, fmt.Errorf("domain is required for GetUserSPNs")
 		}
-		return []string{
-			impacketGetSPN, "-request", "-dc-ip", target, credTarget,
-		}, nil
+		argv := []string{impacketGetSPN, "-dc-ip", target, "-request", "-outputfile", impacketSPNsPath}
+		switch authKind {
+		case "password":
+			argv = append(argv, domain+"/{{RT_CRED_USER}}:{{RT_CRED_PASSWORD}}")
+		case "nthash":
+			argv = append(argv, "-hashes", ":{{RT_CRED_NTHASH}}", domain+"/{{RT_CRED_USER}}")
+		case "ccache":
+			argv = append(argv, "-k", "-no-pass", domain+"/{{RT_CRED_USER}}")
+		}
+		return argv, nil
 	case "smbclient_ls":
 		if !hasCred {
 			return nil, fmt.Errorf("credential_ref is required for smbclient_ls")
 		}
-		if hasCommand {
-			return nil, fmt.Errorf("only credential_ref and optional share are allowed for smbclient_ls")
+		if authKind == "ccache" {
+			return nil, fmt.Errorf("smbclient_ls does not support auth_kind ccache")
+		}
+		if !hasShare {
+			share = "IPC$"
 		}
 		return []string{
-			impacketSMBClient, "-inputfile", impacketLSInputPath,
-			credTarget + "@" + target,
+			impacketSMBList, "--target", target, "--share", share, "--path", pathValue,
+			"--user", "{{RT_CRED_USER}}", "--domain", "{{RT_CRED_DOMAIN}}",
+			"--cred-file", "/work/.rt/cred.json",
 		}, nil
 	case "wmiexec":
 		if !hasCred {
@@ -510,12 +645,20 @@ func buildImpacketActionArgs(m Manifest, obj map[string]any, _ ArgBuildContext) 
 		if !hasCommand {
 			return nil, fmt.Errorf("command is required for wmiexec")
 		}
-		if hasShare {
-			return nil, fmt.Errorf("only credential_ref and command are allowed for wmiexec")
+		authArgs, spec := impacketCredentialTarget(target, authKind)
+		argv := []string{impacketWMIExec, "-dc-ip", target}
+		argv = append(argv, authArgs...)
+		argv = append(argv, spec, command)
+		return argv, nil
+	case "lookupsid":
+		if !hasCred {
+			return nil, fmt.Errorf("credential_ref is required for lookupsid")
 		}
-		return []string{
-			impacketWMIExec, credTarget + "@" + target, command,
-		}, nil
+		authArgs, spec := impacketCredentialTarget(target, authKind)
+		argv := []string{impacketLookupSID, "-dc-ip", target}
+		argv = append(argv, authArgs...)
+		argv = append(argv, spec)
+		return argv, nil
 	default:
 		return nil, fmt.Errorf("action %q is not allowlisted", action)
 	}

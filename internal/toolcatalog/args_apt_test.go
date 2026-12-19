@@ -74,14 +74,21 @@ func TestAPTManifestsValidAndMetadata(t *testing.T) {
 	}
 	expectedApproval := map[string]string{
 		"nmap_scan":          "recon",
-		"impacket_action":    "credential_access",
+		"impacket_action":    "credential_dump",
+		"bloodhound_collect": "ad_graph",
+		"certipy_action":     "recon",
+		"kerbrute_enum":      "kerberos_abuse",
+	}
+	expectedManifestApproval := map[string]string{
+		"nmap_scan":          "recon",
+		"impacket_action":    "recon",
 		"bloodhound_collect": "ad_graph",
 		"certipy_action":     "recon",
 		"kerbrute_enum":      "kerberos_abuse",
 	}
 	expectedProtocols := map[string][]string{
 		"nmap_scan":          {"tcp"},
-		"impacket_action":    {"tcp"},
+		"impacket_action":    {"tcp", "udp"},
 		"bloodhound_collect": {"tcp"},
 		"certipy_action":     {"tcp"},
 		"kerbrute_enum":      {"tcp", "udp"},
@@ -95,7 +102,7 @@ func TestAPTManifestsValidAndMetadata(t *testing.T) {
 	}
 	expectedLicense := map[string]string{
 		"nmap_scan":          "Nmap Public Source License",
-		"impacket_action":    "Apache-2.0 (modified)",
+		"impacket_action":    "Other",
 		"bloodhound_collect": "MIT",
 		"certipy_action":     "MIT",
 		"kerbrute_enum":      "Apache-2.0",
@@ -118,14 +125,14 @@ func TestAPTManifestsValidAndMetadata(t *testing.T) {
 			require.NotEmpty(t, m.LicenseNote)
 			require.NotContains(t, strings.ToLower(m.LicenseNote), "verify later")
 			require.NotContains(t, strings.ToLower(m.LicenseNote), "placeholder")
-			require.Equal(t, expectedApproval[name], m.ApprovalClass)
+			require.Equal(t, expectedManifestApproval[name], m.ApprovalClass)
 			require.Equal(t, aptExpectedAttackIDs[name], m.AttackTechniqueIDs)
 			require.ElementsMatch(t, expectedRoles[name], m.AllowedRoles)
 			require.Equal(t, expectedCredentials[name], m.UsesCredentials)
 			require.GreaterOrEqual(t, m.TimeoutMaxS, 120)
 			require.LessOrEqual(t, m.TimeoutMaxS, 300)
 			require.Greater(t, m.MaxOutputBytes, 0)
-			require.LessOrEqual(t, m.MaxOutputBytes, 1024*1024)
+			require.LessOrEqual(t, m.MaxOutputBytes, 4194304)
 			require.NotNil(t, m.SandboxLimits)
 			limits, err := EffectiveSandboxLimits(m)
 			require.NoError(t, err)
@@ -173,11 +180,12 @@ func TestAPTManifestsValidAndMetadata(t *testing.T) {
 	impacket, ok := Get("impacket_action")
 	require.True(t, ok)
 	for action, wantClass := range map[string]string{
-		"secretsdump":  "credential_access",
-		"GetNPUsers":   "credential_access",
-		"GetUserSPNs":  "credential_access",
-		"smbclient_ls": "auth_check",
+		"secretsdump":  "credential_dump",
+		"GetNPUsers":   "kerberos_abuse",
+		"GetUserSPNs":  "credential_dump",
+		"smbclient_ls": "recon",
 		"wmiexec":      "remote_exec",
+		"lookupsid":    "recon",
 	} {
 		ep, err := ActionPolicyForManifest(impacket, map[string]any{
 			"action": action, "target": "10.0.0.5", "credential_ref": "cred-1",
@@ -486,8 +494,19 @@ func TestNmapManifestSupersetMetadata(t *testing.T) {
 func TestImpacketActionManifestAndBuildArgs(t *testing.T) {
 	m, ok := Get("impacket_action")
 	require.True(t, ok)
-	require.NotContains(t, string(m.InputSchema), "wordlist_id")
-	require.Empty(t, m.DataInputs)
+	require.Contains(t, string(m.InputSchema), "wordlist_id")
+	require.Equal(t, []string{"users-small"}, m.DataInputs)
+	require.Equal(t, "recon", m.ApprovalClass)
+	require.Equal(t, "impacket-secrets", m.OutputParser)
+	require.Equal(t, 300, m.TimeoutMaxS)
+	require.Equal(t, 4194304, m.MaxOutputBytes)
+	require.Equal(t, []string{"impacket-secrets"}, m.SecretExtractors)
+	require.Equal(t, []string{"command"}, m.CommandFields)
+	require.Equal(t, []string{"tcp", "udp"}, m.GatewayProtocols)
+	require.Equal(t, map[string]string{
+		"lookupsid": "recon", "GetNPUsers": "kerberos_abuse", "GetUserSPNs": "credential_dump",
+		"secretsdump": "credential_dump", "smbclient_ls": "recon", "wmiexec": "remote_exec",
+	}, m.ActionClasses)
 	secretTarget := "{{RT_CRED_DOMAIN}}/{{RT_CRED_USER}}:{{RT_CRED_PASSWORD}}"
 
 	cases := []struct {
@@ -496,39 +515,79 @@ func TestImpacketActionManifestAndBuildArgs(t *testing.T) {
 		want []string
 	}{
 		{
-			"secretsdump",
+			"secretsdump password",
 			`{"action":"secretsdump","target":"10.0.0.5","credential_ref":"cred-1"}`,
 			[]string{"/usr/local/bin/impacket-secretsdump", "-dc-ip", "10.0.0.5", secretTarget + "@10.0.0.5"},
 		},
 		{
 			"secretsdump just_dc",
-			`{"action":"secretsdump","target":"10.0.0.5","credential_ref":"cred-1","just_dc":true}`,
-			[]string{"/usr/local/bin/impacket-secretsdump", "-dc-ip", "10.0.0.5", "-just-dc", secretTarget + "@10.0.0.5"},
+			`{"action":"secretsdump","target":"dc01.corp.example","credential_ref":"cred-1","just_dc":true}`,
+			[]string{"/usr/local/bin/impacket-secretsdump", "-just-dc", "-dc-ip", "dc01.corp.example", secretTarget + "@dc01.corp.example"},
 		},
 		{
-			"GetNPUsers cred",
-			`{"action":"GetNPUsers","target":"10.0.0.5","credential_ref":"cred-1"}`,
-			[]string{"/usr/local/bin/impacket-GetNPUsers", "-request", "-dc-ip", "10.0.0.5", secretTarget},
+			"secretsdump nthash",
+			`{"action":"secretsdump","target":"10.0.0.5","credential_ref":"cred-1","auth_kind":"nthash"}`,
+			[]string{"/usr/local/bin/impacket-secretsdump", "-dc-ip", "10.0.0.5", "-hashes", ":{{RT_CRED_NTHASH}}", "{{RT_CRED_DOMAIN}}/{{RT_CRED_USER}}@10.0.0.5"},
 		},
 		{
-			"GetUserSPNs",
-			`{"action":"GetUserSPNs","target":"10.0.0.5","credential_ref":"cred-1"}`,
-			[]string{"/usr/local/bin/impacket-GetUserSPNs", "-request", "-dc-ip", "10.0.0.5", secretTarget},
+			"secretsdump ccache",
+			`{"action":"secretsdump","target":"10.0.0.5","credential_ref":"cred-1","auth_kind":"ccache"}`,
+			[]string{"/usr/local/bin/impacket-secretsdump", "-dc-ip", "10.0.0.5", "-k", "-no-pass", "{{RT_CRED_DOMAIN}}/{{RT_CRED_USER}}@10.0.0.5"},
 		},
 		{
-			"smbclient_ls",
-			`{"action":"smbclient_ls","target":"10.0.0.5","credential_ref":"cred-1","share":"IPC$"}`,
-			[]string{"/usr/local/bin/impacket-smbclient", "-inputfile", "/work/input/smbclient-ls.txt", secretTarget + "@10.0.0.5"},
+			"GetNPUsers wordlist only",
+			`{"action":"GetNPUsers","target":"10.0.0.5","domain":"corp.example"}`,
+			[]string{"/usr/local/bin/impacket-GetNPUsers", "-dc-ip", "10.0.0.5", "-no-pass", "-format", "json", "corp.example/", "-usersfile", "/work/data/users-small"},
+		},
+		{
+			"GetNPUsers ccache",
+			`{"action":"GetNPUsers","target":"10.0.0.5","domain":"corp.example","credential_ref":"cred-1","auth_kind":"ccache"}`,
+			[]string{"/usr/local/bin/impacket-GetNPUsers", "-dc-ip", "10.0.0.5", "-k", "-no-pass", "-format", "json", "corp.example/", "-usersfile", "/work/data/users-small"},
+		},
+		{
+			"GetUserSPNs password",
+			`{"action":"GetUserSPNs","target":"10.0.0.5","domain":"corp.example","credential_ref":"cred-1"}`,
+			[]string{"/usr/local/bin/impacket-GetUserSPNs", "-dc-ip", "10.0.0.5", "-request", "-outputfile", "/work/out/spns.txt", "corp.example/{{RT_CRED_USER}}:{{RT_CRED_PASSWORD}}"},
+		},
+		{
+			"GetUserSPNs nthash",
+			`{"action":"GetUserSPNs","target":"10.0.0.5","domain":"corp.example","credential_ref":"cred-1","auth_kind":"nthash"}`,
+			[]string{"/usr/local/bin/impacket-GetUserSPNs", "-dc-ip", "10.0.0.5", "-request", "-outputfile", "/work/out/spns.txt", "-hashes", ":{{RT_CRED_NTHASH}}", "corp.example/{{RT_CRED_USER}}"},
+		},
+		{
+			"GetUserSPNs ccache",
+			`{"action":"GetUserSPNs","target":"10.0.0.5","domain":"corp.example","credential_ref":"cred-1","auth_kind":"ccache"}`,
+			[]string{"/usr/local/bin/impacket-GetUserSPNs", "-dc-ip", "10.0.0.5", "-request", "-outputfile", "/work/out/spns.txt", "-k", "-no-pass", "corp.example/{{RT_CRED_USER}}"},
 		},
 		{
 			"smbclient_ls default share",
 			`{"action":"smbclient_ls","target":"10.0.0.5","credential_ref":"cred-1"}`,
-			[]string{"/usr/local/bin/impacket-smbclient", "-inputfile", "/work/input/smbclient-ls.txt", secretTarget + "@10.0.0.5"},
+			[]string{"/opt/rt/bin/rt-impacket-smbclient-ls.py", "--target", "10.0.0.5", "--share", "IPC$", "--path", "", "--user", "{{RT_CRED_USER}}", "--domain", "{{RT_CRED_DOMAIN}}", "--cred-file", "/work/.rt/cred.json"},
 		},
 		{
-			"wmiexec",
+			"smbclient_ls path",
+			`{"action":"smbclient_ls","target":"10.0.0.5","credential_ref":"cred-1","share":"DATA$","path":"finance/2026"}`,
+			[]string{"/opt/rt/bin/rt-impacket-smbclient-ls.py", "--target", "10.0.0.5", "--share", "DATA$", "--path", "finance/2026", "--user", "{{RT_CRED_USER}}", "--domain", "{{RT_CRED_DOMAIN}}", "--cred-file", "/work/.rt/cred.json"},
+		},
+		{
+			"wmiexec password",
 			`{"action":"wmiexec","target":"10.0.0.5","credential_ref":"cred-1","command":"whoami /all"}`,
-			[]string{"/usr/local/bin/impacket-wmiexec", secretTarget + "@10.0.0.5", "whoami /all"},
+			[]string{"/usr/local/bin/impacket-wmiexec", "-dc-ip", "10.0.0.5", secretTarget + "@10.0.0.5", "whoami /all"},
+		},
+		{
+			"wmiexec nthash",
+			`{"action":"wmiexec","target":"10.0.0.5","credential_ref":"cred-1","auth_kind":"nthash","command":"whoami"}`,
+			[]string{"/usr/local/bin/impacket-wmiexec", "-dc-ip", "10.0.0.5", "-hashes", ":{{RT_CRED_NTHASH}}", "{{RT_CRED_DOMAIN}}/{{RT_CRED_USER}}@10.0.0.5", "whoami"},
+		},
+		{
+			"lookupsid password",
+			`{"action":"lookupsid","target":"10.0.0.5","credential_ref":"cred-1"}`,
+			[]string{"/opt/venv/bin/lookupsid.py", "-dc-ip", "10.0.0.5", secretTarget + "@10.0.0.5"},
+		},
+		{
+			"lookupsid ccache",
+			`{"action":"lookupsid","target":"10.0.0.5","credential_ref":"cred-1","auth_kind":"ccache"}`,
+			[]string{"/opt/venv/bin/lookupsid.py", "-dc-ip", "10.0.0.5", "-k", "-no-pass", "{{RT_CRED_DOMAIN}}/{{RT_CRED_USER}}@10.0.0.5"},
 		},
 	}
 	for _, tc := range cases {
@@ -536,46 +595,73 @@ func TestImpacketActionManifestAndBuildArgs(t *testing.T) {
 			argv, err := m.BuildArgs(json.RawMessage(tc.args))
 			require.NoError(t, err)
 			require.Equal(t, tc.want, argv)
-			for _, forbidden := range []string{"psexec", "smbexec", "atexec", "dcomexec", "ntlmrelayx", "-hashes", "-sam", "-outputfile", "-inputfile", "/etc/passwd"} {
-				if tc.name == "smbclient_ls" || tc.name == "smbclient_ls default share" {
-					if forbidden == "-inputfile" {
-						continue
-					}
-				}
+			for _, forbidden := range []string{"psexec", "smbexec", "atexec", "dcomexec", "ntlmrelayx", "-sam", "-ntds", "-exec-methods", "-codec", "-custom"} {
 				for _, arg := range argv {
-					require.False(t, strings.Contains(strings.ToLower(arg), strings.ToLower(forbidden)), "forbidden %q in %v", forbidden, argv)
+					require.False(t, strings.Contains(strings.ToLower(arg), forbidden), "forbidden %q in %v", forbidden, argv)
 				}
 			}
 			require.NoError(t, ValidateCredentialPlaceholders(argv))
+			stored := sanitizeCredentialArgsForTest(argv)
+			for _, arg := range stored {
+				require.NotContains(t, arg, "RT_CRED_PASSWORD")
+				require.NotContains(t, arg, "RT_CRED_NTHASH")
+			}
 		})
 	}
+
+	// GetNPUsers is the one uses_credentials action that is valid without a
+	// credential_ref; the builder may omit all credential placeholders.
+	argv, err := m.BuildArgs(json.RawMessage(`{"action":"GetNPUsers","target":"10.0.0.5","domain":"corp.example"}`))
+	require.NoError(t, err)
+	require.NotContains(t, strings.Join(argv, " "), "RT_CRED_")
+
+	// username/key_credential_ref are reserved and cannot alter argv.
+	plain, err := m.BuildArgs(json.RawMessage(`{"action":"secretsdump","target":"10.0.0.5","credential_ref":"cred-1"}`))
+	require.NoError(t, err)
+	reserved, err := m.BuildArgs(json.RawMessage(`{"action":"secretsdump","target":"10.0.0.5","credential_ref":"cred-1","username":"other-user","key_credential_ref":"key-cred"}`))
+	require.NoError(t, err)
+	require.Equal(t, plain, reserved)
+	require.Contains(t, string(m.InputSchema), `"username"`)
+	require.Contains(t, string(m.InputSchema), `"description"`)
+	require.Contains(t, string(m.InputSchema), `"pattern": "^[^{}\\x00-\\x1f\\x7f]+$"`)
+	require.Contains(t, string(m.InputSchema), `"default": "IPC$"`)
 
 	bad := []string{
 		`{}`,
 		`{"action":"unknown","target":"10.0.0.5","credential_ref":"c"}`,
-		`{"action":"secretsdump","target":"dc01.corp.example","credential_ref":"c"}`,
-		`{"action":"secretsdump","target":"10.0.0.0/24","credential_ref":"c"}`,
-		`{"action":"secretsdump","target":"127.0.0.1","credential_ref":"c"}`,
-		`{"action":"secretsdump","target":"169.254.169.254","credential_ref":"c"}`,
+		`{"action":"psexec","target":"10.0.0.5","credential_ref":"c"}`,
+		`{"action":"smbexec","target":"10.0.0.5","credential_ref":"c"}`,
+		`{"action":"atexec","target":"10.0.0.5","credential_ref":"c"}`,
+		`{"action":"dcomexec","target":"10.0.0.5","credential_ref":"c"}`,
+		`{"action":"ntlmrelayx","target":"10.0.0.5"}`,
 		`{"action":"secretsdump","target":"10.0.0.5"}`,
 		`{"action":"secretsdump","target":"10.0.0.5","credential_ref":"c","wordlist_id":"users-small"}`,
 		`{"action":"secretsdump","target":"10.0.0.5","credential_ref":"c","command":"whoami"}`,
+		`{"action":"secretsdump","target":"10.0.0.5","credential_ref":"c","path":"etc"}`,
 		`{"action":"secretsdump","target":"10.0.0.5","credential_ref":"c","just_dc":false,"share":"IPC$"}`,
 		`{"action":"secretsdump","target":"10.0.0.5","credential_ref":"../etc/passwd"}`,
 		`{"action":"secretsdump","target":"10.0.0.5;id","credential_ref":"c"}`,
 		`{"action":"secretsdump","target":"10.0.0.5\n","credential_ref":"c"}`,
 		`{"action":"secretsdump","target":"-10.0.0.5","credential_ref":"c"}`,
+		`{"action":"secretsdump","target":"10.0.0.5","credential_ref":"c","flags":"-hashes"}`,
 		`{"action":"GetNPUsers","target":"10.0.0.5"}`,
-		`{"action":"GetNPUsers","target":"10.0.0.5","wordlist_id":"users-small"}`,
-		`{"action":"GetNPUsers","target":"10.0.0.5","credential_ref":"c","wordlist_id":"users-small"}`,
-		`{"action":"GetNPUsers","target":"10.0.0.5","credential_ref":"c","share":"IPC$"}`,
-		`{"action":"GetNPUsers","target":"10.0.0.5","credential_ref":"c","just_dc":false}`,
+		`{"action":"GetNPUsers","target":"10.0.0.5","domain":"corp.example","credential_ref":"c"}`,
+		`{"action":"GetNPUsers","target":"10.0.0.5","domain":"corp.example","credential_ref":"c","auth_kind":"nthash"}`,
+		`{"action":"GetNPUsers","target":"10.0.0.5","domain":"corp.example","auth_kind":"ccache"}`,
+		`{"action":"GetNPUsers","target":"10.0.0.5","domain":"bad_domain"}`,
+		`{"action":"GetNPUsers","target":"10.0.0.5","domain":"corp.example","share":"IPC$"}`,
 		`{"action":"GetUserSPNs","target":"10.0.0.5"}`,
-		`{"action":"GetUserSPNs","target":"10.0.0.5","credential_ref":"c","wordlist_id":"users-small"}`,
+		`{"action":"GetUserSPNs","target":"10.0.0.5","credential_ref":"c"}`,
+		`{"action":"GetUserSPNs","target":"10.0.0.5","domain":"corp.example"}`,
+		`{"action":"GetUserSPNs","target":"10.0.0.5","domain":"corp.example","credential_ref":"c","wordlist_id":"users-small"}`,
 		`{"action":"smbclient_ls","target":"10.0.0.5"}`,
 		`{"action":"smbclient_ls","target":"10.0.0.5","credential_ref":"c","share":"../IPC$"}`,
 		`{"action":"smbclient_ls","target":"10.0.0.5","credential_ref":"c","share":"bad;share"}`,
 		`{"action":"smbclient_ls","target":"10.0.0.5","credential_ref":"c","share":"bad\nshare"}`,
+		`{"action":"smbclient_ls","target":"10.0.0.5","credential_ref":"c","path":"../etc"}`,
+		`{"action":"smbclient_ls","target":"10.0.0.5","credential_ref":"c","path":"/etc/passwd"}`,
+		`{"action":"smbclient_ls","target":"10.0.0.5","credential_ref":"c","path":"a\\b"}`,
+		`{"action":"smbclient_ls","target":"10.0.0.5","credential_ref":"c","auth_kind":"ccache"}`,
 		`{"action":"smbclient_ls","target":"10.0.0.5","credential_ref":"c","command":"whoami"}`,
 		`{"action":"wmiexec","target":"10.0.0.5","credential_ref":"c"}`,
 		`{"action":"wmiexec","target":"10.0.0.5","credential_ref":"c","command":""}`,
@@ -586,13 +672,100 @@ func TestImpacketActionManifestAndBuildArgs(t *testing.T) {
 		`{"action":"wmiexec","target":"10.0.0.5","credential_ref":"c","command":"whoami\x1b[31m"}`,
 		`{"action":"wmiexec","target":"10.0.0.5","credential_ref":"c","command":"` + strings.Repeat("a", 2049) + `"}`,
 		`{"action":"wmiexec","target":"10.0.0.5","credential_ref":"c","command":"whoami","share":"IPC$"}`,
+		`{"action":"wmiexec","target":"10.0.0.5","credential_ref":"c","command":"powershell -c echo {{RT_CRED_PASSWORD}}"}`,
+		`{"action":"wmiexec","target":"10.0.0.5","credential_ref":"c","auth_kind":"nthash","command":"cmd /c echo {{RT_CRED_NTHASH}}"}`,
+		`{"action":"wmiexec","target":"10.0.0.5","credential_ref":"c","command":"echo {{anything}}"}`,
+		`{"action":"wmiexec","target":"10.0.0.5","credential_ref":"c","command":"echo {x}"}`,
+		`{"action":"lookupsid","target":"10.0.0.5"}`,
+		`{"action":"lookupsid","target":"10.0.0.5","credential_ref":"c","command":"whoami"}`,
 		`{"action":"secretsdump","target":"10.0.0.5","credential_ref":"c","just_dc":true,"unknown":1}`,
-		`{"action":"GetUserSPNs","target":"10.0.0.5","credential_ref":"c","just_dc":true}`,
+		`{"action":"GetUserSPNs","target":"10.0.0.5","domain":"corp.example","credential_ref":"c","just_dc":true}`,
 	}
 	for _, raw := range bad {
 		_, err := m.BuildArgs(json.RawMessage(raw))
 		require.Error(t, err, raw)
 	}
+}
+
+// sanitizeCredentialArgsForTest mirrors toolcatalog's stored-argv redaction
+// without exporting the executor helper.
+func sanitizeCredentialArgsForTest(argv []string) []string {
+	out := make([]string, len(argv))
+	for i, arg := range argv {
+		s := arg
+		for _, token := range []string{"{{RT_CRED_USER}}", "{{RT_CRED_DOMAIN}}", "{{RT_CRED_PASSWORD}}", "{{RT_CRED_NTHASH}}"} {
+			s = strings.ReplaceAll(s, token, "{{credential_ref}}")
+		}
+		out[i] = s
+	}
+	return out
+}
+
+func TestImpacketActionAllowlistRejectsUnknown(t *testing.T) {
+	m, ok := Get("impacket_action")
+	require.True(t, ok)
+	bad := []string{
+		`{"action":"psexec","target":"10.0.0.5","credential_ref":"c"}`,
+		`{"action":"smbexec","target":"10.0.0.5","credential_ref":"c"}`,
+		`{"action":"atexec","target":"10.0.0.5","credential_ref":"c"}`,
+		`{"action":"dcomexec","target":"10.0.0.5","credential_ref":"c"}`,
+		`{"action":"ntlmrelayx","target":"10.0.0.5","credential_ref":"c"}`,
+		`{"action":"shell","target":"10.0.0.5","credential_ref":"c"}`,
+		`{"action":"wmiexec","target":"10.0.0.5","credential_ref":"c","command":"whoami\nid"}`,
+		`{"action":"wmiexec","target":"10.0.0.5","credential_ref":"c","command":"-hashes"}`,
+		`{"action":"smbclient_ls","target":"10.0.0.5","credential_ref":"c","path":"../etc/passwd"}`,
+		`{"action":"secretsdump","target":"10.0.0.5","credential_ref":"c","flags":["-hashes"]}`,
+		`{"action":"secretsdump","target":"10.0.0.5","credential_ref":"c","outputfile":"/tmp/out"}`,
+	}
+	for _, raw := range bad {
+		_, err := m.BuildArgs(json.RawMessage(raw))
+		require.Error(t, err, raw)
+	}
+	for _, command := range []string{
+		"powershell -c echo {{RT_CRED_PASSWORD}}",
+		"cmd /c echo {{RT_CRED_NTHASH}}",
+		"echo {{anything}}",
+	} {
+		_, err := buildImpacketActionArgs(m, map[string]any{
+			"action": "wmiexec", "target": "10.0.0.5", "credential_ref": "c", "auth_kind": "nthash",
+			"command": command,
+		}, ArgBuildContext{})
+		require.ErrorContains(t, err, "placeholder", command)
+		require.NotContains(t, err.Error(), "Sup3rSecret", command)
+	}
+}
+
+func TestImpacketCredentialOptionalExemptionIsSchemaDerived(t *testing.T) {
+	m, ok := Get("impacket_action")
+	require.True(t, ok)
+	require.True(t, manifestAllowsOptionalCredential(m))
+	bad := m
+	bad.InputSchema = json.RawMessage(`{
+		"type":"object","additionalProperties":false,
+		"properties":{
+			"action":{"type":"string","enum":["GetNPUsers","secretsdump"]},
+			"target":{"type":"string"},
+			"credential_ref":{"type":"string"}
+		},
+		"required":["action","target"]
+	}`)
+	require.False(t, manifestAllowsOptionalCredential(bad))
+	require.ErrorContains(t, Validate(bad), "credential_ref")
+	// Adding a GetNPUsers-only exemption without requiring credential_ref for
+	// the other action must not weaken the invariant.
+	bad.InputSchema = json.RawMessage(`{
+		"type":"object","additionalProperties":false,
+		"properties":{
+			"action":{"type":"string","enum":["GetNPUsers","secretsdump"]},
+			"target":{"type":"string"},
+			"credential_ref":{"type":"string"},
+			"domain":{"type":"string"}
+		},
+		"required":["action","target"],
+		"allOf":[{"if":{"properties":{"action":{"const":"GetNPUsers"}}},"then":{"required":["domain"]}}]
+	}`)
+	require.False(t, manifestAllowsOptionalCredential(bad))
+	require.ErrorContains(t, Validate(bad), "credential_ref")
 }
 
 func TestBloodHoundCollectManifestAndBuildArgs(t *testing.T) {

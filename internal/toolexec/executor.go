@@ -966,6 +966,35 @@ func (e *Executor) Execute(ctx context.Context, req ExecuteRequest) (ExecuteResu
 		result.Stderr = nmapSanitizeRawText(result.Stderr, redactor)
 	}
 	redactedResult := redactToolRunResult(result, redactor)
+	actionName, _ := argsObj["action"].(string)
+	targetName, _ := argsObj["target"].(string)
+	domainName, _ := argsObj["domain"].(string)
+	var extractedSecrets impacketExtraction
+	extractSecrets := shouldExtractImpacketSecrets(manifest, argsObj)
+	if extractSecrets {
+		extractedSecrets, err = extractImpacketSecrets(actionName, targetName, domainName, result)
+		if err != nil {
+			_ = e.appendGatewayEventRedacted(ctx, req, &inv, "secret_extraction_failed", map[string]any{
+				"tool": manifest.Name, "action": actionName, "invocation_id": inv.ID,
+				"reason": "impacket_secret_parse_failed",
+			}, redactor)
+			if gatewayMode && result.ContainerID != "" {
+				err = errors.Join(err, e.drainGatewayAudit(ctx, req, &inv, manifest.Name, redactor))
+			}
+			failedInv, updErr := e.markFailed(ctx, inv)
+			if updErr != nil {
+				err = errors.Join(err, updErr)
+			}
+			return ExecuteResult{Invocation: failedInv}, redactError(err, redactor)
+		}
+		if len(extractedSecrets.Redaction) > 0 {
+			redactor = chainRedactors(newRunRedactor(extractedSecrets.Redaction...), redactor)
+			redactedResult = redactToolRunResult(result, redactor)
+		}
+		if result.ExitCode != 0 || runErr != nil {
+			extractedSecrets.Secrets = nil
+		}
+	}
 
 	if runErr != nil {
 		inv.Status = domain.InvocationFailed
@@ -993,11 +1022,39 @@ func (e *Executor) Execute(ctx context.Context, req ExecuteRequest) (ExecuteResu
 		inv.Status = domain.InvocationFailed
 	}
 	created, artErr := e.attachRunArtifacts(ctx, &inv, manifest.Name, redactedResult, redactor)
+	if artErr == nil && len(extractedSecrets.Secrets) > 0 {
+		provenanceArtifactID := impacketProvenanceArtifactID(inv.StdoutArtifactID, created)
+		if _, err := e.persistImpacketSecrets(ctx, req.Engagement.ID, targetName, inv.ID, provenanceArtifactID, extractedSecrets); err != nil {
+			for _, art := range created {
+				_, _ = e.Artifacts.DeleteIfUnreferenced(ctx, art.ID)
+			}
+			inv.StdoutArtifactID = ""
+			inv.StderrArtifactID = ""
+			_ = e.appendGatewayEventRedacted(ctx, req, &inv, "secret_extraction_failed", map[string]any{
+				"tool": manifest.Name, "action": actionName, "invocation_id": inv.ID,
+				"reason": "vault_persist_failed",
+			}, redactor)
+			if gatewayMode && result.ContainerID != "" {
+				err = errors.Join(err, e.drainGatewayAudit(ctx, req, &inv, manifest.Name, redactor))
+			}
+			failedInv, updErr := e.markFailed(ctx, inv)
+			if updErr != nil {
+				err = errors.Join(err, updErr)
+			}
+			return ExecuteResult{Invocation: failedInv}, redactError(err, redactor)
+		}
+	}
 	var output string
 	var extra []domain.Artifact
 	var formatErr error
+	formatInput := redactedResult
+	if extractSecrets {
+		// Secret parsers need the unredacted run result to count/normalize;
+		// parser output and the final format pass are still redacted below.
+		formatInput = result
+	}
 	if artErr == nil {
-		output, extra, formatErr = e.formatOutputWithRedactor(ctx, inv.RunID, manifest.Name, argsObj, redactedResult, &inv, redactor)
+		output, extra, formatErr = e.formatOutputWithRedactor(ctx, inv.RunID, manifest.Name, argsObj, formatInput, &inv, redactor)
 		created = append(created, extra...)
 	}
 	// Gateway audit draining must always happen whenever a tool container
@@ -1770,21 +1827,6 @@ func (e *Executor) prepareRun(
 			return nil, err
 		}
 		prep.readOnlyFiles = readOnly
-	case manifest.Name == "impacket_action":
-		action, _ := argsObj["action"].(string)
-		if action == "smbclient_ls" {
-			share := "IPC$"
-			if raw, ok := argsObj["share"].(string); ok {
-				share = raw
-			}
-			share, err := toolcatalog.ValidateSafeName(share)
-			if err != nil {
-				return nil, fmt.Errorf("toolexec: invalid smbclient share: %w", err)
-			}
-			prep.readOnlyFiles = map[string][]byte{
-				"/work/input/smbclient-ls.txt": []byte("use " + share + "\nls\n"),
-			}
-		}
 	}
 
 	stageReadOnly, datasetIDs, err := e.stageDataInputs(ctx, manifest, argsObj)
@@ -1867,6 +1909,11 @@ func (e *Executor) prepareRun(
 		}
 	} else if argvUsesCredentialPlaceholder(argv) {
 		return nil, fmt.Errorf("%w: credential placeholders require uses_credentials manifest", ErrCredentialUnavailable)
+	}
+	if manifest.Name == "impacket_action" && credentialRefFieldValue(argsObj, "auth_kind") == "ccache" {
+		if prep.credential == nil || len(prep.credential.Files["ccache"]) == 0 {
+			return nil, credentialUnavailable("ccache_credential_required")
+		}
 	}
 	return prep, nil
 }
@@ -2196,6 +2243,9 @@ func (e *Executor) formatOutputWithRedactor(
 	if m, ok := e.manifestLookup(toolName); ok && m.MaxOutputBytes > 0 && m.MaxOutputBytes < maxBytes {
 		maxBytes = m.MaxOutputBytes
 	}
+	// Fallback snippets are sanitized after redaction so a secret crossing the
+	// snippet boundary cannot leak a truncated prefix.
+	fallbackResult := redactToolRunResult(result, redactor)
 	if _, ok := lookupFileParser(toolName); ok && len(result.CollectedFiles) > 0 && result.ExitCode == 0 {
 		prepared := redactCollectedFiles(result.CollectedFiles, redactor)
 		if parsed, err := ParseToolOutputFilesWithRedactor(toolName, prepared, redactor); err == nil && parsed != nil {
@@ -2218,9 +2268,9 @@ func (e *Executor) formatOutputWithRedactor(
 				return redactString(redactor, out), nil, nil
 			}
 		}
-		out := artifacts.SanitizeSnippet(result.Stdout, snippetMaxChars)
-		if len(bytes.TrimSpace(result.Stderr)) > 0 {
-			out += "\n" + artifacts.SanitizeSnippet(result.Stderr, snippetMaxChars)
+		out := artifacts.SanitizeSnippet(fallbackResult.Stdout, snippetMaxChars)
+		if len(bytes.TrimSpace(fallbackResult.Stderr)) > 0 {
+			out += "\n" + artifacts.SanitizeSnippet(fallbackResult.Stderr, snippetMaxChars)
 		}
 		return redactString(redactor, fmt.Sprintf("exit_code: %d\n%s", result.ExitCode, out)), nil, nil
 	}
@@ -2253,14 +2303,14 @@ func (e *Executor) formatOutputWithRedactor(
 		output := fmt.Sprintf(
 			"exit_code: %d\n\nstdout:\n%s\n\nstderr:\n%s",
 			result.ExitCode,
-			artifacts.SanitizeSnippet(result.Stdout, snippetMaxChars),
-			artifacts.SanitizeSnippet(result.Stderr, snippetMaxChars),
+			artifacts.SanitizeSnippet(fallbackResult.Stdout, snippetMaxChars),
+			artifacts.SanitizeSnippet(fallbackResult.Stderr, snippetMaxChars),
 		)
 		return redactString(redactor, output), nil, nil
 	default:
-		out := artifacts.SanitizeSnippet(result.Stdout, snippetMaxChars)
-		if len(bytes.TrimSpace(result.Stderr)) > 0 {
-			out += "\n" + artifacts.SanitizeSnippet(result.Stderr, snippetMaxChars)
+		out := artifacts.SanitizeSnippet(fallbackResult.Stdout, snippetMaxChars)
+		if len(bytes.TrimSpace(fallbackResult.Stderr)) > 0 {
+			out += "\n" + artifacts.SanitizeSnippet(fallbackResult.Stderr, snippetMaxChars)
 		}
 		return redactString(redactor, fmt.Sprintf("exit_code: %d\n%s", result.ExitCode, out)), nil, nil
 	}
@@ -2272,6 +2322,14 @@ func (e *Executor) formatOutputWithRedactor(
 // parsers continue to see stdout only so stderr warnings cannot corrupt strict
 // JSON parsing.
 func parserInputForTool(parserName string, result sandbox.ToolRunResult) []byte {
+	if parserName == "impacket-spns" {
+		for _, file := range result.CollectedFiles {
+			if file.Path == "/work/out/spns.txt" {
+				return file.Data
+			}
+		}
+		return result.Stdout
+	}
 	if parserName != "bloodhound-summary" {
 		return result.Stdout
 	}

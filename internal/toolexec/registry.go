@@ -79,6 +79,18 @@ func ParseToolOutputWithRedactor(parserName string, stdout []byte, maxBytes int,
 	return parseToolOutput(parserName, stdout, maxBytes, redactor)
 }
 
+// parserOwnsSecretRedaction lists parsers that extract/count secrets and emit
+// sanitized JSON themselves. Their raw input must reach the parser; the final
+// output is still passed through the redactor.
+func parserOwnsSecretRedaction(parserName string) bool {
+	switch parserName {
+	case "impacket-secrets", "impacket-spns", "impacket-secretsdump",
+		"impacket-GetNPUsers", "impacket-GetUserSPNs":
+		return true
+	}
+	return false
+}
+
 func parseToolOutput(parserName string, stdout []byte, maxBytes int, redactor intel.Redactor) (string, bool) {
 	trimmed := bytes.TrimSpace(stdout)
 	if len(trimmed) == 0 {
@@ -88,7 +100,7 @@ func parseToolOutput(parserName string, stdout []byte, maxBytes int, redactor in
 		maxBytes = parsedOutputDefaultMaxBytes
 	}
 	input := stdout
-	if redactor != nil {
+	if redactor != nil && !parserOwnsSecretRedaction(parserName) {
 		input = []byte(intel.RedactSecrets(string(input), nil))
 		input = redactor.RedactBytes(input)
 	}

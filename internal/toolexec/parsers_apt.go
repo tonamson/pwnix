@@ -65,6 +65,10 @@ func init() {
 	mustRegisterAPTParser("impacket-GetUserSPNs", parseImpacketGetUserSPNsOutput)
 	mustRegisterAPTParser("impacket-smbclient", parseImpacketSmbclientOutput)
 	mustRegisterAPTParser("impacket-wmiexec", parseImpacketWmiexecOutput)
+	mustRegisterAPTParser("impacket-secrets", parseImpacketSecretsOutput)
+	mustRegisterAPTParser("impacket-smbclient-ls", parseImpacketSMBListOutput)
+	mustRegisterAPTParser("impacket-lookupsid", parseImpacketLookupsidOutput)
+	mustRegisterAPTParser("impacket-spns", parseImpacketSPNsText)
 	mustRegisterAPTParser("bloodhound-summary", parseBloodHoundSummaryOutput)
 	mustRegisterAPTParser("certipy-json", parseCertipyJSONOutput)
 	mustRegisterAPTParser("kerbrute-text", parseKerbruteTextOutput)
@@ -74,9 +78,11 @@ func init() {
 	mustRegisterAPTFileParser("bloodhound-files", parseBloodHoundFiles)
 	mustRegisterAPTFileParser("certipy_action", parseCertipyFiles)
 	mustRegisterAPTFileParser("certipy-json", parseCertipyFiles)
+	mustRegisterAPTFileParser("impacket-spns", parseImpacketSPNsFiles)
 
 	mustRegisterAPTCollectFiles("bloodhound_collect", bloodhoundCollectFiles)
 	mustRegisterAPTCollectFiles("certipy_action", certipyCollectFiles)
+	mustRegisterAPTCollectFiles("impacket_action", impacketCollectFiles)
 }
 
 // outputParserForToolWithArgs chooses the registered parser for pack tools
@@ -85,16 +91,16 @@ func outputParserForToolWithArgs(toolName string, argsObj map[string]any) string
 	if toolName == "impacket_action" {
 		action, _ := argsObj["action"].(string)
 		switch action {
-		case "secretsdump":
-			return "impacket-secretsdump"
-		case "GetNPUsers":
-			return "impacket-GetNPUsers"
+		case "secretsdump", "GetNPUsers":
+			return "impacket-secrets"
 		case "GetUserSPNs":
-			return "impacket-GetUserSPNs"
+			return "impacket-spns"
 		case "smbclient_ls":
-			return "impacket-smbclient"
+			return "impacket-smbclient-ls"
 		case "wmiexec":
 			return "impacket-wmiexec"
+		case "lookupsid":
+			return "impacket-lookupsid"
 		}
 	}
 	return outputParserForTool(toolName)
@@ -150,6 +156,14 @@ func certipyCollectFiles(_ toolcatalog.Manifest, args map[string]any) ([]string,
 	// Pinned Certipy 5.1.0 writes <prefix>_Certipy.json; the image wrapper
 	// keeps the fixed /work/out/certipy prefix relative to /work/out.
 	return []string{"/work/out/certipy_Certipy.json"}, nil
+}
+
+func impacketCollectFiles(_ toolcatalog.Manifest, args map[string]any) ([]string, error) {
+	action, _ := args["action"].(string)
+	if action == "GetUserSPNs" {
+		return []string{"/work/out/spns.txt"}, nil
+	}
+	return nil, nil
 }
 
 func aptParseJSONString(v any) (string, bool) {
@@ -942,6 +956,202 @@ func parseImpacketSmbclientOutput(input []byte, maxBytes int) (string, bool) {
 
 func parseImpacketWmiexecOutput(input []byte, maxBytes int) (string, bool) {
 	return parseImpacketText("impacket-wmiexec", input, maxBytes)
+}
+
+func parseImpacketLookupsidOutput(input []byte, maxBytes int) (string, bool) {
+	return parseImpacketText("impacket-lookupsid", input, maxBytes)
+}
+
+// parseImpacketSecretsOutput is the single manifest parser for secretsdump,
+// GetNPUsers, and GetUserSPNs. It selects the matching normalized shape from
+// the stdout content and re-labels the parser name so the catalog's
+// output_parser contract is stable across actions.
+func parseImpacketSecretsOutput(input []byte, maxBytes int) (string, bool) {
+	lower := strings.ToLower(string(input))
+	switch {
+	case strings.Contains(lower, "$krb5asrep$"):
+		out, ok := parseImpacketGetNPUsersOutput(input, maxBytes)
+		if !ok {
+			return "", false
+		}
+		return relabelImpacketParser(out, "impacket-GetNPUsers")
+	case strings.Contains(lower, "$krb5tgs$"):
+		out, ok := parseImpacketGetUserSPNsOutput(input, maxBytes)
+		if !ok {
+			return "", false
+		}
+		return relabelImpacketParser(out, "impacket-GetUserSPNs")
+	default:
+		out, ok := parseImpacketSecretsdumpOutput(input, maxBytes)
+		if !ok {
+			return "", false
+		}
+		return relabelImpacketParser(out, "impacket-secretsdump")
+	}
+}
+
+func relabelImpacketParser(out, from string) (string, bool) {
+	if out == "" {
+		return "", false
+	}
+	return strings.Replace(out, `"parser":"`+from+`"`, `"parser":"impacket-secrets"`, 1), true
+}
+
+type impacketSMBListEntry struct {
+	Name  string `json:"name"`
+	IsDir bool   `json:"is_dir"`
+	Size  int64  `json:"size"`
+}
+
+type impacketSMBListParsed struct {
+	Parser    string                 `json:"parser"`
+	Entries   []impacketSMBListEntry `json:"entries"`
+	Error     string                 `json:"error,omitempty"`
+	Truncated bool                   `json:"truncated"`
+}
+
+// parseImpacketSMBListOutput parses the list-only SMB helper JSON. Entries are
+// bounded and names are sanitized; the helper never returns file contents.
+func parseImpacketSMBListOutput(input []byte, maxBytes int) (string, bool) {
+	trimmed := bytes.TrimSpace(input)
+	if len(trimmed) == 0 || !json.Valid(trimmed) {
+		return "", false
+	}
+	var raw struct {
+		Entries []struct {
+			Name  string `json:"name"`
+			IsDir bool   `json:"is_dir"`
+			Size  int64  `json:"size"`
+		} `json:"entries"`
+		Error *string `json:"error"`
+	}
+	if err := json.Unmarshal(trimmed, &raw); err != nil {
+		return "", false
+	}
+	out := impacketSMBListParsed{Parser: "impacket-smbclient-ls", Entries: []impacketSMBListEntry{}}
+	if raw.Error != nil {
+		out.Error = cleanParsedText(*raw.Error, 256)
+	}
+	for _, entry := range raw.Entries {
+		if len(out.Entries) >= 200 {
+			out.Truncated = true
+			break
+		}
+		name := cleanParsedText(entry.Name, 256)
+		if name == "" {
+			continue
+		}
+		out.Entries = append(out.Entries, impacketSMBListEntry{Name: name, IsDir: entry.IsDir, Size: entry.Size})
+	}
+	encoded, ok := aptMarshalNormalized("impacket-smbclient-ls", out)
+	if !ok {
+		return "", false
+	}
+	if maxBytes > 0 && len(encoded) > maxBytes {
+		out.Truncated = true
+		for len(out.Entries) > 0 {
+			out.Entries = out.Entries[:len(out.Entries)/2]
+			encoded, ok = aptMarshalNormalized("impacket-smbclient-ls", out)
+			if !ok {
+				return "", false
+			}
+			if len(encoded) <= maxBytes {
+				break
+			}
+		}
+	}
+	return encoded, true
+}
+
+type impacketSPNEntry struct {
+	Principal string `json:"principal"`
+	Realm     string `json:"realm"`
+	SPN       string `json:"spn"`
+}
+
+func impacketTGSPrincipal(line string) (impacketSPNEntry, bool) {
+	if !strings.HasPrefix(line, "$krb5tgs$") {
+		return impacketSPNEntry{}, false
+	}
+	parts := strings.Split(line, "$")
+	if len(parts) < 6 {
+		return impacketSPNEntry{}, false
+	}
+	principal := strings.TrimPrefix(parts[3], "*")
+	realm := strings.TrimPrefix(parts[4], "*")
+	spn := strings.TrimSuffix(strings.TrimPrefix(parts[5], "*"), "*")
+	principal = cleanParsedText(principal, 256)
+	realm = cleanParsedText(realm, 253)
+	spn = cleanParsedText(spn, 512)
+	if principal == "" || realm == "" {
+		return impacketSPNEntry{}, false
+	}
+	return impacketSPNEntry{Principal: principal, Realm: realm, SPN: spn}, true
+}
+
+type impacketSPNsFileParsed struct {
+	Parser    string             `json:"parser"`
+	Entries   []impacketSPNEntry `json:"entries"`
+	HashCount int                `json:"hash_count"`
+	Truncated bool               `json:"truncated"`
+}
+
+// parseImpacketSPNsFiles normalizes the GetUserSPNs collected spns.txt output
+// without returning hash material.
+func parseImpacketSPNsFiles(files []CollectedFile) (any, error) {
+	out := impacketSPNsFileParsed{Parser: "impacket-spns", Entries: []impacketSPNEntry{}}
+	for _, file := range files {
+		if file.Path != "/work/out/spns.txt" {
+			continue
+		}
+		parsed := parseImpacketSPNsData(file.Data)
+		out.HashCount += parsed.HashCount
+		out.Truncated = out.Truncated || parsed.Truncated
+		out.Entries = append(out.Entries, parsed.Entries...)
+	}
+	return out, nil
+}
+
+func parseImpacketSPNsText(input []byte, maxBytes int) (string, bool) {
+	out := parseImpacketSPNsData(input)
+	encoded, ok := aptMarshalNormalized("impacket-spns", out)
+	if !ok {
+		return "", false
+	}
+	if maxBytes > 0 && len(encoded) > maxBytes {
+		out.Truncated = true
+		for len(out.Entries) > 0 {
+			out.Entries = out.Entries[:len(out.Entries)/2]
+			encoded, ok = aptMarshalNormalized("impacket-spns", out)
+			if !ok {
+				return "", false
+			}
+			if len(encoded) <= maxBytes {
+				break
+			}
+		}
+	}
+	return encoded, true
+}
+
+func parseImpacketSPNsData(input []byte) impacketSPNsFileParsed {
+	out := impacketSPNsFileParsed{Parser: "impacket-spns", Entries: []impacketSPNEntry{}}
+	lines, truncated := aptInputRawLines(input)
+	out.Truncated = truncated
+	for _, rawLine := range lines {
+		line := strings.TrimSpace(rawLine)
+		if !krb5TGSRe.MatchString(line) {
+			continue
+		}
+		out.HashCount++
+		entry, ok := impacketTGSPrincipal(line)
+		if ok && len(out.Entries) < maxAptPrincipals {
+			out.Entries = append(out.Entries, entry)
+		} else if ok {
+			out.Truncated = true
+		}
+	}
+	return out
 }
 
 // ---------------------------------------------------------------------------

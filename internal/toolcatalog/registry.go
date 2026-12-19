@@ -88,8 +88,21 @@ func BuildArgs(manifest Manifest, args map[string]any, ctx ...ArgBuildContext) (
 	if cloudFileCreds && argvUsesCredentialPlaceholder(argv) {
 		return nil, fmt.Errorf("manifest %q uses injected credential files and must not place credential placeholders in argv", manifest.Name)
 	}
-	if manifest.UsesCredentials && !cloudFileCreds && !argvUsesCredentialPlaceholder(argv) {
+	if manifest.UsesCredentials && !cloudFileCreds && !argvUsesCredentialPlaceholder(argv) &&
+		!manifestAllowsCredentiallessArgs(manifest, args) {
 		return nil, fmt.Errorf("manifest %q uses_credentials but builder argv contains no credential placeholder", manifest.Name)
 	}
 	return argv, nil
+}
+
+// manifestAllowsCredentiallessArgs documents the one APT action whose argv may
+// omit credential placeholders: GetNPUsers. Unauthenticated runs use only the
+// curated users-small wordlist, and ccache runs rely on the staged ccache
+// environment instead of an argv placeholder.
+func manifestAllowsCredentiallessArgs(manifest Manifest, args map[string]any) bool {
+	if !manifestAllowsOptionalCredential(manifest) {
+		return false
+	}
+	action, _ := args["action"].(string)
+	return action == "GetNPUsers"
 }

@@ -1,0 +1,10 @@
+[
+  {
+    "username": "jdoe",
+    "hash": "$krb5asrep$23$jdoe@CORP.EXAMPLE:deadbeefdeadbeefdeadbeefdeadbeef$1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef"
+  },
+  {
+    "username": "svc_asrep",
+    "hash": "$krb5asrep$23$svc_asrep@CORP.EXAMPLE:00112233445566778899aabbccddeeff$abcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcd"
+  }
+]

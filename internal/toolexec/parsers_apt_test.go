@@ -147,6 +147,12 @@ func TestImpacketParsersFixturesRedactSecrets(t *testing.T) {
 			"1234567890abcdef1234567890abcdef",
 			"1234567890abcdef",
 			"PlainFixturePassword123",
+			"ServiceClearText!",
+			"UnknownClearText:With:Colons",
+			"AspNetClearText",
+			"SqsaAnswer",
+			"FixtureCleartextSecret",
+			"1234:abcd:efgh",
 		} {
 			require.NotContains(t, strings.ToLower(out), strings.ToLower(leaked))
 		}
@@ -234,6 +240,99 @@ func TestImpacketParsersFixturesRedactSecrets(t *testing.T) {
 			out, ok := ParseToolOutput(name, bad, parsedOutputDefaultMaxBytes)
 			require.False(t, ok, "%s %q", name, string(bad))
 			require.Empty(t, out)
+		}
+	}
+}
+
+func TestImpacketLineParserFixturesAndActionParsers(t *testing.T) {
+	t.Run("unified secretsdump", func(t *testing.T) {
+		out, ok := ParseToolOutput("impacket-secrets", readTestFixture(t, "impacket_secretsdump.txt"), parsedOutputDefaultMaxBytes)
+		require.True(t, ok)
+		var parsed impacketSecretsdumpParsed
+		require.NoError(t, json.Unmarshal([]byte(out), &parsed))
+		require.Equal(t, "impacket-secrets", parsed.Parser)
+		require.Contains(t, parsed.Principals, "alice")
+		for _, leaked := range []string{"8846f7eaee8fb117ad06bdd830b7586c", "FixtureCleartextSecret", "PlainFixturePassword123"} {
+			require.NotContains(t, out, leaked)
+		}
+	})
+
+	t.Run("asrep json", func(t *testing.T) {
+		out, ok := ParseToolOutput("impacket-secrets", readTestFixture(t, "impacket_asrep.txt"), parsedOutputDefaultMaxBytes)
+		require.True(t, ok)
+		var parsed impacketKerberosParsed
+		require.NoError(t, json.Unmarshal([]byte(out), &parsed))
+		require.Equal(t, "impacket-secrets", parsed.Parser)
+		require.Equal(t, 2, parsed.HashCount)
+		require.Contains(t, parsed.Principals, "jdoe")
+		require.Contains(t, parsed.Principals, "svc_asrep")
+		require.NotContains(t, out, "deadbeefdeadbeef")
+	})
+
+	t.Run("kerberoast", func(t *testing.T) {
+		out, ok := ParseToolOutput("impacket-secrets", readTestFixture(t, "impacket_kerberoast.txt"), parsedOutputDefaultMaxBytes)
+		require.True(t, ok)
+		var parsed impacketKerberosParsed
+		require.NoError(t, json.Unmarshal([]byte(out), &parsed))
+		require.Equal(t, "impacket-secrets", parsed.Parser)
+		require.Equal(t, 1, parsed.HashCount)
+		require.Contains(t, parsed.Principals, "svc_sql")
+		require.NotContains(t, out, "aabbccddeeff")
+	})
+
+	t.Run("smbclient list json", func(t *testing.T) {
+		out, ok := ParseToolOutput("impacket-smbclient-ls", readTestFixture(t, "apt/impacket_smbclient_ls.json"), parsedOutputDefaultMaxBytes)
+		require.True(t, ok)
+		var parsed impacketSMBListParsed
+		require.NoError(t, json.Unmarshal([]byte(out), &parsed))
+		require.Equal(t, "impacket-smbclient-ls", parsed.Parser)
+		require.Len(t, parsed.Entries, 3)
+		require.Equal(t, "IPC$", parsed.Entries[0].Name)
+		require.False(t, parsed.Entries[2].IsDir)
+	})
+
+	t.Run("lookupsid bounded sanitized", func(t *testing.T) {
+		input := "Impacket v0.13.1\n[*] Domain SID is: S-1-5-21-1\n498: CORP\\Enterprise Read-only Domain Controllers (SidTypeGroup)\n\x00\x1b[31m<script>alert(1)</script>"
+		out, ok := ParseToolOutput("impacket-lookupsid", []byte(input), 512)
+		require.True(t, ok)
+		require.LessOrEqual(t, len(out), 512)
+		require.NotContains(t, out, "\x00")
+		require.NotContains(t, out, "<script>")
+		var parsed impacketTextParsed
+		require.NoError(t, json.Unmarshal([]byte(out), &parsed))
+		require.Equal(t, "impacket-lookupsid", parsed.Parser)
+	})
+
+	t.Run("spns collected file", func(t *testing.T) {
+		files := []CollectedFile{{Path: "/work/out/spns.txt", Data: readTestFixture(t, "apt/impacket_spns.txt")}}
+		parsedAny, err := ParseToolOutputFiles("impacket-spns", files)
+		require.NoError(t, err)
+		encoded, err := json.Marshal(parsedAny)
+		require.NoError(t, err)
+		out := string(encoded)
+		require.NotContains(t, out, "aabbccddeeff")
+		require.NotContains(t, out, "feedface")
+		var parsed impacketSPNsFileParsed
+		require.NoError(t, json.Unmarshal(encoded, &parsed))
+		require.Equal(t, "impacket-spns", parsed.Parser)
+		require.Equal(t, 2, parsed.HashCount)
+		require.Len(t, parsed.Entries, 2)
+		require.Equal(t, "svc_sql", parsed.Entries[0].Principal)
+	})
+
+	for _, name := range []string{"impacket-secrets", "impacket-smbclient-ls", "impacket-lookupsid"} {
+		for _, bad := range [][]byte{
+			nil,
+			[]byte(`{"entries":`),
+			[]byte("<html>login failed</html>"),
+			[]byte("\x00\x01\x02"),
+			bytes.Repeat([]byte("A"), 1<<20),
+		} {
+			out, ok := ParseToolOutput(name, bad, 256)
+			if ok {
+				require.LessOrEqual(t, len(out), 256, "%s oversized output", name)
+				require.True(t, json.Valid([]byte(out)), "%s invalid json", name)
+			}
 		}
 	}
 }
@@ -504,6 +603,17 @@ func TestAPTCollectFilesResolvers(t *testing.T) {
 	require.Equal(t, []string{"/work/out/certipy_Certipy.json"}, paths)
 	_, err = fn(certipy, map[string]any{"action": "req"})
 	require.Error(t, err)
+
+	impacket, ok := toolcatalog.Get("impacket_action")
+	require.True(t, ok)
+	fn, ok = lookupCollectFiles("impacket_action")
+	require.True(t, ok)
+	paths, err = fn(impacket, map[string]any{"action": "GetUserSPNs"})
+	require.NoError(t, err)
+	require.Equal(t, []string{"/work/out/spns.txt"}, paths)
+	paths, err = fn(impacket, map[string]any{"action": "secretsdump"})
+	require.NoError(t, err)
+	require.Empty(t, paths)
 }
 
 func TestAPTParserRegistryDuplicateFailClosed(t *testing.T) {
@@ -512,11 +622,12 @@ func TestAPTParserRegistryDuplicateFailClosed(t *testing.T) {
 	for _, name := range []string{
 		"nmap-xml", "netexec-json", "impacket-secretsdump", "impacket-GetNPUsers",
 		"impacket-GetUserSPNs", "impacket-smbclient", "impacket-wmiexec",
+		"impacket-secrets", "impacket-smbclient-ls", "impacket-lookupsid", "impacket-spns",
 		"bloodhound-summary", "certipy-json", "kerbrute-text", "evil-winrm-text",
 	} {
 		require.Error(t, RegisterParser(name, func([]byte, int) (string, bool) { return "", false }), name)
 	}
-	for _, tool := range []string{"bloodhound_collect", "bloodhound-files", "certipy_action", "certipy-json"} {
+	for _, tool := range []string{"bloodhound_collect", "bloodhound-files", "certipy_action", "certipy-json", "impacket-spns"} {
 		require.Error(t, RegisterFileParser(tool, func([]CollectedFile) (any, error) { return nil, nil }), tool)
 	}
 }
@@ -534,11 +645,12 @@ func TestAPTManifestImageRegistryChecksum(t *testing.T) {
 
 func TestAPTParserSelectionAndManifestParsers(t *testing.T) {
 	for action, want := range map[string]string{
-		"secretsdump":  "impacket-secretsdump",
-		"GetNPUsers":   "impacket-GetNPUsers",
-		"GetUserSPNs":  "impacket-GetUserSPNs",
-		"smbclient_ls": "impacket-smbclient",
+		"secretsdump":  "impacket-secrets",
+		"GetNPUsers":   "impacket-secrets",
+		"GetUserSPNs":  "impacket-spns",
+		"smbclient_ls": "impacket-smbclient-ls",
 		"wmiexec":      "impacket-wmiexec",
+		"lookupsid":    "impacket-lookupsid",
 	} {
 		require.Equal(t, want, outputParserForToolWithArgs("impacket_action", map[string]any{"action": action}), action)
 	}
@@ -678,15 +790,22 @@ func TestAPTImpacketSmbclientReadOnlyInputStaging(t *testing.T) {
 	h := newHarness(t)
 	m, ok := toolcatalog.Get("impacket_action")
 	require.True(t, ok)
+	h.ex.DataStager = &fakeDataStager{data: map[string][]byte{"users-small": []byte("jdoe\n")}}
 	h.ex.CredentialResolver = &fakeCredentialResolver{materials: map[string]CredentialMaterial{
 		"cred-1": {User: "analyst", Domain: "corp.example", Password: "fixture-pass"},
 	}}
-	raw := json.RawMessage(`{"action":"smbclient_ls","target":"10.20.30.40","credential_ref":"cred-1","share":"C$"}`)
+	raw := json.RawMessage(`{"action":"smbclient_ls","target":"10.20.30.40","credential_ref":"cred-1","share":"C$","path":"finance"}`)
 	argv, err := m.BuildArgs(raw)
 	require.NoError(t, err)
+	require.Equal(t, []string{
+		"/opt/rt/bin/rt-impacket-smbclient-ls.py", "--target", "10.20.30.40",
+		"--share", "C$", "--path", "finance", "--user", "{{RT_CRED_USER}}",
+		"--domain", "{{RT_CRED_DOMAIN}}", "--cred-file", "/work/.rt/cred.json",
+	}, argv)
 	var argsObj map[string]any
 	require.NoError(t, json.Unmarshal(raw, &argsObj))
 	prep, err := h.ex.prepareRun(h.ctx, m, argsObj, argv, "cred-1", testEngagementID, domain.ToolInvocation{}, "")
 	require.NoError(t, err)
-	require.Equal(t, "use C$\nls\n", string(prep.readOnlyFiles["/work/input/smbclient-ls.txt"]))
+	require.Equal(t, map[string][]byte{"/work/data/users-small": []byte("jdoe\n")}, prep.readOnlyFiles)
+	require.Equal(t, []string{"users-small"}, prep.stagedDatasetIDs)
 }

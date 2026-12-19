@@ -819,6 +819,14 @@ func (e *Executor) compileGatewayPlan(ctx context.Context, req ExecuteRequest, m
 		if len(matchedRules) == 0 {
 			return nil, fmt.Errorf("gateway target %q has no matching include scope rule with explicit ports", target.raw)
 		}
+		if manifest.Name == "impacket_action" {
+			action, _ := argsObj["action"].(string)
+			for _, requiredPort := range toolcatalog.ImpacketRequiredPorts(action) {
+				if !scopePorts[requiredPort] {
+					return nil, fmt.Errorf("gateway target %q is missing required action port %d for %s", target.raw, requiredPort, action)
+				}
+			}
+		}
 
 		var effectivePorts []int
 		if schemaHasPorts {

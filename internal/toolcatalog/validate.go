@@ -306,7 +306,7 @@ func validateManifestPolicy(m Manifest, info inputSchemaInfo) error {
 		if typ, _ := prop["type"].(string); typ != "string" {
 			return fmt.Errorf("uses_credentials requires credential_ref schema property of type string; got %q", typ)
 		}
-		if !schemaRequiresProperty(m.InputSchema, "credential_ref") {
+		if !schemaRequiresProperty(m.InputSchema, "credential_ref") && !manifestAllowsOptionalCredential(m) {
 			return fmt.Errorf("uses_credentials requires credential_ref to be required by input_schema")
 		}
 		if m.Pack == policy.PackCloud || m.Class == "cloud" || m.Class == "cloud_osint" {
@@ -536,6 +536,82 @@ func schemaRequiresProperty(raw json.RawMessage, name string) bool {
 	return schemaRequiresPropertyValue(value, name, 0)
 }
 
+// manifestAllowsOptionalCredential documents the one APT action whose
+// credential_ref is optional by design: unauthenticated GetNPUsers. The check
+// is schema-derived and fail-closed: only impacket_action schemas that list
+// GetNPUsers with a domain requirement and require credential_ref for every
+// other action qualify.
+func manifestAllowsOptionalCredential(m Manifest) bool {
+	if m.Name != "impacket_action" {
+		return false
+	}
+	value, err := decodeJSONValue(m.InputSchema)
+	if err != nil {
+		return false
+	}
+	root, ok := value.(map[string]any)
+	if !ok {
+		return false
+	}
+	if requiredContains(root["required"], "credential_ref") {
+		return false
+	}
+	props, _ := root["properties"].(map[string]any)
+	actionProp, _ := props["action"].(map[string]any)
+	enum, _ := actionProp["enum"].([]any)
+	actions := map[string]bool{}
+	for _, item := range enum {
+		if name, ok := item.(string); ok {
+			actions[name] = true
+		}
+	}
+	if !actions["GetNPUsers"] {
+		return false
+	}
+	allOf, _ := root["allOf"].([]any)
+	requiresCredential := map[string]bool{}
+	getNPUsersOK := false
+	for _, branch := range allOf {
+		branchObj, _ := branch.(map[string]any)
+		ifObj, _ := branchObj["if"].(map[string]any)
+		ifProps, _ := ifObj["properties"].(map[string]any)
+		actionCond, _ := ifProps["action"].(map[string]any)
+		action, _ := actionCond["const"].(string)
+		thenObj, _ := branchObj["then"].(map[string]any)
+		requiresCred := requiredContains(thenObj["required"], "credential_ref")
+		if action == "GetNPUsers" {
+			if requiresCred || !requiredContains(thenObj["required"], "domain") {
+				return false
+			}
+			getNPUsersOK = true
+		} else if actions[action] {
+			requiresCredential[action] = requiresCred
+		}
+	}
+	if !getNPUsersOK {
+		return false
+	}
+	for action := range actions {
+		if action == "GetNPUsers" {
+			continue
+		}
+		if !requiresCredential[action] {
+			return false
+		}
+	}
+	return true
+}
+
+func requiredContains(raw any, name string) bool {
+	required, _ := raw.([]any)
+	for _, item := range required {
+		if s, ok := item.(string); ok && s == name {
+			return true
+		}
+	}
+	return false
+}
+
 func schemaRequiresPropertyValue(value any, name string, depth int) bool {
 	if depth > 32 {
 		return false
@@ -697,6 +773,12 @@ func validateDataInputs(inputs []string, info inputSchemaInfo) error {
 			return fmt.Errorf("data_inputs contains duplicate field %q", field)
 		}
 		seen[field] = true
+		// Data inputs may name a schema field whose enum selects curated data
+		// IDs, or the curated data ID directly (the plan's users-small /
+		// passwords-small form). Direct IDs stage unconditionally.
+		if _, direct := GetDataSet(field); direct {
+			continue
+		}
 		prop, ok := info.property(field)
 		if !ok {
 			return fmt.Errorf("data_inputs field %q does not exist in input schema properties", field)

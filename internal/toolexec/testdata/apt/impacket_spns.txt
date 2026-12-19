@@ -1,0 +1,2 @@
+$krb5tgs$23$*svc_sql$CORP.EXAMPLE$MSSQLSvc/sql01.corp.example:1433*$aabbccddeeff00112233445566778899$deadbeefdeadbeefdeadbeefdeadbeef
+$krb5tgs$23$*svc_web$CORP.EXAMPLE$HTTP/web01.corp.example*$00112233445566778899aabbccddeeff$feedfacefeedfacefeedfacefeedface
