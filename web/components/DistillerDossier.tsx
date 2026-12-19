@@ -37,24 +37,24 @@ import type {
 import distill from './distillHarness.module.css';
 
 const STATUS_LABEL_KEYS: Record<string, string> = {
-  pending: 'statusPending',
-  running: 'statusRunning',
-  ready: 'statusReady',
-  needs_review: 'statusNeedsReview',
-  failed: 'statusFailed',
-  stale: 'statusStale',
+  pending: 'distiller.statusPending',
+  running: 'distiller.statusRunning',
+  ready: 'distiller.statusReady',
+  needs_review: 'distiller.statusNeedsReview',
+  failed: 'distiller.statusFailed',
+  stale: 'distiller.statusStale',
 };
 
 const TRUST_LABEL_KEYS: Record<string, string> = {
-  untrusted: 'trustUntrusted',
-  derived: 'trustDerived',
-  verified: 'trustVerified',
+  untrusted: 'distiller.trustUntrusted',
+  derived: 'distiller.trustDerived',
+  verified: 'distiller.trustVerified',
 };
 
 const RISK_LABEL_KEYS: Record<string, string> = {
-  low: 'riskLow',
-  medium: 'riskMedium',
-  high: 'riskHigh',
+  low: 'distiller.riskLow',
+  medium: 'distiller.riskMedium',
+  high: 'distiller.riskHigh',
 };
 
 function asRecord(value: unknown): Record<string, unknown> {

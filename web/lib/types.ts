@@ -1496,7 +1496,6 @@ export type DistillIdeaItem = {
   provenance?: DistillProvenance;
   content_hash?: string;
   score?: number;
-  updated_at?: string;
 };
 
 export type DistillCorpusDoc = {
@@ -1531,6 +1530,7 @@ export type DistillCorpusDoc = {
   unresolved_gaps?: string[];
   references?: DistillReference[];
   provenance?: DistillProvenance;
+  doc_json?: string;
   confidence?: number;
   created_at?: string;
   updated_at?: string;
