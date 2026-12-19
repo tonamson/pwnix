@@ -218,6 +218,88 @@ func (s *Server) updateEngagementRecord(ctx context.Context, id string, req enga
 	if err != nil {
 		return nil, err
 	}
+	return s.updateEngagementRecordFromCurrent(ctx, existing, req, actionID...)
+}
+
+// engagementUpdatePatch carries only the fields an assistant update action
+// explicitly provided. The current row is fetched inside
+// updateEngagementRecordPartial so omitted fields are never restored from a
+// proposal-time snapshot.
+type engagementUpdatePatch struct {
+	Name             *string
+	Client           *string
+	ContractRef      *string
+	AuthorizedBy     *string
+	ValidFrom        *string
+	ValidTo          *string
+	Notes            *string
+	Profile          *domain.EngagementProfile
+	Environment      *domain.Environment
+	TraceCaptureMode *domain.TraceCaptureMode
+}
+
+func (s *Server) updateEngagementRecordPartial(ctx context.Context, id string, patch engagementUpdatePatch, actionID ...string) (*domain.Engagement, error) {
+	existing, err := s.deps.Store.GetEngagement(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	req := engagementRequestFromDomain(*existing)
+	if patch.Name != nil {
+		req.Name = *patch.Name
+	}
+	if patch.Client != nil {
+		req.Client = *patch.Client
+	}
+	if patch.ContractRef != nil {
+		req.ContractRef = *patch.ContractRef
+	}
+	if patch.AuthorizedBy != nil {
+		req.AuthorizedBy = *patch.AuthorizedBy
+	}
+	if patch.ValidFrom != nil {
+		req.ValidFrom = *patch.ValidFrom
+	}
+	if patch.ValidTo != nil {
+		req.ValidTo = *patch.ValidTo
+	}
+	if patch.Notes != nil {
+		req.Notes = *patch.Notes
+	}
+	if patch.Profile != nil {
+		req.Profile = *patch.Profile
+	}
+	if patch.Environment != nil {
+		req.Environment = *patch.Environment
+	}
+	if patch.TraceCaptureMode != nil {
+		req.TraceCaptureMode = *patch.TraceCaptureMode
+	}
+	return s.updateEngagementRecordFromCurrent(ctx, existing, req, actionID...)
+}
+
+func engagementRequestFromDomain(e domain.Engagement) engagementRequest {
+	return engagementRequest{
+		Name:             e.Name,
+		Client:           e.Client,
+		ContractRef:      e.ContractRef,
+		AuthorizedBy:     e.AuthorizedBy,
+		ValidFrom:        formatEngagementRecordTime(e.ValidFrom),
+		ValidTo:          formatEngagementRecordTime(e.ValidTo),
+		Notes:            e.Notes,
+		Profile:          e.Profile.Effective(),
+		Environment:      e.Environment.Effective(),
+		TraceCaptureMode: e.TraceCaptureMode.Effective(),
+	}
+}
+
+func formatEngagementRecordTime(value time.Time) string {
+	if value.IsZero() {
+		return ""
+	}
+	return value.UTC().Format(time.RFC3339Nano)
+}
+
+func (s *Server) updateEngagementRecordFromCurrent(ctx context.Context, existing *domain.Engagement, req engagementRequest, actionID ...string) (*domain.Engagement, error) {
 	from, to, err := validateEngagementRequest(req)
 	if err != nil {
 		return nil, badRequestErr(err.Error())
@@ -672,6 +754,20 @@ func (s *Server) applyPolicyUpdate(ctx context.Context, id string, req policyReq
 	if _, err := s.deps.Store.GetEngagement(ctx, id); err != nil {
 		return nil, err
 	}
+	existingPolicy, err := s.deps.Store.GetEngagementPolicy(ctx, id)
+	if errors.Is(err, store.ErrNotFound) {
+		def := defaultPolicy(id)
+		existingPolicy = &def
+	} else if err != nil {
+		return nil, err
+	}
+	return s.applyPolicyUpdateFromCurrent(ctx, id, req, existingPolicy)
+}
+
+// applyPolicyUpdateFromCurrent applies a full request over the policy row that
+// was fetched by the caller, so partial action merges cannot overwrite fields
+// with a stale snapshot.
+func (s *Server) applyPolicyUpdateFromCurrent(ctx context.Context, id string, req policyRequest, existingPolicy *domain.EngagementPolicy) (*domain.EngagementPolicy, error) {
 	if !req.ApprovalMode.Valid() {
 		return nil, badRequestErr("approval_mode must be risk_based or strict")
 	}
@@ -709,13 +805,6 @@ func (s *Server) applyPolicyUpdate(ctx context.Context, id string, req policyReq
 	}
 	if err := validateL3Overrides(override, l3CapsFromSettings(*settings)); err != nil {
 		return nil, badRequestErr(err.Error())
-	}
-	existingPolicy, err := s.deps.Store.GetEngagementPolicy(ctx, id)
-	if errors.Is(err, store.ErrNotFound) {
-		def := defaultPolicy(id)
-		existingPolicy = &def
-	} else if err != nil {
-		return nil, err
 	}
 	campaignRulesJSON := existingPolicy.CampaignRulesJSON
 	if req.CampaignRulesJSON != nil {

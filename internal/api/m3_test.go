@@ -20,6 +20,7 @@ import (
 	"rtresearch/internal/artifacts"
 	"rtresearch/internal/domain"
 	"rtresearch/internal/engine"
+	"rtresearch/internal/playbooks"
 	"rtresearch/internal/policy"
 	"rtresearch/internal/queue"
 	"rtresearch/internal/secrets"
@@ -269,6 +270,7 @@ func newM3EnvWithClock(t *testing.T, eng RunController, now func() time.Time) (*
 		Verify:    &verify.Service{Store: st, Now: now},
 		Approvals: &approval.Service{Store: st, Now: now},
 		Caps:      &policy.CapTracker{Store: st, Now: now},
+		Playbooks: playbooks.NewService(st, now),
 	})
 	ts := httptest.NewServer(srv.Handler())
 	t.Cleanup(ts.Close)

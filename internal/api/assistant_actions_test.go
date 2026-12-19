@@ -1,12 +1,15 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -15,10 +18,17 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
+	"rtresearch/internal/approval"
+	"rtresearch/internal/artifacts"
 	"rtresearch/internal/domain"
 	"rtresearch/internal/engine"
+	"rtresearch/internal/playbooks"
 	"rtresearch/internal/policy"
+	"rtresearch/internal/queue"
+	"rtresearch/internal/secrets"
 	"rtresearch/internal/store"
+	"rtresearch/internal/vault"
+	"rtresearch/internal/verify"
 )
 
 func assistantTestThread(t *testing.T, st *store.Store) string {
@@ -103,6 +113,34 @@ func confirmActionAPI(t *testing.T, ts *httptest.Server, token, actionID, thread
 	})
 }
 
+type rawAssistantActionResponse struct {
+	status int
+	body   []byte
+	err    error
+}
+
+// rawConfirmAction avoids testify calls from a non-test goroutine. Callers
+// assert the returned values on the test goroutine.
+func rawConfirmAction(ts *httptest.Server, token, actionID, threadID, payloadHash string) rawAssistantActionResponse {
+	body := strings.NewReader(fmt.Sprintf(`{"thread_id":%q,"payload_hash":%q}`, threadID, payloadHash))
+	req, err := http.NewRequest(http.MethodPost, ts.URL+"/api/v1/assistant/actions/"+actionID+"/confirm", body)
+	if err != nil {
+		return rawAssistantActionResponse{err: err}
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+token)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return rawAssistantActionResponse{err: err}
+	}
+	defer resp.Body.Close()
+	data, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return rawAssistantActionResponse{status: resp.StatusCode, err: err}
+	}
+	return rawAssistantActionResponse{status: resp.StatusCode, body: data}
+}
+
 func rejectActionAPI(t *testing.T, ts *httptest.Server, token, actionID, threadID, reason string) (*http.Response, []byte) {
 	t.Helper()
 	body := map[string]any{"thread_id": threadID}
@@ -117,6 +155,49 @@ func storedAction(t *testing.T, st *store.Store, id string) domain.AssistantActi
 	action, err := st.GetAssistantAction(context.Background(), id)
 	require.NoError(t, err)
 	return *action
+}
+
+// newAssistantActionStatefulEnv wires a real engine/queue/playbook service so
+// authorization and policy revalidation at confirm time use live store state.
+func newAssistantActionStatefulEnv(t *testing.T) (*httptest.Server, *store.Store, string, *engine.Engine) {
+	t.Helper()
+	ctx := context.Background()
+	dir := t.TempDir()
+	st, err := store.Open(ctx, filepath.Join(dir, "rt.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = st.Close() })
+	sealer, err := secrets.New(bytes.Repeat([]byte{9}, 32))
+	require.NoError(t, err)
+	token, err := LoadOrCreateToken(filepath.Join(dir, "auth.token"))
+	require.NoError(t, err)
+	now := func() time.Time { return time.Now().UTC() }
+	art := &artifacts.Store{Records: st, Dir: filepath.Join(dir, "artifacts")}
+	redactor := vault.NewRedactor()
+	vaultSvc := &vault.Service{Store: st, Sealer: sealer, Redactor: redactor, Now: now}
+	pb := playbooks.NewService(st, now)
+	q := queue.NewSQLite(st.DB())
+	eng := engine.New(engine.Config{Store: st, Queue: q, Playbooks: pb, Now: now, WorkerID: "assistant-action-test"})
+	srv := New(Deps{
+		Store: st, Sealer: sealer, Auth: NewAuth(token), Artifacts: art, Engine: eng, Now: now,
+		Vault: vaultSvc, Verify: &verify.Service{Store: st, Now: now},
+		Approvals: &approval.Service{Store: st, Now: now},
+		Caps:      &policy.CapTracker{Store: st, Now: now},
+		Playbooks: pb,
+	})
+	ts := httptest.NewServer(srv.Handler())
+	t.Cleanup(ts.Close)
+	return ts, st, token, eng
+}
+
+func newAssistantActionServer(t *testing.T, st *store.Store, token string, eng RunController, pb *playbooks.Service) *httptest.Server {
+	t.Helper()
+	srv := New(Deps{
+		Store: st, Auth: NewAuth(token), Engine: eng, Now: func() time.Time { return time.Now().UTC() },
+		Playbooks: pb,
+	})
+	ts := httptest.NewServer(srv.Handler())
+	t.Cleanup(ts.Close)
+	return ts
 }
 
 func TestAssistantActionConfirmAuthValidationAndStaleHash(t *testing.T) {
@@ -337,16 +418,9 @@ func TestAssistantActionConfirmReplayAndConcurrentClaim(t *testing.T) {
 			domain.AssistantRunStartPayload{EngagementID: engagement.ID, Goal: "concurrent"},
 			"run:new:"+engagement.ID)
 
-		firstDone := make(chan struct {
-			status int
-			body   []byte
-		}, 1)
+		firstDone := make(chan rawAssistantActionResponse, 1)
 		go func() {
-			resp, data := confirmActionAPI(t, ts, token, action.ID, threadID, action.PayloadHash)
-			firstDone <- struct {
-				status int
-				body   []byte
-			}{resp.StatusCode, data}
+			firstDone <- rawConfirmAction(ts, token, action.ID, threadID, action.PayloadHash)
 		}()
 		<-blocking.started
 		resp, data := confirmActionAPI(t, ts, token, action.ID, threadID, action.PayloadHash)
@@ -354,6 +428,7 @@ func TestAssistantActionConfirmReplayAndConcurrentClaim(t *testing.T) {
 		require.Equal(t, "action_in_progress", errorCode(t, data))
 		close(blocking.release)
 		first := <-firstDone
+		require.NoError(t, first.err)
 		require.Equal(t, http.StatusOK, first.status, string(first.body))
 		require.Len(t, blocking.fakeRunController.startCallsSnapshot(), 1)
 	})
@@ -817,4 +892,216 @@ func TestAssistantActionSSEStatusEvent(t *testing.T) {
 	require.Equal(t, action.ID, payload["action_id"])
 	require.Equal(t, domain.AssistantActionSucceeded, payload["status"])
 	require.NotContains(t, event.PayloadJSON, action.PayloadHash)
+}
+
+func TestAssistantActionRevalidatesLiveAuthorizationAtConfirm(t *testing.T) {
+	ts, st, token, _ := newAssistantActionStatefulEnv(t)
+
+	t.Run("archived after proposal", func(t *testing.T) {
+		engagement := seedActiveEngagement(t, st)
+		runThread, runAction := newAssistantAction(t, st, domain.AssistantActionRunStart,
+			domain.AssistantRunStartPayload{EngagementID: engagement.ID, Goal: "archived run"},
+			"run:new:"+engagement.ID)
+		playThread, playAction := newAssistantAction(t, st, domain.AssistantActionPlaybookRun,
+			domain.AssistantPlaybookRunPayload{EngagementID: engagement.ID, Playbook: "pb", Version: "1.0", Params: map[string]string{"target": "example.com"}},
+			"playbook:"+engagement.ID+":pb:1.0")
+
+		current, err := st.GetEngagement(context.Background(), engagement.ID)
+		require.NoError(t, err)
+		current.Status = domain.EngagementArchived
+		current.UpdatedAt = time.Now().UTC()
+		require.NoError(t, st.UpdateEngagement(context.Background(), *current))
+
+		for _, attempt := range []struct {
+			thread  string
+			action  domain.AssistantAction
+			message string
+		}{
+			{runThread, runAction, "run"},
+			{playThread, playAction, "playbook"},
+		} {
+			resp, data := confirmActionAPI(t, ts, token, attempt.action.ID, attempt.thread, attempt.action.PayloadHash)
+			require.Equal(t, http.StatusConflict, resp.StatusCode, attempt.message+": "+string(data))
+			require.Equal(t, "action_failed", errorCode(t, data))
+			failed := storedAction(t, st, attempt.action.ID)
+			require.Equal(t, domain.AssistantActionFailed, failed.Status)
+			require.Equal(t, "engagement_not_authorized", failed.ErrorCode)
+			require.Equal(t, "engagement is not active or authorization is invalid", failed.ErrorMessage)
+		}
+
+		runs, err := st.ListRunsByEngagement(context.Background(), engagement.ID)
+		require.NoError(t, err)
+		require.Empty(t, runs)
+		playbookRuns, err := st.ListPlaybookRunsByEngagement(context.Background(), engagement.ID)
+		require.NoError(t, err)
+		require.Empty(t, playbookRuns)
+	})
+
+	t.Run("authorization window expired after proposal", func(t *testing.T) {
+		engagement := seedActiveEngagement(t, st)
+		threadID, action := newAssistantAction(t, st, domain.AssistantActionRunStart,
+			domain.AssistantRunStartPayload{EngagementID: engagement.ID, Goal: "expired run"},
+			"run:new:"+engagement.ID)
+
+		current, err := st.GetEngagement(context.Background(), engagement.ID)
+		require.NoError(t, err)
+		current.ValidTo = time.Now().UTC().Add(-time.Hour)
+		current.UpdatedAt = time.Now().UTC()
+		require.NoError(t, st.UpdateEngagement(context.Background(), *current))
+
+		resp, data := confirmActionAPI(t, ts, token, action.ID, threadID, action.PayloadHash)
+		require.Equal(t, http.StatusConflict, resp.StatusCode, string(data))
+		require.Equal(t, "action_failed", errorCode(t, data))
+		failed := storedAction(t, st, action.ID)
+		require.Equal(t, "engagement_not_authorized", failed.ErrorCode)
+		runs, err := st.ListRunsByEngagement(context.Background(), engagement.ID)
+		require.NoError(t, err)
+		require.Empty(t, runs)
+	})
+}
+
+func TestAssistantActionPolicyRevalidatesLiveCapsAtConfirm(t *testing.T) {
+	ts, st, token := newM3Env(t, nil)
+	engagement := seedActiveEngagement(t, st)
+
+	settings := defaultRateLimitSettings()
+	settings.DefaultL3PacketsPerSecond = 1000
+	require.NoError(t, st.UpsertRateLimitSettings(context.Background(), settings))
+	require.NoError(t, st.UpsertEngagementPolicy(context.Background(), domain.EngagementPolicy{
+		EngagementID: engagement.ID, ApprovalMode: domain.ApprovalModeRiskBased,
+		MaxRatePerMin: 42, LabProfiles: []string{},
+		UpdatedAt: time.Now().UTC(),
+	}))
+
+	packets := 500
+	threadID, action := newAssistantAction(t, st, domain.AssistantActionPolicyUpdate,
+		domain.AssistantPolicyUpdatePayload{EngagementID: engagement.ID, L3MaxPacketsPerSecond: &packets},
+		"engagement:"+engagement.ID)
+
+	settings.DefaultL3PacketsPerSecond = 200
+	require.NoError(t, st.UpsertRateLimitSettings(context.Background(), settings))
+
+	resp, data := confirmActionAPI(t, ts, token, action.ID, threadID, action.PayloadHash)
+	require.Equal(t, http.StatusConflict, resp.StatusCode, string(data))
+	require.Equal(t, "action_failed", errorCode(t, data))
+	failed := storedAction(t, st, action.ID)
+	require.Equal(t, domain.AssistantActionFailed, failed.Status)
+	require.Equal(t, "invalid_argument", failed.ErrorCode)
+	require.Equal(t, "action validation failed", failed.ErrorMessage)
+	require.NotContains(t, failed.ErrorMessage, "500")
+
+	after, err := st.GetEngagementPolicy(context.Background(), engagement.ID)
+	require.NoError(t, err)
+	require.Equal(t, 42, after.MaxRatePerMin)
+	require.Equal(t, 0, after.L3MaxPacketsPerSecond)
+}
+
+func TestAssistantActionValidationFailureDoesNotEchoPayload(t *testing.T) {
+	ts, st, token := newM3Env(t, nil)
+	engagement := seedActiveEngagement(t, st)
+	secretProfile := "secret-profile-name"
+	threadID, action := newAssistantAction(t, st, domain.AssistantActionPolicyUpdate,
+		domain.AssistantPolicyUpdatePayload{EngagementID: engagement.ID, LabProfiles: &[]string{secretProfile}},
+		"engagement:"+engagement.ID)
+
+	resp, data := confirmActionAPI(t, ts, token, action.ID, threadID, action.PayloadHash)
+	require.Equal(t, http.StatusConflict, resp.StatusCode, string(data))
+	require.Equal(t, "action_failed", errorCode(t, data))
+	failed := storedAction(t, st, action.ID)
+	require.Equal(t, "invalid_argument", failed.ErrorCode)
+	require.Equal(t, "action validation failed", failed.ErrorMessage)
+	require.NotContains(t, failed.ErrorMessage, secretProfile)
+	event := latestEvent(t, st, "assistant_action_failed")
+	require.NotContains(t, event.PayloadJSON, secretProfile)
+}
+
+func TestAssistantActionPartialMergeFetchesCurrentRow(t *testing.T) {
+	_, st, _ := newM3Env(t, nil)
+	srv := &Server{deps: Deps{Store: st, Now: func() time.Time { return time.Now().UTC() }}}
+	ctx := context.Background()
+
+	engagement := domain.Engagement{
+		ID: uuid.NewString(), Name: "Original", Client: "old client", Notes: "old notes",
+		Status: domain.EngagementActive, Profile: domain.EngagementProfileWeb, Environment: domain.EnvironmentProduction,
+		ValidFrom: time.Now().UTC().Add(-time.Hour), ValidTo: time.Now().UTC().Add(time.Hour),
+		CreatedAt: time.Now().UTC(), UpdatedAt: time.Now().UTC(),
+	}
+	require.NoError(t, st.CreateEngagement(ctx, engagement))
+	current, err := st.GetEngagement(ctx, engagement.ID)
+	require.NoError(t, err)
+	current.Client = "concurrent client"
+	current.Notes = "concurrent notes"
+	require.NoError(t, st.UpdateEngagement(ctx, *current))
+
+	name := "Renamed"
+	updated, err := srv.updateEngagementRecordPartial(ctx, engagement.ID, engagementUpdatePatch{Name: &name})
+	require.NoError(t, err)
+	require.Equal(t, "Renamed", updated.Name)
+	require.Equal(t, "concurrent client", updated.Client)
+	require.Equal(t, "concurrent notes", updated.Notes)
+
+	require.NoError(t, st.UpsertEngagementPolicy(ctx, domain.EngagementPolicy{
+		EngagementID: engagement.ID, ApprovalMode: domain.ApprovalModeRiskBased,
+		MaxRatePerMin: 42, LabProfiles: []string{}, UpdatedAt: time.Now().UTC(),
+	}))
+	currentPolicy, err := st.GetEngagementPolicy(ctx, engagement.ID)
+	require.NoError(t, err)
+	currentPolicy.AutoWebResearch = true
+	require.NoError(t, st.UpsertEngagementPolicy(ctx, *currentPolicy))
+
+	rate := 7
+	policyRow, err := srv.applyAssistantPolicyUpdate(ctx, engagement.ID,
+		domain.AssistantPolicyUpdatePayload{EngagementID: engagement.ID, MaxRatePerMin: &rate})
+	require.NoError(t, err)
+	require.Equal(t, 7, policyRow.MaxRatePerMin)
+	require.True(t, policyRow.AutoWebResearch)
+}
+
+func TestAssistantActionFinishConflictMapsToActionNotPending(t *testing.T) {
+	blocking := &blockingRunController{
+		fakeRunController: &fakeRunController{},
+		started:           make(chan struct{}),
+		release:           make(chan struct{}),
+	}
+	ts, st, token := newM3Env(t, blocking)
+	engagement := seedActiveEngagement(t, st)
+	threadID, action := newAssistantAction(t, st, domain.AssistantActionRunStart,
+		domain.AssistantRunStartPayload{EngagementID: engagement.ID, Goal: "finish conflict"},
+		"run:new:"+engagement.ID)
+
+	done := make(chan rawAssistantActionResponse, 1)
+	go func() {
+		done <- rawConfirmAction(ts, token, action.ID, threadID, action.PayloadHash)
+	}()
+	<-blocking.started
+	_, err := st.DB().Exec(`UPDATE assistant_actions SET status=?, error_code=?, error_message=? WHERE id=?`,
+		domain.AssistantActionFailed, "interrupted", "interrupted", action.ID)
+	require.NoError(t, err)
+	close(blocking.release)
+	result := <-done
+	require.NoError(t, result.err)
+	require.Equal(t, http.StatusConflict, result.status, string(result.body))
+	require.Equal(t, "action_not_pending", errorCode(t, result.body))
+}
+
+func TestAssistantActionPlaybookRequiresPlaybookService(t *testing.T) {
+	_, st, token := newM3Env(t, &fakeRunController{})
+	fake := &fakeRunController{}
+	ts := newAssistantActionServer(t, st, token, fake, nil)
+	engagement := seedActiveEngagement(t, st)
+	threadID, action := newAssistantAction(t, st, domain.AssistantActionPlaybookRun,
+		domain.AssistantPlaybookRunPayload{EngagementID: engagement.ID, Playbook: "pb", Params: map[string]string{"target": "example.com"}},
+		"playbook:"+engagement.ID+":pb:")
+
+	resp, data := confirmActionAPI(t, ts, token, action.ID, threadID, action.PayloadHash)
+	require.Equal(t, http.StatusServiceUnavailable, resp.StatusCode, string(data))
+	require.Equal(t, "unavailable", errorCode(t, data))
+	require.Equal(t, domain.AssistantActionPending, storedAction(t, st, action.ID).Status)
+
+	srv := &Server{deps: Deps{Store: st, Engine: fake, Now: func() time.Time { return time.Now().UTC() }}}
+	result, code, message := srv.executeAssistantAction(context.Background(), action)
+	require.Nil(t, result)
+	require.Equal(t, "unavailable", code)
+	require.Equal(t, "playbook service is not configured", message)
+	require.Len(t, fake.playbookCallsSnapshot(), 0)
 }

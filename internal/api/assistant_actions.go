@@ -145,6 +145,10 @@ func (s *Server) confirmAssistantAction(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusServiceUnavailable, "unavailable", "engine is not configured")
 		return
 	}
+	if current.Status == domain.AssistantActionPending && current.ActionType == domain.AssistantActionPlaybookRun && !s.playbooksAvailable() {
+		writeError(w, http.StatusServiceUnavailable, "unavailable", "playbook service is not configured")
+		return
+	}
 	claimed, err := s.deps.Store.ClaimAssistantAction(r.Context(), id, payloadHash, now)
 	if err != nil {
 		s.writeAssistantActionClaimErr(w, r.Context(), id, err)
@@ -175,7 +179,7 @@ func (s *Server) confirmAssistantAction(w http.ResponseWriter, r *http.Request) 
 	}
 	finished, err := s.finishAssistantActionSuccess(execCtx, claimed, result)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.writeAssistantActionFinishErr(w, execCtx, claimed.ID, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, assistantActionConfirmResponse{
@@ -274,6 +278,30 @@ func (s *Server) writeAssistantActionRejectErr(w http.ResponseWriter, ctx contex
 	}
 }
 
+func (s *Server) writeAssistantActionFinishErr(w http.ResponseWriter, ctx context.Context, id string, err error) {
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		writeError(w, http.StatusConflict, "action_not_pending", "action is no longer available")
+	case errors.Is(err, store.ErrConflict):
+		current, getErr := s.deps.Store.GetAssistantAction(ctx, id)
+		if errors.Is(getErr, store.ErrNotFound) {
+			writeError(w, http.StatusConflict, "action_not_pending", "action is no longer available")
+			return
+		}
+		if getErr != nil {
+			writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+			return
+		}
+		if current.Status == domain.AssistantActionExecuting {
+			writeError(w, http.StatusConflict, "action_in_progress", "action is already executing")
+			return
+		}
+		writeError(w, http.StatusConflict, "action_not_pending", "action is no longer pending")
+	default:
+		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+	}
+}
+
 func (s *Server) writeAssistantActionStatusConflict(w http.ResponseWriter, ctx context.Context, id string) {
 	current, err := s.deps.Store.GetAssistantAction(ctx, id)
 	if errors.Is(err, store.ErrNotFound) {
@@ -299,7 +327,7 @@ func (s *Server) writeAssistantActionStatusConflict(w http.ResponseWriter, ctx c
 func (s *Server) finishAssistantActionFailure(w http.ResponseWriter, ctx context.Context, action *domain.AssistantAction, code, message string) {
 	now := s.deps.Now().UTC()
 	if err := s.deps.Store.FinishAssistantAction(ctx, action.ID, domain.AssistantActionFailed, "{}", code, message, now); err != nil {
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.writeAssistantActionFinishErr(w, ctx, action.ID, err)
 		return
 	}
 	failed := *action
@@ -396,53 +424,18 @@ func (s *Server) executeAssistantAction(ctx context.Context, action domain.Assis
 		if !assistantEngagementUpdateHasChanges(payload) {
 			return nil, "invalid_argument", "update has no changed fields"
 		}
-		existing, err := s.deps.Store.GetEngagement(ctx, strings.TrimSpace(payload.EngagementID))
-		if err != nil {
-			return assistantActionExecutionError(err)
-		}
-		req := engagementRequest{
-			Name:             existing.Name,
-			Client:           existing.Client,
-			ContractRef:      existing.ContractRef,
-			AuthorizedBy:     existing.AuthorizedBy,
-			ValidFrom:        assistantActionTimeText(existing.ValidFrom),
-			ValidTo:          assistantActionTimeText(existing.ValidTo),
-			Notes:            existing.Notes,
-			Profile:          existing.Profile.Effective(),
-			Environment:      existing.Environment.Effective(),
-			TraceCaptureMode: existing.TraceCaptureMode.Effective(),
-		}
-		if payload.Name != nil {
-			req.Name = *payload.Name
-		}
-		if payload.Client != nil {
-			req.Client = *payload.Client
-		}
-		if payload.ContractRef != nil {
-			req.ContractRef = *payload.ContractRef
-		}
-		if payload.AuthorizedBy != nil {
-			req.AuthorizedBy = *payload.AuthorizedBy
-		}
-		if payload.ValidFrom != nil {
-			req.ValidFrom = *payload.ValidFrom
-		}
-		if payload.ValidTo != nil {
-			req.ValidTo = *payload.ValidTo
-		}
-		if payload.Notes != nil {
-			req.Notes = *payload.Notes
-		}
-		if payload.Profile != nil {
-			req.Profile = *payload.Profile
-		}
-		if payload.Environment != nil {
-			req.Environment = *payload.Environment
-		}
-		if payload.TraceCaptureMode != nil {
-			req.TraceCaptureMode = *payload.TraceCaptureMode
-		}
-		engagement, err := s.updateEngagementRecord(ctx, existing.ID, req, action.ID)
+		engagement, err := s.updateEngagementRecordPartial(ctx, strings.TrimSpace(payload.EngagementID), engagementUpdatePatch{
+			Name:             payload.Name,
+			Client:           payload.Client,
+			ContractRef:      payload.ContractRef,
+			AuthorizedBy:     payload.AuthorizedBy,
+			ValidFrom:        payload.ValidFrom,
+			ValidTo:          payload.ValidTo,
+			Notes:            payload.Notes,
+			Profile:          payload.Profile,
+			Environment:      payload.Environment,
+			TraceCaptureMode: payload.TraceCaptureMode,
+		}, action.ID)
 		if err != nil {
 			return assistantActionExecutionError(err)
 		}
@@ -535,7 +528,7 @@ func (s *Server) executeAssistantAction(ctx context.Context, action domain.Assis
 		}
 		routing, err := normalizeModelRouting(payload.ModelRouting)
 		if err != nil {
-			return nil, "invalid_argument", err.Error()
+			return nil, "invalid_argument", "model_routing must be a JSON object"
 		}
 		if s.deps.Engine == nil {
 			return nil, "unavailable", "engine is not configured"
@@ -580,6 +573,9 @@ func (s *Server) executeAssistantAction(ctx context.Context, action domain.Assis
 		}
 		if s.deps.Engine == nil {
 			return nil, "unavailable", "engine is not configured"
+		}
+		if !s.playbooksAvailable() {
+			return nil, "unavailable", "playbook service is not configured"
 		}
 		run, playbookRun, err := s.deps.Engine.StartPlaybookRun(ctx, engagementID, playbookName,
 			strings.TrimSpace(payload.Version), string(paramsJSON), domain.OriginSupervisor)
@@ -700,24 +696,17 @@ func assistantEngagementUpdateHasChanges(payload domain.AssistantEngagementUpdat
 		payload.TraceCaptureMode != nil
 }
 
-func assistantActionTimeText(value time.Time) string {
-	if value.IsZero() {
-		return ""
-	}
-	return value.UTC().Format(time.RFC3339Nano)
-}
-
 func assistantActionExecutionError(err error) (map[string]any, string, string) {
 	var apiErr *httpStatusError
 	if errors.As(err, &apiErr) {
-		code := apiErr.code
-		if code == "bad_request" {
-			code = "invalid_argument"
-		}
-		if code == "internal_error" {
+		switch apiErr.code {
+		case "not_found":
+			return nil, "not_found", "target not found"
+		case "internal_error":
 			return nil, "internal_error", "internal server error"
+		default:
+			return nil, "invalid_argument", "action validation failed"
 		}
-		return nil, code, apiErr.message
 	}
 	switch {
 	case errors.Is(err, engine.ErrEngagementNotAuthorized):
@@ -841,5 +830,5 @@ func (s *Server) applyAssistantPolicyUpdate(ctx context.Context, engagementID st
 	if payload.AllowedCapabilitiesJSON != nil {
 		req.AllowedCapabilitiesJSON = payload.AllowedCapabilitiesJSON
 	}
-	return s.applyPolicyUpdate(ctx, engagementID, req)
+	return s.applyPolicyUpdateFromCurrent(ctx, engagementID, req, existing)
 }

@@ -32,8 +32,12 @@ type playbookRunRequest struct {
 	Params   map[string]string `json:"params"`
 }
 
+func (s *Server) playbooksAvailable() bool {
+	return s.deps.Playbooks != nil
+}
+
 func (s *Server) requirePlaybooks(w http.ResponseWriter) bool {
-	if s.deps.Playbooks == nil {
+	if !s.playbooksAvailable() {
 		writeError(w, http.StatusServiceUnavailable, "unavailable", "playbook service is not configured")
 		return false
 	}
