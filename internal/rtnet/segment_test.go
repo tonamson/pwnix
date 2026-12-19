@@ -1,6 +1,7 @@
 package rtnet_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -320,4 +321,71 @@ func TestSegmentSnapshotValidationAndDeterministicNftables(t *testing.T) {
 		Allow: []rtnet.AllowRule{{IP: "10.0.0.10", Port: "80", Protocol: "icmp"}},
 		Rate:  segmentRate(),
 	}))
+}
+
+func TestAdminSegmentPolicyRouteAuthAndValidation(t *testing.T) {
+	ctx := context.Background()
+	const token = "route-token"
+	current := segmentSnapshot()
+	handler := rtnet.NewAdminHandler(token, func() rtnet.PolicySnapshot { return current }, func(next rtnet.PolicySnapshot) error {
+		current = next
+		return nil
+	}, rtnet.AdminOptions{})
+	server := httptest.NewServer(handler)
+	t.Cleanup(server.Close)
+
+	do := func(method, path, body, bearer string) *http.Response {
+		req, err := http.NewRequestWithContext(ctx, method, server.URL+path, bytes.NewBufferString(body))
+		if err != nil {
+			t.Fatalf("new request: %v", err)
+		}
+		if bearer != "" {
+			req.Header.Set("Authorization", "Bearer "+bearer)
+		}
+		resp, err := server.Client().Do(req)
+		if err != nil {
+			t.Fatalf("%s %s: %v", method, path, err)
+		}
+		return resp
+	}
+
+	validBody := `{"engagement_id":"eng-a","segment":{"segment_id":"seg-route","segment_name":"rt-l3-route","segment_cidr":"10.70.0.0/24","allow":[{"ip":"10.20.30.40","port":"8080","protocol":"tcp"}],"rate":{"packets_per_second":100,"packet_burst":200,"connections_per_minute":60,"connection_burst":10,"max_concurrent":2}}}`
+	cases := []struct {
+		name   string
+		method string
+		path   string
+		body   string
+		bearer string
+		status int
+	}{
+		{name: "segment missing auth", method: http.MethodPost, path: "/admin/policy/segment", body: validBody, status: http.StatusUnauthorized},
+		{name: "segment wrong token", method: http.MethodPost, path: "/admin/policy/segment", body: validBody, bearer: "wrong", status: http.StatusUnauthorized},
+		{name: "policy missing auth", method: http.MethodGet, path: "/admin/policy", status: http.StatusUnauthorized},
+		{name: "policy wrong token", method: http.MethodGet, path: "/admin/policy", bearer: "wrong", status: http.StatusUnauthorized},
+		{name: "segment malformed json", method: http.MethodPost, path: "/admin/policy/segment", body: `{"engagement_id":`, bearer: token, status: http.StatusBadRequest},
+		{name: "segment unknown field", method: http.MethodPost, path: "/admin/policy/segment", body: `{"engagement_id":"eng-a","segment":{"segment_id":"seg-x","segment_name":"rt-l3-x","segment_cidr":"10.71.0.0/24","rate":{"packets_per_second":1,"packet_burst":1,"connections_per_minute":1,"connection_burst":1,"max_concurrent":1}},"extra":true}`, bearer: token, status: http.StatusBadRequest},
+		{name: "segment get wrong method", method: http.MethodGet, path: "/admin/policy/segment", bearer: token, status: http.StatusMethodNotAllowed},
+		{name: "policy put wrong method", method: http.MethodPut, path: "/admin/policy", bearer: token, status: http.StatusMethodNotAllowed},
+		{name: "policy get", method: http.MethodGet, path: "/admin/policy", bearer: token, status: http.StatusOK},
+		{name: "segment valid", method: http.MethodPost, path: "/admin/policy/segment", body: validBody, bearer: token, status: http.StatusOK},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			resp := do(tc.method, tc.path, tc.body, tc.bearer)
+			defer resp.Body.Close()
+			require.Equal(t, tc.status, resp.StatusCode)
+			if tc.name == "policy get" {
+				var snapshot rtnet.PolicySnapshot
+				require.NoError(t, json.NewDecoder(resp.Body).Decode(&snapshot))
+				require.Equal(t, int64(1), snapshot.Version)
+			}
+			if tc.name == "segment valid" {
+				var out map[string]int64
+				require.NoError(t, json.NewDecoder(resp.Body).Decode(&out))
+				require.Equal(t, int64(2), out["version"])
+			}
+		})
+	}
+	require.NoError(t, rtnet.ValidateSnapshot(current))
+	require.Contains(t, current.Engagements["eng-a"].Segments, "seg-route")
 }

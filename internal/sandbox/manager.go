@@ -139,28 +139,25 @@ func l3NetworkNameFragment(raw string) string {
 	var b strings.Builder
 	for _, r := range strings.ToLower(raw) {
 		switch {
-		case r >= 'a' && r <= 'z', r >= '0' && r <= '9', r == '-':
+		case r >= 'a' && r <= 'z', r >= '0' && r <= '9':
 			b.WriteRune(r)
 		default:
 			b.WriteByte('-')
 		}
 	}
 	fragment := strings.Trim(b.String(), "-")
+	sum := sha256.Sum256([]byte(raw))
+	hash := hex.EncodeToString(sum[:2])
 	if fragment == "" {
-		sum := sha256.Sum256([]byte(raw))
-		return hex.EncodeToString(sum[:4])
+		return hash + hash
 	}
-	if len(fragment) > 8 {
-		// Keep a readable 4-character prefix plus 4 hash characters so two
-		// engagement/segment IDs sharing a long prefix cannot collide.
-		sum := sha256.Sum256([]byte(raw))
-		fragment = strings.TrimRight(fragment[:4], "-") + hex.EncodeToString(sum[:2])
-		if len(fragment) < 2 {
-			sum := sha256.Sum256([]byte(raw))
-			fragment = hex.EncodeToString(sum[:4])
-		}
+	if len(fragment) > 4 {
+		fragment = strings.TrimRight(fragment[:4], "-")
 	}
-	return fragment
+	if fragment == "" {
+		return hash + hash
+	}
+	return fragment + hash
 }
 
 func l3SegmentNetworkName(engagementID, segmentID string) string {

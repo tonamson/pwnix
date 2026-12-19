@@ -272,10 +272,11 @@ type Executor struct {
 	knownCloudOSINT map[string]rtguard.EngagementGuard
 	version         int64
 
-	l3Mu       sync.Mutex
-	l3Version  int64
-	l3Known    map[string]sandbox.L3NetworkInfo
-	auditLocks sync.Map
+	l3Mu         sync.Mutex
+	l3Version    int64
+	l3Known      map[string]sandbox.L3NetworkInfo
+	auditLocks   sync.Map
+	gatewayLocks sync.Map
 }
 
 func (e *Executor) now() time.Time {
@@ -508,6 +509,13 @@ func (e *Executor) Execute(ctx context.Context, req ExecuteRequest) (ExecuteResu
 
 	secret := ""
 	var gatewayPlanRes *gatewayPlan
+	var preparedGateway *PreparedGateway
+	var gatewayUnlock func()
+	defer func() {
+		if gatewayUnlock != nil {
+			gatewayUnlock()
+		}
+	}()
 	if gatewayMode {
 		// Gateway plans bind the rtnet L3 policy (segment name/id/CIDR) into
 		// the canonical approval hash and proposed action, so the network must
@@ -517,6 +525,9 @@ func (e *Executor) Execute(ctx context.Context, req ExecuteRequest) (ExecuteResu
 		// non-gateway manifests never reaches this block and provisions no L3
 		// network.
 		if !req.Policy.L3GatewayEnabled {
+			_ = e.appendGatewayEvent(ctx, req, nil, "gateway_denied", map[string]any{
+				"tool": manifest.Name, "reason": "l3_gateway_disabled",
+			})
 			if strings.TrimSpace(req.ApprovalID) != "" {
 				return ExecuteResult{}, fmt.Errorf("%w: L3 gateway is disabled for this engagement", ErrApprovalInvalid)
 			}
@@ -554,26 +565,18 @@ func (e *Executor) Execute(ctx context.Context, req ExecuteRequest) (ExecuteResu
 				})
 				return ExecuteResult{}, fmt.Errorf("%w: %v", ErrDenied, err)
 			}
-			info, _, err := e.L3.PrepareGateway(ctx, req.Engagement.ID, req.SegmentID, targetHost, argPorts, manifest.GatewayProtocols)
+			prepared, err := e.L3.PrepareGateway(ctx, req.Engagement.ID, req.SegmentID, targetHost, argPorts, manifest.GatewayProtocols)
 			if err != nil {
 				_ = e.appendGatewayEvent(ctx, req, nil, "gateway_denied", map[string]any{
 					"tool": manifest.Name, "reason": boundedSummaryString(err.Error()),
 				})
 				return ExecuteResult{}, fmt.Errorf("%w: gateway policy denied: %v", ErrDenied, err)
 			}
-			caps, err := e.effectiveCapsForRequest(ctx, req)
-			if err != nil {
-				return ExecuteResult{}, fmt.Errorf("%w: gateway rate caps: %v", ErrDenied, err)
-			}
-			protocols, err := normalizeGatewayProtocols(manifest.GatewayProtocols)
-			if err != nil {
-				return ExecuteResult{}, fmt.Errorf("%w: %v", ErrDenied, err)
-			}
-			plan, err := gatewayPlanFromSegment(info, caps, targetHost, argPorts, protocols)
+			preparedGateway = &prepared
+			plan, err := gatewayPlanFromPrepared(prepared)
 			if err != nil {
 				return ExecuteResult{}, fmt.Errorf("%w: gateway policy denied: %v", ErrDenied, err)
 			}
-			plan.Controller = true
 			gatewayPlanRes = plan
 			record := map[string]any{
 				"allowed":                true,
@@ -794,7 +797,20 @@ func (e *Executor) Execute(ctx context.Context, req ExecuteRequest) (ExecuteResu
 		if gatewayPlanRes == nil {
 			return failPrepared(fmt.Errorf("%w: gateway policy was not prepared", ErrDenied))
 		}
-		if !gatewayPlanRes.Controller {
+		if gatewayPlanRes.Controller {
+			if preparedGateway == nil {
+				return failPrepared(fmt.Errorf("%w: prepared gateway policy is missing", ErrDenied))
+			}
+			segmentLock := e.gatewaySegmentLock(req.Engagement.ID, req.SegmentID)
+			segmentLock.Lock()
+			gatewayUnlock = segmentLock.Unlock
+			if _, err := e.L3.PushGateway(ctx, req.Engagement.ID, req.SegmentID, *preparedGateway); err != nil {
+				_ = e.appendGatewayEventRedacted(ctx, req, nil, "gateway_denied", map[string]any{
+					"tool": manifest.Name, "reason": boundedSummaryString(err.Error()),
+				}, preRedactor)
+				return failPrepared(err)
+			}
+		} else {
 			if err := e.pushL3Snapshot(ctx, req, gatewayPlanRes); err != nil {
 				_ = e.appendGatewayEventRedacted(ctx, req, nil, "l3_gateway_policy_failed", map[string]any{
 					"tool": manifest.Name, "reason": boundedSummaryString(err.Error()),

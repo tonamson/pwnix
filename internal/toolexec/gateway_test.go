@@ -2,15 +2,20 @@ package toolexec
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"net"
 	"net/http/httptest"
+	"rtresearch/internal/toolcatalog"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
 
 	"rtresearch/internal/domain"
+	"rtresearch/internal/l3policy"
 	"rtresearch/internal/rtnet"
 	"rtresearch/internal/sandbox"
 	"rtresearch/internal/store"
@@ -121,39 +126,24 @@ func gatewaySegmentRequest(h *harness, approvalID, segmentID, args string) Execu
 
 func TestGatewayModePushesSnapshotAndFailsClosed(t *testing.T) {
 	withGatewayManifest(t, gatewayTestManifest(true))
-	h, admin, client := setupL3GatewayHarness(t)
+	h, admin, _ := setupL3GatewayHarness(t)
 
 	req := gatewaySegmentRequest(h, "", "seg-1", `{"target":"10.20.30.40","ports":"8080"}`)
 	are := h.requireApproval(req)
 	require.NotNil(t, are)
-	snap := admin.get()
-	require.Greater(t, snap.Version, int64(0))
-	eng, ok := snap.Engagements[testEngagementID]
-	require.True(t, ok)
-	require.Equal(t, "seg-1", eng.SegmentID)
-	require.Equal(t, "internal", eng.SegmentName)
-	require.Equal(t, "10.10.0.0/24", eng.SegmentCIDR)
-	require.Equal(t, []rtnet.AllowRule{{IP: "10.20.30.40", Port: "8080", Protocol: "tcp"}}, eng.Allow)
-	require.Equal(t, eng.Allow, eng.Segments["seg-1"].Allow)
-	require.Equal(t, "seg-other", snap.Engagements["eng-other"].SegmentID)
+	// Prepare/approval must not mutate the live rtnet snapshot.
+	pendingSnap := admin.get()
+	require.Equal(t, int64(1), pendingSnap.Version)
+	_, present := pendingSnap.Engagements[testEngagementID]
+	require.False(t, present)
+	require.Equal(t, "seg-other", pendingSnap.Engagements["eng-other"].SegmentID)
 	require.Empty(t, h.sb.getRunSpecs())
-
 	events, err := h.records.ListEventsByKindAndActor(h.ctx, "policy_snapshot_pushed", testEngagementID)
 	require.NoError(t, err)
-	require.Len(t, events, 1)
-	require.Contains(t, events[0].PayloadJSON, `"segment_id":"seg-1"`)
-	require.NotContains(t, events[0].PayloadJSON, "10.20.30.40|tcp")
+	require.Empty(t, events)
 
 	h.approve(are.ApprovalID)
 	h.sb.setRunResult(sandbox.ToolRunResult{ContainerID: "cid-l3-segment", ExitCode: 0, Stdout: []byte("ok\n")})
-	// The admin service records an allow entry for this engagement.
-	_, err = client.PushSegmentPolicy(h.ctx, testEngagementID, rtnet.SegmentPolicy{
-		SegmentID: "seg-1", SegmentName: "internal", SegmentCIDR: "10.10.0.0/24",
-		Allow: eng.Allow, Rate: eng.Rate,
-	})
-	require.NoError(t, err)
-	// AuditSince is served by the same test server through a manual audit
-	// ring: use the existing fake audit interface for the drain assertion.
 	audit := &fakeNetAudit{}
 	audit.setEntries(rtnet.AuditEntry{
 		Seq: 1, EngagementID: testEngagementID, Segment: "internal",
@@ -164,6 +154,22 @@ func TestGatewayModePushesSnapshotAndFailsClosed(t *testing.T) {
 	res, err := h.ex.Execute(h.ctx, gatewaySegmentRequest(h, are.ApprovalID, "seg-1", `{"target":"10.20.30.40","ports":"8080"}`))
 	require.NoError(t, err)
 	require.Equal(t, domain.InvocationDone, res.Invocation.Status)
+
+	snap := admin.get()
+	require.Greater(t, snap.Version, int64(1))
+	eng, ok := snap.Engagements[testEngagementID]
+	require.True(t, ok)
+	require.Equal(t, "seg-1", eng.SegmentID)
+	require.Equal(t, "internal", eng.SegmentName)
+	require.Equal(t, "10.10.0.0/24", eng.SegmentCIDR)
+	require.Equal(t, []rtnet.AllowRule{{IP: "10.20.30.40", Port: "8080", Protocol: "tcp"}}, eng.Allow)
+	require.Equal(t, eng.Allow, eng.Segments["seg-1"].Allow)
+	require.Equal(t, "seg-other", snap.Engagements["eng-other"].SegmentID)
+	events, err = h.records.ListEventsByKindAndActor(h.ctx, "policy_snapshot_pushed", testEngagementID)
+	require.NoError(t, err)
+	require.Len(t, events, 1)
+	require.Contains(t, events[0].PayloadJSON, `"segment_id":"seg-1"`)
+	require.NotContains(t, events[0].PayloadJSON, "10.20.30.40|tcp")
 	specs := h.sb.getRunSpecs()
 	require.Len(t, specs, 1)
 	require.True(t, specs[0].Gateway)
@@ -220,21 +226,23 @@ func TestGatewayModePushesSnapshotAndFailsClosed(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			h, _, _ := setupL3GatewayHarness(t)
+			h, admin, _ := setupL3GatewayHarness(t)
 			withGatewayManifest(t, gatewayTestManifest(true))
 			if tc.mutate != nil {
 				tc.mutate(h)
 			}
 			before := len(h.sb.getRunSpecs())
+			beforeVersion := admin.get().Version
 			_, err := h.ex.Execute(h.ctx, tc.req(h))
 			require.Error(t, err)
 			require.ErrorIs(t, err, ErrDenied)
 			require.Equal(t, before, len(h.sb.getRunSpecs()))
+			require.Equal(t, beforeVersion, admin.get().Version)
 		})
 	}
 
-	// A failed rtnet push and an unauthenticated rtnet deny before the tool
-	// container.
+	// A failed rtnet push after a valid approval must not run the container and
+	// must leave the live snapshot unchanged.
 	_, failingClient, failingAdmin := newGatewayTestAdmin(t, baseSegmentSnapshot())
 	failingAdmin.mu.Lock()
 	failingAdmin.apply = func(rtnet.PolicySnapshot) error { return errors.New("apply failed") }
@@ -242,10 +250,15 @@ func TestGatewayModePushesSnapshotAndFailsClosed(t *testing.T) {
 	h, _, _ = setupL3GatewayHarness(t)
 	h.ex.L3.(*L3Gateway).Client = failingClient
 	h.ex.NetAudit = failingClient
-	_, err = h.ex.Execute(h.ctx, gatewaySegmentRequest(h, "", "seg-1", `{"target":"10.20.30.40","ports":"8080"}`))
+	pushApproval := h.requireApproval(gatewaySegmentRequest(h, "", "seg-1", `{"target":"10.20.30.40","ports":"8080"}`))
+	h.approve(pushApproval.ApprovalID)
+	beforeVersion := failingAdmin.get().Version
+	_, err = h.ex.Execute(h.ctx, gatewaySegmentRequest(h, pushApproval.ApprovalID, "seg-1", `{"target":"10.20.30.40","ports":"8080"}`))
 	require.Error(t, err)
 	require.Empty(t, h.sb.getRunSpecs())
+	require.Equal(t, beforeVersion, failingAdmin.get().Version)
 
+	// An unauthenticated rtnet fails during prepare, before approval.
 	badClient := rtnet.NewAdminClient("http://127.0.0.1:1", "bad", nil)
 	h, _, _ = setupL3GatewayHarness(t)
 	h.ex.L3.(*L3Gateway).Client = badClient
@@ -259,11 +272,29 @@ func TestL3GatewayPrepareGatewayValidatesAndIsolates(t *testing.T) {
 	h, admin, _ := setupL3GatewayHarness(t)
 	gateway := h.ex.L3.(*L3Gateway)
 
-	info, segment, err := gateway.PrepareGateway(h.ctx, testEngagementID, "seg-1", "10.20.30.40", []int{8080}, []string{"tcp"})
+	prepared, err := gateway.PrepareGateway(h.ctx, testEngagementID, "seg-1", "10.20.30.40", []int{8080}, []string{"tcp"})
 	require.NoError(t, err)
-	require.Equal(t, "seg-1", info.SegmentID)
-	require.Equal(t, "seg-1", segment.ID)
-	require.NotEmpty(t, info.Name)
+	require.Equal(t, "seg-1", prepared.Info.SegmentID)
+	require.Equal(t, "seg-1", prepared.Segment.ID)
+	require.NotEmpty(t, prepared.Info.Name)
+	require.Equal(t, []rtnet.AllowRule{{IP: "10.20.30.40", Port: "8080", Protocol: "tcp"}}, prepared.Policy.Allow)
+	require.Equal(t, []int{8080}, prepared.EffectivePorts)
+	require.Equal(t, []string{"tcp"}, prepared.Protocols)
+	require.Equal(t, 100, prepared.EffectiveCaps.PacketsPerSecond)
+	require.Equal(t, 200, prepared.EffectiveCaps.PacketBurst)
+	require.Equal(t, 60, prepared.EffectiveCaps.ConnectionsPerMinute)
+	require.Equal(t, 10, prepared.EffectiveCaps.ConnectionBurst)
+	require.Equal(t, 2, prepared.EffectiveCaps.MaxConcurrent)
+	require.Equal(t, 60, prepared.EffectiveCaps.DNSQueriesPerMinute)
+	require.Equal(t, 10, prepared.EffectiveCaps.DNSBurst)
+	// Prepare must not push.
+	require.Equal(t, int64(1), admin.get().Version)
+	_, present := admin.get().Engagements[testEngagementID]
+	require.False(t, present)
+
+	version, err := gateway.PushGateway(h.ctx, testEngagementID, "seg-1", prepared)
+	require.NoError(t, err)
+	require.Equal(t, int64(2), version)
 	snap := admin.get()
 	require.Equal(t, "seg-1", snap.Engagements[testEngagementID].SegmentID)
 	require.Equal(t, []rtnet.AllowRule{{IP: "10.20.30.40", Port: "8080", Protocol: "tcp"}},
@@ -271,26 +302,41 @@ func TestL3GatewayPrepareGatewayValidatesAndIsolates(t *testing.T) {
 	require.Contains(t, snap.Engagements, "eng-other")
 
 	// Empty protocols default to tcp only.
-	_, _, err = gateway.PrepareGateway(h.ctx, testEngagementID, "seg-1", "10.20.30.40", []int{8080}, nil)
+	prepared, err = gateway.PrepareGateway(h.ctx, testEngagementID, "seg-1", "10.20.30.40", []int{8080}, nil)
+	require.NoError(t, err)
+	require.Equal(t, []string{"tcp"}, prepared.Protocols)
+	_, err = gateway.PushGateway(h.ctx, testEngagementID, "seg-1", prepared)
 	require.NoError(t, err)
 	for _, rule := range admin.get().Engagements[testEngagementID].Allow {
 		require.Equal(t, "tcp", rule.Protocol)
 	}
 
 	// Invalid inputs fail closed.
-	_, _, err = gateway.PrepareGateway(h.ctx, "", "seg-1", "10.20.30.40", nil, []string{"tcp"})
+	_, err = gateway.PrepareGateway(h.ctx, "", "seg-1", "10.20.30.40", nil, []string{"tcp"})
 	require.Error(t, err)
-	_, _, err = gateway.PrepareGateway(h.ctx, testEngagementID, "", "10.20.30.40", nil, []string{"tcp"})
+	_, err = gateway.PrepareGateway(h.ctx, testEngagementID, "", "10.20.30.40", nil, []string{"tcp"})
 	require.Error(t, err)
-	_, _, err = gateway.PrepareGateway(h.ctx, testEngagementID, "seg-1", "", nil, []string{"tcp"})
+	_, err = gateway.PrepareGateway(h.ctx, testEngagementID, "seg-1", "", nil, []string{"tcp"})
 	require.Error(t, err)
-	_, _, err = gateway.PrepareGateway(h.ctx, testEngagementID, "seg-1", "10.20.30.40", []int{70000}, []string{"tcp"})
+	_, err = gateway.PrepareGateway(h.ctx, testEngagementID, "seg-1", "10.20.30.40", []int{70000}, []string{"tcp"})
 	require.Error(t, err)
-	_, _, err = gateway.PrepareGateway(h.ctx, testEngagementID, "seg-1", "10.20.30.40", nil, []string{"icmp"})
+	_, err = gateway.PrepareGateway(h.ctx, testEngagementID, "seg-1", "10.20.30.40", nil, []string{"icmp"})
 	require.Error(t, err)
-	_, _, err = gateway.PrepareGateway(h.ctx, testEngagementID, "seg-1", "10.99.99.99", nil, []string{"tcp"})
+	_, err = gateway.PrepareGateway(h.ctx, testEngagementID, "seg-1", "10.99.99.99", nil, []string{"tcp"})
 	require.Error(t, err)
-	_, _, err = gateway.PrepareGateway(h.ctx, testEngagementID, "seg-1", "10.20.30.40", []int{8443}, []string{"tcp"})
+	_, err = gateway.PrepareGateway(h.ctx, testEngagementID, "seg-1", "10.20.30.40", []int{8443}, []string{"tcp"})
+	require.Error(t, err)
+
+	// A provisioner returning a different engagement/segment/CIDR fails closed.
+	gateway.Provisioner = &mapProvisioner{infos: map[string]sandbox.L3NetworkInfo{
+		"seg-1": {Name: "rt-l3-wrong", SegmentID: "seg-other", SegmentName: "other", SegmentCIDR: "10.10.0.0/24"},
+	}}
+	_, err = gateway.PrepareGateway(h.ctx, testEngagementID, "seg-1", "10.20.30.40", []int{8080}, []string{"tcp"})
+	require.Error(t, err)
+	gateway.Provisioner = &mapProvisioner{infos: map[string]sandbox.L3NetworkInfo{
+		"seg-1": {Name: "rt-l3-wrong", SegmentID: "seg-1", SegmentName: "internal", SegmentCIDR: "10.11.0.0/24"},
+	}}
+	_, err = gateway.PrepareGateway(h.ctx, testEngagementID, "seg-1", "10.20.30.40", []int{8080}, []string{"tcp"})
 	require.Error(t, err)
 
 	// Cross-engagement segment rows and disabled capability fail closed.
@@ -301,12 +347,23 @@ func TestL3GatewayPrepareGatewayValidatesAndIsolates(t *testing.T) {
 		CreatedAt: now, UpdatedAt: now,
 	}))
 	seedContractSegmentForGateway(t, h, "eng-other", "seg-foreign", "foreign", "10.30.0.0/24")
-	_, _, err = gateway.PrepareGateway(h.ctx, testEngagementID, "seg-foreign", "10.20.30.40", nil, []string{"tcp"})
+	_, err = gateway.PrepareGateway(h.ctx, testEngagementID, "seg-foreign", "10.20.30.40", nil, []string{"tcp"})
 	require.Error(t, err)
 	h.policy.L3GatewayEnabled = false
 	require.NoError(t, h.records.UpsertEngagementPolicy(h.ctx, h.policy))
-	_, _, err = gateway.PrepareGateway(h.ctx, testEngagementID, "seg-1", "10.20.30.40", nil, []string{"tcp"})
+	_, err = gateway.PrepareGateway(h.ctx, testEngagementID, "seg-1", "10.20.30.40", nil, []string{"tcp"})
 	require.Error(t, err)
+	beforeVersion := admin.get().Version
+	_, err = gateway.PushGateway(h.ctx, testEngagementID, "seg-1", PreparedGateway{Policy: rtnet.SegmentPolicy{
+		SegmentID: "seg-1", SegmentName: "internal", SegmentCIDR: "10.10.0.0/24",
+		Allow: []rtnet.AllowRule{{IP: "10.20.30.40", Port: "any", Protocol: "tcp"}},
+		Rate: rtnet.RatePolicy{
+			PacketsPerSecond: 100, PacketBurst: 200,
+			ConnectionsPerMinute: 60, ConnectionBurst: 10, MaxConcurrent: 2,
+		},
+	}})
+	require.Error(t, err)
+	require.Equal(t, beforeVersion, admin.get().Version)
 
 	// ReleaseGateway is a documented no-op.
 	require.NoError(t, gateway.ReleaseGateway(h.ctx, testEngagementID, "seg-1"))
@@ -380,4 +437,249 @@ func TestL3GatewayApprovalHashBindsSegmentPortsAndCaps(t *testing.T) {
 	require.Error(t, err)
 	require.ErrorIs(t, err, ErrApprovalInvalid)
 	require.Empty(t, h.sb.getRunSpecs())
+}
+
+func gatewayDomainDCTestManifest() toolcatalog.Manifest {
+	schema, err := json.Marshal(map[string]any{
+		"type":                 "object",
+		"additionalProperties": false,
+		"properties": map[string]any{
+			"domain": map[string]any{"type": "string", "minLength": 1},
+			"dc":     map[string]any{"type": "string", "minLength": 1},
+		},
+		"required": []string{"domain", "dc"},
+	})
+	if err != nil {
+		panic(err)
+	}
+	m := gatewayTestManifest(false)
+	m.InputSchema = schema
+	return m
+}
+
+func TestGatewayDomainLogicalTargetUsesDC(t *testing.T) {
+	withGatewayManifest(t, gatewayDomainDCTestManifest())
+	h, admin, _ := setupL3GatewayHarness(t)
+
+	req := gatewayRequest(h, "", `{"domain":"corp.example.test","dc":"10.20.30.40"}`)
+	req.SegmentID = "seg-1"
+	req.TargetHost = "10.20.30.40"
+	are := h.requireApproval(req)
+	require.NotNil(t, are)
+	require.Equal(t, int64(1), admin.get().Version)
+	h.approve(are.ApprovalID)
+	h.sb.setRunResult(sandbox.ToolRunResult{ContainerID: "cid-domain-dc", ExitCode: 0})
+	req.ApprovalID = are.ApprovalID
+	res, err := h.ex.Execute(h.ctx, req)
+	require.NoError(t, err)
+	require.Equal(t, domain.InvocationDone, res.Invocation.Status)
+	require.Equal(t, []rtnet.AllowRule{{IP: "10.20.30.40", Port: "8080", Protocol: "tcp"}},
+		admin.get().Engagements[testEngagementID].Allow)
+}
+
+func TestGatewayMultiTargetUnsupportedFailsClosed(t *testing.T) {
+	withGatewayManifest(t, gatewayTestManifest(true))
+	h, admin, _ := setupL3GatewayHarness(t)
+	req := gatewaySegmentRequest(h, "", "seg-1", `{"target":"10.20.30.40","targets":["10.20.30.40","10.20.30.41"],"ports":"8080"}`)
+	_, err := h.ex.Execute(h.ctx, req)
+	require.Error(t, err)
+	require.ErrorIs(t, err, ErrDenied)
+	require.Contains(t, err.Error(), "multi_target_gateway_unsupported")
+	require.Equal(t, int64(1), admin.get().Version)
+	require.Empty(t, h.sb.getRunSpecs())
+}
+
+func TestL3GatewayTopologyResolverAndDomainFailures(t *testing.T) {
+	withGatewayManifest(t, gatewayTestManifest(true))
+	h, admin, _ := setupL3GatewayHarness(t)
+	gateway := h.ex.L3.(*L3Gateway)
+	now := h.clock.Now()
+
+	domainScope := domain.ScopeRule{
+		ID: "rule-domain-asset", EngagementID: testEngagementID,
+		Type: domain.ScopeDomain, Value: "asset.internal.test", Ports: "8080", CreatedAt: now,
+	}
+	require.NoError(t, h.records.AddScopeRule(h.ctx, domainScope))
+	require.NoError(t, h.records.CreateAsset(h.ctx, domain.Asset{
+		ID: "asset-1", EngagementID: testEngagementID, Kind: domain.AssetHost,
+		Name: "asset.internal.test", Hostname: "asset.internal.test", IP: "203.0.113.10",
+		CreatedAt: now, UpdatedAt: now,
+	}))
+
+	prepared, err := gateway.PrepareGateway(h.ctx, testEngagementID, "seg-1", "asset.internal.test", nil, []string{"tcp"})
+	require.NoError(t, err)
+	require.Equal(t, []rtnet.AllowRule{{IP: "203.0.113.10", Port: "8080", Protocol: "tcp"}}, prepared.Policy.Allow)
+	require.Equal(t, int64(1), admin.get().Version)
+
+	// Unresolvable domains fail closed; no DNS answer means no policy.
+	missingScope := domain.ScopeRule{
+		ID: "rule-domain-missing", EngagementID: testEngagementID,
+		Type: domain.ScopeDomain, Value: "missing.internal.test", Ports: "8080", CreatedAt: now,
+	}
+	require.NoError(t, h.records.AddScopeRule(h.ctx, missingScope))
+	resolver := &fakeHostResolver{ips: map[string][]net.IPAddr{}, errs: map[string]error{}}
+	resolver.setErr("missing.internal.test", errors.New("dns failure"))
+	gateway.Resolver = resolver
+	_, err = gateway.PrepareGateway(h.ctx, testEngagementID, "seg-1", "missing.internal.test", nil, []string{"tcp"})
+	require.Error(t, err)
+	require.Equal(t, int64(1), admin.get().Version)
+
+	// Domain scope without an explicit port does not authorize a gateway
+	// policy when no manifest ports were supplied.
+	noPortScope := domain.ScopeRule{
+		ID: "rule-domain-noport", EngagementID: testEngagementID,
+		Type: domain.ScopeDomain, Value: "noport.internal.test", CreatedAt: now,
+	}
+	require.NoError(t, h.records.AddScopeRule(h.ctx, noPortScope))
+	require.NoError(t, h.records.CreateAsset(h.ctx, domain.Asset{
+		ID: "asset-2", EngagementID: testEngagementID, Kind: domain.AssetHost,
+		Name: "noport.internal.test", Hostname: "noport.internal.test", IP: "203.0.113.11",
+		CreatedAt: now, UpdatedAt: now,
+	}))
+	_, err = gateway.PrepareGateway(h.ctx, testEngagementID, "seg-1", "noport.internal.test", nil, []string{"tcp"})
+	require.Error(t, err)
+	require.Equal(t, int64(1), admin.get().Version)
+}
+
+func TestGatewayConcurrentSameSegmentSerialized(t *testing.T) {
+	withGatewayManifest(t, gatewayTestManifest(true))
+	h, admin, _ := setupL3GatewayHarness(t)
+	require.NoError(t, h.records.AddScopeRule(h.ctx, domain.ScopeRule{
+		ID: "rule-ip-2", EngagementID: testEngagementID,
+		Type: domain.ScopeIP, Value: "10.20.30.41", Ports: "8080", CreatedAt: h.clock.Now(),
+	}))
+
+	req1 := gatewaySegmentRequest(h, "", "seg-1", `{"target":"10.20.30.40","ports":"8080"}`)
+	req2 := gatewaySegmentRequest(h, "", "seg-1", `{"target":"10.20.30.41","ports":"8080"}`)
+	req2.TargetHost = "10.20.30.41"
+	are1 := h.requireApproval(req1)
+	are2 := h.requireApproval(req2)
+	h.approve(are1.ApprovalID)
+	h.approve(are2.ApprovalID)
+
+	pushCh := make(chan int64, 4)
+	admin.mu.Lock()
+	admin.apply = func(rtnet.PolicySnapshot) error {
+		pushCh <- 1
+		return nil
+	}
+	admin.mu.Unlock()
+
+	var runs int32
+	firstStarted := make(chan struct{})
+	releaseFirst := make(chan struct{})
+	h.sb.runHook = func(sandbox.ToolRunSpec) {
+		if atomic.AddInt32(&runs, 1) == 1 {
+			close(firstStarted)
+			<-releaseFirst
+		}
+	}
+
+	errCh := make(chan error, 2)
+	go func() {
+		_, err := h.ex.Execute(h.ctx, gatewaySegmentRequest(h, are1.ApprovalID, "seg-1", `{"target":"10.20.30.40","ports":"8080"}`))
+		errCh <- err
+	}()
+	select {
+	case <-firstStarted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("first gateway run did not start")
+	}
+	// First push happened before RunTool.
+	select {
+	case <-pushCh:
+	case <-time.After(time.Second):
+		t.Fatal("first segment push missing")
+	}
+	firstPolicy := admin.get().Engagements[testEngagementID].Allow
+	require.Equal(t, []rtnet.AllowRule{{IP: "10.20.30.40", Port: "8080", Protocol: "tcp"}}, firstPolicy)
+
+	go func() {
+		second := gatewaySegmentRequest(h, are2.ApprovalID, "seg-1", `{"target":"10.20.30.41","ports":"8080"}`)
+		second.TargetHost = "10.20.30.41"
+		_, err := h.ex.Execute(h.ctx, second)
+		errCh <- err
+	}()
+	select {
+	case <-pushCh:
+		t.Fatal("second push occurred while first run held the segment lock")
+	case <-time.After(150 * time.Millisecond):
+	}
+	require.Equal(t, int32(1), atomic.LoadInt32(&runs))
+	require.Equal(t, firstPolicy, admin.get().Engagements[testEngagementID].Allow)
+
+	close(releaseFirst)
+	for i := 0; i < 2; i++ {
+		select {
+		case err := <-errCh:
+			require.NoError(t, err)
+		case <-time.After(5 * time.Second):
+			t.Fatal("gateway run did not complete")
+		}
+	}
+	select {
+	case <-pushCh:
+	case <-time.After(time.Second):
+		t.Fatal("second segment push missing")
+	}
+	require.Equal(t, int32(2), atomic.LoadInt32(&runs))
+	require.Len(t, h.sb.getRunSpecs(), 2)
+	require.Equal(t, []rtnet.AllowRule{{IP: "10.20.30.41", Port: "8080", Protocol: "tcp"}},
+		admin.get().Engagements[testEngagementID].Allow)
+}
+
+func TestGatewayDeniedApprovalLeavesSnapshotUnchanged(t *testing.T) {
+	withGatewayManifest(t, gatewayTestManifest(true))
+	h, admin, _ := setupL3GatewayHarness(t)
+	req := gatewaySegmentRequest(h, "", "seg-1", `{"target":"10.20.30.40","ports":"8080"}`)
+	are := h.requireApproval(req)
+	require.Equal(t, int64(1), admin.get().Version)
+	require.NoError(t, h.records.DecideApproval(h.ctx, are.ApprovalID, domain.ApprovalDenied, "denied", h.clock.Now()))
+	req.ApprovalID = are.ApprovalID
+	_, err := h.ex.Execute(h.ctx, req)
+	require.Error(t, err)
+	require.Equal(t, int64(1), admin.get().Version)
+	_, present := admin.get().Engagements[testEngagementID]
+	require.False(t, present)
+	require.Empty(t, h.sb.getRunSpecs())
+	events, err := h.records.ListEventsByKindAndActor(h.ctx, "policy_snapshot_pushed", testEngagementID)
+	require.NoError(t, err)
+	require.Empty(t, events)
+}
+
+func TestGatewayPlanSummaryIncludesCompiledPolicy(t *testing.T) {
+	prepared := PreparedGateway{
+		Info: sandbox.L3NetworkInfo{
+			EngagementID: testEngagementID, Name: "rt-l3-summary",
+			SegmentID: "seg-1", SegmentName: "internal", SegmentCIDR: "10.10.0.0/24",
+		},
+		Policy: rtnet.SegmentPolicy{
+			SegmentID: "seg-1", SegmentName: "internal", SegmentCIDR: "10.10.0.0/24",
+			Allow:    []rtnet.AllowRule{{IP: "10.20.30.40", Port: "8080", Protocol: "tcp"}},
+			Exclude:  []string{"10.20.30.99"},
+			DNSAllow: []string{"app.example.test"},
+			Rate: rtnet.RatePolicy{
+				PacketsPerSecond: 40, PacketBurst: 80,
+				ConnectionsPerMinute: 10, ConnectionBurst: 5, MaxConcurrent: 1,
+			},
+		},
+		EffectiveCaps: l3policy.RateCaps{
+			PacketsPerSecond: 40, PacketBurst: 80,
+			ConnectionsPerMinute: 10, ConnectionBurst: 5, MaxConcurrent: 1,
+		},
+		ResolvedIPs:    []string{"10.20.30.40"},
+		EffectivePorts: []int{8080},
+		Protocols:      []string{"tcp"},
+		TargetHost:     "10.20.30.40",
+	}
+	plan, err := gatewayPlanFromPrepared(prepared)
+	require.NoError(t, err)
+	var summary approvalL3Policy
+	require.NoError(t, json.Unmarshal(plan.L3PolicyJSON, &summary))
+	require.Equal(t, prepared.Policy.Allow, summary.Allow)
+	require.Equal(t, prepared.Policy.Exclude, summary.Exclude)
+	require.Equal(t, prepared.Policy.DNSAllow, summary.DNSAllow)
+	require.Equal(t, []int{8080}, summary.EffectivePorts)
+	require.Equal(t, []string{"10.20.30.40"}, summary.ResolvedIPs)
+	require.Equal(t, prepared.EffectiveCaps, summary.EffectiveCaps)
 }

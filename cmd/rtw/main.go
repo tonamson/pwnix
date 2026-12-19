@@ -303,11 +303,13 @@ func run() error {
 	var netAdminClient *rtnet.AdminClient
 	netEndpoint, netErr := manager.EnsureNet(ctx, netAdminToken)
 	if netErr != nil {
-		logger.Warn("rtnet unavailable; gateway tools will fail closed", "error", netErr)
+		// Startup is not retried: gateway-mode tools stay fail-closed until
+		// the operator restarts rtw with a healthy rtnet container.
+		logger.Warn("rtnet unavailable; gateway tools will fail closed until restart", "error", netErr)
 	} else {
 		netAdminClient, netErr = newRTNetAdminClient(ctx, netEndpoint, netAdminToken, nil)
 		if netErr != nil {
-			logger.Warn("rtnet health check failed; gateway tools will fail closed", "error", netErr)
+			logger.Warn("rtnet health check failed; gateway tools will fail closed until restart", "error", netErr)
 			netAdminClient = nil
 		}
 	}

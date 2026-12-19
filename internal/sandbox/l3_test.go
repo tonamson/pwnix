@@ -170,5 +170,7 @@ func TestL3SegmentNetworkNamePattern(t *testing.T) {
 	require.LessOrEqual(t, len(got), 25)
 	require.Equal(t, got, l3SegmentNetworkName("Engagement-ABCDEFG", "Segment-XYZ"))
 	require.NotEqual(t, got, l3SegmentNetworkName("Engagement-ABCDEFH", "Segment-XYZ"))
+	require.NotEqual(t, l3SegmentNetworkName("eng-1", "seg.a"), l3SegmentNetworkName("eng-1", "seg-a"))
+	require.NotEqual(t, l3SegmentNetworkName("eng.1", "seg-1"), l3SegmentNetworkName("eng-1", "seg-1"))
 	require.Equal(t, "rt-l3-"+l3NetworkNameFragment("___")+"-"+l3NetworkNameFragment("___"), l3SegmentNetworkName("___", "___"))
 }

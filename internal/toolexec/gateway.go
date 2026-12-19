@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"rtresearch/internal/domain"
@@ -20,12 +21,31 @@ import (
 	"rtresearch/internal/toolcatalog"
 )
 
+// PreparedGateway is the validated, compiled per-segment policy for one
+// gateway invocation. It is built before approval (so the canonical approval
+// hash can bind the exact policy summary) and pushed only after approval and
+// credential/image resolution succeed.
+type PreparedGateway struct {
+	Info                sandbox.L3NetworkInfo
+	Segment             domain.Segment
+	Policy              rtnet.SegmentPolicy
+	EffectiveCaps       l3policy.RateCaps
+	ResolvedIPs         []string
+	Ports               []int
+	EffectivePorts      []int
+	Protocols           []string
+	MatchedScopeRuleIDs []string
+	TargetHost          string
+}
+
 // GatewayController prepares and releases the per-segment L3 gateway state
 // used by gateway-mode tool invocations. PrepareGateway must fail closed on
 // missing capability, segment, scope, or rtnet state before any tool container
-// is created.
+// is created; it must not mutate the live rtnet policy. PushGateway publishes
+// the prepared policy after approval.
 type GatewayController interface {
-	PrepareGateway(ctx context.Context, engagementID, segmentID, targetHost string, argPorts []int, protocols []string) (sandbox.L3NetworkInfo, domain.Segment, error)
+	PrepareGateway(ctx context.Context, engagementID, segmentID, targetHost string, argPorts []int, protocols []string) (PreparedGateway, error)
+	PushGateway(ctx context.Context, engagementID, segmentID string, prepared PreparedGateway) (int64, error)
 	ReleaseGateway(ctx context.Context, engagementID, segmentID string) error
 }
 
@@ -91,6 +111,16 @@ func (g *L3Gateway) now() time.Time {
 	return time.Now().UTC()
 }
 
+// gatewaySegmentLock serializes gateway pushes, tool runs, and audit drains
+// for one (engagement, segment). The admin handler serializes snapshot merges;
+// this executor lock prevents a second run on the same segment from replacing
+// the first run's allow rules while it is still executing.
+func (e *Executor) gatewaySegmentLock(engagementID, segmentID string) *sync.Mutex {
+	key := engagementID + "\x00" + segmentID
+	value, _ := e.gatewayLocks.LoadOrStore(key, &sync.Mutex{})
+	return value.(*sync.Mutex)
+}
+
 func (g *L3Gateway) resolver(engagementID string) HostResolver {
 	if g.Resolver != nil {
 		return g.Resolver
@@ -133,57 +163,58 @@ func (r *topologyResolver) LookupIPAddr(ctx context.Context, host string) ([]net
 }
 
 // PrepareGateway loads the engagement, policy, scope rules, and segment,
-// builds a fail-closed per-segment policy from explicit ports/protocols,
-// provisions the segment network, verifies rtnet health, pushes the segment
-// policy, and appends the policy_snapshot_pushed audit event.
-func (g *L3Gateway) PrepareGateway(ctx context.Context, engagementID, segmentID, targetHost string, argPorts []int, protocols []string) (sandbox.L3NetworkInfo, domain.Segment, error) {
+// builds a fail-closed per-segment policy from explicit ports/protocols, and
+// provisions the segment network. It deliberately does not mutate the live
+// rtnet policy; PushGateway publishes the prepared policy only after approval
+// and credential/image resolution succeed.
+func (g *L3Gateway) PrepareGateway(ctx context.Context, engagementID, segmentID, targetHost string, argPorts []int, protocols []string) (PreparedGateway, error) {
 	if g == nil {
-		return sandbox.L3NetworkInfo{}, domain.Segment{}, errors.New("toolexec: L3 gateway is not configured")
+		return PreparedGateway{}, errors.New("toolexec: L3 gateway is not configured")
 	}
 	if g.Store == nil {
-		return sandbox.L3NetworkInfo{}, domain.Segment{}, errors.New("toolexec: L3 gateway store is not configured")
+		return PreparedGateway{}, errors.New("toolexec: L3 gateway store is not configured")
 	}
 	provisioner := g.Provisioner
 	if provisioner == nil {
 		if g.Sandbox == nil {
-			return sandbox.L3NetworkInfo{}, domain.Segment{}, errors.New("toolexec: L3 gateway sandbox is not configured")
+			return PreparedGateway{}, errors.New("toolexec: L3 gateway sandbox is not configured")
 		}
 		provisioner = g.Sandbox
 	}
 	if g.Client == nil {
-		return sandbox.L3NetworkInfo{}, domain.Segment{}, errors.New("toolexec: L3 gateway admin client is not configured")
+		return PreparedGateway{}, errors.New("toolexec: L3 gateway admin client is not configured")
 	}
 	if strings.TrimSpace(engagementID) == "" || strings.TrimSpace(segmentID) == "" {
-		return sandbox.L3NetworkInfo{}, domain.Segment{}, errors.New("toolexec: gateway requires engagement and segment ids")
+		return PreparedGateway{}, errors.New("toolexec: gateway requires engagement and segment ids")
 	}
 	if strings.TrimSpace(targetHost) == "" {
-		return sandbox.L3NetworkInfo{}, domain.Segment{}, errors.New("toolexec: gateway requires a target host")
+		return PreparedGateway{}, errors.New("toolexec: gateway requires a target host")
 	}
 	engagement, err := g.Store.GetEngagement(ctx, engagementID)
 	if err != nil {
-		return sandbox.L3NetworkInfo{}, domain.Segment{}, fmt.Errorf("toolexec: load engagement %q: %w", engagementID, err)
+		return PreparedGateway{}, fmt.Errorf("toolexec: load engagement %q: %w", engagementID, err)
 	}
 	policy, err := g.Store.GetEngagementPolicy(ctx, engagementID)
 	if err != nil {
-		return sandbox.L3NetworkInfo{}, domain.Segment{}, fmt.Errorf("toolexec: load engagement policy %q: %w", engagementID, err)
+		return PreparedGateway{}, fmt.Errorf("toolexec: load engagement policy %q: %w", engagementID, err)
 	}
 	if policy == nil || !policy.L3GatewayEnabled {
-		return sandbox.L3NetworkInfo{}, domain.Segment{}, errors.New("toolexec: l3_gateway capability is disabled for this engagement")
+		return PreparedGateway{}, errors.New("toolexec: l3_gateway capability is disabled for this engagement")
 	}
 	scopeRules, err := g.Store.ListScopeRules(ctx, engagementID)
 	if err != nil {
-		return sandbox.L3NetworkInfo{}, domain.Segment{}, fmt.Errorf("toolexec: load scope rules: %w", err)
+		return PreparedGateway{}, fmt.Errorf("toolexec: load scope rules: %w", err)
 	}
 	segment, err := g.Store.GetSegment(ctx, segmentID)
 	if err != nil {
-		return sandbox.L3NetworkInfo{}, domain.Segment{}, fmt.Errorf("toolexec: load segment %q: %w", segmentID, err)
+		return PreparedGateway{}, fmt.Errorf("toolexec: load segment %q: %w", segmentID, err)
 	}
 	if segment.EngagementID != engagementID {
-		return sandbox.L3NetworkInfo{}, domain.Segment{}, fmt.Errorf("toolexec: segment %q belongs to engagement %q, not %q", segmentID, segment.EngagementID, engagementID)
+		return PreparedGateway{}, fmt.Errorf("toolexec: segment %q belongs to engagement %q, not %q", segmentID, segment.EngagementID, engagementID)
 	}
 	prefix, err := netip.ParsePrefix(strings.TrimSpace(segment.CIDR))
 	if err != nil || !prefix.IsValid() || prefix.Addr().Is4In6() || prefix.Bits() <= 0 {
-		return sandbox.L3NetworkInfo{}, domain.Segment{}, fmt.Errorf("toolexec: segment %q has invalid CIDR %q", segmentID, segment.CIDR)
+		return PreparedGateway{}, fmt.Errorf("toolexec: segment %q has invalid CIDR %q", segmentID, segment.CIDR)
 	}
 	normalizedProtocols, err := normalizeGatewayProtocols(protocols)
 	if err != nil {
@@ -191,19 +222,34 @@ func (g *L3Gateway) PrepareGateway(ctx context.Context, engagementID, segmentID,
 			normalizedProtocols, err = normalizeGatewayProtocols([]string{"tcp"})
 		}
 		if err != nil {
-			return sandbox.L3NetworkInfo{}, domain.Segment{}, err
+			return PreparedGateway{}, err
 		}
 	}
 	normalizedPorts, err := normalizeGatewayPorts(argPorts)
 	if err != nil {
-		return sandbox.L3NetworkInfo{}, domain.Segment{}, err
+		return PreparedGateway{}, err
 	}
 	info, err := provisioner.EnsureL3Network(ctx, g.Store, engagementID, segmentID)
 	if err != nil {
-		return sandbox.L3NetworkInfo{}, domain.Segment{}, fmt.Errorf("toolexec: ensure L3 segment network: %w", err)
+		return PreparedGateway{}, fmt.Errorf("toolexec: ensure L3 segment network: %w", err)
 	}
 	if strings.TrimSpace(info.SegmentCIDR) == "" {
 		info.SegmentCIDR = prefix.Masked().String()
+	}
+	if info.EngagementID != "" && info.EngagementID != engagementID {
+		return PreparedGateway{}, fmt.Errorf("toolexec: L3 provisioner returned engagement %q for %q", info.EngagementID, engagementID)
+	}
+	if info.SegmentID != "" && info.SegmentID != segmentID {
+		return PreparedGateway{}, fmt.Errorf("toolexec: L3 provisioner returned segment %q for %q", info.SegmentID, segmentID)
+	}
+	if info.SegmentCIDR != "" {
+		provisionedPrefix, parseErr := netip.ParsePrefix(strings.TrimSpace(info.SegmentCIDR))
+		if parseErr != nil || provisionedPrefix.Masked() != prefix.Masked() {
+			return PreparedGateway{}, fmt.Errorf("toolexec: L3 provisioner returned segment cidr %q for stored %q", info.SegmentCIDR, prefix.Masked().String())
+		}
+	}
+	if strings.TrimSpace(info.Name) == "" {
+		return PreparedGateway{}, errors.New("toolexec: L3 provisioner returned an empty network name")
 	}
 	if info.SegmentName == "" {
 		info.SegmentName = segment.Name
@@ -222,7 +268,7 @@ func (g *L3Gateway) PrepareGateway(ctx context.Context, engagementID, segmentID,
 	if g.Rates != nil {
 		caps, err := g.Rates.EffectiveL3Rate(ctx, engagementID)
 		if err != nil {
-			return sandbox.L3NetworkInfo{}, domain.Segment{}, err
+			return PreparedGateway{}, err
 		}
 		req.RateSettings = rateSettingsFromCaps(caps)
 	}
@@ -235,10 +281,10 @@ func (g *L3Gateway) PrepareGateway(ctx context.Context, engagementID, segmentID,
 	compiler := &Executor{Store: g.Store, Resolver: g.resolver(engagementID)}
 	plan, err := compiler.compileGatewayPlan(ctx, req, manifest, argsObj, info)
 	if err != nil {
-		return sandbox.L3NetworkInfo{}, domain.Segment{}, fmt.Errorf("toolexec: compile gateway policy: %w", err)
+		return PreparedGateway{}, fmt.Errorf("toolexec: compile gateway policy: %w", err)
 	}
 	if err := validateResolvedInScope(scopeRules, targetHost, plan.ResolvedIPs); err != nil {
-		return sandbox.L3NetworkInfo{}, domain.Segment{}, err
+		return PreparedGateway{}, err
 	}
 	segmentPolicy := rtnet.SegmentPolicy{
 		SegmentID:   info.SegmentID,
@@ -250,22 +296,53 @@ func (g *L3Gateway) PrepareGateway(ctx context.Context, engagementID, segmentID,
 		Rate:        plan.Policy.Rate,
 	}
 	if err := rtnet.ValidateSegmentPolicy(segmentPolicy); err != nil {
-		return sandbox.L3NetworkInfo{}, domain.Segment{}, fmt.Errorf("toolexec: invalid gateway segment policy: %w", err)
+		return PreparedGateway{}, fmt.Errorf("toolexec: invalid gateway segment policy: %w", err)
 	}
 	if err := g.Client.Health(ctx); err != nil {
-		return sandbox.L3NetworkInfo{}, domain.Segment{}, fmt.Errorf("toolexec: rtnet health check: %w", err)
+		return PreparedGateway{}, fmt.Errorf("toolexec: rtnet health check: %w", err)
 	}
-	version, err := g.Client.PushSegmentPolicy(ctx, engagementID, segmentPolicy)
+	return PreparedGateway{
+		Info:                info,
+		Segment:             *segment,
+		Policy:              segmentPolicy,
+		EffectiveCaps:       plan.EffectiveCaps,
+		ResolvedIPs:         append([]string(nil), plan.ResolvedIPs...),
+		Ports:               append([]int(nil), normalizedPorts...),
+		EffectivePorts:      effectiveGatewayPorts(segmentPolicy, normalizedPorts),
+		Protocols:           append([]string(nil), normalizedProtocols...),
+		MatchedScopeRuleIDs: append([]string(nil), plan.MatchedScopeRuleIDs...),
+		TargetHost:          targetHost,
+	}, nil
+}
+
+// PushGateway publishes a prepared segment policy to the shared rtnet
+// container, verifies a positive version, and appends the
+// policy_snapshot_pushed audit event. Callers must hold the per-segment
+// execution lock across this call, the tool run, and the audit drain.
+func (g *L3Gateway) PushGateway(ctx context.Context, engagementID, segmentID string, prepared PreparedGateway) (int64, error) {
+	if g == nil || g.Client == nil {
+		return 0, errors.New("toolexec: L3 gateway admin client is not configured")
+	}
+	if prepared.Policy.SegmentID != segmentID {
+		return 0, fmt.Errorf("toolexec: prepared policy segment %q does not match %q", prepared.Policy.SegmentID, segmentID)
+	}
+	if err := rtnet.ValidateSegmentPolicy(prepared.Policy); err != nil {
+		return 0, fmt.Errorf("toolexec: invalid prepared gateway segment policy: %w", err)
+	}
+	if err := g.Client.Health(ctx); err != nil {
+		return 0, fmt.Errorf("toolexec: rtnet health check: %w", err)
+	}
+	version, err := g.Client.PushSegmentPolicy(ctx, engagementID, prepared.Policy)
 	if err != nil {
-		return sandbox.L3NetworkInfo{}, domain.Segment{}, fmt.Errorf("toolexec: push rtnet segment policy: %w", err)
+		return 0, fmt.Errorf("toolexec: push rtnet segment policy: %w", err)
 	}
 	if version <= 0 {
-		return sandbox.L3NetworkInfo{}, domain.Segment{}, fmt.Errorf("toolexec: invalid rtnet segment policy version %d", version)
+		return 0, fmt.Errorf("toolexec: invalid rtnet segment policy version %d", version)
 	}
-	if err := g.appendPolicySnapshotEvent(ctx, engagementID, segmentID, targetHost, normalizedPorts, normalizedProtocols, segmentPolicy, version); err != nil {
-		return sandbox.L3NetworkInfo{}, domain.Segment{}, err
+	if err := g.appendPolicySnapshotEvent(ctx, engagementID, segmentID, prepared.TargetHost, prepared.Ports, prepared.Protocols, prepared.Policy, version); err != nil {
+		return 0, err
 	}
-	return info, *segment, nil
+	return version, nil
 }
 
 // ReleaseGateway is intentionally a no-op: segment networks are deterministic
@@ -367,29 +444,88 @@ func gatewayArgPorts(manifest toolcatalog.Manifest, argsObj map[string]any) ([]i
 	return ports, nil
 }
 
-// gatewayArgsTargetHost ensures the validated gateway arguments resolve to
-// the same single target host selected by the worker/segment resolution. A
-// mismatch fails closed before any policy is pushed.
+// gatewayArgsTargetHost ensures the validated host-bearing gateway arguments
+// resolve to the same single target host selected by the worker/segment
+// resolution. Logical domain/domains arguments are intentionally excluded:
+// manifests such as kerbrute take {domain,dc}, where dc is the network target.
+// Multiple distinct host targets are not supported by the single-target
+// controller and fail closed explicitly.
 func gatewayArgsTargetHost(argsObj map[string]any, targetHost string) error {
 	targetHost = strings.TrimSpace(targetHost)
 	if targetHost == "" {
 		return errors.New("gateway requires a target host")
 	}
-	targets, err := extractGatewayTargets(argsObj)
+	hosts, err := gatewayHostArgValues(argsObj)
 	if err != nil {
 		return err
 	}
-	for _, target := range targets {
-		if !strings.EqualFold(strings.TrimSpace(target), targetHost) {
-			if addr, addrErr := netip.ParseAddr(strings.Trim(target, "[]")); addrErr == nil {
-				if want, wantErr := netip.ParseAddr(strings.Trim(targetHost, "[]")); wantErr == nil && addr.Unmap() == want.Unmap() {
-					continue
-				}
-			}
-			return fmt.Errorf("gateway arguments target %q does not match resolved target %q", target, targetHost)
+	if len(hosts) == 0 {
+		return nil
+	}
+	distinct := map[string]string{}
+	for _, host := range hosts {
+		key := normalizeGatewayHost(host)
+		distinct[key] = host
+	}
+	if len(distinct) > 1 {
+		values := make([]string, 0, len(distinct))
+		for _, value := range distinct {
+			values = append(values, value)
 		}
+		sort.Strings(values)
+		return fmt.Errorf("multi_target_gateway_unsupported: gateway policy supports one host target, got %s", strings.Join(values, ", "))
+	}
+	for _, host := range distinct {
+		if normalizeGatewayHost(host) == normalizeGatewayHost(targetHost) {
+			continue
+		}
+		return fmt.Errorf("gateway arguments target %q does not match resolved target %q", host, targetHost)
 	}
 	return nil
+}
+
+func gatewayHostArgValues(argsObj map[string]any) ([]string, error) {
+	keys := []string{"target", "targets", "host", "hosts", "dc"}
+	var out []string
+	for _, key := range keys {
+		raw, ok := argsObj[key]
+		if !ok || raw == nil {
+			continue
+		}
+		switch typed := raw.(type) {
+		case string:
+			if value := strings.TrimSpace(typed); value != "" {
+				out = append(out, value)
+			}
+		case []string:
+			for _, value := range typed {
+				if value = strings.TrimSpace(value); value != "" {
+					out = append(out, value)
+				}
+			}
+		case []any:
+			for _, item := range typed {
+				value, ok := item.(string)
+				if !ok {
+					return nil, fmt.Errorf("gateway target list contains a non-string value")
+				}
+				if value = strings.TrimSpace(value); value != "" {
+					out = append(out, value)
+				}
+			}
+		default:
+			return nil, fmt.Errorf("gateway target argument %q has unsupported type", key)
+		}
+	}
+	return out, nil
+}
+
+func normalizeGatewayHost(raw string) string {
+	value := strings.ToLower(strings.TrimSpace(strings.Trim(raw, "[]")))
+	if addr, err := netip.ParseAddr(value); err == nil {
+		return addr.Unmap().String()
+	}
+	return strings.TrimSuffix(value, ".")
 }
 
 func rateSettingsFromCaps(caps l3policy.RateCaps) domain.RateLimitSettings {
@@ -452,46 +588,73 @@ func validateResolvedInScope(scopeRules []domain.ScopeRule, targetHost string, r
 	return nil
 }
 
-func gatewayPlanFromSegment(info sandbox.L3NetworkInfo, caps l3policy.RateCaps, targetHost string, ports []int, protocols []string) (*gatewayPlan, error) {
-	if strings.TrimSpace(targetHost) == "" {
+func gatewayPlanFromPrepared(prepared PreparedGateway) (*gatewayPlan, error) {
+	if strings.TrimSpace(prepared.TargetHost) == "" {
 		return nil, errors.New("gateway requires a target host")
 	}
 	policy := rtnet.EngagementNetPolicy{
-		SegmentName: info.SegmentName,
-		SegmentID:   info.SegmentID,
-		SegmentCIDR: info.SegmentCIDR,
-		Allow:       []rtnet.AllowRule{},
-		Exclude:     []string{},
-		DNSAllow:    []string{},
-		Rate:        rtnetRateFromCaps(caps),
+		SegmentName: prepared.Info.SegmentName,
+		SegmentID:   prepared.Info.SegmentID,
+		SegmentCIDR: prepared.Info.SegmentCIDR,
+		Allow:       append([]rtnet.AllowRule(nil), prepared.Policy.Allow...),
+		Exclude:     append([]string(nil), prepared.Policy.Exclude...),
+		DNSAllow:    append([]string(nil), prepared.Policy.DNSAllow...),
+		Rate:        prepared.Policy.Rate,
 	}
 	summary := approvalL3Policy{
-		Gateway:       true,
-		NetworkMode:   "gateway",
-		SegmentName:   info.SegmentName,
-		SegmentID:     info.SegmentID,
-		SegmentCIDR:   info.SegmentCIDR,
-		Allow:         policy.Allow,
-		Exclude:       policy.Exclude,
-		DNSAllow:      policy.DNSAllow,
-		Rate:          policy.Rate,
-		EffectiveCaps: caps,
-		ResolvedIPs:   []string{targetHost},
-		Ports:         append([]int(nil), ports...),
-		Protocols:     append([]string(nil), protocols...),
+		Gateway:        true,
+		NetworkMode:    "gateway",
+		SegmentName:    policy.SegmentName,
+		SegmentID:      policy.SegmentID,
+		SegmentCIDR:    policy.SegmentCIDR,
+		Allow:          policy.Allow,
+		Exclude:        policy.Exclude,
+		DNSAllow:       policy.DNSAllow,
+		Rate:           policy.Rate,
+		EffectiveCaps:  prepared.EffectiveCaps,
+		ResolvedIPs:    append([]string(nil), prepared.ResolvedIPs...),
+		Ports:          append([]int(nil), prepared.Ports...),
+		EffectivePorts: append([]int(nil), prepared.EffectivePorts...),
+		Protocols:      append([]string(nil), prepared.Protocols...),
 	}
 	encoded, err := json.Marshal(summary)
 	if err != nil {
 		return nil, fmt.Errorf("encode canonical L3 policy: %w", err)
 	}
 	return &gatewayPlan{
-		Info:          info,
-		Policy:        policy,
-		EffectiveCaps: caps,
-		ResolvedIPs:   []string{targetHost},
-		Targets:       []string{targetHost},
-		Protocols:     append([]string(nil), protocols...),
-		L3PolicyJSON:  encoded,
-		Controller:    true,
+		Info:                prepared.Info,
+		Policy:              policy,
+		EffectiveCaps:       prepared.EffectiveCaps,
+		ResolvedIPs:         append([]string(nil), prepared.ResolvedIPs...),
+		MatchedScopeRuleIDs: append([]string(nil), prepared.MatchedScopeRuleIDs...),
+		Targets:             []string{prepared.TargetHost},
+		Protocols:           append([]string(nil), prepared.Protocols...),
+		L3PolicyJSON:        encoded,
+		Controller:          true,
 	}, nil
+}
+
+func effectiveGatewayPorts(policy rtnet.SegmentPolicy, input []int) []int {
+	if len(input) > 0 {
+		return append([]int(nil), input...)
+	}
+	seen := map[int]bool{}
+	for _, rule := range policy.Allow {
+		if rule.Port == "any" {
+			continue
+		}
+		ports, err := parsePortSet(rule.Port)
+		if err != nil {
+			continue
+		}
+		for _, port := range ports {
+			seen[port] = true
+		}
+	}
+	out := make([]int, 0, len(seen))
+	for port := range seen {
+		out = append(out, port)
+	}
+	sort.Ints(out)
+	return out
 }

@@ -60,6 +60,7 @@ type approvalL3Policy struct {
 	MatchedScopeRuleIDs []string          `json:"matched_scope_rule_ids"`
 	ResolvedIPs         []string          `json:"resolved_ips"`
 	Ports               []int             `json:"ports,omitempty"`
+	EffectivePorts      []int             `json:"effective_ports,omitempty"`
 	Protocols           []string          `json:"protocols,omitempty"`
 }
 
