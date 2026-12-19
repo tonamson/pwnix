@@ -1,6 +1,6 @@
 'use client';
 
-import {useEffect, useState, type ReactNode} from 'react';
+import {useEffect, useState, type FormEvent, type ReactNode} from 'react';
 import {useLocale, useTranslations} from 'next-intl';
 import {Link} from '@/i18n/navigation';
 import {
@@ -10,11 +10,18 @@ import {
   CardContent,
   CardHeader,
   CardTitle,
+  ConfirmDialog,
   ErrorState,
   Skeleton,
+  Textarea,
   useToast,
 } from '@/components/ui';
-import {ApiError, compileDistill, getDistillDoc} from '@/lib/api';
+import {
+  ApiError,
+  compileDistill,
+  getDistillDoc,
+  promoteDistillDoc,
+} from '@/lib/api';
 import {
   formatDateTimeLocal,
   formatNumber,
@@ -22,6 +29,11 @@ import {
   statusTone,
   type Tone,
 } from '@/lib/format';
+import {
+  distillPromoteNoteError,
+  distillPromoteNoteLength,
+  normalizeDistillPromoteNote,
+} from '@/lib/distillerPromote.mjs';
 import {errorMessage} from '@/lib/run';
 import {isSafeUrl} from '@/lib/safeMarkdown.mjs';
 import {useToken} from '@/lib/token';
@@ -396,6 +408,16 @@ export default function DistillerDossier({cveID}: {cveID: string}) {
   const [retryTick, setRetryTick] = useState(0);
   const [compiling, setCompiling] = useState(false);
   const [queuedRun, setQueuedRun] = useState('');
+  const [promoteNote, setPromoteNote] = useState('');
+  const [promoteError, setPromoteError] = useState('');
+  const [promoteOpen, setPromoteOpen] = useState(false);
+  const [promoting, setPromoting] = useState(false);
+
+  useEffect(() => {
+    setPromoteNote('');
+    setPromoteError('');
+    setPromoteOpen(false);
+  }, [cveID]);
 
   useEffect(() => {
     if (!ready || !token) return;
@@ -461,6 +483,61 @@ export default function DistillerDossier({cveID}: {cveID: string}) {
       });
     } finally {
       setCompiling(false);
+    }
+  }
+
+  function handlePromoteSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const note = normalizeDistillPromoteNote(promoteNote);
+    if (distillPromoteNoteError(note)) {
+      setPromoteError(t('distiller.promoteNoteInvalid'));
+      return;
+    }
+    setPromoteError('');
+    setPromoteOpen(true);
+  }
+
+  async function handlePromoteConfirm() {
+    if (promoting) return;
+    const note = normalizeDistillPromoteNote(promoteNote);
+    if (distillPromoteNoteError(note)) {
+      setPromoteOpen(false);
+      setPromoteError(t('distiller.promoteNoteInvalid'));
+      return;
+    }
+    setPromoting(true);
+    try {
+      await promoteDistillDoc(cveID, {trust: 'verified', note});
+      setPromoteOpen(false);
+      setPromoteNote('');
+      setPromoteError('');
+      setData((previous) => {
+        if (!previous?.doc) return previous;
+        return {
+          ...previous,
+          trust: 'verified',
+          doc: {...previous.doc, trust: 'verified'},
+          ideas: Array.isArray(previous.ideas)
+            ? previous.ideas.map((idea) => ({...idea, trust: 'verified'}))
+            : previous.ideas,
+        };
+      });
+      toast({
+        title: t('distiller.promoteSuccess'),
+        description: t('distiller.promoteSuccessDescription'),
+        tone: 'success',
+      });
+      setRetryTick((value) => value + 1);
+    } catch (err) {
+      setPromoteOpen(false);
+      setPromoteError(errorMessage(err));
+      toast({
+        title: t('distiller.promoteError'),
+        description: errorMessage(err),
+        tone: 'danger',
+      });
+    } finally {
+      setPromoting(false);
     }
   }
 
@@ -596,7 +673,7 @@ export default function DistillerDossier({cveID}: {cveID: string}) {
   const provider = provenanceString(
     provenance,
     'provider_name',
-    provenanceString(provenance, 'provider_profile_id', doc.provider_profile_id),
+    doc.provider_name,
   );
   const generatedAt = provenanceString(
     provenance,
@@ -622,6 +699,7 @@ export default function DistillerDossier({cveID}: {cveID: string}) {
             ? t('distiller.pendingNotice')
             : '';
   const needsCompile = stale || status === 'needs_review' || status === 'failed';
+  const canPromote = status === 'ready' && trust === 'derived';
 
   return shell(
     <>
@@ -817,6 +895,67 @@ export default function DistillerDossier({cveID}: {cveID: string}) {
         <summary>{t('distiller.advancedRaw')}</summary>
         <div className="space-y-2 p-3 pt-0">
           <p className={distill.notice}>{t('distiller.advancedRawHint')}</p>
+          {canPromote ? (
+            <div
+              className="space-y-3 rounded-card border border-border p-3"
+              data-testid="distiller-promote"
+            >
+              <div className="space-y-1">
+                <h3 className="text-sm font-semibold text-text">
+                  {t('distiller.promoteTitle')}
+                </h3>
+                <p className="text-xs text-muted">{t('distiller.promoteHint')}</p>
+              </div>
+              <form className="space-y-2" noValidate onSubmit={handlePromoteSubmit}>
+                <label
+                  htmlFor="distiller-promote-note"
+                  className={distill.microLabel}
+                >
+                  {t('distiller.promoteNoteLabel')}
+                </label>
+                <Textarea
+                  id="distiller-promote-note"
+                  value={promoteNote}
+                  onChange={(event) => setPromoteNote(event.target.value)}
+                  placeholder={t('distiller.promoteNotePlaceholder')}
+                  minLength={10}
+                  maxLength={500}
+                  required
+                  aria-invalid={promoteError ? true : undefined}
+                  aria-describedby="distiller-promote-count"
+                  disabled={promoting}
+                />
+                <p id="distiller-promote-count" className="text-xs text-muted">
+                  {t('distiller.promoteNoteCount', {
+                    count: distillPromoteNoteLength(promoteNote),
+                  })}
+                </p>
+                {promoteError ? (
+                  <p role="alert" className="text-sm text-danger">
+                    {promoteError}
+                  </p>
+                ) : null}
+                <Button
+                  type="submit"
+                  size="sm"
+                  disabled={promoting}
+                  data-testid="distiller-promote-open"
+                >
+                  {t('distiller.promoteAction')}
+                </Button>
+              </form>
+              <ConfirmDialog
+                open={promoteOpen}
+                tone="primary"
+                title={t('distiller.promoteConfirmTitle')}
+                description={t('distiller.promoteConfirmDescription')}
+                confirmLabel={t('distiller.promoteConfirmAction')}
+                loading={promoting}
+                onConfirm={() => void handlePromoteConfirm()}
+                onCancel={() => setPromoteOpen(false)}
+              />
+            </div>
+          ) : null}
           <pre className={distill.rawPre}>
             <code>{JSON.stringify(data, null, 2)}</code>
           </pre>

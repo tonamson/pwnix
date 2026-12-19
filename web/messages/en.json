@@ -2067,7 +2067,20 @@
       "statusStale": "Stale",
       "trustUntrusted": "Untrusted",
       "trustDerived": "Derived",
-      "trustVerified": "Verified"
+      "trustVerified": "Verified",
+      "promoteTitle": "Mark this knowledge doc as verified",
+      "promoteHint": "Promote only after you have checked the content against the local sources. Verification records your operator note in the audit trail.",
+      "promoteNoteLabel": "Verification note",
+      "promoteNotePlaceholder": "Summarize the evidence you checked, such as source sections or a lab replay.",
+      "promoteNoteCount": "{count} of 500 characters",
+      "promoteNoteInvalid": "Enter a verification note between 10 and 500 characters.",
+      "promoteAction": "Review verification",
+      "promoteConfirmTitle": "Mark as verified?",
+      "promoteConfirmDescription": "This records a trust promotion in the audit trail. The knowledge doc and its attack ideas stop being treated as untrusted AI output.",
+      "promoteConfirmAction": "Mark verified",
+      "promoteSuccess": "Knowledge doc verified",
+      "promoteSuccessDescription": "Trust moved to verified and the audit trail recorded your note.",
+      "promoteError": "Could not verify knowledge doc"
     }
   },
   "Curator": {

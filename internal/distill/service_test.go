@@ -461,14 +461,39 @@ func TestPromoteDeleteAuditAtomic(t *testing.T) {
 	_, err = h.svc.PromoteTrust(ctx, "CVE-2025-1700", "verified by lab replay")
 	require.Error(t, err)
 	doc := h.doc("CVE-2025-1700")
+	require.Len(t, doc.Ideas, 1)
 	require.Equal(t, domain.KnowledgeTrustDerived, doc.Trust, "failed audit must roll back doc trust")
 	require.Equal(t, domain.KnowledgeTrustDerived, doc.Ideas[0].Trust, "failed audit must roll back idea trust")
 	require.Zero(t, h.eventCount(distillTrustPromotedEvt))
+	docLakeID := doc.KnowledgeItemID
+	ideaLakeID := doc.Ideas[0].KnowledgeItemID
+	require.NotEmpty(t, docLakeID)
+	require.NotEmpty(t, ideaLakeID)
+	// Lake trust is written before the doc/idea/event transaction, so the
+	// failed audit leaves the linked rows verified and the retry repairs the
+	// document instead of rewriting the lake.
+	docLake, _, err := h.knowledge.Get(ctx, docLakeID)
+	require.NoError(t, err)
+	require.Equal(t, domain.KnowledgeTrustVerified, docLake.Trust, "lake doc trust is written before the failed transaction")
+	ideaLake, _, err := h.knowledge.Get(ctx, ideaLakeID)
+	require.NoError(t, err)
+	require.Equal(t, domain.KnowledgeTrustVerified, ideaLake.Trust, "lake idea trust is written before the failed transaction")
 	_, err = h.st.DB().Exec(`DROP TRIGGER fail_promote_event`)
 	require.NoError(t, err)
 
-	_, err = h.svc.PromoteTrust(ctx, "CVE-2025-1700", "verified by lab replay")
+	promoted, err := h.svc.PromoteTrust(ctx, "CVE-2025-1700", "verified by lab replay")
 	require.NoError(t, err)
+	require.Equal(t, domain.KnowledgeTrustVerified, promoted.Trust)
+	require.Equal(t, domain.KnowledgeTrustVerified, promoted.Ideas[0].Trust)
+	repaired := h.doc("CVE-2025-1700")
+	require.Equal(t, domain.KnowledgeTrustVerified, repaired.Trust)
+	require.Equal(t, domain.KnowledgeTrustVerified, repaired.Ideas[0].Trust)
+	docLake, _, err = h.knowledge.Get(ctx, docLakeID)
+	require.NoError(t, err)
+	require.Equal(t, domain.KnowledgeTrustVerified, docLake.Trust)
+	ideaLake, _, err = h.knowledge.Get(ctx, ideaLakeID)
+	require.NoError(t, err)
+	require.Equal(t, domain.KnowledgeTrustVerified, ideaLake.Trust)
 	require.Equal(t, 1, h.eventCount(distillTrustPromotedEvt))
 
 	_, err = h.st.DB().Exec(`CREATE TRIGGER fail_delete_event BEFORE INSERT ON events
@@ -478,11 +503,21 @@ func TestPromoteDeleteAuditAtomic(t *testing.T) {
 	require.Error(t, h.svc.DeleteDoc(ctx, "CVE-2025-1700"))
 	require.NotNil(t, h.doc("CVE-2025-1700"), "failed audit must roll back doc deletion")
 	require.Zero(t, h.eventCount(distillDeletedEvt))
+	// Lake rows are removed before the doc/event transaction, so the failed
+	// audit leaves them gone while the document remains until a retry.
+	_, _, err = h.knowledge.Get(ctx, docLakeID)
+	require.ErrorIs(t, err, store.ErrNotFound, "lake doc row is already gone after the failed delete audit")
+	_, _, err = h.knowledge.Get(ctx, ideaLakeID)
+	require.ErrorIs(t, err, store.ErrNotFound, "lake idea row is already gone after the failed delete audit")
 	_, err = h.st.DB().Exec(`DROP TRIGGER fail_delete_event`)
 	require.NoError(t, err)
 	require.NoError(t, h.svc.DeleteDoc(ctx, "CVE-2025-1700"))
 	require.Nil(t, h.doc("CVE-2025-1700"))
 	require.Equal(t, 1, h.eventCount(distillDeletedEvt))
+	_, _, err = h.knowledge.Get(ctx, docLakeID)
+	require.ErrorIs(t, err, store.ErrNotFound)
+	_, _, err = h.knowledge.Get(ctx, ideaLakeID)
+	require.ErrorIs(t, err, store.ErrNotFound)
 }
 
 func TestSanitizeDistillerOutputRequiresRedactor(t *testing.T) {

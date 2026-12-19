@@ -1343,6 +1343,7 @@ export type DistillDoc = {
   prompt_version?: string;
   schema_version?: string;
   provider_profile_id?: string;
+  provider_name?: string;
   trust?: DistillTrust | string;
   license_note?: string;
   content_hash?: string;
