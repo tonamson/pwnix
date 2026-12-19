@@ -679,7 +679,7 @@ func TestAPTImpacketSmbclientReadOnlyInputStaging(t *testing.T) {
 	require.NoError(t, err)
 	var argsObj map[string]any
 	require.NoError(t, json.Unmarshal(raw, &argsObj))
-	prep, err := h.ex.prepareRun(h.ctx, m, argsObj, argv, "cred-1", testEngagementID)
+	prep, err := h.ex.prepareRun(h.ctx, m, argsObj, argv, "cred-1", testEngagementID, domain.ToolInvocation{}, "")
 	require.NoError(t, err)
 	require.Equal(t, "use C$\nls\n", string(prep.readOnlyFiles["/work/input/smbclient-ls.txt"]))
 }

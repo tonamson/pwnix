@@ -24,6 +24,7 @@ import (
 	"rtresearch/internal/artifacts"
 	"rtresearch/internal/cloudbroker"
 	"rtresearch/internal/config"
+	"rtresearch/internal/credinject"
 	"rtresearch/internal/curator"
 	"rtresearch/internal/datatools"
 	"rtresearch/internal/dind"
@@ -329,6 +330,7 @@ func run() error {
 	artStore := &artifacts.Store{Records: st, Dir: filepath.Join(cfg.DataDir, "artifacts")}
 	proxySecrets := &proxySecretStore{}
 	tools := buildToolExecutor(st, artStore, manager, adminClient, netAdminClient, proxySecrets.get, netAdminToken)
+	configureCredentialExecutor(tools, vaultSvc, redactor)
 	cloudBroker := buildCloudBroker(st, sealer, cfg.AllowInsecureLabEndpoints)
 	configureCloudExecutor(tools, cloudBroker, manager, st)
 	intelClient := &intel.Client{}
@@ -640,6 +642,23 @@ func buildToolExecutor(
 		// validated catalog reader (Task 8).
 		DataStager: datatools.Stager{Reader: manager},
 	}
+}
+
+// configureCredentialExecutor wires the U2 vault-backed credential injector
+// into the M6 tool executor. Missing store/vault leaves the injector nil so
+// credential-requiring tools keep failing closed.
+func configureCredentialExecutor(ex *toolexec.Executor, vaultSvc *vault.Service, redactor *vault.Redactor) {
+	if ex == nil {
+		return
+	}
+	if redactor != nil {
+		ex.Redactor = redactor
+	}
+	if vaultSvc == nil || ex.Store == nil {
+		return
+	}
+	ex.Vault = vaultSvc
+	ex.CredInjector = &credinject.Injector{Store: ex.Store, Vault: vaultSvc, Now: time.Now}
 }
 
 // buildPayloadLookupService wires the local payload_lookup service over the

@@ -1,6 +1,7 @@
 package store
 
 import (
+	"bytes"
 	"context"
 	"testing"
 	"time"
@@ -9,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"rtresearch/internal/domain"
+	"rtresearch/internal/secrets"
 )
 
 func TestVaultCredentialStoreRoundTripAndValidation(t *testing.T) {
@@ -401,6 +403,33 @@ func TestVaultMigrationUpgradeFrom9(t *testing.T) {
 	require.NoError(t, err)
 	_, err = db.ExecContext(ctx, `INSERT INTO secret_uses (id, credential_id, engagement_id, used_at) VALUES ('use-up', 'cred-up', 'eng-existing', ?)`, ts)
 	require.NoError(t, err)
+}
+
+func TestGetCredentialMetadataDoesNotDecrypt(t *testing.T) {
+	ctx := context.Background()
+	st := newTestStore(t)
+	engID := seedV2Engagement(t, st)
+	now := time.Date(2026, 12, 19, 10, 0, 0, 0, time.UTC)
+	sealer, err := secrets.New(bytes.Repeat([]byte{7}, 32))
+	require.NoError(t, err)
+	sealed, err := sealer.Seal([]byte("Sup3rSecret!"))
+	require.NoError(t, err)
+
+	cred := domain.Credential{
+		ID: "cred-meta", EngagementID: engID, Kind: domain.CredentialPassword,
+		Principal: "Administrator", Domain: "CORP", SecretEncrypted: sealed,
+		Status: domain.CredentialStatusActive, CreatedAt: now, UpdatedAt: now,
+	}
+	require.NoError(t, st.CreateCredential(ctx, cred))
+
+	got, err := st.GetCredential(ctx, cred.ID)
+	require.NoError(t, err)
+	require.NotNil(t, got)
+	require.Equal(t, sealed, got.SecretEncrypted, "metadata getter must return the sealed bytes unchanged")
+	require.NotContains(t, string(got.SecretEncrypted), "Sup3rSecret!")
+	plaintext, err := sealer.Open(got.SecretEncrypted)
+	require.NoError(t, err)
+	require.Equal(t, "Sup3rSecret!", string(plaintext))
 }
 
 func TestVaultMigrationDownAndReup(t *testing.T) {

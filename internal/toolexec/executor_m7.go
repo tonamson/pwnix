@@ -1698,7 +1698,7 @@ func (e *Executor) executePhase3(ctx context.Context, req ExecuteRequest, manife
 	runtimeArgv := append([]string(nil), finalArgv...)
 	var credentialRedactSecrets []string
 	if manifest.UsesCredentials {
-		prep, prepErr := e.prepareRun(ctx, manifest, argsObj, finalArgv, credentialRef, req.Engagement.ID)
+		prep, prepErr := e.prepareRun(ctx, manifest, argsObj, finalArgv, credentialRef, req.Engagement.ID, inv, req.SessionID)
 		if prepErr != nil {
 			e.appendPhase3Event(ctx, req, &inv, "phase3_credential_denied", "credential_prepare_failed", nil)
 			return e.failPhase3Invocation(ctx, inv, fmt.Errorf("%w: %w: %v", ErrDenied, phase3.ErrCredentialResolverUnavailable, prepErr))

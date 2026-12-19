@@ -171,6 +171,7 @@ type ExecuteRequest struct {
 	RateSettings domain.RateLimitSettings
 	RunID        string
 	NodeID       string
+	SessionID    string
 	ToolName     string
 	Args         json.RawMessage
 	// ValidatedArgs is an optional schema-validated argument map used when
@@ -223,6 +224,9 @@ type Executor struct {
 	Approvals *approval.Service
 	// Caps enforces V2 blast-radius caps (Task 11 wiring).
 	Caps CapChecker
+	// ManifestLookup is an additive test/embedding seam for catalog lookups.
+	// Nil uses the embedded toolcatalog.
+	ManifestLookup func(name string) (toolcatalog.Manifest, bool)
 	// PolicyV2Enabled selects V2 policy evaluation per manifest. Nil defaults
 	// to len(manifest.ActionClasses) > 0, keeping non-APT manifests legacy.
 	PolicyV2Enabled func(domain.Engagement, toolcatalog.Manifest) bool
@@ -340,7 +344,7 @@ func (e *Executor) Execute(ctx context.Context, req ExecuteRequest) (ExecuteResu
 	}
 	now := e.now()
 
-	manifest, ok := lookupManifest(req.ToolName)
+	manifest, ok := e.manifestLookup(req.ToolName)
 	if !ok {
 		return ExecuteResult{}, fmt.Errorf("%w: unknown tool %q", ErrDenied, req.ToolName)
 	}
@@ -387,6 +391,14 @@ func (e *Executor) Execute(ctx context.Context, req ExecuteRequest) (ExecuteResu
 		return ExecuteResult{}, fmt.Errorf("toolexec: encode argv: %w", err)
 	}
 	credentialRef, _ := argsObj["credential_ref"].(string)
+	for _, ref := range credentialRefFields(argsObj) {
+		if err := validateCredentialRefID(ref.Value); err != nil {
+			_ = e.appendGatewayEvent(ctx, req, nil, "credential_denied", map[string]any{
+				"tool": manifest.Name, "field": ref.Field, "reason": credentialUnavailableReason(err),
+			})
+			return ExecuteResult{}, err
+		}
+	}
 	hasCredentialPlaceholder := argvUsesCredentialPlaceholder(argv)
 	if hasCredentialPlaceholder && !manifest.UsesCredentials {
 		return ExecuteResult{}, fmt.Errorf("%w: credential placeholders require uses_credentials manifest", ErrCredentialUnavailable)
@@ -611,12 +623,17 @@ func (e *Executor) Execute(ctx context.Context, req ExecuteRequest) (ExecuteResu
 		}
 	}
 
-	prep, err := e.prepareRun(ctx, manifest, argsObj, argv, credentialRef, req.Engagement.ID)
+	prep, err := e.prepareRun(ctx, manifest, argsObj, argv, credentialRef, req.Engagement.ID, inv, req.SessionID)
 	if err != nil {
-		if errors.Is(err, ErrCredentialUnavailable) {
+		if errors.Is(err, ErrCredentialUnavailable) || errors.Is(err, ErrCredentialKindUnsupported) {
+			reason := credentialUnavailableReason(err)
 			_ = e.appendGatewayEvent(ctx, req, &inv, "credential_unavailable", map[string]any{
-				"tool": manifest.Name, "reason": "credential_resolution_failed",
+				"tool": manifest.Name, "reason": reason,
 			})
+			_ = e.appendGatewayEvent(ctx, req, &inv, "credential_denied", map[string]any{
+				"tool": manifest.Name, "invocation_id": inv.ID, "reason": reason,
+			})
+			err = redactError(err, e.Redactor)
 		} else if len(manifest.DataInputs) > 0 {
 			_ = e.appendGatewayEvent(ctx, req, &inv, "data_stage_failed", map[string]any{
 				"tool": manifest.Name, "reason": "dataset_staging_failed",
@@ -645,7 +662,7 @@ func (e *Executor) Execute(ctx context.Context, req ExecuteRequest) (ExecuteResu
 	if strings.TrimSpace(secret) != "" {
 		preSecrets = append(preSecrets, deriveResearchProxySecret(req.Engagement.ID, secret))
 	}
-	preRedactor := newRunRedactor(preSecrets...)
+	preRedactor := chainRedactors(newRunRedactor(preSecrets...), prep.credentialRedactor)
 	failPrepared := func(err error) (ExecuteResult, error) {
 		failedInv, updErr := e.markFailed(ctx, inv)
 		if updErr != nil {
@@ -718,16 +735,40 @@ func (e *Executor) Execute(ctx context.Context, req ExecuteRequest) (ExecuteResu
 		_ = e.appendGatewayEvent(ctx, req, &inv, "credential_unavailable", map[string]any{
 			"tool": manifest.Name, "reason": "runtime_placeholder_unavailable",
 		})
+		_ = e.appendGatewayEvent(ctx, req, &inv, "credential_denied", map[string]any{
+			"tool": manifest.Name, "invocation_id": inv.ID, "reason": "runtime_placeholder_unavailable",
+		})
 		failedInv, updErr := e.markFailed(ctx, inv)
 		if updErr != nil {
 			err = errors.Join(err, updErr)
 		}
 		return ExecuteResult{Invocation: failedInv}, err
 	}
-	credentialFiles, err := substituteCredentialFileData(prep.credentialFiles, prep.credential, network.ProxyURL)
+	credentialFiles := cloneByteMap(prep.credentialFiles)
+	if !prep.credentialPrepared {
+		substituted, subErr := substituteCredentialFileData(prep.credentialFiles, prep.credential, network.ProxyURL)
+		if subErr != nil {
+			_ = e.appendGatewayEvent(ctx, req, &inv, "credential_unavailable", map[string]any{
+				"tool": manifest.Name, "reason": "credential_file_substitution_failed",
+			})
+			_ = e.appendGatewayEvent(ctx, req, &inv, "credential_denied", map[string]any{
+				"tool": manifest.Name, "invocation_id": inv.ID, "reason": "credential_file_substitution_failed",
+			})
+			failedInv, updErr := e.markFailed(ctx, inv)
+			if updErr != nil {
+				err = errors.Join(err, updErr)
+			}
+			return ExecuteResult{Invocation: failedInv}, err
+		}
+		credentialFiles = substituted
+	}
+	runtimeEnv, err := substituteRuntimeEnv(prep.credentialEnv, prep.credential, network.ProxyURL)
 	if err != nil {
 		_ = e.appendGatewayEvent(ctx, req, &inv, "credential_unavailable", map[string]any{
-			"tool": manifest.Name, "reason": "credential_file_substitution_failed",
+			"tool": manifest.Name, "reason": "credential_env_substitution_failed",
+		})
+		_ = e.appendGatewayEvent(ctx, req, &inv, "credential_denied", map[string]any{
+			"tool": manifest.Name, "invocation_id": inv.ID, "reason": "credential_env_substitution_failed",
 		})
 		failedInv, updErr := e.markFailed(ctx, inv)
 		if updErr != nil {
@@ -744,7 +785,7 @@ func (e *Executor) Execute(ctx context.Context, req ExecuteRequest) (ExecuteResu
 	}
 	redactorSecrets = append(redactorSecrets, preSecrets...)
 	redactorSecrets = append(redactorSecrets, proxySecretValues(network.ProxyURL, secret)...)
-	redactor := newRunRedactor(redactorSecrets...)
+	redactor := chainRedactors(newRunRedactor(redactorSecrets...), prep.credentialRedactor)
 	inv.ArgsJSON = redactString(redactor, inv.ArgsJSON)
 	inv.NormalizedArgvJSON = redactString(redactor, inv.NormalizedArgvJSON)
 	inv.ScopeCheckJSON = redactString(redactor, inv.ScopeCheckJSON)
@@ -778,7 +819,7 @@ func (e *Executor) Execute(ctx context.Context, req ExecuteRequest) (ExecuteResu
 		NetworkName:     network.Name,
 		ProxyURL:        network.ProxyURL,
 		Cmd:             runtimeArgv,
-		Env:             nil,
+		Env:             runtimeEnv,
 		MaxOutputBytes:  int64(manifest.MaxOutputBytes),
 		Timeout:         prep.timeout,
 		Files:           prep.files,
@@ -904,6 +945,7 @@ func (e *Executor) requestApproval(
 		LabProfile:       effective.LabProfile,
 		LabOnly:          effective.LabOnly,
 		RequiresApproval: effective.RequiresApproval,
+		CredentialScope:  e.proposalCredentialScope(ctx, req.Engagement.ID, canonicalArgs),
 		SandboxLimits:    &limits,
 	}
 	if plan != nil {
@@ -1040,6 +1082,13 @@ func (e *Executor) resolveApprovedInvocation(
 	return inv, nil
 }
 
+func (e *Executor) manifestLookup(name string) (toolcatalog.Manifest, bool) {
+	if e != nil && e.ManifestLookup != nil {
+		return e.ManifestLookup(name)
+	}
+	return lookupManifest(name)
+}
+
 func (e *Executor) effectiveCredentialResolver() CredentialResolver {
 	if e == nil {
 		return nil
@@ -1128,6 +1177,23 @@ func credentialRefFields(argsObj map[string]any) []struct {
 	return out
 }
 
+// proposalCredentialScope exposes only credential refs plus non-secret
+// metadata (kind/status/engagement match) in the approval preview.
+func (e *Executor) proposalCredentialScope(ctx context.Context, engagementID, canonicalArgs string) []map[string]any {
+	if e == nil || e.Store == nil {
+		return nil
+	}
+	var argsObj map[string]any
+	if err := json.Unmarshal([]byte(canonicalArgs), &argsObj); err != nil {
+		return nil
+	}
+	scope, err := e.credentialHashScope(ctx, engagementID, argsObj)
+	if err != nil {
+		return nil
+	}
+	return scope
+}
+
 func (e *Executor) credentialHashScope(ctx context.Context, engagementID string, argsObj map[string]any) ([]map[string]any, error) {
 	refs := credentialRefFields(argsObj)
 	out := make([]map[string]any, 0, len(refs))
@@ -1148,6 +1214,12 @@ func (e *Executor) credentialHashScope(ctx context.Context, engagementID string,
 			if err == nil && cred != nil {
 				entry["kind"] = string(cred.Kind)
 				entry["status"] = string(cred.Status)
+				if cred.Principal != "" {
+					entry["principal"] = cred.Principal
+				}
+				if cred.Domain != "" {
+					entry["domain"] = cred.Domain
+				}
 				if cred.EngagementID != engagementID {
 					entry["engagement_match"] = false
 				} else {
@@ -1285,6 +1357,7 @@ func (e *Executor) requestApprovalV2(
 		LabProfile:       effective.LabProfile,
 		LabOnly:          effective.LabOnly,
 		RequiresApproval: effective.RequiresApproval,
+		CredentialScope:  e.proposalCredentialScope(ctx, req.Engagement.ID, canonicalArgs),
 		SandboxLimits:    &limits,
 	}
 	if plan != nil {
@@ -1504,13 +1577,16 @@ func (e *Executor) resolveApprovedInvocationV2(
 }
 
 type runPreparation struct {
-	timeout          time.Duration
-	files            map[string][]byte
-	readOnlyFiles    map[string][]byte
-	credentialFiles  map[string][]byte
-	collectFiles     []string
-	stagedDatasetIDs []string
-	credential       *CredentialMaterial
+	timeout            time.Duration
+	files              map[string][]byte
+	readOnlyFiles      map[string][]byte
+	credentialFiles    map[string][]byte
+	credentialEnv      map[string]string
+	credentialRedactor *vault.Redactor
+	credentialPrepared bool
+	collectFiles       []string
+	stagedDatasetIDs   []string
+	credential         *CredentialMaterial
 }
 
 func (e *Executor) prepareRun(
@@ -1520,6 +1596,8 @@ func (e *Executor) prepareRun(
 	argv []string,
 	credentialRef string,
 	engagementID string,
+	inv domain.ToolInvocation,
+	sessionID string,
 ) (*runPreparation, error) {
 	timeout := time.Duration(manifest.TimeoutMaxS) * time.Second
 	if timeout <= 0 {
@@ -1620,20 +1698,62 @@ func (e *Executor) prepareRun(
 	needsCredential := manifest.UsesCredentials &&
 		(strings.TrimSpace(credentialRef) != "" || argvUsesCredentialPlaceholder(argv))
 	if needsCredential {
-		material, err := resolveCredentialMaterial(ctx, e.effectiveCredentialResolver(), engagementID, credentialRef, argv)
-		if err != nil {
-			return nil, err
+		resolver := e.effectiveCredentialResolver()
+		if preparer, ok := resolver.(CredentialPreparer); ok {
+			prepared, err := preparer.Prepare(ctx, CredentialPrepareInput{
+				EngagementID:              engagementID,
+				RunID:                     inv.RunID,
+				NodeID:                    inv.NodeID,
+				SessionID:                 sessionID,
+				InvocationID:              inv.ID,
+				Purpose:                   manifest.Name,
+				CredentialRef:             credentialRef,
+				KeyCredentialRef:          credentialRefFieldValue(argsObj, "key_credential_ref"),
+				CertPasswordCredentialRef: credentialRefFieldValue(argsObj, "cert_password_credential_ref"),
+				BaseRedactor:              e.Redactor,
+			})
+			if err != nil {
+				return nil, err
+			}
+			if materialIsEmpty(prepared.Material) {
+				return nil, credentialUnavailable("credential_material_empty")
+			}
+			if err := validateCredentialFiles(prepared.Material.Files); err != nil {
+				return nil, err
+			}
+			if err := checkCredentialRequirements(prepared.Material, argv); err != nil {
+				return nil, err
+			}
+			if err := validateCredentialStagingFiles(prepared.Files); err != nil {
+				return nil, err
+			}
+			material := prepared.Material
+			prep.credential = &material
+			prep.credentialFiles = cloneByteMap(prepared.Files)
+			prep.credentialEnv = cloneStringMap(prepared.Env)
+			prep.credentialRedactor = prepared.Redactor
+			prep.credentialPrepared = true
+		} else {
+			material, err := resolveCredentialMaterial(ctx, resolver, engagementID, credentialRef, argv)
+			if err != nil {
+				return nil, err
+			}
+			files, err := stageCredentialFiles(material)
+			if err != nil {
+				return nil, err
+			}
+			prep.credential = &material
+			prep.credentialFiles = files
 		}
-		files, err := stageCredentialFiles(material)
-		if err != nil {
-			return nil, err
-		}
-		prep.credential = &material
-		prep.credentialFiles = files
 	} else if argvUsesCredentialPlaceholder(argv) {
 		return nil, fmt.Errorf("%w: credential placeholders require uses_credentials manifest", ErrCredentialUnavailable)
 	}
 	return prep, nil
+}
+
+func credentialRefFieldValue(argsObj map[string]any, field string) string {
+	value, _ := argsObj[field].(string)
+	return strings.TrimSpace(value)
 }
 
 func isCLIScanTool(name string) bool {
@@ -1953,7 +2073,7 @@ func (e *Executor) formatOutputWithRedactor(
 	redactor intel.Redactor,
 ) (string, []domain.Artifact, error) {
 	maxBytes := parsedOutputDefaultMaxBytes
-	if m, ok := lookupManifest(toolName); ok && m.MaxOutputBytes > 0 && m.MaxOutputBytes < maxBytes {
+	if m, ok := e.manifestLookup(toolName); ok && m.MaxOutputBytes > 0 && m.MaxOutputBytes < maxBytes {
 		maxBytes = m.MaxOutputBytes
 	}
 	if _, ok := lookupFileParser(toolName); ok && len(result.CollectedFiles) > 0 && result.ExitCode == 0 {
@@ -2143,6 +2263,7 @@ type proposedAction struct {
 	LabProfile             string                  `json:"lab_profile,omitempty"`
 	LabOnly                bool                    `json:"lab_only,omitempty"`
 	RequiresApproval       bool                    `json:"requires_approval,omitempty"`
+	CredentialScope        []map[string]any        `json:"credential_scope,omitempty"`
 	L3Policy               json.RawMessage         `json:"l3_policy,omitempty"`
 	EffectiveL3Caps        *l3policy.RateCaps      `json:"effective_l3_caps,omitempty"`
 	ResolvedIPs            []string                `json:"resolved_ips,omitempty"`

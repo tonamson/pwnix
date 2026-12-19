@@ -86,6 +86,46 @@ func TestPackRunToolReadOnlyAndCredentialFilesUpload(t *testing.T) {
 	require.Equal(t, "container-remove", fe.lastOp(t))
 }
 
+func TestCredentialFilesTarModeUIDGIDContract(t *testing.T) {
+	fe := newFakeEngine(t)
+	m := NewManager(fe.client(t), t.TempDir())
+	spec := validToolSpec()
+	spec.Env = map[string]string{
+		"KRB5CCNAME":   "/work/.rt/ccache",
+		"RT_CRED_KIND": "certificate",
+		"RT_CRED_USER": "alice",
+	}
+	spec.CredentialFiles = map[string][]byte{
+		"/work/.rt/cred.json": []byte(`{"kind":"certificate"}`),
+		"/work/.rt/ccache":    []byte("ccache-data"),
+		"/work/.rt/keytab":    []byte("keytab-data"),
+		"/work/.rt/cert.pfx":  []byte{0x30, 0x82, 0x00, 0xff},
+	}
+	result, err := m.RunTool(context.Background(), spec)
+	require.NoError(t, err)
+	view := fe.containerView(result.ContainerID)
+	require.True(t, view.Removed)
+	require.Len(t, view.ArchiveCalls, 4)
+	fe.requireRemovedWithVolumes(t, result.ContainerID)
+	for _, call := range view.ArchiveCalls {
+		require.Equal(t, "/work/.rt", call.Path)
+		entries := readPackedTarEntries(t, call.Tar)
+		require.Len(t, entries, 1)
+		require.Equal(t, int64(0o400), entries[0].Mode)
+		require.Equal(t, 65532, entries[0].Uid)
+		require.Equal(t, 65532, entries[0].Gid)
+		require.Equal(t, byte(tar.TypeReg), entries[0].Typeflag)
+		require.NotEqual(t, "", entries[0].Name)
+	}
+	body := decodeBodyMap(t, fe.requestsFor("container-create")[0].Body)
+	hc := hostConfigOf(t, body)
+	require.Equal(t, true, hc["ReadonlyRootfs"])
+	env := envMap(t, body["Env"])
+	require.Equal(t, "/work/.rt/ccache", env["KRB5CCNAME"])
+	require.Equal(t, "certificate", env["RT_CRED_KIND"])
+	require.Equal(t, "alice", env["RT_CRED_USER"])
+}
+
 func TestPackRunToolCredentialFileUploadErrorRemovesContainer(t *testing.T) {
 	fe := newFakeEngine(t)
 	fe.fail("container-archive", http.StatusInternalServerError)
@@ -182,6 +222,15 @@ func TestPackRunToolRejectsConflictingOrUnsafeFileMaps(t *testing.T) {
 		}},
 		{name: "credential outside work", mutate: func(s *ToolRunSpec) {
 			s.CredentialFiles = map[string][]byte{"/tmp/creds": []byte("x")}
+		}},
+		{name: "credential non-allowlisted rt basename", mutate: func(s *ToolRunSpec) {
+			s.CredentialFiles = map[string][]byte{"/work/.rt/passwd": []byte("x")}
+		}},
+		{name: "credential nested rt path", mutate: func(s *ToolRunSpec) {
+			s.CredentialFiles = map[string][]byte{"/work/.rt/sub/cred.json": []byte("x")}
+		}},
+		{name: "credential other work path", mutate: func(s *ToolRunSpec) {
+			s.CredentialFiles = map[string][]byte{"/work/other/cred.json": []byte("x")}
 		}},
 		{name: "files and readonly collision", mutate: func(s *ToolRunSpec) {
 			s.Files = map[string][]byte{"/work/same": []byte("a")}

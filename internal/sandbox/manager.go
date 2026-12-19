@@ -1128,6 +1128,38 @@ func (m *Manager) EnsureOfflineNetwork(ctx context.Context, engagementID string)
 	return NetworkInfo{Name: name}, nil
 }
 
+var credentialArchiveBasenames = map[string]bool{
+	"cred.json": true,
+	"ccache":    true,
+	"keytab":    true,
+	"cert.pfx":  true,
+}
+
+// validateCredentialArchivePath enforces the U2 vault credential staging
+// contract. New credential files live directly under /work/.rt/ with an
+// allowlisted basename; the legacy /work/creds/ opaque-name layout remains
+// accepted for the M6 fake resolver path.
+func validateCredentialArchivePath(p string) error {
+	if err := validateArchivePath(p); err != nil {
+		return err
+	}
+	if strings.HasPrefix(p, "/work/.rt/") {
+		base := strings.TrimPrefix(p, "/work/.rt/")
+		if !credentialArchiveBasenames[base] {
+			return fmt.Errorf("sandbox: credential archive path %q has a non-allowlisted basename", p)
+		}
+		return nil
+	}
+	if strings.HasPrefix(p, "/work/creds/") {
+		base := strings.TrimPrefix(p, "/work/creds/")
+		if base == "" || strings.Contains(base, "/") {
+			return fmt.Errorf("sandbox: credential archive path %q must name a file directly under /work/creds", p)
+		}
+		return nil
+	}
+	return fmt.Errorf("sandbox: credential archive path %q must be under /work/.rt", p)
+}
+
 func validateArchivePath(p string) error {
 	if p == "" {
 		return errors.New("sandbox: archive path is required")
@@ -1276,7 +1308,11 @@ func (m *Manager) RunTool(ctx context.Context, spec ToolRunSpec) (ToolRunResult,
 	seenUploads := make(map[string]string, cap(uploads))
 	addUploads := func(kind string, files map[string][]byte, mode int64, uid, gid int) error {
 		for p, data := range files {
-			if err := validateArchivePath(p); err != nil {
+			validatePath := validateArchivePath
+			if kind == "credential files" {
+				validatePath = validateCredentialArchivePath
+			}
+			if err := validatePath(p); err != nil {
 				return fmt.Errorf("%s: %w", kind, err)
 			}
 			if prev, dup := seenUploads[p]; dup {

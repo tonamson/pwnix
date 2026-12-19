@@ -145,32 +145,24 @@ func resolveCredentialMaterial(
 	material, err := resolver.ResolveCredential(ctx, engagementID, credentialRef)
 	if err != nil {
 		// Never propagate arbitrary resolver error text: it may contain secret
-		// material. The underlying cause is intentionally not wrapped.
-		return CredentialMaterial{}, fmt.Errorf("%w: credential resolver failed", ErrCredentialUnavailable)
+		// material. Preserve only stable sentinel/reason information.
+		if errors.Is(err, ErrCredentialKindUnsupported) {
+			return CredentialMaterial{}, ErrCredentialKindUnsupported
+		}
+		var unavailable *CredentialUnavailableError
+		if errors.As(err, &unavailable) && unavailable.Reason != "" {
+			return CredentialMaterial{}, credentialUnavailable(unavailable.Reason)
+		}
+		return CredentialMaterial{}, credentialUnavailable("credential_resolver_failed")
 	}
 	if materialIsEmpty(material) {
-		return CredentialMaterial{}, fmt.Errorf("%w: credential material is empty", ErrCredentialUnavailable)
+		return CredentialMaterial{}, credentialUnavailable("credential_material_empty")
 	}
 	if err := validateCredentialFiles(material.Files); err != nil {
 		return CredentialMaterial{}, err
 	}
-	required := []struct {
-		token string
-		value string
-		name  string
-	}{
-		{credPlaceholderPassword, material.Password, "password"},
-		{credPlaceholderNTHash, material.NTHash, "nthash"},
-		{credPlaceholderUser, material.User, "user"},
-		{credPlaceholderDomain, material.Domain, "domain"},
-	}
-	for _, req := range required {
-		if argvUsesPlaceholder(runtimeArgv, req.token) && req.value == "" {
-			if req.name == "password" && material.NTHash != "" {
-				return CredentialMaterial{}, fmt.Errorf("%w: hash-only credential material lacks password required by runtime argv", ErrCredentialUnavailable)
-			}
-			return CredentialMaterial{}, fmt.Errorf("%w: credential material lacks %s required by runtime argv", ErrCredentialUnavailable, req.name)
-		}
+	if err := checkCredentialRequirements(material, runtimeArgv); err != nil {
+		return CredentialMaterial{}, err
 	}
 	// Return an independent copy so resolver-owned maps cannot mutate staged
 	// files or redaction inputs after validation.
