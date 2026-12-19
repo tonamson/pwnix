@@ -80,8 +80,10 @@ func TestParseNmapXMLEdgeSanitized(t *testing.T) {
 	require.Equal(t, "Samba AD DC", host.OSMatches[0].Name)
 	require.Len(t, host.Ports, maxNmapPorts)
 	require.NotEmpty(t, host.Ports[0].Scripts)
-	require.LessOrEqual(t, utf8.RuneCountInString(host.Ports[0].Scripts[0].Output), maxNmapScriptOutput)
+	require.LessOrEqual(t, len(host.Ports[0].Scripts[0].Output), maxNmapScriptOutputBytes)
+	require.True(t, utf8.ValidString(host.Ports[0].Scripts[0].Output))
 	require.NotContains(t, host.Ports[0].Scripts[0].Output, "tail")
+	require.NotContains(t, host.Ports[0].Scripts[0].Output, "NmapEdgeSecret")
 	require.NotContains(t, host.Hostnames[1], "\x7f")
 	for _, field := range append([]string{host.Address, host.Status}, host.Hostnames...) {
 		require.False(t, strings.ContainsFunc(field, func(r rune) bool {
@@ -104,17 +106,44 @@ func TestParseNmapXMLEdgeSanitized(t *testing.T) {
 	require.Len(t, parsed.Hosts, maxNmapHosts)
 }
 
+func TestParseNmapXMLScriptByteBound(t *testing.T) {
+	// 3000 runes but 6000 bytes: the old rune bound would keep 6000 bytes.
+	payload := strings.Repeat("é", 3000)
+	xml := `<nmaprun><host><address addr="10.0.0.5"/><ports><port protocol="tcp" portid="443"><state state="open"/><script id="ssl-cert" output="` + payload + `"/></port></ports></host></nmaprun>`
+	out, ok := ParseToolOutput("nmap-xml", []byte(xml), 4<<20)
+	require.True(t, ok)
+	var parsed nmapParsed
+	require.NoError(t, json.Unmarshal([]byte(out), &parsed))
+	require.True(t, parsed.Truncated)
+	scriptOut := parsed.Hosts[0].Ports[0].Scripts[0].Output
+	require.LessOrEqual(t, len(scriptOut), maxNmapScriptOutputBytes)
+	require.True(t, utf8.ValidString(scriptOut))
+	require.True(t, strings.HasSuffix(scriptOut, "…"))
+}
+
 func TestNmapCleanStripsANSIAndControlChars(t *testing.T) {
-	require.Equal(t, "red green", nmapClean("\x1b[31mred\x1b[0m\x7f\tgreen", 64))
+	require.Equal(t, "redgreen", nmapClean("\x1b[31mred\x1b[0m\x7f\tgreen", 64))
 	require.Equal(t, "abcdef", nmapClean("abc\x7fdef", 64))
+	// Controls are removed before redaction so a split key cannot evade the
+	// generic secret pattern.
+	for _, raw := range []string{"pass\tword=NmapSplitSecret", "pass\x7fword=NmapSplitSecret"} {
+		cleaned := nmapClean(raw, 128)
+		require.NotContains(t, cleaned, "NmapSplitSecret")
+		require.Contains(t, cleaned, "[REDACTED]")
+	}
 }
 
 func TestNmapScanEndToEndUntrustedArtifact(t *testing.T) {
 	nmap, ok := toolcatalog.Get("nmap_scan")
 	require.True(t, ok)
 	withGatewayManifest(t, nmap)
-	h, _, _, _ := setupGatewayHarness(t)
-	args := `{"targets":["10.20.30.40"],"ports":"8080"}`
+	h, _, _, resolver := setupGatewayHarness(t)
+	h.scopeRules = append(h.scopeRules, domain.ScopeRule{
+		ID: "rule-domain-nmap", EngagementID: testEngagementID,
+		Type: domain.ScopeDomain, Value: "dc01.corp.example", Ports: "8080",
+	})
+	resolver.set("dc01.corp.example", "10.20.30.40")
+	args := `{"targets":["dc01.corp.example"],"ports":"8080"}`
 	requestFor := func(approvalID string) ExecuteRequest {
 		req := gatewayRequest(h, approvalID, args)
 		req.ToolName = nmap.Name
@@ -219,16 +248,23 @@ type capCall struct {
 
 type fakeCapChecker struct {
 	mu         sync.Mutex
-	calls      []capCall
+	checkCalls int
+	increments []capCall
+	checkErr   error
 	failMetric string
 	failErr    error
 }
 
-func (f *fakeCapChecker) Check(context.Context, string, string) error { return nil }
+func (f *fakeCapChecker) Check(context.Context, string, string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.checkCalls++
+	return f.checkErr
+}
 
 func (f *fakeCapChecker) IncrementAndCheck(_ context.Context, _, _, metric string, delta int) error {
 	f.mu.Lock()
-	f.calls = append(f.calls, capCall{metric: metric, delta: delta})
+	f.increments = append(f.increments, capCall{metric: metric, delta: delta})
 	fail := f.failMetric == metric
 	err := f.failErr
 	f.mu.Unlock()
@@ -238,31 +274,50 @@ func (f *fakeCapChecker) IncrementAndCheck(_ context.Context, _, _, metric strin
 	return nil
 }
 
-func (f *fakeCapChecker) getCalls() []capCall {
+func (f *fakeCapChecker) getIncrements() []capCall {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return append([]capCall(nil), f.calls...)
+	return append([]capCall(nil), f.increments...)
+}
+
+func (f *fakeCapChecker) getCheckCalls() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.checkCalls
 }
 
 func TestNmapCapPrecheck(t *testing.T) {
 	nmap, ok := toolcatalog.Get("nmap_scan")
 	require.True(t, ok)
 	withGatewayManifest(t, nmap)
-	requestFor := func(h *harness, args string) ExecuteRequest {
-		req := gatewayRequest(h, "", args)
+	requestFor := func(h *harness, approvalID, args string) ExecuteRequest {
+		req := gatewayRequest(h, approvalID, args)
 		req.ToolName = nmap.Name
 		return req
 	}
-
-	t.Run("cap exceeded emits cap_reached without approval or sandbox", func(t *testing.T) {
-		h, guard, _, _ := setupGatewayHarness(t)
-		h.ex.Caps = &fakeCapChecker{
-			failMetric: domain.CapMetricActions,
-			failErr:    &policy.CapExceededError{Metric: domain.CapMetricActions, Limit: 1, Value: 2},
+	eventKinds := func(t *testing.T, h *harness) map[string]int {
+		t.Helper()
+		runID := testRunID
+		events, err := h.records.ListEvents(h.ctx, &runID, 0, 100)
+		require.NoError(t, err)
+		kinds := map[string]int{}
+		for _, event := range events {
+			kinds[event.Kind]++
 		}
-		_, err := h.ex.Execute(h.ctx, requestFor(h, `{"targets":["10.20.30.40"],"ports":"8080"}`))
+		return kinds
+	}
+
+	t.Run("read-only precheck cap exceeded never increments", func(t *testing.T) {
+		h, guard, _, _ := setupGatewayHarness(t)
+		caps := &fakeCapChecker{
+			checkErr: &policy.CapExceededError{Metric: domain.CapMetricActions, Limit: 1, Value: 2},
+		}
+		h.ex.Caps = caps
+		_, err := h.ex.Execute(h.ctx, requestFor(h, "", `{"targets":["10.20.30.40"],"ports":"8080"}`))
 		require.Error(t, err)
 		require.ErrorIs(t, err, ErrCapReached)
+		require.Empty(t, caps.getIncrements(), "pre-approval hook must be read-only")
+		require.Equal(t, 1, caps.getCheckCalls())
 		require.Empty(t, h.sb.getRunSpecs())
 		require.Empty(t, h.sb.getEnsureNetCalls())
 		require.Empty(t, guard.getSnapshots())
@@ -271,29 +326,102 @@ func TestNmapCapPrecheck(t *testing.T) {
 		approvals, aerr := h.records.ListApprovalsByRun(h.ctx, testRunID)
 		require.NoError(t, aerr)
 		require.Empty(t, approvals)
-		runID := testRunID
-		events, eerr := h.records.ListEvents(h.ctx, &runID, 0, 100)
-		require.NoError(t, eerr)
-		found := false
-		for _, event := range events {
-			if event.Kind == "cap_reached" {
-				found = true
-				require.Contains(t, event.PayloadJSON, "actions")
-			}
-		}
-		require.True(t, found, "expected cap_reached event")
+		require.Equal(t, 1, eventKinds(t, h)["cap_reached"])
 	})
 
-	t.Run("deltas are actions plus one hosts plus unique targets accounts zero", func(t *testing.T) {
+	t.Run("approved retry increments exactly once", func(t *testing.T) {
 		h, _, _, _ := setupGatewayHarness(t)
 		caps := &fakeCapChecker{}
 		h.ex.Caps = caps
-		h.requireApproval(requestFor(h, `{"targets":["10.20.30.40"],"ports":"8080"}`))
+		args := `{"targets":["10.20.30.40","10.20.30.40"],"ports":"8080"}`
+		are := h.requireApproval(requestFor(h, "", args))
+		require.Empty(t, caps.getIncrements(), "approval request must not consume budget")
+		require.Equal(t, 1, caps.getCheckCalls())
+		h.approve(are.ApprovalID)
+		h.sb.setRunResult(sandbox.ToolRunResult{ContainerID: "cid-nmap-cap", ExitCode: 0, Stdout: []byte("<nmaprun/>")})
+		res, err := h.ex.Execute(h.ctx, requestFor(h, are.ApprovalID, args))
+		require.NoError(t, err)
+		require.Equal(t, domain.InvocationDone, res.Invocation.Status)
 		require.Equal(t, []capCall{
 			{metric: domain.CapMetricActions, delta: 1},
 			{metric: domain.CapMetricHosts, delta: 1},
 			{metric: domain.CapMetricAccounts, delta: 0},
-		}, caps.getCalls())
-		require.Empty(t, h.sb.getRunSpecs(), "approval-pending call must not start a container")
+		}, caps.getIncrements())
+		require.Equal(t, 2, caps.getCheckCalls(), "read-only check runs on both approval request and retry")
+	})
+
+	for _, metric := range []string{domain.CapMetricHosts, domain.CapMetricAccounts} {
+		metric := metric
+		t.Run("post-validation "+metric+" cap denial stops before sandbox", func(t *testing.T) {
+			h, guard, _, _ := setupGatewayHarness(t)
+			caps := &fakeCapChecker{
+				failMetric: metric,
+				failErr:    &policy.CapExceededError{Metric: metric, Limit: 1, Value: 2},
+			}
+			h.ex.Caps = caps
+			args := `{"targets":["10.20.30.40"],"ports":"8080"}`
+			are := h.requireApproval(requestFor(h, "", args))
+			h.approve(are.ApprovalID)
+			_, err := h.ex.Execute(h.ctx, requestFor(h, are.ApprovalID, args))
+			require.Error(t, err)
+			require.ErrorIs(t, err, ErrCapReached)
+			require.NotEmpty(t, caps.getIncrements())
+			require.Equal(t, metric, caps.getIncrements()[len(caps.getIncrements())-1].metric)
+			require.Empty(t, h.sb.getRunSpecs())
+			require.Empty(t, guard.getSnapshots())
+			require.Equal(t, 1, eventKinds(t, h)["cap_reached"])
+		})
+	}
+
+	t.Run("counter error fails closed and does not start sandbox", func(t *testing.T) {
+		h, guard, _, _ := setupGatewayHarness(t)
+		caps := &fakeCapChecker{failMetric: domain.CapMetricActions, failErr: errors.New("synthetic counter failure")}
+		h.ex.Caps = caps
+		args := `{"targets":["10.20.30.40"],"ports":"8080"}`
+		are := h.requireApproval(requestFor(h, "", args))
+		h.approve(are.ApprovalID)
+		_, err := h.ex.Execute(h.ctx, requestFor(h, are.ApprovalID, args))
+		require.Error(t, err)
+		require.ErrorIs(t, err, ErrDenied)
+		require.Empty(t, h.sb.getRunSpecs())
+		require.Empty(t, guard.getSnapshots())
+		require.Equal(t, 1, eventKinds(t, h)["cap_counter_error"])
+	})
+
+	t.Run("engine-reserved actions skip executor action increment", func(t *testing.T) {
+		h, _, _, _ := setupGatewayHarness(t)
+		caps := &fakeCapChecker{}
+		h.ex.Caps = caps
+		req := requestFor(h, "", `{"targets":["10.20.30.40"],"ports":"8080"}`)
+		req.CapsActionsReserved = true
+		inv := domain.ToolInvocation{ID: "inv-reserved", RunID: testRunID, NodeID: testNodeID, ToolName: nmap.Name}
+		require.NoError(t, h.ex.incrementCaps(h.ctx, req, nmap, map[string]any{"targets": []any{"10.20.30.40"}}, &inv))
+		require.Equal(t, []capCall{
+			{metric: domain.CapMetricHosts, delta: 1},
+			{metric: domain.CapMetricAccounts, delta: 0},
+		}, caps.getIncrements())
+	})
+
+	t.Run("out-of-scope denial does not increment", func(t *testing.T) {
+		h, _, _, _ := setupGatewayHarness(t)
+		caps := &fakeCapChecker{}
+		h.ex.Caps = caps
+		_, err := h.ex.Execute(h.ctx, requestFor(h, "", `{"targets":["10.20.30.99"],"ports":"8080"}`))
+		require.ErrorIs(t, err, ErrScopeDenied)
+		require.Empty(t, caps.getIncrements())
+	})
+
+	t.Run("credential denial does not increment", func(t *testing.T) {
+		impacket, ok := toolcatalog.Get("impacket_action")
+		require.True(t, ok)
+		withGatewayManifest(t, impacket)
+		h, _, _, _ := setupGatewayHarness(t)
+		caps := &fakeCapChecker{}
+		h.ex.Caps = caps
+		req := gatewayRequest(h, "", `{"action":"secretsdump","target":"10.20.30.40","credential_ref":"cred-1"}`)
+		req.ToolName = impacket.Name
+		_, err := h.ex.Execute(h.ctx, req)
+		require.ErrorIs(t, err, ErrCredentialUnavailable)
+		require.Empty(t, caps.getIncrements())
 	})
 }

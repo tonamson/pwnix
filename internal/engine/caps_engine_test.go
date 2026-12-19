@@ -564,4 +564,24 @@ func TestCapsNilTrackerPreservesLegacyBehavior(t *testing.T) {
 	require.False(t, hasEventKind(evs, "cap_counter_error"))
 }
 
+func TestCapsReachedToolCallDenied(t *testing.T) {
+	h := newHarness(t)
+	h.seedAll(0)
+	seedCapsPolicy(t, h, `{"max_actions":10}`)
+	h.eng.Caps = &policy.CapTracker{Store: h.st, Now: func() time.Time { return *h.now }}
+	run, node := newInternalRunNode(h, agents.RoleRecon)
+	var got toolexec.ExecuteRequest
+	h.tools.fn = func(_ context.Context, req toolexec.ExecuteRequest, _ int) (toolexec.ExecuteResult, error) {
+		got = req
+		return toolexec.ExecuteResult{}, fmt.Errorf("%w: actions", toolexec.ErrCapReached)
+	}
+	call := providers.ToolCall{ID: "call-cap-reached", Name: "http_fetch", Arguments: `{"url":"http://example.com"}`}
+	outcome, err := h.eng.executeToolCall(h.ctx, run, node, call, "nonce", "")
+	require.NoError(t, err)
+	require.Equal(t, agents.ToolStatusDenied, outcome.Status)
+	require.Contains(t, outcome.Error, "cap")
+	require.Len(t, h.tools.snapshot(), 1, "executor was called once; no container/sandbox path in engine")
+	require.True(t, got.CapsActionsReserved, "engine already charged actions before dispatch")
+}
+
 var _ = json.Valid

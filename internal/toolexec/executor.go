@@ -190,6 +190,11 @@ type ExecuteRequest struct {
 	// policy v2 evaluation and approval hashing where available.
 	SegmentID  string
 	TargetHost string
+	// CapsActionsReserved is set by callers that already incremented the
+	// actions cap (the engine does this before dispatch). The executor still
+	// increments hosts/accounts once at execution time but must not double
+	// count actions for that attempt.
+	CapsActionsReserved bool
 	// Resolved is the caller-visible resolved policy; the executor always
 	// recomputes it via toolcatalog.ActionPolicyForManifest from Args.
 	Resolved toolcatalog.ResolvedActionPolicy
@@ -495,9 +500,9 @@ func (e *Executor) Execute(ctx context.Context, req ExecuteRequest) (ExecuteResu
 	}
 
 	// V2 cap precheck (Task 4 hook; Task 11 wires the production tracker).
-	// Runs before approval creation and container/L3 provisioning so a cap
-	// denial can never leave a pending approval or sandbox side effect.
-	if err := e.precheckCaps(ctx, req, manifest, argsObj); err != nil {
+	// Read-only: the durable increment happens once after scope/credential/
+	// approval resolution in incrementCaps, before any container work.
+	if err := e.precheckCaps(ctx, req, manifest); err != nil {
 		return ExecuteResult{}, err
 	}
 
@@ -754,6 +759,13 @@ func (e *Executor) Execute(ctx context.Context, req ExecuteRequest) (ExecuteResu
 			err = errors.Join(err, updErr)
 		}
 		return ExecuteResult{Invocation: failedInv}, redactError(err, preRedactor)
+	}
+
+	// One durable cap increment per invocation, after approval/credential/scope
+	// resolution and before network/container provisioning. Never increments on
+	// approval-request calls or on credential/scope denials.
+	if err := e.incrementCaps(ctx, req, manifest, argsObj, &inv); err != nil {
+		return failPrepared(err)
 	}
 
 	var (

@@ -130,6 +130,8 @@ func (e *Engine) loadToolContext(ctx context.Context, run *domain.Run, node *dom
 		ApprovalID:   approvalID,
 		TargetHost:   targetHost,
 		SegmentID:    segmentID,
+		// checkToolCaps already incremented actions for this attempt.
+		CapsActionsReserved: e.effectiveCapTracker() != nil,
 	}, nil
 }
 
@@ -736,7 +738,7 @@ func (e *Engine) executeToolCall(ctx context.Context, run *domain.Run, node *dom
 			}
 			outcome.Status = agents.ToolStatusNeedsApproval
 			outcome.ApprovalID = ensured.Approval.ID
-		case errors.Is(execErr, toolexec.ErrDenied), errors.Is(execErr, toolexec.ErrScopeDenied):
+		case errors.Is(execErr, toolexec.ErrDenied), errors.Is(execErr, toolexec.ErrScopeDenied), errors.Is(execErr, toolexec.ErrCapReached):
 			outcome.Status = agents.ToolStatusDenied
 			outcome.Error = execErr.Error()
 		case errors.Is(execErr, toolexec.ErrApprovalInvalid):
@@ -830,7 +832,7 @@ func (e *Engine) executeApprovedToolCallWithState(ctx context.Context, run *doma
 			return outcome, fmt.Errorf("engine: approved tool %q unexpectedly requires approval again: %w", call.Name, execErr)
 		case errors.Is(execErr, toolexec.ErrApprovalInvalid):
 			return outcome, fmt.Errorf("engine: approval %q is invalid: %w", approval.ID, execErr)
-		case errors.Is(execErr, toolexec.ErrDenied), errors.Is(execErr, toolexec.ErrScopeDenied):
+		case errors.Is(execErr, toolexec.ErrDenied), errors.Is(execErr, toolexec.ErrScopeDenied), errors.Is(execErr, toolexec.ErrCapReached):
 			outcome.Status = agents.ToolStatusDenied
 			outcome.Error = execErr.Error()
 		default:

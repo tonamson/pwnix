@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -386,6 +387,16 @@ func TestBuildNmapArgsAllowlist(t *testing.T) {
 	require.ErrorIs(t, err, ErrGatewayPortsRequired)
 	_, err = BuildArgs(m, map[string]any{"targets": []any{"10.10.0.5"}})
 	require.ErrorIs(t, err, ErrGatewayPortsRequired)
+
+	// The gateway validator is 32 expanded ports even though the schema
+	// superset allows longer lists; reject at the builder boundary.
+	thirtyThree := make([]string, 0, 33)
+	for i := 1; i <= 33; i++ {
+		thirtyThree = append(thirtyThree, strconv.Itoa(i))
+	}
+	_, err = BuildArgs(m, map[string]any{"targets": []any{"10.10.0.5"}, "ports": strings.Join(thirtyThree, ",")})
+	require.Error(t, err)
+	require.ErrorContains(t, err, "32")
 }
 
 func TestNmapManifestSupersetMetadata(t *testing.T) {

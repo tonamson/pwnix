@@ -64,7 +64,8 @@
       "top_ports": {
         "type": "integer",
         "minimum": 1,
-        "maximum": 1000
+        "maximum": 1000,
+        "description": "Reserved for a future non-gateway manifest; rejected with ErrGatewayPortsRequired for the gateway-only nmap manifest because top-N ports cannot be proven against explicit scope ports."
       },
       "timing": {
         "type": "integer",

@@ -17,20 +17,20 @@ import (
 )
 
 const (
-	maxAptParserInputBytes = 4 << 20
-	maxAptTextInputBytes   = 2 << 20
-	maxAptTextLines        = 200
-	maxAptTextLineRunes    = 512
-	maxAptPrincipals       = 500
-	maxNmapHosts           = 256
-	maxNmapPorts           = 2048
-	maxNmapScriptsPerPort  = 8
-	maxNmapScriptOutput    = 4096
-	maxNmapHostnames       = 16
-	maxNmapOSMatches       = 16
-	maxBloodHoundFiles     = 8
-	maxBloodHoundEntries   = 10000
-	maxCertipyFindings     = 500
+	maxAptParserInputBytes   = 4 << 20
+	maxAptTextInputBytes     = 2 << 20
+	maxAptTextLines          = 200
+	maxAptTextLineRunes      = 512
+	maxAptPrincipals         = 500
+	maxNmapHosts             = 256
+	maxNmapPorts             = 2048
+	maxNmapScriptsPerPort    = 8
+	maxNmapScriptOutputBytes = 4096
+	maxNmapHostnames         = 16
+	maxNmapOSMatches         = 16
+	maxBloodHoundFiles       = 8
+	maxBloodHoundEntries     = 10000
+	maxCertipyFindings       = 500
 )
 
 var (
@@ -263,18 +263,42 @@ func nmapAttr(attrs []xml.Attr, local string) string {
 	return ""
 }
 
-// nmapClean strips ANSI escape sequences and unsafe control characters before
-// normalizing a field. XML 1.0 rejects most raw control characters, but numeric
-// character references and text parsers can still deliver them (and DEL is
-// valid XML), so every nmap string goes through this boundary.
-func nmapClean(raw string, maxRunes int) string {
-	return cleanParsedText(aptStripANSI(raw), maxRunes)
+// nmapStripControls removes ANSI escapes and control characters before secret
+// redaction. Removing (not replacing with a space) matters: an obfuscated
+// "pass&#x09;word=secret" must become "password=secret" so the generic key
+// pattern still redacts it.
+func nmapStripControls(raw string) string {
+	s := strings.ToValidUTF8(aptStripANSI(raw), "")
+	return strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f {
+			return -1
+		}
+		return r
+	}, s)
 }
 
-func nmapCleanBounded(raw string, maxRunes int) (string, bool) {
-	cleaned := aptStripANSI(raw)
-	truncated := utf8.RuneCountInString(cleaned) > maxRunes
-	return cleanParsedText(cleaned, maxRunes), truncated
+// nmapClean sanitizes and redacts one nmap field, capped by runes.
+func nmapClean(raw string, maxRunes int) string {
+	return cleanParsedText(nmapStripControls(raw), maxRunes)
+}
+
+// nmapScriptOutput enforces the 4 KiB byte bound (not a rune bound) after
+// control stripping and redaction, truncating on a UTF-8 boundary.
+func nmapScriptOutput(raw string, maxBytes int) (string, bool) {
+	cleaned := cleanParsedText(nmapStripControls(raw), 0)
+	if len(cleaned) <= maxBytes {
+		return cleaned, false
+	}
+	const ellipsis = "…"
+	cut := maxBytes - len(ellipsis)
+	if cut < 0 {
+		cut = 0
+	}
+	bounded := truncateUTF8Bytes(cleaned, cut) + ellipsis
+	if len(bounded) > maxBytes {
+		bounded = truncateUTF8Bytes(bounded, maxBytes)
+	}
+	return bounded, true
 }
 
 func parseNmapXMLOutput(input []byte, maxBytes int) (string, bool) {
@@ -407,7 +431,7 @@ func parseNmapXMLOutput(input []byte, maxBytes int) (string, bool) {
 					continue
 				}
 				id := nmapClean(nmapAttr(t.Attr, "id"), 64)
-				scriptOut, scriptTruncated := nmapCleanBounded(nmapAttr(t.Attr, "output"), maxNmapScriptOutput)
+				scriptOut, scriptTruncated := nmapScriptOutput(nmapAttr(t.Attr, "output"), maxNmapScriptOutputBytes)
 				if scriptTruncated {
 					out.Truncated = true
 				}

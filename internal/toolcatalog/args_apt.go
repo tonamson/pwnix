@@ -234,6 +234,14 @@ func buildNmapScanArgs(m Manifest, obj map[string]any, _ ArgBuildContext) ([]str
 		if err != nil {
 			return nil, fmt.Errorf("ports: %w", err)
 		}
+		if gateway {
+			// The landed Task 9 gateway validator enforces 128 chars/32
+			// expanded ports. Reject earlier with the same bound so callers
+			// never get a builder-accepted argv that fails before approval.
+			if _, err := ValidatePortSpec(ports); err != nil {
+				return nil, fmt.Errorf("ports: %w", err)
+			}
+		}
 	}
 	serviceDetect, err := aptOptionalBool(obj, "service_detect", false)
 	if err != nil {
