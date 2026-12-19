@@ -25,6 +25,9 @@ import (
 var (
 	ErrPlaybookNotFound = errors.New("playbook not found")
 	ErrPlaybookDisabled = errors.New("playbook disabled")
+	// ErrInvalidRunParams marks caller-supplied parameter/compile failures so
+	// transports can return 400 instead of a generic conflict.
+	ErrInvalidRunParams = errors.New("playbooks: invalid run params")
 )
 
 // Service owns the embedded catalog sync and run preparation over the store.
@@ -256,11 +259,11 @@ func (s *Service) PrepareRun(ctx context.Context, name, version, paramsJSON stri
 	}
 	params, err := parseParamsJSON(paramsJSON)
 	if err != nil {
-		return PreparedRun{}, err
+		return PreparedRun{}, fmt.Errorf("%w: %v", ErrInvalidRunParams, err)
 	}
 	compiled, err := CompileWithContext(spec, params, p.ID)
 	if err != nil {
-		return PreparedRun{}, err
+		return PreparedRun{}, fmt.Errorf("%w: %v", ErrInvalidRunParams, err)
 	}
 	return PreparedRun{Playbook: p, Plan: compiled.Plan, TechniqueContext: compiled.TechniqueContext}, nil
 }

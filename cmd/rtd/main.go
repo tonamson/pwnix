@@ -25,6 +25,7 @@ import (
 	"rtresearch/internal/engine"
 	"rtresearch/internal/kb"
 	"rtresearch/internal/logging"
+	"rtresearch/internal/playbooks"
 	"rtresearch/internal/policy"
 	"rtresearch/internal/providers"
 	"rtresearch/internal/queue"
@@ -76,7 +77,11 @@ func run(cfg config.Config, logger *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-	apiSrv := api.New(buildAPIDeps(cfg, st, sealer, token))
+	apiDeps, err := buildAPIDeps(cfg, st, sealer, token, logger)
+	if err != nil {
+		return err
+	}
+	apiSrv := api.New(apiDeps)
 	webFS, err := fs.Sub(webDistFS, "webdist")
 	if err != nil {
 		return err
@@ -128,15 +133,30 @@ func newHTTPServer(addr string, handler http.Handler, baseCtx context.Context, c
 
 // buildAPIDeps assembles the API dependencies used by rtd, including the
 // artifact store rooted inside the configured data directory and a lightweight
-// engine used for API-only run control (start/pause/resume/stop) and supervisor
-// chat job enqueueing. The worker loop in rtw owns job execution.
-func buildAPIDeps(cfg config.Config, st *store.Store, sealer *secrets.Sealer, token string) api.Deps {
+// engine used for API-only run control (start/pause/resume/stop), playbook run
+// dispatch and supervisor chat job enqueueing. The worker loop in rtw owns job
+// execution. Playbook catalog/role setup failures fail startup: serving a
+// healthy API with an empty catalog would be misleading.
+func buildAPIDeps(cfg config.Config, st *store.Store, sealer *secrets.Sealer, token string, logger *slog.Logger) (api.Deps, error) {
+	if logger == nil {
+		logger = slog.Default()
+	}
 	artStore := &artifacts.Store{Records: st, Dir: filepath.Join(cfg.DataDir, "artifacts")}
 	redactor := vault.NewRedactor()
 	vaultSvc := &vault.Service{Store: st, Sealer: sealer, Redactor: redactor}
 	verifySvc := &verify.Service{Store: st, Now: time.Now, MinLabReplays: cfg.MinLabReplays}
 	approvalSvc := &approval.Service{Store: st, Now: time.Now}
 	capTracker := &policy.CapTracker{Store: st, Now: time.Now}
+	playbookSvc := playbooks.NewService(st, time.Now)
+	if err := engine.RegisterInternalToolRoles(); err != nil {
+		return api.Deps{}, fmt.Errorf("rtd: register internal tool roles: %w", err)
+	}
+	syncResult, err := playbookSvc.SyncCatalog(context.Background())
+	if err != nil {
+		return api.Deps{}, fmt.Errorf("rtd: sync playbook catalog: %w", err)
+	}
+	logger.Info("playbook catalog synced", "created", syncResult.Created,
+		"updated", syncResult.Updated, "unchanged", syncResult.Unchanged)
 	runEngine := engine.New(engine.Config{
 		Store:     st,
 		Queue:     queue.NewSQLite(st.DB()),
@@ -147,6 +167,7 @@ func buildAPIDeps(cfg config.Config, st *store.Store, sealer *secrets.Sealer, to
 		Verify:    verifySvc,
 		Approvals: approvalSvc,
 		Caps:      capTracker,
+		Playbooks: playbookSvc,
 	})
 	logDir := strings.TrimSpace(cfg.LogDir)
 	if logDir == "" && strings.TrimSpace(cfg.DataDir) != "" {
@@ -165,6 +186,7 @@ func buildAPIDeps(cfg config.Config, st *store.Store, sealer *secrets.Sealer, to
 		Artifacts:   artStore,
 		Engine:      runEngine,
 		KB:          kb.NewService(st, artStore, time.Now),
+		Playbooks:   playbookSvc,
 		CloudBroker: cloudBroker,
 		KBPacks:     &curator.OfflinePackStore{Store: st, Dir: cfg.KBPacksDir, Now: time.Now},
 		KBRefresh:   runEngine,
@@ -176,5 +198,5 @@ func buildAPIDeps(cfg config.Config, st *store.Store, sealer *secrets.Sealer, to
 		Approvals:    approvalSvc,
 		Caps:         capTracker,
 		LogDir:       logDir,
-	}
+	}, nil
 }

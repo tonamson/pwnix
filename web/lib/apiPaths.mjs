@@ -105,6 +105,21 @@ export const apiPaths = {
   findings: () => '/api/v1/findings',
   findingEvidence: (id) => `/api/v1/findings/${encodeId(id)}/evidence`,
 
+  // V2 U2 playbooks and ATT&CK timeline.
+  playbooks: (params = {}) =>
+    `/api/v1/playbooks${queryString({profile: params.profile, enabled: params.enabled})}`,
+  playbook: (id) => `/api/v1/playbooks/${encodeId(id)}`,
+  playbookEnabled: (id) => `/api/v1/playbooks/${encodeId(id)}/enabled`,
+  engagementPlaybookRuns: (engagementId) =>
+    `/api/v1/engagements/${encodeId(engagementId)}/playbook-runs`,
+  engagementAttackSteps: (engagementId, params = {}) =>
+    `/api/v1/engagements/${encodeId(engagementId)}/attack-steps${queryString({technique: params.technique, limit: params.limit})}`,
+  runPlaybookRuns: (runId) => `/api/v1/runs/${encodeId(runId)}/playbook-runs`,
+  runAttackSteps: (runId, params = {}) =>
+    `/api/v1/runs/${encodeId(runId)}/attack-steps${queryString({technique: params.technique, limit: params.limit})}`,
+  runPersistence: (runId) => `/api/v1/runs/${encodeId(runId)}/persistence`,
+  runCleanupActions: (runId) => `/api/v1/runs/${encodeId(runId)}/cleanup-actions`,
+
   // Rate limits.
   rateLimitSettings: () => '/api/v1/settings/rate-limits',
   effectiveL3Rate: (engagementId) =>

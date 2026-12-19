@@ -248,6 +248,17 @@ func (s *Store) UpdatePlaybookRunStatus(ctx context.Context, id, status, errMsg 
 	return nil
 }
 
+// CountPlaybookRunsByPlaybook counts every playbook invocation for a catalog
+// playbook across engagements.
+func (s *Store) CountPlaybookRunsByPlaybook(ctx context.Context, playbookID string) (int, error) {
+	var count int
+	if err := s.db.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM playbook_runs WHERE playbook_id=?`, playbookID).Scan(&count); err != nil {
+		return 0, err
+	}
+	return count, nil
+}
+
 func (s *Store) ListPlaybookRunsByRun(ctx context.Context, runID string) ([]domain.PlaybookRun, error) {
 	rows, err := s.db.QueryContext(ctx,
 		`SELECT `+playbookRunCols+` FROM playbook_runs WHERE run_id=? ORDER BY created_at, id`, runID)

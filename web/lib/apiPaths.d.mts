@@ -61,6 +61,16 @@ export type LootItemQuery = {
   engagement_id?: string;
 };
 
+export type PlaybooksQuery = {
+  profile?: string;
+  enabled?: boolean | string;
+};
+
+export type AttackStepsQuery = {
+  technique?: string;
+  limit?: number | string;
+};
+
 export type KBSearchQuery = {
   query?: string;
   cve_id?: string;
@@ -140,6 +150,15 @@ export type ApiPaths = {
   runFindings: (runId: string) => string;
   findings: () => string;
   findingEvidence: (id: string) => string;
+  playbooks: (params?: PlaybooksQuery) => string;
+  playbook: (id: string) => string;
+  playbookEnabled: (id: string) => string;
+  engagementPlaybookRuns: (engagementId: string) => string;
+  engagementAttackSteps: (engagementId: string, params?: AttackStepsQuery) => string;
+  runPlaybookRuns: (runId: string) => string;
+  runAttackSteps: (runId: string, params?: AttackStepsQuery) => string;
+  runPersistence: (runId: string) => string;
+  runCleanupActions: (runId: string) => string;
   rateLimitSettings: () => string;
   effectiveL3Rate: (engagementId: string) => string;
   rateLimitRules: () => string;

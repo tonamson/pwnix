@@ -557,6 +557,43 @@ func validateInputValue(field string, raw any, paramTypes map[string]string, dep
 	}
 }
 
+// ValidateRunParams applies the transport-level bounds the API applies before
+// creating a run: known-shape parameter names, scalar string values <=256
+// bytes, no control/forbidden characters and no secret-like names or values.
+// The supervisor relies on ValidateParams during PrepareRun instead. Spec
+// required/type/enum checks still run in ValidateParams during PrepareRun.
+func ValidateRunParams(values map[string]string) error {
+	if len(values) > 64 {
+		return fmt.Errorf("playbook params exceed the 64 entry limit")
+	}
+	for name, value := range values {
+		if !paramNamePattern.MatchString(name) {
+			return fmt.Errorf("playbook param name %q is invalid", name)
+		}
+		if isSecretKey(name) {
+			return fmt.Errorf("playbook param %q looks like a secret; store it in the vault and pass a credential reference ID", name)
+		}
+		if len(value) > 256 {
+			return fmt.Errorf("playbook param %q exceeds 256 bytes", name)
+		}
+		if !utf8.ValidString(value) || strings.TrimSpace(value) != value {
+			return fmt.Errorf("playbook param %q has invalid whitespace", name)
+		}
+		for _, r := range value {
+			if r < 0x20 || r == 0x7f {
+				return fmt.Errorf("playbook param %q contains control characters", name)
+			}
+		}
+		if strings.ContainsAny(value, "{};|&$`<>\"'") {
+			return fmt.Errorf("playbook param %q contains forbidden characters", name)
+		}
+		if looksLikeSecretValue(value) {
+			return fmt.Errorf("playbook param %q looks like a secret; store it in the vault and pass a credential reference ID", name)
+		}
+	}
+	return nil
+}
+
 // ValidateParams validates a caller-supplied strict params map against the spec.
 func ValidateParams(spec PlaybookSpec, values map[string]string) error {
 	declared := map[string]PlaybookParam{}

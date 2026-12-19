@@ -1537,3 +1537,138 @@ export type Evidence = {
   citation: string;
   created_at: string;
 };
+
+// V2 U2 playbooks and ATT&CK timeline views. Playbook params and stored JSON
+// never carry secret plaintext; credential_ref values are vault reference IDs.
+export type PlaybookProfile = 'web' | 'apt' | 'cloud' | 'research';
+
+export type PlaybookTrust = 'untrusted' | 'derived' | 'verified';
+
+export type PlaybookParam = {
+  name: string;
+  type: string;
+  required: boolean;
+  pattern?: string;
+  enum?: string[];
+};
+
+export type PlaybookTechnique = {
+  id: string;
+  tactic: string;
+  name: string;
+  node_role?: string;
+  title?: string;
+  instructions?: string;
+};
+
+export type PlaybookSpec = {
+  name: string;
+  version: string;
+  profile: PlaybookProfile | string;
+  description: string;
+  params: PlaybookParam[];
+  techniques: PlaybookTechnique[];
+  stop_conditions: string[];
+  cleanup: string[];
+  environment: string;
+  license?: string;
+  license_note?: string;
+};
+
+export type PlaybookSummary = {
+  id: string;
+  name: string;
+  version: string;
+  profile: PlaybookProfile | string;
+  description: string;
+  enabled: boolean;
+  license: string;
+  license_note: string;
+  trust: PlaybookTrust | string;
+  technique_count: number;
+};
+
+export type PlaybookDetail = PlaybookSummary & {
+  spec: PlaybookSpec;
+  runs_count: number;
+  created_at: string;
+  updated_at: string;
+};
+
+export type PlaybookRun = {
+  id: string;
+  playbook_id: string;
+  run_id: string;
+  engagement_id: string;
+  status: string;
+  params: Record<string, string>;
+  error: string;
+  started_at: string;
+  ended_at: string;
+  created_at: string;
+  updated_at: string;
+  playbook_name?: string;
+  playbook_version?: string;
+  profile?: string;
+};
+
+export type PlaybookRunInput = {
+  playbook: string;
+  version?: string;
+  params?: Record<string, string>;
+};
+
+export type StartPlaybookRunResponse = {
+  run_id: string;
+  playbook_run_id: string;
+  status: string;
+};
+
+export type AttackStep = {
+  id: string;
+  engagement_id: string;
+  run_id: string;
+  playbook_run_id: string;
+  node_id: string;
+  event_id: string;
+  invocation_id: string;
+  session_id: string;
+  tactic: string;
+  technique_id: string;
+  technique_name: string;
+  platform: string;
+  target: string;
+  outcome: string;
+  timestamp: string;
+  evidence_refs: string[];
+};
+
+export type PersistenceItem = {
+  id: string;
+  engagement_id: string;
+  run_id: string;
+  technique_id: string;
+  target: string;
+  description: string;
+  artifact_id: string;
+  installed_at: string;
+  cleanup_action_id: string;
+  rollback_status: string;
+  detection_guidance: string;
+  created_at: string;
+  updated_at: string;
+};
+
+export type CleanupActionView = {
+  id: string;
+  engagement_id: string;
+  run_id: string;
+  kind: string;
+  target_ref: string;
+  command: Record<string, unknown>;
+  status: string;
+  result_artifact_id: string;
+  attestation: Record<string, unknown>;
+  created_at: string;
+  updated_at: string;
+};

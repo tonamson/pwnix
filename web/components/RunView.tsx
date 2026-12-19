@@ -3,6 +3,7 @@
 import {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {useLocale, useTranslations} from 'next-intl';
 import ApprovalList from '@/components/ApprovalList';
+import AttackTimeline from '@/components/AttackTimeline';
 import GraphView from '@/components/GraphView';
 import SafeMarkdown from '@/components/SafeMarkdown';
 import {Link} from '@/i18n/navigation';
@@ -696,6 +697,16 @@ export default function RunView({runId}: RunViewProps) {
               </aside>
             ) : null}
           </div>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>{t('attackTitle')}</CardTitle>
+          <p className="text-sm text-muted">{t('attackSubtitle')}</p>
+        </CardHeader>
+        <CardContent>
+          <AttackTimeline runId={runId} />
         </CardContent>
       </Card>
 

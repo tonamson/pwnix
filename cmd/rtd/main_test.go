@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -25,6 +26,13 @@ import (
 	"rtresearch/internal/store"
 )
 
+func buildTestAPIDeps(t *testing.T, cfg config.Config, st *store.Store, sealer *secrets.Sealer, token string) api.Deps {
+	t.Helper()
+	deps, err := buildAPIDeps(cfg, st, sealer, token, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	require.NoError(t, err)
+	return deps
+}
+
 func TestBuildAPIDepsWiresArtifactStore(t *testing.T) {
 	ctx := context.Background()
 	dir := t.TempDir()
@@ -36,7 +44,7 @@ func TestBuildAPIDepsWiresArtifactStore(t *testing.T) {
 	require.NoError(t, err)
 
 	const token = "wiring-test-token"
-	deps := buildAPIDeps(cfg, st, sealer, token)
+	deps := buildTestAPIDeps(t, cfg, st, sealer, token)
 	require.NotNil(t, deps.Artifacts)
 	require.NotNil(t, deps.Engine)
 	require.Same(t, st, deps.Artifacts.Records)
@@ -86,12 +94,12 @@ func TestBuildAPIDepsWiresConfiguredLogDir(t *testing.T) {
 	sealer, err := secrets.New(bytes.Repeat([]byte{9}, 32))
 	require.NoError(t, err)
 
-	deps := buildAPIDeps(cfg, st, sealer, "logdir-token")
+	deps := buildTestAPIDeps(t, cfg, st, sealer, "logdir-token")
 	require.Equal(t, customLogDir, deps.LogDir)
 	require.False(t, deps.CloudBroker.AllowInsecureLabEndpoints)
 
 	insecureCfg := config.Config{DataDir: dir, AllowInsecureLabEndpoints: true}
-	insecureDeps := buildAPIDeps(insecureCfg, st, sealer, "logdir-token")
+	insecureDeps := buildTestAPIDeps(t, insecureCfg, st, sealer, "logdir-token")
 	require.True(t, insecureDeps.CloudBroker.AllowInsecureLabEndpoints)
 }
 
@@ -113,7 +121,7 @@ func TestBuildAPIDepsWiresEngineRunControl(t *testing.T) {
 	}
 	require.NoError(t, st.CreateEngagement(ctx, engagement))
 
-	deps := buildAPIDeps(cfg, st, sealer, token)
+	deps := buildTestAPIDeps(t, cfg, st, sealer, token)
 	require.NotNil(t, deps.Engine)
 	ts := httptest.NewServer(api.New(deps).Handler())
 	t.Cleanup(ts.Close)
@@ -162,7 +170,7 @@ func TestHTTPServerShutdownCancelsActiveSSEStream(t *testing.T) {
 	sealer, err := secrets.New(bytes.Repeat([]byte{9}, 32))
 	require.NoError(t, err)
 	const token = "shutdown-sse-token"
-	deps := buildAPIDeps(cfg, st, sealer, token)
+	deps := buildTestAPIDeps(t, cfg, st, sealer, token)
 
 	now := time.Now().UTC()
 	require.NoError(t, st.CreateEngagement(ctx, domain.Engagement{
@@ -212,7 +220,7 @@ func TestBuildAPIDepsWiresLabCommanderToSameEngineQueue(t *testing.T) {
 	t.Cleanup(func() { require.NoError(t, st.Close()) })
 	sealer, err := secrets.New(bytes.Repeat([]byte{9}, 32))
 	require.NoError(t, err)
-	deps := buildAPIDeps(config.Config{DataDir: dir}, st, sealer, "lab-wiring-token")
+	deps := buildTestAPIDeps(t, config.Config{DataDir: dir}, st, sealer, "lab-wiring-token")
 
 	require.NotNil(t, deps.LabCommander)
 	eng, ok := deps.LabCommander.(*engine.Engine)
@@ -242,4 +250,36 @@ func TestBuildAPIDepsWiresLabCommanderToSameEngineQueue(t *testing.T) {
 	require.Equal(t, "eng-lab-wire", payload["engagement_id"])
 	require.Equal(t, "svc-wire", payload["service_id"])
 	require.Equal(t, "operator", payload["actor_id"])
+}
+
+func TestBuildAPIDepsWiresAndSyncsPlaybooks(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	cfg := config.Config{DataDir: dir}
+	st, err := store.Open(ctx, filepath.Join(dir, "rt.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, st.Close()) })
+	sealer, err := secrets.New(bytes.Repeat([]byte{9}, 32))
+	require.NoError(t, err)
+
+	deps := buildTestAPIDeps(t, cfg, st, sealer, "playbook-wiring-token")
+	require.NotNil(t, deps.Playbooks)
+	books, err := deps.Playbooks.List(ctx, "", nil)
+	require.NoError(t, err)
+	require.Len(t, books, 4)
+}
+
+func TestBuildAPIDepsFailsWhenPlaybookCatalogCannotSync(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	cfg := config.Config{DataDir: dir}
+	st, err := store.Open(ctx, filepath.Join(dir, "rt.db"))
+	require.NoError(t, err)
+	require.NoError(t, st.Close())
+	sealer, err := secrets.New(bytes.Repeat([]byte{9}, 32))
+	require.NoError(t, err)
+
+	_, err = buildAPIDeps(cfg, st, sealer, "playbook-failure-token",
+		slog.New(slog.NewTextHandler(io.Discard, nil)))
+	require.ErrorContains(t, err, "sync playbook catalog")
 }

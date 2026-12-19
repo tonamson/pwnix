@@ -18,6 +18,7 @@ import (
 	"rtresearch/internal/approval"
 	"rtresearch/internal/artifacts"
 	"rtresearch/internal/domain"
+	"rtresearch/internal/playbooks"
 	"rtresearch/internal/policy"
 	"rtresearch/internal/secrets"
 	"rtresearch/internal/store"
@@ -59,6 +60,9 @@ func newV2TestEnv(t *testing.T) *v2TestEnv {
 	redactor := vault.NewRedactor()
 	vaultSvc := &vault.Service{Store: st, Sealer: sealer, Redactor: redactor, Now: nowFn}
 	fake := &fakeRunController{}
+	playbookSvc := playbooks.NewService(st, nowFn)
+	_, err = playbookSvc.SyncCatalog(ctx)
+	require.NoError(t, err)
 	srv := New(Deps{
 		Store:     st,
 		Sealer:    sealer,
@@ -70,6 +74,7 @@ func newV2TestEnv(t *testing.T) *v2TestEnv {
 		Verify:    &verify.Service{Store: st, Now: nowFn, MinLabReplays: 1},
 		Approvals: &approval.Service{Store: st, Now: nowFn},
 		Caps:      &policy.CapTracker{Store: st, Now: nowFn},
+		Playbooks: playbookSvc,
 	})
 	ts := httptest.NewServer(srv.Handler())
 	t.Cleanup(ts.Close)

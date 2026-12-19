@@ -72,7 +72,25 @@ func scanAttackStep(sc scanner) (domain.AttackStep, error) {
 }
 
 func (s *Store) listAttackSteps(ctx context.Context, where, arg string) ([]domain.AttackStep, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT `+attackStepCols+` FROM attack_steps WHERE `+where+` ORDER BY timestamp, id`, arg)
+	return s.listAttackStepsFiltered(ctx, where, arg, "", 0)
+}
+
+func (s *Store) listAttackStepsFiltered(ctx context.Context, where, arg, technique string, limit int) ([]domain.AttackStep, error) {
+	if limit < 0 {
+		return nil, fmt.Errorf("attack step limit must be non-negative")
+	}
+	q := `SELECT ` + attackStepCols + ` FROM attack_steps WHERE ` + where
+	args := []any{arg}
+	if technique != "" {
+		q += ` AND technique_id=?`
+		args = append(args, technique)
+	}
+	q += ` ORDER BY timestamp, id`
+	if limit > 0 {
+		q += ` LIMIT ?`
+		args = append(args, limit)
+	}
+	rows, err := s.db.QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -94,10 +112,22 @@ func (s *Store) ListAttackStepsByRun(ctx context.Context, runID string) ([]domai
 	return s.listAttackSteps(ctx, "run_id=?", runID)
 }
 
+// ListAttackStepsByRunFiltered lists a run's attack timeline with an optional
+// technique filter and SQL LIMIT so bounded API queries never load every row.
+func (s *Store) ListAttackStepsByRunFiltered(ctx context.Context, runID, technique string, limit int) ([]domain.AttackStep, error) {
+	return s.listAttackStepsFiltered(ctx, "run_id=?", runID, technique, limit)
+}
+
 // ListAttackStepsByEngagement lists all attack steps for an engagement ordered
 // by timestamp then id.
 func (s *Store) ListAttackStepsByEngagement(ctx context.Context, engagementID string) ([]domain.AttackStep, error) {
 	return s.listAttackSteps(ctx, "engagement_id=?", engagementID)
+}
+
+// ListAttackStepsByEngagementFiltered lists an engagement's attack timeline
+// with an optional technique filter and SQL LIMIT.
+func (s *Store) ListAttackStepsByEngagementFiltered(ctx context.Context, engagementID, technique string, limit int) ([]domain.AttackStep, error) {
+	return s.listAttackStepsFiltered(ctx, "engagement_id=?", engagementID, technique, limit)
 }
 
 // --- Persistence items ---

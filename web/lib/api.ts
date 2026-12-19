@@ -7,6 +7,8 @@ import type {
   KBSearchQuery,
   LogAuditExportQuery,
   LogEventsQuery,
+  PlaybooksQuery,
+  AttackStepsQuery,
   ReportsListQuery,
   SystemLogsQuery,
   UsageStatsQuery,
@@ -22,11 +24,13 @@ import type {
   Artifact,
   Asset,
   AssetInput,
+  AttackStep,
   AuditExportResponse,
   CampaignPolicy,
   CampaignPolicyInput,
   CaseItem,
   CaseStatus,
+  CleanupActionView,
   CloudAccount,
   CloudAccountInput,
   CloudCredential,
@@ -71,6 +75,11 @@ import type {
   NodeEdge,
   OastSettings,
   OastSettingsInput,
+  PersistenceItem,
+  PlaybookDetail,
+  PlaybookRun,
+  PlaybookRunInput,
+  PlaybookSummary,
   Policy,
   PolicyInput,
   PostSupervisorMessageResponse,
@@ -97,6 +106,7 @@ import type {
   ScopeRuleInput,
   Segment,
   SegmentInput,
+  StartPlaybookRunResponse,
   StatsOverview,
   SupervisorMessage,
   SupervisorThread,
@@ -114,6 +124,8 @@ export type {
   KBSearchQuery,
   LogAuditExportQuery,
   LogEventsQuery,
+  PlaybooksQuery,
+  AttackStepsQuery,
   ReportsListQuery,
   SystemLogsQuery,
   UsageStatsQuery,
@@ -1079,4 +1091,70 @@ export function getCuratorRun(
   options: ApiRequestOptions = {},
 ): Promise<CuratorRun> {
   return apiFetch<CuratorRun>(apiPaths.curatorRun(id), {signal: options.signal});
+}
+
+// ---------------------------------------------------------------------------
+// V2 U2 playbooks and ATT&CK timeline
+// ---------------------------------------------------------------------------
+
+export function listPlaybooks(
+  params: PlaybooksQuery = {},
+  options: ApiRequestOptions = {},
+): Promise<PlaybookSummary[]> {
+  return apiList<PlaybookSummary>(apiPaths.playbooks(params), options);
+}
+
+export function getPlaybook(
+  id: string,
+  options: ApiRequestOptions = {},
+): Promise<PlaybookDetail> {
+  return apiFetch<PlaybookDetail>(apiPaths.playbook(id), {signal: options.signal});
+}
+
+export function setPlaybookEnabled(id: string, enabled: boolean): Promise<{id: string; enabled: boolean}> {
+  return apiFetch<{id: string; enabled: boolean}>(apiPaths.playbookEnabled(id), jsonInit('PUT', {enabled}));
+}
+
+export function startPlaybookRun(
+  engagementId: string,
+  input: PlaybookRunInput,
+): Promise<StartPlaybookRunResponse> {
+  return apiFetch<StartPlaybookRunResponse>(apiPaths.engagementPlaybookRuns(engagementId), jsonInit('POST', input));
+}
+
+export function listRunPlaybookRuns(
+  runId: string,
+  options: ApiRequestOptions = {},
+): Promise<PlaybookRun[]> {
+  return apiList<PlaybookRun>(apiPaths.runPlaybookRuns(runId), options);
+}
+
+export function listRunAttackSteps(
+  runId: string,
+  params: AttackStepsQuery = {},
+  options: ApiRequestOptions = {},
+): Promise<AttackStep[]> {
+  return apiList<AttackStep>(apiPaths.runAttackSteps(runId, params), options);
+}
+
+export function listEngagementAttackSteps(
+  engagementId: string,
+  params: AttackStepsQuery = {},
+  options: ApiRequestOptions = {},
+): Promise<AttackStep[]> {
+  return apiList<AttackStep>(apiPaths.engagementAttackSteps(engagementId, params), options);
+}
+
+export function listRunPersistence(
+  runId: string,
+  options: ApiRequestOptions = {},
+): Promise<PersistenceItem[]> {
+  return apiList<PersistenceItem>(apiPaths.runPersistence(runId), options);
+}
+
+export function listRunCleanupActions(
+  runId: string,
+  options: ApiRequestOptions = {},
+): Promise<CleanupActionView[]> {
+  return apiList<CleanupActionView>(apiPaths.runCleanupActions(runId), options);
 }

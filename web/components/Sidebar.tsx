@@ -9,6 +9,7 @@ export type NavIconName =
   | 'dashboard'
   | 'engagements'
   | 'runs'
+  | 'playbooks'
   | 'topology'
   | 'vault'
   | 'findings'
@@ -45,6 +46,7 @@ export const NAV_GROUPS: NavGroup[] = [
     items: [
       {href: '/engagements', labelKey: 'engagements', icon: 'engagements'},
       {href: '/runs', labelKey: 'runs', icon: 'runs'},
+      {href: '/playbooks', labelKey: 'playbooks', icon: 'playbooks'},
       {href: '/topology', labelKey: 'topology', icon: 'topology'},
       {href: '/vault', labelKey: 'vault', icon: 'vault'},
       {href: '/findings', labelKey: 'findings', icon: 'findings'},
@@ -165,6 +167,13 @@ function NavIcon({name}: {name: NavIconName}) {
         <svg {...common}>
           <circle cx="12" cy="12" r="9" />
           <path d="M10 8.5l5 3.5-5 3.5z" />
+        </svg>
+      );
+    case 'playbooks':
+      return (
+        <svg {...common}>
+          <path d="M5 4h11a3 3 0 0 1 3 3v13H8a3 3 0 0 1-3-3z" />
+          <path d="M8 4v13a3 3 0 0 0 3 3M12 9h4M12 13h4" />
         </svg>
       );
     case 'topology':

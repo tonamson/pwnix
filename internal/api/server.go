@@ -15,6 +15,7 @@ import (
 	"rtresearch/internal/engine"
 	"rtresearch/internal/kb"
 	"rtresearch/internal/oast"
+	"rtresearch/internal/playbooks"
 	"rtresearch/internal/policy"
 	"rtresearch/internal/providers"
 	"rtresearch/internal/secrets"
@@ -38,6 +39,10 @@ type RunController interface {
 	StopRun(ctx context.Context, runID string) error
 	EnqueueSupervisorTurn(ctx context.Context, threadID, messageID string) (string, error)
 	EnqueueSessionOp(ctx context.Context, op engine.SessionOpPayload) (string, error)
+	// StartPlaybookRun creates an engine run from a compiled ATT&CK playbook.
+	// The API never auto-approves tool actions; per-node policy and approvals
+	// stay enforced by the worker.
+	StartPlaybookRun(ctx context.Context, engagementID, playbookName, version, paramsJSON, origin string) (*domain.Run, *domain.PlaybookRun, error)
 }
 
 // LabCommander enqueues Phase 3 lab service stop jobs on rtd's SQLite queue.
@@ -78,6 +83,9 @@ type Deps struct {
 	KBPacks *curator.OfflinePackStore
 	// KBRefresh enqueues kb_pack_refresh jobs on the shared queue.
 	KBRefresh KBRefreshEnqueuer
+	// Playbooks backs the U2 playbook catalog/run routes. Nil fails closed
+	// with 503 for catalog reads and run creation.
+	Playbooks *playbooks.Service
 }
 
 type Server struct {
@@ -123,6 +131,8 @@ func New(deps Deps) *Server {
 			pr.Get("/{id}/scope-rules", s.listScopeRules)
 			pr.Post("/{id}/scope-rules", s.createScopeRule)
 			pr.Delete("/{id}/scope-rules/{ruleID}", s.deleteScopeRule)
+			pr.Post("/{id}/playbook-runs", s.startPlaybookRun)
+			pr.Get("/{id}/attack-steps", s.listEngagementAttackSteps)
 			pr.Get("/{id}/policy", s.getPolicy)
 			pr.Put("/{id}/policy", s.updatePolicy)
 			pr.Get("/{id}/policy/campaign", s.getCampaignPolicy)
@@ -185,6 +195,15 @@ func New(deps Deps) *Server {
 			pr.Get("/{id}/report/export", s.exportRunReport)
 			pr.Get("/{id}/events", s.runEvents)
 			pr.Get("/{id}/findings", s.listRunFindings)
+			pr.Get("/{id}/playbook-runs", s.listRunPlaybookRuns)
+			pr.Get("/{id}/attack-steps", s.listRunAttackSteps)
+			pr.Get("/{id}/persistence", s.listRunPersistence)
+			pr.Get("/{id}/cleanup-actions", s.listRunCleanupActions)
+		})
+		pr.Route("/api/v1/playbooks", func(pr chi.Router) {
+			pr.Get("/", s.listPlaybooks)
+			pr.Get("/{id}", s.getPlaybook)
+			pr.Put("/{id}/enabled", s.setPlaybookEnabled)
 		})
 		pr.Get("/api/v1/reports", s.listReports)
 		pr.Route("/api/v1/settings/rate-limits", func(pr chi.Router) {

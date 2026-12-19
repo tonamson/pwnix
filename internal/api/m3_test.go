@@ -44,24 +44,35 @@ type sessionOpCall struct {
 	Op engine.SessionOpPayload
 }
 
+type startPlaybookRunCall struct {
+	EngagementID string
+	Playbook     string
+	Version      string
+	ParamsJSON   string
+	Origin       string
+}
+
 // fakeRunController records calls from the API and returns configured results.
 type fakeRunController struct {
 	mu sync.Mutex
 
-	startCalls   []startRunCall
-	pauseCalls   []string
-	resumeCalls  []string
-	stopCalls    []string
-	enqueueCalls []enqueueSupervisorCall
-	sessionCalls []sessionOpCall
+	startCalls    []startRunCall
+	playbookCalls []startPlaybookRunCall
+	pauseCalls    []string
+	resumeCalls   []string
+	stopCalls     []string
+	enqueueCalls  []enqueueSupervisorCall
+	sessionCalls  []sessionOpCall
 
-	startResult *domain.Run
-	startErr    error
-	pauseErr    error
-	resumeErr   error
-	stopErr     error
-	jobID       string
-	enqueueErr  error
+	startResult    *domain.Run
+	startErr       error
+	playbookRunID  string
+	playbookRunErr error
+	pauseErr       error
+	resumeErr      error
+	stopErr        error
+	jobID          string
+	enqueueErr     error
 }
 
 func (f *fakeRunController) StartRun(_ context.Context, engagementID, goal, origin, modelRouting string) (*domain.Run, error) {
@@ -80,6 +91,39 @@ func (f *fakeRunController) StartRun(_ context.Context, engagementID, goal, orig
 		ID: "fake-run", EngagementID: engagementID, Goal: goal, Origin: origin,
 		Status: domain.RunQueued, ModelRoutingJSON: modelRouting, CreatedAt: time.Now().UTC(),
 	}, nil
+}
+
+func (f *fakeRunController) StartPlaybookRun(_ context.Context, engagementID, playbookName, version, paramsJSON, origin string) (*domain.Run, *domain.PlaybookRun, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.playbookCalls = append(f.playbookCalls, startPlaybookRunCall{
+		EngagementID: engagementID, Playbook: playbookName, Version: version,
+		ParamsJSON: paramsJSON, Origin: origin,
+	})
+	if f.playbookRunErr != nil {
+		return nil, nil, f.playbookRunErr
+	}
+	run := &domain.Run{
+		ID: "fake-playbook-run", EngagementID: engagementID, Goal: playbookName,
+		Origin: origin, Status: domain.RunQueued, ModelRoutingJSON: "{}", CreatedAt: time.Now().UTC(),
+	}
+	if f.startResult != nil && f.startResult.ID != "" {
+		run = f.startResult
+	}
+	playbookRunID := f.playbookRunID
+	if playbookRunID == "" {
+		playbookRunID = "fake-playbook-run-row"
+	}
+	return run, &domain.PlaybookRun{
+		ID: playbookRunID, RunID: run.ID, EngagementID: engagementID,
+		Status: domain.PlaybookRunPending,
+	}, nil
+}
+
+func (f *fakeRunController) playbookCallsSnapshot() []startPlaybookRunCall {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]startPlaybookRunCall(nil), f.playbookCalls...)
 }
 
 func (f *fakeRunController) PauseRun(_ context.Context, runID string) error {
