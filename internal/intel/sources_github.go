@@ -85,7 +85,11 @@ func (s *Sources) SearchGHSACursor(ctx context.Context, q GHSAQuery, token strin
 	for _, adv := range payload {
 		out = append(out, normalizeGHSA(adv))
 	}
-	return out, ghsaLinkNextCursor(headers.Values("Link")), nil
+	next, err := ghsaLinkNextCursor(headers.Values("Link"))
+	if err != nil {
+		return nil, "", err
+	}
+	return out, next, nil
 }
 
 // maxGHSACursorLen bounds the opaque pagination cursor accepted from callers
@@ -113,8 +117,10 @@ func normalizeGHSACursor(raw string) (string, error) {
 
 // ghsaLinkNextCursor extracts the after= cursor from a rel="next" Link header.
 // It accepts multiple link values, quoted or unquoted rel parameters, and
-// absolute or relative URLs. Missing or malformed links yield an empty cursor.
-func ghsaLinkNextCursor(headers []string) string {
+// absolute or relative URLs. Missing or structurally malformed links yield an
+// empty cursor; a next cursor that violates the length/character bound is an
+// error so pagination cannot silently skip unseen pages.
+func ghsaLinkNextCursor(headers []string) (string, error) {
 	for _, header := range headers {
 		for _, ref := range parseLinkHeader(header) {
 			if !linkRelMatches(ref.rel, "next") {
@@ -130,12 +136,12 @@ func ghsaLinkNextCursor(headers []string) string {
 			}
 			next, err := normalizeGHSACursor(after)
 			if err != nil {
-				continue
+				return "", err
 			}
-			return next
+			return next, nil
 		}
 	}
-	return ""
+	return "", nil
 }
 
 type linkRef struct {

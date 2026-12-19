@@ -2511,7 +2511,6 @@ func TestPipelineGHSALegacyBacklogPageIgnored(t *testing.T) {
 			WindowStart: now.Add(-48 * time.Hour),
 			WindowEnd:   now,
 			NextPage:    6,
-			Pending:     []string{"CVE-2026-7777"},
 		},
 	}})
 	require.NoError(t, err)
@@ -2519,21 +2518,36 @@ func TestPipelineGHSALegacyBacklogPageIgnored(t *testing.T) {
 		Source: sourceBacklog, CursorJSON: string(raw), UpdatedAt: now,
 	}))
 
-	rec := testRecord(now, "CVE-2026-7777", nil)
-	rec.Source = "github_advisory"
-	rec.Published = now.Add(-2 * time.Hour)
-	rec.Updated = now.Add(-time.Hour)
+	makeRec := func(id string) intel.CVERecord {
+		rec := testRecord(now, id, nil)
+		rec.Source = "github_advisory"
+		rec.Published = now.Add(-2 * time.Hour)
+		rec.Updated = now.Add(-time.Hour)
+		return rec
+	}
 	var cursors []string
 	env.adapter.ghsaCursorFn = func(ctx context.Context, q intel.GHSAQuery, token string) ([]intel.CVERecord, string, error) {
 		cursors = append(cursors, q.After)
-		return []intel.CVERecord{rec}, "", nil
+		switch q.After {
+		case "":
+			return []intel.CVERecord{makeRec("CVE-2026-7701"), makeRec("CVE-2026-7702")}, "legacy-page-2", nil
+		case "legacy-page-2":
+			return []intel.CVERecord{makeRec("CVE-2026-7703"), makeRec("CVE-2026-7704")}, "", nil
+		default:
+			return nil, "", nil
+		}
 	}
 
 	run, err := env.p.Run(ctx, "", "manual")
 	require.NoError(t, err)
 	require.Equal(t, domain.KBCurationStatusCompleted, run.Status)
-	assert.Equal(t, []string{""}, cursors, "legacy next_page must be ignored; refetch from the first cursor page")
-	assert.Equal(t, 1, parseCounters(t, run).Processed)
+	assert.Equal(t, []string{"", "legacy-page-2"}, cursors, "legacy next_page must be ignored; cursor pages must still be fetched")
+	counters := parseCounters(t, run)
+	assert.Equal(t, 4, counters.Discovered)
+	assert.Equal(t, 4, counters.Processed, "unseen later cursor pages must not be marked completed")
+	_, _, total, err := countKVEs(env)
+	require.NoError(t, err)
+	assert.Equal(t, 4, total)
 	cur, err := env.st.GetKBCursor(ctx, SourceGHSA)
 	require.NoError(t, err)
 	var st SourceCursorState

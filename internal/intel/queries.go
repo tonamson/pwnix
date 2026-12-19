@@ -478,10 +478,11 @@ func (s *Service) ghsaSearchPage(ctx context.Context, q GHSAQuery) ([]CVERecord,
 				if err != nil {
 					return ghsaPagePayload{}, err
 				}
-				// A malformed or oversized upstream cursor ends pagination
-				// rather than being persisted.
+				// A malformed or oversized upstream cursor must surface as a
+				// continuation failure rather than silently ending pagination
+				// (which would advance the watermark past unseen pages).
 				if next, err = normalizeGHSACursor(next); err != nil {
-					next = ""
+					return ghsaPagePayload{}, err
 				}
 				return ghsaPagePayload{Records: recs, NextCursor: next}, nil
 			}

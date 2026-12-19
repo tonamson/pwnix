@@ -102,6 +102,11 @@ type discoverySource struct {
 	ContinuationFailures int
 	FetchedComplete      bool
 	ContinuationStarted  bool
+	// LegacyRestart marks a resumed source whose persisted progress used the
+	// obsolete page-number continuation. Candidate IDs absent from the pending
+	// set must not be treated as already processed: later cursor pages were
+	// never fetched under the broken page scheme.
+	LegacyRestart bool
 }
 
 type discoveryCandidate struct {
@@ -337,7 +342,7 @@ func (s *pipelineRun) discover(ctx context.Context, maxItems int) (*discoveryRes
 			return disc, out, nil
 		}
 		if src.OK && !src.Stale && !src.Disabled {
-			if src.ResumedBacklog && !src.ContinuationStarted && !src.FetchedComplete {
+			if src.ResumedBacklog && !src.ContinuationStarted && !src.LegacyRestart && !src.FetchedComplete {
 				// A resumed batch re-queried from the start of the window: any
 				// candidate returned by the source but absent from the persisted
 				// pending set was already processed by an earlier run.
@@ -768,10 +773,15 @@ func (s *pipelineRun) discoverGHSA(ctx context.Context, disc *discoveryResult, s
 		if src.NextAfter != "" {
 			startCursor = src.NextAfter
 			src.ContinuationStarted = true
+		} else if src.NextPage > 0 {
+			// Broken page-based backlog: later cursor pages were never
+			// fetched, so absent-from-pending must NOT be treated as
+			// processed.
+			src.LegacyRestart = true
 		}
 		// Legacy backlogs persisted a page number, which GitHub's advisories
 		// endpoint ignores. Restart those windows from the first cursor page;
-		// dedupe by CVE ID keeps already-processed records from recurring.
+		// already-curated records may recur once, but unseen pages are kept.
 		src.NextPage = 0
 	}
 	cursor := startCursor

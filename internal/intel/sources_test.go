@@ -602,6 +602,99 @@ func TestGitHubAdvisoryCursorPagination(t *testing.T) {
 	require.ErrorIs(t, err, ErrBlocked)
 }
 
+func TestGitHubAdvisoryLinkCursorVariants(t *testing.T) {
+	page := `[{
+	  "ghsa_id": "GHSA-aaaa-bbbb-0001",
+	  "cve_id": "CVE-2026-0001",
+	  "summary": "first page",
+	  "published_at": "2026-04-01T00:00:00Z",
+	  "updated_at": "2026-04-02T00:00:00Z"
+	}]`
+	cases := []struct {
+		name         string
+		links        func(base string) []string
+		want         string
+		wantRawAfter string
+		wantErr      string
+	}{
+		{
+			name: "absolute-url",
+			links: func(base string) []string {
+				return []string{fmt.Sprintf(`<%s/advisories?per_page=1&after=abs-cursor>; rel="next"`, base)}
+			},
+			want: "abs-cursor",
+		},
+		{
+			name: "percent-encoded",
+			links: func(base string) []string {
+				return []string{fmt.Sprintf(`<%s/advisories?after=abc%%2Bdef%%3D>; rel="next"`, base)}
+			},
+			want:         "abc+def=",
+			wantRawAfter: "after=abc%2Bdef%3D",
+		},
+		{
+			name: "unquoted-rel",
+			links: func(base string) []string {
+				return []string{fmt.Sprintf(`<%s/advisories?after=plain-cursor>; rel=next`, base)}
+			},
+			want: "plain-cursor",
+		},
+		{
+			name: "multiple-header-values",
+			links: func(base string) []string {
+				return []string{
+					fmt.Sprintf(`<%s/advisories?after=prev-cursor>; rel="prev"`, base),
+					fmt.Sprintf(`<%s/advisories?after=multi-cursor>; rel="next"`, base),
+				}
+			},
+			want: "multi-cursor",
+		},
+		{
+			name: "oversized-next",
+			links: func(base string) []string {
+				return []string{fmt.Sprintf(`<%s/advisories?after=%s>; rel="next"`, base, strings.Repeat("x", maxGHSACursorLen+1))}
+			},
+			wantErr: "cursor too long",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var srv *httptest.Server
+			var gotAfter, gotRaw []string
+			srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				after := r.URL.Query().Get("after")
+				gotAfter = append(gotAfter, after)
+				gotRaw = append(gotRaw, r.URL.RawQuery)
+				if after == "" {
+					for _, link := range tc.links(srv.URL) {
+						w.Header().Add("Link", link)
+					}
+					_, _ = w.Write([]byte(page))
+					return
+				}
+				_, _ = w.Write([]byte(`[]`))
+			}))
+			defer srv.Close()
+			s := newAdapterSources()
+			s.GitHubBaseURL = srv.URL
+			_, next, err := s.SearchGHSACursor(context.Background(), GHSAQuery{PerPage: 1}, "")
+			if tc.wantErr != "" {
+				require.ErrorContains(t, err, tc.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tc.want, next)
+			_, next, err = s.SearchGHSACursor(context.Background(), GHSAQuery{PerPage: 1, After: next}, "")
+			require.NoError(t, err)
+			require.Empty(t, next)
+			require.Equal(t, []string{"", tc.want}, gotAfter)
+			if tc.wantRawAfter != "" {
+				require.Contains(t, gotRaw[1], tc.wantRawAfter)
+			}
+		})
+	}
+}
+
 func TestKEVAdapter(t *testing.T) {
 	fixture := `{
 	  "title": "CISA Known Exploited Vulnerabilities Catalog",

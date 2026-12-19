@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -233,5 +234,17 @@ func TestGHSACursorPageCacheQuotaAndFallback(t *testing.T) {
 
 		_, _, _, err = env.svc.GHSAAdvisoriesPage(ctx, GHSAQuery{PerPage: 10, After: "cursor-2"})
 		require.ErrorContains(t, err, "cursor pagination unsupported")
+	})
+
+	t.Run("oversized upstream cursor surfaces error", func(t *testing.T) {
+		env := newTestEnv(t)
+		cursorAdapter := &ghsaCursorFake{fakeAdapter: env.adapter}
+		cursorAdapter.fn = func(ctx context.Context, q GHSAQuery, token string) ([]CVERecord, string, error) {
+			return []CVERecord{{CVEID: "CVE-2026-1111", ID: "GHSA-aaaa-bbbb-cccc"}}, strings.Repeat("x", maxGHSACursorLen+1), nil
+		}
+		env.svc.Providers[domain.IntelProviderGitHub] = cursorAdapter
+
+		_, _, _, err := env.svc.GHSAAdvisoriesPage(ctx, GHSAQuery{PerPage: 10})
+		require.ErrorContains(t, err, "cursor too long")
 	})
 }
