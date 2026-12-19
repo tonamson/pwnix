@@ -48,12 +48,20 @@ func Open(ctx context.Context, path string) (*Store, error) {
 		_ = db.Close()
 		return nil, fmt.Errorf("ping sqlite: %w", err)
 	}
+	if err := validateMigrationSequence(migrationsFS, "migrations"); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("validate migrations: %w", err)
+	}
 	goose.SetBaseFS(migrationsFS)
 	if err := goose.SetDialect("sqlite3"); err != nil {
 		_ = db.Close()
 		return nil, err
 	}
 	if err := goose.UpContext(ctx, db, "migrations"); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("migrate: %w", err)
+	}
+	if err := verifyRequiredMigrationPredecessor(ctx, db, 19, 18); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("migrate: %w", err)
 	}
