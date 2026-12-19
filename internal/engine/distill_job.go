@@ -31,6 +31,7 @@ const (
 	distillBatchCap           = 50
 	distillCandidateScanLimit = 100
 	distillRunHistoryLimit    = 20
+	distillRunPageLimit       = 50
 	distillMaxRunIDLen        = 128
 	distillRunErrorMaxRunes   = 500
 	distillSQLTimeLayout      = "2006-01-02T15:04:05.000000000Z"
@@ -49,6 +50,8 @@ const (
 type DistillSourceHasher interface {
 	ComputeSourceHash(ctx context.Context, cveID string) (string, error)
 }
+
+var _ DistillSourceHasher = (*distill.Service)(nil)
 
 var distillJobCVEPattern = regexp.MustCompile(`^CVE-[0-9]{4}-[0-9]{4,}$`)
 
@@ -162,6 +165,7 @@ func (e *Engine) EnqueueDistill(ctx context.Context, cveID, trigger, runID strin
 	if err != nil {
 		return "", false, fmt.Errorf("engine: encode cve_distill job payload: %w", err)
 	}
+	enqueuedAt := time.Now().UTC()
 	e.distillEnqueueMu.Lock()
 	defer e.distillEnqueueMu.Unlock()
 	if atomicQ, ok := e.Queue.(distillAtomicEnqueuer); ok {
@@ -170,7 +174,7 @@ func (e *Engine) EnqueueDistill(ctx context.Context, cveID, trigger, runID strin
 			return "", false, fmt.Errorf("engine: enqueue cve_distill job: %w", qerr)
 		}
 		if created {
-			e.markDistillDocPending(ctx, p)
+			e.markDistillDocPending(ctx, p, enqueuedAt)
 		}
 		return id, created, nil
 	}
@@ -191,7 +195,7 @@ func (e *Engine) EnqueueDistill(ctx context.Context, cveID, trigger, runID strin
 	if qerr != nil {
 		return "", false, fmt.Errorf("engine: enqueue cve_distill job: %w", qerr)
 	}
-	e.markDistillDocPending(ctx, p)
+	e.markDistillDocPending(ctx, p, enqueuedAt)
 	return id, true, nil
 }
 
@@ -342,9 +346,18 @@ func (e *Engine) finalizeAbandonedDistillRuns(ctx context.Context, active []stor
 			activeRuns[strings.TrimSpace(p.RunID)] = struct{}{}
 		}
 	}
-	runs, _, err := e.Store.ListDistillRuns(ctx, distillRunHistoryLimit, 0)
-	if err != nil {
-		return fmt.Errorf("engine: list distiller runs: %w", err)
+	runs := make([]domain.DistillRun, 0, distillRunPageLimit)
+	offset := 0
+	for {
+		page, total, lerr := e.Store.ListDistillRuns(ctx, distillRunPageLimit, offset)
+		if lerr != nil {
+			return fmt.Errorf("engine: list distiller runs: %w", lerr)
+		}
+		runs = append(runs, page...)
+		if len(page) == 0 || offset+len(page) >= total {
+			break
+		}
+		offset += len(page)
 	}
 	now := e.now()
 	for _, run := range runs {
@@ -357,14 +370,30 @@ func (e *Engine) finalizeAbandonedDistillRuns(ctx context.Context, active []stor
 		if run.UpdatedAt.IsZero() || now.Sub(run.UpdatedAt) < distillRunAbandonAfter {
 			continue
 		}
+		var requestedIDs []string
+		if err := json.Unmarshal([]byte(run.CVEIDsJSON), &requestedIDs); err != nil {
+			requestedIDs = nil
+		}
+		requested := len(requestedIDs)
+		terminal := run.DocsCompiled + run.DocsSkipped + run.DocsFailed
+		if requested == 0 {
+			requested = terminal
+		}
 		status := domain.DistillRunCompleted
+		abandoned := requested == 0 || terminal < requested
 		switch {
+		case terminal == 0:
+			status = domain.DistillRunFailed
+			abandoned = true
+		case terminal < requested:
+			status = domain.DistillRunPartial
 		case run.DocsFailed > 0 && run.DocsCompiled+run.DocsSkipped > 0:
 			status = domain.DistillRunPartial
-		case run.DocsFailed > 0,
-			run.DocsCompiled+run.DocsSkipped+run.DocsFailed == 0:
+		case run.DocsFailed > 0:
 			status = domain.DistillRunFailed
-			run.Error = "run abandoned without active jobs"
+		}
+		if abandoned {
+			run.Error = "run abandoned before all requested CVEs completed"
 		}
 		run.Status = status
 		run.CompletedAt = now
@@ -388,14 +417,23 @@ func (e *Engine) ScheduleDistill(ctx context.Context) (int, error) {
 	if e.Queue == nil {
 		return 0, errors.New("engine: queue is not configured")
 	}
-	if e.Distiller == nil {
-		return 0, nil
-	}
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	if err := ctx.Err(); err != nil {
 		return 0, err
+	}
+	active, err := e.Store.ListActiveJobsByKind(ctx, JobKindCVEDistill)
+	if err != nil {
+		return 0, fmt.Errorf("engine: list active cve_distill jobs: %w", err)
+	}
+	// Lost runs are repaired even while the scheduler is disabled, paused,
+	// backlogged or has no distiller wired.
+	if err := e.finalizeAbandonedDistillRuns(ctx, active); err != nil {
+		return 0, err
+	}
+	if e.Distiller == nil {
+		return 0, nil
 	}
 	settings, err := e.Store.GetDistillSettings(ctx)
 	if err != nil {
@@ -415,15 +453,8 @@ func (e *Engine) ScheduleDistill(ctx context.Context) (int, error) {
 	if batchSize > distillBatchCap {
 		batchSize = distillBatchCap
 	}
-	active, err := e.Store.ListActiveJobsByKind(ctx, JobKindCVEDistill)
-	if err != nil {
-		return 0, fmt.Errorf("engine: list active cve_distill jobs: %w", err)
-	}
 	if len(active) >= maxBacklog {
 		return 0, nil
-	}
-	if err := e.finalizeAbandonedDistillRuns(ctx, active); err != nil {
-		return 0, err
 	}
 	capacity := maxBacklog - len(active)
 	if capacity < batchSize {
@@ -490,7 +521,7 @@ func (e *Engine) ScheduleDistill(ctx context.Context) (int, error) {
 					continue
 				}
 			}
-			if doc.Status == domain.DistillStatusStale && !distillBackoffElapsed(doc, time.Now().UTC(), nil) {
+			if doc.Status == domain.DistillStatusStale && !distillBackoffElapsed(doc, e.now(), nil) {
 				continue
 			}
 		}
@@ -499,6 +530,14 @@ func (e *Engine) ScheduleDistill(ctx context.Context) (int, error) {
 				continue
 			}
 			if average > remaining {
+				if enqueued == 0 {
+					// A positive remainder smaller than one document is an
+					// exhausted window, not a permanent stall.
+					if uerr := e.Store.UpdateDistillSettingsLastRun(ctx, e.now()); uerr != nil {
+						return 0, fmt.Errorf("engine: advance distiller budget anchor: %w", uerr)
+					}
+					return 0, nil
+				}
 				break
 			}
 		}
@@ -567,48 +606,86 @@ func distillBackoffElapsed(doc *domain.DistillDoc, now time.Time, maxAttempts *i
 
 // markStaleDistillDocs flags ready documents whose model, prompt, schema or
 // local source bundle changed. Verified documents are never auto-marked.
-// Source hashing is bounded to one scheduler page per tick.
+// Ready docs are scanned with keyset pagination so every page is checked, not
+// only the first updated_at page.
 func (e *Engine) markStaleDistillDocs(ctx context.Context, settings *domain.DistillSettings) (int, error) {
-	docs, err := e.Store.ListDistillDocsByStatus(ctx, domain.DistillStatusReady, distillCandidateScanLimit)
-	if err != nil {
-		return 0, fmt.Errorf("engine: list ready distill docs: %w", err)
-	}
 	var hasher DistillSourceHasher
 	if h, ok := e.Distiller.(DistillSourceHasher); ok {
 		hasher = h
 	}
 	marked := 0
-	for i := range docs {
-		doc := docs[i]
-		if doc.EffectiveTrust() == domain.KnowledgeTrustVerified {
-			continue
+	lastUpdated, lastID := "", ""
+	for {
+		query := `SELECT id, cve_id, model, prompt_version, schema_version, source_hash,
+			last_run_id, attempts, updated_at FROM cve_distill_docs
+			WHERE status='ready' AND trust<>'verified'`
+		args := []any{}
+		if lastID != "" {
+			query += ` AND (updated_at>? OR (updated_at=? AND id>?))`
+			args = append(args, lastUpdated, lastUpdated, lastID)
 		}
-		stale := doc.Model != strings.TrimSpace(settings.Model) ||
-			doc.PromptVersion != settings.PromptVersion ||
-			doc.SchemaVersion != domain.DistillSchemaVersion
-		if !stale && hasher != nil {
-			hash, herr := hasher.ComputeSourceHash(ctx, doc.CVEID)
-			if herr == nil && hash != "" && hash != doc.SourceHash {
-				stale = true
+		query += ` ORDER BY updated_at, id LIMIT ?`
+		args = append(args, distillRunPageLimit)
+		rows, err := e.Store.DB().QueryContext(ctx, query, args...)
+		if err != nil {
+			return marked, fmt.Errorf("engine: list ready distill docs: %w", err)
+		}
+		type readyDoc struct {
+			id, cveID, model, prompt, schema, sourceHash, lastRunID, updated string
+			attempts                                                         int
+		}
+		page := make([]readyDoc, 0, distillRunPageLimit)
+		for rows.Next() {
+			var d readyDoc
+			if err := rows.Scan(&d.id, &d.cveID, &d.model, &d.prompt, &d.schema,
+				&d.sourceHash, &d.lastRunID, &d.attempts, &d.updated); err != nil {
+				_ = rows.Close()
+				return marked, fmt.Errorf("engine: scan ready distill doc: %w", err)
 			}
+			page = append(page, d)
 		}
-		if !stale {
-			continue
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return marked, fmt.Errorf("engine: list ready distill docs: %w", err)
 		}
-		if err := e.Store.UpdateDistillDocState(ctx, domain.DistillDoc{
-			ID:        doc.ID,
-			CVEID:     doc.CVEID,
-			Status:    domain.DistillStatusStale,
-			Attempts:  doc.Attempts,
-			LastError: "source or model changed since compile",
-			LastRunID: doc.LastRunID,
-			CreatedAt: doc.CreatedAt,
-		}); err != nil {
-			return marked, fmt.Errorf("engine: mark distill doc %s stale: %w", doc.CVEID, err)
+		_ = rows.Close()
+		if len(page) == 0 {
+			return marked, nil
 		}
-		marked++
+		for _, doc := range page {
+			lastUpdated, lastID = doc.updated, doc.id
+			stale := doc.model != strings.TrimSpace(settings.Model) ||
+				doc.prompt != settings.PromptVersion ||
+				doc.schema != domain.DistillSchemaVersion
+			if !stale && hasher != nil {
+				hash, herr := hasher.ComputeSourceHash(ctx, doc.cveID)
+				if herr != nil {
+					// Retry on a later tick instead of caching a failure.
+					slog.Default().Warn("distill source hash unavailable; drift rescan deferred",
+						"cve_id", doc.cveID, "error", herr)
+				} else if hash != "" && hash != doc.sourceHash {
+					stale = true
+				}
+			}
+			if !stale {
+				continue
+			}
+			if err := e.Store.UpdateDistillDocState(ctx, domain.DistillDoc{
+				ID:        doc.id,
+				CVEID:     doc.cveID,
+				Status:    domain.DistillStatusStale,
+				Attempts:  doc.attempts,
+				LastError: "source or model changed since compile",
+				LastRunID: doc.lastRunID,
+			}); err != nil {
+				return marked, fmt.Errorf("engine: mark distill doc %s stale: %w", doc.cveID, err)
+			}
+			marked++
+		}
+		if len(page) < distillRunPageLimit {
+			return marked, nil
+		}
 	}
-	return marked, nil
 }
 
 // enqueueDistillAuto is the scheduler path: an active cve_distill job for the
@@ -632,6 +709,7 @@ func (e *Engine) enqueueDistillAuto(ctx context.Context, cveID string) (bool, er
 		}
 		return strings.EqualFold(strings.TrimSpace(existing.CVEID), p.CVEID)
 	}
+	enqueuedAt := time.Now().UTC()
 	e.distillEnqueueMu.Lock()
 	defer e.distillEnqueueMu.Unlock()
 	if atomicQ, ok := e.Queue.(distillAtomicEnqueuer); ok {
@@ -640,7 +718,7 @@ func (e *Engine) enqueueDistillAuto(ctx context.Context, cveID string) (bool, er
 			return false, fmt.Errorf("engine: enqueue cve_distill job: %w", qerr)
 		}
 		if created {
-			e.markDistillDocPending(ctx, p)
+			e.markDistillDocPending(ctx, p, enqueuedAt)
 		}
 		return created, nil
 	}
@@ -656,7 +734,7 @@ func (e *Engine) enqueueDistillAuto(ctx context.Context, cveID string) (bool, er
 	if _, qerr := e.Queue.Enqueue(ctx, JobKindCVEDistill, raw, e.now()); qerr != nil {
 		return false, fmt.Errorf("engine: enqueue cve_distill job: %w", qerr)
 	}
-	e.markDistillDocPending(ctx, p)
+	e.markDistillDocPending(ctx, p, enqueuedAt)
 	return true, nil
 }
 
@@ -941,6 +1019,24 @@ func (e *Engine) recordDistillRunResult(ctx context.Context, runID string, skipp
 		return nil
 	}
 	return e.Store.WithImmediateTx(ctx, func(conn *sql.Conn) error {
+		var priorCompiled, priorSkipped, priorFailed int
+		var priorCVEIDs string
+		if err := conn.QueryRowContext(ctx, `SELECT docs_compiled, docs_skipped, docs_failed,
+			cve_ids_json FROM cve_distill_runs WHERE id=?`, runID).
+			Scan(&priorCompiled, &priorSkipped, &priorFailed, &priorCVEIDs); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return store.ErrNotFound
+			}
+			return err
+		}
+		var priorIDs []string
+		if json.Unmarshal([]byte(priorCVEIDs), &priorIDs) == nil && len(priorIDs) > 0 {
+			if priorCompiled+priorSkipped+priorFailed >= len(priorIDs) {
+				// The run is already fully accounted. A retry (for example
+				// after a failed event append) must not increment again.
+				return nil
+			}
+		}
 		res, err := conn.ExecContext(ctx, `UPDATE cve_distill_runs SET
 			docs_compiled=docs_compiled+?, docs_skipped=docs_skipped+?, docs_failed=docs_failed+?,
 			tokens_input=tokens_input+?, tokens_output=tokens_output+?,
@@ -992,30 +1088,33 @@ func (e *Engine) recordDistillRunResult(ctx context.Context, runID string, skipp
 }
 
 // markDistillDocPending records the queue transition without touching visible
-// content. State updates are best effort: a missing local KB CVE cannot own a
-// placeholder row, and enqueue must not depend on the KB being complete.
-func (e *Engine) markDistillDocPending(ctx context.Context, p CVEDistillJobPayload) {
+// content. The conditional update will not overwrite a worker that already
+// moved the doc to running/failed, so a fast consumer cannot be clobbered by
+// the enqueue path. Missing local KB CVEs cannot own a placeholder row.
+func (e *Engine) markDistillDocPending(ctx context.Context, p CVEDistillJobPayload, enqueuedAt time.Time) {
 	if e == nil || e.Store == nil {
 		return
 	}
+	now := time.Now().UTC()
+	stamp := now.Format(distillSQLTimeLayout)
 	doc, err := e.Store.GetDistillDocByCVE(ctx, p.CVEID)
 	switch {
 	case err == nil:
-		if doc.Status.Visible() || doc.Status == domain.DistillStatusPending {
+		if doc.Status == domain.DistillStatusRunning || doc.Status.Visible() {
 			return
 		}
-		_ = e.Store.UpdateDistillDocState(ctx, domain.DistillDoc{
-			ID: doc.ID, CVEID: doc.CVEID, Status: domain.DistillStatusPending,
-			Attempts: doc.Attempts, LastError: doc.LastError, LastRunID: doc.LastRunID,
-			CreatedAt: doc.CreatedAt,
-		})
+		_, _ = e.Store.DB().ExecContext(ctx, `UPDATE cve_distill_docs
+			SET status='pending', updated_at=?
+			WHERE id=? AND status IN ('pending','failed','needs_review') AND updated_at < ?`,
+			stamp, doc.ID, enqueuedAt.UTC().Format(distillSQLTimeLayout))
 	case errors.Is(err, store.ErrNotFound):
 		if _, kerr := e.Store.GetKBEntry(ctx, p.CVEID); kerr != nil {
 			return
 		}
-		_ = e.Store.UpdateDistillDocState(ctx, domain.DistillDoc{
-			CVEID: p.CVEID, Status: domain.DistillStatusPending,
-		})
+		_, _ = e.Store.DB().ExecContext(ctx, `INSERT INTO cve_distill_docs
+			(id,cve_id,status,version,created_at,updated_at) VALUES (?,?,'pending',1,?,?)
+			ON CONFLICT(cve_id) DO NOTHING`,
+			"kdoc_"+uuid.NewString(), p.CVEID, stamp, stamp)
 	}
 }
 

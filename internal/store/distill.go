@@ -1068,6 +1068,24 @@ func (s *Store) ListDistillCandidateCVEs(ctx context.Context, limit int) ([]stri
 				}
 				due = !updated.Add(backoff).After(now)
 			}
+		case domain.DistillStatusPending, domain.DistillStatusRunning:
+			// A queued/running placeholder with no live job is stale state
+			// left by a crash/canceled worker; let the scheduler retry it
+			// after the first backoff step. Active jobs are skipped by the
+			// scheduler before enqueue.
+			updated := parseTime(docUpdated.String)
+			if updated.IsZero() {
+				due = true
+			} else {
+				backoff := time.Duration(attempts.Int64) * distillBackoffStep
+				if backoff < distillBackoffStep {
+					backoff = distillBackoffStep
+				}
+				if backoff > distillBackoffCap {
+					backoff = distillBackoffCap
+				}
+				due = !updated.Add(backoff).After(now)
+			}
 		}
 		if !due && docStatus.String != "" && promptVersion.String != "" && promptVersion.String != domain.DistillPromptVersionV1 {
 			due = true
