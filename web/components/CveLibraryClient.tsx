@@ -2,6 +2,7 @@
 
 import {useEffect, useState, type FormEvent, type ReactNode} from 'react';
 import {useLocale, useTranslations} from 'next-intl';
+import {Link} from '@/i18n/navigation';
 import {
   Badge,
   Button,
@@ -15,7 +16,6 @@ import {
   Input,
   Select,
   Skeleton,
-  StatCard,
   useToast,
 } from '@/components/ui';
 import {
@@ -37,6 +37,7 @@ import {
 import {errorMessage} from '@/lib/run';
 import {isSafeUrl} from '@/lib/safeMarkdown.mjs';
 import {useToken} from '@/lib/token';
+import harness from './cveHarness.module.css';
 import type {
   KBEntry,
   KBHit,
@@ -147,6 +148,38 @@ function statusLabel(status: string | undefined, t: (key: string) => string): st
   }
 }
 
+function statusHelp(status: string | undefined, t: (key: string) => string): string {
+  switch (status) {
+    case 'pending':
+      return t('statusPendingHelp');
+    case 'ready':
+      return t('statusReadyHelp');
+    case 'needs_review':
+      return t('statusNeedsReviewHelp');
+    case 'stale':
+      return t('statusStaleHelp');
+    default:
+      return '';
+  }
+}
+
+function severityLabel(severity: string | undefined, t: (key: string) => string): string {
+  switch ((severity ?? '').trim().toLowerCase()) {
+    case 'critical':
+      return t('severityCritical');
+    case 'high':
+      return t('severityHigh');
+    case 'medium':
+      return t('severityMedium');
+    case 'low':
+      return t('severityLow');
+    case 'none':
+      return t('severityNone');
+    default:
+      return severity ? humanizeEnum(severity) : '—';
+  }
+}
+
 function ExternalLink({href, children}: {href?: string; children: ReactNode}) {
   if (!href || !isSafeUrl(href)) {
     return <span className="break-all text-muted">{children}</span>;
@@ -191,67 +224,55 @@ function HitCard({
   const t = useTranslations('CveLibrary');
   const vendors = Array.isArray(hit.vendors) ? hit.vendors : [];
   const products = Array.isArray(hit.products) ? hit.products : [];
-  const citations = Array.isArray(hit.citations) ? hit.citations.length : 0;
+  const context = [...vendors, ...products].filter(Boolean).slice(0, 4);
   return (
-    <article className="rounded-card border border-border bg-surface p-4 shadow-sm">
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-        <div className="min-w-0 space-y-2">
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={onOpen}
-              aria-label={`${openLabel}: ${hit.cve_id}`}
-              className="break-all font-mono text-sm font-semibold text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-            >
-              {hit.cve_id}
-            </button>
-            {hit.severity ? (
-              <Badge tone={severityTone(hit.severity)}>{hit.severity}</Badge>
-            ) : null}
-            {hit.status ? (
-              <Badge tone={statusTone(hit.status)}>{statusLabel(hit.status, t)}</Badge>
-            ) : null}
-            {hit.stale ? <Badge tone="warning">{t('staleBadge')}</Badge> : null}
-            {hit.kev ? <Badge tone="danger">{t('kevBadge')}</Badge> : null}
-            {hit.has_poc ? <Badge tone="info">{t('pocBadge')}</Badge> : null}
-            {hit.has_writeup ? <Badge tone="info">{t('writeupBadge')}</Badge> : null}
-          </div>
-          {hit.title ? (
-            <h2 className="break-words text-base font-semibold text-text">{hit.title}</h2>
-          ) : null}
-          {hit.summary ? (
-            <p className="line-clamp-3 break-words text-sm text-muted">{hit.summary}</p>
-          ) : null}
-          <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted">
-            <span>{t('cvssLabel', {score: formatNumber(hit.cvss_score, locale)})}</span>
-            <span>{t('epssLabel', {score: formatNumber(hit.epss, locale)})}</span>
-            {hit.vuln_class ? <span>{hit.vuln_class}</span> : null}
-            {vendors.length > 0 || products.length > 0 ? (
-              <span className="break-words">
-                {[...vendors, ...products].join(' / ')}
-              </span>
-            ) : null}
-          </div>
-          <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted">
-            {hit.updated_at ? (
-              <span>{t('updatedAt', {time: formatDateTimeLocal(hit.updated_at, locale)})}</span>
-            ) : null}
-            {hit.last_checked_at ? (
-              <span>
-                {t('lastChecked', {time: formatDateTimeLocal(hit.last_checked_at, locale)})}
-              </span>
-            ) : null}
-            <span>{t('citationsCount', {count: formatNumber(citations, locale)})}</span>
-          </div>
-          {hit.freshness_note ? (
-            <p className="break-words text-xs text-muted">{hit.freshness_note}</p>
-          ) : null}
+    <article className="space-y-3 rounded-card border border-border bg-surface p-4">
+      <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
+        <div className="min-w-0 space-y-1">
+          <button
+            type="button"
+            onClick={onOpen}
+            aria-label={`${openLabel}: ${hit.cve_id}`}
+            className={`break-all text-sm font-semibold text-primary underline-offset-2 hover:underline ${harness.data}`}
+          >
+            {hit.cve_id}
+          </button>
+          <h2 className="break-words text-base font-semibold text-text">
+            {hit.title || t('untitled')}
+          </h2>
         </div>
-        <div className="shrink-0">
-          <Button variant="secondary" size="sm" onClick={onOpen}>
-            {t('openDetail')}
-          </Button>
+        <div className="flex shrink-0 flex-wrap items-center gap-2">
+          {hit.severity ? (
+            <Badge tone={severityTone(hit.severity)}>
+              {severityLabel(hit.severity, t)}
+            </Badge>
+          ) : null}
+          <span className={`text-xs text-muted ${harness.data}`}>
+            {t('cvssLabel', {score: formatNumber(hit.cvss_score, locale)})}
+          </span>
         </div>
+      </div>
+      {hit.summary ? (
+        <p className="line-clamp-3 break-words text-sm text-muted">{hit.summary}</p>
+      ) : null}
+      <div className="flex flex-wrap items-center gap-2">
+        {hit.status ? (
+          <Badge tone={statusTone(hit.status)} title={statusHelp(hit.status, t)}>
+            {statusLabel(hit.status, t)}
+          </Badge>
+        ) : null}
+        {hit.kev ? <Badge tone="danger">{t('kevBadge')}</Badge> : null}
+        {hit.has_poc ? <Badge tone="info">{t('pocBadge')}</Badge> : null}
+        {hit.has_writeup ? <Badge tone="info">{t('writeupBadge')}</Badge> : null}
+        {hit.stale ? <Badge tone="warning">{t('staleBadge')}</Badge> : null}
+      </div>
+      <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted">
+        <span className="break-words">{context.join(' / ')}</span>
+        {hit.updated_at ? (
+          <span className={harness.data}>
+            {t('updatedAt', {time: formatDateTimeLocal(hit.updated_at, locale)})}
+          </span>
+        ) : null}
       </div>
     </article>
   );
@@ -393,9 +414,10 @@ function KbEntryDetail({
   const freshness = entry.freshness;
 
   return (
-    <div className="space-y-6">
+    <div className={`space-y-6 ${harness.harness}`}>
       <Card>
         <CardHeader>
+          <p className={harness.marker}>{t('detailMarker')}</p>
           <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
             <div className="min-w-0 space-y-2">
               <div className="flex flex-wrap items-center gap-2">
@@ -403,7 +425,9 @@ function KbEntryDetail({
                   {t('backToList')}
                 </Button>
                 <Badge tone="warning">{t('freshUntrusted')}</Badge>
-                <Badge tone={statusTone(entry.status)}>{statusLabel(entry.status, t)}</Badge>
+                <Badge tone={statusTone(entry.status)} title={statusHelp(entry.status, t)}>
+                  {statusLabel(entry.status, t)}
+                </Badge>
                 {entry.stale ? <Badge tone="warning">{t('staleBadge')}</Badge> : null}
               </div>
               <h2 className="break-all font-mono text-lg font-semibold text-text">
@@ -414,7 +438,9 @@ function KbEntryDetail({
               </p>
               <div className="flex flex-wrap gap-1.5">
                 {entry.severity ? (
-                  <Badge tone={severityTone(entry.severity)}>{entry.severity}</Badge>
+                  <Badge tone={severityTone(entry.severity)}>
+                    {severityLabel(entry.severity, t)}
+                  </Badge>
                 ) : null}
                 {entry.kev || entry.cisa_kev ? <Badge tone="danger">{t('kevBadge')}</Badge> : null}
                 {entry.has_poc ? <Badge tone="info">{t('pocBadge')}</Badge> : null}
@@ -441,56 +467,8 @@ function KbEntryDetail({
             </div>
           </div>
         </CardHeader>
-        <CardContent className="space-y-4">
-          <dl className="grid gap-3 text-xs sm:grid-cols-2 xl:grid-cols-4">
-            <div>
-              <dt className="font-medium text-muted">{t('metaCvss')}</dt>
-              <dd className="text-text">{formatNumber(entry.cvss_score, locale)}</dd>
-            </div>
-            <div>
-              <dt className="font-medium text-muted">{t('metaEpss')}</dt>
-              <dd className="text-text">{formatNumber(entry.epss_score, locale)}</dd>
-            </div>
-            <div>
-              <dt className="font-medium text-muted">{t('metaSource')}</dt>
-              <dd className="break-words text-text">{entry.source_primary || '—'}</dd>
-            </div>
-            <div>
-              <dt className="font-medium text-muted">{t('metaVulnClass')}</dt>
-              <dd className="break-words text-text">{entry.vuln_class || '—'}</dd>
-            </div>
-            <div>
-              <dt className="font-medium text-muted">{t('metaPublished')}</dt>
-              <dd className="text-text">{formatDateTimeLocal(entry.published_at, locale)}</dd>
-            </div>
-            <div>
-              <dt className="font-medium text-muted">{t('metaUpdated')}</dt>
-              <dd className="text-text">{formatDateTimeLocal(entry.updated_at, locale)}</dd>
-            </div>
-            <div>
-              <dt className="font-medium text-muted">{t('metaLastChecked')}</dt>
-              <dd className="text-text">
-                {formatDateTimeLocal(entry.last_checked_at, locale)}
-              </dd>
-            </div>
-            <div>
-              <dt className="font-medium text-muted">{t('metaConfidence')}</dt>
-              <dd className="text-text">{formatNumber(entry.confidence, locale)}</dd>
-            </div>
-          </dl>
-          {tags.length > 0 ? (
-            <div className="flex flex-wrap items-center gap-1.5">
-              <span className="text-xs font-medium text-muted">{t('detailTags')}:</span>
-              {tags.map((tag, index) => (
-                <Badge key={`${tag}-${index}`} tone="neutral">
-                  {tag}
-                </Badge>
-              ))}
-            </div>
-          ) : null}
-          {entry.freshness_note ? (
-            <p className="break-words text-xs text-muted">{entry.freshness_note}</p>
-          ) : null}
+        <CardContent>
+          <p className={harness.notice}>{t('untrustedBanner')}</p>
         </CardContent>
       </Card>
 
@@ -515,33 +493,51 @@ function KbEntryDetail({
               {entry.description || '—'}
             </p>
           </div>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>{t('detailRiskTitle')}</CardTitle>
+        </CardHeader>
+        <CardContent>
+          <dl className={harness.readoutGrid}>
+            <div className={harness.readoutCell}>
+              <dt className={harness.microLabel}>{t('metaSeverity')}</dt>
+              <dd className="text-sm text-text">
+                {entry.severity ? severityLabel(entry.severity, t) : '—'}
+              </dd>
+            </div>
+            <div className={harness.readoutCell}>
+              <dt className={harness.microLabel}>{t('metaCvss')}</dt>
+              <dd className={`text-sm text-text ${harness.data}`}>
+                {formatNumber(entry.cvss_score, locale)}
+              </dd>
+            </div>
+            <div className={harness.readoutCell}>
+              <dt className={harness.microLabel}>{t('metaEpss')}</dt>
+              <dd className={`text-sm text-text ${harness.data}`}>
+                {formatNumber(entry.epss_score ?? entry.epss, locale)}
+              </dd>
+            </div>
+            <div className={harness.readoutCell}>
+              <dt className={harness.microLabel}>{t('metaKev')}</dt>
+              <dd className="text-sm text-text">
+                {entry.kev || entry.cisa_kev ? t('kevBadge') : t('detailNone')}
+              </dd>
+            </div>
+            <div className={harness.readoutCell}>
+              <dt className={harness.microLabel}>{t('metaStatus')}</dt>
+              <dd className="text-sm text-text">{statusLabel(entry.status, t)}</dd>
+            </div>
+          </dl>
           {entry.poc_summary ? (
-            <div className="space-y-1">
+            <div className="mt-4 space-y-1">
               <h3 className="text-xs font-medium uppercase tracking-wide text-muted">
                 {t('detailPocSummary')}
               </h3>
               <p className="whitespace-pre-wrap break-words text-sm text-text">
                 {entry.poc_summary}
-              </p>
-            </div>
-          ) : null}
-          {entry.detection ? (
-            <div className="space-y-1">
-              <h3 className="text-xs font-medium uppercase tracking-wide text-muted">
-                {t('detailDetection')}
-              </h3>
-              <p className="whitespace-pre-wrap break-words text-sm text-text">
-                {entry.detection}
-              </p>
-            </div>
-          ) : null}
-          {entry.remediation ? (
-            <div className="space-y-1">
-              <h3 className="text-xs font-medium uppercase tracking-wide text-muted">
-                {t('detailRemediation')}
-              </h3>
-              <p className="whitespace-pre-wrap break-words text-sm text-text">
-                {entry.remediation}
               </p>
             </div>
           ) : null}
@@ -636,86 +632,6 @@ function KbEntryDetail({
           </CardContent>
         </Card>
       </div>
-
-      <Card>
-        <CardHeader>
-          <CardTitle>{t('detailWriteupsTitle')}</CardTitle>
-        </CardHeader>
-        <CardContent>
-          {writeups.length === 0 ? (
-            <p className="text-sm text-muted">{t('detailNoWriteups')}</p>
-          ) : (
-            <ul className="space-y-3">
-              {writeups.map((writeup) => (
-                <li
-                  key={writeup.id}
-                  className="space-y-2 rounded-card border border-border bg-surface-2/40 p-3"
-                >
-                  <h3 className="break-words text-sm font-semibold text-text">
-                    {writeup.title || writeup.id}
-                  </h3>
-                  <div className="flex flex-wrap gap-1.5">
-                    <Badge tone="warning">{t('freshUntrusted')}</Badge>
-                    {writeup.language ? <Badge tone="neutral">{writeup.language}</Badge> : null}
-                    {writeup.trust ? <Badge tone="neutral">{writeup.trust}</Badge> : null}
-                  </div>
-                  {writeup.summary ? (
-                    <p className="whitespace-pre-wrap break-words text-sm text-muted">
-                      {writeup.summary}
-                    </p>
-                  ) : null}
-                  {writeup.extracted_steps.length > 0 ? (
-                    <div className="space-y-1">
-                      <h3 className="text-xs font-medium uppercase tracking-wide text-muted">
-                        {t('writeupSteps')}
-                      </h3>
-                      <ol className="list-decimal space-y-1 pl-5 text-sm text-text">
-                        {writeup.extracted_steps.map((step, index) => (
-                          <li key={index} className="break-words whitespace-pre-wrap">
-                            {step}
-                          </li>
-                        ))}
-                      </ol>
-                    </div>
-                  ) : null}
-                  <dl className="grid gap-2 text-xs sm:grid-cols-2">
-                    {writeup.source_url ? (
-                      <div>
-                        <dt className="font-medium text-muted">{t('writeupSource')}</dt>
-                        <dd>
-                          <ExternalLink href={writeup.source_url}>
-                            {writeup.source_url}
-                          </ExternalLink>
-                        </dd>
-                      </div>
-                    ) : null}
-                    {writeup.license_note ? (
-                      <div>
-                        <dt className="font-medium text-muted">{t('writeupLicense')}</dt>
-                        <dd className="break-words text-text">{writeup.license_note}</dd>
-                      </div>
-                    ) : null}
-                    {writeup.sha256 ? (
-                      <div>
-                        <dt className="font-medium text-muted">{t('writeupSha')}</dt>
-                        <dd className="break-all font-mono text-[11px] text-text">
-                          {writeup.sha256}
-                        </dd>
-                      </div>
-                    ) : null}
-                    <div>
-                      <dt className="font-medium text-muted">{t('writeupCreated')}</dt>
-                      <dd className="text-text">
-                        {formatDateTimeLocal(writeup.created_at, locale)}
-                      </dd>
-                    </div>
-                  </dl>
-                </li>
-              ))}
-            </ul>
-          )}
-        </CardContent>
-      </Card>
 
       <Card>
         <CardHeader>
@@ -847,6 +763,173 @@ function KbEntryDetail({
         </CardContent>
       </Card>
 
+      <Card>
+        <CardHeader>
+          <CardTitle>{t('detailWriteupsTitle')}</CardTitle>
+        </CardHeader>
+        <CardContent>
+          {writeups.length === 0 ? (
+            <p className="text-sm text-muted">{t('detailNoWriteups')}</p>
+          ) : (
+            <ul className="space-y-3">
+              {writeups.map((writeup) => (
+                <li
+                  key={writeup.id}
+                  className="space-y-2 rounded-card border border-border bg-surface-2/40 p-3"
+                >
+                  <h3 className="break-words text-sm font-semibold text-text">
+                    {writeup.title || writeup.id}
+                  </h3>
+                  <div className="flex flex-wrap gap-1.5">
+                    <Badge tone="warning">{t('freshUntrusted')}</Badge>
+                    {writeup.language ? <Badge tone="neutral">{writeup.language}</Badge> : null}
+                    {writeup.trust ? <Badge tone="neutral">{writeup.trust}</Badge> : null}
+                  </div>
+                  {writeup.summary ? (
+                    <p className="whitespace-pre-wrap break-words text-sm text-muted">
+                      {writeup.summary}
+                    </p>
+                  ) : null}
+                  {writeup.extracted_steps.length > 0 ? (
+                    <div className="space-y-1">
+                      <h3 className="text-xs font-medium uppercase tracking-wide text-muted">
+                        {t('writeupSteps')}
+                      </h3>
+                      <ol className="list-decimal space-y-1 pl-5 text-sm text-text">
+                        {writeup.extracted_steps.map((step, index) => (
+                          <li key={index} className="break-words whitespace-pre-wrap">
+                            {step}
+                          </li>
+                        ))}
+                      </ol>
+                    </div>
+                  ) : null}
+                  <dl className="grid gap-2 text-xs sm:grid-cols-2">
+                    {writeup.source_url ? (
+                      <div>
+                        <dt className="font-medium text-muted">{t('writeupSource')}</dt>
+                        <dd>
+                          <ExternalLink href={writeup.source_url}>
+                            {writeup.source_url}
+                          </ExternalLink>
+                        </dd>
+                      </div>
+                    ) : null}
+                    {writeup.license_note ? (
+                      <div>
+                        <dt className="font-medium text-muted">{t('writeupLicense')}</dt>
+                        <dd className="break-words text-text">{writeup.license_note}</dd>
+                      </div>
+                    ) : null}
+                    {writeup.sha256 ? (
+                      <div>
+                        <dt className="font-medium text-muted">{t('writeupSha')}</dt>
+                        <dd className="break-all font-mono text-[11px] text-text">
+                          {writeup.sha256}
+                        </dd>
+                      </div>
+                    ) : null}
+                    <div>
+                      <dt className="font-medium text-muted">{t('writeupCreated')}</dt>
+                      <dd className="text-text">
+                        {formatDateTimeLocal(writeup.created_at, locale)}
+                      </dd>
+                    </div>
+                  </dl>
+                </li>
+              ))}
+            </ul>
+          )}
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>{t('detailReferencesTitle')}</CardTitle>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          <div className="space-y-2">
+            <h3 className="text-xs font-medium uppercase tracking-wide text-muted">
+              {t('citationsTitle')}
+            </h3>
+            {citations.length === 0 ? (
+              <p className="text-sm text-muted">{t('noCitations')}</p>
+            ) : (
+              <ul className="space-y-2">
+                {citations.map((citation, index) => (
+                  <li
+                    key={`${citation.ref_id || citation.url || 'citation'}-${index}`}
+                    className="text-xs"
+                  >
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <Badge tone="neutral">{citation.kind || citation.source || '—'}</Badge>
+                      {citation.trust ? <Badge tone="neutral">{citation.trust}</Badge> : null}
+                    </div>
+                    {citation.title ? (
+                      <p className="break-words text-text">{citation.title}</p>
+                    ) : null}
+                    {citation.url ? (
+                      <ExternalLink href={citation.url}>{citation.url}</ExternalLink>
+                    ) : null}
+                    {citation.license_note ? (
+                      <p className="break-words text-muted">
+                        {t('sourceLicense')}: {citation.license_note}
+                      </p>
+                    ) : null}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+          {references.length > 0 ? (
+            <div className="space-y-1">
+              <h3 className="text-xs font-medium uppercase tracking-wide text-muted">
+                {t('referencesTitle')}
+              </h3>
+              <ul className="space-y-1 text-xs">
+                {references.map((ref, index) => (
+                  <li key={`${ref}-${index}`}>
+                    <ExternalLink href={ref}>{ref}</ExternalLink>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
+        </CardContent>
+      </Card>
+
+      <div className="grid gap-6 lg:grid-cols-2">
+        <Card>
+          <CardHeader>
+            <CardTitle>{t('detailDetection')}</CardTitle>
+          </CardHeader>
+          <CardContent>
+            {entry.detection ? (
+              <p className="whitespace-pre-wrap break-words text-sm text-text">
+                {entry.detection}
+              </p>
+            ) : (
+              <p className="text-sm text-muted">{t('detailNone')}</p>
+            )}
+          </CardContent>
+        </Card>
+        <Card>
+          <CardHeader>
+            <CardTitle>{t('detailRemediation')}</CardTitle>
+          </CardHeader>
+          <CardContent>
+            {entry.remediation ? (
+              <p className="whitespace-pre-wrap break-words text-sm text-text">
+                {entry.remediation}
+              </p>
+            ) : (
+              <p className="text-sm text-muted">{t('detailNone')}</p>
+            )}
+          </CardContent>
+        </Card>
+      </div>
+
+
       <div className="grid gap-6 lg:grid-cols-2">
         <Card>
           <CardHeader>
@@ -948,53 +1031,69 @@ function KbEntryDetail({
                 </ul>
               )}
             </div>
-            <div className="space-y-2">
-              <h3 className="text-xs font-medium uppercase tracking-wide text-muted">
-                {t('citationsTitle')}
-              </h3>
-              {citations.length === 0 ? (
-                <p className="text-sm text-muted">{t('noCitations')}</p>
-              ) : (
-                <ul className="space-y-2">
-                  {citations.map((citation, index) => (
-                    <li key={`${citation.ref_id || citation.url || 'citation'}-${index}`} className="text-xs">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <Badge tone="neutral">{citation.kind || citation.source || '—'}</Badge>
-                        {citation.trust ? <Badge tone="neutral">{citation.trust}</Badge> : null}
-                      </div>
-                      {citation.title ? (
-                        <p className="break-words text-text">{citation.title}</p>
-                      ) : null}
-                      {citation.url ? (
-                        <ExternalLink href={citation.url}>{citation.url}</ExternalLink>
-                      ) : null}
-                      {citation.license_note ? (
-                        <p className="break-words text-muted">
-                          {t('sourceLicense')}: {citation.license_note}
-                        </p>
-                      ) : null}
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </div>
-            {references.length > 0 ? (
-              <div className="space-y-1">
-                <h3 className="text-xs font-medium uppercase tracking-wide text-muted">
-                  {t('referencesTitle')}
-                </h3>
-                <ul className="space-y-1 text-xs">
-                  {references.map((ref, index) => (
-                    <li key={`${ref}-${index}`}>
-                      <ExternalLink href={ref}>{ref}</ExternalLink>
-                    </li>
-                  ))}
-                </ul>
-              </div>
-            ) : null}
           </CardContent>
         </Card>
       </div>
+
+      <details>
+        <summary>{t('advancedRawSummary')}</summary>
+        <div className="space-y-4 p-3 pt-0 text-xs text-muted">
+          <dl className="grid gap-2 sm:grid-cols-2 xl:grid-cols-4">
+            <div>
+              <dt className={harness.microLabel}>{t('metaSource')}</dt>
+              <dd className="break-words text-text">{entry.source_primary || '—'}</dd>
+            </div>
+            <div>
+              <dt className={harness.microLabel}>{t('metaVulnClass')}</dt>
+              <dd className="break-words text-text">{entry.vuln_class || '—'}</dd>
+            </div>
+            <div>
+              <dt className={harness.microLabel}>{t('metaPublished')}</dt>
+              <dd className={`text-text ${harness.data}`}>
+                {formatDateTimeLocal(entry.published_at, locale)}
+              </dd>
+            </div>
+            <div>
+              <dt className={harness.microLabel}>{t('metaUpdated')}</dt>
+              <dd className={`text-text ${harness.data}`}>
+                {formatDateTimeLocal(entry.updated_at, locale)}
+              </dd>
+            </div>
+            <div>
+              <dt className={harness.microLabel}>{t('metaLastChecked')}</dt>
+              <dd className={`text-text ${harness.data}`}>
+                {formatDateTimeLocal(entry.last_checked_at, locale)}
+              </dd>
+            </div>
+            <div>
+              <dt className={harness.microLabel}>{t('metaConfidence')}</dt>
+              <dd className={`text-text ${harness.data}`}>
+                {formatNumber(entry.confidence, locale)}
+              </dd>
+            </div>
+            <div>
+              <dt className={harness.microLabel}>{t('metaId')}</dt>
+              <dd className={`break-all text-text ${harness.data}`}>{entry.id}</dd>
+            </div>
+          </dl>
+          {tags.length > 0 ? (
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className={harness.microLabel}>{t('detailTags')}</span>
+              {tags.map((tag, index) => (
+                <Badge key={`${tag}-${index}`} tone="neutral">
+                  {tag}
+                </Badge>
+              ))}
+            </div>
+          ) : null}
+          {entry.freshness_note ? (
+            <p className="break-words">{entry.freshness_note}</p>
+          ) : null}
+          <pre className="max-h-80 overflow-auto rounded-card border border-border bg-surface p-3 font-mono text-[11px] leading-5 text-text">
+            <code>{JSON.stringify(entry, null, 2)}</code>
+          </pre>
+        </div>
+      </details>
 
       <ConfirmDialog
         open={deleteOpen}
@@ -1214,7 +1313,7 @@ export default function CveLibraryClient() {
 
   if (!ready) {
     return (
-      <div className="space-y-6">
+      <div className={`space-y-6 ${harness.harness}`}>
         {header}
         <LibrarySkeleton label={t('loading')} />
       </div>
@@ -1223,7 +1322,7 @@ export default function CveLibraryClient() {
 
   if (!token) {
     return (
-      <div className="space-y-6">
+      <div className={`space-y-6 ${harness.harness}`}>
         {header}
         <EmptyState title={t('tokenRequiredTitle')} description={t('tokenRequired')} />
       </div>
@@ -1232,7 +1331,7 @@ export default function CveLibraryClient() {
 
   if (selectedId) {
     return (
-      <div className="space-y-6">
+      <div className={`space-y-6 ${harness.harness}`}>
         {header}
         <KbEntryDetail
           key={selectedId}
@@ -1251,34 +1350,24 @@ export default function CveLibraryClient() {
   const to = total === 0 ? 0 : Math.min(offset + items.length, total);
   const hasMore = Boolean(result?.has_more);
   const currentPage = Math.floor(offset / pageSize) + 1;
+  const hasFilters = Object.keys(applied).some((key) => key !== 'sort');
 
   return (
-    <div className="space-y-6">
+    <div className={`space-y-6 ${harness.harness}`}>
       {header}
 
       <Card>
         <CardHeader>
-          <div className="flex flex-wrap items-start justify-between gap-3">
-            <div className="space-y-1">
-              <CardTitle>{t('filtersTitle')}</CardTitle>
-              <p className="text-xs text-muted">{t('filtersHint')}</p>
-            </div>
-            <Button
-              variant="secondary"
-              size="sm"
-              loading={rebuilding}
-              onClick={() => void handleRebuildFTS()}
-            >
-              {rebuilding ? t('rebuildingFts') : t('rebuildFts')}
-            </Button>
-          </div>
+          <p className={harness.marker}>{t('searchMarker')}</p>
+          <CardTitle>{t('filtersTitle')}</CardTitle>
+          <p className="text-xs text-muted">{t('filtersHint')}</p>
         </CardHeader>
         <CardContent>
           <form className="space-y-4" onSubmit={handleApply}>
-            <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-              <div className="space-y-1 sm:col-span-2">
-                <label htmlFor="kb-query" className="block text-xs font-medium text-muted">
-                  {t('query')}
+            <div className="grid gap-4 lg:grid-cols-[2fr_1fr]">
+              <div className="space-y-1">
+                <label htmlFor="kb-query" className={`block ${harness.microLabel}`}>
+                  {t('searchLabel')}
                 </label>
                 <Input
                   id="kb-query"
@@ -1290,88 +1379,7 @@ export default function CveLibraryClient() {
                 />
               </div>
               <div className="space-y-1">
-                <label htmlFor="kb-vendor" className="block text-xs font-medium text-muted">
-                  {t('vendor')}
-                </label>
-                <Input
-                  id="kb-vendor"
-                  value={draft.vendor}
-                  onChange={(event) =>
-                    setDraft((current) => ({...current, vendor: event.target.value}))
-                  }
-                />
-              </div>
-              <div className="space-y-1">
-                <label htmlFor="kb-product" className="block text-xs font-medium text-muted">
-                  {t('product')}
-                </label>
-                <Input
-                  id="kb-product"
-                  value={draft.product}
-                  onChange={(event) =>
-                    setDraft((current) => ({...current, product: event.target.value}))
-                  }
-                />
-              </div>
-              <div className="space-y-1">
-                <label htmlFor="kb-cve-id" className="block text-xs font-medium text-muted">
-                  {t('cveId')}
-                </label>
-                <Input
-                  id="kb-cve-id"
-                  value={draft.cve_id}
-                  onChange={(event) =>
-                    setDraft((current) => ({...current, cve_id: event.target.value}))
-                  }
-                  placeholder={t('cveIdPlaceholder')}
-                />
-              </div>
-              <div className="space-y-1">
-                <label htmlFor="kb-cpe" className="block text-xs font-medium text-muted">
-                  {t('cpe')}
-                </label>
-                <Input
-                  id="kb-cpe"
-                  value={draft.cpe}
-                  onChange={(event) =>
-                    setDraft((current) => ({...current, cpe: event.target.value}))
-                  }
-                  placeholder={t('cpePlaceholder')}
-                />
-              </div>
-              <div className="space-y-1">
-                <label htmlFor="kb-vuln-class" className="block text-xs font-medium text-muted">
-                  {t('vulnClass')}
-                </label>
-                <Input
-                  id="kb-vuln-class"
-                  value={draft.vuln_class}
-                  onChange={(event) =>
-                    setDraft((current) => ({...current, vuln_class: event.target.value}))
-                  }
-                />
-              </div>
-              <div className="space-y-1">
-                <label htmlFor="kb-severity" className="block text-xs font-medium text-muted">
-                  {t('severity')}
-                </label>
-                <Select
-                  id="kb-severity"
-                  value={draft.severity}
-                  onChange={(event) =>
-                    setDraft((current) => ({...current, severity: event.target.value}))
-                  }
-                >
-                  <option value="">{t('severityAll')}</option>
-                  <option value="CRITICAL">{t('severityCritical')}</option>
-                  <option value="HIGH">{t('severityHigh')}</option>
-                  <option value="MEDIUM">{t('severityMedium')}</option>
-                  <option value="LOW">{t('severityLow')}</option>
-                  <option value="NONE">{t('severityNone')}</option>
-                </Select>
-              </div>
-              <div className="space-y-1">
-                <label htmlFor="kb-status" className="block text-xs font-medium text-muted">
+                <label htmlFor="kb-status" className={`block ${harness.microLabel}`}>
                   {t('status')}
                 </label>
                 <Select
@@ -1382,110 +1390,16 @@ export default function CveLibraryClient() {
                   }
                 >
                   <option value="">{t('statusAll')}</option>
-                  <option value="pending">{t('statusPending')}</option>
                   <option value="ready">{t('statusReady')}</option>
+                  <option value="pending">{t('statusPending')}</option>
                   <option value="needs_review">{t('statusNeedsReview')}</option>
                   <option value="stale">{t('statusStale')}</option>
-                </Select>
-              </div>
-              <div className="space-y-1">
-                <label htmlFor="kb-cvss-min" className="block text-xs font-medium text-muted">
-                  {t('cvssMin')}
-                </label>
-                <Input
-                  id="kb-cvss-min"
-                  type="number"
-                  min={0}
-                  max={10}
-                  step={0.1}
-                  value={draft.cvss_min}
-                  onChange={(event) =>
-                    setDraft((current) => ({...current, cvss_min: event.target.value}))
-                  }
-                />
-              </div>
-              <div className="space-y-1">
-                <label htmlFor="kb-epss-min" className="block text-xs font-medium text-muted">
-                  {t('epssMin')}
-                </label>
-                <Input
-                  id="kb-epss-min"
-                  type="number"
-                  min={0}
-                  max={1}
-                  step={0.01}
-                  value={draft.epss_min}
-                  onChange={(event) =>
-                    setDraft((current) => ({...current, epss_min: event.target.value}))
-                  }
-                />
-              </div>
-              <div className="space-y-1">
-                <label htmlFor="kb-since-days" className="block text-xs font-medium text-muted">
-                  {t('sinceDays')}
-                </label>
-                <Input
-                  id="kb-since-days"
-                  type="number"
-                  min={0}
-                  max={3650}
-                  step={1}
-                  value={draft.since_days}
-                  onChange={(event) =>
-                    setDraft((current) => ({...current, since_days: event.target.value}))
-                  }
-                />
-              </div>
-              <div className="space-y-1">
-                <label htmlFor="kb-until" className="block text-xs font-medium text-muted">
-                  {t('until')}
-                </label>
-                <Input
-                  id="kb-until"
-                  type="date"
-                  value={draft.until}
-                  onChange={(event) =>
-                    setDraft((current) => ({...current, until: event.target.value}))
-                  }
-                />
-              </div>
-              <div className="space-y-1">
-                <label htmlFor="kb-sort" className="block text-xs font-medium text-muted">
-                  {t('sort')}
-                </label>
-                <Select
-                  id="kb-sort"
-                  value={draft.sort}
-                  onChange={(event) =>
-                    setDraft((current) => ({...current, sort: event.target.value}))
-                  }
-                >
-                  <option value="relevance">{t('sortRelevance')}</option>
-                  <option value="recent">{t('sortRecent')}</option>
-                  <option value="cvss">{t('sortCvss')}</option>
-                </Select>
-              </div>
-              <div className="space-y-1">
-                <label htmlFor="kb-page-size" className="block text-xs font-medium text-muted">
-                  {t('pageSize')}
-                </label>
-                <Select
-                  id="kb-page-size"
-                  value={String(pageSize)}
-                  onChange={(event) => {
-                    const next = Number(event.target.value);
-                    setPageSize(next === 10 ? 10 : 20);
-                    setOffset(0);
-                  }}
-                >
-                  <option value="10">10</option>
-                  <option value="20">20</option>
                 </Select>
               </div>
             </div>
 
             <fieldset className="space-y-2">
-              <legend className="text-xs font-medium text-muted">{t('togglesLabel')}</legend>
+              <legend className={harness.microLabel}>{t('togglesLabel')}</legend>
               <div className="grid gap-2 sm:grid-cols-3">
                 <label
                   htmlFor="kb-kev"
@@ -1540,7 +1454,7 @@ export default function CveLibraryClient() {
                 {formError}
               </p>
             ) : null}
-            <div className="flex flex-wrap gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <Button type="submit" size="sm" loading={loading && !loaded}>
                 {t('apply')}
               </Button>
@@ -1548,28 +1462,225 @@ export default function CveLibraryClient() {
                 {t('reset')}
               </Button>
             </div>
+
+            <details>
+              <summary>{t('advancedFiltersSummary')}</summary>
+              <div className="space-y-4 p-3 pt-0">
+                <p className="text-xs text-muted">{t('advancedFiltersHint')}</p>
+                <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+                  <div className="space-y-1">
+                    <label htmlFor="kb-cve-id" className={`block ${harness.microLabel}`}>
+                      {t('cveId')}
+                    </label>
+                    <Input
+                      id="kb-cve-id"
+                      value={draft.cve_id}
+                      onChange={(event) =>
+                        setDraft((current) => ({...current, cve_id: event.target.value}))
+                      }
+                      placeholder={t('cveIdPlaceholder')}
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label htmlFor="kb-vendor" className={`block ${harness.microLabel}`}>
+                      {t('vendor')}
+                    </label>
+                    <Input
+                      id="kb-vendor"
+                      value={draft.vendor}
+                      onChange={(event) =>
+                        setDraft((current) => ({...current, vendor: event.target.value}))
+                      }
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label htmlFor="kb-product" className={`block ${harness.microLabel}`}>
+                      {t('product')}
+                    </label>
+                    <Input
+                      id="kb-product"
+                      value={draft.product}
+                      onChange={(event) =>
+                        setDraft((current) => ({...current, product: event.target.value}))
+                      }
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label htmlFor="kb-cpe" className={`block ${harness.microLabel}`}>
+                      {t('cpe')}
+                    </label>
+                    <Input
+                      id="kb-cpe"
+                      value={draft.cpe}
+                      onChange={(event) =>
+                        setDraft((current) => ({...current, cpe: event.target.value}))
+                      }
+                      placeholder={t('cpePlaceholder')}
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label htmlFor="kb-vuln-class" className={`block ${harness.microLabel}`}>
+                      {t('vulnClass')}
+                    </label>
+                    <Input
+                      id="kb-vuln-class"
+                      value={draft.vuln_class}
+                      onChange={(event) =>
+                        setDraft((current) => ({...current, vuln_class: event.target.value}))
+                      }
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label htmlFor="kb-severity" className={`block ${harness.microLabel}`}>
+                      {t('severity')}
+                    </label>
+                    <Select
+                      id="kb-severity"
+                      value={draft.severity}
+                      onChange={(event) =>
+                        setDraft((current) => ({...current, severity: event.target.value}))
+                      }
+                    >
+                      <option value="">{t('severityAll')}</option>
+                      <option value="CRITICAL">{t('severityCritical')}</option>
+                      <option value="HIGH">{t('severityHigh')}</option>
+                      <option value="MEDIUM">{t('severityMedium')}</option>
+                      <option value="LOW">{t('severityLow')}</option>
+                      <option value="NONE">{t('severityNone')}</option>
+                    </Select>
+                  </div>
+                  <div className="space-y-1">
+                    <label htmlFor="kb-cvss-min" className={`block ${harness.microLabel}`}>
+                      {t('cvssMin')}
+                    </label>
+                    <Input
+                      id="kb-cvss-min"
+                      type="number"
+                      min={0}
+                      max={10}
+                      step={0.1}
+                      value={draft.cvss_min}
+                      onChange={(event) =>
+                        setDraft((current) => ({...current, cvss_min: event.target.value}))
+                      }
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label htmlFor="kb-epss-min" className={`block ${harness.microLabel}`}>
+                      {t('epssMin')}
+                    </label>
+                    <Input
+                      id="kb-epss-min"
+                      type="number"
+                      min={0}
+                      max={1}
+                      step={0.01}
+                      value={draft.epss_min}
+                      onChange={(event) =>
+                        setDraft((current) => ({...current, epss_min: event.target.value}))
+                      }
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label htmlFor="kb-since-days" className={`block ${harness.microLabel}`}>
+                      {t('sinceDays')}
+                    </label>
+                    <Input
+                      id="kb-since-days"
+                      type="number"
+                      min={0}
+                      max={3650}
+                      step={1}
+                      value={draft.since_days}
+                      onChange={(event) =>
+                        setDraft((current) => ({...current, since_days: event.target.value}))
+                      }
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label htmlFor="kb-until" className={`block ${harness.microLabel}`}>
+                      {t('until')}
+                    </label>
+                    <Input
+                      id="kb-until"
+                      type="date"
+                      value={draft.until}
+                      onChange={(event) =>
+                        setDraft((current) => ({...current, until: event.target.value}))
+                      }
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label htmlFor="kb-sort" className={`block ${harness.microLabel}`}>
+                      {t('sort')}
+                    </label>
+                    <Select
+                      id="kb-sort"
+                      value={draft.sort}
+                      onChange={(event) =>
+                        setDraft((current) => ({...current, sort: event.target.value}))
+                      }
+                    >
+                      <option value="relevance">{t('sortRelevance')}</option>
+                      <option value="recent">{t('sortRecent')}</option>
+                      <option value="cvss">{t('sortCvss')}</option>
+                    </Select>
+                  </div>
+                </div>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  loading={rebuilding}
+                  onClick={() => void handleRebuildFTS()}
+                >
+                  {rebuilding ? t('rebuildingFts') : t('rebuildFts')}
+                </Button>
+              </div>
+            </details>
           </form>
         </CardContent>
       </Card>
 
       {stats ? (
-        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-8">
-          <StatCard label={t('statTotal')} value={formatNumber(stats.total, locale)} />
-          <StatCard label={t('statReady')} value={formatNumber(stats.ready, locale)} tone="success" />
-          <StatCard label={t('statPending')} value={formatNumber(stats.pending, locale)} tone="warning" />
-          <StatCard
-            label={t('statNeedsReview')}
-            value={formatNumber(stats.needs_review, locale)}
-            tone="warning"
-          />
-          <StatCard label={t('statStale')} value={formatNumber(stats.stale, locale)} tone="warning" />
-          <StatCard label={t('statKev')} value={formatNumber(stats.kev, locale)} tone="danger" />
-          <StatCard label={t('statHasPoc')} value={formatNumber(stats.has_poc, locale)} tone="info" />
-          <StatCard
-            label={t('statHasWriteup')}
-            value={formatNumber(stats.has_writeup, locale)}
-            tone="info"
-          />
+        <div className={`${harness.readoutGrid} sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-8`}>
+          <div className={harness.readoutCell}>
+            <p className={harness.microLabel}>{t('statTotal')}</p>
+            <p className={`text-lg ${harness.data}`}>{formatNumber(stats.total, locale)}</p>
+          </div>
+          <div className={harness.readoutCell}>
+            <p className={harness.microLabel}>{t('statReady')}</p>
+            <p className={`text-lg ${harness.data} ${harness.verified}`}>
+              {formatNumber(stats.ready, locale)}
+            </p>
+          </div>
+          <div className={harness.readoutCell}>
+            <p className={harness.microLabel}>{t('statPending')}</p>
+            <p className={`text-lg ${harness.data}`}>{formatNumber(stats.pending, locale)}</p>
+          </div>
+          <div className={harness.readoutCell}>
+            <p className={harness.microLabel}>{t('statNeedsReview')}</p>
+            <p className={`text-lg ${harness.data}`}>
+              {formatNumber(stats.needs_review, locale)}
+            </p>
+          </div>
+          <div className={harness.readoutCell}>
+            <p className={harness.microLabel}>{t('statStale')}</p>
+            <p className={`text-lg ${harness.data}`}>{formatNumber(stats.stale, locale)}</p>
+          </div>
+          <div className={harness.readoutCell}>
+            <p className={harness.microLabel}>{t('statKev')}</p>
+            <p className={`text-lg ${harness.data}`}>{formatNumber(stats.kev, locale)}</p>
+          </div>
+          <div className={harness.readoutCell}>
+            <p className={harness.microLabel}>{t('statHasPoc')}</p>
+            <p className={`text-lg ${harness.data}`}>{formatNumber(stats.has_poc, locale)}</p>
+          </div>
+          <div className={harness.readoutCell}>
+            <p className={harness.microLabel}>{t('statHasWriteup')}</p>
+            <p className={`text-lg ${harness.data}`}>
+              {formatNumber(stats.has_writeup, locale)}
+            </p>
+          </div>
         </div>
       ) : null}
 
@@ -1596,6 +1707,7 @@ export default function CveLibraryClient() {
             <CardHeader>
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="space-y-1">
+                  <p className={harness.marker}>{t('resultsMarker')}</p>
                   <CardTitle>{t('resultTitle')}</CardTitle>
                   <p aria-live="polite" className="text-xs text-muted">
                     {t('showingRange', {
@@ -1622,11 +1734,32 @@ export default function CveLibraryClient() {
             </CardHeader>
             <CardContent className="space-y-4">
               {items.length === 0 ? (
-                <EmptyState
-                  title={t('emptyTitle')}
-                  description={t('emptyDescription')}
-                  className="py-8"
-                />
+                hasFilters ? (
+                  <EmptyState
+                    title={t('emptyFilteredTitle')}
+                    description={t('emptyFilteredDescription')}
+                    action={
+                      <Button variant="secondary" size="sm" onClick={handleReset}>
+                        {t('reset')}
+                      </Button>
+                    }
+                    className="py-8"
+                  />
+                ) : (
+                  <EmptyState
+                    title={t('emptyTitle')}
+                    description={t('emptySimpleDescription')}
+                    action={
+                      <Link
+                        href="/settings/cve-research"
+                        className="inline-flex items-center border border-border bg-surface-2 px-3 py-2 text-xs uppercase tracking-wide text-text hover:bg-surface"
+                      >
+                        {t('emptySetupAction')}
+                      </Link>
+                    }
+                    className="py-8"
+                  />
+                )
               ) : (
                 <div className="space-y-3">
                   {items.map((hit) => (
@@ -1644,7 +1777,23 @@ export default function CveLibraryClient() {
                 <span className="text-xs text-muted">
                   {t('pageLabel', {page: formatNumber(currentPage, locale)})}
                 </span>
-                <div className="flex gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <label htmlFor="kb-page-size" className={harness.microLabel}>
+                    {t('pageSize')}
+                  </label>
+                  <Select
+                    id="kb-page-size"
+                    className="h-8 w-20"
+                    value={String(pageSize)}
+                    onChange={(event) => {
+                      const next = Number(event.target.value);
+                      setPageSize(next === 10 ? 10 : 20);
+                      setOffset(0);
+                    }}
+                  >
+                    <option value="10">10</option>
+                    <option value="20">20</option>
+                  </Select>
                   <Button
                     variant="secondary"
                     size="sm"
