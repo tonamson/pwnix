@@ -53,7 +53,7 @@
   "max_output_bytes": 262144,
   "requires_approval": true,
   "version": "1",
-  "checksum": "sha256:2906721226a1178684acf2d414f6dcabc447520a737ebc595aab9cb5db3024d7",
+  "checksum": "sha256:8a38e74d80a72147da56e3c4930b7d81df37c7432c6b965930c3d4cc40e894e6",
   "license": "MIT",
   "license_note": "Certipy (certipy-ad 5.1.0) is MIT; upstream Certipy LICENSE bundled in rt-tools-apt:local at /usr/share/licenses/rt-tools-apt/certipy-LICENSE.txt. Action allowlist v1 is find only; req/PFX/private-key material and ccache outputs are deferred/excluded.",
   "uses_credentials": true,
