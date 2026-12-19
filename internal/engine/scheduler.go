@@ -961,6 +961,9 @@ func (e *Engine) executePlannerNode(ctx context.Context, run *domain.Run, node *
 	if err != nil {
 		return err
 	}
+	// Bounded, non-fatal corpus pre-fetch. An empty/unavailable corpus simply
+	// yields no digest and planning continues.
+	attackDigest := e.attackIdeasDigest(ctx, run.Goal, engSummary)
 
 	node.Status = domain.NodeRunning
 	node.Attempts++
@@ -992,6 +995,7 @@ func (e *Engine) executePlannerNode(ctx context.Context, run *domain.Run, node *
 		SupervisorContext: supCtx,
 		CaseDigest:        "",
 		Frontier:          "",
+		AttackIdeasDigest: attackDigest,
 		Nonce:             e.newNonce(),
 	})
 	if err != nil {

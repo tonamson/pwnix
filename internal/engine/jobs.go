@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 
 	"rtresearch/internal/agents"
+	"rtresearch/internal/attackkb"
 	"rtresearch/internal/domain"
 	"rtresearch/internal/queue"
 	"rtresearch/internal/store"
@@ -922,4 +923,36 @@ func (t *supervisorTools) ProposeCleanup(ctx context.Context, engagementID, runI
 		"reason":        truncateRunes(sanitizeCleanupText(reason), 256),
 		"thread_id":     t.threadID,
 	})
+}
+
+// SearchKnowledgeAttacks delegates a supervisor knowledge_attack_search call
+// to the read-only attack corpus executor. It never uses approvals, the
+// sandbox, target tools or the network.
+func (t *supervisorTools) SearchKnowledgeAttacks(ctx context.Context, args json.RawMessage) (string, error) {
+	return t.executeKnowledgeAttack(ctx, attackkb.ToolKnowledgeAttackSearch, args)
+}
+
+// GetKnowledgeAttack delegates a supervisor knowledge_attack_get call to the
+// read-only attack corpus executor.
+func (t *supervisorTools) GetKnowledgeAttack(ctx context.Context, id string, includeDoc bool) (string, error) {
+	args, err := json.Marshal(map[string]any{"id": strings.TrimSpace(id), "include_doc": includeDoc})
+	if err != nil {
+		return "", fmt.Errorf("engine: encode knowledge_attack_get args: %w", err)
+	}
+	return t.executeKnowledgeAttack(ctx, attackkb.ToolKnowledgeAttackGet, args)
+}
+
+func (t *supervisorTools) executeKnowledgeAttack(ctx context.Context, tool string, args json.RawMessage) (string, error) {
+	if t == nil || t.engine == nil || t.engine.AttackKB == nil {
+		return "", errors.New("engine: attack corpus is not configured")
+	}
+	canonical, err := attackkb.ValidateArgs(tool, args)
+	if err != nil {
+		return "", err
+	}
+	res, err := t.engine.AttackKB.Execute(ctx, attackkb.Request{ToolName: tool, Args: canonical})
+	if err != nil {
+		return "", err
+	}
+	return res.Output, nil
 }

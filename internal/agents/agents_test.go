@@ -1033,35 +1033,45 @@ type proposeCleanupCall struct {
 	reason       string
 }
 
-type fakeSupervisorTools struct {
-	startCalls       []startRunCall
-	statusCalls      []string
-	graphCalls       []string
-	caseCalls        []string
-	reportCalls      []string
-	controlCalls     []runControlCall
-	runPlaybookCalls []runPlaybookCall
-	topologyCalls    []string
-	findingsCalls    [][2]string
-	cleanupCalls     []proposeCleanupCall
+type knowledgeGetCall struct {
+	id         string
+	includeDoc bool
+}
 
-	startRunID    string
-	statusRes     string
-	graphRes      string
-	caseItems     []domain.CaseItem
-	topologyRes   domain.Topology
-	findingsRes   []domain.Finding
-	playbookRunID string
-	startErr      error
-	statusErr     error
-	graphErr      error
-	caseErr       error
-	reportErr     error
-	controlErr    error
-	playbookErr   error
-	topologyErr   error
-	findingsErr   error
-	cleanupErr    error
+type fakeSupervisorTools struct {
+	startCalls           []startRunCall
+	statusCalls          []string
+	graphCalls           []string
+	caseCalls            []string
+	reportCalls          []string
+	controlCalls         []runControlCall
+	runPlaybookCalls     []runPlaybookCall
+	topologyCalls        []string
+	findingsCalls        [][2]string
+	cleanupCalls         []proposeCleanupCall
+	knowledgeSearchCalls []json.RawMessage
+	knowledgeGetCalls    []knowledgeGetCall
+
+	startRunID         string
+	statusRes          string
+	graphRes           string
+	caseItems          []domain.CaseItem
+	topologyRes        domain.Topology
+	findingsRes        []domain.Finding
+	playbookRunID      string
+	knowledgeSearchRes string
+	knowledgeGetRes    string
+	startErr           error
+	statusErr          error
+	graphErr           error
+	caseErr            error
+	reportErr          error
+	controlErr         error
+	playbookErr        error
+	topologyErr        error
+	findingsErr        error
+	cleanupErr         error
+	knowledgeErr       error
 }
 
 func (f *fakeSupervisorTools) StartRunPlan(ctx context.Context, engagementID, goal, modelRouting string) (string, error) {
@@ -1128,9 +1138,20 @@ func (f *fakeSupervisorTools) ProposeCleanup(ctx context.Context, engagementID, 
 	return f.cleanupErr
 }
 
+func (f *fakeSupervisorTools) SearchKnowledgeAttacks(ctx context.Context, args json.RawMessage) (string, error) {
+	f.knowledgeSearchCalls = append(f.knowledgeSearchCalls, append(json.RawMessage(nil), args...))
+	return f.knowledgeSearchRes, f.knowledgeErr
+}
+
+func (f *fakeSupervisorTools) GetKnowledgeAttack(ctx context.Context, id string, includeDoc bool) (string, error) {
+	f.knowledgeGetCalls = append(f.knowledgeGetCalls, knowledgeGetCall{id: id, includeDoc: includeDoc})
+	return f.knowledgeGetRes, f.knowledgeErr
+}
+
 func (f *fakeSupervisorTools) totalCalls() int {
 	return len(f.startCalls) + len(f.statusCalls) + len(f.graphCalls) + len(f.caseCalls) + len(f.reportCalls) + len(f.controlCalls) +
-		len(f.runPlaybookCalls) + len(f.topologyCalls) + len(f.findingsCalls) + len(f.cleanupCalls)
+		len(f.runPlaybookCalls) + len(f.topologyCalls) + len(f.findingsCalls) + len(f.cleanupCalls) +
+		len(f.knowledgeSearchCalls) + len(f.knowledgeGetCalls)
 }
 
 func activeEngagement(now time.Time) domain.Engagement {
@@ -1214,7 +1235,7 @@ func TestSupervisorToolCallAndResponse(t *testing.T) {
 	assert.Equal(t, "run-1", first.RunID)
 	assert.Equal(t, "profile-model", first.Req.Model)
 	assert.Equal(t, supervisorMaxTokens, first.Req.MaxTokens)
-	require.Len(t, first.Req.Tools, 10)
+	require.Len(t, first.Req.Tools, 12)
 	var toolNames []string
 	for _, spec := range first.Req.Tools {
 		toolNames = append(toolNames, spec.Name)
@@ -1225,6 +1246,7 @@ func TestSupervisorToolCallAndResponse(t *testing.T) {
 		ToolStartRunPlan, ToolGetRunStatus, ToolGetGraphSummary,
 		ToolListCaseItems, ToolRequestReport, ToolProposeRunControl,
 		ToolRunPlaybook, ToolGetTopology, ToolListFindings, ToolProposeCleanup,
+		ToolKnowledgeAttackSearch, ToolKnowledgeAttackGet,
 	}, toolNames)
 
 	system := first.Req.System
@@ -1267,7 +1289,7 @@ func TestSupervisorToolCallAndResponse(t *testing.T) {
 	assert.Equal(t, 1, strings.Count(rawTextMessage(first.Req.Messages), "UNTRUSTED_SUPERVISOR_CASE"))
 
 	second := gw.calls[1]
-	require.Len(t, second.Req.Tools, 10)
+	require.Len(t, second.Req.Tools, 12)
 	require.GreaterOrEqual(t, len(second.Req.Messages), 6)
 	assistant := second.Req.Messages[4]
 	require.Equal(t, providers.RoleAssistant, assistant.Role)
@@ -1289,7 +1311,7 @@ func TestSupervisorToolCallAndResponse(t *testing.T) {
 
 func TestSupervisorToolSpecs(t *testing.T) {
 	specs := SupervisorToolSpecs()
-	require.Len(t, specs, 10)
+	require.Len(t, specs, 12)
 	specs[0].Name = "mutated"
 	specs[0].InputSchema[0] = 'X'
 	again := SupervisorToolSpecs()
@@ -1304,6 +1326,15 @@ func TestSupervisorToolSpecs(t *testing.T) {
 	propose := again[5]
 	assert.Contains(t, string(propose.InputSchema), `"enum":["pause","resume","stop"]`)
 	assert.Contains(t, string(propose.InputSchema), `"required":["run_id","action"]`)
+	names := map[string]bool{}
+	for _, spec := range again {
+		names[spec.Name] = true
+	}
+	assert.True(t, names[ToolKnowledgeAttackSearch])
+	assert.True(t, names[ToolKnowledgeAttackGet])
+	for _, forbidden := range []string{"http_fetch", "poc_runner", "exec_shell", "run_playbook_exec"} {
+		assert.False(t, names[forbidden], "supervisor must not expose execution tool %s", forbidden)
+	}
 }
 
 func TestSupervisorDispatchesAllInternalTools(t *testing.T) {
@@ -1459,6 +1490,35 @@ func TestSupervisorDispatchesAllInternalTools(t *testing.T) {
 				require.NotNil(t, res)
 				assert.False(t, res.IsError)
 				assert.Contains(t, res.Output, "run-8")
+			},
+		},
+		{
+			name: "knowledge_attack_search",
+			tool: ToolKnowledgeAttackSearch,
+			args: `{"query":"path traversal","limit":5}`,
+			setup: func(tools *fakeSupervisorTools) {
+				tools.knowledgeSearchRes = `{"schema_version":"knowledge_attack_v1","items":[{"id":"idea_12345678","title":"Path traversal transfer"}]}`
+			},
+			verify: func(t *testing.T, tools *fakeSupervisorTools, res *providers.ContentPart) {
+				require.Len(t, tools.knowledgeSearchCalls, 1)
+				assert.Contains(t, string(tools.knowledgeSearchCalls[0]), `"query":"path traversal"`)
+				require.NotNil(t, res)
+				assert.False(t, res.IsError)
+				assert.Equal(t, WrapUntrusted("dispatch-nonce", "tool_result", tools.knowledgeSearchRes), res.Output)
+			},
+		},
+		{
+			name: "knowledge_attack_get",
+			tool: ToolKnowledgeAttackGet,
+			args: `{"id":"idea_12345678","include_doc":true}`,
+			setup: func(tools *fakeSupervisorTools) {
+				tools.knowledgeGetRes = `{"schema_version":"knowledge_attack_v1","id":"idea_12345678"}`
+			},
+			verify: func(t *testing.T, tools *fakeSupervisorTools, res *providers.ContentPart) {
+				assert.Equal(t, []knowledgeGetCall{{id: "idea_12345678", includeDoc: true}}, tools.knowledgeGetCalls)
+				require.NotNil(t, res)
+				assert.False(t, res.IsError)
+				assert.Equal(t, WrapUntrusted("dispatch-nonce", "tool_result", tools.knowledgeGetRes), res.Output)
 			},
 		},
 	}
