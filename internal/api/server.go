@@ -186,6 +186,8 @@ func New(deps Deps) *Server {
 			pr.Post("/threads/{id}/messages", s.postAssistantMessage)
 			pr.Get("/threads/{id}/events", s.assistantThreadEvents)
 			pr.Get("/threads/{id}/actions", s.listAssistantActions)
+			pr.Post("/actions/{id}/confirm", s.confirmAssistantAction)
+			pr.Post("/actions/{id}/reject", s.rejectAssistantAction)
 		})
 		pr.Route("/api/v1/runs", func(pr chi.Router) {
 			pr.Get("/", s.listRuns)

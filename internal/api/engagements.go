@@ -142,7 +142,7 @@ func (s *Server) createEngagement(w http.ResponseWriter, r *http.Request) {
 // createEngagementRecord validates and persists a new draft engagement. It is
 // shared by the UI route and the assistant action executor so both paths run
 // the exact same validation and trace-capture audit.
-func (s *Server) createEngagementRecord(ctx context.Context, req engagementRequest) (*domain.Engagement, error) {
+func (s *Server) createEngagementRecord(ctx context.Context, req engagementRequest, actionID ...string) (*domain.Engagement, error) {
 	from, to, err := validateEngagementRequest(req)
 	if err != nil {
 		return nil, badRequestErr(err.Error())
@@ -176,7 +176,7 @@ func (s *Server) createEngagementRecord(ctx context.Context, req engagementReque
 		return nil, err
 	}
 	if mode != domain.TraceCaptureOff {
-		s.appendTraceCaptureAuditContext(ctx, e.ID, domain.TraceCaptureOff, mode, now)
+		s.appendTraceCaptureAuditContext(ctx, e.ID, domain.TraceCaptureOff, mode, now, actionID...)
 	}
 	return &e, nil
 }
@@ -213,7 +213,7 @@ func (s *Server) updateEngagement(w http.ResponseWriter, r *http.Request) {
 
 // updateEngagementRecord applies a full engagement update after re-validating
 // the merged request exactly like the UI route.
-func (s *Server) updateEngagementRecord(ctx context.Context, id string, req engagementRequest) (*domain.Engagement, error) {
+func (s *Server) updateEngagementRecord(ctx context.Context, id string, req engagementRequest, actionID ...string) (*domain.Engagement, error) {
 	existing, err := s.deps.Store.GetEngagement(ctx, id)
 	if err != nil {
 		return nil, err
@@ -246,7 +246,7 @@ func (s *Server) updateEngagementRecord(ctx context.Context, id string, req enga
 		return nil, err
 	}
 	if oldMode != mode {
-		s.appendTraceCaptureAuditContext(ctx, existing.ID, oldMode, mode, existing.UpdatedAt)
+		s.appendTraceCaptureAuditContext(ctx, existing.ID, oldMode, mode, existing.UpdatedAt, actionID...)
 	}
 	return existing, nil
 }
@@ -255,12 +255,16 @@ func (s *Server) appendTraceCaptureAudit(r *http.Request, engagementID string, o
 	s.appendTraceCaptureAuditContext(r.Context(), engagementID, oldMode, newMode, ts)
 }
 
-func (s *Server) appendTraceCaptureAuditContext(ctx context.Context, engagementID string, oldMode, newMode domain.TraceCaptureMode, ts time.Time) {
-	s.recordOperatorAuditEventContext(ctx, engagementTraceCaptureAuditChanged, map[string]any{
+func (s *Server) appendTraceCaptureAuditContext(ctx context.Context, engagementID string, oldMode, newMode domain.TraceCaptureMode, ts time.Time, actionID ...string) {
+	payload := map[string]any{
 		"engagement_id": engagementID,
 		"old_mode":      string(oldMode.Effective()),
 		"new_mode":      string(newMode.Effective()),
-	}, ts)
+	}
+	if len(actionID) > 0 && strings.TrimSpace(actionID[0]) != "" {
+		payload["action_id"] = strings.TrimSpace(actionID[0])
+	}
+	s.recordOperatorAuditEventContext(ctx, engagementTraceCaptureAuditChanged, payload, ts)
 }
 
 func (s *Server) deleteEngagement(w http.ResponseWriter, r *http.Request) {
