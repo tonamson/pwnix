@@ -135,54 +135,49 @@ func (e *Engine) loadToolContext(ctx context.Context, run *domain.Run, node *dom
 
 // toolCallTargetAndSegment derives TargetHost and SegmentID for policy v2 and
 // approval hashing from the validated-shape call arguments and verified
-// engagement topology. SegmentID is never taken from model-supplied args: it
-// is resolved only from matching engagement assets. A single unverified target
-// leaves SegmentID empty (missing topology); multiple targets must all resolve
-// to assets in one verified segment or the tool call fails closed.
+// engagement topology. Only target/dc/hostname and every targets entry are
+// host targets; the AD/logical domain field is not a host asset and is used
+// only as a fallback when no host target is present. SegmentID is never taken
+// from model-supplied args: it is resolved only from matching engagement
+// assets. Every host target must resolve to an asset in one verified segment
+// (non-empty SegmentID) or the tool call fails closed, so segment-scoped
+// campaign rules cannot be bypassed with an empty segment.
 func (e *Engine) toolCallTargetAndSegment(ctx context.Context, engagementID, rawArgs string) (string, string, error) {
-	var targets []string
+	var hosts []string
+	logicalDomain := ""
 	if args, ok := decodeJSONUseNumber(rawArgs); ok {
 		if obj, ok := args.(map[string]any); ok {
-			for _, key := range []string{"target", "dc", "domain", "hostname"} {
+			for _, key := range []string{"target", "dc", "hostname"} {
 				if s, ok := obj[key].(string); ok && strings.TrimSpace(s) != "" {
-					targets = appendUniqueTarget(targets, strings.TrimSpace(s))
+					hosts = appendUniqueTarget(hosts, strings.TrimSpace(s))
 				}
 			}
 			if arr, ok := obj["targets"].([]any); ok {
 				for _, item := range arr {
 					if s, ok := item.(string); ok && strings.TrimSpace(s) != "" {
-						targets = appendUniqueTarget(targets, strings.TrimSpace(s))
+						hosts = appendUniqueTarget(hosts, strings.TrimSpace(s))
 					}
+				}
+			}
+			if len(hosts) == 0 {
+				if s, ok := obj["domain"].(string); ok {
+					logicalDomain = strings.TrimSpace(s)
 				}
 			}
 		}
 	}
-	if len(targets) == 0 {
-		return "", "", nil
+	if len(hosts) == 0 {
+		return logicalDomain, "", nil
 	}
-	target := targets[0]
 	if e == nil || e.Store == nil {
-		if len(targets) > 1 {
-			return "", "", fmt.Errorf("engine: cannot verify multiple tool targets without engagement topology")
-		}
-		return target, "", nil
+		return "", "", fmt.Errorf("engine: cannot verify tool target %q without engagement topology", hosts[0])
 	}
 	assets, err := e.Store.ListAssetsByEngagement(ctx, engagementID)
 	if err != nil {
 		return "", "", fmt.Errorf("engine: load engagement assets for tool target verification: %w", err)
 	}
-	if len(targets) == 1 {
-		segment, matched, err := resolveTargetSegment(assets, target)
-		if err != nil {
-			return "", "", err
-		}
-		if !matched {
-			return target, "", nil
-		}
-		return target, segment, nil
-	}
 	common := ""
-	for _, candidate := range targets {
+	for _, candidate := range hosts {
 		segment, matched, err := resolveTargetSegment(assets, candidate)
 		if err != nil {
 			return "", "", err
@@ -198,7 +193,7 @@ func (e *Engine) toolCallTargetAndSegment(ctx context.Context, engagementID, raw
 			return "", "", fmt.Errorf("engine: tool targets span multiple segments (%q and %q); refusing", common, segment)
 		}
 	}
-	return target, common, nil
+	return hosts[0], common, nil
 }
 
 func appendUniqueTarget(targets []string, target string) []string {
@@ -802,6 +797,14 @@ func (e *Engine) executeApprovedToolCallWithState(ctx context.Context, run *doma
 	if e.Tools == nil {
 		return outcome, errors.New("engine: tool runner is not configured")
 	}
+	// Resolve engagement topology and policy context before consuming the
+	// approval: a topology/policy error must not burn a still-valid approval.
+	// The request (TargetHost/SegmentID) is bound to the same call the approval
+	// hash verification below covers.
+	req, err := e.loadToolContext(ctx, run, node, call, approvalID)
+	if err != nil {
+		return outcome, err
+	}
 	approval, denial, aerr := e.validateAndConsumeExternalApproval(ctx, run, node, call, approvalID, expectedHash, hashCanonical)
 	if aerr != nil {
 		return outcome, aerr
@@ -811,10 +814,7 @@ func (e *Engine) executeApprovedToolCallWithState(ctx context.Context, run *doma
 		outcome.Error = denial
 		return outcome, nil
 	}
-	req, err := e.loadToolContext(ctx, run, node, call, approval.ID)
-	if err != nil {
-		return outcome, err
-	}
+	req.ApprovalID = approval.ID
 	if err := e.appendEvent(ctx, &run.ID, node.ID, "tool_call", domain.EventActorTool, call.Name, map[string]any{
 		"node_id":     node.ID,
 		"tool_name":   call.Name,

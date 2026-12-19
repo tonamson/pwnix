@@ -1,16 +1,28 @@
 package engine
 
 import (
+	"context"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
+	"rtresearch/internal/agents"
+	"rtresearch/internal/approval"
 	"rtresearch/internal/domain"
+	"rtresearch/internal/policy"
+	"rtresearch/internal/providers"
+	"rtresearch/internal/toolexec"
 )
 
 func seedToolCallTopology(t *testing.T, h *harness) {
 	t.Helper()
 	h.seedEngagement()
+	seedToolTopology(t, h)
+}
+
+func seedToolTopology(t *testing.T, h *harness) {
+	t.Helper()
 	now := *h.now
 	for _, seg := range []domain.Segment{
 		{ID: "seg-a", EngagementID: testEngagementID, Name: "segment-a", Zone: domain.ZoneInternal, CIDR: "10.10.0.0/24", Profile: domain.SegmentProfileL3, CreatedAt: now, UpdatedAt: now},
@@ -38,10 +50,12 @@ func TestToolCallTargetAndSegmentIgnoresSpoofedSegmentID(t *testing.T) {
 	require.Equal(t, "10.10.0.5", target)
 	require.Equal(t, "seg-a", segment, "SegmentID must come from the verified asset, not model args")
 
-	// A spoofed segment on an unverified target yields no trusted segment.
+	// A single unverified host target fails closed instead of yielding an empty
+	// trusted segment (which would bypass segment-scoped campaign rules).
 	_, segment, err = h.eng.toolCallTargetAndSegment(h.ctx, testEngagementID,
 		`{"target":"10.99.0.5","segment_id":"seg-a"}`)
-	require.NoError(t, err)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "not verified")
 	require.Empty(t, segment)
 }
 
@@ -75,4 +89,138 @@ func TestToolCallTargetAndSegmentMultiTargetRequiresVerifiedSameSegment(t *testi
 		`{"targets":["10.10.0.5","10.10.0.5"]}`)
 	require.NoError(t, err)
 	require.Equal(t, "seg-a", segment)
+}
+
+func TestToolCallTargetAndSegmentDomainIsLogicalFallback(t *testing.T) {
+	h := newHarness(t)
+	seedToolCallTopology(t, h)
+
+	// AD domain + dc: only dc is a host target; the domain must not be
+	// verified as a second host asset.
+	target, segment, err := h.eng.toolCallTargetAndSegment(h.ctx, testEngagementID,
+		`{"action":"userenum","domain":"corp.example","dc":"10.10.0.5","wordlist_id":"users-small"}`)
+	require.NoError(t, err)
+	require.Equal(t, "10.10.0.5", target)
+	require.Equal(t, "seg-a", segment)
+
+	target, segment, err = h.eng.toolCallTargetAndSegment(h.ctx, testEngagementID,
+		`{"domain":"corp.example","dc":"10.10.0.5","credential_ref":"cred-1"}`)
+	require.NoError(t, err)
+	require.Equal(t, "10.10.0.5", target)
+	require.Equal(t, "seg-a", segment)
+
+	// Domain-only stays a logical target with no verified segment; scope/L3
+	// handles the logical name.
+	target, segment, err = h.eng.toolCallTargetAndSegment(h.ctx, testEngagementID,
+		`{"domain":"corp.example","credential_ref":"cred-1"}`)
+	require.NoError(t, err)
+	require.Equal(t, "corp.example", target)
+	require.Empty(t, segment)
+
+	// A host field wins over the domain fallback.
+	target, segment, err = h.eng.toolCallTargetAndSegment(h.ctx, testEngagementID,
+		`{"domain":"corp.example","hostname":"a1.corp.example"}`)
+	require.NoError(t, err)
+	require.Equal(t, "a1.corp.example", target)
+	require.Equal(t, "seg-a", segment)
+}
+
+func TestToolCallUnverifiedHostTargetCannotReachPolicyAutoAllow(t *testing.T) {
+	h := newHarness(t)
+	seedToolCallTopology(t, h)
+	h.seedPolicy(0)
+	h.seedScopeAndRates()
+
+	pol, err := h.st.GetEngagementPolicy(h.ctx, testEngagementID)
+	require.NoError(t, err)
+	// A segment-scoped deny rule only matches the verified segment. An empty
+	// segment would fall through to risk-based auto-allow, which is why an
+	// unverified host target must fail before policy evaluation.
+	pol.CampaignRulesJSON = `[{"id":"deny-seg-a","constraints":{"segments":["seg-a"]},"decision":"deny"}]`
+	require.NoError(t, h.st.UpsertEngagementPolicy(h.ctx, *pol))
+	eng, err := h.st.GetEngagement(h.ctx, testEngagementID)
+	require.NoError(t, err)
+	decision := policy.EvaluateV2(policy.ActionContext{
+		Tool: "http_fetch", Risk: "low", Engagement: *eng, Policy: *pol,
+		TargetHost: "10.99.0.5", Now: *h.now,
+	})
+	require.Equal(t, policy.DecisionAutoAllow, decision.Decision)
+
+	run, node := newInternalRunNode(h, agents.RoleRecon)
+	_, err = h.eng.executeToolCall(h.ctx, run, node, providers.ToolCall{
+		ID: "call-unverified", Name: "http_fetch", Arguments: `{"target":"10.99.0.5"}`,
+	}, "nonce", "")
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "not verified")
+	require.Empty(t, h.tools.snapshot(), "unverified host target must not reach the tool runner")
+}
+
+func TestApprovedToolCallTopologyErrorDoesNotConsumeApproval(t *testing.T) {
+	h := newHarness(t)
+	h.seedAll(0)
+	seedToolTopology(t, h)
+	h.eng.Approvals = &approval.Service{Store: h.st, Now: func() time.Time { return *h.now }}
+
+	call := providers.ToolCall{
+		ID: "call-topo", Name: "http_fetch", Arguments: `{"target":"10.99.0.5"}`,
+	}
+	toolCalls := 0
+	h.tools.fn = func(_ context.Context, req toolexec.ExecuteRequest, _ int) (toolexec.ExecuteResult, error) {
+		if req.ApprovalID == "" {
+			return toolexec.ExecuteResult{}, &toolexec.ApprovalRequiredError{
+				ApprovalID: "appr-topo",
+				Approval: domain.Approval{
+					RunID: req.RunID, NodeID: req.NodeID, ToolInvocationID: "inv-topo",
+					Risk: "medium", ProposedActionJSON: `{"tool":"http_fetch","args":{"target":"10.99.0.5"}}`,
+				},
+			}
+		}
+		toolCalls++
+		return toolexec.ExecuteResult{
+			Invocation: domain.ToolInvocation{
+				ID: "inv-topo", RunID: req.RunID, NodeID: req.NodeID,
+				ToolName: req.ToolName, Status: domain.InvocationDone,
+			},
+			Output: "ok",
+		}, nil
+	}
+
+	now := *h.now
+	lateAsset := domain.Asset{
+		ID: "asset-late", EngagementID: testEngagementID, Kind: domain.AssetHost,
+		Name: "host-late", IP: "10.99.0.5", SegmentID: "seg-a", CreatedAt: now, UpdatedAt: now,
+	}
+	require.NoError(t, h.st.CreateAsset(h.ctx, lateAsset))
+
+	run, node := newInternalRunNode(h, agents.RoleRecon)
+	outcome, err := h.eng.executeToolCall(h.ctx, run, node, call, "nonce", "")
+	require.NoError(t, err)
+	require.Equal(t, agents.ToolStatusNeedsApproval, outcome.Status)
+	apr, err := h.st.GetApproval(h.ctx, outcome.ApprovalID)
+	require.NoError(t, err)
+	require.NoError(t, h.st.DecideApproval(h.ctx, apr.ID, domain.ApprovalApproved, "ok", *h.now))
+	require.NoError(t, h.st.DeleteAsset(h.ctx, lateAsset.ID))
+
+	// Topology resolution fails before approval consumption; the approval stays
+	// approved and unconsumed for a retry once topology is corrected.
+	_, err = h.eng.executeApprovedToolCall(h.ctx, run, node, call, apr.ID)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "not verified")
+	require.Zero(t, toolCalls)
+	stored, err := h.st.GetApproval(h.ctx, apr.ID)
+	require.NoError(t, err)
+	require.Equal(t, domain.ApprovalApproved, stored.Status)
+	require.True(t, stored.ConsumedAt.IsZero(), "topology error must not consume the approval")
+
+	lateAsset.CreatedAt, lateAsset.UpdatedAt = *h.now, *h.now
+	require.NoError(t, h.st.CreateAsset(h.ctx, lateAsset))
+
+	outcome, err = h.eng.executeApprovedToolCall(h.ctx, run, node, call, apr.ID)
+	require.NoError(t, err)
+	require.Equal(t, agents.ToolStatusDone, outcome.Status, outcome.Error)
+	require.Equal(t, 1, toolCalls)
+	stored, err = h.st.GetApproval(h.ctx, apr.ID)
+	require.NoError(t, err)
+	require.False(t, stored.ConsumedAt.IsZero())
+	require.Equal(t, "invocation:inv-topo", stored.ConsumedRef)
 }

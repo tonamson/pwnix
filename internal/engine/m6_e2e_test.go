@@ -187,6 +187,13 @@ func m6SeedGatewayEngagement(t *testing.T, h *harness) {
 		ID: "m6-scope-ip", EngagementID: testEngagementID, Type: domain.ScopeIP,
 		Value: "172.31.240.10", Ports: "3000", Note: "lab target", CreatedAt: *h.now,
 	}))
+	// Worker target verification resolves host targets against engagement
+	// topology; the scoped lab target must be a verified asset.
+	require.NoError(t, h.st.CreateAsset(h.ctx, domain.Asset{
+		ID: "m6-asset-target", EngagementID: testEngagementID, Kind: domain.AssetHost,
+		Name: "lab-target", IP: "172.31.240.10", SegmentID: "seg-lab",
+		CreatedAt: *h.now, UpdatedAt: *h.now,
+	}))
 	rates := m6RateSettings()
 	rates.UpdatedAt = *h.now
 	rates.UpdatedBy = "test"

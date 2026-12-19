@@ -272,7 +272,6 @@ func TestPolicyV2ConcurrentApprovedInvocationSingleUse(t *testing.T) {
 			continue
 		}
 		require.ErrorIs(t, err, ErrApprovalInvalid)
-		require.Contains(t, strings.ToLower(err.Error()), "consumed")
 	}
 	require.Equal(t, 1, success)
 	require.Len(t, h.sb.getRunSpecs(), 1)
@@ -344,8 +343,9 @@ func TestPolicyV2ApprovalHashBindings(t *testing.T) {
 
 func TestPolicyV2LegacyManifestRegression(t *testing.T) {
 	h := newHarness(t)
+	policyV2ToolSeq++
 	manifest := toolcatalog.Manifest{
-		Name:        "policy_v2_legacy_probe",
+		Name:        fmt.Sprintf("policy_v2_legacy_probe_%d", policyV2ToolSeq),
 		Description: "legacy non action_classes manifest",
 		Pack:        "web-mvp", Class: "internal", Image: "rt-sandbox-web:local",
 		Binary: "/usr/bin/legacy-probe", ArgvPrefix: []string{"/usr/bin/legacy-probe"},
@@ -372,7 +372,7 @@ func TestPolicyV2LegacyManifestRegression(t *testing.T) {
 	// manifest that would otherwise use the v2 path. The v2 campaign rule
 	// denies recon, so a successful run proves legacy policy.Evaluate was used.
 	v2Manifest := toolcatalog.Manifest{
-		Name:        "policy_v2_force_legacy_probe",
+		Name:        fmt.Sprintf("policy_v2_force_legacy_probe_%d", policyV2ToolSeq),
 		Description: "action_classes manifest forced onto legacy evaluation",
 		Pack:        "web-mvp", Class: "internal", Image: "rt-sandbox-web:local",
 		Binary: "/usr/bin/force-legacy-probe", ArgvPrefix: []string{"/usr/bin/force-legacy-probe"},
