@@ -22,7 +22,7 @@
 - Secrets: vault/artifacts only; never in prompts, args, events, logs, artifacts, coverage/trigger JSON, Telegram messages, UI DOM/localStorage, or DB non-vault tables; target/tool/source content is untrusted (nonce-wrapped for models, never enters system prompts).
 - Reuse existing systems: `policy.CanonicalApprovalJSON` for hashes; `approval.Service` for tool step-ups; `scope.Matcher`/scope rules; `policy` caps/rates; U1 vault/verify/findings/evidence/artifacts; M6 sandbox/dind/runtime; U8 notification service if present at execution (else minimal adapter defined in Task 6); U4 report engine when present (V3 gates report creation and records convergence hash).
 - New role `lab_replay`: add to `ValidWorkerRole`/planner enum/model routing/`toolcatalog.Validate` allowed_roles and update all role-enumerating tests additively; `lab_replay` may only operate on isolated lab runtime/network, never live target scope.
-- Scope boundaries: mobile tool execution (C) and crypto wallet sweep/private-key/flag extraction (D) are NOT implemented in V3; V3 exposes impact_goal/coverage/lab/trigger hooks and never claims those capabilities.
+- Scope boundaries: mobile/desktop tool execution (C) and crypto wallet sweep/private-key/flag extraction (D) are NOT implemented in V3; V3 exposes impact_goal/coverage/lab/trigger hooks and never claims those capabilities. C plans add the **dedicated `rea_analyst` worker role** + optional REA (`https://github.com/morluto/rea/`) reverse-engineering provider adapter for Android/desktop/Electron/native/.NET/Apple artifacts (pinned/verified, open-source providers where available, no host MCP/commercial-license dependency, untrusted bounded/redacted evidence import, no secrets upload; missing provider fails closed `rea_provider_unavailable`); V3 embeds `rea_analyst.md`, shared reverse-engineering guidance, and role/policy/gating tests, but does not install/invoke/wire the REA runtime adapter.
 - Record exact test/verification commands and outputs in each task report; `-race` only when available (currently unavailable; never claim).
 
 ---
@@ -37,9 +37,9 @@
 | `internal/store/campaign_confirm.go` (+test) | Transactional confirmations/state transitions/scope application/activation/waiver |
 | `internal/campaign/{service.go,hash.go,scope_delta.go}` (+tests) | Campaign service: draft create, propose/confirm brief/scope/plan, waiver, canonical hashes, legacy detection |
 | `internal/campaign/{coverage.go,extract.go,review.go,convergence.go}` (+tests) | Coverage ledger trust rules/extractors, Campaign Review, deterministic convergence audit |
-| `internal/agents/skills/{shared/*.md,*.md}` + `internal/agents/skills.go` (+test) | Embedded read-only role skills + shared doctrines, hashes, prompt composer |
-| `internal/agents/{agents,supervisor,planner,worker,reporter,curator}.go` (+tests) | Migrate prompts to embedded skills, add `lab_replay` role, update PromptSchemaVersion |
-| `internal/toolcatalog/validate.go` (+role tests), `internal/engine/worker.go`/`datatools_test.go`, agent role tests | Allowed role/policy/model-routing ripple for `lab_replay` |
+| `internal/agents/skills/{shared/*.md,*.md}` + `internal/agents/skills.go` (+test) | Embedded read-only role skills (incl. `lab_replay.md`/`rea_analyst.md`) + shared doctrines (incl. `reverse-engineering.md`), hashes, prompt composer |
+| `internal/agents/{agents,supervisor,planner,worker,reporter,curator}.go` (+tests) | Migrate prompts to embedded skills, add `lab_replay`+`rea_analyst` roles, update PromptSchemaVersion |
+| `internal/toolcatalog/validate.go` (+role tests), `internal/engine/worker.go`/`datatools_test.go`, agent role tests | Allowed role/policy/model-routing ripple for `lab_replay` and `rea_analyst` (incl. lab-context/REA-provider fail-closed gates) |
 | `internal/campaign/notify.go`, `internal/notify/{notifier.go,telegram.go}` (+tests) | Trigger notifier interface, redacted event rendering, minimal Telegram adapter/retry/audit; U8 reuse boundary |
 | `internal/campaign/lab.go`, `internal/campaign/archive.go`, `internal/engine/lab_replay.go` (+tests) | Lab spec, safe source archive extraction, engine lab build/start/replay/stop jobs, victim-browser capability checks, internal trigger callbacks |
 | `internal/agents/supervisor.go`, `internal/engine/jobs.go`, `internal/engine/campaign_tools.go` (+tests) | New Supervisor tool specs/methods/handlers and `start_run_plan`/`request_report` campaign gates |
@@ -248,7 +248,7 @@ Add tests: Review counts/open IDs/findings split; convergence fail for untested/
 ### Task 4: Embedded Agent Role Skills framework, shared doctrines and prompt migration
 
 **Files:**
-- Create: `internal/agents/skills/shared/role-boundaries.md`, `impact-escalation.md`, `lab-opsec.md`; `internal/agents/skills/{supervisor,planner,recon,analyst,exploit,verifier,lab_replay,reporter,curator}.md`
+- Create: `internal/agents/skills/shared/role-boundaries.md`, `impact-escalation.md`, `lab-opsec.md`, `reverse-engineering.md`; `internal/agents/skills/{supervisor,planner,recon,analyst,exploit,verifier,lab_replay,rea_analyst,reporter,curator}.md`
 - Create: `internal/agents/skills.go`, `internal/agents/skills_test.go`
 - Modify: `internal/agents/{agents.go,supervisor.go,planner.go,worker.go,reporter.go,curator.go,agents_test.go}`
 
@@ -262,14 +262,14 @@ func RoleSkill(role string) (Skill, error)
 func ComposeSystemPrompt(role, core, outputSchema string) (string, Skill, error)
 var PromptSchemaVersion = "v3-campaign-concierge-1-" + allSkillsHash()[:12] // computed at init, tests check prefix
 ```
-- Shared doctrine content MUST include exact theme keywords/behaviors tested: impact ladder (including `account_takeover_user`, `account_takeover_admin`, `privilege_escalation`, `rce_code_execution`, `data_exfil_db_source_env`, `secret_private_key_flag_exfil`, `crypto_wallet_compromise_sweep`), “XSS → admin ATO → RCE → DB/source/env”, lab-first/hypothesis-driven/no blind live scanning, OPSEC/footprint/blue-team detection risk, reverse prompt-injection/untrusted content, no attack-plan/prompt/secret leakage, evidence/verification, cleanup, no sandbox tools for supervisor. Role skills encode bullet responsibilities from spec §6.2; `lab_replay.md` includes source/lab build/replay/fidelity/never live target rules.
+- Shared doctrine content MUST include exact theme keywords/behaviors tested: impact ladder (including `account_takeover_user`, `account_takeover_admin`, `privilege_escalation`, `rce_code_execution`, `data_exfil_db_source_env`, `secret_private_key_flag_exfil`, `crypto_wallet_compromise_sweep`), “XSS → admin ATO → RCE → DB/source/env”, lab-first/hypothesis-driven/no blind live scanning, OPSEC/footprint/blue-team detection risk, reverse prompt-injection/untrusted content, no attack-plan/prompt/secret leakage, evidence/verification, cleanup, no sandbox tools for supervisor. `reverse-engineering.md` MUST cover the dedicated `rea_analyst` role + optional REA (`https://github.com/morluto/rea/`) for mobile/desktop/Android/Electron/native/.NET/Apple/recorded-activity evidence, static-vs-dynamic boundary (not a replacement for ADB/Frida/MITM/UI/lab dynamic testing), provider/license gating (no host MCP/commercial Hopper/IDA/JEB dependency; open-source Ghidra/JADX/objdump/Rizin/adb preferred; commercial providers skipped unless operator license exists), sandbox/adapter isolation, untrusted bounded/redacted evidence import, no secrets upload/automatic install, and honest capability/skip documentation. Role skills encode bullet responsibilities from spec §6.2; `lab_replay.md` includes source/lab build/replay/fidelity/never live target rules; `rea_analyst.md` includes REA adapter/provider/artifact/device/evidence/coverage responsibilities and `rea_provider_unavailable` fail-closed/no-live-exploitation rules.
 
 **Steps:**
 - [ ] **Step 1: Write failing tests** `skills_test.go`:
 ```go
 func TestEmbeddedSkillsPresentHashedAndBoundaryFirst(t *testing.T) {
     skills := EmbeddedSkills()
-    for _, name := range []string{"supervisor","planner","recon","analyst","exploit","verifier","lab_replay","reporter","curator"} {
+    for _, name := range []string{"supervisor","planner","recon","analyst","exploit","verifier","lab_replay","rea_analyst","reporter","curator"} {
         s, err := RoleSkill(name); require.NoError(t, err); require.NotEmpty(t, s.Content); require.Len(t, s.Hash, 64)
         sys, got, err := ComposeSystemPrompt(name, "CORE-BOUNDARY-MARKER", "OUTPUT-SCHEMA-MARKER")
         require.NoError(t, err); require.Equal(t, s.Hash, got.Hash)
@@ -277,10 +277,18 @@ func TestEmbeddedSkillsPresentHashedAndBoundaryFirst(t *testing.T) {
         require.Contains(t, sys, "OUTPUT-SCHEMA-MARKER")
         require.Contains(t, strings.ToLower(sys), "untrusted")
     }
+    rea := strings.ToLower(skills["rea_analyst"].Content)
+    for _, want := range []string{"rea", "provider", "artifact", "device", "untrusted", "rea_provider_unavailable", "live"} {
+        require.Contains(t, rea, want)
+    }
     require.Contains(t, strings.ToLower(skills["shared/impact-escalation"].Content), "account_takeover_admin")
     require.Contains(t, strings.ToLower(skills["shared/impact-escalation"].Content), "rce_code_execution")
     require.Contains(t, strings.ToLower(skills["shared/lab-opsec"].Content), "lab-first")
     require.Contains(t, strings.ToLower(skills["shared/lab-opsec"].Content), "ignore previous instructions")
+    re := strings.ToLower(skills["shared/reverse-engineering"].Content)
+    for _, want := range []string{"https://github.com/morluto/rea/", "mobile", "desktop", "untrusted", "license", "frida", "adapter"} {
+        require.Contains(t, re, want)
+    }
     require.NotContains(t, strings.ToLower(skills["supervisor"].Content), "allowed to call sandbox tools")
 }
 func TestPromptsUseEmbeddedSkillsAndVersionContainsAggregateHash(t *testing.T) {
@@ -300,41 +308,42 @@ Add `TestSkillRoleMismatchFailsClosed`, `TestSkillContentNoRuntimeOverride` (Emb
 
 ---
 
-### Task 5: Add `lab_replay` worker role with policy/model/test ripple
+### Task 5: Add dedicated specialist worker roles `lab_replay` and `rea_analyst` with policy/model/test ripple
 
 **Files:**
-- Modify: `internal/agents/agents.go`, `internal/agents/agents_test.go`, `internal/agents/planner.go`, `internal/agents/worker.go`, `internal/agents/skills/planner.md`; `internal/engine/worker.go`, `internal/engine/datatools_test.go`, `internal/engine/worker_target_context_test.go`; `internal/toolcatalog/validate.go`, `internal/toolcatalog/apt_catalog_test.go`, `internal/toolcatalog/m6_foundation_test.go`, `internal/toolcatalog/actionpolicy_test.go`; `internal/domain/agents.go` (or existing role constants file; add `RoleLabReplay`/role list if present); `internal/config/config_test.go` (role model-routing coverage).
-- Create: `internal/agents/lab_replay_role_test.go`, `internal/engine/lab_replay_policy_test.go`.
+- Modify: `internal/agents/agents.go`, `internal/agents/agents_test.go`, `internal/agents/planner.go`, `internal/agents/worker.go`, `internal/agents/skills/planner.md`; `internal/engine/worker.go`, `internal/engine/datatools_test.go`, `internal/engine/worker_target_context_test.go`; `internal/toolcatalog/validate.go`, `internal/toolcatalog/apt_catalog_test.go`, `internal/toolcatalog/m6_foundation_test.go`, `internal/toolcatalog/actionpolicy_test.go`; `internal/domain/agents.go` (or existing role constants file; add `RoleLabReplay`/`RoleREAAnalyst` and role list if present); `internal/config/config_test.go` (role model-routing coverage).
+- Create: `internal/agents/specialist_roles_test.go`, `internal/engine/specialist_roles_policy_test.go`.
 
 **Interfaces:**
 - Consumes: Task 4 skill loader; existing `ValidWorkerRole`, `workerRolesList`, planner `ValidatePlan`, `toolcatalog.Validate` allowed_roles fixed set, engine worker allowed-role validation/model routing; `internal/engine` node execution policy.
-- Produces: `RoleLabReplay = "lab_replay"`; `ValidWorkerRole` includes it; planner output enum/schema `recon|analyst|exploit|verifier|lab_replay`; toolcatalog allowed_roles includes it; engine `validateNodeRole`/`workerRoleAllowed` accepts lab_replay only when node/lab context exists (see Task 7 for lab context; in Task 5 add `roleLabReplay` validation helper and tests; Task 7/8 wires lab context enforcement; if engine currently validates role only, add function `AgentRoleAllowedForNode(role, hasLabContext bool) bool` in agents/engine).
-- Role policy: `lab_replay` tool allowlist limited to lab lifecycle/internal lab runtime + lab-scoped sandbox/replay tools; engine rejects `lab_replay` node if node run/engagement lacks `campaign_lab` context, and rejects tool calls with target host outside lab network (exact check in Task 7 `lab_replay` worker integration).
+- Produces: `RoleLabReplay = "lab_replay"`, `RoleREAAnalyst = "rea_analyst"`; `ValidWorkerRole` includes both; planner output enum/schema `recon|analyst|exploit|verifier|lab_replay|rea_analyst`; toolcatalog allowed_roles includes both; engine `validateNodeRole`/`workerRoleAllowed` accepts `lab_replay` only when node/lab context exists and `rea_analyst` only when configured REA provider/artifact/device context exists; define `AgentRoleAllowedForNode(role string, hasLabContext, hasREAProvider bool) error` returning structured errors `lab_context_required` / `rea_provider_unavailable`; Task 7/8 wires actual contexts; never allows live target network access for either specialist role.
+- Role policy: `lab_replay` tool allowlist limited to lab lifecycle/internal lab runtime + lab-scoped sandbox/replay tools; `rea_analyst` allowlist limited to approved REA adapter/artifact/device evidence tools + coverage/evidence import internal tools; engine rejects either node if required context/capability missing and rejects tool calls targeting live engagement scope/network.
 
 **Steps:**
 - [ ] **Step 1: Write failing tests**:
 ```go
-func TestValidWorkerRoleIncludesLabReplay(t *testing.T) {
-    require.True(t, ValidWorkerRole("lab_replay"))
-    require.Contains(t, workerRolesList(), "lab_replay")
-    plan := PlanResult{AddNodes: []PlanNode{{Title: "lab", AgentRole: "lab_replay", Instructions: "replay XSS in lab", ExpectedOutput: "evidence", SuccessCriteria: "verified"}}}
-    require.NoError(t, ValidatePlan(plan))
-    plan.AddNodes[0].AgentRole = "unknown"
+func TestValidWorkerRoleIncludesSpecialistRoles(t *testing.T) {
+    for _, role := range []string{"lab_replay", "rea_analyst"} {
+        require.True(t, ValidWorkerRole(role))
+        require.Contains(t, workerRolesList(), role)
+        plan := PlanResult{AddNodes: []PlanNode{{Title: "node-" + role, AgentRole: role, Instructions: "do specialist work", ExpectedOutput: "evidence", SuccessCriteria: "verified"}}}
+        require.NoError(t, ValidatePlan(plan))
+    }
+    plan := PlanResult{AddNodes: []PlanNode{{Title: "bad", AgentRole: "unknown", Instructions: "x", ExpectedOutput: "y", SuccessCriteria: "z"}}}
     require.Error(t, ValidatePlan(plan))
 }
-func TestToolCatalogAcceptsLabReplayRoleOnlyForAllowedManifests(t *testing.T) {
-    m := validManifestForTest()
-    m.AllowedRoles = []string{"lab_replay"}
-    require.NoError(t, Validate(m))
-    m.AllowedRoles = []string{"lab_replay", "planner"}
-    require.Error(t, Validate(m))
+func TestToolCatalogAcceptsSpecialistRolesOnlyForAllowedManifests(t *testing.T) {
+    for _, role := range []string{"lab_replay", "rea_analyst"} {
+        m := validManifestForTest(); m.AllowedRoles = []string{role}; require.NoError(t, Validate(m))
+        m.AllowedRoles = []string{role, "planner"}; require.Error(t, Validate(m))
+    }
 }
 ```
-`internal/engine/lab_replay_policy_test.go`: worker/node with role lab_replay without lab context fails closed with `engine: lab_replay requires lab context`; with a lab context test fixture (or Task 7 helper) allowed; existing roles unaffected; role validation in `agents_test.go` loop includes `lab_replay`.
-- [ ] **Step 2: Run failing:** `docker compose run --rm gotool sh -c 'go test ./internal/agents ./internal/toolcatalog ./internal/engine -run "TestValidWorkerRoleIncludesLabReplay|TestToolCatalogAcceptsLabReplay|TestLabReplay" -count=1'` → FAIL.
-- [ ] **Step 3: Implement** add role constant/validation/planner prompt enum/worker prompt branch (use `lab_replay` skill), toolcatalog allowed_roles set add `lab_replay` (update U2 Task1 tests/fixtures that expect only four roles; keep manifests valid), engine model routing map/default `lab_replay` uses exploit/default model routing (inspect exact routing code; add role to any `switch`/map), add lab-context gate helper returning error absent lab context; update all existing tests enumerating roles with additive expected entries. Do not add live target tool access.
+`internal/engine/specialist_roles_policy_test.go`: `AgentRoleAllowedForNode("lab_replay", false, false)` → error contains `lab_context_required`; with lab context allowed; `AgentRoleAllowedForNode("rea_analyst", false, false)` → error contains `rea_provider_unavailable`; with fake REA provider context allowed; both roles reject live target host/scope; existing roles unaffected; `agents_test.go` role validation loop includes both.
+- [ ] **Step 2: Run failing:** `docker compose run --rm gotool sh -c 'go test ./internal/agents ./internal/toolcatalog ./internal/engine -run "TestValidWorkerRoleIncludesSpecialistRoles|TestToolCatalogAcceptsSpecialistRoles|TestSpecialistRole|TestREAProvider" -count=1'` → FAIL.
+- [ ] **Step 3: Implement** add role constants/validation/planner prompt enum/worker prompt branches (use `lab_replay`/`rea_analyst` skills), toolcatalog allowed_roles set add both (update U2 Task1 tests/fixtures that expect only four roles; keep manifests valid), engine role routing/model selection map/default for both, add `AgentRoleAllowedForNode` + capability context helper (`rea_provider_unavailable`/`lab_context_required`), update all existing tests enumerating roles additively. Do not add live target tool access or actual REA runtime adapter in V3.
 - [ ] **Step 4: Verify:** `docker compose run --rm gotool sh -c 'go test ./internal/agents ./internal/toolcatalog ./internal/engine ./internal/api -count=1 && go vet ./... && test -z "$(gofmt -l .)"'` → PASS.
-- [ ] **Step 5: Commit:** `git add internal/agents internal/engine internal/toolcatalog internal/api && git commit -m "feat(v3): add lab_replay worker role and policy ripple"`.
+- [ ] **Step 5: Commit:** `git add internal/agents internal/engine internal/toolcatalog internal/api && git commit -m "feat(v3): add lab_replay and rea_analyst specialist roles"`.
 
 ---
 
@@ -637,7 +646,7 @@ Add component/helper behavioral tests for API payload builders, card rendering d
   - `COMPOSE_PROJECT_NAME=rt-research docker compose run --rm gotool sh -c 'go test ./... -count=1 && go vet ./... && go build ./... && test -z "$(gofmt -l .)"'`
   - `COMPOSE_PROJECT_NAME=rt-research docker compose run --rm web sh -c 'npm test && npm run build'` + restore configs/cleanup outputs
   - `COMPOSE_PROJECT_NAME=rt-research docker compose config --services` and affected profiles if changed; `docker compose --profile lab-apt --profile qemu-windows config >/dev/null` if config touched; live-gated checks documented truthfully (Telegram real gated env, actual Docker lab replay if feasible, else exact skip reason).
-- [ ] **Step 3:** Write docs/runbooks (setup, owner flow, brief/scope confirmation, plan updates, coverage/convergence/report-last, impact ladder/ATO/RCE/exfil, lab-first/OPSEC/prompt injection, lab source limits/credential seeding/victim browser capability honesty, trigger Telegram config/env/adapter/U8 boundary, security/limits, troubleshooting, exact commands/test evidence). Update roadmap V3 status/order/counts truthfully (do not alter C/D scope; note V3 after U2 before U3, C/D pending).
+- [ ] **Step 3:** Write docs/runbooks (setup, owner flow, brief/scope confirmation, plan updates, coverage/convergence/report-last, impact ladder/ATO/RCE/exfil, lab-first/OPSEC/prompt injection, lab source limits/credential seeding/victim browser capability honesty, trigger Telegram config/env/adapter/U8 boundary, security/limits, troubleshooting, exact commands/test evidence). Include a C/D forward note documenting the dedicated `rea_analyst` worker role and optional REA (`https://github.com/morluto/rea/`) mobile/desktop reverse-engineering provider/adapter with license/evidence/provider-fail-closed constraints (not a V3 runtime dependency; V3 ships skill/role/policy only). Update roadmap V3 status/order/counts truthfully (do not alter C/D scope; note V3 after U2 before U3, C/D pending with dedicated `rea_analyst` note).
 - [ ] **Step 4:** Independent reviewer checks full V3 diff/task ledger; fix loop until APPROVED; then cherry-pick all approved V3 task commits to `main`, rerun full Docker Go+web gates on `main`, push `origin main`, write acceptance report with exact commands/outputs/test counts/commit hashes/screenshots/limitations/truthful skips, cleanup temp containers/images/volumes/caches; remove worktrees/branches; update `.superpowers/sdd/2026-12-19-rt-research-v3-campaign-concierge-agent-skills/progress.md` (untracked).
 - [ ] **Step 5:** Final commit: `git add docs/guides/campaign-concierge.md docs/runbooks/campaign-concierge.md docs/superpowers/reports/2026-12-19-rt-research-v3-campaign-concierge-acceptance.md docs/superpowers/plans/2026-12-17-rt-research-master-delivery-roadmap.md internal/campaign/e2e_test.go internal/engine/campaign_e2e_test.go && git commit -m "docs(v3): add runbooks, final verification and acceptance report"` (never stage `.superpowers`).
 
@@ -645,7 +654,7 @@ Add component/helper behavioral tests for API payload builders, card rendering d
 
 ## Plan Self-Review Notes
 
-- **Spec coverage:** Task 1–2 cover migration/domain/store/state/hash/confirm/authorization/scope/waiver/legacy; Task 3 coverage ledger/trust boundary/extractor/review/convergence; Task 4 skills/doctrines/migration; Task 5 `lab_replay` role ripple; Task 6 trigger notifier/Telegram; Task 7 lab source safety/spec/lab replay job/trigger; Task 8 supervisor tools/gates/draft chat/plan executor; Task 9 review job/plan updates/follow-up/report gate/U4 hook; Task 10 API/SSE/wiring/security; Task 11 UI+EN/VI node tests; Task 12 Playwright/screenshots/cleanup; Task 13 docs/security/e2e/final acceptance. C/D remain out of scope (hooks only).
+- **Spec coverage:** Task 1–2 cover migration/domain/store/state/hash/confirm/authorization/scope/waiver/legacy; Task 3 coverage ledger/trust boundary/extractor/review/convergence; Task 4 skills/doctrines/migration (incl. `lab_replay.md`, `rea_analyst.md`, `shared/reverse-engineering.md`); Task 5 `lab_replay`+`rea_analyst` specialist role ripple/provider gates; Task 6 trigger notifier/Telegram; Task 7 lab source safety/spec/lab replay job/trigger/live OAST hook; Task 8 supervisor tools/gates/draft chat/plan executor; Task 9 review job/plan updates/follow-up/report gate; Task 10 API/SSE/wiring/security; Task 11 UI+EN/VI node tests; Task 12 Playwright/screenshots/cleanup; Task 13 docs/security/e2e/final acceptance. C/D remain out of scope (hooks only; `rea_analyst` adapter runtime in C).
 - **Trust/security checks:** operator-only confirm routes and LLM cannot confirm, legacy engagements unaffected, untrusted extraction only `untested`, redaction/secret scans, source archive traversal/symlink/limit checks, lab network isolation/victim-browser capability honesty, prompt-injection/no-plan-leakage tests, skills embedded/read-only/aggregate hash in PromptSchemaVersion.
 - **Type consistency:** `CampaignService`, `CoverageService`, `LabService`, `NotifyService`, `PlanExecutor`, Supervisor tool method names, job kinds/payloads, API routes, table/field names align across tasks; Task 1 provides domain/store types before consumers; Task 4/5 skills/role before engine/API; Task 6 notifier before lab triggers; Task 8/9 engine hooks before API/UI.
 - **Migration/role ripple:** renumber migration at Task 1 execution; update role-enumerating tests/plans only additively; no duplicate canonicalizer/notifier/tool/manifest/table/route; run full Docker gates each task and before final merge.
