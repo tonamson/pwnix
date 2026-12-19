@@ -25,6 +25,7 @@ import {
   TableRow,
   useToast,
 } from '@/components/ui';
+import ApiUnavailable from '@/components/ApiUnavailable';
 import {
   getCuratorRun,
   getCuratorStatus,
@@ -413,7 +414,7 @@ export default function CuratorClient() {
     return (
       <div className="space-y-6">
         {header}
-        <EmptyState title={t('tokenRequiredTitle')} description={t('tokenRequired')} />
+        <ApiUnavailable />
       </div>
     );
   }

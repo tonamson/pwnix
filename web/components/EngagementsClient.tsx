@@ -33,6 +33,7 @@ import {
   TableRow,
   useToast,
 } from '@/components/ui';
+import ApiUnavailable from '@/components/ApiUnavailable';
 import EngagementFormModal from '@/components/EngagementFormModal';
 import EngagementDetail from '@/components/EngagementDetail';
 
@@ -256,7 +257,7 @@ export default function EngagementsClient() {
     return (
       <div className="space-y-6">
         {header}
-        <EmptyState title={t('tokenRequiredTitle')} description={t('tokenRequired')} />
+        <ApiUnavailable />
       </div>
     );
   }

@@ -23,6 +23,7 @@ import {
   Textarea,
   useToast,
 } from '@/components/ui';
+import ApiUnavailable from '@/components/ApiUnavailable';
 import {ApiError, createAsset, createSegment, getTopology, listEngagements} from '@/lib/api';
 import {humanizeEnum} from '@/lib/format';
 import {errorMessage} from '@/lib/run';
@@ -505,7 +506,7 @@ export default function TopologyClient() {
     return (
       <div className="space-y-6" data-testid="topology-page">
         {header}
-        <EmptyState title={t('tokenRequiredTitle')} description={t('tokenRequired')} />
+        <ApiUnavailable />
       </div>
     );
   }

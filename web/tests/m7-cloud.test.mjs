@@ -183,7 +183,7 @@ test('CloudLabClient covers settings, accounts, write-only credentials and confi
   }
   assert.ok(client.includes("useTranslations('CloudLab')"), 'CloudLab translations loaded');
   assert.ok(client.includes("useToken()"), 'token state handled');
-  assert.ok(client.includes('!token'), 'token-missing state rendered');
+  assert.ok(client.includes('ApiUnavailable'), 'generic API-unavailable state rendered');
   assert.ok(client.includes('EmptyState'), 'empty states rendered');
   assert.ok(client.includes('ErrorState'), 'error states rendered');
   assert.ok(client.includes('Skeleton'), 'loading states rendered');

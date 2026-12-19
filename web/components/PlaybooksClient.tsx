@@ -18,6 +18,7 @@ import {
   useToast,
   type BadgeTone,
 } from '@/components/ui';
+import ApiUnavailable from '@/components/ApiUnavailable';
 import {
   getPlaybook,
   listEngagements,
@@ -343,7 +344,7 @@ export default function PlaybooksClient() {
   }
 
   if (!token) {
-    return <EmptyState title={t('title')} description={t('tokenRequired')} />;
+    return <ApiUnavailable />;
   }
 
   return (

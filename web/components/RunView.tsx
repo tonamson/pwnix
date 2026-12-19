@@ -22,6 +22,7 @@ import {
   useToast,
   type BadgeTone,
 } from '@/components/ui';
+import ApiUnavailable from '@/components/ApiUnavailable';
 import {
   apiPaths,
   getRun,
@@ -440,7 +441,7 @@ export default function RunView({runId}: RunViewProps) {
   }
 
   if (!token) {
-    return <EmptyState title={t('tokenRequiredTitle')} description={t('tokenRequired')} />;
+    return <ApiUnavailable />;
   }
 
   if (loading && !run) {

@@ -24,11 +24,11 @@ import {
   CardContent,
   CardHeader,
   CardTitle,
-  EmptyState,
   ErrorState,
   Skeleton,
   Textarea,
 } from '@/components/ui';
+import ApiUnavailable from '@/components/ApiUnavailable';
 
 type SupervisorChatProps = {
   engagementId: string;
@@ -376,7 +376,7 @@ export default function SupervisorChat({engagementId}: SupervisorChatProps) {
   }
 
   if (!token) {
-    return <EmptyState title={t('title')} description={t('tokenRequired')} />;
+    return <ApiUnavailable />;
   }
 
   if (error && !thread) {

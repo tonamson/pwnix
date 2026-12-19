@@ -27,6 +27,7 @@ import {
   useToast,
   type BadgeTone,
 } from '@/components/ui';
+import ApiUnavailable from '@/components/ApiUnavailable';
 import {exportAuditLogs, exportSystemLogs, getLogEvents, getSystemLogs} from '@/lib/api';
 import type {LogEventsQuery} from '@/lib/api';
 import {triggerBlobDownload} from '@/lib/download.mjs';
@@ -509,7 +510,7 @@ export default function LogsClient() {
     return (
       <div className="space-y-6">
         {header}
-        <EmptyState title={t('tokenRequiredTitle')} description={t('tokenRequired')} />
+        <ApiUnavailable />
       </div>
     );
   }

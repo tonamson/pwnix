@@ -41,6 +41,7 @@ import {
   Textarea,
   useToast,
 } from '@/components/ui';
+import ApiUnavailable from '@/components/ApiUnavailable';
 import EngagementFormModal from '@/components/EngagementFormModal';
 import ScopePolicyPanel from '@/components/ScopePolicyPanel';
 import SupervisorChat from '@/components/SupervisorChat';
@@ -211,7 +212,7 @@ function EngagementRunsPanel({engagementId}: {engagementId: string}) {
   }
 
   if (!token) {
-    return <EmptyState title={t('runsTitle')} description={t('tokenRequired')} />;
+    return <ApiUnavailable />;
   }
 
   return (
@@ -497,7 +498,7 @@ export default function EngagementDetail({
     return (
       <div className="space-y-4">
         {backButton}
-        <EmptyState title={t('tokenRequiredTitle')} description={t('tokenRequired')} />
+        <ApiUnavailable />
       </div>
     );
   }

@@ -16,6 +16,7 @@ import {
   Select,
   Skeleton,
 } from '@/components/ui';
+import ApiUnavailable from '@/components/ApiUnavailable';
 import {getRun, listEngagements, listRunsByEngagement} from '@/lib/api';
 import {formatDateTimeLocal, humanizeEnum, statusTone} from '@/lib/format';
 import {errorMessage, runOriginKey, runStatusKey, truncateText} from '@/lib/run';
@@ -347,7 +348,7 @@ export default function RunsClient() {
           <h1 className="text-2xl font-semibold tracking-tight text-text">{t('title')}</h1>
           <p className="text-sm text-muted">{t('subtitle')}</p>
         </header>
-        <EmptyState title={t('tokenRequiredTitle')} description={t('tokenRequired')} />
+        <ApiUnavailable />
       </div>
     );
   }

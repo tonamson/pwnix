@@ -25,6 +25,7 @@ import {
   Textarea,
   useToast,
 } from '@/components/ui';
+import ApiUnavailable from '@/components/ApiUnavailable';
 import {
   ApiError,
   createCredential,
@@ -643,7 +644,7 @@ export default function VaultClient() {
     return (
       <div className="space-y-6" data-testid="vault-page">
         {header}
-        <EmptyState title={t('tokenRequiredTitle')} description={t('tokenRequired')} />
+        <ApiUnavailable />
       </div>
     );
   }

@@ -18,6 +18,7 @@ import {
   Skeleton,
   useToast,
 } from '@/components/ui';
+import ApiUnavailable from '@/components/ApiUnavailable';
 import {
   deleteKBEntry,
   getKBEntry,
@@ -1334,7 +1335,7 @@ export default function CveLibraryClient() {
     return (
       <div className={`space-y-6 ${harness.harness}`}>
         {header}
-        <EmptyState title={t('tokenRequiredTitle')} description={t('tokenRequired')} />
+        <ApiUnavailable />
       </div>
     );
   }

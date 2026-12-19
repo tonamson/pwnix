@@ -40,6 +40,7 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui';
+import ApiUnavailable from '@/components/ApiUnavailable';
 
 const ACTIVE_RUN_STATUSES = new Set(['queued', 'running', 'pausing', 'paused', 'stopping']);
 const RECENT_RUNS_LIMIT = 10;
@@ -329,10 +330,7 @@ export default function DashboardClient() {
           <h1 className="text-2xl font-semibold tracking-tight text-text">{t('title')}</h1>
           <p className="text-sm text-muted">{t('subtitle')}</p>
         </header>
-        <EmptyState
-          title={t('tokenRequiredTitle')}
-          description={t('tokenRequired')}
-        />
+        <ApiUnavailable />
       </div>
     );
   }

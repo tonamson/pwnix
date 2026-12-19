@@ -33,8 +33,6 @@ const LAB_MESSAGE_KEYS = [
   'subtitle',
   'refresh',
   'loading',
-  'tokenRequiredTitle',
-  'tokenRequired',
   'loadErrorTitle',
   'retry',
   'cancel',
@@ -383,7 +381,7 @@ test('LabClient covers settings confirmation, availability and service stop flow
   assert.ok(client.includes("useTranslations('Lab')"), 'Lab translations loaded');
   assert.ok(client.includes("from '@/lib/labUi.mjs'"), 'LabClient imports pure lab helpers');
   assert.ok(client.includes('useToken()'), 'token state handled');
-  assert.ok(client.includes('!token'), 'token-missing state rendered');
+  assert.ok(client.includes('ApiUnavailable'), 'generic API-unavailable state rendered');
   assert.ok(client.includes('EmptyState'), 'empty states rendered');
   assert.ok(client.includes('ErrorState'), 'error states rendered');
   assert.ok(client.includes('Skeleton'), 'loading states rendered');

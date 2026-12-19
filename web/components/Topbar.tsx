@@ -3,9 +3,7 @@
 import {useLocale, useTranslations} from 'next-intl';
 import {usePathname} from '@/i18n/navigation';
 import {routing} from '@/i18n/routing';
-import {cn} from '@/lib/cn';
 import {buildLocaleCookie, buildLocalePath} from '@/lib/locale.mjs';
-import {useToken} from '@/lib/token';
 import ThemeToggle from './ThemeToggle';
 import {matchNavItem} from './Sidebar';
 
@@ -65,11 +63,9 @@ function LocaleSwitch() {
 export default function Topbar({
   menuOpen,
   onOpenMenu,
-  onOpenToken,
 }: {
   menuOpen: boolean;
   onOpenMenu: () => void;
-  onOpenToken: () => void;
 }) {
   const tNav = useTranslations('Nav');
   const tShell = useTranslations('Shell');
@@ -77,14 +73,6 @@ export default function Topbar({
   const match = matchNavItem(pathname);
   const groupLabel = match ? tNav(match.group.key) : '';
   const itemLabel = match ? tNav(match.item.labelKey) : '';
-  const {token, ready} = useToken();
-  const tokenStatus =
-    ready && token
-      ? tShell('tokenConfigured')
-      : ready
-        ? tShell('tokenMissing')
-        : tShell('tokenButton');
-  const tokenLabel = tShell('tokenButtonAria', {status: tokenStatus});
 
   return (
     <header className="sticky top-0 z-30 border-b border-border bg-surface">
@@ -131,36 +119,6 @@ export default function Topbar({
         <div className="flex shrink-0 items-center gap-2">
           <LocaleSwitch />
           <ThemeToggle />
-          <button
-            type="button"
-            onClick={onOpenToken}
-            aria-label={tokenLabel}
-            aria-haspopup="dialog"
-            title={tokenLabel}
-            className="inline-flex h-9 items-center gap-1.5 rounded-card border border-border bg-surface px-2.5 text-sm text-text transition-colors hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-          >
-            <span
-              aria-hidden="true"
-              className={cn(
-                'h-2 w-2 shrink-0 rounded-full',
-                !ready ? 'bg-muted' : token ? 'bg-success' : 'bg-warning',
-              )}
-            />
-            <svg
-              className="h-4 w-4 shrink-0"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth={1.8}
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              aria-hidden="true"
-            >
-              <circle cx="8" cy="15" r="4" />
-              <path d="M10.8 12.2L20 3M15 8l3 3M18 5l2 2" />
-            </svg>
-            <span className="hidden sm:inline">{tNav('token')}</span>
-          </button>
         </div>
       </div>
     </header>

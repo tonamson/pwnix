@@ -21,6 +21,7 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui';
+import ApiUnavailable from '@/components/ApiUnavailable';
 import {
   listEngagements,
   listFindingEvidence,
@@ -470,7 +471,7 @@ export default function FindingsClient() {
     return (
       <div className="space-y-6" data-testid="findings-page">
         {header}
-        <EmptyState title={t('tokenRequiredTitle')} description={t('tokenRequired')} />
+        <ApiUnavailable />
       </div>
     );
   }

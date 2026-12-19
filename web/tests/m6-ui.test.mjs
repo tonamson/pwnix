@@ -595,7 +595,8 @@ test('ToolsClient consumes all tool metadata safely and preserves states', () =>
   assert.ok(toolsClient.includes('ToolsSkeleton'), 'loading skeleton preserved');
   assert.ok(toolsClient.includes('EmptyState'), 'empty state preserved');
   assert.ok(toolsClient.includes('ErrorState'), 'error state preserved');
-  assert.ok(toolsClient.includes('!token'), 'token-required state preserved');
+  assert.ok(toolsClient.includes('<ApiUnavailable'), 'generic API-unavailable state preserved');
+  assert.ok(toolsClient.includes('!ready'), 'bootstrap readiness state preserved');
   assert.ok(toolsClient.includes('listTools('), 'tool catalog fetch preserved');
   assert.ok(toolsClient.includes('retryTick'), 'refresh/retry state preserved');
   assert.ok(toolsClient.includes('whitespace-pre-wrap break-words'), 'license note is safe text');

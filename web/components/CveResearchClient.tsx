@@ -20,6 +20,7 @@ import {
   Textarea,
   useToast,
 } from '@/components/ui';
+import ApiUnavailable from '@/components/ApiUnavailable';
 import {
   createIntelProvider,
   deleteIntelProvider,
@@ -978,7 +979,7 @@ export default function CveResearchClient() {
     return (
       <div className={`space-y-6 ${harness.harness}`}>
         {header}
-        <EmptyState title={t('tokenRequiredTitle')} description={t('tokenRequired')} />
+        <ApiUnavailable />
       </div>
     );
   }

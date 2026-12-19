@@ -15,7 +15,6 @@ import {
 import {API_BASE, getHealth} from '@/lib/api';
 import {formatDateTimeLocal, humanizeEnum, statusTone} from '@/lib/format';
 import {errorMessage} from '@/lib/run';
-import {useToken} from '@/lib/token';
 import type {Health} from '@/lib/types';
 
 type HealthState =
@@ -26,7 +25,6 @@ type HealthState =
 export default function GeneralClient() {
   const t = useTranslations('SettingsGeneral');
   const locale = useLocale();
-  const {token, ready} = useToken();
   const [health, setHealth] = useState<HealthState>({kind: 'loading'});
   const [healthTick, setHealthTick] = useState(0);
   const [checkedAt, setCheckedAt] = useState<Date | null>(null);
@@ -120,40 +118,6 @@ export default function GeneralClient() {
         </Card>
 
         <Card>
-          <CardHeader>
-            <CardTitle as="h3">{t('tokenTitle')}</CardTitle>
-            <p className="text-xs text-muted">{t('tokenDescription')}</p>
-          </CardHeader>
-          <CardContent className="space-y-3">
-            {!ready ? (
-              <Skeleton className="h-6 w-28" />
-            ) : (
-              <Badge tone={token ? 'success' : 'warning'}>
-                {token ? t('tokenStatusSet') : t('tokenStatusMissing')}
-              </Badge>
-            )}
-            <p className="text-sm text-text">
-              {ready && !token ? t('tokenMissing') : t('tokenGuidance')}
-            </p>
-            <ul className="space-y-1 text-xs text-muted">
-              <li>
-                {t('tokenFilePrefix')}{' '}
-                <code className="rounded bg-surface-2 px-1 py-0.5 font-mono text-text">
-                  /data/auth.token
-                </code>
-              </li>
-              <li>
-                {t('tokenCommandPrefix')}{' '}
-                <code className="rounded bg-surface-2 px-1 py-0.5 font-mono text-text">
-                  ./scripts/rt-docker.sh token
-                </code>
-              </li>
-            </ul>
-            <p className="text-xs text-muted">{t('tokenNeverShown')}</p>
-          </CardContent>
-        </Card>
-
-        <Card className="lg:col-span-2">
           <CardHeader>
             <CardTitle as="h3">{t('apiBaseTitle')}</CardTitle>
           </CardHeader>

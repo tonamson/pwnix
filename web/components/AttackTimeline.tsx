@@ -11,6 +11,7 @@ import {
   Skeleton,
   type BadgeTone,
 } from '@/components/ui';
+import ApiUnavailable from '@/components/ApiUnavailable';
 import {
   listRunAttackSteps,
   listRunCleanupActions,
@@ -194,7 +195,7 @@ export default function AttackTimeline({runId}: {runId: string}) {
   }
 
   if (!token) {
-    return <EmptyState title={t('title')} description={t('tokenRequired')} />;
+    return <ApiUnavailable />;
   }
 
   return (

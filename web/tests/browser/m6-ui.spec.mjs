@@ -459,7 +459,7 @@ test.describe('M6 UI browser smoke', () => {
     expect(errors, errors.join('\n')).toEqual([]);
   });
 
-  test('Tools page preserves token-required, loading, error, retry and empty states', async ({
+  test('Tools page preserves API-unavailable, loading, error, retry and empty states', async ({
     page,
   }) => {
     const errors = trackErrors(page);
@@ -474,7 +474,7 @@ test.describe('M6 UI browser smoke', () => {
     });
 
     await page.goto(`${baseURL}/en/settings/tools`, {waitUntil: 'domcontentloaded'});
-    await expect(page.getByText('Operator token required').first()).toBeVisible();
+    await expect(page.getByText('Cannot reach the API').first()).toBeVisible();
     await page.waitForTimeout(150);
     expect(requests.filter((r) => r.path === '/api/v1/tools')).toHaveLength(0);
     expect(errors, errors.join('\n')).toEqual([]);

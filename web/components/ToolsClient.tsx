@@ -16,6 +16,7 @@ import {
   useToast,
   type BadgeTone,
 } from '@/components/ui';
+import ApiUnavailable from '@/components/ApiUnavailable';
 import {getOASTSettings, listTools, updateOASTSettings} from '@/lib/api';
 import {formatBytes, formatNumber, humanizeEnum, severityTone} from '@/lib/format';
 import {
@@ -393,7 +394,7 @@ export default function ToolsClient() {
     return (
       <div className="space-y-6">
         {header}
-        <EmptyState title={t('tokenRequiredTitle')} description={t('tokenRequired')} />
+        <ApiUnavailable />
       </div>
     );
   }

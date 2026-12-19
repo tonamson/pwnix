@@ -1,6 +1,6 @@
 'use client';
 
-import {useCallback, useEffect, useState} from 'react';
+import {useEffect, useState} from 'react';
 
 export const TOKEN_STORAGE_KEY = 'rt_token';
 const TOKEN_EVENT = 'rt-token-changed';
@@ -35,41 +35,47 @@ export function clearToken(): void {
 
 let bootstrapPromise: Promise<string> | null = null;
 
-// bootstrapToken auto-loads the local single-operator token from the same
-// origin API so first-run setup needs no manual token entry. Existing stored
-// tokens keep working; cross-site bootstrap is rejected by the server.
+// bootstrapToken silently loads the local single-operator token from the
+// same-origin API. It always refreshes once per mount so a stale stored token
+// recovers without user action; when the request fails, the stored token (if
+// any) keeps working. Cross-site bootstrap is rejected by the server.
 export function bootstrapToken(): Promise<string> {
-  const existing = getToken();
-  if (existing) return Promise.resolve(existing);
-  if (typeof window === 'undefined' || typeof fetch !== 'function') return Promise.resolve('');
-  if (!bootstrapPromise) {
-    const apiBase = process.env.NEXT_PUBLIC_API_BASE ?? '';
-    bootstrapPromise = fetch(`${apiBase}/api/v1/auth/bootstrap`, {
-      method: 'POST',
-      headers: {Accept: 'application/json'},
-      credentials: 'same-origin',
-      cache: 'no-store',
-    })
-      .then(async (response) => {
-        if (!response.ok) return '';
-        const body = (await response.json().catch(() => null)) as {token?: unknown} | null;
-        const token = body && typeof body.token === 'string' ? body.token.trim() : '';
-        if (token) setToken(token);
-        return token;
-      })
-      .catch(() => '')
-      .finally(() => {
-        bootstrapPromise = null;
-      });
+  if (typeof window === 'undefined' || typeof fetch !== 'function') {
+    return Promise.resolve(getToken());
   }
+  if (bootstrapPromise) return bootstrapPromise;
+
+  const existing = getToken();
+  bootstrapPromise = fetch('/api/v1/auth/bootstrap', {
+    method: 'POST',
+    credentials: 'same-origin',
+    cache: 'no-store',
+    headers: {Accept: 'application/json'},
+  })
+    .then(async (response) => {
+      if (!response.ok) return existing;
+      const payload: unknown = await response.json().catch(() => null);
+      const token =
+        typeof payload === 'object' &&
+        payload !== null &&
+        typeof (payload as {token?: unknown}).token === 'string'
+          ? ((payload as {token: string}).token).trim()
+          : '';
+      if (!token) return existing;
+      setToken(token);
+      return token;
+    })
+    .catch(() => existing)
+    .finally(() => {
+      bootstrapPromise = null;
+    });
+
   return bootstrapPromise;
 }
 
 export interface UseTokenResult {
   token: string;
   ready: boolean;
-  saveToken: (token: string) => void;
-  clearToken: () => void;
 }
 
 export function useToken(): UseTokenResult {
@@ -78,29 +84,27 @@ export function useToken(): UseTokenResult {
 
   useEffect(() => {
     let active = true;
+
     const onToken = (event: Event) => {
       const detail = (event as CustomEvent<string>).detail;
-      if (active) setTokenState(typeof detail === 'string' ? detail : getToken());
+      setTokenState(typeof detail === 'string' ? detail : getToken());
     };
     const onStorage = (event: StorageEvent) => {
-      if (event.key === TOKEN_STORAGE_KEY && active) {
-        setTokenState(event.newValue ?? '');
-      }
+      if (event.key === TOKEN_STORAGE_KEY) setTokenState(getToken());
     };
+
     window.addEventListener(TOKEN_EVENT, onToken);
     window.addEventListener('storage', onStorage);
 
-    const initial = getToken();
-    if (initial) {
-      setTokenState(initial);
+    // Show any stored token immediately, then refresh it from the local API.
+    const stored = getToken();
+    setTokenState(stored);
+    if (stored) setReady(true);
+    void bootstrapToken().then((bootstrapped) => {
+      if (!active) return;
+      setTokenState(bootstrapped || getToken());
       setReady(true);
-    } else {
-      void bootstrapToken().then((bootstrapped) => {
-        if (!active) return;
-        setTokenState(bootstrapped || getToken());
-        setReady(true);
-      });
-    }
+    });
 
     return () => {
       active = false;
@@ -109,8 +113,5 @@ export function useToken(): UseTokenResult {
     };
   }, []);
 
-  const saveToken = useCallback((value: string) => setToken(value), []);
-  const clear = useCallback(() => setToken(''), []);
-
-  return {token, ready, saveToken, clearToken: clear};
+  return {token, ready};
 }

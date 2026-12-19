@@ -511,7 +511,7 @@ test('EN and VI V2 message namespaces have exact parity and independent translat
       `${namespace} key parity`,
     );
   }
-  for (const key of ['title', 'subtitle', 'loading', 'tokenRequired', 'retry', 'refresh']) {
+  for (const key of ['title', 'subtitle', 'loading', 'retry', 'refresh']) {
     for (const namespace of ['Topology', 'Vault', 'Findings', 'Policy']) {
       assert.equal(typeof en[namespace][key], 'string', `en.${namespace}.${key}`);
       assert.equal(typeof vi[namespace][key], 'string', `vi.${namespace}.${key}`);
@@ -523,6 +523,10 @@ test('EN and VI V2 message namespaces have exact parity and independent translat
         `${namespace}.${key} independently translated`,
       );
     }
+  }
+  for (const namespace of ['Topology', 'Vault', 'Findings', 'Policy']) {
+    assert.ok(!('tokenRequiredTitle' in en[namespace]), `${namespace} has no token setup copy`);
+    assert.ok(!('tokenRequired' in en[namespace]), `${namespace} has no token setup copy`);
   }
   assert.ok(en.Vault.securityNotice.includes('****'));
   assert.ok(vi.Vault.securityNotice.includes('****'));

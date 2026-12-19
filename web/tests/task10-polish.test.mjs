@@ -23,13 +23,10 @@ test('UI primitives use translated Common labels instead of hardcoded English', 
   assert.ok(!errorState.includes("title = 'Something went wrong'"));
 });
 
-test('sidebar and token banner do not render headings before the page h1', () => {
+test('sidebar does not render headings before the page h1', () => {
   const sidebar = read('Sidebar.tsx');
   assert.ok(!/<h2[\s>]/.test(sidebar), 'sidebar must not render h2 before the page h1');
   assert.ok(sidebar.includes('id={headingId}'), 'group label still labels the nav group');
-  const tokenBanner = read('TokenGate.tsx');
-  assert.ok(!/<h2[\s>]/.test(tokenBanner), 'token banner renders before page h1 and must not be a heading');
-  assert.ok(tokenBanner.includes('aria-labelledby={headingId}'));
 });
 
 test('page heading hierarchy is h1, then h2, then h3/h4 without skipped levels', () => {
@@ -103,9 +100,6 @@ test('page heading hierarchy is h1, then h2, then h3/h4 without skipped levels',
 });
 
 test('dialogs focus their primary input and link form errors to controls', () => {
-  const tokenGate = read('TokenGate.tsx');
-  assert.ok(tokenGate.includes('initialFocusRef={inputRef}'));
-  assert.ok(tokenGate.includes('ref={inputRef}'));
   const scope = read('ScopePolicyPanel.tsx');
   assert.ok(scope.includes('aria-describedby={ruleErrors.type ?'));
   assert.ok(scope.includes('id={`${baseId}-rule-type-error`}'));

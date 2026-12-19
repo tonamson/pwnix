@@ -23,6 +23,7 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui';
+import ApiUnavailable from '@/components/ApiUnavailable';
 import {getStatsOverview, getStatsUsageBreakdown} from '@/lib/api';
 import type {UsageStatsQuery} from '@/lib/api';
 import {formatDateTimeLocal, formatNumber, humanizeEnum, statusTone} from '@/lib/format';
@@ -456,7 +457,7 @@ export default function StatsClient() {
     return (
       <div className="space-y-6">
         {header}
-        <EmptyState title={t('tokenRequiredTitle')} description={t('tokenRequired')} />
+        <ApiUnavailable />
       </div>
     );
   }
