@@ -25,6 +25,7 @@ import (
 	"rtresearch/internal/labrunner"
 	"rtresearch/internal/labservice"
 	"rtresearch/internal/phase3tools"
+	"rtresearch/internal/playbooks"
 	"rtresearch/internal/rtguard"
 	"rtresearch/internal/rtnet"
 	runtimepkg "rtresearch/internal/runtime"
@@ -34,6 +35,30 @@ import (
 	"rtresearch/internal/toolexec"
 	"rtresearch/internal/vault"
 )
+
+func TestPreparePlaybookRuntimeSyncsCatalogAndRoles(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "rt.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = st.Close() })
+
+	svc, err := preparePlaybookRuntime(ctx, st)
+	require.NoError(t, err)
+	rows, err := svc.List(ctx, "", nil)
+	require.NoError(t, err)
+	require.NotEmpty(t, rows)
+	require.NoError(t, playbooks.ValidateSpec(playbooks.PlaybookSpec{
+		Name: "internal-tool-check", Version: "1", Profile: "apt", Description: "internal tool allowlist check",
+		Environment: "lab",
+		Techniques: []playbooks.PlaybookTechnique{{
+			ID: "T1046", Tactic: "discovery", Name: "Network Service Discovery",
+			NodeRole: agents.RoleRecon, Title: "lookup", Instructions: "lookup only",
+			ToolAllowlist: []string{datatools.ToolName}, Risk: "low", ApprovalHint: "none", Verification: "recorded",
+		}},
+	}))
+	// Idempotent role registration must union rather than replace.
+	require.NoError(t, engine.RegisterInternalToolRoles())
+}
 
 func TestBuildCuratorPipelineWiresDependencies(t *testing.T) {
 	ctx := context.Background()

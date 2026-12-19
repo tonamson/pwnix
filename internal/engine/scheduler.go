@@ -928,6 +928,11 @@ func (e *Engine) executePlannerNode(ctx context.Context, run *domain.Run, node *
 		}
 		return e.failNode(ctx, run, node.ID, err)
 	}
+	if input, compiled, err := decodeCompiledPlanInput(node); err != nil {
+		return e.failNode(ctx, run, node.ID, err)
+	} else if compiled {
+		return e.executeCompiledPlanNode(ctx, run, node, input)
+	}
 	if e.Router == nil {
 		return e.failNode(ctx, run, node.ID, errors.New("engine: router is not configured"))
 	}
@@ -1004,7 +1009,7 @@ func (e *Engine) executePlannerNode(ctx context.Context, run *domain.Run, node *
 		return e.failNode(ctx, run, node.ID, fmt.Errorf("encode plan output: %w", err))
 	}
 	now := e.now()
-	created, cancelled, err := e.applyPlan(ctx, run, node, plan, string(planJSON), now)
+	created, cancelled, err := e.applyPlan(ctx, run, node, plan, string(planJSON), now, nil)
 	if err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -1077,7 +1082,7 @@ type createdPlanNode struct {
 // applyPlan validates and materializes a Planner result in a single store
 // transaction: resolves titles and existing node IDs, inserts agent nodes and
 // edges, updates cancelled pending nodes and marks the plan node done.
-func (e *Engine) applyPlan(ctx context.Context, run *domain.Run, planNode *domain.Node, plan agents.PlanResult, planOutputJSON string, updatedAt time.Time) ([]createdPlanNode, []string, error) {
+func (e *Engine) applyPlan(ctx context.Context, run *domain.Run, planNode *domain.Node, plan agents.PlanResult, planOutputJSON string, updatedAt time.Time, compiled *compiledPlanApply) ([]createdPlanNode, []string, error) {
 	if err := agents.ValidatePlan(plan); err != nil {
 		return nil, nil, fmt.Errorf("engine: invalid plan: %w", err)
 	}
@@ -1096,6 +1101,13 @@ func (e *Engine) applyPlan(ctx context.Context, run *domain.Run, planNode *domai
 	}
 	resolve := func(ref string) (string, bool) {
 		ref = strings.TrimSpace(ref)
+		if compiled != nil {
+			if title, ok := compiled.Aliases[ref]; ok {
+				if id, ok := newIDs[title]; ok {
+					return id, true
+				}
+			}
+		}
 		if id, ok := newIDs[ref]; ok {
 			return id, true
 		}
@@ -1172,6 +1184,20 @@ func (e *Engine) applyPlan(ctx context.Context, run *domain.Run, planNode *domai
 			SuccessCriteria: n.SuccessCriteria,
 			ToolIntent:      n.ToolIntent,
 			ExpectedOutput:  n.ExpectedOutput,
+		}
+		idx := len(newNodes)
+		if compiled != nil {
+			input.PlaybookNode = true
+			input.AllowedTools = append([]string{}, n.ToolIntent...)
+			if idx < len(compiled.TechniqueContext) {
+				input.PlaybookContext = compiled.TechniqueContext[idx]
+			}
+			input.PlaybookID = compiled.Meta.PlaybookID
+			input.PlaybookRunID = compiled.Meta.PlaybookRunID
+			input.PlaybookName = compiled.Meta.PlaybookName
+			input.PlaybookVersion = compiled.Meta.PlaybookVersion
+			input.PlaybookLicense = compiled.Meta.License
+			input.PlaybookLicenseNote = compiled.Meta.LicenseNote
 		}
 		inputJSON, err := json.Marshal(input)
 		if err != nil {

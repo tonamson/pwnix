@@ -35,6 +35,17 @@ type workerNodeInput struct {
 	SuccessCriteria string   `json:"success_criteria"`
 	ToolIntent      []string `json:"tool_intent,omitempty"`
 	ExpectedOutput  string   `json:"expected_output,omitempty"`
+	// PlaybookNode marks a node created from a compiled playbook plan. It makes
+	// AllowedTools authoritative even when the list is empty (verifier nodes).
+	PlaybookNode        bool              `json:"playbook_node,omitempty"`
+	AllowedTools        []string          `json:"allowed_tools_json,omitempty"`
+	PlaybookContext     map[string]string `json:"playbook_context_json,omitempty"`
+	PlaybookID          string            `json:"playbook_id,omitempty"`
+	PlaybookRunID       string            `json:"playbook_run_id,omitempty"`
+	PlaybookName        string            `json:"playbook_name,omitempty"`
+	PlaybookVersion     string            `json:"playbook_version,omitempty"`
+	PlaybookLicense     string            `json:"playbook_license,omitempty"`
+	PlaybookLicenseNote string            `json:"playbook_license_note,omitempty"`
 }
 
 type workerStateToolCall struct {
@@ -707,6 +718,14 @@ func (e *Engine) executeToolCall(ctx context.Context, run *domain.Run, node *dom
 	if err := e.guardBoundary(ctx, run.ID, node.ID); err != nil {
 		return outcome, err
 	}
+	input, err := decodeWorkerNodeInput(node)
+	if err != nil {
+		return outcome, err
+	}
+	nodePolicy := playbookPolicy(input)
+	if nodePolicy.Enforce && !nodePolicy.Allowed[call.Name] {
+		return e.denyPlaybookTool(ctx, run, node, call.Name, "tool is not in the playbook node allowlist")
+	}
 	if err := e.checkToolCaps(ctx, run, node.ID); err != nil {
 		return outcome, err
 	}
@@ -719,6 +738,19 @@ func (e *Engine) executeToolCall(ctx context.Context, run *domain.Run, node *dom
 	req, err := e.loadToolContext(ctx, run, node, call, approvalID)
 	if err != nil {
 		return outcome, err
+	}
+	if err := e.reserveToolAttributionCaps(ctx, run, node, call.Arguments); err != nil {
+		return outcome, err
+	}
+	manifest, args, resolved, policyErr := resolveInvocationPolicy(call)
+	if policyErr == nil {
+		missing, cerr := e.cleanupPlanMissing(ctx, run, node, call.Name, nodePolicy, resolved.ActionClass)
+		if cerr != nil {
+			return outcome, cerr
+		}
+		if missing {
+			return e.denyPlaybookTool(ctx, run, node, call.Name, "cleanup_plan_missing: persistence/destructive action has no declared cleanup plan")
+		}
 	}
 	if err := e.appendEvent(ctx, &run.ID, node.ID, "tool_call", domain.EventActorTool, call.Name, map[string]any{
 		"node_id":   node.ID,
@@ -778,6 +810,18 @@ func (e *Engine) executeToolCall(ctx context.Context, run *domain.Run, node *dom
 	if err := e.appendEvent(ctx, &run.ID, node.ID, "tool_result", domain.EventActorTool, call.Name, payload); err != nil {
 		return outcome, err
 	}
+	if policyErr == nil && e.Attack != nil && outcome.Status != agents.ToolStatusNeedsApproval {
+		status := "failed"
+		switch outcome.Status {
+		case agents.ToolStatusDone:
+			status = "done"
+		case agents.ToolStatusDenied:
+			status = "denied"
+		}
+		if herr := e.recordToolAttackHook(ctx, run, node, manifest, args, resolved, res.Invocation, outcome.ArtifactIDs, status, nodePolicy); herr != nil {
+			return outcome, herr
+		}
+	}
 	return outcome, nil
 }
 
@@ -789,6 +833,14 @@ func (e *Engine) executeApprovedToolCallWithState(ctx context.Context, run *doma
 	var outcome agents.ToolCallOutcome
 	if err := e.guardBoundary(ctx, run.ID, node.ID); err != nil {
 		return outcome, err
+	}
+	input, err := decodeWorkerNodeInput(node)
+	if err != nil {
+		return outcome, err
+	}
+	nodePolicy := playbookPolicy(input)
+	if nodePolicy.Enforce && !nodePolicy.Allowed[call.Name] {
+		return e.denyPlaybookTool(ctx, run, node, call.Name, "tool is not in the playbook node allowlist")
 	}
 	if err := e.checkToolCaps(ctx, run, node.ID); err != nil {
 		return outcome, err
@@ -806,6 +858,19 @@ func (e *Engine) executeApprovedToolCallWithState(ctx context.Context, run *doma
 	req, err := e.loadToolContext(ctx, run, node, call, approvalID)
 	if err != nil {
 		return outcome, err
+	}
+	if err := e.reserveToolAttributionCaps(ctx, run, node, call.Arguments); err != nil {
+		return outcome, err
+	}
+	manifest, args, resolved, policyErr := resolveInvocationPolicy(call)
+	if policyErr == nil {
+		missing, cerr := e.cleanupPlanMissing(ctx, run, node, call.Name, nodePolicy, resolved.ActionClass)
+		if cerr != nil {
+			return outcome, cerr
+		}
+		if missing {
+			return e.denyPlaybookTool(ctx, run, node, call.Name, "cleanup_plan_missing: persistence/destructive action has no declared cleanup plan")
+		}
 	}
 	approval, denial, aerr := e.validateAndConsumeExternalApproval(ctx, run, node, call, approvalID, expectedHash, hashCanonical)
 	if aerr != nil {
@@ -868,6 +933,18 @@ func (e *Engine) executeApprovedToolCallWithState(ctx context.Context, run *doma
 	}
 	if err := e.appendEvent(ctx, &run.ID, node.ID, "tool_result", domain.EventActorTool, call.Name, payload); err != nil {
 		return outcome, err
+	}
+	if policyErr == nil && e.Attack != nil && outcome.Status != agents.ToolStatusNeedsApproval {
+		status := "failed"
+		switch outcome.Status {
+		case agents.ToolStatusDone:
+			status = "done"
+		case agents.ToolStatusDenied:
+			status = "denied"
+		}
+		if herr := e.recordToolAttackHook(ctx, run, node, manifest, args, resolved, res.Invocation, outcome.ArtifactIDs, status, nodePolicy); herr != nil {
+			return outcome, herr
+		}
 	}
 	return outcome, nil
 }
@@ -1686,6 +1763,15 @@ func (e *Engine) executeWorkerNode(ctx context.Context, run *domain.Run, node *d
 		}
 	}
 	awaiting := node.Status == domain.NodeWaitingApproval || state.Phase == "awaiting_approval"
+	input, err := decodeWorkerNodeInput(node)
+	if err != nil {
+		return e.failNode(ctx, run, node.ID, err)
+	}
+	if !awaiting {
+		if err := e.markPlaybookRunNodeStatus(ctx, run, input, domain.PlaybookRunRunning, ""); err != nil {
+			return e.failNode(ctx, run, node.ID, err)
+		}
+	}
 
 	thread, err := e.Store.GetOrCreateAgentThread(ctx, run.ID, node.ID)
 	if err != nil {
@@ -1885,16 +1971,11 @@ func (e *Engine) executeWorkerNode(ctx context.Context, run *domain.Run, node *d
 		}
 		return e.failNode(ctx, run, node.ID, err)
 	}
-	var input workerNodeInput
-	if trimmed := strings.TrimSpace(node.InputJSON); trimmed != "" && trimmed != "{}" {
-		if err := json.Unmarshal([]byte(trimmed), &input); err != nil {
-			return e.failNode(ctx, run, node.ID, fmt.Errorf("engine: decode node input: %w", err))
-		}
-	}
 	instructions := strings.TrimSpace(input.Instructions)
 	if instructions == "" {
 		instructions = node.Title
 	}
+	instructions = playbookInstructions(instructions, input)
 	caseItems, err := e.Store.ListCaseItemsByRun(ctx, run.ID)
 	if err != nil {
 		return fmt.Errorf("engine: list case items: %w", err)
@@ -1924,7 +2005,7 @@ func (e *Engine) executeWorkerNode(ctx context.Context, run *domain.Run, node *d
 		SuccessCriteria: strings.TrimSpace(input.SuccessCriteria),
 		CaseDigest:      string(caseJSON),
 		UntrustedDigest: "",
-		ToolSpecs:       toolSpecsForRole(node.AgentRole),
+		ToolSpecs:       toolSpecsForNode(node.AgentRole, input),
 		Nonce:           nonce,
 		InitialMessages: initial,
 		MaxIterations:   8,

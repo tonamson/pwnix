@@ -772,3 +772,154 @@ func (t *supervisorTools) ProposeRunControl(ctx context.Context, runID, action s
 		"thread_id": t.threadID,
 	})
 }
+
+func (t *supervisorTools) authorizeEngagement(ctx context.Context, tool, engagementID string) (*domain.Engagement, error) {
+	engagementID = strings.TrimSpace(engagementID)
+	if engagementID == "" {
+		return nil, fmt.Errorf("engine: supervisor tool %q: engagement_id is required", tool)
+	}
+	if engagementID != t.engagementID {
+		return nil, t.deny(ctx, nil, tool, "engagement_id does not match this thread's engagement")
+	}
+	eng, err := t.engine.Store.GetEngagement(ctx, engagementID)
+	if err != nil {
+		return nil, err
+	}
+	if !eng.Authorized(t.engine.now()) {
+		reason := fmt.Sprintf("engagement %q is not active or authorization is invalid", engagementID)
+		return nil, t.deny(ctx, nil, tool, reason)
+	}
+	return eng, nil
+}
+
+func (t *supervisorTools) RunPlaybook(ctx context.Context, engagementID, playbook, paramsJSON string) (string, string, error) {
+	if _, err := t.authorizeEngagement(ctx, agents.ToolRunPlaybook, engagementID); err != nil {
+		return "", "", err
+	}
+	run, playbookRun, err := t.engine.StartPlaybookRun(ctx, engagementID, playbook, "", paramsJSON, domain.OriginSupervisor)
+	if err != nil {
+		return "", "", err
+	}
+	runIDCopy := run.ID
+	if err := t.engine.appendEvent(ctx, &runIDCopy, "", "supervisor_run_playbook", domain.EventActorSupervisor, t.threadID, map[string]any{
+		"thread_id":       t.threadID,
+		"run_id":          run.ID,
+		"playbook_run_id": playbookRun.ID,
+		"playbook":        playbook,
+	}); err != nil {
+		return "", "", err
+	}
+	return run.ID, playbookRun.ID, nil
+}
+
+func (t *supervisorTools) GetTopology(ctx context.Context, engagementID string) (domain.Topology, error) {
+	if _, err := t.authorizeEngagement(ctx, agents.ToolGetTopology, engagementID); err != nil {
+		return domain.Topology{}, err
+	}
+	topo, err := t.engine.Store.GetTopology(ctx, engagementID)
+	if err != nil {
+		return domain.Topology{}, err
+	}
+	return sanitizeSupervisorTopology(topo), nil
+}
+
+// sanitizeSupervisorTopology clears free-form attribute JSON (notes may hold
+// operator data) while keeping segments/assets/services/edges readable.
+func sanitizeSupervisorTopology(topo domain.Topology) domain.Topology {
+	out := topo
+	out.Segments = make([]domain.Segment, len(topo.Segments))
+	for i, seg := range topo.Segments {
+		seg.AttributesJSON = "{}"
+		out.Segments[i] = seg
+	}
+	out.Assets = make([]domain.Asset, len(topo.Assets))
+	for i, asset := range topo.Assets {
+		asset.AttributesJSON = "{}"
+		out.Assets[i] = asset
+	}
+	out.ServicesByAsset = make(map[string][]domain.Service, len(topo.ServicesByAsset))
+	for id, services := range topo.ServicesByAsset {
+		cp := make([]domain.Service, len(services))
+		for i, svc := range services {
+			svc.TLSJSON = "{}"
+			cp[i] = svc
+		}
+		out.ServicesByAsset[id] = cp
+	}
+	out.Edges = append([]domain.AssetEdge(nil), topo.Edges...)
+	return out
+}
+
+func (t *supervisorTools) ListFindings(ctx context.Context, engagementID, runID string) ([]domain.Finding, error) {
+	if _, err := t.authorizeEngagement(ctx, agents.ToolListFindings, engagementID); err != nil {
+		return nil, err
+	}
+	runID = strings.TrimSpace(runID)
+	var findings []domain.Finding
+	var err error
+	if runID != "" {
+		run, rerr := t.authorizeRun(ctx, agents.ToolListFindings, runID)
+		if rerr != nil {
+			return nil, rerr
+		}
+		findings, err = t.engine.Store.ListFindingsByRun(ctx, run.ID)
+	} else {
+		findings, err = t.engine.Store.ListFindingsByEngagement(ctx, engagementID)
+	}
+	if err != nil {
+		return nil, err
+	}
+	out := make([]domain.Finding, 0, len(findings))
+	for _, f := range findings {
+		out = append(out, domain.Finding{
+			ID:                     f.ID,
+			EngagementID:           f.EngagementID,
+			RunID:                  f.RunID,
+			Title:                  truncateRunes(f.Title, 300),
+			Severity:               f.Severity,
+			VulnClass:              f.VulnClass,
+			Status:                 f.Status,
+			AttackTechniqueIDsJSON: f.AttackTechniqueIDsJSON,
+		})
+	}
+	return out, nil
+}
+
+func (t *supervisorTools) ProposeCleanup(ctx context.Context, engagementID, runID, reason string) error {
+	if _, err := t.authorizeEngagement(ctx, agents.ToolProposeCleanup, engagementID); err != nil {
+		return err
+	}
+	run, err := t.authorizeRun(ctx, agents.ToolProposeCleanup, runID)
+	if err != nil {
+		return err
+	}
+	reason = strings.TrimSpace(reason)
+	if reason == "" || len(reason) > 256 {
+		return errors.New("engine: propose_cleanup: reason must be 1-256 characters")
+	}
+	actions, err := t.engine.Store.ListCleanupActionsByRun(ctx, run.ID)
+	if err != nil {
+		return err
+	}
+	for _, action := range actions {
+		if action.EngagementID != engagementID {
+			return t.deny(ctx, &run.ID, agents.ToolProposeCleanup, "cleanup action does not belong to this engagement")
+		}
+	}
+	items, err := t.engine.Store.ListPersistenceItemsByRun(ctx, run.ID)
+	if err != nil {
+		return err
+	}
+	for _, item := range items {
+		if item.EngagementID != engagementID {
+			return t.deny(ctx, &run.ID, agents.ToolProposeCleanup, "persistence item does not belong to this engagement")
+		}
+	}
+	runIDCopy := run.ID
+	return t.engine.appendEvent(ctx, &runIDCopy, "", "cleanup_proposed", domain.EventActorSupervisor, t.threadID, map[string]any{
+		"engagement_id": engagementID,
+		"run_id":        run.ID,
+		"reason":        truncateRunes(sanitizeCleanupText(reason), 256),
+		"thread_id":     t.threadID,
+	})
+}

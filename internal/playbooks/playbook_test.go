@@ -458,6 +458,15 @@ func TestRegisterToolRoles(t *testing.T) {
 	_, err = toolAllowsRole("rt_test_still_unknown_tool", "verifier")
 	require.ErrorContains(t, err, "unknown tool")
 
+	// Re-registration unions roles instead of replacing the earlier set.
+	require.NoError(t, RegisterToolRoles(name, []string{"recon"}))
+	ok, err = toolAllowsRole(name, "verifier")
+	require.NoError(t, err)
+	require.True(t, ok, "earlier verifier role must be preserved")
+	ok, err = toolAllowsRole(name, "recon")
+	require.NoError(t, err)
+	require.True(t, ok, "new recon role must be added")
+
 	spec := baseSpec()
 	spec.Techniques[0].NodeRole = "verifier"
 	spec.Techniques[0].ToolAllowlist = []string{name}

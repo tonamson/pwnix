@@ -119,6 +119,41 @@ func (s *Store) CreatePersistenceItem(ctx context.Context, item domain.Persisten
 	return mapConstraintErr(err)
 }
 
+// CreatePersistenceItemWithCleanup inserts the pending cleanup action and the
+// persistence item in one immediate transaction. Either both rows commit or
+// neither does, so a persistence item can never be stored without cleanup (and
+// an item failure cannot orphan a pending cleanup action).
+func (s *Store) CreatePersistenceItemWithCleanup(ctx context.Context, item domain.PersistenceItem, action domain.CleanupAction) error {
+	item = normalizePersistenceItem(item)
+	action = normalizeCleanupActionCreate(action)
+	if err := action.Validate(); err != nil {
+		return err
+	}
+	if err := item.Validate(); err != nil {
+		return err
+	}
+	var cleanupActionID any
+	if item.CleanupActionID != "" {
+		cleanupActionID = item.CleanupActionID
+	}
+	return s.WithImmediateTx(ctx, func(conn *sql.Conn) error {
+		if _, err := conn.ExecContext(ctx, `INSERT INTO cleanup_actions (`+cleanupActionCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
+			action.ID, action.EngagementID, action.RunID, string(action.Kind), action.TargetRef,
+			action.CommandJSON, string(action.Status), action.ResultArtifactID, action.AttestationJSON,
+			formatTime(action.CreatedAt), formatTime(action.UpdatedAt)); err != nil {
+			return mapConstraintErr(err)
+		}
+		if _, err := conn.ExecContext(ctx, `INSERT INTO persistence_items (`+persistenceItemCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			item.ID, item.EngagementID, item.RunID, item.TechniqueID, item.Target, item.Description,
+			item.ArtifactID, formatOptionalTime(item.InstalledAt), cleanupActionID,
+			string(item.RollbackStatus), item.DetectionGuidance,
+			formatTime(item.CreatedAt), formatTime(item.UpdatedAt)); err != nil {
+			return mapConstraintErr(err)
+		}
+		return nil
+	})
+}
+
 func scanPersistenceItem(sc scanner) (domain.PersistenceItem, error) {
 	var item domain.PersistenceItem
 	var installedAt, rollbackStatus, createdAt, updatedAt string

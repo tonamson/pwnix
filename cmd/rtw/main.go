@@ -22,6 +22,7 @@ import (
 	"rtresearch/internal/agents"
 	"rtresearch/internal/approval"
 	"rtresearch/internal/artifacts"
+	"rtresearch/internal/attack"
 	"rtresearch/internal/cloudbroker"
 	"rtresearch/internal/config"
 	"rtresearch/internal/credinject"
@@ -40,6 +41,7 @@ import (
 	"rtresearch/internal/logging"
 	"rtresearch/internal/oast"
 	"rtresearch/internal/phase3tools"
+	"rtresearch/internal/playbooks"
 	"rtresearch/internal/policy"
 	"rtresearch/internal/providers"
 	"rtresearch/internal/queue"
@@ -122,6 +124,22 @@ func configurePhase3Executor(ex *toolexec.Executor, lab toolexec.Phase3ToolRunne
 // specs bound to exec in the shared engine registry.
 func registerPhase3InternalTools(exec *phase3tools.Executor) error {
 	return phase3tools.RegisterInternalTools(exec)
+}
+
+// preparePlaybookRuntime registers internal-tool roles for playbook validation
+// and syncs the embedded playbook catalog. Invalid catalogs fail startup.
+func preparePlaybookRuntime(ctx context.Context, st *store.Store) (*playbooks.Service, error) {
+	if st == nil {
+		return nil, errors.New("rtw: store is not configured")
+	}
+	if err := engine.RegisterInternalToolRoles(); err != nil {
+		return nil, fmt.Errorf("rtw: register internal tool roles: %w", err)
+	}
+	svc := playbooks.NewService(st, time.Now)
+	if _, err := svc.SyncCatalog(ctx); err != nil {
+		return nil, fmt.Errorf("rtw: sync playbook catalog: %w", err)
+	}
+	return svc, nil
 }
 
 // runLabMaintenanceOnce performs one Phase 3 lab maintenance pass: availability
@@ -363,34 +381,43 @@ func run() error {
 		Artifacts: artStore,
 		Now:       time.Now,
 	}
+	if err := registerPhase3InternalTools(phase3Exec); err != nil {
+		logger.Error("register phase3 internal tools", "error", err)
+		return err
+	}
+	playbookService, err := preparePlaybookRuntime(ctx, st)
+	if err != nil {
+		logger.Error("prepare playbook runtime", "error", err)
+		return err
+	}
+	attackRecorder := attack.NewRecorder(st, time.Now)
 	v2Wiring, err := buildV2Wiring(st, dindClient, vaultSvc, redactor, cfg)
 	if err != nil {
 		logger.Error("build v2 runtime wiring", "error", err)
 		return err
 	}
 	eng := newWorkerEngine(cfg, engine.Config{
-		Store:         st,
-		Queue:         q,
-		Agents:        agentSet,
-		Tools:         tools,
-		Router:        router,
-		WorkerID:      cfg.WorkerID,
-		InternalTools: internalTools,
-		KBTools:       kbTools,
-		PayloadLookup: payloadLookup,
-		OAST:          oastService,
-		WatchIntel:    intelSvc,
-		Curator:       curatorPipeline,
-		KBPacks:       &curator.OfflinePackStore{Store: st, Dir: cfg.KBPacksDir, Now: time.Now},
-		Artifacts:     artStore,
-		Phase3Tools:   phase3Exec,
-		LabServices:   labRuntime.Manager,
+		Store:           st,
+		Queue:           q,
+		Agents:          agentSet,
+		Tools:           tools,
+		Router:          router,
+		WorkerID:        cfg.WorkerID,
+		InternalTools:   internalTools,
+		KBTools:         kbTools,
+		PayloadLookup:   payloadLookup,
+		OAST:            oastService,
+		WatchIntel:      intelSvc,
+		Curator:         curatorPipeline,
+		KBPacks:         &curator.OfflinePackStore{Store: st, Dir: cfg.KBPacksDir, Now: time.Now},
+		Artifacts:       artStore,
+		Phase3Tools:     phase3Exec,
+		LabServices:     labRuntime.Manager,
+		Playbooks:       playbookService,
+		Attack:          attackRecorder,
+		ExperimentKinds: engine.NewExperimentNodeDispatcher(),
 	}, v2Wiring)
 	phase3Exec.Jobs = eng
-	if err := registerPhase3InternalTools(phase3Exec); err != nil {
-		logger.Error("register phase3 internal tools", "error", err)
-		return err
-	}
 
 	runtime = &workerRuntime{
 		cfg:      cfg,

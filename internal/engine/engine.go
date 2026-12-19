@@ -22,6 +22,7 @@ import (
 	"rtresearch/internal/agents"
 	"rtresearch/internal/approval"
 	"rtresearch/internal/artifacts"
+	"rtresearch/internal/attack"
 	"rtresearch/internal/curator"
 	"rtresearch/internal/datatools"
 	"rtresearch/internal/domain"
@@ -30,6 +31,7 @@ import (
 	"rtresearch/internal/kbtools"
 	"rtresearch/internal/labservice"
 	"rtresearch/internal/oast"
+	"rtresearch/internal/playbooks"
 	"rtresearch/internal/policy"
 	"rtresearch/internal/providers"
 	"rtresearch/internal/queue"
@@ -160,6 +162,14 @@ type Config struct {
 	// Nil disables cap enforcement for legacy tests/callers; non-nil is
 	// enforced fail-closed (including a nil/nonfunctional Store).
 	Caps *policy.CapTracker
+	// Playbooks compiles and tracks ATT&CK playbook runs. Nil disables
+	// StartPlaybookRun and compiled-plan execution.
+	Playbooks *playbooks.Service
+	// Attack records ATT&CK steps, detection rules and persistence cleanup.
+	Attack *attack.Recorder
+	// ExperimentKinds is the shared U3/U5 experiment dispatcher. Nil falls
+	// back to NodeHandlers[experiment] for legacy callers.
+	ExperimentKinds *ExperimentNodeDispatcher
 	// CapTracker is a compatibility alias for Caps. New prefers Caps and falls
 	// back to CapTracker when Caps is nil.
 	CapTracker *policy.CapTracker
@@ -219,6 +229,12 @@ type Engine struct {
 	NodeHandlers map[domain.NodeType]NodeHandler
 	// Caps enforces caps before tool/model and session/vm node side effects.
 	Caps *policy.CapTracker
+	// Playbooks compiles and tracks ATT&CK playbook runs.
+	Playbooks *playbooks.Service
+	// Attack records ATT&CK steps, detection rules and persistence cleanup.
+	Attack *attack.Recorder
+	// ExperimentKinds is the shared U3/U5 experiment dispatcher.
+	ExperimentKinds *ExperimentNodeDispatcher
 	// CapTracker is a compatibility alias for Caps.
 	CapTracker *policy.CapTracker
 	// Approvals is the shared approval workflow service.
@@ -302,6 +318,9 @@ func New(cfg Config) *Engine {
 		Runtimes:           cfg.Runtimes,
 		NodeHandlers:       cfg.NodeHandlers,
 		Caps:               cfg.Caps,
+		Playbooks:          cfg.Playbooks,
+		Attack:             cfg.Attack,
+		ExperimentKinds:    cfg.ExperimentKinds,
 		Approvals:          cfg.Approvals,
 		Vault:              cfg.Vault,
 		Redactor:           cfg.Redactor,

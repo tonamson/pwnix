@@ -1021,24 +1021,47 @@ type runControlCall struct {
 	action string
 }
 
-type fakeSupervisorTools struct {
-	startCalls   []startRunCall
-	statusCalls  []string
-	graphCalls   []string
-	caseCalls    []string
-	reportCalls  []string
-	controlCalls []runControlCall
+type runPlaybookCall struct {
+	engagementID string
+	playbook     string
+	paramsJSON   string
+}
 
-	startRunID string
-	statusRes  string
-	graphRes   string
-	caseItems  []domain.CaseItem
-	startErr   error
-	statusErr  error
-	graphErr   error
-	caseErr    error
-	reportErr  error
-	controlErr error
+type proposeCleanupCall struct {
+	engagementID string
+	runID        string
+	reason       string
+}
+
+type fakeSupervisorTools struct {
+	startCalls       []startRunCall
+	statusCalls      []string
+	graphCalls       []string
+	caseCalls        []string
+	reportCalls      []string
+	controlCalls     []runControlCall
+	runPlaybookCalls []runPlaybookCall
+	topologyCalls    []string
+	findingsCalls    [][2]string
+	cleanupCalls     []proposeCleanupCall
+
+	startRunID    string
+	statusRes     string
+	graphRes      string
+	caseItems     []domain.CaseItem
+	topologyRes   domain.Topology
+	findingsRes   []domain.Finding
+	playbookRunID string
+	startErr      error
+	statusErr     error
+	graphErr      error
+	caseErr       error
+	reportErr     error
+	controlErr    error
+	playbookErr   error
+	topologyErr   error
+	findingsErr   error
+	cleanupErr    error
 }
 
 func (f *fakeSupervisorTools) StartRunPlan(ctx context.Context, engagementID, goal, modelRouting string) (string, error) {
@@ -1074,8 +1097,40 @@ func (f *fakeSupervisorTools) ProposeRunControl(ctx context.Context, runID, acti
 	return f.controlErr
 }
 
+func (f *fakeSupervisorTools) RunPlaybook(ctx context.Context, engagementID, playbook, paramsJSON string) (string, string, error) {
+	f.runPlaybookCalls = append(f.runPlaybookCalls, runPlaybookCall{engagementID: engagementID, playbook: playbook, paramsJSON: paramsJSON})
+	if f.playbookErr != nil {
+		return "", "", f.playbookErr
+	}
+	runID := f.startRunID
+	if runID == "" {
+		runID = "pb-run-1"
+	}
+	playbookRunID := f.playbookRunID
+	if playbookRunID == "" {
+		playbookRunID = "pb-1"
+	}
+	return runID, playbookRunID, nil
+}
+
+func (f *fakeSupervisorTools) GetTopology(ctx context.Context, engagementID string) (domain.Topology, error) {
+	f.topologyCalls = append(f.topologyCalls, engagementID)
+	return f.topologyRes, f.topologyErr
+}
+
+func (f *fakeSupervisorTools) ListFindings(ctx context.Context, engagementID, runID string) ([]domain.Finding, error) {
+	f.findingsCalls = append(f.findingsCalls, [2]string{engagementID, runID})
+	return f.findingsRes, f.findingsErr
+}
+
+func (f *fakeSupervisorTools) ProposeCleanup(ctx context.Context, engagementID, runID, reason string) error {
+	f.cleanupCalls = append(f.cleanupCalls, proposeCleanupCall{engagementID: engagementID, runID: runID, reason: reason})
+	return f.cleanupErr
+}
+
 func (f *fakeSupervisorTools) totalCalls() int {
-	return len(f.startCalls) + len(f.statusCalls) + len(f.graphCalls) + len(f.caseCalls) + len(f.reportCalls) + len(f.controlCalls)
+	return len(f.startCalls) + len(f.statusCalls) + len(f.graphCalls) + len(f.caseCalls) + len(f.reportCalls) + len(f.controlCalls) +
+		len(f.runPlaybookCalls) + len(f.topologyCalls) + len(f.findingsCalls) + len(f.cleanupCalls)
 }
 
 func activeEngagement(now time.Time) domain.Engagement {
@@ -1159,7 +1214,7 @@ func TestSupervisorToolCallAndResponse(t *testing.T) {
 	assert.Equal(t, "run-1", first.RunID)
 	assert.Equal(t, "profile-model", first.Req.Model)
 	assert.Equal(t, supervisorMaxTokens, first.Req.MaxTokens)
-	require.Len(t, first.Req.Tools, 6)
+	require.Len(t, first.Req.Tools, 10)
 	var toolNames []string
 	for _, spec := range first.Req.Tools {
 		toolNames = append(toolNames, spec.Name)
@@ -1169,11 +1224,17 @@ func TestSupervisorToolCallAndResponse(t *testing.T) {
 	assert.ElementsMatch(t, []string{
 		ToolStartRunPlan, ToolGetRunStatus, ToolGetGraphSummary,
 		ToolListCaseItems, ToolRequestReport, ToolProposeRunControl,
+		ToolRunPlaybook, ToolGetTopology, ToolListFindings, ToolProposeCleanup,
 	}, toolNames)
 
 	system := first.Req.System
 	assert.Contains(t, system, "Supervisor")
 	assert.Contains(t, system, "start_run_plan")
+	assert.Contains(t, system, "run_playbook")
+	assert.Contains(t, system, "get_topology")
+	assert.Contains(t, system, "list_findings")
+	assert.Contains(t, system, "propose_cleanup")
+	assert.Contains(t, system, "never call sandbox or target tools")
 	assert.Contains(t, system, "sandbox")
 	assert.Contains(t, system, "untrusted")
 	assert.NotContains(t, system, "UNTRUSTED_SUPERVISOR_CASE")
@@ -1206,7 +1267,7 @@ func TestSupervisorToolCallAndResponse(t *testing.T) {
 	assert.Equal(t, 1, strings.Count(rawTextMessage(first.Req.Messages), "UNTRUSTED_SUPERVISOR_CASE"))
 
 	second := gw.calls[1]
-	require.Len(t, second.Req.Tools, 6)
+	require.Len(t, second.Req.Tools, 10)
 	require.GreaterOrEqual(t, len(second.Req.Messages), 6)
 	assistant := second.Req.Messages[4]
 	require.Equal(t, providers.RoleAssistant, assistant.Role)
@@ -1228,7 +1289,7 @@ func TestSupervisorToolCallAndResponse(t *testing.T) {
 
 func TestSupervisorToolSpecs(t *testing.T) {
 	specs := SupervisorToolSpecs()
-	require.Len(t, specs, 6)
+	require.Len(t, specs, 10)
 	specs[0].Name = "mutated"
 	specs[0].InputSchema[0] = 'X'
 	again := SupervisorToolSpecs()
@@ -1338,6 +1399,66 @@ func TestSupervisorDispatchesAllInternalTools(t *testing.T) {
 				assert.False(t, res.IsError)
 				assert.Contains(t, res.Output, "pause")
 				assert.Contains(t, res.Output, "run-6")
+			},
+		},
+		{
+			name:  "run_playbook",
+			tool:  ToolRunPlaybook,
+			args:  `{"engagement_id":"eng-1","playbook":"ad-enumeration","params":{"domain":"acme.test","dc_ip":"10.0.0.10","credential_ref":"cred-1"}}`,
+			setup: func(tools *fakeSupervisorTools) { tools.startRunID = "run-pb"; tools.playbookRunID = "pbr-1" },
+			verify: func(t *testing.T, tools *fakeSupervisorTools, res *providers.ContentPart) {
+				require.Len(t, tools.runPlaybookCalls, 1)
+				assert.Equal(t, "ad-enumeration", tools.runPlaybookCalls[0].playbook)
+				assert.Contains(t, tools.runPlaybookCalls[0].paramsJSON, `"credential_ref":"cred-1"`)
+				require.NotNil(t, res)
+				assert.False(t, res.IsError)
+				assert.Contains(t, res.Output, "run-pb")
+				assert.Contains(t, res.Output, "pbr-1")
+			},
+		},
+		{
+			name: "get_topology",
+			tool: ToolGetTopology,
+			args: `{"engagement_id":"eng-1"}`,
+			setup: func(tools *fakeSupervisorTools) {
+				tools.topologyRes = domain.Topology{
+					Segments: []domain.Segment{{ID: "seg-1", EngagementID: "eng-1", Name: "LAN", Zone: domain.ZoneInternal, CIDR: "10.0.0.0/24", Profile: domain.SegmentProfileInternal}},
+					Assets:   []domain.Asset{{ID: "asset-1", EngagementID: "eng-1", Kind: domain.AssetHost, Name: "dc", IP: "10.0.0.10", SegmentID: "seg-1"}},
+				}
+			},
+			verify: func(t *testing.T, tools *fakeSupervisorTools, res *providers.ContentPart) {
+				assert.Equal(t, []string{"eng-1"}, tools.topologyCalls)
+				require.NotNil(t, res)
+				assert.False(t, res.IsError)
+				assert.Contains(t, res.Output, "asset-1")
+				assert.Contains(t, res.Output, "<<<UNTRUSTED:dispatch-nonce:tool_result>>>")
+			},
+		},
+		{
+			name: "list_findings",
+			tool: ToolListFindings,
+			args: `{"engagement_id":"eng-1","run_id":"run-7"}`,
+			setup: func(tools *fakeSupervisorTools) {
+				tools.findingsRes = []domain.Finding{{ID: "finding-1", EngagementID: "eng-1", RunID: "run-7", Title: "Exposed SMB", Severity: domain.SeverityHigh, Status: domain.FindingStatusCandidate}}
+			},
+			verify: func(t *testing.T, tools *fakeSupervisorTools, res *providers.ContentPart) {
+				assert.Equal(t, [][2]string{{"eng-1", "run-7"}}, tools.findingsCalls)
+				require.NotNil(t, res)
+				assert.False(t, res.IsError)
+				assert.Contains(t, res.Output, "finding-1")
+				assert.Contains(t, res.Output, "<<<UNTRUSTED:dispatch-nonce:tool_result>>>")
+			},
+		},
+		{
+			name:  "propose_cleanup",
+			tool:  ToolProposeCleanup,
+			args:  `{"engagement_id":"eng-1","run_id":"run-8","reason":"remove scheduled task"}`,
+			setup: func(tools *fakeSupervisorTools) {},
+			verify: func(t *testing.T, tools *fakeSupervisorTools, res *providers.ContentPart) {
+				assert.Equal(t, []proposeCleanupCall{{engagementID: "eng-1", runID: "run-8", reason: "remove scheduled task"}}, tools.cleanupCalls)
+				require.NotNil(t, res)
+				assert.False(t, res.IsError)
+				assert.Contains(t, res.Output, "run-8")
 			},
 		},
 	}

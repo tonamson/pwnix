@@ -579,7 +579,9 @@ func (e *Engine) cleanupOrchestratorTerminal(cleanupCtx context.Context, runID, 
 	if e == nil || e.Cleanup == nil {
 		return nil
 	}
-	if _, err := e.Cleanup.RunForRun(cleanupCtx, runID); err != nil {
+	_, cleanupErr := e.Cleanup.RunForRun(cleanupCtx, runID)
+	syncErr := e.syncPersistenceRollbackStatuses(cleanupCtx, runID)
+	if cleanupErr != nil {
 		if e.Store != nil {
 			events, lerr := e.Store.ListEventsFiltered(cleanupCtx, store.EventFilter{
 				RunID: runID, Kind: "cleanup_attestation", Limit: 1,
@@ -589,13 +591,47 @@ func (e *Engine) cleanupOrchestratorTerminal(cleanupCtx context.Context, runID, 
 					"run_id":   runID,
 					"trigger":  trigger,
 					"all_done": false,
-					"error":    sanitizeCleanupText(err.Error()),
+					"error":    sanitizeCleanupText(cleanupErr.Error()),
 				})
 			}
 		}
-		return err
+		return errors.Join(cleanupErr, syncErr)
 	}
-	return nil
+	return syncErr
+}
+
+// syncPersistenceRollbackStatuses keeps persistence_items.rollback_status in
+// step with the cleanup action terminal state after the orchestrator drains.
+func (e *Engine) syncPersistenceRollbackStatuses(ctx context.Context, runID string) error {
+	if e == nil || e.Store == nil {
+		return nil
+	}
+	items, err := e.Store.ListPersistenceItemsByRun(ctx, runID)
+	if err != nil {
+		return fmt.Errorf("engine: list persistence items: %w", err)
+	}
+	var errs []error
+	for _, item := range items {
+		if strings.TrimSpace(item.CleanupActionID) == "" || item.RollbackStatus.Terminal() {
+			continue
+		}
+		action, aerr := e.Store.GetCleanupAction(ctx, item.CleanupActionID)
+		if aerr != nil {
+			errs = append(errs, aerr)
+			continue
+		}
+		switch action.Status {
+		case domain.CleanupStatusDone:
+			if uerr := e.Store.UpdatePersistenceRollbackStatus(ctx, item.ID, domain.RollbackStatusDone); uerr != nil {
+				errs = append(errs, uerr)
+			}
+		case domain.CleanupStatusFailed, domain.CleanupStatusSkipped:
+			if uerr := e.Store.UpdatePersistenceRollbackStatus(ctx, item.ID, domain.RollbackStatusFailed); uerr != nil {
+				errs = append(errs, uerr)
+			}
+		}
+	}
+	return errors.Join(errs...)
 }
 
 func validateNodeInputJSON(node *domain.Node) error {
@@ -851,6 +887,23 @@ func (e *Engine) executeHandlerNode(ctx context.Context, run *domain.Run, node *
 			return err
 		}
 		return e.failNode(ctx, run, node.ID, err)
+	}
+	if node.Type == domain.NodeExperiment && e.ExperimentKinds != nil {
+		var input struct {
+			Kind string `json:"kind"`
+		}
+		if err := json.Unmarshal([]byte(node.InputJSON), &input); err != nil {
+			return e.failNode(ctx, run, node.ID, fmt.Errorf("engine: decode experiment input: %w", err))
+		}
+		if err := e.markNodeRunning(ctx, run, node); err != nil {
+			return err
+		}
+		if err := e.ExperimentKinds.Dispatch(ctx, input.Kind, run, node, node.InputJSON); err != nil {
+			return e.handleNodeExecutionError(ctx, run, node, err)
+		}
+		return e.markNodeDone(ctx, run, node, `{"status":"done","node_type":"experiment"}`, map[string]any{
+			"experiment_kind": input.Kind,
+		})
 	}
 	var handler NodeHandler
 	if e.NodeHandlers != nil {

@@ -227,6 +227,29 @@ func (apiTestRedactor) RedactBytes(b []byte) []byte  { return b }
 
 var _ intel.Redactor = apiTestRedactor{}
 
+func TestListToolsIncludesRunPlaybookSupervisorTool(t *testing.T) {
+	ts, _, token, _ := newM2Env(t)
+	resp, data := doJSON(t, http.MethodGet, ts.URL+"/api/v1/tools", token, nil)
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(data))
+	var body struct {
+		Data []map[string]any `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(data, &body))
+	var tool map[string]any
+	for _, entry := range body.Data {
+		if entry["name"] == "run_playbook" {
+			tool = entry
+		}
+	}
+	require.NotNil(t, tool, "run_playbook must be listed")
+	require.Equal(t, true, tool["internal"])
+	require.Equal(t, []any{"supervisor"}, tool["allowed_roles"])
+	require.Equal(t, "low", tool["risk"])
+	require.Equal(t, "recon", tool["approval_class"])
+	schema, _ := json.Marshal(tool["input_schema"])
+	require.Contains(t, string(schema), `"additionalProperties":false`)
+}
+
 func TestListToolsIncludesRegistryInternalToolsAndOmitsEmptyMetadata(t *testing.T) {
 	name := fmt.Sprintf("api_registry_internal_%d", apiToolSeq.Add(1))
 	err := engine.RegisterInternalTool(engine.InternalToolSpec{

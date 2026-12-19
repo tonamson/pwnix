@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 
+	"rtresearch/internal/agents"
 	"rtresearch/internal/approval"
 	"rtresearch/internal/datatools"
 	"rtresearch/internal/domain"
@@ -386,6 +387,68 @@ func computeInternalInvocationHash(engagementID, toolName, canonicalArgs string)
 	}
 	sum := sha256.Sum256([]byte(engagementID + "\n" + toolName + "\n" + canonicalArgs))
 	return hex.EncodeToString(sum[:])
+}
+
+// runPlaybookInternalSchema is the M6 shared registry schema for the
+// supervisor-only run_playbook orchestration tool.
+const runPlaybookInternalSchema = `{"type":"object","additionalProperties":false,"required":["engagement_id","playbook"],"properties":{"engagement_id":{"type":"string","minLength":1},"playbook":{"type":"string","minLength":1,"maxLength":128},"params":{"type":"object","additionalProperties":{"type":"string","maxLength":256}}}}`
+
+var supervisorToolsRegistered sync.Once
+
+// registerSupervisorInternalTools exposes run_playbook in the shared internal
+// tool registry for /api/v1/tools with supervisor-only roles. Worker role
+// filtering therefore never sees it, and Execute fails closed if ever invoked
+// outside the supervisor handler path.
+func registerSupervisorInternalTools() {
+	supervisorToolsRegistered.Do(func() {
+		_ = RegisterInternalTool(InternalToolSpec{
+			Name:        agents.ToolRunPlaybook,
+			Description: "Start an enabled ATT&CK playbook for an engagement (supervisor orchestration; creates a run, never executes sandbox tools directly).",
+			Roles:       []string{agents.RoleSupervisor},
+			Schema:      json.RawMessage(runPlaybookInternalSchema),
+			PolicyMeta: func(json.RawMessage) (policy.ToolMeta, error) {
+				return policy.ToolMeta{
+					Name:          agents.ToolRunPlaybook,
+					Class:         policy.ClassInternal,
+					ApprovalClass: "recon",
+					Risk:          "low",
+					NetworkMode:   "local",
+				}, nil
+			},
+			Validate: func(raw json.RawMessage) (json.RawMessage, error) {
+				var args struct {
+					EngagementID string            `json:"engagement_id"`
+					Playbook     string            `json:"playbook"`
+					Params       map[string]string `json:"params"`
+				}
+				dec := json.NewDecoder(bytes.NewReader(raw))
+				dec.DisallowUnknownFields()
+				if err := dec.Decode(&args); err != nil {
+					return nil, fmt.Errorf("run_playbook args: %w", err)
+				}
+				args.EngagementID = strings.TrimSpace(args.EngagementID)
+				args.Playbook = strings.TrimSpace(args.Playbook)
+				if args.EngagementID == "" || args.Playbook == "" || len(args.Playbook) > 128 {
+					return nil, errors.New("run_playbook args: engagement_id and playbook (1-128) are required")
+				}
+				return json.Marshal(args)
+			},
+			Sanitize: func(canonical json.RawMessage, _ domain.Engagement, _ []domain.ScopeRule, _ intel.Redactor) (json.RawMessage, error) {
+				return append(json.RawMessage(nil), canonical...), nil
+			},
+			ApprovalHash: func(engagementID string, canonical json.RawMessage, meta policy.ToolMeta) (string, error) {
+				sum := sha256.Sum256(append([]byte(engagementID+"\x00"), []byte(canonical)...))
+				return hex.EncodeToString(sum[:]), nil
+			},
+			Execute: func(context.Context, InternalToolRequest) (InternalToolResult, error) {
+				return InternalToolResult{}, errors.New("engine: run_playbook is a supervisor orchestration tool, not a worker tool")
+			},
+		})
+	})
+}
+
+func init() {
+	registerSupervisorInternalTools()
 }
 
 // --- built-in intel/kb adapters -------------------------------------------

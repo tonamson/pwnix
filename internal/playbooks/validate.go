@@ -108,6 +108,10 @@ func RegisterToolRoles(name string, roles []string) error {
 		set[role] = true
 	}
 	registeredToolRolesMu.Lock()
+	existing := registeredToolRoles[name]
+	for role := range existing {
+		set[role] = true
+	}
 	registeredToolRoles[name] = set
 	registeredToolRolesMu.Unlock()
 	return nil

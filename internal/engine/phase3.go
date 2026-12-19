@@ -42,7 +42,7 @@ func (e *Engine) CleanupRun(ctx context.Context, runID string) error {
 }
 
 func (e *Engine) cleanupPhase3Run(parent context.Context, runID, trigger string) error {
-	if e == nil || (e.Phase3Tools == nil && e.LabServices == nil && e.Cleanup == nil) {
+	if e == nil || (e.Phase3Tools == nil && e.LabServices == nil && e.Cleanup == nil && e.Playbooks == nil) {
 		return nil
 	}
 	if parent == nil {
@@ -82,6 +82,13 @@ func (e *Engine) cleanupPhase3Run(parent context.Context, runID, trigger string)
 	// (cleanup_action/cleanup_failed/cleanup_attestation) are idempotent.
 	if e.Cleanup != nil {
 		if err := e.cleanupOrchestratorTerminal(cleanupCtx, runID, trigger); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	// Playbook runs follow the terminal run status only after cleanup had a
+	// chance to drain and attest persistence actions.
+	if e.Playbooks != nil {
+		if err := e.finishPlaybookRuns(cleanupCtx, runID); err != nil {
 			errs = append(errs, err)
 		}
 	}
