@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"regexp"
 	"strings"
 	"time"
@@ -279,7 +280,7 @@ func (d *Default) getIdea(ctx context.Context, id string, includeDoc bool) (GetR
 		ID:            idea.ID,
 		Kind:          "idea",
 		Ideas:         []Item{},
-		Citations:     append([]Citation(nil), item.Citations...),
+		Citations:     append([]Citation{}, item.Citations...),
 		Provenance:    prov,
 		Version:       doc.Version,
 		ContentHash:   idea.ContentHash,
@@ -328,7 +329,7 @@ func (d *Default) getDoc(ctx context.Context, id string) (GetResult, error) {
 		Kind:          "doc",
 		Doc:           full,
 		Ideas:         ideas,
-		Citations:     append([]Citation(nil), full.References...),
+		Citations:     append([]Citation{}, full.References...),
 		Provenance:    prov,
 		Version:       doc.Version,
 		ContentHash:   doc.ContentHash,
@@ -575,12 +576,13 @@ func ContentHashForIdea(idea domain.AttackIdea) string {
 // document snapshot contains the exact idea, that source is used; otherwise the
 // stored idea columns are reconstructed deterministically.
 func ContentHashForIdeaWithDoc(idea domain.AttackIdea, doc domain.DistillDoc) string {
+	reconstructed := distillerIdeaFromDomain(idea)
 	if out, ok := distillerOutputFromDoc(doc); ok {
-		if exact := matchDistillerIdea(out.AttackIdeas, idea); exact != nil {
+		if exact := findMatchingDistillerIdea(out.AttackIdeas, reconstructed); exact != nil {
 			return hashIdeaPayload(doc, *exact)
 		}
 	}
-	return hashIdeaPayload(doc, distillerIdeaFromDomain(idea))
+	return hashIdeaPayload(doc, reconstructed)
 }
 
 // ContentHashForDoc recomputes the distiller publish doc hash: SHA-256 of the
@@ -649,23 +651,50 @@ func distillerOutputFromDoc(doc domain.DistillDoc) (agents.DistillerOutput, bool
 	return out, true
 }
 
-func matchDistillerIdea(ideas []agents.DistillerIdea, idea domain.AttackIdea) *agents.DistillerIdea {
+func findMatchingDistillerIdea(ideas []agents.DistillerIdea, want agents.DistillerIdea) *agents.DistillerIdea {
+	want = normalizeDistillerIdea(want)
 	for i := range ideas {
-		candidate := &ideas[i]
-		if candidate.Title == idea.Title &&
-			candidate.PatternType == idea.PatternType &&
-			candidate.AttackHypothesis == idea.AttackHypothesis &&
-			candidate.Confidence == idea.Confidence {
-			return candidate
-		}
-	}
-	for i := range ideas {
-		candidate := &ideas[i]
-		if candidate.Title == idea.Title {
-			return candidate
+		candidate := normalizeDistillerIdea(ideas[i])
+		if reflect.DeepEqual(candidate, want) {
+			out := ideas[i]
+			return &out
 		}
 	}
 	return nil
+}
+
+func normalizeDistillerIdea(idea agents.DistillerIdea) agents.DistillerIdea {
+	if idea.AppliesWhen == nil {
+		idea.AppliesWhen = []string{}
+	}
+	if idea.TargetClues == nil {
+		idea.TargetClues = []string{}
+	}
+	if idea.SourceCodeSignals == nil {
+		idea.SourceCodeSignals = []string{}
+	}
+	if idea.GrepHeuristics == nil {
+		idea.GrepHeuristics = []string{}
+	}
+	if idea.SuggestedProbes == nil {
+		idea.SuggestedProbes = []agents.DistillerProbe{}
+	}
+	if idea.Tools == nil {
+		idea.Tools = []string{}
+	}
+	if idea.CWE == nil {
+		idea.CWE = []string{}
+	}
+	if idea.CAPEC == nil {
+		idea.CAPEC = []string{}
+	}
+	if idea.AttackTechniqueIDs == nil {
+		idea.AttackTechniqueIDs = []string{}
+	}
+	if idea.Citations == nil {
+		idea.Citations = []agents.DistillerCitation{}
+	}
+	return idea
 }
 
 func distillerIdeaFromDomain(idea domain.AttackIdea) agents.DistillerIdea {
@@ -807,10 +836,100 @@ func verifyDocContentHash(doc domain.DistillDoc) error {
 	}
 	for _, candidate := range docHashVariants(doc) {
 		if candidate != "" && candidate == stored {
+			if err := verifyDocFlattenedFields(doc); err != nil {
+				return err
+			}
 			return nil
 		}
 	}
 	return integrityError("distill document content_hash mismatch")
+}
+
+// verifyDocFlattenedFields checks the served flattened doc columns against the
+// canonical DocJSON snapshot (when present). Only snapshot keys that exist are
+// checked so older/partial snapshots do not fail closed on absent fields.
+func verifyDocFlattenedFields(doc domain.DistillDoc) error {
+	out, ok := distillerOutputFromDoc(doc)
+	if !ok {
+		return nil
+	}
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(strings.TrimSpace(doc.DocJSON)), &raw); err != nil {
+		return nil
+	}
+	bad := func() error { return integrityError("distill document fields do not match snapshot") }
+	checkString := func(key, got, want string) bool {
+		if _, present := raw[key]; !present {
+			return true
+		}
+		return got == want
+	}
+	checkArray := func(key, got string, want any) bool {
+		if _, present := raw[key]; !present {
+			return true
+		}
+		return jsonArrayEqual(got, want)
+	}
+	if !checkString("schema_version", doc.SchemaVersion, out.SchemaVersion) ||
+		!checkString("cve_id", doc.CVEID, out.CVEID) ||
+		!checkString("title", doc.Title, out.Title) ||
+		!checkString("vuln_class", doc.VulnClass, out.VulnClass) ||
+		!checkString("root_cause", doc.RootCause, out.RootCause) ||
+		!checkString("affected_component", doc.AffectedComponent, out.AffectedComponent) ||
+		!checkString("attack_primitive", doc.AttackPrimitive, out.AttackPrimitive) ||
+		!checkString("data_flow", doc.DataFlow, out.DataFlow) ||
+		!checkString("detection", doc.Detection, out.Detection) ||
+		!checkString("remediation", doc.Remediation, out.Remediation) {
+		return bad()
+	}
+	if _, present := raw["confidence"]; present {
+		var want float64
+		if err := json.Unmarshal(raw["confidence"], &want); err != nil || want != doc.Confidence {
+			return bad()
+		}
+	}
+	if !checkArray("cwe", doc.CWEJSON, out.CWE) ||
+		!checkArray("capec", doc.CAPECJSON, out.CAPEC) ||
+		!checkArray("preconditions", doc.PreconditionsJSON, out.Preconditions) ||
+		!checkArray("exploitation_methodology", doc.ExploitationMethodologyJSON, out.ExploitationMethodology) ||
+		!checkArray("constraints", doc.ConstraintsJSON, out.Constraints) ||
+		!checkArray("failure_modes", doc.FailureModesJSON, out.FailureModes) ||
+		!checkArray("references", doc.ReferencesJSON, out.References) ||
+		!checkArray("unresolved_gaps", doc.UnresolvedGapsJSON, out.UnresolvedGaps) ||
+		!checkArray("future_target_hypotheses", doc.FutureTargetHypothesesJSON, out.FutureTargetHypotheses) {
+		return bad()
+	}
+	return nil
+}
+
+func jsonArrayEqual(raw string, want any) bool {
+	var got any
+	if strings.TrimSpace(raw) != "" {
+		if err := json.Unmarshal([]byte(raw), &got); err != nil {
+			return false
+		}
+	}
+	got = normalizeJSONArray(got)
+	want = normalizeJSONArray(want)
+	return reflect.DeepEqual(got, want)
+}
+
+func normalizeJSONArray(value any) any {
+	if value == nil {
+		return []any{}
+	}
+	raw, err := json.Marshal(value)
+	if err != nil {
+		return value
+	}
+	var normalized any
+	if err := json.Unmarshal(raw, &normalized); err != nil {
+		return value
+	}
+	if normalized == nil {
+		return []any{}
+	}
+	return normalized
 }
 
 func docHashVariants(doc domain.DistillDoc) []string {

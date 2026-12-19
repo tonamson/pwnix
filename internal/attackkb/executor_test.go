@@ -35,15 +35,16 @@ func seedLakeItem(t *testing.T, st *store.Store, id, kind, trust, visibility str
 }
 
 type corpusOptions struct {
-	title      string
-	vulnClass  string
-	pattern    string
-	confidence float64
-	tool       string
-	tactic     string
-	ideaCount  int
-	big        bool
-	secret     bool
+	title       string
+	vulnClass   string
+	pattern     string
+	confidence  float64
+	tool        string
+	tactic      string
+	ideaCount   int
+	big         bool
+	secret      bool
+	noCitations bool
 }
 
 func publishCorpus(t *testing.T, st *store.Store, cve, suffix string, opts corpusOptions) (string, []string) {
@@ -167,6 +168,12 @@ func publishCorpus(t *testing.T, st *store.Store, cve, suffix string, opts corpu
 			UpdatedAt:              now,
 		}
 		ideas = append(ideas, idea)
+	}
+	if opts.noCitations {
+		doc.ReferencesJSON = `[]`
+		for i := range ideas {
+			ideas[i].CitationsJSON = `[]`
+		}
 	}
 	require.NoError(t, st.PublishDistillDoc(ctx, doc, ideas))
 	if opts.tactic != "" {
@@ -412,13 +419,42 @@ func TestAttackKBGetIntegrity(t *testing.T) {
 	require.True(t, errors.As(err, &integrityErr))
 	require.Equal(t, "integrity_error", integrityErr.Code)
 
-	// Restore and tamper the doc hash.
+	// Restore, then tamper served idea fields with the stored hash unchanged.
 	refreshHashes(t, st, docID)
+	_, err = st.DB().Exec(`UPDATE cve_attack_ideas SET suggested_probes_json=? WHERE id=?`,
+		`[{"tool":"curl","intent":"tampered","expected_signal":"tampered","risk":"high"}]`, ideaID)
+	require.NoError(t, err)
+	_, err = ex.Get(ctx, ideaID, false)
+	require.Error(t, err)
+	require.True(t, errors.Is(err, ErrIntegrity), "suggested_probes tamper must fail integrity")
+
+	_, err = st.DB().Exec(`UPDATE cve_attack_ideas SET applies_when_json=? WHERE id=?`,
+		`["tampered precondition"]`, ideaID)
+	require.NoError(t, err)
+	_, err = ex.Get(ctx, ideaID, false)
+	require.Error(t, err)
+	require.True(t, errors.Is(err, ErrIntegrity), "applies_when tamper must fail integrity")
+	refreshHashes(t, st, docID)
+
+	// Restore and tamper the doc hash.
+
 	_, err = st.DB().Exec(`UPDATE cve_distill_docs SET content_hash=? WHERE id=?`, strings.Repeat("d", 64), docID)
 	require.NoError(t, err)
 	_, err = ex.Get(ctx, docID, false)
 	require.Error(t, err)
 	require.True(t, errors.Is(err, ErrIntegrity))
+
+	// Flattened doc columns must match the DocJSON snapshot.
+	refreshHashes(t, st, docID)
+	_, err = st.DB().Exec(`UPDATE cve_distill_docs SET title=? WHERE id=?`, "tampered title", docID)
+	require.NoError(t, err)
+	_, err = ex.Get(ctx, docID, false)
+	require.Error(t, err)
+	require.True(t, errors.Is(err, ErrIntegrity), "flattened doc title tamper must fail integrity")
+	_, err = st.DB().Exec(`UPDATE cve_distill_docs SET title=? WHERE id=?`,
+		"Path traversal in archive extraction CVE-2025-8001", docID)
+	require.NoError(t, err)
+	refreshHashes(t, st, docID)
 
 	// Non-ready documents are not found (never served partially).
 	refreshHashes(t, st, docID)
@@ -463,4 +499,41 @@ func TestAttackKBExecuteValidatesAndSurvivesNastyArgs(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, json.Valid([]byte(out.Output)))
 	require.Contains(t, out.Output, `"items":[]`)
+}
+
+func TestAttackKBGetEmptyCitationsEncodeArrays(t *testing.T) {
+	st, ctx := newAttackStore(t)
+	ex := New(st)
+	docID, ideaIDs := publishCorpus(t, st, "CVE-2025-8101", "d1-8101x", corpusOptions{
+		noCitations: true, confidence: 0.7,
+	})
+	idea, err := ex.Get(ctx, ideaIDs[0], false)
+	require.NoError(t, err)
+	require.NotNil(t, idea.Citations)
+	require.Empty(t, idea.Citations)
+	require.NotNil(t, idea.Ideas)
+
+	doc, err := ex.Get(ctx, docID, false)
+	require.NoError(t, err)
+	require.NotNil(t, doc.Citations)
+	require.Empty(t, doc.Citations)
+	require.NotNil(t, doc.Ideas)
+
+	out, err := ex.Execute(ctx, Request{
+		ToolName: ToolKnowledgeAttackGet,
+		Args:     json.RawMessage(`{"id":"` + ideaIDs[0] + `"}`),
+	})
+	require.NoError(t, err)
+	var raw map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal([]byte(out.Output), &raw))
+	require.JSONEq(t, `[]`, string(raw["citations"]))
+	require.JSONEq(t, `[]`, string(raw["ideas"]))
+
+	out, err = ex.Execute(ctx, Request{
+		ToolName: ToolKnowledgeAttackGet,
+		Args:     json.RawMessage(`{"id":"` + docID + `"}`),
+	})
+	require.NoError(t, err)
+	require.NoError(t, json.Unmarshal([]byte(out.Output), &raw))
+	require.JSONEq(t, `[]`, string(raw["citations"]))
 }
