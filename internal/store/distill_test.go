@@ -98,6 +98,7 @@ func distillIdea(doc domain.DistillDoc, id, knowledgeID, title, pattern string) 
 		AttackTechniqueIDsJSON: `["T1190"]`,
 		Confidence:             0.7,
 		Trust:                  domain.KnowledgeTrustDerived,
+		ContentHash:            distillTestHashB,
 		KnowledgeItemID:        knowledgeID,
 		ProvenanceJSON:         `{"distill":"test"}`,
 		CreatedAt:              now,
@@ -108,6 +109,12 @@ func distillIdea(doc domain.DistillDoc, id, knowledgeID, title, pattern string) 
 func TestDistillMigrationUpDownUp(t *testing.T) {
 	ctx := context.Background()
 	db := openL3MigrationDB(t)
+	require.NoError(t, goose.UpToContext(ctx, db, "migrations", 17))
+	now := formatTime(time.Date(2026, 12, 19, 8, 0, 0, 0, time.UTC))
+	_, err := db.Exec(`INSERT INTO knowledge_items (id,kind,title,trust,created_at,updated_at)
+		VALUES ('ki_existing','kb_cve','existing','derived',?,?)`, now, now)
+	require.NoError(t, err)
+
 	require.NoError(t, goose.UpContext(ctx, db, "migrations"))
 
 	for _, table := range []string{
@@ -127,10 +134,12 @@ func TestDistillMigrationUpDownUp(t *testing.T) {
 	var settingsCount int
 	require.NoError(t, db.QueryRow(`SELECT COUNT(*) FROM cve_distill_settings`).Scan(&settingsCount))
 	require.Equal(t, 1, settingsCount)
+	var existingVisibility string
+	require.NoError(t, db.QueryRow(`SELECT visibility FROM knowledge_items WHERE id='ki_existing'`).Scan(&existingVisibility))
+	require.Equal(t, "published", existingVisibility, "Up must backfill existing rows as published")
 
 	// visibility contract: provisional is accepted, anything else is rejected.
-	now := formatTime(time.Date(2026, 12, 19, 8, 0, 0, 0, time.UTC))
-	_, err := db.Exec(`INSERT INTO knowledge_items (id,kind,title,trust,created_at,updated_at,visibility)
+	_, err = db.Exec(`INSERT INTO knowledge_items (id,kind,title,trust,created_at,updated_at,visibility)
 		VALUES ('ki_prov','kb_cve','t','derived',?,?,'provisional')`, now, now)
 	require.NoError(t, err)
 	_, err = db.Exec(`INSERT INTO knowledge_items (id,kind,title,trust,created_at,updated_at,visibility)
@@ -187,6 +196,22 @@ func TestDistillSettingsDefaultsAndValidation(t *testing.T) {
 	require.Equal(t, 3, got.BatchSize)
 	require.Equal(t, "tester", got.UpdatedBy)
 	require.False(t, got.UpdatedAt.IsZero())
+
+	// Pause/last-run are runtime state: editable upserts must preserve them.
+	lastRun := time.Date(2026, 12, 19, 11, 0, 0, 0, time.UTC)
+	require.NoError(t, st.SetDistillSettingsPaused(ctx, true, lastRun, "pauser"))
+	require.NoError(t, st.UpdateDistillSettingsLastRun(ctx, lastRun))
+	editable := *got
+	editable.Model = "claude-opus-4"
+	editable.Paused = false
+	editable.LastRunAt = time.Time{}
+	require.NoError(t, st.UpsertDistillSettings(ctx, editable))
+	got, err = st.GetDistillSettings(ctx)
+	require.NoError(t, err)
+	require.Equal(t, "claude-opus-4", got.Model)
+	require.True(t, got.Paused, "editable upsert must not clear paused")
+	require.True(t, lastRun.Equal(got.LastRunAt), "editable upsert must not clear last_run_at")
+	require.Error(t, st.UpdateDistillSettingsLastRun(ctx, time.Time{}))
 
 	bad := settings
 	bad.MaxOutputTokens = 1
@@ -517,6 +542,32 @@ func TestDistillSearchFiltersRankingAndSanitization(t *testing.T) {
 	require.Len(t, hits, 1)
 	require.Equal(t, "idea_s2", hits[0].Idea.ID)
 
+	hits, err = st.SearchAttackIdeas(ctx, domain.AttackIdeaQuery{PatternType: "path_traversal"})
+	require.NoError(t, err)
+	require.Len(t, hits, 1)
+	require.Equal(t, "idea_s1", hits[0].Idea.ID)
+	hits, err = st.SearchAttackIdeas(ctx, domain.AttackIdeaQuery{PatternType: "SQL_INJECTION"})
+	require.NoError(t, err)
+	require.Len(t, hits, 1)
+	require.Equal(t, "idea_s2", hits[0].Idea.ID)
+
+	for _, whitespace := range []domain.AttackIdeaQuery{
+		{CVEID: " "}, {VulnClass: " "}, {PatternType: " "}, {CWE: " "}, {Tool: " "}, {Tactic: " "},
+	} {
+		hits, err = st.SearchAttackIdeas(ctx, whitespace)
+		require.NoError(t, err)
+		require.Empty(t, hits, "whitespace filter %+v must not broaden", whitespace)
+	}
+
+	// Injection-shaped text stays bound FTS data and never broadens results.
+	hits, err = st.SearchAttackIdeas(ctx, domain.AttackIdeaQuery{Query: "CVE-2025-4000 OR 1=1"})
+	require.NoError(t, err)
+	require.Empty(t, hits)
+	hits, err = st.SearchAttackIdeas(ctx, domain.AttackIdeaQuery{Query: "traversal OR 1=1"})
+	require.NoError(t, err)
+	require.Len(t, hits, 1)
+	require.Equal(t, "idea_s1", hits[0].Idea.ID, "injection tokens stay data; no tautology broadening")
+
 	hits, err = st.SearchAttackIdeas(ctx, domain.AttackIdeaQuery{TargetContext: "远程", Stack: []string{"probe"}})
 	require.NoError(t, err)
 	require.Len(t, hits, 1)
@@ -682,4 +733,189 @@ func TestDistillSearchLimitCapAndOffset(t *testing.T) {
 	hits, err = st.SearchAttackIdeas(ctx, domain.AttackIdeaQuery{Query: "needle", Offset: 20000})
 	require.NoError(t, err)
 	require.Empty(t, hits, "offset is capped")
+}
+
+func TestDistillFTSQueryBoundedTo16Terms(t *testing.T) {
+	terms := make([]string, 0, 40)
+	for i := 0; i < 40; i++ {
+		terms = append(terms, fmt.Sprintf("token%02d", i))
+	}
+	q := buildDistillFTSQuery(strings.Join(terms, " "))
+	require.Equal(t, 16, strings.Count(q, `"`)/2, "query must be bounded to 16 quoted terms")
+	require.Contains(t, q, `"token00"`)
+	require.NotContains(t, q, `"token16"`)
+}
+
+func TestDistillPublishAlwaysDerivesFlattenedColumns(t *testing.T) {
+	ctx := context.Background()
+	st := newTestStore(t)
+	seedDistillCVE(t, st, "CVE-2025-7000", domain.KBStatusReady)
+	seedDistillKnowledgeItem(t, st, "ki_doc", "kb_cve", "derived", "provisional")
+	seedDistillKnowledgeItem(t, st, "ki_idea", "technique_note", "derived", "provisional")
+
+	doc := distillReadyDoc("CVE-2025-7000", "kdoc_derived", "ki_doc")
+	doc.MethodologyText = "stale methodology text"
+	idea := distillIdea(doc, "idea_derived", "ki_idea", "Derived columns", "path_traversal")
+	idea.CWEJSON = `[]`
+	idea.CWECSV = ",CWE-999,"
+	idea.CWEText = "stale cwe text"
+	idea.AppliesWhenJSON = `[]`
+	idea.AppliesWhenText = "stale applies text"
+	require.ErrorContains(t, idea.Validate(), "must be empty", "domain rejects caller flattened CSV without JSON source")
+
+	require.NoError(t, st.PublishDistillDoc(ctx, doc, []domain.AttackIdea{idea}))
+	got, err := st.GetDistillDocByCVE(ctx, "CVE-2025-7000")
+	require.NoError(t, err)
+	require.Equal(t, "parse the filename\nreach the sink", got.MethodologyText)
+	gotIdea, err := st.GetAttackIdea(ctx, "idea_derived")
+	require.NoError(t, err)
+	require.Empty(t, gotIdea.CWECSV)
+	require.Empty(t, gotIdea.CWEText)
+	require.Empty(t, gotIdea.AppliesWhenText)
+	hits, err := st.SearchAttackIdeas(ctx, domain.AttackIdeaQuery{CWE: "CWE-999"})
+	require.NoError(t, err)
+	require.Empty(t, hits, "stale caller CSV must never become a filter match")
+}
+
+func TestDistillPublishRequiresIdeaLakeRows(t *testing.T) {
+	ctx := context.Background()
+	st := newTestStore(t)
+	seedDistillCVE(t, st, "CVE-2025-7100", domain.KBStatusReady)
+	seedDistillKnowledgeItem(t, st, "ki_doc", "kb_cve", "derived", "provisional")
+	seedDistillKnowledgeItem(t, st, "ki_idea", "technique_note", "derived", "provisional")
+
+	doc := distillReadyDoc("CVE-2025-7100", "kdoc_require", "ki_doc")
+	idea := distillIdea(doc, "idea_require", "ki_idea", "Requires lake", "path_traversal")
+
+	noLake := idea
+	noLake.ID = "idea_no_lake"
+	noLake.KnowledgeItemID = ""
+	require.ErrorContains(t, st.PublishDistillDoc(ctx, doc, []domain.AttackIdea{noLake}), "knowledge item id")
+	var count int
+	require.NoError(t, st.DB().QueryRow(`SELECT COUNT(*) FROM cve_distill_docs`).Scan(&count))
+	require.Zero(t, count)
+
+	noHash := idea
+	noHash.ID = "idea_no_hash"
+	noHash.ContentHash = ""
+	require.ErrorContains(t, st.PublishDistillDoc(ctx, doc, []domain.AttackIdea{noHash}), "content hash")
+	require.NoError(t, st.DB().QueryRow(`SELECT COUNT(*) FROM cve_distill_docs`).Scan(&count))
+	require.Zero(t, count)
+
+	require.NoError(t, st.PublishDistillDoc(ctx, doc, []domain.AttackIdea{idea}))
+	old, err := st.GetDistillDocByCVE(ctx, "CVE-2025-7100")
+	require.NoError(t, err)
+	require.Equal(t, 1, old.Version)
+	badDoc := doc
+	badDoc.Title = "mutated"
+	badIdea := distillIdea(badDoc, "idea_require_2", "ki_idea", "Mutated", "path_traversal")
+	badIdea.KnowledgeItemID = ""
+	require.ErrorContains(t, st.PublishDistillDoc(ctx, badDoc, []domain.AttackIdea{badIdea}), "knowledge item id")
+	old, err = st.GetDistillDocByCVE(ctx, "CVE-2025-7100")
+	require.NoError(t, err)
+	require.Equal(t, 1, old.Version)
+	require.Equal(t, doc.Title, old.Title)
+}
+
+func TestDistillPublishVersionAndIdentityHardening(t *testing.T) {
+	ctx := context.Background()
+	st := newTestStore(t)
+	seedDistillCVE(t, st, "CVE-2025-7200", domain.KBStatusReady)
+	seedDistillKnowledgeItem(t, st, "ki_doc", "kb_cve", "derived", "provisional")
+	seedDistillKnowledgeItem(t, st, "ki_idea", "technique_note", "derived", "provisional")
+
+	doc := distillReadyDoc("CVE-2025-7200", "kdoc_orig", "ki_doc")
+	idea := distillIdea(doc, "idea_v1", "ki_idea", "Version one", "path_traversal")
+	require.NoError(t, st.PublishDistillDoc(ctx, doc, []domain.AttackIdea{idea}))
+
+	second := distillReadyDoc("CVE-2025-7200", "", "ki_doc")
+	second.Version = 9
+	second.Title = "Version two"
+	require.NoError(t, st.PublishDistillDoc(ctx, second,
+		[]domain.AttackIdea{distillIdea(doc, "idea_v2", "ki_idea", "Version two", "path_traversal")}))
+	got, err := st.GetDistillDocByCVE(ctx, "CVE-2025-7200")
+	require.NoError(t, err)
+	require.Equal(t, "kdoc_orig", got.ID, "omitted ID must preserve the existing document identity")
+	require.Equal(t, 2, got.Version, "caller version jumps are ignored; republish increments by one")
+
+	third := distillReadyDoc("CVE-2025-7200", "kdoc_renamed", "ki_doc")
+	third.Version = 1
+	third.Title = "Version three"
+	require.NoError(t, st.PublishDistillDoc(ctx, third,
+		[]domain.AttackIdea{distillIdea(third, "idea_v3", "ki_idea", "Version three", "path_traversal")}))
+	got, err = st.GetDistillDocByCVE(ctx, "CVE-2025-7200")
+	require.NoError(t, err)
+	require.Equal(t, "kdoc_renamed", got.ID)
+	require.Equal(t, 3, got.Version)
+}
+
+func TestDistillUpdateStateRejectsReadyAndPreservesVersion(t *testing.T) {
+	ctx := context.Background()
+	st := newTestStore(t)
+	seedDistillCVE(t, st, "CVE-2025-7300", domain.KBStatusReady)
+
+	ready := domain.DistillDoc{
+		ID: "kdoc_ready_state", CVEID: "CVE-2025-7300", Status: domain.DistillStatusReady,
+		Version: 1, SchemaVersion: domain.DistillSchemaVersion, Trust: domain.KnowledgeTrustDerived,
+		ContentHash: distillTestHashA, KnowledgeItemID: "ki_any",
+	}
+	require.ErrorContains(t, st.UpdateDistillDocState(ctx, ready), "PublishDistillDoc")
+	var count int
+	require.NoError(t, st.DB().QueryRow(`SELECT COUNT(*) FROM cve_distill_docs`).Scan(&count))
+	require.Zero(t, count)
+
+	pending := domain.DistillDoc{
+		ID: "kdoc_state", CVEID: "CVE-2025-7300", Status: domain.DistillStatusPending,
+		Version: 1, SchemaVersion: domain.DistillSchemaVersion, Trust: domain.KnowledgeTrustDerived,
+	}
+	require.NoError(t, st.UpdateDistillDocState(ctx, pending))
+	got, err := st.GetDistillDocByCVE(ctx, "CVE-2025-7300")
+	require.NoError(t, err)
+	require.Equal(t, "kdoc_state", got.ID)
+
+	state := *got
+	state.ID = ""
+	state.Status = domain.DistillStatusFailed
+	state.Version = 9
+	state.Title = "must not be written"
+	state.SourceHash = distillTestHashA
+	state.Model = "must-not-be-written"
+	state.Attempts = 2
+	state.LastError = "provider timeout"
+	require.NoError(t, st.UpdateDistillDocState(ctx, state))
+	got, err = st.GetDistillDocByCVE(ctx, "CVE-2025-7300")
+	require.NoError(t, err)
+	require.Equal(t, "kdoc_state", got.ID)
+	require.Equal(t, 1, got.Version, "state-only updates must preserve version")
+	require.Equal(t, domain.DistillStatusFailed, got.Status)
+	require.Equal(t, 2, got.Attempts)
+	require.Equal(t, "provider timeout", got.LastError)
+	require.Empty(t, got.Title)
+	require.Empty(t, got.SourceHash)
+	require.Empty(t, got.Model)
+}
+
+func TestDistillDeleteDocCascadesIdeasAndFTS(t *testing.T) {
+	ctx := context.Background()
+	st := newTestStore(t)
+	seedDistillCVE(t, st, "CVE-2025-7400", domain.KBStatusReady)
+	seedDistillKnowledgeItem(t, st, "ki_doc", "kb_cve", "derived", "provisional")
+	seedDistillKnowledgeItem(t, st, "ki_idea", "technique_note", "derived", "provisional")
+
+	doc := distillReadyDoc("CVE-2025-7400", "kdoc_cascade", "ki_doc")
+	doc.Title = "cascadeuniquedoc"
+	ideas := []domain.AttackIdea{
+		distillIdea(doc, "idea_cascade_1", "ki_idea", "cascadeuniqueidea", "path_traversal"),
+		distillIdea(doc, "idea_cascade_2", "ki_idea", "cascadeuniqueidea2", "path_traversal"),
+	}
+	require.NoError(t, st.PublishDistillDoc(ctx, doc, ideas))
+	require.Equal(t, 1, ftsCount(t, st.DB(), "cve_distill_docs_fts", `"cascadeuniquedoc"`))
+	require.Equal(t, 2, ftsCount(t, st.DB(), "cve_attack_ideas_fts", `"cascadeuniqueidea"*`))
+
+	require.NoError(t, st.DeleteDistillDoc(ctx, "CVE-2025-7400"))
+	var count int
+	require.NoError(t, st.DB().QueryRow(`SELECT COUNT(*) FROM cve_attack_ideas`).Scan(&count))
+	require.Zero(t, count)
+	require.Equal(t, 0, ftsCount(t, st.DB(), "cve_distill_docs_fts", `"cascadeuniquedoc"`))
+	require.Equal(t, 0, ftsCount(t, st.DB(), "cve_attack_ideas_fts", `"cascadeuniqueidea"`))
 }

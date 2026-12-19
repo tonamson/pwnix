@@ -215,7 +215,7 @@ func TestAttackIdeaValidate(t *testing.T) {
 	csvOnly.ToolsJSON = `[]`
 	csvOnly.ToolsCSV = ",nmap,"
 	csvOnly.ToolsText = ""
-	require.NoError(t, csvOnly.Validate())
+	require.ErrorContains(t, csvOnly.Validate(), "must be empty")
 
 	bad := idea
 	bad.ID = ""
@@ -258,6 +258,10 @@ func TestAttackIdeaValidate(t *testing.T) {
 	bad.AttackTechniqueIDsJSON = `["1190"]`
 	bad.AttackTechniqueIDsCSV = ""
 	require.ErrorContains(t, bad.Validate(), "attack_technique_ids_json")
+	bad = idea
+	bad.ToolsJSON = `["nmap"]`
+	bad.ToolsCSV = ""
+	require.ErrorContains(t, bad.Validate(), "required")
 	bad = idea
 	bad.CitationsJSON = `{"url":"https://example.com"}`
 	require.ErrorContains(t, bad.Validate(), "citations_json")

@@ -80,9 +80,7 @@ func normalizeDistillDoc(d domain.DistillDoc, now time.Time) domain.DistillDoc {
 	d.SourcesJSON = defaultJSON(d.SourcesJSON, "[]")
 	d.ProvenanceJSON = defaultJSON(d.ProvenanceJSON, "{}")
 	d.DocJSON = defaultJSON(d.DocJSON, "{}")
-	if values := distillArray(d.ExploitationMethodologyJSON); len(values) > 0 {
-		d.MethodologyText = strings.Join(values, "\n")
-	}
+	d.MethodologyText = strings.Join(distillArray(d.ExploitationMethodologyJSON), "\n")
 	if d.CreatedAt.IsZero() {
 		d.CreatedAt = now
 	} else {
@@ -136,47 +134,26 @@ func normalizeAttackIdea(i domain.AttackIdea, doc domain.DistillDoc, now time.Ti
 	return i
 }
 
-// deriveIdeaArrays fills the flattened text/CSV columns from their JSON
-// sources. Caller-supplied flattened values are only kept when the JSON source
-// is empty, which keeps legacy/manual rows readable while published rows stay
-// canonical.
+// deriveIdeaArrays overwrites every flattened text/CSV column from its JSON
+// source. Empty arrays produce empty strings, so a caller-supplied flattened
+// value can never become a hidden filter or FTS match.
 func deriveIdeaArrays(i *domain.AttackIdea) {
-	if values := distillArray(i.AppliesWhenJSON); len(values) > 0 {
-		i.AppliesWhenText = strings.Join(values, "\n")
-	}
-	if values := distillArray(i.TargetCluesJSON); len(values) > 0 {
-		i.TargetCluesText = strings.Join(values, "\n")
-	}
-	if values := distillArray(i.SourceCodeSignalsJSON); len(values) > 0 {
-		i.SourceCodeSignalsText = strings.Join(values, "\n")
-	}
-	if values := distillArray(i.GrepHeuristicsJSON); len(values) > 0 {
-		i.GrepHeuristicsText = strings.Join(values, "\n")
-	}
-	if values := distillArray(i.ToolsJSON); len(values) > 0 {
-		i.ToolsCSV = distillCSV(values, false)
-		i.ToolsText = strings.Join(values, "\n")
-	} else if strings.TrimSpace(i.ToolsCSV) != "" {
-		i.ToolsCSV = distillCSV(strings.Split(strings.Trim(i.ToolsCSV, ","), ","), false)
-	}
-	if values := distillArray(i.CWEJSON); len(values) > 0 {
-		i.CWECSV = distillCSV(values, true)
-		i.CWEText = strings.Join(values, "\n")
-	} else if strings.TrimSpace(i.CWECSV) != "" {
-		i.CWECSV = distillCSV(strings.Split(strings.Trim(i.CWECSV, ","), ","), true)
-	}
-	if values := distillArray(i.CAPECJSON); len(values) > 0 {
-		i.CAPECCSV = distillCSV(values, true)
-		i.CAPECText = strings.Join(values, "\n")
-	} else if strings.TrimSpace(i.CAPECCSV) != "" {
-		i.CAPECCSV = distillCSV(strings.Split(strings.Trim(i.CAPECCSV, ","), ","), true)
-	}
-	if values := distillArray(i.AttackTechniqueIDsJSON); len(values) > 0 {
-		i.AttackTechniqueIDsCSV = distillCSV(values, true)
-		i.AttackTechniquesText = strings.Join(values, "\n")
-	} else if strings.TrimSpace(i.AttackTechniqueIDsCSV) != "" {
-		i.AttackTechniqueIDsCSV = distillCSV(strings.Split(strings.Trim(i.AttackTechniqueIDsCSV, ","), ","), true)
-	}
+	i.AppliesWhenText = strings.Join(distillArray(i.AppliesWhenJSON), "\n")
+	i.TargetCluesText = strings.Join(distillArray(i.TargetCluesJSON), "\n")
+	i.SourceCodeSignalsText = strings.Join(distillArray(i.SourceCodeSignalsJSON), "\n")
+	i.GrepHeuristicsText = strings.Join(distillArray(i.GrepHeuristicsJSON), "\n")
+	tools := distillArray(i.ToolsJSON)
+	i.ToolsCSV = distillCSV(tools, false)
+	i.ToolsText = strings.Join(tools, "\n")
+	cwe := distillArray(i.CWEJSON)
+	i.CWECSV = distillCSV(cwe, true)
+	i.CWEText = strings.Join(cwe, "\n")
+	capec := distillArray(i.CAPECJSON)
+	i.CAPECCSV = distillCSV(capec, true)
+	i.CAPECText = strings.Join(capec, "\n")
+	attacks := distillArray(i.AttackTechniqueIDsJSON)
+	i.AttackTechniqueIDsCSV = distillCSV(attacks, true)
+	i.AttackTechniquesText = strings.Join(attacks, "\n")
 }
 
 func distillArray(raw string) []string {
@@ -251,7 +228,10 @@ func (s *Store) GetDistillSettings(ctx context.Context) (*domain.DistillSettings
 	return &normalized, nil
 }
 
-// UpsertDistillSettings writes the singleton settings row.
+// UpsertDistillSettings writes the operator-editable singleton settings.
+// Paused is runtime state and is never written here; last_run_at is preserved
+// when the input is zero. Use SetDistillSettingsPaused /
+// UpdateDistillSettingsLastRun for those two fields.
 func (s *Store) UpsertDistillSettings(ctx context.Context, settings domain.DistillSettings) error {
 	settings = domain.NormalizeDistillSettings(settings)
 	settings.ID = 1
@@ -269,19 +249,50 @@ func (s *Store) UpsertDistillSettings(ctx context.Context, settings domain.Disti
 	if err := settings.Validate(); err != nil {
 		return err
 	}
-	_, err := s.db.ExecContext(ctx, `INSERT INTO cve_distill_settings (`+distillSettingsCols+`)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+	_, err := s.db.ExecContext(ctx, `INSERT INTO cve_distill_settings
+		(id, enabled, provider_profile_id, model, prompt_version, max_output_tokens,
+		 token_budget_per_run, max_backlog, batch_size, max_attempts, last_run_at,
+		 updated_at, updated_by)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
 		ON CONFLICT(id) DO UPDATE SET enabled=excluded.enabled,
 			provider_profile_id=excluded.provider_profile_id, model=excluded.model,
 			prompt_version=excluded.prompt_version, max_output_tokens=excluded.max_output_tokens,
 			token_budget_per_run=excluded.token_budget_per_run, max_backlog=excluded.max_backlog,
 			batch_size=excluded.batch_size, max_attempts=excluded.max_attempts,
-			paused=excluded.paused, last_run_at=excluded.last_run_at,
+			last_run_at=CASE WHEN excluded.last_run_at<>'' THEN excluded.last_run_at ELSE last_run_at END,
 			updated_at=excluded.updated_at, updated_by=excluded.updated_by`,
 		settings.ID, boolInt(settings.Enabled), settings.ProviderProfileID, settings.Model,
 		settings.PromptVersion, settings.MaxOutputTokens, settings.TokenBudgetPerRun,
-		settings.MaxBacklog, settings.BatchSize, settings.MaxAttempts, boolInt(settings.Paused),
+		settings.MaxBacklog, settings.BatchSize, settings.MaxAttempts,
 		formatOptionalTime(settings.LastRunAt), formatTime(settings.UpdatedAt), settings.UpdatedBy)
+	return mapConstraintErr(err)
+}
+
+// SetDistillSettingsPaused updates only the pause flag and audit metadata so
+// pause/resume never clobbers editable settings or the last-run anchor.
+func (s *Store) SetDistillSettingsPaused(ctx context.Context, paused bool, updatedAt time.Time, updatedBy string) error {
+	if updatedAt.IsZero() {
+		updatedAt = s.nowUTC()
+	}
+	if strings.TrimSpace(updatedBy) == "" {
+		updatedBy = "operator"
+	}
+	_, err := s.db.ExecContext(ctx, `INSERT INTO cve_distill_settings (id, paused, updated_at, updated_by)
+		VALUES (1,?,?,?)
+		ON CONFLICT(id) DO UPDATE SET paused=excluded.paused,
+			updated_at=excluded.updated_at, updated_by=excluded.updated_by`,
+		boolInt(paused), formatTime(updatedAt), updatedBy)
+	return mapConstraintErr(err)
+}
+
+// UpdateDistillSettingsLastRun records the token-budget anchor without
+// touching editable settings or the pause flag.
+func (s *Store) UpdateDistillSettingsLastRun(ctx context.Context, at time.Time) error {
+	if at.IsZero() {
+		return fmt.Errorf("distill settings last_run_at is required")
+	}
+	_, err := s.db.ExecContext(ctx, `UPDATE cve_distill_settings SET last_run_at=? WHERE id=1`,
+		formatTime(at))
 	return mapConstraintErr(err)
 }
 
@@ -503,16 +514,25 @@ func (s *Store) CountDistillDocsByStatus(ctx context.Context) (map[domain.Distil
 	return out, rows.Err()
 }
 
-// UpdateDistillDocState creates a placeholder row or updates the state fields
-// (status/attempts/error/completed/knowledge IDs) without touching published
-// content columns.
+// UpdateDistillDocState creates a placeholder row or updates only state fields
+// (status/attempts/error/completed/knowledge IDs). It never writes a ready doc:
+// ready rows must go through PublishDistillDoc so ideas, lake visibility and
+// FTS publish atomically. State updates preserve the existing version and
+// content metadata.
 func (s *Store) UpdateDistillDocState(ctx context.Context, doc domain.DistillDoc) error {
-	if doc.ID == "" {
-		doc.ID = "kdoc_" + uuid.NewString()
-	}
 	doc.CVEID = normalizeCVEID(doc.CVEID)
 	if doc.Status == "" {
 		doc.Status = domain.DistillStatusPending
+	}
+	if !doc.Status.Valid() {
+		return fmt.Errorf("invalid distill doc status %q", doc.Status)
+	}
+	if doc.Status == domain.DistillStatusReady {
+		return fmt.Errorf("distill doc state cannot set status ready; use PublishDistillDoc")
+	}
+	generatedID := doc.ID == ""
+	if generatedID {
+		doc.ID = "kdoc_" + uuid.NewString()
 	}
 	if doc.Version == 0 {
 		doc.Version = 1
@@ -535,6 +555,7 @@ func (s *Store) UpdateDistillDocState(ctx context.Context, doc domain.DistillDoc
 		Scan(&existingID, &existingVersion, &existingCreated)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
+		doc.Version = 1
 		if doc.CreatedAt.IsZero() {
 			doc.CreatedAt = now
 		}
@@ -565,10 +586,10 @@ func (s *Store) UpdateDistillDocState(ctx context.Context, doc domain.DistillDoc
 	case err != nil:
 		return err
 	default:
-		doc.ID = existingID
-		if doc.Version < existingVersion {
-			doc.Version = existingVersion
+		if generatedID {
+			doc.ID = existingID
 		}
+		doc.Version = existingVersion
 		doc.CreatedAt = parseTime(existingCreated)
 		if doc.CreatedAt.IsZero() {
 			doc.CreatedAt = now
@@ -577,20 +598,13 @@ func (s *Store) UpdateDistillDocState(ctx context.Context, doc domain.DistillDoc
 		if err := doc.Validate(); err != nil {
 			return err
 		}
-		_, err = tx.ExecContext(ctx, `UPDATE cve_distill_docs SET status=?, version=?, attempts=?,
-			last_error=?, last_run_id=?, knowledge_item_id=CASE WHEN ?<>'' THEN ? ELSE knowledge_item_id END,
-			completed_at=?, updated_at=?,
-			source_hash=CASE WHEN ?<>'' THEN ? ELSE source_hash END,
-			model=CASE WHEN ?<>'' THEN ? ELSE model END,
-			prompt_version=CASE WHEN ?<>'' THEN ? ELSE prompt_version END,
-			schema_version=CASE WHEN ?<>'' THEN ? ELSE schema_version END,
-			provider_profile_id=CASE WHEN ?<>'' THEN ? ELSE provider_profile_id END
-			WHERE id=?`,
-			string(doc.Status), doc.Version, doc.Attempts, doc.LastError, doc.LastRunID,
-			doc.KnowledgeItemID, doc.KnowledgeItemID, formatOptionalTime(doc.CompletedAt), formatTime(doc.UpdatedAt),
-			doc.SourceHash, doc.SourceHash, doc.Model, doc.Model, doc.PromptVersion, doc.PromptVersion,
-			doc.SchemaVersion, doc.SchemaVersion, doc.ProviderProfileID, doc.ProviderProfileID,
-			doc.ID)
+		_, err = tx.ExecContext(ctx, `UPDATE cve_distill_docs SET status=?, attempts=?,
+			last_error=?, last_run_id=?,
+			knowledge_item_id=CASE WHEN ?<>'' THEN ? ELSE knowledge_item_id END,
+			completed_at=?, updated_at=? WHERE id=?`,
+			string(doc.Status), doc.Attempts, doc.LastError, doc.LastRunID,
+			doc.KnowledgeItemID, doc.KnowledgeItemID, formatOptionalTime(doc.CompletedAt),
+			formatTime(doc.UpdatedAt), doc.ID)
 		if err != nil {
 			return mapConstraintErr(err)
 		}
@@ -607,7 +621,8 @@ func (s *Store) PublishDistillDoc(ctx context.Context, doc domain.DistillDoc, id
 	}
 	now := s.nowUTC()
 	doc = normalizeDistillDoc(doc, now)
-	if doc.ID == "" {
+	generatedID := doc.ID == ""
+	if generatedID {
 		doc.ID = "kdoc_" + uuid.NewString()
 	}
 	if doc.Status != domain.DistillStatusReady {
@@ -622,6 +637,12 @@ func (s *Store) PublishDistillDoc(ctx context.Context, doc domain.DistillDoc, id
 	normalizedIdeas := make([]domain.AttackIdea, 0, len(ideas))
 	for _, idea := range ideas {
 		idea = normalizeAttackIdea(idea, doc, now)
+		if strings.TrimSpace(idea.KnowledgeItemID) == "" {
+			return fmt.Errorf("publish: idea %s has no knowledge item id", idea.ID)
+		}
+		if strings.TrimSpace(idea.ContentHash) == "" {
+			return fmt.Errorf("publish: idea %s has no content hash", idea.ID)
+		}
 		normalizedIdeas = append(normalizedIdeas, idea)
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -636,11 +657,20 @@ func (s *Store) PublishDistillDoc(ctx context.Context, doc domain.DistillDoc, id
 		Scan(&existingID, &existingVersion, &existingCreated, &existingContentHash)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
+		doc.Version = 1
 	case err != nil:
 		return err
 	default:
-		if existingContentHash != "" && doc.Version <= existingVersion {
+		if generatedID {
+			doc.ID = existingID
+		}
+		for idx := range normalizedIdeas {
+			normalizedIdeas[idx].DocID = doc.ID
+		}
+		if existingContentHash != "" {
 			doc.Version = existingVersion + 1
+		} else {
+			doc.Version = existingVersion
 		}
 		doc.CreatedAt = parseTime(existingCreated)
 		if doc.CreatedAt.IsZero() {
@@ -1046,8 +1076,15 @@ func (s *Store) DistillCorpusStats(ctx context.Context) (domain.DistillCorpusSta
 	return stats, nil
 }
 
-// SearchAttackIdeas ranks ready/stale corpus ideas. Free text is sanitized by
-// buildFTSQueryOpts and always passed to MATCH as one bound parameter.
+// buildDistillFTSQuery bounds free corpus text to the same 16-term, fully
+// quoted prefix form as the U2/KB search.
+func buildDistillFTSQuery(raw string) string {
+	return buildKBFTSQuery(raw)
+}
+
+// SearchAttackIdeas ranks ready/stale corpus ideas. Free text is bounded to 16
+// fully quoted terms by buildDistillFTSQuery and always passed to MATCH as one
+// bound parameter.
 func (s *Store) SearchAttackIdeas(ctx context.Context, q domain.AttackIdeaQuery) ([]domain.AttackIdeaHit, error) {
 	limit := q.Limit
 	if limit <= 0 {
@@ -1064,38 +1101,44 @@ func (s *Store) SearchAttackIdeas(ctx context.Context, q domain.AttackIdeaQuery)
 		offset = distillSearchMaxOffset
 	}
 	text := strings.TrimSpace(strings.Join(append([]string{q.Query, q.TargetContext}, q.Stack...), " "))
-	fts := buildFTSQueryOpts(text, ftsMaxTerms, true)
+	fts := buildDistillFTSQuery(text)
 	where := []string{"d.status IN ('ready','stale')", "d.trust <> 'untrusted'", "i.trust <> 'untrusted'"}
 	args := []any{}
 	exact := 0
-	if q.CVEID != "" {
+	if v := strings.TrimSpace(q.CVEID); v != "" {
 		where = append(where, "i.cve_id=?")
-		args = append(args, normalizeCVEID(q.CVEID))
+		args = append(args, normalizeCVEID(v))
 		exact++
 	}
-	if q.VulnClass != "" {
+	if v := strings.TrimSpace(q.VulnClass); v != "" {
 		where = append(where, "lower(trim(i.vuln_class))=?")
-		args = append(args, strings.ToLower(strings.TrimSpace(q.VulnClass)))
+		args = append(args, strings.ToLower(v))
 		exact++
 	}
-	if q.CWE != "" {
-		cwe := strings.ToUpper(strings.TrimSpace(q.CWE))
+	if v := strings.TrimSpace(q.PatternType); v != "" {
+		where = append(where, "lower(trim(i.pattern_type))=?")
+		args = append(args, strings.ToLower(v))
+		exact++
+	}
+	if v := strings.TrimSpace(q.CWE); v != "" {
+		cwe := strings.ToUpper(v)
 		if !strings.HasPrefix(cwe, "CWE-") {
 			cwe = "CWE-" + cwe
 		}
-		where = append(where, "instr(i.cwe_csv, ?)>0")
-		args = append(args, ","+cwe+",")
-		exact++
+		if cwe != "CWE-" {
+			where = append(where, "instr(i.cwe_csv, ?)>0")
+			args = append(args, ","+cwe+",")
+			exact++
+		}
 	}
-	if q.Tool != "" {
-		tool := strings.TrimSpace(q.Tool)
+	if v := strings.TrimSpace(q.Tool); v != "" {
 		where = append(where, "instr(i.tools_csv, ?)>0")
-		args = append(args, ","+tool+",")
+		args = append(args, ","+v+",")
 		exact++
 	}
-	if q.Tactic != "" {
+	if v := strings.TrimSpace(q.Tactic); v != "" {
 		rows, err := s.db.QueryContext(ctx, `SELECT DISTINCT technique_id FROM kb_ttps
-			WHERE tactic=? AND technique_id<>'' ORDER BY technique_id LIMIT 100`, strings.TrimSpace(q.Tactic))
+			WHERE tactic=? AND technique_id<>'' ORDER BY technique_id LIMIT 100`, v)
 		if err != nil {
 			return nil, err
 		}

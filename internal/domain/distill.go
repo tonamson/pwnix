@@ -666,6 +666,7 @@ type AttackIdeaQuery struct {
 	Query         string
 	TargetContext string
 	VulnClass     string
+	PatternType   string
 	CVEID         string
 	CWE           string
 	Tool          string
@@ -903,15 +904,22 @@ func validateCSV(field, csv string, pattern *regexp.Regexp) error {
 }
 
 func validateCSVConsistency(field, rawJSON, csv string, upper bool) error {
-	if strings.TrimSpace(rawJSON) == "" || strings.TrimSpace(csv) == "" {
-		return nil
-	}
 	var values []string
-	if err := json.Unmarshal([]byte(rawJSON), &values); err != nil {
+	trimmedJSON := strings.TrimSpace(rawJSON)
+	if trimmedJSON != "" && trimmedJSON != "[]" {
+		if err := json.Unmarshal([]byte(trimmedJSON), &values); err != nil {
+			return fmt.Errorf("%s must be an array of strings", field+"_json")
+		}
+	}
+	trimmedCSV := strings.TrimSpace(csv)
+	if len(values) == 0 {
+		if trimmedCSV != "" {
+			return fmt.Errorf("%s must be empty when its JSON source is empty", field+"_csv")
+		}
 		return nil
 	}
-	if len(values) == 0 {
-		return nil
+	if trimmedCSV == "" {
+		return fmt.Errorf("%s is required when its JSON source is non-empty", field+"_csv")
 	}
 	want := make([]string, 0, len(values))
 	seen := map[string]bool{}
