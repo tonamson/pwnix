@@ -174,7 +174,21 @@ test('parseErrorEnvelope parses flat 409 step-up/cap envelopes and nested errors
   const fallback = parseErrorEnvelope(401, '');
   assert.equal(fallback.status, 401);
   assert.equal(fallback.code, '');
-  assert.equal(fallback.message, 'Unauthorized: invalid or missing token');
+  assert.equal(fallback.message, 'Request rejected — reload the page to reconnect.');
+
+  const nestedUnauthorized = parseErrorEnvelope(
+    401,
+    JSON.stringify({error: {code: 'unauthorized', message: 'invalid or missing token'}}),
+  );
+  assert.equal(nestedUnauthorized.status, 401);
+  assert.equal(nestedUnauthorized.message, 'Request rejected — reload the page to reconnect.');
+
+  const flatUnauthorized = parseErrorEnvelope(
+    401,
+    JSON.stringify({error: 'unauthorized', message: 'Unauthorized: invalid or missing token'}),
+  );
+  assert.equal(flatUnauthorized.status, 401);
+  assert.equal(flatUnauthorized.message, 'Request rejected — reload the page to reconnect.');
 
   const malformed = parseErrorEnvelope(503, '<html>not json</html>');
   assert.equal(malformed.status, 503);

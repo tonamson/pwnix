@@ -4,6 +4,7 @@
 // a Last-Event-ID / after_seq resume cursor.
 
 import {API_BASE, ApiError} from '@/lib/api';
+import {UNAUTHORIZED_MESSAGE} from '@/lib/apiErrors.mjs';
 import {getToken} from '@/lib/token';
 import {
   ReconnectBackoff,
@@ -56,7 +57,7 @@ async function responseError(response: Response): Promise<ApiError> {
   let code = '';
   let message =
     response.status === 401
-      ? 'Unauthorized: invalid or missing token'
+      ? UNAUTHORIZED_MESSAGE
       : `Request failed with status ${response.status}`;
   try {
     const text = await response.text();
@@ -78,6 +79,7 @@ async function responseError(response: Response): Promise<ApiError> {
   } catch {
     // Keep the status-based fallback when the body is missing or not JSON.
   }
+  if (response.status === 401) message = UNAUTHORIZED_MESSAGE;
   return new ApiError(response.status, code, message);
 }
 

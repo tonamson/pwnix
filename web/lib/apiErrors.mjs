@@ -12,10 +12,10 @@ export class ApiError extends Error {
   }
 }
 
+export const UNAUTHORIZED_MESSAGE = 'Request rejected — reload the page to reconnect.';
+
 function errorFallbackMessage(status) {
-  return status === 401
-    ? 'Unauthorized: invalid or missing token'
-    : `Request failed with status ${status}`;
+  return status === 401 ? UNAUTHORIZED_MESSAGE : `Request failed with status ${status}`;
 }
 
 function stringField(record, key) {
@@ -93,5 +93,6 @@ export function parseErrorEnvelope(status, text) {
       // Keep the status-based fallback when the error body is not JSON.
     }
   }
+  if (status === 401) message = UNAUTHORIZED_MESSAGE;
   return new ApiError(status, code, message, details);
 }

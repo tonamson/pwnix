@@ -6,6 +6,7 @@ const read = (relative) => readFileSync(new URL(relative, import.meta.url), 'utf
 const readJSON = (relative) => JSON.parse(read(relative));
 
 const tokenLib = read('../lib/token.ts');
+const apiErrors = read('../lib/apiErrors.mjs');
 const appShell = read('../components/AppShell.tsx');
 const topbar = read('../components/Topbar.tsx');
 const general = read('../components/GeneralClient.tsx');
@@ -16,6 +17,7 @@ const vi = readJSON('../messages/vi.json');
 test('web token state silently auto-bootstraps the local operator token', () => {
   assert.match(tokenLib, /bootstrapToken/);
   assert.match(tokenLib, /\/api\/v1\/auth\/bootstrap/);
+  assert.match(tokenLib, /NEXT_PUBLIC_API_BASE/);
   assert.match(tokenLib, /method:\s*'POST'/);
   assert.match(tokenLib, /credentials:\s*'same-origin'/);
   assert.match(tokenLib, /cache:\s*'no-store'/);
@@ -32,6 +34,12 @@ test('stored tokens render immediately and refresh without trapping stale ones',
   assert.match(tokenLib, /if \(!response\.ok\) return existing/);
   assert.match(tokenLib, /\.catch\(\(\) => existing\)/);
   assert.match(tokenLib, /setToken\(token\)/);
+  assert.doesNotMatch(tokenLib, /clearToken/);
+});
+
+test('unauthorized API errors use generic copy without token wording', () => {
+  assert.match(apiErrors, /Request rejected — reload the page to reconnect\./);
+  assert.ok(!apiErrors.includes('invalid or missing token'));
 });
 
 test('manual operator token UI is gone from shell, topbar and settings', () => {

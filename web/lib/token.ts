@@ -29,16 +29,12 @@ export function setToken(token: string): void {
   window.dispatchEvent(new CustomEvent<string>(TOKEN_EVENT, {detail: normalized}));
 }
 
-export function clearToken(): void {
-  setToken('');
-}
-
 let bootstrapPromise: Promise<string> | null = null;
 
-// bootstrapToken silently loads the local single-operator token from the
-// same-origin API. It always refreshes once per mount so a stale stored token
-// recovers without user action; when the request fails, the stored token (if
-// any) keeps working. Cross-site bootstrap is rejected by the server.
+// bootstrapToken silently loads the local single-operator token from the API
+// base. It always refreshes once per mount so a stale stored token recovers
+// without user action; when the request fails, the stored token (if any) keeps
+// working. Cross-site bootstrap is rejected by the server.
 export function bootstrapToken(): Promise<string> {
   if (typeof window === 'undefined' || typeof fetch !== 'function') {
     return Promise.resolve(getToken());
@@ -46,12 +42,15 @@ export function bootstrapToken(): Promise<string> {
   if (bootstrapPromise) return bootstrapPromise;
 
   const existing = getToken();
-  bootstrapPromise = fetch('/api/v1/auth/bootstrap', {
-    method: 'POST',
-    credentials: 'same-origin',
-    cache: 'no-store',
-    headers: {Accept: 'application/json'},
-  })
+  bootstrapPromise = fetch(
+    `${process.env.NEXT_PUBLIC_API_BASE ?? ''}/api/v1/auth/bootstrap`,
+    {
+      method: 'POST',
+      credentials: 'same-origin',
+      cache: 'no-store',
+      headers: {Accept: 'application/json'},
+    },
+  )
     .then(async (response) => {
       if (!response.ok) return existing;
       const payload: unknown = await response.json().catch(() => null);

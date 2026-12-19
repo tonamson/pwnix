@@ -10,6 +10,8 @@ export type ApiErrorDetails = {
   engagementId?: string;
 };
 
+export const UNAUTHORIZED_MESSAGE: string;
+
 export class ApiError extends Error {
   status: number;
   code: string;
