@@ -394,6 +394,104 @@ export type PostSupervisorMessageResponse = {
   job_id: string;
 };
 
+// Global site assistant. Raw JSON columns are narrowed by
+// `lib/assistantUi.mjs` before rendering; no payload_json is ever accepted by
+// the client action view.
+export type AssistantContext = {
+  page_path?: string;
+  locale?: string;
+  engagement_id?: string;
+  run_id?: string;
+  finding_id?: string;
+  cve_id?: string;
+  approval_id?: string;
+  loot_id?: string;
+  curator_run_id?: string;
+  asset_id?: string;
+  selected_tab?: string;
+};
+
+export type AssistantThread = {
+  id: string;
+  title: string;
+  context_json: AssistantContext | unknown;
+  created_at: string;
+  updated_at: string;
+};
+
+export type AssistantRole = 'operator' | 'assistant' | 'system';
+
+export type AssistantMessage = {
+  id: string;
+  thread_id: string;
+  role: AssistantRole | string;
+  content_json: unknown;
+  context_json: AssistantContext | unknown;
+  usage_record_id: string;
+  created_at: string;
+};
+
+export type AssistantCitation = {
+  label: string;
+  href: string;
+};
+
+export type AssistantParsedContent = {
+  text: string;
+  citations: AssistantCitation[];
+  truncated: boolean;
+};
+
+export type AssistantActionTarget = {
+  kind: string;
+  id: string;
+  label: string;
+  ui_path: string;
+};
+
+export type AssistantActionField = {
+  key: string;
+  from?: unknown;
+  to?: unknown;
+  value?: unknown;
+};
+
+export type AssistantActionSummary = {
+  complete: boolean;
+  target: AssistantActionTarget;
+  fields: AssistantActionField[];
+  consequences: string[];
+};
+
+export type AssistantAction = {
+  id: string;
+  thread_id: string;
+  request_message_id: string;
+  reply_message_id: string;
+  action_type: string;
+  status: string;
+  summary_json: AssistantActionSummary;
+  payload_hash: string;
+  result_json: Record<string, unknown> | null;
+  error_code: string;
+  error_message: string;
+  created_at: string;
+  updated_at: string;
+  expires_at: string;
+  confirmed_at: string;
+  executed_at: string;
+};
+
+export type AssistantPostResponse = {
+  message: AssistantMessage;
+  job_id: string;
+};
+
+export type AssistantConfirmResponse = {
+  action: AssistantAction;
+  result: Record<string, unknown> | null;
+};
+
 export type ApprovalStatus = 'pending' | 'approved' | 'denied' | 'expired';
 
 export type ApprovalKind =

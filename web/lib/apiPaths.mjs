@@ -51,6 +51,30 @@ export const apiPaths = {
   supervisorThreadEvents: (id) =>
     `/api/v1/supervisor/threads/${encodeId(id)}/events`,
 
+  // Global site assistant threads, messages, actions and thread-scoped SSE.
+  assistantThreads: (params = {}) =>
+    `/api/v1/assistant/threads${queryString({
+      limit: params.limit,
+      before: params.before,
+    })}`,
+  assistantThread: (id) => `/api/v1/assistant/threads/${encodeId(id)}`,
+  assistantThreadMessages: (id, params = {}) =>
+    `/api/v1/assistant/threads/${encodeId(id)}/messages${queryString({
+      limit: params.limit,
+      before: params.before,
+    })}`,
+  assistantThreadEvents: (id) =>
+    `/api/v1/assistant/threads/${encodeId(id)}/events`,
+  assistantThreadActions: (id, params = {}) =>
+    `/api/v1/assistant/threads/${encodeId(id)}/actions${queryString({
+      status: params.status,
+      limit: params.limit,
+    })}`,
+  assistantActionConfirm: (id) =>
+    `/api/v1/assistant/actions/${encodeId(id)}/confirm`,
+  assistantActionReject: (id) =>
+    `/api/v1/assistant/actions/${encodeId(id)}/reject`,
+
   // Runs.
   runs: (params = {}) => `/api/v1/runs${queryString({engagement_id: params.engagement_id})}`,
   runsForEngagement: (engagementId) =>

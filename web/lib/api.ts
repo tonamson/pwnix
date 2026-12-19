@@ -24,6 +24,11 @@ import type {
   Artifact,
   Asset,
   AssetInput,
+  AssistantAction,
+  AssistantConfirmResponse,
+  AssistantMessage,
+  AssistantPostResponse,
+  AssistantThread,
   AttackStep,
   AuditExportResponse,
   CampaignPolicy,
@@ -129,8 +134,7 @@ export type {
   ReportsListQuery,
   SystemLogsQuery,
   UsageStatsQuery,
-};
-export type UsageStatsParams = UsageStatsQuery;
+};export type UsageStatsParams = UsageStatsQuery;
 export type KBSearchParams = KBSearchQuery;
 
 export {ApiError, parseErrorEnvelope};
@@ -379,6 +383,83 @@ export function postSupervisorMessage(
   return apiFetch<PostSupervisorMessageResponse>(
     apiPaths.supervisorThreadMessages(threadId),
     jsonInit('POST', {content: payload}),
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Global site assistant threads, messages and action cards
+// ---------------------------------------------------------------------------
+
+export function listAssistantThreads(
+  params: {limit?: number | string; before?: string} = {},
+  options: ApiRequestOptions = {},
+): Promise<AssistantThread[]> {
+  return apiList<AssistantThread>(apiPaths.assistantThreads(params), options);
+}
+
+export function createAssistantThread(input: {
+  title?: string;
+  context?: Record<string, string>;
+} = {}): Promise<AssistantThread> {
+  const payload: {title?: string; context?: Record<string, string>} = {};
+  if (input.title !== undefined) payload.title = input.title;
+  if (input.context !== undefined) payload.context = input.context;
+  return apiFetch<AssistantThread>(apiPaths.assistantThreads(), jsonInit('POST', payload));
+}
+
+export function getAssistantThread(threadId: string): Promise<AssistantThread> {
+  return apiFetch<AssistantThread>(apiPaths.assistantThread(threadId));
+}
+
+export function listAssistantMessages(
+  threadId: string,
+  params: {limit?: number | string; before?: string} = {},
+  options: ApiRequestOptions = {},
+): Promise<AssistantMessage[]> {
+  return apiList<AssistantMessage>(
+    apiPaths.assistantThreadMessages(threadId, params),
+    options,
+  );
+}
+
+export function postAssistantMessage(
+  threadId: string,
+  input: {text: string; context?: Record<string, string>},
+): Promise<AssistantPostResponse> {
+  return apiFetch<AssistantPostResponse>(
+    apiPaths.assistantThreadMessages(threadId),
+    jsonInit('POST', input),
+  );
+}
+
+export function listAssistantActions(
+  threadId: string,
+  params: {status?: string; limit?: number | string} = {},
+  options: ApiRequestOptions = {},
+): Promise<AssistantAction[]> {
+  return apiList<AssistantAction>(
+    apiPaths.assistantThreadActions(threadId, params),
+    options,
+  );
+}
+
+export function confirmAssistantAction(
+  actionId: string,
+  body: {thread_id: string; payload_hash: string},
+): Promise<AssistantConfirmResponse> {
+  return apiFetch<AssistantConfirmResponse>(
+    apiPaths.assistantActionConfirm(actionId),
+    jsonInit('POST', body),
+  );
+}
+
+export function rejectAssistantAction(
+  actionId: string,
+  body: {thread_id: string; reason?: string},
+): Promise<AssistantAction> {
+  return apiFetch<AssistantAction>(
+    apiPaths.assistantActionReject(actionId),
+    jsonInit('POST', body),
   );
 }
 

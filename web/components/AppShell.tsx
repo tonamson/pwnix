@@ -4,6 +4,7 @@ import {useState, type ReactNode} from 'react';
 import {useTranslations} from 'next-intl';
 import Sidebar from './Sidebar';
 import Topbar from './Topbar';
+import GlobalAssistant from './GlobalAssistant';
 
 export default function AppShell({children}: {children: ReactNode}) {
   const t = useTranslations('Shell');
@@ -38,6 +39,8 @@ export default function AppShell({children}: {children: ReactNode}) {
           {t('footer')}
         </footer>
       </div>
+
+      <GlobalAssistant />
     </div>
   );
 }

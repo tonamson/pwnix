@@ -66,6 +66,21 @@ export type PlaybooksQuery = {
   enabled?: boolean | string;
 };
 
+export type AssistantThreadsQuery = {
+  limit?: number | string;
+  before?: string;
+};
+
+export type AssistantMessagesQuery = {
+  limit?: number | string;
+  before?: string;
+};
+
+export type AssistantActionsQuery = {
+  status?: string;
+  limit?: number | string;
+};
+
 export type AttackStepsQuery = {
   technique?: string;
   limit?: number | string;
@@ -120,6 +135,13 @@ export type ApiPaths = {
   supervisorThreads: () => string;
   supervisorThreadMessages: (id: string) => string;
   supervisorThreadEvents: (id: string) => string;
+  assistantThreads: (params?: AssistantThreadsQuery) => string;
+  assistantThread: (id: string) => string;
+  assistantThreadMessages: (id: string, params?: AssistantMessagesQuery) => string;
+  assistantThreadEvents: (id: string) => string;
+  assistantThreadActions: (id: string, params?: AssistantActionsQuery) => string;
+  assistantActionConfirm: (id: string) => string;
+  assistantActionReject: (id: string) => string;
   runs: (params?: RunsQuery) => string;
   runsForEngagement: (engagementId: string) => string;
   run: (id: string) => string;

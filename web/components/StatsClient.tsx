@@ -36,6 +36,7 @@ type UsageGroupBy = 'model' | 'provider' | 'agent_role' | 'run' | 'day';
 
 const AGENT_ROLES = [
   'supervisor',
+  'assistant',
   'planner',
   'recon',
   'analyst',
@@ -47,6 +48,7 @@ const AGENT_ROLES = [
 
 const ROLE_KEYS: Record<string, string> = {
   supervisor: 'roleSupervisor',
+  assistant: 'roleAssistant',
   planner: 'rolePlanner',
   recon: 'roleRecon',
   analyst: 'roleAnalyst',
