@@ -842,11 +842,21 @@ func TestDistillPublishVersionAndIdentityHardening(t *testing.T) {
 	third := distillReadyDoc("CVE-2025-7200", "kdoc_renamed", "ki_doc")
 	third.Version = 1
 	third.Title = "Version three"
-	require.NoError(t, st.PublishDistillDoc(ctx, third,
-		[]domain.AttackIdea{distillIdea(third, "idea_v3", "ki_idea", "Version three", "path_traversal")}))
+	require.ErrorIs(t, st.PublishDistillDoc(ctx, third,
+		[]domain.AttackIdea{distillIdea(third, "idea_v3", "ki_idea", "Version three", "path_traversal")}), ErrConflict)
 	got, err = st.GetDistillDocByCVE(ctx, "CVE-2025-7200")
 	require.NoError(t, err)
-	require.Equal(t, "kdoc_orig", got.ID, "explicit different IDs must not rename an existing document")
+	require.Equal(t, "kdoc_orig", got.ID)
+	require.Equal(t, 2, got.Version)
+	require.Equal(t, "Version two", got.Title)
+
+	fourth := distillReadyDoc("CVE-2025-7200", "", "ki_doc")
+	fourth.Title = "Version three"
+	require.NoError(t, st.PublishDistillDoc(ctx, fourth,
+		[]domain.AttackIdea{distillIdea(fourth, "idea_v4", "ki_idea", "Version three", "path_traversal")}))
+	got, err = st.GetDistillDocByCVE(ctx, "CVE-2025-7200")
+	require.NoError(t, err)
+	require.Equal(t, "kdoc_orig", got.ID)
 	require.Equal(t, 3, got.Version)
 }
 
@@ -868,10 +878,10 @@ func TestDistillUpdateStateRejectsReadyAndPreservesVersion(t *testing.T) {
 	pending := domain.DistillDoc{
 		ID: "kdoc_state", CVEID: "CVE-2025-7300", Status: domain.DistillStatusPending,
 		Version: 1, SchemaVersion: domain.DistillSchemaVersion, Trust: domain.KnowledgeTrustDerived,
-		Title: "must not be persisted", VulnClass: "must not be persisted",
-		SourceHash: distillTestHashA, Model: "must-not-persist", PromptVersion: domain.DistillPromptVersionV1,
-		ContentHash: distillTestHashB, KnowledgeItemID: "ki_state_must_not_persist",
-		MethodologyText: "must not be persisted",
+		Title: strings.Repeat("x", 400), VulnClass: "must not be persisted",
+		SourceHash: "not-a-hash", Model: "must-not-persist", PromptVersion: domain.DistillPromptVersionV1,
+		ContentHash: "not-a-hash", CWEJSON: `{"not":"an array"}`,
+		KnowledgeItemID: "ki_state", MethodologyText: "must not be persisted",
 	}
 	require.NoError(t, st.UpdateDistillDocState(ctx, pending))
 	got, err := st.GetDistillDocByCVE(ctx, "CVE-2025-7300")
@@ -883,7 +893,7 @@ func TestDistillUpdateStateRejectsReadyAndPreservesVersion(t *testing.T) {
 	require.Empty(t, got.Model)
 	require.Empty(t, got.PromptVersion)
 	require.Empty(t, got.ContentHash)
-	require.Empty(t, got.KnowledgeItemID)
+	require.Equal(t, "ki_state", got.KnowledgeItemID, "state inserts keep the knowledge link")
 	require.Empty(t, got.MethodologyText)
 	require.Equal(t, domain.KnowledgeTrustDerived, got.Trust)
 	require.Equal(t, domain.DistillSchemaVersion, got.SchemaVersion)
@@ -892,8 +902,8 @@ func TestDistillUpdateStateRejectsReadyAndPreservesVersion(t *testing.T) {
 	state.ID = "kdoc_other"
 	state.Status = domain.DistillStatusFailed
 	state.Version = 9
-	state.Title = "must not be written"
-	state.SourceHash = distillTestHashA
+	state.Title = strings.Repeat("y", 400)
+	state.SourceHash = "still-not-a-hash"
 	state.Model = "must-not-be-written"
 	state.Attempts = 2
 	state.LastError = "provider timeout"
@@ -905,6 +915,7 @@ func TestDistillUpdateStateRejectsReadyAndPreservesVersion(t *testing.T) {
 	require.Equal(t, domain.DistillStatusFailed, got.Status)
 	require.Equal(t, 2, got.Attempts)
 	require.Equal(t, "provider timeout", got.LastError)
+	require.Equal(t, "ki_state", got.KnowledgeItemID)
 	require.Empty(t, got.Title)
 	require.Empty(t, got.SourceHash)
 	require.Empty(t, got.Model)
@@ -949,6 +960,11 @@ func TestDistillPublishRejectsDuplicateIdeaLakeIDs(t *testing.T) {
 		distillIdea(doc, "idea_dup_b", "ki_shared", "Duplicate B", "path_traversal"),
 	}
 	require.ErrorContains(t, st.PublishDistillDoc(ctx, doc, ideas), "share knowledge item")
+
+	docLake := distillReadyDoc("CVE-2025-7500", "kdoc_dup_doc", "ki_doc")
+	docIdea := distillIdea(docLake, "idea_dup_doc", "ki_doc", "Doc and idea share", "path_traversal")
+	require.ErrorContains(t, st.PublishDistillDoc(ctx, docLake, []domain.AttackIdea{docIdea}), "share knowledge item")
+
 	var docs, ideaRows int
 	require.NoError(t, st.DB().QueryRow(`SELECT COUNT(*) FROM cve_distill_docs`).Scan(&docs))
 	require.NoError(t, st.DB().QueryRow(`SELECT COUNT(*) FROM cve_attack_ideas`).Scan(&ideaRows))

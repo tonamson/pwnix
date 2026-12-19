@@ -514,6 +514,43 @@ func (s *Store) CountDistillDocsByStatus(ctx context.Context) (map[domain.Distil
 	return out, rows.Err()
 }
 
+// distillDocStateOnly clears unpersisted content before state validation so a
+// caller cannot fail a state upsert with title/JSON/hash/model values that the
+// state write never stores.
+func distillDocStateOnly(d domain.DistillDoc) domain.DistillDoc {
+	d.SourceHash = ""
+	d.Model = ""
+	d.PromptVersion = ""
+	d.ProviderProfileID = ""
+	d.SchemaVersion = domain.DistillSchemaVersion
+	d.Trust = domain.KnowledgeTrustDerived
+	d.LicenseNote = ""
+	d.ContentHash = ""
+	d.Title = ""
+	d.VulnClass = ""
+	d.CWEJSON = "[]"
+	d.CAPECJSON = "[]"
+	d.RootCause = ""
+	d.AffectedComponent = ""
+	d.PreconditionsJSON = "[]"
+	d.AttackPrimitive = ""
+	d.DataFlow = ""
+	d.ExploitationMethodologyJSON = "[]"
+	d.MethodologyText = ""
+	d.ConstraintsJSON = "[]"
+	d.FailureModesJSON = "[]"
+	d.Detection = ""
+	d.Remediation = ""
+	d.ReferencesJSON = "[]"
+	d.FutureTargetHypothesesJSON = "[]"
+	d.UnresolvedGapsJSON = "[]"
+	d.SourcesJSON = "[]"
+	d.ProvenanceJSON = "{}"
+	d.DocJSON = "{}"
+	d.Confidence = 0
+	return d
+}
+
 // UpdateDistillDocState creates a state-only placeholder row or updates only
 // state fields (status/attempts/error/completed/knowledge IDs). It never writes
 // a ready doc: ready rows must go through PublishDistillDoc so ideas, lake
@@ -561,16 +598,17 @@ func (s *Store) UpdateDistillDocState(ctx context.Context, doc domain.DistillDoc
 		if doc.UpdatedAt.IsZero() {
 			doc.UpdatedAt = now
 		}
-		if err := doc.Validate(); err != nil {
+		stateDoc := distillDocStateOnly(doc)
+		if err := stateDoc.Validate(); err != nil {
 			return err
 		}
 		_, err = tx.ExecContext(ctx, `INSERT INTO cve_distill_docs
-			(id, cve_id, status, version, attempts, last_error, last_run_id,
+			(id, cve_id, status, version, attempts, last_error, last_run_id, knowledge_item_id,
 			 created_at, updated_at, completed_at)
-			VALUES (?,?,?,?,?,?,?,?,?,?)`,
+			VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
 			doc.ID, doc.CVEID, string(doc.Status), doc.Version, doc.Attempts, doc.LastError,
-			doc.LastRunID, formatTime(doc.CreatedAt), formatTime(doc.UpdatedAt),
-			formatOptionalTime(doc.CompletedAt))
+			doc.LastRunID, doc.KnowledgeItemID, formatTime(doc.CreatedAt),
+			formatTime(doc.UpdatedAt), formatOptionalTime(doc.CompletedAt))
 		if err != nil {
 			return mapConstraintErr(err)
 		}
@@ -584,7 +622,8 @@ func (s *Store) UpdateDistillDocState(ctx context.Context, doc domain.DistillDoc
 			doc.CreatedAt = now
 		}
 		doc.UpdatedAt = now
-		if err := doc.Validate(); err != nil {
+		stateDoc := distillDocStateOnly(doc)
+		if err := stateDoc.Validate(); err != nil {
 			return err
 		}
 		res, err := tx.ExecContext(ctx, `UPDATE cve_distill_docs SET status=?, attempts=?,
@@ -617,6 +656,7 @@ func (s *Store) PublishDistillDoc(ctx context.Context, doc domain.DistillDoc, id
 	}
 	now := s.nowUTC()
 	doc = normalizeDistillDoc(doc, now)
+	incomingID := doc.ID
 	if doc.ID == "" {
 		doc.ID = "kdoc_" + uuid.NewString()
 	}
@@ -630,7 +670,10 @@ func (s *Store) PublishDistillDoc(ctx context.Context, doc domain.DistillDoc, id
 		ideas = doc.Ideas
 	}
 	normalizedIdeas := make([]domain.AttackIdea, 0, len(ideas))
-	ideaLakeIDs := make(map[string]string, len(ideas))
+	ideaLakeIDs := make(map[string]string, len(ideas)+1)
+	if lakeID := strings.TrimSpace(doc.KnowledgeItemID); lakeID != "" {
+		ideaLakeIDs[lakeID] = doc.ID
+	}
 	for _, idea := range ideas {
 		idea = normalizeAttackIdea(idea, doc, now)
 		lakeID := strings.TrimSpace(idea.KnowledgeItemID)
@@ -641,7 +684,7 @@ func (s *Store) PublishDistillDoc(ctx context.Context, doc domain.DistillDoc, id
 			return fmt.Errorf("publish: idea %s has no content hash", idea.ID)
 		}
 		if prev, ok := ideaLakeIDs[lakeID]; ok {
-			return fmt.Errorf("publish: ideas %s and %s share knowledge item %s", prev, idea.ID, lakeID)
+			return fmt.Errorf("publish: %s and %s share knowledge item %s", prev, idea.ID, lakeID)
 		}
 		ideaLakeIDs[lakeID] = idea.ID
 		normalizedIdeas = append(normalizedIdeas, idea)
@@ -662,6 +705,9 @@ func (s *Store) PublishDistillDoc(ctx context.Context, doc domain.DistillDoc, id
 	case err != nil:
 		return err
 	default:
+		if incomingID != "" && incomingID != existingID {
+			return fmt.Errorf("%w: publish doc id %s does not match existing %s", ErrConflict, incomingID, existingID)
+		}
 		doc.ID = existingID
 		for idx := range normalizedIdeas {
 			normalizedIdeas[idx].DocID = doc.ID
