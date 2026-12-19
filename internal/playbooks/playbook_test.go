@@ -403,11 +403,11 @@ func TestCatalogLateralToolInputAlignment(t *testing.T) {
 		byID[tech.ID] = tech
 	}
 	winrm := byID["T1021.006"]
-	require.Equal(t, []string{"evil_winrm_exec"}, winrm.ToolAllowlist)
-	require.Equal(t, "whoami", winrm.Inputs["command"])
+	require.Equal(t, []string{"winrm_powershell"}, winrm.ToolAllowlist)
+	require.Equal(t, "whoami", winrm.Inputs["script"])
 	require.Equal(t, "{{target}}", winrm.Inputs["target"])
 	require.Equal(t, "{{credential_ref}}", winrm.Inputs["credential_ref"])
-	require.NotContains(t, winrm.Inputs, "script")
+	require.NotContains(t, winrm.Inputs, "command")
 
 	smb := byID["T1021.002"]
 	require.Equal(t, []string{"netexec_action"}, smb.ToolAllowlist)

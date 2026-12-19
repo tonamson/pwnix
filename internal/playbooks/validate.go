@@ -62,12 +62,13 @@ var (
 )
 
 // plannedToolRoles bridges U2 tool manifests that land in later tasks (Task 5
-// netexec_action, Task 8 evil_winrm_exec/winrm_powershell). The union is only
-// consulted when the embedded toolcatalog and internal tool registry do not
-// contain the name, so the manifests stay authoritative once they land.
+// netexec_action, Task 8 winrm_powershell). The union is only consulted when
+// the embedded toolcatalog and internal tool registry do not contain the name,
+// so the manifests stay authoritative once they land. evil_winrm_exec is not
+// bridged: pinned evil-winrm 4.1 has no non-interactive -x/--exec and its
+// manifest is intentionally omitted/fail-closed.
 var plannedToolRoles = map[string][]string{
 	"netexec_action":   {"recon", "analyst", "exploit"},
-	"evil_winrm_exec":  {"exploit", "verifier"},
 	"winrm_powershell": {"recon", "analyst", "exploit", "verifier"},
 }
 

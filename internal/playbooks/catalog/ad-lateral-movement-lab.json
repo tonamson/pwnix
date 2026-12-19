@@ -31,9 +31,9 @@
       "name": "Windows Remote Management",
       "node_role": "exploit",
       "title": "Run a benign command over WinRM",
-      "instructions": "Use evil_winrm_exec against {{target}} with {{credential_ref}} to run the harmless command whoami. Record exit status and output hash; do not upload files or open an interactive shell. The separate T1059.001 node covers winrm_powershell with a script input.",
+      "instructions": "Use winrm_powershell against {{target}} with {{credential_ref}} to run the harmless script whoami. Record exit status and output hash; do not upload files or open an interactive shell.",
       "tool_allowlist": [
-        "evil_winrm_exec"
+        "winrm_powershell"
       ],
       "requires_capabilities": [
         "l3_gateway",
@@ -50,7 +50,7 @@
       "inputs": {
         "target": "{{target}}",
         "credential_ref": "{{credential_ref}}",
-        "command": "whoami"
+        "script": "whoami"
       },
       "expected_evidence": [
         "WinRM execution status and whoami output hash",
