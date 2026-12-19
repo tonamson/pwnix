@@ -311,11 +311,11 @@ func (l *labPlaybookHarness) toolCallFor(t *testing.T, techID string) (providers
 			l.dcIP, l.realm, l.credID)
 	case "T1069.002":
 		tool = "netexec_action"
-		args = fmt.Sprintf(`{"protocol":"smb","targets":[%q],"action":"enum_groups","domain":%q,"credential_ref":%q}`,
+		args = fmt.Sprintf(`{"protocol":"ldap","targets":[%q],"action":"enum_groups","domain":%q,"credential_ref":%q}`,
 			l.dcIP, l.realm, l.credID)
 	case "T1482", "T1615":
 		tool = "bloodhound_collect"
-		args = fmt.Sprintf(`{"domain":%q,"credential_ref":%q,"collection":"default"}`, l.realm, l.credID)
+		args = fmt.Sprintf(`{"domain":%q,"credential_ref":%q,"collection":"Default"}`, l.realm, l.credID)
 	case "T1053.005":
 		tool = "winrm_powershell"
 		args = fmt.Sprintf(`{"target":%q,"credential_ref":%q,"script":"schtasks /create /tn RT-Lab-T1053 /tr cmd.exe /sc once /st 23:59 /f"}`,

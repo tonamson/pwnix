@@ -100,7 +100,7 @@
       "name": "Domain Groups",
       "node_role": "recon",
       "title": "Enumerate domain groups and privileged membership",
-      "instructions": "Use netexec_action SMB enum_groups against {{dc_ip}} with {{credential_ref}} to enumerate domain groups and identify privileged membership. Correlate group output with the user list from the previous technique.",
+      "instructions": "Use netexec_action LDAP enum_groups against {{dc_ip}} with {{credential_ref}} to enumerate domain groups and identify privileged membership. Correlate group output with the user list from the previous technique.",
       "tool_allowlist": ["netexec_action"],
       "requires_capabilities": ["l3_gateway", "lab_environment"],
       "requires_credentials": ["credential_ref"],
@@ -109,7 +109,7 @@
         "Credential reference remains valid for the lab domain"
       ],
       "inputs": {
-        "protocol": "smb",
+        "protocol": "ldap",
         "targets": ["{{dc_ip}}"],
         "action": "enum_groups",
         "domain": "{{domain}}",
@@ -146,7 +146,7 @@
       "inputs": {
         "domain": "{{domain}}",
         "credential_ref": "{{credential_ref}}",
-        "collection": "default",
+        "collection": "Default",
         "zip": false
       },
       "expected_evidence": [
@@ -180,7 +180,7 @@
       "inputs": {
         "domain": "{{domain}}",
         "credential_ref": "{{credential_ref}}",
-        "collection": "default"
+        "collection": "Default"
       },
       "expected_evidence": [
         "GPO-linked object summary and candidate privilege delegation paths"

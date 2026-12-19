@@ -111,6 +111,10 @@ fi
 [ "$compose_available" -eq 1 ] || fail "RT_LAB_APT_LIVE=1 requires docker and docker compose"
 docker info >/dev/null 2>&1 || fail "Docker daemon is not running (required for RT_LAB_APT_LIVE=1)"
 [ -n "${RT_SAMBA_ADMIN_PASSWORD:-}" ] || fail "RT_SAMBA_ADMIN_PASSWORD is required for live lab startup (no baked-in default)"
+if [ "${RT_SAMBA_SEED_FIXTURES:-0}" = "1" ] && [ -z "${RT_SAMBA_USER_PASSWORD:-}" ]; then
+  echo "[lab-apt-smoke] SKIP: RT_SAMBA_SEED_FIXTURES=1 requires RT_SAMBA_USER_PASSWORD; refusing to start the lab without seeded fixture credentials" >&2
+  exit 2
+fi
 
 remove_lab_apt_image() {
   image="$1"

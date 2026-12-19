@@ -180,6 +180,39 @@ func (e *Engine) toolCallTargetAndSegment(ctx context.Context, engagementID, raw
 		}
 	}
 	if len(hosts) == 0 {
+		if logicalDomain == "" {
+			return "", "", nil
+		}
+		if e == nil || e.Store == nil {
+			return logicalDomain, "", nil
+		}
+		// A logical AD domain can still name a verified topology asset (for
+		// example the DC asset's hostname). Resolve its segment so per-segment
+		// gateway policy and approval bindings stay segment-scoped instead of
+		// silently running with an empty segment.
+		assets, err := e.Store.ListAssetsByEngagement(ctx, engagementID)
+		if err != nil {
+			return "", "", fmt.Errorf("engine: load engagement assets for logical target verification: %w", err)
+		}
+		segment := ""
+		matched := false
+		for _, a := range assets {
+			if !(assertTargetEqual(a.Hostname, logicalDomain) || assertTargetEqual(a.Name, logicalDomain)) {
+				continue
+			}
+			next := strings.TrimSpace(a.SegmentID)
+			if next == "" {
+				continue
+			}
+			if matched && next != segment {
+				return "", "", fmt.Errorf("engine: logical target %q maps to conflicting engagement segments", logicalDomain)
+			}
+			segment = next
+			matched = true
+		}
+		if matched {
+			return logicalDomain, segment, nil
+		}
 		return logicalDomain, "", nil
 	}
 	if e == nil || e.Store == nil {

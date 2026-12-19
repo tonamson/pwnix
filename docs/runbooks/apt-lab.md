@@ -68,6 +68,49 @@ RT_LAB_APT_LIVE=1 scripts/lab-apt-validate.sh
 - GOAD and QEMU Windows helpers fail closed without an operator checkout or
   image volume.
 
+### Unit and fixture suite (no lab services)
+
+These run in the ordinary `gotool` container and never start lab services:
+
+```sh
+# Task 15 security matrix across every APT manifest.
+COMPOSE_PROJECT_NAME=rt-research docker compose run --rm gotool \
+  go test ./internal/toolexec -run TestAPTSecurity -count=1
+
+# Fake-dind/rtnet/runtime playbook e2e: real engine, store, approvals, vault,
+# attack/cleanup hooks and KB ingest; no containers.
+COMPOSE_PROJECT_NAME=rt-research docker compose run --rm gotool \
+  go test ./internal/engine -run TestPlaybookE2E -count=1
+
+# Playbook validator/compiler/catalog (includes catalog inputs -> real builder).
+COMPOSE_PROJECT_NAME=rt-research docker compose run --rm gotool \
+  go test ./internal/playbooks -count=1
+```
+
+The Task 15 e2e suite covers approval pause/approve/resume, single-use replay,
+per-segment gateway push and audit cursor resume, parser-extracted credential
+reuse via `credential_ref`, caps stopping before the sandbox, terminal cleanup
+attestation, KB pack ingest/sanitized search and supervisor tool visibility.
+
+### Gated APT image build/smoke
+
+The image build test talks to dind and must run on the `gotool-dind` service
+(attached to `dind-net`), not on the default `gotool` service:
+
+```sh
+RT_APT_IMAGE_LIVE=1 COMPOSE_PROJECT_NAME=rt-research \
+  docker compose --profile dind run --rm gotool-dind \
+  go test ./internal/sandbox -run TestAPTToolImagesBuildLive -count=1
+```
+
+It builds `rt-tools-apt:local` into dind, asserts UID 65532, the pinned Nmap
+7.97 and eight NSE scripts, NetExec 1.5.1, Certipy 5.1.0 auth flags, evil-winrm
+4.1, helper `--help`/syntax, the US-ASCII license inventory, and the absence of
+secret echo in helper error JSON. Without `RT_APT_IMAGE_LIVE=1` it logs
+`SKIP: RT_APT_IMAGE_LIVE not set; real dind APT image build not requested` and
+exits 0. It never fakes a pin or a build.
+
+
 ### Env overrides
 
 | Variable | Default | Meaning |
@@ -112,7 +155,8 @@ the gated playbook invocation and documents the state change.
 With `RT_LAB_APT_LIVE=1`, the validator:
 
 1. starts only `samba-ad`/`member` and waits for health;
-2. checks LDAP `namingContexts` contains `DC=lab,DC=rt`;
+2. checks LDAP `namingContexts` contains the DN derived from
+   `RT_SAMBA_REALM` (default `LAB.RT` -> `DC=lab,DC=rt`);
 3. checks TCP 88/389/445 from `member`;
 4. when seeded, checks `kinit alice@<realm>` and an authenticated SMB share
    listing from `member`; otherwise checks an Administrator listing;
@@ -131,6 +175,24 @@ Exit codes:
 - `2`: an explicit gate was set but a prerequisite is missing (for example
   `RT_LAB_APT_PLAYBOOKS=1` without `RT_LAB_APT_LIVE=1`); this is never reported
   as a pass.
+
+### Samba AD smoke
+
+```sh
+scripts/lab-apt-smoke.sh                     # syntax + compose only
+RT_LAB_APT_LIVE=1 \
+RT_SAMBA_ADMIN_PASSWORD=... \
+scripts/lab-apt-smoke.sh
+```
+
+With seeding enabled, add `RT_SAMBA_SEED_FIXTURES=1
+RT_SAMBA_USER_PASSWORD=...`. The smoke preflights the seed password **before**
+starting the lab and exits `2` when it is missing (no partial bring-up). It
+checks LDAP namingContexts, TCP 88/389/445 from the member, and, when seeded,
+`kinit alice@<realm>` plus an authenticated SMB listing. The default
+(non-seeded) path checks the Administrator listing. Cleanup removes only
+`lab-apt` services/network and unused project images unless
+`RT_KEEP_LAB_APT=1`; it never runs a global `docker compose down`.
 
 ## Gated playbook suite
 
@@ -284,6 +346,49 @@ U2 does not boot the guest. U3 extends this script and the U1 QEMU runtime with:
   `Reset` requires a prior snapshot and never mutates the base image.
 - **Provisioning** must remain idempotent and bounded: no host-path fallback,
   no Windows image/license redistribution, and no global compose operations.
+
+## Cleanup and teardown
+
+```sh
+scripts/rt-lab-apt.sh down          # samba-ad/member + lab-apt-net only
+scripts/rt-lab-goad.sh down         # only when RT_LAB_GOAD_LIVE=1 was used
+RT_LAB_WINDOWS_LIVE=1 scripts/rt-lab-windows.sh down
+```
+
+`RT_KEEP_LAB_APT=1` keeps the lab services for inspection; run the `down`
+command explicitly afterwards. These helpers do not remove `dind-data`,
+`rt-data`, the operator VM-image volume or any main-stack service. If a dind
+attachment was made by `lab-apt-validate.sh`, it is detached even when keeping
+the lab. Never use `docker compose down -v` on the main project as lab cleanup.
+
+## Evidence capture
+
+For a live validation, keep:
+
+- the exact command and env flags with secrets redacted;
+- `lab-apt-validate.log` / `lab-apt-smoke.log` including every `SKIP`/`FAIL`
+  line and the final `RESULT:` line;
+- `docker compose --profile lab-apt --profile qemu-windows config` output;
+- `docker compose --profile lab-apt logs --no-color samba-ad member`;
+- the gated `go test` output and run/playbook IDs;
+- the `git rev-parse HEAD` under test.
+
+Do not attach `master.key`, `auth.token`, database files, credential plaintext,
+or command lines containing lab passwords. `scripts/rt-backup.sh backup` is for
+operator backup, not for sharing evidence; its archive contains secrets and
+must stay private.
+
+## Skip log interpretation
+
+- `SKIP: RT_LAB_APT_LIVE not set` -> always checks passed, no live claim; exit 0.
+- `SKIP: RT_LAB_APT_LIVE and RT_LAB_APT_PLAYBOOKS not set ...` -> the gated
+  playbook suite did not run; exit 0 when live was not requested.
+- `RESULT: SKIP (...)` with exit `2` -> a requested gate was missing a
+  prerequisite; not a pass.
+- `SKIP: RT_APT_IMAGE_LIVE not set` -> the real image build test did not run;
+  never cite it as a built image.
+- `lab dependency unavailable` / `FAIL` -> a requested live dependency or check
+  failed; copy the line and the surrounding log into the report.
 
 ## Troubleshooting
 

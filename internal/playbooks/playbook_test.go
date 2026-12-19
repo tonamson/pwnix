@@ -8,6 +8,8 @@ import (
 	"testing/fstest"
 
 	"github.com/stretchr/testify/require"
+
+	"rtresearch/internal/toolcatalog"
 )
 
 func baseTechnique() PlaybookTechnique {
@@ -599,4 +601,50 @@ func TestAttackIDs(t *testing.T) {
 	require.False(t, IsVerifiedTechnique("T-Rex"))
 	require.Equal(t, "Network Service Discovery", TechniqueName("T1046"))
 	require.Equal(t, "T9999", TechniqueName("T9999"))
+}
+
+// TestCatalogTechniqueInputsBuildValidArgv renders every embedded catalog
+// technique against sample params and runs the real manifest argv builder.
+// This catches drift between playbook inputs and toolcatalog schemas (for
+// example enum/action/protocol combinations) before a gated lab run.
+func TestCatalogTechniqueInputsBuildValidArgv(t *testing.T) {
+	specs, err := LoadCatalog()
+	require.NoError(t, err)
+	require.NotEmpty(t, specs)
+	for _, spec := range specs {
+		params := map[string]string{}
+		for _, p := range spec.Params {
+			switch p.Name {
+			case "domain", "realm":
+				params[p.Name] = "corp.example"
+			case "dc_ip", "target":
+				params[p.Name] = "10.0.0.10"
+			case "lab_user":
+				params[p.Name] = "rtlabuser"
+			default:
+				switch p.Type {
+				case "ip":
+					params[p.Name] = "10.0.0.10"
+				case "credential_ref", "cloud_credential_ref":
+					params[p.Name] = "cred-1"
+				case "cloud_account_id":
+					params[p.Name] = "123456789012"
+				default:
+					params[p.Name] = "corp.example"
+				}
+			}
+		}
+		for i, tech := range spec.Techniques {
+			t.Run(spec.Name+"/"+tech.ID, func(t *testing.T) {
+				rendered, err := renderInputsJSON(i, tech.Inputs, params)
+				require.NoError(t, err)
+				for _, tool := range tech.ToolAllowlist {
+					manifest, ok := toolcatalog.Get(tool)
+					require.True(t, ok, "unknown tool %q", tool)
+					_, err := manifest.BuildArgs([]byte(rendered))
+					require.NoError(t, err, "%s %s inputs do not build valid %s argv: %s", spec.Name, tech.ID, tool, rendered)
+				}
+			})
+		}
+	}
 }
