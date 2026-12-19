@@ -37,6 +37,10 @@ const (
 	RoleReporter   = "reporter"
 	RoleCurator    = "curator"
 	RoleDistiller  = "distiller"
+	// RoleAssistant is the usage/prompt attribution role for the global site
+	// assistant. It is deliberately not a worker role and is never added to
+	// ValidWorkerRole or KBToolRoles.
+	RoleAssistant = "assistant"
 )
 
 // PromptSchemaVersion identifies the prompt/tool schema version propagated to
@@ -48,6 +52,11 @@ const PromptSchemaVersion = "u7-v1"
 // distiller. It is intentionally separate from PromptSchemaVersion: existing
 // agents keep "u7-v1" while distiller calls/capture record "distill_v1".
 const DistillPromptVersion = "distill_v1"
+
+// AssistantPromptVersion is the prompt/tool-schema version for the global site
+// assistant. It is recorded on every assistant gateway call through
+// CallContext.PromptVersion.
+const AssistantPromptVersion = "assistant_v1"
 
 const (
 	// maxUntrustedBytes caps untrusted content embedded in prompts.
