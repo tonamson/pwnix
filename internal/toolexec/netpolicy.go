@@ -32,6 +32,15 @@ const maxGatewayAllowRules = 64
 // (fail closed if out of scope), and when absent it is simply skipped.
 var gatewayTargetArgKeys = []string{"target", "targets", "domain", "domains", "host", "hosts", "dc"}
 
+// gatewayTargetArgKeysForManifest returns the manifest-scoped destination
+// fields when declared; otherwise it preserves the Task 9 default set.
+func gatewayTargetArgKeysForManifest(m toolcatalog.Manifest) []string {
+	if len(m.GatewayTargetArgs) > 0 {
+		return append([]string(nil), m.GatewayTargetArgs...)
+	}
+	return gatewayTargetArgKeys
+}
+
 type gatewayPlan struct {
 	Info                sandbox.L3NetworkInfo
 	Policy              rtnet.EngagementNetPolicy
@@ -169,17 +178,17 @@ func parseGatewayTarget(raw string) (gatewayTarget, error) {
 		addr = addr.Unmap()
 		return gatewayTarget{raw: raw, kind: "ip", addr: addr}, nil
 	}
-	host, err := toolcatalog.ValidateHostname(raw)
+	host, err := toolcatalog.ValidateHostnameAllowSingleLabel(raw)
 	if err != nil {
 		return gatewayTarget{}, fmt.Errorf("invalid gateway target %q: %w", raw, err)
 	}
 	return gatewayTarget{raw: raw, kind: "domain", host: host}, nil
 }
 
-func extractGatewayTargets(argsObj map[string]any) ([]string, error) {
+func extractGatewayTargets(argsObj map[string]any, keys []string) ([]string, error) {
 	var out []string
 	seen := map[string]bool{}
-	for _, key := range gatewayTargetArgKeys {
+	for _, key := range keys {
 		raw, ok := argsObj[key]
 		if !ok || raw == nil {
 			continue
@@ -717,13 +726,19 @@ func (e *Executor) compileGatewayPlan(ctx context.Context, req ExecuteRequest, m
 	if err != nil {
 		return nil, err
 	}
-	targets, err := extractGatewayTargets(argsObj)
+	targets, err := extractGatewayTargets(argsObj, gatewayTargetArgKeysForManifest(manifest))
 	if err != nil {
 		return nil, err
 	}
 	schemaHasPorts := manifestSchemaHasProperty(manifest.InputSchema, "ports")
 	var manifestPorts []int
-	if schemaHasPorts {
+	if fixedPorts, ok, err := toolcatalog.GatewayPortsForArgs(manifest, argsObj); err != nil {
+		return nil, err
+	} else if ok {
+		schemaHasPorts = true
+		manifestPorts = fixedPorts
+	}
+	if schemaHasPorts && len(manifestPorts) == 0 {
 		raw, ok := argsObj["ports"].(string)
 		if !ok || strings.TrimSpace(raw) == "" {
 			return nil, errors.New("gateway manifest requires explicit non-empty ports argument")

@@ -19,7 +19,6 @@ import (
 // reason and must stay in sync with the Task 13 docs/tool-packs capability
 // table.
 var APTSkippedManifests = map[string]string{
-	"netexec_action":  "omitted: pinned NetExec 1.5.1 has no --json output option (nxc/cli.py output options are only --no-progress/--log/--verbose/--debug); the required strict netexec-json output cannot be verified and no text-parser fallback is allowed",
 	"evil_winrm_exec": "omitted: pinned evil-winrm 4.1 has no non-interactive command flag (-x/--exec is not defined by its OptionParser; v4.1 only provides an interactive Readline PowerShell shell); safe non-interactive execution uses the separate winrm_powershell manifest instead",
 }
 
@@ -53,10 +52,12 @@ const (
 	kerbruteBinary        = "/usr/local/bin/kerbrute"
 	kerbruteWrapperBinary = "/opt/rt/bin/rt-kerbrute-run.sh"
 	winrmPSBinary         = "/opt/rt/bin/rt-winrm-ps.py"
+	netexecBinary         = "/opt/venv/bin/nxc"
 )
 
 var (
 	aptCredentialRefPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$`)
+	usernamePattern         = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._@$-]{0,127}$`)
 	aptNmapScripts          = map[string]bool{
 		"http-title":         true,
 		"http-headers":       true,
@@ -74,6 +75,34 @@ var (
 		"smbclient_ls": true,
 		"wmiexec":      true,
 		"lookupsid":    true,
+	}
+	aptNetExecActions = map[string]map[string]bool{
+		"smb": {
+			"enum_shares":   true,
+			"enum_users":    true,
+			"enum_pass_pol": true,
+			"auth_check":    true,
+		},
+		"ldap": {
+			"enum_users":     true,
+			"enum_groups":    true,
+			"enum_computers": true,
+			"enum_pass_pol":  true,
+			"auth_check":     true,
+		},
+		"winrm": {
+			"auth_check": true,
+			"winrm_exec": true,
+		},
+		"mssql": {"auth_check": true},
+		"ssh":   {"auth_check": true},
+	}
+	aptNetExecActionFlags = map[string]string{
+		"enum_shares":    "--shares",
+		"enum_users":     "--users",
+		"enum_groups":    "--groups",
+		"enum_pass_pol":  "--pass-pol",
+		"enum_computers": "--computers",
 	}
 )
 
@@ -144,6 +173,7 @@ func init() {
 	mustRegisterAPTBuilder("certipy_action", buildCertipyActionArgs)
 	mustRegisterAPTBuilder("kerbrute_enum", buildKerbruteEnumArgs)
 	mustRegisterAPTBuilder("winrm_powershell", buildWinRMPowerShellArgs)
+	mustRegisterAPTBuilder("netexec_action", buildNetExecActionArgs)
 }
 
 func mustRegisterAPTBuilder(name string, fn ArgBuilder) {
@@ -271,6 +301,39 @@ func aptValidateIPv4(raw string) (string, error) {
 		return "", fmt.Errorf("target must be an IPv4 address")
 	}
 	return addr.String(), nil
+}
+
+func aptValidateNetExecName(raw string, maxLen int) (string, error) {
+	if raw == "" || raw != strings.TrimSpace(raw) {
+		return "", fmt.Errorf("name must be a non-empty value without surrounding whitespace")
+	}
+	if len(raw) > maxLen {
+		return "", fmt.Errorf("name exceeds %d characters", maxLen)
+	}
+	if strings.HasSuffix(raw, ".") || strings.Contains(raw, "..") {
+		return "", fmt.Errorf("name contains an empty label")
+	}
+	for _, label := range strings.Split(raw, ".") {
+		if len(label) == 0 || len(label) > 63 {
+			return "", fmt.Errorf("name label length is invalid")
+		}
+		if label[0] == '-' || label[len(label)-1] == '-' {
+			return "", fmt.Errorf("name label must not start or end with a hyphen")
+		}
+		for _, r := range label {
+			if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-' || r == '_') {
+				return "", fmt.Errorf("name contains unsupported character %q", r)
+			}
+		}
+	}
+	return raw, nil
+}
+
+func aptValidateNetExecHostOrIP(raw string) (string, error) {
+	if ip, err := ValidateIP(raw); err == nil {
+		return ip, nil
+	}
+	return aptValidateNetExecName(raw, 253)
 }
 
 func aptRequireBinary(m Manifest, want string) error {
@@ -731,6 +794,149 @@ func buildImpacketActionArgs(m Manifest, obj map[string]any, _ ArgBuildContext) 
 	default:
 		return nil, fmt.Errorf("action %q is not allowlisted", action)
 	}
+}
+
+func buildNetExecActionArgs(m Manifest, obj map[string]any, _ ArgBuildContext) ([]string, error) {
+	if err := aptRequireBinary(m, netexecBinary); err != nil {
+		return nil, err
+	}
+	if err := aptRejectUnknownFields(obj, "protocol", "targets", "action", "credential_ref",
+		"auth_kind", "username", "domain", "command", "timeout_s", "threads"); err != nil {
+		return nil, err
+	}
+	protocol, err := aptRequiredString(obj, "protocol")
+	if err != nil {
+		return nil, err
+	}
+	actions, ok := aptNetExecActions[protocol]
+	if !ok {
+		return nil, fmt.Errorf("protocol %q is not allowlisted", protocol)
+	}
+	action, err := aptRequiredString(obj, "action")
+	if err != nil {
+		return nil, err
+	}
+	if !actions[action] {
+		return nil, fmt.Errorf("action %q is not supported for protocol %q", action, protocol)
+	}
+	rawTargets, present, err := aptOptionalStringArray(obj, "targets", 1, 1)
+	if err != nil {
+		return nil, err
+	}
+	if !present {
+		return nil, fmt.Errorf("targets is required")
+	}
+	targets := make([]string, 0, len(rawTargets))
+	for i, raw := range rawTargets {
+		target, err := aptValidateNetExecHostOrIP(raw)
+		if err != nil {
+			return nil, fmt.Errorf("targets[%d]: %w", i, err)
+		}
+		targets = append(targets, target)
+	}
+
+	credentialRef, hasCred, err := aptOptionalString(obj, "credential_ref")
+	if err != nil {
+		return nil, err
+	}
+	if hasCred {
+		if _, err := aptValidateCredentialRef(credentialRef); err != nil {
+			return nil, err
+		}
+	}
+	authKind := "password"
+	if raw, exists := obj["auth_kind"]; exists {
+		authKind, ok = raw.(string)
+		if !ok || (authKind != "password" && authKind != "nthash") {
+			return nil, fmt.Errorf("auth_kind must be password or nthash")
+		}
+	}
+	if authKind == "nthash" && protocol == "ssh" {
+		return nil, fmt.Errorf("auth_kind nthash is not supported for ssh")
+	}
+	requiresCredential := action == "auth_check" || action == "winrm_exec"
+	if requiresCredential && !hasCred {
+		return nil, fmt.Errorf("credential_ref is required for %s", action)
+	}
+	username, hasUsername, err := aptOptionalString(obj, "username")
+	if err != nil {
+		return nil, err
+	}
+	domain, hasDomain, err := aptOptionalString(obj, "domain")
+	if err != nil {
+		return nil, err
+	}
+	if (hasUsername || hasDomain) && !hasCred {
+		return nil, fmt.Errorf("username/domain require credential_ref")
+	}
+	if hasUsername {
+		if !usernamePattern.MatchString(username) {
+			return nil, fmt.Errorf("username must be a safe account name")
+		}
+	}
+	if hasDomain {
+		if _, err := aptValidateNetExecName(domain, 128); err != nil {
+			return nil, fmt.Errorf("domain: %w", err)
+		}
+	}
+	command, hasCommand, err := aptOptionalString(obj, "command")
+	if err != nil {
+		return nil, err
+	}
+	if action == "winrm_exec" {
+		if !hasCommand {
+			return nil, fmt.Errorf("command is required for winrm_exec")
+		}
+		command, err = ValidateCommandString(command)
+		if err != nil {
+			return nil, err
+		}
+	} else if hasCommand {
+		return nil, fmt.Errorf("command is only allowed for winrm_exec")
+	}
+	timeout, _, err := aptOptionalInt(obj, "timeout_s", 5, 240, 120)
+	if err != nil {
+		return nil, err
+	}
+	threads, _, err := aptOptionalInt(obj, "threads", 1, 8, 4)
+	if err != nil {
+		return nil, err
+	}
+
+	argv := make([]string, 0, 32)
+	argv = append(argv, m.ArgvPrefix...)
+	if len(argv) < 1 || argv[0] != netexecBinary {
+		return nil, fmt.Errorf("invalid netexec argv prefix")
+	}
+	argv = append(argv, protocol)
+	argv = append(argv, targets...)
+	argv = append(argv, "--timeout", strconv.Itoa(timeout), "--threads", strconv.Itoa(threads), "--no-progress")
+	if hasCred {
+		if hasUsername {
+			argv = append(argv, "-u", username)
+		} else {
+			argv = append(argv, "-u", "{{RT_CRED_USER}}")
+		}
+		if protocol != "ssh" {
+			if hasDomain {
+				argv = append(argv, "-d", domain)
+			} else {
+				argv = append(argv, "-d", "{{RT_CRED_DOMAIN}}")
+			}
+		}
+		if authKind == "nthash" {
+			argv = append(argv, "-H", "{{RT_CRED_NTHASH}}")
+		} else {
+			argv = append(argv, "-p", "{{RT_CRED_PASSWORD}}")
+		}
+	}
+	if flag, ok := aptNetExecActionFlags[action]; ok {
+		argv = append(argv, flag)
+	}
+	if action == "winrm_exec" {
+		argv = append(argv, "-x", command)
+	}
+	return argv, nil
 }
 
 func buildBloodHoundCollectArgs(m Manifest, obj map[string]any, _ ArgBuildContext) ([]string, error) {

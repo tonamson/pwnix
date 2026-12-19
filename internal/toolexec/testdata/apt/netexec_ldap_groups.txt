@@ -1,0 +1,6 @@
+LDAP                     10.0.0.10       389    DC01             [*] Windows Server 2022 Build 20348 (name:DC01) (domain:corp.local)
+LDAP                     10.0.0.10       389    DC01             [*] Enumerating groups
+LDAP                     10.0.0.10       389    DC01             -Group-                                  -Members- -Description-
+LDAP                     10.0.0.10       389    DC01             Domain Users                             12        Built-in group
+LDAP                     10.0.0.10       389    DC01             Domain Admins                            3         Built-in group
+LDAP                     10.0.0.10       389    DC01             Helpdesk Operators                       0

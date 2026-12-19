@@ -91,8 +91,12 @@ func BuildArgs(manifest Manifest, args map[string]any, ctx ...ArgBuildContext) (
 	// U2 helper-based tools (for example Certipy auth) consume staged
 	// credential files under /work/.rt instead of argv placeholders.
 	stagedFileCreds := manifest.UsesCredentials && argvUsesStagedCredentialFile(argv)
-	if manifest.UsesCredentials && !cloudFileCreds && !stagedFileCreds && !argvUsesCredentialPlaceholder(argv) &&
-		!manifestAllowsCredentiallessArgs(manifest, args) {
+	allowCredentialless := manifestAllowsCredentiallessArgs(manifest, args)
+	if manifest.CredentialsOptional {
+		ref, _ := args["credential_ref"].(string)
+		allowCredentialless = strings.TrimSpace(ref) == ""
+	}
+	if manifest.UsesCredentials && !cloudFileCreds && !stagedFileCreds && !argvUsesCredentialPlaceholder(argv) && !allowCredentialless {
 		return nil, fmt.Errorf("manifest %q uses_credentials but builder argv contains no credential placeholder", manifest.Name)
 	}
 	return argv, nil

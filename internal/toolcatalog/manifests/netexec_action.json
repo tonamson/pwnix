@@ -1,0 +1,344 @@
+{
+  "name": "netexec_action",
+  "description": "Allowlisted NetExec 1.5.1 (nxc) protocol actions over fixed argv: SMB share/user/pass-policy enumeration and auth checks, LDAP user/group/computer/pass-policy enumeration and auth checks, WinRM auth checks and one-command execution, and MSSQL/SSH auth checks. Credentials are injected only as allowlisted placeholders; parsed output is normalized and secret-free. Pinned NetExec 1.5.1 has no --json output option, so the manifest consumes its stable text status lines through the netexec-json/netexec-text parser. Pinned 1.5.1 also has no working SMB --sessions/--instances flags and removed SMB groups/computers; those actions are rejected rather than advertised. gateway_target_args limits network targets to 'targets' so an auth domain is not misread as a destination. Live gateway execution is single-target (targets maxItems 1).",
+  "pack": "apt-internal",
+  "class": "apt",
+  "image": "rt-tools-apt:local",
+  "binary": "/opt/venv/bin/nxc",
+  "argv_prefix": [
+    "/opt/venv/bin/nxc"
+  ],
+  "input_schema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "protocol": {
+        "type": "string",
+        "enum": [
+          "smb",
+          "winrm",
+          "ldap",
+          "mssql",
+          "ssh"
+        ]
+      },
+      "targets": {
+        "type": "array",
+        "minItems": 1,
+        "maxItems": 1,
+        "items": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 253
+        }
+      },
+      "action": {
+        "type": "string",
+        "enum": [
+          "enum_shares",
+          "enum_users",
+          "enum_groups",
+          "enum_pass_pol",
+          "enum_computers",
+          "auth_check",
+          "winrm_exec"
+        ]
+      },
+      "credential_ref": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 128,
+        "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+      },
+      "auth_kind": {
+        "type": "string",
+        "enum": [
+          "password",
+          "nthash"
+        ],
+        "default": "password"
+      },
+      "username": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 128,
+        "pattern": "^[A-Za-z0-9][A-Za-z0-9._@$-]{0,127}$"
+      },
+      "domain": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 128,
+        "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"
+      },
+      "command": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 2048
+      },
+      "timeout_s": {
+        "type": "integer",
+        "minimum": 5,
+        "maximum": 240,
+        "default": 120
+      },
+      "threads": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 8,
+        "default": 4
+      }
+    },
+    "required": [
+      "protocol",
+      "targets",
+      "action"
+    ],
+    "allOf": [
+      {
+        "if": {
+          "properties": {
+            "protocol": {
+              "const": "smb"
+            }
+          },
+          "required": [
+            "protocol"
+          ]
+        },
+        "then": {
+          "properties": {
+            "action": {
+              "enum": [
+                "enum_shares",
+                "enum_users",
+                "enum_pass_pol",
+                "auth_check"
+              ]
+            }
+          }
+        }
+      },
+      {
+        "if": {
+          "properties": {
+            "protocol": {
+              "const": "ldap"
+            }
+          },
+          "required": [
+            "protocol"
+          ]
+        },
+        "then": {
+          "properties": {
+            "action": {
+              "enum": [
+                "enum_users",
+                "enum_groups",
+                "enum_computers",
+                "enum_pass_pol",
+                "auth_check"
+              ]
+            }
+          }
+        }
+      },
+      {
+        "if": {
+          "properties": {
+            "protocol": {
+              "const": "winrm"
+            }
+          },
+          "required": [
+            "protocol"
+          ]
+        },
+        "then": {
+          "properties": {
+            "action": {
+              "enum": [
+                "auth_check",
+                "winrm_exec"
+              ]
+            }
+          }
+        }
+      },
+      {
+        "if": {
+          "properties": {
+            "protocol": {
+              "const": "mssql"
+            }
+          },
+          "required": [
+            "protocol"
+          ]
+        },
+        "then": {
+          "properties": {
+            "action": {
+              "const": "auth_check"
+            }
+          }
+        }
+      },
+      {
+        "if": {
+          "properties": {
+            "protocol": {
+              "const": "ssh"
+            }
+          },
+          "required": [
+            "protocol"
+          ]
+        },
+        "then": {
+          "properties": {
+            "action": {
+              "const": "auth_check"
+            },
+            "auth_kind": {
+              "const": "password"
+            }
+          }
+        }
+      },
+      {
+        "if": {
+          "properties": {
+            "action": {
+              "enum": [
+                "auth_check",
+                "winrm_exec"
+              ]
+            }
+          },
+          "required": [
+            "action"
+          ]
+        },
+        "then": {
+          "required": [
+            "credential_ref"
+          ]
+        }
+      },
+      {
+        "if": {
+          "properties": {
+            "action": {
+              "const": "winrm_exec"
+            }
+          },
+          "required": [
+            "action"
+          ]
+        },
+        "then": {
+          "required": [
+            "command"
+          ]
+        },
+        "else": {
+          "not": {
+            "required": [
+              "command"
+            ]
+          }
+        }
+      }
+    ]
+  },
+  "risk": "high",
+  "network_mode": "gateway",
+  "gateway_protocols": [
+    "tcp",
+    "udp"
+  ],
+  "gateway_ports_by_arg": {
+    "field": "protocol",
+    "values": {
+      "smb": [
+        445
+      ],
+      "ldap": [
+        389
+      ],
+      "winrm": [
+        5985
+      ],
+      "mssql": [
+        1433
+      ],
+      "ssh": [
+        22
+      ]
+    }
+  },
+  "output_parser": "netexec-json",
+  "allowed_roles": [
+    "recon",
+    "analyst",
+    "exploit"
+  ],
+  "timeout_max_s": 240,
+  "max_output_bytes": 2097152,
+  "requires_approval": true,
+  "version": "1.5.1",
+  "checksum": "sha256:ff45fc037ef63b64daadb5453550ffccaab0b29ff0b5a5d8a0014755f7c0e861",
+  "license": "BSD-2-Clause",
+  "license_note": "NetExec BSD-2-Clause; internal-only; license at /opt/rt/licenses/netexec",
+  "uses_credentials": true,
+  "credentials_optional": true,
+  "requires_capabilities": [
+    "l3_gateway"
+  ],
+  "secret_extractors": [],
+  "platform": "linux",
+  "approval_class": "recon",
+  "action_classes": {
+    "enum_shares": "recon",
+    "enum_users": "recon",
+    "enum_groups": "recon",
+    "enum_pass_pol": "recon",
+    "enum_computers": "recon",
+    "auth_check": "auth_check",
+    "winrm_exec": "remote_exec"
+  },
+  "command_fields": [
+    "command"
+  ],
+  "sandbox_limits": {
+    "memory_bytes": 268435456,
+    "nano_cpus": 0.5,
+    "pids_limit": 256
+  },
+  "attack_technique_ids": [
+    "T1087.002",
+    "T1021.002",
+    "T1135"
+  ],
+  "gateway_target_args": [
+    "targets"
+  ],
+  "gateway_port_protocols": {
+    "22": [
+      "tcp"
+    ],
+    "389": [
+      "tcp"
+    ],
+    "445": [
+      "tcp"
+    ],
+    "1433": [
+      "tcp"
+    ],
+    "5985": [
+      "tcp"
+    ]
+  }
+}

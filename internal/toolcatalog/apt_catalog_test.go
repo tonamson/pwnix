@@ -234,11 +234,11 @@ func TestAPTManifestsExtendM6Baseline(t *testing.T) {
 	}
 	require.Equal(t, map[string]bool{"rt-tools-apt:local": true}, aptImages)
 
-	// The six present APT manifests include the new action-less
-	// winrm_powershell transport. netexec_action and evil_winrm_exec remain
-	// documented skips because the pinned upstream tools do not expose a safe
-	// non-interactive/structured output interface; U2 must not fabricate
-	// duplicate manifests for them.
+	// Six M6 APT manifests are present: Task 5 added netexec_action (pinned
+	// 1.5.1 text-output contract) and Task 8 added winrm_powershell; evil_winrm_exec
+	// remains skipped because pinned evil-winrm 4.1 exposes no safe
+	// non-interactive command interface; U2 must not fabricate a duplicate
+	// manifest for it.
 	for _, name := range aptPresentManifests {
 		m, ok := Get(name)
 		require.True(t, ok, "missing M6 APT manifest %s", name)
@@ -255,11 +255,9 @@ func TestAPTManifestsExtendM6Baseline(t *testing.T) {
 			require.Contains(t, []string{"recon", "analyst", "exploit", "verifier"}, role, "%s role %q", name, role)
 		}
 	}
-	for _, skipped := range []string{"netexec_action", "evil_winrm_exec"} {
-		_, ok := Get(skipped)
-		require.False(t, ok, "skipped M6 manifest %s must not be duplicated", skipped)
-		reason, documented := APTSkippedManifests[skipped]
-		require.True(t, documented, skipped)
-		require.NotEmpty(t, reason, skipped)
-	}
+	_, ok := Get("evil_winrm_exec")
+	require.False(t, ok, "skipped M6 manifest evil_winrm_exec must not be duplicated")
+	reason, documented := APTSkippedManifests["evil_winrm_exec"]
+	require.True(t, documented, "evil_winrm_exec")
+	require.NotEmpty(t, reason, "evil_winrm_exec")
 }

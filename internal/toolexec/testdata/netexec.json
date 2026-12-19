@@ -1,1 +1,53 @@
-{"protocol":"smb","targets":["10.0.0.5"],"entries":[{"host":"10.0.0.5","port":445,"protocol":"smb","result":"Pwn3d!","password":"NetExecFixtureSecret!","hashes":"31d6cfe0d16ae931b73c59d7e0c089c0"}]}
+{
+  "protocol": "smb",
+  "targets": [
+    "10.0.0.5"
+  ],
+  "results": [
+    {
+      "target": "10.0.0.5",
+      "hostname": "DC01",
+      "domain": "corp.local",
+      "signing": true,
+      "smbv1": false,
+      "users": [
+        "alice"
+      ],
+      "shares": [
+        {
+          "name": "IPC$",
+          "permissions": "READ",
+          "remark": "Remote IPC"
+        },
+        {
+          "name": "NETLOGON",
+          "permissions": "READ",
+          "remark": "Logon server share"
+        }
+      ],
+      "auth": {
+        "success": true,
+        "username": "alice",
+        "admin": true,
+        "pwned": true
+      },
+      "password": "NetExecFixtureSecret!",
+      "hashes": "31d6cfe0d16ae931b73c59d7e0c089c0",
+      "groups": [
+        "Domain Users",
+        "Domain Admins"
+      ],
+      "computers": [
+        "WS01$",
+        "SQL01$"
+      ],
+      "password_policy": {
+        "minimum_password_length": "7",
+        "password_history_length": "24",
+        "password_complexity_flags": "000001",
+        "account_lockout_threshold": "5",
+        "forced_logoff_time": "Not Set"
+      }
+    }
+  ]
+}

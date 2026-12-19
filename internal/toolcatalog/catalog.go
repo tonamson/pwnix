@@ -101,8 +101,16 @@ type Manifest struct {
 	License          string          `json:"license,omitempty"`
 	LicenseNote      string          `json:"license_note,omitempty"`
 	UsesCredentials  bool            `json:"uses_credentials,omitempty"`
-	DataInputs       []string        `json:"data_inputs,omitempty"`
-	GatewayProtocols []string        `json:"gateway_protocols,omitempty"`
+	// CredentialsOptional marks a uses_credentials manifest whose
+	// credential_ref is intentionally optional (anonymous enumeration). The
+	// default preserves the M6 unconditional credential-ref invariant.
+	CredentialsOptional bool `json:"credentials_optional,omitempty"`
+	// GatewayTargetArgs optionally narrows the input fields treated as network
+	// destinations (for example ["targets"] when an auth "domain" argument must
+	// never be extracted as a destination). Empty preserves the Task 9 default.
+	GatewayTargetArgs []string `json:"gateway_target_args,omitempty"`
+	DataInputs        []string `json:"data_inputs,omitempty"`
+	GatewayProtocols  []string `json:"gateway_protocols,omitempty"`
 	// GatewayPorts declares the exact fixed destination ports a gateway
 	// manifest needs. It is mutually exclusive with gateway_ports_by_arg and
 	// with a caller-supplied "ports" schema property.
@@ -272,6 +280,7 @@ func cloneManifest(m Manifest) Manifest {
 	m.DataInputs = cloneStrings(m.DataInputs)
 	m.GatewayProtocols = cloneStrings(m.GatewayProtocols)
 	m.GatewayPorts = append([]int(nil), m.GatewayPorts...)
+	m.GatewayTargetArgs = cloneStrings(m.GatewayTargetArgs)
 	if m.GatewayPortsByArg != nil {
 		values := make(map[string][]int, len(m.GatewayPortsByArg.Values))
 		for key, ports := range m.GatewayPortsByArg.Values {

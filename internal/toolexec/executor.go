@@ -557,14 +557,37 @@ func (e *Executor) Execute(ctx context.Context, req ExecuteRequest) (ExecuteResu
 			})
 			return ExecuteResult{}, fmt.Errorf("%w: ensure rtnet: %v", ErrDenied, err)
 		}
+		// Array target fields must be single-valued on the legacy
+		// (non-controller) path too. Task 9's optional scalar companion DC
+		// remains allowed for manifests that do not narrow gateway_target_args.
+		if err := gatewayArrayTargetArgError(argsObj, gatewayTargetArgKeysForManifest(manifest)); err != nil {
+			_ = e.appendGatewayEvent(ctx, req, nil, "gateway_denied", map[string]any{
+				"tool": manifest.Name, "reason": boundedSummaryString(err.Error()),
+			})
+			return ExecuteResult{}, fmt.Errorf("%w: %v", ErrDenied, err)
+		}
+		if len(manifest.GatewayTargetArgs) > 0 {
+			if err := gatewayArgsTargetHost(manifest, argsObj, targetHost); err != nil {
+				_ = e.appendGatewayEvent(ctx, req, nil, "gateway_denied", map[string]any{
+					"tool": manifest.Name, "reason": boundedSummaryString(err.Error()),
+				})
+				return ExecuteResult{}, fmt.Errorf("%w: %v", ErrDenied, err)
+			}
+		}
 		if e.L3 != nil {
+			if err := gatewayArgsTargetHost(manifest, argsObj, targetHost); err != nil {
+				_ = e.appendGatewayEvent(ctx, req, nil, "gateway_denied", map[string]any{
+					"tool": manifest.Name, "reason": boundedSummaryString(err.Error()),
+				})
+				return ExecuteResult{}, fmt.Errorf("%w: %v", ErrDenied, err)
+			}
 			if strings.TrimSpace(req.SegmentID) == "" {
 				_ = e.appendGatewayEvent(ctx, req, nil, "gateway_denied", map[string]any{
 					"tool": manifest.Name, "reason": "gateway_segment_required",
 				})
 				return ExecuteResult{}, fmt.Errorf("%w: gateway requires a verified segment", ErrDenied)
 			}
-			if err := gatewayArgsTargetHost(argsObj, targetHost); err != nil {
+			if err := gatewayArgsTargetHost(manifest, argsObj, targetHost); err != nil {
 				_ = e.appendGatewayEvent(ctx, req, nil, "gateway_denied", map[string]any{
 					"tool": manifest.Name, "reason": boundedSummaryString(err.Error()),
 				})
@@ -576,6 +599,7 @@ func (e *Executor) Execute(ctx context.Context, req ExecuteRequest) (ExecuteResu
 				})
 				return ExecuteResult{}, fmt.Errorf("%w: %v", ErrDenied, err)
 			}
+
 			argPorts, err := gatewayArgPorts(manifest, argsObj)
 			if err != nil {
 				_ = e.appendGatewayEvent(ctx, req, nil, "gateway_denied", map[string]any{
@@ -983,7 +1007,12 @@ func (e *Executor) Execute(ctx context.Context, req ExecuteRequest) (ExecuteResu
 		result.Stdout = nmapSanitizeRawXML(result.Stdout, redactor)
 		result.Stderr = nmapSanitizeRawText(result.Stderr, redactor)
 	}
-	redactedResult := redactToolRunResult(result, redactor)
+	redactedResult := result
+	if manifest.Name != "netexec_action" {
+		// NetExec's parser needs the attempted DOMAIN\\user:secret token intact
+		// to extract auth facts; every artifact/output path post-redacts.
+		redactedResult = redactToolRunResult(result, redactor)
+	}
 	actionName, _ := argsObj["action"].(string)
 	targetName, _ := argsObj["target"].(string)
 	domainName, _ := argsObj["domain"].(string)
@@ -2233,10 +2262,17 @@ func (e *Executor) attachRunArtifacts(
 		return created, err
 	}
 	stdout := redactBytes(redactor, result.Stdout)
+	if toolName == "netexec_action" {
+		// NetExec auth lines must reach the whitelisting parser intact; its
+		// normalized output is parsed and post-redacted below.
+		stdout = result.Stdout
+	}
 	// trufflehog's raw JSONL carries Raw/RawV2/SecretParts fields whose secret
 	// values generic pattern redaction cannot reliably mask. Store only the
 	// parser-normalized (metadata + [REDACTED]) form for its stdout artifact.
-	if toolName == "trufflehog_scan" && len(stdout) > 0 {
+	// NetExec prints attempted credential secrets in its status lines; store
+	// only the normalized, whitelisted form as well.
+	if (toolName == "trufflehog_scan" || toolName == "netexec_action") && len(stdout) > 0 {
 		if parserName := outputParserForTool(toolName); parserName != "" {
 			if normalized, ok := ParseToolOutputWithRedactor(parserName, stdout, parsedOutputDefaultMaxBytes, redactor); ok {
 				stdout = []byte(normalized)

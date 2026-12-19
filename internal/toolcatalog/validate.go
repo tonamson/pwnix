@@ -299,8 +299,14 @@ func validateManifestPolicy(m Manifest, info inputSchemaInfo) error {
 	if err := validateGatewayPortMetadata(m, info); err != nil {
 		return err
 	}
+	if err := validateGatewayTargetArgs(m, info); err != nil {
+		return err
+	}
 	if err := validateAttackTechniqueIDs(m); err != nil {
 		return err
+	}
+	if m.CredentialsOptional && !m.UsesCredentials {
+		return fmt.Errorf("credentials_optional requires uses_credentials")
 	}
 	if m.UsesCredentials {
 		prop, ok := info.property("credential_ref")
@@ -310,8 +316,11 @@ func validateManifestPolicy(m Manifest, info inputSchemaInfo) error {
 		if typ, _ := prop["type"].(string); typ != "string" {
 			return fmt.Errorf("uses_credentials requires credential_ref schema property of type string; got %q", typ)
 		}
-		if !schemaRequiresProperty(m.InputSchema, "credential_ref") && !manifestAllowsOptionalCredential(m) {
+		if !m.CredentialsOptional && !schemaRequiresProperty(m.InputSchema, "credential_ref") && !manifestAllowsOptionalCredential(m) {
 			return fmt.Errorf("uses_credentials requires credential_ref to be required by input_schema")
+		}
+		if m.CredentialsOptional && schemaRequiresProperty(m.InputSchema, "credential_ref") {
+			return fmt.Errorf("credentials_optional requires credential_ref to be optional in input_schema")
 		}
 		if m.Pack == policy.PackCloud || m.Class == "cloud" || m.Class == "cloud_osint" {
 			acct, ok := info.property("cloud_account_id")
@@ -814,7 +823,10 @@ func validateGatewayPortMetadata(m Manifest, info inputSchemaInfo) error {
 		return err
 	}
 	if len(portProtocols) == 0 {
-		return fmt.Errorf("gateway_port_protocols is required when gateway ports are declared")
+		// Legacy manifests may omit the per-port protocol map and keep the
+		// gateway_protocols cross-product behavior; mapped manifests are
+		// validated strictly below.
+		return nil
 	}
 	if len(portProtocols) != len(declared) {
 		return fmt.Errorf("gateway_port_protocols must cover exactly the %d declared ports", len(declared))
@@ -862,6 +874,45 @@ func schemaStringEnum(prop map[string]any) []string {
 		out = append(out, value)
 	}
 	return out
+}
+
+func validateGatewayTargetArgs(m Manifest, info inputSchemaInfo) error {
+	if len(m.GatewayTargetArgs) == 0 {
+		return nil
+	}
+	if m.NetworkMode != "gateway" {
+		return fmt.Errorf("gateway_target_args is only allowed when network_mode is gateway")
+	}
+	seen := map[string]bool{}
+	for _, key := range m.GatewayTargetArgs {
+		if key == "" || key != strings.TrimSpace(key) {
+			return fmt.Errorf("gateway_target_args must contain non-empty field names without surrounding whitespace")
+		}
+		if seen[key] {
+			return fmt.Errorf("gateway_target_args contains duplicate field %q", key)
+		}
+		seen[key] = true
+		prop, ok := info.property(key)
+		if !ok {
+			return fmt.Errorf("gateway_target_args field %q is not a schema property", key)
+		}
+		switch typ, _ := prop["type"].(string); typ {
+		case "string":
+			switch key {
+			case "target", "host", "dc", "domain", "domains":
+			default:
+				return fmt.Errorf("gateway_target_args scalar field %q is not a known target field", key)
+			}
+		case "array":
+			items, _ := prop["items"].(map[string]any)
+			if itemType, _ := items["type"].(string); itemType != "string" {
+				return fmt.Errorf("gateway_target_args field %q must be a string or string array", key)
+			}
+		default:
+			return fmt.Errorf("gateway_target_args field %q must be a string or string array", key)
+		}
+	}
+	return nil
 }
 
 func validateAttackTechniqueIDs(m Manifest) error {

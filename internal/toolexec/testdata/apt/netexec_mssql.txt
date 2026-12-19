@@ -1,0 +1,2 @@
+MSSQL                    10.0.0.7        1433   DC03             [*] Windows Server 2019 Build 17763 (name:DC03) (domain:corp.local)
+MSSQL                    10.0.0.7        1433   DC03             [+] CORP\svc_sql:NetExecFixtureSecret! (Pwn3d!)

@@ -20,6 +20,7 @@ import (
 
 var aptPresentManifests = []string{
 	"nmap_scan",
+	"netexec_action",
 	"impacket_action",
 	"bloodhound_collect",
 	"certipy_action",
@@ -29,6 +30,7 @@ var aptPresentManifests = []string{
 
 var aptExpectedAttackIDs = map[string][]string{
 	"nmap_scan":          {"T1046", "T1595"},
+	"netexec_action":     {"T1087.002", "T1021.002", "T1135"},
 	"impacket_action":    {"T1003.006", "T1558.003", "T1021.002", "T1047"},
 	"bloodhound_collect": {"T1087.002", "T1069.002", "T1018", "T1482"},
 	"certipy_action":     {"T1649"},
@@ -49,6 +51,8 @@ func aptManifestArgs(t *testing.T, name string) json.RawMessage {
 	switch name {
 	case "nmap_scan":
 		return json.RawMessage(`{"targets":["10.0.0.5"],"ports":"80"}`)
+	case "netexec_action":
+		return json.RawMessage(`{"protocol":"smb","targets":["10.0.0.5"],"action":"enum_shares"}`)
 	case "impacket_action":
 		return json.RawMessage(`{"action":"secretsdump","target":"10.0.0.5","credential_ref":"cred-1"}`)
 	case "bloodhound_collect":
@@ -72,6 +76,7 @@ func TestAPTManifestsValidAndMetadata(t *testing.T) {
 
 	expectedRoles := map[string][]string{
 		"nmap_scan":          {"recon", "analyst", "exploit", "verifier"},
+		"netexec_action":     {"recon", "analyst", "exploit"},
 		"impacket_action":    {"analyst", "exploit", "verifier"},
 		"bloodhound_collect": {"recon", "analyst", "exploit"},
 		"certipy_action":     {"recon", "analyst", "exploit"},
@@ -80,6 +85,7 @@ func TestAPTManifestsValidAndMetadata(t *testing.T) {
 	}
 	expectedApproval := map[string]string{
 		"nmap_scan":          "recon",
+		"netexec_action":     "recon",
 		"impacket_action":    "credential_dump",
 		"bloodhound_collect": "ad_graph",
 		"certipy_action":     "adcs_abuse",
@@ -88,6 +94,7 @@ func TestAPTManifestsValidAndMetadata(t *testing.T) {
 	}
 	expectedManifestApproval := map[string]string{
 		"nmap_scan":          "recon",
+		"netexec_action":     "recon",
 		"impacket_action":    "recon",
 		"bloodhound_collect": "ad_graph",
 		"certipy_action":     "adcs_abuse",
@@ -96,6 +103,7 @@ func TestAPTManifestsValidAndMetadata(t *testing.T) {
 	}
 	expectedProtocols := map[string][]string{
 		"nmap_scan":          {"tcp"},
+		"netexec_action":     {"tcp", "udp"},
 		"impacket_action":    {"tcp", "udp"},
 		"bloodhound_collect": {"tcp", "udp"},
 		"certipy_action":     {"tcp", "udp"},
@@ -104,6 +112,7 @@ func TestAPTManifestsValidAndMetadata(t *testing.T) {
 	}
 	expectedCredentials := map[string]bool{
 		"nmap_scan":          false,
+		"netexec_action":     true,
 		"impacket_action":    true,
 		"bloodhound_collect": true,
 		"certipy_action":     true,
@@ -112,6 +121,7 @@ func TestAPTManifestsValidAndMetadata(t *testing.T) {
 	}
 	expectedLicense := map[string]string{
 		"nmap_scan":          "Nmap Public Source License",
+		"netexec_action":     "BSD-2-Clause",
 		"impacket_action":    "Apache-2.0 (modified)",
 		"bloodhound_collect": "MIT",
 		"certipy_action":     "MIT",
@@ -141,6 +151,7 @@ func TestAPTManifestsValidAndMetadata(t *testing.T) {
 			require.Equal(t, expectedCredentials[name], m.UsesCredentials)
 			expectedTimeout := map[string]int{
 				"nmap_scan":          300,
+				"netexec_action":     240,
 				"impacket_action":    300,
 				"bloodhound_collect": 300,
 				"certipy_action":     180,
@@ -149,6 +160,7 @@ func TestAPTManifestsValidAndMetadata(t *testing.T) {
 			}[name]
 			expectedOutput := map[string]int{
 				"nmap_scan":          1048576,
+				"netexec_action":     2097152,
 				"impacket_action":    4194304,
 				"bloodhound_collect": 2097152,
 				"certipy_action":     1048576,
@@ -224,16 +236,16 @@ func TestAPTManifestsValidAndMetadata(t *testing.T) {
 }
 
 func TestAPTSkippedManifestsDocumented(t *testing.T) {
-	for _, skipped := range []string{"netexec_action", "evil_winrm_exec"} {
-		_, ok := Get(skipped)
-		require.False(t, ok, "unsupported tool %s must not have a manifest", skipped)
-		reason, documented := APTSkippedManifests[skipped]
-		require.True(t, documented, "skip reason for %s must be documented", skipped)
-		require.NotEmpty(t, reason)
-	}
-	require.Contains(t, strings.ToLower(APTSkippedManifests["netexec_action"]), "--json")
-	require.Contains(t, strings.ToLower(APTSkippedManifests["evil_winrm_exec"]), "non-interactive")
+	_, ok := Get("netexec_action")
+	require.True(t, ok, "netexec_action must now have a manifest")
+	_, ok = Get("evil_winrm_exec")
+	require.False(t, ok, "unsupported tool evil_winrm_exec must not have a manifest")
+	reason, documented := APTSkippedManifests["evil_winrm_exec"]
+	require.True(t, documented, "skip reason for evil_winrm_exec must be documented")
+	require.Contains(t, strings.ToLower(reason), "non-interactive")
 	require.Contains(t, APTSkippedManifests["evil_winrm_exec"], "winrm_powershell")
+	_, stillSkipped := APTSkippedManifests["netexec_action"]
+	require.False(t, stillSkipped, "netexec_action is no longer skipped")
 
 	winrm, ok := Get("winrm_powershell")
 	require.True(t, ok, "winrm_powershell is the supported non-interactive WinRM path")
@@ -242,9 +254,6 @@ func TestAPTSkippedManifestsDocumented(t *testing.T) {
 	names := map[string]bool{}
 	for _, m := range List() {
 		names[m.Name] = true
-	}
-	for _, skipped := range []string{"netexec_action", "evil_winrm_exec"} {
-		require.False(t, names[skipped])
 	}
 	for _, present := range aptPresentManifests {
 		require.True(t, names[present], "missing manifest %s", present)
@@ -1501,4 +1510,156 @@ func TestAPTPolicyApprovalAndRolesMatrix(t *testing.T) {
 			require.Contains(t, []string{"tcp", "udp"}, p)
 		}
 	}
+}
+
+func TestNetExecActionAllowlistAndArgv(t *testing.T) {
+	m, ok := Get("netexec_action")
+	require.True(t, ok)
+	require.Equal(t, "/opt/venv/bin/nxc", m.Binary)
+	require.True(t, m.UsesCredentials)
+	require.True(t, m.CredentialsOptional)
+	require.Equal(t, "netexec-json", m.OutputParser)
+	require.NotNil(t, m.GatewayPortsByArg)
+	require.Equal(t, []string{"tcp", "udp"}, m.GatewayProtocols)
+
+	argv, err := m.BuildArgs([]byte(`{"protocol":"smb","targets":["10.0.0.5"],"action":"enum_shares"}`))
+	require.NoError(t, err)
+	require.Equal(t, []string{
+		"/opt/venv/bin/nxc", "smb", "10.0.0.5",
+		"--timeout", "120", "--threads", "4", "--no-progress", "--shares",
+	}, argv)
+	require.NotContains(t, strings.Join(argv, " "), "--json")
+
+	argv, err = m.BuildArgs([]byte(`{"protocol":"smb","targets":["10.0.0.5"],"action":"enum_users","credential_ref":"cred-1"}`))
+	require.NoError(t, err)
+	require.Contains(t, argv, "-u")
+	require.Contains(t, argv, "{{RT_CRED_USER}}")
+	require.Contains(t, argv, "-d")
+	require.Contains(t, argv, "{{RT_CRED_DOMAIN}}")
+	require.Contains(t, argv, "-p")
+	require.Contains(t, argv, "{{RT_CRED_PASSWORD}}")
+	require.Contains(t, argv, "--users")
+
+	argv, err = m.BuildArgs([]byte(`{"protocol":"smb","targets":["10.0.0.5"],"action":"enum_users","credential_ref":"cred-1","auth_kind":"nthash"}`))
+	require.NoError(t, err)
+	require.Contains(t, argv, "-H")
+	require.Contains(t, argv, "{{RT_CRED_NTHASH}}")
+	require.NotContains(t, argv, "-p")
+
+	argv, err = m.BuildArgs([]byte(`{"protocol":"winrm","targets":["10.0.0.6"],"action":"winrm_exec","credential_ref":"cred-1","command":"whoami"}`))
+	require.NoError(t, err)
+	require.Equal(t, "whoami", argv[len(argv)-1])
+	require.Equal(t, "-x", argv[len(argv)-2])
+
+	for _, raw := range []string{
+		`{"protocol":"smb","targets":["10.0.0.5"],"action":"enum_instances"}`,
+		`{"protocol":"smb","targets":["10.0.0.5"],"action":"enum_sessions","credential_ref":"c"}`,
+		`{"protocol":"smb","targets":["10.0.0.5"],"action":"enum_groups"}`,
+		`{"protocol":"ldap","targets":["10.0.0.5"],"action":"enum_sessions","credential_ref":"c"}`,
+		`{"protocol":"smb","targets":["10.0.0.5","10.0.0.6"],"action":"enum_shares"}`,
+		`{"protocol":"smb","targets":["10.0.0.5"],"action":"auth_check"}`,
+		`{"protocol":"winrm","targets":["10.0.0.6"],"action":"winrm_exec","credential_ref":"c"}`,
+		`{"protocol":"winrm","targets":["10.0.0.6"],"action":"winrm_exec","credential_ref":"c","command":"whoami\nnet user"}`,
+		`{"protocol":"smb","targets":["-10.0.0.5"],"action":"enum_shares"}`,
+		`{"protocol":"smb","targets":["10.0.0.5"],"action":"enum_shares","threads":9}`,
+	} {
+		_, err := m.BuildArgs([]byte(raw))
+		require.Error(t, err, raw)
+	}
+}
+
+func TestCredentialsOptionalManifestValidation(t *testing.T) {
+	schema := json.RawMessage(`{"type":"object","additionalProperties":false,"properties":{"action":{"type":"string","enum":["enum","auth"]},"credential_ref":{"type":"string"},"other":{"type":"string"}},"required":["action","other"]}`)
+	m := newPackValidManifest(t, "apt-internal")
+	m.UsesCredentials = true
+	m.CredentialsOptional = true
+	m.ActionClasses = map[string]string{"enum": "recon", "auth": "auth_check"}
+	m.InputSchema = schema
+	require.NoError(t, Validate(m))
+
+	m.CredentialsOptional = false
+	require.ErrorContains(t, Validate(m), "credential_ref")
+
+	m.UsesCredentials = false
+	m.CredentialsOptional = true
+	require.ErrorContains(t, Validate(m), "credentials_optional requires uses_credentials")
+}
+
+func TestNetExecMSSQLNTHashSSHSingleLabelAndTargetCap(t *testing.T) {
+	m, ok := Get("netexec_action")
+	require.True(t, ok)
+
+	argv, err := m.BuildArgs([]byte(`{"protocol":"mssql","targets":["10.0.0.7"],"action":"auth_check","credential_ref":"cred-1","auth_kind":"nthash"}`))
+	require.NoError(t, err)
+	require.Contains(t, argv, "-H")
+	require.Contains(t, argv, "{{RT_CRED_NTHASH}}")
+	require.NotContains(t, argv, "-p")
+
+	_, err = m.BuildArgs([]byte(`{"protocol":"ssh","targets":["10.0.0.8"],"action":"auth_check","credential_ref":"cred-1","auth_kind":"nthash"}`))
+	require.Error(t, err)
+
+	for _, raw := range []string{
+		`{"protocol":"smb","targets":["DC01"],"action":"enum_shares"}`,
+		`{"protocol":"smb","targets":["dc01.corp.local"],"action":"enum_shares"}`,
+		`{"protocol":"smb","targets":["DC01"],"action":"enum_users","credential_ref":"c","domain":"CORP"}`,
+		`{"protocol":"ldap","targets":["DC01"],"action":"auth_check","credential_ref":"c","domain":"CORP"}`,
+	} {
+		_, err := m.BuildArgs([]byte(raw))
+		require.NoError(t, err, raw)
+	}
+	for _, raw := range []string{
+		`{"protocol":"smb","targets":["-DC01"],"action":"enum_shares"}`,
+		`{"protocol":"smb","targets":["DC01;rm"],"action":"enum_shares"}`,
+		`{"protocol":"smb","targets":["` + strings.Repeat("A", 64) + `"],"action":"enum_shares"}`,
+		`{"protocol":"smb","targets":["DC01"],"action":"enum_shares","domain":"` + strings.Repeat("A", 129) + `"}`,
+	} {
+		_, err := m.BuildArgs([]byte(raw))
+		require.Error(t, err, raw)
+	}
+}
+
+func TestGatewayPortsAndTargetArgsValidation(t *testing.T) {
+	baseSchema := json.RawMessage(`{"type":"object","additionalProperties":false,"properties":{"action":{"type":"string","enum":["enum"]},"protocol":{"type":"string","enum":["smb","ldap"]},"target":{"type":"string"}},"required":["action","protocol","target"]}`)
+	m := newPackValidManifest(t, "apt-internal")
+	m.NetworkMode = "gateway"
+	m.GatewayProtocols = []string{"tcp"}
+	m.ActionClasses = map[string]string{"enum": "recon"}
+	m.InputSchema = baseSchema
+	m.GatewayPortsByArg = &GatewayPortsByArg{Field: "protocol", Values: map[string][]int{"smb": {445}, "ldap": {389}}}
+	m.GatewayTargetArgs = []string{"target"}
+	require.NoError(t, Validate(m))
+
+	for name, mutate := range map[string]func(*Manifest){
+		"missing value": func(m *Manifest) { m.GatewayPortsByArg.Values = map[string][]int{"smb": {445}} },
+		"unknown value": func(m *Manifest) {
+			m.GatewayPortsByArg.Values = map[string][]int{"smb": {445}, "ldap": {389}, "rdp": {3389}}
+		},
+		"invalid port":         func(m *Manifest) { m.GatewayPortsByArg.Values = map[string][]int{"smb": {0}, "ldap": {389}} },
+		"duplicate port":       func(m *Manifest) { m.GatewayPortsByArg.Values = map[string][]int{"smb": {445, 445}, "ldap": {389}} },
+		"unknown field":        func(m *Manifest) { m.GatewayPortsByArg.Field = "nope" },
+		"target key unknown":   func(m *Manifest) { m.GatewayTargetArgs = []string{"nope"} },
+		"target key duplicate": func(m *Manifest) { m.GatewayTargetArgs = []string{"target", "target"} },
+		"target key not string": func(m *Manifest) {
+			m.GatewayTargetArgs = []string{"action"}
+		},
+		"non gateway target args": func(m *Manifest) { m.NetworkMode = "passthrough" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			cp := m
+			cp.GatewayPortsByArg = &GatewayPortsByArg{Field: m.GatewayPortsByArg.Field, Values: map[string][]int{}}
+			for k, v := range m.GatewayPortsByArg.Values {
+				cp.GatewayPortsByArg.Values[k] = append([]int(nil), v...)
+			}
+			cp.GatewayTargetArgs = append([]string(nil), m.GatewayTargetArgs...)
+			mutate(&cp)
+			require.Error(t, Validate(cp))
+		})
+	}
+
+	// gateway_target_args requires gateway mode even when ports are valid.
+	nonGateway := m
+	nonGateway.NetworkMode = "proxy"
+	nonGateway.GatewayProtocols = nil
+	nonGateway.GatewayPortsByArg = nil
+	require.ErrorContains(t, Validate(nonGateway), "gateway_target_args")
 }

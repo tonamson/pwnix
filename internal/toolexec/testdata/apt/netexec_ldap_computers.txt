@@ -1,0 +1,5 @@
+LDAP                     10.0.0.10       389    DC01             [*] Windows Server 2022 Build 20348 (name:DC01) (domain:corp.local)
+LDAP                     10.0.0.10       389    DC01             [*] Total records returned: 3
+LDAP                     10.0.0.10       389    DC01             DC01$
+LDAP                     10.0.0.10       389    DC01             WS01$
+LDAP                     10.0.0.10       389    DC01             SQL01$

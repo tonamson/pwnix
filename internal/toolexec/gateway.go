@@ -509,7 +509,6 @@ func gatewayArgPorts(manifest toolcatalog.Manifest, argsObj map[string]any) ([]i
 	}
 	return ports, nil
 }
-
 func gatewayPortProtocolsForArgs(manifest toolcatalog.Manifest, argsObj map[string]any) (map[int][]string, error) {
 	ports, ok, err := toolcatalog.GatewayPortsForArgs(manifest, argsObj)
 	if err != nil {
@@ -527,12 +526,12 @@ func gatewayPortProtocolsForArgs(manifest toolcatalog.Manifest, argsObj map[stri
 // manifests such as kerbrute take {domain,dc}, where dc is the network target.
 // Multiple distinct host targets are not supported by the single-target
 // controller and fail closed explicitly.
-func gatewayArgsTargetHost(argsObj map[string]any, targetHost string) error {
+func gatewayArgsTargetHost(manifest toolcatalog.Manifest, argsObj map[string]any, targetHost string) error {
 	targetHost = strings.TrimSpace(targetHost)
 	if targetHost == "" {
 		return errors.New("gateway requires a target host")
 	}
-	hosts, err := gatewayHostArgValues(argsObj)
+	hosts, err := gatewayHostArgValues(argsObj, gatewayTargetArgKeysForManifest(manifest))
 	if err != nil {
 		return err
 	}
@@ -561,10 +560,43 @@ func gatewayArgsTargetHost(argsObj map[string]any, targetHost string) error {
 	return nil
 }
 
-func gatewayHostArgValues(argsObj map[string]any) ([]string, error) {
-	keys := []string{"target", "targets", "host", "hosts", "dc"}
+// gatewayArrayTargetArgError rejects multiple distinct values in array-valued
+// target fields before the legacy gateway path compiles a policy. Scalar
+// companion targets (for example target+dc) remain allowed for Task 9.
+func gatewayArrayTargetArgError(argsObj map[string]any, keys []string) error {
+	for _, key := range keys {
+		raw, ok := argsObj[key]
+		if !ok || raw == nil {
+			continue
+		}
+		values, ok := raw.([]any)
+		if !ok {
+			continue
+		}
+		distinct := map[string]bool{}
+		for _, item := range values {
+			if s, ok := item.(string); ok && strings.TrimSpace(s) != "" {
+				distinct[normalizeGatewayHost(s)] = true
+			}
+		}
+		if len(distinct) > 1 {
+			list := make([]string, 0, len(distinct))
+			for value := range distinct {
+				list = append(list, value)
+			}
+			sort.Strings(list)
+			return fmt.Errorf("multi_target_gateway_unsupported: gateway policy supports one array target, got %s", strings.Join(list, ", "))
+		}
+	}
+	return nil
+}
+
+func gatewayHostArgValues(argsObj map[string]any, keys []string) ([]string, error) {
 	var out []string
 	for _, key := range keys {
+		if key == "domain" || key == "domains" {
+			continue // logical domain names are not network destinations
+		}
 		raw, ok := argsObj[key]
 		if !ok || raw == nil {
 			continue

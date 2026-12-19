@@ -74,12 +74,11 @@ var (
 
 func init() {
 	mustRegisterAPTParser("nmap-xml", parseNmapXMLOutput)
-	// Extension-only parser contracts: no Task 9 manifest references
-	// netexec-json or evil-winrm-text because pinned NetExec 1.5.1 has no
-	// --json flag and pinned evil-winrm 4.1 has no non-interactive command
-	// flag (see toolcatalog.APTSkippedManifests). They stay registered for a
-	// future pinned version that makes those manifests safe to enable.
+	// NetExec 1.5.1 has no --json flag, so netexec-json also consumes its
+	// stable text status lines (see parseNetExecJSONOutput). netexec-text is
+	// the explicit fallback registration for callers that request it.
 	mustRegisterAPTParser("netexec-json", parseNetExecJSONOutput)
+	mustRegisterAPTParser("netexec-text", parseNetExecTextOutput)
 	mustRegisterAPTParser("impacket-secretsdump", parseImpacketSecretsdumpOutput)
 	mustRegisterAPTParser("impacket-GetNPUsers", parseImpacketGetNPUsersOutput)
 	mustRegisterAPTParser("impacket-GetUserSPNs", parseImpacketGetUserSPNsOutput)
@@ -652,17 +651,80 @@ func parseNmapXMLOutput(input []byte, maxBytes int) (string, bool) {
 }
 
 // ---------------------------------------------------------------------------
-// NetExec JSON (extension-only parser contract; no Task 9 manifest references
-// this parser because pinned NetExec 1.5.1 has no --json output option)
+// NetExec (nxc)
+//
+// Pinned NetExec 1.5.1 has no --json output option (nxc/cli.py output options
+// are only --no-progress/--log/--verbose/--debug). The manifest therefore
+// consumes nxc's stable text status lines; netexec-json remains the manifest
+// parser name and also accepts a pre-normalized JSON document for fixtures and
+// future wrappers. Both paths emit the same whitelisted, bounded, secret-free
+// normalized schema.
 // ---------------------------------------------------------------------------
 
-type netexecParsed struct {
-	Parser    string   `json:"parser"`
-	Protocol  string   `json:"protocol,omitempty"`
-	Targets   []string `json:"targets,omitempty"`
-	Entries   []any    `json:"entries"`
-	Truncated bool     `json:"truncated"`
+const (
+	maxNetExecResults       = 200
+	maxNetExecUsers         = 500
+	maxNetExecGroups        = 500
+	maxNetExecComputers     = 500
+	maxNetExecShares        = 500
+	maxNetExecCommandOutput = 64 << 10
+)
+
+type netexecAuth struct {
+	Success  bool   `json:"success"`
+	Username string `json:"username,omitempty"`
+	Admin    bool   `json:"admin"`
+	Pwned    bool   `json:"pwned"`
 }
+
+type netexecShare struct {
+	Name        string `json:"name"`
+	Permissions string `json:"permissions,omitempty"`
+	Remark      string `json:"remark,omitempty"`
+}
+
+type netexecPasswordPolicy struct {
+	MinimumPasswordLength      string `json:"minimum_password_length,omitempty"`
+	PasswordHistoryLength      string `json:"password_history_length,omitempty"`
+	MaximumPasswordAge         string `json:"maximum_password_age,omitempty"`
+	MinimumPasswordAge         string `json:"minimum_password_age,omitempty"`
+	PasswordComplexityFlags    string `json:"password_complexity_flags,omitempty"`
+	ResetAccountLockoutCounter string `json:"reset_account_lockout_counter,omitempty"`
+	LockedAccountDuration      string `json:"locked_account_duration,omitempty"`
+	AccountLockoutThreshold    string `json:"account_lockout_threshold,omitempty"`
+	ForcedLogoffTime           string `json:"forced_logoff_time,omitempty"`
+}
+
+type netexecResult struct {
+	Target         string                 `json:"target"`
+	Hostname       string                 `json:"hostname,omitempty"`
+	Domain         string                 `json:"domain,omitempty"`
+	Signing        bool                   `json:"signing"`
+	SMBv1          bool                   `json:"smbv1"`
+	Users          []string               `json:"users,omitempty"`
+	Groups         []string               `json:"groups,omitempty"`
+	Computers      []string               `json:"computers,omitempty"`
+	Shares         []netexecShare         `json:"shares,omitempty"`
+	PasswordPolicy *netexecPasswordPolicy `json:"password_policy,omitempty"`
+	Auth           *netexecAuth           `json:"auth,omitempty"`
+	CommandOutput  string                 `json:"command_output,omitempty"`
+}
+
+type netexecParsed struct {
+	Parser    string          `json:"parser"`
+	Protocol  string          `json:"protocol,omitempty"`
+	Targets   []string        `json:"targets,omitempty"`
+	Results   []netexecResult `json:"results"`
+	Truncated bool            `json:"truncated"`
+}
+
+var (
+	netexecPrefixRe   = regexp.MustCompile(`^(SMB|LDAP|WINRM|MSSQL|SSH)\s+(\S+)\s+(\d+)\s+(\S+)\s+(?:\[([*+\-])\]\s?)?(.*)$`)
+	netexecHostInfoRe = regexp.MustCompile(`(?i)\(name:([^)\s]+)\).*\(domain:([^)\s]+)\).*\(signing:(True|False)\).*\((?:SMBv1):(True|False)\)`)
+	netexecDomainRe   = regexp.MustCompile(`(?i)\(domain:([^)\s]+)\)`)
+	netexecAuthDomRe  = regexp.MustCompile(`^([A-Za-z0-9._-]+)\\([^:[:space:]]+):(\S+)(.*)$`)
+	netexecAuthSSHRe  = regexp.MustCompile(`^([A-Za-z0-9._-]+):(\S+)(.*)$`)
+)
 
 func aptSanitizeJSONValue(v any, depth int, truncated *bool) any {
 	if depth > 16 {
@@ -725,7 +787,11 @@ func parseNetExecJSONOutput(input []byte, maxBytes int) (string, bool) {
 	if len(input) == 0 || len(input) > maxAptParserInputBytes || !utf8.Valid(input) {
 		return "", false
 	}
-	dec := json.NewDecoder(bytes.NewReader(input))
+	trimmed := bytes.TrimSpace(input)
+	if len(trimmed) == 0 || (trimmed[0] != '{' && trimmed[0] != '[') {
+		return parseNetExecText(input, maxBytes, "netexec-json")
+	}
+	dec := json.NewDecoder(bytes.NewReader(trimmed))
 	dec.UseNumber()
 	var raw any
 	if err := dec.Decode(&raw); err != nil {
@@ -735,49 +801,548 @@ func parseNetExecJSONOutput(input []byte, maxBytes int) (string, bool) {
 	if err := dec.Decode(&extra); err != io.EOF {
 		return "", false
 	}
-	out := netexecParsed{Parser: "netexec-json", Entries: []any{}}
+	out := netexecParsed{Parser: "netexec-json", Results: []netexecResult{}}
+	var doc map[string]any
 	switch typed := raw.(type) {
 	case map[string]any:
-		if proto, ok := typed["protocol"].(string); ok {
-			out.Protocol = cleanParsedText(proto, 32)
-		}
-		if targets, ok := typed["targets"].([]any); ok {
-			for i, rawTarget := range targets {
-				if i >= 16 {
-					out.Truncated = true
-					break
-				}
-				if s, ok := rawTarget.(string); ok {
-					out.Targets = append(out.Targets, cleanParsedText(s, 253))
-				}
-			}
-		}
-		if entries, ok := typed["entries"].([]any); ok {
-			for i, entry := range entries {
-				if i >= 200 {
-					out.Truncated = true
-					break
-				}
-				out.Entries = append(out.Entries, aptSanitizeJSONValue(entry, 0, &out.Truncated))
-			}
-		} else {
-			safe := aptSanitizeJSONValue(typed, 0, &out.Truncated)
-			out.Entries = append(out.Entries, safe)
-		}
+		doc = typed
 	case []any:
-		for i, entry := range typed {
-			if i >= 200 {
+		doc = map[string]any{"results": typed}
+	default:
+		return "", false
+	}
+	if proto, ok := doc["protocol"].(string); ok {
+		out.Protocol = cleanParsedText(proto, 32)
+	}
+	if targets, ok := doc["targets"].([]any); ok {
+		for i, rawTarget := range targets {
+			if i >= 16 {
 				out.Truncated = true
 				break
 			}
-			out.Entries = append(out.Entries, aptSanitizeJSONValue(entry, 0, &out.Truncated))
+			if s, ok := rawTarget.(string); ok {
+				out.Targets = append(out.Targets, cleanParsedText(s, 253))
+			}
 		}
-	default:
+	}
+	rawResults, _ := doc["results"].([]any)
+	if len(rawResults) == 0 {
+		// Accept the M6/pre-normalized {"entries":[...]} shape.
+		rawResults, _ = doc["entries"].([]any)
+	}
+	if len(rawResults) == 0 {
+		if _, ok := doc["results"]; !ok {
+			return "", false
+		}
+	}
+	for i, item := range rawResults {
+		if i >= maxNetExecResults {
+			out.Truncated = true
+			break
+		}
+		entry, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		result, ok := netexecResultFromJSON(entry, &out.Truncated)
+		if !ok {
+			continue
+		}
+		out.Results = append(out.Results, result)
+	}
+	if len(out.Results) == 0 {
 		return "", false
+	}
+	if len(out.Targets) == 0 {
+		for _, result := range out.Results {
+			if result.Target != "" {
+				out.Targets = append(out.Targets, result.Target)
+			}
+		}
 	}
 	return aptMarshalNormalized("netexec-json", out)
 }
 
+func netexecResultFromJSON(entry map[string]any, truncated *bool) (netexecResult, bool) {
+	var out netexecResult
+	if s, ok := entry["target"].(string); ok {
+		out.Target = cleanParsedText(s, 253)
+	}
+	if s, ok := entry["host"].(string); ok && out.Target == "" {
+		out.Target = cleanParsedText(s, 253)
+	}
+	if out.Target == "" {
+		return netexecResult{}, false
+	}
+	if s, ok := entry["hostname"].(string); ok {
+		out.Hostname = cleanParsedText(s, 253)
+	}
+	if s, ok := entry["domain"].(string); ok {
+		out.Domain = cleanParsedText(s, 253)
+	}
+	out.Signing, _ = entry["signing"].(bool)
+	out.SMBv1, _ = entry["smbv1"].(bool)
+	if users, ok := entry["users"].([]any); ok {
+		seen := map[string]bool{}
+		for _, raw := range users {
+			s, ok := raw.(string)
+			if !ok {
+				continue
+			}
+			user := cleanParsedText(s, 256)
+			if user == "" || seen[user] {
+				continue
+			}
+			seen[user] = true
+			if len(out.Users) >= maxNetExecUsers {
+				*truncated = true
+				break
+			}
+			out.Users = append(out.Users, user)
+		}
+	}
+	if shares, ok := entry["shares"].([]any); ok {
+		for _, raw := range shares {
+			m, ok := raw.(map[string]any)
+			if !ok {
+				continue
+			}
+			name, _ := m["name"].(string)
+			name = cleanParsedText(name, 256)
+			if name == "" {
+				continue
+			}
+			perms, _ := m["permissions"].(string)
+			remark, _ := m["remark"].(string)
+			if len(out.Shares) >= maxNetExecShares {
+				*truncated = true
+				break
+			}
+			out.Shares = append(out.Shares, netexecShare{
+				Name: name, Permissions: cleanParsedText(perms, 128), Remark: cleanParsedText(remark, 256),
+			})
+		}
+	}
+	if groups, ok := entry["groups"].([]any); ok {
+		out.Groups = netexecJSONStringList(groups, maxNetExecGroups, truncated)
+	}
+	if computers, ok := entry["computers"].([]any); ok {
+		out.Computers = netexecJSONStringList(computers, maxNetExecComputers, truncated)
+	}
+	if policy, ok := entry["password_policy"].(map[string]any); ok {
+		p := &netexecPasswordPolicy{}
+		p.MinimumPasswordLength = netexecJSONScalar(policy["minimum_password_length"])
+		p.PasswordHistoryLength = netexecJSONScalar(policy["password_history_length"])
+		p.MaximumPasswordAge = netexecJSONScalar(policy["maximum_password_age"])
+		p.MinimumPasswordAge = netexecJSONScalar(policy["minimum_password_age"])
+		p.PasswordComplexityFlags = netexecJSONScalar(policy["password_complexity_flags"])
+		p.ResetAccountLockoutCounter = netexecJSONScalar(policy["reset_account_lockout_counter"])
+		p.LockedAccountDuration = netexecJSONScalar(policy["locked_account_duration"])
+		p.AccountLockoutThreshold = netexecJSONScalar(policy["account_lockout_threshold"])
+		p.ForcedLogoffTime = netexecJSONScalar(policy["forced_logoff_time"])
+		out.PasswordPolicy = p
+	}
+	if auth, ok := entry["auth"].(map[string]any); ok {
+		a := &netexecAuth{}
+		a.Success, _ = auth["success"].(bool)
+		a.Admin, _ = auth["admin"].(bool)
+		a.Pwned, _ = auth["pwned"].(bool)
+		if s, ok := auth["username"].(string); ok {
+			a.Username = cleanParsedText(s, 128)
+		}
+		out.Auth = a
+	}
+	if s, ok := entry["command_output"].(string); ok {
+		out.CommandOutput, *truncated = netexecCleanCommandOutput(s)
+	}
+	return out, true
+}
+
+func netexecJSONStringList(raw []any, limit int, truncated *bool) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, item := range raw {
+		s, ok := item.(string)
+		if !ok {
+			continue
+		}
+		value := cleanParsedText(s, 256)
+		if value == "" || seen[value] {
+			continue
+		}
+		seen[value] = true
+		if len(out) >= limit {
+			*truncated = true
+			break
+		}
+		out = append(out, value)
+	}
+	return out
+}
+
+func netexecJSONScalar(raw any) string {
+	switch value := raw.(type) {
+	case string:
+		return cleanParsedText(value, 128)
+	case json.Number:
+		return cleanParsedText(value.String(), 128)
+	case float64:
+		return cleanParsedText(fmt.Sprintf("%g", value), 128)
+	case bool:
+		return fmt.Sprintf("%t", value)
+	default:
+		return ""
+	}
+}
+
+type netexecTextState struct {
+	section string
+	command bool
+}
+
+func netexecStripLine(raw string) string {
+	line := aptStripANSI(raw)
+	line = strings.TrimRight(line, "\r")
+	return strings.Map(func(r rune) rune {
+		if r == 0 || (r < 0x20 && r != '\t') || r == 0x7f {
+			return ' '
+		}
+		return r
+	}, line)
+}
+
+func netexecCleanCommandOutput(raw string) (string, bool) {
+	raw = strings.ToValidUTF8(raw, "")
+	raw = aptStripANSI(raw)
+	raw = strings.ReplaceAll(raw, "\x00", "")
+	raw = intel.RedactSecrets(raw, nil)
+	lines := strings.Split(raw, "\n")
+	out := make([]string, 0, len(lines))
+	for _, line := range lines {
+		line = strings.TrimRight(line, "\r")
+		line = strings.Map(func(r rune) rune {
+			if r == '\t' {
+				return ' '
+			}
+			if r < 0x20 || r == 0x7f {
+				return -1
+			}
+			return r
+		}, line)
+		out = append(out, line)
+	}
+	joined := strings.TrimSpace(strings.Join(out, "\n"))
+	truncated := len(joined) > maxNetExecCommandOutput
+	if truncated {
+		joined = truncateUTF8Bytes(joined, maxNetExecCommandOutput)
+	}
+	return joined, truncated
+}
+
+func netexecFixedField(line string, start, end int) string {
+	if start >= len(line) {
+		return ""
+	}
+	if end > len(line) {
+		end = len(line)
+	}
+	return strings.TrimSpace(line[start:end])
+}
+
+func parseNetExecTextOutput(input []byte, maxBytes int) (string, bool) {
+	return parseNetExecText(input, maxBytes, "netexec-text")
+}
+
+func parseNetExecText(input []byte, maxBytes int, parserName string) (string, bool) {
+	_ = maxBytes
+	if len(input) == 0 || len(input) > maxAptParserInputBytes || !utf8.Valid(input) {
+		return "", false
+	}
+	data := input
+	truncated := false
+	if len(data) > maxAptTextInputBytes {
+		data = data[:maxAptTextInputBytes]
+		truncated = true
+	}
+	rawLines := strings.Split(string(data), "\n")
+	if len(rawLines) > maxAptTextLines*10 {
+		rawLines = rawLines[:maxAptTextLines*10]
+		truncated = true
+	}
+	out := netexecParsed{Parser: parserName, Results: []netexecResult{}}
+	index := map[string]int{}
+	states := map[string]*netexecTextState{}
+	recognized := false
+	seenTargets := 0
+	for _, raw := range rawLines {
+		line := netexecStripLine(raw)
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		m := netexecPrefixRe.FindStringSubmatch(line)
+		if m == nil {
+			continue
+		}
+		proto := strings.ToLower(m[1])
+		target := cleanParsedText(m[2], 253)
+		hostname := cleanParsedText(m[4], 253)
+		tag := m[5]
+		msg := m[6]
+		state, exists := states[target]
+		if !exists {
+			if seenTargets >= 16 {
+				truncated = true
+				continue
+			}
+			seenTargets++
+			state = &netexecTextState{}
+			states[target] = state
+			index[target] = len(out.Results)
+			out.Results = append(out.Results, netexecResult{Target: target})
+			out.Targets = append(out.Targets, target)
+			if out.Protocol == "" {
+				out.Protocol = proto
+			}
+		}
+		result := &out.Results[index[target]]
+		if result.Hostname == "" && hostname != "NONE" {
+			result.Hostname = hostname
+		}
+		if domain := netexecDomainRe.FindStringSubmatch(msg); domain != nil {
+			result.Domain = cleanParsedText(domain[1], 253)
+		}
+		if info := netexecHostInfoRe.FindStringSubmatch(msg); info != nil {
+			if result.Hostname == "" && !strings.EqualFold(info[1], "NONE") {
+				result.Hostname = cleanParsedText(info[1], 253)
+			}
+			if result.Domain == "" {
+				result.Domain = cleanParsedText(info[2], 253)
+			}
+			result.Signing = strings.EqualFold(info[3], "True")
+			result.SMBv1 = strings.EqualFold(info[4], "True")
+			recognized = true
+		}
+		switch tag {
+		case "*":
+			state.command = false
+			switch {
+			case strings.Contains(msg, "Enumerated shares"):
+				state.section = "shares"
+			case strings.Contains(msg, "Total records returned"):
+				if strings.Contains(strings.ToLower(msg), "user") {
+					state.section = "users"
+				} else {
+					state.section = "computers"
+				}
+			case strings.Contains(msg, "Enumerating with SAMRPC protocol"),
+				strings.Contains(msg, "Enumerated") && strings.Contains(msg, "user"):
+				state.section = "users"
+			}
+		case "+":
+			state.command = false
+			if strings.Contains(msg, "Dumping password info for domain") {
+				state.section = "passpol"
+				result.PasswordPolicy = &netexecPasswordPolicy{}
+				recognized = true
+				continue
+			}
+			if strings.Contains(msg, "Executed command") {
+				state.command = true
+				state.section = ""
+				recognized = true
+				continue
+			}
+			if strings.HasPrefix(msg, "Enumerated ") {
+				switch {
+				case strings.Contains(msg, "user"):
+					state.section = "users"
+				case strings.Contains(msg, "group"):
+					state.section = "groups"
+				case strings.Contains(msg, "computer"):
+					state.section = "computers"
+				}
+			}
+			if netexecParseAuthLine(result, proto, msg, true) {
+				recognized = true
+			}
+		case "-":
+			state.command = false
+			if netexecParseAuthLine(result, proto, msg, false) {
+				recognized = true
+			}
+		default:
+			if state.command {
+				consumer := strings.TrimSpace(msg)
+				if consumer != "" {
+					existing := strings.TrimSpace(result.CommandOutput)
+					if existing == "" {
+						result.CommandOutput = consumer
+					} else if len(existing) < maxNetExecCommandOutput {
+						result.CommandOutput = existing + "\n" + consumer
+					}
+					if len(result.CommandOutput) > maxNetExecCommandOutput {
+						result.CommandOutput = truncateUTF8Bytes(result.CommandOutput, maxNetExecCommandOutput)
+						truncated = true
+					}
+					recognized = true
+				}
+				continue
+			}
+			trimmed := strings.TrimSpace(msg)
+			if strings.Contains(trimmed, "-Username-") || strings.Contains(trimmed, "-BadPW-") {
+				state.section = "users"
+				continue
+			}
+			if strings.Contains(trimmed, "-Group-") {
+				state.section = "groups"
+				continue
+			}
+			switch state.section {
+			case "shares":
+				if strings.Contains(msg, "Permissions") || strings.HasPrefix(strings.TrimSpace(msg), "-----") {
+					continue
+				}
+				name := netexecFixedField(msg, 0, 15)
+				if name == "" || name == "Share" {
+					continue
+				}
+				if len(result.Shares) >= maxNetExecShares {
+					truncated = true
+					continue
+				}
+				result.Shares = append(result.Shares, netexecShare{
+					Name:        cleanParsedText(name, 256),
+					Permissions: cleanParsedText(netexecFixedField(msg, 15, 30), 128),
+					Remark:      cleanParsedText(netexecFixedField(msg, 30, len(msg)), 256),
+				})
+				recognized = true
+			case "users":
+				if trimmed == "" {
+					continue
+				}
+				var name string
+				if len(trimmed) >= 30 {
+					name = netexecFixedField(msg, 0, 30)
+				} else {
+					fields := strings.Fields(trimmed)
+					if len(fields) == 0 {
+						continue
+					}
+					name = fields[0]
+				}
+				if name == "" || strings.HasPrefix(name, "-") {
+					continue
+				}
+				if len(result.Users) >= maxNetExecUsers {
+					truncated = true
+					continue
+				}
+				result.Users = append(result.Users, cleanParsedText(name, 256))
+				recognized = true
+			case "groups":
+				name := netexecFixedField(msg, 0, 40)
+				if name == "" || strings.HasPrefix(name, "-") {
+					continue
+				}
+				if len(result.Groups) >= maxNetExecGroups {
+					truncated = true
+					continue
+				}
+				result.Groups = append(result.Groups, cleanParsedText(name, 256))
+				recognized = true
+			case "computers":
+				if trimmed == "" {
+					continue
+				}
+				name := strings.Fields(trimmed)[0]
+				if len(result.Computers) >= maxNetExecComputers {
+					truncated = true
+					continue
+				}
+				result.Computers = append(result.Computers, cleanParsedText(name, 253))
+				recognized = true
+			case "passpol":
+				if result.PasswordPolicy == nil {
+					result.PasswordPolicy = &netexecPasswordPolicy{}
+				}
+				if netexecSetPasswordPolicy(result.PasswordPolicy, trimmed) {
+					recognized = true
+				}
+			}
+		}
+	}
+	if !recognized || len(out.Results) == 0 {
+		return "", false
+	}
+	out.Truncated = truncated
+	return aptMarshalNormalized("netexec-json", out)
+}
+
+func netexecSetPasswordPolicy(policy *netexecPasswordPolicy, line string) bool {
+	label, value, ok := strings.Cut(line, ":")
+	if !ok {
+		return false
+	}
+	value = cleanParsedText(strings.TrimSpace(value), 128)
+	switch strings.ToLower(strings.TrimSpace(label)) {
+	case "minimum password length":
+		policy.MinimumPasswordLength = value
+	case "password history length":
+		policy.PasswordHistoryLength = value
+	case "maximum password age":
+		policy.MaximumPasswordAge = value
+	case "minimum password age":
+		policy.MinimumPasswordAge = value
+	case "password complexity flags":
+		policy.PasswordComplexityFlags = value
+	case "reset account lockout counter":
+		policy.ResetAccountLockoutCounter = value
+	case "locked account duration":
+		policy.LockedAccountDuration = value
+	case "account lockout threshold":
+		policy.AccountLockoutThreshold = value
+	case "forced log off time", "forced logoff time":
+		policy.ForcedLogoffTime = value
+	default:
+		return false
+	}
+	return value != ""
+}
+
+func netexecParseAuthLine(result *netexecResult, protocol, msg string, success bool) bool {
+	m := netexecAuthDomRe.FindStringSubmatch(msg)
+	domain := ""
+	user := ""
+	if m != nil {
+		domain = m[1]
+		user = m[2]
+	} else if protocol == "ssh" {
+		if m = netexecAuthSSHRe.FindStringSubmatch(msg); m == nil {
+			return false
+		}
+		user = m[1]
+	}
+	if user == "" {
+		return false
+	}
+	auth := &netexecAuth{Success: success, Username: cleanParsedText(user, 128)}
+	rest := ""
+	if len(m) > 0 {
+		rest = m[len(m)-1]
+	}
+	if strings.Contains(rest, "Pwn3d!") {
+		auth.Admin = true
+		auth.Pwned = true
+	}
+	if result.Domain == "" && domain != "" {
+		result.Domain = cleanParsedText(domain, 253)
+	}
+	result.Auth = auth
+	return true
+}
+
+// ---------------------------------------------------------------------------
+// Impacket parsers
 // ---------------------------------------------------------------------------
 // Impacket parsers
 // ---------------------------------------------------------------------------

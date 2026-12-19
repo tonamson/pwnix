@@ -3,6 +3,7 @@ package toolexec
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -101,13 +102,28 @@ func TestNetExecJSONParserStrictAndRedacted(t *testing.T) {
 	require.True(t, json.Valid([]byte(out)))
 	require.NotContains(t, out, "NetExecFixtureSecret")
 	require.NotContains(t, out, "31d6cfe0d16ae931b73c59d7e0c089c0")
-	require.Contains(t, out, "[REDACTED]")
 	var parsed netexecParsed
 	require.NoError(t, json.Unmarshal([]byte(out), &parsed))
 	require.Equal(t, "netexec-json", parsed.Parser)
 	require.Equal(t, "smb", parsed.Protocol)
 	require.Equal(t, []string{"10.0.0.5"}, parsed.Targets)
-	require.Len(t, parsed.Entries, 1)
+	require.Len(t, parsed.Results, 1)
+	require.Equal(t, "10.0.0.5", parsed.Results[0].Target)
+	require.Equal(t, "DC01", parsed.Results[0].Hostname)
+	require.Equal(t, "corp.local", parsed.Results[0].Domain)
+	require.True(t, parsed.Results[0].Signing)
+	require.False(t, parsed.Results[0].SMBv1)
+	require.Equal(t, []string{"alice"}, parsed.Results[0].Users)
+	require.Equal(t, []string{"Domain Users", "Domain Admins"}, parsed.Results[0].Groups)
+	require.Equal(t, []string{"WS01$", "SQL01$"}, parsed.Results[0].Computers)
+	require.NotNil(t, parsed.Results[0].PasswordPolicy)
+	require.Equal(t, "7", parsed.Results[0].PasswordPolicy.MinimumPasswordLength)
+	require.Len(t, parsed.Results[0].Shares, 2)
+	require.Equal(t, "IPC$", parsed.Results[0].Shares[0].Name)
+	require.Equal(t, "READ", parsed.Results[0].Shares[0].Permissions)
+	require.NotNil(t, parsed.Results[0].Auth)
+	require.True(t, parsed.Results[0].Auth.Success)
+	require.True(t, parsed.Results[0].Auth.Pwned)
 
 	for _, bad := range [][]byte{
 		[]byte(`{`),
@@ -132,8 +148,158 @@ func TestNetExecJSONParserStrictAndRedacted(t *testing.T) {
 	require.True(t, ok)
 	require.NoError(t, json.Unmarshal([]byte(out), &parsed))
 	require.True(t, parsed.Truncated)
-	require.LessOrEqual(t, len(parsed.Entries), 200)
+	require.LessOrEqual(t, len(parsed.Results), maxNetExecResults)
 	require.NotContains(t, out, "secret")
+}
+
+func TestParseNetExecFixtures(t *testing.T) {
+	authOut, ok := ParseToolOutput("netexec-json", readTestFixture(t, "apt/netexec_auth.txt"), parsedOutputDefaultMaxBytes)
+	require.True(t, ok)
+	require.True(t, json.Valid([]byte(authOut)))
+	require.NotContains(t, authOut, "NetExecFixtureSecret")
+	var parsed netexecParsed
+	require.NoError(t, json.Unmarshal([]byte(authOut), &parsed))
+	require.Equal(t, "netexec-json", parsed.Parser)
+	require.Equal(t, "smb", parsed.Protocol)
+	require.Len(t, parsed.Results, 1)
+	result := parsed.Results[0]
+	require.Equal(t, "10.0.0.5", result.Target)
+	require.Equal(t, "DC01", result.Hostname)
+	require.Equal(t, "corp.local", result.Domain)
+	require.True(t, result.Signing)
+	require.False(t, result.SMBv1)
+	require.NotNil(t, result.Auth)
+	require.True(t, result.Auth.Success)
+	require.Equal(t, "alice", result.Auth.Username)
+	require.True(t, result.Auth.Admin)
+	require.True(t, result.Auth.Pwned)
+	require.Len(t, result.Shares, 2)
+	require.Equal(t, "IPC$", result.Shares[0].Name)
+	require.Equal(t, "Remote IPC", result.Shares[0].Remark)
+
+	execOut, ok := ParseToolOutput("netexec-text", readTestFixture(t, "apt/netexec_winrm_exec.txt"), parsedOutputDefaultMaxBytes)
+	require.True(t, ok)
+	require.True(t, json.Valid([]byte(execOut)))
+	require.NotContains(t, execOut, "NetExecFixtureSecret")
+	parsed = netexecParsed{}
+	require.NoError(t, json.Unmarshal([]byte(execOut), &parsed))
+	require.Equal(t, "netexec-text", parsed.Parser)
+	require.Equal(t, "winrm", parsed.Protocol)
+	require.Len(t, parsed.Results, 1)
+	result = parsed.Results[0]
+	require.Equal(t, "10.0.0.6", result.Target)
+	require.Equal(t, "DC02", result.Hostname)
+	require.Equal(t, "corp.local", result.Domain)
+	require.NotNil(t, result.Auth)
+	require.True(t, result.Auth.Pwned)
+	require.Contains(t, result.CommandOutput, "nt authority\\system")
+	require.Contains(t, result.CommandOutput, "hostname: DC02")
+
+	// Non-NetExec and empty inputs fail closed so the executor can fall back
+	// to a sanitized bounded snippet.
+	for _, bad := range [][]byte{
+		[]byte(``),
+		[]byte("not nxc output\n"),
+		[]byte{0xff, 0xfe, 0x00},
+	} {
+		out, ok := ParseToolOutput("netexec-json", bad, parsedOutputDefaultMaxBytes)
+		require.False(t, ok, string(bad))
+		require.Empty(t, out)
+	}
+
+	// More than 500 users is truncated and bounded.
+	var many strings.Builder
+	many.WriteString("SMB  10.0.0.5  445  DC01  [*] Enumerated 600 local users: CORP\n")
+	for i := 0; i < 600; i++ {
+		many.WriteString("SMB  10.0.0.5  445  DC01  ")
+		many.WriteString(fmt.Sprintf("%-30s%-20s%-8s%s\n", fmt.Sprintf("user%03d", i), "never", "0", "fixture"))
+	}
+	out, ok := ParseToolOutput("netexec-json", []byte(many.String()), 2<<20)
+	require.True(t, ok)
+	parsed = netexecParsed{}
+	require.NoError(t, json.Unmarshal([]byte(out), &parsed))
+	require.True(t, parsed.Truncated)
+	require.Len(t, parsed.Results[0].Users, maxNetExecUsers)
+
+	// LDAP groups: the pinned 1.5.1 output is a -Group- header followed by
+	// untagged fixed-column rows.
+	groupsOut, ok := ParseToolOutput("netexec-json", readTestFixture(t, "apt/netexec_ldap_groups.txt"), parsedOutputDefaultMaxBytes)
+	require.True(t, ok)
+	parsed = netexecParsed{}
+	require.NoError(t, json.Unmarshal([]byte(groupsOut), &parsed))
+	require.Len(t, parsed.Results, 1)
+	require.Equal(t, []string{"Domain Users", "Domain Admins", "Helpdesk Operators"}, parsed.Results[0].Groups)
+	require.Empty(t, parsed.Results[0].Users)
+
+	// LDAP computers: "Total records returned" followed by untagged rows.
+	computersOut, ok := ParseToolOutput("netexec-json", readTestFixture(t, "apt/netexec_ldap_computers.txt"), parsedOutputDefaultMaxBytes)
+	require.True(t, ok)
+	parsed = netexecParsed{}
+	require.NoError(t, json.Unmarshal([]byte(computersOut), &parsed))
+	require.Equal(t, []string{"DC01$", "WS01$", "SQL01$"}, parsed.Results[0].Computers)
+
+	// LDAP password policy is normalized rather than discarded.
+	policyOut, ok := ParseToolOutput("netexec-json", readTestFixture(t, "apt/netexec_ldap_passpol.txt"), parsedOutputDefaultMaxBytes)
+	require.True(t, ok)
+	parsed = netexecParsed{}
+	require.NoError(t, json.Unmarshal([]byte(policyOut), &parsed))
+	policy := parsed.Results[0].PasswordPolicy
+	require.NotNil(t, policy)
+	require.Equal(t, "7", policy.MinimumPasswordLength)
+	require.Equal(t, "24", policy.PasswordHistoryLength)
+	require.Equal(t, "000001", policy.PasswordComplexityFlags)
+	require.Equal(t, "5", policy.AccountLockoutThreshold)
+	require.Equal(t, "Not Set", policy.ForcedLogoffTime)
+
+	// MSSQL auth and SSH pwned detection (including a password that merely
+	// contains the Pwn3d substring and must not set admin/pwned).
+	mssqlOut, ok := ParseToolOutput("netexec-json", readTestFixture(t, "apt/netexec_mssql.txt"), parsedOutputDefaultMaxBytes)
+	require.True(t, ok)
+	parsed = netexecParsed{}
+	require.NoError(t, json.Unmarshal([]byte(mssqlOut), &parsed))
+	require.NotNil(t, parsed.Results[0].Auth)
+	require.True(t, parsed.Results[0].Auth.Success)
+	require.True(t, parsed.Results[0].Auth.Pwned)
+
+	sshOut, ok := ParseToolOutput("netexec-json", readTestFixture(t, "apt/netexec_ssh.txt"), parsedOutputDefaultMaxBytes)
+	require.True(t, ok)
+	require.NotContains(t, sshOut, "NetExecFixtureSecret")
+	parsed = netexecParsed{}
+	require.NoError(t, json.Unmarshal([]byte(sshOut), &parsed))
+	require.Len(t, parsed.Results, 2)
+	require.True(t, parsed.Results[0].Auth.Pwned)
+	require.True(t, parsed.Results[0].Auth.Admin)
+	require.False(t, parsed.Results[1].Auth.Pwned)
+	require.False(t, parsed.Results[1].Auth.Admin)
+	require.Equal(t, "bob", parsed.Results[1].Auth.Username)
+
+	// More than 500 shares is truncated and bounded.
+	var shares strings.Builder
+	shares.WriteString("SMB  10.0.0.5  445  DC01  [*] Enumerated shares\n")
+	for i := 0; i < 600; i++ {
+		shares.WriteString("SMB  10.0.0.5  445  DC01  ")
+		shares.WriteString(fmt.Sprintf("%-15s %-15s %s\n", fmt.Sprintf("share%03d", i), "READ", "fixture"))
+	}
+	out, ok = ParseToolOutput("netexec-json", []byte(shares.String()), 2<<20)
+	require.True(t, ok)
+	parsed = netexecParsed{}
+	require.NoError(t, json.Unmarshal([]byte(out), &parsed))
+	require.True(t, parsed.Truncated)
+	require.Len(t, parsed.Results[0].Shares, maxNetExecShares)
+
+	// Oversize command output sets truncated and is bounded.
+	var command strings.Builder
+	command.WriteString("WINRM  10.0.0.6  5985  DC02  [*] Windows Server 2019\n")
+	command.WriteString("WINRM  10.0.0.6  5985  DC02  [+] Executed command via cmd\n")
+	command.WriteString("WINRM  10.0.0.6  5985  DC02  ")
+	command.WriteString(strings.Repeat("A", maxNetExecCommandOutput+1024))
+	command.WriteString("\n")
+	out, ok = ParseToolOutput("netexec-json", []byte(command.String()), 2<<20)
+	require.True(t, ok)
+	parsed = netexecParsed{}
+	require.NoError(t, json.Unmarshal([]byte(out), &parsed))
+	require.True(t, parsed.Truncated)
+	require.LessOrEqual(t, len(parsed.Results[0].CommandOutput), maxNetExecCommandOutput)
 }
 
 func TestImpacketParsersFixturesRedactSecrets(t *testing.T) {
@@ -649,7 +815,7 @@ func TestAPTParserRegistryDuplicateFailClosed(t *testing.T) {
 func TestAPTManifestImageRegistryChecksum(t *testing.T) {
 	spec, ok := sandbox.LookupToolImage("rt-tools-apt:local")
 	require.True(t, ok, "rt-tools-apt:local must be registered in the lazy tool image registry")
-	for _, name := range []string{"nmap_scan", "impacket_action", "bloodhound_collect", "certipy_action", "kerbrute_enum", "winrm_powershell"} {
+	for _, name := range []string{"nmap_scan", "netexec_action", "impacket_action", "bloodhound_collect", "certipy_action", "kerbrute_enum", "winrm_powershell"} {
 		m, ok := toolcatalog.Get(name)
 		require.True(t, ok, name)
 		require.Equal(t, spec.ImageRef, m.Image, name)
@@ -669,9 +835,11 @@ func TestAPTParserSelectionAndManifestParsers(t *testing.T) {
 		require.Equal(t, want, outputParserForToolWithArgs("impacket_action", map[string]any{"action": action}), action)
 	}
 	require.Equal(t, "nmap-xml", outputParserForTool("nmap_scan"))
+	require.Equal(t, "netexec-json", outputParserForTool("netexec_action"))
 
 	for name, fixture := range map[string]string{
 		"nmap_scan":          "nmap.xml",
+		"netexec_action":     "netexec.json",
 		"impacket_action":    "impacket_secretsdump.txt",
 		"bloodhound_collect": "bloodhound.txt",
 		"certipy_action":     "certipy.json",

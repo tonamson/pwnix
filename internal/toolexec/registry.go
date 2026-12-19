@@ -101,8 +101,14 @@ func parseToolOutput(parserName string, stdout []byte, maxBytes int, redactor in
 	}
 	input := stdout
 	if redactor != nil && !parserOwnsSecretRedaction(parserName) {
-		input = []byte(intel.RedactSecrets(string(input), nil))
-		input = redactor.RedactBytes(input)
+		if parserName != "netexec-json" && parserName != "netexec-text" {
+			// NetExec's text lines place the attempted DOMAIN\user:secret in the
+			// same token the parser must recognize; pre-redacting the input would
+			// erase the principal and lose auth facts. The netexec parsers never
+			// copy the secret field and the parsed output is post-redacted below.
+			input = []byte(intel.RedactSecrets(string(input), nil))
+			input = redactor.RedactBytes(input)
+		}
 	}
 	var (
 		out string

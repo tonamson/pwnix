@@ -1,0 +1,5 @@
+WINRM                    10.0.0.6        5985   DC02             [*] Windows Server 2019 Build 17763 (name:DC02) (domain:corp.local)
+WINRM                    10.0.0.6        5985   DC02             [+] CORP\bob:NetExecFixtureSecret! (Pwn3d!)
+WINRM                    10.0.0.6        5985   DC02             [+] Executed command via cmd
+WINRM                    10.0.0.6        5985   DC02             nt authority\system
+WINRM                    10.0.0.6        5985   DC02               hostname: DC02

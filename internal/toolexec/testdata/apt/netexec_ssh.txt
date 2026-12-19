@@ -1,0 +1,4 @@
+SSH                      10.0.0.8        22     linux01          [*] SSH-2.0-OpenSSH_9.6
+SSH                      10.0.0.8        22     linux01          [+] root:NetExecFixtureSecret! (Pwn3d!) [root]
+SSH                      10.0.0.9        22     linux02          [*] SSH-2.0-OpenSSH_9.6
+SSH                      10.0.0.9        22     linux02          [+] bob:plain(Pwn3d!)text (no pwned marker)

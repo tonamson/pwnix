@@ -1,0 +1,11 @@
+LDAP                     10.0.0.10       389    DC01             [*] Windows Server 2022 Build 20348 (name:DC01) (domain:corp.local)
+LDAP                     10.0.0.10       389    DC01             [+] Dumping password info for domain: corp.local
+LDAP                     10.0.0.10       389    DC01             Minimum password length: 7
+LDAP                     10.0.0.10       389    DC01             Password history length: 24
+LDAP                     10.0.0.10       389    DC01             Maximum password age: 42 days, 22 hours, 30 minutes
+LDAP                     10.0.0.10       389    DC01             Minimum password age: 1 day
+LDAP                     10.0.0.10       389    DC01             Password Complexity Flags: 000001
+LDAP                     10.0.0.10       389    DC01             Reset Account Lockout Counter: 30 minutes
+LDAP                     10.0.0.10       389    DC01             Locked Account Duration: 30 minutes
+LDAP                     10.0.0.10       389    DC01             Account Lockout Threshold: 5
+LDAP                     10.0.0.10       389    DC01             Forced Log off Time: Not Set

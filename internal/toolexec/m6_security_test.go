@@ -50,6 +50,8 @@ func m6BaseArgs(t *testing.T, name string) map[string]any {
 		return map[string]any{"input_artifact_id": "artifact-1"}
 	case "impacket_action":
 		return map[string]any{"action": "secretsdump", "target": "172.31.240.10", "credential_ref": "cred-1"}
+	case "netexec_action":
+		return map[string]any{"protocol": "smb", "targets": []any{"172.31.240.10"}, "action": "enum_shares"}
 	case "bloodhound_collect":
 		return map[string]any{"domain": "example.com", "credential_ref": "cred-1"}
 	case "certipy_action":
@@ -555,4 +557,50 @@ func TestM6ManifestLicenseAndMetadata(t *testing.T) {
 		require.NotEmpty(t, skip.Name)
 		require.NotEmpty(t, skip.Reason)
 	}
+}
+
+func TestM6NetExecNormalizedOutputNoSecretSentinel(t *testing.T) {
+	const password = "m6-netexec-sentinel-9921"
+	m, ok := toolcatalog.Get("netexec_action")
+	require.True(t, ok)
+	withGatewayManifest(t, m)
+	h, _, _, _ := setupGatewayHarness(t)
+	h.scopeRules = []domain.ScopeRule{{
+		ID: "rule-netexec", EngagementID: testEngagementID,
+		Type: domain.ScopeIP, Value: "10.20.30.40", Ports: "445",
+		CreatedAt: h.clock.Now(),
+	}}
+	h.ex.CredentialResolver = &fakeCredentialResolver{materials: map[string]CredentialMaterial{
+		"cred-netexec": {User: "alice", Domain: "CORP", Password: "not-in-output"},
+	}}
+	args := `{"protocol":"smb","targets":["10.20.30.40"],"action":"enum_shares","credential_ref":"cred-netexec","domain":"CORP"}`
+	req := ExecuteRequest{
+		Engagement: h.engagement, Policy: h.policy,
+		ScopeRules:   append([]domain.ScopeRule(nil), h.scopeRules...),
+		RateRules:    append([]domain.RateLimitRule(nil), h.rateRules...),
+		RateSettings: h.rateSettings,
+		RunID:        testRunID, NodeID: testNodeID, ToolName: "netexec_action", Args: []byte(args),
+	}
+	are := h.requireApproval(req)
+	h.approve(are.ApprovalID)
+	// The real nxc text status line includes the attempted password; only the
+	// normalized whitelisted form may reach output/artifacts/events.
+	h.sb.setRunResult(sandbox.ToolRunResult{
+		ContainerID: "cid-netexec", ExitCode: 0,
+		Stdout: []byte(
+			"SMB  10.20.30.40  445  DC01  [*] Windows Server 2022 (name:DC01) (domain:corp.local) (signing:True) (SMBv1:False)\n" +
+				"SMB  10.20.30.40  445  DC01  [+] CORP\\alice:" + password + " (Pwn3d!)\n",
+		),
+	})
+	req.ApprovalID = are.ApprovalID
+	res, err := h.ex.Execute(h.ctx, req)
+	require.NoError(t, err)
+	require.Equal(t, domain.InvocationDone, res.Invocation.Status)
+	require.NotContains(t, res.Output, password)
+	requireNoSecretAnywhere(t, h, password)
+	require.NotEmpty(t, res.Invocation.StdoutArtifactID)
+	data, _, err := h.art.Read(h.ctx, res.Invocation.StdoutArtifactID, 0)
+	require.NoError(t, err)
+	require.NotContains(t, string(data), password)
+	require.Contains(t, string(data), `"pwned":true`)
 }

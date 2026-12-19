@@ -149,6 +149,17 @@ func ValidateIPOrCIDR(raw string) (string, error) {
 // ValidateHostname validates a DNS hostname (RFC 1123-style labels, at least
 // two labels, no IP literal, no whitespace/control or path characters).
 func ValidateHostname(raw string) (string, error) {
+	return validateHostname(raw, false)
+}
+
+// ValidateHostnameAllowSingleLabel accepts a normal DNS hostname or a
+// single-label NetBIOS-style name (for example DC01 or CORP) while applying
+// the same character, length, control-character, and localhost rejections.
+func ValidateHostnameAllowSingleLabel(raw string) (string, error) {
+	return validateHostname(raw, true)
+}
+
+func validateHostname(raw string, allowSingleLabel bool) (string, error) {
 	if raw == "" || raw != strings.TrimSpace(raw) {
 		return "", fmt.Errorf("hostname must be a non-empty value without surrounding whitespace")
 	}
@@ -167,7 +178,7 @@ func ValidateHostname(raw string) (string, error) {
 		return "", fmt.Errorf("hostname must not be an IP address")
 	}
 	labels := strings.Split(raw, ".")
-	if len(labels) < 2 {
+	if !allowSingleLabel && len(labels) < 2 {
 		return "", fmt.Errorf("hostname must contain at least two labels")
 	}
 	lower := strings.ToLower(raw)
