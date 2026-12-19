@@ -55,6 +55,13 @@ compose() {
   docker compose "$@"
 }
 
+prune_build_cache() {
+  # Keep the Docker VM root disk bounded: drop dangling images and build cache
+  # older than 24h. Never touches running containers or tagged project images.
+  docker builder prune -f --filter until=24h >/dev/null 2>&1 || true
+  docker image prune -f >/dev/null 2>&1 || true
+}
+
 cmd_build() {
   need_docker
   if [ "$#" -eq 0 ]; then
@@ -64,6 +71,7 @@ cmd_build() {
     echo "[rt-docker] building images: $*"
     compose build "$@"
   fi
+  prune_build_cache
 }
 
 cmd_up() {
@@ -148,7 +156,7 @@ cmd_clean() {
     echo "About to remove:"
     echo "  - compose containers and networks for project ${COMPOSE_PROJECT_NAME}"
     if [ "$keep_data" -eq 0 ]; then
-      echo "  - compose named volumes (rt-data, dind-data, go-mod, go-build, web-node-modules, npm-cache)"
+      echo "  - compose named volumes (rt-data, dind-data, go-mod, web-node-modules, npm-cache)"
     fi
     echo "  - locally built images ${COMPOSE_PROJECT_NAME}-rtd / -rtw / -gotool"
     echo "  - Docker build cache (docker builder prune -af) and dangling images"

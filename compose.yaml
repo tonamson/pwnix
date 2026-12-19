@@ -7,10 +7,13 @@ services:
     working_dir: /src
     environment:
       CGO_ENABLED: "0"
+      # Ephemeral build cache inside the container layer (removed with --rm).
+      # A persistent go-build volume grew to ~24GB inside the Docker VM and
+      # filled its root disk during repeated test runs.
+      GOCACHE: /tmp/go-build
     volumes:
       - .:/src
       - go-mod:/go/pkg/mod
-      - go-build:/root/.cache/go-build
     networks: [control]
 
   # Optional real-dind integration test runner (no host Docker socket). This
@@ -26,6 +29,7 @@ services:
     working_dir: /src
     environment:
       CGO_ENABLED: "0"
+      GOCACHE: /tmp/go-build
       DOCKER_HOST: tcp://dind:2375
       RT_DIND_HOST: tcp://dind:2375
       RT_DIND_INTEGRATION: "1"
@@ -34,7 +38,6 @@ services:
     volumes:
       - .:/src
       - go-mod:/go/pkg/mod
-      - go-build:/root/.cache/go-build
     networks: [control, dind-net]
 
   web:
@@ -350,7 +353,6 @@ networks:
 
 volumes:
   go-mod:
-  go-build:
   web-node-modules:
   npm-cache:
   rt-data:
