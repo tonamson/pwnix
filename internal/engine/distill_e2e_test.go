@@ -28,6 +28,7 @@ import (
 	"rtresearch/internal/kbtools"
 	"rtresearch/internal/knowledge"
 	"rtresearch/internal/providers"
+	"rtresearch/internal/queue"
 	"rtresearch/internal/secrets"
 	"rtresearch/internal/store"
 	"rtresearch/internal/trajectory"
@@ -67,6 +68,7 @@ type distillE2EHarness struct {
 	lake      *distill.LakeIngestor
 	svc       *distill.Service
 	corpus    map[string]distillE2ECorpus
+	queueOps  distillQueueOps
 
 	// distillModes is consumed one entry per distiller gateway call. An empty
 	// queue means a valid response; "invalid" returns malformed JSON and
@@ -126,6 +128,7 @@ func newDistillE2EHarness(t *testing.T) *distillE2EHarness {
 		harness: h, sealer: sealer, redactor: redactor, artifacts: arts, blobs: blobs,
 		kb: kbSvc, knowledge: knowledgeSvc, lake: lake, svc: svc,
 		corpus: make(map[string]distillE2ECorpus), logBuf: logBuf,
+		queueOps: h.q,
 	}
 	d.installGateway()
 	d.seedProviderAndSettings()
@@ -192,7 +195,7 @@ func (d *distillE2EHarness) distillGatewayCall(req gateway.CallRequest) (gateway
 	require.Contains(d.t, user, "<<<UNTRUSTED:")
 	// Source text (including a source-side secret) is allowed only inside the
 	// wrapped untrusted prompt block; provider credentials never enter prompts.
-	require.Contains(d.t, user, distillE2ESourceSecret)
+	requireSourceSecretWrapped(d.t, user, distillE2ESourceSecret)
 	require.NotContains(d.t, user, distillE2EAPIKey)
 	require.NotContains(d.t, req.Req.System, distillE2EInject)
 	require.NotContains(d.t, req.Req.System, distillE2ESourceSecret)
@@ -246,6 +249,31 @@ func requestedCVEFromPrompt(prompt string) string {
 		line = line[:nl]
 	}
 	return strings.TrimSpace(line)
+}
+
+// requireSourceSecretWrapped proves a source-side secret occurs exactly once
+// and only inside one nonce-delimited untrusted source block.
+func requireSourceSecretWrapped(t *testing.T, prompt, secret string) {
+	t.Helper()
+	idx := strings.Index(prompt, secret)
+	require.GreaterOrEqual(t, idx, 0, "source secret is present in the model input")
+	start := strings.LastIndex(prompt[:idx], "<<<UNTRUSTED:")
+	require.GreaterOrEqual(t, start, 0, "source secret has an untrusted block start")
+	headerEndRel := strings.Index(prompt[start:], ">>>")
+	require.GreaterOrEqual(t, headerEndRel, 0)
+	header := prompt[start : start+headerEndRel+3]
+	require.Contains(t, header, ":source_", "the enclosing block is a source block")
+	parts := strings.Split(strings.TrimSuffix(strings.TrimPrefix(header, "<<<UNTRUSTED:"), ">>>"), ":")
+	require.Len(t, parts, 2)
+	nonce := parts[0]
+	require.NotEmpty(t, nonce)
+	endMarker := "<<<END:" + nonce + ">>>"
+	endRel := strings.Index(prompt[idx:], endMarker)
+	require.GreaterOrEqual(t, endRel, 0, "source secret is closed by the matching nonce end marker")
+	end := idx + endRel
+	require.NotContains(t, prompt[:start], secret, "no secret copy before the untrusted block")
+	require.NotContains(t, prompt[end+len(endMarker):], secret, "no secret copy after the untrusted block")
+	require.Equal(t, 1, strings.Count(prompt, secret), "source secret appears only once, inside the block")
 }
 
 func distillE2EOutput(c distillE2ECorpus, title string) agents.DistillerOutput {
@@ -395,6 +423,30 @@ func (d *distillE2EHarness) createRun(runID, cveID string, trigger domain.Distil
 	}))
 }
 
+type distillQueueOps interface {
+	Claim(ctx context.Context, owner string, leaseTTL time.Duration) (*queue.Job, error)
+	Complete(ctx context.Context, id, owner string) error
+	Fail(ctx context.Context, id, owner, reason string) error
+}
+
+type distillFailingQueueOps struct {
+	inner       distillQueueOps
+	completeErr error
+	failErr     error
+}
+
+func (f *distillFailingQueueOps) Claim(ctx context.Context, owner string, leaseTTL time.Duration) (*queue.Job, error) {
+	return f.inner.Claim(ctx, owner, leaseTTL)
+}
+
+func (f *distillFailingQueueOps) Complete(ctx context.Context, id, owner string) error {
+	return f.completeErr
+}
+
+func (f *distillFailingQueueOps) Fail(ctx context.Context, id, owner, reason string) error {
+	return f.failErr
+}
+
 type distillJobOutcome struct {
 	JobID       string
 	DispatchErr error
@@ -407,7 +459,7 @@ type distillJobOutcome struct {
 // failure.
 func (d *distillE2EHarness) runDistillJob(owner string) (bool, distillJobOutcome) {
 	d.t.Helper()
-	job, err := d.q.Claim(d.ctx, owner, 30*time.Second)
+	job, err := d.queueOps.Claim(d.ctx, owner, 30*time.Second)
 	require.NoError(d.t, err)
 	if job == nil {
 		return false, distillJobOutcome{}
@@ -416,9 +468,9 @@ func (d *distillE2EHarness) runDistillJob(owner string) (bool, distillJobOutcome
 	outcome := distillJobOutcome{JobID: job.ID}
 	outcome.DispatchErr = d.eng.HandleJob(d.ctx, *job)
 	if outcome.DispatchErr != nil {
-		outcome.QueueErr = d.q.Fail(d.ctx, job.ID, owner, outcome.DispatchErr.Error())
+		outcome.QueueErr = d.queueOps.Fail(d.ctx, job.ID, owner, outcome.DispatchErr.Error())
 	} else {
-		outcome.QueueErr = d.q.Complete(d.ctx, job.ID, owner)
+		outcome.QueueErr = d.queueOps.Complete(d.ctx, job.ID, owner)
 	}
 	return true, outcome
 }
@@ -1060,6 +1112,43 @@ func TestDistillE2EBatchAutoRetryAndStatusCounters(t *testing.T) {
 	assert.Zero(t, stats.NeedsReview)
 }
 
+func TestDistillE2EQueueErrorPropagation(t *testing.T) {
+	t.Run("Complete error is returned after successful dispatch", func(t *testing.T) {
+		d := newDistillE2EHarness(t)
+		corpus := d.seedCorpus("CVE-2026-9401")
+		jobID, created, err := d.eng.EnqueueDistill(d.ctx, corpus.CVEID, "manual", "", false)
+		require.NoError(t, err)
+		require.True(t, created)
+		d.queueOps = &distillFailingQueueOps{
+			inner: d.q, completeErr: errors.New("complete boom"),
+		}
+		done, outcome := d.runDistillJob("e2e-complete-error")
+		require.True(t, done)
+		require.NoError(t, outcome.DispatchErr)
+		require.ErrorContains(t, outcome.QueueErr, "complete boom")
+		// Release the real lease so the harness cleanup is deterministic.
+		require.NoError(t, d.q.Complete(d.ctx, jobID, "e2e-complete-error"))
+	})
+
+	t.Run("Fail error is returned after failed dispatch", func(t *testing.T) {
+		d := newDistillE2EHarness(t)
+		corpus := d.seedCorpus("CVE-2026-9402")
+		jobID, created, err := d.eng.EnqueueDistill(d.ctx, corpus.CVEID, "manual", "", false)
+		require.NoError(t, err)
+		require.True(t, created)
+		d.distillModes = []string{"error", "error", "error"}
+		d.queueOps = &distillFailingQueueOps{
+			inner: d.q, failErr: errors.New("fail boom"),
+		}
+		done, outcome := d.runDistillJob("e2e-fail-error")
+		require.True(t, done)
+		require.Error(t, outcome.DispatchErr)
+		require.ErrorContains(t, outcome.QueueErr, "fail boom")
+		// Release the real lease; the injected Fail error is the assertion.
+		require.NoError(t, d.q.Fail(d.ctx, jobID, "e2e-fail-error", "cleanup"))
+	})
+}
+
 func TestDistillE2EQueueFailureBackoffAndRedelivery(t *testing.T) {
 	d := newDistillE2EHarness(t)
 	// The store's candidate scan uses its own wall clock; keep the fake engine
@@ -1111,6 +1200,15 @@ func TestDistillE2EQueueFailureBackoffAndRedelivery(t *testing.T) {
 	scheduled, err := d.eng.ScheduleDistill(d.ctx)
 	require.NoError(t, err)
 	assert.Zero(t, scheduled, "failed doc must not be retried before its backoff window")
+
+	// Inside the 15-minute window (14 minutes elapsed) it is still suppressed.
+	at14 := d.now.Add(-14 * time.Minute).UTC().Format(distillSQLTimeLayout)
+	_, err = d.st.DB().ExecContext(d.ctx,
+		`UPDATE cve_distill_docs SET updated_at=? WHERE cve_id=?`, at14, corpus.CVEID)
+	require.NoError(t, err)
+	scheduled, err = d.eng.ScheduleDistill(d.ctx)
+	require.NoError(t, err)
+	assert.Zero(t, scheduled, "failed doc must stay suppressed inside the 15-minute backoff")
 
 	// Simulate crossing the 15-minute backoff window, then confirm scheduler
 	// redelivery enqueues a fresh job and the retry succeeds.
