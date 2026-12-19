@@ -176,7 +176,7 @@ func newAssistantActionStatefulEnv(t *testing.T) (*httptest.Server, *store.Store
 	vaultSvc := &vault.Service{Store: st, Sealer: sealer, Redactor: redactor, Now: now}
 	pb := playbooks.NewService(st, now)
 	q := queue.NewSQLite(st.DB())
-	eng := engine.New(engine.Config{Store: st, Queue: q, Playbooks: pb, Now: now, WorkerID: "assistant-action-test"})
+	eng := engine.New(engine.Config{Store: st, Queue: q, Playbooks: pb, Caps: &policy.CapTracker{Store: st, Now: now}, Now: now, WorkerID: "assistant-action-test"})
 	srv := New(Deps{
 		Store: st, Sealer: sealer, Auth: NewAuth(token), Artifacts: art, Engine: eng, Now: now,
 		Vault: vaultSvc, Verify: &verify.Service{Store: st, Now: now},
