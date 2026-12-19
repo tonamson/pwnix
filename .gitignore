@@ -4,5 +4,6 @@
 /web/.next
 /web/out
 /data/
+/backups/
 .env.validation
 .superpowers/validation/

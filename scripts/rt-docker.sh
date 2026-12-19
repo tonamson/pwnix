@@ -25,11 +25,15 @@ Commands:
   token                  Print the operator token from /data/auth.token
   test [go|web|all]      Run Go/web tests in containers (default: all)
   clean [options]        Remove project containers, volumes, images, build cache
+                          (host data dir ./data is always preserved; back up via
+                          scripts/rt-backup.sh)
         --yes             Do not ask for confirmation
-        --keep-data       Keep named volumes (rt-data, dind-data, go/npm caches)
+        --keep-data       Keep named volumes (dind-data, go/npm caches)
         --system          Also run `docker system prune -af --volumes` (WARNING:
                           removes ALL unused Docker images/volumes/containers on
                           this machine, including other projects)
+  backup                Consistent backup of host data dir to ./backups
+  restore <archive>     Restore a backup archive (stops rtd/rtw first)
   help | -h | --help     Show this help
 
 Examples:
@@ -37,6 +41,8 @@ Examples:
   ./scripts/rt-docker.sh fresh
   ./scripts/rt-docker.sh clean --yes
   ./scripts/rt-docker.sh test
+  ./scripts/rt-docker.sh backup
+  ./scripts/rt-docker.sh restore backups/rt-data-20261219T080000Z.tar.gz
 USAGE
 }
 
@@ -136,6 +142,16 @@ cmd_test() {
   esac
 }
 
+cmd_backup() {
+  need_docker
+  "$ROOT/scripts/rt-backup.sh" backup "$@"
+}
+
+cmd_restore() {
+  need_docker
+  "$ROOT/scripts/rt-backup.sh" restore "$@"
+}
+
 cmd_clean() {
   need_docker
   local assume_yes=0 keep_data=0 system=0
@@ -156,8 +172,9 @@ cmd_clean() {
     echo "About to remove:"
     echo "  - compose containers and networks for project ${COMPOSE_PROJECT_NAME}"
     if [ "$keep_data" -eq 0 ]; then
-      echo "  - compose named volumes (rt-data, dind-data, go-mod, web-node-modules, npm-cache)"
+      echo "  - compose named volumes (dind-data, go-mod, web-node-modules, npm-cache)"
     fi
+    echo "  - host data dir (${RT_HOST_DATA_DIR:-./data}) is preserved; back it up with ./scripts/rt-backup.sh"
     echo "  - locally built images ${COMPOSE_PROJECT_NAME}-rtd / -rtw / -gotool"
     echo "  - Docker build cache (docker builder prune -af) and dangling images"
     if [ "$system" -eq 1 ]; then
@@ -235,6 +252,8 @@ case "$command" in
   logs) cmd_logs "$@" ;;
   token) cmd_token ;;
   test) cmd_test "$@" ;;
+  backup) cmd_backup "$@" ;;
+  restore) cmd_restore "$@" ;;
   clean|prune) cmd_clean "$@" ;;
   help|-h|--help) usage ;;
   *)
