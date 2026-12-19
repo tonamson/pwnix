@@ -52,6 +52,15 @@ type Adapter interface {
 
 var _ Adapter = (*Sources)(nil)
 
+// GHSACursorAdapter is the optional cursor-pagination extension of Adapter.
+// Adapters that implement it are used by Service.GHSAAdvisoriesPage; legacy
+// adapters keep working through SearchGHSA for the first page only.
+type GHSACursorAdapter interface {
+	SearchGHSACursor(ctx context.Context, q GHSAQuery, token string) ([]CVERecord, string, error)
+}
+
+var _ GHSACursorAdapter = (*Sources)(nil)
+
 // QuotaError is returned when a source's per-window request quota is exhausted
 // and no stale cache entry exists. RetryAfter reports when the window resets.
 type QuotaError struct {

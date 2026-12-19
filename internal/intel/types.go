@@ -137,7 +137,12 @@ type GHSAQuery struct {
 	CVEID     string
 	Type      string
 	PerPage   int
-	Page      int
+	// Page is retained for compatibility with older callers/tests. GitHub's
+	// /advisories endpoint ignores it; callers must use After for pagination.
+	Page int
+	// After is the opaque GitHub advisories cursor from a previous page's Link
+	// header. It is sent URL-encoded as the "after" query parameter.
+	After string
 	// UpdatedSince, when non-zero, is sent as the GitHub advisories "updated"
 	// query parameter using the documented date-range search syntax
 	// (">=YYYY-MM-DD") so discovery can request a time window. A bare RFC3339

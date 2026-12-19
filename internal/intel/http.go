@@ -144,20 +144,30 @@ func (c *Client) GetJSON(ctx context.Context, rawURL string, allowHosts []string
 // Decode errors are passed through the same secret redaction as HTTP/transport
 // errors so API keys and tokens never leak through an error string.
 func (c *Client) DoJSON(ctx context.Context, method, rawURL string, allowHosts []string, body []byte, opts RequestOptions, out any) error {
+	_, err := c.DoJSONWithHeaders(ctx, method, rawURL, allowHosts, body, opts, out)
+	return err
+}
+
+// DoJSONWithHeaders performs a guarded HTTP request like DoJSON and returns
+// the bounded response headers (used for pagination Link headers). Headers are
+// never logged. The same allowlist, private-host, redirect, body-cap and
+// secret-sanitization guards apply.
+func (c *Client) DoJSONWithHeaders(ctx context.Context, method, rawURL string, allowHosts []string, body []byte, opts RequestOptions, out any) (http.Header, error) {
 	if c == nil {
-		return errors.New("intel: nil client")
+		return nil, errors.New("intel: nil client")
 	}
 	sec := &secretSet{}
-	data, err := c.do(ctx, method, rawURL, allowHosts, body, opts, sec)
+	var hdr http.Header
+	data, err := c.do(ctx, method, rawURL, allowHosts, body, opts, sec, &hdr)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if out != nil {
 		if err := decodeStrict(data, out); err != nil {
-			return sanitizeErr(fmt.Errorf("intel: decode response: %w", err), sec)
+			return nil, sanitizeErr(fmt.Errorf("intel: decode response: %w", err), sec)
 		}
 	}
-	return nil
+	return hdr, nil
 }
 
 // DoRaw performs a guarded HTTP request and returns the bounded response body
@@ -166,10 +176,10 @@ func (c *Client) DoRaw(ctx context.Context, method, rawURL string, allowHosts []
 	if c == nil {
 		return nil, errors.New("intel: nil client")
 	}
-	return c.do(ctx, method, rawURL, allowHosts, body, opts, nil)
+	return c.do(ctx, method, rawURL, allowHosts, body, opts, nil, nil)
 }
 
-func (c *Client) do(ctx context.Context, method, rawURL string, allowHosts []string, body []byte, opts RequestOptions, sec *secretSet) ([]byte, error) {
+func (c *Client) do(ctx context.Context, method, rawURL string, allowHosts []string, body []byte, opts RequestOptions, sec *secretSet, outHeaders *http.Header) ([]byte, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -300,6 +310,9 @@ func (c *Client) do(ctx context.Context, method, rawURL string, allowHosts []str
 			}
 		}
 
+		if outHeaders != nil {
+			*outHeaders = resp.Header.Clone()
+		}
 		data, readErr := io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
 		_ = resp.Body.Close()
 		if readErr != nil {

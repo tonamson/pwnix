@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"rtresearch/internal/domain"
 )
 
 func TestExportedDiscoveryHelpers(t *testing.T) {
@@ -154,4 +155,83 @@ func TestGHSACacheKeyIncludesUpdatedSince(t *testing.T) {
 	_, _, err = env.svc.GHSAAdvisories(ctx, GHSAQuery{PerPage: 10, UpdatedSince: t3})
 	require.NoError(t, err)
 	require.Equal(t, 2, calls, "sub-second UpdatedSince differences must share the cache entry")
+}
+
+type ghsaCursorFake struct {
+	*fakeAdapter
+	fn func(ctx context.Context, q GHSAQuery, token string) ([]CVERecord, string, error)
+}
+
+func (f *ghsaCursorFake) SearchGHSACursor(ctx context.Context, q GHSAQuery, token string) ([]CVERecord, string, error) {
+	return f.fn(ctx, q, token)
+}
+
+func TestGHSACursorPageCacheQuotaAndFallback(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("caches records and next cursor by After", func(t *testing.T) {
+		env := newTestEnv(t)
+		var queries []string
+		cursorAdapter := &ghsaCursorFake{fakeAdapter: env.adapter}
+		cursorAdapter.fn = func(ctx context.Context, q GHSAQuery, token string) ([]CVERecord, string, error) {
+			queries = append(queries, q.After)
+			return []CVERecord{{CVEID: "CVE-2026-1111", ID: "GHSA-aaaa-bbbb-cccc"}}, "next-" + q.After, nil
+		}
+		env.svc.Providers[domain.IntelProviderGitHub] = cursorAdapter
+
+		recs, next, stale, err := env.svc.GHSAAdvisoriesPage(ctx, GHSAQuery{PerPage: 10})
+		require.NoError(t, err)
+		require.False(t, stale)
+		require.Len(t, recs, 1)
+		require.Equal(t, "next-", next)
+
+		recs, next, _, err = env.svc.GHSAAdvisoriesPage(ctx, GHSAQuery{PerPage: 10, After: "cursor-2"})
+		require.NoError(t, err)
+		require.Len(t, recs, 1)
+		require.Equal(t, "next-cursor-2", next)
+
+		// Same After shares the cache entry (and its stored next cursor).
+		_, next, _, err = env.svc.GHSAAdvisoriesPage(ctx, GHSAQuery{PerPage: 10, After: "cursor-2"})
+		require.NoError(t, err)
+		require.Equal(t, "next-cursor-2", next)
+		require.Equal(t, []string{"", "cursor-2"}, queries, "different cursors must not share a cache entry")
+
+		// Legacy wrapper reuses the same page cache and drops the cursor.
+		recs, stale, err = env.svc.GHSAAdvisories(ctx, GHSAQuery{PerPage: 10})
+		require.NoError(t, err)
+		require.False(t, stale)
+		require.Len(t, recs, 1)
+		require.Equal(t, []string{"", "cursor-2"}, queries)
+	})
+
+	t.Run("quota applies per cursor page", func(t *testing.T) {
+		env := newTestEnv(t)
+		require.NoError(t, env.st.UpsertIntelSettings(ctx, domain.IntelSettings{DefaultQuotaPerMinute: 1}))
+		cursorAdapter := &ghsaCursorFake{fakeAdapter: env.adapter}
+		cursorAdapter.fn = func(ctx context.Context, q GHSAQuery, token string) ([]CVERecord, string, error) {
+			return []CVERecord{{CVEID: "CVE-2026-1111", ID: "GHSA-aaaa-bbbb-cccc"}}, "", nil
+		}
+		env.svc.Providers[domain.IntelProviderGitHub] = cursorAdapter
+
+		_, _, _, err := env.svc.GHSAAdvisoriesPage(ctx, GHSAQuery{PerPage: 10})
+		require.NoError(t, err)
+		_, _, _, err = env.svc.GHSAAdvisoriesPage(ctx, GHSAQuery{PerPage: 10, After: "cursor-2"})
+		require.Error(t, err)
+		var quotaErr *QuotaError
+		require.ErrorAs(t, err, &quotaErr)
+	})
+
+	t.Run("legacy adapter falls back to first page only", func(t *testing.T) {
+		env := newTestEnv(t)
+		env.adapter.ghsaFn = func(ctx context.Context, q GHSAQuery, token string) ([]CVERecord, error) {
+			return []CVERecord{{CVEID: "CVE-2026-1111", ID: "GHSA-aaaa-bbbb-cccc"}}, nil
+		}
+		recs, next, _, err := env.svc.GHSAAdvisoriesPage(ctx, GHSAQuery{PerPage: 10})
+		require.NoError(t, err)
+		require.Len(t, recs, 1)
+		require.Empty(t, next)
+
+		_, _, _, err = env.svc.GHSAAdvisoriesPage(ctx, GHSAQuery{PerPage: 10, After: "cursor-2"})
+		require.ErrorContains(t, err, "cursor pagination unsupported")
+	})
 }

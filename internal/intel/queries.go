@@ -425,14 +425,22 @@ func (s *Service) osvQuery(ctx context.Context, ecosystem, packageName, version 
 	return val.Records, stale, nil
 }
 
-type ghsaPayload struct {
-	Records []CVERecord `json:"records"`
+type ghsaPagePayload struct {
+	Records    []CVERecord `json:"records"`
+	NextCursor string      `json:"next_cursor,omitempty"`
 }
 
-func (s *Service) ghsaSearch(ctx context.Context, q GHSAQuery) ([]CVERecord, bool, error) {
+// ghsaSearchPage runs one cached, quota-aware GitHub advisories page. Cursor
+// pagination is used when the adapter supports GHSACursorAdapter; otherwise
+// the legacy single-page SearchGHSA path is used and no cursor is returned.
+func (s *Service) ghsaSearchPage(ctx context.Context, q GHSAQuery) ([]CVERecord, string, bool, error) {
 	ps, err := s.prepareSource(ctx, sourceGitHub)
 	if err != nil {
-		return nil, false, err
+		return nil, "", false, err
+	}
+	after, err := normalizeGHSACursor(q.After)
+	if err != nil {
+		return nil, "", false, err
 	}
 	type keyStruct struct {
 		Ecosystem    string `json:"ecosystem,omitempty"`
@@ -441,39 +449,64 @@ func (s *Service) ghsaSearch(ctx context.Context, q GHSAQuery) ([]CVERecord, boo
 		CVEID        string `json:"cve_id,omitempty"`
 		Type         string `json:"type,omitempty"`
 		PerPage      int    `json:"per_page,omitempty"`
-		Page         int    `json:"page,omitempty"`
+		After        string `json:"after,omitempty"`
 		UpdatedSince string `json:"updated_since,omitempty"`
 	}
 	// Match the exact upstream "updated" query value so sub-second window
-	// differences on the same date share one cache entry.
+	// differences on the same date share one cache entry. The v2 prefix keeps
+	// pre-cursor page caches (which all held the same first page) from being
+	// reused.
 	updatedSince := ghsaUpdatedParam(q.UpdatedSince)
-	key := hashKey("v1:github:advisories", keyStruct{
+	key := hashKey("v2:github:advisories", keyStruct{
 		Ecosystem:    strings.TrimSpace(q.Ecosystem),
 		Affects:      strings.TrimSpace(q.Affects),
 		Severity:     strings.TrimSpace(q.Severity),
 		CVEID:        strings.ToUpper(strings.TrimSpace(q.CVEID)),
 		Type:         strings.TrimSpace(q.Type),
 		PerPage:      q.PerPage,
-		Page:         q.Page,
+		After:        after,
 		UpdatedSince: updatedSince,
 	})
-	val, stale, err := cachedJSON(s, ctx, sourceGitHub, key, 0, func(ctx context.Context) (ghsaPayload, error) {
+	val, stale, err := cachedJSON(s, ctx, sourceGitHub, key, 0, func(ctx context.Context) (ghsaPagePayload, error) {
 		token, err := ps.apiKey(s.Sealer)
 		if err != nil {
-			return ghsaPayload{}, err
+			return ghsaPagePayload{}, err
 		}
-		return callSourceValue(s, ctx, ps, token, func(ctx context.Context) (ghsaPayload, error) {
+		return callSourceValue(s, ctx, ps, token, func(ctx context.Context) (ghsaPagePayload, error) {
+			if adapter, ok := ps.adapter.(GHSACursorAdapter); ok {
+				recs, next, err := adapter.SearchGHSACursor(ctx, q, token)
+				if err != nil {
+					return ghsaPagePayload{}, err
+				}
+				// A malformed or oversized upstream cursor ends pagination
+				// rather than being persisted.
+				if next, err = normalizeGHSACursor(next); err != nil {
+					next = ""
+				}
+				return ghsaPagePayload{Records: recs, NextCursor: next}, nil
+			}
+			if after != "" {
+				return ghsaPagePayload{}, errors.New("intel: github advisories cursor pagination unsupported by adapter")
+			}
 			recs, err := ps.adapter.SearchGHSA(ctx, q, token)
 			if err != nil {
-				return ghsaPayload{}, err
+				return ghsaPagePayload{}, err
 			}
-			return ghsaPayload{Records: recs}, nil
+			return ghsaPagePayload{Records: recs}, nil
 		})
 	})
 	if err != nil {
+		return nil, "", false, err
+	}
+	return val.Records, val.NextCursor, stale, nil
+}
+
+func (s *Service) ghsaSearch(ctx context.Context, q GHSAQuery) ([]CVERecord, bool, error) {
+	recs, _, stale, err := s.ghsaSearchPage(ctx, q)
+	if err != nil {
 		return nil, false, err
 	}
-	return val.Records, stale, nil
+	return recs, stale, nil
 }
 
 type kevPayload struct {

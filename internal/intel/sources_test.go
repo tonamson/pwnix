@@ -422,7 +422,7 @@ func TestGitHubAdvisoryAdapter(t *testing.T) {
 			t.Errorf("GitHub token leaked into URL query")
 		}
 		gotQuery = map[string]string{}
-		for _, k := range []string{"ecosystem", "affects", "severity", "cve_id", "per_page", "page"} {
+		for _, k := range []string{"ecosystem", "affects", "severity", "cve_id", "per_page", "page", "after"} {
 			gotQuery[k] = r.URL.Query().Get(k)
 		}
 		if r.URL.Path == "/advisories/GHSA-1234-5678-abcd" {
@@ -457,7 +457,8 @@ func TestGitHubAdvisoryAdapter(t *testing.T) {
 	require.Equal(t, "high", gotQuery["severity"])
 	require.Equal(t, "CVE-2024-2222", gotQuery["cve_id"])
 	require.Equal(t, "10", gotQuery["per_page"])
-	require.Equal(t, "2", gotQuery["page"])
+	require.Empty(t, gotQuery["page"], "GitHub advisories cursor pagination must not send page")
+	require.Empty(t, gotQuery["after"])
 
 	rec := recs[0]
 	require.Equal(t, "CVE-2024-2222", rec.CVEID)
@@ -514,6 +515,91 @@ func TestGitHubAdvisoryAdapter(t *testing.T) {
 	require.Error(t, err)
 	require.NotContains(t, err.Error(), token)
 	require.Contains(t, err.Error(), "[REDACTED]")
+}
+
+func TestGitHubAdvisoryCursorPagination(t *testing.T) {
+	page1 := `[{
+	  "ghsa_id": "GHSA-aaaa-bbbb-0001",
+	  "cve_id": "CVE-2026-0001",
+	  "summary": "first page",
+	  "published_at": "2026-04-01T00:00:00Z",
+	  "updated_at": "2026-04-02T00:00:00Z"
+	}]`
+	page2 := `[{
+	  "ghsa_id": "GHSA-aaaa-bbbb-0002",
+	  "cve_id": "CVE-2026-0002",
+	  "summary": "second page",
+	  "published_at": "2026-04-03T00:00:00Z",
+	  "updated_at": "2026-04-04T00:00:00Z"
+	}]`
+	var afterParams []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/advisories" {
+			t.Errorf("unexpected GitHub path %q", r.URL.Path)
+		}
+		q := r.URL.Query()
+		if q.Get("page") != "" {
+			t.Errorf("page parameter must not be sent, got %q", q.Get("page"))
+		}
+		after := q.Get("after")
+		afterParams = append(afterParams, after)
+		if after == "" {
+			w.Header().Set("Link", `</advisories?per_page=1&after=next-cursor>; rel="next", </advisories?per_page=1&after=last-cursor>; rel="last"`)
+			_, _ = w.Write([]byte(page1))
+			return
+		}
+		_, _ = w.Write([]byte(page2))
+	}))
+	defer srv.Close()
+	s := newAdapterSources()
+	s.GitHubBaseURL = srv.URL
+
+	recs, next, err := s.SearchGHSACursor(context.Background(), GHSAQuery{PerPage: 1}, "")
+	require.NoError(t, err)
+	require.Len(t, recs, 1)
+	require.Equal(t, "CVE-2026-0001", recs[0].CVEID)
+	require.Equal(t, "next-cursor", next)
+
+	recs, next, err = s.SearchGHSACursor(context.Background(), GHSAQuery{PerPage: 1, After: next}, "")
+	require.NoError(t, err)
+	require.Len(t, recs, 1)
+	require.Equal(t, "CVE-2026-0002", recs[0].CVEID)
+	require.Empty(t, next, "missing Link header must end pagination")
+	require.Equal(t, []string{"", "next-cursor"}, afterParams)
+
+	// Missing/malformed Link values yield an empty next cursor.
+	cases := map[string]string{
+		"missing":   "",
+		"malformed": `garbage; rel="next"`,
+		"prev-only": `</advisories?after=old>; rel="prev"`,
+		"no-after":  `</advisories?per_page=1>; rel="next"`,
+	}
+	for name, link := range cases {
+		t.Run("link-"+name, func(t *testing.T) {
+			linkSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if link != "" {
+					w.Header().Set("Link", link)
+				}
+				_, _ = w.Write([]byte(page1))
+			}))
+			defer linkSrv.Close()
+			s := newAdapterSources()
+			s.GitHubBaseURL = linkSrv.URL
+			_, next, err := s.SearchGHSACursor(context.Background(), GHSAQuery{PerPage: 1}, "")
+			require.NoError(t, err)
+			require.Empty(t, next)
+		})
+	}
+
+	// Oversized cursors are rejected before a request is made.
+	_, _, err = s.SearchGHSACursor(context.Background(), GHSAQuery{After: strings.Repeat("a", maxGHSACursorLen+1)}, "")
+	require.Error(t, err)
+
+	// The allowlist still applies to the cursor request path.
+	blocked := newAdapterSources()
+	blocked.GitHubBaseURL = serverURLForHost(t, srv, "localhost")
+	_, _, err = blocked.SearchGHSACursor(context.Background(), GHSAQuery{PerPage: 1}, "")
+	require.ErrorIs(t, err, ErrBlocked)
 }
 
 func TestKEVAdapter(t *testing.T) {

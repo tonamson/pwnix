@@ -67,14 +67,15 @@ type fakeIntelAdapter struct {
 	exploitDBQs  []intel.ExploitDBQuery
 	cveListCalls [][]string
 
-	nvdFn       func(ctx context.Context, q intel.NVDQuery, apiKey string) ([]intel.CVERecord, int, error)
-	nvdBatchFn  func(ctx context.Context, cveIDs []string, apiKey string) ([]intel.CVERecord, error)
-	ghsaFn      func(ctx context.Context, q intel.GHSAQuery, token string) ([]intel.CVERecord, error)
-	kevFn       func(ctx context.Context) ([]intel.KEVEntry, error)
-	epssFn      func(ctx context.Context, ids []string) ([]intel.EPSSEntry, error)
-	exploitDBFn func(ctx context.Context, q intel.ExploitDBQuery) ([]intel.ExploitRef, error)
-	cveListFn   func(ctx context.Context, ids []string) ([]intel.CVERecord, error)
-	osvFn       func(ctx context.Context, ecosystem, pkg, version string) ([]intel.CVERecord, error)
+	nvdFn        func(ctx context.Context, q intel.NVDQuery, apiKey string) ([]intel.CVERecord, int, error)
+	nvdBatchFn   func(ctx context.Context, cveIDs []string, apiKey string) ([]intel.CVERecord, error)
+	ghsaFn       func(ctx context.Context, q intel.GHSAQuery, token string) ([]intel.CVERecord, error)
+	ghsaCursorFn func(ctx context.Context, q intel.GHSAQuery, token string) ([]intel.CVERecord, string, error)
+	kevFn        func(ctx context.Context) ([]intel.KEVEntry, error)
+	epssFn       func(ctx context.Context, ids []string) ([]intel.EPSSEntry, error)
+	exploitDBFn  func(ctx context.Context, q intel.ExploitDBQuery) ([]intel.ExploitRef, error)
+	cveListFn    func(ctx context.Context, ids []string) ([]intel.CVERecord, error)
+	osvFn        func(ctx context.Context, ecosystem, pkg, version string) ([]intel.CVERecord, error)
 }
 
 func newFakeIntelAdapter() *fakeIntelAdapter {
@@ -149,6 +150,26 @@ func (f *fakeIntelAdapter) SearchGHSA(ctx context.Context, q intel.GHSAQuery, to
 		return fn(ctx, q, token)
 	}
 	return nil, nil
+}
+
+// SearchGHSACursor makes the fake satisfy intel.GHSACursorAdapter. Tests that
+// exercise multi-page discovery set ghsaCursorFn; single-page tests can keep
+// using ghsaFn, which yields no next cursor.
+func (f *fakeIntelAdapter) SearchGHSACursor(ctx context.Context, q intel.GHSAQuery, token string) ([]intel.CVERecord, string, error) {
+	f.bump("SearchGHSA")
+	f.mu.Lock()
+	f.ghsaQueries = append(f.ghsaQueries, q)
+	cursorFn := f.ghsaCursorFn
+	legacyFn := f.ghsaFn
+	f.mu.Unlock()
+	if cursorFn != nil {
+		return cursorFn(ctx, q, token)
+	}
+	if legacyFn != nil {
+		recs, err := legacyFn(ctx, q, token)
+		return recs, "", err
+	}
+	return nil, "", nil
 }
 
 func (f *fakeIntelAdapter) FetchKEV(ctx context.Context) ([]intel.KEVEntry, error) {
@@ -1864,18 +1885,18 @@ func TestPipelineGHSAPaginationAndTruncation(t *testing.T) {
 		require.NoError(t, ierr)
 		ist.DefaultQuotaPerMinute = 10000
 		require.NoError(t, env.st.UpsertIntelSettings(context.Background(), *ist))
-		env.adapter.ghsaFn = func(ctx context.Context, q intel.GHSAQuery, token string) ([]intel.CVERecord, error) {
-			switch q.Page {
-			case 1:
+		env.adapter.ghsaCursorFn = func(ctx context.Context, q intel.GHSAQuery, token string) ([]intel.CVERecord, string, error) {
+			switch q.After {
+			case "":
 				out := make([]intel.CVERecord, 0, ghsaPerPage)
 				for i := 0; i < ghsaPerPage; i++ {
 					out = append(out, makeRec(now, i))
 				}
-				return out, nil
-			case 2:
-				return []intel.CVERecord{makeRec(now, 100), makeRec(now, 101)}, nil
+				return out, "cursor-page-2", nil
+			case "cursor-page-2":
+				return []intel.CVERecord{makeRec(now, 100), makeRec(now, 101)}, "", nil
 			default:
-				return nil, nil
+				return nil, "", nil
 			}
 		}
 		run, err := env.p.Run(context.Background(), "", "manual")
@@ -1885,30 +1906,36 @@ func TestPipelineGHSAPaginationAndTruncation(t *testing.T) {
 		assert.Equal(t, ghsaPerPage+2, counters.Discovered)
 		assert.Equal(t, ghsaPerPage+2, counters.Processed)
 		env.adapter.mu.Lock()
-		pages := make([]int, 0, len(env.adapter.ghsaQueries))
+		cursors := make([]string, 0, len(env.adapter.ghsaQueries))
 		for _, q := range env.adapter.ghsaQueries {
-			pages = append(pages, q.Page)
+			cursors = append(cursors, q.After)
+			assert.Zero(t, q.Page, "cursor pagination must not send page numbers")
 		}
 		env.adapter.mu.Unlock()
-		assert.Contains(t, pages, 1)
-		assert.Contains(t, pages, 2)
+		assert.Equal(t, []string{"", "cursor-page-2"}, cursors)
 		cur, err := env.st.GetKBCursor(context.Background(), SourceGHSA)
 		require.NoError(t, err)
 		var st SourceCursorState
 		require.NoError(t, json.Unmarshal([]byte(cur.CursorJSON), &st))
 		assert.Equal(t, now, st.Watermark)
+		_, err = env.st.GetKBCursor(context.Background(), sourceBacklog)
+		assert.ErrorIs(t, err, store.ErrNotFound)
 	})
 	t.Run("truncated-holds-cursor", func(t *testing.T) {
 		env := newTestEnv(t)
 		now := env.clock.Now()
 		env.settings.EnabledSourcesJSON = `["ghsa"]`
 		env.settings.MaxItemsPerRun = 1
-		env.adapter.ghsaFn = func(ctx context.Context, q intel.GHSAQuery, token string) ([]intel.CVERecord, error) {
+		env.adapter.ghsaCursorFn = func(ctx context.Context, q intel.GHSAQuery, token string) ([]intel.CVERecord, string, error) {
+			page := 0
+			if q.After != "" {
+				page = int(q.After[len("cursor-"):][0] - '0')
+			}
 			out := make([]intel.CVERecord, 0, ghsaPerPage)
 			for i := 0; i < ghsaPerPage; i++ {
-				out = append(out, makeRec(now, (q.Page-1)*ghsaPerPage+i))
+				out = append(out, makeRec(now, page*ghsaPerPage+i))
 			}
-			return out, nil
+			return out, fmt.Sprintf("cursor-%d", page+1), nil
 		}
 		run, err := env.p.Run(context.Background(), "", "manual")
 		require.NoError(t, err)
@@ -1916,12 +1943,21 @@ func TestPipelineGHSAPaginationAndTruncation(t *testing.T) {
 		summary := parseCursorSummary(t, run)
 		assert.Equal(t, "truncated", summary[SourceGHSA].LastStatus)
 		assert.Greater(t, summary[SourceGHSA].Pending, 0)
+		counters := parseCounters(t, run)
+		assert.Contains(t, strings.Join(counters.WarningDetails, "\n"), "truncated after 5 pages (continuing from next cursor)")
 		_, err = env.st.GetKBCursor(context.Background(), SourceGHSA)
 		assert.ErrorIs(t, err, store.ErrNotFound)
 		env.adapter.mu.Lock()
 		pages := len(env.adapter.ghsaQueries)
 		env.adapter.mu.Unlock()
 		assert.Equal(t, ghsaMaxPages, pages)
+		bcur, err := env.st.GetKBCursor(context.Background(), sourceBacklog)
+		require.NoError(t, err)
+		var bl DiscoveryBacklog
+		require.NoError(t, json.Unmarshal([]byte(bcur.CursorJSON), &bl))
+		state := bl.Sources[SourceGHSA]
+		assert.Equal(t, "cursor-5", state.NextAfter)
+		assert.Zero(t, state.NextPage)
 	})
 }
 
@@ -2388,7 +2424,7 @@ func TestPipelineGHSAContinuationAcrossRuns(t *testing.T) {
 	ctx := context.Background()
 	now := env.clock.Now()
 	env.settings.EnabledSourcesJSON = `["ghsa"]`
-	env.settings.MaxItemsPerRun = 500
+	env.settings.MaxItemsPerRun = 496
 	ist, ierr := env.st.GetIntelSettings(ctx)
 	require.NoError(t, ierr)
 	ist.DefaultQuotaPerMinute = 10000
@@ -2401,15 +2437,19 @@ func TestPipelineGHSAContinuationAcrossRuns(t *testing.T) {
 		rec.Updated = now.Add(-time.Hour)
 		return rec
 	}
-	env.adapter.ghsaFn = func(ctx context.Context, q intel.GHSAQuery, token string) ([]intel.CVERecord, error) {
-		if q.Page < 1 || q.Page > 6 {
-			return nil, nil
+	env.adapter.ghsaCursorFn = func(ctx context.Context, q intel.GHSAQuery, token string) ([]intel.CVERecord, string, error) {
+		page := 0
+		if q.After != "" {
+			page = int(q.After[len("cursor-"):][0] - '0')
+		}
+		if page > 5 {
+			return nil, "", nil
 		}
 		out := make([]intel.CVERecord, 0, ghsaPerPage)
 		for i := 0; i < ghsaPerPage; i++ {
-			out = append(out, makeRec((q.Page-1)*ghsaPerPage+i))
+			out = append(out, makeRec(page*ghsaPerPage+i))
 		}
-		return out, nil
+		return out, fmt.Sprintf("cursor-%d", page+1), nil
 	}
 
 	run1, err := env.p.Run(ctx, "", "manual")
@@ -2417,7 +2457,7 @@ func TestPipelineGHSAContinuationAcrossRuns(t *testing.T) {
 	require.Equal(t, domain.KBCurationStatusCompleted, run1.Status)
 	c1 := parseCounters(t, run1)
 	assert.Equal(t, 500, c1.Discovered)
-	assert.Equal(t, 500, c1.Processed)
+	assert.Equal(t, 496, c1.Processed)
 	summary := parseCursorSummary(t, run1)
 	assert.Equal(t, "truncated", summary[SourceGHSA].LastStatus)
 	_, err = env.st.GetKBCursor(ctx, SourceGHSA)
@@ -2427,8 +2467,9 @@ func TestPipelineGHSAContinuationAcrossRuns(t *testing.T) {
 	var bl DiscoveryBacklog
 	require.NoError(t, json.Unmarshal([]byte(cur.CursorJSON), &bl))
 	state := bl.Sources[SourceGHSA]
-	assert.Equal(t, 6, state.NextPage)
-	assert.Empty(t, state.Pending)
+	assert.Equal(t, "cursor-5", state.NextAfter)
+	assert.Zero(t, state.NextPage)
+	assert.Len(t, state.Pending, 4)
 
 	env.adapter.mu.Lock()
 	run2QueryStart := len(env.adapter.ghsaQueries)
@@ -2437,17 +2478,17 @@ func TestPipelineGHSAContinuationAcrossRuns(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, domain.KBCurationStatusCompleted, run2.Status)
 	c2 := parseCounters(t, run2)
-	assert.Equal(t, 100, c2.Discovered)
-	assert.Equal(t, 100, c2.Processed)
+	assert.Equal(t, 104, c2.Discovered, "resumed cursor page plus persisted pending candidates")
+	assert.Equal(t, 104, c2.Processed)
 	env.adapter.mu.Lock()
-	run2Pages := make([]int, 0, 5)
+	run2Cursors := make([]string, 0, 5)
 	for _, q := range env.adapter.ghsaQueries[run2QueryStart:] {
-		run2Pages = append(run2Pages, q.Page)
+		run2Cursors = append(run2Cursors, q.After)
 	}
 	env.adapter.mu.Unlock()
-	require.NotEmpty(t, run2Pages)
-	assert.Equal(t, 6, run2Pages[0], "continuation must resume at page 6, not page 1")
-	assert.NotContains(t, run2Pages, 1)
+	require.NotEmpty(t, run2Cursors)
+	assert.Equal(t, "cursor-5", run2Cursors[0], "continuation must resume from the stored cursor, not page 1")
+	assert.NotContains(t, run2Cursors, "")
 	cur, err = env.st.GetKBCursor(ctx, SourceGHSA)
 	require.NoError(t, err)
 	var st SourceCursorState
@@ -2456,6 +2497,48 @@ func TestPipelineGHSAContinuationAcrossRuns(t *testing.T) {
 	_, _, total, err := countKVEs(env)
 	require.NoError(t, err)
 	assert.Equal(t, 600, total)
+	_, err = env.st.GetKBCursor(ctx, sourceBacklog)
+	assert.ErrorIs(t, err, store.ErrNotFound)
+}
+
+func TestPipelineGHSALegacyBacklogPageIgnored(t *testing.T) {
+	env := newTestEnv(t)
+	ctx := context.Background()
+	now := env.clock.Now()
+	env.settings.EnabledSourcesJSON = `["ghsa"]`
+	raw, err := json.Marshal(DiscoveryBacklog{Sources: map[string]SourceBacklogState{
+		SourceGHSA: {
+			WindowStart: now.Add(-48 * time.Hour),
+			WindowEnd:   now,
+			NextPage:    6,
+			Pending:     []string{"CVE-2026-7777"},
+		},
+	}})
+	require.NoError(t, err)
+	require.NoError(t, env.st.UpsertKBCursor(ctx, domain.KBCursor{
+		Source: sourceBacklog, CursorJSON: string(raw), UpdatedAt: now,
+	}))
+
+	rec := testRecord(now, "CVE-2026-7777", nil)
+	rec.Source = "github_advisory"
+	rec.Published = now.Add(-2 * time.Hour)
+	rec.Updated = now.Add(-time.Hour)
+	var cursors []string
+	env.adapter.ghsaCursorFn = func(ctx context.Context, q intel.GHSAQuery, token string) ([]intel.CVERecord, string, error) {
+		cursors = append(cursors, q.After)
+		return []intel.CVERecord{rec}, "", nil
+	}
+
+	run, err := env.p.Run(ctx, "", "manual")
+	require.NoError(t, err)
+	require.Equal(t, domain.KBCurationStatusCompleted, run.Status)
+	assert.Equal(t, []string{""}, cursors, "legacy next_page must be ignored; refetch from the first cursor page")
+	assert.Equal(t, 1, parseCounters(t, run).Processed)
+	cur, err := env.st.GetKBCursor(ctx, SourceGHSA)
+	require.NoError(t, err)
+	var st SourceCursorState
+	require.NoError(t, json.Unmarshal([]byte(cur.CursorJSON), &st))
+	assert.Equal(t, now, st.Watermark)
 	_, err = env.st.GetKBCursor(ctx, sourceBacklog)
 	assert.ErrorIs(t, err, store.ErrNotFound)
 }
@@ -2480,28 +2563,28 @@ func TestPipelineGHSALaterPageFailureRecoveryAndAbandon(t *testing.T) {
 		require.NoError(t, env.st.UpsertIntelSettings(ctx, *ist))
 		var mu sync.Mutex
 		failPage2 := true
-		env.adapter.ghsaFn = func(ctx context.Context, q intel.GHSAQuery, token string) ([]intel.CVERecord, error) {
-			switch q.Page {
-			case 1:
+		env.adapter.ghsaCursorFn = func(ctx context.Context, q intel.GHSAQuery, token string) ([]intel.CVERecord, string, error) {
+			switch q.After {
+			case "":
 				out := make([]intel.CVERecord, 0, ghsaPerPage)
 				for i := 0; i < ghsaPerPage; i++ {
 					out = append(out, makeRec(now, i))
 				}
-				return out, nil
-			case 2:
+				return out, "cursor-2", nil
+			case "cursor-2":
 				mu.Lock()
 				fail := failPage2
 				mu.Unlock()
 				if fail {
-					return nil, &intel.HTTPError{StatusCode: 503, Body: "unavailable"}
+					return nil, "", &intel.HTTPError{StatusCode: 503, Body: "unavailable"}
 				}
 				out := make([]intel.CVERecord, 0, ghsaPerPage)
 				for i := 0; i < ghsaPerPage; i++ {
 					out = append(out, makeRec(now, ghsaPerPage+i))
 				}
-				return out, nil
+				return out, "", nil
 			default:
-				return nil, nil
+				return nil, "", nil
 			}
 		}
 		run1, err := env.p.Run(ctx, "", "manual")
@@ -2510,13 +2593,28 @@ func TestPipelineGHSALaterPageFailureRecoveryAndAbandon(t *testing.T) {
 		assert.Equal(t, "truncated", parseCursorSummary(t, run1)[SourceGHSA].LastStatus)
 		_, err = env.st.GetKBCursor(ctx, SourceGHSA)
 		assert.ErrorIs(t, err, store.ErrNotFound)
+		bcur, err := env.st.GetKBCursor(ctx, sourceBacklog)
+		require.NoError(t, err)
+		var bl DiscoveryBacklog
+		require.NoError(t, json.Unmarshal([]byte(bcur.CursorJSON), &bl))
+		assert.Equal(t, "cursor-2", bl.Sources[SourceGHSA].NextAfter, "failed page cursor must be held")
 		mu.Lock()
 		failPage2 = false
 		mu.Unlock()
+		env.adapter.mu.Lock()
+		run2QueryStart := len(env.adapter.ghsaQueries)
+		env.adapter.mu.Unlock()
 		run2, err := env.p.Run(ctx, "", "manual")
 		require.NoError(t, err)
 		require.Equal(t, domain.KBCurationStatusCompleted, run2.Status)
 		assert.Equal(t, 100, parseCounters(t, run2).Processed)
+		env.adapter.mu.Lock()
+		run2Cursors := make([]string, 0, 1)
+		for _, q := range env.adapter.ghsaQueries[run2QueryStart:] {
+			run2Cursors = append(run2Cursors, q.After)
+		}
+		env.adapter.mu.Unlock()
+		assert.Equal(t, []string{"cursor-2"}, run2Cursors)
 		cur, err := env.st.GetKBCursor(ctx, SourceGHSA)
 		require.NoError(t, err)
 		var st SourceCursorState
@@ -2536,15 +2634,15 @@ func TestPipelineGHSALaterPageFailureRecoveryAndAbandon(t *testing.T) {
 		require.NoError(t, ierr)
 		ist.DefaultQuotaPerMinute = 10000
 		require.NoError(t, env.st.UpsertIntelSettings(ctx, *ist))
-		env.adapter.ghsaFn = func(ctx context.Context, q intel.GHSAQuery, token string) ([]intel.CVERecord, error) {
-			if q.Page == 1 {
+		env.adapter.ghsaCursorFn = func(ctx context.Context, q intel.GHSAQuery, token string) ([]intel.CVERecord, string, error) {
+			if q.After == "" {
 				out := make([]intel.CVERecord, 0, ghsaPerPage)
 				for i := 0; i < ghsaPerPage; i++ {
 					out = append(out, makeRec(now, i))
 				}
-				return out, nil
+				return out, "cursor-2", nil
 			}
-			return nil, &intel.HTTPError{StatusCode: 503, Body: "unavailable"}
+			return nil, "", &intel.HTTPError{StatusCode: 503, Body: "unavailable"}
 		}
 		for i := 1; i <= maxContinuationFailures; i++ {
 			run, err := env.p.Run(ctx, "", "manual")
@@ -2553,6 +2651,11 @@ func TestPipelineGHSALaterPageFailureRecoveryAndAbandon(t *testing.T) {
 			if i < maxContinuationFailures {
 				_, cerr := env.st.GetKBCursor(ctx, SourceGHSA)
 				assert.ErrorIs(t, cerr, store.ErrNotFound, "cursor must stay held before failure bound")
+				bcur, berr := env.st.GetKBCursor(ctx, sourceBacklog)
+				require.NoError(t, berr)
+				var bl DiscoveryBacklog
+				require.NoError(t, json.Unmarshal([]byte(bcur.CursorJSON), &bl))
+				assert.Equal(t, "cursor-2", bl.Sources[SourceGHSA].NextAfter)
 			} else {
 				counters := parseCounters(t, run)
 				assert.Contains(t, strings.Join(counters.WarningDetails, "\n"), "abandoned incomplete window")

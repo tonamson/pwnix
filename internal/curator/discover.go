@@ -67,6 +67,7 @@ type SourceBacklogState struct {
 	Pending              []string  `json:"pending,omitempty"`
 	NextPage             int       `json:"next_page,omitempty"`
 	NextStartIndex       int       `json:"next_start_index,omitempty"`
+	NextAfter            string    `json:"next_after,omitempty"`
 	ContinuationFailures int       `json:"continuation_failures,omitempty"`
 	FetchedComplete      bool      `json:"fetched_complete,omitempty"`
 }
@@ -97,6 +98,7 @@ type discoverySource struct {
 	PendingSet           map[string]bool
 	NextPage             int
 	NextStartIndex       int
+	NextAfter            string
 	ContinuationFailures int
 	FetchedComplete      bool
 	ContinuationStarted  bool
@@ -302,6 +304,7 @@ func (s *pipelineRun) discover(ctx context.Context, maxItems int) (*discoveryRes
 			}
 			src.NextPage = b.NextPage
 			src.NextStartIndex = b.NextStartIndex
+			src.NextAfter = b.NextAfter
 			src.ContinuationFailures = b.ContinuationFailures
 			src.FetchedComplete = b.FetchedComplete
 		}
@@ -760,30 +763,36 @@ func (s *pipelineRun) discoverGHSA(ctx context.Context, disc *discoveryResult, s
 		src.OK = true
 		return nil, nil
 	}
-	startPage := 1
-	if src.ResumedBacklog && src.NextPage > 1 {
-		startPage = src.NextPage
-		src.ContinuationStarted = true
+	startCursor := ""
+	if src.ResumedBacklog {
+		if src.NextAfter != "" {
+			startCursor = src.NextAfter
+			src.ContinuationStarted = true
+		}
+		// Legacy backlogs persisted a page number, which GitHub's advisories
+		// endpoint ignores. Restart those windows from the first cursor page;
+		// dedupe by CVE ID keeps already-processed records from recurring.
+		src.NextPage = 0
 	}
-	lastPage := startPage + ghsaMaxPages - 1
+	cursor := startCursor
 	failures := src.ContinuationFailures
-	nextPage := 0
+	nextCursor := ""
 	truncated := false
 	abandoned := false
 	fetchedComplete := false
 	var all []intel.CVERecord
 	staleAny := false
-	for page := startPage; page <= lastPage; page++ {
-		recs, stale, err := s.p.Intel.GHSAAdvisories(ctx, intel.GHSAQuery{
+	for page := 0; page < ghsaMaxPages; page++ {
+		recs, next, stale, err := s.p.Intel.GHSAAdvisoriesPage(ctx, intel.GHSAQuery{
 			PerPage:      ghsaPerPage,
-			Page:         page,
+			After:        cursor,
 			UpdatedSince: src.Since,
 		})
 		if err != nil {
 			if out := s.quotaOutcome(err); out != nil {
 				return out, nil
 			}
-			if page == startPage && !src.ContinuationStarted {
+			if page == 0 && !src.ContinuationStarted {
 				// First page of the window failed before any progress/fetch
 				// continuation existed.
 				if out := s.discoverySourceError(src, err); out != nil {
@@ -792,18 +801,18 @@ func (s *pipelineRun) discoverGHSA(ctx context.Context, disc *discoveryResult, s
 				return nil, nil
 			}
 			failures++
-			s.addWarning("source %s page %d failed: %s", src.Name, page, sanitizeMessage(err.Error(), 200))
+			s.addWarning("source %s cursor page failed: %s", src.Name, sanitizeMessage(err.Error(), 200))
 			if failures >= maxContinuationFailures {
 				abandoned = true
 				truncated = false
-				nextPage = 0
+				nextCursor = ""
 				failures = 0
 				s.addWarning("source %s abandoned incomplete window after %d consecutive continuation failures", src.Name, maxContinuationFailures)
 			} else {
-				// The window is incomplete; hold the cursor and resume from
-				// this page next run.
+				// The window is incomplete; hold the cursor of the page that
+				// failed so the next run retries it.
 				truncated = true
-				nextPage = page
+				nextCursor = cursor
 			}
 			break
 		}
@@ -811,34 +820,38 @@ func (s *pipelineRun) discoverGHSA(ctx context.Context, disc *discoveryResult, s
 			staleAny = true
 		}
 		all = append(all, recs...)
-		if len(recs) < ghsaPerPage {
+		cursor = next
+		if next == "" {
 			// End of the window reached.
 			truncated = false
-			nextPage = 0
+			nextCursor = ""
 			failures = 0
 			if src.ContinuationStarted {
 				fetchedComplete = true
 			}
 			break
 		}
-		if page == lastPage {
+		if page == ghsaMaxPages-1 {
 			truncated = true
-			nextPage = page + 1
+			nextCursor = next
 			failures = 0
-			s.addWarning("source %s truncated after %d pages (continuing from page %d)", src.Name, ghsaMaxPages, nextPage)
+			s.addWarning("source %s truncated after %d pages (continuing from next cursor)", src.Name, ghsaMaxPages)
 		}
 	}
 	src.OK = true
 	src.Truncated = truncated
 	if abandoned {
 		src.Truncated = false
+		src.NextAfter = ""
 		src.NextPage = 0
 		src.ContinuationFailures = 0
 		src.FetchedComplete = true
 	} else if truncated {
-		src.NextPage = nextPage
+		src.NextAfter = nextCursor
+		src.NextPage = 0
 		src.ContinuationFailures = failures
 	} else {
+		src.NextAfter = ""
 		src.NextPage = 0
 		src.ContinuationFailures = 0
 		if fetchedComplete {
@@ -1209,6 +1222,7 @@ func (s *pipelineRun) commitCursors(ctx context.Context, processed map[string]bo
 				Pending:              sortedIDSet(remaining),
 				NextPage:             src.NextPage,
 				NextStartIndex:       src.NextStartIndex,
+				NextAfter:            src.NextAfter,
 				ContinuationFailures: src.ContinuationFailures,
 				FetchedComplete:      src.FetchedComplete,
 			}

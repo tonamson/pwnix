@@ -61,6 +61,12 @@ func (s *Service) GHSAAdvisories(ctx context.Context, q GHSAQuery) ([]CVERecord,
 	return recs, stale, nil
 }
 
+// GHSAAdvisoriesPage searches one GitHub advisories page through the cached
+// source path and returns the opaque next-page cursor (empty at the end).
+func (s *Service) GHSAAdvisoriesPage(ctx context.Context, q GHSAQuery) ([]CVERecord, string, bool, error) {
+	return s.ghsaSearchPage(ctx, q)
+}
+
 // QueryOSV queries OSV.dev through the cached source path.
 func (s *Service) QueryOSV(ctx context.Context, ecosystem, packageName, version string) ([]CVERecord, bool, error) {
 	recs, stale, err := s.osvQuery(ctx, ecosystem, packageName, version)
