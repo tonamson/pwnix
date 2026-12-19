@@ -28,6 +28,9 @@ func TestNmapXMLParserFixtureAndBounds(t *testing.T) {
 	host := parsed.Hosts[0]
 	require.Equal(t, "10.0.0.5", host.Address)
 	require.Equal(t, []string{"dc01.corp.example"}, host.Hostnames)
+	require.Equal(t, "up", host.Status)
+	require.Len(t, host.OSMatches, 1)
+	require.Equal(t, "Linux 5.15 - 6.1", host.OSMatches[0].Name)
 	require.Len(t, host.Ports, 2)
 	require.Equal(t, 22, host.Ports[0].Port)
 	require.Equal(t, "tcp", host.Ports[0].Protocol)
@@ -35,10 +38,14 @@ func TestNmapXMLParserFixtureAndBounds(t *testing.T) {
 	require.Equal(t, "ssh", host.Ports[0].Service)
 	require.Equal(t, "OpenSSH", host.Ports[0].Product)
 	require.Equal(t, "9.6p1", host.Ports[0].Version)
+	require.Equal(t, "Ubuntu Linux; protocol 2.0", host.Ports[0].Extrainfo)
+	require.Equal(t, "probed", host.Ports[0].Method)
 	require.Len(t, host.Ports[0].Scripts, 1)
 	require.Equal(t, "http-title", host.Ports[0].Scripts[0].ID)
 	require.Equal(t, 445, host.Ports[1].Port)
 	require.Equal(t, "microsoft-ds", host.Ports[1].Service)
+	require.Equal(t, "Samba", host.Ports[1].Product)
+	require.Equal(t, "4.19.5", host.Ports[1].Version)
 
 	// Malformed, external-entity, HTML, control/NUL, and truncated XML fail closed.
 	for _, bad := range [][]byte{
@@ -58,10 +65,10 @@ func TestNmapXMLParserFixtureAndBounds(t *testing.T) {
 		require.Empty(t, got)
 	}
 
-	// More than 200 hosts is truncated and bounded.
+	// More than maxNmapHosts is truncated and bounded.
 	var many bytes.Buffer
 	many.WriteString(`<nmaprun>`)
-	for i := 0; i < 205; i++ {
+	for i := 0; i < maxNmapHosts+5; i++ {
 		many.WriteString(`<host><address addr="10.0.0.5"/><ports><port protocol="tcp" portid="80"><state state="open"/></port></ports></host>`)
 	}
 	many.WriteString(`</nmaprun>`)
@@ -73,7 +80,7 @@ func TestNmapXMLParserFixtureAndBounds(t *testing.T) {
 	require.True(t, parsed.Truncated)
 	require.Len(t, parsed.Hosts, maxNmapHosts)
 
-	// More than 2000 ports is truncated and bounded.
+	// More than maxNmapPorts is truncated and bounded.
 	var manyPorts bytes.Buffer
 	manyPorts.WriteString(`<nmaprun><host><address addr="10.0.0.5"/><ports>`)
 	for i := 0; i < maxNmapPorts+5; i++ {

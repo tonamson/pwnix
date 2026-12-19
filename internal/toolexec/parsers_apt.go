@@ -22,8 +22,12 @@ const (
 	maxAptTextLines        = 200
 	maxAptTextLineRunes    = 512
 	maxAptPrincipals       = 500
-	maxNmapHosts           = 200
-	maxNmapPorts           = 2000
+	maxNmapHosts           = 256
+	maxNmapPorts           = 2048
+	maxNmapScriptsPerPort  = 8
+	maxNmapScriptOutput    = 4096
+	maxNmapHostnames       = 16
+	maxNmapOSMatches       = 16
 	maxBloodHoundFiles     = 8
 	maxBloodHoundEntries   = 10000
 	maxCertipyFindings     = 500
@@ -220,19 +224,28 @@ type nmapScript struct {
 }
 
 type nmapPort struct {
-	Port     int          `json:"port"`
-	Protocol string       `json:"protocol"`
-	State    string       `json:"state"`
-	Service  string       `json:"service"`
-	Product  string       `json:"product"`
-	Version  string       `json:"version"`
-	Scripts  []nmapScript `json:"scripts,omitempty"`
+	Port      int          `json:"port"`
+	Protocol  string       `json:"protocol"`
+	State     string       `json:"state"`
+	Service   string       `json:"service"`
+	Product   string       `json:"product"`
+	Version   string       `json:"version"`
+	Extrainfo string       `json:"extrainfo"`
+	Method    string       `json:"method"`
+	Scripts   []nmapScript `json:"scripts"`
+}
+
+type nmapOSMatch struct {
+	Name     string `json:"name"`
+	Accuracy string `json:"accuracy,omitempty"`
 }
 
 type nmapHost struct {
-	Address   string     `json:"address"`
-	Hostnames []string   `json:"hostnames"`
-	Ports     []nmapPort `json:"ports"`
+	Address   string        `json:"address"`
+	Hostnames []string      `json:"hostnames"`
+	Status    string        `json:"status"`
+	Ports     []nmapPort    `json:"ports"`
+	OSMatches []nmapOSMatch `json:"os_matches"`
 }
 
 type nmapParsed struct {
@@ -248,6 +261,20 @@ func nmapAttr(attrs []xml.Attr, local string) string {
 		}
 	}
 	return ""
+}
+
+// nmapClean strips ANSI escape sequences and unsafe control characters before
+// normalizing a field. XML 1.0 rejects most raw control characters, but numeric
+// character references and text parsers can still deliver them (and DEL is
+// valid XML), so every nmap string goes through this boundary.
+func nmapClean(raw string, maxRunes int) string {
+	return cleanParsedText(aptStripANSI(raw), maxRunes)
+}
+
+func nmapCleanBounded(raw string, maxRunes int) (string, bool) {
+	cleaned := aptStripANSI(raw)
+	truncated := utf8.RuneCountInString(cleaned) > maxRunes
+	return cleanParsedText(cleaned, maxRunes), truncated
 }
 
 func parseNmapXMLOutput(input []byte, maxBytes int) (string, bool) {
@@ -303,14 +330,18 @@ func parseNmapXMLOutput(input []byte, maxBytes int) (string, bool) {
 					stop = true
 					continue
 				}
-				out.Hosts = append(out.Hosts, nmapHost{Hostnames: []string{}, Ports: []nmapPort{}})
+				out.Hosts = append(out.Hosts, nmapHost{
+					Hostnames: []string{},
+					Ports:     []nmapPort{},
+					OSMatches: []nmapOSMatch{},
+				})
 				currentHost = &out.Hosts[len(out.Hosts)-1]
 				currentPort = nil
 			case "address":
 				if currentHost == nil {
 					continue
 				}
-				addr := cleanParsedText(nmapAttr(t.Attr, "addr"), 64)
+				addr := nmapClean(nmapAttr(t.Attr, "addr"), 64)
 				if addr == "" {
 					continue
 				}
@@ -318,15 +349,19 @@ func parseNmapXMLOutput(input []byte, maxBytes int) (string, bool) {
 				if currentHost.Address == "" || addrType == "ipv4" || addrType == "ipv6" {
 					currentHost.Address = addr
 				}
+			case "status":
+				if currentHost != nil {
+					currentHost.Status = nmapClean(nmapAttr(t.Attr, "state"), 32)
+				}
 			case "hostname":
 				if currentHost == nil {
 					continue
 				}
-				if len(currentHost.Hostnames) >= 16 {
+				if len(currentHost.Hostnames) >= maxNmapHostnames {
 					out.Truncated = true
 					continue
 				}
-				nameVal := cleanParsedText(nmapAttr(t.Attr, "name"), 253)
+				nameVal := nmapClean(nmapAttr(t.Attr, "name"), 253)
 				if nameVal != "" {
 					currentHost.Hostnames = append(currentHost.Hostnames, nameVal)
 				}
@@ -341,40 +376,59 @@ func parseNmapXMLOutput(input []byte, maxBytes int) (string, bool) {
 					continue
 				}
 				portNum, err := strconv.Atoi(nmapAttr(t.Attr, "portid"))
-				if err != nil || portNum < 0 || portNum > 65535 {
+				if err != nil || portNum < 1 || portNum > 65535 {
 					return "", false
 				}
 				port := nmapPort{
 					Port:     portNum,
-					Protocol: cleanParsedText(nmapAttr(t.Attr, "protocol"), 16),
-					Service:  "",
+					Protocol: nmapClean(nmapAttr(t.Attr, "protocol"), 16),
+					Scripts:  []nmapScript{},
 				}
 				currentHost.Ports = append(currentHost.Ports, port)
 				currentPort = &currentHost.Ports[len(currentHost.Ports)-1]
 			case "state":
 				if currentPort != nil {
-					currentPort.State = cleanParsedText(nmapAttr(t.Attr, "state"), 32)
+					currentPort.State = nmapClean(nmapAttr(t.Attr, "state"), 32)
 				}
 			case "service":
 				if currentPort != nil {
-					currentPort.Service = cleanParsedText(nmapAttr(t.Attr, "name"), 64)
-					currentPort.Product = cleanParsedText(nmapAttr(t.Attr, "product"), 128)
-					currentPort.Version = cleanParsedText(nmapAttr(t.Attr, "version"), 64)
+					currentPort.Service = nmapClean(nmapAttr(t.Attr, "name"), 64)
+					currentPort.Product = nmapClean(nmapAttr(t.Attr, "product"), 128)
+					currentPort.Version = nmapClean(nmapAttr(t.Attr, "version"), 64)
+					currentPort.Extrainfo = nmapClean(nmapAttr(t.Attr, "extrainfo"), 256)
+					currentPort.Method = nmapClean(nmapAttr(t.Attr, "method"), 32)
 				}
 			case "script":
 				if currentPort == nil {
 					continue
 				}
-				if len(currentPort.Scripts) >= 8 {
+				if len(currentPort.Scripts) >= maxNmapScriptsPerPort {
 					out.Truncated = true
 					continue
 				}
-				id := cleanParsedText(nmapAttr(t.Attr, "id"), 64)
-				scriptOut := cleanParsedText(nmapAttr(t.Attr, "output"), 512)
+				id := nmapClean(nmapAttr(t.Attr, "id"), 64)
+				scriptOut, scriptTruncated := nmapCleanBounded(nmapAttr(t.Attr, "output"), maxNmapScriptOutput)
+				if scriptTruncated {
+					out.Truncated = true
+				}
 				if id == "" && scriptOut == "" {
 					continue
 				}
 				currentPort.Scripts = append(currentPort.Scripts, nmapScript{ID: id, Output: scriptOut})
+			case "osmatch":
+				if currentHost == nil {
+					continue
+				}
+				if len(currentHost.OSMatches) >= maxNmapOSMatches {
+					out.Truncated = true
+					continue
+				}
+				nameVal := nmapClean(nmapAttr(t.Attr, "name"), 128)
+				accuracy := nmapClean(nmapAttr(t.Attr, "accuracy"), 8)
+				if nameVal == "" && accuracy == "" {
+					continue
+				}
+				currentHost.OSMatches = append(currentHost.OSMatches, nmapOSMatch{Name: nameVal, Accuracy: accuracy})
 			}
 		case xml.EndElement:
 			name := strings.ToLower(t.Name.Local)

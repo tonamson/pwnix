@@ -122,9 +122,9 @@ func TestAPTManifestsValidAndMetadata(t *testing.T) {
 			require.ElementsMatch(t, expectedRoles[name], m.AllowedRoles)
 			require.Equal(t, expectedCredentials[name], m.UsesCredentials)
 			require.GreaterOrEqual(t, m.TimeoutMaxS, 120)
-			require.LessOrEqual(t, m.TimeoutMaxS, 180)
+			require.LessOrEqual(t, m.TimeoutMaxS, 300)
 			require.Greater(t, m.MaxOutputBytes, 0)
-			require.LessOrEqual(t, m.MaxOutputBytes, 512*1024)
+			require.LessOrEqual(t, m.MaxOutputBytes, 1024*1024)
 			require.NotNil(t, m.SandboxLimits)
 			limits, err := EffectiveSandboxLimits(m)
 			require.NoError(t, err)
@@ -236,15 +236,15 @@ func TestNmapScanManifestAndBuildArgs(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, []string{
 		"/usr/bin/nmap", "-n", "-Pn", "-sT", "--reason", "-T3", "--max-retries", "2", "--host-timeout", "30s",
-		"-p", "22,80-81", "-oX", "-", "-sV", "--version-light",
-		"--script", "http-title,ssl-cert", "--", "10.0.0.5", "192.168.1.0/24",
+		"-oX", "-", "-sV", "--version-light",
+		"--script", "http-title,ssl-cert", "-p", "22,80-81", "--", "10.0.0.5", "192.168.1.0/24",
 	}, argv)
 
 	argv, err = m.BuildArgs(json.RawMessage(`{"targets":["10.0.0.5"],"ports":"445"}`))
 	require.NoError(t, err)
 	require.Equal(t, []string{
 		"/usr/bin/nmap", "-n", "-Pn", "-sT", "--reason", "-T3", "--max-retries", "2", "--host-timeout", "30s",
-		"-p", "445", "-oX", "-", "--", "10.0.0.5",
+		"-oX", "-", "-p", "445", "--", "10.0.0.5",
 	}, argv)
 	require.NotContains(t, argv, "-sV")
 	require.NotContains(t, argv, "--script")
@@ -254,11 +254,11 @@ func TestNmapScanManifestAndBuildArgs(t *testing.T) {
 	require.NotContains(t, argv, "-iL")
 	require.NotContains(t, argv, "-oN")
 
-	argv, err = m.BuildArgs(json.RawMessage(`{"targets":["10.0.0.5"],"ports":"445,88","scripts_ids":["smb2-security-mode","krb5-enum-users"]}`))
+	argv, err = m.BuildArgs(json.RawMessage(`{"targets":["dc01.corp.example"],"ports":"445,88","scripts_ids":["smb2-security-mode","krb5-enum-users"],"timing":4,"max_rate":100}`))
 	require.NoError(t, err)
 	require.Equal(t, []string{
-		"/usr/bin/nmap", "-n", "-Pn", "-sT", "--reason", "-T3", "--max-retries", "2", "--host-timeout", "30s",
-		"-p", "445,88", "-oX", "-", "--script", "smb2-security-mode,krb5-enum-users", "--", "10.0.0.5",
+		"/usr/bin/nmap", "-n", "-Pn", "-sT", "--reason", "-T4", "--max-retries", "2", "--host-timeout", "30s",
+		"-oX", "-", "--script", "smb2-security-mode,krb5-enum-users", "-p", "445,88", "--max-rate", "100", "--", "dc01.corp.example",
 	}, argv)
 
 	expectedScripts := []string{
@@ -297,13 +297,14 @@ func TestNmapScanManifestAndBuildArgs(t *testing.T) {
 		`{}`,
 		`{"targets":[],"ports":"80"}`,
 		`{"targets":["10.0.0.5"],"ports":"80","unknown":true}`,
-		`{"targets":["dc01.corp.example"],"ports":"80"}`,
+		`{"targets":["10.0.0.5"],"ports":"80","sS":true}`,
 		`{"targets":["127.0.0.1"],"ports":"80"}`,
 		`{"targets":["169.254.169.254"],"ports":"80"}`,
 		`{"targets":["10.0.0.1/24"],"ports":"80"}`,
+		`{"targets":["-sS"],"ports":"80"}`,
+		`{"targets":["-10.0.0.5"],"ports":"80"}`,
 		`{"targets":["10.0.0.5;id"],"ports":"80"}`,
 		`{"targets":["10.0.0.5\n"],"ports":"80"}`,
-		`{"targets":["-10.0.0.5"],"ports":"80"}`,
 		`{"targets":["10.0.0.5"],"ports":"-80"}`,
 		`{"targets":["10.0.0.5"],"ports":"80;id"}`,
 		`{"targets":["10.0.0.5"],"ports":"80 443"}`,
@@ -312,14 +313,151 @@ func TestNmapScanManifestAndBuildArgs(t *testing.T) {
 		`{"targets":["10.0.0.5"],"ports":"80","service_detect":"yes"}`,
 		`{"targets":["10.0.0.5"],"ports":"80","scripts_ids":["vulners"]}`,
 		`{"targets":["10.0.0.5"],"ports":"80","scripts_ids":["http-title","http-title"]}`,
-		`{"targets":["10.0.0.5"],"ports":"80","scripts_ids":["http-title","http-headers","smb-os-discovery","smb-security-mode","ssl-cert"]}`,
+		`{"targets":["10.0.0.5"],"ports":"80","scripts_ids":["http-title","http-headers","smb-os-discovery","smb-security-mode","smb2-security-mode","ldap-rootdse","ssl-cert","krb5-enum-users","http-title"]}`,
 		`{"targets":["10.0.0.5"],"ports":"80","scripts_ids":"http-title"}`,
+		`{"targets":["10.0.0.5"],"ports":"80","timing":1}`,
+		`{"targets":["10.0.0.5"],"ports":"80","timing":5}`,
+		`{"targets":["10.0.0.5"],"ports":"80","max_rate":0}`,
+		`{"targets":["10.0.0.5"],"ports":"80","max_rate":301}`,
+		`{"targets":["10.0.0.5"],"ports":"80","top_ports":100}`,
+		`{"targets":["10.0.0.5"],"top_ports":100}`,
+		`{"targets":["10.0.0.5"]}`,
 		`{"targets":["10.0.0.5","10.0.0.6","10.0.0.7","10.0.0.8","10.0.0.9","10.0.0.10","10.0.0.11","10.0.0.12","10.0.0.13","10.0.0.14","10.0.0.15","10.0.0.16","10.0.0.17","10.0.0.18","10.0.0.19","10.0.0.20","10.0.0.21"],"ports":"80"}`,
 	}
 	for _, raw := range bad {
 		_, err := m.BuildArgs(json.RawMessage(raw))
 		require.Error(t, err, raw)
 	}
+}
+
+func TestBuildNmapArgsAllowlist(t *testing.T) {
+	m, ok := Get("nmap_scan")
+	require.True(t, ok)
+
+	argv, err := BuildArgs(m, map[string]any{
+		"targets":        []any{"10.10.0.5", "dc01.corp.example", "10.10.0.0/24"},
+		"ports":          "88,389,445,3389",
+		"service_detect": true,
+		"scripts_ids":    []any{"ldap-rootdse", "smb-security-mode"},
+		"timing":         3,
+		"max_rate":       100,
+	})
+	require.NoError(t, err)
+	require.Equal(t, []string{
+		"/usr/bin/nmap", "-n", "-Pn", "-sT", "--reason", "-T3", "--max-retries", "2", "--host-timeout", "30s", "-oX", "-",
+		"-sV", "--version-light", "--script", "ldap-rootdse,smb-security-mode",
+		"-p", "88,389,445,3389", "--max-rate", "100", "--",
+		"10.10.0.5", "dc01.corp.example", "10.10.0.0/24",
+	}, argv)
+	for _, forbidden := range []string{"-sS", "-sA", "-sn", "-O", "--osscan-guess", "--script-args", "-iL", "-iR", "-oN", "-oG", "--privileged"} {
+		require.NotContains(t, argv, forbidden)
+	}
+
+	bad := []map[string]any{
+		{"targets": []any{"10.10.0.5"}, "scripts_ids": []any{"evil-script"}},
+		{"targets": []any{"10.10.0.5"}, "ports": "-p-; rm -rf /"},
+		{"targets": []any{}},
+		{"targets": []any{"10.10.0.5"}, "top_ports": 100},
+		{"targets": []any{"10.10.0.5"}, "ports": "80", "top_ports": 100},
+		{"targets": []any{"-sS"}, "ports": "80"},
+		{"targets": []any{"10.10.0.5\x00"}, "ports": "80"},
+		{"targets": []any{"10.10.0.5\n"}, "ports": "80"},
+		{"targets": []any{"10.10.0.5;id"}, "ports": "80"},
+		{"targets": []any{"10.10.0.5"}, "ports": "0"},
+		{"targets": []any{"10.10.0.5"}, "ports": "443-80"},
+		{"targets": []any{"10.10.0.5"}, "ports": strings.Repeat("1,", 300) + "1"},
+		{"targets": []any{"10.10.0.5"}, "ports": "80", "timing": 1},
+		{"targets": []any{"10.10.0.5"}, "ports": "80", "timing": 5},
+		{"targets": []any{"10.10.0.5"}, "ports": "80", "max_rate": 0},
+		{"targets": []any{"10.10.0.5"}, "ports": "80", "max_rate": 301},
+		{"targets": []any{"10.10.0.5"}, "ports": "80", "scripts_ids": []any{
+			"http-title", "http-headers", "smb-os-discovery", "smb-security-mode",
+			"smb2-security-mode", "ldap-rootdse", "ssl-cert", "krb5-enum-users", "http-title",
+		}},
+		{"targets": []any{"10.10.0.5"}, "ports": "80", "script-args": "x"},
+	}
+	for _, args := range bad {
+		_, err := BuildArgs(m, args)
+		require.Error(t, err, "%v", args)
+	}
+
+	// Gateway mode needs exact ports; top_ports cannot be scope-authorized.
+	_, err = BuildArgs(m, map[string]any{"targets": []any{"10.10.0.5"}, "top_ports": 100})
+	require.ErrorIs(t, err, ErrGatewayPortsRequired)
+	_, err = BuildArgs(m, map[string]any{"targets": []any{"10.10.0.5"}})
+	require.ErrorIs(t, err, ErrGatewayPortsRequired)
+}
+
+func TestNmapManifestSupersetMetadata(t *testing.T) {
+	m, ok := Get("nmap_scan")
+	require.True(t, ok)
+	require.NoError(t, Validate(m))
+	require.Equal(t, "apt-internal", m.Pack)
+	require.Equal(t, "apt", m.Class)
+	require.Equal(t, "rt-tools-apt:local", m.Image)
+	require.Equal(t, "high", m.Risk)
+	require.Equal(t, "recon", m.ApprovalClass)
+	require.Equal(t, map[string]string{"_default": "recon"}, m.ActionClasses)
+	require.Equal(t, "gateway", m.NetworkMode)
+	require.Equal(t, []string{"tcp"}, m.GatewayProtocols)
+	require.True(t, m.RequiresApproval)
+	require.Equal(t, []string{"recon", "analyst", "exploit", "verifier"}, m.AllowedRoles)
+	require.Equal(t, 300, m.TimeoutMaxS)
+	require.Equal(t, 1048576, m.MaxOutputBytes)
+	require.False(t, m.UsesCredentials)
+	require.Equal(t, []string{"l3_gateway"}, m.RequiresCapabilities)
+	require.Empty(t, m.SecretExtractors)
+	require.Equal(t, "Nmap Public Source License", m.License)
+	require.Equal(t, "Internal-only; NPSL; image not redistributed by default; license at /opt/rt/licenses/nmap", m.LicenseNote)
+	require.NotNil(t, m.SandboxLimits)
+	require.Equal(t, 256, m.SandboxLimits.PidsLimit)
+
+	// The manifest is edited in place: exactly one nmap_scan entry, canonical
+	// image, no duplicate/renamed manifest.
+	count := 0
+	for _, candidate := range List() {
+		if candidate.Name == m.Name {
+			count++
+			require.Equal(t, "rt-tools-apt:local", candidate.Image)
+		}
+	}
+	require.Equal(t, 1, count, "nmap_scan must exist exactly once (M6 file edited in place)")
+
+	// The superset schema accepts the documented ranges.
+	schema, err := compileInputSchema(m.InputSchema)
+	require.NoError(t, err)
+	require.NoError(t, schema.Validate(map[string]any{
+		"targets":        []any{"10.0.0.5", "dc01.corp.example", "10.0.0.0/24"},
+		"ports":          "88,389,445,3389",
+		"service_detect": true,
+		"scripts_ids":    []any{"http-title", "http-headers", "smb-os-discovery", "smb-security-mode", "smb2-security-mode", "ldap-rootdse", "ssl-cert", "krb5-enum-users"},
+		"top_ports":      1000,
+		"timing":         4,
+		"max_rate":       300,
+	}))
+	for _, invalid := range []map[string]any{
+		{"targets": []any{"-sS"}},
+		{"targets": []any{"10.0.0.5"}, "ports": strings.Repeat("1", 513)},
+		{"targets": []any{"10.0.0.5"}, "scripts_ids": []any{"http-title", "http-headers", "smb-os-discovery", "smb-security-mode", "smb2-security-mode", "ldap-rootdse", "ssl-cert", "krb5-enum-users", "http-title"}},
+		{"targets": []any{"10.0.0.5"}, "top_ports": 0},
+		{"targets": []any{"10.0.0.5"}, "top_ports": 1001},
+		{"targets": []any{"10.0.0.5"}, "timing": 1},
+		{"targets": []any{"10.0.0.5"}, "timing": 5},
+		{"targets": []any{"10.0.0.5"}, "max_rate": 0},
+		{"targets": []any{"10.0.0.5"}, "max_rate": 301},
+		{"targets": []any{"10.0.0.5"}, "unknown": true},
+	} {
+		require.Error(t, schema.Validate(invalid), "%v", invalid)
+	}
+
+	// The schema has no action property and resolves through _default.
+	resolved, err := ActionPolicyForManifest(m, map[string]any{"targets": []any{"10.0.0.5"}, "ports": "445"})
+	require.NoError(t, err)
+	require.Equal(t, "_default", resolved.ActionKey)
+	require.Equal(t, "recon", resolved.ActionClass)
+	require.Equal(t, "recon", resolved.ApprovalClass)
+	require.True(t, resolved.RequiresApproval)
+	require.Equal(t, "gateway", resolved.NetworkMode)
 }
 
 func TestImpacketActionManifestAndBuildArgs(t *testing.T) {

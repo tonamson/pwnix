@@ -494,6 +494,13 @@ func (e *Executor) Execute(ctx context.Context, req ExecuteRequest) (ExecuteResu
 		}
 	}
 
+	// V2 cap precheck (Task 4 hook; Task 11 wires the production tracker).
+	// Runs before approval creation and container/L3 provisioning so a cap
+	// denial can never leave a pending approval or sandbox side effect.
+	if err := e.precheckCaps(ctx, req, manifest, argsObj); err != nil {
+		return ExecuteResult{}, err
+	}
+
 	if needsCredential && strings.TrimSpace(credentialRef) == "" {
 		_ = e.appendGatewayEvent(ctx, req, nil, "credential_unavailable", map[string]any{
 			"tool": manifest.Name, "run_id": req.RunID, "reason": "credential_ref_missing",

@@ -8,9 +8,10 @@
 <address addr="10.0.0.5" addrtype="ipv4"/>
 <hostnames><hostname name="dc01.corp.example" type="PTR"/></hostnames>
 <ports><extraports state="closed" count="0"/>
-<port protocol="tcp" portid="22"><state state="open" reason="syn-ack" reason_ttl="64"/><service name="ssh" product="OpenSSH" version="9.6p1" ostype="Linux" method="probed" conf="10"/><script id="http-title" output="DC01 login password=NmapFixtureSecret!"/></port>
-<port protocol="tcp" portid="445"><state state="open" reason="syn-ack" reason_ttl="128"/><service name="microsoft-ds" product="Windows Server 2022" version="10.0" method="probed" conf="10"/></port>
+<port protocol="tcp" portid="22"><state state="open" reason="syn-ack" reason_ttl="64"/><service name="ssh" product="OpenSSH" version="9.6p1" extrainfo="Ubuntu Linux; protocol 2.0" method="probed" conf="10"/><script id="http-title" output="DC01 login password=NmapFixtureSecret!"/></port>
+<port protocol="tcp" portid="445"><state state="open" reason="syn-ack" reason_ttl="128"/><service name="microsoft-ds" product="Samba" version="4.19.5" extrainfo="Samba 4.19.5" method="probed" conf="10"/></port>
 </ports>
+<os><osmatch name="Linux 5.15 - 6.1" accuracy="98"/></os>
 <times srtt="1234" rttvar="456" to="100000"/>
 </host>
 </nmaprun>

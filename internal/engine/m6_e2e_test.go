@@ -311,8 +311,8 @@ func TestM6EngineGatewayApprovalEndToEnd(t *testing.T) {
 	require.True(t, ok)
 	require.Equal(t, []any{
 		"/usr/bin/nmap", "-n", "-Pn", "-sT", "--reason", "-T3",
-		"--max-retries", "2", "--host-timeout", "30s",
-		"-p", "3000", "-oX", "-", "--", "172.31.240.10",
+		"--max-retries", "2", "--host-timeout", "30s", "-oX", "-",
+		"-p", "3000", "--", "172.31.240.10",
 	}, argv)
 	var caps map[string]any
 	require.NoError(t, json.Unmarshal(mustMarshal(t, proposed["effective_l3_caps"]), &caps))

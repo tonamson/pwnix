@@ -1,8 +1,12 @@
 package toolcatalog
 
 import (
+	"encoding/json"
+	"errors"
 	"fmt"
+	"math"
 	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -17,18 +21,27 @@ var APTSkippedManifests = map[string]string{
 	"evil_winrm_exec": "omitted: pinned evil-winrm 4.1 has no non-interactive command flag (-x/--exec is not defined by its OptionParser) and only provides an interactive Readline PowerShell shell; safe non-interactive remote command execution cannot be enforced with the fixed argv contract",
 }
 
+// ErrGatewayPortsRequired reports that a gateway-mode scan was requested
+// without explicit ports (or with top_ports, which cannot be authorized by
+// explicit scope port rules). Gateway scans must name the exact ports the
+// engagement scope authorizes; fail closed before approval or container start.
+var ErrGatewayPortsRequired = errors.New("toolcatalog: gateway scan requires explicit ports")
+
 const (
 	aptImageRef = "rt-tools-apt:local"
 
-	nmapBinary        = "/usr/bin/nmap"
-	impacketSecrets   = "/usr/local/bin/impacket-secretsdump"
-	impacketGetNP     = "/usr/local/bin/impacket-GetNPUsers"
-	impacketGetSPN    = "/usr/local/bin/impacket-GetUserSPNs"
-	impacketSMBClient = "/usr/local/bin/impacket-smbclient"
-	impacketWMIExec   = "/usr/local/bin/impacket-wmiexec"
-	bloodhoundBinary  = "/usr/local/bin/bloodhound-collect"
-	certipyBinary     = "/opt/venv/bin/certipy"
-	kerbruteBinary    = "/usr/local/bin/kerbrute"
+	nmapBinary            = "/usr/bin/nmap"
+	nmapMaxPortSpecLen    = 512
+	nmapMaxPortSpecExpand = 256
+	nmapMaxScripts        = 8
+	impacketSecrets       = "/usr/local/bin/impacket-secretsdump"
+	impacketGetNP         = "/usr/local/bin/impacket-GetNPUsers"
+	impacketGetSPN        = "/usr/local/bin/impacket-GetUserSPNs"
+	impacketSMBClient     = "/usr/local/bin/impacket-smbclient"
+	impacketWMIExec       = "/usr/local/bin/impacket-wmiexec"
+	bloodhoundBinary      = "/usr/local/bin/bloodhound-collect"
+	certipyBinary         = "/opt/venv/bin/certipy"
+	kerbruteBinary        = "/usr/local/bin/kerbrute"
 
 	impacketLSInputPath = "/work/input/smbclient-ls.txt"
 )
@@ -177,11 +190,17 @@ func aptRequireBinary(m Manifest, want string) error {
 	return nil
 }
 
+// buildNmapScanArgs builds the fixed connect-scan argv. Only allowlisted
+// flags are emitted: -sT (never -sS/SYN/raw), no OS fingerprinting, no input
+// list/output files, no arbitrary NSE or --script-args. Gateway scans must name
+// exact ports so the executor can prove every port is covered by an explicit
+// authorized scope rule; top_ports is rejected there because the top-N set is
+// decided by nmap, not by the engagement scope.
 func buildNmapScanArgs(m Manifest, obj map[string]any, _ ArgBuildContext) ([]string, error) {
 	if err := aptRequireBinary(m, nmapBinary); err != nil {
 		return nil, err
 	}
-	if err := aptRejectUnknownFields(obj, "targets", "ports", "service_detect", "scripts_ids"); err != nil {
+	if err := aptRejectUnknownFields(obj, "targets", "ports", "service_detect", "scripts_ids", "top_ports", "timing", "max_rate"); err != nil {
 		return nil, err
 	}
 	rawTargets, present, err := aptOptionalStringArray(obj, "targets", 1, 16)
@@ -193,25 +212,34 @@ func buildNmapScanArgs(m Manifest, obj map[string]any, _ ArgBuildContext) ([]str
 	}
 	targets := make([]string, 0, len(rawTargets))
 	for i, raw := range rawTargets {
-		target, err := ValidateIPOrCIDR(raw)
+		target, err := ValidateGatewayTarget(raw)
 		if err != nil {
 			return nil, fmt.Errorf("targets[%d]: %w", i, err)
 		}
 		targets = append(targets, target)
 	}
-	portsRaw, err := aptRequiredString(obj, "ports")
+	gateway := strings.EqualFold(strings.TrimSpace(m.NetworkMode), "gateway")
+	if _, hasTopPorts := obj["top_ports"]; gateway && hasTopPorts {
+		return nil, fmt.Errorf("%w: top_ports cannot be constrained by explicit scope ports", ErrGatewayPortsRequired)
+	}
+	ports, hasPorts, err := aptOptionalString(obj, "ports")
 	if err != nil {
 		return nil, err
 	}
-	ports, err := ValidatePortSpec(portsRaw)
-	if err != nil {
-		return nil, fmt.Errorf("ports: %w", err)
+	if gateway && !hasPorts {
+		return nil, fmt.Errorf("%w: ports is required", ErrGatewayPortsRequired)
+	}
+	if hasPorts {
+		ports, err = aptValidateNmapPorts(ports)
+		if err != nil {
+			return nil, fmt.Errorf("ports: %w", err)
+		}
 	}
 	serviceDetect, err := aptOptionalBool(obj, "service_detect", false)
 	if err != nil {
 		return nil, err
 	}
-	scripts, hasScripts, err := aptOptionalStringArray(obj, "scripts_ids", 0, 4)
+	scripts, hasScripts, err := aptOptionalStringArray(obj, "scripts_ids", 0, nmapMaxScripts)
 	if err != nil {
 		return nil, err
 	}
@@ -227,22 +255,134 @@ func buildNmapScanArgs(m Manifest, obj map[string]any, _ ArgBuildContext) ([]str
 		seenScripts[s] = true
 		cleanedScripts = append(cleanedScripts, s)
 	}
-
-	argv := make([]string, 0, len(m.ArgvPrefix)+12+len(targets))
-	argv = append(argv, m.ArgvPrefix...)
-	if len(argv) < 1 || argv[0] != nmapBinary {
-		return nil, fmt.Errorf("invalid nmap argv prefix")
+	timing, _, err := aptOptionalInt(obj, "timing", 2, 4, 3)
+	if err != nil {
+		return nil, err
 	}
-	argv = append(argv, "-p", ports, "-oX", "-")
+	maxRate, hasMaxRate, err := aptOptionalInt(obj, "max_rate", 1, 300, 0)
+	if err != nil {
+		return nil, err
+	}
+	topPorts, hasTopPorts, err := aptOptionalInt(obj, "top_ports", 1, 1000, 0)
+	if err != nil {
+		return nil, err
+	}
+	if hasTopPorts && hasPorts {
+		return nil, fmt.Errorf("ports and top_ports are mutually exclusive")
+	}
+
+	argv := []string{
+		nmapBinary, "-n", "-Pn", "-sT", "--reason",
+		"-T" + strconv.Itoa(timing),
+		"--max-retries", "2", "--host-timeout", "30s", "-oX", "-",
+	}
 	if serviceDetect {
 		argv = append(argv, "-sV", "--version-light")
 	}
 	if hasScripts && len(cleanedScripts) > 0 {
 		argv = append(argv, "--script", strings.Join(cleanedScripts, ","))
 	}
+	if hasTopPorts {
+		argv = append(argv, "--top-ports", strconv.Itoa(topPorts))
+	}
+	if hasPorts {
+		argv = append(argv, "-p", ports)
+	}
+	if hasMaxRate {
+		// nmap 7.97 supports --max-rate <packets per second>; cap it well
+		// below engagement L3 rate enforcement so this is a tool-side
+		// politeness limit, never a scope bypass.
+		argv = append(argv, "--max-rate", strconv.Itoa(maxRate))
+	}
 	argv = append(argv, "--")
 	argv = append(argv, targets...)
 	return argv, nil
+}
+
+// aptValidateNmapPorts validates a nmap port list. It permits up to 512
+// characters and 256 expanded ports (the nmap schema superset); the gateway
+// executor independently applies its stricter explicit-scope port check.
+func aptValidateNmapPorts(raw string) (string, error) {
+	if raw == "" {
+		return "", fmt.Errorf("ports must not be empty")
+	}
+	if len(raw) > nmapMaxPortSpecLen {
+		return "", fmt.Errorf("ports exceeds %d characters", nmapMaxPortSpecLen)
+	}
+	if strings.HasPrefix(raw, "-") {
+		return "", fmt.Errorf("ports must not start with a dash")
+	}
+	for _, r := range raw {
+		if !(r >= '0' && r <= '9' || r == ',' || r == '-') {
+			return "", fmt.Errorf("ports contains unsupported character %q", r)
+		}
+	}
+	expanded := 0
+	for _, item := range strings.Split(raw, ",") {
+		if item == "" {
+			return "", fmt.Errorf("ports contains an empty item")
+		}
+		parts := strings.Split(item, "-")
+		if len(parts) > 2 {
+			return "", fmt.Errorf("port range %q is malformed", item)
+		}
+		start, err := parsePortNumber(parts[0])
+		if err != nil {
+			return "", err
+		}
+		end := start
+		if len(parts) == 2 {
+			if parts[1] == "" {
+				return "", fmt.Errorf("port range %q is malformed", item)
+			}
+			end, err = parsePortNumber(parts[1])
+			if err != nil {
+				return "", err
+			}
+			if start > end {
+				return "", fmt.Errorf("port range %q has start greater than end", item)
+			}
+		}
+		expanded += end - start + 1
+		if expanded > nmapMaxPortSpecExpand {
+			return "", fmt.Errorf("ports expands to more than %d ports", nmapMaxPortSpecExpand)
+		}
+	}
+	return raw, nil
+}
+
+// aptOptionalInt decodes an optional integer argument (json.Number, float64,
+// int, or int64) and enforces the inclusive min/max range. Missing keys return
+// def. Non-integer, out-of-range, or unsupported values fail closed.
+func aptOptionalInt(obj map[string]any, key string, minValue, maxValue, def int) (int, bool, error) {
+	raw, ok := obj[key]
+	if !ok {
+		return def, false, nil
+	}
+	var value int
+	switch typed := raw.(type) {
+	case json.Number:
+		parsed, err := typed.Int64()
+		if err != nil {
+			return 0, false, fmt.Errorf("%s must be an integer", key)
+		}
+		value = int(parsed)
+	case float64:
+		if math.IsNaN(typed) || math.IsInf(typed, 0) || typed != math.Trunc(typed) {
+			return 0, false, fmt.Errorf("%s must be an integer", key)
+		}
+		value = int(typed)
+	case int:
+		value = typed
+	case int64:
+		value = int(typed)
+	default:
+		return 0, false, fmt.Errorf("%s must be an integer", key)
+	}
+	if value < minValue || value > maxValue {
+		return 0, false, fmt.Errorf("%s must be between %d and %d", key, minValue, maxValue)
+	}
+	return value, true, nil
 }
 
 func buildImpacketActionArgs(m Manifest, obj map[string]any, _ ArgBuildContext) ([]string, error) {
