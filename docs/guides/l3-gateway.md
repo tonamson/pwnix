@@ -278,7 +278,7 @@ default egress `eth0`, admin port 18081):
    → `l3_gateway_unavailable` event and deny before approval/container).
 3. **Compiles policy from validated args + scope rules:**
    - target keys extracted from `target`, `targets`, `domain`, `domains`,
-     `host`, `hosts` and optional `dc`; each parsed as IP, canonical CIDR, or
+     `host`, `hosts` and `dc` (required by `kerbrute_enum`); each parsed as IP, canonical CIDR, or
      DNS hostname; dangerous addresses/prefixes rejected (metadata, loopback,
      link-local, multicast, unspecified, broadcast, zones, prefix length ≤0,
      prefixes overlapping disallowed ranges).
@@ -289,6 +289,9 @@ default egress `eth0`, admin port 18081):
      `naabu_scan`), the validated `ports` argument is required and every port
      must be a subset of the matched scope ports; if the schema has no `ports`
      argument, the matched scope rule's explicit ports supply the allow ports.
+     Fixed-port manifests (`kerbrute_enum`: 88 tcp+udp, `winrm_powershell`:
+     5985 tcp) require those ports in the matched scope and restrict effective
+     ports to the fixed set; extra scope ports are never effective.
      When scope `port` rules exist, every effective port must be allowed by
      them; any effective port outside the allowed port rules denies. Empty
      ports/zero effective ports deny.
@@ -342,8 +345,8 @@ default egress `eth0`, admin port 18081):
 - Direct targets must be IP/CIDR or schema-allowed hostnames; gateway manifests
   accept only IP/CIDR literals for `nmap_scan` and `naabu_scan`; domain
   execution-time resolution applies to `bloodhound_collect` (`domain`, optional
-  `dc`), `certipy_action` (`target`), and `kerbrute_enum` (`domain`, optional
-  `dc`).
+  `dc`), `certipy_action` (`target`), `kerbrute_enum` (`domain`, required
+  `dc`), and `winrm_powershell` (`target`).
 - Explicit ports are always required (via `ports` arg/scope rule ports);
   missing/empty port scope denies before container creation.
 - Max 64 allow rules/DNS entries; ports expand within the schema's validated

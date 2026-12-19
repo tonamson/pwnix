@@ -23,6 +23,7 @@ var aptPresentManifests = []string{
 	"bloodhound_collect",
 	"certipy_action",
 	"kerbrute_enum",
+	"winrm_powershell",
 }
 
 var aptExpectedAttackIDs = map[string][]string{
@@ -31,6 +32,7 @@ var aptExpectedAttackIDs = map[string][]string{
 	"bloodhound_collect": {"T1087.002", "T1069.002", "T1018", "T1482"},
 	"certipy_action":     {"T1649"},
 	"kerbrute_enum":      {"T1087.002"},
+	"winrm_powershell":   {"T1021.006", "T1059.001"},
 }
 
 func aptDockerfileChecksum(t *testing.T) string {
@@ -53,7 +55,9 @@ func aptManifestArgs(t *testing.T, name string) json.RawMessage {
 	case "certipy_action":
 		return json.RawMessage(`{"action":"find","target":"dc01.corp.example","credential_ref":"cred-1"}`)
 	case "kerbrute_enum":
-		return json.RawMessage(`{"action":"userenum","domain":"corp.example","wordlist_id":"users-small"}`)
+		return json.RawMessage(`{"action":"userenum","domain":"corp.example","dc":"10.0.0.5","wordlist_id":"users-small"}`)
+	case "winrm_powershell":
+		return json.RawMessage(`{"target":"10.0.0.5","credential_ref":"cred-1","script":"whoami"}`)
 	default:
 		t.Fatalf("unexpected manifest %s", name)
 		return nil
@@ -71,6 +75,7 @@ func TestAPTManifestsValidAndMetadata(t *testing.T) {
 		"bloodhound_collect": {"recon", "analyst", "exploit"},
 		"certipy_action":     {"recon", "analyst", "exploit"},
 		"kerbrute_enum":      {"recon", "analyst", "exploit"},
+		"winrm_powershell":   {"recon", "analyst", "exploit", "verifier"},
 	}
 	expectedApproval := map[string]string{
 		"nmap_scan":          "recon",
@@ -78,6 +83,7 @@ func TestAPTManifestsValidAndMetadata(t *testing.T) {
 		"bloodhound_collect": "ad_graph",
 		"certipy_action":     "recon",
 		"kerbrute_enum":      "kerberos_abuse",
+		"winrm_powershell":   "remote_exec",
 	}
 	expectedManifestApproval := map[string]string{
 		"nmap_scan":          "recon",
@@ -85,6 +91,7 @@ func TestAPTManifestsValidAndMetadata(t *testing.T) {
 		"bloodhound_collect": "ad_graph",
 		"certipy_action":     "recon",
 		"kerbrute_enum":      "kerberos_abuse",
+		"winrm_powershell":   "remote_exec",
 	}
 	expectedProtocols := map[string][]string{
 		"nmap_scan":          {"tcp"},
@@ -92,6 +99,7 @@ func TestAPTManifestsValidAndMetadata(t *testing.T) {
 		"bloodhound_collect": {"tcp"},
 		"certipy_action":     {"tcp"},
 		"kerbrute_enum":      {"tcp", "udp"},
+		"winrm_powershell":   {"tcp"},
 	}
 	expectedCredentials := map[string]bool{
 		"nmap_scan":          false,
@@ -99,6 +107,7 @@ func TestAPTManifestsValidAndMetadata(t *testing.T) {
 		"bloodhound_collect": true,
 		"certipy_action":     true,
 		"kerbrute_enum":      false,
+		"winrm_powershell":   true,
 	}
 	expectedLicense := map[string]string{
 		"nmap_scan":          "Nmap Public Source License",
@@ -106,6 +115,11 @@ func TestAPTManifestsValidAndMetadata(t *testing.T) {
 		"bloodhound_collect": "MIT",
 		"certipy_action":     "MIT",
 		"kerbrute_enum":      "Apache-2.0",
+		"winrm_powershell":   "MIT",
+	}
+	expectedTimeout := map[string]int{
+		"kerbrute_enum":    600,
+		"winrm_powershell": 120,
 	}
 
 	for _, name := range aptPresentManifests {
@@ -129,10 +143,18 @@ func TestAPTManifestsValidAndMetadata(t *testing.T) {
 			require.Equal(t, aptExpectedAttackIDs[name], m.AttackTechniqueIDs)
 			require.ElementsMatch(t, expectedRoles[name], m.AllowedRoles)
 			require.Equal(t, expectedCredentials[name], m.UsesCredentials)
-			require.GreaterOrEqual(t, m.TimeoutMaxS, 120)
-			require.LessOrEqual(t, m.TimeoutMaxS, 300)
+			if want, ok := expectedTimeout[name]; ok {
+				require.Equal(t, want, m.TimeoutMaxS, name)
+			} else {
+				require.GreaterOrEqual(t, m.TimeoutMaxS, 120)
+				require.LessOrEqual(t, m.TimeoutMaxS, 300)
+			}
 			require.Greater(t, m.MaxOutputBytes, 0)
-			require.LessOrEqual(t, m.MaxOutputBytes, 4194304)
+			if name == "kerbrute_enum" || name == "winrm_powershell" {
+				require.Equal(t, 1048576, m.MaxOutputBytes, name)
+			} else {
+				require.LessOrEqual(t, m.MaxOutputBytes, 4194304)
+			}
 			require.NotNil(t, m.SandboxLimits)
 			limits, err := EffectiveSandboxLimits(m)
 			require.NoError(t, err)
@@ -170,7 +192,9 @@ func TestAPTManifestsValidAndMetadata(t *testing.T) {
 	// Kerbrute stages its wordlist through the curated data catalog.
 	kerbrute, ok := Get("kerbrute_enum")
 	require.True(t, ok)
-	require.Equal(t, []string{"wordlist_id"}, kerbrute.DataInputs)
+	require.Equal(t, []string{"users-small", "passwords-small"}, kerbrute.DataInputs)
+	require.False(t, kerbrute.UsesCredentials)
+	require.Empty(t, kerbrute.SecretExtractors)
 	require.Contains(t, string(kerbrute.InputSchema), `"users-small"`)
 	ds, ok := GetDataSet("users-small")
 	require.True(t, ok)
@@ -207,6 +231,11 @@ func TestAPTSkippedManifestsDocumented(t *testing.T) {
 	}
 	require.Contains(t, strings.ToLower(APTSkippedManifests["netexec_action"]), "--json")
 	require.Contains(t, strings.ToLower(APTSkippedManifests["evil_winrm_exec"]), "non-interactive")
+	require.Contains(t, APTSkippedManifests["evil_winrm_exec"], "winrm_powershell")
+
+	winrm, ok := Get("winrm_powershell")
+	require.True(t, ok, "winrm_powershell is the supported non-interactive WinRM path")
+	require.NoError(t, Validate(winrm))
 
 	names := map[string]bool{}
 	for _, m := range List() {
@@ -859,45 +888,78 @@ func TestCertipyActionManifestAndBuildArgs(t *testing.T) {
 	}
 }
 
-func TestKerbruteEnumManifestAndBuildArgs(t *testing.T) {
+func TestKerbruteArgvAndWordlistAllowlist(t *testing.T) {
 	m, ok := Get("kerbrute_enum")
 	require.True(t, ok)
 
 	argv, err := m.BuildArgs(json.RawMessage(`{"action":"userenum","domain":"corp.example","dc":"10.0.0.5","wordlist_id":"users-small"}`))
 	require.NoError(t, err)
 	require.Equal(t, []string{
-		"/usr/local/bin/kerbrute", "userenum",
+		"/opt/rt/bin/rt-kerbrute-run.sh", "userenum",
 		"--domain", "corp.example",
 		"--dc", "10.0.0.5",
-		"--threads", "1", "--delay", "1000",
-		"/work/data/users-small",
+		"--rate", "2",
+		"--users", "/work/data/users-small",
 	}, argv)
 
-	argv, err = m.BuildArgs(json.RawMessage(`{"action":"userenum","domain":"corp.example","wordlist_id":"users-small"}`))
+	argv, err = m.BuildArgs(json.RawMessage(`{"action":"userenum","domain":"corp.example","dc":"10.0.0.5","users_wordlist_id":"users-small","rate":1}`))
 	require.NoError(t, err)
 	require.Equal(t, []string{
-		"/usr/local/bin/kerbrute", "userenum",
+		"/opt/rt/bin/rt-kerbrute-run.sh", "userenum",
 		"--domain", "corp.example",
-		"--threads", "1", "--delay", "1000",
-		"/work/data/users-small",
+		"--dc", "10.0.0.5",
+		"--rate", "1",
+		"--users", "/work/data/users-small",
 	}, argv)
-	require.NotContains(t, argv, "--dc")
 	require.NotContains(t, argv, "passwordspray")
-	require.NotContains(t, argv, "-u")
-	require.NotContains(t, argv, "-p")
+	require.NotContains(t, argv, "--passwords")
+	require.NotContains(t, argv, "--threads")
+	require.NotContains(t, argv, "--delay")
+
+	argv, err = m.BuildArgs(json.RawMessage(`{"action":"passwordspray","domain":"corp.example","dc":"dc01.corp.example","users_wordlist_id":"users-small","passwords_wordlist_id":"passwords-small","rate":7}`))
+	require.NoError(t, err)
+	require.Equal(t, []string{
+		"/opt/rt/bin/rt-kerbrute-run.sh", "passwordspray",
+		"--domain", "corp.example",
+		"--dc", "dc01.corp.example",
+		"--rate", "7",
+		"--users", "/work/data/users-small",
+		"--passwords", "/work/data/passwords-small",
+	}, argv)
+
+	// Legacy M6 wordlist_id remains a passwordspray password alias while the
+	// users list must still be explicit.
+	argv, err = m.BuildArgs(json.RawMessage(`{"action":"passwordspray","domain":"corp.example","dc":"10.0.0.5","users_wordlist_id":"users-small","wordlist_id":"passwords-small"}`))
+	require.NoError(t, err)
+	require.Contains(t, argv, "/work/data/users-small")
+	require.Contains(t, argv, "/work/data/passwords-small")
 
 	bad := []string{
 		`{}`,
-		`{"action":"passwordspray","domain":"corp.example","wordlist_id":"users-small"}`,
 		`{"action":"userenum","domain":"corp.example"}`,
-		`{"action":"userenum","domain":"corp.example","wordlist_id":"passwords-small"}`,
-		`{"action":"userenum","domain":"corp.example","wordlist_id":"../users-small"}`,
-		`{"action":"userenum","domain":"bad domain","wordlist_id":"users-small"}`,
+		`{"action":"userenum","domain":"corp.example","wordlist_id":"users-small"}`,
+		`{"action":"userenum","domain":"corp.example","dc":"2001:db8::1","wordlist_id":"users-small"}`,
+		`{"action":"passwordspray","domain":"corp.example","wordlist_id":"users-small"}`,
+		`{"action":"passwordspray","domain":"corp.example"}`,
+		`{"action":"passwordspray","domain":"corp.example","users_wordlist_id":"users-small"}`,
+		`{"action":"passwordspray","domain":"corp.example","passwords_wordlist_id":"passwords-small"}`,
+		`{"action":"passwordspray","domain":"corp.example","wordlist_id":"passwords-small"}`,
+		`{"action":"userenum","domain":"corp.example","dc":"10.0.0.5","wordlist_id":"passwords-small"}`,
+		`{"action":"userenum","domain":"corp.example","dc":"10.0.0.5","passwords_wordlist_id":"passwords-small"}`,
+		`{"action":"userenum","domain":"corp.example","dc":"10.0.0.5","users_wordlist_id":"users-small","wordlist_id":"passwords-small"}`,
+		`{"action":"userenum","domain":"corp.example","dc":"10.0.0.5","wordlist_id":"../users-small"}`,
+		`{"action":"userenum","domain":"bad domain","dc":"10.0.0.5","wordlist_id":"users-small"}`,
 		`{"action":"userenum","domain":"corp.example","dc":"127.0.0.1","wordlist_id":"users-small"}`,
 		`{"action":"userenum","domain":"corp.example","dc":"bad dc","wordlist_id":"users-small"}`,
 		`{"action":"userenum","domain":"corp.example","wordlist_id":"users-small","dc":"-x"}`,
-		`{"action":"userenum","domain":"corp.example\n","wordlist_id":"users-small"}`,
-		`{"action":"userenum","domain":"corp.example","wordlist_id":"users-small","unknown":true}`,
+		`{"action":"userenum","domain":"corp.example\n","dc":"10.0.0.5","wordlist_id":"users-small"}`,
+		`{"action":"userenum","domain":"corp.example","dc":"10.0.0.5","wordlist_id":"users-small","unknown":true}`,
+		`{"action":"userenum","domain":"corp.example","dc":"10.0.0.5","wordlist_id":"users-small","credential_ref":"cred-1"}`,
+		`{"action":"userenum","domain":"corp.example","dc":"10.0.0.5","wordlist_id":"users-small","rate":0}`,
+		`{"action":"userenum","domain":"corp.example","dc":"10.0.0.5","wordlist_id":"users-small","rate":51}`,
+		`{"action":"userenum","domain":"corp.example","dc":"10.0.0.5","wordlist_id":"users-small","timeout_s":9}`,
+		`{"action":"userenum","domain":"corp.example","dc":"10.0.0.5","wordlist_id":"users-small","timeout_s":601}`,
+		`{"action":"passwordspray","domain":"corp.example","dc":"10.0.0.5","users_wordlist_id":"passwords-small","passwords_wordlist_id":"passwords-small"}`,
 	}
 	for _, raw := range bad {
 		_, err := m.BuildArgs(json.RawMessage(raw))
@@ -1013,6 +1075,61 @@ func TestAPTDockerWrappersSourceInvariants(t *testing.T) {
 			require.NotContains(t, source, forbidden, "%s wrapper must not use shell interpolation", name)
 		}
 	}
+}
+
+func TestAPTRequiredGatewayPortsAndProtocols(t *testing.T) {
+	require.Equal(t, []int{88}, APTRequiredGatewayPorts("kerbrute_enum"))
+	require.Equal(t, []string{"tcp", "udp"}, APTRequiredGatewayProtocols("kerbrute_enum"))
+	require.Equal(t, []int{5985}, APTRequiredGatewayPorts("winrm_powershell"))
+	require.Equal(t, []string{"tcp"}, APTRequiredGatewayProtocols("winrm_powershell"))
+	require.Nil(t, APTRequiredGatewayPorts("nmap_scan"))
+	require.Nil(t, APTRequiredGatewayProtocols("nmap_scan"))
+
+	for name := range map[string][]string{
+		"kerbrute_enum":    {"tcp", "udp"},
+		"winrm_powershell": {"tcp"},
+	} {
+		m, ok := Get(name)
+		require.True(t, ok, name)
+		require.NoError(t, ValidateAPTRequiredGatewayProtocols(name, m.GatewayProtocols), name)
+	}
+	require.Error(t, ValidateAPTRequiredGatewayProtocols("kerbrute_enum", []string{"tcp"}))
+	require.Error(t, ValidateAPTRequiredGatewayProtocols("winrm_powershell", []string{"udp"}))
+	require.NoError(t, ValidateAPTRequiredGatewayProtocols("nmap_scan", []string{"tcp"}))
+}
+
+func TestKerbruteAndWinRMWrapperContracts(t *testing.T) {
+	read := func(name string) string {
+		t.Helper()
+		data, err := os.ReadFile(filepath.Join("..", "..", "docker", name))
+		require.NoError(t, err)
+		return string(data)
+	}
+
+	kerbrute := read("rt-kerbrute-run.sh")
+	for _, want := range []string{
+		"--domain", "--dc", "--rate", "--users", "--passwords",
+		`set -- "$subcommand" --domain "$domain" --dc "$dc" --threads 1 --delay "$delay_ms" -- "$users"`,
+		`/work/data/*`,
+	} {
+		require.Contains(t, kerbrute, want)
+	}
+	require.NotContains(t, kerbrute, "--script")
+
+	winrm := read("rt-winrm-ps.py")
+	for _, want := range []string{
+		`parser.add_argument("--host", required=True)`,
+		`parser.add_argument("--user", required=True)`,
+		`parser.add_argument("--password", required=True)`,
+		`parser.add_argument("--port", type=int, default=5985)`,
+		`parser.add_argument("--script-b64", required=True, dest="script_b64")`,
+		`HOST_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$")`,
+		"port = validate_port(args.port)",
+		"--port 5985 --script-b64",
+	} {
+		require.Contains(t, winrm, want)
+	}
+	require.NotContains(t, winrm, "shell=True")
 }
 
 func TestAPTPolicyApprovalAndRolesMatrix(t *testing.T) {

@@ -570,6 +570,12 @@ func (e *Executor) Execute(ctx context.Context, req ExecuteRequest) (ExecuteResu
 				})
 				return ExecuteResult{}, fmt.Errorf("%w: %v", ErrDenied, err)
 			}
+			if err := toolcatalog.ValidateAPTRequiredGatewayProtocols(manifest.Name, manifest.GatewayProtocols); err != nil {
+				_ = e.appendGatewayEvent(ctx, req, nil, "gateway_denied", map[string]any{
+					"tool": manifest.Name, "reason": boundedSummaryString(err.Error()),
+				})
+				return ExecuteResult{}, fmt.Errorf("%w: %v", ErrDenied, err)
+			}
 			argPorts, err := gatewayArgPorts(manifest, argsObj)
 			if err != nil {
 				_ = e.appendGatewayEvent(ctx, req, nil, "gateway_denied", map[string]any{

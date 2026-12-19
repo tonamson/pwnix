@@ -8,6 +8,7 @@ package toolexec
 import (
 	"bytes"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -54,7 +55,9 @@ func m6BaseArgs(t *testing.T, name string) map[string]any {
 	case "certipy_action":
 		return map[string]any{"action": "find", "target": "172.31.240.10", "credential_ref": "cred-1"}
 	case "kerbrute_enum":
-		return map[string]any{"action": "userenum", "domain": "example.com", "wordlist_id": "users-small"}
+		return map[string]any{"action": "userenum", "domain": "example.com", "dc": "172.31.240.10", "wordlist_id": "users-small"}
+	case "winrm_powershell":
+		return map[string]any{"target": "172.31.240.10", "credential_ref": "cred-1", "script": "whoami"}
 	default:
 		t.Fatalf("m6BaseArgs: no baseline for manifest %q", name)
 		return nil
@@ -126,6 +129,16 @@ func TestM6ManifestArgvInjectionCorpus(t *testing.T) {
 					require.NoError(t, err)
 					argv, buildErr := manifest.BuildArgs(raw)
 					if buildErr != nil {
+						continue
+					}
+					// winrm_powershell transports the script as one base64 argv
+					// element; decode it and require the exact original script
+					// instead of requiring raw substring equality.
+					if manifest.Name == "winrm_powershell" && prop == "script" {
+						require.NotEmpty(t, argv)
+						decoded, decodeErr := base64.StdEncoding.DecodeString(argv[len(argv)-1])
+						require.NoError(t, decodeErr, "%s.%s base64", manifest.Name, prop)
+						require.Equal(t, payload, string(decoded), "%s.%s script round-trip", manifest.Name, prop)
 						continue
 					}
 					// Accepted: the value must be a single literal argv element
@@ -208,7 +221,7 @@ func TestM6ParserFuzzMalformedOversizeNoPanic(t *testing.T) {
 	for _, extra := range []string{
 		"netexec-json", "impacket-secretsdump", "impacket-GetNPUsers", "impacket-GetUserSPNs",
 		"impacket-smbclient", "impacket-wmiexec", "bloodhound-summary", "certipy-json",
-		"kerbrute-text", "evil-winrm-text", "naabu-jsonl", "nikto-json", "gitleaks-json",
+		"kerbrute-text", "evil-winrm-text", "winrm-ps", "naabu-jsonl", "nikto-json", "gitleaks-json",
 		"trufflehog-jsonl", "unknown-m6-parser",
 	} {
 		names[extra] = true

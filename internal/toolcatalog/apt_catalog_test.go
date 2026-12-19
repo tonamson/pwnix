@@ -234,9 +234,10 @@ func TestAPTManifestsExtendM6Baseline(t *testing.T) {
 	}
 	require.Equal(t, map[string]bool{"rt-tools-apt:local": true}, aptImages)
 
-	// Five M6 APT manifests are present. The two omitted M6 manifests are
-	// documented as skipped because the pinned upstream tools do not expose a
-	// safe non-interactive/structured output interface; U2 must not fabricate
+	// The six present APT manifests include the new action-less
+	// winrm_powershell transport. netexec_action and evil_winrm_exec remain
+	// documented skips because the pinned upstream tools do not expose a safe
+	// non-interactive/structured output interface; U2 must not fabricate
 	// duplicate manifests for them.
 	for _, name := range aptPresentManifests {
 		m, ok := Get(name)

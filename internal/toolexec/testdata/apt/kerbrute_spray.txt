@@ -1,0 +1,5 @@
+Version: 1.0.3 (fixturecommit) - fixturebuild - ropnop
+2026/12/18 12:10:00 >  [+] VALID LOGIN:	 jdoe@CORP.EXAMPLE:Summer2026!
+2026/12/18 12:10:01 >  [-] INVALID LOGIN:	 svc_sql@CORP.EXAMPLE
+2026/12/18 12:10:02 >  [-] error: connection reset by peer password=SprayFixtureSecret
+2026/12/18 12:10:03 >  Done! Tested 100 combinations (1 valid) in 2.345 seconds

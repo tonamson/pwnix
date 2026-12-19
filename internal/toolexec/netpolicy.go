@@ -710,6 +710,9 @@ func (e *Executor) compileGatewayPlan(ctx context.Context, req ExecuteRequest, m
 	if err != nil {
 		return nil, err
 	}
+	if err := toolcatalog.ValidateAPTRequiredGatewayProtocols(manifest.Name, protocols); err != nil {
+		return nil, err
+	}
 	targets, err := extractGatewayTargets(argsObj)
 	if err != nil {
 		return nil, err
@@ -829,7 +832,15 @@ func (e *Executor) compileGatewayPlan(ctx context.Context, req ExecuteRequest, m
 		}
 
 		var effectivePorts []int
-		if schemaHasPorts {
+		requiredPorts := toolcatalog.APTRequiredGatewayPorts(manifest.Name)
+		if len(requiredPorts) > 0 {
+			for _, p := range requiredPorts {
+				if !scopePorts[p] {
+					return nil, fmt.Errorf("required gateway port %d for target %q is outside scope ports", p, target.raw)
+				}
+				effectivePorts = append(effectivePorts, p)
+			}
+		} else if schemaHasPorts {
 			for _, p := range manifestPorts {
 				if !scopePorts[p] {
 					return nil, fmt.Errorf("manifest port %d for target %q is outside scope ports", p, target.raw)

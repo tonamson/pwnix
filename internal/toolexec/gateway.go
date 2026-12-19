@@ -424,6 +424,9 @@ func gatewayPortsSpec(ports []int) string {
 }
 
 func gatewayArgPorts(manifest toolcatalog.Manifest, argsObj map[string]any) ([]int, error) {
+	if required := toolcatalog.APTRequiredGatewayPorts(manifest.Name); len(required) > 0 {
+		return required, nil
+	}
 	if !manifestSchemaHasProperty(manifest.InputSchema, "ports") {
 		return nil, nil
 	}

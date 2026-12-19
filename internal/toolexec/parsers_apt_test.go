@@ -528,12 +528,12 @@ func TestKerbruteParserAndEvilWinRMText(t *testing.T) {
 	require.NoError(t, json.Unmarshal([]byte(out), &parsed))
 	require.Equal(t, "kerbrute-text", parsed.Parser)
 	require.Equal(t, []string{"jdoe", "svc_sql"}, parsed.ValidUsers)
+	require.Equal(t, []string{"nobody"}, parsed.InvalidUsers)
 	require.Equal(t, 100, parsed.Tested)
 	require.Equal(t, 2, parsed.Valid)
 	require.False(t, parsed.Truncated)
 
 	for _, bad := range [][]byte{
-		[]byte(`<html>not kerbrute</html>`),
 		[]byte("\x00\x01"),
 		[]byte(""),
 	} {
@@ -541,6 +541,13 @@ func TestKerbruteParserAndEvilWinRMText(t *testing.T) {
 		require.False(t, ok, string(bad))
 		require.Empty(t, out)
 	}
+
+	// Unrecognized printable output degrades to a bounded sanitized snippet
+	// instead of failing open with raw bytes.
+	out, ok = ParseToolOutput("kerbrute-text", []byte(`<html>not kerbrute</html>`), parsedOutputDefaultMaxBytes)
+	require.True(t, ok)
+	require.Contains(t, out, `"parser":"kerbrute-text"`)
+	require.Contains(t, out, "lines")
 
 	// Valid output with malicious control/HTML/secret content is bounded and
 	// sanitized/redacted.
@@ -623,7 +630,7 @@ func TestAPTParserRegistryDuplicateFailClosed(t *testing.T) {
 		"nmap-xml", "netexec-json", "impacket-secretsdump", "impacket-GetNPUsers",
 		"impacket-GetUserSPNs", "impacket-smbclient", "impacket-wmiexec",
 		"impacket-secrets", "impacket-smbclient-ls", "impacket-lookupsid", "impacket-spns",
-		"bloodhound-summary", "certipy-json", "kerbrute-text", "evil-winrm-text",
+		"bloodhound-summary", "certipy-json", "kerbrute-text", "evil-winrm-text", "winrm-ps",
 	} {
 		require.Error(t, RegisterParser(name, func([]byte, int) (string, bool) { return "", false }), name)
 	}
@@ -635,7 +642,7 @@ func TestAPTParserRegistryDuplicateFailClosed(t *testing.T) {
 func TestAPTManifestImageRegistryChecksum(t *testing.T) {
 	spec, ok := sandbox.LookupToolImage("rt-tools-apt:local")
 	require.True(t, ok, "rt-tools-apt:local must be registered in the lazy tool image registry")
-	for _, name := range []string{"nmap_scan", "impacket_action", "bloodhound_collect", "certipy_action", "kerbrute_enum"} {
+	for _, name := range []string{"nmap_scan", "impacket_action", "bloodhound_collect", "certipy_action", "kerbrute_enum", "winrm_powershell"} {
 		m, ok := toolcatalog.Get(name)
 		require.True(t, ok, name)
 		require.Equal(t, spec.ImageRef, m.Image, name)
@@ -662,6 +669,7 @@ func TestAPTParserSelectionAndManifestParsers(t *testing.T) {
 		"bloodhound_collect": "bloodhound.txt",
 		"certipy_action":     "certipy.json",
 		"kerbrute_enum":      "kerbrute.txt",
+		"winrm_powershell":   "apt/winrm_ps.txt",
 	} {
 		m, ok := toolcatalog.Get(name)
 		require.True(t, ok, name)
@@ -775,15 +783,34 @@ func TestAPTKerbruteDataStagingManifest(t *testing.T) {
 	h := newHarness(t)
 	m, ok := toolcatalog.Get("kerbrute_enum")
 	require.True(t, ok)
-	stager := &fakeDataStager{data: map[string][]byte{"users-small": []byte("jdoe\n")}}
+	require.Equal(t, []string{"users-small", "passwords-small"}, m.DataInputs)
+	stager := &fakeDataStager{data: map[string][]byte{
+		"users-small":     []byte("jdoe\n"),
+		"passwords-small": []byte("Summer2026!\n"),
+	}}
 	h.ex.DataStager = stager
-	readOnly, ids, err := h.ex.stageDataInputs(h.ctx, m, map[string]any{
-		"action": "userenum", "domain": "corp.example", "wordlist_id": "users-small",
-	})
-	require.NoError(t, err)
-	require.Equal(t, []string{"users-small"}, ids)
-	require.Equal(t, []string{"users-small"}, stager.callsSnapshot())
-	require.Equal(t, "jdoe\n", string(readOnly["/work/data/users-small"]))
+	for name, args := range map[string]map[string]any{
+		"default userenum": {"action": "userenum", "domain": "corp.example", "dc": "10.0.0.5"},
+		"users wordlist field": {
+			"action": "userenum", "domain": "corp.example", "dc": "10.0.0.5", "users_wordlist_id": "users-small",
+		},
+		"passwordspray both lists": {
+			"action": "passwordspray", "domain": "corp.example", "dc": "10.0.0.5",
+			"users_wordlist_id": "users-small", "passwords_wordlist_id": "passwords-small",
+		},
+		"legacy wordlist field": {
+			"action": "userenum", "domain": "corp.example", "dc": "10.0.0.5", "wordlist_id": "users-small",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			readOnly, ids, err := h.ex.stageDataInputs(h.ctx, m, args)
+			require.NoError(t, err)
+			require.Equal(t, []string{"users-small", "passwords-small"}, ids)
+			require.Equal(t, "jdoe\n", string(readOnly["/work/data/users-small"]))
+			require.Equal(t, "Summer2026!\n", string(readOnly["/work/data/passwords-small"]))
+		})
+	}
+	require.NotEmpty(t, stager.callsSnapshot())
 }
 
 func TestAPTImpacketSmbclientReadOnlyInputStaging(t *testing.T) {

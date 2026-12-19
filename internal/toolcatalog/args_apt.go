@@ -1,6 +1,7 @@
 package toolcatalog
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -18,7 +19,7 @@ import (
 // table.
 var APTSkippedManifests = map[string]string{
 	"netexec_action":  "omitted: pinned NetExec 1.5.1 has no --json output option (nxc/cli.py output options are only --no-progress/--log/--verbose/--debug); the required strict netexec-json output cannot be verified and no text-parser fallback is allowed",
-	"evil_winrm_exec": "omitted: pinned evil-winrm 4.1 has no non-interactive command flag (-x/--exec is not defined by its OptionParser) and only provides an interactive Readline PowerShell shell; safe non-interactive remote command execution cannot be enforced with the fixed argv contract",
+	"evil_winrm_exec": "omitted: pinned evil-winrm 4.1 has no non-interactive command flag (-x/--exec is not defined by its OptionParser; v4.1 only provides an interactive Readline PowerShell shell); safe non-interactive execution uses the separate winrm_powershell manifest instead",
 }
 
 // ErrGatewayPortsRequired reports that a gateway-mode scan was requested
@@ -41,13 +42,15 @@ const (
 	impacketWMIExec       = "/usr/local/bin/impacket-wmiexec"
 	// lookupsid.py is installed by the pinned Impacket wheel in the apt image;
 	// the image does not add a /usr/local/bin/impacket-lookupsid symlink.
-	impacketLookupSID = "/opt/venv/bin/lookupsid.py"
-	impacketSMBList   = "/opt/rt/bin/rt-impacket-smbclient-ls.py"
-	impacketSPNsPath  = "/work/out/spns.txt"
-	impacketUsersFile = "/work/data/users-small"
-	bloodhoundBinary  = "/usr/local/bin/bloodhound-collect"
-	certipyBinary     = "/opt/venv/bin/certipy"
-	kerbruteBinary    = "/usr/local/bin/kerbrute"
+	impacketLookupSID     = "/opt/venv/bin/lookupsid.py"
+	impacketSMBList       = "/opt/rt/bin/rt-impacket-smbclient-ls.py"
+	impacketSPNsPath      = "/work/out/spns.txt"
+	impacketUsersFile     = "/work/data/users-small"
+	bloodhoundBinary      = "/usr/local/bin/bloodhound-collect"
+	certipyBinary         = "/opt/venv/bin/certipy"
+	kerbruteBinary        = "/usr/local/bin/kerbrute"
+	kerbruteWrapperBinary = "/opt/rt/bin/rt-kerbrute-run.sh"
+	winrmPSBinary         = "/opt/rt/bin/rt-winrm-ps.py"
 )
 
 var (
@@ -81,11 +84,55 @@ var impacketActionPorts = map[string][]int{
 	"lookupsid":    {135, 445},
 }
 
-// ImpacketRequiredPorts returns the fixed TCP ports one action needs so the
-// gateway compiler can fail closed when the scope does not authorize them.
 func ImpacketRequiredPorts(action string) []int {
 	ports := impacketActionPorts[action]
 	return append([]int(nil), ports...)
+}
+
+var (
+	// aptFixedGatewayPorts lists manifest-required destination ports. When a
+	// manifest has a fixed port requirement, the gateway compiler must find
+	// every required port in the matched scope and restrict effective ports to
+	// this set instead of authorizing every scope port.
+	aptFixedGatewayPorts = map[string][]int{
+		"kerbrute_enum":    {88},
+		"winrm_powershell": {5985},
+	}
+	aptFixedGatewayProtocols = map[string][]string{
+		"kerbrute_enum":    {"tcp", "udp"},
+		"winrm_powershell": {"tcp"},
+	}
+)
+
+// APTRequiredGatewayPorts returns the fixed destination ports a manifest
+// requires, or nil when ports are supplied by the validated `ports` argument.
+func APTRequiredGatewayPorts(name string) []int {
+	return append([]int(nil), aptFixedGatewayPorts[name]...)
+}
+
+// APTRequiredGatewayProtocols returns the exact protocols a fixed-port
+// manifest must use, or nil when the manifest has no fixed requirement.
+func APTRequiredGatewayProtocols(name string) []string {
+	return append([]string(nil), aptFixedGatewayProtocols[name]...)
+}
+
+// ValidateAPTRequiredGatewayProtocols fails closed when a fixed-port manifest
+// no longer declares every protocol its pinned wrapper needs.
+func ValidateAPTRequiredGatewayProtocols(name string, protocols []string) error {
+	required := aptFixedGatewayProtocols[name]
+	if len(required) == 0 {
+		return nil
+	}
+	seen := make(map[string]bool, len(protocols))
+	for _, protocol := range protocols {
+		seen[protocol] = true
+	}
+	for _, protocol := range required {
+		if !seen[protocol] {
+			return fmt.Errorf("manifest %s requires gateway protocol %q", name, protocol)
+		}
+	}
+	return nil
 }
 
 func init() {
@@ -94,6 +141,7 @@ func init() {
 	mustRegisterAPTBuilder("bloodhound_collect", buildBloodHoundCollectArgs)
 	mustRegisterAPTBuilder("certipy_action", buildCertipyActionArgs)
 	mustRegisterAPTBuilder("kerbrute_enum", buildKerbruteEnumArgs)
+	mustRegisterAPTBuilder("winrm_powershell", buildWinRMPowerShellArgs)
 }
 
 func mustRegisterAPTBuilder(name string, fn ArgBuilder) {
@@ -202,6 +250,13 @@ func aptValidateHostOrIP(raw string) (string, error) {
 		return host, nil
 	}
 	return "", fmt.Errorf("target must be a valid IP address or DNS hostname")
+}
+
+func aptRejectIPv6(raw, field string) error {
+	if strings.Contains(raw, ":") {
+		return fmt.Errorf("%s must be an IPv4 address or DNS hostname; IPv6 is not supported", field)
+	}
+	return nil
 }
 
 func aptRequireBinary(m Manifest, want string) error {
@@ -783,18 +838,18 @@ func buildCertipyActionArgs(m Manifest, obj map[string]any, _ ArgBuildContext) (
 }
 
 func buildKerbruteEnumArgs(m Manifest, obj map[string]any, _ ArgBuildContext) ([]string, error) {
-	if err := aptRequireBinary(m, kerbruteBinary); err != nil {
+	if err := aptRequireBinary(m, kerbruteWrapperBinary); err != nil {
 		return nil, err
 	}
-	if err := aptRejectUnknownFields(obj, "action", "domain", "dc", "wordlist_id"); err != nil {
+	if err := aptRejectUnknownFields(obj, "action", "domain", "dc", "wordlist_id", "users_wordlist_id", "passwords_wordlist_id", "rate", "timeout_s"); err != nil {
 		return nil, err
 	}
 	action, err := aptRequiredString(obj, "action")
 	if err != nil {
 		return nil, err
 	}
-	if action != "userenum" {
-		return nil, fmt.Errorf("action %q is not allowlisted; Kerbrute action allowlist v1 is userenum only", action)
+	if action != "userenum" && action != "passwordspray" {
+		return nil, fmt.Errorf("action %q is not allowlisted; Kerbrute supports userenum and passwordspray", action)
 	}
 	domainRaw, err := aptRequiredString(obj, "domain")
 	if err != nil {
@@ -804,27 +859,165 @@ func buildKerbruteEnumArgs(m Manifest, obj map[string]any, _ ArgBuildContext) ([
 	if err != nil {
 		return nil, fmt.Errorf("domain: %w", err)
 	}
-	wordlistRaw, err := aptRequiredString(obj, "wordlist_id")
+	dc, err := aptRequiredString(obj, "dc")
 	if err != nil {
 		return nil, err
 	}
-	if wordlistRaw != "users-small" {
-		return nil, fmt.Errorf("wordlist_id %q is not allowlisted for kerbrute userenum", wordlistRaw)
-	}
-	dc, hasDC, err := aptOptionalString(obj, "dc")
-	if err != nil {
+	if err := aptRejectIPv6(dc, "dc"); err != nil {
 		return nil, err
 	}
-	if hasDC {
-		dc, err = aptValidateHostOrIP(dc)
+	dc, err = aptValidateHostOrIP(dc)
+	if err != nil {
+		return nil, fmt.Errorf("dc: %w", err)
+	}
+	rate := 2
+	if raw, ok := obj["rate"]; ok {
+		rate, err = JSONIntValue(raw)
 		if err != nil {
-			return nil, fmt.Errorf("dc: %w", err)
+			return nil, fmt.Errorf("rate %w", err)
+		}
+		if rate < 1 || rate > 50 {
+			return nil, fmt.Errorf("rate must be between 1 and 50; got %d", rate)
 		}
 	}
-	argv := []string{m.Binary, "userenum", "--domain", domain}
-	if hasDC {
-		argv = append(argv, "--dc", dc)
+	if raw, ok := obj["timeout_s"]; ok {
+		timeout, err := JSONIntValue(raw)
+		if err != nil {
+			return nil, fmt.Errorf("timeout_s %w", err)
+		}
+		if timeout < 10 || timeout > 600 {
+			return nil, fmt.Errorf("timeout_s must be between 10 and 600; got %d", timeout)
+		}
 	}
-	argv = append(argv, "--threads", "1", "--delay", "1000", "/work/data/"+wordlistRaw)
+
+	wordlistRaw := ""
+	hasWordlist := false
+	if raw, ok := obj["wordlist_id"]; ok {
+		value, ok := raw.(string)
+		if !ok || value == "" {
+			return nil, fmt.Errorf("wordlist_id must be a non-empty string")
+		}
+		wordlistRaw, hasWordlist = value, true
+	}
+	users := "users-small"
+	usersExplicit := false
+	if raw, ok := obj["users_wordlist_id"]; ok {
+		value, ok := raw.(string)
+		if !ok || value == "" {
+			return nil, fmt.Errorf("users_wordlist_id must be a non-empty string")
+		}
+		users = value
+		usersExplicit = true
+	}
+	passwords := ""
+	if raw, ok := obj["passwords_wordlist_id"]; ok {
+		value, ok := raw.(string)
+		if !ok || value == "" {
+			return nil, fmt.Errorf("passwords_wordlist_id must be a non-empty string")
+		}
+		passwords = value
+	}
+	if hasWordlist {
+		switch wordlistRaw {
+		case "users-small":
+			if _, ok := obj["users_wordlist_id"]; !ok {
+				users = wordlistRaw
+				usersExplicit = true
+			}
+		case "passwords-small":
+			if _, ok := obj["passwords_wordlist_id"]; !ok {
+				passwords = wordlistRaw
+			}
+		default:
+			return nil, fmt.Errorf("wordlist_id %q is not allowlisted", wordlistRaw)
+		}
+	}
+	switch action {
+	case "userenum":
+		if _, ok := obj["passwords_wordlist_id"]; ok {
+			return nil, fmt.Errorf("userenum does not accept passwords_wordlist_id")
+		}
+		if hasWordlist && wordlistRaw == "passwords-small" {
+			return nil, fmt.Errorf("userenum does not accept the passwords-small wordlist")
+		}
+		if users != "users-small" {
+			return nil, fmt.Errorf("userenum users wordlist %q is not allowlisted", users)
+		}
+	case "passwordspray":
+		if !usersExplicit {
+			return nil, fmt.Errorf("passwordspray requires an explicit users-small wordlist")
+		}
+		if users != "users-small" {
+			return nil, fmt.Errorf("passwordspray users wordlist %q is not allowlisted", users)
+		}
+		if passwords != "passwords-small" {
+			return nil, fmt.Errorf("passwordspray requires the passwords-small wordlist")
+		}
+	}
+
+	argv := []string{m.Binary, action, "--domain", domain, "--dc", dc}
+	argv = append(argv, "--rate", strconv.Itoa(rate), "--users", "/work/data/"+users)
+	if action == "passwordspray" {
+		argv = append(argv, "--passwords", "/work/data/"+passwords)
+	}
 	return argv, nil
+}
+
+func buildWinRMPowerShellArgs(m Manifest, obj map[string]any, _ ArgBuildContext) ([]string, error) {
+	if err := aptRequireBinary(m, winrmPSBinary); err != nil {
+		return nil, err
+	}
+	if err := aptRejectUnknownFields(obj, "target", "credential_ref", "script", "timeout_s"); err != nil {
+		return nil, err
+	}
+	targetRaw, err := aptRequiredString(obj, "target")
+	if err != nil {
+		return nil, err
+	}
+	if err := aptRejectIPv6(targetRaw, "target"); err != nil {
+		return nil, err
+	}
+	target, err := aptValidateHostOrIP(targetRaw)
+	if err != nil {
+		return nil, err
+	}
+	credentialRef, err := aptRequiredString(obj, "credential_ref")
+	if err != nil {
+		return nil, err
+	}
+	if _, err := aptValidateCredentialRef(credentialRef); err != nil {
+		return nil, err
+	}
+	rawScript, ok := obj["script"].(string)
+	if !ok || rawScript == "" {
+		return nil, fmt.Errorf("script must be a non-empty string")
+	}
+	script := rawScript
+	if len(script) > 4096 {
+		return nil, fmt.Errorf("script exceeds 4096 bytes")
+	}
+	if strings.IndexByte(script, 0) >= 0 {
+		return nil, fmt.Errorf("script must not contain NUL")
+	}
+	if strings.TrimSpace(script) == "" {
+		return nil, fmt.Errorf("script must not be empty")
+	}
+	if raw, ok := obj["timeout_s"]; ok {
+		timeout, err := JSONIntValue(raw)
+		if err != nil {
+			return nil, fmt.Errorf("timeout_s %w", err)
+		}
+		if timeout < 5 || timeout > 120 {
+			return nil, fmt.Errorf("timeout_s must be between 5 and 120; got %d", timeout)
+		}
+	}
+	encoded := base64.StdEncoding.EncodeToString([]byte(script))
+	return []string{
+		m.Binary,
+		"--host", target,
+		"--user", "{{RT_CRED_USER}}",
+		"--password", "{{RT_CRED_PASSWORD}}",
+		"--port", "5985",
+		"--script-b64", encoded,
+	}, nil
 }

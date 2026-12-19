@@ -22,7 +22,7 @@ See also:
 
 | Area | Planned | Shipped |
 |---|---|---|
-| APT/Internal CLI manifests | 7 | **5**: `nmap_scan`, `impacket_action`, `bloodhound_collect`, `certipy_action`, `kerbrute_enum` |
+| APT/Internal CLI manifests | 7 | **6**: `nmap_scan`, `impacket_action`, `bloodhound_collect`, `certipy_action`, `kerbrute_enum`, `winrm_powershell` (`netexec_action` lands with Task 5; `evil_winrm_exec` omitted, see skip table) |
 | Web Phase 2 CLI manifests | 11 | **4**: `naabu_scan`, `nikto_scan`, `gitleaks_scan`, `trufflehog_scan` |
 | Internal tools | 2 | **2**: `interactsh_poll` (OAST control plane) and `payload_lookup` (local curated payloads) |
 | Pack images registered lazily | 4 pack images + `rtnet:local` | `rt-tools-apt:local`, `rt-tools-web2:local`, `rt-oast:local`, `rt-data:local` (plus `rtnet:local` in the L3 gateway guide); optional `rt-tools-browser:local` is **not** built/registered |
@@ -45,8 +45,9 @@ manifests:
   and `vulscan` (GPL-3.0 offline CSV not bundled) are excluded.
 - Certipy: action allowlist v1 is `find` only. `req`/PFX/private-key material
   and ccache are deferred until V2 vault support and are never collected.
-- Kerbrute: action allowlist v1 is `userenum` only. `passwordspray` is deferred
-  to V2 (needs dual curated lists and dedicated auth-rate controls).
+- Kerbrute: actions are `userenum` and `passwordspray`. Both require an explicit
+  `dc`; the wrapper fixes single-thread execution and derives `--delay` from
+  `rate`; only the curated `users-small`/`passwords-small` lists are accepted.
 - Impacket: `GetNPUsers` is credential-mode only; unauthenticated wordlist-only
   mode was dropped because it required a credential placeholder without a
   `credential_ref`.
@@ -64,7 +65,8 @@ All shipped manifests carry `requires_approval: true`, mandatory
 | `impacket_action` | `apt-internal` | `Apache-2.0 (modified)` | Upstream Impacket LICENSE is a slightly modified Apache Software License; internal-only, not redistributed; upstream Impacket LICENSE bundled in rt-tools-apt:local at /usr/share/licenses/rt-tools-apt/impacket-LICENSE.txt. | `T1003.006`, `T1558.003`, `T1021.002`, `T1047` |
 | `bloodhound_collect` | `apt-internal` | `MIT` | BloodHound.py 1.9.0 is MIT; BloodHound core is Apache-2.0; upstream BloodHound.py LICENSE bundled in rt-tools-apt:local at /usr/share/licenses/rt-tools-apt/bloodhound-LICENSE.txt. | `T1087.002`, `T1069.002`, `T1018`, `T1482` |
 | `certipy_action` | `apt-internal` | `MIT` | Certipy (certipy-ad 5.1.0) is MIT; upstream Certipy LICENSE bundled in rt-tools-apt:local at /usr/share/licenses/rt-tools-apt/certipy-LICENSE.txt. Action allowlist v1 is find only; req/PFX/private-key material and ccache outputs are deferred/excluded. | `T1649` |
-| `kerbrute_enum` | `apt-internal` | `Apache-2.0` | Kerbrute 1.0.3 is Apache-2.0; upstream LICENSE bundled in rt-tools-apt:local at /usr/share/licenses/rt-tools-apt/kerbrute-LICENSE.txt. Action allowlist v1 is userenum only; passwordspray is deferred to V2. | `T1087.002` |
+| `kerbrute_enum` | `apt-internal` | `Apache-2.0` | Kerbrute Apache-2.0; internal-only; license at /opt/rt/licenses/kerbrute. Actions: `userenum` and `passwordspray`. | `T1087.002` |
+| `winrm_powershell` | `apt-internal` | `MIT` | pywinrm MIT + RT wrapper; internal-only; license at /opt/rt/licenses | `T1021.006`, `T1059.001` |
 | `naabu_scan` | `web-phase2` | `MIT` | naabu 2.8.0 (projectdiscovery/naabu) MIT license; pinned musl release binary verified by SHA-256 and built into internal image rt-tools-web2:local; internal-only, not redistributed | `T1046` |
 | `nikto_scan` | `web-phase2` | `GPL-3.0-only` | nikto 2.6.1 (sullo/nikto) GPL-3.0-only verified from upstream COPYING; internal-only, not redistributed by default; pinned commit source built into rt-tools-web2:local | `T1190`, `T1595.002` |
 | `gitleaks_scan` | `web-phase2` | `MIT` | gitleaks 8.30.1 (gitleaks/gitleaks) MIT license; pinned release binary verified by SHA-256 and built into internal image rt-tools-web2:local; internal-only, not redistributed | `T1552.001` |
@@ -83,7 +85,8 @@ All shipped manifests carry `requires_approval: true`, mandatory
 | `impacket_action` | `apt` / `high` | `gateway` (`tcp`) | `credential_access` / `secretsdump: credential_access`, `GetNPUsers: credential_access`, `GetUserSPNs: credential_access`, `smbclient_ls: auth_check`, `wmiexec: remote_exec` | analyst, exploit, verifier | 180s / 262144 B | 256 MiB / 0.5 / 256 |
 | `bloodhound_collect` | `apt` / `high` | `gateway` (`tcp`) | `ad_graph` / `_default: ad_graph` | recon, analyst, exploit | 180s / 262144 B | 512 MiB / 0.5 / 256 |
 | `certipy_action` | `apt` / `high` | `gateway` (`tcp`) | `recon` / `find: recon` | recon, analyst, exploit | 180s / 262144 B | 256 MiB / 0.5 / 256 |
-| `kerbrute_enum` | `apt` / `high` | `gateway` (`tcp`, `udp`) | `kerberos_abuse` / `userenum: kerberos_abuse` | recon, analyst, exploit | 180s / 262144 B | 256 MiB / 0.5 / 256 |
+| `kerbrute_enum` | `apt` / `high` | `gateway` (`tcp`, `udp`) | `kerberos_abuse` / `userenum: kerberos_abuse`, `passwordspray: credential_access` | recon, analyst, exploit | 600s / 1048576 B | 256 MiB / 0.5 / 256 |
+| `winrm_powershell` | `apt` / `high` | `gateway` (`tcp`) | `remote_exec` / `_default: remote_exec` | recon, analyst, exploit, verifier | 120s / 1048576 B | 256 MiB / 0.5 / 256 |
 | `naabu_scan` | `active` / `high` | `gateway` (`tcp`) | `scan` / `_default: scan` | recon, analyst, exploit | 300s / 262144 B | 512 MiB / 0.5 / 256 |
 | `nikto_scan` | `active` / `high` | `proxy` | `web_scan` / `_default: web_scan` | recon, analyst, exploit | 180s / 262144 B | 512 MiB / 0.5 / 256 |
 | `gitleaks_scan` | `passive` / `medium` | `offline` | `scan` / `_default: scan` | recon, analyst | 180s / 262144 B | 512 MiB / 0.5 / 256 |
@@ -92,9 +95,10 @@ All shipped manifests carry `requires_approval: true`, mandatory
 | `payload_lookup` | `kb` / `low` | `local` (no sandbox/network) | `kb` / `_default: kb` | recon, analyst, exploit, verifier | internal tool default | n/a |
 
 Manifest `uses_credentials: true` is set for `impacket_action`,
-`bloodhound_collect` and `certipy_action`. `kerbrute_enum` declares
-`data_inputs: ["wordlist_id"]` (enum `users-small`). All other shipped CLI
-manifests are credential-free.
+`bloodhound_collect`, `certipy_action` and `winrm_powershell`.
+`kerbrute_enum` declares `data_inputs: ["users-small", "passwords-small"]`
+(direct curated dataset IDs); Kerbrute never receives vault credential
+material. All other shipped CLI manifests are credential-free.
 
 Each shipped CLI manifest's `checksum` is the real SHA-256 of its image
 Dockerfile: APT manifests
@@ -330,17 +334,41 @@ stdout parser, and otherwise returns a sanitized snippet.
 
 #### `kerbrute_enum`
 
-- **Schema:** required `action` enum **only** [`userenum`], required `domain`
-  (DNS hostname), optional `dc` (IP or hostname), required `wordlist_id` enum
-  [`users-small`]. `passwordspray` is deferred to V2.
-- **Fixed argv:** `/usr/local/bin/kerbrute userenum --domain <domain> [--dc
-  <dc>] --threads 1 --delay 1000 /work/data/users-small`. The `users-small`
-  wordlist is staged read-only at `/work/data/users-small` from the curated
-  data image (`0444`, uid/gid `65532`).
-- **Parser:** `kerbrute-text` registered stdout parser; bounded sanitized
-  text-normalized `{parser:"kerbrute-text", valid_users[], tested, valid,
-  truncated}` (max 1,000 usernames).
-- **Network:** gateway (`tcp` and `udp`).
+- **Schema:** required `action` enum [`userenum`, `passwordspray`], required
+  `domain` (DNS hostname), required `dc` (IPv4 or hostname; IPv6 rejected),
+  optional legacy `wordlist_id` enum [`users-small`, `passwords-small`],
+  `users_wordlist_id` enum [`users-small`], `passwords_wordlist_id` enum
+  [`passwords-small`], optional `rate` 1–50 (default 2) and `timeout_s` 10–600
+  (default 300).
+- **Wordlist invariants:** `userenum` defaults to `users-small` and rejects
+  password lists; `passwordspray` requires an explicit `users-small` and
+  `passwords-small` list.
+- **Fixed argv:** `/opt/rt/bin/rt-kerbrute-run.sh <action> --domain <domain>
+  --dc <dc> --rate <rate> --users /work/data/users-small` plus
+  `--passwords /work/data/passwords-small` for passwordspray. The wrapper fixes
+  `--threads 1` and derives `--delay` from the rate; the builder never passes
+  raw paths.
+- **Input staging:** curated direct dataset IDs `users-small` and
+  `passwords-small` are staged read-only at `/work/data/<id>` (`0444`, uid/gid
+  `65532`).
+- **Parser:** `kerbrute-text` extracts valid/invalid usernames, `VALID LOGIN`
+  principals (password hits are never echoed), errors and done counts; bounded
+  ANSI/control-stripped redacted output with a 2,000 input-line cap.
+- **Network:** gateway (`tcp` and `udp`); requires explicit scope port 88.
+
+#### `winrm_powershell`
+
+- **Schema:** required `target` (IPv4 or DNS hostname; IPv6 rejected),
+  `credential_ref`, `script` (1–4096 bytes, no NUL) and optional `timeout_s`
+  5–120 (default 120; the pinned helper runs at most 120s).
+- **Fixed argv:** `/opt/rt/bin/rt-winrm-ps.py --host <target> --user
+  {{RT_CRED_USER}} --password {{RT_CRED_PASSWORD}} --port 5985 --script-b64
+  <base64(script)>`. Password material only; hash/ccache credentials fail
+  closed.
+- **Parser:** `winrm-ps` parses the wrapper's strict JSON
+  `{status_code,stdout,stderr,error}`, strips ANSI/CLIXML, redacts secrets and
+  bounds each stream.
+- **Network:** gateway (`tcp`); requires explicit scope port 5985.
 
 ### Web Phase 2 CLI tools
 
@@ -514,8 +542,8 @@ L3 gateway rules.
 
 | Parser kind | Registered names / keys | Notes |
 |---|---|---|
-| Stdout parsers | `nmap-xml`, `impacket-secretsdump`, `impacket-GetNPUsers`, `impacket-GetUserSPNs`, `impacket-smbclient`, `impacket-wmiexec`, `bloodhound-summary`, `certipy-json`, `kerbrute-text`, `naabu-jsonl`, `nikto-json`, `gitleaks-json`, `trufflehog-jsonl` | Registered in package `init()`; unknown parser fails/falls back safely. |
-| Stdout parsers registered for future/contract only | `netexec-json`, `evil-winrm-text` | No manifest references them (NetExec/evil-winrm manifests skipped); fixtures/contract tests only. |
+| Stdout parsers | `nmap-xml`, `netexec-json`, `impacket-secretsdump`, `impacket-GetNPUsers`, `impacket-GetUserSPNs`, `impacket-smbclient`, `impacket-wmiexec`, `bloodhound-summary`, `certipy-json`, `kerbrute-text`, `winrm-ps`, `naabu-jsonl`, `nikto-json`, `gitleaks-json`, `trufflehog-jsonl` | Registered in package `init()`; unknown parser fails/falls back safely. |
+| Stdout parsers registered for future/contract only | `evil-winrm-text` | No manifest references it (evil-winrm manifest skipped because pinned 4.1 has no non-interactive flag); fixtures/contract tests only. |
 | File parsers (`ParseToolOutputFiles` keys) | `bloodhound_collect`, `bloodhound-files`, `certipy_action`, `certipy-json`, `nikto_scan`, `gitleaks_scan` | Registry-only; fail closed on unknown tool, invalid path, >8 files, >4 MiB/file or >12 MiB total. |
 | Collect-path resolvers | `bloodhound_collect` (`/work/out/bh.zip` or 4/7 JSON files), `certipy_action` (`/work/out/certipy_Certipy.json`), `nikto_scan` (`/work/out/nikto.json`), `gitleaks_scan` (`/work/out/gitleaks.json`) | Allowlisted `/work/out/...` paths only. |
 
@@ -622,7 +650,8 @@ manager}`). At most 2 unique datasets are staged per invocation; bytes must
 be ≤ the dataset `MaxBytes`; each is uploaded to `/work/data/<id>` via
 `ReadOnlyFiles` with mode `0444` and uid/gid `65532` (read-only). Events only
 record dataset IDs (`data_staged`); content is never placed in events/logs.
-`kerbrute_enum` stages `users-small` this way.
+`kerbrute_enum` stages direct dataset IDs `users-small` and `passwords-small`
+this way.
 
 **Data helper:** `sandbox.Manager.ReadDataFile(ctx, datasetID)` validates the
 ID/path, lazily ensures `rt-data:local`, then runs a temporary container with
@@ -703,7 +732,7 @@ are marked "(installed in image)".
 | Planned tool / manifest | Upstream license (from code/image comment/inventory) | Exact observed skip reason |
 |---|---|---|
 | `netexec_action` (NetExec 1.5.1; installed in APT image) | BSD-2-Clause | "omitted: pinned NetExec 1.5.1 has no --json output option (nxc/cli.py output options are only --no-progress/--log/--verbose/--debug); the required strict netexec-json output cannot be verified and no text-parser fallback is allowed" |
-| `evil_winrm_exec` (evil-winrm 4.1; installed in APT image) | LGPL-3.0-only (image label; internal-only, not redistributed; upstream LICENSE bundled) | "omitted: pinned evil-winrm 4.1 has no non-interactive command flag (-x/--exec is not defined by its OptionParser) and only provides an interactive Readline PowerShell shell; safe non-interactive remote command execution cannot be enforced with the fixed argv contract" |
+| `evil_winrm_exec` (evil-winrm 4.1; installed in APT image) | LGPL-3.0-only (image label; internal-only, not redistributed; upstream LICENSE bundled) | "omitted: pinned evil-winrm 4.1 has no non-interactive command flag (-x/--exec is not defined by its OptionParser; v4.1 only provides an interactive Readline PowerShell shell); safe non-interactive execution uses the separate winrm_powershell manifest instead" |
 | `feroxbuster_scan` (feroxbuster 2.14.0; **not** installed in image) | MIT (research inventory; no manifest) | "pinned feroxbuster 2.14.0 Linux release binaries (amd64/arm64) are glibc-only and fail on the pinned Alpine 3.22 base (__res_init symbol missing; no musl release asset); omitted from rt-tools-web2:local per Task 7; no manifest or parser" (`SkippedToolCapabilities`: same failure at startup with gcompat 1.1.0-r4 + libgcc 14.2.0-r6; no musl asset until a pinned static/musl build is verified) |
 | `gowitness_scan` (optional browser image; not built) | GPL-3.0 (research matrix/plan; no manifest; internal-only/not redistributed if ever built) | "optional rt-tools-browser:local image was not built/verified: no digest-pinned Chromium runtime + gowitness combination passed hardened non-root headless smoke (Chromium requires --no-sandbox); image not registered and no manifest or parser" |
 | `gobuster_scan` (gobuster 3.8.2; installed in Web2 image) | Apache-2.0 | "pinned gobuster 3.8.2 dir mode has no JSON output format flag (verified help: no --format/json option; --format json is rejected as an undefined flag) so the required gobuster-json output contract cannot be implemented without faking flags/parsers; proxy env works but JSON output is unsupported" |
@@ -745,7 +774,7 @@ exists.
 ## L3 gateway mode usage
 
 Gateway-mode tools (`nmap_scan`, `impacket_action`, `bloodhound_collect`,
-`certipy_action`, `kerbrute_enum`, `naabu_scan`) are enabled per engagement:
+`certipy_action`, `kerbrute_enum`, `winrm_powershell`, `naabu_scan`) are enabled per engagement:
 
 1. Create/activate the engagement and add scope rules (`ip`/`cidr`/`domain`/
    `wildcard`) **with explicit non-empty `Ports`** matching the intended
@@ -814,7 +843,7 @@ result.
 | Rate-limit/429/dropped traffic | Proxy-mode tools (nikto) use rtguard rate rules/settings; gateway tools use L3 packet/connection/DNS caps and drop excess packets/connections. Check `GET /api/v1/settings/rate-limits` and `effective-l3`; engagement overrides must be 0 (inherit) or ≤ current global (400 if above); lowering global defaults clamps effective caps and invalidates pending gateway approvals. |
 | `l3_gateway_unavailable` / `l3_gateway_policy_failed` | A disabled toggle (`l3_gateway_enabled=false`) returns `ErrDenied`/`ErrApprovalInvalid` with no event. `l3_gateway_unavailable` means missing NetGuard/NetAudit/AuditStore wiring or `EnsureNet`/`EnsureL3Network` failure; `l3_gateway_policy_failed` means full-snapshot rebuild/push/persist failure after compilation (e.g., missing/disabled stored compiled policy for another L3 engagement, fingerprint mismatch after scope/engagement L3 changes, or PushPolicy/nft apply error); compile-time policy denials emit no event. See [L3 guide](l3-gateway.md#operations-and-troubleshooting). Known dind routing limitation currently blocks live dataplane verification; no host/proxy fallback exists. |
 | `l3_audit_read_failed` | Audit cursor read, `/admin/audit` read, or transactional cursor commit failed; invocation is marked failed, artifacts retained, approval consumed, event `l3_audit_read_failed` emitted best-effort. Check rtnet admin connectivity/token/cursor table; retry requires a new approval. |
-| `data_stage_failed` / curated data missing | DataStager not configured, unknown/invalid dataset ID, data helper failed, or bytes exceed `MaxBytes`. Ensure `rt-data:local` builds and `ReadDataFile` succeeds; kerbrute only allows `users-small`. |
+| `data_stage_failed` / curated data missing | DataStager not configured, unknown/invalid dataset ID, data helper failed, or bytes exceed `MaxBytes`. Ensure `rt-data:local` builds and `ReadDataFile` succeeds; kerbrute stages direct `users-small`/`passwords-small` IDs. |
 | OAST PUT returns 400 `server_url host is not in the research allowlist` or tool status `oast_allowlist_denied` | Add the exact OAST server host to the CVE research allowlist (`IntelSettings.ResearchAllowlistJSON`; Settings → CVE Research allowlist or `PUT /api/v1/settings/cve-research`). OAST uses exact normalized host matching; include the host again if you override the built-in allowlist. |
 | OAST `oast_disabled` / `oast_unavailable` / token rejected | Enable OAST and set `server_url` (required when enabled); use `https://` for public hosts, `http://` only with `allow_private` for loopback/RFC1918/lab hosts; enter a non-whitespace token (write-only, preserved when omitted); check server reachability/TLS/timeout (15s, 1 MiB cap, no redirects). Disabled/unavailable/allowlist are reported as structured statuses without sandbox calls or token leakage. `rt-oast:local` is not auto-started — run it manually. |
 | `rt-oast:local` default container prints help and exits | Expected: image `CMD` is `-h` (never auto-started). Run it with explicit interactsh-server flags for the operator runbook; it is not used as the sandbox OAST client. |

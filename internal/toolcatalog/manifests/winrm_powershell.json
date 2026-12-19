@@ -1,0 +1,85 @@
+{
+  "name": "winrm_powershell",
+  "description": "Non-interactive PowerShell execution over WinRM/HTTP (port 5985 only) through the fixed rt-winrm-ps.py pywinrm wrapper. Scripts are validated, base64-encoded by the builder, and never shell-interpolated; only password credential material is accepted and hash-only material fails closed.",
+  "pack": "apt-internal",
+  "class": "apt",
+  "image": "rt-tools-apt:local",
+  "binary": "/opt/rt/bin/rt-winrm-ps.py",
+  "argv_prefix": [
+    "/opt/rt/bin/rt-winrm-ps.py"
+  ],
+  "input_schema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "target": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 253,
+        "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$"
+      },
+      "credential_ref": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 128
+      },
+      "script": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 4096
+      },
+      "timeout_s": {
+        "type": "integer",
+        "minimum": 5,
+        "maximum": 120,
+        "default": 120
+      }
+    },
+    "required": [
+      "target",
+      "credential_ref",
+      "script"
+    ]
+  },
+  "risk": "high",
+  "network_mode": "gateway",
+  "output_parser": "winrm-ps",
+  "allowed_roles": [
+    "recon",
+    "analyst",
+    "exploit",
+    "verifier"
+  ],
+  "timeout_max_s": 120,
+  "max_output_bytes": 1048576,
+  "requires_approval": true,
+  "version": "1",
+  "checksum": "sha256:85500570b0ba8fc30b707e3f54308c7668e79fff40f250f588225dbf6ff8bfdd",
+  "license": "MIT",
+  "license_note": "pywinrm MIT + RT wrapper; internal-only; license at /opt/rt/licenses",
+  "gateway_protocols": [
+    "tcp"
+  ],
+  "platform": "linux",
+  "requires_capabilities": [
+    "l3_gateway"
+  ],
+  "approval_class": "remote_exec",
+  "action_classes": {
+    "_default": "remote_exec"
+  },
+  "command_fields": [
+    "script"
+  ],
+  "uses_credentials": true,
+  "secret_extractors": [],
+  "sandbox_limits": {
+    "memory_bytes": 268435456,
+    "nano_cpus": 0.5,
+    "pids_limit": 256
+  },
+  "attack_technique_ids": [
+    "T1021.006",
+    "T1059.001"
+  ]
+}

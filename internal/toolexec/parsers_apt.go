@@ -48,8 +48,14 @@ var (
 	krb5ASREPRe          = regexp.MustCompile(`\$krb5asrep\$(?:[0-9]+\$)?([^:$]+):`)
 	krb5TGSRe            = regexp.MustCompile(`\$krb5tgs\$`)
 	bloodhoundFoundRe    = regexp.MustCompile(`(?i)\bFound\s+([0-9]+)\s+(users|groups|computers|domains|gpos|ous|containers)\b`)
-	kerbruteValidRe      = regexp.MustCompile(`VALID USERNAME:\s*([^\s]+)`)
-	kerbruteDoneRe       = regexp.MustCompile(`Done!\s+Tested\s+([0-9]+)\s+usernames\s+\(([0-9]+)\s+valid\)`)
+	kerbruteValidRe      = regexp.MustCompile(`\bVALID USERNAME:\s*([^\s]+)`)
+	kerbruteInvalidRe    = regexp.MustCompile(`\bINVALID USERNAME:\s*([^\s]+)`)
+	kerbruteLoginRe      = regexp.MustCompile(`\bVALID LOGIN:\s*([^\s:]+)`)
+	kerbruteBadLoginRe   = regexp.MustCompile(`\bINVALID LOGIN:\s*([^\s:]+)`)
+	kerbruteDoneRe       = regexp.MustCompile(`Done!\s+Tested\s+([0-9]+)\s+[A-Za-z]+\s+\(([0-9]+)\s+valid\)`)
+	clixmlSTagRe         = regexp.MustCompile(`(?s)<S(?:\s[^>]*)?>(.*?)</S>`)
+	clixmlEscapeRe       = regexp.MustCompile(`_x([0-9A-Fa-f]{4})_`)
+	clixmlTagRe          = regexp.MustCompile(`<[^>]*>`)
 )
 
 func init() {
@@ -73,6 +79,7 @@ func init() {
 	mustRegisterAPTParser("certipy-json", parseCertipyJSONOutput)
 	mustRegisterAPTParser("kerbrute-text", parseKerbruteTextOutput)
 	mustRegisterAPTParser("evil-winrm-text", parseEvilWinRMTextOutput)
+	mustRegisterAPTParser("winrm-ps", parseWinRMPowerShellOutput)
 
 	mustRegisterAPTFileParser("bloodhound_collect", parseBloodHoundFiles)
 	mustRegisterAPTFileParser("bloodhound-files", parseBloodHoundFiles)
@@ -1533,11 +1540,16 @@ func parseCertipyFiles(files []CollectedFile) (any, error) {
 // ---------------------------------------------------------------------------
 
 type kerbruteParsed struct {
-	Parser     string   `json:"parser"`
-	ValidUsers []string `json:"valid_users"`
-	Tested     int      `json:"tested"`
-	Valid      int      `json:"valid"`
-	Truncated  bool     `json:"truncated"`
+	Parser        string   `json:"parser"`
+	ValidUsers    []string `json:"valid_users"`
+	InvalidUsers  []string `json:"invalid_users,omitempty"`
+	ValidLogins   []string `json:"valid_logins,omitempty"`
+	InvalidLogins int      `json:"invalid_logins,omitempty"`
+	Tested        int      `json:"tested"`
+	Valid         int      `json:"valid"`
+	Errors        []string `json:"errors,omitempty"`
+	Lines         []string `json:"lines,omitempty"`
+	Truncated     bool     `json:"truncated"`
 }
 
 func parseKerbruteTextOutput(input []byte, maxBytes int) (string, bool) {
@@ -1546,40 +1558,232 @@ func parseKerbruteTextOutput(input []byte, maxBytes int) (string, bool) {
 	if len(lines) == 0 {
 		return "", false
 	}
-	out := kerbruteParsed{Parser: "kerbrute-text", ValidUsers: []string{}, Truncated: truncated}
-	seen := map[string]bool{}
+	out := kerbruteParsed{
+		Parser:     "kerbrute-text",
+		ValidUsers: []string{},
+		Truncated:  truncated,
+	}
+	seenValid := map[string]bool{}
+	seenInvalid := map[string]bool{}
+	seenLogins := map[string]bool{}
+	seenErrors := map[string]bool{}
 	recognized := false
 	for _, rawLine := range lines {
-		line := strings.TrimSpace(rawLine)
-		if m := kerbruteValidRe.FindStringSubmatch(line); m != nil {
+		raw := strings.TrimSpace(rawLine)
+		if raw == "" {
+			continue
+		}
+		if m := kerbruteValidRe.FindStringSubmatch(raw); m != nil {
 			user := aptPrincipalName(m[1])
-			if user != "" && !seen[user] && len(out.ValidUsers) < 1000 {
-				seen[user] = true
+			if user != "" && !seenValid[user] && len(out.ValidUsers) < 1000 {
+				seenValid[user] = true
 				out.ValidUsers = append(out.ValidUsers, user)
 			}
 			recognized = true
 		}
-		if m := kerbruteDoneRe.FindStringSubmatch(line); m != nil {
+		if m := kerbruteInvalidRe.FindStringSubmatch(raw); m != nil {
+			user := aptPrincipalName(m[1])
+			if user != "" && !seenInvalid[user] && len(out.InvalidUsers) < 1000 {
+				seenInvalid[user] = true
+				out.InvalidUsers = append(out.InvalidUsers, user)
+			}
+			recognized = true
+		}
+		if m := kerbruteLoginRe.FindStringSubmatch(raw); m != nil {
+			// Never retain the password portion of a VALID LOGIN line.
+			user := aptPrincipalName(m[1])
+			if user != "" && !seenLogins[user] && len(out.ValidLogins) < 1000 {
+				seenLogins[user] = true
+				out.ValidLogins = append(out.ValidLogins, user)
+			}
+			recognized = true
+		}
+		if kerbruteBadLoginRe.MatchString(raw) {
+			out.InvalidLogins++
+			recognized = true
+		}
+		if m := kerbruteDoneRe.FindStringSubmatch(raw); m != nil {
 			tested, _ := strconv.Atoi(m[1])
 			valid, _ := strconv.Atoi(m[2])
 			out.Tested = tested
 			out.Valid = valid
 			recognized = true
 		}
-		lower := strings.ToLower(line)
+		lower := strings.ToLower(raw)
 		if strings.Contains(lower, "version:") && strings.Contains(lower, "ropnop") {
 			recognized = true
 		}
+		if strings.Contains(lower, "error") || strings.Contains(lower, "exception") ||
+			strings.Contains(lower, "failed") || strings.Contains(lower, "denied") {
+			line := aptCleanLine(rawLine, maxAptTextLineRunes)
+			if line != "" && !seenErrors[line] && len(out.Errors) < 100 {
+				seenErrors[line] = true
+				out.Errors = append(out.Errors, line)
+			}
+		}
 	}
 	if !recognized {
-		return "", false
+		// Malformed/unrecognized output degrades to a bounded, sanitized
+		// snippet instead of failing open with raw bytes.
+		for _, rawLine := range lines {
+			line := aptCleanLine(rawLine, maxAptTextLineRunes)
+			if line == "" {
+				continue
+			}
+			out.Lines = append(out.Lines, line)
+			if len(out.Lines) >= 50 {
+				out.Truncated = true
+				break
+			}
+		}
+		if len(out.Lines) == 0 {
+			return "", false
+		}
 	}
 	return aptMarshalNormalized("kerbrute-text", out)
 }
 
 // parseEvilWinRMTextOutput is an extension-only parser contract; no Task 9
 // manifest references it because pinned evil-winrm 4.1 has no non-interactive
-// command flag.
+// command flag (see toolcatalog.APTSkippedManifests). It is retained for a
+// future pinned version and for fixture/contract coverage.
 func parseEvilWinRMTextOutput(input []byte, maxBytes int) (string, bool) {
-	return parseImpacketText("evil-winrm-text", input, maxBytes)
+	_ = maxBytes
+	lines, truncated := aptInputRawLines(input)
+	if len(lines) == 0 {
+		return "", false
+	}
+	out := impacketTextParsed{Parser: "evil-winrm-text", Lines: []string{}, Truncated: truncated}
+	for _, rawLine := range lines {
+		line := aptCleanLine(rawLine, maxAptTextLineRunes)
+		if line == "" {
+			continue
+		}
+		lower := strings.ToLower(line)
+		if strings.HasPrefix(lower, "evil-winrm shell v") ||
+			strings.HasPrefix(lower, "info: establishing connection") ||
+			strings.HasPrefix(lower, "info: loading ps1 scripts") ||
+			strings.HasPrefix(lower, "info: connection") {
+			continue
+		}
+		if strings.HasPrefix(line, "*Evil-WinRM*") {
+			if idx := strings.Index(line, "> "); idx >= 0 {
+				line = strings.TrimSpace(line[idx+2:])
+			} else {
+				continue
+			}
+			if line == "" {
+				continue
+			}
+		}
+		out.Lines = append(out.Lines, line)
+		if len(out.Lines) >= maxAptTextLines {
+			out.Truncated = true
+			break
+		}
+	}
+	if len(out.Lines) == 0 {
+		return "", false
+	}
+	return aptMarshalNormalized("evil-winrm-text", out)
+}
+
+type winrmPSParsed struct {
+	Parser     string  `json:"parser"`
+	StatusCode *int    `json:"status_code"`
+	Stdout     string  `json:"stdout"`
+	Stderr     string  `json:"stderr"`
+	Error      *string `json:"error"`
+	Truncated  bool    `json:"truncated"`
+}
+
+func parseWinRMPowerShellOutput(input []byte, maxBytes int) (string, bool) {
+	_ = maxBytes
+	trimmed := bytes.TrimSpace(input)
+	if len(trimmed) == 0 {
+		return "", false
+	}
+	inputTruncated := false
+	if len(trimmed) > maxAptParserInputBytes {
+		trimmed = trimmed[:maxAptParserInputBytes]
+		inputTruncated = true
+	}
+	var raw struct {
+		StatusCode *int    `json:"status_code"`
+		Stdout     *string `json:"stdout"`
+		Stderr     *string `json:"stderr"`
+		Error      *string `json:"error"`
+	}
+	dec := json.NewDecoder(bytes.NewReader(trimmed))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&raw); err != nil {
+		return "", false
+	}
+	if err := dec.Decode(&struct{}{}); err != io.EOF {
+		return "", false
+	}
+	if raw.StatusCode == nil && raw.Stdout == nil && raw.Stderr == nil && raw.Error == nil {
+		return "", false
+	}
+	stdout, stdoutTruncated := aptSanitizeWinRMText(raw.Stdout)
+	stderr, stderrTruncated := aptSanitizeWinRMText(raw.Stderr)
+	errText, errorTruncated := aptSanitizeWinRMText(raw.Error)
+	out := winrmPSParsed{
+		Parser:     "winrm-ps",
+		StatusCode: raw.StatusCode,
+		Stdout:     stdout,
+		Stderr:     stderr,
+		Truncated:  inputTruncated || stdoutTruncated || stderrTruncated || errorTruncated,
+	}
+	if errText != "" {
+		out.Error = &errText
+	}
+	return aptMarshalNormalized("winrm-ps", out)
+}
+
+func aptSanitizeWinRMText(value *string) (string, bool) {
+	if value == nil {
+		return "", false
+	}
+	text := *value
+	truncated := false
+	if len(text) > maxAptTextInputBytes {
+		text = text[:maxAptTextInputBytes]
+		truncated = true
+	}
+	text = aptStripANSI(text)
+	text = aptStripCLIXML(text)
+	if utf8.RuneCountInString(text) > 32*1024 {
+		truncated = true
+	}
+	return cleanParsedText(text, 32*1024), truncated
+}
+
+func aptStripCLIXML(s string) string {
+	if !strings.Contains(s, "<Objs") && !strings.Contains(strings.ToUpper(s), "#< CLIXML") {
+		return s
+	}
+	var parts []string
+	for _, match := range clixmlSTagRe.FindAllStringSubmatch(s, 64) {
+		text := html.UnescapeString(match[1])
+		text = clixmlEscapeRe.ReplaceAllStringFunc(text, decodeCLIXMLEscape)
+		parts = append(parts, text)
+	}
+	if len(parts) > 0 {
+		return strings.Join(parts, "\n")
+	}
+	cleaned := strings.ReplaceAll(s, "#< CLIXML", "")
+	cleaned = clixmlTagRe.ReplaceAllString(cleaned, " ")
+	return html.UnescapeString(cleaned)
+}
+
+func decodeCLIXMLEscape(match string) string {
+	if len(match) != 7 {
+		return ""
+	}
+	value, err := strconv.ParseUint(match[2:6], 16, 16)
+	if err != nil || value == 0 {
+		return ""
+	}
+	return string(rune(value))
 }

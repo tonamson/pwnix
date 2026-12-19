@@ -1,12 +1,12 @@
 {
   "name": "kerbrute_enum",
-  "description": "Kerberos username enumeration with pinned Kerbrute 1.0.3 using the curated users-small wordlist staged read-only under /work/data/users-small, single thread, and a 1000ms delay between attempts. Action allowlist v1 is userenum only; passwordspray is deferred to V2 because it requires dual curated lists and dedicated auth-rate controls.",
+  "description": "Kerberos username enumeration and curated password spraying with pinned Kerbrute 1.0.3 through the fixed rate-limited rt-kerbrute-run.sh wrapper. Wordlists are limited to the curated users-small and passwords-small datasets staged read-only under /work/data; the wrapper enforces single-thread execution and a per-attempt delay derived from the requested rate.",
   "pack": "apt-internal",
   "class": "apt",
   "image": "rt-tools-apt:local",
-  "binary": "/usr/local/bin/kerbrute",
+  "binary": "/opt/rt/bin/rt-kerbrute-run.sh",
   "argv_prefix": [
-    "/usr/local/bin/kerbrute"
+    "/opt/rt/bin/rt-kerbrute-run.sh"
   ],
   "input_schema": {
     "type": "object",
@@ -15,7 +15,8 @@
       "action": {
         "type": "string",
         "enum": [
-          "userenum"
+          "userenum",
+          "passwordspray"
         ]
       },
       "domain": {
@@ -33,14 +34,39 @@
       "wordlist_id": {
         "type": "string",
         "enum": [
+          "users-small",
+          "passwords-small"
+        ]
+      },
+      "users_wordlist_id": {
+        "type": "string",
+        "enum": [
           "users-small"
         ]
+      },
+      "passwords_wordlist_id": {
+        "type": "string",
+        "enum": [
+          "passwords-small"
+        ]
+      },
+      "rate": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 50,
+        "default": 2
+      },
+      "timeout_s": {
+        "type": "integer",
+        "minimum": 10,
+        "maximum": 600,
+        "default": 300
       }
     },
     "required": [
       "action",
       "domain",
-      "wordlist_id"
+      "dc"
     ]
   },
   "risk": "high",
@@ -51,16 +77,19 @@
     "analyst",
     "exploit"
   ],
-  "timeout_max_s": 180,
-  "max_output_bytes": 262144,
+  "timeout_max_s": 600,
+  "max_output_bytes": 1048576,
   "requires_approval": true,
   "version": "1",
   "checksum": "sha256:85500570b0ba8fc30b707e3f54308c7668e79fff40f250f588225dbf6ff8bfdd",
   "license": "Apache-2.0",
-  "license_note": "Kerbrute 1.0.3 is Apache-2.0; upstream LICENSE bundled in rt-tools-apt:local at /usr/share/licenses/rt-tools-apt/kerbrute-LICENSE.txt. Action allowlist v1 is userenum only; passwordspray is deferred to V2.",
+  "license_note": "Kerbrute Apache-2.0; internal-only; license at /opt/rt/licenses/kerbrute",
   "data_inputs": [
-    "wordlist_id"
+    "users-small",
+    "passwords-small"
   ],
+  "uses_credentials": false,
+  "secret_extractors": [],
   "gateway_protocols": [
     "tcp",
     "udp"
@@ -71,7 +100,8 @@
   ],
   "approval_class": "kerberos_abuse",
   "action_classes": {
-    "userenum": "kerberos_abuse"
+    "userenum": "kerberos_abuse",
+    "passwordspray": "credential_access"
   },
   "sandbox_limits": {
     "memory_bytes": 268435456,
