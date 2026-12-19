@@ -3,18 +3,26 @@ package api
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
 
+	"rtresearch/internal/agents"
 	"rtresearch/internal/distill"
 	"rtresearch/internal/domain"
+	"rtresearch/internal/gateway"
+	"rtresearch/internal/kb"
+	"rtresearch/internal/secrets"
 	"rtresearch/internal/store"
+	"rtresearch/internal/trajectory"
+	"rtresearch/internal/vault"
 )
 
 func distillSecurityRawRequest(t *testing.T, method, url, token string, body []byte, cookie *http.Cookie) (*http.Response, []byte) {
@@ -321,6 +329,115 @@ func TestDistillSecurityNoSecretsInAPIJSONAndEvents(t *testing.T) {
 		}
 	}
 
+}
+
+type apiDistillCompileGateway struct {
+	text string
+}
+
+func (g *apiDistillCompileGateway) Call(context.Context, gateway.CallRequest) (gateway.CallResult, error) {
+	return gateway.CallResult{Text: g.text, UsageRecordID: 1, StopReason: "stop"}, nil
+}
+
+func apiNestedCookieOutput(cveID, secret string) agents.DistillerOutput {
+	return agents.DistillerOutput{
+		SchemaVersion:           domain.DistillSchemaVersion,
+		CVEID:                   cveID,
+		Title:                   "Nested JSON cookie redaction",
+		VulnClass:               "path_traversal",
+		CWE:                     []string{"CWE-22"},
+		CAPEC:                   []string{"CAPEC-126"},
+		RootCause:               "Archive entry names reach filepath.Join without confinement.",
+		AffectedComponent:       "archive extractor",
+		Preconditions:           []string{"attacker can upload an archive"},
+		AttackPrimitive:         "encoded parent-directory traversal",
+		DataFlow:                "archive entry name -> extraction root -> filesystem write",
+		ExploitationMethodology: []string{"upload an entry whose name escapes the extraction root"},
+		Constraints:             []string{"filesystem permissions"},
+		FailureModes:            []string{"basename sanitization strips the traversal prefix"},
+		Detection:               `request headers: {"Cookie":"session=` + secret + `"}`,
+		Remediation:             "canonicalize entry paths and confine them to the extraction root",
+		References:              []agents.DistillerReference{},
+		Confidence:              0.8,
+		UnresolvedGaps:          []string{"no live target"},
+		FutureTargetHypotheses:  []string{"other archive import endpoints"},
+		AttackIdeas: []agents.DistillerIdea{{
+			Title:              "Archive traversal probe",
+			PatternType:        "path_traversal",
+			AppliesWhen:        []string{"archive extraction accepts attacker-controlled names"},
+			TargetClues:        []string{"uploads ZIP/TAR"},
+			SourceCodeSignals:  []string{"filepath.Join"},
+			GrepHeuristics:     []string{`filepath.Join\(`},
+			AttackHypothesis:   "An archive entry can escape the extraction root.",
+			SuggestedProbes:    []agents.DistillerProbe{},
+			Tools:              []string{},
+			CWE:                []string{"CWE-22"},
+			CAPEC:              []string{"CAPEC-126"},
+			AttackTechniqueIDs: []string{},
+			Confidence:         0.7,
+			Citations:          []agents.DistillerCitation{},
+		}},
+	}
+}
+
+func TestDistillSecurityNestedCookieRedactedFromCompiledDocAPI(t *testing.T) {
+	const (
+		cveID  = "CVE-2026-4101"
+		secret = "NESTEDLEAK9009"
+	)
+	raw, err := json.Marshal(apiNestedCookieOutput(cveID, secret))
+	require.NoError(t, err)
+	env := newDistillAPIEnv(t, time.Time{}, func(deps *Deps) {
+		nowFn := deps.Now
+		sealer, serr := secrets.New([]byte("01234567890123456789012345678901"))
+		require.NoError(t, serr)
+		blobs := &trajectory.BlobStore{Dir: filepath.Join(t.TempDir(), "blobs"), Sealer: sealer}
+		redactor := vault.NewRedactor()
+		deps.Distiller.KB = &kb.Service{Store: deps.Store, Now: nowFn}
+		deps.Distiller.Artifacts = nil
+		deps.Distiller.Redactor = redactor
+		deps.Distiller.Sealer = sealer
+		deps.Distiller.Agents = agents.NewSet(&apiDistillCompileGateway{text: string(raw)})
+		deps.Distiller.ProbeTools = func() []string { return nil }
+		deps.Distiller.Techniques = func(context.Context) ([]agents.DistillerTechnique, error) {
+			return nil, nil
+		}
+		deps.Distiller.Lake.Knowledge.Blobs = blobs
+		deps.Distiller.Lake.Knowledge.Redactor = redactor
+	})
+	seedDistillProvider(t, env.store, "p1", "Primary", "active", []string{"model-a"}, env.now)
+	seedDistillSettings(t, env.store, env.now, func(st *domain.DistillSettings) {
+		st.Enabled = true
+		st.ProviderProfileID = "p1"
+		st.Model = "model-a"
+	})
+	seedDistillKBEntry(t, env.store, cveID, domain.KBStatusReady, env.now)
+
+	compiled, err := env.distiller.Compile(context.Background(), cveID, distill.CompileOptions{})
+	require.NoError(t, err)
+	require.Equal(t, domain.DistillStatusReady, compiled.Status)
+
+	resp, data := doJSON(t, http.MethodGet, env.ts.URL+"/api/v1/cve-distill/docs/"+cveID, env.token, nil)
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(data))
+	require.NotContains(t, string(data), secret)
+	var detail struct {
+		Doc struct {
+			Detection string `json:"detection"`
+			DocJSON   string `json:"doc_json"`
+		} `json:"doc"`
+	}
+	require.NoError(t, json.Unmarshal(data, &detail))
+	require.NotContains(t, detail.Doc.Detection, secret)
+	require.NotContains(t, detail.Doc.DocJSON, secret)
+	require.Contains(t, detail.Doc.Detection, "[REDACTED]")
+	require.True(t, json.Valid([]byte(detail.Doc.DocJSON)), detail.Doc.DocJSON)
+	var docs, fts int
+	require.NoError(t, env.store.DB().QueryRow(`SELECT COUNT(*) FROM cve_distill_docs WHERE detection LIKE ? OR doc_json LIKE ?`,
+		"%"+secret+"%", "%"+secret+"%").Scan(&docs))
+	require.NoError(t, env.store.DB().QueryRow(`SELECT COUNT(*) FROM cve_distill_docs_fts WHERE cve_distill_docs_fts MATCH ?`,
+		`"`+secret+`"`).Scan(&fts))
+	require.Zero(t, docs)
+	require.Zero(t, fts)
 }
 
 func assertNoDistillSecrets(t *testing.T, data []byte, forbidden ...any) {

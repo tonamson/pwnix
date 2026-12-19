@@ -447,6 +447,29 @@ func TestDistillNoSecretsInDBFTSLogsAndLLMPrompts(t *testing.T) {
 		}
 	}
 
+	// A JSON object embedded in a model text field serializes its header key
+	// quotes as \"Cookie\". The scanner must still redact the nested session
+	// value and leave the outer document JSON parseable.
+	nestedCVE := "CVE-2025-2306"
+	h.seedCVE(nestedCVE, nil)
+	h.seedSource(nestedCVE, "src_nested_cookie", "https://example.test/advisory/nested-cookie",
+		"Advisory nested cookie", "advisory", "Advisory body.")
+	nestedSecret := "NESTEDLEAK9009"
+	nestedOut := compileOutput(nestedCVE, "https://example.test/advisory/nested-cookie", "", "", nil)
+	nestedOut.Detection = `request headers: {"Cookie":"session=` + nestedSecret + `"}`
+	setDistillGatewayResults(h, gateResult(t, nestedOut, 705))
+	nestedResult, err := h.svc.Compile(ctx, nestedCVE, CompileOptions{})
+	require.NoError(t, err)
+	require.Equal(t, domain.DistillStatusReady, nestedResult.Status)
+	nestedDoc := h.doc(nestedCVE)
+	require.NotNil(t, nestedDoc)
+	require.NotContains(t, nestedDoc.Detection, nestedSecret)
+	require.NotContains(t, nestedDoc.DocJSON, nestedSecret)
+	require.True(t, json.Valid([]byte(nestedDoc.DocJSON)), nestedDoc.DocJSON)
+	for _, table := range []string{"cve_distill_docs", "cve_distill_docs_fts", "cve_attack_ideas", "cve_attack_ideas_fts"} {
+		require.NotContains(t, distillTableDump(t, h.st, table), nestedSecret, table)
+	}
+
 	// A password assignment in model output makes the whole-JSON capture
 	// sanitizer fail closed: nothing is published and no raw secret reaches a
 	// row or file. This is a documented product limitation of whole-JSON

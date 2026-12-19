@@ -70,6 +70,21 @@ func TestSanitizeForCaptureRedactsInlineCookieHeadersAndKeepsJSON(t *testing.T) 
 			input: `{"note":"Cookie: session=abc'def-apostrophe-secret"}`,
 			bad:   []string{"abc", "def-apostrophe-secret"},
 		},
+		{
+			name:  "apostrophe value inside json string",
+			input: `{"note":"Cookie: 'tis-json-apostrophe-secret"}`,
+			bad:   []string{"tis-json-apostrophe-secret"},
+		},
+		{
+			name:  "nested escaped json header name",
+			input: `{"note":"request headers: {\"Cookie\":\"session=NESTEDLEAK9009\"}"}`,
+			bad:   []string{"NESTEDLEAK9009"},
+		},
+		{
+			name:  "empty json cookie value",
+			input: `{"note":"Cookie: ","other":"keep"}`,
+			bad:   []string{},
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -86,13 +101,37 @@ func TestSanitizeForCaptureRedactsInlineCookieHeadersAndKeepsJSON(t *testing.T) 
 		})
 	}
 
-	// Plain-text headers (not a JSON string) redact every pair through the end
-	// of the line.
-	plain, err := trajectory.SanitizeForCapture(r, []byte("Cookie: theme=dark; session=plain-second-secret\nnext line"))
+	// An empty JSON value keeps the outer closing quote and still marks the
+	// header value as redacted without corrupting the document.
+	empty, err := trajectory.SanitizeForCapture(r, []byte(`{"note":"Cookie: ","other":"keep"}`))
 	require.NoError(t, err)
-	require.NotContains(t, string(plain), "theme=dark")
-	require.NotContains(t, string(plain), "plain-second-secret")
-	require.Contains(t, string(plain), "next line")
+	var emptyDoc map[string]string
+	require.NoError(t, json.Unmarshal(empty, &emptyDoc))
+	require.Equal(t, "keep", emptyDoc["other"])
+	require.Contains(t, emptyDoc["note"], "[REDACTED]")
+
+	// Plain-text headers redact every pair through the end of the line. These
+	// cases use a prefix, so they exercise the inline scanner rather than the
+	// line-start header regex.
+	plainCases := []struct {
+		name  string
+		input string
+		bad   []string
+	}{
+		{"line start", "Cookie: theme=dark; session=plain-second-secret\nnext line", []string{"theme=dark", "plain-second-secret"}},
+		{"quoted value and attributes", `prefix Cookie: "a=1"; b=2; session=plain-quoted-secret`, []string{"a=1", "b=2", "plain-quoted-secret"}},
+		{"folded name", "prefix Cookie\n: session=FOLDEDNAME", []string{"FOLDEDNAME"}},
+		{"folded value", "prefix Cookie :\nsession=FOLDEDVALUE", []string{"FOLDEDVALUE"}},
+	}
+	for _, tc := range plainCases {
+		t.Run(tc.name, func(t *testing.T) {
+			out, err := trajectory.SanitizeForCapture(r, []byte(tc.input))
+			require.NoError(t, err)
+			for _, bad := range tc.bad {
+				require.NotContains(t, string(out), bad, "leaked %q in %s", bad, out)
+			}
+		})
+	}
 }
 
 func TestSanitizeForCapturePatternsPreserveIPsAndMarkers(t *testing.T) {

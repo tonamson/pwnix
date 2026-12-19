@@ -36,10 +36,13 @@ var captureExtraPatterns = []*regexp.Regexp{
 
 // redactInlineCookieHeaders replaces the full value of inline Cookie and
 // Set-Cookie headers, including every semicolon-separated attribute pair. It
-// is deliberately a scanner rather than a regexp: JSON-escaped quotes and
-// backslashes in the value are consumed as part of the value, and scanning
-// stops only at an unescaped quote or a line break. Quote delimiters are kept
-// so sanitized JSON remains parseable.
+// is deliberately a scanner rather than a regexp:
+//   - JSON-escaped header keys (`\"Cookie\":`) and escaped values/quotes are
+//     recognized; JSON-context values stop only at the outer unescaped quote.
+//   - Plain-text values stop at an unescaped matching quote or a line break.
+//   - A folded header name/value may cross one newline before the colon or
+//     value, matching the old flexible whitespace behavior.
+//   - Quote delimiters are preserved so sanitized JSON remains parseable.
 func redactInlineCookieHeaders(s string) string {
 	var b strings.Builder
 	for i := 0; i < len(s); {
@@ -49,19 +52,38 @@ func redactInlineCookieHeaders(s string) string {
 			break
 		}
 		b.WriteString(s[i:start])
-		// Keep the header name, optional key quote and colon.
+		// Keep the header name, optional key quote and folded whitespace.
 		b.WriteString(s[start : colon+1])
 		i = colon + 1
-		for i < len(s) && (s[i] == ' ' || s[i] == '\t') {
-			b.WriteByte(s[i])
-			i++
+		prefixStart := i
+		i = skipCookieSpaces(s, i)
+		if i < len(s) && (s[i] == '\n' || s[i] == '\r') {
+			i = skipOneCookieNewline(s, i)
+			i = skipCookieSpaces(s, i)
 		}
-		if i >= len(s) || s[i] == '\n' || s[i] == '\r' {
+		b.WriteString(s[prefixStart:i])
+		if i >= len(s) {
+			b.WriteString(vault.RedactionMarker)
 			continue
 		}
-		end, quoted, closed := scanInlineCookieValue(s, i)
+		if s[i] == '\n' || s[i] == '\r' {
+			b.WriteString(vault.RedactionMarker)
+			i++
+			continue
+		}
+		jsonContext := oddUnescapedQuotesBefore(s, i)
+		if s[i] == '"' && jsonContext {
+			// This is the outer JSON string's closing quote, so the header has
+			// an empty value. Keep the quote so JSON stays parseable.
+			b.WriteString(vault.RedactionMarker)
+			b.WriteByte(s[i])
+			i++
+			continue
+		}
+		end, quoted, closed := scanInlineCookieValue(s, i, jsonContext)
 		if end <= i {
 			b.WriteString(vault.RedactionMarker)
+			i++
 			continue
 		}
 		if quoted && closed {
@@ -107,11 +129,17 @@ func findInlineCookieHeader(s string, from int) (start, colon int, ok bool) {
 			continue
 		}
 		j := i + tokenLen
-		if j < len(s) && (s[j] == '"' || s[j] == '\'') {
+		// JSON object keys serialize the key quote as \" (and occasionally
+		// the whole key is single-quoted in plain curl/header text).
+		if j+1 < len(s) && s[j] == '\\' && (s[j+1] == '"' || s[j+1] == '\'') {
+			j += 2
+		} else if j < len(s) && (s[j] == '"' || s[j] == '\'') {
 			j++
 		}
-		for j < len(s) && (s[j] == ' ' || s[j] == '\t') {
-			j++
+		j = skipCookieSpaces(s, j)
+		if j < len(s) && (s[j] == '\n' || s[j] == '\r') {
+			j = skipOneCookieNewline(s, j)
+			j = skipCookieSpaces(s, j)
 		}
 		if j < len(s) && s[j] == ':' {
 			return i, j, true
@@ -120,13 +148,70 @@ func findInlineCookieHeader(s string, from int) (start, colon int, ok bool) {
 	return 0, 0, false
 }
 
+func skipCookieSpaces(s string, i int) int {
+	for i < len(s) && (s[i] == ' ' || s[i] == '\t') {
+		i++
+	}
+	return i
+}
+
+func skipOneCookieNewline(s string, i int) int {
+	if i < len(s) && s[i] == '\r' {
+		i++
+	}
+	if i < len(s) && s[i] == '\n' {
+		i++
+	}
+	return i
+}
+
+// oddUnescapedQuotesBefore reports whether pos sits inside a double-quoted
+// JSON string on its line. It ignores escaped (\") and escaped-backslash
+// sequences so nested serialized JSON is classified correctly.
+func oddUnescapedQuotesBefore(s string, pos int) bool {
+	if pos > len(s) {
+		pos = len(s)
+	}
+	start := strings.LastIndexAny(s[:pos], "\r\n") + 1
+	count := 0
+	for i := start; i < pos; {
+		if s[i] == '\\' {
+			if i+1 < pos {
+				i += 2
+				continue
+			}
+			i++
+			continue
+		}
+		if s[i] == '"' {
+			count++
+		}
+		i++
+	}
+	return count%2 == 1
+}
+
 func isCookieWordByte(b byte) bool {
 	return b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9' || b == '_'
 }
 
-func scanInlineCookieValue(s string, start int) (end int, quoted, closed bool) {
+func scanInlineCookieValue(s string, start int, jsonContext bool) (end int, quoted, closed bool) {
 	if start >= len(s) {
 		return start, false, false
+	}
+	if jsonContext {
+		// Only the outer JSON double quote terminates the value. Apostrophes
+		// are ordinary value bytes inside a JSON string.
+		for i := start; i < len(s); i++ {
+			if s[i] == '\\' && i+1 < len(s) {
+				i++
+				continue
+			}
+			if s[i] == '"' || s[i] == '\n' || s[i] == '\r' {
+				return i, false, false
+			}
+		}
+		return len(s), false, false
 	}
 	if s[start] == '"' || s[start] == '\'' {
 		quote := s[start]
