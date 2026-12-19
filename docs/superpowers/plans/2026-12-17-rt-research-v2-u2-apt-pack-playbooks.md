@@ -300,6 +300,13 @@ Also test action-less `_default` validation, out-of-scope target rejected pre-ap
 
 ### Task 5: NetExec (`nxc`) manifest (M6 file edited in place), action allowlist, parser + fixtures
 
+> **Plan Amendment (2026-12-19, Task 5 review — pinned NetExec 1.5.1):**
+> - Remove `enum_sessions` (SMB `--smb-sessions` is a removed no-op stub in 1.5.1) alongside `enum_instances`; unsupported actions fail closed at schema/BuildArgs, no advertised data-lossy/no-op actions.
+> - `targets` schema/builder restricted to exactly 1 target until the live controller supports multi-target; single-target fail-closed enforced on BOTH controller and legacy (`e.L3=nil`) gateway paths. Manifest-scoped `gateway_target_args` (netexec `["targets"]`) replaces global `domain` target extraction so auth domain is not treated as a network target/overgrant.
+> - MSSQL `auth_check` supports `auth_kind` password/nthash (`-H` exists); SSH `auth_check` is password-only (nthash rejected).
+> - LDAP `enum_groups`/`enum_computers`/`enum_pass_pol` parser must capture pinned 1.5.1 formats (`-Group-` header, `Total records returned`, password policy) into normalized fields (`groups`/`computers`/`password_policy`) with fixtures/tests; `command_output` truncation sets `truncated`.
+> - Single-label NetBIOS domain/host names (e.g. `CORP`, `DC01`) accepted consistently by schema/validator; domain maxLength aligned (128). Pwn3d detection parses trailing suffix correctly (SSH `admin/pwned` covered).
+
 **Files:**
 - Modify (M6 baseline): `internal/toolcatalog/manifests/netexec_action.json`, `internal/toolcatalog/args_apt.go`, `internal/toolcatalog/args_apt_test.go`, `internal/toolexec/parsers_apt.go`, `internal/toolexec/parsers_apt_test.go`, `internal/toolexec/testdata/netexec.json`
 - Create: `internal/toolexec/apt_netexec_test.go`, fixtures `internal/toolexec/testdata/apt/netexec_auth.txt`, `internal/toolexec/testdata/apt/netexec_winrm_exec.txt`
