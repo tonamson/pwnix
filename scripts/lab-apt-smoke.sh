@@ -3,7 +3,8 @@
 #
 # Always runs script syntax + compose config checks (when docker compose is
 # available). Live smoke is opt-in via RT_LAB_APT_LIVE=1: brings up the
-# isolated lab-apt profile, verifies LDAP namingContexts DC=lab,DC=rt and
+# isolated lab-apt profile, verifies LDAP namingContexts derived from
+# RT_SAMBA_REALM and
 # Kerberos/LDAP/SMB ports 88/389/445 from inside the member container, then
 # stops/removes only lab-apt services/network and the project-scoped
 # samba-ad/member images unless RT_KEEP_LAB_APT=1.
@@ -32,7 +33,8 @@ Checks:
      - starts `docker compose --profile lab-apt up -d --wait` (samba-ad +
        member on lab-apt-net, never control/dind-net);
      - runs `ldapsearch -x -H ldap://<RT_LAB_APT_IP> -s base namingContexts`
-       from the member container and requires DC=lab,DC=rt;
+       from the member container and requires the DN derived from
+       RT_SAMBA_REALM;
      - checks `nc -z <RT_LAB_APT_IP> 88`, 389 and 445 from member;
      - stops/removes only the lab-apt services/network and the
        project-scoped samba-ad/member images on exit unless
@@ -44,6 +46,10 @@ Environment:
   RT_KEEP_LAB_APT=1     keep lab-apt containers/network/images after the smoke
   RT_LAB_APT_IP         samba-ad IP (default 172.33.10.10)
   RT_LAB_APT_SUBNET     lab-apt-net subnet (default 172.33.10.0/24)
+  RT_SAMBA_ADMIN_PASSWORD  required for live startup (no default)
+  RT_SAMBA_SEED_FIXTURES=1  seed lab fixtures (default "0"); requires
+                            RT_SAMBA_USER_PASSWORD and changes lab state
+  RT_SAMBA_REALM        Kerberos realm for kinit (default LAB.RT)
   COMPOSE_PROJECT_NAME  compose project (default rt-research)
 
 When RT_LAB_APT_LIVE is not 1 the script prints an explicit SKIP reason and
@@ -69,6 +75,8 @@ fail() {
   echo "[lab-apt-smoke] FAIL: $*" >&2
   exit 1
 }
+
+BLOCKING_SKIP=0
 
 # Always syntax-check this script and the helper.
 if command -v bash >/dev/null 2>&1; then
@@ -102,6 +110,7 @@ fi
 
 [ "$compose_available" -eq 1 ] || fail "RT_LAB_APT_LIVE=1 requires docker and docker compose"
 docker info >/dev/null 2>&1 || fail "Docker daemon is not running (required for RT_LAB_APT_LIVE=1)"
+[ -n "${RT_SAMBA_ADMIN_PASSWORD:-}" ] || fail "RT_SAMBA_ADMIN_PASSWORD is required for live lab startup (no baked-in default)"
 
 remove_lab_apt_image() {
   image="$1"
@@ -146,13 +155,14 @@ MEMBER_CONTAINER="$(docker compose --profile lab-apt ps -q member 2>/dev/null | 
 [ -n "$MEMBER_CONTAINER" ] || fail "member container not found after compose up"
 
 echo "[lab-apt-smoke] verifying LDAP namingContexts via member (ldap://${LAB_APT_IP}:389)"
+expected_base_dn="$(printf '%s' "${RT_SAMBA_REALM:-LAB.RT}" | awk -F. '{for (i=1; i<=NF; i++) printf "%sDC=%s", (i>1 ? "," : ""), tolower($i)}')"
 ldap_output="$(docker compose --profile lab-apt exec -T member \
   ldapsearch -x -H "ldap://${LAB_APT_IP}" -s base namingContexts 2>&1)" \
   || fail "ldapsearch from member failed: ${ldap_output}"
-if ! printf '%s\n' "$ldap_output" | grep -qi 'DC=lab,DC=rt'; then
-  fail "ldapsearch namingContexts did not contain DC=lab,DC=rt: ${ldap_output}"
+if ! printf '%s\n' "$ldap_output" | grep -Fqi "$expected_base_dn"; then
+  fail "ldapsearch namingContexts did not contain ${expected_base_dn}: ${ldap_output}"
 fi
-echo "[lab-apt-smoke] PASS: LDAP namingContexts contains DC=lab,DC=rt"
+echo "[lab-apt-smoke] PASS: LDAP namingContexts contains ${expected_base_dn}"
 
 echo "[lab-apt-smoke] verifying ports 88/389/445 on ${LAB_APT_IP} via member (nc -z)"
 for port in 88 389 445; do
@@ -161,5 +171,38 @@ for port in 88 389 445; do
     || fail "nc -z ${LAB_APT_IP} ${port} failed from member"
 done
 echo "[lab-apt-smoke] PASS: ports 88/389/445 reachable from member"
+
+if [ "${RT_SAMBA_SEED_FIXTURES:-0}" = "1" ]; then
+  if [ -z "${RT_SAMBA_USER_PASSWORD:-}" ]; then
+    echo "[lab-apt-smoke] SKIP: RT_SAMBA_SEED_FIXTURES=1 but RT_SAMBA_USER_PASSWORD is unset; kinit/SMB fixture checks not run" >&2
+    BLOCKING_SKIP=1
+  else
+    SIMPLE_REALM="${RT_SAMBA_REALM:-LAB.RT}"
+    echo "[lab-apt-smoke] verifying Kerberos kinit alice@${SIMPLE_REALM} via member"
+    if ! printf '%s\n' "$RT_SAMBA_USER_PASSWORD" | \
+      docker compose --profile lab-apt exec -T member sh -c \
+        'realm="$1"; dc="$2"; printf "[libdefaults]\n default_realm = %s\n dns_lookup_kdc = false\n dns_lookup_realm = false\n[realms]\n %s = {\n  kdc = %s\n }\n" "$realm" "$realm" "$dc" > /tmp/krb5.conf; KRB5_CONFIG=/tmp/krb5.conf KRB5CCNAME=/tmp/krb5cc kinit "alice@$realm"' \
+        sh "$SIMPLE_REALM" "$LAB_APT_IP" >/dev/null 2>&1; then
+      fail "kinit alice@${SIMPLE_REALM} from member failed (fixture seed may be absent)"
+    fi
+    echo "[lab-apt-smoke] PASS: kinit alice@${SIMPLE_REALM}"
+
+    echo "[lab-apt-smoke] verifying SMB share listing as alice via member"
+    if ! printf '%s\n' "$RT_SAMBA_USER_PASSWORD" | \
+      docker compose --profile lab-apt exec -T member sh -c \
+        'read -r pw; umask 077; printf "username = alice\npassword = %s\ndomain = %s\n" "$pw" "$1" > /tmp/smbcred; smbclient -L "//'"${LAB_APT_IP}"'" -A /tmp/smbcred -m SMB3; rc=$?; rm -f /tmp/smbcred; exit $rc' \
+        sh "${RT_SAMBA_DOMAIN:-LAB}" >/dev/null 2>&1; then
+      fail "smbclient share listing as alice from member failed"
+    fi
+    echo "[lab-apt-smoke] PASS: SMB share listing as alice"
+  fi
+else
+  echo "[lab-apt-smoke] SKIP: RT_SAMBA_SEED_FIXTURES not 1; seeded Kerberos/SMB fixture checks not run"
+fi
+
+if [ "$BLOCKING_SKIP" -ne 0 ]; then
+  echo "[lab-apt-smoke] SKIP: live lab-apt smoke incomplete (seed prerequisites missing); no pass claim" >&2
+  exit 2
+fi
 
 echo "[lab-apt-smoke] PASS: live lab-apt smoke completed"

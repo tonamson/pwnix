@@ -270,9 +270,12 @@ services:
   # lab-apt-net defaults to subnet 172.33.10.0/24 with static IP:
   #   samba-ad  172.33.10.10 (RT_SAMBA_REALM=LAB.RT, RT_SAMBA_DOMAIN=LAB)
   # Override RT_LAB_APT_SUBNET and RT_LAB_APT_IP together when that subnet is
-  # already allocated. RT_SAMBA_ADMIN_PASSWORD defaults to "LabPassw0rd!" for
-  # isolated lab use only; never reuse that value outside the lab or expose
-  # this profile to an untrusted network.
+  # already allocated. RT_SAMBA_ADMIN_PASSWORD has no default: the entrypoint
+  # fails with a clear error when it is unset. Never reuse lab credentials
+  # outside the lab or expose this profile to an untrusted network.
+  # RT_SAMBA_SEED_FIXTURES defaults to "0": deterministic fixture principals
+  # (svc_sql with an SPN, alice, bob, rt_operator) are seeded only when the
+  # operator explicitly sets it to "1" and supplies RT_SAMBA_USER_PASSWORD.
   samba-ad:
     build:
       context: .
@@ -280,9 +283,11 @@ services:
     profiles: ["lab-apt"]
     hostname: samba-ad
     environment:
-      RT_SAMBA_REALM: LAB.RT
-      RT_SAMBA_DOMAIN: LAB
-      RT_SAMBA_ADMIN_PASSWORD: "${RT_SAMBA_ADMIN_PASSWORD:-LabPassw0rd!}"
+      RT_SAMBA_REALM: "${RT_SAMBA_REALM:-LAB.RT}"
+      RT_SAMBA_DOMAIN: "${RT_SAMBA_DOMAIN:-LAB}"
+      RT_SAMBA_ADMIN_PASSWORD: "${RT_SAMBA_ADMIN_PASSWORD:-}"
+      RT_SAMBA_USER_PASSWORD: "${RT_SAMBA_USER_PASSWORD:-}"
+      RT_SAMBA_SEED_FIXTURES: "${RT_SAMBA_SEED_FIXTURES:-0}"
     networks:
       lab-apt-net:
         ipv4_address: "${RT_LAB_APT_IP:-172.33.10.10}"

@@ -1,0 +1,190 @@
+#!/usr/bin/env bash
+# QEMU Windows lab preflight/lifecycle scaffolding (V2 U2/U3 shared).
+#
+# U2 owns validation/preflight and the compose contract (profile-gated
+# qemu-windows service, network_mode none, never on control/dind-net).
+# U3 extends this with actual guest boot, WinRM provisioning, hostname/domain
+# join and snapshot reset through the U1 QEMU runtime.
+#
+# The base image is operator-supplied: put windows.qcow2 and
+# windows.qcow2.sha256 into the compose volume <project>_rt-lab-vm-images
+# (RT_LAB_VM_VOLUME overrides). This script never accepts a host filesystem
+# path, never redistributes Windows, and never runs a global compose down.
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$ROOT"
+
+export COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME:-rt-research}"
+WINDOWS_SERVICE="qemu-windows"
+WINDOWS_VOLUME="${RT_LAB_VM_VOLUME:-${COMPOSE_PROJECT_NAME}_rt-lab-vm-images}"
+PREFLIGHT_IMAGE="${RT_LAB_WINDOWS_PREFLIGHT_IMAGE:-alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f}"
+
+usage() {
+  cat <<'USAGE'
+RT Research — QEMU Windows lab preflight (U2) / provisioning scaffolding (U3)
+
+Usage: ./scripts/rt-lab-windows.sh <command>
+
+Commands:
+  validate  Check the qemu-windows compose contract and the operator-provided
+            windows.qcow2 checksum inside the Docker volume. Never starts a VM.
+  up        Start the qemu-windows compose service (requires RT_LAB_WINDOWS_LIVE=1)
+  down      Stop/remove only the qemu-windows container (requires RT_LAB_WINDOWS_LIVE=1)
+  help      Show this help
+
+Required volume contents:
+  windows.qcow2          operator-supplied Windows base image (never bundled)
+  windows.qcow2.sha256   `sha256sum` line for the image
+  windows.meta.json      optional metadata (source, license, build); printed
+                         when present and never redistributed by this repo
+
+Environment:
+  RT_LAB_WINDOWS_LIVE=1       gate for up/down (unset => SKIP exit 0)
+  RT_LAB_VM_VOLUME            Docker volume name (default <project>_rt-lab-vm-images)
+  RT_LAB_WINDOWS_PREFLIGHT_IMAGE  small helper image for checksumming
+                                  (default alpine:3.22; must already be local
+                                  or pullable on the lab host)
+  RT_LAB_WINDOWS_HOST_PATH    refused: host-path fallback is not supported
+  COMPOSE_PROJECT_NAME        compose project (default rt-research)
+
+Contract / caveats:
+  - qemu-windows is profile "qemu-windows" only, network_mode none, and is
+    never attached to control or dind-net.
+  - A Windows license is the operator's responsibility; this repo does not
+    redistribute images or license keys.
+  - KVM is used when the host exposes /dev/kvm AND the U3 provider wires the
+    device into the service. The U1/U2 skeleton has no KVM device, so it runs
+    TCG (software emulation), which is much slower; expect long boots.
+  - Guest boot, WinRM enablement, hostname/domain join and snapshot reset are
+    U3 work. This script only preflights and starts/stops the service.
+USAGE
+}
+
+fail() {
+  echo "[rt-lab-windows] FAIL: $*" >&2
+  exit 1
+}
+
+pass() {
+  echo "[rt-lab-windows] PASS: $*"
+}
+
+need_docker() {
+  command -v docker >/dev/null 2>&1 || fail "docker not found on PATH"
+  docker info >/dev/null 2>&1 || fail "Docker daemon is not running"
+}
+
+compose() {
+  docker compose "$@"
+}
+
+assert_compose_contract() {
+  local default_services profile_services service_count
+  default_services="$(compose config --services 2>/dev/null || true)"
+  profile_services="$(compose --profile qemu-windows config --services 2>/dev/null || true)"
+  if printf '%s\n' "$default_services" | grep -qx "$WINDOWS_SERVICE"; then
+    fail "qemu-windows must be profile-gated and absent from the default compose set"
+  fi
+  if ! printf '%s\n' "$profile_services" | grep -qx "$WINDOWS_SERVICE"; then
+    fail "qemu-windows compose service is missing from the qemu-windows profile"
+  fi
+  service_count="$(printf '%s\n' "$profile_services" | grep -c . || true)"
+  [ "$service_count" -ge 1 ] || fail "could not read compose services"
+
+  local block
+  block="$(compose --profile qemu-windows config 2>/dev/null | awk '
+    /^  qemu-windows:[[:space:]]*$/ { inside=1; print; next }
+    inside && /^  [A-Za-z0-9_.-]+:[[:space:]]*$/ { exit }
+    inside { print }
+  ')"
+  printf '%s\n' "$block" | grep -q '^    network_mode: none$' \
+    || fail "qemu-windows must keep network_mode: none"
+  if printf '%s\n' "$block" | grep -Eq '^    networks:|^      - (control|dind-net)$'; then
+    fail "qemu-windows must not be attached to control or dind-net"
+  fi
+}
+
+verify_image_volume() {
+  if ! docker volume inspect "$WINDOWS_VOLUME" >/dev/null 2>&1; then
+    echo "[rt-lab-windows] FAIL: Docker volume ${WINDOWS_VOLUME} is absent; provision windows.qcow2 + windows.qcow2.sha256" >&2
+    exit 2
+  fi
+
+  local checksum_out
+  if ! checksum_out="$(docker run --rm -v "${WINDOWS_VOLUME}:/data:ro" "$PREFLIGHT_IMAGE" sh -c '
+    set -e
+    [ -f /data/windows.qcow2 ] || { echo "missing windows.qcow2" >&2; exit 3; }
+    [ -s /data/windows.qcow2 ] || { echo "windows.qcow2 is empty" >&2; exit 4; }
+    [ -f /data/windows.qcow2.sha256 ] || { echo "missing windows.qcow2.sha256 (sha256sum format)" >&2; exit 5; }
+    image_sha="$(sha256sum /data/windows.qcow2 | awk "{print \$1}")"
+    expected="$(awk "\$2 == \"windows.qcow2\" || \$2 == \"*windows.qcow2\" {print \$1; exit}" /data/windows.qcow2.sha256 | tr "A-F" "a-f")"
+    [ -n "$expected" ] || { echo "windows.qcow2.sha256 has no windows.qcow2 entry" >&2; exit 6; }
+    [ "$image_sha" = "$expected" ] || { echo "checksum mismatch for windows.qcow2" >&2; exit 7; }
+    echo "image_sha256=$image_sha"
+    if [ -f /data/windows.meta.json ]; then
+      echo "metadata:"
+      cat /data/windows.meta.json
+    else
+      echo "metadata=absent (optional)"
+    fi
+    ls -l /data/windows.qcow2
+  ' 2>&1)"; then
+    fail "windows.qcow2 preflight failed: ${checksum_out}"
+  fi
+  echo "[rt-lab-windows] PASS: windows.qcow2 checksum verified in volume ${WINDOWS_VOLUME}"
+  printf '%s\n' "$checksum_out" | sed 's/^/[rt-lab-windows] /'
+}
+
+cmd_validate() {
+  if [ -n "${RT_LAB_WINDOWS_HOST_PATH:-}" ]; then
+    fail "host-path fallback (RT_LAB_WINDOWS_HOST_PATH) is not supported; provision windows.qcow2 into the Docker volume"
+  fi
+  need_docker
+  assert_compose_contract
+  pass "qemu-windows compose contract (profile-gated, network_mode none, no control/dind-net)"
+
+  if [ -e /dev/kvm ]; then
+    echo "[rt-lab-windows] INFO: host exposes /dev/kvm; U3 must wire the KVM device. U2 skeleton uses TCG."
+  else
+    echo "[rt-lab-windows] INFO: /dev/kvm absent; QEMU runs TCG (slow, long boot times)."
+  fi
+
+  verify_image_volume
+}
+
+cmd_up() {
+  need_docker
+  if [ "${RT_LAB_WINDOWS_LIVE:-0}" != "1" ]; then
+    echo "[rt-lab-windows] SKIP: RT_LAB_WINDOWS_LIVE not set; qemu-windows not started" >&2
+    exit 0
+  fi
+  assert_compose_contract
+  verify_image_volume
+  echo "[rt-lab-windows] starting qemu-windows (U3 guest/WinRM provisioning is not implemented in U2)"
+  compose --profile qemu-windows up -d "$WINDOWS_SERVICE"
+  echo "[rt-lab-windows] qemu-windows start requested; TCG boot is slow and WinRM is not enabled by U2"
+}
+
+cmd_down() {
+  need_docker
+  if [ "${RT_LAB_WINDOWS_LIVE:-0}" != "1" ]; then
+    echo "[rt-lab-windows] SKIP: RT_LAB_WINDOWS_LIVE not set; qemu-windows not stopped" >&2
+    exit 0
+  fi
+  compose --profile qemu-windows stop "$WINDOWS_SERVICE" >/dev/null 2>&1 || true
+  compose --profile qemu-windows rm -f "$WINDOWS_SERVICE" >/dev/null 2>&1 || true
+  echo "[rt-lab-windows] qemu-windows stopped (volume ${WINDOWS_VOLUME} preserved)"
+}
+
+case "${1:-}" in
+  ""|-h|--help|help) usage ;;
+  validate) cmd_validate ;;
+  up) cmd_up ;;
+  down) cmd_down ;;
+  *)
+    echo "[rt-lab-windows] unknown command: $1" >&2
+    usage >&2
+    exit 2
+    ;;
+esac

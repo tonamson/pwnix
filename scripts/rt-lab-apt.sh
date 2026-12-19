@@ -35,12 +35,30 @@ is already allocated):
   RT_LAB_APT_IP       samba-ad static IPv4 address (default 172.33.10.10)
   RT_SAMBA_REALM      Samba realm (default LAB.RT)
   RT_SAMBA_DOMAIN     Samba NetBIOS domain (default LAB)
-  RT_SAMBA_ADMIN_PASSWORD  lab-only admin password (compose default LabPassw0rd!)
+  RT_SAMBA_ADMIN_PASSWORD  required lab-only admin password (no default)
+  RT_SAMBA_SEED_FIXTURES   seed svc_sql/alice/bob/rt_operator when "1"
+                           (default "0"; changes lab directory state)
+  RT_SAMBA_USER_PASSWORD   required fixture password when seeding is enabled;
+                           no default is baked into the repo or image
 
 Networking:
   samba-ad: 172.33.10.10 (LDAP 389, Kerberos 88, SMB 445)
   member:   Alpine client on lab-apt-net (not attached to control or dind-net)
 USAGE
+}
+
+require_seed_env() {
+  if [ -z "${RT_SAMBA_ADMIN_PASSWORD:-}" ]; then
+    echo "[rt-lab-apt] RT_SAMBA_ADMIN_PASSWORD is required (no baked-in default)" >&2
+    exit 2
+  fi
+  if [ "${RT_SAMBA_SEED_FIXTURES:-0}" != "1" ]; then
+    return 0
+  fi
+  if [ -z "${RT_SAMBA_USER_PASSWORD:-}" ]; then
+    echo "[rt-lab-apt] RT_SAMBA_SEED_FIXTURES=1 requires RT_SAMBA_USER_PASSWORD" >&2
+    exit 2
+  fi
 }
 
 need_docker() {
@@ -60,6 +78,7 @@ compose() {
 
 cmd_up() {
   need_docker
+  require_seed_env
   echo "[rt-lab-apt] starting lab-apt services (samba-ad, member) on ${LAB_APT_IP}..."
   compose up -d --wait "$LAB_APT_SERVICE" "$MEMBER_SERVICE"
   echo "[rt-lab-apt] lab-apt is up (samba-ad=${LAB_APT_IP})"
