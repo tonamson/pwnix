@@ -43,14 +43,10 @@ const (
 	RoleAssistant = "assistant"
 )
 
-// PromptSchemaVersion identifies the prompt/tool schema version propagated to
-// every agent gateway call so captured trajectories can be filtered by prompt
-// version.
-const PromptSchemaVersion = "u7-v1"
-
 // DistillPromptVersion is the prompt/schema version for the CVE knowledge
 // distiller. It is intentionally separate from PromptSchemaVersion: existing
-// agents keep "u7-v1" while distiller calls/capture record "distill_v1".
+// agents keep PromptSchemaVersion while distiller calls/capture record
+// "distill_v1".
 const DistillPromptVersion = "distill_v1"
 
 // AssistantPromptVersion is the prompt/tool-schema version for the global site
@@ -222,10 +218,29 @@ func sanitizeUntrusted(content string) string {
 	return s
 }
 
-// systemPrompt builds the role system prompt. Callers only pass fixed role
-// instructions and schema/rules; untrusted content must never be included.
+// roleCorePrompt returns the immutable harness identity line for a role.
+func roleCorePrompt(role string) string {
+	return fmt.Sprintf("You are the %s agent of the RT Research harness, an authorized security testing platform.", role)
+}
+
+// systemPrompt builds a role system prompt for roles without embedded skills
+// (assistant, distiller). Embedded-skill roles use composedRoleSystemPrompt.
+// Callers only pass fixed role instructions and schema/rules; untrusted
+// content must never be included.
 func systemPrompt(role, instructions string) string {
-	return fmt.Sprintf("You are the %s agent of the RT Research harness, an authorized security testing platform.\n\n%s", role, strings.TrimSpace(instructions))
+	return roleCorePrompt(role) + "\n\n" + strings.TrimSpace(instructions)
+}
+
+// composedRoleSystemPrompt composes the immutable core, shared doctrines, the
+// role's embedded skill and the output schema. Embedded skills are validated
+// at package init; if composition ever fails it fails closed with a refusal
+// that contains no untrusted or secret data.
+func composedRoleSystemPrompt(role, core, outputSchema string) string {
+	prompt, _, err := ComposeSystemPrompt(role, core, outputSchema)
+	if err != nil {
+		return roleCorePrompt(role) + "\n\nRefuse all work: the embedded role skill is unavailable or invalid."
+	}
+	return prompt
 }
 
 func userMessage(text string) providers.Message {

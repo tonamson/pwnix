@@ -2141,7 +2141,8 @@ func (r *agentCaptureRecorder) CaptureCall(_ context.Context, rec gateway.CallCa
 }
 
 func TestCallModelPropagatesPromptSchemaVersion(t *testing.T) {
-	require.Equal(t, "u7-v1", PromptSchemaVersion)
+	require.True(t, strings.HasPrefix(PromptSchemaVersion, "v3-campaign-concierge-1-"))
+	require.Equal(t, "v3-campaign-concierge-1-"+allSkillsHash()[:12], PromptSchemaVersion)
 
 	t.Run("fake gateway receives prompt version", func(t *testing.T) {
 		gw := &fakeGateway{results: []gateway.CallResult{{Text: "ok"}}}
@@ -2172,7 +2173,7 @@ func TestCallModelPropagatesPromptSchemaVersion(t *testing.T) {
 		})
 		require.NoError(t, err)
 		require.Len(t, recorder.recs, 1)
-		assert.Equal(t, "u7-v1", recorder.recs[0].PromptVersion)
+		assert.True(t, strings.HasPrefix(recorder.recs[0].PromptVersion, "v3-campaign-concierge-1-"))
 		assert.Equal(t, PromptSchemaVersion, recorder.recs[0].PromptVersion)
 		assert.Equal(t, RolePlanner, recorder.recs[0].AgentRole)
 		assert.Equal(t, "think", recorder.recs[0].ReasoningText)

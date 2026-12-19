@@ -393,7 +393,7 @@ func TestDistillEmptyTechniqueCatalogRequiresEmptyIDs(t *testing.T) {
 
 func TestDistillOutputJSONRoundTripAndPromptVersion(t *testing.T) {
 	require.Equal(t, "distill_v1", DistillPromptVersion)
-	require.Equal(t, "u7-v1", PromptSchemaVersion)
+	require.True(t, strings.HasPrefix(PromptSchemaVersion, "v3-campaign-concierge-1-"))
 	require.Equal(t, "distiller", RoleDistiller)
 	require.False(t, ValidWorkerRole(RoleDistiller))
 	require.NotContains(t, KBToolRoles(), RoleDistiller)
