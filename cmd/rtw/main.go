@@ -424,6 +424,7 @@ func run() error {
 		Playbooks:       playbookService,
 		Attack:          attackRecorder,
 		ExperimentKinds: engine.NewExperimentNodeDispatcher(),
+		LogDir:          cfg.LogDir,
 	}, v2Wiring)
 	phase3Exec.Jobs = eng
 

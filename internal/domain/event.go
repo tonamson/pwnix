@@ -8,6 +8,7 @@ type EventActorType string
 // the Event.ActorType string field or convert to EventActorType.
 const (
 	EventActorOperator   = "operator"
+	EventActorAssistant  = "assistant"
 	EventActorSupervisor = "supervisor"
 	EventActorAgent      = "agent"
 	EventActorTool       = "tool"
@@ -18,7 +19,7 @@ const (
 
 func (t EventActorType) Valid() bool {
 	switch t {
-	case EventActorOperator, EventActorSupervisor, EventActorAgent, EventActorTool,
+	case EventActorOperator, EventActorAssistant, EventActorSupervisor, EventActorAgent, EventActorTool,
 		EventActorSystem, EventActorWorker, EventActorCurator:
 		return true
 	}

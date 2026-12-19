@@ -39,9 +39,9 @@ const (
 	assistantActionMaxRoutesText   = 128
 )
 
-// assistantEventActorAssistant is used for proposal audit events before the
-// dedicated domain constant exists.
-const assistantEventActorAssistant = "assistant"
+// assistantEventActorAssistant is the audit actor for assistant proposals and
+// replies.
+const assistantEventActorAssistant = domain.EventActorAssistant
 
 func (t *assistantTools) proposalError(code, detail string) agents.AssistantToolResult {
 	payload := map[string]string{"error": code}

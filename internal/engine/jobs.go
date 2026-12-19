@@ -24,6 +24,7 @@ const (
 	JobKindRun                 = "run"
 	JobKindResume              = "resume"
 	JobKindSupervisorTurn      = "supervisor_turn"
+	JobKindAssistantTurn       = "assistant_turn"
 	JobKindReport              = "report"
 	JobKindCVEWatch            = "cve_watch"
 	JobKindCVECurate           = "cve_curate"
@@ -59,6 +60,12 @@ type ResumeJobPayload struct {
 
 // SupervisorTurnPayload is the payload of a "supervisor_turn" job.
 type SupervisorTurnPayload struct {
+	ThreadID  string `json:"thread_id"`
+	MessageID string `json:"message_id"`
+}
+
+// AssistantTurnPayload is the payload of an "assistant_turn" job.
+type AssistantTurnPayload struct {
 	ThreadID  string `json:"thread_id"`
 	MessageID string `json:"message_id"`
 }
@@ -129,6 +136,33 @@ func (e *Engine) EnqueueSupervisorTurn(ctx context.Context, threadID, messageID 
 	id, err := e.Queue.Enqueue(ctx, JobKindSupervisorTurn, payload, e.now())
 	if err != nil {
 		return "", fmt.Errorf("engine: enqueue supervisor_turn job: %w", err)
+	}
+	return id, nil
+}
+
+// EnqueueAssistantTurn enqueues a global assistant turn for a thread/message.
+func (e *Engine) EnqueueAssistantTurn(ctx context.Context, threadID, messageID string) (string, error) {
+	if e == nil || e.Queue == nil {
+		return "", errors.New("engine: queue is not configured")
+	}
+	threadID = strings.TrimSpace(threadID)
+	messageID = strings.TrimSpace(messageID)
+	if threadID == "" || messageID == "" {
+		return "", errors.New("engine: assistant_turn requires thread_id and message_id")
+	}
+	if err := validateAssistantTurnID("thread_id", threadID); err != nil {
+		return "", err
+	}
+	if err := validateAssistantTurnID("message_id", messageID); err != nil {
+		return "", err
+	}
+	payload, err := json.Marshal(AssistantTurnPayload{ThreadID: threadID, MessageID: messageID})
+	if err != nil {
+		return "", fmt.Errorf("engine: encode assistant_turn job payload: %w", err)
+	}
+	id, err := e.Queue.Enqueue(ctx, JobKindAssistantTurn, payload, e.now())
+	if err != nil {
+		return "", fmt.Errorf("engine: enqueue assistant_turn job: %w", err)
 	}
 	return id, nil
 }
@@ -287,6 +321,12 @@ func (e *Engine) dispatchJob(ctx context.Context, job queue.Job) error {
 			return errors.New("engine: supervisor_turn job payload missing thread_id")
 		}
 		return e.ExecuteSupervisorTurn(ctx, p.ThreadID, p.MessageID)
+	case JobKindAssistantTurn:
+		p, err := decodeAssistantTurnJobPayload(job.Payload)
+		if err != nil {
+			return err
+		}
+		return e.ExecuteAssistantTurn(ctx, p.ThreadID, p.MessageID)
 	case JobKindReport:
 		var p ReportJobPayload
 		if err := json.Unmarshal(job.Payload, &p); err != nil {
