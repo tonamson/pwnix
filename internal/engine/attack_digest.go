@@ -102,7 +102,33 @@ func (e *Engine) attackIdeasDigest(ctx context.Context, goal, engagementSummary 
 	if query == "" {
 		return ""
 	}
-	query = truncateRunes(query, attackIdeasDigestQueryMaxRunes)
+	var scope attackDigestScope
+	if len(scopes) > 0 {
+		scope = scopes[0]
+	}
+	digest := e.searchAttackIdeasDigest(ctx, query, scope)
+	if digest != "" || strings.TrimSpace(goal) == "" {
+		return digest
+	}
+	// The corpus FTS query is AND-combined: every sanitized token must match.
+	// A realistic engagement summary adds many unrelated tokens, so the
+	// combined best-effort query can legitimately return nothing even though
+	// the goal matches an idea. Retry with the goal alone so planner grounding
+	// does not silently disappear; both attempts stay bounded, read-only and
+	// non-fatal.
+	goalOnly := strings.TrimSpace(goal)
+	if truncateRunes(goalOnly, attackIdeasDigestQueryMaxRunes) ==
+		truncateRunes(query, attackIdeasDigestQueryMaxRunes) {
+		return ""
+	}
+	return e.searchAttackIdeasDigest(ctx, goalOnly, scope)
+}
+
+func (e *Engine) searchAttackIdeasDigest(ctx context.Context, query string, scope attackDigestScope) string {
+	query = truncateRunes(strings.TrimSpace(query), attackIdeasDigestQueryMaxRunes)
+	if query == "" {
+		return ""
+	}
 	rawArgs, err := json.Marshal(map[string]any{
 		"query": query,
 		"limit": attackIdeasDigestLimit,
@@ -115,10 +141,6 @@ func (e *Engine) attackIdeasDigest(ctx context.Context, goal, engagementSummary 
 	if err != nil {
 		slog.Default().Warn("engine: invalid attack ideas digest request", "error", err)
 		return ""
-	}
-	var scope attackDigestScope
-	if len(scopes) > 0 {
-		scope = scopes[0]
 	}
 	res, err := e.AttackKB.Execute(ctx, attackkb.Request{
 		ToolName:     attackkb.ToolKnowledgeAttackSearch,
