@@ -12,6 +12,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"rtresearch/internal/distill"
 	"rtresearch/internal/domain"
 	"rtresearch/internal/kb"
 	"rtresearch/internal/store"
@@ -337,6 +338,15 @@ func (s *Server) deleteKBCVE(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		snapshot = append(snapshot, *rec)
+	}
+	// Remove the derived distiller document, ideas and lake rows before the KB
+	// entry so no corpus document outlives its source. A nil distiller keeps
+	// the legacy KB-only delete path used before D1 was wired.
+	if s.deps.Distiller != nil {
+		if derr := s.deps.Distiller.DeleteDoc(ctx, cveID); derr != nil && !errors.Is(derr, distill.ErrDistillCVENotFound) {
+			writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+			return
+		}
 	}
 	if err := s.deps.Store.DeleteKBEntry(ctx, cveID); err != nil {
 		if errors.Is(err, store.ErrNotFound) {

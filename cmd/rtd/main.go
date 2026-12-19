@@ -22,8 +22,10 @@ import (
 	"rtresearch/internal/cloudbroker"
 	"rtresearch/internal/config"
 	"rtresearch/internal/curator"
+	"rtresearch/internal/distill"
 	"rtresearch/internal/engine"
 	"rtresearch/internal/kb"
+	"rtresearch/internal/knowledge"
 	"rtresearch/internal/logging"
 	"rtresearch/internal/playbooks"
 	"rtresearch/internal/policy"
@@ -177,19 +179,31 @@ func buildAPIDeps(cfg config.Config, st *store.Store, sealer *secrets.Sealer, to
 	// dind/network access happens at construction.
 	cloudBroker := cloudbroker.NewBroker(st, sealer)
 	cloudBroker.AllowInsecureLabEndpoints = cfg.AllowInsecureLabEndpoints
+	// rtd only reads/promotes/deletes the distiller corpus and enqueues compile
+	// jobs; rtw owns the provider gateway and actual compilation.
+	distillSvc := &distill.Service{
+		Store: st,
+		Lake: &distill.LakeIngestor{
+			Knowledge: &knowledge.Service{Store: st, Now: time.Now},
+			Now:       time.Now,
+		},
+		Now: time.Now,
+	}
 	return api.Deps{
-		Store:       st,
-		Sealer:      sealer,
-		Auth:        api.NewAuth(token),
-		Tester:      providers.NewRegistry(),
-		IntelTester: api.NewIntelConnectivityTester(nil),
-		Artifacts:   artStore,
-		Engine:      runEngine,
-		KB:          kb.NewService(st, artStore, time.Now),
-		Playbooks:   playbookSvc,
-		CloudBroker: cloudBroker,
-		KBPacks:     &curator.OfflinePackStore{Store: st, Dir: cfg.KBPacksDir, Now: time.Now},
-		KBRefresh:   runEngine,
+		Store:           st,
+		Sealer:          sealer,
+		Auth:            api.NewAuth(token),
+		Tester:          providers.NewRegistry(),
+		IntelTester:     api.NewIntelConnectivityTester(nil),
+		Artifacts:       artStore,
+		Engine:          runEngine,
+		KB:              kb.NewService(st, artStore, time.Now),
+		Playbooks:       playbookSvc,
+		CloudBroker:     cloudBroker,
+		KBPacks:         &curator.OfflinePackStore{Store: st, Dir: cfg.KBPacksDir, Now: time.Now},
+		KBRefresh:       runEngine,
+		Distiller:       distillSvc,
+		DistillEnqueuer: runEngine,
 		// rtd enqueues lab_service_stop jobs on the same SQLite queue that rtw
 		// claims from; it never touches dind or lab runners.
 		LabCommander: runEngine,

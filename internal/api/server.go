@@ -11,6 +11,7 @@ import (
 	"rtresearch/internal/artifacts"
 	"rtresearch/internal/cloudbroker"
 	"rtresearch/internal/curator"
+	"rtresearch/internal/distill"
 	"rtresearch/internal/domain"
 	"rtresearch/internal/engine"
 	"rtresearch/internal/kb"
@@ -85,6 +86,13 @@ type Deps struct {
 	KBPacks *curator.OfflinePackStore
 	// KBRefresh enqueues kb_pack_refresh jobs on the shared queue.
 	KBRefresh KBRefreshEnqueuer
+	// Distiller backs the authenticated CVE knowledge distiller settings,
+	// corpus reads and operator trust/delete actions. Read routes fail closed
+	// with 503 when it is not wired.
+	Distiller *distill.Service
+	// DistillEnqueuer queues compile/batch jobs on the shared queue. Compile
+	// routes fail closed with 409 when it is not wired.
+	DistillEnqueuer DistillEnqueuer
 	// Playbooks backs the U2 playbook catalog/run routes. Nil fails closed
 	// with 503 for catalog reads and run creation.
 	Playbooks *playbooks.Service
@@ -250,6 +258,25 @@ func New(deps Deps) *Server {
 		pr.Route("/api/v1/settings/oast", func(pr chi.Router) {
 			pr.Get("/", s.getOASTSettings)
 			pr.Put("/", s.updateOASTSettings)
+		})
+		pr.Route("/api/v1/settings/cve-knowledge-distiller", func(pr chi.Router) {
+			pr.Get("/", s.getDistillSettings)
+			pr.Put("/", s.updateDistillSettings)
+		})
+		pr.Route("/api/v1/cve-distill", func(pr chi.Router) {
+			pr.Post("/compile", s.compileDistill)
+			pr.Post("/batch", s.batchDistill)
+			pr.Post("/pause", s.pauseDistill)
+			pr.Post("/resume", s.resumeDistill)
+			pr.Get("/status", s.getDistillStatus)
+			pr.Get("/runs", s.listDistillRuns)
+			pr.Get("/runs/{id}", s.getDistillRun)
+			pr.Get("/docs", s.listDistillDocs)
+			pr.Get("/docs/{cve_id}", s.getDistillDoc)
+			pr.Delete("/docs/{cve_id}", s.deleteDistillDoc)
+			pr.Post("/docs/{cve_id}/promote", s.promoteDistillDoc)
+			pr.Get("/ideas", s.listDistillIdeas)
+			pr.Get("/ideas/{id}", s.getDistillIdea)
 		})
 		pr.Route("/api/v1/curator", func(pr chi.Router) {
 			pr.Get("/status", s.curatorStatus)
