@@ -88,21 +88,29 @@ func BuildArgs(manifest Manifest, args map[string]any, ctx ...ArgBuildContext) (
 	if cloudFileCreds && argvUsesCredentialPlaceholder(argv) {
 		return nil, fmt.Errorf("manifest %q uses injected credential files and must not place credential placeholders in argv", manifest.Name)
 	}
-	if manifest.UsesCredentials && !cloudFileCreds && !argvUsesCredentialPlaceholder(argv) &&
+	// U2 helper-based tools (for example Certipy auth) consume staged
+	// credential files under /work/.rt instead of argv placeholders.
+	stagedFileCreds := manifest.UsesCredentials && argvUsesStagedCredentialFile(argv)
+	if manifest.UsesCredentials && !cloudFileCreds && !stagedFileCreds && !argvUsesCredentialPlaceholder(argv) &&
 		!manifestAllowsCredentiallessArgs(manifest, args) {
 		return nil, fmt.Errorf("manifest %q uses_credentials but builder argv contains no credential placeholder", manifest.Name)
 	}
 	return argv, nil
 }
 
-// manifestAllowsCredentiallessArgs documents the one APT action whose argv may
-// omit credential placeholders: GetNPUsers. Unauthenticated runs use only the
-// curated users-small wordlist, and ccache runs rely on the staged ccache
-// environment instead of an argv placeholder.
 func manifestAllowsCredentiallessArgs(manifest Manifest, args map[string]any) bool {
 	if !manifestAllowsOptionalCredential(manifest) {
 		return false
 	}
 	action, _ := args["action"].(string)
 	return action == "GetNPUsers"
+}
+
+func argvUsesStagedCredentialFile(argv []string) bool {
+	for _, arg := range argv {
+		if arg == "/work/.rt/cred.json" || arg == "/work/.rt/cert.pfx" {
+			return true
+		}
+	}
+	return false
 }

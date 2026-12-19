@@ -49,6 +49,14 @@ type GatewayController interface {
 	ReleaseGateway(ctx context.Context, engagementID, segmentID string) error
 }
 
+// GatewayPortProtocolController is implemented by gateway controllers that
+// can apply exact per-port protocol grants. Executor callers prefer it when a
+// manifest declares gateway_port_protocols and fall back to the legacy
+// cross-product preview for older controllers.
+type GatewayPortProtocolController interface {
+	PrepareGatewayWithPortProtocols(ctx context.Context, engagementID, segmentID, targetHost string, argPorts []int, protocols []string, portProtocols map[int][]string) (PreparedGateway, error)
+}
+
 // RateResolver returns the effective global L3 caps for an engagement. The
 // engagement policy override is applied by EffectiveL3Rate.
 type RateResolver interface {
@@ -168,6 +176,16 @@ func (r *topologyResolver) LookupIPAddr(ctx context.Context, host string) ([]net
 // rtnet policy; PushGateway publishes the prepared policy only after approval
 // and credential/image resolution succeed.
 func (g *L3Gateway) PrepareGateway(ctx context.Context, engagementID, segmentID, targetHost string, argPorts []int, protocols []string) (PreparedGateway, error) {
+	return g.prepareGateway(ctx, engagementID, segmentID, targetHost, argPorts, protocols, nil)
+}
+
+// PrepareGatewayWithPortProtocols applies exact per-port protocol grants
+// declared by a manifest's gateway_port_protocols metadata.
+func (g *L3Gateway) PrepareGatewayWithPortProtocols(ctx context.Context, engagementID, segmentID, targetHost string, argPorts []int, protocols []string, portProtocols map[int][]string) (PreparedGateway, error) {
+	return g.prepareGateway(ctx, engagementID, segmentID, targetHost, argPorts, protocols, portProtocols)
+}
+
+func (g *L3Gateway) prepareGateway(ctx context.Context, engagementID, segmentID, targetHost string, argPorts []int, protocols []string, portProtocols map[int][]string) (PreparedGateway, error) {
 	if g == nil {
 		return PreparedGateway{}, errors.New("toolexec: L3 gateway is not configured")
 	}
@@ -229,6 +247,28 @@ func (g *L3Gateway) PrepareGateway(ctx context.Context, engagementID, segmentID,
 	if err != nil {
 		return PreparedGateway{}, err
 	}
+	if len(portProtocols) > 0 {
+		if len(normalizedPorts) == 0 {
+			return PreparedGateway{}, errors.New("toolexec: per-port protocols require explicit gateway ports")
+		}
+		allowedProtocols := map[string]bool{}
+		for _, proto := range normalizedProtocols {
+			allowedProtocols[proto] = true
+		}
+		for port, values := range portProtocols {
+			if port < 1 || port > 65535 {
+				return PreparedGateway{}, fmt.Errorf("toolexec: invalid per-port protocol port %d", port)
+			}
+			if len(values) == 0 {
+				return PreparedGateway{}, fmt.Errorf("toolexec: per-port protocols for %d are empty", port)
+			}
+			for _, proto := range values {
+				if !allowedProtocols[proto] {
+					return PreparedGateway{}, fmt.Errorf("toolexec: per-port protocol %q for %d is outside gateway protocols", proto, port)
+				}
+			}
+		}
+	}
 	info, err := provisioner.EnsureL3Network(ctx, g.Store, engagementID, segmentID)
 	if err != nil {
 		return PreparedGateway{}, fmt.Errorf("toolexec: ensure L3 segment network: %w", err)
@@ -275,8 +315,24 @@ func (g *L3Gateway) PrepareGateway(ctx context.Context, engagementID, segmentID,
 	manifest := toolcatalog.Manifest{Name: "l3_gateway", GatewayProtocols: normalizedProtocols}
 	argsObj := map[string]any{"target": targetHost}
 	if len(normalizedPorts) > 0 {
-		manifest.InputSchema = json.RawMessage(`{"type":"object","properties":{"ports":{"type":"string"}}}`)
-		argsObj["ports"] = gatewayPortsSpec(normalizedPorts)
+		if len(portProtocols) > 0 {
+			if len(portProtocols) != len(normalizedPorts) {
+				return PreparedGateway{}, errors.New("toolexec: per-port protocols do not cover the exact prepared ports")
+			}
+			encodedProtocols := make(map[string][]string, len(portProtocols))
+			for _, port := range normalizedPorts {
+				values, ok := portProtocols[port]
+				if !ok || len(values) == 0 {
+					return PreparedGateway{}, fmt.Errorf("toolexec: missing protocols for prepared port %d", port)
+				}
+				encodedProtocols[strconv.Itoa(port)] = append([]string(nil), values...)
+			}
+			manifest.GatewayPorts = append([]int(nil), normalizedPorts...)
+			manifest.GatewayPortProtocols = encodedProtocols
+		} else {
+			manifest.InputSchema = json.RawMessage(`{"type":"object","properties":{"ports":{"type":"string"}}}`)
+			argsObj["ports"] = gatewayPortsSpec(normalizedPorts)
+		}
 	}
 	compiler := &Executor{Store: g.Store, Resolver: g.resolver(engagementID)}
 	plan, err := compiler.compileGatewayPlan(ctx, req, manifest, argsObj, info)
@@ -427,24 +483,42 @@ func gatewayArgPorts(manifest toolcatalog.Manifest, argsObj map[string]any) ([]i
 	if required := toolcatalog.APTRequiredGatewayPorts(manifest.Name); len(required) > 0 {
 		return required, nil
 	}
-	if !manifestSchemaHasProperty(manifest.InputSchema, "ports") {
+	if manifestSchemaHasProperty(manifest.InputSchema, "ports") {
+		raw, ok := argsObj["ports"].(string)
+		if !ok || strings.TrimSpace(raw) == "" {
+			return nil, errors.New("gateway manifest requires explicit non-empty ports argument")
+		}
+		if _, err := toolcatalog.ValidatePortSpec(raw); err != nil {
+			return nil, fmt.Errorf("invalid ports argument: %w", err)
+		}
+		ports, err := parsePortSet(raw)
+		if err != nil {
+			return nil, fmt.Errorf("invalid ports argument: %w", err)
+		}
+		if len(ports) == 0 {
+			return nil, errors.New("gateway manifest requires non-empty ports argument")
+		}
+		return ports, nil
+	}
+	ports, ok, err := toolcatalog.GatewayPortsForArgs(manifest, argsObj)
+	if err != nil {
+		return nil, err
+	}
+	if !ok {
 		return nil, nil
 	}
-	raw, ok := argsObj["ports"].(string)
-	if !ok || strings.TrimSpace(raw) == "" {
-		return nil, errors.New("gateway manifest requires explicit non-empty ports argument")
-	}
-	if _, err := toolcatalog.ValidatePortSpec(raw); err != nil {
-		return nil, fmt.Errorf("invalid ports argument: %w", err)
-	}
-	ports, err := parsePortSet(raw)
-	if err != nil {
-		return nil, fmt.Errorf("invalid ports argument: %w", err)
-	}
-	if len(ports) == 0 {
-		return nil, errors.New("gateway manifest requires non-empty ports argument")
-	}
 	return ports, nil
+}
+
+func gatewayPortProtocolsForArgs(manifest toolcatalog.Manifest, argsObj map[string]any) (map[int][]string, error) {
+	ports, ok, err := toolcatalog.GatewayPortsForArgs(manifest, argsObj)
+	if err != nil {
+		return nil, err
+	}
+	if !ok {
+		return nil, nil
+	}
+	return toolcatalog.GatewayPortProtocolsForPorts(manifest, ports)
 }
 
 // gatewayArgsTargetHost ensures the validated host-bearing gateway arguments

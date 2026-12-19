@@ -7,6 +7,7 @@ import (
 	"io"
 	"math"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"github.com/santhosh-tekuri/jsonschema/v5"
@@ -293,6 +294,9 @@ func validateManifestPolicy(m Manifest, info inputSchemaInfo) error {
 		}
 	}
 	if err := validateGatewayProtocols(m); err != nil {
+		return err
+	}
+	if err := validateGatewayPortMetadata(m, info); err != nil {
 		return err
 	}
 	if err := validateAttackTechniqueIDs(m); err != nil {
@@ -738,6 +742,126 @@ func validateGatewayProtocols(m Manifest) error {
 		seen[proto] = true
 	}
 	return nil
+}
+
+func validateGatewayPortMetadata(m Manifest, info inputSchemaInfo) error {
+	fixed := m.GatewayPorts
+	spec := m.GatewayPortsByArg
+	portProtocols := m.GatewayPortProtocols
+	if len(fixed) == 0 && spec == nil && len(portProtocols) == 0 {
+		return nil
+	}
+	if m.NetworkMode != "gateway" {
+		return fmt.Errorf("gateway port metadata is only allowed when network_mode is gateway")
+	}
+	if _, hasPorts := info.property("ports"); hasPorts {
+		return fmt.Errorf("gateway port metadata cannot be combined with a schema ports property")
+	}
+	if len(fixed) > 0 && spec != nil {
+		return fmt.Errorf("gateway_ports and gateway_ports_by_arg are mutually exclusive")
+	}
+	declared := map[int]bool{}
+	addPorts := func(label string, ports []int) error {
+		if len(ports) == 0 {
+			return fmt.Errorf("%s must contain at least one port", label)
+		}
+		seen := map[int]bool{}
+		for _, port := range ports {
+			if port < 1 || port > 65535 {
+				return fmt.Errorf("%s port %d must be between 1 and 65535", label, port)
+			}
+			if seen[port] {
+				return fmt.Errorf("%s contains duplicate port %d", label, port)
+			}
+			seen[port] = true
+			declared[port] = true
+		}
+		return nil
+	}
+	if spec != nil {
+		field := strings.TrimSpace(spec.Field)
+		if field == "" || field != spec.Field {
+			return fmt.Errorf("gateway_ports_by_arg.field must be a non-empty string without surrounding whitespace")
+		}
+		prop, ok := info.property(field)
+		if !ok {
+			return fmt.Errorf("gateway_ports_by_arg.field %q is not a schema property", field)
+		}
+		enumValues := schemaStringEnum(prop)
+		if len(enumValues) == 0 {
+			return fmt.Errorf("gateway_ports_by_arg.field %q must be a string enum", field)
+		}
+		if !info.requiredSet[field] {
+			return fmt.Errorf("gateway_ports_by_arg.field %q must be required by input_schema", field)
+		}
+		allowed := make(map[string]bool, len(enumValues))
+		for _, value := range enumValues {
+			allowed[value] = true
+			ports, ok := spec.Values[value]
+			if !ok || len(ports) == 0 {
+				return fmt.Errorf("gateway_ports_by_arg has no ports for %s=%q", field, value)
+			}
+			if err := addPorts("gateway_ports_by_arg."+value, ports); err != nil {
+				return err
+			}
+		}
+		for value := range spec.Values {
+			if !allowed[value] {
+				return fmt.Errorf("gateway_ports_by_arg contains unknown %s value %q", field, value)
+			}
+		}
+	} else if err := addPorts("gateway_ports", fixed); err != nil {
+		return err
+	}
+	if len(portProtocols) == 0 {
+		return fmt.Errorf("gateway_port_protocols is required when gateway ports are declared")
+	}
+	if len(portProtocols) != len(declared) {
+		return fmt.Errorf("gateway_port_protocols must cover exactly the %d declared ports", len(declared))
+	}
+	globalProtocols := map[string]bool{}
+	for _, proto := range m.GatewayProtocols {
+		globalProtocols[proto] = true
+	}
+	for key, protocols := range portProtocols {
+		port, err := strconv.Atoi(key)
+		if err != nil || strconv.Itoa(port) != key || !declared[port] {
+			return fmt.Errorf("gateway_port_protocols contains unknown port key %q", key)
+		}
+		if len(protocols) == 0 {
+			return fmt.Errorf("gateway_port_protocols port %s must contain at least one protocol", key)
+		}
+		seen := map[string]bool{}
+		for _, proto := range protocols {
+			if !validGatewayProtocols[proto] {
+				return fmt.Errorf("gateway_port_protocols port %s contains invalid protocol %q", key, proto)
+			}
+			if !globalProtocols[proto] {
+				return fmt.Errorf("gateway_port_protocols port %s protocol %q is not declared in gateway_protocols", key, proto)
+			}
+			if seen[proto] {
+				return fmt.Errorf("gateway_port_protocols port %s contains duplicate protocol %q", key, proto)
+			}
+			seen[proto] = true
+		}
+	}
+	return nil
+}
+
+func schemaStringEnum(prop map[string]any) []string {
+	raw, ok := prop["enum"].([]any)
+	if !ok {
+		return nil
+	}
+	out := make([]string, 0, len(raw))
+	for _, item := range raw {
+		value, ok := item.(string)
+		if !ok || strings.TrimSpace(value) == "" {
+			return nil
+		}
+		out = append(out, value)
+	}
+	return out
 }
 
 func validateAttackTechniqueIDs(m Manifest) error {

@@ -1,12 +1,15 @@
 package toolexec
 
 import (
+	"archive/zip"
 	"bytes"
 	"encoding/json"
 	"encoding/xml"
+	"errors"
 	"fmt"
 	"html"
 	"io"
+	"os"
 	"path"
 	"regexp"
 	"sort"
@@ -34,7 +37,18 @@ const (
 	maxBloodHoundFiles        = 8
 	maxBloodHoundEntries      = 10000
 	maxCertipyFindings        = 500
+	maxBloodHoundZipBytes     = 4 << 20
+	maxBloodHoundZipFile      = 2 << 20
+	maxBloodHoundZipTotal     = 8 << 20
+	maxCertipyObjects         = 500
+	maxCertipyResultDepth     = 16
+	maxCertipyResultKeys      = 200
+	maxCertipyStringRunes     = 512
 )
+
+// ErrOutputTooLarge marks collected output that exceeds a bounded cap. The
+// stable reason code is "output_too_large".
+var ErrOutputTooLarge = errors.New("output_too_large")
 
 var (
 	aptANSIRe            = regexp.MustCompile(`\x1b\[[0-9;?]*[ -/]*[@-~]`)
@@ -145,7 +159,7 @@ func bloodhoundCollectFiles(_ toolcatalog.Manifest, args map[string]any) ([]stri
 		"/work/out/bh/computers.json",
 		"/work/out/bh/domains.json",
 	}
-	if collection, _ := args["collection"].(string); collection == "all" {
+	if collection, _ := args["collection"].(string); collection == "All" {
 		paths = append(paths,
 			"/work/out/bh/gpos.json",
 			"/work/out/bh/ous.json",
@@ -157,12 +171,19 @@ func bloodhoundCollectFiles(_ toolcatalog.Manifest, args map[string]any) ([]stri
 
 func certipyCollectFiles(_ toolcatalog.Manifest, args map[string]any) ([]string, error) {
 	action, _ := args["action"].(string)
-	if action != "find" {
-		return nil, fmt.Errorf("certipy_action only allows JSON collection for action find")
+	switch action {
+	case "find", "enum_ca":
+		// The Task 3 wrapper rewrites -output /work/out/certipy to the
+		// relative prefix "certipy" with cwd /work/out, producing this exact
+		// JSON path. Only sanitized parsed JSON is persisted.
+		return []string{"/work/out/certipy_Certipy.json"}, nil
+	case "auth":
+		// The auth helper emits sanitized JSON on stdout only; no PFX,
+		// ccache or private-key file is ever collected.
+		return nil, nil
+	default:
+		return nil, fmt.Errorf("certipy_action action %q is not allowlisted", action)
 	}
-	// Pinned Certipy 5.1.0 writes <prefix>_Certipy.json; the image wrapper
-	// keeps the fixed /work/out/certipy prefix relative to /work/out.
-	return []string{"/work/out/certipy_Certipy.json"}, nil
 }
 
 func impacketCollectFiles(_ toolcatalog.Manifest, args map[string]any) ([]string, error) {
@@ -1250,7 +1271,88 @@ func bloodhoundFileKind(name string) string {
 	return ""
 }
 
+// extractBloodHoundZip safely inspects the wrapped BloodHound.py zip in
+// memory. The raw archive is bounded, every entry must be a regular file with a
+// clean relative path, directories/symlinks/devices and duplicate names are
+// rejected, decompressed sizes are capped before and while reading, and only
+// JSON collector members are retained.
+func extractBloodHoundZip(file CollectedFile) ([]CollectedFile, error) {
+	if !strings.HasPrefix(file.Path, "/work/out/") ||
+		strings.Contains(file.Path, "..") || strings.ContainsAny(file.Path, "\\\x00") {
+		return nil, fmt.Errorf("toolexec: invalid bloodhound zip path %q", file.Path)
+	}
+	if len(file.Data) == 0 || len(file.Data) > maxBloodHoundZipBytes {
+		return nil, fmt.Errorf("%w: bloodhound zip %q exceeds %d bytes", ErrOutputTooLarge, file.Path, maxBloodHoundZipBytes)
+	}
+	if !isZipArchive(file.Data) {
+		return nil, fmt.Errorf("toolexec: bloodhound output %q is not a zip archive", file.Path)
+	}
+	zr, err := zip.NewReader(bytes.NewReader(file.Data), int64(len(file.Data)))
+	if err != nil {
+		return nil, fmt.Errorf("toolexec: bloodhound zip %q is invalid", file.Path)
+	}
+	if len(zr.File) > maxBloodHoundFiles {
+		return nil, fmt.Errorf("toolexec: bloodhound zip %q exceeds %d entries", file.Path, maxBloodHoundFiles)
+	}
+	out := make([]CollectedFile, 0, len(zr.File))
+	seen := map[string]bool{}
+	var total int64
+	for _, entry := range zr.File {
+		if entry.FileInfo().IsDir() || strings.HasSuffix(entry.Name, "/") || entry.Mode().IsDir() {
+			continue
+		}
+		if entry.Mode()&os.ModeType != 0 {
+			return nil, fmt.Errorf("toolexec: bloodhound zip %q contains unsupported entry type %q", file.Path, entry.Name)
+		}
+		name, err := validateSourceArchivePath(entry.Name)
+		if err != nil {
+			return nil, fmt.Errorf("toolexec: bloodhound zip %q: %w", file.Path, err)
+		}
+		if !strings.HasSuffix(strings.ToLower(name), ".json") {
+			continue
+		}
+		if seen[name] {
+			return nil, fmt.Errorf("toolexec: bloodhound zip %q contains duplicate entry %q", file.Path, name)
+		}
+		seen[name] = true
+		if entry.UncompressedSize64 > maxBloodHoundZipFile {
+			return nil, fmt.Errorf("%w: bloodhound zip entry %q exceeds %d bytes", ErrOutputTooLarge, name, maxBloodHoundZipFile)
+		}
+		rc, err := entry.Open()
+		if err != nil {
+			return nil, fmt.Errorf("toolexec: open bloodhound zip entry %q: %w", name, err)
+		}
+		data, readErr := io.ReadAll(io.LimitReader(rc, maxBloodHoundZipFile+1))
+		closeErr := rc.Close()
+		if readErr != nil {
+			return nil, fmt.Errorf("toolexec: read bloodhound zip entry %q: %w", name, readErr)
+		}
+		if closeErr != nil {
+			return nil, fmt.Errorf("toolexec: close bloodhound zip entry %q: %w", name, closeErr)
+		}
+		if int64(len(data)) > maxBloodHoundZipFile {
+			return nil, fmt.Errorf("%w: bloodhound zip entry %q exceeds %d bytes", ErrOutputTooLarge, name, maxBloodHoundZipFile)
+		}
+		total += int64(len(data))
+		if total > maxBloodHoundZipTotal {
+			return nil, fmt.Errorf("%w: bloodhound zip %q expands beyond %d bytes", ErrOutputTooLarge, file.Path, maxBloodHoundZipTotal)
+		}
+		out = append(out, CollectedFile{Path: "/work/out/bh/" + name, Data: data})
+	}
+	if len(out) == 0 {
+		return nil, fmt.Errorf("toolexec: bloodhound zip %q contains no JSON collector files", file.Path)
+	}
+	return out, nil
+}
+
 func parseBloodHoundFiles(files []CollectedFile) (any, error) {
+	if len(files) == 1 && strings.HasSuffix(strings.ToLower(files[0].Path), ".zip") {
+		expanded, err := extractBloodHoundZip(files[0])
+		if err != nil {
+			return nil, err
+		}
+		files = expanded
+	}
 	if len(files) == 0 || len(files) > maxBloodHoundFiles {
 		return nil, fmt.Errorf("toolexec: bloodhound files must contain 1..%d JSON files", maxBloodHoundFiles)
 	}
@@ -1352,11 +1454,31 @@ type certipyFinding struct {
 	Detail        string `json:"detail,omitempty"`
 }
 
+type certipyObject struct {
+	Category     string `json:"category"`
+	Name         string `json:"name"`
+	DNSName      string `json:"dns_name,omitempty"`
+	CAName       string `json:"ca_name,omitempty"`
+	TemplateName string `json:"template_name,omitempty"`
+	Subject      string `json:"subject,omitempty"`
+}
+
 type certipyParsed struct {
 	Parser    string           `json:"parser"`
 	Findings  []certipyFinding `json:"findings"`
+	Objects   []certipyObject  `json:"objects,omitempty"`
+	Status    string           `json:"status,omitempty"`
+	Account   string           `json:"account,omitempty"`
+	Error     string           `json:"error,omitempty"`
+	Result    map[string]any   `json:"result,omitempty"`
 	Truncated bool             `json:"truncated"`
 }
+
+var (
+	certipySensitivePathRe = regexp.MustCompile(`(?i)[A-Za-z0-9_./\\-]+\.(?:pfx|p12|ccache|kirbi|key|pem)\b`)
+	certipyNTHashRe        = regexp.MustCompile(`(?i)\b[0-9a-f]{32}\b`)
+	certipyBase64BlobRe    = regexp.MustCompile(`^[A-Za-z0-9+/=\r\n]+$`)
+)
 
 func certipyStringField(obj map[string]json.RawMessage, names ...string) string {
 	for _, name := range names {
@@ -1370,6 +1492,119 @@ func certipyStringField(obj map[string]json.RawMessage, names ...string) string 
 		}
 	}
 	return ""
+}
+
+func certipySensitiveKey(raw string) bool {
+	key := strings.ToLower(strings.TrimSpace(raw))
+	key = strings.NewReplacer(" ", "_", "-", "_").Replace(key)
+	switch key {
+	case "pfx", "p12", "certificate", "certificate_pem", "private_key", "privatekey",
+		"key", "password", "passwd", "ccache", "kirbi", "nt_hash", "nthash", "hash",
+		"credential", "credentials", "secret", "token":
+		return true
+	}
+	return strings.Contains(key, "private_key") ||
+		strings.Contains(key, "ccache") ||
+		strings.Contains(key, "password")
+}
+
+func certipySanitizeString(raw string) string {
+	if raw == "" {
+		return ""
+	}
+	if strings.Contains(raw, "-----BEGIN ") || strings.Contains(raw, "PRIVATE KEY") {
+		return "[REDACTED]"
+	}
+	if certipySensitivePathRe.MatchString(raw) {
+		return "[REDACTED]"
+	}
+	if certipyNTHashRe.MatchString(raw) {
+		raw = certipyNTHashRe.ReplaceAllString(raw, "[REDACTED]")
+	}
+	if len(raw) > 4096 {
+		if certipyBase64BlobRe.MatchString(raw) {
+			return "[REDACTED]"
+		}
+	}
+	return cleanParsedText(raw, maxCertipyStringRunes)
+}
+
+func certipySanitizeValue(v any, depth int, truncated *bool) any {
+	if depth > maxCertipyResultDepth {
+		*truncated = true
+		return nil
+	}
+	switch typed := v.(type) {
+	case map[string]any:
+		if len(typed) > maxCertipyResultKeys {
+			*truncated = true
+		}
+		keys := make([]string, 0, len(typed))
+		for k := range typed {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		out := make(map[string]any, len(typed))
+		for i, k := range keys {
+			if i >= maxCertipyResultKeys {
+				break
+			}
+			if certipySensitiveKey(k) {
+				continue
+			}
+			out[cleanParsedText(k, 128)] = certipySanitizeValue(typed[k], depth+1, truncated)
+		}
+		return out
+	case []any:
+		if len(typed) > maxCertipyResultKeys {
+			*truncated = true
+		}
+		out := make([]any, 0, len(typed))
+		for i, item := range typed {
+			if i >= maxCertipyResultKeys {
+				break
+			}
+			out = append(out, certipySanitizeValue(item, depth+1, truncated))
+		}
+		return out
+	case string:
+		return certipySanitizeString(typed)
+	case json.Number:
+		return typed
+	case float64, bool, nil:
+		return typed
+	default:
+		return certipySanitizeString(fmt.Sprint(typed))
+	}
+}
+
+func certipyDecodeValue(raw json.RawMessage) (any, error) {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	var v any
+	if err := dec.Decode(&v); err != nil {
+		return nil, err
+	}
+	var extra any
+	if err := dec.Decode(&extra); err != io.EOF {
+		return nil, fmt.Errorf("trailing content")
+	}
+	return v, nil
+}
+
+func certipyObjectFromEntry(category, key string, entry map[string]json.RawMessage) certipyObject {
+	name := certipyStringField(entry, "Template Name", "CA Name", "Issuance Policy Name", "name", "displayName", "Name", "CN", "cn")
+	if name == "" {
+		name = key
+	}
+	return certipyObject{
+		Category:     category,
+		Name:         certipySanitizeString(name),
+		DNSName:      certipySanitizeString(certipyStringField(entry, "DNS Name", "dNSName", "dns_name")),
+		CAName:       certipySanitizeString(certipyStringField(entry, "CA Name", "ca_name")),
+		TemplateName: certipySanitizeString(certipyStringField(entry, "Template Name", "template_name")),
+		Subject:      certipySanitizeString(certipyStringField(entry, "Certificate Subject", "subject")),
+	}
 }
 
 func parseCertipyJSONBytes(input []byte) (certipyParsed, error) {
@@ -1386,7 +1621,11 @@ func parseCertipyJSONBytes(input []byte) (certipyParsed, error) {
 	if err := dec.Decode(&extra); err != io.EOF {
 		return certipyParsed{}, fmt.Errorf("certipy output has trailing content")
 	}
-	out := certipyParsed{Parser: "certipy-json", Findings: []certipyFinding{}}
+	out := certipyParsed{
+		Parser:   "certipy-json",
+		Findings: []certipyFinding{},
+		Objects:  []certipyObject{},
+	}
 	recognized := false
 	sections := []struct {
 		key      string
@@ -1395,6 +1634,8 @@ func parseCertipyJSONBytes(input []byte) (certipyParsed, error) {
 		{"Certificate Templates", "certificate_template"},
 		{"Certificate Authorities", "certificate_authority"},
 		{"Issuance Policies", "issuance_policy"},
+		{"Certificate Enrollment Services", "enrollment_service"},
+		{"Enrollment Services", "enrollment_service"},
 	}
 	for _, section := range sections {
 		raw, ok := top[section.key]
@@ -1436,11 +1677,11 @@ func parseCertipyJSONBytes(input []byte) (certipyParsed, error) {
 			if err := json.Unmarshal(entries[key], &entry); err != nil {
 				return certipyParsed{}, fmt.Errorf("certipy %s entry %q is invalid: %w", section.key, key, err)
 			}
-			name := certipyStringField(entry, "Template Name", "CA Name", "Issuance Policy Name", "name", "displayName", "CN", "cn")
-			if name == "" {
-				name = key
+			if len(out.Objects) >= maxCertipyObjects {
+				out.Truncated = true
+			} else {
+				out.Objects = append(out.Objects, certipyObjectFromEntry(section.category, key, entry))
 			}
-			name = cleanParsedText(name, 256)
 			var vulnRaw json.RawMessage
 			for _, vk := range []string{"[!] Vulnerabilities", "vulnerabilities", "Vulnerabilities"} {
 				if r, ok := entry[vk]; ok {
@@ -1451,6 +1692,8 @@ func parseCertipyJSONBytes(input []byte) (certipyParsed, error) {
 			if len(vulnRaw) == 0 {
 				continue
 			}
+			object := certipyObjectFromEntry(section.category, key, entry)
+			name := object.Name
 			var vulnMap map[string]json.RawMessage
 			if err := json.Unmarshal(vulnRaw, &vulnMap); err != nil {
 				var vulnList []string
@@ -1465,7 +1708,7 @@ func parseCertipyJSONBytes(input []byte) (certipyParsed, error) {
 					out.Findings = append(out.Findings, certipyFinding{
 						Category:      section.category,
 						Name:          name,
-						Vulnerability: cleanParsedText(vuln, 64),
+						Vulnerability: certipySanitizeString(vuln),
 					})
 				}
 				continue
@@ -1490,14 +1733,58 @@ func parseCertipyJSONBytes(input []byte) (certipyParsed, error) {
 				out.Findings = append(out.Findings, certipyFinding{
 					Category:      section.category,
 					Name:          name,
-					Vulnerability: cleanParsedText(vk, 64),
-					Detail:        cleanParsedText(detail, 512),
+					Vulnerability: certipySanitizeString(vk),
+					Detail:        certipySanitizeString(detail),
 				})
 			}
 		}
 	}
+
+	// The fixed auth helper and other Certipy actions emit JSON without the
+	// find sections. Keep only an allowlisted, sanitized shape.
+	if statusRaw, ok := top["status"]; ok {
+		recognized = true
+		var status string
+		if err := json.Unmarshal(statusRaw, &status); err == nil {
+			out.Status = certipySanitizeString(status)
+		}
+	}
+	if accountRaw, ok := top["account"]; ok {
+		recognized = true
+		var account string
+		if err := json.Unmarshal(accountRaw, &account); err == nil {
+			out.Account = certipySanitizeString(account)
+		}
+	}
+	if errorRaw, ok := top["error"]; ok {
+		recognized = true
+		var message string
+		if err := json.Unmarshal(errorRaw, &message); err == nil {
+			out.Error = certipySanitizeString(message)
+		}
+	}
 	if !recognized {
-		return certipyParsed{}, fmt.Errorf("certipy output does not contain certificate findings sections")
+		for _, key := range []string{"CA Name", "Template Name", "Request ID", "Certificate Authority", "Template", "Target", "Action"} {
+			if _, ok := top[key]; ok {
+				recognized = true
+				break
+			}
+		}
+	}
+	if recognized && len(out.Findings) == 0 && len(out.Objects) == 0 && out.Status == "" && out.Account == "" && out.Error == "" {
+		converted := make(map[string]any, len(top))
+		for k, raw := range top {
+			v, err := certipyDecodeValue(raw)
+			if err != nil {
+				return certipyParsed{}, fmt.Errorf("certipy result field %q is invalid", k)
+			}
+			converted[k] = v
+		}
+		sanitized, _ := certipySanitizeValue(converted, 0, &out.Truncated).(map[string]any)
+		out.Result = sanitized
+	}
+	if !recognized {
+		return certipyParsed{}, fmt.Errorf("certipy output does not contain certificate findings, CA, account, request or auth records")
 	}
 	return out, nil
 }

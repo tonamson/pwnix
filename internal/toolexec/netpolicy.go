@@ -713,6 +713,10 @@ func (e *Executor) compileGatewayPlan(ctx context.Context, req ExecuteRequest, m
 	if err := toolcatalog.ValidateAPTRequiredGatewayProtocols(manifest.Name, protocols); err != nil {
 		return nil, err
 	}
+	portProtocols, err := gatewayPortProtocolsForArgs(manifest, argsObj)
+	if err != nil {
+		return nil, err
+	}
 	targets, err := extractGatewayTargets(argsObj)
 	if err != nil {
 		return nil, err
@@ -734,6 +738,16 @@ func (e *Executor) compileGatewayPlan(ctx context.Context, req ExecuteRequest, m
 		if len(manifestPorts) == 0 {
 			return nil, errors.New("gateway manifest requires non-empty ports argument")
 		}
+	} else if ports, ok, portErr := toolcatalog.GatewayPortsForArgs(manifest, argsObj); portErr != nil {
+		return nil, portErr
+	} else if ok {
+		manifestPorts = ports
+	}
+	protocolsForPort := func(port int) []string {
+		if values, ok := portProtocols[port]; ok && len(values) > 0 {
+			return values
+		}
+		return protocols
 	}
 
 	var includes []parsedIncludeRule
@@ -840,7 +854,7 @@ func (e *Executor) compileGatewayPlan(ctx context.Context, req ExecuteRequest, m
 				}
 				effectivePorts = append(effectivePorts, p)
 			}
-		} else if schemaHasPorts {
+		} else if len(manifestPorts) > 0 {
 			for _, p := range manifestPorts {
 				if !scopePorts[p] {
 					return nil, fmt.Errorf("manifest port %d for target %q is outside scope ports", p, target.raw)
@@ -877,13 +891,13 @@ func (e *Executor) compileGatewayPlan(ctx context.Context, req ExecuteRequest, m
 		case "ip":
 			resolvedSet[target.addr.String()] = true
 			for _, port := range effectivePorts {
-				for _, proto := range protocols {
+				for _, proto := range protocolsForPort(port) {
 					addAllow(rtnet.AllowRule{IP: target.addr.String(), Port: strconv.Itoa(port), Protocol: proto})
 				}
 			}
 		case "cidr":
 			for _, port := range effectivePorts {
-				for _, proto := range protocols {
+				for _, proto := range protocolsForPort(port) {
 					addAllow(rtnet.AllowRule{CIDR: target.prefix.String(), Port: strconv.Itoa(port), Protocol: proto})
 				}
 			}
@@ -938,7 +952,7 @@ func (e *Executor) compileGatewayPlan(ctx context.Context, req ExecuteRequest, m
 			for _, addr := range validIPs {
 				resolvedSet[addr.String()] = true
 				for _, port := range effectivePorts {
-					for _, proto := range protocols {
+					for _, proto := range protocolsForPort(port) {
 						addAllow(rtnet.AllowRule{IP: addr.String(), Port: strconv.Itoa(port), Protocol: proto})
 					}
 				}

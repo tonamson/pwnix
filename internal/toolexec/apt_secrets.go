@@ -115,6 +115,13 @@ func checkCredentialRequirements(material CredentialMaterial, argv []string) err
 	if argvUsesPlaceholder(argv, credPlaceholderDomain) && material.Domain == "" {
 		return credentialUnavailable("domain_required")
 	}
+	// Certificate-auth helper invocations read the staged PFX path directly.
+	// Fail closed before container creation when the resolved material has no
+	// certificate file rather than letting Certipy fail at runtime.
+	if argvUsesPlaceholder(argv, "/work/.rt/cert.pfx") &&
+		len(material.Files["cert.pfx"]) == 0 && len(material.Files["/work/.rt/cert.pfx"]) == 0 {
+		return credentialUnavailable("certificate_required")
+	}
 	return nil
 }
 

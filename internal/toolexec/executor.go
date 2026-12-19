@@ -583,7 +583,19 @@ func (e *Executor) Execute(ctx context.Context, req ExecuteRequest) (ExecuteResu
 				})
 				return ExecuteResult{}, fmt.Errorf("%w: %v", ErrDenied, err)
 			}
-			prepared, err := e.L3.PrepareGateway(ctx, req.Engagement.ID, req.SegmentID, targetHost, argPorts, manifest.GatewayProtocols)
+			portProtocols, err := gatewayPortProtocolsForArgs(manifest, argsObj)
+			if err != nil {
+				_ = e.appendGatewayEvent(ctx, req, nil, "gateway_denied", map[string]any{
+					"tool": manifest.Name, "reason": boundedSummaryString(err.Error()),
+				})
+				return ExecuteResult{}, fmt.Errorf("%w: %v", ErrDenied, err)
+			}
+			var prepared PreparedGateway
+			if controller, ok := e.L3.(GatewayPortProtocolController); ok && len(portProtocols) > 0 {
+				prepared, err = controller.PrepareGatewayWithPortProtocols(ctx, req.Engagement.ID, req.SegmentID, targetHost, argPorts, manifest.GatewayProtocols, portProtocols)
+			} else {
+				prepared, err = e.L3.PrepareGateway(ctx, req.Engagement.ID, req.SegmentID, targetHost, argPorts, manifest.GatewayProtocols)
+			}
 			if err != nil {
 				_ = e.appendGatewayEvent(ctx, req, nil, "gateway_denied", map[string]any{
 					"tool": manifest.Name, "reason": boundedSummaryString(err.Error()),
@@ -1071,6 +1083,11 @@ func (e *Executor) Execute(ctx context.Context, req ExecuteRequest) (ExecuteResu
 	}
 	postErr := errors.Join(artErr, formatErr, auditErr)
 	if postErr != nil {
+		if errors.Is(postErr, ErrOutputTooLarge) {
+			_ = e.appendGatewayEventRedacted(ctx, req, &inv, "tool_output_too_large", map[string]any{
+				"tool": manifest.Name, "reason": "output_too_large",
+			}, redactor)
+		}
 		inv.Status = domain.InvocationFailed
 		inv.UpdatedAt = e.now()
 		if artErr != nil && output == "" {
@@ -2175,6 +2192,34 @@ func mediaTypeForCollectedFile(collectPath string) string {
 	}
 }
 
+// collectedFilesForArtifact prevents raw Certipy JSON from being persisted.
+// Certipy output can carry certificate/private-key/ccache material that the
+// parser strips; store only the normalized sanitized JSON form. BloodHound and
+// other tools keep their existing raw bounded/redacted collected artifacts.
+func collectedFilesForArtifact(toolName string, files []sandbox.CollectedFile, redactor intel.Redactor) ([]sandbox.CollectedFile, error) {
+	if toolName != "certipy_action" || len(files) == 0 {
+		return files, nil
+	}
+	parsed, err := ParseToolOutputFilesWithRedactor(toolName, files, redactor)
+	if err != nil {
+		if errors.Is(err, ErrOutputTooLarge) {
+			return nil, fmt.Errorf("toolexec: certipy_action output_too_large: %w", err)
+		}
+		return nil, nil
+	}
+	if parsed == nil {
+		return nil, nil
+	}
+	encoded, err := marshalJSONNoEscape(parsed)
+	if err != nil {
+		return nil, fmt.Errorf("toolexec: encode sanitized certipy artifact: %w", err)
+	}
+	return []sandbox.CollectedFile{{
+		Path: "/work/out/certipy_sanitized.json",
+		Data: encoded,
+	}}, nil
+}
+
 func (e *Executor) attachRunArtifacts(
 	ctx context.Context,
 	inv *domain.ToolInvocation,
@@ -2183,6 +2228,10 @@ func (e *Executor) attachRunArtifacts(
 	redactor intel.Redactor,
 ) ([]domain.Artifact, error) {
 	created := make([]domain.Artifact, 0, 2+len(result.CollectedFiles))
+	collected, err := collectedFilesForArtifact(toolName, result.CollectedFiles, redactor)
+	if err != nil {
+		return created, err
+	}
 	stdout := redactBytes(redactor, result.Stdout)
 	// trufflehog's raw JSONL carries Raw/RawV2/SecretParts fields whose secret
 	// values generic pattern redaction cannot reliably mask. Store only the
@@ -2213,7 +2262,7 @@ func (e *Executor) attachRunArtifacts(
 		created = append(created, *art)
 		inv.StderrArtifactID = art.ID
 	}
-	for _, file := range result.CollectedFiles {
+	for _, file := range collected {
 		data := redactBytes(redactor, file.Data)
 		provenance := "tool:" + toolName + ":out:" + collectedArtifactName(file.Path)
 		art, err := e.Artifacts.Put(ctx, inv.RunID, provenance, domain.ArtifactUntrusted, mediaTypeForCollectedFile(file.Path), data)
@@ -2254,7 +2303,12 @@ func (e *Executor) formatOutputWithRedactor(
 	fallbackResult := redactToolRunResult(result, redactor)
 	if _, ok := lookupFileParser(toolName); ok && len(result.CollectedFiles) > 0 && result.ExitCode == 0 {
 		prepared := redactCollectedFiles(result.CollectedFiles, redactor)
-		if parsed, err := ParseToolOutputFilesWithRedactor(toolName, prepared, redactor); err == nil && parsed != nil {
+		parsed, err := ParseToolOutputFilesWithRedactor(toolName, prepared, redactor)
+		if err != nil {
+			if errors.Is(err, ErrOutputTooLarge) {
+				return "", nil, fmt.Errorf("toolexec: %s output_too_large: %w", toolName, err)
+			}
+		} else if parsed != nil {
 			if encoded, merr := marshalJSONNoEscape(parsed); merr == nil {
 				out := redactString(redactor, string(encoded))
 				if len(out) > maxBytes {

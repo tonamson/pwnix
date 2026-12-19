@@ -1,0 +1,45 @@
+{
+  "files": [
+    {
+      "name": "computers.json",
+      "users": 0,
+      "groups": 0,
+      "computers": 3,
+      "domains": 0,
+      "gpos": 0,
+      "ous": 0,
+      "containers": 0
+    },
+    {
+      "name": "domains.json",
+      "users": 0,
+      "groups": 0,
+      "computers": 0,
+      "domains": 1,
+      "gpos": 0,
+      "ous": 0,
+      "containers": 0
+    },
+    {
+      "name": "groups.json",
+      "users": 0,
+      "groups": 1,
+      "computers": 0,
+      "domains": 0,
+      "gpos": 0,
+      "ous": 0,
+      "containers": 0
+    },
+    {
+      "name": "users.json",
+      "users": 2,
+      "groups": 0,
+      "computers": 0,
+      "domains": 0,
+      "gpos": 0,
+      "ous": 0,
+      "containers": 0
+    }
+  ],
+  "truncated": false
+}

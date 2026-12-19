@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"net/netip"
 	"regexp"
 	"strconv"
 	"strings"
@@ -48,6 +49,7 @@ const (
 	impacketUsersFile     = "/work/data/users-small"
 	bloodhoundBinary      = "/usr/local/bin/bloodhound-collect"
 	certipyBinary         = "/opt/venv/bin/certipy"
+	certipyAuthHelper     = "/opt/rt/bin/rt-certipy-auth.py"
 	kerbruteBinary        = "/usr/local/bin/kerbrute"
 	kerbruteWrapperBinary = "/opt/rt/bin/rt-kerbrute-run.sh"
 	winrmPSBinary         = "/opt/rt/bin/rt-winrm-ps.py"
@@ -257,6 +259,18 @@ func aptRejectIPv6(raw, field string) error {
 		return fmt.Errorf("%s must be an IPv4 address or DNS hostname; IPv6 is not supported", field)
 	}
 	return nil
+}
+
+func aptValidateIPv4(raw string) (string, error) {
+	ip, err := ValidateIP(raw)
+	if err != nil {
+		return "", fmt.Errorf("target must be an IPv4 address: %w", err)
+	}
+	addr, err := netip.ParseAddr(ip)
+	if err != nil || !addr.Is4() {
+		return "", fmt.Errorf("target must be an IPv4 address")
+	}
+	return addr.String(), nil
 }
 
 func aptRequireBinary(m Manifest, want string) error {
@@ -741,17 +755,17 @@ func buildBloodHoundCollectArgs(m Manifest, obj map[string]any, _ ArgBuildContex
 	if _, err := aptValidateCredentialRef(credentialRef); err != nil {
 		return nil, err
 	}
-	collection := "default"
+	collection := "Default"
 	if raw, ok := obj["collection"]; ok {
 		s, ok := raw.(string)
 		if !ok {
 			return nil, fmt.Errorf("collection must be a string")
 		}
 		switch s {
-		case "default", "all":
+		case "Default", "All":
 			collection = s
 		default:
-			return nil, fmt.Errorf("collection must be default or all; got %q", s)
+			return nil, fmt.Errorf("collection %q is not a pinned BloodHound.py collection method", s)
 		}
 	}
 	zipOutput, err := aptOptionalBool(obj, "zip", false)
@@ -763,22 +777,16 @@ func buildBloodHoundCollectArgs(m Manifest, obj map[string]any, _ ArgBuildContex
 		return nil, err
 	}
 	if hasDC {
-		// Pinned BloodHound.py 1.9.0 rejects IP literals for -dc and requires
-		// an FQDN/hostname for the domain controller override.
-		dc, err = ValidateHostname(dc)
-		if err != nil {
+		if dc, err = ValidateHostname(dc); err != nil {
 			return nil, fmt.Errorf("dc must be a DNS hostname: %w", err)
 		}
 	}
-	collectionArg := "Default"
-	if collection == "all" {
-		collectionArg = "All"
-	}
 	argv := []string{
-		m.Binary, "-d", domain,
-		"-u", "{{RT_CRED_USER}}",
+		m.Binary,
+		"-d", domain,
+		"-c", collection,
+		"-u", "{{RT_CRED_USER}}@{{RT_CRED_DOMAIN}}",
 		"-p", "{{RT_CRED_PASSWORD}}",
-		"-c", collectionArg,
 		"-op", "/work/out/bh",
 	}
 	if hasDC {
@@ -794,21 +802,25 @@ func buildCertipyActionArgs(m Manifest, obj map[string]any, _ ArgBuildContext) (
 	if err := aptRequireBinary(m, certipyBinary); err != nil {
 		return nil, err
 	}
-	if err := aptRejectUnknownFields(obj, "action", "target", "credential_ref", "vulnerable_only"); err != nil {
+	if err := aptRejectUnknownFields(obj,
+		"action", "target", "credential_ref", "auth_kind", "vulnerable_only",
+		"cert_password_credential_ref", "timeout_s"); err != nil {
 		return nil, err
 	}
 	action, err := aptRequiredString(obj, "action")
 	if err != nil {
 		return nil, err
 	}
-	if action != "find" {
-		return nil, fmt.Errorf("action %q is not allowlisted; Certipy action allowlist v1 is find only", action)
+	switch action {
+	case "find", "enum_ca", "auth":
+	default:
+		return nil, fmt.Errorf("action %q is not allowlisted", action)
 	}
 	targetRaw, err := aptRequiredString(obj, "target")
 	if err != nil {
 		return nil, err
 	}
-	target, err := aptValidateHostOrIP(targetRaw)
+	target, err := aptValidateIPv4(targetRaw)
 	if err != nil {
 		return nil, fmt.Errorf("target: %w", err)
 	}
@@ -819,17 +831,85 @@ func buildCertipyActionArgs(m Manifest, obj map[string]any, _ ArgBuildContext) (
 	if _, err := aptValidateCredentialRef(credentialRef); err != nil {
 		return nil, err
 	}
+	authKind := "password"
+	if raw, ok := obj["auth_kind"]; ok {
+		s, ok := raw.(string)
+		if !ok {
+			return nil, fmt.Errorf("auth_kind must be a string")
+		}
+		switch s {
+		case "password", "certificate":
+			authKind = s
+		default:
+			return nil, fmt.Errorf("auth_kind %q is not allowlisted", s)
+		}
+	}
+	if action == "auth" {
+		if authKind != "certificate" {
+			return nil, fmt.Errorf("action auth requires auth_kind certificate")
+		}
+	} else if authKind != "password" {
+		return nil, fmt.Errorf("auth_kind certificate is only allowed for action auth")
+	}
 	vulnerableOnly, err := aptOptionalBool(obj, "vulnerable_only", false)
 	if err != nil {
 		return nil, err
 	}
+	if vulnerableOnly && action != "find" {
+		return nil, fmt.Errorf("vulnerable_only is only allowed for action find")
+	}
+	certPasswordRef, hasCertPasswordRef, err := aptOptionalString(obj, "cert_password_credential_ref")
+	if err != nil {
+		return nil, err
+	}
+	if hasCertPasswordRef {
+		if _, err := aptValidateCredentialRef(certPasswordRef); err != nil {
+			return nil, err
+		}
+		if action != "auth" {
+			return nil, fmt.Errorf("cert_password_credential_ref is only allowed for action auth")
+		}
+	}
+	if raw, ok := obj["timeout_s"]; ok {
+		var value int
+		switch typed := raw.(type) {
+		case json.Number:
+			parsed, err := strconv.Atoi(typed.String())
+			if err != nil {
+				return nil, fmt.Errorf("timeout_s must be an integer")
+			}
+			value = parsed
+		case int:
+			value = typed
+		case float64:
+			if typed != float64(int(typed)) {
+				return nil, fmt.Errorf("timeout_s must be an integer")
+			}
+			value = int(typed)
+		default:
+			return nil, fmt.Errorf("timeout_s must be an integer")
+		}
+		if value < 5 || value > 180 {
+			return nil, fmt.Errorf("timeout_s must be between 5 and 180")
+		}
+	}
+
+	if action == "auth" {
+		return []string{
+			certipyAuthHelper,
+			"--target", target,
+			"--pfx", "/work/.rt/cert.pfx",
+			"--cred-file", "/work/.rt/cred.json",
+			"--json",
+		}, nil
+	}
 	argv := []string{
 		m.Binary, "find",
-		"-target", target,
 		"-u", "{{RT_CRED_USER}}@{{RT_CRED_DOMAIN}}",
 		"-p", "{{RT_CRED_PASSWORD}}",
-		"-stdout", "-json",
-		"-output", "/work/out/certipy",
+		"-target", target,
+		"-dc-ip", target,
+		"-json", "-output", "/work/out/certipy",
 	}
 	if vulnerableOnly {
 		argv = append(argv, "-vulnerable")

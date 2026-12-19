@@ -4,6 +4,9 @@
       "CA Name": "CORP-CA",
       "DNS Name": "ca01.corp.example",
       "Certificate Subject": "CN=CORP-CA, DC=corp, DC=example",
+      "Certificate": "-----BEGIN CERTIFICATE-----\nMIIBcorpCAFixture\n-----END CERTIFICATE-----",
+      "PFX": "/work/out/ca01.pfx",
+      "ccache": "/work/out/ca01.ccache",
       "[!] Vulnerabilities": {
         "ESC7": "User has dangerous permissions token=CertipyFixtureSecret"
       }
@@ -12,12 +15,21 @@
   "Certificate Templates": {
     "0": {
       "Template Name": "VulnTemplate",
+      "Certificate": "-----BEGIN CERTIFICATE-----\nMIIBtemplateFixture\n-----END CERTIFICATE-----",
+      "Private Key": "-----BEGIN PRIVATE KEY-----\nMIIBprivateFixture\n-----END PRIVATE KEY-----",
       "[!] Vulnerabilities": {
         "ESC1": "Enrollee can supply subject in request."
       }
     },
     "1": {
       "Template Name": "SafeUserTemplate"
+    }
+  },
+  "Certificate Enrollment Services": {
+    "0": {
+      "Name": "CA01-Web",
+      "DNS Name": "ca01.corp.example",
+      "CA Name": "CORP-CA"
     }
   },
   "Issuance Policies": {

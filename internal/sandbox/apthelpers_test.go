@@ -117,6 +117,9 @@ func TestAPTHelperFilesMatchEmbeddedAndPinnedImage(t *testing.T) {
 	require.Contains(t, repoDockerfile, "certipy auth -h 2>&1 | grep -q -- \"-no-save\"")
 	require.Contains(t, repoDockerfile, "certipy auth -h 2>&1 | grep -q -- \"-no-hash\"")
 	require.Contains(t, repoDockerfile, "certipy-auth-fixed-flags-ok")
+	require.Contains(t, repoDockerfile, "certipy find -h 2>&1 | grep -q -- \"-json\"")
+	require.Contains(t, repoDockerfile, "certipy find -h 2>&1 | grep -q -- \"-output\"")
+	require.Contains(t, repoDockerfile, "certipy-find-fixed-flags-ok")
 	require.NotContains(t, repoDockerfile, "certipy-auth-json-flags")
 
 	// Helper contracts remain fixed and secret-safe at the source level.

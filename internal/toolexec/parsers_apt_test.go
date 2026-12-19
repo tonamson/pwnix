@@ -584,7 +584,7 @@ func TestAPTCollectFilesResolvers(t *testing.T) {
 		"/work/out/bh/computers.json",
 		"/work/out/bh/domains.json",
 	}, paths)
-	paths, err = fn(bh, map[string]any{"zip": false, "collection": "all"})
+	paths, err = fn(bh, map[string]any{"zip": false, "collection": "All"})
 	require.NoError(t, err)
 	require.Equal(t, []string{
 		"/work/out/bh/users.json",
@@ -605,11 +605,18 @@ func TestAPTCollectFilesResolvers(t *testing.T) {
 	require.True(t, ok)
 	fn, ok = lookupCollectFiles("certipy_action")
 	require.True(t, ok)
-	paths, err = fn(certipy, map[string]any{"action": "find"})
+	for _, action := range []string{"find", "enum_ca"} {
+		paths, err = fn(certipy, map[string]any{"action": action})
+		require.NoError(t, err, action)
+		require.Equal(t, []string{"/work/out/certipy_Certipy.json"}, paths, action)
+	}
+	paths, err = fn(certipy, map[string]any{"action": "auth"})
 	require.NoError(t, err)
-	require.Equal(t, []string{"/work/out/certipy_Certipy.json"}, paths)
-	_, err = fn(certipy, map[string]any{"action": "req"})
-	require.Error(t, err)
+	require.Empty(t, paths)
+	for _, action := range []string{"ca", "req", "account", "bogus"} {
+		_, err = fn(certipy, map[string]any{"action": action})
+		require.Error(t, err, action)
+	}
 
 	impacket, ok := toolcatalog.Get("impacket_action")
 	require.True(t, ok)
@@ -745,36 +752,37 @@ func TestAPTGatewayManifestScopePortsAndL3(t *testing.T) {
 		require.Empty(t, guard.getSnapshots())
 	})
 
-	t.Run("manifest without ports relies on scope rule ports", func(t *testing.T) {
+	t.Run("certipy metadata ports derive exact gateway rules", func(t *testing.T) {
 		certipy, ok := toolcatalog.Get("certipy_action")
 		require.True(t, ok)
 		withGatewayManifest(t, certipy)
-		h, guard, _, resolver := setupGatewayHarness(t)
-		resolver.set("dc01.corp.example", "10.20.30.51")
+		h, guard, _, _ := setupGatewayHarness(t)
 		h.scopeRules = []domain.ScopeRule{{
-			ID: "rule-dc", EngagementID: testEngagementID,
-			Type: domain.ScopeDomain, Value: "dc01.corp.example", Ports: "636",
+			ID: "rule-cert-ports", EngagementID: testEngagementID,
+			Type: domain.ScopeIP, Value: "10.20.30.51", Ports: "88,389,636",
 		}}
 		h.ex.CredentialResolver = &fakeCredentialResolver{materials: map[string]CredentialMaterial{
 			"cred-1": {User: "analyst", Domain: "corp.example", Password: "fixture-pass"},
 		}}
 		req := func(approvalID string) ExecuteRequest {
-			r := gatewayRequest(h, approvalID, `{"action":"find","target":"dc01.corp.example","credential_ref":"cred-1"}`)
+			r := gatewayRequest(h, approvalID, `{"action":"find","target":"10.20.30.51","credential_ref":"cred-1"}`)
 			r.ToolName = certipy.Name
 			return r
 		}
 		are := h.requireApproval(req(""))
 		h.approve(are.ApprovalID)
-		h.sb.setRunResult(sandbox.ToolRunResult{ContainerID: "cid-certipy", ExitCode: 0, Stdout: []byte(`{"Certificate Templates":{}}`)})
+		h.sb.setRunResult(sandbox.ToolRunResult{ContainerID: "cid-certipy", ExitCode: 0})
 		_, err := h.ex.Execute(h.ctx, req(are.ApprovalID))
 		require.NoError(t, err)
 		snaps := guard.getSnapshots()
 		require.Len(t, snaps, 1)
 		eng := snaps[0].Engagements[testEngagementID]
-		require.Equal(t, 1, len(eng.Allow))
-		require.Equal(t, "10.20.30.51", eng.Allow[0].IP)
-		require.Equal(t, "636", eng.Allow[0].Port)
-		require.Equal(t, []string{"dc01.corp.example"}, eng.DNSAllow)
+		require.Len(t, eng.Allow, 2)
+		for _, rule := range eng.Allow {
+			require.Equal(t, "10.20.30.51", rule.IP)
+			require.Equal(t, "tcp", rule.Protocol)
+			require.Contains(t, []string{"389", "636"}, rule.Port)
+		}
 		require.NotEmpty(t, h.sb.getRunSpecs())
 	})
 }

@@ -1,6 +1,6 @@
 {
   "name": "certipy_action",
-  "description": "Enumerate AD CS certificate templates, certificate authorities, and issuance policies with pinned Certipy 5.1.0 (wrapped to normalize the fixed /work/out/certipy output prefix to /work/out/certipy_Certipy.json). Action allowlist v1 is find only; certificate request/PFX and private-key material (req) are deferred until V2 vault support, and no ccache/key/PFX output is ever collected. Only bounded JSON output is parsed.",
+  "description": "Enumerate Active Directory Certificate Services with pinned Certipy 5.1.0 using fixed JSON-only argv: find/enum_ca discovery against an explicit IPv4 DC and PFX certificate authentication through the fixed rt-certipy-auth.py helper. Only bounded sanitized JSON is parsed; PFX/private-key/ccache/NT-hash material is never collected or emitted, and certificate authentication fails closed without staged certificate material.",
   "pack": "apt-internal",
   "class": "apt",
   "image": "rt-tools-apt:local",
@@ -15,14 +15,14 @@
       "action": {
         "type": "string",
         "enum": [
-          "find"
+          "find",
+          "enum_ca",
+          "auth"
         ]
       },
       "target": {
         "type": "string",
-        "minLength": 1,
-        "maxLength": 253,
-        "pattern": "^[A-Za-z0-9.:-]+$"
+        "pattern": "^(?:(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\\.){3}(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])$"
       },
       "credential_ref": {
         "type": "string",
@@ -30,9 +30,29 @@
         "maxLength": 128,
         "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
       },
+      "auth_kind": {
+        "type": "string",
+        "enum": [
+          "password",
+          "certificate"
+        ],
+        "default": "password"
+      },
       "vulnerable_only": {
         "type": "boolean",
         "default": false
+      },
+      "cert_password_credential_ref": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 128,
+        "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+      },
+      "timeout_s": {
+        "type": "integer",
+        "minimum": 5,
+        "maximum": 180,
+        "default": 120
       }
     },
     "required": [
@@ -50,23 +70,57 @@
     "exploit"
   ],
   "timeout_max_s": 180,
-  "max_output_bytes": 262144,
+  "max_output_bytes": 1048576,
   "requires_approval": true,
   "version": "1",
-  "checksum": "sha256:85500570b0ba8fc30b707e3f54308c7668e79fff40f250f588225dbf6ff8bfdd",
+  "checksum": "sha256:ff45fc037ef63b64daadb5453550ffccaab0b29ff0b5a5d8a0014755f7c0e861",
   "license": "MIT",
-  "license_note": "Certipy (certipy-ad 5.1.0) is MIT; upstream Certipy LICENSE bundled in rt-tools-apt:local at /usr/share/licenses/rt-tools-apt/certipy-LICENSE.txt. Action allowlist v1 is find only; req/PFX/private-key material and ccache outputs are deferred/excluded.",
+  "license_note": "Certipy MIT; internal-only; license at /opt/rt/licenses/certipy",
   "uses_credentials": true,
+  "secret_extractors": [],
   "gateway_protocols": [
-    "tcp"
+    "tcp",
+    "udp"
   ],
+  "gateway_ports_by_arg": {
+    "field": "action",
+    "values": {
+      "find": [
+        389,
+        636
+      ],
+      "enum_ca": [
+        389,
+        636
+      ],
+      "auth": [
+        389,
+        636,
+        88
+      ]
+    }
+  },
+  "gateway_port_protocols": {
+    "88": [
+      "tcp",
+      "udp"
+    ],
+    "389": [
+      "tcp"
+    ],
+    "636": [
+      "tcp"
+    ]
+  },
   "platform": "linux",
   "requires_capabilities": [
     "l3_gateway"
   ],
-  "approval_class": "recon",
+  "approval_class": "adcs_abuse",
   "action_classes": {
-    "find": "recon"
+    "find": "adcs_abuse",
+    "enum_ca": "adcs_abuse",
+    "auth": "adcs_abuse"
   },
   "sandbox_limits": {
     "memory_bytes": 268435456,

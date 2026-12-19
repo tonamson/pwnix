@@ -6,4 +6,5 @@ INFO: Found 3 computers
 INFO: Found 2 gpos
 INFO: Found 4 ous
 INFO: Found 2 containers
+INFO: Collection completed without errors
 INFO: Done in 00M 01S

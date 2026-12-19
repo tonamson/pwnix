@@ -43,8 +43,11 @@ manifests:
   `http-headers`, `smb-os-discovery`, `smb-security-mode`, `smb2-security-mode`,
   `ldap-rootdse`, `ssl-cert`, `krb5-enum-users`); optional `vulners` (needs API key)
   and `vulscan` (GPL-3.0 offline CSV not bundled) are excluded.
-- Certipy: action allowlist v1 is `find` only. `req`/PFX/private-key material
-  and ccache are deferred until V2 vault support and are never collected.
+- Certipy: action allowlist is `find`/`enum_ca`/`auth`. Pinned Certipy 5.1.0
+  does not expose `-stdout`/`-json` for `ca`, `req` or `account` (and `account`
+  requires positional CRUD arguments), so those actions are rejected before a
+  container starts. PFX/private-key material is staged only for the fixed auth
+  helper; PFX/ccache outputs are never collected.
 - Kerbrute: actions are `userenum` and `passwordspray`. Both require an explicit
   `dc`; the wrapper fixes single-thread execution and derives `--delay` from
   `rate`; only the curated `users-small`/`passwords-small` lists are accepted.
@@ -63,8 +66,8 @@ All shipped manifests carry `requires_approval: true`, mandatory
 |---|---|---|---|---|
 | `nmap_scan` | `apt-internal` | `Nmap Public Source License` | NPSL 0.95 (GPLv2-derived); internal-only, not redistributed by default; upstream NPSL notice bundled in rt-tools-apt:local at /usr/share/licenses/rt-tools-apt/nmap-NPSL.txt. The curated eight-script subset only is installed; vulners (requires API key) and vulscan (GPL-3.0 offline CSV not bundled) are excluded. | `T1046`, `T1595` |
 | `impacket_action` | `apt-internal` | `Apache-2.0 (modified)` | Upstream Impacket LICENSE is a slightly modified Apache Software License; internal-only, not redistributed; upstream Impacket LICENSE bundled in rt-tools-apt:local at /usr/share/licenses/rt-tools-apt/impacket-LICENSE.txt. | `T1003.006`, `T1558.003`, `T1021.002`, `T1047` |
-| `bloodhound_collect` | `apt-internal` | `MIT` | BloodHound.py 1.9.0 is MIT; BloodHound core is Apache-2.0; upstream BloodHound.py LICENSE bundled in rt-tools-apt:local at /usr/share/licenses/rt-tools-apt/bloodhound-LICENSE.txt. | `T1087.002`, `T1069.002`, `T1018`, `T1482` |
-| `certipy_action` | `apt-internal` | `MIT` | Certipy (certipy-ad 5.1.0) is MIT; upstream Certipy LICENSE bundled in rt-tools-apt:local at /usr/share/licenses/rt-tools-apt/certipy-LICENSE.txt. Action allowlist v1 is find only; req/PFX/private-key material and ccache outputs are deferred/excluded. | `T1649` |
+| `bloodhound_collect` | `apt-internal` | `MIT` | BloodHound.py MIT; internal-only; license at /opt/rt/licenses/bloodhound | `T1087.002`, `T1069.002`, `T1018`, `T1482` |
+| `certipy_action` | `apt-internal` | `MIT` | Certipy MIT; internal-only; license at /opt/rt/licenses/certipy | `T1649` |
 | `kerbrute_enum` | `apt-internal` | `Apache-2.0` | Kerbrute Apache-2.0; internal-only; license at /opt/rt/licenses/kerbrute. Actions: `userenum` and `passwordspray`. | `T1087.002` |
 | `winrm_powershell` | `apt-internal` | `MIT` | pywinrm MIT + RT wrapper; internal-only; license at /opt/rt/licenses | `T1021.006`, `T1059.001` |
 | `naabu_scan` | `web-phase2` | `MIT` | naabu 2.8.0 (projectdiscovery/naabu) MIT license; pinned musl release binary verified by SHA-256 and built into internal image rt-tools-web2:local; internal-only, not redistributed | `T1046` |
@@ -83,8 +86,8 @@ All shipped manifests carry `requires_approval: true`, mandatory
 |---|---|---|---|---|---|---|
 | `nmap_scan` | `apt` / `high` | `gateway` (`tcp`) | `recon` / `_default: recon` | recon, analyst, exploit, verifier | 180s / 262144 B | 256 MiB / 0.5 / 256 |
 | `impacket_action` | `apt` / `high` | `gateway` (`tcp`) | `credential_access` / `secretsdump: credential_access`, `GetNPUsers: credential_access`, `GetUserSPNs: credential_access`, `smbclient_ls: auth_check`, `wmiexec: remote_exec` | analyst, exploit, verifier | 180s / 262144 B | 256 MiB / 0.5 / 256 |
-| `bloodhound_collect` | `apt` / `high` | `gateway` (`tcp`) | `ad_graph` / `_default: ad_graph` | recon, analyst, exploit | 180s / 262144 B | 512 MiB / 0.5 / 256 |
-| `certipy_action` | `apt` / `high` | `gateway` (`tcp`) | `recon` / `find: recon` | recon, analyst, exploit | 180s / 262144 B | 256 MiB / 0.5 / 256 |
+| `bloodhound_collect` | `apt` / `high` | `gateway` (`tcp`, `udp`; 88 tcp+udp, 389/445 tcp) | `ad_graph` / `_default: ad_graph` | recon, analyst, exploit | 300s / 2097152 B | 512 MiB / 0.5 / 256 |
+| `certipy_action` | `apt` / `high` | `gateway` (`tcp`, `udp`; find/enum_ca 389/636 tcp, auth +88 tcp+udp) | `adcs_abuse` / `find: adcs_abuse`, `enum_ca: adcs_abuse`, `auth: adcs_abuse` | recon, analyst, exploit | 180s / 1048576 B | 256 MiB / 0.5 / 256 |
 | `kerbrute_enum` | `apt` / `high` | `gateway` (`tcp`, `udp`) | `kerberos_abuse` / `userenum: kerberos_abuse`, `passwordspray: credential_access` | recon, analyst, exploit | 600s / 1048576 B | 256 MiB / 0.5 / 256 |
 | `winrm_powershell` | `apt` / `high` | `gateway` (`tcp`) | `remote_exec` / `_default: remote_exec` | recon, analyst, exploit, verifier | 120s / 1048576 B | 256 MiB / 0.5 / 256 |
 | `naabu_scan` | `active` / `high` | `gateway` (`tcp`) | `scan` / `_default: scan` | recon, analyst, exploit | 300s / 262144 B | 512 MiB / 0.5 / 256 |
@@ -102,7 +105,7 @@ material. All other shipped CLI manifests are credential-free.
 
 Each shipped CLI manifest's `checksum` is the real SHA-256 of its image
 Dockerfile: APT manifests
-`sha256:85500570b0ba8fc30b707e3f54308c7668e79fff40f250f588225dbf6ff8bfdd`;
+`sha256:ff45fc037ef63b64daadb5453550ffccaab0b29ff0b5a5d8a0014755f7c0e861`;
 Web Phase 2 manifests
 `sha256:537669044d534c6630347d4552ea3eddaabf4ae9a58dd7be27b235bb2549b244`.
 
@@ -291,14 +294,15 @@ stdout parser, and otherwise returns a sanitized snippet.
 
 - **Schema:** required `domain` (DNS hostname), required `credential_ref`,
   optional `dc` (DNS hostname; pinned BloodHound.py rejects IP `-dc`), optional
-  `collection` enum [`default`, `all`] default `default`, optional `zip` bool
+  `collection` enum [`Default`, `All`] default `Default`, optional `zip` bool
   default `false`.
 - **Fixed argv / image wrapper:** `/usr/local/bin/bloodhound-collect -d
-  <domain> -u {{RT_CRED_USER}} -p {{RT_CRED_PASSWORD}} -c <Default|All> -op
-  /work/out/bh [-dc <dc>] [--zip]`. The pinned wrapper strips upstream `--zip`,
-  validates the fixed output prefix/collection, and normalizes timestamped
+  <domain> -c <Default|All> -u {{RT_CRED_USER}}@{{RT_CRED_DOMAIN}} -p
+  {{RT_CRED_PASSWORD}} -op /work/out/bh [-dc <dc>] [--zip]`. The pinned wrapper
+  strips upstream `--zip`, validates the fixed output prefix/collection, and
+  normalizes timestamped
   outputs to `/work/out/bh/<kind>.json` (default: users, groups, computers,
-  domains; `all` adds gpos, ous, containers) or `/work/out/bh.zip`. No shell
+  domains; `All` adds gpos, ous, containers) or `/work/out/bh.zip`. No shell
   interpolation.
 - **Collection / parsers:** `bloodhound-summary` stdout parser consumes
   combined stdout+stderr (BloodHound logs counts to stderr) and returns
@@ -310,27 +314,38 @@ stdout parser, and otherwise returns a sanitized snippet.
   `{files:[{name,users,groups,computers,domains,gpos,ous,containers}],
   truncated}`. Collected files are stored as untrusted artifacts; max 8 files
   / 12 MiB total collection caps apply.
-- **Network:** gateway (`tcp`).
+- **Network:** gateway (`tcp`, `udp`; per-port metadata grants 88 tcp+udp and 389/445 tcp only).
 
 #### `certipy_action`
 
-- **Schema:** required `action` enum **only** [`find`], required `target`
-  (IP or hostname), required `credential_ref`, optional `vulnerable_only`
-  bool default `false`.
-- **Allowlist/flags:** action allowlist v1 is `find` only; `req` and
-  PFX/private-key/ccache output are deferred/excluded. Fixed argv:
-  `/opt/venv/bin/certipy find -target <target> -u
-  {{RT_CRED_USER}}@{{RT_CRED_DOMAIN}} -p {{RT_CRED_PASSWORD}} -stdout -json
-  -output /work/out/certipy [-vulnerable]`. The pinned image wraps Certipy so
-  the slash-sanitizing upstream output path produces
-  `/work/out/certipy_Certipy.json`; only that JSON is collected.
+- **Schema:** required `action` enum [`find`, `enum_ca`, `auth`], required
+  `target` IPv4 literal, required `credential_ref`, optional
+  `auth_kind` (`password` default, `certificate` required for `auth`),
+  `vulnerable_only` bool default `false` (find only), optional
+  `cert_password_credential_ref` (auth only), `timeout_s` 5..180.
+- **Allowlist/flags:** pinned Certipy 5.1.0 does not support `-stdout`/`-json`
+  for `ca`, `req` or `account`, and `account` requires positional CRUD
+  arguments, so those actions are rejected before a container starts. Fixed
+  find/enum argv: `/opt/venv/bin/certipy find -u
+  {{RT_CRED_USER}}@{{RT_CRED_DOMAIN}} -p {{RT_CRED_PASSWORD}} -target <ipv4>
+  -dc-ip <ipv4> -json -output /work/out/certipy [-vulnerable]`. The pinned
+  image wrapper rewrites the fixed output prefix to a relative `certipy`
+  prefix with cwd `/work/out`, producing `/work/out/certipy_Certipy.json`.
+  `auth` uses the fixed `/opt/rt/bin/rt-certipy-auth.py --target <ipv4> --pfx
+  /work/.rt/cert.pfx --cred-file /work/.rt/cred.json --json` helper.
+- **Collect / artifacts:** find/enum collect only
+  `/work/out/certipy_Certipy.json`; auth collects no file. Raw Certipy JSON is
+  never persisted: the executor parses and sanitizes it before storing the
+  artifact. `.pfx`, `.p12`, `.key`, `.pem`, `.ccache`, `.kirbi` files are
+  explicitly rejected/never collected.
 - **Parsers:** `certipy-json` stdout parser and file parser registered for
   `certipy_action` (and alias `certipy-json`) via `ParseToolOutputFiles`.
   Strict bounded (4 MiB input, max 500 findings), normalized
   `{parser:"certipy-json", findings:[{category,name,vulnerability,detail?}],
-  truncated}`. `.pfx`, `.p12`, `.key`, `.pem`, `.ccache`, `.kirbi` files are
-  explicitly rejected/never collected.
-- **Network:** gateway (`tcp`).
+  objects:[...], status?, account?, error?, truncated}`. PFX/private
+  key/certificate/ccache/NT-hash fields and >4 KiB base64 blobs are stripped.
+- **Network:** gateway (`tcp`, `udp`; find/enum_ca only 389/636 tcp, auth adds
+  88 tcp+udp for PKINIT).
 
 #### `kerbrute_enum`
 
@@ -680,7 +695,7 @@ tests and match manifests.
 
 | Image ref | Dockerfile checksum (real SHA-256) | Pinned tools/versions | Build files | Real verification status |
 |---|---|---|---|---|
-| `rt-tools-apt:local` | `sha256:85500570b0ba8fc30b707e3f54308c7668e79fff40f250f588225dbf6ff8bfdd` | nmap 7.97-r0 (+ `nmap-nselibs=7.97-r0`, eight curated NSE scripts); impacket 0.13.1; NetExec 1.5.1 (from pinned GitHub source tarball + oscrypto/pyNfsClient commits); certipy-ad 5.1.0; bloodhound 1.9.0; kerbrute 1.0.3 (amd64 official binary; arm64 built from pinned source with pinned Go 1.24.13-r0); evil-winrm 4.1 + 17 pinned gems; pywinrm 0.5.0 + requests-ntlm 1.3.0; Python 3.12.16 venv; Ruby 3.4.13-r0 | `apt-build-requirements.txt`, `apt-requirements.txt`, `apt-gems.txt`, `bloodhound-collect.py`, `certipy-wrapper.py`, `rt-winrm-ps.py`, `rt-impacket-smbclient-ls.py`, `rt-kerbrute-run.sh`, `rt-certipy-auth.py` | U2 Task 3 extended the canonical image in place; real-dind `TestAPTToolImagesBuildLive` **PASS** on `linux/arm64` (66.41s, unique temp tag; nmap 7.97, nxc 1.5.1, certipy v5.1.0, kerbrute `Version: dev`, evil-winrm v4.1, pywinrm 0.5.0) including 8 NSE/allowlist/licenses/helper smoke. Certipy 5.1.0 `auth` lacks `-stdout`/`-json`; `rt-certipy-auth.py` uses fixed `-pfx`/optional `-password`/`-dc-ip`/`-no-save`/`-no-hash` and sanitized JSON (plan amendment). |
+| `rt-tools-apt:local` | `sha256:ff45fc037ef63b64daadb5453550ffccaab0b29ff0b5a5d8a0014755f7c0e861` | nmap 7.97-r0 (+ `nmap-nselibs=7.97-r0`, eight curated NSE scripts); impacket 0.13.1; NetExec 1.5.1 (from pinned GitHub source tarball + oscrypto/pyNfsClient commits); certipy-ad 5.1.0; bloodhound 1.9.0; kerbrute 1.0.3 (amd64 official binary; arm64 built from pinned source with pinned Go 1.24.13-r0); evil-winrm 4.1 + 17 pinned gems; pywinrm 0.5.0 + requests-ntlm 1.3.0; Python 3.12.16 venv; Ruby 3.4.13-r0 | `apt-build-requirements.txt`, `apt-requirements.txt`, `apt-gems.txt`, `bloodhound-collect.py`, `certipy-wrapper.py`, `rt-winrm-ps.py`, `rt-impacket-smbclient-ls.py`, `rt-kerbrute-run.sh`, `rt-certipy-auth.py` | U2 Task 3 extended the canonical image in place; real-dind `TestAPTToolImagesBuildLive` **PASS** on `linux/arm64` (66.41s, unique temp tag; nmap 7.97, nxc 1.5.1, certipy v5.1.0, kerbrute `Version: dev`, evil-winrm v4.1, pywinrm 0.5.0) including 8 NSE/allowlist/licenses/helper smoke. Certipy 5.1.0 `auth` lacks `-stdout`/`-json`; `rt-certipy-auth.py` uses fixed `-pfx`/optional `-password`/`-dc-ip`/`-no-save`/`-no-hash` and sanitized JSON (plan amendment). U2 Task 7 adds build-time `certipy find -h` checks for `-json`/`-output`/`-target`/`-dc-ip`/`-vulnerable`. |
 | `rt-tools-web2:local` | `sha256:537669044d534c6630347d4552ea3eddaabf4ae9a58dd7be27b235bb2549b244` | naabu 2.8.0; dalfox 3.3.0; interactsh-client 1.4.1; gobuster 3.8.2; amass 5.1.3; proxify 0.0.16; gitleaks 8.30.1; trufflehog 3.100.2; WhatWeb 0.6.4 (commit `d279d93042d034f3fd29d5a893d44ccc0595d3f8`); nikto 2.6.1 (commit `d201dac320fc5187eac75e723dd07a716196ec5a`); Ruby/Perl pinned Alpine packages; 10 CLI tools (only 4 exposed by manifests) | Dockerfile only (embedded) | Task 7 host-Docker arm64 build + hardened runtime smoke **PASS** (all 10 tools versions/help/offline flags; naabu connect without libpcap); Task 10 real-dind `TestWeb2ToolImageBuildInDind` **PASS** (62.47s, rebuilt/reused with anonymous `/work` volume; `/work/out` ownership and gitleaks/nikto output writes verified). |
 | `rt-oast:local` | `sha256:5a626fcf21484743b8d25fa32ba2d2862db89b7dc56c75cb80eb219668344b86` | interactsh-server 1.4.1 (MIT) | Dockerfile only (embedded) | Task 7 host-Docker arm64 build (`rt-oast:verify`) + hardened runtime smoke **PASS** (`-version` 1.4.1, help exit 0, default run prints help and exits, uid 65532, read-only rootfs). Guarded real-dind `TestOASTImageBuildInDind` was not enabled/run (`RT_DIND_IMAGE_BUILD` unset). |
 | `rt-data:local` | `sha256:d78c67ea683e328d80972728c2ab8489983637bd013d1e0f86ac1c5f20589038` | SecLists + PayloadsAllTheThings pinned commits above; 57 dataset files | `payloads-index.py` | Task 8 real-dind build + hardened smoke **PASS** (initial ~207.5s; cached 0.79s): uid 65532, read-only rootfs, manifest, 57 files, `payloads.sha256`, licenses; `ReadDataFile` staged all 6 datasets matching catalog SHA-256. |

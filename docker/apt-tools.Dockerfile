@@ -312,6 +312,12 @@ RUN set -eux; \
     certipy auth -h 2>&1 | grep -q -- "-no-save"; \
     certipy auth -h 2>&1 | grep -q -- "-no-hash"; \
     echo "certipy-auth-fixed-flags-ok"; \
+    certipy find -h 2>&1 | grep -q -- "-json"; \
+    certipy find -h 2>&1 | grep -q -- "-output"; \
+    certipy find -h 2>&1 | grep -q -- "-target"; \
+    certipy find -h 2>&1 | grep -q -- "-dc-ip"; \
+    certipy find -h 2>&1 | grep -q -- "-vulnerable"; \
+    echo "certipy-find-fixed-flags-ok"; \
     test -x /opt/rt/bin/rt-winrm-ps.py; \
     test -x /opt/rt/bin/rt-impacket-smbclient-ls.py; \
     test -x /opt/rt/bin/rt-kerbrute-run.sh; \

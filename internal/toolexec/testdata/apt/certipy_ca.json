@@ -1,0 +1,19 @@
+{
+  "Certificate Authorities": {
+    "0": {
+      "CA Name": "CORP-CA",
+      "DNS Name": "ca01.corp.example",
+      "Certificate Subject": "CN=CORP-CA, DC=corp, DC=example",
+      "Certificate Enrollment Endpoints": {
+        "Web Enrollment": "http://ca01.corp.example/certsrv"
+      }
+    }
+  },
+  "Certificate Enrollment Services": {
+    "0": {
+      "Name": "CA01-Web",
+      "DNS Name": "ca01.corp.example",
+      "CA Name": "CORP-CA"
+    }
+  }
+}

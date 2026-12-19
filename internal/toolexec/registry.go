@@ -255,11 +255,11 @@ func validateCollectedFiles(files []CollectedFile) error {
 			return fmt.Errorf("toolexec: invalid collected file path %q", f.Path)
 		}
 		if len(f.Data) > maxCollectedFileBytes {
-			return fmt.Errorf("toolexec: collected file %q oversize: %d bytes exceeds limit %d", f.Path, len(f.Data), maxCollectedFileBytes)
+			return fmt.Errorf("toolexec: %w: collected file %q oversize: %d bytes exceeds limit %d", ErrOutputTooLarge, f.Path, len(f.Data), maxCollectedFileBytes)
 		}
 		total += len(f.Data)
 		if total > maxCollectedTotal {
-			return fmt.Errorf("toolexec: collected files oversize: total %d bytes exceeds limit %d", total, maxCollectedTotal)
+			return fmt.Errorf("toolexec: %w: collected files oversize: total %d bytes exceeds limit %d", ErrOutputTooLarge, total, maxCollectedTotal)
 		}
 	}
 	return nil

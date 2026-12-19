@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -53,7 +54,7 @@ func aptManifestArgs(t *testing.T, name string) json.RawMessage {
 	case "bloodhound_collect":
 		return json.RawMessage(`{"domain":"corp.example","credential_ref":"cred-1"}`)
 	case "certipy_action":
-		return json.RawMessage(`{"action":"find","target":"dc01.corp.example","credential_ref":"cred-1"}`)
+		return json.RawMessage(`{"action":"find","target":"10.20.30.40","credential_ref":"cred-1"}`)
 	case "kerbrute_enum":
 		return json.RawMessage(`{"action":"userenum","domain":"corp.example","dc":"10.0.0.5","wordlist_id":"users-small"}`)
 	case "winrm_powershell":
@@ -66,7 +67,7 @@ func aptManifestArgs(t *testing.T, name string) json.RawMessage {
 
 func TestAPTManifestsValidAndMetadata(t *testing.T) {
 	expectedChecksum := aptDockerfileChecksum(t)
-	require.Equal(t, expectedChecksum, "sha256:85500570b0ba8fc30b707e3f54308c7668e79fff40f250f588225dbf6ff8bfdd",
+	require.Equal(t, expectedChecksum, "sha256:ff45fc037ef63b64daadb5453550ffccaab0b29ff0b5a5d8a0014755f7c0e861",
 		"apt-tools.Dockerfile changed; update APT manifest checksums and tool image metadata")
 
 	expectedRoles := map[string][]string{
@@ -81,7 +82,7 @@ func TestAPTManifestsValidAndMetadata(t *testing.T) {
 		"nmap_scan":          "recon",
 		"impacket_action":    "credential_dump",
 		"bloodhound_collect": "ad_graph",
-		"certipy_action":     "recon",
+		"certipy_action":     "adcs_abuse",
 		"kerbrute_enum":      "kerberos_abuse",
 		"winrm_powershell":   "remote_exec",
 	}
@@ -89,15 +90,15 @@ func TestAPTManifestsValidAndMetadata(t *testing.T) {
 		"nmap_scan":          "recon",
 		"impacket_action":    "recon",
 		"bloodhound_collect": "ad_graph",
-		"certipy_action":     "recon",
+		"certipy_action":     "adcs_abuse",
 		"kerbrute_enum":      "kerberos_abuse",
 		"winrm_powershell":   "remote_exec",
 	}
 	expectedProtocols := map[string][]string{
 		"nmap_scan":          {"tcp"},
 		"impacket_action":    {"tcp", "udp"},
-		"bloodhound_collect": {"tcp"},
-		"certipy_action":     {"tcp"},
+		"bloodhound_collect": {"tcp", "udp"},
+		"certipy_action":     {"tcp", "udp"},
 		"kerbrute_enum":      {"tcp", "udp"},
 		"winrm_powershell":   {"tcp"},
 	}
@@ -111,17 +112,12 @@ func TestAPTManifestsValidAndMetadata(t *testing.T) {
 	}
 	expectedLicense := map[string]string{
 		"nmap_scan":          "Nmap Public Source License",
-		"impacket_action":    "Other",
+		"impacket_action":    "Apache-2.0 (modified)",
 		"bloodhound_collect": "MIT",
 		"certipy_action":     "MIT",
 		"kerbrute_enum":      "Apache-2.0",
 		"winrm_powershell":   "MIT",
 	}
-	expectedTimeout := map[string]int{
-		"kerbrute_enum":    600,
-		"winrm_powershell": 120,
-	}
-
 	for _, name := range aptPresentManifests {
 		t.Run(name, func(t *testing.T) {
 			m, ok := Get(name)
@@ -143,18 +139,24 @@ func TestAPTManifestsValidAndMetadata(t *testing.T) {
 			require.Equal(t, aptExpectedAttackIDs[name], m.AttackTechniqueIDs)
 			require.ElementsMatch(t, expectedRoles[name], m.AllowedRoles)
 			require.Equal(t, expectedCredentials[name], m.UsesCredentials)
-			if want, ok := expectedTimeout[name]; ok {
-				require.Equal(t, want, m.TimeoutMaxS, name)
-			} else {
-				require.GreaterOrEqual(t, m.TimeoutMaxS, 120)
-				require.LessOrEqual(t, m.TimeoutMaxS, 300)
-			}
-			require.Greater(t, m.MaxOutputBytes, 0)
-			if name == "kerbrute_enum" || name == "winrm_powershell" {
-				require.Equal(t, 1048576, m.MaxOutputBytes, name)
-			} else {
-				require.LessOrEqual(t, m.MaxOutputBytes, 4194304)
-			}
+			expectedTimeout := map[string]int{
+				"nmap_scan":          300,
+				"impacket_action":    300,
+				"bloodhound_collect": 300,
+				"certipy_action":     180,
+				"kerbrute_enum":      600,
+				"winrm_powershell":   120,
+			}[name]
+			expectedOutput := map[string]int{
+				"nmap_scan":          1048576,
+				"impacket_action":    4194304,
+				"bloodhound_collect": 2097152,
+				"certipy_action":     1048576,
+				"kerbrute_enum":      1048576,
+				"winrm_powershell":   1048576,
+			}[name]
+			require.Equal(t, expectedTimeout, m.TimeoutMaxS)
+			require.Equal(t, expectedOutput, m.MaxOutputBytes)
 			require.NotNil(t, m.SandboxLimits)
 			limits, err := EffectiveSandboxLimits(m)
 			require.NoError(t, err)
@@ -254,6 +256,9 @@ func TestAPTManifestUsesCredentialsSchemaValidation(t *testing.T) {
 		m, ok := Get(name)
 		require.True(t, ok)
 		m.UsesCredentials = true
+		m.GatewayPorts = nil
+		m.GatewayPortsByArg = nil
+		m.GatewayPortProtocols = nil
 		m.InputSchema = json.RawMessage(`{
 			"type":"object","additionalProperties":false,
 			"properties":{"action":{"type":"string","enum":["secretsdump","GetNPUsers","GetUserSPNs","smbclient_ls","wmiexec","find"]},"target":{"type":"string"},"domain":{"type":"string"},"wordlist_id":{"type":"string","enum":["users-small"]},"collection":{"type":"string"},"zip":{"type":"boolean"},"vulnerable_only":{"type":"boolean"}},
@@ -804,18 +809,29 @@ func TestBloodHoundCollectManifestAndBuildArgs(t *testing.T) {
 	argv, err := m.BuildArgs(json.RawMessage(`{"domain":"corp.example","credential_ref":"cred-1"}`))
 	require.NoError(t, err)
 	require.Equal(t, []string{
-		"/usr/local/bin/bloodhound-collect", "-d", "corp.example",
-		"-u", "{{RT_CRED_USER}}", "-p", "{{RT_CRED_PASSWORD}}",
-		"-c", "Default", "-op", "/work/out/bh",
+		"/usr/local/bin/bloodhound-collect",
+		"-d", "corp.example",
+		"-c", "Default",
+		"-u", "{{RT_CRED_USER}}@{{RT_CRED_DOMAIN}}",
+		"-p", "{{RT_CRED_PASSWORD}}",
+		"-op", "/work/out/bh",
 	}, argv)
+	require.NotContains(t, argv, "--zip")
+	require.NotContains(t, argv, "--op")
 
-	argv, err = m.BuildArgs(json.RawMessage(`{"domain":"corp.example","dc":"dc01.corp.example","credential_ref":"cred-1","collection":"all","zip":true}`))
+	argv, err = m.BuildArgs(json.RawMessage(`{"domain":"corp.example","dc":"dc01.corp.example","credential_ref":"cred-1","collection":"All","zip":true}`))
 	require.NoError(t, err)
 	require.Equal(t, []string{
-		"/usr/local/bin/bloodhound-collect", "-d", "corp.example",
-		"-u", "{{RT_CRED_USER}}", "-p", "{{RT_CRED_PASSWORD}}",
-		"-c", "All", "-op", "/work/out/bh", "-dc", "dc01.corp.example", "--zip",
+		"/usr/local/bin/bloodhound-collect",
+		"-d", "corp.example",
+		"-c", "All",
+		"-u", "{{RT_CRED_USER}}@{{RT_CRED_DOMAIN}}",
+		"-p", "{{RT_CRED_PASSWORD}}",
+		"-op", "/work/out/bh",
+		"-dc", "dc01.corp.example",
+		"--zip",
 	}, argv)
+	require.NotContains(t, argv, "-ns")
 
 	bad := []string{
 		`{"domain":"corp.example"}`,
@@ -823,12 +839,16 @@ func TestBloodHoundCollectManifestAndBuildArgs(t *testing.T) {
 		`{"domain":"corp.example","credential_ref":"../cred"}`,
 		`{"domain":"bad domain","credential_ref":"c"}`,
 		`{"domain":"localhost","credential_ref":"c"}`,
-		`{"domain":"corp.example","credential_ref":"c","dc":"10.0.0.5"}`,
 		`{"domain":"corp.example","credential_ref":"c","dc":"dc;id"}`,
+		`{"domain":"corp.example","credential_ref":"c","dc":"-dc"}`,
+		`{"domain":"corp.example","credential_ref":"c","dc":"10.0.0.5"}`,
+		`{"domain":"corp.example","credential_ref":"c","dc":"fd00::5"}`,
 		`{"domain":"corp.example","credential_ref":"c","collection":"everything"}`,
-		`{"domain":"corp.example","credential_ref":"c","collection":"Default"}`,
+		`{"domain":"corp.example","credential_ref":"c","collection":"default"}`,
+		`{"domain":"corp.example","credential_ref":"c","collection":"Group"}`,
 		`{"domain":"corp.example","credential_ref":"c","zip":"yes"}`,
 		`{"domain":"corp.example","credential_ref":"c","unknown":true}`,
+		`{"domain":"corp.example","credential_ref":"c","ns":"10.0.0.53"}`,
 		`{"domain":"corp.example\n","credential_ref":"c"}`,
 	}
 	for _, raw := range bad {
@@ -837,50 +857,169 @@ func TestBloodHoundCollectManifestAndBuildArgs(t *testing.T) {
 	}
 }
 
+func TestBloodHoundManifestRequiresDomainAndScopedDC(t *testing.T) {
+	m, ok := Get("bloodhound_collect")
+	require.True(t, ok)
+	require.NoError(t, Validate(m))
+	require.Equal(t, "apt-internal", m.Pack)
+	require.Equal(t, "apt", m.Class)
+	require.Equal(t, "rt-tools-apt:local", m.Image)
+	require.Equal(t, "high", m.Risk)
+	require.Equal(t, "ad_graph", m.ApprovalClass)
+	require.Equal(t, map[string]string{"_default": "ad_graph"}, m.ActionClasses)
+	require.Equal(t, "gateway", m.NetworkMode)
+	require.True(t, m.RequiresApproval)
+	require.True(t, m.UsesCredentials)
+	require.Empty(t, m.SecretExtractors)
+	require.Equal(t, "MIT", m.License)
+	require.Equal(t, "BloodHound.py MIT; internal-only; license at /opt/rt/licenses/bloodhound", m.LicenseNote)
+	require.ElementsMatch(t, []int{88, 389, 445}, m.GatewayPorts)
+	require.Nil(t, m.GatewayPortsByArg)
+	require.Equal(t, map[string][]string{
+		"88": {"tcp", "udp"}, "389": {"tcp"}, "445": {"tcp"},
+	}, m.GatewayPortProtocols)
+	require.ElementsMatch(t, []string{"tcp", "udp"}, m.GatewayProtocols)
+
+	_, err := m.BuildArgs(json.RawMessage(`{"domain":"corp.example","dc":"dc01.corp.example","credential_ref":"c"}`))
+	require.NoError(t, err)
+
+	var schema map[string]any
+	require.NoError(t, json.Unmarshal(m.InputSchema, &schema))
+	props, _ := schema["properties"].(map[string]any)
+	require.ElementsMatch(t, []string{"domain", "dc", "credential_ref", "collection", "zip"}, aptMapKeys(props))
+	require.ElementsMatch(t, []string{"domain", "credential_ref"}, schema["required"])
+	require.Equal(t, false, schema["additionalProperties"])
+	require.NotContains(t, props, "ns")
+	require.NotContains(t, props, "ports")
+}
+
+func aptMapKeys(m map[string]any) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	return out
+}
+
 func TestCertipyActionManifestAndBuildArgs(t *testing.T) {
 	m, ok := Get("certipy_action")
 	require.True(t, ok)
+	require.NoError(t, Validate(m))
+	require.Equal(t, "adcs_abuse", m.ApprovalClass)
+	require.Equal(t, map[string]string{
+		"find": "adcs_abuse", "enum_ca": "adcs_abuse", "auth": "adcs_abuse",
+	}, m.ActionClasses)
+	require.Equal(t, "Certipy MIT; internal-only; license at /opt/rt/licenses/certipy", m.LicenseNote)
+	require.Empty(t, m.SecretExtractors)
+	require.Nil(t, m.GatewayPorts)
+	require.Equal(t, &GatewayPortsByArg{Field: "action", Values: map[string][]int{
+		"find": {389, 636}, "enum_ca": {389, 636}, "auth": {389, 636, 88},
+	}}, m.GatewayPortsByArg)
+	require.Equal(t, map[string][]string{
+		"88": {"tcp", "udp"}, "389": {"tcp"}, "636": {"tcp"},
+	}, m.GatewayPortProtocols)
 
-	argv, err := m.BuildArgs(json.RawMessage(`{"action":"find","target":"dc01.corp.example","credential_ref":"cred-1"}`))
-	require.NoError(t, err)
-	require.Equal(t, []string{
+	const target = "10.20.30.40"
+	base := []string{
 		"/opt/venv/bin/certipy", "find",
-		"-target", "dc01.corp.example",
 		"-u", "{{RT_CRED_USER}}@{{RT_CRED_DOMAIN}}",
 		"-p", "{{RT_CRED_PASSWORD}}",
-		"-stdout", "-json",
-		"-output", "/work/out/certipy",
-	}, argv)
-
-	argv, err = m.BuildArgs(json.RawMessage(`{"action":"find","target":"10.0.0.5","credential_ref":"cred-1","vulnerable_only":true}`))
-	require.NoError(t, err)
-	require.Equal(t, []string{
-		"/opt/venv/bin/certipy", "find",
-		"-target", "10.0.0.5",
-		"-u", "{{RT_CRED_USER}}@{{RT_CRED_DOMAIN}}",
-		"-p", "{{RT_CRED_PASSWORD}}",
-		"-stdout", "-json",
-		"-output", "/work/out/certipy",
-		"-vulnerable",
-	}, argv)
-	for _, forbidden := range []string{"req", "-pfx", "-ccache", "-key", "KRB5CCNAME", "-ca", "-template"} {
-		for _, arg := range argv {
-			require.NotEqual(t, forbidden, arg)
-		}
+		"-target", target,
+		"-dc-ip", target,
+		"-json", "-output", "/work/out/certipy",
+	}
+	cases := []struct {
+		name string
+		raw  string
+		want []string
+	}{
+		{
+			"find default",
+			`{"action":"find","target":"` + target + `","credential_ref":"cred-1"}`,
+			base,
+		},
+		{
+			"find vulnerable",
+			`{"action":"find","target":"` + target + `","credential_ref":"cred-1","vulnerable_only":true}`,
+			append(append([]string(nil), base...), "-vulnerable"),
+		},
+		{
+			"enum_ca",
+			`{"action":"enum_ca","target":"` + target + `","credential_ref":"cred-1"}`,
+			base,
+		},
+		{
+			"find timeout max",
+			`{"action":"find","target":"` + target + `","credential_ref":"cred-1","timeout_s":180}`,
+			base,
+		},
+		{
+			"auth passwordless PFX",
+			`{"action":"auth","target":"` + target + `","credential_ref":"cred-cert","auth_kind":"certificate"}`,
+			[]string{
+				"/opt/rt/bin/rt-certipy-auth.py",
+				"--target", target,
+				"--pfx", "/work/.rt/cert.pfx",
+				"--cred-file", "/work/.rt/cred.json",
+				"--json",
+			},
+		},
+		{
+			"auth with cert password ref",
+			`{"action":"auth","target":"` + target + `","credential_ref":"cred-cert","auth_kind":"certificate","cert_password_credential_ref":"cred-cert-pw"}`,
+			[]string{
+				"/opt/rt/bin/rt-certipy-auth.py",
+				"--target", target,
+				"--pfx", "/work/.rt/cert.pfx",
+				"--cred-file", "/work/.rt/cred.json",
+				"--json",
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			argv, err := m.BuildArgs(json.RawMessage(tc.raw))
+			require.NoError(t, err)
+			require.Equal(t, tc.want, argv)
+			for _, forbidden := range []string{"-stdout", "-ccache", "KRB5CCNAME", "-pfx"} {
+				if tc.name == "auth passwordless PFX" || tc.name == "auth with cert password ref" {
+					continue
+				}
+				require.NotContains(t, argv, forbidden)
+			}
+		})
 	}
 
 	bad := []string{
-		`{"action":"req","target":"dc01.corp.example","credential_ref":"c"}`,
-		`{"action":"find","target":"dc01.corp.example"}`,
-		`{"action":"find","target":"dc01.corp.example","credential_ref":"../cred"}`,
+		`{"action":"ca","target":"` + target + `","credential_ref":"c","ca":"CORP-CA"}`,
+		`{"action":"req","target":"` + target + `","credential_ref":"c","ca":"CORP-CA","template":"T"}`,
+		`{"action":"account","target":"` + target + `","credential_ref":"c","sid":"S-1-5-21-1"}`,
+		`{"action":"find","target":"` + target + `"}`,
+		`{"action":"find","target":"` + target + `","credential_ref":"../cred"}`,
 		`{"action":"find","target":"127.0.0.1","credential_ref":"c"}`,
 		`{"action":"find","target":"169.254.169.254","credential_ref":"c"}`,
-		`{"action":"find","target":"dc01.corp.example;id","credential_ref":"c"}`,
-		`{"action":"find","target":"dc01.corp.example","credential_ref":"c","vulnerable_only":"yes"}`,
-		`{"action":"find","target":"dc01.corp.example","credential_ref":"c","pfx":true}`,
-		`{"action":"find","target":"dc01.corp.example","credential_ref":"c","ccache":"x"}`,
-		`{"action":"find","target":"dc01.corp.example\n","credential_ref":"c"}`,
-		`{"action":"find","target":"-dc01.corp.example","credential_ref":"c"}`,
+		`{"action":"find","target":"dc01.corp.example","credential_ref":"c"}`,
+		`{"action":"find","target":"fd00::5","credential_ref":"c"}`,
+		`{"action":"find","target":"` + target + `","credential_ref":"c","vulnerable_only":"yes"}`,
+		`{"action":"find","target":"` + target + `","credential_ref":"c","pfx":true}`,
+		`{"action":"find","target":"` + target + `","credential_ref":"c","ccache":"x"}`,
+		`{"action":"find","target":"` + target + `","credential_ref":"c","domain":"corp.example"}`,
+		`{"action":"find","target":"` + target + `","credential_ref":"c","username":"alice"}`,
+		`{"action":"find","target":"` + target + `","credential_ref":"c","ca":"CORP-CA"}`,
+		`{"action":"find","target":"` + target + `","credential_ref":"c","template":"T"}`,
+		`{"action":"find","target":"` + target + `","credential_ref":"c","dns":"web.corp.example"}`,
+		`{"action":"find","target":"` + target + `","credential_ref":"c","ip":"10.0.0.5"}`,
+		`{"action":"find","target":"` + target + `","credential_ref":"c","upn":"a@corp.example"}`,
+		`{"action":"find","target":"` + target + `","credential_ref":"c","sid":"S-1-5-21-1"}`,
+		`{"action":"enum_ca","target":"` + target + `","credential_ref":"c","vulnerable_only":true}`,
+		`{"action":"auth","target":"` + target + `","credential_ref":"c"}`,
+		`{"action":"auth","target":"` + target + `","credential_ref":"c","auth_kind":"password"}`,
+		`{"action":"auth","target":"` + target + `","credential_ref":"c","auth_kind":"certificate","ca":"CORP-CA"}`,
+		`{"action":"auth","target":"` + target + `","credential_ref":"c","auth_kind":"certificate","cert_password_credential_ref":"../pw"}`,
+		`{"action":"find","target":"` + target + `","credential_ref":"c","auth_kind":"certificate"}`,
+		`{"action":"find","target":"` + target + `","credential_ref":"c","timeout_s":1}`,
+		`{"action":"find","target":"` + target + `","credential_ref":"c","timeout_s":181}`,
+		`{"action":"find","target":"-10.20.30.40","credential_ref":"c"}`,
 	}
 	for _, raw := range bad {
 		_, err := m.BuildArgs(json.RawMessage(raw))
@@ -1022,7 +1161,7 @@ func TestAPTUsesCredentialsRequiresUnconditionalCredentialRef(t *testing.T) {
 	}
 }
 
-func TestBloodHoundManifestSchemaRejectsIPDomainAndDC(t *testing.T) {
+func TestBloodHoundManifestRequiresFQDNAndDC(t *testing.T) {
 	m, ok := Get("bloodhound_collect")
 	require.True(t, ok)
 	require.Equal(t, "/usr/local/bin/bloodhound-collect", m.Binary)
@@ -1031,11 +1170,18 @@ func TestBloodHoundManifestSchemaRejectsIPDomainAndDC(t *testing.T) {
 
 	valid := map[string]any{"domain": "corp.example", "credential_ref": "cred-1", "dc": "dc01.corp.example"}
 	require.NoError(t, schema.Validate(valid))
+	valid["collection"] = "All"
+	require.NoError(t, schema.Validate(valid))
+	for _, dc := range []string{"10.0.0.5", "fd00::5"} {
+		valid["dc"] = dc
+		require.Error(t, schema.Validate(valid), dc)
+	}
 	for _, tc := range []map[string]any{
-		{"domain": "corp.example", "credential_ref": "cred-1", "dc": "10.0.0.5"},
 		{"domain": "corp.example", "credential_ref": "cred-1", "dc": "dc01.123"},
 		{"domain": "10.0.0.5", "credential_ref": "cred-1"},
 		{"domain": "localhost", "credential_ref": "cred-1"},
+		{"domain": "corp.example", "credential_ref": "cred-1", "collection": "default"},
+		{"domain": "corp.example", "credential_ref": "cred-1", "collection": "Group"},
 	} {
 		require.Error(t, schema.Validate(tc), "%v", tc)
 	}
@@ -1056,6 +1202,8 @@ func TestAPTDockerWrappersSourceInvariants(t *testing.T) {
 		`zipfile.ZipFile`,
 		`os.replace`,
 		`arg == "--zip"`,
+		`arg in ("-op", "--outputprefix")`,
+		`output prefix must be /work/out/bh`,
 		`subprocess.run([REAL_BINARY] + real_args)`,
 	} {
 		require.Contains(t, bloodhound, want)
@@ -1065,6 +1213,8 @@ func TestAPTDockerWrappersSourceInvariants(t *testing.T) {
 		`REAL_BINARY = "/opt/venv/bin/certipy-real"`,
 		`FIXED_OUTPUT = "/work/out/certipy"`,
 		`RELATIVE_OUTPUT = "certipy"`,
+		`arg == "-output"`,
+		`value == FIXED_OUTPUT`,
 		`cwd = OUT_DIR`,
 		`subprocess.run([REAL_BINARY] + real_args, cwd=cwd)`,
 	} {
@@ -1130,6 +1280,170 @@ func TestKerbruteAndWinRMWrapperContracts(t *testing.T) {
 		require.Contains(t, winrm, want)
 	}
 	require.NotContains(t, winrm, "shell=True")
+}
+
+func TestGatewayPortMetadataValidation(t *testing.T) {
+	base, ok := Get("bloodhound_collect")
+	require.True(t, ok)
+	require.NoError(t, Validate(base))
+	certipy, ok := Get("certipy_action")
+	require.True(t, ok)
+	require.NoError(t, Validate(certipy))
+
+	mutate := func(fn func(*Manifest)) error {
+		m := base
+		fn(&m)
+		return Validate(m)
+	}
+	require.Error(t, mutate(func(m *Manifest) { m.GatewayPorts = []int{0, 389, 445} }))
+	require.Error(t, mutate(func(m *Manifest) { m.GatewayPorts = []int{88, 88, 445} }))
+	require.Error(t, mutate(func(m *Manifest) { m.GatewayPorts = []int{88, 389, 70000} }))
+	require.Error(t, mutate(func(m *Manifest) { delete(m.GatewayPortProtocols, "445") }))
+	require.Error(t, mutate(func(m *Manifest) { m.GatewayPortProtocols["999"] = []string{"tcp"} }))
+	require.Error(t, mutate(func(m *Manifest) { m.GatewayPortProtocols["88"] = []string{"icmp"} }))
+	require.Error(t, mutate(func(m *Manifest) { m.GatewayPortProtocols["88"] = nil }))
+	require.Error(t, mutate(func(m *Manifest) { m.GatewayProtocols = []string{"tcp"} }))
+	require.Error(t, mutate(func(m *Manifest) {
+		m.GatewayPortsByArg = &GatewayPortsByArg{Field: "action", Values: map[string][]int{"find": {389}}}
+	}))
+	require.Error(t, mutate(func(m *Manifest) {
+		m.NetworkMode = "direct"
+		m.GatewayProtocols = nil
+	}))
+	require.Error(t, mutate(func(m *Manifest) {
+		m.GatewayPorts = nil
+	}))
+
+	cmutate := func(fn func(*Manifest)) error {
+		m := certipy
+		fn(&m)
+		return Validate(m)
+	}
+	require.Error(t, cmutate(func(m *Manifest) { m.GatewayPortsByArg.Values["ca"] = []int{445} }))
+	require.Error(t, cmutate(func(m *Manifest) { delete(m.GatewayPortsByArg.Values, "enum_ca") }))
+	require.Error(t, cmutate(func(m *Manifest) { m.GatewayPortsByArg.Field = "" }))
+	require.Error(t, cmutate(func(m *Manifest) { m.GatewayPortsByArg.Values["find"] = []int{389, 389} }))
+	require.Error(t, cmutate(func(m *Manifest) { m.GatewayPorts = []int{88} }))
+}
+
+func TestAPTWrappersMatchBuilderArgv(t *testing.T) {
+	bh, ok := Get("bloodhound_collect")
+	require.True(t, ok)
+	argv, err := bh.BuildArgs(json.RawMessage(`{"domain":"corp.example","credential_ref":"c"}`))
+	require.NoError(t, err)
+	opIndex := -1
+	for i, arg := range argv {
+		if arg == "-op" {
+			opIndex = i
+		}
+		require.NotEqual(t, "--op", arg)
+	}
+	require.NotEqual(t, -1, opIndex)
+	require.Equal(t, "/work/out/bh", argv[opIndex+1])
+
+	certipy, ok := Get("certipy_action")
+	require.True(t, ok)
+	argv, err = certipy.BuildArgs(json.RawMessage(`{"action":"find","target":"10.20.30.40","credential_ref":"c"}`))
+	require.NoError(t, err)
+	require.Equal(t, []string{
+		"/opt/venv/bin/certipy", "find",
+		"-u", "{{RT_CRED_USER}}@{{RT_CRED_DOMAIN}}",
+		"-p", "{{RT_CRED_PASSWORD}}",
+		"-target", "10.20.30.40",
+		"-dc-ip", "10.20.30.40",
+		"-json", "-output", "/work/out/certipy",
+	}, argv)
+	require.NotContains(t, argv, "-stdout")
+
+	wrapper, err := os.ReadFile(filepath.Join("..", "..", "docker", "certipy-wrapper.py"))
+	require.NoError(t, err)
+	require.Contains(t, string(wrapper), `FIXED_OUTPUT = "/work/out/certipy"`)
+	require.Contains(t, string(wrapper), `RELATIVE_OUTPUT = "certipy"`)
+}
+
+func TestAPTWrappersPythonContractIntegration(t *testing.T) {
+	if os.Getenv("RT_APT_WRAPPER_INTEGRATION") != "1" {
+		t.Skip("set RT_APT_WRAPPER_INTEGRATION=1 to load pinned wrapper modules with python3")
+	}
+	python, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("python3 is not available in this test image")
+	}
+	bloodhound, ok := Get("bloodhound_collect")
+	require.True(t, ok)
+	bhArgv, err := bloodhound.BuildArgs(json.RawMessage(`{"domain":"corp.example","credential_ref":"c","collection":"All","zip":true}`))
+	require.NoError(t, err)
+	bhPath, err := filepath.Abs(filepath.Join("..", "..", "docker", "bloodhound-collect.py"))
+	require.NoError(t, err)
+	script := `
+import importlib.util, json, sys
+spec = importlib.util.spec_from_file_location("wrapper", sys.argv[1])
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+real, want_zip, collection = module.parse_args(json.loads(sys.argv[2]))
+print(json.dumps({"real": real, "zip": want_zip, "collection": collection}))
+`
+	out, err := exec.Command(python, "-c", script, bhPath, mustJSON(t, bhArgv)).CombinedOutput()
+	require.NoError(t, err, string(out))
+	var parsed struct {
+		Real       []string `json:"real"`
+		Zip        bool     `json:"zip"`
+		Collection string   `json:"collection"`
+	}
+	require.NoError(t, json.Unmarshal(out, &parsed))
+	require.True(t, parsed.Zip)
+	require.Equal(t, "All", parsed.Collection)
+	require.Contains(t, parsed.Real, "-op")
+
+	certipy, ok := Get("certipy_action")
+	require.True(t, ok)
+	certipyArgv, err := certipy.BuildArgs(json.RawMessage(`{"action":"find","target":"10.20.30.40","credential_ref":"c"}`))
+	require.NoError(t, err)
+	certipyPath, err := filepath.Abs(filepath.Join("..", "..", "docker", "certipy-wrapper.py"))
+	require.NoError(t, err)
+	script = `
+import importlib.util, json, sys
+spec = importlib.util.spec_from_file_location("wrapper", sys.argv[1])
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+rewritten, changed = module.rewrite_args(json.loads(sys.argv[2]))
+print(json.dumps({"argv": rewritten, "changed": changed}))
+`
+	out, err = exec.Command(python, "-c", script, certipyPath, mustJSON(t, certipyArgv)).CombinedOutput()
+	require.NoError(t, err, string(out))
+	var copied struct {
+		Argv    []string `json:"argv"`
+		Changed bool     `json:"changed"`
+	}
+	require.NoError(t, json.Unmarshal(out, &copied))
+	require.True(t, copied.Changed)
+	require.Contains(t, copied.Argv, "-output")
+	require.Contains(t, copied.Argv, "certipy")
+}
+
+func mustJSON(t *testing.T, value any) string {
+	t.Helper()
+	data, err := json.Marshal(value)
+	require.NoError(t, err)
+	return string(data)
+}
+
+func TestAPTDockerCertipyFindSmokeContract(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("..", "..", "docker", "apt-tools.Dockerfile"))
+	require.NoError(t, err)
+	dockerfile := string(data)
+	for _, want := range []string{
+		`certipy find -h 2>&1 | grep -q -- "-json"`,
+		`certipy find -h 2>&1 | grep -q -- "-output"`,
+		`certipy find -h 2>&1 | grep -q -- "-target"`,
+		`certipy find -h 2>&1 | grep -q -- "-dc-ip"`,
+		`certipy find -h 2>&1 | grep -q -- "-vulnerable"`,
+		`certipy-find-fixed-flags-ok`,
+		`certipy auth -h 2>&1 | grep -q -- "-no-save"`,
+		`certipy-auth-fixed-flags-ok`,
+	} {
+		require.Contains(t, dockerfile, want)
+	}
 }
 
 func TestAPTPolicyApprovalAndRolesMatrix(t *testing.T) {
