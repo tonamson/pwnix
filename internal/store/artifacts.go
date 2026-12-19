@@ -96,30 +96,30 @@ func (s *Store) DeleteArtifactIfUnreferenced(ctx context.Context, artifactID str
 	if artifactID == "" {
 		return false, nil
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
+	deleted := false
+	err := s.WithImmediateTx(ctx, func(conn *sql.Conn) error {
+		var exists int
+		if err := conn.QueryRowContext(ctx, `SELECT COUNT(*) FROM artifacts WHERE id=?`, artifactID).Scan(&exists); err != nil {
+			return err
+		}
+		if exists == 0 {
+			return nil
+		}
+		referenced, err := kbArtifactReferencedTx(ctx, conn, artifactID)
+		if err != nil {
+			return err
+		}
+		if referenced {
+			return nil
+		}
+		if _, err := conn.ExecContext(ctx, `DELETE FROM artifacts WHERE id=?`, artifactID); err != nil {
+			return err
+		}
+		deleted = true
+		return nil
+	})
 	if err != nil {
 		return false, err
 	}
-	defer tx.Rollback()
-	var exists int
-	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM artifacts WHERE id=?`, artifactID).Scan(&exists); err != nil {
-		return false, err
-	}
-	if exists == 0 {
-		return false, nil
-	}
-	referenced, err := kbArtifactReferencedTx(ctx, tx, artifactID)
-	if err != nil {
-		return false, err
-	}
-	if referenced {
-		return false, nil
-	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM artifacts WHERE id=?`, artifactID); err != nil {
-		return false, err
-	}
-	if err := tx.Commit(); err != nil {
-		return false, err
-	}
-	return true, nil
+	return deleted, nil
 }

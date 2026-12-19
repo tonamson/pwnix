@@ -328,42 +328,46 @@ func (s *Store) DeleteKBEntry(ctx context.Context, cveID string) error {
 	if cveID == "" {
 		return ErrNotFound
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-
-	artifactIDs, err := kbArtifactIDsTx(ctx, tx, cveID)
-	if err != nil {
-		return err
-	}
-	res, err := tx.ExecContext(ctx, `DELETE FROM kb_cves WHERE cve_id=?`, cveID)
-	if err != nil {
-		return err
-	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return ErrNotFound
-	}
-	for _, id := range artifactIDs {
-		referenced, err := kbArtifactReferencedTx(ctx, tx, id)
+	return s.WithImmediateTx(ctx, func(conn *sql.Conn) error {
+		artifactIDs, err := kbArtifactIDsTx(ctx, conn, cveID)
 		if err != nil {
 			return err
 		}
-		if !referenced {
-			if _, err := tx.ExecContext(ctx, `DELETE FROM artifacts WHERE id=?`, id); err != nil {
+		res, err := conn.ExecContext(ctx, `DELETE FROM kb_cves WHERE cve_id=?`, cveID)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return ErrNotFound
+		}
+		for _, id := range artifactIDs {
+			referenced, err := kbArtifactReferencedTx(ctx, conn, id)
+			if err != nil {
 				return err
 			}
+			if !referenced {
+				if _, err := conn.ExecContext(ctx, `DELETE FROM artifacts WHERE id=?`, id); err != nil {
+					return err
+				}
+			}
 		}
-	}
-	return tx.Commit()
+		return nil
+	})
+}
+
+// txQueryer is the shared subset of *sql.Tx and *sql.Conn used by KB helpers so
+// the same SQL can run inside deferred or immediate write transactions.
+type txQueryer interface {
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
 }
 
 // kbArtifactReferencedTx reports whether an artifact ID is still referenced by
 // any remaining KB row or by an external run/case/graph table. JSON columns are
 // scanned only when json_valid() succeeds so malformed legacy JSON is treated
 // as no reference rather than aborting deletion.
-func kbArtifactReferencedTx(ctx context.Context, tx *sql.Tx, artifactID string) (bool, error) {
+func kbArtifactReferencedTx(ctx context.Context, tx txQueryer, artifactID string) (bool, error) {
 	var referenced int
 	err := tx.QueryRowContext(ctx, `
 		SELECT
@@ -391,7 +395,7 @@ func kbArtifactReferencedTx(ctx context.Context, tx *sql.Tx, artifactID string) 
 	return referenced != 0, nil
 }
 
-func kbArtifactIDsTx(ctx context.Context, tx *sql.Tx, cveID string) ([]string, error) {
+func kbArtifactIDsTx(ctx context.Context, tx txQueryer, cveID string) ([]string, error) {
 	rows, err := tx.QueryContext(ctx, `
 		SELECT artifact_id FROM kb_sources WHERE cve_id=? AND artifact_id<>''
 		UNION
@@ -619,29 +623,26 @@ func (s *Store) ListKBSources(ctx context.Context, cveID string) ([]domain.KBSou
 // DeleteKBSource removes a source; dependent writeups/PoCs cascade via FK and
 // the parent entry's has_poc/has_writeup flags plus FTS index are refreshed.
 func (s *Store) DeleteKBSource(ctx context.Context, id string) error {
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	var cveID string
-	err = tx.QueryRowContext(ctx, `SELECT cve_id FROM kb_sources WHERE id=?`, id).Scan(&cveID)
-	if errors.Is(err, sql.ErrNoRows) {
-		return ErrNotFound
-	}
-	if err != nil {
-		return err
-	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM kb_sources WHERE id=?`, id); err != nil {
-		return err
-	}
-	if _, err := tx.ExecContext(ctx, `UPDATE kb_cves SET
-		has_poc = CASE WHEN EXISTS (SELECT 1 FROM kb_pocs WHERE cve_id=kb_cves.cve_id) THEN 1 ELSE 0 END,
-		has_writeup = CASE WHEN EXISTS (SELECT 1 FROM kb_writeups WHERE cve_id=kb_cves.cve_id) THEN 1 ELSE 0 END
-		WHERE cve_id=?`, cveID); err != nil {
-		return err
-	}
-	return tx.Commit()
+	return s.WithImmediateTx(ctx, func(conn *sql.Conn) error {
+		var cveID string
+		err := conn.QueryRowContext(ctx, `SELECT cve_id FROM kb_sources WHERE id=?`, id).Scan(&cveID)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+		if _, err := conn.ExecContext(ctx, `DELETE FROM kb_sources WHERE id=?`, id); err != nil {
+			return err
+		}
+		if _, err := conn.ExecContext(ctx, `UPDATE kb_cves SET
+			has_poc = CASE WHEN EXISTS (SELECT 1 FROM kb_pocs WHERE cve_id=kb_cves.cve_id) THEN 1 ELSE 0 END,
+			has_writeup = CASE WHEN EXISTS (SELECT 1 FROM kb_writeups WHERE cve_id=kb_cves.cve_id) THEN 1 ELSE 0 END
+			WHERE cve_id=?`, cveID); err != nil {
+			return err
+		}
+		return nil
+	})
 }
 
 const kbWriteupCols = `id, cve_id, source_id, title, summary, language, extracted_steps_json, artifact_id, sha256, created_at`
