@@ -114,30 +114,44 @@ func TestAPTHelperFilesMatchEmbeddedAndPinnedImage(t *testing.T) {
 		require.Contains(t, strings.Join(aptToolsExpectedPaths, "\n"), "/opt/rt/licenses/"+name)
 	}
 
+	require.Contains(t, repoDockerfile, "certipy auth -h 2>&1 | grep -q -- \"-no-save\"")
+	require.Contains(t, repoDockerfile, "certipy auth -h 2>&1 | grep -q -- \"-no-hash\"")
+	require.Contains(t, repoDockerfile, "certipy-auth-fixed-flags-ok")
+	require.NotContains(t, repoDockerfile, "certipy-auth-json-flags")
+
 	// Helper contracts remain fixed and secret-safe at the source level.
 	require.Contains(t, aptHelperWinRMPS, `--script-b64`)
 	require.Contains(t, aptHelperWinRMPS, `transport="ntlm"`)
 	require.Contains(t, aptHelperWinRMPS, "MAX_SCRIPT_BYTES = 4096")
+	require.Contains(t, aptHelperWinRMPS, `node.tag.rsplit("}", 1)[-1] == "S"`)
+	require.NotContains(t, aptHelperWinRMPS, "root.iter(\"S\")")
 	require.Contains(t, aptHelperWinRMPS, "run_ps")
 	require.Contains(t, aptHelperWinRMPS, "http://%s:%d/wsman")
 	require.NotContains(t, aptHelperWinRMPS, "print(sys.argv)")
+	require.NotContains(t, aptHelperWinRMPS, "tempfile.mkdtemp")
 	require.Contains(t, aptHelperImpacketSMBCLIENTLS, "SMBConnection")
 	require.Contains(t, aptHelperImpacketSMBCLIENTLS, "listPath")
 	require.NotContains(t, aptHelperImpacketSMBCLIENTLS, ".getFile(")
 	require.NotContains(t, aptHelperImpacketSMBCLIENTLS, ".putFile(")
 	require.NotContains(t, aptHelperImpacketSMBCLIENTLS, ".deleteFile(")
 	require.Contains(t, aptHelperImpacketSMBCLIENTLS, "/work/.rt/cred.json")
-	require.Contains(t, aptHelperKerbruteRun, `--threads 1 --delay "$delay_ms"`)
+	require.Contains(t, aptHelperKerbruteRun, `--threads 1 --delay "$delay_ms" -- "$users"`)
 	require.Contains(t, aptHelperKerbruteRun, `1000 / rate`)
 	require.Contains(t, aptHelperKerbruteRun, "/work/data/")
 	require.Contains(t, aptHelperKerbruteRun, "passwordspray")
 	require.Contains(t, aptHelperKerbruteRun, "timeout")
+	require.Contains(t, aptHelperKerbruteRun, "redact_value_clean")
+	require.Contains(t, aptHelperKerbruteRun, `redact_stream < "$tmpdir/stdout" | sanitize_stream`)
 	require.Contains(t, aptHelperCertipyAuth, `"auth"`)
 	require.Contains(t, aptHelperCertipyAuth, `"-pfx"`)
 	require.Contains(t, aptHelperCertipyAuth, `"-password"`)
 	require.Contains(t, aptHelperCertipyAuth, `"-dc-ip"`)
-	require.Contains(t, aptHelperCertipyAuth, `"-stdout"`)
-	require.Contains(t, aptHelperCertipyAuth, `"-json"`)
+	require.Contains(t, aptHelperCertipyAuth, `"-no-save"`)
+	require.Contains(t, aptHelperCertipyAuth, `"-no-hash"`)
+	require.NotContains(t, aptHelperCertipyAuth, `"-stdout"`)
+	require.NotContains(t, aptHelperCertipyAuth, `"-json"`)
+	require.Contains(t, aptHelperCertipyAuth, "NT_HASH_RE")
+	require.Contains(t, aptHelperCertipyAuth, "sanitize_error_lines")
 	require.Contains(t, aptHelperCertipyAuth, "shutil.rmtree")
 
 	// No conflicting APT image names are registered or referenced by manifests.
@@ -212,6 +226,8 @@ func TestEnsureToolImageRoutesAPTImage(t *testing.T) {
 
 // TestAPTToolImagesBuildLive is the U2 gated real-dind build and helper smoke.
 // It is skipped unless RT_APT_IMAGE_LIVE=1; it never fakes a pin or success.
+// It builds a unique temporary tag from the current embedded context so the
+// shared canonical rt-tools-apt:local tag is never removed or disturbed.
 func TestAPTToolImagesBuildLive(t *testing.T) {
 	if os.Getenv("RT_APT_IMAGE_LIVE") != "1" {
 		t.Skip("SKIP: RT_APT_IMAGE_LIVE not set; real dind APT image build not requested")
@@ -229,12 +245,18 @@ func TestAPTToolImagesBuildLive(t *testing.T) {
 	defer cancel()
 	require.NoError(t, client.Ping(ctx))
 
-	// The live test must exercise this Dockerfile, not an older cached
-	// rt-tools-apt:local left in a shared dind data volume. Force the tag to be
-	// removed, then let EnsureToolImage rebuild it from the embedded context.
-	require.NoError(t, removeDindImage(ctx, host, "rt-tools-apt:local"))
+	spec, ok := LookupToolImage("rt-tools-apt:local")
+	require.True(t, ok)
+	tempRef := fmt.Sprintf("rt-tools-apt-live-%d:local", time.Now().UnixNano())
+	tempSpec := spec
+	tempSpec.ImageRef = tempRef
 	m := NewManager(client, t.TempDir())
-	require.NoError(t, m.EnsureToolImage(ctx, "rt-tools-apt:local"))
+	require.NoError(t, m.ensureRegisteredToolImage(ctx, client, tempSpec))
+	t.Cleanup(func() {
+		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cleanupCancel()
+		_ = removeDindImage(cleanupCtx, host, tempRef)
+	})
 
 	paths := strings.Join(aptToolsExpectedPaths, " ")
 	smoke := fmt.Sprintf(`set -eu
@@ -254,6 +276,8 @@ evil-winrm --version 2>&1 | grep -q "4.1"
 certipy auth -h 2>&1 | grep -q -- "-pfx"
 certipy auth -h 2>&1 | grep -q -- "-password"
 certipy auth -h 2>&1 | grep -q -- "-dc-ip"
+certipy auth -h 2>&1 | grep -q -- "-no-save"
+certipy auth -h 2>&1 | grep -q -- "-no-hash"
 /opt/rt/bin/rt-winrm-ps.py --help >/dev/null
 /opt/rt/bin/rt-impacket-smbclient-ls.py --help >/dev/null
 /opt/rt/bin/rt-kerbrute-run.sh --help >/dev/null
@@ -268,30 +292,103 @@ grep -q '"error"' /tmp/rt-smb-error.json
 if /opt/rt/bin/rt-certipy-auth.py --target 127.0.0.1 --pfx /work/.rt/cert.pfx --cred-file /work/.rt/cred.json --json >/tmp/rt-certipy-error.json; then exit 1; fi
 grep -q '"error"' /tmp/rt-certipy-error.json
 if /opt/rt/bin/rt-kerbrute-run.sh userenum --domain lab.rt --dc 127.0.0.1 --rate 1 --users /etc/passwd >/tmp/rt-kerbrute-error.json 2>&1; then exit 1; fi
+python3 - <<'PY'
+import runpy
+g = runpy.run_path("/opt/rt/bin/rt-winrm-ps.py")
+xml = '#< CLIXML\n<Objs Version="1.1.0.1" xmlns="http://schemas.microsoft.com/powershell/2004/04"><S S="Error">first line</S><S S="Error">second line</S></Objs>'
+out = g["sanitize_text"](xml)
+assert "first line" in out and "second line" in out and "Objs" not in out, out
+print("apt-clixml-ok")
+PY
+mkdir -p /work/data/bin /work/out /work/.rt
+cat > /work/data/bin/kerbrute <<'STUB'
+#!/bin/sh
+seen=0
+for arg in "$@"; do
+  if [ "$arg" = "--" ]; then seen=1; continue; fi
+  if [ "$seen" = "0" ]; then
+    case "$arg" in
+      --output=*|--user-as-pass) echo "FLAG-LEAK: $arg" >&2; exit 9 ;;
+    esac
+  fi
+done
+echo KERBRUTE-BEGIN >> /work/out/kerbrute-argv.txt
+for arg in "$@"; do echo "$arg" >> /work/out/kerbrute-argv.txt; done
+echo KERBRUTE-END >> /work/out/kerbrute-argv.txt
+last=""
+for arg in "$@"; do last=$arg; done
+echo "stub password=$last"
+exit 0
+STUB
+chmod 0755 /work/data/bin/kerbrute
+echo alice > /work/data/users.txt
+{ echo '--output=/work/out/pwned'; echo '--user-as-pass'; printf 'Sup3rSecret\tTail\n'; } > /work/data/passwords.txt
+PATH=/work/data/bin:$PATH /opt/rt/bin/rt-kerbrute-run.sh passwordspray --domain lab.rt --dc 10.10.0.5 --rate 50 --users /work/data/users.txt --passwords /work/data/passwords.txt > /work/out/kerbrute.stdout 2>/work/out/kerbrute.stderr
+test ! -e /work/out/pwned
+test "$(grep -c '^--$' /work/out/kerbrute-argv.txt)" -eq 3
+test "$(grep -c '^--output=/work/out/pwned$' /work/out/kerbrute-argv.txt)" -eq 1
+test "$(grep -c '^--user-as-pass$' /work/out/kerbrute-argv.txt)" -eq 1
+if grep -q 'Sup3rSecret' /work/out/kerbrute.stdout /work/out/kerbrute.stderr; then exit 1; fi
+echo apt-kerbrute-terminator-ok
+mkdir -p /work/stub
+cat > /work/stub/certipy <<'STUB'
+#!/bin/sh
+echo CERTIPY-ARGS >> /work/out/certipy-args.txt
+for arg in "$@"; do echo "$arg" >> /work/out/certipy-args.txt; done
+if [ "${CERTIPY_STUB_MODE:-fail}" = "success" ]; then
+  echo "[*] Got TGT"
+  exit 0
+fi
+echo "Got hash for 'user@LAB': aad3b435b51404eeaad3b435b51404ee:0123456789abcdef0123456789abcdef" >&2
+echo "[-] Authentication failed for 'user'" >&2
+exit 1
+STUB
+chmod 0755 /work/stub/certipy
+echo 'dummy-pfx' > /work/.rt/cert.pfx
+echo '{"kind":"certificate","cert_password":"PfxPass!"}' > /work/.rt/cred.json
+if PATH=/work/stub:$PATH CERTIPY_STUB_MODE=fail /opt/rt/bin/rt-certipy-auth.py --target 10.10.0.5 --pfx /work/.rt/cert.pfx --cred-file /work/.rt/cred.json --json > /work/out/certipy-fail.json; then exit 1; fi
+grep -q 'Authentication failed' /work/out/certipy-fail.json
+if grep -q '0123456789abcdef' /work/out/certipy-fail.json; then exit 1; fi
+if grep -q 'aad3b435b51404ee' /work/out/certipy-fail.json; then exit 1; fi
+if grep -q 'PfxPass!' /work/out/certipy-fail.json; then exit 1; fi
+grep -q -- '-no-save' /work/out/certipy-args.txt
+grep -q -- '-no-hash' /work/out/certipy-args.txt
+grep -q -- '-password' /work/out/certipy-args.txt
+grep -q -- 'PfxPass!' /work/out/certipy-args.txt
+: > /work/out/certipy-args.txt
+echo '{"kind":"certificate"}' > /work/.rt/cred.json
+PATH=/work/stub:$PATH CERTIPY_STUB_MODE=success /opt/rt/bin/rt-certipy-auth.py --target 10.10.0.5 --pfx /work/.rt/cert.pfx --cred-file /work/.rt/cred.json --json > /work/out/certipy-ok.json
+grep -q '"status": "success"' /work/out/certipy-ok.json
+if grep -q -- '-password' /work/out/certipy-args.txt; then exit 1; fi
+grep -q -- '-no-save' /work/out/certipy-args.txt
+grep -q -- '-no-hash' /work/out/certipy-args.txt
+echo apt-certipy-fixed-flags-ok
 printf 'VERSION nmap: '; nmap --version 2>&1 | head -n 1
 printf 'VERSION nxc: '; nxc --version 2>&1 | head -n 1
 printf 'VERSION certipy: '; certipy --version 2>&1 | head -n 1
 printf 'VERSION kerbrute: '; kerbrute version 2>&1 | grep '^Version:' | head -n 1
 printf 'VERSION evil-winrm: '; evil-winrm --version 2>&1 | head -n 1
 printf 'VERSION pywinrm: '; python3 -c 'import winrm; print(winrm.__version__)'
-if certipy auth -h 2>&1 | grep -q -- "-stdout"; then echo "certipy-auth-json-flags: present"; else echo "certipy-auth-json-flags: absent-pinned-5.1.0"; fi
 echo apt-live-build-smoke-ok`, paths)
 
 	pids := int64(256)
 	name := fmt.Sprintf("rt-tools-apt-live-%d", time.Now().UnixNano())
 	id, err := client.ContainerCreate(ctx, name, dind.ContainerSpec{
-		Image:          "rt-tools-apt:local",
+		Image:          tempRef,
 		Cmd:            []string{"/bin/sh", "-c", smoke},
 		User:           "65532:65532",
 		WorkingDir:     "/work",
 		ReadOnlyRootfs: true,
-		Tmpfs:          map[string]string{"/tmp": "rw,noexec,nosuid,size=64m"},
-		Memory:         768 * 1024 * 1024,
-		PidsLimit:      &pids,
-		NanoCPUs:       750_000_000,
-		CapDrop:        []string{"ALL"},
-		SecurityOpt:    []string{"no-new-privileges"},
-		NetworkMode:    "none",
+		Tmpfs: map[string]string{
+			"/tmp":  "rw,noexec,nosuid,size=64m",
+			"/work": "rw,nosuid,exec,size=32m,mode=1777",
+		},
+		Memory:      768 * 1024 * 1024,
+		PidsLimit:   &pids,
+		NanoCPUs:    750_000_000,
+		CapDrop:     []string{"ALL"},
+		SecurityOpt: []string{"no-new-privileges"},
+		NetworkMode: "none",
 	})
 	require.NoError(t, err)
 	t.Cleanup(func() {
@@ -309,18 +406,22 @@ echo apt-live-build-smoke-ok`, paths)
 	combined := string(stdout) + "\n" + string(stderr)
 	for _, want := range []string{
 		"65532", "Nmap version 7.97", "apt-python-imports-ok",
-		"apt-u2-helpers-ok", "Certipy v5.1.0", "apt-live-build-smoke-ok",
+		"apt-u2-helpers-ok", "apt-clixml-ok", "apt-kerbrute-terminator-ok",
+		"apt-certipy-fixed-flags-ok", "Certipy v5.1.0", "apt-live-build-smoke-ok",
 	} {
 		require.Contains(t, combined, want)
 	}
+	require.NotContains(t, combined, "Sup3rSecret")
+	require.NotContains(t, combined, "0123456789abcdef0123456789abcdef")
+	require.NotContains(t, combined, "aad3b435b51404eeaad3b435b51404ee")
 	versionLines := make([]string, 0, 6)
 	for _, line := range strings.Split(combined, "\n") {
-		if strings.HasPrefix(line, "VERSION ") || strings.HasPrefix(line, "certipy-auth-json-flags:") {
+		if strings.HasPrefix(line, "VERSION ") {
 			versionLines = append(versionLines, strings.TrimSpace(line))
 		}
 	}
 	require.NotEmpty(t, versionLines)
-	t.Logf("actual pinned APT image versions/flags: %s", strings.Join(versionLines, " | "))
+	t.Logf("actual pinned APT image versions: %s", strings.Join(versionLines, " | "))
 }
 
 // removeDindImage deletes a tag through the Docker Engine API so the gated live

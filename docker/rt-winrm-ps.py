@@ -26,11 +26,8 @@ import base64
 import binascii
 import inspect
 import json
-import os
 import re
-import shutil
 import sys
-import tempfile
 import threading
 from xml.etree import ElementTree
 
@@ -107,10 +104,14 @@ def _strip_clixml(text):
     except ElementTree.ParseError:
         return stripped
     parts = []
-    for node in root.iter("S"):
-        text_part = "".join(node.itertext())
-        if text_part:
-            parts.append(text_part)
+    for node in root.iter():
+        # PowerShell CLIXML declares the default namespace on <Objs>; matching
+        # only node.tag == "S" misses every real <S> element. Match the local
+        # name so namespaced and nested CLIXML entries are both stripped.
+        if node.tag.rsplit("}", 1)[-1] == "S":
+            text_part = "".join(node.itertext())
+            if text_part:
+                parts.append(text_part)
     if not parts:
         return stripped
     return "\n".join(parts)
@@ -216,7 +217,6 @@ def main(argv):
     args = parser.parse_args(argv)
 
     password = args.password
-    tempdir = None
     try:
         host = validate_host(args.host)
         port = validate_port(args.port)
@@ -226,13 +226,6 @@ def main(argv):
         if len(password) > 4096 or CONTROL_RE.search(password) or "\x00" in password:
             raise HelperError("invalid password")
         script = decode_script(args.script_b64)
-
-        # Kept for parity with the helper contract: pywinrm may create transient
-        # runtime files and the sandbox always provides a writable /tmp tmpfs.
-        try:
-            tempdir = tempfile.mkdtemp(prefix="rt-winrm-", dir="/tmp")
-        except OSError:
-            tempdir = None
 
         response = run_winrm(host, args.user, password, port, script)
         payload = build_payload(response, password)
@@ -248,9 +241,6 @@ def main(argv):
             message += ": " + detail
         sys.stdout.write(json.dumps(error_payload(message, password), ensure_ascii=True) + "\n")
         return 1
-    finally:
-        if tempdir:
-            shutil.rmtree(tempdir, ignore_errors=True)
 
 
 if __name__ == "__main__":

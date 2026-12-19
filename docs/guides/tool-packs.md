@@ -39,10 +39,10 @@ non-empty where applicable.
 Deferrals that are **documented in shipped manifests** rather than skipped
 manifests:
 
-- Nmap NSE: only the six allowlisted scripts are installed (`http-title`,
-  `http-headers`, `smb-os-discovery`, `smb-security-mode`, `ldap-rootdse`,
-  `ssl-cert`); optional `vulners` (needs API key) and `vulscan` (GPL-3.0
-  offline CSV not bundled) are excluded.
+- Nmap NSE: only the eight allowlisted scripts are installed (`http-title`,
+  `http-headers`, `smb-os-discovery`, `smb-security-mode`, `smb2-security-mode`,
+  `ldap-rootdse`, `ssl-cert`, `krb5-enum-users`); optional `vulners` (needs API key)
+  and `vulscan` (GPL-3.0 offline CSV not bundled) are excluded.
 - Certipy: action allowlist v1 is `find` only. `req`/PFX/private-key material
   and ccache are deferred until V2 vault support and are never collected.
 - Kerbrute: action allowlist v1 is `userenum` only. `passwordspray` is deferred
@@ -60,7 +60,7 @@ All shipped manifests carry `requires_approval: true`, mandatory
 
 | Tool / manifest | Pack | License | Verified manifest `license_note` | `attack_technique_ids` |
 |---|---|---|---|---|
-| `nmap_scan` | `apt-internal` | `Nmap Public Source License` | NPSL 0.95 (GPLv2-derived); internal-only, not redistributed by default; upstream NPSL notice bundled in rt-tools-apt:local at /usr/share/licenses/rt-tools-apt/nmap-NPSL.txt. The curated six-script subset only is installed; vulners (requires API key) and vulscan (GPL-3.0 offline CSV not bundled) are excluded. | `T1046`, `T1595` |
+| `nmap_scan` | `apt-internal` | `Nmap Public Source License` | NPSL 0.95 (GPLv2-derived); internal-only, not redistributed by default; upstream NPSL notice bundled in rt-tools-apt:local at /usr/share/licenses/rt-tools-apt/nmap-NPSL.txt. The curated eight-script subset only is installed; vulners (requires API key) and vulscan (GPL-3.0 offline CSV not bundled) are excluded. | `T1046`, `T1595` |
 | `impacket_action` | `apt-internal` | `Apache-2.0 (modified)` | Upstream Impacket LICENSE is a slightly modified Apache Software License; internal-only, not redistributed; upstream Impacket LICENSE bundled in rt-tools-apt:local at /usr/share/licenses/rt-tools-apt/impacket-LICENSE.txt. | `T1003.006`, `T1558.003`, `T1021.002`, `T1047` |
 | `bloodhound_collect` | `apt-internal` | `MIT` | BloodHound.py 1.9.0 is MIT; BloodHound core is Apache-2.0; upstream BloodHound.py LICENSE bundled in rt-tools-apt:local at /usr/share/licenses/rt-tools-apt/bloodhound-LICENSE.txt. | `T1087.002`, `T1069.002`, `T1018`, `T1482` |
 | `certipy_action` | `apt-internal` | `MIT` | Certipy (certipy-ad 5.1.0) is MIT; upstream Certipy LICENSE bundled in rt-tools-apt:local at /usr/share/licenses/rt-tools-apt/certipy-LICENSE.txt. Action allowlist v1 is find only; req/PFX/private-key material and ccache outputs are deferred/excluded. | `T1649` |
@@ -98,7 +98,7 @@ manifests are credential-free.
 
 Each shipped CLI manifest's `checksum` is the real SHA-256 of its image
 Dockerfile: APT manifests
-`sha256:2906721226a1178684acf2d414f6dcabc447520a737ebc595aab9cb5db3024d7`;
+`sha256:85500570b0ba8fc30b707e3f54308c7668e79fff40f250f588225dbf6ff8bfdd`;
 Web Phase 2 manifests
 `sha256:537669044d534c6630347d4552ea3eddaabf4ae9a58dd7be27b235bb2549b244`.
 
@@ -230,7 +230,7 @@ stdout parser, and otherwise returns a sanitized snippet.
   canonicalized; duplicates are not rejected, unlike `naabu_scan`), `ports`
   (required validated port spec, max 128 chars), optional `service_detect`
   (bool), optional `scripts_ids` (array max 4, unique, enum
-  from the six installed NSE scripts above).
+  from the eight installed NSE scripts above).
 - **Fixed argv:** `/usr/bin/nmap -n -Pn -sT --reason -T3 --max-retries 2
   --host-timeout 30s -p <ports> -oX -` + optional `-sV --version-light` +
   optional `--script <comma-joined IDs>` + `--` + targets. No raw/SYN/OS
@@ -651,7 +651,7 @@ tests and match manifests.
 
 | Image ref | Dockerfile checksum (real SHA-256) | Pinned tools/versions | Build files | Real verification status |
 |---|---|---|---|---|
-| `rt-tools-apt:local` | `sha256:2906721226a1178684acf2d414f6dcabc447520a737ebc595aab9cb5db3024d7` | nmap 7.97-r0 (+ `nmap-nselibs=7.97-r0`, six curated NSE scripts); impacket 0.13.1; NetExec 1.5.1 (from pinned GitHub source tarball + oscrypto/pyNfsClient commits); certipy-ad 5.1.0; bloodhound 1.9.0; kerbrute 1.0.3 (amd64 official binary; arm64 built from pinned source with pinned Go 1.24.13-r0); evil-winrm 4.1 + 17 pinned gems; Python 3.12.16 venv; Ruby 3.4.13-r0 | `apt-build-requirements.txt`, `apt-requirements.txt`, `apt-gems.txt`, `bloodhound-collect.py`, `certipy-wrapper.py` | **Initial** Task 6 real-dind build + hardened smoke **PASS** on `linux/arm64` (130.59s, ~543 MB) for the initial Dockerfile (`sha256:33e5a217f75819147303c4afb371dc74ba1c8af07ede208f535f8a7fd73281d0`). Task 9 added fixed-path wrappers and changed the final Dockerfile/checksum to `sha256:2906721226a1178684acf2d414f6dcabc447520a737ebc595aab9cb5db3024d7`; **the final image was not rebuilt/smoke-tested in real dind** (Task 11 guarded smoke blocked before APT; optional `RT_M6_APT_SMOKE=1` not run). Rebuild from a clean/removed tag before relying on wrapper collect paths live. |
+| `rt-tools-apt:local` | `sha256:85500570b0ba8fc30b707e3f54308c7668e79fff40f250f588225dbf6ff8bfdd` | nmap 7.97-r0 (+ `nmap-nselibs=7.97-r0`, eight curated NSE scripts); impacket 0.13.1; NetExec 1.5.1 (from pinned GitHub source tarball + oscrypto/pyNfsClient commits); certipy-ad 5.1.0; bloodhound 1.9.0; kerbrute 1.0.3 (amd64 official binary; arm64 built from pinned source with pinned Go 1.24.13-r0); evil-winrm 4.1 + 17 pinned gems; pywinrm 0.5.0 + requests-ntlm 1.3.0; Python 3.12.16 venv; Ruby 3.4.13-r0 | `apt-build-requirements.txt`, `apt-requirements.txt`, `apt-gems.txt`, `bloodhound-collect.py`, `certipy-wrapper.py`, `rt-winrm-ps.py`, `rt-impacket-smbclient-ls.py`, `rt-kerbrute-run.sh`, `rt-certipy-auth.py` | U2 Task 3 extended the canonical image in place; real-dind `TestAPTToolImagesBuildLive` **PASS** on `linux/arm64` (66.41s, unique temp tag; nmap 7.97, nxc 1.5.1, certipy v5.1.0, kerbrute `Version: dev`, evil-winrm v4.1, pywinrm 0.5.0) including 8 NSE/allowlist/licenses/helper smoke. Certipy 5.1.0 `auth` lacks `-stdout`/`-json`; `rt-certipy-auth.py` uses fixed `-pfx`/optional `-password`/`-dc-ip`/`-no-save`/`-no-hash` and sanitized JSON (plan amendment). |
 | `rt-tools-web2:local` | `sha256:537669044d534c6630347d4552ea3eddaabf4ae9a58dd7be27b235bb2549b244` | naabu 2.8.0; dalfox 3.3.0; interactsh-client 1.4.1; gobuster 3.8.2; amass 5.1.3; proxify 0.0.16; gitleaks 8.30.1; trufflehog 3.100.2; WhatWeb 0.6.4 (commit `d279d93042d034f3fd29d5a893d44ccc0595d3f8`); nikto 2.6.1 (commit `d201dac320fc5187eac75e723dd07a716196ec5a`); Ruby/Perl pinned Alpine packages; 10 CLI tools (only 4 exposed by manifests) | Dockerfile only (embedded) | Task 7 host-Docker arm64 build + hardened runtime smoke **PASS** (all 10 tools versions/help/offline flags; naabu connect without libpcap); Task 10 real-dind `TestWeb2ToolImageBuildInDind` **PASS** (62.47s, rebuilt/reused with anonymous `/work` volume; `/work/out` ownership and gitleaks/nikto output writes verified). |
 | `rt-oast:local` | `sha256:5a626fcf21484743b8d25fa32ba2d2862db89b7dc56c75cb80eb219668344b86` | interactsh-server 1.4.1 (MIT) | Dockerfile only (embedded) | Task 7 host-Docker arm64 build (`rt-oast:verify`) + hardened runtime smoke **PASS** (`-version` 1.4.1, help exit 0, default run prints help and exits, uid 65532, read-only rootfs). Guarded real-dind `TestOASTImageBuildInDind` was not enabled/run (`RT_DIND_IMAGE_BUILD` unset). |
 | `rt-data:local` | `sha256:d78c67ea683e328d80972728c2ab8489983637bd013d1e0f86ac1c5f20589038` | SecLists + PayloadsAllTheThings pinned commits above; 57 dataset files | `payloads-index.py` | Task 8 real-dind build + hardened smoke **PASS** (initial ~207.5s; cached 0.79s): uid 65532, read-only rootfs, manifest, 57 files, `payloads.sha256`, licenses; `ReadDataFile` staged all 6 datasets matching catalog SHA-256. |

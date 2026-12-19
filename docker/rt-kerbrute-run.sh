@@ -211,14 +211,21 @@ sanitize_stream() {
 
 redact_stream() {
     if [ -n "${redact_value:-}" ]; then
-        RT_REDACT="$redact_value" awk '
-            BEGIN { secret = ENVIRON["RT_REDACT"] }
+        redact_value_clean=$(printf '%s' "$redact_value" | sanitize_stream)
+        RT_REDACT="$redact_value" RT_REDACT_CLEAN="$redact_value_clean" awk '
+            BEGIN { raw = ENVIRON["RT_REDACT"]; clean = ENVIRON["RT_REDACT_CLEAN"] }
             {
                 line = $0
                 out = ""
-                while (secret != "" && (idx = index(line, secret)) > 0) {
+                while (raw != "" && (idx = index(line, raw)) > 0) {
                     out = out substr(line, 1, idx - 1) "[REDACTED]"
-                    line = substr(line, idx + length(secret))
+                    line = substr(line, idx + length(raw))
+                }
+                line = out line
+                out = ""
+                while (clean != "" && (idx = index(line, clean)) > 0) {
+                    out = out substr(line, 1, idx - 1) "[REDACTED]"
+                    line = substr(line, idx + length(clean))
                 }
                 print out line
             }
@@ -230,10 +237,10 @@ redact_stream() {
 
 emit_streams() {
     if [ -s "$tmpdir/stdout" ]; then
-        sanitize_stream < "$tmpdir/stdout" | redact_stream
+        redact_stream < "$tmpdir/stdout" | sanitize_stream
     fi
     if [ -s "$tmpdir/stderr" ]; then
-        sanitize_stream < "$tmpdir/stderr" | redact_stream >&2
+        redact_stream < "$tmpdir/stderr" | sanitize_stream >&2
     fi
 }
 
@@ -255,7 +262,7 @@ run_kerbrute() {
         return 124
     fi
 
-    set -- "$subcommand" --domain "$domain" --dc "$dc" --threads 1 --delay "$delay_ms" "$users"
+    set -- "$subcommand" --domain "$domain" --dc "$dc" --threads 1 --delay "$delay_ms" -- "$users"
     if [ "$subcommand" = "passwordspray" ]; then
         set -- "$@" "$redact_value"
     fi

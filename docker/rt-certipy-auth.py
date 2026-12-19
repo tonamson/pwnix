@@ -6,18 +6,19 @@ The certipy_action auth builder always invokes this file with fixed flags:
   rt-certipy-auth.py --target <ip> --pfx /work/.rt/cert.pfx \
       --cred-file /work/.rt/cred.json --json
 
-The PFX password is read only from the staged credential JSON. The helper
-passes the runtime password to the pinned Certipy auth command through an argv
-list (never a shell), captures stdout, ignores any generated ccache path, and
-removes its private temporary working directory. It never reads or emits the
-PFX, private keys, ccache bytes, NT hashes, or Kerberos tickets.
+The PFX password is optional and is read only from the staged credential JSON;
+when absent/empty the helper omits -password so passwordless PFX material is
+supported. The helper invokes the pinned Certipy auth command with fixed,
+supported flags only:
 
-Certipy 5.1.0's auth subcommand does not implement the -stdout/-json output
-flags (they exist for the find command). The helper probes the pinned binary's
-auth help at runtime; if both flags are available it uses the JSON path,
-otherwise it uses the supported core flags and parses only non-secret status
-and account information from stdout. The Docker build smoke verifies the core
-flags that are actually required: -pfx, -password, and -dc-ip.
+  certipy auth -pfx <pfx> [-password <runtime>] -dc-ip <target> -no-save -no-hash
+
+Certipy 5.1.0's auth subcommand does not implement -stdout/-json; those flags
+are not part of the fixed auth invocation used here. This helper therefore
+emits its own sanitized JSON and never probes for or passes unsupported flags.
+-no-save and -no-hash prevent ccache/NT-hash generation. A private temporary
+working directory is always removed; the PFX, private keys, ccache paths, NT
+hashes, Kerberos tickets and raw stdout/stderr are never collected or returned.
 
 Output is one sanitized JSON object:
 
@@ -45,6 +46,7 @@ ANSI_RE = re.compile(
     r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07]*(?:\x07|\x1b\\)|[@-Z\\-_])"
 )
 CONTROL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+NT_HASH_RE = re.compile(r"\b[0-9a-fA-F]{32}(?::[0-9a-fA-F]{32})*\b")
 ACCOUNT_PATTERNS = (
     re.compile(r"Using principal:\s*'([^']+)'"),
     re.compile(r"Got hash for\s+'([^']+)'"),
@@ -71,6 +73,7 @@ def sanitize_text(value, secrets=(), limit=1024):
     text = str(value).replace("\r\n", "\n").replace("\r", "\n")
     text = ANSI_RE.sub("", text)
     text = CONTROL_RE.sub("", text)
+    text = NT_HASH_RE.sub("[REDACTED-HASH]", text)
     for secret in secrets:
         if secret:
             text = text.replace(secret, "[REDACTED]")
@@ -125,9 +128,11 @@ def read_cert_password(path):
     if not isinstance(data, dict):
         raise HelperError("credential file is not an object")
     password = data.get("cert_password", "")
-    if not isinstance(password, str) or not password:
-        raise HelperError("cert_password is required")
-    if len(password) > 4096 or CONTROL_RE.search(password) or "\x00" in password:
+    if password is None:
+        password = ""
+    if not isinstance(password, str):
+        raise HelperError("cert_password must be a string")
+    if password and (len(password) > 4096 or CONTROL_RE.search(password) or "\x00" in password):
         raise HelperError("invalid cert_password")
     return password
 
@@ -142,25 +147,6 @@ def find_certipy():
     return binary
 
 
-def certipy_auth_help(binary):
-    try:
-        completed = subprocess.run(
-            [binary, "auth", "-h"],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            timeout=15,
-            check=False,
-        )
-    except (OSError, subprocess.TimeoutExpired):
-        raise HelperError("cannot inspect certipy auth flags")
-    return sanitize_text(
-        completed.stdout.decode("utf-8", "replace")
-        + "\n"
-        + completed.stderr.decode("utf-8", "replace"),
-        limit=MAX_CRED_BYTES,
-    )
-
-
 def extract_account(text):
     for pattern in ACCOUNT_PATTERNS:
         match = pattern.search(text)
@@ -171,59 +157,40 @@ def extract_account(text):
     return None
 
 
-def parse_json_result(stdout, returncode):
-    try:
-        data = json.loads(stdout)
-    except ValueError:
-        return None
-    if not isinstance(data, dict):
-        return None
-    error_value = data.get("error")
-    if error_value is None:
-        error_value = data.get("message")
-    status_value = data.get("status")
-    account_value = None
-    for key in ("account", "username", "principal", "upn", "identity"):
-        candidate = data.get(key)
-        if isinstance(candidate, str) and candidate:
-            account_value = candidate
-            break
-    failed = bool(error_value) or (
-        isinstance(status_value, str) and status_value.lower() in ("failed", "error")
-    )
-    if returncode != 0 or failed:
-        status = "failed"
-        error = sanitize_text(error_value or "certipy auth failed")
-    else:
-        status = "success"
-        error = None
-    return {
-        "status": status,
-        "account": sanitize_text(account_value, limit=256) if account_value else None,
-        "error": error,
-    }
+def sanitize_error_lines(stdout, stderr, secrets):
+    candidates = []
+    for stream in (stdout, stderr):
+        cleaned = sanitize_text(stream, secrets, limit=MAX_CRED_BYTES)
+        for line in cleaned.splitlines():
+            text = line.strip()
+            if not text:
+                continue
+            lower = text.lower()
+            if text.startswith("[-]") or "failed" in lower or "error" in lower:
+                candidates.append(text)
+    if not candidates:
+        return "certipy auth failed"
+    return sanitize_text(candidates[-1], secrets, limit=512)
 
 
-def parse_text_result(stdout, stderr, returncode):
-    clean_stdout = sanitize_text(stdout, limit=MAX_CRED_BYTES)
+def parse_text_result(stdout, stderr, returncode, secrets):
+    clean_stdout = sanitize_text(stdout, secrets, limit=MAX_CRED_BYTES)
     account = extract_account(clean_stdout)
     succeeded = returncode == 0 and any(marker in clean_stdout for marker in SUCCESS_MARKERS)
     if succeeded:
         return {"status": "success", "account": account, "error": None}
-    error_source = stderr or stdout
-    clean_error = sanitize_text(error_source, limit=1024).strip()
-    if not clean_error:
-        clean_error = "certipy auth failed"
-    return {"status": "failed", "account": account, "error": clean_error}
+    return {
+        "status": "failed",
+        "account": account,
+        "error": sanitize_error_lines(stdout, stderr, secrets),
+    }
 
 
 def run_certipy(binary, target, pfx, cert_password):
-    help_text = certipy_auth_help(binary)
-    json_mode = "-stdout" in help_text and "-json" in help_text
-
-    args = [binary, "auth", "-pfx", pfx, "-password", cert_password, "-dc-ip", target]
-    if json_mode:
-        args.extend(["-stdout", "-json"])
+    args = [binary, "auth", "-pfx", pfx]
+    if cert_password:
+        args.extend(["-password", cert_password])
+    args.extend(["-dc-ip", target, "-no-save", "-no-hash"])
 
     tempdir = tempfile.mkdtemp(prefix="rt-certipy-", dir="/tmp")
     env = os.environ.copy()
@@ -249,16 +216,7 @@ def run_certipy(binary, target, pfx, cert_password):
 
     stdout = completed.stdout.decode("utf-8", "replace")
     stderr = completed.stderr.decode("utf-8", "replace")
-    if json_mode:
-        parsed = parse_json_result(stdout, completed.returncode)
-        if parsed is not None:
-            return parsed
-        return {
-            "status": "failed",
-            "account": None,
-            "error": "certipy auth JSON output was invalid",
-        }
-    return parse_text_result(stdout, stderr, completed.returncode)
+    return parse_text_result(stdout, stderr, completed.returncode, [cert_password])
 
 
 def main(argv):
@@ -271,6 +229,7 @@ def main(argv):
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
 
+    cert_password = ""
     try:
         target = validate_target(args.target)
         validate_resource(args.pfx, PFX_FILE, "pfx", MAX_PFX_BYTES)
@@ -284,19 +243,19 @@ def main(argv):
         payload = {
             "status": "error",
             "account": None,
-            "error": sanitize_text(str(exc)),
+            "error": sanitize_text(str(exc), [cert_password]),
         }
         sys.stdout.write(json.dumps(payload, ensure_ascii=True) + "\n")
         return 1
     except Exception as exc:
         message = "certipy auth helper failed: " + exc.__class__.__name__
-        detail = sanitize_text(str(exc))
+        detail = sanitize_text(str(exc), [cert_password])
         if detail:
             message += ": " + detail
         payload = {
             "status": "error",
             "account": None,
-            "error": sanitize_text(message),
+            "error": sanitize_text(message, [cert_password]),
         }
         sys.stdout.write(json.dumps(payload, ensure_ascii=True) + "\n")
         return 1

@@ -39,7 +39,9 @@
 #   - rt-winrm-ps.py (bounded pywinrm NTLM PowerShell runner)
 #   - rt-impacket-smbclient-ls.py (list-only Impacket SMB helper)
 #   - rt-kerbrute-run.sh (rate-limited Kerbrute wrapper)
-#   - rt-certipy-auth.py (PFX auth wrapper; no ccache/private-key collection)
+#   - rt-certipy-auth.py (PFX auth wrapper; fixed supported Certipy 5.1.0 auth
+#     flags only: -pfx, optional -password, -dc-ip, -no-save, -no-hash; auth has
+#     no -stdout/-json, so no ccache/NT-hash collection and sanitized JSON only)
 # Upstream license copies required by the U2 manifests are installed at
 # /opt/rt/licenses/{impacket,evil-winrm,netexec,certipy,bloodhound,kerbrute,nmap}
 # (plus pywinrm). The build fails if any required license file is missing.
@@ -307,7 +309,9 @@ RUN set -eux; \
     certipy auth -h 2>&1 | grep -q -- "-pfx"; \
     certipy auth -h 2>&1 | grep -q -- "-password"; \
     certipy auth -h 2>&1 | grep -q -- "-dc-ip"; \
-    if certipy auth -h 2>&1 | grep -q -- "-stdout"; then certipy auth -h 2>&1 | grep -q -- "-json"; echo "certipy-auth-json-flags-supported"; else echo "certipy-auth-json-flags-absent-pinned-5.1.0"; fi; \
+    certipy auth -h 2>&1 | grep -q -- "-no-save"; \
+    certipy auth -h 2>&1 | grep -q -- "-no-hash"; \
+    echo "certipy-auth-fixed-flags-ok"; \
     test -x /opt/rt/bin/rt-winrm-ps.py; \
     test -x /opt/rt/bin/rt-impacket-smbclient-ls.py; \
     test -x /opt/rt/bin/rt-kerbrute-run.sh; \
