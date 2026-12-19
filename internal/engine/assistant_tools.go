@@ -178,7 +178,8 @@ func (t *assistantTools) boundedJSON(v any, max int) ([]byte, error) {
 }
 
 // redactPayload redacts every JSON string value with the turn redactor. Map
-// keys are structural and are never model-visible data, so they are preserved.
+// keys are structural and are never model-visible data, so they are preserved;
+// only list_system_logs applies key redaction to parsed log entries.
 func (t *assistantTools) redactPayload(raw []byte) ([]byte, error) {
 	if t == nil || t.redactor == nil {
 		return raw, nil
@@ -200,6 +201,28 @@ func redactJSONValue(v any, redactor *vault.Redactor) any {
 		}
 		return value
 	case map[string]any:
+		for k, item := range value {
+			value[k] = redactJSONValue(item, redactor)
+		}
+		return value
+	default:
+		return v
+	}
+}
+
+// redactJSONKeysAndValues redacts both map keys and string values. It is used
+// only for parsed system-log entries, whose field names come from log output
+// rather than the assistant's stable JSON contract.
+func redactJSONKeysAndValues(v any, redactor *vault.Redactor) any {
+	switch value := v.(type) {
+	case string:
+		return redactor.RedactString(value)
+	case []any:
+		for i := range value {
+			value[i] = redactJSONKeysAndValues(value[i], redactor)
+		}
+		return value
+	case map[string]any:
 		keys := make([]string, 0, len(value))
 		for k := range value {
 			keys = append(keys, k)
@@ -214,7 +237,7 @@ func redactJSONValue(v any, redactor *vault.Redactor) any {
 				candidate = fmt.Sprintf("%s_%d", key, i)
 			}
 			used[candidate] = true
-			out[candidate] = redactJSONValue(value[k], redactor)
+			out[candidate] = redactJSONKeysAndValues(value[k], redactor)
 		}
 		return out
 	default:

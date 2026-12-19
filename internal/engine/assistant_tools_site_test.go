@@ -53,6 +53,11 @@ func TestAssistantToolsSiteFiltersAndReaders(t *testing.T) {
 	data := payload["data"].([]any)
 	require.Len(t, data, 1)
 	require.Equal(t, "finding-1", data[0].(map[string]any)["id"])
+	payload, isErr = invokeAssistantTool(t, tools, "list_findings", `{"run_id":"run-1","status":"verified"}`)
+	require.False(t, isErr)
+	data = payload["data"].([]any)
+	require.Len(t, data, 1)
+	require.Equal(t, "finding-low", data[0].(map[string]any)["id"])
 
 	// Topology asset selection returns only that asset.
 	payload, isErr = invokeAssistantTool(t, tools, "get_topology", `{"engagement_id":"eng-1","asset_id":"asset-dc"}`)

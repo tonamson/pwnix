@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -187,4 +188,59 @@ func TestAssistantToolsSettingsAndMaskedMetadata(t *testing.T) {
 func mustJSONString(t *testing.T, v any) string {
 	t.Helper()
 	return string(mustJSON(t, v))
+}
+
+func TestAssistantToolsStructuralKeysStayStable(t *testing.T) {
+	h := newHarness(t)
+	seedAssistantSite(t, h)
+	redactor := h.eng.redactor()
+	for _, secret := range []string{"data", "id", "truncated", "secretkey"} {
+		redactor.AddSecret(secret)
+	}
+	h.eng.Redactor = redactor
+	tools := newAssistantTools(t, h)
+	tools.redactor = redactor.Clone()
+
+	raw, err := tools.redactPayload([]byte(`{"data":[{"id":"value"}],"count":0,"truncated":true}`))
+	require.NoError(t, err)
+	var payload map[string]any
+	require.NoError(t, json.Unmarshal(raw, &payload))
+	require.Contains(t, payload, "data")
+	require.Contains(t, payload, "count")
+	require.Contains(t, payload, "truncated")
+	item := payload["data"].([]any)[0].(map[string]any)
+	require.Contains(t, item, "id")
+
+	body, isErr := invokeAssistantTool(t, tools, "list_case_items", `{"run_id":"run-1"}`)
+	require.False(t, isErr)
+	require.Contains(t, body, "data")
+	require.Contains(t, body, "count")
+	require.NotContains(t, body, "[REDACTED]")
+	caseItem := body["data"].([]any)[0].(map[string]any)
+	require.Contains(t, caseItem, "id")
+	require.NotContains(t, caseItem, "[REDACTED]")
+
+	logDir := t.TempDir()
+	h.eng.LogDir = logDir
+	require.NoError(t, os.WriteFile(filepath.Join(logDir, "rtd.jsonl"),
+		[]byte(`{"level":"INFO","data":"value","id":"value","secretkey":"one","[REDACTED]":"two"}`+"\n"), 0o600))
+	logBody, isErr := invokeAssistantTool(t, tools, "list_system_logs", `{}`)
+	require.False(t, isErr)
+	require.Contains(t, logBody, "data")
+	require.Contains(t, logBody, "count")
+	entry := logBody["data"].([]any)[0].(map[string]any)
+	require.NotContains(t, entry, "data")
+	require.NotContains(t, entry, "id")
+	require.NotContains(t, entry, "secretkey")
+	require.Equal(t, 4, countRedactedKeys(entry))
+}
+
+func countRedactedKeys(entry map[string]any) int {
+	n := 0
+	for k := range entry {
+		if strings.HasPrefix(k, "[REDACTED]") {
+			n++
+		}
+	}
+	return n
 }

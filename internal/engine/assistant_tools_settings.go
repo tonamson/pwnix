@@ -629,6 +629,9 @@ func (t *assistantTools) listSystemLogs(ctx context.Context, raw json.RawMessage
 		if err := json.Unmarshal(raw, &obj); err != nil {
 			obj = wrapAssistantLogRaw(string(raw))
 		}
+		if t.redactor != nil {
+			obj = redactJSONKeysAndValues(obj, t.redactor)
+		}
 		data = append(data, obj)
 	}
 	extra := map[string]any{"file": file, "rotation": rotation, "truncated_scan": truncated}
