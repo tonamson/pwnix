@@ -63,6 +63,46 @@ func (t KnowledgeTrust) Effective() KnowledgeTrust {
 	return t
 }
 
+// Rank orders trust levels for monotonic promotion. Unknown levels rank -1.
+func (t KnowledgeTrust) Rank() int {
+	switch t.Effective() {
+	case KnowledgeTrustUntrusted:
+		return 0
+	case KnowledgeTrustDerived:
+		return 1
+	case KnowledgeTrustVerified:
+		return 2
+	}
+	return -1
+}
+
+// Knowledge visibility markers (V2 D1). Distiller-created lake items stay
+// provisional until the publish transaction flips them; provisional items are
+// not searchable, readable or exportable through the default lake reads.
+const (
+	KnowledgeVisibilityPublished   = "published"
+	KnowledgeVisibilityProvisional = "provisional"
+)
+
+// NormalizeKnowledgeVisibility maps the zero value to published and trims
+// case/whitespace. Unknown values are returned unchanged for validation.
+func NormalizeKnowledgeVisibility(v string) string {
+	v = strings.ToLower(strings.TrimSpace(v))
+	if v == "" {
+		return KnowledgeVisibilityPublished
+	}
+	return v
+}
+
+// KnowledgeVisibilityValid reports whether v is a supported visibility marker.
+func KnowledgeVisibilityValid(v string) bool {
+	switch NormalizeKnowledgeVisibility(v) {
+	case KnowledgeVisibilityPublished, KnowledgeVisibilityProvisional:
+		return true
+	}
+	return false
+}
+
 // KnowledgeItem is one entry of the knowledge lake. ContentArtifactID
 // references the encrypted content blob; Content is sanitized index text that
 // is written only to knowledge_items_fts and never persisted in
@@ -78,6 +118,7 @@ type KnowledgeItem struct {
 	Trust             KnowledgeTrust `json:"trust"`
 	SourceRef         string         `json:"source_ref"`
 	Version           int            `json:"version"`
+	Visibility        string         `json:"visibility"`
 	CreatedAt         time.Time      `json:"created_at"`
 	UpdatedAt         time.Time      `json:"updated_at"`
 	Content           string         `json:"-"`
@@ -115,6 +156,9 @@ func (k KnowledgeItem) Validate() error {
 	}
 	if k.Version < 1 {
 		return fmt.Errorf("knowledge item version must be >= 1")
+	}
+	if !KnowledgeVisibilityValid(k.Visibility) {
+		return fmt.Errorf("unknown knowledge item visibility %q", k.Visibility)
 	}
 	return validateTrajectoryString("knowledge item content", k.Content, maxKnowledgeContentLen)
 }

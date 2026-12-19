@@ -1584,3 +1584,40 @@ func TestExportKnowledgeMissingBlobGraceful(t *testing.T) {
 	_, hasContent := entry["content"]
 	require.False(t, hasContent)
 }
+
+func TestLoadKnowledgeItemsExcludesProvisional(t *testing.T) {
+	ctx := context.Background()
+	h := newExportHarness(t)
+	ingest := func(title, content, visibility string) domain.KnowledgeItem {
+		item, err := h.knowledge.Ingest(ctx, knowledge.IngestInput{
+			Kind:           domain.KnowledgeKindTechniqueNote,
+			Title:          title,
+			Content:        []byte(content),
+			ProvenanceJSON: `{"source":"test"}`,
+			LicenseNote:    "MIT",
+			Trust:          domain.KnowledgeTrustDerived,
+			Version:        1,
+			Visibility:     visibility,
+		})
+		require.NoError(t, err)
+		return item
+	}
+	published := ingest("export published", "published export marker", domain.KnowledgeVisibilityPublished)
+	provisional := ingest("export provisional", "provisional export marker", domain.KnowledgeVisibilityProvisional)
+
+	items, err := loadKnowledgeItems(ctx, h.st)
+	require.NoError(t, err)
+	require.Len(t, items, 1)
+	require.Equal(t, published.ID, items[0].ID)
+
+	require.NoError(t, h.st.PublishKnowledgeItems(ctx, []string{provisional.ID}))
+	items, err = loadKnowledgeItems(ctx, h.st)
+	require.NoError(t, err)
+	require.Len(t, items, 2)
+	seen := map[string]bool{}
+	for _, item := range items {
+		seen[item.ID] = true
+	}
+	require.True(t, seen[published.ID])
+	require.True(t, seen[provisional.ID])
+}

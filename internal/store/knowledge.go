@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -18,9 +19,9 @@ import (
 // knowledge_items write (there are no triggers), so index and table cannot
 // drift apart.
 
-const knowledgeItemCols = `id, kind, title, content_artifact_id, sha256, provenance_json, license_note, trust, source_ref, version, created_at, updated_at`
+const knowledgeItemCols = `id, kind, title, content_artifact_id, sha256, provenance_json, license_note, trust, source_ref, version, visibility, created_at, updated_at`
 
-const knowledgeItemColsAliased = `k.id, k.kind, k.title, k.content_artifact_id, k.sha256, k.provenance_json, k.license_note, k.trust, k.source_ref, k.version, k.created_at, k.updated_at`
+const knowledgeItemColsAliased = `k.id, k.kind, k.title, k.content_artifact_id, k.sha256, k.provenance_json, k.license_note, k.trust, k.source_ref, k.version, k.visibility, k.created_at, k.updated_at`
 
 const (
 	knowledgeDefaultSearchLimit = 20
@@ -29,6 +30,7 @@ const (
 
 func normalizeKnowledgeItem(k domain.KnowledgeItem) domain.KnowledgeItem {
 	k.Trust = k.Trust.Effective()
+	k.Visibility = domain.NormalizeKnowledgeVisibility(k.Visibility)
 	if strings.TrimSpace(k.ProvenanceJSON) == "" {
 		k.ProvenanceJSON = "{}"
 	}
@@ -52,10 +54,10 @@ func (s *Store) CreateKnowledgeItem(ctx context.Context, item domain.KnowledgeIt
 		return err
 	}
 	defer tx.Rollback()
-	res, err := tx.ExecContext(ctx, `INSERT INTO knowledge_items (`+knowledgeItemCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
+	res, err := tx.ExecContext(ctx, `INSERT INTO knowledge_items (`+knowledgeItemCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		item.ID, string(item.Kind), item.Title, item.ContentArtifactID, item.SHA256,
 		item.ProvenanceJSON, item.LicenseNote, string(item.Trust), item.SourceRef,
-		item.Version, formatTime(item.CreatedAt), formatTime(item.UpdatedAt))
+		item.Version, item.Visibility, formatTime(item.CreatedAt), formatTime(item.UpdatedAt))
 	if err != nil {
 		return mapConstraintErr(err)
 	}
@@ -72,10 +74,10 @@ func (s *Store) CreateKnowledgeItem(ctx context.Context, item domain.KnowledgeIt
 
 func scanKnowledgeItem(sc scanner) (domain.KnowledgeItem, error) {
 	var k domain.KnowledgeItem
-	var kind, trust, createdAt, updatedAt string
+	var kind, trust, visibility, createdAt, updatedAt string
 	if err := sc.Scan(&k.ID, &kind, &k.Title, &k.ContentArtifactID, &k.SHA256,
 		&k.ProvenanceJSON, &k.LicenseNote, &trust, &k.SourceRef, &k.Version,
-		&createdAt, &updatedAt); err != nil {
+		&visibility, &createdAt, &updatedAt); err != nil {
 		return k, err
 	}
 	k.Kind = domain.KnowledgeKind(kind)
@@ -85,6 +87,10 @@ func scanKnowledgeItem(sc scanner) (domain.KnowledgeItem, error) {
 	k.Trust = domain.KnowledgeTrust(trust).Effective()
 	if !k.Trust.Valid() {
 		return domain.KnowledgeItem{}, fmt.Errorf("stored knowledge item %s has invalid trust %q", k.ID, trust)
+	}
+	k.Visibility = domain.NormalizeKnowledgeVisibility(visibility)
+	if !domain.KnowledgeVisibilityValid(k.Visibility) {
+		return domain.KnowledgeItem{}, fmt.Errorf("stored knowledge item %s has invalid visibility %q", k.ID, visibility)
 	}
 	k.CreatedAt = parseTime(createdAt)
 	k.UpdatedAt = parseTime(updatedAt)
@@ -133,10 +139,26 @@ func buildKnowledgeFTSQuery(raw string) string {
 	return strings.Join(parts, " ")
 }
 
-// SearchKnowledgeItemsFTS returns items matching the sanitized FTS query,
-// best match first, ties broken by item ID. An empty/sanitized-empty query
-// returns an empty result. Limit defaults to 20 and is capped at 100.
+// SearchKnowledgeItemsFTS returns published items matching the sanitized FTS
+// query, best match first, ties broken by item ID. An empty/sanitized-empty
+// query returns an empty result. Limit defaults to 20 and is capped at 100.
+// Provisional (unpublished distiller) rows are never returned.
 func (s *Store) SearchKnowledgeItemsFTS(ctx context.Context, query string, limit int) ([]domain.KnowledgeItem, error) {
+	return s.searchKnowledgeItemsFTS(ctx, query, "", limit)
+}
+
+// SearchKnowledgeItemsFTSByKind is SearchKnowledgeItemsFTS restricted to one
+// knowledge kind. The kind is validated before it reaches SQL; provisional
+// rows remain invisible.
+func (s *Store) SearchKnowledgeItemsFTSByKind(ctx context.Context, query, kind string, limit int) ([]domain.KnowledgeItem, error) {
+	k := domain.KnowledgeKind(kind)
+	if !k.Valid() {
+		return nil, fmt.Errorf("unknown knowledge kind %q", kind)
+	}
+	return s.searchKnowledgeItemsFTS(ctx, query, string(k), limit)
+}
+
+func (s *Store) searchKnowledgeItemsFTS(ctx context.Context, query, kind string, limit int) ([]domain.KnowledgeItem, error) {
 	ftsQuery := buildKnowledgeFTSQuery(query)
 	if ftsQuery == "" {
 		return []domain.KnowledgeItem{}, nil
@@ -147,11 +169,17 @@ func (s *Store) SearchKnowledgeItemsFTS(ctx context.Context, query string, limit
 	if limit > knowledgeMaxSearchLimit {
 		limit = knowledgeMaxSearchLimit
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT `+knowledgeItemColsAliased+`
+	sqlText := `SELECT ` + knowledgeItemColsAliased + `
 		FROM knowledge_items_fts JOIN knowledge_items k ON k.rowid = knowledge_items_fts.rowid
-		WHERE knowledge_items_fts MATCH ?
-		ORDER BY bm25(knowledge_items_fts), k.id
-		LIMIT ?`, ftsQuery, limit)
+		WHERE knowledge_items_fts MATCH ? AND k.visibility=?`
+	args := []any{ftsQuery, domain.KnowledgeVisibilityPublished}
+	if kind != "" {
+		sqlText += ` AND k.kind=?`
+		args = append(args, kind)
+	}
+	sqlText += ` ORDER BY bm25(knowledge_items_fts), k.id LIMIT ?`
+	args = append(args, limit)
+	rows, err := s.db.QueryContext(ctx, sqlText, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -165,6 +193,135 @@ func (s *Store) SearchKnowledgeItemsFTS(ctx context.Context, query string, limit
 		out = append(out, k)
 	}
 	return out, rows.Err()
+}
+
+// PublishKnowledgeItems flips the given lake rows to visibility='published' in
+// one transaction. Every ID must exist; any missing row rolls back all flips
+// so a publish cannot expose a partial set. The distiller publish transaction
+// performs the same flip inline; this method is the reusable standalone path.
+func (s *Store) PublishKnowledgeItems(ctx context.Context, ids []string) error {
+	clean := make([]string, 0, len(ids))
+	seen := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		id = strings.TrimSpace(id)
+		if id == "" {
+			return errors.New("knowledge item id is required")
+		}
+		if seen[id] {
+			continue
+		}
+		seen[id] = true
+		clean = append(clean, id)
+	}
+	if len(clean) == 0 {
+		return nil
+	}
+	now := formatTime(s.nowUTC())
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, id := range clean {
+		res, err := tx.ExecContext(ctx, `UPDATE knowledge_items
+			SET visibility=?, updated_at=? WHERE id=?`, domain.KnowledgeVisibilityPublished, now, id)
+		if err != nil {
+			return err
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if n != 1 {
+			return fmt.Errorf("%w: knowledge item %s", ErrNotFound, id)
+		}
+	}
+	return tx.Commit()
+}
+
+// DeleteKnowledgeItem removes one lake row and its FTS entry in one
+// transaction. The encrypted content-addressed blob is intentionally retained
+// (it may be shared by other rows). Missing rows return ErrNotFound.
+func (s *Store) DeleteKnowledgeItem(ctx context.Context, id string) error {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return ErrNotFound
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `DELETE FROM knowledge_items_fts
+		WHERE rowid = (SELECT rowid FROM knowledge_items WHERE id=?)`, id); err != nil {
+		return err
+	}
+	res, err := tx.ExecContext(ctx, `DELETE FROM knowledge_items WHERE id=?`, id)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return ErrNotFound
+	}
+	return tx.Commit()
+}
+
+// UpdateKnowledgeItemTrust advances one lake row's trust monotonically
+// (untrusted -> derived -> verified) and returns the updated metadata. Equal or
+// lower targets, unknown targets and missing rows return ErrConflict or
+// ErrNotFound; the check and update run in one transaction.
+func (s *Store) UpdateKnowledgeItemTrust(ctx context.Context, id string, trust domain.KnowledgeTrust, updatedAt time.Time) (domain.KnowledgeItem, error) {
+	var zero domain.KnowledgeItem
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return zero, ErrNotFound
+	}
+	target := trust.Effective()
+	if !target.Valid() {
+		return zero, fmt.Errorf("%w: invalid knowledge trust %q", ErrConflict, trust)
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return zero, err
+	}
+	defer tx.Rollback()
+	current, err := scanKnowledgeItem(tx.QueryRowContext(ctx,
+		`SELECT `+knowledgeItemCols+` FROM knowledge_items WHERE id=?`, id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return zero, ErrNotFound
+	}
+	if err != nil {
+		return zero, err
+	}
+	if target.Rank() <= current.Trust.Rank() {
+		return zero, fmt.Errorf("%w: knowledge item %s trust %s cannot move to %s",
+			ErrConflict, id, current.Trust, target)
+	}
+	if updatedAt.IsZero() {
+		updatedAt = s.nowUTC()
+	}
+	res, err := tx.ExecContext(ctx, `UPDATE knowledge_items SET trust=?, updated_at=? WHERE id=?`,
+		string(target), formatTime(updatedAt.UTC()), id)
+	if err != nil {
+		return zero, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return zero, err
+	}
+	if n != 1 {
+		return zero, fmt.Errorf("%w: knowledge item %s", ErrConflict, id)
+	}
+	current.Trust = target
+	current.UpdatedAt = updatedAt.UTC()
+	if err := tx.Commit(); err != nil {
+		return zero, err
+	}
+	return current, nil
 }
 
 // RebuildKnowledgeFTS clears and repopulates the FTS index from

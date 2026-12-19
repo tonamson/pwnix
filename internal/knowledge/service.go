@@ -27,19 +27,21 @@ import (
 )
 
 const (
-	eventKindKnowledgeItemAdded = "knowledge_item_added"
-	eventActorIDKnowledge       = "knowledge"
-	defaultKnowledgeMediaType   = "text/plain"
-	maxMediaTypeBytes           = 255
+	eventKindKnowledgeItemAdded        = "knowledge_item_added"
+	eventKindKnowledgeItemTrustChanged = "knowledge_item_trust_changed"
+	eventActorIDKnowledge              = "knowledge"
+	defaultKnowledgeMediaType          = "text/plain"
+	maxMediaTypeBytes                  = 255
 	// maxProvenanceJSONBytes mirrors domain.maxTrajectoryJSON (64 KiB).
 	maxProvenanceJSONBytes = 64 * 1024
 	knowledgeTimeLayout    = "2006-01-02T15:04:05.000000000Z"
+	knowledgeMaxTrustNote  = 500
 
 	knowledgeDefaultListLimit = 20
 	knowledgeMaxListLimit     = 100
 )
 
-const knowledgeItemCols = `id, kind, title, content_artifact_id, sha256, provenance_json, license_note, trust, source_ref, version, created_at, updated_at`
+const knowledgeItemCols = `id, kind, title, content_artifact_id, sha256, provenance_json, license_note, trust, source_ref, version, visibility, created_at, updated_at`
 
 // IngestInput is one knowledge-lake ingest request.
 //
@@ -48,9 +50,11 @@ const knowledgeItemCols = `id, kind, title, content_artifact_id, sha256, provena
 // domain/store defaults (Version maps to domain.KnowledgeItem.Version, an int
 // >= 1, rather than the free-form string sketched in the plan). ProvenanceJSON
 // must be a JSON object and blank normalizes to "{}". MediaType defaults to
-// "text/plain" when blank. All metadata strings and the content are redacted
-// before any write; content is truncated at the BlobStore limit and the
-// sanitized stored bytes are what gets hashed and indexed.
+// "text/plain" when blank. Visibility defaults to "published"; the distiller
+// passes "provisional" so rows stay hidden until publish. All metadata strings
+// and the content are redacted before any write; content is truncated at the
+// BlobStore limit and the sanitized stored bytes are what gets hashed and
+// indexed.
 type IngestInput struct {
 	Kind           domain.KnowledgeKind
 	Title          string
@@ -61,6 +65,7 @@ type IngestInput struct {
 	Trust          domain.KnowledgeTrust
 	SourceRef      string
 	Version        int
+	Visibility     string
 }
 
 // Service ingests, searches and reads knowledge lake items. Store, Blobs and
@@ -208,6 +213,10 @@ func (s *Service) Ingest(ctx context.Context, in IngestInput) (domain.KnowledgeI
 	if !trust.Valid() {
 		return zero, fmt.Errorf("knowledge: unknown trust %q", trust)
 	}
+	visibility := domain.NormalizeKnowledgeVisibility(in.Visibility)
+	if !domain.KnowledgeVisibilityValid(visibility) {
+		return zero, fmt.Errorf("knowledge: unknown visibility %q", in.Visibility)
+	}
 
 	if strings.ContainsAny(in.MediaType, "\x00\r\n") {
 		return zero, errors.New("knowledge: media_type contains control characters")
@@ -253,6 +262,7 @@ func (s *Service) Ingest(ctx context.Context, in IngestInput) (domain.KnowledgeI
 		Trust:          trust,
 		SourceRef:      sourceRef,
 		Version:        version,
+		Visibility:     visibility,
 		CreatedAt:      now,
 		UpdatedAt:      now,
 		Content:        string(stored),
@@ -399,6 +409,108 @@ func (s *Service) Search(ctx context.Context, query string, limit int) ([]domain
 	return items, nil
 }
 
+// SearchByKind is Search restricted to one valid knowledge kind. Provisional
+// (unpublished distiller) rows are excluded by the store query.
+func (s *Service) SearchByKind(ctx context.Context, query, kind string, limit int) ([]domain.KnowledgeItem, error) {
+	if s == nil || s.Store == nil {
+		return nil, errors.New("knowledge: store is required")
+	}
+	if err := checkKnowledgeContext(ctx); err != nil {
+		return nil, err
+	}
+	k := domain.KnowledgeKind(kind)
+	if !k.Valid() {
+		return nil, fmt.Errorf("knowledge: unknown kind %q", kind)
+	}
+	items, err := s.Store.SearchKnowledgeItemsFTSByKind(ctx, query, string(k), limit)
+	if err != nil {
+		return nil, fmt.Errorf("knowledge: search by kind: %w", err)
+	}
+	if items == nil {
+		items = []domain.KnowledgeItem{}
+	}
+	return items, nil
+}
+
+// Delete removes one knowledge item and its FTS entry atomically. It operates
+// by ID regardless of visibility so provisional orphan cleanup works. The
+// encrypted content-addressed blob is retained because it may be shared.
+func (s *Service) Delete(ctx context.Context, id string) error {
+	if s == nil || s.Store == nil {
+		return errors.New("knowledge: store is required")
+	}
+	if err := checkKnowledgeContext(ctx); err != nil {
+		return err
+	}
+	if strings.TrimSpace(id) == "" {
+		return store.ErrNotFound
+	}
+	if err := s.Store.DeleteKnowledgeItem(ctx, id); err != nil {
+		return fmt.Errorf("knowledge: delete item: %w", err)
+	}
+	return nil
+}
+
+type knowledgeTrustChangedPayload struct {
+	ID   string                `json:"id"`
+	From domain.KnowledgeTrust `json:"from"`
+	To   domain.KnowledgeTrust `json:"to"`
+}
+
+// UpdateTrust promotes one knowledge item's trust monotonically
+// (untrusted -> derived -> verified). A non-empty note is required for every
+// promotion; equal/downgrade/unknown targets are rejected. The item is updated
+// by ID regardless of visibility, then knowledge_item_trust_changed is
+// appended with IDs/trust only (never the note or content).
+func (s *Service) UpdateTrust(ctx context.Context, id string, trust domain.KnowledgeTrust, note string) (domain.KnowledgeItem, error) {
+	var zero domain.KnowledgeItem
+	if s == nil || s.Store == nil {
+		return zero, errors.New("knowledge: store is required")
+	}
+	if err := checkKnowledgeContext(ctx); err != nil {
+		return zero, err
+	}
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return zero, store.ErrNotFound
+	}
+	target := trust.Effective()
+	if !target.Valid() {
+		return zero, fmt.Errorf("knowledge: unknown trust %q", trust)
+	}
+	note = strings.TrimSpace(note)
+	if note == "" {
+		return zero, errors.New("knowledge: trust promotion note is required")
+	}
+	if len(note) > knowledgeMaxTrustNote {
+		return zero, fmt.Errorf("knowledge: trust note exceeds %d bytes", knowledgeMaxTrustNote)
+	}
+	now := s.nowUTC()
+	previous, err := s.Store.GetKnowledgeItem(ctx, id)
+	if err != nil {
+		return zero, fmt.Errorf("knowledge: update trust: %w", err)
+	}
+	item, err := s.Store.UpdateKnowledgeItemTrust(ctx, id, target, now)
+	if err != nil {
+		return zero, fmt.Errorf("knowledge: update trust: %w", err)
+	}
+	payload, err := json.Marshal(knowledgeTrustChangedPayload{ID: item.ID, From: previous.Trust, To: target})
+	if err != nil {
+		return item, fmt.Errorf("knowledge: encode trust event: %w", err)
+	}
+	ev := domain.Event{
+		Ts:          now,
+		Kind:        eventKindKnowledgeItemTrustChanged,
+		ActorType:   domain.EventActorSystem,
+		ActorID:     eventActorIDKnowledge,
+		PayloadJSON: string(payload),
+	}
+	if _, err := s.Store.AppendEvent(ctx, ev); err != nil {
+		return item, fmt.Errorf("knowledge: append trust event: %w", err)
+	}
+	return item, nil
+}
+
 // Get returns the item metadata and its decrypted, redacted content blob. It
 // verifies that the stored artifact reference and sha256 agree with the blob
 // decrypted/authenticated by BlobStore.Get.
@@ -419,6 +531,9 @@ func (s *Service) Get(ctx context.Context, id string) (domain.KnowledgeItem, []b
 	item, err := s.Store.GetKnowledgeItem(ctx, id)
 	if err != nil {
 		return zero, nil, fmt.Errorf("knowledge: get item: %w", err)
+	}
+	if item.Visibility != domain.KnowledgeVisibilityPublished {
+		return zero, nil, store.ErrNotFound
 	}
 	if item.ContentArtifactID == "" {
 		return zero, nil, fmt.Errorf("knowledge: item %s has no content artifact", item.ID)
@@ -461,8 +576,8 @@ func (s *Service) ListByKind(ctx context.Context, kind string, limit int) ([]dom
 		limit = knowledgeMaxListLimit
 	}
 	rows, err := s.Store.DB().QueryContext(ctx,
-		`SELECT `+knowledgeItemCols+` FROM knowledge_items WHERE kind=? ORDER BY created_at, id LIMIT ?`,
-		string(k), limit)
+		`SELECT `+knowledgeItemCols+` FROM knowledge_items WHERE kind=? AND visibility=? ORDER BY created_at, id LIMIT ?`,
+		string(k), domain.KnowledgeVisibilityPublished, limit)
 	if err != nil {
 		return nil, fmt.Errorf("knowledge: list by kind: %w", err)
 	}
@@ -470,10 +585,10 @@ func (s *Service) ListByKind(ctx context.Context, kind string, limit int) ([]dom
 	out := []domain.KnowledgeItem{}
 	for rows.Next() {
 		var item domain.KnowledgeItem
-		var kindStr, trustStr, createdAt, updatedAt string
+		var kindStr, trustStr, visibility, createdAt, updatedAt string
 		if err := rows.Scan(&item.ID, &kindStr, &item.Title, &item.ContentArtifactID,
 			&item.SHA256, &item.ProvenanceJSON, &item.LicenseNote, &trustStr,
-			&item.SourceRef, &item.Version, &createdAt, &updatedAt); err != nil {
+			&item.SourceRef, &item.Version, &visibility, &createdAt, &updatedAt); err != nil {
 			return nil, fmt.Errorf("knowledge: list by kind scan: %w", err)
 		}
 		item.Kind = domain.KnowledgeKind(kindStr)
@@ -483,6 +598,10 @@ func (s *Service) ListByKind(ctx context.Context, kind string, limit int) ([]dom
 		item.Trust = domain.KnowledgeTrust(trustStr).Effective()
 		if !item.Trust.Valid() {
 			return nil, fmt.Errorf("knowledge: stored item %s has invalid trust %q", item.ID, trustStr)
+		}
+		item.Visibility = domain.NormalizeKnowledgeVisibility(visibility)
+		if !domain.KnowledgeVisibilityValid(item.Visibility) {
+			return nil, fmt.Errorf("knowledge: stored item %s has invalid visibility %q", item.ID, visibility)
 		}
 		item.CreatedAt = parseKnowledgeTime(createdAt)
 		item.UpdatedAt = parseKnowledgeTime(updatedAt)

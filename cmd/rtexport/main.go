@@ -887,7 +887,7 @@ func latestChatCallTime(ctx context.Context, st *store.Store, runID string) (tim
 }
 
 func loadKnowledgeItems(ctx context.Context, st *store.Store) ([]domain.KnowledgeItem, error) {
-	rows, err := st.DB().QueryContext(ctx, `SELECT id FROM knowledge_items ORDER BY created_at, id`)
+	rows, err := st.DB().QueryContext(ctx, `SELECT id FROM knowledge_items WHERE visibility=? ORDER BY created_at, id`, domain.KnowledgeVisibilityPublished)
 	if err != nil {
 		return nil, err
 	}

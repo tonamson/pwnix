@@ -715,3 +715,113 @@ func TestKnowledgeSearchListAndGetSafety(t *testing.T) {
 	_, _, err = h.svc.Get(ctx, noArtifact.ID)
 	require.Error(t, err)
 }
+
+func TestKnowledgeDeleteSearchByKindAndTrust(t *testing.T) {
+	ctx := context.Background()
+	h := newKnowledgeHarness(t)
+
+	ingest := func(title, content string, kind domain.KnowledgeKind, visibility string, minute int) domain.KnowledgeItem {
+		h.now = time.Date(2026, 12, 19, 10, minute, 0, 0, time.UTC)
+		item, err := h.svc.Ingest(ctx, knowledge.IngestInput{
+			Kind:           kind,
+			Title:          title,
+			Content:        []byte(content),
+			ProvenanceJSON: `{"source":"test"}`,
+			LicenseNote:    "MIT",
+			Trust:          domain.KnowledgeTrustUntrusted,
+			SourceRef:      "test/" + title,
+			Version:        1,
+			Visibility:     visibility,
+		})
+		require.NoError(t, err)
+		return item
+	}
+	prov := ingest("Widget provisional note", "widget provisional marker", domain.KnowledgeKindTechniqueNote, domain.KnowledgeVisibilityProvisional, 1)
+	pubNote := ingest("Widget published note", "widget published note marker", domain.KnowledgeKindTechniqueNote, "", 2)
+	pubCVE := ingest("CVE-2026-7777", "widget published cve marker", domain.KnowledgeKindKBCVE, domain.KnowledgeVisibilityPublished, 3)
+
+	require.Equal(t, domain.KnowledgeVisibilityProvisional, prov.Visibility)
+	require.Equal(t, domain.KnowledgeVisibilityPublished, pubNote.Visibility)
+	require.Equal(t, domain.KnowledgeVisibilityPublished, pubCVE.Visibility)
+
+	// Provisional rows are hidden from every default retrieval path.
+	hits, err := h.svc.Search(ctx, "widget", 10)
+	require.NoError(t, err)
+	require.Len(t, hits, 2)
+	for _, hit := range hits {
+		require.NotEqual(t, prov.ID, hit.ID)
+	}
+	hits, err = h.svc.SearchByKind(ctx, "widget", string(domain.KnowledgeKindTechniqueNote), 10)
+	require.NoError(t, err)
+	require.Len(t, hits, 1)
+	require.Equal(t, pubNote.ID, hits[0].ID)
+	_, err = h.svc.SearchByKind(ctx, "widget", "not-a-kind", 10)
+	require.Error(t, err)
+	listed, err := h.svc.ListByKind(ctx, string(domain.KnowledgeKindTechniqueNote), 10)
+	require.NoError(t, err)
+	require.Len(t, listed, 1)
+	require.Equal(t, pubNote.ID, listed[0].ID)
+	_, _, err = h.svc.Get(ctx, prov.ID)
+	require.ErrorIs(t, err, store.ErrNotFound)
+	rawProv, err := h.st.GetKnowledgeItem(ctx, prov.ID)
+	require.NoError(t, err)
+	require.Equal(t, domain.KnowledgeVisibilityProvisional, rawProv.Visibility)
+
+	// Trust promotion works by ID regardless of visibility and is monotonic.
+	_, err = h.svc.UpdateTrust(ctx, prov.ID, domain.KnowledgeTrustDerived, "  ")
+	require.Error(t, err)
+	_, err = h.svc.UpdateTrust(ctx, prov.ID, "superuser", "reviewed")
+	require.Error(t, err)
+	promoted, err := h.svc.UpdateTrust(ctx, prov.ID, domain.KnowledgeTrustDerived, "operator reviewed evidence")
+	require.NoError(t, err)
+	require.Equal(t, domain.KnowledgeTrustDerived, promoted.Trust)
+	_, err = h.svc.UpdateTrust(ctx, prov.ID, domain.KnowledgeTrustUntrusted, "downgrade attempt")
+	require.Error(t, err)
+	_, err = h.svc.UpdateTrust(ctx, "missing", domain.KnowledgeTrustVerified, "reviewed")
+	require.ErrorIs(t, err, store.ErrNotFound)
+	_, _, err = h.svc.Get(ctx, prov.ID)
+	require.ErrorIs(t, err, store.ErrNotFound, "trust does not publish a provisional row")
+	promoted, err = h.svc.UpdateTrust(ctx, prov.ID, domain.KnowledgeTrustVerified, "lab replay confirmed")
+	require.NoError(t, err)
+	require.Equal(t, domain.KnowledgeTrustVerified, promoted.Trust)
+
+	events, err := h.st.ListEvents(ctx, nil, 0, 100)
+	require.NoError(t, err)
+	trustEvents := 0
+	for _, ev := range events {
+		if ev.Kind != "knowledge_item_trust_changed" {
+			continue
+		}
+		trustEvents++
+		require.Equal(t, ev.ActorID, "knowledge")
+		require.NotContains(t, ev.PayloadJSON, "operator reviewed evidence")
+		require.NotContains(t, ev.PayloadJSON, "lab replay confirmed")
+		require.NotContains(t, ev.PayloadJSON, "widget")
+		var payload map[string]string
+		require.NoError(t, json.Unmarshal([]byte(ev.PayloadJSON), &payload))
+		require.Len(t, payload, 3)
+		require.Equal(t, prov.ID, payload["id"])
+		require.Contains(t, []string{"untrusted", "derived"}, payload["from"])
+		require.Contains(t, []string{"derived", "verified"}, payload["to"])
+	}
+	require.Equal(t, 2, trustEvents)
+	require.NoError(t, h.st.VerifyEventChain(ctx))
+
+	// Delete works by ID for provisional rows, removes row+FTS, keeps the blob.
+	provBlob := prov.ContentArtifactID
+	require.NoError(t, h.svc.Delete(ctx, prov.ID))
+	require.ErrorIs(t, h.svc.Delete(ctx, prov.ID), store.ErrNotFound)
+	_, err = h.st.GetKnowledgeItem(ctx, prov.ID)
+	require.ErrorIs(t, err, store.ErrNotFound)
+	hits, err = h.svc.Search(ctx, "provisional", 10)
+	require.NoError(t, err)
+	require.Empty(t, hits)
+	require.FileExists(t, filepath.Join(h.blobsDir, "objects", provBlob))
+
+	// Delete a published row too; blob is shared/retained and FTS no longer hits.
+	require.NoError(t, h.svc.Delete(ctx, pubNote.ID))
+	hits, err = h.svc.Search(ctx, "published note", 10)
+	require.NoError(t, err)
+	require.Empty(t, hits)
+	require.FileExists(t, filepath.Join(h.blobsDir, "objects", pubNote.ContentArtifactID))
+}
