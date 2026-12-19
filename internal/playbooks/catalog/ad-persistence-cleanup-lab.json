@@ -1,0 +1,165 @@
+{
+  "name": "ad-persistence-cleanup-lab",
+  "version": "1",
+  "profile": "apt",
+  "description": "Lab-only persistence validation for scheduled tasks, local accounts and registry Run keys, with mandatory cleanup attestation.",
+  "environment": "lab",
+  "license": "Apache-2.0",
+  "license_note": "RT Research embedded playbook. Tool licenses apply: PowerShell MIT, Evil-WinRM BSD-3-Clause.",
+  "params": [
+    {
+      "name": "domain",
+      "type": "string",
+      "required": true,
+      "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+$"
+    },
+    {
+      "name": "target",
+      "type": "ip",
+      "required": true
+    },
+    {
+      "name": "credential_ref",
+      "type": "credential_ref",
+      "required": true
+    },
+    {
+      "name": "lab_user",
+      "type": "string",
+      "required": true,
+      "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,31}$"
+    }
+  ],
+  "techniques": [
+    {
+      "id": "T1053.005",
+      "tactic": "persistence",
+      "name": "Scheduled Task",
+      "node_role": "exploit",
+      "title": "Create a lab scheduled task",
+      "instructions": "Use winrm_powershell against {{target}} with {{credential_ref}} to create the single lab scheduled task RT-Lab-T1053. The task must not execute a payload; it exists only to validate detection and cleanup. Record the task definition hash and immediately proceed to verification.",
+      "tool_allowlist": ["winrm_powershell"],
+      "requires_capabilities": ["l3_gateway", "lab_environment", "winrm"],
+      "requires_credentials": ["credential_ref"],
+      "preconditions": [
+        "Explicit written authorization for persistence testing in the lab",
+        "WinRM is reachable and the credential is a local administrator on {{target}}"
+      ],
+      "inputs": {
+        "target": "{{target}}",
+        "credential_ref": "{{credential_ref}}",
+        "script": "schtasks /create /tn RT-Lab-T1053 /tr cmd.exe /sc once /st 23:59 /f"
+      },
+      "expected_evidence": [
+        "Scheduled task definition and creation status",
+        "Cleanup attestation reference"
+      ],
+      "risk": "critical",
+      "approval_hint": "step_up",
+      "step_up_classes": ["persistence"],
+      "cleanup": [
+        {
+          "kind": "persistence",
+          "description": "Delete scheduled task RT-Lab-T1053 and verify with schtasks /query"
+        }
+      ],
+      "detection": [
+        "4698 scheduled task creation and 4702 task update events",
+        "schtasks.exe process creation with /create from WinRM",
+        "Task Scheduler operational log entry for RT-Lab-T1053"
+      ],
+      "verification": "Confirm the scheduled task existed only for this run, the cleanup command reported success, and schtasks /query no longer lists RT-Lab-T1053.",
+      "depends_on": []
+    },
+    {
+      "id": "T1136.001",
+      "tactic": "persistence",
+      "name": "Local Account",
+      "node_role": "exploit",
+      "title": "Create a lab-only local account",
+      "instructions": "Use winrm_powershell against {{target}} with {{credential_ref}} to create the local account {{lab_user}} without a password. This account exists only to validate detection and cleanup; it must be removed in the same run.",
+      "tool_allowlist": ["winrm_powershell"],
+      "requires_capabilities": ["l3_gateway", "lab_environment", "winrm"],
+      "requires_credentials": ["credential_ref"],
+      "preconditions": [
+        "Explicit written authorization for local account persistence testing",
+        "The account name {{lab_user}} does not already exist"
+      ],
+      "inputs": {
+        "target": "{{target}}",
+        "credential_ref": "{{credential_ref}}",
+        "script": "New-LocalUser -Name {{lab_user}} -NoPassword -AccountNeverExpires"
+      },
+      "expected_evidence": [
+        "Local account creation status and SID",
+        "Cleanup attestation reference"
+      ],
+      "risk": "critical",
+      "approval_hint": "step_up",
+      "step_up_classes": ["persistence"],
+      "cleanup": [
+        {
+          "kind": "account",
+          "description": "Remove local account {{lab_user}} and verify it is absent with net user {{lab_user}}"
+        }
+      ],
+      "detection": [
+        "4720 account creation and 4732 local group membership events",
+        "New-LocalUser PowerShell script block logging"
+      ],
+      "verification": "Confirm local account {{lab_user}} was created for this run only, deletion succeeded, and net user {{lab_user}} reports the account does not exist.",
+      "depends_on": [0]
+    },
+    {
+      "id": "T1547.001",
+      "tactic": "persistence",
+      "name": "Registry Run Keys / Startup Folder",
+      "node_role": "exploit",
+      "title": "Create a lab registry Run key",
+      "instructions": "Use winrm_powershell against {{target}} with {{credential_ref}} to add the single HKCU Run value RT-Lab-T1547 pointing to cmd.exe. The value must not execute a payload and must be deleted in the same run.",
+      "tool_allowlist": ["winrm_powershell"],
+      "requires_capabilities": ["l3_gateway", "lab_environment", "winrm"],
+      "requires_credentials": ["credential_ref"],
+      "preconditions": [
+        "Explicit written authorization for registry persistence testing",
+        "WinRM is reachable on {{target}}"
+      ],
+      "inputs": {
+        "target": "{{target}}",
+        "credential_ref": "{{credential_ref}}",
+        "script": "reg add HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run /v RT-Lab-T1547 /t REG_SZ /d cmd.exe /f"
+      },
+      "expected_evidence": [
+        "Registry value definition and write status",
+        "Cleanup attestation reference"
+      ],
+      "risk": "critical",
+      "approval_hint": "step_up",
+      "step_up_classes": ["persistence"],
+      "cleanup": [
+        {
+          "kind": "persistence",
+          "description": "Delete registry value RT-Lab-T1547 and verify the Run key no longer contains it"
+        }
+      ],
+      "detection": [
+        "reg.exe process creation adding a Run key value",
+        "Sysmon registry value set events for CurrentVersion\\Run"
+      ],
+      "verification": "Confirm registry value RT-Lab-T1547 existed only for this run, deletion succeeded, and reg query no longer shows the value.",
+      "depends_on": [0]
+    }
+  ],
+  "stop_conditions": [
+    "Engagement environment is not lab",
+    "Explicit persistence authorization is missing",
+    "Cleanup cannot be verified",
+    "Operator stop or run budget exhausted"
+  ],
+  "cleanup": [
+    "Delete scheduled task RT-Lab-T1053",
+    "Remove local account {{lab_user}}",
+    "Delete registry value RT-Lab-T1547",
+    "Record cleanup attestation IDs and confirm all persistence is removed"
+  ]
+}

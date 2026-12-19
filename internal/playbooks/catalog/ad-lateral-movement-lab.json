@@ -1,0 +1,197 @@
+{
+  "name": "ad-lateral-movement-lab",
+  "version": "1",
+  "profile": "apt",
+  "description": "Authorized lab lateral-movement validation with WinRM, WMI, PowerShell and read-only SMB share access.",
+  "environment": "lab",
+  "license": "Apache-2.0",
+  "license_note": "RT Research embedded playbook. Tool licenses apply: NetExec BSD-2-Clause, Impacket Apache-2.0, Evil-WinRM BSD-3-Clause, PowerShell MIT.",
+  "params": [
+    {
+      "name": "domain",
+      "type": "string",
+      "required": true,
+      "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+$"
+    },
+    {
+      "name": "target",
+      "type": "ip",
+      "required": true
+    },
+    {
+      "name": "credential_ref",
+      "type": "credential_ref",
+      "required": true
+    }
+  ],
+  "techniques": [
+    {
+      "id": "T1021.006",
+      "tactic": "lateral-movement",
+      "name": "Windows Remote Management",
+      "node_role": "exploit",
+      "title": "Run a benign command over WinRM",
+      "instructions": "Use either evil_winrm_exec or winrm_powershell against {{target}} with {{credential_ref}} to run the harmless command whoami. Record exit status and output hash; do not upload files or open an interactive shell.",
+      "tool_allowlist": ["evil_winrm_exec", "winrm_powershell"],
+      "requires_capabilities": ["l3_gateway", "lab_environment", "winrm"],
+      "requires_credentials": ["credential_ref"],
+      "preconditions": [
+        "WinRM 5985/5986 was confirmed open on the lab member host",
+        "The vault credential has remote management rights on {{target}}"
+      ],
+      "inputs": {
+        "target": "{{target}}",
+        "credential_ref": "{{credential_ref}}"
+      },
+      "expected_evidence": [
+        "WinRM execution status and whoami output hash",
+        "Target host and authenticated principal metadata without the secret"
+      ],
+      "risk": "high",
+      "approval_hint": "step_up",
+      "step_up_classes": [],
+      "cleanup": [
+        {
+          "kind": "file",
+          "description": "Delete staged WinRM transcripts and output files"
+        }
+      ],
+      "detection": [
+        "WinRM authentication and WSMan command execution for the lab account",
+        "4688 process creation for whoami.exe with a WSMan parent"
+      ],
+      "verification": "Confirm the command exit status is recorded, the output contains no secret, and no file was uploaded to {{target}}.",
+      "depends_on": []
+    },
+    {
+      "id": "T1047",
+      "tactic": "execution",
+      "name": "Windows Management Instrumentation",
+      "node_role": "exploit",
+      "title": "Run a benign command over WMI",
+      "instructions": "Use impacket_action wmiexec against {{target}} with {{credential_ref}} to run whoami. Keep the command non-destructive and capture only status and output hash.",
+      "tool_allowlist": ["impacket_action"],
+      "requires_capabilities": ["l3_gateway", "lab_environment"],
+      "requires_credentials": ["credential_ref"],
+      "preconditions": [
+        "WMI/RPC ports are reachable on {{target}}",
+        "The vault credential has remote WMI execution rights"
+      ],
+      "inputs": {
+        "action": "wmiexec",
+        "target": "{{target}}",
+        "domain": "{{domain}}",
+        "credential_ref": "{{credential_ref}}",
+        "command": "whoami"
+      },
+      "expected_evidence": [
+        "WMI execution result and whoami output hash"
+      ],
+      "risk": "high",
+      "approval_hint": "step_up",
+      "step_up_classes": [],
+      "cleanup": [
+        {
+          "kind": "file",
+          "description": "Delete staged WMI output files and remote temporary files"
+        }
+      ],
+      "detection": [
+        "WmiPrvSE.exe spawning cmd.exe or whoami.exe",
+        "DCOM/RPC authentication from the lab runner"
+      ],
+      "verification": "Confirm the WMI result is recorded, no remote temporary file remains, and no service or scheduled task was created.",
+      "depends_on": [0]
+    },
+    {
+      "id": "T1059.001",
+      "tactic": "execution",
+      "name": "PowerShell",
+      "node_role": "exploit",
+      "title": "Execute a read-only PowerShell probe",
+      "instructions": "Use winrm_powershell against {{target}} with {{credential_ref}} to run a read-only PowerShell command that lists the current principal and host name. Do not download code or modify host state.",
+      "tool_allowlist": ["winrm_powershell"],
+      "requires_capabilities": ["l3_gateway", "lab_environment", "winrm"],
+      "requires_credentials": ["credential_ref"],
+      "preconditions": [
+        "WinRM is reachable and the credential has PowerShell remoting rights"
+      ],
+      "inputs": {
+        "target": "{{target}}",
+        "credential_ref": "{{credential_ref}}",
+        "script": "Write-Output ([System.Security.Principal.WindowsIdentity]::GetCurrent().Name); hostname"
+      },
+      "expected_evidence": [
+        "PowerShell remoting transcript with principal and host name",
+        "Execution status and artifact hash"
+      ],
+      "risk": "high",
+      "approval_hint": "step_up",
+      "step_up_classes": [],
+      "cleanup": [
+        {
+          "kind": "file",
+          "description": "Delete staged PowerShell transcripts"
+        }
+      ],
+      "detection": [
+        "PowerShell 4103/4104 script block logging for the read-only probe",
+        "WinRM shell creation for the lab account"
+      ],
+      "verification": "Confirm the principal and host name are recorded, no script block was persisted, and no module was installed.",
+      "depends_on": [0]
+    },
+    {
+      "id": "T1021.002",
+      "tactic": "lateral-movement",
+      "name": "SMB/Windows Admin Shares",
+      "node_role": "analyst",
+      "title": "Enumerate SMB shares read-only",
+      "instructions": "Use netexec_action enum_shares or impacket_action smbclient_ls against {{target}} with {{credential_ref}} to enumerate shares and list the IPC$ share. Do not read file contents, write shares or mount them persistently.",
+      "tool_allowlist": ["netexec_action", "impacket_action"],
+      "requires_capabilities": ["l3_gateway", "lab_environment"],
+      "requires_credentials": ["credential_ref"],
+      "preconditions": [
+        "SMB 445 is reachable on {{target}}",
+        "The credential can authenticate but has no write requirement"
+      ],
+      "inputs": {
+        "protocol": "smb",
+        "targets": ["{{target}}"],
+        "action": "enum_shares",
+        "domain": "{{domain}}",
+        "credential_ref": "{{credential_ref}}"
+      },
+      "expected_evidence": [
+        "Share enumeration table with permissions",
+        "Confirmed read-only access without file-content extraction"
+      ],
+      "risk": "medium",
+      "approval_hint": "none",
+      "step_up_classes": [],
+      "cleanup": [
+        {
+          "kind": "session",
+          "description": "Close SMB sessions and verify no mapped drive or mount remains"
+        }
+      ],
+      "detection": [
+        "SMB tree connect and share enumeration for the lab account",
+        "5140/5145 share access events without file reads"
+      ],
+      "verification": "Confirm only share metadata is recorded, no file content was read, and no SMB session remains open.",
+      "depends_on": [0]
+    }
+  ],
+  "stop_conditions": [
+    "Target is not in the lab scope",
+    "WinRM or SMB access is denied twice",
+    "Credential reference is revoked",
+    "Operator stop or run budget exhausted"
+  ],
+  "cleanup": [
+    "Delete staged transcripts, output files and remote temporary files",
+    "Close all WinRM and SMB sessions",
+    "Confirm no service, scheduled task or account was created"
+  ]
+}
