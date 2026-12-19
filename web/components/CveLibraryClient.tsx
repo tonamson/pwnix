@@ -197,6 +197,7 @@ function HitCard({
   const vendors = Array.isArray(hit.vendors) ? hit.vendors : [];
   const products = Array.isArray(hit.products) ? hit.products : [];
   const context = [...vendors, ...products].filter(Boolean).slice(0, 4);
+  const statusBadgeTone = statusTone(hit.status);
   return (
     <article className="space-y-3 rounded-card border border-border bg-surface p-4">
       <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
@@ -230,7 +231,7 @@ function HitCard({
       <div className="flex flex-wrap items-center gap-2">
         {hit.status ? (
           <Badge
-            tone={statusTone(hit.status)}
+            tone={statusBadgeTone === 'success' ? 'neutral' : statusBadgeTone}
             title={statusHelp(hit.status, t)}
             tabIndex={0}
             aria-describedby={hit.status ? statusHelpId : undefined}
@@ -406,6 +407,7 @@ function KbEntryDetail({
     : [];
   const tags = Array.isArray(entry.tags) ? entry.tags : [];
   const freshness = entry.freshness;
+  const statusBadgeTone = statusTone(entry.status);
 
   return (
     <div className="space-y-6">
@@ -420,7 +422,7 @@ function KbEntryDetail({
                 </Button>
                 <Badge tone="warning">{t('freshUntrusted')}</Badge>
                 <Badge
-                  tone={statusTone(entry.status)}
+                  tone={statusBadgeTone === 'success' ? 'neutral' : statusBadgeTone}
                   title={statusHelp(entry.status, t)}
                   tabIndex={0}
                   aria-describedby={entry.status ? statusHelpId : undefined}
