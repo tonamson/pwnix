@@ -401,15 +401,15 @@ func TestGitHubAdvisoryAdapter(t *testing.T) {
 	    {"type": "CVE", "value": "CVE-2024-2222"}
 	  ],
 	  "references": [
-	    {"url": "https://github.com/advisories/GHSA-1234-5678-abcd"},
-	    {"url": "https://example.com/poc"}
+	    "https://github.com/advisories/GHSA-1234-5678-abcd",
+	    "https://example.com/poc"
 	  ],
 	  "published_at": "2024-04-01T00:00:00Z",
 	  "updated_at": "2024-04-02T00:00:00Z",
 	  "vulnerabilities": [{
 	    "package": {"ecosystem": "npm", "name": "lodash"},
 	    "vulnerable_version_range": "< 4.17.21",
-	    "first_patched_version": {"identifier": "4.17.21"}
+	    "first_patched_version": "4.17.21"
 	  }]
 	}]`
 	var gotHeader http.Header
@@ -811,6 +811,53 @@ func TestNVDCVSS40Priority(t *testing.T) {
 	require.Equal(t, "4.0", rec.CVSSVersion)
 	require.Equal(t, "CRITICAL", rec.Severity)
 	require.Equal(t, "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:H/VA:H/SC:N/SI:N/SA:N", rec.CVSSVector)
+}
+
+func TestGitHubAdvisoryAdapterRealShapeFallback(t *testing.T) {
+	// Mirrors the live GitHub global advisories API shape: references are
+	// URL strings, first_patched_version is a string or null, legacy cvss can
+	// have null fields, and cvss_severities carries the score/vector.
+	fixture := `[{
+	  "ghsa_id": "GHSA-rrrr-ssss-tttt",
+	  "cve_id": "CVE-2026-136173",
+	  "summary": "real-shape advisory",
+	  "description": "details",
+	  "severity": "medium",
+	  "cvss": {"vector_string": null, "score": null},
+	  "cvss_severities": {
+	    "cvss_v3": {"vector_string": null, "score": 0.0},
+	    "cvss_v4": {"vector_string": "CVSS:4.0/AV:N/AC:L/AT:P/PR:N/UI:P/VC:N/VI:N/VA:N/SC:L/SI:L/SA:N", "score": 2.3}
+	  },
+	  "references": [
+	    "https://github.com/advisories/GHSA-rrrr-ssss-tttt",
+	    "https://nvd.nist.gov/vuln/detail/CVE-2026-136173"
+	  ],
+	  "published_at": "2026-12-18T00:00:00Z",
+	  "updated_at": "2026-12-18T23:21:14Z",
+	  "vulnerabilities": [{
+	    "package": {"ecosystem": "maven", "name": "com.vaadin:vaadin"},
+	    "vulnerable_version_range": ">= 24.2.0, <= 24.2.13",
+	    "first_patched_version": null
+	  }]
+	}]`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(fixture))
+	}))
+	defer srv.Close()
+	s := newAdapterSources()
+	s.GitHubBaseURL = srv.URL
+	recs, err := s.SearchGHSA(context.Background(), GHSAQuery{PerPage: 1}, "")
+	require.NoError(t, err)
+	require.Len(t, recs, 1)
+	rec := recs[0]
+	require.Equal(t, "CVE-2026-136173", rec.CVEID)
+	require.Equal(t, "GHSA-rrrr-ssss-tttt", rec.ID)
+	require.Equal(t, 2.3, rec.CVSSScore)
+	require.Equal(t, "4.0", rec.CVSSVersion)
+	require.Equal(t, "MEDIUM", rec.Severity)
+	require.Contains(t, rec.References, "https://github.com/advisories/GHSA-rrrr-ssss-tttt")
+	require.Equal(t, "com.vaadin:vaadin", rec.AffectedProducts[0].Package)
+	require.Equal(t, "maven", rec.AffectedProducts[0].Ecosystem)
 }
 
 func TestGHSAModerateSeverityNormalized(t *testing.T) {

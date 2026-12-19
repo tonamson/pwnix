@@ -124,6 +124,16 @@ type ghsaAdvisory struct {
 		VectorString string  `json:"vector_string"`
 		Score        float64 `json:"score"`
 	} `json:"cvss"`
+	CVSSSeverities struct {
+		CVSSV3 *struct {
+			VectorString *string  `json:"vector_string"`
+			Score        *float64 `json:"score"`
+		} `json:"cvss_v3"`
+		CVSSV4 *struct {
+			VectorString *string  `json:"vector_string"`
+			Score        *float64 `json:"score"`
+		} `json:"cvss_v4"`
+	} `json:"cvss_severities"`
 	CWEs []struct {
 		CWEID string `json:"cwe_id"`
 		Name  string `json:"name"`
@@ -132,21 +142,21 @@ type ghsaAdvisory struct {
 		Type  string `json:"type"`
 		Value string `json:"value"`
 	} `json:"identifiers"`
-	References []struct {
-		URL string `json:"url"`
-	} `json:"references"`
-	PublishedAt     string  `json:"published_at"`
-	UpdatedAt       string  `json:"updated_at"`
-	WithdrawnAt     *string `json:"withdrawn_at"`
+	// GitHub's global advisories API returns references as plain URL strings
+	// (schema: array of string), not objects.
+	References      []string `json:"references"`
+	PublishedAt     string   `json:"published_at"`
+	UpdatedAt       string   `json:"updated_at"`
+	WithdrawnAt     *string  `json:"withdrawn_at"`
 	Vulnerabilities []struct {
 		Package struct {
 			Ecosystem string `json:"ecosystem"`
 			Name      string `json:"name"`
 		} `json:"package"`
 		VulnerableVersionRange string `json:"vulnerable_version_range"`
-		FirstPatchedVersion    *struct {
-			Identifier string `json:"identifier"`
-		} `json:"first_patched_version"`
+		// GitHub returns the first patched version as a string identifier
+		// or null (schema: string or null), not an object.
+		FirstPatchedVersion *string `json:"first_patched_version"`
 	} `json:"vulnerabilities"`
 }
 
@@ -186,6 +196,28 @@ func normalizeGHSA(adv ghsaAdvisory) CVERecord {
 	}
 	rec.CVSSScore = adv.CVSS.Score
 	rec.CVSSVector = strings.TrimSpace(adv.CVSS.VectorString)
+	// Newer GitHub responses expose scores under cvss_severities; prefer the
+	// legacy cvss fields when present and fall back to cvss_v3 then cvss_v4.
+	if rec.CVSSVector == "" && rec.CVSSScore == 0 {
+		if s := adv.CVSSSeverities.CVSSV3; s != nil {
+			if s.Score != nil {
+				rec.CVSSScore = *s.Score
+			}
+			if s.VectorString != nil {
+				rec.CVSSVector = strings.TrimSpace(*s.VectorString)
+			}
+		}
+		if rec.CVSSVector == "" && rec.CVSSScore == 0 {
+			if s := adv.CVSSSeverities.CVSSV4; s != nil {
+				if s.Score != nil {
+					rec.CVSSScore = *s.Score
+				}
+				if s.VectorString != nil {
+					rec.CVSSVector = strings.TrimSpace(*s.VectorString)
+				}
+			}
+		}
+	}
 	rec.CVSSVersion = versionFromVector(rec.CVSSVector)
 	rec.Severity = normalizeSeverity(adv.Severity)
 	if rec.Severity == "" && rec.CVSSScore > 0 {
@@ -206,7 +238,7 @@ func normalizeGHSA(adv ghsaAdvisory) CVERecord {
 
 	var refs []string
 	for _, ref := range adv.References {
-		if u := strings.TrimSpace(ref.URL); u != "" {
+		if u := strings.TrimSpace(ref); u != "" {
 			refs = append(refs, u)
 		}
 	}
