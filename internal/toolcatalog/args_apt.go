@@ -36,12 +36,14 @@ const (
 var (
 	aptCredentialRefPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$`)
 	aptNmapScripts          = map[string]bool{
-		"http-title":        true,
-		"http-headers":      true,
-		"smb-os-discovery":  true,
-		"smb-security-mode": true,
-		"ldap-rootdse":      true,
-		"ssl-cert":          true,
+		"http-title":         true,
+		"http-headers":       true,
+		"smb-os-discovery":   true,
+		"smb-security-mode":  true,
+		"smb2-security-mode": true,
+		"ldap-rootdse":       true,
+		"ssl-cert":           true,
+		"krb5-enum-users":    true,
 	}
 	aptImpacketActions = map[string]bool{
 		"secretsdump":  true,

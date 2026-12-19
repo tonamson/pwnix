@@ -254,6 +254,45 @@ func TestNmapScanManifestAndBuildArgs(t *testing.T) {
 	require.NotContains(t, argv, "-iL")
 	require.NotContains(t, argv, "-oN")
 
+	argv, err = m.BuildArgs(json.RawMessage(`{"targets":["10.0.0.5"],"ports":"445,88","scripts_ids":["smb2-security-mode","krb5-enum-users"]}`))
+	require.NoError(t, err)
+	require.Equal(t, []string{
+		"/usr/bin/nmap", "-n", "-Pn", "-sT", "--reason", "-T3", "--max-retries", "2", "--host-timeout", "30s",
+		"-p", "445,88", "-oX", "-", "--script", "smb2-security-mode,krb5-enum-users", "--", "10.0.0.5",
+	}, argv)
+
+	expectedScripts := []string{
+		"http-title", "http-headers", "smb-os-discovery", "smb-security-mode",
+		"smb2-security-mode", "ldap-rootdse", "ssl-cert", "krb5-enum-users",
+	}
+	var schema struct {
+		Properties map[string]struct {
+			Items struct {
+				Enum []string `json:"enum"`
+			} `json:"items"`
+		} `json:"properties"`
+	}
+	require.NoError(t, json.Unmarshal(m.InputSchema, &schema))
+	require.Equal(t, expectedScripts, schema.Properties["scripts_ids"].Items.Enum)
+	require.Len(t, aptNmapScripts, len(expectedScripts))
+	for _, script := range expectedScripts {
+		require.True(t, aptNmapScripts[script], "builder must allow %s", script)
+	}
+	dockerfile, err := os.ReadFile(filepath.Join("..", "..", "docker", "apt-tools.Dockerfile"))
+	require.NoError(t, err)
+	var allowlist []string
+	for _, line := range strings.Split(string(dockerfile), "\n") {
+		if !strings.Contains(line, "/opt/rt-nse/allowlist.json") || !strings.Contains(line, "[") {
+			continue
+		}
+		start := strings.Index(line, "[")
+		end := strings.LastIndex(line, "]")
+		require.NotEqual(t, -1, start)
+		require.NotEqual(t, -1, end)
+		require.NoError(t, json.Unmarshal([]byte(line[start:end+1]), &allowlist))
+	}
+	require.Equal(t, expectedScripts, allowlist)
+
 	bad := []string{
 		`{}`,
 		`{"targets":[],"ports":"80"}`,

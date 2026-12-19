@@ -52,8 +52,10 @@
             "http-headers",
             "smb-os-discovery",
             "smb-security-mode",
+            "smb2-security-mode",
             "ldap-rootdse",
-            "ssl-cert"
+            "ssl-cert",
+            "krb5-enum-users"
           ]
         }
       }
