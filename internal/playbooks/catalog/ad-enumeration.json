@@ -5,7 +5,7 @@
   "description": "Read-only Active Directory discovery: service scan, domain users/groups, trusts and GPO/BloodHound attack paths.",
   "environment": "lab",
   "license": "Apache-2.0",
-  "license_note": "RT Research embedded playbook. Tool licenses apply: Nmap GPL-2.0, NetExec BSD-2-Clause, BloodHound.py Apache-2.0.",
+  "license_note": "RT Research embedded playbook. Tool licenses apply: Nmap NPSL (internal-only), NetExec BSD-2-Clause, BloodHound.py MIT.",
   "params": [
     {
       "name": "domain",

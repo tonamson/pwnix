@@ -49,6 +49,24 @@ names or a new image registry.
 checksum and manifest extension rules; `internal/engine/playbook_e2e_test.go`
 exercises the current catalog through the real executor.
 
+### Legacy schema reconciliation
+
+The U2 schemas replace generic M6-era inputs with typed, per-tool fields. There
+is no alias resolver: a legacy field is either modeled explicitly or rejected.
+
+| Tool | Legacy/generic input | U2 canonical input | Rejected |
+|---|---|---|---|
+| `nmap_scan` | `nse`, free-form flags | `scripts_ids` (fixed allowlist), `ports`, `timing`, `max_rate` | `nse`, `flags`, `raw_args` |
+| `netexec_action` | literal `password`/hash flags | `credential_ref` + `auth_kind` | literal password/hash fields, `flags`, `extra_args` |
+| `impacket_action` | literal credential on argv | `credential_ref` (+ `auth_kind`, `key_credential_ref`) | `flags`, `argv`, literal password/hash fields |
+| `kerbrute_enum` | arbitrary wordlist path | curated `wordlist_id` / `users_wordlist_id` / `passwords_wordlist_id` | traversal/other wordlist paths, `threads`, `flags` |
+| `certipy_action` | raw PFX/ccache material | `cert_password_credential_ref` + fixed staged PFX helper | `pfx`, `ccache`, `private_key`, literal password fields |
+| `winrm_powershell` | raw process args | one bounded `script` | `args`, `command`, `flags`, `argv` |
+| `bloodhound_collect` | output path/flags | `collection: Default/All`, `zip` bool | `zip_path`, `output`, `flags` |
+
+`additionalProperties:false`, per-field validators and the fixed builders enforce
+these rules before approval.
+
 ## APT tool contracts
 
 All APT tools run in `network_mode: gateway`, require approval, and run as UID
@@ -61,7 +79,7 @@ by scope; fixed-port manifests additionally restrict the effective port set.
 | `netexec_action` | `smb`: `enum_shares`, `enum_users`, `enum_pass_pol`, `auth_check`; `ldap`: `enum_users`, `enum_groups`, `enum_computers`, `enum_pass_pol`, `auth_check`; `winrm`: `auth_check`, `winrm_exec`; `mssql`/`ssh`: `auth_check` | Action-derived (SMB 445, LDAP 389, WinRM 5985, etc.) | 2 MiB | BSD-2-Clause |
 | `impacket_action` | `secretsdump`, `GetNPUsers`, `GetUserSPNs`, `smbclient_ls`, `wmiexec`, `lookupsid` | 135/445, 88, 88/389/445, 445, 135/445, 135/445 | 4 MiB | Apache-2.0 (modified); internal-only |
 | `bloodhound_collect` | BloodHound.py `Default`/`All` collection | 88 tcp+udp, 389 tcp, 445 tcp | 2 MiB | MIT |
-| `certipy_action` | `find`, `enum_ca`, `auth` (`auth` through the fixed PFX helper) | 88 tcp+udp, 389/636 tcp | 1 MiB | MIT |
+| `certipy_action` | `find`, `enum_ca`, `auth` (`auth` through the fixed PFX helper) | `find`/`enum_ca`: 389/636 tcp; `auth`: 88 tcp+udp, 389/636 tcp | 1 MiB | MIT |
 | `kerbrute_enum` | `userenum`, `passwordspray` through the fixed wrapper | 88 tcp+udp | 1 MiB | Apache-2.0 |
 | `winrm_powershell` | One bounded PowerShell script | 5985 tcp | 1 MiB | pywinrm MIT + RT wrapper |
 
@@ -150,7 +168,10 @@ Deliberate exclusions and limits:
   tool, validated args, resolved action policy, action refs, image ref/digest,
   network mode, L3 policy, credential/account scope, scope rules and extras.
   Replay, expiry, tampering, wrong run/node or hash mismatch fail closed and do
-  not execute.
+  not execute. The HTTP request/decide/consume/replay path is covered by
+  `internal/api/v2_approvals_test.go` and the service race/atomicity path by
+  `internal/approval/service_test.go`; Task 15's fake-dind e2e drives the same
+  shared service through engine dispatch rather than duplicating HTTP plumbing.
 - `caps_json` keys: `max_actions`, `max_hosts`, `max_accounts`, `max_sessions`,
   `max_vms`, `max_cloud_resources`, `time_box_minutes`, `max_tokens`. Counters
   are durable and fail closed on store errors. A reached cap emits
@@ -200,7 +221,7 @@ The embedded catalog currently ships:
 | Playbook | Environment | Techniques |
 |---|---|---|
 | `ad-enumeration` | lab | T1046, T1087.002, T1069.002 (LDAP), T1482, T1615 |
-| `ad-credential-access` | lab | T1558.003, T1558.004, T1003.006 |
+| `ad-credential-access` | lab | T1558.003, T1558.004, T1003.006, T1649 |
 | `ad-lateral-movement-lab` | lab | T1021.006, T1047, T1059.001, T1021.002 |
 | `ad-persistence-cleanup-lab` | lab | T1053.005, T1136.001, T1547.001 |
 
@@ -452,7 +473,9 @@ this section is the short operator contract.
 
 ```sh
 scripts/lab-apt-validate.sh                 # always checks only
-RT_LAB_APT_LIVE=1 scripts/lab-apt-validate.sh
+RT_LAB_APT_LIVE=1 \
+RT_SAMBA_ADMIN_PASSWORD=... \
+scripts/lab-apt-validate.sh
 ```
 
 - Always: `bash -n` for the lab scripts, compose config for default /
@@ -598,7 +621,8 @@ boot/WinRM/domain join/snapshot reset are U3 work.
   cleanup escalates honestly (`cleanup_failed`, `all_done=false`) until U3
   registers rollback executors.
 - Fake-dind e2e tests prove engine/service/approval/audit/cursor wiring, not
-  real container/nftables behavior. The real L3 gateway remains covered by the
-  gated `RT_M6_LAB_SMOKE` smoke and `scripts/lab-apt-validate.sh`.
+  real container/nftables behavior. The real L3 gateway remains covered by
+  `TestL3GatewayLabSmoke` (`RT_M6_LAB_SMOKE=1`); `scripts/lab-apt-validate.sh`
+  validates the lab services/profile contract, not rtnet nftables behavior.
 - `-race` was not run in Task 15 (container timing); no race-clean claim is
   made.

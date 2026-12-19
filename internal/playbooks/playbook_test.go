@@ -648,3 +648,46 @@ func TestCatalogTechniqueInputsBuildValidArgv(t *testing.T) {
 		}
 	}
 }
+
+// TestCatalogLicenseNotesMatchManifests keeps user-facing playbook license
+// notes aligned with the finalized tool license table. Nmap is NPSL (not
+// GPL-2.0), BloodHound.py is MIT (not Apache-2.0), Impacket is Apache-2.0
+// modified/internal-only, and Evil-WinRM is LGPL-3.0-only.
+func TestCatalogLicenseNotesMatchManifests(t *testing.T) {
+	expected := map[string][]string{
+		"nmap_scan":          {"NPSL"},
+		"netexec_action":     {"NetExec BSD-2-Clause"},
+		"bloodhound_collect": {"BloodHound.py MIT"},
+		"impacket_action":    {"Impacket Apache-2.0 (modified", "internal-only"},
+		"certipy_action":     {"Certipy MIT"},
+		"kerbrute_enum":      {"Kerbrute Apache-2.0"},
+		"winrm_powershell":   {"Evil-WinRM LGPL-3.0-only", "pywinrm MIT"},
+	}
+	stale := map[string][]string{
+		"nmap_scan":          {"GPL-2.0"},
+		"bloodhound_collect": {"BloodHound.py Apache-2.0"},
+		"impacket_action":    {"Impacket Apache-2.0,", "Impacket Apache-2.0."},
+		"winrm_powershell":   {"BSD-3-Clause"},
+	}
+	specs, err := LoadCatalog()
+	require.NoError(t, err)
+	require.NotEmpty(t, specs)
+	for _, spec := range specs {
+		tools := map[string]bool{}
+		for _, tech := range spec.Techniques {
+			for _, tool := range tech.ToolAllowlist {
+				tools[tool] = true
+			}
+		}
+		for tool := range tools {
+			tokens, ok := expected[tool]
+			require.True(t, ok, "%s uses %q without a license-token expectation", spec.Name, tool)
+			for _, token := range tokens {
+				require.Contains(t, spec.LicenseNote, token, "%s license_note must name %q", spec.Name, token)
+			}
+			for _, token := range stale[tool] {
+				require.NotContains(t, spec.LicenseNote, token, "%s license_note keeps stale %q", spec.Name, token)
+			}
+		}
+	}
+}

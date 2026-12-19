@@ -224,3 +224,37 @@ func TestApprovedToolCallTopologyErrorDoesNotConsumeApproval(t *testing.T) {
 	require.False(t, stored.ConsumedAt.IsZero())
 	require.Equal(t, "invocation:inv-topo", stored.ConsumedRef)
 }
+
+func TestToolCallTargetAndSegmentLogicalDomainAsset(t *testing.T) {
+	h := newHarness(t)
+	seedToolCallTopology(t, h)
+	now := *h.now
+	require.NoError(t, h.st.CreateAsset(h.ctx, domain.Asset{
+		ID: "asset-domain-a", EngagementID: testEngagementID, Kind: domain.AssetDomain,
+		Name: "corp.example", Hostname: "corp.example", IP: "10.10.0.5",
+		SegmentID: "seg-a", CreatedAt: now, UpdatedAt: now,
+	}))
+
+	target, segment, err := h.eng.toolCallTargetAndSegment(h.ctx, testEngagementID, `{"domain":"CORP.EXAMPLE"}`)
+	require.NoError(t, err)
+	require.Equal(t, "CORP.EXAMPLE", target)
+	require.Equal(t, "seg-a", segment)
+
+	// An unmatched logical domain keeps the documented fallback: policy still
+	// evaluates the logical target, but no unverified segment is inferred.
+	target, segment, err = h.eng.toolCallTargetAndSegment(h.ctx, testEngagementID, `{"domain":"other.example"}`)
+	require.NoError(t, err)
+	require.Equal(t, "other.example", target)
+	require.Empty(t, segment)
+
+	// A second verified asset claiming the same logical domain in a different
+	// segment is ambiguous and must fail closed.
+	require.NoError(t, h.st.CreateAsset(h.ctx, domain.Asset{
+		ID: "asset-domain-b", EngagementID: testEngagementID, Kind: domain.AssetDomain,
+		Name: "corp.example", Hostname: "corp.example", IP: "10.20.0.5",
+		SegmentID: "seg-b", CreatedAt: now, UpdatedAt: now,
+	}))
+	_, _, err = h.eng.toolCallTargetAndSegment(h.ctx, testEngagementID, `{"domain":"corp.example"}`)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "conflicting engagement segments")
+}

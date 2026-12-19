@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -282,6 +283,14 @@ func TestAPTSecuritySecretsNeverPersistedOutsideVault(t *testing.T) {
 		require.NotContains(t, res.Invocation.NormalizedArgvJSON, secret)
 	}
 	aptAssertNoPlaintextInDB(t, h.records.DB(), secrets...)
+	aptAssertNoPlaintextInDBFiles(t, h.records.DB(), secrets...)
+	require.NotEmpty(t, res.Invocation.StdoutArtifactID)
+	artifactData, rec, err := h.art.Read(h.ctx, res.Invocation.StdoutArtifactID, 1<<20)
+	require.NoError(t, err)
+	require.NotNil(t, rec)
+	for _, secret := range secrets {
+		require.NotContains(t, string(artifactData), secret, "stdout artifact leaked a secret")
+	}
 
 	// secret_uses stays the U1 audit shape: IDs/metadata only, never plaintext.
 	cols := aptTableColumns(t, h.records.DB(), "secret_uses")
@@ -289,6 +298,37 @@ func TestAPTSecuritySecretsNeverPersistedOutsideVault(t *testing.T) {
 	require.ElementsMatch(t, want, cols)
 	for _, forbidden := range []string{"secret", "secret_encrypted", "plaintext", "password", "nthash"} {
 		require.NotContains(t, cols, forbidden)
+	}
+}
+
+// aptAssertNoPlaintextInDBFiles scans the raw SQLite database plus WAL/SHM
+// bytes, mirroring the M7 cloud e2e helper. Table-level SELECTs cannot catch a
+// secret left in an uncheckpointed page or rollback journal.
+func aptAssertNoPlaintextInDBFiles(t *testing.T, db *sql.DB, secrets ...string) {
+	t.Helper()
+	rows, err := db.QueryContext(context.Background(), `PRAGMA database_list`)
+	require.NoError(t, err)
+	defer rows.Close()
+	dbPath := ""
+	for rows.Next() {
+		var seq int
+		var name, file string
+		require.NoError(t, rows.Scan(&seq, &name, &file))
+		if name == "main" {
+			dbPath = file
+		}
+	}
+	require.NoError(t, rows.Err())
+	require.NotEmpty(t, dbPath, "sqlite main database path is empty")
+	for _, suffix := range []string{"", "-wal", "-shm"} {
+		raw, err := os.ReadFile(dbPath + suffix)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		require.NoError(t, err)
+		for _, secret := range secrets {
+			require.NotContains(t, string(raw), secret, "raw db file %s leaked a secret", filepath.Base(dbPath+suffix))
+		}
 	}
 }
 

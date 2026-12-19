@@ -431,12 +431,30 @@ func (h *playbookE2EHarness) scriptWorker(t *testing.T) {
 	}
 }
 
+const (
+	e2eNetExecFixture    = `{"protocol":"ldap","targets":["10.0.0.10"],"results":[{"target":"10.0.0.10","hostname":"dc01.corp.example","domain":"corp.example","signing":true,"smbv1":false,"users":["alice","bob"],"groups":["Domain Admins","Domain Users"]}]}`
+	e2eBloodHoundFixture = "INFO: Found 5 users\nINFO: Found 7 groups\nINFO: Found 2 computers\nINFO: Found 1 domains\nINFO: Found 2 gpos\nINFO: Found 4 ous\nINFO: Found 0 containers\n"
+)
+
 func (h *playbookE2EHarness) scriptSandbox(t *testing.T) {
+	t.Helper()
+	netexecParsed, ok := toolexec.ParseToolOutput("netexec-json", []byte(e2eNetExecFixture), 1<<20)
+	require.True(t, ok, "netexec fixture must parse")
+	require.Contains(t, netexecParsed, `"parser":"netexec-json"`)
+	bhParsed, ok := toolexec.ParseToolOutput("bloodhound-summary", []byte(e2eBloodHoundFixture), 1<<20)
+	require.True(t, ok, "bloodhound fixture must parse")
+	require.Contains(t, bhParsed, `"parser":"bloodhound-summary"`)
 	h.sb.runFn = func(spec sandbox.ToolRunSpec) sandbox.ToolRunResult {
 		joined := strings.Join(spec.Cmd, " ")
 		switch {
 		case strings.Contains(joined, "nmap"):
 			return sandbox.ToolRunResult{ExitCode: 0, Stdout: []byte(`<?xml version="1.0"?><nmaprun><host><address addr="10.0.0.10" addrtype="ipv4"/><ports><port protocol="tcp" portid="445"><state state="open"/><service name="microsoft-ds"/></port></ports></host></nmaprun>`)}
+		case strings.Contains(joined, "nxc"):
+			// NetExec 1.5.1 has no --json flag; the parser consumes the stable
+			// JSON shape used by the wrapper tests, including LDAP groups.
+			return sandbox.ToolRunResult{ExitCode: 0, Stdout: []byte(e2eNetExecFixture)}
+		case strings.Contains(joined, "bloodhound-collect"):
+			return sandbox.ToolRunResult{ExitCode: 0, Stdout: []byte(e2eBloodHoundFixture)}
 		case strings.Contains(joined, "secretsdump"):
 			data, err := os.ReadFile(filepath.Join("..", "toolexec", "testdata", "impacket_secretsdump.txt"))
 			require.NoError(t, err)
@@ -539,10 +557,40 @@ func (h *playbookE2EHarness) assertNoSecretInDB(t *testing.T, secrets ...string)
 		require.NoError(t, dataRows.Err())
 		require.NoError(t, dataRows.Close())
 	}
+	// Raw SQLite bytes (main + WAL/SHM) catch uncheckpointed pages that a
+	// logical table scan cannot see.
+	info, err := db.QueryContext(ctx, `PRAGMA database_list`)
+	require.NoError(t, err)
+	dbPath := ""
+	for info.Next() {
+		var seq int
+		var name, file string
+		require.NoError(t, info.Scan(&seq, &name, &file))
+		if name == "main" {
+			dbPath = file
+		}
+	}
+	require.NoError(t, info.Err())
+	require.NoError(t, info.Close())
+	require.NotEmpty(t, dbPath)
+	for _, suffix := range []string{"", "-wal", "-shm"} {
+		raw, rerr := os.ReadFile(dbPath + suffix)
+		if os.IsNotExist(rerr) {
+			continue
+		}
+		require.NoError(t, rerr)
+		for _, secret := range secrets {
+			require.NotContains(t, string(raw), secret, "raw db file %s leaked a secret", filepath.Base(dbPath+suffix))
+		}
+	}
 }
 
 // --- tests ----------------------------------------------------------------
 
+// Shared approval request/decide/consume/replay and double-consume races are
+// covered at the HTTP layer by internal/api/v2_approvals_test.go and at the
+// service layer by internal/approval/service_test.go. This e2e drives the same
+// shared service through engine dispatch without duplicating HTTP plumbing.
 func TestPlaybookE2EAdEnumerationApprovalAudit(t *testing.T) {
 	h := newPlaybookE2EHarness(t)
 	h.scriptWorker(t)
@@ -726,7 +774,10 @@ func TestPlaybookE2ECapsStopBeforeSandbox(t *testing.T) {
 	require.NoError(t, h.st.VerifyEventChain(h.ctx))
 }
 
-func TestPlaybookE2ECleanupAttestationWithRealExecutor(t *testing.T) {
+// The tool executor is real; the cleanup executor is a fake because
+// production has no non-session cleanup executor yet. The assertion is on the
+// real orchestrator/attestation path, not on the fake's side effect.
+func TestPlaybookE2ECleanupAttestationWithOrchestrator(t *testing.T) {
 	h := newPlaybookE2EHarness(t)
 	h.scriptSandbox(t)
 	cleanupExec := &playbookCleanupExecutor{}
@@ -780,10 +831,27 @@ func TestPlaybookE2EKBPackAndSanitizedSearch(t *testing.T) {
 	require.NotZero(t, result.TTPs.Created+result.DetectionRules.Created+result.Playbooks.Created)
 
 	service := kb.NewService(h.st, nil, func() time.Time { return *h.now })
-	ttp, err := service.SearchTTPs(ctx, `T1046 AND "quoted" NEAR/3 * -x`, 10)
+	// Positive pack-backed hits with trust/citation before the hostile corpus.
+	ttp, err := service.SearchTTPs(ctx, "T1046", 10)
+	require.NoError(t, err)
+	require.NotEmpty(t, ttp.Items)
+	require.Equal(t, "T1046", ttp.Items[0].TechniqueID)
+	require.NotEmpty(t, ttp.Items[0].Trust)
+	require.NotEmpty(t, ttp.Items[0].Citation.Type)
+	det, err := service.SearchDetectionRules(ctx, "T1046", 10)
+	require.NoError(t, err)
+	require.NotEmpty(t, det.Items)
+	require.NotEmpty(t, det.Items[0].Citation.Type)
+	pb, err := service.SearchPlaybooks(ctx, "demo", 10)
+	require.NoError(t, err)
+	require.NotEmpty(t, pb.Items)
+	require.NotEmpty(t, pb.Items[0].Citation.Type)
+
+	// Sanitized hostile query returns bounded results without FTS syntax errors.
+	ttp, err = service.SearchTTPs(ctx, `T1046 AND "quoted" NEAR/3 * -x`, 10)
 	require.NoError(t, err)
 	require.LessOrEqual(t, len(ttp.Items), 10)
-	pb, err := service.SearchPlaybooks(ctx, `T1046 AND (demo OR reference)`, 10)
+	pb, err = service.SearchPlaybooks(ctx, `T1046 AND (demo OR reference)`, 10)
 	require.NoError(t, err)
 	require.LessOrEqual(t, len(pb.Items), 10)
 }

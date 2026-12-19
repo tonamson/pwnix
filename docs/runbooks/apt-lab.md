@@ -49,11 +49,11 @@ scripts/rt-lab-apt.sh down
 
 # Base smoke: syntax + compose always, live only with RT_LAB_APT_LIVE=1
 scripts/lab-apt-smoke.sh
-RT_LAB_APT_LIVE=1 scripts/lab-apt-smoke.sh
+RT_LAB_APT_LIVE=1 RT_SAMBA_ADMIN_PASSWORD=... scripts/lab-apt-smoke.sh
 
-# Full validation (always checks; live checks with RT_LAB_APT_LIVE=1)
+# Full validation (always checks; live requires the admin password)
 scripts/lab-apt-validate.sh
-RT_LAB_APT_LIVE=1 scripts/lab-apt-validate.sh
+RT_LAB_APT_LIVE=1 RT_SAMBA_ADMIN_PASSWORD=... scripts/lab-apt-validate.sh
 ```
 
 `lab-apt-validate.sh` always checks:
