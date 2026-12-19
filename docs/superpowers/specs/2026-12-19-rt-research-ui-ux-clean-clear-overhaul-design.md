@@ -163,6 +163,16 @@ Screenshots must include: evidence list masked, evidence detail revealed with pr
 
 Dials: `DESIGN_VARIANCE: 7`, `MOTION_INTENSITY: 4` (functional/state feedback only), `VISUAL_DENSITY: 8` (cockpit/terminal density with calm negative-space bands around macro headers). No AI-default purple/blue glow, no soft glassmorphism, no rounded marketing cards, no generic centered hero or equal-card walls.
 
+**Execution order (mandatory):** two sequential phases across the entire app, not per-screen one-offs:
+1. **Phase A — End-user UX optimization first.** Audit and simplify every page (all 7 navigation groups + all settings tabs + V4/V5 pages) while keeping the existing visual tokens/primitives. Optimize for the end user: default screens show only the essential controls for the primary task; technical parameters live under a closed `Advanced` disclosure; sane server defaults and one-click presets; plain-language labels/help; no raw JSON, keys, tokens or untranslated enums in the default view. Preserve every backend capability through `Advanced` (no feature removal). CVE Curator/Library simple UX is the pilot pattern already landed; all other pages must follow it. Phase A passes EN/VI parity + web tests/build before Phase B starts.
+2. **Phase B — Full app-wide Tactical Telemetry redesign.** Apply the design-taste + industrial-brutalist harness system below to the whole app: tokens, shell/navigation, shared primitives, and every page. Unify the scoped CVE harness CSS into the global tokens/primitives and remove per-screen overrides. No page may remain on the old blue-slate rounded look. Phase B is never a partial/CVE-only redesign.
+
+**End-user parameter discipline (mandatory in Phase A):**
+- Default view exposes only controls needed to start/complete the primary task (typically at most 3 required inputs); secondary/technical fields (source lists, provider keys, model routing, budgets, intervals/backfill/recheck, caps/limits, scope/policy tuning, retention, allowlists, raw JSON, internal IDs) are inside a closed `Advanced` disclosure.
+- Empty/blank optional settings mean built-in defaults where supported (e.g., empty CVE sources = all built-in trusted sources); presets/defaults are visible and one-click, never user-invented client defaults.
+- Never show raw JSON/keys/tokens/enums in the default view; show plain-language status and a short note explaining what is automatic. Advanced views remain complete and scoped to the screen.
+- Hiding must be progressive disclosure, not removal: every existing API/filter/field remains reachable under `Advanced` with tests for both default and advanced states.
+
 ### 5.2 Tokens, typography, color, spacing
 
 Use the Tailwind v4 CSS-variable system + `web/components/ui` primitives; overhaul tokens/primitives to the tactical harness system rather than keeping the old blue-slate rounded look.
@@ -190,7 +200,7 @@ Contrast: every foreground/background token pair used for text must pass WCAG 2.
 - **Body:** one column by default; at most one optional rail. Sections are separated by spacing and headings, not by stacked cards.
 - **Detail pages:** sticky identity header; tabs for orthogonal concerns; default tab answers "what is happening / what needs me now", not "all metadata".
 - **Empty/loading/error:** skeleton mirrors final layout; empty state names the next action; error state gives retry and sanitized cause; disabled controls state the exact missing precondition.
-- **Progressive disclosure:** summary first; advanced fields under an `Advanced` disclosure; raw JSON under `View raw`; never hide required confirmation or evidence proof behind extra clicks in detail/report views.
+- **Progressive disclosure:** summary first; every non-essential parameter (see §5.1.1) under a closed `Advanced` disclosure; raw JSON under `View raw`; never hide required confirmation or evidence proof behind extra clicks in detail/report views. Default views must be usable end-user-first without understanding internal parameter names.
 
 ### 5.4 Anti-patterns explicitly banned
 
