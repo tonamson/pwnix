@@ -139,6 +139,7 @@ func TestParseNmapXMLScriptByteBound(t *testing.T) {
 func TestNmapCleanStripsANSIAndControlChars(t *testing.T) {
 	require.Equal(t, "redgreen", nmapClean("\x1b[31mred\x1b[0m\x7f\tgreen", 64))
 	require.Equal(t, "abcdef", nmapClean("abc\x7fdef", 64))
+	require.Equal(t, "ab", nmapClean("a\ufffeb\uffff", 64))
 	// Controls are removed before redaction so a split key cannot evade the
 	// generic secret pattern.
 	for _, raw := range []string{"pass\tword=NmapSplitSecret", "pass\x7fword=NmapSplitSecret"} {
@@ -310,11 +311,13 @@ func TestNmapSanitizeRawText(t *testing.T) {
 		`password=&amp;quot;FallbackDoubleSecret&amp;quot;`,
 		`pass&#x9;word=FallbackSplitSecret&`,
 		`password=&quot;FallbackQuotedSecret&quot; tail &quo`,
+		`password=&quot;TruncSecret&quot`,
 	} {
 		out := string(nmapSanitizeRawText([]byte(in), nil))
 		require.NotContains(t, out, "FallbackDoubleSecret")
 		require.NotContains(t, out, "FallbackSplitSecret")
 		require.NotContains(t, out, "FallbackQuotedSecret")
+		require.NotContains(t, out, "TruncSecret")
 		require.NotContains(t, out, "&amp;quot")
 		require.NotContains(t, out, "&#x9;")
 		require.False(t, strings.HasSuffix(strings.TrimSpace(out), "&"))
@@ -322,6 +325,16 @@ func TestNmapSanitizeRawText(t *testing.T) {
 			return r < 0x20 || r == 0x7f
 		}))
 	}
+
+	// Six nested entity layers decode within the bounded eight-pass loop.
+	deep := `password="DeepNestedSecret"`
+	for i := 0; i < 6; i++ {
+		deep = strings.ReplaceAll(deep, "&", "&amp;")
+		deep = strings.ReplaceAll(deep, `"`, "&quot;")
+	}
+	out := string(nmapSanitizeRawText([]byte(deep), nil))
+	require.NotContains(t, out, "DeepNestedSecret")
+	require.Contains(t, out, "[REDACTED]")
 }
 
 func TestNmapScanNestedEntityAndCDATASanitized(t *testing.T) {

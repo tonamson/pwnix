@@ -19,20 +19,21 @@ import (
 )
 
 const (
-	maxAptParserInputBytes   = 4 << 20
-	maxAptTextInputBytes     = 2 << 20
-	maxAptTextLines          = 200
-	maxAptTextLineRunes      = 512
-	maxAptPrincipals         = 500
-	maxNmapHosts             = 256
-	maxNmapPorts             = 2048
-	maxNmapScriptsPerPort    = 8
-	maxNmapScriptOutputBytes = 4096
-	maxNmapHostnames         = 16
-	maxNmapOSMatches         = 16
-	maxBloodHoundFiles       = 8
-	maxBloodHoundEntries     = 10000
-	maxCertipyFindings       = 500
+	maxAptParserInputBytes    = 4 << 20
+	maxAptTextInputBytes      = 2 << 20
+	maxAptTextLines           = 200
+	maxAptTextLineRunes       = 512
+	maxAptPrincipals          = 500
+	maxNmapHosts              = 256
+	maxNmapPorts              = 2048
+	maxNmapScriptsPerPort     = 8
+	maxNmapScriptOutputBytes  = 4096
+	maxNmapEntityDecodePasses = 8
+	maxNmapHostnames          = 16
+	maxNmapOSMatches          = 16
+	maxBloodHoundFiles        = 8
+	maxBloodHoundEntries      = 10000
+	maxCertipyFindings        = 500
 )
 
 var (
@@ -272,7 +273,7 @@ func nmapAttr(attrs []xml.Attr, local string) string {
 func nmapStripControls(raw string) string {
 	s := strings.ToValidUTF8(aptStripANSI(raw), "")
 	return strings.Map(func(r rune) rune {
-		if r < 0x20 || r == 0x7f {
+		if r < 0x20 || r == 0x7f || r == 0xFFFE || r == 0xFFFF {
 			return -1
 		}
 		return r
@@ -328,7 +329,7 @@ func nmapDecodeText(s string, redactor intel.Redactor) string {
 	// half-decoded value stops at the entity semicolon and leaves the tail.
 	// Exact redaction runs before controls are stripped so secrets containing
 	// tabs/newlines still match; generic redaction then sees joined keys.
-	for i := 0; i < 4; i++ {
+	for i := 0; i < maxNmapEntityDecodePasses; i++ {
 		next := html.UnescapeString(s)
 		if next == s {
 			break
@@ -356,7 +357,10 @@ func nmapSanitizeValue(s string, redactor intel.Redactor) string {
 // references first so encoded credentials become visible to redaction, and
 // drop trailing incomplete entity references.
 func nmapSanitizeRawText(input []byte, redactor intel.Redactor) []byte {
-	s := nmapDropIncompleteEntity(strings.ToValidUTF8(string(input), ""))
+	// Do not drop the trailing reference before decoding: html.UnescapeString
+	// accepts some semicolonless trailing references and decoding first lets
+	// an unterminated quoted value close and redact.
+	s := strings.ToValidUTF8(string(input), "")
 	s = nmapDecodeText(s, redactor)
 	s = nmapDropIncompleteEntity(s)
 	return []byte(s)
@@ -410,12 +414,9 @@ func nmapSanitizeRawXML(input []byte, redactor intel.Redactor) []byte {
 			// re-encoding hazards and comment-held secret text.
 			continue
 		case xml.Directive:
-			if !nmapBenignDoctypeRe.MatchString(strings.TrimSpace(string(t))) {
-				continue
-			}
-			if err := enc.EncodeToken(xml.Directive(nmapSanitizeValue(string(t), redactor))); err != nil {
-				return nmapSanitizeRawText(input, redactor)
-			}
+			// nmap's parser ignores directives and the artifact does not need
+			// the DOCTYPE; dropping avoids re-encoding ambiguity and injection.
+			continue
 		case xml.ProcInst:
 			// Keep only the XML declaration; arbitrary PIs are ignored by the
 			// nmap parser and can carry entity-obfuscated text.
