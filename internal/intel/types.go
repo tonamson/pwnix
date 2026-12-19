@@ -117,6 +117,18 @@ type NVDQuery struct {
 	ExactTimeBounds bool
 }
 
+// ghsaUpdatedParam formats a discovery window start using the GitHub
+// advisories "updated" date-range search syntax. GitHub rejects or returns
+// zero results for bare RFC3339 timestamps, so the window is expressed as a
+// UTC date lower bound (">=YYYY-MM-DD"); callers still filter exact times
+// client-side.
+func ghsaUpdatedParam(t time.Time) string {
+	if t.IsZero() {
+		return ""
+	}
+	return ">=" + t.UTC().Format("2006-01-02")
+}
+
 // GHSAQuery is the parameter set for GitHub Advisory Database searches.
 type GHSAQuery struct {
 	Ecosystem string
@@ -127,7 +139,9 @@ type GHSAQuery struct {
 	PerPage   int
 	Page      int
 	// UpdatedSince, when non-zero, is sent as the GitHub advisories "updated"
-	// query parameter (RFC3339) so discovery can request a time window.
+	// query parameter using the documented date-range search syntax
+	// (">=YYYY-MM-DD") so discovery can request a time window. A bare RFC3339
+	// timestamp is rejected or matched as an exact date by GitHub and yields 0.
 	UpdatedSince time.Time
 }
 

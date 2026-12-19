@@ -114,7 +114,7 @@ func TestGHSAQueryUpdatedSinceSendsQueryParam(t *testing.T) {
 	recs, err := src.SearchGHSA(context.Background(), GHSAQuery{PerPage: 10, UpdatedSince: updated}, "")
 	require.NoError(t, err)
 	require.Empty(t, recs)
-	require.Equal(t, "2026-12-01T00:00:00Z", got)
+	require.Equal(t, ">=2026-12-01", got)
 }
 
 func TestNVDQueryCacheKeyExactWindowBounds(t *testing.T) {

@@ -8,7 +8,6 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-	"time"
 )
 
 var ghsaIDRe = regexp.MustCompile(`(?i)^GHSA(-[A-Za-z0-9]{4}){3}$`)
@@ -55,8 +54,8 @@ func (s *Sources) SearchGHSA(ctx context.Context, q GHSAQuery, token string) ([]
 	if q.Page > 0 {
 		values.Set("page", strconv.Itoa(q.Page))
 	}
-	if !q.UpdatedSince.IsZero() {
-		values.Set("updated", q.UpdatedSince.UTC().Format(time.RFC3339))
+	if v := ghsaUpdatedParam(q.UpdatedSince); v != "" {
+		values.Set("updated", v)
 	}
 	endpoint := withQuery(appendPath(base, "/advisories"), values)
 	opts := githubRequestOptions(token)
