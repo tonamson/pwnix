@@ -130,6 +130,42 @@ func (s *Store) ListAttackStepsByEngagementFiltered(ctx context.Context, engagem
 	return s.listAttackStepsFiltered(ctx, "engagement_id=?", engagementID, technique, limit)
 }
 
+// ListAttackStepsForAssistant returns newest-first bounded attack steps for the
+// global assistant. Empty engagement/run filters list the whole site.
+func (s *Store) ListAttackStepsForAssistant(ctx context.Context, engagementID, runID, technique string, limit int) ([]domain.AttackStep, error) {
+	limit = assistantLimit(limit, 20, 200)
+	q := `SELECT ` + attackStepCols + ` FROM attack_steps WHERE 1=1`
+	args := []any{}
+	if engagementID = strings.TrimSpace(engagementID); engagementID != "" {
+		q += ` AND engagement_id=?`
+		args = append(args, engagementID)
+	}
+	if runID = strings.TrimSpace(runID); runID != "" {
+		q += ` AND run_id=?`
+		args = append(args, runID)
+	}
+	if technique = strings.TrimSpace(technique); technique != "" {
+		q += ` AND technique_id=?`
+		args = append(args, technique)
+	}
+	q += ` ORDER BY timestamp DESC, id DESC LIMIT ?`
+	args = append(args, limit)
+	rows, err := s.db.QueryContext(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []domain.AttackStep{}
+	for rows.Next() {
+		step, err := scanAttackStep(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, step)
+	}
+	return out, rows.Err()
+}
+
 // --- Persistence items ---
 
 func (s *Store) CreatePersistenceItem(ctx context.Context, item domain.PersistenceItem) error {

@@ -19,13 +19,14 @@ func TestAssistantToolsSystemLogsAllowlistAndSymlinks(t *testing.T) {
 	tools := newAssistantTools(t, h)
 	redactor := h.eng.redactor()
 	redactor.AddSecret("supersecretvalue")
+	redactor.AddSecret("keysecretvalue")
 	h.eng.Redactor = redactor
 	tools.redactor = redactor.Clone()
 
 	require.NoError(t, os.WriteFile(filepath.Join(logDir, "rtd.jsonl"),
 		[]byte(`{"level":"INFO","msg":"normal"}`+"\n"+`{"level":"ERROR","msg":"boom","token":"supersecretvalue"}`+"\n"), 0o600))
 	require.NoError(t, os.WriteFile(filepath.Join(logDir, "rtd.jsonl.1"),
-		[]byte(`{"level":"WARN","msg":"rotated"}`+"\n"), 0o600))
+		[]byte(`{"level":"WARN","msg":"rotated"}`+"\n"+`{"level":"INFO","keysecretvalue":"value"}`+"\n"), 0o600))
 	require.NoError(t, os.WriteFile(filepath.Join(logDir, "secret.txt"), []byte("SHOULD_NOT_APPEAR"), 0o600))
 	outside := filepath.Join(t.TempDir(), "outside.jsonl")
 	require.NoError(t, os.WriteFile(outside, []byte(`{"level":"INFO","msg":"outside"}`+"\n"), 0o600))
@@ -39,6 +40,12 @@ func TestAssistantToolsSystemLogsAllowlistAndSymlinks(t *testing.T) {
 	payload, isErr = invokeAssistantTool(t, tools, "list_system_logs", `{"file":"rtd.jsonl","rotation":1}`)
 	require.False(t, isErr)
 	require.Contains(t, mustJSONString(t, payload), "rotated")
+	require.NotContains(t, mustJSONString(t, payload), "keysecretvalue")
+	require.Contains(t, mustJSONString(t, payload), "[REDACTED]")
+
+	payload, isErr = invokeAssistantTool(t, tools, "list_system_logs", `{"file":"rtd.jsonl","limit":1}`)
+	require.False(t, isErr)
+	require.Len(t, payload["data"].([]any), 1)
 
 	for _, args := range []string{
 		`{"file":"../rtd.jsonl"}`,
@@ -67,6 +74,32 @@ func TestAssistantToolsSystemLogsAllowlistAndSymlinks(t *testing.T) {
 	body, isErr = invokeAssistantTool(t, tools, "list_system_logs", `{}`)
 	require.True(t, isErr)
 	require.Equal(t, "unavailable", body["error"])
+
+	notDir := filepath.Join(t.TempDir(), "not-a-dir")
+	require.NoError(t, os.WriteFile(notDir, []byte("x"), 0o600))
+	h.eng.LogDir = notDir
+	body, isErr = invokeAssistantTool(t, tools, "list_system_logs", `{}`)
+	require.True(t, isErr)
+	require.Equal(t, "unavailable", body["error"])
+}
+
+func TestAssistantToolsAuditStoreErrorIsUnavailable(t *testing.T) {
+	h := newHarness(t)
+	h.seedAll(0)
+	tools := newAssistantTools(t, h)
+	require.NoError(t, h.st.Close())
+	body, isErr := invokeAssistantTool(t, tools, "list_audit_events", `{}`)
+	require.True(t, isErr)
+	require.Equal(t, "unavailable", body["error"])
+}
+
+func TestAssistantToolsAuditInvalidQueryIsInvalidArgument(t *testing.T) {
+	h := newHarness(t)
+	h.seedAll(0)
+	tools := newAssistantTools(t, h)
+	body, isErr := invokeAssistantTool(t, tools, "list_audit_events", `{"after_seq":-1}`)
+	require.True(t, isErr)
+	require.Equal(t, "invalid_argument", body["error"])
 }
 
 func TestAssistantToolsSettingsAndMaskedMetadata(t *testing.T) {
@@ -139,6 +172,12 @@ func TestAssistantToolsSettingsAndMaskedMetadata(t *testing.T) {
 	require.False(t, isErr)
 	for _, forbidden := range []string{"ttp", "detection", "playbook"} {
 		require.NotContains(t, strings.ToLower(mustJSONString(t, payload)), forbidden)
+	}
+	require.NotContains(t, payload, "rejected")
+	for _, falseOnly := range []string{`{"kev_only":false}`, `{"has_poc":false}`, `{"cvss_min":0}`} {
+		body, ierr := invokeAssistantTool(t, tools, "kb_search", falseOnly)
+		require.True(t, ierr, falseOnly)
+		require.Equal(t, "invalid_argument", body["error"], falseOnly)
 	}
 	payload, isErr = invokeAssistantTool(t, tools, "cve_curator_status", `{}`)
 	require.False(t, isErr)

@@ -222,7 +222,7 @@ func TestAssistantToolsListCapAndTruncation(t *testing.T) {
 		Status: domain.RunCompleted, ModelRoutingJSON: "{}", CreatedAt: now,
 	}))
 	long := strings.Repeat("x", 2048)
-	for i := 0; i < 30; i++ {
+	for i := 0; i < 60; i++ {
 		require.NoError(t, h.st.CreateCaseItem(h.ctx, domain.CaseItem{
 			ID: "case-" + strconv.Itoa(i), RunID: "run-1", Kind: domain.CaseObservation,
 			Trust: domain.CaseTrustDerived, Status: domain.CaseStatusOpen, Title: "Observation",
@@ -235,7 +235,7 @@ func TestAssistantToolsListCapAndTruncation(t *testing.T) {
 	require.Equal(t, true, payload["truncated"])
 	require.Greater(t, payload["omitted_count"].(float64), 0.0)
 	data := payload["data"].([]any)
-	require.Less(t, len(data), 30)
+	require.Less(t, len(data), 60)
 	require.LessOrEqual(t, len(mustJSON(t, payload)), assistantToolHardBytes)
 }
 

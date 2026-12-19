@@ -27,7 +27,12 @@ const (
 	assistantLogMaxEntries = 100
 )
 
-var assistantLogFilePattern = regexp.MustCompile(`^(rtd|rtw)\.jsonl(\.[1-9])?$`)
+var (
+	assistantLogFilePattern = regexp.MustCompile(`^(rtd|rtw)\.jsonl(\.[1-9])?$`)
+	// errAssistantLogPolicy marks rejected file-name/path/symlink selections.
+	// OS failures (permission, I/O) are reported as unavailable, not invalid.
+	errAssistantLogPolicy = errors.New("invalid log file")
+)
 
 func (t *assistantTools) kbSearch(ctx context.Context, raw json.RawMessage) agents.AssistantToolResult {
 	var args struct {
@@ -95,8 +100,10 @@ func (t *assistantTools) kbSearch(ctx context.Context, raw json.RawMessage) agen
 		return t.readError("invalid_argument")
 	}
 	hasStructural := cveID != "" || vendor != "" || product != "" || vulnClass != "" ||
-		args.CVSSMin != nil || args.EPSSMin != nil || args.KEVOnly != nil ||
-		args.HasPOC != nil || status != ""
+		(args.CVSSMin != nil && *args.CVSSMin > 0) ||
+		(args.EPSSMin != nil && *args.EPSSMin > 0) ||
+		(args.KEVOnly != nil && *args.KEVOnly) ||
+		(args.HasPOC != nil && *args.HasPOC) || status != ""
 	if query == "" && !hasStructural {
 		return t.readError("invalid_argument")
 	}
@@ -514,7 +521,10 @@ func (t *assistantTools) listAuditEvents(ctx context.Context, raw json.RawMessag
 	}
 	events, err := t.engine.Store.ListEventsFiltered(ctx, filter)
 	if err != nil {
-		return t.readError("invalid_argument")
+		if errors.Is(err, store.ErrInvalidEventQuery) {
+			return t.readError("invalid_argument")
+		}
+		return t.readError("unavailable")
 	}
 	data := make([]any, 0, len(events))
 	for _, ev := range events {
@@ -593,10 +603,14 @@ func (t *assistantTools) listSystemLogs(ctx context.Context, raw json.RawMessage
 		}
 	}
 	if pathErr != nil {
-		if errors.Is(pathErr, os.ErrNotExist) {
+		switch {
+		case errors.Is(pathErr, errAssistantLogPolicy):
+			return t.readError("invalid_argument")
+		case errors.Is(pathErr, os.ErrNotExist):
 			return t.readError("not_found")
+		default:
+			return t.readError("unavailable")
 		}
-		return t.readError("invalid_argument")
 	}
 	entries, truncated, err := readAssistantLogTail(path, limit, level)
 	if err != nil {
@@ -626,7 +640,7 @@ func (t *assistantTools) listSystemLogs(ctx context.Context, raw json.RawMessage
 
 func resolveAssistantLogPath(logDir, name string) (string, error) {
 	if !assistantLogFilePattern.MatchString(name) {
-		return "", errors.New("invalid log file")
+		return "", errAssistantLogPolicy
 	}
 	absDir, err := filepath.Abs(logDir)
 	if err != nil {
@@ -634,14 +648,14 @@ func resolveAssistantLogPath(logDir, name string) (string, error) {
 	}
 	candidate := filepath.Join(absDir, name)
 	if filepath.Dir(candidate) != absDir {
-		return "", errors.New("invalid log file")
+		return "", errAssistantLogPolicy
 	}
 	info, err := os.Lstat(candidate)
 	if err != nil {
 		return "", err
 	}
 	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
-		return "", errors.New("invalid log file")
+		return "", errAssistantLogPolicy
 	}
 	resolvedDir, err := filepath.EvalSymlinks(absDir)
 	if err != nil {
@@ -653,7 +667,7 @@ func resolveAssistantLogPath(logDir, name string) (string, error) {
 	}
 	rel, err := filepath.Rel(resolvedDir, resolvedPath)
 	if err != nil || rel == "." || rel == ".." || filepath.IsAbs(rel) || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return "", errors.New("invalid log file")
+		return "", errAssistantLogPolicy
 	}
 	return resolvedPath, nil
 }
@@ -1019,6 +1033,9 @@ func (t *assistantTools) listSessions(ctx context.Context, raw json.RawMessage) 
 			return t.readError("invalid_argument")
 		}
 		sess, gerr := t.engine.Store.GetSession(ctx, id)
+		if errors.Is(gerr, store.ErrNotFound) {
+			return t.readList([]any{}, nil)
+		}
 		if gerr != nil {
 			return t.storeError(gerr)
 		}

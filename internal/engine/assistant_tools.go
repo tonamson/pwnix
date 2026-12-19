@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"sort"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -199,10 +200,23 @@ func redactJSONValue(v any, redactor *vault.Redactor) any {
 		}
 		return value
 	case map[string]any:
-		for k, item := range value {
-			value[k] = redactJSONValue(item, redactor)
+		keys := make([]string, 0, len(value))
+		for k := range value {
+			keys = append(keys, k)
 		}
-		return value
+		sort.Strings(keys)
+		out := make(map[string]any, len(value))
+		used := make(map[string]bool, len(value))
+		for _, k := range keys {
+			key := redactor.RedactString(k)
+			candidate := key
+			for i := 2; used[candidate]; i++ {
+				candidate = fmt.Sprintf("%s_%d", key, i)
+			}
+			used[candidate] = true
+			out[candidate] = redactJSONValue(value[k], redactor)
+		}
+		return out
 	default:
 		return v
 	}

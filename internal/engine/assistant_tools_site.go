@@ -119,7 +119,6 @@ func kbStatsSummary(s store.KBStats) map[string]any {
 		"pending":      s.Pending,
 		"needs_review": s.NeedsReview,
 		"stale":        s.Stale,
-		"rejected":     0,
 		"products":     s.Products,
 		"sources":      s.Sources,
 		"writeups":     s.Writeups,
@@ -338,30 +337,14 @@ func topologyServiceCount(topo domain.Topology) int {
 	return n
 }
 
-func (t *assistantTools) engagementCounts(ctx context.Context, engagementID string) (map[string]int, error) {
-	runs, err := t.engine.Store.ListRunsByEngagement(ctx, engagementID)
+func (t *assistantTools) engagementCounts(ctx context.Context, engagementID string) (map[string]int64, error) {
+	counts, err := t.engine.Store.AssistantEngagementCounts(ctx, engagementID)
 	if err != nil {
 		return nil, err
 	}
-	findings, err := t.engine.Store.ListFindingsByEngagement(ctx, engagementID)
-	if err != nil {
-		return nil, err
-	}
-	approvals, err := t.engine.Store.ListApprovalsLimited(ctx, "", engagementID, "", 200)
-	if err != nil {
-		return nil, err
-	}
-	sessions, err := t.engine.Store.ListSessionsByEngagementLimited(ctx, engagementID, "", 200)
-	if err != nil {
-		return nil, err
-	}
-	reports, err := t.engine.Store.ListReportCaseItemsLimited(ctx, engagementID, 200)
-	if err != nil {
-		return nil, err
-	}
-	return map[string]int{
-		"runs": len(runs), "findings": len(findings), "approvals": len(approvals),
-		"sessions": len(sessions), "reports": len(reports),
+	return map[string]int64{
+		"runs": counts.Runs, "findings": counts.Findings, "approvals": counts.Approvals,
+		"sessions": counts.Sessions, "reports": counts.Reports,
 	}, nil
 }
 
@@ -754,6 +737,9 @@ func (t *assistantTools) listReports(ctx context.Context, raw json.RawMessage) a
 	}
 	data := make([]any, 0, len(items))
 	for _, item := range items {
+		if !report.IsReportCaseItem(item) {
+			continue
+		}
 		summary, _ := t.reportItemSummary(ctx, item)
 		data = append(data, summary)
 	}
@@ -779,7 +765,7 @@ func (t *assistantTools) reportItemSummary(ctx context.Context, item domain.Case
 		"rejected_findings":   intMapValue(content, "rejected_findings"),
 		"persistence":         stringMapValue(content, "persistence"),
 		"created_at":          item.CreatedAt.UTC(), "updated_at": item.UpdatedAt.UTC(),
-		"ui_path": "/reports?report_id=" + item.ID,
+		"ui_path": t.uiPath("report", item.ID),
 	}
 	return summary, nil
 }
@@ -843,14 +829,19 @@ func (t *assistantTools) getReportSummary(ctx context.Context, raw json.RawMessa
 		if _, err := t.engine.Store.GetRun(ctx, runID); err != nil {
 			return t.storeError(err)
 		}
-		items, err := t.engine.Store.ListReportCaseItemsByRunLimited(ctx, runID, 1)
+		items, err := t.engine.Store.ListReportCaseItemsByRunLimited(ctx, runID, 20)
 		if err != nil {
 			return t.storeError(err)
 		}
-		if len(items) == 0 {
+		for i := range items {
+			if report.IsReportCaseItem(items[i]) {
+				item = &items[i]
+				break
+			}
+		}
+		if item == nil {
 			return t.readError("not_found")
 		}
-		item = &items[0]
 	}
 	var content map[string]any
 	_ = json.Unmarshal([]byte(item.ContentJSON), &content)
@@ -884,7 +875,7 @@ func (t *assistantTools) getReportSummary(ctx context.Context, raw json.RawMessa
 		"rejected_findings":   intMapValue(content, "rejected_findings"),
 		"persistence":         stringMapValue(content, "persistence"),
 		"created_at":          item.CreatedAt.UTC(), "updated_at": item.UpdatedAt.UTC(),
-		"ui_path": "/reports?report_id=" + item.ID,
+		"ui_path": t.uiPath("report", item.ID),
 	}
 	if args.IncludeExcerpt != nil && *args.IncludeExcerpt {
 		result["excerpt"] = excerpt
@@ -1070,7 +1061,6 @@ func (t *assistantTools) listAttackSteps(ctx context.Context, raw json.RawMessag
 		return t.readError("invalid_argument")
 	}
 	engagementID, runID, technique := "", "", ""
-	var rows []domain.AttackStep
 	if args.EngagementID != nil {
 		engagementID = strings.TrimSpace(*args.EngagementID)
 		if !validID(engagementID) {
@@ -1089,34 +1079,7 @@ func (t *assistantTools) listAttackSteps(ctx context.Context, raw json.RawMessag
 			return t.readError("invalid_argument")
 		}
 	}
-	if engagementID == "" && runID == "" {
-		engagements, eerr := t.engine.Store.ListEngagements(ctx)
-		if eerr != nil {
-			return t.storeError(eerr)
-		}
-		combined := []domain.AttackStep{}
-		for _, eng := range engagements {
-			steps, serr := t.engine.Store.ListAttackStepsByEngagementFiltered(ctx, eng.ID, technique, limit)
-			if serr != nil {
-				return t.storeError(serr)
-			}
-			combined = append(combined, steps...)
-		}
-		sort.SliceStable(combined, func(i, j int) bool {
-			if !combined[i].Timestamp.Equal(combined[j].Timestamp) {
-				return combined[i].Timestamp.After(combined[j].Timestamp)
-			}
-			return combined[i].ID > combined[j].ID
-		})
-		if len(combined) > limit {
-			combined = combined[:limit]
-		}
-		rows = combined
-	} else if runID != "" {
-		rows, err = t.engine.Store.ListAttackStepsByRunFiltered(ctx, runID, technique, limit)
-	} else {
-		rows, err = t.engine.Store.ListAttackStepsByEngagementFiltered(ctx, engagementID, technique, limit)
-	}
+	rows, err := t.engine.Store.ListAttackStepsForAssistant(ctx, engagementID, runID, technique, limit)
 	if err != nil {
 		return t.storeError(err)
 	}

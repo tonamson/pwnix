@@ -61,6 +61,41 @@ func (s *Store) AssistantSiteCounts(ctx context.Context) (AssistantSiteCounts, e
 	return c, nil
 }
 
+// AssistantEngagementCounts returns exact engagement-scoped counts without
+// loading bounded lists. Reports use the same normalized report marker SQL as
+// the list/count helpers.
+type AssistantEngagementCounts struct {
+	Runs       int64 `json:"runs"`
+	Findings   int64 `json:"findings"`
+	Approvals  int64 `json:"approvals"`
+	Sessions   int64 `json:"sessions"`
+	Reports    int64 `json:"reports"`
+	ScopeRules int64 `json:"scope_rules"`
+}
+
+func (s *Store) AssistantEngagementCounts(ctx context.Context, engagementID string) (AssistantEngagementCounts, error) {
+	var c AssistantEngagementCounts
+	err := s.db.QueryRowContext(ctx, `
+		SELECT
+		  (SELECT COUNT(*) FROM runs WHERE engagement_id=?),
+		  (SELECT COUNT(*) FROM findings WHERE engagement_id=?),
+		  (SELECT COUNT(*) FROM approvals WHERE engagement_id=?),
+		  (SELECT COUNT(*) FROM sessions WHERE engagement_id=?),
+		  (SELECT COUNT(*) FROM case_items c JOIN runs r ON r.id=c.run_id
+		     WHERE r.engagement_id=?
+		       AND c.kind='note'
+		       AND (c.provenance_agent='reporter' OR c.provenance_source='reporter')
+		       AND json_valid(c.content_json)
+		       AND `+assistantReportKindSQL+`),
+		  (SELECT COUNT(*) FROM scope_rules WHERE engagement_id=?)`,
+		engagementID, engagementID, engagementID, engagementID, engagementID, engagementID).
+		Scan(&c.Runs, &c.Findings, &c.Approvals, &c.Sessions, &c.Reports, &c.ScopeRules)
+	if err != nil {
+		return AssistantEngagementCounts{}, err
+	}
+	return c, nil
+}
+
 func (s *Store) ListRunsForAssistant(ctx context.Context, engagementID, status string, limit int) ([]domain.Run, error) {
 	limit = assistantLimit(limit, 20, 200)
 	query := `SELECT ` + runCols + ` FROM runs`
