@@ -36,12 +36,18 @@ const (
 	RoleVerifier   = "verifier"
 	RoleReporter   = "reporter"
 	RoleCurator    = "curator"
+	RoleDistiller  = "distiller"
 )
 
 // PromptSchemaVersion identifies the prompt/tool schema version propagated to
 // every agent gateway call so captured trajectories can be filtered by prompt
 // version.
 const PromptSchemaVersion = "u7-v1"
+
+// DistillPromptVersion is the prompt/schema version for the CVE knowledge
+// distiller. It is intentionally separate from PromptSchemaVersion: existing
+// agents keep "u7-v1" while distiller calls/capture record "distill_v1".
+const DistillPromptVersion = "distill_v1"
 
 const (
 	// maxUntrustedBytes caps untrusted content embedded in prompts.
@@ -81,6 +87,9 @@ type CallContext struct {
 	Model       string
 	MaxTokens   int
 	MaxAttempts int
+	// PromptVersion optionally overrides the global PromptSchemaVersion for
+	// prompt/capture attribution. When empty, PromptSchemaVersion is used.
+	PromptVersion string
 }
 
 // Set holds shared agent dependencies. Store is reserved for callers/runtime
@@ -284,6 +293,10 @@ func (s *Set) callModel(ctx context.Context, cc CallContext, system string, mess
 	if cc.MaxTokens > 0 {
 		maxTokens = cc.MaxTokens
 	}
+	promptVersion := strings.TrimSpace(cc.PromptVersion)
+	if promptVersion == "" {
+		promptVersion = PromptSchemaVersion
+	}
 	req := gateway.CallRequest{
 		Profile: cc.Profile,
 		Creds:   cc.Creds,
@@ -297,7 +310,7 @@ func (s *Set) callModel(ctx context.Context, cc CallContext, system string, mess
 		RunID:         cc.RunID,
 		NodeID:        cc.NodeID,
 		AgentRole:     cc.AgentRole,
-		PromptVersion: PromptSchemaVersion,
+		PromptVersion: promptVersion,
 		MaxAttempts:   cc.MaxAttempts,
 	}
 	return s.Gateway.Call(ctx, req)
