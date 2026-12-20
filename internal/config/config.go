@@ -11,6 +11,7 @@ import (
 
 	"rtresearch/internal/domain"
 	"rtresearch/internal/labrunner"
+	"rtresearch/internal/notify"
 )
 
 // DefaultTraceMaxBlobBytes is the default per-field plaintext capture blob
@@ -113,7 +114,38 @@ type Config struct {
 	// helpers/runners. Override with RT_QEMU_DATA_VOLUME (default
 	// rt-lab-vm-images).
 	QEMUDataVolume string
+	// TelegramBotToken and TelegramChatID configure the optional minimal
+	// pre-U8 campaign trigger Telegram adapter. Override with
+	// RT_V3_TELEGRAM_BOT_TOKEN and RT_V3_TELEGRAM_CHAT_ID; both must be set
+	// together and empty disables notifications (nil notifier). They are
+	// secrets and are redacted by String/GoString and never logged.
+	TelegramBotToken string
+	TelegramChatID   string
 }
+
+// TelegramConfigured reports whether both minimal Telegram adapter values are
+// present. False means notifications are disabled and callers wire a nil
+// sender/notifier.
+func (c Config) TelegramConfigured() bool {
+	return c.TelegramBotToken != "" && c.TelegramChatID != ""
+}
+
+// String returns a redacted config description safe for logs: the Telegram
+// credentials are always masked.
+func (c Config) String() string {
+	type redactedConfig Config
+	r := redactedConfig(c)
+	if r.TelegramBotToken != "" {
+		r.TelegramBotToken = "[REDACTED]"
+	}
+	if r.TelegramChatID != "" {
+		r.TelegramChatID = "[REDACTED]"
+	}
+	return fmt.Sprintf("%+v", r)
+}
+
+// GoString returns a redacted config description safe for Go-syntax logs.
+func (c Config) GoString() string { return c.String() }
 
 // DefaultLabWineImage is the canonical local Wine runner image ref.
 const DefaultLabWineImage = "rt-lab-wine:local"
@@ -243,6 +275,10 @@ func Load() (Config, error) {
 	if err := validateQEMUDataVolume(qemuDataVolume); err != nil {
 		return Config{}, err
 	}
+	telegramCfg, err := notify.LoadTelegramConfigFromEnv()
+	if err != nil {
+		return Config{}, err
+	}
 	return Config{
 		DataDir:                   abs,
 		DBPath:                    filepath.Join(abs, "rt.db"),
@@ -275,6 +311,8 @@ func Load() (Config, error) {
 		QEMUImageDir:              qemuImageDir,
 		QEMURunnerImage:           qemuRunnerImage,
 		QEMUDataVolume:            qemuDataVolume,
+		TelegramBotToken:          telegramCfg.BotToken,
+		TelegramChatID:            telegramCfg.ChatID,
 	}, nil
 }
 

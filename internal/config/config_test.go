@@ -1,6 +1,7 @@
 package config
 
 import (
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -335,6 +336,81 @@ func TestConfigTraceInvalidValues(t *testing.T) {
 			_, err := Load()
 			require.Error(t, err)
 			require.Contains(t, err.Error(), "RT_TRACE_SAMPLE_RATE")
+		})
+	}
+}
+
+func TestTelegramConfigDisabledByDefault(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("RT_DATA_DIR", filepath.Join(dir, "data"))
+	t.Setenv("RT_V3_TELEGRAM_BOT_TOKEN", "")
+	t.Setenv("RT_V3_TELEGRAM_CHAT_ID", "")
+
+	cfg, err := Load()
+	require.NoError(t, err)
+	require.Empty(t, cfg.TelegramBotToken)
+	require.Empty(t, cfg.TelegramChatID)
+	require.False(t, cfg.TelegramConfigured())
+}
+
+func TestTelegramConfigValidationAndNoSecretLeak(t *testing.T) {
+	dir := t.TempDir()
+	const token = "123456:SENTINEL_TOKEN_abc"
+	const chatID = "-1001234567890"
+	t.Setenv("RT_DATA_DIR", filepath.Join(dir, "data"))
+	t.Setenv("RT_V3_TELEGRAM_BOT_TOKEN", token)
+	t.Setenv("RT_V3_TELEGRAM_CHAT_ID", chatID)
+
+	cfg, err := Load()
+	require.NoError(t, err)
+	require.True(t, cfg.TelegramConfigured())
+	require.Equal(t, token, cfg.TelegramBotToken)
+	require.Equal(t, chatID, cfg.TelegramChatID)
+	require.NotContains(t, cfg.String(), token)
+	require.NotContains(t, cfg.String(), chatID)
+	require.NotContains(t, fmt.Sprintf("%+v", cfg), token)
+	require.NotContains(t, fmt.Sprintf("%+v", cfg), chatID)
+
+	t.Run("partial token only", func(t *testing.T) {
+		t.Setenv("RT_V3_TELEGRAM_BOT_TOKEN", token)
+		t.Setenv("RT_V3_TELEGRAM_CHAT_ID", "")
+		_, err := Load()
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "RT_V3_TELEGRAM_CHAT_ID")
+		require.NotContains(t, err.Error(), token)
+	})
+
+	t.Run("partial chat only", func(t *testing.T) {
+		t.Setenv("RT_V3_TELEGRAM_BOT_TOKEN", "")
+		t.Setenv("RT_V3_TELEGRAM_CHAT_ID", chatID)
+		_, err := Load()
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "RT_V3_TELEGRAM_BOT_TOKEN")
+		require.NotContains(t, err.Error(), chatID)
+	})
+
+	for _, tc := range []struct {
+		name   string
+		token  string
+		chatID string
+		key    string
+	}{
+		{"token with whitespace", "123:bad token", chatID, "RT_V3_TELEGRAM_BOT_TOKEN"},
+		{"token with slash", "123/abc", chatID, "RT_V3_TELEGRAM_BOT_TOKEN"},
+		{"token with newline", "123:abc\ndef", chatID, "RT_V3_TELEGRAM_BOT_TOKEN"},
+		{"token too long", "1:" + strings.Repeat("a", 300), chatID, "RT_V3_TELEGRAM_BOT_TOKEN"},
+		{"chat with whitespace", token, "chat id", "RT_V3_TELEGRAM_CHAT_ID"},
+		{"chat with slash", token, "-100/123", "RT_V3_TELEGRAM_CHAT_ID"},
+		{"chat too long", token, strings.Repeat("9", 200), "RT_V3_TELEGRAM_CHAT_ID"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("RT_V3_TELEGRAM_BOT_TOKEN", tc.token)
+			t.Setenv("RT_V3_TELEGRAM_CHAT_ID", tc.chatID)
+			_, err := Load()
+			require.Error(t, err)
+			require.Contains(t, err.Error(), tc.key)
+			require.NotContains(t, err.Error(), tc.token)
+			require.NotContains(t, err.Error(), tc.chatID)
 		})
 	}
 }
