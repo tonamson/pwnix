@@ -269,3 +269,144 @@ func TestV4ToolProfilesRoutes(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, domain.ToolProfileDeclared, unchanged.Status)
 }
+
+func TestREAProviderProbeRequiresConfiguredAdapter(t *testing.T) {
+	// Nil adapter fails closed even with a verified pinned provider row.
+	envNil := newV4TestEnvWithMutate(t, func(d *Deps) { d.REAAdapter = nil })
+	envNil.seedProvider("rea-1", "rea", domain.REAProviderVerified, false)
+	resp, data := envNil.do(http.MethodPost, "/api/v1/settings/rea/rea-1/probe", nil)
+	require.Equal(t, http.StatusConflict, resp.StatusCode, string(data))
+	require.Equal(t, "rea_provider_unavailable", errorCode(t, data))
+	row, err := envNil.st.GetCapability(envNil.ctx, string(platform.CapREAProvider))
+	require.NoError(t, err)
+	require.Equal(t, domain.CapabilityUnavailable, row.Status)
+
+	// Adapter version mismatch fails closed rea_version_unverified.
+	envBadVersion := newV4TestEnv(t)
+	envBadVersion.seedProvider("rea-1", "rea", domain.REAProviderVerified, false)
+	envBadVersion.reaAdapter.mu.Lock()
+	report := validFakeDoctorReport()
+	report.Version = "9.9.9"
+	envBadVersion.reaAdapter.report = report
+	envBadVersion.reaAdapter.mu.Unlock()
+	resp, data = envBadVersion.do(http.MethodPost, "/api/v1/settings/rea/rea-1/probe", nil)
+	require.Equal(t, http.StatusConflict, resp.StatusCode, string(data))
+	require.Equal(t, "rea_version_unverified", errorCode(t, data))
+	row, err = envBadVersion.st.GetCapability(envBadVersion.ctx, string(platform.CapREAProvider))
+	require.NoError(t, err)
+	require.Equal(t, domain.CapabilityUnverified, row.Status)
+
+	// Adapter Node mismatch fails closed rea_node_unsupported.
+	envBadNode := newV4TestEnv(t)
+	envBadNode.seedProvider("rea-1", "rea", domain.REAProviderVerified, false)
+	envBadNode.reaAdapter.mu.Lock()
+	report = validFakeDoctorReport()
+	report.NodeVersion = "20.0.0"
+	envBadNode.reaAdapter.report = report
+	envBadNode.reaAdapter.mu.Unlock()
+	resp, data = envBadNode.do(http.MethodPost, "/api/v1/settings/rea/rea-1/probe", nil)
+	require.Equal(t, http.StatusConflict, resp.StatusCode, string(data))
+	require.Equal(t, "rea_node_unsupported", errorCode(t, data))
+
+	// Adapter provider version mismatch fails closed rea_version_unverified.
+	envProviderMismatch := newV4TestEnv(t)
+	envProviderMismatch.seedProvider("rea-1", "rea", domain.REAProviderVerified, false)
+	envProviderMismatch.reaAdapter.mu.Lock()
+	report = validFakeDoctorReport()
+	report.Providers[0].Version = "0.0.1"
+	envProviderMismatch.reaAdapter.report = report
+	envProviderMismatch.reaAdapter.mu.Unlock()
+	resp, data = envProviderMismatch.do(http.MethodPost, "/api/v1/settings/rea/rea-1/probe", nil)
+	require.Equal(t, http.StatusConflict, resp.StatusCode, string(data))
+	require.Equal(t, "rea_version_unverified", errorCode(t, data))
+
+	// Missing provider in doctor report fails closed rea_provider_unavailable.
+	envMissing := newV4TestEnv(t)
+	envMissing.seedProvider("rea-1", "rea", domain.REAProviderVerified, false)
+	envMissing.reaAdapter.mu.Lock()
+	report = validFakeDoctorReport()
+	report.Providers = []reaadapter.ProviderStatus{}
+	envMissing.reaAdapter.report = report
+	envMissing.reaAdapter.mu.Unlock()
+	resp, data = envMissing.do(http.MethodPost, "/api/v1/settings/rea/rea-1/probe", nil)
+	require.Equal(t, http.StatusConflict, resp.StatusCode, string(data))
+	require.Equal(t, "rea_provider_unavailable", errorCode(t, data))
+
+	// Doctor platform error maps canonical capability_probe_failed.
+	envErr := newV4TestEnv(t)
+	envErr.seedProvider("rea-1", "rea", domain.REAProviderVerified, false)
+	envErr.reaAdapter.mu.Lock()
+	envErr.reaAdapter.err = platform.NewError(platform.CodeCapabilityProbeFailed, "doctor failed")
+	envErr.reaAdapter.mu.Unlock()
+	resp, data = envErr.do(http.MethodPost, "/api/v1/settings/rea/rea-1/probe", nil)
+	require.Equal(t, http.StatusConflict, resp.StatusCode, string(data))
+	require.Equal(t, "capability_probe_failed", errorCode(t, data))
+
+	// Fake adapter success returns 202 and persists available capability.
+	envOK := newV4TestEnv(t)
+	envOK.seedProvider("rea-1", "rea", domain.REAProviderVerified, false)
+	resp, data = envOK.do(http.MethodPost, "/api/v1/settings/rea/rea-1/probe", nil)
+	require.Equal(t, http.StatusAccepted, resp.StatusCode, string(data))
+	require.Equal(t, "available", mustJSONBody(t, data)["status"])
+	envOK.reaAdapter.mu.Lock()
+	require.Equal(t, 1, envOK.reaAdapter.doctorCalls)
+	envOK.reaAdapter.mu.Unlock()
+}
+
+func TestLazyToolProfilesVerifyAllAndFailureOutcomes(t *testing.T) {
+	env := newV4TestEnv(t)
+	for _, name := range v4LabProfileNames {
+		env.profVerify.mu.Lock()
+		env.profVerify.status = domain.ToolProfileAvailable
+		env.profVerify.digest = ""
+		env.profVerify.reason = ""
+		env.profVerify.err = nil
+		env.profVerify.mu.Unlock()
+		resp, data := env.do(http.MethodPost, "/api/v1/settings/tool-profiles/"+name+"/verify", nil)
+		require.Equal(t, http.StatusOK, resp.StatusCode, name+": "+string(data))
+		obj := mustJSONBody(t, data)
+		require.Equal(t, name, obj["name"])
+		require.Equal(t, "available", obj["status"])
+		require.NotEmpty(t, obj["image_ref"])
+		require.Equal(t, "sha256:"+strings.Repeat("b", 64), obj["image_digest"])
+		stored, err := env.st.GetToolProfile(env.ctx, name)
+		require.NoError(t, err, name)
+		require.Equal(t, domain.ToolProfileAvailable, stored.Status, name)
+	}
+
+	// Non-available outcomes persist status + reason without requiring or
+	// fabricating a digest.
+	failureEnv := newV4TestEnv(t)
+	cases := []struct {
+		name   string
+		status domain.ToolProfileStatus
+		reason string
+	}{
+		{v4LabProfileNames[0], domain.ToolProfileUnavailable, "image pull failed on host"},
+		{v4LabProfileNames[1], domain.ToolProfileLicenseGated, "commercial license missing"},
+		{v4LabProfileNames[2], domain.ToolProfileSkipped, "unsupported host runtime"},
+	}
+	for _, tc := range cases {
+		failureEnv.profVerify.mu.Lock()
+		failureEnv.profVerify.status = tc.status
+		failureEnv.profVerify.digest = ""
+		failureEnv.profVerify.reason = tc.reason
+		failureEnv.profVerify.err = nil
+		failureEnv.profVerify.mu.Unlock()
+		resp, data := failureEnv.do(http.MethodPost, "/api/v1/settings/tool-profiles/"+tc.name+"/verify", nil)
+		require.Equal(t, http.StatusOK, resp.StatusCode, tc.name+": "+string(data))
+		obj := mustJSONBody(t, data)
+		require.Equal(t, string(tc.status), obj["status"])
+		require.Equal(t, tc.reason, obj["reason"])
+		require.Equal(t, "", obj["image_digest"])
+		stored, err := failureEnv.st.GetToolProfile(failureEnv.ctx, tc.name)
+		require.NoError(t, err)
+		require.Equal(t, tc.status, stored.Status)
+		require.Equal(t, "", stored.ImageDigest)
+		require.Contains(t, stored.RequirementsJSON, tc.reason)
+		// The persisted reason is exposed by list too.
+		resp, data = failureEnv.do(http.MethodGet, "/api/v1/settings/tool-profiles", nil)
+		require.Equal(t, http.StatusOK, resp.StatusCode, string(data))
+		require.Contains(t, string(data), tc.reason)
+	}
+}

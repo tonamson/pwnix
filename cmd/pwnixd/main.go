@@ -181,6 +181,7 @@ func buildAPIDeps(cfg config.Config, st *store.Store, sealer *secrets.Sealer, to
 		Binder:          evidence.NewScopeCaptureBinder(st),
 		Exempt:          evidence.NewExemptor(redactor),
 	}
+	reaAnalyzer := reaadapter.NewCLI(nil)
 	runEngine := engine.New(engine.Config{
 		Store:         st,
 		Queue:         queue.NewSQLite(st.DB()),
@@ -194,7 +195,7 @@ func buildAPIDeps(cfg config.Config, st *store.Store, sealer *secrets.Sealer, to
 		Playbooks:     playbookSvc,
 		CVEResearch:   cveAutoSvc,
 		CVEVerify:     cveAutoSvc,
-		REAAnalyzer:   reaadapter.NewCLI(nil),
+		REAAnalyzer:   reaAnalyzer,
 		EvidenceStore: evidenceStore,
 	})
 	logDir := strings.TrimSpace(cfg.LogDir)
@@ -246,5 +247,6 @@ func buildAPIDeps(cfg config.Config, st *store.Store, sealer *secrets.Sealer, to
 		PlatformTargets:   &platformapp.TargetService{Store: st},
 		Profiles:          &platformapp.ProfileRegistry{},
 		EvidenceStore:     evidenceStore,
+		REAAdapter:        reaAnalyzer,
 	}, nil
 }

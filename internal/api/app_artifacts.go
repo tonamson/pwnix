@@ -20,6 +20,14 @@ const (
 	v4APIStoreTimeLayout               = "2006-01-02T15:04:05.000000000Z"
 )
 
+func (s *Server) restoreAppArtifactIdentity(ctx context.Context, original domain.AppArtifact) error {
+	_, err := s.deps.Store.DB().ExecContext(ctx,
+		`UPDATE app_artifacts SET package_id=?, bundle_id=?, version=?, updated_at=? WHERE id=?`,
+		original.PackageID, original.BundleID, original.Version,
+		original.UpdatedAt.UTC().Format(v4APIStoreTimeLayout), original.ID)
+	return err
+}
+
 // updateAppArtifactIdentity fills optional package/bundle/version identity on
 // a validated app artifact row when the upload or authorization supplies it.
 // Existing different values fail closed as app_artifact_invalid.

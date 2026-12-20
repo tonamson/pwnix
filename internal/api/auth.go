@@ -13,9 +13,19 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+
+	"pwnix/internal/platform"
 )
 
 const authCookieName = "rt_token"
+
+// Operator permission names used by scoped bearer tokens. The primary
+// operator token has all permissions; scoped tokens are default-deny and each
+// protected API route maps to a resource:action permission below.
+const (
+	PermissionEvidenceRawRead = "evidence_raw:read"
+	PermissionEvidenceVerify  = "evidence:verify"
+)
 
 // authPrincipal is the authenticated operator identity and permission set
 // attached to a request by Auth.Middleware. The primary operator token has
@@ -150,16 +160,78 @@ func authPrincipalFromRequest(r *http.Request) (authPrincipal, bool) {
 	return p, ok
 }
 
-func requestHasPermission(r *http.Request, permission string) bool {
-	p, ok := authPrincipalFromRequest(r)
-	if !ok {
-		return false
-	}
+func (p authPrincipal) hasPermission(permission string) bool {
 	if p.all {
 		return true
 	}
 	_, allowed := p.perms[permission]
 	return allowed
+}
+
+func requestHasPermission(r *http.Request, permission string) bool {
+	p, ok := authPrincipalFromRequest(r)
+	if !ok {
+		return false
+	}
+	return p.hasPermission(permission)
+}
+
+// requiredPermissionForRequest derives the explicit permission required for a
+// protected operator API request. Scoped tokens are default-deny: any path
+// without a mapped permission is rejected by the middleware.
+func requiredPermissionForRequest(r *http.Request) (string, bool) {
+	if r == nil || r.URL == nil || r.Method == "" {
+		return "", false
+	}
+	path := strings.Trim(r.URL.Path, "/")
+	if path == "api/v1" {
+		return "", false
+	}
+	if !strings.HasPrefix(path, "api/v1/") {
+		return "", false
+	}
+	rest := strings.TrimPrefix(path, "api/v1/")
+	if rest == "" {
+		return "", false
+	}
+	segments := strings.Split(rest, "/")
+	if len(segments) == 0 || segments[0] == "" {
+		return "", false
+	}
+	method := strings.ToUpper(r.Method)
+	if segments[0] == "evidence" && len(segments) == 3 {
+		switch segments[2] {
+		case "raw":
+			if method == http.MethodGet || method == http.MethodHead {
+				return PermissionEvidenceRawRead, true
+			}
+		case "verify":
+			if method == http.MethodPost {
+				return PermissionEvidenceVerify, true
+			}
+		}
+	}
+	if segments[0] == "auth" && len(segments) == 2 && segments[1] == "logout" {
+		return "auth:logout", true
+	}
+	resource := strings.ReplaceAll(segments[0], "-", "_")
+	action := "write"
+	if method == http.MethodGet || method == http.MethodHead {
+		action = "read"
+	}
+	return resource + ":" + action, true
+}
+
+func isEvidenceRawRequest(r *http.Request) bool {
+	if r == nil || r.URL == nil {
+		return false
+	}
+	path := strings.Trim(r.URL.Path, "/")
+	if !strings.HasPrefix(path, "api/v1/evidence/") {
+		return false
+	}
+	segments := strings.Split(path, "/")
+	return len(segments) == 5 && segments[3] != "" && segments[4] == "raw"
 }
 
 func requestActor(r *http.Request) string {
@@ -184,6 +256,20 @@ func (a *Auth) Middleware(next http.Handler) http.Handler {
 		if !ok {
 			writeError(w, http.StatusUnauthorized, "unauthorized", "invalid or missing token")
 			return
+		}
+		if !principal.all {
+			required, mapped := requiredPermissionForRequest(r)
+			if !mapped || !principal.hasPermission(required) {
+				if isEvidenceRawRequest(r) {
+					w.Header().Set("Cache-Control", "no-store")
+					w.Header().Set("Pragma", "no-cache")
+					w.Header().Set("X-Content-Type-Options", "nosniff")
+					writeError(w, http.StatusForbidden, platform.CodeTargetEvidenceUnauthorized, "evidence access is not authorized")
+					return
+				}
+				writeError(w, http.StatusForbidden, "forbidden", "token lacks required permission")
+				return
+			}
 		}
 		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), authPrincipalKey{}, principal)))
 	})

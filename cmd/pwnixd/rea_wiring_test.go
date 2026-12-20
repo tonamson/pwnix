@@ -44,4 +44,12 @@ func TestBuildAPIDepsWiresV4EvidenceStoreAndFailClosedREAAnalyzer(t *testing.T) 
 	})
 	require.Error(t, err)
 	require.Equal(t, platform.CodeREAProviderUnavailable, platform.Code(err))
+
+	// rtd wires the fail-closed REA provider probe adapter: without a sandbox
+	// executor configured, Doctor reports rea_provider_unavailable instead of
+	// claiming a provider is available.
+	require.NotNil(t, deps.REAAdapter)
+	_, err = deps.REAAdapter.Doctor(ctx)
+	require.Error(t, err)
+	require.Equal(t, platform.CodeREAProviderUnavailable, platform.Code(err))
 }

@@ -1,9 +1,11 @@
 package api
 
 import (
+	"bytes"
 	"encoding/json"
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -180,4 +182,108 @@ func TestV4TargetsDevicesAuthorizationsAndMITM(t *testing.T) {
 	require.Equal(t, http.StatusForbidden, resp.StatusCode, string(data))
 	require.Equal(t, "scope_denied", errorCode(t, data))
 	_ = json.Valid(data)
+}
+
+func TestV4AppAuthorizationIdentityConflictAndRollback(t *testing.T) {
+	env := newV4TestEnv(t)
+	eng := env.seedEngagement("app-authz-identity")
+	app := env.seedAppArtifact(eng)
+
+	// Fill missing identity on first successful authorization.
+	resp, data := env.do(http.MethodPost, "/api/v1/campaigns/"+eng+"/app-authorizations", map[string]any{
+		"artifact_id": app.ID, "platform": "android", "package_id": "com.example.app",
+		"authorization_note": "owner authorized",
+	})
+	require.Equal(t, http.StatusCreated, resp.StatusCode, string(data))
+	stored, err := env.st.GetAppArtifact(env.ctx, app.ID)
+	require.NoError(t, err)
+	require.Equal(t, "com.example.app", stored.PackageID)
+
+	// Conflicting identity fails closed before mutating the artifact row.
+	resp, data = env.do(http.MethodPost, "/api/v1/campaigns/"+eng+"/app-authorizations", map[string]any{
+		"artifact_id": app.ID, "platform": "android", "package_id": "com.example.conflict",
+		"authorization_note": "owner authorized",
+	})
+	require.Equal(t, http.StatusBadRequest, resp.StatusCode, string(data))
+	require.Equal(t, "app_artifact_invalid", errorCode(t, data))
+	stored, err = env.st.GetAppArtifact(env.ctx, app.ID)
+	require.NoError(t, err)
+	require.Equal(t, "com.example.app", stored.PackageID)
+
+	// Identity fill is rolled back when authorization creation later fails
+	// consistency validation (android platform against an iOS artifact).
+	iosContent := append([]byte("PK\x03\x04"), []byte("ios-artifact-fixture")...)
+	iosApp, err := env.artSvc.Ingest(env.ctx, eng, "ios.ipa", "mobile_ios", bytes.NewReader(iosContent), "owner authorized")
+	require.NoError(t, err)
+	require.Empty(t, iosApp.PackageID)
+	resp, data = env.do(http.MethodPost, "/api/v1/campaigns/"+eng+"/app-authorizations", map[string]any{
+		"artifact_id": iosApp.ID, "platform": "android", "package_id": "com.example.ios",
+		"authorization_note": "owner authorized",
+	})
+	require.Equal(t, http.StatusBadRequest, resp.StatusCode, string(data))
+	require.Equal(t, "app_artifact_invalid", errorCode(t, data))
+	reloaded, err := env.st.GetAppArtifact(env.ctx, iosApp.ID)
+	require.NoError(t, err)
+	require.Empty(t, reloaded.PackageID)
+	require.Empty(t, reloaded.BundleID)
+	require.Empty(t, reloaded.Version)
+}
+
+func TestV4MITMStartAuthorizationAndStoreRollback(t *testing.T) {
+	env := newV4TestEnv(t)
+	eng := env.seedEngagement("mitm-start-guards")
+	app := env.seedAppArtifact(eng)
+	target := domain.PlatformTarget{
+		ID: "target-mitm-guard", EngagementID: eng, TargetKind: domain.AppTargetMobileAndroid,
+		Name: "mitm-guard", Platform: "android", AuthorizationNote: "authorized",
+		AuthorizedBy: "operator", Status: domain.PlatformTargetAuthorized,
+		MetadataJSON: "{}", CreatedAt: env.now, UpdatedAt: env.now,
+	}
+	require.NoError(t, env.st.CreatePlatformTarget(env.ctx, target))
+
+	// Unauthorized/expired engagement is denied before runtime start.
+	engagement, err := env.st.GetEngagement(env.ctx, eng)
+	require.NoError(t, err)
+	engagement.ValidTo = env.now.Add(-time.Minute)
+	engagement.UpdatedAt = env.now
+	require.NoError(t, env.st.UpdateEngagement(env.ctx, *engagement))
+	env.mitm.mu.Lock()
+	startCallsBefore := len(env.mitm.startCalls)
+	env.mitm.mu.Unlock()
+	resp, data := env.do(http.MethodPost, "/api/v1/campaigns/"+eng+"/mitm-sessions", map[string]any{
+		"target_id": target.ID, "app_artifact_id": app.ID, "profile": "lab-mitm",
+	})
+	require.Equal(t, http.StatusForbidden, resp.StatusCode, string(data))
+	require.Equal(t, "scope_denied", errorCode(t, data))
+	env.mitm.mu.Lock()
+	require.Equal(t, startCallsBefore, len(env.mitm.startCalls))
+	env.mitm.mu.Unlock()
+	sessions, err := env.st.ListMITMSessions(env.ctx, eng)
+	require.NoError(t, err)
+	require.Empty(t, sessions)
+
+	// Restore engagement validity and provoke a metadata store conflict after
+	// the proxy start; the handler must stop/rollback the runtime session.
+	engagement.ValidTo = env.now.Add(time.Hour)
+	engagement.UpdatedAt = env.now
+	require.NoError(t, env.st.UpdateEngagement(env.ctx, *engagement))
+	require.NoError(t, env.st.CreateMITMSession(env.ctx, domain.MITMSession{
+		ID: "mitm_dup", EngagementID: eng, Status: domain.MITMSessionStarting,
+		Profile: "lab-mitm", CreatedAt: env.now, UpdatedAt: env.now,
+	}))
+	env.mitm.mu.Lock()
+	env.mitm.nextID = "mitm_dup"
+	env.mitm.enabled = true
+	env.mitm.mu.Unlock()
+	resp, data = env.do(http.MethodPost, "/api/v1/campaigns/"+eng+"/mitm-sessions", map[string]any{
+		"target_id": target.ID, "app_artifact_id": app.ID, "profile": "lab-mitm",
+	})
+	require.Equal(t, http.StatusConflict, resp.StatusCode, string(data))
+	require.Equal(t, "conflict", errorCode(t, data))
+	env.mitm.mu.Lock()
+	require.Equal(t, startCallsBefore+1, len(env.mitm.startCalls))
+	require.Len(t, env.mitm.stopCalls, 1)
+	require.Equal(t, eng+":mitm_dup", env.mitm.stopCalls[0])
+	env.mitm.mu.Unlock()
+	require.True(t, env.auditHas("mitm_session_rolled_back", "mitm_dup"))
 }

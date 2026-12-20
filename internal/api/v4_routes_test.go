@@ -234,3 +234,112 @@ func TestV4RoutesNoSecrets(t *testing.T) {
 
 	_ = app
 }
+
+func TestScopedTokenPermissionMatrix(t *testing.T) {
+	env := newV4TestEnv(t)
+	eng := env.seedEngagement("scoped-perms")
+	ev := env.seedEvidence(eng, v4TestTargetPEM, domain.EvidenceKindPrivateKey)
+	ev2 := env.seedEvidence(eng, v4TestTargetPEM+"-2", domain.EvidenceKindPrivateKey)
+
+	// Zero-permission scoped token is default-deny on every operator area.
+	zeroCases := []struct {
+		method string
+		path   string
+		body   any
+		code   string
+	}{
+		{http.MethodGet, "/api/v1/settings/rea", nil, "forbidden"},
+		{http.MethodGet, "/api/v1/settings/capabilities", nil, "forbidden"},
+		{http.MethodGet, "/api/v1/settings/tool-profiles", nil, "forbidden"},
+		{http.MethodGet, "/api/v1/approvals", nil, "forbidden"},
+		{http.MethodPost, "/api/v1/app-artifacts", map[string]any{"engagement_id": eng}, "forbidden"},
+		{http.MethodPost, "/api/v1/campaigns/" + eng + "/labs", map[string]any{"kind": "mobile"}, "forbidden"},
+		{http.MethodGet, "/api/v1/iap/fixtures", nil, "forbidden"},
+		{http.MethodPost, "/api/v1/evidence/" + ev.ID + "/verify", nil, "forbidden"},
+		{http.MethodGet, "/api/v1/evidence/" + ev.ID + "/raw", nil, "target_evidence_unauthorized"},
+		{http.MethodGet, "/api/v1/evidence/" + ev.ID, nil, "forbidden"},
+		{http.MethodGet, "/api/v1/engagements", nil, "forbidden"},
+		{http.MethodGet, "/api/v1/campaigns/" + eng + "/app-targets", nil, "forbidden"},
+		{http.MethodPost, "/api/v1/auth/logout", nil, "forbidden"},
+	}
+	for _, tc := range zeroCases {
+		resp, data := env.doToken(env.noRawToken, tc.method, tc.path, tc.body)
+		require.Equal(t, http.StatusForbidden, resp.StatusCode, tc.method+" "+tc.path+": "+string(data))
+		require.Equal(t, tc.code, errorCode(t, data), tc.method+" "+tc.path)
+		require.NotContains(t, string(data), "TARGET_PRIVATE_KEY_SENTINEL")
+		if strings.HasSuffix(tc.path, "/raw") {
+			require.Equal(t, "no-store", resp.Header.Get("Cache-Control"))
+		}
+	}
+
+	// Raw-only token can read raw evidence but cannot verify, read metadata,
+	// read settings, or access approvals.
+	resp, body := env.doToken(env.rawToken, http.MethodGet, "/api/v1/evidence/"+ev.ID+"/raw", nil)
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(body))
+	require.Equal(t, v4TestTargetPEM, string(body))
+	resp, data := env.doToken(env.rawToken, http.MethodPost, "/api/v1/evidence/"+ev.ID+"/verify", nil)
+	require.Equal(t, http.StatusForbidden, resp.StatusCode, string(data))
+	require.Equal(t, "forbidden", errorCode(t, data))
+	resp, data = env.doToken(env.rawToken, http.MethodGet, "/api/v1/settings/rea", nil)
+	require.Equal(t, http.StatusForbidden, resp.StatusCode, string(data))
+	resp, data = env.doToken(env.rawToken, http.MethodGet, "/api/v1/approvals", nil)
+	require.Equal(t, http.StatusForbidden, resp.StatusCode, string(data))
+	resp, data = env.doToken(env.rawToken, http.MethodGet, "/api/v1/evidence/"+ev.ID, nil)
+	require.Equal(t, http.StatusForbidden, resp.StatusCode, string(data))
+
+	// Verify token can verify using its authenticated principal actor but
+	// cannot read raw evidence or settings; forged verifier_id is rejected.
+	resp, data = env.doToken(env.verifyToken, http.MethodPost, "/api/v1/evidence/"+ev2.ID+"/verify", map[string]any{"verifier_id": "forged"})
+	require.Equal(t, http.StatusBadRequest, resp.StatusCode, string(data))
+	stored, err := env.st.GetTargetEvidence(env.ctx, ev2.ID)
+	require.NoError(t, err)
+	require.Equal(t, domain.CustodyCaptured, stored.Custody)
+
+	resp, data = env.doToken(env.verifyToken, http.MethodPost, "/api/v1/evidence/"+ev2.ID+"/verify", nil)
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(data))
+	require.Equal(t, true, mustJSONBody(t, data)["verified"])
+	logs, err := env.st.ListEvidenceAccessLog(env.ctx, ev2.ID)
+	require.NoError(t, err)
+	verifyAudits := 0
+	for _, row := range logs {
+		require.NotEqual(t, "forged", row.Actor)
+		if row.Action == domain.EvidenceAccessVerify {
+			verifyAudits++
+			require.Equal(t, "scoped-verifier", row.Actor)
+		}
+	}
+	require.Equal(t, 1, verifyAudits)
+	require.True(t, env.auditHas("target_evidence_verified", `"actor":"scoped-verifier"`))
+
+	resp, data = env.doToken(env.verifyToken, http.MethodGet, "/api/v1/evidence/"+ev2.ID+"/raw", nil)
+	require.Equal(t, http.StatusForbidden, resp.StatusCode, string(data))
+	require.Equal(t, "target_evidence_unauthorized", errorCode(t, data))
+	require.Equal(t, "no-store", resp.Header.Get("Cache-Control"))
+	require.NotContains(t, string(data), "TARGET_PRIVATE_KEY_SENTINEL")
+	resp, data = env.doToken(env.verifyToken, http.MethodGet, "/api/v1/settings/rea", nil)
+	require.Equal(t, http.StatusForbidden, resp.StatusCode, string(data))
+	resp, data = env.doToken(env.verifyToken, http.MethodGet, "/api/v1/evidence/"+ev2.ID, nil)
+	require.Equal(t, http.StatusForbidden, resp.StatusCode, string(data))
+
+	// Settings read token can read settings but not write/probe settings or
+	// access other operator areas.
+	resp, data = env.doToken(env.settingsReadToken, http.MethodGet, "/api/v1/settings/rea", nil)
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(data))
+	resp, data = env.doToken(env.settingsReadToken, http.MethodGet, "/api/v1/settings/capabilities", nil)
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(data))
+	resp, data = env.doToken(env.settingsReadToken, http.MethodPost, "/api/v1/settings/rea/rea-1/probe", nil)
+	require.Equal(t, http.StatusForbidden, resp.StatusCode, string(data))
+	resp, data = env.doToken(env.settingsReadToken, http.MethodGet, "/api/v1/approvals", nil)
+	require.Equal(t, http.StatusForbidden, resp.StatusCode, string(data))
+	resp, data = env.doToken(env.settingsReadToken, http.MethodGet, "/api/v1/evidence/"+ev.ID+"/raw", nil)
+	require.Equal(t, http.StatusForbidden, resp.StatusCode, string(data))
+
+	// Primary operator token retains full access.
+	resp, data = env.do(http.MethodGet, "/api/v1/settings/rea", nil)
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(data))
+	resp, body = env.do(http.MethodGet, "/api/v1/evidence/"+ev.ID+"/raw", nil)
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(body))
+	require.Equal(t, v4TestTargetPEM, string(body))
+	resp, data = env.do(http.MethodGet, "/api/v1/approvals", nil)
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(data))
+}

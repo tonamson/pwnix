@@ -30,6 +30,7 @@ var (
 	v4HexSHA256Pattern    = regexp.MustCompile(`^[0-9a-f]{64}$`)
 	v4NPMIntegrityPattern = regexp.MustCompile(`^sha512-[A-Za-z0-9+/]{86}==$`)
 	v4CapabilityNameRe    = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
+	v4ToolProfileNameRe   = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,63}$`)
 	v4CurrencyPattern     = regexp.MustCompile(`^[A-Z]{3}$`)
 	v4SKUPattern          = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
 )
@@ -877,7 +878,7 @@ type ToolProfile struct {
 }
 
 func (p ToolProfile) Validate() error {
-	if !v4CapabilityNameRe.MatchString(p.Name) {
+	if !v4ToolProfileNameRe.MatchString(p.Name) {
 		return fmt.Errorf("tool profile name %q is invalid", p.Name)
 	}
 	if err := v4ValidateTargetKind("tool profile target_kind", p.TargetKind, false); err != nil {

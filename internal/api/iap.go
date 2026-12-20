@@ -153,9 +153,9 @@ func (s *Server) getIAPFixtureLedger(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func proposedIAPReplayApproval(raw string) bool {
+func proposedIAPResetApproval(raw, fixtureID string) bool {
 	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" || trimmed == "{}" || trimmed == "null" {
+	if trimmed == "" || trimmed == "{}" || trimmed == "null" || strings.TrimSpace(fixtureID) == "" {
 		return false
 	}
 	var proposed map[string]any
@@ -164,45 +164,57 @@ func proposedIAPReplayApproval(raw string) bool {
 	if err := dec.Decode(&proposed); err != nil || proposed == nil {
 		return false
 	}
-	classSeen := false
+	classFound := false
 	for _, field := range []string{"approval_class", "approvalClass", "action_class", "actionClass"} {
 		rawVal, exists := proposed[field]
 		if !exists {
 			continue
 		}
 		value, ok := rawVal.(string)
+		if !ok || strings.ToLower(strings.TrimSpace(value)) != "iap_replay" {
+			return false
+		}
+		classFound = true
+	}
+	if !classFound {
+		return false
+	}
+	rawTool, toolExists := proposed["tool"]
+	if !toolExists {
+		return false
+	}
+	tool, ok := rawTool.(string)
+	if !ok {
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(tool)) {
+	case "iap_server_replay", "iap_fixture_reset", "iap_replay":
+	default:
+		return false
+	}
+	if rawAction, actionExists := proposed["action"]; actionExists {
+		action, ok := rawAction.(string)
 		if !ok {
 			return false
 		}
-		classSeen = true
-		switch strings.ToLower(strings.TrimSpace(value)) {
-		case "iap_replay":
+		switch strings.ToLower(strings.TrimSpace(action)) {
+		case "reset", "iap_fixture_reset", "iap_replay", "purchase", "receipt_verify", "grant":
 		default:
 			return false
 		}
 	}
-	toolSeen := false
-	for _, field := range []string{"tool", "action"} {
-		rawVal, exists := proposed[field]
-		if !exists {
-			continue
-		}
-		value, ok := rawVal.(string)
-		if !ok {
-			return false
-		}
-		toolSeen = true
-		switch strings.ToLower(strings.TrimSpace(value)) {
-		case "iap_replay", "iap_server_replay", "iap_fixture_reset", "reset",
-			"purchase", "receipt_verify", "grant":
-		default:
-			return false
-		}
+	rawFixture, fixtureExists := proposed["fixture_id"]
+	if !fixtureExists {
+		return false
 	}
-	return classSeen || toolSeen
+	boundFixture, ok := rawFixture.(string)
+	if !ok || strings.TrimSpace(boundFixture) != fixtureID || boundFixture != strings.TrimSpace(boundFixture) {
+		return false
+	}
+	return true
 }
 
-func (s *Server) validateIAPResetApproval(ctx context.Context, engagementID, approvalID string) error {
+func (s *Server) validateIAPResetApproval(ctx context.Context, engagementID, fixtureID, approvalID string) error {
 	if strings.TrimSpace(approvalID) == "" {
 		return platform.NewError(platform.CodeApprovalRequired, "approval_id is required")
 	}
@@ -216,14 +228,20 @@ func (s *Server) validateIAPResetApproval(ctx context.Context, engagementID, app
 	if apr.EngagementID != engagementID {
 		return platform.NewError(platform.CodeApprovalRequired, "approval belongs to another engagement")
 	}
+	if apr.ApprovalKind != domain.ApprovalKindToolInvocation {
+		return platform.NewError(platform.CodeApprovalRequired, "approval kind is not tool_invocation")
+	}
 	if apr.Status != domain.ApprovalApproved {
 		return platform.NewError(platform.CodeApprovalRequired, "approval is not approved")
 	}
 	if !apr.ExpiresAt.IsZero() && !s.v4Now().Before(apr.ExpiresAt.UTC()) {
 		return platform.NewError(platform.CodeApprovalRequired, "approval is expired")
 	}
-	if !proposedIAPReplayApproval(apr.ProposedActionJSON) {
-		return platform.NewError(platform.CodeApprovalRequired, "approval is not an iap_replay approval")
+	if !apr.ConsumedAt.IsZero() || strings.TrimSpace(apr.ConsumedRef) != "" {
+		return platform.NewError(platform.CodeApprovalRequired, "approval was already consumed")
+	}
+	if !proposedIAPResetApproval(apr.ProposedActionJSON, fixtureID) {
+		return platform.NewError(platform.CodeApprovalRequired, "approval is not a bound iap_replay approval for this fixture")
 	}
 	return nil
 }
@@ -261,12 +279,22 @@ func (s *Server) postIAPFixtureReset(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
 		return
 	}
-	if err := s.validateIAPResetApproval(r.Context(), fixture.EngagementID, strings.TrimSpace(req.ApprovalID)); err != nil {
+	approvalID := strings.TrimSpace(req.ApprovalID)
+	if err := s.validateIAPResetApproval(r.Context(), fixture.EngagementID, fixture.ID, approvalID); err != nil {
 		writeV4Err(w, err, "IAP fixture not found")
 		return
 	}
 	if _, err := platform.RequireCapability(r.Context(), s.deps.Store, platform.CapIAPFixture); err != nil {
 		writeV4Err(w, err, "IAP fixture not found")
+		return
+	}
+	if _, err := s.deps.Store.ConsumeApprovalForRef(r.Context(), approvalID, "iap_fixture_reset:"+fixture.ID, s.v4Now()); err != nil {
+		if errors.Is(err, store.ErrApprovalConsumed) || errors.Is(err, store.ErrApprovalExpired) ||
+			errors.Is(err, store.ErrApprovalInvalid) {
+			writeV4Err(w, platform.NewError(platform.CodeApprovalRequired, "approval cannot be consumed"), "IAP fixture not found")
+		} else {
+			writeV4Err(w, err, "IAP fixture not found")
+		}
 		return
 	}
 	if live, ok := iaplab.LookupFixture(fixture.ID); ok {
@@ -316,7 +344,7 @@ func (s *Server) postIAPFixtureReset(w http.ResponseWriter, r *http.Request) {
 	}
 	s.recordOperatorAuditEvent(r, "iap_fixture_reset", map[string]any{
 		"engagement_id": updated.EngagementID, "fixture_id": updated.ID,
-		"status": string(updated.Status),
+		"approval_id": approvalID, "status": string(updated.Status),
 	}, s.v4Now())
 	writeJSON(w, http.StatusOK, map[string]any{
 		"fixture": s.iapFixtureViewFrom(*updated),

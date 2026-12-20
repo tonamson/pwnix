@@ -61,6 +61,7 @@ type fakeToolProfileVerifier struct {
 	calls  int
 	digest string
 	status domain.ToolProfileStatus
+	reason string
 	err    error
 }
 
@@ -71,15 +72,15 @@ func (f *fakeToolProfileVerifier) VerifyToolProfile(_ context.Context, profile d
 	if f.err != nil {
 		return "", "", "", f.err
 	}
-	digest := f.digest
-	if digest == "" {
-		digest = "sha256:" + strings.Repeat("b", 64)
-	}
 	status := f.status
 	if status == "" {
 		status = domain.ToolProfileAvailable
 	}
-	return digest, status, "", nil
+	digest := f.digest
+	if digest == "" && (status == domain.ToolProfileAvailable || status == domain.ToolProfileVerified) {
+		digest = "sha256:" + strings.Repeat("b", 64)
+	}
+	return digest, status, f.reason, nil
 }
 
 type fakeMITMSessionManager struct {
@@ -126,29 +127,76 @@ func (f *fakeMITMSessionManager) StopSession(_ context.Context, engagementID, se
 	return nil
 }
 
+type fakeREAAdapter struct {
+	mu          sync.Mutex
+	doctorCalls int
+	report      reaadapter.DoctorReport
+	err         error
+}
+
+func validFakeDoctorReport() reaadapter.DoctorReport {
+	return reaadapter.DoctorReport{
+		Version: reaadapter.PinnedREAVersion, NodeVersion: reaadapter.PinnedNodeVersion,
+		SupportedRuntime: true,
+		Providers: []reaadapter.ProviderStatus{{
+			Name: "rea", Kind: "cli/mcp", Version: reaadapter.PinnedREAVersion,
+			License: "MIT", Status: string(platform.CapabilityAvailable), Bundled: true,
+		}},
+	}
+}
+
+func (f *fakeREAAdapter) Doctor(context.Context) (reaadapter.DoctorReport, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.doctorCalls++
+	if f.err != nil {
+		return reaadapter.DoctorReport{}, f.err
+	}
+	return f.report, nil
+}
+
+func (f *fakeREAAdapter) Analyze(context.Context, reaadapter.Request) (reaadapter.Result, error) {
+	return reaadapter.Result{}, platform.NewError(platform.CodeREAProviderUnavailable, "fake adapter does not analyze")
+}
+
+func (f *fakeREAAdapter) Capabilities(context.Context) ([]platform.Capability, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return nil, f.err
+}
+
 type v4TestEnv struct {
-	t          *testing.T
-	ctx        context.Context
-	dir        string
-	ts         *httptest.Server
-	st         *store.Store
-	art        *artifacts.Store
-	sealer     *secrets.Sealer
-	auth       *Auth
-	token      string
-	noRawToken string
-	redactor   *vault.Redactor
-	evStore    *evidence.Store
-	artSvc     *platformapp.ArtifactService
-	eng        *engine.Engine
-	now        time.Time
-	nowFn      func() time.Time
-	capProber  *fakeCapabilityProber
-	profVerify *fakeToolProfileVerifier
-	mitm       *fakeMITMSessionManager
+	t                 *testing.T
+	ctx               context.Context
+	dir               string
+	ts                *httptest.Server
+	st                *store.Store
+	art               *artifacts.Store
+	sealer            *secrets.Sealer
+	auth              *Auth
+	token             string
+	noRawToken        string
+	rawToken          string
+	verifyToken       string
+	settingsReadToken string
+	reaAdapter        *fakeREAAdapter
+	redactor          *vault.Redactor
+	evStore           *evidence.Store
+	artSvc            *platformapp.ArtifactService
+	eng               *engine.Engine
+	now               time.Time
+	nowFn             func() time.Time
+	capProber         *fakeCapabilityProber
+	profVerify        *fakeToolProfileVerifier
+	mitm              *fakeMITMSessionManager
 }
 
 func newV4TestEnv(t *testing.T) *v4TestEnv {
+	t.Helper()
+	return newV4TestEnvWithMutate(t, nil)
+}
+
+func newV4TestEnvWithMutate(t *testing.T, mutate func(*Deps)) *v4TestEnv {
 	t.Helper()
 	ctx := context.Background()
 	now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
@@ -178,9 +226,16 @@ func newV4TestEnv(t *testing.T) *v4TestEnv {
 	auth := NewAuth(token)
 	noRawToken := "v4-api-token-no-evidence-raw-permission-0001"
 	require.NoError(t, auth.AddScopedTokenFor(noRawToken, "operator-no-raw"))
+	rawToken := "v4-api-token-evidence-raw-only-permission-0001"
+	require.NoError(t, auth.AddScopedTokenFor(rawToken, "scoped-raw", PermissionEvidenceRawRead))
+	verifyToken := "v4-api-token-evidence-verify-permission-0001"
+	require.NoError(t, auth.AddScopedTokenFor(verifyToken, "scoped-verifier", PermissionEvidenceVerify))
+	settingsReadToken := "v4-api-token-settings-read-permission-0001"
+	require.NoError(t, auth.AddScopedTokenFor(settingsReadToken, "scoped-settings", "settings:read"))
 	capProber := &fakeCapabilityProber{}
 	profVerify := &fakeToolProfileVerifier{}
 	mitmMgr := &fakeMITMSessionManager{enabled: true, nextID: "mitm_sess_1"}
+	reaAdapter := &fakeREAAdapter{report: validFakeDoctorReport()}
 	deps := Deps{
 		Store: st, Sealer: sealer, Auth: auth, Artifacts: art, Engine: eng, Now: nowFn,
 		Vault: vaultSvc, Verify: &verify.Service{Store: st, Now: nowFn, MinLabReplays: 1},
@@ -188,16 +243,21 @@ func newV4TestEnv(t *testing.T) *v4TestEnv {
 		Caps:              &policy.CapTracker{Store: st, Now: nowFn},
 		PlatformArtifacts: artSvc, PlatformTargets: &platformapp.TargetService{Store: st},
 		Profiles: &platformapp.ProfileRegistry{}, EvidenceStore: evStore,
+		REAAdapter:       reaAdapter,
 		CapabilityProber: capProber, ToolProfileVerifier: profVerify, MITMSessionManager: mitmMgr,
+	}
+	if mutate != nil {
+		mutate(&deps)
 	}
 	srv := New(deps)
 	ts := httptest.NewServer(srv.Handler())
 	t.Cleanup(ts.Close)
 	return &v4TestEnv{
 		t: t, ctx: ctx, dir: dir, ts: ts, st: st, art: art, sealer: sealer, auth: auth,
-		token: token, noRawToken: noRawToken, redactor: redactor, evStore: evStore,
-		artSvc: artSvc, eng: eng, now: now, nowFn: nowFn,
-		capProber: capProber, profVerify: profVerify, mitm: mitmMgr,
+		token: token, noRawToken: noRawToken, rawToken: rawToken, verifyToken: verifyToken,
+		settingsReadToken: settingsReadToken, reaAdapter: reaAdapter,
+		redactor: redactor, evStore: evStore, artSvc: artSvc, eng: eng,
+		now: now, nowFn: nowFn, capProber: capProber, profVerify: profVerify, mitm: mitmMgr,
 	}
 }
 

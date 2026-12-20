@@ -82,13 +82,28 @@ func TestIAPLedgerAndReset(t *testing.T) {
 	resp, _ = env.do(http.MethodGet, "/api/v1/iap/fixtures/missing/ledger", nil)
 	require.Equal(t, http.StatusNotFound, resp.StatusCode)
 
-	// Approvals: valid, pending, wrong-class and expired.
-	validProposal := `{"tool":"iap_server_replay","approval_class":"iap_replay","artifact_id":"app-1","scope_ref":"scope-1"}`
+	// Approvals: valid bound proposal, pending, wrong-class, loose OR,
+	// fixture mismatch, wrong kind and expired.
+	validProposal := `{"tool":"iap_server_replay","approval_class":"iap_replay","artifact_id":"app-1","scope_ref":"scope-1","fixture_id":"fix-1"}`
 	env.seedApproval("apr-valid", eng, domain.ApprovalApproved, validProposal, env.now.Add(time.Hour))
 	env.seedApproval("apr-pending", eng, domain.ApprovalPending, validProposal, env.now.Add(time.Hour))
 	env.seedApproval("apr-wrong-class", eng, domain.ApprovalApproved,
-		`{"tool":"adb_action","approval_class":"mobile_dynamic"}`, env.now.Add(time.Hour))
+		`{"tool":"adb_action","approval_class":"mobile_dynamic","fixture_id":"fix-1"}`, env.now.Add(time.Hour))
+	env.seedApproval("apr-class-only", eng, domain.ApprovalApproved,
+		`{"approval_class":"iap_replay","fixture_id":"fix-1"}`, env.now.Add(time.Hour))
+	env.seedApproval("apr-tool-only", eng, domain.ApprovalApproved,
+		`{"tool":"iap_server_replay","fixture_id":"fix-1"}`, env.now.Add(time.Hour))
+	env.seedApproval("apr-wrong-tool", eng, domain.ApprovalApproved,
+		`{"tool":"adb_action","approval_class":"iap_replay","fixture_id":"fix-1"}`, env.now.Add(time.Hour))
+	env.seedApproval("apr-wrong-fixture", eng, domain.ApprovalApproved,
+		`{"tool":"iap_server_replay","approval_class":"iap_replay","fixture_id":"fix-other"}`, env.now.Add(time.Hour))
 	env.seedApproval("apr-expired", eng, domain.ApprovalApproved, validProposal, env.now.Add(-time.Hour))
+	require.NoError(t, env.st.CreateApproval(env.ctx, domain.Approval{
+		ID: "apr-wrong-kind", EngagementID: eng, ApprovalKind: domain.ApprovalKindSessionAction,
+		Risk: "high", Description: "wrong kind", ProposedActionJSON: validProposal,
+		Status: domain.ApprovalApproved, RequestedAt: env.now,
+		ExpiresAt: env.now.Add(time.Hour), DecidedAt: env.now,
+	}))
 
 	// Missing capability fails closed before any mutation.
 	resp, data = env.do(http.MethodPost, "/api/v1/iap/fixtures/"+fixtureID+"/reset", map[string]any{"approval_id": "apr-valid"})
@@ -109,6 +124,11 @@ func TestIAPLedgerAndReset(t *testing.T) {
 		{map[string]any{"approval_id": "missing"}, "approval_required"},
 		{map[string]any{"approval_id": "apr-pending"}, "approval_required"},
 		{map[string]any{"approval_id": "apr-wrong-class"}, "approval_required"},
+		{map[string]any{"approval_id": "apr-class-only"}, "approval_required"},
+		{map[string]any{"approval_id": "apr-tool-only"}, "approval_required"},
+		{map[string]any{"approval_id": "apr-wrong-tool"}, "approval_required"},
+		{map[string]any{"approval_id": "apr-wrong-fixture"}, "approval_required"},
+		{map[string]any{"approval_id": "apr-wrong-kind"}, "approval_required"},
 		{map[string]any{"approval_id": "apr-expired"}, "approval_required"},
 	} {
 		resp, data = env.do(http.MethodPost, "/api/v1/iap/fixtures/"+fixtureID+"/reset", tc.body)
@@ -141,6 +161,15 @@ func TestIAPLedgerAndReset(t *testing.T) {
 	require.True(t, receipts[0].ConsumedAt.IsZero())
 	require.True(t, env.auditHas("iap_fixture_reset", fixtureID))
 	require.NotContains(t, string(data), "seed_json")
+	consumed, err := env.st.GetApproval(env.ctx, "apr-valid")
+	require.NoError(t, err)
+	require.False(t, consumed.ConsumedAt.IsZero())
+	require.Equal(t, "iap_fixture_reset:"+fixtureID, consumed.ConsumedRef)
+
+	// Approval is single-use: replay with the same approval is denied.
+	resp, data = env.do(http.MethodPost, "/api/v1/iap/fixtures/"+fixtureID+"/reset", map[string]any{"approval_id": "apr-valid"})
+	require.Equal(t, http.StatusConflict, resp.StatusCode, string(data))
+	require.Equal(t, "approval_required", errorCode(t, data))
 
 	resp, _ = env.do(http.MethodPost, "/api/v1/iap/fixtures/missing/reset", map[string]any{"approval_id": "apr-valid"})
 	require.Equal(t, http.StatusNotFound, resp.StatusCode)

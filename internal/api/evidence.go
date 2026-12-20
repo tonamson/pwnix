@@ -179,9 +179,7 @@ func (s *Server) getEvidenceRaw(w http.ResponseWriter, r *http.Request) {
 }
 
 type evidenceVerifyRequest struct {
-	VerifierID string `json:"verifier_id,omitempty"`
-	Verifier   string `json:"verifier,omitempty"`
-	Decision   string `json:"decision,omitempty"`
+	Decision string `json:"decision,omitempty"`
 }
 
 type evidenceVerifyResponse struct {
@@ -203,6 +201,10 @@ func validEvidenceActor(v string) bool {
 }
 
 func (s *Server) postEvidenceVerify(w http.ResponseWriter, r *http.Request) {
+	if !requestHasPermission(r, PermissionEvidenceVerify) {
+		writeError(w, http.StatusForbidden, "forbidden", "token lacks required permission")
+		return
+	}
 	if s.deps.Store == nil {
 		writeError(w, http.StatusServiceUnavailable, "unavailable", "store is not configured")
 		return
@@ -213,15 +215,9 @@ func (s *Server) postEvidenceVerify(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
 		return
 	}
-	verifier := strings.TrimSpace(req.VerifierID)
-	if verifier == "" {
-		verifier = strings.TrimSpace(req.Verifier)
-	}
-	if verifier == "" {
-		verifier = "verifier"
-	}
+	verifier := requestActor(r)
 	if !validEvidenceActor(verifier) {
-		writeError(w, http.StatusBadRequest, "bad_request", "verifier_id is invalid")
+		writeError(w, http.StatusForbidden, platform.CodeTargetEvidenceUnauthorized, "evidence verifier identity is invalid")
 		return
 	}
 	decision := strings.ToLower(strings.TrimSpace(req.Decision))
@@ -248,7 +244,7 @@ func (s *Server) postEvidenceVerify(w http.ResponseWriter, r *http.Request) {
 	if decision == "rejected" {
 		s.recordOperatorAuditEvent(r, "target_evidence_verify_rejected", map[string]any{
 			"evidence_id": ev.ID, "engagement_id": ev.EngagementID,
-			"kind": string(ev.Kind), "custody": string(ev.Custody),
+			"kind": string(ev.Kind), "custody": string(ev.Custody), "actor": verifier,
 		}, s.v4Now())
 		writeJSON(w, http.StatusOK, evidenceVerifyResponse{
 			evidenceView: s.evidenceViewOf(*ev), Verified: false, Decision: "rejected",
@@ -284,7 +280,7 @@ func (s *Server) postEvidenceVerify(w http.ResponseWriter, r *http.Request) {
 	s.recordOperatorAuditEvent(r, "target_evidence_verified", map[string]any{
 		"evidence_id": updated.ID, "engagement_id": updated.EngagementID,
 		"kind": string(updated.Kind), "secret_class": string(updated.SecretClass),
-		"custody": string(updated.Custody),
+		"custody": string(updated.Custody), "actor": verifier,
 	}, s.v4Now())
 	writeJSON(w, http.StatusOK, evidenceVerifyResponse{
 		evidenceView: s.evidenceViewOf(*updated), Verified: true, Decision: "verified",

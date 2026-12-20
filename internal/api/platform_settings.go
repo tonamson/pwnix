@@ -923,6 +923,16 @@ func (s *Server) persistREAProbeFailure(ctx context.Context, code string) {
 	})
 }
 
+func findREAProviderStatus(providers []reaadapter.ProviderStatus, name, id string) (reaadapter.ProviderStatus, bool) {
+	for _, provider := range providers {
+		if (name != "" && strings.EqualFold(strings.TrimSpace(provider.Name), strings.TrimSpace(name))) ||
+			(id != "" && strings.EqualFold(strings.TrimSpace(provider.Name), strings.TrimSpace(id))) {
+			return provider, true
+		}
+	}
+	return reaadapter.ProviderStatus{}, false
+}
+
 func (s *Server) probeREAProvider(ctx context.Context, p *domain.REAProvider) (platform.Capability, error) {
 	settings, err := s.loadV4PlatformSettings(ctx)
 	if err != nil {
@@ -936,19 +946,64 @@ func (s *Server) probeREAProvider(ctx context.Context, p *domain.REAProvider) (p
 		}
 		return platform.Capability{}, err
 	}
-	if s.deps.REAAdapter != nil && strings.EqualFold(p.Name, "rea") {
-		if _, derr := s.deps.REAAdapter.Doctor(ctx); derr != nil {
-			if code := platform.Code(derr); code != "" {
-				s.persistREAProbeFailure(ctx, code)
-			}
-			return platform.Capability{}, derr
+	if s.deps.REAAdapter == nil {
+		probeErr := platform.NewError(platform.CodeREAProviderUnavailable, "REA adapter is not configured for provider probes")
+		s.persistREAProbeFailure(ctx, platform.CodeREAProviderUnavailable)
+		return platform.Capability{}, probeErr
+	}
+	report, derr := s.deps.REAAdapter.Doctor(ctx)
+	if derr != nil {
+		code := platform.Code(derr)
+		if code == "" {
+			code = platform.CodeCapabilityProbeFailed
+			derr = platform.NewError(code, "REA doctor probe failed")
 		}
+		s.persistREAProbeFailure(ctx, code)
+		return platform.Capability{}, derr
+	}
+	if strings.TrimSpace(report.Version) != reaadapter.PinnedREAVersion {
+		probeErr := platform.Errorf(platform.CodeREAVersionUnverified,
+			"REA doctor reported version %q, expected %s", report.Version, reaadapter.PinnedREAVersion)
+		s.persistREAProbeFailure(ctx, platform.CodeREAVersionUnverified)
+		return platform.Capability{}, probeErr
+	}
+	if strings.TrimSpace(report.NodeVersion) != reaadapter.PinnedNodeVersion || !report.SupportedRuntime {
+		probeErr := platform.Errorf(platform.CodeREANodeUnsupported,
+			"REA doctor reported unsupported Node runtime %q", report.NodeVersion)
+		s.persistREAProbeFailure(ctx, platform.CodeREANodeUnsupported)
+		return platform.Capability{}, probeErr
+	}
+	providerStatus, ok := findREAProviderStatus(report.Providers, p.Name, p.ID)
+	if !ok {
+		probeErr := platform.Errorf(platform.CodeREAProviderUnavailable,
+			"provider %q was not reported by REA doctor", p.Name)
+		s.persistREAProbeFailure(ctx, platform.CodeREAProviderUnavailable)
+		return platform.Capability{}, probeErr
+	}
+	status := platform.CapabilityStatus(strings.TrimSpace(providerStatus.Status))
+	if !status.Valid() {
+		probeErr := platform.NewError(platform.CodeCapabilityProbeFailed, "REA provider probe returned an unknown status")
+		s.persistREAProbeFailure(ctx, platform.CodeCapabilityProbeFailed)
+		return platform.Capability{}, probeErr
+	}
+	if status != platform.CapabilityAvailable {
+		probeErr := platform.CapabilityUnavailableError(platform.CapREAProvider, status, providerStatus.Reason)
+		s.persistREAProbeFailure(ctx, platform.Code(probeErr))
+		return platform.Capability{}, probeErr
+	}
+	if reportedVersion := strings.TrimSpace(providerStatus.Version); reportedVersion != "" && reportedVersion != p.Version {
+		probeErr := platform.Errorf(platform.CodeREAVersionUnverified,
+			"REA doctor reported provider version %q, expected %s", reportedVersion, p.Version)
+		s.persistREAProbeFailure(ctx, platform.CodeREAVersionUnverified)
+		return platform.Capability{}, probeErr
 	}
 	probeInput, _ := json.Marshal(map[string]any{
 		"probe": "rea_provider", "id": p.ID, "version": p.Version,
 		"node_version": p.NodeVersion, "image_ref": p.ImageRef,
 		"image_digest": p.ImageDigest, "npm_integrity": p.NPMIntegrity,
 		"status": p.Status, "license_acknowledged": acked,
+		"doctor_version": report.Version, "doctor_node_version": report.NodeVersion,
+		"provider_status": providerStatus.Status, "provider_version": providerStatus.Version,
 	})
 	sum := sha256.Sum256(probeInput)
 	now := s.v4Now()
@@ -1176,11 +1231,21 @@ type toolProfileView struct {
 	ImageRef         string    `json:"image_ref"`
 	ImageDigest      string    `json:"image_digest"`
 	Status           string    `json:"status"`
+	Reason           string    `json:"reason,omitempty"`
 	RequirementsJSON any       `json:"requirements_json"`
 	CapabilitiesJSON any       `json:"capabilities_json"`
 	VerifiedAt       time.Time `json:"verified_at,omitempty"`
 	CreatedAt        time.Time `json:"created_at,omitempty"`
 	UpdatedAt        time.Time `json:"updated_at,omitempty"`
+}
+
+func toolProfileReason(p domain.ToolProfile) string {
+	var obj map[string]any
+	if err := json.Unmarshal([]byte(p.RequirementsJSON), &obj); err != nil {
+		return ""
+	}
+	reason, _ := obj["reason"].(string)
+	return strings.TrimSpace(reason)
 }
 
 func (s *Server) toolProfileViewFrom(p domain.ToolProfile) toolProfileView {
@@ -1192,12 +1257,36 @@ func (s *Server) toolProfileViewFrom(p domain.ToolProfile) toolProfileView {
 		ImageRef:         r.RedactString(p.ImageRef),
 		ImageDigest:      p.ImageDigest,
 		Status:           string(p.Status),
+		Reason:           r.RedactString(toolProfileReason(p)),
 		RequirementsJSON: redactJSONValueForResponse(p.RequirementsJSON, r),
 		CapabilitiesJSON: redactJSONValueForResponse(p.CapabilitiesJSON, r),
 		VerifiedAt:       p.VerifiedAt,
 		CreatedAt:        p.CreatedAt,
 		UpdatedAt:        p.UpdatedAt,
 	}
+}
+
+func (s *Server) declaredRegistryProfile(name string, now time.Time) (domain.ToolProfile, bool) {
+	registry := s.deps.Profiles
+	if registry == nil {
+		registry = &platformapp.ProfileRegistry{}
+	}
+	profile, ok := registry.Get(name)
+	if !ok {
+		return domain.ToolProfile{}, false
+	}
+	reqs, _ := json.Marshal(map[string]any{
+		"requires": profile.Requires, "approval": profile.Approval,
+		"network": profile.Network, "cleanup": profile.Cleanup,
+	})
+	caps, _ := json.Marshal(profile.Requires)
+	r := s.v4Redactor()
+	return domain.ToolProfile{
+		Name: name, TargetKind: domain.AppTargetKind(profile.TargetKind), Kind: "lab_profile",
+		ImageRef: r.RedactString(profile.ImageRef), Status: domain.ToolProfileDeclared,
+		RequirementsJSON: string(reqs), CapabilitiesJSON: string(caps),
+		CreatedAt: now, UpdatedAt: now,
+	}, true
 }
 
 var v4LabProfileNames = []string{
@@ -1227,29 +1316,16 @@ func (s *Server) listToolProfiles(w http.ResponseWriter, r *http.Request) {
 	}
 	views := make([]toolProfileView, 0, len(rows)+len(v4LabProfileNames))
 	seen := map[string]bool{}
-	registry := s.deps.Profiles
-	if registry == nil {
-		registry = &platformapp.ProfileRegistry{}
-	}
+	now := s.v4Now()
 	for _, name := range v4LabProfileNames {
 		seen[name] = true
 		if row, ok := byName[name]; ok {
 			views = append(views, s.toolProfileViewFrom(row))
 			continue
 		}
-		profile, ok := registry.Get(name)
+		declared, ok := s.declaredRegistryProfile(name, now)
 		if !ok {
 			continue
-		}
-		reqs, _ := json.Marshal(map[string]any{
-			"requires": profile.Requires, "approval": profile.Approval,
-			"network": profile.Network, "cleanup": profile.Cleanup,
-		})
-		caps, _ := json.Marshal(profile.Requires)
-		declared := domain.ToolProfile{
-			Name: name, TargetKind: domain.AppTargetKind(profile.TargetKind), Kind: "lab_profile",
-			ImageRef: profile.ImageRef, Status: domain.ToolProfileDeclared,
-			RequirementsJSON: string(reqs), CapabilitiesJSON: string(caps),
 		}
 		views = append(views, s.toolProfileViewFrom(declared))
 	}
@@ -1266,6 +1342,56 @@ func (s *Server) listToolProfiles(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"data": views})
 }
 
+func mergeToolProfileReason(requirementsJSON, reason string, r *vault.Redactor) (string, error) {
+	obj := map[string]any{}
+	trimmed := strings.TrimSpace(requirementsJSON)
+	if trimmed != "" {
+		if err := json.Unmarshal([]byte(trimmed), &obj); err != nil || obj == nil {
+			return "", errors.New("tool profile requirements_json is invalid")
+		}
+	}
+	if reason != "" {
+		obj["reason"] = r.RedactString(reason)
+	}
+	raw, err := json.Marshal(obj)
+	if err != nil {
+		return "", err
+	}
+	return string(raw), nil
+}
+
+// persistToolProfileFailureOutcome records an unavailable/license_gated/skipped
+// outcome without fabricating an image digest. The reason is persisted inside
+// requirements_json (tool_profiles has no reason column) and exposed by the
+// API view. The profile must already be in pulling status.
+func (s *Server) persistToolProfileFailureOutcome(ctx context.Context, profile domain.ToolProfile, status domain.ToolProfileStatus, digest, reason string, now time.Time) (domain.ToolProfile, error) {
+	updated := profile
+	updated.Status = status
+	updated.ImageDigest = strings.TrimSpace(digest)
+	updated.VerifiedAt = time.Time{}
+	updated.UpdatedAt = now
+	reqs, err := mergeToolProfileReason(profile.RequirementsJSON, reason, s.v4Redactor())
+	if err != nil {
+		return domain.ToolProfile{}, err
+	}
+	updated.RequirementsJSON = reqs
+	if err := updated.Validate(); err != nil {
+		return domain.ToolProfile{}, platform.Wrap(platform.CodeCapabilityProbeFailed, err, "invalid tool profile outcome")
+	}
+	_, err = s.deps.Store.DB().ExecContext(ctx,
+		`UPDATE tool_profiles SET status=?, image_digest=?, verified_at=?, requirements_json=?, updated_at=? WHERE name=?`,
+		string(updated.Status), updated.ImageDigest, "",
+		updated.RequirementsJSON, updated.UpdatedAt.UTC().Format(v4APIStoreTimeLayout), updated.Name)
+	if err != nil {
+		return domain.ToolProfile{}, err
+	}
+	saved, err := s.deps.Store.GetToolProfile(ctx, updated.Name)
+	if err != nil {
+		return domain.ToolProfile{}, err
+	}
+	return *saved, nil
+}
+
 func (s *Server) postToolProfileVerify(w http.ResponseWriter, r *http.Request) {
 	if s.deps.Store == nil {
 		writeError(w, http.StatusServiceUnavailable, "unavailable", "store is not configured")
@@ -1274,10 +1400,22 @@ func (s *Server) postToolProfileVerify(w http.ResponseWriter, r *http.Request) {
 	name := strings.TrimSpace(chi.URLParam(r, "name"))
 	profile, err := s.deps.Store.GetToolProfile(r.Context(), name)
 	if errors.Is(err, store.ErrNotFound) {
-		writeError(w, http.StatusNotFound, "not_found", "tool profile not found")
-		return
-	}
-	if err != nil {
+		now := s.v4Now()
+		declared, ok := s.declaredRegistryProfile(name, now)
+		if !ok {
+			writeError(w, http.StatusNotFound, "not_found", "tool profile not found")
+			return
+		}
+		if err := s.deps.Store.UpsertToolProfile(r.Context(), declared); err != nil {
+			writeV4RequestErr(w, err, "tool profile not found")
+			return
+		}
+		profile, err = s.deps.Store.GetToolProfile(r.Context(), name)
+		if err != nil {
+			writeV4Err(w, err, "tool profile not found")
+			return
+		}
+	} else if err != nil {
 		writeV4Err(w, err, "tool profile not found")
 		return
 	}
@@ -1311,7 +1449,7 @@ func (s *Server) postToolProfileVerify(w http.ResponseWriter, r *http.Request) {
 		writeV4Code(w, http.StatusConflict, platform.CodeCapabilityProbeFailed)
 		return
 	}
-	digest, status, _, verr := s.deps.ToolProfileVerifier.VerifyToolProfile(r.Context(), *profile)
+	digest, status, reason, verr := s.deps.ToolProfileVerifier.VerifyToolProfile(r.Context(), *profile)
 	if verr != nil {
 		code := platform.Code(verr)
 		if code == "" {
@@ -1324,34 +1462,68 @@ func (s *Server) postToolProfileVerify(w http.ResponseWriter, r *http.Request) {
 	if status == "" {
 		status = domain.ToolProfileAvailable
 	}
+	now := s.v4Now()
+	red := s.v4Redactor()
+	reason = strings.TrimSpace(red.RedactString(reason))
 	switch status {
-	case domain.ToolProfileAvailable, domain.ToolProfileUnavailable,
-		domain.ToolProfileLicenseGated, domain.ToolProfileSkipped, domain.ToolProfileVerified:
+	case domain.ToolProfileAvailable, domain.ToolProfileVerified:
+		if !v4SHA256RefRE.MatchString(strings.TrimSpace(digest)) {
+			writeV4Code(w, http.StatusConflict, platform.CodeCapabilityProbeFailed)
+			return
+		}
+		if profile.Status == domain.ToolProfileDeclared {
+			if err := s.deps.Store.UpdateToolProfileStatus(r.Context(), profile.Name, domain.ToolProfilePulling, "", time.Time{}); err != nil {
+				writeV4Err(w, err, "tool profile not found")
+				return
+			}
+			profile.Status = domain.ToolProfilePulling
+		}
+		if err := s.deps.Store.UpdateToolProfileStatus(r.Context(), profile.Name, domain.ToolProfileVerified, digest, now); err != nil {
+			writeV4Err(w, err, "tool profile not found")
+			return
+		}
+		if status == domain.ToolProfileAvailable {
+			if err := s.deps.Store.UpdateToolProfileStatus(r.Context(), profile.Name, domain.ToolProfileAvailable, digest, now); err != nil {
+				writeV4Err(w, err, "tool profile not found")
+				return
+			}
+		}
+	case domain.ToolProfileUnavailable, domain.ToolProfileLicenseGated, domain.ToolProfileSkipped:
+		digest = strings.TrimSpace(digest)
+		if digest != "" && !v4SHA256RefRE.MatchString(digest) {
+			writeV4Code(w, http.StatusConflict, platform.CodeCapabilityProbeFailed)
+			return
+		}
+		if reason == "" {
+			switch status {
+			case domain.ToolProfileUnavailable:
+				reason = "tool profile image is unavailable"
+			case domain.ToolProfileLicenseGated:
+				reason = "commercial license is gated; operator acknowledgment and verification required"
+			case domain.ToolProfileSkipped:
+				reason = "tool profile was skipped"
+			}
+		}
+		if profile.Status == domain.ToolProfileDeclared {
+			if err := s.deps.Store.UpdateToolProfileStatus(r.Context(), profile.Name, domain.ToolProfilePulling, "", time.Time{}); err != nil {
+				writeV4Err(w, err, "tool profile not found")
+				return
+			}
+			profile.Status = domain.ToolProfilePulling
+		}
+		updatedPtr, perr := s.persistToolProfileFailureOutcome(r.Context(), *profile, status, digest, reason, now)
+		if perr != nil {
+			writeV4Err(w, perr, "tool profile not found")
+			return
+		}
+		s.recordOperatorAuditEvent(r, "tool_profile_verified", map[string]any{
+			"name": updatedPtr.Name, "status": string(updatedPtr.Status), "reason": toolProfileReason(updatedPtr),
+		}, now)
+		writeJSON(w, http.StatusOK, s.toolProfileViewFrom(updatedPtr))
+		return
 	default:
 		writeV4Code(w, http.StatusConflict, platform.CodeCapabilityProbeFailed)
 		return
-	}
-	if !v4SHA256RefRE.MatchString(strings.TrimSpace(digest)) {
-		writeV4Code(w, http.StatusConflict, platform.CodeCapabilityProbeFailed)
-		return
-	}
-	now := s.v4Now()
-	if profile.Status == domain.ToolProfileDeclared {
-		if err := s.deps.Store.UpdateToolProfileStatus(r.Context(), profile.Name, domain.ToolProfilePulling, "", time.Time{}); err != nil {
-			writeV4Err(w, err, "tool profile not found")
-			return
-		}
-		profile.Status = domain.ToolProfilePulling
-	}
-	if err := s.deps.Store.UpdateToolProfileStatus(r.Context(), profile.Name, domain.ToolProfileVerified, digest, now); err != nil {
-		writeV4Err(w, err, "tool profile not found")
-		return
-	}
-	if status != domain.ToolProfileVerified {
-		if err := s.deps.Store.UpdateToolProfileStatus(r.Context(), profile.Name, status, digest, now); err != nil {
-			writeV4Err(w, err, "tool profile not found")
-			return
-		}
 	}
 	updated, gerr := s.deps.Store.GetToolProfile(r.Context(), profile.Name)
 	if gerr != nil {

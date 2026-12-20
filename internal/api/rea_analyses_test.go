@@ -123,3 +123,33 @@ func TestREAAnalysisEnqueueAndProviderUnavailable(t *testing.T) {
 	})
 	require.Equal(t, http.StatusNotFound, resp.StatusCode, string(data))
 }
+
+func TestREAAnalysisRejectsArbitraryCommand(t *testing.T) {
+	env := newV4TestEnv(t)
+	eng := env.seedEngagement("rea-command")
+	app := env.seedAppArtifact(eng)
+	env.seedProvider("rea-1", "rea", domain.REAProviderVerified, false)
+	env.seedCapability(platform.CapREAProvider, platform.CapabilityAvailable, "")
+
+	for _, command := range []string{"shell", "rm -rf /", "inspect-sqlite-database", "inspect-artifact"} {
+		resp, data := env.do(http.MethodPost, "/api/v1/campaigns/"+eng+"/rea-analyses", map[string]any{
+			"artifact_id": app.ID, "command": command,
+		})
+		require.Equal(t, http.StatusBadRequest, resp.StatusCode, command+": "+string(data))
+		require.Equal(t, "bad_request", errorCode(t, data))
+		require.NotContains(t, string(data), command)
+	}
+	analyses, err := env.st.ListREAAnalyses(env.ctx, eng)
+	require.NoError(t, err)
+	require.Empty(t, analyses)
+	active, err := env.st.ListActiveJobsByKind(env.ctx, engine.JobKindREAAnalysis)
+	require.NoError(t, err)
+	require.Empty(t, active)
+
+	// The canonical per-target command is accepted.
+	resp, data := env.do(http.MethodPost, "/api/v1/campaigns/"+eng+"/rea-analyses", map[string]any{
+		"artifact_id": app.ID, "command": "inspect-android-package",
+	})
+	require.Equal(t, http.StatusAccepted, resp.StatusCode, string(data))
+	require.NotEmpty(t, mustJSONBody(t, data)["analysis_id"])
+}

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -355,11 +356,14 @@ func (s *Server) postAppAuthorization(w http.ResponseWriter, r *http.Request) {
 		writeV4Code(w, http.StatusBadRequest, platform.CodeAppArtifactInvalid)
 		return
 	}
+	originalApp := *app
 	updatedApp, uerr := s.updateAppArtifactIdentity(r.Context(), *app, req.PackageID, req.BundleID, "")
 	if uerr != nil {
 		writeV4RequestErr(w, uerr, "app artifact not found")
 		return
 	}
+	identityChanged := updatedApp.PackageID != originalApp.PackageID ||
+		updatedApp.BundleID != originalApp.BundleID || updatedApp.Version != originalApp.Version
 	app = &updatedApp
 	sha := strings.TrimSpace(req.SHA256)
 	if sha == "" {
@@ -378,6 +382,15 @@ func (s *Server) postAppAuthorization(w http.ResponseWriter, r *http.Request) {
 		CreatedAt:         now, UpdatedAt: now,
 	}
 	if err := s.deps.Store.CreateMobileAppAuthorization(r.Context(), auth); err != nil {
+		if identityChanged {
+			cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 5*time.Second)
+			restoreErr := s.restoreAppArtifactIdentity(cleanupCtx, originalApp)
+			cancel()
+			if restoreErr != nil {
+				writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+				return
+			}
+		}
 		writeV4RequestErr(w, err, "app authorization not found")
 		return
 	}
@@ -667,8 +680,13 @@ func (s *Server) postMITMSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	engagementID := strings.TrimSpace(chi.URLParam(r, "id"))
-	if _, err := s.deps.Store.GetEngagement(r.Context(), engagementID); err != nil {
+	engagement, err := s.deps.Store.GetEngagement(r.Context(), engagementID)
+	if err != nil {
 		writeV4Err(w, err, "engagement not found")
+		return
+	}
+	if !engagement.Authorized(s.v4Now()) {
+		writeV4Code(w, http.StatusForbidden, platform.CodeScopeDenied)
 		return
 	}
 	var req mitmSessionCreateRequest
@@ -744,6 +762,25 @@ func (s *Server) postMITMSession(w http.ResponseWriter, r *http.Request) {
 		session.Status = domain.MITMSessionRunning
 	}
 	if err := s.deps.Store.CreateMITMSession(r.Context(), session); err != nil {
+		// The runtime started before the metadata row could be persisted.
+		// Roll back the proxy session so no running session is leaked, even if
+		// the request context is already canceled.
+		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 5*time.Second)
+		stopErr := s.deps.MITMSessionManager.StopSession(cleanupCtx, engagementID, session.ID)
+		cancel()
+		rollbackPayload := map[string]any{
+			"engagement_id": engagementID, "session_id": session.ID,
+		}
+		if stopErr != nil {
+			code := platform.Code(stopErr)
+			if code == "" {
+				code = platform.CodeMITMProxyUnavailable
+			}
+			rollbackPayload["error_code"] = code
+			s.recordOperatorAuditEvent(r, "mitm_session_rollback_failed", rollbackPayload, s.v4Now())
+		} else {
+			s.recordOperatorAuditEvent(r, "mitm_session_rolled_back", rollbackPayload, s.v4Now())
+		}
 		writeV4Err(w, err, "MITM session not found")
 		return
 	}

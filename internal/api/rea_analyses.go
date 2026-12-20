@@ -31,6 +31,17 @@ type reaAnalysisCreateRequest struct {
 	TimeoutSeconds int    `json:"timeout_seconds,omitempty"`
 }
 
+func allowedREACommandForTargetKind(kind domain.AppTargetKind) string {
+	switch kind {
+	case domain.AppTargetMobileAndroid:
+		return "inspect-android-package"
+	case domain.AppTargetDesktopElectron:
+		return "analyze-javascript-application"
+	default:
+		return "inspect-artifact"
+	}
+}
+
 type reaAnalysisViewResponse struct {
 	ID                 string    `json:"id"`
 	EngagementID       string    `json:"engagement_id"`
@@ -291,6 +302,17 @@ func (s *Server) postREAAnalysis(w http.ResponseWriter, r *http.Request) {
 	}
 	if kind != app.TargetKind {
 		writeV4Code(w, http.StatusBadRequest, platform.CodeAppArtifactInvalid)
+		return
+	}
+	if req.Command != "" {
+		allowed := allowedREACommandForTargetKind(kind)
+		if req.Command != allowed {
+			writeError(w, http.StatusBadRequest, "bad_request", "command is not allowed for the target kind")
+			return
+		}
+	}
+	if req.MaxBytes < 0 || req.TimeoutSeconds < 0 {
+		writeError(w, http.StatusBadRequest, "bad_request", "max_bytes and timeout_seconds must not be negative")
 		return
 	}
 	providerID := strings.TrimSpace(req.ProviderID)
