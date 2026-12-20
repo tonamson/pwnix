@@ -1,11 +1,18 @@
 package sandbox
 
 import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/sha256"
+	_ "embed"
 	"encoding/hex"
 	"fmt"
+	"io"
+	"path"
 	"regexp"
+	"strings"
 )
 
 // V4 game/IAP lab fixture image references. The image is registered lazily at
@@ -16,6 +23,9 @@ const (
 	IAPLabBaseImageRef  = "debian@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c"
 	IAPLabBuildImageRef = "golang@sha256:4d2cf55d41880773be5cf6ad35fbdd53d3555d44e476a7892594482eac973bbe"
 )
+
+//go:embed iapbuild/context.tar.gz
+var iapLabBuildContextGzip []byte
 
 // iapLabDockerfile is the embedded build context for the pinned lab-only IAP
 // fixture image. It must stay byte-equal to docker/lab-iap/Dockerfile.
@@ -35,7 +45,8 @@ FROM golang:1.26-alpine@sha256:4d2cf55d41880773be5cf6ad35fbdd53d3555d44e476a7892
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
-COPY . .
+COPY internal ./internal
+COPY docker/lab-iap ./docker/lab-iap
 RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/pwnix-lab-iap ./docker/lab-iap
 
 FROM debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c
@@ -48,7 +59,7 @@ LABEL org.opencontainers.image.title="pwnix-lab-iap" \
       org.pwnix.iap.base_digest="sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c" \
       org.pwnix.iap.build_image="golang@sha256:4d2cf55d41880773be5cf6ad35fbdd53d3555d44e476a7892594482eac973bbe" \
       org.pwnix.iap.mode="lab-only" \
-      org.pwnix.iap.dockerfile_sha256="sha256:a2ed3c7ab12f7e1b241e020b6c4739c198e690bcd292a6bf2a82285d82bab5d8"
+      org.pwnix.iap.dockerfile_sha256="sha256:93b6be86a0a9aa85a8ffa0f9fd6e8061b36c9169ffdca774c7f6c999b1ff91bb"
 
 RUN set -eu; \
     groupadd --gid 65532 rt; \
@@ -80,6 +91,44 @@ func iapLabProvenanceChecksum(dockerfile string) string {
 	return "sha256:" + hex.EncodeToString(sum[:])
 }
 
+func loadIAPLabBuildFiles() map[string][]byte {
+	gz, err := gzip.NewReader(bytes.NewReader(iapLabBuildContextGzip))
+	if err != nil {
+		panic(fmt.Sprintf("sandbox: open iap lab build context: %v", err))
+	}
+	defer gz.Close()
+	tr := tar.NewReader(gz)
+	files := map[string][]byte{}
+	for {
+		hdr, err := tr.Next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			panic(fmt.Sprintf("sandbox: read iap lab build context: %v", err))
+		}
+		if hdr.Typeflag != tar.TypeReg {
+			continue
+		}
+		name := hdr.Name
+		if name == "" || name != strings.TrimSpace(name) || strings.HasPrefix(name, "/") ||
+			strings.Contains(name, "\\") || strings.Contains(name, "..") || path.Clean(name) != name {
+			panic(fmt.Sprintf("sandbox: invalid iap lab build context path %q", name))
+		}
+		data, err := io.ReadAll(tr)
+		if err != nil {
+			panic(fmt.Sprintf("sandbox: read iap lab build file %q: %v", name, err))
+		}
+		files[name] = data
+	}
+	if len(files) == 0 {
+		panic("sandbox: iap lab build context is empty")
+	}
+	return files
+}
+
+var iapLabBuildFiles = loadIAPLabBuildFiles()
+
 // IAPLabProvenanceLabels returns the required reproducible provenance labels
 // embedded in docker/lab-iap/Dockerfile.
 func IAPLabProvenanceLabels() map[string]string {
@@ -98,6 +147,7 @@ func iapLabImageSpec() ToolImageSpec {
 		ImageRef:       IAPLabImageRef,
 		BaseImageRef:   IAPLabBaseImageRef,
 		Dockerfile:     iapLabDockerfile,
+		BuildFiles:     iapLabBuildFiles,
 		Checksum:       iapLabChecksum(),
 		RequiredLabels: IAPLabProvenanceLabels(),
 	}

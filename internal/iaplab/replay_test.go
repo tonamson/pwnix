@@ -465,13 +465,13 @@ func TestIAPTwoFixturesSharedStoreNoCollisions(t *testing.T) {
 	defer func() { require.NoError(t, st.Close()) }()
 
 	f1, err := NewFixtureWithOptions(ctx, Options{
-		Store: st, ID: "fix-a", EngagementID: "eng-shared",
+		Store: st, ID: "fix-a", EngagementID: "eng-shared", DataDir: t.TempDir(),
 		Config: Config{PaymentMode: PaymentModeVulnerable},
 	})
 	require.NoError(t, err)
 	defer func() { require.NoError(t, f1.Close()) }()
 	f2, err := NewFixtureWithOptions(ctx, Options{
-		Store: st, ID: "fix-b", EngagementID: "eng-shared",
+		Store: st, ID: "fix-b", EngagementID: "eng-shared", DataDir: t.TempDir(),
 		Config: Config{PaymentMode: PaymentModeVulnerable},
 	})
 	require.NoError(t, err)
@@ -706,4 +706,91 @@ func TestIAPExternalEvidenceMissingBindingScopeDenied(t *testing.T) {
 	ledger, err := server.Ledger(ctx, "acct-1")
 	require.NoError(t, err)
 	require.Empty(t, ledger, "scope denial must happen before fixture mutation")
+}
+
+func TestIAPSharedStoreRequiresDataDirAndEvidenceReadableAfterClose(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "shared-durable.db"))
+	require.NoError(t, err)
+	defer func() { require.NoError(t, st.Close()) }()
+
+	// External shared store without explicit durable DataDir fails closed
+	// instead of leaking a temp key/dir with unreadable evidence rows.
+	_, err = NewFixtureWithOptions(ctx, Options{
+		Store: st, ID: "fix-missing-dir", EngagementID: "eng-shared-durable",
+		Config: Config{PaymentMode: PaymentModeVulnerable},
+	})
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "DataDir")
+
+	dataDir := filepath.Join(t.TempDir(), "durable-shared")
+	f, err := NewFixtureWithOptions(ctx, Options{
+		Store: st, ID: "fix-durable", EngagementID: "eng-shared-durable", DataDir: dataDir,
+		Config: Config{PaymentMode: PaymentModeVulnerable},
+	})
+	require.NoError(t, err)
+	proof, err := (&Replay{FixtureID: f.ID, AccountID: "acct-1", SKU: "coins-100", Receipt: "rcpt-1"}).Execute(ctx)
+	require.NoError(t, err)
+	require.NotEmpty(t, proof.EvidenceIDs)
+	require.NoError(t, f.Close())
+
+	// Shared store remains open; persistent key/blob dir must decrypt raw proof
+	// after Close via a freshly opened evidence store.
+	require.FileExists(t, filepath.Join(dataDir, "master.key"))
+	require.DirExists(t, filepath.Join(dataDir, "evidence"))
+	sealer, err := secrets.LoadOrCreate(filepath.Join(dataDir, "master.key"))
+	require.NoError(t, err)
+	reopened := &evidence.Store{
+		Records: st, Sealer: sealer, Dir: filepath.Join(dataDir, "evidence"),
+		MaxItemBytes: 8 << 20, MaxCampaignBytes: 64 << 20,
+	}
+	for _, id := range proof.EvidenceIDs {
+		rc, ev, err := reopened.OpenRaw(ctx, id, "verifier")
+		require.NoError(t, err)
+		raw, err := io.ReadAll(rc)
+		require.NoError(t, err)
+		require.NoError(t, rc.Close())
+		require.NotEmpty(t, raw)
+		require.Equal(t, "eng-shared-durable", ev.EngagementID)
+	}
+}
+
+func TestIAPSignedReceiptScopedIDsAcrossFixtures(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "shared-signed.db"))
+	require.NoError(t, err)
+	defer func() { require.NoError(t, st.Close()) }()
+
+	f1, err := NewFixtureWithOptions(ctx, Options{
+		Store: st, ID: "fix-signed-a", EngagementID: "eng-shared-signed", DataDir: t.TempDir(),
+		Config: Config{PaymentMode: PaymentModeVulnerable},
+	})
+	require.NoError(t, err)
+	defer func() { require.NoError(t, f1.Close()) }()
+	f2, err := NewFixtureWithOptions(ctx, Options{
+		Store: st, ID: "fix-signed-b", EngagementID: "eng-shared-signed", DataDir: t.TempDir(),
+		Config: Config{PaymentMode: PaymentModeVulnerable},
+	})
+	require.NoError(t, err)
+	defer func() { require.NoError(t, f2.Close()) }()
+
+	// Valid mock signed tokens with no existing receipt-hash row and the same
+	// payload receipt_id must still insert fixture-scoped primary keys.
+	token1, err := signReceiptTokenFor(f1.ID, "receipt-same", "acct-1", "coins-100")
+	require.NoError(t, err)
+	token2, err := signReceiptTokenFor(f2.ID, "receipt-same", "acct-1", "coins-100")
+	require.NoError(t, err)
+	p1, err := (&Replay{FixtureID: f1.ID, AccountID: "acct-1", SKU: "coins-100", Receipt: token1}).Execute(ctx)
+	require.NoError(t, err)
+	p2, err := (&Replay{FixtureID: f2.ID, AccountID: "acct-1", SKU: "coins-100", Receipt: token2}).Execute(ctx)
+	require.NoError(t, err)
+	require.NotEqual(t, p1.ReceiptID, p2.ReceiptID)
+	require.Contains(t, p1.ReceiptID, "fix-signed-a")
+	require.Contains(t, p2.ReceiptID, "fix-signed-b")
+	require.Contains(t, p1.ReceiptID, "receipt-same")
+	require.Contains(t, p2.ReceiptID, "receipt-same")
+	var total, distinct int
+	require.NoError(t, st.DB().QueryRowContext(ctx, `SELECT COUNT(*), COUNT(DISTINCT id) FROM iap_receipts WHERE fixture_id IN (?,?)`, f1.ID, f2.ID).Scan(&total, &distinct))
+	require.Equal(t, 18, total) // 8 seeded + 1 signed per fixture
+	require.Equal(t, total, distinct)
 }

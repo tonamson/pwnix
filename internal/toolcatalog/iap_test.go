@@ -29,6 +29,7 @@ func TestIAPServerReplayArgBuilder(t *testing.T) {
 		"--account-id", "acct-1",
 		"--sku", "coins-100",
 		"--action", "receipt_verify",
+		"--endpoint", IAPLabEndpoint,
 		"--quantity", "1",
 		"--receipt", "rcpt-1",
 	}, argv)
@@ -44,6 +45,7 @@ func TestIAPServerReplayArgBuilder(t *testing.T) {
 		"--account-id", "acct-1",
 		"--sku", "coins-500",
 		"--action", "purchase",
+		"--endpoint", IAPLabEndpoint,
 		"--price-cents", "0",
 	}, argv)
 
@@ -70,6 +72,7 @@ func TestIAPServerReplayArgBuilder(t *testing.T) {
 	require.True(t, ep.LabOnly)
 	require.True(t, ep.RequiresApproval)
 	require.Equal(t, "pwnix-lab-iap:local", ep.ImageRef)
+	require.Equal(t, "lab_isolated", ep.NetworkMode)
 	require.Equal(t, "iap-replay-json", m.OutputParser)
 	require.True(t, strings.HasPrefix(m.Binary, "/usr/local/bin/"))
 }

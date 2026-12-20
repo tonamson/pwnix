@@ -16,7 +16,6 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -59,6 +58,14 @@ type replayCLIProof struct {
 	Query       string          `json:"query"`
 }
 
+func envBool(key string) bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv(key))) {
+	case "1", "true", "yes", "on":
+		return true
+	}
+	return false
+}
+
 func runReplayCLI(ctx context.Context, args []string, out io.Writer) error {
 	fs := flag.NewFlagSet("replay", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
@@ -69,7 +76,14 @@ func runReplayCLI(ctx context.Context, args []string, out io.Writer) error {
 	quantity := fs.Int("quantity", 0, "bounded quantity (default 1)")
 	priceCents := fs.Int64("price-cents", 0, "client-supplied unit price in cents")
 	receipt := fs.String("receipt", "", "mock lab receipt token")
-	endpoint := fs.String("endpoint", "", "loopback/internal lab-iap endpoint URL")
+	endpoint := fs.String("endpoint", "", "isolated lab-iap service endpoint URL")
+	dataDir := fs.String("data-dir", envDefault("PWNIX_IAP_DATA_DIR", ""), "persistent evidence data directory")
+	approvalID := fs.String("approval-id", envDefault("PWNIX_IAP_APPROVAL_ID", ""), "existing approved iap_replay approval id")
+	scopeRef := fs.String("scope-ref", envDefault("PWNIX_IAP_SCOPE_REF", ""), "existing engagement scope rule id")
+	artifactID := fs.String("artifact-id", envDefault("PWNIX_IAP_ARTIFACT_ID", ""), "existing validated game_iap artifact id")
+	engagementID := fs.String("engagement-id", envDefault("PWNIX_IAP_ENGAGEMENT_ID", "eng-iap-tool"), "evidence engagement id")
+	provisionDefaults := fs.Bool("provision-lab-defaults", envBool("PWNIX_IAP_PROVISION_LAB_DEFAULTS"),
+		"explicitly provision lab-only approval/scope/artifact/capability defaults in the persistent evidence store")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -88,33 +102,45 @@ func runReplayCLI(ctx context.Context, args []string, out io.Writer) error {
 	if *action == iaplab.ReplayActionReceiptVerify && strings.TrimSpace(*receipt) == "" {
 		return errors.New("--receipt is required for receipt_verify")
 	}
-
 	target := strings.TrimSpace(*endpoint)
 	if target == "" {
-		target = envDefault("PWNIX_IAP_ENDPOINT", envDefault("PWNIX_V4_IAP_URL", ""))
+		target = strings.TrimSpace(envDefault("PWNIX_IAP_ENDPOINT", envDefault("PWNIX_V4_IAP_URL", "")))
 	}
-	engagementID := envDefault("PWNIX_IAP_ENGAGEMENT_ID", "eng-iap-tool")
-	dataDir := envDefault("PWNIX_IAP_DATA_DIR", "")
-	var (
-		fixture *iaplab.Fixture
-		err     error
-	)
-	if target != "" {
-		if dataDir == "" {
-			dataDir = filepath.Join(os.TempDir(), "pwnix-iap-cli-"+fixtureIDSalt(*fixtureID))
+	if target == "" {
+		return errors.New("--endpoint (or PWNIX_IAP_ENDPOINT/PWNIX_V4_IAP_URL) is required; ephemeral local fallback is disabled")
+	}
+	dir := strings.TrimSpace(*dataDir)
+	if dir == "" {
+		return errors.New("--data-dir (or PWNIX_IAP_DATA_DIR) is required for persistent evidence")
+	}
+	engagement := strings.TrimSpace(*engagementID)
+	evStore, closeEvidence, err := iaplab.OpenPersistentEvidenceStore(ctx, dir, engagement)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = closeEvidence() }()
+
+	resolvedApproval := strings.TrimSpace(*approvalID)
+	resolvedScope := strings.TrimSpace(*scopeRef)
+	resolvedArtifact := strings.TrimSpace(*artifactID)
+	if *provisionDefaults {
+		binding, err := iaplab.ProvisionEvidenceBinding(ctx, evStore.Records, engagement, *fixtureID, resolvedArtifact, resolvedScope, resolvedApproval)
+		if err != nil {
+			return err
 		}
-		fixture, err = iaplab.NewRemoteFixtureWithOptions(ctx, target, iaplab.Options{
-			ID: *fixtureID, EngagementID: engagementID, DataDir: dataDir,
-			RunID: envDefault("PWNIX_IAP_RUN_ID", ""), NodeID: envDefault("PWNIX_IAP_NODE_ID", ""),
-		})
-	} else {
-		fixture, err = iaplab.NewFixtureWithOptions(ctx, iaplab.Options{
-			ID: *fixtureID, EngagementID: engagementID, Name: "pwnix-lab-iap-replay",
-			Config:  iaplab.Config{PaymentMode: envDefault("PWNIX_IAP_PAYMENT_MODE", iaplab.PaymentModeVulnerable)},
-			DataDir: dataDir, NoListener: true,
-			RunID: envDefault("PWNIX_IAP_RUN_ID", ""), NodeID: envDefault("PWNIX_IAP_NODE_ID", ""),
-		})
+		if err := iaplab.ProvisionIAPFixtureCapability(ctx, evStore.Records, *fixtureID); err != nil {
+			return err
+		}
+		resolvedArtifact, resolvedScope, resolvedApproval = binding.ArtifactID, binding.ScopeRef, binding.ApprovalID
+	} else if resolvedApproval == "" || resolvedScope == "" || resolvedArtifact == "" {
+		return errors.New("--artifact-id, --scope-ref and --approval-id are required unless --provision-lab-defaults is explicit")
 	}
+
+	fixture, err := iaplab.NewRemoteFixtureWithOptions(ctx, target, iaplab.Options{
+		ID: *fixtureID, EngagementID: engagement, Evidence: evStore,
+		ArtifactID: resolvedArtifact, ScopeRef: resolvedScope, ApprovalID: resolvedApproval,
+		RunID: envDefault("PWNIX_IAP_RUN_ID", ""), NodeID: envDefault("PWNIX_IAP_NODE_ID", ""),
+	})
 	if err != nil {
 		return err
 	}
@@ -151,26 +177,6 @@ func runReplayCLI(ctx context.Context, args []string, out io.Writer) error {
 		EvidenceIDs: proof.EvidenceIDs, OrderID: proof.OrderID, ReceiptID: proof.ReceiptID,
 		Summary: proof.Summary, Query: proof.Query,
 	})
-}
-
-func fixtureIDSalt(id string) string {
-	var b strings.Builder
-	for _, r := range id {
-		switch {
-		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '-', r == '_':
-			b.WriteRune(r)
-		default:
-			b.WriteByte('_')
-		}
-	}
-	out := b.String()
-	if len(out) > 48 {
-		out = out[:48]
-	}
-	if out == "" {
-		return "default"
-	}
-	return out
 }
 
 func main() {

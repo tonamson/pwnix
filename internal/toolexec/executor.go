@@ -273,6 +273,9 @@ type Executor struct {
 	// CapabilitySource resolves persisted V4 capability_registry rows for
 	// desktop manifest preflight (nil falls back to Store).
 	CapabilitySource platform.CapabilitySource
+	// IAPEndpoint optionally overrides the fixed isolated lab-iap endpoint for
+	// iap_server_replay runtime env/argv tests; empty uses toolcatalog.IAPLabEndpoint.
+	IAPEndpoint string
 	// DesktopLab verifies a lab-launched Electron/CEF CDP namespace for
 	// electron_cdp_probe (nil fails closed with capability_skip).
 	DesktopLab DesktopLabNamespaceVerifier
@@ -421,7 +424,8 @@ func (e *Executor) Execute(ctx context.Context, req ExecuteRequest) (ExecuteResu
 	if err := e.preflightDesktopCapabilities(ctx, req, manifest, argsObj); err != nil {
 		return ExecuteResult{}, err
 	}
-	if err := e.preflightIAPManifest(ctx, req, manifest, argsObj); err != nil {
+	iapEnv, err := e.preflightIAPManifest(ctx, req, manifest, argsObj)
+	if err != nil {
 		return ExecuteResult{}, err
 	}
 	storedArgv := sanitizeStoredArgv(argv)
@@ -836,6 +840,15 @@ func (e *Executor) Execute(ctx context.Context, req ExecuteRequest) (ExecuteResu
 	)
 	networkMode := strings.ToLower(strings.TrimSpace(manifest.NetworkMode))
 	switch networkMode {
+	case "lab_isolated":
+		if !isIAPManifest(manifest) {
+			return failPrepared(fmt.Errorf("%w: lab_isolated network mode is only supported for iap_server_replay", ErrDenied))
+		}
+		offline = true
+		network, err = e.Sandbox.EnsureOfflineNetwork(ctx, req.Engagement.ID)
+		if err != nil {
+			return failPrepared(fmt.Errorf("toolexec: ensure isolated IAP lab network: %w", err))
+		}
 	case "research":
 		allowlist, allowErr := intel.LoadResearchAllowlist(ctx, e.Store)
 		if allowErr != nil {
@@ -950,14 +963,17 @@ func (e *Executor) Execute(ctx context.Context, req ExecuteRequest) (ExecuteResu
 		}
 		return ExecuteResult{Invocation: failedInv}, err
 	}
-	if len(mobileEnv) > 0 {
-		if runtimeEnv == nil {
-			runtimeEnv = make(map[string]string, len(mobileEnv))
+	if runtimeEnv == nil && (len(mobileEnv) > 0 || len(iapEnv) > 0) {
+		runtimeEnv = make(map[string]string, len(mobileEnv)+len(iapEnv))
+	}
+	for key, value := range mobileEnv {
+		if _, exists := runtimeEnv[key]; !exists {
+			runtimeEnv[key] = value
 		}
-		for key, value := range mobileEnv {
-			if _, exists := runtimeEnv[key]; !exists {
-				runtimeEnv[key] = value
-			}
+	}
+	for key, value := range iapEnv {
+		if _, exists := runtimeEnv[key]; !exists {
+			runtimeEnv[key] = value
 		}
 	}
 	var redactorSecrets []string

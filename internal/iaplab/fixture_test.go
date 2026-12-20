@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -369,7 +370,7 @@ func TestIAPManifestSchemaLazyChecksum(t *testing.T) {
 	require.Equal(t, "pwnix-lab-iap:local", m.Image)
 	require.NotContains(t, strings.ToLower(m.Image), "latest")
 	require.Equal(t, "high", m.Risk)
-	require.Equal(t, "local", m.NetworkMode)
+	require.Equal(t, "lab_isolated", m.NetworkMode)
 	require.Equal(t, "iap_replay", m.ApprovalClass)
 	require.True(t, m.RequiresApproval)
 	require.True(t, m.LabOnly)
@@ -455,6 +456,16 @@ func TestIAPManifestSchemaLazyChecksum(t *testing.T) {
 		require.Contains(t, portText, "18090")
 		require.True(t, strings.HasSuffix(portText, ":8080"), portText)
 	}
+	// The plan's gotool live command reaches lab-iap over the shared internal
+	// lab network; gotool remains non-privileged and never joins the loopback
+	// publish network.
+	gotoolRaw, ok := services["gotool"].(map[string]any)
+	require.True(t, ok)
+	require.NotEqual(t, true, gotoolRaw["privileged"], "gotool must not be privileged")
+	gotoolNets := yamlStringList(gotoolRaw["networks"])
+	require.Contains(t, gotoolNets, "lab-v4-iap")
+	require.NotContains(t, gotoolNets, "lab-v4-iap-loopback")
+	require.NotContains(t, gotoolNets, "dind-net")
 	networks, ok := doc["networks"].(map[string]any)
 	require.True(t, ok)
 	rawNet, ok := networks["lab-v4-iap"].(map[string]any)
@@ -521,29 +532,52 @@ func TestIAPLive(t *testing.T) {
 	if os.Getenv("PWNIX_V4_IAP_LIVE") != "1" {
 		t.Skip("PWNIX_V4_IAP_LIVE=1 is not set; live lab-iap fixture was not requested")
 	}
-	baseURL := os.Getenv("PWNIX_V4_IAP_URL")
-	if baseURL == "" {
-		baseURL = "http://127.0.0.1:18090"
+	var candidates []string
+	if explicit := strings.TrimSpace(os.Getenv("PWNIX_V4_IAP_URL")); explicit != "" {
+		candidates = []string{explicit}
+	} else {
+		// Inside the plan's gotool container the fixture is reached over the
+		// shared internal lab-v4-iap network as http://lab-iap:8080; on the
+		// host it is published on loopback 127.0.0.1:18090.
+		candidates = []string{"http://lab-iap:8080", "http://127.0.0.1:18090"}
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(baseURL, "/")+"/healthz", nil)
-	if err != nil {
-		t.Skipf("PWNIX_V4_IAP_LIVE=1 but live URL is invalid (%s): %v", baseURL, err)
+	var (
+		baseURL   string
+		healthRaw []byte
+	)
+	var attempts []string
+	for _, candidate := range candidates {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(candidate, "/")+"/healthz", nil)
+		if err != nil {
+			attempts = append(attempts, candidate+": invalid URL")
+			continue
+		}
+		client := &http.Client{Timeout: 3 * time.Second}
+		resp, err := client.Do(req)
+		if err != nil {
+			attempts = append(attempts, candidate+": "+err.Error())
+			continue
+		}
+		raw, readErr := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if readErr != nil || resp.StatusCode != http.StatusOK {
+			attempts = append(attempts, fmt.Sprintf("%s: status=%d err=%v", candidate, resp.StatusCode, readErr))
+			continue
+		}
+		var health map[string]any
+		if err := json.Unmarshal(raw, &health); err != nil || health["status"] != "ok" {
+			attempts = append(attempts, candidate+": health response not ok")
+			continue
+		}
+		baseURL = strings.TrimRight(candidate, "/")
+		healthRaw = raw
+		break
 	}
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Skipf("PWNIX_V4_IAP_LIVE=1 but fixture is not reachable at %s: %v", baseURL, err)
-	}
-	healthRaw, readErr := io.ReadAll(resp.Body)
-	_ = resp.Body.Close()
-	if readErr != nil || resp.StatusCode != http.StatusOK {
-		t.Skipf("PWNIX_V4_IAP_LIVE=1 but fixture health check failed at %s (status=%d err=%v)", baseURL, resp.StatusCode, readErr)
-	}
-	var health map[string]any
-	if err := json.Unmarshal(healthRaw, &health); err != nil || health["status"] != "ok" {
-		t.Skipf("PWNIX_V4_IAP_LIVE=1 but fixture health response was not ok at %s", baseURL)
+	if baseURL == "" {
+		t.Skipf("PWNIX_V4_IAP_LIVE=1 but no live lab-iap fixture is reachable (%s)", strings.Join(attempts, "; "))
 	}
 
 	remote, err := NewRemoteFixture(ctx, baseURL, "eng-iap-live")

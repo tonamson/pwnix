@@ -82,7 +82,7 @@
     ]
   },
   "risk": "high",
-  "network_mode": "local",
+  "network_mode": "lab_isolated",
   "output_parser": "iap-replay-json",
   "allowed_roles": [
     "exploit",
@@ -92,7 +92,7 @@
   "max_output_bytes": 1048576,
   "requires_approval": true,
   "version": "1",
-  "checksum": "sha256:fb3c6ce9f60a47308c6c6bb0a39b1495000b0d3afe6e8e6950c3bc701677950f",
+  "checksum": "sha256:8d0dd878d555094de85d7e2849afe7c106fb63381207c2396ea68061b3213797",
   "license": "MIT",
   "license_note": "In-repo pwnix-lab-iap fixture server and Go replay harness MIT; lab-only mock payment provider with local HMAC receipt signing; no real payment-provider endpoints, credentials or external network egress; encrypted target evidence handled through the V4 evidence store. Truthful limitation: promo codes and refunds are not implemented in this fixture.",
   "approval_class": "iap_replay",

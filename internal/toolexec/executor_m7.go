@@ -1085,6 +1085,9 @@ type Phase3ToolRunner interface {
 }
 
 func isPhase3ToolManifest(manifest toolcatalog.Manifest) bool {
+	if manifest.Pack == policy.PackGameIAP || manifest.Name == "iap_server_replay" {
+		return false
+	}
 	return manifest.Pack == policy.PackPhase3 ||
 		manifest.Class == string(policy.ClassPhase3) ||
 		manifest.Class == string(policy.ClassWindowsNative) ||

@@ -377,6 +377,41 @@ func newEvidenceStore(st *store.Store, dir, keyPath string, persistent bool) (*e
 	}, nil
 }
 
+// OpenPersistentEvidenceStore opens (or creates) a durable platform evidence
+// store directory with SQLite metadata, persistent master key and blob dir.
+// Callers own the returned closer; evidence captured through it remains
+// readable after the fixture/CLI process returns.
+func OpenPersistentEvidenceStore(ctx context.Context, dataDir, engagementID string) (*evidence.Store, func() error, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	dataDir = strings.TrimSpace(dataDir)
+	if dataDir == "" {
+		return nil, nil, errors.New("iap persistent evidence data dir is required")
+	}
+	if !accountIDPattern.MatchString(engagementID) {
+		return nil, nil, fmt.Errorf("engagement_id %q is invalid", engagementID)
+	}
+	if err := os.MkdirAll(dataDir, 0o700); err != nil {
+		return nil, nil, fmt.Errorf("iap evidence data dir: %w", err)
+	}
+	dbPath := filepath.Join(dataDir, "evidence.db")
+	st, err := store.Open(ctx, dbPath)
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := ensureEngagement(ctx, st, engagementID); err != nil {
+		_ = st.Close()
+		return nil, nil, err
+	}
+	evStore, err := newEvidenceStore(st, filepath.Join(dataDir, "evidence"), filepath.Join(dataDir, "master.key"), true)
+	if err != nil {
+		_ = st.Close()
+		return nil, nil, err
+	}
+	return evStore, st.Close, nil
+}
+
 func validateFixtureBaseURL(raw string) (string, error) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" || strings.ContainsAny(trimmed, "\x00\r\n\t ") {
@@ -452,20 +487,16 @@ func NewFixtureWithOptions(ctx context.Context, opts Options) (*Fixture, error) 
 	if opts.Store != nil {
 		st = opts.Store
 		ownStore = false
-		if explicitDataDir != "" {
+		if explicitDataDir == "" {
+			if opts.Evidence == nil {
+				return nil, errors.New("iap fixture shared Store requires DataDir for durable decryptable evidence")
+			}
+		} else {
 			if err := os.MkdirAll(explicitDataDir, 0o700); err != nil {
 				return nil, fmt.Errorf("iap fixture data dir: %w", err)
 			}
 			workDir = explicitDataDir
 			persistent = true
-		} else {
-			workDir, err = os.MkdirTemp("", "pwnix-lab-iap-evidence-*")
-			if err != nil {
-				return nil, fmt.Errorf("iap fixture evidence dir: %w", err)
-			}
-			// Preserve evidence blobs for the shared store after Close.
-			ownTemp = false
-			persistent = false
 		}
 	} else if explicitDataDir != "" {
 		if err := os.MkdirAll(explicitDataDir, 0o700); err != nil {
@@ -780,12 +811,8 @@ func (f *Fixture) SignReceipt(ctx context.Context, accountID, sku, receiptID str
 	if err != nil {
 		return "", err
 	}
-	storedReceiptID := fmt.Sprintf("receipt-%s-%s", f.idPrefix(), receiptID)
-	if len(storedReceiptID) > 128 {
-		storedReceiptID = "receipt-" + shortIAPHash(receiptID) + "-" + shortIAPHash(receiptID+"|"+f.ID)
-	}
 	receipt := domain.IAPReceipt{
-		ID: storedReceiptID, FixtureID: f.ID, AccountID: accountID, SKU: sku,
+		ID: f.scopedReceiptID(receiptID), FixtureID: f.ID, AccountID: accountID, SKU: sku,
 		ReceiptHash: hashRef([]byte(token)), Status: domain.IAPReceiptIssued,
 		IssuedAt: iapBaseTime,
 	}

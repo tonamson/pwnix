@@ -4,25 +4,37 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 
 	"pwnix/internal/iaplab"
+	"pwnix/internal/platform"
 	"pwnix/internal/toolexec"
 )
 
-func TestReplayCLIExecutesProofAndMatchesParser(t *testing.T) {
+func TestReplayCLIReplaysEndpointAndPersistsReadableEvidence(t *testing.T) {
 	ctx := context.Background()
+	t.Setenv("PWNIX_IAP_ENDPOINT", "")
+	t.Setenv("PWNIX_V4_IAP_URL", "")
+	t.Setenv("PWNIX_IAP_DATA_DIR", "")
+	t.Setenv("PWNIX_IAP_PROVISION_LAB_DEFAULTS", "")
+	t.Setenv("PWNIX_IAP_APPROVAL_ID", "")
+	t.Setenv("PWNIX_IAP_SCOPE_REF", "")
+	t.Setenv("PWNIX_IAP_ARTIFACT_ID", "")
 	server, err := iaplab.NewFixture(ctx, iaplab.Config{PaymentMode: iaplab.PaymentModeVulnerable})
 	require.NoError(t, err)
 	defer func() { require.NoError(t, server.Close()) }()
-	t.Setenv("PWNIX_IAP_DATA_DIR", t.TempDir())
 
+	dir := filepath.Join(t.TempDir(), "cli-evidence")
 	var out bytes.Buffer
 	err = runReplayCLI(ctx, []string{
 		"--fixture-id", server.ID, "--account-id", "acct-1", "--sku", "coins-100",
-		"--action", "receipt_verify", "--receipt", "rcpt-1", "--endpoint", server.URL(),
+		"--action", "receipt_verify", "--receipt", "rcpt-1",
+		"--endpoint", server.URL(), "--data-dir", dir, "--provision-lab-defaults",
+		"--engagement-id", "eng-cli-test",
 	}, &out)
 	require.NoError(t, err)
 	require.NoError(t, toolexec.ValidateIAPReplayOutput(out.Bytes()))
@@ -31,30 +43,105 @@ func TestReplayCLIExecutesProofAndMatchesParser(t *testing.T) {
 	require.Equal(t, server.ID, proof["fixture_id"])
 	require.Equal(t, "receipt_verify", proof["action"])
 	require.NotEmpty(t, proof["sha256"])
-	require.NotEmpty(t, proof["evidence_ids"])
 	require.NotEmpty(t, proof["order_id"])
 	require.NotEmpty(t, proof["receipt_id"])
 	require.NotContains(t, out.String(), `"receipt":"rcpt-1"`)
+	rawIDs, ok := proof["evidence_ids"].([]any)
+	require.True(t, ok)
+	require.NotEmpty(t, rawIDs)
+
+	// Evidence survives after the CLI command returns and is retrievable from
+	// the persistent platform evidence store directory.
+	reopened, closeReopened, err := iaplab.OpenPersistentEvidenceStore(ctx, dir, "eng-cli-test")
+	require.NoError(t, err)
+	defer func() { require.NoError(t, closeReopened()) }()
+	for _, rawID := range rawIDs {
+		id, ok := rawID.(string)
+		require.True(t, ok)
+		rc, ev, err := reopened.OpenRaw(ctx, id, "verifier")
+		require.NoError(t, err)
+		raw, err := io.ReadAll(rc)
+		require.NoError(t, err)
+		require.NoError(t, rc.Close())
+		require.NotEmpty(t, raw)
+		require.Equal(t, "eng-cli-test", ev.EngagementID)
+	}
+	require.FileExists(t, filepath.Join(dir, "master.key"))
+	require.FileExists(t, filepath.Join(dir, "evidence.db"))
 
 	// Purchase without --price-cents resolves the catalog unit price via the
-	// replay CLI instead of sending a fake zero-price tamper input.
+	// replay service instead of sending a fake zero-price tamper input.
 	out.Reset()
 	err = runReplayCLI(ctx, []string{
 		"--fixture-id", server.ID, "--account-id", "acct-2", "--sku", "no-ads",
-		"--action", "purchase", "--endpoint", server.URL(),
+		"--action", "purchase", "--endpoint", server.URL(), "--data-dir", dir,
+		"--provision-lab-defaults", "--engagement-id", "eng-cli-test",
+	}, &out)
+	require.NoError(t, err)
+	require.NoError(t, toolexec.ValidateIAPReplayOutput(out.Bytes()))
+}
+
+func TestReplayCLIRequiresExplicitBindingUnlessLabDefaults(t *testing.T) {
+	ctx := context.Background()
+	t.Setenv("PWNIX_IAP_ENDPOINT", "")
+	t.Setenv("PWNIX_V4_IAP_URL", "")
+	t.Setenv("PWNIX_IAP_DATA_DIR", "")
+	t.Setenv("PWNIX_IAP_PROVISION_LAB_DEFAULTS", "")
+	t.Setenv("PWNIX_IAP_APPROVAL_ID", "")
+	t.Setenv("PWNIX_IAP_SCOPE_REF", "")
+	t.Setenv("PWNIX_IAP_ARTIFACT_ID", "")
+	server, err := iaplab.NewFixture(ctx, iaplab.Config{PaymentMode: iaplab.PaymentModeVulnerable})
+	require.NoError(t, err)
+	defer func() { require.NoError(t, server.Close()) }()
+
+	dir := filepath.Join(t.TempDir(), "preprovisioned")
+	evStore, closeEv, err := iaplab.OpenPersistentEvidenceStore(ctx, dir, "eng-cli-prepared")
+	require.NoError(t, err)
+	binding, err := iaplab.ProvisionEvidenceBinding(ctx, evStore.Records, "eng-cli-prepared", server.ID, "", "", "")
+	require.NoError(t, err)
+	require.NoError(t, iaplab.ProvisionIAPFixtureCapability(ctx, evStore.Records, server.ID))
+	require.NoError(t, closeEv())
+
+	// Without --provision-lab-defaults, the CLI must fail closed instead of
+	// auto-provisioning a real approval/capability binding.
+	var out bytes.Buffer
+	err = runReplayCLI(ctx, []string{
+		"--fixture-id", server.ID, "--account-id", "acct-1", "--sku", "coins-100",
+		"--action", "receipt_verify", "--receipt", "rcpt-1",
+		"--endpoint", server.URL(), "--data-dir", dir, "--engagement-id", "eng-cli-prepared",
+	}, &out)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "approval-id")
+
+	// Explicit pre-provisioned ids work against the same persistent store.
+	err = runReplayCLI(ctx, []string{
+		"--fixture-id", server.ID, "--account-id", "acct-1", "--sku", "coins-100",
+		"--action", "receipt_verify", "--receipt", "rcpt-1",
+		"--endpoint", server.URL(), "--data-dir", dir, "--engagement-id", "eng-cli-prepared",
+		"--artifact-id", binding.ArtifactID, "--scope-ref", binding.ScopeRef, "--approval-id", binding.ApprovalID,
 	}, &out)
 	require.NoError(t, err)
 	require.NoError(t, toolexec.ValidateIAPReplayOutput(out.Bytes()))
 
-	// Local fallback mode (no --endpoint / env) also executes a real proof.
-	t.Setenv("PWNIX_IAP_ENDPOINT", "")
-	t.Setenv("PWNIX_V4_IAP_URL", "")
+	// Missing approval id against a pre-provisioned store fails with the
+	// canonical approval gate instead of silently minting an approval.
 	out.Reset()
 	err = runReplayCLI(ctx, []string{
-		"--fixture-id", "iap-cli-local", "--account-id", "acct-1", "--sku", "coins-100",
+		"--fixture-id", server.ID, "--account-id", "acct-1", "--sku", "coins-100",
 		"--action", "receipt_verify", "--receipt", "rcpt-1",
+		"--endpoint", server.URL(), "--data-dir", dir, "--engagement-id", "eng-cli-prepared",
+		"--artifact-id", binding.ArtifactID, "--scope-ref", binding.ScopeRef, "--approval-id", "apr-missing",
 	}, &out)
-	require.NoError(t, err)
-	require.NoError(t, toolexec.ValidateIAPReplayOutput(out.Bytes()))
-	require.Contains(t, out.String(), `"fixture_id":"iap-cli-local"`)
+	require.Error(t, err)
+	require.Equal(t, platform.CodeApprovalRequired, platform.Code(err), err)
+
+	// No endpoint / no data-dir / ephemeral local fallback are rejected.
+	require.Error(t, runReplayCLI(ctx, []string{
+		"--fixture-id", server.ID, "--account-id", "acct-1", "--sku", "coins-100", "--action", "receipt_verify", "--receipt", "rcpt-1",
+		"--data-dir", t.TempDir(),
+	}, &out))
+	require.Error(t, runReplayCLI(ctx, []string{
+		"--fixture-id", server.ID, "--account-id", "acct-1", "--sku", "coins-100", "--action", "receipt_verify", "--receipt", "rcpt-1",
+		"--endpoint", server.URL(), "--provision-lab-defaults",
+	}, &out))
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/hex"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -50,7 +51,40 @@ func TestIAPDockerfileSyncPinsAndLabels(t *testing.T) {
 	require.Equal(t, IAPLabImageRef, spec.ImageRef)
 	require.Equal(t, IAPLabBaseImageRef, spec.BaseImageRef)
 	require.Equal(t, iapLabDockerfile, spec.Dockerfile)
-	require.Empty(t, spec.BuildFiles)
+	require.NotEmpty(t, spec.BuildFiles)
+	for _, required := range []string{
+		"go.mod", "go.sum",
+		"docker/lab-iap/main.go", "docker/lab-iap/seed.sql",
+		"internal/iaplab/fixture.go", "internal/iaplab/ledger.go", "internal/iaplab/replay.go",
+		"internal/evidence/store.go", "internal/evidence/binder.go",
+		"internal/store/store.go", "internal/store/migrations/00025_v4_mobile_desktop.sql",
+		"internal/domain/m7.go", "internal/platform/errors.go",
+	} {
+		require.Contains(t, spec.BuildFiles, required, "lazy IAP build context missing %s", required)
+	}
+	// Every required non-test repo file for the fixture dependency closure is
+	// embedded byte-for-byte and no stale/extra copies drift.
+	expectedFiles := iapExpectedBuildRepoFiles(t)
+	require.Len(t, spec.BuildFiles, len(expectedFiles))
+	for _, rel := range expectedFiles {
+		repoBytes, err := os.ReadFile(filepath.Join("..", "..", rel))
+		require.NoError(t, err)
+		require.Equal(t, repoBytes, spec.BuildFiles[rel], "embedded IAP build file drifted: %s", rel)
+	}
+	// Every non---from COPY source in the Dockerfile exists in BuildFiles.
+	for _, source := range dockerfileCopySources(t, spec.Dockerfile) {
+		found := false
+		if _, ok := spec.BuildFiles[source]; ok {
+			found = true
+		}
+		for name := range spec.BuildFiles {
+			if strings.HasPrefix(name, strings.TrimSuffix(source, "/")+"/") {
+				found = true
+				break
+			}
+		}
+		require.True(t, found, "Dockerfile COPY source %q is missing from lazy build context", source)
+	}
 	require.Equal(t, "sha256:"+hex.EncodeToString(sha256Sum(repoFile)), spec.Checksum)
 	require.Equal(t, iapLabChecksum(), spec.Checksum)
 	require.Equal(t, labels, spec.RequiredLabels)
@@ -60,6 +94,75 @@ func TestIAPDockerfileSyncPinsAndLabels(t *testing.T) {
 	require.NoError(t, toolcatalog.Validate(m))
 	require.Equal(t, IAPLabImageRef, m.Image)
 	require.Equal(t, spec.Checksum, m.Checksum, "manifest checksum must match lazy Dockerfile checksum")
+}
+
+func iapExpectedBuildRepoFiles(t *testing.T) []string {
+	t.Helper()
+	roots := []string{
+		"internal/domain", "internal/evidence", "internal/iaplab", "internal/platform",
+		"internal/scope", "internal/secrets", "internal/store", "internal/vault",
+	}
+	var out []string
+	for _, root := range roots {
+		err := filepath.WalkDir(filepath.Join("..", "..", root), func(p string, d os.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			if d.IsDir() || strings.HasSuffix(d.Name(), "_test.go") {
+				return nil
+			}
+			rel, err := filepath.Rel(filepath.Join("..", ".."), p)
+			if err != nil {
+				return err
+			}
+			out = append(out, filepath.ToSlash(rel))
+			return nil
+		})
+		require.NoError(t, err)
+	}
+	out = append(out, "go.mod", "go.sum", "docker/lab-iap/main.go", "docker/lab-iap/seed.sql")
+	return out
+}
+
+func dockerfileCopySources(t *testing.T, dockerfile string) []string {
+	t.Helper()
+	var out []string
+	for _, line := range strings.Split(dockerfile, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if !strings.HasPrefix(strings.ToUpper(trimmed), "COPY ") {
+			continue
+		}
+		fields := strings.Fields(trimmed)
+		if len(fields) < 3 || strings.HasPrefix(fields[1], "--from=") {
+			continue
+		}
+		out = append(out, fields[1:len(fields)-1]...)
+	}
+	return out
+}
+
+func TestIAPLazyBuildContextBuildable(t *testing.T) {
+	spec, ok := LookupToolImage(IAPLabImageRef)
+	require.True(t, ok)
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "Dockerfile"), []byte(spec.Dockerfile), 0o644))
+	for name, data := range spec.BuildFiles {
+		target := filepath.Join(dir, filepath.FromSlash(name))
+		require.True(t, strings.HasPrefix(filepath.Clean(target), filepath.Clean(dir)+string(os.PathSeparator)))
+		require.NoError(t, os.MkdirAll(filepath.Dir(target), 0o755))
+		require.NoError(t, os.WriteFile(target, data, 0o644))
+	}
+	// Simulate the dind Dockerfile-only build context by compiling the exact
+	// embedded files without any repo-wide checkout.
+	outBin := filepath.Join(t.TempDir(), "pwnix-lab-iap")
+	cmd := exec.Command("go", "build", "-trimpath", "-o", outBin, "./docker/lab-iap")
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "GOWORK=off")
+	output, err := cmd.CombinedOutput()
+	require.NoError(t, err, "embedded lazy IAP build context must build standalone: %s", string(output))
+	info, err := os.Stat(outBin)
+	require.NoError(t, err)
+	require.Greater(t, info.Size(), int64(0))
 }
 
 func TestIAPImageLazy(t *testing.T) {
@@ -89,8 +192,13 @@ func TestIAPImageLazy(t *testing.T) {
 	iapBuild := builds[len(builds)-1]
 	require.Equal(t, IAPLabImageRef, iapBuild.Tag)
 	entries := tarEntriesMap(t, iapBuild.Tar)
-	require.ElementsMatch(t, []string{"Dockerfile"}, tarEntryNames(entries))
+	expectedNames := []string{"Dockerfile"}
+	for name := range iapLabBuildFiles {
+		expectedNames = append(expectedNames, name)
+	}
+	require.ElementsMatch(t, expectedNames, tarEntryNames(entries))
 	require.Equal(t, iapLabDockerfile, string(entries["Dockerfile"].Data))
+	require.Equal(t, iapLabBuildFiles["docker/lab-iap/main.go"], entries["docker/lab-iap/main.go"].Data)
 
 	var pulledBase bool
 	for _, pull := range fe.pullCalls() {

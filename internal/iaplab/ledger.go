@@ -951,7 +951,7 @@ func (f *Fixture) mutate(ctx context.Context, in mutationInput) (mutationRespons
 						return fmt.Errorf("receipt references unknown account %q", payload.AccountID)
 					}
 					issued := domain.IAPReceipt{
-						ID: payload.ReceiptID, FixtureID: f.ID, AccountID: payload.AccountID,
+						ID: f.scopedReceiptID(payload.ReceiptID), FixtureID: f.ID, AccountID: payload.AccountID,
 						SKU: payload.SKU, ReceiptHash: hash, Status: domain.IAPReceiptIssued,
 						IssuedAt: iapBaseTime,
 					}
@@ -1168,4 +1168,13 @@ func (f *Fixture) idPrefix() string {
 		base = base[:32] + "-" + shortIAPHash(f.ID)
 	}
 	return base
+}
+
+func (f *Fixture) scopedReceiptID(base string) string {
+	base = strings.TrimSpace(base)
+	id := fmt.Sprintf("receipt-%s-%s", f.idPrefix(), base)
+	if len(id) > 128 {
+		id = "receipt-" + shortIAPHash(base) + "-" + shortIAPHash(base+"|"+f.ID)
+	}
+	return id
 }

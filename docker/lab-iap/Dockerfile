@@ -14,7 +14,8 @@ FROM golang:1.26-alpine@sha256:4d2cf55d41880773be5cf6ad35fbdd53d3555d44e476a7892
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
-COPY . .
+COPY internal ./internal
+COPY docker/lab-iap ./docker/lab-iap
 RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/pwnix-lab-iap ./docker/lab-iap
 
 FROM debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c
@@ -27,7 +28,7 @@ LABEL org.opencontainers.image.title="pwnix-lab-iap" \
       org.pwnix.iap.base_digest="sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c" \
       org.pwnix.iap.build_image="golang@sha256:4d2cf55d41880773be5cf6ad35fbdd53d3555d44e476a7892594482eac973bbe" \
       org.pwnix.iap.mode="lab-only" \
-      org.pwnix.iap.dockerfile_sha256="sha256:a2ed3c7ab12f7e1b241e020b6c4739c198e690bcd292a6bf2a82285d82bab5d8"
+      org.pwnix.iap.dockerfile_sha256="sha256:93b6be86a0a9aa85a8ffa0f9fd6e8061b36c9169ffdca774c7f6c999b1ff91bb"
 
 RUN set -eu; \
     groupadd --gid 65532 rt; \

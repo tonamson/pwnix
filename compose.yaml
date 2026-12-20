@@ -14,7 +14,11 @@ services:
     volumes:
       - .:/src
       - go-mod:/go/pkg/mod
-    networks: [control]
+    # Also attached to the internal lab-v4-iap network so the plan's live
+    # command `docker compose run --rm --env PWNIX_V4_IAP_LIVE=1 gotool ...`
+    # can reach the up'd lab-iap service at http://lab-iap:8080 without host
+    # loopback exposure. No published ports or external egress are added here.
+    networks: [control, lab-v4-iap]
 
   # Optional real-dind integration test runner (no host Docker socket). This
   # service is attached to dind-net in addition to control so guarded tests can

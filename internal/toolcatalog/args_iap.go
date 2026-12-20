@@ -7,8 +7,11 @@ import (
 )
 
 const (
-	iapServerReplayTool   = "iap_server_replay"
-	iapLabBinary          = "/usr/local/bin/pwnix-lab-iap"
+	iapServerReplayTool = "iap_server_replay"
+	iapLabBinary        = "/usr/local/bin/pwnix-lab-iap"
+	// IAPLabEndpoint is the fixed internal lab-iap service endpoint used by the
+	// iap_server_replay tool on the isolated lab network.
+	IAPLabEndpoint        = "http://lab-iap:8080"
 	iapReplayActionBuy    = "purchase"
 	iapReplayActionVerify = "receipt_verify"
 	iapMaxQuantityAbs     = 1000
@@ -85,6 +88,7 @@ func buildIAPServerReplayArgs(m Manifest, obj map[string]any, _ ArgBuildContext)
 		"--account-id", accountID,
 		"--sku", sku,
 		"--action", action,
+		"--endpoint", IAPLabEndpoint,
 	}
 	if rawQty, exists := obj["quantity"]; exists {
 		quantity, err := JSONIntValue(rawQty)

@@ -60,9 +60,9 @@ func isIAPManifest(manifest toolcatalog.Manifest) bool {
 // and pass the iap_fixture capability probe, and its resolved action policy
 // must require the lab-only lab-game-iap profile with the iap_replay approval
 // class. Capability failures emit a capability_skip event.
-func (e *Executor) preflightIAPManifest(ctx context.Context, req ExecuteRequest, manifest toolcatalog.Manifest, argsObj map[string]any) error {
+func (e *Executor) preflightIAPManifest(ctx context.Context, req ExecuteRequest, manifest toolcatalog.Manifest, argsObj map[string]any) (map[string]string, error) {
 	if !isIAPManifest(manifest) {
-		return nil
+		return nil, nil
 	}
 	hasFixtureCapability := false
 	for _, raw := range manifest.RequiresCapabilities {
@@ -76,7 +76,7 @@ func (e *Executor) preflightIAPManifest(ctx context.Context, req ExecuteRequest,
 			"game/IAP tool %s must declare required capability %s", manifest.Name, iapFixtureCapability)
 		e.appendIAPCapabilitySkipEvent(ctx, req, manifest, iapFixtureCapability,
 			platform.CodeCapabilitySkip, err.Error(), "iap_preflight")
-		return platform.Wrap(platform.CodeCapabilitySkip, ErrDenied, err.Error())
+		return nil, platform.Wrap(platform.CodeCapabilitySkip, ErrDenied, err.Error())
 	}
 
 	source := e.iapCapabilitySource()
@@ -87,7 +87,7 @@ func (e *Executor) preflightIAPManifest(ctx context.Context, req ExecuteRequest,
 				"game/IAP tool %s declares unknown capability %q", manifest.Name, rawCapability)
 			e.appendIAPCapabilitySkipEvent(ctx, req, manifest, rawCapability,
 				platform.CodeCapabilitySkip, err.Error(), "iap_preflight")
-			return platform.Wrap(platform.CodeCapabilitySkip, ErrDenied, err.Error())
+			return nil, platform.Wrap(platform.CodeCapabilitySkip, ErrDenied, err.Error())
 		}
 		if name != platform.CapIAPFixture {
 			continue
@@ -97,7 +97,7 @@ func (e *Executor) preflightIAPManifest(ctx context.Context, req ExecuteRequest,
 				"game/IAP tool %s requires %s but no capability source is configured", manifest.Name, name)
 			e.appendIAPCapabilitySkipEvent(ctx, req, manifest, string(name),
 				platform.CodeCapabilitySkip, err.Error(), "iap_preflight")
-			return platform.Wrap(platform.CodeCapabilitySkip, ErrDenied, err.Error())
+			return nil, platform.Wrap(platform.CodeCapabilitySkip, ErrDenied, err.Error())
 		}
 		if _, err := platform.RequireCapability(ctx, source, name); err != nil {
 			code := platform.Code(err)
@@ -108,26 +108,47 @@ func (e *Executor) preflightIAPManifest(ctx context.Context, req ExecuteRequest,
 			}
 			e.appendIAPCapabilitySkipEvent(ctx, req, manifest, string(name),
 				code, err.Error(), "iap_preflight")
-			return platform.Wrap(code, ErrDenied, err.Error())
+			return nil, platform.Wrap(code, ErrDenied, err.Error())
 		}
 	}
 
 	effective, err := toolcatalog.ActionPolicyForManifest(manifest, argsObj)
 	if err != nil {
-		return platform.Wrap(platform.CodeApprovalRequired, ErrDenied,
+		return nil, platform.Wrap(platform.CodeApprovalRequired, ErrDenied,
 			fmt.Sprintf("game/IAP tool %s policy resolution failed: %v", manifest.Name, err))
 	}
 	if effective.ApprovalClass != iapReplayApprovalClass {
-		return platform.Wrap(platform.CodeApprovalRequired, ErrDenied,
+		return nil, platform.Wrap(platform.CodeApprovalRequired, ErrDenied,
 			fmt.Sprintf("game/IAP tool %s requires approval class %s; got %q", manifest.Name, iapReplayApprovalClass, effective.ApprovalClass))
 	}
 	if !effective.LabOnly || effective.LabProfile != iapLabProfile {
-		return platform.Wrap(platform.CodeApprovalRequired, ErrDenied,
+		return nil, platform.Wrap(platform.CodeApprovalRequired, ErrDenied,
 			fmt.Sprintf("game/IAP tool %s must be lab-only on profile %s", manifest.Name, iapLabProfile))
 	}
 	if !effective.RequiresApproval {
-		return platform.Wrap(platform.CodeApprovalRequired, ErrDenied,
+		return nil, platform.Wrap(platform.CodeApprovalRequired, ErrDenied,
 			fmt.Sprintf("game/IAP tool %s must require explicit approval", manifest.Name))
 	}
-	return nil
+	if effective.NetworkMode != "lab_isolated" {
+		return nil, platform.Wrap(platform.CodeApprovalRequired, ErrDenied,
+			fmt.Sprintf("game/IAP tool %s must use the isolated lab network", manifest.Name))
+	}
+	endpoint := strings.TrimSpace(e.IAPEndpoint)
+	if endpoint == "" {
+		endpoint = toolcatalog.IAPLabEndpoint
+	}
+	env := map[string]string{
+		"PWNIX_IAP_ENDPOINT":               endpoint,
+		"PWNIX_V4_IAP_URL":                 endpoint,
+		"PWNIX_IAP_ENGAGEMENT_ID":          req.Engagement.ID,
+		"PWNIX_IAP_DATA_DIR":               "/work/out/iap-evidence",
+		"PWNIX_IAP_PROVISION_LAB_DEFAULTS": "1",
+	}
+	if strings.TrimSpace(req.RunID) != "" {
+		env["PWNIX_IAP_RUN_ID"] = strings.TrimSpace(req.RunID)
+	}
+	if strings.TrimSpace(req.NodeID) != "" {
+		env["PWNIX_IAP_NODE_ID"] = strings.TrimSpace(req.NodeID)
+	}
+	return env, nil
 }
