@@ -340,6 +340,34 @@ func TestConfigTraceInvalidValues(t *testing.T) {
 	}
 }
 
+func TestLabSourceConfig(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("RT_DATA_DIR", filepath.Join(dir, "data"))
+	t.Setenv("RT_LAB_SOURCE_MAX_BYTES", "")
+	cfg, err := Load()
+	require.NoError(t, err)
+	require.Equal(t, int64(64<<20), cfg.LabSourceMaxBytes)
+
+	t.Setenv("RT_LAB_SOURCE_MAX_BYTES", "1048576")
+	cfg, err = Load()
+	require.NoError(t, err)
+	require.Equal(t, int64(1048576), cfg.LabSourceMaxBytes)
+
+	t.Setenv("RT_LAB_SOURCE_MAX_BYTES", "1")
+	cfg, err = Load()
+	require.NoError(t, err)
+	require.Equal(t, int64(1), cfg.LabSourceMaxBytes)
+
+	for _, raw := range []string{"0", "-1", "abc", "1.5", "9223372036854775808"} {
+		t.Run(raw, func(t *testing.T) {
+			t.Setenv("RT_LAB_SOURCE_MAX_BYTES", raw)
+			_, err := Load()
+			require.Error(t, err)
+			require.Contains(t, err.Error(), "RT_LAB_SOURCE_MAX_BYTES")
+		})
+	}
+}
+
 func TestTelegramConfigDisabledByDefault(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("RT_DATA_DIR", filepath.Join(dir, "data"))

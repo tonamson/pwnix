@@ -34,6 +34,7 @@ const (
 	JobKindLabServiceStop      = "lab_service_stop"
 	JobKindLabServiceReconcile = "lab_service_reconcile"
 	JobKindSessionOp           = "session_op"
+	JobKindCampaignLabReplay   = "campaign_lab_replay"
 )
 
 // LabServiceJobPayload is the payload shared by Phase 3 lab service queue
@@ -388,6 +389,12 @@ func (e *Engine) dispatchJob(ctx context.Context, job queue.Job) error {
 			return fmt.Errorf("engine: decode session_op job payload: %w", err)
 		}
 		return e.ExecuteSessionOp(ctx, p)
+	case JobKindCampaignLabReplay:
+		var p LabReplayPayload
+		if err := json.Unmarshal(job.Payload, &p); err != nil {
+			return fmt.Errorf("engine: decode campaign_lab_replay job payload: %w", err)
+		}
+		return e.ExecuteLabReplay(ctx, p)
 	default:
 		return fmt.Errorf("engine: unknown job kind %q", job.Kind)
 	}

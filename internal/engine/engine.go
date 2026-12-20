@@ -24,6 +24,7 @@ import (
 	"rtresearch/internal/artifacts"
 	"rtresearch/internal/attack"
 	"rtresearch/internal/attackkb"
+	"rtresearch/internal/campaign"
 	"rtresearch/internal/curator"
 	"rtresearch/internal/datatools"
 	"rtresearch/internal/domain"
@@ -209,6 +210,26 @@ type Config struct {
 	// (lab_replay lab context and rea_analyst REA provider). Nil fails closed
 	// for both specialist roles.
 	WorkerRoleContexts WorkerRoleContextProvider
+	// CampaignService exposes campaign orchestration lookups (V3 Task 7/8).
+	// Nil keeps legacy behavior for engagements without campaign state.
+	CampaignService *campaign.Service
+	// LabService holds lab replay dependencies (runtime, artifacts, notifier,
+	// redactor). Nil constructs a zero-value-safe service from Engine fields.
+	LabService *LabService
+	// LabRuntime is the runtime provider used by lab replay jobs. Nil falls
+	// back to LabService.Runtime and then Runtimes["dind"]/["lab"].
+	LabRuntime RuntimeProvider
+	// Notifier dispatches campaign triggers (campaign.NotifyService in
+	// production). Nil persists triggers without delivery.
+	Notifier campaign.Notifier
+	// LabInteractions optionally provides actual lab victim interaction
+	// callbacks; nil falls back to a runtime implementing LabInteractionSource.
+	LabInteractions LabInteractionSource
+	// LabSourceMaxBytes bounds expanded lab source archive bytes. Zero uses
+	// RT_LAB_SOURCE_MAX_BYTES/default 64 MiB.
+	LabSourceMaxBytes int64
+	// LabSourceMaxEntries bounds lab source archive entries. Zero uses 5000.
+	LabSourceMaxEntries int
 }
 
 // Engine is the durable run engine.
@@ -273,6 +294,20 @@ type Engine struct {
 	// WorkerRoleContexts resolves specialist role capability contexts; nil
 	// fails closed for lab_replay and rea_analyst.
 	WorkerRoleContexts WorkerRoleContextProvider
+	// CampaignService exposes campaign orchestration lookups.
+	CampaignService *campaign.Service
+	// LabService holds lab replay dependencies.
+	LabService *LabService
+	// LabRuntime is the runtime provider used by lab replay jobs.
+	LabRuntime RuntimeProvider
+	// Notifier dispatches campaign triggers.
+	Notifier campaign.Notifier
+	// LabInteractions optionally provides actual lab interaction callbacks.
+	LabInteractions LabInteractionSource
+	// LabSourceMaxBytes bounds expanded lab source archive bytes.
+	LabSourceMaxBytes int64
+	// LabSourceMaxEntries bounds lab source archive entry counts.
+	LabSourceMaxEntries int
 
 	// stateMu serializes run/node durable state transitions (checkpoints,
 	// pause/stop/fail/finalize and control mutations) while parallel node
@@ -321,43 +356,50 @@ type Engine struct {
 // New constructs an Engine with production clock/worker defaults.
 func New(cfg Config) *Engine {
 	e := &Engine{
-		Store:              cfg.Store,
-		Queue:              cfg.Queue,
-		Agents:             cfg.Agents,
-		Tools:              cfg.Tools,
-		Router:             cfg.Router,
-		Now:                cfg.Now,
-		WorkerID:           cfg.WorkerID,
-		Artifacts:          cfg.Artifacts,
-		InternalTools:      cfg.InternalTools,
-		KBTools:            cfg.KBTools,
-		AttackKB:           cfg.AttackKB,
-		PayloadLookup:      cfg.PayloadLookup,
-		OAST:               cfg.OAST,
-		WatchIntel:         cfg.WatchIntel,
-		NotifyCVEWatch:     cfg.NotifyCVEWatch,
-		Curator:            cfg.Curator,
-		Distiller:          cfg.Distiller,
-		KBPacks:            cfg.KBPacks,
-		Phase3Tools:        cfg.Phase3Tools,
-		LabServices:        cfg.LabServices,
-		MaxConcurrentNodes: cfg.MaxConcurrentNodes,
-		Cleanup:            cfg.Cleanup,
-		VerificationRunner: cfg.VerificationRunner,
-		Runtimes:           cfg.Runtimes,
-		NodeHandlers:       cfg.NodeHandlers,
-		Caps:               cfg.Caps,
-		Playbooks:          cfg.Playbooks,
-		Attack:             cfg.Attack,
-		ExperimentKinds:    cfg.ExperimentKinds,
-		Approvals:          cfg.Approvals,
-		Vault:              cfg.Vault,
-		Redactor:           cfg.Redactor,
-		Verify:             cfg.Verify,
-		LogDir:             cfg.LogDir,
-		SessionTTL:         cfg.SessionTTL,
-		SessionOpHandlers:  cfg.SessionOpHandlers,
-		WorkerRoleContexts: cfg.WorkerRoleContexts,
+		Store:               cfg.Store,
+		Queue:               cfg.Queue,
+		Agents:              cfg.Agents,
+		Tools:               cfg.Tools,
+		Router:              cfg.Router,
+		Now:                 cfg.Now,
+		WorkerID:            cfg.WorkerID,
+		Artifacts:           cfg.Artifacts,
+		InternalTools:       cfg.InternalTools,
+		KBTools:             cfg.KBTools,
+		AttackKB:            cfg.AttackKB,
+		PayloadLookup:       cfg.PayloadLookup,
+		OAST:                cfg.OAST,
+		WatchIntel:          cfg.WatchIntel,
+		NotifyCVEWatch:      cfg.NotifyCVEWatch,
+		Curator:             cfg.Curator,
+		Distiller:           cfg.Distiller,
+		KBPacks:             cfg.KBPacks,
+		Phase3Tools:         cfg.Phase3Tools,
+		LabServices:         cfg.LabServices,
+		MaxConcurrentNodes:  cfg.MaxConcurrentNodes,
+		Cleanup:             cfg.Cleanup,
+		VerificationRunner:  cfg.VerificationRunner,
+		Runtimes:            cfg.Runtimes,
+		NodeHandlers:        cfg.NodeHandlers,
+		Caps:                cfg.Caps,
+		Playbooks:           cfg.Playbooks,
+		Attack:              cfg.Attack,
+		ExperimentKinds:     cfg.ExperimentKinds,
+		Approvals:           cfg.Approvals,
+		Vault:               cfg.Vault,
+		Redactor:            cfg.Redactor,
+		Verify:              cfg.Verify,
+		LogDir:              cfg.LogDir,
+		SessionTTL:          cfg.SessionTTL,
+		SessionOpHandlers:   cfg.SessionOpHandlers,
+		WorkerRoleContexts:  cfg.WorkerRoleContexts,
+		CampaignService:     cfg.CampaignService,
+		LabService:          cfg.LabService,
+		LabRuntime:          cfg.LabRuntime,
+		Notifier:            cfg.Notifier,
+		LabInteractions:     cfg.LabInteractions,
+		LabSourceMaxBytes:   cfg.LabSourceMaxBytes,
+		LabSourceMaxEntries: cfg.LabSourceMaxEntries,
 	}
 	if e.Caps == nil {
 		e.Caps = cfg.CapTracker

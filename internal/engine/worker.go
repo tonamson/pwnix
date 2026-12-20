@@ -747,6 +747,9 @@ func (e *Engine) runInternalToolExecution(
 	if err := e.appendObservedTechFromInternalTool(ctx, run.ID, node.ID, toolName, canonicalArgs); err != nil {
 		return *outcome, err
 	}
+	if err := e.emitLiveOASTCampaignTriggers(ctx, run, node, toolName, canonicalArgs, output); err != nil {
+		return *outcome, err
+	}
 	return finish(inv.ID, "")
 }
 
