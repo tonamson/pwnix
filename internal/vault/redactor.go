@@ -106,6 +106,25 @@ func (r *Redactor) Clone() *Redactor {
 	return clone
 }
 
+// HasExactSecret reports whether s contains a registered exact secret (for
+// example a vault/provider/Telegram operator secret). Pattern-only matches are
+// intentionally excluded so target-evidence values that merely look like a
+// secret shape are not misclassified as operator secrets.
+func (r *Redactor) HasExactSecret(s string) bool {
+	if r == nil || s == "" {
+		return false
+	}
+	r.mu.RLock()
+	ordered := append([]string(nil), r.ordered...)
+	r.mu.RUnlock()
+	for _, secret := range ordered {
+		if secret != "" && strings.Contains(s, secret) {
+			return true
+		}
+	}
+	return false
+}
+
 // RedactString replaces exact secrets and pattern matches with
 // RedactionMarker. It is deterministic and never re-scans inserted markers.
 func (r *Redactor) RedactString(s string) string {

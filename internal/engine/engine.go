@@ -28,6 +28,7 @@ import (
 	"pwnix/internal/curator"
 	"pwnix/internal/datatools"
 	"pwnix/internal/domain"
+	"pwnix/internal/evidence"
 	"pwnix/internal/gateway"
 	"pwnix/internal/inteltools"
 	"pwnix/internal/kbtools"
@@ -243,6 +244,14 @@ type Config struct {
 	// CVEResearchPrefetch optionally prefetches bounded deterministic evidence
 	// for the scheduler batch before enqueueing research jobs.
 	CVEResearchPrefetch CVEResearchPrefetcher
+	// REAAnalyzer is the configured pinned REA adapter used by rea_analysis
+	// jobs. Nil fails analysis jobs closed with rea_provider_unavailable.
+	REAAnalyzer REAAnalyzer
+	// EvidenceStore captures authorized target proof for V4 evidence-backed
+	// jobs (rea_analysis). Nil fails proof capture closed.
+	EvidenceStore *evidence.Store
+	// Evidence is an additive compatibility alias for EvidenceStore.
+	Evidence *evidence.Store
 }
 
 // Engine is the durable run engine.
@@ -329,6 +338,12 @@ type Engine struct {
 	CVEVerify CVEVerifyRunner
 	// CVEResearchPrefetch optionally prefetches scheduler batch evidence.
 	CVEResearchPrefetch CVEResearchPrefetcher
+	// REAAnalyzer is the configured pinned REA adapter for rea_analysis jobs.
+	REAAnalyzer REAAnalyzer
+	// EvidenceStore captures authorized target proof for V4 jobs.
+	EvidenceStore *evidence.Store
+	// Evidence is an additive compatibility alias for EvidenceStore.
+	Evidence *evidence.Store
 
 	// stateMu serializes run/node durable state transitions (checkpoints,
 	// pause/stop/fail/finalize and control mutations) while parallel node
@@ -430,6 +445,9 @@ func New(cfg Config) *Engine {
 		CVEResearch:         cfg.CVEResearch,
 		CVEVerify:           cfg.CVEVerify,
 		CVEResearchPrefetch: cfg.CVEResearchPrefetch,
+		REAAnalyzer:         cfg.REAAnalyzer,
+		EvidenceStore:       cfg.EvidenceStore,
+		Evidence:            cfg.Evidence,
 	}
 	if e.Caps == nil {
 		e.Caps = cfg.CapTracker

@@ -94,6 +94,22 @@ func toolSpecsForRole(role string) []providers.ToolSpec {
 		})
 	}
 	specs = append(specs, InternalToolSpecsForRole(role)...)
+	if role == agents.RoleREAAnalyst {
+		// V4 role dispatch: expose the narrow offline REA tool surface
+		// (rea_analyze_artifact, rea_query_evidence, app_capability_status)
+		// without duplicating any manifest/internal-tool registration.
+		seen := make(map[string]struct{}, len(specs))
+		for _, spec := range specs {
+			seen[spec.Name] = struct{}{}
+		}
+		for _, spec := range reaAnalystRoleToolSpecs() {
+			if _, exists := seen[spec.Name]; exists {
+				continue
+			}
+			seen[spec.Name] = struct{}{}
+			specs = append(specs, spec)
+		}
+	}
 	return specs
 }
 

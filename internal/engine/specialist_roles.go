@@ -182,6 +182,55 @@ var reaAnalystAllowedInternalTools = map[string]struct{}{
 	"evidence_import":       {},
 }
 
+// reaAnalystDeniedTools are hard-denied for the rea_analyst role even if a
+// future manifest or internal-tool registration accidentally lists the role.
+// The role is offline/artifact-only: it never executes dynamic/live target,
+// exploit, shell, payment, lab or evidence-capture tools; evidence capture
+// belongs to exploit/verifier with approval.
+var reaAnalystDeniedTools = map[string]struct{}{
+	"adb_action":                {},
+	"frida_action":              {},
+	"objection_action":          {},
+	"android_ui_action":         {},
+	"mitm_capture":              {},
+	"iap_server_replay":         {},
+	"platform_evidence_capture": {},
+	"evidence_capture":          {},
+	"capture_evidence":          {},
+	"target_evidence_capture":   {},
+	"platform_impact_proof":     {},
+	"platform_lab_plan":         {},
+	"poc_runner":                {},
+	"http_fetch":                {},
+	"web_fetch":                 {},
+	"web_search":                {},
+	"kb_search":                 {},
+	"interactsh_poll":           {},
+	"metasploit_run":            {},
+	"winrm_powershell":          {},
+	"impacket_action":           {},
+	"pacu_action":               {},
+}
+
+func reaAnalystToolDenied(name string) bool {
+	if _, denied := reaAnalystDeniedTools[name]; denied {
+		return true
+	}
+	lower := strings.ToLower(strings.TrimSpace(name))
+	for _, marker := range []string{
+		"adb_", "adb_action", "frida_", "frida_action", "objection", "android_ui_",
+		"mitm", "lab_service_", "campaign_lab_", "lab_replay_", "evidence_capture",
+		"capture_evidence", "target_evidence_capture", "exploit", "shell",
+		"live_target", "live_payment", "payment", "poc_runner", "iap_server_replay",
+		"platform_impact_proof", "platform_capture", "platform_lab", "platform_evidence",
+	} {
+		if strings.Contains(lower, marker) {
+			return true
+		}
+	}
+	return false
+}
+
 // ToolAllowed reports whether toolName is allowed by the static role policy for
 // role. Specialist roles only allow their lab/REA/evidence/coverage internal
 // tools and lab/offline manifests explicitly restricted to that specialist
@@ -205,6 +254,9 @@ func (e *Engine) ToolAllowed(role, toolName string) bool {
 		}
 		return false
 	case agents.RoleREAAnalyst:
+		if reaAnalystToolDenied(toolName) {
+			return false
+		}
 		if _, ok := reaAnalystAllowedInternalTools[toolName]; ok {
 			return true
 		}
