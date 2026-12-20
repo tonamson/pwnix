@@ -721,6 +721,7 @@ type ContainerSpec struct {
 	NetworkGateway  string
 	NetworkMode     string
 	PortBindings    map[string][]PortBinding
+	ExtraHosts      []string
 	AutoRemove      bool
 }
 
@@ -752,6 +753,7 @@ type hostConfig struct {
 	Sysctls        map[string]string        `json:"Sysctls,omitempty"`
 	NetworkMode    string                   `json:"NetworkMode,omitempty"`
 	PortBindings   map[string][]portBinding `json:"PortBindings,omitempty"`
+	ExtraHosts     []string                 `json:"ExtraHosts,omitempty"`
 	AutoRemove     bool                     `json:"AutoRemove"`
 }
 
@@ -838,6 +840,7 @@ func containerCreatePayload(spec ContainerSpec) containerCreateRequest {
 			DNS:            spec.DNS,
 			Sysctls:        spec.Sysctls,
 			NetworkMode:    spec.NetworkMode,
+			ExtraHosts:     append([]string(nil), spec.ExtraHosts...),
 			AutoRemove:     spec.AutoRemove,
 		},
 	}

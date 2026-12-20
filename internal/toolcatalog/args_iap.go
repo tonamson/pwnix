@@ -27,6 +27,7 @@ func init() {
 func validateIAPReplayArgsFields(obj map[string]any) error {
 	allowed := map[string]bool{
 		"fixture_id": true, "account_id": true, "sku": true, "action": true,
+		"artifact_id": true, "scope_ref": true,
 		"quantity": true, "price_cents": true, "receipt": true,
 	}
 	for field := range obj {
@@ -79,6 +80,14 @@ func buildIAPServerReplayArgs(m Manifest, obj map[string]any, _ ArgBuildContext)
 	if err != nil {
 		return nil, err
 	}
+	artifactID, err := requiredIAPStringArg(obj, "artifact_id")
+	if err != nil {
+		return nil, err
+	}
+	scopeRef, err := requiredIAPStringArg(obj, "scope_ref")
+	if err != nil {
+		return nil, err
+	}
 	if action != iapReplayActionBuy && action != iapReplayActionVerify {
 		return nil, fmt.Errorf("action must be %s or %s; got %q", iapReplayActionBuy, iapReplayActionVerify, action)
 	}
@@ -88,7 +97,8 @@ func buildIAPServerReplayArgs(m Manifest, obj map[string]any, _ ArgBuildContext)
 		"--account-id", accountID,
 		"--sku", sku,
 		"--action", action,
-		"--endpoint", IAPLabEndpoint,
+		"--artifact-id", artifactID,
+		"--scope-ref", scopeRef,
 	}
 	if rawQty, exists := obj["quantity"]; exists {
 		quantity, err := JSONIntValue(rawQty)

@@ -79,7 +79,10 @@ services:
       DOCKER_TLS_CERTDIR: ""
     sysctls:
       net.ipv4.ip_forward: "1"
-    networks: [dind-net, lab-net]
+    # lab-v4-iap lets inner dind tool containers route to the isolated lab-iap
+    # fixture when the operator configures PWNIX_IAP_ENDPOINT; no public egress
+    # is added (network is internal).
+    networks: [dind-net, lab-net, lab-v4-iap]
     volumes:
       - dind-data:/var/lib/docker
     healthcheck:
@@ -136,9 +139,10 @@ services:
       PWNIX_QEMU_RUNNER_IMAGE: "${PWNIX_QEMU_RUNNER_IMAGE:-${RT_QEMU_RUNNER_IMAGE:-pwnix-qemu-runner:local}}"
       PWNIX_QEMU_DATA_VOLUME: "${PWNIX_QEMU_DATA_VOLUME:-${RT_QEMU_DATA_VOLUME:-pwnix-lab-vm-images}}"
       PWNIX_KB_PACKS_DIR: "${PWNIX_KB_PACKS_DIR:-${RT_KB_PACKS_DIR:-}}"
+      PWNIX_IAP_ENDPOINT: "${PWNIX_IAP_ENDPOINT:-http://lab-iap:8080}"
     volumes:
       - ${PWNIX_HOST_DATA_DIR:-${RT_HOST_DATA_DIR:-./data}}:/data
-    networks: [control, dind-net]
+    networks: [control, dind-net, lab-v4-iap]
     depends_on:
       dind:
         condition: service_healthy

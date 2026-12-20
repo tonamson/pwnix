@@ -20,7 +20,7 @@ func TestIAPServerReplayArgBuilder(t *testing.T) {
 
 	argv, err := m.BuildArgs(json.RawMessage(`{
 		"fixture_id":"iap-lab-1","account_id":"acct-1","sku":"coins-100",
-		"action":"receipt_verify","quantity":1,"receipt":"rcpt-1"
+		"action":"receipt_verify","artifact_id":"artifact-1","scope_ref":"scope-1","quantity":1,"receipt":"rcpt-1"
 	}`))
 	require.NoError(t, err)
 	require.Equal(t, []string{
@@ -29,14 +29,15 @@ func TestIAPServerReplayArgBuilder(t *testing.T) {
 		"--account-id", "acct-1",
 		"--sku", "coins-100",
 		"--action", "receipt_verify",
-		"--endpoint", IAPLabEndpoint,
+		"--artifact-id", "artifact-1",
+		"--scope-ref", "scope-1",
 		"--quantity", "1",
 		"--receipt", "rcpt-1",
 	}, argv)
 
 	argv, err = m.BuildArgs(json.RawMessage(`{
 		"fixture_id":"iap-lab-1","account_id":"acct-1","sku":"coins-500",
-		"action":"purchase","price_cents":0
+		"action":"purchase","artifact_id":"artifact-1","scope_ref":"scope-1","price_cents":0
 	}`))
 	require.NoError(t, err)
 	require.Equal(t, []string{
@@ -45,7 +46,8 @@ func TestIAPServerReplayArgBuilder(t *testing.T) {
 		"--account-id", "acct-1",
 		"--sku", "coins-500",
 		"--action", "purchase",
-		"--endpoint", IAPLabEndpoint,
+		"--artifact-id", "artifact-1",
+		"--scope-ref", "scope-1",
 		"--price-cents", "0",
 	}, argv)
 
@@ -63,7 +65,7 @@ func TestIAPServerReplayArgBuilder(t *testing.T) {
 
 	ep, err := ActionPolicyForManifest(m, map[string]any{
 		"fixture_id": "iap-lab-1", "account_id": "acct-1", "sku": "coins-100",
-		"action": "purchase", "price_cents": 99,
+		"action": "purchase", "artifact_id": "artifact-1", "scope_ref": "scope-1", "price_cents": 99,
 	})
 	require.NoError(t, err)
 	require.Equal(t, "iap_replay", ep.ApprovalClass)

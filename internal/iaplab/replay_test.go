@@ -371,7 +371,8 @@ func TestIAPApprovalAndCapabilityGates(t *testing.T) {
 		_, err := (&Replay{FixtureID: f.ID, AccountID: "acct-1", SKU: "coins-100", Receipt: "rcpt-1", ApprovalID: approvalID}).Execute(ctx)
 		require.Equal(t, platform.CodeApprovalRequired, platform.Code(err), err)
 	}
-	now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	now := time.Now().UTC()
+	validExpiry := now.AddDate(100, 0, 0)
 	mkApproval := func(id, proposal string, status domain.ApprovalStatus, expires time.Time) {
 		t.Helper()
 		require.NoError(t, src.CreateApproval(ctx, domain.Approval{
@@ -381,10 +382,10 @@ func TestIAPApprovalAndCapabilityGates(t *testing.T) {
 		}))
 	}
 	validProposal := `{"tool":"iap_server_replay","approval_class":"iap_replay","artifact_id":"` + f.artifactID + `","scope_ref":"` + f.scopeRef + `"}`
-	mkApproval("apr-wrong-class", `{"tool":"adb_action","approval_class":"mobile_dynamic","artifact_id":"`+f.artifactID+`","scope_ref":"`+f.scopeRef+`"}`, domain.ApprovalApproved, now.Add(time.Hour))
-	mkApproval("apr-pending", validProposal, domain.ApprovalPending, now.Add(time.Hour))
+	mkApproval("apr-wrong-class", `{"tool":"adb_action","approval_class":"mobile_dynamic","artifact_id":"`+f.artifactID+`","scope_ref":"`+f.scopeRef+`"}`, domain.ApprovalApproved, validExpiry)
+	mkApproval("apr-pending", validProposal, domain.ApprovalPending, validExpiry)
 	mkApproval("apr-expired", validProposal, domain.ApprovalApproved, now.Add(-time.Hour))
-	mkApproval("apr-mismatch-scope", `{"tool":"iap_server_replay","approval_class":"iap_replay","artifact_id":"`+f.artifactID+`","scope_ref":"scope-other"}`, domain.ApprovalApproved, now.Add(time.Hour))
+	mkApproval("apr-mismatch-scope", `{"tool":"iap_server_replay","approval_class":"iap_replay","artifact_id":"`+f.artifactID+`","scope_ref":"scope-other"}`, domain.ApprovalApproved, validExpiry)
 	for _, tc := range []struct {
 		approvalID string
 		scopeRef   string
@@ -679,7 +680,7 @@ func TestIAPExternalEvidenceMissingBindingScopeDenied(t *testing.T) {
 		ID: "apr-ext-1", EngagementID: "eng-ext-missing", ApprovalKind: domain.ApprovalKindToolInvocation,
 		Risk: "high", Description: "iap replay external",
 		ProposedActionJSON: `{"tool":"iap_server_replay","approval_class":"iap_replay","artifact_id":"app-missing","scope_ref":"scope-missing"}`,
-		Status:             domain.ApprovalApproved, RequestedAt: now, ExpiresAt: now.Add(time.Hour), DecidedAt: now,
+		Status:             domain.ApprovalApproved, RequestedAt: now, ExpiresAt: now.AddDate(100, 0, 0), DecidedAt: now,
 	}))
 	sealer, err := secrets.New(bytes.Repeat([]byte{0x66}, 32))
 	require.NoError(t, err)

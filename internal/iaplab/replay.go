@@ -148,7 +148,7 @@ func proposedIAPReplayClass(raw string) (string, bool) {
 	return class, true
 }
 
-func validateIAPReplayApproval(ctx context.Context, st *store.Store, engagementID, approvalID string) error {
+func validateIAPReplayApproval(ctx context.Context, st *store.Store, engagementID, approvalID string, now time.Time) error {
 	if st == nil {
 		return platform.Errorf(platform.CodeApprovalRequired, "iap replay approval store is unavailable")
 	}
@@ -168,7 +168,7 @@ func validateIAPReplayApproval(ctx context.Context, st *store.Store, engagementI
 	if apr.Status != domain.ApprovalApproved {
 		return platform.Errorf(platform.CodeApprovalRequired, "iap replay approval %q is %s (approved required)", approvalID, apr.Status)
 	}
-	if !apr.ExpiresAt.IsZero() && !time.Now().UTC().Before(apr.ExpiresAt.UTC()) {
+	if !apr.ExpiresAt.IsZero() && !now.UTC().Before(apr.ExpiresAt.UTC()) {
 		return platform.Errorf(platform.CodeApprovalRequired, "iap replay approval %q is expired", approvalID)
 	}
 	class, ok := proposedIAPReplayClass(apr.ProposedActionJSON)
@@ -318,7 +318,7 @@ func (r *Replay) Execute(ctx context.Context) (Proof, error) {
 		approvalID = f.approvalID
 	}
 	records := f.bindingStore()
-	if err := validateIAPReplayApproval(ctx, records, f.EngagementID, approvalID); err != nil {
+	if err := validateIAPReplayApproval(ctx, records, f.EngagementID, approvalID, f.now()); err != nil {
 		return Proof{}, err
 	}
 	capSource := r.CapabilitySource
@@ -482,4 +482,137 @@ func (r *Replay) captureProofEvidence(ctx context.Context, f *Fixture, beforeRaw
 		return nil, platform.Errorf(platform.CodeTargetEvidenceMissing, "iap replay produced no target evidence")
 	}
 	return ids, nil
+}
+
+// ExecuteHTTPReplay performs the proof-only remote replay transport used by
+// the sandboxed iap_server_replay CLI when Task 5 evidence capture and U1
+// approval/capability/scope validation are performed by the host toolexec
+// executor. It never opens or writes a local evidence store and returns a
+// Proof with empty EvidenceIDs for host-side encrypted evidence capture.
+func ExecuteHTTPReplay(ctx context.Context, endpoint string, r Replay) (Proof, error) {
+	action, quantity, err := validateReplayInput(&r)
+	if err != nil {
+		return Proof{}, err
+	}
+	base, err := validateFixtureBaseURL(endpoint)
+	if err != nil {
+		return Proof{}, err
+	}
+	var health struct {
+		Status    string `json:"status"`
+		FixtureID string `json:"fixture_id"`
+	}
+	if err := iapDoJSON(ctx, base, http.MethodGet, "/healthz", nil, &health); err != nil {
+		return Proof{}, err
+	}
+	if health.Status != "ok" || health.FixtureID != r.FixtureID {
+		return Proof{}, fmt.Errorf("iap fixture health fixture_id %q does not match requested %q", health.FixtureID, r.FixtureID)
+	}
+	beforeRaw, err := fetchRemoteProofState(ctx, base, r.FixtureID, r.AccountID, r.SKU)
+	if err != nil {
+		return Proof{}, err
+	}
+	body := map[string]any{
+		"account_id": r.AccountID,
+		"sku":        r.SKU,
+		"quantity":   quantity,
+		"action":     action,
+	}
+	if action == ReplayActionPurchase {
+		body["price_cents"] = r.PriceCents
+	} else if r.PriceCents != 0 {
+		body["price_cents"] = r.PriceCents
+	}
+	if r.Receipt != "" {
+		body["receipt"] = r.Receipt
+	}
+	endpointPath := "/api/purchase"
+	if action == ReplayActionReceiptVerify {
+		endpointPath = "/api/receipt/verify"
+	}
+	var resp mutationResponse
+	if err := iapDoJSON(ctx, base, http.MethodPost, endpointPath, body, &resp); err != nil {
+		return Proof{}, err
+	}
+	if !resp.Accepted {
+		return Proof{}, fmt.Errorf("iap fixture did not accept replay action %s", action)
+	}
+	afterRaw, err := fetchRemoteProofState(ctx, base, r.FixtureID, r.AccountID, r.SKU)
+	if err != nil {
+		return Proof{}, err
+	}
+	query := resp.Query
+	if strings.TrimSpace(query) == "" {
+		query = proofLedgerQuery
+	}
+	hashInput := proofHashInput{
+		FixtureID: r.FixtureID, AccountID: r.AccountID, SKU: r.SKU, Action: action,
+		Before: beforeRaw, After: afterRaw, OrderID: resp.OrderID,
+		ReceiptID: resp.ReceiptID, Query: query,
+	}
+	hashRaw, err := json.Marshal(hashInput)
+	if err != nil {
+		return Proof{}, err
+	}
+	sum := sha256.Sum256(hashRaw)
+	proofSHA := "sha256:" + hex.EncodeToString(sum[:])
+	summary := resp.Summary
+	if r.Receipt != "" {
+		summary = strings.ReplaceAll(summary, r.Receipt, maskReceiptToken(r.Receipt))
+	}
+	return Proof{
+		Before: beforeRaw, After: afterRaw, SHA256: proofSHA,
+		EvidenceIDs: []string{}, OrderID: resp.OrderID, ReceiptID: resp.ReceiptID,
+		Summary: summary, Query: query,
+	}, nil
+}
+
+func fetchRemoteProofState(ctx context.Context, base, fixtureID, accountID, skuCode string) ([]byte, error) {
+	var ledgerResp ledgerResponse
+	var entResp entitlementsResponse
+	var catalogResp catalogResponse
+	if err := iapDoJSON(ctx, base, http.MethodGet, "/api/ledger?account_id="+url.QueryEscape(accountID), nil, &ledgerResp); err != nil {
+		return nil, err
+	}
+	if err := iapDoJSON(ctx, base, http.MethodGet, "/api/entitlements?account_id="+url.QueryEscape(accountID), nil, &entResp); err != nil {
+		return nil, err
+	}
+	if err := iapDoJSON(ctx, base, http.MethodGet, "/api/catalog", nil, &catalogResp); err != nil {
+		return nil, err
+	}
+	state := accountState{
+		FixtureID: fixtureID, AccountID: accountID,
+		Ledger:             append([]domain.IAPLedgerEntry{}, ledgerResp.Ledger...),
+		Orders:             append([]domain.IAPOrder{}, ledgerResp.Orders...),
+		ReferencedReceipts: append([]domain.IAPReceipt{}, ledgerResp.ReferencedReceipts...),
+		Balances:           map[string]int64{},
+		Entitlements:       append([]Entitlement{}, entResp.Entitlements...),
+	}
+	for k, v := range entResp.Balances {
+		state.Balances[k] = v
+	}
+	for i := range catalogResp.SKUs {
+		if catalogResp.SKUs[i].SKU == skuCode {
+			skuCopy := catalogResp.SKUs[i]
+			state.CatalogSKU = &skuCopy
+			break
+		}
+	}
+	return json.Marshal(state)
+}
+
+// RemoteCatalog fetches the fixture catalog from the isolated lab endpoint.
+func RemoteCatalog(ctx context.Context, endpoint string) ([]domain.IAPSKU, error) {
+	base, err := validateFixtureBaseURL(endpoint)
+	if err != nil {
+		return nil, err
+	}
+	var resp catalogResponse
+	if err := iapDoJSON(ctx, base, http.MethodGet, "/api/catalog", nil, &resp); err != nil {
+		return nil, err
+	}
+	if resp.SKUs == nil {
+		resp.SKUs = []domain.IAPSKU{}
+	}
+	return resp.SKUs, nil
 }

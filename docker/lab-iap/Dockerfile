@@ -28,13 +28,14 @@ LABEL org.opencontainers.image.title="pwnix-lab-iap" \
       org.pwnix.iap.base_digest="sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c" \
       org.pwnix.iap.build_image="golang@sha256:4d2cf55d41880773be5cf6ad35fbdd53d3555d44e476a7892594482eac973bbe" \
       org.pwnix.iap.mode="lab-only" \
-      org.pwnix.iap.dockerfile_sha256="sha256:93b6be86a0a9aa85a8ffa0f9fd6e8061b36c9169ffdca774c7f6c999b1ff91bb"
+      org.pwnix.iap.dockerfile_sha256="sha256:fe7348a261a16e378f3bb655465d8e3fd924e3c824ef8c65a15c338474de48a8"
 
 RUN set -eu; \
     groupadd --gid 65532 rt; \
     useradd --uid 65532 --gid 65532 --no-create-home --home-dir /tmp --shell /usr/sbin/nologin rt; \
-    mkdir -p /app /tmp/pwnix-lab-iap; \
-    chown -R 65532:65532 /app /tmp/pwnix-lab-iap; \
+    mkdir -p /app /tmp/pwnix-lab-iap /work /work/out; \
+    chown -R 65532:65532 /app /tmp/pwnix-lab-iap /work; \
+    chmod 0755 /work /work/out; \
     rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/*
 
 COPY --from=build /out/pwnix-lab-iap /usr/local/bin/pwnix-lab-iap

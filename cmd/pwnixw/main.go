@@ -447,6 +447,7 @@ func run() error {
 		return err
 	}
 	evidenceStore := buildEvidenceStore(cfg.DataDir, st, sealer, redactor)
+	tools.EvidenceStore = evidenceStore
 	reaAnalyzer := buildREASandboxAnalyzer(manager)
 	eng := newWorkerEngine(cfg, engine.Config{
 		Store:               st,

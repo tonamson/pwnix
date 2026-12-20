@@ -29,6 +29,8 @@ func TestIAPDockerfileSyncPinsAndLabels(t *testing.T) {
 	require.Contains(t, df, "FROM golang:1.26-alpine@"+strings.TrimPrefix(IAPLabBuildImageRef, "golang@"))
 	require.Contains(t, df, "FROM debian:bookworm-slim@"+strings.TrimPrefix(IAPLabBaseImageRef, "debian@"))
 	require.Contains(t, df, "USER 65532:65532")
+	require.Contains(t, df, "mkdir -p /app /tmp/pwnix-lab-iap /work /work/out")
+	require.Contains(t, df, "chown -R 65532:65532 /app /tmp/pwnix-lab-iap /work")
 	require.NotContains(t, strings.ToLower(df), ":latest")
 
 	labels := IAPLabProvenanceLabels()

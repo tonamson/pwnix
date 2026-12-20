@@ -525,6 +525,9 @@ type ToolRunSpec struct {
 	// network whose gateway/DNS is the rtnet container at .2. ProxyURL and
 	// Offline must be empty/false when Gateway is true.
 	Gateway bool
+	// ExtraHosts maps fixed internal lab hostnames (for example lab-iap) to
+	// resolved private lab IPs for inner dind tool containers.
+	ExtraHosts []string
 }
 
 // ToolRunResult reports the outcome of an ephemeral tool container.
@@ -1403,6 +1406,22 @@ func (m *Manager) RunTool(ctx context.Context, spec ToolRunSpec) (ToolRunResult,
 		gatewayIP = dot2
 	}
 
+	for _, entry := range spec.ExtraHosts {
+		host, ipText, found := strings.Cut(entry, ":")
+		if !found || strings.TrimSpace(host) == "" || strings.TrimSpace(ipText) == "" ||
+			host != strings.TrimSpace(host) || ipText != strings.TrimSpace(ipText) ||
+			strings.ContainsAny(entry, " \t\r\n\x00") {
+			return ToolRunResult{}, fmt.Errorf("sandbox: invalid extra host entry %q", entry)
+		}
+		ip := net.ParseIP(ipText)
+		if ip == nil {
+			return ToolRunResult{}, fmt.Errorf("sandbox: extra host %q has invalid IP %q", host, ipText)
+		}
+		v4 := ip.To4()
+		if v4 == nil || !(v4[0] == 10 || (v4[0] == 172 && v4[1] >= 16 && v4[1] <= 31) || (v4[0] == 192 && v4[1] == 168) || v4[0] == 127) {
+			return ToolRunResult{}, fmt.Errorf("sandbox: extra host %q must map to a loopback or RFC1918 lab IP", host)
+		}
+	}
 	maxOutputBytes := spec.MaxOutputBytes
 	if maxOutputBytes <= 0 {
 		maxOutputBytes = defaultMaxOutputBytes
@@ -1451,6 +1470,7 @@ func (m *Manager) RunTool(ctx context.Context, spec ToolRunSpec) (ToolRunResult,
 		CapDrop:     []string{"ALL"},
 		SecurityOpt: []string{"no-new-privileges"},
 		NetworkMode: spec.NetworkName,
+		ExtraHosts:  append([]string(nil), spec.ExtraHosts...),
 		AutoRemove:  false,
 	}
 	if spec.Gateway {

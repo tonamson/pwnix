@@ -56,6 +56,9 @@ type replayCLIProof struct {
 	ReceiptID   string          `json:"receipt_id"`
 	Summary     string          `json:"summary"`
 	Query       string          `json:"query"`
+	ApprovalID  string          `json:"approval_id,omitempty"`
+	ScopeRef    string          `json:"scope_ref,omitempty"`
+	ArtifactID  string          `json:"artifact_id,omitempty"`
 }
 
 func envBool(key string) bool {
@@ -84,6 +87,8 @@ func runReplayCLI(ctx context.Context, args []string, out io.Writer) error {
 	engagementID := fs.String("engagement-id", envDefault("PWNIX_IAP_ENGAGEMENT_ID", "eng-iap-tool"), "evidence engagement id")
 	provisionDefaults := fs.Bool("provision-lab-defaults", envBool("PWNIX_IAP_PROVISION_LAB_DEFAULTS"),
 		"explicitly provision lab-only approval/scope/artifact/capability defaults in the persistent evidence store")
+	proofOnly := fs.Bool("proof-only", envBool("PWNIX_IAP_PROOF_ONLY"),
+		"perform remote replay and emit raw proof for host-side Task 5 evidence capture (no local evidence store)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -109,20 +114,62 @@ func runReplayCLI(ctx context.Context, args []string, out io.Writer) error {
 	if target == "" {
 		return errors.New("--endpoint (or PWNIX_IAP_ENDPOINT/PWNIX_V4_IAP_URL) is required; ephemeral local fallback is disabled")
 	}
+	resolvedApproval := strings.TrimSpace(*approvalID)
+	resolvedScope := strings.TrimSpace(*scopeRef)
+	resolvedArtifact := strings.TrimSpace(*artifactID)
+	engagement := strings.TrimSpace(*engagementID)
+
+	if *proofOnly {
+		if *provisionDefaults {
+			return errors.New("--proof-only cannot be combined with --provision-lab-defaults")
+		}
+		if resolvedApproval == "" || resolvedScope == "" || resolvedArtifact == "" {
+			return errors.New("--artifact-id, --scope-ref and --approval-id (or env) are required for proof-only replay")
+		}
+		effectivePrice := *priceCents
+		if *action == iaplab.ReplayActionPurchase && !visited["price-cents"] {
+			skus, err := iaplab.RemoteCatalog(ctx, target)
+			if err != nil {
+				return err
+			}
+			found := false
+			for _, catalogSKU := range skus {
+				if catalogSKU.SKU == *sku {
+					effectivePrice = catalogSKU.PriceCents
+					found = true
+					break
+				}
+			}
+			if !found {
+				return fmt.Errorf("sku %q is not in fixture catalog", *sku)
+			}
+		}
+		proof, err := iaplab.ExecuteHTTPReplay(ctx, target, iaplab.Replay{
+			FixtureID: *fixtureID, AccountID: *accountID, SKU: *sku,
+			Quantity: *quantity, PriceCents: effectivePrice, Receipt: *receipt, Action: *action,
+		})
+		if err != nil {
+			return err
+		}
+		return json.NewEncoder(out).Encode(replayCLIProof{
+			FixtureID: *fixtureID, AccountID: *accountID, SKU: *sku, Action: *action,
+			Before: proof.Before, After: proof.After, SHA256: proof.SHA256,
+			EvidenceIDs: []string{}, OrderID: proof.OrderID, ReceiptID: proof.ReceiptID,
+			Summary: proof.Summary, Query: proof.Query,
+			ApprovalID: resolvedApproval, ScopeRef: resolvedScope, ArtifactID: resolvedArtifact,
+		})
+	}
+
 	dir := strings.TrimSpace(*dataDir)
 	if dir == "" {
 		return errors.New("--data-dir (or PWNIX_IAP_DATA_DIR) is required for persistent evidence")
 	}
-	engagement := strings.TrimSpace(*engagementID)
 	evStore, closeEvidence, err := iaplab.OpenPersistentEvidenceStore(ctx, dir, engagement)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = closeEvidence() }()
 
-	resolvedApproval := strings.TrimSpace(*approvalID)
-	resolvedScope := strings.TrimSpace(*scopeRef)
-	resolvedArtifact := strings.TrimSpace(*artifactID)
 	if *provisionDefaults {
 		binding, err := iaplab.ProvisionEvidenceBinding(ctx, evStore.Records, engagement, *fixtureID, resolvedArtifact, resolvedScope, resolvedApproval)
 		if err != nil {
@@ -176,6 +223,7 @@ func runReplayCLI(ctx context.Context, args []string, out io.Writer) error {
 		Before: proof.Before, After: proof.After, SHA256: proof.SHA256,
 		EvidenceIDs: proof.EvidenceIDs, OrderID: proof.OrderID, ReceiptID: proof.ReceiptID,
 		Summary: proof.Summary, Query: proof.Query,
+		ApprovalID: resolvedApproval, ScopeRef: resolvedScope, ArtifactID: resolvedArtifact,
 	})
 }
 

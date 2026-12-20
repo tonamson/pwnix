@@ -77,6 +77,7 @@ type Fixture struct {
 	runID      string
 	nodeID     string
 	actor      string
+	nowFn      func() time.Time
 
 	rateMu     sync.Mutex
 	rateLimit  int
@@ -111,6 +112,7 @@ type Options struct {
 	RunID            string
 	NodeID           string
 	Actor            string
+	Now              func() time.Time
 	DataDir          string
 	NoListener       bool
 	// Store optionally shares an existing SQLite store so multiple fixtures
@@ -543,7 +545,7 @@ func NewFixtureWithOptions(ctx context.Context, opts Options) (*Fixture, error) 
 		store: st, ownStore: ownStore, dbPath: dbPath, tempDir: workDir, ownTemp: ownTemp,
 		paymentMode: mode, accounts: accounts, accountSet: map[string]resolvedAccount{},
 		skus: skus, skuSet: map[string]resolvedSKU{}, receipts: receipts, baseTime: iapBaseTime,
-		runID: opts.RunID, nodeID: opts.NodeID, actor: opts.Actor,
+		runID: opts.RunID, nodeID: opts.NodeID, actor: opts.Actor, nowFn: opts.Now,
 		rateLimit: defaultRateLimit, rateWindow: defaultRateWindow,
 	}
 	for _, acct := range accounts {
@@ -748,6 +750,13 @@ func (f *Fixture) allowRequest() bool {
 	}
 	f.rateCount++
 	return f.rateCount <= limit
+}
+
+func (f *Fixture) now() time.Time {
+	if f != nil && f.nowFn != nil {
+		return f.nowFn().UTC()
+	}
+	return time.Now().UTC()
 }
 
 func (f *Fixture) setStatus(status string) {
@@ -1046,7 +1055,7 @@ func NewRemoteFixtureWithOptions(ctx context.Context, baseURL string, opts Optio
 		accounts: accounts, accountSet: map[string]resolvedAccount{},
 		skus: skus, skuSet: map[string]resolvedSKU{}, receipts: receipts, baseTime: iapBaseTime,
 		baseURL: base, remoteURL: base,
-		runID: opts.RunID, nodeID: opts.NodeID, actor: opts.Actor,
+		runID: opts.RunID, nodeID: opts.NodeID, actor: opts.Actor, nowFn: opts.Now,
 		rateLimit: defaultRateLimit, rateWindow: defaultRateWindow,
 	}
 	for _, acct := range accounts {

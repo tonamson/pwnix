@@ -26,6 +26,7 @@ import (
 	"pwnix/internal/approvalhash"
 	"pwnix/internal/artifacts"
 	"pwnix/internal/domain"
+	"pwnix/internal/evidence"
 	"pwnix/internal/intel"
 	"pwnix/internal/l3policy"
 	"pwnix/internal/labrunner"
@@ -273,9 +274,13 @@ type Executor struct {
 	// CapabilitySource resolves persisted V4 capability_registry rows for
 	// desktop manifest preflight (nil falls back to Store).
 	CapabilitySource platform.CapabilitySource
-	// IAPEndpoint optionally overrides the fixed isolated lab-iap endpoint for
-	// iap_server_replay runtime env/argv tests; empty uses toolcatalog.IAPLabEndpoint.
+	// IAPEndpoint optionally configures the operator/lab-profile endpoint for
+	// iap_server_replay; empty reads PWNIX_IAP_ENDPOINT and fails closed when
+	// unset/unreachable (no hardcoded sandbox-unreachable default).
 	IAPEndpoint string
+	// EvidenceStore captures authorized target proof for IAP host-side Task 5
+	// evidence persistence after sandbox cleanup.
+	EvidenceStore *evidence.Store
 	// DesktopLab verifies a lab-launched Electron/CEF CDP namespace for
 	// electron_cdp_probe (nil fails closed with capability_skip).
 	DesktopLab DesktopLabNamespaceVerifier
@@ -779,6 +784,35 @@ func (e *Executor) Execute(ctx context.Context, req ExecuteRequest) (ExecuteResu
 		}
 	}
 
+	approvalIDForIAP := strings.TrimSpace(inv.ApprovalID)
+	if approvalIDForIAP == "" {
+		approvalIDForIAP = strings.TrimSpace(req.ApprovalID)
+	}
+	if isIAPManifest(manifest) {
+		if approvalIDForIAP == "" {
+			return ExecuteResult{}, platform.Wrap(platform.CodeApprovalRequired, ErrDenied,
+				"iap_server_replay requires an approved iap_replay approval")
+		}
+		artifactID, _ := argsObj["artifact_id"].(string)
+		scopeRef, _ := argsObj["scope_ref"].(string)
+		binder := evidence.NewScopeCaptureBinder(e.Store)
+		binder.Now = e.now
+		preflightCapture := evidence.Capture{
+			EngagementID: req.Engagement.ID, RunID: req.RunID, NodeID: req.NodeID,
+			ArtifactID: artifactID, CaptureSource: "iap_fixture:preflight",
+			ScopeRef: scopeRef, ApprovalID: approvalIDForIAP,
+			Class: domain.SecretClassTargetEvidence, Kind: domain.EvidenceKindLedgerState,
+			Encoding: "utf-8", Raw: []byte("iap-replay-binding-preflight"),
+		}
+		if err := binder.ValidateCaptureBinding(ctx, preflightCapture); err != nil {
+			return ExecuteResult{}, err
+		}
+		if iapEnv == nil {
+			iapEnv = map[string]string{}
+		}
+		iapEnv["PWNIX_IAP_APPROVAL_ID"] = approvalIDForIAP
+	}
+
 	prep, err := e.prepareRun(ctx, manifest, argsObj, argv, credentialRef, req.Engagement.ID, inv, req.SessionID)
 	if err != nil {
 		if errors.Is(err, ErrCredentialUnavailable) || errors.Is(err, ErrCredentialKindUnsupported) {
@@ -931,6 +965,19 @@ func (e *Executor) Execute(ctx context.Context, req ExecuteRequest) (ExecuteResu
 		}
 		return ExecuteResult{Invocation: failedInv}, err
 	}
+	var iapExtraHosts []string
+	if isIAPManifest(manifest) {
+		endpoint := strings.TrimSpace(iapEnv[iapEndpointEnv])
+		if endpoint != "" {
+			runtimeArgv = append(runtimeArgv, "--endpoint", endpoint)
+			hosts, hostErr := e.iapEndpointExtraHosts(ctx, endpoint)
+			if hostErr != nil {
+				return failPrepared(platform.Wrap(platform.CodeCapabilitySkip, ErrDenied,
+					"iap endpoint is not resolvable from the isolated sandbox network: "+hostErr.Error()))
+			}
+			iapExtraHosts = hosts
+		}
+	}
 	credentialFiles := cloneByteMap(prep.credentialFiles)
 	if !prep.credentialPrepared {
 		substituted, subErr := substituteCredentialFileData(prep.credentialFiles, prep.credential, network.ProxyURL)
@@ -1031,9 +1078,19 @@ func (e *Executor) Execute(ctx context.Context, req ExecuteRequest) (ExecuteResu
 		PidsLimit:       limits.PidsLimit,
 		Offline:         offline,
 		Gateway:         gatewayMode,
+		ExtraHosts:      iapExtraHosts,
 	}
 	started := e.now()
 	result, runErr := e.Sandbox.RunTool(ctx, spec)
+	if isIAPManifest(manifest) && runErr == nil && result.ExitCode == 0 {
+		sanitized, captureErr := e.captureIAPProofEvidence(ctx, req, argsObj, inv, result.Stdout)
+		if captureErr != nil {
+			result.CollectedFiles = nil
+			runErr = captureErr
+		} else {
+			result.Stdout = sanitized
+		}
+	}
 	if manifest.Name == "apk_static" && runErr == nil {
 		if collectErr := validateMobileStaticCollectedFiles(argsObj, result.CollectedFiles); collectErr != nil {
 			result.CollectedFiles = nil
