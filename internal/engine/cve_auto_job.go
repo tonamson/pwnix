@@ -297,8 +297,36 @@ func (e *Engine) EnqueueCVEResearch(ctx context.Context, cveID, trigger, runID s
 		if err := e.markCVEStateQueued(ctx, p.CVEID, domain.AutoVerifyStageResearchQueued, p.RunID, "", nil, now); err != nil {
 			return jobID, true, err
 		}
+		// Manual single research bypasses scheduler pause/backlog/budget gates
+		// and records budget anchor overage like manual batch/D1 manual compile.
+		if p.Trigger == string(domain.DistillTriggerManual) {
+			if err := e.recordManualCVEResearchOverage(ctx); err != nil {
+				return jobID, true, err
+			}
+		}
 	}
 	return jobID, created, nil
+}
+
+// recordManualCVEResearchOverage advances the auto-verify budget anchor when a
+// manual single-CVE research job is created under a positive token budget.
+// It deliberately does not run for scheduler enqueues (the scheduler manages
+// its own window anchor) or for idempotent duplicates (created=false).
+func (e *Engine) recordManualCVEResearchOverage(ctx context.Context) error {
+	if e == nil || e.Store == nil {
+		return nil
+	}
+	settings, err := e.Store.GetAutoVerifySettings(ctx)
+	if err != nil {
+		return fmt.Errorf("engine: load auto verify settings: %w", err)
+	}
+	if settings == nil || settings.TokenBudgetPerRun <= 0 {
+		return nil
+	}
+	if err := e.Store.UpdateAutoVerifyLastRun(ctx, e.now()); err != nil {
+		return fmt.Errorf("engine: update auto verify budget anchor: %w", err)
+	}
+	return nil
 }
 
 // EnqueueCVEResearchBatch creates one batch_id and enqueues deduplicated CVE

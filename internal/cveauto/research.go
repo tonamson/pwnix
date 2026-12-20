@@ -323,7 +323,7 @@ func (s *Service) Research(ctx context.Context, cveID string, opts ResearchOptio
 	if !opts.Force && existingDoc != nil && existingDoc.Status == domain.DistillStatusReady &&
 		existingDoc.EffectiveTrust() == domain.KnowledgeTrustDerived {
 		if prov, ok := researchDocCacheMatches(existingDoc, eff, bundle.ManifestHash, catalogHashes); ok {
-			if run, ok := latestMatchingCompletedRun(completedRuns, existingDoc, eff, bundle.ManifestHash); ok && prov.ResearchRunID == run.ID {
+			if run, ok := s.provenanceMatchingCompletedRun(ctx, completedRuns, existingDoc, eff, bundle.ManifestHash, prov.ResearchRunID); ok {
 				cacheResult := ResearchResult{
 					CVEID:                cveID,
 					RunID:                run.ID,
@@ -989,31 +989,55 @@ func researchDocCacheMatches(doc *domain.DistillDoc, eff EffectiveAutoVerifyConf
 	return prov, true
 }
 
-func latestMatchingCompletedRun(runs []domain.ResearchRun, doc *domain.DistillDoc, eff EffectiveAutoVerifyConfig, manifest string) (*domain.ResearchRun, bool) {
-	if len(runs) == 0 || doc == nil {
-		return nil, false
+func researchRunMatchesCache(run *domain.ResearchRun, doc *domain.DistillDoc, eff EffectiveAutoVerifyConfig, manifest string) bool {
+	if run == nil || doc == nil {
+		return false
 	}
-	run := runs[0]
-	if run.Status != domain.ResearchRunCompleted ||
-		!strings.EqualFold(run.CVEID, doc.CVEID) ||
-		run.DocID != doc.ID ||
-		run.DocVersion != doc.Version ||
-		run.DocContentHash != doc.ContentHash ||
-		run.EvidenceManifestHash != manifest ||
-		run.ResearchProviderProfileID != eff.ResearchProviderProfileID ||
-		run.ResearchModel != eff.ResearchModel ||
-		run.ResearchPromptVersion != eff.ResearchPromptVersion ||
-		run.ResearchSchemaVersion != agents.CVEResearchSchemaVersion ||
-		run.PromptSHA256 != agents.CVEResearchPromptHash() {
-		return nil, false
-	}
-	if trimmed := strings.TrimSpace(run.SkillHashesJSON); trimmed != "" && trimmed != "[]" {
+	return run.Status == domain.ResearchRunCompleted &&
+		strings.EqualFold(run.CVEID, doc.CVEID) &&
+		run.DocID == doc.ID &&
+		run.DocVersion == doc.Version &&
+		run.DocContentHash == doc.ContentHash &&
+		run.EvidenceManifestHash == manifest &&
+		run.ResearchProviderProfileID == eff.ResearchProviderProfileID &&
+		run.ResearchModel == eff.ResearchModel &&
+		run.ResearchPromptVersion == eff.ResearchPromptVersion &&
+		run.ResearchSchemaVersion == agents.CVEResearchSchemaVersion &&
+		run.PromptSHA256 == agents.CVEResearchPromptHash() &&
+		researchRunSkillHashesEmpty(run.SkillHashesJSON)
+}
+
+func researchRunSkillHashesEmpty(raw string) bool {
+	if trimmed := strings.TrimSpace(raw); trimmed != "" && trimmed != "[]" {
 		var hashes []string
 		if err := json.Unmarshal([]byte(trimmed), &hashes); err != nil || len(hashes) != 0 {
-			return nil, false
+			return false
 		}
 	}
-	return &run, true
+	return true
+}
+
+// provenanceMatchingCompletedRun finds a completed research run that matches
+// the document's cache criteria and provenance research_run_id. Looking up the
+// provenance run directly keeps repeated non-force research cache hits working
+// after a cache-skip job records a newer equivalent completed run row.
+func (s *Service) provenanceMatchingCompletedRun(ctx context.Context, runs []domain.ResearchRun, doc *domain.DistillDoc, eff EffectiveAutoVerifyConfig, manifest, provenanceRunID string) (*domain.ResearchRun, bool) {
+	provenanceRunID = strings.TrimSpace(provenanceRunID)
+	if provenanceRunID == "" {
+		return nil, false
+	}
+	if s != nil && s.Store != nil {
+		if run, err := s.Store.GetResearchRun(ctx, provenanceRunID); err == nil && run != nil &&
+			researchRunMatchesCache(run, doc, eff, manifest) {
+			return run, true
+		}
+	}
+	for i := range runs {
+		if runs[i].ID == provenanceRunID && researchRunMatchesCache(&runs[i], doc, eff, manifest) {
+			return &runs[i], true
+		}
+	}
+	return nil, false
 }
 
 func (s *Service) sanitizeAndValidateResearchOutput(out agents.ResearchOutput, req agents.ResearchRequest, creds providers.Credentials) (agents.ResearchOutput, error) {

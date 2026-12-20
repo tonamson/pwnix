@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -651,6 +652,59 @@ func TestAutoVerifyResearchBatchAPIEnqueuesIdempotent(t *testing.T) {
 	resp, data = doJSON(t, http.MethodPost, noSvcEnv.ts.URL+"/api/v1/cve-auto-verify/batch", noSvcEnv.token, map[string]any{})
 	require.Equal(t, http.StatusServiceUnavailable, resp.StatusCode, string(data))
 	assert.Equal(t, "unavailable", errorCode(t, data))
+}
+
+func TestAutoVerifyBatchNoIDSelectionExcludesPromotionPendingAIVerifiedDoc(t *testing.T) {
+	env := newAutoVerifyAPIEnv(t, time.Time{}, nil)
+	seedDistillProvider(t, env.store, "p-research", "Research Primary", "active", []string{"model-a"}, env.now)
+	seedAutoVerifySettingsAPI(t, env.store, env.now, func(s *domain.AutoVerifySettings) { s.BatchSize = 5 })
+	for _, cveID := range []string{"CVE-2026-8001", "CVE-2026-8002"} {
+		seedDistillKBEntry(t, env.store, cveID, domain.KBStatusReady, env.now)
+	}
+	docA, _ := seedDistillCorpus(t, env.store, "CVE-2026-8001", "p-research", env.now)
+	ts := env.now.Format("2006-01-02T15:04:05.000000000Z")
+	_, err := env.store.DB().Exec(`UPDATE cve_distill_docs SET trust='verified', verified_by='ai_verifier', verified_at=? WHERE cve_id=?`, ts, "CVE-2026-8001")
+	require.NoError(t, err)
+	verID := "ver_" + uuid.NewString()
+	ver := autoVerifyTestVerification("CVE-2026-8001", verID, "cres_promotion_pending", domain.VerificationVerdictVerified, true, false, env.now)
+	ver.DocID = docA.ID
+	ver.DocContentHash = docA.ContentHash
+	ver.GateReasonsJSON = `[]`
+	ver.Error = ""
+	require.NoError(t, env.store.CreateVerification(context.Background(), ver))
+	require.NoError(t, env.store.UpsertAutoVerifyState(context.Background(), domain.AutoVerifyState{
+		CVEID: "CVE-2026-8001", Stage: domain.AutoVerifyStagePromotionPending, Attempts: 1,
+		NextRetryAt: env.now.Add(-time.Minute), LastVerificationID: verID,
+		LastAttemptedAt: env.now.Add(-time.Hour), CreatedAt: env.now.Add(-time.Hour),
+		UpdatedAt: env.now.Add(-time.Minute), WarningCodesJSON: "[]", WarningCount: 0,
+	}))
+
+	// The store candidate query includes the verified promotion_pending doc so
+	// the scheduler can repair it; the no-ID manual batch picker must skip it.
+	cands, _, _, err := env.store.ListAutoResearchCandidateCVEs(context.Background(), env.now, domain.AutoResearchCursor{}, 10)
+	require.NoError(t, err)
+	actions := map[string]string{}
+	for _, cand := range cands {
+		actions[cand.CVEID] = cand.Action
+	}
+	require.Equal(t, "retry_promotion", actions["CVE-2026-8001"])
+	require.Equal(t, "research", actions["CVE-2026-8002"])
+
+	env.enqueuer.batchCalls = nil
+	env.enqueuer.batchQueued = 1
+	resp, data := doJSON(t, http.MethodPost, env.ts.URL+"/api/v1/cve-auto-verify/batch", env.token, map[string]any{})
+	require.Equal(t, http.StatusAccepted, resp.StatusCode, string(data))
+	selected := decodeObject(t, data)
+	assert.Equal(t, []any{"CVE-2026-8002"}, selected["cve_ids"])
+	require.Len(t, env.enqueuer.batchCalls, 1)
+	assert.Equal(t, []string{"CVE-2026-8002"}, env.enqueuer.batchCalls[0].cveIDs)
+	stateA, err := env.store.GetAutoVerifyState(context.Background(), "CVE-2026-8001")
+	require.NoError(t, err)
+	assert.Equal(t, domain.AutoVerifyStagePromotionPending, stateA.Stage, "no-ID batch must not clobber promotion_pending")
+	docAfter, err := env.store.GetDistillDocByCVE(context.Background(), "CVE-2026-8001")
+	require.NoError(t, err)
+	assert.Equal(t, domain.KnowledgeTrustVerified, docAfter.Trust)
+	assert.Equal(t, string(domain.VerifiedByAIVerifier), docAfter.VerifiedBy)
 }
 
 func TestAutoVerifyRunsStatusCVEAPI(t *testing.T) {

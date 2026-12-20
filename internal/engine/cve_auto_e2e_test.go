@@ -1193,6 +1193,35 @@ func autoVerifyE2EParseClaims(t *testing.T, raw string) []agents.ResearchClaim {
 	return claims
 }
 
+func autoVerifyE2EAssertCacheSkipRun(t *testing.T, h *autoVerifyE2EHarness, runID string, source domain.ResearchRun, doc *domain.DistillDoc) {
+	t.Helper()
+	fresh, err := h.st.GetResearchRun(h.ctx, runID)
+	require.NoError(t, err)
+	assert.Equal(t, domain.ResearchRunCompleted, fresh.Status)
+	assert.True(t, fresh.CreatedAt.After(source.CreatedAt), "fresh cache-skip run row must be newer than the provenance run")
+	assert.NotEqual(t, source.ID, fresh.ID, "cache skip job records its own run row")
+	assert.Equal(t, source.ClaimsJSON, fresh.ClaimsJSON)
+	assert.Equal(t, source.EvidenceIDsJSON, fresh.EvidenceIDsJSON)
+	assert.Equal(t, source.ResearchProviderProfileID, fresh.ResearchProviderProfileID)
+	assert.Equal(t, source.ResearchModel, fresh.ResearchModel)
+	assert.Equal(t, source.ResearchPromptVersion, fresh.ResearchPromptVersion)
+	assert.Equal(t, source.ResearchSchemaVersion, fresh.ResearchSchemaVersion)
+	assert.Equal(t, source.PromptSHA256, fresh.PromptSHA256)
+	assert.Equal(t, source.SkillHashesJSON, fresh.SkillHashesJSON)
+	assert.Equal(t, doc.ID, fresh.DocID)
+	assert.Equal(t, doc.Version, fresh.DocVersion)
+	assert.Equal(t, doc.ContentHash, fresh.DocContentHash)
+	assert.Equal(t, doc.SourceHash, fresh.EvidenceManifestHash)
+	assert.Equal(t, "[]", fresh.UsageRecordIDsJSON, "cache skip uses no new model usage")
+	assert.Zero(t, fresh.TokensInput)
+	assert.Zero(t, fresh.TokensOutput)
+	prov := autoVerifyE2EProvenanceMap(t, doc.ProvenanceJSON)
+	autoBlock, _ := prov["auto_verify"].(map[string]any)
+	researchBlock, _ := autoBlock["research"].(map[string]any)
+	require.NotNil(t, researchBlock, "doc provenance keeps research block")
+	assert.Equal(t, source.ID, researchBlock["research_run_id"], "doc provenance research_run_id stays on the original research run")
+}
+
 func TestAutoVerifyE2ESchedulerResearchVerifyPromote(t *testing.T) {
 	t.Run("fair selection and prefetch rotate older CVEs without starvation", func(t *testing.T) {
 		h := newAutoVerifyE2EHarness(t)
@@ -1684,9 +1713,16 @@ func TestAutoVerifyE2ECacheForceBudgetAndRepair(t *testing.T) {
 		require.Equal(t, 1, totalVer)
 		require.Len(t, verifications, 1)
 		assert.Equal(t, domain.VerificationVerdictRejected, verifications[0].Verdict)
+		runsBefore, totalRuns, err := h.st.ListResearchRuns(h.ctx, "", cveID, string(domain.ResearchRunCompleted), 10, 0)
+		require.NoError(t, err)
+		require.Equal(t, 1, totalRuns)
+		sourceRun := runsBefore[0]
 
 		// A manual non-force research enqueue hits both caches: research cache
 		// skip and verification previous-verdict skip. No second model call.
+		// Advance the clock so the fresh cache-skip run row is definitively
+		// newer than the provenance run despite frozen-clock tie ordering.
+		*h.now = h.now.Add(time.Minute)
 		runID := "cres_" + uuid.NewString()
 		_, created, err := h.eng.EnqueueCVEResearch(h.ctx, cveID, "manual", runID, false)
 		require.NoError(t, err)
@@ -1701,12 +1737,97 @@ func TestAutoVerifyE2ECacheForceBudgetAndRepair(t *testing.T) {
 		_, totalVer, err = h.st.ListVerifications(h.ctx, cveID, "", 10, 0)
 		require.NoError(t, err)
 		assert.Equal(t, 1, totalVer, "cached previous verdict must not create a second verification row")
+		autoVerifyE2EAssertCacheSkipRun(t, h, runID, sourceRun, doc)
 		researchEvents := autoVerifyE2EEvents(t, h, EventCVEResearchRun)
 		require.Len(t, researchEvents, 2)
 		assert.Equal(t, true, researchEvents[1]["skipped"])
 		assert.Contains(t, fmt.Sprint(researchEvents[1]["reason_codes"]), "research_cache")
 		assertAutoVerifyE2EEventAllowlist(t, researchEvents, EventCVEResearchRun)
 		assert.Zero(t, len(autoVerifyE2EEvents(t, h, "cve_distill_trust_promoted")))
+	})
+
+	t.Run("repeated cache skip remains cache hit with newer completed run rows", func(t *testing.T) {
+		h := newAutoVerifyE2EHarness(t)
+		const cveID = "CVE-2026-7203"
+		h.seedCandidate(cveID)
+		h.queueVerifyMode(cveID, "rejected")
+		n, err := h.eng.ScheduleCVEResearch(h.ctx)
+		require.NoError(t, err)
+		require.Equal(t, 1, n)
+		requireAutoVerifyE2EJobsOK(t, h.drainJobs("e2e-repeat-init", 10))
+		require.Equal(t, 2, len(h.gw.snapshot()))
+		doc := autoVerifyE2EDoc(t, h, cveID)
+		require.Equal(t, domain.KnowledgeTrustDerived, doc.Trust)
+		require.Equal(t, domain.AutoVerifyStageRejected, autoVerifyE2EState(t, h, cveID).Stage)
+		runs, total, err := h.st.ListResearchRuns(h.ctx, "", cveID, string(domain.ResearchRunCompleted), 10, 0)
+		require.NoError(t, err)
+		require.Equal(t, 1, total)
+		sourceRun := runs[0]
+
+		for i := 0; i < 2; i++ {
+			*h.now = h.now.Add(time.Minute)
+			runID := "cres_" + uuid.NewString()
+			_, created, eerr := h.eng.EnqueueCVEResearch(h.ctx, cveID, "manual", runID, false)
+			require.NoError(t, eerr)
+			require.True(t, created)
+			outcomes := h.drainJobs("e2e-repeat-rerun", 10)
+			requireAutoVerifyE2EJobsOK(t, outcomes)
+			require.NotEmpty(t, outcomes)
+			assert.Equal(t, 2, len(h.gw.snapshot()), "repeated cache rerun must not call the model")
+			doc = autoVerifyE2EDoc(t, h, cveID)
+			assert.Equal(t, 1, doc.Version)
+			assert.Equal(t, domain.KnowledgeTrustDerived, doc.Trust)
+			assert.Empty(t, doc.VerifiedBy)
+			autoVerifyE2EAssertCacheSkipRun(t, h, runID, sourceRun, doc)
+			assert.Equal(t, domain.AutoVerifyStageRejected, autoVerifyE2EState(t, h, cveID).Stage)
+			_, totalVer, verr := h.st.ListVerifications(h.ctx, cveID, "", 10, 0)
+			require.NoError(t, verr)
+			assert.Equal(t, 1, totalVer)
+		}
+		allRuns, totalRuns, err := h.st.ListResearchRuns(h.ctx, "", cveID, string(domain.ResearchRunCompleted), 10, 0)
+		require.NoError(t, err)
+		assert.Equal(t, 3, totalRuns)
+		require.Len(t, allRuns, 3)
+		researchEvents := autoVerifyE2EEvents(t, h, EventCVEResearchRun)
+		require.Len(t, researchEvents, 3)
+		for _, ev := range researchEvents[1:] {
+			assert.Equal(t, true, ev["skipped"])
+			assert.Contains(t, fmt.Sprint(ev["reason_codes"]), "research_cache")
+		}
+		assertAutoVerifyE2EEventAllowlist(t, researchEvents, EventCVEResearchRun)
+		assert.Equal(t, 1, autoVerifyE2EUsageByRole(t, h, agents.RoleCVEResearcher))
+		assert.Equal(t, 1, autoVerifyE2EUsageByRole(t, h, agents.RoleCVEVerifier))
+		assert.Zero(t, len(autoVerifyE2EEvents(t, h, "cve_distill_trust_promoted")))
+	})
+
+	t.Run("manual single bypasses exhausted budget and records anchor overage", func(t *testing.T) {
+		h := newAutoVerifyE2EHarness(t)
+		oldNow := *h.now
+		const cveID = "CVE-2026-7204"
+		h.seedCandidate(cveID)
+		h.updateSettings(func(s *domain.AutoVerifySettings) {
+			s.Enabled = false
+			s.TokenBudgetPerRun = 10
+			s.LastRunAt = oldNow.Add(-time.Hour)
+		})
+		_, err := h.st.InsertUsage(h.ctx, domain.UsageRecord{
+			AgentRole:         agents.RoleCVEResearcher,
+			ProviderProfileID: autoVerifyE2EProfileResearch, Model: autoVerifyE2EModelResearch,
+			InputTokens: 1000, OutputTokens: 100, TotalTokens: 1100,
+			CreatedAt: oldNow.Add(-30 * time.Minute),
+		})
+		require.NoError(t, err)
+		runID := "cres_" + uuid.NewString()
+		_, created, err := h.eng.EnqueueCVEResearch(h.ctx, cveID, "manual", runID, false)
+		require.NoError(t, err)
+		require.True(t, created)
+		jobs := autoVerifyE2EActiveJobs(t, h, JobKindCVEResearch)
+		require.Len(t, jobs, 1)
+		settings, err := h.st.GetAutoVerifySettings(h.ctx)
+		require.NoError(t, err)
+		assert.Equal(t, oldNow, settings.LastRunAt, "manual single overage advances the budget anchor")
+		assert.Zero(t, len(h.gw.snapshot()), "manual enqueue does not call a model")
+		assert.Equal(t, domain.AutoVerifyStageResearchQueued, autoVerifyE2EState(t, h, cveID).Stage)
 	})
 
 	t.Run("force recheck supersedes verified trust into a new derived version", func(t *testing.T) {

@@ -1188,6 +1188,65 @@ func TestCVEResearchBackoffProgressionAndManualBatchBudgetOverage(t *testing.T) 
 		require.NoError(t, err)
 		assert.Equal(t, *h.now, settings.LastRunAt, "manual overage advances the budget anchor")
 	})
+
+	t.Run("manual single bypasses exhausted budget and records anchor overage", func(t *testing.T) {
+		h := newHarness(t)
+		h.eng.CVEResearch = &fakeCVEResearchRunner{}
+		cveID := "CVE-2025-9753"
+		seedAutoCandidate(t, h, cveID)
+		seedAutoVerifySettings(t, h, func(s *domain.AutoVerifySettings) {
+			s.Enabled = false
+			s.TokenBudgetPerRun = 10
+			s.LastRunAt = h.now.Add(-time.Hour)
+		})
+		_, err := h.st.InsertUsage(h.ctx, domain.UsageRecord{
+			RunID: "cres_budget_single", AgentRole: agents.RoleCVEResearcher,
+			ProviderProfileID: "profile-1", Model: "research-model",
+			InputTokens: 1000, OutputTokens: 100, TotalTokens: 1100,
+			CreatedAt: h.now.Add(-30 * time.Minute),
+		})
+		require.NoError(t, err)
+		runID := "cres_" + uuid.NewString()
+		_, created, err := h.eng.EnqueueCVEResearch(h.ctx, cveID, "manual", runID, false)
+		require.NoError(t, err)
+		require.True(t, created)
+		active, err := h.st.ListActiveJobsByKind(h.ctx, JobKindCVEResearch)
+		require.NoError(t, err)
+		require.Len(t, active, 1)
+		settings, err := h.st.GetAutoVerifySettings(h.ctx)
+		require.NoError(t, err)
+		assert.Equal(t, *h.now, settings.LastRunAt, "manual single overage advances the budget anchor")
+		st, sterr := h.st.GetAutoVerifyState(h.ctx, cveID)
+		require.NoError(t, sterr)
+		assert.Equal(t, domain.AutoVerifyStageResearchQueued, st.Stage)
+
+		// Idempotent duplicate (created=false) must not advance the anchor again.
+		*h.now = h.now.Add(2 * time.Minute)
+		_, created, err = h.eng.EnqueueCVEResearch(h.ctx, cveID, "manual", runID, false)
+		require.NoError(t, err)
+		assert.False(t, created)
+		settings, err = h.st.GetAutoVerifySettings(h.ctx)
+		require.NoError(t, err)
+		assert.True(t, settings.LastRunAt.Equal(h.now.Add(-2*time.Minute)), "duplicate manual enqueue must not advance the anchor")
+	})
+
+	t.Run("non-manual enqueue does not advance budget anchor by itself", func(t *testing.T) {
+		h := newHarness(t)
+		h.eng.CVEResearch = &fakeCVEResearchRunner{}
+		cveID := "CVE-2025-9754"
+		seedAutoCandidate(t, h, cveID)
+		oldNow := *h.now
+		seedAutoVerifySettings(t, h, func(s *domain.AutoVerifySettings) {
+			s.TokenBudgetPerRun = 10
+			s.LastRunAt = oldNow.Add(-time.Hour)
+		})
+		_, created, err := h.eng.EnqueueCVEResearch(h.ctx, cveID, "auto", "cres_"+uuid.NewString(), false)
+		require.NoError(t, err)
+		require.True(t, created)
+		settings, err := h.st.GetAutoVerifySettings(h.ctx)
+		require.NoError(t, err)
+		assert.Equal(t, oldNow.Add(-time.Hour), settings.LastRunAt, "scheduler-owned auto enqueue leaves anchor accounting to scheduler")
+	})
 }
 
 func TestCVEStateRacesDoNotClobberTerminalStates(t *testing.T) {

@@ -984,6 +984,13 @@ func (s *Server) batchAutoVerifyResearch(w http.ResponseWriter, r *http.Request)
 			return
 		}
 		for _, cand := range candidates {
+			// promotion_pending is retried by the scheduler's RetryPromotion
+			// path, never by a no-ID research batch (the verified-skip path
+			// would otherwise clear promotion_pending without marking the
+			// verification promoted).
+			if cand.Action == "retry_promotion" {
+				continue
+			}
 			if seen[cand.CVEID] {
 				continue
 			}

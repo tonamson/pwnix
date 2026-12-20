@@ -738,3 +738,64 @@ func TestCuratorCompletionTriggersCVEResearch(t *testing.T) {
 	assert.Equal(t, "auto", p.Trigger)
 	assert.Empty(t, fakeResearch.snapshot(), "curator hook only enqueues, never runs research")
 }
+
+func TestScheduleCVEResearchRetriesPromotionPendingAIVerifiedDoc(t *testing.T) {
+	h := newHarness(t)
+	h.eng.CVEResearch = &fakeCVEResearchRunner{}
+	verify := &fakeCVEVerifyRunner{}
+	h.eng.CVEVerify = verify
+	seedAutoVerifySettings(t, h, func(s *domain.AutoVerifySettings) {
+		s.BatchSize = 10
+		s.MaxBacklog = 50
+	})
+	cveID := "CVE-2026-8801"
+	seedAutoCandidate(t, h, cveID)
+	seedAutoReadyDoc(t, h, cveID, "verified", "ai_verifier", hash64("b"), hash64("c"))
+	verID := "ver_" + uuid.NewString()
+	seedAutoVerification(t, h, verID, cveID, "kdoc_"+cveID, true, false)
+	seedAutoState(t, h, domain.AutoVerifyState{
+		CVEID: cveID, Stage: domain.AutoVerifyStagePromotionPending, Attempts: 1,
+		NextRetryAt: h.now.Add(-time.Minute), LastVerificationID: verID,
+		WarningCodesJSON: `[]`, WarningCount: 0,
+	})
+
+	cands, _, _, err := h.st.ListAutoResearchCandidateCVEs(h.ctx, *h.now, domain.AutoResearchCursor{}, 10)
+	require.NoError(t, err)
+	actions := map[string]string{}
+	for _, cand := range cands {
+		actions[cand.CVEID] = cand.Action
+	}
+	require.Equal(t, "retry_promotion", actions[cveID], "verified doc with promotion_pending state stays selectable for repair")
+
+	n, err := h.eng.ScheduleCVEResearch(h.ctx)
+	require.NoError(t, err)
+	require.Equal(t, 1, n)
+	researchJobs, err := h.st.ListActiveJobsByKind(h.ctx, JobKindCVEResearch)
+	require.NoError(t, err)
+	require.Empty(t, researchJobs)
+	vjobs, err := h.st.ListActiveJobsByKind(h.ctx, JobKindCVEVerify)
+	require.NoError(t, err)
+	require.Len(t, vjobs, 1)
+	var payload CVEVerifyJobPayload
+	require.NoError(t, json.Unmarshal(vjobs[0].Payload, &payload))
+	require.Equal(t, verID, payload.VerificationID)
+	state, err := h.st.GetAutoVerifyState(h.ctx, cveID)
+	require.NoError(t, err)
+	assert.Equal(t, domain.AutoVerifyStagePromotionPending, state.Stage, "enqueue preserves promotion_pending for RetryPromotion dispatch")
+
+	verify.retryFn = func(_ context.Context, id string) (cveauto.VerifyResult, error) {
+		return cveauto.VerifyResult{
+			CVEID: cveID, VerificationID: id, Verdict: domain.VerificationVerdictVerified,
+			GatePassed: true, Promoted: true, Score: 1,
+		}, nil
+	}
+	job := h.claimJob("worker-promotion-retry")
+	require.Equal(t, JobKindCVEVerify, job.Kind)
+	require.NoError(t, h.eng.HandleJob(h.ctx, *job))
+	require.NoError(t, h.q.Complete(h.ctx, job.ID, job.LeaseOwner))
+	assert.Empty(t, verify.verifySnapshot(), "promotion repair must not call the verifier")
+	assert.Equal(t, []string{verID}, verify.retrySnapshot())
+	state, err = h.st.GetAutoVerifyState(h.ctx, cveID)
+	require.NoError(t, err)
+	assert.Equal(t, domain.AutoVerifyStageVerifiedAI, state.Stage)
+}
