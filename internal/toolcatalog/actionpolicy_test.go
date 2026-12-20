@@ -72,6 +72,25 @@ func TestActionPolicyForManifestAPTRules(t *testing.T) {
 	}
 }
 
+func TestActionPolicyForSpecialistLabManifest(t *testing.T) {
+	m := validHTTPFetch(t)
+	m.AllowedRoles = []string{"lab_replay"}
+	m.LabProfile = "lab-isolated"
+	m.LabOnly = true
+	m.NetworkMode = "lab_isolated"
+	m.ApprovalClass = "recon"
+	require.NoError(t, Validate(m))
+
+	got, err := ActionPolicyForManifest(m, map[string]any{"url": "http://lab.internal/"})
+	require.NoError(t, err)
+	require.Equal(t, "lab_isolated", got.NetworkMode)
+	require.Equal(t, "lab-isolated", got.LabProfile)
+	require.True(t, got.LabOnly)
+
+	m.AllowedRoles = []string{"lab_replay", "rea_analyst"}
+	require.ErrorContains(t, Validate(m), "allowed_roles")
+}
+
 func TestActionPolicyForManifestCommandOverride(t *testing.T) {
 	m := validAPTStrictManifest(`{"type":"object","additionalProperties":false,"properties":{"action":{"type":"string","enum":["wmiexec","smbclient_ls"]},"command":{"type":"string"}},"required":["action"]}`)
 	m.ActionClasses = map[string]string{"wmiexec": "remote_exec", "smbclient_ls": "auth_check"}

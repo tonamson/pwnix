@@ -75,14 +75,23 @@ var (
 		"l2_isolated":  true,
 	}
 	validRoles = map[string]bool{
-		"supervisor": true,
-		"planner":    true,
-		"recon":      true,
-		"analyst":    true,
-		"exploit":    true,
-		"verifier":   true,
-		"reporter":   true,
-		"curator":    true,
+		"supervisor":  true,
+		"planner":     true,
+		"recon":       true,
+		"analyst":     true,
+		"exploit":     true,
+		"verifier":    true,
+		"lab_replay":  true,
+		"rea_analyst": true,
+		"reporter":    true,
+		"curator":     true,
+	}
+	// Specialist roles are capability-gated and fail closed at runtime; a
+	// manifest that allows a specialist role must allow only that specialist
+	// role so it can never be mixed into live worker tool manifests.
+	specialistRoles = map[string]bool{
+		"lab_replay":  true,
+		"rea_analyst": true,
 	}
 	validLabProfiles = map[string]bool{
 		"lab-cloud":    true,
@@ -231,6 +240,9 @@ func Validate(m Manifest) error {
 		}
 		if seenRoles[role] {
 			return fmt.Errorf("allowed_roles contains duplicate role %q", role)
+		}
+		if specialistRoles[role] && len(m.AllowedRoles) != 1 {
+			return fmt.Errorf("allowed_roles specialist role %q must be the only allowed role", role)
 		}
 		seenRoles[role] = true
 	}

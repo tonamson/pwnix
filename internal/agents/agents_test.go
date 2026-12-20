@@ -202,9 +202,10 @@ func TestPlannerValidPlan(t *testing.T) {
 
 	system := req.Req.System
 	assert.Contains(t, system, "planner")
-	for _, role := range []string{"recon", "analyst", "exploit", "verifier"} {
+	for _, role := range []string{"recon", "analyst", "exploit", "verifier", "lab_replay", "rea_analyst"} {
 		assert.Contains(t, system, role)
 	}
+	assert.Contains(t, system, "recon|analyst|exploit|verifier|lab_replay|rea_analyst")
 	for _, key := range []string{"rationale", "add_nodes", "tool_intent", "expected_output", "success_criteria", "depends_on_node_ids", "cancel_node_ids", "edges"} {
 		assert.Contains(t, system, key)
 	}

@@ -100,6 +100,22 @@ func TestManifestM6NewFieldsValid(t *testing.T) {
 	require.NoError(t, Validate(m))
 }
 
+func TestManifestM6SpecialistRoleLabManifestValid(t *testing.T) {
+	for _, role := range []string{"lab_replay", "rea_analyst"} {
+		m := validHTTPFetch(t)
+		m.AllowedRoles = []string{role}
+		m.LabProfile = "lab-isolated"
+		m.LabOnly = true
+		m.NetworkMode = "lab_isolated"
+		require.NoError(t, Validate(m), role)
+
+		m.AllowedRoles = []string{role, "exploit"}
+		err := Validate(m)
+		require.Error(t, err, role)
+		require.Contains(t, strings.ToLower(err.Error()), "allowed_roles")
+	}
+}
+
 func TestManifestM6NewFieldsInvalid(t *testing.T) {
 	cases := []struct {
 		name   string

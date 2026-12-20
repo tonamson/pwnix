@@ -97,7 +97,7 @@ func TestPayloadLookupRegistryMetadataAndRoles(t *testing.T) {
 		}
 		require.True(t, providerFound, "provider specs for role %s must include payload_lookup", role)
 	}
-	for _, role := range []string{"planner", "reporter", "supervisor", "curator"} {
+	for _, role := range []string{"planner", "reporter", "supervisor", "curator", agents.RoleLabReplay, agents.RoleREAAnalyst} {
 		for _, listed := range ListInternalTools(role) {
 			require.NotEqual(t, datatools.ToolName, listed.Name, "role %s must not list payload_lookup", role)
 		}

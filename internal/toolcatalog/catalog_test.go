@@ -246,6 +246,24 @@ func TestValidateAcceptsKnownRoles(t *testing.T) {
 	require.NoError(t, Validate(m))
 }
 
+func TestToolCatalogAcceptsSpecialistRolesOnlyForAllowedManifests(t *testing.T) {
+	for _, role := range []string{"lab_replay", "rea_analyst"} {
+		m := validHTTPFetch(t)
+		m.AllowedRoles = []string{role}
+		require.NoError(t, Validate(m), "sole specialist role %q must validate", role)
+
+		for _, other := range []string{"planner", "recon", "analyst", "exploit", "verifier", "lab_replay", "rea_analyst"} {
+			if other == role {
+				continue
+			}
+			m.AllowedRoles = []string{role, other}
+			err := Validate(m)
+			require.Error(t, err, "specialist role %q combined with %q must fail closed", role, other)
+			require.Contains(t, strings.ToLower(err.Error()), "allowed_roles")
+		}
+	}
+}
+
 func TestValidateAcceptsOptionalChecksum(t *testing.T) {
 	m := validHTTPFetch(t)
 	require.NoError(t, Validate(m), "manifest without checksum must validate")

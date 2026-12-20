@@ -431,6 +431,10 @@ func (e *Engine) executeInternalToolCall(ctx context.Context, run *domain.Run, n
 		return finish("", msg)
 	}
 
+	if err := e.validateSpecialistToolCall(ctx, run, node, call); err != nil {
+		outcome.SanitizedArguments = "{}"
+		return deny(err.Error())
+	}
 	if !internalToolAllowsRole(spec.Roles, node.AgentRole) {
 		outcome.SanitizedArguments = e.safeInternalHistoryArgs(ctx, run, call)
 		return deny(fmt.Sprintf("tool %q is not allowed for role %q", call.Name, node.AgentRole))
@@ -752,6 +756,9 @@ func (e *Engine) executeToolCall(ctx context.Context, run *domain.Run, node *dom
 	if err := e.guardBoundary(ctx, run.ID, node.ID); err != nil {
 		return outcome, err
 	}
+	if err := e.validateSpecialistToolCall(ctx, run, node, call); err != nil {
+		return e.denySpecialistRoleTool(ctx, run, node, call.Name, err)
+	}
 	input, err := decodeWorkerNodeInput(node)
 	if err != nil {
 		return outcome, err
@@ -867,6 +874,9 @@ func (e *Engine) executeApprovedToolCallWithState(ctx context.Context, run *doma
 	var outcome agents.ToolCallOutcome
 	if err := e.guardBoundary(ctx, run.ID, node.ID); err != nil {
 		return outcome, err
+	}
+	if err := e.validateSpecialistToolCall(ctx, run, node, call); err != nil {
+		return e.denySpecialistRoleTool(ctx, run, node, call.Name, err)
 	}
 	input, err := decodeWorkerNodeInput(node)
 	if err != nil {
@@ -1781,8 +1791,8 @@ func (e *Engine) validateAndConsumeExternalApproval(ctx context.Context, run *do
 // approval resume, dangling tool-call resolution, tool callback execution and
 // AgentReport -> case item persistence.
 func (e *Engine) executeWorkerNode(ctx context.Context, run *domain.Run, node *domain.Node) error {
-	if !agents.ValidWorkerRole(node.AgentRole) {
-		return e.failNode(ctx, run, node.ID, fmt.Errorf("engine: invalid worker role %q", node.AgentRole))
+	if err := e.validateNodeRoleContext(ctx, run, node); err != nil {
+		return e.failNode(ctx, run, node.ID, err)
 	}
 	if err := e.guardBoundary(ctx, run.ID, node.ID); err != nil {
 		if errors.Is(err, errPaused) || errors.Is(err, errStopped) || errors.Is(err, errWaitingApproval) {

@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -153,6 +154,26 @@ func TestToolCallUnverifiedHostTargetCannotReachPolicyAutoAllow(t *testing.T) {
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "not verified")
 	require.Empty(t, h.tools.snapshot(), "unverified host target must not reach the tool runner")
+}
+
+func TestSpecialistRoleLiveTargetToolCallRejectedBeforeSandbox(t *testing.T) {
+	h := newHarness(t)
+	seedToolCallTopology(t, h)
+	h.seedPolicy(0)
+	h.seedScopeAndRates()
+	h.eng.WorkerRoleContexts = fakeWorkerRoleContextProvider{ctx: WorkerRoleContext{HasLabContext: true, HasREAProvider: true}}
+
+	for _, role := range []string{agents.RoleLabReplay, agents.RoleREAAnalyst} {
+		run, node := newInternalRunNode(h, role)
+		outcome, err := h.eng.executeToolCall(h.ctx, run, node, providers.ToolCall{
+			ID: "call-specialist-live", Name: "http_fetch", Arguments: `{"url":"https://a1.corp.example"}`,
+		}, "nonce", "")
+		require.NoError(t, err, role)
+		require.Equal(t, agents.ToolStatusDenied, outcome.Status, role)
+		require.Contains(t, outcome.Error, "live_target_not_allowed")
+		require.Contains(t, strings.ToLower(outcome.Error), "live target")
+	}
+	require.Empty(t, h.tools.snapshot(), "specialist role live target must not reach sandbox")
 }
 
 func TestApprovedToolCallTopologyErrorDoesNotConsumeApproval(t *testing.T) {

@@ -105,7 +105,7 @@ func TestInteractshPollRegistryMetadataAndValidation(t *testing.T) {
 		}
 		require.True(t, found, role)
 	}
-	for _, role := range []string{"recon", "planner", "reporter", "supervisor", "curator"} {
+	for _, role := range []string{"recon", "planner", "reporter", "supervisor", "curator", agents.RoleLabReplay, agents.RoleREAAnalyst} {
 		for _, listed := range ListInternalTools(role) {
 			require.NotEqual(t, oasttools.ToolName, listed.Name, role)
 		}

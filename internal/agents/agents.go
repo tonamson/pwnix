@@ -1,6 +1,7 @@
 // Package agents implements the LLM-backed agent roles of the RT Research
-// harness: Supervisor, Planner, worker agents (recon/analyst/exploit/verifier)
-// and Reporter. All model calls go through the provider gateway. Untrusted
+// harness: Supervisor, Planner, worker agents (recon/analyst/exploit/verifier
+// plus the lab_replay/rea_analyst specialist roles) and Reporter. All model
+// calls go through the provider gateway. Untrusted
 // content (tool output, case data, target/web data) is wrapped with per-run
 // nonce delimiters and never placed in system prompts, and all model JSON
 // output is parsed strictly (unknown fields and trailing data rejected).
@@ -34,6 +35,14 @@ const (
 	RoleAnalyst    = "analyst"
 	RoleExploit    = "exploit"
 	RoleVerifier   = "verifier"
+	// RoleLabReplay is the isolated lab build/replay specialist worker role.
+	// It requires lab context and must never operate against live target scope
+	// or network; the engine enforces both gates.
+	RoleLabReplay = "lab_replay"
+	// RoleREAAnalyst is the dedicated reverse-engineering specialist worker
+	// role for approved REA/artifact/device evidence. It requires a configured
+	// REA provider and never calls live target exploitation.
+	RoleREAAnalyst = "rea_analyst"
 	RoleReporter   = "reporter"
 	RoleCurator    = "curator"
 	RoleDistiller  = "distiller"
@@ -139,13 +148,15 @@ func (s *Set) newNonce() string {
 // ValidWorkerRole reports whether role is one of the running worker roles.
 func ValidWorkerRole(role string) bool {
 	switch role {
-	case RoleRecon, RoleAnalyst, RoleExploit, RoleVerifier:
+	case RoleRecon, RoleAnalyst, RoleExploit, RoleVerifier, RoleLabReplay, RoleREAAnalyst:
 		return true
 	}
 	return false
 }
 
-func workerRolesList() string { return "recon|analyst|exploit|verifier" }
+func workerRolesList() string {
+	return "recon|analyst|exploit|verifier|lab_replay|rea_analyst"
+}
 
 // KBToolRoles returns the worker roles allowed to call local kb_* tools.
 // Supervisor, planner, reporter and curator are intentionally excluded: the

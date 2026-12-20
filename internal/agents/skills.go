@@ -36,8 +36,8 @@ var roleSkillAllowlist = map[string]struct{}{
 	RoleAnalyst:    {},
 	RoleExploit:    {},
 	RoleVerifier:   {},
-	"lab_replay":   {},
-	"rea_analyst":  {},
+	RoleLabReplay:  {},
+	RoleREAAnalyst: {},
 	RoleReporter:   {},
 	RoleCurator:    {},
 }
@@ -49,8 +49,8 @@ var roleSkillNames = []string{
 	RoleAnalyst,
 	RoleExploit,
 	RoleVerifier,
-	"lab_replay",
-	"rea_analyst",
+	RoleLabReplay,
+	RoleREAAnalyst,
 	RoleReporter,
 	RoleCurator,
 }

@@ -54,7 +54,7 @@ func TestPlannerAndSupervisorRoleVisibility(t *testing.T) {
 		assert.True(t, names[attackkb.ToolKnowledgeAttackSearch], role)
 		assert.True(t, names[attackkb.ToolKnowledgeAttackGet], role)
 	}
-	for _, role := range []string{"reporter", "curator", "assistant"} {
+	for _, role := range []string{"reporter", "curator", "assistant", "lab_replay", "rea_analyst"} {
 		names := namesFor(role)
 		assert.False(t, names[attackkb.ToolKnowledgeAttackSearch], role)
 		assert.False(t, names[attackkb.ToolKnowledgeAttackGet], role)

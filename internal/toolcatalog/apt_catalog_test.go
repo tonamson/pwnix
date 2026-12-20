@@ -151,6 +151,9 @@ func TestAPTManifestAdditiveFieldValidation(t *testing.T) {
 		{"license_note required", func(m *Manifest) { m.LicenseNote = "" }, "license_note"},
 		{"allowed role restricted", func(m *Manifest) { m.AllowedRoles = []string{"supervisor"} }, "allowed_roles"},
 		{"allowed role valid", func(m *Manifest) { m.AllowedRoles = []string{"recon", "analyst", "exploit", "verifier"} }, ""},
+		{"specialist lab_replay rejected for APT manifests", func(m *Manifest) { m.AllowedRoles = []string{"lab_replay"} }, "allowed_roles"},
+		{"specialist rea_analyst rejected for APT manifests", func(m *Manifest) { m.AllowedRoles = []string{"rea_analyst"} }, "allowed_roles"},
+		{"specialist role combined invalid", func(m *Manifest) { m.AllowedRoles = []string{"lab_replay", "exploit"} }, "allowed_roles"},
 		{"critical requires approval flag", func(m *Manifest) {
 			m.Risk = "critical"
 			m.RequiresApproval = false

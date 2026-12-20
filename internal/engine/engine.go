@@ -205,6 +205,10 @@ type Config struct {
 	// SessionOpHandlers registers additive session operations for later
 	// phases without changing the U1 base op semantics.
 	SessionOpHandlers map[string]SessionOpHandler
+	// WorkerRoleContexts resolves specialist role capability contexts
+	// (lab_replay lab context and rea_analyst REA provider). Nil fails closed
+	// for both specialist roles.
+	WorkerRoleContexts WorkerRoleContextProvider
 }
 
 // Engine is the durable run engine.
@@ -266,6 +270,9 @@ type Engine struct {
 	SessionTTL time.Duration
 	// SessionOpHandlers registers additive session operations for later phases.
 	SessionOpHandlers map[string]SessionOpHandler
+	// WorkerRoleContexts resolves specialist role capability contexts; nil
+	// fails closed for lab_replay and rea_analyst.
+	WorkerRoleContexts WorkerRoleContextProvider
 
 	// stateMu serializes run/node durable state transitions (checkpoints,
 	// pause/stop/fail/finalize and control mutations) while parallel node
@@ -350,6 +357,7 @@ func New(cfg Config) *Engine {
 		LogDir:             cfg.LogDir,
 		SessionTTL:         cfg.SessionTTL,
 		SessionOpHandlers:  cfg.SessionOpHandlers,
+		WorkerRoleContexts: cfg.WorkerRoleContexts,
 	}
 	if e.Caps == nil {
 		e.Caps = cfg.CapTracker

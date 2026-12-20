@@ -176,7 +176,20 @@ const workerOutputSchema = `Final answer:
 
 func workerSystemPrompt(role, goal, instructions, successCriteria string) string {
 	core := roleCorePrompt(role) + "\n\n" + fmt.Sprintf(workerTaskContextTemplate, role, orNone(goal), orNone(instructions), orNone(successCriteria))
-	return composedRoleSystemPrompt(role, core, workerOutputSchema)
+	switch role {
+	case RoleLabReplay:
+		// Compose the embedded lab_replay skill with the shared doctrines. The
+		// engine separately fails closed unless lab context exists and rejects
+		// any live target scope/network tool call.
+		return composedRoleSystemPrompt(RoleLabReplay, core, workerOutputSchema)
+	case RoleREAAnalyst:
+		// Compose the embedded rea_analyst skill. The engine separately fails
+		// closed with rea_provider_unavailable when no REA provider/artifact
+		// source is configured and rejects live target tool calls.
+		return composedRoleSystemPrompt(RoleREAAnalyst, core, workerOutputSchema)
+	default:
+		return composedRoleSystemPrompt(role, core, workerOutputSchema)
+	}
 }
 
 func buildWorkerUserMessage(req WorkerRequest, nonce string) string {

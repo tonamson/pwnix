@@ -19,7 +19,8 @@ const (
 // canonicalUsageRoles fixes the order of the overview role breakdown and
 // ensures every built-in agent role is represented even before it has usage.
 var canonicalUsageRoles = []string{
-	"supervisor", "planner", "recon", "analyst", "exploit", "verifier", "reporter", "curator",
+	"supervisor", "planner", "recon", "analyst", "exploit", "verifier",
+	"lab_replay", "rea_analyst", "reporter", "curator",
 }
 
 type usageBreakdownResponse struct {
