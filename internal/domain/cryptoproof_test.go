@@ -219,6 +219,26 @@ func TestCryptoProofEnumsAndStructValidation(t *testing.T) {
 	txe.TxHash = ""
 	require.Error(t, txe.Validate())
 
+	// Tx-evidence verification modes are network-gated: mainnet requires
+	// independent_rpc; shared_node is lab_local only; decode_only is never
+	// accepted for live mainnet.
+	txeMainnet := txe
+	txeMainnet.ID = "txe-mainnet"
+	txeMainnet.TxHash = "0xmainnet"
+	txeMainnet.Network = NetworkMainnet
+	txeMainnet.VerificationMode = VerifySharedNode
+	require.Error(t, txeMainnet.Validate(), "mainnet rejects shared_node")
+	txeMainnet.VerificationMode = VerifyDecodeOnly
+	require.Error(t, txeMainnet.Validate(), "mainnet rejects decode_only")
+	txeMainnet.VerificationMode = VerifyIndependentRPC
+	require.NoError(t, txeMainnet.Validate())
+	txeTestnet := txeMainnet
+	txeTestnet.Network = NetworkTestnet
+	txeTestnet.VerificationMode = VerifySharedNode
+	require.Error(t, txeTestnet.Validate(), "shared_node is lab_local only")
+	txeTestnet.VerificationMode = VerifyIndependentRPC
+	require.NoError(t, txeTestnet.Validate())
+
 	cap := CryptoCapability{
 		ID: "ccap-1", EngagementID: "eng-1", Chain: ChainEVM,
 		Network: NetworkLabLocal, Capability: "rpc",

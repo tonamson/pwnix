@@ -30,6 +30,10 @@ const targetEvidenceInsertCols = `id, engagement_id, run_id, node_id, finding_id
 
 const evidenceAccessLogCols = `id, evidence_id, actor, action, request_hash, created_at`
 
+const evidenceAccessLogSelectCols = `id, evidence_id, actor, action, request_hash, created_at,
+	COALESCE(NULLIF(capture_id,''), evidence_id), COALESCE(purpose,''),
+	COALESCE(allowed,1), COALESCE(reason,''), COALESCE(v5_action,'')`
+
 func nullableID(v string) any {
 	if strings.TrimSpace(v) == "" {
 		return nil
@@ -304,6 +308,16 @@ func (s *Store) prepareEvidenceAccess(entry domain.EvidenceAccessLog, evidenceID
 			return entry, fmt.Errorf("store: evidence access log evidence_id %q does not match %q", entry.EvidenceID, evidenceID)
 		}
 	}
+	if strings.TrimSpace(entry.EvidenceID) == "" && strings.TrimSpace(entry.CaptureID) != "" {
+		entry.EvidenceID = entry.CaptureID
+	}
+	if strings.TrimSpace(entry.CaptureID) == "" && strings.TrimSpace(entry.EvidenceID) != "" {
+		entry.CaptureID = entry.EvidenceID
+	}
+	if strings.TrimSpace(entry.EvidenceID) != "" && strings.TrimSpace(entry.CaptureID) != "" &&
+		entry.EvidenceID != entry.CaptureID {
+		return entry, fmt.Errorf("store: evidence access log capture_id %q does not match evidence_id %q", entry.CaptureID, entry.EvidenceID)
+	}
 	if strings.TrimSpace(entry.ID) == "" {
 		entry.ID = "ea_" + uuid.NewString()
 	}
@@ -336,7 +350,7 @@ func (s *Store) RecordEvidenceAccess(ctx context.Context, entry domain.EvidenceA
 
 func (s *Store) ListEvidenceAccessLog(ctx context.Context, evidenceID string) ([]domain.EvidenceAccessLog, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT `+evidenceAccessLogCols+` FROM evidence_access_log WHERE evidence_id=? ORDER BY created_at, id`, evidenceID)
+		`SELECT `+evidenceAccessLogSelectCols+` FROM evidence_access_log WHERE evidence_id=? ORDER BY created_at, id`, evidenceID)
 	if err != nil {
 		return nil, err
 	}
@@ -345,10 +359,14 @@ func (s *Store) ListEvidenceAccessLog(ctx context.Context, evidenceID string) ([
 	for rows.Next() {
 		var entry domain.EvidenceAccessLog
 		var action, createdAt string
-		if err := rows.Scan(&entry.ID, &entry.EvidenceID, &entry.Actor, &action, &entry.RequestHash, &createdAt); err != nil {
+		var allowed int
+		if err := rows.Scan(&entry.ID, &entry.EvidenceID, &entry.Actor, &action,
+			&entry.RequestHash, &createdAt, &entry.CaptureID, &entry.Purpose,
+			&allowed, &entry.Reason, &entry.V5Action); err != nil {
 			return nil, err
 		}
 		entry.Action = domain.EvidenceAccessAction(action)
+		entry.Allowed = allowed != 0
 		entry.CreatedAt = parseTime(createdAt)
 		out = append(out, entry)
 	}

@@ -113,31 +113,80 @@ var (
 // origin_class=lab_seed. It may also use "promoted_from":"lab_seed".
 const LabSeedPromotionProvenanceKey = "promoted_from_lab_seed"
 
-func isKeyMaterialEvidenceKind(k EvidenceKind) bool {
-	switch CanonicalCryptoEvidenceKind(k) {
-	case EvidenceKindPrivateKey, EvidenceKindMnemonic, EvidenceKindKeystore,
-		EvidenceKindWIF, EvidenceKindSolanaKeypair:
-		return true
-	}
-	return false
-}
-
-func keyFormatEvidenceKind(f KeyFormat) EvidenceKind {
-	switch f {
-	case KeyFormatEVMPrivateKey, KeyFormatBIP32XPRV:
-		return EvidenceKindPrivateKey
-	case KeyFormatEVMKeystore, KeyFormatBitcoinWalletDat:
-		return EvidenceKindKeystore
-	case KeyFormatBIP39Mnemonic:
-		return EvidenceKindMnemonic
-	case KeyFormatBitcoinWIF:
-		return EvidenceKindWIF
-	case KeyFormatSolanaKeypair:
-		return EvidenceKindSolanaKeypair
-	case KeyFormatCTFFlag, KeyFormatProductFlag:
-		return EvidenceKindFlag
-	}
-	return ""
+// allowedEvidenceFormats is the closed kind→format vocabulary. Key-material
+// kinds require their concrete spec §7.1 key formats; generic_secret is only
+// accepted for explicit non-key kinds that do not name a concrete detector
+// format. Unknown/pattern-valid strings (for example kind=flag format=text)
+// are rejected.
+var allowedEvidenceFormats = map[EvidenceKind]map[string]bool{
+	EvidenceKindPrivateKey: {
+		string(KeyFormatEVMPrivateKey): true,
+		string(KeyFormatBIP32XPRV):     true,
+	},
+	EvidenceKindMnemonic: {
+		string(KeyFormatBIP39Mnemonic): true,
+	},
+	EvidenceKindKeystore: {
+		string(KeyFormatEVMKeystore):      true,
+		string(KeyFormatBitcoinWalletDat): true,
+	},
+	EvidenceKindWIF: {
+		string(KeyFormatBitcoinWIF): true,
+	},
+	EvidenceKindSolanaKeypair: {
+		string(KeyFormatSolanaKeypair): true,
+	},
+	EvidenceKindFlag: {
+		string(KeyFormatCTFFlag):     true,
+		string(KeyFormatProductFlag): true,
+	},
+	EvidenceKindCredential: {
+		string(KeyFormatGenericSecret): true,
+		"credential":                   true,
+	},
+	EvidenceKindSessionToken: {
+		string(KeyFormatGenericSecret): true,
+		"session_token":                true,
+	},
+	EvidenceKindDBDump: {
+		"db_dump":  true,
+		"sql_dump": true,
+		"sqlite":   true,
+	},
+	EvidenceKindSourceDump: {
+		"source_dump":    true,
+		"source_archive": true,
+		"archive":        true,
+	},
+	EvidenceKindEnvDump: {
+		"env_dump":                     true,
+		"dotenv":                       true,
+		string(KeyFormatGenericSecret): true,
+	},
+	EvidenceKindMessage: {
+		"message": true,
+		"text":    true,
+		"json":    true,
+	},
+	EvidenceKindWalletBalance: {
+		"wallet_balance": true,
+		"json":           true,
+		"decimal":        true,
+	},
+	EvidenceKindTxProof: {
+		"tx_proof": true,
+		"tx_hash":  true,
+		"receipt":  true,
+		"raw_tx":   true,
+		"json":     true,
+	},
+	EvidenceKindOther: {
+		string(KeyFormatGenericSecret): true,
+		"other":                        true,
+		"text":                         true,
+		"json":                         true,
+		"binary":                       true,
+	},
 }
 
 func validateEvidenceCaptureFormat(kind EvidenceKind, format string) error {
@@ -148,20 +197,9 @@ func validateEvidenceCaptureFormat(kind EvidenceKind, format string) error {
 		return fmt.Errorf("evidence capture format %q is invalid", format)
 	}
 	canonical := CanonicalCryptoEvidenceKind(kind)
-	kf := KeyFormat(format)
-	if isKeyMaterialEvidenceKind(canonical) {
-		if !kf.Valid() {
-			return fmt.Errorf("evidence kind %q requires a known key format, got %q", canonical, format)
-		}
-		if kf == KeyFormatGenericSecret {
-			return nil
-		}
-	}
-	if kf.Valid() && kf != KeyFormatGenericSecret {
-		expected := keyFormatEvidenceKind(kf)
-		if expected != "" && expected != canonical {
-			return fmt.Errorf("evidence kind %q is inconsistent with format %q", canonical, format)
-		}
+	allowed, ok := allowedEvidenceFormats[canonical]
+	if !ok || !allowed[format] {
+		return fmt.Errorf("evidence kind %q is inconsistent with format %q", canonical, format)
 	}
 	return nil
 }

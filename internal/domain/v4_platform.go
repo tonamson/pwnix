@@ -1330,6 +1330,9 @@ func (l EvidenceAccessLog) Validate() error {
 	if err := v4ValidateOptionalID("evidence access log capture_id", l.CaptureID); err != nil {
 		return err
 	}
+	if l.EvidenceID != "" && l.CaptureID != "" && l.EvidenceID != l.CaptureID {
+		return fmt.Errorf("evidence access log capture_id %q does not match evidence_id %q", l.CaptureID, l.EvidenceID)
+	}
 	if err := v4ValidateRequiredText("evidence access log actor", l.Actor, v4MaxNameLen, false); err != nil {
 		return err
 	}

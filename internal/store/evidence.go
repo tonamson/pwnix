@@ -46,9 +46,6 @@ func (s *Store) normalizeEvidenceCaptureForCreate(c domain.EvidenceCapture) doma
 		c.OriginClass = c.Class
 	}
 	c.Kind = domain.CanonicalCryptoEvidenceKind(c.Kind)
-	if strings.TrimSpace(c.Format) == "" {
-		c.Format = string(domain.KeyFormatGenericSecret)
-	}
 	if c.Custody == "" {
 		c.Custody = domain.CustodyCaptured
 	}
@@ -196,8 +193,10 @@ func (s *Store) ListEvidenceCaptures(ctx context.Context, engagementID string) (
 }
 
 // UpdateEvidenceCapturePurge marks a capture purged: raw_readable is cleared,
-// purged_at is set and the V4 storage/reference fields are cleared while
-// metadata, hashes, custody chain and access audit are retained.
+// purged_at is set, V4 storage/key references and vault_ref are cleared, and
+// all non-revoked exemptions for the capture are closed in the same immediate
+// transaction while metadata, hashes, custody chain and access audit are
+// retained.
 func (s *Store) UpdateEvidenceCapturePurge(ctx context.Context, id string, purgedAt ...time.Time) error {
 	now := s.nowUTC()
 	if len(purgedAt) > 0 && !purgedAt[0].IsZero() {
@@ -206,13 +205,18 @@ func (s *Store) UpdateEvidenceCapturePurge(ctx context.Context, id string, purge
 	return s.WithImmediateTx(ctx, func(conn *sql.Conn) error {
 		res, err := conn.ExecContext(ctx,
 			`UPDATE target_evidence SET raw_readable=0, purged_at=?, custody_status='purged',
-				storage_ref='', key_version='', exempt=0, updated_at=? WHERE id=?`,
+				storage_ref='', key_version='', vault_ref='', exempt=0, updated_at=? WHERE id=?`,
 			formatTime(now), formatTime(now), id)
 		if err != nil {
 			return mapConstraintErr(err)
 		}
 		if n, _ := res.RowsAffected(); n == 0 {
 			return ErrNotFound
+		}
+		if _, err := conn.ExecContext(ctx,
+			`UPDATE evidence_exemptions SET revoked_at=? WHERE capture_id=? AND revoked_at=''`,
+			formatTime(now), id); err != nil {
+			return mapConstraintErr(err)
 		}
 		return nil
 	})
@@ -281,6 +285,11 @@ func (s *Store) GetActiveEvidenceExemption(ctx context.Context, captureID, scope
 		`SELECT `+evidenceExemptionCols+` FROM evidence_exemptions
 		 WHERE capture_id=? AND scope=? AND content_sha256=? AND revoked_at=''
 		   AND (expires_at='' OR expires_at > ?)
+		   AND EXISTS (
+		     SELECT 1 FROM target_evidence te
+		     WHERE te.id = evidence_exemptions.capture_id
+		       AND te.purged_at = '' AND te.custody_status <> 'purged'
+		   )
 		 ORDER BY created_at DESC, id DESC LIMIT 1`,
 		captureID, scope, contentSHA256, formatTime(now)))
 	if errors.Is(err, sql.ErrNoRows) {
@@ -393,14 +402,22 @@ func (s *Store) AppendEvidenceCustodyEntry(ctx context.Context, entry domain.Evi
 				ErrConflict, entry.EngagementID, engagementID)
 		}
 		prev := domain.GenesisCustodyHash
-		var lastHash string
+		var lastHash, lastCreatedAt string
 		err = conn.QueryRowContext(ctx,
-			`SELECT hash FROM evidence_custody_entries WHERE capture_id=?
-			 ORDER BY created_at DESC, rowid DESC LIMIT 1`, entry.CaptureID).Scan(&lastHash)
+			`SELECT hash, created_at FROM evidence_custody_entries WHERE capture_id=?
+			 ORDER BY rowid DESC LIMIT 1`, entry.CaptureID).Scan(&lastHash, &lastCreatedAt)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
 		if err == nil {
+			lastTime := parseTime(lastCreatedAt)
+			if lastTime.IsZero() {
+				return fmt.Errorf("%w: stored evidence custody entry has invalid created_at", ErrConflict)
+			}
+			if entry.CreatedAt.Before(lastTime) {
+				return fmt.Errorf("%w: evidence custody entry created_at %s precedes previous entry %s",
+					ErrConflict, entry.CreatedAt.UTC().Format(time.RFC3339Nano), lastTime.UTC().Format(time.RFC3339Nano))
+			}
 			prev = lastHash
 		}
 		entry.HashPrev = prev
@@ -451,8 +468,18 @@ func (s *Store) VerifyEvidenceCustodyChain(ctx context.Context, captureID string
 	if err != nil {
 		return err
 	}
+	if len(entries) == 0 {
+		return fmt.Errorf("evidence custody chain for capture %s is empty", captureID)
+	}
 	prev := domain.GenesisCustodyHash
-	for _, entry := range entries {
+	var prevCreated time.Time
+	for i, entry := range entries {
+		if entry.CreatedAt.IsZero() {
+			return fmt.Errorf("evidence custody chain mismatch for capture %s entry %s: invalid created_at", captureID, entry.ID)
+		}
+		if i > 0 && entry.CreatedAt.Before(prevCreated) {
+			return fmt.Errorf("evidence custody chain mismatch for capture %s entry %s: non-monotonic created_at", captureID, entry.ID)
+		}
 		if entry.HashPrev != prev {
 			return fmt.Errorf("evidence custody chain mismatch for capture %s entry %s: hash_prev does not match previous hash", captureID, entry.ID)
 		}
@@ -461,6 +488,7 @@ func (s *Store) VerifyEvidenceCustodyChain(ctx context.Context, captureID string
 			return fmt.Errorf("evidence custody chain mismatch for capture %s entry %s: hash mismatch", captureID, entry.ID)
 		}
 		prev = entry.Hash
+		prevCreated = entry.CreatedAt
 	}
 	return nil
 }
@@ -469,6 +497,10 @@ func (s *Store) VerifyEvidenceCustodyChain(ctx context.Context, captureID string
 
 const evidenceAccessFullCols = `id, evidence_id, actor, action, request_hash, created_at,
 	capture_id, purpose, allowed, reason, v5_action, detail_json`
+
+const evidenceAccessFullSelectCols = `id, evidence_id, actor, action, request_hash, created_at,
+	COALESCE(NULLIF(capture_id,''), evidence_id), COALESCE(purpose,''),
+	COALESCE(allowed,1), COALESCE(reason,''), COALESCE(v5_action,''), COALESCE(detail_json,'{}')`
 
 // AppendEvidenceAccessLog appends a V5 audit row to the canonical V4
 // evidence_access_log table. V5 logical action names map onto the closed V4
@@ -482,6 +514,10 @@ func (s *Store) AppendEvidenceAccessLog(ctx context.Context, entry domain.Eviden
 	}
 	if strings.TrimSpace(entry.CaptureID) == "" && strings.TrimSpace(entry.EvidenceID) != "" {
 		entry.CaptureID = entry.EvidenceID
+	}
+	if strings.TrimSpace(entry.EvidenceID) != "" && strings.TrimSpace(entry.CaptureID) != "" &&
+		entry.EvidenceID != entry.CaptureID {
+		return fmt.Errorf("store: evidence access log capture_id %q does not match evidence_id %q", entry.CaptureID, entry.EvidenceID)
 	}
 	if !entry.Action.Valid() {
 		if mapped, ok := domain.MapV5EvidenceAccessAction(entry.V5Action); ok {
@@ -508,7 +544,7 @@ func (s *Store) AppendEvidenceAccessLog(ctx context.Context, entry domain.Eviden
 
 func (s *Store) ListEvidenceAccessLogs(ctx context.Context, captureID string) ([]domain.EvidenceAccessLog, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT `+evidenceAccessFullCols+` FROM evidence_access_log
+		`SELECT `+evidenceAccessFullSelectCols+` FROM evidence_access_log
 		 WHERE evidence_id=? OR capture_id=? ORDER BY created_at, id`, captureID, captureID)
 	if err != nil {
 		return nil, err

@@ -33,6 +33,20 @@ func TestCryptoStoreUniquenessAndIdempotency(t *testing.T) {
 	err := st.CreateEvidenceCapture(ctx, cap)
 	require.ErrorIs(t, err, ErrConflict)
 
+	// Omitted/generic_secret formats on key material fail closed in the store
+	// (no silent generic_secret default).
+	noFormatKey := domain.EvidenceCapture{
+		ID: "cap-no-format", EngagementID: eng.ID,
+		Class: domain.SecretClassTargetEvidence, OriginClass: domain.SecretClassTargetEvidence,
+		Kind: domain.EvidenceKindPrivateKey, Source: "config",
+		PlaintextSHA256: hashA, CiphertextSHA256: hashB,
+		SizeBytes: 1, RawReadable: true, CapturedAt: now,
+	}
+	require.Error(t, st.CreateEvidenceCapture(ctx, noFormatKey), "omitted key format must be rejected")
+	noFormatKey.ID = "cap-generic-key"
+	noFormatKey.Format = string(domain.KeyFormatGenericSecret)
+	require.Error(t, st.CreateEvidenceCapture(ctx, noFormatKey), "key material must not accept generic_secret")
+
 	// Config: 32-byte salt CHECK and upsert semantics.
 	cfg := domain.CryptoProofConfig{
 		EngagementID: eng.ID, FingerprintSalt: []byte(strings.Repeat("s", 32)),

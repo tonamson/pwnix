@@ -956,6 +956,12 @@ func (e CryptoTxEvidence) Validate() error {
 	if !e.VerificationMode.Valid() {
 		return fmt.Errorf("unknown crypto tx evidence verification_mode %q", e.VerificationMode)
 	}
+	if e.VerificationMode == VerifySharedNode && e.Network != NetworkLabLocal {
+		return fmt.Errorf("shared_node verification is only permitted for lab_local, got %q", e.Network)
+	}
+	if e.Network == NetworkMainnet && e.VerificationMode != VerifyIndependentRPC {
+		return fmt.Errorf("live mainnet tx evidence requires independent_rpc verification_mode, got %q", e.VerificationMode)
+	}
 	if err := v4ValidateRequiredText("crypto tx evidence verifier_actor", e.VerifierActor, v4MaxNameLen, false); err != nil {
 		return err
 	}

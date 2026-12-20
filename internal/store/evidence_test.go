@@ -167,7 +167,7 @@ func TestEvidenceStoreUniquenessCustodyExemptionAccess(t *testing.T) {
 		ID: "cap-1", EngagementID: eng.ID,
 		Class: domain.SecretClassTargetEvidence, OriginClass: domain.SecretClassTargetEvidence,
 		Kind: domain.EvidenceKindPrivateKey, Format: "evm_private_key",
-		Source: "config", ArtifactID: "art-1",
+		Source: "config", ArtifactID: "art-1", VaultRef: "vault://cred/cap-1",
 		PlaintextSHA256: hashA, CiphertextSHA256: hashB,
 		SizeBytes: 1, MaskedPreview: "0x…", RawReadable: true, CapturedAt: now,
 	}
@@ -185,6 +185,7 @@ func TestEvidenceStoreUniquenessCustodyExemptionAccess(t *testing.T) {
 	require.Equal(t, "art-1", got.ArtifactID)
 	require.Equal(t, hashA, got.PlaintextSHA256)
 	require.Equal(t, hashB, got.CiphertextSHA256)
+	require.Equal(t, "vault://cred/cap-1", got.VaultRef)
 	require.True(t, got.RawReadable)
 	require.Equal(t, domain.CustodyCaptured, got.Custody)
 	require.True(t, got.Exempt)
@@ -277,7 +278,10 @@ func TestEvidenceStoreUniquenessCustodyExemptionAccess(t *testing.T) {
 	require.NoError(t, err)
 	require.NotEqual(t, ex.ID, active2.ID)
 
-	// Custody hash chain: append, list, verify and tamper fail-closed.
+	// Custody hash chain: empty fails closed, append/list/verify, backward
+	// timestamps are rejected, and tamper fails closed.
+	require.Error(t, st.VerifyEvidenceCustodyChain(ctx, cap.ID), "empty custody chain must fail closed")
+	require.ErrorIs(t, st.VerifyEvidenceCustodyChain(ctx, "missing"), ErrNotFound)
 	require.NoError(t, st.AppendEvidenceCustodyEntry(ctx, domain.EvidenceCustodyEntry{
 		EngagementID: eng.ID, CaptureID: cap.ID, Action: domain.EvidenceCustodyCaptured,
 		Actor: "op-1", ArtifactID: "art-1", ArtifactSHA256: hashB, CreatedAt: now,
@@ -293,6 +297,15 @@ func TestEvidenceStoreUniquenessCustodyExemptionAccess(t *testing.T) {
 	require.Equal(t, domain.GenesisCustodyHash, entries[0].HashPrev)
 	require.Equal(t, entries[0].Hash, entries[1].HashPrev)
 	require.Equal(t, domain.EvidenceCustodyHash(entries[1].HashPrev, domain.EvidenceCustodySealed, cap.ID, hashB, now.Add(time.Second)), entries[1].Hash)
+	require.NoError(t, st.VerifyEvidenceCustodyChain(ctx, cap.ID))
+	require.ErrorIs(t, st.AppendEvidenceCustodyEntry(ctx, domain.EvidenceCustodyEntry{
+		EngagementID: eng.ID, CaptureID: cap.ID, Action: domain.EvidenceCustodyAccessed,
+		Actor: "op-1", ArtifactID: "art-1", ArtifactSHA256: hashB,
+		CreatedAt: now.Add(-time.Minute),
+	}), ErrConflict, "non-monotonic custody timestamp must be rejected")
+	entriesAfterReject, err := st.ListEvidenceCustodyEntries(ctx, cap.ID)
+	require.NoError(t, err)
+	require.Len(t, entriesAfterReject, 2)
 	require.NoError(t, st.VerifyEvidenceCustodyChain(ctx, cap.ID))
 	require.ErrorIs(t, st.AppendEvidenceCustodyEntry(ctx, domain.EvidenceCustodyEntry{
 		EngagementID: eng.ID, CaptureID: "missing", Action: domain.EvidenceCustodyCaptured,
@@ -333,19 +346,72 @@ func TestEvidenceStoreUniquenessCustodyExemptionAccess(t *testing.T) {
 	require.Error(t, st.AppendEvidenceAccessLog(ctx, domain.EvidenceAccessLog{
 		CaptureID: cap.ID, Actor: "op-1", Action: "bogus_action", CreatedAt: now,
 	}))
+
+	// V4 RecordEvidenceAccess accepts a capture_id-only caller by populating
+	// evidence_id cleanly (no FK failure), and legacy V4 rows list Allowed=true
+	// through both V4 and V5 list methods while V5 denied rows stay false.
+	require.NoError(t, st.RecordEvidenceAccess(ctx, domain.EvidenceAccessLog{
+		CaptureID: cap.ID, Actor: "v4-op", Action: domain.EvidenceAccessRead,
+		CreatedAt: now.Add(2 * time.Second),
+	}))
 	v4Logs, err := st.ListEvidenceAccessLog(ctx, cap.ID)
 	require.NoError(t, err)
-	require.Len(t, v4Logs, 2)
+	require.Len(t, v4Logs, 3)
 	require.Equal(t, "op-1", v4Logs[0].Actor)
+	require.True(t, v4Logs[0].Allowed)
+	require.False(t, v4Logs[1].Allowed)
+	require.Equal(t, "v4-op", v4Logs[2].Actor)
+	require.True(t, v4Logs[2].Allowed)
+	require.Equal(t, cap.ID, v4Logs[2].EvidenceID)
+	require.Equal(t, cap.ID, v4Logs[2].CaptureID)
+	logs, err = st.ListEvidenceAccessLogs(ctx, cap.ID)
+	require.NoError(t, err)
+	require.Len(t, logs, 3)
+	require.True(t, logs[2].Allowed)
+	require.Equal(t, cap.ID, logs[2].CaptureID)
 
-	// Purge clears raw readability and V4 storage refs, retains metadata/hashes.
-	require.NoError(t, st.UpdateEvidenceCapturePurge(ctx, cap.ID, now.Add(4*time.Minute)))
+	// Defense in depth: an exemption lookup fails closed when the capture row is
+	// already purged even if the exemption itself was not revoked by the purge
+	// call. Simulate a pre-existing purged capture directly in SQL.
+	exPromo := domain.EvidenceExemption{
+		ID: "ex-promo", CaptureID: promoted.ID, ContentSHA256: hashA,
+		Scope: domain.EvidenceScopeReport, Reason: "report", ApprovedBy: "op-1",
+		ApprovedAt: now, CreatedAt: now,
+	}
+	require.NoError(t, st.CreateEvidenceExemption(ctx, exPromo))
+	_, err = st.GetActiveEvidenceExemption(ctx, promoted.ID, domain.EvidenceScopeReport, hashA, now.Add(time.Minute))
+	require.NoError(t, err)
+	_, err = st.DB().ExecContext(ctx,
+		`UPDATE target_evidence SET purged_at=?, custody_status='purged' WHERE id=?`,
+		formatTime(now.Add(5*time.Minute)), promoted.ID)
+	require.NoError(t, err)
+	_, err = st.GetActiveEvidenceExemption(ctx, promoted.ID, domain.EvidenceScopeReport, hashA, now.Add(time.Minute))
+	require.ErrorIs(t, err, ErrNotFound, "purged capture must fail exemption lookup closed")
+
+	// Purge clears raw readability, V4 storage refs and vault_ref, revokes
+	// active exemptions transactionally, and retains metadata/hashes/audit.
+	purgeAt := now.Add(4 * time.Minute)
+	require.NoError(t, st.UpdateEvidenceCapturePurge(ctx, cap.ID, purgeAt))
 	purged, err := st.GetEvidenceCapture(ctx, cap.ID)
 	require.NoError(t, err)
 	require.False(t, purged.RawReadable)
 	require.Equal(t, domain.CustodyPurged, purged.Custody)
-	require.True(t, now.Add(4*time.Minute).Equal(purged.PurgedAt))
+	require.True(t, purgeAt.Equal(purged.PurgedAt))
+	require.Empty(t, purged.VaultRef, "purge must clear vault_ref")
 	require.Equal(t, hashA, purged.PlaintextSHA256)
 	require.Equal(t, hashB, purged.CiphertextSHA256)
+	_, err = st.GetActiveEvidenceExemption(ctx, cap.ID, domain.EvidenceScopeUI, hashA, purgeAt)
+	require.ErrorIs(t, err, ErrNotFound, "purge revokes active exemptions")
+	exemptionsAfterPurge, err := st.ListEvidenceExemptions(ctx, cap.ID)
+	require.NoError(t, err)
+	require.Len(t, exemptionsAfterPurge, 2)
+	for _, row := range exemptionsAfterPurge {
+		require.False(t, row.RevokedAt.IsZero(), "all exemptions for purged capture must be revoked")
+	}
+	for _, row := range exemptionsAfterPurge {
+		if row.ID == active2.ID {
+			require.True(t, purgeAt.Equal(row.RevokedAt), "active exemption revoked at purge time")
+		}
+	}
 	require.ErrorIs(t, st.UpdateEvidenceCapturePurge(ctx, "missing", now), ErrNotFound)
 }

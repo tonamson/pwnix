@@ -111,12 +111,68 @@ func TestEvidenceCaptureValidationAndClasses(t *testing.T) {
 	require.Error(t, bad.Validate())
 	bad.Format = "evm_keystore"
 	require.Error(t, bad.Validate())
+	bad.Format = string(KeyFormatGenericSecret)
+	require.Error(t, bad.Validate(), "key material kinds must not use generic_secret")
+	bad.Format = ""
+	require.Error(t, bad.Validate(), "key material kinds require an explicit concrete format")
 	bad = c
 	bad.Class = SecretClassTargetEvidence
 	bad.OriginClass = SecretClassTargetEvidence
 	bad.Kind = EvidenceKindScreenshot
 	bad.Format = "generic_secret"
 	require.Error(t, bad.Validate())
+
+	// Concrete key formats are accepted only for their matching key kind.
+	keyFormats := []struct {
+		kind   EvidenceKind
+		format KeyFormat
+	}{
+		{EvidenceKindPrivateKey, KeyFormatEVMPrivateKey},
+		{EvidenceKindPrivateKey, KeyFormatBIP32XPRV},
+		{EvidenceKindMnemonic, KeyFormatBIP39Mnemonic},
+		{EvidenceKindKeystore, KeyFormatEVMKeystore},
+		{EvidenceKindKeystore, KeyFormatBitcoinWalletDat},
+		{EvidenceKindWIF, KeyFormatBitcoinWIF},
+		{EvidenceKindSolanaKeypair, KeyFormatSolanaKeypair},
+	}
+	for _, tc := range keyFormats {
+		valid := c
+		valid.Class = SecretClassTargetEvidence
+		valid.OriginClass = SecretClassTargetEvidence
+		valid.Kind = tc.kind
+		valid.Format = string(tc.format)
+		require.NoError(t, valid.Validate(), "%s/%s", tc.kind, tc.format)
+	}
+	// Non-key kinds use their closed kind→format vocabulary: flags reject
+	// arbitrary pattern-valid strings, while explicit non-key formats work.
+	flag := c
+	flag.Class = SecretClassTargetEvidence
+	flag.OriginClass = SecretClassTargetEvidence
+	flag.Kind = EvidenceKindFlag
+	flag.Format = "text"
+	require.Error(t, flag.Validate())
+	flag.Format = string(KeyFormatCTFFlag)
+	require.NoError(t, flag.Validate())
+	flag.Format = string(KeyFormatProductFlag)
+	require.NoError(t, flag.Validate())
+	flag.Format = string(KeyFormatGenericSecret)
+	require.Error(t, flag.Validate())
+	cred := c
+	cred.Class = SecretClassTargetEvidence
+	cred.OriginClass = SecretClassTargetEvidence
+	cred.Kind = EvidenceKindCredential
+	cred.Format = string(KeyFormatGenericSecret)
+	require.NoError(t, cred.Validate())
+	cred.Format = "text"
+	require.Error(t, cred.Validate())
+	msg := c
+	msg.Class = SecretClassTargetEvidence
+	msg.OriginClass = SecretClassTargetEvidence
+	msg.Kind = EvidenceKindMessage
+	msg.Format = "json"
+	require.NoError(t, msg.Validate())
+	msg.Format = "bip39_mnemonic"
+	require.Error(t, msg.Validate())
 	bad = c
 	bad.Class = SecretClassTargetEvidence
 	bad.OriginClass = SecretClassTargetEvidence
@@ -182,6 +238,13 @@ func TestEvidenceKindMappingAndAccessHelpers(t *testing.T) {
 	mappedLog.V5Action = "read_raw"
 	mappedLog.Purpose = "bogus"
 	require.Error(t, mappedLog.Validate())
+	captureOnly := logEntry
+	captureOnly.EvidenceID = ""
+	require.NoError(t, captureOnly.Validate(), "capture_id-only log entry validates; stores populate evidence_id")
+	mismatch := logEntry
+	mismatch.EvidenceID = "cap-1"
+	mismatch.CaptureID = "cap-other"
+	require.Error(t, mismatch.Validate(), "evidence_id/capture_id mismatch is rejected")
 
 	// Exemptions fail closed on expiry/revocation and validate bindings.
 	ex := EvidenceExemption{
