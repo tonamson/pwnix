@@ -1,6 +1,6 @@
 # Pwnix V5 — Maximum-Damage Impact Proof for Private Keys, Flags & Crypto Wallet Sweep Implementation Plan
 
-> **Status (2026-12-21):** Base `main@622b614` has V4 **COMPLETE / ACCEPTED 16/16 / CLOSED**. V5 Tasks 1–5 **ACCEPTED/merged** (Task 1 `16bb269`+`e2f7476`; Task 2 `dca1a03`+`4cda3d0` migration `00026_v5_crypto_impact.sql`; Task 3 `3fbb220`+ fixes `2f2ddec`/`c66d07d`/`a47373f`; Task 4 `f4cce99`+`26d477c`; Task 5 `e0845a7`+ fixes `44edd9d`/`108aa9e`). Task 6 lazy crypto lab chains/fixture/compose/config **ACCEPTED/merged** (`8097010`; reviewer APPROVED session `ses_d6aa2402affeus9ITQ4U0vy7go`, 2026-12-21; gated nested-dind EVM/Solana/Bitcoin provision/scan/inspect PASS, Hardhat capability_unavailable skip; full all-token sweep/verify deferred to Task 7). Latest applied migration `00026_v5_crypto_impact.sql`; next free `00027`. Final counts after Task 6 merge: **299 total / 129 done / 170 remaining** (V5 6/14). **Tasks 7–14 remaining.**
+> **Status (2026-12-21):** Base `main@622b614` has V4 **COMPLETE / ACCEPTED 16/16 / CLOSED**. V5 Tasks 1–5 **ACCEPTED/merged** (Task 1 `16bb269`+`e2f7476`; Task 2 `dca1a03`+`4cda3d0` migration `00026_v5_crypto_impact.sql`; Task 3 `3fbb220`+ fixes `2f2ddec`/`c66d07d`/`a47373f`; Task 4 `f4cce99`+`26d477c`; Task 5 `e0845a7`+ fixes `44edd9d`/`108aa9e`). Task 6 lazy lab chains/fixture/compose/config **ACCEPTED/merged** (`8097010`, docs sync `2fdfa2e`). Task 7 intent-bound sweep planner/signing/broadcast/verifier **ACCEPTED/merged** (`e794ade` + fix `27fee4e`; reviewer APPROVED session `ses_d6a656967ffesi4iCMin5roVzi`, 2026-12-21). Task 8 two-key approvals/crypto policy caps/custody/live gate **in independent review** (`da0562f` on task/v5-t8 rebased main; pending). Latest applied migration `00026_v5_crypto_impact.sql`; next free `00027`. Final counts after Task 7 merge: **299 total / 130 done / 169 remaining** (V5 7/14). **Tasks 8–14 remaining.**
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers/subagent-driven-development (recommended) or superpowers/executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
@@ -419,6 +419,8 @@ Add gated `TestLabSolanaEndToEndSweep`, `TestLabBitcoinEndToEndSweep`, `TestLabH
 
 ### Task 7: Sweep planner, deterministic signing, broadcast, idempotency and evidence
 
+**Status: DONE & reviewer APPROVED — merged on `main` `e794ade` + fix `27fee4e` (reviewer session `ses_d6a656967ffesi4iCMin5roVzi`, 2026-12-21); no migration edits (`00026` latest, next free `00027`). Review-fix commits fixed Bitcoin >200-input batch asset fingerprints and bounds, Solana blockHeight-based receipt confirmations (skipped-slot safe), Bitcoin external-destination balances via listunspent/scantxoutset/tx-output fallback, Bitcoin `-txindex=1` + mempool/unconfirmed ErrReceiptNotFound keeping broadcast, Solana decoder instruction binding rejects unbound ATA-create/CloseAccount; EVM legacy gas fallback test added.**
+
 **Files:**
 - Modify: `internal/impactproof/contracts.go` (+test) to add the sweep/sign/broadcast half; never redeclare inspection types from Task 5
 - Create: `internal/impactproof/service.go`, `internal/impactproof/state.go`, `internal/impactproof/sweep.go`, `internal/impactproof/verify.go`, `internal/impactproof/caps.go`
@@ -453,7 +455,7 @@ func (e *Executor) Verify(ctx, proofID string) (VerificationResult, error)
 - `intent_hash = sha256("rt-crypto-intent-v1\n" + canonical_json(intent))`; `plan_hash` deterministic JSON; `idempotency_key` per asset.
 
 **Steps:**
-- [ ] **Step 1: Write failing tests**:
+- [x] **Step 1: Write failing tests**:
 ```go
 func TestSweepPlansAllTokensAndFees(t *testing.T) {
     ex, st, eng := newSweepExecutor(t)
@@ -475,10 +477,10 @@ func TestBroadcastRetriesSameBytesAndRejectsDoubleSpend(t *testing.T) {
 }
 ```
 Add: `TestDryRunNeverBroadcasts`, `TestFeeCapRejected`, `TestSimulationFailureSkipsToken`, `TestEVMNonceConflict`, `TestSolanaExpiredBlockhashResignSameIntent`, `TestBitcoinUTXOSelection/Fee`, `TestVerifierDecodeAndReceiptMismatch`, `TestNoFakeTxHashWithoutBroadcast`, `TestAllTokensLocalFork` (fake chain state: 3 tokens+native fully swept), `TestUnsupportedTokenSkip`.
-- [ ] **Step 2: Run failing:** `docker compose run --rm gotool sh -c 'go test ./internal/impactproof ./internal/cryptoproof -run "TestSweep|TestBroadcast|TestDryRun|TestFeeCap|TestNonce|TestVerifier|TestNoFake|TestAllTokens" -count=1'` → FAIL.
-- [ ] **Step 3: Implement** canonical intent/plan JSON (sorted keys, integer atomic strings), cap validation, EVM/Solana/Bitcoin plan/sign/broadcast/receipt, deterministic signing, same-bytes retry, idempotency/nonce reservation via store, dry-run/sign-only, evidence capture of signed tx/tx receipt/before/after balances with `SecretClassTargetEvidence`, verifier decode + separate RPC mode, skip reasons, no fake tx hash.
-- [ ] **Step 4: Verify:** `docker compose run --rm gotool sh -c 'go test ./internal/impactproof ./internal/cryptoproof/... -count=1 && go vet ./... && test -z "$(gofmt -l .)"'` → PASS.
-- [ ] **Step 5: Commit:** `git add internal/impactproof internal/cryptoproof && git commit -m "feat(v5): add intent-bound sweep planner signing and verifier"`.
+- [x] **Step 2: Run failing:** `docker compose run --rm gotool sh -c 'go test ./internal/impactproof ./internal/cryptoproof -run "TestSweep|TestBroadcast|TestDryRun|TestFeeCap|TestNonce|TestVerifier|TestNoFake|TestAllTokens" -count=1'` → FAIL.
+- [x] **Step 3: Implement** canonical intent/plan JSON (sorted keys, integer atomic strings), cap validation, EVM/Solana/Bitcoin plan/sign/broadcast/receipt, deterministic signing, same-bytes retry, idempotency/nonce reservation via store, dry-run/sign-only, evidence capture of signed tx/tx receipt/before/after balances with `SecretClassTargetEvidence`, verifier decode + separate RPC mode, skip reasons, no fake tx hash.
+- [x] **Step 4: Verify:** `docker compose run --rm gotool sh -c 'go test ./internal/impactproof ./internal/cryptoproof/... -count=1 && go vet ./... && test -z "$(gofmt -l .)"'` → PASS.
+- [x] **Step 5: Commit:** `git add internal/impactproof internal/cryptoproof && git commit -m "feat(v5): add intent-bound sweep planner signing and verifier"`.
 
 ---
 
