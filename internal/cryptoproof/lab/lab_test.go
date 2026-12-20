@@ -498,6 +498,14 @@ func hasResourceCaps(svc map[string]any) bool {
 	return mem && cpu && pids
 }
 
+func TestBitcoinLabSpecEnablesTxIndex(t *testing.T) {
+	spec := bitcoinContainerSpec("crypto-lab-net-test", "10.0.0.2", "user", "pass", map[string]string{})
+	require.Contains(t, spec.Cmd, "-txindex=1", "bitcoind must enable txindex so confirmed getrawtransaction receipts work")
+	data, err := os.ReadFile(filepath.Join("..", "..", "..", "compose.yaml"))
+	require.NoError(t, err)
+	require.Contains(t, string(data), "-txindex=1", "compose crypto-lab-bitcoin must enable txindex")
+}
+
 func TestLabIsolationNoEgress(t *testing.T) {
 	data, err := os.ReadFile(filepath.Join("..", "..", "..", "compose.yaml"))
 	require.NoError(t, err)

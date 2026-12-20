@@ -192,7 +192,14 @@ func validateDecodedForItem(plan *domain.CryptoSweepPlan, doc planDocument, item
 	if !addressEqual(chain, decoded.Destination, plan.DestinationAddress) {
 		return fmt.Errorf("%w: decoded tx destination does not match approved destination", ErrIntentMismatch)
 	}
-	if decoded.AssetKind != item.AssetKind || !assetEqual(chain, item.AssetKind, decoded.AssetID, item.AssetID) {
+	assetMatches := decoded.AssetKind == item.AssetKind && assetEqual(chain, item.AssetKind, decoded.AssetID, item.AssetID)
+	if !assetMatches && chain == ChainBitcoin && item.AssetKind == AssetBTCUTXO && item.AssetID == "" && strings.HasPrefix(decoded.AssetID, "batch:") {
+		// Single-batch Bitcoin plan items use an empty asset_id; the decoder
+		// returns the deterministic input-outpoint fingerprint so batched
+		// multi-tx plans can match exact batch asset_id values.
+		assetMatches = true
+	}
+	if !assetMatches {
 		return fmt.Errorf("%w: decoded tx asset does not match plan item", ErrIntentMismatch)
 	}
 	if decoded.AmountAtomic != item.AmountAtomic {

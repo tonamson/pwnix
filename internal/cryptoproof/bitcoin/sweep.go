@@ -3,6 +3,7 @@ package bitcoin
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -281,11 +282,34 @@ func (a *Adapter) resolveFeeRate(ctx context.Context, rpc cryptoproof.JSONRPC, s
 	return rate, nil
 }
 
-func btcBatchAssetID(batch, total int) string {
-	if total <= 1 {
+// btcBatchFingerprint derives a deterministic asset_id from the exact sorted
+// input outpoint set of a batch. DecodeRawTransaction can recompute the same
+// fingerprint from the signed transaction without any plan/RPC context, so
+// batched (>200 UTXO) plans validate consistently at sign, broadcast and
+// verify time.
+func btcBatchFingerprint(batch []btcUTXO) string {
+	sorted := append([]btcUTXO(nil), batch...)
+	sort.Slice(sorted, func(i, j int) bool {
+		if !strings.EqualFold(sorted[i].TxID, sorted[j].TxID) {
+			return strings.ToLower(sorted[i].TxID) < strings.ToLower(sorted[j].TxID)
+		}
+		return sorted[i].Vout < sorted[j].Vout
+	})
+	h := sha256.New()
+	for _, u := range sorted {
+		_, _ = h.Write([]byte(strings.ToLower(u.TxID)))
+		_, _ = h.Write([]byte{':'})
+		_, _ = h.Write([]byte(strconv.FormatUint(uint64(u.Vout), 10)))
+		_, _ = h.Write([]byte{'\n'})
+	}
+	return "batch:" + hex.EncodeToString(h.Sum(nil))
+}
+
+func btcBatchAssetID(batch []btcUTXO, totalBatches int) string {
+	if totalBatches <= 1 {
 		return ""
 	}
-	return fmt.Sprintf("batch:%04d", batch)
+	return btcBatchFingerprint(batch)
 }
 
 func splitBTCBatches(utxos []btcUTXO) [][]btcUTXO {
@@ -303,29 +327,33 @@ func splitBTCBatches(utxos []btcUTXO) [][]btcUTXO {
 	return batches
 }
 
-func selectBTCBatch(utxos []btcUTXO, assetID string, totalBatches int) ([]btcUTXO, error) {
+func selectBTCBatch(batches [][]btcUTXO, assetID string) ([]btcUTXO, error) {
+	if len(batches) == 0 {
+		return nil, fmt.Errorf("%w: no UTXOs available", impactproof.ErrIntentMismatch)
+	}
 	if assetID == "" {
-		if len(utxos) == 0 {
-			return nil, fmt.Errorf("%w: no UTXOs available", impactproof.ErrIntentMismatch)
+		if len(batches) != 1 {
+			return nil, fmt.Errorf("%w: batched bitcoin plan requires batch asset id", impactproof.ErrIntentMismatch)
 		}
-		return utxos, nil
+		return batches[0], nil
 	}
 	if !strings.HasPrefix(assetID, "batch:") {
 		return nil, fmt.Errorf("%w: invalid bitcoin batch asset id", impactproof.ErrIntentMismatch)
 	}
-	idx, err := strconv.Atoi(strings.TrimPrefix(assetID, "batch:"))
-	if err != nil || idx < 0 || idx >= totalBatches {
-		return nil, fmt.Errorf("%w: bitcoin batch index out of range", impactproof.ErrIntentMismatch)
+	for _, batch := range batches {
+		if btcBatchFingerprint(batch) == assetID {
+			return batch, nil
+		}
 	}
-	start := idx * maxBitcoinInputsPerTx
-	end := start + maxBitcoinInputsPerTx
-	if start >= len(utxos) {
-		return nil, fmt.Errorf("%w: bitcoin batch is empty", impactproof.ErrIntentMismatch)
+	return nil, fmt.Errorf("%w: bitcoin batch asset id does not match available UTXOs", impactproof.ErrIntentMismatch)
+}
+
+func btcBatchFingerprintForTx(tx *wire.MsgTx) string {
+	inputs := make([]btcUTXO, 0, len(tx.TxIn))
+	for _, in := range tx.TxIn {
+		inputs = append(inputs, btcUTXO{TxID: in.PreviousOutPoint.Hash.String(), Vout: in.PreviousOutPoint.Index})
 	}
-	if end > len(utxos) {
-		end = len(utxos)
-	}
-	return utxos[start:end], nil
+	return btcBatchFingerprint(inputs)
 }
 
 // PlanSweep deterministically sorts UTXOs by txid/vout, spends all supported
@@ -403,20 +431,18 @@ func (a *Adapter) PlanSweep(ctx context.Context, req impactproof.SweepRequest) (
 	if err != nil {
 		return zero, err
 	}
-	_, fromSegwit := destAddr.(*btcutil.AddressWitnessPubKeyHash)
 	// Determine source address type for input vsize estimation.
 	srcAddr, serr := btcutil.DecodeAddress(req.Snapshot.Address, params)
 	if serr != nil {
 		return zero, fmt.Errorf("bitcoin: invalid source address")
 	}
 	_, sourceSegwit := srcAddr.(*btcutil.AddressWitnessPubKeyHash)
-	_ = fromSegwit
 	dust := bitcoinDustThreshold(destAddr)
 	batches := splitBTCBatches(utxos)
 	items := make([]impactproof.PlanItem, 0, len(batches))
 	totalAll := new(big.Int)
 	feeAll := new(big.Int)
-	for i, batch := range batches {
+	for _, batch := range batches {
 		batchTotal := int64(0)
 		for _, u := range batch {
 			batchTotal += u.AmountSats
@@ -428,7 +454,7 @@ func (a *Adapter) PlanSweep(ctx context.Context, req impactproof.SweepRequest) (
 		if ferr != nil {
 			return zero, ferr
 		}
-		assetID := btcBatchAssetID(i, len(batches))
+		assetID := btcBatchAssetID(batch, len(batches))
 		if !feeBig.IsInt64() {
 			return zero, fmt.Errorf("%w: bitcoin fee overflows", impactproof.ErrFeeCapExceeded)
 		}
@@ -574,12 +600,9 @@ func (a *Adapter) Sign(ctx context.Context, plan impactproof.SweepPlan, material
 		return zero, fmt.Errorf("%w: %v", impactproof.ErrInspectionIncomplete, err)
 	}
 	batches := splitBTCBatches(utxos)
-	batch, err := selectBTCBatch(utxos, item.AssetID, len(batches))
+	batch, err := selectBTCBatch(batches, item.AssetID)
 	if err != nil {
 		return zero, err
-	}
-	if item.AssetID == "" && len(batches) > 1 {
-		return zero, fmt.Errorf("%w: bitcoin plan requires explicit batch asset ids", impactproof.ErrIntentMismatch)
 	}
 	batchTotal := int64(0)
 	for _, u := range batch {
@@ -720,6 +743,9 @@ func (a *Adapter) DecodeRawTransaction(ctx context.Context, network impactproof.
 	if len(tx.TxIn) == 0 || len(tx.TxOut) != 1 {
 		return zero, fmt.Errorf("%w: bitcoin sweep must have inputs and exactly one destination output", impactproof.ErrArbitraryCall)
 	}
+	if len(tx.TxIn) > maxBitcoinInputsPerTx {
+		return zero, fmt.Errorf("%w: bitcoin transaction exceeds %d input bound", impactproof.ErrArbitraryCall, maxBitcoinInputsPerTx)
+	}
 	for _, txIn := range tx.TxIn {
 		if txIn.Sequence < rbfDisabledMinSeq {
 			return zero, fmt.Errorf("%w: RBF-signalling inputs are not permitted", impactproof.ErrArbitraryCall)
@@ -753,7 +779,7 @@ func (a *Adapter) DecodeRawTransaction(ctx context.Context, network impactproof.
 		To:           dest,
 		Destination:  dest,
 		AssetKind:    impactproof.AssetBTCUTXO,
-		AssetID:      "",
+		AssetID:      btcBatchFingerprintForTx(&tx),
 		AmountAtomic: strconv.FormatInt(out.Value, 10),
 		FeeAtomic:    "",
 		Method:       "utxo_spend",
@@ -859,9 +885,8 @@ func fetchBitcoinReceiptRaw(ctx context.Context, rpc cryptoproof.JSONRPC, txid s
 	if err := json.Unmarshal(raw, &obj); err != nil {
 		return zero, nil, fmt.Errorf("bitcoin: malformed getrawtransaction response")
 	}
-	if !strings.EqualFold(obj.TxID, txid) || strings.TrimSpace(obj.Hex) == "" || strings.TrimSpace(obj.BlockHash) == "" ||
-		obj.Confirmations == nil || *obj.Confirmations <= 0 {
-		return zero, nil, fmt.Errorf("bitcoin: receipt is missing required fields")
+	if !strings.EqualFold(obj.TxID, txid) || strings.TrimSpace(obj.Hex) == "" {
+		return zero, nil, fmt.Errorf("bitcoin: receipt is missing txid/hex")
 	}
 	rawTx, err := hex.DecodeString(obj.Hex)
 	if err != nil {
@@ -873,6 +898,13 @@ func fetchBitcoinReceiptRaw(ctx context.Context, rpc cryptoproof.JSONRPC, txid s
 	}
 	if !strings.EqualFold(tx.TxHash().String(), txid) {
 		return zero, nil, fmt.Errorf("bitcoin: receipt txid does not match transaction")
+	}
+	// Mempool/unconfirmed transactions returned by getrawtransaction(txid,true)
+	// have no blockhash/confirmations; they are not receipts yet. Return
+	// ErrReceiptNotFound so verification keeps status broadcast rather than
+	// turning an unconfirmed tx into a hard verifier RPC error.
+	if strings.TrimSpace(obj.BlockHash) == "" || obj.Confirmations == nil || *obj.Confirmations <= 0 {
+		return zero, nil, fmt.Errorf("%w: bitcoin transaction is unconfirmed", impactproof.ErrReceiptNotFound)
 	}
 	height := int64(0)
 	if obj.Height != nil {
@@ -964,6 +996,115 @@ func listUnspentTotal(ctx context.Context, rpc cryptoproof.JSONRPC, address stri
 	return total.String(), raw, nil
 }
 
+// scantxoutsetTotal scans the node UTXO set for one address without requiring
+// the address to belong to the wallet. RPC errors mean the fallback is
+// unavailable (caller may use a confirmed tx-output lower bound); transport
+// errors are returned.
+func scantxoutsetTotal(ctx context.Context, rpc cryptoproof.JSONRPC, address string) (string, []byte, bool, error) {
+	var raw json.RawMessage
+	if err := rpc.Call(ctx, "scantxoutset", []any{"start", []string{"addr(" + address + ")"}}, &raw); err != nil {
+		var rpcErr *cryptoproof.RPCError
+		if errors.As(err, &rpcErr) {
+			return "", nil, false, nil
+		}
+		return "", nil, false, err
+	}
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || string(trimmed) == "null" {
+		return "", nil, false, nil
+	}
+	var result struct {
+		Success  bool `json:"success"`
+		Unspents []struct {
+			Amount btcAmount `json:"amount"`
+		} `json:"unspents"`
+		TotalAmount *btcAmount `json:"total_amount"`
+	}
+	if err := json.Unmarshal(raw, &result); err != nil {
+		return "", nil, false, fmt.Errorf("bitcoin: malformed scantxoutset response")
+	}
+	if !result.Success {
+		return "", raw, false, nil
+	}
+	total := new(big.Int)
+	if result.TotalAmount != nil && result.TotalAmount.sats != nil {
+		total.Set(result.TotalAmount.sats)
+	} else {
+		for _, u := range result.Unspents {
+			if u.Amount.sats == nil || u.Amount.sats.Sign() < 0 {
+				return "", nil, false, fmt.Errorf("bitcoin: invalid scantxoutset amount")
+			}
+			total.Add(total, u.Amount.sats)
+		}
+	}
+	if total.Sign() < 0 {
+		return "", nil, false, fmt.Errorf("bitcoin: invalid scantxoutset total")
+	}
+	return total.String(), raw, true, nil
+}
+
+// confirmedTxOutputTotal returns the sum of confirmed transaction outputs
+// paying address, used only as a truthful lower-bound fallback for external
+// destination addresses when listunspent/scantxoutset cannot report them.
+func confirmedTxOutputTotal(receiptRaw []byte, address string, params *chaincfg.Params) (string, []byte, error) {
+	var obj struct {
+		Hex string `json:"hex"`
+	}
+	if err := json.Unmarshal(receiptRaw, &obj); err != nil || strings.TrimSpace(obj.Hex) == "" {
+		return "", nil, fmt.Errorf("bitcoin: confirmed receipt transaction hex is unavailable")
+	}
+	rawTx, err := hex.DecodeString(obj.Hex)
+	if err != nil {
+		return "", nil, fmt.Errorf("bitcoin: confirmed receipt transaction hex is invalid")
+	}
+	var tx wire.MsgTx
+	if err := tx.Deserialize(bytes.NewReader(rawTx)); err != nil {
+		return "", nil, fmt.Errorf("bitcoin: confirmed receipt transaction is invalid")
+	}
+	total := int64(0)
+	for _, out := range tx.TxOut {
+		_, addrs, _, err := txscript.ExtractPkScriptAddrs(out.PkScript, params)
+		if err != nil || len(addrs) != 1 {
+			continue
+		}
+		if addrs[0].EncodeAddress() == address && out.Value > 0 {
+			total += out.Value
+		}
+	}
+	return strconv.FormatInt(total, 10), rawTx, nil
+}
+
+func bitcoinBalanceAfter(ctx context.Context, rpc cryptoproof.JSONRPC, network impactproof.Network, address string, isDestination bool, receiptRaw []byte) (string, []byte, error) {
+	listTotal, listRaw, err := listUnspentTotal(ctx, rpc, address)
+	if err != nil {
+		return "", nil, err
+	}
+	if listTotal != "0" {
+		return listTotal, listRaw, nil
+	}
+	scanTotal, scanRaw, ok, err := scantxoutsetTotal(ctx, rpc, address)
+	if err != nil {
+		return "", nil, err
+	}
+	if ok {
+		combined := append(append([]byte(nil), listRaw...), scanRaw...)
+		return scanTotal, combined, nil
+	}
+	if isDestination {
+		params, err := paramsForNetwork(network)
+		if err != nil {
+			return "", nil, err
+		}
+		outTotal, outRaw, err := confirmedTxOutputTotal(receiptRaw, address, params)
+		if err != nil {
+			return "", nil, err
+		}
+		combined := append(append([]byte(nil), listRaw...), outRaw...)
+		return outTotal, combined, nil
+	}
+	return "0", listRaw, nil
+}
+
 // VerifyTransaction fetches the transaction receipt and source/destination
 // UTXO totals (satoshis) through the verifier RPC (or shared lab node).
 func (a *Adapter) VerifyTransaction(ctx context.Context, req impactproof.VerifyTransactionRequest) (impactproof.OnChainVerification, error) {
@@ -996,13 +1137,19 @@ func (a *Adapter) VerifyTransaction(ctx context.Context, req impactproof.VerifyT
 	}
 	digestParts := append([]byte(nil), receiptRaw...)
 	after := make([]impactproof.BalanceObservation, 0, 2)
-	for _, address := range []string{req.FromAddress, req.ToAddress} {
-		total, raw, lerr := listUnspentTotal(ctx, rpc, address)
+	for _, target := range []struct {
+		address       string
+		isDestination bool
+	}{
+		{address: req.FromAddress, isDestination: false},
+		{address: req.ToAddress, isDestination: true},
+	} {
+		total, raw, lerr := bitcoinBalanceAfter(ctx, rpc, req.Network, target.address, target.isDestination, receiptRaw)
 		if lerr != nil {
 			return zero, lerr
 		}
 		after = append(after, impactproof.BalanceObservation{
-			Address: address, AssetKind: impactproof.AssetBTCUTXO, AssetID: "", BalanceAtomic: total,
+			Address: target.address, AssetKind: impactproof.AssetBTCUTXO, AssetID: "", BalanceAtomic: total,
 		})
 		digestParts = append(digestParts, raw...)
 	}

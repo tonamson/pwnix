@@ -1,14 +1,25 @@
 package impactproof_test
 
 import (
+	"context"
+	"encoding/hex"
+	"fmt"
 	"math/big"
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/core/types"
+	solanago "github.com/gagliardetto/solana-go"
+	associatedtokenaccount "github.com/gagliardetto/solana-go/programs/associated-token-account"
+	"github.com/gagliardetto/solana-go/programs/system"
+	solanatoken "github.com/gagliardetto/solana-go/programs/token"
 	"github.com/stretchr/testify/require"
 
+	"pwnix/internal/cryptoproof/bitcoin"
 	"pwnix/internal/cryptoproof/evm"
+	"pwnix/internal/cryptoproof/solana"
 	"pwnix/internal/domain"
 	"pwnix/internal/impactproof"
 )
@@ -348,6 +359,343 @@ func TestAllTokensLocalFork(t *testing.T) {
 		require.Equal(t, domain.VerifyIndependentRPC, evs[0].VerificationMode)
 		require.NoError(t, env.st.VerifyEvidenceCustodyChain(env.ctx, got.EvidenceID))
 	}
+}
+
+type btcSweepTestEnv struct {
+	env     *testEnv
+	proof   domain.CryptoProofRun
+	fx      btcTestFixture
+	state   *fakeBitcoinState
+	adapter *bitcoin.Adapter
+	ex      *impactproof.Executor
+	plan    impactproof.SweepPlan
+	out     impactproof.TransferState
+}
+
+func newBitcoinSweepTestEnv(t *testing.T, utxoCount int, utxoAmount int64, feeRate string, configure func(*fakeBitcoinState)) *btcSweepTestEnv {
+	t.Helper()
+	env := newTestEnv(t)
+	proof := env.seedProof("proof-1", impactproof.ChainBitcoin, impactproof.NetworkLabLocal)
+	fx := newBTCTestFixture(t)
+	state := newFakeBitcoinState()
+	state.addWalletAddress(fx.Address)
+	total := int64(0)
+	for i := 0; i < utxoCount; i++ {
+		txid := hex.EncodeToString(sha256Bytes(fmt.Sprintf("btc-test-utxo-%d", i)))
+		state.addUTXO(txid, uint32(i%4), fx.Address, utxoAmount)
+		total += utxoAmount
+	}
+	if configure != nil {
+		configure(state)
+	}
+	execSrv := newFakeBitcoinServer(t, state, nil)
+	verSrv := newFakeBitcoinServer(t, state, nil)
+	adapter, err := bitcoin.New(bitcoin.Config{
+		RPC: execSrv.URL, VerifierRPC: verSrv.URL, ExpectedChain: "regtest", Now: env.nowFn,
+	})
+	require.NoError(t, err)
+	ex := env.executor(map[impactproof.Chain]impactproof.ChainAdapter{impactproof.ChainBitcoin: adapter})
+	snap := validWalletSnapshot(impactproof.ChainBitcoin, impactproof.NetworkLabLocal, fx.Address, strconv.FormatInt(total, 10), nil,
+		[]impactproof.CapabilitySkip{{Capability: "bitcoin_non_bitcoin_assets", Reason: "skipped:non_bitcoin_asset"}})
+	snap.FeeRateSatPerVB = feeRate
+	plan, err := ex.Plan(env.ctx, impactproof.PlanRequest{
+		EngagementID: env.eng.ID, ProofRunID: proof.ID, Chain: impactproof.ChainBitcoin,
+		Network: impactproof.NetworkLabLocal, From: fx.Address, To: fx.DestAddr, Snapshot: snap,
+		FeePolicy: impactproof.FeePolicy{MaxTotalFeeAtomic: "100000000", MaxFeePercent: 10, MaxSatPerVbyte: 50},
+	})
+	require.NoError(t, err)
+	transferable := 0
+	for _, item := range plan.Items {
+		if item.Transferable {
+			transferable++
+		}
+	}
+	require.Greater(t, transferable, 0)
+	var lastOut impactproof.TransferState
+	sendCount := 0
+	for i := 0; i < transferable; i++ {
+		km := btcKeyMaterial(fx.WIF)
+		signed, err := ex.Sign(env.ctx, plan.ID, km, false)
+		require.NoError(t, err)
+		noKeyBytes(t, km)
+		stateOut, err := ex.Broadcast(env.ctx, plan.ID, signed)
+		require.NoError(t, err)
+		require.Equal(t, impactproof.TransferBroadcast, stateOut.Status)
+		lastOut = stateOut
+		sendCount++
+	}
+	require.Equal(t, transferable, state.sendCallsCount())
+	return &btcSweepTestEnv{
+		env: env, proof: proof, fx: fx, state: state, adapter: adapter, ex: ex, plan: plan, out: lastOut,
+	}
+}
+
+func TestBitcoinBatchedUTXOsSignVerify(t *testing.T) {
+	s := newBitcoinSweepTestEnv(t, 205, 10_000, "1", nil)
+	require.Len(t, s.plan.Items, 2, "205 UTXOs must split into two bounded batches")
+	before := map[string]string{}
+	for _, item := range s.plan.Items {
+		require.Equal(t, impactproof.AssetBTCUTXO, item.AssetKind)
+		require.True(t, item.Transferable)
+		require.True(t, strings.HasPrefix(item.AssetID, "batch:"), "batched item requires deterministic batch asset id, got %q", item.AssetID)
+		before[item.AssetID] = item.BalanceBeforeAtomic
+	}
+	require.Len(t, before, 2)
+	values := []string{}
+	for _, v := range before {
+		values = append(values, v)
+	}
+	require.ElementsMatch(t, []string{"2000000", "50000"}, values)
+	transfers, err := s.env.st.ListCryptoTransfersByPlan(s.env.ctx, s.plan.ID)
+	require.NoError(t, err)
+	require.Len(t, transfers, 2)
+	for _, tr := range transfers {
+		require.Equal(t, domain.TransferBroadcast, tr.Status)
+		require.NotEmpty(t, tr.TxHash)
+	}
+	res, err := s.ex.Verify(s.env.ctx, s.proof.ID)
+	require.NoError(t, err)
+	require.True(t, res.Verified, res.Reason)
+	require.Equal(t, "verified", res.Status)
+	require.Equal(t, impactproof.VerificationModeIndependentRPC, res.Mode)
+	proof, _ := s.env.st.GetCryptoProofRun(s.env.ctx, s.proof.ID)
+	require.Equal(t, domain.ProofVerified, proof.Status)
+	for _, tr := range transfers {
+		got, _ := s.env.st.GetCryptoTransfer(s.env.ctx, tr.ID)
+		require.Equal(t, domain.TransferConfirmed, got.Status)
+		evs, _ := s.env.st.ListCryptoTxEvidence(s.env.ctx, tr.ID)
+		require.Len(t, evs, 1)
+	}
+}
+
+func TestBitcoinVerifierExternalDestinationBalanceLookup(t *testing.T) {
+	t.Run("scantxoutset for non-wallet destination", func(t *testing.T) {
+		s := newBitcoinSweepTestEnv(t, 3, 100_000, "1", nil)
+		res, err := s.ex.Verify(s.env.ctx, s.proof.ID)
+		require.NoError(t, err)
+		require.True(t, res.Verified, res.Reason)
+		require.Equal(t, impactproof.VerificationModeIndependentRPC, res.Mode)
+	})
+	t.Run("confirmed tx output fallback when scantxoutset disabled", func(t *testing.T) {
+		s := newBitcoinSweepTestEnv(t, 3, 100_000, "1", func(state *fakeBitcoinState) {
+			state.disableScantxoutset = true
+		})
+		res, err := s.ex.Verify(s.env.ctx, s.proof.ID)
+		require.NoError(t, err)
+		require.True(t, res.Verified, res.Reason)
+	})
+	t.Run("destination balance mismatch still fails", func(t *testing.T) {
+		s := newBitcoinSweepTestEnv(t, 3, 100_000, "1", nil)
+		s.state.mu.Lock()
+		s.state.scantxoutsetZero[s.fx.DestAddr] = true
+		s.state.mu.Unlock()
+		res, err := s.ex.Verify(s.env.ctx, s.proof.ID)
+		require.NoError(t, err)
+		require.False(t, res.Verified)
+		require.Equal(t, "failed", res.Status)
+		require.Contains(t, res.Reason, "destination_balance_mismatch")
+		proof, _ := s.env.st.GetCryptoProofRun(s.env.ctx, s.proof.ID)
+		require.Equal(t, domain.ProofFailed, proof.Status)
+	})
+}
+
+func TestBitcoinUnconfirmedAndMissingTxIndexReceiptsStayBroadcast(t *testing.T) {
+	t.Run("mempool unconfirmed tx", func(t *testing.T) {
+		s := newBitcoinSweepTestEnv(t, 3, 100_000, "1", nil)
+		s.state.markUnconfirmed(s.out.TxHash)
+		res, err := s.ex.Verify(s.env.ctx, s.proof.ID)
+		require.NoError(t, err)
+		require.False(t, res.Verified)
+		require.Equal(t, "broadcast", res.Status)
+		require.Equal(t, "unconfirmed", res.Reason)
+		proof, _ := s.env.st.GetCryptoProofRun(s.env.ctx, s.proof.ID)
+		require.Equal(t, domain.ProofBroadcast, proof.Status)
+		tr, _ := s.env.st.GetCryptoTransfer(s.env.ctx, s.out.TransferID)
+		require.Equal(t, domain.TransferBroadcast, tr.Status)
+		evs, _ := s.env.st.ListCryptoTxEvidence(s.env.ctx, s.out.TransferID)
+		require.Empty(t, evs)
+	})
+	t.Run("getrawtransaction -5 maps to ErrReceiptNotFound", func(t *testing.T) {
+		s := newBitcoinSweepTestEnv(t, 3, 100_000, "1", nil)
+		s.state.mu.Lock()
+		s.state.txindexDisabled = true
+		s.state.mu.Unlock()
+		_, err := s.adapter.Receipt(s.env.ctx, impactproof.TxHash(s.out.TxHash))
+		require.ErrorIs(t, err, impactproof.ErrReceiptNotFound)
+		res, err := s.ex.Verify(s.env.ctx, s.proof.ID)
+		require.NoError(t, err)
+		require.False(t, res.Verified)
+		require.Equal(t, "broadcast", res.Status)
+	})
+}
+
+func TestSolanaSkippedSlotConfirmationsAndUnconfirmed(t *testing.T) {
+	makeEnv := func(t *testing.T, slotGap uint64) (*testEnv, domain.CryptoProofRun, *impactproof.Executor, *fakeSolanaState, string, string, impactproof.SweepPlan, impactproof.SignedTransaction, impactproof.TransferState) {
+		t.Helper()
+		env := newTestEnv(t)
+		proof := env.seedProof("proof-1", impactproof.ChainSolana, impactproof.NetworkLabLocal)
+		_, from := solanaKeyForLabel(t, "pwnix-v5-t7-solana-test-key")
+		dest := solAddressFromLabel("pwnix-v5-t7-solana-dest")
+		state := newFakeSolanaState()
+		state.setSOL(from, 100_000_000)
+		state.slotGap = slotGap
+		execSrv := newFakeSolanaServer(t, state, nil)
+		verSrv := newFakeSolanaServer(t, state, nil)
+		adapter, err := solana.New(solana.Config{
+			RPC: execSrv.URL, VerifierRPC: verSrv.URL, ExpectedGenesis: "test-genesis", Now: env.nowFn,
+		})
+		require.NoError(t, err)
+		ex := env.executor(map[impactproof.Chain]impactproof.ChainAdapter{impactproof.ChainSolana: adapter})
+		snap := validWalletSnapshot(impactproof.ChainSolana, impactproof.NetworkLabLocal, from, "100000000", nil, nil)
+		snap.RentExemptReserveAtomic = "2039280"
+		plan, err := ex.Plan(env.ctx, impactproof.PlanRequest{
+			EngagementID: env.eng.ID, ProofRunID: proof.ID, Chain: impactproof.ChainSolana,
+			Network: impactproof.NetworkLabLocal, From: from, To: dest, Snapshot: snap,
+			FeePolicy: impactproof.FeePolicy{MaxTotalFeeAtomic: "100000", MaxFeePercent: 10},
+		})
+		require.NoError(t, err)
+		km, _ := solanaKeyForLabel(t, "pwnix-v5-t7-solana-test-key")
+		signed, err := ex.Sign(env.ctx, plan.ID, km, false)
+		require.NoError(t, err)
+		out, err := ex.Broadcast(env.ctx, plan.ID, signed)
+		require.NoError(t, err)
+		return env, proof, ex, state, from, dest, plan, signed, out
+	}
+
+	t.Run("skipped slots still confirm via blockHeight", func(t *testing.T) {
+		env, proof, ex, state, _, _, _, _, out := makeEnv(t, 7)
+		state.mu.Lock()
+		require.Greater(t, state.slot, state.blockHeight, "fake must model skipped slots where slot > blockHeight")
+		state.mu.Unlock()
+		res, err := ex.Verify(env.ctx, proof.ID)
+		require.NoError(t, err)
+		require.True(t, res.Verified, res.Reason)
+		require.Equal(t, "verified", res.Status)
+		tr, _ := env.st.GetCryptoTransfer(env.ctx, out.TransferID)
+		require.Equal(t, domain.TransferConfirmed, tr.Status)
+		require.GreaterOrEqual(t, tr.Confirmations, int64(1))
+	})
+
+	t.Run("meta null unconfirmed stays broadcast", func(t *testing.T) {
+		env, proof, ex, state, _, _, _, _, out := makeEnv(t, 0)
+		state.mu.Lock()
+		state.receiptMetaNil = true
+		state.mu.Unlock()
+		res, err := ex.Verify(env.ctx, proof.ID)
+		require.NoError(t, err)
+		require.False(t, res.Verified)
+		require.Equal(t, "broadcast", res.Status)
+		require.Equal(t, "unconfirmed", res.Reason)
+		proofAfter, _ := env.st.GetCryptoProofRun(env.ctx, proof.ID)
+		require.Equal(t, domain.ProofBroadcast, proofAfter.Status)
+		tr, _ := env.st.GetCryptoTransfer(env.ctx, out.TransferID)
+		require.Equal(t, domain.TransferBroadcast, tr.Status)
+	})
+}
+
+func TestSolanaDecoderRejectsUnboundInstructions(t *testing.T) {
+	env := newTestEnv(t)
+	srv := newFakeSolanaServer(t, newFakeSolanaState(), nil)
+	adapter, err := solana.New(solana.Config{RPC: srv.URL, ExpectedGenesis: "test-genesis", Now: env.nowFn})
+	require.NoError(t, err)
+	fromLabel := "pwnix-v5-t7-sol-decoder-from"
+	_, fromStr := solanaKeyForLabel(t, fromLabel)
+	fromPub := solanago.MustPublicKeyFromBase58(fromStr)
+	destPub := solanago.MustPublicKeyFromBase58(solAddressFromLabel("pwnix-v5-t7-sol-decoder-dest"))
+	mintPub := solanago.MustPublicKeyFromBase58(solAddressFromLabel("pwnix-v5-t7-sol-decoder-mint"))
+	srcPub := solanago.MustPublicKeyFromBase58(solAddressFromLabel("pwnix-v5-t7-sol-decoder-src"))
+	otherWallet := solanago.MustPublicKeyFromBase58(solAddressFromLabel("pwnix-v5-t7-sol-decoder-other-wallet"))
+	otherMint := solanago.MustPublicKeyFromBase58(solAddressFromLabel("pwnix-v5-t7-sol-decoder-other-mint"))
+	otherToken := solanago.MustPublicKeyFromBase58(solAddressFromLabel("pwnix-v5-t7-sol-decoder-other-token"))
+	destATA, _, err := solanago.FindAssociatedTokenAddress(destPub, mintPub)
+	require.NoError(t, err)
+	blockhash := solBlockhashFromLabel("bh1")
+
+	validSPL := []solanago.Instruction{
+		associatedtokenaccount.NewCreateInstruction(fromPub, destPub, mintPub).Build(),
+		solanatoken.NewTransferCheckedInstruction(100, 6, srcPub, mintPub, destATA, fromPub, nil).Build(),
+		solanatoken.NewCloseAccountInstruction(srcPub, fromPub, fromPub, nil).Build(),
+	}
+	raw, _, err := buildSolanaSignedTxForLabel(t, fromLabel, blockhash, validSPL)
+	require.NoError(t, err)
+	dec, err := adapter.DecodeRawTransaction(context.Background(), impactproof.NetworkLabLocal, raw)
+	require.NoError(t, err)
+	require.Equal(t, impactproof.AssetSPL, dec.AssetKind)
+	require.Equal(t, mintPub.String(), dec.AssetID)
+	require.Equal(t, destPub.String(), dec.Destination)
+	require.Equal(t, "100", dec.AmountAtomic)
+	require.Equal(t, fromPub.String(), dec.From)
+
+	validNative := []solanago.Instruction{
+		system.NewTransferInstruction(1234, fromPub, destPub).Build(),
+	}
+	raw, _, err = buildSolanaSignedTxForLabel(t, fromLabel, blockhash, validNative)
+	require.NoError(t, err)
+	dec, err = adapter.DecodeRawTransaction(context.Background(), impactproof.NetworkLabLocal, raw)
+	require.NoError(t, err)
+	require.Equal(t, impactproof.AssetNative, dec.AssetKind)
+	require.Equal(t, destPub.String(), dec.Destination)
+	require.Equal(t, "1234", dec.AmountAtomic)
+
+	// Extra arbitrary ATA create is rejected.
+	extraCreate := append(append([]solanago.Instruction{}, validSPL...),
+		associatedtokenaccount.NewCreateInstruction(fromPub, otherWallet, otherMint).Build())
+	raw, _, err = buildSolanaSignedTxForLabel(t, fromLabel, blockhash, extraCreate)
+	require.NoError(t, err)
+	_, err = adapter.DecodeRawTransaction(context.Background(), impactproof.NetworkLabLocal, raw)
+	require.ErrorIs(t, err, impactproof.ErrArbitraryCall)
+
+	// Extra CloseAccount for a fee-payer-owned but untransferred token account is rejected.
+	extraClose := append(append([]solanago.Instruction{}, validSPL...),
+		solanatoken.NewCloseAccountInstruction(otherToken, fromPub, fromPub, nil).Build())
+	raw, _, err = buildSolanaSignedTxForLabel(t, fromLabel, blockhash, extraClose)
+	require.NoError(t, err)
+	_, err = adapter.DecodeRawTransaction(context.Background(), impactproof.NetworkLabLocal, raw)
+	require.ErrorIs(t, err, impactproof.ErrArbitraryCall)
+
+	// CloseAccount on a native-only transfer is rejected.
+	nativeWithClose := append(append([]solanago.Instruction{}, validNative...),
+		solanatoken.NewCloseAccountInstruction(otherToken, fromPub, fromPub, nil).Build())
+	raw, _, err = buildSolanaSignedTxForLabel(t, fromLabel, blockhash, nativeWithClose)
+	require.NoError(t, err)
+	_, err = adapter.DecodeRawTransaction(context.Background(), impactproof.NetworkLabLocal, raw)
+	require.ErrorIs(t, err, impactproof.ErrArbitraryCall)
+}
+
+func TestEVMLegacyGasPriceFallback(t *testing.T) {
+	env := newTestEnv(t)
+	proof := env.seedProof("proof-1", impactproof.ChainEVM, impactproof.NetworkLabLocal)
+	_, from := freshEVMKey(t, "pwnix-v5-t7-evm-test-key")
+	_, to := freshEVMKey(t, "pwnix-v5-t7-evm-dest")
+	state := newFakeEVMState()
+	state.legacyOnly = true
+	state.setNative(from, "1000000000000000000")
+	execSrv := newFakeEVMServer(t, state, fakeEVMShareOpts{})
+	verSrv := newFakeEVMServer(t, state, fakeEVMShareOpts{})
+	adapter, err := evm.New(evm.Config{
+		RPC: execSrv.URL, VerifierRPC: verSrv.URL, ChainID: 31337, Now: env.nowFn,
+	})
+	require.NoError(t, err)
+	ex := env.executor(map[impactproof.Chain]impactproof.ChainAdapter{impactproof.ChainEVM: adapter})
+	snap := validWalletSnapshot(impactproof.ChainEVM, impactproof.NetworkLabLocal, from, "1000000000000000000", nil, nil)
+	plan, err := ex.Plan(env.ctx, impactproof.PlanRequest{
+		EngagementID: env.eng.ID, ProofRunID: proof.ID, Chain: impactproof.ChainEVM,
+		Network: impactproof.NetworkLabLocal, From: from, To: to, Snapshot: snap,
+		FeePolicy: impactproof.FeePolicy{MaxTotalFeeAtomic: "10000000000000000", MaxFeePercent: 10},
+	})
+	require.NoError(t, err)
+	km, _ := freshEVMKey(t, "pwnix-v5-t7-evm-test-key")
+	signed, err := ex.Sign(env.ctx, plan.ID, km, false)
+	require.NoError(t, err)
+	tx := new(types.Transaction)
+	require.NoError(t, tx.UnmarshalBinary(signed.Raw))
+	require.Equal(t, uint8(types.LegacyTxType), tx.Type(), "legacy-only chain must fall back to a legacy transaction")
+	out, err := ex.Broadcast(env.ctx, plan.ID, signed)
+	require.NoError(t, err)
+	require.Equal(t, impactproof.TransferBroadcast, out.Status)
+	res, err := ex.Verify(env.ctx, proof.ID)
+	require.NoError(t, err)
+	require.True(t, res.Verified, res.Reason)
 }
 
 func TestMainnetBlockedWithoutIndependentVerifier(t *testing.T) {

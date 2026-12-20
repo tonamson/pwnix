@@ -428,6 +428,10 @@ func TestBitcoinUTXOSelectionFee(t *testing.T) {
 	proof := env.seedProof("proof-1", impactproof.ChainBitcoin, impactproof.NetworkLabLocal)
 	fx := newBTCTestFixture(t)
 	state := newFakeBitcoinState()
+	// Only the source wallet is known to the node wallet; the destination is
+	// external to listunspent so VerifyTransaction must use scantxoutset (or a
+	// confirmed output fallback) for destination balances.
+	state.addWalletAddress(fx.Address)
 	txidA := strings.Repeat("a", 64)
 	txidB := strings.Repeat("b", 64)
 	txidC := strings.Repeat("c", 64)
@@ -547,12 +551,17 @@ func TestSolanaAllTokensLocalFork(t *testing.T) {
 	mint2 := solAddressFromLabel("pwnix-v5-t7-solana-mint-2")
 	src1 := solAddressFromLabel("pwnix-v5-t7-solana-src-1")
 	src2 := solAddressFromLabel("pwnix-v5-t7-solana-src-2")
+	srcZero := solAddressFromLabel("pwnix-v5-t7-solana-src-zero")
 	state := newFakeSolanaState()
 	state.setSOL(from, 1_000_000_000)
 	state.setMint(mint1, 6)
 	state.setMint(mint2, 9)
 	state.addTokenAccount(src1, mint1, from, 100, 6, 2039280)
 	state.addTokenAccount(src2, mint2, from, 250, 9, 2039280)
+	// A zero-balance source token account is intentionally left unclosed to
+	// keep the strict offline decoder from accepting unbound CloseAccount
+	// instructions (rent stays with this account).
+	state.addTokenAccount(srcZero, mint1, from, 0, 6, 2039280)
 	execSrv := newFakeSolanaServer(t, state, nil)
 	verSrv := newFakeSolanaServer(t, state, nil)
 	adapter, err := solana.New(solana.Config{
@@ -595,8 +604,9 @@ func TestSolanaAllTokensLocalFork(t *testing.T) {
 	destBal, err := strconv.ParseUint(nativePlanned, 10, 64)
 	require.NoError(t, err)
 	require.Equal(t, destBal, state.solOf(dest))
-	require.Equal(t, uint64(0), state.tokenAmount(src1), "source token account closed after sweep")
-	require.Equal(t, uint64(0), state.tokenAmount(src2))
+	require.False(t, state.hasTokenAccount(src1), "source token account closed after sweep")
+	require.False(t, state.hasTokenAccount(src2))
+	require.True(t, state.hasTokenAccount(srcZero), "zero-balance source account intentionally left unclosed")
 
 	res, err := ex.Verify(env.ctx, proof.ID)
 	require.NoError(t, err)

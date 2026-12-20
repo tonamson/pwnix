@@ -555,6 +555,7 @@ services:
       - -rpcuser=lab
       - -rpcpassword=lab-lab-only
       - -fallbackfee=0.0002
+      - -txindex=1
       - -server=1
       - -listen=0
       - -printtoconsole=1

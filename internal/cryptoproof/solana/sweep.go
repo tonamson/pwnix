@@ -474,6 +474,12 @@ func buildSPLInstructions(ctx context.Context, rpc cryptoproof.JSONRPC, fromPub,
 	sort.Slice(sorted, func(i, j int) bool { return sorted[i].Pubkey < sorted[j].Pubkey })
 	for _, acc := range sorted {
 		if acc.Amount == 0 {
+			// Zero-balance source token accounts are intentionally left
+			// untouched rather than closed: close-only accounts are not bound
+			// to a TransferChecked source in the signed transaction and the
+			// strict offline decoder rejects unbound CloseAccount instructions.
+			// Their rent remains with the source account; this is covered by a
+			// test assertion.
 			continue
 		}
 		srcPub, perr := solanago.PublicKeyFromBase58(acc.Pubkey)
@@ -1119,7 +1125,7 @@ func (a *Adapter) DecodeRawTransaction(ctx context.Context, network impactproof.
 				return zero, fmt.Errorf("%w: SPL token instruction %d is not permitted", impactproof.ErrArbitraryCall, data[0])
 			}
 		case solanago.MustPublicKeyFromBase58(associatedTokenProgramID):
-			if (len(data) != 0 && !(len(data) == 1 && data[0] == 0)) || len(ix.Accounts) < 6 {
+			if (len(data) != 0 && !(len(data) == 1 && data[0] == 0)) || len(ix.Accounts) != 6 {
 				return zero, fmt.Errorf("%w: malformed associated token account instruction", impactproof.ErrArbitraryCall)
 			}
 			_, err := accountAt(ix.Accounts[0])
@@ -1167,7 +1173,7 @@ func (a *Adapter) DecodeRawTransaction(ctx context.Context, network impactproof.
 		NonceOrBlockhash: tx.Message.RecentBlockhash.String(),
 	}
 	if len(sysTransfers) > 0 {
-		if len(sysTransfers) != 1 || len(splTransfers) > 0 || len(ataCreates) > 0 {
+		if len(sysTransfers) != 1 || len(splTransfers) > 0 || len(ataCreates) > 0 || len(closes) > 0 {
 			return zero, fmt.Errorf("%w: mixed native/SPL instructions are not permitted", impactproof.ErrArbitraryCall)
 		}
 		st := sysTransfers[0]
@@ -1181,22 +1187,31 @@ func (a *Adapter) DecodeRawTransaction(ctx context.Context, network impactproof.
 		return base, nil
 	}
 	if len(splTransfers) > 0 {
+		if len(sysTransfers) > 0 {
+			return zero, fmt.Errorf("%w: mixed native/SPL instructions are not permitted", impactproof.ErrArbitraryCall)
+		}
 		mint := splTransfers[0].mint
 		owner := splTransfers[0].owner
 		destToken := splTransfers[0].dest
 		var total uint64
+		sourceAccounts := map[string]bool{}
 		for _, tr := range splTransfers {
 			if tr.mint != mint || tr.owner != owner || tr.dest != destToken {
 				return zero, fmt.Errorf("%w: SPL transfers must share mint/owner/destination", impactproof.ErrArbitraryCall)
 			}
 			total += tr.amount
+			sourceAccounts[tr.source] = true
+		}
+		if len(ataCreates) > 1 {
+			return zero, fmt.Errorf("%w: only one destination ATA create instruction is permitted", impactproof.ErrArbitraryCall)
 		}
 		destOwner := ""
-		for _, create := range ataCreates {
-			if create.mint == mint && create.ata == destToken {
-				destOwner = create.wallet
-				break
+		if len(ataCreates) == 1 {
+			create := ataCreates[0]
+			if create.mint != mint || create.ata != destToken {
+				return zero, fmt.Errorf("%w: ATA create instruction is not bound to the SPL transfer destination", impactproof.ErrArbitraryCall)
 			}
+			destOwner = create.wallet
 		}
 		if destOwner == "" {
 			rpc, closeRPC, err := a.openSweepRPC(ctx, network, cryptoproof.EndpointExecution)
@@ -1222,10 +1237,18 @@ func (a *Adapter) DecodeRawTransaction(ctx context.Context, network impactproof.
 		if err != nil || expectedATA.String() != destToken {
 			return zero, fmt.Errorf("%w: destination token account is not the destination ATA", impactproof.ErrArbitraryCall)
 		}
+		closedSources := map[string]bool{}
 		for _, c := range closes {
 			if c.owner != owner || c.destination != owner {
 				return zero, fmt.Errorf("%w: token account close must refund source owner", impactproof.ErrArbitraryCall)
 			}
+			if !sourceAccounts[c.account] {
+				return zero, fmt.Errorf("%w: token account close is not bound to a transferred source account", impactproof.ErrArbitraryCall)
+			}
+			if closedSources[c.account] {
+				return zero, fmt.Errorf("%w: duplicate token account close instruction", impactproof.ErrArbitraryCall)
+			}
+			closedSources[c.account] = true
 		}
 		base.From = owner
 		base.To = destToken
@@ -1381,23 +1404,36 @@ func fetchSolanaReceiptRaw(ctx context.Context, rpc cryptoproof.JSONRPC, sig str
 	if err := rpc.Call(ctx, "getBlock", []any{tx.Slot, map[string]any{
 		"transactionDetails": "none", "rewards": false,
 	}}, &blockRaw); err != nil {
+		var rpcErr *cryptoproof.RPCError
+		if errors.As(err, &rpcErr) {
+			return zero, fmt.Errorf("%w: solana transaction block is not available", impactproof.ErrReceiptNotFound)
+		}
 		return zero, err
 	}
+	blockTrimmed := bytes.TrimSpace(blockRaw)
+	if len(blockTrimmed) == 0 || string(blockTrimmed) == "null" {
+		return zero, fmt.Errorf("%w: solana transaction block is not available", impactproof.ErrReceiptNotFound)
+	}
 	var block struct {
-		Blockhash string `json:"blockhash"`
+		Blockhash   string  `json:"blockhash"`
+		BlockHeight *uint64 `json:"blockHeight"`
 	}
 	if err := json.Unmarshal(blockRaw, &block); err != nil || strings.TrimSpace(block.Blockhash) == "" {
 		return zero, fmt.Errorf("solana: block hash missing from receipt")
+	}
+	if block.BlockHeight == nil {
+		return zero, fmt.Errorf("solana: block height missing from receipt")
 	}
 	var height flexUint64
 	if err := rpc.Call(ctx, "getBlockHeight", nil, &height); err != nil {
 		return zero, err
 	}
 	latest := uint64(height)
-	if latest < tx.Slot {
+	txHeight := *block.BlockHeight
+	if latest < txHeight {
 		return zero, fmt.Errorf("%w: solana transaction has no confirmations yet", impactproof.ErrReceiptNotFound)
 	}
-	confirmations := latest - tx.Slot + 1
+	confirmations := latest - txHeight + 1
 	receipt := impactproof.TxReceipt{
 		TxHash:            impactproof.TxHash(sig),
 		BlockNumber:       int64(tx.Slot),

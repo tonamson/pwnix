@@ -638,6 +638,35 @@ func keypairInts(b []byte) []int {
 	return out
 }
 
+func buildSolanaSignedTxForLabel(t *testing.T, label, blockhash string, ixs []solanago.Instruction) ([]byte, solanago.PublicKey, error) {
+	t.Helper()
+	mat, fromStr := solanaKeyForLabel(t, label)
+	var arr []int
+	if err := json.Unmarshal(mat.Bytes, &arr); err != nil || len(arr) != 64 {
+		t.Fatalf("invalid test keypair material")
+	}
+	keypair := make([]byte, 64)
+	for i, v := range arr {
+		keypair[i] = byte(v)
+	}
+	priv := solanago.PrivateKey(keypair)
+	fromPub := solanago.MustPublicKeyFromBase58(fromStr)
+	tx, err := solanago.NewTransaction(ixs, solanago.MustHashFromBase58(blockhash), solanago.TransactionPayer(fromPub))
+	if err != nil {
+		return nil, solanago.PublicKey{}, err
+	}
+	if _, err := tx.Sign(func(k solanago.PublicKey) *solanago.PrivateKey {
+		if k.Equals(fromPub) {
+			return &priv
+		}
+		return nil
+	}); err != nil {
+		return nil, solanago.PublicKey{}, err
+	}
+	raw, err := tx.MarshalBinary()
+	return raw, fromPub, err
+}
+
 func solAddressFromLabel(label string) string {
 	sum := sha256.Sum256([]byte(label))
 	return solanago.PublicKeyFromBytes(sum[:]).String()
@@ -671,14 +700,17 @@ type fakeSolanaState struct {
 	genesis                   string
 	slot                      uint64
 	blockHeight               uint64
+	slotGap                   uint64
 	sol                       map[string]uint64
 	tokens                    map[string]*fakeSolTokenAccount
 	mints                     map[string]int
 	latestBlockhash           string
 	expiredBlockhashes        map[string]bool
 	blockHashes               map[uint64]string
+	blockHeights              map[uint64]uint64
 	txs                       map[string]*fakeSolTxRecord
 	simulateFailMint          string
+	receiptMetaNil            bool
 	dropNextBroadcastResponse bool
 	sendCalls                 int
 }
@@ -688,8 +720,15 @@ func newFakeSolanaState() *fakeSolanaState {
 		genesis: "test-genesis", slot: 100, blockHeight: 100,
 		sol: map[string]uint64{}, tokens: map[string]*fakeSolTokenAccount{}, mints: map[string]int{},
 		latestBlockhash: solBlockhashFromLabel("bh1"), expiredBlockhashes: map[string]bool{},
-		blockHashes: map[uint64]string{}, txs: map[string]*fakeSolTxRecord{},
+		blockHashes: map[uint64]string{}, blockHeights: map[uint64]uint64{}, txs: map[string]*fakeSolTxRecord{},
 	}
+}
+
+func (s *fakeSolanaState) hasTokenAccount(pubkey string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, ok := s.tokens[pubkey]
+	return ok
 }
 
 func (s *fakeSolanaState) setSOL(owner string, lamports uint64) {
@@ -926,12 +965,21 @@ func newFakeSolanaServer(t *testing.T, state *fakeSolanaState, receiptMutator fu
 			_ = json.Unmarshal(req.Params[0], &sig)
 			state.mu.Lock()
 			rec, ok := state.txs[sig]
+			unconfirmed := state.receiptMetaNil
 			var out map[string]any
 			if ok {
-				out = map[string]any{
-					"slot":        rec.Slot,
-					"meta":        map[string]any{"err": nil, "fee": rec.Fee},
-					"transaction": map[string]any{"signatures": []string{rec.Signature}},
+				if unconfirmed {
+					out = map[string]any{
+						"slot":        rec.Slot,
+						"meta":        nil,
+						"transaction": map[string]any{"signatures": []string{rec.Signature}},
+					}
+				} else {
+					out = map[string]any{
+						"slot":        rec.Slot,
+						"meta":        map[string]any{"err": nil, "fee": rec.Fee},
+						"transaction": map[string]any{"signatures": []string{rec.Signature}},
+					}
 				}
 			}
 			state.mu.Unlock()
@@ -947,12 +995,14 @@ func newFakeSolanaServer(t *testing.T, state *fakeSolanaState, receiptMutator fu
 			var slot uint64
 			_ = json.Unmarshal(req.Params[0], &slot)
 			state.mu.Lock()
-			bh := state.blockHashes[slot]
-			if bh == "" {
-				bh = state.latestBlockhash
-			}
+			bh, ok := state.blockHashes[slot]
+			h := state.blockHeights[slot]
 			state.mu.Unlock()
-			writeResult(map[string]any{"blockhash": bh, "blockHeight": slot})
+			if !ok {
+				writeResult(nil)
+				return
+			}
+			writeResult(map[string]any{"blockhash": bh, "blockHeight": h})
 		default:
 			writeError(-32601, "method not found")
 		}
@@ -1067,8 +1117,10 @@ func (s *fakeSolanaState) applySolTxLocked(tx *solanago.Transaction, b64 string)
 		}
 	}
 	s.slot++
-	s.blockHeight = s.slot
+	s.slot += s.slotGap
+	s.blockHeight++
 	s.blockHashes[s.slot] = blockhash
+	s.blockHeights[s.slot] = s.blockHeight
 	s.txs[sig] = &fakeSolTxRecord{Signature: sig, Slot: s.slot, Blockhash: blockhash, Fee: fee}
 	_ = b64
 	return sig, ""
@@ -1132,6 +1184,11 @@ type fakeBitcoinState struct {
 	utxos                     map[string]fakeBTCUTXOEntry // key txid:vout
 	txs                       map[string]fakeBTCTxRecord
 	nextBlockheights          map[string]int64
+	walletAddresses           map[string]bool
+	scantxoutsetZero          map[string]bool
+	unconfirmed               map[string]bool
+	disableScantxoutset       bool
+	txindexDisabled           bool
 	sendCalls                 int
 	dropNextBroadcastResponse bool
 	feeResult                 json.RawMessage
@@ -1142,9 +1199,22 @@ func newFakeBitcoinState() *fakeBitcoinState {
 	return &fakeBitcoinState{
 		chain: "regtest", blockCount: 200,
 		utxos: map[string]fakeBTCUTXOEntry{}, txs: map[string]fakeBTCTxRecord{},
-		nextBlockheights: map[string]int64{},
-		feeResult:        json.RawMessage(`{"feerate":0.00001000,"blocks":2}`),
+		nextBlockheights: map[string]int64{}, walletAddresses: map[string]bool{},
+		scantxoutsetZero: map[string]bool{}, unconfirmed: map[string]bool{},
+		feeResult: json.RawMessage(`{"feerate":0.00001000,"blocks":2}`),
 	}
+}
+
+func (s *fakeBitcoinState) addWalletAddress(address string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.walletAddresses[address] = true
+}
+
+func (s *fakeBitcoinState) markUnconfirmed(txid string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.unconfirmed[strings.ToLower(txid)] = true
 }
 
 func (s *fakeBitcoinState) addUTXO(txid string, vout uint32, address string, sats int64) {
@@ -1243,12 +1313,56 @@ func newFakeBitcoinServer(t *testing.T, state *fakeBitcoinState, receiptMutator 
 				if len(want) > 0 && !want[u.Address] {
 					continue
 				}
+				if len(state.walletAddresses) > 0 && !state.walletAddresses[u.Address] {
+					continue
+				}
 				entries = append(entries, map[string]any{
 					"txid": u.TxID, "vout": u.Vout, "amount": formatBTCAmountJSON(u.AmountSats), "spendable": true,
 				})
 			}
 			state.mu.Unlock()
 			writeResult(entries)
+		case "scantxoutset":
+			state.mu.Lock()
+			disabled := state.disableScantxoutset
+			state.mu.Unlock()
+			if disabled {
+				writeError(-32601, "scantxoutset is disabled")
+				return
+			}
+			var descriptors []string
+			if len(req.Params) > 1 {
+				_ = json.Unmarshal(req.Params[1], &descriptors)
+			}
+			wantAddr := map[string]bool{}
+			for _, d := range descriptors {
+				d = strings.TrimSpace(d)
+				if strings.HasPrefix(d, "addr(") && strings.HasSuffix(d, ")") {
+					wantAddr[strings.TrimSuffix(strings.TrimPrefix(d, "addr("), ")")] = true
+				}
+			}
+			state.mu.Lock()
+			keys := make([]string, 0, len(state.utxos))
+			for k := range state.utxos {
+				keys = append(keys, k)
+			}
+			sort.Strings(keys)
+			unspents := make([]map[string]any, 0)
+			totalSats := int64(0)
+			for _, k := range keys {
+				u := state.utxos[k]
+				if !wantAddr[u.Address] || state.scantxoutsetZero[u.Address] {
+					continue
+				}
+				unspents = append(unspents, map[string]any{
+					"txid": u.TxID, "vout": u.Vout, "amount": formatBTCAmountJSON(u.AmountSats),
+				})
+				totalSats += u.AmountSats
+			}
+			state.mu.Unlock()
+			writeResult(map[string]any{
+				"success": true, "unspents": unspents, "total_amount": formatBTCAmountJSON(totalSats),
+			})
 		case "sendrawtransaction":
 			var hexRaw string
 			_ = json.Unmarshal(req.Params[0], &hexRaw)
@@ -1284,6 +1398,8 @@ func newFakeBitcoinServer(t *testing.T, state *fakeBitcoinState, receiptMutator 
 			}
 			state.mu.Lock()
 			rec, ok := state.txs[strings.ToLower(txid)]
+			unconfirmed := state.unconfirmed[strings.ToLower(txid)]
+			txindexDisabled := state.txindexDisabled
 			state.mu.Unlock()
 			if !ok {
 				writeError(-5, "No such mempool or blockchain transaction")
@@ -1291,6 +1407,14 @@ func newFakeBitcoinServer(t *testing.T, state *fakeBitcoinState, receiptMutator 
 			}
 			if !verbose {
 				writeResult(rec.RawHex)
+				return
+			}
+			if unconfirmed {
+				writeResult(map[string]any{"txid": rec.TxID, "hex": rec.RawHex})
+				return
+			}
+			if txindexDisabled && rec.Confirmations > 0 {
+				writeError(-5, "No such mempool or blockchain transaction. Use gettransaction for wallet transactions.")
 				return
 			}
 			obj := map[string]any{

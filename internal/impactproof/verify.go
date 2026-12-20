@@ -62,7 +62,13 @@ func findBalanceObservation(balances []BalanceObservation, chain Chain, address 
 		if !addressEqual(chain, b.Address, address) {
 			continue
 		}
-		if b.AssetKind != kind || !assetEqual(chain, kind, b.AssetID, assetID) {
+		if b.AssetKind != kind {
+			continue
+		}
+		if !(chain == ChainBitcoin && kind == AssetBTCUTXO) && !assetEqual(chain, kind, b.AssetID, assetID) {
+			// Bitcoin has only the aggregate UTXO balance per address; batch
+			// plan items carry an input-set fingerprint asset_id but after
+			// balances are reported for the btc_utxo asset kind.
 			continue
 		}
 		return b, true
