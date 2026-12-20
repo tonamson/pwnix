@@ -5,6 +5,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -128,6 +129,24 @@ type Config struct {
 	// 1..1 GiB, default 64 MiB). Invalid or out-of-range values fail config
 	// load closed.
 	LabSourceMaxBytes int64
+	// CryptoLabEnabled gates the lazy V5 local crypto lab (Anvil/Hardhat,
+	// solana-test-validator, bitcoind regtest). Override with PWNIX_CRYPTO_LAB
+	// (default false; disabled/lazy). Mainnet is never enabled here and no
+	// default RPC URLs are configured.
+	CryptoLabEnabled bool
+	// CryptoLabEVMImage, CryptoLabSolanaImage and CryptoLabBitcoinImage are the
+	// digest-pinned lazy lab chain images. Override with
+	// PWNIX_CRYPTO_LAB_EVM_IMAGE / PWNIX_CRYPTO_LAB_SOLANA_IMAGE /
+	// PWNIX_CRYPTO_LAB_BITCOIN_IMAGE; non-digest-pinned refs are rejected.
+	CryptoLabEVMImage     string
+	CryptoLabSolanaImage  string
+	CryptoLabBitcoinImage string
+	// CryptoLabFixtureImage is the local fixture target image ref (built from
+	// digest-pinned bases). Override with PWNIX_CRYPTO_LAB_FIXTURE_IMAGE.
+	CryptoLabFixtureImage string
+	// CryptoLabTimeout bounds one lab provision/readiness run. Override with
+	// PWNIX_CRYPTO_LAB_TIMEOUT (default 4m; 10s..15m).
+	CryptoLabTimeout time.Duration
 }
 
 // DefaultLabSourceMaxBytes is the default expanded lab source archive limit.
@@ -310,6 +329,45 @@ func Load() (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
+	cryptoLabEnabled, err := envBool("PWNIX_CRYPTO_LAB", false)
+	if err != nil {
+		return Config{}, err
+	}
+	cryptoLabEVMImage := strings.TrimSpace(envx.Getenv("PWNIX_CRYPTO_LAB_EVM_IMAGE"))
+	if cryptoLabEVMImage == "" {
+		cryptoLabEVMImage = DefaultCryptoLabEVMImage
+	}
+	if err := validateDigestPinnedImage("PWNIX_CRYPTO_LAB_EVM_IMAGE", cryptoLabEVMImage); err != nil {
+		return Config{}, err
+	}
+	cryptoLabSolanaImage := strings.TrimSpace(envx.Getenv("PWNIX_CRYPTO_LAB_SOLANA_IMAGE"))
+	if cryptoLabSolanaImage == "" {
+		cryptoLabSolanaImage = DefaultCryptoLabSolanaImage
+	}
+	if err := validateDigestPinnedImage("PWNIX_CRYPTO_LAB_SOLANA_IMAGE", cryptoLabSolanaImage); err != nil {
+		return Config{}, err
+	}
+	cryptoLabBitcoinImage := strings.TrimSpace(envx.Getenv("PWNIX_CRYPTO_LAB_BITCOIN_IMAGE"))
+	if cryptoLabBitcoinImage == "" {
+		cryptoLabBitcoinImage = DefaultCryptoLabBitcoinImage
+	}
+	if err := validateDigestPinnedImage("PWNIX_CRYPTO_LAB_BITCOIN_IMAGE", cryptoLabBitcoinImage); err != nil {
+		return Config{}, err
+	}
+	cryptoLabFixtureImage := strings.TrimSpace(envx.Getenv("PWNIX_CRYPTO_LAB_FIXTURE_IMAGE"))
+	if cryptoLabFixtureImage == "" {
+		cryptoLabFixtureImage = DefaultCryptoLabFixtureImage
+	}
+	if err := validateCryptoLabFixtureImage(cryptoLabFixtureImage); err != nil {
+		return Config{}, err
+	}
+	cryptoLabTimeout, err := envPositiveDuration("PWNIX_CRYPTO_LAB_TIMEOUT", DefaultCryptoLabTimeout)
+	if err != nil {
+		return Config{}, err
+	}
+	if cryptoLabTimeout < minCryptoLabTimeout || cryptoLabTimeout > maxCryptoLabTimeout {
+		return Config{}, fmt.Errorf("PWNIX_CRYPTO_LAB_TIMEOUT must be between %s and %s", minCryptoLabTimeout, maxCryptoLabTimeout)
+	}
 	return Config{
 		DataDir:                   abs,
 		DBPath:                    filepath.Join(abs, "rt.db"),
@@ -345,8 +403,26 @@ func Load() (Config, error) {
 		TelegramBotToken:          telegramCfg.BotToken,
 		TelegramChatID:            telegramCfg.ChatID,
 		LabSourceMaxBytes:         labSourceMaxBytes,
+		CryptoLabEnabled:          cryptoLabEnabled,
+		CryptoLabEVMImage:         cryptoLabEVMImage,
+		CryptoLabSolanaImage:      cryptoLabSolanaImage,
+		CryptoLabBitcoinImage:     cryptoLabBitcoinImage,
+		CryptoLabFixtureImage:     cryptoLabFixtureImage,
+		CryptoLabTimeout:          cryptoLabTimeout,
 	}, nil
 }
+
+// Default digest-pinned lazy crypto lab images (resolved with Docker on
+// 2026-12-21; never floating tags).
+const (
+	DefaultCryptoLabEVMImage     = "ghcr.io/foundry-rs/foundry:v1.4.1@sha256:629bebb49d1ba44a52a9fc14229dd58930e3193b4b206ae43ad00089e9ead95b"
+	DefaultCryptoLabSolanaImage  = "solanalabs/solana:v1.18.26@sha256:098806e64d44bccdbedbf07c2edabd1c850b92c8a4a0f81eba9c789034813db6"
+	DefaultCryptoLabBitcoinImage = "bitcoin/bitcoin:28.0@sha256:45002e8f1e4abde81dc92117e91972352b5d2df171126a4a6a827f7eccb10d5b"
+	DefaultCryptoLabFixtureImage = "pwnix-crypto-lab-target:local"
+	DefaultCryptoLabTimeout      = 4 * time.Minute
+	minCryptoLabTimeout          = 10 * time.Second
+	maxCryptoLabTimeout          = 15 * time.Minute
+)
 
 // DefaultQEMURunnerImage is the canonical local QEMU runner/helper image ref.
 const DefaultQEMURunnerImage = "pwnix-qemu-runner:local"
@@ -371,6 +447,31 @@ func validateQEMUDataVolume(name string) error {
 		default:
 			return fmt.Errorf("PWNIX_QEMU_DATA_VOLUME must be a valid Docker volume name")
 		}
+	}
+	return nil
+}
+
+var digestPinnedImageRegexp = regexp.MustCompile(`@sha256:[0-9a-f]{64}$`)
+
+func validateDigestPinnedImage(key, ref string) error {
+	if strings.TrimSpace(ref) == "" || strings.ContainsAny(ref, " \t\r\n") ||
+		strings.Contains(strings.ToLower(ref), ":latest") ||
+		!digestPinnedImageRegexp.MatchString(ref) {
+		return fmt.Errorf("%s must be a digest-pinned image reference (@sha256:<64hex>)", key)
+	}
+	return nil
+}
+
+func validateCryptoLabFixtureImage(ref string) error {
+	if strings.TrimSpace(ref) == "" || strings.ContainsAny(ref, " \t\r\n") ||
+		strings.Contains(strings.ToLower(ref), ":latest") {
+		return fmt.Errorf("PWNIX_CRYPTO_LAB_FIXTURE_IMAGE must be a valid local or digest-pinned image reference")
+	}
+	if digestPinnedImageRegexp.MatchString(ref) {
+		return nil
+	}
+	if err := labrunner.ValidateLocalImageRef(ref); err != nil {
+		return fmt.Errorf("PWNIX_CRYPTO_LAB_FIXTURE_IMAGE must be a valid local image reference (name:tag): %w", err)
 	}
 	return nil
 }

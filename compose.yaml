@@ -39,6 +39,13 @@ services:
       PWNIX_DIND_INTEGRATION: "1"
       PWNIX_M6_LAB_SMOKE: "1"
       PWNIX_ASSETS_DIR: /opt/pwnix-assets
+      # V5 gated crypto lab (lazy/disabled by default; requires explicit opt-in).
+      PWNIX_CRYPTO_LAB: "${PWNIX_CRYPTO_LAB:-0}"
+      PWNIX_CRYPTO_LAB_EVM_IMAGE: "${PWNIX_CRYPTO_LAB_EVM_IMAGE:-ghcr.io/foundry-rs/foundry:v1.4.1@sha256:629bebb49d1ba44a52a9fc14229dd58930e3193b4b206ae43ad00089e9ead95b}"
+      PWNIX_CRYPTO_LAB_SOLANA_IMAGE: "${PWNIX_CRYPTO_LAB_SOLANA_IMAGE:-solanalabs/solana:v1.18.26@sha256:098806e64d44bccdbedbf07c2edabd1c850b92c8a4a0f81eba9c789034813db6}"
+      PWNIX_CRYPTO_LAB_BITCOIN_IMAGE: "${PWNIX_CRYPTO_LAB_BITCOIN_IMAGE:-bitcoin/bitcoin:28.0@sha256:45002e8f1e4abde81dc92117e91972352b5d2df171126a4a6a827f7eccb10d5b}"
+      PWNIX_CRYPTO_LAB_FIXTURE_IMAGE: "${PWNIX_CRYPTO_LAB_FIXTURE_IMAGE:-pwnix-crypto-lab-target:local}"
+      PWNIX_CRYPTO_LAB_TIMEOUT: "${PWNIX_CRYPTO_LAB_TIMEOUT:-4m}"
     volumes:
       - .:/src
       - go-mod:/go/pkg/mod
@@ -457,6 +464,213 @@ services:
     cap_drop:
       - ALL
 
+  # V5 lazy crypto lab chains (profile "crypto-lab" only). Isolated internal
+  # network with no external egress, no host mounts, no Docker socket, no
+  # privileged mode, no published host ports, non-root read-only runtime and
+  # explicit resource caps. All images are pinned by resolved Docker digests;
+  # the fixture target is built from digest-pinned bases. Lazy: excluded from
+  # the default compose profile and only started for approved local lab runs.
+  #
+  # Digests resolved with Docker on 2026-12-21:
+  #   ghcr.io/foundry-rs/foundry:v1.4.1@sha256:629bebb49d1ba44a52a9fc14229dd58930e3193b4b206ae43ad00089e9ead95b
+  #     (anvil/cast/forge v1.4.1)
+  #   solanalabs/solana:v1.18.26@sha256:098806e64d44bccdbedbf07c2edabd1c850b92c8a4a0f81eba9c789034813db6
+  #     (solana/solana-test-validator/spl-token 1.18.26; linux/amd64)
+  #   bitcoin/bitcoin:28.0@sha256:45002e8f1e4abde81dc92117e91972352b5d2df171126a4a6a827f7eccb10d5b
+  #     (Bitcoin Core v28.0.0 bitcoind/bitcoin-cli)
+  # Hardhat compatibility is not provisioned in Task 6: no digest-pinned
+  # Hardhat image was resolved/verified, so it is recorded as
+  # capability_unavailable:hardhat_image_unavailable rather than using an
+  # unpinned tag. EVM lab provisioning uses Anvil (Foundry).
+  crypto-lab-evm:
+    image: ghcr.io/foundry-rs/foundry:v1.4.1@sha256:629bebb49d1ba44a52a9fc14229dd58930e3193b4b206ae43ad00089e9ead95b
+    profiles: ["crypto-lab"]
+    entrypoint: ["anvil"]
+    command: ["--host", "0.0.0.0", "--port", "8545", "--chain-id", "31337"]
+    user: "65532:65532"
+    working_dir: /tmp
+    environment:
+      HOME: /tmp
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=128m
+    security_opt:
+      - "no-new-privileges:true"
+    cap_drop:
+      - ALL
+    mem_limit: 512m
+    cpus: 0.5
+    pids_limit: 128
+    expose:
+      - "8545"
+    networks: [crypto-lab-net]
+    healthcheck:
+      test: ["CMD", "cast", "chain-id", "--rpc-url", "http://127.0.0.1:8545"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 5s
+
+  crypto-lab-solana:
+    image: solanalabs/solana:v1.18.26@sha256:098806e64d44bccdbedbf07c2edabd1c850b92c8a4a0f81eba9c789034813db6
+    platform: linux/amd64
+    profiles: ["crypto-lab"]
+    entrypoint: ["solana-test-validator"]
+    command: ["--reset", "--ledger", "/tmp/ledger", "--rpc-port", "8899", "--faucet-port", "9900", "--bind-address", "0.0.0.0", "--ticks-per-slot", "4"]
+    user: "65532:65532"
+    working_dir: /tmp
+    environment:
+      HOME: /tmp
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=1g
+    security_opt:
+      - "no-new-privileges:true"
+    cap_drop:
+      - ALL
+    mem_limit: 1g
+    cpus: 1.0
+    pids_limit: 256
+    expose:
+      - "8899"
+      - "9900"
+    networks: [crypto-lab-net]
+    healthcheck:
+      test: ["CMD", "solana", "cluster-version", "-u", "http://127.0.0.1:8899"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+      start_period: 10s
+
+  crypto-lab-bitcoin:
+    image: bitcoin/bitcoin:28.0@sha256:45002e8f1e4abde81dc92117e91972352b5d2df171126a4a6a827f7eccb10d5b
+    profiles: ["crypto-lab"]
+    entrypoint: ["bitcoind"]
+    command:
+      - -regtest
+      - -datadir=/tmp
+      - -rpcbind=0.0.0.0
+      - -rpcport=18443
+      - -rpcallowip=0.0.0.0/0
+      - -rpcuser=lab
+      - -rpcpassword=lab-lab-only
+      - -fallbackfee=0.0002
+      - -server=1
+      - -listen=0
+      - -printtoconsole=1
+    user: "65532:65532"
+    working_dir: /tmp
+    environment:
+      HOME: /tmp
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=512m
+    security_opt:
+      - "no-new-privileges:true"
+    cap_drop:
+      - ALL
+    mem_limit: 512m
+    cpus: 0.5
+    pids_limit: 128
+    expose:
+      - "18443"
+    networks: [crypto-lab-net]
+    healthcheck:
+      test: ["CMD", "bitcoin-cli", "-regtest", "-rpcconnect=127.0.0.1", "-rpcport=18443", "-rpcuser=lab", "-rpcpassword=lab-lab-only", "getblockchaininfo"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 5s
+
+  crypto-lab-fixture:
+    image: pwnix-crypto-lab-target:local
+    build:
+      context: .
+      dockerfile: docker/crypto-lab-target.Dockerfile
+    profiles: ["crypto-lab"]
+    environment:
+      PWNIX_CRYPTO_FIXTURE_CHAIN: "${PWNIX_CRYPTO_LAB_FIXTURE_CHAIN:-evm}"
+      PWNIX_CRYPTO_FIXTURE_ADDR: "0.0.0.0:8080"
+    user: "65532:65532"
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=32m
+    security_opt:
+      - "no-new-privileges:true"
+    cap_drop:
+      - ALL
+    mem_limit: 128m
+    cpus: 0.25
+    pids_limit: 64
+    expose:
+      - "8080"
+    networks: [crypto-lab-net]
+
+  # V5 crypto-tools one-shot verification helpers (profile "crypto-tools").
+  # Independent chain CLI images/processes, pinned by digest, run only when an
+  # approved lab verification needs them. They share the isolated internal
+  # crypto-lab network and have no host mounts/socket/privileges.
+  crypto-tools-evm:
+    image: ghcr.io/foundry-rs/foundry:v1.4.1@sha256:629bebb49d1ba44a52a9fc14229dd58930e3193b4b206ae43ad00089e9ead95b
+    profiles: ["crypto-tools"]
+    entrypoint: ["cast"]
+    command: ["--version"]
+    user: "65532:65532"
+    environment:
+      HOME: /tmp
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=64m
+    security_opt:
+      - "no-new-privileges:true"
+    cap_drop:
+      - ALL
+    mem_limit: 256m
+    cpus: 0.25
+    pids_limit: 64
+    networks: [crypto-lab-net]
+
+  crypto-tools-solana:
+    image: solanalabs/solana:v1.18.26@sha256:098806e64d44bccdbedbf07c2edabd1c850b92c8a4a0f81eba9c789034813db6
+    platform: linux/amd64
+    profiles: ["crypto-tools"]
+    entrypoint: ["solana"]
+    command: ["--version"]
+    user: "65532:65532"
+    environment:
+      HOME: /tmp
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=64m
+    security_opt:
+      - "no-new-privileges:true"
+    cap_drop:
+      - ALL
+    mem_limit: 256m
+    cpus: 0.25
+    pids_limit: 64
+    networks: [crypto-lab-net]
+
+  crypto-tools-bitcoin:
+    image: bitcoin/bitcoin:28.0@sha256:45002e8f1e4abde81dc92117e91972352b5d2df171126a4a6a827f7eccb10d5b
+    profiles: ["crypto-tools"]
+    entrypoint: ["bitcoin-cli"]
+    command: ["--version"]
+    user: "65532:65532"
+    environment:
+      HOME: /tmp
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=64m
+    security_opt:
+      - "no-new-privileges:true"
+    cap_drop:
+      - ALL
+    mem_limit: 256m
+    cpus: 0.25
+    pids_limit: 64
+    networks: [crypto-lab-net]
+
 networks:
   control: {}
   dind-net: {}
@@ -480,6 +694,11 @@ networks:
       com.docker.network.bridge.enable_ip_masquerade: "false"
   lab-v4-xenforo:
     internal: true
+  crypto-lab-net:
+    internal: true
+    ipam:
+      config:
+        - subnet: "172.34.240.0/24"
 
 volumes:
   go-mod:

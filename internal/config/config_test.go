@@ -3,6 +3,7 @@ package config
 import (
 	"fmt"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -444,6 +445,110 @@ func TestTelegramConfigValidationAndNoSecretLeak(t *testing.T) {
 			require.Contains(t, err.Error(), tc.key)
 			require.NotContains(t, err.Error(), tc.token)
 			require.NotContains(t, err.Error(), tc.chatID)
+		})
+	}
+}
+
+func TestLoadCryptoLabConfigDefaults(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("PWNIX_DATA_DIR", filepath.Join(dir, "data"))
+	t.Setenv("PWNIX_CRYPTO_LAB", "")
+	t.Setenv("PWNIX_CRYPTO_LAB_EVM_IMAGE", "")
+	t.Setenv("PWNIX_CRYPTO_LAB_SOLANA_IMAGE", "")
+	t.Setenv("PWNIX_CRYPTO_LAB_BITCOIN_IMAGE", "")
+	t.Setenv("PWNIX_CRYPTO_LAB_FIXTURE_IMAGE", "")
+	t.Setenv("PWNIX_CRYPTO_LAB_TIMEOUT", "")
+	cfg, err := Load()
+	require.NoError(t, err)
+	require.False(t, cfg.CryptoLabEnabled, "crypto lab must be disabled/lazy by default")
+	require.Equal(t, DefaultCryptoLabEVMImage, cfg.CryptoLabEVMImage)
+	require.Equal(t, DefaultCryptoLabSolanaImage, cfg.CryptoLabSolanaImage)
+	require.Equal(t, DefaultCryptoLabBitcoinImage, cfg.CryptoLabBitcoinImage)
+	require.Equal(t, DefaultCryptoLabFixtureImage, cfg.CryptoLabFixtureImage)
+	require.Equal(t, 4*time.Minute, cfg.CryptoLabTimeout)
+	for _, ref := range []string{cfg.CryptoLabEVMImage, cfg.CryptoLabSolanaImage, cfg.CryptoLabBitcoinImage} {
+		require.Regexp(t, regexp.MustCompile(`@sha256:[0-9a-f]{64}$`), ref, "lab chain images must be digest-pinned")
+		require.NotContains(t, strings.ToLower(ref), ":latest")
+	}
+	require.NotContains(t, strings.ToLower(cfg.String()), "mainnet")
+	require.NotContains(t, strings.ToLower(cfg.String()), "http://")
+	require.NotContains(t, strings.ToLower(cfg.String()), "https://")
+}
+
+func TestLoadCryptoLabEnvOverridesAndValidation(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("PWNIX_DATA_DIR", filepath.Join(dir, "data"))
+	t.Setenv("PWNIX_CRYPTO_LAB", "")
+	t.Setenv("PWNIX_CRYPTO_LAB_EVM_IMAGE", "")
+	t.Setenv("PWNIX_CRYPTO_LAB_SOLANA_IMAGE", "")
+	t.Setenv("PWNIX_CRYPTO_LAB_BITCOIN_IMAGE", "")
+	t.Setenv("PWNIX_CRYPTO_LAB_FIXTURE_IMAGE", "")
+	t.Setenv("PWNIX_CRYPTO_LAB_TIMEOUT", "")
+
+	for _, raw := range []string{"1", "true", "TRUE"} {
+		t.Setenv("PWNIX_CRYPTO_LAB", raw)
+		cfg, err := Load()
+		require.NoError(t, err, raw)
+		require.True(t, cfg.CryptoLabEnabled, raw)
+	}
+	for _, raw := range []string{"0", "false", "FALSE"} {
+		t.Setenv("PWNIX_CRYPTO_LAB", raw)
+		cfg, err := Load()
+		require.NoError(t, err, raw)
+		require.False(t, cfg.CryptoLabEnabled, raw)
+	}
+	for _, raw := range []string{"yes", "on", "2", "abc"} {
+		t.Setenv("PWNIX_CRYPTO_LAB", raw)
+		_, err := Load()
+		require.Error(t, err, raw)
+		require.Contains(t, err.Error(), "PWNIX_CRYPTO_LAB")
+	}
+	t.Setenv("PWNIX_CRYPTO_LAB", "1")
+	t.Setenv("PWNIX_CRYPTO_LAB_TIMEOUT", "90s")
+	cfg, err := Load()
+	require.NoError(t, err)
+	require.True(t, cfg.CryptoLabEnabled)
+	require.Equal(t, 90*time.Second, cfg.CryptoLabTimeout)
+
+	t.Setenv("PWNIX_CRYPTO_LAB_TIMEOUT", "")
+	cfg, err = Load()
+	require.NoError(t, err)
+	require.Equal(t, 4*time.Minute, cfg.CryptoLabTimeout)
+
+	customEVM := "ghcr.io/foundry-rs/foundry:v1.4.1@sha256:" + strings.Repeat("a", 64)
+	t.Setenv("PWNIX_CRYPTO_LAB_EVM_IMAGE", customEVM)
+	cfg, err = Load()
+	require.NoError(t, err)
+	require.Equal(t, customEVM, cfg.CryptoLabEVMImage)
+	t.Setenv("PWNIX_CRYPTO_LAB_EVM_IMAGE", "")
+
+	for _, tc := range []struct {
+		key string
+		val string
+	}{
+		{"PWNIX_CRYPTO_LAB_TIMEOUT", "0"},
+		{"PWNIX_CRYPTO_LAB_TIMEOUT", "-1s"},
+		{"PWNIX_CRYPTO_LAB_TIMEOUT", "1s"},
+		{"PWNIX_CRYPTO_LAB_TIMEOUT", "16m"},
+		{"PWNIX_CRYPTO_LAB_TIMEOUT", "abc"},
+		{"PWNIX_CRYPTO_LAB_EVM_IMAGE", "ghcr.io/foundry-rs/foundry:stable"},
+		{"PWNIX_CRYPTO_LAB_EVM_IMAGE", "ghcr.io/foundry-rs/foundry:v1.4.1@sha256:latest"},
+		{"PWNIX_CRYPTO_LAB_EVM_IMAGE", "http://127.0.0.1:8545"},
+		{"PWNIX_CRYPTO_LAB_SOLANA_IMAGE", "solanalabs/solana:v1.18.26"},
+		{"PWNIX_CRYPTO_LAB_BITCOIN_IMAGE", "bitcoin/bitcoin:latest"},
+		{"PWNIX_CRYPTO_LAB_FIXTURE_IMAGE", "pwnix-crypto-lab-target:latest"},
+		{"PWNIX_CRYPTO_LAB_FIXTURE_IMAGE", "http://127.0.0.1/fixture"},
+	} {
+		t.Run(tc.key+"="+tc.val, func(t *testing.T) {
+			t.Setenv("PWNIX_CRYPTO_LAB_TIMEOUT", "4m")
+			t.Setenv("PWNIX_CRYPTO_LAB_EVM_IMAGE", "")
+			t.Setenv("PWNIX_CRYPTO_LAB_SOLANA_IMAGE", "")
+			t.Setenv("PWNIX_CRYPTO_LAB_BITCOIN_IMAGE", "")
+			t.Setenv("PWNIX_CRYPTO_LAB_FIXTURE_IMAGE", "")
+			t.Setenv(tc.key, tc.val)
+			_, err := Load()
+			require.Error(t, err)
+			require.Contains(t, err.Error(), tc.key)
 		})
 	}
 }
