@@ -2,7 +2,9 @@ package store
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"strings"
 	"testing"
 	"time"
@@ -13,6 +15,8 @@ import (
 	"pwnix/internal/domain"
 	"pwnix/internal/platform"
 )
+
+const v4TestNPMIntegrity = "sha512-hUVnKHWF5V2E6S8qFzNsCb80Zy4agVynuv1+4ZzHV0Wt8vVZx2M3OESjrOKORLi5fPYysCnWhAoz4mh+obBkFg=="
 
 func v4StoreTime() time.Time {
 	return time.Date(2026, 12, 20, 9, 0, 0, 0, time.UTC)
@@ -38,6 +42,30 @@ func v4SeedArtifact(t *testing.T, st *Store, id string) {
 		ID: id, Path: "/tmp/" + id, MediaType: "application/octet-stream", Size: 16,
 		SHA256: strings.Repeat("a", 64), Provenance: "v4:test", Trust: "untrusted", CreatedAt: now,
 	}))
+}
+
+func v4AppArtifactHash(id string) string {
+	sum := sha256.Sum256([]byte(id))
+	return hex.EncodeToString(sum[:])
+}
+
+func v4CreateAppArtifact(t *testing.T, st *Store, engagementID, artifactID, appID string, status domain.AppArtifactStatus) domain.AppArtifact {
+	t.Helper()
+	ctx := context.Background()
+	now := v4StoreTime()
+	app := domain.AppArtifact{
+		ID: appID, EngagementID: engagementID, ArtifactID: artifactID, Kind: "apk",
+		TargetKind: domain.AppTargetMobileAndroid, Filename: appID + ".apk",
+		SHA256: v4AppArtifactHash(appID), SizeBytes: 16, PackageID: "com.example." + appID,
+		Version: "1.0.0", Trust: "untrusted", Status: domain.AppArtifactUploaded,
+		MetadataJSON: "{}", CreatedAt: now, UpdatedAt: now,
+	}
+	require.NoError(t, st.CreateAppArtifact(ctx, app))
+	if status != "" && status != domain.AppArtifactUploaded {
+		require.NoError(t, st.UpdateAppArtifactStatus(ctx, app.ID, status))
+		app.Status = status
+	}
+	return app
 }
 
 func v4MigrationTables() []string {
@@ -177,6 +205,7 @@ func TestV4MigrationUpDown(t *testing.T) {
 		table, column, refTable, onDelete string
 	}{
 		{"rea_analyses", "engagement_id", "engagements", "CASCADE"},
+		{"rea_analyses", "artifact_id", "app_artifacts", "CASCADE"},
 		{"rea_analyses", "provider_id", "rea_providers", "SET NULL"},
 		{"app_artifacts", "engagement_id", "engagements", "CASCADE"},
 		{"app_artifacts", "artifact_id", "artifacts", "CASCADE"},
@@ -226,6 +255,7 @@ func TestV4StateTransitions(t *testing.T) {
 	st := newTestStore(t)
 	v4SeedEngagement(t, st, "eng-1")
 	v4SeedArtifact(t, st, "art-1")
+	v4CreateAppArtifact(t, st, "eng-1", "art-1", "app-art-1", domain.AppArtifactValidated)
 	now := v4StoreTime()
 
 	analysis := domain.REAAnalysis{
@@ -248,6 +278,47 @@ func TestV4StateTransitions(t *testing.T) {
 	require.Error(t, st.UpdateREAAnalysisStatus(ctx, "an-1", domain.REAAnalysisRunning, "", ""), "terminal state is immutable")
 	require.ErrorIs(t, st.UpdateREAAnalysisStatus(ctx, "missing", domain.REAAnalysisRunning, "", ""), ErrNotFound)
 
+	// Terminal REA analyses reject output-field rewrites via UpdateREAAnalysis.
+	rewrite := *gotAnalysis
+	rewrite.EvidenceIDs = []string{"ev-rewritten"}
+	rewrite.CoverageJSON = `{"rewritten":true}`
+	err = st.UpdateREAAnalysis(ctx, rewrite)
+	require.Error(t, err)
+	require.ErrorIs(t, err, ErrConflict)
+	afterRewrite, err := st.GetREAAnalysis(ctx, "an-1")
+	require.NoError(t, err)
+	require.Empty(t, afterRewrite.EvidenceIDs)
+	require.Equal(t, `{}`, afterRewrite.CoverageJSON)
+
+	// Valid queued -> running -> completed output update still works.
+	analysis2 := analysis
+	analysis2.ID = "an-2"
+	require.NoError(t, st.CreateREAAnalysis(ctx, analysis2))
+	analysis2.Status = domain.REAAnalysisRunning
+	require.NoError(t, st.UpdateREAAnalysis(ctx, analysis2))
+	analysis2.Status = domain.REAAnalysisCompleted
+	analysis2.EvidenceIDs = []string{"ev-output"}
+	analysis2.CoverageJSON = `{"hypotheses":1}`
+	require.NoError(t, st.UpdateREAAnalysis(ctx, analysis2))
+	gotAnalysis2, err := st.GetREAAnalysis(ctx, "an-2")
+	require.NoError(t, err)
+	require.Equal(t, domain.REAAnalysisCompleted, gotAnalysis2.Status)
+	require.Equal(t, []string{"ev-output"}, gotAnalysis2.EvidenceIDs)
+	require.False(t, gotAnalysis2.StartedAt.IsZero())
+	require.False(t, gotAnalysis2.CompletedAt.IsZero())
+
+	// Creation only allows initial lifecycle states.
+	require.ErrorIs(t, st.CreateREAAnalysis(ctx, domain.REAAnalysis{
+		ID: "an-running", EngagementID: "eng-1", ArtifactID: "app-art-1",
+		TargetKind: domain.AppTargetMobileAndroid, Status: domain.REAAnalysisRunning,
+		RequestJSON: "{}", CoverageJSON: "{}", CreatedAt: now, UpdatedAt: now,
+	}), ErrConflict)
+	require.ErrorIs(t, st.CreateREAAnalysis(ctx, domain.REAAnalysis{
+		ID: "an-completed", EngagementID: "eng-1", ArtifactID: "app-art-1",
+		TargetKind: domain.AppTargetMobileAndroid, Status: domain.REAAnalysisCompleted,
+		RequestJSON: "{}", CoverageJSON: "{}", CreatedAt: now, UpdatedAt: now,
+	}), ErrConflict)
+
 	// App artifact lifecycle.
 	appArtifact := domain.AppArtifact{
 		ID: "app-1", EngagementID: "eng-1", ArtifactID: "art-1", Kind: "apk",
@@ -257,6 +328,13 @@ func TestV4StateTransitions(t *testing.T) {
 		MetadataJSON: "{}", CreatedAt: now, UpdatedAt: now,
 	}
 	require.NoError(t, st.CreateAppArtifact(ctx, appArtifact))
+	require.ErrorIs(t, st.CreateAppArtifact(ctx, domain.AppArtifact{
+		ID: "app-direct-validated", EngagementID: "eng-1", ArtifactID: "art-1", Kind: "apk",
+		TargetKind: domain.AppTargetMobileAndroid, Filename: "direct.apk",
+		SHA256: strings.Repeat("e", 64), SizeBytes: 16, PackageID: "com.example.direct",
+		Version: "1.0.0", Trust: "untrusted", Status: domain.AppArtifactValidated,
+		MetadataJSON: "{}", CreatedAt: now, UpdatedAt: now,
+	}), ErrConflict, "app artifact creation must start uploaded")
 	require.Error(t, st.UpdateAppArtifactStatus(ctx, "app-1", domain.AppArtifactUploaded))
 	require.NoError(t, st.UpdateAppArtifactStatus(ctx, "app-1", domain.AppArtifactValidated))
 	require.Error(t, st.UpdateAppArtifactStatus(ctx, "app-1", domain.AppArtifactUploaded), "validated is not reversible")
@@ -265,10 +343,17 @@ func TestV4StateTransitions(t *testing.T) {
 	// Tool profile lifecycle.
 	profile := domain.ToolProfile{
 		Name: "adb_action", TargetKind: domain.AppTargetMobileAndroid, Kind: "dynamic",
-		Status: domain.ToolProfileDeclared, RequirementsJSON: "{}", CapabilitiesJSON: "[]",
+		ImageRef: "pwnix-android-tools:local",
+		Status:   domain.ToolProfileDeclared, RequirementsJSON: "{}", CapabilitiesJSON: "[]",
 		CreatedAt: now, UpdatedAt: now,
 	}
 	require.NoError(t, st.UpsertToolProfile(ctx, profile))
+	require.ErrorIs(t, st.UpsertToolProfile(ctx, domain.ToolProfile{
+		Name: "adb_direct_verified", TargetKind: domain.AppTargetMobileAndroid, Kind: "dynamic",
+		ImageRef: "pwnix-android-tools:local", ImageDigest: "sha256:" + strings.Repeat("c", 64),
+		Status: domain.ToolProfileVerified, RequirementsJSON: "{}", CapabilitiesJSON: "[]",
+		VerifiedAt: now, CreatedAt: now, UpdatedAt: now,
+	}), ErrConflict, "tool profile creation must start declared")
 	require.Error(t, st.UpdateToolProfileStatus(ctx, "adb_action", domain.ToolProfileAvailable, "sha256:"+strings.Repeat("c", 64), now), "declared cannot become available")
 	require.NoError(t, st.UpdateToolProfileStatus(ctx, "adb_action", domain.ToolProfilePulling, "", time.Time{}))
 	require.Error(t, st.UpdateToolProfileStatus(ctx, "adb_action", domain.ToolProfileVerified, "", time.Time{}), "verified requires digest and verification time")
@@ -288,6 +373,15 @@ func TestV4StateTransitions(t *testing.T) {
 		Status: domain.ImpactProofDraft, CreatedAt: now, UpdatedAt: now,
 	}
 	require.NoError(t, st.CreateImpactProof(ctx, proof))
+	directVerified := proof
+	directVerified.ID = "proof-direct-verified"
+	directVerified.Status = domain.ImpactProofVerified
+	directVerified.VerifiedBy = "verifier-1"
+	require.ErrorIs(t, st.CreateImpactProof(ctx, directVerified), ErrConflict, "impact proof creation must start draft")
+	directRejected := proof
+	directRejected.ID = "proof-direct-rejected"
+	directRejected.Status = domain.ImpactProofRejected
+	require.ErrorIs(t, st.CreateImpactProof(ctx, directRejected), ErrConflict, "impact proof creation must start draft")
 	require.Error(t, st.UpdateImpactProofStatus(ctx, "proof-1", domain.ImpactProofVerified, "exploit-1"))
 	require.NoError(t, st.UpdateImpactProofStatus(ctx, "proof-1", domain.ImpactProofVerified, "verifier-1"))
 	gotProof, err := st.GetImpactProof(ctx, "proof-1")
@@ -305,24 +399,30 @@ func TestV4StateTransitions(t *testing.T) {
 }
 
 func TestV4ErrorCodesUnique(t *testing.T) {
+	expected := []string{
+		"rea_provider_unavailable", "rea_version_unverified", "rea_node_unsupported",
+		"rea_evidence_too_large", "rea_integrity_mismatch", "app_artifact_invalid",
+		"app_artifact_too_large", "app_artifact_unsupported", "capability_skip",
+		"capability_probe_failed", "android_device_unavailable", "android_emulator_unavailable",
+		"device_not_authorized", "frida_unavailable", "frida_script_denied",
+		"mitm_proxy_unavailable", "mitm_capture_untrusted", "ui_automation_unavailable",
+		"desktop_lab_unavailable", "qemu_unavailable", "wine_unavailable",
+		"ios_device_unavailable", "iap_fixture_unavailable", "lab_replay_unavailable",
+		"provider_license_unverified", "unsupported_target_kind", "target_evidence_scope_denied",
+		"target_evidence_too_large", "target_evidence_missing", "target_evidence_unauthorized",
+		"target_evidence_redaction_failed", "target_evidence_purge_refused",
+		"operator_secret_detected", "evidence_proof_required", "prompt_injection_blocked",
+		"live_promotion_denied", "scope_denied", "approval_required", "rate_cap_exceeded",
+	}
 	codes := platform.ErrorCodes()
 	require.Len(t, codes, 39)
+	require.Equal(t, expected, codes)
 	seen := map[string]bool{}
 	for _, code := range codes {
 		require.NotEmpty(t, code)
 		require.False(t, seen[code], "duplicate error code %s", code)
 		seen[code] = true
 		require.True(t, platform.ValidErrorCode(code), code)
-	}
-	for _, code := range []string{
-		"rea_provider_unavailable", "rea_version_unverified", "rea_node_unsupported",
-		"rea_integrity_mismatch", "app_artifact_invalid", "app_artifact_too_large",
-		"capability_skip", "device_not_authorized", "frida_script_denied",
-		"mitm_capture_untrusted", "target_evidence_scope_denied", "operator_secret_detected",
-		"evidence_proof_required", "prompt_injection_blocked", "live_promotion_denied",
-		"scope_denied", "approval_required", "rate_cap_exceeded",
-	} {
-		require.True(t, seen[code], "missing canonical code %s", code)
 	}
 	require.True(t, platform.IsCode(platform.Errorf(platform.CodeOperatorSecretDetected, "rejected"), platform.CodeOperatorSecretDetected))
 	require.Equal(t, platform.CodeOperatorSecretDetected, platform.Code(platform.Errorf(platform.CodeOperatorSecretDetected, "rejected")))
@@ -340,7 +440,7 @@ func TestV4PlatformStoreCRUD(t *testing.T) {
 	provider := domain.REAProvider{
 		ID: "rea-1", Name: "rea", Kind: "cli", Version: "7.1.0", NodeVersion: "24.22.1",
 		ImageRef: "pwnix-tools-rea:local", ImageDigest: "sha256:" + strings.Repeat("1", 64),
-		NPMIntegrity: "sha512-test", Status: domain.REAProviderVerified,
+		NPMIntegrity: v4TestNPMIntegrity, Status: domain.REAProviderVerified,
 		CapabilitiesJSON: "[]", LicenseJSON: `{"spdx":"MIT"}`,
 		VerifiedAt: now, CreatedAt: now, UpdatedAt: now,
 	}
@@ -352,6 +452,27 @@ func TestV4PlatformStoreCRUD(t *testing.T) {
 	providers, err := st.ListREAProviders(ctx)
 	require.NoError(t, err)
 	require.Len(t, providers, 1)
+
+	app1 := domain.AppArtifact{
+		ID: "app-1", EngagementID: "eng-1", ArtifactID: "art-1", Kind: "apk",
+		TargetKind: domain.AppTargetMobileAndroid, Filename: "fixture.apk",
+		SHA256: strings.Repeat("2", 64), SizeBytes: 16, PackageID: "com.example.app",
+		Status: domain.AppArtifactUploaded, Trust: "untrusted", MetadataJSON: "{}",
+		CreatedAt: now, UpdatedAt: now,
+	}
+	require.NoError(t, st.CreateAppArtifact(ctx, app1))
+	require.NoError(t, st.UpdateAppArtifactStatus(ctx, "app-1", domain.AppArtifactValidated))
+	dup := app1
+	dup.ID = "app-dup"
+	require.ErrorIs(t, st.CreateAppArtifact(ctx, dup), ErrConflict, "sha256 is unique per engagement")
+	app2 := app1
+	app2.ID = "app-2"
+	app2.EngagementID = "eng-2"
+	app2.ArtifactID = "art-2"
+	require.NoError(t, st.CreateAppArtifact(ctx, app2), "same sha allowed in another engagement")
+	apps, err := st.ListAppArtifacts(ctx, "eng-1")
+	require.NoError(t, err)
+	require.Len(t, apps, 1)
 
 	analysis := domain.REAAnalysis{
 		ID: "an-1", EngagementID: "eng-1", ArtifactID: "app-1", ProviderID: "rea-1",
@@ -367,26 +488,6 @@ func TestV4PlatformStoreCRUD(t *testing.T) {
 	analyses, err := st.ListREAAnalyses(ctx, "eng-1")
 	require.NoError(t, err)
 	require.Len(t, analyses, 1)
-
-	app1 := domain.AppArtifact{
-		ID: "app-1", EngagementID: "eng-1", ArtifactID: "art-1", Kind: "apk",
-		TargetKind: domain.AppTargetMobileAndroid, Filename: "fixture.apk",
-		SHA256: strings.Repeat("2", 64), SizeBytes: 16, PackageID: "com.example.app",
-		Status: domain.AppArtifactValidated, Trust: "untrusted", MetadataJSON: "{}",
-		CreatedAt: now, UpdatedAt: now,
-	}
-	require.NoError(t, st.CreateAppArtifact(ctx, app1))
-	dup := app1
-	dup.ID = "app-dup"
-	require.ErrorIs(t, st.CreateAppArtifact(ctx, dup), ErrConflict, "sha256 is unique per engagement")
-	app2 := app1
-	app2.ID = "app-2"
-	app2.EngagementID = "eng-2"
-	app2.ArtifactID = "art-2"
-	require.NoError(t, st.CreateAppArtifact(ctx, app2), "same sha allowed in another engagement")
-	apps, err := st.ListAppArtifacts(ctx, "eng-1")
-	require.NoError(t, err)
-	require.Len(t, apps, 1)
 
 	device := domain.MobileDevice{
 		ID: "dev-1", EngagementID: "eng-1", Platform: "android", Profile: "emulator",
@@ -457,14 +558,18 @@ func TestV4PlatformStoreCRUD(t *testing.T) {
 
 	profile := domain.ToolProfile{
 		Name: "adb_action", TargetKind: domain.AppTargetMobileAndroid, Kind: "dynamic",
-		ImageRef: "pwnix-android-tools:local", ImageDigest: "sha256:" + strings.Repeat("4", 64),
-		Status: domain.ToolProfileVerified, RequirementsJSON: "{}", CapabilitiesJSON: "[]",
-		VerifiedAt: now, CreatedAt: now, UpdatedAt: now,
+		ImageRef: "pwnix-android-tools:local",
+		Status:   domain.ToolProfileDeclared, RequirementsJSON: "{}", CapabilitiesJSON: "[]",
+		CreatedAt: now, UpdatedAt: now,
 	}
 	require.NoError(t, st.UpsertToolProfile(ctx, profile))
+	require.NoError(t, st.UpdateToolProfileStatus(ctx, "adb_action", domain.ToolProfilePulling, "", time.Time{}))
+	require.NoError(t, st.UpdateToolProfileStatus(ctx, "adb_action", domain.ToolProfileVerified, "sha256:"+strings.Repeat("4", 64), now))
+	require.NoError(t, st.UpdateToolProfileStatus(ctx, "adb_action", domain.ToolProfileAvailable, "", time.Time{}))
 	gotProfile, err := st.GetToolProfile(ctx, "adb_action")
 	require.NoError(t, err)
 	require.Equal(t, "pwnix-android-tools:local", gotProfile.ImageRef)
+	require.Equal(t, domain.ToolProfileAvailable, gotProfile.Status)
 	profiles, err := st.ListToolProfiles(ctx)
 	require.NoError(t, err)
 	require.Len(t, profiles, 1)
@@ -608,6 +713,117 @@ func TestV4CapabilityContract(t *testing.T) {
 	got, err := platform.RequireCapability(ctx, st, platform.CapAndroidDevice)
 	require.NoError(t, err)
 	require.Equal(t, platform.CapabilityAvailable, got.Status)
+}
+
+func TestV4ValidatedArtifactBindingRequired(t *testing.T) {
+	ctx := context.Background()
+	st := newTestStore(t)
+	v4SeedEngagement(t, st, "eng-1")
+	v4SeedEngagement(t, st, "eng-2")
+	v4SeedArtifact(t, st, "art-1")
+	now := v4StoreTime()
+
+	v4CreateAppArtifact(t, st, "eng-1", "art-1", "app-uploaded", domain.AppArtifactUploaded)
+	v4CreateAppArtifact(t, st, "eng-1", "art-1", "app-rejected", domain.AppArtifactRejected)
+	v4CreateAppArtifact(t, st, "eng-1", "art-1", "app-quarantined", domain.AppArtifactQuarantined)
+	validated := v4CreateAppArtifact(t, st, "eng-1", "art-1", "app-validated", domain.AppArtifactValidated)
+	v4CreateAppArtifact(t, st, "eng-2", "art-1", "app-other-eng", domain.AppArtifactValidated)
+
+	nonBindable := []string{"app-uploaded", "app-rejected", "app-quarantined", "app-missing", "app-other-eng"}
+	for _, artifactID := range nonBindable {
+		target := domain.PlatformTarget{
+			ID: "tgt-" + artifactID, EngagementID: "eng-1", TargetKind: domain.AppTargetMobileAndroid,
+			Name: "target-" + artifactID, Platform: "android", ArtifactID: artifactID,
+			AuthorizationNote: "owner authorized", AuthorizedBy: "operator-1",
+			Status: domain.PlatformTargetAuthorized, MetadataJSON: "{}", CreatedAt: now, UpdatedAt: now,
+		}
+		err := st.CreatePlatformTarget(ctx, target)
+		require.Error(t, err, "target %s", artifactID)
+		require.Equal(t, "app_artifact_invalid", platform.Code(err), "target %s", artifactID)
+
+		authz := domain.MobileAppAuthorization{
+			ID: "authz-" + artifactID, EngagementID: "eng-1", ArtifactID: artifactID,
+			Platform: "android", PackageID: "com.example.app", SHA256: v4AppArtifactHash(artifactID),
+			Status: domain.MobileAppAuthorizationActive, AuthorizedBy: "operator-1",
+			AuthorizationNote: "owner authorized", CreatedAt: now, UpdatedAt: now,
+		}
+		err = st.CreateMobileAppAuthorization(ctx, authz)
+		require.Error(t, err, "authorization %s", artifactID)
+		require.Equal(t, "app_artifact_invalid", platform.Code(err), "authorization %s", artifactID)
+
+		analysis := domain.REAAnalysis{
+			ID: "an-" + artifactID, EngagementID: "eng-1", ArtifactID: artifactID,
+			TargetKind: domain.AppTargetMobileAndroid, Status: domain.REAAnalysisQueued,
+			RequestJSON: "{}", CoverageJSON: "{}", CreatedAt: now, UpdatedAt: now,
+		}
+		err = st.CreateREAAnalysis(ctx, analysis)
+		require.Error(t, err, "analysis %s", artifactID)
+		require.Equal(t, "app_artifact_invalid", platform.Code(err), "analysis %s", artifactID)
+	}
+
+	for table, query := range map[string]string{
+		"platform_targets":          `SELECT COUNT(*) FROM platform_targets`,
+		"mobile_app_authorizations": `SELECT COUNT(*) FROM mobile_app_authorizations`,
+		"rea_analyses":              `SELECT COUNT(*) FROM rea_analyses`,
+	} {
+		var count int
+		require.NoError(t, st.DB().QueryRowContext(ctx, query).Scan(&count))
+		require.Zero(t, count, "table %s must not contain rejected bindings", table)
+	}
+
+	// A validated artifact in the same engagement can bind to all three.
+	require.NoError(t, st.CreatePlatformTarget(ctx, domain.PlatformTarget{
+		ID: "tgt-ok", EngagementID: "eng-1", TargetKind: domain.AppTargetMobileAndroid,
+		Name: "target-ok", Platform: "android", ArtifactID: validated.ID,
+		AuthorizationNote: "owner authorized", AuthorizedBy: "operator-1",
+		Status: domain.PlatformTargetAuthorized, MetadataJSON: "{}", CreatedAt: now, UpdatedAt: now,
+	}))
+	require.NoError(t, st.CreateMobileAppAuthorization(ctx, domain.MobileAppAuthorization{
+		ID: "authz-ok", EngagementID: "eng-1", ArtifactID: validated.ID,
+		Platform: "android", PackageID: "com.example.app", SHA256: validated.SHA256,
+		Status: domain.MobileAppAuthorizationActive, AuthorizedBy: "operator-1",
+		AuthorizationNote: "owner authorized", CreatedAt: now, UpdatedAt: now,
+	}))
+	require.NoError(t, st.CreateREAAnalysis(ctx, domain.REAAnalysis{
+		ID: "an-ok", EngagementID: "eng-1", ArtifactID: validated.ID,
+		TargetKind: domain.AppTargetMobileAndroid, Status: domain.REAAnalysisQueued,
+		RequestJSON: "{}", CoverageJSON: "{}", CreatedAt: now, UpdatedAt: now,
+	}))
+}
+
+func TestV4REAProviderPinsFailClosedInStore(t *testing.T) {
+	ctx := context.Background()
+	st := newTestStore(t)
+	now := v4StoreTime()
+	valid := domain.REAProvider{
+		ID: "rea-1", Name: "rea", Kind: "cli", Version: "7.1.0", NodeVersion: "24.22.1",
+		ImageRef: "pwnix-tools-rea:local", ImageDigest: "sha256:" + strings.Repeat("7", 64),
+		NPMIntegrity: v4TestNPMIntegrity, Status: domain.REAProviderVerified,
+		CapabilitiesJSON: "[]", LicenseJSON: "{}", VerifiedAt: now, CreatedAt: now, UpdatedAt: now,
+	}
+	for name, mutate := range map[string]func(*domain.REAProvider){
+		"missing npm integrity": func(p *domain.REAProvider) { p.NPMIntegrity = "" },
+		"malformed digest":      func(p *domain.REAProvider) { p.ImageDigest = "sha256:bad" },
+		"latest image":          func(p *domain.REAProvider) { p.ImageRef = "pwnix-tools-rea:latest" },
+		"no verified_at":        func(p *domain.REAProvider) { p.VerifiedAt = time.Time{} },
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := valid
+			mutate(&p)
+			require.Error(t, st.CreateREAProvider(ctx, p))
+			require.Error(t, st.UpsertREAProvider(ctx, p))
+		})
+	}
+	var count int
+	require.NoError(t, st.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM rea_providers`).Scan(&count))
+	require.Zero(t, count, "invalid providers must not persist")
+	unverified := domain.REAProvider{
+		ID: "rea-unverified", Name: "rea", Kind: "cli", Status: domain.REAProviderUnverified,
+		CapabilitiesJSON: "[]", LicenseJSON: "{}", CreatedAt: now, UpdatedAt: now,
+	}
+	require.NoError(t, st.CreateREAProvider(ctx, unverified))
+	require.NoError(t, st.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM rea_providers`).Scan(&count))
+	require.Equal(t, 1, count)
 }
 
 func TestV4PlatformStoreValidationErrors(t *testing.T) {

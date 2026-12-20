@@ -25,31 +25,6 @@ CREATE TABLE rea_providers (
 CREATE INDEX idx_rea_providers_status ON rea_providers(status);
 CREATE INDEX idx_rea_providers_name ON rea_providers(name);
 
-CREATE TABLE rea_analyses (
-  id TEXT PRIMARY KEY,
-  engagement_id TEXT NOT NULL REFERENCES engagements(id) ON DELETE CASCADE,
-  artifact_id TEXT NOT NULL,
-  provider_id TEXT REFERENCES rea_providers(id) ON DELETE SET NULL,
-  target_kind TEXT NOT NULL
-    CHECK(target_kind IN ('mobile_android','mobile_ios','desktop_electron','desktop_native','game_iap')),
-  status TEXT NOT NULL DEFAULT 'queued'
-    CHECK(status IN ('queued','running','completed','failed','skipped')),
-  request_json TEXT NOT NULL DEFAULT '{}',
-  evidence_artifact_id TEXT NOT NULL DEFAULT '',
-  coverage_json TEXT NOT NULL DEFAULT '{}',
-  evidence_ids_json TEXT NOT NULL DEFAULT '[]',
-  limitations_json TEXT NOT NULL DEFAULT '[]',
-  error_code TEXT NOT NULL DEFAULT '',
-  error_detail TEXT NOT NULL DEFAULT '',
-  started_at TEXT NOT NULL DEFAULT '',
-  completed_at TEXT NOT NULL DEFAULT '',
-  created_at TEXT NOT NULL,
-  updated_at TEXT NOT NULL
-);
-CREATE INDEX idx_rea_analyses_engagement_created ON rea_analyses(engagement_id, created_at);
-CREATE INDEX idx_rea_analyses_status ON rea_analyses(status);
-CREATE INDEX idx_rea_analyses_artifact ON rea_analyses(artifact_id);
-
 CREATE TABLE app_artifacts (
   id TEXT PRIMARY KEY,
   engagement_id TEXT NOT NULL REFERENCES engagements(id) ON DELETE CASCADE,
@@ -75,6 +50,31 @@ CREATE TABLE app_artifacts (
 CREATE INDEX idx_app_artifacts_engagement ON app_artifacts(engagement_id);
 CREATE INDEX idx_app_artifacts_status ON app_artifacts(status);
 CREATE INDEX idx_app_artifacts_artifact ON app_artifacts(artifact_id);
+
+CREATE TABLE rea_analyses (
+  id TEXT PRIMARY KEY,
+  engagement_id TEXT NOT NULL REFERENCES engagements(id) ON DELETE CASCADE,
+  artifact_id TEXT NOT NULL REFERENCES app_artifacts(id) ON DELETE CASCADE,
+  provider_id TEXT REFERENCES rea_providers(id) ON DELETE SET NULL,
+  target_kind TEXT NOT NULL
+    CHECK(target_kind IN ('mobile_android','mobile_ios','desktop_electron','desktop_native','game_iap')),
+  status TEXT NOT NULL DEFAULT 'queued'
+    CHECK(status IN ('queued','running','completed','failed','skipped')),
+  request_json TEXT NOT NULL DEFAULT '{}',
+  evidence_artifact_id TEXT NOT NULL DEFAULT '',
+  coverage_json TEXT NOT NULL DEFAULT '{}',
+  evidence_ids_json TEXT NOT NULL DEFAULT '[]',
+  limitations_json TEXT NOT NULL DEFAULT '[]',
+  error_code TEXT NOT NULL DEFAULT '',
+  error_detail TEXT NOT NULL DEFAULT '',
+  started_at TEXT NOT NULL DEFAULT '',
+  completed_at TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX idx_rea_analyses_engagement_created ON rea_analyses(engagement_id, created_at);
+CREATE INDEX idx_rea_analyses_status ON rea_analyses(status);
+CREATE INDEX idx_rea_analyses_artifact ON rea_analyses(artifact_id);
 
 CREATE TABLE mobile_devices (
   id TEXT PRIMARY KEY,
@@ -374,15 +374,15 @@ DROP INDEX IF EXISTS idx_mobile_devices_status;
 DROP INDEX IF EXISTS idx_mobile_devices_engagement;
 DROP TABLE IF EXISTS mobile_devices;
 
-DROP INDEX IF EXISTS idx_app_artifacts_artifact;
-DROP INDEX IF EXISTS idx_app_artifacts_status;
-DROP INDEX IF EXISTS idx_app_artifacts_engagement;
-DROP TABLE IF EXISTS app_artifacts;
-
 DROP INDEX IF EXISTS idx_rea_analyses_artifact;
 DROP INDEX IF EXISTS idx_rea_analyses_status;
 DROP INDEX IF EXISTS idx_rea_analyses_engagement_created;
 DROP TABLE IF EXISTS rea_analyses;
+
+DROP INDEX IF EXISTS idx_app_artifacts_artifact;
+DROP INDEX IF EXISTS idx_app_artifacts_status;
+DROP INDEX IF EXISTS idx_app_artifacts_engagement;
+DROP TABLE IF EXISTS app_artifacts;
 
 DROP INDEX IF EXISTS idx_rea_providers_name;
 DROP INDEX IF EXISTS idx_rea_providers_status;

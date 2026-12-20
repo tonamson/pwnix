@@ -9,6 +9,7 @@ import (
 	"github.com/google/uuid"
 
 	"pwnix/internal/domain"
+	"pwnix/internal/platform"
 )
 
 // V4 authorized target evidence persistence. The table stores only encrypted
@@ -103,6 +104,9 @@ func (s *Store) CreateTargetEvidence(ctx context.Context, e domain.TargetEvidenc
 	e = s.normalizeTargetEvidenceForCreate(e)
 	if err := e.Validate(); err != nil {
 		return domain.TargetEvidence{}, err
+	}
+	if e.Custody != domain.CustodyCaptured {
+		return domain.TargetEvidence{}, platform.Errorf(platform.CodeTargetEvidencePurgeRefused, "target evidence must be created in captured custody, got %s", e.Custody)
 	}
 	_, err := s.db.ExecContext(ctx, `INSERT INTO target_evidence (`+targetEvidenceInsertCols+`)
 		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,

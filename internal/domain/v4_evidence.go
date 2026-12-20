@@ -30,9 +30,10 @@ func (c SecretClass) Valid() bool {
 	return false
 }
 
-// V4 authorized target evidence kinds extend the existing canonical
-// EvidenceKind type additively. The type and Valid() live in findings.go with
-// both the legacy finding-evidence categories and these V4 target kinds.
+// V4 authorized target evidence kinds reuse the existing EvidenceKind string
+// type so legacy finding evidence and target evidence cannot drift, but they
+// use a separate closed V4 vocabulary: legacy EvidenceKind.Valid() keeps its
+// original nine finding-evidence values only.
 const (
 	EvidenceKindPrivateKey     EvidenceKind = "private_key"
 	EvidenceKindSeedPhrase     EvidenceKind = "seed_phrase"
@@ -51,6 +52,21 @@ const (
 	EvidenceKindLedgerState    EvidenceKind = "ledger_state"
 	EvidenceKindOther          EvidenceKind = "other"
 )
+
+// ValidTargetEvidenceKind reports whether k is one of the 16 authorized
+// target evidence kinds from V4 spec sections 7.4/12.
+func (k EvidenceKind) ValidTargetEvidenceKind() bool {
+	switch k {
+	case EvidenceKindPrivateKey, EvidenceKindSeedPhrase, EvidenceKindKeystore,
+		EvidenceKindFlag, EvidenceKindDBDump, EvidenceKindSourceDump,
+		EvidenceKindEnvDump, EvidenceKindSessionToken, EvidenceKindAuthToken,
+		EvidenceKindPrivateMessage, EvidenceKindUserData, EvidenceKindCryptoBalance,
+		EvidenceKindTxProof, EvidenceKindReceipt, EvidenceKindLedgerState,
+		EvidenceKindOther:
+		return true
+	}
+	return false
+}
 
 type CustodyStatus string
 
@@ -144,8 +160,11 @@ func (e TargetEvidence) Validate() error {
 	if err := v4ValidateOptionalID("target evidence artifact_id", e.ArtifactID); err != nil {
 		return err
 	}
-	if !e.Kind.Valid() {
-		return fmt.Errorf("unknown target evidence kind %q", e.Kind)
+	if !e.Kind.ValidTargetEvidenceKind() {
+		// Spec section 16 has no dedicated target_evidence_invalid_kind code;
+		// target_evidence_missing is the stable canonical code for an
+		// unsupported/absent target evidence kind.
+		return platform.Errorf(platform.CodeTargetEvidenceMissing, "unsupported target evidence kind %q", e.Kind)
 	}
 	if err := v4ValidateRequiredText("target evidence encoding", e.Encoding, 64, false); err != nil {
 		return err
@@ -187,6 +206,9 @@ func (e TargetEvidence) Validate() error {
 		if e.AccessPolicy != "masked" {
 			return fmt.Errorf("lab seed evidence access_policy must be masked")
 		}
+	}
+	if e.Custody == CustodyPurged && (e.StorageRef != "" || e.KeyVersion != "") {
+		return platform.Errorf(platform.CodeTargetEvidencePurgeRefused, "purged target evidence must not retain storage_ref or key_version")
 	}
 	if err := v4ValidateUTC("target evidence retention_until", e.RetentionUntil); err != nil {
 		return err

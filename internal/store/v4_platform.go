@@ -213,6 +213,9 @@ func (s *Store) CreateREAAnalysis(ctx context.Context, a domain.REAAnalysis) err
 	if err := a.Validate(); err != nil {
 		return err
 	}
+	if a.Status != domain.REAAnalysisQueued {
+		return fmt.Errorf("%w: rea analysis must be created in queued status, got %s", ErrConflict, a.Status)
+	}
 	evidenceIDsJSON, err := v4MarshalStringList(a.EvidenceIDs)
 	if err != nil {
 		return err
@@ -221,13 +224,40 @@ func (s *Store) CreateREAAnalysis(ctx context.Context, a domain.REAAnalysis) err
 	if err != nil {
 		return err
 	}
-	_, err = s.db.ExecContext(ctx, `INSERT INTO rea_analyses (`+reaAnalysisInsertCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-		a.ID, a.EngagementID, a.ArtifactID, nullableID(a.ProviderID), string(a.TargetKind),
-		string(a.Status), a.RequestJSON, a.EvidenceArtifactID, a.CoverageJSON,
-		evidenceIDsJSON, limitationsJSON, a.ErrorCode, a.ErrorDetail,
-		formatOptionalTime(a.StartedAt), formatOptionalTime(a.CompletedAt),
-		formatTime(a.CreatedAt), formatTime(a.UpdatedAt))
-	return mapConstraintErr(err)
+	return s.WithImmediateTx(ctx, func(conn *sql.Conn) error {
+		if err := v4RequireValidatedAppArtifact(ctx, conn, a.EngagementID, a.ArtifactID); err != nil {
+			return err
+		}
+		_, err := conn.ExecContext(ctx, `INSERT INTO rea_analyses (`+reaAnalysisInsertCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			a.ID, a.EngagementID, a.ArtifactID, nullableID(a.ProviderID), string(a.TargetKind),
+			string(a.Status), a.RequestJSON, a.EvidenceArtifactID, a.CoverageJSON,
+			evidenceIDsJSON, limitationsJSON, a.ErrorCode, a.ErrorDetail,
+			formatOptionalTime(a.StartedAt), formatOptionalTime(a.CompletedAt),
+			formatTime(a.CreatedAt), formatTime(a.UpdatedAt))
+		return mapConstraintErr(err)
+	})
+}
+
+// v4RequireValidatedAppArtifact enforces the V4 state rule that only validated
+// app artifacts can bind to a target, authorization or REA analysis, and that
+// the artifact belongs to the same engagement. Missing/non-validated/cross-
+// engagement bindings fail with the canonical app_artifact_invalid code.
+func v4RequireValidatedAppArtifact(ctx context.Context, q queryRower, engagementID, artifactID string) error {
+	var status, artifactEngagement string
+	err := q.QueryRowContext(ctx, `SELECT status, engagement_id FROM app_artifacts WHERE id=?`, artifactID).Scan(&status, &artifactEngagement)
+	if errors.Is(err, sql.ErrNoRows) {
+		return platform.Errorf(platform.CodeAppArtifactInvalid, "app artifact %q does not exist", artifactID)
+	}
+	if err != nil {
+		return err
+	}
+	if artifactEngagement != engagementID {
+		return platform.Errorf(platform.CodeAppArtifactInvalid, "app artifact %q belongs to another engagement", artifactID)
+	}
+	if domain.AppArtifactStatus(status) != domain.AppArtifactValidated {
+		return platform.Errorf(platform.CodeAppArtifactInvalid, "app artifact %q status %s is not validated", artifactID, status)
+	}
+	return nil
 }
 
 func scanREAAnalysis(sc scanner) (domain.REAAnalysis, error) {
@@ -348,6 +378,9 @@ func (s *Store) UpdateREAAnalysis(ctx context.Context, a domain.REAAnalysis) err
 		if err != nil {
 			return err
 		}
+		if current.Status == domain.REAAnalysisCompleted || current.Status == domain.REAAnalysisFailed || current.Status == domain.REAAnalysisSkipped {
+			return fmt.Errorf("%w: terminal rea analysis %s is immutable", ErrConflict, current.Status)
+		}
 		if a.Status == "" {
 			a.Status = current.Status
 		}
@@ -420,6 +453,9 @@ func (s *Store) CreateAppArtifact(ctx context.Context, a domain.AppArtifact) err
 	a = s.normalizeAppArtifact(a)
 	if err := a.Validate(); err != nil {
 		return err
+	}
+	if a.Status != domain.AppArtifactUploaded {
+		return fmt.Errorf("%w: app artifact must be created in uploaded status, got %s", ErrConflict, a.Status)
 	}
 	_, err := s.db.ExecContext(ctx, `INSERT INTO app_artifacts (`+appArtifactCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		a.ID, a.EngagementID, a.ArtifactID, a.Kind, string(a.TargetKind), a.Filename,
@@ -615,12 +651,19 @@ func (s *Store) CreatePlatformTarget(ctx context.Context, t domain.PlatformTarge
 	if err := t.Validate(); err != nil {
 		return err
 	}
-	_, err := s.db.ExecContext(ctx, `INSERT INTO platform_targets (`+platformTargetInsertCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-		t.ID, t.EngagementID, string(t.TargetKind), t.Name, t.Platform, t.Endpoint,
-		t.PackageID, nullableID(t.ArtifactID), nullableID(t.DeviceID),
-		t.AuthorizationNote, t.AuthorizedBy, string(t.Status), t.MetadataJSON,
-		formatTime(t.CreatedAt), formatTime(t.UpdatedAt))
-	return mapConstraintErr(err)
+	return s.WithImmediateTx(ctx, func(conn *sql.Conn) error {
+		if t.ArtifactID != "" {
+			if err := v4RequireValidatedAppArtifact(ctx, conn, t.EngagementID, t.ArtifactID); err != nil {
+				return err
+			}
+		}
+		_, err := conn.ExecContext(ctx, `INSERT INTO platform_targets (`+platformTargetInsertCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			t.ID, t.EngagementID, string(t.TargetKind), t.Name, t.Platform, t.Endpoint,
+			t.PackageID, nullableID(t.ArtifactID), nullableID(t.DeviceID),
+			t.AuthorizationNote, t.AuthorizedBy, string(t.Status), t.MetadataJSON,
+			formatTime(t.CreatedAt), formatTime(t.UpdatedAt))
+		return mapConstraintErr(err)
+	})
 }
 
 func scanPlatformTarget(sc scanner) (domain.PlatformTarget, error) {
@@ -712,11 +755,16 @@ func (s *Store) CreateMobileAppAuthorization(ctx context.Context, a domain.Mobil
 	if err := a.Validate(); err != nil {
 		return err
 	}
-	_, err := s.db.ExecContext(ctx, `INSERT INTO mobile_app_authorizations (`+mobileAppAuthorizationCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
-		a.ID, a.EngagementID, a.ArtifactID, a.Platform, a.PackageID, a.BundleID,
-		a.SHA256, string(a.Status), a.AuthorizedBy, a.AuthorizationNote,
-		formatTime(a.CreatedAt), formatTime(a.UpdatedAt))
-	return mapConstraintErr(err)
+	return s.WithImmediateTx(ctx, func(conn *sql.Conn) error {
+		if err := v4RequireValidatedAppArtifact(ctx, conn, a.EngagementID, a.ArtifactID); err != nil {
+			return err
+		}
+		_, err := conn.ExecContext(ctx, `INSERT INTO mobile_app_authorizations (`+mobileAppAuthorizationCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
+			a.ID, a.EngagementID, a.ArtifactID, a.Platform, a.PackageID, a.BundleID,
+			a.SHA256, string(a.Status), a.AuthorizedBy, a.AuthorizationNote,
+			formatTime(a.CreatedAt), formatTime(a.UpdatedAt))
+		return mapConstraintErr(err)
+	})
 }
 
 func scanMobileAppAuthorization(sc scanner) (domain.MobileAppAuthorization, error) {
@@ -895,8 +943,13 @@ func (s *Store) UpsertToolProfile(ctx context.Context, p domain.ToolProfile) err
 		} else if err != nil {
 			return err
 		}
-		if p.CreatedAt.IsZero() && exists {
-			p.CreatedAt = current.CreatedAt
+		if exists {
+			if p.CreatedAt.IsZero() {
+				p.CreatedAt = current.CreatedAt
+			}
+			if p.Status == "" {
+				p.Status = current.Status
+			}
 		}
 		p = s.normalizeToolProfile(p)
 		if exists {
@@ -906,6 +959,8 @@ func (s *Store) UpsertToolProfile(ctx context.Context, p domain.ToolProfile) err
 			if p.Status == current.Status {
 				p.CreatedAt = current.CreatedAt
 			}
+		} else if p.Status != domain.ToolProfileDeclared {
+			return fmt.Errorf("%w: tool profile must be created in declared status, got %s", ErrConflict, p.Status)
 		}
 		if err := p.Validate(); err != nil {
 			return err
@@ -1508,6 +1563,9 @@ func (s *Store) CreateImpactProof(ctx context.Context, p domain.ImpactProof) err
 	p = s.normalizeImpactProof(p)
 	if err := p.Validate(); err != nil {
 		return err
+	}
+	if p.Status != domain.ImpactProofDraft {
+		return fmt.Errorf("%w: impact proof must be created in draft status, got %s", ErrConflict, p.Status)
 	}
 	evidenceIDsJSON, err := v4MarshalStringList(p.EvidenceIDs)
 	if err != nil {

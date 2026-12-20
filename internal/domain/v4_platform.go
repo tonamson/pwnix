@@ -26,11 +26,12 @@ const (
 )
 
 var (
-	v4SHA256RefPattern = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
-	v4HexSHA256Pattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
-	v4CapabilityNameRe = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
-	v4CurrencyPattern  = regexp.MustCompile(`^[A-Z]{3}$`)
-	v4SKUPattern       = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
+	v4SHA256RefPattern    = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
+	v4HexSHA256Pattern    = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	v4NPMIntegrityPattern = regexp.MustCompile(`^sha512-[A-Za-z0-9+/]{86}==$`)
+	v4CapabilityNameRe    = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
+	v4CurrencyPattern     = regexp.MustCompile(`^[A-Z]{3}$`)
+	v4SKUPattern          = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
 )
 
 func v4ValidateRequiredID(field, v string) error {
@@ -270,8 +271,42 @@ func (p REAProvider) Validate() error {
 	if err := v4ValidateText("rea provider npm_integrity", p.NPMIntegrity, v4MaxTextLen, false); err != nil {
 		return err
 	}
+	if strings.EqualFold(strings.TrimSpace(p.Version), "latest") {
+		return fmt.Errorf("rea provider version cannot be latest")
+	}
+	if strings.EqualFold(strings.TrimSpace(p.NodeVersion), "latest") {
+		return fmt.Errorf("rea provider node_version cannot be latest")
+	}
+	imageRef := strings.TrimSpace(p.ImageRef)
+	if strings.EqualFold(imageRef, "latest") || strings.HasSuffix(strings.ToLower(imageRef), ":latest") {
+		return fmt.Errorf("rea provider image_ref cannot use latest")
+	}
+	if p.ImageDigest != "" {
+		if err := v4ValidateSHA256Ref("rea provider image_digest", p.ImageDigest); err != nil {
+			return err
+		}
+	}
+	if p.NPMIntegrity != "" && !v4NPMIntegrityPattern.MatchString(p.NPMIntegrity) {
+		return fmt.Errorf("rea provider npm_integrity must be a sha512 SRI value")
+	}
 	if !p.Status.Valid() {
 		return fmt.Errorf("unknown rea provider status %q", p.Status)
+	}
+	if p.Status == REAProviderVerified || p.Status == REAProviderAvailable {
+		for field, value := range map[string]string{
+			"version":       p.Version,
+			"node_version":  p.NodeVersion,
+			"image_ref":     p.ImageRef,
+			"image_digest":  p.ImageDigest,
+			"npm_integrity": p.NPMIntegrity,
+		} {
+			if strings.TrimSpace(value) == "" {
+				return fmt.Errorf("rea provider status %s requires %s", p.Status, field)
+			}
+		}
+		if p.VerifiedAt.IsZero() {
+			return fmt.Errorf("rea provider status %s requires verified_at", p.Status)
+		}
 	}
 	if err := v4ValidateJSON("rea provider capabilities_json", p.CapabilitiesJSON, "array", false); err != nil {
 		return err
@@ -885,6 +920,9 @@ func (p ToolProfile) Validate() error {
 	}
 	switch p.Status {
 	case ToolProfileVerified, ToolProfileAvailable:
+		if strings.TrimSpace(p.ImageRef) == "" {
+			return fmt.Errorf("tool profile %s status %s requires image_ref", p.Name, p.Status)
+		}
 		if strings.TrimSpace(p.ImageDigest) == "" {
 			return fmt.Errorf("tool profile %s status %s requires image_digest", p.Name, p.Status)
 		}

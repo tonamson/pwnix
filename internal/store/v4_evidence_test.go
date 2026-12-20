@@ -127,8 +127,14 @@ func TestTargetEvidenceRoundTrip(t *testing.T) {
 	require.Equal(t, cipherHash, got.CiphertextSHA256)
 	require.Equal(t, domain.CustodyCaptured, got.Custody)
 
-	// The schema stores only metadata/hashes/storage refs, never raw plaintext.
-	for _, forbidden := range []string{"raw", "plaintext", "ciphertext", "blob"} {
+	// Structural guarantee: TargetEvidence has no Raw field and the
+	// target_evidence schema has no raw/plaintext/ciphertext/blob columns; only
+	// plaintext/ciphertext SHA-256 refs, storage_ref and key_version persist,
+	// so raw plaintext bytes cannot be stored through this API.
+	for _, forbidden := range []string{
+		"raw", "raw_bytes", "plaintext", "plaintext_bytes", "ciphertext",
+		"ciphertext_bytes", "blob", "blob_bytes", "content", "data",
+	} {
 		require.False(t, dbHasColumn(t, st, "target_evidence", forbidden), "target_evidence must not have %s column", forbidden)
 	}
 	require.False(t, tableContainsText(t, st, "target_evidence", "raw-target-proof-sentinel"))
@@ -207,6 +213,98 @@ func TestTargetEvidenceRoundTrip(t *testing.T) {
 	logEntries, err = st.ListEvidenceAccessLog(ctx, created.ID)
 	require.NoError(t, err)
 	require.Empty(t, logEntries)
+}
+
+func TestTargetEvidenceKindVocabulary(t *testing.T) {
+	ctx := context.Background()
+	st := newTestStore(t)
+	v4SeedEngagement(t, st, "eng-1")
+	now := v4StoreTime()
+
+	base := domain.TargetEvidence{
+		EngagementID:     "eng-1",
+		CaptureSource:    "rea_static",
+		SecretClass:      domain.SecretClassTargetEvidence,
+		Encoding:         "raw",
+		PlaintextSHA256:  v4StoreHash('a'),
+		CiphertextSHA256: v4StoreHash('b'),
+		SizeBytes:        16,
+		CreatedAt:        now,
+		UpdatedAt:        now,
+	}
+
+	// Legacy V2 finding-evidence kinds must be rejected by domain validation
+	// with a canonical platform code, not a raw SQLite CHECK error.
+	for _, legacy := range []domain.EvidenceKind{
+		domain.EvidenceKindScreenshot, domain.EvidenceKindLog, domain.EvidenceKindHTTPRequest,
+	} {
+		ev := base
+		ev.Kind = legacy
+		_, err := st.CreateTargetEvidence(ctx, ev)
+		require.Error(t, err, string(legacy))
+		require.Equal(t, "target_evidence_missing", platform.Code(err), string(legacy))
+	}
+	var count int
+	require.NoError(t, st.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM target_evidence`).Scan(&count))
+	require.Zero(t, count, "rejected kinds must not insert rows")
+
+	v4Kinds := []domain.EvidenceKind{
+		domain.EvidenceKindPrivateKey, domain.EvidenceKindSeedPhrase, domain.EvidenceKindKeystore,
+		domain.EvidenceKindFlag, domain.EvidenceKindDBDump, domain.EvidenceKindSourceDump,
+		domain.EvidenceKindEnvDump, domain.EvidenceKindSessionToken, domain.EvidenceKindAuthToken,
+		domain.EvidenceKindPrivateMessage, domain.EvidenceKindUserData, domain.EvidenceKindCryptoBalance,
+		domain.EvidenceKindTxProof, domain.EvidenceKindReceipt, domain.EvidenceKindLedgerState,
+		domain.EvidenceKindOther,
+	}
+	for _, kind := range v4Kinds {
+		ev := base
+		ev.ID = "ev-kind-" + string(kind)
+		ev.Kind = kind
+		created, err := st.CreateTargetEvidence(ctx, ev)
+		require.NoError(t, err, string(kind))
+		require.Equal(t, kind, created.Kind)
+	}
+	require.NoError(t, st.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM target_evidence`).Scan(&count))
+	require.Equal(t, len(v4Kinds), count)
+}
+
+func TestTargetEvidenceRejectsNonCapturedInitialCustody(t *testing.T) {
+	ctx := context.Background()
+	st := newTestStore(t)
+	v4SeedEngagement(t, st, "eng-1")
+	now := v4StoreTime()
+
+	base := domain.TargetEvidence{
+		EngagementID:     "eng-1",
+		SecretClass:      domain.SecretClassTargetEvidence,
+		Kind:             domain.EvidenceKindPrivateKey,
+		Encoding:         "raw",
+		PlaintextSHA256:  v4StoreHash('a'),
+		CiphertextSHA256: v4StoreHash('b'),
+		SizeBytes:        16,
+		CreatedAt:        now,
+		UpdatedAt:        now,
+	}
+	for _, custody := range []domain.CustodyStatus{
+		domain.CustodyPurged, domain.CustodyVerified, domain.CustodyReportIncluded, domain.CustodyRetained,
+	} {
+		ev := base
+		ev.Custody = custody
+		_, err := st.CreateTargetEvidence(ctx, ev)
+		require.Error(t, err, string(custody))
+		require.Equal(t, "target_evidence_purge_refused", platform.Code(err), string(custody))
+	}
+	withPurgedRefs := base
+	withPurgedRefs.Custody = domain.CustodyPurged
+	withPurgedRefs.StorageRef = "evidence/blobs/left"
+	withPurgedRefs.KeyVersion = "key-v1"
+	_, err := st.CreateTargetEvidence(ctx, withPurgedRefs)
+	require.Error(t, err)
+	require.Equal(t, "target_evidence_purge_refused", platform.Code(err))
+
+	var count int
+	require.NoError(t, st.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM target_evidence`).Scan(&count))
+	require.Zero(t, count)
 }
 
 func TestTargetEvidenceRejectsInvalidBindingAndHash(t *testing.T) {

@@ -31,7 +31,18 @@ func TestV4DomainEnums(t *testing.T) {
 		EvidenceKindUserData, EvidenceKindCryptoBalance, EvidenceKindTxProof,
 		EvidenceKindReceipt, EvidenceKindLedgerState, EvidenceKindOther,
 	} {
-		require.True(t, k.Valid(), string(k))
+		require.True(t, k.ValidTargetEvidenceKind(), string(k))
+		require.False(t, k.Valid(), "legacy EvidenceKind.Valid stays legacy-only: %s", k)
+	}
+	require.False(t, EvidenceKind("bogus").ValidTargetEvidenceKind())
+
+	for _, k := range []EvidenceKind{
+		EvidenceKindHTTPRequest, EvidenceKindHTTPResponse, EvidenceKindToolInvocation,
+		EvidenceKindArtifact, EvidenceKindTranscript, EvidenceKindScreenshot,
+		EvidenceKindCrash, EvidenceKindPOCRun, EvidenceKindLog,
+	} {
+		require.True(t, k.Valid(), "legacy finding evidence kind %s", k)
+		require.False(t, k.ValidTargetEvidenceKind(), "legacy finding evidence kind %s must not be target evidence", k)
 	}
 	require.False(t, EvidenceKind("bogus").Valid())
 
@@ -120,9 +131,32 @@ func TestV4TargetEvidenceValidate(t *testing.T) {
 	badHash.CiphertextSHA256 = "sha256:short"
 	require.Error(t, badHash.Validate())
 
+	for _, legacyKind := range []EvidenceKind{
+		EvidenceKindScreenshot, EvidenceKindLog, EvidenceKindHTTPRequest,
+	} {
+		badKind := valid
+		badKind.Kind = legacyKind
+		err := badKind.Validate()
+		require.Error(t, err, "legacy kind %s must not be accepted as target evidence", legacyKind)
+		require.Equal(t, "target_evidence_missing", platform.Code(err))
+	}
 	badKind := valid
 	badKind.Kind = "bogus"
-	require.Error(t, badKind.Validate())
+	err = badKind.Validate()
+	require.Error(t, err)
+	require.Equal(t, "target_evidence_missing", platform.Code(err))
+
+	for _, kind := range []EvidenceKind{
+		EvidenceKindPrivateKey, EvidenceKindSeedPhrase, EvidenceKindKeystore,
+		EvidenceKindFlag, EvidenceKindDBDump, EvidenceKindSourceDump, EvidenceKindEnvDump,
+		EvidenceKindSessionToken, EvidenceKindAuthToken, EvidenceKindPrivateMessage,
+		EvidenceKindUserData, EvidenceKindCryptoBalance, EvidenceKindTxProof,
+		EvidenceKindReceipt, EvidenceKindLedgerState, EvidenceKindOther,
+	} {
+		withKind := valid
+		withKind.Kind = kind
+		require.NoError(t, withKind.Validate(), string(kind))
+	}
 
 	badCustody := valid
 	badCustody.Custody = "bogus"
@@ -139,6 +173,24 @@ func TestV4TargetEvidenceValidate(t *testing.T) {
 	require.NoError(t, labSeed.Validate())
 	labSeed.Exempt = true
 	require.Error(t, labSeed.Validate(), "lab seed is masked by default and cannot be exempt")
+
+	purgedWithRef := valid
+	purgedWithRef.Custody = CustodyPurged
+	purgedWithRef.StorageRef = "evidence/blobs/leftover"
+	err = purgedWithRef.Validate()
+	require.Error(t, err)
+	require.Equal(t, "target_evidence_purge_refused", platform.Code(err))
+	purgedWithKey := valid
+	purgedWithKey.Custody = CustodyPurged
+	purgedWithKey.KeyVersion = "key-v1"
+	err = purgedWithKey.Validate()
+	require.Error(t, err)
+	require.Equal(t, "target_evidence_purge_refused", platform.Code(err))
+	purgedClean := valid
+	purgedClean.Custody = CustodyPurged
+	purgedClean.StorageRef = ""
+	purgedClean.KeyVersion = ""
+	require.NoError(t, purgedClean.Validate())
 }
 
 func TestV4CustodyTransitionsAndImpactGoals(t *testing.T) {
@@ -181,15 +233,54 @@ func TestV4CustodyTransitionsAndImpactGoals(t *testing.T) {
 func TestV4PlatformDomainValidators(t *testing.T) {
 	now := v4TestUTC()
 
+	validNPMIntegrity := "sha512-hUVnKHWF5V2E6S8qFzNsCb80Zy4agVynuv1+4ZzHV0Wt8vVZx2M3OESjrOKORLi5fPYysCnWhAoz4mh+obBkFg=="
 	provider := REAProvider{
 		ID: "rea-1", Name: "rea", Kind: "cli", Version: "7.1.0", NodeVersion: "24.22.1",
 		ImageRef: "pwnix-tools-rea:local", ImageDigest: "sha256:" + strings.Repeat("c", 64),
-		Status: REAProviderVerified, CapabilitiesJSON: "[]", LicenseJSON: "{}",
+		NPMIntegrity: validNPMIntegrity, Status: REAProviderVerified,
+		CapabilitiesJSON: "[]", LicenseJSON: "{}",
 		VerifiedAt: now, CreatedAt: now, UpdatedAt: now,
 	}
 	require.NoError(t, provider.Validate())
 	provider.Status = "bogus"
 	require.Error(t, provider.Validate())
+
+	unverified := REAProvider{
+		ID: "rea-unverified", Name: "rea", Kind: "cli", Status: REAProviderUnverified,
+		CapabilitiesJSON: "[]", LicenseJSON: "{}", CreatedAt: now, UpdatedAt: now,
+	}
+	require.NoError(t, unverified.Validate(), "unverified provider may omit pins")
+	providerPins := provider
+	providerPins.Status = REAProviderVerified
+
+	missingPinCases := map[string]func(*REAProvider){
+		"missing version":        func(p *REAProvider) { p.Version = "" },
+		"missing node":           func(p *REAProvider) { p.NodeVersion = "" },
+		"missing image_ref":      func(p *REAProvider) { p.ImageRef = "" },
+		"latest image tag":       func(p *REAProvider) { p.ImageRef = "pwnix-tools-rea:latest" },
+		"missing image_digest":   func(p *REAProvider) { p.ImageDigest = "" },
+		"malformed image_digest": func(p *REAProvider) { p.ImageDigest = "sha256:abc" },
+		"missing npm_integrity":  func(p *REAProvider) { p.NPMIntegrity = "" },
+		"malformed npm":          func(p *REAProvider) { p.NPMIntegrity = "sha512-short" },
+		"missing verified_at":    func(p *REAProvider) { p.VerifiedAt = time.Time{} },
+		"latest version":         func(p *REAProvider) { p.Version = "latest" },
+	}
+	for name, mutate := range missingPinCases {
+		t.Run(name, func(t *testing.T) {
+			p := providerPins
+			mutate(&p)
+			require.Error(t, p.Validate())
+		})
+	}
+	for _, status := range []REAProviderStatus{REAProviderVerified, REAProviderAvailable} {
+		p := providerPins
+		p.Status = status
+		require.NoError(t, p.Validate(), string(status))
+	}
+	badAvailability := providerPins
+	badAvailability.Status = REAProviderAvailable
+	badAvailability.VerifiedAt = time.Time{}
+	require.Error(t, badAvailability.Validate())
 
 	analysis := REAAnalysis{
 		ID: "an-1", EngagementID: "eng-1", ArtifactID: "art-1", ProviderID: "rea-1",
