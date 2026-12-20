@@ -198,7 +198,8 @@ func TestRegistryBaseRedactorKnownSecretFailsClosed(t *testing.T) {
 
 	reg := env.svc.Registry
 	text := "prefix " + string(targetRaw) + " suffix"
-	out := reg.RedactExceptFor(eng.ID, evidence.PurposeReport, text, baseRedactor.RedactString)
+	// Explicit base-redactor API supplies exact matcher directly.
+	out := reg.RedactExceptForRedactor(eng.ID, evidence.PurposeReport, text, baseRedactor)
 	require.NotContains(t, out, baseOnlySecret)
 	require.NotContains(t, out, string(targetRaw))
 	require.Contains(t, out, vault.RedactionMarker)
@@ -233,11 +234,97 @@ func TestRegistryBaseRedactorKnownSecretFailsClosed(t *testing.T) {
 		RequestExemptionScopes: []string{"report"}, CapturedBy: "operator",
 	})
 	require.NoError(t, err)
+	// Explicit RedactExceptForRedactor blocks base-only exact secret hidden
+	// inside a pattern-shaped target value.
+	outExplicitPattern := reg.RedactExceptForRedactor(eng.ID, evidence.PurposeReport, "x "+string(rawPatternSecret)+" y", baseRedactor)
+	require.NotContains(t, outExplicitPattern, baseOnlySecret)
+	require.NotContains(t, outExplicitPattern, string(rawPatternSecret))
+
+	// Setting Registry.BaseRedactor explicitly also makes the generic
+	// callback form check that matcher.
 	reg.BaseRedactor = baseRedactor
 	outPatternSecret := reg.RedactExceptFor(eng.ID, evidence.PurposeReport, "x "+string(rawPatternSecret)+" y", baseRedactor.RedactString)
 	require.NotContains(t, outPatternSecret, baseOnlySecret)
 	require.NotContains(t, outPatternSecret, string(rawPatternSecret))
 	_ = cap
+}
+
+func TestRegistryAutoWiredBaseRedactorBlocksPatternSecret(t *testing.T) {
+	env := newV5EvidenceEnv(t)
+	ctx := env.ctx
+	eng := seedEngagement(t, env.st)
+	baseRedactor := vault.NewRedactor()
+	baseRedactor.AddSecret("hunter2")
+	raw := []byte("DB_PASSWORD=hunter2")
+	cap, err := env.svc.Capture(ctx, evidence.CaptureRequest{
+		EngagementID: eng.ID, Class: domain.SecretClassTargetEvidence,
+		Kind: domain.EvidenceKindEnvDump, Format: "env_dump",
+		Source: "target/.env", Data: raw,
+		RequestExemptionScopes: []string{"report"}, CapturedBy: "operator",
+	})
+	require.NoError(t, err)
+	text := "x " + string(raw) + " y"
+
+	// NewRegistry(store, redactor) auto-wires BaseRedactor/exact matcher.
+	autoReg := evidence.NewRegistry(env.st, baseRedactor)
+	require.Same(t, baseRedactor, autoReg.BaseRedactor)
+	autoReg.Artifacts = env.artifacts
+	autoReg.Sealer = env.sealer
+	autoReg.Now = env.nowFn
+	require.NoError(t, autoReg.LoadExemptions(ctx))
+	out := autoReg.RedactExceptFor(eng.ID, evidence.PurposeReport, text, baseRedactor.RedactString)
+	require.NotContains(t, out, "hunter2")
+	require.NotContains(t, out, string(raw))
+	require.Contains(t, out, vault.RedactionMarker)
+
+	// Service.ensureRegistry auto-wires BaseRedactor from Service.Redactor.
+	freshSvc := &evidence.Service{
+		Store: env.st, Artifacts: env.artifacts, Sealer: env.sealer,
+		Verify: env.verifySvc, Redactor: baseRedactor, Now: env.nowFn,
+	}
+	_, err = freshSvc.GrantExemption(ctx, cap.ID, domain.EvidenceScopeVerifier, "op-1", "auto wire test", env.now.Add(time.Hour))
+	require.NoError(t, err)
+	require.NotNil(t, freshSvc.Registry)
+	require.Same(t, baseRedactor, freshSvc.Registry.BaseRedactor)
+	require.NoError(t, freshSvc.Registry.LoadExemptions(ctx))
+	outSvc := freshSvc.Registry.RedactExceptFor(eng.ID, evidence.PurposeReport, text, baseRedactor.RedactString)
+	require.NotContains(t, outSvc, "hunter2")
+	require.NotContains(t, outSvc, string(raw))
+	require.Contains(t, outSvc, vault.RedactionMarker)
+}
+
+func TestRegistryCustomPatternBaseAndNoMatcherFailClosed(t *testing.T) {
+	env := newV5EvidenceEnv(t)
+	ctx := env.ctx
+	eng := seedEngagement(t, env.st)
+	raw := []byte("DB_PASSWORD=random-target-value-12345")
+	_, err := env.svc.Capture(ctx, evidence.CaptureRequest{
+		EngagementID: eng.ID, Class: domain.SecretClassTargetEvidence,
+		Kind: domain.EvidenceKindEnvDump, Format: "env_dump",
+		Source: "target/.env", Data: raw,
+		RequestExemptionScopes: []string{"report"}, CapturedBy: "operator",
+	})
+	require.NoError(t, err)
+
+	// Custom base pattern redaction (no exact secrets) must not block
+	// restoration of authorized pattern-shaped target evidence.
+	customBase := func(s string) string {
+		return strings.ReplaceAll(s, "CUSTOM_MARKER", "[CUSTOM]")
+	}
+	text := "CUSTOM_MARKER prefix " + string(raw) + " suffix"
+	out := env.svc.Registry.RedactExceptFor(eng.ID, evidence.PurposeReport, text, customBase)
+	require.Contains(t, out, string(raw))
+	require.NotContains(t, out, "CUSTOM_MARKER")
+	require.Contains(t, out, "[CUSTOM]")
+
+	// No exact-secret matcher configured => generic base callback fails closed
+	// (no target restoration).
+	noMatcher := evidence.NewRegistry(env.st, nil)
+	require.NoError(t, noMatcher.AddForEngagement(eng.ID, "cap-no-matcher", domain.SecretClassTargetEvidence, raw, []string{"report"}))
+	identity := func(s string) string { return s }
+	failClosed := noMatcher.RedactExceptFor(eng.ID, evidence.PurposeReport, "x "+string(raw)+" y", identity)
+	require.NotContains(t, failClosed, string(raw))
+	require.Contains(t, failClosed, vault.RedactionMarker)
 }
 
 func TestRegistryPatternShapedTargetEvidenceRestores(t *testing.T) {

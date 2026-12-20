@@ -29,12 +29,13 @@ type registryEntry struct {
 // race on Registry fields. Explicit public runtime fields are still honored
 // (they are read-only configuration set by callers before use).
 type registryRuntime struct {
-	store     *store.Store
-	artifacts *artifacts.Store
-	sealer    *secrets.Sealer
-	redactor  *vault.Redactor
-	now       func() time.Time
-	loader    func(ctx context.Context, captureID string) ([]byte, error)
+	store        *store.Store
+	artifacts    *artifacts.Store
+	sealer       *secrets.Sealer
+	redactor     *vault.Redactor
+	baseRedactor *vault.Redactor
+	now          func() time.Time
+	loader       func(ctx context.Context, captureID string) ([]byte, error)
 }
 
 // Registry is the in-memory scoped raw-evidence registry. It stores raw
@@ -83,14 +84,15 @@ type Registry struct {
 // wiring: either a Loader, or Artifacts and Sealer fields (plus Redactor).
 func NewRegistry(st *store.Store, redactor *vault.Redactor) *Registry {
 	r := &Registry{
-		entries:  map[string]registryEntry{},
-		masked:   map[string]string{},
-		Store:    st,
-		Redactor: redactor,
-		store:    st,
-		redactor: redactor,
+		entries:      map[string]registryEntry{},
+		masked:       map[string]string{},
+		Store:        st,
+		Redactor:     redactor,
+		BaseRedactor: redactor,
+		store:        st,
+		redactor:     redactor,
 	}
-	r.runtime.Store(&registryRuntime{store: st, redactor: redactor})
+	r.runtime.Store(&registryRuntime{store: st, redactor: redactor, baseRedactor: redactor})
 	return r
 }
 
@@ -118,6 +120,17 @@ func (r *Registry) runtimeRef() registryRuntime {
 	} else if rt.redactor == nil && r.redactor != nil {
 		rt.redactor = r.redactor
 	}
+	if rt.baseRedactor == nil {
+		if r.BaseRedactor != nil {
+			rt.baseRedactor = r.BaseRedactor
+		} else {
+			rt.baseRedactor = rt.redactor
+		}
+	} else if r.BaseRedactor != nil && r.BaseRedactor != r.Redactor {
+		// Explicit BaseRedactor customization wins over the auto-wired
+		// Registry.Redactor/Service.Redactor matcher.
+		rt.baseRedactor = r.BaseRedactor
+	}
 	if r.Now != nil {
 		rt.now = r.Now
 	}
@@ -125,6 +138,10 @@ func (r *Registry) runtimeRef() registryRuntime {
 		rt.loader = r.Loader
 	}
 	return rt
+}
+
+func (r *Registry) baseRedactorRef() *vault.Redactor {
+	return r.runtimeRef().baseRedactor
 }
 
 func (r *Registry) storeRef() *store.Store {
@@ -167,7 +184,14 @@ func (r *Registry) bindRuntime(st *store.Store, art *artifacts.Store, sealer *se
 		rt.sealer = sealer
 	}
 	if redactor != nil {
+		oldBase := rt.baseRedactor
 		rt.redactor = redactor
+		explicitBase := r.BaseRedactor != nil && r.BaseRedactor != r.Redactor && r.BaseRedactor != oldBase
+		if !explicitBase {
+			rt.baseRedactor = redactor
+		} else {
+			rt.baseRedactor = r.BaseRedactor
+		}
 	}
 	if now != nil {
 		rt.now = now
@@ -608,30 +632,32 @@ type redactionView struct {
 	degraded     bool
 }
 
-// baseRedactsExactSecret reports whether the caller base redactor would
-// redact an exact/explicit operator secret in raw. Built-in pattern-only
-// rewrites (AWS keys, Bearer/sk tokens, password= assignments) of authorized
-// target evidence are NOT exact-secret overlap and must not block restoration.
-// An explicit BaseRedactor object, when supplied, is checked with its
-// exact-secret matcher; the legacy base callback is checked by allowing
-// rewrites exactly equal to the pattern-only redactor output and failing
-// closed on any additional rewrite (which may be an exact secret known only to
-// that callback).
-func (r *Registry) baseRedactsExactSecret(base func(string) string, baseRedactor *vault.Redactor, raw string) bool {
-	if raw == "" {
-		return false
+// exactMatcherRefs returns the deduplicated explicit exact-secret redactor
+// matchers configured on the registry (operator/registry redactor, auto-wired
+// BaseRedactor and any caller-supplied redactor). Exact-secret overlap is
+// determined ONLY through these vault.Redactor matchers; callback output is
+// never inspected or guessed.
+func (r *Registry) exactMatcherRefs(extra ...*vault.Redactor) []*vault.Redactor {
+	var out []*vault.Redactor
+	add := func(red *vault.Redactor) {
+		if red == nil {
+			return
+		}
+		for _, existing := range out {
+			if existing == red {
+				return
+			}
+		}
+		out = append(out, red)
 	}
-	if baseRedactor != nil && baseRedactor.ContainsExactSecret(raw) {
-		return true
+	if r != nil {
+		add(r.redactorRef())
+		add(r.baseRedactorRef())
 	}
-	if base == nil {
-		return false
+	for _, red := range extra {
+		add(red)
 	}
-	rewritten := base(raw)
-	if rewritten == raw {
-		return false
-	}
-	return rewritten != vault.RedactPatternsOnly(raw)
+	return out
 }
 
 // redactionSnapshot builds restore/forbidden/all sets for one scoped call.
@@ -640,11 +666,10 @@ func (r *Registry) baseRedactsExactSecret(base func(string) string, baseRedactor
 // is forbidden (force-redacted). When scoped is true, only entries matching the
 // exact engagement and active purpose scope may be restored; all other
 // registered values are forbidden. Candidate restore values are rejected if
-// they contain a masked/forbidden value or an exact operator secret (registry
-// redactor, explicit BaseRedactor, or exact-secret overlap in the caller base
-// callback); pattern-only rewrites by the base redactor do not block
-// authorized target evidence restoration.
-func (r *Registry) redactionSnapshot(now time.Time, engagementID, purposeScope string, scoped bool, base func(string) string) redactionView {
+// they contain a masked/forbidden value or an exact operator secret known to
+// any explicit configured exact-secret matcher. If no exact-secret matcher is
+// configured, scoped target restoration fails closed (nothing is restorable).
+func (r *Registry) redactionSnapshot(now time.Time, engagementID, purposeScope string, scoped bool, matchers []*vault.Redactor) redactionView {
 	view := redactionView{
 		restoreSet:   map[string]struct{}{},
 		forbiddenSet: map[string]struct{}{},
@@ -695,7 +720,7 @@ func (r *Registry) redactionSnapshot(now time.Time, engagementID, purposeScope s
 	scopeValid := scoped && engagementID != "" && validateScopeID("engagement_id", engagementID) == nil &&
 		purposeScope != "" && isAllowedExemptionScope(purposeScope)
 	eligible := map[string]struct{}{}
-	if scopeValid {
+	if scopeValid && len(matchers) > 0 {
 		for _, entry := range entries {
 			if entry.raw == "" {
 				continue
@@ -733,8 +758,8 @@ func (r *Registry) redactionSnapshot(now time.Time, engagementID, purposeScope s
 		view.forbiddenSet[entry.raw] = struct{}{}
 	}
 
-	// Validate eligible values fail-closed against masked/forbidden values,
-	// registry exact operator secrets, and the caller base redactor.
+	// Validate eligible values fail-closed against masked/forbidden values and
+	// exact operator secrets known to configured exact-secret matchers.
 	for raw := range eligible {
 		blocked := false
 		for bad := range view.forbiddenSet {
@@ -743,11 +768,13 @@ func (r *Registry) redactionSnapshot(now time.Time, engagementID, purposeScope s
 				break
 			}
 		}
-		if !blocked && view.redactor != nil && view.redactor.ContainsExactSecret(raw) {
-			blocked = true
-		}
-		if !blocked && r.baseRedactsExactSecret(base, r.BaseRedactor, raw) {
-			blocked = true
+		if !blocked {
+			for _, red := range matchers {
+				if red != nil && red.ContainsExactSecret(raw) {
+					blocked = true
+					break
+				}
+			}
 		}
 		if blocked {
 			view.forbiddenSet[raw] = struct{}{}
@@ -789,15 +816,44 @@ func (r *Registry) RedactExcept(s string, base func(string) string) string {
 // SecretClassTargetEvidence values bound to engagementID whose active
 // exemption matches the exact scope for purpose. Values from other
 // engagements, other/expired/revoked scopes, lab seeds, and exact operator
-// secrets fail closed to redaction; pattern-shaped target evidence rewrites by
-// the normal base redactor patterns are preserved for active exemptions.
+// secrets known to the registry's configured exact-secret matchers fail closed
+// to redaction; pattern-shaped target evidence is preserved for active
+// exemptions (no output-equality heuristic is used).
+//
+// Exact-secret overlap is checked only with explicit vault.Redactor matchers
+// (Registry.Redactor, auto-wired BaseRedactor, and Service.Redactor for the
+// production path). A generic base callback cannot expose additional exact
+// secrets; callers whose callback redactor carries extra exact secrets not
+// configured on the registry must use RedactExceptForRedactor or set
+// Registry.BaseRedactor so those secrets are checked explicitly.
 func (r *Registry) RedactExceptFor(engagementID string, purpose Purpose, s string, base func(string) string) string {
+	return r.redactExceptWithMatchers(engagementID, purpose, s, base, nil)
+}
+
+// RedactExceptForRedactor is the explicit-redactor form of RedactExceptFor:
+// base supplies the redaction function (base.RedactString) and its
+// exact-secret matcher, which is combined with the registry's configured
+// matchers to block any target value containing an exact operator secret.
+func (r *Registry) RedactExceptForRedactor(engagementID string, purpose Purpose, s string, base *vault.Redactor) string {
+	var fn func(string) string
+	if base != nil {
+		fn = base.RedactString
+	}
+	return r.redactExceptWithMatchers(engagementID, purpose, s, fn, base)
+}
+
+func (r *Registry) redactExceptWithMatchers(engagementID string, purpose Purpose, s string, base func(string) string, explicitBase *vault.Redactor) string {
 	if s == "" {
 		return ""
 	}
 	scope, ok := ScopeForPurpose(purpose)
 	scoped := ok && validateScopeID("engagement_id", engagementID) == nil
-	view := r.redactionSnapshot(r.nowRef(), engagementID, scope, scoped, base)
+	var extra []*vault.Redactor
+	if explicitBase != nil {
+		extra = append(extra, explicitBase)
+	}
+	matchers := r.exactMatcherRefs(extra...)
+	view := r.redactionSnapshot(r.nowRef(), engagementID, scope, scoped, matchers)
 	if view.degraded {
 		return vault.RedactionMarker
 	}
@@ -811,11 +867,10 @@ func (r *Registry) RedactExceptFor(engagementID string, purpose Purpose, s strin
 	if len(exemptSpans) > 0 {
 		forbiddenSpans := findMergedSpans(s, forbiddenVals)
 		var exactSpans [][2]int
-		if view.redactor != nil {
-			exactSpans = append(exactSpans, view.redactor.ExactSecretSpans(s)...)
-		}
-		if r != nil && r.BaseRedactor != nil {
-			exactSpans = append(exactSpans, r.BaseRedactor.ExactSecretSpans(s)...)
+		for _, red := range matchers {
+			if red != nil {
+				exactSpans = append(exactSpans, red.ExactSecretSpans(s)...)
+			}
 		}
 		exemptSpans = filterExemptSpans(exemptSpans, forbiddenSpans, exactSpans)
 	}
@@ -858,7 +913,7 @@ func (r *Registry) RedactAll(s string, base func(string) string) string {
 	if s == "" {
 		return ""
 	}
-	view := r.redactionSnapshot(r.nowRef(), "", "", false, base)
+	view := r.redactionSnapshot(r.nowRef(), "", "", false, nil)
 	if view.degraded {
 		return vault.RedactionMarker
 	}

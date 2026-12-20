@@ -127,6 +127,9 @@ func (s *Service) ensureRegistry() *Registry {
 		s.Registry = NewRegistry(s.Store, s.Redactor)
 	}
 	reg := s.Registry
+	if s.Redactor != nil && (reg.BaseRedactor == nil || reg.BaseRedactor == reg.Redactor) && reg.BaseRedactor != s.Redactor {
+		reg.BaseRedactor = s.Redactor
+	}
 	registryInitMu.Unlock()
 	nowFn := s.Now
 	if nowFn == nil {
