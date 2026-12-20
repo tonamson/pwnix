@@ -468,10 +468,9 @@ export default function CveAutoVerifySettingsCard() {
     verifierProvider?.models,
     verifierSavedModels,
   );
-  const providerIsKnown = (id: string, fallbackName: string) => {
+  const providerIsKnown = (id: string, _fallbackName: string) => {
     if (!id) return true;
-    if (providers.some((provider) => provider.id === id)) return true;
-    return fallbackName.trim() !== '';
+    return providers.some((provider) => provider.id === id);
   };
 
   useEffect(() => {
