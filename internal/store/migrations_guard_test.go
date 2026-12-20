@@ -68,7 +68,7 @@ func TestOpenRejects19Without18(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "rt.db")
 	st, err := Open(ctx, path)
 	require.NoError(t, err)
-	require.Equal(t, int64(19), assistantMigrationVersion(t, st.DB()))
+	require.Equal(t, int64(20), assistantMigrationVersion(t, st.DB()))
 	require.NoError(t, st.Close())
 
 	db, err := sql.Open("sqlite", fmt.Sprintf("file:%s?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)", path))

@@ -62,7 +62,7 @@ func TestAssistantMigrationUpDownUp(t *testing.T) {
 	}
 
 	require.NoError(t, goose.UpContext(ctx, db, "migrations"))
-	require.Equal(t, int64(19), assistantMigrationVersion(t, db))
+	require.Equal(t, int64(20), assistantMigrationVersion(t, db))
 	require.True(t, tableExists(t, db, "assistant_actions"))
 }
 
@@ -145,7 +145,7 @@ func TestAssistantOpenUsesCurrentMigrationTree(t *testing.T) {
 	st, err := Open(ctx, filepath.Join(t.TempDir(), "rt.db"))
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, st.Close()) })
-	require.Equal(t, int64(19), assistantMigrationVersion(t, st.DB()))
+	require.Equal(t, int64(20), assistantMigrationVersion(t, st.DB()))
 	require.NoError(t, verifyRequiredMigrationPredecessor(ctx, st.DB(), 19, 18))
 }
 
