@@ -289,3 +289,39 @@ func TestDeleteCaptureRollsBackUncommittedEvidence(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, logs)
 }
+
+func TestScopeCaptureBinderIAPReplayApproval(t *testing.T) {
+	env := newEvidenceTestEnv(t)
+	appID, scopeID, _, runID := seedBinderFixtures(t, env)
+	approvalID := "apr-iap-replay-1"
+	require.NoError(t, env.records.CreateApproval(context.Background(), domain.Approval{
+		ID: approvalID, EngagementID: "eng-1", ApprovalKind: domain.ApprovalKindToolInvocation,
+		RunID: runID, Risk: "high", Description: "iap replay lab fixture",
+		ProposedActionJSON: `{"tool":"iap_server_replay","action":"purchase","approval_class":"iap_replay","artifact_id":"` + appID + `","scope_ref":"` + scopeID + `"}`,
+		Status:             domain.ApprovalApproved, RequestedAt: env.clock, ExpiresAt: env.clock.Add(time.Hour), DecidedAt: env.clock,
+	}))
+	binder := NewScopeCaptureBinder(env.records)
+	binder.Now = func() time.Time { return env.clock }
+	capture := Capture{
+		EngagementID: "eng-1", RunID: runID, NodeID: "node-1", ArtifactID: appID,
+		CaptureSource: "iap_fixture:ledger_after", ScopeRef: scopeID, ApprovalID: approvalID,
+		Class: domain.SecretClassTargetEvidence, Kind: domain.EvidenceKindLedgerState,
+		Raw: []byte(`{"ledger":[]}`),
+	}
+	require.NoError(t, binder.ValidateCaptureBinding(context.Background(), capture))
+
+	// A rea_static capture source cannot reuse the iap_replay approval and vice versa.
+	wrongSource := capture
+	wrongSource.CaptureSource = "rea_static"
+	require.Error(t, binder.ValidateCaptureBinding(context.Background(), wrongSource))
+	reaApproval := "apr-rea-replay-1"
+	require.NoError(t, env.records.CreateApproval(context.Background(), domain.Approval{
+		ID: reaApproval, EngagementID: "eng-1", ApprovalKind: domain.ApprovalKindToolInvocation,
+		RunID: runID, Risk: "medium", Description: "rea static",
+		ProposedActionJSON: `{"tool":"rea_analyze_artifact","approval_class":"rea_static","artifact_id":"` + appID + `","scope_ref":"` + scopeID + `"}`,
+		Status:             domain.ApprovalApproved, RequestedAt: env.clock, ExpiresAt: env.clock.Add(time.Hour), DecidedAt: env.clock,
+	}))
+	iapCapture := capture
+	iapCapture.ApprovalID = reaApproval
+	require.Error(t, binder.ValidateCaptureBinding(context.Background(), iapCapture))
+}

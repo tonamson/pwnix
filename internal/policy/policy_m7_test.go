@@ -7,6 +7,7 @@ import (
 
 	"pwnix/internal/domain"
 	"pwnix/internal/policy"
+	"pwnix/internal/toolcatalog"
 )
 
 func TestPolicyM7Constants(t *testing.T) {
@@ -241,6 +242,78 @@ func TestPolicyM7LabProfilesAndFailClosed(t *testing.T) {
 		Risk: "low", ApprovalClass: "exploit", LabProfile: "lab-windows", LabOnly: true,
 	}, testNow)
 	require.Equal(t, policy.DecisionRequireApproval, got.Kind)
+}
+
+func TestPolicyIAPLabProfileAndManifestAccepted(t *testing.T) {
+	pol := riskPolicy()
+	pol.LabProfiles = []string{"lab-game-iap"}
+	meta := policy.ToolMeta{
+		Name: "iap_server_replay", Pack: policy.PackGameIAP, Class: policy.ClassActive,
+		Risk: "high", ApprovalClass: "iap_replay", RequiresApproval: true,
+		LabProfile: "lab-game-iap", LabOnly: true, NetworkMode: "lab_isolated",
+	}
+	got := policy.Evaluate(activeEngagement(), pol, meta, testNow)
+	require.Equal(t, policy.DecisionRequireApproval, got.Kind, got.Reason)
+
+	// lab-game-iap is an explicit opt-in: missing profile denies.
+	noProfile := riskPolicy()
+	noProfile.LabProfiles = []string{"lab-isolated"}
+	got = policy.Evaluate(activeEngagement(), noProfile, meta, testNow)
+	require.Equal(t, policy.DecisionDeny, got.Kind)
+	require.Contains(t, got.Reason, "lab-game-iap")
+
+	v2 := policy.ToolV2Context{
+		Tool: "iap_server_replay", Pack: policy.PackGameIAP,
+		ActionClass: "iap_replay", ApprovalClass: "iap_replay", Risk: "high",
+		RequiresApproval: true, LabProfile: "lab-game-iap", LabOnly: true,
+		NetworkMode: "lab_isolated",
+		Engagement:  activeEngagement(), Policy: pol, Now: testNow,
+	}
+	d := policy.EvaluateToolV2(v2)
+	require.NotEqual(t, policy.DecisionDeny, d.Decision, d.Reason)
+	require.Equal(t, policy.DecisionStepUp, d.Decision)
+
+	// The real iap_server_replay manifest resolves to lab-game-iap + iap_replay
+	// and both policy evaluators accept it with the profile enabled.
+	manifest, ok := toolcatalog.Get("iap_server_replay")
+	require.True(t, ok)
+	require.NoError(t, toolcatalog.Validate(manifest))
+	resolved, err := toolcatalog.ActionPolicyForManifest(manifest, map[string]any{
+		"fixture_id": "iap-lab-1", "account_id": "acct-1", "sku": "coins-100",
+		"action": "purchase", "price_cents": 99,
+	})
+	require.NoError(t, err)
+	require.Equal(t, "lab-game-iap", resolved.LabProfile)
+	require.Equal(t, "iap_replay", resolved.ApprovalClass)
+	actualMeta := policy.ToolMeta{
+		Name: manifest.Name, Pack: manifest.Pack, Class: policy.ToolClass(manifest.Class),
+		Risk: resolved.Risk, RequiresApproval: resolved.RequiresApproval,
+		NetworkMode: resolved.NetworkMode, ApprovalClass: resolved.ApprovalClass,
+		ActionKey: resolved.ActionKey, LabProfile: resolved.LabProfile, LabOnly: resolved.LabOnly,
+	}
+	got = policy.Evaluate(activeEngagement(), pol, actualMeta, testNow)
+	require.Equal(t, policy.DecisionRequireApproval, got.Kind, got.Reason)
+	actualV2 := policy.EvaluateToolV2(policy.ToolV2Context{
+		Tool: manifest.Name, Pack: manifest.Pack, ActionClass: resolved.ActionClass,
+		ApprovalClass: resolved.ApprovalClass, Risk: resolved.Risk,
+		LabProfile: resolved.LabProfile, LabOnly: resolved.LabOnly,
+		NetworkMode: resolved.NetworkMode, RequiresApproval: resolved.RequiresApproval,
+		Engagement: activeEngagement(), Policy: pol, Now: testNow,
+	})
+	require.NotEqual(t, policy.DecisionDeny, actualV2.Decision, actualV2.Reason)
+	require.Equal(t, policy.DecisionStepUp, actualV2.Decision)
+
+	// Existing profiles remain valid and accepted.
+	for _, profile := range []string{"lab-cloud", "lab-isolated", "lab-windows"} {
+		p := riskPolicy()
+		p.LabProfiles = []string{profile}
+		require.NoError(t, domain.ValidateLabProfiles([]string{profile}))
+		require.True(t, domain.ValidLabProfile(profile))
+		sm := meta
+		sm.LabProfile = profile
+		res := policy.Evaluate(activeEngagement(), p, sm, testNow)
+		require.NotEqual(t, policy.DecisionDeny, res.Kind, profile+": "+res.Reason)
+	}
 }
 
 func TestPolicyM7EffectiveCloudRate(t *testing.T) {

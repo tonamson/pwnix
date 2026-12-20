@@ -6,6 +6,12 @@
 //
 // The fixture never calls a real payment provider, never uses external network
 // egress and never reads provider credentials from the environment.
+//
+// Scope limitation (V4 Task 10): the fixture models accounts, SKUs
+// (consumable/non-consumable/subscription), seeded one-use mock receipts,
+// orders and the ledger/entitlement proof surface. Promo codes and refunds are
+// intentionally not implemented in this task; callers must not fabricate
+// promo/refund evidence from this fixture.
 package iaplab
 
 import (
@@ -45,9 +51,6 @@ const (
 	ReplayActionReceiptVerify = "receipt_verify"
 	ReplayActionGrant         = "grant"
 
-	defaultScopeRef   = "scope-iap-replay"
-	defaultApprovalID = "apr-iap-replay"
-
 	iapStoreTimeLayout = "2006-01-02T15:04:05.000000000Z"
 	maxQuantityAbs     = 1000
 	maxPriceAbs        = int64(1_000_000_000)
@@ -64,7 +67,7 @@ var (
 	accountIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
 	skuCodePattern   = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
 	currencyPattern  = regexp.MustCompile(`^[A-Z]{3}$`)
-	receiptTokenRe   = regexp.MustCompile(`^[A-Za-z0-9._~-]+$`)
+	receiptTokenRe   = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._~-]*$`)
 	receiptIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
 )
 
@@ -422,6 +425,12 @@ func verifyReceiptToken(token, fixtureID string) (receiptTokenPayload, bool) {
 // --- Fixture seeding/reset ---
 
 func (f *Fixture) resetLocal(ctx context.Context) error {
+	f.opMu.Lock()
+	defer f.opMu.Unlock()
+	return f.resetLocalLocked(ctx)
+}
+
+func (f *Fixture) resetLocalLocked(ctx context.Context) error {
 	if f.store == nil {
 		return platform.Errorf(platform.CodeIAPFixtureUnavailable, "iap fixture store is not initialized")
 	}
@@ -460,9 +469,10 @@ func (f *Fixture) resetLocal(ctx context.Context) error {
 			}
 		}
 
+		prefix := f.idPrefix()
 		for i, sku := range f.skus {
 			model := domain.IAPSKU{
-				ID: fmt.Sprintf("sku-%d", i+1), FixtureID: f.ID, SKU: sku.Code,
+				ID: fmt.Sprintf("sku-%s-%d", prefix, i+1), FixtureID: f.ID, SKU: sku.Code,
 				Kind: sku.Kind, PriceCents: sku.PriceCents, Currency: sku.Currency,
 				MetadataJSON: sku.MetadataJSON, CreatedAt: iapBaseTime, UpdatedAt: iapBaseTime,
 			}
@@ -480,7 +490,7 @@ func (f *Fixture) resetLocal(ctx context.Context) error {
 
 		for _, receipt := range f.receipts {
 			model := domain.IAPReceipt{
-				ID: receipt.ID, FixtureID: f.ID, AccountID: receipt.AccountID,
+				ID: fmt.Sprintf("receipt-%s-%s", f.idPrefix(), strings.TrimPrefix(receipt.ID, "receipt-")), FixtureID: f.ID, AccountID: receipt.AccountID,
 				SKU: receipt.SKU, ReceiptHash: receipt.Hash, Status: domain.IAPReceiptIssued,
 				IssuedAt: iapBaseTime,
 			}
@@ -507,7 +517,7 @@ func (f *Fixture) resetLocal(ctx context.Context) error {
 			balance := prior + acct.Balance
 			running[acct.ID+"\x00"+acct.Currency] = balance
 			entry := domain.IAPLedgerEntry{
-				ID: fmt.Sprintf("led-seed-%d", seedSeq), FixtureID: f.ID,
+				ID: fmt.Sprintf("led-seed-%s-%d", f.idPrefix(), seedSeq), FixtureID: f.ID,
 				AccountID: acct.ID, Currency: acct.Currency, Delta: acct.Balance,
 				BalanceAfter: balance, Reason: "seed_balance:" + acct.ID,
 				CreatedAt: iapBaseTime,
@@ -535,7 +545,7 @@ func (f *Fixture) resetLocal(ctx context.Context) error {
 				balance := prior + sku.GrantAmount
 				running[acct.ID+"\x00"+currency] = balance
 				entry := domain.IAPLedgerEntry{
-					ID: fmt.Sprintf("led-seed-%d", seedSeq), FixtureID: f.ID,
+					ID: fmt.Sprintf("led-seed-%s-%d", f.idPrefix(), seedSeq), FixtureID: f.ID,
 					AccountID: acct.ID, Currency: currency, Delta: sku.GrantAmount,
 					BalanceAfter: balance, Reason: fmt.Sprintf("grant:%s:seed-%d", sku.Code, seedSeq),
 					CreatedAt: iapBaseTime,
@@ -558,27 +568,104 @@ func (f *Fixture) resetLocal(ctx context.Context) error {
 		return err
 	}
 	f.seq.Store(0)
-	f.resetRate()
-	f.setStatus("ready")
+	f.setStatus(string(domain.IAPFixtureReady))
 	return nil
 }
 
-func (f *Fixture) seedJSON() string {
-	accounts := make([]string, 0, len(f.accounts))
-	for _, acct := range f.accounts {
-		accounts = append(accounts, acct.ID)
+func seedJSONFor(mode string, accounts []resolvedAccount, skus []resolvedSKU) string {
+	accountIDs := make([]string, 0, len(accounts))
+	for _, acct := range accounts {
+		accountIDs = append(accountIDs, acct.ID)
 	}
-	skus := make([]string, 0, len(f.skus))
-	for _, sku := range f.skus {
-		skus = append(skus, sku.Code)
+	skuCodes := make([]string, 0, len(skus))
+	for _, sku := range skus {
+		skuCodes = append(skuCodes, sku.Code)
 	}
 	raw, _ := json.Marshal(map[string]any{
-		"payment_mode":  f.paymentMode,
-		"accounts":      accounts,
-		"skus":          skus,
+		"payment_mode":  mode,
+		"accounts":      accountIDs,
+		"skus":          skuCodes,
 		"mock_provider": "local-mock",
 	})
 	return string(raw)
+}
+
+func (f *Fixture) seedJSON() string {
+	return seedJSONFor(f.paymentMode, f.accounts, f.skus)
+}
+
+func idPrefixForFixtureID(fixtureID string) string {
+	base := strings.TrimSpace(fixtureID)
+	if len(base) > 48 {
+		base = base[:32] + "-" + shortIAPHash(fixtureID)
+	}
+	return base
+}
+
+// DefaultSeedSQL returns the canonical deterministic lab-only seed SQL for the
+// default fixture configuration. docker/lab-iap/seed.sql must be byte-equal
+// after TrimSpace; VerifySeedSQL enforces that at container startup so there
+// is a single verified seed source (no drifting duplicate seed data).
+func DefaultSeedSQL(fixtureID, engagementID string) string {
+	mode, accounts, skus, receipts, err := resolveConfig(Config{})
+	if err != nil {
+		panic("iaplab: default seed configuration invalid: " + err.Error())
+	}
+	prefix := idPrefixForFixtureID(fixtureID)
+	ts := formatIAPTime(iapBaseTime)
+	var b strings.Builder
+	b.WriteString("-- Deterministic lab-only seed data for pwnix-lab-iap:local (V4 Task 10).\n")
+	fmt.Fprintf(&b, "-- Generated by iaplab.DefaultSeedSQL for fixture %s (engagement %s).\n", fixtureID, engagementID)
+	fmt.Fprintf(&b, "-- Accounts: %s.\n", accountList(accounts))
+	b.WriteString("-- SKUs: coins-100 (consumable 99 USD -> 100 GEM), coins-500 (399 USD -> 500 GEM),\n")
+	b.WriteString("--       no-ads (non_consumable 199 USD -> 1 ENT), vip-monthly (subscription 999 USD -> 1 ENT).\n")
+	b.WriteString("-- Only SHA-256 receipt hashes are persisted; raw lab receipt tokens never are.\n")
+	b.WriteString("-- No real payment-provider endpoint, URL or credential is present.\n")
+	b.WriteString("-- Truthful limitation: promo codes and refunds are not modeled by this fixture.\n")
+	b.WriteString("INSERT OR REPLACE INTO iap_fixtures\n")
+	b.WriteString("  (id, engagement_id, name, status, seed_json, created_at, updated_at)\n")
+	fmt.Fprintf(&b, "VALUES\n  ('%s', '%s', 'pwnix-lab-iap', 'ready',\n   '%s',\n   '%s', '%s');\n\n",
+		fixtureID, engagementID, seedJSONFor(mode, accounts, skus), ts, ts)
+	b.WriteString("INSERT OR REPLACE INTO iap_skus\n")
+	b.WriteString("  (id, fixture_id, sku, kind, price_cents, currency, metadata_json, created_at, updated_at)\nVALUES\n")
+	for i, sku := range skus {
+		suffix := ",\n"
+		if i == len(skus)-1 {
+			suffix = ";\n\n"
+		}
+		fmt.Fprintf(&b, "  ('sku-%s-%d', '%s', '%s', '%s', %d, '%s', '%s', '%s', '%s')%s",
+			prefix, i+1, fixtureID, sku.Code, string(sku.Kind), sku.PriceCents, sku.Currency, sku.MetadataJSON, ts, ts, suffix)
+	}
+	b.WriteString("INSERT OR REPLACE INTO iap_receipts\n")
+	b.WriteString("  (id, fixture_id, account_id, sku, receipt_hash, status, issued_at, consumed_at)\nVALUES\n")
+	for i, receipt := range receipts {
+		suffix := ",\n"
+		if i == len(receipts)-1 {
+			suffix = ";\n"
+		}
+		receiptID := fmt.Sprintf("receipt-%s-%d", prefix, i+1)
+		fmt.Fprintf(&b, "  ('%s', '%s', '%s', '%s', '%s', 'issued', '%s', '')%s",
+			receiptID, fixtureID, receipt.AccountID, receipt.SKU, receipt.Hash, ts, suffix)
+	}
+	return b.String()
+}
+
+func accountList(accounts []resolvedAccount) string {
+	ids := make([]string, 0, len(accounts))
+	for _, acct := range accounts {
+		ids = append(ids, acct.ID)
+	}
+	return strings.Join(ids, ", ")
+}
+
+// VerifySeedSQL verifies that the embedded/container seed SQL matches the
+// canonical deterministic seed for fixtureID/engagementID.
+func VerifySeedSQL(seedSQL, fixtureID, engagementID string) error {
+	canonical := DefaultSeedSQL(fixtureID, engagementID)
+	if strings.TrimSpace(seedSQL) != strings.TrimSpace(canonical) {
+		return errors.New("seed SQL does not match canonical DefaultSeedSQL defaults")
+	}
+	return nil
 }
 
 // --- Queries and derived entitlements ---
@@ -807,6 +894,8 @@ func loadSKUTx(ctx context.Context, conn *sql.Conn, fixtureID, code string) (*do
 }
 
 func (f *Fixture) mutate(ctx context.Context, in mutationInput) (mutationResponse, error) {
+	f.opMu.Lock()
+	defer f.opMu.Unlock()
 	if err := f.readyForOperation(); err != nil {
 		return mutationResponse{}, err
 	}
@@ -922,8 +1011,9 @@ func (f *Fixture) mutate(ctx context.Context, in mutationInput) (mutationRespons
 
 		seq := f.seq.Add(1)
 		now := iapBaseTime.Add(time.Duration(seq) * time.Second)
-		orderID := fmt.Sprintf("ord-%d", seq)
-		ledgerID := fmt.Sprintf("led-%d", seq)
+		prefix := f.idPrefix()
+		orderID := fmt.Sprintf("ord-%s-%d", prefix, seq)
+		ledgerID := fmt.Sprintf("led-%s-%d", prefix, seq)
 
 		unitPrice := catalogSKU.PriceCents
 		if !secure && in.PriceSet {
@@ -945,9 +1035,13 @@ func (f *Fixture) mutate(ctx context.Context, in mutationInput) (mutationRespons
 			if err := receipt.Validate(); err != nil {
 				return err
 			}
-			if _, err := conn.ExecContext(ctx, `UPDATE iap_receipts SET status=?, consumed_at=? WHERE id=?`,
-				string(nextStatus), formatIAPTime(now), receipt.ID); err != nil {
+			res, err := conn.ExecContext(ctx, `UPDATE iap_receipts SET status=?, consumed_at=? WHERE id=? AND fixture_id=?`,
+				string(nextStatus), formatIAPTime(now), receipt.ID, f.ID)
+			if err != nil {
 				return mapIAPConstraintErr(err)
+			}
+			if affected, _ := res.RowsAffected(); affected != 1 {
+				return fmt.Errorf("iap receipt %q update affected %d rows", receipt.ID, affected)
 			}
 			if nextStatus == domain.IAPReceiptReplayed {
 				orderStatus = domain.IAPOrderReplayed
@@ -1061,4 +1155,17 @@ func withImmediateRetry(ctx context.Context, st *store.Store, fn func(conn *sql.
 		}
 	}
 	return lastErr
+}
+
+func shortIAPHash(value string) string {
+	sum := sha256.Sum256([]byte(value))
+	return hex.EncodeToString(sum[:6])
+}
+
+func (f *Fixture) idPrefix() string {
+	base := strings.TrimSpace(f.ID)
+	if len(base) > 48 {
+		base = base[:32] + "-" + shortIAPHash(f.ID)
+	}
+	return base
 }

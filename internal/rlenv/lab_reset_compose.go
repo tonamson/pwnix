@@ -70,6 +70,8 @@ func composeProfileForLab(lab string) (string, error) {
 		return "lab-owasp10", nil
 	case "lab-cloud", "cloud":
 		return "lab-cloud", nil
+	case "lab-game-iap", "game-iap":
+		return "lab-v4-iap", nil
 	case "lab-research", "research":
 		return "lab-research", nil
 	default:

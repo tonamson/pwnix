@@ -35,6 +35,10 @@ func TestM7CloudRatePolicyAndLabProfilesJSON(t *testing.T) {
 	profiles, err := LabProfilesFromJSON([]byte(`["lab-cloud","lab-isolated","lab-windows"]`))
 	require.NoError(t, err)
 	require.Equal(t, []string{"lab-cloud", "lab-isolated", "lab-windows"}, profiles)
+	iapProfiles, err := LabProfilesFromJSON([]byte(`["lab-game-iap"]`))
+	require.NoError(t, err)
+	require.Equal(t, []string{"lab-game-iap"}, iapProfiles)
+	require.NoError(t, ValidateLabProfiles([]string{"lab-cloud", "lab-isolated", "lab-windows", "lab-game-iap"}))
 	require.NoError(t, ValidateLabProfiles([]string{"lab-cloud"}))
 	require.NoError(t, ValidateLabProfiles(nil))
 	require.NoError(t, ValidateLabProfiles([]string{}))
@@ -49,8 +53,12 @@ func TestM7CloudRatePolicyAndLabProfilesJSON(t *testing.T) {
 	require.Error(t, ValidateLabProfiles([]string{"lab-cloud", "lab-cloud"}))
 	require.Error(t, ValidateLabProfiles([]string{"lab-cloud "}))
 	require.True(t, ValidLabProfile("lab-cloud"))
+	require.True(t, ValidLabProfile("lab-game-iap"))
 	require.False(t, ValidLabProfile("lab-home"))
 	require.True(t, LabProfileCloud.Valid())
+	require.True(t, LabProfileIsolated.Valid())
+	require.True(t, LabProfileWindows.Valid())
+	require.True(t, LabProfileGameIAP.Valid())
 	require.False(t, LabProfile("bogus").Valid())
 
 	// Provider/status/enum validators.

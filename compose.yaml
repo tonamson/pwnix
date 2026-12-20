@@ -360,10 +360,12 @@ services:
     networks: [lab-v4-android]
 
   # Optional V4 game/IAP lab fixture (spec sections 6.4 and 8.3). Opt-in only,
-  # internal-only isolated network, non-root read-only filesystem, no host
-  # mounts, no published host ports, no privileged mode, no external egress and
-  # no real payment-provider endpoint or credential. The gated live test uses
-  # PWNIX_V4_IAP_URL for an explicitly exposed lab endpoint.
+  # internal-only lab network for fixture traffic plus a loopback-only
+  # published port 127.0.0.1:18090->8080 for the gated live test (default
+  # TestIAPLive URL). Non-root read-only filesystem, no host mounts, no
+  # privileged mode, no real payment-provider endpoint or credential. The
+  # loopback publish network disables IP masquerade so the fixture container has
+  # no internet NAT egress.
   lab-iap:
     build:
       context: .
@@ -384,9 +386,11 @@ services:
       - "no-new-privileges:true"
     cap_drop:
       - ALL
+    ports:
+      - "127.0.0.1:${PWNIX_IAP_HOST_PORT:-18090}:8080"
     expose:
       - "8080"
-    networks: [lab-v4-iap]
+    networks: [lab-v4-iap, lab-v4-iap-loopback]
     healthcheck:
       test: ["CMD", "/usr/local/bin/pwnix-lab-iap", "--healthcheck"]
       interval: 5s
@@ -411,6 +415,10 @@ networks:
     internal: true
   lab-v4-iap:
     internal: true
+  lab-v4-iap-loopback:
+    driver: bridge
+    driver_opts:
+      com.docker.network.bridge.enable_ip_masquerade: "false"
 
 volumes:
   go-mod:

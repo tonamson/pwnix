@@ -120,8 +120,8 @@ func (b *ScopeCaptureBinder) ValidateCaptureBinding(ctx context.Context, c Captu
 			return scopeBindErr("approval %q is bound to node %q", c.ApprovalID, apr.NodeID)
 		}
 	}
-	if !approvalTargetsREAStatic(apr, c) {
-		return scopeBindErr("approval %q is not a bound rea_static approval for artifact %q scope %q", c.ApprovalID, c.ArtifactID, c.ScopeRef)
+	if !approvalTargetsCapture(apr, c) {
+		return scopeBindErr("approval %q is not a bound rea_static/iap_replay approval for artifact %q scope %q", c.ApprovalID, c.ArtifactID, c.ScopeRef)
 	}
 	_ = run
 	return nil
@@ -157,7 +157,38 @@ func (b *ScopeCaptureBinder) scopeRefBelongsToEngagement(ctx context.Context, en
 	return true, nil
 }
 
-func approvalTargetsREAStatic(apr *domain.Approval, c Capture) bool {
+// approvalCaptureClass maps an approval proposal identifier to the capture
+// workflow class it authorizes: rea_static offline analysis or the V4 lab-only
+// iap_replay fixture replay.
+func approvalCaptureClass(value string) string {
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "rea_static", "rea_analyze_artifact", "rea_analysis":
+		return "rea_static"
+	case "iap_replay", "iap_server_replay":
+		return "iap_replay"
+	default:
+		return ""
+	}
+}
+
+func approvalActionAllowedForWorkflow(workflow, value string) bool {
+	v := strings.ToLower(strings.TrimSpace(value))
+	switch workflow {
+	case "iap_replay":
+		switch v {
+		case "purchase", "receipt_verify", "grant", "iap_replay", "iap_server_replay":
+			return true
+		}
+	case "rea_static":
+		switch v {
+		case "rea_static", "rea_analyze_artifact", "rea_analysis":
+			return true
+		}
+	}
+	return false
+}
+
+func approvalTargetsCapture(apr *domain.Approval, c Capture) bool {
 	if apr == nil || apr.ApprovalKind != domain.ApprovalKindToolInvocation {
 		return false
 	}
@@ -172,7 +203,8 @@ func approvalTargetsREAStatic(apr *domain.Approval, c Capture) bool {
 		return false
 	}
 	identifying := false
-	for _, field := range []string{"tool", "action", "approval_class", "approvalClass", "action_class", "actionClass"} {
+	workflow := ""
+	for _, field := range []string{"tool", "approval_class", "approvalClass", "action_class", "actionClass"} {
 		raw, exists := proposed[field]
 		if !exists {
 			continue
@@ -182,13 +214,41 @@ func approvalTargetsREAStatic(apr *domain.Approval, c Capture) bool {
 			return false
 		}
 		identifying = true
-		switch strings.ToLower(strings.TrimSpace(value)) {
-		case "rea_static", "rea_analyze_artifact", "rea_analysis":
-		default:
+		class := approvalCaptureClass(value)
+		if class == "" {
+			return false
+		}
+		if workflow == "" {
+			workflow = class
+		} else if workflow != class {
 			return false
 		}
 	}
-	if !identifying {
+	if rawAction, exists := proposed["action"]; exists {
+		value, ok := rawAction.(string)
+		if !ok || strings.TrimSpace(value) == "" {
+			return false
+		}
+		if workflow == "" {
+			class := approvalCaptureClass(value)
+			if class == "" {
+				return false
+			}
+			workflow = class
+			identifying = true
+		} else if !approvalActionAllowedForWorkflow(workflow, value) {
+			return false
+		} else {
+			identifying = true
+		}
+	}
+	if !identifying || (workflow != "rea_static" && workflow != "iap_replay") {
+		return false
+	}
+	if workflow == "iap_replay" && !strings.HasPrefix(strings.TrimSpace(c.CaptureSource), "iap_fixture") {
+		return false
+	}
+	if workflow == "rea_static" && strings.HasPrefix(strings.TrimSpace(c.CaptureSource), "iap_fixture") {
 		return false
 	}
 	var args map[string]any

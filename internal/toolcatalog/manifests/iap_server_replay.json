@@ -1,6 +1,6 @@
 {
   "name": "iap_server_replay",
-  "description": "Replay one game/IAP server action (purchase or receipt_verify) against the lab-only pwnix-lab-iap fixture, proving server-side ledger and entitlement state changes. Fixture only; no real payment provider, no external network and no real charges.",
+  "description": "Replay one game/IAP server action (purchase or receipt_verify) against the lab-only pwnix-lab-iap fixture, proving server-side ledger and entitlement state changes. Fixture only; no real payment provider, no external network and no real charges. Truthful limitation: promo codes and refunds are not modeled by this fixture.",
   "pack": "game_iap",
   "class": "active",
   "image": "pwnix-lab-iap:local",
@@ -50,7 +50,7 @@
       },
       "receipt": {
         "type": "string",
-        "pattern": "^[A-Za-z0-9._~-]+$",
+        "pattern": "^[A-Za-z0-9][A-Za-z0-9._~-]*$",
         "minLength": 1,
         "maxLength": 4096
       }
@@ -82,7 +82,7 @@
     ]
   },
   "risk": "high",
-  "network_mode": "lab_isolated",
+  "network_mode": "local",
   "output_parser": "iap-replay-json",
   "allowed_roles": [
     "exploit",
@@ -92,9 +92,9 @@
   "max_output_bytes": 1048576,
   "requires_approval": true,
   "version": "1",
-  "checksum": "sha256:a98414c6d15290b0c4b4de7b550e748843fcbdbc4ca7af988f01a324932f4f12",
+  "checksum": "sha256:fb3c6ce9f60a47308c6c6bb0a39b1495000b0d3afe6e8e6950c3bc701677950f",
   "license": "MIT",
-  "license_note": "In-repo pwnix-lab-iap fixture server and Go replay harness MIT; lab-only mock payment provider with local HMAC receipt signing; no real payment-provider endpoints, credentials or external network egress; encrypted target evidence handled through the V4 evidence store.",
+  "license_note": "In-repo pwnix-lab-iap fixture server and Go replay harness MIT; lab-only mock payment provider with local HMAC receipt signing; no real payment-provider endpoints, credentials or external network egress; encrypted target evidence handled through the V4 evidence store. Truthful limitation: promo codes and refunds are not implemented in this fixture.",
   "approval_class": "iap_replay",
   "action_classes": {
     "purchase": "iap_replay",

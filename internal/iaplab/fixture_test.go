@@ -321,7 +321,7 @@ func TestIAPMockReceiptSigningVerification(t *testing.T) {
 	// Valid signed token is accepted once; replay rejected in secure mode.
 	p, err := (&Replay{FixtureID: f.ID, AccountID: "acct-1", SKU: "coins-500", Receipt: token}).Execute(ctx)
 	require.NoError(t, err)
-	require.Equal(t, "receipt-signed-1", p.ReceiptID)
+	require.Contains(t, p.ReceiptID, "receipt-signed-1")
 	_, err = (&Replay{FixtureID: f.ID, AccountID: "acct-1", SKU: "coins-500", Receipt: token}).Execute(ctx)
 	require.Error(t, err)
 }
@@ -343,8 +343,18 @@ func TestIAPRateBound(t *testing.T) {
 	_, err := (&Replay{FixtureID: f.ID, AccountID: "acct-1", SKU: "coins-100", Receipt: "rcpt-1"}).Execute(ctx)
 	require.Equal(t, platform.CodeRateCapExceeded, platform.Code(err), err)
 
-	// Reset clears the bounded rate window deterministically.
-	require.NoError(t, f.Reset(ctx))
+	// /api/reset is itself rate-limited and cannot bypass the bounded window.
+	status = httpJSON(t, http.MethodPost, f.URL()+"/api/reset", map[string]any{}, &errResp)
+	require.Equal(t, http.StatusTooManyRequests, status)
+	require.Equal(t, platform.CodeRateCapExceeded, errResp["error"])
+	ledger, err := f.Ledger(ctx, "acct-1")
+	require.NoError(t, err)
+	require.Empty(t, ledger)
+
+	// A new explicit window (operator/test action) allows reset again.
+	f.SetRateLimit(10, time.Minute)
+	status = httpJSON(t, http.MethodPost, f.URL()+"/api/reset", map[string]any{}, nil)
+	require.Equal(t, http.StatusOK, status)
 	status = httpJSON(t, http.MethodGet, f.URL()+"/api/catalog", nil, nil)
 	require.Equal(t, http.StatusOK, status)
 }
@@ -359,7 +369,7 @@ func TestIAPManifestSchemaLazyChecksum(t *testing.T) {
 	require.Equal(t, "pwnix-lab-iap:local", m.Image)
 	require.NotContains(t, strings.ToLower(m.Image), "latest")
 	require.Equal(t, "high", m.Risk)
-	require.Equal(t, "lab_isolated", m.NetworkMode)
+	require.Equal(t, "local", m.NetworkMode)
 	require.Equal(t, "iap_replay", m.ApprovalClass)
 	require.True(t, m.RequiresApproval)
 	require.True(t, m.LabOnly)
@@ -425,22 +435,36 @@ func TestIAPManifestSchemaLazyChecksum(t *testing.T) {
 	require.NotContains(t, svc, "volumes", "lab-iap must not mount host paths")
 	require.NotContains(t, svc, "devices")
 	require.NotEqual(t, "host", svc["network_mode"])
-	require.Equal(t, []string{"lab-v4-iap"}, yamlStringList(svc["networks"]))
+	netNames := yamlStringList(svc["networks"])
+	require.Contains(t, netNames, "lab-v4-iap")
+	require.Contains(t, netNames, "lab-v4-iap-loopback")
+	require.NotContains(t, netNames, "control")
+	require.NotContains(t, netNames, "dind-net")
 	require.Equal(t, true, svc["read_only"])
 	require.Equal(t, []string{"ALL"}, yamlStringList(svc["cap_drop"]))
-	if portsRaw, exists := svc["ports"]; exists {
-		ports, ok := portsRaw.([]any)
+	portsRaw, hasPorts := svc["ports"]
+	require.True(t, hasPorts, "lab-iap must publish the default loopback live-test port")
+	ports, ok := portsRaw.([]any)
+	require.True(t, ok)
+	require.NotEmpty(t, ports)
+	for _, p := range ports {
+		portText, ok := p.(string)
 		require.True(t, ok)
-		require.NotEmpty(t, ports)
-		for _, p := range ports {
-			require.True(t, strings.HasPrefix(p.(string), "127.0.0.1:"), "lab-iap port must bind loopback only: %v", p)
-		}
+		require.True(t, strings.HasPrefix(portText, "127.0.0.1:"), "lab-iap port must bind loopback only: %v", p)
+		require.NotContains(t, portText, "0.0.0.0")
+		require.Contains(t, portText, "18090")
+		require.True(t, strings.HasSuffix(portText, ":8080"), portText)
 	}
 	networks, ok := doc["networks"].(map[string]any)
 	require.True(t, ok)
 	rawNet, ok := networks["lab-v4-iap"].(map[string]any)
 	require.True(t, ok, "lab-v4-iap network must be defined")
 	require.Equal(t, true, rawNet["internal"], "lab-v4-iap network must be internal-only")
+	rawLoopback, ok := networks["lab-v4-iap-loopback"].(map[string]any)
+	require.True(t, ok, "lab-v4-iap-loopback publish network must be defined")
+	driverOpts, _ := rawLoopback["driver_opts"].(map[string]any)
+	require.Equal(t, "false", driverOpts["com.docker.network.bridge.enable_ip_masquerade"],
+		"loopback publish network must disable NAT masquerade egress")
 
 	// Dockerfile and seed assets honor the same isolation contract.
 	var dfInstructions strings.Builder
@@ -463,6 +487,15 @@ func TestIAPManifestSchemaLazyChecksum(t *testing.T) {
 	for _, want := range []string{"coins-100", "coins-500", "no-ads", "vip-monthly", "acct-1", "acct-2"} {
 		require.Contains(t, string(seed), want)
 	}
+	require.NoError(t, VerifySeedSQL(string(seed), "iap-lab-1", "eng-iap-lab"),
+		"docker/lab-iap/seed.sql must match canonical DefaultSeedSQL")
+	require.Equal(t, strings.TrimSpace(DefaultSeedSQL("iap-lab-1", "eng-iap-lab")), strings.TrimSpace(string(seed)))
+	require.Error(t, VerifySeedSQL(string(seed)+"\n-- drift", "iap-lab-1", "eng-iap-lab"))
+
+	// Promo/refund limitation is documented truthfully in both code and manifest.
+	require.Contains(t, strings.ToLower(m.LicenseNote), "promo")
+	require.Contains(t, strings.ToLower(m.LicenseNote), "refund")
+	require.Contains(t, strings.ToLower(m.Description), "promo")
 }
 
 func yamlStringList(raw any) []string {

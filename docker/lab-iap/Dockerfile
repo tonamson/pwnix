@@ -23,7 +23,11 @@ LABEL org.opencontainers.image.title="pwnix-lab-iap" \
       org.opencontainers.image.version="1" \
       org.opencontainers.image.licenses="MIT" \
       org.pwnix.iap.tool="lab-iap" \
-      org.pwnix.iap.mode="lab-only"
+      org.pwnix.iap.version="1" \
+      org.pwnix.iap.base_digest="sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c" \
+      org.pwnix.iap.build_image="golang@sha256:4d2cf55d41880773be5cf6ad35fbdd53d3555d44e476a7892594482eac973bbe" \
+      org.pwnix.iap.mode="lab-only" \
+      org.pwnix.iap.dockerfile_sha256="sha256:a2ed3c7ab12f7e1b241e020b6c4739c198e690bcd292a6bf2a82285d82bab5d8"
 
 RUN set -eu; \
     groupadd --gid 65532 rt; \

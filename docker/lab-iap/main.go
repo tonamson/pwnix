@@ -1,16 +1,22 @@
 // Command pwnix-lab-iap runs the owner-operated V4 game/IAP lab fixture HTTP
-// server inside the isolated lab-v4-iap compose profile. It is a mock-only
-// loopback/internal lab service: it never uses external network egress, never
-// calls a real payment provider and never reads provider credentials.
+// server inside the isolated lab-v4-iap compose profile and provides the
+// fixed-argv `replay` action mode used by the iap_server_replay tool manifest.
+// It is a mock-only lab service/client: it never uses external network egress,
+// never calls a real payment provider and never reads provider credentials.
 package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"flag"
+	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -38,9 +44,147 @@ func runHealthcheck() int {
 	return 0
 }
 
+type replayCLIProof struct {
+	FixtureID   string          `json:"fixture_id"`
+	AccountID   string          `json:"account_id"`
+	SKU         string          `json:"sku"`
+	Action      string          `json:"action"`
+	Before      json.RawMessage `json:"before"`
+	After       json.RawMessage `json:"after"`
+	SHA256      string          `json:"sha256"`
+	EvidenceIDs []string        `json:"evidence_ids"`
+	OrderID     string          `json:"order_id"`
+	ReceiptID   string          `json:"receipt_id"`
+	Summary     string          `json:"summary"`
+	Query       string          `json:"query"`
+}
+
+func runReplayCLI(ctx context.Context, args []string, out io.Writer) error {
+	fs := flag.NewFlagSet("replay", flag.ContinueOnError)
+	fs.SetOutput(os.Stderr)
+	fixtureID := fs.String("fixture-id", "", "lab fixture id")
+	accountID := fs.String("account-id", "", "seeded lab account id")
+	sku := fs.String("sku", "", "catalog sku")
+	action := fs.String("action", "", "purchase or receipt_verify")
+	quantity := fs.Int("quantity", 0, "bounded quantity (default 1)")
+	priceCents := fs.Int64("price-cents", 0, "client-supplied unit price in cents")
+	receipt := fs.String("receipt", "", "mock lab receipt token")
+	endpoint := fs.String("endpoint", "", "loopback/internal lab-iap endpoint URL")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() != 0 {
+		return errors.New("unexpected positional arguments")
+	}
+	visited := map[string]bool{}
+	fs.Visit(func(f *flag.Flag) { visited[f.Name] = true })
+	if strings.TrimSpace(*fixtureID) == "" || strings.TrimSpace(*accountID) == "" ||
+		strings.TrimSpace(*sku) == "" || strings.TrimSpace(*action) == "" {
+		return errors.New("--fixture-id, --account-id, --sku and --action are required")
+	}
+	if *action != iaplab.ReplayActionPurchase && *action != iaplab.ReplayActionReceiptVerify {
+		return fmt.Errorf("--action must be %s or %s", iaplab.ReplayActionPurchase, iaplab.ReplayActionReceiptVerify)
+	}
+	if *action == iaplab.ReplayActionReceiptVerify && strings.TrimSpace(*receipt) == "" {
+		return errors.New("--receipt is required for receipt_verify")
+	}
+
+	target := strings.TrimSpace(*endpoint)
+	if target == "" {
+		target = envDefault("PWNIX_IAP_ENDPOINT", envDefault("PWNIX_V4_IAP_URL", ""))
+	}
+	engagementID := envDefault("PWNIX_IAP_ENGAGEMENT_ID", "eng-iap-tool")
+	dataDir := envDefault("PWNIX_IAP_DATA_DIR", "")
+	var (
+		fixture *iaplab.Fixture
+		err     error
+	)
+	if target != "" {
+		if dataDir == "" {
+			dataDir = filepath.Join(os.TempDir(), "pwnix-iap-cli-"+fixtureIDSalt(*fixtureID))
+		}
+		fixture, err = iaplab.NewRemoteFixtureWithOptions(ctx, target, iaplab.Options{
+			ID: *fixtureID, EngagementID: engagementID, DataDir: dataDir,
+			RunID: envDefault("PWNIX_IAP_RUN_ID", ""), NodeID: envDefault("PWNIX_IAP_NODE_ID", ""),
+		})
+	} else {
+		fixture, err = iaplab.NewFixtureWithOptions(ctx, iaplab.Options{
+			ID: *fixtureID, EngagementID: engagementID, Name: "pwnix-lab-iap-replay",
+			Config:  iaplab.Config{PaymentMode: envDefault("PWNIX_IAP_PAYMENT_MODE", iaplab.PaymentModeVulnerable)},
+			DataDir: dataDir, NoListener: true,
+			RunID: envDefault("PWNIX_IAP_RUN_ID", ""), NodeID: envDefault("PWNIX_IAP_NODE_ID", ""),
+		})
+	}
+	if err != nil {
+		return err
+	}
+	defer func() { _ = fixture.Close() }()
+
+	effectivePrice := *priceCents
+	if *action == iaplab.ReplayActionPurchase && !visited["price-cents"] {
+		skus, err := fixture.Catalog(ctx)
+		if err != nil {
+			return err
+		}
+		found := false
+		for _, catalogSKU := range skus {
+			if catalogSKU.SKU == *sku {
+				effectivePrice = catalogSKU.PriceCents
+				found = true
+				break
+			}
+		}
+		if !found {
+			return fmt.Errorf("sku %q is not in fixture catalog", *sku)
+		}
+	}
+	proof, err := (&iaplab.Replay{
+		FixtureID: fixture.ID, AccountID: *accountID, SKU: *sku,
+		Quantity: *quantity, PriceCents: effectivePrice, Receipt: *receipt, Action: *action,
+	}).Execute(ctx)
+	if err != nil {
+		return err
+	}
+	return json.NewEncoder(out).Encode(replayCLIProof{
+		FixtureID: fixture.ID, AccountID: *accountID, SKU: *sku, Action: *action,
+		Before: proof.Before, After: proof.After, SHA256: proof.SHA256,
+		EvidenceIDs: proof.EvidenceIDs, OrderID: proof.OrderID, ReceiptID: proof.ReceiptID,
+		Summary: proof.Summary, Query: proof.Query,
+	})
+}
+
+func fixtureIDSalt(id string) string {
+	var b strings.Builder
+	for _, r := range id {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '-', r == '_':
+			b.WriteRune(r)
+		default:
+			b.WriteByte('_')
+		}
+	}
+	out := b.String()
+	if len(out) > 48 {
+		out = out[:48]
+	}
+	if out == "" {
+		return "default"
+	}
+	return out
+}
+
 func main() {
 	if len(os.Args) > 1 && os.Args[1] == "--healthcheck" {
 		os.Exit(runHealthcheck())
+	}
+	if len(os.Args) > 1 && os.Args[1] == "replay" {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		if err := runReplayCLI(ctx, os.Args[2:], os.Stdout); err != nil {
+			fmt.Fprintf(os.Stderr, "pwnix-lab-iap replay: %v\n", err)
+			os.Exit(1)
+		}
+		return
 	}
 	addr := envDefault("PWNIX_IAP_ADDR", "0.0.0.0:8080")
 	mode := envDefault("PWNIX_IAP_PAYMENT_MODE", iaplab.PaymentModeVulnerable)
@@ -52,6 +196,9 @@ func main() {
 	seedSQL, err := os.ReadFile(seedPath)
 	if err != nil || len(strings.TrimSpace(string(seedSQL))) == 0 {
 		log.Fatalf("pwnix-lab-iap: required seed asset %s is missing or empty", seedPath)
+	}
+	if err := iaplab.VerifySeedSQL(string(seedSQL), fixtureID, engagementID); err != nil {
+		log.Fatalf("pwnix-lab-iap: seed asset %s verification failed: %v", seedPath, err)
 	}
 
 	ctx := context.Background()

@@ -1,23 +1,27 @@
 package iaplab
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 
 	"pwnix/internal/domain"
 	"pwnix/internal/evidence"
 	"pwnix/internal/platform"
+	"pwnix/internal/store"
 )
 
 // Replay describes one fixture replay action from the V4 plan interface.
+// ApprovalID/ScopeRef/CapabilitySource/EvidenceBinder are additive fail-closed
+// binding overrides; when empty the fixture's provisioned/injected defaults
+// are used.
 type Replay struct {
 	FixtureID  string
 	AccountID  string
@@ -26,6 +30,11 @@ type Replay struct {
 	PriceCents int64
 	Receipt    string
 	Action     string
+
+	ApprovalID       string
+	ScopeRef         string
+	CapabilitySource platform.CapabilitySource
+	EvidenceBinder   evidence.CaptureBinder
 }
 
 // Proof is the server-side ledger/entitlement proof returned by Execute. The
@@ -86,6 +95,90 @@ func RequireIAPFixtureCapability(ctx context.Context, source platform.Capability
 	return platform.RequireCapability(ctx, source, platform.CapIAPFixture)
 }
 
+// proposedIAPReplayClass parses an approval ProposedActionJSON and returns the
+// workflow class only when it is a real iap_replay approval proposal.
+func proposedIAPReplayClass(raw string) (string, bool) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || trimmed == "{}" || trimmed == "null" {
+		return "", false
+	}
+	var proposed map[string]any
+	dec := json.NewDecoder(strings.NewReader(trimmed))
+	dec.UseNumber()
+	if err := dec.Decode(&proposed); err != nil || proposed == nil {
+		return "", false
+	}
+	class := ""
+	for _, field := range []string{"tool", "action", "approval_class", "approvalClass", "action_class", "actionClass"} {
+		rawVal, exists := proposed[field]
+		if !exists {
+			continue
+		}
+		value, ok := rawVal.(string)
+		if !ok || strings.TrimSpace(value) == "" {
+			return "", false
+		}
+		switch strings.ToLower(strings.TrimSpace(value)) {
+		case "iap_replay":
+			if class == "" || class == RequiredApprovalClass {
+				class = RequiredApprovalClass
+			} else {
+				return "", false
+			}
+		case "iap_server_replay":
+			if class == "" || class == RequiredApprovalClass {
+				class = RequiredApprovalClass
+			} else {
+				return "", false
+			}
+		case "purchase", "receipt_verify", "grant":
+			if class == "" {
+				// Action alone is ambiguous until an iap_replay identifier is seen.
+				class = "pending_action"
+			} else if class != RequiredApprovalClass {
+				return "", false
+			}
+		default:
+			return "", false
+		}
+	}
+	if class != RequiredApprovalClass {
+		return "", false
+	}
+	return class, true
+}
+
+func validateIAPReplayApproval(ctx context.Context, st *store.Store, engagementID, approvalID string) error {
+	if st == nil {
+		return platform.Errorf(platform.CodeApprovalRequired, "iap replay approval store is unavailable")
+	}
+	if strings.TrimSpace(approvalID) == "" {
+		return platform.Errorf(platform.CodeApprovalRequired, "iap replay approval_id is required")
+	}
+	apr, err := st.GetApproval(ctx, approvalID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return platform.Errorf(platform.CodeApprovalRequired, "iap replay approval %q is not registered", approvalID)
+		}
+		return err
+	}
+	if apr.EngagementID != engagementID {
+		return platform.Errorf(platform.CodeApprovalRequired, "iap replay approval %q belongs to another engagement", approvalID)
+	}
+	if apr.Status != domain.ApprovalApproved {
+		return platform.Errorf(platform.CodeApprovalRequired, "iap replay approval %q is %s (approved required)", approvalID, apr.Status)
+	}
+	if !apr.ExpiresAt.IsZero() && !time.Now().UTC().Before(apr.ExpiresAt.UTC()) {
+		return platform.Errorf(platform.CodeApprovalRequired, "iap replay approval %q is expired", approvalID)
+	}
+	class, ok := proposedIAPReplayClass(apr.ProposedActionJSON)
+	if !ok {
+		return platform.Errorf(platform.CodeApprovalRequired,
+			"approval %q is not a bound iap_replay approval", approvalID)
+	}
+	return RequireIAPReplayApproval(class, true)
+}
+
 func validateReplayInput(r *Replay) (action string, quantity int, err error) {
 	if r == nil {
 		return "", 0, fmt.Errorf("iap replay is required")
@@ -134,18 +227,18 @@ func (r *Replay) fetchState(ctx context.Context, f *Fixture, skuCode string) (ac
 	var ledgerResp ledgerResponse
 	var entResp entitlementsResponse
 	var catalogResp catalogResponse
-	if f.remoteURL != "" || f.baseURL != "" {
-		base := f.baseURL
-		if f.remoteURL != "" {
-			base = f.remoteURL
-		}
-		if err := iapClientJSON(ctx, base, http.MethodGet, "/api/ledger?account_id="+url.QueryEscape(r.AccountID), nil, &ledgerResp); err != nil {
+	base := f.baseURL
+	if f.remoteURL != "" {
+		base = f.remoteURL
+	}
+	if base != "" {
+		if err := iapDoJSON(ctx, base, http.MethodGet, "/api/ledger?account_id="+url.QueryEscape(r.AccountID), nil, &ledgerResp); err != nil {
 			return accountState{}, nil, err
 		}
-		if err := iapClientJSON(ctx, base, http.MethodGet, "/api/entitlements?account_id="+url.QueryEscape(r.AccountID), nil, &entResp); err != nil {
+		if err := iapDoJSON(ctx, base, http.MethodGet, "/api/entitlements?account_id="+url.QueryEscape(r.AccountID), nil, &entResp); err != nil {
 			return accountState{}, nil, err
 		}
-		if err := iapClientJSON(ctx, base, http.MethodGet, "/api/catalog", nil, &catalogResp); err != nil {
+		if err := iapDoJSON(ctx, base, http.MethodGet, "/api/catalog", nil, &catalogResp); err != nil {
 			return accountState{}, nil, err
 		}
 	} else {
@@ -192,51 +285,11 @@ func (r *Replay) fetchState(ctx context.Context, f *Fixture, skuCode string) (ac
 	return state, raw, nil
 }
 
-func iapClientJSON(ctx context.Context, base, method, path string, body any, out any) error {
-	var reader io.Reader
-	if body != nil {
-		raw, err := json.Marshal(body)
-		if err != nil {
-			return err
-		}
-		reader = bytes.NewReader(raw)
-	}
-	req, err := http.NewRequestWithContext(ctx, method, strings.TrimRight(base, "/")+path, reader)
-	if err != nil {
-		return err
-	}
-	if body != nil {
-		req.Header.Set("Content-Type", "application/json")
-	}
-	resp, err := newLoopbackClient().Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
-	if err != nil {
-		return err
-	}
-	if resp.StatusCode != http.StatusOK {
-		var apiErr apiErrorBody
-		_ = json.Unmarshal(raw, &apiErr)
-		code := apiErr.Error
-		if code == "" {
-			code = "iap_fixture_rejected"
-		}
-		return mapAPIError(resp.StatusCode, code, apiErr.Detail)
-	}
-	if out != nil && len(bytes.TrimSpace(raw)) > 0 {
-		if err := json.Unmarshal(raw, out); err != nil {
-			return fmt.Errorf("decode iap fixture response: %w", err)
-		}
-	}
-	return nil
-}
-
-// Execute runs one replay action against the fixture, fetches server-side
-// before/after ledger+entitlement state, computes the proof hash and captures
-// raw receipt/ledger proof as encrypted target evidence.
+// Execute runs one replay action against the fixture after enforcing real
+// iap_replay approval, available iap_fixture capability and real evidence
+// scope/approval/artifact binding, fetches server-side before/after
+// ledger+entitlement state, computes the proof hash and captures raw
+// receipt/ledger proof as encrypted target evidence.
 func (r *Replay) Execute(ctx context.Context) (Proof, error) {
 	action, quantity, err := validateReplayInput(r)
 	if err != nil {
@@ -260,6 +313,49 @@ func (r *Replay) Execute(ctx context.Context) (Proof, error) {
 		}
 	}
 
+	approvalID := strings.TrimSpace(r.ApprovalID)
+	if approvalID == "" {
+		approvalID = f.approvalID
+	}
+	records := f.bindingStore()
+	if err := validateIAPReplayApproval(ctx, records, f.EngagementID, approvalID); err != nil {
+		return Proof{}, err
+	}
+	capSource := r.CapabilitySource
+	if capSource == nil {
+		capSource = f.capabilitySource
+	}
+	if capSource == nil {
+		capSource = records
+	}
+	if _, err := RequireIAPFixtureCapability(ctx, capSource); err != nil {
+		return Proof{}, err
+	}
+	scopeRef := strings.TrimSpace(r.ScopeRef)
+	if scopeRef == "" {
+		scopeRef = f.scopeRef
+	}
+	binder := r.EvidenceBinder
+	if binder == nil {
+		binder = f.evidenceBinder
+	}
+	if f.evidence == nil || f.evidence.Sealer == nil || strings.TrimSpace(f.evidence.Dir) == "" {
+		return Proof{}, platform.Errorf(platform.CodeTargetEvidenceRedactionFailed, "iap fixture evidence store is not configured")
+	}
+	if binder == nil {
+		return Proof{}, platform.Errorf(platform.CodeTargetEvidenceScopeDenied, "iap replay evidence binder is not configured")
+	}
+	preflightCapture := evidence.Capture{
+		EngagementID: f.EngagementID, RunID: f.runID, NodeID: f.nodeID,
+		ArtifactID: f.artifactID, CaptureSource: "iap_fixture:preflight",
+		ScopeRef: scopeRef, ApprovalID: approvalID,
+		Class: domain.SecretClassTargetEvidence, Kind: domain.EvidenceKindLedgerState,
+		Encoding: "utf-8", Raw: []byte("iap-replay-binding-preflight"),
+	}
+	if err := binder.ValidateCaptureBinding(ctx, preflightCapture); err != nil {
+		return Proof{}, err
+	}
+
 	_, beforeRaw, err := r.fetchState(ctx, f, r.SKU)
 	if err != nil {
 		return Proof{}, err
@@ -272,8 +368,6 @@ func (r *Replay) Execute(ctx context.Context) (Proof, error) {
 		"action":     action,
 	}
 	if action == ReplayActionPurchase {
-		// Replay price is always explicit for purchase flows; price 0 is a
-		// deliberate tamper input exercised by the fixture tests.
 		body["price_cents"] = r.PriceCents
 	} else if r.PriceCents != 0 {
 		body["price_cents"] = r.PriceCents
@@ -284,16 +378,16 @@ func (r *Replay) Execute(ctx context.Context) (Proof, error) {
 
 	var resp mutationResponse
 	var mutationErr error
-	if f.remoteURL != "" || f.baseURL != "" {
-		base := f.baseURL
-		if f.remoteURL != "" {
-			base = f.remoteURL
-		}
+	base := f.baseURL
+	if f.remoteURL != "" {
+		base = f.remoteURL
+	}
+	if base != "" {
 		endpoint := "/api/purchase"
 		if action == ReplayActionReceiptVerify {
 			endpoint = "/api/receipt/verify"
 		}
-		mutationErr = iapClientJSON(ctx, base, http.MethodPost, endpoint, body, &resp)
+		mutationErr = iapDoJSON(ctx, base, http.MethodPost, endpoint, body, &resp)
 	} else {
 		in := mutationInput{
 			AccountID: r.AccountID, SKU: r.SKU, Quantity: quantity, QuantitySet: true,
@@ -330,7 +424,7 @@ func (r *Replay) Execute(ctx context.Context) (Proof, error) {
 	sum := sha256.Sum256(hashRaw)
 	proofSHA := "sha256:" + hex.EncodeToString(sum[:])
 
-	evidenceIDs, err := r.captureProofEvidence(ctx, f, beforeRaw, afterRaw)
+	evidenceIDs, err := r.captureProofEvidence(ctx, f, beforeRaw, afterRaw, approvalID, scopeRef, binder)
 	if err != nil {
 		return Proof{}, err
 	}
@@ -348,7 +442,7 @@ func (r *Replay) Execute(ctx context.Context) (Proof, error) {
 	}, nil
 }
 
-func (r *Replay) captureProofEvidence(ctx context.Context, f *Fixture, beforeRaw, afterRaw []byte) ([]string, error) {
+func (r *Replay) captureProofEvidence(ctx context.Context, f *Fixture, beforeRaw, afterRaw []byte, approvalID, scopeRef string, binder evidence.CaptureBinder) ([]string, error) {
 	if f.evidence == nil {
 		return nil, platform.Errorf(platform.CodeTargetEvidenceRedactionFailed, "iap fixture evidence store is not configured")
 	}
@@ -357,11 +451,16 @@ func (r *Replay) captureProofEvidence(ctx context.Context, f *Fixture, beforeRaw
 		if len(raw) == 0 {
 			return nil
 		}
-		ev, err := f.evidence.Capture(ctx, evidence.Capture{
-			EngagementID: f.EngagementID, RunID: "", NodeID: "", FindingID: "", ArtifactID: "",
-			CaptureSource: source, ScopeRef: f.scopeRef, ApprovalID: f.approvalID,
+		c := evidence.Capture{
+			EngagementID: f.EngagementID, RunID: f.runID, NodeID: f.nodeID,
+			ArtifactID:    f.artifactID,
+			CaptureSource: source, ScopeRef: scopeRef, ApprovalID: approvalID,
 			Class: domain.SecretClassTargetEvidence, Kind: kind, Encoding: "utf-8", Raw: raw,
-		})
+		}
+		if err := binder.ValidateCaptureBinding(ctx, c); err != nil {
+			return err
+		}
+		ev, err := f.evidence.Capture(ctx, c)
 		if err != nil {
 			return err
 		}

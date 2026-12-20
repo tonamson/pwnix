@@ -60,6 +60,7 @@ var AllowedLabProfiles = map[domain.LabProfile]bool{
 	domain.LabProfileIsolated: true,
 	domain.LabProfileWindows:  true,
 	domain.LabProfileCloud:    true,
+	domain.LabProfileGameIAP:  true,
 }
 
 // AllowedCapabilities is the lab-only capability allowlist (NET_RAW and

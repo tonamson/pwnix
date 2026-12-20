@@ -206,11 +206,14 @@ const (
 	LabProfileCloud    LabProfile = "lab-cloud"
 	LabProfileIsolated LabProfile = "lab-isolated"
 	LabProfileWindows  LabProfile = "lab-windows"
+	// LabProfileGameIAP is the V4 game/IAP fixture lab profile used by the
+	// lab-only iap_server_replay tool and the lab-v4-iap compose profile.
+	LabProfileGameIAP LabProfile = "lab-game-iap"
 )
 
 func (p LabProfile) Valid() bool {
 	switch p {
-	case LabProfileCloud, LabProfileIsolated, LabProfileWindows:
+	case LabProfileCloud, LabProfileIsolated, LabProfileWindows, LabProfileGameIAP:
 		return true
 	}
 	return false

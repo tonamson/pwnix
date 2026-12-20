@@ -421,6 +421,9 @@ func (e *Executor) Execute(ctx context.Context, req ExecuteRequest) (ExecuteResu
 	if err := e.preflightDesktopCapabilities(ctx, req, manifest, argsObj); err != nil {
 		return ExecuteResult{}, err
 	}
+	if err := e.preflightIAPManifest(ctx, req, manifest, argsObj); err != nil {
+		return ExecuteResult{}, err
+	}
 	storedArgv := sanitizeStoredArgv(argv)
 	argvJSON, err := marshalJSONNoEscape(storedArgv)
 	if err != nil {

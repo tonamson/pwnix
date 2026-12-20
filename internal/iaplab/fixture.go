@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -43,20 +45,24 @@ type Fixture struct {
 	Status       string
 
 	statusMu sync.RWMutex
+	opMu     sync.Mutex
 
-	store       *store.Store
-	ownStore    bool
-	dbPath      string
-	tempDir     string
-	ownTemp     bool
-	evidence    *evidence.Store
-	paymentMode string
-	accounts    []resolvedAccount
-	accountSet  map[string]resolvedAccount
-	skus        []resolvedSKU
-	skuSet      map[string]resolvedSKU
-	receipts    []seedReceipt
-	baseTime    time.Time
+	store            *store.Store
+	ownStore         bool
+	dbPath           string
+	tempDir          string
+	ownTemp          bool
+	evidence         *evidence.Store
+	ownEvidence      bool
+	evidenceBinder   evidence.CaptureBinder
+	capabilitySource platform.CapabilitySource
+	paymentMode      string
+	accounts         []resolvedAccount
+	accountSet       map[string]resolvedAccount
+	skus             []resolvedSKU
+	skuSet           map[string]resolvedSKU
+	receipts         []seedReceipt
+	baseTime         time.Time
 
 	seq atomic.Int64
 
@@ -65,8 +71,11 @@ type Fixture struct {
 	baseURL   string
 	remoteURL string
 
+	artifactID string
 	scopeRef   string
 	approvalID string
+	runID      string
+	nodeID     string
 	actor      string
 
 	rateMu     sync.Mutex
@@ -79,20 +88,42 @@ type Fixture struct {
 	closeErr  error
 }
 
-// Options configures NewFixtureWithOptions. Zero values select safe lab
-// defaults (temp SQLite/evidence directories, loopback httptest server, and
-// default seeded accounts/SKUs).
+// Options configures NewFixtureWithOptions / NewRemoteFixtureWithOptions. Zero
+// values select lab defaults (temp SQLite/evidence directories for local
+// fixtures, persistent remote evidence defaults, loopback httptest listener).
+//
+// Evidence/EvidenceBinder/CapabilitySource/ArtifactID/ScopeRef/ApprovalID are
+// additive injection seams for Task 5 platform stores and live/remote fixture
+// verification. When an external Evidence store is supplied the fixture never
+// closes or deletes it and never auto-provisions rows into that store; callers
+// must provide real engagement/scope/approval/artifact/capability rows.
 type Options struct {
-	ID           string
-	EngagementID string
-	Name         string
-	Config       Config
-	Evidence     *evidence.Store
-	ScopeRef     string
-	ApprovalID   string
-	Actor        string
-	DataDir      string
-	NoListener   bool
+	ID               string
+	EngagementID     string
+	Name             string
+	Config           Config
+	Evidence         *evidence.Store
+	EvidenceBinder   evidence.CaptureBinder
+	CapabilitySource platform.CapabilitySource
+	ArtifactID       string
+	ScopeRef         string
+	ApprovalID       string
+	RunID            string
+	NodeID           string
+	Actor            string
+	DataDir          string
+	NoListener       bool
+	// Store optionally shares an existing SQLite store so multiple fixtures
+	// can coexist with fixture-scoped primary keys.
+	Store *store.Store
+}
+
+// EvidenceBinding identifies the real scope/approval/artifact rows required by
+// ScopeCaptureBinder for authorized target evidence capture.
+type EvidenceBinding struct {
+	ArtifactID string
+	ScopeRef   string
+	ApprovalID string
 }
 
 var fixtureRegistry = struct {
@@ -107,8 +138,13 @@ func RegisterFixture(f *Fixture) error {
 	}
 	fixtureRegistry.Lock()
 	defer fixtureRegistry.Unlock()
-	if _, exists := fixtureRegistry.byID[f.ID]; exists {
-		return fmt.Errorf("iap fixture %q is already registered", f.ID)
+	if existing, exists := fixtureRegistry.byID[f.ID]; exists {
+		// A remote client fixture may shadow a same-process in-process server
+		// fixture with the same fixture ID (live tests); local/local or
+		// remote/remote duplicate IDs fail closed.
+		if existing.remoteURL == f.remoteURL {
+			return fmt.Errorf("iap fixture %q is already registered", f.ID)
+		}
 	}
 	fixtureRegistry.byID[f.ID] = f
 	return nil
@@ -129,8 +165,248 @@ func UnregisterFixture(id string) {
 	delete(fixtureRegistry.byID, id)
 }
 
+func unregisterFixtureIfCurrent(f *Fixture) {
+	if f == nil {
+		return
+	}
+	fixtureRegistry.Lock()
+	defer fixtureRegistry.Unlock()
+	if current, ok := fixtureRegistry.byID[f.ID]; ok && current == f {
+		delete(fixtureRegistry.byID, f.ID)
+	}
+}
+
+func ensureEngagement(ctx context.Context, st *store.Store, engagementID string) error {
+	existing, err := st.GetEngagement(ctx, engagementID)
+	if err == nil && existing != nil {
+		return nil
+	}
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		return err
+	}
+	engagement := domain.Engagement{
+		ID: engagementID, Name: "IAP lab engagement " + engagementID,
+		Client: "lab-owner", AuthorizedBy: "operator", Status: domain.EngagementActive,
+		CreatedAt: iapBaseTime, UpdatedAt: iapBaseTime,
+	}
+	return st.CreateEngagement(ctx, engagement)
+}
+
+func generatedBindingIDs(engagementID, fixtureID string) EvidenceBinding {
+	seed := engagementID + "|" + fixtureID
+	short := shortIAPHash(seed)
+	return EvidenceBinding{
+		ArtifactID: "app-iap-" + short,
+		ScopeRef:   "scope-iap-" + short,
+		ApprovalID: "apr-iap-" + short,
+	}
+}
+
+// ProvisionEvidenceBinding creates (idempotently) the real validated
+// game_iap app artifact, scope rule and approved iap_replay tool_invocation
+// approval needed by evidence.ScopeCaptureBinder. Empty IDs use deterministic
+// fixture-scoped defaults. Existing rows are reused and checked for ownership.
+func ProvisionEvidenceBinding(ctx context.Context, st *store.Store, engagementID, fixtureID, artifactID, scopeRef, approvalID string) (EvidenceBinding, error) {
+	if st == nil {
+		return EvidenceBinding{}, errors.New("iap evidence binding store is required")
+	}
+	if !accountIDPattern.MatchString(engagementID) {
+		return EvidenceBinding{}, fmt.Errorf("engagement_id %q is invalid", engagementID)
+	}
+	defaults := generatedBindingIDs(engagementID, fixtureID)
+	if strings.TrimSpace(artifactID) == "" {
+		artifactID = defaults.ArtifactID
+	}
+	if strings.TrimSpace(scopeRef) == "" {
+		scopeRef = defaults.ScopeRef
+	}
+	if strings.TrimSpace(approvalID) == "" {
+		approvalID = defaults.ApprovalID
+	}
+	for _, id := range []string{artifactID, scopeRef, approvalID} {
+		if !accountIDPattern.MatchString(id) {
+			return EvidenceBinding{}, fmt.Errorf("iap evidence binding id %q is invalid", id)
+		}
+	}
+	if err := ensureEngagement(ctx, st, engagementID); err != nil {
+		return EvidenceBinding{}, err
+	}
+
+	app, err := st.GetAppArtifact(ctx, artifactID)
+	if err != nil {
+		if !errors.Is(err, store.ErrNotFound) {
+			return EvidenceBinding{}, err
+		}
+		underlyingID := "artifact-iap-" + shortIAPHash(engagementID+"|"+fixtureID+"|"+artifactID)
+		if _, err := st.GetArtifact(ctx, underlyingID); err != nil {
+			if !errors.Is(err, store.ErrNotFound) {
+				return EvidenceBinding{}, err
+			}
+			sha := sha256.Sum256([]byte(underlyingID))
+			artifact := domain.Artifact{
+				ID: underlyingID, Path: "/tmp/" + underlyingID,
+				MediaType: "application/json", Size: 16,
+				SHA256: hex.EncodeToString(sha[:]), Provenance: "v4:iap-lab-fixture",
+				Trust: "untrusted", CreatedAt: iapBaseTime,
+			}
+			if err := st.CreateArtifact(ctx, artifact); err != nil {
+				return EvidenceBinding{}, err
+			}
+		}
+		sha := sha256.Sum256([]byte(fixtureID + "|" + artifactID))
+		appRow := domain.AppArtifact{
+			ID: artifactID, EngagementID: engagementID, ArtifactID: underlyingID,
+			Kind: "iap_fixture", TargetKind: domain.AppTargetGameIAP,
+			Filename: "iap-fixture.json", SHA256: hex.EncodeToString(sha[:]),
+			SizeBytes: 16, Version: "1", Trust: "untrusted",
+			Status:       domain.AppArtifactValidated,
+			MetadataJSON: fmt.Sprintf(`{"fixture_id":%q,"lab_only":true}`, fixtureID),
+			CreatedAt:    iapBaseTime, UpdatedAt: iapBaseTime,
+		}
+		if err := st.CreateValidatedAppArtifact(ctx, appRow); err != nil {
+			return EvidenceBinding{}, err
+		}
+	} else if app.EngagementID != engagementID || app.Status != domain.AppArtifactValidated {
+		return EvidenceBinding{}, fmt.Errorf("iap artifact %q is not a validated artifact in engagement %q", artifactID, engagementID)
+	}
+
+	rules, err := st.ListScopeRules(ctx, engagementID)
+	if err != nil {
+		return EvidenceBinding{}, err
+	}
+	scopeFound := false
+	for _, rule := range rules {
+		if rule.ID == scopeRef {
+			scopeFound = true
+			break
+		}
+	}
+	if !scopeFound {
+		if err := st.AddScopeRule(ctx, domain.ScopeRule{
+			ID: scopeRef, EngagementID: engagementID, Type: domain.ScopeIP,
+			Value: "127.0.0.1", Note: "iap lab fixture scope", CreatedAt: iapBaseTime,
+		}); err != nil {
+			// Reuse only when an identical rule row already exists for this engagement.
+			if existingRules, lerr := st.ListScopeRules(ctx, engagementID); lerr == nil {
+				for _, rule := range existingRules {
+					if rule.ID == scopeRef {
+						scopeFound = true
+						break
+					}
+				}
+			}
+			if !scopeFound {
+				return EvidenceBinding{}, err
+			}
+		}
+	}
+
+	apr, err := st.GetApproval(ctx, approvalID)
+	if err != nil {
+		if !errors.Is(err, store.ErrNotFound) {
+			return EvidenceBinding{}, err
+		}
+		proposal := fmt.Sprintf(`{"tool":"iap_server_replay","approval_class":"iap_replay","artifact_id":%q,"scope_ref":%q,"fixture_id":%q}`,
+			artifactID, scopeRef, fixtureID)
+		approval := domain.Approval{
+			ID: approvalID, EngagementID: engagementID,
+			ApprovalKind: domain.ApprovalKindToolInvocation,
+			Risk:         "high", Description: "iap_replay lab fixture replay",
+			ProposedActionJSON: proposal,
+			Status:             domain.ApprovalApproved,
+			RequestedAt:        iapBaseTime,
+			ExpiresAt:          iapBaseTime.AddDate(100, 0, 0),
+			DecidedAt:          iapBaseTime,
+		}
+		if err := st.CreateApproval(ctx, approval); err != nil {
+			return EvidenceBinding{}, err
+		}
+	} else if apr.EngagementID != engagementID {
+		return EvidenceBinding{}, fmt.Errorf("iap approval %q belongs to another engagement", approvalID)
+	}
+	return EvidenceBinding{ArtifactID: artifactID, ScopeRef: scopeRef, ApprovalID: approvalID}, nil
+}
+
+// ProvisionIAPFixtureCapability records an available iap_fixture capability
+// row after a fixture health/startup probe. The probe hash is derived from the
+// fixture descriptor, never fabricated as available without a running fixture.
+func ProvisionIAPFixtureCapability(ctx context.Context, st *store.Store, fixtureID string) error {
+	if st == nil {
+		return errors.New("iap capability store is required")
+	}
+	sum := sha256.Sum256([]byte("pwnix-lab-iap:" + fixtureID))
+	now := time.Now().UTC()
+	return st.UpsertCapability(ctx, domain.Capability{
+		Name: "iap_fixture", Status: domain.CapabilityAvailable,
+		Reason: "", DetailJSON: fmt.Sprintf(`{"fixture_id":%q,"mock_provider":"local-mock"}`, fixtureID),
+		ProbeHash:  "sha256:" + hex.EncodeToString(sum[:]),
+		VerifiedAt: iapBaseTime, UpdatedAt: now,
+	})
+}
+
+func newEvidenceStore(st *store.Store, dir, keyPath string, persistent bool) (*evidence.Store, error) {
+	var (
+		sealer *secrets.Sealer
+		err    error
+	)
+	if persistent {
+		if err := os.MkdirAll(filepath.Dir(keyPath), 0o700); err != nil {
+			return nil, fmt.Errorf("iap evidence key dir: %w", err)
+		}
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return nil, fmt.Errorf("iap evidence dir: %w", err)
+		}
+		sealer, err = secrets.LoadOrCreate(keyPath)
+		if err != nil {
+			return nil, fmt.Errorf("iap evidence sealer: %w", err)
+		}
+	} else {
+		key := make([]byte, 32)
+		if _, err := rand.Read(key); err != nil {
+			return nil, fmt.Errorf("iap evidence sealer key: %w", err)
+		}
+		sealer, err = secrets.New(key)
+		if err != nil {
+			return nil, fmt.Errorf("iap evidence sealer: %w", err)
+		}
+	}
+	return &evidence.Store{
+		Records: st, Sealer: sealer, Dir: dir,
+		MaxItemBytes: 8 << 20, MaxCampaignBytes: 64 << 20,
+		OperatorSecrets: vault.NewRedactor(),
+	}, nil
+}
+
+func validateFixtureBaseURL(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || strings.ContainsAny(trimmed, "\x00\r\n\t ") {
+		return "", errors.New("iap fixture base URL is required")
+	}
+	parsed, err := url.Parse(trimmed)
+	if err != nil || parsed == nil || parsed.User != nil {
+		return "", errors.New("iap fixture base URL is invalid")
+	}
+	if parsed.Scheme != "http" && parsed.Scheme != "https" {
+		return "", errors.New("iap fixture base URL must be http(s)")
+	}
+	host := strings.ToLower(parsed.Hostname())
+	switch host {
+	case "127.0.0.1", "localhost", "::1", "lab-iap":
+	default:
+		return "", fmt.Errorf("iap fixture base URL host %q must be loopback or the internal lab-iap service", host)
+	}
+	if parsed.Port() == "" {
+		return "", errors.New("iap fixture base URL requires an explicit port")
+	}
+	if parsed.RawQuery != "" || parsed.Fragment != "" || (parsed.Path != "" && parsed.Path != "/") {
+		return "", errors.New("iap fixture base URL must not contain a path, query or fragment")
+	}
+	return strings.TrimRight(trimmed, "/"), nil
+}
+
 // NewFixture starts an in-process loopback httptest fixture backed by a real
-// temporary SQLite store and encrypted evidence store.
+// temporary SQLite store, provisioned scope/approval/artifact binding, and
+// encrypted evidence store.
 func NewFixture(ctx context.Context, cfg Config) (*Fixture, error) {
 	return NewFixtureWithOptions(ctx, Options{Config: cfg})
 }
@@ -164,51 +440,79 @@ func NewFixtureWithOptions(ctx context.Context, opts Options) (*Fixture, error) 
 		name = "game-iap-lab"
 	}
 
-	var tempDir string
-	ownTemp := false
-	if strings.TrimSpace(opts.DataDir) == "" {
-		tempDir, err = os.MkdirTemp("", "pwnix-lab-iap-*")
+	var (
+		st         *store.Store
+		ownStore   bool
+		dbPath     string
+		workDir    string
+		ownTemp    bool
+		persistent bool
+	)
+	explicitDataDir := strings.TrimSpace(opts.DataDir)
+	if opts.Store != nil {
+		st = opts.Store
+		ownStore = false
+		if explicitDataDir != "" {
+			if err := os.MkdirAll(explicitDataDir, 0o700); err != nil {
+				return nil, fmt.Errorf("iap fixture data dir: %w", err)
+			}
+			workDir = explicitDataDir
+			persistent = true
+		} else {
+			workDir, err = os.MkdirTemp("", "pwnix-lab-iap-evidence-*")
+			if err != nil {
+				return nil, fmt.Errorf("iap fixture evidence dir: %w", err)
+			}
+			// Preserve evidence blobs for the shared store after Close.
+			ownTemp = false
+			persistent = false
+		}
+	} else if explicitDataDir != "" {
+		if err := os.MkdirAll(explicitDataDir, 0o700); err != nil {
+			return nil, fmt.Errorf("iap fixture data dir: %w", err)
+		}
+		workDir = explicitDataDir
+		persistent = true
+		ownTemp = false
+		dbPath = filepath.Join(workDir, "iap.db")
+		st, err = store.Open(ctx, dbPath)
+		if err != nil {
+			return nil, fmt.Errorf("iap fixture open store: %w", err)
+		}
+		ownStore = true
+	} else {
+		workDir, err = os.MkdirTemp("", "pwnix-lab-iap-*")
 		if err != nil {
 			return nil, fmt.Errorf("iap fixture temp dir: %w", err)
 		}
 		ownTemp = true
-	} else {
-		tempDir = opts.DataDir
-		if err := os.MkdirAll(tempDir, 0o700); err != nil {
-			return nil, fmt.Errorf("iap fixture data dir: %w", err)
+		dbPath = filepath.Join(workDir, "iap.db")
+		st, err = store.Open(ctx, dbPath)
+		if err != nil {
+			_ = os.RemoveAll(workDir)
+			return nil, fmt.Errorf("iap fixture open store: %w", err)
 		}
-	}
-	cleanupTemp := func() {
-		if ownTemp {
-			_ = os.RemoveAll(tempDir)
-		}
-	}
-	dbPath := filepath.Join(tempDir, "iap.db")
-	st, err := store.Open(ctx, dbPath)
-	if err != nil {
-		cleanupTemp()
-		return nil, fmt.Errorf("iap fixture open store: %w", err)
+		ownStore = true
 	}
 	cleanupStore := func() {
-		_ = st.Close()
-		cleanupTemp()
+		if ownStore {
+			_ = st.Close()
+		}
+		if ownTemp {
+			_ = os.RemoveAll(workDir)
+		}
 	}
-	engagement := domain.Engagement{
-		ID: engagementID, Name: "IAP lab engagement " + engagementID,
-		Client: "lab-owner", AuthorizedBy: "operator", Status: domain.EngagementActive,
-		CreatedAt: iapBaseTime, UpdatedAt: iapBaseTime,
-	}
-	if err := st.CreateEngagement(ctx, engagement); err != nil {
+	if err := ensureEngagement(ctx, st, engagementID); err != nil {
 		cleanupStore()
-		return nil, fmt.Errorf("iap fixture create engagement: %w", err)
+		return nil, fmt.Errorf("iap fixture engagement: %w", err)
 	}
 
 	f := &Fixture{
 		ID: id, EngagementID: engagementID, Name: name, Status: string(domain.IAPFixtureReady),
-		store: st, ownStore: true, dbPath: dbPath, tempDir: tempDir, ownTemp: ownTemp,
+		store: st, ownStore: ownStore, dbPath: dbPath, tempDir: workDir, ownTemp: ownTemp,
 		paymentMode: mode, accounts: accounts, accountSet: map[string]resolvedAccount{},
 		skus: skus, skuSet: map[string]resolvedSKU{}, receipts: receipts, baseTime: iapBaseTime,
-		scopeRef: opts.ScopeRef, approvalID: opts.ApprovalID, actor: opts.Actor,
+		runID: opts.RunID, nodeID: opts.NodeID, actor: opts.Actor,
 		rateLimit: defaultRateLimit, rateWindow: defaultRateWindow,
 	}
 	for _, acct := range accounts {
@@ -217,24 +521,52 @@ func NewFixtureWithOptions(ctx context.Context, opts Options) (*Fixture, error) 
 	for _, sku := range skus {
 		f.skuSet[sku.Code] = sku
 	}
-	if strings.TrimSpace(f.scopeRef) == "" {
-		f.scopeRef = defaultScopeRef
-	}
-	if strings.TrimSpace(f.approvalID) == "" {
-		f.approvalID = defaultApprovalID
-	}
-	if strings.TrimSpace(f.actor) == "" {
-		f.actor = "iap-replay-client"
-	}
 	if opts.Evidence != nil {
 		f.evidence = opts.Evidence
+		f.ownEvidence = false
 	} else {
-		evStore, err := newLocalEvidenceStore(st, filepath.Join(tempDir, "evidence"))
+		evDir := filepath.Join(workDir, "evidence")
+		keyPath := filepath.Join(workDir, "master.key")
+		evStore, err := newEvidenceStore(st, evDir, keyPath, persistent)
 		if err != nil {
 			cleanupStore()
 			return nil, err
 		}
 		f.evidence = evStore
+		f.ownEvidence = true
+	}
+	if f.evidence.Records == st && f.evidence.Sealer != nil {
+		binding, err := ProvisionEvidenceBinding(ctx, st, engagementID, id, opts.ArtifactID, opts.ScopeRef, opts.ApprovalID)
+		if err != nil {
+			cleanupStore()
+			return nil, err
+		}
+		f.artifactID, f.scopeRef, f.approvalID = binding.ArtifactID, binding.ScopeRef, binding.ApprovalID
+		if opts.CapabilitySource == nil {
+			if err := ProvisionIAPFixtureCapability(ctx, st, id); err != nil {
+				cleanupStore()
+				return nil, err
+			}
+		}
+	} else {
+		f.artifactID = opts.ArtifactID
+		f.scopeRef = opts.ScopeRef
+		f.approvalID = opts.ApprovalID
+	}
+	if opts.CapabilitySource != nil {
+		f.capabilitySource = opts.CapabilitySource
+	} else if f.evidence != nil && f.evidence.Records != nil {
+		f.capabilitySource = f.evidence.Records
+	} else {
+		f.capabilitySource = st
+	}
+	if opts.EvidenceBinder != nil {
+		f.evidenceBinder = opts.EvidenceBinder
+	} else if f.evidence != nil && f.evidence.Records != nil {
+		f.evidenceBinder = evidence.NewScopeCaptureBinder(f.evidence.Records)
+	}
+	if strings.TrimSpace(f.actor) == "" {
+		f.actor = "iap-replay-client"
 	}
 	if err := f.resetLocal(ctx); err != nil {
 		cleanupStore()
@@ -252,152 +584,6 @@ func NewFixtureWithOptions(ctx context.Context, opts Options) (*Fixture, error) 
 	return f, nil
 }
 
-func newLocalEvidenceStore(st *store.Store, dir string) (*evidence.Store, error) {
-	key := make([]byte, 32)
-	if _, err := rand.Read(key); err != nil {
-		return nil, fmt.Errorf("iap evidence sealer key: %w", err)
-	}
-	sealer, err := secrets.New(key)
-	if err != nil {
-		return nil, fmt.Errorf("iap evidence sealer: %w", err)
-	}
-	return &evidence.Store{
-		Records: st, Sealer: sealer, Dir: dir,
-		MaxItemBytes: 8 << 20, MaxCampaignBytes: 64 << 20,
-		OperatorSecrets: vault.NewRedactor(),
-	}, nil
-}
-
-func validateLoopbackBaseURL(raw string) (string, error) {
-	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" || strings.ContainsAny(trimmed, "\x00\r\n\t ") {
-		return "", errors.New("iap fixture base URL is required")
-	}
-	parsed, err := url.Parse(trimmed)
-	if err != nil || parsed == nil || parsed.User != nil {
-		return "", errors.New("iap fixture base URL is invalid")
-	}
-	if parsed.Scheme != "http" && parsed.Scheme != "https" {
-		return "", errors.New("iap fixture base URL must be http(s)")
-	}
-	host := strings.ToLower(parsed.Hostname())
-	switch host {
-	case "127.0.0.1", "localhost", "::1":
-	default:
-		return "", fmt.Errorf("iap fixture base URL host %q must be loopback", host)
-	}
-	if parsed.Port() == "" {
-		return "", errors.New("iap fixture base URL requires an explicit port")
-	}
-	if parsed.RawQuery != "" || parsed.Fragment != "" || (parsed.Path != "" && parsed.Path != "/") {
-		return "", errors.New("iap fixture base URL must not contain a path, query or fragment")
-	}
-	return strings.TrimRight(trimmed, "/"), nil
-}
-
-// NewRemoteFixture connects the replay client and local evidence capture to an
-// already-running lab-iap service reachable only on loopback.
-func NewRemoteFixture(ctx context.Context, baseURL, engagementID string) (*Fixture, error) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	base, err := validateLoopbackBaseURL(baseURL)
-	if err != nil {
-		return nil, err
-	}
-	client := newLoopbackClient()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/healthz", nil)
-	if err != nil {
-		return nil, err
-	}
-	resp, err := client.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	raw, readErr := io.ReadAll(io.LimitReader(resp.Body, maxRequestBody))
-	_ = resp.Body.Close()
-	if readErr != nil {
-		return nil, readErr
-	}
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("iap fixture health check status %d", resp.StatusCode)
-	}
-	var health struct {
-		Status      string `json:"status"`
-		FixtureID   string `json:"fixture_id"`
-		PaymentMode string `json:"payment_mode"`
-	}
-	if err := json.Unmarshal(raw, &health); err != nil || health.Status != "ok" || health.FixtureID == "" {
-		return nil, errors.New("iap fixture health response is invalid")
-	}
-	if health.PaymentMode != PaymentModeVulnerable && health.PaymentMode != PaymentModeSecure {
-		return nil, fmt.Errorf("iap fixture reported unknown payment mode %q", health.PaymentMode)
-	}
-	if !accountIDPattern.MatchString(health.FixtureID) {
-		return nil, errors.New("iap fixture reported invalid fixture id")
-	}
-	if strings.TrimSpace(engagementID) == "" {
-		engagementID = "eng-iap-remote"
-	}
-	if !accountIDPattern.MatchString(engagementID) {
-		return nil, fmt.Errorf("engagement_id %q is invalid", engagementID)
-	}
-	tempDir, err := os.MkdirTemp("", "pwnix-iap-remote-*")
-	if err != nil {
-		return nil, err
-	}
-	dbPath := filepath.Join(tempDir, "evidence.db")
-	st, err := store.Open(ctx, dbPath)
-	if err != nil {
-		_ = os.RemoveAll(tempDir)
-		return nil, err
-	}
-	engagement := domain.Engagement{
-		ID: engagementID, Name: "IAP remote evidence " + engagementID,
-		Client: "lab-owner", AuthorizedBy: "operator", Status: domain.EngagementActive,
-		CreatedAt: iapBaseTime, UpdatedAt: iapBaseTime,
-	}
-	if err := st.CreateEngagement(ctx, engagement); err != nil {
-		_ = st.Close()
-		_ = os.RemoveAll(tempDir)
-		return nil, err
-	}
-	evStore, err := newLocalEvidenceStore(st, filepath.Join(tempDir, "evidence"))
-	if err != nil {
-		_ = st.Close()
-		_ = os.RemoveAll(tempDir)
-		return nil, err
-	}
-	_, accounts, skus, receipts, err := resolveConfig(Config{PaymentMode: health.PaymentMode})
-	if err != nil {
-		_ = st.Close()
-		_ = os.RemoveAll(tempDir)
-		return nil, err
-	}
-	f := &Fixture{
-		ID: health.FixtureID, EngagementID: engagementID, Name: "pwnix-lab-iap-remote",
-		Status: string(domain.IAPFixtureReady), store: st, ownStore: true,
-		dbPath: dbPath, tempDir: tempDir, ownTemp: true, evidence: evStore,
-		paymentMode: health.PaymentMode, accounts: accounts, accountSet: map[string]resolvedAccount{},
-		skus: skus, skuSet: map[string]resolvedSKU{}, receipts: receipts, baseTime: iapBaseTime,
-		baseURL: base, remoteURL: base,
-		scopeRef: defaultScopeRef, approvalID: defaultApprovalID, actor: "iap-replay-client",
-		rateLimit: defaultRateLimit, rateWindow: defaultRateWindow,
-	}
-	for _, acct := range accounts {
-		f.accountSet[acct.ID] = acct
-	}
-	for _, sku := range skus {
-		f.skuSet[sku.Code] = sku
-	}
-	if err := RegisterFixture(f); err != nil {
-		_ = st.Close()
-		_ = os.RemoveAll(tempDir)
-		return nil, err
-	}
-	return f, nil
-}
-
 func newLoopbackClient() *http.Client {
 	return &http.Client{
 		Timeout: 5 * time.Second,
@@ -410,8 +596,9 @@ func newLoopbackClient() *http.Client {
 	}
 }
 
-// Close stops the in-process server, closes the temporary SQLite store and
-// removes temporary directories. It is safe to call more than once.
+// Close stops the in-process server, closes owned SQLite stores and removes
+// owned temporary directories. Injected external evidence stores are never
+// closed or deleted. Persistent DataDir evidence remains readable on disk.
 func (f *Fixture) Close() error {
 	if f == nil {
 		return nil
@@ -420,7 +607,7 @@ func (f *Fixture) Close() error {
 		if f.server != nil {
 			f.server.Close()
 		}
-		UnregisterFixture(f.ID)
+		unregisterFixtureIfCurrent(f)
 		if f.ownStore && f.store != nil {
 			f.closeErr = f.store.Close()
 		}
@@ -439,6 +626,15 @@ func (f *Fixture) URL() string {
 		return ""
 	}
 	return f.baseURL
+}
+
+// DataDir returns the fixture's SQLite/evidence working directory when one is
+// configured (useful for persistent remote evidence verification).
+func (f *Fixture) DataDir() string {
+	if f == nil {
+		return ""
+	}
+	return f.tempDir
 }
 
 // Handler returns the fixture HTTP handler (used by the docker entrypoint).
@@ -464,7 +660,13 @@ func (f *Fixture) Records() *store.Store {
 	if f == nil {
 		return nil
 	}
-	return f.store
+	if f.store != nil {
+		return f.store
+	}
+	if f.evidence != nil {
+		return f.evidence.Records
+	}
+	return nil
 }
 
 // Environment returns the non-secret lab-only environment metadata. It never
@@ -480,7 +682,8 @@ func (f *Fixture) Environment() map[string]string {
 	}
 }
 
-// SetRateLimit configures the bounded fixed-window API rate limit.
+// SetRateLimit configures the bounded fixed-window API rate limit. Reset does
+// not clear the rate window; callers cannot bypass the cap via /api/reset.
 func (f *Fixture) SetRateLimit(max int, window time.Duration) {
 	if max <= 0 {
 		max = defaultRateLimit
@@ -492,13 +695,6 @@ func (f *Fixture) SetRateLimit(max int, window time.Duration) {
 	defer f.rateMu.Unlock()
 	f.rateLimit = max
 	f.rateWindow = window
-	f.rateStart = time.Time{}
-	f.rateCount = 0
-}
-
-func (f *Fixture) resetRate() {
-	f.rateMu.Lock()
-	defer f.rateMu.Unlock()
 	f.rateStart = time.Time{}
 	f.rateCount = 0
 }
@@ -536,21 +732,37 @@ func (f *Fixture) statusValue() string {
 }
 
 func (f *Fixture) readyForOperation() error {
-	if f == nil || f.store == nil {
-		return platform.Errorf(platform.CodeIAPFixtureUnavailable, "iap fixture is not running")
+	if f == nil {
+		return platform.Errorf(platform.CodeIAPFixtureUnavailable, "iap fixture is not configured")
 	}
-	if f.statusValue() != string(domain.IAPFixtureReady) && f.statusValue() != string(domain.IAPFixtureReset) && f.statusValue() != string(domain.IAPFixtureRunning) {
-		return platform.Errorf(platform.CodeIAPFixtureUnavailable, "iap fixture status %s is not ready", f.statusValue())
+	status := f.statusValue()
+	if status != string(domain.IAPFixtureReady) && status != string(domain.IAPFixtureReset) && status != string(domain.IAPFixtureRunning) {
+		return platform.Errorf(platform.CodeIAPFixtureUnavailable, "iap fixture status %s is not ready", status)
+	}
+	if f.remoteURL == "" && f.store == nil {
+		return platform.Errorf(platform.CodeIAPFixtureUnavailable, "iap fixture store is not initialized")
 	}
 	return nil
+}
+
+func (f *Fixture) bindingStore() *store.Store {
+	if f == nil {
+		return nil
+	}
+	if f.evidence != nil && f.evidence.Records != nil {
+		return f.evidence.Records
+	}
+	return f.store
 }
 
 // SignReceipt creates a mock HMAC-signed lab receipt token and persists its
 // hash metadata (never the raw token). The signing key is lab-only.
 func (f *Fixture) SignReceipt(ctx context.Context, accountID, sku, receiptID string) (string, error) {
-	if f.remoteURL != "" {
+	if f.remoteURL != "" || f.store == nil {
 		return "", platform.Errorf(platform.CodeIAPFixtureUnavailable, "remote fixture receipts are signed by the running service")
 	}
+	f.opMu.Lock()
+	defer f.opMu.Unlock()
 	if err := f.readyForOperation(); err != nil {
 		return "", err
 	}
@@ -568,8 +780,12 @@ func (f *Fixture) SignReceipt(ctx context.Context, accountID, sku, receiptID str
 	if err != nil {
 		return "", err
 	}
+	storedReceiptID := fmt.Sprintf("receipt-%s-%s", f.idPrefix(), receiptID)
+	if len(storedReceiptID) > 128 {
+		storedReceiptID = "receipt-" + shortIAPHash(receiptID) + "-" + shortIAPHash(receiptID+"|"+f.ID)
+	}
 	receipt := domain.IAPReceipt{
-		ID: receiptID, FixtureID: f.ID, AccountID: accountID, SKU: sku,
+		ID: storedReceiptID, FixtureID: f.ID, AccountID: accountID, SKU: sku,
 		ReceiptHash: hashRef([]byte(token)), Status: domain.IAPReceiptIssued,
 		IssuedAt: iapBaseTime,
 	}
@@ -593,7 +809,8 @@ func (f *Fixture) SignReceipt(ctx context.Context, accountID, sku, receiptID str
 // --- Public lifecycle methods with remote support ---
 
 // Reset deterministically restores seeded accounts/SKUs/receipts and clears
-// ledger/order state and the bounded rate window.
+// ledger/order state. It serializes with mutations and never clears the
+// bounded rate window.
 func (f *Fixture) Reset(ctx context.Context) error {
 	if f == nil {
 		return platform.Errorf(platform.CodeIAPFixtureUnavailable, "iap fixture is not configured")
@@ -687,6 +904,10 @@ func (f *Fixture) Entitlements(ctx context.Context, accountID string) ([]Entitle
 }
 
 func (f *Fixture) remoteJSON(ctx context.Context, method, path string, body any, out any) error {
+	return iapDoJSON(ctx, f.remoteURL, method, path, body, out)
+}
+
+func iapDoJSON(ctx context.Context, base, method, path string, body any, out any) error {
 	var reader io.Reader
 	if body != nil {
 		raw, err := json.Marshal(body)
@@ -695,15 +916,14 @@ func (f *Fixture) remoteJSON(ctx context.Context, method, path string, body any,
 		}
 		reader = bytes.NewReader(raw)
 	}
-	req, err := http.NewRequestWithContext(ctx, method, f.remoteURL+path, reader)
+	req, err := http.NewRequestWithContext(ctx, method, strings.TrimRight(base, "/")+path, reader)
 	if err != nil {
 		return err
 	}
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	client := newLoopbackClient()
-	resp, err := client.Do(req)
+	resp, err := newLoopbackClient().Do(req)
 	if err != nil {
 		return err
 	}
@@ -713,22 +933,174 @@ func (f *Fixture) remoteJSON(ctx context.Context, method, path string, body any,
 		return err
 	}
 	if resp.StatusCode != http.StatusOK {
-		var apiErr struct {
-			Error  string `json:"error"`
-			Detail string `json:"detail"`
-		}
+		var apiErr apiErrorBody
 		_ = json.Unmarshal(raw, &apiErr)
-		if apiErr.Error == "" {
-			apiErr.Error = "iap_remote_error"
+		code := apiErr.Error
+		if code == "" {
+			code = "iap_fixture_rejected"
 		}
-		return mapAPIError(resp.StatusCode, apiErr.Error, apiErr.Detail)
+		return mapAPIError(resp.StatusCode, code, apiErr.Detail)
 	}
 	if out != nil && len(bytes.TrimSpace(raw)) > 0 {
 		if err := json.Unmarshal(raw, out); err != nil {
-			return fmt.Errorf("iap remote response decode: %w", err)
+			return fmt.Errorf("decode iap fixture response: %w", err)
 		}
 	}
 	return nil
+}
+
+// NewRemoteFixture connects the replay client and local evidence capture to an
+// already-running lab-iap service reachable only on loopback or the internal
+// lab-iap service hostname.
+func NewRemoteFixture(ctx context.Context, baseURL, engagementID string) (*Fixture, error) {
+	return NewRemoteFixtureWithOptions(ctx, baseURL, Options{EngagementID: engagementID})
+}
+
+// NewRemoteFixtureWithOptions connects to a running lab-iap service with an
+// injectable Task 5 evidence.Store, explicit engagement/scope/approval/artifact
+// binding, capability source and persistent data directory. External evidence
+// stores are never closed or deleted by Close.
+func NewRemoteFixtureWithOptions(ctx context.Context, baseURL string, opts Options) (*Fixture, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	base, err := validateFixtureBaseURL(baseURL)
+	if err != nil {
+		return nil, err
+	}
+	client := newLoopbackClient()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/healthz", nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	raw, readErr := io.ReadAll(io.LimitReader(resp.Body, maxRequestBody))
+	_ = resp.Body.Close()
+	if readErr != nil {
+		return nil, readErr
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("iap fixture health check status %d", resp.StatusCode)
+	}
+	var health struct {
+		Status      string `json:"status"`
+		FixtureID   string `json:"fixture_id"`
+		PaymentMode string `json:"payment_mode"`
+	}
+	if err := json.Unmarshal(raw, &health); err != nil || health.Status != "ok" || health.FixtureID == "" {
+		return nil, errors.New("iap fixture health response is invalid")
+	}
+	if health.PaymentMode != PaymentModeVulnerable && health.PaymentMode != PaymentModeSecure {
+		return nil, fmt.Errorf("iap fixture reported unknown payment mode %q", health.PaymentMode)
+	}
+	if !accountIDPattern.MatchString(health.FixtureID) {
+		return nil, errors.New("iap fixture reported invalid fixture id")
+	}
+	if opts.ID != "" && opts.ID != health.FixtureID {
+		return nil, fmt.Errorf("iap remote fixture id %q does not match service fixture %q", opts.ID, health.FixtureID)
+	}
+	engagementID := strings.TrimSpace(opts.EngagementID)
+	if engagementID == "" {
+		engagementID = "eng-iap-remote"
+	}
+	if !accountIDPattern.MatchString(engagementID) {
+		return nil, fmt.Errorf("engagement_id %q is invalid", engagementID)
+	}
+	_, accounts, skus, receipts, err := resolveConfig(Config{PaymentMode: health.PaymentMode})
+	if err != nil {
+		return nil, err
+	}
+	f := &Fixture{
+		ID: health.FixtureID, EngagementID: engagementID, Name: "pwnix-lab-iap-remote",
+		Status: string(domain.IAPFixtureReady), paymentMode: health.PaymentMode,
+		accounts: accounts, accountSet: map[string]resolvedAccount{},
+		skus: skus, skuSet: map[string]resolvedSKU{}, receipts: receipts, baseTime: iapBaseTime,
+		baseURL: base, remoteURL: base,
+		runID: opts.RunID, nodeID: opts.NodeID, actor: opts.Actor,
+		rateLimit: defaultRateLimit, rateWindow: defaultRateWindow,
+	}
+	for _, acct := range accounts {
+		f.accountSet[acct.ID] = acct
+	}
+	for _, sku := range skus {
+		f.skuSet[sku.Code] = sku
+	}
+
+	if opts.Evidence != nil {
+		if opts.Evidence.Records == nil {
+			return nil, errors.New("iap injected evidence store requires Records")
+		}
+		f.evidence = opts.Evidence
+		f.ownEvidence = false
+		f.store = opts.Evidence.Records
+		f.ownStore = false
+		f.artifactID, f.scopeRef, f.approvalID = opts.ArtifactID, opts.ScopeRef, opts.ApprovalID
+	} else {
+		workDir := strings.TrimSpace(opts.DataDir)
+		if workDir == "" {
+			workDir = filepath.Join(os.TempDir(), "pwnix-iap-remote-"+shortIAPHash(base+"|"+engagementID))
+		}
+		if err := os.MkdirAll(workDir, 0o700); err != nil {
+			return nil, fmt.Errorf("iap remote data dir: %w", err)
+		}
+		dbPath := filepath.Join(workDir, "evidence.db")
+		st, err := store.Open(ctx, dbPath)
+		if err != nil {
+			return nil, err
+		}
+		cleanup := func() { _ = st.Close() }
+		if err := ensureEngagement(ctx, st, engagementID); err != nil {
+			cleanup()
+			return nil, err
+		}
+		evStore, err := newEvidenceStore(st, filepath.Join(workDir, "evidence"), filepath.Join(workDir, "master.key"), true)
+		if err != nil {
+			cleanup()
+			return nil, err
+		}
+		binding, err := ProvisionEvidenceBinding(ctx, st, engagementID, health.FixtureID, opts.ArtifactID, opts.ScopeRef, opts.ApprovalID)
+		if err != nil {
+			cleanup()
+			return nil, err
+		}
+		if opts.CapabilitySource == nil {
+			if err := ProvisionIAPFixtureCapability(ctx, st, health.FixtureID); err != nil {
+				cleanup()
+				return nil, err
+			}
+		}
+		f.store = st
+		f.ownStore = true
+		f.dbPath = dbPath
+		f.tempDir = workDir
+		f.ownTemp = false
+		f.evidence = evStore
+		f.ownEvidence = true
+		f.artifactID, f.scopeRef, f.approvalID = binding.ArtifactID, binding.ScopeRef, binding.ApprovalID
+	}
+	if opts.CapabilitySource != nil {
+		f.capabilitySource = opts.CapabilitySource
+	} else if f.evidence != nil && f.evidence.Records != nil {
+		f.capabilitySource = f.evidence.Records
+	}
+	if opts.EvidenceBinder != nil {
+		f.evidenceBinder = opts.EvidenceBinder
+	} else if f.evidence != nil && f.evidence.Records != nil {
+		f.evidenceBinder = evidence.NewScopeCaptureBinder(f.evidence.Records)
+	}
+	if strings.TrimSpace(f.actor) == "" {
+		f.actor = "iap-replay-client"
+	}
+	if err := RegisterFixture(f); err != nil {
+		if f.ownStore && f.store != nil {
+			_ = f.store.Close()
+		}
+		return nil, err
+	}
+	return f, nil
 }
 
 // --- HTTP handler ---
@@ -843,7 +1215,7 @@ func (f *Fixture) buildHandler() http.Handler {
 	mux.HandleFunc("GET /api/ledger", f.handleLedger)
 	mux.HandleFunc("POST /api/reset", f.handleReset)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/healthz" && r.URL.Path != "/api/reset" {
+		if r.URL.Path != "/healthz" {
 			if !f.allowRequest() {
 				writeIAPError(w, http.StatusTooManyRequests, platform.CodeRateCapExceeded, "bounded iap fixture rate limit exceeded")
 				return
@@ -1009,8 +1381,7 @@ func (f *Fixture) handleReset(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	f.setStatus(string(domain.IAPFixtureReset))
-	if err := f.resetLocal(r.Context()); err != nil {
+	if err := f.Reset(r.Context()); err != nil {
 		status, code, detail := statusForError(err)
 		writeIAPError(w, status, code, detail)
 		return

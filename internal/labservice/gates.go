@@ -10,6 +10,7 @@ var canonicalLabProfileOrder = []domain.LabProfile{
 	domain.LabProfileIsolated,
 	domain.LabProfileWindows,
 	domain.LabProfileCloud,
+	domain.LabProfileGameIAP,
 }
 
 // ResolveEnabledLabProfile returns the first canonical lab profile explicitly
