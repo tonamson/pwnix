@@ -58,7 +58,7 @@ func TestLabToolsImageSyncAndPins(t *testing.T) {
 	require.Equal(t, "sha256:"+hex.EncodeToString(sum[:]), spec.Checksum)
 	require.Regexp(t, regexp.MustCompile(`^sha256:[0-9a-f]{64}$`), spec.Checksum)
 
-	expectedBuildFiles := []string{"lab-tools/rt-atomic", "lab-tools/rt-atomic.py", "lab-tools/rt-msf", "lab-tools/rt-msf.py"}
+	expectedBuildFiles := []string{"lab-tools/pwnix-atomic", "lab-tools/pwnix-atomic.py", "lab-tools/pwnix-msf", "lab-tools/pwnix-msf.py"}
 	require.ElementsMatch(t, expectedBuildFiles, mapKeys(spec.BuildFiles))
 	for _, name := range expectedBuildFiles {
 		require.Equal(t, string(m7RepoFile(t, "docker/"+name)), string(spec.BuildFiles[name]), "embedded %s must match repo", name)
@@ -81,8 +81,8 @@ func TestLabToolsImageSyncAndPins(t *testing.T) {
 		"adduser -D -u 65532",
 		"WORKDIR /work",
 		"USER 65532:65532",
-		"/usr/local/bin/rt-atomic",
-		"/usr/local/bin/rt-msf",
+		"/usr/local/bin/pwnix-atomic",
+		"/usr/local/bin/pwnix-msf",
 		"/opt/pwnix-lab-tools/rt_atomic.py",
 		"/opt/pwnix-lab-tools/rt_msf.py",
 		"/opt/metasploit",
@@ -111,10 +111,10 @@ func TestLabToolsImageSyncAndPins(t *testing.T) {
 	require.NotContains(t, spec.BuildFiles, "lab-tools/rt-responder")
 	labAssertNoPlaceholdersOrSecrets(t, labToolsDockerfile, instructions)
 
-	atomicWrapper := string(spec.BuildFiles["lab-tools/rt-atomic"])
+	atomicWrapper := string(spec.BuildFiles["lab-tools/pwnix-atomic"])
 	require.True(t, strings.HasPrefix(atomicWrapper, "#!/bin/sh\n"))
 	require.Contains(t, atomicWrapper, "exec python3 /opt/pwnix-lab-tools/rt_atomic.py")
-	helper := string(spec.BuildFiles["lab-tools/rt-atomic.py"])
+	helper := string(spec.BuildFiles["lab-tools/pwnix-atomic.py"])
 	require.Contains(t, helper, phase3.AtomicPinnedCommit)
 	require.Contains(t, helper, "ALLOWLIST")
 	for _, tech := range phase3.AtomicTechniqueIDs() {
@@ -123,10 +123,10 @@ func TestLabToolsImageSyncAndPins(t *testing.T) {
 		require.True(t, ok)
 		require.Contains(t, helper, info.GUID)
 	}
-	msfWrapper := string(spec.BuildFiles["lab-tools/rt-msf"])
+	msfWrapper := string(spec.BuildFiles["lab-tools/pwnix-msf"])
 	require.True(t, strings.HasPrefix(msfWrapper, "#!/bin/sh\n"))
 	require.Contains(t, msfWrapper, "exec python3 /opt/pwnix-lab-tools/rt_msf.py")
-	msfHelper := string(spec.BuildFiles["lab-tools/rt-msf.py"])
+	msfHelper := string(spec.BuildFiles["lab-tools/pwnix-msf.py"])
 	require.Contains(t, msfHelper, phase3.MetasploitPinnedVersion)
 	require.Contains(t, msfHelper, "ALLOWLIST")
 	require.Contains(t, msfHelper, "import ipaddress")

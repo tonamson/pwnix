@@ -25,7 +25,7 @@
 #   - evil-winrm 4.1 (RubyGems gem + 17 pinned runtime gem files, LGPL-3.0;
 #     internal-only, not redistributed; upstream LICENSE bundled in the image)
 #   - pywinrm 0.5.0 (PyPI, MIT) with the pinned requests-ntlm 1.3.0 dependency
-#     used by the U2 rt-winrm-ps.py helper; the pywinrm LICENSE is bundled.
+#     used by the U2 pwnix-winrm-ps.py helper; the pywinrm LICENSE is bundled.
 #
 # The image contains no API keys/secrets. Runtime smoke checks run at build
 # time as well as in TestBuildToolImageInDind and TestAPTToolImagesBuildLive.
@@ -36,10 +36,10 @@
 #     prefix "certipy" in /work/out so /work/out/certipy_Certipy.json is
 #     written despite Certipy's output-path slash sanitization.
 # U2 fixed-argv helpers are installed under /opt/rt/bin/:
-#   - rt-winrm-ps.py (bounded pywinrm NTLM PowerShell runner)
-#   - rt-impacket-smbclient-ls.py (list-only Impacket SMB helper)
-#   - rt-kerbrute-run.sh (rate-limited Kerbrute wrapper)
-#   - rt-certipy-auth.py (PFX auth wrapper; fixed supported Certipy 5.1.0 auth
+#   - pwnix-winrm-ps.py (bounded pywinrm NTLM PowerShell runner)
+#   - pwnix-impacket-smbclient-ls.py (list-only Impacket SMB helper)
+#   - pwnix-kerbrute-run.sh (rate-limited Kerbrute wrapper)
+#   - pwnix-certipy-auth.py (PFX auth wrapper; fixed supported Certipy 5.1.0 auth
 #     flags only: -pfx, optional -password, -dc-ip, -no-save, -no-hash; auth has
 #     no -stdout/-json, so no ccache/NT-hash collection and sanitized JSON only)
 # Upstream license copies required by the U2 manifests are installed at
@@ -225,10 +225,10 @@ COPY --from=builder /out/licenses/ /usr/share/licenses/pwnix-tools-apt/
 COPY --from=builder /out/rt-licenses/ /opt/rt/licenses/
 COPY bloodhound-collect.py /usr/local/bin/bloodhound-collect
 COPY certipy-wrapper.py /opt/venv/bin/certipy-wrapper
-COPY rt-winrm-ps.py /opt/rt/bin/rt-winrm-ps.py
-COPY rt-impacket-smbclient-ls.py /opt/rt/bin/rt-impacket-smbclient-ls.py
-COPY rt-kerbrute-run.sh /opt/rt/bin/rt-kerbrute-run.sh
-COPY rt-certipy-auth.py /opt/rt/bin/rt-certipy-auth.py
+COPY pwnix-winrm-ps.py /opt/rt/bin/pwnix-winrm-ps.py
+COPY pwnix-impacket-smbclient-ls.py /opt/rt/bin/pwnix-impacket-smbclient-ls.py
+COPY pwnix-kerbrute-run.sh /opt/rt/bin/pwnix-kerbrute-run.sh
+COPY pwnix-certipy-auth.py /opt/rt/bin/pwnix-certipy-auth.py
 
 # Impacket 0.13.1 installs sealed-script entry points named <script>.py; expose
 # the fixed impacket-* command names used by the APT manifests as symlinks.
@@ -244,7 +244,7 @@ RUN set -eux; \
     rm -f /opt/venv/bin/certipy-wrapper; \
     mkdir -p /opt/rt/bin /opt/rt-nse /opt/rt/licenses; \
     printf '%s\n' '["http-title","http-headers","smb-os-discovery","smb-security-mode","smb2-security-mode","ldap-rootdse","ssl-cert","krb5-enum-users"]' > /opt/rt-nse/allowlist.json; \
-    chmod 0755 /opt/rt/bin /opt/rt/bin/rt-winrm-ps.py /opt/rt/bin/rt-impacket-smbclient-ls.py /opt/rt/bin/rt-kerbrute-run.sh /opt/rt/bin/rt-certipy-auth.py; \
+    chmod 0755 /opt/rt/bin /opt/rt/bin/pwnix-winrm-ps.py /opt/rt/bin/pwnix-impacket-smbclient-ls.py /opt/rt/bin/pwnix-kerbrute-run.sh /opt/rt/bin/pwnix-certipy-auth.py; \
     chmod 0644 /opt/rt-nse/allowlist.json /opt/rt/licenses/*; \
     chown 0:0 /opt/rt/bin /opt/rt/bin/* /opt/rt-nse /opt/rt-nse/allowlist.json /opt/rt/licenses /opt/rt/licenses/*; \
     chmod 0755 /usr/local/bin/bloodhound-collect /usr/local/bin/kerbrute; \
@@ -318,16 +318,16 @@ RUN set -eux; \
     certipy find -h 2>&1 | grep -q -- "-dc-ip"; \
     certipy find -h 2>&1 | grep -q -- "-vulnerable"; \
     echo "certipy-find-fixed-flags-ok"; \
-    test -x /opt/rt/bin/rt-winrm-ps.py; \
-    test -x /opt/rt/bin/rt-impacket-smbclient-ls.py; \
-    test -x /opt/rt/bin/rt-kerbrute-run.sh; \
-    test -x /opt/rt/bin/rt-certipy-auth.py; \
-    /opt/rt/bin/rt-winrm-ps.py --help >/dev/null; \
-    /opt/rt/bin/rt-impacket-smbclient-ls.py --help >/dev/null; \
-    /opt/rt/bin/rt-kerbrute-run.sh --help >/dev/null; \
-    /opt/rt/bin/rt-certipy-auth.py --help >/dev/null; \
-    python3 -c 'import ast; paths = ("/opt/rt/bin/rt-winrm-ps.py", "/opt/rt/bin/rt-impacket-smbclient-ls.py", "/opt/rt/bin/rt-certipy-auth.py"); [ast.parse(open(p, encoding="utf-8").read()) for p in paths]; print("apt-u2-helpers-syntax-ok")'; \
-    sh -n /opt/rt/bin/rt-kerbrute-run.sh; \
+    test -x /opt/rt/bin/pwnix-winrm-ps.py; \
+    test -x /opt/rt/bin/pwnix-impacket-smbclient-ls.py; \
+    test -x /opt/rt/bin/pwnix-kerbrute-run.sh; \
+    test -x /opt/rt/bin/pwnix-certipy-auth.py; \
+    /opt/rt/bin/pwnix-winrm-ps.py --help >/dev/null; \
+    /opt/rt/bin/pwnix-impacket-smbclient-ls.py --help >/dev/null; \
+    /opt/rt/bin/pwnix-kerbrute-run.sh --help >/dev/null; \
+    /opt/rt/bin/pwnix-certipy-auth.py --help >/dev/null; \
+    python3 -c 'import ast; paths = ("/opt/rt/bin/pwnix-winrm-ps.py", "/opt/rt/bin/pwnix-impacket-smbclient-ls.py", "/opt/rt/bin/pwnix-certipy-auth.py"); [ast.parse(open(p, encoding="utf-8").read()) for p in paths]; print("apt-u2-helpers-syntax-ok")'; \
+    sh -n /opt/rt/bin/pwnix-kerbrute-run.sh; \
     rm -rf /tmp/apt-smoke-home /root/.nxc /root/.cache /tmp/.nxc /tmp/cache /tmp/config /tmp/data; \
     mkdir -p /tmp/cache /tmp/config /tmp/data; \
     chown -R 65532:65532 /tmp/cache /tmp/config /tmp/data; \

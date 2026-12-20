@@ -4,9 +4,9 @@
   "pack": "cloud",
   "class": "cloud",
   "image": "pwnix-cloud-tools:local",
-  "binary": "/usr/local/bin/rt-prowler",
+  "binary": "/usr/local/bin/pwnix-prowler",
   "argv_prefix": [
-    "/usr/local/bin/rt-prowler"
+    "/usr/local/bin/pwnix-prowler"
   ],
   "input_schema": {
     "type": "object",

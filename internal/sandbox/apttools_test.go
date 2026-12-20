@@ -53,10 +53,10 @@ func TestAPTToolImageEmbeddedSyncAndSpec(t *testing.T) {
 	repoGems := readRepoFile(t, "docker", "apt-gems.txt")
 	repoBloodHoundCollect := readRepoFile(t, "docker", "bloodhound-collect.py")
 	repoCertipyWrapper := readRepoFile(t, "docker", "certipy-wrapper.py")
-	repoWinRM := readRepoFile(t, "docker", "rt-winrm-ps.py")
-	repoSMBCLIENT := readRepoFile(t, "docker", "rt-impacket-smbclient-ls.py")
-	repoKerbruteRun := readRepoFile(t, "docker", "rt-kerbrute-run.sh")
-	repoCertipyAuth := readRepoFile(t, "docker", "rt-certipy-auth.py")
+	repoWinRM := readRepoFile(t, "docker", "pwnix-winrm-ps.py")
+	repoSMBCLIENT := readRepoFile(t, "docker", "pwnix-impacket-smbclient-ls.py")
+	repoKerbruteRun := readRepoFile(t, "docker", "pwnix-kerbrute-run.sh")
+	repoCertipyAuth := readRepoFile(t, "docker", "pwnix-certipy-auth.py")
 
 	require.Equal(t, repoDockerfile, aptToolsDockerfile,
 		"docker/apt-tools.Dockerfile and internal/sandbox/apttools.go must stay in sync")
@@ -72,15 +72,15 @@ func TestAPTToolImageEmbeddedSyncAndSpec(t *testing.T) {
 	require.Equal(t, repoCertipyAuth, aptHelperCertipyAuth)
 
 	require.Equal(t, map[string][]byte{
-		"apt-build-requirements.txt":  []byte(repoBuildRequirements),
-		"apt-requirements.txt":        []byte(repoRequirements),
-		"apt-gems.txt":                []byte(repoGems),
-		"bloodhound-collect.py":       []byte(repoBloodHoundCollect),
-		"certipy-wrapper.py":          []byte(repoCertipyWrapper),
-		"rt-winrm-ps.py":              []byte(repoWinRM),
-		"rt-impacket-smbclient-ls.py": []byte(repoSMBCLIENT),
-		"rt-kerbrute-run.sh":          []byte(repoKerbruteRun),
-		"rt-certipy-auth.py":          []byte(repoCertipyAuth),
+		"apt-build-requirements.txt":     []byte(repoBuildRequirements),
+		"apt-requirements.txt":           []byte(repoRequirements),
+		"apt-gems.txt":                   []byte(repoGems),
+		"bloodhound-collect.py":          []byte(repoBloodHoundCollect),
+		"certipy-wrapper.py":             []byte(repoCertipyWrapper),
+		"pwnix-winrm-ps.py":              []byte(repoWinRM),
+		"pwnix-impacket-smbclient-ls.py": []byte(repoSMBCLIENT),
+		"pwnix-kerbrute-run.sh":          []byte(repoKerbruteRun),
+		"pwnix-certipy-auth.py":          []byte(repoCertipyAuth),
 	}, spec.BuildFiles)
 
 	// Checksum is the real sha256 of the embedded Dockerfile in the registry
@@ -324,10 +324,10 @@ func TestAPTToolImageCapabilityAndSkips(t *testing.T) {
 	for _, want := range []string{
 		"/usr/local/bin/bloodhound-collect",
 		"/opt/venv/bin/certipy-real",
-		"/opt/rt/bin/rt-winrm-ps.py",
-		"/opt/rt/bin/rt-impacket-smbclient-ls.py",
-		"/opt/rt/bin/rt-kerbrute-run.sh",
-		"/opt/rt/bin/rt-certipy-auth.py",
+		"/opt/rt/bin/pwnix-winrm-ps.py",
+		"/opt/rt/bin/pwnix-impacket-smbclient-ls.py",
+		"/opt/rt/bin/pwnix-kerbrute-run.sh",
+		"/opt/rt/bin/pwnix-certipy-auth.py",
 		"/opt/rt-nse/allowlist.json",
 		"/opt/rt/licenses/nmap",
 		"/opt/rt/licenses/netexec",
@@ -364,7 +364,7 @@ func TestAPTToolImageLazyBuildAndStartupUnaffected(t *testing.T) {
 	require.ElementsMatch(t, []string{
 		"Dockerfile", "apt-build-requirements.txt", "apt-requirements.txt", "apt-gems.txt",
 		"bloodhound-collect.py", "certipy-wrapper.py",
-		"rt-winrm-ps.py", "rt-impacket-smbclient-ls.py", "rt-kerbrute-run.sh", "rt-certipy-auth.py",
+		"pwnix-winrm-ps.py", "pwnix-impacket-smbclient-ls.py", "pwnix-kerbrute-run.sh", "pwnix-certipy-auth.py",
 	}, tarEntryNames(entries))
 	require.Equal(t, spec.Dockerfile, string(entries["Dockerfile"].Data))
 	require.Equal(t, int64(0o644), entries["Dockerfile"].Mode)
@@ -373,10 +373,10 @@ func TestAPTToolImageLazyBuildAndStartupUnaffected(t *testing.T) {
 	require.Equal(t, aptToolsGems, string(entries["apt-gems.txt"].Data))
 	require.Equal(t, aptToolsBloodHoundCollect, string(entries["bloodhound-collect.py"].Data))
 	require.Equal(t, aptToolsCertipyWrapper, string(entries["certipy-wrapper.py"].Data))
-	require.Equal(t, aptHelperWinRMPS, string(entries["rt-winrm-ps.py"].Data))
-	require.Equal(t, aptHelperImpacketSMBCLIENTLS, string(entries["rt-impacket-smbclient-ls.py"].Data))
-	require.Equal(t, aptHelperKerbruteRun, string(entries["rt-kerbrute-run.sh"].Data))
-	require.Equal(t, aptHelperCertipyAuth, string(entries["rt-certipy-auth.py"].Data))
+	require.Equal(t, aptHelperWinRMPS, string(entries["pwnix-winrm-ps.py"].Data))
+	require.Equal(t, aptHelperImpacketSMBCLIENTLS, string(entries["pwnix-impacket-smbclient-ls.py"].Data))
+	require.Equal(t, aptHelperKerbruteRun, string(entries["pwnix-kerbrute-run.sh"].Data))
+	require.Equal(t, aptHelperCertipyAuth, string(entries["pwnix-certipy-auth.py"].Data))
 
 	// Subsequent calls are no-ops.
 	require.NoError(t, m.EnsureToolImage(context.Background(), aptToolsExpectedImageRef))
@@ -462,12 +462,12 @@ evil-winrm --version 2>&1 | grep -q "4.1"
 impacket-secretsdump -h >/dev/null
 certipy auth -h 2>&1 | grep -q -- "-pfx"
 certipy auth -h 2>&1 | grep -q -- "-dc-ip"
-/opt/rt/bin/rt-winrm-ps.py --help >/dev/null
-/opt/rt/bin/rt-impacket-smbclient-ls.py --help >/dev/null
-/opt/rt/bin/rt-kerbrute-run.sh --help >/dev/null
-/opt/rt/bin/rt-certipy-auth.py --help >/dev/null
-sh -n /opt/rt/bin/rt-kerbrute-run.sh
-python3 -c 'import ast; paths=("/opt/rt/bin/rt-winrm-ps.py", "/opt/rt/bin/rt-impacket-smbclient-ls.py", "/opt/rt/bin/rt-certipy-auth.py"); [ast.parse(open(p, encoding="utf-8").read()) for p in paths]; print("apt-u2-helpers-ok")'
+/opt/rt/bin/pwnix-winrm-ps.py --help >/dev/null
+/opt/rt/bin/pwnix-impacket-smbclient-ls.py --help >/dev/null
+/opt/rt/bin/pwnix-kerbrute-run.sh --help >/dev/null
+/opt/rt/bin/pwnix-certipy-auth.py --help >/dev/null
+sh -n /opt/rt/bin/pwnix-kerbrute-run.sh
+python3 -c 'import ast; paths=("/opt/rt/bin/pwnix-winrm-ps.py", "/opt/rt/bin/pwnix-impacket-smbclient-ls.py", "/opt/rt/bin/pwnix-certipy-auth.py"); [ast.parse(open(p, encoding="utf-8").read()) for p in paths]; print("apt-u2-helpers-ok")'
 echo hello > /tmp/write-test
 test "$(cat /tmp/write-test)" = hello
 if touch /etc/rt-readonly-probe 2>/dev/null; then exit 1; fi

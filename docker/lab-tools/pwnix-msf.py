@@ -15,7 +15,7 @@ import sys
 import urllib.parse
 
 MSF_ROOT = "/opt/metasploit"
-USAGE = "usage: rt-msf --module-id <ID> --target <host|url> [--option KEY=VALUE ...]"
+USAGE = "usage: pwnix-msf --module-id <ID> --target <host|url> [--option KEY=VALUE ...]"
 
 # module_id -> {option: (kind, min, max/pattern)}
 ALLOWLIST = {
@@ -58,7 +58,7 @@ MAX_OPTIONS = 16
 
 
 def fail(message, code=64):
-    print("rt-msf: " + message, file=sys.stderr)
+    print("pwnix-msf: " + message, file=sys.stderr)
     sys.exit(code)
 
 
@@ -79,7 +79,7 @@ def run_msfconsole(extra_args, env):
 
 
 def base_env():
-    home = "/tmp/rt-msf-home"
+    home = "/tmp/pwnix-msf-home"
     os.makedirs(home, exist_ok=True)
     env = {
         "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
@@ -237,7 +237,7 @@ def parse_args(argv):
 
 def main():
     module_id, target, host, options = parse_args(sys.argv[1:])
-    workdir = "/tmp/rt-msf"
+    workdir = "/tmp/pwnix-msf"
     os.makedirs(workdir, exist_ok=True)
     rc_path = os.path.join(workdir, "msf.rc")
     lines = ["use " + module_id, "set RHOSTS " + host]

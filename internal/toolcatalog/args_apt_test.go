@@ -71,7 +71,7 @@ func aptManifestArgs(t *testing.T, name string) json.RawMessage {
 
 func TestAPTManifestsValidAndMetadata(t *testing.T) {
 	expectedChecksum := aptDockerfileChecksum(t)
-	require.Equal(t, expectedChecksum, "sha256:3704ba8b6c29cf738bd46753b0d552a5ed902e08f5c0afb42a673bdaf2fdf5a0",
+	require.Equal(t, expectedChecksum, "sha256:7e5df405a1e02272f945883565b4092d0a75ffadf2e4302c73bc71ef7565e6b1",
 		"apt-tools.Dockerfile changed; update APT manifest checksums and tool image metadata")
 
 	expectedRoles := map[string][]string{
@@ -605,12 +605,12 @@ func TestImpacketActionManifestAndBuildArgs(t *testing.T) {
 		{
 			"smbclient_ls default share",
 			`{"action":"smbclient_ls","target":"10.0.0.5","credential_ref":"cred-1"}`,
-			[]string{"/opt/rt/bin/rt-impacket-smbclient-ls.py", "--target", "10.0.0.5", "--share", "IPC$", "--path", "", "--user", "{{PWNIX_CRED_USER}}", "--domain", "{{PWNIX_CRED_DOMAIN}}", "--cred-file", "/work/.rt/cred.json"},
+			[]string{"/opt/rt/bin/pwnix-impacket-smbclient-ls.py", "--target", "10.0.0.5", "--share", "IPC$", "--path", "", "--user", "{{PWNIX_CRED_USER}}", "--domain", "{{PWNIX_CRED_DOMAIN}}", "--cred-file", "/work/.rt/cred.json"},
 		},
 		{
 			"smbclient_ls path",
 			`{"action":"smbclient_ls","target":"10.0.0.5","credential_ref":"cred-1","share":"DATA$","path":"finance/2026"}`,
-			[]string{"/opt/rt/bin/rt-impacket-smbclient-ls.py", "--target", "10.0.0.5", "--share", "DATA$", "--path", "finance/2026", "--user", "{{PWNIX_CRED_USER}}", "--domain", "{{PWNIX_CRED_DOMAIN}}", "--cred-file", "/work/.rt/cred.json"},
+			[]string{"/opt/rt/bin/pwnix-impacket-smbclient-ls.py", "--target", "10.0.0.5", "--share", "DATA$", "--path", "finance/2026", "--user", "{{PWNIX_CRED_USER}}", "--domain", "{{PWNIX_CRED_DOMAIN}}", "--cred-file", "/work/.rt/cred.json"},
 		},
 		{
 			"wmiexec password",
@@ -966,7 +966,7 @@ func TestCertipyActionManifestAndBuildArgs(t *testing.T) {
 			"auth passwordless PFX",
 			`{"action":"auth","target":"` + target + `","credential_ref":"cred-cert","auth_kind":"certificate"}`,
 			[]string{
-				"/opt/rt/bin/rt-certipy-auth.py",
+				"/opt/rt/bin/pwnix-certipy-auth.py",
 				"--target", target,
 				"--pfx", "/work/.rt/cert.pfx",
 				"--cred-file", "/work/.rt/cred.json",
@@ -977,7 +977,7 @@ func TestCertipyActionManifestAndBuildArgs(t *testing.T) {
 			"auth with cert password ref",
 			`{"action":"auth","target":"` + target + `","credential_ref":"cred-cert","auth_kind":"certificate","cert_password_credential_ref":"cred-cert-pw"}`,
 			[]string{
-				"/opt/rt/bin/rt-certipy-auth.py",
+				"/opt/rt/bin/pwnix-certipy-auth.py",
 				"--target", target,
 				"--pfx", "/work/.rt/cert.pfx",
 				"--cred-file", "/work/.rt/cred.json",
@@ -1043,7 +1043,7 @@ func TestKerbruteArgvAndWordlistAllowlist(t *testing.T) {
 	argv, err := m.BuildArgs(json.RawMessage(`{"action":"userenum","domain":"corp.example","dc":"10.0.0.5","wordlist_id":"users-small"}`))
 	require.NoError(t, err)
 	require.Equal(t, []string{
-		"/opt/rt/bin/rt-kerbrute-run.sh", "userenum",
+		"/opt/rt/bin/pwnix-kerbrute-run.sh", "userenum",
 		"--domain", "corp.example",
 		"--dc", "10.0.0.5",
 		"--rate", "2",
@@ -1053,7 +1053,7 @@ func TestKerbruteArgvAndWordlistAllowlist(t *testing.T) {
 	argv, err = m.BuildArgs(json.RawMessage(`{"action":"userenum","domain":"corp.example","dc":"10.0.0.5","users_wordlist_id":"users-small","rate":1}`))
 	require.NoError(t, err)
 	require.Equal(t, []string{
-		"/opt/rt/bin/rt-kerbrute-run.sh", "userenum",
+		"/opt/rt/bin/pwnix-kerbrute-run.sh", "userenum",
 		"--domain", "corp.example",
 		"--dc", "10.0.0.5",
 		"--rate", "1",
@@ -1067,7 +1067,7 @@ func TestKerbruteArgvAndWordlistAllowlist(t *testing.T) {
 	argv, err = m.BuildArgs(json.RawMessage(`{"action":"passwordspray","domain":"corp.example","dc":"dc01.corp.example","users_wordlist_id":"users-small","passwords_wordlist_id":"passwords-small","rate":7}`))
 	require.NoError(t, err)
 	require.Equal(t, []string{
-		"/opt/rt/bin/rt-kerbrute-run.sh", "passwordspray",
+		"/opt/rt/bin/pwnix-kerbrute-run.sh", "passwordspray",
 		"--domain", "corp.example",
 		"--dc", "dc01.corp.example",
 		"--rate", "7",
@@ -1265,7 +1265,7 @@ func TestKerbruteAndWinRMWrapperContracts(t *testing.T) {
 		return string(data)
 	}
 
-	kerbrute := read("rt-kerbrute-run.sh")
+	kerbrute := read("pwnix-kerbrute-run.sh")
 	for _, want := range []string{
 		"--domain", "--dc", "--rate", "--users", "--passwords",
 		`set -- "$subcommand" --domain "$domain" --dc "$dc" --threads 1 --delay "$delay_ms" -- "$users"`,
@@ -1275,7 +1275,7 @@ func TestKerbruteAndWinRMWrapperContracts(t *testing.T) {
 	}
 	require.NotContains(t, kerbrute, "--script")
 
-	winrm := read("rt-winrm-ps.py")
+	winrm := read("pwnix-winrm-ps.py")
 	for _, want := range []string{
 		`parser.add_argument("--host", required=True)`,
 		`parser.add_argument("--user", required=True)`,

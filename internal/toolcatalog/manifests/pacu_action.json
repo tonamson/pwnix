@@ -4,9 +4,9 @@
   "pack": "cloud",
   "class": "cloud",
   "image": "pwnix-cloud-tools:local",
-  "binary": "/usr/local/bin/rt-pacu",
+  "binary": "/usr/local/bin/pwnix-pacu",
   "argv_prefix": [
-    "/usr/local/bin/rt-pacu"
+    "/usr/local/bin/pwnix-pacu"
   ],
   "input_schema": {
     "type": "object",

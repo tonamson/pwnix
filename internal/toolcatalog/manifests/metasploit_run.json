@@ -4,9 +4,9 @@
   "pack": "phase3",
   "class": "phase3",
   "image": "pwnix-lab-tools:local",
-  "binary": "/usr/local/bin/rt-msf",
+  "binary": "/usr/local/bin/pwnix-msf",
   "argv_prefix": [
-    "/usr/local/bin/rt-msf"
+    "/usr/local/bin/pwnix-msf"
   ],
   "input_schema": {
     "type": "object",

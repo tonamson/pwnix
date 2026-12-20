@@ -3,7 +3,7 @@
 
 The certipy_action auth builder always invokes this file with fixed flags:
 
-  rt-certipy-auth.py --target <ip> --pfx /work/.rt/cert.pfx \
+  pwnix-certipy-auth.py --target <ip> --pfx /work/.rt/cert.pfx \
       --cred-file /work/.rt/cred.json --json
 
 The PFX password is optional and is read only from the staged credential JSON;
@@ -192,7 +192,7 @@ def run_certipy(binary, target, pfx, cert_password):
         args.extend(["-password", cert_password])
     args.extend(["-dc-ip", target, "-no-save", "-no-hash"])
 
-    tempdir = tempfile.mkdtemp(prefix="rt-certipy-", dir="/tmp")
+    tempdir = tempfile.mkdtemp(prefix="pwnix-certipy-", dir="/tmp")
     env = os.environ.copy()
     env["HOME"] = tempdir
     env["TMPDIR"] = tempdir

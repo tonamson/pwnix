@@ -14,7 +14,7 @@ import (
 )
 
 const (
-	labEphemeralNetworkPrefix = "rt-lab-ephem-"
+	labEphemeralNetworkPrefix = "pwnix-lab-ephem-"
 	labEphemeralLabel         = "rt.m7.ephemeral"
 	labProfileLabel           = "rt.m7.profile"
 	labEphemeralTmpTmpfs      = "rw,noexec,nosuid,nodev,size=64m"
@@ -105,7 +105,7 @@ func generateLabContainerName() (string, error) {
 	if _, err := rand.Read(b[:]); err != nil {
 		return "", fmt.Errorf("generate lab container name: %w", err)
 	}
-	return "rt-lab-" + hex.EncodeToString(b[:]), nil
+	return "pwnix-lab-" + hex.EncodeToString(b[:]), nil
 }
 
 func validateLabToolImage(profile, image string) error {

@@ -578,7 +578,7 @@ func attachTargetToEgress(ctx context.Context, client *dind.Client, egressNetwor
 	if !strings.Contains(image, "juice-shop") {
 		spec.Cmd = []string{"/bin/sh", "-c", "mkdir -p /tmp/www && printf 'ok' > /tmp/www/index.html && exec busybox httpd -f -p 3000 -h /tmp/www"}
 	}
-	name := fmt.Sprintf("rt-lab-target-%d", time.Now().UnixNano())
+	name := fmt.Sprintf("pwnix-lab-target-%d", time.Now().UnixNano())
 	id, err := client.ContainerCreate(ctx, name, spec)
 	if err != nil {
 		return "", fmt.Errorf("attachTargetToEgress: create target container: %w", err)

@@ -34,7 +34,7 @@ const (
 )
 
 const rtnetDockerfile = `# pwnixnet L3 scope gateway runtime image (built inside dind by sandbox.Manager.EnsureNet).
-# The pwnixnet binary is built by docker/pwnixw.Dockerfile into /opt/rt-assets/pwnixnet and
+# The pwnixnet binary is built by docker/pwnixw.Dockerfile into /opt/pwnix-assets/pwnixnet and
 # copied into the dind build context as "pwnixnet" (mode 0755).
 # Base pinned by digest; nftables pinned to the verified Alpine 3.22 package version.
 FROM alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f
@@ -133,7 +133,7 @@ func (m *Manager) ensureRTNetImage(ctx context.Context, engine *dind.Client) err
 }
 
 // EnsureNet lazily builds the rtnet image (from the embedded runtime-only
-// Dockerfile and the /opt/rt-assets/rtnet binary) and starts the long-lived
+// Dockerfile and the /opt/pwnix-assets/rtnet binary) and starts the long-lived
 // rtnet container on the egress network with only NET_ADMIN, ip_forward, a
 // read-only rootfs, a tmpfs /tmp and no host mounts. Its admin port is bound
 // only on the resolved dind host IP and must answer bearer-authenticated

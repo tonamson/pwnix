@@ -4,9 +4,9 @@
   "pack": "cloud",
   "class": "cloud",
   "image": "pwnix-cloud-tools:local",
-  "binary": "/usr/local/bin/rt-stratus",
+  "binary": "/usr/local/bin/pwnix-stratus",
   "argv_prefix": [
-    "/usr/local/bin/rt-stratus"
+    "/usr/local/bin/pwnix-stratus"
   ],
   "input_schema": {
     "type": "object",

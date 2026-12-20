@@ -1,0 +1,47 @@
+#!/bin/sh
+# Fixed-path wrapper for Prowler. The fixed cloud context flags are
+# translated to provider CLI arguments; credential file paths come from the
+# standard environment variables supplied by the sandbox.
+set -eu
+export HOME="${HOME:-/tmp}"
+export XDG_CACHE_HOME="${XDG_CACHE_HOME:-/tmp/cache}"
+export PYTHONUNBUFFERED=1
+rt_cloud_dir="${PWNIX_CLOUD_DIR:-/run/pwnix-cloud}"
+if [ -r "${rt_cloud_dir}/proxy-url" ]; then
+  rt_proxy="$(cat "${rt_cloud_dir}/proxy-url")"
+  if [ -n "$rt_proxy" ]; then
+    HTTP_PROXY="$rt_proxy"; HTTPS_PROXY="$rt_proxy"; ALL_PROXY="$rt_proxy"
+    http_proxy="$rt_proxy"; https_proxy="$rt_proxy"; all_proxy="$rt_proxy"
+    export HTTP_PROXY HTTPS_PROXY ALL_PROXY http_proxy https_proxy all_proxy
+    unset NO_PROXY no_proxy 2>/dev/null || true
+  fi
+fi
+case "${1:-}" in
+  --version|--help|-h|version)
+    exec /opt/pwnix-cloud/venv-prowler/bin/prowler "$@"
+    ;;
+esac
+if [ "$#" -lt 13 ]; then
+  echo "pwnix-prowler: missing fixed cloud context flags" >&2
+  exit 64
+fi
+if [ "$1" != "--provider" ] || [ "$3" != "--account-id" ] || [ "$5" != "--account-ref" ] || [ "$7" != "--region" ] || [ "$9" != "--endpoint" ] || [ "${11}" != "--profile" ] || [ "${12}" != "pwnix-cloud" ] || [ "${13}" != "--output=json" ]; then
+  echo "pwnix-prowler: invalid fixed cloud context flags" >&2
+  exit 64
+fi
+rt_provider="$2"
+rt_account_id="$4"
+rt_account_ref="$6"
+rt_region="$8"
+rt_endpoint="${10}"
+case "$rt_provider" in aws|azure|gcp) ;; *) echo "pwnix-prowler: unsupported provider" >&2; exit 64 ;; esac
+case "$rt_account_id" in ""|*[!A-Za-z0-9._:-]*) echo "pwnix-prowler: invalid account id" >&2; exit 64 ;; esac
+case "$rt_account_ref" in ""|*[!A-Za-z0-9._:-]*) echo "pwnix-prowler: invalid account ref" >&2; exit 64 ;; esac
+case "$rt_region" in ""|*[!A-Za-z0-9._:-]*) echo "pwnix-prowler: invalid region" >&2; exit 64 ;; esac
+case "$rt_endpoint" in ""|*[!A-Za-z0-9._:/~-]*) echo "pwnix-prowler: invalid endpoint" >&2; exit 64 ;; esac
+shift 13
+if [ "$rt_provider" = "aws" ]; then
+  export AWS_ENDPOINT_URL="$rt_endpoint"
+fi
+set -- "$rt_provider" --region "$rt_region" --profile pwnix-cloud -M json-ocsf -o /work/out "$@"
+exec /opt/pwnix-cloud/venv-prowler/bin/prowler "$@"

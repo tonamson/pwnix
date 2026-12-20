@@ -76,7 +76,7 @@ func TestM7CloudManifestsPresentFieldsAndLicenses(t *testing.T) {
 	cases := map[string]wantFields{
 		"prowler_scan": {
 			class: "cloud", risk: "medium", network: "cloud",
-			image: "pwnix-cloud-tools:local", binary: "/usr/local/bin/rt-prowler",
+			image: "pwnix-cloud-tools:local", binary: "/usr/local/bin/pwnix-prowler",
 			parser: "prowler-json", roles: []string{"recon", "analyst", "exploit", "verifier"},
 			license: "Apache-2.0", licenseNote: "Prowler upstream prowler-cloud/prowler LICENSE (Apache-2.0); pinned release version recorded in image labels",
 			usesCreds: true, approval: "cloud_read",
@@ -90,21 +90,21 @@ func TestM7CloudManifestsPresentFieldsAndLicenses(t *testing.T) {
 		},
 		"pacu_action": {
 			class: "cloud", risk: "medium", network: "cloud_lab",
-			image: "pwnix-cloud-tools:local", binary: "/usr/local/bin/rt-pacu",
+			image: "pwnix-cloud-tools:local", binary: "/usr/local/bin/pwnix-pacu",
 			parser: "pacu-json", roles: []string{"exploit"},
 			license: "BSD-3-Clause", licenseNote: "Pacu upstream RhinoSecurityLabs/pacu LICENSE (BSD-3-Clause); pinned release version recorded in image labels",
 			usesCreds: true, approval: "cloud_read", labProfile: "lab-cloud", labOnly: true,
 		},
 		"stratus_run": {
 			class: "cloud", risk: "high", network: "cloud_lab",
-			image: "pwnix-cloud-tools:local", binary: "/usr/local/bin/rt-stratus",
+			image: "pwnix-cloud-tools:local", binary: "/usr/local/bin/pwnix-stratus",
 			parser: "stratus-json", roles: []string{"exploit"},
 			license: "Apache-2.0", licenseNote: "Stratus Red Team upstream DataDog/stratus-red-team LICENSE (Apache-2.0); pinned release version recorded in image labels",
 			usesCreds: true, approval: "cloud_write", labProfile: "lab-cloud", labOnly: true,
 		},
 		"cloud_enum_scan": {
 			class: "cloud_osint", risk: "medium", network: "research",
-			image: "pwnix-cloud-tools:local", binary: "/usr/local/bin/rt-cloud-enum",
+			image: "pwnix-cloud-tools:local", binary: "/usr/local/bin/pwnix-cloud-enum",
 			parser: "cloud-enum-json", roles: []string{"recon", "analyst"},
 			license: "MIT", licenseNote: "cloud_enum upstream initstring/cloud_enum LICENSE (MIT); pinned release version recorded in image labels",
 			usesCreds: false, approval: "cloud_read",
@@ -354,7 +354,7 @@ func cloudExpectedContextArgv(binary string, ctx ArgBuildContext) []string {
 		"--account-ref", ctx.CloudAccountID,
 		"--region", ctx.Region,
 		"--endpoint", ctx.Endpoint,
-		"--profile", "rt-cloud",
+		"--profile", "pwnix-cloud",
 		"--output=json",
 	}
 }
@@ -373,7 +373,7 @@ func TestM7CloudBuildersExactArgv(t *testing.T) {
 		"timeout_s":600
 	}`), ctx)
 	require.NoError(t, err)
-	want := append(cloudExpectedContextArgv("/usr/local/bin/rt-prowler", ctx),
+	want := append(cloudExpectedContextArgv("/usr/local/bin/pwnix-prowler", ctx),
 		"--services", "iam,s3", "--checks", "iam_root_mfa,s3_bucket_public", "--severity", "high")
 	require.Equal(t, want, got)
 
@@ -402,7 +402,7 @@ func TestM7CloudBuildersExactArgv(t *testing.T) {
 		require.NoError(t, err, action)
 		spec, ok := cloudtools.LookupPacuAction(action)
 		require.True(t, ok)
-		want := append(cloudExpectedContextArgv("/usr/local/bin/rt-pacu", ctx), spec.Argv...)
+		want := append(cloudExpectedContextArgv("/usr/local/bin/pwnix-pacu", ctx), spec.Argv...)
 		require.Equal(t, want, got, action)
 		// Deterministic repeat.
 		again, err := pacu.BuildArgs(raw, ctx)
@@ -429,14 +429,14 @@ func TestM7CloudBuildersExactArgv(t *testing.T) {
 		got, err := stratus.BuildArgs(raw, techCtx)
 		require.NoError(t, err, id)
 		tech, _ := cloudtools.LookupStratusTechnique(id)
-		want := append(cloudExpectedContextArgv("/usr/local/bin/rt-stratus", techCtx), tech.Argv...)
+		want := append(cloudExpectedContextArgv("/usr/local/bin/pwnix-stratus", techCtx), tech.Argv...)
 		require.Equal(t, want, got, id)
 	}
 
 	enum, _ := Get("cloud_enum_scan")
 	got, err = enum.BuildArgs(json.RawMessage(`{"keyword":"acme-corp","timeout_s":60}`))
 	require.NoError(t, err)
-	require.Equal(t, []string{"/usr/local/bin/rt-cloud-enum", "--keyword", "acme-corp", "--output=json"}, got)
+	require.Equal(t, []string{"/usr/local/bin/pwnix-cloud-enum", "--keyword", "acme-corp", "--output=json"}, got)
 	// cloud_enum is credential-free and never emits account/provider flags.
 	for _, arg := range got {
 		require.NotContains(t, arg, "--provider")
@@ -585,8 +585,8 @@ func TestM7CloudBuildArgsRejectsPlaceholderInCloudFileCredentialArgv(t *testing.
 	}))
 	m := Manifest{
 		Name: name, Description: "cloud placeholder test", Pack: "cloud", Class: "cloud",
-		Image: "pwnix-cloud-tools:local", Binary: "/usr/local/bin/rt-cloud-fake",
-		ArgvPrefix:  []string{"/usr/local/bin/rt-cloud-fake"},
+		Image: "pwnix-cloud-tools:local", Binary: "/usr/local/bin/pwnix-cloud-fake",
+		ArgvPrefix:  []string{"/usr/local/bin/pwnix-cloud-fake"},
 		InputSchema: json.RawMessage(`{"type":"object","additionalProperties":false,"properties":{"credential_ref":{"type":"string"},"cloud_account_id":{"type":"string"}},"required":["credential_ref","cloud_account_id"]}`),
 		Risk:        "medium", NetworkMode: "cloud", OutputParser: "prowler-json",
 		AllowedRoles: []string{"exploit"}, TimeoutMaxS: 60, MaxOutputBytes: 1024,

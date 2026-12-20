@@ -72,18 +72,18 @@ func TestSecurityM7CloudContainerHardeningPostStartInjectionAndBounds(t *testing
 	body := decodeBodyMap(t, createReqs[0].Body)
 	hc := hostConfigOf(t, body)
 	require.Equal(t, "pwnix-cloud-tools:local", body["Image"])
-	require.Equal(t, []any{"/usr/local/bin/rt-cloud-wait"}, body["Entrypoint"])
+	require.Equal(t, []any{"/usr/local/bin/pwnix-cloud-wait"}, body["Entrypoint"])
 	require.Equal(t, "65532:65532", body["User"])
 	require.Equal(t, "/work", body["WorkingDir"])
 	require.Equal(t, true, hc["ReadonlyRootfs"])
 	require.Equal(t, []any{"ALL"}, hc["CapDrop"])
 	require.Equal(t, []any{"no-new-privileges"}, hc["SecurityOpt"])
 	require.Equal(t, map[string]any{
-		"/run/rt-cloud": "rw,noexec,nosuid,size=1m,mode=0700,uid=65532",
-		"/tmp":          "rw,noexec,nosuid,size=64m",
+		"/run/pwnix-cloud": "rw,noexec,nosuid,size=1m,mode=0700,uid=65532",
+		"/tmp":             "rw,noexec,nosuid,size=64m",
 	}, hc["Tmpfs"])
 	require.Equal(t, []any{map[string]any{"Type": "volume", "Target": "/work"}}, hc["Mounts"])
-	require.Equal(t, "rt-cloud-eng-1", hc["NetworkMode"])
+	require.Equal(t, "pwnix-cloud-eng-1", hc["NetworkMode"])
 	require.Equal(t, false, hc["AutoRemove"])
 	require.Equal(t, float64(512<<20), hc["Memory"])
 	require.Equal(t, float64(500_000_000), hc["NanoCpus"])
@@ -146,7 +146,7 @@ func TestSecurityM7CloudContainerHardeningPostStartInjectionAndBounds(t *testing
 	m2 := NewManager(fe2.client(t), t.TempDir())
 	clamped := cloudTestSpec()
 	clamped.Limits = &EffectiveLimits{MemoryBytes: 8 << 30, NanoCPUs: 4.0, PidsLimit: 2048}
-	clamped.ContainerName = "rt-cloud-clamp"
+	clamped.ContainerName = "pwnix-cloud-clamp"
 	_, err = m2.RunCloudTool(context.Background(), clamped)
 	require.NoError(t, err)
 	hc2 := hostConfigOf(t, decodeBodyMap(t, fe2.requestsFor("container-create")[0].Body))
@@ -215,7 +215,7 @@ func TestSecurityM7LabContainerHardeningNetworkAndBounds(t *testing.T) {
 	require.Equal(t, []any{"no-new-privileges"}, hc["SecurityOpt"])
 	require.Equal(t, map[string]any{"/tmp": "rw,noexec,nosuid,nodev,size=64m"}, hc["Tmpfs"])
 	require.Equal(t, []any{map[string]any{"Type": "volume", "Target": "/work"}}, hc["Mounts"])
-	require.Contains(t, hc["NetworkMode"].(string), "rt-lab-ephem-iso-")
+	require.Contains(t, hc["NetworkMode"].(string), "pwnix-lab-ephem-iso-")
 	require.Equal(t, float64(512<<20), hc["Memory"])
 	require.Equal(t, float64(500_000_000), hc["NanoCpus"])
 	require.Equal(t, float64(1024), hc["PidsLimit"], "pids above cap must clamp to 1024")
@@ -254,7 +254,7 @@ func TestSecurityM7LabContainerHardeningNetworkAndBounds(t *testing.T) {
 	windows := labTestSpec()
 	windows.Image = phase3.ImageLabWine
 	windows.Profile = "lab-windows"
-	windows.Cmd = []string{"/usr/local/bin/rt-atomic", "--technique-id", "T1082", "--target-profile", "windows_wine"}
+	windows.Cmd = []string{"/usr/local/bin/pwnix-atomic", "--technique-id", "T1082", "--target-profile", "windows_wine"}
 	_, err = m4.RunLabTool(context.Background(), windows)
 	require.NoError(t, err)
 	winNet := decodeBodyMap(t, fe4.requestsFor("network-create")[0].Body)

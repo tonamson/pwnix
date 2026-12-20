@@ -24,17 +24,17 @@ RUN set -eux; \
 COPY cloud-scoutsuite/scoutsuite-requirements.txt /tmp/build/scoutsuite-requirements.txt
 
 RUN set -eux; \
-    mkdir -p /opt/rt-cloud /usr/share/licenses/pwnix-cloud-tools; \
-    python3 -m venv /opt/rt-cloud/venv-scoutsuite; \
-    /opt/rt-cloud/venv-scoutsuite/bin/pip install --disable-pip-version-check --no-cache-dir --no-deps --require-hashes -r /tmp/build/scoutsuite-requirements.txt; \
+    mkdir -p /opt/pwnix-cloud /usr/share/licenses/pwnix-cloud-tools; \
+    python3 -m venv /opt/pwnix-cloud/venv-scoutsuite; \
+    /opt/pwnix-cloud/venv-scoutsuite/bin/pip install --disable-pip-version-check --no-cache-dir --no-deps --require-hashes -r /tmp/build/scoutsuite-requirements.txt; \
     wget -qO "/tmp/ScoutSuite-${SCOUTSUITE_VERSION}-py3-none-any.whl" "https://files.pythonhosted.org/packages/a6/06/b5b16e4f58888999cc291032ad4a853573d8e3f470272e82ca990b3f65dc/ScoutSuite-${SCOUTSUITE_VERSION}-py3-none-any.whl"; \
     echo "${SCOUTSUITE_WHEEL_SHA256}  /tmp/ScoutSuite-${SCOUTSUITE_VERSION}-py3-none-any.whl" | sha256sum -c -; \
-    /opt/rt-cloud/venv-scoutsuite/bin/pip install --disable-pip-version-check --no-cache-dir --no-deps "/tmp/ScoutSuite-${SCOUTSUITE_VERSION}-py3-none-any.whl"; \
+    /opt/pwnix-cloud/venv-scoutsuite/bin/pip install --disable-pip-version-check --no-cache-dir --no-deps "/tmp/ScoutSuite-${SCOUTSUITE_VERSION}-py3-none-any.whl"; \
     wget -qO /tmp/scoutsuite-LICENSE "https://raw.githubusercontent.com/nccgroup/ScoutSuite/${SCOUTSUITE_VERSION}/LICENSE"; \
     echo "${SCOUTSUITE_LICENSE_SHA256}  /tmp/scoutsuite-LICENSE" | sha256sum -c -; \
     cp /tmp/scoutsuite-LICENSE /usr/share/licenses/pwnix-cloud-tools/scoutsuite-LICENSE.txt; \
     rm -rf /tmp/build /tmp/ScoutSuite-${SCOUTSUITE_VERSION}-py3-none-any.whl /tmp/scoutsuite-LICENSE; \
-    /opt/rt-cloud/venv-scoutsuite/bin/scout --help >/dev/null
+    /opt/pwnix-cloud/venv-scoutsuite/bin/scout --help >/dev/null
 
 FROM alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f AS final
 
@@ -61,17 +61,17 @@ RUN set -eux; \
     chmod 0755 /tmp/cache; \
     chmod 1777 /tmp
 
-COPY --from=builder /opt/rt-cloud /opt/rt-cloud
+COPY --from=builder /opt/pwnix-cloud /opt/pwnix-cloud
 COPY --from=builder /usr/share/licenses/pwnix-cloud-tools /usr/share/licenses/pwnix-cloud-tools
 COPY cloud-scoutsuite/pwnix-cloud-scoutsuite /usr/local/bin/pwnix-cloud-scoutsuite
-COPY cloud-scoutsuite/rt-cloud-wait /usr/local/bin/rt-cloud-wait
+COPY cloud-scoutsuite/pwnix-cloud-wait /usr/local/bin/pwnix-cloud-wait
 RUN set -eux; \
-    chmod 0755 /usr/local/bin/pwnix-cloud-scoutsuite /usr/local/bin/rt-cloud-wait; \
-    chmod -R a+rX /opt/rt-cloud /usr/share/licenses/pwnix-cloud-tools; \
+    chmod 0755 /usr/local/bin/pwnix-cloud-scoutsuite /usr/local/bin/pwnix-cloud-wait; \
+    chmod -R a+rX /opt/pwnix-cloud /usr/share/licenses/pwnix-cloud-tools; \
     pwnix-cloud-scoutsuite --help >/dev/null; \
     rm -rf /tmp/.cache /tmp/cache/*
 
 WORKDIR /work
 ENV HOME=/tmp XDG_CACHE_HOME=/tmp/cache PYTHONDONTWRITEBYTECODE=1
 USER 65532:65532
-ENTRYPOINT ["/usr/local/bin/rt-cloud-wait"]
+ENTRYPOINT ["/usr/local/bin/pwnix-cloud-wait"]

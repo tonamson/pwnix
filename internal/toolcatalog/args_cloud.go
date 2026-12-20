@@ -20,11 +20,11 @@ const (
 	cloudToolStratus    = "stratus_run"
 	cloudToolCloudEnum  = "cloud_enum_scan"
 
-	cloudProwlerBinary    = "/usr/local/bin/rt-prowler"
+	cloudProwlerBinary    = "/usr/local/bin/pwnix-prowler"
 	cloudScoutsuiteBinary = "/usr/local/bin/pwnix-cloud-scoutsuite"
-	cloudPacuBinary       = "/usr/local/bin/rt-pacu"
-	cloudStratusBinary    = "/usr/local/bin/rt-stratus"
-	cloudEnumBinary       = "/usr/local/bin/rt-cloud-enum"
+	cloudPacuBinary       = "/usr/local/bin/pwnix-pacu"
+	cloudStratusBinary    = "/usr/local/bin/pwnix-stratus"
+	cloudEnumBinary       = "/usr/local/bin/pwnix-cloud-enum"
 
 	cloudKeywordPattern = `^[a-z0-9][a-z0-9-]{1,62}$`
 	cloudIDPattern      = `^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$`
@@ -280,7 +280,7 @@ func cloudContextArgv(binary string, values cloudBuildValues) []string {
 		"--account-ref", values.accountID,
 		"--region", values.region,
 		"--endpoint", values.endpoint,
-		"--profile", "rt-cloud",
+		"--profile", "pwnix-cloud",
 		"--output=json",
 	}
 }

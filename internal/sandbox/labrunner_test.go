@@ -16,10 +16,10 @@ func labTestSpec() LabToolRunSpec {
 		EngagementID:     "eng-1",
 		RunID:            "run-1",
 		ToolInvocationID: "inv-1",
-		ContainerName:    "rt-lab-test",
+		ContainerName:    "pwnix-lab-test",
 		Image:            phase3.ImageLabTools,
 		Profile:          "lab-isolated",
-		Cmd:              []string{"/usr/local/bin/rt-msf", "--module-id", "auxiliary/scanner/http/http_version", "--target", "example.com"},
+		Cmd:              []string{"/usr/local/bin/pwnix-msf", "--module-id", "auxiliary/scanner/http/http_version", "--target", "example.com"},
 		MaxOutputBytes:   4096,
 		Timeout:          2 * time.Second,
 	}
@@ -33,7 +33,7 @@ func TestLabEnsureNetworkInternalNoGatewayNoMasquerade(t *testing.T) {
 
 	netInfo, err := m.EnsureLabNetwork(context.Background(), "eng-1", "lab-isolated")
 	require.NoError(t, err)
-	require.Contains(t, netInfo.Name, "rt-lab-ephem-iso-")
+	require.Contains(t, netInfo.Name, "pwnix-lab-ephem-iso-")
 	createReqs := fe.requestsFor("network-create")
 	require.Len(t, createReqs, 1)
 	body := decodeBodyMap(t, createReqs[0].Body)
@@ -82,7 +82,7 @@ func TestLabRunToolHardeningLimitsAndCleanup(t *testing.T) {
 	require.Len(t, createReqs, 1)
 	body := decodeBodyMap(t, createReqs[0].Body)
 	require.Equal(t, phase3.ImageLabTools, body["Image"])
-	require.Equal(t, []any{"/usr/local/bin/rt-msf", "--module-id", "auxiliary/scanner/http/http_version", "--target", "example.com"}, body["Cmd"])
+	require.Equal(t, []any{"/usr/local/bin/pwnix-msf", "--module-id", "auxiliary/scanner/http/http_version", "--target", "example.com"}, body["Cmd"])
 	require.Equal(t, "65532:65532", body["User"])
 	require.Equal(t, "/work", body["WorkingDir"])
 	hc := hostConfigOf(t, body)
@@ -95,7 +95,7 @@ func TestLabRunToolHardeningLimitsAndCleanup(t *testing.T) {
 	require.Equal(t, float64(500000000), hc["NanoCpus"])
 	require.Equal(t, float64(1024), hc["PidsLimit"], "pids above cap must clamp to 1024")
 	require.Equal(t, false, hc["AutoRemove"])
-	require.Contains(t, hc["NetworkMode"].(string), "rt-lab-ephem-iso-")
+	require.Contains(t, hc["NetworkMode"].(string), "pwnix-lab-ephem-iso-")
 	_, hasPorts := hc["PortBindings"]
 	require.False(t, hasPorts)
 	_, hasExposed := body["ExposedPorts"]
