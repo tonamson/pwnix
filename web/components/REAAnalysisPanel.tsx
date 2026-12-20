@@ -32,8 +32,8 @@ import {errorMessage} from '@/lib/run';
 import {useToken} from '@/lib/token';
 import {
   ARTIFACT_TARGET_KINDS,
-  REA_ANALYSIS_COMMANDS,
   TARGET_KIND_LABEL_KEYS,
+  allowedCommandsForTargetKind,
   capabilityStatusTone,
   reaAnalysisCreatePayload,
   reaAnalysisValidation,
@@ -81,6 +81,8 @@ export default function REAAnalysisPanel({engagementId}: REAAnalysisPanelProps) 
   const [detail, setDetail] = useState<REAAnalysis | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
   const [detailError, setDetailError] = useState('');
+
+  const allowedCommands = allowedCommandsForTargetKind(targetKind);
 
   function statusText(value: string): string {
     const key = statusLabelKey(value);
@@ -246,7 +248,19 @@ export default function REAAnalysisPanel({engagementId}: REAAnalysisPanelProps) 
                 <Select
                   id="rea-target-kind"
                   value={targetKind}
-                  onChange={(event) => setTargetKind(event.target.value)}
+                  onChange={(event) => {
+                    const nextKind = event.target.value;
+                    setTargetKind(nextKind);
+                    if (
+                      command &&
+                      !allowedCommandsForTargetKind(nextKind).includes(command)
+                    ) {
+                      setCommand('');
+                    }
+                    if (formErrors.target_kind) {
+                      setFormErrors((current) => ({...current, target_kind: ''}));
+                    }
+                  }}
                   aria-invalid={formErrors.target_kind ? true : undefined}
                 >
                   <option value="">{t('targetKindDefault')}</option>
@@ -279,11 +293,17 @@ export default function REAAnalysisPanel({engagementId}: REAAnalysisPanelProps) 
                 <Select
                   id="rea-command"
                   value={command}
-                  onChange={(event) => setCommand(event.target.value)}
+                  onChange={(event) => {
+                    setCommand(event.target.value);
+                    if (formErrors.command) {
+                      setFormErrors((current) => ({...current, command: ''}));
+                    }
+                  }}
+                  disabled={allowedCommands.length === 0}
                   aria-invalid={formErrors.command ? true : undefined}
                 >
                   <option value="">{t('commandDefault')}</option>
-                  {REA_ANALYSIS_COMMANDS.map((value) => (
+                  {allowedCommands.map((value) => (
                     <option key={value} value={value}>
                       {value}
                     </option>

@@ -9,6 +9,7 @@ import {
   KNOWN_STATUS_VALUES,
   PLATFORM_LAB_PROFILES,
   REA_ANALYSIS_COMMANDS,
+  allowedCommandsForTargetKind,
   artifactUploadErrorKey,
   artifactUploadValidation,
   capabilityStatusKey,
@@ -414,7 +415,7 @@ test('TestV4ArtifactUploadErrors', () => {
   assert.ok(browserSpec.includes('uploadErrorUnsupported'));
 });
 
-test('TestV4StatusLabelsAndTones', () => {
+test('TestV4StatusLabelsAndTones', async () => {
   const domainStatuses = [
     'available', 'unavailable', 'license_gated', 'unverified', 'skipped',
     'verified', 'declared', 'pulling', 'disabled', 'queued', 'running',
@@ -459,11 +460,53 @@ test('TestV4StatusLabelsAndTones', () => {
   assert.equal(capabilityStatusTone('archived'), 'neutral');
   assert.equal(capabilityStatusTone('invalid'), 'danger');
 
+  const {statusTone} = await import('../lib/format.ts');
+  const formatSource = read('../lib/format.ts');
+  assert.ok(formatSource.includes("from './v4Platform.mjs'"), 'format.ts reuses the generalized V4 tone map');
+  assert.ok(formatSource.includes('return capabilityStatusTone(key);'), 'format.statusTone delegates unknown/V4 statuses');
+  const expectedTones = {
+    validated: 'success',
+    available: 'success',
+    unavailable: 'danger',
+    license_gated: 'warning',
+    quarantined: 'warning',
+    uploaded: 'info',
+    planned: 'neutral',
+    building: 'info',
+    starting: 'info',
+    invalid: 'danger',
+    archived: 'neutral',
+    revoked: 'danger',
+    skipped: 'neutral',
+    verified: 'success',
+  };
+  for (const [status, tone] of Object.entries(expectedTones)) {
+    assert.equal(statusTone(status), tone, `format.statusTone(${status}) maps ${tone}`);
+    assert.equal(capabilityStatusTone(status), tone, `capabilityStatusTone(${status}) maps ${tone}`);
+    const key = statusLabelKey(status);
+    assert.ok(en.Platforms[key] && vi.Platforms[key], `${status} label exists in EN and VI`);
+  }
+  for (const status of KNOWN_STATUS_VALUES) {
+    assert.ok(allowedTones.has(statusTone(status)), `format.statusTone(${status}) returns a valid tone`);
+  }
+
   const settingsClient = read('../components/PlatformSettingsClient.tsx');
+  assert.ok(settingsClient.includes('statusTone(profile.status)'), 'tool profile status tone uses generalized format statusTone');
   assert.ok(settingsClient.includes('capabilityStatusTone(provider.status)'), 'provider status tone is mapped');
   assert.ok(settingsClient.includes('providerStatusText(provider.status)'), 'provider status label is localized');
   assert.ok(settingsClient.includes('capabilityStatusTone(row.status)'), 'capability status tone is mapped');
   assert.ok(settingsClient.includes('capabilityStatusKey(row.status)'), 'capability status label uses helper');
+  for (const file of [
+    'AppArtifactPanel.tsx',
+    'PlatformLabPanel.tsx',
+    'MITMPanel.tsx',
+    'IAPLedgerPanel.tsx',
+    'EvidenceViewer.tsx',
+  ]) {
+    const source = read(`../components/${file}`);
+    assert.ok(source.includes("from '@/lib/format'"), `${file} imports generalized format statusTone`);
+    assert.ok(source.includes('statusTone('), `${file} renders status badges through statusTone`);
+  }
 });
 
 test('TestV4REAAnalysisPanel', () => {
@@ -471,12 +514,18 @@ test('TestV4REAAnalysisPanel', () => {
     'inspect-artifact',
     'analyze-javascript-application',
     'inspect-android-package',
-    'inspect-il2cpp-metadata',
-    'inspect-managed-artifact',
-    'inspect-sqlite-database',
-    'list-electron-targets',
-    'inspect-electron-page',
   ]);
+  assert.deepEqual(allowedCommandsForTargetKind('mobile_android'), [
+    'inspect-android-package',
+  ]);
+  assert.deepEqual(allowedCommandsForTargetKind('desktop_electron'), [
+    'analyze-javascript-application',
+  ]);
+  for (const kind of ['mobile_ios', 'desktop_native', 'game_iap']) {
+    assert.deepEqual(allowedCommandsForTargetKind(kind), ['inspect-artifact']);
+  }
+  assert.deepEqual(allowedCommandsForTargetKind(''), []);
+  assert.deepEqual(allowedCommandsForTargetKind('toaster'), []);
   assert.deepEqual(reaAnalysisValidation({artifact_id: ' ', target_kind: '', command: ''}), {
     artifact_id: 'artifactIdRequired',
   });
@@ -499,9 +548,41 @@ test('TestV4REAAnalysisPanel', () => {
     reaAnalysisValidation({
       artifact_id: 'app-1',
       target_kind: 'mobile_android',
+      command: 'inspect-artifact',
+    }),
+    {command: 'commandInvalid'},
+  );
+  assert.deepEqual(
+    reaAnalysisValidation({
+      artifact_id: 'app-1',
+      target_kind: '',
+      command: 'inspect-artifact',
+    }),
+    {command: 'commandInvalid'},
+  );
+  assert.deepEqual(
+    reaAnalysisValidation({
+      artifact_id: 'app-1',
+      target_kind: 'mobile_android',
       command: 'inspect-android-package',
       max_bytes: '1024',
       timeout_seconds: '60',
+    }),
+    {},
+  );
+  assert.deepEqual(
+    reaAnalysisValidation({
+      artifact_id: 'app-1',
+      target_kind: 'desktop_electron',
+      command: 'analyze-javascript-application',
+    }),
+    {},
+  );
+  assert.deepEqual(
+    reaAnalysisValidation({
+      artifact_id: 'app-1',
+      target_kind: 'mobile_ios',
+      command: 'inspect-artifact',
     }),
     {},
   );
@@ -536,7 +617,11 @@ test('TestV4REAAnalysisPanel', () => {
     'createREAAnalysis(',
     'listREAAnalysesForEngagement(',
     'getREAAnalysis(',
-    'REA_ANALYSIS_COMMANDS.map(',
+    'allowedCommandsForTargetKind(targetKind)',
+    'allowedCommands.map(',
+    'allowedCommandsForTargetKind(nextKind).includes(command)',
+    "setCommand('')",
+    'disabled={allowedCommands.length === 0}',
     'reaAnalysisValidation(',
     'reaAnalysisCreatePayload(',
     'id="rea-artifact-id"',

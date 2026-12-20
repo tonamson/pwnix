@@ -3458,7 +3458,7 @@
     "providerId": "Provider ID (optional)",
     "command": "REA command",
     "commandDefault": "Default for target kind",
-    "commandHint": "Only fixed allowlisted REA commands can be selected. Arbitrary shell commands are never accepted.",
+    "commandHint": "Choose a target kind to pick its backend-supported REA command. Leave command as default to let the server derive it from the artifact. Arbitrary shell commands are never accepted.",
     "commandInvalid": "Choose an allowlisted REA command.",
     "advancedSummary": "Bindings and limits",
     "advancedHint": "Optional approval, scope, run, node and finding bindings plus bounded execution limits.",

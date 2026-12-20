@@ -727,9 +727,20 @@ test.describe('V4 platform settings, evidence and artifact UI', () => {
       .toBe(true);
 
     await page.locator('#rea-artifact-id').fill('app-1');
+    await expect(page.locator('#rea-command')).toBeDisabled();
+    await expect(page.locator('#rea-command option')).toHaveCount(1);
     await page.locator('#rea-target-kind').selectOption('mobile_android');
-    await page.locator('#rea-provider-id').fill('rea-1');
+    await expect(page.locator('#rea-command')).toBeEnabled();
+    await expect(page.locator('#rea-command option')).toHaveCount(2);
+    await expect(page.locator('#rea-command')).toContainText('inspect-android-package');
     await page.locator('#rea-command').selectOption('inspect-android-package');
+    await page.locator('#rea-target-kind').selectOption('desktop_electron');
+    await expect(page.locator('#rea-command')).toHaveValue('');
+    await expect(page.locator('#rea-command option')).toHaveCount(2);
+    await expect(page.locator('#rea-command')).toContainText('analyze-javascript-application');
+    await page.locator('#rea-target-kind').selectOption('mobile_android');
+    await page.locator('#rea-command').selectOption('inspect-android-package');
+    await page.locator('#rea-provider-id').fill('rea-1');
     await page.getByRole('button', {name: 'Queue analysis'}).click();
     await expect(page.getByTestId('rea-queued-result')).toContainText('rea-2');
     const queuedRequest = requests.find(

@@ -37,6 +37,7 @@ export function mitmCanStop(status: unknown): boolean;
 
 export const KNOWN_STATUS_VALUES: readonly string[];
 export const REA_ANALYSIS_COMMANDS: readonly string[];
+export function allowedCommandsForTargetKind(targetKind: unknown): string[];
 export function reaAnalysisValidation(
   draft: Record<string, unknown> | null | undefined,
 ): Record<string, string>;

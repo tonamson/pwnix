@@ -46,16 +46,31 @@ export const LAB_KIND_LABEL_KEYS = {
   xenforo: 'labKindXenforo',
 };
 
+// Only the Task 14 API-supported command for each target kind is offered.
+// The engine adapter has a wider internal allowlist, but POST
+// /campaigns/{id}/rea-analyses rejects anything except the command derived for
+// the artifact target kind.
 export const REA_ANALYSIS_COMMANDS = [
   'inspect-artifact',
   'analyze-javascript-application',
   'inspect-android-package',
-  'inspect-il2cpp-metadata',
-  'inspect-managed-artifact',
-  'inspect-sqlite-database',
-  'list-electron-targets',
-  'inspect-electron-page',
 ];
+
+export function allowedCommandsForTargetKind(targetKind) {
+  const kind = typeof targetKind === 'string' ? targetKind.trim() : '';
+  switch (kind) {
+    case 'mobile_android':
+      return ['inspect-android-package'];
+    case 'desktop_electron':
+      return ['analyze-javascript-application'];
+    case 'mobile_ios':
+    case 'desktop_native':
+    case 'game_iap':
+      return ['inspect-artifact'];
+    default:
+      return [];
+  }
+}
 
 const STATUS_LABEL_KEYS = {
   declared: 'statusDeclared',
@@ -185,8 +200,11 @@ export function reaAnalysisValidation(draft) {
     errors.target_kind = 'targetKindInvalid';
   }
   const command = typeof draft?.command === 'string' ? draft.command.trim() : '';
-  if (command && !REA_ANALYSIS_COMMANDS.includes(command)) {
-    errors.command = 'commandInvalid';
+  if (command) {
+    const allowed = allowedCommandsForTargetKind(targetKind);
+    if (allowed.length === 0 || !allowed.includes(command)) {
+      errors.command = 'commandInvalid';
+    }
   }
   for (const field of ['max_bytes', 'timeout_seconds']) {
     const raw = draft?.[field];

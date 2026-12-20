@@ -1,6 +1,8 @@
 // Pure formatting helpers. No HTML or unsafe rendering here: callers pass the
 // returned strings as React text nodes.
 
+import {capabilityStatusTone} from './v4Platform.mjs';
+
 export type Tone = 'success' | 'warning' | 'danger' | 'info' | 'neutral';
 
 export type DateTimeInput = string | number | Date | null | undefined;
@@ -173,7 +175,12 @@ export function statusTone(status: string | null | undefined): Tone {
     case 'open':
       return 'info';
     default:
-      return 'neutral';
+      // V4 platform statuses (validated, available, unavailable,
+      // license_gated, quarantined, uploaded, planned, building, starting,
+      // invalid, archived, revoked, skipped, unverified, ...) share the
+      // generalized capability tone map so badges stay consistent across
+      // settings and campaign panels.
+      return capabilityStatusTone(key);
   }
 }
 

@@ -3458,7 +3458,7 @@
     "providerId": "Provider ID (tuỳ chọn)",
     "command": "Lệnh REA",
     "commandDefault": "Mặc định theo loại mục tiêu",
-    "commandHint": "Chỉ có thể chọn các lệnh REA cố định trong danh sách cho phép. Không bao giờ chấp nhận lệnh shell tuỳ ý.",
+    "commandHint": "Chọn loại mục tiêu để chọn lệnh REA được backend hỗ trợ. Để mặc định để máy chủ tự suy ra từ tệp ứng dụng. Không bao giờ chấp nhận lệnh shell tuỳ ý.",
     "commandInvalid": "Hãy chọn một lệnh REA trong danh sách cho phép.",
     "advancedSummary": "Ràng buộc và giới hạn",
     "advancedHint": "Các ràng buộc phê duyệt, phạm vi, run, node và finding tuỳ chọn cùng giới hạn thực thi có kiểm soát.",
