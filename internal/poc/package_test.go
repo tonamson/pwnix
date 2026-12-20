@@ -1,0 +1,289 @@
+package poc
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+
+	"pwnix/internal/artifacts"
+	"pwnix/internal/domain"
+	"pwnix/internal/store"
+	"pwnix/internal/vault"
+)
+
+type pocFixture struct {
+	ctx   context.Context
+	st    *store.Store
+	arts  *artifacts.Store
+	red   *vault.Redactor
+	engID string
+	runID string
+	fnd   domain.Finding
+	poc   domain.POC
+	now   time.Time
+	deps  BuildDeps
+}
+
+func newPOCFixture(t *testing.T, script string) *pocFixture {
+	t.Helper()
+	ctx := context.Background()
+	dir := t.TempDir()
+	st, err := store.Open(ctx, filepath.Join(dir, "poc.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = st.Close() })
+	now := time.Date(2026, 12, 21, 11, 0, 0, 0, time.UTC)
+	engID := "eng-poc"
+	require.NoError(t, st.CreateEngagement(ctx, domain.Engagement{ID: engID, Name: "Poc Eng", Status: domain.EngagementActive, ValidFrom: now.Add(-time.Hour), ValidTo: now.Add(time.Hour), CreatedAt: now, UpdatedAt: now}))
+	runID := "run-poc"
+	require.NoError(t, st.CreateRun(ctx, domain.Run{ID: runID, EngagementID: engID, Goal: "poc", Origin: domain.OriginAPI, Status: domain.RunCompleted, CreatedAt: now}))
+	arts := &artifacts.Store{Records: st, Dir: filepath.Join(dir, "artifacts"), Now: func() time.Time { return now }}
+	scriptArt, err := arts.Put(ctx, runID, "poc_script", domain.ArtifactUntrusted, "text/x-python", []byte(script))
+	require.NoError(t, err)
+	fnd := domain.Finding{ID: "f-poc", EngagementID: engID, RunID: runID, NodeID: "node-1", Title: "Verified PoC finding", Severity: domain.SeverityHigh, VulnClass: "web", Status: domain.FindingStatusVerified, Summary: "summary", Impact: "impact", Remediation: "fix", Confidence: 0.9, ProvenanceAgent: "analyst", ProvenanceNode: "node-1", MetadataJSON: "{}", CreatedAt: now, UpdatedAt: now}
+	require.NoError(t, st.CreateFinding(ctx, fnd))
+	pocRow := domain.POC{ID: "poc-1", FindingID: "f-poc", Title: "PoC one", Language: domain.POCLanguagePython, ScriptArtifactID: scriptArt.ID, Entrypoint: "poc.py", ExpectedCheckJSON: `{"kind":"marker","value":"PWNED"}`, Status: domain.POCStatusVerified, LicenseNote: "MIT", CreatedAt: now, UpdatedAt: now}
+	require.NoError(t, st.CreatePOC(ctx, pocRow))
+	red := vault.NewRedactor()
+	red.AddSecret("Sup3rSecret!")
+	return &pocFixture{ctx: ctx, st: st, arts: arts, red: red, engID: engID, runID: runID, fnd: fnd, poc: pocRow, now: now,
+		deps: BuildDeps{Store: st, Artifacts: arts, Redactor: red, Now: func() time.Time { return now }}}
+}
+
+func TestBuildPackageForVerifiedFindingRedactsSecrets(t *testing.T) {
+	script := "#!/usr/bin/env python3\n# Authorization: Bearer sk-SECRETVALUE123456\n# Cookie: session=abc123\n# Sup3rSecret! password=Hunter2! user a@b.com\nprint('PWNED')\n"
+	f := newPOCFixture(t, script)
+	pkg, err := BuildPackage(f.ctx, f.deps, BuildInput{EngagementID: f.engID, RunID: f.runID, FindingID: f.fnd.ID, POCID: f.poc.ID, RedactPII: true})
+	require.NoError(t, err)
+	require.Equal(t, "poc.py", pkg.Entrypoint)
+	require.Equal(t, "python3", pkg.Interpreter)
+	require.NotEmpty(t, pkg.ManifestSHA256)
+	require.Equal(t, pkg.ManifestSHA256, sha256Hex(mustManifestJSON(t, pkg)))
+	require.Equal(t, f.poc.CreatedAt, pkg.Manifest.CreatedAt)
+	require.Equal(t, "verified", string(f.fnd.Status))
+	require.NotEmpty(t, pkg.VerificationHash)
+	paths := []string{}
+	for _, pf := range pkg.Files {
+		paths = append(paths, pf.Path)
+		require.Equal(t, sha256Hex(pf.Data), pf.SHA256)
+		require.Equal(t, int64(len(pf.Data)), pf.Size)
+		require.NotContains(t, string(pf.Data), "Sup3rSecret!")
+		require.NotContains(t, string(pf.Data), "sk-SECRETVALUE123456")
+		require.NotContains(t, string(pf.Data), "abc123")
+		require.NotContains(t, string(pf.Data), "a@b.com")
+		require.NotContains(t, string(pf.Data), "Hunter2!")
+	}
+	require.Contains(t, paths, "README.md")
+	require.Contains(t, paths, "poc.py")
+	require.Contains(t, paths, "metadata.json")
+	require.NotContains(t, paths, "requirements.txt")
+	require.Greater(t, pkg.RedactionCount, 0)
+	// Manifest hashes match content files.
+	for _, mf := range pkg.Manifest.Files {
+		found := false
+		for _, pf := range pkg.Files {
+			if pf.Path == mf.Path {
+				found = true
+				require.Equal(t, pf.SHA256, mf.SHA256)
+				require.Equal(t, pf.Size, mf.Size)
+			}
+		}
+		require.True(t, found, mf.Path)
+	}
+	// Deterministic across builds.
+	pkg2, err := BuildPackage(f.ctx, f.deps, BuildInput{EngagementID: f.engID, RunID: f.runID, FindingID: f.fnd.ID, POCID: f.poc.ID, RedactPII: true})
+	require.NoError(t, err)
+	require.Equal(t, pkg.Manifest, pkg2.Manifest)
+	require.Equal(t, pkg.ManifestSHA256, pkg2.ManifestSHA256)
+	require.Equal(t, mustManifestJSON(t, pkg), mustManifestJSON(t, pkg2))
+	// Preview bounded/redacted.
+	prev := Preview(pkg)
+	require.NotEmpty(t, prev.Files)
+	for _, pf := range prev.Files {
+		require.LessOrEqual(t, len(pf.Excerpt), 4096)
+		require.NotContains(t, pf.Excerpt, "Sup3rSecret!")
+		require.NotContains(t, pf.Excerpt, "sk-SECRETVALUE123456")
+	}
+	// ValidatePackage passes.
+	require.Empty(t, ValidatePackage(pkg, &ValidateLedger{FindingID: f.fnd.ID, POCID: f.poc.ID, ScriptArtifactID: f.poc.ScriptArtifactID, ExpectedCheckJSON: f.poc.ExpectedCheckJSON, FindingVerified: true}, f.red))
+	// Unverified finding rejected.
+	unv := f.fnd
+	unv.ID = "f-unverified"
+	unv.Status = domain.FindingStatusUnverified
+	require.NoError(t, f.st.CreateFinding(f.ctx, unv))
+	_, err = BuildPackage(f.ctx, f.deps, BuildInput{EngagementID: f.engID, RunID: f.runID, FindingID: unv.ID, POCID: f.poc.ID})
+	require.ErrorIs(t, err, ErrFindingNotVerified)
+	// invalid expected check
+	badPoc := f.poc
+	badPoc.ID = "poc-bad"
+	badPoc.FindingID = f.fnd.ID
+	badPoc.ExpectedCheckJSON = `{"kind":"regex","value":"x"}`
+	require.NoError(t, f.st.CreatePOC(f.ctx, badPoc))
+	_, err = BuildPackage(f.ctx, f.deps, BuildInput{EngagementID: f.engID, RunID: f.runID, FindingID: f.fnd.ID, POCID: badPoc.ID})
+	require.Error(t, err)
+	// nil redactor
+	d := f.deps
+	d.Redactor = nil
+	_, err = BuildPackage(f.ctx, d, BuildInput{EngagementID: f.engID, RunID: f.runID, FindingID: f.fnd.ID, POCID: f.poc.ID})
+	require.ErrorIs(t, err, ErrRedactorRequired)
+	// unsupported language other
+	other := f.poc
+	other.ID = "poc-other"
+	other.Language = domain.POCLanguageOther
+	require.NoError(t, f.st.CreatePOC(f.ctx, other))
+	_, err = BuildPackage(f.ctx, f.deps, BuildInput{EngagementID: f.engID, RunID: f.runID, FindingID: f.fnd.ID, POCID: other.ID})
+	require.ErrorIs(t, err, ErrUnsupportedLanguage)
+	// requirements included only when declared.
+	_, err = f.st.DB().ExecContext(f.ctx, `UPDATE findings SET metadata_json=? WHERE id=?`, `{"poc_requirements":["requests","urllib3"]}`, f.fnd.ID)
+	require.NoError(t, err)
+	pkgReq, err := BuildPackage(f.ctx, f.deps, BuildInput{EngagementID: f.engID, RunID: f.runID, FindingID: f.fnd.ID, POCID: f.poc.ID})
+	require.NoError(t, err)
+	foundReq := false
+	for _, pf := range pkgReq.Files {
+		if pf.Path == "requirements.txt" {
+			foundReq = true
+			require.Contains(t, string(pf.Data), "requests")
+		}
+	}
+	require.True(t, foundReq)
+}
+
+func TestPackagePathSafetyAndCaps(t *testing.T) {
+	big := strings.Repeat("A", 300*1024)
+	f := newPOCFixture(t, big)
+	_, err := BuildPackage(f.ctx, f.deps, BuildInput{EngagementID: f.engID, RunID: f.runID, FindingID: f.fnd.ID, POCID: f.poc.ID})
+	require.Error(t, err)
+	f2 := newPOCFixture(t, "print('PWNED')\x00binary")
+	_, err = BuildPackage(f2.ctx, f2.deps, BuildInput{EngagementID: f2.engID, RunID: f2.runID, FindingID: f2.fnd.ID, POCID: f2.poc.ID})
+	require.Error(t, err)
+	// weird IDs sanitized in preview paths; missing artifact rejected.
+	f3 := newPOCFixture(t, "print('PWNED')")
+	p := f3.poc
+	p.ID = "poc-missing-art"
+	p.ScriptArtifactID = "art-missing"
+	require.NoError(t, f3.st.CreatePOC(f3.ctx, p))
+	_, err = BuildPackage(f3.ctx, f3.deps, BuildInput{EngagementID: f3.engID, RunID: f3.runID, FindingID: f3.fnd.ID, POCID: p.ID})
+	require.Error(t, err)
+	// Unsupported manifest tamper validation.
+	pkg, err := BuildPackage(f3.ctx, f3.deps, BuildInput{EngagementID: f3.engID, RunID: f3.runID, FindingID: f3.fnd.ID, POCID: f3.poc.ID})
+	require.NoError(t, err)
+	bad := *pkg
+	bad.Files = append([]PackageFile{}, pkg.Files...)
+	bad.Files[1].Path = "../evil.py"
+	require.NotEmpty(t, ValidatePackage(&bad, nil, f3.red))
+	// metadata file must exist and match.
+	badManifest := *pkg
+	badManifest.Manifest.POCID = "other"
+	require.NotEmpty(t, ValidatePackage(&badManifest, nil, f3.red))
+	// Secret pattern in file rejected.
+	badSecret := *pkg
+	badSecret.Files = append([]PackageFile{}, pkg.Files...)
+	for i := range badSecret.Files {
+		if badSecret.Files[i].Path == "poc.py" {
+			badSecret.Files[i].Data = []byte("Authorization: Bearer sk-SECRETVALUE123456")
+			badSecret.Files[i].SHA256 = sha256Hex(badSecret.Files[i].Data)
+			badSecret.Files[i].Size = int64(len(badSecret.Files[i].Data))
+		}
+	}
+	require.NotEmpty(t, ValidatePackage(&badSecret, nil, f3.red))
+	// Ensure no files created on host for package files (package builder is pure).
+	_, err = os.Stat(filepath.Join(f3.arts.Dir, "poc.py"))
+	require.Error(t, err)
+}
+
+func TestSecurityCheckKindsAndSafetyInvariants(t *testing.T) {
+	ctx := context.Background()
+	in := SecurityCheckInput{ExpectedCheck: ExpectedCheck{Kind: "marker", Value: "PWNED"}, Stdout: []byte("hello PWNED"), ExitCode: 0, ContainerCleaned: true, CleanStateVerified: true, ScopeVerified: true}
+	res, err := SecurityCheck(ctx, in)
+	require.NoError(t, err)
+	require.True(t, res.Passed)
+	require.True(t, res.ExpectedMatched)
+	require.True(t, res.SafetyPassed)
+	// marker case sensitive fail
+	in.Stdout = []byte("pwned")
+	res, err = SecurityCheck(ctx, in)
+	require.NoError(t, err)
+	require.False(t, res.Passed)
+	require.Contains(t, res.Reasons, "expected_mismatch")
+	// status pass/fail
+	st := in
+	st.ExpectedCheck = ExpectedCheck{Kind: "status", Value: "0"}
+	st.Stdout = nil
+	st.ExitCode = 0
+	res, _ = SecurityCheck(ctx, st)
+	require.True(t, res.Passed)
+	st.ExitCode = 1
+	res, _ = SecurityCheck(ctx, st)
+	require.False(t, res.Passed)
+	// http status
+	hs := in
+	hs.ExpectedCheck = ExpectedCheck{Kind: "http_status", StatusCode: 200}
+	hs.HTTPStatus = 200
+	res, _ = SecurityCheck(ctx, hs)
+	require.True(t, res.Passed)
+	require.True(t, res.HTTPStatusMatched)
+	hs.HTTPStatus = 500
+	res, _ = SecurityCheck(ctx, hs)
+	require.False(t, res.Passed)
+	// json path
+	jp := in
+	jp.ExpectedCheck = ExpectedCheck{Kind: "json_path", JSONPath: "$.user.id", Value: "42"}
+	jp.Stdout = []byte(`{"user":{"id":42},"ok":true}`)
+	res, _ = SecurityCheck(ctx, jp)
+	require.True(t, res.Passed)
+	require.True(t, res.JSONPathMatched)
+	jp.Stdout = []byte(`{"user":{}}`)
+	res, _ = SecurityCheck(ctx, jp)
+	require.False(t, res.Passed)
+	require.Contains(t, res.Reasons, "json_path_missing")
+	// each safety flag false fails even expected matches
+	for _, mut := range []func(*SecurityCheckInput){
+		func(i *SecurityCheckInput) { i.ContainerCleaned = false },
+		func(i *SecurityCheckInput) { i.CleanStateVerified = false },
+		func(i *SecurityCheckInput) { i.ScopeVerified = false },
+	} {
+		x := in
+		x.Stdout = []byte("PWNED")
+		mut(&x)
+		res, err = SecurityCheck(ctx, x)
+		require.NoError(t, err)
+		require.False(t, res.Passed)
+		require.False(t, res.SafetyPassed)
+	}
+	// invalid expected check / oversized / cancelled ctx -> error
+	_, err = SecurityCheck(ctx, SecurityCheckInput{ExpectedCheck: ExpectedCheck{Kind: "bogus"}})
+	require.Error(t, err)
+	over := SecurityCheckInput{ExpectedCheck: ExpectedCheck{Kind: "marker", Value: "X"}, Stdout: make([]byte, 300*1024)}
+	_, err = SecurityCheck(ctx, over)
+	require.Error(t, err)
+	cctx, cancel := context.WithCancel(ctx)
+	cancel()
+	_, err = SecurityCheck(cctx, in)
+	require.Error(t, err)
+	_, err = SecurityCheck(nil, in)
+	require.Error(t, err)
+	// ValidateExpectedCheck kinds
+	require.NoError(t, ValidateExpectedCheck(ExpectedCheck{Kind: "marker", Value: "PWNED"}))
+	require.Error(t, ValidateExpectedCheck(ExpectedCheck{Kind: "marker", Value: strings.Repeat("A", 201)}))
+	require.NoError(t, ValidateExpectedCheck(ExpectedCheck{Kind: "status", Value: "255"}))
+	require.Error(t, ValidateExpectedCheck(ExpectedCheck{Kind: "status", Value: "256"}))
+	require.NoError(t, ValidateExpectedCheck(ExpectedCheck{Kind: "http_status", StatusCode: 404}))
+	require.Error(t, ValidateExpectedCheck(ExpectedCheck{Kind: "http_status", StatusCode: 99}))
+	require.NoError(t, ValidateExpectedCheck(ExpectedCheck{Kind: "json_path", JSONPath: "$.a.b_1", Value: "true"}))
+	require.Error(t, ValidateExpectedCheck(ExpectedCheck{Kind: "json_path", JSONPath: "a.b", Value: "x"}))
+	require.Error(t, ValidateExpectedCheck(ExpectedCheck{Kind: "json_path", JSONPath: "$.a..b", Value: "x"}))
+}
+
+func mustManifestJSON(t *testing.T, pkg *Package) []byte {
+	t.Helper()
+	b, err := PlanPackageArtifact(pkg)
+	require.NoError(t, err)
+	var m Manifest
+	require.NoError(t, json.Unmarshal(b, &m))
+	return b
+}
