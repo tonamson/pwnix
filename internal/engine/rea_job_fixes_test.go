@@ -17,6 +17,7 @@ import (
 	"pwnix/internal/agents"
 	"pwnix/internal/campaign"
 	"pwnix/internal/domain"
+	"pwnix/internal/evidence"
 	"pwnix/internal/platform"
 	"pwnix/internal/policy"
 	"pwnix/internal/providers"
@@ -289,6 +290,66 @@ func TestREAAnalysisSensitiveKeySummaryRedaction(t *testing.T) {
 	require.GreaterOrEqual(t, len(evs), 4)
 }
 
+func TestREAAnalysisSuffixedSensitiveKeysCapturedAndRedacted(t *testing.T) {
+	sentinels := []string{
+		"opaqueUserSigningKeySentinel",
+		"opaqueUserRecoveryPhraseSentinel",
+		"opaqueUserKeystoreSentinel",
+		"opaqueUserPasscodeSentinel",
+		"opaqueUserMasterKeySentinel",
+		"opaqueUserKeyMaterialSentinel",
+	}
+	rawJSON := fmt.Sprintf(`{
+		"userSigningKey": %q,
+		"userRecoveryPhrase": %q,
+		"userKeystore": %q,
+		"userPasscode": %q,
+		"userMasterKey": %q,
+		"userKeyMaterial": %q,
+		"facts": [{"id":"f-1","kind":"permission","summary":"uses INTERNET","evidence_id":"rea-1"}],
+		"evidence_ids": ["rea-1"]
+	}`, sentinels[0], sentinels[1], sentinels[2], sentinels[3], sentinels[4], sentinels[5])
+	exec := &reaJobTestExecutor{analyzeRaw: []byte(rawJSON)}
+	env := newREAJobTestEnvWithOptions(t, reaadapter.Result{}, reaJobTestOptions{analyzer: reaadapter.NewCLI(exec)})
+	require.NoError(t, env.eng.handleREAAnalysis(env.ctx, REAAnalysisPayload{
+		EngagementID: "eng-1", AnalysisID: env.analysis.ID, ProviderID: env.provider.ID,
+		ArtifactID: env.app.ID, TargetKind: "mobile_android",
+	}))
+	an, err := env.st.GetREAAnalysis(env.ctx, env.analysis.ID)
+	require.NoError(t, err)
+	require.Equal(t, domain.REAAnalysisCompleted, an.Status)
+	evs, err := env.st.ListTargetEvidence(env.ctx, "eng-1")
+	require.NoError(t, err)
+	require.Len(t, evs, len(sentinels))
+	rawValues := map[string]bool{}
+	for _, ev := range evs {
+		rc, _, openErr := env.ev.OpenRaw(env.ctx, ev.ID, "verifier-1")
+		require.NoError(t, openErr)
+		var buf bytes.Buffer
+		_, readErr := buf.ReadFrom(rc)
+		require.NoError(t, rc.Close())
+		require.NoError(t, readErr)
+		rawValues[buf.String()] = true
+	}
+	for _, secret := range sentinels {
+		require.True(t, rawValues[secret], "missing suffixed raw proof %q", secret)
+	}
+	artifact := string(mustReadREAJobArtifact(t, env, an.EvidenceArtifactID))
+	events, err := env.st.ListEventsFiltered(env.ctx, store.EventFilter{Limit: 1000})
+	require.NoError(t, err)
+	var eventsText strings.Builder
+	for i := range events {
+		eventsText.WriteString(events[i].PayloadJSON)
+		eventsText.WriteByte('\n')
+	}
+	for _, secret := range sentinels {
+		require.NotContains(t, artifact, secret)
+		require.NotContains(t, an.CoverageJSON, secret)
+		require.NotContains(t, strings.Join(an.Limitations, " "), secret)
+		require.NotContains(t, eventsText.String(), secret)
+	}
+}
+
 func TestREAAnalysisEvidenceIDsPrioritizeCaptured(t *testing.T) {
 	resultIDs := make([]string, 0, 300)
 	for i := 0; i < 300; i++ {
@@ -450,6 +511,110 @@ func TestREAToolsRegisteredCallableAndDenyFiltered(t *testing.T) {
 	require.Equal(t, agents.ToolStatusDone, outcome.Status, outcome.Error)
 	require.Contains(t, outcome.Output, "analysis_id")
 	require.Contains(t, outcome.Output, "job_id")
+}
+
+func TestREAAnalyzeArtifactToolRequiresScopeAndApprovedBinding(t *testing.T) {
+	env := newREAJobTestEnv(t, reaadapter.Result{})
+	spec, ok := LookupInternalTool(reaToolAnalyzeArtifact)
+	require.True(t, ok)
+	_, err := spec.Validate(json.RawMessage(fmt.Sprintf(`{"artifact_id":%q}`, env.app.ID)))
+	require.Error(t, err, "scope_ref must be required in schema validation")
+	canonical, err := spec.Validate(json.RawMessage(fmt.Sprintf(`{"artifact_id":%q,"scope_ref":"brief-1"}`, env.app.ID)))
+	require.NoError(t, err)
+
+	ctx := withInternalToolExecutors(env.ctx, env.eng)
+	_, err = spec.Execute(ctx, InternalToolRequest{
+		EngagementID: "eng-1", ToolName: reaToolAnalyzeArtifact,
+		CanonicalArgs: string(canonical),
+	})
+	require.Error(t, err)
+	require.Equal(t, platform.CodeApprovalRequired, platform.Code(err))
+
+	_, err = spec.Execute(ctx, InternalToolRequest{
+		EngagementID: "eng-1", ToolName: reaToolAnalyzeArtifact,
+		CanonicalArgs: string(canonical), ApprovalID: "apr-missing",
+	})
+	require.Error(t, err)
+	require.Equal(t, platform.CodeTargetEvidenceScopeDenied, platform.Code(err))
+}
+
+func TestREAEvidenceImportOwnershipAndPersistence(t *testing.T) {
+	result := reaadapter.Result{Facts: []reaadapter.Fact{{
+		ID: "f-flag", Kind: "flag", Summary: "flag",
+		Value: "flag{evidence_import_owned}", EvidenceID: "rea-flag",
+	}}}
+	env := newREAJobTestEnv(t, result)
+	require.NoError(t, env.eng.handleREAAnalysis(env.ctx, REAAnalysisPayload{
+		EngagementID: "eng-1", AnalysisID: env.analysis.ID, ProviderID: env.provider.ID,
+		ArtifactID: env.app.ID, TargetKind: "mobile_android",
+	}))
+	evs, err := env.st.ListTargetEvidence(env.ctx, "eng-1")
+	require.NoError(t, err)
+	require.Len(t, evs, 1)
+	ev := evs[0]
+
+	// Cross-engagement local evidence row must be rejected.
+	now := env.now
+	require.NoError(t, env.st.CreateEngagement(env.ctx, domain.Engagement{
+		ID: "eng-2", Name: "other evidence engagement", Status: domain.EngagementActive,
+		ValidFrom: now.Add(-time.Hour), ValidTo: now.Add(time.Hour), CreatedAt: now, UpdatedAt: now,
+	}))
+	crossEv, err := env.ev.Capture(env.ctx, evidence.Capture{
+		EngagementID: "eng-2", ScopeRef: "scope-2", ApprovalID: "apr-2",
+		CaptureSource: "rea_static", Class: domain.SecretClassTargetEvidence,
+		Kind: domain.EvidenceKindFlag, Raw: []byte("flag{cross_engagement}"),
+	})
+	require.NoError(t, err)
+
+	analysis := domain.REAAnalysis{
+		ID: "an-import", EngagementID: "eng-1", ArtifactID: env.app.ID, ProviderID: env.provider.ID,
+		TargetKind: env.app.TargetKind, Status: domain.REAAnalysisQueued,
+		RequestJSON: "{}", CoverageJSON: "{}", CreatedAt: now, UpdatedAt: now,
+	}
+	require.NoError(t, env.st.CreateREAAnalysis(env.ctx, analysis))
+
+	ctx := withInternalToolExecutors(env.ctx, env.eng)
+	spec, ok := LookupInternalTool(reaToolEvidenceImport)
+	require.True(t, ok)
+	callImport := func(evidenceIDs ...string) (string, error) {
+		raw, marshalErr := json.Marshal(map[string]any{
+			"analysis_id": "an-import", "evidence_ids": evidenceIDs,
+		})
+		require.NoError(t, marshalErr)
+		res, execErr := spec.Execute(ctx, InternalToolRequest{
+			EngagementID: "eng-1", ToolName: reaToolEvidenceImport, CanonicalArgs: string(raw),
+		})
+		return res.Output, execErr
+	}
+
+	_, err = callImport(crossEv.ID)
+	require.Error(t, err)
+	require.Equal(t, platform.CodeTargetEvidenceScopeDenied, platform.Code(err))
+	got, err := env.st.GetREAAnalysis(env.ctx, "an-import")
+	require.NoError(t, err)
+	require.Empty(t, got.EvidenceIDs)
+
+	_, err = callImport("ev_missing_unknown")
+	require.Error(t, err)
+	require.Equal(t, platform.CodeTargetEvidenceMissing, platform.Code(err))
+
+	output, err := callImport(ev.ID)
+	require.NoError(t, err)
+	var parsed map[string]any
+	require.NoError(t, json.Unmarshal([]byte(output), &parsed))
+	require.Equal(t, "updated", parsed["status"])
+	require.Equal(t, false, parsed["verified"])
+	got, err = env.st.GetREAAnalysis(env.ctx, "an-import")
+	require.NoError(t, err)
+	require.Equal(t, []string{ev.ID}, got.EvidenceIDs)
+
+	output, err = callImport(ev.ID)
+	require.NoError(t, err)
+	require.NoError(t, json.Unmarshal([]byte(output), &parsed))
+	require.Equal(t, "unchanged", parsed["status"])
+	got, err = env.st.GetREAAnalysis(env.ctx, "an-import")
+	require.NoError(t, err)
+	require.Equal(t, []string{ev.ID}, got.EvidenceIDs)
 }
 
 func TestEffectiveRedactorIncludesVaultSecrets(t *testing.T) {

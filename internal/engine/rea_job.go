@@ -1295,9 +1295,13 @@ var reaJSONSensitiveKeys = map[string]struct{}{
 }
 
 var reaJSONSensitiveSuffixes = []string{
-	"token", "secret", "password", "passwd", "privatekey", "apikey", "accesskey",
-	"secretkey", "seedphrase", "mnemonic", "keystore", "passphrase", "credential",
-	"authorization", "cookie",
+	"password", "passwd", "pwd", "secret", "secretkey", "accesskey", "accesskeyid",
+	"accesstoken", "refreshtoken", "idtoken", "authtoken", "sessiontoken", "token",
+	"apikey", "xapikey", "privatekey", "privkey", "clientsecret", "awssecretaccesskey",
+	"awsaccesskeyid", "seedphrase", "seed", "mnemonic", "recoveryphrase", "keystore",
+	"cookie", "cookievalue", "setcookie", "credential", "credentials", "authorization",
+	"passcode", "masterkey", "keymaterial", "signingkey", "passphrase", "session",
+	"sessionid", "csrftoken", "xsrf", "jwt", "bearer", "pem", "flag",
 }
 
 func isREASensitiveJSONKey(key string) bool {

@@ -8,12 +8,14 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 
 	"pwnix/internal/agents"
 	"pwnix/internal/campaign"
 	"pwnix/internal/domain"
+	"pwnix/internal/evidence"
 	"pwnix/internal/intel"
 	"pwnix/internal/platform"
 	"pwnix/internal/policy"
@@ -30,7 +32,7 @@ const (
 )
 
 const (
-	reaAnalyzeArtifactSchema = `{"type":"object","additionalProperties":false,"required":["artifact_id"],"properties":{"artifact_id":{"type":"string","minLength":1,"maxLength":128},"target_kind":{"type":"string","enum":["mobile_android","mobile_ios","desktop_electron","desktop_native","game_iap"]},"scope_ref":{"type":"string","minLength":1,"maxLength":256}}}`
+	reaAnalyzeArtifactSchema = `{"type":"object","additionalProperties":false,"required":["artifact_id","scope_ref"],"properties":{"artifact_id":{"type":"string","minLength":1,"maxLength":128},"target_kind":{"type":"string","enum":["mobile_android","mobile_ios","desktop_electron","desktop_native","game_iap"]},"scope_ref":{"type":"string","minLength":1,"maxLength":256}}}`
 	reaQueryEvidenceSchema   = `{"type":"object","additionalProperties":false,"properties":{"analysis_id":{"type":"string","minLength":1,"maxLength":128},"evidence_id":{"type":"string","minLength":1,"maxLength":128},"limit":{"type":"integer","minimum":1,"maximum":100}}}`
 	reaCapabilitySchema      = `{"type":"object","additionalProperties":false,"properties":{"capability":{"type":"string","minLength":1,"maxLength":64}}}`
 	reaCoverageImportSchema  = `{"type":"object","additionalProperties":false,"required":["analysis_id"],"properties":{"analysis_id":{"type":"string","minLength":1,"maxLength":128},"hypotheses":{"type":"array","maxItems":50,"items":{"type":"object","additionalProperties":false,"required":["dedupe_key","title"],"properties":{"dedupe_key":{"type":"string","minLength":1,"maxLength":512},"title":{"type":"string","minLength":1,"maxLength":255}}}}}}`
@@ -40,7 +42,7 @@ const (
 type reaAnalyzeArtifactArgs struct {
 	ArtifactID string `json:"artifact_id"`
 	TargetKind string `json:"target_kind,omitempty"`
-	ScopeRef   string `json:"scope_ref,omitempty"`
+	ScopeRef   string `json:"scope_ref"`
 }
 
 type reaQueryEvidenceArgs struct {
@@ -144,15 +146,16 @@ func registerREAInternalTools() error {
 				if args.TargetKind != "" && !domain.AppTargetKind(args.TargetKind).Valid() {
 					return nil, platform.Errorf(platform.CodeUnsupportedTargetKind, "target kind %q is not supported", args.TargetKind)
 				}
-				if args.ScopeRef != "" {
-					scope := args.ScopeRef
-					if strings.TrimSpace(scope) != scope || len(scope) > 256 || strings.Contains(scope, "*") {
-						return nil, platform.Errorf(platform.CodeTargetEvidenceScopeDenied, "scope_ref binding is invalid")
-					}
-					for _, r := range scope {
-						if r < 0x20 || r == 0x7f {
-							return nil, platform.Errorf(platform.CodeTargetEvidenceScopeDenied, "scope_ref binding contains a control character")
-						}
+				if args.ScopeRef == "" {
+					return nil, platform.Errorf(platform.CodeTargetEvidenceScopeDenied, "scope_ref binding is required")
+				}
+				scope := args.ScopeRef
+				if strings.TrimSpace(scope) != scope || len(scope) > 256 || strings.Contains(scope, "*") || !utf8.ValidString(scope) {
+					return nil, platform.Errorf(platform.CodeTargetEvidenceScopeDenied, "scope_ref binding is invalid")
+				}
+				for _, r := range scope {
+					if r < 0x20 || r == 0x7f {
+						return nil, platform.Errorf(platform.CodeTargetEvidenceScopeDenied, "scope_ref binding contains a control character")
 					}
 				}
 				return canonicalREAToolArgs(args)
@@ -265,7 +268,7 @@ func registerREAInternalTools() error {
 		},
 		{
 			Name:        reaToolEvidenceImport,
-			Description: "Bind existing bounded REA evidence IDs to an analysis summary (metadata only; never captures raw proof and never writes verified status).",
+			Description: "Bind owned target evidence IDs to an analysis row (bounded metadata update only; never captures raw proof and never writes verified status).",
 			Roles:       []string{agents.RoleREAAnalyst},
 			Schema:      json.RawMessage(reaEvidenceImportSchema),
 			PolicyMeta: func(json.RawMessage) (policy.ToolMeta, error) {
@@ -329,6 +332,12 @@ func executeREAAnalyzeArtifactTool(ctx context.Context, req InternalToolRequest)
 	if err := validateREAToolID("artifact_id", args.ArtifactID); err != nil {
 		return InternalToolResult{}, err
 	}
+	if args.ScopeRef == "" {
+		return InternalToolResult{}, platform.Errorf(platform.CodeTargetEvidenceScopeDenied, "scope_ref binding is required")
+	}
+	if strings.TrimSpace(req.ApprovalID) == "" || strings.TrimSpace(req.ApprovalID) != req.ApprovalID {
+		return InternalToolResult{}, platform.NewError(platform.CodeApprovalRequired, "rea_analyze_artifact requires an approved rea_static invocation")
+	}
 	app, err := eng.Store.GetAppArtifact(ctx, args.ArtifactID)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
@@ -349,6 +358,24 @@ func executeREAAnalyzeArtifactTool(ctx context.Context, req InternalToolRequest)
 	if domain.AppTargetKind(targetKind) != app.TargetKind {
 		return InternalToolResult{}, platform.Errorf(platform.CodeAppArtifactInvalid, "artifact target kind %s does not match %s", app.TargetKind, targetKind)
 	}
+	// Validate the full approval/scope/artifact/run/node binding up front so a
+	// deterministic later capture failure is rejected before creating the
+	// analysis row or enqueueing the job.
+	binder := &evidence.ScopeCaptureBinder{Store: eng.Store, Now: eng.now}
+	if bindErr := binder.ValidateCaptureBinding(ctx, evidence.Capture{
+		EngagementID:  req.EngagementID,
+		RunID:         req.RunID,
+		NodeID:        req.NodeID,
+		ArtifactID:    app.ID,
+		CaptureSource: reaAnalysisCaptureSource,
+		ScopeRef:      args.ScopeRef,
+		ApprovalID:    req.ApprovalID,
+		Class:         domain.SecretClassTargetEvidence,
+		Kind:          domain.EvidenceKindOther,
+		Raw:           []byte("rea_static_binding_validation"),
+	}); bindErr != nil {
+		return InternalToolResult{}, bindErr
+	}
 	provider, err := eng.resolveREAProvider(ctx, REAAnalysisPayload{}, &domain.REAAnalysis{ProviderID: ""})
 	if err != nil {
 		return InternalToolResult{}, err
@@ -357,12 +384,11 @@ func executeREAAnalyzeArtifactTool(ctx context.Context, req InternalToolRequest)
 		return InternalToolResult{}, platform.NewError(platform.CodeREAProviderUnavailable, "REA adapter is not configured")
 	}
 	now := eng.now()
-	requestParams := map[string]any{"run_id": req.RunID, "node_id": req.NodeID}
-	if strings.TrimSpace(args.ScopeRef) != "" {
-		requestParams["scope_ref"] = args.ScopeRef
-	}
-	if strings.TrimSpace(req.ApprovalID) != "" {
-		requestParams["approval_id"] = req.ApprovalID
+	requestParams := map[string]any{
+		"run_id":      req.RunID,
+		"node_id":     req.NodeID,
+		"scope_ref":   args.ScopeRef,
+		"approval_id": req.ApprovalID,
 	}
 	requestJSON, err := json.Marshal(requestParams)
 	if err != nil {
@@ -594,22 +620,54 @@ func executeREAEvidenceImportTool(ctx context.Context, req InternalToolRequest) 
 	if analysis.EngagementID != req.EngagementID {
 		return InternalToolResult{}, platform.Errorf(platform.CodeScopeDenied, "rea analysis %q belongs to another engagement", analysis.ID)
 	}
-	refs := append([]string(nil), analysis.EvidenceIDs...)
-	for _, id := range args.EvidenceIDs {
-		if _, err := eng.Store.GetTargetEvidence(ctx, id); err == nil {
-			refs = append(refs, id)
+	refs := make([]string, 0, len(analysis.EvidenceIDs)+len(args.EvidenceIDs))
+	seen := make(map[string]struct{}, len(analysis.EvidenceIDs)+len(args.EvidenceIDs))
+	for _, id := range analysis.EvidenceIDs {
+		if _, dup := seen[id]; dup {
 			continue
 		}
-		// External REA evidence refs may not be local target evidence rows;
-		// they are accepted as bounded opaque IDs only, never raw values.
+		seen[id] = struct{}{}
 		refs = append(refs, id)
 	}
+	for _, id := range args.EvidenceIDs {
+		if strings.TrimSpace(id) != id || id == "" {
+			return InternalToolResult{}, platform.Errorf(platform.CodeTargetEvidenceMissing, "evidence id is invalid")
+		}
+		if _, exists := seen[id]; exists {
+			continue
+		}
+		ev, getErr := eng.Store.GetTargetEvidence(ctx, id)
+		if getErr != nil {
+			if errors.Is(getErr, store.ErrNotFound) {
+				return InternalToolResult{}, platform.Errorf(platform.CodeTargetEvidenceMissing, "target evidence %q was not found", id)
+			}
+			return InternalToolResult{}, getErr
+		}
+		if ev.EngagementID != analysis.EngagementID {
+			return InternalToolResult{}, platform.Errorf(platform.CodeTargetEvidenceScopeDenied, "target evidence %q belongs to another engagement", id)
+		}
+		if len(refs) >= reaAnalysisMaxEvidenceIDs {
+			return InternalToolResult{}, platform.Errorf(platform.CodeTargetEvidenceTooLarge, "analysis evidence_ids exceed %d entries", reaAnalysisMaxEvidenceIDs)
+		}
+		seen[id] = struct{}{}
+		refs = append(refs, id)
+	}
+	status := "unchanged"
+	if len(refs) != len(analysis.EvidenceIDs) {
+		updated := *analysis
+		updated.EvidenceIDs = refs
+		if err := eng.Store.UpdateREAAnalysis(ctx, updated); err != nil {
+			return InternalToolResult{}, err
+		}
+		status = "updated"
+	}
 	out, err := json.Marshal(map[string]any{
-		"analysis_id":  analysis.ID,
-		"status":       "recorded",
-		"evidence_ids": refs,
-		"raw_evidence": "masked",
-		"verified":     false,
+		"analysis_id":    analysis.ID,
+		"status":         status,
+		"evidence_ids":   refs,
+		"evidence_count": len(refs),
+		"raw_evidence":   "masked",
+		"verified":       false,
 	})
 	if err != nil {
 		return InternalToolResult{}, err

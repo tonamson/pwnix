@@ -115,11 +115,13 @@ func (b *ScopeCaptureBinder) ValidateCaptureBinding(ctx context.Context, c Captu
 			return scopeBindErr("approval %q is bound to run %q", c.ApprovalID, apr.RunID)
 		}
 	}
-	if strings.TrimSpace(apr.NodeID) != "" && strings.TrimSpace(c.NodeID) != "" && apr.NodeID != c.NodeID {
-		return scopeBindErr("approval %q is bound to node %q", c.ApprovalID, apr.NodeID)
+	if strings.TrimSpace(apr.NodeID) != "" {
+		if strings.TrimSpace(c.NodeID) == "" || apr.NodeID != c.NodeID {
+			return scopeBindErr("approval %q is bound to node %q", c.ApprovalID, apr.NodeID)
+		}
 	}
 	if !approvalTargetsREAStatic(apr, c) {
-		return scopeBindErr("approval %q is not a rea_static approval for artifact %q", c.ApprovalID, c.ArtifactID)
+		return scopeBindErr("approval %q is not a bound rea_static approval for artifact %q scope %q", c.ApprovalID, c.ArtifactID, c.ScopeRef)
 	}
 	_ = run
 	return nil
@@ -147,26 +149,21 @@ func (b *ScopeCaptureBinder) scopeRefBelongsToEngagement(ctx context.Context, en
 	if brief.EngagementID != engagementID {
 		return false, nil
 	}
-	switch brief.Status {
-	case domain.CampaignBriefProposed, domain.CampaignBriefApproved:
-		return true, nil
-	default:
+	// Only an approved campaign brief is a valid scope binding; proposed or
+	// superseded briefs must fail closed.
+	if brief.Status != domain.CampaignBriefApproved {
 		return false, nil
 	}
+	return true, nil
 }
 
 func approvalTargetsREAStatic(apr *domain.Approval, c Capture) bool {
-	if apr == nil {
-		return false
-	}
-	kind := apr.ApprovalKind
-	if kind != domain.ApprovalKindToolInvocation {
+	if apr == nil || apr.ApprovalKind != domain.ApprovalKindToolInvocation {
 		return false
 	}
 	proposedRaw := strings.TrimSpace(apr.ProposedActionJSON)
 	if proposedRaw == "" || proposedRaw == "{}" || proposedRaw == "null" {
-		desc := strings.ToLower(apr.Description)
-		return strings.Contains(desc, "rea_static") || strings.Contains(desc, "rea_analyze_artifact") || strings.Contains(desc, "rea analysis")
+		return false
 	}
 	var proposed map[string]any
 	dec := json.NewDecoder(strings.NewReader(proposedRaw))
@@ -176,42 +173,67 @@ func approvalTargetsREAStatic(apr *domain.Approval, c Capture) bool {
 	}
 	identifying := false
 	for _, field := range []string{"tool", "action", "approval_class", "approvalClass", "action_class", "actionClass"} {
-		raw, ok := proposed[field].(string)
-		if !ok || strings.TrimSpace(raw) == "" {
+		raw, exists := proposed[field]
+		if !exists {
 			continue
 		}
+		value, ok := raw.(string)
+		if !ok || strings.TrimSpace(value) == "" {
+			return false
+		}
 		identifying = true
-		switch strings.ToLower(strings.TrimSpace(raw)) {
+		switch strings.ToLower(strings.TrimSpace(value)) {
 		case "rea_static", "rea_analyze_artifact", "rea_analysis":
 		default:
 			return false
 		}
 	}
-	for _, field := range []string{"scope_ref", "scopeRef"} {
-		if raw, ok := proposed[field].(string); ok && strings.TrimSpace(raw) != "" && raw != c.ScopeRef {
-			return false
-		}
-	}
-	if !approvalArtifactMatches(proposed, c.ArtifactID) {
+	if !identifying {
 		return false
 	}
-	if args, ok := proposed["args"].(map[string]any); ok {
-		if !approvalArtifactMatches(args, c.ArtifactID) {
+	var args map[string]any
+	if rawArgs, exists := proposed["args"]; exists {
+		parsed, ok := rawArgs.(map[string]any)
+		if !ok || parsed == nil {
 			return false
 		}
+		args = parsed
 	}
-	if !identifying {
-		desc := strings.ToLower(apr.Description)
-		return strings.Contains(desc, "rea_static") || strings.Contains(desc, "rea_analyze_artifact") || strings.Contains(desc, "rea analysis")
+	artifactFields := []string{"artifact_id", "artifactID", "app_artifact_id", "appArtifactID"}
+	artifactFound, artifactOK := approvalFieldsMatch(proposed, artifactFields, c.ArtifactID)
+	if args != nil {
+		found, ok := approvalFieldsMatch(args, artifactFields, c.ArtifactID)
+		artifactFound = artifactFound || found
+		artifactOK = artifactOK && ok
 	}
-	return true
+	if !artifactFound || !artifactOK {
+		return false
+	}
+	scopeFields := []string{"scope_ref", "scopeRef"}
+	scopeFound, scopeOK := approvalFieldsMatch(proposed, scopeFields, c.ScopeRef)
+	if args != nil {
+		found, ok := approvalFieldsMatch(args, scopeFields, c.ScopeRef)
+		scopeFound = scopeFound || found
+		scopeOK = scopeOK && ok
+	}
+	return scopeFound && scopeOK
 }
 
-func approvalArtifactMatches(m map[string]any, artifactID string) bool {
-	for _, field := range []string{"artifact_id", "artifactID", "app_artifact_id", "appArtifactID"} {
-		if raw, ok := m[field].(string); ok && strings.TrimSpace(raw) != "" && raw != artifactID {
-			return false
+func approvalFieldsMatch(m map[string]any, fields []string, want string) (found bool, ok bool) {
+	ok = true
+	for _, field := range fields {
+		raw, exists := m[field]
+		if !exists {
+			continue
+		}
+		value, isString := raw.(string)
+		if !isString || strings.TrimSpace(value) == "" {
+			return true, false
+		}
+		found = true
+		if value != want {
+			return true, false
 		}
 	}
-	return true
+	return found, ok
 }

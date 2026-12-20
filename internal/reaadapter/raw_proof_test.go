@@ -89,6 +89,34 @@ func TestImportEvidenceRawProofBoundsAndDedupe(t *testing.T) {
 	require.Equal(t, platform.CodeREAEvidenceTooLarge, platform.Code(err))
 }
 
+func TestImportEvidenceSuffixedSensitiveKeys(t *testing.T) {
+	raw := []byte(`{
+		"userSigningKey": "opaqueUserSigningKeySentinel",
+		"userRecoveryPhrase": "opaqueUserRecoveryPhraseSentinel",
+		"userKeystore": "opaqueUserKeystoreSentinel",
+		"userPasscode": "opaqueUserPasscodeSentinel",
+		"userMasterKey": "opaqueUserMasterKeySentinel",
+		"userKeyMaterial": "opaqueUserKeyMaterialSentinel",
+		"facts": [{"id":"f-1","kind":"permission","summary":"uses INTERNET","evidence_id":"rea-1"}],
+		"evidence_ids": ["rea-1"]
+	}`)
+	result, err := ImportEvidence(raw, ImportOptions{AnalysisID: "an-suffixed-keys"})
+	require.NoError(t, err)
+	values := map[string]bool{}
+	for _, rp := range result.RawProofs {
+		values[rp.Value] = true
+		require.True(t, rp.RedactedInSummary)
+	}
+	for _, want := range []string{
+		"opaqueUserSigningKeySentinel", "opaqueUserRecoveryPhraseSentinel",
+		"opaqueUserKeystoreSentinel", "opaqueUserPasscodeSentinel",
+		"opaqueUserMasterKeySentinel", "opaqueUserKeyMaterialSentinel",
+	} {
+		require.True(t, values[want], "missing suffixed sensitive raw proof %q", want)
+		require.NotContains(t, string(result.EvidenceJSON), want)
+	}
+}
+
 func TestCLIAdapterPopulatesRawProofsWithoutLeakingSummary(t *testing.T) {
 	raw := []byte(`{
 		"facts": [

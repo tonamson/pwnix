@@ -166,6 +166,116 @@ func TestScopeCaptureBinderValidation(t *testing.T) {
 	require.Empty(t, evidenceBlobFiles(t, env.dir))
 }
 
+func TestScopeCaptureBinderStrictApprovalBindings(t *testing.T) {
+	env := newEvidenceTestEnv(t)
+	appID, scopeID, approvalID, runID := seedBinderFixtures(t, env)
+	binder := NewScopeCaptureBinder(env.records)
+	binder.Now = func() time.Time { return env.clock }
+	base := Capture{
+		EngagementID: "eng-1", RunID: runID, NodeID: "node-1", ArtifactID: appID,
+		CaptureSource: "rea_static", ScopeRef: scopeID, ApprovalID: approvalID,
+		Class: domain.SecretClassTargetEvidence, Kind: domain.EvidenceKindFlag, Raw: []byte("flag{binder}"),
+	}
+	createApproval := func(id, proposal, nodeID, description string) string {
+		t.Helper()
+		require.NoError(t, env.records.CreateApproval(context.Background(), domain.Approval{
+			ID: id, EngagementID: "eng-1", ApprovalKind: domain.ApprovalKindToolInvocation,
+			RunID: runID, NodeID: nodeID, Risk: "medium", Description: description,
+			ProposedActionJSON: proposal, Status: domain.ApprovalApproved,
+			RequestedAt: env.clock, ExpiresAt: env.clock.Add(time.Hour), DecidedAt: env.clock,
+		}))
+		return id
+	}
+	argsProposal := func(artifactID, scope string) string {
+		return `{"tool":"rea_analyze_artifact","approval_class":"rea_static","args":{"artifact_id":"` + artifactID + `","scope_ref":"` + scope + `"}}`
+	}
+
+	t.Run("approval node binding requires capture node", func(t *testing.T) {
+		id := createApproval("apr-node-bound", argsProposal(appID, scopeID), "node-bound", "rea_static")
+		c := base
+		c.ApprovalID = id
+		c.NodeID = ""
+		err := binder.ValidateCaptureBinding(context.Background(), c)
+		require.Equal(t, platform.CodeTargetEvidenceScopeDenied, platform.Code(err))
+		c.NodeID = "node-other"
+		err = binder.ValidateCaptureBinding(context.Background(), c)
+		require.Equal(t, platform.CodeTargetEvidenceScopeDenied, platform.Code(err))
+		c.NodeID = "node-bound"
+		require.NoError(t, binder.ValidateCaptureBinding(context.Background(), c))
+	})
+
+	t.Run("args scope_ref and artifact_id must match", func(t *testing.T) {
+		id := createApproval("apr-args-mismatch", argsProposal(appID, "scope-other"), "", "rea_static")
+		c := base
+		c.ApprovalID = id
+		err := binder.ValidateCaptureBinding(context.Background(), c)
+		require.Equal(t, platform.CodeTargetEvidenceScopeDenied, platform.Code(err))
+
+		id = createApproval("apr-args-artifact-mismatch", argsProposal("app-other", scopeID), "", "rea_static")
+		c.ApprovalID = id
+		err = binder.ValidateCaptureBinding(context.Background(), c)
+		require.Equal(t, platform.CodeTargetEvidenceScopeDenied, platform.Code(err))
+
+		id = createApproval("apr-args-match", argsProposal(appID, scopeID), "", "rea_static")
+		c.ApprovalID = id
+		require.NoError(t, binder.ValidateCaptureBinding(context.Background(), c))
+	})
+
+	t.Run("approval requires artifact binding", func(t *testing.T) {
+		id := createApproval("apr-no-artifact",
+			`{"tool":"rea_analyze_artifact","approval_class":"rea_static","args":{"scope_ref":"`+scopeID+`"}}`, "", "rea_static")
+		c := base
+		c.ApprovalID = id
+		err := binder.ValidateCaptureBinding(context.Background(), c)
+		require.Equal(t, platform.CodeTargetEvidenceScopeDenied, platform.Code(err))
+
+		id = createApproval("apr-no-artifact-top",
+			`{"approval_class":"rea_static","scope_ref":"`+scopeID+`"}`, "", "rea_static")
+		c.ApprovalID = id
+		err = binder.ValidateCaptureBinding(context.Background(), c)
+		require.Equal(t, platform.CodeTargetEvidenceScopeDenied, platform.Code(err))
+	})
+
+	t.Run("empty proposal description fallback rejected", func(t *testing.T) {
+		for _, id := range []string{
+			createApproval("apr-empty-proposal", "{}", "", "rea_static artifact analysis for "+appID),
+			createApproval("apr-blank-proposal", "", "", "rea_analyze_artifact "+scopeID),
+		} {
+			c := base
+			c.ApprovalID = id
+			err := binder.ValidateCaptureBinding(context.Background(), c)
+			require.Equal(t, platform.CodeTargetEvidenceScopeDenied, platform.Code(err))
+		}
+	})
+
+	t.Run("only approved campaign brief is valid scope binding", func(t *testing.T) {
+		now := env.clock
+		mkBrief := func(id string, version int, status domain.CampaignBriefStatus) {
+			t.Helper()
+			require.NoError(t, env.records.CreateCampaignBrief(context.Background(), domain.CampaignBrief{
+				ID: id, EngagementID: "eng-1", Version: version, Status: status,
+				BriefJSON: "{}", ScopeJSON: "[]", ImpactGoalsJSON: "[]",
+				TargetSnapshotHash: "sha256:" + strings.Repeat("a", 64),
+				ContentHash:        "sha256:" + strings.Repeat("b", 64),
+				CreatedBy:          "owner", ApprovedBy: "owner", ApprovedAt: now, CreatedAt: now,
+			}))
+		}
+		mkBrief("brief-proposed", 1, domain.CampaignBriefProposed)
+		mkBrief("brief-approved", 2, domain.CampaignBriefApproved)
+		id := createApproval("apr-brief", argsProposal(appID, "brief-proposed"), "", "rea_static")
+		c := base
+		c.ApprovalID = id
+		c.ScopeRef = "brief-proposed"
+		err := binder.ValidateCaptureBinding(context.Background(), c)
+		require.Equal(t, platform.CodeTargetEvidenceScopeDenied, platform.Code(err))
+
+		id = createApproval("apr-brief-approved", argsProposal(appID, "brief-approved"), "", "rea_static")
+		c.ApprovalID = id
+		c.ScopeRef = "brief-approved"
+		require.NoError(t, binder.ValidateCaptureBinding(context.Background(), c))
+	})
+}
+
 func TestDeleteCaptureRollsBackUncommittedEvidence(t *testing.T) {
 	env := newEvidenceTestEnv(t)
 	ev := mustCaptureEvidence(t, env, "eng-1", domain.SecretClassTargetEvidence, domain.EvidenceKindFlag, []byte("flag{rollback}"))

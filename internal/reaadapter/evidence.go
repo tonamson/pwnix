@@ -323,11 +323,13 @@ var sensitiveKeyExact = map[string]struct{}{
 }
 
 var sensitiveKeySuffixes = []string{
-	"password", "passwd", "secret", "secretkey", "accesskey", "accesskeyid",
+	"password", "passwd", "pwd", "secret", "secretkey", "accesskey", "accesskeyid",
 	"accesstoken", "refreshtoken", "idtoken", "authtoken", "sessiontoken", "token",
-	"apikey", "xapikey", "privatekey", "clientsecret", "awssecretaccesskey",
-	"awsaccesskeyid", "seedphrase", "mnemonic", "cookie", "credential", "authorization",
-	"passcode", "masterkey", "keymaterial", "passphrase",
+	"apikey", "xapikey", "privatekey", "privkey", "clientsecret", "awssecretaccesskey",
+	"awsaccesskeyid", "seedphrase", "seed", "mnemonic", "recoveryphrase", "keystore",
+	"cookie", "cookievalue", "setcookie", "credential", "credentials", "authorization",
+	"passcode", "masterkey", "keymaterial", "signingkey", "passphrase", "session",
+	"sessionid", "csrftoken", "xsrf", "jwt", "bearer", "pem", "flag",
 }
 
 func isSensitiveKey(key string) bool {
