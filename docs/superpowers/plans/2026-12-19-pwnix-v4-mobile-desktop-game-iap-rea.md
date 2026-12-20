@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Status: IN PROGRESS — Tasks 1–4 merged.** Task 1 baseline/contract gate (`1a144d0`, reviewer APPROVED). Task 2 migration `00025_v4_mobile_desktop.sql`, domain/store and canonical platform errors merged at `aa3a5c5` plus review-fix commit `641bf7c` (reviewer APPROVED after fix loop: V4-only target evidence kinds, validated-artifact binding with FK, REAProvider pin validation fail-closed, creation/terminal state invariants; `go test ./internal/domain ./internal/store ./internal/platform ./internal/v4contract -count=1` PASS). Task 3 pinned REA adapter/lazy image merged at `94b8dcb` plus fix commits `cbd4366` + `e21f5c6` (reviewer APPROVED after two fix loops: real REA 7.1.0 complete-delivery CLI/MCP fail-closed/real evidence schema/redaction/CDP validation/provenance-label image verification + pinned procps + full analyze smoke/dind live skip honest; additive dind ImageMetadata deviation; `go test ./internal/reaadapter ./internal/sandbox ./internal/toolcatalog ./internal/dind -count=1` PASS). Task 4 app artifacts/targets/lazy profiles merged at `8e4b83d` plus fix commit `5e738a5` (reviewer APPROVED after fix loop: atomic validated ingest, detached cleanup, duplicate backing validation, streaming artifacts.PutReader + store.CreateValidatedAppArtifact deviations; `go test ./internal/platformapp ./internal/store ./internal/domain ./internal/artifacts -count=1` PASS). Tasks 5–16 remaining (Task 5 pending review, not merged; implementation exists on a worktree branch).
+**Status: IN PROGRESS — Tasks 1–8 merged & reviewer-APPROVED.** Task 1 baseline/contract gate `1a144d0` (reviewer APPROVED; `internal/v4contract` + baseline report). Task 2 migration `00025_v4_mobile_desktop.sql`, domain/store + `internal/platform` merged `aa3a5c5` + fix `641bf7c` (reviewer APPROVED after fix loop). Task 3 pinned REA adapter/lazy image merged `94b8dcb` + fixes `cbd4366`/`e21f5c6` (reviewer APPROVED after two fix loops: real REA 7.1.0 CLI/MCP/evidence schema, provenance labels, pinned procps). Task 4 app artifacts/targets/lazy profiles merged `8e4b83d` + fix `5e738a5` (reviewer APPROVED after fix loop: atomic ingest, streaming PutReader, detached cleanup, duplicate backing validation). Task 5 encrypted target evidence/scoped exemption merged `088a0bb` + fixes `e0efcaa`/`8a3c620` (reviewer APPROVED after fix loops: exact operator-secret spans, forbidden-first exemptor, symlink-safe blobs, transactional custody/audit/purge). Task 6 REA analyst runtime/engine job merged `a8c2f7d` + fixes `5292e18`/`e9fbed6` (reviewer APPROVED after fix loops: raw-proof side channel, strict ScopeCaptureBinder approval/scope/node/artifact + approved briefs, sensitive-key fail-closed summary, captured ID priority, registered REA tools/deny specs, pwnixw/pwnixd wiring, redactor merge, dedupe-before-cap, partial rollback/idempotency). Task 7 Android dynamic profiles merged `fae0194` + fixes `195ef46`/`b731bbc` (reviewer APPROVED after 3 fix loops: executor mobile preflight/device/package/capability/serial/endpoint binding, raw static staging, embedded golden Frida scripts + test APK, image RequiredLabels, max-bytes/action wrappers, lab-v4-android compose, pinned adb skip + IAP sku). Task 8 desktop tools merged `dd5b267` + fix `834d18f` (reviewer APPROVED: raw_input_path staging end-to-end, desktop parsers, /work/input path validation, CDP pre-resolve loopback, capability/DesktopLab preflight, verified tarball install; additive Task 6/7 conflicts resolved). Tasks 9–16 remaining (Task 9 in flight); host Go/Node gates used truthfully; latest migration `00025_v4_mobile_desktop.sql` → next free `00026`; live dind/Android/desktop/MITM gates truthful skips; `RACE_SKIP` no gotool-race.
 
 **Goal:** Deliver phase C: pinned REA static analysis with a dedicated `rea_analyst` role, lazy mobile/Android/desktop/MITM/UI tool tiers, a game/IAP lab fixture, server/API-first impact proof, authorized target evidence capture with scoped raw-evidence exemption, and V3 coverage/lab/trigger/Telegram integration.
 
@@ -274,7 +274,7 @@ func (a *AppendixSource) Build(ctx context.Context, engagementID string, ids []s
 Errors: `target_evidence_scope_denied`, `target_evidence_too_large`, `operator_secret_detected`, `target_evidence_missing`, `target_evidence_unauthorized`, `target_evidence_redaction_failed`, `target_evidence_purge_refused`, `evidence_proof_required`.
 
 **Steps:**
-- [ ] 1. Write failing tests: `TestCaptureRawPrivateKeyRoundTrip` (PEM/seed/keystore/flag raw streamed by `OpenRaw`; plaintext absent from DB; ciphertext hash set); `TestOperatorSecretRejected` (exact operator sentinel => `operator_secret_detected`, no blob); `TestTargetShapedKeyAllowed` (AWS/JWT/PEM shapes inside authorized target are target evidence, not operator secrets); `TestExemptorScoped` (target proof survives report text; operator sentinel redacted; other engagement/evidence ID not exempt); `TestPurgeRemovesCiphertextKeepsAudit`; `TestAppendixIncludesRawProofAndCustody`; `TestCaptureRequiresBinding` (`target_evidence_scope_denied`); `TestProvider/LabSeedClassification`.
+- [x] 1. Write failing tests: `TestCaptureRawPrivateKeyRoundTrip` (PEM/seed/keystore/flag raw streamed by `OpenRaw`; plaintext absent from DB; ciphertext hash set); `TestOperatorSecretRejected` (exact operator sentinel => `operator_secret_detected`, no blob); `TestTargetShapedKeyAllowed` (AWS/JWT/PEM shapes inside authorized target are target evidence, not operator secrets); `TestExemptorScoped` (target proof survives report text; operator sentinel redacted; other engagement/evidence ID not exempt); `TestPurgeRemovesCiphertextKeepsAudit`; `TestAppendixIncludesRawProofAndCustody`; `TestCaptureRequiresBinding` (`target_evidence_scope_denied`); `TestProvider/LabSeedClassification`.
 
 ```go
 func TestCaptureRawPrivateKeyRoundTrip(t *testing.T) {
@@ -293,10 +293,10 @@ func TestExemptorScoped(t *testing.T) {
     require.Contains(t, report, "BEGIN PRIVATE KEY")
 }
 ```
-- [ ] 2. Run: `docker compose run --rm gotool go test ./internal/evidence -count=1` — expected FAIL.
-- [ ] 3. Implement AES-256-GCM encrypted blobs (0700/0600), plaintext/ciphertext SHA-256, metadata-only DB, custody transitions, access audit, scoped exemption registry (no wildcard/global bypass), raw reader with actor audit, report appendix with raw values + hashes/custody, retention/purge. Base redactor runs first for operator sentinels; target evidence is added to the exemptor after capture only.
-- [ ] 4. Verify: `docker compose run --rm gotool go test ./internal/evidence ./internal/store -count=1`; full gates; inspect DB/log fixtures for plaintext absence.
-- [ ] 5. Commit: `git add internal/evidence && git commit -m "feat(v4): add encrypted target evidence and scoped exemption"`
+- [x] 2. Run: `docker compose run --rm gotool go test ./internal/evidence -count=1` — expected FAIL.
+- [x] 3. Implement AES-256-GCM encrypted blobs (0700/0600), plaintext/ciphertext SHA-256, metadata-only DB, custody transitions, access audit, scoped exemption registry (no wildcard/global bypass), raw reader with actor audit, report appendix with raw values + hashes/custody, retention/purge. Base redactor runs first for operator sentinels; target evidence is added to the exemptor after capture only.
+- [x] 4. Verify: `docker compose run --rm gotool go test ./internal/evidence ./internal/store -count=1`; full gates; inspect DB/log fixtures for plaintext absence.
+- [x] 5. Commit: `git add internal/evidence && git commit -m "feat(v4): add encrypted target evidence and scoped exemption"`
 
 ---
 
@@ -317,7 +317,7 @@ func (e *Engine) handleREAAnalysis(ctx context.Context, payload REAAnalysisPaylo
 Allowed tools: `rea_analyze_artifact`, `rea_query_evidence`, `app_capability_status`; denied: exploit/shell/live/payment/evidence-capture tools. Capture belongs to `exploit`/`verifier` with approval.
 
 **Steps:**
-- [ ] 1. Write failing tests: `TestREAAnalystRoleRegistered` (enum/model/skill list); `TestREAAnalystDeniedLiveTools`; `TestREAAnalysisJobCapturesEvidence` (fake adapter returns PEM/token; evidence ID exists; analysis status completed); `TestREAAnalysisProviderUnavailable` (no provider => `rea_provider_unavailable`, analysis failed/skipped, no fake facts); `TestREAAnalystNeverPromotesFinding`; `TestREASkillContainsBoundaries` (mobile/desktop/IAP/evidence/untrusted/no-live keywords).
+- [x] 1. Write failing tests: `TestREAAnalystRoleRegistered` (enum/model/skill list); `TestREAAnalystDeniedLiveTools`; `TestREAAnalysisJobCapturesEvidence` (fake adapter returns PEM/token; evidence ID exists; analysis status completed); `TestREAAnalysisProviderUnavailable` (no provider => `rea_provider_unavailable`, analysis failed/skipped, no fake facts); `TestREAAnalystNeverPromotesFinding`; `TestREASkillContainsBoundaries` (mobile/desktop/IAP/evidence/untrusted/no-live keywords).
 
 ```go
 func TestREAAnalysisJobCapturesEvidence(t *testing.T) {
@@ -334,10 +334,10 @@ func TestREAAnalystDeniedLiveTools(t *testing.T) {
     require.False(t, eng.ToolAllowed(RoleREAAnalyst, "frida_action"))
 }
 ```
-- [ ] 2. Run: `docker compose run --rm gotool go test ./internal/agents ./internal/engine -run 'TestREA' -count=1` — expected FAIL.
-- [ ] 3. Reuse the V3 role/skill and loader; add only V4 adapter/evidence doctrine to `rea_analyst.md`, verify planner enum/model routing, and implement engine job dispatch, adapter call, bounded evidence import, target proof capture, coverage hypothesis rows (`untested` only), analysis status and error mapping. The role never calls exploit/verifier or writes verified status.
-- [ ] 4. Verify: `docker compose run --rm gotool go test ./internal/agents ./internal/engine ./internal/toolcatalog -run 'TestREA' -count=1`; full gates.
-- [ ] 5. Commit: `git add internal/agents/skills/rea_analyst.md internal/engine internal/toolcatalog && git commit -m "feat(v4): wire REA analyst adapter runtime and engine job"`
+- [x] 2. Run: `docker compose run --rm gotool go test ./internal/agents ./internal/engine -run 'TestREA' -count=1` — expected FAIL.
+- [x] 3. Reuse the V3 role/skill and loader; add only V4 adapter/evidence doctrine to `rea_analyst.md`, verify planner enum/model routing, and implement engine job dispatch, adapter call, bounded evidence import, target proof capture, coverage hypothesis rows (`untested` only), analysis status and error mapping. The role never calls exploit/verifier or writes verified status.
+- [x] 4. Verify: `docker compose run --rm gotool go test ./internal/agents ./internal/engine ./internal/toolcatalog -run 'TestREA' -count=1`; full gates.
+- [x] 5. Commit: `git add internal/agents/skills/rea_analyst.md internal/engine internal/toolcatalog && git commit -m "feat(v4): wire REA analyst adapter runtime and engine job"`
 
 ---
 
@@ -364,7 +364,7 @@ func ScriptSource(id FridaScript) (string, bool) // embedded, license-audited
 Manifest fields: `name`, `pack`, `class` (`passive|active|intrusive`), `image`, `input_schema`, `risk`, `network_mode`, `allowed_roles`, `required_capabilities`, `action_classes`, `sandbox_limits`, `license`, `version`, `checksum`.
 
 **Steps:**
-- [ ] 1. Write failing tests: `TestADBActionFixedArgv` (no shell/`;`/arbitrary path; only allowlisted actions); `TestFridaScriptCatalog` (six IDs, source hash, license note, no arbitrary script); `TestObjectionCatalog` (fixed actions, GPL-3.0 note, no arbitrary command); `TestAndroidCapabilitySkip` (no device => `android_device_unavailable`/`capability_skip`); `TestAndroidManifestSchema` (`apk_static`/`adb_action`/`frida_action`/`objection_action`/`android_ui_action` parse and lazy images); `TestAndroidNoPrivilegedDefault` (compose profile has no privileged true).
+- [x] 1. Write failing tests: `TestADBActionFixedArgv` (no shell/`;`/arbitrary path; only allowlisted actions); `TestFridaScriptCatalog` (six IDs, source hash, license note, no arbitrary script); `TestObjectionCatalog` (fixed actions, GPL-3.0 note, no arbitrary command); `TestAndroidCapabilitySkip` (no device => `android_device_unavailable`/`capability_skip`); `TestAndroidManifestSchema` (`apk_static`/`adb_action`/`frida_action`/`objection_action`/`android_ui_action` parse and lazy images); `TestAndroidNoPrivilegedDefault` (compose profile has no privileged true).
 
 ```go
 func TestADBActionFixedArgv(t *testing.T) {
@@ -379,10 +379,10 @@ func TestAndroidCapabilitySkip(t *testing.T) {
     require.Equal(t, "android_device_unavailable", platform.Code(err))
 }
 ```
-- [ ] 2. Run: `docker compose run --rm gotool go test ./internal/mobiletools ./internal/toolcatalog ./internal/sandbox -run 'TestAndroid|TestADB|TestFrida' -count=1` — expected FAIL.
-- [ ] 3. Implement pinned Android tools image (platform-tools, aapt2, apktool, JADX, Frida 17.31.1 tools, tshark, Python uiautomator2, Node/Appium/Maestro only in mobile-lab), fixed action argv, Frida scripts (Java/ObjC/IL2CPP) with license audit, fixed UI flows, manifests including `objection_action` fixed actions (`env_info|activity_list|ssl_pinning_bypass|root_detection_bypass`, GPL-3.0 internal-only), lazy image registration. `adb_action`/`frida_action` require `mobile_dynamic` approval and an authorized `mobile_devices` row. No device wipe/contacts/SMS/call log; target evidence needed for the stated impact is captured through Task 5.
-- [ ] 4. Verify: `docker compose run --rm gotool go test ./internal/mobiletools ./internal/toolcatalog ./internal/sandbox -count=1`; `docker compose run --rm --env PWNIX_V4_ANDROID_LIVE=1 --env PWNIX_V4_ANDROID_ENDPOINT --env PWNIX_V4_ANDROID_SERIAL --env PWNIX_V4_ANDROID_PACKAGE gotool go test ./internal/mobiletools -run TestAndroidLiveSmoke -count=1` (gated; exact skip if no device).
-- [ ] 5. Commit: `git add internal/mobiletools internal/sandbox docker/android-tools.Dockerfile docker/mobile-lab.Dockerfile internal/toolcatalog/manifests && git commit -m "feat(v4): add lazy Android dynamic tool profiles"`
+- [x] 2. Run: `docker compose run --rm gotool go test ./internal/mobiletools ./internal/toolcatalog ./internal/sandbox -run 'TestAndroid|TestADB|TestFrida' -count=1` — expected FAIL.
+- [x] 3. Implement pinned Android tools image (platform-tools, aapt2, apktool, JADX, Frida 17.31.1 tools, tshark, Python uiautomator2, Node/Appium/Maestro only in mobile-lab), fixed action argv, Frida scripts (Java/ObjC/IL2CPP) with license audit, fixed UI flows, manifests including `objection_action` fixed actions (`env_info|activity_list|ssl_pinning_bypass|root_detection_bypass`, GPL-3.0 internal-only), lazy image registration. `adb_action`/`frida_action` require `mobile_dynamic` approval and an authorized `mobile_devices` row. No device wipe/contacts/SMS/call log; target evidence needed for the stated impact is captured through Task 5.
+- [x] 4. Verify: `docker compose run --rm gotool go test ./internal/mobiletools ./internal/toolcatalog ./internal/sandbox -count=1`; `docker compose run --rm --env PWNIX_V4_ANDROID_LIVE=1 --env PWNIX_V4_ANDROID_ENDPOINT --env PWNIX_V4_ANDROID_SERIAL --env PWNIX_V4_ANDROID_PACKAGE gotool go test ./internal/mobiletools -run TestAndroidLiveSmoke -count=1` (gated; exact skip if no device).
+- [x] 5. Commit: `git add internal/mobiletools internal/sandbox docker/android-tools.Dockerfile docker/mobile-lab.Dockerfile internal/toolcatalog/manifests && git commit -m "feat(v4): add lazy Android dynamic tool profiles"`
 
 ---
 
@@ -403,7 +403,7 @@ type CDPReport struct { Targets []string; Pages []Page; Limitations []string }
 Errors: `desktop_lab_unavailable`, `qemu_unavailable`, `wine_unavailable`, `capability_skip`, `unsupported_target_kind`.
 
 **Steps:**
-- [ ] 1. Write failing tests: `TestInspectASARNoExecution` (fixture ASAR lists files, no Node/Electron launch); `TestCDPLoopbackOnly` (non-loopback => `desktop_lab_unavailable`); `TestDesktopManifestSchema`; `TestQEMUWineCapabilitySkip` (fake unavailable => skip reason, not pass); `TestDesktopNativeProviderFallback`.
+- [x] 1. Write failing tests: `TestInspectASARNoExecution` (fixture ASAR lists files, no Node/Electron launch); `TestCDPLoopbackOnly` (non-loopback => `desktop_lab_unavailable`); `TestDesktopManifestSchema`; `TestQEMUWineCapabilitySkip` (fake unavailable => skip reason, not pass); `TestDesktopNativeProviderFallback`.
 
 ```go
 func TestInspectASARNoExecution(t *testing.T) {
@@ -417,10 +417,10 @@ func TestCDPLoopbackOnly(t *testing.T) {
     require.Equal(t, "desktop_lab_unavailable", platform.Code(err))
 }
 ```
-- [ ] 2. Run: `docker compose run --rm gotool go test ./internal/desktoptools ./internal/toolcatalog ./internal/sandbox -run 'TestDesktop|TestASAR|TestCDP' -count=1` — expected FAIL.
-- [ ] 3. Implement pinned desktop image (Node 24.22.1, `@electron/asar`, Playwright Chromium? reuse browser image; no host execution), ASAR safe listing, loopback CDP probe through Playwright, native provider dispatch via REA, QEMU/Wine capability probes, manifests and lazy image. Windows/macOS limits are explicit capability rows.
-- [ ] 4. Verify: `docker compose run --rm gotool go test ./internal/desktoptools ./internal/toolcatalog ./internal/sandbox -count=1`; gated `PWNIX_V4_DESKTOP_LIVE=1` fixture; full gates.
-- [ ] 5. Commit: `git add internal/desktoptools internal/sandbox docker/desktop-tools.Dockerfile internal/toolcatalog/manifests && git commit -m "feat(v4): add desktop Electron and native tool profiles"`
+- [x] 2. Run: `docker compose run --rm gotool go test ./internal/desktoptools ./internal/toolcatalog ./internal/sandbox -run 'TestDesktop|TestASAR|TestCDP' -count=1` — expected FAIL.
+- [x] 3. Implement pinned desktop image (Node 24.22.1, `@electron/asar`, Playwright Chromium? reuse browser image; no host execution), ASAR safe listing, loopback CDP probe through Playwright, native provider dispatch via REA, QEMU/Wine capability probes, manifests and lazy image. Windows/macOS limits are explicit capability rows.
+- [x] 4. Verify: `docker compose run --rm gotool go test ./internal/desktoptools ./internal/toolcatalog ./internal/sandbox -count=1`; gated `PWNIX_V4_DESKTOP_LIVE=1` fixture; full gates.
+- [x] 5. Commit: `git add internal/desktoptools internal/sandbox docker/desktop-tools.Dockerfile internal/toolcatalog/manifests && git commit -m "feat(v4): add desktop Electron and native tool profiles"`
 
 ---
 
