@@ -41,7 +41,7 @@
 | `internal/engine/chain_analysis.go` | `chain_analysis` experiment node handler: strict input, graph search, candidate persistence via `verify.ChainService.ProposeChain`, dedupe, caps, events |
 | `internal/agents/{agents,planner,worker,verifier,reporter}.go` | Gadget-chain prompt guidance + chain proposal support |
 | `internal/api/notifications.go`, `chains.go` | Settings Notifications CRUD/test/deliveries + chains endpoints (approval consume on verify) |
-| `cmd/rtw/main.go`, `internal/config/config.go` | Wire notifier/channel store/job/chain service/approval dependency; `PWNIX_PUBLIC_BASE_URL` optional |
+| `cmd/pwnixw/main.go`, `internal/config/config.go` | Wire notifier/channel store/job/chain service/approval dependency; `PWNIX_PUBLIC_BASE_URL` optional |
 | `web/app/[locale]/settings/notifications/page.tsx`, `web/components/NotificationsClient.tsx`, `web/components/ChainList.tsx`, `web/components/ChainGraph.tsx`, `web/messages/en.json`, `web/messages/vi.json` | Settings→Notifications UI + chain list/graph display; EN/VI independent keys; static export query params |
 | `web/tests/notifications-ui.test.mjs`, `web/tests/chain-graph.test.mjs`, `web/tests/i18n.test.mjs`, `web/e2e/notifications.spec.ts`, `web/e2e/chain-graph.spec.ts` | UI/i18n tests + Playwright browser verification |
 | `internal/notify/e2e_test.go` | Fake Telegram + finding/chain flow e2e |
@@ -211,7 +211,7 @@ func TestProposeChainDedupesMemberSet(t *testing.T) { /* propose (f1,f2) twice a
 
 **Files:**
 - Create: `internal/chaingraph/graph.go`, `internal/chaingraph/prereq.go`, `internal/chaingraph/search.go`, `internal/chaingraph/graph_test.go`, `internal/chaingraph/search_test.go`, `internal/chaingraph/testdata/search_graph.json`, `internal/chaingraph/testdata/isolation_graph.json`, `internal/engine/chain_analysis.go`, `internal/engine/chain_analysis_test.go`
-- Modify: `internal/verify/chains.go` only if an additive dedupe helper is needed (never a second chain service), `internal/engine/engine.go` only for the experiment-kind registration hook (no migration), `cmd/rtw/main.go` in Task 9 wiring
+- Modify: `internal/verify/chains.go` only if an additive dedupe helper is needed (never a second chain service), `internal/engine/engine.go` only for the experiment-kind registration hook (no migration), `cmd/pwnixw/main.go` in Task 9 wiring
 - Test: `internal/chaingraph/graph_test.go`, `internal/chaingraph/search_test.go`, `internal/engine/chain_analysis_test.go`
 
 **Interfaces:**
@@ -283,7 +283,7 @@ func TestChainAnalysisExperimentPersistsCandidatesOnly(t *testing.T) {
 
 **Files:**
 - Create: `internal/api/notifications.go`, `internal/api/chains.go`, tests `internal/api/notifications_test.go`, `internal/api/chains_test.go`
-- Modify: `internal/api/server.go` routes, `internal/api/approvals.go` only if response fields needed (U1 Task 14 already owns shared approvals; U8 must not add approval tables/routes), `cmd/rtd/main.go` deps add `Notify *notify.Service`, `Approvals *approval.Service` (already wired by U1 Task 15; verify), `Chains *verify.ChainService`; wire service in rtd (store + sealer + redactor) and expose to API.
+- Modify: `internal/api/server.go` routes, `internal/api/approvals.go` only if response fields needed (U1 Task 14 already owns shared approvals; U8 must not add approval tables/routes), `cmd/pwnixd/main.go` deps add `Notify *notify.Service`, `Approvals *approval.Service` (already wired by U1 Task 15; verify), `Chains *verify.ChainService`; wire service in rtd (store + sealer + redactor) and expose to API.
 
 **Interfaces:**
 - API routes:
@@ -302,7 +302,7 @@ func TestChainAnalysisExperimentPersistsCandidatesOnly(t *testing.T) {
 - [ ] **Step 3: Implement** handlers/routes/deps/audit events/shared approval consume; never log token; sanitize errors.
 - [ ] **Step 4: Run tests/vet/gofmt in Docker.**
   - Verify: `docker compose run --rm gotool go test ./internal/api -count=1 && docker compose run --rm gotool go test ./... -count=1 && docker compose run --rm gotool go vet ./... && docker compose run --rm gotool gofmt -l .`
-- [ ] **Step 5: Commit:** `git add internal/api cmd/rtd/main.go && git commit -m "feat(v2): add notification settings and finding chain APIs with shared approvals"`
+- [ ] **Step 5: Commit:** `git add internal/api cmd/pwnixd/main.go && git commit -m "feat(v2): add notification settings and finding chain APIs with shared approvals"`
 
 ---
 
@@ -336,7 +336,7 @@ func TestChainAnalysisExperimentPersistsCandidatesOnly(t *testing.T) {
 ### Task 9: Wiring, docs, end-to-end tests (fake Telegram + chain flow with shared approvals)
 
 **Files:**
-- Modify: `cmd/rtw/main.go`, `internal/config/config.go`, `internal/config/config_test.go` (optional `PWNIX_PUBLIC_BASE_URL`; `PWNIX_TELEGRAM_API_BASE` test-only override; notifier config defaults)
+- Modify: `cmd/pwnixw/main.go`, `internal/config/config.go`, `internal/config/config_test.go` (optional `PWNIX_PUBLIC_BASE_URL`; `PWNIX_TELEGRAM_API_BASE` test-only override; notifier config defaults)
 - Create: `internal/notify/e2e_test.go`
 - Create: `docs/guides/notifications-and-gadget-chains.md` (BotFather setup, chat id retrieval, Settings UI/API, security notes, severity filter, chain model/workflow incl shared approval/verification policy and U6 coverage checklist, troubleshooting)
 
@@ -351,7 +351,7 @@ func TestChainAnalysisExperimentPersistsCandidatesOnly(t *testing.T) {
   - `docker compose run --rm gotool go test ./... -count=1 && docker compose run --rm gotool go vet ./... && docker compose run --rm gotool gofmt -l .`
   - If Task 8 UI files changed in this task: `docker compose run --rm web npm test` and build cleanup rule; otherwise no web change.
 - [ ] **Step 4: Confirm no forbidden/generated files are staged:** `git status --short` shows only intended source/config/docs files.
-- [ ] **Step 5: Commit:** `git add cmd/rtw/main.go internal/config/config.go internal/config/config_test.go internal/notify/e2e_test.go docs/guides/notifications-and-gadget-chains.md && git commit -m "feat(v2): wire notifications and chains end-to-end with docs"`
+- [ ] **Step 5: Commit:** `git add cmd/pwnixw/main.go internal/config/config.go internal/config/config_test.go internal/notify/e2e_test.go docs/guides/notifications-and-gadget-chains.md && git commit -m "feat(v2): wire notifications and chains end-to-end with docs"`
 
 ---
 

@@ -32,7 +32,7 @@ Binding design decisions for M2/M3: `docs/superpowers/specs/2026-12-17-pwnix-m2-
 
 - Brief (already extracted): `.superpowers/sdd/2026-12-17-pwnix-m3-engine-ui/task-7-brief.md`
 - Plan section: `docs/superpowers/plans/2026-12-17-pwnix-m3-engine-ui.md` Task 7.
-- Current `cmd/rtw/main.go` already does M2 provisioning:
+- Current `cmd/pwnixw/main.go` already does M2 provisioning:
   - loads config/logging/store/master.key;
   - creates `dind.Client` (`dind.New(cfg.DockerHost, nil)`);
   - `sandbox.NewManager(engine, cfg.AssetsDir)`, `EnsureImages`, random guard admin token, `EnsureGuard`, `rtguard.NewAdminClient` + `Health`.
@@ -54,7 +54,7 @@ Binding design decisions for M2/M3: `docs/superpowers/specs/2026-12-17-pwnix-m2-
     `PWNIX_LAB_SUBNET=172.32.42.0/24 PWNIX_LAB_IP=172.32.42.10` for stack/lab commands on this machine.
 - Validation contract (read addendum section 3): configure local OpenAI-compatible provider profile, active engagement + scope `172.32.42.10` port 3000, risk_based policy, temporary high rate rule, post Supervisor chat goal `http://172.32.42.10:3000`, auto-approve pending approvals via API polling, wait for completion, independently reproduce findings, write honest report `docs/superpowers/reports/2026-12-17-llm-validation-report.md`.
 - User's local LLM provider: base URL `http://localhost:20128/v1` from host or `http://host.docker.internal:20128/v1` from containers; model id `cmd/deepseek/deepseek-v4.1-flash`; API key was supplied by user in chat and **must not be committed/logged** - ask the user for it or use an env var/ignored local file.
-- Planned tooling: `cmd/rtval/main.go` (Go CLI run via `docker compose run --rm gotool go run ./cmd/rtval`) + `scripts/llm-validation.sh`; never print the key.
+- Planned tooling: `cmd/pwnixval/main.go` (Go CLI run via `docker compose run --rm gotool go run ./cmd/pwnixval`) + `scripts/llm-validation.sh`; never print the key.
 
 ## 4. Critical working-tree notices
 
@@ -84,20 +84,20 @@ M2 (`internal/`):
 - `scope`: URL/IP/CIDR/wildcard/domain/port/exclude matcher; URL path normalization/traversal fix; fail-closed.
 - `policy`: risk_based/strict evaluation matrix.
 - `ratelimit`: shared token buckets, rule precedence, concurrency, per-run quota, DNS bucket, atomic Update.
-- `toolcatalog`: embedded manifests `http_fetch`, `poc_runner` (strict JSON Schema via jsonschema/v5, fixed argv builders); `cmd/rt-fetch`.
+- `toolcatalog`: embedded manifests `http_fetch`, `poc_runner` (strict JSON Schema via jsonschema/v5, fixed argv builders); `cmd/pwnix-fetch`.
 - `dind`: raw Docker Engine REST client (no host socket); `sandbox`: image builds in dind, guard provisioning, hardened ephemeral tool containers (anonymous writable `/work` volume with read-only rootfs, log caps), engagement internal network + proxy URL, admin bind IP isolation.
-- `rtguard` + `cmd/rtguard`: HTTP/CONNECT proxy, scope/IP guard, rate limiter, audit ring, admin API; `AdminClient`.
+- `rtguard` + `cmd/pwnixguard`: HTTP/CONNECT proxy, scope/IP guard, rate limiter, audit ring, admin API; `AdminClient`.
 - `artifacts` (content-addressed untrusted artifact store + snippet sanitizer), `toolexec` (scope/policy/approval hash + expiry + atomic single-use claim + sandbox execution + parsing/artifact persistence).
 - `api` M2 routes (engagements, scope, policy, rate limits, approvals sweep/decide, tools, artifacts), UI functional pages Engagements/RateLimits/Approvals; `rtd` wiring.
 - `compose.yaml` lab service + scripts as above.
-- `docker/rtw.Dockerfile` builds/copies `rtw`, `rtguard`, `rt-fetch` assets; `docker/rtguard.Dockerfile`.
+- `docker/pwnixw.Dockerfile` builds/copies `rtw`, `rtguard`, `rt-fetch` assets; `docker/pwnixguard.Dockerfile`.
 
 M3 Tasks 1-6:
 - Migration `00003_m3.sql` (+ `00004_m3_run_lease.sql`) and store for runs, nodes, edges, events hash chain, supervisor threads/messages, agent threads/messages, case items, checkpoints, graph snapshots, usage-run sum, run leases.
 - `gateway`: provider call loop with retry/Retry-After cap/backoff+jitter, tool-call/text aggregation, usage estimation incl tool content, SQLite `usage_records` persistence (incl cancellation/partial stream), `RetryAfter` added to `providers.HTTPError`.
 - `agents`: `Set` with `CallContext` (profile/creds/model per call), strict JSON parsing, nonce-wrapped untrusted content (`WrapUntrusted`), Planner, Worker tool loop (approval pending, denied, OnMessage incremental callback), Reporter, Supervisor with internal orchestration tools.
 - `engine`: durable run lifecycle, DAG scheduler (edge `FromNode` prerequisite -> `ToNode` dependent), plan materialization, serial node execution, kill-switch cancellation watcher, pause/resume/stop, budget checks with `budget_exceeded`, approval pause/resume with stored agent messages, run lease ownership + heartbeat, transactional store helpers, supervisor turn handling (engagement-scoped internal tools), `StoreRouter` profile routing/decryption, job dispatch.
-- `api` M3: supervisor thread/message routes + SSE, runs create/list/get/control, nodes/edges/graph/snapshots/case-items/report, run events SSE (Last-Event-ID/after_seq), approvals decision triggers best-effort resume; `cmd/rtd` lightweight engine wiring for API control; graceful SSE shutdown.
+- `api` M3: supervisor thread/message routes + SSE, runs create/list/get/control, nodes/edges/graph/snapshots/case-items/report, run events SSE (Last-Event-ID/after_seq), approvals decision triggers best-effort resume; `cmd/pwnixd` lightweight engine wiring for API control; graceful SSE shutdown.
 - Web M3 functional UI: `web/lib/{types,sse,api,token}.ts`, `SupervisorChat`, `GraphView`, `RunView`, `ApprovalList`, `RunsClient`, `/runs` page, integrated into Engagements detail; EN/VI parity and static export build green.
 
 ## 7. Known deferred minors / follow-ups (from ledgers)

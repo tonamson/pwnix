@@ -7,7 +7,7 @@ LLM: provider profile `localhost` lưu mã hoá trong DB SQLite (`id 058c2fd2-c9
 
 ## 1. Kết quả tổng quan
 
-**PASS có caveat:** một run LLM-driven hoàn chỉnh đã chạy tự động từ Supervisor chat → Planner → workers → Verifier → Reporter, không cần can thiệp thủ công ngoài vòng auto-approval có audit của `scripts/llm-validation.sh`/`cmd/rtval`. Run `completed` với 5 findings/nhiều observation được tạo, trong đó **các finding chính đã được operator tự reproduce độc lập bằng curl** (kể cả SQL injection và null-byte allow-list bypass mà report LLM bỏ sót).
+**PASS có caveat:** một run LLM-driven hoàn chỉnh đã chạy tự động từ Supervisor chat → Planner → workers → Verifier → Reporter, không cần can thiệp thủ công ngoài vòng auto-approval có audit của `scripts/llm-validation.sh`/`cmd/pwnixval`. Run `completed` với 5 findings/nhiều observation được tạo, trong đó **các finding chính đã được operator tự reproduce độc lập bằng curl** (kể cả SQL injection và null-byte allow-list bypass mà report LLM bỏ sót).
 
 | Mục | Giá trị |
 |---|---|

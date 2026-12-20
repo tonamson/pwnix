@@ -1,7 +1,7 @@
 # Training Data Pipeline (V2 U7)
 
 This guide covers trajectory capture, the encrypted artifact/blob layout, reward
-labels, dataset export (`cmd/rtexport`), knowledge-lake ingestion, provider
+labels, dataset export (`cmd/pwnixexport`), knowledge-lake ingestion, provider
 format probing, the RL lab resetter, teacher (DeepSeek V4.1 Flash) setup, and
 the external student training/evaluation workflow.
 
@@ -207,7 +207,7 @@ certification evidence:
 
 ## 3. Dataset formats (schema v1)
 
-`cmd/rtexport` flags: `-out PATH`, `-format sft|dpo|rl|raw`, `-since RFC3339`,
+`cmd/pwnixexport` flags: `-out PATH`, `-format sft|dpo|rl|raw`, `-since RFC3339`,
 `-until RFC3339`, `-engagement ID`, `-profile web|apt_internal|cloud|research`,
 `-source run,supervisor,assistant` (comma list, default all),
 `-min-reward N`, `-split train|val|test|all`, `-schema-version v1`.
@@ -439,7 +439,7 @@ Use the pinned local OWASP Top 10 validation lab (see
    `http://172.31.240.10:3000`). Every planner/worker/reporter/curator gateway
    attempt is captured; verify `llm_calls` rows, reasoning blobs, trajectory
    steps, rewards and events (`trajectory_captured`, `trajectory_rewarded`).
-4. Export in Docker: `docker compose run --rm gotool go run ./cmd/rtexport`
+4. Export in Docker: `docker compose run --rm gotool go run ./cmd/pwnixexport`
    (or build `rtexport` and run in the container) with
    `-out lab-owasp-sft -format sft -profile web`, then inspect manifest hash,
    row count, splits and absence of secrets; repeat for `dpo`/`rl`/`raw`.

@@ -43,9 +43,9 @@
 | `internal/backup/{format.go,manifest.go,archive.go,create.go,verify.go,restore.go,drill.go,*_test.go}`, `internal/store/backup.go` (+test) | Encrypted `.rtbak` archive format, manifest/hash validation, DB snapshot, read-only restore schema/event/key validation, restore staging/swap, drill |
 | `cmd/rtbackup/main.go` (+test) | `create`, `verify`, `restore`, `drill`, `retention`, `help` CLI with passphrase-file/stdin handling and sanitized `--json` output |
 | `internal/domain/retention.go`, `internal/retention/{policy.go,service.go,*_test.go}`, `internal/store/retention.go` | Retention policy defaults/validation, reference registry covering all artifact-referencing tables + U7 dataset blobs, safe artifact/backup/log/KB/report pruning, preview/apply report, chained audit event per apply |
-| `internal/api/retention.go` (+test), `internal/engine/retention_job.go` (+test), `internal/config/config.go`, `cmd/rtw/main.go` | Retention settings GET/PUT, run enqueue, `retention` queue job, periodic scheduler env |
+| `internal/api/retention.go` (+test), `internal/engine/retention_job.go` (+test), `internal/config/config.go`, `cmd/pwnixw/main.go` | Retention settings GET/PUT, run enqueue, `retention` queue job, periodic scheduler env |
 | `internal/store/metrics.go` (+test), `internal/metrics/{service.go,fs.go,disk_linux.go,disk_other.go,*_test.go}`, `internal/api/metrics.go` (+test) | Operational health snapshot: runs/jobs/workers/approvals/usage/KB/curator/events/storage/security + U4 reports/PoC, U5 research/fuzz/OAST/benchmark, U7 capture/dataset/knowledge, U8 notifications/chains, M6 L3, M7 cloud/lab counters |
-| `internal/api/server.go`, `cmd/rtd/main.go` | Wire new routes and metrics/retention enqueuer dependencies |
+| `internal/api/server.go`, `cmd/pwnixd/main.go` | Wire new routes and metrics/retention enqueuer dependencies |
 | `web/app/[locale]/system/page.tsx`, `web/app/[locale]/settings/retention/page.tsx`, `web/components/{SystemMetricsClient,RetentionClient}.tsx`, `web/components/Sidebar.tsx`, `web/app/[locale]/settings/layout.tsx`, `web/lib/{api.ts,apiPaths.mjs,apiPaths.d.mts,types.ts,metrics.mjs,metrics.d.mts}`, `web/messages/{en,vi}.json`, `web/tests/*` | System health dashboard + retention settings UI, EN/VI, typed API, node tests, Playwright/browser verification evidence |
 | `scripts/{verify-image-pins.sh,repro-build-check.sh,resolve-image-pins.sh,rt-backup.sh,soak-suite.sh,security-scan.sh,run-certification.sh}`, `scripts/rt-docker.sh`, `internal/backup/scripts_contract_test.go` | Docker-only verification/operations/certification scripts + script contract tests |
 | `internal/{store,queue,engine,ratelimit,api,intel,scope,backup,retention,metrics,hardening}/u6_*_test.go` / `soak_*_test.go` | Soak/chaos/security matrix tests |
@@ -56,7 +56,7 @@
 ### Task 1: Digest pinning audit + reproducible build verification
 
 **Files:**
-- Modify: `docker/gotool.Dockerfile`, `docker/rtd.Dockerfile`, `docker/rtw.Dockerfile`, `docker/rtguard.Dockerfile`, `docker/rtnet.Dockerfile`, `docker/intel-tools.Dockerfile`, and EVERY `docker/*.Dockerfile` present at execution (M2b `intel-tools`; M6 `apt-tools`, `web2-tools`, optional `browser-tools`, `oast`, `data-pack`; M7 `cloud-tools`, `lab-tools`, `lab-wine-runner`; U1/U2/U3 runtime/QEMU/tool/service/cloud/scoutsuite/phase3 images present), `compose.yaml`, `scripts/lab-smoke.sh`.
+- Modify: `docker/gotool.Dockerfile`, `docker/pwnixd.Dockerfile`, `docker/pwnixw.Dockerfile`, `docker/pwnixguard.Dockerfile`, `docker/pwnixnet.Dockerfile`, `docker/intel-tools.Dockerfile`, and EVERY `docker/*.Dockerfile` present at execution (M2b `intel-tools`; M6 `apt-tools`, `web2-tools`, optional `browser-tools`, `oast`, `data-pack`; M7 `cloud-tools`, `lab-tools`, `lab-wine-runner`; U1/U2/U3 runtime/QEMU/tool/service/cloud/scoutsuite/phase3 images present), `compose.yaml`, `scripts/lab-smoke.sh`.
 - Modify every embedded Dockerfile/base-image constant across `internal/sandbox/*.go` present at execution: `manager.go` (`guardDockerfile`, `sandboxDockerfile`, base image refs, `rtnet` embedded asset), `inteltools.go` (`intelToolsDockerfile`, `intelToolsBaseImageRef`), and when present `apttools.go`, `web2tools.go`, `oastimage.go`, `datapack.go`, `toolimages.go`, `cloudtools.go`, `labtools.go`, `phasetools.go`, plus any embedded Dockerfile/base constant under `internal/runtime/*.go` (`qemu`, etc.). Add `bash=<verified-version>` (determine exact package version from the pinned base at execution; never guess) to `docker/gotool.Dockerfile` for in-container shell syntax checks; pin all apk packages added to Dockerfiles to exact verified versions or document the limitation in the pin manifest.
 - Create: `internal/hardening/pins.go` (pin manifest data: expected external images → verified digests, embedded Dockerfile constant registry, canonical local tool image list with verified build/skip entries), `internal/hardening/pins_test.go`, `scripts/verify-image-pins.sh`, `scripts/resolve-image-pins.sh`, `scripts/repro-build-check.sh`.
 - Update affected tests in `internal/sandbox/manager_test.go` and `internal/sandbox/*_test.go` that assert exact `FROM alpine:3.22` raw strings or embedded Dockerfile equality.
@@ -112,7 +112,7 @@ git commit -m "feat(v2-u6): pin container images and add build verification"
 
 **Files:**
 - Create: `internal/backup/{format.go,manifest.go,archive.go,create.go,verify.go,restore.go,drill.go,create_test.go,archive_test.go,restore_test.go,drill_test.go}`, `internal/store/backup.go` (concrete helpers: `SnapshotDB(ctx, destPath) error` using `VACUUM INTO` + integrity check; `ExpectedSchemaVersion() int64` from embedded migrations list; `ValidateRestoredDB(ctx, dbPath, masterKey []byte) (RestoreValidation, error)` opening SQLite read-only `mode=ro` with no migrations and validating `PRAGMA integrity_check`, `goose_db_version` max version equal to expected, required core tables, event hash chain, and decryption of sealed secrets via restored master key), `internal/store/backup_test.go`, `cmd/rtbackup/main.go`, `cmd/rtbackup/main_test.go`.
-- Modify: `docker/rtd.Dockerfile`, `docker/rtw.Dockerfile` (build and copy `/out/rtbackup` to `/usr/local/bin/rtbackup`; keep non-root user 65532 and pinned base/keypath; run as same user).
+- Modify: `docker/pwnixd.Dockerfile`, `docker/pwnixw.Dockerfile` (build and copy `/out/rtbackup` to `/usr/local/bin/rtbackup`; keep non-root user 65532 and pinned base/keypath; run as same user).
 
 **Interfaces:**
 - `backup.Options{DataDir, OutPath, BackupDir, Passphrase []byte, KDFIterations int, IncludeLogs bool, Now func() time.Time}`; `backup.Create(ctx, opts) (Manifest, error)`.
@@ -154,7 +154,7 @@ docker compose run --rm --no-deps --entrypoint rtbackup rtd drill --help
 
 **Step 5: Commit:**
 ```bash
-git add internal/backup internal/store/backup.go internal/store/backup_test.go cmd/rtbackup docker/rtd.Dockerfile docker/rtw.Dockerfile
+git add internal/backup internal/store/backup.go internal/store/backup_test.go cmd/rtbackup docker/pwnixd.Dockerfile docker/pwnixw.Dockerfile
 git commit -m "feat(v2-u6): add encrypted backup, restore and drill"
 ```
 
@@ -164,7 +164,7 @@ git commit -m "feat(v2-u6): add encrypted backup, restore and drill"
 
 **Files:**
 - Create: `internal/domain/retention.go`, `internal/retention/{policy.go,service.go,service_test.go}`, `internal/store/retention.go` (includes artifact-reference registry and safe reference-checked deletion helpers; no migration), `internal/api/retention.go`, `internal/api/retention_test.go`, `internal/engine/retention_job.go`, `internal/engine/retention_job_test.go`.
-- Modify: `internal/config/config.go` (+tests), `cmd/rtw/main.go`, `internal/api/server.go`, `cmd/rtd/main.go` (wire enqueuer), `internal/engine/jobs.go` (job kind + enqueue), `internal/store/artifacts.go` (add reference-checked delete helper that consults the retention reference registry), `cmd/rtbackup/main.go` (+ retention subcommand).
+- Modify: `internal/config/config.go` (+tests), `cmd/pwnixw/main.go`, `internal/api/server.go`, `cmd/pwnixd/main.go` (wire enqueuer), `internal/engine/jobs.go` (job kind + enqueue), `internal/store/artifacts.go` (add reference-checked delete helper that consults the retention reference registry), `cmd/rtbackup/main.go` (+ retention subcommand).
 
 **Interfaces:**
 - `domain.RetentionPolicy` JSON fields with defaults: `artifacts_orphan_days`=30 (0 disables), `backup_keep_count`=7 (0 disables count-based prune), `backup_max_age_days`=30 (0 disables age-based prune), `logs_max_age_days`=30 (0 disables rotated-log age prune), `kb_pending_days`=0 (disabled), `report_days`=0 (disabled), `schedule_enabled`=true; response adds `updated_at`, `updated_by`, `last_run` (JSON `null` before first run, else sanitized summary). Strict validation: non-negative integers, upper bounds (e.g., days ≤3650, keep_count ≤100), reject unknown fields; settings stored under generic `settings` keys `retention_policy` and `retention_last_run`.
@@ -210,7 +210,7 @@ docker compose build rtd rtw
 
 **Step 5: Commit:**
 ```bash
-git add internal/domain/retention.go internal/retention internal/store/retention.go internal/store/artifacts.go internal/api/retention.go internal/api/retention_test.go internal/api/server.go internal/engine/retention_job.go internal/engine/retention_job_test.go internal/engine/jobs.go internal/config/config.go internal/config/config_test.go cmd/rtw/main.go cmd/rtd/main.go cmd/rtbackup
+git add internal/domain/retention.go internal/retention internal/store/retention.go internal/store/artifacts.go internal/api/retention.go internal/api/retention_test.go internal/api/server.go internal/engine/retention_job.go internal/engine/retention_job_test.go internal/engine/jobs.go internal/config/config.go internal/config/config_test.go cmd/pwnixw/main.go cmd/pwnixd/main.go cmd/rtbackup
 git commit -m "feat(v2-u6): add backup retention policy and safe cleanup"
 ```
 
@@ -220,7 +220,7 @@ git commit -m "feat(v2-u6): add backup retention policy and safe cleanup"
 
 **Files:**
 - Create: `internal/store/metrics.go`, `internal/store/metrics_test.go`, `internal/metrics/{service.go,fs.go,disk_linux.go,disk_other.go,service_test.go,fs_test.go}`, `internal/api/metrics.go`, `internal/api/metrics_test.go`.
-- Modify: `internal/api/server.go`, `cmd/rtd/main.go`.
+- Modify: `internal/api/server.go`, `cmd/pwnixd/main.go`.
 
 **Interfaces:**
 - `store.OperationalCounts(ctx, now) (OperationalCounts, error)` queries all roadmap tables (M1–M7 + U1–U5/U7/U8); at start it verifies required phase tables exist via `sqlite_master` and returns sanitized `ErrMetricsSchemaMissing` (no fabricated zeros) if a required table is absent. Counters:
@@ -259,7 +259,7 @@ docker compose run --rm gotool go test ./internal/store ./internal/metrics ./int
 
 **Step 5: Commit:**
 ```bash
-git add internal/store/metrics.go internal/store/metrics_test.go internal/metrics internal/api/metrics.go internal/api/metrics_test.go internal/api/server.go cmd/rtd/main.go
+git add internal/store/metrics.go internal/store/metrics_test.go internal/metrics internal/api/metrics.go internal/api/metrics_test.go internal/api/server.go cmd/pwnixd/main.go
 git commit -m "feat(v2-u6): add operational health metrics API"
 ```
 
@@ -313,7 +313,7 @@ git commit -m "feat(v2-u6): add system metrics dashboard and retention settings 
 
 **Files:**
 - Create: `scripts/rt-backup.sh`, `internal/backup/scripts_contract_test.go` (reads `scripts/rt-backup.sh`/`scripts/rt-docker.sh` and asserts strict mode, passphrase stdin only, no passphrase in argv/env, archive-name validation, listed subcommands/help text).
-- Modify: `scripts/rt-docker.sh` (add `rotate-token`, `metrics` helper, `certify` dispatcher added in Task 9; keep existing commands behavior), `compose.yaml` only if needed for `rtbackup` wiring (keep profiles; no new default services; `scan` service added in Task 8), `docker/rtd.Dockerfile`/`rtw.Dockerfile` only if needed (already have `rtbackup`; ensure non-root can write `/data/backups` created under `/data`; `rtbackup` creates dirs 0700).
+- Modify: `scripts/rt-docker.sh` (add `rotate-token`, `metrics` helper, `certify` dispatcher added in Task 9; keep existing commands behavior), `compose.yaml` only if needed for `rtbackup` wiring (keep profiles; no new default services; `scan` service added in Task 8), `docker/pwnixd.Dockerfile`/`rtw.Dockerfile` only if needed (already have `rtbackup`; ensure non-root can write `/data/backups` created under `/data`; `rtbackup` creates dirs 0700).
 
 **Interfaces:**
 - `scripts/rt-backup.sh <command> [args]` (Docker-only, `set -euo pipefail`, `COMPOSE_PROJECT_NAME=pwnix` pinned, no secret in argv/logs):

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # End-to-end validation orchestration: start the Pwnix stack plus the
 # OWASP Juice Shop lab profile, wait for rtw readiness and lab reachability,
-# then run cmd/rtval against rtd with the local OpenAI-compatible provider.
+# then run cmd/pwnixval against rtd with the local OpenAI-compatible provider.
 #
 # The preferred setup stores the LLM API key only in the rtd SQLite database as
 # an encrypted provider profile (created via POST /api/v1/providers or the UI).
@@ -208,7 +208,7 @@ log "summary output (host): ${VALIDATION_OUT_HOST}"
 rc=0
 compose run --rm -T \
   "${run_env_args[@]}" \
-  gotool go run ./cmd/rtval || rc=$?
+  gotool go run ./cmd/pwnixval || rc=$?
 
 if [ -f "$VALIDATION_OUT_HOST" ]; then
   log "summary file: ${VALIDATION_OUT_HOST}"

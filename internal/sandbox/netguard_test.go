@@ -23,9 +23,9 @@ import (
 func newNetGuardTestManager(t *testing.T, fe *fakeEngine) *Manager {
 	t.Helper()
 	dir := t.TempDir()
-	writeAsset(t, dir, "rtnet", []byte("rtnet-binary-content"))
-	writeAsset(t, dir, "rtguard", []byte("guard-binary-content"))
-	writeAsset(t, dir, "rt-fetch", []byte("fetch-binary-content"))
+	writeAsset(t, dir, "pwnixnet", []byte("rtnet-binary-content"))
+	writeAsset(t, dir, "pwnixguard", []byte("guard-binary-content"))
+	writeAsset(t, dir, "pwnix-fetch", []byte("fetch-binary-content"))
 	m := NewManager(fe.client(t), dir)
 	m.GuardBindHostIP = "172.18.0.9"
 	return m
@@ -86,12 +86,12 @@ func TestEnsureNetLazyAndNotAtStartup(t *testing.T) {
 	require.NotNil(t, rtnetBuild)
 	require.Equal(t, "application/x-tar", rtnetBuild.ContentType)
 	entries := tarEntriesMap(t, rtnetBuild.Tar)
-	require.ElementsMatch(t, []string{"Dockerfile", "rtnet"}, tarEntryNames(entries))
+	require.ElementsMatch(t, []string{"Dockerfile", "pwnixnet"}, tarEntryNames(entries))
 	require.Equal(t, rtnetDockerfile, string(entries["Dockerfile"].Data))
-	require.Equal(t, []byte("rtnet-binary-content"), entries["rtnet"].Data)
-	require.Equal(t, int64(0o755), entries["rtnet"].Mode)
+	require.Equal(t, []byte("rtnet-binary-content"), entries["pwnixnet"].Data)
+	require.Equal(t, int64(0o755), entries["pwnixnet"].Mode)
 	require.NotContains(t, string(entries["Dockerfile"].Data), "FROM golang")
-	require.Contains(t, string(entries["Dockerfile"].Data), "COPY rtnet /usr/local/bin/rtnet")
+	require.Contains(t, string(entries["Dockerfile"].Data), "COPY pwnixnet /usr/local/bin/pwnixnet")
 
 	createReqs := fe.requestsFor("container-create")
 	require.Len(t, createReqs, 1)
@@ -459,11 +459,11 @@ func TestListL3Networks(t *testing.T) {
 }
 
 func TestRtnetDockerfileMatchesRepoFile(t *testing.T) {
-	repoFile, err := os.ReadFile(filepath.Join("..", "..", "docker", "rtnet.Dockerfile"))
+	repoFile, err := os.ReadFile(filepath.Join("..", "..", "docker", "pwnixnet.Dockerfile"))
 	require.NoError(t, err)
 	require.Equal(t, string(repoFile), rtnetDockerfile,
-		"docker/rtnet.Dockerfile and the embedded runtime template in internal/sandbox/netguard.go must stay in sync")
-	require.Contains(t, rtnetDockerfile, "COPY rtnet /usr/local/bin/rtnet")
+		"docker/pwnixnet.Dockerfile and the embedded runtime template in internal/sandbox/netguard.go must stay in sync")
+	require.Contains(t, rtnetDockerfile, "COPY pwnixnet /usr/local/bin/pwnixnet")
 	require.NotContains(t, rtnetDockerfile, "golang:")
 }
 

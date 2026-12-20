@@ -13,7 +13,7 @@ dữ liệu huấn luyện model riêng tư (private training capture).
 The map JSON cho AI/tool query nằm tại
 [`docs/guides/owasp-top10-lab.map.json`](owasp-top10-lab.map.json) (bản copy
 giống hệt canonical `internal/owasplab/labmap.json`, được embed bằng
-`go:embed`); CLI query là `cmd/rtlabmap`. Xem thêm
+`go:embed`); CLI query là `cmd/pwnixlabmap`. Xem thêm
 [Reporting, Stats and Logs](reporting-stats-logs.md) và
 [CVE Research](cve-research.md).
 
@@ -84,7 +84,7 @@ flowchart TB
     CAP["U7 gateway capture all attempts/reasoning<br/>T1/T4 EXISTING; trace_capture_mode API + rtw wiring T9 PLANNED"]
     BLOB["PWNIX_DATA_DIR/blobs/objects/&lt;sha256&gt;<br/>RTENC1 AES-GCM 0600/0700 (T3 EXISTING)"]
     KL["Knowledge lake FTS5<br/>schema/store T2 EXISTING; service T6 PLANNED"]
-    EXP["cmd/rtexport SFT/DPO/RL/raw + manifests<br/>PLANNED T7; rlenv T8 PLANNED"]
+    EXP["cmd/pwnixexport SFT/DPO/RL/raw + manifests<br/>PLANNED T7; rlenv T8 PLANNED"]
   end
 
   RTW -->|"in-scope lab probes (host 127.0.0.1 ports / guarded sandbox)"| JS & WG & WS
@@ -119,7 +119,7 @@ flowchart TB
    chuỗi validate hiện có (M1–M7 + V2 đang land dần).
 4. Khi bật `trace_capture_mode=full` cho engagement, U7 capture ghi mọi LLM
    call (kể cả reasoning), tool steps và artifact refs vào blob mã hóa; các
-   phần knowledge lake service / `cmd/rtexport` / `rlenv` là **PLANNED** (xem
+   phần knowledge lake service / `cmd/pwnixexport` / `rlenv` là **PLANNED** (xem
    §6).
 
 ---
@@ -243,9 +243,9 @@ chạy.
 | **PoC / verify replay** | EXISTING (`poc_runner`, case-items PATCH); U4 `poc.Service`/replay gate PLANNED | Exploit worker tạo script artifact (python3/bash) → `poc_runner` với approval → verifier replay invocation mới → so sánh output → `PATCH /api/v1/runs/{run_id}/case-items/{item_id}` `{"status":"verified"}` (hoặc `rejected`). Report build/export **không bao giờ** execute PoC; chỉ `poc_runner` replay có approval. | PoC script artifact + SHA-256, 2 invocation IDs/approval IDs (exploit + verifier replay), replay output artifact, `case_item_status_updated` audit event, report ledger/export manifest. |
 | **Writeup / report sections** | EXISTING 9-section grounded report EN/VI + ZIP; U4 4 profiles/HTML/JSON/Navigator PLANNED | `POST /api/v1/runs/{run_id}/report/rebuild`; `GET /api/v1/runs/{run_id}/report`; `GET .../report/export?lang=en|vi`; engagement rollup `GET /api/v1/engagements/{id}/report` + export. Reporter narrative invalid sẽ bị discard + event. | Report JSON `model/markdown_en/markdown_vi/summary`, grounded validation pass, ZIP entries + manifest SHA-256/skips, invalid narrative discard evidence (nếu test negative), đủ 9 headings đúng thứ tự. |
 | **Script execution / session runtime** | `poc_runner` EXISTING; U1 session/domain/store + `internal/runtime` dind provider primitives EXISTING; session job pipeline + `/api/v1/sessions` API/UI PLANNED (U1 Task 14) | Script trong scope: tạo artifact chứa python3/bash script rồi gọi `poc_runner` (timeout ≤120s, args ≤10, output cap) → kiểm tra ephemeral container cleanup. Session primitives: chạy Go unit tests hiện có; **không** claim session API tồn tại trước khi U1 Task 14 land. | `poc_runner` output/artifact + no leftover sandbox container; với session khi land: session row/actions/approval/cleanup events, caps `sessions`/`actions`. |
-| **Graph / chain mapping** | Run graph/edges/snapshots + report Mermaid EXISTING; `rtlabmap` + JSON map EXISTING (this task); U4 Navigator + M9 coverage PLANNED | `GET /api/v1/runs/{id}/graph`, `/graph-snapshots`, report `graph.json`/`graph.mmd`; query chain map: `docker compose run --rm gotool go run ./cmd/rtlabmap --list`, `--category A03`, `--chain end_to_end_web_validation`. | Graph snapshot seq, nodes/edges IDs, Mermaid source, report graph section; CLI output/JSON map; khi U4/M9 land: Navigator layer JSON + coverage report (không fake). |
+| **Graph / chain mapping** | Run graph/edges/snapshots + report Mermaid EXISTING; `rtlabmap` + JSON map EXISTING (this task); U4 Navigator + M9 coverage PLANNED | `GET /api/v1/runs/{id}/graph`, `/graph-snapshots`, report `graph.json`/`graph.mmd`; query chain map: `docker compose run --rm gotool go run ./cmd/pwnixlabmap --list`, `--category A03`, `--chain end_to_end_web_validation`. | Graph snapshot seq, nodes/edges IDs, Mermaid source, report graph section; CLI output/JSON map; khi U4/M9 land: Navigator layer JSON + coverage report (không fake). |
 | **OAST / web testing** | `interactsh_poll` + Settings OAST API/UI EXISTING (cần self-hosted interactsh server URL allowlist + token encrypted + callback routing); `http_fetch`/`nikto_scan`/proxy EXISTING; M8 recon tools PLANNED | Cấu hình Settings OAST (UI/`PUT /api/v1/settings/oast`), gọi `interactsh_poll` action `register` → trigger SSRF/blind qua `poc_runner` → action `poll`; nếu callback path không khả dụng, ghi `oast_unavailable`/skip rõ ràng. Web recon: `http_fetch`, `nikto_scan`, `nmap_scan`/`naabu_scan`; planned M8: `httpx`/`katana`/`ffuf`/`nuclei`/`sqlmap` (kiểm tra `/api/v1/tools` trước khi dùng). | OAST register/poll output + redacted interaction artifact/citations, allowlist/encrypted token evidence (không lộ token), explicit unavailable/skip nếu không có callback; tool invocation/approval/artifacts. |
-| **LLM capture / training** | U7 T1–T4 primitives EXISTING (provider reasoning deltas, schema/store/FTS, encrypted blob store + sanitizer, gateway capture + agents prompt version); T6 knowledge service / T7 `cmd/rtexport` / T8 `rlenv` / T9 API+wiring+docs PLANNED | Set engagement `trace_capture_mode=full` (khi U7 T9 land qua API/UI; baseline chỉ domain/store field tồn tại — không claim API đã hỗ trợ). Chạy validation run với provider DB profile. Kiểm tra `llm_calls`, `trajectory_steps`, blob RTENC1 `PWNIX_DATA_DIR/blobs/objects/<sha256>`, không có secret bytes trong DB/blob; khi T6/T7 land: knowledge FTS + `rtexport` (xem §6). | DB rows/artifact refs, encrypted blob files header `RTENC1` mode 0600/dir 0700, raw DB/blob secret scan pass, exported dataset manifest hash/rows + no-secret check (khi rtexport land). |
+| **LLM capture / training** | U7 T1–T4 primitives EXISTING (provider reasoning deltas, schema/store/FTS, encrypted blob store + sanitizer, gateway capture + agents prompt version); T6 knowledge service / T7 `cmd/pwnixexport` / T8 `rlenv` / T9 API+wiring+docs PLANNED | Set engagement `trace_capture_mode=full` (khi U7 T9 land qua API/UI; baseline chỉ domain/store field tồn tại — không claim API đã hỗ trợ). Chạy validation run với provider DB profile. Kiểm tra `llm_calls`, `trajectory_steps`, blob RTENC1 `PWNIX_DATA_DIR/blobs/objects/<sha256>`, không có secret bytes trong DB/blob; khi T6/T7 land: knowledge FTS + `rtexport` (xem §6). | DB rows/artifact refs, encrypted blob files header `RTENC1` mode 0600/dir 0700, raw DB/blob secret scan pass, exported dataset manifest hash/rows + no-secret check (khi rtexport land). |
 
 ### Lệnh chạy chính (khi stack production-ready)
 
@@ -299,11 +299,11 @@ unset TOKEN
 
 **4. Dataset export (PLANNED U7 Task 7 — verify khi land):**
 
-`cmd/rtexport` **chưa tồn tại** tại baseline. Khi U7 Task 7 land, dự kiến
+`cmd/pwnixexport` **chưa tồn tại** tại baseline. Khi U7 Task 7 land, dự kiến
 flags theo plan (`-out`, `-format sft|dpo|rl|raw`, `-since`, `-until`,
 `-engagement`, `-profile`, `-min-reward`, `-split train|val|test|all`,
 `-schema-version v1`) và chạy trong gotool container, ví dụ
-`docker compose run --rm gotool go run ./cmd/rtexport -format sft -out /src/.superpowers/validation/sft-v1 -split train`
+`docker compose run --rm gotool go run ./cmd/pwnixexport -format sft -out /src/.superpowers/validation/sft-v1 -split train`
 (chỉ chạy sau khi verify code/flags thực tế; không giả định output đã có).
 
 **5. Query lab map cho AI/operator:** xem §7.
@@ -340,7 +340,7 @@ spec: `docs/superpowers/specs/2026-12-17-pwnix-training-knowledge-addendum.md`.
 | Gateway + agents capture (T4) | EXISTING | `gateway.Client.Call` capture mọi **attempt** (kể cả retry), tổng hợp reasoning deltas, lưu request/response/reasoning/usage/stop reason/error latency; `trajectory.CaptureService` mode resolver, nil-redactor fail-closed, `full` writes encrypted blobs + artifact refs, `metadata` chỉ metadata/hash không blob, `trajectory_steps` theo role/thứ tự, event `trajectory_captured` một lần; capture lỗi không làm fail LLM call. `agents.PromptSchemaVersion="u7-v1"` truyền vào request. |
 | Engagement `trace_capture_mode` API/UI + rtw wiring + config (T9) | PLANNED | Baseline domain/store đã có field/enum; API engagement request/response, audit event `engagement_trace_capture_changed`, env `PWNIX_TRACE_CAPTURE` (default off), `PWNIX_TRAJECTORY_BLOB_DIR` (default `DataDir/blobs`), `PWNIX_DATASET_DIR`, `PWNIX_TRACE_MAX_BLOB_BYTES`, `PWNIX_TRACE_SAMPLE_RATE`, và việc gắn `Capturer` vào rtw **chưa land** trong tree baseline — không claim API/UI đã bật được capture cho tới khi T9 land; khi đó đặt engagement `trace_capture_mode=full`. |
 | Knowledge lake service ingest/search (T6) | PLANNED | Schema/store FTS5 đã có (T2); `internal/knowledge` service (ingest redacted blob + provenance/license/trust + transaction FTS + `knowledge_item_added`) chưa land. FTS query đã được sanitize (strip quotes/operators). |
-| `cmd/rtexport` dataset exporter (T7) | PLANNED | Dự kiến SFT/DPO/RL/raw JSONL.gz + manifest (manifest lưu encrypted blob qua `dataset_exports.manifest_artifact_id`); split deterministic 80/10/10; redaction double-check; chưa land tại baseline. |
+| `cmd/pwnixexport` dataset exporter (T7) | PLANNED | Dự kiến SFT/DPO/RL/raw JSONL.gz + manifest (manifest lưu encrypted blob qua `dataset_exports.manifest_artifact_id`); split deterministic 80/10/10; redaction double-check; chưa land tại baseline. |
 | RL environment `rlenv` (T8) | PLANNED | reset/step/reward dùng policy.EvaluateV2 + lab reset; chưa land. |
 
 ### Cấu hình capture & provider (không có secret trong repo)
@@ -369,7 +369,7 @@ spec: `docs/superpowers/specs/2026-12-17-pwnix-training-knowledge-addendum.md`.
   được service synced transactionally (không trigger); `content` là index text
   transient, content thật lưu encrypted blob qua `content_artifact_id`; service
   ingest/search là T6 planned.
-- **Dataset export:** `cmd/rtexport` (T7 planned) đọc redacted blobs, xuất
+- **Dataset export:** `cmd/pwnixexport` (T7 planned) đọc redacted blobs, xuất
   JSONL.gz + manifest (sha256/splits/filters), lưu manifest encrypted và ghi
   `dataset_exports`; không chứa provider key/secret; `rlenv` (T8 planned) cho
   RL reset/step/reward. Reward labels chỉ từ kết quả verified/grounded
@@ -410,24 +410,24 @@ spec: `docs/superpowers/specs/2026-12-17-pwnix-training-knowledge-addendum.md`.
   `TestToolSourcesExistInRepo` thực hiện: `os.Stat` mọi `Source` (existing và
   planned) relative repo root.
 
-### CLI `cmd/rtlabmap` (EXISTING)
+### CLI `cmd/pwnixlabmap` (EXISTING)
 
 Chạy qua gotool container (không cần host Go) hoặc build binary:
 
 ```bash
 # Tổng quan dạng text
-docker compose run --rm gotool go run ./cmd/rtlabmap list
+docker compose run --rm gotool go run ./cmd/pwnixlabmap list
 # Toàn bộ map dạng JSON (AI agent đọc trực tiếp)
-docker compose run --rm gotool go run ./cmd/rtlabmap --list --json
+docker compose run --rm gotool go run ./cmd/pwnixlabmap --list --json
 # Một category (subcommand hoặc flag, thêm --json nếu cần)
-docker compose run --rm gotool go run ./cmd/rtlabmap category A03
-docker compose run --rm gotool go run ./cmd/rtlabmap --category A10 --json
+docker compose run --rm gotool go run ./cmd/pwnixlabmap category A03
+docker compose run --rm gotool go run ./cmd/pwnixlabmap --category A10 --json
 # Một app (nhận cả tên app hoặc tên service)
-docker compose run --rm gotool go run ./cmd/rtlabmap app webgoat
-docker compose run --rm gotool go run ./cmd/rtlabmap --app lab-wrongsecrets --json
+docker compose run --rm gotool go run ./cmd/pwnixlabmap app webgoat
+docker compose run --rm gotool go run ./cmd/pwnixlabmap --app lab-wrongsecrets --json
 # Một chain
-docker compose run --rm gotool go run ./cmd/rtlabmap chain end_to_end_web_validation
-docker compose run --rm gotool go run ./cmd/rtlabmap --chain scope_approval_negative_tests --json
+docker compose run --rm gotool go run ./cmd/pwnixlabmap chain end_to_end_web_validation
+docker compose run --rm gotool go run ./cmd/pwnixlabmap --chain scope_approval_negative_tests --json
 ```
 
 - Flags/subcommands: `list`, `category <A01..A10>`, `app <name>`, `chain <id>`,
@@ -441,10 +441,10 @@ docker compose run --rm gotool go run ./cmd/rtlabmap --chain scope_approval_nega
   hoặc subprocess test. Ví dụ build trong gotool rồi chạy:
 
   ```bash
-  docker compose run --rm gotool sh -c 'go build -o /tmp/rtlabmap ./cmd/rtlabmap && { /tmp/rtlabmap category A11 >/dev/null; echo rc=$?; }'
+  docker compose run --rm gotool sh -c 'go build -o /tmp/rtlabmap ./cmd/pwnixlabmap && { /tmp/rtlabmap category A11 >/dev/null; echo rc=$?; }'
   # in ra: rc=2
   ```
-- Test: `go test ./internal/owasplab ./cmd/rtlabmap` (chạy trong gotool Docker);
+- Test: `go test ./internal/owasplab ./cmd/pwnixlabmap` (chạy trong gotool Docker);
   `TestCLIProcessExitCodes` chạy subprocess helper để assert đúng exit code 2
   cho parse/lookup errors.
 - **Go API:** `Categories()`, `FindCategory(id)`, `FindApp(name)`, `Chains()`, `FindChain(id)`, `Validate()`, `Parse(data)`, `Data()`, `Get()`, `Apps()`. Go cấm cùng lúc type `Category` và hàm `Category` trong cùng package, nên lookup dùng tiền tố `Find` còn type giữ tên `Category`/`App`/`Chain`/`ToolRef`.
@@ -579,6 +579,6 @@ docker image rm \
 - Validation LLM hiện có (Juice Shop + local provider): `scripts/llm-validation.sh`.
 - Map canonical/embedded: `internal/owasplab/labmap.json`, `internal/owasplab/owasplab.go`.
 - Map copy cho docs: `docs/guides/owasp-top10-lab.map.json`.
-- CLI query: `cmd/rtlabmap/main.go`.
+- CLI query: `cmd/pwnixlabmap/main.go`.
 - Plans liên quan: M8 recon readiness, U7 trajectory/knowledge distillation, U4 universal report/PoC engine, M9 attack coverage (PLANNED).
 - Guides liên quan: [Reporting, Stats and Logs](reporting-stats-logs.md), [CVE Research](cve-research.md), [CVE Curator and Knowledge Base](cve-curator-kb.md).

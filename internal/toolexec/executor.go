@@ -267,7 +267,7 @@ type Executor struct {
 	// DataStager stages bounded curated dataset bytes for /work/data/<id>.
 	DataStager DataStager
 	// RTNetAdminToken is passed to the lazily provisioned rtnet container on
-	// the first gateway invocation (wired from cmd/rtw). It is never logged.
+	// the first gateway invocation (wired from cmd/pwnixw). It is never logged.
 	RTNetAdminToken string
 
 	mu              sync.Mutex

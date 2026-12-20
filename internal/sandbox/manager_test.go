@@ -946,7 +946,7 @@ func validToolSpec() ToolRunSpec {
 		Image:         "rt-sandbox-web:local",
 		NetworkName:   "rt-eng-12345678-123",
 		ProxyURL:      "http://eng-1:secret@rtguard:8080",
-		Cmd:           []string{"/usr/local/bin/rt-fetch", "-X", "GET", "-url", "http://example.com"},
+		Cmd:           []string{"/usr/local/bin/pwnix-fetch", "-X", "GET", "-url", "http://example.com"},
 		Env:           map[string]string{"FOO": "bar"},
 		Timeout:       5 * time.Second,
 	}
@@ -982,8 +982,8 @@ func TestEnsureImagesBuildsMissingImages(t *testing.T) {
 	dir := t.TempDir()
 	guardBin := []byte("guard-binary-content")
 	fetchBin := []byte("fetch-binary-content")
-	writeAsset(t, dir, "rtguard", guardBin)
-	writeAsset(t, dir, "rt-fetch", fetchBin)
+	writeAsset(t, dir, "pwnixguard", guardBin)
+	writeAsset(t, dir, "pwnix-fetch", fetchBin)
 
 	m := NewManager(fe.client(t), dir)
 	require.NoError(t, m.EnsureImages(context.Background()))
@@ -1032,24 +1032,24 @@ func TestEnsureImagesBuildsMissingImages(t *testing.T) {
 	}
 
 	guardEntries := tarEntriesMap(t, builds[0].Tar)
-	require.ElementsMatch(t, []string{"Dockerfile", "rtguard"}, tarEntryNames(guardEntries))
+	require.ElementsMatch(t, []string{"Dockerfile", "pwnixguard"}, tarEntryNames(guardEntries))
 	guardDockerfile := string(guardEntries["Dockerfile"].Data)
 	for _, want := range []string{
 		"FROM alpine:3.22",
 		"apk add --no-cache ca-certificates",
 		"chmod 1777 /tmp",
-		"COPY rtguard /usr/local/bin/rtguard",
-		"chmod 0755 /usr/local/bin/rtguard",
+		"COPY pwnixguard /usr/local/bin/pwnixguard",
+		"chmod 0755 /usr/local/bin/pwnixguard",
 		"USER 65532:65532",
-		`ENTRYPOINT ["/usr/local/bin/rtguard"]`,
+		`ENTRYPOINT ["/usr/local/bin/pwnixguard"]`,
 	} {
 		require.Contains(t, guardDockerfile, want)
 	}
-	require.Equal(t, guardBin, guardEntries["rtguard"].Data)
-	require.Equal(t, int64(0o755), guardEntries["rtguard"].Mode)
+	require.Equal(t, guardBin, guardEntries["pwnixguard"].Data)
+	require.Equal(t, int64(0o755), guardEntries["pwnixguard"].Mode)
 
 	sandboxEntries := tarEntriesMap(t, builds[1].Tar)
-	require.ElementsMatch(t, []string{"Dockerfile", "rt-fetch"}, tarEntryNames(sandboxEntries))
+	require.ElementsMatch(t, []string{"Dockerfile", "pwnix-fetch"}, tarEntryNames(sandboxEntries))
 	sandboxDockerfile := string(sandboxEntries["Dockerfile"].Data)
 	for _, want := range []string{
 		"FROM alpine:3.22",
@@ -1057,15 +1057,15 @@ func TestEnsureImagesBuildsMissingImages(t *testing.T) {
 		"adduser -D -u 65532 rt",
 		"mkdir -p /work",
 		"chown 65532:65532 /work",
-		"COPY rt-fetch /usr/local/bin/rt-fetch",
-		"chmod 0755 /usr/local/bin/rt-fetch",
+		"COPY pwnix-fetch /usr/local/bin/pwnix-fetch",
+		"chmod 0755 /usr/local/bin/pwnix-fetch",
 		"WORKDIR /work",
 		"USER 65532:65532",
 	} {
 		require.Contains(t, sandboxDockerfile, want)
 	}
-	require.Equal(t, fetchBin, sandboxEntries["rt-fetch"].Data)
-	require.Equal(t, int64(0o755), sandboxEntries["rt-fetch"].Mode)
+	require.Equal(t, fetchBin, sandboxEntries["pwnix-fetch"].Data)
+	require.Equal(t, int64(0o755), sandboxEntries["pwnix-fetch"].Mode)
 
 	fe.requireBefore(t, "image-inspect", "image-pull")
 	fe.requireBefore(t, "image-pull", "image-build")
@@ -1257,7 +1257,7 @@ func TestEnsureImagesErrors(t *testing.T) {
 		m := NewManager(fe.client(t), t.TempDir())
 		err := m.EnsureImages(context.Background())
 		require.Error(t, err)
-		require.Contains(t, err.Error(), "rtguard")
+		require.Contains(t, err.Error(), "pwnixguard")
 		require.Empty(t, fe.pullCalls())
 		require.Empty(t, fe.buildCalls())
 	})
@@ -1266,11 +1266,11 @@ func TestEnsureImagesErrors(t *testing.T) {
 		fe := newFakeEngine(t)
 		fe.markImage("rtguard:local")
 		dir := t.TempDir()
-		writeAsset(t, dir, "rtguard", []byte("guard"))
+		writeAsset(t, dir, "pwnixguard", []byte("guard"))
 		m := NewManager(fe.client(t), dir)
 		err := m.EnsureImages(context.Background())
 		require.Error(t, err)
-		require.Contains(t, err.Error(), "rt-fetch")
+		require.Contains(t, err.Error(), "pwnix-fetch")
 		require.Empty(t, fe.pullCalls())
 		require.Empty(t, fe.buildCalls())
 	})
@@ -1278,8 +1278,8 @@ func TestEnsureImagesErrors(t *testing.T) {
 	t.Run("pull error", func(t *testing.T) {
 		fe := newFakeEngine(t)
 		dir := t.TempDir()
-		writeAsset(t, dir, "rtguard", []byte("guard"))
-		writeAsset(t, dir, "rt-fetch", []byte("fetch"))
+		writeAsset(t, dir, "pwnixguard", []byte("guard"))
+		writeAsset(t, dir, "pwnix-fetch", []byte("fetch"))
 		fe.fail("image-pull", http.StatusInternalServerError)
 		m := NewManager(fe.client(t), dir)
 		err := m.EnsureImages(context.Background())
@@ -1291,8 +1291,8 @@ func TestEnsureImagesErrors(t *testing.T) {
 	t.Run("pull stream error", func(t *testing.T) {
 		fe := newFakeEngine(t)
 		dir := t.TempDir()
-		writeAsset(t, dir, "rtguard", []byte("guard"))
-		writeAsset(t, dir, "rt-fetch", []byte("fetch"))
+		writeAsset(t, dir, "pwnixguard", []byte("guard"))
+		writeAsset(t, dir, "pwnix-fetch", []byte("fetch"))
 		fe.setPullStreamError("registry denied pull")
 		m := NewManager(fe.client(t), dir)
 		err := m.EnsureImages(context.Background())
@@ -1303,8 +1303,8 @@ func TestEnsureImagesErrors(t *testing.T) {
 	t.Run("build error", func(t *testing.T) {
 		fe := newFakeEngine(t)
 		dir := t.TempDir()
-		writeAsset(t, dir, "rtguard", []byte("guard"))
-		writeAsset(t, dir, "rt-fetch", []byte("fetch"))
+		writeAsset(t, dir, "pwnixguard", []byte("guard"))
+		writeAsset(t, dir, "pwnix-fetch", []byte("fetch"))
 		fe.fail("image-build", http.StatusInternalServerError)
 		m := NewManager(fe.client(t), dir)
 		err := m.EnsureImages(context.Background())
@@ -1316,8 +1316,8 @@ func TestEnsureImagesErrors(t *testing.T) {
 	t.Run("build stream error", func(t *testing.T) {
 		fe := newFakeEngine(t)
 		dir := t.TempDir()
-		writeAsset(t, dir, "rtguard", []byte("guard"))
-		writeAsset(t, dir, "rt-fetch", []byte("fetch"))
+		writeAsset(t, dir, "pwnixguard", []byte("guard"))
+		writeAsset(t, dir, "pwnix-fetch", []byte("fetch"))
 		fe.setBuildStreamError("solver exploded")
 		m := NewManager(fe.client(t), dir)
 		err := m.EnsureImages(context.Background())
@@ -1997,7 +1997,7 @@ func TestRunToolHappyPath(t *testing.T) {
 		Image:         "rt-sandbox-web:local",
 		NetworkName:   "rt-eng-12345678-123",
 		ProxyURL:      proxyURL,
-		Cmd:           []string{"/usr/local/bin/rt-fetch", "-X", "GET", "-url", "http://example.com"},
+		Cmd:           []string{"/usr/local/bin/pwnix-fetch", "-X", "GET", "-url", "http://example.com"},
 		Env: map[string]string{
 			"FOO":         "bar",
 			"HTTP_PROXY":  "http://evil:8080",
@@ -2040,7 +2040,7 @@ func TestRunToolHappyPath(t *testing.T) {
 	require.Equal(t, "application/json", req.ContentType)
 	body := decodeBodyMap(t, req.Body)
 	require.Equal(t, "rt-sandbox-web:local", body["Image"])
-	require.Equal(t, []any{"/usr/local/bin/rt-fetch", "-X", "GET", "-url", "http://example.com"}, body["Cmd"])
+	require.Equal(t, []any{"/usr/local/bin/pwnix-fetch", "-X", "GET", "-url", "http://example.com"}, body["Cmd"])
 	require.Equal(t, "65532:65532", body["User"])
 	_, hasExposed := body["ExposedPorts"]
 	require.False(t, hasExposed)

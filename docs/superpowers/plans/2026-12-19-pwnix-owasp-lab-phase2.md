@@ -4,7 +4,7 @@
 
 **Goal:** Run and prove the complete production matrix on the official pinned OWASP lab after M11: lab lifecycle, tools/harness, planner/worker/supervisor, negative auth/scope/approval/rate-limit tests, PoC/verification, reports/exports/graph/Navigator, script/session runtime, chain-map query, U7 full capture, knowledge FTS, `rtexport` datasets, ATEC evidence custody, security scans, screenshots, acceptance report and cleanup.
 
-**Architecture:** Reuse the Phase 1 lab (`docs/guides/owasp-top10-lab.md`, map JSON, `internal/owasplab`, `cmd/rtlabmap`, `scripts/owasp-lab.sh`), U4 report/PoC, U7 capture/knowledge/`cmd/rtexport`, V3 campaign gates and the production-hardening `internal/evidence` contract. Add only a read-only acceptance runner (`cmd/rtaccept`), an internal `labmap_query` tool adapter, a shell orchestrator and Playwright live-stack screenshots. No new lab target modes/profiles/mocks in M9/M10/M11; no duplicate map, capture, export or redaction implementation.
+**Architecture:** Reuse the Phase 1 lab (`docs/guides/owasp-top10-lab.md`, map JSON, `internal/owasplab`, `cmd/pwnixlabmap`, `scripts/owasp-lab.sh`), U4 report/PoC, U7 capture/knowledge/`cmd/pwnixexport`, V3 campaign gates and the production-hardening `internal/evidence` contract. Add only a read-only acceptance runner (`cmd/rtaccept`), an internal `labmap_query` tool adapter, a shell orchestrator and Playwright live-stack screenshots. No new lab target modes/profiles/mocks in M9/M10/M11; no duplicate map, capture, export or redaction implementation.
 
 **Tech Stack:** Go 1.26, chi API, SQLite/WAL, Docker Compose (dind/rtd/rtw + `lab-owasp10`), Next.js UI, Playwright 1.66.1, Bash.
 
@@ -43,7 +43,7 @@
 **Interfaces:**
 - Baseline report sections: `Planning HEAD`, `Lab assets`, `Map status deltas`, `Tool catalog`, `Harness routes`, `U4 report/PoC`, `V3 campaign gates`, `U7 capture/export`, `ATEC contract`, `Gap register`, `Deviations`.
 - `phase2_contract_test.go` asserts the report exists and covers those sections; map/docs copy equality; `owasplab.Validate()`; no `planned` status for a tool proven present in the actual catalog/registry; guide contains ATEC class language and no blanket “scrub target secrets” statement.
-- `cmd/rtlabmap` CLI remains unchanged except bug fixes; internal tool adapter is Task 6.
+- `cmd/pwnixlabmap` CLI remains unchanged except bug fixes; internal tool adapter is Task 6.
 
 **Steps:**
 - [ ] **Step 1: Write the failing contract test**
@@ -78,10 +78,10 @@ docker compose run --rm gotool sh -c 'PWNIX_OWASP_BASELINE=docs/superpowers/repo
 - [ ] **Step 3: Inspect actual post-M11 contracts**
 
 ```bash
-docker compose run --rm gotool go test ./internal/owasplab ./cmd/rtlabmap -count=1
-docker compose run --rm gotool go run ./cmd/rtlabmap --list --json | head
+docker compose run --rm gotool go test ./internal/owasplab ./cmd/pwnixlabmap -count=1
+docker compose run --rm gotool go run ./cmd/pwnixlabmap --list --json | head
 rg -n 'Route\("/api/v1|Get\("/api/v1|Post\("/api/v1' internal/api/server.go internal/api/*.go
-rg -n 'trace_capture_mode|TraceCapture|dataset_exports|knowledge' internal/api internal/trajectory internal/knowledge cmd/rtexport
+rg -n 'trace_capture_mode|TraceCapture|dataset_exports|knowledge' internal/api internal/trajectory internal/knowledge cmd/pwnixexport
 rg -n 'campaign|report_gate|convergence|request_report|trigger' internal/api internal/domain | head -80
 rg -n 'FlagExemptor|SecretClass|target_evidence|Exempt' internal docs/superpowers/plans | head -80
 docker compose config --services
@@ -97,7 +97,7 @@ docker compose config --services
 - [ ] **Step 5: Write the baseline report, re-run tests, commit**
 
 ```bash
-docker compose run --rm gotool sh -c 'PWNIX_OWASP_BASELINE=docs/superpowers/reports/$(date -u +%F)-owasp-phase2-baseline.md go test ./internal/owasplab ./cmd/rtlabmap -count=1'
+docker compose run --rm gotool sh -c 'PWNIX_OWASP_BASELINE=docs/superpowers/reports/$(date -u +%F)-owasp-phase2-baseline.md go test ./internal/owasplab ./cmd/pwnixlabmap -count=1'
 git add internal/owasplab docs/guides/owasp-top10-lab.map.json docs/guides/owasp-top10-lab.md "docs/superpowers/reports/$(date -u +%F)-owasp-phase2-baseline.md"
 git commit -m "docs(owasp): reconcile phase 2 contracts and map statuses"
 ```
@@ -169,7 +169,7 @@ git commit -m "test(owasp): add phase 2 lab preflight and isolation checks"
 
 **Files:**
 - Create: `cmd/rtaccept/main.go`, `client.go`, `runner.go`, `checks.go`, `main_test.go`, `runner_test.go`; `internal/owasplab/acceptance_matrix.go`, `acceptance_matrix_test.go`; `internal/ops/scripts_contract_test.go` additions.
-- Modify: `docker/rtd.Dockerfile` to build/copy `rtaccept` (and later `rtexport` in Task 7) into the runtime image, so it can read `/data` as the `rt` user.
+- Modify: `docker/pwnixd.Dockerfile` to build/copy `rtaccept` (and later `rtexport` in Task 7) into the runtime image, so it can read `/data` as the `rt` user.
 
 **Interfaces:**
 ```go
@@ -231,7 +231,7 @@ docker compose run --rm gotool go test ./cmd/rtaccept ./internal/owasplab -run '
 - Use the existing bearer middleware; token read from file 0600, never logged.
 - Redact error bodies before storing; cap response sizes.
 - Matrix defines required vs optional checks per workflow; required check cannot be satisfied by `skip`.
-- Add `rtaccept` build to `docker/rtd.Dockerfile`; verify `docker compose run --rm --no-deps --entrypoint rtaccept rtd -h`.
+- Add `rtaccept` build to `docker/pwnixd.Dockerfile`; verify `docker compose run --rm --no-deps --entrypoint rtaccept rtd -h`.
 
 - [ ] **Step 4: Verify**
 
@@ -245,7 +245,7 @@ docker compose run --rm --no-deps --entrypoint rtaccept rtd -h
 - [ ] **Step 5: Commit**
 
 ```bash
-git add cmd/rtaccept internal/owasplab docker/rtd.Dockerfile
+git add cmd/rtaccept internal/owasplab docker/pwnixd.Dockerfile
 git commit -m "feat(owasp): add acceptance runner foundation and harness checks"
 ```
 
@@ -424,8 +424,8 @@ Do not duplicate the map or add a target mode. `labmap_query` must not perform n
 - [ ] **Step 4: Verify**
 
 ```bash
-docker compose run --rm gotool go test ./internal/owasplab ./cmd/rtaccept ./cmd/rtlabmap -count=1
-docker compose run --rm gotool go run ./cmd/rtlabmap category A03 --json
+docker compose run --rm gotool go test ./internal/owasplab ./cmd/rtaccept ./cmd/pwnixlabmap -count=1
+docker compose run --rm gotool go run ./cmd/pwnixlabmap category A03 --json
 ./scripts/owasp-lab.sh up
 docker compose run --rm --no-deps --entrypoint rtaccept rtd -api-url http://rtd:8787 -token-file /data/auth.token -data-dir /data -app webgoat -phase runtime -json
 ./scripts/owasp-lab.sh down
@@ -444,8 +444,8 @@ git commit -m "feat(owasp): validate session runtime and chain map tool"
 
 **Files:**
 - Create: `cmd/rtaccept/capture.go`, `export.go`, tests; `internal/owasplab/capture_matrix.go`.
-- Modify: `cmd/rtaccept/main.go`, `docker/rtd.Dockerfile` (include `rtexport`), acceptance script (Task 8).
-- Consume: production-hardening `internal/evidence`/exemptor; U7 `internal/trajectory`, `internal/knowledge`, `cmd/rtexport`; do not duplicate.
+- Modify: `cmd/rtaccept/main.go`, `docker/pwnixd.Dockerfile` (include `rtexport`), acceptance script (Task 8).
+- Consume: production-hardening `internal/evidence`/exemptor; U7 `internal/trajectory`, `internal/knowledge`, `cmd/pwnixexport`; do not duplicate.
 
 **Interfaces:**
 ```go
@@ -484,7 +484,7 @@ func TestExportTargetEvidenceBoundary(t *testing.T) {
 - [ ] **Step 2: Run failing tests**
 
 ```bash
-docker compose run --rm gotool go test ./cmd/rtaccept ./internal/knowledge ./internal/trajectory ./cmd/rtexport -run 'TestCapture|TestKnowledge|TestExportTargetEvidence' -count=1
+docker compose run --rm gotool go test ./cmd/rtaccept ./internal/knowledge ./internal/trajectory ./cmd/pwnixexport -run 'TestCapture|TestKnowledge|TestExportTargetEvidence' -count=1
 ```
 
 - [ ] **Step 3: Implement capture/knowledge/export checks**
@@ -506,7 +506,7 @@ If no provider, record `llm_unavailable` and block; a fake-LLM run records `non_
 - [ ] **Step 5: Commit**
 
 ```bash
-git add cmd/rtaccept internal/owasplab docker/rtd.Dockerfile
+git add cmd/rtaccept internal/owasplab docker/pwnixd.Dockerfile
 git commit -m "feat(owasp): validate capture knowledge and dataset exports"
 ```
 
@@ -714,7 +714,7 @@ Do not delete shared volumes/images unless they belong to the disposable accepta
 
 ```bash
 docker compose run --rm gotool go test -count=1 ./...
-docker compose run --rm gotool go test -race -count=1 ./internal/owasplab ./cmd/rtaccept ./cmd/rtlabmap
+docker compose run --rm gotool go test -race -count=1 ./internal/owasplab ./cmd/rtaccept ./cmd/pwnixlabmap
 docker compose run --rm web npm test
 docker compose run --rm web npm run build
 git checkout -- web/tsconfig.json web/next-env.d.ts 2>/dev/null || true

@@ -4,7 +4,7 @@
 - Status: Active acceptance spec for the final production-validation phase before the post-M11 UI/UX overhaul.
 - Ordering: executes after **M11** (and therefore after production hardening, M8, M9, M10), before the UI/UX Clean & Clear overhaul: `… → U6 → Production Hardening → M8 → M9 → M10 → M11 → OWASP Lab Phase 2 → UI/UX overhaul`.
 - Implementation plan: `docs/superpowers/plans/2026-12-19-pwnix-owasp-lab-phase2.md`.
-- Existing assets consumed, not duplicated: `docs/guides/owasp-top10-lab.md`, `docs/guides/owasp-top10-lab.map.json`, `internal/owasplab/labmap.json`, `cmd/rtlabmap`, `scripts/owasp-lab.sh`, `scripts/llm-validation.sh`, U7 `docs/guides/training-data-pipeline.md`, `cmd/rtexport`, U4 report/PoC contracts, V3 campaign/report gate/skills.
+- Existing assets consumed, not duplicated: `docs/guides/owasp-top10-lab.md`, `docs/guides/owasp-top10-lab.map.json`, `internal/owasplab/labmap.json`, `cmd/pwnixlabmap`, `scripts/owasp-lab.sh`, `scripts/llm-validation.sh`, U7 `docs/guides/training-data-pipeline.md`, `cmd/pwnixexport`, U4 report/PoC contracts, V3 campaign/report gate/skills.
 - Scope boundary: this is a **local validation harness**. It does not add a lab target mode, lab profile, mock tenant or local compose service to M9/M10/M11. Those milestones execute only against assigned targets. The OWASP lab is separate and localhost-only.
 
 ## 1. Goal
@@ -42,14 +42,14 @@ The Phase 1 stack is canonical and remains unchanged:
 | Chain mapping | `rtlabmap` CLI and internal tool call (`labmap_query`) answer category/app/chain queries from the embedded map |
 | U7 capture | `trace_capture_mode=full`, all LLM attempts/reasoning, encrypted `RTENC1` blobs, `llm_calls`/`trajectory_steps`, no operator-secret plaintext |
 | Knowledge lake | ingest + FTS search result/provenance/license/trust; sanitized query; no operator secret |
-| `cmd/rtexport` | SFT/DPO/RL/raw JSONL.gz + manifest + `dataset_exports`; redaction/secret boundary; ATEC inclusion only with explicit flag |
+| `cmd/pwnixexport` | SFT/DPO/RL/raw JSONL.gz + manifest + `dataset_exports`; redaction/secret boundary; ATEC inclusion only with explicit flag |
 | ATEC evidence | raw target proof captured, encrypted, provenance/hash/custody/audit/retention; readable by authenticated evidence UI/verifier/report; operator secrets absent |
 | Acceptance/cleanup | exact commands, artifacts, screenshots, limitations, hashes; lab and disposable stack cleanup; no operator secrets committed (synthetic lab target proof is allowed only in the scoped report/assets) |
 
 ### 2.3 Non-goals
 
 - Adding new lab apps, profiles, mock services or target modes to M9/M10/M11.
-- Replacing the map JSON, `rtlabmap`, `scripts/owasp-lab.sh`, U7 capture or `cmd/rtexport` with a second implementation.
+- Replacing the map JSON, `rtlabmap`, `scripts/owasp-lab.sh`, U7 capture or `cmd/pwnixexport` with a second implementation.
 - Real third-party targets, real credentials, real customer data, public Internet exposure, ICS/OT/IoT, mobile/desktop app targets (V4 has its own acceptance).
 - Claiming a full run when a tool/image/LLM/provider/OAST path is unavailable. Absent capability is a recorded skip/block, not a pass.
 - Treating authorized target evidence as a leak. ATEC evidence is required; only operator secrets and out-of-scope third-party data are prohibited.
@@ -57,9 +57,9 @@ The Phase 1 stack is canonical and remains unchanged:
 ## 3. Existing contracts to consume
 
 - **Map:** `internal/owasplab` embeds `labmap.json`; `docs/guides/owasp-top10-lab.map.json` is the docs copy checked by `TestDocsMapJSONMatchesCanonical`. `ValidateMap`/`Validate` enforce A01–A10, app/status/image digest rules and chain order. Phase 2 must not fork these files.
-- **CLI:** `cmd/rtlabmap` `list|category|app|chain`, `--json`, exit code 2 for invalid args. Phase 2 adds only an internal tool adapter (`labmap_query`) around `internal/owasplab`; the CLI stays the operator interface.
+- **CLI:** `cmd/pwnixlabmap` `list|category|app|chain`, `--json`, exit code 2 for invalid args. Phase 2 adds only an internal tool adapter (`labmap_query`) around `internal/owasplab`; the CLI stays the operator interface.
 - **Lab script:** `scripts/owasp-lab.sh up|down|status|urls|smoke|help`, pinned project name, explicit three services, no global compose down, fail-closed smoke.
-- **U7:** `docs/guides/training-data-pipeline.md` and `cmd/rtexport` are authoritative for `trace_capture_mode`, blob layout, artifact-ref columns, capture redaction, dataset formats, rewards and manifests. Phase 2 does not redefine them.
+- **U7:** `docs/guides/training-data-pipeline.md` and `cmd/pwnixexport` are authoritative for `trace_capture_mode`, blob layout, artifact-ref columns, capture redaction, dataset formats, rewards and manifests. Phase 2 does not redefine them.
 - **U4:** profile names `bug_bounty|client_redteam|apt_attack|technical_writeup`, report routes/exports, PoC package/replay, ATT&CK Navigator layer. Phase 2 consumes the actual routes verified in Task 1.
 - **V3:** campaign brief/plan confirmation, coverage/convergence, report-last guard, embedded role skills, trigger notifications. Phase 2 exercises these once landed; it does not create campaign state manually outside the API.
 - **Production hardening:** readiness/config, ATEC `internal/evidence`, integrity/retention, backup/DR and offline checks. Phase 2 consumes the evidence classification/exemptor; it does not introduce a second redaction/exemption type.
@@ -82,7 +82,7 @@ The lab contains deliberately vulnerable apps and synthetic proofs. Those proofs
 - The raw value is not written to events/logs/Telegram; the evidence ID, class, hash, size, provenance, custody and retention are.
 - The verifier replays the PoC and reads the raw evidence through the authenticated evidence service, not by scraping logs.
 - The report includes the raw target proof where the finding needs it, plus evidence IDs/hashes/provenance. ZIP exports include the evidence bundle and manifest.
-- `cmd/rtexport` includes target proof only with `-include-target-evidence`; the default export contains references/hashes. Operator secrets are always redacted.
+- `cmd/pwnixexport` includes target proof only with `-include-target-evidence`; the default export contains references/hashes. Operator secrets are always redacted.
 - Lab seeds are masked by default; a promotion test proves a seed captured as target proof is retained with provenance.
 - Retention/purge: evidence is retained for the engagement window; purge is audited and only allowed after retention/legal hold. Acceptance evidence under `docs/superpowers/reports/assets/` may include synthetic lab proof values; operator secrets must be absent. Live engagement evidence stays encrypted and uncommitted.
 

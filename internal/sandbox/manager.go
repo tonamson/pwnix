@@ -77,16 +77,16 @@ const (
 const guardDockerfile = `FROM alpine:3.22
 RUN apk add --no-cache ca-certificates
 RUN mkdir -p /tmp && chmod 1777 /tmp
-COPY rtguard /usr/local/bin/rtguard
-RUN chmod 0755 /usr/local/bin/rtguard
+COPY pwnixguard /usr/local/bin/pwnixguard
+RUN chmod 0755 /usr/local/bin/pwnixguard
 USER 65532:65532
-ENTRYPOINT ["/usr/local/bin/rtguard"]
+ENTRYPOINT ["/usr/local/bin/pwnixguard"]
 `
 
 const sandboxDockerfile = `FROM alpine:3.22
 RUN apk add --no-cache ca-certificates curl python3 bash && adduser -D -u 65532 rt && mkdir -p /work && chown 65532:65532 /work
-COPY rt-fetch /usr/local/bin/rt-fetch
-RUN chmod 0755 /usr/local/bin/rt-fetch
+COPY pwnix-fetch /usr/local/bin/pwnix-fetch
+RUN chmod 0755 /usr/local/bin/pwnix-fetch
 WORKDIR /work
 USER 65532:65532
 `
@@ -775,7 +775,7 @@ func (m *Manager) EnsureImages(ctx context.Context) error {
 
 	var guardBinary, fetchBinary []byte
 	if !guardPresent {
-		assetPath := filepath.Join(m.AssetsDir, "rtguard")
+		assetPath := filepath.Join(m.AssetsDir, "pwnixguard")
 		data, err := os.ReadFile(assetPath)
 		if err != nil {
 			return fmt.Errorf("load guard asset %q: %w", assetPath, err)
@@ -783,7 +783,7 @@ func (m *Manager) EnsureImages(ctx context.Context) error {
 		guardBinary = data
 	}
 	if !sandboxPresent {
-		assetPath := filepath.Join(m.AssetsDir, "rt-fetch")
+		assetPath := filepath.Join(m.AssetsDir, "pwnix-fetch")
 		data, err := os.ReadFile(assetPath)
 		if err != nil {
 			return fmt.Errorf("load sandbox asset %q: %w", assetPath, err)
@@ -804,7 +804,7 @@ func (m *Manager) EnsureImages(ctx context.Context) error {
 	if !guardPresent {
 		contextTar, err := buildContextTar([]tarFile{
 			{name: "Dockerfile", data: []byte(guardDockerfile), mode: 0o644},
-			{name: "rtguard", data: guardBinary, mode: 0o755},
+			{name: "pwnixguard", data: guardBinary, mode: 0o755},
 		})
 		if err != nil {
 			return fmt.Errorf("build guard image context: %w", err)
@@ -816,7 +816,7 @@ func (m *Manager) EnsureImages(ctx context.Context) error {
 	if !sandboxPresent {
 		contextTar, err := buildContextTar([]tarFile{
 			{name: "Dockerfile", data: []byte(sandboxDockerfile), mode: 0o644},
-			{name: "rt-fetch", data: fetchBinary, mode: 0o755},
+			{name: "pwnix-fetch", data: fetchBinary, mode: 0o755},
 		})
 		if err != nil {
 			return fmt.Errorf("build sandbox image context: %w", err)

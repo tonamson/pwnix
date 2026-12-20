@@ -608,7 +608,7 @@ files are stored as untrusted artifacts with provenance
   redactor applied to stdout/stderr, collected files, parser inputs/results,
   artifacts, events and returned errors. Structural JSON keys and markers are
   protected from accidental corruption.
-- **Production M6 wiring:** `cmd/rtw/main.go` sets
+- **Production M6 wiring:** `cmd/pwnixw/main.go` sets
   `Executor.CredentialResolver = nil` intentionally. Therefore every
   credential-requiring action (`impacket_action` all actions,
   `bloodhound_collect`, `certipy_action`) fails closed with

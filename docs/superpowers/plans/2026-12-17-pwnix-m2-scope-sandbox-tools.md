@@ -86,7 +86,7 @@ This plan implements the M2 core required for safe, scope-guarded, rate-limited 
 **Files:**
 - Create: `internal/toolcatalog/catalog.go`, `internal/toolcatalog/validate.go`, `internal/toolcatalog/args.go`, `internal/toolcatalog/catalog_test.go`
 - Create: `internal/toolcatalog/manifests/http_fetch.json`, `internal/toolcatalog/manifests/poc_runner.json` (embed via `//go:embed manifests/*.json`)
-- Create: `cmd/rt-fetch/main.go`, `cmd/rt-fetch/main_test.go`
+- Create: `cmd/pwnix-fetch/main.go`, `cmd/pwnix-fetch/main_test.go`
 - Modify `go.mod`/`go.sum` via tidy for `github.com/santhosh-tekuri/jsonschema/v5` (strict JSON Schema validation).
 
 **Interfaces:**
@@ -97,7 +97,7 @@ This plan implements the M2 core required for safe, scope-guarded, rate-limited 
 - Manifests:
   - `http_fetch` (`Pack: web-mvp`, risk medium, network proxy, approval true, timeout 30s, max output 262144, roles `recon|analyst|exploit|verifier`): schema `{method?: GET|HEAD, url: http(s) URL, max_bytes?: 1..2097152 (default 1048576)}`; argv prefix `/usr/local/bin/rt-fetch`, flags `-X <method> -url <url> -max-bytes <n>`.
   - `poc_runner` (`Pack: web-mvp`, risk high, network proxy, approval true, timeout 120s, max output 262144, roles `exploit|verifier`): schema `{script_artifact_id: string, interpreter: python3|bash, args?: []string max 10, timeout_s?: 1..120}`; argv `[<interpreter>, "/work/poc", args...]` (sandbox injects script file at `/work/poc`).
-- `cmd/rt-fetch`: flags `-X GET|HEAD`, `-url`, `-max-bytes`; `http.Client` honoring `HTTP_PROXY/HTTPS_PROXY/ALL_PROXY` via `http.ProxyFromEnvironment`, 20s timeout; caps response read; prints JSON `{"status":200,"content_type":"...","body":"...","truncated":false}`; invalid flag/network error -> exit 1; HTTP status >=400 still prints JSON and exits 0. Tests with httptest (GET/HEAD, truncation, proxy env honored).
+- `cmd/pwnix-fetch`: flags `-X GET|HEAD`, `-url`, `-max-bytes`; `http.Client` honoring `HTTP_PROXY/HTTPS_PROXY/ALL_PROXY` via `http.ProxyFromEnvironment`, 20s timeout; caps response read; prints JSON `{"status":200,"content_type":"...","body":"...","truncated":false}`; invalid flag/network error -> exit 1; HTTP status >=400 still prints JSON and exits 0. Tests with httptest (GET/HEAD, truncation, proxy env honored).
 
 **Tests:** catalog loads two manifests; validation rejects invalid manifest; BuildArgs rejects unknown fields/bad URL scheme/out-of-range values, emits exact argv.
 
@@ -109,7 +109,7 @@ This plan implements the M2 core required for safe, scope-guarded, rate-limited 
 - Create: `internal/dind/client.go`, `internal/dind/client_test.go`
 - Create: `internal/sandbox/manager.go`, `internal/sandbox/manager_test.go`
 - Modify: `internal/config/config.go` (`DockerHost` from `PWNIX_DOCKER_HOST` default `tcp://dind:2375`; `AssetsDir` from `PWNIX_ASSETS_DIR` default `/opt/rt-assets`)
-- Modify: `docker/rtw.Dockerfile` (build stage builds `cmd/rtw`, `cmd/rtguard`, `cmd/rt-fetch`; runtime image copies binaries to `/usr/local/bin/rtw` and assets to `/opt/rt-assets/rtguard`, `/opt/rt-assets/rt-fetch`; keeps `ca-certificates`, non-root 65532, `/data` ownership)
+- Modify: `docker/pwnixw.Dockerfile` (build stage builds `cmd/pwnixw`, `cmd/pwnixguard`, `cmd/pwnix-fetch`; runtime image copies binaries to `/usr/local/bin/pwnixw` and assets to `/opt/rt-assets/pwnixguard`, `/opt/rt-assets/pwnix-fetch`; keeps `ca-certificates`, non-root 65532, `/data` ownership)
 
 **Interfaces (dind):**
 - `New(baseURL string, hc *http.Client) (*Client, error)`; `NewFromEnv() (*Client, error)` (tcp:// only).
@@ -131,8 +131,8 @@ This plan implements the M2 core required for safe, scope-guarded, rate-limited 
 
 **Files:**
 - Create: `internal/rtguard/server.go`, `internal/rtguard/server_test.go`
-- Create: `cmd/rtguard/main.go`
-- Create: `docker/rtguard.Dockerfile` (documented outer build: golang build stage + alpine runtime with binary, ca-certificates, non-root 65532)
+- Create: `cmd/pwnixguard/main.go`
+- Create: `docker/pwnixguard.Dockerfile` (documented outer build: golang build stage + alpine runtime with binary, ca-certificates, non-root 65532)
 
 **Interfaces (`internal/rtguard`):**
 - Snapshot types: `PolicySnapshot{Version int64; Engagements map[string]EngagementGuard}`; `EngagementGuard{Rules []Rule; ProxySecret string; RateSettings ratelimit.Settings; RateRules []ratelimit.Rule}`; `Rule` mirrors domain scope rule type/type/value/ports (`type domain|wildcard|url|ip|cidr|port|exclude`). Conversion helper from domain lives in caller/server.
@@ -149,7 +149,7 @@ This plan implements the M2 core required for safe, scope-guarded, rate-limited 
   - Rate limiting: call Limiter.Acquire(ctx, host, engagementID) (DNS acquire when resolving hostname); on `*ratelimit.LimitError` write 429 + `Retry-After` seconds + audit action `rate_limited`/`quota_exceeded`; otherwise release after response completes.
   - Forwarding: HTTP uses a custom transport dialing the validated IP; preserve method/path/body/headers except hop-by-hop/Proxy-Authorization; copy status/headers/body; CONNECT validates + rate limits then dials validated IP and tunnels bytes bidirectionally with 200 response. Do not follow redirects.
   - Audit allow/deny/429 with seq incrementing; thread-safe.
-- `cmd/rtguard/main.go`: env `PWNIX_GUARD_ADMIN_TOKEN` (required), `PWNIX_GUARD_PROXY_ADDR` (default `:8080`), `PWNIX_GUARD_ADMIN_ADDR` (default `:18080`); JSON logging via internal/logging; graceful shutdown.
+- `cmd/pwnixguard/main.go`: env `PWNIX_GUARD_ADMIN_TOKEN` (required), `PWNIX_GUARD_PROXY_ADDR` (default `:8080`), `PWNIX_GUARD_ADMIN_ADDR` (default `:18080`); JSON logging via internal/logging; graceful shutdown.
 - Dockerfile matches runtime (alpine, non-root, ca-certificates, binary).
 
 **Tests:** httptest upstream with scope allowing `127.0.0.1` and port; allow succeeds through proxy; out-of-scope/excluded/port denied + audit; private IP allowed only with explicit IP rule; fail-closed missing snapshot/bad creds; 429 with Retry-After; admin auth/policy swap/audit paging; CONNECT allow/deny smoke; resolver errors deny.
@@ -210,7 +210,7 @@ This plan implements the M2 core required for safe, scope-guarded, rate-limited 
 **Files:**
 - Modify: `compose.yaml`: add `lab` service (profile `lab`, OWASP Juice Shop pinned image, `networks: lab-net` with static IP `172.31.240.10`, ports `127.0.0.1:3000:3000`); add `lab-net` with ipam subnet `172.31.240.0/24`; add `lab-net` to `dind` service networks; add `rtw` env `PWNIX_DOCKER_HOST=tcp://dind:2375`, `PWNIX_ASSETS_DIR=/opt/rt-assets` (already DOCKER_HOST exists).
 - Create: `scripts/rt-lab.sh` (or extend `scripts/rt-docker.sh`) for `lab-up`, `lab-down`, `lab-status`; create `scripts/lab-smoke.sh`.
-- Modify: `cmd/rtw/main.go`: on startup create dind client, `sandbox.NewManager`, ensure images, ensure guard (admin token generated from crypto/rand, pass to guard container + write to local memory), log ready; keep signal wait; exit non-zero on provisioning error.
+- Modify: `cmd/pwnixw/main.go`: on startup create dind client, `sandbox.NewManager`, ensure images, ensure guard (admin token generated from crypto/rand, pass to guard container + write to local memory), log ready; keep signal wait; exit non-zero on provisioning error.
 - Create: `internal/sandbox/guardclient.go` with `AdminClient{BaseURL, Token}` methods `Health(ctx)`, `PushPolicy(ctx, snapshot)`, `AuditSince(ctx, seq)`; tests with httptest.
 - Create integration verification script/commands: start `docker compose up -d --wait dind rtw`, assert rtw logs ready and `docker compose exec dind docker ps` shows guard container; start lab (`--profile lab`) and assert `curl 127.0.0.1:3000` reachable; verify guard admin reachable at http://dind:18080 from rtw For real end-to-end tool call to lab, leave to M3 worker loop; but M2 acceptance requires at least manager provisioning tested live.
 

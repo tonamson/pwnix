@@ -472,7 +472,7 @@ func TestRtnetBaselineContract(t *testing.T) {
 	})
 
 	t.Run("applier interface and fail closed restore contract", func(t *testing.T) {
-		// The concrete nftApplier lives in cmd/rtnet (package main) and
+		// The concrete nftApplier lives in cmd/pwnixnet (package main) and
 		// implements Apply(ctx, script) with last-good/base drop restoration;
 		// TestNftApplierFailClosedRecovery covers that runtime behavior. Here
 		// assert the exported contract shape and fail-closed handler semantics.

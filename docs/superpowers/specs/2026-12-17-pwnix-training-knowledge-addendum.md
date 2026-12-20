@@ -44,7 +44,7 @@ Mục tiêu: lưu toàn bộ dữ liệu thực thi của LLM/harness (teacher) 
   - **RL JSONL/task spec:** task seed (engagement/lab/goal/tools), episode config, reward spec; dùng bởi RL environment.
   - **Raw JSONL.gz:** toàn bộ trajectory redacted để audit/nghiên cứu.
 - **Splits & chống leakage:** chia train/val/test theo engagement/lab/target/time; dedupe theo content_hash; manifest ghi hash/count/schema_version/filters; không trộn dữ liệu test vào train.
-- CLI `cmd/rtexport`: export dataset theo filter (thời gian/profile/engagement/lab/reward/role), format `sft|dpo|rl|raw`, ghi manifest + `dataset_exports`; output JSONL.gz (Parquet có thể convert ngoài).
+- CLI `cmd/pwnixexport`: export dataset theo filter (thời gian/profile/engagement/lab/reward/role), format `sft|dpo|rl|raw`, ghi manifest + `dataset_exports`; output JSONL.gz (Parquet có thể convert ngoài).
 
 ### 2.4 RL environment (`internal/rlenv`)
 - Harness là môi trường RL cho student:

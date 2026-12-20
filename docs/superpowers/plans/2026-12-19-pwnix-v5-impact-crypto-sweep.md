@@ -52,7 +52,7 @@
 | `internal/campaign/crypto_sink.go`, `internal/campaign/crypto_trigger.go` (+tests) | V3 coverage/impact-goal sink and wallet-milestone trigger adapter (no campaign import in impactproof) |
 | `internal/agents/supervisor.go` (+test) | `request_crypto_proof`/`crypto_proof_status` orchestration tools; no approve/execute |
 | `internal/api/{cryptoproof.go,evidence.go}` (+tests), `internal/api/server.go` | REST routes, settings/config/destinations/capabilities, raw evidence scope/audit, wiring |
-| `cmd/rtd/main.go`, `cmd/rtw/main.go`, `internal/config/config.go` (+tests) | Service/engine/adapters/registry wiring, mainnet default off, runtime env caps |
+| `cmd/pwnixd/main.go`, `cmd/pwnixw/main.go`, `internal/config/config.go` (+tests) | Service/engine/adapters/registry wiring, mainnet default off, runtime env caps |
 | `web/app/[locale]/crypto/page.tsx`, `web/app/[locale]/settings/crypto/page.tsx`, `web/components/{CryptoProofClient,EvidencePanel,CryptoSettingsClient}.tsx`, `web/lib/{api,types,apiPaths}`, `web/messages/{en,vi}.json` (+tests) | Proof/evidence/settings UI, masked/reveal, preview/approval/tx/trigger status, EN/VI |
 | `web/tests/browser/crypto-impact.spec.mjs`, `web/tests/crypto-*.test.mjs` | Playwright mocked flow + screenshots (never committed) |
 | `docs/guides/crypto-impact-proof.md`, `docs/runbooks/crypto-impact-proof.md`, roadmap/status/acceptance updates | Operator/security/chain/evidence/M11 docs, exact commands/limits/skips, truthful acceptance |
@@ -646,7 +646,7 @@ Add: `TestMilestoneNoRawInTelegram` (fake sender captures message; raw key/seed/
 **Files:**
 - Create: `internal/api/cryptoproof.go`, `internal/api/cryptoproof_test.go`
 - Create: `internal/api/evidence.go`, `internal/api/evidence_test.go`
-- Modify: `internal/api/server.go` (routes/deps), `internal/agents/supervisor.go` (+test), `cmd/rtd/main.go`, `cmd/rtw/main.go`, `internal/config/config.go` (+test).
+- Modify: `internal/api/server.go` (routes/deps), `internal/agents/supervisor.go` (+test), `cmd/pwnixd/main.go`, `cmd/pwnixw/main.go`, `internal/config/config.go` (+test).
 
 **Interfaces:**
 - Consumes: Task 2–11; `api.Deps`/`Server` patterns; `approval.Service`; `evidence.Service`; `impactproof.Service`; engine enqueuer; auth middleware.
@@ -679,7 +679,7 @@ Add: `TestCryptoAPIAuthOwnershipAndStrictJSON`, `TestMainnetExecuteRequiresTwoAp
 - [ ] **Step 2: Run failing:** `docker compose run --rm gotool sh -c 'go test ./internal/api ./internal/agents -run "TestCryptoAPI|TestRawEvidence|TestMainnetExecute|TestSettingsMainnet|TestDestination|TestSupervisorCrypto|TestEvidenceList|TestCapabilities" -count=1'` → FAIL.
 - [ ] **Step 3: Implement** routes/handlers with strict JSON/auth/ownership/status codes, DTOs, settings/mainnet confirmation, destination registry, raw evidence scope/audit/no-store, Supervisor tools only request/status, engine enqueuer, wiring in cmd, config defaults mainnet off, no operator-class secrets or unexempted target raw evidence in errors/list.
 - [ ] **Step 4: Verify:** `docker compose run --rm gotool sh -c 'go test ./internal/api ./internal/agents ./internal/config -count=1 && go vet ./... && test -z "$(gofmt -l .)"'` → PASS.
-- [ ] **Step 5: Commit:** `git add internal/api internal/agents/supervisor.go internal/agents/supervisor_test.go cmd/rtd/main.go cmd/rtw/main.go internal/config/config.go internal/config/config_test.go && git commit -m "feat(v5): add crypto proof api, supervisor tools and raw evidence endpoints"`.
+- [ ] **Step 5: Commit:** `git add internal/api internal/agents/supervisor.go internal/agents/supervisor_test.go cmd/pwnixd/main.go cmd/pwnixw/main.go internal/config/config.go internal/config/config_test.go && git commit -m "feat(v5): add crypto proof api, supervisor tools and raw evidence endpoints"`.
 
 ---
 

@@ -170,7 +170,7 @@ type Exemptor interface {
 - `RedactExcept` applies the base redactor first, then restores exact target evidence values. It never restores operator/lab-seed values.
 - U7 capture passes the exemptor through `trajectory.SanitizeForCapture` so target proof values survive encrypted blob capture and dataset assembly. Knowledge-lake ingest applies the same exemptor before FTS indexing so an authorized proof referenced by a report/knowledge item remains searchable/readable. Operator secrets are still removed.
 - U4 report/profile export uses the same exemptor and a target-evidence provider; `RedactPII` applies to unrelated third-party PII, not authorized target proof. The report exposes raw proof values where required to demonstrate impact, with evidence IDs/hashes/provenance.
-- `cmd/rtexport` adds `-include-target-evidence`; when set on an authorized/lab engagement it includes raw target evidence and records classification counts in the manifest. Without the flag it exports evidence references/hashes, never operator secrets.
+- `cmd/pwnixexport` adds `-include-target-evidence`; when set on an authorized/lab engagement it includes raw target evidence and records classification counts in the manifest. Without the flag it exports evidence references/hashes, never operator secrets.
 - M11 `FlagExemptor` must be adapted to this contract. M11 Task 1 reconciles and reuses `internal/evidence`; it must not add a second exemption type or a partner-only storage path.
 
 ### 5.5 Report/UI/verifier/dataset/Telegram boundary
@@ -282,7 +282,7 @@ Expected new/changed interfaces (Task 1 reconciles exact names against post-U6/U
 - `internal/api`: `/api/v1/readyz`, `/api/v1/version`, token-gated metrics exposition; sanitized readiness errors.
 - `internal/queue`: `Release(ctx, id, owner)`; `internal/engine`: bounded drain with in-flight job tracking.
 - `cmd/rtops`: `preflight`, `migrate-plan`, `db-verify`, `backup-drill`, `dr-drill`, `rekey`, `slo-check`, `capacity`, `verify-integrity`, `verify-retention`, `purge-evidence`, `release-check`, `offline-bundle` (or scripts wrapping the same packages).
-- `internal/evidence`: secret classes, encrypted capture/open/list/purge, provenance/custody/retention, exemption registry; adapters for U4 report, U7 capture, `cmd/rtexport`, M11 partner flags.
+- `internal/evidence`: secret classes, encrypted capture/open/list/purge, provenance/custody/retention, exemption registry; adapters for U4 report, U7 capture, `cmd/pwnixexport`, M11 partner flags.
 - `internal/ops`: preflight, drills, integrity, release/SBOM, capacity/SLO; thin CLI.
 - Scripts: `rt-bootstrap.sh`, `ops-config-check.sh`, `ops-backup-drill.sh`, `ops-dr.sh`, `ops-integrity.sh`, `ops-chaos.sh`, `ops-capacity-bench.sh`, `ops-release-check.sh`, `ops-sbom.sh`, `offline-bundle.sh`, `offline-install.sh`.
 - Docs: production readiness, upgrade/rollback, DR, evidence custody, observability, release, disclosure, offline/air-gap; extend U6 runbooks with links.

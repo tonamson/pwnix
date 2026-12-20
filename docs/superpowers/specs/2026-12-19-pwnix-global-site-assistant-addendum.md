@@ -994,7 +994,7 @@ EnqueueReport(ctx context.Context, runID string) (string, error)
 
 ### 6.4 Engine dependencies and tool placement
 
-No new constructor dependency for read/action tools: `assistantTools` reads `Engine.Store`, `Engine.Redactor`, `Engine.LogDir` and existing read services. Add `LogDir string` to `engine.Config`/`Engine`, pass `cfg.LogDir` from `cmd/rtw/main.go`; empty → `list_system_logs` unavailable.
+No new constructor dependency for read/action tools: `assistantTools` reads `Engine.Store`, `Engine.Redactor`, `Engine.LogDir` and existing read services. Add `LogDir string` to `engine.Config`/`Engine`, pass `cfg.LogDir` from `cmd/pwnixw/main.go`; empty → `list_system_logs` unavailable.
 
 Files:
 
@@ -1008,8 +1008,8 @@ No sandbox/control-plane violation: the engine never executes actions, calls `To
 
 ### 6.5 Wiring
 
-- `cmd/rtw/main.go`: add `LogDir: cfg.LogDir` to engine config. No other assistant wiring; job handler/tools are in the engine binary.
-- `cmd/rtd/main.go`: `RunController` extension for `EnqueueAssistantTurn` and `EnqueueReport`; `api.Deps.Engine` already receives `runEngine`.
+- `cmd/pwnixw/main.go`: add `LogDir: cfg.LogDir` to engine config. No other assistant wiring; job handler/tools are in the engine binary.
+- `cmd/pwnixd/main.go`: `RunController` extension for `EnqueueAssistantTurn` and `EnqueueReport`; `api.Deps.Engine` already receives `runEngine`.
 - Worker loop: generic `HandleJob` switch handles `assistant_turn`; no per-kind loop change.
 - Tests construct engine/API with temp store/queue/agents/router/log dir and fake `RunController` where appropriate.
 

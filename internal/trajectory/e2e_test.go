@@ -438,7 +438,7 @@ func TestCaptureE2E(t *testing.T) {
 	require.NoError(t, err)
 	require.FileExists(t, filepath.Join(repoRoot, "go.mod"))
 	binPath := filepath.Join(t.TempDir(), "rtexport")
-	build := exec.CommandContext(ctx, "go", "build", "-o", binPath, "./cmd/rtexport")
+	build := exec.CommandContext(ctx, "go", "build", "-o", binPath, "./cmd/pwnixexport")
 	build.Dir = repoRoot
 	buildOut, err := build.CombinedOutput()
 	require.NoError(t, err, string(buildOut))

@@ -73,7 +73,7 @@
 
 **Files:**
 - Create: `internal/domain/service.go`, `internal/services/registry.go`, `internal/services/manager.go`, `internal/services/runtime_adapter.go`, `internal/services/legacy_adapter.go`, `internal/services/manager_test.go`, `internal/engine/service_job.go`, `internal/engine/service_job_test.go`, `internal/store/migrations/000NN_v2_cloud.sql`, `internal/store/v2_cloud_migration_test.go`
-- Modify: `internal/labrunner/runner.go` (M7 baseline: extend interface with lifecycle methods), `internal/labservice/manager.go` (delegate adapter to `services.Manager`), `internal/runtime/runtime.go`/`dind.go` (verify/add `WorkloadSpec.Capabilities` allowlist mapping if U1 lacks it), `internal/engine/jobs.go`, `internal/engine/engine.go`, `internal/engine/worker.go` (dispatch `session_op` jobs to `ExecuteSessionOp`/`HandleSessionOp`), `internal/engine/session_job.go` (extend `SessionOpPayload`/dispatch), `cmd/rtw/main.go`, `internal/config/config.go`
+- Modify: `internal/labrunner/runner.go` (M7 baseline: extend interface with lifecycle methods), `internal/labservice/manager.go` (delegate adapter to `services.Manager`), `internal/runtime/runtime.go`/`dind.go` (verify/add `WorkloadSpec.Capabilities` allowlist mapping if U1 lacks it), `internal/engine/jobs.go`, `internal/engine/engine.go`, `internal/engine/worker.go` (dispatch `session_op` jobs to `ExecuteSessionOp`/`HandleSessionOp`), `internal/engine/session_job.go` (extend `SessionOpPayload`/dispatch), `cmd/pwnixw/main.go`, `internal/config/config.go`
 
 **Interfaces:**
 - **Migration `000NN_v2_cloud.sql` (single U3 migration; exact Up/Down; created here and immutable afterward):**
@@ -214,7 +214,7 @@ func TestCloudMigrationUpDown(t *testing.T) { /* fresh + upgrade from applied mi
 - [ ] **Step 2: Run failing:** `docker compose run --rm gotool go test ./internal/services ./internal/engine ./internal/store ./internal/labservice ./internal/labrunner -run 'TestServiceLifecycle|TestStepUpApproval|TestLabOnly|TestSessionOps|TestCapabilities|TestLegacyM7|TestCloudMigration' -count=1` -> FAIL.
 - [ ] **Step 3: Implement** migration/domain/service framework/registry/manager/adapters + engine job ops/dispatch + capabilities/caps/approval flow/shared internal-tool registry extension/config; use U1 runtime SecretBindings/vault/cleanup store/approvals/audit events; no secret in metadata/events/payloads.
 - [ ] **Step 4: Docker verification:** `docker compose run --rm gotool sh -c 'go test ./internal/services ./internal/engine ./internal/store ./internal/labservice ./internal/labrunner -count=1 && go test ./... -count=1 && go vet ./... && test -z "$(gofmt -l .)"'`.
-- [ ] **Step 5: Commit** `git add internal/domain/service.go internal/services internal/engine/service_job.go internal/engine/service_job_test.go internal/engine/jobs.go internal/engine/engine.go internal/engine/session_job.go internal/labrunner/runner.go internal/labservice internal/runtime internal/store/migrations/000NN_v2_cloud.sql internal/store/v2_cloud_migration_test.go internal/config cmd/rtw/main.go && git commit -m "feat(v2-u3): add service lifecycle framework, migration adapters, session ops and shared approval/capability/cap enforcement"`
+- [ ] **Step 5: Commit** `git add internal/domain/service.go internal/services internal/engine/service_job.go internal/engine/service_job_test.go internal/engine/jobs.go internal/engine/engine.go internal/engine/session_job.go internal/labrunner/runner.go internal/labservice internal/runtime internal/store/migrations/000NN_v2_cloud.sql internal/store/v2_cloud_migration_test.go internal/config cmd/pwnixw/main.go && git commit -m "feat(v2-u3): add service lifecycle framework, migration adapters, session ops and shared approval/capability/cap enforcement"`
 
 ---
 
@@ -222,7 +222,7 @@ func TestCloudMigrationUpDown(t *testing.T) { /* fresh + upgrade from applied mi
 
 **Files:**
 - Create: `docker/lab-sliver.Dockerfile`, `docker/lab-caldera.Dockerfile`, `docker/lab-pivot.Dockerfile`, `docker/cloud-scoutsuite.Dockerfile`, `internal/sandbox/phasetools.go`, `internal/sandbox/phasetools_test.go`
-- Modify: M7 `docker/lab-tools.Dockerfile` (add Responder per verified build), `docker/lab-wine-runner.Dockerfile` (add SharpHound + pinned `rt-winrm-helper`), `docker/cloud-tools.Dockerfile` (remove ScoutSuite to separate image), `internal/sandbox/labtools.go`, `internal/sandbox/cloudtools.go`, `internal/sandbox/manager.go`, `docker/rtw.Dockerfile` (embed `/opt/rt-assets/windows-tools` asset bundle synchronized with `rt-lab-wine:local`), `docs/guides/v2-c2-emulation-pivot-cloud.md` (version/license/skip table seed)
+- Modify: M7 `docker/lab-tools.Dockerfile` (add Responder per verified build), `docker/lab-wine-runner.Dockerfile` (add SharpHound + pinned `rt-winrm-helper`), `docker/cloud-tools.Dockerfile` (remove ScoutSuite to separate image), `internal/sandbox/labtools.go`, `internal/sandbox/cloudtools.go`, `internal/sandbox/manager.go`, `docker/pwnixw.Dockerfile` (embed `/opt/rt-assets/windows-tools` asset bundle synchronized with `rt-lab-wine:local`), `docs/guides/v2-c2-emulation-pivot-cloud.md` (version/license/skip table seed)
 
 **Interfaces:**
 - Canonical image names only (no conflicting U3-only names): `rt-lab-sliver:local` (Sliver GPL-3.0), `rt-lab-caldera:local` (Caldera Apache-2.0), `rt-lab-pivot:local` (chisel MIT + ligolo-ng GPL-3.0), `rt-lab-tools:local` (Metasploit BSD-3-Clause, Atomic Red Team MIT, Responder GPL-3.0 per verified build), `rt-lab-wine:local` (Rubeus BSD-3-Clause, Mimikatz CC BY 4.0, SharpHound GPL-3.0 binaries + Wine baseline + `rt-winrm-helper`), `rt-cloud-tools:local` (Prowler Apache-2.0, Pacu BSD-3-Clause, Stratus Red Team Apache-2.0, cloud_enum MIT), `rt-cloud-scoutsuite:local` (ScoutSuite GPL-2.0 separate image, optional/skip documented), M7 optional `rt-lab-mythic:local` (Mythic BSD-3-Clause) and `rt-lab-empire:local` (Empire BSD-3-Clause) documented skipped unless pinned build available; no U3 manifests for Mythic/Empire/hashcat/GPU tools.
@@ -234,7 +234,7 @@ func TestCloudMigrationUpDown(t *testing.T) { /* fresh + upgrade from applied mi
 - [ ] **Step 2: Run failing:** `docker compose run --rm gotool go test ./internal/sandbox -run 'TestPhaseToolImages|TestEnsureToolImageRoutesPhase|TestCloudTools|TestLabTools|TestPidsBounds' -count=1` -> FAIL.
 - [ ] **Step 3: Implement** canonical Dockerfiles/embedded constants/manager routing/M7 builder extensions; document verified version/license/skip table; run `PWNIX_TOOLS_BUILD_LIVE=1` live build when Docker permits and record actual versions/checksums honestly (skipped if unavailable).
 - [ ] **Step 4: Docker verification:** `docker compose run --rm gotool sh -c 'go test ./internal/sandbox -count=1 && go test ./... -count=1 && go vet ./... && test -z "$(gofmt -l .)"'`.
-- [ ] **Step 5: Commit** `git add docker/lab-sliver.Dockerfile docker/lab-caldera.Dockerfile docker/lab-pivot.Dockerfile docker/cloud-scoutsuite.Dockerfile docker/lab-tools.Dockerfile docker/lab-wine-runner.Dockerfile docker/cloud-tools.Dockerfile docker/rtw.Dockerfile internal/sandbox/phasetools.go internal/sandbox/phasetools_test.go internal/sandbox/labtools.go internal/sandbox/cloudtools.go internal/sandbox/manager.go docs/guides/v2-c2-emulation-pivot-cloud.md && git commit -m "feat(v2-u3): add canonical pinned C2, emulation, pivot and Windows tool images"`
+- [ ] **Step 5: Commit** `git add docker/lab-sliver.Dockerfile docker/lab-caldera.Dockerfile docker/lab-pivot.Dockerfile docker/cloud-scoutsuite.Dockerfile docker/lab-tools.Dockerfile docker/lab-wine-runner.Dockerfile docker/cloud-tools.Dockerfile docker/pwnixw.Dockerfile internal/sandbox/phasetools.go internal/sandbox/phasetools_test.go internal/sandbox/labtools.go internal/sandbox/cloudtools.go internal/sandbox/manager.go docs/guides/v2-c2-emulation-pivot-cloud.md && git commit -m "feat(v2-u3): add canonical pinned C2, emulation, pivot and Windows tool images"`
 
 ---
 
@@ -313,7 +313,7 @@ func TestExperimentKindRegistryCoexists(t *testing.T) { /* atomic + fake differe
 - [ ] **Step 2: Run failing:** `docker compose run --rm gotool go test ./internal/services ./internal/runtime ./internal/sandbox -run 'TestMetasploit|TestResponder|TestRuntimeCapabilities|TestLabTools' -count=1` -> FAIL.
 - [ ] **Step 3: Implement** both profiles/actions/parsers/cleanup/audit; register profiles; extend M7 manifest/catalog/image in place; capability mapping + approval/cap tests.
 - [ ] **Step 4: Docker verification:** `docker compose run --rm gotool sh -c 'go test ./internal/services ./internal/runtime ./internal/sandbox -count=1 && go test ./... -count=1 && go vet ./... && test -z "$(gofmt -l .)"'`.
-- [ ] **Step 5: Commit** `git add internal/services/metasploit.go internal/services/metasploit_test.go internal/services/responder.go internal/services/responder_test.go internal/services/registry.go internal/phase3/catalog.go internal/toolcatalog/manifests/metasploit_run.json internal/toolcatalog/args_phase3.go internal/toolexec/parsers_phase3.go docker/lab-tools.Dockerfile internal/sandbox/labtools.go internal/runtime cmd/rtw/main.go && git commit -m "feat(v2-u3): add Metasploit and Responder isolated lab services with runtime capabilities"`
+- [ ] **Step 5: Commit** `git add internal/services/metasploit.go internal/services/metasploit_test.go internal/services/responder.go internal/services/responder_test.go internal/services/registry.go internal/phase3/catalog.go internal/toolcatalog/manifests/metasploit_run.json internal/toolcatalog/args_phase3.go internal/toolexec/parsers_phase3.go docker/lab-tools.Dockerfile internal/sandbox/labtools.go internal/runtime cmd/pwnixw/main.go && git commit -m "feat(v2-u3): add Metasploit and Responder isolated lab services with runtime capabilities"`
 
 ---
 
@@ -321,7 +321,7 @@ func TestExperimentKindRegistryCoexists(t *testing.T) { /* atomic + fake differe
 
 **Files:**
 - Create: `internal/services/pivot.go`, `internal/services/pivot_test.go`, `internal/gateway/controller.go`, `internal/gateway/controller_test.go`, `internal/store/gateway.go`, `internal/store/gateway_test.go`
-- Modify: `internal/services/registry.go`, `internal/services/manager.go` (multi-segment attachment), `internal/engine/engine.go`/`cmd/rtw/main.go` (wire shared gateway controller with M6 `rtnet.AdminClient` at `internal/rtnet/client.go`; no duplicate admin client), M7 `internal/toolcatalog/manifests` if route manifest references exist (none new), `internal/labservice/manager.go` adapter tests
+- Modify: `internal/services/registry.go`, `internal/services/manager.go` (multi-segment attachment), `internal/engine/engine.go`/`cmd/pwnixw/main.go` (wire shared gateway controller with M6 `rtnet.AdminClient` at `internal/rtnet/client.go`; no duplicate admin client), M7 `internal/toolcatalog/manifests` if route manifest references exist (none new), `internal/labservice/manager.go` adapter tests
 
 **Interfaces:**
 - chisel profile: `Kind:"pivot"`, image `rt-lab-pivot:local` (chisel MIT), `LabOnly:false`, `RequiresLabDefault:true` (production requires explicit campaign rule + `pivot_tunnel` step-up + caps), `StepUpClass:"pivot_tunnel"`, L3 gateway capability; chisel server bound only on an engagement segment internal IP (no host/public); actions strict:
@@ -361,7 +361,7 @@ func (c *Controller) DrainAudit(ctx context.Context, engagementID string) (int, 
 - [ ] **Step 2: Run failing:** `docker compose run --rm gotool go test ./internal/services ./internal/gateway ./internal/store -run 'TestPivot|TestGatewayController|TestMultiSegment|TestAuditCursor' -count=1` -> FAIL.
 - [ ] **Step 3: Implement** profiles/actions/route manager/shared gateway controller/snapshot store/audit drain/cleanup/audit; register; wire rtw; adapt U2 gateway controller to shared coordinator (no duplicate admin client).
 - [ ] **Step 4: Docker verification:** `docker compose run --rm gotool sh -c 'go test ./internal/services ./internal/gateway ./internal/store -count=1 && go test ./... -count=1 && go vet ./... && test -z "$(gofmt -l .)"'`.
-- [ ] **Step 5: Commit** `git add internal/services/pivot.go internal/services/pivot_test.go internal/services/registry.go internal/services/manager.go internal/gateway internal/store/gateway.go internal/store/gateway_test.go internal/toolexec/gateway.go cmd/rtw/main.go && git commit -m "feat(v2-u3): add chisel and ligolo-ng pivot services with multi-segment scope enforcement"`
+- [ ] **Step 5: Commit** `git add internal/services/pivot.go internal/services/pivot_test.go internal/services/registry.go internal/services/manager.go internal/gateway internal/store/gateway.go internal/store/gateway_test.go internal/toolexec/gateway.go cmd/pwnixw/main.go && git commit -m "feat(v2-u3): add chisel and ligolo-ng pivot services with multi-segment scope enforcement"`
 
 ---
 
@@ -397,7 +397,7 @@ func (c *Controller) DrainAudit(ctx context.Context, engagementID string) (int, 
 ### Task 8: Cloud credential broker - vault-backed scoped materialization, M7 legacy migration/adaptor, approval, audit, rotation/revocation
 
 **Files:**
-- Modify: M7 `internal/cloudbroker/{broker.go,scope.go,endpoints.go,lease.go}` (binding contract extension; delegate to U1 vault), `internal/credinject/creds.go` (reuse redaction helpers), `internal/toolexec/executor.go` (cloud pack branch wiring hook; manifests in Task 9), `cmd/rtw/main.go` (wire broker + run legacy migration before serving), `internal/domain/vault.go` (no schema change; cloud credential kinds exist in U1)
+- Modify: M7 `internal/cloudbroker/{broker.go,scope.go,endpoints.go,lease.go}` (binding contract extension; delegate to U1 vault), `internal/credinject/creds.go` (reuse redaction helpers), `internal/toolexec/executor.go` (cloud pack branch wiring hook; manifests in Task 9), `cmd/pwnixw/main.go` (wire broker + run legacy migration before serving), `internal/domain/vault.go` (no schema change; cloud credential kinds exist in U1)
 - Create: `internal/cloudbroker/material.go`, `internal/cloudbroker/legacy_migrate.go`, `internal/cloudbroker/broker_test.go`, `internal/cloudbroker/scope_test.go`, `internal/cloudbroker/legacy_migrate_test.go`
 
 **Interfaces:**
@@ -415,7 +415,7 @@ func (c *Controller) DrainAudit(ctx context.Context, engagementID string) (int, 
 - [ ] **Step 2: Run failing:** `docker compose run --rm gotool go test ./internal/cloudbroker ./internal/toolexec -run 'TestCloudBroker|TestCloudScope|TestLegacyCloudMigration|TestCloudApproval' -count=1` -> FAIL.
 - [ ] **Step 3: Implement** vault-backed broker/scope/material/legacy migration + toolexec wiring + rtw config; tests.
 - [ ] **Step 4: Docker verification:** `docker compose run --rm gotool sh -c 'go test ./internal/cloudbroker ./internal/toolexec -count=1 && go test ./... -count=1 && go vet ./... && test -z "$(gofmt -l .)"'`.
-- [ ] **Step 5: Commit** `git add internal/cloudbroker internal/toolexec/executor.go internal/credinject internal/domain/vault.go cmd/rtw/main.go && git commit -m "feat(v2-u3): add vault-backed cloud credential broker with M7 migration and scoped materialization"`
+- [ ] **Step 5: Commit** `git add internal/cloudbroker internal/toolexec/executor.go internal/credinject internal/domain/vault.go cmd/pwnixw/main.go && git commit -m "feat(v2-u3): add vault-backed cloud credential broker with M7 migration and scoped materialization"`
 
 ---
 
@@ -448,7 +448,7 @@ func (c *Controller) DrainAudit(ctx context.Context, engagementID string) (int, 
 
 **Files:**
 - Create: `internal/domain/cloud.go`, `internal/store/cloud.go`, `internal/cloud/runtime.go`, `internal/cloud/cleanup.go`, `internal/cloud/findings.go`, tests `internal/store/v2_cloud_test.go`, `internal/cloud/*_test.go`, `scripts/rt-lab-cloud.sh`, `internal/playbooks/catalog/cloud-audit-emulation.json`, `docs/runbooks/lab-cloud.md`
-- Modify: M7 `compose.yaml` `lab-cloud` profile (extend, no duplicate), M7 `scripts/lab-cloud-smoke.sh` (extend with vault-backed materialization + tagged cleanup attestation checks; keep M7 syntax/compose checks), `internal/engine/cleanup.go`, `cmd/rtw/main.go` (register cloud cleanup executor + cloud runtime + broker migration before serving), `internal/sandbox`/`internal/runtime` wiring as needed, `internal/playbooks` tests (catalog load)
+- Modify: M7 `compose.yaml` `lab-cloud` profile (extend, no duplicate), M7 `scripts/lab-cloud-smoke.sh` (extend with vault-backed materialization + tagged cleanup attestation checks; keep M7 syntax/compose checks), `internal/engine/cleanup.go`, `cmd/pwnixw/main.go` (register cloud cleanup executor + cloud runtime + broker migration before serving), `internal/sandbox`/`internal/runtime` wiring as needed, `internal/playbooks` tests (catalog load)
 - Migration note: `internal/store/migrations/000NN_v2_cloud.sql` was created in Task 1 and is immutable; Task 10 consumes its `cloud_resources` table (exact SQL in Task 1; no second migration). `internal/store/v2_cloud_test.go` tests store CRUD/unique/cascade/indexes/cleanup link on the migrated schema.
 
 **Interfaces:**
@@ -465,7 +465,7 @@ func (c *Controller) DrainAudit(ctx context.Context, engagementID string) (int, 
 - [ ] **Step 2: Run failing:** `docker compose run --rm gotool go test ./internal/store ./internal/cloud ./internal/engine ./internal/playbooks -run 'TestCloudResource|TestCloudRuntime|TestCloudCleanup|TestCloudFindings|TestCloudPlaybook' -count=1` -> FAIL.
 - [ ] **Step 3: Implement** domain/store, cloud runtime/cleanup/findings, extend M7 lab-cloud compose/smoke + scripts/runbook, cloud playbook; wire rtw cleanup/pipe; verify compose config + script syntax; run gated live smoke if possible and record honestly.
 - [ ] **Step 4: Docker verification:** `docker compose run --rm gotool sh -c 'go test ./internal/store ./internal/cloud ./internal/engine ./internal/playbooks -count=1 && go test ./... -count=1 && go vet ./... && test -z "$(gofmt -l .)"'` and `docker compose --profile lab-cloud config >/dev/null && bash -n scripts/lab-cloud-smoke.sh scripts/rt-lab-cloud.sh`.
-- [ ] **Step 5: Commit** `git add internal/domain/cloud.go internal/store/cloud.go internal/store/v2_cloud_test.go internal/cloud compose.yaml scripts/rt-lab-cloud.sh scripts/lab-cloud-smoke.sh internal/playbooks/catalog/cloud-audit-emulation.json internal/engine/cleanup.go cmd/rtw/main.go docs/runbooks/lab-cloud.md && git commit -m "feat(v2-u3): add cloud runtime, lab-cloud and tagged cleanup attestation"`
+- [ ] **Step 5: Commit** `git add internal/domain/cloud.go internal/store/cloud.go internal/store/v2_cloud_test.go internal/cloud compose.yaml scripts/rt-lab-cloud.sh scripts/lab-cloud-smoke.sh internal/playbooks/catalog/cloud-audit-emulation.json internal/engine/cleanup.go cmd/pwnixw/main.go docs/runbooks/lab-cloud.md && git commit -m "feat(v2-u3): add cloud runtime, lab-cloud and tagged cleanup attestation"`
 
 ---
 
@@ -473,7 +473,7 @@ func (c *Controller) DrainAudit(ctx context.Context, engagementID string) (int, 
 
 **Files:**
 - Create: `internal/attack/persistence.go`, `internal/attack/cleanup_executors.go`, `internal/attack/hooks_services.go`, tests `internal/attack/persistence_test.go`, `internal/attack/cleanup_executors_test.go`, `internal/engine/cleanup_integration_test.go`
-- Modify: U2 `internal/attack/recorder.go` and `internal/attack/hooks.go` (extend `Recorder` and `RegisterCleanupForPersistence`; no parallel recorder type), `internal/engine/cleanup.go`, `internal/engine/scheduler.go`/`service_job.go` (register hooks), `internal/services/{sliver,caldera,metasploit}.go` (record c2/listener ATT&CK steps), `cmd/rtw/main.go` (wire executors/recorder), U1/M7 `labservice` cleanup adapter reuse
+- Modify: U2 `internal/attack/recorder.go` and `internal/attack/hooks.go` (extend `Recorder` and `RegisterCleanupForPersistence`; no parallel recorder type), `internal/engine/cleanup.go`, `internal/engine/scheduler.go`/`service_job.go` (register hooks), `internal/services/{sliver,caldera,metasploit}.go` (record c2/listener ATT&CK steps), `cmd/pwnixw/main.go` (wire executors/recorder), U1/M7 `labservice` cleanup adapter reuse
 
 **Interfaces:**
 - Use U2-owned `attack.Recorder.RegisterCleanupForPersistence(ctx, domain.PersistenceItem, domain.CleanupAction) error` as the single persistence registration API; extend its behavior/fields via U3 helpers on `attack.Recorder` (methods `RecordPersistence(ctx, PersistenceInput) (cleanupActionID string, err error)` and `RecordEvasion(ctx, EvasionInput) error` implemented in `internal/attack/persistence.go`, using U1 store). No second persistence recorder type; U2 hooks and U3 service hooks call the same methods.
@@ -494,7 +494,7 @@ func (c *Controller) DrainAudit(ctx context.Context, engagementID string) (int, 
 - [ ] **Step 2: Run failing:** `docker compose run --rm gotool go test ./internal/attack ./internal/engine -run 'TestPersistence|TestEvasion|TestCleanupExecutor|TestCleanupIntegration' -count=1` -> FAIL.
 - [ ] **Step 3: Implement** Recorder extensions/executors/hooks + wiring; tests.
 - [ ] **Step 4: Docker verification:** `docker compose run --rm gotool sh -c 'go test ./internal/attack ./internal/engine -count=1 && go test ./... -count=1 && go vet ./... && test -z "$(gofmt -l .)"'`.
-- [ ] **Step 5: Commit** `git add internal/attack internal/engine/cleanup.go internal/engine/cleanup_integration_test.go internal/engine/scheduler.go internal/engine/service_job.go internal/services/sliver.go internal/services/caldera.go internal/services/metasploit.go cmd/rtw/main.go && git commit -m "feat(v2-u3): add persistence, evasion and cleanup rollback executors"`
+- [ ] **Step 5: Commit** `git add internal/attack internal/engine/cleanup.go internal/engine/cleanup_integration_test.go internal/engine/scheduler.go internal/engine/service_job.go internal/services/sliver.go internal/services/caldera.go internal/services/metasploit.go cmd/pwnixw/main.go && git commit -m "feat(v2-u3): add persistence, evasion and cleanup rollback executors"`
 
 ---
 

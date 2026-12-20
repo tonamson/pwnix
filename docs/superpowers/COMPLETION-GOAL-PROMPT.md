@@ -71,7 +71,7 @@ CADENCE & PARALLELISM (spawn agents in parallel wherever work is independent)
     separate background subagent per task, each in its own git worktree, running at once.
   - DEPENDENT = shares a migration number, edits the same hot file
     (internal/engine/jobs.go, internal/agents/supervisor.go, internal/agents/assistant.go,
-    cmd/rtexport, internal/trajectory/capture.go, web/messages/*.json,
+    cmd/pwnixexport, internal/trajectory/capture.go, web/messages/*.json,
     web/components/GeneralClient.tsx), or needs another task's output → run in sequence.
   - Across plans: if the next plan's early tasks are fully independent of the current
     plan's unfinished tasks, start them in parallel too; only the final merge is ordered.

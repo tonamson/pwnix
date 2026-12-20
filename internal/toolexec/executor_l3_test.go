@@ -2148,7 +2148,7 @@ func TestL3GatewayLabSmoke(t *testing.T) {
 	if _, statErr := os.Stat(assetPath); statErr != nil {
 		builtDir := t.TempDir()
 		builtPath := filepath.Join(builtDir, "rtnet")
-		build := exec.CommandContext(ctx, "go", "build", "-trimpath", "-o", builtPath, "./cmd/rtnet")
+		build := exec.CommandContext(ctx, "go", "build", "-trimpath", "-o", builtPath, "./cmd/pwnixnet")
 		build.Dir = filepath.Join("..", "..")
 		build.Env = append(os.Environ(), "CGO_ENABLED=0")
 		out, buildErr := build.CombinedOutput()

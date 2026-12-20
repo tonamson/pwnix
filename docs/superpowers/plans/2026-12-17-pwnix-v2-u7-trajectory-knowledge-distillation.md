@@ -4,7 +4,7 @@
 
 **Goal:** Capture every observable LLM execution and harness artifact into a redacted, encrypted knowledge lake; compute verified reward labels; export SFT/DPO/RL datasets and provide an RL environment so teacher DeepSeek V4.1 Flash 1214 traces can train a specialized cyber agent model.
 
-**Architecture:** Add `internal/trajectory` (capture + encrypted blob store + trajectory/reward assembly), `internal/knowledge` (FTS5 knowledge items), `cmd/rtexport` (dataset exporter), and `internal/rlenv` (reset/step/reward lab environment). Hook capture at `gateway.Client.Call` and extend providers to surface reasoning_content. All capture is redacted via `vault.Redactor` and encrypted at rest; new placeholder migration `000NN_v2_trajectory_knowledge.sql` (renumbered at execution per global rule). Artifact-ref columns for U6 retention/certification: `llm_calls.request_artifact_id/response_artifact_id/reasoning_artifact_id`, `trajectory_steps.content_artifact_id/reasoning_artifact_id`, `knowledge_items.content_artifact_id`, `dataset_exports.manifest_artifact_id`; encrypted blob store layout is `PWNIX_DATA_DIR/blobs/objects/<sha256>` (0600 files, 0700 dirs, header `RTENC1` + nonce + AES-256-GCM ciphertext, plaintext sha256 filename) and dataset manifests are stored as encrypted blobs referenced by `manifest_artifact_id`; U6 Task 3/8/10/12 must include these tables/columns/blob layout in artifact-reference, backup/restore, security scan, metrics and certification checks.
+**Architecture:** Add `internal/trajectory` (capture + encrypted blob store + trajectory/reward assembly), `internal/knowledge` (FTS5 knowledge items), `cmd/pwnixexport` (dataset exporter), and `internal/rlenv` (reset/step/reward lab environment). Hook capture at `gateway.Client.Call` and extend providers to surface reasoning_content. All capture is redacted via `vault.Redactor` and encrypted at rest; new placeholder migration `000NN_v2_trajectory_knowledge.sql` (renumbered at execution per global rule). Artifact-ref columns for U6 retention/certification: `llm_calls.request_artifact_id/response_artifact_id/reasoning_artifact_id`, `trajectory_steps.content_artifact_id/reasoning_artifact_id`, `knowledge_items.content_artifact_id`, `dataset_exports.manifest_artifact_id`; encrypted blob store layout is `PWNIX_DATA_DIR/blobs/objects/<sha256>` (0600 files, 0700 dirs, header `RTENC1` + nonce + AES-256-GCM ciphertext, plaintext sha256 filename) and dataset manifests are stored as encrypted blobs referenced by `manifest_artifact_id`; U6 Task 3/8/10/12 must include these tables/columns/blob layout in artifact-reference, backup/restore, security scan, metrics and certification checks.
 
 **Tech Stack:** Go 1.26 stdlib + existing deps, SQLite WAL + FTS5, AES-256-GCM via `internal/secrets`, gzip JSONL, Docker/dind/QEMU labs.
 
@@ -35,9 +35,9 @@
 | `internal/gateway/gateway.go` | Capture hook + CallRequest.PromptVersion + reasoning aggregation |
 | `internal/agents/agents.go` | Prompt version constant propagated into CallRequest |
 | `internal/knowledge/service.go` | Knowledge lake ingest/search |
-| `cmd/rtexport/main.go` | Dataset exporter CLI (sft/dpo/rl/raw JSONL.gz + manifest; manifest stored as encrypted blob via `dataset_exports.manifest_artifact_id`) |
+| `cmd/pwnixexport/main.go` | Dataset exporter CLI (sft/dpo/rl/raw JSONL.gz + manifest; manifest stored as encrypted blob via `dataset_exports.manifest_artifact_id`) |
 | `internal/rlenv/env.go`, `reward.go`, `lab_reset_compose.go` | RL environment reset/step/reward + compose resetter |
-| `internal/config/config.go`, `cmd/rtw/main.go`, `cmd/rtd/main.go`, `internal/api/engagements.go`, `internal/api/providers.go` | Trace config, engagement trace_capture_mode, rtw/rtd wiring, provider probe endpoint |
+| `internal/config/config.go`, `cmd/pwnixw/main.go`, `cmd/pwnixd/main.go`, `internal/api/engagements.go`, `internal/api/providers.go` | Trace config, engagement trace_capture_mode, rtw/rtd wiring, provider probe endpoint |
 | `web/components/ProvidersClient.tsx`, `web/messages/en.json`, `web/messages/vi.json`, `web/tests/providers-probe.test.mjs`, `web/e2e/providers-probe.spec.ts` | Provider probe UI rendering capability report, EN/VI parity, browser verification |
 | `docs/guides/training-data-pipeline.md` | Dataset schema, artifact refs/blob layout for U6, + teacher/student training/eval guide |
 
@@ -218,10 +218,10 @@ func TestKnowledgeIngestRedactsAndSearches(t *testing.T) {
 
 ---
 
-### Task 7: Dataset exporter CLI (`cmd/rtexport`)
+### Task 7: Dataset exporter CLI (`cmd/pwnixexport`)
 
 **Files:**
-- Create: `cmd/rtexport/main.go`, `cmd/rtexport/main_test.go`
+- Create: `cmd/pwnixexport/main.go`, `cmd/pwnixexport/main_test.go`
 
 **Interfaces:**
 - Flags/env: `-out PATH`, `-format sft|dpo|rl|raw`, `-since RFC3339`, `-until RFC3339`, `-engagement ID`, `-profile web|apt_internal|cloud|research`, `-min-reward`, `-split train|val|test|all` (split hash by engagement id/lab target deterministic 80/10/10), `-schema-version v1`; store path from `PWNIX_DB_PATH`/`PWNIX_DATA_DIR`; blob dir from `PWNIX_DATASET_DIR` (default `DataDir/datasets`), master key `PWNIX_MASTER_KEY_PATH`/default.
@@ -233,12 +233,12 @@ func TestKnowledgeIngestRedactsAndSearches(t *testing.T) {
   - `raw`: `{id, trajectory, steps:[{kind,role,tool_name,content_text,reasoning_text,usage}], rewards, metadata}` (empty optional fields omitted via `omitempty`; redacted plaintext text read from blobs).
 - Tests: seed store with captured trajectory/steps/rewards + knowledge; run exporter in-process `runMain(args, env)` with temp DB/blob dir; assert gzip JSONL rows parse, SFT/DPO/RL/raw counts, split filter, manifest hash matches file, no secret/API key in output bytes, dataset_exports persisted.
 
-- [ ] **Step 1: Write failing test** in `cmd/rtexport/main_test.go` (use test harness helpers or open store/trajectory services) → FAIL.
-- [ ] **Step 2: Run failing:** `docker compose run --rm gotool go test ./cmd/rtexport -run 'TestExport' -count=1` → FAIL.
+- [ ] **Step 1: Write failing test** in `cmd/pwnixexport/main_test.go` (use test harness helpers or open store/trajectory services) → FAIL.
+- [ ] **Step 2: Run failing:** `docker compose run --rm gotool go test ./cmd/pwnixexport -run 'TestExport' -count=1` → FAIL.
 - [ ] **Step 3: Implement** exporter with stdlib gzip/json/crypto/sha256; deterministic sorting; redaction double-check (run redactor on assembled output text); write atomically (temp+rename); manifest stored encrypted via BlobStore with `dataset_exports.manifest_artifact_id`; error on missing required flags/unknown format; stdout summary line excludes secrets; no secret/API key in output bytes.
 - [ ] **Step 4: Run tests/vet/gofmt in Docker.**
-  - Verify: `docker compose run --rm gotool go test ./cmd/rtexport -count=1 && docker compose run --rm gotool go vet ./... && docker compose run --rm gotool gofmt -l .`
-- [ ] **Step 5: Commit** `git add cmd/rtexport && git commit -m "feat(v2): add rtexport dataset exporter"`
+  - Verify: `docker compose run --rm gotool go test ./cmd/pwnixexport -count=1 && docker compose run --rm gotool go vet ./... && docker compose run --rm gotool gofmt -l .`
+- [ ] **Step 5: Commit** `git add cmd/pwnixexport && git commit -m "feat(v2): add rtexport dataset exporter"`
 
 ---
 
@@ -271,7 +271,7 @@ func TestEnvResetStepReward(t *testing.T) {
 ### Task 9: Config, engagement capture mode API, provider probe API/UI, rtw/rtd wiring + end-to-end capture test + docs
 
 **Files:**
-- Modify: `internal/config/config.go`, `internal/config/config_test.go`, `internal/api/engagements.go`, `internal/api/providers.go`, `internal/api/server.go`, `cmd/rtw/main.go`, `cmd/rtd/main.go` (only if API deps need register update)
+- Modify: `internal/config/config.go`, `internal/config/config_test.go`, `internal/api/engagements.go`, `internal/api/providers.go`, `internal/api/server.go`, `cmd/pwnixw/main.go`, `cmd/pwnixd/main.go` (only if API deps need register update)
 - Create: `internal/trajectory/e2e_test.go`, `internal/api/providers_test.go`, `internal/rlenv/lab_reset_compose.go`, `internal/rlenv/lab_reset_compose_test.go`, `docs/guides/training-data-pipeline.md`, `web/tests/providers-probe.test.mjs`, `web/e2e/providers-probe.spec.ts`
 - Modify web: `web/components/ProvidersClient.tsx`, `web/lib/types.ts`, `web/messages/en.json`, `web/messages/vi.json`
 - Do not modify `internal/engine/engine.go` (no engine hook needed: exporter assembles on demand).
@@ -289,9 +289,9 @@ func TestEnvResetStepReward(t *testing.T) {
 - [ ] **Step 2: Run failing:** `docker compose run --rm gotool go test ./internal/config ./internal/api ./internal/trajectory ./internal/rlenv -run 'TestConfigTrace|TestEngagementTrace|TestProviderProbe|TestCaptureE2E|TestComposeResetter' -count=1` → FAIL.
 - [ ] **Step 3: Implement** config/API/probe/wiring/e2e/docs/compose resetter/UI; keep `"rtw ready"` logs; ensure capture off default doesn't affect existing tests; `ComposeLabResetter` uses `exec.CommandContext("docker","compose",...)` on the training runner where Docker CLI is available (env `COMPOSE_PROJECT_NAME`, `PWNIX_LAB_SUBNET`/`PWNIX_LAB_IP`, resets lab-web/lab-apt/qemu profiles; live tests skipped unless env set; command builder unit tested).
 - [ ] **Step 4: Run full verification in Docker.**
-  - Go: `docker compose run --rm gotool go test ./... -count=1 && docker compose run --rm gotool go vet ./... && docker compose run --rm gotool gofmt -l . && docker compose run --rm gotool go build ./cmd/rtexport`
+  - Go: `docker compose run --rm gotool go test ./... -count=1 && docker compose run --rm gotool go vet ./... && docker compose run --rm gotool gofmt -l . && docker compose run --rm gotool go build ./cmd/pwnixexport`
   - Web: `docker compose run --rm web npm test`; `docker compose run --rm web npm run build` then restore `web/tsconfig.json`/`web/next-env.d.ts` and `rm -f web/tsconfig.tsbuildinfo`; Playwright browser check `docker compose run --rm web sh -lc 'npm install --no-save @playwright/test && npx playwright install chromium && npx playwright test e2e/providers-probe.spec.ts'` (record truthful skip if browser binaries/network unavailable).
-- [ ] **Step 5: Commit** `git add internal/config internal/api cmd/rtw cmd/rtd/main.go internal/trajectory internal/rlenv docs/guides/training-data-pipeline.md web/components/ProvidersClient.tsx web/lib/types.ts web/messages/en.json web/messages/vi.json web/tests/providers-probe.test.mjs web/e2e/providers-probe.spec.ts && git commit -m "feat(v2): wire trajectory capture end-to-end and document training pipeline"`
+- [ ] **Step 5: Commit** `git add internal/config internal/api cmd/pwnixw cmd/pwnixd/main.go internal/trajectory internal/rlenv docs/guides/training-data-pipeline.md web/components/ProvidersClient.tsx web/lib/types.ts web/messages/en.json web/messages/vi.json web/tests/providers-probe.test.mjs web/e2e/providers-probe.spec.ts && git commit -m "feat(v2): wire trajectory capture end-to-end and document training pipeline"`
 
 ---
 

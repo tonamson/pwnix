@@ -152,7 +152,7 @@ This plan implements spec M3 on top of M1 and M2. Binding design decisions are i
 ### Task 7: rtw worker loop + dind provisioning + end-to-end fake-LLM integration
 
 **Files:**
-- Modify: `cmd/rtw/main.go`: after provisioning (from M2 Task 9), create `engine.Engine` with Store, Queue, Gateway, Agents, Tools, start worker loop: poll/claim jobs (queue.Claim with owner workerID, heartbeat), run engine HandleJob, Complete/Fail; reclaim expired periodically; graceful stop on signal; log JSON.
+- Modify: `cmd/pwnixw/main.go`: after provisioning (from M2 Task 9), create `engine.Engine` with Store, Queue, Gateway, Agents, Tools, start worker loop: poll/claim jobs (queue.Claim with owner workerID, heartbeat), run engine HandleJob, Complete/Fail; reclaim expired periodically; graceful stop on signal; log JSON.
 - Create: `internal/engine/worker.go` (worker loop; integrate with tests)
 - Create: `internal/engine/e2e_test.go` (fake LLM OpenAI-SSE test server or fake gateway + fake tool executor + real SQLite store + real queue): full flow using engine's actual components without dind; plus optional real provider mock HTTP server.
 - Modify: `compose.yaml` rtw health/env as needed.
@@ -165,7 +165,7 @@ This plan implements spec M3 on top of M1 and M2. Binding design decisions are i
 ### Task 8: OWASP lab + real local LLM validation
 
 **Files:**
-- Create: `cmd/rtval/main.go` and `scripts/llm-validation.sh`. The Go CLI runs via `docker compose run --rm gotool go run ./cmd/rtval`: reads operator token from env, ensures provider profile from PWNIX_LLM_BASE_URL/PWNIX_LLM_API_KEY/PWNIX_LLM_MODEL (never prints key), creates active engagement with scope 172.31.240.10 port 3000, policy risk_based and temporary rate rule, posts Supervisor chat goal, auto-approves pending approvals via API polling with audit, waits for completion, fetches report/graph and writes JSON summary. Script starts stack plus lab profile, runs rtval, captures report, cleans up.
+- Create: `cmd/pwnixval/main.go` and `scripts/llm-validation.sh`. The Go CLI runs via `docker compose run --rm gotool go run ./cmd/pwnixval`: reads operator token from env, ensures provider profile from PWNIX_LLM_BASE_URL/PWNIX_LLM_API_KEY/PWNIX_LLM_MODEL (never prints key), creates active engagement with scope 172.31.240.10 port 3000, policy risk_based and temporary rate rule, posts Supervisor chat goal, auto-approves pending approvals via API polling with audit, waits for completion, fetches report/graph and writes JSON summary. Script starts stack plus lab profile, runs rtval, captures report, cleans up.
 - Create: `scripts/lab-validation.sh` orchestration: start stack + lab profile (`docker compose --profile lab up -d --wait dind rtd rtw lab`), wait rtw ready, run rtval with env from gitignored env (user supplies base URL/key/model; script reads env file path outside? use env vars prompt), capture report, stop stack optional keep.
 - Create: `docs/superpowers/reports/2026-12-17-llm-validation-report.md` — record actual run results: findings, independent repro commands/results (curl/poc), false positives/misses, scope/rate/approval behavior, timestamps, caveats.
 - Acceptance: run completes without manual intervention beyond operator approval (auto-approval loop documents every approval); report has independently verified findings; if LLM fails to find issues, report states that honestly and includes diagnostics (transcript summary, tool calls, errors). If failures reveal harness bugs, fix them and rerun.

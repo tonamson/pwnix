@@ -101,8 +101,8 @@ func TestEnsureNetRequiresTokenAndReturnsGuardEndpoint(t *testing.T) {
 		if build.Tag == "rtnet:local" {
 			rtnetBuilds++
 			entries := tarEntriesMap(t, build.Tar)
-			require.ElementsMatch(t, []string{"Dockerfile", "rtnet"}, tarEntryNames(entries))
-			require.Equal(t, []byte("rtnet-binary-content"), entries["rtnet"].Data)
+			require.ElementsMatch(t, []string{"Dockerfile", "pwnixnet"}, tarEntryNames(entries))
+			require.Equal(t, []byte("rtnet-binary-content"), entries["pwnixnet"].Data)
 		}
 	}
 	require.Equal(t, 1, rtnetBuilds)

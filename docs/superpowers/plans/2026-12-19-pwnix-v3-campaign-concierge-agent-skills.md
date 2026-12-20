@@ -45,7 +45,7 @@
 | `internal/campaign/lab.go`, `internal/campaign/archive.go`, `internal/engine/lab_replay.go` (+tests) | Lab spec, safe source archive extraction, engine lab build/start/replay/stop jobs, victim-browser capability checks, internal trigger callbacks |
 | `internal/agents/supervisor.go`, `internal/engine/jobs.go`, `internal/engine/campaign_tools.go` (+tests) | New Supervisor tool specs/methods/handlers and `start_run_plan`/`request_report` campaign gates |
 | `internal/engine/{campaign_review.go,campaign_plan.go}` + engine tests | Post-node/run Campaign Review jobs, pending-only plan updates, follow-up run creation, report gate + U4 convergence metadata hook |
-| `internal/api/campaign.go` (+tests), `internal/api/server.go`, `cmd/rtd/main.go`, `cmd/rtw/main.go` | Campaign/lab/coverage/trigger API routes, SSE events, wiring services/engine/notifier |
+| `internal/api/campaign.go` (+tests), `internal/api/server.go`, `cmd/pwnixd/main.go`, `cmd/pwnixw/main.go` | Campaign/lab/coverage/trigger API routes, SSE events, wiring services/engine/notifier |
 | `web/app/[locale]/campaigns/**`, `web/components/{CampaignChat,CoveragePanel,LabReplayPanel,CampaignSkillsViewer}.tsx`, `web/lib/{api,types,apiPaths}`, `web/messages/{en,vi}.json` (+tests) | New Campaign chat/cards/coverage/lab/trigger UI, read-only skills viewer, EN/VI parity, node tests |
 | `web/e2e/campaign-concierge.spec.ts`, `web/tests/campaign-*.test.mjs` | Playwright EN/VI flow + screenshots |
 | `docs/guides/campaign-concierge.md`, `docs/runbooks/campaign-concierge.md`, roadmap/status updates | Operator runbook, architecture/security/OPSEC/lab/notify docs, truthful acceptance report |
@@ -356,7 +356,7 @@ func TestToolCatalogAcceptsSpecialistRolesOnlyForAllowedManifests(t *testing.T) 
 
 **Files:**
 - Create: `internal/campaign/notify.go`, `notify_test.go`; `internal/notify/notifier.go`, `telegram.go`, `notify_test.go`
-- Modify: `internal/config/config.go`, `internal/config/config_test.go` (optional Telegram env config for pre-U8 adapter: `PWNIX_V3_TELEGRAM_BOT_TOKEN`, `PWNIX_V3_TELEGRAM_CHAT_ID`), `cmd/rtw/main.go` wiring later Task 12? Task 6 provides constructor.
+- Modify: `internal/config/config.go`, `internal/config/config_test.go` (optional Telegram env config for pre-U8 adapter: `PWNIX_V3_TELEGRAM_BOT_TOKEN`, `PWNIX_V3_TELEGRAM_CHAT_ID`), `cmd/pwnixw/main.go` wiring later Task 12? Task 6 provides constructor.
 
 **Interfaces:**
 - Consumes: `domain.CampaignTrigger`, `store` methods from Task 1, `vault.Redactor`, existing HTTP client patterns; U8 notification service if present at execution (check `internal/notify` existence; if it exists, adapter reuses it rather than duplicate).
@@ -484,7 +484,7 @@ Exact tool specs (strict JSON schemas, additionalProperties:false, required fiel
 **Steps:**
 - [ ] **Step 1: Write failing tests** in `internal/agents` and `internal/engine/campaign_tools_test.go`.
 - [ ] **Step 2: Run failing:** `docker compose run --rm gotool sh -c 'go test ./internal/agents ./internal/engine -run "TestSupervisorCampaign|TestStartRunPlanCampaign|TestRequestReportCampaign|TestDraftChat|TestProposePlanUpdate" -count=1'` → FAIL.
-- [ ] **Step 3: Implement** tool specs/interface/handlers; use `campaign.Service`/`CoverageService`; parse/validate JSON strictly via `json.Decoder` DisallowUnknownFields where typed; bounded sizes; append events; return safe JSON summaries (no secrets); engine wiring deps through `Engine` config additive fields and cmd/rtd/rtw Task 12; legacy checks avoid nil deps for old tests (if CampaignService nil treat as no campaign state/legacy; explicit error only when state exists); implement `StartCampaignPlan`/`ApplyCampaignPlanUpdate` in `internal/engine/campaign_tools.go` using existing run/planner/queue APIs (inspect exact functions; run creation from approved plan goal/plan JSON; apply pending node updates via existing planner apply path; tests fake).
+- [ ] **Step 3: Implement** tool specs/interface/handlers; use `campaign.Service`/`CoverageService`; parse/validate JSON strictly via `json.Decoder` DisallowUnknownFields where typed; bounded sizes; append events; return safe JSON summaries (no secrets); engine wiring deps through `Engine` config additive fields and cmd/pwnixd/rtw Task 12; legacy checks avoid nil deps for old tests (if CampaignService nil treat as no campaign state/legacy; explicit error only when state exists); implement `StartCampaignPlan`/`ApplyCampaignPlanUpdate` in `internal/engine/campaign_tools.go` using existing run/planner/queue APIs (inspect exact functions; run creation from approved plan goal/plan JSON; apply pending node updates via existing planner apply path; tests fake).
 - [ ] **Step 4: Verify:** `docker compose run --rm gotool sh -c 'go test ./internal/agents ./internal/engine -count=1 && go vet ./... && test -z "$(gofmt -l .)"'` → PASS.
 - [ ] **Step 5: Commit:** `git add internal/agents internal/engine && git commit -m "feat(v3): add supervisor campaign tools and gated run/report paths"`.
 
@@ -543,7 +543,7 @@ Add tests: post-terminal hook enqueues campaign_review once/idempotent; converge
 
 **Files:**
 - Create: `internal/api/campaign.go`, `internal/api/campaign_test.go`
-- Modify: `internal/api/server.go` (Deps fields `Campaign *campaign.Service`, `Coverage *campaign.CoverageService`, `CampaignLab *campaign.LabService`, `CampaignNotify *campaign.NotifyService`, engine lab enqueuer interface; route registration; campaign SSE/event payload helpers using existing event stream), `internal/api/m3_test.go` fakes for new API Deps/interfaces; `cmd/rtd/main.go`, `cmd/rtw/main.go` wiring; `internal/config/config.go`, `internal/config/config_test.go` env parse tests.
+- Modify: `internal/api/server.go` (Deps fields `Campaign *campaign.Service`, `Coverage *campaign.CoverageService`, `CampaignLab *campaign.LabService`, `CampaignNotify *campaign.NotifyService`, engine lab enqueuer interface; route registration; campaign SSE/event payload helpers using existing event stream), `internal/api/m3_test.go` fakes for new API Deps/interfaces; `cmd/pwnixd/main.go`, `cmd/pwnixw/main.go` wiring; `internal/config/config.go`, `internal/config/config_test.go` env parse tests.
 - Add helper in `internal/engine` interface for lab enqueue `EnqueueCampaignLab(ctx, payload) (string,error)` (or extend `RunController`/new interface) implemented on `*Engine`; update API test fakes mechanically.
 
 **Interfaces:**
@@ -572,9 +572,9 @@ func TestCampaignAPIAuthValidationConfirmAndOwnership(t *testing.T) {
 ```
 Add tests: all routes auth/ownership/404/400/409; plan confirm enqueues fake executor once; waiver requires reason >=10; coverage/iterations/labs/triggers list/filter; lab start/replay/stop enqueues jobs with ownership and approval/gates; skills read-only endpoint returns embedded skills metadata/content and auth; API fakes updated; campaign events append verified; secret scan asserts operator/system secrets absent while authorized target evidence remains retained/readable through authenticated evidence/report access and scoped exemption.
 - [ ] **Step 2: Run failing:** `docker compose run --rm gotool sh -c 'go test ./internal/api -run "TestCampaignAPI" -count=1'` → FAIL.
-- [ ] **Step 3: Implement** handlers with strict decode `DisallowUnknownFields`, max body size 2 MiB, auth middleware existing, error mapping `store.ErrNotFound→404`, validation→400, conflicts→409; map service methods; lab routes call engine enqueuer (`EnqueueCampaignLab`) and return 202 `{job_id}`; skills endpoint returns `agents.RoleSkill` metadata/content read-only for allowed roles + shared; wire `Deps`/`cmd/rtd`/`cmd/rtw` with `campaign.NewService`/`CoverageService`/`LabService`/`NotifyService` and engine executor/notifier; parse config Telegram env optional from Task6; update API test fakes for new interface; ensure legacy `/engagements` tests unchanged; if `cmd/rtw` has no direct API, wire engine components there; `cmd/rtd` no dind/runtime.
-- [ ] **Step 4: Verify:** `docker compose run --rm gotool sh -c 'go test ./internal/api ./cmd/rtd ./cmd/rtw ./internal/config -count=1 && go vet ./... && go build ./... && test -z "$(gofmt -l .)"'` → PASS.
-- [ ] **Step 5: Commit:** `git add internal/api internal/engine/jobs.go internal/engine/engine.go internal/config cmd/rtd/main.go cmd/rtw/main.go && git commit -m "feat(v3): add campaign API routes, SSE wiring and security gates"`.
+- [ ] **Step 3: Implement** handlers with strict decode `DisallowUnknownFields`, max body size 2 MiB, auth middleware existing, error mapping `store.ErrNotFound→404`, validation→400, conflicts→409; map service methods; lab routes call engine enqueuer (`EnqueueCampaignLab`) and return 202 `{job_id}`; skills endpoint returns `agents.RoleSkill` metadata/content read-only for allowed roles + shared; wire `Deps`/`cmd/pwnixd`/`cmd/pwnixw` with `campaign.NewService`/`CoverageService`/`LabService`/`NotifyService` and engine executor/notifier; parse config Telegram env optional from Task6; update API test fakes for new interface; ensure legacy `/engagements` tests unchanged; if `cmd/pwnixw` has no direct API, wire engine components there; `cmd/pwnixd` no dind/runtime.
+- [ ] **Step 4: Verify:** `docker compose run --rm gotool sh -c 'go test ./internal/api ./cmd/pwnixd ./cmd/pwnixw ./internal/config -count=1 && go vet ./... && go build ./... && test -z "$(gofmt -l .)"'` → PASS.
+- [ ] **Step 5: Commit:** `git add internal/api internal/engine/jobs.go internal/engine/engine.go internal/config cmd/pwnixd/main.go cmd/pwnixw/main.go && git commit -m "feat(v3): add campaign API routes, SSE wiring and security gates"`.
 
 ---
 
