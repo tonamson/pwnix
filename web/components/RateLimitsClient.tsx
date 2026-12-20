@@ -494,6 +494,7 @@ export default function RateLimitsClient() {
           <Card>
             <CardHeader>
               <CardTitle as="h3">{t('defaultsTitle')}</CardTitle>
+              <p className="text-sm text-muted">{t('defaultsIntro')}</p>
               <p className="text-xs text-muted">{t('defaultsHint')}</p>
               {settingsMeta ? (
                 <p className="text-xs text-muted">
@@ -528,6 +529,7 @@ export default function RateLimitsClient() {
                         })
                       }
                     />
+                    <p className="text-xs text-muted">{t('defaultRequestsPerMinuteHelp')}</p>
                   </div>
                   <div className="space-y-1">
                     <label
@@ -547,6 +549,7 @@ export default function RateLimitsClient() {
                         setSettingsForm({...settingsForm, default_burst: event.target.value})
                       }
                     />
+                    <p className="text-xs text-muted">{t('defaultBurstHelp')}</p>
                   </div>
                   <div className="space-y-1">
                     <label
@@ -569,6 +572,7 @@ export default function RateLimitsClient() {
                         })
                       }
                     />
+                    <p className="text-xs text-muted">{t('defaultMaxConcurrentHelp')}</p>
                   </div>
                   <div className="space-y-1">
                     <label
@@ -591,6 +595,7 @@ export default function RateLimitsClient() {
                         })
                       }
                     />
+                    <p className="text-xs text-muted">{t('defaultDNSQueriesPerMinuteHelp')}</p>
                   </div>
                   <div className="space-y-1 sm:col-span-2">
                     <label
@@ -613,6 +618,7 @@ export default function RateLimitsClient() {
                         })
                       }
                     />
+                    <p className="text-xs text-muted">{t('defaultMaxRequestsPerRunPerDomainHelp')}</p>
                     <p className="text-xs text-muted">{t('unlimitedHint')}</p>
                   </div>
                 </div>
@@ -631,6 +637,11 @@ export default function RateLimitsClient() {
           </Card>
 
           <Card>
+            <details className="group">
+            <summary className="flex cursor-pointer items-center gap-2 text-sm font-medium text-text">
+              <span>{t('advancedSummary')}</span>
+            </summary>
+            <p className="mt-1 px-0 text-xs text-muted">{t('advancedHint')}</p>
             <CardHeader>
               <CardTitle as="h3">{t('l3Title')}</CardTitle>
               <p className="text-xs text-muted">{t('l3Hint')}</p>
@@ -687,6 +698,7 @@ export default function RateLimitsClient() {
                 </div>
               </form>
             </CardContent>
+            </details>
           </Card>
 
           <Card>
