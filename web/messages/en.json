@@ -398,6 +398,14 @@
   },
   "RateLimits": {
     "title": "Rate Limits",
+    "defaultsIntro": "These control how gently Pwnix talks to a target so a scan doesn't overload it or look like an attack. The defaults are safe for most targets. Raise them only on systems you own and know can handle more.",
+    "defaultRequestsPerMinuteHelp": "How many requests Pwnix sends per minute. Lower is gentler on the target.",
+    "defaultBurstHelp": "A short spike of extra requests allowed on top of the per-minute rate.",
+    "defaultMaxConcurrentHelp": "How many requests run at the same time. Lower means one thing at a time.",
+    "defaultDNSQueriesPerMinuteHelp": "How many domain-name lookups per minute. Usually fine at the default.",
+    "defaultMaxRequestsPerRunPerDomainHelp": "A cap on total requests to one domain in a single run, so a scan can't run away.",
+    "advancedSummary": "Advanced: packet-level (L3) limits",
+    "advancedHint": "Low-level network limits for engagements that use the L3 gateway. Most users never need to change these.",
     "loading": "Loading...",
     "empty": "No rate limit rules yet.",
     "defaultsTitle": "Default limits",
@@ -470,6 +478,7 @@
   },
   "CveResearch": {
     "title": "CVE research",
+    "curatorPlainIntro": "A CVE is a publicly known security flaw in software. Pwnix can check trusted sources on a schedule and keep a local library of these flaws, so your tests know what to look for without you researching by hand.",
     "subtitle": "Turn automatic CVE research on or off, pick how often to scan, save, then click Scan now. Sources and providers are optional and live under Advanced.",
     "loading": "Loading...",
     "refresh": "Refresh",
@@ -1367,6 +1376,9 @@
   },
   "CloudLab": {
     "title": "Cloud settings and credentials",
+    "settingsPlainIntro": "Decide which cloud services Pwnix is allowed to reach during a test. Add the hostnames you want to allow for each provider below. Speed limits and session timeouts are preset for safety and tucked under Advanced.",
+    "advancedSummary": "Advanced: speed limits and session timeout",
+    "advancedHint": "How fast cloud requests may run and how long temporary credentials stay valid. The defaults are safe for most tests.",
     "subtitle": "Choose which cloud endpoints tools may reach, add cloud accounts per engagement, and store credentials.",
     "refresh": "Refresh",
     "loading": "Loading cloud settings...",
@@ -1494,6 +1506,9 @@
   },
   "Lab": {
     "title": "Lab settings and services",
+    "settingsPlainIntro": "A lab is a safe practice target you run yourself to try tools against. Turn on the lab profiles and services you want below, then confirm. Nothing runs until you enable it.",
+    "advancedAvailabilitySummary": "Advanced: runner and image status",
+    "advancedAvailabilityHint": "Low-level status of the containers, images and runners behind the labs. Check here only if a lab will not start.",
     "subtitle": "Turn on lab profiles and services, check which runners and images are ready, and stop running lab services.",
     "refresh": "Refresh",
     "loading": "Loading lab settings...",

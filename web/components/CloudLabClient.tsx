@@ -705,6 +705,7 @@ export default function CloudLabClient() {
           <Card>
             <CardHeader>
               <CardTitle as="h3">{t('settingsTitle')}</CardTitle>
+              <p className="text-sm text-muted">{t('settingsPlainIntro')}</p>
               <p className="text-xs text-muted">{t('settingsHint')}</p>
               {settingsMeta ? (
                 <p className="text-xs text-muted">
@@ -786,6 +787,12 @@ export default function CloudLabClient() {
                   </div>
                 </fieldset>
 
+                <details className="rounded-card border border-border bg-surface-2/40">
+                  <summary className="cursor-pointer px-3 py-2 text-sm font-medium text-text">
+                    {t('advancedSummary')}
+                  </summary>
+                  <div className="space-y-4 px-3 pb-3 pt-1">
+                <p className="text-xs text-muted">{t('advancedHint')}</p>
                 <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
                   <div className="flex items-center gap-2">
                     <input
@@ -903,6 +910,8 @@ export default function CloudLabClient() {
                   </div>
                   <p className="text-xs text-muted">{t('rateLimitHint')}</p>
                 </fieldset>
+                  </div>
+                </details>
 
                 {settingsFormError ? (
                   <p role="alert" className="text-sm text-danger">
