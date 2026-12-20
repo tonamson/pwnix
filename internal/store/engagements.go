@@ -10,27 +10,30 @@ import (
 	"pwnix/internal/domain"
 )
 
-const engagementCols = `id, name, client, contract_ref, authorized_by, notes, valid_from, valid_to, status, created_at, updated_at, profile, environment, trace_capture_mode`
+const engagementCols = `id, name, client, contract_ref, authorized_by, notes, valid_from, valid_to, status, created_at, updated_at, profile, environment, trace_capture_mode, test_type, source_ref`
 
 func (s *Store) CreateEngagement(ctx context.Context, e domain.Engagement) error {
 	e = e.Normalize()
 	e.TraceCaptureMode = e.TraceCaptureMode.Effective()
+	e.TestType = e.TestType.Effective()
 	if err := e.Validate(); err != nil {
 		return err
 	}
-	_, err := s.db.ExecContext(ctx, `INSERT INTO engagements (`+engagementCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+	_, err := s.db.ExecContext(ctx, `INSERT INTO engagements (`+engagementCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		e.ID, e.Name, e.Client, e.ContractRef, e.AuthorizedBy, e.Notes,
 		formatTime(e.ValidFrom), formatTime(e.ValidTo), string(e.Status),
 		formatTime(e.CreatedAt), formatTime(e.UpdatedAt),
-		string(e.Profile), string(e.Environment), string(e.TraceCaptureMode))
+		string(e.Profile), string(e.Environment), string(e.TraceCaptureMode),
+		string(e.TestType), e.SourceRef)
 	return mapConstraintErr(err)
 }
 
 func scanEngagement(sc interface{ Scan(...any) error }) (domain.Engagement, error) {
 	var e domain.Engagement
-	var validFrom, validTo, status, createdAt, updatedAt, profile, environment, traceCaptureMode string
+	var validFrom, validTo, status, createdAt, updatedAt, profile, environment, traceCaptureMode, testType, sourceRef string
 	err := sc.Scan(&e.ID, &e.Name, &e.Client, &e.ContractRef, &e.AuthorizedBy, &e.Notes,
-		&validFrom, &validTo, &status, &createdAt, &updatedAt, &profile, &environment, &traceCaptureMode)
+		&validFrom, &validTo, &status, &createdAt, &updatedAt, &profile, &environment, &traceCaptureMode,
+		&testType, &sourceRef)
 	if err != nil {
 		return e, err
 	}
@@ -51,6 +54,11 @@ func scanEngagement(sc interface{ Scan(...any) error }) (domain.Engagement, erro
 	if !e.TraceCaptureMode.Valid() {
 		return domain.Engagement{}, fmt.Errorf("stored engagement %s has invalid trace capture mode %q", e.ID, traceCaptureMode)
 	}
+	e.TestType = domain.TestType(testType).Effective()
+	if !e.TestType.Valid() {
+		return domain.Engagement{}, fmt.Errorf("stored engagement %s has invalid test type %q", e.ID, testType)
+	}
+	e.SourceRef = sourceRef
 	return e, nil
 }
 
@@ -86,13 +94,15 @@ func (s *Store) ListEngagements(ctx context.Context) ([]domain.Engagement, error
 func (s *Store) UpdateEngagement(ctx context.Context, e domain.Engagement) error {
 	e = e.Normalize()
 	e.TraceCaptureMode = e.TraceCaptureMode.Effective()
+	e.TestType = e.TestType.Effective()
 	if err := e.Validate(); err != nil {
 		return err
 	}
-	res, err := s.db.ExecContext(ctx, `UPDATE engagements SET name=?, client=?, contract_ref=?, authorized_by=?, notes=?, valid_from=?, valid_to=?, status=?, updated_at=?, profile=?, environment=?, trace_capture_mode=? WHERE id=?`,
+	res, err := s.db.ExecContext(ctx, `UPDATE engagements SET name=?, client=?, contract_ref=?, authorized_by=?, notes=?, valid_from=?, valid_to=?, status=?, updated_at=?, profile=?, environment=?, trace_capture_mode=?, test_type=?, source_ref=? WHERE id=?`,
 		e.Name, e.Client, e.ContractRef, e.AuthorizedBy, e.Notes,
 		formatTime(e.ValidFrom), formatTime(e.ValidTo), string(e.Status),
-		formatTime(e.UpdatedAt), string(e.Profile), string(e.Environment), string(e.TraceCaptureMode), e.ID)
+		formatTime(e.UpdatedAt), string(e.Profile), string(e.Environment), string(e.TraceCaptureMode),
+		string(e.TestType), e.SourceRef, e.ID)
 	if err != nil {
 		return err
 	}

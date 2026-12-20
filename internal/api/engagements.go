@@ -29,6 +29,8 @@ type engagementRequest struct {
 	Profile          domain.EngagementProfile `json:"profile"`
 	Environment      domain.Environment       `json:"environment"`
 	TraceCaptureMode domain.TraceCaptureMode  `json:"trace_capture_mode"`
+	TestType         domain.TestType          `json:"test_type"`
+	SourceRef        string                   `json:"source_ref"`
 }
 
 type engagementResponse struct {
@@ -44,6 +46,8 @@ type engagementResponse struct {
 	Profile          domain.EngagementProfile `json:"profile"`
 	Environment      domain.Environment       `json:"environment"`
 	TraceCaptureMode domain.TraceCaptureMode  `json:"trace_capture_mode"`
+	TestType         domain.TestType          `json:"test_type"`
+	SourceRef        string                   `json:"source_ref"`
 	CreatedAt        time.Time                `json:"created_at"`
 	UpdatedAt        time.Time                `json:"updated_at"`
 }
@@ -55,7 +59,8 @@ func engagementResponseFrom(e domain.Engagement) engagementResponse {
 		Status: e.Status, Notes: e.Notes,
 		Profile: e.Profile.Effective(), Environment: e.Environment.Effective(),
 		TraceCaptureMode: e.TraceCaptureMode.Effective(),
-		CreatedAt:        e.CreatedAt, UpdatedAt: e.UpdatedAt,
+		TestType:         e.TestType.Effective(), SourceRef: e.SourceRef,
+		CreatedAt: e.CreatedAt, UpdatedAt: e.UpdatedAt,
 	}
 }
 
@@ -162,6 +167,10 @@ func (s *Server) createEngagementRecord(ctx context.Context, req engagementReque
 	if err != nil {
 		return nil, badRequestErr(err.Error())
 	}
+	testType := req.TestType.Effective()
+	if !testType.Valid() {
+		return nil, badRequestErr(fmt.Sprintf("unknown engagement test type %q", req.TestType))
+	}
 	now := s.deps.Now().UTC()
 	e := domain.Engagement{
 		ID:               uuid.NewString(),
@@ -176,6 +185,8 @@ func (s *Server) createEngagementRecord(ctx context.Context, req engagementReque
 		Profile:          profile,
 		Environment:      env,
 		TraceCaptureMode: mode,
+		TestType:         testType,
+		SourceRef:        strings.TrimSpace(req.SourceRef),
 		CreatedAt:        now,
 		UpdatedAt:        now,
 	}
@@ -296,6 +307,8 @@ func engagementRequestFromDomain(e domain.Engagement) engagementRequest {
 		Profile:          e.Profile.Effective(),
 		Environment:      e.Environment.Effective(),
 		TraceCaptureMode: e.TraceCaptureMode.Effective(),
+		TestType:         e.TestType.Effective(),
+		SourceRef:        e.SourceRef,
 	}
 }
 
@@ -319,6 +332,10 @@ func (s *Server) updateEngagementRecordFromCurrent(ctx context.Context, existing
 	if err != nil {
 		return nil, badRequestErr(err.Error())
 	}
+	testType := req.TestType.Effective()
+	if !testType.Valid() {
+		return nil, badRequestErr(fmt.Sprintf("unknown engagement test type %q", req.TestType))
+	}
 	oldMode := existing.TraceCaptureMode.Effective()
 	existing.Name = strings.TrimSpace(req.Name)
 	existing.Client = strings.TrimSpace(req.Client)
@@ -330,6 +347,8 @@ func (s *Server) updateEngagementRecordFromCurrent(ctx context.Context, existing
 	existing.Profile = profile
 	existing.Environment = env
 	existing.TraceCaptureMode = mode
+	existing.TestType = testType
+	existing.SourceRef = strings.TrimSpace(req.SourceRef)
 	existing.UpdatedAt = s.deps.Now().UTC()
 	if err := s.deps.Store.UpdateEngagement(ctx, *existing); err != nil {
 		return nil, err

@@ -411,6 +411,8 @@ func (s *Server) executeAssistantAction(ctx context.Context, action domain.Assis
 			Profile:          payload.Profile,
 			Environment:      payload.Environment,
 			TraceCaptureMode: payload.TraceCaptureMode,
+			TestType:         payload.TestType,
+			SourceRef:        payload.SourceRef,
 		}, action.ID)
 		if err != nil {
 			return assistantActionExecutionError(err)

@@ -324,6 +324,8 @@ type assistantEngagementCreateArgs struct {
 	Profile          domain.EngagementProfile `json:"profile"`
 	Environment      domain.Environment       `json:"environment"`
 	TraceCaptureMode domain.TraceCaptureMode  `json:"trace_capture_mode"`
+	TestType         domain.TestType          `json:"test_type"`
+	SourceRef        string                   `json:"source_ref"`
 }
 
 func (t *assistantTools) proposeCreateEngagement(ctx context.Context, raw json.RawMessage) (agents.AssistantToolResult, error) {
@@ -376,11 +378,24 @@ func (t *assistantTools) proposeCreateEngagement(ctx context.Context, raw json.R
 	if err != nil {
 		return t.proposalError("invalid_argument", ""), nil
 	}
+	testType := args.TestType.Effective()
+	if !testType.Valid() {
+		return t.proposalError("invalid_argument", ""), nil
+	}
+	sourceRef, err := proposalText("source_ref", args.SourceRef, assistantActionMaxNotesRunes, false)
+	if err != nil {
+		return t.proposalError("invalid_argument", ""), nil
+	}
+	if testType == domain.TestBlackbox {
+		// Source only applies to whitebox; drop a stray blackbox source.
+		sourceRef = ""
+	}
 
 	payload := domain.AssistantEngagementCreatePayload{
 		Name: name, Client: client, ContractRef: contract, AuthorizedBy: authorizedBy,
 		ValidFrom: from, ValidTo: to, Notes: notes, Profile: profile,
 		Environment: env, TraceCaptureMode: trace,
+		TestType: testType, SourceRef: sourceRef,
 	}
 	summary := domain.AssistantActionSummary{
 		Complete: true,
@@ -396,6 +411,8 @@ func (t *assistantTools) proposeCreateEngagement(ctx context.Context, raw json.R
 			proposalField("profile", string(profile)),
 			proposalField("environment", string(env)),
 			proposalField("trace_capture_mode", string(trace)),
+			proposalField("test_type", string(testType)),
+			proposalField("source_ref", sourceRef),
 			proposalField("status", string(domain.EngagementDraft)),
 		},
 		Consequences: []string{"createsDraft"},

@@ -154,8 +154,9 @@ func TestEngagementCRUDAndValidation(t *testing.T) {
 	require.ElementsMatch(t, []string{
 		"id", "name", "client", "contract_ref", "authorized_by",
 		"valid_from", "valid_to", "status", "notes", "profile", "environment",
-		"trace_capture_mode", "created_at", "updated_at",
+		"trace_capture_mode", "test_type", "source_ref", "created_at", "updated_at",
 	}, mapKeys(created))
+	require.Equal(t, "blackbox", created["test_type"])
 	require.Equal(t, "off", created["trace_capture_mode"])
 	require.Equal(t, "Acme Q1", created["name"])
 	require.Equal(t, "Acme", created["client"])

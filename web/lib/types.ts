@@ -22,6 +22,8 @@ export type Engagement = {
   notes: string;
   profile?: EngagementProfile;
   environment?: EngagementEnvironment;
+  test_type?: string;
+  source_ref?: string;
   created_at: string;
   updated_at: string;
 };
@@ -34,6 +36,8 @@ export type EngagementInput = {
   valid_from?: string;
   valid_to?: string;
   notes?: string;
+  test_type?: string;
+  source_ref?: string;
 };
 
 export type ScopeRule = {

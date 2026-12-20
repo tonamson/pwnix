@@ -7,6 +7,7 @@ import {
   activateEngagement,
   archiveEngagement,
   createEngagement,
+  createScopeRule,
   deleteEngagement,
   listEngagements,
   updateEngagement,
@@ -45,6 +46,15 @@ function readIdFromLocation(): string | null {
   } catch {
     return null;
   }
+}
+
+// scopeTypeFor picks the scope-rule type for a seeded blackbox target.
+function scopeTypeFor(target: string): string {
+  const v = target.trim();
+  if (/^https?:\/\//i.test(v)) return 'url';
+  if (/\/\d{1,3}$/.test(v) && /^\d{1,3}(\.\d{1,3}){3}\/\d{1,3}$/.test(v)) return 'cidr';
+  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(v)) return 'ip';
+  return 'domain';
 }
 
 export default function EngagementsClient() {
@@ -142,11 +152,24 @@ export default function EngagementsClient() {
     navigateId(id);
   }
 
-  async function handleCreate(input: Parameters<typeof createEngagement>[0]) {
+  async function handleCreate(
+    input: Parameters<typeof createEngagement>[0],
+    scopeTarget?: string,
+  ) {
     setCreating(true);
     setCreateError('');
     try {
       const created = await createEngagement(input);
+      // Blackbox target: seed the first scope rule so the operator does not have
+      // to re-enter it. Best-effort — a bad target must not lose the engagement.
+      const target = scopeTarget?.trim();
+      if (target) {
+        try {
+          await createScopeRule(created.id, {type: scopeTypeFor(target), value: target});
+        } catch (scopeErr) {
+          toast({title: t('scopeSeedFailed'), description: errorMessage(scopeErr), tone: 'warning'});
+        }
+      }
       setCreateOpen(false);
       toast({title: t('created'), tone: 'success'});
       await loadList();
@@ -427,8 +450,8 @@ export default function EngagementsClient() {
           setCreateOpen(false);
           setCreateError('');
         }}
-        onSubmit={(input) => {
-          void handleCreate(input);
+        onSubmit={(input, scopeTarget) => {
+          void handleCreate(input, scopeTarget);
         }}
       />
 

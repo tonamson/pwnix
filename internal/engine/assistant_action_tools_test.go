@@ -163,7 +163,7 @@ func TestAssistantActionProposalsCreatePendingCardsAndDoNotMutate(t *testing.T) 
 				"profile": "web", "environment": "production", "trace_capture_mode": "metadata",
 			},
 			actionType: domain.AssistantActionEngagementCreate, targetKey: "engagement:new:new campaign",
-			targetKind: domain.AssistantActionTargetEngagement, expectedFieldCount: 11,
+			targetKind: domain.AssistantActionTargetEngagement, expectedFieldCount: 13,
 		},
 		{
 			name: "update engagement", tool: "propose_update_engagement",

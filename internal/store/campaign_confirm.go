@@ -1371,11 +1371,12 @@ func (s *Store) CreateCampaignDraft(ctx context.Context, eng domain.Engagement, 
 	}
 	return s.WithImmediateTx(ctx, func(conn *sql.Conn) error {
 		if _, err := conn.ExecContext(ctx,
-			`INSERT INTO engagements (`+engagementCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			`INSERT INTO engagements (`+engagementCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 			eng.ID, eng.Name, eng.Client, eng.ContractRef, eng.AuthorizedBy, eng.Notes,
 			formatTime(eng.ValidFrom), formatTime(eng.ValidTo), string(eng.Status),
 			formatTime(eng.CreatedAt), formatTime(eng.UpdatedAt),
-			string(eng.Profile), string(eng.Environment), string(eng.TraceCaptureMode)); err != nil {
+			string(eng.Profile), string(eng.Environment), string(eng.TraceCaptureMode),
+			string(eng.TestType.Effective()), eng.SourceRef); err != nil {
 			return mapConstraintErr(err)
 		}
 		if _, err := conn.ExecContext(ctx,
