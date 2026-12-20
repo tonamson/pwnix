@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"regexp"
 
 	"pwnix/internal/reaadapter"
 )
@@ -45,10 +46,12 @@ LABEL org.opencontainers.image.title="pwnix-tools-rea" \
       org.opencontainers.image.version="rea-agents=7.1.0,node=24.22.1" \
       org.opencontainers.image.licenses="MIT" \
       org.opencontainers.image.source="https://github.com/morluto/rea" \
+      org.pwnix.rea.tool="rea-tools" \
       org.pwnix.rea.version="7.1.0" \
       org.pwnix.rea.node_version="24.22.1" \
       org.pwnix.rea.npm_integrity="sha512-hUVnKHWF5V2E6S8qFzNsCb80Zy4agVynuv1+4ZzHV0Wt8vVZx2M3OESjrOKORLi5fPYysCnWhAoz4mh+obBkFg==" \
-      org.pwnix.rea.base_digest="sha256:be8204d4bd327363357f532187b752ff62759c31bedf98e9e18fc08c9cbd605c"
+      org.pwnix.rea.base_digest="sha256:be8204d4bd327363357f532187b752ff62759c31bedf98e9e18fc08c9cbd605c" \
+      org.pwnix.rea.dockerfile_sha256="sha256:2462182d3053cbb4b0834aefc585300b1744352dcfc3dd52a69f247f33aaa4c7"
 
 ARG REA_VERSION=7.1.0
 ARG REA_NPM_INTEGRITY=sha512-hUVnKHWF5V2E6S8qFzNsCb80Zy4agVynuv1+4ZzHV0Wt8vVZx2M3OESjrOKORLi5fPYysCnWhAoz4mh+obBkFg==
@@ -83,6 +86,13 @@ RUN set -eu; \
     command -v rea >/dev/null; \
     rea --version --json | node -e 'let s="";process.stdin.setEncoding("utf8");process.stdin.on("data",d=>s+=d);process.stdin.on("end",()=>{const r=JSON.parse(s);if(r.name!=="rea-agents"||r.version!=="7.1.0"||r.runtime?.id!=="node"||r.runtime?.version!=="24.22.1"||r.supported_runtime?.satisfied!==true){console.error("rea pin verification failed");process.exit(1);}});'
 
+# Pinned procps provides a procps-compatible ps required by REA Linux
+# process-ownership inspection (analyze-javascript-application, sqlite, etc.).
+RUN set -eu; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends procps=2:4.0.2-3; \
+    rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/*
+
 # Minimal non-root runtime matching the sandbox hardened uid/gid 65532.
 # /work/input is the intended read-only artifact mount point; /work/out is the
 # only writable workspace directory. The image declares no volumes or host
@@ -109,15 +119,44 @@ func reaToolsChecksum() string {
 	return "sha256:" + hex.EncodeToString(sum[:])
 }
 
+const reaToolsDockerfileChecksumLabel = "org.pwnix.rea.dockerfile_sha256"
+
+var reaToolsDockerfileChecksumPattern = regexp.MustCompile(`(?m)^(\s*org\.pwnix\.rea\.dockerfile_sha256=")[^"]*(".*)$`)
+
+// reaToolsProvenanceChecksum hashes the Dockerfile with the checksum label
+// value normalized to empty (avoiding a self-reference cycle). The Dockerfile
+// embeds this value in org.pwnix.rea.dockerfile_sha256, and sandbox verifies
+// it on existing and freshly built images.
+func reaToolsProvenanceChecksum(dockerfile string) string {
+	normalized := reaToolsDockerfileChecksumPattern.ReplaceAllString(dockerfile, `${1}${2}`)
+	sum := sha256.Sum256([]byte(normalized))
+	return "sha256:" + hex.EncodeToString(sum[:])
+}
+
+// REAToolsProvenanceLabels returns the required reproducible provenance labels
+// embedded in docker/rea-tools.Dockerfile. Runtime image IDs are build-specific
+// (timestamp/arch dependent), so freshness/origin is verified by these labels
+// (tool, versions, base digest, Dockerfile checksum, npm integrity).
+func REAToolsProvenanceLabels() map[string]string {
+	return map[string]string{
+		"org.pwnix.rea.tool":            "rea-tools",
+		"org.pwnix.rea.version":         reaadapter.PinnedREAVersion,
+		"org.pwnix.rea.node_version":    reaadapter.PinnedNodeVersion,
+		"org.pwnix.rea.base_digest":     reaadapter.PinnedBaseImageDigest,
+		"org.pwnix.rea.npm_integrity":   reaadapter.PinnedNPMIntegrity,
+		reaToolsDockerfileChecksumLabel: reaToolsProvenanceChecksum(reaToolsDockerfile),
+	}
+}
+
 // reaToolsImageSpec builds the lazy tool image specification registered at
 // package init. Registration never pulls or builds an image.
 func reaToolsImageSpec() ToolImageSpec {
 	return ToolImageSpec{
-		ImageRef:     REAToolsImageRef,
-		BaseImageRef: REAToolsBaseImageRef,
-		Dockerfile:   reaToolsDockerfile,
-		Checksum:     reaToolsChecksum(),
-		ImageDigest:  reaadapter.PinnedImageDigest,
+		ImageRef:       REAToolsImageRef,
+		BaseImageRef:   REAToolsBaseImageRef,
+		Dockerfile:     reaToolsDockerfile,
+		Checksum:       reaToolsChecksum(),
+		RequiredLabels: REAToolsProvenanceLabels(),
 	}
 }
 

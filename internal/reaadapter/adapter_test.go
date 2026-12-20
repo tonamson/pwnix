@@ -721,6 +721,8 @@ func TestREAMCPStdioIsolated(t *testing.T) {
 		`{"jsonrpc":"2.0","id":2,"result":{"content":[]},"extra":true}`,
 		`{"jsonrpc":"2.0","result":{"content":[]}}`,
 		`{"jsonrpc":"1.0","id":2,"result":{"content":[]}}`,
+		`{"jsonrpc":"2.0","id":2,"result":{"content":[]}}garbage`,
+		`{"jsonrpc":"2.0","id":2,"result":{"content":[]}}{"x":1}`,
 		`not-json`,
 	} {
 		_, err = NewMCPAdapter(&fakeExec{mcpRaw: []byte(rawResponse)}).Analyze(context.Background(), Request{

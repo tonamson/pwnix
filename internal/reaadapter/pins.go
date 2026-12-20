@@ -17,11 +17,14 @@ const (
 	PinnedNPMIntegrity    = "sha512-hUVnKHWF5V2E6S8qFzNsCb80Zy4agVynuv1+4ZzHV0Wt8vVZx2M3OESjrOKORLi5fPYysCnWhAoz4mh+obBkFg=="
 	PinnedBaseImageRef    = "node:24.22.1-bookworm-slim@sha256:be8204d4bd327363357f532187b752ff62759c31bedf98e9e18fc08c9cbd605c"
 	PinnedBaseImageDigest = "sha256:be8204d4bd327363357f532187b752ff62759c31bedf98e9e18fc08c9cbd605c"
-	// PinnedImageDigest is the local image content digest recorded from the
-	// verified 2026-12-20 Docker build of docker/rea-tools.Dockerfile on
-	// linux/arm64 with the pinned REA install command. It is the digest of that verified build, not a fabricated
-	// registry digest; ValidatePins rejects empty, malformed or mismatched pins.
-	PinnedImageDigest = "sha256:a3a4f0966727cca5b14334113703bed3052ee27138a598e7d2c84c4992b5e58d"
+	// PinnedImageDigest is the reference Docker image ID recorded from the
+	// verified 2026-12-20 local Docker build of docker/rea-tools.Dockerfile
+	// (linux/arm64, with pinned procps and REA install). Docker image IDs are
+	// build-specific (timestamp/arch), so sandbox runtime provenance is
+	// verified through pinned Dockerfile checksum/base digest/config labels and
+	// version probes rather than exact image-ID equality. ValidatePins still
+	// rejects empty, malformed or mismatched pin records.
+	PinnedImageDigest = "sha256:a975bd2ff84e04de6d1f18a714bf6d2b0d6530cebc9ec7eadf78afa4b7a2da02"
 )
 
 // Pins is the exact REA provider pin record. Empty, "latest", malformed or

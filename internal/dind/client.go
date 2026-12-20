@@ -226,6 +226,53 @@ func (c *Client) ImageInspect(ctx context.Context, ref string) (bool, error) {
 	}
 }
 
+// ImageMetadata is the Docker image ID and config labels returned by image
+// inspect. Labels carry reproducible build provenance such as Dockerfile
+// checksum and pinned tool versions; the image ID itself is build-specific.
+type ImageMetadata struct {
+	ID     string
+	Labels map[string]string
+}
+
+// ImageMetadata returns the Docker image ID and config labels for an existing
+// image. Callers verify provenance labels instead of comparing build-specific
+// image IDs across machines.
+func (c *Client) ImageMetadata(ctx context.Context, ref string) (ImageMetadata, error) {
+	if strings.TrimSpace(ref) == "" {
+		return ImageMetadata{}, errors.New("dind: image reference is required")
+	}
+	path := "/images/" + url.PathEscape(ref) + "/json"
+	resp, err := c.doRequest(ctx, http.MethodGet, path, nil, nil, "")
+	if err != nil {
+		return ImageMetadata{}, err
+	}
+	defer resp.Body.Close()
+	switch resp.StatusCode {
+	case http.StatusOK:
+	case http.StatusNotFound:
+		return ImageMetadata{}, fmt.Errorf("%w: image %q", ErrNotFound, ref)
+	default:
+		return ImageMetadata{}, apiError(resp)
+	}
+	var out struct {
+		ID     string `json:"Id"`
+		Config struct {
+			Labels map[string]string `json:"Labels"`
+		} `json:"Config"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		return ImageMetadata{}, fmt.Errorf("dind: decode image inspect %q response: %w", ref, err)
+	}
+	if out.ID == "" {
+		return ImageMetadata{}, fmt.Errorf("dind: image inspect %q response missing Id", ref)
+	}
+	labels := map[string]string{}
+	for key, value := range out.Config.Labels {
+		labels[key] = value
+	}
+	return ImageMetadata{ID: out.ID, Labels: labels}, nil
+}
+
 // ImageID returns the Docker image ID (sha256:...) for an existing image.
 func (c *Client) ImageID(ctx context.Context, ref string) (string, error) {
 	if strings.TrimSpace(ref) == "" {

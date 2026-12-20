@@ -103,6 +103,7 @@ type fakeEngine struct {
 
 	images           map[string]bool
 	imageIDs         map[string]string
+	imageLabels      map[string]map[string]string
 	containers       map[string]*fakeContainer
 	containerOrder   []string
 	containersByName map[string]string
@@ -134,6 +135,7 @@ func newFakeEngine(t *testing.T) *fakeEngine {
 		t:                t,
 		images:           map[string]bool{},
 		imageIDs:         map[string]string{},
+		imageLabels:      map[string]map[string]string{},
 		containers:       map[string]*fakeContainer{},
 		containersByName: map[string]string{},
 		networks:         map[string]*fakeNetwork{},
@@ -202,6 +204,16 @@ func (fe *fakeEngine) setImageID(ref, id string) {
 	fe.mu.Lock()
 	defer fe.mu.Unlock()
 	fe.imageIDs[ref] = id
+}
+
+func (fe *fakeEngine) setImageLabels(ref string, labels map[string]string) {
+	fe.mu.Lock()
+	defer fe.mu.Unlock()
+	copied := make(map[string]string, len(labels))
+	for key, value := range labels {
+		copied[key] = value
+	}
+	fe.imageLabels[ref] = copied
 }
 
 func (fe *fakeEngine) imagePresent(ref string) bool {
@@ -483,11 +495,19 @@ func (fe *fakeEngine) handle(w http.ResponseWriter, r *http.Request) {
 		}
 		fe.mu.Lock()
 		id := fe.imageIDs[ref]
+		labels := fe.imageLabels[ref]
 		fe.mu.Unlock()
 		if id == "" {
 			id = "sha256:" + ref
 		}
-		fakeJSONResponse(w, http.StatusOK, fmt.Sprintf(`{"Id":%q}`, id))
+		labelsJSON := "null"
+		if labels != nil {
+			encoded, err := json.Marshal(labels)
+			if err == nil {
+				labelsJSON = string(encoded)
+			}
+		}
+		fakeJSONResponse(w, http.StatusOK, fmt.Sprintf(`{"Id":%q,"Config":{"Labels":%s}}`, id, labelsJSON))
 
 	case method == http.MethodPost && path == "/build":
 		fe.record("image-build", r, body)

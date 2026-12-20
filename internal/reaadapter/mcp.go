@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"strconv"
 	"strings"
 
@@ -315,8 +316,11 @@ func parseStrictJSONRPCResponse(line []byte) (jsonRPCResponse, bool, error) {
 		return jsonRPCResponse{}, false, fmt.Errorf("decode response: %w", err)
 	}
 	var trailing any
-	if err := dec.Decode(&trailing); err == nil {
-		return jsonRPCResponse{}, false, fmt.Errorf("response has trailing JSON data")
+	if err := dec.Decode(&trailing); err != io.EOF {
+		if err == nil {
+			return jsonRPCResponse{}, false, fmt.Errorf("response has trailing JSON data")
+		}
+		return jsonRPCResponse{}, false, fmt.Errorf("response has invalid trailing data: %w", err)
 	}
 	rawVersion, ok := fields["jsonrpc"]
 	if !ok {

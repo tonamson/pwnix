@@ -300,6 +300,38 @@ func TestImageID(t *testing.T) {
 	})
 }
 
+func TestImageMetadata(t *testing.T) {
+	t.Run("present with labels", func(t *testing.T) {
+		c, rec := setupClient(t, func(w http.ResponseWriter, r *http.Request) {
+			jsonResponse(w, http.StatusOK, `{"Id":"sha256:deadbeef","Config":{"Labels":{"org.pwnix.rea.tool":"rea-tools","org.pwnix.rea.version":"7.1.0"}}}`)
+		})
+		meta, err := c.ImageMetadata(context.Background(), "pwnix-tools-rea:local")
+		require.NoError(t, err)
+		require.Equal(t, "sha256:deadbeef", meta.ID)
+		require.Equal(t, "rea-tools", meta.Labels["org.pwnix.rea.tool"])
+		require.Equal(t, "7.1.0", meta.Labels["org.pwnix.rea.version"])
+		req := rec.single(t)
+		require.Equal(t, http.MethodGet, req.Method)
+		require.Equal(t, "/images/pwnix-tools-rea:local/json", req.Path)
+	})
+
+	t.Run("not found", func(t *testing.T) {
+		c, _ := setupClient(t, func(w http.ResponseWriter, r *http.Request) {
+			jsonResponse(w, http.StatusNotFound, `{"message":"No such image"}`)
+		})
+		_, err := c.ImageMetadata(context.Background(), "missing:local")
+		require.ErrorIs(t, err, ErrNotFound)
+	})
+
+	t.Run("missing id", func(t *testing.T) {
+		c, _ := setupClient(t, func(w http.ResponseWriter, r *http.Request) {
+			jsonResponse(w, http.StatusOK, `{"Config":{"Labels":{}}}`)
+		})
+		_, err := c.ImageMetadata(context.Background(), "img:local")
+		require.Error(t, err)
+	})
+}
+
 func TestPullImage(t *testing.T) {
 	t.Run("success", func(t *testing.T) {
 		c, rec := setupClient(t, func(w http.ResponseWriter, r *http.Request) {

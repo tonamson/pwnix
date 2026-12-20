@@ -18,16 +18,18 @@ import (
 
 // ToolImageSpec describes a lazily built tool image inside dind. Dockerfile is
 // the build Dockerfile; BuildFiles are additional context files copied into
-// the build context (relative safe paths only). ImageDigest, when set, pins
-// the actual Docker image ID (sha256:...) and is verified before accepting an
-// existing tag and again after a lazy build.
+// the build context (relative safe paths only). RequiredLabels, when set,
+// pins reproducible build provenance (tool/version/Dockerfile checksum/base
+// digest) verified via image config labels before accepting an existing tag
+// and again after a lazy build. Docker image IDs are build-specific and are
+// intentionally not compared across hosts.
 type ToolImageSpec struct {
-	ImageRef     string
-	BaseImageRef string
-	Dockerfile   string
-	BuildFiles   map[string][]byte
-	Checksum     string
-	ImageDigest  string
+	ImageRef       string
+	BaseImageRef   string
+	Dockerfile     string
+	BuildFiles     map[string][]byte
+	Checksum       string
+	RequiredLabels map[string]string
 }
 
 var (
@@ -61,8 +63,13 @@ func RegisterToolImage(spec ToolImageSpec) error {
 	if spec.Checksum != "" && !toolImageChecksumPattern(spec.Checksum) {
 		return fmt.Errorf("sandbox: tool image %q checksum must be sha256:<64 lowercase hex>", spec.ImageRef)
 	}
-	if spec.ImageDigest != "" && !toolImageChecksumPattern(spec.ImageDigest) {
-		return fmt.Errorf("sandbox: tool image %q image digest must be sha256:<64 lowercase hex>", spec.ImageRef)
+	for key, value := range spec.RequiredLabels {
+		if key == "" || key != strings.TrimSpace(key) || len(key) > 256 || strings.ContainsAny(key, "\x00\r\n") {
+			return fmt.Errorf("sandbox: tool image %q required label key %q is invalid", spec.ImageRef, key)
+		}
+		if len(value) > 1024 || strings.ContainsAny(value, "\x00\r\n") {
+			return fmt.Errorf("sandbox: tool image %q required label %q value is invalid", spec.ImageRef, key)
+		}
 	}
 	for name := range spec.BuildFiles {
 		if name == "" || name != strings.TrimSpace(name) || name == "Dockerfile" ||
@@ -98,6 +105,13 @@ func cloneToolImageSpec(spec ToolImageSpec) ToolImageSpec {
 			files[name] = append([]byte(nil), data...)
 		}
 		spec.BuildFiles = files
+	}
+	if spec.RequiredLabels != nil {
+		labels := make(map[string]string, len(spec.RequiredLabels))
+		for key, value := range spec.RequiredLabels {
+			labels[key] = value
+		}
+		spec.RequiredLabels = labels
 	}
 	return spec
 }
@@ -151,7 +165,7 @@ func (m *Manager) EnsureToolImage(ctx context.Context, imageRef string) error {
 	}
 	if present {
 		if spec, ok := LookupToolImage(ref); ok {
-			return verifyToolImageDigest(ctx, engine, spec)
+			return verifyToolImageProvenance(ctx, engine, spec)
 		}
 		return nil
 	}
@@ -174,23 +188,37 @@ func (m *Manager) EnsureToolImage(ctx context.Context, imageRef string) error {
 		return fmt.Errorf("inspect tool image %q: %w", ref, err)
 	}
 	if present {
-		return verifyToolImageDigest(ctx, engine, spec)
+		return verifyToolImageProvenance(ctx, engine, spec)
 	}
 	return m.ensureRegisteredToolImage(ctx, engine, spec)
 }
 
-func verifyToolImageDigest(ctx context.Context, engine *dind.Client, spec ToolImageSpec) error {
-	if strings.TrimSpace(spec.ImageDigest) == "" {
+func verifyToolImageProvenance(ctx context.Context, engine *dind.Client, spec ToolImageSpec) error {
+	if len(spec.RequiredLabels) == 0 {
 		return nil
 	}
-	actual, err := engine.ImageID(ctx, spec.ImageRef)
+	meta, err := engine.ImageMetadata(ctx, spec.ImageRef)
 	if err != nil {
 		return platform.Wrap(platform.CodeREAIntegrityMismatch, err,
-			fmt.Sprintf("inspect tool image %q digest", spec.ImageRef))
+			fmt.Sprintf("inspect tool image %q provenance labels", spec.ImageRef))
 	}
-	if actual != spec.ImageDigest {
+	if strings.TrimSpace(meta.ID) == "" {
 		return platform.Errorf(platform.CodeREAIntegrityMismatch,
-			"tool image %q digest mismatch: expected %s, got %s", spec.ImageRef, spec.ImageDigest, actual)
+			"tool image %q has no image ID", spec.ImageRef)
+	}
+	keys := make([]string, 0, len(spec.RequiredLabels))
+	for key := range spec.RequiredLabels {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	for _, key := range keys {
+		expected := spec.RequiredLabels[key]
+		actual, ok := meta.Labels[key]
+		if !ok || actual != expected {
+			return platform.Errorf(platform.CodeREAIntegrityMismatch,
+				"tool image %q provenance label %q mismatch: expected %q, got %q",
+				spec.ImageRef, key, expected, actual)
+		}
 	}
 	return nil
 }
@@ -230,5 +258,5 @@ func (m *Manager) ensureRegisteredToolImage(ctx context.Context, engine *dind.Cl
 	if !built {
 		return fmt.Errorf("ensure tool image %q: image missing after build", ref)
 	}
-	return verifyToolImageDigest(ctx, engine, spec)
+	return verifyToolImageProvenance(ctx, engine, spec)
 }
