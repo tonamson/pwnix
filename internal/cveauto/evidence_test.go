@@ -420,7 +420,8 @@ func TestCollectBasicStructuredSourcesAndRawHash(t *testing.T) {
 	require.NotEmpty(t, bundle.ManifestHash)
 	require.Equal(t, bundle.CollectedAt, env.nowFn())
 	require.Greater(t, bundle.FetchedCount, 0)
-	require.Greater(t, bundle.CachedCount, -1)
+	require.Equal(t, 0, bundle.CachedCount)
+	require.Equal(t, 0, bundle.StaleCount)
 	require.Equal(t, 0, env.adapter.count("QueryOSV"), "OSV excluded v1")
 	require.Equal(t, 0, env.adapter.count("GetNVDBatch"))
 	require.Equal(t, 0, env.adapter.count("SearchExploitDB"))
@@ -433,6 +434,7 @@ func TestCollectBasicStructuredSourcesAndRawHash(t *testing.T) {
 
 	rows, err := env.st.ListAutoEvidenceByCVE(env.ctx, cveID)
 	require.NoError(t, err)
+	require.Equal(t, len(rows), bundle.FetchedCount)
 	bySrc := evidenceBySource(rows)
 	require.Len(t, bySrc[SourceCVEOrg], 1)
 	require.Len(t, bySrc[SourceNVD], 1)
@@ -834,12 +836,14 @@ func TestVendorMediaRejectsCapsTruncationAndDedupe(t *testing.T) {
 
 	t.Run("magic bytes reject archive pdf and binary", func(t *testing.T) {
 		cases := map[string][]byte{
-			"zip":   append([]byte("PK\x03\x04"), bytes.Repeat([]byte("a"), 64)...),
-			"pdf":   []byte("%PDF-1.7\n1 0 obj\n"),
-			"elf":   append([]byte{0x7f, 'E', 'L', 'F'}, bytes.Repeat([]byte{0}, 64)...),
-			"macho": append([]byte{0xfe, 0xed, 0xfa, 0xce}, bytes.Repeat([]byte{0}, 64)...),
-			"gzip":  append([]byte{0x1f, 0x8b, 0x08, 0x00}, bytes.Repeat([]byte{0}, 64)...),
-			"png":   append([]byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'}, bytes.Repeat([]byte{0}, 64)...),
+			"zip":          append([]byte("PK\x03\x04"), bytes.Repeat([]byte("a"), 64)...),
+			"pdf":          []byte("%PDF-1.7\n1 0 obj\n"),
+			"elf":          append([]byte{0x7f, 'E', 'L', 'F'}, bytes.Repeat([]byte{0}, 64)...),
+			"macho":        append([]byte{0xfe, 0xed, 0xfa, 0xce}, bytes.Repeat([]byte{0}, 64)...),
+			"gzip":         append([]byte{0x1f, 0x8b, 0x08, 0x00}, bytes.Repeat([]byte{0}, 64)...),
+			"png":          append([]byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'}, bytes.Repeat([]byte{0}, 64)...),
+			"binary-nul":   []byte{0x00, 0x01, 0x02, 0xff, 0xfe, 0x80, 0x7f},
+			"binary-sniff": bytes.Repeat([]byte{0xff, 0xfe, 0x80, 0x81}, 32),
 		}
 		for name, body := range cases {
 			t.Run(name, func(t *testing.T) {
@@ -1052,6 +1056,8 @@ func TestCacheFreshForceStaleFallbackAndContentChange(t *testing.T) {
 	require.Len(t, evidenceBySource(rows)[SourceVendor], 1)
 	vendorID := evidenceBySource(rows)[SourceVendor][0].ID
 	vendorArt := evidenceBySource(rows)[SourceVendor][0].ArtifactID
+	oldArtRec, err := env.st.GetArtifact(env.ctx, vendorArt)
+	require.NoError(t, err)
 	require.Greater(t, bundle1.FetchedCount, 0)
 	hitsAfterFirst := hits
 	callsAfterFirst := env.adapter.count("GetCVEs")
@@ -1067,12 +1073,14 @@ func TestCacheFreshForceStaleFallbackAndContentChange(t *testing.T) {
 	require.Equal(t, 0, bundle2.FetchedCount)
 	require.Equal(t, bundle1.ManifestHash, bundle2.ManifestHash)
 
-	// Content change with Force bypasses vendor cache and invalidates manifest,
-	// preserving evidence ID.
+	// Content change with Force immediately bypasses a still-fresh cached row
+	// (TTL hour, no clock advance past expiry), invalidates the manifest and
+	// preserves evidence ID.
 	mu.Lock()
 	body = []byte("<html><head><title>Cache Advisory</title></head><body>second version</body></html>")
 	mu.Unlock()
-	env.advance(2 * time.Hour) // expire intel service short cache too
+	env.fetcher.HostLimiters = NewHostLimiterRegistry(env.nowFn)
+	require.True(t, env.nowFn().Before(evidenceBySource(rows)[SourceVendor][0].ExpiresAt), "vendor cache row is still fresh before Force")
 	bundle3, err := env.fetcher.Collect(env.ctx, cveID, FetchOptions{TTL: time.Hour, Force: true})
 	require.NoError(t, err)
 	require.Equal(t, hitsAfterFirst+1, hits)
@@ -1082,8 +1090,28 @@ func TestCacheFreshForceStaleFallbackAndContentChange(t *testing.T) {
 	require.Len(t, vendor3, 1)
 	require.Equal(t, vendorID, vendor3[0].ID, "upsert preserves evidence ID")
 	require.NotEqual(t, vendorArt, vendor3[0].ArtifactID, "changed content creates new artifact")
-	require.NotEqual(t, bundle1.ManifestHash, bundle3.ManifestHash)
+	require.Equal(t, 0, bundle3.CachedCount, "Force must refetch instead of using fresh cache")
 	require.Greater(t, bundle3.FetchedCount, 0)
+	require.NotEqual(t, bundle1.ManifestHash, bundle3.ManifestHash)
+	_, err = env.st.GetArtifact(env.ctx, vendorArt)
+	require.ErrorIs(t, err, store.ErrNotFound, "replaced artifact metadata must be cleaned up")
+	require.NoFileExists(t, oldArtRec.Path, "replaced unreferenced artifact file must be removed")
+	_, err = env.st.GetArtifact(env.ctx, vendor3[0].ArtifactID)
+	require.NoError(t, err)
+
+	// Force with unchanged content reuses the same artifact metadata row.
+	env.fetcher.HostLimiters = NewHostLimiterRegistry(env.nowFn)
+	bundleUnchanged, err := env.fetcher.Collect(env.ctx, cveID, FetchOptions{TTL: time.Hour, Force: true})
+	require.NoError(t, err)
+	require.Equal(t, hitsAfterFirst+2, hits)
+	_ = bundleUnchanged
+	rowsUnchanged, err := env.st.ListAutoEvidenceByCVE(env.ctx, cveID)
+	require.NoError(t, err)
+	vendorUnchanged := evidenceBySource(rowsUnchanged)[SourceVendor]
+	require.Len(t, vendorUnchanged, 1)
+	require.Equal(t, vendor3[0].ArtifactID, vendorUnchanged[0].ArtifactID, "unchanged content must preserve artifact metadata")
+	_, err = env.st.GetArtifact(env.ctx, vendorUnchanged[0].ArtifactID)
+	require.NoError(t, err)
 
 	// Expired cache + fetch failures falls back to stale entry with warning.
 	env.advance(2 * time.Hour)
@@ -1462,4 +1490,369 @@ func TestFetchTimeoutReturnsContextError(t *testing.T) {
 	_, err := env.fetcher.Collect(ctx, cveID, FetchOptions{})
 	require.Error(t, err)
 	require.True(t, errors.Is(err, context.Canceled) || errors.Is(err, ErrPrimarySourceUnavailable))
+}
+
+func TestEvidenceCapsMaxBundleAndMaxSources(t *testing.T) {
+	t.Run("default source cap and override clamp", func(t *testing.T) {
+		env := newCveAutoTestEnv(t)
+		require.Equal(t, MaxEvidencePerCVE, env.fetcher.maxSources())
+		env.fetcher.MaxSources = 100
+		require.Equal(t, MaxEvidencePerCVE, env.fetcher.maxSources())
+		env.fetcher.MaxBundleBytes = 1 << 20
+		require.Equal(t, MaxEvidenceBundleBytes, env.fetcher.maxBundleBytes())
+	})
+
+	t.Run("64KiB bundle cap truncates evidence view and warns", func(t *testing.T) {
+		env := newCveAutoTestEnv(t)
+		cveID := "CVE-2026-7601"
+		env.seedCVE(cveID)
+		long := func(ch string) string { return strings.Repeat(ch, 17*1024) }
+		env.adapter.setCVEListFn(func(ctx context.Context, ids []string) ([]intel.CVERecord, error) {
+			return []intel.CVERecord{{CVEID: cveID, ID: cveID, Description: long("C"), Source: "cvelistv5"}}, nil
+		})
+		env.adapter.setNVDFn(func(ctx context.Context, q intel.NVDQuery, apiKey string) ([]intel.CVERecord, int, error) {
+			return []intel.CVERecord{{CVEID: cveID, ID: cveID, Description: long("N"), Source: "nvd"}}, 1, nil
+		})
+		env.adapter.setGHSAFn(func(ctx context.Context, q intel.GHSAQuery, token string) ([]intel.CVERecord, error) {
+			return []intel.CVERecord{{CVEID: cveID, ID: "GHSA-aaaa-bbbb-cccc", Description: long("G"), Source: "github_advisory"}}, nil
+		})
+		env.adapter.setKEVFn(func(ctx context.Context) ([]intel.KEVEntry, error) {
+			return []intel.KEVEntry{{CVEID: cveID, Vendor: "v", Product: "p", Notes: long("K")}}, nil
+		})
+		env.adapter.setEPSSFn(func(ctx context.Context, ids []string) ([]intel.EPSSEntry, error) {
+			return []intel.EPSSEntry{{CVEID: cveID, EPSS: 0.5, Percentile: 0.9, Date: long("E")}}, nil
+		})
+		bundle, err := env.fetcher.Collect(env.ctx, cveID, FetchOptions{})
+		require.NoError(t, err)
+		rows, err := env.st.ListAutoEvidenceByCVE(env.ctx, cveID)
+		require.NoError(t, err)
+		require.Len(t, rows, 5)
+		for _, row := range rows {
+			require.True(t, row.Truncated)
+			require.Equal(t, MaxEvidenceTextBytes, row.TextBytes)
+		}
+		require.Len(t, bundle.Evidence, 5)
+		total := 0
+		for _, item := range bundle.Evidence {
+			total += len(item.Text)
+			require.LessOrEqual(t, len(item.Text), MaxEvidenceTextBytes)
+		}
+		require.Equal(t, MaxEvidenceBundleBytes, total)
+		foundBundleWarning := false
+		for _, w := range bundle.Warnings {
+			if w.Code == domain.AutoWarningTruncated && w.SourceKey == "" && strings.Contains(w.Detail, "bundle") {
+				foundBundleWarning = true
+			}
+		}
+		require.True(t, foundBundleWarning, "expected bundle truncation warning: %+v", bundle.Warnings)
+		last := bundle.Evidence[len(bundle.Evidence)-1]
+		require.True(t, last.Truncated)
+		require.Empty(t, last.Text)
+	})
+
+	t.Run("source cap limits persisted evidence", func(t *testing.T) {
+		env := newCveAutoTestEnv(t)
+		cveID := "CVE-2026-7602"
+		env.seedCVE(cveID)
+		env.fetcher.MaxSources = 2
+		env.adapter.setGHSAFn(func(ctx context.Context, q intel.GHSAQuery, token string) ([]intel.CVERecord, error) {
+			return []intel.CVERecord{{CVEID: cveID, ID: "GHSA-aaaa-bbbb-cccc", Description: "ghsa", Source: "github_advisory"}}, nil
+		})
+		env.adapter.setKEVFn(func(ctx context.Context) ([]intel.KEVEntry, error) {
+			return []intel.KEVEntry{{CVEID: cveID, Vendor: "v", Product: "p"}}, nil
+		})
+		env.adapter.setEPSSFn(func(ctx context.Context, ids []string) ([]intel.EPSSEntry, error) {
+			return []intel.EPSSEntry{{CVEID: cveID, EPSS: 0.4, Percentile: 0.7}}, nil
+		})
+		bundle, err := env.fetcher.Collect(env.ctx, cveID, FetchOptions{})
+		require.NoError(t, err)
+		require.Len(t, bundle.Evidence, 2)
+		rows, err := env.st.ListAutoEvidenceByCVE(env.ctx, cveID)
+		require.NoError(t, err)
+		require.Len(t, rows, 2)
+		require.True(t, warningMatches(bundle.Warnings, domain.AutoWarningTooLarge, ""), "%+v", bundle.Warnings)
+	})
+}
+
+func TestVendorStatusWarningsNoRetry(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		status   int
+		wantCode domain.AutoWarningCode
+	}{
+		{"403 forbidden", http.StatusForbidden, domain.AutoWarningHTTPStatus},
+		{"429 rate limited", http.StatusTooManyRequests, domain.AutoWarningRateLimited},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env := newCveAutoTestEnv(t)
+			cveID := "CVE-2026-7651"
+			env.seedCVE(cveID)
+			env.enableLoopbackVendor()
+			secret := "statusssecret98765"
+			var hits int
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				hits++
+				if tc.status == http.StatusTooManyRequests {
+					w.Header().Set("Retry-After", "60")
+				}
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte("<html>denied token=" + secret + "</html>"))
+			}))
+			defer srv.Close()
+			env.setNVDReferences(srv.URL + "/advisory?token=" + secret + "&id=1")
+			bundle, err := env.fetcher.Collect(env.ctx, cveID, FetchOptions{})
+			require.NoError(t, err)
+			require.Equal(t, 1, hits, "vendor non-2xx must not be retried in a tight loop")
+			require.True(t, warningMatches(bundle.Warnings, tc.wantCode, SourceVendor), "%+v", bundle.Warnings)
+			rows, err := env.st.ListAutoEvidenceByCVE(env.ctx, cveID)
+			require.NoError(t, err)
+			require.Empty(t, evidenceBySource(rows)[SourceVendor])
+			warnJSON, err := json.Marshal(bundle.Warnings)
+			require.NoError(t, err)
+			require.NotContains(t, string(warnJSON), secret)
+			for _, row := range rows {
+				require.NotContains(t, row.URL, secret)
+				require.NotContains(t, row.WarningsJSON, secret)
+				require.NotContains(t, row.ProvenanceJSON, secret)
+			}
+		})
+	}
+}
+
+func TestVendorWarningDetailsRedactQuerySecrets(t *testing.T) {
+	t.Run("blocked redirect warnings hide query secrets", func(t *testing.T) {
+		env := newCveAutoTestEnv(t)
+		cveID := "CVE-2026-7701"
+		env.seedCVE(cveID)
+		env.enableLoopbackVendor()
+		env.allowHosts = appendUniqueStrings(env.allowHosts, "metadata.example")
+		frontSecret := "frontsecret123"
+		redirToken := "redirtokensecret456"
+		redirKey := "redirkeysecret789"
+		var frontHits int
+		front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			frontHits++
+			http.Redirect(w, r, "http://metadata.example/latest/meta-data?token="+redirToken+"&api_key="+redirKey, http.StatusFound)
+		}))
+		defer front.Close()
+		env.setNVDReferences(front.URL + "/start?token=" + frontSecret + "&id=1")
+		res := &fakeResolver{ips: map[string][]net.IPAddr{"metadata.example": {{IP: net.ParseIP("169.254.169.254")}}}}
+		env.client.Resolver = res
+		bundle, err := env.fetcher.Collect(env.ctx, cveID, FetchOptions{})
+		require.NoError(t, err)
+		require.Equal(t, 1, frontHits)
+		require.True(t, warningMatches(bundle.Warnings, domain.AutoWarningBlocked, SourceVendor), "%+v", bundle.Warnings)
+		warnJSON, err := json.Marshal(bundle.Warnings)
+		require.NoError(t, err)
+		for _, secret := range []string{frontSecret, redirToken, redirKey} {
+			require.NotContains(t, string(warnJSON), secret)
+		}
+		for _, w := range bundle.Warnings {
+			for _, secret := range []string{frontSecret, redirToken, redirKey} {
+				require.NotContains(t, w.Detail, secret)
+			}
+		}
+		rows, err := env.st.ListAutoEvidenceByCVE(env.ctx, cveID)
+		require.NoError(t, err)
+		for _, row := range rows {
+			require.NotContains(t, row.URL, frontSecret)
+			require.NotContains(t, row.URL, redirToken)
+			require.NotContains(t, row.URL, redirKey)
+			require.NotContains(t, row.WarningsJSON, frontSecret)
+			require.NotContains(t, row.WarningsJSON, redirToken)
+			require.NotContains(t, row.WarningsJSON, redirKey)
+			require.NotContains(t, row.ProvenanceJSON, frontSecret)
+			require.NotContains(t, row.ProvenanceJSON, redirToken)
+			require.NotContains(t, row.ProvenanceJSON, redirKey)
+		}
+	})
+
+	t.Run("blocked non-https/userinfo/port references hide query secrets", func(t *testing.T) {
+		env := newCveAutoTestEnv(t)
+		cveID := "CVE-2026-7702"
+		env.seedCVE(cveID)
+		env.allowHosts = appendUniqueStrings(env.allowHosts, "vendor.example")
+		secrets := []string{"blockedsecret111", "usersecret222", "portsecret333"}
+		env.setNVDReferences(
+			"http://vendor.example/a?token="+secrets[0],
+			"https://user:pass@vendor.example/b?token="+secrets[1],
+			"https://vendor.example:8443/c?token="+secrets[2],
+		)
+		bundle, err := env.fetcher.Collect(env.ctx, cveID, FetchOptions{})
+		require.NoError(t, err)
+		require.True(t, warningMatches(bundle.Warnings, domain.AutoWarningBlocked, SourceVendor))
+		warnJSON, err := json.Marshal(bundle.Warnings)
+		require.NoError(t, err)
+		for _, secret := range secrets {
+			require.NotContains(t, string(warnJSON), secret)
+		}
+		for _, w := range bundle.Warnings {
+			for _, secret := range secrets {
+				require.NotContains(t, w.Detail, secret)
+			}
+		}
+		rows, err := env.st.ListAutoEvidenceByCVE(env.ctx, cveID)
+		require.NoError(t, err)
+		for _, row := range rows {
+			for _, secret := range secrets {
+				require.NotContains(t, row.URL, secret)
+				require.NotContains(t, row.WarningsJSON, secret)
+				require.NotContains(t, row.ProvenanceJSON, secret)
+			}
+		}
+	})
+
+	t.Run("truncated vendor row warning hides query secrets", func(t *testing.T) {
+		env := newCveAutoTestEnv(t)
+		cveID := "CVE-2026-7703"
+		env.seedCVE(cveID)
+		env.enableLoopbackVendor()
+		secret := "rowquerysecret444"
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "text/html")
+			_, _ = w.Write([]byte("<html><head><title>Advisory</title></head><body>" + strings.Repeat("A", 20000) + "</body></html>"))
+		}))
+		defer srv.Close()
+		env.setNVDReferences(srv.URL + "/advisory?token=" + secret + "&id=9")
+		bundle, err := env.fetcher.Collect(env.ctx, cveID, FetchOptions{})
+		require.NoError(t, err)
+		rows, err := env.st.ListAutoEvidenceByCVE(env.ctx, cveID)
+		require.NoError(t, err)
+		vendor := evidenceBySource(rows)[SourceVendor]
+		require.Len(t, vendor, 1)
+		require.True(t, vendor[0].Truncated)
+		require.NotContains(t, vendor[0].URL, secret)
+		require.NotContains(t, vendor[0].WarningsJSON, secret)
+		require.NotContains(t, vendor[0].ProvenanceJSON, secret)
+		require.True(t, warningMatches(decodeWarnings(t, vendor[0].WarningsJSON), domain.AutoWarningTruncated, SourceVendor))
+		warnJSON, err := json.Marshal(bundle.Warnings)
+		require.NoError(t, err)
+		require.NotContains(t, string(warnJSON), secret)
+		artData, _, err := env.arts.Read(env.ctx, vendor[0].ArtifactID, 0)
+		require.NoError(t, err)
+		require.NotContains(t, string(artData), secret)
+	})
+}
+
+func TestCollectBatchMissingKBIsolated(t *testing.T) {
+	env := newCveAutoTestEnv(t)
+	cve1 := "CVE-2026-7801"
+	cve2 := "CVE-2026-7802"
+	missing := "CVE-2026-7899"
+	env.seedCVE(cve1)
+	env.seedCVE(cve2)
+	res, err := env.fetcher.CollectBatch(env.ctx, []string{cve1, missing, cve2}, FetchOptions{TTL: time.Hour})
+	require.NoError(t, err)
+	require.ElementsMatch(t, []string{cve1, cve2}, res.Ready)
+	require.Equal(t, []string{missing}, res.Blocked)
+	require.Empty(t, res.Deferred)
+	require.True(t, warningMatches(res.Warnings, domain.AutoWarningBlocked, ""), "%+v", res.Warnings)
+	env.adapter.mu.Lock()
+	for _, batch := range env.adapter.cveListArgs {
+		require.NotContains(t, batch, missing)
+	}
+	for _, batch := range env.adapter.epssArgs {
+		require.NotContains(t, batch, missing)
+	}
+	env.adapter.mu.Unlock()
+	for _, id := range []string{cve1, cve2} {
+		rows, err := env.st.ListAutoEvidenceByCVE(env.ctx, id)
+		require.NoError(t, err)
+		require.NotEmpty(t, rows)
+	}
+	rows, err := env.st.ListAutoEvidenceByCVE(env.ctx, missing)
+	require.NoError(t, err)
+	require.Empty(t, rows)
+}
+
+func TestCollectRecoversCompleteMarkerAfterOptionalFailure(t *testing.T) {
+	env := newCveAutoTestEnv(t)
+	cveID := "CVE-2026-7901"
+	env.seedCVE(cveID)
+	ghsaCalls := 0
+	env.adapter.setGHSAFn(func(ctx context.Context, q intel.GHSAQuery, token string) ([]intel.CVERecord, error) {
+		ghsaCalls++
+		if ghsaCalls == 1 {
+			return nil, errors.New("transient ghsa failure")
+		}
+		return []intel.CVERecord{}, nil
+	})
+	bundle1, err := env.fetcher.Collect(env.ctx, cveID, FetchOptions{TTL: time.Hour})
+	require.NoError(t, err)
+	require.True(t, warningMatches(bundle1.Warnings, domain.AutoWarningSourceUnavailable, SourceGHSA))
+	rows1, err := env.st.ListAutoEvidenceByCVE(env.ctx, cveID)
+	require.NoError(t, err)
+	require.Len(t, rows1, 2)
+	for _, row := range rows1 {
+		require.False(t, parseProvenance(row.ProvenanceJSON).CollectionComplete, "partial optional failure must not mark complete")
+	}
+	require.Equal(t, 1, env.adapter.count("GetCVEs"))
+	require.Equal(t, 1, env.adapter.count("SearchNVD"))
+	require.Equal(t, 1, env.adapter.count("SearchGHSA"))
+
+	// Second collection reuses fresh primary cache, retries the failed
+	// optional source and restores the complete marker.
+	bundle2, err := env.fetcher.Collect(env.ctx, cveID, FetchOptions{TTL: time.Hour})
+	require.NoError(t, err)
+	require.False(t, warningMatches(bundle2.Warnings, domain.AutoWarningSourceUnavailable, SourceGHSA))
+	require.Equal(t, 1, env.adapter.count("GetCVEs"))
+	require.Equal(t, 1, env.adapter.count("SearchNVD"))
+	require.Equal(t, 2, env.adapter.count("SearchGHSA"))
+	rows2, err := env.st.ListAutoEvidenceByCVE(env.ctx, cveID)
+	require.NoError(t, err)
+	completeCount := 0
+	for _, row := range rows2 {
+		if parseProvenance(row.ProvenanceJSON).CollectionComplete {
+			completeCount++
+		}
+	}
+	require.Equal(t, 2, completeCount, "cached primary rows must regain complete marker")
+	require.Len(t, rows2, 2)
+
+	// Clear the intel service cache so any service call would reach the fake
+	// adapter; a third Collect must skip all structured sources via marker.
+	_, err = env.st.DB().Exec(`DELETE FROM intel_cache`)
+	require.NoError(t, err)
+	countsBefore := map[string]int{
+		"GetCVEs":        env.adapter.count("GetCVEs"),
+		"SearchNVD":      env.adapter.count("SearchNVD"),
+		"SearchGHSA":     env.adapter.count("SearchGHSA"),
+		"FetchKEV":       env.adapter.count("FetchKEV"),
+		"FetchEPSSBatch": env.adapter.count("FetchEPSSBatch"),
+	}
+	bundle3, err := env.fetcher.Collect(env.ctx, cveID, FetchOptions{TTL: time.Hour})
+	require.NoError(t, err)
+	require.Greater(t, bundle3.CachedCount, 0)
+	require.Equal(t, 0, bundle3.FetchedCount)
+	for name, before := range countsBefore {
+		require.Equal(t, before, env.adapter.count(name), "source %s must not be re-called after marker recovery", name)
+	}
+}
+
+func TestCollectBatchStaleFallbackKeepsErrorWarning(t *testing.T) {
+	env := newCveAutoTestEnv(t)
+	cveID := "CVE-2026-8001"
+	env.seedCVE(cveID)
+	res1, err := env.fetcher.CollectBatch(env.ctx, []string{cveID}, FetchOptions{TTL: time.Hour})
+	require.NoError(t, err)
+	require.Equal(t, []string{cveID}, res1.Ready)
+	env.advance(2 * time.Hour)
+	_, err = env.st.DB().Exec(`DELETE FROM intel_cache`)
+	require.NoError(t, err)
+	env.adapter.setCVEListFn(func(ctx context.Context, ids []string) ([]intel.CVERecord, error) {
+		return nil, errors.New("cveorg down after expiry")
+	})
+	res2, err := env.fetcher.CollectBatch(env.ctx, []string{cveID}, FetchOptions{TTL: time.Hour})
+	require.NoError(t, err)
+	require.Equal(t, []string{cveID}, res2.Ready)
+	require.True(t, warningMatches(res2.Warnings, domain.AutoWarningSourceUnavailable, SourceCVEOrg), "%+v", res2.Warnings)
+	require.True(t, warningMatches(res2.Warnings, domain.AutoWarningStaleCacheFallback, SourceCVEOrg), "%+v", res2.Warnings)
+	rows, err := env.st.ListAutoEvidenceByCVE(env.ctx, cveID)
+	require.NoError(t, err)
+	cveOrgRows := evidenceBySource(rows)[SourceCVEOrg]
+	require.Len(t, cveOrgRows, 1)
+	require.True(t, cveOrgRows[0].Stale)
+	rowWarnings := decodeWarnings(t, cveOrgRows[0].WarningsJSON)
+	require.True(t, warningMatches(rowWarnings, domain.AutoWarningSourceUnavailable, SourceCVEOrg), "%+v", rowWarnings)
+	require.True(t, warningMatches(rowWarnings, domain.AutoWarningStaleCacheFallback, SourceCVEOrg), "%+v", rowWarnings)
 }

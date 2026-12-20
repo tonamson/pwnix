@@ -790,6 +790,11 @@ func (f *Fetcher) persistDraft(ctx context.Context, cveID string, d *evidenceDra
 	if err := f.Store.UpsertAutoEvidence(ctx, row); err != nil {
 		return domain.AutoEvidence{}, fmt.Errorf("cveauto: store evidence metadata: %w", err)
 	}
+	if d.existing != nil && d.existing.ArtifactID != "" && d.existing.ArtifactID != art.ID {
+		if _, cerr := f.Artifacts.DeleteIfUnreferenced(ctx, d.existing.ArtifactID); cerr != nil {
+			return row, fmt.Errorf("cveauto: cleanup replaced evidence artifact %s: %w", d.existing.ArtifactID, cerr)
+		}
+	}
 	return row, nil
 }
 
@@ -811,6 +816,77 @@ func (f *Fetcher) persistStaleFallback(ctx context.Context, existing *domain.Aut
 		return domain.AutoEvidence{}, nil, fmt.Errorf("cveauto: update stale evidence: %w", err)
 	}
 	return row, warnings, nil
+}
+
+func stringSlicesEqual(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+// refreshCollectionMarker updates cached primary evidence rows with the
+// complete-collection marker and latest reference set after a run where every
+// structured source succeeded (including optional sources that produced no
+// evidence row). This prevents unpersisted optional sources from being
+// re-called forever after recovering from an optional source failure.
+func (f *Fetcher) refreshCollectionMarker(ctx context.Context, items []evidenceItem, aggregateRefs []string, now time.Time) error {
+	refs := limitStoredReferences(aggregateRefs)
+	for i := range items {
+		item := &items[i]
+		if item.row.Stale || (item.row.SourceKey != SourceCVEOrg && item.row.SourceKey != SourceNVD) {
+			continue
+		}
+		prov := parseProvenance(item.row.ProvenanceJSON)
+		effectiveRefs := refs
+		if len(effectiveRefs) == 0 && len(prov.References) > 0 {
+			effectiveRefs = limitStoredReferences(prov.References)
+		}
+		if prov.CollectionComplete && stringSlicesEqual(prov.References, effectiveRefs) {
+			continue
+		}
+		next := prov
+		next.Source = "cve_auto"
+		if next.PolicyVersion == "" {
+			next.PolicyVersion = EvidencePolicyVersion
+		}
+		next.CollectionComplete = true
+		next.References = effectiveRefs
+		provJSON, err := marshalProvenance(next)
+		if err != nil {
+			return err
+		}
+		row := item.row
+		row.ProvenanceJSON = provJSON
+		row.UpdatedAt = now
+		if err := f.Store.UpsertAutoEvidence(ctx, row); err != nil {
+			return fmt.Errorf("cveauto: refresh collection marker: %w", err)
+		}
+		item.row = row
+	}
+	return nil
+}
+
+func (f *Fetcher) kbEntryExists(ctx context.Context, cveID string) (bool, error) {
+	st := f.Store
+	if f.KB != nil && f.KB.Store != nil {
+		st = f.KB.Store
+	}
+	if st == nil {
+		return false, fmt.Errorf("%w: kb store not configured", ErrEvidenceInvalid)
+	}
+	if _, err := st.GetKBCVE(ctx, cveID); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return false, nil
+		}
+		return false, err
+	}
+	return true, nil
 }
 
 func (f *Fetcher) processReferenceList(refs []string, exploitSet map[string]bool) (stored []string, norms []normalizedFetch, warnings []domain.AutoWarning) {
@@ -1302,6 +1378,11 @@ func (f *Fetcher) Collect(ctx context.Context, cveID string, opts FetchOptions) 
 		}
 		return bundle, fmt.Errorf("%w: no fresh primary evidence for %s", ErrPrimarySourceUnavailable, cveID)
 	}
+	if complete && !completeMarker {
+		if err := f.refreshCollectionMarker(ctx, items, aggregateRefs, now); err != nil {
+			return EvidenceBundle{}, err
+		}
+	}
 
 	var verr error
 	items, warnings, verr = f.processVendorCandidates(ctx, cveID, opts, allowlist, rowsByHash, aggregateRefs, fetchMap, items, warnings, now, ttl, maxSources, f.maxVendor())
@@ -1368,6 +1449,15 @@ func (f *Fetcher) CollectBatch(ctx context.Context, cveIDs []string, opts FetchO
 	epssNeedIDs := []string{}
 	kevNeededAny := false
 	for _, id := range ids {
+		exists, kerr := f.kbEntryExists(ctx, id)
+		if kerr != nil {
+			return result, fmt.Errorf("cveauto: check KB entry: %w", kerr)
+		}
+		if !exists {
+			result.Blocked = append(result.Blocked, id)
+			result.Warnings = appendWarnUnique(result.Warnings, newWarning(f, domain.AutoWarningBlocked, "", "KB CVE entry not found"))
+			continue
+		}
 		rows, rerr := f.Store.ListAutoEvidenceByCVE(ctx, id)
 		if rerr != nil {
 			return result, fmt.Errorf("cveauto: list evidence: %w", rerr)
@@ -1589,10 +1679,11 @@ func (f *Fetcher) CollectBatch(ctx context.Context, cveIDs []string, opts FetchO
 					quotaRetry = qerr.RetryAfter
 					break
 				}
-				cveWarnings = appendWarnUnique(cveWarnings, f.classifyError(key, ferr))
+				warn := f.classifyError(key, ferr)
+				cveWarnings = appendWarnUnique(cveWarnings, warn)
 				if existing != nil {
 					if text, lerr := f.loadRowText(ctx, existing); lerr == nil {
-						row, rowWarnings, perr := f.persistStaleFallback(ctx, existing, text, key, nil, now)
+						row, rowWarnings, perr := f.persistStaleFallback(ctx, existing, text, key, &warn, now)
 						if perr != nil {
 							return result, perr
 						}
@@ -1674,6 +1765,11 @@ func (f *Fetcher) CollectBatch(ctx context.Context, cveIDs []string, opts FetchO
 			result.Blocked = append(result.Blocked, cveID)
 			result.Warnings = appendWarnUnique(result.Warnings, cveWarnings...)
 			continue
+		}
+		if complete && !st.completeMarker {
+			if err := f.refreshCollectionMarker(ctx, items, aggregateRefs, now); err != nil {
+				return result, err
+			}
 		}
 		var verr error
 		items, cveWarnings, verr = f.processVendorCandidates(ctx, cveID, opts, allowlist, st.rowsByHash, aggregateRefs, fetchMap, items, cveWarnings, now, ttl, maxSources, maxVendor)
