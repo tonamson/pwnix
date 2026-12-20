@@ -1,7 +1,10 @@
 package reaadapter
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"fmt"
 	"net/url"
 	"path"
 	"regexp"
@@ -49,8 +52,9 @@ type resolvedRequest struct {
 
 var (
 	sqliteTablePattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,127}$`)
-	electronTargetRe   = regexp.MustCompile(`^[A-Za-z0-9._:-]{1,128}$`)
+	electronTargetRe   = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$`)
 	loopbackSchemes    = map[string]bool{"http": true, "https": true, "ws": true, "wss": true}
+	diagnosticCodeRe   = regexp.MustCompile(`^[A-Za-z0-9_.:-]{1,64}$`)
 )
 
 // Argv validates req and returns the fixed argv for the allowlisted REA CLI
@@ -64,9 +68,9 @@ func (a *CLIAdapter) Argv(req Request) ([]string, error) {
 	artifact := resolved.artifactPath
 	switch resolved.command {
 	case "inspect-artifact":
-		return []string{"rea", "inspect-artifact", artifact, "--detail", "summary", "--json"}, nil
+		return []string{"rea", "inspect-artifact", artifact, "--detail", "complete", "--no-retain", "--json"}, nil
 	case "analyze-javascript-application":
-		return []string{"rea", "analyze-javascript-application", artifact, "--detail", "summary", "--json"}, nil
+		return []string{"rea", "analyze-javascript-application", artifact, "--detail", "complete", "--no-retain", "--json"}, nil
 	case "inspect-android-package":
 		return []string{"rea", "inspect-android-package", artifact, "--json"}, nil
 	case "inspect-il2cpp-metadata":
@@ -262,6 +266,14 @@ func validateLoopbackEndpoint(raw string) error {
 	default:
 		return platform.NewError(platform.CodeCapabilitySkip, "CDP endpoint host must be loopback-only")
 	}
+	portText := parsed.Port()
+	if portText == "" {
+		return platform.NewError(platform.CodeCapabilitySkip, "CDP endpoint must include an explicit loopback port")
+	}
+	port, err := strconv.Atoi(portText)
+	if err != nil || port < 1 || port > 65535 {
+		return platform.NewError(platform.CodeCapabilitySkip, "CDP endpoint port is invalid")
+	}
 	if parsed.RawQuery != "" || parsed.Fragment != "" {
 		return platform.NewError(platform.CodeCapabilitySkip, "CDP endpoint must not contain query or fragment")
 	}
@@ -298,13 +310,16 @@ func (a *CLIAdapter) Analyze(ctx context.Context, req Request) (Result, error) {
 	}
 	runCtx, cancel := context.WithTimeout(ctx, timeoutFor(req))
 	defer cancel()
-	if _, err := probeDoctor(runCtx, a.exec, a.pins); err != nil {
+	report, err := probeDoctor(runCtx, a.exec, a.pins)
+	if err != nil {
+		return Result{}, err
+	}
+	if err := requireREAProviderAvailable(report); err != nil {
 		return Result{}, err
 	}
 	stdout, _, err := a.exec.Run(runCtx, argv, nil)
 	if err != nil {
-		return Result{}, platform.Errorf(platform.CodeREAProviderUnavailable,
-			"REA %s command failed", argv[1])
+		return Result{}, platform.NewError(platform.CodeREAProviderUnavailable, cliFailureDetail(argv[1], stdout))
 	}
 	imported, err := ImportEvidence(stdout, ImportOptions{
 		AnalysisID: req.AnalysisID,
@@ -333,4 +348,90 @@ func (a *CLIAdapter) Capabilities(ctx context.Context) ([]platform.Capability, e
 		return nil, err
 	}
 	return capabilitiesFromReport(report)
+}
+
+type cliErrorDiagnostic struct {
+	Error    string `json:"error"`
+	Code     string `json:"code"`
+	Category string `json:"category"`
+	Message  string `json:"message"`
+}
+
+func cliFailureDetail(command string, stdout []byte) string {
+	base := fmt.Sprintf("REA %s command failed", command)
+	if diagnostic := parseCLIDiagnostic(stdout); diagnostic != "" {
+		return base + ": " + diagnostic
+	}
+	return base
+}
+
+// parseCLIDiagnostic extracts a bounded, redacted diagnostic from REA JSON
+// error output. It never returns raw stderr or unredacted secret values.
+func parseCLIDiagnostic(stdout []byte) string {
+	if len(bytes.TrimSpace(stdout)) == 0 || len(stdout) > 1<<20 {
+		return ""
+	}
+	var diagnostic cliErrorDiagnostic
+	found := false
+	if err := json.Unmarshal(stdout, &diagnostic); err == nil && diagnosticPresent(diagnostic) {
+		found = true
+	} else {
+		diagnostic = cliErrorDiagnostic{}
+		lines := bytes.Split(stdout, []byte("\n"))
+		for i := len(lines) - 1; i >= 0; i-- {
+			line := bytes.TrimSpace(lines[i])
+			if len(line) == 0 || line[0] != '{' {
+				continue
+			}
+			var candidate cliErrorDiagnostic
+			if err := json.Unmarshal(line, &candidate); err == nil && diagnosticPresent(candidate) {
+				diagnostic = candidate
+				found = true
+				break
+			}
+		}
+	}
+	if !found {
+		return ""
+	}
+	parts := make([]string, 0, 2)
+	if code := strings.TrimSpace(diagnostic.Code); diagnosticCodeRe.MatchString(code) {
+		parts = append(parts, code)
+	}
+	message := strings.TrimSpace(diagnostic.Message)
+	if message == "" {
+		message = strings.TrimSpace(diagnostic.Error)
+	}
+	if message != "" {
+		if sanitized := sanitizeDiagnosticText(message, 512); sanitized != "" {
+			parts = append(parts, sanitized)
+		}
+	}
+	return strings.Join(parts, ": ")
+}
+
+func diagnosticPresent(diag cliErrorDiagnostic) bool {
+	return strings.TrimSpace(diag.Code) != "" || strings.TrimSpace(diag.Message) != "" ||
+		strings.TrimSpace(diag.Error) != "" || strings.TrimSpace(diag.Category) != ""
+}
+
+func sanitizeDiagnosticText(text string, maxBytes int) string {
+	text = strings.ToValidUTF8(text, "\uFFFD")
+	var b strings.Builder
+	for _, r := range text {
+		switch {
+		case r == '\n' || r == '\r' || r == '\t':
+			b.WriteByte(' ')
+		case r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) || unicode.Is(unicode.Cf, r):
+			// Drop control/format characters.
+		default:
+			b.WriteRune(r)
+		}
+	}
+	redacted, _ := redactStringPatterns(strings.TrimSpace(b.String()))
+	redacted = strings.ReplaceAll(redacted, "host.docker.internal", "[redacted-host]")
+	redacted = strings.ReplaceAll(redacted, "gateway.docker.internal", "[redacted-host]")
+	redacted = regexp.MustCompile(`(?i)telegram_bot_token`).ReplaceAllString(redacted, "[redacted-env]")
+	bounded, _ := truncateString(redacted, maxBytes)
+	return bounded
 }

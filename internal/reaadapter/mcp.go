@@ -5,9 +5,15 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"pwnix/internal/platform"
+)
+
+const (
+	mcpInitializeRequestID = 1
+	mcpToolsCallRequestID  = 2
 )
 
 // MCPStdioArgv is the only argv used for MCP mode: REA's stdio MCP server
@@ -72,7 +78,11 @@ func (a *MCPAdapter) Analyze(ctx context.Context, req Request) (Result, error) {
 	}
 	runCtx, cancel := context.WithTimeout(ctx, timeoutFor(req))
 	defer cancel()
-	if _, err := probeDoctor(runCtx, a.exec, a.pins); err != nil {
+	report, err := probeDoctor(runCtx, a.exec, a.pins)
+	if err != nil {
+		return Result{}, err
+	}
+	if err := requireREAProviderAvailable(report); err != nil {
 		return Result{}, err
 	}
 	tool, args := mcpToolCall(resolved)
@@ -155,7 +165,7 @@ func mcpStdioRequest(tool string, args map[string]any) ([]byte, error) {
 	lines := []jsonRPCRequest{
 		{
 			JSONRPC: "2.0",
-			ID:      1,
+			ID:      mcpInitializeRequestID,
 			Method:  "initialize",
 			Params: map[string]any{
 				"protocolVersion": "2025-06-18",
@@ -166,7 +176,7 @@ func mcpStdioRequest(tool string, args map[string]any) ([]byte, error) {
 		{JSONRPC: "2.0", Method: "notifications/initialized"},
 		{
 			JSONRPC: "2.0",
-			ID:      2,
+			ID:      mcpToolsCallRequestID,
 			Method:  "tools/call",
 			Params:  map[string]any{"name": tool, "arguments": args},
 		},
@@ -197,10 +207,28 @@ type jsonRPCResponse struct {
 
 type mcpToolResult struct {
 	StructuredContent json.RawMessage `json:"structuredContent"`
+	IsError           bool            `json:"isError"`
+	IsErrorSnake      bool            `json:"is_error"`
 	Content           []struct {
 		Type string `json:"type"`
 		Text string `json:"text"`
 	} `json:"content"`
+}
+
+func (r mcpToolResult) errorText() string {
+	if len(r.StructuredContent) > 0 && string(r.StructuredContent) != "null" {
+		if sanitized := sanitizeDiagnosticText(string(r.StructuredContent), 512); sanitized != "" {
+			return sanitized
+		}
+	}
+	for _, content := range r.Content {
+		if strings.EqualFold(content.Type, "text") && strings.TrimSpace(content.Text) != "" {
+			if sanitized := sanitizeDiagnosticText(content.Text, 512); sanitized != "" {
+				return sanitized
+			}
+		}
+	}
+	return ""
 }
 
 func parseMCPToolResult(stdout []byte) ([]byte, error) {
@@ -208,48 +236,67 @@ func parseMCPToolResult(stdout []byte) ([]byte, error) {
 	if len(trimmed) == 0 {
 		return nil, platform.NewError(platform.CodeCapabilityProbeFailed, "REA MCP stdio returned no output")
 	}
-	var lastResponse *jsonRPCResponse
+	var toolResponse *mcpToolResult
+	seenInitialize := false
 	for _, line := range bytes.Split(trimmed, []byte("\n")) {
 		line = bytes.TrimSpace(line)
-		if len(line) == 0 || line[0] != '{' {
+		if len(line) == 0 {
 			continue
 		}
-		var response jsonRPCResponse
-		if err := json.Unmarshal(line, &response); err != nil {
+		response, notification, err := parseStrictJSONRPCResponse(line)
+		if err != nil {
+			return nil, platform.Wrap(platform.CodeCapabilityProbeFailed, err, "REA MCP stdio returned invalid JSON-RPC output")
+		}
+		if notification {
 			continue
 		}
-		if response.JSONRPC == "2.0" && (len(response.Result) > 0 || response.Error != nil) {
-			copied := response
-			lastResponse = &copied
+		id, ok := jsonRPCResponseID(response.ID)
+		if !ok {
+			return nil, platform.NewError(platform.CodeCapabilityProbeFailed, "REA MCP response has an invalid JSON-RPC id")
+		}
+		switch id {
+		case mcpInitializeRequestID:
+			seenInitialize = true
+			if response.Error != nil {
+				return nil, platform.Errorf(platform.CodeCapabilityProbeFailed,
+					"REA MCP initialize failed with JSON-RPC error %d", response.Error.Code)
+			}
+			continue
+		case mcpToolsCallRequestID:
+			if response.Error != nil {
+				return nil, platform.Errorf(platform.CodeCapabilityProbeFailed,
+					"REA MCP tool failed with JSON-RPC error %d", response.Error.Code)
+			}
+			var result mcpToolResult
+			if err := json.Unmarshal(response.Result, &result); err != nil {
+				return nil, platform.NewError(platform.CodeCapabilityProbeFailed, "REA MCP tool result is invalid")
+			}
+			if result.IsError || result.IsErrorSnake {
+				detail := result.errorText()
+				if detail == "" {
+					return nil, platform.NewError(platform.CodeREAProviderUnavailable, "REA MCP tool reported isError:true")
+				}
+				return nil, platform.Errorf(platform.CodeREAProviderUnavailable, "REA MCP tool reported isError:true: %s", detail)
+			}
+			toolResponse = &result
+		default:
+			return nil, platform.Errorf(platform.CodeCapabilityProbeFailed,
+				"REA MCP response id %d does not match a pending request", id)
 		}
 	}
-	if lastResponse == nil {
-		var single jsonRPCResponse
-		if err := json.Unmarshal(trimmed, &single); err == nil && single.JSONRPC == "2.0" &&
-			(len(single.Result) > 0 || single.Error != nil) {
-			lastResponse = &single
+	if toolResponse == nil {
+		if seenInitialize {
+			return nil, platform.NewError(platform.CodeCapabilityProbeFailed, "REA MCP stdio returned no tools/call response")
 		}
+		return nil, platform.NewError(platform.CodeCapabilityProbeFailed, "REA MCP stdio returned no JSON-RPC response")
 	}
-	if lastResponse == nil {
-		// Tolerate a raw JSON evidence document returned by a fake in-container
-		// executor; never treat non-JSON stdout as trusted evidence.
-		if json.Valid(trimmed) && len(trimmed) > 0 && trimmed[0] == '{' {
-			return append([]byte(nil), trimmed...), nil
+	if len(toolResponse.StructuredContent) > 0 && string(toolResponse.StructuredContent) != "null" {
+		if !json.Valid(toolResponse.StructuredContent) {
+			return nil, platform.NewError(platform.CodeCapabilityProbeFailed, "REA MCP structuredContent is not valid JSON")
 		}
-		return nil, platform.NewError(platform.CodeCapabilityProbeFailed, "REA MCP stdio returned no JSON-RPC result")
+		return append([]byte(nil), toolResponse.StructuredContent...), nil
 	}
-	if lastResponse.Error != nil {
-		return nil, platform.Errorf(platform.CodeCapabilityProbeFailed,
-			"REA MCP tool failed with JSON-RPC error %d", lastResponse.Error.Code)
-	}
-	var result mcpToolResult
-	if err := json.Unmarshal(lastResponse.Result, &result); err != nil {
-		return nil, platform.NewError(platform.CodeCapabilityProbeFailed, "REA MCP result is invalid")
-	}
-	if len(result.StructuredContent) > 0 && string(result.StructuredContent) != "null" {
-		return append([]byte(nil), result.StructuredContent...), nil
-	}
-	for _, content := range result.Content {
+	for _, content := range toolResponse.Content {
 		if strings.EqualFold(content.Type, "text") && strings.TrimSpace(content.Text) != "" {
 			text := strings.TrimSpace(content.Text)
 			if json.Valid([]byte(text)) {
@@ -258,8 +305,86 @@ func parseMCPToolResult(stdout []byte) ([]byte, error) {
 			return nil, platform.NewError(platform.CodeCapabilityProbeFailed, "REA MCP text content is not JSON evidence")
 		}
 	}
-	if len(lastResponse.Result) > 0 && string(lastResponse.Result) != "null" {
-		return append([]byte(nil), lastResponse.Result...), nil
+	return nil, platform.NewError(platform.CodeCapabilityProbeFailed, "REA MCP tool result is empty")
+}
+
+func parseStrictJSONRPCResponse(line []byte) (jsonRPCResponse, bool, error) {
+	var fields map[string]json.RawMessage
+	dec := json.NewDecoder(bytes.NewReader(line))
+	if err := dec.Decode(&fields); err != nil {
+		return jsonRPCResponse{}, false, fmt.Errorf("decode response: %w", err)
 	}
-	return nil, platform.Errorf(platform.CodeCapabilityProbeFailed, "REA MCP result %s is empty", fmt.Sprintf("%q", string(lastResponse.Result)))
+	var trailing any
+	if err := dec.Decode(&trailing); err == nil {
+		return jsonRPCResponse{}, false, fmt.Errorf("response has trailing JSON data")
+	}
+	rawVersion, ok := fields["jsonrpc"]
+	if !ok {
+		return jsonRPCResponse{}, false, fmt.Errorf("missing jsonrpc field")
+	}
+	var version string
+	if err := json.Unmarshal(rawVersion, &version); err != nil || version != "2.0" {
+		return jsonRPCResponse{}, false, fmt.Errorf("jsonrpc must be 2.0")
+	}
+	if _, hasMethod := fields["method"]; hasMethod {
+		if _, hasID := fields["id"]; hasID {
+			return jsonRPCResponse{}, false, fmt.Errorf("unexpected request-shaped JSON-RPC object")
+		}
+		if _, hasResult := fields["result"]; hasResult {
+			return jsonRPCResponse{}, false, fmt.Errorf("JSON-RPC notification must not contain result")
+		}
+		if _, hasError := fields["error"]; hasError {
+			return jsonRPCResponse{}, false, fmt.Errorf("JSON-RPC notification must not contain error")
+		}
+		for key := range fields {
+			switch key {
+			case "jsonrpc", "method", "params":
+			default:
+				return jsonRPCResponse{}, false, fmt.Errorf("unknown JSON-RPC notification field %q", key)
+			}
+		}
+		return jsonRPCResponse{}, true, nil
+	}
+	for key := range fields {
+		switch key {
+		case "jsonrpc", "id", "result", "error":
+		default:
+			return jsonRPCResponse{}, false, fmt.Errorf("unknown JSON-RPC response field %q", key)
+		}
+	}
+	rawID, ok := fields["id"]
+	if !ok || len(bytes.TrimSpace(rawID)) == 0 || string(bytes.TrimSpace(rawID)) == "null" {
+		return jsonRPCResponse{}, false, fmt.Errorf("missing JSON-RPC response id")
+	}
+	rawResult, hasResult := fields["result"]
+	rawError, hasError := fields["error"]
+	if hasResult == hasError {
+		return jsonRPCResponse{}, false, fmt.Errorf("response must contain exactly one of result or error")
+	}
+	response := jsonRPCResponse{JSONRPC: version, ID: rawID}
+	if hasResult {
+		if len(bytes.TrimSpace(rawResult)) == 0 || string(bytes.TrimSpace(rawResult)) == "null" {
+			return jsonRPCResponse{}, false, fmt.Errorf("result must not be null")
+		}
+		response.Result = rawResult
+		return response, false, nil
+	}
+	var rpcErr jsonRPCError
+	if err := json.Unmarshal(rawError, &rpcErr); err != nil || rpcErr.Code == 0 && strings.TrimSpace(rpcErr.Message) == "" {
+		return jsonRPCResponse{}, false, fmt.Errorf("invalid JSON-RPC error object")
+	}
+	response.Error = &rpcErr
+	return response, false, nil
+}
+
+func jsonRPCResponseID(raw json.RawMessage) (int, bool) {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" || strings.HasPrefix(trimmed, `"`) {
+		return 0, false
+	}
+	value, err := strconv.Atoi(trimmed)
+	if err != nil {
+		return 0, false
+	}
+	return value, true
 }

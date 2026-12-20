@@ -13,6 +13,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"pwnix/internal/platform"
 	"pwnix/internal/reaadapter"
 )
 
@@ -61,6 +62,7 @@ func TestREAToolsDockerfileSyncAndPins(t *testing.T) {
 	require.Empty(t, spec.BuildFiles)
 	require.Equal(t, "sha256:"+hex.EncodeToString(sha256Sum(repoFile)), spec.Checksum)
 	require.Equal(t, reaToolsChecksum(), spec.Checksum)
+	require.Equal(t, reaadapter.PinnedImageDigest, spec.ImageDigest)
 	require.Regexp(t, regexp.MustCompile(`^sha256:[0-9a-f]{64}$`), spec.Checksum)
 
 	require.Regexp(t, regexp.MustCompile(`^sha256:[0-9a-f]{64}$`), reaadapter.REAPins.ImageDigest)
@@ -72,26 +74,45 @@ func sha256Sum(data []byte) []byte {
 	return sum[:]
 }
 
-func TestREAImageLazy(t *testing.T) {
-	fe := newFakeEngine(t)
-	fe.markImage("rtguard:local")
-	fe.markImage("pwnix-sandbox-web:local")
-	m := NewManager(fe.client(t), t.TempDir())
+func TestREAToolsImageDigestSpecValidation(t *testing.T) {
+	ref := testToolImageRef("rea-digest")
+	err := RegisterToolImage(ToolImageSpec{
+		ImageRef: ref, BaseImageRef: "alpine:3.22", Dockerfile: "FROM alpine:3.22\n",
+		ImageDigest: "not-a-digest",
+	})
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "image digest")
+}
 
-	// Worker startup/EnsureImages never builds or pulls pwnix-tools-rea:local
-	// or its Node base image.
+func TestREAImageLazy(t *testing.T) {
+	// Full startup path with guard/sandbox images absent: EnsureImages builds
+	// only guard+sandbox, never pwnix-tools-rea:local or its Node base.
+	assetsDir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(assetsDir, "pwnixguard"), []byte("guard"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(assetsDir, "pwnix-fetch"), []byte("fetch"), 0o755))
+	fe := newFakeEngine(t)
+	m := NewManager(fe.client(t), assetsDir)
+
 	require.NoError(t, m.EnsureImages(context.Background()))
+	require.True(t, fe.imagePresent("rtguard:local"))
+	require.True(t, fe.imagePresent("pwnix-sandbox-web:local"))
 	require.False(t, fe.imagePresent(REAToolsImageRef))
+	startupTags := map[string]bool{}
 	for _, build := range fe.buildCalls() {
+		startupTags[build.Tag] = true
 		require.NotEqual(t, REAToolsImageRef, build.Tag)
 	}
+	require.True(t, startupTags["rtguard:local"])
+	require.True(t, startupTags["pwnix-sandbox-web:local"])
 	for _, pull := range fe.pullCalls() {
 		require.NotEqual(t, REAToolsBaseImageRef, pull.FromImage)
 	}
 	startupBuilds := len(fe.buildCalls())
 
 	// First authorized use pulls the digest-pinned base and builds lazily from
-	// the embedded Dockerfile-only context.
+	// the embedded Dockerfile-only context, then verifies the built image ID
+	// against the recorded PinnedImageDigest.
+	fe.setImageID(REAToolsImageRef, reaadapter.PinnedImageDigest)
 	require.NoError(t, m.EnsureREAToolsImage(context.Background()))
 	require.True(t, fe.imagePresent(REAToolsImageRef))
 	builds := fe.buildCalls()
@@ -110,9 +131,53 @@ func TestREAImageLazy(t *testing.T) {
 	}
 	require.True(t, pulledBase, "missing digest-pinned Node base must be pulled before first REA image build")
 
-	// Subsequent use is a no-op.
+	// Subsequent use verifies the existing tag digest and is a no-op.
 	require.NoError(t, m.EnsureREAToolsImage(context.Background()))
 	require.Len(t, fe.buildCalls(), startupBuilds+1)
+}
+
+func TestREAToolsImageDigestVerified(t *testing.T) {
+	wrongDigest := "sha256:" + strings.Repeat("a", 64)
+
+	// Existing tag with matching digest is accepted without rebuilding.
+	fe := newFakeEngine(t)
+	fe.markImage("rtguard:local")
+	fe.markImage("pwnix-sandbox-web:local")
+	fe.markImageWithID(REAToolsImageRef, reaadapter.PinnedImageDigest)
+	m := NewManager(fe.client(t), t.TempDir())
+	require.NoError(t, m.EnsureImages(context.Background()))
+	require.NoError(t, m.EnsureREAToolsImage(context.Background()))
+	for _, build := range fe.buildCalls() {
+		require.NotEqual(t, REAToolsImageRef, build.Tag)
+	}
+
+	// Existing tag with a mismatched digest fails closed and is not accepted.
+	feMismatch := newFakeEngine(t)
+	feMismatch.markImage("rtguard:local")
+	feMismatch.markImage("pwnix-sandbox-web:local")
+	feMismatch.markImageWithID(REAToolsImageRef, wrongDigest)
+	mMismatch := NewManager(feMismatch.client(t), t.TempDir())
+	require.NoError(t, mMismatch.EnsureImages(context.Background()))
+	err := mMismatch.EnsureREAToolsImage(context.Background())
+	require.Equal(t, platform.CodeREAIntegrityMismatch, platform.Code(err), err)
+	require.Contains(t, err.Error(), reaadapter.PinnedImageDigest)
+	require.Contains(t, err.Error(), wrongDigest)
+	for _, build := range feMismatch.buildCalls() {
+		require.NotEqual(t, REAToolsImageRef, build.Tag)
+	}
+
+	// A fresh lazy build whose resulting image ID does not match the pin also
+	// fails closed with rea_integrity_mismatch.
+	feBuildMismatch := newFakeEngine(t)
+	feBuildMismatch.markImage("rtguard:local")
+	feBuildMismatch.markImage("pwnix-sandbox-web:local")
+	feBuildMismatch.setImageID(REAToolsImageRef, wrongDigest)
+	mBuildMismatch := NewManager(feBuildMismatch.client(t), t.TempDir())
+	require.NoError(t, mBuildMismatch.EnsureImages(context.Background()))
+	err = mBuildMismatch.EnsureREAToolsImage(context.Background())
+	require.Equal(t, platform.CodeREAIntegrityMismatch, platform.Code(err), err)
+	require.True(t, feBuildMismatch.imagePresent(REAToolsImageRef))
+	require.NotEmpty(t, feBuildMismatch.buildCalls())
 }
 
 // TestREAImageLive is the opt-in real-dind REA image build and hardened smoke

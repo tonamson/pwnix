@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"time"
 
@@ -148,9 +149,17 @@ func probeDoctor(ctx context.Context, exec Executor, pins Pins) (DoctorReport, e
 	overrides := map[string]ProviderStatus{}
 	for _, provider := range doc.Providers {
 		id := strings.ToLower(strings.TrimSpace(provider.Name))
-		if id != "" {
-			overrides[id] = provider
+		if id == "" {
+			return DoctorReport{}, platform.NewError(platform.CodeCapabilityProbeFailed, "REA doctor provider override has an empty name")
 		}
+		status := platform.CapabilityStatus(strings.TrimSpace(provider.Status))
+		if !status.Valid() {
+			return DoctorReport{}, platform.Errorf(platform.CodeCapabilityProbeFailed,
+				"REA doctor provider override %q has unknown status %q", provider.Name, provider.Status)
+		}
+		provider.Name = id
+		provider.Status = string(status)
+		overrides[id] = provider
 	}
 	providers := buildProviderStatuses(inspections, doc.ProviderInspections != nil, overrides)
 	return DoctorReport{
@@ -244,25 +253,24 @@ func buildProviderStatuses(inspections map[string]providerInspection, reported b
 			status.Bundled = true
 			if hasOverride {
 				applyProviderOverride(&status, override)
+				if status.Status != string(platform.CapabilityAvailable) && strings.TrimSpace(status.Reason) == "" {
+					status.Reason = fmt.Sprintf("provider is %s", status.Status)
+				}
 			}
 			out = append(out, status)
 			continue
 		}
 		if spec.Commercial {
+			// Commercial providers are always license_gated and never bundled,
+			// regardless of any override or probe in a fake/edge environment.
 			status.Status = string(platform.CapabilityLicenseGated)
 			status.Reason = "commercial provider is license-gated and never bundled; explicit operator license and provider verification required"
+			status.Bundled = false
 			if hasInspection {
 				status.Version = strings.TrimSpace(inspection.ProviderVersion)
 			}
-			if hasOverride {
-				applyProviderOverride(&status, override)
-				// Commercial providers are never bundled regardless of a probe
-				// that claims availability in a fake/edge environment.
-				status.Bundled = false
-				if status.Status == string(platform.CapabilityAvailable) {
-					status.Status = string(platform.CapabilityLicenseGated)
-					status.Reason = "commercial provider is license-gated and never bundled; explicit operator license and provider verification required"
-				}
+			if hasOverride && strings.TrimSpace(override.Version) != "" {
+				status.Version = strings.TrimSpace(override.Version)
 			}
 			out = append(out, status)
 			continue
@@ -271,6 +279,9 @@ func buildProviderStatuses(inspections map[string]providerInspection, reported b
 		switch {
 		case hasOverride:
 			applyProviderOverride(&status, override)
+			if status.Status != string(platform.CapabilityAvailable) && strings.TrimSpace(status.Reason) == "" {
+				status.Reason = fmt.Sprintf("provider is %s", status.Status)
+			}
 		case hasInspection:
 			status.Version = strings.TrimSpace(inspection.ProviderVersion)
 			if inspection.Available {
@@ -292,8 +303,10 @@ func buildProviderStatuses(inspections map[string]providerInspection, reported b
 }
 
 func applyProviderOverride(status *ProviderStatus, override ProviderStatus) {
-	if strings.TrimSpace(override.Status) != "" {
-		status.Status = strings.TrimSpace(override.Status)
+	if candidate := strings.TrimSpace(override.Status); candidate != "" {
+		if parsed := platform.CapabilityStatus(candidate); parsed.Valid() {
+			status.Status = string(parsed)
+		}
 	}
 	if strings.TrimSpace(override.Reason) != "" {
 		status.Reason = strings.TrimSpace(override.Reason)
@@ -310,6 +323,23 @@ func applyProviderOverride(status *ProviderStatus, override ProviderStatus) {
 	if len(override.Capabilities) > 0 {
 		status.Capabilities = append([]string(nil), override.Capabilities...)
 	}
+}
+
+func requireREAProviderAvailable(report DoctorReport) error {
+	for _, provider := range report.Providers {
+		if !strings.EqualFold(provider.Name, "rea") {
+			continue
+		}
+		status := platform.CapabilityStatus(strings.TrimSpace(provider.Status))
+		if !status.Valid() {
+			return platform.Errorf(platform.CodeCapabilityProbeFailed, "REA provider has unknown status %q", provider.Status)
+		}
+		if status == platform.CapabilityAvailable {
+			return nil
+		}
+		return platform.CapabilityUnavailableError(platform.CapREAProvider, status, provider.Reason)
+	}
+	return platform.NewError(platform.CodeREAProviderUnavailable, "REA provider is missing from the doctor report")
 }
 
 func providerFailureReason(inspection providerInspection) string {
@@ -353,29 +383,41 @@ func capabilitiesFromReport(report DoctorReport) ([]platform.Capability, error) 
 		}
 		switch name {
 		case platform.CapREAProvider:
-			capability.Status = platform.CapabilityAvailable
-			capability.Reason = ""
-			capability.ProbeHash = probeHash
-			capability.VerifiedAt = now
+			provider, ok := providerByName["rea"]
+			if !ok {
+				return nil, platform.NewError(platform.CodeCapabilityProbeFailed, "REA provider is missing from the doctor report")
+			}
+			status := platform.CapabilityStatus(strings.TrimSpace(provider.Status))
+			if !status.Valid() {
+				return nil, platform.Errorf(platform.CodeCapabilityProbeFailed, "REA provider has unknown status %q", provider.Status)
+			}
+			if status == platform.CapabilityAvailable {
+				capability.Status = platform.CapabilityAvailable
+				capability.Reason = ""
+				capability.ProbeHash = probeHash
+				capability.VerifiedAt = now
+			} else {
+				capability.Status = status
+				capability.Reason = provider.Reason
+				if capability.Reason == "" {
+					capability.Reason = fmt.Sprintf("REA provider is %s", status)
+				}
+			}
 		case platform.CapFridaInstrument:
 			if provider, ok := providerByName["frida"]; ok {
-				switch provider.Status {
-				case string(platform.CapabilityAvailable):
-					capability.Status = platform.CapabilityAvailable
+				status := platform.CapabilityStatus(strings.TrimSpace(provider.Status))
+				if !status.Valid() {
+					return nil, platform.Errorf(platform.CodeCapabilityProbeFailed, "frida provider has unknown status %q", provider.Status)
+				}
+				capability.Status = status
+				if status == platform.CapabilityAvailable {
 					capability.Reason = ""
 					capability.ProbeHash = probeHash
 					capability.VerifiedAt = now
-				case string(platform.CapabilityLicenseGated):
-					capability.Status = platform.CapabilityLicenseGated
+				} else {
 					capability.Reason = provider.Reason
 					if capability.Reason == "" {
-						capability.Reason = "frida provider is license gated"
-					}
-				default:
-					capability.Status = platform.CapabilityUnavailable
-					capability.Reason = provider.Reason
-					if capability.Reason == "" {
-						capability.Reason = "frida provider is unavailable"
+						capability.Reason = fmt.Sprintf("frida provider is %s", status)
 					}
 				}
 			}

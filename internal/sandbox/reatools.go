@@ -5,6 +5,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+
+	"pwnix/internal/reaadapter"
 )
 
 // REA V4 pinned tool image constants. The embedded Dockerfile must stay
@@ -115,6 +117,7 @@ func reaToolsImageSpec() ToolImageSpec {
 		BaseImageRef: REAToolsBaseImageRef,
 		Dockerfile:   reaToolsDockerfile,
 		Checksum:     reaToolsChecksum(),
+		ImageDigest:  reaadapter.PinnedImageDigest,
 	}
 }
 

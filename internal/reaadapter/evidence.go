@@ -87,6 +87,7 @@ var (
 		regexp.MustCompile(`sk-[A-Za-z0-9_-]{8,}`),
 		regexp.MustCompile(`AKIA[0-9A-Z]{16}`),
 		regexp.MustCompile(`\b[0-9]{8,10}:[A-Za-z0-9_-]{35}\b`),
+		regexp.MustCompile(`(?i)["']?(?:password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|secret[_-]?key|private[_-]?key|client[_-]?secret|aws_secret_access_key|authorization|cookie)["']?\s*[:=]\s*(?:"[^"]*"|'[^']*'|[^\s,;]+)`),
 	}
 )
 
@@ -133,8 +134,8 @@ func ImportEvidence(raw []byte, opts ImportOptions) (ImportResult, error) {
 		}
 	}
 
-	facts, factIDs := extractFacts(content)
-	baseLimitations := extractStringList(content, "limitations")
+	facts, factIDs := extractFacts(content, state)
+	baseLimitations := extractLimitations(content)
 	evidenceIDs := extractEvidenceIDs(content)
 	evidenceIDs = mergeEvidenceIDs(evidenceIDs, factIDs)
 	if len(evidenceIDs) > MaxEvidenceIDs {
@@ -143,12 +144,13 @@ func ImportEvidence(raw []byte, opts ImportOptions) (ImportResult, error) {
 	}
 
 	additions := truncationLimitations(state)
+	if len(facts) == 0 && hasNormalizedResult(content) {
+		additions = append(additions, "REA evidence facts mapping: normalized_result contained no observations or facts")
+	}
 	limitations := finalizeLimitations(baseLimitations, additions)
 	if root, ok := content.(map[string]any); ok {
 		root["limitations"] = limitations
-		if _, exists := root["evidence_ids"]; exists {
-			root["evidence_ids"] = evidenceIDs
-		}
+		root["evidence_ids"] = evidenceIDs
 	}
 
 	nonce := sanitizeToken(opts.Nonce, "")
@@ -280,18 +282,42 @@ func containsPromptInjection(s string) bool {
 	return false
 }
 
+func normalizeKey(key string) string {
+	var b strings.Builder
+	for _, r := range key {
+		switch {
+		case r >= 'A' && r <= 'Z':
+			b.WriteRune(r + ('a' - 'A'))
+		case (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9'):
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
+var sensitiveKeyExact = map[string]struct{}{
+	"password": {}, "passwd": {}, "pwd": {}, "secret": {}, "token": {},
+	"accesstoken": {}, "refreshtoken": {}, "idtoken": {}, "authtoken": {}, "sessiontoken": {},
+	"apikey": {}, "xapikey": {}, "privatekey": {}, "secretkey": {}, "accesskey": {}, "accesskeyid": {},
+	"awssecretaccesskey": {}, "awsaccesskeyid": {}, "clientsecret": {},
+	"seed": {}, "seedphrase": {}, "mnemonic": {}, "authorization": {},
+	"cookie": {}, "setcookie": {}, "credential": {}, "credentials": {},
+}
+
+var sensitiveKeySuffixes = []string{
+	"password", "passwd", "secret", "secretkey", "accesskey", "accesskeyid",
+	"accesstoken", "refreshtoken", "idtoken", "authtoken", "sessiontoken", "token",
+	"apikey", "xapikey", "privatekey", "clientsecret", "awssecretaccesskey",
+	"awsaccesskeyid", "seedphrase", "mnemonic", "cookie",
+}
+
 func isSensitiveKey(key string) bool {
-	lower := strings.ToLower(strings.TrimSpace(key))
-	switch lower {
-	case "password", "passwd", "pwd", "secret", "token", "access_token", "refresh_token",
-		"id_token", "auth_token", "session_token", "api_key", "apikey", "private_key",
-		"seed", "seed_phrase", "mnemonic", "authorization", "cookie", "set-cookie":
+	normalized := normalizeKey(key)
+	if _, ok := sensitiveKeyExact[normalized]; ok {
 		return true
 	}
-	for _, suffix := range []string{
-		"_password", "_passwd", "_secret", "_token", "_api_key", "_private_key", "_seed", "_cookie",
-	} {
-		if strings.HasSuffix(lower, suffix) {
+	for _, suffix := range sensitiveKeySuffixes {
+		if strings.HasSuffix(normalized, suffix) {
 			return true
 		}
 	}
@@ -346,29 +372,149 @@ func truncateString(s string, max int) (string, bool) {
 	return s[:cut] + marker, true
 }
 
-func extractFacts(content any) ([]Fact, []string) {
+// extractFacts supports both the synthetic facts[] fixture schema and real
+// REA 7.1.0 Evidence JSON. The real-schema mapping is documented:
+//   - top-level facts[] -> Fact using id/kind/key/summary/value/source/evidence_id
+//   - any observations[] array under the evidence tree (notably
+//     normalized_result.observations[], top-level observations[] and nested
+//     substeps[].evidence.normalized_result.observations[]) -> Fact with
+//     observation_id->ID, kind->Kind, subject->Key, summary/kind->Summary,
+//     value->Value, evidence_id->EvidenceID and source path recorded in Source.
+//
+// When normalized_result exists but yields no observations/facts, a limitation
+// is added by ImportEvidence instead of inventing facts.
+func extractFacts(content any, state *normalizeState) ([]Fact, []string) {
 	root, ok := content.(map[string]any)
 	if !ok {
 		return []Fact{}, nil
 	}
-	rawFacts, ok := root["facts"].([]any)
-	if !ok {
-		return []Fact{}, nil
-	}
-	facts := make([]Fact, 0, len(rawFacts))
+	facts := make([]Fact, 0)
 	var ids []string
-	for _, item := range rawFacts {
-		fact, factIDs := factFromValue(item)
-		facts = append(facts, fact)
-		ids = append(ids, factIDs...)
+	if rawFacts, ok := root["facts"].([]any); ok {
+		for _, item := range rawFacts {
+			if len(facts) >= MaxEvidenceFacts {
+				state.truncatedFacts = true
+				break
+			}
+			fact, factIDs := factFromValue(item, state)
+			facts = append(facts, fact)
+			ids = append(ids, factIDs...)
+		}
 	}
+	fallbackEvidenceID := stringField(root, "evidence_id")
+	fallbackConfidence := stringField(root, "confidence")
+	collectObservationFacts(root, "", fallbackEvidenceID, fallbackConfidence, &facts, &ids, state, 1)
 	return facts, ids
 }
 
-func factFromValue(v any) (Fact, []string) {
+func collectObservationFacts(v any, path string, fallbackEvidenceID, fallbackConfidence string, facts *[]Fact, ids *[]string, state *normalizeState, depth int) {
+	if depth > MaxEvidenceDepth {
+		return
+	}
+	switch value := v.(type) {
+	case map[string]any:
+		if rawObservations, ok := value["observations"].([]any); ok {
+			for _, item := range rawObservations {
+				if len(*facts) >= MaxEvidenceFacts {
+					state.truncatedFacts = true
+					break
+				}
+				fact, factIDs := factFromObservation(item, joinJSONPath(path, "observations"), fallbackEvidenceID, fallbackConfidence, state)
+				*facts = append(*facts, fact)
+				*ids = append(*ids, factIDs...)
+			}
+		}
+		keys := make([]string, 0, len(value))
+		for key := range value {
+			keys = append(keys, key)
+		}
+		sort.Strings(keys)
+		for _, key := range keys {
+			if key == "observations" {
+				continue
+			}
+			collectObservationFacts(value[key], joinJSONPath(path, key), fallbackEvidenceID, fallbackConfidence, facts, ids, state, depth+1)
+		}
+	case []any:
+		for _, item := range value {
+			collectObservationFacts(item, path+"[]", fallbackEvidenceID, fallbackConfidence, facts, ids, state, depth+1)
+		}
+	}
+}
+
+func joinJSONPath(path, key string) string {
+	if path == "" {
+		return key
+	}
+	return path + "." + key
+}
+
+func factFromObservation(v any, sourcePath, fallbackEvidenceID, fallbackConfidence string, state *normalizeState) (Fact, []string) {
+	item, ok := v.(map[string]any)
+	if !ok {
+		fact := Fact{Summary: stringValueField(v), Source: sourcePath, EvidenceID: fallbackEvidenceID, Confidence: fallbackConfidence}
+		boundFact(&fact, state)
+		var ids []string
+		if fact.EvidenceID != "" {
+			ids = append(ids, fact.EvidenceID)
+		}
+		return fact, ids
+	}
+	evidenceID := stringField(item, "evidence_id")
+	if evidenceID == "" {
+		evidenceID = fallbackEvidenceID
+	}
+	summary := firstStringField(item, "summary", "statement", "description", "title")
+	if summary == "" {
+		summary = firstStringField(item, "kind", "observation_id", "id")
+	}
+	confidence := stringField(item, "confidence")
+	if confidence == "" {
+		confidence = fallbackConfidence
+	}
+	fact := Fact{
+		ID:         firstStringField(item, "observation_id", "id"),
+		Kind:       stringField(item, "kind"),
+		Key:        firstStringField(item, "key", "subject"),
+		Summary:    summary,
+		Value:      stringValueField(item["value"]),
+		Source:     sourcePath,
+		EvidenceID: evidenceID,
+		Confidence: confidence,
+	}
+	var ids []string
+	if evidenceID != "" {
+		ids = append(ids, evidenceID)
+	}
+	if rawIDs, exists := item["evidence_ids"]; exists {
+		ids = append(ids, stringSlice(rawIDs)...)
+	}
+	if rawLinks, exists := item["evidence_links"]; exists {
+		ids = append(ids, stringSlice(rawLinks)...)
+	}
+	boundFact(&fact, state)
+	return fact, ids
+}
+
+func boundFact(fact *Fact, state *normalizeState) {
+	for _, field := range []*string{
+		&fact.ID, &fact.Kind, &fact.Key, &fact.Summary, &fact.Value,
+		&fact.Source, &fact.EvidenceID, &fact.Confidence,
+	} {
+		bounded, truncated := truncateString(*field, MaxEvidenceStringBytes)
+		if truncated {
+			state.truncatedStrings = true
+		}
+		*field = bounded
+	}
+}
+
+func factFromValue(v any, state *normalizeState) (Fact, []string) {
 	switch item := v.(type) {
 	case string:
-		return Fact{Summary: item}, nil
+		fact := Fact{Summary: item}
+		boundFact(&fact, state)
+		return fact, nil
 	case map[string]any:
 		fact := Fact{
 			ID:         stringField(item, "id"),
@@ -395,9 +541,12 @@ func factFromValue(v any) (Fact, []string) {
 		if fact.ID == "" && fact.Kind == "" && fact.Key == "" && fact.Summary == "" && fact.Value == "" && fact.Source == "" && fact.EvidenceID == "" && fact.Confidence == "" {
 			fact.Value = stringValueField(item)
 		}
+		boundFact(&fact, state)
 		return fact, ids
 	default:
-		return Fact{Value: stringValueField(v)}, nil
+		fact := Fact{Value: stringValueField(v)}
+		boundFact(&fact, state)
+		return fact, nil
 	}
 }
 
@@ -443,12 +592,38 @@ func stringValueField(v any) string {
 	}
 }
 
-func extractStringList(content any, key string) []string {
+func extractLimitations(content any) []string {
 	root, ok := content.(map[string]any)
 	if !ok {
 		return []string{}
 	}
-	return stringSlice(root[key])
+	out := append([]string{}, stringSlice(root["limitations"])...)
+	if normalized, ok := root["normalized_result"].(map[string]any); ok {
+		out = append(out, stringSlice(normalized["limitations"])...)
+	}
+	if evidence, ok := root["evidence"].(map[string]any); ok {
+		out = append(out, stringSlice(evidence["limitations"])...)
+	}
+	return out
+}
+
+func hasNormalizedResult(content any) bool {
+	root, ok := content.(map[string]any)
+	if !ok {
+		return false
+	}
+	normalized, ok := root["normalized_result"]
+	if !ok || normalized == nil {
+		return false
+	}
+	switch value := normalized.(type) {
+	case map[string]any:
+		return len(value) > 0
+	case []any:
+		return len(value) > 0
+	default:
+		return false
+	}
 }
 
 func stringSlice(v any) []string {
@@ -479,16 +654,56 @@ func stringSlice(v any) []string {
 }
 
 func extractEvidenceIDs(content any) []string {
-	root, ok := content.(map[string]any)
-	if !ok {
-		return []string{}
-	}
-	raw, exists := root["evidence_ids"]
-	if !exists {
-		return []string{}
-	}
-	ids := stringSlice(raw)
+	var ids []string
+	collectEvidenceIDs(content, &ids, 1)
 	return sortedUnique(ids)
+}
+
+func collectEvidenceIDs(v any, out *[]string, depth int) {
+	if depth > MaxEvidenceDepth {
+		return
+	}
+	switch value := v.(type) {
+	case map[string]any:
+		keys := make([]string, 0, len(value))
+		for key := range value {
+			keys = append(keys, key)
+		}
+		sort.Strings(keys)
+		for _, key := range keys {
+			child := value[key]
+			switch key {
+			case "evidence_id", "parent_evidence_id", "root_evidence_id",
+				"evidence_ids", "evidence_links":
+				appendEvidenceIDs(child, out)
+			}
+			collectEvidenceIDs(child, out, depth+1)
+		}
+	case []any:
+		for _, item := range value {
+			collectEvidenceIDs(item, out, depth+1)
+		}
+	}
+}
+
+func appendEvidenceIDs(v any, out *[]string) {
+	switch value := v.(type) {
+	case string:
+		id := strings.TrimSpace(value)
+		if id != "" && len(id) <= 512 {
+			*out = append(*out, id)
+		}
+	case []any:
+		for _, item := range value {
+			appendEvidenceIDs(item, out)
+		}
+	case map[string]any:
+		for _, key := range []string{"evidence_id", "parent_evidence_id", "id", "ref"} {
+			if child, ok := value[key]; ok {
+				appendEvidenceIDs(child, out)
+			}
+		}
+	}
 }
 
 func mergeEvidenceIDs(base, extra []string) []string {

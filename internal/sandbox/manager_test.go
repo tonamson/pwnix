@@ -102,6 +102,7 @@ type fakeEngine struct {
 	server *httptest.Server
 
 	images           map[string]bool
+	imageIDs         map[string]string
 	containers       map[string]*fakeContainer
 	containerOrder   []string
 	containersByName map[string]string
@@ -132,6 +133,7 @@ func newFakeEngine(t *testing.T) *fakeEngine {
 	fe := &fakeEngine{
 		t:                t,
 		images:           map[string]bool{},
+		imageIDs:         map[string]string{},
 		containers:       map[string]*fakeContainer{},
 		containersByName: map[string]string{},
 		networks:         map[string]*fakeNetwork{},
@@ -187,6 +189,19 @@ func (fe *fakeEngine) markImage(ref string) {
 	fe.mu.Lock()
 	defer fe.mu.Unlock()
 	fe.images[ref] = true
+}
+
+func (fe *fakeEngine) markImageWithID(ref, id string) {
+	fe.mu.Lock()
+	defer fe.mu.Unlock()
+	fe.images[ref] = true
+	fe.imageIDs[ref] = id
+}
+
+func (fe *fakeEngine) setImageID(ref, id string) {
+	fe.mu.Lock()
+	defer fe.mu.Unlock()
+	fe.imageIDs[ref] = id
 }
 
 func (fe *fakeEngine) imagePresent(ref string) bool {
@@ -466,7 +481,13 @@ func (fe *fakeEngine) handle(w http.ResponseWriter, r *http.Request) {
 			fakeJSONResponse(w, http.StatusNotFound, `{"message":"No such image"}`)
 			return
 		}
-		fakeJSONResponse(w, http.StatusOK, fmt.Sprintf(`{"Id":"sha256:%s"}`, ref))
+		fe.mu.Lock()
+		id := fe.imageIDs[ref]
+		fe.mu.Unlock()
+		if id == "" {
+			id = "sha256:" + ref
+		}
+		fakeJSONResponse(w, http.StatusOK, fmt.Sprintf(`{"Id":%q}`, id))
 
 	case method == http.MethodPost && path == "/build":
 		fe.record("image-build", r, body)

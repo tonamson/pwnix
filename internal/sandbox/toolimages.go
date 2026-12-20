@@ -13,17 +13,21 @@ import (
 	"sync"
 
 	"pwnix/internal/dind"
+	"pwnix/internal/platform"
 )
 
 // ToolImageSpec describes a lazily built tool image inside dind. Dockerfile is
 // the build Dockerfile; BuildFiles are additional context files copied into
-// the build context (relative safe paths only).
+// the build context (relative safe paths only). ImageDigest, when set, pins
+// the actual Docker image ID (sha256:...) and is verified before accepting an
+// existing tag and again after a lazy build.
 type ToolImageSpec struct {
 	ImageRef     string
 	BaseImageRef string
 	Dockerfile   string
 	BuildFiles   map[string][]byte
 	Checksum     string
+	ImageDigest  string
 }
 
 var (
@@ -56,6 +60,9 @@ func RegisterToolImage(spec ToolImageSpec) error {
 	}
 	if spec.Checksum != "" && !toolImageChecksumPattern(spec.Checksum) {
 		return fmt.Errorf("sandbox: tool image %q checksum must be sha256:<64 lowercase hex>", spec.ImageRef)
+	}
+	if spec.ImageDigest != "" && !toolImageChecksumPattern(spec.ImageDigest) {
+		return fmt.Errorf("sandbox: tool image %q image digest must be sha256:<64 lowercase hex>", spec.ImageRef)
 	}
 	for name := range spec.BuildFiles {
 		if name == "" || name != strings.TrimSpace(name) || name == "Dockerfile" ||
@@ -143,6 +150,9 @@ func (m *Manager) EnsureToolImage(ctx context.Context, imageRef string) error {
 		return fmt.Errorf("inspect tool image %q: %w", ref, err)
 	}
 	if present {
+		if spec, ok := LookupToolImage(ref); ok {
+			return verifyToolImageDigest(ctx, engine, spec)
+		}
 		return nil
 	}
 	spec, ok := LookupToolImage(ref)
@@ -164,9 +174,25 @@ func (m *Manager) EnsureToolImage(ctx context.Context, imageRef string) error {
 		return fmt.Errorf("inspect tool image %q: %w", ref, err)
 	}
 	if present {
-		return nil
+		return verifyToolImageDigest(ctx, engine, spec)
 	}
 	return m.ensureRegisteredToolImage(ctx, engine, spec)
+}
+
+func verifyToolImageDigest(ctx context.Context, engine *dind.Client, spec ToolImageSpec) error {
+	if strings.TrimSpace(spec.ImageDigest) == "" {
+		return nil
+	}
+	actual, err := engine.ImageID(ctx, spec.ImageRef)
+	if err != nil {
+		return platform.Wrap(platform.CodeREAIntegrityMismatch, err,
+			fmt.Sprintf("inspect tool image %q digest", spec.ImageRef))
+	}
+	if actual != spec.ImageDigest {
+		return platform.Errorf(platform.CodeREAIntegrityMismatch,
+			"tool image %q digest mismatch: expected %s, got %s", spec.ImageRef, spec.ImageDigest, actual)
+	}
+	return nil
 }
 
 func (m *Manager) ensureRegisteredToolImage(ctx context.Context, engine *dind.Client, spec ToolImageSpec) error {
@@ -204,5 +230,5 @@ func (m *Manager) ensureRegisteredToolImage(ctx context.Context, engine *dind.Cl
 	if !built {
 		return fmt.Errorf("ensure tool image %q: image missing after build", ref)
 	}
-	return nil
+	return verifyToolImageDigest(ctx, engine, spec)
 }

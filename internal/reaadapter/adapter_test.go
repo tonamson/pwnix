@@ -23,18 +23,20 @@ type recordedCall struct {
 type fakeExec struct {
 	mu sync.Mutex
 
-	version      string
-	node         string
-	supported    bool
-	versionRaw   []byte
-	versionErr   error
-	doctorRaw    []byte
-	doctorErr    error
-	doctorStdout []byte
-	analyzeRaw   []byte
-	analyzeErr   error
-	mcpRaw       []byte
-	mcpErr       error
+	version          string
+	node             string
+	supported        bool
+	versionRaw       []byte
+	versionErr       error
+	doctorRaw        []byte
+	doctorErr        error
+	doctorStdout     []byte
+	analyzeRaw       []byte
+	analyzeErr       error
+	analyzeErrOut    []byte
+	analyzeErrStderr []byte
+	mcpRaw           []byte
+	mcpErr           error
 
 	calls []recordedCall
 }
@@ -119,7 +121,7 @@ func (f *fakeExec) Run(_ context.Context, argv []string, stdin []byte) ([]byte, 
 		return []byte(response), nil, nil
 	default:
 		if f.analyzeErr != nil {
-			return nil, nil, f.analyzeErr
+			return append([]byte(nil), f.analyzeErrOut...), append([]byte(nil), f.analyzeErrStderr...), f.analyzeErr
 		}
 		if f.analyzeRaw != nil {
 			return append([]byte(nil), f.analyzeRaw...), nil, nil
@@ -167,7 +169,7 @@ func TestREANoHostMCPServer(t *testing.T) {
 	req := Request{Command: "inspect-artifact", ArtifactPath: "/work/input/app.apk"}
 	argv, err := a.Argv(req)
 	require.NoError(t, err)
-	require.Equal(t, []string{"rea", "inspect-artifact", "/work/input/app.apk", "--detail", "summary", "--json"}, argv)
+	require.Equal(t, []string{"rea", "inspect-artifact", "/work/input/app.apk", "--detail", "complete", "--no-retain", "--json"}, argv)
 	joined := strings.Join(argv, " ")
 	require.NotContains(t, joined, "host.docker.internal")
 	require.NotContains(t, joined, "TELEGRAM")
@@ -208,7 +210,7 @@ func TestREAArgvFixedAllowlist(t *testing.T) {
 	}{
 		{
 			Request{Command: "analyze-javascript-application", ArtifactPath: "/work/input/app.asar"},
-			[]string{"rea", "analyze-javascript-application", "/work/input/app.asar", "--detail", "summary", "--json"},
+			[]string{"rea", "analyze-javascript-application", "/work/input/app.asar", "--detail", "complete", "--no-retain", "--json"},
 		},
 		{
 			Request{Command: "inspect-android-package", ArtifactPath: "/work/input/app.apk"},
@@ -245,15 +247,30 @@ func TestREAArgvFixedAllowlist(t *testing.T) {
 		require.Equal(t, tc.want, argv)
 	}
 
-	// Reject non-loopback CDP endpoints and unsafe sqlite table/limit args.
-	_, err := a.Argv(Request{Command: "list-electron-targets", Args: []string{"http://host.docker.internal:9223"}})
-	require.Equal(t, platform.CodeCapabilitySkip, platform.Code(err))
-	_, err = a.Argv(Request{Command: "list-electron-targets", Args: []string{"http://10.0.0.5:9223"}})
-	require.Equal(t, platform.CodeCapabilitySkip, platform.Code(err))
-	_, err = a.Argv(Request{Command: "inspect-sqlite-database", ArtifactPath: "/work/input/app.db", Args: []string{"settings; DROP TABLE x", "20"}})
-	require.Equal(t, platform.CodeCapabilitySkip, platform.Code(err))
-	_, err = a.Argv(Request{Command: "inspect-sqlite-database", ArtifactPath: "/work/input/app.db", Args: []string{"settings", "100000"}})
-	require.Equal(t, platform.CodeCapabilitySkip, platform.Code(err))
+	// Reject non-loopback or portless CDP endpoints, option-injection target
+	// IDs and unsafe sqlite table/limit args.
+	for _, bad := range []Request{
+		{Command: "list-electron-targets", Args: []string{"http://host.docker.internal:9223"}},
+		{Command: "list-electron-targets", Args: []string{"http://10.0.0.5:9223"}},
+		{Command: "list-electron-targets", Args: []string{"http://127.0.0.1"}},
+		{Command: "list-electron-targets", Args: []string{"http://localhost"}},
+		{Command: "list-electron-targets", Args: []string{"http://127.0.0.1:0"}},
+		{Command: "list-electron-targets", Args: []string{"http://127.0.0.1:99999"}},
+		{Command: "inspect-electron-page", Args: []string{"http://127.0.0.1:9223", "--json"}},
+		{Command: "inspect-electron-page", Args: []string{"http://127.0.0.1:9223", "--help"}},
+		{Command: "inspect-electron-page", Args: []string{"http://127.0.0.1:9223", "-x"}},
+		{Command: "inspect-sqlite-database", ArtifactPath: "/work/input/app.db", Args: []string{"settings; DROP TABLE x", "20"}},
+		{Command: "inspect-sqlite-database", ArtifactPath: "/work/input/app.db", Args: []string{"settings", "100000"}},
+	} {
+		_, err := a.Argv(bad)
+		require.Equal(t, platform.CodeCapabilitySkip, platform.Code(err), "%+v", bad)
+	}
+	argv, err := a.Argv(Request{Command: "list-electron-targets", Args: []string{"http://localhost:9223"}})
+	require.NoError(t, err)
+	require.Equal(t, []string{"rea", "list-electron-targets", "http://localhost:9223", "--json"}, argv)
+	argv, err = a.Argv(Request{Command: "inspect-electron-page", Args: []string{"http://[::1]:9223", "TARGET_1"}})
+	require.NoError(t, err)
+	require.Equal(t, []string{"rea", "inspect-electron-page", "http://[::1]:9223", "TARGET_1", "--json"}, argv)
 }
 
 func TestREADoctorProviderMatrix(t *testing.T) {
@@ -333,6 +350,66 @@ func TestREACapabilitiesFailClosed(t *testing.T) {
 	require.Equal(t, platform.CodeREAVersionUnverified, platform.Code(err))
 	_, err = NewCLI(&fakeExec{doctorRaw: []byte("bad")}).Capabilities(context.Background())
 	require.Equal(t, platform.CodeCapabilityProbeFailed, platform.Code(err))
+}
+
+func TestREAProviderOverrideValidationAndMapping(t *testing.T) {
+	// Invalid override status fails closed.
+	invalid := NewCLI(&fakeExec{doctorRaw: []byte(`{"providers":[{"name":"ghidra","status":"bogus","reason":"x"}]}`)})
+	_, err := invalid.Doctor(context.Background())
+	require.Equal(t, platform.CodeCapabilityProbeFailed, platform.Code(err))
+
+	// Commercial overrides can never escape license_gated or claim bundling.
+	commercial := NewCLI(&fakeExec{doctorRaw: []byte(`{"providers":[
+		{"name":"hopper","status":"available","reason":"free","license":"MIT","bundled":true},
+		{"name":"ida","status":"unavailable"},
+		{"name":"jeb","status":"skipped"}
+	]}`)})
+	report, err := commercial.Doctor(context.Background())
+	require.NoError(t, err)
+	byName := map[string]ProviderStatus{}
+	for _, provider := range report.Providers {
+		byName[provider.Name] = provider
+	}
+	for _, name := range []string{"hopper", "ida", "jeb"} {
+		require.Equal(t, "license_gated", byName[name].Status, name)
+		require.False(t, byName[name].Bundled, name)
+		require.Equal(t, "commercial", byName[name].License, name)
+	}
+
+	// REA provider override unavailable/unverified must flow into
+	// CapREAProvider and fail Analyze closed.
+	reaUnavailable := NewCLI(&fakeExec{doctorRaw: []byte(`{"providers":[{"name":"rea","status":"unavailable","reason":"provider offline"}]}`)})
+	caps, err := reaUnavailable.Capabilities(context.Background())
+	require.NoError(t, err)
+	capsByName := map[platform.CapabilityName]platform.Capability{}
+	for _, capability := range caps {
+		require.NoError(t, capability.Validate(), capability.Name)
+		capsByName[capability.Name] = capability
+	}
+	reaCap := capsByName[platform.CapREAProvider]
+	require.Equal(t, platform.CapabilityUnavailable, reaCap.Status)
+	require.Contains(t, reaCap.Reason, "provider offline")
+	require.Empty(t, reaCap.ProbeHash)
+	require.True(t, reaCap.VerifiedAt.IsZero())
+	_, err = reaUnavailable.Analyze(context.Background(), Request{AnalysisID: "an-offline", Command: "inspect-artifact", ArtifactPath: "/work/input/app.apk"})
+	require.Equal(t, platform.CodeREAProviderUnavailable, platform.Code(err))
+
+	// Frida override preserves canonical unverified/skipped statuses.
+	for _, status := range []platform.CapabilityStatus{platform.CapabilityUnverified, platform.CapabilitySkipped} {
+		exec := &fakeExec{doctorRaw: []byte(fmt.Sprintf(`{"providers":[{"name":"frida","status":%q,"reason":"frida probe %s"}]}`, status, status))}
+		caps, err := NewCLI(exec).Capabilities(context.Background())
+		require.NoError(t, err)
+		found := false
+		for _, capability := range caps {
+			require.NoError(t, capability.Validate(), capability.Name)
+			if capability.Name == platform.CapFridaInstrument {
+				found = true
+				require.Equal(t, status, capability.Status)
+				require.Contains(t, capability.Reason, "frida probe")
+			}
+		}
+		require.True(t, found)
+	}
 }
 
 func TestREAEvidenceBounded(t *testing.T) {
@@ -467,6 +544,106 @@ func TestREAEvidenceRedactionNonceAndInjection(t *testing.T) {
 	}
 }
 
+func TestREARedactionKeyNormalization(t *testing.T) {
+	raw := []byte(`{
+		"aws_secret_access_key": "opaque-aws-secret-value",
+		"secret_key": "opaque-secret-key-value",
+		"access_key": "opaque-access-key-value",
+		"accessToken": "opaque-accessToken-value",
+		"access_token": "opaque-access-token-value",
+		"privateKey": "opaque-privateKey-value",
+		"private_key": "opaque-private-key-value",
+		"clientSecret": "opaque-clientSecret-value",
+		"client_secret": "opaque-client-secret-value",
+		"x-api-key": "opaque-x-api-key-value",
+		"api-key": "opaque-api-key-value",
+		"secret_class": "target_evidence",
+		"public_key": "public-not-secret"
+	}`)
+	result, err := ImportEvidence(raw, ImportOptions{AnalysisID: "an-redact-keys"})
+	require.NoError(t, err)
+	encoded := string(result.EvidenceJSON)
+	for _, sentinel := range []string{
+		"opaque-aws-secret-value", "opaque-secret-key-value", "opaque-access-key-value",
+		"opaque-accessToken-value", "opaque-access-token-value", "opaque-privateKey-value",
+		"opaque-private-key-value", "opaque-clientSecret-value", "opaque-client-secret-value",
+		"opaque-x-api-key-value", "opaque-api-key-value",
+	} {
+		require.NotContains(t, encoded, sentinel, sentinel)
+	}
+	require.GreaterOrEqual(t, result.Redactions, 11)
+	require.Contains(t, encoded, `"secret_class":"target_evidence"`)
+	require.Contains(t, encoded, `"public_key":"public-not-secret"`)
+}
+
+func TestREARealEvidenceSchema(t *testing.T) {
+	raw := []byte(`{
+		"evidence_id": "ev_root",
+		"evidence_format": 2,
+		"subject": {"identity": {"kind": "file", "sha256": "48d2be", "format": "zip"}, "name": "sample.zip"},
+		"provider": {"id": "rea-artifact-graph", "version": "1"},
+		"operation": "inspect_artifact",
+		"limitations": ["root limitation", "shared limitation"],
+		"evidence_links": ["ev_link_1"],
+		"normalized_result": {
+			"inspection_id": "ai_inspect_1",
+			"observations": [
+				{"observation_id": "aio_1", "kind": "root-manifest", "subject": "art_1", "value": {"root_format": "zip", "node_count": 2}, "evidence_id": "ev_obs_1"}
+			],
+			"limitations": ["shared limitation", "normalized limitation"],
+			"evidence_links": ["ev_nr_link"],
+			"substeps": [
+				{"substep_id": "ais_1", "operation": "inventory_artifact", "status": "completed", "evidence_id": "ev_sub_1",
+				 "evidence": {"evidence_id": "ev_sub_evidence", "evidence_links": ["ev_nested_link"], "normalized_result": {"manifest": {"node_count": 2}}}}
+			]
+		}
+	}`)
+	result, err := ImportEvidence(raw, ImportOptions{AnalysisID: "an-real-schema", Command: "inspect-artifact", TargetKind: "mobile_android"})
+	require.NoError(t, err)
+	require.Equal(t, []string{
+		"ev_link_1", "ev_nested_link", "ev_nr_link", "ev_obs_1", "ev_root", "ev_sub_1", "ev_sub_evidence",
+	}, result.EvidenceIDs)
+	require.NotEmpty(t, result.Facts)
+	var observationFact *Fact
+	for i := range result.Facts {
+		if result.Facts[i].ID == "aio_1" {
+			observationFact = &result.Facts[i]
+			break
+		}
+	}
+	require.NotNil(t, observationFact)
+	require.Equal(t, "root-manifest", observationFact.Kind)
+	require.Equal(t, "art_1", observationFact.Key)
+	require.Equal(t, "ev_obs_1", observationFact.EvidenceID)
+	require.Equal(t, "normalized_result.observations", observationFact.Source)
+	require.Contains(t, observationFact.Value, "root_format")
+	require.Contains(t, observationFact.Value, "zip")
+	require.Equal(t, []string{"root limitation", "shared limitation", "normalized limitation"}, result.Limitations)
+	require.True(t, json.Valid(result.EvidenceJSON))
+	var envelope struct {
+		EvidenceIDs []string `json:"evidence_ids"`
+		Limitations []string `json:"limitations"`
+		Content     struct {
+			EvidenceIDs []string `json:"evidence_ids"`
+			EvidenceID  string   `json:"evidence_id"`
+		} `json:"content"`
+	}
+	require.NoError(t, json.Unmarshal(result.EvidenceJSON, &envelope))
+	require.Equal(t, result.EvidenceIDs, envelope.EvidenceIDs)
+	require.Equal(t, result.EvidenceIDs, envelope.Content.EvidenceIDs)
+	require.Equal(t, "ev_root", envelope.Content.EvidenceID)
+	require.Equal(t, result.Limitations, envelope.Limitations)
+
+	// Real normalized_result without observations records an explicit
+	// mapping limitation instead of inventing facts.
+	noObs := []byte(`{"evidence_id":"ev_empty","limitations":["only limitation"],"normalized_result":{"inspection_id":"ai_2","observations":[],"manifest":{"node_count":1}}}`)
+	noObsResult, err := ImportEvidence(noObs, ImportOptions{AnalysisID: "an-real-empty"})
+	require.NoError(t, err)
+	require.Empty(t, noObsResult.Facts)
+	require.Equal(t, []string{"ev_empty"}, noObsResult.EvidenceIDs)
+	require.Contains(t, strings.Join(noObsResult.Limitations, "\n"), "facts mapping")
+}
+
 func TestREAMCPStdioIsolated(t *testing.T) {
 	exec := &fakeExec{}
 	mcp := NewMCPAdapter(exec)
@@ -512,6 +689,46 @@ func TestREAMCPStdioIsolated(t *testing.T) {
 	})
 	require.Equal(t, platform.CodeCapabilityProbeFailed, platform.Code(err))
 
+	// Real-shaped MCP tool-level isError:true must fail closed, not become
+	// evidence, with a sanitized diagnostic.
+	toolErrExec := &fakeExec{mcpRaw: []byte(`{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18"}}` + "\n" +
+		`{"jsonrpc":"2.0","id":2,"result":{"content":[{"type":"text","text":"REA_JADX_MCP_JAR is not set; Bearer abcdefghijklmnop"}],"isError":true}}` + "\n")}
+	_, err = NewMCPAdapter(toolErrExec).Analyze(context.Background(), Request{
+		AnalysisID: "an-mcp-tool-err", Command: "inspect-artifact", ArtifactPath: "/work/input/app.apk",
+	})
+	require.Equal(t, platform.CodeREAProviderUnavailable, platform.Code(err))
+	require.Contains(t, err.Error(), "isError")
+	require.Contains(t, err.Error(), "REA_JADX_MCP_JAR is not set")
+	require.NotContains(t, err.Error(), "abcdefghijklmnop")
+
+	// Response id must match the tools/call request id (2), not initialize (1).
+	mismatchedExec := &fakeExec{mcpRaw: []byte(`{"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"{\"facts\":[]}"}]}}`)}
+	_, err = NewMCPAdapter(mismatchedExec).Analyze(context.Background(), Request{
+		AnalysisID: "an-mcp-mismatch", Command: "inspect-artifact", ArtifactPath: "/work/input/app.apk",
+	})
+	require.Equal(t, platform.CodeCapabilityProbeFailed, platform.Code(err))
+
+	// Raw JSON evidence without a strict JSON-RPC response is rejected.
+	rawExec := &fakeExec{mcpRaw: []byte(`{"facts":[{"id":"raw"}]}`)}
+	_, err = NewMCPAdapter(rawExec).Analyze(context.Background(), Request{
+		AnalysisID: "an-mcp-raw", Command: "inspect-artifact", ArtifactPath: "/work/input/app.apk",
+	})
+	require.Equal(t, platform.CodeCapabilityProbeFailed, platform.Code(err))
+
+	// Strict shape rejects both result and error, unknown fields and missing id.
+	for _, rawResponse := range []string{
+		`{"jsonrpc":"2.0","id":2,"result":{"content":[]},"error":{"code":-1,"message":"both"}}`,
+		`{"jsonrpc":"2.0","id":2,"result":{"content":[]},"extra":true}`,
+		`{"jsonrpc":"2.0","result":{"content":[]}}`,
+		`{"jsonrpc":"1.0","id":2,"result":{"content":[]}}`,
+		`not-json`,
+	} {
+		_, err = NewMCPAdapter(&fakeExec{mcpRaw: []byte(rawResponse)}).Analyze(context.Background(), Request{
+			AnalysisID: "an-mcp-strict", Command: "inspect-artifact", ArtifactPath: "/work/input/app.apk",
+		})
+		require.Equal(t, platform.CodeCapabilityProbeFailed, platform.Code(err), rawResponse)
+	}
+
 	// MCP doctor also enforces pinned version/runtime before analysis.
 	_, err = NewMCPAdapter(&fakeExec{version: "7.0.0", node: "24.22.1", supported: true}).Doctor(context.Background())
 	require.Equal(t, platform.CodeREAVersionUnverified, platform.Code(err))
@@ -534,12 +751,35 @@ func TestREAAnalyzeValidatesProviderBeforeRun(t *testing.T) {
 	require.GreaterOrEqual(t, len(calls), 3)
 	require.Equal(t, []string{"rea", "--version", "--json"}, calls[0].Argv)
 	require.Equal(t, []string{"rea", "doctor", "--json"}, calls[1].Argv)
-	require.Equal(t, []string{"rea", "inspect-artifact", "/work/input/app.apk", "--detail", "summary", "--json"}, calls[2].Argv)
+	require.Equal(t, []string{"rea", "inspect-artifact", "/work/input/app.apk", "--detail", "complete", "--no-retain", "--json"}, calls[2].Argv)
 
 	// Provider command failure maps to rea_provider_unavailable without raw
-	// stderr leakage.
-	failing := NewCLI(&fakeExec{analyzeErr: fmt.Errorf("exit status 1: secret-ish stderr")})
+	// stderr leakage, but preserves a sanitized JSON diagnostic.
+	failing := NewCLI(&fakeExec{
+		analyzeErr:       fmt.Errorf("exit status 1: secret-ish stderr"),
+		analyzeErrOut:    []byte(`{"error":"Analysis failed","code":"target_unavailable","message":"Cannot open artifact with Bearer abcdefghijklmnop token=opaque-diag-secret"}`),
+		analyzeErrStderr: []byte("stderr-secret-sentinel"),
+	})
 	_, err = failing.Analyze(context.Background(), Request{AnalysisID: "an-2", Command: "inspect-artifact", ArtifactPath: "/work/input/app.apk"})
 	require.Equal(t, platform.CodeREAProviderUnavailable, platform.Code(err))
+	require.Contains(t, err.Error(), "target_unavailable")
+	require.Contains(t, err.Error(), "Cannot open artifact")
+	require.NotContains(t, err.Error(), "abcdefghijklmnop")
+	require.NotContains(t, err.Error(), "opaque-diag-secret")
+	require.NotContains(t, err.Error(), "stderr-secret-sentinel")
 	require.NotContains(t, err.Error(), "secret-ish")
+
+	// Progress lines before the final JSON diagnostic are tolerated while
+	// still never exposing stderr raw.
+	progressFailure := NewCLI(&fakeExec{
+		analyzeErr:       fmt.Errorf("exit status 1"),
+		analyzeErrOut:    []byte("{\"rea_progress\":{\"phase\":\"x\"}}\n{\"code\":\"capability_unavailable\",\"message\":\"REA_JADX_MCP_JAR is not set.\"}\n"),
+		analyzeErrStderr: []byte("raw stderr token AKIA1234567890ABCDEF"),
+	})
+	_, err = progressFailure.Analyze(context.Background(), Request{AnalysisID: "an-3", Command: "inspect-artifact", ArtifactPath: "/work/input/app.apk"})
+	require.Equal(t, platform.CodeREAProviderUnavailable, platform.Code(err))
+	require.Contains(t, err.Error(), "capability_unavailable")
+	require.Contains(t, err.Error(), "REA_JADX_MCP_JAR is not set.")
+	require.NotContains(t, err.Error(), "raw stderr")
+	require.NotContains(t, err.Error(), "AKIA1234567890ABCDEF")
 }
