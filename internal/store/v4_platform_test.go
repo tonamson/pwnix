@@ -780,7 +780,7 @@ func TestV4ValidatedArtifactBindingRequired(t *testing.T) {
 	}))
 	require.NoError(t, st.CreateMobileAppAuthorization(ctx, domain.MobileAppAuthorization{
 		ID: "authz-ok", EngagementID: "eng-1", ArtifactID: validated.ID,
-		Platform: "android", PackageID: "com.example.app", SHA256: validated.SHA256,
+		Platform: "android", PackageID: validated.PackageID, SHA256: validated.SHA256,
 		Status: domain.MobileAppAuthorizationActive, AuthorizedBy: "operator-1",
 		AuthorizationNote: "owner authorized", CreatedAt: now, UpdatedAt: now,
 	}))
@@ -851,4 +851,37 @@ func TestV4PlatformStoreValidationErrors(t *testing.T) {
 		Status: domain.AppArtifactUploaded, MetadataJSON: "{}", CreatedAt: now, UpdatedAt: now,
 	}
 	require.Error(t, st.CreateAppArtifact(ctx, app))
+}
+
+func TestV4MobileAppAuthorizationConsistencyRejected(t *testing.T) {
+	ctx := context.Background()
+	st := newTestStore(t)
+	v4SeedEngagement(t, st, "eng-1")
+	v4SeedArtifact(t, st, "art-1")
+	validated := v4CreateAppArtifact(t, st, "eng-1", "art-1", "app-consistency", domain.AppArtifactValidated)
+	now := v4StoreTime()
+	base := domain.MobileAppAuthorization{
+		ID: "authz-consistent", EngagementID: "eng-1", ArtifactID: validated.ID,
+		Platform: "android", PackageID: validated.PackageID, SHA256: validated.SHA256,
+		Status: domain.MobileAppAuthorizationActive, AuthorizedBy: "operator-1",
+		AuthorizationNote: "owner authorized", CreatedAt: now, UpdatedAt: now,
+	}
+	for name, mutate := range map[string]func(*domain.MobileAppAuthorization){
+		"package mismatch": func(a *domain.MobileAppAuthorization) { a.PackageID = "com.other.app" },
+		"sha mismatch":     func(a *domain.MobileAppAuthorization) { a.SHA256 = strings.Repeat("9", 64) },
+		"platform mismatch": func(a *domain.MobileAppAuthorization) {
+			a.Platform = "ios"
+			a.BundleID = "com.example.ios"
+		},
+	} {
+		bad := base
+		mutate(&bad)
+		err := st.CreateMobileAppAuthorization(ctx, bad)
+		require.Error(t, err, name)
+		require.Equal(t, "app_artifact_invalid", platform.Code(err), "%s: %v", name, err)
+	}
+	var count int
+	require.NoError(t, st.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM mobile_app_authorizations`).Scan(&count))
+	require.Zero(t, count, "inconsistent authorization rows must not persist")
+	require.NoError(t, st.CreateMobileAppAuthorization(ctx, base))
 }

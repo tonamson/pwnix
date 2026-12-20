@@ -13,6 +13,7 @@ import (
 	"pwnix/internal/domain"
 	"pwnix/internal/mobiletools"
 	"pwnix/internal/platform"
+	"pwnix/internal/sandbox"
 )
 
 func seedMobileCapability(t *testing.T, h *harness, name, status, reason string) {
@@ -66,6 +67,35 @@ func seedAuthorizedMobileApp(t *testing.T, h *harness, packageID string, status 
 	}
 	require.NoError(t, h.records.CreateMobileAppAuthorization(h.ctx, auth))
 	return rec, app
+}
+
+func seedMobileStaticApp(t *testing.T, h *harness, rec *domain.Artifact, appID, engagementID, packageID string, targetKind domain.AppTargetKind, status domain.AppArtifactStatus) domain.AppArtifact {
+	t.Helper()
+	now := h.clock.Now().UTC()
+	filename := "app.apk"
+	kind := "apk"
+	if targetKind == domain.AppTargetMobileIOS {
+		filename = "app.ipa"
+		kind = "ipa"
+	}
+	app := domain.AppArtifact{
+		ID: appID, EngagementID: engagementID, ArtifactID: rec.ID,
+		Kind: kind, TargetKind: targetKind, Filename: filename,
+		SHA256: rec.SHA256, SizeBytes: rec.Size, PackageID: packageID, Version: "1.0.0",
+		Trust: domain.ArtifactUntrusted, Status: status, MetadataJSON: "{}",
+		CreatedAt: now, UpdatedAt: now,
+	}
+	if status == domain.AppArtifactValidated {
+		require.NoError(t, h.records.CreateValidatedAppArtifact(h.ctx, app))
+		return app
+	}
+	app.Status = domain.AppArtifactUploaded
+	require.NoError(t, h.records.CreateAppArtifact(h.ctx, app))
+	if status != domain.AppArtifactUploaded && status != "" {
+		require.NoError(t, h.records.UpdateAppArtifactStatus(h.ctx, app.ID, status))
+		app.Status = status
+	}
+	return app
 }
 
 func (h *harness) mobileRequest(tool string, args map[string]any) ExecuteRequest {
@@ -214,6 +244,55 @@ func TestAndroidDynamicPreflightDenials(t *testing.T) {
 			wantCode: platform.CodeCapabilitySkip,
 		},
 		{
+			name: "authorization package mismatch",
+			setup: func(t *testing.T, h *harness) {
+				seedMobileCapability(t, h, "android_device", string(domain.CapabilityAvailable), "available")
+				seedAuthorizedMobileDevice(t, h, "dev-1", "SERIAL", domain.MobileDeviceAuthorized)
+				seedAuthorizedMobileApp(t, h, pkg, domain.MobileAppAuthorizationActive)
+				_, err := h.records.DB().ExecContext(ctx, `UPDATE app_artifacts SET package_id='com.other.app' WHERE id='app-com-example-app'`)
+				require.NoError(t, err)
+			},
+			args:     baseArgs,
+			wantCode: platform.CodeScopeDenied,
+		},
+		{
+			name: "authorization sha mismatch",
+			setup: func(t *testing.T, h *harness) {
+				seedMobileCapability(t, h, "android_device", string(domain.CapabilityAvailable), "available")
+				seedAuthorizedMobileDevice(t, h, "dev-1", "SERIAL", domain.MobileDeviceAuthorized)
+				seedAuthorizedMobileApp(t, h, pkg, domain.MobileAppAuthorizationActive)
+				_, err := h.records.DB().ExecContext(ctx, `UPDATE mobile_app_authorizations SET sha256=? WHERE id='auth-com-example-app'`, strings.Repeat("f", 64))
+				require.NoError(t, err)
+			},
+			args:     baseArgs,
+			wantCode: platform.CodeScopeDenied,
+		},
+		{
+			name: "authorization empty app package",
+			setup: func(t *testing.T, h *harness) {
+				seedMobileCapability(t, h, "android_device", string(domain.CapabilityAvailable), "available")
+				seedAuthorizedMobileDevice(t, h, "dev-1", "SERIAL", domain.MobileDeviceAuthorized)
+				seedAuthorizedMobileApp(t, h, pkg, domain.MobileAppAuthorizationActive)
+				_, err := h.records.DB().ExecContext(ctx, `UPDATE app_artifacts SET package_id='' WHERE id='app-com-example-app'`)
+				require.NoError(t, err)
+			},
+			args:     baseArgs,
+			wantCode: platform.CodeScopeDenied,
+		},
+		{
+			name: "invalid endpoint shell injection",
+			setup: func(t *testing.T, h *harness) {
+				seedMobileCapability(t, h, "android_device", string(domain.CapabilityAvailable), "available")
+				seedAuthorizedMobileDevice(t, h, "dev-1", "SERIAL", domain.MobileDeviceAuthorized)
+				_, err := h.records.DB().ExecContext(ctx, `UPDATE mobile_devices SET endpoint='192.0.2.10:5555;id' WHERE id='dev-1'`)
+				require.NoError(t, err)
+				seedAuthorizedMobileApp(t, h, pkg, domain.MobileAppAuthorizationActive)
+			},
+			args:      baseArgs,
+			wantCode:  platform.CodeDeviceNotAuthorized,
+			wantError: "endpoint",
+		},
+		{
 			name: "frida capability unavailable",
 			setup: func(t *testing.T, h *harness) {
 				seedMobileCapability(t, h, "android_device", string(domain.CapabilityAvailable), "available")
@@ -281,7 +360,17 @@ func TestAndroidDynamicPreflightAllowsAuthorizedDeviceAndStagesInputs(t *testing
 		require.Equal(t, domain.InvocationDone, res.Invocation.Status)
 		specs := h.sb.getRunSpecs()
 		require.Len(t, specs, 1)
-		require.Equal(t, []string{"/opt/android/platform-tools/adb", "-s", "SERIAL", "shell", "dumpsys", "package", pkg}, specs[0].Cmd)
+		require.Equal(t, []string{mobiletools.ADBBinary, "-s", "SERIAL", "shell", "dumpsys", "package", pkg}, specs[0].Cmd)
+		require.Equal(t, "/opt/rt-mobile/bin/pwnix-adb", specs[0].Cmd[0])
+		require.Equal(t, "192.0.2.10:5555", specs[0].Env["PWNIX_ADB_ENDPOINT"])
+		require.Equal(t, "192.0.2.10:5555", specs[0].Env["PWNIX_MOBILE_DEVICE_ENDPOINT"])
+		require.Equal(t, "192.0.2.10", specs[0].Env["PWNIX_MOBILE_DEVICE_HOST"])
+		require.Equal(t, "5555", specs[0].Env["PWNIX_MOBILE_DEVICE_PORT"])
+		require.Equal(t, "SERIAL", specs[0].Env["PWNIX_MOBILE_DEVICE_SERIAL"])
+		require.Equal(t, pkg, specs[0].Env["PWNIX_MOBILE_PACKAGE"])
+		require.False(t, specs[0].Offline, "mobile dynamic execution must keep sandboxed external reachability")
+		require.False(t, specs[0].Gateway)
+		require.Equal(t, "rt-eng-eng-1", specs[0].NetworkName)
 		require.Empty(t, specs[0].ReadOnlyFiles)
 	})
 
@@ -304,6 +393,9 @@ func TestAndroidDynamicPreflightAllowsAuthorizedDeviceAndStagesInputs(t *testing
 		require.True(t, ok)
 		require.Equal(t, map[string][]byte{"/work/input/frida/ssl-pinning-bypass.js": []byte(source)}, specs[0].ReadOnlyFiles)
 		require.Contains(t, specs[0].Cmd, "/work/input/frida/ssl-pinning-bypass.js")
+		require.Equal(t, "/opt/rt-mobile/bin/pwnix-frida", specs[0].Cmd[0])
+		require.Equal(t, "192.0.2.10:5555", specs[0].Env["PWNIX_ADB_ENDPOINT"])
+		require.Equal(t, "192.0.2.10:5555", specs[0].Env["PWNIX_MOBILE_DEVICE_ENDPOINT"])
 	})
 
 	t.Run("install test package stages authorized raw test APK", func(t *testing.T) {
@@ -378,6 +470,11 @@ func TestAndroidStaticRawArtifactStaging(t *testing.T) {
 			seedMobileCapability(t, h, "rea_provider", string(domain.CapabilityAvailable), "rea provider pinned")
 			artifact, err := h.art.Put(ctx, "", "v4:static-test", domain.ArtifactUntrusted, "application/octet-stream", rawBytes)
 			require.NoError(t, err)
+			targetKind := domain.AppTargetMobileAndroid
+			if tc.tool == "ipa_static" {
+				targetKind = domain.AppTargetMobileIOS
+			}
+			seedMobileStaticApp(t, h, artifact, "app-"+tc.tool, testEngagementID, "com.example.app", targetKind, domain.AppArtifactValidated)
 			h.sb.setRunResult(sandboxResult(0, "package: com.example.app", ""))
 
 			res, err := executeApprovedMobile(t, h, h.mobileRequest(tc.tool, map[string]any{
@@ -460,5 +557,153 @@ func TestAndroidDynamicApprovedActionGates(t *testing.T) {
 		require.Error(t, err)
 		require.Equal(t, platform.CodeAndroidDeviceUnavailable, platform.Code(err), err)
 		require.Empty(t, h.sb.getRunSpecs())
+	})
+}
+
+func TestAndroidStaticArtifactOwnershipAndStatus(t *testing.T) {
+	ctx := context.Background()
+	rawBytes := []byte("raw static artifact bytes")
+	cases := []struct {
+		name   string
+		tool   string
+		setup  func(t *testing.T, h *harness, rec *domain.Artifact)
+		wantOk bool
+	}{
+		{
+			name:  "missing app artifact binding",
+			tool:  "apk_static",
+			setup: func(t *testing.T, h *harness, rec *domain.Artifact) {},
+		},
+		{
+			name: "unvalidated app artifact",
+			tool: "apk_static",
+			setup: func(t *testing.T, h *harness, rec *domain.Artifact) {
+				seedMobileStaticApp(t, h, rec, "app-uploaded", testEngagementID, "com.example.app", domain.AppTargetMobileAndroid, domain.AppArtifactUploaded)
+			},
+		},
+		{
+			name: "cross engagement app artifact",
+			tool: "apk_static",
+			setup: func(t *testing.T, h *harness, rec *domain.Artifact) {
+				now := h.clock.Now().UTC()
+				require.NoError(t, h.records.CreateEngagement(ctx, domain.Engagement{
+					ID: "eng-2", Name: "other engagement", Status: domain.EngagementDraft,
+					CreatedAt: now, UpdatedAt: now,
+				}))
+				seedMobileStaticApp(t, h, rec, "app-other-eng", "eng-2", "com.example.app", domain.AppTargetMobileAndroid, domain.AppArtifactValidated)
+			},
+		},
+		{
+			name: "wrong target kind",
+			tool: "ipa_static",
+			setup: func(t *testing.T, h *harness, rec *domain.Artifact) {
+				seedMobileStaticApp(t, h, rec, "app-wrong-kind", testEngagementID, "com.example.app", domain.AppTargetMobileAndroid, domain.AppArtifactValidated)
+			},
+		},
+		{
+			name: "raw hash does not match app artifact",
+			tool: "apk_static",
+			setup: func(t *testing.T, h *harness, rec *domain.Artifact) {
+				app := seedMobileStaticApp(t, h, rec, "app-hash-mismatch", testEngagementID, "com.example.app", domain.AppTargetMobileAndroid, domain.AppArtifactValidated)
+				_, err := h.records.DB().ExecContext(ctx, `UPDATE app_artifacts SET sha256=? WHERE id=?`, strings.Repeat("b", 64), app.ID)
+				require.NoError(t, err)
+			},
+		},
+		{
+			name:   "validated same-engagement app artifact passes",
+			tool:   "apk_static",
+			wantOk: true,
+			setup: func(t *testing.T, h *harness, rec *domain.Artifact) {
+				seedMobileStaticApp(t, h, rec, "app-valid", testEngagementID, "com.example.app", domain.AppTargetMobileAndroid, domain.AppArtifactValidated)
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			seedMobileCapability(t, h, "rea_provider", string(domain.CapabilityAvailable), "rea provider pinned")
+			artifact, err := h.art.Put(ctx, "", "v4:static-owner", domain.ArtifactUntrusted, "application/octet-stream", rawBytes)
+			require.NoError(t, err)
+			tc.setup(t, h, artifact)
+			h.sb.setRunResult(sandboxResult(0, "ok", ""))
+			action := "manifest"
+			if tc.tool == "ipa_static" {
+				action = "plist"
+			}
+			req := h.mobileRequest(tc.tool, map[string]any{
+				"input_artifact_id": artifact.ID, "action": action,
+			})
+			if tc.wantOk {
+				res, execErr := executeApprovedMobile(t, h, req)
+				require.NoError(t, execErr)
+				require.Equal(t, domain.InvocationDone, res.Invocation.Status)
+				require.Len(t, h.sb.getRunSpecs(), 1)
+				return
+			}
+			_, execErr := h.ex.Execute(ctx, req)
+			require.Error(t, execErr)
+			require.Equal(t, platform.CodeAppArtifactInvalid, platform.Code(execErr), execErr)
+			require.Empty(t, h.sb.getRunSpecs())
+		})
+	}
+}
+
+func TestAndroidStaticDecompileCollectsBoundedArchive(t *testing.T) {
+	ctx := context.Background()
+	archiveBytes := []byte("\x1f\x8b\x08-bounded-jadx-archive")
+	newStaticHarness := func(t *testing.T) (*harness, string) {
+		h := newHarness(t)
+		seedMobileCapability(t, h, "rea_provider", string(domain.CapabilityAvailable), "rea provider pinned")
+		raw, err := h.art.Put(ctx, "", "v4:decompile-apk", domain.ArtifactUntrusted, "application/octet-stream", []byte("apk-raw-bytes"))
+		require.NoError(t, err)
+		seedMobileStaticApp(t, h, raw, "app-decompile", testEngagementID, "com.example.app", domain.AppTargetMobileAndroid, domain.AppArtifactValidated)
+		return h, raw.ID
+	}
+
+	t.Run("decompile archive is requested collected and stored", func(t *testing.T) {
+		h, artifactID := newStaticHarness(t)
+		h.sb.setRunResult(sandbox.ToolRunResult{
+			ContainerID: "cid-static", ExitCode: 0,
+			CollectedFiles: []sandbox.CollectedFile{{Path: "/work/out/jadx.tar.gz", Data: archiveBytes}},
+		})
+		res, err := executeApprovedMobile(t, h, h.mobileRequest("apk_static", map[string]any{
+			"input_artifact_id": artifactID, "action": "decompile", "max_bytes": 65536,
+		}))
+		require.NoError(t, err)
+		require.Equal(t, domain.InvocationDone, res.Invocation.Status)
+		specs := h.sb.getRunSpecs()
+		require.Len(t, specs, 1)
+		require.Equal(t, []string{"/work/out/jadx.tar.gz"}, specs[0].CollectFiles)
+		var collectedArt *domain.Artifact
+		for i := range res.Artifacts {
+			if res.Artifacts[i].Provenance == "tool:apk_static:out:jadx.tar.gz" {
+				collectedArt = &res.Artifacts[i]
+				break
+			}
+		}
+		require.NotNil(t, collectedArt, "collected jadx archive must be stored as an untrusted artifact")
+		require.Equal(t, "application/gzip", collectedArt.MediaType)
+		data, _, err := h.art.Read(ctx, collectedArt.ID, 0)
+		require.NoError(t, err)
+		require.Equal(t, archiveBytes, data)
+	})
+
+	t.Run("collected archive over max_bytes fails closed", func(t *testing.T) {
+		h, artifactID := newStaticHarness(t)
+		oversize := bytes.Repeat([]byte("x"), 2048)
+		h.sb.setRunResult(sandbox.ToolRunResult{
+			ContainerID: "cid-static", ExitCode: 0,
+			CollectedFiles: []sandbox.CollectedFile{{Path: "/work/out/jadx.tar.gz", Data: oversize}},
+		})
+		approved := requestAndApproveMobile(t, h, h.mobileRequest("apk_static", map[string]any{
+			"input_artifact_id": artifactID, "action": "decompile", "max_bytes": 1024,
+		}))
+		res, err := h.ex.Execute(ctx, approved)
+		require.Error(t, err)
+		require.ErrorIs(t, err, ErrOutputTooLarge)
+		require.Equal(t, domain.InvocationFailed, res.Invocation.Status)
+		for _, art := range res.Artifacts {
+			require.NotEqual(t, "tool:apk_static:out:jadx.tar.gz", art.Provenance)
+		}
 	})
 }

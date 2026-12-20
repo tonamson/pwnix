@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.yaml.in/yaml/v3"
 
+	"pwnix/internal/mobiletools"
 	"pwnix/internal/platform"
 	"pwnix/internal/policy"
 	"pwnix/internal/toolcatalog"
@@ -162,7 +163,7 @@ func TestAndroidManifestSchema(t *testing.T) {
 	adbArgs, err := adb.BuildArgs(json.RawMessage(`{"action":"pull_app_file","device_id":"dev-1","serial":"SERIAL","package_id":"com.example.app","path":"files/save.json"}`))
 	require.NoError(t, err)
 	require.Equal(t, []string{
-		"/opt/android/platform-tools/adb", "-s", "SERIAL", "exec-out", "run-as", "com.example.app", "cat", "files/save.json",
+		mobiletools.ADBBinary, "-s", "SERIAL", "exec-out", "run-as", "com.example.app", "cat", "files/save.json",
 	}, adbArgs)
 	_, err = adb.BuildArgs(json.RawMessage(`{"action":"pull_app_file","device_id":"dev-1","serial":"SERIAL","package_id":"com.example.app","path":"files/../../etc/passwd"}`))
 	require.Error(t, err)
@@ -172,7 +173,7 @@ func TestAndroidManifestSchema(t *testing.T) {
 	// dropped by the builder (preflight consumes it).
 	installArgs, err := adb.BuildArgs(json.RawMessage(`{"action":"install_test_package","device_id":"dev-1","serial":"SERIAL","package_id":"com.example.app","test_artifact_id":"art-test-apk"}`))
 	require.NoError(t, err)
-	require.Equal(t, []string{"/opt/android/platform-tools/adb", "-s", "SERIAL", "install", "-r", "/work/input/test.apk"}, installArgs)
+	require.Equal(t, []string{mobiletools.ADBBinary, "-s", "SERIAL", "install", "-r", "/work/input/test.apk"}, installArgs)
 	_, err = adb.BuildArgs(json.RawMessage(`{"action":"install_test_package","device_id":"dev-1","serial":"SERIAL","package_id":"com.example.app"}`))
 	require.Error(t, err)
 	_, err = adb.BuildArgs(json.RawMessage(`{"action":"package_info","device_id":"dev-1","serial":"SERIAL"}`))
@@ -194,7 +195,7 @@ func TestAndroidManifestSchema(t *testing.T) {
 	fridaArgs, err := frida.BuildArgs(json.RawMessage(`{"device_id":"dev-1","serial":"SERIAL","package_id":"com.example.app","script_id":"ssl-pinning-bypass","duration_s":10}`))
 	require.NoError(t, err)
 	require.Equal(t, []string{
-		"/usr/local/bin/frida", "-D", "SERIAL", "-f", "com.example.app",
+		mobiletools.FridaBinary, "-D", "SERIAL", "-f", "com.example.app",
 		"-l", "/work/input/frida/ssl-pinning-bypass.js", "--no-pause", "-q", "-t", "10",
 	}, fridaArgs)
 	_, err = frida.BuildArgs(json.RawMessage(`{"device_id":"dev-1","serial":"SERIAL","package_id":"com.example.app","script_id":"custom.js"}`))
@@ -361,6 +362,13 @@ func TestAndroidToolsImageEmbeddedSyncAndPins(t *testing.T) {
 	require.Contains(t, df, "/opt/rt-mobile/bin/apk-static")
 	require.Contains(t, df, "/opt/rt-mobile/bin/ipa-static")
 	require.Contains(t, df, "/opt/rt-mobile/bin/objection-action")
+	require.Contains(t, df, "/opt/rt-mobile/bin/adb-connect-endpoint")
+	require.Contains(t, df, "/opt/rt-mobile/bin/pwnix-adb")
+	require.Contains(t, df, "/opt/rt-mobile/bin/pwnix-frida")
+	require.Contains(t, df, `timeout 10 /opt/android/platform-tools/adb connect "$endpoint"`)
+	require.Contains(t, df, `exec /opt/android/platform-tools/adb "$@"`)
+	require.Contains(t, df, `exec /usr/local/bin/frida "$@"`)
+	require.Contains(t, df, `*[!A-Za-z0-9._:-]*`)
 
 	lower := strings.ToLower(df)
 	require.NotContains(t, lower, ":latest")
@@ -405,6 +413,9 @@ func TestMobileLabImageEmbeddedSyncAndPins(t *testing.T) {
 	require.Contains(t, df, "releases/download/cli-${MAESTRO_VERSION}/maestro.zip")
 	require.Contains(t, df, "ARG MAESTRO_SHA256=8ec4d45b57d8fe1cabac5063fba93fe8badd1b0768a01918be2c192b28b96500")
 	require.Contains(t, df, "/opt/rt-mobile/bin/pwnix-ui-flow")
+	require.Contains(t, df, "adb=1:29.0.6-28")
+	require.Contains(t, df, `timeout 10 adb connect "$endpoint"`)
+	require.Contains(t, df, `endpoint="${PWNIX_ADB_ENDPOINT:-${PWNIX_MOBILE_DEVICE_ENDPOINT:-}}"`)
 	require.Contains(t, df, "login-smoke.yaml")
 	require.Contains(t, df, "iap-purchase-smoke.yaml")
 	require.Contains(t, df, "webview-stored-xss.yaml")

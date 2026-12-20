@@ -4,9 +4,9 @@
   "pack": "mobile",
   "class": "intrusive",
   "image": "pwnix-android-tools:local",
-  "binary": "/opt/android/platform-tools/adb",
+  "binary": "/opt/rt-mobile/bin/pwnix-adb",
   "argv_prefix": [
-    "/opt/android/platform-tools/adb"
+    "/opt/rt-mobile/bin/pwnix-adb"
   ],
   "input_schema": {
     "type": "object",
@@ -103,7 +103,7 @@
   },
   "version": "1",
   "requires_approval": true,
-  "checksum": "sha256:bac6536558007315be4eae8440122128d78b6a5904486bc43d14d56956869284",
+  "checksum": "sha256:85e8692e2fcef150adb6b6c42efcc092196c4a3aa0ee9c24c03517c22c3bf07f",
   "license": "Apache-2.0",
   "license_note": "Android platform-tools adb Apache-2.0; in-repo fixed argv wrapper MIT; fixed allowlisted actions only; no arbitrary shell, device wipe, contacts/SMS/call log or arbitrary path.",
   "approval_class": "mobile_dynamic",

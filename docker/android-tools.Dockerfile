@@ -261,6 +261,37 @@ case "$action" in
   *) echo "ipa-static: action not allowlisted" >&2; exit 64 ;;
 esac
 SH
+    cat > /opt/rt-mobile/bin/adb-connect-endpoint <<'SH'
+#!/bin/sh
+set -eu
+endpoint="${PWNIX_ADB_ENDPOINT:-${PWNIX_MOBILE_DEVICE_ENDPOINT:-}}"
+[ -n "$endpoint" ] || exit 0
+case "$endpoint" in
+  *[!A-Za-z0-9._:-]*|*..*) echo "adb-connect-endpoint: invalid endpoint" >&2; exit 64 ;;
+esac
+tmp="$(mktemp /tmp/pwnix-adb-connect.XXXXXX)"
+rc=0
+timeout 10 /opt/android/platform-tools/adb connect "$endpoint" > "$tmp" 2>&1 || rc=$?
+if [ "$rc" -ne 0 ]; then
+  head -c 4096 "$tmp" >&2 || true
+  rm -f "$tmp"
+  echo "adb-connect-endpoint: adb connect failed or timed out" >&2
+  exit 75
+fi
+rm -f "$tmp"
+SH
+    cat > /opt/rt-mobile/bin/pwnix-adb <<'SH'
+#!/bin/sh
+set -eu
+/opt/rt-mobile/bin/adb-connect-endpoint
+exec /opt/android/platform-tools/adb "$@"
+SH
+    cat > /opt/rt-mobile/bin/pwnix-frida <<'SH'
+#!/bin/sh
+set -eu
+/opt/rt-mobile/bin/adb-connect-endpoint
+exec /usr/local/bin/frida "$@"
+SH
     cat > /opt/rt-mobile/bin/objection-action <<'SH'
 #!/bin/sh
 set -eu
@@ -283,9 +314,10 @@ case "$action" in
   *) echo "objection-action: action not allowlisted" >&2; exit 64 ;;
 esac
 export ANDROID_SERIAL="$serial"
+/opt/rt-mobile/bin/adb-connect-endpoint
 exec /opt/rt-mobile/venv/bin/objection -g "$package" explore -c "$fixed_cmd"
 SH
-    chmod 0755 /opt/rt-mobile/bin/apk-static /opt/rt-mobile/bin/ipa-static /opt/rt-mobile/bin/objection-action /opt/rt-mobile/bin/ipa_plist.py; \
+    chmod 0755 /opt/rt-mobile/bin/apk-static /opt/rt-mobile/bin/ipa-static /opt/rt-mobile/bin/objection-action /opt/rt-mobile/bin/ipa_plist.py /opt/rt-mobile/bin/adb-connect-endpoint /opt/rt-mobile/bin/pwnix-adb /opt/rt-mobile/bin/pwnix-frida; \
     cat > /opt/rt/licenses/pwnix-android-tools-LICENSES.txt <<'TXT'
 Android SDK Platform Tools: Apache-2.0
 aapt2: Apache-2.0
@@ -310,6 +342,10 @@ RUN set -eu; \
     test -x /opt/rt-mobile/bin/apk-static; \
     test -x /opt/rt-mobile/bin/ipa-static; \
     test -x /opt/rt-mobile/bin/objection-action; \
+    test -x /opt/rt-mobile/bin/adb-connect-endpoint; \
+    test -x /opt/rt-mobile/bin/pwnix-adb; \
+    test -x /opt/rt-mobile/bin/pwnix-frida; \
+    command -v timeout >/dev/null; \
     test -x /opt/rt-mobile/bin/ipa_plist.py; \
     command -v keytool >/dev/null; \
     test -x /usr/local/bin/frida

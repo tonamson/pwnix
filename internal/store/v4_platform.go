@@ -260,6 +260,71 @@ func v4RequireValidatedAppArtifact(ctx context.Context, q queryRower, engagement
 	return nil
 }
 
+// v4RequireConsistentMobileAppAuthorization enforces that an authorization row
+// matches the validated app_artifacts row it binds: same engagement/status,
+// platform-compatible target kind, package/bundle identifier and SHA-256.
+// Existing inconsistent rows are also rejected by the toolexec preflight.
+func v4RequireConsistentMobileAppAuthorization(ctx context.Context, q queryRower, a domain.MobileAppAuthorization) error {
+	var engagementID, targetKind, packageID, bundleID, sha256Hex, status string
+	err := q.QueryRowContext(ctx,
+		`SELECT engagement_id, target_kind, package_id, bundle_id, sha256, status FROM app_artifacts WHERE id=?`,
+		a.ArtifactID).Scan(&engagementID, &targetKind, &packageID, &bundleID, &sha256Hex, &status)
+	if errors.Is(err, sql.ErrNoRows) {
+		return platform.Errorf(platform.CodeAppArtifactInvalid, "app artifact %q does not exist", a.ArtifactID)
+	}
+	if err != nil {
+		return err
+	}
+	if engagementID != a.EngagementID {
+		return platform.Errorf(platform.CodeAppArtifactInvalid, "app artifact %q belongs to another engagement", a.ArtifactID)
+	}
+	if domain.AppArtifactStatus(status) != domain.AppArtifactValidated {
+		return platform.Errorf(platform.CodeAppArtifactInvalid, "app artifact %q status %s is not validated", a.ArtifactID, status)
+	}
+	if strings.TrimSpace(a.SHA256) == "" || !strings.EqualFold(a.SHA256, sha256Hex) {
+		return platform.Errorf(platform.CodeAppArtifactInvalid,
+			"mobile app authorization sha256 does not match app artifact %q", a.ArtifactID)
+	}
+	switch {
+	case strings.EqualFold(strings.TrimSpace(a.Platform), "android"):
+		if targetKind != string(domain.AppTargetMobileAndroid) {
+			return platform.Errorf(platform.CodeAppArtifactInvalid,
+				"mobile app authorization platform android does not match app artifact target kind %q", targetKind)
+		}
+		if strings.TrimSpace(packageID) == "" || a.PackageID != packageID {
+			return platform.Errorf(platform.CodeAppArtifactInvalid,
+				"mobile app authorization package_id does not match app artifact %q", a.ArtifactID)
+		}
+		if strings.TrimSpace(a.BundleID) != "" && bundleID != "" && a.BundleID != bundleID {
+			return platform.Errorf(platform.CodeAppArtifactInvalid,
+				"mobile app authorization bundle_id does not match app artifact %q", a.ArtifactID)
+		}
+	case strings.EqualFold(strings.TrimSpace(a.Platform), "ios"):
+		if targetKind != string(domain.AppTargetMobileIOS) {
+			return platform.Errorf(platform.CodeAppArtifactInvalid,
+				"mobile app authorization platform ios does not match app artifact target kind %q", targetKind)
+		}
+		if strings.TrimSpace(bundleID) == "" || a.BundleID != bundleID {
+			return platform.Errorf(platform.CodeAppArtifactInvalid,
+				"mobile app authorization bundle_id does not match app artifact %q", a.ArtifactID)
+		}
+		if strings.TrimSpace(a.PackageID) != "" && packageID != "" && a.PackageID != packageID {
+			return platform.Errorf(platform.CodeAppArtifactInvalid,
+				"mobile app authorization package_id does not match app artifact %q", a.ArtifactID)
+		}
+	default:
+		if strings.TrimSpace(a.PackageID) != "" && packageID != a.PackageID {
+			return platform.Errorf(platform.CodeAppArtifactInvalid,
+				"mobile app authorization package_id does not match app artifact %q", a.ArtifactID)
+		}
+		if strings.TrimSpace(a.BundleID) != "" && bundleID != a.BundleID {
+			return platform.Errorf(platform.CodeAppArtifactInvalid,
+				"mobile app authorization bundle_id does not match app artifact %q", a.ArtifactID)
+		}
+	}
+	return nil
+}
+
 func scanREAAnalysis(sc scanner) (domain.REAAnalysis, error) {
 	var a domain.REAAnalysis
 	var targetKind, status, evidenceIDsJSON, limitationsJSON string
@@ -784,6 +849,9 @@ func (s *Store) CreateMobileAppAuthorization(ctx context.Context, a domain.Mobil
 	}
 	return s.WithImmediateTx(ctx, func(conn *sql.Conn) error {
 		if err := v4RequireValidatedAppArtifact(ctx, conn, a.EngagementID, a.ArtifactID); err != nil {
+			return err
+		}
+		if err := v4RequireConsistentMobileAppAuthorization(ctx, conn, a); err != nil {
 			return err
 		}
 		_, err := conn.ExecContext(ctx, `INSERT INTO mobile_app_authorizations (`+mobileAppAuthorizationCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,

@@ -50,6 +50,7 @@ RUN set -eu; \
       ca-certificates=20250419~deb12u2 \
       curl=7.88.1-10+deb12u15 \
       unzip=6.0-28+deb12u1 \
+      adb=1:29.0.6-28 \
       openjdk-17-jre-headless=17.0.21.1+2-1~deb12u1; \
     rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/*
 
@@ -146,6 +147,13 @@ export PWNIX_MOBILE_SKU="$sku"
 export TEST_SKU="$sku"
 export PWNIX_MOBILE_DEEPLINK="$deeplink"
 export ANDROID_SERIAL="$serial"
+endpoint="${PWNIX_ADB_ENDPOINT:-${PWNIX_MOBILE_DEVICE_ENDPOINT:-}}"
+if [ -n "$endpoint" ]; then
+  case "$endpoint" in
+    *[!A-Za-z0-9._:-]*|*..*) echo "pwnix-ui-flow: invalid endpoint" >&2; exit 64 ;;
+  esac
+  timeout 10 adb connect "$endpoint" >/dev/null 2>&1 || { echo "pwnix-ui-flow: adb connect failed or timed out" >&2; exit 75; }
+fi
 exec /opt/maestro/bin/maestro --device "$serial" test "$flow_file"
 SH
     chmod 0755 /opt/rt-mobile/bin/pwnix-ui-flow; \
@@ -162,6 +170,7 @@ RUN set -eu; \
     node --version; \
     appium --version; \
     maestro --version; \
+    adb version; \
     test -x /opt/rt-mobile/bin/pwnix-ui-flow; \
     test -f /opt/rt-mobile/flows/login-smoke.yaml
 

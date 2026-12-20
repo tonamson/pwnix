@@ -33,13 +33,27 @@ const (
 )
 
 const (
-	// ADBBinary is the pinned Android platform-tools adb path in the lazy
-	// pwnix-android-tools:local image.
-	ADBBinary = "/opt/android/platform-tools/adb"
+	// ADBBinary is the fixed pwnix-adb wrapper path baked into the lazy
+	// pwnix-android-tools:local image. It connects the validated authorized
+	// device endpoint with a bounded timeout before executing fixed adb argv.
+	ADBBinary = "/opt/rt-mobile/bin/pwnix-adb"
+	// ADBPlatformBinary is the pinned Android platform-tools adb binary inside
+	// the lazy pwnix-android-tools:local image.
+	ADBPlatformBinary = "/opt/android/platform-tools/adb"
 
 	// RequiredApprovalClass is the V4 approval class for every Android dynamic
 	// action (adb_action, frida_action, objection_action, android_ui_action).
 	RequiredApprovalClass = "mobile_dynamic"
+
+	// ADBEndpointEnv and MobileDeviceEndpointEnv carry the validated authorized
+	// host:port device endpoint into dynamic action wrappers. They contain no
+	// secrets and are always shell-quoted, never eval'd.
+	ADBEndpointEnv          = "PWNIX_ADB_ENDPOINT"
+	MobileDeviceEndpointEnv = "PWNIX_MOBILE_DEVICE_ENDPOINT"
+	MobileDeviceSerialEnv   = "PWNIX_MOBILE_DEVICE_SERIAL"
+	MobileDevicePackageEnv  = "PWNIX_MOBILE_PACKAGE"
+	MobileDeviceHostEnv     = "PWNIX_MOBILE_DEVICE_HOST"
+	MobileDevicePortEnv     = "PWNIX_MOBILE_DEVICE_PORT"
 
 	defaultLogcatLines = 200
 	maxLogcatLines     = 2000
@@ -56,6 +70,7 @@ var (
 	androidSerialPattern  = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$`)
 	androidDevicePattern  = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$`)
 	mobileArtifactPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
+	androidEndpointHostRe = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9.-]{0,252}[A-Za-z0-9])?$`)
 	allowedAppPathPrefix  = []string{"files/", "shared_prefs/", "databases/", "cache/", "no_backup/"}
 )
 
@@ -181,18 +196,26 @@ func ValidateAndroidDeviceID(raw string) (string, error) { return validateAndroi
 // ValidateMobileArtifactID validates an artifact ID used as a mobile input.
 func ValidateMobileArtifactID(raw string) (string, error) { return validateMobileArtifactID(raw) }
 
-// ValidateAndroidDeviceEndpoint validates a device row endpoint as host:port
-// without scheme/path/query/userinfo/whitespace or shell metacharacters.
+// ValidateAndroidDeviceEndpoint validates a device row endpoint as a safe
+// host:port without scheme/path/query/userinfo/whitespace, IPv6 brackets or
+// shell metacharacters. The same restricted alphabet is enforced again inside
+// the action wrappers before the quoted value is passed to `adb connect`.
 func ValidateAndroidDeviceEndpoint(raw string) (string, error) {
 	if raw == "" || raw != strings.TrimSpace(raw) || len(raw) > maxEndpointLen {
 		return "", platform.Errorf(platform.CodeDeviceNotAuthorized, "mobile device endpoint is missing or invalid")
 	}
-	if strings.ContainsAny(raw, " \t\r\n\x00/\\?@#") {
-		return "", platform.Errorf(platform.CodeDeviceNotAuthorized, "mobile device endpoint must be host:port only")
+	if strings.ContainsAny(raw, " \t\r\n\x00/\\?@#[];$`'\"|&<>(){}") {
+		return "", platform.Errorf(platform.CodeDeviceNotAuthorized, "mobile device endpoint contains unsupported characters")
 	}
 	host, port, err := net.SplitHostPort(raw)
 	if err != nil || strings.TrimSpace(host) == "" || port == "" {
 		return "", platform.Errorf(platform.CodeDeviceNotAuthorized, "mobile device endpoint must be host:port")
+	}
+	if !androidEndpointHostRe.MatchString(host) || strings.Contains(host, "..") || strings.HasPrefix(host, "-") {
+		return "", platform.Errorf(platform.CodeDeviceNotAuthorized, "mobile device endpoint host is invalid")
+	}
+	if port == "" || strings.HasPrefix(port, "+") || strings.HasPrefix(port, "-") {
+		return "", platform.Errorf(platform.CodeDeviceNotAuthorized, "mobile device endpoint port is invalid")
 	}
 	n, err := strconv.Atoi(port)
 	if err != nil || n < 1 || n > 65535 {

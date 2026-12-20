@@ -404,7 +404,8 @@ func (e *Executor) Execute(ctx context.Context, req ExecuteRequest) (ExecuteResu
 	if err != nil {
 		return ExecuteResult{}, fmt.Errorf("%w: invalid sandbox limits for %s: %v", ErrDenied, manifest.Name, err)
 	}
-	if err := e.preflightMobileManifest(ctx, req, manifest, argsObj); err != nil {
+	mobileEnv, err := e.preflightMobileManifest(ctx, req, manifest, argsObj)
+	if err != nil {
 		return ExecuteResult{}, err
 	}
 	storedArgv := sanitizeStoredArgv(argv)
@@ -933,6 +934,16 @@ func (e *Executor) Execute(ctx context.Context, req ExecuteRequest) (ExecuteResu
 		}
 		return ExecuteResult{Invocation: failedInv}, err
 	}
+	if len(mobileEnv) > 0 {
+		if runtimeEnv == nil {
+			runtimeEnv = make(map[string]string, len(mobileEnv))
+		}
+		for key, value := range mobileEnv {
+			if _, exists := runtimeEnv[key]; !exists {
+				runtimeEnv[key] = value
+			}
+		}
+	}
 	var redactorSecrets []string
 	if prep.credential != nil {
 		redactorSecrets = append(redactorSecrets, credentialSecretValues(*prep.credential)...)
@@ -991,6 +1002,12 @@ func (e *Executor) Execute(ctx context.Context, req ExecuteRequest) (ExecuteResu
 	}
 	started := e.now()
 	result, runErr := e.Sandbox.RunTool(ctx, spec)
+	if manifest.Name == "apk_static" && runErr == nil {
+		if collectErr := validateMobileStaticCollectedFiles(argsObj, result.CollectedFiles); collectErr != nil {
+			result.CollectedFiles = nil
+			runErr = collectErr
+		}
+	}
 	duration := result.Duration
 	if duration <= 0 {
 		duration = e.now().Sub(started)
@@ -1870,7 +1887,7 @@ func (e *Executor) prepareRun(
 		}
 		prep.files = files
 	case isMobileStaticManifest(manifest.Name):
-		readOnly, err := e.prepareMobileStaticInput(ctx, manifest, argsObj)
+		readOnly, err := e.prepareMobileStaticInput(ctx, engagementID, manifest, argsObj)
 		if err != nil {
 			return nil, err
 		}
@@ -2233,6 +2250,8 @@ func mediaTypeForCollectedFile(collectPath string) string {
 		return "image/png"
 	case ".zip":
 		return "application/zip"
+	case ".gz":
+		return "application/gzip"
 	case ".xml":
 		return "application/xml"
 	case ".html", ".htm":

@@ -305,24 +305,43 @@ func TestAndroidLiveSmoke(t *testing.T) {
 		t.Skipf("PWNIX_V4_ANDROID_LIVE=1 but live Android smoke skipped: missing required env (endpoint_set=%t serial_set=%t package_set=%t)",
 			endpoint != "", serial != "", pkg != "")
 	}
-	info, err := os.Stat(ADBBinary)
-	if err != nil || info.IsDir() || info.Mode()&0o111 == 0 {
-		t.Skipf("PWNIX_V4_ANDROID_LIVE=1 but pinned adb binary %s is unavailable (stat_err=%v); live Android smoke skipped (no host PATH fallback, no fake pass)", ADBBinary, err)
+	for _, pinned := range []string{ADBPlatformBinary, ADBBinary} {
+		info, statErr := os.Stat(pinned)
+		if statErr != nil || info.IsDir() || info.Mode()&0o111 == 0 {
+			t.Skipf("PWNIX_V4_ANDROID_LIVE=1 but pinned binary %s is unavailable (stat_err=%v); live Android smoke skipped (no host PATH fallback, no fake pass)", pinned, statErr)
+		}
 	}
-	adbPath := ADBBinary
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	connect := exec.CommandContext(ctx, adbPath, "connect", endpoint)
+	connect := exec.CommandContext(ctx, ADBPlatformBinary, "connect", endpoint)
 	if out, err := connect.CombinedOutput(); err != nil {
 		t.Skipf("PWNIX_V4_ANDROID_LIVE=1 but Android endpoint %s is unavailable: %v (%s); live Android smoke skipped (no fake pass)", endpoint, err, strings.TrimSpace(string(out)))
 	}
 	argv, err := ResolveAndroidAction(ADBPackageInfo, map[string]any{"serial": serial, "package_id": pkg})
 	require.NoError(t, err)
-	argv[0] = adbPath
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
+	cmd.Env = append(os.Environ(), ADBEndpointEnv+"="+endpoint, MobileDeviceEndpointEnv+"="+endpoint)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Skipf("PWNIX_V4_ANDROID_LIVE=1 but authorized device %s package %s is unavailable: %v (%s); live Android smoke skipped (no fake pass)", serial, pkg, err, strings.TrimSpace(string(out)))
 	}
 	require.Contains(t, string(out), pkg, "adb package_info output must reference the authorized package")
+}
+
+func TestAndroidDeviceEndpointValidation(t *testing.T) {
+	valid, err := ValidateAndroidDeviceEndpoint("192.0.2.10:5555")
+	require.NoError(t, err)
+	require.Equal(t, "192.0.2.10:5555", valid)
+	valid, err = ValidateAndroidDeviceEndpoint("emulator-lab.local:5555")
+	require.NoError(t, err)
+	require.Equal(t, "emulator-lab.local:5555", valid)
+	for _, raw := range []string{
+		"", "host", "host:0", "host:65536", "host:-1", "host:5555;id", "host:5555/path",
+		"host:5555?x=1", "host:5555@user", "host:5555 $(id)", "host:5555\nid", "-host:5555",
+		"host..lab:5555", "[::1]:5555", "host:5555`id`", "host:5555|id", "host:5555&id",
+	} {
+		_, err := ValidateAndroidDeviceEndpoint(raw)
+		require.Error(t, err, "endpoint %q must be rejected", raw)
+		require.Equal(t, platform.CodeDeviceNotAuthorized, platform.Code(err), "endpoint %q", raw)
+	}
 }

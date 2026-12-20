@@ -63,7 +63,7 @@
   },
   "version": "1",
   "requires_approval": true,
-  "checksum": "sha256:bac6536558007315be4eae8440122128d78b6a5904486bc43d14d56956869284",
+  "checksum": "sha256:85e8692e2fcef150adb6b6c42efcc092196c4a3aa0ee9c24c03517c22c3bf07f",
   "license": "GPL-3.0",
   "license_note": "objection 1.12.5 GPL-3.0 internal-only (not redistributed without source compliance); in-repo fixed wrapper MIT; fixed allowlisted actions only, no arbitrary command.",
   "approval_class": "mobile_dynamic",

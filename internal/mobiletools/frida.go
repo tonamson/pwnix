@@ -18,9 +18,10 @@ const (
 	FridaIL2CPPEnum  FridaScript = "il2cpp-metadata-enum"
 	FridaAttestation FridaScript = "attestation-probe"
 
-	// FridaBinary is the pinned frida CLI entry point in the lazy
-	// pwnix-android-tools:local image.
-	FridaBinary = "/usr/local/bin/frida"
+	// FridaBinary is the fixed pwnix-frida wrapper baked into the lazy
+	// pwnix-android-tools:local image. The wrapper connects the validated
+	// authorized device endpoint with a bounded timeout before running frida.
+	FridaBinary = "/opt/rt-mobile/bin/pwnix-frida"
 	// FridaScriptMountDir is the fixed read-only input directory for the
 	// embedded script selected by allowlisted ID.
 	FridaScriptMountDir = "/work/input/frida"

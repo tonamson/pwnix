@@ -4,9 +4,9 @@
   "pack": "mobile",
   "class": "intrusive",
   "image": "pwnix-android-tools:local",
-  "binary": "/usr/local/bin/frida",
+  "binary": "/opt/rt-mobile/bin/pwnix-frida",
   "argv_prefix": [
-    "/usr/local/bin/frida"
+    "/opt/rt-mobile/bin/pwnix-frida"
   ],
   "input_schema": {
     "type": "object",
@@ -71,7 +71,7 @@
   },
   "version": "1",
   "requires_approval": true,
-  "checksum": "sha256:bac6536558007315be4eae8440122128d78b6a5904486bc43d14d56956869284",
+  "checksum": "sha256:85e8692e2fcef150adb6b6c42efcc092196c4a3aa0ee9c24c03517c22c3bf07f",
   "license": "LGPL-2.1-or-later",
   "license_note": "Frida 17.31.1 and frida-tools 14.13.2 wxWindows/LGPL-2.1-or-later; in-repo curated Frida scripts MIT, license-audited and embedded only by allowlisted ID.",
   "approval_class": "mobile_dynamic",
