@@ -590,6 +590,7 @@ export default function LabClient() {
           <Card>
             <CardHeader>
               <CardTitle as="h3">{t('settingsTitle')}</CardTitle>
+              <p className="text-sm text-muted">{t('settingsPlainIntro')}</p>
               <p className="text-xs text-muted">{t('settingsHint')}</p>
               {settings.updated_at ? (
                 <p className="text-xs text-muted">
@@ -725,8 +726,13 @@ export default function LabClient() {
           </Card>
 
           <Card>
+            <details>
+            <summary className="cursor-pointer text-sm font-medium text-text">
+              {t('advancedAvailabilitySummary')}
+            </summary>
             <CardHeader>
               <CardTitle as="h3">{t('availabilityTitle')}</CardTitle>
+              <p className="text-xs text-muted">{t('advancedAvailabilityHint')}</p>
               <p className="text-xs text-muted">{t('availabilityHint')}</p>
             </CardHeader>
             <CardContent className="space-y-5">
@@ -817,6 +823,7 @@ export default function LabClient() {
                 </section>
               ) : null}
             </CardContent>
+            </details>
           </Card>
 
           <Card>
