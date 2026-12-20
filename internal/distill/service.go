@@ -90,7 +90,14 @@ func (s *Service) AcquireCVELock(ctx context.Context, cveID string) (func(), err
 	if cveID == "" {
 		return nil, fmt.Errorf("distill: cve_id is required")
 	}
-	return s.acquireCompileLock(ctx, cveID)
+	release, err := s.acquireCompileLock(ctx, cveID)
+	if err != nil {
+		return nil, err
+	}
+	var once sync.Once
+	return func() {
+		once.Do(release)
+	}, nil
 }
 
 func (r *compileLockRegistry) acquire(ctx context.Context, key string) (func(), error) {

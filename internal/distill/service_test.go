@@ -1293,3 +1293,119 @@ func TestAcquireCVELockSharedWithCompile(t *testing.T) {
 	}
 	require.Equal(t, 1, h.gateway.callCount())
 }
+
+func TestAcquireCVELockReleaseIsIdempotent(t *testing.T) {
+	h := newCompileHarness(t)
+	ctx := context.Background()
+	release, err := h.svc.AcquireCVELock(ctx, "CVE-2025-2202")
+	require.NoError(t, err)
+	done := make(chan struct{})
+	go func() {
+		release()
+		release()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("calling the exported lock release twice must not block or deadlock")
+	}
+	// The CVE lock must be free again after the idempotent release pair.
+	again, err := h.svc.AcquireCVELock(ctx, "cve-2025-2202")
+	require.NoError(t, err)
+	again()
+}
+
+func waitForGatewayCalls(t *testing.T, gw *fakeDistillGateway, want int) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if gw.callCount() >= want {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatalf("gateway did not start call %d (got %d)", want, gw.callCount())
+}
+
+func TestAcquireCVELockSerializesPromoteAndDeleteWithCompile(t *testing.T) {
+	h := newCompileHarness(t)
+	ctx := context.Background()
+	h.seedProvider("profile-main", "active", domain.ProtocolOpenAIChat, []string{"model-a"})
+	h.seedSettings("profile-main", "model-a")
+	source := h.seedFullCVE("CVE-2025-2203")
+	h.gateway.setResult(gateResult(t, compileOutput("CVE-2025-2203", source.URL, source.ArtifactID, source.SHA256, []string{"http_probe"}), 920))
+	_, err := h.svc.Compile(ctx, "CVE-2025-2203", CompileOptions{})
+	require.NoError(t, err)
+	require.Equal(t, 1, h.gateway.callCount())
+
+	// Hold the per-CVE lock inside a slow Compile, then call PromoteTrust.
+	h.gateway.setDelay(150 * time.Millisecond)
+	h.gateway.setResult(gateResult(t, compileOutput("CVE-2025-2203", source.URL, source.ArtifactID, source.SHA256, []string{"http_probe"}), 921))
+	compileDone := make(chan error, 1)
+	go func() {
+		_, err := h.svc.Compile(ctx, "CVE-2025-2203", CompileOptions{Force: true})
+		compileDone <- err
+	}()
+	waitForGatewayCalls(t, h.gateway, 2)
+	promoteDone := make(chan error, 1)
+	go func() {
+		_, err := h.svc.PromoteTrust(ctx, "CVE-2025-2203", "verified after lock contention")
+		promoteDone <- err
+	}()
+	select {
+	case err := <-promoteDone:
+		t.Fatalf("PromoteTrust must wait for the lock held by Compile, returned early: %v", err)
+	case <-time.After(30 * time.Millisecond):
+	}
+	select {
+	case err := <-compileDone:
+		require.NoError(t, err)
+	case <-time.After(2 * time.Second):
+		t.Fatal("Compile did not finish")
+	}
+	select {
+	case err := <-promoteDone:
+		require.NoError(t, err)
+	case <-time.After(2 * time.Second):
+		t.Fatal("PromoteTrust did not finish after Compile released the shared lock")
+	}
+	require.Equal(t, 2, h.gateway.callCount())
+	doc := h.doc("CVE-2025-2203")
+	require.NotNil(t, doc)
+	require.Equal(t, 2, doc.Version)
+	require.Equal(t, domain.KnowledgeTrustVerified, doc.Trust)
+
+	// Hold the per-CVE lock inside another slow Compile, then call DeleteDoc.
+	h.gateway.setResult(gateResult(t, compileOutput("CVE-2025-2203", source.URL, source.ArtifactID, source.SHA256, []string{"http_probe"}), 922))
+	compileDone = make(chan error, 1)
+	go func() {
+		_, err := h.svc.Compile(ctx, "CVE-2025-2203", CompileOptions{Force: true})
+		compileDone <- err
+	}()
+	waitForGatewayCalls(t, h.gateway, 3)
+	deleteDone := make(chan error, 1)
+	go func() {
+		deleteDone <- h.svc.DeleteDoc(ctx, "CVE-2025-2203")
+	}()
+	select {
+	case err := <-deleteDone:
+		t.Fatalf("DeleteDoc must wait for the lock held by Compile, returned early: %v", err)
+	case <-time.After(30 * time.Millisecond):
+	}
+	select {
+	case err := <-compileDone:
+		require.NoError(t, err)
+	case <-time.After(2 * time.Second):
+		t.Fatal("Compile did not finish")
+	}
+	select {
+	case err := <-deleteDone:
+		require.NoError(t, err)
+	case <-time.After(2 * time.Second):
+		t.Fatal("DeleteDoc did not finish after Compile released the shared lock")
+	}
+	require.Equal(t, 3, h.gateway.callCount())
+	require.Nil(t, h.doc("CVE-2025-2203"))
+	require.Zero(t, h.knowledgeCount())
+}
