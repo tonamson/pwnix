@@ -58,6 +58,7 @@ func newEvidenceTestEnv(t *testing.T) *evidenceTestEnv {
 	}
 	env.base = vault.NewRedactor()
 	env.exempt = NewExemptor(env.base)
+	env.st.OperatorSecrets = env.base
 	seedEvidenceTestEngagement(t, records, "eng-1")
 	seedEvidenceTestEngagement(t, records, "eng-2")
 	return env
@@ -322,6 +323,78 @@ func TestOperatorSecretRejected(t *testing.T) {
 	require.Zero(t, accessCount)
 	require.Empty(t, evidenceBlobFiles(t, env.dir))
 	require.False(t, evidenceDBContainsRawBytes(t, env, []byte("operator-sentinel")))
+}
+
+func TestCaptureRejectsKnownOperatorSecret(t *testing.T) {
+	env := newEvidenceTestEnv(t)
+	env.base.AddSecret("operator-sentinel")
+
+	raws := [][]byte{
+		[]byte("operator-sentinel"),
+		[]byte("-----BEGIN PRIVATE KEY-----\ntarget operator-sentinel\n-----END PRIVATE KEY-----"),
+	}
+	for _, raw := range raws {
+		_, err := env.st.Capture(env.ctx, Capture{
+			EngagementID: "eng-1", ScopeRef: "brief-1", ApprovalID: "apr-1",
+			Class: domain.SecretClassTargetEvidence, Kind: domain.EvidenceKindPrivateKey, Raw: raw,
+		})
+		require.Error(t, err)
+		require.Equal(t, "operator_secret_detected", platform.Code(err))
+	}
+	list, err := env.records.ListTargetEvidence(env.ctx, "eng-1")
+	require.NoError(t, err)
+	require.Empty(t, list)
+	var accessCount int
+	require.NoError(t, env.records.DB().QueryRowContext(env.ctx, `SELECT COUNT(*) FROM evidence_access_log`).Scan(&accessCount))
+	require.Zero(t, accessCount)
+	require.Empty(t, evidenceBlobFiles(t, env.dir))
+	require.False(t, evidenceDBContainsRawBytes(t, env, []byte("operator-sentinel")))
+
+	// Target-shaped pattern keys remain allowed: only exact known operator
+	// secrets are rejected.
+	ev := mustCaptureEvidence(t, env, "eng-1", domain.SecretClassTargetEvidence, domain.EvidenceKindAuthToken, []byte("AKIAIOSFODNN7EXAMPLE"))
+	require.Equal(t, domain.SecretClassTargetEvidence, ev.SecretClass)
+
+	// The additive Base alias is honored equivalently to OperatorSecrets.
+	alias := &Store{Records: env.records, Sealer: env.sealer, Dir: env.dir, Now: env.st.Now, Base: env.base}
+	_, err = alias.Capture(env.ctx, Capture{
+		EngagementID: "eng-1", ScopeRef: "brief-1", ApprovalID: "apr-1",
+		Class: domain.SecretClassTargetEvidence, Kind: domain.EvidenceKindPrivateKey,
+		Raw: []byte("prefix operator-sentinel suffix"),
+	})
+	require.Error(t, err)
+	require.Equal(t, "operator_secret_detected", platform.Code(err))
+}
+
+type testCaptureBinder struct {
+	called bool
+	err    error
+}
+
+func (b *testCaptureBinder) ValidateCaptureBinding(_ context.Context, _ Capture) error {
+	b.called = true
+	return b.err
+}
+
+func TestCaptureBinderHook(t *testing.T) {
+	env := newEvidenceTestEnv(t)
+	binder := &testCaptureBinder{err: platform.Errorf(platform.CodeTargetEvidenceScopeDenied, "approval not approved")}
+	env.st.Binder = binder
+	_, err := env.st.Capture(env.ctx, Capture{
+		EngagementID: "eng-1", ScopeRef: "brief-1", ApprovalID: "apr-1",
+		Class: domain.SecretClassTargetEvidence, Kind: domain.EvidenceKindFlag, Raw: []byte("binder-proof"),
+	})
+	require.Error(t, err)
+	require.Equal(t, "target_evidence_scope_denied", platform.Code(err))
+	require.True(t, binder.called)
+	require.Empty(t, evidenceBlobFiles(t, env.dir))
+	list, err := env.records.ListTargetEvidence(env.ctx, "eng-1")
+	require.NoError(t, err)
+	require.Empty(t, list)
+
+	binder.err = nil
+	ev := mustCaptureEvidence(t, env, "eng-1", domain.SecretClassTargetEvidence, domain.EvidenceKindFlag, []byte("binder-proof-ok"))
+	require.NotEmpty(t, ev.ID)
 }
 
 func TestTargetShapedKeyAllowed(t *testing.T) {
@@ -609,4 +682,265 @@ func TestStoreCaptureFailClosedConfig(t *testing.T) {
 	list, err := env.records.ListTargetEvidence(env.ctx, "eng-1")
 	require.NoError(t, err)
 	require.Empty(t, list)
+}
+
+func TestCaptureBlobSymlinkOutsideDirRejected(t *testing.T) {
+	env := newEvidenceTestEnv(t)
+	outside := t.TempDir()
+	require.NoError(t, os.MkdirAll(env.dir, 0o700))
+	require.NoError(t, os.Symlink(outside, filepath.Join(env.dir, "blobs")))
+
+	_, err := env.st.Capture(env.ctx, Capture{
+		EngagementID: "eng-1", ScopeRef: "brief-1", ApprovalID: "apr-1",
+		Class: domain.SecretClassTargetEvidence, Kind: domain.EvidenceKindFlag,
+		Raw: []byte("target-proof-symlink-check"),
+	})
+	require.Error(t, err)
+	require.Equal(t, "target_evidence_unauthorized", platform.Code(err))
+	entries, err := os.ReadDir(outside)
+	require.NoError(t, err)
+	require.Empty(t, entries, "nothing may be written outside Dir through the blobs symlink")
+	list, err := env.records.ListTargetEvidence(env.ctx, "eng-1")
+	require.NoError(t, err)
+	require.Empty(t, list)
+	var accessCount int
+	require.NoError(t, env.records.DB().QueryRowContext(env.ctx, `SELECT COUNT(*) FROM evidence_access_log`).Scan(&accessCount))
+	require.Zero(t, accessCount)
+}
+
+func TestSymlinkBlobOutsideDirReadAndPurgeRejected(t *testing.T) {
+	env := newEvidenceTestEnv(t)
+	raw := []byte("-----BEGIN PRIVATE KEY-----\nsymlink-read-purge-proof\n-----END PRIVATE KEY-----")
+	ev := mustCaptureEvidence(t, env, "eng-1", domain.SecretClassTargetEvidence, domain.EvidenceKindPrivateKey, raw)
+	blobPath, err := resolveBlobPath(env.dir, ev.StorageRef)
+	require.NoError(t, err)
+	outsidePath := filepath.Join(t.TempDir(), "outside.blob")
+	require.NoError(t, os.Rename(blobPath, outsidePath))
+	require.NoError(t, os.Symlink(outsidePath, blobPath))
+
+	rc, _, err := env.st.OpenRaw(env.ctx, ev.ID, "operator-1")
+	require.Nil(t, rc)
+	require.Error(t, err)
+	require.Equal(t, "target_evidence_unauthorized", platform.Code(err))
+
+	require.NoError(t, env.st.TransitionCustody(env.ctx, ev.ID, "verifier-1", domain.CustodyVerified))
+	require.NoError(t, env.st.TransitionCustody(env.ctx, ev.ID, "operator-1", domain.CustodyReportIncluded))
+	require.NoError(t, env.st.TransitionCustody(env.ctx, ev.ID, "operator-1", domain.CustodyRetained))
+	err = env.st.Purge(env.ctx, ev.ID, "operator-1")
+	require.Error(t, err)
+	require.Equal(t, "target_evidence_unauthorized", platform.Code(err))
+	got, err := env.records.GetTargetEvidence(env.ctx, ev.ID)
+	require.NoError(t, err)
+	require.Equal(t, domain.CustodyRetained, got.Custody)
+	_, err = os.Stat(outsidePath)
+	require.NoError(t, err, "outside blob must not be deleted through symlink")
+}
+
+func TestOpenRawRejectsKeyVersionMismatch(t *testing.T) {
+	env := newEvidenceTestEnv(t)
+	raw := []byte("-----BEGIN PRIVATE KEY-----\nkey-version-proof\n-----END PRIVATE KEY-----")
+	ev := mustCaptureEvidence(t, env, "eng-1", domain.SecretClassTargetEvidence, domain.EvidenceKindPrivateKey, raw)
+	_, err := env.records.DB().ExecContext(env.ctx, `UPDATE target_evidence SET key_version=? WHERE id=?`, "kv-mismatch", ev.ID)
+	require.NoError(t, err)
+	rc, _, err := env.st.OpenRaw(env.ctx, ev.ID, "operator-1")
+	require.Nil(t, rc)
+	require.Error(t, err)
+	require.Equal(t, "target_evidence_missing", platform.Code(err))
+}
+
+func TestCaptureAuditFailureRollsBackRowAndBlob(t *testing.T) {
+	env := newEvidenceTestEnv(t)
+	_, err := env.records.DB().ExecContext(env.ctx, `CREATE TRIGGER inject_fail_capture_audit
+		BEFORE INSERT ON evidence_access_log WHEN NEW.action = 'capture'
+		BEGIN SELECT RAISE(ABORT, 'injected capture audit failure'); END`)
+	require.NoError(t, err)
+
+	_, err = env.st.Capture(env.ctx, Capture{
+		EngagementID: "eng-1", ScopeRef: "brief-1", ApprovalID: "apr-1",
+		Class: domain.SecretClassTargetEvidence, Kind: domain.EvidenceKindFlag, Raw: []byte("capture-audit-rollback-proof"),
+	})
+	require.Error(t, err)
+	list, err := env.records.ListTargetEvidence(env.ctx, "eng-1")
+	require.NoError(t, err)
+	require.Empty(t, list)
+	var accessCount int
+	require.NoError(t, env.records.DB().QueryRowContext(env.ctx, `SELECT COUNT(*) FROM evidence_access_log`).Scan(&accessCount))
+	require.Zero(t, accessCount)
+	require.Empty(t, evidenceBlobFiles(t, env.dir))
+
+	_, err = env.records.DB().ExecContext(env.ctx, `DROP TRIGGER inject_fail_capture_audit`)
+	require.NoError(t, err)
+	ev := mustCaptureEvidence(t, env, "eng-1", domain.SecretClassTargetEvidence, domain.EvidenceKindFlag, []byte("capture-audit-retry-proof"))
+	require.NotEmpty(t, ev.ID)
+}
+
+func TestCustodyTransitionAuditFailureRollsBack(t *testing.T) {
+	env := newEvidenceTestEnv(t)
+	ev := mustCaptureEvidence(t, env, "eng-1", domain.SecretClassTargetEvidence, domain.EvidenceKindFlag, []byte("custody-tx-proof"))
+	_, err := env.records.DB().ExecContext(env.ctx, `CREATE TRIGGER inject_fail_verify_audit
+		BEFORE INSERT ON evidence_access_log WHEN NEW.action = 'verify'
+		BEGIN SELECT RAISE(ABORT, 'injected verify audit failure'); END`)
+	require.NoError(t, err)
+
+	err = env.st.TransitionCustody(env.ctx, ev.ID, "verifier-1", domain.CustodyVerified)
+	require.Error(t, err)
+	got, err := env.records.GetTargetEvidence(env.ctx, ev.ID)
+	require.NoError(t, err)
+	require.Equal(t, domain.CustodyCaptured, got.Custody, "custody transition must roll back with failed audit")
+	logs, err := env.records.ListEvidenceAccessLog(env.ctx, ev.ID)
+	require.NoError(t, err)
+	require.Len(t, logs, 1)
+	require.Equal(t, domain.EvidenceAccessCapture, logs[0].Action)
+
+	_, err = env.records.DB().ExecContext(env.ctx, `DROP TRIGGER inject_fail_verify_audit`)
+	require.NoError(t, err)
+	require.NoError(t, env.st.TransitionCustody(env.ctx, ev.ID, "verifier-1", domain.CustodyVerified))
+	got, err = env.records.GetTargetEvidence(env.ctx, ev.ID)
+	require.NoError(t, err)
+	require.Equal(t, domain.CustodyVerified, got.Custody)
+	logs, err = env.records.ListEvidenceAccessLog(env.ctx, ev.ID)
+	require.NoError(t, err)
+	require.Len(t, logs, 2)
+	require.Equal(t, domain.EvidenceAccessVerify, logs[1].Action)
+	require.Equal(t, "verifier-1", logs[1].Actor)
+}
+
+func TestPurgeAuditFailureRollsBackStateAndKeepsBlob(t *testing.T) {
+	env := newEvidenceTestEnv(t)
+	raw := []byte("-----BEGIN PRIVATE KEY-----\npurge-audit-rollback-proof\n-----END PRIVATE KEY-----")
+	ev := mustCaptureEvidence(t, env, "eng-1", domain.SecretClassTargetEvidence, domain.EvidenceKindPrivateKey, raw)
+	require.NoError(t, env.st.TransitionCustody(env.ctx, ev.ID, "verifier-1", domain.CustodyVerified))
+	require.NoError(t, env.st.TransitionCustody(env.ctx, ev.ID, "operator-1", domain.CustodyReportIncluded))
+	require.NoError(t, env.st.TransitionCustody(env.ctx, ev.ID, "operator-1", domain.CustodyRetained))
+	blobPath, err := resolveBlobPath(env.dir, ev.StorageRef)
+	require.NoError(t, err)
+	_, err = os.Stat(blobPath)
+	require.NoError(t, err)
+
+	_, err = env.records.DB().ExecContext(env.ctx, `CREATE TRIGGER inject_fail_purge_audit
+		BEFORE INSERT ON evidence_access_log WHEN NEW.action = 'purge'
+		BEGIN SELECT RAISE(ABORT, 'injected purge audit failure'); END`)
+	require.NoError(t, err)
+
+	err = env.st.Purge(env.ctx, ev.ID, "operator-1")
+	require.Error(t, err)
+	got, err := env.records.GetTargetEvidence(env.ctx, ev.ID)
+	require.NoError(t, err)
+	require.Equal(t, domain.CustodyRetained, got.Custody)
+	require.Equal(t, ev.StorageRef, got.StorageRef)
+	require.NotEmpty(t, got.KeyVersion)
+	_, err = os.Stat(blobPath)
+	require.NoError(t, err, "blob must remain when purge audit fails")
+	rc, _, err := env.st.OpenRaw(env.ctx, ev.ID, "operator-1")
+	require.NoError(t, err)
+	gotRaw, readErr := io.ReadAll(rc)
+	require.NoError(t, rc.Close())
+	require.NoError(t, readErr)
+	require.Equal(t, raw, gotRaw)
+	logs, err := env.records.ListEvidenceAccessLog(env.ctx, ev.ID)
+	require.NoError(t, err)
+	for _, entry := range logs {
+		require.NotEqual(t, domain.EvidenceAccessPurge, entry.Action)
+	}
+
+	_, err = env.records.DB().ExecContext(env.ctx, `DROP TRIGGER inject_fail_purge_audit`)
+	require.NoError(t, err)
+	require.NoError(t, env.st.Purge(env.ctx, ev.ID, "operator-1"))
+	got, err = env.records.GetTargetEvidence(env.ctx, ev.ID)
+	require.NoError(t, err)
+	require.Equal(t, domain.CustodyPurged, got.Custody)
+	require.Empty(t, got.StorageRef)
+	require.Empty(t, got.KeyVersion)
+	_, err = os.Stat(blobPath)
+	require.True(t, os.IsNotExist(err))
+	logs, err = env.records.ListEvidenceAccessLog(env.ctx, ev.ID)
+	require.NoError(t, err)
+	var purgeActor string
+	for _, entry := range logs {
+		if entry.Action == domain.EvidenceAccessPurge {
+			purgeActor = entry.Actor
+		}
+	}
+	require.Equal(t, "operator-1", purgeActor)
+}
+
+func TestPurgeBlobDeletionFailureRecoverable(t *testing.T) {
+	env := newEvidenceTestEnv(t)
+	raw := []byte("-----BEGIN PRIVATE KEY-----\npurge-blob-failure-proof\n-----END PRIVATE KEY-----")
+	ev := mustCaptureEvidence(t, env, "eng-1", domain.SecretClassTargetEvidence, domain.EvidenceKindPrivateKey, raw)
+	require.NoError(t, env.st.TransitionCustody(env.ctx, ev.ID, "verifier-1", domain.CustodyVerified))
+	require.NoError(t, env.st.TransitionCustody(env.ctx, ev.ID, "operator-1", domain.CustodyReportIncluded))
+	require.NoError(t, env.st.TransitionCustody(env.ctx, ev.ID, "operator-1", domain.CustodyRetained))
+	blobPath, err := resolveBlobPath(env.dir, ev.StorageRef)
+	require.NoError(t, err)
+	backupPath := blobPath + ".backup"
+	require.NoError(t, os.Rename(blobPath, backupPath))
+	require.NoError(t, os.Mkdir(blobPath, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(blobPath, "child"), []byte("x"), 0o600))
+	t.Cleanup(func() {
+		_ = os.RemoveAll(blobPath)
+		_ = os.Rename(backupPath, blobPath)
+	})
+
+	err = env.st.Purge(env.ctx, ev.ID, "operator-1")
+	require.Error(t, err)
+	require.Equal(t, "target_evidence_purge_refused", platform.Code(err))
+	got, err := env.records.GetTargetEvidence(env.ctx, ev.ID)
+	require.NoError(t, err)
+	require.Equal(t, domain.CustodyRetained, got.Custody)
+	require.Equal(t, ev.StorageRef, got.StorageRef)
+	require.NotEmpty(t, got.KeyVersion)
+	logs, err := env.records.ListEvidenceAccessLog(env.ctx, ev.ID)
+	require.NoError(t, err)
+	for _, entry := range logs {
+		require.NotEqual(t, domain.EvidenceAccessPurge, entry.Action)
+	}
+
+	require.NoError(t, os.RemoveAll(blobPath))
+	require.NoError(t, os.Rename(backupPath, blobPath))
+	require.NoError(t, env.st.Purge(env.ctx, ev.ID, "operator-1"))
+	got, err = env.records.GetTargetEvidence(env.ctx, ev.ID)
+	require.NoError(t, err)
+	require.Equal(t, domain.CustodyPurged, got.Custody)
+	_, err = os.Stat(blobPath)
+	require.True(t, os.IsNotExist(err))
+	logs, err = env.records.ListEvidenceAccessLog(env.ctx, ev.ID)
+	require.NoError(t, err)
+	var foundPurge bool
+	for _, entry := range logs {
+		if entry.Action == domain.EvidenceAccessPurge {
+			foundPurge = true
+		}
+	}
+	require.True(t, foundPurge)
+}
+
+func TestPurgeRemovesConfiguredExemption(t *testing.T) {
+	env := newEvidenceTestEnv(t)
+	raw := []byte("-----BEGIN PRIVATE KEY-----\npurge-exempt-proof\n-----END PRIVATE KEY-----")
+	ev := mustCaptureEvidence(t, env, "eng-1", domain.SecretClassTargetEvidence, domain.EvidenceKindPrivateKey, raw)
+	ex := NewExemptor(vault.NewRedactor())
+	require.NoError(t, ex.AddScoped("eng-1", ev.ID, raw))
+	env.st.Exempt = ex
+	require.NoError(t, env.st.TransitionCustody(env.ctx, ev.ID, "verifier-1", domain.CustodyVerified))
+	require.NoError(t, env.st.TransitionCustody(env.ctx, ev.ID, "operator-1", domain.CustodyReportIncluded))
+	require.NoError(t, env.st.TransitionCustody(env.ctx, ev.ID, "operator-1", domain.CustodyRetained))
+	require.NoError(t, env.st.Purge(env.ctx, ev.ID, "operator-1"))
+	require.False(t, ex.Has("eng-1", ev.ID))
+	require.NotContains(t, ex.RedactExcept("eng-1", string(raw)), "purge-exempt-proof")
+
+	// Without Store.Exempt, the caller is responsible for calling Remove on its
+	// external exemptor after purge; Remove fails closed to redaction.
+	env.st.Exempt = nil
+	ev2 := mustCaptureEvidence(t, env, "eng-1", domain.SecretClassTargetEvidence, domain.EvidenceKindPrivateKey, []byte("-----BEGIN PRIVATE KEY-----\nexternal-exempt-proof\n-----END PRIVATE KEY-----"))
+	ex2 := NewExemptor(vault.NewRedactor())
+	require.NoError(t, ex2.AddScoped("eng-1", ev2.ID, []byte("-----BEGIN PRIVATE KEY-----\nexternal-exempt-proof\n-----END PRIVATE KEY-----")))
+	require.NoError(t, env.st.TransitionCustody(env.ctx, ev2.ID, "verifier-1", domain.CustodyVerified))
+	require.NoError(t, env.st.TransitionCustody(env.ctx, ev2.ID, "operator-1", domain.CustodyReportIncluded))
+	require.NoError(t, env.st.TransitionCustody(env.ctx, ev2.ID, "operator-1", domain.CustodyRetained))
+	require.NoError(t, env.st.Purge(env.ctx, ev2.ID, "operator-1"))
+	require.True(t, ex2.Has("eng-1", ev2.ID))
+	ex2.Remove(ev2.ID)
+	require.False(t, ex2.Has("eng-1", ev2.ID))
+	require.NotContains(t, ex2.RedactExcept("eng-1", "-----BEGIN PRIVATE KEY-----\nexternal-exempt-proof\n-----END PRIVATE KEY-----"), "external-exempt-proof")
 }

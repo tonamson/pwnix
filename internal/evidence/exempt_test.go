@@ -91,6 +91,59 @@ func TestExemptorRemoveAndWildcardRejected(t *testing.T) {
 	ex.Remove("unknown-id")
 }
 
+func TestExemptorNilRedactorFailsClosed(t *testing.T) {
+	ex := NewExemptor(nil)
+	err := ex.AddScoped("eng-1", "ev-1", []byte("target-proof"))
+	require.Error(t, err)
+	require.Equal(t, "target_evidence_redaction_failed", platform.Code(err))
+	require.Equal(t, vault.RedactionMarker, ex.RedactExcept("eng-1", "operator-sentinel target-proof"))
+	var zero ScopedExemptor
+	require.Equal(t, vault.RedactionMarker, zero.RedactExcept("eng-1", "target-proof"))
+}
+
+func TestExemptorForbiddenBaseMutationNoRemnant(t *testing.T) {
+	base := vault.NewRedactor()
+	base.AddSecret("operator-sentinel")
+	ex := NewExemptor(base)
+	targetProof := []byte("-----BEGIN PRIVATE KEY-----\ntarget-proof-preserved\n-----END PRIVATE KEY-----")
+	foreignRaw := []byte("prefix operator-sentinel DB_PASSWORD=supersecretvalue PRIVATE_KEY=leaked-tail")
+	removedRaw := []byte("removed operator-sentinel PRIVATE_KEY=leaked-removed-tail")
+	require.NoError(t, ex.AddScoped("eng-1", "ev-target", targetProof))
+	require.NoError(t, ex.AddScoped("eng-2", "ev-foreign", foreignRaw))
+	require.NoError(t, ex.AddScoped("eng-1", "ev-removed", removedRaw))
+	ex.Remove("ev-removed")
+
+	report := ex.RedactExcept("eng-1",
+		"summary operator-sentinel "+string(targetProof)+" foreign "+string(foreignRaw)+" removed "+string(removedRaw)+" end")
+	require.NotContains(t, report, "operator-sentinel")
+	require.NotContains(t, report, "leaked-tail")
+	require.NotContains(t, report, "leaked-removed-tail")
+	require.NotContains(t, report, "supersecretvalue")
+	require.NotContains(t, report, "DB_PASSWORD")
+	require.NotContains(t, report, "PRIVATE_KEY")
+	require.Contains(t, report, string(targetProof))
+	require.Contains(t, report, vault.RedactionMarker)
+}
+
+func TestExemptorDoesNotPreserveOperatorSentinel(t *testing.T) {
+	base := vault.NewRedactor()
+	base.AddSecret("operator-sentinel")
+	ex := NewExemptor(base)
+	badRaw := []byte("target prefix operator-sentinel DB_PASSWORD=should-not-survive")
+	require.NoError(t, ex.AddScoped("eng-1", "ev-bad", badRaw))
+	report := ex.RedactExcept("eng-1", "report "+string(badRaw)+" tail")
+	require.NotContains(t, report, "operator-sentinel")
+	require.NotContains(t, report, "should-not-survive")
+	require.Contains(t, report, vault.RedactionMarker)
+
+	// A target-shaped key unrelated to the exact operator sentinel still
+	// survives when registered for the same engagement.
+	aws := []byte("AKIAIOSFODNN7EXAMPLE")
+	require.NoError(t, ex.AddScoped("eng-1", "ev-aws", aws))
+	report = ex.RedactExcept("eng-1", "proof "+string(aws))
+	require.Contains(t, report, string(aws))
+}
+
 func TestExemptorConcurrentSafe(t *testing.T) {
 	base := vault.NewRedactor()
 	base.AddSecret("operator-sentinel")

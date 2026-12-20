@@ -72,6 +72,31 @@ func TestAppendixRedactsOperatorSecrets(t *testing.T) {
 	require.Contains(t, out, vault.RedactionMarker)
 }
 
+func TestAppendixRejectsOperatorSentinelInCapturedRaw(t *testing.T) {
+	env := newEvidenceTestEnv(t)
+	// Simulate a crafted/legacy capture written without operator-secret
+	// detection at capture time.
+	env.st.OperatorSecrets = nil
+	raw := []byte("-----BEGIN PRIVATE KEY-----\nprefix operator-sentinel suffix\n-----END PRIVATE KEY-----")
+	ev := mustCaptureEvidence(t, env, "eng-1", domain.SecretClassTargetEvidence, domain.EvidenceKindPrivateKey, raw)
+
+	base := vault.NewRedactor()
+	base.AddSecret("operator-sentinel")
+	ex := NewExemptor(base)
+	out, err := (&AppendixSource{Reader: env.st, Exempt: ex, Base: base}).Build(env.ctx, "eng-1", []string{ev.ID})
+	require.Error(t, err)
+	require.Equal(t, "operator_secret_detected", platform.Code(err))
+	require.Empty(t, out)
+	require.False(t, ex.Has("eng-1", ev.ID))
+
+	// Even if someone pre-registers the unsafe raw value, RedactExcept must
+	// not preserve the operator sentinel.
+	badEx := NewExemptor(base)
+	require.NoError(t, badEx.AddScoped("eng-1", "ev-bad", raw))
+	report := badEx.RedactExcept("eng-1", "report "+string(raw)+" end")
+	require.NotContains(t, report, "operator-sentinel")
+}
+
 func TestAppendixRejectsBadBindingsAndFailClosed(t *testing.T) {
 	env := newEvidenceTestEnv(t)
 	pem := []byte("-----BEGIN PRIVATE KEY-----\nreject-test-proof\n-----END PRIVATE KEY-----")

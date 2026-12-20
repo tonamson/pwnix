@@ -133,6 +133,85 @@ func (r *Redactor) MaskSecret(secret string) string {
 	return "****"
 }
 
+// exactSecrets returns a snapshot of the exact secrets registered via
+// AddSecret. Pattern shapes are not included.
+func (r *Redactor) exactSecrets() []string {
+	if r == nil {
+		return nil
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return append([]string(nil), r.ordered...)
+}
+
+// ContainsExactSecret reports whether s contains any exact secret registered
+// via AddSecret. Default/secret-shaped patterns alone do not count as exact
+// operator secrets; callers use this to distinguish known operator values from
+// authorized target-shaped keys.
+func (r *Redactor) ContainsExactSecret(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, secret := range r.exactSecrets() {
+		if secret != "" && strings.Contains(s, secret) {
+			return true
+		}
+	}
+	return false
+}
+
+// ExactSecretSpans returns merged, sorted byte intervals of exact secrets
+// registered via AddSecret that occur in s. It does not mutate the redactor
+// and never returns pattern-only matches.
+func (r *Redactor) ExactSecretSpans(s string) [][2]int {
+	if s == "" {
+		return nil
+	}
+	secrets := r.exactSecrets()
+	if len(secrets) == 0 {
+		return nil
+	}
+	type span struct{ start, end int }
+	spans := make([]span, 0, 8)
+	for _, secret := range secrets {
+		if secret == "" {
+			continue
+		}
+		for offset := 0; offset < len(s); {
+			i := strings.Index(s[offset:], secret)
+			if i < 0 {
+				break
+			}
+			start := offset + i
+			spans = append(spans, span{start: start, end: start + len(secret)})
+			offset = start + 1
+		}
+	}
+	if len(spans) == 0 {
+		return nil
+	}
+	sort.Slice(spans, func(i, j int) bool {
+		if spans[i].start != spans[j].start {
+			return spans[i].start < spans[j].start
+		}
+		return spans[i].end > spans[j].end
+	})
+	merged := make([][2]int, 0, len(spans))
+	cur := spans[0]
+	for _, next := range spans[1:] {
+		if next.start <= cur.end {
+			if next.end > cur.end {
+				cur.end = next.end
+			}
+			continue
+		}
+		merged = append(merged, [2]int{cur.start, cur.end})
+		cur = next
+	}
+	merged = append(merged, [2]int{cur.start, cur.end})
+	return merged
+}
+
 // redactChunk finds every exact-secret and pattern span, merges overlaps
 // (longest wins) and rewrites the chunk in one pass.
 func (r *Redactor) redactChunk(s string) string {

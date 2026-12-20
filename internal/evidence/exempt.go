@@ -42,12 +42,16 @@ type ScopedExemptor struct {
 	retired []scopedExemption
 }
 
-// NewExemptor constructs a ScopedExemptor. When a base redactor is supplied
-// it is used unchanged (never mutated); otherwise a default redactor with the
-// standard secret patterns is created.
+// NewExemptor constructs a ScopedExemptor. When no base redactor argument is
+// supplied a default redactor with the standard secret patterns is created;
+// when an explicit nil base redactor is supplied the exemptor fails closed
+// (AddScoped rejects and RedactExcept redacts all non-empty text). A supplied
+// non-nil base redactor is used unchanged (never mutated).
 func NewExemptor(bases ...*vault.Redactor) *ScopedExemptor {
-	base := vault.NewRedactor()
-	if len(bases) > 0 && bases[0] != nil {
+	var base *vault.Redactor
+	if len(bases) == 0 {
+		base = vault.NewRedactor()
+	} else {
 		base = bases[0]
 	}
 	return &ScopedExemptor{base: base, entries: map[string]scopedExemption{}}
@@ -77,8 +81,8 @@ func validateScopeID(name, value string) error {
 // AddScoped registers an exact raw target evidence value for one engagement
 // and evidence ID. Empty or wildcard scopes and empty raw values are rejected.
 func (e *ScopedExemptor) AddScoped(engagementID, evidenceID string, raw []byte) error {
-	if e == nil {
-		return platform.Errorf(platform.CodeTargetEvidenceRedactionFailed, "evidence exemptor is not configured")
+	if e == nil || e.base == nil {
+		return platform.Errorf(platform.CodeTargetEvidenceRedactionFailed, "evidence exemptor base redactor is not configured")
 	}
 	if err := validateScopeID("engagement_id", engagementID); err != nil {
 		return err
@@ -244,32 +248,62 @@ func redactNonExemptSegment(segment string, base *vault.Redactor, forbidden []st
 	if segment == "" {
 		return ""
 	}
-	// Base redaction for operator sentinels and secret-shaped assignments runs
-	// first; forced redaction of foreign/removed values then runs while
-	// protecting any markers base emitted.
-	redacted := base.RedactString(segment)
-	if len(forbidden) == 0 {
-		return redacted
+	// Forced redaction runs on the ORIGINAL segment before base redaction so
+	// base-mutated foreign/removed values cannot leave unredacted remnants.
+	// The base redactor then runs over the forced output; its marker protection
+	// keeps already-redacted spans intact while exact operator secrets and
+	// secret-shaped assignments are redacted.
+	forced := segment
+	if len(forbidden) > 0 {
+		forced = forceRedactWithMarkers(segment, forbidden)
 	}
-	return forceRedactWithMarkers(redacted, forbidden)
+	return base.RedactString(forced)
 }
 
-// RedactExcept redacts text using the base redactor, preserves exact raw
-// target evidence values captured for engagementID, and actively redacts
-// values belonging to other engagements or whose exemption was removed.
+func spansOverlap(a, b byteSpan) bool {
+	return a.start < b.end && b.start < a.end
+}
+
+func filterExemptSpans(exempt, forbidden []byteSpan, exactSpans [][2]int) []byteSpan {
+	if len(exempt) == 0 {
+		return nil
+	}
+	blocked := make([]byteSpan, 0, len(forbidden)+len(exactSpans))
+	blocked = append(blocked, forbidden...)
+	for _, sp := range exactSpans {
+		blocked = append(blocked, byteSpan{start: sp[0], end: sp[1]})
+	}
+	out := make([]byteSpan, 0, len(exempt))
+	for _, sp := range exempt {
+		blockedByOperator := false
+		for _, b := range blocked {
+			if spansOverlap(sp, b) {
+				blockedByOperator = true
+				break
+			}
+		}
+		if !blockedByOperator {
+			out = append(out, sp)
+		}
+	}
+	return out
+}
+
+// RedactExcept redacts text for the base redactor, preserves exact raw target
+// evidence values captured for engagementID, and actively redacts values
+// belonging to other engagements, removed exemptions, or values containing a
+// known exact operator secret. Operator exact-secret spans win over exemption
+// spans; foreign/removed forbidden spans are computed on the original text
+// before base mutation so partial base redaction cannot leak remnants.
 func (e *ScopedExemptor) RedactExcept(engagementID, text string) string {
 	if text == "" {
 		return ""
 	}
-	var base *vault.Redactor
-	if e != nil && e.base != nil {
-		base = e.base
-	} else {
-		base = vault.NewRedactor()
+	if e == nil || e.base == nil {
+		// Missing redactor fails closed: emit only the marker, never input.
+		return vault.RedactionMarker
 	}
-	if e == nil {
-		return base.RedactString(text)
-	}
+	base := e.base
 	var active []scopedExemption
 	e.mu.RLock()
 	for _, entry := range e.entries {
@@ -280,14 +314,25 @@ func (e *ScopedExemptor) RedactExcept(engagementID, text string) string {
 
 	scopeValid := validateScopeID("engagement_id", engagementID) == nil
 	exemptSet := map[string]struct{}{}
+	unsafeSet := map[string]struct{}{}
 	if scopeValid {
 		for _, entry := range active {
-			if entry.engagementID == engagementID && entry.raw != "" {
-				exemptSet[entry.raw] = struct{}{}
+			if entry.engagementID != engagementID || entry.raw == "" {
+				continue
 			}
+			if base.ContainsExactSecret(entry.raw) {
+				// Never preserve an exemption value containing a known exact
+				// operator secret; force-redact the whole value fail-closed.
+				unsafeSet[entry.raw] = struct{}{}
+				continue
+			}
+			exemptSet[entry.raw] = struct{}{}
 		}
 	}
 	forbiddenSet := map[string]struct{}{}
+	for raw := range unsafeSet {
+		forbiddenSet[raw] = struct{}{}
+	}
 	for _, entry := range active {
 		if entry.engagementID != engagementID && entry.raw != "" {
 			if _, exempt := exemptSet[entry.raw]; !exempt {
@@ -308,6 +353,10 @@ func (e *ScopedExemptor) RedactExcept(engagementID, text string) string {
 	exemptValues := copySortedLongestFirst(exemptSet)
 	forbiddenValues := copySortedLongestFirst(forbiddenSet)
 	exemptSpans := findMergedSpans(text, exemptValues)
+	if len(exemptSpans) > 0 {
+		forbiddenSpans := findMergedSpans(text, forbiddenValues)
+		exemptSpans = filterExemptSpans(exemptSpans, forbiddenSpans, base.ExactSecretSpans(text))
+	}
 	if len(exemptSpans) == 0 {
 		return redactNonExemptSegment(text, base, forbiddenValues)
 	}

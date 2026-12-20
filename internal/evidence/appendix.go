@@ -133,6 +133,9 @@ func (a *AppendixSource) Build(ctx context.Context, engagementID string, ids []s
 			if int64(len(raw)) > maxAppendixBytes {
 				return "", platform.Errorf(platform.CodeTargetEvidenceTooLarge, "target evidence %q exceeds appendix size limit", id)
 			}
+			if a.containsOperatorSecret(raw) {
+				return "", platform.Errorf(platform.CodeOperatorSecretDetected, "target evidence %q contains a known operator secret", id)
+			}
 			if !a.Exempt.Has(engagementID, ev.ID) {
 				if err := a.Exempt.AddScoped(engagementID, ev.ID, raw); err != nil {
 					return "", err
@@ -160,6 +163,23 @@ func (a *AppendixSource) Build(ctx context.Context, engagementID string, ids []s
 		return "", platform.Errorf(platform.CodeTargetEvidenceTooLarge, "evidence appendix exceeds size limit")
 	}
 	return rendered, nil
+}
+
+func (a *AppendixSource) containsOperatorSecret(raw []byte) bool {
+	if len(raw) == 0 {
+		return false
+	}
+	if a.Base != nil && a.Base.ContainsExactSecret(string(raw)) {
+		return true
+	}
+	if a.Reader != nil && a.Reader.containsOperatorSecret(raw) {
+		return true
+	}
+	if se, ok := a.Exempt.(*ScopedExemptor); ok && se != nil && se.base != nil &&
+		se.base.ContainsExactSecret(string(raw)) {
+		return true
+	}
+	return false
 }
 
 func formatEvidenceMetadata(ev domain.TargetEvidence) string {

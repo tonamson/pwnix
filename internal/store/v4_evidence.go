@@ -4,7 +4,9 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -97,6 +99,22 @@ func scanTargetEvidence(sc scanner) (domain.TargetEvidence, error) {
 	return e, nil
 }
 
+type sqlExecer interface {
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+}
+
+func insertTargetEvidenceOn(ctx context.Context, exec sqlExecer, e domain.TargetEvidence) error {
+	_, err := exec.ExecContext(ctx, `INSERT INTO target_evidence (`+targetEvidenceInsertCols+`)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		e.ID, e.EngagementID, e.RunID, e.NodeID, nullableID(e.FindingID),
+		e.ArtifactID, string(e.SecretClass), string(e.Kind), e.Encoding,
+		e.PlaintextSHA256, e.CiphertextSHA256, e.SizeBytes, e.StorageRef,
+		e.KeyVersion, e.CaptureSource, string(e.Custody), e.AccessPolicy,
+		boolInt(e.Exempt), formatOptionalTime(e.RetentionUntil),
+		formatTime(e.CreatedAt), formatTime(e.UpdatedAt))
+	return mapConstraintErr(err)
+}
+
 // CreateTargetEvidence normalizes defaults, rejects SecretClassOperator with
 // operator_secret_detected, and persists metadata/hashes only. The populated
 // record (generated ID, captured custody, defaults) is returned.
@@ -108,16 +126,35 @@ func (s *Store) CreateTargetEvidence(ctx context.Context, e domain.TargetEvidenc
 	if e.Custody != domain.CustodyCaptured {
 		return domain.TargetEvidence{}, platform.Errorf(platform.CodeTargetEvidencePurgeRefused, "target evidence must be created in captured custody, got %s", e.Custody)
 	}
-	_, err := s.db.ExecContext(ctx, `INSERT INTO target_evidence (`+targetEvidenceInsertCols+`)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-		e.ID, e.EngagementID, e.RunID, e.NodeID, nullableID(e.FindingID),
-		e.ArtifactID, string(e.SecretClass), string(e.Kind), e.Encoding,
-		e.PlaintextSHA256, e.CiphertextSHA256, e.SizeBytes, e.StorageRef,
-		e.KeyVersion, e.CaptureSource, string(e.Custody), e.AccessPolicy,
-		boolInt(e.Exempt), formatOptionalTime(e.RetentionUntil),
-		formatTime(e.CreatedAt), formatTime(e.UpdatedAt))
+	if err := insertTargetEvidenceOn(ctx, s.db, e); err != nil {
+		return domain.TargetEvidence{}, err
+	}
+	return e, nil
+}
+
+// CreateTargetEvidenceWithAccess inserts the target evidence metadata row and
+// its capture audit row in one immediate transaction. Either both persist or
+// the transaction rolls back, so a failed audit insert cannot leave a row.
+func (s *Store) CreateTargetEvidenceWithAccess(ctx context.Context, e domain.TargetEvidence, audit domain.EvidenceAccessLog) (domain.TargetEvidence, error) {
+	e = s.normalizeTargetEvidenceForCreate(e)
+	if err := e.Validate(); err != nil {
+		return domain.TargetEvidence{}, err
+	}
+	if e.Custody != domain.CustodyCaptured {
+		return domain.TargetEvidence{}, platform.Errorf(platform.CodeTargetEvidencePurgeRefused, "target evidence must be created in captured custody, got %s", e.Custody)
+	}
+	audit, err := s.prepareEvidenceAccess(audit, e.ID)
 	if err != nil {
-		return domain.TargetEvidence{}, mapConstraintErr(err)
+		return domain.TargetEvidence{}, err
+	}
+	err = s.WithImmediateTx(ctx, func(conn *sql.Conn) error {
+		if err := insertTargetEvidenceOn(ctx, conn, e); err != nil {
+			return err
+		}
+		return insertEvidenceAccessOn(ctx, conn, audit)
+	})
+	if err != nil {
+		return domain.TargetEvidence{}, err
 	}
 	return e, nil
 }
@@ -152,6 +189,27 @@ func (s *Store) ListTargetEvidence(ctx context.Context, engagementID string) ([]
 	return out, rows.Err()
 }
 
+func updateEvidenceCustodyOn(ctx context.Context, conn *sql.Conn, id string, status domain.CustodyStatus, now time.Time) error {
+	var res sql.Result
+	var err error
+	if status == domain.CustodyPurged {
+		res, err = conn.ExecContext(ctx,
+			`UPDATE target_evidence SET custody_status=?, storage_ref='', key_version='', updated_at=? WHERE id=?`,
+			string(status), formatTime(now), id)
+	} else {
+		res, err = conn.ExecContext(ctx,
+			`UPDATE target_evidence SET custody_status=?, updated_at=? WHERE id=?`,
+			string(status), formatTime(now), id)
+	}
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
 // UpdateEvidenceCustody enforces the linear custody chain. Purging before the
 // retained stage fails with target_evidence_purge_refused and preserves the
 // row. A valid purge clears the ciphertext storage reference and key version
@@ -169,30 +227,83 @@ func (s *Store) UpdateEvidenceCustody(ctx context.Context, id string, status dom
 		if err := current.ValidateCustodyTransition(status); err != nil {
 			return err
 		}
-		now := s.nowUTC()
-		var res sql.Result
-		if status == domain.CustodyPurged {
-			res, err = conn.ExecContext(ctx,
-				`UPDATE target_evidence SET custody_status=?, storage_ref='', key_version='', updated_at=? WHERE id=?`,
-				string(status), formatTime(now), id)
-		} else {
-			res, err = conn.ExecContext(ctx,
-				`UPDATE target_evidence SET custody_status=?, updated_at=? WHERE id=?`,
-				string(status), formatTime(now), id)
+		return updateEvidenceCustodyOn(ctx, conn, id, status, s.nowUTC())
+	})
+}
+
+// UpdateEvidenceCustodyWithAudit transitions custody and inserts the audit row
+// in the same immediate transaction. If the transition or audit insert fails,
+// both roll back and the prior custody state is preserved.
+func (s *Store) UpdateEvidenceCustodyWithAudit(ctx context.Context, id string, status domain.CustodyStatus, audit domain.EvidenceAccessLog) error {
+	audit, err := s.prepareEvidenceAccess(audit, id)
+	if err != nil {
+		return err
+	}
+	return s.WithImmediateTx(ctx, func(conn *sql.Conn) error {
+		current, err := scanTargetEvidence(conn.QueryRowContext(ctx,
+			`SELECT `+targetEvidenceSelectCols+` FROM target_evidence WHERE id=?`, id))
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
 		}
 		if err != nil {
 			return err
 		}
-		if n, _ := res.RowsAffected(); n == 0 {
+		if err := current.ValidateCustodyTransition(status); err != nil {
+			return err
+		}
+		if err := updateEvidenceCustodyOn(ctx, conn, id, status, s.nowUTC()); err != nil {
+			return err
+		}
+		return insertEvidenceAccessOn(ctx, conn, audit)
+	})
+}
+
+// PurgeTargetEvidenceWithAudit transitions retained evidence to purged, inserts
+// the purge audit row, and invokes removeBlob with the stored storage_ref in
+// one immediate transaction. Audit insert failure rolls back before the blob is
+// touched; blob deletion failure rolls back state and audit so the retained
+// row can be retried without losing ciphertext.
+func (s *Store) PurgeTargetEvidenceWithAudit(ctx context.Context, id string, audit domain.EvidenceAccessLog, removeBlob func(storageRef string) error) error {
+	audit, err := s.prepareEvidenceAccess(audit, id)
+	if err != nil {
+		return err
+	}
+	return s.WithImmediateTx(ctx, func(conn *sql.Conn) error {
+		current, err := scanTargetEvidence(conn.QueryRowContext(ctx,
+			`SELECT `+targetEvidenceSelectCols+` FROM target_evidence WHERE id=?`, id))
+		if errors.Is(err, sql.ErrNoRows) {
 			return ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+		if err := current.ValidateCustodyTransition(domain.CustodyPurged); err != nil {
+			return err
+		}
+		if err := updateEvidenceCustodyOn(ctx, conn, id, domain.CustodyPurged, s.nowUTC()); err != nil {
+			return err
+		}
+		if err := insertEvidenceAccessOn(ctx, conn, audit); err != nil {
+			return err
+		}
+		if removeBlob != nil && strings.TrimSpace(current.StorageRef) != "" {
+			if err := removeBlob(current.StorageRef); err != nil {
+				return err
+			}
 		}
 		return nil
 	})
 }
 
-// RecordEvidenceAccess appends a read/export/purge/verify audit row. Raw
-// values and secrets are never accepted here; only actor/action/hash metadata.
-func (s *Store) RecordEvidenceAccess(ctx context.Context, entry domain.EvidenceAccessLog) error {
+func (s *Store) prepareEvidenceAccess(entry domain.EvidenceAccessLog, evidenceID string) (domain.EvidenceAccessLog, error) {
+	if evidenceID != "" {
+		if strings.TrimSpace(entry.EvidenceID) == "" {
+			entry.EvidenceID = evidenceID
+		}
+		if entry.EvidenceID != evidenceID {
+			return entry, fmt.Errorf("store: evidence access log evidence_id %q does not match %q", entry.EvidenceID, evidenceID)
+		}
+	}
 	if strings.TrimSpace(entry.ID) == "" {
 		entry.ID = "ea_" + uuid.NewString()
 	}
@@ -202,11 +313,25 @@ func (s *Store) RecordEvidenceAccess(ctx context.Context, entry domain.EvidenceA
 		entry.CreatedAt = entry.CreatedAt.UTC()
 	}
 	if err := entry.Validate(); err != nil {
-		return err
+		return entry, err
 	}
-	_, err := s.db.ExecContext(ctx, `INSERT INTO evidence_access_log (`+evidenceAccessLogCols+`) VALUES (?,?,?,?,?,?)`,
+	return entry, nil
+}
+
+func insertEvidenceAccessOn(ctx context.Context, exec sqlExecer, entry domain.EvidenceAccessLog) error {
+	_, err := exec.ExecContext(ctx, `INSERT INTO evidence_access_log (`+evidenceAccessLogCols+`) VALUES (?,?,?,?,?,?)`,
 		entry.ID, entry.EvidenceID, entry.Actor, string(entry.Action), entry.RequestHash, formatTime(entry.CreatedAt))
 	return mapConstraintErr(err)
+}
+
+// RecordEvidenceAccess appends a read/export/purge/verify audit row. Raw
+// values and secrets are never accepted here; only actor/action/hash metadata.
+func (s *Store) RecordEvidenceAccess(ctx context.Context, entry domain.EvidenceAccessLog) error {
+	normalized, err := s.prepareEvidenceAccess(entry, "")
+	if err != nil {
+		return err
+	}
+	return insertEvidenceAccessOn(ctx, s.db, normalized)
 }
 
 func (s *Store) ListEvidenceAccessLog(ctx context.Context, evidenceID string) ([]domain.EvidenceAccessLog, error) {
