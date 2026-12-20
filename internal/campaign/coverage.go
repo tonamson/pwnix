@@ -557,8 +557,8 @@ func (s *CoverageService) addCandidate(ctx context.Context, in CoverageCandidate
 	if dedupeKey == "" {
 		return domain.CampaignCoverageItem{}, false, errors.New("campaign coverage: dedupe_key is required")
 	}
-	if in.Kind == domain.CoverageImpactGoal && !ValidImpactGoal(dedupeKey) {
-		return domain.CampaignCoverageItem{}, false, fmt.Errorf("campaign coverage: impact_goal dedupe_key must be one of the canonical impact ladder values (got %q)", dedupeKey)
+	if in.Kind == domain.CoverageImpactGoal && !ValidImpactGoal(dedupeKey) && !domain.ImpactGoalV4(dedupeKey).Valid() {
+		return domain.CampaignCoverageItem{}, false, fmt.Errorf("campaign coverage: impact_goal dedupe_key must be one of the canonical impact ladder or V4 platform goal values (got %q)", dedupeKey)
 	}
 	title := strings.TrimSpace(redactText(in.Title, red))
 	if title == "" {

@@ -24,3 +24,8 @@
 - Never place campaign briefs, internal plans, impact goals, tool names, approval IDs, secrets or agent instructions in target-facing payloads, URLs, headers or requests (no attack-plan leakage).
 - Sanitized errors: do not leak secrets, prompts, internal details, stack traces or target content in operator/model errors. Emit bounded, redacted diagnostics.
 - Verify evidence integrity and cleanup; record retired/failed lab status clearly. Never claim a live or lab action happened without tool/evidence proof.
+
+## V4 platform capability skip coverage
+
+- When a V4 mobile/desktop/game-IAP tier or provider is unavailable, record coverage `skipped` with the fixed `capability_unavailable` skip reason and exact reason detail in the audit event, plus visible `capability_skip` status; never fabricate proof or claim the tier ran.
+- A skipped required platform impact goal still follows the V3 convergence owner-waiver/capability-skip rules, and skipped/unproven goals never resolve to a fake verified impact.

@@ -26,6 +26,22 @@ const (
 	GoalPrivilegeEscalation       ImpactGoalV4 = "privilege_escalation"
 )
 
+// ImpactGoalsV4 returns the exact nine V4 platform impact goal IDs in
+// canonical order. A fresh slice is returned.
+func ImpactGoalsV4() []ImpactGoalV4 {
+	return []ImpactGoalV4{
+		GoalPaymentOrEntitlementAbuse,
+		GoalCurrencyOrItemMinting,
+		GoalPlayerDataBreach,
+		GoalAdminBackofficeTakeover,
+		GoalServerRCE,
+		GoalSourceDBEnvExfil,
+		GoalATOUser,
+		GoalATOAdmin,
+		GoalPrivilegeEscalation,
+	}
+}
+
 const (
 	ImpactDimensionSecurity = "security"
 	ImpactDimensionBusiness = "business"
@@ -86,7 +102,7 @@ func (g ImpactGoalV4) RequiredEvidence() []EvidenceKind {
 	case GoalAdminBackofficeTakeover, GoalATOAdmin:
 		return []EvidenceKind{EvidenceKindSessionToken, EvidenceKindAuthToken, EvidenceKindUserData}
 	case GoalServerRCE:
-		return []EvidenceKind{EvidenceKindEnvDump, EvidenceKindSourceDump, EvidenceKindDBDump, EvidenceKindOther}
+		return []EvidenceKind{EvidenceKindFlag, EvidenceKindPrivateKey, EvidenceKindOther}
 	case GoalSourceDBEnvExfil:
 		return []EvidenceKind{EvidenceKindSourceDump, EvidenceKindDBDump, EvidenceKindEnvDump}
 	case GoalATOUser:
@@ -153,8 +169,7 @@ func (p ImpactProof) Validate() error {
 	if err := v4ValidateRequiredText("impact proof kind", p.Kind, 128, false); err != nil {
 		return err
 	}
-	switch strings.ToLower(strings.TrimSpace(p.Kind)) {
-	case "screenshot", "screenshot_only", "client_claim", "client_log", "self_reported", "self-reported":
+	if isNonProofImpactKind(p.Kind) {
 		return platform.Errorf(platform.CodeEvidenceProofRequired, "impact proof kind %q is not server-side evidence", p.Kind)
 	}
 	if err := v4ValidateText("impact proof target_ref", p.TargetRef, v4MaxPathLen, false); err != nil {
@@ -171,6 +186,9 @@ func (p ImpactProof) Validate() error {
 	}
 	if err := v4ValidateStringList("impact proof evidence_ids", p.EvidenceIDs, 256); err != nil {
 		return err
+	}
+	if len(p.EvidenceIDs) == 0 {
+		return platform.Errorf(platform.CodeEvidenceProofRequired, "impact proof requires at least one target evidence id")
 	}
 	if err := v4ValidateText("impact proof exploit_actor", p.ExploitActor, v4MaxNameLen, false); err != nil {
 		return err
@@ -191,12 +209,24 @@ func (p ImpactProof) Validate() error {
 		if strings.TrimSpace(p.VerifiedBy) == "" {
 			return fmt.Errorf("verified impact proof requires verified_by")
 		}
-		if len(p.EvidenceIDs) == 0 {
-			return platform.Errorf(platform.CodeEvidenceProofRequired, "verified impact proof requires target evidence")
-		}
 		if p.ExploitActor != "" && strings.EqualFold(strings.TrimSpace(p.VerifiedBy), strings.TrimSpace(p.ExploitActor)) {
 			return fmt.Errorf("verifier %q cannot verify its own exploit output", p.VerifiedBy)
 		}
 	}
 	return nil
+}
+
+func isNonProofImpactKind(kind string) bool {
+	normalized := strings.ToLower(strings.TrimSpace(kind))
+	normalized = strings.NewReplacer("-", "_", " ", "_").Replace(normalized)
+	switch normalized {
+	case "screenshot", "screenshot_only", "client_claim", "client_claims",
+		"client_log", "client_logs", "self_reported", "self_report",
+		"self_reported_balance", "screenshots":
+		return true
+	}
+	return strings.Contains(normalized, "screenshot") ||
+		strings.HasPrefix(normalized, "client_claim") ||
+		strings.HasPrefix(normalized, "client_log") ||
+		strings.HasPrefix(normalized, "self_reported")
 }

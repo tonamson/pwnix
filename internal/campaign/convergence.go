@@ -68,18 +68,28 @@ type convergenceInputFinding struct {
 	RejectionReasonHash string   `json:"rejection_reason_hash,omitempty"`
 }
 
+type convergenceInputPlatformGoal struct {
+	ItemID      string   `json:"item_id"`
+	Goal        string   `json:"goal"`
+	Status      string   `json:"status"`
+	Proven      bool     `json:"proven"`
+	ProofIDs    []string `json:"proof_ids"`
+	EvidenceIDs []string `json:"evidence_ids"`
+}
+
 type convergenceInput struct {
-	EngagementID     string                    `json:"engagement_id"`
-	BriefID          string                    `json:"brief_id"`
-	PlanID           string                    `json:"plan_id"`
-	RequiredItemIDs  []string                  `json:"required_item_ids"`
-	Items            []convergenceInputItem    `json:"items"`
-	Findings         []convergenceInputFinding `json:"findings"`
-	EvidenceRefs     []string                  `json:"evidence_refs"`
-	PendingApprovals []string                  `json:"pending_approvals"`
-	PendingReplays   []string                  `json:"pending_replays"`
-	ActiveRuns       []string                  `json:"active_runs"`
-	WaiverPresent    bool                      `json:"waiver_present"`
+	EngagementID     string                         `json:"engagement_id"`
+	BriefID          string                         `json:"brief_id"`
+	PlanID           string                         `json:"plan_id"`
+	RequiredItemIDs  []string                       `json:"required_item_ids"`
+	Items            []convergenceInputItem         `json:"items"`
+	PlatformGoals    []convergenceInputPlatformGoal `json:"platform_goals,omitempty"`
+	Findings         []convergenceInputFinding      `json:"findings"`
+	EvidenceRefs     []string                       `json:"evidence_refs"`
+	PendingApprovals []string                       `json:"pending_approvals"`
+	PendingReplays   []string                       `json:"pending_replays"`
+	ActiveRuns       []string                       `json:"active_runs"`
+	WaiverPresent    bool                           `json:"waiver_present"`
 }
 
 func isDImpactGoal(goal string) bool {
@@ -351,15 +361,20 @@ func (s *CoverageService) ConvergenceAudit(ctx context.Context, engagementID str
 	requiredItemIDs := []string{}
 	goalItems := map[string]domain.CampaignCoverageItem{}
 	evidenceSet := map[string]bool{}
+	var platformGoalInputs []convergenceInputPlatformGoal
 	for _, item := range items {
 		evidenceRefs := parseCoverageStringArray(item.EvidenceRefsJSON)
 		findingIDs := parseCoverageStringArray(item.FindingIDsJSON)
 		for _, ref := range evidenceRefs {
 			evidenceSet[ref] = true
 		}
+		platformGoal, isPlatformGoal := coverageItemPlatformGoal(item)
 		withdrawn := withdrawnIDs[item.ID] || withdrawnKeys[item.DedupeKey]
 		if item.Kind == domain.CoverageImpactGoal {
-			if briefGoalsKnown && !approvedGoals[item.DedupeKey] {
+			// V3 brief goals are required only when named by the latest approved
+			// brief; V4 platform goals are required whenever their coverage item
+			// exists (unless explicitly withdrawn by the brief).
+			if briefGoalsKnown && !approvedGoals[item.DedupeKey] && !isPlatformGoal {
 				withdrawn = true
 			}
 			goalItems[item.DedupeKey] = item
@@ -375,6 +390,32 @@ func (s *CoverageService) ConvergenceAudit(ctx context.Context, engagementID str
 		}
 		requiredItemIDs = append(requiredItemIDs, item.ID)
 
+		platformProven := false
+		if isPlatformGoal {
+			entry := convergenceInputPlatformGoal{
+				ItemID: item.ID, Goal: string(platformGoal), Status: string(item.Status),
+				ProofIDs: []string{}, EvidenceIDs: []string{},
+			}
+			if item.Status == domain.CoverageVerified {
+				proven, proofIDs, evidenceIDs, err := platformGoalProofState(ctx, st, engagementID, platformGoal)
+				if err != nil {
+					return ConvergenceAudit{}, err
+				}
+				platformProven = proven
+				entry.Proven = proven
+				if proofIDs != nil {
+					entry.ProofIDs = proofIDs
+				}
+				if evidenceIDs != nil {
+					entry.EvidenceIDs = evidenceIDs
+				}
+				for _, id := range evidenceIDs {
+					evidenceSet[id] = true
+				}
+			}
+			platformGoalInputs = append(platformGoalInputs, entry)
+		}
+
 		if item.Status == domain.CoverageSkipped && !domain.CoverageSkipReason(item.Reason).Valid() {
 			addGap("coverage_invalid_skip_reason", item.ID, "skipped coverage item requires a valid skip reason enum")
 			continue
@@ -384,6 +425,24 @@ func (s *CoverageService) ConvergenceAudit(ctx context.Context, engagementID str
 			continue
 		}
 		if item.Status == domain.CoverageVerified || item.Status == domain.CoverageNotVulnerable {
+			if isPlatformGoal {
+				switch item.Status {
+				case domain.CoverageVerified:
+					if !platformProven {
+						addGap(platformGoalUnprovenGapKind, item.ID,
+							"verified platform impact goal requires verified target evidence proof (evidence_proof_required)")
+					}
+				case domain.CoverageNotVulnerable:
+					if len(evidenceRefs) == 0 && len(findingIDs) == 0 {
+						addGap(platformGoalUnprovenGapKind, item.ID,
+							"not_vulnerable platform impact goal requires recorded evidence")
+					}
+					if strings.TrimSpace(item.Reason) == "" {
+						addGap(platformGoalUnprovenGapKind, item.ID,
+							"not_vulnerable platform impact goal requires a recorded reason")
+					}
+				}
+			}
 			continue
 		}
 		if item.Status == domain.CoverageSkipped {
@@ -518,6 +577,7 @@ func (s *CoverageService) ConvergenceAudit(ctx context.Context, engagementID str
 		PlanID:           planID,
 		RequiredItemIDs:  sortedUniqueStrings(requiredItemIDs),
 		Items:            itemInputs,
+		PlatformGoals:    platformGoalInputs,
 		Findings:         findingInputs,
 		EvidenceRefs:     evidenceRefs,
 		PendingApprovals: pendingApprovalIDs,
@@ -609,6 +669,14 @@ func marshalConvergenceInputs(inputs convergenceInput) ([]byte, error) {
 		}
 		if inputs.Items[i].FindingIDs == nil {
 			inputs.Items[i].FindingIDs = []string{}
+		}
+	}
+	for i := range inputs.PlatformGoals {
+		if inputs.PlatformGoals[i].ProofIDs == nil {
+			inputs.PlatformGoals[i].ProofIDs = []string{}
+		}
+		if inputs.PlatformGoals[i].EvidenceIDs == nil {
+			inputs.PlatformGoals[i].EvidenceIDs = []string{}
 		}
 	}
 	if inputs.Findings == nil {

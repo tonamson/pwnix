@@ -128,6 +128,70 @@ func TestAppendixRejectsBadBindingsAndFailClosed(t *testing.T) {
 	require.Equal(t, "target_evidence_redaction_failed", platform.Code(err))
 }
 
+func TestAppendixRawTargetProof(t *testing.T) {
+	env := newEvidenceTestEnv(t)
+	env.base.AddSecret("operator-sentinel-v4")
+	ex := NewExemptor(env.base)
+	pem := []byte("-----BEGIN PRIVATE KEY-----\nappendix-v4-raw-target-pem\n-----END PRIVATE KEY-----")
+	token := []byte("target-session-token-v4-proof-0123456789")
+	otherSameEng := []byte("unlisted-same-engagement-proof-0123456789")
+	foreign := []byte("foreign-engagement-proof-0123456789")
+
+	pemEv := mustCaptureEvidence(t, env, "eng-1", domain.SecretClassTargetEvidence, domain.EvidenceKindPrivateKey, pem)
+	tokenEv := mustCaptureEvidence(t, env, "eng-1", domain.SecretClassTargetEvidence, domain.EvidenceKindSessionToken, token)
+	otherEv := mustCaptureEvidence(t, env, "eng-1", domain.SecretClassTargetEvidence, domain.EvidenceKindAuthToken, otherSameEng)
+	foreignEv := mustCaptureEvidence(t, env, "eng-2", domain.SecretClassTargetEvidence, domain.EvidenceKindAuthToken, foreign)
+	require.NoError(t, env.st.TransitionCustody(env.ctx, tokenEv.ID, "verifier-1", domain.CustodyVerified))
+
+	src := &AppendixSource{Reader: env.st, Exempt: ex, Base: env.base}
+	out, err := src.Build(env.ctx, "eng-1", []string{pemEv.ID, tokenEv.ID})
+	require.NoError(t, err)
+	require.Contains(t, out, pemEv.ID)
+	require.Contains(t, out, tokenEv.ID)
+	require.Contains(t, out, string(pem), "raw target PEM must be readable/included in appendix")
+	require.Contains(t, out, string(token), "raw target token must be readable/included in appendix")
+	require.Contains(t, out, "private_key")
+	require.Contains(t, out, "session_token")
+	require.Contains(t, out, "Plaintext SHA-256: "+pemEv.PlaintextSHA256)
+	require.Contains(t, out, "Ciphertext SHA-256: "+pemEv.CiphertextSHA256)
+	require.Contains(t, out, "Plaintext SHA-256: "+tokenEv.PlaintextSHA256)
+	require.Contains(t, out, "Ciphertext SHA-256: "+tokenEv.CiphertextSHA256)
+	require.Contains(t, out, "Custody: captured")
+	require.Contains(t, out, "Custody: verified")
+	require.Contains(t, out, "Retention until:")
+
+	require.True(t, ex.Has("eng-1", pemEv.ID))
+	require.True(t, ex.Has("eng-1", tokenEv.ID))
+	require.False(t, ex.Has("eng-1", otherEv.ID), "unlisted same-engagement evidence ID must not be exempted")
+	require.False(t, ex.Has("eng-1", foreignEv.ID), "cross-engagement evidence ID must not be exempted")
+	require.False(t, ex.Has("eng-2", foreignEv.ID), "appendix build for eng-1 must not register eng-2 evidence")
+
+	// Report integration through the scoped EvidenceExemptor: operator
+	// sentinel is redacted, raw target proof values are retained.
+	report := ex.RedactExcept("eng-1", "# Report\noperator-sentinel-v4\n"+out+"\n")
+	require.NotContains(t, report, "operator-sentinel-v4")
+	require.Contains(t, report, string(pem))
+	require.Contains(t, report, string(token))
+	require.Contains(t, report, pemEv.PlaintextSHA256)
+
+	// Cross-engagement evidence IDs are rejected and never exempted.
+	_, err = src.Build(env.ctx, "eng-1", []string{foreignEv.ID})
+	require.Equal(t, "target_evidence_scope_denied", platform.Code(err))
+	require.False(t, ex.Has("eng-1", foreignEv.ID))
+
+	// A value exempt for another engagement is actively redacted for eng-1.
+	require.NoError(t, ex.AddScoped("eng-2", foreignEv.ID, foreign))
+	foreignReport := ex.RedactExcept("eng-1", "report "+string(foreign)+" end")
+	require.NotContains(t, foreignReport, string(foreign))
+	require.Contains(t, foreignReport, vault.RedactionMarker)
+
+	// The same-engagement evidence excluded from Build is not in the appendix
+	// output and not registered in the exemption map.
+	require.NotContains(t, out, otherEv.ID)
+	require.NotContains(t, out, string(otherSameEng))
+	require.False(t, ex.Has("eng-1", otherEv.ID))
+}
+
 func TestAppendixPurgedAndBounded(t *testing.T) {
 	env := newEvidenceTestEnv(t)
 	raw := []byte("-----BEGIN PRIVATE KEY-----\npurged-appendix-proof\n-----END PRIVATE KEY-----")

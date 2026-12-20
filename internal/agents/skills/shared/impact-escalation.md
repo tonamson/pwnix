@@ -41,3 +41,19 @@ Other canonical chains include credential or session leakage → `auth_or_sessio
 - Verification must independently reproduce each step and impact claim using real session, data or evidence, and reject unproven claims. Verify cleanup and evidence integrity.
 - Authorized target proof values — private keys, seeds, keystores, flags, database/source/env dumps, session/auth tokens, private messages/data, crypto balances and transaction proof — are mandatory evidence of real impact when within authorized scope; capture and retain them under the custody/provenance/hash/retention and scoped redaction exemption rules in the evidence capture doctrine.
 - Prefer evidence that demonstrates business impact (data access, account control, code execution, financial or operational exposure) and explain the impact chain, reproduction, remediation and residual limitations in the final report.
+
+## V4 platform impact goals and proof-gated coverage
+
+V4 adds nine platform impact goal identifiers without renumbering or replacing the ten V3 canonical tiers above:
+
+- `payment_or_entitlement_abuse` — dimension `business`, escalation anchor `business_impact`; server-side paid entitlement/order/refund state before/after, no real charge.
+- `currency_or_item_minting` — dimension `business`, escalation anchor `business_impact`; ledger/balance/inventory persisted delta with a reproducible mint.
+- `player_data_breach` — anchor `data_exfil_db_source_env`; other-player PII/messages/inventory rows with provenance and cross-account proof.
+- `admin_backoffice_takeover` — anchor `account_takeover_admin`; admin session/role plus an admin-only action performed.
+- `server_rce` — anchor `rce_code_execution`; command output plus a server-side marker/artifact, never a client-only crash.
+- `source_db_env_exfil` — anchor `data_exfil_db_source_env`; raw source/DB/env dump hash, rows and scope binding.
+- `ato_user` — anchor `account_takeover_user`; victim session/token and state change, with raw token captured as target evidence.
+- `ato_admin` — anchor `account_takeover_admin`; admin session/role and admin action.
+- `privilege_escalation` — anchor `privilege_escalation`; role/permission delta persisted server-side.
+
+Business goals are never downgraded because their escalation anchor is lower. Every V4 platform goal is proof-gated: it requires at least one verified authorized target evidence row of the relevant kind (`receipt`/`ledger_state` for payment or minting, `user_data`/`private_message` for player data, `session_token`/`auth_token` for ATO/admin takeover, `source_dump`/`db_dump`/`env_dump` for source/DB/env exfiltration, `flag`/`private_key`/`other` for server RCE) plus an independent verifier pass recording `before_json`/`after_json` server-side state or a reproducible response, `proof_sha256`, query/endpoint, actor, timestamp and evidence IDs. Screenshots, client logs, client claims and self-reported balances are never proof and fail closed with `evidence_proof_required`. Coverage uses the actual V3 statuses `untested|in_progress|verified|not_vulnerable|blocked|skipped`; missing capability is an explicit `skipped` with fixed `capability_unavailable` reason and exact reason detail, never fabricated success. Convergence blocks verified platform goals lacking verified target evidence proof, and skipped required platform goals follow the V3 owner-waiver/capability-skip rules.
