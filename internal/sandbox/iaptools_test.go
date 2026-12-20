@@ -101,8 +101,9 @@ func TestIAPDockerfileSyncPinsAndLabels(t *testing.T) {
 func iapExpectedBuildRepoFiles(t *testing.T) []string {
 	t.Helper()
 	roots := []string{
-		"internal/domain", "internal/evidence", "internal/iaplab", "internal/platform",
-		"internal/scope", "internal/secrets", "internal/store", "internal/vault",
+		"internal/artifacts", "internal/domain", "internal/evidence", "internal/iaplab",
+		"internal/platform", "internal/scope", "internal/secrets", "internal/store",
+		"internal/vault", "internal/verify",
 	}
 	var out []string
 	for _, root := range roots {

@@ -222,6 +222,50 @@ func (s *Store) UpdateEvidenceCapturePurge(ctx context.Context, id string, purge
 	})
 }
 
+// UpdateEvidenceCapturePromotion promotes a masked lab_seed capture to
+// target_evidence while preserving origin_class=lab_seed. The additive V5
+// metadata (provenance marker, raw_readable, exempt/access policy) is updated
+// atomically under BEGIN IMMEDIATE; only lab_seed captures can be promoted.
+func (s *Store) UpdateEvidenceCapturePromotion(ctx context.Context, id, provenanceJSON string, updatedAt time.Time) error {
+	if strings.TrimSpace(id) == "" {
+		return ErrNotFound
+	}
+	if strings.TrimSpace(provenanceJSON) == "" {
+		provenanceJSON = "{}"
+	}
+	now := s.nowUTC()
+	if !updatedAt.IsZero() {
+		now = updatedAt.UTC()
+	}
+	return s.WithImmediateTx(ctx, func(conn *sql.Conn) error {
+		var class, origin, purgedAt string
+		err := conn.QueryRowContext(ctx,
+			`SELECT secret_class, origin_class, purged_at FROM target_evidence WHERE id=?`, id).
+			Scan(&class, &origin, &purgedAt)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+		if purgedAt != "" {
+			return fmt.Errorf("%w: purged evidence capture %s cannot be promoted", ErrConflict, id)
+		}
+		if class != string(domain.SecretClassLabSeed) {
+			return fmt.Errorf("%w: only lab_seed captures can be promoted (got %s)", ErrConflict, class)
+		}
+		if origin != "" && origin != string(domain.SecretClassLabSeed) {
+			return fmt.Errorf("%w: lab_seed origin_class is required for promotion", ErrConflict)
+		}
+		_, err = conn.ExecContext(ctx,
+			`UPDATE target_evidence SET secret_class='target_evidence', origin_class='lab_seed',
+				raw_readable=1, exempt=1, access_policy='evidence_raw:read',
+				provenance_json=?, updated_at=? WHERE id=?`,
+			provenanceJSON, formatTime(now), id)
+		return mapConstraintErr(err)
+	})
+}
+
 // --- Exemptions ---
 
 const evidenceExemptionCols = `id, capture_id, artifact_id, content_sha256, scope,

@@ -1,0 +1,17 @@
+{
+  "operator_secret": "OPERATOR_SECRET_SENTINEL_V5_T3_a1b2c3d4e5f6",
+  "lab_seed": "LAB_SEED_SENTINEL_V5_T3_9f8e7d6c5b4a",
+  "evm_private_key": "0x4c0883a69102937d6231471b5dbb6204fe5129617082792ae468d01a3f362318",
+  "mnemonic": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+  "bitcoin_wif": "5HueCGU8rMjxEXxiPuD5BDku4MkFqeZyd4dZ1jvhTVqvbTLvyTJ",
+  "flag": "flag{v5_t3_synthetic_flag_sentinel_7c2a}",
+  "db_dump": "CREATE TABLE synthetic_users(id INTEGER, password TEXT); INSERT INTO synthetic_users VALUES (1, 'synthetic-db-password-sentinel');",
+  "source_dump": "package synthetic; const DemoToken = \"synthetic-source-sentinel-v5t3\";",
+  "env_dump": "SYNTHETIC_DB_HOST=db.invalid\nSYNTHETIC_DB_PASSWORD=synthetic-env-password-sentinel",
+  "session_token": "synthetic-session-token-v5-t3-0011223344556677",
+  "auth_token": "synthetic-auth-token-v5-t3-8899aabbccddeeff",
+  "private_message": "synthetic private message sentinel for V5 Task 3 evidence",
+  "credential": "synthetic-credential-sentinel-v5-t3",
+  "wallet_balance": "{\"chain\":\"evm\",\"balance_atomic\":\"1234500000000000000\"}",
+  "tx_proof": "{\"tx_hash\":\"0x1111111111111111111111111111111111111111111111111111111111111111\"}"
+}

@@ -415,3 +415,48 @@ func TestEvidenceStoreUniquenessCustodyExemptionAccess(t *testing.T) {
 	}
 	require.ErrorIs(t, st.UpdateEvidenceCapturePurge(ctx, "missing", now), ErrNotFound)
 }
+
+func TestEvidenceCapturePromotionStore(t *testing.T) {
+	st := newTestStore(t)
+	ctx := context.Background()
+	eng := seedEngagement(t, st)
+	now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	hashA := "sha256:" + strings.Repeat("a", 64)
+	hashB := "sha256:" + strings.Repeat("b", 64)
+	seed := domain.EvidenceCapture{
+		ID: "cap-seed-store", EngagementID: eng.ID,
+		Class: domain.SecretClassLabSeed, OriginClass: domain.SecretClassLabSeed,
+		Kind: domain.EvidenceKindCredential, Format: "generic_secret",
+		Source: "lab-seed", ArtifactID: "art-1",
+		PlaintextSHA256: hashA, CiphertextSHA256: hashB,
+		SizeBytes: 8, RawReadable: false, CapturedAt: now,
+	}
+	require.NoError(t, st.CreateEvidenceCapture(ctx, seed))
+	prov := `{"promoted_from_lab_seed":true,"promoted_by":"op-1"}`
+	require.NoError(t, st.UpdateEvidenceCapturePromotion(ctx, seed.ID, prov, now.Add(time.Minute)))
+	got, err := st.GetEvidenceCapture(ctx, seed.ID)
+	require.NoError(t, err)
+	require.Equal(t, domain.SecretClassTargetEvidence, got.Class)
+	require.Equal(t, domain.SecretClassLabSeed, got.OriginClass)
+	require.True(t, got.RawReadable)
+	require.True(t, got.Exempt)
+	require.Equal(t, "evidence_raw:read", got.AccessPolicy)
+	require.JSONEq(t, prov, got.ProvenanceJSON)
+	require.Equal(t, hashA, got.PlaintextSHA256)
+	require.Equal(t, hashB, got.CiphertextSHA256)
+	require.True(t, now.Add(time.Minute).Equal(got.UpdatedAt))
+	require.NoError(t, got.Validate())
+
+	// Non-lab-seed captures cannot be promoted, missing ids return ErrNotFound.
+	target := domain.EvidenceCapture{
+		ID: "cap-target-store", EngagementID: eng.ID,
+		Class: domain.SecretClassTargetEvidence, OriginClass: domain.SecretClassTargetEvidence,
+		Kind: domain.EvidenceKindOther, Format: "generic_secret",
+		Source: "target", PlaintextSHA256: hashA, CiphertextSHA256: hashB,
+		SizeBytes: 1, RawReadable: true, CapturedAt: now,
+	}
+	require.NoError(t, st.CreateEvidenceCapture(ctx, target))
+	err = st.UpdateEvidenceCapturePromotion(ctx, target.ID, prov, now)
+	require.ErrorIs(t, err, ErrConflict)
+	require.ErrorIs(t, st.UpdateEvidenceCapturePromotion(ctx, "missing", prov, now), ErrNotFound)
+}
