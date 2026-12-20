@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"net/http"
+	"os"
 	"regexp"
 	"strconv"
 	"strings"
@@ -339,6 +340,24 @@ func (s *Server) deleteKBCVE(w http.ResponseWriter, r *http.Request) {
 		}
 		snapshot = append(snapshot, *rec)
 	}
+	// Snapshot auto-verify evidence artifact metadata IDs before the KB entry
+	// cascade removes cve_auto_evidence rows. Shared artifacts are retained by
+	// ownership checks after deletion.
+	evidenceArtifactIDs := []string{}
+	if evidenceRows, eerr := s.deps.Store.ListAutoEvidenceByCVE(ctx, cveID); eerr != nil {
+		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		return
+	} else {
+		seenEvidence := map[string]bool{}
+		for _, ev := range evidenceRows {
+			id := strings.TrimSpace(ev.ArtifactID)
+			if id == "" || seenEvidence[id] {
+				continue
+			}
+			seenEvidence[id] = true
+			evidenceArtifactIDs = append(evidenceArtifactIDs, id)
+		}
+	}
 	// Remove the derived distiller document, ideas and lake rows before the KB
 	// entry so no corpus document outlives its source. A nil distiller keeps
 	// the legacy KB-only delete path used before D1 was wired.
@@ -389,14 +408,80 @@ func (s *Server) deleteKBCVE(w http.ResponseWriter, r *http.Request) {
 			fileCleanupErrors++
 		}
 	}
+	evidenceMetadataRemoved := 0
+	evidenceFilesRemoved := 0
+	evidenceCleanupErrors := 0
+	evidenceSharedRetained := 0
+	for _, artifactID := range evidenceArtifactIDs {
+		rec, gerr := s.deps.Store.GetArtifact(ctx, artifactID)
+		if errors.Is(gerr, store.ErrNotFound) {
+			continue
+		}
+		if gerr != nil || rec == nil {
+			evidenceCleanupErrors++
+			continue
+		}
+		// Evidence rows for the deleted CVE were already removed by cascade;
+		// remaining evidence references mean the artifact metadata is shared.
+		var evidenceRefs int
+		if qerr := s.deps.Store.DB().QueryRowContext(ctx,
+			`SELECT COUNT(*) FROM cve_auto_evidence WHERE artifact_id=?`, artifactID).Scan(&evidenceRefs); qerr != nil {
+			evidenceCleanupErrors++
+			continue
+		}
+		if evidenceRefs > 0 {
+			evidenceSharedRetained++
+			continue
+		}
+		if s.deps.Artifacts == nil {
+			evidenceCleanupErrors++
+			continue
+		}
+		fileExisted := false
+		if strings.TrimSpace(rec.Path) != "" {
+			if fi, serr := os.Stat(rec.Path); serr == nil && !fi.IsDir() {
+				fileExisted = true
+			}
+		}
+		removed, derr := s.deps.Artifacts.DeleteIfUnreferenced(ctx, artifactID)
+		if derr != nil {
+			evidenceCleanupErrors++
+			continue
+		}
+		if !removed {
+			evidenceSharedRetained++
+			continue
+		}
+		evidenceMetadataRemoved++
+		remaining, cerr := s.deps.Store.CountArtifactsBySHA(ctx, rec.SHA256)
+		if cerr != nil {
+			evidenceCleanupErrors++
+			continue
+		}
+		if remaining > 0 {
+			continue
+		}
+		if fileExisted {
+			if _, serr := os.Stat(rec.Path); os.IsNotExist(serr) {
+				evidenceFilesRemoved++
+			} else {
+				evidenceCleanupErrors++
+			}
+		}
+	}
 	now := s.deps.Now().UTC()
 	s.recordCuratorAuditEvent(r, kbAuditEntryDeleted, map[string]any{
-		"cve_id":              cveID,
-		"artifact_count":      len(snapshot),
-		"metadata_removed":    metadataRemoved,
-		"files_removed":       filesRemoved,
-		"file_cleanup_errors": fileCleanupErrors,
-		"shared_retained":     len(snapshot) - metadataRemoved,
+		"cve_id":                    cveID,
+		"artifact_count":            len(snapshot),
+		"metadata_removed":          metadataRemoved,
+		"files_removed":             filesRemoved,
+		"file_cleanup_errors":       fileCleanupErrors,
+		"shared_retained":           len(snapshot) - metadataRemoved,
+		"evidence_artifact_count":   len(evidenceArtifactIDs),
+		"evidence_metadata_removed": evidenceMetadataRemoved,
+		"evidence_files_removed":    evidenceFilesRemoved,
+		"evidence_cleanup_errors":   evidenceCleanupErrors,
+		"evidence_shared_retained":  evidenceSharedRetained,
 	}, now)
 	w.WriteHeader(http.StatusNoContent)
 }

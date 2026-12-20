@@ -206,7 +206,11 @@ func TestDistillSecurityTrustNoteBoundsAndDeleteCleanupAbort(t *testing.T) {
 	// Exactly 10 Unicode runes is accepted; its 20 bytes prove rune counting.
 	resp, data = promote("CVE-2026-2001", strings.Repeat("é", 10))
 	require.Equal(t, http.StatusOK, resp.StatusCode, string(data))
-	require.Equal(t, "verified", decodeObject(t, data)["trust"])
+	promotedResp := decodeObject(t, data)
+	require.Equal(t, "verified", promotedResp["trust"])
+	require.Equal(t, "operator", promotedResp["verified_by"])
+	require.NotNil(t, promotedResp["verified_at"])
+	require.Equal(t, "operator", promotedResp["doc"].(map[string]any)["verified_by"])
 	promotedDoc, err := env.store.GetDistillDocByCVE(context.Background(), "CVE-2026-2001")
 	require.NoError(t, err)
 	require.Equal(t, string(domain.VerifiedByOperator), promotedDoc.VerifiedBy)
@@ -301,6 +305,9 @@ func TestDistillSecurityNoSecretsInAPIJSONAndEvents(t *testing.T) {
 	for _, path := range paths {
 		resp, data := doJSON(t, http.MethodGet, env.ts.URL+path, env.token, nil)
 		require.Equal(t, http.StatusOK, resp.StatusCode, path+": "+string(data))
+		if strings.HasPrefix(path, "/api/v1/cve-distill/docs") || strings.HasPrefix(path, "/api/v1/cve-distill/ideas") {
+			require.Contains(t, string(data), `"verified_by"`)
+		}
 		assertNoDistillSecrets(t, data, keyMarker, apiPassword, apiBearer, apiCookie)
 	}
 	// Remove the deliberately raw fixture rows before exercising the production

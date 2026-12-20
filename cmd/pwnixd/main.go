@@ -22,6 +22,7 @@ import (
 	"pwnix/internal/cloudbroker"
 	"pwnix/internal/config"
 	"pwnix/internal/curator"
+	"pwnix/internal/cveauto"
 	"pwnix/internal/distill"
 	"pwnix/internal/engine"
 	"pwnix/internal/kb"
@@ -159,17 +160,28 @@ func buildAPIDeps(cfg config.Config, st *store.Store, sealer *secrets.Sealer, to
 	}
 	logger.Info("playbook catalog synced", "created", syncResult.Created,
 		"updated", syncResult.Updated, "unchanged", syncResult.Unchanged)
-	runEngine := engine.New(engine.Config{
+	kbSvc := kb.NewService(st, artStore, time.Now)
+	// rtd reads/settings/status and enqueues CVE auto-verification jobs; rtw
+	// owns the provider gateway, evidence fetcher, agents and actual work.
+	cveAutoSvc := &cveauto.Service{
 		Store:     st,
-		Queue:     queue.NewSQLite(st.DB()),
-		WorkerID:  "rtd",
+		KB:        kbSvc,
 		Artifacts: artStore,
-		Vault:     vaultSvc,
-		Redactor:  redactor,
-		Verify:    verifySvc,
-		Approvals: approvalSvc,
-		Caps:      capTracker,
-		Playbooks: playbookSvc,
+		Now:       time.Now,
+	}
+	runEngine := engine.New(engine.Config{
+		Store:       st,
+		Queue:       queue.NewSQLite(st.DB()),
+		WorkerID:    "rtd",
+		Artifacts:   artStore,
+		Vault:       vaultSvc,
+		Redactor:    redactor,
+		Verify:      verifySvc,
+		Approvals:   approvalSvc,
+		Caps:        capTracker,
+		Playbooks:   playbookSvc,
+		CVEResearch: cveAutoSvc,
+		CVEVerify:   cveAutoSvc,
 	})
 	logDir := strings.TrimSpace(cfg.LogDir)
 	if logDir == "" && strings.TrimSpace(cfg.DataDir) != "" {
@@ -189,21 +201,25 @@ func buildAPIDeps(cfg config.Config, st *store.Store, sealer *secrets.Sealer, to
 		},
 		Now: time.Now,
 	}
+	cveAutoSvc.Distiller = distillSvc
+	cveAutoSvc.Lake = distillSvc.Lake
 	return api.Deps{
-		Store:           st,
-		Sealer:          sealer,
-		Auth:            api.NewAuth(token),
-		Tester:          providers.NewRegistry(),
-		IntelTester:     api.NewIntelConnectivityTester(nil),
-		Artifacts:       artStore,
-		Engine:          runEngine,
-		KB:              kb.NewService(st, artStore, time.Now),
-		Playbooks:       playbookSvc,
-		CloudBroker:     cloudBroker,
-		KBPacks:         &curator.OfflinePackStore{Store: st, Dir: cfg.KBPacksDir, Now: time.Now},
-		KBRefresh:       runEngine,
-		Distiller:       distillSvc,
-		DistillEnqueuer: runEngine,
+		Store:              st,
+		Sealer:             sealer,
+		Auth:               api.NewAuth(token),
+		Tester:             providers.NewRegistry(),
+		IntelTester:        api.NewIntelConnectivityTester(nil),
+		Artifacts:          artStore,
+		Engine:             runEngine,
+		KB:                 kbSvc,
+		Playbooks:          playbookSvc,
+		CloudBroker:        cloudBroker,
+		KBPacks:            &curator.OfflinePackStore{Store: st, Dir: cfg.KBPacksDir, Now: time.Now},
+		KBRefresh:          runEngine,
+		Distiller:          distillSvc,
+		DistillEnqueuer:    runEngine,
+		AutoVerify:         cveAutoSvc,
+		AutoVerifyEnqueuer: runEngine,
 		// rtd enqueues lab_service_stop jobs on the same SQLite queue that rtw
 		// claims from; it never touches dind or lab runners.
 		LabCommander: runEngine,

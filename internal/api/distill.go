@@ -124,24 +124,27 @@ type distillStatusResponse struct {
 }
 
 type distillDocSummary struct {
-	ID            string     `json:"id"`
-	CVEID         string     `json:"cve_id"`
-	Status        string     `json:"status"`
-	Version       int        `json:"version"`
-	Title         string     `json:"title"`
-	VulnClass     string     `json:"vuln_class"`
-	Stale         bool       `json:"stale"`
-	IdeaCount     int        `json:"idea_count"`
-	ProviderName  string     `json:"provider_name"`
-	Model         string     `json:"model"`
-	PromptVersion string     `json:"prompt_version"`
-	Trust         string     `json:"trust"`
-	Confidence    float64    `json:"confidence"`
-	SourceHash    string     `json:"source_hash"`
-	ContentHash   string     `json:"content_hash"`
-	UpdatedAt     *time.Time `json:"updated_at,omitempty"`
-	CompletedAt   *time.Time `json:"completed_at,omitempty"`
-	LastError     string     `json:"last_error,omitempty"`
+	ID                 string               `json:"id"`
+	CVEID              string               `json:"cve_id"`
+	Status             string               `json:"status"`
+	Version            int                  `json:"version"`
+	Title              string               `json:"title"`
+	VulnClass          string               `json:"vuln_class"`
+	Stale              bool                 `json:"stale"`
+	IdeaCount          int                  `json:"idea_count"`
+	ProviderName       string               `json:"provider_name"`
+	Model              string               `json:"model"`
+	PromptVersion      string               `json:"prompt_version"`
+	Trust              string               `json:"trust"`
+	VerifiedBy         string               `json:"verified_by"`
+	VerifiedAt         *time.Time           `json:"verified_at"`
+	LatestVerification *verificationSummary `json:"latest_verification"`
+	Confidence         float64              `json:"confidence"`
+	SourceHash         string               `json:"source_hash"`
+	ContentHash        string               `json:"content_hash"`
+	UpdatedAt          *time.Time           `json:"updated_at,omitempty"`
+	CompletedAt        *time.Time           `json:"completed_at,omitempty"`
+	LastError          string               `json:"last_error,omitempty"`
 }
 
 type distillDocsResponse struct {
@@ -152,112 +155,135 @@ type distillDocsResponse struct {
 }
 
 type distillDocResponse struct {
-	ID                          string           `json:"id"`
-	CVEID                       string           `json:"cve_id"`
-	Status                      string           `json:"status"`
-	Version                     int              `json:"version"`
-	SourceHash                  string           `json:"source_hash"`
-	Model                       string           `json:"model"`
-	PromptVersion               string           `json:"prompt_version"`
-	SchemaVersion               string           `json:"schema_version"`
-	ProviderProfileID           string           `json:"provider_profile_id"`
-	ProviderName                string           `json:"provider_name"`
-	Trust                       string           `json:"trust"`
-	LicenseNote                 string           `json:"license_note"`
-	ContentHash                 string           `json:"content_hash"`
-	KnowledgeItemID             string           `json:"knowledge_item_id"`
-	Title                       string           `json:"title"`
-	VulnClass                   string           `json:"vuln_class"`
-	CWE                         []string         `json:"cwe"`
-	CAPEC                       []string         `json:"capec"`
-	RootCause                   string           `json:"root_cause"`
-	AffectedComponent           string           `json:"affected_component"`
-	Preconditions               []string         `json:"preconditions"`
-	AttackPrimitive             string           `json:"attack_primitive"`
-	DataFlow                    string           `json:"data_flow"`
-	ExploitationMethodology     []string         `json:"exploitation_methodology"`
-	MethodologyText             string           `json:"methodology_text"`
-	Constraints                 []string         `json:"constraints"`
-	FailureModes                []string         `json:"failure_modes"`
-	Detection                   string           `json:"detection"`
-	Remediation                 string           `json:"remediation"`
-	References                  json.RawMessage  `json:"references"`
-	FutureTargetHypotheses      []string         `json:"future_target_hypotheses"`
-	UnresolvedGaps              []string         `json:"unresolved_gaps"`
-	Sources                     json.RawMessage  `json:"sources"`
-	Provenance                  json.RawMessage  `json:"provenance"`
-	DocJSON                     string           `json:"doc_json"`
-	Confidence                  float64          `json:"confidence"`
-	Attempts                    int              `json:"attempts"`
-	LastError                   string           `json:"last_error"`
-	LastRunID                   string           `json:"last_run_id"`
-	CreatedAt                   time.Time        `json:"created_at"`
-	UpdatedAt                   time.Time        `json:"updated_at"`
-	CompletedAt                 time.Time        `json:"completed_at"`
-	CWEJSON                     string           `json:"cwe_json"`
-	CAPECJSON                   string           `json:"capec_json"`
-	PreconditionsJSON           string           `json:"preconditions_json"`
-	ExploitationMethodologyJSON string           `json:"exploitation_methodology_json"`
-	ConstraintsJSON             string           `json:"constraints_json"`
-	FailureModesJSON            string           `json:"failure_modes_json"`
-	ReferencesJSON              string           `json:"references_json"`
-	FutureTargetHypothesesJSON  string           `json:"future_target_hypotheses_json"`
-	UnresolvedGapsJSON          string           `json:"unresolved_gaps_json"`
-	SourcesJSON                 string           `json:"sources_json"`
-	ProvenanceJSON              string           `json:"provenance_json"`
-	Ideas                       []distillDocIdea `json:"ideas"`
+	ID                          string               `json:"id"`
+	CVEID                       string               `json:"cve_id"`
+	Status                      string               `json:"status"`
+	Version                     int                  `json:"version"`
+	SourceHash                  string               `json:"source_hash"`
+	Model                       string               `json:"model"`
+	PromptVersion               string               `json:"prompt_version"`
+	SchemaVersion               string               `json:"schema_version"`
+	ProviderProfileID           string               `json:"provider_profile_id"`
+	ProviderName                string               `json:"provider_name"`
+	Trust                       string               `json:"trust"`
+	VerifiedBy                  string               `json:"verified_by"`
+	VerifiedAt                  *time.Time           `json:"verified_at"`
+	LatestVerification          *verificationSummary `json:"latest_verification"`
+	LicenseNote                 string               `json:"license_note"`
+	ContentHash                 string               `json:"content_hash"`
+	KnowledgeItemID             string               `json:"knowledge_item_id"`
+	Title                       string               `json:"title"`
+	VulnClass                   string               `json:"vuln_class"`
+	CWE                         []string             `json:"cwe"`
+	CAPEC                       []string             `json:"capec"`
+	RootCause                   string               `json:"root_cause"`
+	AffectedComponent           string               `json:"affected_component"`
+	Preconditions               []string             `json:"preconditions"`
+	AttackPrimitive             string               `json:"attack_primitive"`
+	DataFlow                    string               `json:"data_flow"`
+	ExploitationMethodology     []string             `json:"exploitation_methodology"`
+	MethodologyText             string               `json:"methodology_text"`
+	Constraints                 []string             `json:"constraints"`
+	FailureModes                []string             `json:"failure_modes"`
+	Detection                   string               `json:"detection"`
+	Remediation                 string               `json:"remediation"`
+	References                  json.RawMessage      `json:"references"`
+	FutureTargetHypotheses      []string             `json:"future_target_hypotheses"`
+	UnresolvedGaps              []string             `json:"unresolved_gaps"`
+	Sources                     json.RawMessage      `json:"sources"`
+	Provenance                  json.RawMessage      `json:"provenance"`
+	DocJSON                     string               `json:"doc_json"`
+	Confidence                  float64              `json:"confidence"`
+	Attempts                    int                  `json:"attempts"`
+	LastError                   string               `json:"last_error"`
+	LastRunID                   string               `json:"last_run_id"`
+	CreatedAt                   time.Time            `json:"created_at"`
+	UpdatedAt                   time.Time            `json:"updated_at"`
+	CompletedAt                 time.Time            `json:"completed_at"`
+	CWEJSON                     string               `json:"cwe_json"`
+	CAPECJSON                   string               `json:"capec_json"`
+	PreconditionsJSON           string               `json:"preconditions_json"`
+	ExploitationMethodologyJSON string               `json:"exploitation_methodology_json"`
+	ConstraintsJSON             string               `json:"constraints_json"`
+	FailureModesJSON            string               `json:"failure_modes_json"`
+	ReferencesJSON              string               `json:"references_json"`
+	FutureTargetHypothesesJSON  string               `json:"future_target_hypotheses_json"`
+	UnresolvedGapsJSON          string               `json:"unresolved_gaps_json"`
+	SourcesJSON                 string               `json:"sources_json"`
+	ProvenanceJSON              string               `json:"provenance_json"`
+	Ideas                       []distillDocIdea     `json:"ideas"`
 }
 
 type distillDocIdea struct {
-	ID                 string              `json:"id"`
-	DocID              string              `json:"doc_id"`
-	CVEID              string              `json:"cve_id"`
-	VulnClass          string              `json:"vuln_class"`
-	Title              string              `json:"title"`
-	PatternType        string              `json:"pattern_type"`
-	AppliesWhen        []string            `json:"applies_when"`
-	TargetClues        []string            `json:"target_clues"`
-	SourceCodeSignals  []string            `json:"source_code_signals"`
-	GrepHeuristics     []string            `json:"grep_heuristics"`
-	AttackHypothesis   string              `json:"attack_hypothesis"`
-	SuggestedProbes    []attackkb.Probe    `json:"suggested_probes"`
-	Citations          []attackkb.Citation `json:"citations"`
-	Tools              []string            `json:"tools"`
-	CWE                []string            `json:"cwe"`
-	CAPEC              []string            `json:"capec"`
-	AttackTechniqueIDs []string            `json:"attack_technique_ids"`
-	Confidence         float64             `json:"confidence"`
-	Trust              string              `json:"trust"`
-	ContentHash        string              `json:"content_hash"`
-	KnowledgeItemID    string              `json:"knowledge_item_id"`
-	Provenance         json.RawMessage     `json:"provenance"`
-	CreatedAt          time.Time           `json:"created_at"`
-	UpdatedAt          time.Time           `json:"updated_at"`
+	ID                 string               `json:"id"`
+	DocID              string               `json:"doc_id"`
+	CVEID              string               `json:"cve_id"`
+	VulnClass          string               `json:"vuln_class"`
+	Title              string               `json:"title"`
+	PatternType        string               `json:"pattern_type"`
+	AppliesWhen        []string             `json:"applies_when"`
+	TargetClues        []string             `json:"target_clues"`
+	SourceCodeSignals  []string             `json:"source_code_signals"`
+	GrepHeuristics     []string             `json:"grep_heuristics"`
+	AttackHypothesis   string               `json:"attack_hypothesis"`
+	SuggestedProbes    []attackkb.Probe     `json:"suggested_probes"`
+	Citations          []attackkb.Citation  `json:"citations"`
+	Tools              []string             `json:"tools"`
+	CWE                []string             `json:"cwe"`
+	CAPEC              []string             `json:"capec"`
+	AttackTechniqueIDs []string             `json:"attack_technique_ids"`
+	Confidence         float64              `json:"confidence"`
+	Trust              string               `json:"trust"`
+	VerifiedBy         string               `json:"verified_by"`
+	VerifiedAt         *time.Time           `json:"verified_at"`
+	LatestVerification *verificationSummary `json:"latest_verification"`
+	ContentHash        string               `json:"content_hash"`
+	KnowledgeItemID    string               `json:"knowledge_item_id"`
+	Provenance         json.RawMessage      `json:"provenance"`
+	CreatedAt          time.Time            `json:"created_at"`
+	UpdatedAt          time.Time            `json:"updated_at"`
 }
 
 type distillDocDetailResponse struct {
-	Doc             distillDocResponse `json:"doc"`
-	Ideas           []distillDocIdea   `json:"ideas"`
-	Citations       json.RawMessage    `json:"citations"`
-	Provenance      json.RawMessage    `json:"provenance"`
-	KnowledgeItemID string             `json:"knowledge_item_id"`
-	Status          string             `json:"status"`
-	Stale           bool               `json:"stale"`
-	Untrusted       bool               `json:"untrusted"`
-	Trust           string             `json:"trust"`
+	Doc                distillDocResponse   `json:"doc"`
+	Ideas              []distillDocIdea     `json:"ideas"`
+	Citations          json.RawMessage      `json:"citations"`
+	Provenance         json.RawMessage      `json:"provenance"`
+	KnowledgeItemID    string               `json:"knowledge_item_id"`
+	Status             string               `json:"status"`
+	Stale              bool                 `json:"stale"`
+	Untrusted          bool                 `json:"untrusted"`
+	Trust              string               `json:"trust"`
+	VerifiedBy         string               `json:"verified_by"`
+	VerifiedAt         *time.Time           `json:"verified_at"`
+	LatestVerification *verificationSummary `json:"latest_verification"`
+}
+
+type distillIdeaListItem struct {
+	attackkb.Item
+	VerifiedBy         string               `json:"verified_by"`
+	VerifiedAt         *time.Time           `json:"verified_at"`
+	LatestVerification *verificationSummary `json:"latest_verification"`
+}
+
+type distillIdeaDetailResponse struct {
+	attackkb.GetResult
+	VerifiedBy         string               `json:"verified_by"`
+	VerifiedAt         *time.Time           `json:"verified_at"`
+	LatestVerification *verificationSummary `json:"latest_verification"`
 }
 
 type distillIdeasResponse struct {
-	SchemaVersion string          `json:"schema_version"`
-	Items         []attackkb.Item `json:"items"`
-	Total         int             `json:"total"`
-	Limit         int             `json:"limit"`
-	Offset        int             `json:"offset"`
-	Truncated     bool            `json:"truncated"`
-	Untrusted     bool            `json:"untrusted"`
-	Trust         string          `json:"trust"`
-	NoSecrets     bool            `json:"no_secrets"`
-	FreshnessNote string          `json:"freshness_note"`
+	SchemaVersion string                `json:"schema_version"`
+	Items         []distillIdeaListItem `json:"items"`
+	Total         int                   `json:"total"`
+	Limit         int                   `json:"limit"`
+	Offset        int                   `json:"offset"`
+	Truncated     bool                  `json:"truncated"`
+	Untrusted     bool                  `json:"untrusted"`
+	Trust         string                `json:"trust"`
+	NoSecrets     bool                  `json:"no_secrets"`
+	FreshnessNote string                `json:"freshness_note"`
 }
 
 // ---------------------------------------------------------------------------
@@ -793,25 +819,32 @@ func (s *Server) distillDocSummaryFor(ctx context.Context, doc domain.DistillDoc
 			providerNames[doc.ProviderProfileID] = providerName
 		}
 	}
+	latestVerification, err := s.latestVerificationSummaryForCVE(ctx, doc.CVEID)
+	if err != nil {
+		return distillDocSummary{}, err
+	}
 	return distillDocSummary{
-		ID:            doc.ID,
-		CVEID:         doc.CVEID,
-		Status:        string(doc.Status),
-		Version:       doc.Version,
-		Title:         doc.Title,
-		VulnClass:     doc.VulnClass,
-		Stale:         doc.Status == domain.DistillStatusStale,
-		IdeaCount:     len(ideas),
-		ProviderName:  providerName,
-		Model:         doc.Model,
-		PromptVersion: doc.PromptVersion,
-		Trust:         string(doc.EffectiveTrust()),
-		Confidence:    doc.Confidence,
-		SourceHash:    doc.SourceHash,
-		ContentHash:   doc.ContentHash,
-		UpdatedAt:     timePtr(doc.UpdatedAt),
-		CompletedAt:   timePtr(doc.CompletedAt),
-		LastError:     sanitizeDistillMessage(doc.LastError),
+		ID:                 doc.ID,
+		CVEID:              doc.CVEID,
+		Status:             string(doc.Status),
+		Version:            doc.Version,
+		Title:              doc.Title,
+		VulnClass:          doc.VulnClass,
+		Stale:              doc.Status == domain.DistillStatusStale,
+		IdeaCount:          len(ideas),
+		ProviderName:       providerName,
+		Model:              doc.Model,
+		PromptVersion:      doc.PromptVersion,
+		Trust:              string(doc.EffectiveTrust()),
+		VerifiedBy:         string(doc.EffectiveVerifiedBy()),
+		VerifiedAt:         timePtr(doc.VerifiedAt),
+		LatestVerification: latestVerification,
+		Confidence:         doc.Confidence,
+		SourceHash:         doc.SourceHash,
+		ContentHash:        doc.ContentHash,
+		UpdatedAt:          timePtr(doc.UpdatedAt),
+		CompletedAt:        timePtr(doc.CompletedAt),
+		LastError:          sanitizeDistillMessage(doc.LastError),
 	}, nil
 }
 
@@ -942,7 +975,7 @@ func distillCitations(raw string) []attackkb.Citation {
 	return values
 }
 
-func distillIdeaResponseFrom(idea domain.AttackIdea) distillDocIdea {
+func distillIdeaResponseFrom(idea domain.AttackIdea, latest *verificationSummary) distillDocIdea {
 	return distillDocIdea{
 		ID:                 idea.ID,
 		DocID:              idea.DocID,
@@ -963,12 +996,29 @@ func distillIdeaResponseFrom(idea domain.AttackIdea) distillDocIdea {
 		AttackTechniqueIDs: distillStringList(idea.AttackTechniqueIDsJSON),
 		Confidence:         idea.Confidence,
 		Trust:              string(idea.EffectiveTrust()),
+		VerifiedBy:         string(idea.EffectiveVerifiedBy()),
+		VerifiedAt:         timePtr(idea.VerifiedAt),
+		LatestVerification: latest,
 		ContentHash:        idea.ContentHash,
 		KnowledgeItemID:    idea.KnowledgeItemID,
 		Provenance:         distillRawObject(idea.ProvenanceJSON),
 		CreatedAt:          idea.CreatedAt,
 		UpdatedAt:          idea.UpdatedAt,
 	}
+}
+
+func parseDistillTimePtr(raw string) *time.Time {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return nil
+	}
+	for _, layout := range []string{time.RFC3339Nano, time.RFC3339} {
+		if t, err := time.Parse(layout, trimmed); err == nil {
+			u := t.UTC()
+			return &u
+		}
+	}
+	return nil
 }
 
 func (s *Server) distillDocResponseFor(ctx context.Context, doc domain.DistillDoc) (distillDocResponse, error) {
@@ -980,9 +1030,13 @@ func (s *Server) distillDocResponseFor(ctx context.Context, doc domain.DistillDo
 	if profile != nil {
 		profileName = profile.Name
 	}
+	latestVerification, err := s.latestVerificationSummaryForCVE(ctx, doc.CVEID)
+	if err != nil {
+		return distillDocResponse{}, err
+	}
 	ideas := make([]distillDocIdea, 0, len(doc.Ideas))
 	for _, idea := range doc.Ideas {
-		ideas = append(ideas, distillIdeaResponseFrom(idea))
+		ideas = append(ideas, distillIdeaResponseFrom(idea, latestVerification))
 	}
 	return distillDocResponse{
 		ID:                          doc.ID,
@@ -996,6 +1050,9 @@ func (s *Server) distillDocResponseFor(ctx context.Context, doc domain.DistillDo
 		ProviderProfileID:           doc.ProviderProfileID,
 		ProviderName:                profileName,
 		Trust:                       string(doc.EffectiveTrust()),
+		VerifiedBy:                  string(doc.EffectiveVerifiedBy()),
+		VerifiedAt:                  timePtr(doc.VerifiedAt),
+		LatestVerification:          latestVerification,
 		LicenseNote:                 doc.LicenseNote,
 		ContentHash:                 doc.ContentHash,
 		KnowledgeItemID:             doc.KnowledgeItemID,
@@ -1066,15 +1123,18 @@ func (s *Server) getDistillDoc(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, distillDocDetailResponse{
-		Doc:             docResp,
-		Ideas:           docResp.Ideas,
-		Citations:       distillRawArray(doc.ReferencesJSON),
-		Provenance:      docResp.Provenance,
-		KnowledgeItemID: doc.KnowledgeItemID,
-		Status:          string(doc.Status),
-		Stale:           doc.Status == domain.DistillStatusStale,
-		Untrusted:       true,
-		Trust:           string(doc.EffectiveTrust()),
+		Doc:                docResp,
+		Ideas:              docResp.Ideas,
+		Citations:          distillRawArray(doc.ReferencesJSON),
+		Provenance:         docResp.Provenance,
+		KnowledgeItemID:    doc.KnowledgeItemID,
+		Status:             string(doc.Status),
+		Stale:              doc.Status == domain.DistillStatusStale,
+		Untrusted:          true,
+		Trust:              string(doc.EffectiveTrust()),
+		VerifiedBy:         docResp.VerifiedBy,
+		VerifiedAt:         docResp.VerifiedAt,
+		LatestVerification: docResp.LatestVerification,
 	})
 }
 
@@ -1447,8 +1507,11 @@ type distillPromoteRequest struct {
 }
 
 type distillPromoteResponse struct {
-	Trust string             `json:"trust"`
-	Doc   distillDocResponse `json:"doc"`
+	Trust              string               `json:"trust"`
+	VerifiedBy         string               `json:"verified_by"`
+	VerifiedAt         *time.Time           `json:"verified_at"`
+	LatestVerification *verificationSummary `json:"latest_verification"`
+	Doc                distillDocResponse   `json:"doc"`
 }
 
 func (s *Server) promoteDistillDoc(w http.ResponseWriter, r *http.Request) {
@@ -1509,7 +1572,13 @@ func (s *Server) promoteDistillDoc(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
 		return
 	}
-	writeJSON(w, http.StatusOK, distillPromoteResponse{Trust: string(domain.KnowledgeTrustVerified), Doc: docResp})
+	writeJSON(w, http.StatusOK, distillPromoteResponse{
+		Trust:              string(domain.KnowledgeTrustVerified),
+		VerifiedBy:         docResp.VerifiedBy,
+		VerifiedAt:         docResp.VerifiedAt,
+		LatestVerification: docResp.LatestVerification,
+		Doc:                docResp,
+	})
 }
 
 func (s *Server) listDistillIdeas(w http.ResponseWriter, r *http.Request) {
@@ -1572,9 +1641,14 @@ func (s *Server) listDistillIdeas(w http.ResponseWriter, r *http.Request) {
 	if items == nil {
 		items = []attackkb.Item{}
 	}
+	ideaItems, err := s.distillIdeaListItemsFor(r.Context(), items)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		return
+	}
 	writeJSON(w, http.StatusOK, distillIdeasResponse{
 		SchemaVersion: attackkb.SchemaVersion,
-		Items:         items,
+		Items:         ideaItems,
 		Total:         res.Total,
 		Limit:         res.Limit,
 		Offset:        res.Offset,
@@ -1584,6 +1658,37 @@ func (s *Server) listDistillIdeas(w http.ResponseWriter, r *http.Request) {
 		NoSecrets:     true,
 		FreshnessNote: "Derived from the local CVE knowledge corpus; hypotheses are untrusted reference data. Verify on the authorized target.",
 	})
+}
+
+func (s *Server) distillIdeaListItemsFor(ctx context.Context, items []attackkb.Item) ([]distillIdeaListItem, error) {
+	out := make([]distillIdeaListItem, 0, len(items))
+	verificationCache := map[string]*verificationSummary{}
+	for _, item := range items {
+		cveID := ""
+		if len(item.CVEIDs) > 0 {
+			cveID = strings.TrimSpace(item.CVEIDs[0])
+		}
+		var latest *verificationSummary
+		if cveID != "" {
+			if cached, ok := verificationCache[cveID]; ok {
+				latest = cached
+			} else {
+				found, err := s.latestVerificationSummaryForCVE(ctx, cveID)
+				if err != nil {
+					return nil, err
+				}
+				verificationCache[cveID] = found
+				latest = found
+			}
+		}
+		out = append(out, distillIdeaListItem{
+			Item:               item,
+			VerifiedBy:         item.VerifiedBy,
+			VerifiedAt:         parseDistillTimePtr(item.VerifiedAt),
+			LatestVerification: latest,
+		})
+	}
+	return out, nil
 }
 
 func distillAggregateTrust(items []attackkb.Item) string {
@@ -1628,5 +1733,43 @@ func (s *Server) getDistillIdea(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	writeJSON(w, http.StatusOK, res)
+	verifiedBy := strings.TrimSpace(res.Provenance.VerifiedBy)
+	if verifiedBy == "" && res.Idea != nil {
+		verifiedBy = strings.TrimSpace(res.Idea.VerifiedBy)
+	}
+	if verifiedBy == "" && res.Doc != nil {
+		verifiedBy = strings.TrimSpace(res.Doc.VerifiedBy)
+	}
+	var verifiedAt *time.Time
+	if res.Idea != nil {
+		verifiedAt = parseDistillTimePtr(res.Idea.VerifiedAt)
+	}
+	if verifiedAt == nil {
+		verifiedAt = parseDistillTimePtr(res.Provenance.VerifiedAt)
+	}
+	if verifiedAt == nil && res.Doc != nil {
+		verifiedAt = parseDistillTimePtr(res.Doc.VerifiedAt)
+	}
+	cveID := strings.TrimSpace(res.Provenance.CVEID)
+	if cveID == "" && res.Idea != nil && len(res.Idea.CVEIDs) > 0 {
+		cveID = strings.TrimSpace(res.Idea.CVEIDs[0])
+	}
+	if cveID == "" && res.Doc != nil {
+		cveID = strings.TrimSpace(res.Doc.CVEID)
+	}
+	var latest *verificationSummary
+	if cveID != "" {
+		found, verr := s.latestVerificationSummaryForCVE(r.Context(), cveID)
+		if verr != nil {
+			writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+			return
+		}
+		latest = found
+	}
+	writeJSON(w, http.StatusOK, distillIdeaDetailResponse{
+		GetResult:          res,
+		VerifiedBy:         verifiedBy,
+		VerifiedAt:         verifiedAt,
+		LatestVerification: latest,
+	})
 }

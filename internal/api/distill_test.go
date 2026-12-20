@@ -630,6 +630,9 @@ func TestDistillDocsIdeasPromoteAndDelete(t *testing.T) {
 	assert.Equal(t, "CVE-2026-1001", summary["cve_id"])
 	assert.Equal(t, "ready", summary["status"])
 	assert.Equal(t, "Primary", summary["provider_name"])
+	assert.Equal(t, "", summary["verified_by"])
+	assert.Nil(t, summary["verified_at"])
+	assert.Nil(t, summary["latest_verification"])
 	assert.EqualValues(t, 1, summary["idea_count"])
 	assert.NotContains(t, string(data), "root_cause")
 	assert.NotContains(t, string(data), "doc_json")
@@ -705,6 +708,12 @@ func TestDistillDocsIdeasPromoteAndDelete(t *testing.T) {
 	promoted := decodeObject(t, data)
 	assert.Equal(t, "verified", promoted["trust"])
 	assert.Equal(t, "verified", promoted["doc"].(map[string]any)["trust"])
+	assert.Equal(t, "operator", promoted["verified_by"])
+	assert.NotNil(t, promoted["verified_at"])
+	assert.Equal(t, "operator", promoted["doc"].(map[string]any)["verified_by"])
+	assert.NotNil(t, promoted["doc"].(map[string]any)["verified_at"])
+	assert.Nil(t, promoted["latest_verification"])
+	assert.Nil(t, promoted["doc"].(map[string]any)["latest_verification"])
 	require.Equal(t, 1, distillEventCount(t, env.store, "cve_distill_trust_promoted"))
 
 	resp, data = doJSON(t, http.MethodPost, env.ts.URL+"/api/v1/cve-distill/docs/CVE-2026-1001/promote", env.token,

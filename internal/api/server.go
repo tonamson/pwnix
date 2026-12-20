@@ -11,6 +11,7 @@ import (
 	"pwnix/internal/artifacts"
 	"pwnix/internal/cloudbroker"
 	"pwnix/internal/curator"
+	"pwnix/internal/cveauto"
 	"pwnix/internal/distill"
 	"pwnix/internal/domain"
 	"pwnix/internal/engine"
@@ -93,6 +94,13 @@ type Deps struct {
 	// DistillEnqueuer queues compile/batch jobs on the shared queue. Compile
 	// routes fail closed with 409 when it is not wired.
 	DistillEnqueuer DistillEnqueuer
+	// AutoVerify backs the authenticated CVE auto-verification settings,
+	// status, reads and manual research/batch enqueue routes. Nil fails closed
+	// with 503 when it is not wired.
+	AutoVerify *cveauto.Service
+	// AutoVerifyEnqueuer queues CVE research/verify jobs on the shared queue.
+	// Nil fails closed on enqueue routes.
+	AutoVerifyEnqueuer AutoVerifyEnqueuer
 	// Playbooks backs the U2 playbook catalog/run routes. Nil fails closed
 	// with 503 for catalog reads and run creation.
 	Playbooks *playbooks.Service
@@ -270,6 +278,20 @@ func New(deps Deps) *Server {
 		pr.Route("/api/v1/settings/cve-knowledge-distiller", func(pr chi.Router) {
 			pr.Get("/", s.getDistillSettings)
 			pr.Put("/", s.updateDistillSettings)
+		})
+		pr.Route("/api/v1/settings/cve-auto-verify", func(pr chi.Router) {
+			pr.Get("/", s.getAutoVerifySettings)
+			pr.Put("/", s.updateAutoVerifySettings)
+		})
+		pr.Route("/api/v1/cve-auto-verify", func(pr chi.Router) {
+			pr.Post("/research", s.requestAutoVerifyResearch)
+			pr.Post("/batch", s.batchAutoVerifyResearch)
+			pr.Post("/pause", s.pauseAutoVerify)
+			pr.Post("/resume", s.resumeAutoVerify)
+			pr.Get("/status", s.getAutoVerifyStatus)
+			pr.Get("/runs", s.listAutoVerifyRuns)
+			pr.Get("/runs/{id}", s.getAutoVerifyRun)
+			pr.Get("/cves/{cve_id}", s.getAutoVerifyCVE)
 		})
 		pr.Route("/api/v1/cve-distill", func(pr chi.Router) {
 			pr.Post("/compile", s.compileDistill)
