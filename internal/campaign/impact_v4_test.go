@@ -12,9 +12,13 @@ import (
 	"pwnix/internal/platform"
 )
 
-func seedV4TargetEvidence(t *testing.T, st interface {
+type v4EvidenceStore interface {
 	CreateTargetEvidence(context.Context, domain.TargetEvidence) (domain.TargetEvidence, error)
-}, engagementID string, kind domain.EvidenceKind) domain.TargetEvidence {
+	UpdateEvidenceCustody(context.Context, string, domain.CustodyStatus) error
+	GetTargetEvidence(context.Context, string) (*domain.TargetEvidence, error)
+}
+
+func seedV4TargetEvidenceCapturedWithSource(t *testing.T, st v4EvidenceStore, engagementID string, kind domain.EvidenceKind, captureSource string) domain.TargetEvidence {
 	t.Helper()
 	ev, err := st.CreateTargetEvidence(context.Background(), domain.TargetEvidence{
 		EngagementID:     engagementID,
@@ -26,12 +30,46 @@ func seedV4TargetEvidence(t *testing.T, st interface {
 		SizeBytes:        32,
 		StorageRef:       "blobs/ev.bin",
 		KeyVersion:       "kv-1",
-		CaptureSource:    "iap_replay",
+		CaptureSource:    captureSource,
 		CreatedAt:        coverageTestNow,
 		UpdatedAt:        coverageTestNow,
 	})
 	require.NoError(t, err)
 	return ev
+}
+
+func seedV4TargetEvidenceCaptured(t *testing.T, st v4EvidenceStore, engagementID string, kind domain.EvidenceKind) domain.TargetEvidence {
+	t.Helper()
+	return seedV4TargetEvidenceCapturedWithSource(t, st, engagementID, kind, "iap_replay")
+}
+
+func verifyV4TargetEvidenceCustody(t *testing.T, st v4EvidenceStore, evidenceID string) domain.TargetEvidence {
+	t.Helper()
+	require.NoError(t, st.UpdateEvidenceCustody(context.Background(), evidenceID, domain.CustodyVerified))
+	ev, err := st.GetTargetEvidence(context.Background(), evidenceID)
+	require.NoError(t, err)
+	require.Equal(t, domain.CustodyVerified, ev.Custody)
+	return *ev
+}
+
+func seedV4TargetEvidence(t *testing.T, st v4EvidenceStore, engagementID string, kind domain.EvidenceKind) domain.TargetEvidence {
+	t.Helper()
+	ev := seedV4TargetEvidenceCaptured(t, st, engagementID, kind)
+	return verifyV4TargetEvidenceCustody(t, st, ev.ID)
+}
+
+func seedV4TargetEvidenceVerifiedWithSource(t *testing.T, st v4EvidenceStore, engagementID string, kind domain.EvidenceKind, captureSource string) domain.TargetEvidence {
+	t.Helper()
+	ev := seedV4TargetEvidenceCapturedWithSource(t, st, engagementID, kind, captureSource)
+	return verifyV4TargetEvidenceCustody(t, st, ev.ID)
+}
+
+func requirePlatformMarkerMetadata(t *testing.T, raw string) {
+	t.Helper()
+	var meta map[string]any
+	require.NoError(t, json.Unmarshal([]byte(raw), &meta))
+	require.Equal(t, true, meta["platform_goal"])
+	require.Equal(t, true, meta["impact_goal_v4"])
 }
 
 func seedV4ImpactProof(t *testing.T, engine interface {
@@ -161,7 +199,18 @@ func TestCoverageRequiresTargetEvidence(t *testing.T) {
 	require.Error(t, err)
 	require.Equal(t, "evidence_proof_required", platform.Code(err))
 
-	// Correct target evidence with only a draft proof is still unproven.
+	// Captured-but-never-verified target evidence is insufficient even with
+	// the correct kind and a verified proof row.
+	capturedEv := seedV4TargetEvidenceCaptured(t, st, eng.ID, domain.EvidenceKindReceipt)
+	seedV4ImpactProof(t, st, "proof-captured", eng.ID, domain.GoalPaymentOrEntitlementAbuse,
+		"server_order", []string{capturedEv.ID}, domain.ImpactProofVerified)
+	err = cs.RequireProof(ctx, eng.ID, string(domain.GoalPaymentOrEntitlementAbuse))
+	require.Error(t, err)
+	require.Equal(t, "evidence_proof_required", platform.Code(err))
+	verifyV4TargetEvidenceCustody(t, st, capturedEv.ID)
+	require.NoError(t, cs.RequireProof(ctx, eng.ID, string(domain.GoalPaymentOrEntitlementAbuse)))
+
+	// Correct verified target evidence with only a draft proof is still unproven.
 	ledgerEv := seedV4TargetEvidence(t, st, eng.ID, domain.EvidenceKindLedgerState)
 	draft := seedV4ImpactProof(t, st, "proof-ledger", eng.ID, domain.GoalCurrencyOrItemMinting,
 		"server_ledger", []string{ledgerEv.ID}, domain.ImpactProofDraft)
@@ -174,16 +223,120 @@ func TestCoverageRequiresTargetEvidence(t *testing.T) {
 	require.NoError(t, cs.RequireProof(ctx, eng.ID, string(domain.GoalCurrencyOrItemMinting)))
 
 	// Evidence matched by a purged row cannot prove new coverage.
-	purgedEv := seedV4TargetEvidence(t, st, eng.ID, domain.EvidenceKindReceipt)
-	require.NoError(t, st.UpdateEvidenceCustody(ctx, purgedEv.ID, domain.CustodyVerified))
+	purgedEv := seedV4TargetEvidence(t, st, eng.ID, domain.EvidenceKindUserData)
 	require.NoError(t, st.UpdateEvidenceCustody(ctx, purgedEv.ID, domain.CustodyReportIncluded))
 	require.NoError(t, st.UpdateEvidenceCustody(ctx, purgedEv.ID, domain.CustodyRetained))
 	require.NoError(t, st.UpdateEvidenceCustody(ctx, purgedEv.ID, domain.CustodyPurged))
-	seedV4ImpactProof(t, st, "proof-purged", eng.ID, domain.GoalPaymentOrEntitlementAbuse,
-		"server_order", []string{purgedEv.ID}, domain.ImpactProofVerified)
-	err = cs.RequireProof(ctx, eng.ID, string(domain.GoalPaymentOrEntitlementAbuse))
+	seedV4ImpactProof(t, st, "proof-purged", eng.ID, domain.GoalPlayerDataBreach,
+		"server_rows", []string{purgedEv.ID}, domain.ImpactProofVerified)
+	err = cs.RequireProof(ctx, eng.ID, string(domain.GoalPlayerDataBreach))
 	require.Error(t, err)
 	require.Equal(t, "evidence_proof_required", platform.Code(err))
+}
+
+func TestCoverageRejectsNonProofCaptureSources(t *testing.T) {
+	for _, source := range []string{
+		"Screen Capture", "screen-shot", "client claim", "CLIENT-LOG",
+		"client_only", "client-side", "self reported", "android screenshot",
+	} {
+		t.Run(strings.ReplaceAll(source, " ", "_"), func(t *testing.T) {
+			cs, st := newCoverageService(t)
+			ctx := context.Background()
+			eng := seedCampaignEngagement(t, st)
+			ev := seedV4TargetEvidenceVerifiedWithSource(t, st, eng.ID, domain.EvidenceKindUserData, source)
+			seedV4ImpactProof(t, st, "proof-source", eng.ID, domain.GoalPlayerDataBreach,
+				"server_rows", []string{ev.ID}, domain.ImpactProofVerified)
+			err := cs.RequireProof(ctx, eng.ID, string(domain.GoalPlayerDataBreach))
+			require.Error(t, err)
+			require.Equal(t, "evidence_proof_required", platform.Code(err))
+		})
+	}
+}
+
+func TestV4PlatformGoalMarkerTamper(t *testing.T) {
+	ctx := context.Background()
+	cs, st := newCoverageService(t)
+	eng := seedActiveCampaignWithApprovedBrief(t, st, []string{"privilege_escalation"})
+
+	require.NoError(t, cs.AddPlatformGoals(ctx, eng.ID, []domain.ImpactGoalV4{domain.GoalPrivilegeEscalation}))
+	item, err := st.GetCampaignCoverageItemByDedupe(ctx, eng.ID, domain.CoverageImpactGoal, string(domain.GoalPrivilegeEscalation))
+	require.NoError(t, err)
+	require.True(t, strings.HasPrefix(item.ID, platformGoalItemIDPrefix))
+	requirePlatformMarkerMetadata(t, item.MetadataJSON)
+
+	// Caller/supervisor candidate refresh cannot strip the server-managed
+	// platform marker, even with explicit false values.
+	tampered, err := cs.AddCandidate(ctx, CoverageCandidate{
+		EngagementID: eng.ID, Kind: domain.CoverageImpactGoal,
+		DedupeKey: string(domain.GoalPrivilegeEscalation),
+		Title:     "refresh tries to strip marker", Source: "supervisor",
+		Metadata: map[string]any{
+			"platform_goal": false, "impact_goal_v4": false, "note": "caller metadata",
+		},
+	})
+	require.NoError(t, err)
+	require.Equal(t, item.ID, tampered.ID)
+	requirePlatformMarkerMetadata(t, tampered.MetadataJSON)
+
+	// Untrusted tool extraction refresh also cannot strip the marker.
+	inv := domain.ToolInvocation{
+		ID: "inv-tamper", RunID: "run-tamper", NodeID: "node-tamper",
+		ToolName: "planner_proposal", Status: domain.InvocationDone,
+	}
+	extracted, err := cs.ExtractFromToolInvocation(ctx, eng.ID, "run-tamper", "node-tamper", inv,
+		map[string]any{"impact_goals": []any{string(domain.GoalPrivilegeEscalation)}})
+	require.NoError(t, err)
+	require.NotEmpty(t, extracted)
+	require.Equal(t, item.ID, extracted[0].ID)
+	afterExtract, err := st.GetCampaignCoverageItem(ctx, item.ID)
+	require.NoError(t, err)
+	requirePlatformMarkerMetadata(t, afterExtract.MetadataJSON)
+
+	// Even direct metadata tampering cannot strip the immutable deterministic
+	// platform-goal item ID provenance.
+	stripped := *afterExtract
+	stripped.MetadataJSON = `{"platform_goal":false,"impact_goal_v4":false}`
+	stripped.Source = "supervisor"
+	require.NoError(t, st.UpdateCampaignCoverageItem(ctx, stripped))
+
+	require.NoError(t, cs.UpdateStatus(ctx, eng.ID, item.ID, domain.CoverageVerified, "", "", "verifier", nil, nil))
+	audit, err := cs.ConvergenceAudit(ctx, eng.ID)
+	require.NoError(t, err)
+	require.False(t, audit.Passed)
+	require.Contains(t, convergenceGapKinds(audit), "impact_goal_unproven")
+
+	ev := seedV4TargetEvidence(t, st, eng.ID, domain.EvidenceKindSessionToken)
+	seedV4ImpactProof(t, st, "proof-privesc", eng.ID, domain.GoalPrivilegeEscalation,
+		"server_role", []string{ev.ID}, domain.ImpactProofVerified)
+	require.NoError(t, cs.RequireProof(ctx, eng.ID, string(domain.GoalPrivilegeEscalation)))
+	audit2, err := cs.ConvergenceAudit(ctx, eng.ID)
+	require.NoError(t, err)
+	require.True(t, audit2.Passed)
+	require.Empty(t, audit2.Gaps)
+
+	// Forging the marker through untrusted AddCandidate cannot turn a V3
+	// privilege_escalation item into a proof-gated platform goal.
+	cs2, st2 := newCoverageService(t)
+	eng2 := seedActiveCampaignWithApprovedBrief(t, st2, []string{"privilege_escalation"})
+	forged, err := cs2.AddCandidate(ctx, CoverageCandidate{
+		EngagementID: eng2.ID, Kind: domain.CoverageImpactGoal,
+		DedupeKey: string(domain.GoalPrivilegeEscalation),
+		Title:     "forged v3 ladder item", Source: "supervisor",
+		Metadata: map[string]any{"platform_goal": true, "impact_goal_v4": true},
+	})
+	require.NoError(t, err)
+	require.False(t, strings.HasPrefix(forged.ID, platformGoalItemIDPrefix))
+	var forgedMeta map[string]any
+	require.NoError(t, json.Unmarshal([]byte(forged.MetadataJSON), &forgedMeta))
+	_, hasPlatform := forgedMeta["platform_goal"]
+	_, hasV4 := forgedMeta["impact_goal_v4"]
+	require.False(t, hasPlatform)
+	require.False(t, hasV4)
+
+	require.NoError(t, cs2.UpdateStatus(ctx, eng2.ID, forged.ID, domain.CoverageVerified, "", "", "verifier", nil, nil))
+	audit3, err := cs2.ConvergenceAudit(ctx, eng2.ID)
+	require.NoError(t, err)
+	require.True(t, audit3.Passed, "V3 privilege_escalation semantics must not be altered by forged platform markers")
 }
 
 func TestConvergenceBlocksUnprovenGoal(t *testing.T) {

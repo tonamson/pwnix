@@ -65,15 +65,36 @@ func TestV4ImpactGoalValidation(t *testing.T) {
 		{name: "unknown goal", mutate: func(p *ImpactProof) { p.Goal = "bogus" }},
 		{name: "screenshot kind", mutate: func(p *ImpactProof) { p.Kind = "screenshot" }, code: "evidence_proof_required"},
 		{name: "screenshot prefix kind", mutate: func(p *ImpactProof) { p.Kind = "screenshot_only" }, code: "evidence_proof_required"},
+		{name: "screenshot embedded kind", mutate: func(p *ImpactProof) { p.Kind = "server_screenshot_marker" }, code: "evidence_proof_required"},
+		{name: "screen shot spaced kind", mutate: func(p *ImpactProof) { p.Kind = "Screen Shot" }, code: "evidence_proof_required"},
+		{name: "screen capture hyphen kind", mutate: func(p *ImpactProof) { p.Kind = "screen-capture" }, code: "evidence_proof_required"},
 		{name: "client log kind", mutate: func(p *ImpactProof) { p.Kind = "client_log" }, code: "evidence_proof_required"},
+		{name: "client claim spaced kind", mutate: func(p *ImpactProof) { p.Kind = "CLIENT CLAIM" }, code: "evidence_proof_required"},
+		{name: "client only kind", mutate: func(p *ImpactProof) { p.Kind = "client_only" }, code: "evidence_proof_required"},
+		{name: "client side kind", mutate: func(p *ImpactProof) { p.Kind = "client-side" }, code: "evidence_proof_required"},
 		{name: "self reported kind", mutate: func(p *ImpactProof) { p.Kind = "self_reported" }, code: "evidence_proof_required"},
+		{name: "self reported spaced kind", mutate: func(p *ImpactProof) { p.Kind = "Self Reported" }, code: "evidence_proof_required"},
+		{name: "missing target ref", mutate: func(p *ImpactProof) { p.TargetRef = "" }, code: "evidence_proof_required"},
+		{name: "blank target ref", mutate: func(p *ImpactProof) { p.TargetRef = "   " }, code: "evidence_proof_required"},
+		{name: "missing exploit actor", mutate: func(p *ImpactProof) { p.ExploitActor = "" }, code: "evidence_proof_required"},
+		{name: "blank exploit actor", mutate: func(p *ImpactProof) { p.ExploitActor = "  " }, code: "evidence_proof_required"},
 		{name: "missing before json", mutate: func(p *ImpactProof) { p.BeforeJSON = "" }},
 		{name: "invalid before json", mutate: func(p *ImpactProof) { p.BeforeJSON = "not-json" }},
+		{name: "empty before object", mutate: func(p *ImpactProof) { p.BeforeJSON = `{}` }, code: "evidence_proof_required"},
+		{name: "empty after object", mutate: func(p *ImpactProof) { p.AfterJSON = `{}` }, code: "evidence_proof_required"},
 		{name: "array after json", mutate: func(p *ImpactProof) { p.AfterJSON = `[1,2]` }},
+		{name: "identical before after", mutate: func(p *ImpactProof) {
+			p.BeforeJSON = `{"balance":100}`
+			p.AfterJSON = `{"balance":100}`
+		}, code: "evidence_proof_required"},
+		{name: "canonical identical before after", mutate: func(p *ImpactProof) {
+			p.BeforeJSON = `{"b":2,"a":1}`
+			p.AfterJSON = `{"a":1,"b":2}`
+		}, code: "evidence_proof_required"},
 		{name: "missing proof sha", mutate: func(p *ImpactProof) { p.ProofSHA256 = "" }},
 		{name: "malformed proof sha", mutate: func(p *ImpactProof) { p.ProofSHA256 = "sha256:bad" }},
 		{name: "empty evidence ids", mutate: func(p *ImpactProof) { p.EvidenceIDs = nil }, code: "evidence_proof_required"},
-		{name: "missing verifier", mutate: func(p *ImpactProof) { p.VerifiedBy = "" }},
+		{name: "missing verifier", mutate: func(p *ImpactProof) { p.VerifiedBy = "" }, code: "evidence_proof_required"},
 		{name: "self verification", mutate: func(p *ImpactProof) { p.VerifiedBy = p.ExploitActor }},
 		{name: "unknown status", mutate: func(p *ImpactProof) { p.Status = "pending" }},
 		{name: "non-utc timestamp", mutate: func(p *ImpactProof) {

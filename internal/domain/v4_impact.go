@@ -1,7 +1,9 @@
 package domain
 
 import (
+	"encoding/json"
 	"fmt"
+	"io"
 	"strings"
 	"time"
 
@@ -175,10 +177,12 @@ func (p ImpactProof) Validate() error {
 	if err := v4ValidateText("impact proof target_ref", p.TargetRef, v4MaxPathLen, false); err != nil {
 		return err
 	}
-	if err := v4ValidateJSON("impact proof before_json", p.BeforeJSON, "object", true); err != nil {
+	beforeCanonical, err := v4ValidateImpactStateJSON("impact proof before_json", p.BeforeJSON)
+	if err != nil {
 		return err
 	}
-	if err := v4ValidateJSON("impact proof after_json", p.AfterJSON, "object", true); err != nil {
+	afterCanonical, err := v4ValidateImpactStateJSON("impact proof after_json", p.AfterJSON)
+	if err != nil {
 		return err
 	}
 	if err := v4ValidateSHA256Ref("impact proof proof_sha256", p.ProofSHA256); err != nil {
@@ -206,27 +210,84 @@ func (p ImpactProof) Validate() error {
 		return err
 	}
 	if p.Status == ImpactProofVerified {
-		if strings.TrimSpace(p.VerifiedBy) == "" {
-			return fmt.Errorf("verified impact proof requires verified_by")
+		if strings.TrimSpace(p.TargetRef) == "" {
+			return platform.Errorf(platform.CodeEvidenceProofRequired, "verified impact proof requires target_ref")
 		}
-		if p.ExploitActor != "" && strings.EqualFold(strings.TrimSpace(p.VerifiedBy), strings.TrimSpace(p.ExploitActor)) {
+		if strings.TrimSpace(p.ExploitActor) == "" {
+			return platform.Errorf(platform.CodeEvidenceProofRequired, "verified impact proof requires exploit_actor")
+		}
+		if strings.TrimSpace(p.VerifiedBy) == "" {
+			return platform.Errorf(platform.CodeEvidenceProofRequired, "verified impact proof requires verified_by")
+		}
+		if beforeCanonical == afterCanonical {
+			return platform.Errorf(platform.CodeEvidenceProofRequired, "verified impact proof before_json and after_json must differ")
+		}
+		if strings.EqualFold(strings.TrimSpace(p.VerifiedBy), strings.TrimSpace(p.ExploitActor)) {
 			return fmt.Errorf("verifier %q cannot verify its own exploit output", p.VerifiedBy)
 		}
 	}
 	return nil
 }
 
-func isNonProofImpactKind(kind string) bool {
-	normalized := strings.ToLower(strings.TrimSpace(kind))
-	normalized = strings.NewReplacer("-", "_", " ", "_").Replace(normalized)
-	switch normalized {
-	case "screenshot", "screenshot_only", "client_claim", "client_claims",
-		"client_log", "client_logs", "self_reported", "self_report",
-		"self_reported_balance", "screenshots":
-		return true
+func v4ValidateImpactStateJSON(field, raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", fmt.Errorf("%s is required", field)
 	}
-	return strings.Contains(normalized, "screenshot") ||
-		strings.HasPrefix(normalized, "client_claim") ||
-		strings.HasPrefix(normalized, "client_log") ||
-		strings.HasPrefix(normalized, "self_reported")
+	if len(trimmed) > v4MaxJSONLen {
+		return "", fmt.Errorf("%s exceeds %d bytes", field, v4MaxJSONLen)
+	}
+	dec := json.NewDecoder(strings.NewReader(trimmed))
+	dec.UseNumber()
+	var obj map[string]any
+	if err := dec.Decode(&obj); err != nil {
+		return "", platform.Errorf(platform.CodeEvidenceProofRequired, "%s must be a JSON object", field)
+	}
+	var trailing any
+	if err := dec.Decode(&trailing); err != io.EOF {
+		return "", fmt.Errorf("%s has trailing JSON data", field)
+	}
+	if obj == nil || len(obj) == 0 {
+		return "", platform.Errorf(platform.CodeEvidenceProofRequired, "%s must be a non-empty JSON state object", field)
+	}
+	canonical, err := json.Marshal(obj)
+	if err != nil {
+		return "", fmt.Errorf("%s canonical JSON: %w", field, err)
+	}
+	return string(canonical), nil
+}
+
+func normalizeProofValue(value string) string {
+	value = strings.ToLower(strings.TrimSpace(value))
+	var b strings.Builder
+	lastUnderscore := false
+	for _, r := range value {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
+			b.WriteRune(r)
+			lastUnderscore = false
+			continue
+		}
+		if !lastUnderscore {
+			b.WriteByte('_')
+			lastUnderscore = true
+		}
+	}
+	return strings.Trim(b.String(), "_")
+}
+
+func isNonProofImpactKind(kind string) bool {
+	normalized := normalizeProofValue(kind)
+	if normalized == "" {
+		return false
+	}
+	for _, marker := range []string{
+		"screenshot", "screen_shot", "screen_capture",
+		"client_claim", "client_log", "client_only", "client_side",
+		"self_reported", "self_report",
+	} {
+		if strings.Contains(normalized, marker) {
+			return true
+		}
+	}
+	return false
 }

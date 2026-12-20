@@ -596,7 +596,7 @@ func (s *CoverageService) ExtractFromToolInvocation(ctx context.Context, engagem
 			Source: "worker", MetadataJSON: metaJSON,
 		}
 		id := deterministicCoverageID(engagementID, cand.kind, cand.dedupeKey)
-		item, created, err := s.addCandidate(ctx, in, id, false)
+		item, created, err := s.addCandidate(ctx, in, id, false, false)
 		if err != nil {
 			if errors.Is(err, ErrCoverageCapExceeded) {
 				truncatedCount++

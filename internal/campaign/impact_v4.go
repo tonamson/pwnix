@@ -2,6 +2,8 @@ package campaign
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -38,7 +40,28 @@ const (
 
 const (
 	platformGoalUnprovenGapKind = "impact_goal_unproven"
+	platformGoalItemIDPrefix    = "covp_"
 )
+
+var platformGoalMarkerKeys = []string{"platform_goal", "impact_goal_v4"}
+
+func platformGoalCoverageID(engagementID string, goal domain.ImpactGoalV4) string {
+	sum := sha256.Sum256([]byte(engagementID + "\x00" + string(goal)))
+	return platformGoalItemIDPrefix + hex.EncodeToString(sum[:16])
+}
+
+func mergePlatformGoalMarkerMetadata(meta map[string]any, existingMetadata string, trustedPlatformGoal bool) {
+	for _, key := range platformGoalMarkerKeys {
+		delete(meta, key)
+	}
+	hasExistingMarker := coverageMetadataFlag(existingMetadata, "platform_goal") ||
+		coverageMetadataFlag(existingMetadata, "impact_goal_v4")
+	if trustedPlatformGoal || hasExistingMarker {
+		for _, key := range platformGoalMarkerKeys {
+			meta[key] = true
+		}
+	}
+}
 
 func platformGoalMetadata(goal domain.ImpactGoalV4) map[string]any {
 	required := make([]string, 0, len(goal.RequiredEvidence()))
@@ -98,7 +121,7 @@ func (s *CoverageService) AddPlatformGoals(ctx context.Context, engagementID str
 			Title:        "platform impact goal: " + string(goal),
 			Source:       "engine",
 			Metadata:     platformGoalMetadata(goal),
-		}, "", true); err != nil {
+		}, platformGoalCoverageID(engagementID, goal), true, true); err != nil {
 			return err
 		}
 	}
@@ -194,7 +217,9 @@ func targetEvidenceProvesGoal(ev domain.TargetEvidence, engagementID string, req
 	if ev.SecretClass != domain.SecretClassTargetEvidence {
 		return false
 	}
-	if ev.Custody == domain.CustodyPurged {
+	switch ev.Custody {
+	case domain.CustodyVerified, domain.CustodyReportIncluded, domain.CustodyRetained:
+	default:
 		return false
 	}
 	if err := ev.Validate(); err != nil {
@@ -211,17 +236,35 @@ func targetEvidenceProvesGoal(ev domain.TargetEvidence, engagementID string, req
 	return false
 }
 
+func normalizeProofValue(value string) string {
+	value = strings.ToLower(strings.TrimSpace(value))
+	var b strings.Builder
+	lastUnderscore := false
+	for _, r := range value {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
+			b.WriteRune(r)
+			lastUnderscore = false
+			continue
+		}
+		if !lastUnderscore {
+			b.WriteByte('_')
+			lastUnderscore = true
+		}
+	}
+	return strings.Trim(b.String(), "_")
+}
+
 func isNonProofCaptureSource(source string) bool {
-	source = strings.ToLower(strings.TrimSpace(source))
-	if source == "" {
+	normalized := normalizeProofValue(source)
+	if normalized == "" {
 		return false
 	}
 	for _, marker := range []string{
-		"screenshot", "screen_capture", "screen-capture",
-		"client_log", "client-log", "client_claim", "client-claim",
-		"self_reported", "self-reported",
+		"screenshot", "screen_shot", "screen_capture",
+		"client_claim", "client_log", "client_only", "client_side",
+		"self_reported", "self_report",
 	} {
-		if strings.Contains(source, marker) {
+		if strings.Contains(normalized, marker) {
 			return true
 		}
 	}
@@ -241,8 +284,11 @@ func sortedStringSet(set map[string]bool) []string {
 
 // coverageItemPlatformGoal identifies V4 platform goal coverage items. The
 // privilege_escalation ID is shared with the V3 ladder, so it only counts as
-// a V4 platform goal when the item was created by AddPlatformGoals and carries
-// the platform marker metadata; all other V4 IDs are unambiguous.
+// a V4 platform goal when the item was created by AddPlatformGoals: either it
+// carries the server-managed platform marker metadata (preserved across
+// candidate refreshes and stripped from untrusted callers) or its immutable
+// deterministic platform-goal item ID prefix; all other V4 IDs are
+// unambiguous.
 func coverageItemPlatformGoal(item domain.CampaignCoverageItem) (domain.ImpactGoalV4, bool) {
 	if item.Kind != domain.CoverageImpactGoal {
 		return "", false
@@ -250,6 +296,9 @@ func coverageItemPlatformGoal(item domain.CampaignCoverageItem) (domain.ImpactGo
 	goal := domain.ImpactGoalV4(strings.TrimSpace(item.DedupeKey))
 	if !goal.Valid() {
 		return "", false
+	}
+	if strings.HasPrefix(item.ID, platformGoalItemIDPrefix) {
+		return goal, true
 	}
 	if goal == domain.GoalPrivilegeEscalation {
 		if !coverageMetadataFlag(item.MetadataJSON, "platform_goal") &&

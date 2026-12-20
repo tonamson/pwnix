@@ -518,11 +518,11 @@ func (s *CoverageService) appendCoverageEvent(ctx context.Context, st *store.Sto
 // New rows are checked against the per-run (500) and per-campaign (5000)
 // caps and return ErrCoverageCapExceeded when full.
 func (s *CoverageService) AddCandidate(ctx context.Context, in CoverageCandidate) (domain.CampaignCoverageItem, error) {
-	item, _, err := s.addCandidate(ctx, in, "", true)
+	item, _, err := s.addCandidate(ctx, in, "", true, false)
 	return item, err
 }
 
-func (s *CoverageService) addCandidate(ctx context.Context, in CoverageCandidate, explicitID string, emitEvent bool) (domain.CampaignCoverageItem, bool, error) {
+func (s *CoverageService) addCandidate(ctx context.Context, in CoverageCandidate, explicitID string, emitEvent, trustedPlatformGoal bool) (domain.CampaignCoverageItem, bool, error) {
 	st, err := s.requireStore()
 	if err != nil {
 		return domain.CampaignCoverageItem{}, false, err
@@ -586,7 +586,27 @@ func (s *CoverageService) addCandidate(ctx context.Context, in CoverageCandidate
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		return domain.CampaignCoverageItem{}, false, err
 	}
-	if errors.Is(err, store.ErrNotFound) {
+	missing := errors.Is(err, store.ErrNotFound)
+	// Platform-goal provenance markers are server-managed: untrusted callers
+	// can never forge them, and candidate refreshes can never strip them from
+	// an existing platform goal item.
+	existingMetadata := ""
+	if existing != nil {
+		existingMetadata = existing.MetadataJSON
+	}
+	metadataObj, err := decodeMetadataObject(json.RawMessage(metadataJSON))
+	if err != nil {
+		return domain.CampaignCoverageItem{}, false, err
+	}
+	mergePlatformGoalMarkerMetadata(metadataObj, existingMetadata, trustedPlatformGoal)
+	metadataJSON, err = canonicalSanitizedMetadata(red, metadataObj)
+	if err != nil {
+		return domain.CampaignCoverageItem{}, false, err
+	}
+	if len(metadataJSON) > MaxCoverageMetadataBytes {
+		return domain.CampaignCoverageItem{}, false, fmt.Errorf("coverage metadata exceeds %d bytes after redaction", MaxCoverageMetadataBytes)
+	}
+	if missing {
 		campaignCount, err := st.CountCampaignCoverageItems(ctx, engagementID)
 		if err != nil {
 			return domain.CampaignCoverageItem{}, false, err
