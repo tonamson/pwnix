@@ -5,9 +5,15 @@ import android.content.Intent;
 import android.net.Uri;
 import android.os.Bundle;
 import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+
+import java.io.ByteArrayInputStream;
+import java.nio.charset.StandardCharsets;
+import java.util.Collections;
+import java.util.Map;
 
 /**
  * Owner-built Pwnix V4 lab WebView client for the XenForo-style fixture.
@@ -15,6 +21,10 @@ import android.webkit.WebViewClient;
  * LAB ONLY: loads only loopback/emulator-lab URLs and exposes no native
  * JavaScript bridge. JavaScript is deliberately enabled so the fixture can
  * exercise the stored-XSS/WebView lab path against the owner-built forum.
+ * Top-level navigation AND every subresource request (script/img/fetch) are
+ * allowlisted to lab hosts; non-allowlisted hosts are blocked before any
+ * network request leaves the app. NetworkSecurityConfig provides the matching
+ * platform cleartext/domain allowlist.
  */
 public final class MainActivity extends Activity {
     private static final String LAB_BASE_URL = "http://127.0.0.1:18091";
@@ -34,7 +44,15 @@ public final class MainActivity extends Activity {
         webView.setWebViewClient(new WebViewClient() {
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
-                return !isLabUrl(request.getUrl());
+                return request == null || !isLabUrl(request.getUrl());
+            }
+
+            @Override
+            public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
+                if (request == null || !isLabUrl(request.getUrl())) {
+                    return blockedResourceResponse();
+                }
+                return super.shouldInterceptRequest(view, request);
             }
         });
         setContentView(webView);
@@ -66,5 +84,12 @@ public final class MainActivity extends Activity {
         // 127.0.0.1/localhost after `adb reverse tcp:18091 tcp:18091`; 10.0.2.2
         // is the Android emulator alias for the host loopback interface.
         return "127.0.0.1".equals(host) || "localhost".equals(host) || "10.0.2.2".equals(host);
+    }
+
+    private static WebResourceResponse blockedResourceResponse() {
+        ByteArrayInputStream body = new ByteArrayInputStream(
+                "blocked by pwnix lab WebView allowlist".getBytes(StandardCharsets.UTF_8));
+        Map<String, String> headers = Collections.emptyMap();
+        return new WebResourceResponse("text/plain", "utf-8", 403, "Forbidden", headers, body);
     }
 }

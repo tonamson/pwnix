@@ -27,8 +27,12 @@ COPY docker/lab-xenforo-apk/ /opt/pwnix/lab-xenforo-apk/
 RUN set -eu; \
     test -f /opt/pwnix/lab-xenforo-apk/AndroidManifest.xml; \
     test -f /opt/pwnix/lab-xenforo-apk/MainActivity.java; \
+    test -f /opt/pwnix/lab-xenforo-apk/res/xml/network_security_config.xml; \
     grep -q 'android.webkit.WebView' /opt/pwnix/lab-xenforo-apk/MainActivity.java; \
+    grep -q 'shouldInterceptRequest' /opt/pwnix/lab-xenforo-apk/MainActivity.java; \
+    grep -q 'networkSecurityConfig' /opt/pwnix/lab-xenforo-apk/AndroidManifest.xml; \
     grep -q 'pwnixxf' /opt/pwnix/lab-xenforo-apk/AndroidManifest.xml; \
+    grep -q '10.0.2.2' /opt/pwnix/lab-xenforo-apk/res/xml/network_security_config.xml; \
     chmod -R a+rX /opt/pwnix/lab-xenforo-apk
 
 USER 65532:65532

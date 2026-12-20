@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -24,6 +25,7 @@ import (
 	"pwnix/internal/domain"
 	"pwnix/internal/evidence"
 	"pwnix/internal/platform"
+	"pwnix/internal/platformapp"
 	"pwnix/internal/secrets"
 	"pwnix/internal/store"
 	"pwnix/internal/vault"
@@ -103,16 +105,50 @@ func evidenceFixture(t *testing.T) *xenForoEnv {
 		Origin: domain.OriginAPI, Status: domain.RunRunning, ModelRoutingJSON: "{}",
 		CreatedAt: now, StartedAt: now,
 	}))
-	// Task 5's production ScopeCaptureBinder currently accepts only bound
-	// rea_static tool-invocation approvals; use a real approved scope/artifact/
-	// run/approval binding so lab captures exercise the production binder.
+	// Production ScopeCaptureBinder binds the mobile_dynamic lab approval class
+	// to capture_source=lab-xenforo/lab_profile=lab-xenforo (matching
+	// platformapp.LabProfileXenForo.Approval) and rejects rea_static for lab
+	// evidence capture. Proposal mirrors platform_evidence_capture args.
+	profile, ok := (&platformapp.ProfileRegistry{}).Get(platformapp.LabProfileXenForo)
+	require.True(t, ok)
+	require.Equal(t, "mobile_dynamic", profile.Approval)
+	labProposal, err := json.Marshal(map[string]any{
+		"tool":           "platform_evidence_capture",
+		"approval_class": "mobile_dynamic",
+		"capture_source": "lab-xenforo",
+		"lab_profile":    "lab-xenforo",
+		"artifact_id":    env.artifactID,
+		"scope_ref":      env.scopeRef,
+		"args": map[string]any{
+			"artifact_id":    env.artifactID,
+			"scope_ref":      env.scopeRef,
+			"capture_source": "lab-xenforo",
+			"lab_profile":    "lab-xenforo",
+		},
+	})
+	require.NoError(t, err)
 	require.NoError(t, records.CreateApproval(ctx, domain.Approval{
 		ID: env.approvalID, EngagementID: env.engagementID,
 		ApprovalKind: domain.ApprovalKindToolInvocation, RunID: env.runID,
-		Risk: "medium", Description: "rea_static lab fixture capture",
-		ProposedActionJSON: `{"tool":"rea_analyze_artifact","approval_class":"rea_static","artifact_id":"` +
-			env.artifactID + `","scope_ref":"` + env.scopeRef + `"}`,
-		Status: domain.ApprovalApproved, RequestedAt: now, ExpiresAt: now.Add(24 * time.Hour), DecidedAt: now,
+		Risk: "high", Description: "mobile_dynamic lab-xenforo evidence capture",
+		ProposedActionJSON: string(labProposal),
+		Status:             domain.ApprovalApproved, RequestedAt: now, ExpiresAt: now.Add(24 * time.Hour), DecidedAt: now,
+	}))
+	// Also seed an offline rea_static approval to prove it cannot authorize
+	// lab-xenforo dynamic capture.
+	reaProposal, err := json.Marshal(map[string]any{
+		"tool":           "rea_analyze_artifact",
+		"approval_class": "rea_static",
+		"artifact_id":    env.artifactID,
+		"scope_ref":      env.scopeRef,
+	})
+	require.NoError(t, err)
+	require.NoError(t, records.CreateApproval(ctx, domain.Approval{
+		ID: "apr-xf-rea-static", EngagementID: env.engagementID,
+		ApprovalKind: domain.ApprovalKindToolInvocation, RunID: env.runID,
+		Risk: "medium", Description: "offline rea_static capture approval",
+		ProposedActionJSON: string(reaProposal),
+		Status:             domain.ApprovalApproved, RequestedAt: now, ExpiresAt: now.Add(24 * time.Hour), DecidedAt: now,
 	}))
 	binder := evidence.NewScopeCaptureBinder(records)
 	binder.Now = func() time.Time { return now }
@@ -251,16 +287,17 @@ func TestXenForoStoredXSS(t *testing.T) {
 	require.True(t, f.AdminActionPersisted())
 	state, err = f.State(ctx)
 	require.NoError(t, err)
-	require.NotEmpty(t, state.XSSExecutions, "owner-controlled admin bot must record stored XSS execution")
-	foundExecuted := false
+	require.NotEmpty(t, state.XSSExecutions, "simulation must record stored XSS attempt")
+	foundSimulated := false
 	for _, exec := range state.XSSExecutions {
-		if strings.Contains(exec.Payload, "fetch('/admin/user/1')") && exec.Result == "executed" {
-			foundExecuted = true
+		require.Equal(t, XenForoExecutionModeSimulation, exec.Mode, "execution records must be labeled simulation, never browser execution")
+		if strings.Contains(exec.Payload, "fetch('/admin/user/1')") && exec.Result == "simulated" {
+			foundSimulated = true
 		}
 	}
-	require.True(t, foundExecuted, "stored script must execute in the owner-controlled admin bot simulation")
+	require.True(t, foundSimulated, "stored script must be simulated by the owner-controlled admin bot (simulation only)")
 	require.NotEmpty(t, state.AdminActions)
-	require.Equal(t, "admin_bot", state.AdminActions[0].Actor)
+	require.Equal(t, adminBotSimulationActor, state.AdminActions[0].Actor)
 	require.Equal(t, "view_user", state.AdminActions[0].Action)
 	require.NotNil(t, state.AdminActions[0].TargetUserID)
 	require.Equal(t, 1, *state.AdminActions[0].TargetUserID)
@@ -280,9 +317,18 @@ func TestXenForoStoredXSS(t *testing.T) {
 	require.Equal(t, string(stateJSON), string(f.openRaw(t, evState.ID)))
 	f.assertNotInEvidenceStore(t, stateJSON)
 
-	// Masked summary/event metadata carries identifiers/hashes only, never raw proof.
-	summary := fmt.Sprintf("evidence=%s kind=%s sha256=%s custody=%s",
-		evPayload.ID, evPayload.Kind, evPayload.PlaintextSHA256, evPayload.Custody)
+	// Persisted metadata and masked summary/event output carry identifiers,
+	// hashes, custody and simulation labeling only, never raw proof.
+	persisted, err := f.records.GetTargetEvidence(ctx, evPayload.ID)
+	require.NoError(t, err)
+	persistedJSON, err := json.Marshal(persisted)
+	require.NoError(t, err)
+	require.NotContains(t, string(persistedJSON), payload)
+	require.NotContains(t, string(persistedJSON), "admin/user/1")
+	require.Equal(t, "lab-xenforo", persisted.CaptureSource)
+	summary := MaskedProofSummary(evPayload.ID, string(evPayload.Kind), evPayload.PlaintextSHA256, string(evPayload.Custody))
+	require.Contains(t, summary, "execution_mode=simulation")
+	require.Contains(t, summary, "real_victim_browser=unavailable")
 	require.NotContains(t, summary, payload)
 	require.NotContains(t, summary, "admin/user/1")
 	logs, err := f.records.ListEvidenceAccessLog(ctx, evPayload.ID)
@@ -348,9 +394,15 @@ func TestXenForoSessionATO(t *testing.T) {
 	f.assertNotInEvidenceStore(t, []byte(token))
 	f.assertNotInEvidenceStore(t, []byte(fixed))
 
-	// Masked summary never exposes the raw session token.
-	summary := fmt.Sprintf("target_evidence_captured id=%s kind=%s class=%s sha256=%s",
-		ev.ID, ev.Kind, ev.SecretClass, ev.PlaintextSHA256)
+	// Persisted metadata and masked summary never expose the raw session token.
+	persisted, err := f.records.GetTargetEvidence(ctx, ev.ID)
+	require.NoError(t, err)
+	persistedJSON, err := json.Marshal(persisted)
+	require.NoError(t, err)
+	require.NotContains(t, string(persistedJSON), token)
+	require.Equal(t, "lab-xenforo", persisted.CaptureSource)
+	summary := MaskedProofSummary(ev.ID, string(ev.Kind), ev.PlaintextSHA256, string(ev.Custody))
+	require.Contains(t, summary, "execution_mode=simulation")
 	require.NotContains(t, summary, token)
 
 	// Unauthorized raw reads fail closed; authorized reads are audited.
@@ -397,11 +449,15 @@ func TestXenForoAdminTakeover(t *testing.T) {
 	require.NoError(t, err)
 	foundPromote := false
 	for _, action := range state.AdminActions {
-		if action.Actor == "admin_bot" && action.Action == "promote" && action.TargetUserID != nil && *action.TargetUserID == 1 {
+		if action.Actor == adminBotSimulationActor && action.Action == "promote" && action.TargetUserID != nil && *action.TargetUserID == 1 {
 			foundPromote = true
 		}
 	}
-	require.True(t, foundPromote, "promote admin action must be persisted")
+	require.True(t, foundPromote, "promote admin action must be persisted by the labeled simulation")
+	for _, execution := range state.XSSExecutions {
+		require.Equal(t, XenForoExecutionModeSimulation, execution.Mode)
+		require.Equal(t, "simulated", execution.Result)
+	}
 
 	// The promoted user now holds the admin session role and can open /admin.
 	token, err := f.Login(ctx, "alice", "alice-lab-pass")
@@ -432,6 +488,19 @@ func TestXenForoAPKWebView(t *testing.T) {
 	require.Contains(t, string(manifest), "android.intent.category.BROWSABLE")
 	require.Contains(t, string(manifest), "android.permission.INTERNET")
 	require.Contains(t, string(manifest), `android:exported="true"`)
+	require.Contains(t, string(manifest), `android:networkSecurityConfig="@xml/network_security_config"`)
+
+	networkConfig, err := os.ReadFile(filepath.Join(root, "docker", "lab-xenforo-apk", "res", "xml", "network_security_config.xml"))
+	require.NoError(t, err)
+	configSrc := string(networkConfig)
+	require.Contains(t, configSrc, "network-security-config")
+	require.Contains(t, configSrc, `cleartextTrafficPermitted="false"`)
+	require.Contains(t, configSrc, `<domain-config cleartextTrafficPermitted="true">`)
+	for _, host := range []string{"127.0.0.1", "localhost", "10.0.2.2"} {
+		require.Contains(t, configSrc, ">"+host+"</domain>")
+	}
+	require.NotContains(t, configSrc, "*")
+	require.NotContains(t, configSrc, "example.com")
 
 	activity, err := os.ReadFile(filepath.Join(root, "docker", "lab-xenforo-apk", "MainActivity.java"))
 	require.NoError(t, err)
@@ -440,6 +509,13 @@ func TestXenForoAPKWebView(t *testing.T) {
 	require.Contains(t, activitySrc, "setJavaScriptEnabled(true)")
 	require.Contains(t, activitySrc, "loadUrl(")
 	require.Contains(t, activitySrc, "pwnixxf")
+	require.Contains(t, activitySrc, "shouldInterceptRequest")
+	require.Contains(t, activitySrc, "shouldOverrideUrlLoading")
+	require.Contains(t, activitySrc, "WebResourceResponse")
+	require.Contains(t, activitySrc, "blockedResourceResponse")
+	require.Contains(t, activitySrc, `"10.0.2.2".equals(host)`)
+	require.Contains(t, activitySrc, `"127.0.0.1".equals(host)`)
+	require.Contains(t, activitySrc, `"localhost".equals(host)`)
 
 	settings, err := os.ReadFile(filepath.Join(root, "docker", "lab-xenforo-apk", "settings.gradle"))
 	require.NoError(t, err)
@@ -458,6 +534,8 @@ func TestXenForoAPKWebView(t *testing.T) {
 	apkDF := string(apkDockerfile)
 	require.Contains(t, apkDF, "PWNIX_ANDROID_LIVE")
 	require.Contains(t, apkDF, "USER 65532:65532")
+	require.Contains(t, apkDF, "network_security_config.xml")
+	require.Contains(t, apkDF, "shouldInterceptRequest")
 	require.NotContains(t, apkDF, ":latest")
 	require.Regexp(t, regexp.MustCompile(`(?m)^FROM\s+\S+@sha256:[0-9a-f]{64}`), apkDF)
 	for _, line := range strings.Split(apkDF, "\n") {
@@ -469,6 +547,15 @@ func TestXenForoAPKWebView(t *testing.T) {
 	require.NoError(t, err)
 	require.Contains(t, strings.ToLower(string(readme)), "static-only")
 	require.Contains(t, string(readme), "PWNIX_V4_ANDROID_LIVE")
+	require.Contains(t, string(readme), "network_security_config")
+	require.Contains(t, string(readme), "shouldInterceptRequest")
+	require.Contains(t, string(readme), "10.0.2.2")
+	require.Contains(t, strings.ToLower(string(readme)), "simulation")
+	webReadme, err := os.ReadFile(filepath.Join(root, "docker", "lab-xenforo", "README.md"))
+	require.NoError(t, err)
+	require.Contains(t, strings.ToLower(string(webReadme)), "simulation")
+	require.Contains(t, string(webReadme), "capability_skip")
+	require.Contains(t, string(webReadme), "mobile_dynamic")
 
 	webDockerfile, err := os.ReadFile(filepath.Join(root, "docker", "lab-xenforo", "Dockerfile"))
 	require.NoError(t, err)
@@ -503,6 +590,14 @@ func TestXenForoAPKWebView(t *testing.T) {
 		_, ok = WebViewAPKPath()
 		require.False(t, ok)
 
+		// Dummy zip with a text manifest is rejected, not accepted as APK.
+		dummy := filepath.Join(t.TempDir(), "dummy.apk")
+		require.NoError(t, writeDummyAPK(dummy))
+		t.Setenv("PWNIX_XENFORO_APK_PATH", dummy)
+		_, ok = WebViewAPKPath()
+		require.False(t, ok)
+		require.Error(t, validateAPKFile(dummy))
+
 		apk := filepath.Join(t.TempDir(), "built.apk")
 		require.NoError(t, writeTestAPK(apk))
 		t.Setenv("PWNIX_XENFORO_APK_PATH", apk)
@@ -514,6 +609,34 @@ func TestXenForoAPKWebView(t *testing.T) {
 }
 
 func writeTestAPK(path string) error {
+	manifest := []byte{0x03, 0x00, 0x08, 0x00}
+	for _, marker := range []string{
+		"com.pwnix.lab.xenforo",
+		"android.software.webview",
+		"android.intent.action.MAIN",
+		"android.intent.action.VIEW",
+		"android.intent.category.LAUNCHER",
+		"android.intent.category.BROWSABLE",
+		"pwnixxf",
+		"forum",
+		"/thread/",
+		"/admin",
+	} {
+		manifest = append(manifest, []byte(marker)...)
+		manifest = append(manifest, 0)
+	}
+	dex := make([]byte, 112)
+	copy(dex, []byte("dex\n035\x00"))
+	return writeTestAPKEntries(path, manifest, dex)
+}
+
+func writeDummyAPK(path string) error {
+	dex := make([]byte, 112)
+	copy(dex, []byte("dex\n035\x00"))
+	return writeTestAPKEntries(path, []byte("binary-manifest-placeholder"), dex)
+}
+
+func writeTestAPKEntries(path string, manifest, dex []byte) error {
 	f, err := os.Create(path)
 	if err != nil {
 		return err
@@ -524,14 +647,14 @@ func writeTestAPK(path string) error {
 	if err != nil {
 		return err
 	}
-	if _, err := w.Write([]byte("binary-manifest-placeholder")); err != nil {
+	if _, err := w.Write(manifest); err != nil {
 		return err
 	}
 	w, err = zw.Create("classes.dex")
 	if err != nil {
 		return err
 	}
-	if _, err := w.Write([]byte("dex\n035\x00")); err != nil {
+	if _, err := w.Write(dex); err != nil {
 		return err
 	}
 	return zw.Close()
@@ -822,6 +945,26 @@ func TestXenForoEvidenceScope(t *testing.T) {
 	_, err = f.evStore.Capture(ctx, operatorClass)
 	require.Equal(t, platform.CodeOperatorSecretDetected, platform.Code(err))
 
+	// Offline rea_static approval cannot authorize dynamic/lab-xenforo capture.
+	reaStaticApproval := baseCapture
+	reaStaticApproval.ApprovalID = "apr-xf-rea-static"
+	_, err = f.evStore.Capture(ctx, reaStaticApproval)
+	require.Error(t, err)
+	require.Equal(t, platform.CodeTargetEvidenceScopeDenied, platform.Code(err))
+
+	// Fixture lab approval is the proper mobile_dynamic class bound to the
+	// lab-xenforo capture source/lab profile and artifact/scope.
+	labApproval, err := f.records.GetApproval(ctx, f.approvalID)
+	require.NoError(t, err)
+	var proposal map[string]any
+	require.NoError(t, json.Unmarshal([]byte(labApproval.ProposedActionJSON), &proposal))
+	require.Equal(t, "platform_evidence_capture", proposal["tool"])
+	require.Equal(t, "mobile_dynamic", proposal["approval_class"])
+	require.Equal(t, "lab-xenforo", proposal["capture_source"])
+	require.Equal(t, "lab-xenforo", proposal["lab_profile"])
+	require.Equal(t, f.artifactID, proposal["artifact_id"])
+	require.Equal(t, f.scopeRef, proposal["scope_ref"])
+
 	// Capture all four proof artifacts: session token, XSS payload, DB rows and
 	// admin state, then prove encrypted storage and raw authorized readability.
 	evToken := f.captureProof(t, domain.EvidenceKindSessionToken, []byte(token))
@@ -886,6 +1029,42 @@ func composeStringList(t *testing.T, m map[string]any, key string) []string {
 	return out
 }
 
+func composeNetworkNames(t *testing.T, m map[string]any, key string) []string {
+	t.Helper()
+	raw, ok := m[key]
+	if !ok {
+		return nil
+	}
+	switch value := raw.(type) {
+	case []any:
+		out := make([]string, 0, len(value))
+		for _, item := range value {
+			s, ok := item.(string)
+			require.True(t, ok, "%s network entries must be strings", key)
+			out = append(out, s)
+		}
+		return out
+	case map[string]any:
+		out := make([]string, 0, len(value))
+		for name := range value {
+			out = append(out, name)
+		}
+		return out
+	default:
+		t.Fatalf("%s must be a list or map, got %T", key, raw)
+		return nil
+	}
+}
+
+func containsString(list []string, want string) bool {
+	for _, item := range list {
+		if item == want {
+			return true
+		}
+	}
+	return false
+}
+
 func TestXenForoComposeIsolation(t *testing.T) {
 	root := repoRoot()
 	data, err := os.ReadFile(filepath.Join(root, "compose.yaml"))
@@ -906,7 +1085,6 @@ func TestXenForoComposeIsolation(t *testing.T) {
 	require.NotContains(t, lab, "volumes")
 	require.NotContains(t, lab, "devices")
 	require.NotEqual(t, "host", lab["network_mode"])
-	require.Equal(t, []string{"lab-v4-xenforo"}, composeStringList(t, lab, "networks"))
 	require.Contains(t, composeStringList(t, lab, "cap_drop"), "ALL")
 	securityOpt := composeStringList(t, lab, "security_opt")
 	require.Contains(t, securityOpt, "no-new-privileges:true")
@@ -930,8 +1108,6 @@ func TestXenForoComposeIsolation(t *testing.T) {
 	labNet, ok := networks["lab-v4-xenforo"].(map[string]any)
 	require.True(t, ok, "lab-v4-xenforo network must be defined")
 	require.Equal(t, true, labNet["internal"], "lab-v4-xenforo must be internal-only")
-	require.False(t, composeStringList(t, lab, "networks")[0] == "control")
-	require.False(t, composeStringList(t, lab, "networks")[0] == "dind-net")
 
 	rawAPK, ok := services["lab-xenforo-apk"]
 	require.True(t, ok, "compose.yaml must define the opt-in lab-xenforo-apk build service")
@@ -952,6 +1128,28 @@ func TestXenForoComposeIsolation(t *testing.T) {
 	require.True(t, ok)
 	require.Equal(t, "${PWNIX_V4_ANDROID_LIVE:-0}", args["PWNIX_ANDROID_LIVE"])
 
+	// Actual reachable live design: lab-v4-xenforo remains internal for
+	// fixture/gotool traffic; lab-xenforo attaches to a loopback-only bridge
+	// with masquerade disabled so Docker publishes 127.0.0.1:18091 without
+	// internet NAT egress. gotool joins the internal network to probe
+	// http://lab-xenforo:8080.
+	require.ElementsMatch(t, []string{"lab-v4-xenforo", "lab-v4-xenforo-loopback"}, composeStringList(t, lab, "networks"))
+	require.False(t, containsString(composeStringList(t, lab, "networks"), "control"))
+	require.False(t, containsString(composeStringList(t, lab, "networks"), "dind-net"))
+	loopbackNet, ok := networks["lab-v4-xenforo-loopback"].(map[string]any)
+	require.True(t, ok, "lab-v4-xenforo-loopback network must be defined for reachable loopback publishing")
+	require.Equal(t, "bridge", loopbackNet["driver"])
+	driverOpts, ok := loopbackNet["driver_opts"].(map[string]any)
+	require.True(t, ok)
+	require.Equal(t, "false", driverOpts["com.docker.network.bridge.enable_ip_masquerade"])
+
+	rawGoTool, ok := services["gotool"]
+	require.True(t, ok, "gotool service must exist for the gated live command")
+	goTool, ok := rawGoTool.(map[string]any)
+	require.True(t, ok)
+	require.Contains(t, composeStringList(t, goTool, "networks"), "lab-v4-xenforo", "gotool must join lab-v4-xenforo to reach http://lab-xenforo:8080")
+	require.NotContains(t, composeStringList(t, goTool, "networks"), "lab-v4-xenforo-loopback", "gotool must not join the loopback publish bridge")
+
 	// Only dind may ever be privileged; lab profile services never use host
 	// networking, host mounts or non-loopback published ports.
 	for name, raw := range services {
@@ -963,6 +1161,27 @@ func TestXenForoComposeIsolation(t *testing.T) {
 		if name == "lab-xenforo" || name == "lab-xenforo-apk" {
 			require.NotEqual(t, "host", svc["network_mode"], name)
 			require.NotContains(t, svc, "volumes", name)
+		}
+		if name != "lab-xenforo" {
+			require.NotContains(t, composeNetworkNames(t, svc, "networks"), "lab-v4-xenforo-loopback", "only lab-xenforo may attach the loopback publish bridge")
+		}
+	}
+	for name, raw := range services {
+		svc, ok := raw.(map[string]any)
+		if !ok {
+			continue
+		}
+		portsRaw, ok := svc["ports"].([]any)
+		if !ok {
+			continue
+		}
+		for _, rawPort := range portsRaw {
+			port, ok := rawPort.(string)
+			if !ok {
+				continue
+			}
+			require.False(t, strings.HasPrefix(port, "0.0.0.0:"), "service %s must not publish on 0.0.0.0", name)
+			require.NotRegexp(t, `^\d+:\d+$`, port, "service %s must bind published ports to loopback explicitly", name)
 		}
 	}
 
@@ -983,12 +1202,14 @@ func TestXenForoComposeIsolation(t *testing.T) {
 		"docker/lab-xenforo/Dockerfile",
 		"docker/lab-xenforo/main.go",
 		"docker/lab-xenforo/seed.sql",
+		"docker/lab-xenforo/README.md",
 		"docker/lab-xenforo-apk/Dockerfile",
 		"docker/lab-xenforo-apk/AndroidManifest.xml",
 		"docker/lab-xenforo-apk/MainActivity.java",
 		"docker/lab-xenforo-apk/settings.gradle",
 		"docker/lab-xenforo-apk/build.gradle",
 		"docker/lab-xenforo-apk/README.md",
+		"docker/lab-xenforo-apk/res/xml/network_security_config.xml",
 	} {
 		info, err := os.Stat(filepath.Join(root, rel))
 		require.NoError(t, err, rel)
@@ -1011,25 +1232,180 @@ func TestXenForoLive(t *testing.T) {
 	if os.Getenv("PWNIX_V4_LIVE") != "1" {
 		t.Skip("PWNIX_V4_LIVE not set: live lab-xenforo fixture check skipped")
 	}
-	baseURL := strings.TrimSpace(os.Getenv("PWNIX_XENFORO_URL"))
-	if baseURL == "" {
-		baseURL = "http://127.0.0.1:18091"
+	var candidates []string
+	if explicit := strings.TrimSpace(os.Getenv("PWNIX_XENFORO_URL")); explicit != "" {
+		if err := validateLabBaseURL(explicit); err != nil {
+			t.Skipf("lab-xenforo live fixture URL %q is not a lab-only loopback/internal URL: %v", explicit, err)
+		}
+		candidates = []string{explicit}
+	} else {
+		// Probe order mirrors the reachable compose design: gotool reaches the
+		// fixture over the internal lab network by service name; host Go reaches
+		// it over the loopback-only published bridge. Never probe third-party.
+		candidates = []string{"http://lab-xenforo:8080", "http://127.0.0.1:18091"}
 	}
-	if err := validateLabBaseURL(baseURL); err != nil {
-		t.Skipf("lab-xenforo live fixture URL %q is not a lab-only loopback/internal URL: %v", baseURL, err)
+	var f *XenForo
+	var failures []string
+	for _, baseURL := range candidates {
+		candidate := &XenForo{BaseURL: baseURL, AdminURL: baseURL + "/admin", SeedAccounts: DefaultXenForoAccounts()}
+		probeCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		_, err := candidate.Healthz(probeCtx)
+		cancel()
+		if err == nil {
+			f = candidate
+			break
+		}
+		failures = append(failures, fmt.Sprintf("%s: %v", baseURL, err))
+	}
+	if f == nil {
+		t.Skipf("lab-xenforo live fixture unreachable (tried %s)", strings.Join(failures, "; "))
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	f := &XenForo{BaseURL: baseURL, AdminURL: baseURL + "/admin", SeedAccounts: DefaultXenForoAccounts()}
-	if _, err := f.Healthz(ctx); err != nil {
-		t.Skipf("lab-xenforo live fixture unreachable at %s: %v", baseURL, err)
-	}
 	require.NoError(t, f.Seed(ctx))
 	require.NoError(t, f.PostAsUser(ctx, "alice", `<script>fetch('/admin/user/1')</script>`))
 	require.NoError(t, f.AdminBotVisit(ctx, "thread-1"))
 	require.True(t, f.AdminActionPersisted())
+	state, err := f.State(ctx)
+	require.NoError(t, err)
+	require.NotEmpty(t, state.XSSExecutions)
+	require.Equal(t, XenForoExecutionModeSimulation, state.XSSExecutions[0].Mode)
 	require.NotRegexp(t, regexp.MustCompile(`(?i)https?://[^\s"']+`), f.PageSource())
 	require.NoError(t, f.Reset(ctx))
+}
+
+func TestXenForoAdminBotSimulationOnly(t *testing.T) {
+	ctx := context.Background()
+	f := newXenForo(t)
+	require.NoError(t, f.Seed(ctx))
+
+	manifest := XenForoManifest()
+	require.Equal(t, XenForoExecutionModeSimulation, manifest.ExecutionMode)
+	require.Contains(t, manifest.RealVictimBrowserCapability, "unavailable")
+	require.False(t, manifest.ThirdPartyEgress)
+	require.Equal(t, "lab-xenforo", manifest.LabProfile)
+	require.Equal(t, "mobile_dynamic", manifest.ApprovalClass)
+
+	// Real victim browser/WebView execution fails closed with capability_skip
+	// and performs no action; the simulation is never presented as real browser
+	// or WebView execution proof.
+	err := RealAdminBotVisit(ctx, f.BaseURL, "thread-1")
+	require.Error(t, err)
+	require.Equal(t, platform.CodeCapabilitySkip, platform.Code(err))
+	require.Contains(t, err.Error(), "capability_skip")
+	require.Contains(t, err.Error(), "simulation only")
+	state, err := f.State(ctx)
+	require.NoError(t, err)
+	require.Empty(t, state.AdminActions)
+	require.Empty(t, state.XSSExecutions)
+
+	require.NoError(t, f.PostAsUser(ctx, "alice", `<script>fetch('/admin/user/1')</script>`))
+	require.NoError(t, f.AdminBotVisit(ctx, "thread-1"))
+	state, err = f.State(ctx)
+	require.NoError(t, err)
+	require.Len(t, state.XSSExecutions, 1)
+	require.Equal(t, XenForoExecutionModeSimulation, state.XSSExecutions[0].Mode)
+	require.Equal(t, "simulated", state.XSSExecutions[0].Result)
+	require.Len(t, state.AdminActions, 1)
+	require.Equal(t, adminBotSimulationActor, state.AdminActions[0].Actor)
+
+	// Also assert the simulation-only method on the harness.
+	require.Equal(t, platform.CodeCapabilitySkip, platform.Code(f.RealAdminBotVisit(ctx, "thread-1")))
+}
+
+func assertXenForoStateConsistent(t *testing.T, state *XenForoState) {
+	t.Helper()
+	posts := make(map[string]string, len(state.Posts))
+	for _, post := range state.Posts {
+		posts[post.ID] = post.Body
+	}
+	users := make(map[int]bool, len(state.Users))
+	for _, user := range state.Users {
+		users[user.ID] = true
+	}
+	for _, report := range state.Reports {
+		require.Contains(t, posts, report.PostID, "report must reference an existing post")
+	}
+	for _, execution := range state.XSSExecutions {
+		body, ok := posts[execution.PostID]
+		require.True(t, ok, "xss execution must reference an existing post")
+		require.Contains(t, body, strings.TrimSpace(execution.Payload))
+		require.Equal(t, XenForoExecutionModeSimulation, execution.Mode)
+	}
+	for _, action := range state.AdminActions {
+		if action.TargetUserID != nil {
+			require.True(t, users[*action.TargetUserID], "admin action must reference an existing user")
+		}
+	}
+}
+
+func TestXenForoConcurrentResetBotState(t *testing.T) {
+	ctx := context.Background()
+	f := newXenForo(t)
+	const iterations = 12
+	for i := 0; i < iterations; i++ {
+		require.NoError(t, f.Seed(ctx))
+		require.NoError(t, f.PostAsUser(ctx, "alice", `<script>fetch('/admin/user/1',{method:'POST',body:'action=promote'})</script>`))
+
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		errCh := make(chan error, 8)
+		var snapshotsMu sync.Mutex
+		var snapshots []*XenForoState
+		run := func(fn func() error) {
+			defer wg.Done()
+			<-start
+			if err := fn(); err != nil {
+				errCh <- err
+			}
+		}
+		wg.Add(4)
+		go run(func() error {
+			if err := f.Reset(ctx); err != nil {
+				return fmt.Errorf("reset: %w", err)
+			}
+			return nil
+		})
+		go run(func() error {
+			if err := f.AdminBotVisit(ctx, "thread-1"); err != nil {
+				return fmt.Errorf("bot visit: %w", err)
+			}
+			return nil
+		})
+		for s := 0; s < 2; s++ {
+			go run(func() error {
+				state, err := f.State(ctx)
+				if err != nil {
+					return fmt.Errorf("state: %w", err)
+				}
+				snapshotsMu.Lock()
+				snapshots = append(snapshots, state)
+				snapshotsMu.Unlock()
+				return nil
+			})
+		}
+		close(start)
+		wg.Wait()
+		close(errCh)
+		for err := range errCh {
+			require.NoError(t, err)
+		}
+
+		// After both reset and bot visit complete, the seeded post with XSS is
+		// gone, so no simulated bot action/execution/report may survive.
+		state, err := f.State(ctx)
+		require.NoError(t, err)
+		require.Len(t, state.Posts, 2)
+		require.Empty(t, state.Reports)
+		require.Empty(t, state.AdminActions)
+		require.Empty(t, state.XSSExecutions)
+
+		// Every concurrent state snapshot must be internally consistent; no
+		// xss execution/report/admin action may reference a missing post/user.
+		for _, snapshot := range snapshots {
+			assertXenForoStateConsistent(t, snapshot)
+		}
+	}
 }
 
 func TestXenForoAndroidLive(t *testing.T) {

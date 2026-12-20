@@ -12,17 +12,72 @@ import (
 	"pwnix/internal/store"
 )
 
-// ScopeCaptureBinder is the production evidence.CaptureBinder used by the API
-// and engine before target evidence capture. It validates that the capture is
-// bound to real, owned rows: the engagement, a validated app artifact in that
-// engagement, an optional run belonging to the engagement, a scope rule or
-// campaign brief in that engagement, and an approved unexpired approval that
-// targets the offline rea_static analysis class (and the artifact/run when the
-// approval binds them). Any missing, malformed or mismatched binding fails
-// closed with target_evidence_scope_denied.
+// ScopeCaptureBinder is the production evidence.CaptureBinder used by the API,
+// engine and lab harnesses before target evidence capture. It validates that
+// the capture is bound to real, owned rows: the engagement, a validated app
+// artifact in that engagement, an optional run belonging to the engagement, a
+// scope rule or campaign brief in that engagement, and an approved unexpired
+// approval whose proposal tool/class is bound to the capture source (offline
+// rea_static, mitm_capture, or the mobile_dynamic lab-xenforo profile) and
+// whose artifact/scope match the capture. Any missing, malformed or mismatched
+// binding fails closed with target_evidence_scope_denied.
 type ScopeCaptureBinder struct {
 	Store *store.Store
 	Now   func() time.Time
+}
+
+// captureApprovalPolicy binds a capture source to the approval class, tool
+// allowlist and (for lab sources) lab profile that an approval must carry.
+// Unknown capture sources fail closed rather than inheriting rea_static.
+type captureApprovalPolicy struct {
+	class                    string
+	tools                    map[string]bool
+	labProfile               string
+	requireExplicitClass     bool
+	requireSourceBinding     bool
+	requireLabProfileBinding bool
+}
+
+var captureApprovalPolicies = map[string]captureApprovalPolicy{
+	"rea_static": {
+		class: "rea_static",
+		tools: map[string]bool{
+			"rea_analyze_artifact": true,
+			"rea_analysis":         true,
+		},
+		// Engine-generated rea_analyze_artifact proposals carry the tool name
+		// and args without a separate approval_class field; the allowlisted
+		// tool itself is uniquely rea_static. Dynamic/lab sources below still
+		// require an explicit matching class.
+	},
+	"mitm_capture": {
+		class: "mitm_capture",
+		tools: map[string]bool{
+			"mitm_capture":              true,
+			"platform_evidence_capture": true,
+		},
+		requireExplicitClass: true,
+	},
+	"lab-xenforo": {
+		class: "mobile_dynamic",
+		tools: map[string]bool{
+			"platform_evidence_capture": true,
+			"lab_xenforo_capture":       true,
+		},
+		labProfile:               "lab-xenforo",
+		requireExplicitClass:     true,
+		requireSourceBinding:     true,
+		requireLabProfileBinding: true,
+	},
+	"iap_fixture": {
+		class: "iap_replay",
+		tools: map[string]bool{
+			"iap_server_replay":         true,
+			"platform_evidence_capture": true,
+			"iap_replay":                true,
+		},
+		requireExplicitClass: true,
+	},
 }
 
 // NewScopeCaptureBinder returns a production binder backed by st.
@@ -120,8 +175,13 @@ func (b *ScopeCaptureBinder) ValidateCaptureBinding(ctx context.Context, c Captu
 			return scopeBindErr("approval %q is bound to node %q", c.ApprovalID, apr.NodeID)
 		}
 	}
-	if !approvalTargetsCapture(apr, c) {
-		return scopeBindErr("approval %q is not a bound rea_static/iap_replay approval for artifact %q scope %q", c.ApprovalID, c.ArtifactID, c.ScopeRef)
+	policy, sourceKey, ok := approvalPolicyForCaptureSource(c.CaptureSource)
+	if !ok {
+		return scopeBindErr("capture_source %q is not supported for target evidence capture", c.CaptureSource)
+	}
+	if !approvalTargetsCapture(apr, c, policy, sourceKey) {
+		return scopeBindErr("approval %q is not a bound %s approval (class %s) for capture_source %q artifact %q scope %q",
+			c.ApprovalID, policy.class, policy.class, sourceKey, c.ArtifactID, c.ScopeRef)
 	}
 	_ = run
 	return nil
@@ -157,38 +217,23 @@ func (b *ScopeCaptureBinder) scopeRefBelongsToEngagement(ctx context.Context, en
 	return true, nil
 }
 
-// approvalCaptureClass maps an approval proposal identifier to the capture
-// workflow class it authorizes: rea_static offline analysis or the V4 lab-only
-// iap_replay fixture replay.
-func approvalCaptureClass(value string) string {
-	switch strings.ToLower(strings.TrimSpace(value)) {
-	case "rea_static", "rea_analyze_artifact", "rea_analysis":
-		return "rea_static"
-	case "iap_replay", "iap_server_replay":
-		return "iap_replay"
-	default:
-		return ""
+func approvalPolicyForCaptureSource(source string) (captureApprovalPolicy, string, bool) {
+	key := strings.ToLower(strings.TrimSpace(source))
+	if key == "" {
+		return captureApprovalPolicy{}, "", false
 	}
+	if policy, ok := captureApprovalPolicies[key]; ok {
+		return policy, key, true
+	}
+	// iap_fixture captures carry a stage suffix (for example
+	// "iap_fixture:ledger_after"); all stages share the iap_replay policy.
+	if strings.HasPrefix(key, "iap_fixture") {
+		return captureApprovalPolicies["iap_fixture"], key, true
+	}
+	return captureApprovalPolicy{}, "", false
 }
 
-func approvalActionAllowedForWorkflow(workflow, value string) bool {
-	v := strings.ToLower(strings.TrimSpace(value))
-	switch workflow {
-	case "iap_replay":
-		switch v {
-		case "purchase", "receipt_verify", "grant", "iap_replay", "iap_server_replay":
-			return true
-		}
-	case "rea_static":
-		switch v {
-		case "rea_static", "rea_analyze_artifact", "rea_analysis":
-			return true
-		}
-	}
-	return false
-}
-
-func approvalTargetsCapture(apr *domain.Approval, c Capture) bool {
+func approvalTargetsCapture(apr *domain.Approval, c Capture, policy captureApprovalPolicy, sourceKey string) bool {
 	if apr == nil || apr.ApprovalKind != domain.ApprovalKindToolInvocation {
 		return false
 	}
@@ -202,87 +247,106 @@ func approvalTargetsCapture(apr *domain.Approval, c Capture) bool {
 	if err := dec.Decode(&proposed); err != nil || proposed == nil {
 		return false
 	}
-	identifying := false
-	workflow := ""
-	for _, field := range []string{"tool", "approval_class", "approvalClass", "action_class", "actionClass"} {
-		raw, exists := proposed[field]
-		if !exists {
-			continue
-		}
-		value, ok := raw.(string)
-		if !ok || strings.TrimSpace(value) == "" {
-			return false
-		}
-		identifying = true
-		class := approvalCaptureClass(value)
-		if class == "" {
-			return false
-		}
-		if workflow == "" {
-			workflow = class
-		} else if workflow != class {
-			return false
-		}
-	}
-	if rawAction, exists := proposed["action"]; exists {
-		value, ok := rawAction.(string)
-		if !ok || strings.TrimSpace(value) == "" {
-			return false
-		}
-		if workflow == "" {
-			class := approvalCaptureClass(value)
-			if class == "" {
-				return false
-			}
-			workflow = class
-			identifying = true
-		} else if !approvalActionAllowedForWorkflow(workflow, value) {
-			return false
-		} else {
-			identifying = true
-		}
-	}
-	if !identifying || (workflow != "rea_static" && workflow != "iap_replay") {
-		return false
-	}
-	if workflow == "iap_replay" && !strings.HasPrefix(strings.TrimSpace(c.CaptureSource), "iap_fixture") {
-		return false
-	}
-	if workflow == "rea_static" && strings.HasPrefix(strings.TrimSpace(c.CaptureSource), "iap_fixture") {
-		return false
-	}
-	var args map[string]any
+	objects := []map[string]any{proposed}
 	if rawArgs, exists := proposed["args"]; exists {
 		parsed, ok := rawArgs.(map[string]any)
 		if !ok || parsed == nil {
 			return false
 		}
-		args = parsed
+		objects = append(objects, parsed)
 	}
-	artifactFields := []string{"artifact_id", "artifactID", "app_artifact_id", "appArtifactID"}
-	artifactFound, artifactOK := approvalFieldsMatch(proposed, artifactFields, c.ArtifactID)
-	if args != nil {
-		found, ok := approvalFieldsMatch(args, artifactFields, c.ArtifactID)
-		artifactFound = artifactFound || found
-		artifactOK = artifactOK && ok
+
+	// The approval must name a tool allowlisted for this capture source and,
+	// for dynamic/lab capture sources, explicitly carry the matching approval
+	// class; an offline rea_static approval can never authorize dynamic/lab
+	// evidence capture.
+	classFound, classOK := approvalFieldsMatchObjects(objects,
+		[]string{"approval_class", "approvalClass", "action_class", "actionClass"}, policy.class)
+	if policy.requireExplicitClass && !classFound {
+		return false
 	}
+	if classFound && !classOK {
+		return false
+	}
+	toolFound, toolOK := approvalToolAllowed(objects, policy.tools)
+	if !toolFound || !toolOK {
+		return false
+	}
+	if !approvalOptionalFieldMatches(objects, []string{"capture_source", "captureSource"}, sourceKey, policy.requireSourceBinding) {
+		return false
+	}
+	if !approvalOptionalFieldMatches(objects, []string{"lab_profile", "labProfile"}, policy.labProfile, policy.requireLabProfileBinding) {
+		return false
+	}
+	artifactFound, artifactOK := approvalFieldsMatchObjects(objects,
+		[]string{"artifact_id", "artifactID", "app_artifact_id", "appArtifactID"}, c.ArtifactID)
 	if !artifactFound || !artifactOK {
 		return false
 	}
-	scopeFields := []string{"scope_ref", "scopeRef"}
-	scopeFound, scopeOK := approvalFieldsMatch(proposed, scopeFields, c.ScopeRef)
-	if args != nil {
-		found, ok := approvalFieldsMatch(args, scopeFields, c.ScopeRef)
-		scopeFound = scopeFound || found
-		scopeOK = scopeOK && ok
-	}
+	scopeFound, scopeOK := approvalFieldsMatchObjects(objects, []string{"scope_ref", "scopeRef"}, c.ScopeRef)
 	return scopeFound && scopeOK
 }
 
-func approvalFieldsMatch(m map[string]any, fields []string, want string) (found bool, ok bool) {
+func approvalToolAllowed(objects []map[string]any, allowed map[string]bool) (found bool, ok bool) {
+	ok = true
+	for _, object := range objects {
+		for _, field := range []string{"tool"} {
+			raw, exists := object[field]
+			if !exists {
+				continue
+			}
+			value, isString := raw.(string)
+			if !isString || strings.TrimSpace(value) == "" {
+				return true, false
+			}
+			found = true
+			if !allowed[strings.ToLower(strings.TrimSpace(value))] {
+				ok = false
+			}
+		}
+	}
+	return found, ok
+}
+
+func approvalOptionalFieldMatches(objects []map[string]any, fields []string, want string, required bool) bool {
+	found := false
+	ok := true
+	for _, object := range objects {
+		for _, field := range fields {
+			raw, exists := object[field]
+			if !exists {
+				continue
+			}
+			value, isString := raw.(string)
+			if !isString || strings.TrimSpace(value) == "" {
+				return false
+			}
+			found = true
+			if value != want {
+				ok = false
+			}
+		}
+	}
+	if required && !found {
+		return false
+	}
+	return ok
+}
+
+func approvalFieldsMatchObjects(objects []map[string]any, fields []string, want string) (found bool, ok bool) {
+	ok = true
+	for _, object := range objects {
+		objectFound, objectOK := approvalFieldsMatchObject(object, fields, want)
+		found = found || objectFound
+		ok = ok && objectOK
+	}
+	return found, ok
+}
+
+func approvalFieldsMatchObject(object map[string]any, fields []string, want string) (found bool, ok bool) {
 	ok = true
 	for _, field := range fields {
-		raw, exists := m[field]
+		raw, exists := object[field]
 		if !exists {
 			continue
 		}

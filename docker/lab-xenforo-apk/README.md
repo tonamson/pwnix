@@ -7,12 +7,26 @@ target. It has no real credentials, analytics, ads, or third-party endpoints.
 ## Static source (always available)
 
 - `AndroidManifest.xml`: `INTERNET`, WebView feature, exported main activity,
-  and lab deeplink scheme `pwnixxf://forum/thread/...` /
-  `pwnixxf://forum/admin`.
+  `android:networkSecurityConfig="@xml/network_security_config"`, and lab
+  deeplink scheme `pwnixxf://forum/thread/...` / `pwnixxf://forum/admin`.
+- `res/xml/network_security_config.xml`: cleartext/domain allowlist restricted
+  to lab hosts `127.0.0.1`, `localhost` and emulator loopback alias `10.0.2.2`
+  (base config denies cleartext; no wildcard or third-party domains).
 - `MainActivity.java`: `WebView` with JavaScript enabled (lab-only stored-XSS
-  path), file/content access disabled, lab-host allowlist, deeplink handling.
+  path), file/content access disabled, lab-host allowlist for both top-level
+  navigation (`shouldOverrideUrlLoading`) and every subresource request
+  (`shouldInterceptRequest` returns 403 for non-allowlisted hosts, blocking
+  external script/img/fetch egress), deeplink handling.
 - `settings.gradle` / `build.gradle`: pinned Android Gradle Plugin `8.7.3`,
   `compileSdk 35`, `buildToolsVersion '35.0.0'`, `minSdk 24`.
+
+## Execution-mode truthfulness
+
+The fixture backend's admin bot is deterministic server-side simulation only
+(`execution_mode=simulation`); it is not a real browser/WebView victim run.
+Real victim browser execution is unavailable and fails closed with
+`capability_skip` (`RealAdminBotVisit`). Never cite simulation as browser or
+WebView execution proof beyond the label.
 
 ## Static-only lane (default when Android SDK is absent)
 

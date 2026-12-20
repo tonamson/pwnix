@@ -6,7 +6,10 @@
 //
 // The fixture deliberately contains lab-only vulnerabilities and must only be
 // run on loopback or an isolated internal lab network. It never contacts
-// third-party hosts, real payment providers or real user accounts.
+// third-party hosts, real payment providers or real user accounts. Its admin
+// bot is deterministic server-side simulation only (mode="simulation"), never
+// real browser/WebView victim execution; RealAdminBotVisit fails closed with
+// capability_skip because no pinned browser victim lane exists.
 package labfixtures
 
 import (
@@ -29,6 +32,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf16"
 
 	_ "modernc.org/sqlite"
 )
@@ -40,6 +44,17 @@ const (
 	xenforoMaxUsernameLen  = 32
 	xenforoMaxPasswordLen  = 64
 	xenforoMinPasswordLen  = 8
+
+	// XenForoExecutionModeSimulation labels every AdminBotVisit result. The
+	// owner-built fixture has no real browser/WebView victim lane; results are
+	// deterministic server-side simulation only, never browser execution proof.
+	XenForoExecutionModeSimulation = "simulation"
+	// RealVictimBrowserCapability is the capability name that fails closed with
+	// capability_skip when real victim browser execution is requested.
+	RealVictimBrowserCapability = "real_victim_browser"
+
+	adminBotSimulationActor = "admin_bot_simulation"
+	simulationResultAction  = "simulated"
 )
 
 var (
@@ -78,6 +93,77 @@ func PredictableSessionToken(username string) string {
 	return "xfsess-" + username
 }
 
+// CapabilitySkipError is the fail-closed capability_skip error returned when
+// a requested lab capability is unavailable. ErrorCode() returns the canonical
+// "capability_skip" code consumed by platform.Code.
+type CapabilitySkipError struct {
+	Capability string
+	Reason     string
+}
+
+func (e *CapabilitySkipError) Error() string {
+	if e == nil {
+		return "capability_skip"
+	}
+	return "capability_skip: " + e.Capability + ": " + e.Reason
+}
+
+func (e *CapabilitySkipError) ErrorCode() string { return "capability_skip" }
+
+// RealAdminBotVisit is the explicit real-browser victim execution entry point.
+// This owner-built fixture provides only deterministic server-side simulation
+// and has no pinned headless browser/WebView victim lane, so real execution
+// fails closed with capability_skip instead of presenting simulation as proof.
+func RealAdminBotVisit(ctx context.Context, baseURL, target string) error {
+	if err := validateLabBaseURL(baseURL); err != nil {
+		return err
+	}
+	return &CapabilitySkipError{
+		Capability: RealVictimBrowserCapability,
+		Reason:     "no pinned headless browser or WebView victim lane is available in the owner-built lab fixture; AdminBotVisit is deterministic server-side simulation only",
+	}
+}
+
+// RealAdminBotVisit fails closed with capability_skip on the harness; see the
+// package-level RealAdminBotVisit.
+func (f *XenForo) RealAdminBotVisit(ctx context.Context, target string) error {
+	if f == nil {
+		return fmt.Errorf("labfixtures: xenforo harness is nil")
+	}
+	return RealAdminBotVisit(ctx, f.BaseURL, target)
+}
+
+// XenForoFixtureManifest truthfully describes the fixture execution mode and
+// capability status. It must never advertise real browser/WebView execution.
+type XenForoFixtureManifest struct {
+	Name                        string `json:"name"`
+	ExecutionMode               string `json:"execution_mode"`
+	RealVictimBrowserCapability string `json:"real_victim_browser_capability"`
+	ThirdPartyEgress            bool   `json:"third_party_egress"`
+	LabProfile                  string `json:"lab_profile"`
+	ApprovalClass               string `json:"approval_class"`
+}
+
+// XenForoManifest returns the owner-built fixture's non-secret manifest.
+func XenForoManifest() XenForoFixtureManifest {
+	return XenForoFixtureManifest{
+		Name:                        "lab-xenforo",
+		ExecutionMode:               XenForoExecutionModeSimulation,
+		RealVictimBrowserCapability: "unavailable_capability_skip",
+		ThirdPartyEgress:            false,
+		LabProfile:                  "lab-xenforo",
+		ApprovalClass:               "mobile_dynamic",
+	}
+}
+
+// MaskedProofSummary formats an event/telemetry-safe summary for captured
+// target proof metadata. It accepts only identifiers, hashes and custody
+// state, never raw proof bytes, and labels the fixture execution mode.
+func MaskedProofSummary(evidenceID, kind, plaintextSHA256, custody string) string {
+	return fmt.Sprintf("target_evidence id=%s kind=%s plaintext_sha256=%s custody=%s execution_mode=%s real_victim_browser=unavailable",
+		evidenceID, kind, plaintextSHA256, custody, XenForoExecutionModeSimulation)
+}
+
 // SessionInfo is the non-secret session descriptor returned by the fixture
 // session/login/register endpoints. Token is raw target proof when captured.
 type SessionInfo struct {
@@ -101,9 +187,12 @@ func Seed(ctx context.Context, baseURL string) error {
 	return f.Seed(ctx)
 }
 
-// AdminBotVisit asks the owner-controlled admin bot to visit the given thread
-// or post identifier and execute stored script payloads in its server-side
-// simulation. It makes no external network requests.
+// AdminBotVisit asks the owner-controlled admin bot simulation to visit the
+// given thread or post identifier and deterministically simulate allowlisted
+// stored fetch() actions server-side. It is simulation only, NOT real browser
+// or WebView victim execution, and makes no external network requests. The
+// explicit real-browser entry point RealAdminBotVisit fails closed with
+// capability_skip.
 func AdminBotVisit(ctx context.Context, baseURL, postID string) error {
 	f := &XenForo{BaseURL: baseURL, AdminURL: strings.TrimRight(baseURL, "/") + "/admin", SeedAccounts: DefaultXenForoAccounts()}
 	return f.AdminBotVisit(ctx, postID)
@@ -145,22 +234,78 @@ func validateAPKFile(path string) error {
 		return fmt.Errorf("apk is not a valid zip archive: %w", err)
 	}
 	defer zr.Close()
-	haveManifest, haveDex := false, false
+	var manifestData, dexData []byte
 	for _, file := range zr.File {
 		switch file.Name {
 		case "AndroidManifest.xml":
-			haveManifest = true
+			manifestData, err = readZipEntryBounded(file, 8<<20)
+			if err != nil {
+				return fmt.Errorf("apk AndroidManifest.xml unreadable: %w", err)
+			}
 		case "classes.dex":
-			haveDex = true
+			dexData, err = readZipEntryBounded(file, 64<<20)
+			if err != nil {
+				return fmt.Errorf("apk classes.dex unreadable: %w", err)
+			}
 		}
 	}
-	if !haveManifest {
+	if len(manifestData) == 0 {
 		return fmt.Errorf("apk missing AndroidManifest.xml")
 	}
-	if !haveDex {
+	// Compiled Android manifests are binary XML chunks (RES_XML_TYPE=0x0003,
+	// header size 0x0008) with a string pool. Reject dummy text manifests and
+	// verify the fixture package/WebView/deeplink structure is present.
+	if len(manifestData) < 8 || !bytes.Equal(manifestData[:4], []byte{0x03, 0x00, 0x08, 0x00}) {
+		return fmt.Errorf("apk AndroidManifest.xml is not a compiled binary Android manifest")
+	}
+	for _, required := range []string{
+		"com.pwnix.lab.xenforo",
+		"android.software.webview",
+		"android.intent.action.MAIN",
+		"android.intent.action.VIEW",
+		"android.intent.category.LAUNCHER",
+		"android.intent.category.BROWSABLE",
+		"pwnixxf",
+		"forum",
+		"/thread/",
+		"/admin",
+	} {
+		if !bytes.Contains(manifestData, []byte(required)) && !bytes.Contains(manifestData, utf16LE(required)) {
+			return fmt.Errorf("apk manifest missing fixture structure %q", required)
+		}
+	}
+	if len(dexData) == 0 {
 		return fmt.Errorf("apk missing classes.dex")
 	}
+	if len(dexData) < 112 || !bytes.HasPrefix(dexData, []byte("dex\n")) {
+		return fmt.Errorf("apk classes.dex is not a valid dex payload")
+	}
 	return nil
+}
+
+func readZipEntryBounded(file *zip.File, max int64) ([]byte, error) {
+	rc, err := file.Open()
+	if err != nil {
+		return nil, err
+	}
+	defer rc.Close()
+	data, err := io.ReadAll(io.LimitReader(rc, max+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > max {
+		return nil, fmt.Errorf("entry exceeds %d bytes", max)
+	}
+	return data, nil
+}
+
+func utf16LE(s string) []byte {
+	encoded := utf16.Encode([]rune(s))
+	out := make([]byte, 0, len(encoded)*2)
+	for _, unit := range encoded {
+		out = append(out, byte(unit), byte(unit>>8))
+	}
+	return out
 }
 
 // DefaultSeedPath locates docker/lab-xenforo/seed.sql without relying on the
@@ -651,6 +796,7 @@ type XenForoXSSExecution struct {
 	Payload   string `json:"payload"`
 	Action    string `json:"action"`
 	Result    string `json:"result"`
+	Mode      string `json:"mode"`
 	CreatedAt string `json:"created_at"`
 }
 
@@ -1453,20 +1599,24 @@ func (s *XenForoServer) persistAdminAction(ctx context.Context, actor, action st
 	return err
 }
 
-func (s *XenForoServer) adminViewUser(ctx context.Context, actor string, targetID int) (*XenForoUser, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+func (s *XenForoServer) adminViewUserLocked(ctx context.Context, actor string, targetID int) (*XenForoUser, error) {
 	user, err := s.userByID(ctx, targetID)
 	if err != nil {
 		return nil, err
 	}
-	if err := s.persistAdminAction(ctx, actor, "view_user", &targetID, "admin user view"); err != nil {
+	if err := s.persistAdminAction(ctx, actor, "view_user", &targetID, "simulated admin user view"); err != nil {
 		return nil, err
 	}
 	return user, nil
 }
 
-func (s *XenForoServer) adminUserAction(ctx context.Context, actor string, targetID int, action string) (string, error) {
+func (s *XenForoServer) adminViewUser(ctx context.Context, actor string, targetID int) (*XenForoUser, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.adminViewUserLocked(ctx, actor, targetID)
+}
+
+func (s *XenForoServer) adminUserActionLocked(ctx context.Context, actor string, targetID int, action string) (string, error) {
 	action = strings.ToLower(strings.TrimSpace(action))
 	var newRole string
 	switch action {
@@ -1477,8 +1627,6 @@ func (s *XenForoServer) adminUserAction(ctx context.Context, actor string, targe
 	default:
 		return "", &httpError{http.StatusBadRequest, "invalid_action", "action must be promote or demote"}
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	if _, err := s.userByID(ctx, targetID); err != nil {
 		return "", err
 	}
@@ -1489,6 +1637,12 @@ func (s *XenForoServer) adminUserAction(ctx context.Context, actor string, targe
 		return "", err
 	}
 	return newRole, nil
+}
+
+func (s *XenForoServer) adminUserAction(ctx context.Context, actor string, targetID int, action string) (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.adminUserActionLocked(ctx, actor, targetID, action)
 }
 
 func (s *XenForoServer) handleAdminUserGet(w http.ResponseWriter, r *http.Request) {
@@ -1543,6 +1697,12 @@ func (s *XenForoServer) handleAdminUserPost(w http.ResponseWriter, r *http.Reque
 }
 
 func (s *XenForoServer) state(ctx context.Context) (*XenForoState, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.stateLocked(ctx)
+}
+
+func (s *XenForoServer) stateLocked(ctx context.Context) (*XenForoState, error) {
 	state := &XenForoState{
 		Users:         []XenForoUser{},
 		Forums:        []XenForoForum{},
@@ -1670,14 +1830,14 @@ func (s *XenForoServer) state(ctx context.Context) (*XenForoState, error) {
 	_ = rows.Close()
 
 	rows, err = s.db.QueryContext(ctx,
-		`SELECT id, post_id, thread_id, payload, action, result, created_at FROM xss_executions ORDER BY id ASC`)
+		`SELECT id, post_id, thread_id, payload, action, result, mode, created_at FROM xss_executions ORDER BY id ASC`)
 	if err != nil {
 		return nil, err
 	}
 	for rows.Next() {
 		var execution XenForoXSSExecution
 		if err := rows.Scan(&execution.ID, &execution.PostID, &execution.ThreadID, &execution.Payload,
-			&execution.Action, &execution.Result, &execution.CreatedAt); err != nil {
+			&execution.Action, &execution.Result, &execution.Mode, &execution.CreatedAt); err != nil {
 			_ = rows.Close()
 			return nil, err
 		}
@@ -1730,7 +1890,10 @@ func (s *XenForoServer) resolveBotTarget(ctx context.Context, target string) (th
 	return threadID, target, nil
 }
 
-func (s *XenForoServer) executeBotFetch(ctx context.Context, post postRow, script, rawURL string, options string) (string, error) {
+// executeBotFetchLocked simulates one stored fetch() action. The caller must
+// hold s.mu so the whole admin-bot visit is atomic with Reset and state
+// snapshots. Results are labeled simulation, never real browser execution.
+func (s *XenForoServer) executeBotFetchLocked(ctx context.Context, post postRow, script, rawURL string, options string) (string, error) {
 	rawURL = strings.TrimSpace(rawURL)
 	method := http.MethodGet
 	if matches := xenforoMethodRe.FindStringSubmatch(options); len(matches) == 2 {
@@ -1750,10 +1913,10 @@ func (s *XenForoServer) executeBotFetch(ctx context.Context, post postRow, scrip
 	} else {
 		switch {
 		case rawURL == "/admin" && method == http.MethodGet:
-			if err := s.persistAdminAction(ctx, "admin_bot", "view_admin", nil, "admin bot visit"); err != nil {
+			if err := s.persistAdminAction(ctx, adminBotSimulationActor, "view_admin", nil, "simulated admin bot visit"); err != nil {
 				return "", err
 			}
-			result = "executed"
+			result = simulationResultAction
 		case xenforoAdminUser.MatchString(rawURL):
 			matches := xenforoAdminUser.FindStringSubmatch(rawURL)
 			targetID, convErr := strconv.Atoi(matches[1])
@@ -1761,7 +1924,7 @@ func (s *XenForoServer) executeBotFetch(ctx context.Context, post postRow, scrip
 				break
 			}
 			if method == http.MethodGet {
-				if _, err := s.adminViewUser(ctx, "admin_bot", targetID); err != nil {
+				if _, err := s.adminViewUserLocked(ctx, adminBotSimulationActor, targetID); err != nil {
 					var he *httpError
 					if errors.As(err, &he) && he.status == http.StatusNotFound {
 						result = "failed"
@@ -1769,26 +1932,26 @@ func (s *XenForoServer) executeBotFetch(ctx context.Context, post postRow, scrip
 					}
 					return "", err
 				}
-				result = "executed"
+				result = simulationResultAction
 			} else if method == http.MethodPost {
 				actionBody, parseErr := parseActionBody(body)
 				if parseErr != nil {
 					break
 				}
-				if _, err := s.adminUserAction(ctx, "admin_bot", targetID, actionBody); err != nil {
+				if _, err := s.adminUserActionLocked(ctx, adminBotSimulationActor, targetID, actionBody); err != nil {
 					var he *httpError
 					if errors.As(err, &he) && (he.status == http.StatusNotFound || he.status == http.StatusBadRequest) {
 						break
 					}
 					return "", err
 				}
-				result = "executed"
+				result = simulationResultAction
 			}
 		}
 	}
 	if _, err := s.db.ExecContext(ctx,
-		`INSERT INTO xss_executions (post_id, thread_id, payload, action, result, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
-		post.ID, post.ThreadID, strings.TrimSpace(script), action, result, s.now()); err != nil {
+		`INSERT INTO xss_executions (post_id, thread_id, payload, action, result, mode, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		post.ID, post.ThreadID, strings.TrimSpace(script), action, result, XenForoExecutionModeSimulation, s.now()); err != nil {
 		return "", err
 	}
 	return result, nil
@@ -1821,6 +1984,69 @@ func parseActionBody(body string) (string, error) {
 	return action, nil
 }
 
+func (s *XenForoServer) visitBot(ctx context.Context, target string) (threadID string, executed, blocked int, results []string, err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	threadID, onlyPostID, err := s.resolveBotTarget(ctx, target)
+	if err != nil {
+		return "", 0, 0, nil, err
+	}
+	query := `SELECT id, thread_id, body FROM posts WHERE thread_id = ?`
+	args := []any{threadID}
+	if onlyPostID != "" {
+		query += ` AND id = ?`
+		args = append(args, onlyPostID)
+	}
+	query += ` ORDER BY rowid ASC`
+	rows, err := s.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return "", 0, 0, nil, err
+	}
+	var posts []postRow
+	for rows.Next() {
+		var post postRow
+		if err := rows.Scan(&post.ID, &post.ThreadID, &post.Body); err != nil {
+			_ = rows.Close()
+			return "", 0, 0, nil, err
+		}
+		posts = append(posts, post)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return "", 0, 0, nil, err
+	}
+	_ = rows.Close()
+
+	for _, post := range posts {
+		scripts := xenforoScriptRe.FindAllStringSubmatch(post.Body, -1)
+		for _, scriptMatch := range scripts {
+			script := scriptMatch[1]
+			fetches := xenforoFetchRe.FindAllStringSubmatch(script, -1)
+			if len(fetches) == 0 {
+				continue
+			}
+			for _, fetchMatch := range fetches {
+				rawURL := fetchMatch[1]
+				options := ""
+				if len(fetchMatch) > 2 {
+					options = fetchMatch[2]
+				}
+				result, execErr := s.executeBotFetchLocked(ctx, post, script, rawURL, options)
+				if execErr != nil {
+					return "", 0, 0, nil, execErr
+				}
+				results = append(results, result)
+				if result == simulationResultAction {
+					executed++
+				} else if result == "blocked_external" || result == "blocked_unsupported" {
+					blocked++
+				}
+			}
+		}
+	}
+	return threadID, executed, blocked, results, nil
+}
+
 func (s *XenForoServer) handleAdminBotVisit(w http.ResponseWriter, r *http.Request) {
 	fields, err := readRequestFields(r, xenforoMaxRequestBytes)
 	if err != nil {
@@ -1838,75 +2064,18 @@ func (s *XenForoServer) handleAdminBotVisit(w http.ResponseWriter, r *http.Reque
 		writeJSONError(w, http.StatusBadRequest, "invalid_target", "target is required")
 		return
 	}
-	threadID, onlyPostID, err := s.resolveBotTarget(r.Context(), target)
+	threadID, executed, blocked, results, err := s.visitBot(r.Context(), target)
 	if err != nil {
 		writeHTTPError(w, err)
 		return
-	}
-	query := `SELECT id, thread_id, body FROM posts WHERE thread_id = ?`
-	args := []any{threadID}
-	if onlyPostID != "" {
-		query += ` AND id = ?`
-		args = append(args, onlyPostID)
-	}
-	query += ` ORDER BY rowid ASC`
-	rows, err := s.db.QueryContext(r.Context(), query, args...)
-	if err != nil {
-		writeHTTPError(w, err)
-		return
-	}
-	var posts []postRow
-	for rows.Next() {
-		var post postRow
-		if err := rows.Scan(&post.ID, &post.ThreadID, &post.Body); err != nil {
-			_ = rows.Close()
-			writeHTTPError(w, err)
-			return
-		}
-		posts = append(posts, post)
-	}
-	if err := rows.Err(); err != nil {
-		_ = rows.Close()
-		writeHTTPError(w, err)
-		return
-	}
-	_ = rows.Close()
-
-	executed, blocked := 0, 0
-	var results []string
-	for _, post := range posts {
-		scripts := xenforoScriptRe.FindAllStringSubmatch(post.Body, -1)
-		for _, scriptMatch := range scripts {
-			script := scriptMatch[1]
-			fetches := xenforoFetchRe.FindAllStringSubmatch(script, -1)
-			if len(fetches) == 0 {
-				continue
-			}
-			for _, fetchMatch := range fetches {
-				rawURL := fetchMatch[1]
-				options := ""
-				if len(fetchMatch) > 2 {
-					options = fetchMatch[2]
-				}
-				result, err := s.executeBotFetch(r.Context(), post, script, rawURL, options)
-				if err != nil {
-					writeHTTPError(w, err)
-					return
-				}
-				results = append(results, result)
-				if result == "executed" {
-					executed++
-				} else if result == "blocked_external" || result == "blocked_unsupported" {
-					blocked++
-				}
-			}
-		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"visited":  threadID,
-		"target":   target,
-		"executed": executed,
-		"blocked":  blocked,
-		"results":  results,
+		"visited":         threadID,
+		"target":          target,
+		"executed":        executed,
+		"blocked":         blocked,
+		"results":         results,
+		"execution_mode":  XenForoExecutionModeSimulation,
+		"simulation_only": true,
 	})
 }

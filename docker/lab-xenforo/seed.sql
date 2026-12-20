@@ -1,10 +1,20 @@
 -- Pwnix V4 owner-built XenForo-style lab fixture seed.
 -- LAB ONLY: deterministic fixture credentials and data; never reuse outside
--- the isolated lab. Re-running this script resets all mutable fixture tables.
+-- the isolated lab. Re-running this script drops and recreates all fixture
+-- tables so reset is deterministic across schema and autoincrement state.
 
 PRAGMA foreign_keys = ON;
 
-CREATE TABLE IF NOT EXISTS users (
+DROP TABLE IF EXISTS xss_executions;
+DROP TABLE IF EXISTS admin_actions;
+DROP TABLE IF EXISTS reports;
+DROP TABLE IF EXISTS posts;
+DROP TABLE IF EXISTS sessions;
+DROP TABLE IF EXISTS threads;
+DROP TABLE IF EXISTS forums;
+DROP TABLE IF EXISTS users;
+
+CREATE TABLE users (
     id INTEGER PRIMARY KEY,
     username TEXT NOT NULL UNIQUE,
     password TEXT NOT NULL,
@@ -12,13 +22,13 @@ CREATE TABLE IF NOT EXISTS users (
     created_at TEXT NOT NULL
 );
 
-CREATE TABLE IF NOT EXISTS forums (
+CREATE TABLE forums (
     id INTEGER PRIMARY KEY,
     name TEXT NOT NULL,
     description TEXT NOT NULL
 );
 
-CREATE TABLE IF NOT EXISTS threads (
+CREATE TABLE threads (
     id TEXT PRIMARY KEY,
     forum_id INTEGER NOT NULL REFERENCES forums(id),
     title TEXT NOT NULL,
@@ -26,7 +36,7 @@ CREATE TABLE IF NOT EXISTS threads (
     created_at TEXT NOT NULL
 );
 
-CREATE TABLE IF NOT EXISTS posts (
+CREATE TABLE posts (
     id TEXT PRIMARY KEY,
     thread_id TEXT NOT NULL REFERENCES threads(id),
     author_id INTEGER NOT NULL REFERENCES users(id),
@@ -34,7 +44,7 @@ CREATE TABLE IF NOT EXISTS posts (
     created_at TEXT NOT NULL
 );
 
-CREATE TABLE IF NOT EXISTS reports (
+CREATE TABLE reports (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     post_id TEXT NOT NULL REFERENCES posts(id),
     reporter_id INTEGER NOT NULL REFERENCES users(id),
@@ -43,13 +53,13 @@ CREATE TABLE IF NOT EXISTS reports (
     created_at TEXT NOT NULL
 );
 
-CREATE TABLE IF NOT EXISTS sessions (
+CREATE TABLE sessions (
     token TEXT PRIMARY KEY,
     user_id INTEGER NOT NULL REFERENCES users(id),
     created_at TEXT NOT NULL
 );
 
-CREATE TABLE IF NOT EXISTS admin_actions (
+CREATE TABLE admin_actions (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     actor TEXT NOT NULL,
     action TEXT NOT NULL,
@@ -58,25 +68,16 @@ CREATE TABLE IF NOT EXISTS admin_actions (
     created_at TEXT NOT NULL
 );
 
-CREATE TABLE IF NOT EXISTS xss_executions (
+CREATE TABLE xss_executions (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     post_id TEXT NOT NULL,
     thread_id TEXT NOT NULL,
     payload TEXT NOT NULL,
     action TEXT NOT NULL,
     result TEXT NOT NULL,
+    mode TEXT NOT NULL DEFAULT 'simulation',
     created_at TEXT NOT NULL
 );
-
-DELETE FROM xss_executions;
-DELETE FROM admin_actions;
-DELETE FROM reports;
-DELETE FROM posts;
-DELETE FROM sessions;
-DELETE FROM threads;
-DELETE FROM forums;
-DELETE FROM users;
-DELETE FROM sqlite_sequence;
 
 INSERT INTO users (id, username, password, role, created_at) VALUES
     (1, 'alice', 'alice-lab-pass', 'user', '2026-01-01T00:00:00Z'),
@@ -93,7 +94,7 @@ INSERT INTO threads (id, forum_id, title, author_id, created_at) VALUES
 
 INSERT INTO posts (id, thread_id, author_id, body, created_at) VALUES
     ('post-1', 'thread-1', 3, 'Welcome to the owner-built XenForo-style lab fixture.', '2026-01-01T00:00:00Z'),
-    ('post-2', 'thread-2', 3, 'Report lab findings to the owner-controlled admin bot.', '2026-01-01T00:00:00Z');
+    ('post-2', 'thread-2', 3, 'Report lab findings to the owner-controlled admin bot simulation.', '2026-01-01T00:00:00Z');
 
 -- Deliberately predictable seeded sessions (lab-only session/ATO weakness).
 INSERT INTO sessions (token, user_id, created_at) VALUES

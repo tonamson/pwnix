@@ -276,6 +276,134 @@ func TestScopeCaptureBinderStrictApprovalBindings(t *testing.T) {
 	})
 }
 
+func TestScopeCaptureBinderSourceAndApprovalClassBinding(t *testing.T) {
+	env := newEvidenceTestEnv(t)
+	appID, scopeID, reaApprovalID, runID := seedBinderFixtures(t, env)
+	binder := NewScopeCaptureBinder(env.records)
+	binder.Now = func() time.Time { return env.clock }
+	createApproval := func(id, proposal string) string {
+		t.Helper()
+		require.NoError(t, env.records.CreateApproval(context.Background(), domain.Approval{
+			ID: id, EngagementID: "eng-1", ApprovalKind: domain.ApprovalKindToolInvocation,
+			RunID: runID, Risk: "medium", Description: "class binding test",
+			ProposedActionJSON: proposal, Status: domain.ApprovalApproved,
+			RequestedAt: env.clock, ExpiresAt: env.clock.Add(time.Hour), DecidedAt: env.clock,
+		}))
+		return id
+	}
+	labApprovalID := createApproval("apr-lab-xf", `{"tool":"platform_evidence_capture","approval_class":"mobile_dynamic","capture_source":"lab-xenforo","lab_profile":"lab-xenforo","artifact_id":"`+
+		appID+`","scope_ref":"`+scopeID+`"}`)
+	mitmApprovalID := createApproval("apr-mitm", `{"tool":"mitm_capture","approval_class":"mitm_capture","artifact_id":"`+
+		appID+`","scope_ref":"`+scopeID+`"}`)
+
+	labCapture := Capture{
+		EngagementID: "eng-1", RunID: runID, NodeID: "node-1", ArtifactID: appID,
+		CaptureSource: "lab-xenforo", ScopeRef: scopeID, ApprovalID: reaApprovalID,
+		Class: domain.SecretClassTargetEvidence, Kind: domain.EvidenceKindSessionToken, Raw: []byte("xfsess-alice"),
+	}
+	// Offline static approval must never authorize dynamic/lab target capture.
+	err := binder.ValidateCaptureBinding(context.Background(), labCapture)
+	require.Error(t, err)
+	require.Equal(t, platform.CodeTargetEvidenceScopeDenied, platform.Code(err))
+
+	// The same rea_static approval still authorizes offline rea_static capture.
+	reaCapture := labCapture
+	reaCapture.CaptureSource = "rea_static"
+	require.NoError(t, binder.ValidateCaptureBinding(context.Background(), reaCapture))
+
+	// The proper mobile_dynamic lab-xenforo approval authorizes lab capture.
+	properLab := labCapture
+	properLab.ApprovalID = labApprovalID
+	require.NoError(t, binder.ValidateCaptureBinding(context.Background(), properLab))
+
+	// A mobile_dynamic lab approval cannot authorize offline rea_static capture.
+	wrongSource := reaCapture
+	wrongSource.ApprovalID = labApprovalID
+	err = binder.ValidateCaptureBinding(context.Background(), wrongSource)
+	require.Error(t, err)
+	require.Equal(t, platform.CodeTargetEvidenceScopeDenied, platform.Code(err))
+
+	// mitm_capture has its own approval class and tool mapping.
+	mitmCapture := labCapture
+	mitmCapture.CaptureSource = "mitm_capture"
+	mitmCapture.ApprovalID = mitmApprovalID
+	require.NoError(t, binder.ValidateCaptureBinding(context.Background(), mitmCapture))
+	mitmWithRea := mitmCapture
+	mitmWithRea.ApprovalID = reaApprovalID
+	err = binder.ValidateCaptureBinding(context.Background(), mitmWithRea)
+	require.Error(t, err)
+	require.Equal(t, platform.CodeTargetEvidenceScopeDenied, platform.Code(err))
+
+	badProposals := []struct {
+		name     string
+		proposal string
+	}{
+		{
+			name: "wrong tool for mobile_dynamic",
+			proposal: `{"tool":"rea_analyze_artifact","approval_class":"mobile_dynamic","capture_source":"lab-xenforo","lab_profile":"lab-xenforo","artifact_id":"` +
+				appID + `","scope_ref":"` + scopeID + `"}`,
+		},
+		{
+			name: "missing approval class",
+			proposal: `{"tool":"platform_evidence_capture","capture_source":"lab-xenforo","lab_profile":"lab-xenforo","artifact_id":"` +
+				appID + `","scope_ref":"` + scopeID + `"}`,
+		},
+		{
+			name: "rea_static class with platform tool",
+			proposal: `{"tool":"platform_evidence_capture","approval_class":"rea_static","capture_source":"lab-xenforo","lab_profile":"lab-xenforo","artifact_id":"` +
+				appID + `","scope_ref":"` + scopeID + `"}`,
+		},
+		{
+			name: "capture source mismatch",
+			proposal: `{"tool":"platform_evidence_capture","approval_class":"mobile_dynamic","capture_source":"rea_static","lab_profile":"lab-xenforo","artifact_id":"` +
+				appID + `","scope_ref":"` + scopeID + `"}`,
+		},
+		{
+			name: "missing lab profile",
+			proposal: `{"tool":"platform_evidence_capture","approval_class":"mobile_dynamic","capture_source":"lab-xenforo","artifact_id":"` +
+				appID + `","scope_ref":"` + scopeID + `"}`,
+		},
+		{
+			name: "wrong lab profile",
+			proposal: `{"tool":"platform_evidence_capture","approval_class":"mobile_dynamic","capture_source":"lab-xenforo","lab_profile":"lab-iap","artifact_id":"` +
+				appID + `","scope_ref":"` + scopeID + `"}`,
+		},
+		{
+			name: "nested args mismatch",
+			proposal: `{"tool":"platform_evidence_capture","approval_class":"mobile_dynamic","capture_source":"lab-xenforo","lab_profile":"lab-xenforo","artifact_id":"` +
+				appID + `","scope_ref":"` + scopeID + `","args":{"capture_source":"mitm_capture"}}`,
+		},
+		{
+			name: "artifact mismatch",
+			proposal: `{"tool":"platform_evidence_capture","approval_class":"mobile_dynamic","capture_source":"lab-xenforo","lab_profile":"lab-xenforo","artifact_id":"other-app","scope_ref":"` +
+				scopeID + `"}`,
+		},
+		{
+			name: "scope mismatch",
+			proposal: `{"tool":"platform_evidence_capture","approval_class":"mobile_dynamic","capture_source":"lab-xenforo","lab_profile":"lab-xenforo","artifact_id":"` +
+				appID + `","scope_ref":"other-scope"}`,
+		},
+	}
+	for i, tc := range badProposals {
+		t.Run(tc.name, func(t *testing.T) {
+			id := createApproval("apr-bad-lab-"+string(rune('a'+i)), tc.proposal)
+			capture := labCapture
+			capture.ApprovalID = id
+			err := binder.ValidateCaptureBinding(context.Background(), capture)
+			require.Error(t, err)
+			require.Equal(t, platform.CodeTargetEvidenceScopeDenied, platform.Code(err))
+		})
+	}
+
+	// Unknown capture sources fail closed rather than inheriting rea_static.
+	unknown := labCapture
+	unknown.CaptureSource = "third_party_capture"
+	unknown.ApprovalID = labApprovalID
+	err = binder.ValidateCaptureBinding(context.Background(), unknown)
+	require.Error(t, err)
+	require.Equal(t, platform.CodeTargetEvidenceScopeDenied, platform.Code(err))
+}
+
 func TestDeleteCaptureRollsBackUncommittedEvidence(t *testing.T) {
 	env := newEvidenceTestEnv(t)
 	ev := mustCaptureEvidence(t, env, "eng-1", domain.SecretClassTargetEvidence, domain.EvidenceKindFlag, []byte("flag{rollback}"))
