@@ -445,6 +445,16 @@ func (e *Engine) executeCVECurate(ctx context.Context, payload CVECurateJobPaylo
 		} else if n > 0 {
 			slog.Default().Info("distill auto-schedule after curator enqueued", "count", n)
 		}
+		// CVE auto research/verification scheduling runs after the D1 hook and
+		// is equally best effort; its failure never changes the curator result.
+		actx, acancel := detachedContext(ctx)
+		an, aerr := e.ScheduleCVEResearch(actx)
+		acancel()
+		if aerr != nil {
+			slog.Default().Warn("cve auto research schedule after curator failed", "error", aerr)
+		} else if an > 0 {
+			slog.Default().Info("cve auto research schedule after curator enqueued", "count", an)
+		}
 	}
 	return nil
 }

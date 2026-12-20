@@ -28,6 +28,7 @@ import (
 	"pwnix/internal/config"
 	"pwnix/internal/credinject"
 	"pwnix/internal/curator"
+	"pwnix/internal/cveauto"
 	"pwnix/internal/datatools"
 	"pwnix/internal/dind"
 	"pwnix/internal/distill"
@@ -375,16 +376,43 @@ func run() error {
 	}
 	kbTools.SetKnowledge(knowledgeSvc)
 	attackKBTools := attackkb.New(st, attackkb.WithRedactor(redactor))
+	lakeIngestor := &distill.LakeIngestor{Knowledge: knowledgeSvc, Now: time.Now}
 	distillSvc := &distill.Service{
 		Store:      st,
 		KB:         kbSvc,
 		Artifacts:  artStore,
-		Lake:       &distill.LakeIngestor{Knowledge: knowledgeSvc, Now: time.Now},
+		Lake:       lakeIngestor,
 		Agents:     agentSet,
 		Sealer:     sealer,
 		Redactor:   redactor,
 		ProbeTools: distillProbeTools,
 		Techniques: distillTechniques(st),
+		Now:        time.Now,
+	}
+	cveFetcher := &cveauto.Fetcher{
+		Intel:        intelSvc,
+		Client:       intelClient,
+		Store:        st,
+		KB:           kbSvc,
+		Artifacts:    artStore,
+		Redactor:     redactor,
+		Now:          time.Now,
+		HostLimiters: cveauto.NewHostLimiterRegistry(time.Now),
+	}
+	// Single distill.Service is also the single AI promoter implementation.
+	cveAutoSvc := &cveauto.Service{
+		Store:      st,
+		KB:         kbSvc,
+		Artifacts:  artStore,
+		Lake:       lakeIngestor,
+		Distiller:  distillSvc,
+		Agents:     agentSet,
+		Sealer:     sealer,
+		Redactor:   redactor,
+		Fetcher:    cveFetcher,
+		Techniques: distillTechniques(st),
+		ProbeTools: distillProbeTools,
+		Promoter:   distillSvc,
 		Now:        time.Now,
 	}
 	payloadLookup := buildPayloadLookupService(manager)
@@ -419,28 +447,31 @@ func run() error {
 		return err
 	}
 	eng := newWorkerEngine(cfg, engine.Config{
-		Store:           st,
-		Queue:           q,
-		Agents:          agentSet,
-		Tools:           tools,
-		Router:          router,
-		WorkerID:        cfg.WorkerID,
-		InternalTools:   internalTools,
-		KBTools:         kbTools,
-		AttackKB:        attackKBTools,
-		PayloadLookup:   payloadLookup,
-		OAST:            oastService,
-		WatchIntel:      intelSvc,
-		Curator:         curatorPipeline,
-		Distiller:       distillSvc,
-		KBPacks:         &curator.OfflinePackStore{Store: st, Dir: cfg.KBPacksDir, Now: time.Now},
-		Artifacts:       artStore,
-		Phase3Tools:     phase3Exec,
-		LabServices:     labRuntime.Manager,
-		Playbooks:       playbookService,
-		Attack:          attackRecorder,
-		ExperimentKinds: engine.NewExperimentNodeDispatcher(),
-		LogDir:          cfg.LogDir,
+		Store:               st,
+		Queue:               q,
+		Agents:              agentSet,
+		Tools:               tools,
+		Router:              router,
+		WorkerID:            cfg.WorkerID,
+		InternalTools:       internalTools,
+		KBTools:             kbTools,
+		AttackKB:            attackKBTools,
+		PayloadLookup:       payloadLookup,
+		OAST:                oastService,
+		WatchIntel:          intelSvc,
+		Curator:             curatorPipeline,
+		Distiller:           distillSvc,
+		CVEResearch:         cveAutoSvc,
+		CVEVerify:           cveAutoSvc,
+		CVEResearchPrefetch: cveAutoSvc,
+		KBPacks:             &curator.OfflinePackStore{Store: st, Dir: cfg.KBPacksDir, Now: time.Now},
+		Artifacts:           artStore,
+		Phase3Tools:         phase3Exec,
+		LabServices:         labRuntime.Manager,
+		Playbooks:           playbookService,
+		Attack:              attackRecorder,
+		ExperimentKinds:     engine.NewExperimentNodeDispatcher(),
+		LogDir:              cfg.LogDir,
 	}, v2Wiring)
 	phase3Exec.Jobs = eng
 
@@ -500,6 +531,16 @@ func run() error {
 	} else {
 		close(distillSchedDone)
 	}
+	// CVE auto research/verification shares the curator tick too; no new env.
+	cveAutoSchedDone := make(chan struct{})
+	if cfg.CuratorTickInterval > 0 {
+		go func() {
+			defer close(cveAutoSchedDone)
+			eng.RunCVEResearchScheduler(schedCtx, cfg.CuratorTickInterval, logger)
+		}()
+	} else {
+		close(cveAutoSchedDone)
+	}
 	labSchedDone := make(chan struct{})
 	if cfg.LabReconcileInterval > 0 && labRuntime != nil {
 		go func() {
@@ -541,6 +582,7 @@ func run() error {
 	<-schedDone
 	<-curatorSchedDone
 	<-distillSchedDone
+	<-cveAutoSchedDone
 	<-labSchedDone
 	<-reconcileDone
 	if labRuntime != nil {

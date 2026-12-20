@@ -31,7 +31,8 @@ func TestKnowledgeToolsRoleVisibilityAndSupervisorNoExecution(t *testing.T) {
 	}
 	deniedRoles := []string{
 		agents.RoleReporter, agents.RoleCurator, agents.RoleDistiller,
-		agents.RoleAssistant, agents.RoleLabReplay, agents.RoleREAAnalyst, "unknown-role",
+		agents.RoleAssistant, agents.RoleLabReplay, agents.RoleREAAnalyst,
+		agents.RoleCVEResearcher, agents.RoleCVEVerifier, "unknown-role",
 	}
 	for _, role := range allowedRoles {
 		for _, specs := range [][]providers.ToolSpec{

@@ -359,6 +359,18 @@ func (e *Engine) dispatchJob(ctx context.Context, job queue.Job) error {
 			return fmt.Errorf("engine: decode cve_distill job payload: %w", err)
 		}
 		return e.executeCVEDistill(ctx, p)
+	case JobKindCVEResearch:
+		p, err := decodeCVEResearchJobPayload(job.Payload)
+		if err != nil {
+			return fmt.Errorf("engine: decode cve_research job payload: %w", err)
+		}
+		return e.executeCVEResearch(ctx, p)
+	case JobKindCVEVerify:
+		p, err := decodeCVEVerifyJobPayload(job.Payload)
+		if err != nil {
+			return fmt.Errorf("engine: decode cve_verify job payload: %w", err)
+		}
+		return e.executeCVEVerify(ctx, p)
 	case JobKindKBPackRefresh:
 		p, err := decodeKBPackRefreshJobPayload(job.Payload)
 		if err != nil {

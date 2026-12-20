@@ -234,6 +234,15 @@ type Config struct {
 	LabSourceMaxBytes int64
 	// LabSourceMaxEntries bounds lab source archive entries. Zero uses 5000.
 	LabSourceMaxEntries int
+	// CVEResearch runs cve_research jobs. Production wires *cveauto.Service;
+	// nil fails enqueue/jobs closed with cveauto.ErrAutoVerifyUnavailable.
+	CVEResearch CVEResearchRunner
+	// CVEVerify runs cve_verify jobs and promotion retries. Production wires
+	// *cveauto.Service; nil fails enqueue/jobs closed.
+	CVEVerify CVEVerifyRunner
+	// CVEResearchPrefetch optionally prefetches bounded deterministic evidence
+	// for the scheduler batch before enqueueing research jobs.
+	CVEResearchPrefetch CVEResearchPrefetcher
 }
 
 // Engine is the durable run engine.
@@ -314,6 +323,12 @@ type Engine struct {
 	LabSourceMaxBytes int64
 	// LabSourceMaxEntries bounds lab source archive entry counts.
 	LabSourceMaxEntries int
+	// CVEResearch runs cve_research jobs.
+	CVEResearch CVEResearchRunner
+	// CVEVerify runs cve_verify jobs and promotion retries.
+	CVEVerify CVEVerifyRunner
+	// CVEResearchPrefetch optionally prefetches scheduler batch evidence.
+	CVEResearchPrefetch CVEResearchPrefetcher
 
 	// stateMu serializes run/node durable state transitions (checkpoints,
 	// pause/stop/fail/finalize and control mutations) while parallel node
@@ -357,6 +372,11 @@ type Engine struct {
 	// distillEnqueueMu serializes the fallback non-atomic cve_distill enqueue
 	// check+insert; the SQLite queue provides an atomic transaction.
 	distillEnqueueMu sync.Mutex
+
+	// cveAutoEnqueueMu serializes the fallback non-atomic cve_research /
+	// cve_verify enqueue check+insert; the SQLite queue provides an atomic
+	// transaction.
+	cveAutoEnqueueMu sync.Mutex
 }
 
 // New constructs an Engine with production clock/worker defaults.
@@ -407,6 +427,9 @@ func New(cfg Config) *Engine {
 		LabInteractions:     cfg.LabInteractions,
 		LabSourceMaxBytes:   cfg.LabSourceMaxBytes,
 		LabSourceMaxEntries: cfg.LabSourceMaxEntries,
+		CVEResearch:         cfg.CVEResearch,
+		CVEVerify:           cfg.CVEVerify,
+		CVEResearchPrefetch: cfg.CVEResearchPrefetch,
 	}
 	if e.Caps == nil {
 		e.Caps = cfg.CapTracker
