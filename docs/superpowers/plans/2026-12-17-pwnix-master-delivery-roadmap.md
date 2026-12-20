@@ -111,7 +111,7 @@ Vai trò: Bản đồ điều phối toàn bộ công việc còn lại. Mỗi m
 - Spec: `docs/superpowers/specs/2026-12-19-pwnix-campaign-concierge-agent-skills-design.md`.
 - Plan: `docs/superpowers/plans/2026-12-19-pwnix-v3-campaign-concierge-agent-skills.md` (13 task; inserted after D1 before V4/U3).
 - Scope: chat-first draft campaign + brainstorm → operator-confirmed Brief/Plan versions; internal authorization record + scope creation (no contract form); mid-campaign re-brainstorm/scope update/pending plan update/follow-up plan/run; coverage ledger + trust boundary + deterministic convergence audit + report-last guard/waiver; embedded versioned role skills + shared doctrines (`impact-escalation`, `lab-opsec`, `reverse-engineering`, `evidence-capture`); roles `lab_replay` + `rea_analyst`; lab source safety/replay job/live OAST trigger; redacted Telegram trigger notifications; campaign/lab/coverage/trigger API/SSE/UI; **Authorized Target Evidence Capture** (`SecretClassOperator` vs `SecretClassTargetEvidence` vs `SecretClassLabSeed`, raw target proof mandatory/readable/reportable/custody/scoped exemption); legacy engagement compatibility.
-- Status: NOT STARTED (plan/docs committed 2026-12-19).
+- Status: **CODE MERGED trên `main` (reconcile 2026-12-20).** Migration `00020_v3_campaign_concierge.sql`, package `internal/campaign/*`, Supervisor campaign tools, trigger notifier + Telegram adapter, coverage/review/convergence audit, lab-first source safety + replay job, confirmations/hashes/auth record đều đã có. 11 code commit: `e76ea13` role skills, `3c54939` domain/store/migration, `4e49a1f` lab_replay/rea_analyst roles, `cea2127` confirmations/hashes/auth, `88eece2` trigger notifier, `05723fc` coverage/review/convergence, `793d967` waiver auth fail-closed, `300d062` lab-first source/replay, `dbfa5a8` lab net/cred fail-closed, `2db09f3` supervisor tools + gated run/report, `d216cc4` sanitize review + executor inputs. Toàn bộ Go + web gate trên `main` xanh. **Chưa làm:** đối chiếu từng task 1–13 với reviewer-APPROVED và cộng V3 vào roadmap counts (các count phía dưới vẫn chưa gồm V3); trước khi coi V3 CLOSED phải verify per-task.
 
 ### 7b. V4 — Mobile, Desktop, Game/IAP & Dedicated REA Agent (milestone C)
 - Spec: `docs/superpowers/specs/2026-12-19-pwnix-mobile-desktop-game-iap-addendum.md`.
@@ -178,13 +178,16 @@ Vai trò: Bản đồ điều phối toàn bộ công việc còn lại. Mỗi m
 
 ### 15. Chat training capture & feedback (migrations 00022/00023)
 - Scope: trajectory chat sources + chat feedback capture phục vụ training.
-- Migration: `00022_trajectory_chat_sources.sql` + `00023_chat_feedback.sql` (reserved; số gán khi execute — trên `main` latest applied là `00021_cve_auto_verify.sql`, các số 00021–00023 đã taken).
-- Status: IN PROGRESS.
+- Migration: `00022_trajectory_chat_sources.sql` + `00023_chat_feedback.sql` (applied; latest trên `main` là `00023`).
+- Capture: Supervisor chat dùng engagement `trace_capture_mode`; assistant dùng setting mới `assistant_trace_capture_mode` (default off); thêm `default_trace_capture_mode` áp lúc tạo engagement/campaign; settings API+UI; `rtexport --source`. Feedback 👍/👎 + rewards (thumbs, action confirm/reject/expire, campaign brief/plan/scope confirm/reject) → DPO/RL export.
+- Status: DONE (merge `8f4cfd4` capture, `84cdc6f` feedback; Go full suite + web 244/244 green). Còn hở: chat trajectories chưa chạy qua Assembler (status `active`); chưa có API reject brief/plan/scope (reward chỉ tính khi rtexport sync).
 
 ### 16. Docker identifier rename rt-research → pwnix (compose project, network prefix, image labels, scripts)
 - Scope: đổi compose project name, network prefix `rt-research-`, image labels `org.rtresearch.*`, scripts `rt-*.sh` sang `pwnix` (env vars `RT_*` và repo path/GitHub repo name `rt-research` xét riêng).
 - Lưu ý volumes: đổi compose project name tạo named volumes mới (vd `dind-data`), phải migrate hoặc xoá volumes cũ; host bind mount `./data` không bị ảnh hưởng.
-- Status: NOT STARTED.
+- Đã làm (merge `4c43b94`): compose project default `pwnix`, network prefix `pwnix-`, image labels `org.pwnix.*` (Dockerfile + bản nhúng trong `internal/sandbox`), recompute pinned tool-image checksums, cập nhật tests/guides.
+- Giữ lại (rename sâu hơn, xét riêng): tên file `rt-*.sh`, binary `rtd/rtw/rtguard`, env vars `RT_*`, image tags `rt-tools-*`/`rt-lab-*`, repo path/GitHub name `rt-research`.
+- Status: DONE cho Docker identifiers; deeper `rt-*` rename (env/binary/filenames) CHƯA làm.
 
 > **Nhánh chưa merge:** branch chưa merge vào `main` phải thay import `rtresearch/` → `pwnix/` và đặt `module pwnix` sau khi rebase lên `main`. Hiện tại `git branch --no-merged main` rỗng — không còn nhánh tồn đọng (`v3-integration` và các worktree-agent branch đều ở hoặc sau `main`).
 

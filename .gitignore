@@ -7,3 +7,4 @@
 /backups/
 .env.validation
 .superpowers/validation/
+.claude/worktrees/
