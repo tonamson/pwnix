@@ -26,13 +26,13 @@ func TestPhase3DescriptorsStrictInventory(t *testing.T) {
 		optional                          bool
 		privileged                        bool
 	}{
-		"sliver":    {"rt-lab-sliver:local", "GPL-3.0", "c2_listener", "isolated", false, false},
-		"caldera":   {"rt-lab-caldera:local", "Apache-2.0", "c2_listener", "isolated", false, false},
-		"mythic":    {"rt-lab-mythic:local", "BSD-3-Clause", "c2_listener", "isolated", true, false},
-		"empire":    {"rt-lab-empire:local", "BSD-3-Clause", "c2_listener", "isolated", true, false},
-		"responder": {"rt-lab-tools:local", "GPL-3.0-only", "l2_poisoning", "isolated_l2", false, false},
-		"chisel":    {"rt-lab-pivot:local", "MIT", "pivot_tunnel", "multi", false, false},
-		"ligolo-ng": {"rt-lab-pivot:local", "GPL-3.0", "pivot_tunnel", "multi", false, true},
+		"sliver":    {"pwnix-lab-sliver:local", "GPL-3.0", "c2_listener", "isolated", false, false},
+		"caldera":   {"pwnix-lab-caldera:local", "Apache-2.0", "c2_listener", "isolated", false, false},
+		"mythic":    {"pwnix-lab-mythic:local", "BSD-3-Clause", "c2_listener", "isolated", true, false},
+		"empire":    {"pwnix-lab-empire:local", "BSD-3-Clause", "c2_listener", "isolated", true, false},
+		"responder": {"pwnix-lab-tools:local", "GPL-3.0-only", "l2_poisoning", "isolated_l2", false, false},
+		"chisel":    {"pwnix-lab-pivot:local", "MIT", "pivot_tunnel", "multi", false, false},
+		"ligolo-ng": {"pwnix-lab-pivot:local", "GPL-3.0", "pivot_tunnel", "multi", false, true},
 	}
 	for name, want := range expect {
 		d, ok := byName[name]
@@ -86,8 +86,8 @@ func TestPhase3DescriptorsStrictInventory(t *testing.T) {
 
 	refs := DescriptorImageRefs()
 	require.Equal(t, []string{
-		"rt-lab-caldera:local", "rt-lab-empire:local", "rt-lab-mythic:local",
-		"rt-lab-pivot:local", "rt-lab-sliver:local", "rt-lab-tools:local",
+		"pwnix-lab-caldera:local", "pwnix-lab-empire:local", "pwnix-lab-mythic:local",
+		"pwnix-lab-pivot:local", "pwnix-lab-sliver:local", "pwnix-lab-tools:local",
 	}, refs)
 }
 
@@ -107,7 +107,7 @@ func TestDescriptorValidationRejectsInvalidContracts(t *testing.T) {
 		{"bad name", func(d *ServiceDescriptor) { d.Name = "Bad Name" }},
 		{"empty title", func(d *ServiceDescriptor) { d.Title = "" }},
 		{"bad pack", func(d *ServiceDescriptor) { d.Pack = "phase2" }},
-		{"remote image", func(d *ServiceDescriptor) { d.Image = "docker.io/rt-lab-tools:local" }},
+		{"remote image", func(d *ServiceDescriptor) { d.Image = "docker.io/pwnix-lab-tools:local" }},
 		{"missing version", func(d *ServiceDescriptor) { d.Version = "" }},
 		{"unverified license", func(d *ServiceDescriptor) { d.License = "Proprietary" }},
 		{"bad lab profile", func(d *ServiceDescriptor) { d.LabProfile = "lab-home" }},

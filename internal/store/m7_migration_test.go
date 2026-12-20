@@ -126,7 +126,7 @@ func TestM7MigrationFreshUpSchemaDefaultsAndConstraints(t *testing.T) {
 	require.NoError(t, err)
 	_, err = db.ExecContext(ctx, `
 		INSERT INTO lab_services (id, engagement_id, service_name, image_ref, status, created_at, updated_at)
-		VALUES ('svc-1', 'eng-m7', 'sliver', 'rt-lab-sliver:local', 'running', ?, ?)`, ts, ts)
+		VALUES ('svc-1', 'eng-m7', 'sliver', 'pwnix-lab-sliver:local', 'running', ?, ?)`, ts, ts)
 	require.NoError(t, err)
 	_, err = db.ExecContext(ctx, `
 		INSERT INTO lab_service_actions (id, service_id, engagement_id, action, status, created_at)
@@ -134,7 +134,7 @@ func TestM7MigrationFreshUpSchemaDefaultsAndConstraints(t *testing.T) {
 	require.NoError(t, err)
 	_, err = db.ExecContext(ctx, `
 		INSERT INTO lab_services (id, engagement_id, service_name, image_ref, status, created_at, updated_at)
-		VALUES ('svc-bad', 'eng-m7', 'sliver', 'rt-lab-sliver:local', 'bogus', ?, ?)`, ts, ts)
+		VALUES ('svc-bad', 'eng-m7', 'sliver', 'pwnix-lab-sliver:local', 'bogus', ?, ?)`, ts, ts)
 	require.Error(t, err)
 
 	_, err = db.ExecContext(ctx, `DELETE FROM engagements WHERE id='eng-m7'`)
@@ -255,7 +255,7 @@ func TestM7MigrationDownAndReup(t *testing.T) {
 	require.NoError(t, err)
 	_, err = db.ExecContext(ctx, `
 		INSERT INTO lab_availability (id, kind, name, available, updated_at)
-		VALUES ('avail-down', 'image', 'rt-lab-tools:local', 1, ?)`, ts)
+		VALUES ('avail-down', 'image', 'pwnix-lab-tools:local', 1, ?)`, ts)
 	require.NoError(t, err)
 	_, err = db.ExecContext(ctx, `UPDATE cloud_settings SET credential_ttl_seconds=600 WHERE id=1`)
 	require.NoError(t, err)

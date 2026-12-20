@@ -75,7 +75,7 @@ func gatewayTestManifest(withPorts bool) toolcatalog.Manifest {
 		Description:      "gateway test probe",
 		Pack:             "web-mvp",
 		Class:            "active",
-		Image:            "rt-tools-web2:local",
+		Image:            "pwnix-tools-web2:local",
 		Binary:           "/usr/bin/gwprobe",
 		ArgvPrefix:       []string{"/usr/bin/gwprobe"},
 		InputSchema:      schema,
@@ -465,7 +465,7 @@ func TestGatewayDomainResolutionAndAllowRules(t *testing.T) {
 	require.Equal(t, "gateway", proposed["network_mode"])
 	require.Equal(t, "high", proposed["risk"])
 	require.Equal(t, "scan", proposed["approval_class"])
-	require.Equal(t, "rt-tools-web2:local", proposed["image"])
+	require.Equal(t, "pwnix-tools-web2:local", proposed["image"])
 	require.Equal(t, "sha256:runtime-image", proposed["image_id"])
 	require.Equal(t, []any{"10.1.2.3", "203.0.113.9"}, proposed["resolved_ips"])
 	require.Equal(t, []any{"rule-domain-1"}, proposed["matched_scope_rule_ids"])
@@ -2118,7 +2118,7 @@ func TestGatewayPostPushPersistFailureInvalidatesStoredPolicy(t *testing.T) {
 }
 
 // TestL3GatewayLabSmoke is the guarded real-dind smoke for the L3 gateway.
-// It is skipped unless RT_M6_LAB_SMOKE=1. When enabled it builds/starts rtnet
+// It is skipped unless PWNIX_M6_LAB_SMOKE=1. When enabled it builds/starts rtnet
 // inside dind, creates an internal L3 segment, places a target listener ONLY
 // on the egress network (never the L3 segment, no L2 bypass), and verifies:
 // allowed flow reaches the target port, disallowed flow is dropped, rate caps
@@ -2126,10 +2126,10 @@ func TestGatewayPostPushPersistFailureInvalidatesStoredPolicy(t *testing.T) {
 // gateway/nftables routing the test fails with a clear capability message (no
 // proxy/host-network fallback).
 func TestL3GatewayLabSmoke(t *testing.T) {
-	if os.Getenv("RT_M6_LAB_SMOKE") != "1" {
-		t.Skip("SKIP: RT_M6_LAB_SMOKE=1 not set; real-dind L3 gateway lab smoke requires dind + rtnet image build + nftables")
+	if os.Getenv("PWNIX_M6_LAB_SMOKE") != "1" {
+		t.Skip("SKIP: PWNIX_M6_LAB_SMOKE=1 not set; real-dind L3 gateway lab smoke requires dind + rtnet image build + nftables")
 	}
-	host := strings.TrimSpace(os.Getenv("RT_DIND_HOST"))
+	host := strings.TrimSpace(os.Getenv("PWNIX_DIND_HOST"))
 	if host == "" {
 		host = "tcp://dind:2375"
 	}
@@ -2140,7 +2140,7 @@ func TestL3GatewayLabSmoke(t *testing.T) {
 	require.NoError(t, client.Ping(ctx), "L3 gateway lab smoke requires reachable dind at %s (attach gotool-dind to dind-net)", host)
 
 	// Locate /opt/rt-assets/rtnet or build it inside this Docker test container.
-	assetsDir := strings.TrimSpace(os.Getenv("RT_ASSETS_DIR"))
+	assetsDir := strings.TrimSpace(os.Getenv("PWNIX_ASSETS_DIR"))
 	if assetsDir == "" {
 		assetsDir = "/opt/rt-assets"
 	}
@@ -2148,7 +2148,7 @@ func TestL3GatewayLabSmoke(t *testing.T) {
 	if _, statErr := os.Stat(assetPath); statErr != nil {
 		builtDir := t.TempDir()
 		builtPath := filepath.Join(builtDir, "rtnet")
-		build := exec.CommandContext(ctx, "go", "build", "-trimpath", "-o", builtPath, "./cmd/rtnet")
+		build := exec.CommandContext(ctx, "go", "build", "-trimpath", "-o", builtPath, "./cmd/pwnixnet")
 		build.Dir = filepath.Join("..", "..")
 		build.Env = append(os.Environ(), "CGO_ENABLED=0")
 		out, buildErr := build.CombinedOutput()

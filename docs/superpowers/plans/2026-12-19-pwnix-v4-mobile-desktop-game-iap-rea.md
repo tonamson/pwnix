@@ -20,7 +20,7 @@
 - **Legacy compatibility:** additive APIs/tables/roles only. No duplicate V3 campaign/coverage/lab/notifier/skill systems. No duplicate M10 `platform_targets`/`mobile_devices`/`mobile_app_authorizations`/mobile manifests/images or M11 Tor/flag store. M10/M11 Task 1 reconciliation gates consume V4.
 - **Execution-time Task 1 gate:** confirm V3 landed, actual symbol names, migration count, role enum, skill loader, campaign/lab/notify APIs, route conventions and current UI settings tabs. If V3 renamed a symbol, Task 1 records the actual name and updates this plan's references; behavior contracts do not change.
 - **`-race` truth:** run `go test -race` only if a race-capable `gotool-race` service exists at execution. If it does not, record `RACE_SKIP: gotool-race service absent` in the task evidence and do not claim race coverage. Never run race on a host.
-- **Live gates:** `RT_V4_LIVE`, `RT_V4_ANDROID_LIVE`, `RT_V4_MITM_LIVE`, `RT_V4_DESKTOP_LIVE`, `RT_V4_IAP_LIVE` are opt-in. A live check that cannot run records the exact host/kernel/device/license reason and exits with a documented skip, not a pass.
+- **Live gates:** `PWNIX_V4_LIVE`, `PWNIX_V4_ANDROID_LIVE`, `PWNIX_V4_MITM_LIVE`, `PWNIX_V4_DESKTOP_LIVE`, `PWNIX_V4_IAP_LIVE` are opt-in. A live check that cannot run records the exact host/kernel/device/license reason and exits with a documented skip, not a pass.
 - **Scope/approval:** every dynamic/live action is bound to an engagement, approved target, U1 approval, scope rule and caps. Evidence capture/purge is audited. V4 never signs/sweeps/transfers crypto (V5).
 - **Formatting:** `gofmt -l .` empty, `go vet ./...` clean, `git diff --check` clean, web `npm test && npm run build`, compose config valid.
 
@@ -36,7 +36,7 @@
 | `internal/store/v4_platform.go`, `v4_evidence.go` | Store CRUD/state transitions |
 | `internal/platform/{errors.go,capabilities.go}` | Canonical error codes and capability contract |
 | `internal/reaadapter/{pins.go,adapter.go,cli.go,mcp.go,doctor.go,evidence.go,adapter_test.go}` | Pinned REA adapter, provider probes, bounded evidence import |
-| `docker/rea-tools.Dockerfile` | `rt-tools-rea:local` Node 24.22.1 + REA 7.1.0 |
+| `docker/rea-tools.Dockerfile` | `pwnix-tools-rea:local` Node 24.22.1 + REA 7.1.0 |
 | `internal/platformapp/{artifacts.go,targets.go,profiles.go,*_test.go}` | App artifact/target/lab profile services |
 | `internal/evidence/{store.go,exempt.go,custody.go,appendix.go,*_test.go}` | Encrypted target evidence, scoped exemption, custody, report appendix |
 | `internal/agents/agents.go`, `planner.go`, `worker.go`, `skills/rea_analyst.md` | Role registration, skill, routing, policy |
@@ -81,14 +81,14 @@ type Pins struct { REAVersion, NodeVersion, ImageRef string }
 ```
 
 **Steps:**
-- [ ] 1. Write failing test `TestV4BaselineContract`: open a temp SQLite store via the existing test helper; assert `CheckV3` returns nil; assert `agents.ValidWorkerRole("rea_analyst")` is true; assert `ValidatePins(Pins{REAVersion:"7.1.0", NodeVersion:"24.22.1", ImageRef:"rt-tools-rea:local"})` nil and `Pins{REAVersion:"latest"}` returns `rea_version_unverified`; assert V3 tables exist.
+- [ ] 1. Write failing test `TestV4BaselineContract`: open a temp SQLite store via the existing test helper; assert `CheckV3` returns nil; assert `agents.ValidWorkerRole("rea_analyst")` is true; assert `ValidatePins(Pins{REAVersion:"7.1.0", NodeVersion:"24.22.1", ImageRef:"pwnix-tools-rea:local"})` nil and `Pins{REAVersion:"latest"}` returns `rea_version_unverified`; assert V3 tables exist.
 
 ```go
 func TestV4BaselineContract(t *testing.T) {
     st := newTestStore(t)
     require.NoError(t, v4contract.CheckV3(context.Background(), st))
     require.True(t, agents.ValidWorkerRole("rea_analyst"))
-    require.NoError(t, v4contract.ValidatePins(v4contract.Pins{REAVersion: "7.1.0", NodeVersion: "24.22.1", ImageRef: "rt-tools-rea:local"}))
+    require.NoError(t, v4contract.ValidatePins(v4contract.Pins{REAVersion: "7.1.0", NodeVersion: "24.22.1", ImageRef: "pwnix-tools-rea:local"}))
     require.Equal(t, "rea_version_unverified", platform.Code(v4contract.ValidatePins(v4contract.Pins{REAVersion: "latest"})))
 }
 ```
@@ -164,7 +164,7 @@ func TestTargetEvidenceRoundTrip(t *testing.T) {
 **Interfaces:**
 ```go
 type Pins struct { Version, NPMIntegrity, NodeVersion, ImageRef, ImageDigest string }
-var REAPins = Pins{Version:"7.1.0", NPMIntegrity:"sha512-hUVnKHWF5V2E6S8qFzNsCb80Zy4agVynuv1+4ZzHV0Wt8vVZx2M3OESjrOKORLi5fPYysCnWhAoz4mh+obBkFg==", NodeVersion:"24.22.1", ImageRef:"rt-tools-rea:local"} // ImageDigest recorded by the verified build; ValidatePins rejects empty
+var REAPins = Pins{Version:"7.1.0", NPMIntegrity:"sha512-hUVnKHWF5V2E6S8qFzNsCb80Zy4agVynuv1+4ZzHV0Wt8vVZx2M3OESjrOKORLi5fPYysCnWhAoz4mh+obBkFg==", NodeVersion:"24.22.1", ImageRef:"pwnix-tools-rea:local"} // ImageDigest recorded by the verified build; ValidatePins rejects empty
 func ValidatePins(Pins) error
 type Adapter interface {
     Doctor(ctx context.Context) (DoctorReport, error)
@@ -181,7 +181,7 @@ type DoctorReport struct { Version, NodeVersion string; SupportedRuntime bool; P
 Errors: `rea_provider_unavailable`, `rea_version_unverified`, `rea_node_unsupported`, `rea_integrity_mismatch`, `rea_evidence_too_large`, `capability_probe_failed`.
 
 **Steps:**
-- [ ] 1. Write failing tests: `TestREAPins` (exact 7.1.0/24.22.1, integrity sha512 regex, `latest` rejected); `TestREAVersionMismatch` (fake doctor returns 7.0.0 => `rea_version_unverified`); `TestREANodeUnsupported` (`supported_runtime.satisfied=false` => `rea_node_unsupported`); `TestREANoHostMCPServer` (adapter argv contains no host MCP/URL/secret; MCP adapter uses in-container stdio only); `TestREAEvidenceBounded` (8 MiB/5k facts/depth 64 => truncation or `rea_evidence_too_large`); `TestREAImageLazy` (`EnsureImages` does not build `rt-tools-rea:local`); `TestREAMCPStdioIsolated` (MCP request/response stays in container; no host config/env).
+- [ ] 1. Write failing tests: `TestREAPins` (exact 7.1.0/24.22.1, integrity sha512 regex, `latest` rejected); `TestREAVersionMismatch` (fake doctor returns 7.0.0 => `rea_version_unverified`); `TestREANodeUnsupported` (`supported_runtime.satisfied=false` => `rea_node_unsupported`); `TestREANoHostMCPServer` (adapter argv contains no host MCP/URL/secret; MCP adapter uses in-container stdio only); `TestREAEvidenceBounded` (8 MiB/5k facts/depth 64 => truncation or `rea_evidence_too_large`); `TestREAImageLazy` (`EnsureImages` does not build `pwnix-tools-rea:local`); `TestREAMCPStdioIsolated` (MCP request/response stays in container; no host config/env).
 
 ```go
 func TestREAVersionMismatch(t *testing.T) {
@@ -199,7 +199,7 @@ func TestREANoHostMCPServer(t *testing.T) {
 ```
 - [ ] 2. Run: `docker compose run --rm gotool go test ./internal/reaadapter ./internal/sandbox -run 'TestREA' -count=1` — expected FAIL.
 - [ ] 3. Implement pins from `npm view rea-agents@7.1.0 dist.integrity engines version` and the verified image digest; `docker/rea-tools.Dockerfile` (Node 24.22.1 slim digest, `npm install -g rea-agents@7.1.0 --ignore-scripts --omit=optional`, `rea --version --json` check, no host mounts); CLI adapter with fixed argv, read-only artifact mount, no network; MCP stdio adapter launched only inside the same container; doctor/provider matrix; bounded/nonce-wrapped evidence import; `RegisterToolImage` lazy spec with checksum. Commercial providers never bundled.
-- [ ] 4. Verify: `docker compose --profile dind up -d dind && docker compose --profile dind run --rm gotool-dind sh -c 'RT_V4_LIVE=1 go test ./internal/sandbox -run TestREAImageLive -count=1'` (live gated; record exact skip if unavailable); `docker compose run --rm gotool go test ./internal/reaadapter ./internal/sandbox -count=1`; full gates.
+- [ ] 4. Verify: `docker compose --profile dind up -d dind && docker compose --profile dind run --rm gotool-dind sh -c 'PWNIX_V4_LIVE=1 go test ./internal/sandbox -run TestREAImageLive -count=1'` (live gated; record exact skip if unavailable); `docker compose run --rm gotool go test ./internal/reaadapter ./internal/sandbox -count=1`; full gates.
 - [ ] 5. Commit: `git add internal/reaadapter internal/sandbox docker/rea-tools.Dockerfile && git commit -m "feat(v4): add pinned REA adapter and lazy provider image"`
 
 ---
@@ -379,7 +379,7 @@ func TestAndroidCapabilitySkip(t *testing.T) {
 ```
 - [ ] 2. Run: `docker compose run --rm gotool go test ./internal/mobiletools ./internal/toolcatalog ./internal/sandbox -run 'TestAndroid|TestADB|TestFrida' -count=1` — expected FAIL.
 - [ ] 3. Implement pinned Android tools image (platform-tools, aapt2, apktool, JADX, Frida 17.31.1 tools, tshark, Python uiautomator2, Node/Appium/Maestro only in mobile-lab), fixed action argv, Frida scripts (Java/ObjC/IL2CPP) with license audit, fixed UI flows, manifests including `objection_action` fixed actions (`env_info|activity_list|ssl_pinning_bypass|root_detection_bypass`, GPL-3.0 internal-only), lazy image registration. `adb_action`/`frida_action` require `mobile_dynamic` approval and an authorized `mobile_devices` row. No device wipe/contacts/SMS/call log; target evidence needed for the stated impact is captured through Task 5.
-- [ ] 4. Verify: `docker compose run --rm gotool go test ./internal/mobiletools ./internal/toolcatalog ./internal/sandbox -count=1`; `docker compose run --rm --env RT_V4_ANDROID_LIVE=1 --env RT_V4_ANDROID_ENDPOINT --env RT_V4_ANDROID_SERIAL --env RT_V4_ANDROID_PACKAGE gotool go test ./internal/mobiletools -run TestAndroidLiveSmoke -count=1` (gated; exact skip if no device).
+- [ ] 4. Verify: `docker compose run --rm gotool go test ./internal/mobiletools ./internal/toolcatalog ./internal/sandbox -count=1`; `docker compose run --rm --env PWNIX_V4_ANDROID_LIVE=1 --env PWNIX_V4_ANDROID_ENDPOINT --env PWNIX_V4_ANDROID_SERIAL --env PWNIX_V4_ANDROID_PACKAGE gotool go test ./internal/mobiletools -run TestAndroidLiveSmoke -count=1` (gated; exact skip if no device).
 - [ ] 5. Commit: `git add internal/mobiletools internal/sandbox docker/android-tools.Dockerfile docker/mobile-lab.Dockerfile internal/toolcatalog/manifests && git commit -m "feat(v4): add lazy Android dynamic tool profiles"`
 
 ---
@@ -417,7 +417,7 @@ func TestCDPLoopbackOnly(t *testing.T) {
 ```
 - [ ] 2. Run: `docker compose run --rm gotool go test ./internal/desktoptools ./internal/toolcatalog ./internal/sandbox -run 'TestDesktop|TestASAR|TestCDP' -count=1` — expected FAIL.
 - [ ] 3. Implement pinned desktop image (Node 24.22.1, `@electron/asar`, Playwright Chromium? reuse browser image; no host execution), ASAR safe listing, loopback CDP probe through Playwright, native provider dispatch via REA, QEMU/Wine capability probes, manifests and lazy image. Windows/macOS limits are explicit capability rows.
-- [ ] 4. Verify: `docker compose run --rm gotool go test ./internal/desktoptools ./internal/toolcatalog ./internal/sandbox -count=1`; gated `RT_V4_DESKTOP_LIVE=1` fixture; full gates.
+- [ ] 4. Verify: `docker compose run --rm gotool go test ./internal/desktoptools ./internal/toolcatalog ./internal/sandbox -count=1`; gated `PWNIX_V4_DESKTOP_LIVE=1` fixture; full gates.
 - [ ] 5. Commit: `git add internal/desktoptools internal/sandbox docker/desktop-tools.Dockerfile internal/toolcatalog/manifests && git commit -m "feat(v4): add desktop Electron and native tool profiles"`
 
 ---
@@ -462,7 +462,7 @@ func TestMITMScopeDenied(t *testing.T) {
 ```
 - [ ] 2. Run: `docker compose run --rm gotool go test ./internal/mitm -run 'TestMITM|TestHAR|TestWS|TestGRPC' -count=1` — expected FAIL.
 - [ ] 3. Implement mitmproxy addon with per-engagement CA, scope allowlist before capture, bounded HAR/JSONL/WS capture, HTTP/2/gRPC metadata, sanitizer for non-evidence report views, target-proof handoff to Task 5. Proxy runs in lab network; no direct host egress; approval `mitm_capture`.
-- [ ] 4. Verify: `docker compose run --rm gotool go test ./internal/mitm -count=1`; gated `RT_V4_MITM_LIVE=1` against the XenForo fixture; full gates.
+- [ ] 4. Verify: `docker compose run --rm gotool go test ./internal/mitm -count=1`; gated `PWNIX_V4_MITM_LIVE=1` against the XenForo fixture; full gates.
 - [ ] 5. Commit: `git add internal/mitm docker/mitm internal/toolcatalog/manifests/mitm_capture.json && git commit -m "feat(v4): add scoped MITM capture and API replay adapter"`
 
 ---
@@ -505,7 +505,7 @@ func TestIAPNoRealProvider(t *testing.T) {
 ```
 - [ ] 2. Run: `docker compose run --rm gotool go test ./internal/iaplab -count=1` — expected FAIL.
 - [ ] 3. Implement Go fixture server with SQLite ledger, seeded accounts/SKUs, mock receipt signing/verification, vulnerable/secure modes, deterministic reset, bounded rate, no external egress; replay client records before/after, hashes, order/receipt IDs; raw receipt/token/ledger values captured as target evidence. Manifest is lab-only, approval `iap_replay`, required capability `iap_fixture`.
-- [ ] 4. Verify: `docker compose run --rm gotool go test ./internal/iaplab -count=1`; `docker compose --profile lab-v4-iap up -d lab-iap` gated live; `docker compose run --rm --env RT_V4_IAP_LIVE=1 gotool go test ./internal/iaplab -run TestIAPLive -count=1`; full gates.
+- [ ] 4. Verify: `docker compose run --rm gotool go test ./internal/iaplab -count=1`; `docker compose --profile lab-v4-iap up -d lab-iap` gated live; `docker compose run --rm --env PWNIX_V4_IAP_LIVE=1 gotool go test ./internal/iaplab -run TestIAPLive -count=1`; full gates.
 - [ ] 5. Commit: `git add internal/iaplab docker/lab-iap internal/toolcatalog/manifests/iap_server_replay.json && git commit -m "feat(v4): add game IAP ledger fixture and replay proofs"`
 
 ---
@@ -542,7 +542,7 @@ func TestXenForoNoThirdParty(t *testing.T) {
 ```
 - [ ] 2. Run: `docker compose run --rm gotool go test ./internal/labfixtures -run TestXenForo -count=1` — expected FAIL.
 - [ ] 3. Implement owner-built forum web app with seeded users/admin, stored-XSS post/report flow, admin bot, session/token endpoints, deterministic reset; Android WebView client source built from pinned Android SDK in the gated Docker stage. All target raw proof (session token, DB rows, payload) captured via Task 5; no third-party target.
-- [ ] 4. Verify: `docker compose --profile lab-v4-xenforo up -d lab-xenforo && docker compose run --rm --env RT_V4_LIVE=1 gotool go test ./internal/labfixtures -run TestXenForoLive -count=1`; APK gated `RT_V4_ANDROID_LIVE=1`; full gates.
+- [ ] 4. Verify: `docker compose --profile lab-v4-xenforo up -d lab-xenforo && docker compose run --rm --env PWNIX_V4_LIVE=1 gotool go test ./internal/labfixtures -run TestXenForoLive -count=1`; APK gated `PWNIX_V4_ANDROID_LIVE=1`; full gates.
 - [ ] 5. Commit: `git add docker/lab-xenforo docker/lab-xenforo-apk internal/labfixtures compose.yaml && git commit -m "feat(v4): add XenForo web and WebView APK fixture"`
 
 ---
@@ -707,7 +707,7 @@ test('evidence masked until reveal', async () => {
 ```
 - [ ] 2. Run: `docker compose run --rm web sh -c 'npm test -- v4-platform v4-i18n'` — expected FAIL.
 - [ ] 3. Implement settings tab/components, campaign panels wired to Task 14 APIs, evidence viewer, IAP ledger/proof, lab/MITM status, error/loading/empty states, EN/VI copy and event labels. No raw evidence in non-evidence components.
-- [ ] 4. Verify: `docker compose run --rm web sh -c 'npm test && npm run build'`; `docker compose --profile e2e run --rm web-e2e sh -c 'npm ci && RT_WEB_BROWSER_SMOKE=1 npm run test:browser'` (live gated).
+- [ ] 4. Verify: `docker compose run --rm web sh -c 'npm test && npm run build'`; `docker compose --profile e2e run --rm web-e2e sh -c 'npm ci && PWNIX_WEB_BROWSER_SMOKE=1 npm run test:browser'` (live gated).
 - [ ] 5. Commit: `git add web && git commit -m "feat(v4): add platform settings evidence and IAP UI"`
 
 ---
@@ -744,7 +744,7 @@ func TestV4NoOperatorSecretLeak(t *testing.T) {
   - `docker compose run --rm web sh -c 'npm test && npm run build'`
   - `COMPOSE_PROJECT_NAME=pwnix docker compose config --services`
   - `docker compose --profile lab-v4-iap --profile lab-v4-xenforo config >/dev/null`
-  - `docker compose --profile dind up -d dind && docker compose --profile dind run --rm gotool-dind sh -c 'RT_V4_LIVE=1 go test ./internal/reaadapter ./internal/sandbox -run TestREAImageLive -count=1'` (exact skip if unavailable)
+  - `docker compose --profile dind up -d dind && docker compose --profile dind run --rm gotool-dind sh -c 'PWNIX_V4_LIVE=1 go test ./internal/reaadapter ./internal/sandbox -run TestREAImageLive -count=1'` (exact skip if unavailable)
   - `git diff --check`; race command only if `gotool-race` exists, else record `RACE_SKIP`.
   - Independent reviewer returns APPROVED; fix loop until clean.
 - [ ] 5. Commit: `git add docs internal/e2e internal/evidence internal/platform internal/api && git commit -m "test(v4): add platform e2e evidence security and acceptance docs"`

@@ -371,7 +371,7 @@ func isLabHostnamePrivate(host string) bool {
 		return true
 	}
 	if !strings.Contains(host, ".") {
-		// Docker Compose/service name (for example rt-oast).
+		// Docker Compose/service name (for example pwnix-oast).
 		return true
 	}
 	for _, suffix := range []string{".localhost", ".local", ".lab", ".internal", ".lan", ".home.arpa"} {

@@ -71,7 +71,7 @@ func TestSecurityM7CloudContainerHardeningPostStartInjectionAndBounds(t *testing
 	require.Len(t, createReqs, 1)
 	body := decodeBodyMap(t, createReqs[0].Body)
 	hc := hostConfigOf(t, body)
-	require.Equal(t, "rt-cloud-tools:local", body["Image"])
+	require.Equal(t, "pwnix-cloud-tools:local", body["Image"])
 	require.Equal(t, []any{"/usr/local/bin/rt-cloud-wait"}, body["Entrypoint"])
 	require.Equal(t, "65532:65532", body["User"])
 	require.Equal(t, "/work", body["WorkingDir"])

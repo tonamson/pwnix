@@ -994,7 +994,7 @@ EnqueueReport(ctx context.Context, runID string) (string, error)
 
 ### 6.4 Engine dependencies and tool placement
 
-No new constructor dependency for read/action tools: `assistantTools` reads `Engine.Store`, `Engine.Redactor`, `Engine.LogDir` and existing read services. Add `LogDir string` to `engine.Config`/`Engine`, pass `cfg.LogDir` from `cmd/rtw/main.go`; empty → `list_system_logs` unavailable.
+No new constructor dependency for read/action tools: `assistantTools` reads `Engine.Store`, `Engine.Redactor`, `Engine.LogDir` and existing read services. Add `LogDir string` to `engine.Config`/`Engine`, pass `cfg.LogDir` from `cmd/pwnixw/main.go`; empty → `list_system_logs` unavailable.
 
 Files:
 
@@ -1008,8 +1008,8 @@ No sandbox/control-plane violation: the engine never executes actions, calls `To
 
 ### 6.5 Wiring
 
-- `cmd/rtw/main.go`: add `LogDir: cfg.LogDir` to engine config. No other assistant wiring; job handler/tools are in the engine binary.
-- `cmd/rtd/main.go`: `RunController` extension for `EnqueueAssistantTurn` and `EnqueueReport`; `api.Deps.Engine` already receives `runEngine`.
+- `cmd/pwnixw/main.go`: add `LogDir: cfg.LogDir` to engine config. No other assistant wiring; job handler/tools are in the engine binary.
+- `cmd/pwnixd/main.go`: `RunController` extension for `EnqueueAssistantTurn` and `EnqueueReport`; `api.Deps.Engine` already receives `runEngine`.
 - Worker loop: generic `HandleJob` switch handles `assistant_turn`; no per-kind loop change.
 - Tests construct engine/API with temp store/queue/agents/router/log dir and fake `RunController` where appropriate.
 
@@ -1161,7 +1161,7 @@ English and Vietnamese are independent copy, same placeholders, non-empty. `fiel
 - i18n parity + exact Assistant/Events/Stats keys and EN≠VI for every key. Fixture-driven test: one `summary_json` per action type with every policy field, playbook param (`fields.playbookParam` `{key}`), model-routing role (`fields.modelRoutingRole` `{role}`), status and consequence; each key resolves EN/VI with matching placeholders, no ellipsis/fallback.
 - API helpers/types exist; build compiles.
 
-Optional `web/tests/browser/global-assistant.spec.mjs` (env-gated `RT_WEB_BROWSER_SMOKE`): serve `web/out`, mock auth/threads/messages/actions/SSE; open from `/en/cve-library?id=CVE-...`, assert context chip, send, see reply + citation; verify action card Confirm sends `{thread_id,payload_hash}` and shows success; Reject; Escape/focus; no console errors. Mock-only result recorded.
+Optional `web/tests/browser/global-assistant.spec.mjs` (env-gated `PWNIX_WEB_BROWSER_SMOKE`): serve `web/out`, mock auth/threads/messages/actions/SSE; open from `/en/cve-library?id=CVE-...`, assert context chip, send, see reply + citation; verify action card Confirm sends `{thread_id,payload_hash}` and shows success; Reject; Escape/focus; no console errors. Mock-only result recorded.
 
 ## 8. Security, privacy and cost
 

@@ -76,35 +76,35 @@ func TestM7CloudManifestsPresentFieldsAndLicenses(t *testing.T) {
 	cases := map[string]wantFields{
 		"prowler_scan": {
 			class: "cloud", risk: "medium", network: "cloud",
-			image: "rt-cloud-tools:local", binary: "/usr/local/bin/rt-prowler",
+			image: "pwnix-cloud-tools:local", binary: "/usr/local/bin/rt-prowler",
 			parser: "prowler-json", roles: []string{"recon", "analyst", "exploit", "verifier"},
 			license: "Apache-2.0", licenseNote: "Prowler upstream prowler-cloud/prowler LICENSE (Apache-2.0); pinned release version recorded in image labels",
 			usesCreds: true, approval: "cloud_read",
 		},
 		"scoutsuite_scan": {
 			class: "cloud", risk: "medium", network: "cloud",
-			image: "rt-cloud-scoutsuite:local", binary: "/usr/local/bin/rt-cloud-scoutsuite",
+			image: "pwnix-cloud-scoutsuite:local", binary: "/usr/local/bin/pwnix-cloud-scoutsuite",
 			parser: "scoutsuite-json", roles: []string{"recon", "analyst", "exploit", "verifier"},
 			license: "GPL-2.0-only", licenseNote: "ScoutSuite upstream nccgroup/ScoutSuite LICENSE (GPL-2.0); internal-only, not redistributed; separate optional image; manifest present only when image pin/build verified, else omitted and documented skip",
 			usesCreds: true, approval: "cloud_read",
 		},
 		"pacu_action": {
 			class: "cloud", risk: "medium", network: "cloud_lab",
-			image: "rt-cloud-tools:local", binary: "/usr/local/bin/rt-pacu",
+			image: "pwnix-cloud-tools:local", binary: "/usr/local/bin/rt-pacu",
 			parser: "pacu-json", roles: []string{"exploit"},
 			license: "BSD-3-Clause", licenseNote: "Pacu upstream RhinoSecurityLabs/pacu LICENSE (BSD-3-Clause); pinned release version recorded in image labels",
 			usesCreds: true, approval: "cloud_read", labProfile: "lab-cloud", labOnly: true,
 		},
 		"stratus_run": {
 			class: "cloud", risk: "high", network: "cloud_lab",
-			image: "rt-cloud-tools:local", binary: "/usr/local/bin/rt-stratus",
+			image: "pwnix-cloud-tools:local", binary: "/usr/local/bin/rt-stratus",
 			parser: "stratus-json", roles: []string{"exploit"},
 			license: "Apache-2.0", licenseNote: "Stratus Red Team upstream DataDog/stratus-red-team LICENSE (Apache-2.0); pinned release version recorded in image labels",
 			usesCreds: true, approval: "cloud_write", labProfile: "lab-cloud", labOnly: true,
 		},
 		"cloud_enum_scan": {
 			class: "cloud_osint", risk: "medium", network: "research",
-			image: "rt-cloud-tools:local", binary: "/usr/local/bin/rt-cloud-enum",
+			image: "pwnix-cloud-tools:local", binary: "/usr/local/bin/rt-cloud-enum",
 			parser: "cloud-enum-json", roles: []string{"recon", "analyst"},
 			license: "MIT", licenseNote: "cloud_enum upstream initstring/cloud_enum LICENSE (MIT); pinned release version recorded in image labels",
 			usesCreds: false, approval: "cloud_read",
@@ -155,7 +155,7 @@ func TestM7CloudScoutsuiteSeparateImageVerified(t *testing.T) {
 	scout, ok := Get("scoutsuite_scan")
 	require.True(t, ok)
 	require.NotEqual(t, prowler.Image, scout.Image)
-	require.Equal(t, "rt-cloud-scoutsuite:local", scout.Image)
+	require.Equal(t, "pwnix-cloud-scoutsuite:local", scout.Image)
 	require.Equal(t, "GPL-2.0-only", scout.License)
 }
 
@@ -283,7 +283,7 @@ func TestM7CloudActionPolicyResolution(t *testing.T) {
 	require.Equal(t, "cloud_read", pol.ApprovalClass)
 	require.Equal(t, "medium", pol.Risk)
 	require.Equal(t, "cloud", pol.NetworkMode)
-	require.Equal(t, "rt-cloud-tools:local", pol.ImageRef)
+	require.Equal(t, "pwnix-cloud-tools:local", pol.ImageRef)
 	require.True(t, pol.RequiresApproval)
 	require.False(t, pol.LabOnly)
 	require.Empty(t, pol.LabProfile)
@@ -294,7 +294,7 @@ func TestM7CloudActionPolicyResolution(t *testing.T) {
 	require.Equal(t, "cloud_read", pol.ApprovalClass)
 	require.Equal(t, "medium", pol.Risk)
 	require.Equal(t, "cloud", pol.NetworkMode)
-	require.Equal(t, "rt-cloud-scoutsuite:local", pol.ImageRef)
+	require.Equal(t, "pwnix-cloud-scoutsuite:local", pol.ImageRef)
 	require.True(t, pol.RequiresApproval)
 
 	pacu, _ := Get("pacu_action")
@@ -308,7 +308,7 @@ func TestM7CloudActionPolicyResolution(t *testing.T) {
 		require.Equal(t, "lab-cloud", got.LabProfile, action)
 		require.True(t, got.LabOnly, action)
 		require.Equal(t, "cloud_lab", got.NetworkMode, action)
-		require.Equal(t, "rt-cloud-tools:local", got.ImageRef, action)
+		require.Equal(t, "pwnix-cloud-tools:local", got.ImageRef, action)
 		require.True(t, got.RequiresApproval, action)
 		if cloudtools.IsPacuMutating(action) {
 			require.Equal(t, "cloud_write", got.ApprovalClass, action)
@@ -341,7 +341,7 @@ func TestM7CloudActionPolicyResolution(t *testing.T) {
 	require.Equal(t, "medium", pol.Risk)
 	require.Equal(t, "research", pol.NetworkMode)
 	require.Equal(t, "cloud_osint", pol.Class)
-	require.Equal(t, "rt-cloud-tools:local", pol.ImageRef)
+	require.Equal(t, "pwnix-cloud-tools:local", pol.ImageRef)
 	require.True(t, pol.RequiresApproval)
 	require.False(t, pol.LabOnly)
 }
@@ -385,7 +385,7 @@ func TestM7CloudBuildersExactArgv(t *testing.T) {
 		"timeout_s":900
 	}`), ctx)
 	require.NoError(t, err)
-	want = append(cloudExpectedContextArgv("/usr/local/bin/rt-cloud-scoutsuite", ctx), "--output-dir", "/work/out")
+	want = append(cloudExpectedContextArgv("/usr/local/bin/pwnix-cloud-scoutsuite", ctx), "--output-dir", "/work/out")
 	require.Equal(t, want, got)
 
 	pacu, _ := Get("pacu_action")
@@ -442,7 +442,7 @@ func TestM7CloudBuildersExactArgv(t *testing.T) {
 		require.NotContains(t, arg, "--provider")
 		require.NotContains(t, arg, "--account")
 		require.NotContains(t, arg, "--credential")
-		require.NotContains(t, arg, "{{RT_")
+		require.NotContains(t, arg, "{{PWNIX_")
 	}
 
 	// No cloud builder argv contains credential placeholders or raw secrets.
@@ -454,7 +454,7 @@ func TestM7CloudBuildersExactArgv(t *testing.T) {
 	} {
 		for _, arg := range argv {
 			require.NotContains(t, arg, "{{")
-			require.NotContains(t, arg, "RT_CRED")
+			require.NotContains(t, arg, "PWNIX_CRED")
 			require.NotContains(t, arg, "AKIA")
 		}
 	}
@@ -496,7 +496,7 @@ func TestM7CloudBuilderRejections(t *testing.T) {
 		{"account injection in args", prowler, `{"cloud_account_id":"acct;id","credential_ref":"cred_abc123"}`, ctx},
 		{"account raw secret in args", prowler, `{"cloud_account_id":"AKIAIOSFODNN7EXAMPLE","credential_ref":"cred_abc123"}`, ctx},
 		{"credential mismatch", prowler, `{"cloud_account_id":"acct_abc123","credential_ref":"cred_abc123"}`, func() ArgBuildContext { c := ctx; c.CredentialRef = "cred_other"; return c }()},
-		{"credential placeholder in args", prowler, `{"cloud_account_id":"acct_abc123","credential_ref":"{{RT_CRED_PASSWORD}}"}`, ctx},
+		{"credential placeholder in args", prowler, `{"cloud_account_id":"acct_abc123","credential_ref":"{{PWNIX_CRED_PASSWORD}}"}`, ctx},
 		{"credential raw secret", prowler, `{"cloud_account_id":"acct_abc123","credential_ref":"AKIAIOSFODNN7EXAMPLE"}`, func() ArgBuildContext { c := ctx; c.CredentialRef = "AKIAIOSFODNN7EXAMPLE"; return c }()},
 		{"missing region context", prowler, `{"cloud_account_id":"acct_abc123","credential_ref":"cred_abc123"}`, func() ArgBuildContext { c := ctx; c.Region = ""; return c }()},
 		{"invalid region context", prowler, `{"cloud_account_id":"acct_abc123","credential_ref":"cred_abc123"}`, func() ArgBuildContext { c := ctx; c.Region = "us-east-1;id"; return c }()},
@@ -508,7 +508,11 @@ func TestM7CloudBuilderRejections(t *testing.T) {
 		{"endpoint query", prowler, `{"cloud_account_id":"acct_abc123","credential_ref":"cred_abc123"}`, func() ArgBuildContext { c := ctx; c.Endpoint = "https://cloud.example.test?token=x"; return c }()},
 		{"endpoint shell", prowler, `{"cloud_account_id":"acct_abc123","credential_ref":"cred_abc123"}`, func() ArgBuildContext { c := ctx; c.Endpoint = "https://cloud.example.test;id"; return c }()},
 		{"endpoint traversal", prowler, `{"cloud_account_id":"acct_abc123","credential_ref":"cred_abc123"}`, func() ArgBuildContext { c := ctx; c.Endpoint = "https://cloud.example.test/../x"; return c }()},
-		{"endpoint placeholder", prowler, `{"cloud_account_id":"acct_abc123","credential_ref":"cred_abc123"}`, func() ArgBuildContext { c := ctx; c.Endpoint = "https://{{RT_CRED_PASSWORD}}.example.test"; return c }()},
+		{"endpoint placeholder", prowler, `{"cloud_account_id":"acct_abc123","credential_ref":"cred_abc123"}`, func() ArgBuildContext {
+			c := ctx
+			c.Endpoint = "https://{{PWNIX_CRED_PASSWORD}}.example.test"
+			return c
+		}()},
 		{"prowler unknown service", prowler, `{"cloud_account_id":"acct_abc123","credential_ref":"cred_abc123","services":["not-a-service"]}`, ctx},
 		{"prowler dangerous check", prowler, `{"cloud_account_id":"acct_abc123","credential_ref":"cred_abc123","checks":["--debug"]}`, ctx},
 		{"prowler check shell", prowler, `{"cloud_account_id":"acct_abc123","credential_ref":"cred_abc123","checks":["ok;id"]}`, ctx},
@@ -577,11 +581,11 @@ func TestM7CloudBuilderRejections(t *testing.T) {
 func TestM7CloudBuildArgsRejectsPlaceholderInCloudFileCredentialArgv(t *testing.T) {
 	name := "m7_test_cloud_placeholder_builder"
 	require.NoError(t, RegisterArgBuilder(name, func(m Manifest, args map[string]any, ctx ArgBuildContext) ([]string, error) {
-		return []string{m.Binary, "{{RT_CRED_PASSWORD}}"}, nil
+		return []string{m.Binary, "{{PWNIX_CRED_PASSWORD}}"}, nil
 	}))
 	m := Manifest{
 		Name: name, Description: "cloud placeholder test", Pack: "cloud", Class: "cloud",
-		Image: "rt-cloud-tools:local", Binary: "/usr/local/bin/rt-cloud-fake",
+		Image: "pwnix-cloud-tools:local", Binary: "/usr/local/bin/rt-cloud-fake",
 		ArgvPrefix:  []string{"/usr/local/bin/rt-cloud-fake"},
 		InputSchema: json.RawMessage(`{"type":"object","additionalProperties":false,"properties":{"credential_ref":{"type":"string"},"cloud_account_id":{"type":"string"}},"required":["credential_ref","cloud_account_id"]}`),
 		Risk:        "medium", NetworkMode: "cloud", OutputParser: "prowler-json",

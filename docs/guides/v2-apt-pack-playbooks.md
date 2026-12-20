@@ -37,7 +37,7 @@ names or a new image registry.
 | M6 surface | U2 change | Compatibility rule |
 |---|---|---|
 | Manifest names | `netexec_action` added; the existing six APT manifests extended in place | Existing names, roles and parser names are never renamed |
-| Images | All `apt-internal` manifests use the canonical `rt-tools-apt:local` | Unknown/new APT image names are rejected by catalog validation |
+| Images | All `apt-internal` manifests use the canonical `pwnix-tools-apt:local` | Unknown/new APT image names are rejected by catalog validation |
 | Image pin | Dockerfile checksum bound into every manifest (`sha256:ff45fc03…e861`) | Image or Dockerfile edits require refreshing the checksum and live build test |
 | Registries/argv | New per-tool fixed builders; no shell execution | Unknown fields, literal flags and unsupported actions fail before approval |
 | Schemas | Strict `additionalProperties:false`; action/protocol conditionals where needed | Existing M6 schemas remain accepted by the legacy executor path |
@@ -91,13 +91,13 @@ nmap:      /usr/bin/nmap -n -Pn -sT --reason -T<2-4> --max-retries 2 --host-time
            [-sV --version-light] [--script <allowlisted ids>] [--top-ports N | -p <ports>]
            [--max-rate N] -- <targets...>
 netexec:   /opt/venv/bin/nxc <protocol> <target> --timeout N --threads N --no-progress
-           [-u user] [-d domain] [-p {{RT_CRED_PASSWORD}} | -H {{RT_CRED_NTHASH}}]
+           [-u user] [-d domain] [-p {{PWNIX_CRED_PASSWORD}} | -H {{PWNIX_CRED_NTHASH}}]
            [--shares|--users|--groups|--pass-pol|--computers] [-x <command>]
 impacket:  /usr/local/bin/impacket-secretsdump [-just-dc] -dc-ip <target>
            [domain/user:password@target | -hashes :hash domain/user@target | -k -no-pass domain/user@target]
            -hashes / -k variants are only used for the allowlisted actions that support them
 bloodhound:/usr/local/bin/bloodhound-collect -d <domain> -c <Default|All>
-           -u {{RT_CRED_USER}}@{{RT_CRED_DOMAIN}} -p {{RT_CRED_PASSWORD}} -op /work/out/bh
+           -u {{PWNIX_CRED_USER}}@{{PWNIX_CRED_DOMAIN}} -p {{PWNIX_CRED_PASSWORD}} -op /work/out/bh
            [-dc <hostname>] [--zip]
 certipy:   /opt/venv/bin/certipy find   (find and enum_ca share this fixed invocation) -u user@domain -p password -target <ipv4> -dc-ip <ipv4>
            -json -output /work/out/certipy [-vulnerable]
@@ -106,8 +106,8 @@ certipy:   /opt/venv/bin/certipy find   (find and enum_ca share this fixed invoc
 kerbrute:  /opt/rt/bin/rt-kerbrute-run.sh <userenum|passwordspray> --domain <domain> --dc <host|ip>
            --rate <1-50> --users /work/data/users-small
            [--passwords /work/data/passwords-small]
-winrm:     /opt/rt/bin/rt-winrm-ps.py --host <host|ip> --user {{RT_CRED_USER}}
-           --password {{RT_CRED_PASSWORD}} --port 5985 --script-b64 <base64 script>
+winrm:     /opt/rt/bin/rt-winrm-ps.py --host <host|ip> --user {{PWNIX_CRED_USER}}
+           --password {{PWNIX_CRED_PASSWORD}} --port 5985 --script-b64 <base64 script>
 ```
 
 Deliberate exclusions and limits:
@@ -132,8 +132,8 @@ Deliberate exclusions and limits:
 ## Credentials, vault and reuse
 
 - Tool args carry only `credential_ref` IDs. Placeholders
-  `{{RT_CRED_USER}}`, `{{RT_CRED_DOMAIN}}`, `{{RT_CRED_PASSWORD}}`,
-  `{{RT_CRED_NTHASH}}` and `{{RT_PROXY_URL}}` are substituted at execution
+  `{{PWNIX_CRED_USER}}`, `{{PWNIX_CRED_DOMAIN}}`, `{{PWNIX_CRED_PASSWORD}}`,
+  `{{PWNIX_CRED_NTHASH}}` and `{{PWNIX_PROXY_URL}}` are substituted at execution
   time and redacted from stored argv, logs, events, errors, artifacts and
   normalized output.
 - The executor resolves through the U1 vault-backed injector when wired. If
@@ -398,12 +398,12 @@ contains pack text.
 
 ```sh
 curl -sS -X POST http://127.0.0.1:8787/api/v1/kb/packs/ingest \
-  -H "Authorization: Bearer $RT_TOKEN" \
+  -H "Authorization: Bearer $PWNIX_TOKEN" \
   -H 'Content-Type: application/json' \
   --data-binary @pack-request.json
 ```
 
-Set `RT_KB_PACKS_DIR` to an absolute local directory; relative values are
+Set `PWNIX_KB_PACKS_DIR` to an absolute local directory; relative values are
 rejected at startup. `kb_pack_refresh` jobs read that directory only; request
 payloads cannot choose another path. In Docker, mount the same directory into
 both `rtd` (API validation) and `rtw` (job execution).
@@ -473,43 +473,43 @@ this section is the short operator contract.
 
 ```sh
 scripts/lab-apt-validate.sh                 # always checks only
-RT_LAB_APT_LIVE=1 \
-RT_SAMBA_ADMIN_PASSWORD=... \
+PWNIX_LAB_APT_LIVE=1 \
+PWNIX_SAMBA_ADMIN_PASSWORD=... \
 scripts/lab-apt-validate.sh
 ```
 
 - Always: `bash -n` for the lab scripts, compose config for default /
   `lab-apt` / `qemu-windows`, profile and network isolation assertions, and the
-  `RT_SAMBA_SEED_FIXTURES` default `"0"` contract.
+  `PWNIX_SAMBA_SEED_FIXTURES` default `"0"` contract.
 - Live: starts only `samba-ad` + `member`, checks LDAP namingContexts
   (`DC=lab,DC=rt` for the default realm), ports 88/389/445, `kinit` and SMB
   listing from `member`, then stops/removes only those services and the
-  `lab-apt-net` network unless `RT_KEEP_LAB_APT=1`. The optional
-  `RT_LAB_APT_ATTACH_DIND=1` helper attaches the running `dind` container for
+  `lab-apt-net` network unless `PWNIX_KEEP_LAB_APT=1`. The optional
+  `PWNIX_LAB_APT_ATTACH_DIND=1` helper attaches the running `dind` container for
   gateway reachability and detaches it only if it attached it.
 - `SKIP` lines always name the reason. Exit `0` means pass or a documented
   no-env skip; `1` means FAIL; `2` means an explicit gate was set but a
   prerequisite is missing (never a pass claim). `lab-apt-smoke.sh` now rejects
-  `RT_SAMBA_SEED_FIXTURES=1` without `RT_SAMBA_USER_PASSWORD` before starting
+  `PWNIX_SAMBA_SEED_FIXTURES=1` without `PWNIX_SAMBA_USER_PASSWORD` before starting
   the lab, so the documented exit `2` happens without a partial bring-up.
 
 ### Fixtures (opt-in, changes lab state)
 
-`RT_SAMBA_SEED_FIXTURES=1` seeds `svc_sql` (SPN
+`PWNIX_SAMBA_SEED_FIXTURES=1` seeds `svc_sql` (SPN
 `MSSQLSvc/svc_sql.<realm>:1433`), `alice`, `bob`, `rt_operator` (Domain Admins)
 and the `RT-Lab-Operators`/`RT-Lab-SQL` groups. Passwords come only from
-`RT_SAMBA_ADMIN_PASSWORD` and `RT_SAMBA_USER_PASSWORD`; neither has a default,
+`PWNIX_SAMBA_ADMIN_PASSWORD` and `PWNIX_SAMBA_USER_PASSWORD`; neither has a default,
 and seeding without the user password fails with a clear error. The validator
-exports `RT_SAMBA_SEED_FIXTURES=1` only for its gated playbook invocation. Seed
+exports `PWNIX_SAMBA_SEED_FIXTURES=1` only for its gated playbook invocation. Seed
 restart idempotency (including Samba's whitespace-prefixed `spn list` output)
 is exercised by an always-run self-test.
 
 ### Gated playbook suite
 
-`RT_LAB_APT_LIVE=1 RT_LAB_APT_PLAYBOOKS=1 RT_SAMBA_SEED_FIXTURES=1
-RT_SAMBA_USER_PASSWORD=... RT_SAMBA_ADMIN_PASSWORD=... scripts/lab-apt-validate.sh`
+`PWNIX_LAB_APT_LIVE=1 PWNIX_LAB_APT_PLAYBOOKS=1 PWNIX_SAMBA_SEED_FIXTURES=1
+PWNIX_SAMBA_USER_PASSWORD=... PWNIX_SAMBA_ADMIN_PASSWORD=... scripts/lab-apt-validate.sh`
 runs `TestLabAPTPlaybookE2ELive` via `docker compose run --rm gotool`. The test
-skips with `RT_LAB_APT_LIVE and RT_LAB_APT_PLAYBOOKS not set; live lab
+skips with `PWNIX_LAB_APT_LIVE and PWNIX_LAB_APT_PLAYBOOKS not set; live lab
 playbook suite not run` unless both gates are set. It covers:
 
 - pass run with catalog sync, lab scope (`<dc>/24`, ports 88/389/445), vault
@@ -523,7 +523,7 @@ playbook suite not run` unless both gates are set. It covers:
 - production cleanup executor gap: an empty executor map escalates honestly
   (`cleanup_failed`, `all_done=false`).
 
-Tool execution is fixture-backed by default. `RT_LAB_APT_REAL_DIND=1` requires
+Tool execution is fixture-backed by default. `PWNIX_LAB_APT_REAL_DIND=1` requires
 a reachable real dind endpoint and lab DC ports; the validator runs the test in
 a dedicated gotool container attached to both `lab-apt-net` and `dind-net` and
 fails with `lab dependency unavailable` instead of skipping when either side is
@@ -543,18 +543,18 @@ visibility.
 
 ### GOAD and QEMU Windows
 
-GOAD is external: `RT_LAB_GOAD_DIR` must point at an operator-supplied
-checkout and `RT_LAB_GOAD_LIVE=1` gates `up`/`down` in a dedicated
+GOAD is external: `PWNIX_LAB_GOAD_DIR` must point at an operator-supplied
+checkout and `PWNIX_LAB_GOAD_LIVE=1` gates `up`/`down` in a dedicated
 `rt-lab-goad` compose project. Nothing is bundled and no compose profile is
 added.
 
 QEMU Windows U2 scope is preflight only:
-`scripts/rt-lab-windows.sh validate` checks the `qemu-windows` compose contract
+`scripts/pwnix-lab-windows.sh validate` checks the `qemu-windows` compose contract
 (profile-gated, `network_mode: none`, not on `control`/`dind-net`) and the
 operator-provided `windows.qcow2` + `windows.qcow2.sha256` inside the Docker
 volume (the exact `windows.qcow2` entry is computed and compared; metadata is
 printed). The same preflight runs before `up`. `up`/`down` require
-`RT_LAB_WINDOWS_LIVE=1`. Windows images and licenses are operator-supplied;
+`PWNIX_LAB_WINDOWS_LIVE=1`. Windows images and licenses are operator-supplied;
 the helper image is digest-pinned. KVM is used only when the host and U3
 provider wire `/dev/kvm`; otherwise QEMU runs TCG (slow). Guest
 boot/WinRM/domain join/snapshot reset are U3 work.
@@ -563,18 +563,18 @@ boot/WinRM/domain join/snapshot reset are U3 work.
 
 | Flag | Default | Effect |
 |---|---|---|
-| `RT_APT_IMAGE_LIVE` | unset | Gated real-dind build/smoke of `rt-tools-apt:local` (`TestAPTToolImagesBuildLive`); never fakes a build |
-| `RT_LAB_APT_LIVE` | unset | Enables live Samba AD lab checks/playbook E2E |
-| `RT_LAB_APT_PLAYBOOKS` | unset | Second gate for the live playbook suite; requires `RT_LAB_APT_LIVE=1` |
-| `RT_LAB_APT_REAL_DIND` | unset | Requires real dind+DC reachability (fails `lab dependency unavailable`, never skips) |
-| `RT_SAMBA_SEED_FIXTURES` | `0` | Seeds lab fixtures; requires `RT_SAMBA_USER_PASSWORD` |
-| `RT_SAMBA_USER_PASSWORD` | unset | Lab-only fixture password (never baked/defaulted) |
-| `RT_SAMBA_ADMIN_PASSWORD` | unset | Lab-only Administrator password; required for live startup |
-| `RT_LAB_GOAD_DIR` | unset | Operator-supplied GOAD checkout for `rt-lab-goad` |
-| `RT_LAB_GOAD_LIVE` | unset | Gates GOAD `up`/`down` |
-| `RT_LAB_WINDOWS_LIVE` | unset | Gates QEMU Windows `up`/`down` |
-| `RT_KB_PACKS_DIR` | unset | Absolute offline KB pack directory |
-| `RT_HOST_DATA_DIR` | `./data` | Host bind for `rtd`/`rtw` `/data`; contains `rt.db`, `master.key`, artifacts and auth token. Keep private and include in backups (`scripts/rt-backup.sh`) |
+| `PWNIX_APT_IMAGE_LIVE` | unset | Gated real-dind build/smoke of `pwnix-tools-apt:local` (`TestAPTToolImagesBuildLive`); never fakes a build |
+| `PWNIX_LAB_APT_LIVE` | unset | Enables live Samba AD lab checks/playbook E2E |
+| `PWNIX_LAB_APT_PLAYBOOKS` | unset | Second gate for the live playbook suite; requires `PWNIX_LAB_APT_LIVE=1` |
+| `PWNIX_LAB_APT_REAL_DIND` | unset | Requires real dind+DC reachability (fails `lab dependency unavailable`, never skips) |
+| `PWNIX_SAMBA_SEED_FIXTURES` | `0` | Seeds lab fixtures; requires `PWNIX_SAMBA_USER_PASSWORD` |
+| `PWNIX_SAMBA_USER_PASSWORD` | unset | Lab-only fixture password (never baked/defaulted) |
+| `PWNIX_SAMBA_ADMIN_PASSWORD` | unset | Lab-only Administrator password; required for live startup |
+| `PWNIX_LAB_GOAD_DIR` | unset | Operator-supplied GOAD checkout for `rt-lab-goad` |
+| `PWNIX_LAB_GOAD_LIVE` | unset | Gates GOAD `up`/`down` |
+| `PWNIX_LAB_WINDOWS_LIVE` | unset | Gates QEMU Windows `up`/`down` |
+| `PWNIX_KB_PACKS_DIR` | unset | Absolute offline KB pack directory |
+| `PWNIX_HOST_DATA_DIR` | `./data` | Host bind for `rtd`/`rtw` `/data`; contains `rt.db`, `master.key`, artifacts and auth token. Keep private and include in backups (`scripts/pwnix-backup.sh`) |
 
 ## Fail-closed error contract
 
@@ -598,7 +598,7 @@ boot/WinRM/domain join/snapshot reset are U3 work.
 |---|---|---|
 | Nmap | Nmap Public Source License (NPSL) | Internal-only; image not redistributed by default; notice at `/opt/rt/licenses/nmap` |
 | NetExec | BSD-2-Clause | Bundled notice |
-| Impacket | Apache-2.0 (modified) / Fortra internal-only terms | Not redistributed; LICENSE bundled in the image at `/usr/share/licenses/rt-tools-apt/impacket-LICENSE.txt` |
+| Impacket | Apache-2.0 (modified) / Fortra internal-only terms | Not redistributed; LICENSE bundled in the image at `/usr/share/licenses/pwnix-tools-apt/impacket-LICENSE.txt` |
 | BloodHound.py | MIT | Notice at `/opt/rt/licenses/bloodhound` |
 | Certipy | MIT | Notice at `/opt/rt/licenses/certipy` |
 | Kerbrute | Apache-2.0 | Notice at `/opt/rt/licenses/kerbrute` |
@@ -622,7 +622,7 @@ boot/WinRM/domain join/snapshot reset are U3 work.
   registers rollback executors.
 - Fake-dind e2e tests prove engine/service/approval/audit/cursor wiring, not
   real container/nftables behavior. The real L3 gateway remains covered by
-  `TestL3GatewayLabSmoke` (`RT_M6_LAB_SMOKE=1`); `scripts/lab-apt-validate.sh`
+  `TestL3GatewayLabSmoke` (`PWNIX_M6_LAB_SMOKE=1`); `scripts/lab-apt-validate.sh`
   validates the lab services/profile contract, not rtnet nftables behavior.
 - `-race` was not run in Task 15 (container timing); no race-clean claim is
   made.

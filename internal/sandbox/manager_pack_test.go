@@ -91,9 +91,9 @@ func TestCredentialFilesTarModeUIDGIDContract(t *testing.T) {
 	m := NewManager(fe.client(t), t.TempDir())
 	spec := validToolSpec()
 	spec.Env = map[string]string{
-		"KRB5CCNAME":   "/work/.rt/ccache",
-		"RT_CRED_KIND": "certificate",
-		"RT_CRED_USER": "alice",
+		"KRB5CCNAME":      "/work/.rt/ccache",
+		"PWNIX_CRED_KIND": "certificate",
+		"PWNIX_CRED_USER": "alice",
 	}
 	spec.CredentialFiles = map[string][]byte{
 		"/work/.rt/cred.json": []byte(`{"kind":"certificate"}`),
@@ -122,8 +122,8 @@ func TestCredentialFilesTarModeUIDGIDContract(t *testing.T) {
 	require.Equal(t, true, hc["ReadonlyRootfs"])
 	env := envMap(t, body["Env"])
 	require.Equal(t, "/work/.rt/ccache", env["KRB5CCNAME"])
-	require.Equal(t, "certificate", env["RT_CRED_KIND"])
-	require.Equal(t, "alice", env["RT_CRED_USER"])
+	require.Equal(t, "certificate", env["PWNIX_CRED_KIND"])
+	require.Equal(t, "alice", env["PWNIX_CRED_USER"])
 }
 
 func TestPackRunToolCredentialFileUploadErrorRemovesContainer(t *testing.T) {
@@ -466,8 +466,8 @@ func TestPackRunToolEnvFiltersProviderAndIntelKeys(t *testing.T) {
 		"ANTHROPIC_API_KEY":        "sk-ant-secret-value",
 		"INTEL_API_KEY":            "intel-secret-value",
 		"GEMINI_API_KEY":           "gemini-secret-value",
-		"RT_GUARD_ADMIN_TOKEN":     "guard-secret",
-		"RT_RTNET_ADMIN_TOKEN":     "rtnet-secret",
+		"PWNIX_GUARD_ADMIN_TOKEN":  "guard-secret",
+		"PWNIX_RTNET_ADMIN_TOKEN":  "rtnet-secret",
 		"PROVIDERS_CREDENTIAL_ONE": "cred-secret",
 	}
 	_, err := m.RunTool(context.Background(), spec)

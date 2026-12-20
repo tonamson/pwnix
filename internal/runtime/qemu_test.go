@@ -392,7 +392,7 @@ func newQEMUFakeRuntime(t *testing.T, imageDir string) (*runtime.QEMURuntime, *q
 	return &runtime.QEMURuntime{
 		Engine:      engine,
 		ImageDir:    imageDir,
-		RunnerImage: "rt-qemu-runner:local",
+		RunnerImage: "pwnix-qemu-runner:local",
 		DataVolume:  "rt-vm-data",
 	}, fake
 }
@@ -462,7 +462,7 @@ func TestQEMURejectsTraversalAndBuildsArgs(t *testing.T) {
 	engine := newRuntimeDindEngine(t, srv)
 	rt := &runtime.QEMURuntime{
 		Engine: engine, ImageDir: t.TempDir(),
-		RunnerImage: "rt-qemu-runner:local", DataVolume: "rt-vm-data",
+		RunnerImage: "pwnix-qemu-runner:local", DataVolume: "rt-vm-data",
 	}
 	_, err := rt.Create(ctx, runtime.WorkloadSpec{
 		EngagementID: "eng-1", Kind: runtime.KindVM, ImageRef: "../etc/passwd",
@@ -569,7 +569,7 @@ func TestQEMURejectsCapabilities(t *testing.T) {
 	srv, fake := newRuntimeTestDindRecorder(t)
 	rt := &runtime.QEMURuntime{
 		Engine: newRuntimeDindEngine(t, srv), ImageDir: imageDir,
-		RunnerImage: "rt-qemu-runner:local", DataVolume: "rt-vm-data",
+		RunnerImage: "pwnix-qemu-runner:local", DataVolume: "rt-vm-data",
 	}
 	spec := validQEMUSpec("base.qcow2")
 	spec.AllowedCapabilities = []string{"NET_RAW"}
@@ -644,7 +644,7 @@ func TestQEMUCreateValidatesImageRefAndSpec(t *testing.T) {
 			s.SecretBindings = []runtime.SecretBinding{{CredentialID: "cred-1", FilePath: "/work/credentials"}}
 		}, runtime.ErrUnsupported},
 		{"secret env binding", func(s *runtime.WorkloadSpec) {
-			s.SecretBindings = []runtime.SecretBinding{{CredentialID: "cred-1", EnvVar: "RT_PW"}}
+			s.SecretBindings = []runtime.SecretBinding{{CredentialID: "cred-1", EnvVar: "PWNIX_PW"}}
 		}, runtime.ErrUnsupported},
 	}
 	for _, tc := range specCases {
@@ -763,7 +763,7 @@ func TestQEMUCreateOverlayRunnerAndRef(t *testing.T) {
 	require.True(t, fake.hasContainer(runner.ID), "runner container exists (not started)")
 	require.False(t, fake.running(runner.ID))
 
-	require.Equal(t, "rt-qemu-runner:local", helper.Image)
+	require.Equal(t, "pwnix-qemu-runner:local", helper.Image)
 	require.Equal(t, []string{"/bin/sh", "-c"}, helper.Entrypoint)
 	require.Len(t, helper.Cmd, 1)
 	require.Equal(t, "qemu-img create -f qcow2 -b /data/base.qcow2 -F qcow2 /data/"+overlay, helper.Cmd[0])
@@ -793,7 +793,7 @@ func TestQEMUCreateOverlayRunnerAndRef(t *testing.T) {
 	require.Equal(t, "rt-vm-data", helperMount["Source"])
 	require.Equal(t, "/data", helperMount["Target"])
 
-	require.Equal(t, "rt-qemu-runner:local", runner.Image)
+	require.Equal(t, "pwnix-qemu-runner:local", runner.Image)
 	require.Equal(t, []string{"qemu-system-x86_64"}, runner.Entrypoint)
 	require.Equal(t, runtime.BuildQEMUArgs(overlay, spec.Limits), runner.Cmd)
 	require.Equal(t, []string{"A=1", "B=2"}, runner.Env)
@@ -975,7 +975,7 @@ func TestQEMUStartLogsStatsAndReconcile(t *testing.T) {
 	stats, err := rt.Stats(ctx, ref)
 	require.NoError(t, err)
 	require.Equal(t, ref.ID, stats.ID)
-	require.Equal(t, "rt-qemu-runner:local", stats.Image)
+	require.Equal(t, "pwnix-qemu-runner:local", stats.Image)
 	require.Equal(t, "running", stats.Status)
 	require.True(t, stats.Running)
 	require.Equal(t, "eng-1", stats.Labels[runtime.LabelEngagement])
@@ -983,20 +983,20 @@ func TestQEMUStartLogsStatsAndReconcile(t *testing.T) {
 
 	// Reconcile filters by rt.kind=vm and rt.engagement.
 	reconcileRT, reconcileFake := newQEMUFakeRuntime(t, imageDir)
-	reconcileFake.seedContainer("vm-1", "rt-qemu-runner:local", true, map[string]string{
+	reconcileFake.seedContainer("vm-1", "pwnix-qemu-runner:local", true, map[string]string{
 		runtime.LabelEngagement: "eng-1", runtime.LabelRun: "r1", runtime.LabelNode: "n1",
 		runtime.LabelSession: "s1", runtime.LabelKind: "vm", "rt.overlay": "vm-aaaaaaaaaaaaaaaaaaaaaaaa.qcow2",
 	})
-	reconcileFake.seedContainer("vm-2", "rt-qemu-runner:local", false, map[string]string{
+	reconcileFake.seedContainer("vm-2", "pwnix-qemu-runner:local", false, map[string]string{
 		runtime.LabelEngagement: "eng-2", runtime.LabelKind: "vm",
 	})
 	reconcileFake.seedContainer("tool-1", "alpine:3.22", true, map[string]string{
 		runtime.LabelEngagement: "eng-1", runtime.LabelKind: "tool",
 	})
-	reconcileFake.seedContainer("vm-3", "rt-qemu-runner:local", true, map[string]string{
+	reconcileFake.seedContainer("vm-3", "pwnix-qemu-runner:local", true, map[string]string{
 		runtime.LabelEngagement: "eng-1", runtime.LabelKind: "vm", "rt.overlay": "../evil.qcow2",
 	})
-	reconcileFake.seedContainer("vm-4", "rt-qemu-runner:local", false, map[string]string{
+	reconcileFake.seedContainer("vm-4", "pwnix-qemu-runner:local", false, map[string]string{
 		runtime.LabelEngagement: "eng-1", runtime.LabelKind: "vm", runtime.LabelRun: "r4",
 	})
 	refs, err := reconcileRT.Reconcile(ctx, "eng-1")
@@ -1007,7 +1007,7 @@ func TestQEMUStartLogsStatsAndReconcile(t *testing.T) {
 		require.Equal(t, runtime.ProviderQEMU, r.Provider)
 		require.Equal(t, "eng-1", r.EngagementID)
 		require.Equal(t, runtime.KindVM, r.Kind)
-		require.Equal(t, "rt-qemu-runner:local", r.ImageRef)
+		require.Equal(t, "pwnix-qemu-runner:local", r.ImageRef)
 	}
 	require.True(t, refs[0].Running)
 	require.Equal(t, "r1", refs[0].RunID)

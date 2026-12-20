@@ -182,19 +182,19 @@ func TestSecurityM7APIAuthStatusMatrixAndSecretFreeResponses(t *testing.T) {
 
 	seedLabService(t, env.Store, domain.LabService{
 		ID: "svc-running", EngagementID: engID, RunID: "run-1", NodeID: "node-1",
-		ServiceName: "sliver", ImageRef: "rt-lab-sliver:local",
+		ServiceName: "sliver", ImageRef: "pwnix-lab-sliver:local",
 		Status: domain.LabServiceStatusRunning, Health: domain.LabServiceHealthHealthy,
 		CleanupState: domain.LabServiceCleanupStateNone,
 	})
 	seedLabService(t, env.Store, domain.LabService{
 		ID: "svc-stopped", EngagementID: engID, RunID: "run-1", NodeID: "node-1",
-		ServiceName: "sliver", ImageRef: "rt-lab-sliver:local",
+		ServiceName: "sliver", ImageRef: "pwnix-lab-sliver:local",
 		Status: domain.LabServiceStatusStopped, Health: domain.LabServiceHealthUnknown,
 		CleanupState: domain.LabServiceCleanupStateDone,
 	})
 	seedLabService(t, env.Store, domain.LabService{
 		ID: "svc-other", EngagementID: otherEngID, RunID: "run-2", NodeID: "node-1",
-		ServiceName: "sliver", ImageRef: "rt-lab-sliver:local",
+		ServiceName: "sliver", ImageRef: "pwnix-lab-sliver:local",
 		Status: domain.LabServiceStatusRunning, Health: domain.LabServiceHealthHealthy,
 		CleanupState: domain.LabServiceCleanupStateNone,
 	})
@@ -323,7 +323,7 @@ func TestSecurityM7CredentialPOSTLogRedactionAndSecretScanAcrossStores(t *testin
 
 	seedLabService(t, env.Store, domain.LabService{
 		ID: "svc-log", EngagementID: engID, RunID: "run-log", NodeID: "node-1",
-		ServiceName: "sliver", ImageRef: "rt-lab-sliver:local",
+		ServiceName: "sliver", ImageRef: "pwnix-lab-sliver:local",
 		Status: domain.LabServiceStatusRunning, Health: domain.LabServiceHealthHealthy,
 		CleanupState: domain.LabServiceCleanupStateNone,
 	})
@@ -690,10 +690,10 @@ func TestSecurityM7LicenseMetadataManifestsDescriptorsAndWebENVIParity(t *testin
 			},
 			licenses: []string{"Apache-2.0", "GPL-2.0", "BSD-3-Clause", "MIT"},
 			requiredText: []string{
-				"RT_TOOLS_BUILD_LIVE",
-				"RT_M7_LAB_SMOKE",
-				"RT_LAB_CLOUD_LIVE",
-				"RT_KEEP_LAB_CLOUD",
+				"PWNIX_TOOLS_BUILD_LIVE",
+				"PWNIX_M7_LAB_SMOKE",
+				"PWNIX_LAB_CLOUD_LIVE",
+				"PWNIX_KEEP_LAB_CLOUD",
 				"attach_lab_cloud_to_dind",
 				"CloudToolCapabilitySkips",
 			},
@@ -701,24 +701,24 @@ func TestSecurityM7LicenseMetadataManifestsDescriptorsAndWebENVIParity(t *testin
 		{
 			file: "phase3-lab.md",
 			toolLicenses: map[string]string{
-				"metasploit_run":    "BSD-3-Clause",
-				"atomic_run":        "MIT",
-				"sliver":            "GPL-3.0",
-				"caldera":           "Apache-2.0",
-				"mythic":            "BSD-3-Clause",
-				"empire":            "BSD-3-Clause",
-				"responder":         "GPL-3.0-only",
-				"chisel":            "MIT",
-				"ligolo-ng":         "GPL-3.0",
-				"hashcat_crack":     "MIT",
-				"rubeus_action":     "BSD-3-Clause",
-				"mimikatz_action":   "CC-BY-4.0",
-				"rt-lab-wine:local": "LGPL-2.1-or-later",
+				"metasploit_run":       "BSD-3-Clause",
+				"atomic_run":           "MIT",
+				"sliver":               "GPL-3.0",
+				"caldera":              "Apache-2.0",
+				"mythic":               "BSD-3-Clause",
+				"empire":               "BSD-3-Clause",
+				"responder":            "GPL-3.0-only",
+				"chisel":               "MIT",
+				"ligolo-ng":            "GPL-3.0",
+				"hashcat_crack":        "MIT",
+				"rubeus_action":        "BSD-3-Clause",
+				"mimikatz_action":      "CC-BY-4.0",
+				"pwnix-lab-wine:local": "LGPL-2.1-or-later",
 			},
 			licenses: []string{"BSD-3-Clause", "MIT", "GPL-3.0", "GPL-3.0-only", "CC-BY-4.0", "LGPL-2.1-or-later", "Apache-2.0"},
 			skippedTools: []string{
 				"hashcat_crack", "rubeus_action", "mimikatz_action", "responder",
-				"caldera", "mythic", "empire", "rt-lab-wine:local",
+				"caldera", "mythic", "empire", "pwnix-lab-wine:local",
 			},
 			skippedReasonHints: []string{
 				"no pinned CPU-only hashcat build verified",
@@ -730,12 +730,12 @@ func TestSecurityM7LicenseMetadataManifestsDescriptorsAndWebENVIParity(t *testin
 				"PowerShell/Mono/JDK/runtime installer closure",
 			},
 			requiredText: []string{
-				"RT_TOOLS_BUILD_LIVE",
-				"RT_M7_LAB_SMOKE",
-				"RT_LAB_CLOUD_LIVE",
-				"RT_LAB_RECONCILE_SECONDS",
-				"RT_LAB_WINE_IMAGE",
-				"RT_LAB_QEMU_IMAGE",
+				"PWNIX_TOOLS_BUILD_LIVE",
+				"PWNIX_M7_LAB_SMOKE",
+				"PWNIX_LAB_CLOUD_LIVE",
+				"PWNIX_LAB_RECONCILE_SECONDS",
+				"PWNIX_LAB_WINE_IMAGE",
+				"PWNIX_LAB_QEMU_IMAGE",
 				"attach_lab_cloud_to_dind",
 				"NET_RAW",
 				"NET_ADMIN",

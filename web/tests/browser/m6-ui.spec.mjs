@@ -5,11 +5,11 @@ import {extname, join, normalize, resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 
 const SMOKE_ENABLED =
-  typeof process.env.RT_WEB_BROWSER_SMOKE === 'string' &&
-  process.env.RT_WEB_BROWSER_SMOKE.trim() !== '';
+  typeof (process.env.PWNIX_WEB_BROWSER_SMOKE ?? process.env.RT_WEB_BROWSER_SMOKE) === 'string' &&
+  (process.env.PWNIX_WEB_BROWSER_SMOKE ?? process.env.RT_WEB_BROWSER_SMOKE).trim() !== '';
 
 if (!SMOKE_ENABLED) {
-  console.log('SKIP: RT_WEB_BROWSER_SMOKE is unset; skipping M6 UI browser smoke.');
+  console.log('SKIP: PWNIX_WEB_BROWSER_SMOKE is unset; skipping M6 UI browser smoke.');
 }
 
 const OUT_DIR = resolve(fileURLToPath(new URL('../../out', import.meta.url)));
@@ -69,7 +69,7 @@ function resolveStaticFile(pathname) {
 }
 
 test.describe('M6 UI browser smoke', () => {
-  test.skip(!SMOKE_ENABLED, 'SKIP: RT_WEB_BROWSER_SMOKE is unset; browser smoke skipped');
+  test.skip(!SMOKE_ENABLED, 'SKIP: PWNIX_WEB_BROWSER_SMOKE is unset; browser smoke skipped');
 
   test.beforeAll(async () => {
     if (!SMOKE_ENABLED) return;
@@ -196,7 +196,7 @@ test.describe('M6 UI browser smoke', () => {
     description: 'Gateway-mode nmap connect scan',
     pack: 'apt-internal',
     class: 'apt',
-    image: 'rt-tools-apt:local',
+    image: 'pwnix-tools-apt:local',
     risk: 'high',
     network_mode: 'gateway',
     input_schema: {
@@ -266,7 +266,7 @@ test.describe('M6 UI browser smoke', () => {
       '--',
       '172.31.240.10',
     ],
-    image: 'rt-tools-apt:local',
+    image: 'pwnix-tools-apt:local',
     image_id: 'sha256:' + 'a'.repeat(64),
     scope_rule_count: 4,
     network_mode: 'gateway',
@@ -694,7 +694,7 @@ test.describe('M6 UI browser smoke', () => {
     await expect(aside).toContainText('/usr/bin/nmap');
     await expect(aside).toContainText('-sT');
     await expect(aside).toContainText('172.31.240.10');
-    await expect(aside).toContainText('rt-tools-apt:local');
+    await expect(aside).toContainText('pwnix-tools-apt:local');
     await expect(aside).toContainText('sha256:' + 'a'.repeat(64));
     await expect(aside).toContainText('Effective risk');
     await expect(aside).toContainText('Effective approval class');

@@ -80,7 +80,7 @@ func TestToolImageRegistryRegisterLookupValidation(t *testing.T) {
 func TestToolImageLazyBuildContextAndNoStartupBuild(t *testing.T) {
 	fe := newFakeEngine(t)
 	fe.markImage("rtguard:local")
-	fe.markImage("rt-sandbox-web:local")
+	fe.markImage("pwnix-sandbox-web:local")
 	m := NewManager(fe.client(t), t.TempDir())
 
 	// Startup never builds registered tool images.
@@ -126,7 +126,7 @@ func TestToolImageLazyBuildContextAndNoStartupBuild(t *testing.T) {
 func TestToolImageLazyBuildConcurrentAndFailureIsolation(t *testing.T) {
 	fe := newFakeEngine(t)
 	fe.markImage("rtguard:local")
-	fe.markImage("rt-sandbox-web:local")
+	fe.markImage("pwnix-sandbox-web:local")
 	m := NewManager(fe.client(t), t.TempDir())
 	ref := testToolImageRef("concurrent")
 	require.NoError(t, RegisterToolImage(ToolImageSpec{
@@ -179,21 +179,21 @@ func TestToolImageLazyBuildConcurrentAndFailureIsolation(t *testing.T) {
 }
 
 func TestToolImageIntelToolsMigrationAndStartupRegression(t *testing.T) {
-	spec, ok := LookupToolImage("rt-intel-tools:local")
+	spec, ok := LookupToolImage("pwnix-intel-tools:local")
 	require.True(t, ok, "existing intel tools image must be registered in generic registry")
 	require.Equal(t, intelToolsBaseImageRef, spec.BaseImageRef)
 	require.Equal(t, intelToolsDockerfile, spec.Dockerfile)
 
 	fe := newFakeEngine(t)
 	fe.markImage("rtguard:local")
-	fe.markImage("rt-sandbox-web:local")
+	fe.markImage("pwnix-sandbox-web:local")
 	fe.markImage(intelToolsBaseImageRef)
 	m := NewManager(fe.client(t), t.TempDir())
 	require.NoError(t, m.EnsureImages(context.Background()))
-	require.False(t, fe.imagePresent("rt-intel-tools:local"))
+	require.False(t, fe.imagePresent("pwnix-intel-tools:local"))
 	require.Empty(t, fe.buildCalls())
 	require.NoError(t, m.EnsureIntelToolsImage(context.Background()))
-	require.True(t, fe.imagePresent("rt-intel-tools:local"))
+	require.True(t, fe.imagePresent("pwnix-intel-tools:local"))
 	require.Len(t, fe.buildCalls(), 1)
 	entries := tarEntriesMap(t, fe.buildCalls()[0].Tar)
 	require.ElementsMatch(t, []string{"Dockerfile"}, tarEntryNames(entries))
@@ -203,7 +203,7 @@ func TestToolImageIntelToolsMigrationAndStartupRegression(t *testing.T) {
 func TestToolImageCustomIntelToolsImageBuildsRequestedRef(t *testing.T) {
 	fe := newFakeEngine(t)
 	fe.markImage("rtguard:local")
-	fe.markImage("rt-sandbox-web:local")
+	fe.markImage("pwnix-sandbox-web:local")
 	fe.markImage(intelToolsBaseImageRef)
 	m := NewManager(fe.client(t), t.TempDir())
 	customRef := testToolImageRef("custom-intel")
@@ -215,7 +215,7 @@ func TestToolImageCustomIntelToolsImageBuildsRequestedRef(t *testing.T) {
 
 	require.NoError(t, m.EnsureIntelToolsImage(context.Background()))
 	require.True(t, fe.imagePresent(customRef), "requested custom ref must exist after build")
-	require.False(t, fe.imagePresent("rt-intel-tools:local"), "default ref must not be built for custom ref")
+	require.False(t, fe.imagePresent("pwnix-intel-tools:local"), "default ref must not be built for custom ref")
 	builds := fe.buildCalls()
 	require.Len(t, builds, 1)
 	require.Equal(t, customRef, builds[0].Tag)
@@ -228,7 +228,7 @@ func TestToolImageCustomIntelToolsImageBuildsRequestedRef(t *testing.T) {
 	customPath := "/images/" + url.PathEscape(customRef) + "/json"
 	var customInspects int
 	for _, req := range fe.requestsFor("image-inspect") {
-		require.NotEqual(t, "/images/rt-intel-tools:local/json", req.Path)
+		require.NotEqual(t, "/images/pwnix-intel-tools:local/json", req.Path)
 		if req.Path == customPath {
 			customInspects++
 		}

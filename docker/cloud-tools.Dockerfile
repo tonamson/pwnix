@@ -51,7 +51,7 @@ COPY cloud-tools/pacu-requirements.txt /tmp/build/pacu-requirements.txt
 COPY cloud-tools/cloud-enum-requirements.txt /tmp/build/cloud-enum-requirements.txt
 
 RUN set -eux; \
-    mkdir -p /opt/rt-cloud /usr/share/licenses/rt-cloud-tools /tmp/build; \
+    mkdir -p /opt/rt-cloud /usr/share/licenses/pwnix-cloud-tools /tmp/build; \
     arch="$(uname -m)"; \
     case "$arch" in \
       x86_64) uv_arch="x86_64"; uv_sha="287491da03f2a785c70fa75b13e1f849918c2f2b5415fe84876b8214eeb792f9"; \
@@ -73,7 +73,7 @@ RUN set -eux; \
     mkdir -p /opt/prowler-src; \
     tar -xzf /tmp/prowler.tar.gz -C /opt/prowler-src --strip-components=1; \
     echo "${PROWLER_LICENSE_SHA256}  /opt/prowler-src/LICENSE" | sha256sum -c -; \
-    cp /opt/prowler-src/LICENSE /usr/share/licenses/rt-cloud-tools/prowler-LICENSE.txt; \
+    cp /opt/prowler-src/LICENSE /usr/share/licenses/pwnix-cloud-tools/prowler-LICENSE.txt; \
     cd /opt/prowler-src; \
     UV_PROJECT_ENVIRONMENT=/opt/rt-cloud/venv-prowler UV_PYTHON=/usr/bin/python3 UV_NO_CACHE=1 UV_CACHE_DIR=/tmp/uv-cache \
       uv sync --locked --no-dev --no-editable --python /usr/bin/python3; \
@@ -86,7 +86,7 @@ RUN set -eux; \
     /opt/rt-cloud/venv-pacu/bin/pip install --disable-pip-version-check --no-cache-dir --no-deps "/tmp/pacu-${PACU_VERSION}-py3-none-any.whl"; \
     wget -qO /tmp/pacu-LICENSE "https://raw.githubusercontent.com/RhinoSecurityLabs/pacu/v${PACU_VERSION}/LICENSE"; \
     echo "${PACU_LICENSE_SHA256}  /tmp/pacu-LICENSE" | sha256sum -c -; \
-    cp /tmp/pacu-LICENSE /usr/share/licenses/rt-cloud-tools/pacu-LICENSE.txt; \
+    cp /tmp/pacu-LICENSE /usr/share/licenses/pwnix-cloud-tools/pacu-LICENSE.txt; \
     python3 -m venv /opt/rt-cloud/venv-cloud-enum; \
     /opt/rt-cloud/venv-cloud-enum/bin/pip install --disable-pip-version-check --no-cache-dir --no-deps --require-hashes -r /tmp/build/cloud-enum-requirements.txt; \
     wget -qO /tmp/cloud-enum.tar.gz "https://github.com/initstring/cloud_enum/archive/${CLOUD_ENUM_COMMIT}.tar.gz"; \
@@ -94,7 +94,7 @@ RUN set -eux; \
     mkdir -p /opt/cloud-enum; \
     tar -xzf /tmp/cloud-enum.tar.gz -C /opt/cloud-enum --strip-components=1; \
     echo "${CLOUD_ENUM_LICENSE_SHA256}  /opt/cloud-enum/LICENSE" | sha256sum -c -; \
-    cp /opt/cloud-enum/LICENSE /usr/share/licenses/rt-cloud-tools/cloud_enum-LICENSE.txt; \
+    cp /opt/cloud-enum/LICENSE /usr/share/licenses/pwnix-cloud-tools/cloud_enum-LICENSE.txt; \
     wget -qO /tmp/stratus.tar.gz "https://github.com/DataDog/stratus-red-team/releases/download/v${STRATUS_VERSION}/stratus-red-team_Linux_${stratus_arch}.tar.gz"; \
     echo "${stratus_sha}  /tmp/stratus.tar.gz" | sha256sum -c -; \
     tar -xzf /tmp/stratus.tar.gz -C /tmp; \
@@ -103,10 +103,10 @@ RUN set -eux; \
     install -m 0755 "${stratus_bin}" /usr/local/bin/stratus; \
     wget -qO /tmp/stratus-LICENSE "https://raw.githubusercontent.com/DataDog/stratus-red-team/v${STRATUS_VERSION}/LICENSE"; \
     echo "${STRATUS_LICENSE_SHA256}  /tmp/stratus-LICENSE" | sha256sum -c -; \
-    cp /tmp/stratus-LICENSE /usr/share/licenses/rt-cloud-tools/stratus-LICENSE.txt; \
+    cp /tmp/stratus-LICENSE /usr/share/licenses/pwnix-cloud-tools/stratus-LICENSE.txt; \
     wget -qO /tmp/stratus-NOTICE "https://raw.githubusercontent.com/DataDog/stratus-red-team/v${STRATUS_VERSION}/NOTICE"; \
     echo "${STRATUS_NOTICE_SHA256}  /tmp/stratus-NOTICE" | sha256sum -c -; \
-    cp /tmp/stratus-NOTICE /usr/share/licenses/rt-cloud-tools/stratus-NOTICE.txt; \
+    cp /tmp/stratus-NOTICE /usr/share/licenses/pwnix-cloud-tools/stratus-NOTICE.txt; \
     rm -rf /tmp/build /tmp/pacu.whl /tmp/pacu-LICENSE /tmp/cloud-enum.tar.gz /tmp/stratus.tar.gz /tmp/stratus-LICENSE /tmp/stratus-NOTICE /tmp/uv-cache; \
     /opt/rt-cloud/venv-prowler/bin/prowler --version; \
     HOME=/tmp /opt/rt-cloud/venv-pacu/bin/pacu --version; \
@@ -119,7 +119,7 @@ ARG PACU_VERSION=1.7.0
 ARG STRATUS_VERSION=2.39.0
 ARG CLOUD_ENUM_VERSION=0.9
 
-LABEL org.opencontainers.image.title="rt-cloud-tools" \
+LABEL org.opencontainers.image.title="pwnix-cloud-tools" \
       org.opencontainers.image.description="Pinned cloud CLI tools (Prowler, Pacu, Stratus Red Team, cloud_enum)" \
       org.opencontainers.image.version="prowler=${PROWLER_VERSION},pacu=${PACU_VERSION},stratus-red-team=${STRATUS_VERSION},cloud_enum=${CLOUD_ENUM_VERSION}" \
       org.opencontainers.image.licenses="Apache-2.0,BSD-3-Clause,MIT" \
@@ -143,7 +143,7 @@ RUN set -eux; \
 COPY --from=builder /opt/rt-cloud /opt/rt-cloud
 COPY --from=builder /opt/cloud-enum /opt/cloud-enum
 COPY --from=builder /usr/local/bin/stratus /usr/local/bin/stratus
-COPY --from=builder /usr/share/licenses/rt-cloud-tools /usr/share/licenses/rt-cloud-tools
+COPY --from=builder /usr/share/licenses/pwnix-cloud-tools /usr/share/licenses/pwnix-cloud-tools
 COPY cloud-tools/rt-prowler /usr/local/bin/rt-prowler
 COPY cloud-tools/rt-pacu /usr/local/bin/rt-pacu
 COPY cloud-tools/rt-stratus /usr/local/bin/rt-stratus
@@ -151,7 +151,7 @@ COPY cloud-tools/rt-cloud-enum /usr/local/bin/rt-cloud-enum
 COPY cloud-tools/rt-cloud-wait /usr/local/bin/rt-cloud-wait
 RUN set -eux; \
     chmod 0755 /usr/local/bin/rt-prowler /usr/local/bin/rt-pacu /usr/local/bin/rt-stratus /usr/local/bin/rt-cloud-enum /usr/local/bin/rt-cloud-wait; \
-    chmod -R a+rX /opt/rt-cloud /opt/cloud-enum /usr/share/licenses/rt-cloud-tools; \
+    chmod -R a+rX /opt/rt-cloud /opt/cloud-enum /usr/share/licenses/pwnix-cloud-tools; \
     rt-prowler --version; \
     rt-pacu --version; \
     rt-stratus version; \

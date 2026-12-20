@@ -66,7 +66,7 @@ func TestManifestM7NewFieldsAndEnumsValid(t *testing.T) {
 
 	m := m7ValidCloudManifest(t)
 	m.ActionPolicy = map[string]ActionPolicyOverride{
-		"write": {ApprovalClass: "cloud_write", Risk: "high", LabProfile: "lab-cloud", LabOnly: true, NetworkMode: "cloud_lab", ImageRef: "rt-cloud-tools:local"},
+		"write": {ApprovalClass: "cloud_write", Risk: "high", LabProfile: "lab-cloud", LabOnly: true, NetworkMode: "cloud_lab", ImageRef: "pwnix-cloud-tools:local"},
 	}
 	m.VariantPolicy = []VariantPolicy{{
 		WhenField: "target_profile", WhenValue: "windows_wine",
@@ -292,7 +292,7 @@ func TestActionPolicyM7Matrix(t *testing.T) {
 		"required":["credential_ref","cloud_account_id"]
 	}`)
 	stratus.ActionPolicy = map[string]ActionPolicyOverride{
-		"_default": {ApprovalClass: "cloud_write", Risk: "high", LabProfile: "lab-cloud", LabOnly: true, NetworkMode: "cloud_lab", ImageRef: "rt-cloud-tools:override"},
+		"_default": {ApprovalClass: "cloud_write", Risk: "high", LabProfile: "lab-cloud", LabOnly: true, NetworkMode: "cloud_lab", ImageRef: "pwnix-cloud-tools:override"},
 	}
 	require.NoError(t, Validate(stratus))
 	sp, err := ActionPolicyForManifest(stratus, map[string]any{"credential_ref": "c", "cloud_account_id": "a"})
@@ -302,7 +302,7 @@ func TestActionPolicyM7Matrix(t *testing.T) {
 	require.Equal(t, "high", sp.Risk)
 	require.Equal(t, "lab-cloud", sp.LabProfile)
 	require.True(t, sp.LabOnly)
-	require.Equal(t, "rt-cloud-tools:override", sp.ImageRef)
+	require.Equal(t, "pwnix-cloud-tools:override", sp.ImageRef)
 
 	// Rubeus: per-action policy overrides on phase3 windows.
 	rubeus := m7ValidCloudManifest(t)

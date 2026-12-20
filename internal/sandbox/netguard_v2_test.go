@@ -101,8 +101,8 @@ func TestEnsureNetRequiresTokenAndReturnsGuardEndpoint(t *testing.T) {
 		if build.Tag == "rtnet:local" {
 			rtnetBuilds++
 			entries := tarEntriesMap(t, build.Tar)
-			require.ElementsMatch(t, []string{"Dockerfile", "rtnet"}, tarEntryNames(entries))
-			require.Equal(t, []byte("rtnet-binary-content"), entries["rtnet"].Data)
+			require.ElementsMatch(t, []string{"Dockerfile", "pwnixnet"}, tarEntryNames(entries))
+			require.Equal(t, []byte("rtnet-binary-content"), entries["pwnixnet"].Data)
 		}
 	}
 	require.Equal(t, 1, rtnetBuilds)
@@ -124,8 +124,8 @@ func TestEnsureNetRequiresTokenAndReturnsGuardEndpoint(t *testing.T) {
 	require.Empty(t, fe.requestsFor("network-connect"))
 
 	env := envMap(t, body["Env"])
-	require.Equal(t, "contract-net-token", env["RT_RTNET_ADMIN_TOKEN"])
-	require.Equal(t, "0.0.0.0:28081", env["RT_RTNET_ADMIN_ADDR"])
+	require.Equal(t, "contract-net-token", env["PWNIX_RTNET_ADMIN_TOKEN"])
+	require.Equal(t, "0.0.0.0:28081", env["PWNIX_RTNET_ADMIN_ADDR"])
 
 	// Wrong bearer token (401) fails closed and removes the container.
 	fe2 := newFakeEngine(t)

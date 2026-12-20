@@ -44,7 +44,7 @@ Out of scope:
 | Area | U6 already provides | This addendum adds |
 |---|---|---|
 | Image pinning | `internal/hardening` pin scanner/manifest, `scripts/verify-image-pins.sh` | Offline bundle/install that consumes the same manifest; no second pin list |
-| Backup/restore | `internal/backup`, `cmd/rtbackup`, `scripts/rt-backup.sh`, restore schema/key checks, drill | Scheduled/parameterized restore drills, WAL-under-write drill, artifact/vault/blob/evidence verification, DR runbook and evidence |
+| Backup/restore | `internal/backup`, `cmd/rtbackup`, `scripts/pwnix-backup.sh`, restore schema/key checks, drill | Scheduled/parameterized restore drills, WAL-under-write drill, artifact/vault/blob/evidence verification, DR runbook and evidence |
 | Retention | `internal/retention` policy/settings/job, dry-run | Retention verification against cited evidence/artifacts, purge/custody audit, restore-after-retention proof |
 | Metrics | `internal/metrics` snapshot + authenticated read-only dashboard API | Token-gated Prometheus exposition, alert rules, SLO evaluator, log-rotation checks; same snapshot source |
 | Soak/chaos/security | deterministic soak/chaos/security suite, optional gated scan | Container-level kill/restart/dind-outage drills, crash consistency, release-gated scan policy |
@@ -57,7 +57,7 @@ Out of scope:
 ### 4.1 Deployment boundary and single-operator assumption
 
 - The only supported production topology is one trusted operator (or one trusted operator team sharing one bearer token) on a host/network the operator controls, with a loopback-bound API or an authenticating TLS reverse proxy.
-- There is no RBAC, per-user identity, MFA, approval separation of duties or tenant isolation. `RT_DEPLOYMENT_MODE=production` must require an explicit `RT_SINGLE_OPERATOR_ACK=1` acknowledgement and reject settings that imply unsupported multi-operator exposure.
+- There is no RBAC, per-user identity, MFA, approval separation of duties or tenant isolation. `PWNIX_DEPLOYMENT_MODE=production` must require an explicit `PWNIX_SINGLE_OPERATOR_ACK=1` acknowledgement and reject settings that imply unsupported multi-operator exposure.
 - The bearer token, master key, backup passphrase and provider/vault credentials are **operator secrets**. They are never written to reports, datasets, Telegram messages, logs or committed files.
 - Future multi-operator work is a separate milestone; it must not be faked with UI labels or fallback tokens.
 
@@ -65,23 +65,23 @@ Out of scope:
 
 - Production uses the default control plane (`dind`, `rtd`, `rtw`) with pinned images. Lab, cloud-mock, APT, QEMU, e2e, dev and tool profiles are not part of the production default; starting a lab profile in production is an operator error and must be caught by preflight.
 - Bootstrap is deterministic and non-interactive where possible: validate required directories/permissions, load/create the operator token and master key through the existing `api.LoadOrCreateToken`/`secrets.LoadOrCreate` conventions, start dind/rtd/rtw with `--wait`, verify readiness, and print no secret values.
-- `scripts/rt-docker.sh` remains the primary helper. A thin `scripts/rt-bootstrap.sh` adds production checks and never duplicates build/up logic.
-- API URL/health: `RT_HTTP_ADDR`, loopback binding, `GET /api/v1/health` (liveness) and `GET /api/v1/readyz` (dependency/schema readiness). Readiness replies contain a stable status and sanitized reason code only; no paths, DSNs, keys, worker IDs or table names.
-- `rtw` has no HTTP server today. Production readiness for the worker is a heartbeat file (`RT_READY_PATH`, default `<DataDir>/rtw.ready`) updated on a bounded interval and removed on clean shutdown; compose healthcheck verifies freshness, not just existence.
+- `scripts/pwnix-docker.sh` remains the primary helper. A thin `scripts/rt-bootstrap.sh` adds production checks and never duplicates build/up logic.
+- API URL/health: `PWNIX_HTTP_ADDR`, loopback binding, `GET /api/v1/health` (liveness) and `GET /api/v1/readyz` (dependency/schema readiness). Readiness replies contain a stable status and sanitized reason code only; no paths, DSNs, keys, worker IDs or table names.
+- `rtw` has no HTTP server today. Production readiness for the worker is a heartbeat file (`PWNIX_READY_PATH`, default `<DataDir>/rtw.ready`) updated on a bounded interval and removed on clean shutdown; compose healthcheck verifies freshness, not just existence.
 
 ### 4.3 Config validation
 
-Add `RT_DEPLOYMENT_MODE=local|production` (default `local`) and validate before opening the store:
+Add `PWNIX_DEPLOYMENT_MODE=local|production` (default `local`) and validate before opening the store:
 
-- Required: writable `RT_DATA_DIR`, token path, master key path, valid DB path, log dir, positive intervals/limits, no symlinked security-critical paths.
-- Production mode: reject `RT_ALLOW_INSECURE_LAB_ENDPOINTS=true`, debug logging, world-readable token/master-key/backup files, missing single-operator acknowledgement, and an API bound to a non-loopback address without an explicit `RT_TLS_TERMINATED=1` reverse-proxy acknowledgement.
+- Required: writable `PWNIX_DATA_DIR`, token path, master key path, valid DB path, log dir, positive intervals/limits, no symlinked security-critical paths.
+- Production mode: reject `PWNIX_ALLOW_INSECURE_LAB_ENDPOINTS=true`, debug logging, world-readable token/master-key/backup files, missing single-operator acknowledgement, and an API bound to a non-loopback address without an explicit `PWNIX_TLS_TERMINATED=1` reverse-proxy acknowledgement.
 - Validation failures are fatal with a sanitized error; no operator secrets in the message. A `config validate` command supports CI/preflight without starting the server.
 
 ### 4.4 Graceful shutdown and queue-lease drain
 
-- On `SIGTERM`/`SIGINT`, `rtw` stops claiming new jobs, keeps heartbeating the in-flight job, and waits up to `RT_SHUTDOWN_TIMEOUT` (default 45s).
+- On `SIGTERM`/`SIGINT`, `rtw` stops claiming new jobs, keeps heartbeating the in-flight job, and waits up to `PWNIX_SHUTDOWN_TIMEOUT` (default 45s).
 - If the in-flight job finishes, it completes normally. If the timeout expires, the worker releases the lease back to `queued` (attempt count preserved) so another worker can run it; it must not silently abandon a `leased` job.
-- `rtd` stops accepting new requests, cancels SSE streams, and shuts down HTTP within `RT_HTTP_SHUTDOWN_TIMEOUT` (default 10s).
+- `rtd` stops accepting new requests, cancels SSE streams, and shuts down HTTP within `PWNIX_HTTP_SHUTDOWN_TIMEOUT` (default 10s).
 - Compose sets `stop_grace_period` above the worker timeout. Shutdown logs and audit events record drain start/end, in-flight job ID (not payload), release/complete outcome and duration.
 - Idempotency: a released job must not leave duplicate side effects; job handlers remain replay-safe or fail closed.
 
@@ -170,7 +170,7 @@ type Exemptor interface {
 - `RedactExcept` applies the base redactor first, then restores exact target evidence values. It never restores operator/lab-seed values.
 - U7 capture passes the exemptor through `trajectory.SanitizeForCapture` so target proof values survive encrypted blob capture and dataset assembly. Knowledge-lake ingest applies the same exemptor before FTS indexing so an authorized proof referenced by a report/knowledge item remains searchable/readable. Operator secrets are still removed.
 - U4 report/profile export uses the same exemptor and a target-evidence provider; `RedactPII` applies to unrelated third-party PII, not authorized target proof. The report exposes raw proof values where required to demonstrate impact, with evidence IDs/hashes/provenance.
-- `cmd/rtexport` adds `-include-target-evidence`; when set on an authorized/lab engagement it includes raw target evidence and records classification counts in the manifest. Without the flag it exports evidence references/hashes, never operator secrets.
+- `cmd/pwnixexport` adds `-include-target-evidence`; when set on an authorized/lab engagement it includes raw target evidence and records classification counts in the manifest. Without the flag it exports evidence references/hashes, never operator secrets.
 - M11 `FlagExemptor` must be adapted to this contract. M11 Task 1 reconciles and reuses `internal/evidence`; it must not add a second exemption type or a partner-only storage path.
 
 ### 5.5 Report/UI/verifier/dataset/Telegram boundary
@@ -201,7 +201,7 @@ Tests and scans must assert per class, not “no secrets anywhere”:
 
 ## 6. Backup, restore, DR and retention verification
 
-- Reuse U6 `internal/backup`/`rtbackup` archive, schema validation, key validation and `scripts/rt-backup.sh`. Production adds:
+- Reuse U6 `internal/backup`/`rtbackup` archive, schema validation, key validation and `scripts/pwnix-backup.sh`. Production adds:
   - a repeatable drill runner that creates a backup while SQLite/WAL is under write load, verifies the archive, restores to a disposable data dir/volume, opens the restored DB, validates counts, event chain, artifacts, vault, U7 blobs/datasets and ATEC ciphertext/decrypt;
   - an explicit artifact/vault/blob/dataset-manifest/evidence inventory check, not only table counts;
   - a DR drill that simulates loss of the data volume on a disposable compose project and restores from the archive before starting services;
@@ -212,7 +212,7 @@ Tests and scans must assert per class, not “no secrets anywhere”:
 
 ## 7. Key and secret rotation
 
-- Token rotation reuses U6 `scripts/rt-docker.sh rotate-token`; production verifies old token rejection, new token acceptance and audit.
+- Token rotation reuses U6 `scripts/pwnix-docker.sh rotate-token`; production verifies old token rejection, new token acceptance and audit.
 - Master-key rotation (`rtops rekey`) is an offline/stopped-stack operation:
   1. fresh backup with the old key;
   2. enumerate every sealed column and encrypted blob store via an explicit registry (fail if an unregistered sealed column exists);
@@ -230,7 +230,7 @@ Tests and scans must assert per class, not “no secrets anywhere”:
 - Metrics include: process/build info, uptime, DB/WAL size, disk free, backup age/last result, retention last result, queue depth/oldest age/expired leases, active runs/jobs, approval age, chain OK, artifact/blob/evidence bytes, capture mode, provider health, rate-limit denials, dind reachability.
 - Alert rules and SLOs are versioned under `ops/prometheus/` and `ops/slo/`: availability, readiness, queue age, run failure rate, approval latency, backup age, retention failure, chain failure, disk low, evidence purge/retention violations. Rules reference real metric names and are validated against the exposition in tests.
 - SLO evaluator (`rtops slo check`) reads metrics/DB within a window and emits a truthful pass/fail report; no synthetic green.
-- Log rotation: verify U6 `RT_LOG_MAX_MB`/`RT_LOG_MAX_FILES`, active log not deleted, rotated file count/age, system/audit log separation, no secret values. Logs remain JSONL; production adds a rotation verification check and alert on write failure.
+- Log rotation: verify U6 `PWNIX_LOG_MAX_MB`/`PWNIX_LOG_MAX_FILES`, active log not deleted, rotated file count/age, system/audit log separation, no secret values. Logs remain JSONL; production adds a rotation verification check and alert on write failure.
 - Resource budgets: CPU/memory/disk/queue/age budgets are documented and enforced (or reported) by `rtops capacity`/alerts; exceeding a hard budget fails the readiness gate only where the operator configured it.
 
 ## 9. Capacity, load and performance
@@ -282,7 +282,7 @@ Expected new/changed interfaces (Task 1 reconciles exact names against post-U6/U
 - `internal/api`: `/api/v1/readyz`, `/api/v1/version`, token-gated metrics exposition; sanitized readiness errors.
 - `internal/queue`: `Release(ctx, id, owner)`; `internal/engine`: bounded drain with in-flight job tracking.
 - `cmd/rtops`: `preflight`, `migrate-plan`, `db-verify`, `backup-drill`, `dr-drill`, `rekey`, `slo-check`, `capacity`, `verify-integrity`, `verify-retention`, `purge-evidence`, `release-check`, `offline-bundle` (or scripts wrapping the same packages).
-- `internal/evidence`: secret classes, encrypted capture/open/list/purge, provenance/custody/retention, exemption registry; adapters for U4 report, U7 capture, `cmd/rtexport`, M11 partner flags.
+- `internal/evidence`: secret classes, encrypted capture/open/list/purge, provenance/custody/retention, exemption registry; adapters for U4 report, U7 capture, `cmd/pwnixexport`, M11 partner flags.
 - `internal/ops`: preflight, drills, integrity, release/SBOM, capacity/SLO; thin CLI.
 - Scripts: `rt-bootstrap.sh`, `ops-config-check.sh`, `ops-backup-drill.sh`, `ops-dr.sh`, `ops-integrity.sh`, `ops-chaos.sh`, `ops-capacity-bench.sh`, `ops-release-check.sh`, `ops-sbom.sh`, `offline-bundle.sh`, `offline-install.sh`.
 - Docs: production readiness, upgrade/rollback, DR, evidence custody, observability, release, disclosure, offline/air-gap; extend U6 runbooks with links.

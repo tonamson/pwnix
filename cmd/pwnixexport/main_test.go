@@ -115,9 +115,9 @@ func mustTime(t *testing.T, raw string) time.Time {
 
 func (h *exportHarness) env() func(string) string {
 	env := map[string]string{
-		"RT_DATA_DIR":        h.dataDir,
-		"RT_DB_PATH":         h.dbPath,
-		"RT_MASTER_KEY_PATH": h.keyPath,
+		"PWNIX_DATA_DIR":        h.dataDir,
+		"PWNIX_DB_PATH":         h.dbPath,
+		"PWNIX_MASTER_KEY_PATH": h.keyPath,
 	}
 	for k, v := range h.extraEnv {
 		env[k] = v
@@ -1014,7 +1014,7 @@ func TestExportDatasetDirAndAbsoluteOut(t *testing.T) {
 	h := newExportHarness(t)
 	h.seedCaptured(trajectorySeed{engID: "eng-dirs", runID: "run-dirs", response: "dirs", reward: 1})
 	customDir := filepath.Join(h.baseDir, "custom-datasets")
-	h.extraEnv["RT_DATASET_DIR"] = customDir
+	h.extraEnv["PWNIX_DATASET_DIR"] = customDir
 	code, _, stderr := h.run("-out", "relative-out", "-format", "sft")
 	require.Equal(t, 0, code, stderr)
 	_, err := os.Stat(filepath.Join(customDir, "relative-out.jsonl.gz"))
@@ -1075,7 +1075,7 @@ func TestExportValidationErrors(t *testing.T) {
 	require.Empty(t, h.blobFiles())
 
 	// stdout/stderr from flag parse must not echo environment secrets.
-	h.extraEnv["RT_LLM_API_KEY"] = testProviderKey
+	h.extraEnv["PWNIX_LLM_API_KEY"] = testProviderKey
 	code, stdout, stderr := h.run("-out", "bad", "-format", "sft", "-schema-version", "v2")
 	require.NotEqual(t, 0, code)
 	require.Empty(t, stdout)
@@ -1254,7 +1254,7 @@ func TestExportRedactionDoubleCheck(t *testing.T) {
 		testSecret, testAPIKey, testProviderKey, testRawKey, testCredSecret, testEnvSecret,
 		testEmail, "hunter2", "sid=abc123", "password=",
 	}
-	h.extraEnv["RT_LLM_API_KEY"] = testEnvSecret
+	h.extraEnv["PWNIX_LLM_API_KEY"] = testEnvSecret
 
 	// Write raw (unredacted) encrypted blobs as if a capture bug had stored
 	// them, then verify the exporter's own double-check redacts every field.

@@ -13,7 +13,7 @@ import (
 //
 // These records reference encrypted capture artifacts by opaque ID only. The
 // captured plaintext lives in the encrypted blob store
-// (RT_DATA_DIR/blobs/objects/<sha256>), never in these structs or their SQLite
+// (PWNIX_DATA_DIR/blobs/objects/<sha256>), never in these structs or their SQLite
 // columns. Artifact-reference fields are the U6 retention/certification
 // contract and must keep their exact names.
 

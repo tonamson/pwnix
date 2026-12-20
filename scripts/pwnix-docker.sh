@@ -12,7 +12,7 @@ usage() {
   cat <<'USAGE'
 Pwnix — Docker helper
 
-Usage: ./scripts/rt-docker.sh <command> [args]
+Usage: ./scripts/pwnix-docker.sh <command> [args]
 
 Commands:
   build [service...]     Build images (default: rtd rtw; e.g. build rtw)
@@ -26,7 +26,7 @@ Commands:
   test [go|web|all]      Run Go/web tests in containers (default: all)
   clean [options]        Remove project containers, volumes, images, build cache
                           (host data dir ./data is always preserved; back up via
-                          scripts/rt-backup.sh)
+                          scripts/pwnix-backup.sh)
         --yes             Do not ask for confirmation
         --keep-data       Keep named volumes (dind-data, go/npm caches)
         --system          Also run `docker system prune -af --volumes` (WARNING:
@@ -37,12 +37,12 @@ Commands:
   help | -h | --help     Show this help
 
 Examples:
-  ./scripts/rt-docker.sh deploy
-  ./scripts/rt-docker.sh fresh
-  ./scripts/rt-docker.sh clean --yes
-  ./scripts/rt-docker.sh test
-  ./scripts/rt-docker.sh backup
-  ./scripts/rt-docker.sh restore backups/rt-data-20261219T080000Z.tar.gz
+  ./scripts/pwnix-docker.sh deploy
+  ./scripts/pwnix-docker.sh fresh
+  ./scripts/pwnix-docker.sh clean --yes
+  ./scripts/pwnix-docker.sh test
+  ./scripts/pwnix-docker.sh backup
+  ./scripts/pwnix-docker.sh restore backups/pwnix-data-20261219T080000Z.tar.gz
 USAGE
 }
 
@@ -85,7 +85,7 @@ cmd_up() {
   echo "[rt-docker] starting dind rtd rtw..."
   compose up -d --remove-orphans --wait dind rtd rtw
   echo "[rt-docker] stack is up: http://127.0.0.1:8787/en/providers"
-  echo "[rt-docker] operator token: ./scripts/rt-docker.sh token"
+  echo "[rt-docker] operator token: ./scripts/pwnix-docker.sh token"
 }
 
 cmd_deploy() {
@@ -115,7 +115,7 @@ cmd_logs() {
 cmd_token() {
   need_docker
   if ! compose ps --status running --services | grep -qx "rtd"; then
-    echo "[rt-docker] rtd is not running; start it first with: ./scripts/rt-docker.sh up" >&2
+    echo "[rt-docker] rtd is not running; start it first with: ./scripts/pwnix-docker.sh up" >&2
     exit 1
   fi
   compose exec -T rtd cat /data/auth.token
@@ -144,12 +144,12 @@ cmd_test() {
 
 cmd_backup() {
   need_docker
-  "$ROOT/scripts/rt-backup.sh" backup "$@"
+  "$ROOT/scripts/pwnix-backup.sh" backup "$@"
 }
 
 cmd_restore() {
   need_docker
-  "$ROOT/scripts/rt-backup.sh" restore "$@"
+  "$ROOT/scripts/pwnix-backup.sh" restore "$@"
 }
 
 cmd_clean() {
@@ -174,7 +174,7 @@ cmd_clean() {
     if [ "$keep_data" -eq 0 ]; then
       echo "  - compose named volumes (dind-data, go-mod, web-node-modules, npm-cache)"
     fi
-    echo "  - host data dir (${RT_HOST_DATA_DIR:-./data}) is preserved; back it up with ./scripts/rt-backup.sh"
+    echo "  - host data dir (${PWNIX_HOST_DATA_DIR:-${RT_HOST_DATA_DIR:-./data}}) is preserved; back it up with ./scripts/pwnix-backup.sh"
     echo "  - locally built images ${COMPOSE_PROJECT_NAME}-rtd / -rtw / -gotool"
     echo "  - Docker build cache (docker builder prune -af) and dangling images"
     if [ "$system" -eq 1 ]; then

@@ -46,14 +46,14 @@ func TestLabContainerInspectJSON(t *testing.T) {
 		c, rec := setupClient(t, func(w http.ResponseWriter, r *http.Request) {
 			jsonResponse(w, http.StatusOK, `{
 				"Id":"cid-1","Name":"/rt-lab-x",
-				"Config":{"Image":"rt-lab-sliver:local","Labels":{"rt.m7.engagement":"eng-1"}},
+				"Config":{"Image":"pwnix-lab-sliver:local","Labels":{"rt.m7.engagement":"eng-1"}},
 				"State":{"Status":"running","Running":true,"ExitCode":0,"Health":{"Status":"starting"}}}`)
 		})
 		info, err := c.ContainerInspect(context.Background(), "cid-1")
 		require.NoError(t, err)
 		require.Equal(t, "cid-1", info.ID)
 		require.Equal(t, "rt-lab-x", info.Name)
-		require.Equal(t, "rt-lab-sliver:local", info.Image)
+		require.Equal(t, "pwnix-lab-sliver:local", info.Image)
 		require.Equal(t, "running", info.Status)
 		require.True(t, info.Running)
 		require.Equal(t, "starting", info.Health)

@@ -331,10 +331,10 @@ type ChainAdapter interface {
 
 - **Go libraries (pinned at execution):** `github.com/ethereum/go-ethereum` (crypto/types/keystore), `github.com/gagliardetto/solana-go`, `github.com/btcsuite/btcd` + `btcutil`, `github.com/tyler-smith/go-bip39`, `github.com/tyler-smith/go-bip32`, `github.com/mr-tron/base58`. Add exact versions with Docker `go get` after verifying Go 1.26 compatibility; record versions/checksums in the task report; never guess.
 - **Lab/verification images (lazy, pinned by digest at execution):**
-  - `rt-tools-crypto-evm:local` — Foundry (`anvil`, `cast`, `forge`), `solc`, Node 24 + Hardhat/ethers/viem for independent lab verification.
-  - `rt-tools-crypto-solana:local` — `solana-test-validator`, `solana`, `spl-token`.
-  - `rt-tools-crypto-btc:local` — `bitcoind`, `bitcoin-cli`.
-  - Optional `rt-tools-crypto-verify:local` — independent `cast`/`ethers`/`viem`/`solana`/`bitcoin-cli` only when separate verification is required.
+  - `pwnix-tools-crypto-evm:local` — Foundry (`anvil`, `cast`, `forge`), `solc`, Node 24 + Hardhat/ethers/viem for independent lab verification.
+  - `pwnix-tools-crypto-solana:local` — `solana-test-validator`, `solana`, `spl-token`.
+  - `pwnix-tools-crypto-btc:local` — `bitcoind`, `bitcoin-cli`.
+  - Optional `pwnix-tools-crypto-verify:local` — independent `cast`/`ethers`/`viem`/`solana`/`bitcoin-cli` only when separate verification is required.
 - Images are built/pulled only when the approved plan needs the chain (tiered/lazy, no preloading the whole catalog). A missing/unverified image yields `capability_unavailable` with an exact reason; the Go adapter can still use a configured RPC for inspection but cannot run the gated lab proof.
 - Compose profiles `crypto-lab` (Anvil/Hardhat/Solana/bitcoind/fixture target) and `crypto-tools` (one-shot verification helpers) are isolated on an internal network; no external egress in lab; no host mounts/Docker socket/privileged containers; resource caps; lab fixture target serves a generated test key/config and test tokens.
 - **Independent verification tools:** `cast`/`ethers`/`viem`/`solana`/`bitcoin-cli` run in a separate image/process from the Go executor and are used to cross-check tx hash/balances; their outputs are evidence artifacts, never the sole source of truth for live mainnet.
@@ -477,7 +477,7 @@ All routes require existing bearer auth, strict JSON (`DisallowUnknownFields`), 
 
 ### 15.2 Gated lab tests
 
-- `RT_CRYPTO_LAB=1` with `docker compose --profile crypto-lab` runs:
+- `PWNIX_CRYPTO_LAB=1` with `docker compose --profile crypto-lab` runs:
   - Anvil/Hardhat: deploy 3 ERC20 + native, generate wallet, write key into fixture target config, scan → inspect → plan → sweep → verify; source balances zero, destination balances equal; before/after evidence; tx hash/receipt/confirmations.
   - `solana-test-validator`: airdrop SOL, create 2 SPL mints/token accounts, fixture key, sweep/verify.
   - `bitcoind -regtest`: generate blocks, fund wallet UTXOs, fixture WIF, sweep/verify.

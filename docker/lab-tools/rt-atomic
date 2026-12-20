@@ -4,4 +4,4 @@
 # technique IDs and the pinned executor command are executed; no arbitrary
 # flags, shell fragments or input overrides are accepted.
 set -eu
-exec python3 /opt/rt-lab-tools/rt_atomic.py "$@"
+exec python3 /opt/pwnix-lab-tools/rt_atomic.py "$@"

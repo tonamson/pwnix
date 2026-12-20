@@ -14,7 +14,7 @@ func validAPTStrictManifest(schema string) Manifest {
 		Description:      "APT strict validation test manifest",
 		Pack:             "apt",
 		Class:            "active",
-		Image:            "rt-tools-apt:local",
+		Image:            "pwnix-tools-apt:local",
 		Binary:           "/bin/x",
 		ArgvPrefix:       []string{"/bin/x"},
 		InputSchema:      json.RawMessage(schema),
@@ -209,11 +209,11 @@ func TestAPTManifestAdditiveFieldValidation(t *testing.T) {
 
 func TestAPTManifestsExtendM6Baseline(t *testing.T) {
 	canonicalImages := map[string]bool{
-		"rt-tools-apt:local":     true,
-		"rt-tools-web2:local":    true,
-		"rt-tools-browser:local": true,
-		"rt-oast:local":          true,
-		"rt-data:local":          true,
+		"pwnix-tools-apt:local":     true,
+		"pwnix-tools-web2:local":    true,
+		"pwnix-tools-browser:local": true,
+		"pwnix-oast:local":          true,
+		"pwnix-data:local":          true,
 	}
 
 	manifests, err := Load()
@@ -229,13 +229,13 @@ func TestAPTManifestsExtendM6Baseline(t *testing.T) {
 			require.True(t, canonicalImages[m.Image], "manifest %s uses non-canonical M6/U2 image %q", m.Name, m.Image)
 		}
 		if strings.Contains(strings.ToLower(m.Image), "apt") {
-			require.Equal(t, "rt-tools-apt:local", m.Image, "manifest %s uses a conflicting APT image name", m.Name)
+			require.Equal(t, "pwnix-tools-apt:local", m.Image, "manifest %s uses a conflicting APT image name", m.Name)
 		}
 		if m.Pack == "apt-internal" || m.Class == "apt" {
 			aptImages[m.Image] = true
 		}
 	}
-	require.Equal(t, map[string]bool{"rt-tools-apt:local": true}, aptImages)
+	require.Equal(t, map[string]bool{"pwnix-tools-apt:local": true}, aptImages)
 
 	// Six M6 APT manifests are present: Task 5 added netexec_action (pinned
 	// 1.5.1 text-output contract) and Task 8 added winrm_powershell; evil_winrm_exec
@@ -248,7 +248,7 @@ func TestAPTManifestsExtendM6Baseline(t *testing.T) {
 		require.NoError(t, Validate(m), name)
 		require.Equal(t, "apt-internal", m.Pack)
 		require.Equal(t, "apt", m.Class)
-		require.Equal(t, "rt-tools-apt:local", m.Image)
+		require.Equal(t, "pwnix-tools-apt:local", m.Image)
 		require.NotEmpty(t, m.ActionClasses, "APT manifest %s must declare action_classes", name)
 		require.NotEmpty(t, m.License, name)
 		require.NotEmpty(t, m.LicenseNote, name)

@@ -26,7 +26,7 @@ func TestM7Phase3Phase3ManifestCoverageAndSkips(t *testing.T) {
 		require.True(t, present, "manifest %s must be present or documented in the skip list", name)
 		require.NoError(t, Validate(m), name)
 	}
-	// atomic_run is backed by the verified rt-lab-tools:local image and must
+	// atomic_run is backed by the verified pwnix-lab-tools:local image and must
 	// always be present.
 	m, ok := Get("atomic_run")
 	require.True(t, ok)
@@ -40,7 +40,7 @@ func TestM7Phase3AtomicRunManifestExact(t *testing.T) {
 
 	require.Equal(t, "phase3", m.Pack)
 	require.Equal(t, "phase3", m.Class)
-	require.Equal(t, "rt-lab-tools:local", m.Image)
+	require.Equal(t, "pwnix-lab-tools:local", m.Image)
 	require.Equal(t, "/usr/local/bin/rt-atomic", m.Binary)
 	require.Equal(t, []string{"/usr/local/bin/rt-atomic"}, m.ArgvPrefix)
 	require.Equal(t, "high", m.Risk)
@@ -73,7 +73,7 @@ func TestM7Phase3AtomicRunManifestExact(t *testing.T) {
 	require.Equal(t, phase3.AtomicTechniqueIDs(), techEnum)
 	require.ElementsMatch(t, []any{"technique_id", "target_profile"}, schemaObj["required"])
 
-	// Variant policy: linux -> lab-isolated/rt-lab-tools; windows_wine -> lab-windows/rt-lab-wine.
+	// Variant policy: linux -> lab-isolated/pwnix-lab-tools; windows_wine -> lab-windows/pwnix-lab-wine.
 	require.Len(t, m.VariantPolicy, 2)
 	linux, err := ActionPolicyForManifest(m, map[string]any{"technique_id": "T1016", "target_profile": "linux"})
 	require.NoError(t, err)
@@ -81,7 +81,7 @@ func TestM7Phase3AtomicRunManifestExact(t *testing.T) {
 	require.Equal(t, "high", linux.Risk)
 	require.Equal(t, "lab-isolated", linux.LabProfile)
 	require.Equal(t, "lab_isolated", linux.NetworkMode)
-	require.Equal(t, "rt-lab-tools:local", linux.ImageRef)
+	require.Equal(t, "pwnix-lab-tools:local", linux.ImageRef)
 	require.True(t, linux.LabOnly)
 	require.True(t, linux.RequiresApproval)
 
@@ -91,7 +91,7 @@ func TestM7Phase3AtomicRunManifestExact(t *testing.T) {
 	require.Equal(t, "high", wine.Risk)
 	require.Equal(t, "lab-windows", wine.LabProfile)
 	require.Equal(t, "lab_windows", wine.NetworkMode)
-	require.Equal(t, "rt-lab-wine:local", wine.ImageRef)
+	require.Equal(t, "pwnix-lab-wine:local", wine.ImageRef)
 	require.True(t, wine.LabOnly)
 	require.True(t, wine.RequiresApproval)
 
@@ -127,25 +127,25 @@ func TestM7Phase3OptionalManifestContracts(t *testing.T) {
 		roles                                   []string
 	}{
 		"metasploit_run": {
-			image: "rt-lab-tools:local", binary: "/usr/local/bin/rt-msf",
+			image: "pwnix-lab-tools:local", binary: "/usr/local/bin/rt-msf",
 			license: "BSD-3-Clause", licenseContains: "rapid7/metasploit-framework",
 			class: "phase3", risk: "high", approval: "exploit",
 			network: "lab_isolated", labProfile: "lab-isolated", roles: []string{"exploit"},
 		},
 		"hashcat_crack": {
-			image: "rt-lab-tools:local", binary: "/usr/local/bin/rt-hashcat",
+			image: "pwnix-lab-tools:local", binary: "/usr/local/bin/rt-hashcat",
 			license: "MIT", licenseContains: "hashcat/hashcat",
 			class: "phase3", risk: "high", approval: "exploit",
 			network: "offline", labProfile: "lab-isolated", roles: []string{"exploit"},
 		},
 		"rubeus_action": {
-			image: "rt-lab-wine:local", binary: "/usr/local/bin/rt-rubeus",
+			image: "pwnix-lab-wine:local", binary: "/usr/local/bin/rt-rubeus",
 			license: "BSD-3-Clause", licenseContains: "GhostPack/Rubeus",
 			class: "windows_native", risk: "high", approval: "credential_dump",
 			network: "lab_windows", labProfile: "lab-windows", roles: []string{"exploit"},
 		},
 		"mimikatz_action": {
-			image: "rt-lab-wine:local", binary: "/usr/local/bin/rt-mimikatz",
+			image: "pwnix-lab-wine:local", binary: "/usr/local/bin/rt-mimikatz",
 			license: "CC-BY-4.0", licenseContains: "gentilkiwi/mimikatz",
 			class: "windows_native", risk: "critical", approval: "credential_dump",
 			network: "lab_windows", labProfile: "lab-windows", roles: []string{"exploit"},
@@ -271,7 +271,7 @@ func TestM7Phase3ArgBuildersFixedArgvAndRejections(t *testing.T) {
 		require.Equal(t, []string{
 			"/usr/local/bin/rt-rubeus", "--action", "asktgt",
 			"--domain", "corp.example", "--dc", "dc01.corp.example",
-			"--credential-ref", "cred-1", "--user", "{{RT_CRED_USER}}", "--password", "{{RT_CRED_PASSWORD}}",
+			"--credential-ref", "cred-1", "--user", "{{PWNIX_CRED_USER}}", "--password", "{{PWNIX_CRED_PASSWORD}}",
 		}, argv)
 		argv, err = buildRubeusArgs(m, map[string]any{
 			"action": "asreproast", "domain": "corp.example", "dc": "dc01.corp.example",
@@ -353,11 +353,11 @@ func mapKeysAny(m map[string]any) []string {
 
 func TestM7Phase3MetasploitManifestExact(t *testing.T) {
 	m, ok := Get("metasploit_run")
-	require.True(t, ok, "metasploit_run manifest must be present when rt-lab-tools:local is verified")
+	require.True(t, ok, "metasploit_run manifest must be present when pwnix-lab-tools:local is verified")
 	require.NoError(t, Validate(m))
 	require.Equal(t, "phase3", m.Pack)
 	require.Equal(t, "phase3", m.Class)
-	require.Equal(t, "rt-lab-tools:local", m.Image)
+	require.Equal(t, "pwnix-lab-tools:local", m.Image)
 	require.Equal(t, "/usr/local/bin/rt-msf", m.Binary)
 	require.Equal(t, []string{"/usr/local/bin/rt-msf"}, m.ArgvPrefix)
 	require.Equal(t, "high", m.Risk)
@@ -398,7 +398,7 @@ func TestM7Phase3MetasploitManifestExact(t *testing.T) {
 	require.Equal(t, "high", effective.Risk)
 	require.Equal(t, "lab-isolated", effective.LabProfile)
 	require.Equal(t, "lab_isolated", effective.NetworkMode)
-	require.Equal(t, "rt-lab-tools:local", effective.ImageRef)
+	require.Equal(t, "pwnix-lab-tools:local", effective.ImageRef)
 	require.True(t, effective.RequiresApproval)
 
 	argv, err := m.BuildArgs(json.RawMessage(`{"module_id":"auxiliary/scanner/http/http_version","target":"10.0.0.5","options":{"RPORT":8080,"SSL":true,"VERBOSE":false},"timeout_s":60}`))

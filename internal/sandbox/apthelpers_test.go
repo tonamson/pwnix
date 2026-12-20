@@ -27,13 +27,13 @@ var aptHelperRepoFiles = map[string]string{
 
 func TestAPTHelperFilesMatchEmbeddedAndPinnedImage(t *testing.T) {
 	spec, ok := LookupToolImage(aptToolsImageRef)
-	require.True(t, ok, "canonical rt-tools-apt:local must be registered")
+	require.True(t, ok, "canonical pwnix-tools-apt:local must be registered")
 
 	repoDockerfile := readRepoFile(t, "docker", "apt-tools.Dockerfile")
 	require.Equal(t, repoDockerfile, aptToolsDockerfile)
 	require.Equal(t, repoDockerfile, spec.Dockerfile)
 	require.Equal(t, aptToolsImageRef, spec.ImageRef)
-	require.Equal(t, "rt-tools-apt:local", spec.ImageRef)
+	require.Equal(t, "pwnix-tools-apt:local", spec.ImageRef)
 	require.Equal(t, aptToolsBaseImageRef, spec.BaseImageRef)
 
 	// Every helper repository file must be byte-identical to its embedded
@@ -189,9 +189,9 @@ func TestAPTHelperFilesMatchEmbeddedAndPinnedImage(t *testing.T) {
 }
 
 func TestEnsureToolImageRoutesAPTImage(t *testing.T) {
-	spec, ok := LookupToolImage("rt-tools-apt:local")
+	spec, ok := LookupToolImage("pwnix-tools-apt:local")
 	require.True(t, ok)
-	require.Equal(t, "rt-tools-apt:local", spec.ImageRef)
+	require.Equal(t, "pwnix-tools-apt:local", spec.ImageRef)
 	require.Contains(t, spec.Dockerfile, "rt-winrm-ps.py")
 	require.Contains(t, spec.Dockerfile, "rt-impacket-smbclient-ls.py")
 	require.Contains(t, spec.Dockerfile, "rt-kerbrute-run.sh")
@@ -205,11 +205,11 @@ func TestEnsureToolImageRoutesAPTImage(t *testing.T) {
 	fe := newFakeEngine(t)
 	fe.markImage(aptToolsBaseImageRef)
 	m := NewManager(fe.client(t), t.TempDir())
-	require.NoError(t, m.EnsureToolImage(context.Background(), "rt-tools-apt:local"))
-	require.True(t, fe.imagePresent("rt-tools-apt:local"))
+	require.NoError(t, m.EnsureToolImage(context.Background(), "pwnix-tools-apt:local"))
+	require.True(t, fe.imagePresent("pwnix-tools-apt:local"))
 	builds := fe.buildCalls()
 	require.Len(t, builds, 1)
-	require.Equal(t, "rt-tools-apt:local", builds[0].Tag)
+	require.Equal(t, "pwnix-tools-apt:local", builds[0].Tag)
 	entries := tarEntriesMap(t, builds[0].Tar)
 	for name := range aptHelperRepoFiles {
 		require.Contains(t, entries, name)
@@ -218,24 +218,24 @@ func TestEnsureToolImageRoutesAPTImage(t *testing.T) {
 	}
 
 	// Cached image: no second lazy build.
-	require.NoError(t, m.EnsureToolImage(context.Background(), "rt-tools-apt:local"))
+	require.NoError(t, m.EnsureToolImage(context.Background(), "pwnix-tools-apt:local"))
 	require.Len(t, fe.buildCalls(), 1)
 
 	// Unknown image still fails closed with no lazy builder.
-	err := m.EnsureToolImage(context.Background(), "rt-tools-apt-other:local")
+	err := m.EnsureToolImage(context.Background(), "pwnix-tools-apt-other:local")
 	require.Error(t, err)
 	require.Contains(t, strings.ToLower(err.Error()), "no lazy builder")
 }
 
 // TestAPTToolImagesBuildLive is the U2 gated real-dind build and helper smoke.
-// It is skipped unless RT_APT_IMAGE_LIVE=1; it never fakes a pin or success.
+// It is skipped unless PWNIX_APT_IMAGE_LIVE=1; it never fakes a pin or success.
 // It builds a unique temporary tag from the current embedded context so the
-// shared canonical rt-tools-apt:local tag is never removed or disturbed.
+// shared canonical pwnix-tools-apt:local tag is never removed or disturbed.
 func TestAPTToolImagesBuildLive(t *testing.T) {
-	if os.Getenv("RT_APT_IMAGE_LIVE") != "1" {
-		t.Skip("SKIP: RT_APT_IMAGE_LIVE not set; real dind APT image build not requested")
+	if os.Getenv("PWNIX_APT_IMAGE_LIVE") != "1" {
+		t.Skip("SKIP: PWNIX_APT_IMAGE_LIVE not set; real dind APT image build not requested")
 	}
-	host := strings.TrimSpace(os.Getenv("RT_DIND_HOST"))
+	host := strings.TrimSpace(os.Getenv("PWNIX_DIND_HOST"))
 	if host == "" {
 		host = strings.TrimSpace(os.Getenv("DOCKER_HOST"))
 	}
@@ -248,9 +248,9 @@ func TestAPTToolImagesBuildLive(t *testing.T) {
 	defer cancel()
 	require.NoError(t, client.Ping(ctx))
 
-	spec, ok := LookupToolImage("rt-tools-apt:local")
+	spec, ok := LookupToolImage("pwnix-tools-apt:local")
 	require.True(t, ok)
-	tempRef := fmt.Sprintf("rt-tools-apt-live-%d:local", time.Now().UnixNano())
+	tempRef := fmt.Sprintf("pwnix-tools-apt-live-%d:local", time.Now().UnixNano())
 	tempSpec := spec
 	tempSpec.ImageRef = tempRef
 	m := NewManager(client, t.TempDir())
@@ -375,7 +375,7 @@ printf 'VERSION pywinrm: '; python3 -c 'import winrm; print(winrm.__version__)'
 echo apt-live-build-smoke-ok`, paths)
 
 	pids := int64(256)
-	name := fmt.Sprintf("rt-tools-apt-live-%d", time.Now().UnixNano())
+	name := fmt.Sprintf("pwnix-tools-apt-live-%d", time.Now().UnixNano())
 	id, err := client.ContainerCreate(ctx, name, dind.ContainerSpec{
 		Image:          tempRef,
 		Cmd:            []string{"/bin/sh", "-c", smoke},

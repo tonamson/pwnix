@@ -11,25 +11,25 @@ import (
 func TestCredentialRequirementsHashOnlyAndPasswordOnly(t *testing.T) {
 	err := checkCredentialRequirements(
 		CredentialMaterial{User: "alice", Domain: "CORP", NTHash: "31d6cfe0d16ae931b73c59d7e0c089c0"},
-		[]string{"tool", "{{RT_CRED_PASSWORD}}"},
+		[]string{"tool", "{{PWNIX_CRED_PASSWORD}}"},
 	)
 	require.ErrorIs(t, err, ErrCredentialUnavailable)
 	require.Equal(t, "password_required_for_hash_only", credentialUnavailableReason(err))
 
 	err = checkCredentialRequirements(
 		CredentialMaterial{User: "alice", Domain: "CORP", Password: "Sup3rSecret!"},
-		[]string{"tool", "{{RT_CRED_NTHASH}}"},
+		[]string{"tool", "{{PWNIX_CRED_NTHASH}}"},
 	)
 	require.ErrorIs(t, err, ErrCredentialUnavailable)
 	require.Equal(t, "nthash_required_for_password_only", credentialUnavailableReason(err))
 
 	require.NoError(t, checkCredentialRequirements(
 		CredentialMaterial{User: "alice", Domain: "CORP", NTHash: "31d6cfe0d16ae931b73c59d7e0c089c0"},
-		[]string{"tool", "{{RT_CRED_NTHASH}}"},
+		[]string{"tool", "{{PWNIX_CRED_NTHASH}}"},
 	))
 	require.NoError(t, checkCredentialRequirements(
 		CredentialMaterial{User: "alice", Domain: "CORP", Password: "Sup3rSecret!"},
-		[]string{"tool", "{{RT_CRED_PASSWORD}}"},
+		[]string{"tool", "{{PWNIX_CRED_PASSWORD}}"},
 	))
 }
 

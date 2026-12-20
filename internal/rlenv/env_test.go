@@ -258,7 +258,7 @@ func (h *harness) seedCleanupDone(runID, id string, at time.Time) {
 		RunID:           runID,
 		NodeID:          "node-cleanup",
 		ServiceName:     "lab-web",
-		ImageRef:        "rt-lab-tools:local",
+		ImageRef:        "pwnix-lab-tools:local",
 		Status:          domain.LabServiceStatusCleaned,
 		Health:          domain.LabServiceHealthUnknown,
 		CleanupState:    domain.LabServiceCleanupStateDone,

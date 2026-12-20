@@ -53,7 +53,7 @@ The harness already owns most offensive primitives. M9 is a *composition and val
 - **`stage_data` internal tool** (control plane, no network): bounded staging/archive of existing artifacts (`T1074`, `T1560`).
   - Inputs: 1–64 artifact IDs, format `tar.gz` or `zip`, optional `max_total_bytes` default 8 MiB and hard max 32 MiB, 256 entries max.
   - Deterministic archive (sorted entry names, zeroed timestamps), per-entry SHA-256 manifest, and `vault.Redactor.RedactBytes` applied to **every** archive entry (text and binary alike; a binary fixture containing a sentinel secret proves redaction), output artifact `generated` with provenance, event `data_staged`.
-- **Screenshot evidence (T1113) extends M6 `gowitness_scan` in place** (browser evidence): when the canonical optional image `rt-tools-browser:local` (M6 Task 7) is verified, M9 adds `T1113` to the existing `gowitness_scan` manifest and hardens its existing file parser with a PNG magic check, image decode with maximum 4096×4096 dimensions, metadata-stripping re-encode, and a 4 MiB cap. M9 creates **no second manifest and no second image registration** for the same binary. If the image is skipped, M6 already ships no manifest; M9 writes a `browser_screenshot` capability skip record and a capability test asserts no M9 manifest exists.
+- **Screenshot evidence (T1113) extends M6 `gowitness_scan` in place** (browser evidence): when the canonical optional image `pwnix-tools-browser:local` (M6 Task 7) is verified, M9 adds `T1113` to the existing `gowitness_scan` manifest and hardens its existing file parser with a PNG magic check, image decode with maximum 4096×4096 dimensions, metadata-stripping re-encode, and a 4 MiB cap. M9 creates **no second manifest and no second image registration** for the same binary. If the image is skipped, M6 already ships no manifest; M9 writes a `browser_screenshot` capability skip record and a capability test asserts no M9 manifest exists.
 - **Windows-VM screenshots** are **deferred** with a documented reason: the assigned-target session contract has no screen-capture operation. M9 does not invent one.
 - **Clipboard / Input Capture** (`T1115`, `T1056.001`) are **deferred**: they require an interactive desktop and a pinned capture agent; keylogging is invasive without adding detection value. No tool, no manifest, documented skip.
 - **Email / SharePoint / OneDrive collection** (`T1114`, `T1213`) is **deferred**: the repository has no M365/Entra pack or scope (M8 explicitly lists it as a non-goal). If such a pack lands later, collection extends `session_collect`/intel providers rather than adding a parallel subsystem.
@@ -65,7 +65,7 @@ The harness already owns most offensive primitives. M9 is a *composition and val
   - Caps: default 64 KiB, max 1 MiB (HTTP/C2), max 64 KiB for DNS; TTL default 30 minutes, max 120 minutes.
   - Optional DNS plan: precomputed base32 labels (each ≤63 characters, total ≤64 KiB) so the sender only issues exact labels.
   - Stores the payload artifact and a manifest artifact `{marker, sha256, bytes, channel_plans, expires_at}`; event `exfil_staged`. Staging is local: class `internal`, approval class `collection`, `requires_approval:false`; the send is the step-up.
-- **`exfil_send` manifest** (`rt-tools-exfil:local`, fixed `rt-exfil` argv):
+- **`exfil_send` manifest** (`pwnix-tools-exfil:local`, fixed `rt-exfil` argv):
   - Destinations are a closed code-level allowlist, never agent-supplied URLs/hosts: `oast-http` (U5 OAST HTTP endpoint), `oast-dns` (U5 OAST correlation DNS), `target-smb` (the assigned target's SMB service), and `target-c2` handled by `exfil_c2_send`. Each target destination must exist in the assigned-target descriptor with an explicit in-scope port.
   - `staged_artifact_id` is bound to the canary-only invariant before approval or sandbox: the referenced artifact must carry provenance `tool:"exfil_stage"`, its payload marker must match `RT-CANARY-...`, its manifest artifact must exist with matching SHA-256/size/`expires_at`, and the requested `destination_id` must be one of the manifest's channel plans for the requested action. Anything else (including a collection/staging artifact) is rejected with `ErrStagedArtifactInvalid`.
   - Techniques: `T1048` (alternative protocol over DNS/SMB), `T1567` (harness-controlled mock HTTP web service only), `T1030` (size caps), `T1029` (bounded `repeat` 1–3 with `interval_s` 0–60, total wall clock ≤120 seconds).
@@ -74,7 +74,7 @@ The harness already owns most offensive primitives. M9 is a *composition and val
   - Cleanup: SMB uploaded file removed through a fixed scoped command and verified; staged artifacts expire by retention; OAST session lifecycle is U5's; C2 uploads are removed by `exfil_c2_send` cleanup. SMB and C2 actions, which mutate target state, each register a `cleanup_actions` row and attestation; HTTP/DNS actions record the U5 OAST session lifecycle and staged-artifact TTL in their result instead of a second cleanup row.
 - **`exfil_c2_send` internal tool**: uploads the staged canary through an existing U3 C2 session (`file_upload`) assigned to the target, approval class `exfiltration`, max 1 MiB, fixed remote path allowlist, canary binding as above, cleanup + attestation, `T1041`.
 - **Explicitly excluded**: physical exfiltration (`T1052`, `T1052.001`), any real third-party service (Dropbox, Pastebin, GitHub, Telegram, webhooks outside the harness), and any real user/target data. The only data is synthetic canaries.
-- Tests use fake HTTP/DNS/SMB/C2 listeners; env-gated live checks run only with `RT_M9_TARGET_SMOKE=1` and an assigned target, and record truthful skips. No fake success.
+- Tests use fake HTTP/DNS/SMB/C2 listeners; env-gated live checks run only with `PWNIX_M9_TARGET_SMOKE=1` and an assigned target, and record truthful skips. No fake success.
 
 ### 2.4 Stealth / Defense impairment (TA0005 / TA0112) — assigned target only
 
@@ -96,7 +96,7 @@ The harness already owns most offensive primitives. M9 is a *composition and val
 
 ### 2.5 Purple-team detection validation
 
-- **Sigma ingestion** into the existing U2 `kb_detection_rules` table + `kb_detection_rules_fts` through the U2 offline pack path (`curator.OfflinePackStore.IngestPack`, invoked by `cmd/rtsigmafetch --ingest`). No new table, no migration, and M9 writes no `RT_KB_PACKS_DIR`.
+- **Sigma ingestion** into the existing U2 `kb_detection_rules` table + `kb_detection_rules_fts` through the U2 offline pack path (`curator.OfflinePackStore.IngestPack`, invoked by `cmd/rtsigmafetch --ingest`). No new table, no migration, and M9 writes no `PWNIX_KB_PACKS_DIR`.
   - Source: pinned `SigmaHQ/sigma` archive (commit + SHA-256 verified at execution), curated allowlist of Windows/Linux/network rules whose logsource maps to M9 telemetry.
   - Strict YAML parse (≤256 KiB/rule), ATT&CK tag mapping from `attack.tXXXX[.YYY]`, required title/id/level/logsource/detection.
   - U2 pack provenance `{source:"sigmahq", source_url, source_version:<commit>, fetched_at}` (the exact envelope fields), license copied verbatim from the pinned upstream LICENSE (expected DRL-1.1 for rules; verified, never guessed), trust `untrusted`; per-rule path/SHA-256 are recorded in the M9 ingest-manifest JSON file because the U2 strict envelope has no per-rule provenance field.
@@ -112,7 +112,7 @@ The harness already owns most offensive primitives. M9 is a *composition and val
 - **Coverage runner**: executes a curated technique list through an M9 assigned-target atomic adapter over U3 `emulation.Catalog` and the target's WinRM/session (not the lab-gated `emulation.Runner`), collects telemetry, loads Sigma rules by technique from the U2 KB, matches, and produces:
   - a coverage report artifact (Markdown + JSON): per technique `detected|missed|no_rule|not_executed|unsupported_rule`, matching rule IDs, telemetry sources, executed test IDs, skip reasons;
   - an ATT&CK Navigator layer produced by reusing U4 `report.BuildAttackNavigatorLayer` over a `report.Document` populated only with executed techniques (detected score 100, missed score 50 following U4's existing verified/partial mapping, unexecuted absent).
-- No fake detections: a technique is `detected` only when a real Sigma rule matches a real collected telemetry event. Deterministic fixtures prove positive and negative cases. Env-gated live runs (`RT_M9_TARGET_PURPLE=1`) record actual results or a truthful skip.
+- No fake detections: a technique is `detected` only when a real Sigma rule matches a real collected telemetry event. Deterministic fixtures prove positive and negative cases. Env-gated live runs (`PWNIX_M9_TARGET_PURPLE=1`) record actual results or a truthful skip.
 
 ### 2.6 Impact simulation (TA0040) — non-destructive by default
 
@@ -168,10 +168,10 @@ No local lab services, no fake-domain DNS deployment, no external parties. Each 
 | Assigned-target resolution | U1/M2 | `scope.Matcher`, `EngagementPolicy.AssignedTargetsJSON` (additive JSON, no migration), `vault.Service` (`credential_ref`), `domain` validation |
 | Collection from sessions | U1 | `sessions`/`session_actions` store + session job pipeline (`file_download`), `approval.Service`, `vault.Redactor`, `loot_items`, `artifacts` |
 | Staging/archive | M6/M2 | `artifacts.Store`, M6 archive helpers (`internal/sandbox/archive.go`); M6 only builds single-file tar, so M9's multi-entry deterministic archive is new but reuses its header/uid-gid conventions |
-| Screenshot evidence | M6/M8 | Extends the existing M6 `gowitness_scan` manifest and `gowitness-files` parser in place (`rt-tools-browser:local` optional image, `T1113`, PNG validation/re-encode); no second manifest or image registration |
+| Screenshot evidence | M6/M8 | Extends the existing M6 `gowitness_scan` manifest and `gowitness-files` parser in place (`pwnix-tools-browser:local` optional image, `T1113`, PNG validation/re-encode); no second manifest or image registration |
 | Exfil HTTP/DNS | U5 | `internal/research/oast.go` OAST sessions/interactions, `oast_sessions`/`oast_interactions`, correlation domain |
 | Exfil C2 | U3 | `internal/services` Sliver profile + U1 sessions/session actions (`file_upload`) |
-| Exfil SMB | U2/M6 | Assigned target SMB service + `smbclient` from `rt-tools-apt:local` |
+| Exfil SMB | U2/M6 | Assigned target SMB service + `smbclient` from `pwnix-tools-apt:local` |
 | Defense impairment | U3/U2/U1 | `emulation.Catalog` (M9 assigned-target adapter; the lab-gated `emulation.Runner` is not called), `attack.Recorder`/`RegisterCleanupForPersistence`, `approval.Service`, `CapTracker`, cleanup orchestrator, U3 `winrm` |
 | Impact simulation | U1/U2/U3 | U1 sessions/`session_actions` (`exec`), `approval.Service` (`impact_confirmation` + `tool_invocation` kinds), `CapTracker`, `attack.Recorder`, cleanup orchestrator/`CleanupAction` |
 | Initial Access | U2/U3/U5 + assigned target | Assigned target SMTP/landing/registry/remote endpoints, U3 WinRM, U5 OAST conventions, M6 `users-small`/`passwords-small` data, U1 vault (`credential_ref`), existing approvals/caps |
@@ -288,14 +288,14 @@ Explicitly out of scope for M9, with reasons:
 - Fake HTTP/DNS/SMB/C2 listeners and fake WinRM/dind/atomic runners for deterministic e2e; no real third-party network. These are test fixtures, not a deployed laboratory.
 - Security tests: no arbitrary destination, no real user data, no secret in any persisted surface, scope and fingerprint mismatch denied even with approval, approval replay/double-consume/expiry/tamper rejected, cleanup attestation, no host command; impact default-false, missing owner confirmation, Supervisor self-approval and incomplete preconditions all denied before side effects.
 - Purple-team determinism: positive and negative telemetry fixtures per curated rule; a technique is never `detected` without a matching rule+event pair.
-- Env-gated live checks against the assigned target: `RT_M9_TARGET_SMOKE=1` (collection/exfil/stealth/impact/initial access) and `RT_M9_TARGET_PURPLE=1` (coverage) print explicit skips when the assigned target or its services are absent and record actual results otherwise.
+- Env-gated live checks against the assigned target: `PWNIX_M9_TARGET_SMOKE=1` (collection/exfil/stealth/impact/initial access) and `PWNIX_M9_TARGET_PURPLE=1` (coverage) print explicit skips when the assigned target or its services are absent and record actual results otherwise.
 - Full Docker verification: `docker compose run --rm gotool go test ./... -count=1`, `go vet`, `gofmt`, `go build`, race subset, `docker compose run --rm web npm test` and `npm run build` with config restore, U6 pin verification, M8 CI script.
 - U6 hand-off re-verification: after M9 artifacts/routes/approval kind exist, re-run the U6 retention reference schema-audit, backup/restore/drill, security route and secret scans, metrics required-table checks and certification subset; record actual results or exact skip reasons in the acceptance report.
 - Docs contract test: the ATT&CK matrix in `docs/guides/attack-coverage.md` matches `attcoverage.Techniques()` exactly.
 
 ## 8. Exit criteria
 
-1. `session_collect`, `stage_data`, `exfil_stage`, `exfil_c2_send`, `defense_impairment`, `impact_simulate`, `coverage_validate`, `phishing_simulate`, `remote_access_check`, `supply_chain_simulate` exist in the shared registry with strict schemas, role policy, approval/caps integration, bounded execution and tests; `exfil_send` exists as a manifest only when its pinned image is verified (documented skip with capability tests otherwise), and screenshot evidence extends M6 `gowitness_scan` only when `rt-tools-browser:local` is verified (no second manifest).
+1. `session_collect`, `stage_data`, `exfil_stage`, `exfil_c2_send`, `defense_impairment`, `impact_simulate`, `coverage_validate`, `phishing_simulate`, `remote_access_check`, `supply_chain_simulate` exist in the shared registry with strict schemas, role policy, approval/caps integration, bounded execution and tests; `exfil_send` exists as a manifest only when its pinned image is verified (documented skip with capability tests otherwise), and screenshot evidence extends M6 `gowitness_scan` only when `pwnix-tools-browser:local` is verified (no second manifest).
 2. Assigned-target resolution is enforced for every target-facing tool: authorization record active, endpoint in scope with exact port/protocol, fingerprint pinned, credentials via `credential_ref`; no lab target mode and no direct-egress assumption.
 3. Collection paths are allowlisted and capped; artifacts carry provenance and are redacted; loot rows are created; no real user data outside an authorized engagement.
 4. Exfiltration uses synthetic canaries only, harness-controlled or assigned-target destinations only, bounded bytes/time/repeat, approval, cleanup and audit; no third-party destination is reachable by construction; staged artifact binding rejects non-canary artifacts; metrics are recorded truthfully.

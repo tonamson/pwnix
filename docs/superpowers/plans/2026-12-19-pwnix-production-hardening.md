@@ -4,7 +4,7 @@
 
 **Goal:** Add the production-operations layer missing from U6 — bootstrap/readiness, graceful lease drain, upgrade/rollback, repeatable backup/DR drills, ATEC evidence custody, key rotation, observability/SLOs, capacity/chaos drills, release/SBOM policy, offline operation, integrity verification — without duplicating U6 pinning, backup, retention or metrics schemas.
 
-**Architecture:** Reuse U6 `internal/hardening`, `internal/backup`/`cmd/rtbackup`, `internal/retention`, `internal/metrics` and their scripts. Add a thin `internal/ops` orchestration package + `cmd/rtops` CLI, a generic `internal/evidence` classification/custody package wired into U4 reports, U7 capture, `cmd/rtexport` and M11 partner flags, and production bootstrap/readiness/drain hooks in `internal/config`, `internal/api`, `internal/queue`, `internal/engine`, `cmd/rtd`, `cmd/rtw`. No new database schema unless Task 1 proves it unavoidable; ATEC uses existing `evidence`, `artifacts`, `events` and `settings`.
+**Architecture:** Reuse U6 `internal/hardening`, `internal/backup`/`cmd/rtbackup`, `internal/retention`, `internal/metrics` and their scripts. Add a thin `internal/ops` orchestration package + `cmd/rtops` CLI, a generic `internal/evidence` classification/custody package wired into U4 reports, U7 capture, `cmd/pwnixexport` and M11 partner flags, and production bootstrap/readiness/drain hooks in `internal/config`, `internal/api`, `internal/queue`, `internal/engine`, `cmd/pwnixd`, `cmd/pwnixw`. No new database schema unless Task 1 proves it unavoidable; ATEC uses existing `evidence`, `artifacts`, `events` and `settings`.
 
 **Tech Stack:** Go 1.26, chi, SQLite/WAL (modernc), goose, Docker Compose, Next.js UI, Bash, Prometheus/OpenMetrics text format.
 
@@ -24,10 +24,10 @@
 - `internal/ops/` — preflight, readiness/config checks, drills, integrity, retention verification, SLO, capacity, release/SBOM, rekey, offline validation. Thin orchestration over U6 packages; no duplicate storage.
 - `cmd/rtops/` — operator CLI (`config-check`, `preflight`, `migrate-plan`, `db-verify`, `backup-drill`, `dr-drill`, `rekey`, `slo-check`, `capacity`, `verify-integrity`, `verify-retention`, `purge-evidence`, `release-check`, `offline-bundle`).
 - `internal/evidence/` — `SecretClass`, target evidence capture/open/list/purge, encrypted envelope, provenance/custody/retention, exemption registry.
-- `internal/queue/sqlite.go`, `internal/engine/loop.go`, `cmd/rtw/main.go`, `cmd/rtd/main.go` — drain/readiness/config hooks.
+- `internal/queue/sqlite.go`, `internal/engine/loop.go`, `cmd/pwnixw/main.go`, `cmd/pwnixd/main.go` — drain/readiness/config hooks.
 - `internal/api/readiness.go`, `internal/api/evidence.go`, `internal/api/metrics.go`, `internal/api/version.go` — authenticated/readiness routes.
 - `internal/config/production.go` — deployment mode/production validation.
-- `internal/trajectory/capture.go`, `internal/report/*`, `cmd/rtexport/main.go` — ATEC exemption/report/dataset integration.
+- `internal/trajectory/capture.go`, `internal/report/*`, `cmd/pwnixexport/main.go` — ATEC exemption/report/dataset integration.
 - `scripts/rt-bootstrap.sh`, `scripts/ops-config-check.sh`, `scripts/ops-backup-drill.sh`, `scripts/ops-dr.sh`, `scripts/ops-integrity.sh`, `scripts/ops-chaos.sh`, `scripts/ops-capacity-bench.sh`, `scripts/ops-release-check.sh`, `scripts/ops-sbom.sh`, `scripts/rt-upgrade.sh`, `scripts/rt-rollback.sh`, `scripts/offline-bundle.sh`, `scripts/offline-install.sh` — operator entry points; strict mode, no operator secrets in argv/logs; target evidence goes through the evidence service.
 - `ops/prometheus/`, `ops/slo/`, `ops/budgets/`, `ops/release-policy.json` — versioned operational config.
 - `compose.yaml`, `compose.offline.yaml` — readiness/stop grace/offline overrides only.
@@ -40,7 +40,7 @@
 
 **Files:**
 - Create: `internal/ops/doc.go`, `internal/ops/contract_test.go`, `docs/superpowers/reports/${REPORT_DATE}-production-hardening-baseline.md` (computed at execution).
-- Read/record: U6 plan + actual `internal/hardening`, `internal/backup`, `cmd/rtbackup`, `internal/retention`, `internal/metrics`, `scripts/rt-backup.sh`, `scripts/verify-image-pins.sh`, `docs/guides/operator-runbook.md`; U4 `internal/report`, U7 `internal/trajectory`/`internal/knowledge`/`cmd/rtexport`, V3 campaign/report gate files, V4/V5 files if present.
+- Read/record: U6 plan + actual `internal/hardening`, `internal/backup`, `cmd/rtbackup`, `internal/retention`, `internal/metrics`, `scripts/pwnix-backup.sh`, `scripts/verify-image-pins.sh`, `docs/guides/operator-runbook.md`; U4 `internal/report`, U7 `internal/trajectory`/`internal/knowledge`/`cmd/pwnixexport`, V3 campaign/report gate files, V4/V5 files if present.
 - Modify this plan only where actual names differ; every change is listed in the baseline report.
 
 **Interfaces:**
@@ -60,9 +60,9 @@ import (
 )
 
 func TestBaselineReportCoversContracts(t *testing.T) {
-    path := os.Getenv("RT_BASELINE_REPORT")
+    path := os.Getenv("PWNIX_BASELINE_REPORT")
     if path == "" {
-        t.Fatal("RT_BASELINE_REPORT is required (docs/superpowers/reports/<date>-production-hardening-baseline.md)")
+        t.Fatal("PWNIX_BASELINE_REPORT is required (docs/superpowers/reports/<date>-production-hardening-baseline.md)")
     }
     b, err := os.ReadFile(path)
     if err != nil {
@@ -83,7 +83,7 @@ func TestBaselineReportCoversContracts(t *testing.T) {
 - [ ] **Step 2: Run it and confirm failure**
 
 ```bash
-docker compose run --rm gotool sh -c 'RT_BASELINE_REPORT=docs/superpowers/reports/$(date -u +%F)-production-hardening-baseline.md go test ./internal/ops -run TestBaselineReportCoversContracts -count=1'
+docker compose run --rm gotool sh -c 'PWNIX_BASELINE_REPORT=docs/superpowers/reports/$(date -u +%F)-production-hardening-baseline.md go test ./internal/ops -run TestBaselineReportCoversContracts -count=1'
 ```
 
 - [ ] **Step 3: Inspect the actual tree and write the baseline report**
@@ -92,7 +92,7 @@ docker compose run --rm gotool sh -c 'RT_BASELINE_REPORT=docs/superpowers/report
 ls internal/store/migrations
 rg -n 'func |type |const ' internal/backup internal/retention internal/metrics internal/hardening cmd/rtbackup 2>/dev/null
 rg -n 'Route\("/api/v1|Get\("/api/v1|Post\("/api/v1' internal/api/server.go internal/api/*.go
-rg -n 'flag\.|StringVar|BoolVar|IntVar|DurationVar' cmd/rtexport/main.go cmd/rtbackup/main.go 2>/dev/null
+rg -n 'flag\.|StringVar|BoolVar|IntVar|DurationVar' cmd/pwnixexport/main.go cmd/rtbackup/main.go 2>/dev/null
 docker compose config --services
 ```
 
@@ -101,7 +101,7 @@ Record what exists, what U6 renamed, and which task must adapt. If U6 has not la
 - [ ] **Step 4: Re-run the contract test and commit**
 
 ```bash
-docker compose run --rm gotool sh -c 'RT_BASELINE_REPORT=docs/superpowers/reports/$(date -u +%F)-production-hardening-baseline.md go test ./internal/ops -run TestBaselineReportCoversContracts -count=1'
+docker compose run --rm gotool sh -c 'PWNIX_BASELINE_REPORT=docs/superpowers/reports/$(date -u +%F)-production-hardening-baseline.md go test ./internal/ops -run TestBaselineReportCoversContracts -count=1'
 git add internal/ops/doc.go internal/ops/contract_test.go "docs/superpowers/reports/$(date -u +%F)-production-hardening-baseline.md"
 git commit -m "docs(ops): record production hardening baseline and contracts"
 ```
@@ -112,7 +112,7 @@ git commit -m "docs(ops): record production hardening baseline and contracts"
 
 **Files:**
 - Create: `internal/config/production.go`, `internal/config/production_test.go`, `internal/api/readiness.go`, `internal/api/version.go`, tests; `internal/ops/readiness.go`, `internal/ops/readiness_test.go`; `cmd/rtops/main.go` (minimal dispatch), `cmd/rtops/main_test.go`; `scripts/rt-bootstrap.sh`, `scripts/ops-config-check.sh`, `internal/ops/scripts_contract_test.go`; `internal/buildinfo/buildinfo.go` (version/commit/date).
-- Modify: `internal/config/config.go`, `cmd/rtd/main.go`, `cmd/rtw/main.go`, `internal/api/server.go`, `compose.yaml`, Dockerfiles only if buildinfo/rtops binary is needed in rtd/rtw images.
+- Modify: `internal/config/config.go`, `cmd/pwnixd/main.go`, `cmd/pwnixw/main.go`, `internal/api/server.go`, `compose.yaml`, Dockerfiles only if buildinfo/rtops binary is needed in rtd/rtw images.
 
 **Interfaces:**
 ```go
@@ -137,8 +137,8 @@ type ReadyReport struct { OK bool; Reason string; SchemaVersion int64 }
 - `GET /api/v1/health` stays liveness 200. `GET /api/v1/readyz` returns 200 `{"status":"ok"}` or 503 `{"status":"unavailable","reason":"db_unavailable|schema_mismatch|data_dir_unwritable|key_unreadable"}`; no paths/DSNs/table names.
 - `GET /api/v1/version` returns `{"version","commit","date"}` only; build via `-ldflags -X pwnix/internal/buildinfo.*`.
 - `rtw` writes `<ReadyPath>` atomically every 15s with `{worker_id, started_at, heartbeat_at, version}`; removes it on clean shutdown; compose healthcheck requires freshness (`find -mmin -2`), not mere existence.
-- `RT_DEPLOYMENT_MODE`, `RT_SINGLE_OPERATOR_ACK`, `RT_TLS_TERMINATED`, `RT_READY_PATH`, `RT_SHUTDOWN_TIMEOUT` (45s), `RT_HTTP_SHUTDOWN_TIMEOUT` (10s) validated by `config.Load`.
-- `scripts/rt-bootstrap.sh --mode production|local [--no-build] [--json]`: validates compose config, file modes/volume, calls `ops-config-check.sh`, `rt-docker.sh deploy`/`up`, waits readiness, prints URL and `./scripts/rt-docker.sh token` hint; never prints token/master key.
+- `PWNIX_DEPLOYMENT_MODE`, `PWNIX_SINGLE_OPERATOR_ACK`, `PWNIX_TLS_TERMINATED`, `PWNIX_READY_PATH`, `PWNIX_SHUTDOWN_TIMEOUT` (45s), `PWNIX_HTTP_SHUTDOWN_TIMEOUT` (10s) validated by `config.Load`.
+- `scripts/rt-bootstrap.sh --mode production|local [--no-build] [--json]`: validates compose config, file modes/volume, calls `ops-config-check.sh`, `pwnix-docker.sh deploy`/`up`, waits readiness, prints URL and `./scripts/pwnix-docker.sh token` hint; never prints token/master key.
 - `cmd/rtops config-check --mode production --json` exits 0/2/3 with sanitized checks.
 
 **Steps:**
@@ -199,7 +199,7 @@ docker compose build rtd rtw
 - [ ] **Step 6: Commit**
 
 ```bash
-git add internal/config internal/api internal/ops cmd/rtops scripts/rt-bootstrap.sh scripts/ops-config-check.sh internal/buildinfo compose.yaml cmd/rtd cmd/rtw docker
+git add internal/config internal/api internal/ops cmd/rtops scripts/rt-bootstrap.sh scripts/ops-config-check.sh internal/buildinfo compose.yaml cmd/pwnixd cmd/pwnixw docker
 git commit -m "feat(ops): add production config validation, readiness and bootstrap"
 ```
 
@@ -208,8 +208,8 @@ git commit -m "feat(ops): add production config validation, readiness and bootst
 ### Task 3: Graceful shutdown and queue-lease drain
 
 **Files:**
-- Modify: `internal/queue/queue.go`, `internal/queue/sqlite.go`, `internal/engine/loop.go`, `cmd/rtw/main.go`, `cmd/rtd/main.go`, `internal/config/config.go`, `compose.yaml`.
-- Create tests: `internal/queue/release_test.go`, `internal/engine/drain_test.go`, `cmd/rtw/shutdown_test.go`.
+- Modify: `internal/queue/queue.go`, `internal/queue/sqlite.go`, `internal/engine/loop.go`, `cmd/pwnixw/main.go`, `cmd/pwnixd/main.go`, `internal/config/config.go`, `compose.yaml`.
+- Create tests: `internal/queue/release_test.go`, `internal/engine/drain_test.go`, `cmd/pwnixw/shutdown_test.go`.
 
 **Interfaces:**
 ```go
@@ -225,7 +225,7 @@ Behavior:
 - Wait in-flight job up to `ShutdownTimeout`.
 - On timeout: cancel the job context, wait a bounded grace; if the handler returns, `Release`; if it ignores cancellation, leave the lease for expiry/reclaim and exit with a clear log — never run a second handler concurrently.
 - `Release` clears `lease_owner/lease_expires_at`, sets `queued`, preserves attempts/payload, updates `updated_at`; ownership mismatch → `ErrLeaseLost`.
-- `rtd` uses `RT_HTTP_SHUTDOWN_TIMEOUT`; SSE streams cancel; no new requests.
+- `rtd` uses `PWNIX_HTTP_SHUTDOWN_TIMEOUT`; SSE streams cancel; no new requests.
 - Compose `rtw.stop_grace_period` > shutdown timeout (e.g. `60s`).
 
 **Steps:**
@@ -250,7 +250,7 @@ func TestWorkerDrainReleasesInFlightJob(t *testing.T) {
 - [ ] **Step 2: Run failing test**
 
 ```bash
-docker compose run --rm gotool go test ./internal/queue ./internal/engine ./cmd/rtw -run 'TestRelease|TestWorkerDrain|TestShutdown' -count=1
+docker compose run --rm gotool go test ./internal/queue ./internal/engine ./cmd/pwnixw -run 'TestRelease|TestWorkerDrain|TestShutdown' -count=1
 ```
 
 - [ ] **Step 3: Implement queue release + loop drain + signal handling**
@@ -260,7 +260,7 @@ Ensure `Engine.HandleJob` accepts a cancellable context; do not mark a canceled 
 - [ ] **Step 4: Verify**
 
 ```bash
-docker compose run --rm gotool go test ./internal/queue ./internal/engine ./cmd/rtw ./cmd/rtd -count=1
+docker compose run --rm gotool go test ./internal/queue ./internal/engine ./cmd/pwnixw ./cmd/pwnixd -count=1
 docker compose build rtw rtd
 docker compose up -d --wait dind rtd rtw
 docker compose kill -s SIGTERM rtw
@@ -273,7 +273,7 @@ Confirm logs show drain, no duplicate job execution, and the worker becomes read
 - [ ] **Step 5: Commit**
 
 ```bash
-git add internal/queue internal/engine cmd/rtw cmd/rtd internal/config compose.yaml
+git add internal/queue internal/engine cmd/pwnixw cmd/pwnixd internal/config compose.yaml
 git commit -m "feat(ops): drain worker leases on graceful shutdown"
 ```
 
@@ -297,7 +297,7 @@ func PlanMigrations(ctx context.Context, db *sql.DB) (MigrationPlan, error)
 Preflight checks: config production validation; data/DB/log dirs writable; token/master key readable + mode 0600; DB integrity quick check; schema version vs embedded goose version; pending migrations; active runs/jobs; backup age; disk free; U6 pinned-image verification result if available; no lab profile markers.
 - `rtops preflight --json` exit 0/2/3.
 - `rtops migrate-plan --json` read-only; unknown/newer schema → exit 3.
-- `scripts/rt-upgrade.sh`: `preflight --require-backup-fresh` → U6 `scripts/rt-backup.sh create` with passphrase file → stop `rtw` → `rtops` migrate in one container → start/verify readiness/integrity → on failure `scripts/rt-rollback.sh`.
+- `scripts/rt-upgrade.sh`: `preflight --require-backup-fresh` → U6 `scripts/pwnix-backup.sh create` with passphrase file → stop `rtw` → `rtops` migrate in one container → start/verify readiness/integrity → on failure `scripts/rt-rollback.sh`.
 - `scripts/rt-rollback.sh`: stop services, U6 restore, start, verify DB/schema/chain/evidence, record backup hash. No down migrations.
 - Do not modify U6 backup scripts/format.
 
@@ -338,7 +338,7 @@ docker compose run --rm gotool sh -c 'go run ./cmd/rtops preflight --json'
 ./scripts/rt-upgrade.sh --help
 ./scripts/rt-rollback.sh --help
 # Disposable stack upgrade/rollback drill (no real data):
-COMPOSE_PROJECT_NAME=rt-ops-upgrade-test ./scripts/rt-docker.sh fresh
+COMPOSE_PROJECT_NAME=rt-ops-upgrade-test ./scripts/pwnix-docker.sh fresh
 COMPOSE_PROJECT_NAME=rt-ops-upgrade-test ./scripts/rt-upgrade.sh --backup-passphrase-file "$PWD/.superpowers/test-backup.pass" --confirm
 COMPOSE_PROJECT_NAME=rt-ops-upgrade-test ./scripts/rt-rollback.sh --backup-passphrase-file "$PWD/.superpowers/test-backup.pass" --confirm
 ```
@@ -413,7 +413,7 @@ Use U6 backup APIs; do not reimplement archive parsing. Add a `DrillReport` JSON
 docker compose run --rm gotool go test ./internal/ops -run 'TestBackupDrill|TestDRDrill' -count=1
 ./scripts/ops-backup-drill.sh --help
 ./scripts/ops-dr.sh --help
-COMPOSE_PROJECT_NAME=rt-ops-dr-test ./scripts/rt-docker.sh fresh
+COMPOSE_PROJECT_NAME=rt-ops-dr-test ./scripts/pwnix-docker.sh fresh
 COMPOSE_PROJECT_NAME=rt-ops-dr-test ./scripts/ops-backup-drill.sh --passphrase-file "$PWD/.superpowers/test-backup.pass" --confirm
 COMPOSE_PROJECT_NAME=rt-ops-dr-test ./scripts/ops-dr.sh --passphrase-file "$PWD/.superpowers/test-backup.pass" --confirm
 ```
@@ -431,7 +431,7 @@ git commit -m "feat(ops): add backup restore and disaster recovery drills"
 
 **Files:**
 - Create: `internal/domain/evidence_class.go`, `internal/evidence/class.go`, `capture.go`, `vault.go`, `exempt.go`, `retention.go`, `service.go`, tests; `internal/store/evidence.go` (no migration; uses existing `evidence`/`artifacts`/`events`/`settings`); `internal/api/evidence.go`, tests; `web/app/[locale]/evidence/page.tsx`, `web/components/EvidenceViewer.tsx`, `web/lib/api.ts` types, EN/VI messages, tests; `docs/guides/evidence-custody.md`.
-- Modify: `internal/trajectory/capture.go` and `sanitize` to accept an exemptor; `internal/knowledge/service.go` to apply the same exemptor before FTS indexing; U4 `internal/report/*` to accept target evidence/exemptor and include proof; `cmd/rtexport/main.go` add `-include-target-evidence`; `cmd/rtd/main.go`/`cmd/rtw/main.go` wiring; `internal/notify`/U8 check no raw values; `artifacts.Store` add explicit purge after retention (coordinate with U6/M11).
+- Modify: `internal/trajectory/capture.go` and `sanitize` to accept an exemptor; `internal/knowledge/service.go` to apply the same exemptor before FTS indexing; U4 `internal/report/*` to accept target evidence/exemptor and include proof; `cmd/pwnixexport/main.go` add `-include-target-evidence`; `cmd/pwnixd/main.go`/`cmd/pwnixw/main.go` wiring; `internal/notify`/U8 check no raw values; `artifacts.Store` add explicit purge after retention (coordinate with U6/M11).
 - M11 hand-off: M11 `FlagExemptor` must implement/reuse this contract; no second exemption/storage type.
 
 **Interfaces:**
@@ -522,7 +522,7 @@ func TestRedactExceptPreservesTargetEvidenceButNotOperator(t *testing.T) {
 - [ ] **Step 2: Run failing tests**
 
 ```bash
-docker compose run --rm gotool go test ./internal/evidence ./internal/trajectory ./internal/report ./cmd/rtexport ./internal/api -run 'TestCapture|TestOperatorSecret|TestRedactExcept|TestEvidence|TestReportTargetEvidence|TestExportTargetEvidence' -count=1
+docker compose run --rm gotool go test ./internal/evidence ./internal/trajectory ./internal/report ./cmd/pwnixexport ./internal/api -run 'TestCapture|TestOperatorSecret|TestRedactExcept|TestEvidence|TestReportTargetEvidence|TestExportTargetEvidence' -count=1
 ```
 
 - [ ] **Step 3: Implement domain/store/capture/exemption**
@@ -544,7 +544,7 @@ Implement authenticated routes + audit; add EN/VI strings and a viewer with expl
 - [ ] **Step 6: Verify per-class scans**
 
 ```bash
-docker compose run --rm gotool go test ./internal/evidence ./internal/store ./internal/trajectory ./internal/knowledge ./internal/report ./cmd/rtexport ./internal/api ./internal/ops -count=1
+docker compose run --rm gotool go test ./internal/evidence ./internal/store ./internal/trajectory ./internal/knowledge ./internal/report ./cmd/pwnixexport ./internal/api ./internal/ops -count=1
 docker compose run --rm gotool go test ./internal/ops -run TestEvidenceBoundary -count=1
 docker compose run --rm web npm test
 docker compose run --rm web npm run build
@@ -558,7 +558,7 @@ operator sentinels absent everywhere; target sentinel present in decrypted artif
 - [ ] **Step 7: Commit**
 
 ```bash
-git add internal/domain/evidence_class.go internal/evidence internal/store/evidence.go internal/api/evidence.go internal/api/server.go internal/trajectory internal/knowledge internal/report cmd/rtexport cmd/rtd cmd/rtw internal/notify web/app web/components web/lib web/messages docs/guides/evidence-custody.md
+git add internal/domain/evidence_class.go internal/evidence internal/store/evidence.go internal/api/evidence.go internal/api/server.go internal/trajectory internal/knowledge internal/report cmd/pwnixexport cmd/pwnixd cmd/pwnixw internal/notify web/app web/components web/lib web/messages docs/guides/evidence-custody.md
 git commit -m "feat(ops): add authorized target evidence capture and custody"
 ```
 
@@ -568,7 +568,7 @@ git commit -m "feat(ops): add authorized target evidence capture and custody"
 
 **Files:**
 - Create: `internal/ops/rekey.go`, `internal/ops/sealed_registry.go`, tests; `cmd/rtops/rekey.go`; `scripts/rt-rotate-keys.sh`; extend `docs/guides/evidence-custody.md`/U6 secrets rotation docs.
-- Modify: `cmd/rtops/main.go`, `scripts/rt-docker.sh` only if linking token rotation (reuse U6).
+- Modify: `cmd/rtops/main.go`, `scripts/pwnix-docker.sh` only if linking token rotation (reuse U6).
 
 **Interfaces:**
 ```go
@@ -583,7 +583,7 @@ func Rekey(ctx context.Context, opts RekeyOptions) (RekeyReport, error)
 - Registry must enumerate every master-key-sealed column and blob store; if any sealed-looking column/blob is unregistered, fail closed. Task 1 records the actual list (providers, intel, cloud credentials, vault, Telegram, partner/Tor if present, ATEC evidence, U7 blobs/dataset manifests).
 - Rekey only with services stopped; fresh U6 backup first; decrypt old → encrypt new; write temp, verify, atomic replace; re-encrypt evidence artifacts (new ciphertext artifact, update evidence row artifact/hash metadata, delete old only after verify) and U7 blobs; update `master.key` 0600; audit; restore drill with new key.
 - Any failure: restore backup/old key, no mixed-key state. `DryRun` reports counts only.
-- Token rotation remains U6 `rt-docker.sh rotate-token`; script verifies old token 401/new token 200. Backup passphrase rotation creates a new archive + restore verify; old archive retention explicit.
+- Token rotation remains U6 `pwnix-docker.sh rotate-token`; script verifies old token 401/new token 200. Backup passphrase rotation creates a new archive + restore verify; old archive retention explicit.
 
 **Steps:**
 - [ ] **Step 1: Failing tests**
@@ -616,9 +616,9 @@ No values in logs/errors. Use temp files and fsync/rename. Verify every register
 ```bash
 docker compose run --rm gotool go test ./internal/ops -count=1
 ./scripts/rt-rotate-keys.sh --help
-COMPOSE_PROJECT_NAME=rt-ops-rekey-test ./scripts/rt-docker.sh fresh
+COMPOSE_PROJECT_NAME=rt-ops-rekey-test ./scripts/pwnix-docker.sh fresh
 COMPOSE_PROJECT_NAME=rt-ops-rekey-test ./scripts/rt-rotate-keys.sh --master-key --confirm
-COMPOSE_PROJECT_NAME=rt-ops-rekey-test ./scripts/rt-docker.sh up
+COMPOSE_PROJECT_NAME=rt-ops-rekey-test ./scripts/pwnix-docker.sh up
 ```
 
 - [ ] **Step 5: Commit**
@@ -882,8 +882,8 @@ git commit -m "feat(ops): add sbom and release readiness policy"
 **Interfaces:**
 - `offline-bundle.sh --out PATH [--version V]`: verify U6 pins, build/save production + dind + all pinned tool images, copy compose/docs/SBOM/checksums, write `bundle-manifest.json` (images/digests/tags, version/commit, files/SHA256); exclude master key/passphrase/secrets.
 - `offline-install.sh --bundle PATH --confirm`: verify checksums/manifest, `docker load` host images, load tool images into dind, start `docker compose -f compose.yaml -f compose.offline.yaml up -d --no-build --wait dind rtd rtw`, verify pins/readiness/integrity.
-- `compose.offline.yaml` overrides rtd/rtw images (`rt-research-rtd:${RT_VERSION}`, `rt-research-rtw:${RT_VERSION}`) and keeps loopback/security settings; validate with `docker compose config`.
-- Deployment boundary: single operator, no RBAC/MFA/tenant isolation; `RT_DEPLOYMENT_MODE=production` + `RT_SINGLE_OPERATOR_ACK=1`; unsupported multi-operator is explicit.
+- `compose.offline.yaml` overrides rtd/rtw images (`rt-research-rtd:${PWNIX_VERSION}`, `rt-research-rtw:${PWNIX_VERSION}`) and keeps loopback/security settings; validate with `docker compose config`.
+- Deployment boundary: single operator, no RBAC/MFA/tenant isolation; `PWNIX_DEPLOYMENT_MODE=production` + `PWNIX_SINGLE_OPERATOR_ACK=1`; unsupported multi-operator is explicit.
 - Disclosure: private channel, scope, safe harbor, response targets; not a fake bounty program.
 - Offline limits: no CVE feed, package downloads, external LLM, OAST/Internet egress; UI/readiness shows degraded/disabled truthfully; document which checks skip.
 
@@ -924,7 +924,7 @@ docker compose -f compose.yaml -f compose.offline.yaml config >/dev/null
 ./scripts/offline-bundle.sh --help
 ./scripts/offline-install.sh --help
 # Disposable bundle smoke (may be large; record skip if disk insufficient):
-COMPOSE_PROJECT_NAME=rt-ops-offline-test RT_VERSION=test ./scripts/offline-bundle.sh --out .superpowers/offline-bundle-test
+COMPOSE_PROJECT_NAME=rt-ops-offline-test PWNIX_VERSION=test ./scripts/offline-bundle.sh --out .superpowers/offline-bundle-test
 ```
 
 - [ ] **Step 5: Commit**
@@ -940,7 +940,7 @@ git commit -m "feat(ops): add incident disclosure boundaries and offline operati
 
 **Files:**
 - Create: `internal/ops/integrity.go`, `retention_verify.go`, tests; `cmd/rtops/integrity.go`; `internal/engine/integrity_job.go`, tests; `scripts/ops-integrity.sh`; extend `docs/guides/production-readiness.md`.
-- Modify: `internal/config/config.go` (`RT_INTEGRITY_TICK_SECONDS`, default 86400; 0 disables), `cmd/rtw/main.go` scheduler wiring, `cmd/rtops/main.go`, `internal/ops/scripts_contract_test.go`.
+- Modify: `internal/config/config.go` (`PWNIX_INTEGRITY_TICK_SECONDS`, default 86400; 0 disables), `cmd/pwnixw/main.go` scheduler wiring, `cmd/rtops/main.go`, `internal/ops/scripts_contract_test.go`.
 
 **Interfaces:**
 ```go
@@ -956,7 +956,7 @@ func VerifyRetention(ctx context.Context, opts RetentionVerifyOptions) (Retentio
 func PurgeEvidence(ctx context.Context, opts PurgeOptions) (PurgeReport, error)
 ```
 - Integrity: `PRAGMA integrity_check`, `foreign_key_check`, schema version, required tables, event chain, sampled or full artifact/blob hashes (bounded/cap; report truncation), ATEC decrypt + plaintext hash, dataset/backup manifest hashes, retention references.
-- Scheduled job kind `integrity_check` (no new table): coalesced, writes events/metrics, alerts on failure; never deletes data. `RT_INTEGRITY_TICK_SECONDS=0` disables.
+- Scheduled job kind `integrity_check` (no new table): coalesced, writes events/metrics, alerts on failure; never deletes data. `PWNIX_INTEGRITY_TICK_SECONDS=0` disables.
 - `verify-retention`: U6 retention dry-run + assert every cited evidence/artifact/audit/channel/dataset is preserved; report unsafe deletion candidates.
 - `purge-evidence`: only target evidence, after retention/legal hold release, approval/audit; deletes artifact, marks custody `purged`, keeps hash/audit; operator secrets never touched.
 - Script `ops-integrity.sh` runs CLI, writes JSON evidence, exit nonzero on failure.
@@ -1003,7 +1003,7 @@ docker compose run --rm gotool sh -c 'go run ./cmd/rtops verify-integrity --json
 - [ ] **Step 5: Commit**
 
 ```bash
-git add internal/ops cmd/rtops internal/engine internal/config cmd/rtw scripts/ops-integrity.sh docs/guides/production-readiness.md
+git add internal/ops cmd/rtops internal/engine internal/config cmd/pwnixw scripts/ops-integrity.sh docs/guides/production-readiness.md
 git commit -m "feat(ops): add integrity audit and retention verification"
 ```
 

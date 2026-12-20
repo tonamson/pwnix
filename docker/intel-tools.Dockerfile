@@ -17,7 +17,7 @@ ARG OSV_SCANNER_VERSION=2.8.0
 ARG TRIVY_VERSION=0.77.0
 ARG VULNX_VERSION=2.1.2
 
-LABEL org.opencontainers.image.title="rt-intel-tools" \
+LABEL org.opencontainers.image.title="pwnix-intel-tools" \
       org.opencontainers.image.description="Pinned CVE intelligence CLI tools (osv-scanner, trivy, vulnx)" \
       org.opencontainers.image.version="osv-scanner=${OSV_SCANNER_VERSION},trivy=${TRIVY_VERSION},vulnx=${VULNX_VERSION}" \
       org.opencontainers.image.licenses="Apache-2.0,MIT" \

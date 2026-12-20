@@ -3,7 +3,7 @@
 # exact commits whose downloaded tarballs are SHA-256 verified at build time.
 #
 # Sources and licenses (both MIT, upstream LICENSE files copied into the
-# image at /opt/rt-data/licenses):
+# image at /opt/pwnix-data/licenses):
 #   - SecLists (https://github.com/danielmiessler/SecLists)
 #     commit 5f007371eecc99c4a2c335b806f78cf5fc03cf57
 #     curated bounded subsets:
@@ -21,11 +21,11 @@
 #     source_commit/license + bounded headings/snippets).
 #
 # Total dataset files are <=25 MiB, all exported paths are under
-# /opt/rt-data/files/<dataset path> and readable by non-root uid 65532 on a
+# /opt/pwnix-data/files/<dataset path> and readable by non-root uid 65532 on a
 # read-only rootfs. The final stage adds no extra network tooling or scripts
 # beyond the digest-pinned Alpine base (whose BusyBox includes wget/nc/sh);
 # the sandbox data helper runs with network none, fixed argv
-# ["/bin/cat", "/opt/rt-data/files/<path>"] and container hardening.
+# ["/bin/cat", "/opt/pwnix-data/files/<path>"] and container hardening.
 FROM alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f AS builder
 
 ENV PYTHONDONTWRITEBYTECODE=1
@@ -91,27 +91,27 @@ RUN set -eux; \
 
 FROM alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f
 
-LABEL org.opencontainers.image.title="rt-data" \
+LABEL org.opencontainers.image.title="pwnix-data" \
       org.opencontainers.image.description="Pinned bounded curated data (SecLists wordlists + PayloadsAllTheThings subset/index)" \
       org.opencontainers.image.version="seclists=5f007371eecc99c4a2c335b806f78cf5fc03cf57,payloads=40ec65b3d4b2d48f7879791ef5066b4e481f42cb" \
       org.opencontainers.image.licenses="MIT" \
       org.opencontainers.image.source="https://github.com/danielmiessler/SecLists,https://github.com/swisskyrepo/PayloadsAllTheThings" \
-      rt.rt-data.seclists.commit="5f007371eecc99c4a2c335b806f78cf5fc03cf57" \
-      rt.rt-data.seclists.license="MIT" \
-      rt.rt-data.payloads.commit="40ec65b3d4b2d48f7879791ef5066b4e481f42cb" \
-      rt.rt-data.payloads.license="MIT"
+      rt.pwnix-data.seclists.commit="5f007371eecc99c4a2c335b806f78cf5fc03cf57" \
+      rt.pwnix-data.seclists.license="MIT" \
+      rt.pwnix-data.payloads.commit="40ec65b3d4b2d48f7879791ef5066b4e481f42cb" \
+      rt.pwnix-data.payloads.license="MIT"
 
 RUN addgroup -g 65532 rt && adduser -D -u 65532 -G rt -H -h /tmp -s /sbin/nologin rt
 
-COPY --from=builder /tmp/out /opt/rt-data
+COPY --from=builder /tmp/out /opt/pwnix-data
 
 RUN set -eu; \
-    chmod 0555 /opt/rt-data; \
-    test -s /opt/rt-data/manifest.json; \
-    test -s /opt/rt-data/files/payloads/payloads-index.json; \
-    test -s /opt/rt-data/files/seclists/dir-small.txt; \
-    test -z "$(find /opt/rt-data -type f ! -perm 0444 -print -quit)"; \
-    test -z "$(find /opt/rt-data -type d ! -perm 0555 -print -quit)"
+    chmod 0555 /opt/pwnix-data; \
+    test -s /opt/pwnix-data/manifest.json; \
+    test -s /opt/pwnix-data/files/payloads/payloads-index.json; \
+    test -s /opt/pwnix-data/files/seclists/dir-small.txt; \
+    test -z "$(find /opt/pwnix-data -type f ! -perm 0444 -print -quit)"; \
+    test -z "$(find /opt/pwnix-data -type d ! -perm 0555 -print -quit)"
 
 WORKDIR /
 USER 65532:65532

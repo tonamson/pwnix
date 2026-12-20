@@ -48,7 +48,7 @@
 - `internal/agents/agents.go` (role, prompt version, `CallContext.PromptVersion`, `callModel`)
 - `internal/engine/jobs.go` (job kind, payload, enqueue, handler)
 - `internal/engine/engine.go` (`LogDir` field/config)
-- `cmd/rtw/main.go` (`LogDir` wiring)
+- `cmd/pwnixw/main.go` (`LogDir` wiring)
 - `internal/api/server.go` (routes, `RunController.EnqueueReport`)
 - `internal/api/engagements.go` (extract shared create/update/activate/archive/scope/policy helpers)
 - `internal/api/runs.go` / `internal/api/playbooks.go` only if a shared helper is needed; no behavior change
@@ -327,7 +327,7 @@ func (t *assistantTools) propose(ctx context.Context, actionType, targetKey stri
 - Modify: `internal/domain/event.go` (add `EventActorAssistant` + valid)
 - Modify: `internal/engine/jobs.go` (kind/payload/enqueue/handler)
 - Modify: `internal/engine/engine.go` (already has `LogDir` from Task 3)
-- Modify: `cmd/rtw/main.go` (`LogDir: cfg.LogDir`)
+- Modify: `cmd/pwnixw/main.go` (`LogDir: cfg.LogDir`)
 
 **Interfaces**
 
@@ -343,9 +343,9 @@ func (e *Engine) ExecuteAssistantTurn(ctx context.Context, threadID, messageID s
 - [ ] Write failing tests: enqueue payload/kind; HandleJob dispatch; missing fields error; Execute loads thread/message; wrong thread/role error; last-40 history; context fallback; route role assistant; reply persisted; action attach; `assistant_reply` event has no text; last usage id stored; provider error/timeout leaves no assistant message; action proposals remain pending on model failure.
 - [ ] Use a fake gateway/tool set and temp store; assert `CallContext.PromptVersion == assistant_v1`, `AgentRole == assistant`, `RunID/NodeID` empty, `Origin` unchanged.
 - [ ] Run failing: `docker compose run --rm gotool sh -c 'go test ./internal/engine -run "TestAssistantTurn" -count=1'`.
-- [ ] Implement enqueue/execute/attach/event; construct `assistantTools` with `redactor: e.redactor().Clone()` once per turn; add `LogDir` to `cmd/rtw/main.go` engine config.
-- [ ] Verify: `docker compose run --rm gotool sh -c 'go test ./internal/engine ./cmd/rtw -count=1 && go vet ./internal/engine ./cmd/rtw && test -z "$(gofmt -l internal/engine cmd/rtw)"'`.
-- [ ] Commit: `git add internal/engine cmd/rtw && git commit -m "feat(assistant): add assistant_turn job and worker wiring"`.
+- [ ] Implement enqueue/execute/attach/event; construct `assistantTools` with `redactor: e.redactor().Clone()` once per turn; add `LogDir` to `cmd/pwnixw/main.go` engine config.
+- [ ] Verify: `docker compose run --rm gotool sh -c 'go test ./internal/engine ./cmd/pwnixw -count=1 && go vet ./internal/engine ./cmd/pwnixw && test -z "$(gofmt -l internal/engine cmd/pwnixw)"'`.
+- [ ] Commit: `git add internal/engine cmd/pwnixw && git commit -m "feat(assistant): add assistant_turn job and worker wiring"`.
 - [ ] Reviewer/fix loop. Main gate: `docker compose run --rm gotool sh -c 'go test ./internal/... ./cmd/... -count=1'`.
 
 **Security/acceptance**
@@ -414,7 +414,7 @@ Existing handlers become thin wrappers that preserve current status mapping. Add
 - Create: `internal/api/assistant_actions.go`, `assistant_actions_test.go`
 - Modify: `internal/api/server.go` (`RunController.EnqueueReport`, action routes)
 - Modify: `internal/api/m3_test.go` and other fake controllers (`EnqueueReport`; `EnqueueAssistantTurn` already added in Task 6)
-- Modify: `cmd/rtd/main.go` only if wiring needs the interface (usually no change)
+- Modify: `cmd/pwnixd/main.go` only if wiring needs the interface (usually no change)
 
 **Routes**
 
@@ -450,8 +450,8 @@ Result JSON (safe IDs only): engagement actions → `{engagement_id,ui_path}`; s
   - audit/SSE action events metadata-only; failed error sanitized.
 - [ ] Run failing: `docker compose run --rm gotool sh -c 'go test ./internal/api -run "TestAssistantAction" -count=1'`.
 - [ ] Implement claim/expire/recover/execute/finish, reject, audit/SSE, result mapping, shared helper calls, interface extension.
-- [ ] Verify: `docker compose run --rm gotool sh -c 'go test ./internal/api ./internal/engine ./cmd/rtd -count=1 && go vet ./internal/api ./internal/engine ./cmd/rtd && test -z "$(gofmt -l internal/api internal/engine cmd/rtd)"'`.
-- [ ] Commit: `git add internal/api internal/engine cmd/rtd && git commit -m "feat(assistant): add action confirmation and executor"`.
+- [ ] Verify: `docker compose run --rm gotool sh -c 'go test ./internal/api ./internal/engine ./cmd/pwnixd -count=1 && go vet ./internal/api ./internal/engine ./cmd/pwnixd && test -z "$(gofmt -l internal/api internal/engine cmd/pwnixd)"'`.
+- [ ] Commit: `git add internal/api internal/engine cmd/pwnixd && git commit -m "feat(assistant): add action confirmation and executor"`.
 - [ ] Reviewer/fix loop. Main gate: `docker compose run --rm gotool sh -c 'go test ./internal/... ./cmd/... -count=1'`.
 
 **Security/acceptance**
@@ -553,7 +553,7 @@ Result JSON (safe IDs only): engagement actions → `{engagement_id,ui_path}`; s
 - [ ] Run full Go suite: `docker compose run --rm gotool sh -c 'go test ./internal/... ./cmd/... -count=1'`.
 - [ ] Run vet/format: `docker compose run --rm gotool sh -c 'go vet ./... && test -z "$(gofmt -l .)"'`.
 - [ ] Run web: `docker compose run --rm web sh -c 'npm test && npm run build'`; restore/cleanup as Task 8; confirm HTML count.
-- [ ] Optional browser: `docker compose --profile e2e run --rm web-e2e sh -c 'npm ci && npm run test:browser'` with `RT_WEB_BROWSER_SMOKE=1`; otherwise record `SKIP: RT_WEB_BROWSER_SMOKE unset`.
+- [ ] Optional browser: `docker compose --profile e2e run --rm web-e2e sh -c 'npm ci && npm run test:browser'` with `PWNIX_WEB_BROWSER_SMOKE=1`; otherwise record `SKIP: PWNIX_WEB_BROWSER_SMOKE unset`.
 - [ ] Write guide; update roadmap.
 - [ ] Verify docs: `git diff --check`; no unresolved placeholder; counts consistent.
 - [ ] Commit: `git add docs internal web && git commit -m "docs(assistant): add global assistant guide and acceptance"` (split code/test/doc commits if the task reviewer prefers; final docs commit must include guide/roadmap).
@@ -583,7 +583,7 @@ docker compose run --rm gotool sh -c 'go vet ./... && test -z "$(gofmt -l .)"'
 docker compose run --rm web sh -c 'npm test && npm run build'
 
 # Optional browser
-RT_WEB_BROWSER_SMOKE=1 docker compose --profile e2e run --rm web-e2e sh -c 'npm ci && npm run test:browser'
+PWNIX_WEB_BROWSER_SMOKE=1 docker compose --profile e2e run --rm web-e2e sh -c 'npm ci && npm run test:browser'
 ```
 
 Cleanup after web build:

@@ -8,7 +8,7 @@ import (
 )
 
 // trainingCaptureSettings are the global training-data capture settings
-// (Settings → General). RT_TRACE_CAPTURE remains the server-wide ceiling.
+// (Settings → General). PWNIX_TRACE_CAPTURE remains the server-wide ceiling.
 type trainingCaptureSettings struct {
 	DefaultTraceCaptureMode   domain.TraceCaptureMode `json:"default_trace_capture_mode"`
 	AssistantTraceCaptureMode domain.TraceCaptureMode `json:"assistant_trace_capture_mode"`

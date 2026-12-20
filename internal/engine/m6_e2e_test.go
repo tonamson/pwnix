@@ -305,7 +305,7 @@ func TestM6EngineGatewayApprovalEndToEnd(t *testing.T) {
 	require.Equal(t, "gateway", proposed["network_mode"])
 	require.Equal(t, "high", proposed["risk"])
 	require.Equal(t, "recon", proposed["approval_class"])
-	require.Equal(t, "rt-tools-apt:local", proposed["image"])
+	require.Equal(t, "pwnix-tools-apt:local", proposed["image"])
 	require.Equal(t, "sha256:"+strings.Repeat("a", 64), proposed["image_id"])
 	argv, ok := proposed["normalized_argv"].([]any)
 	require.True(t, ok)
@@ -352,7 +352,7 @@ func TestM6EngineGatewayApprovalEndToEnd(t *testing.T) {
 	require.True(t, specs[0].Gateway)
 	require.Equal(t, "rt-l3-eng-1", specs[0].NetworkName)
 	require.Nil(t, specs[0].Env)
-	require.Equal(t, "rt-tools-apt:local", specs[0].Image)
+	require.Equal(t, "pwnix-tools-apt:local", specs[0].Image)
 	for _, want := range []string{"-sT", "172.31.240.10", "3000"} {
 		require.Contains(t, specs[0].Cmd, want)
 	}

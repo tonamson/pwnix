@@ -1,9 +1,9 @@
 {
   "name": "atomic_run",
-  "description": "Run one curated Atomic Red Team technique pinned to an upstream YAML commit in the lab-isolated Linux profile (rt-lab-tools:local) or the lab-windows Wine profile (rt-lab-wine:local). Only allowlisted technique IDs and their pinned executor command are accepted; arbitrary flags, input overrides and extra fields are rejected.",
+  "description": "Run one curated Atomic Red Team technique pinned to an upstream YAML commit in the lab-isolated Linux profile (pwnix-lab-tools:local) or the lab-windows Wine profile (pwnix-lab-wine:local). Only allowlisted technique IDs and their pinned executor command are accepted; arbitrary flags, input overrides and extra fields are rejected.",
   "pack": "phase3",
   "class": "phase3",
-  "image": "rt-lab-tools:local",
+  "image": "pwnix-lab-tools:local",
   "binary": "/usr/local/bin/rt-atomic",
   "argv_prefix": [
     "/usr/local/bin/rt-atomic"
@@ -63,7 +63,7 @@
       "lab_profile": "lab-isolated",
       "lab_only": true,
       "network_mode": "lab_isolated",
-      "image_ref": "rt-lab-tools:local"
+      "image_ref": "pwnix-lab-tools:local"
     },
     {
       "when_field": "target_profile",
@@ -71,7 +71,7 @@
       "lab_profile": "lab-windows",
       "lab_only": true,
       "network_mode": "lab_windows",
-      "image_ref": "rt-lab-wine:local"
+      "image_ref": "pwnix-lab-wine:local"
     }
   ],
   "sandbox_limits": {

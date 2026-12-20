@@ -2,9 +2,9 @@
 # Optional lab-cloud smoke checks for the M7 cloud pack.
 #
 # Always runs script syntax + compose config checks (when docker compose is
-# available). The live mock smoke is double-gated: RT_LAB_CLOUD_LIVE=1 enables
+# available). The live mock smoke is double-gated: PWNIX_LAB_CLOUD_LIVE=1 enables
 # starting the isolated lab-cloud mock and explicitly attaching the dind
-# container to lab-cloud-net; RT_M7_LAB_SMOKE=1 additionally runs the Go dind
+# container to lab-cloud-net; PWNIX_M7_LAB_SMOKE=1 additionally runs the Go dind
 # smokes (TestM7LabCloudSmoke for lab-cloud reachability plus
 # TestM7RunnerLiveSmoke for post-start secret injection visibility/mode and
 # hardened lab service resource lifecycle). All credentials used here are dummy
@@ -17,7 +17,7 @@ SELF="${SELF_DIR}/$(basename "$0")"
 cd "$ROOT"
 
 export COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME:-pwnix}"
-LAB_CLOUD_PORT="${RT_LAB_CLOUD_PORT:-4566}"
+LAB_CLOUD_PORT="${PWNIX_LAB_CLOUD_PORT:-${RT_LAB_CLOUD_PORT:-4566}}"
 
 DIND_CONTAINER=""
 LAB_CLOUD_NETWORK=""
@@ -32,7 +32,7 @@ Checks:
   1. bash/sh syntax check of this script (always).
   2. `docker compose --profile lab-cloud config` when docker compose is
      available; default compose stays unaffected.
-  3. Live optional mock smoke only when RT_LAB_CLOUD_LIVE=1:
+  3. Live optional mock smoke only when PWNIX_LAB_CLOUD_LIVE=1:
      - starts the isolated `lab-cloud` mock service (profile lab-cloud,
        network lab-cloud-net, no published ports, never on control/dind-net);
      - attaches the running dind container to lab-cloud-net with the explicit
@@ -43,23 +43,23 @@ Checks:
        to set the double-opt-in mock endpoint http://<ip>:<port>;
      - exports dummy credentials (AWS_ACCESS_KEY_ID=test,
        AWS_SECRET_ACCESS_KEY=test, AWS_SESSION_TOKEN=test,
-       AWS_DEFAULT_REGION=us-east-1) and endpoint RT_LAB_CLOUD_ENDPOINT;
+       AWS_DEFAULT_REGION=us-east-1) and endpoint PWNIX_LAB_CLOUD_ENDPOINT;
      - verifies reachability from inside dind (wget over the attached
-       lab-cloud-net) and, when RT_M7_LAB_SMOKE=1, runs the Go dind smokes
+       lab-cloud-net) and, when PWNIX_M7_LAB_SMOKE=1, runs the Go dind smokes
        TestM7LabCloudSmoke (lab-cloud reachability) and TestM7RunnerLiveSmoke
        (secret injection visibility/mode + hardened service lifecycle) via
        gotool-dind;
      - disconnects dind from lab-cloud-net and stops lab-cloud in a trap
-       unless RT_KEEP_LAB_CLOUD=1.
+       unless PWNIX_KEEP_LAB_CLOUD=1.
 
 Environment:
-  RT_LAB_CLOUD_LIVE=1   enable the live mock smoke (unset => skip with reason)
-  RT_M7_LAB_SMOKE=1     additionally run the Go dind smoke (unset => skip)
-  RT_KEEP_LAB_CLOUD=1   keep lab-cloud running/attached after the smoke
-  RT_LAB_CLOUD_PORT     mock port (default 4566)
+  PWNIX_LAB_CLOUD_LIVE=1   enable the live mock smoke (unset => skip with reason)
+  PWNIX_M7_LAB_SMOKE=1     additionally run the Go dind smoke (unset => skip)
+  PWNIX_KEEP_LAB_CLOUD=1   keep lab-cloud running/attached after the smoke
+  PWNIX_LAB_CLOUD_PORT     mock port (default 4566)
   COMPOSE_PROJECT_NAME  compose project (default pwnix)
 
-When RT_LAB_CLOUD_LIVE is not 1 the script prints an explicit skip reason and
+When PWNIX_LAB_CLOUD_LIVE is not 1 the script prints an explicit skip reason and
 exits 0 after syntax/compose checks. When enabled and docker/dind/compose are
 unavailable the script fails clearly (non-zero).
 EOF
@@ -101,17 +101,17 @@ else
   echo "[lab-cloud-smoke] SKIP: docker/docker compose unavailable; compose config check skipped"
 fi
 
-if [ "${RT_LAB_CLOUD_LIVE:-0}" != "1" ]; then
-  echo "[lab-cloud-smoke] SKIP: RT_LAB_CLOUD_LIVE not set; live lab-cloud smoke skipped (syntax/compose checks ran)"
+if [ "${PWNIX_LAB_CLOUD_LIVE:-${RT_LAB_CLOUD_LIVE:-0}}" != "1" ]; then
+  echo "[lab-cloud-smoke] SKIP: PWNIX_LAB_CLOUD_LIVE not set; live lab-cloud smoke skipped (syntax/compose checks ran)"
   exit 0
 fi
 
-[ "$compose_available" -eq 1 ] || fail "RT_LAB_CLOUD_LIVE=1 requires docker and docker compose"
-docker info >/dev/null 2>&1 || fail "Docker daemon is not running (required for RT_LAB_CLOUD_LIVE=1)"
+[ "$compose_available" -eq 1 ] || fail "PWNIX_LAB_CLOUD_LIVE=1 requires docker and docker compose"
+docker info >/dev/null 2>&1 || fail "Docker daemon is not running (required for PWNIX_LAB_CLOUD_LIVE=1)"
 
 cleanup() {
-  if [ "${RT_KEEP_LAB_CLOUD:-0}" = "1" ]; then
-    echo "[lab-cloud-smoke] RT_KEEP_LAB_CLOUD=1: keeping lab-cloud running/attached"
+  if [ "${PWNIX_KEEP_LAB_CLOUD:-${RT_KEEP_LAB_CLOUD:-0}}" = "1" ]; then
+    echo "[lab-cloud-smoke] PWNIX_KEEP_LAB_CLOUD=1: keeping lab-cloud running/attached"
     return
   fi
   if [ "$ATTACHED_DIND" -eq 1 ] && [ -n "$DIND_CONTAINER" ] && [ -n "$LAB_CLOUD_NETWORK" ]; then
@@ -164,7 +164,7 @@ export AWS_ACCESS_KEY_ID=test
 export AWS_SECRET_ACCESS_KEY=test
 export AWS_SESSION_TOKEN=test
 export AWS_DEFAULT_REGION=us-east-1
-export RT_LAB_CLOUD_ENDPOINT="$ENDPOINT"
+export PWNIX_LAB_CLOUD_ENDPOINT="$ENDPOINT"
 
 body="$(docker exec "$DIND_CONTAINER" wget -qO- --timeout=5 "${ENDPOINT}/" 2>/dev/null || true)"
 case "$body" in
@@ -173,16 +173,16 @@ case "$body" in
 esac
 echo "[lab-cloud-smoke] PASS: dind reached lab-cloud mock at ${ENDPOINT}/"
 
-if [ "${RT_M7_LAB_SMOKE:-0}" = "1" ]; then
-  echo "[lab-cloud-smoke] running Go dind smokes TestM7LabCloudSmoke + TestM7RunnerLiveSmoke (RT_M7_LAB_SMOKE=1)"
+if [ "${PWNIX_M7_LAB_SMOKE:-${RT_M7_LAB_SMOKE:-0}}" = "1" ]; then
+  echo "[lab-cloud-smoke] running Go dind smokes TestM7LabCloudSmoke + TestM7RunnerLiveSmoke (PWNIX_M7_LAB_SMOKE=1)"
   if ! docker compose --profile dind run --rm \
-      -e RT_M7_LAB_SMOKE=1 \
-      -e RT_LAB_CLOUD_ENDPOINT="$ENDPOINT" \
+      -e PWNIX_M7_LAB_SMOKE=1 \
+      -e PWNIX_LAB_CLOUD_ENDPOINT="$ENDPOINT" \
       gotool-dind go test ./internal/sandbox ./internal/labrunner -run 'TestM7LabCloudSmoke|TestM7RunnerLiveSmoke' -count=1 -v; then
-    fail "Go dind smokes TestM7LabCloudSmoke/TestM7RunnerLiveSmoke failed (requires RT_TOOLS_BUILD_LIVE=1 built rt-cloud-tools:local and rt-lab-tools:local images in dind)"
+    fail "Go dind smokes TestM7LabCloudSmoke/TestM7RunnerLiveSmoke failed (requires PWNIX_TOOLS_BUILD_LIVE=1 built pwnix-cloud-tools:local and pwnix-lab-tools:local images in dind)"
   fi
 else
-  echo "[lab-cloud-smoke] SKIP: RT_M7_LAB_SMOKE not set; Go dind smokes (secret injection visibility/mode, service lifecycle, lab-cloud reachability) skipped"
+  echo "[lab-cloud-smoke] SKIP: PWNIX_M7_LAB_SMOKE not set; Go dind smokes (secret injection visibility/mode, service lifecycle, lab-cloud reachability) skipped"
 fi
 
 echo "[lab-cloud-smoke] PASS: lab-cloud smoke completed (endpoint=${ENDPOINT})"

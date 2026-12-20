@@ -8,10 +8,10 @@ import (
 
 // aptToolsImageRef is the lazy pinned APT/internal tool image used by the
 // apt-internal pack (Task 9 manifests reference this exact ref/checksum).
-const aptToolsImageRef = "rt-tools-apt:local"
+const aptToolsImageRef = "pwnix-tools-apt:local"
 
 // aptToolsBaseImageRef is the digest-pinned Alpine base used by the
-// rt-tools-apt image. Dockerfile copies of this digest must stay in sync with
+// pwnix-tools-apt image. Dockerfile copies of this digest must stay in sync with
 // docker/apt-tools.Dockerfile (verified by tests).
 const aptToolsBaseImageRef = "alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f"
 
@@ -56,9 +56,9 @@ var aptToolsExpectedPaths = []string{
 	"/opt/rt/licenses/kerbrute",
 	"/opt/rt/licenses/nmap",
 	"/opt/rt/licenses/pywinrm",
-	"/usr/share/licenses/rt-tools-apt/nmap-NPSL.txt",
-	"/usr/share/licenses/rt-tools-apt/impacket-LICENSE.txt",
-	"/usr/share/licenses/rt-tools-apt/evil-winrm-LICENSE.txt",
+	"/usr/share/licenses/pwnix-tools-apt/nmap-NPSL.txt",
+	"/usr/share/licenses/pwnix-tools-apt/impacket-LICENSE.txt",
+	"/usr/share/licenses/pwnix-tools-apt/evil-winrm-LICENSE.txt",
 }
 
 // aptToolsSkippedTools records tools that could not be reproducibly pinned and
@@ -68,7 +68,7 @@ var aptToolsExpectedPaths = []string{
 var aptToolsSkippedTools = map[string]string{}
 
 // aptToolsDockerfile is the embedded build context Dockerfile for
-// rt-tools-apt:local: pinned digest base, pinned Alpine packages, pinned/hashed
+// pwnix-tools-apt:local: pinned digest base, pinned Alpine packages, pinned/hashed
 // Python packages, checksummed source/release tarballs, pinned RubyGems,
 // curated NSE scripts, U2 fixed-argv helpers, build-time version/import/syntax
 // smoke and non-root 65532.
@@ -80,9 +80,9 @@ const aptToolsDockerfile = `# Pinned APT/internal tool image built lazily inside
 # Tools and licenses:
 #   - nmap 7.97-r0 (Alpine package, Nmap Public Source License / NPSL 0.95,
 #     GPLv2-derived; internal-only, not redistributed by default; upstream NPSL
-#     notice is bundled at /usr/share/licenses/rt-tools-apt/nmap-NPSL.txt and
+#     notice is bundled at /usr/share/licenses/pwnix-tools-apt/nmap-NPSL.txt and
 #     repeated in image labels). Only the eight curated NSE scripts allowed by
-#     the rt-tools-apt/U2 manifests are installed (http-title, http-headers,
+#     the pwnix-tools-apt/U2 manifests are installed (http-title, http-headers,
 #     smb-os-discovery, smb-security-mode, smb2-security-mode, ldap-rootdse,
 #     ssl-cert, krb5-enum-users); the full nmap-scripts package is not installed.
 #     The exact IDs are also written to /opt/rt-nse/allowlist.json.
@@ -267,18 +267,18 @@ RUN set -eux; \
 
 FROM alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f
 
-LABEL org.opencontainers.image.title="rt-tools-apt" \
+LABEL org.opencontainers.image.title="pwnix-tools-apt" \
       org.opencontainers.image.description="Pinned APT/internal toolset (nmap, Impacket, NetExec, Certipy, BloodHound.py, Kerbrute, evil-winrm, pywinrm)" \
       org.opencontainers.image.version="nmap=7.97-r0,impacket=0.13.1,netexec=1.5.1,certipy-ad=5.1.0,bloodhound=1.9.0,kerbrute=1.0.3,evil-winrm=4.1,pywinrm=0.5.0,requests-ntlm=1.3.0" \
       org.opencontainers.image.licenses="NPSL-0.95,LGPL-3.0-only,Apache-2.0,BSD-2-Clause,MIT" \
       org.opencontainers.image.source="https://nmap.org,https://github.com/fortra/impacket,https://github.com/Pennyw0rth/NetExec,https://github.com/ly4k/Certipy,https://github.com/dirkjanm/BloodHound.py,https://github.com/ropnop/kerbrute,https://github.com/Hackplayers/evil-winrm" \
-      rt.rt-tools.apt.nmap.license="Nmap Public Source License (NPSL 0.95, GPLv2-derived); internal-only, not redistributed by default; upstream NPSL notice at /usr/share/licenses/rt-tools-apt/nmap-NPSL.txt" \
-      rt.rt-tools.apt.impacket.license="Apache-2.0 (modified); internal-only, not redistributed; upstream LICENSE at /usr/share/licenses/rt-tools-apt/impacket-LICENSE.txt" \
+      rt.rt-tools.apt.nmap.license="Nmap Public Source License (NPSL 0.95, GPLv2-derived); internal-only, not redistributed by default; upstream NPSL notice at /usr/share/licenses/pwnix-tools-apt/nmap-NPSL.txt" \
+      rt.rt-tools.apt.impacket.license="Apache-2.0 (modified); internal-only, not redistributed; upstream LICENSE at /usr/share/licenses/pwnix-tools-apt/impacket-LICENSE.txt" \
       rt.rt-tools.apt.netexec.license="BSD-2-Clause" \
       rt.rt-tools.apt.certipy.license="MIT" \
       rt.rt-tools.apt.bloodhound.license="MIT (BloodHound.py; BloodHound core is Apache-2.0)" \
       rt.rt-tools.apt.kerbrute.license="Apache-2.0" \
-      rt.rt-tools.apt.evil_winrm.license="LGPL-3.0-only; internal-only, not redistributed; upstream LICENSE at /usr/share/licenses/rt-tools-apt/evil-winrm-LICENSE.txt"
+      rt.rt-tools.apt.evil_winrm.license="LGPL-3.0-only; internal-only, not redistributed; upstream LICENSE at /usr/share/licenses/pwnix-tools-apt/evil-winrm-LICENSE.txt"
 
 # Runtime packages pinned to the same verified Alpine 3.22 versions.
 RUN apk add --no-cache \
@@ -295,7 +295,7 @@ COPY --from=builder /opt/venv /opt/venv
 COPY --from=builder /opt/ruby-gems /opt/ruby-gems
 COPY --from=builder /usr/local/bin/kerbrute /usr/local/bin/kerbrute
 COPY --from=builder /out/nmap/scripts/ /usr/share/nmap/scripts/
-COPY --from=builder /out/licenses/ /usr/share/licenses/rt-tools-apt/
+COPY --from=builder /out/licenses/ /usr/share/licenses/pwnix-tools-apt/
 COPY --from=builder /out/rt-licenses/ /opt/rt/licenses/
 COPY bloodhound-collect.py /usr/local/bin/bloodhound-collect
 COPY certipy-wrapper.py /opt/venv/bin/certipy-wrapper
@@ -328,7 +328,7 @@ RUN set -eux; \
     chown -R 65532:65532 /work /tmp/cache /tmp/config /tmp/data; \
     chmod 0755 /work /tmp/cache /tmp/config /tmp/data; \
     chmod 1777 /tmp; \
-    for f in /usr/share/licenses/rt-tools-apt/* /usr/share/nmap/scripts/*.nse /opt/rt/licenses/*; do chmod 0644 "$f"; done
+    for f in /usr/share/licenses/pwnix-tools-apt/* /usr/share/nmap/scripts/*.nse /opt/rt/licenses/*; do chmod 0644 "$f"; done
 
 ENV HOME=/tmp \
     XDG_CACHE_HOME=/tmp/cache \

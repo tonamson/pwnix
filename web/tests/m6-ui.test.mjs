@@ -39,7 +39,7 @@ const L3_PROPOSAL = {
     '--',
     '172.31.240.10',
   ],
-  image: 'rt-tools-apt:local',
+  image: 'pwnix-tools-apt:local',
   image_id: 'sha256:' + 'a'.repeat(64),
   scope_rule_count: 4,
   network_mode: 'gateway',
@@ -126,7 +126,7 @@ test('parseApprovalProposalAction parses L3 gateway proposals safely', () => {
   assert.equal(view.valid, true);
   assert.equal(view.tool, 'nmap_scan');
   assert.deepEqual(view.argv, L3_PROPOSAL.normalized_argv);
-  assert.equal(view.image, 'rt-tools-apt:local');
+  assert.equal(view.image, 'pwnix-tools-apt:local');
   assert.equal(view.imageId, L3_PROPOSAL.image_id);
   assert.equal(view.scopeRuleCount, 4);
   assert.deepEqual(view.matchedScopeRuleIds, ['rule-1']);
@@ -161,7 +161,7 @@ test('parseApprovalProposalAction handles legacy, missing, malformed and hostile
     JSON.stringify({
       tool: 'http_fetch',
       argv: ['/usr/bin/curl', 'https://example.com'],
-      image: 'rt-sandbox-web:local',
+      image: 'pwnix-sandbox-web:local',
       image_id: 'sha256:legacy',
       scope_rule_count: 1,
       network_mode: 'proxy',
@@ -379,7 +379,7 @@ test('OAST URL validation mirrors backend lab host and metadata classification',
   };
 
   for (const host of [
-    'rt-oast',
+    'pwnix-oast',
     'localhost',
     'oast.localhost',
     'oast.local',
@@ -818,7 +818,7 @@ test('M6 browser smoke infrastructure is pinned and wired', () => {
   assert.equal(lock.packages['node_modules/@playwright/test'].version, version);
   assert.ok(existsSync(new URL('./browser/m6-ui.spec.mjs', import.meta.url)), 'browser spec exists');
   const spec = read('./browser/m6-ui.spec.mjs');
-  assert.ok(spec.includes('RT_WEB_BROWSER_SMOKE'), 'browser spec honors RT_WEB_BROWSER_SMOKE');
+  assert.ok(spec.includes('PWNIX_WEB_BROWSER_SMOKE'), 'browser spec honors PWNIX_WEB_BROWSER_SMOKE');
   assert.ok(spec.includes('page.route'), 'browser spec mocks API via page.route');
   assert.ok(spec.includes('SKIP'), 'browser spec has clear skip logging');
   for (const expected of [

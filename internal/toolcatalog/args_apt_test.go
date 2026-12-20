@@ -71,7 +71,7 @@ func aptManifestArgs(t *testing.T, name string) json.RawMessage {
 
 func TestAPTManifestsValidAndMetadata(t *testing.T) {
 	expectedChecksum := aptDockerfileChecksum(t)
-	require.Equal(t, expectedChecksum, "sha256:ff45fc037ef63b64daadb5453550ffccaab0b29ff0b5a5d8a0014755f7c0e861",
+	require.Equal(t, expectedChecksum, "sha256:3704ba8b6c29cf738bd46753b0d552a5ed902e08f5c0afb42a673bdaf2fdf5a0",
 		"apt-tools.Dockerfile changed; update APT manifest checksums and tool image metadata")
 
 	expectedRoles := map[string][]string{
@@ -468,7 +468,7 @@ func TestNmapManifestSupersetMetadata(t *testing.T) {
 	require.NoError(t, Validate(m))
 	require.Equal(t, "apt-internal", m.Pack)
 	require.Equal(t, "apt", m.Class)
-	require.Equal(t, "rt-tools-apt:local", m.Image)
+	require.Equal(t, "pwnix-tools-apt:local", m.Image)
 	require.Equal(t, "high", m.Risk)
 	require.Equal(t, "recon", m.ApprovalClass)
 	require.Equal(t, map[string]string{"_default": "recon"}, m.ActionClasses)
@@ -492,7 +492,7 @@ func TestNmapManifestSupersetMetadata(t *testing.T) {
 	for _, candidate := range List() {
 		if candidate.Name == m.Name {
 			count++
-			require.Equal(t, "rt-tools-apt:local", candidate.Image)
+			require.Equal(t, "pwnix-tools-apt:local", candidate.Image)
 		}
 	}
 	require.Equal(t, 1, count, "nmap_scan must exist exactly once (M6 file edited in place)")
@@ -550,7 +550,7 @@ func TestImpacketActionManifestAndBuildArgs(t *testing.T) {
 		"lookupsid": "recon", "GetNPUsers": "kerberos_abuse", "GetUserSPNs": "credential_dump",
 		"secretsdump": "credential_dump", "smbclient_ls": "recon", "wmiexec": "remote_exec",
 	}, m.ActionClasses)
-	secretTarget := "{{RT_CRED_DOMAIN}}/{{RT_CRED_USER}}:{{RT_CRED_PASSWORD}}"
+	secretTarget := "{{PWNIX_CRED_DOMAIN}}/{{PWNIX_CRED_USER}}:{{PWNIX_CRED_PASSWORD}}"
 
 	cases := []struct {
 		name string
@@ -570,12 +570,12 @@ func TestImpacketActionManifestAndBuildArgs(t *testing.T) {
 		{
 			"secretsdump nthash",
 			`{"action":"secretsdump","target":"10.0.0.5","credential_ref":"cred-1","auth_kind":"nthash"}`,
-			[]string{"/usr/local/bin/impacket-secretsdump", "-dc-ip", "10.0.0.5", "-hashes", ":{{RT_CRED_NTHASH}}", "{{RT_CRED_DOMAIN}}/{{RT_CRED_USER}}@10.0.0.5"},
+			[]string{"/usr/local/bin/impacket-secretsdump", "-dc-ip", "10.0.0.5", "-hashes", ":{{PWNIX_CRED_NTHASH}}", "{{PWNIX_CRED_DOMAIN}}/{{PWNIX_CRED_USER}}@10.0.0.5"},
 		},
 		{
 			"secretsdump ccache",
 			`{"action":"secretsdump","target":"10.0.0.5","credential_ref":"cred-1","auth_kind":"ccache"}`,
-			[]string{"/usr/local/bin/impacket-secretsdump", "-dc-ip", "10.0.0.5", "-k", "-no-pass", "{{RT_CRED_DOMAIN}}/{{RT_CRED_USER}}@10.0.0.5"},
+			[]string{"/usr/local/bin/impacket-secretsdump", "-dc-ip", "10.0.0.5", "-k", "-no-pass", "{{PWNIX_CRED_DOMAIN}}/{{PWNIX_CRED_USER}}@10.0.0.5"},
 		},
 		{
 			"GetNPUsers wordlist only",
@@ -590,27 +590,27 @@ func TestImpacketActionManifestAndBuildArgs(t *testing.T) {
 		{
 			"GetUserSPNs password",
 			`{"action":"GetUserSPNs","target":"10.0.0.5","domain":"corp.example","credential_ref":"cred-1"}`,
-			[]string{"/usr/local/bin/impacket-GetUserSPNs", "-dc-ip", "10.0.0.5", "-request", "-outputfile", "/work/out/spns.txt", "corp.example/{{RT_CRED_USER}}:{{RT_CRED_PASSWORD}}"},
+			[]string{"/usr/local/bin/impacket-GetUserSPNs", "-dc-ip", "10.0.0.5", "-request", "-outputfile", "/work/out/spns.txt", "corp.example/{{PWNIX_CRED_USER}}:{{PWNIX_CRED_PASSWORD}}"},
 		},
 		{
 			"GetUserSPNs nthash",
 			`{"action":"GetUserSPNs","target":"10.0.0.5","domain":"corp.example","credential_ref":"cred-1","auth_kind":"nthash"}`,
-			[]string{"/usr/local/bin/impacket-GetUserSPNs", "-dc-ip", "10.0.0.5", "-request", "-outputfile", "/work/out/spns.txt", "-hashes", ":{{RT_CRED_NTHASH}}", "corp.example/{{RT_CRED_USER}}"},
+			[]string{"/usr/local/bin/impacket-GetUserSPNs", "-dc-ip", "10.0.0.5", "-request", "-outputfile", "/work/out/spns.txt", "-hashes", ":{{PWNIX_CRED_NTHASH}}", "corp.example/{{PWNIX_CRED_USER}}"},
 		},
 		{
 			"GetUserSPNs ccache",
 			`{"action":"GetUserSPNs","target":"10.0.0.5","domain":"corp.example","credential_ref":"cred-1","auth_kind":"ccache"}`,
-			[]string{"/usr/local/bin/impacket-GetUserSPNs", "-dc-ip", "10.0.0.5", "-request", "-outputfile", "/work/out/spns.txt", "-k", "-no-pass", "corp.example/{{RT_CRED_USER}}"},
+			[]string{"/usr/local/bin/impacket-GetUserSPNs", "-dc-ip", "10.0.0.5", "-request", "-outputfile", "/work/out/spns.txt", "-k", "-no-pass", "corp.example/{{PWNIX_CRED_USER}}"},
 		},
 		{
 			"smbclient_ls default share",
 			`{"action":"smbclient_ls","target":"10.0.0.5","credential_ref":"cred-1"}`,
-			[]string{"/opt/rt/bin/rt-impacket-smbclient-ls.py", "--target", "10.0.0.5", "--share", "IPC$", "--path", "", "--user", "{{RT_CRED_USER}}", "--domain", "{{RT_CRED_DOMAIN}}", "--cred-file", "/work/.rt/cred.json"},
+			[]string{"/opt/rt/bin/rt-impacket-smbclient-ls.py", "--target", "10.0.0.5", "--share", "IPC$", "--path", "", "--user", "{{PWNIX_CRED_USER}}", "--domain", "{{PWNIX_CRED_DOMAIN}}", "--cred-file", "/work/.rt/cred.json"},
 		},
 		{
 			"smbclient_ls path",
 			`{"action":"smbclient_ls","target":"10.0.0.5","credential_ref":"cred-1","share":"DATA$","path":"finance/2026"}`,
-			[]string{"/opt/rt/bin/rt-impacket-smbclient-ls.py", "--target", "10.0.0.5", "--share", "DATA$", "--path", "finance/2026", "--user", "{{RT_CRED_USER}}", "--domain", "{{RT_CRED_DOMAIN}}", "--cred-file", "/work/.rt/cred.json"},
+			[]string{"/opt/rt/bin/rt-impacket-smbclient-ls.py", "--target", "10.0.0.5", "--share", "DATA$", "--path", "finance/2026", "--user", "{{PWNIX_CRED_USER}}", "--domain", "{{PWNIX_CRED_DOMAIN}}", "--cred-file", "/work/.rt/cred.json"},
 		},
 		{
 			"wmiexec password",
@@ -620,7 +620,7 @@ func TestImpacketActionManifestAndBuildArgs(t *testing.T) {
 		{
 			"wmiexec nthash",
 			`{"action":"wmiexec","target":"10.0.0.5","credential_ref":"cred-1","auth_kind":"nthash","command":"whoami"}`,
-			[]string{"/usr/local/bin/impacket-wmiexec", "-dc-ip", "10.0.0.5", "-hashes", ":{{RT_CRED_NTHASH}}", "{{RT_CRED_DOMAIN}}/{{RT_CRED_USER}}@10.0.0.5", "whoami"},
+			[]string{"/usr/local/bin/impacket-wmiexec", "-dc-ip", "10.0.0.5", "-hashes", ":{{PWNIX_CRED_NTHASH}}", "{{PWNIX_CRED_DOMAIN}}/{{PWNIX_CRED_USER}}@10.0.0.5", "whoami"},
 		},
 		{
 			"lookupsid password",
@@ -630,7 +630,7 @@ func TestImpacketActionManifestAndBuildArgs(t *testing.T) {
 		{
 			"lookupsid ccache",
 			`{"action":"lookupsid","target":"10.0.0.5","credential_ref":"cred-1","auth_kind":"ccache"}`,
-			[]string{"/opt/venv/bin/lookupsid.py", "-dc-ip", "10.0.0.5", "-k", "-no-pass", "{{RT_CRED_DOMAIN}}/{{RT_CRED_USER}}@10.0.0.5"},
+			[]string{"/opt/venv/bin/lookupsid.py", "-dc-ip", "10.0.0.5", "-k", "-no-pass", "{{PWNIX_CRED_DOMAIN}}/{{PWNIX_CRED_USER}}@10.0.0.5"},
 		},
 	}
 	for _, tc := range cases {
@@ -646,8 +646,8 @@ func TestImpacketActionManifestAndBuildArgs(t *testing.T) {
 			require.NoError(t, ValidateCredentialPlaceholders(argv))
 			stored := sanitizeCredentialArgsForTest(argv)
 			for _, arg := range stored {
-				require.NotContains(t, arg, "RT_CRED_PASSWORD")
-				require.NotContains(t, arg, "RT_CRED_NTHASH")
+				require.NotContains(t, arg, "PWNIX_CRED_PASSWORD")
+				require.NotContains(t, arg, "PWNIX_CRED_NTHASH")
 			}
 		})
 	}
@@ -656,7 +656,7 @@ func TestImpacketActionManifestAndBuildArgs(t *testing.T) {
 	// credential_ref; the builder may omit all credential placeholders.
 	argv, err := m.BuildArgs(json.RawMessage(`{"action":"GetNPUsers","target":"10.0.0.5","domain":"corp.example"}`))
 	require.NoError(t, err)
-	require.NotContains(t, strings.Join(argv, " "), "RT_CRED_")
+	require.NotContains(t, strings.Join(argv, " "), "PWNIX_CRED_")
 
 	// username/key_credential_ref are reserved and cannot alter argv.
 	plain, err := m.BuildArgs(json.RawMessage(`{"action":"secretsdump","target":"10.0.0.5","credential_ref":"cred-1"}`))
@@ -715,8 +715,8 @@ func TestImpacketActionManifestAndBuildArgs(t *testing.T) {
 		`{"action":"wmiexec","target":"10.0.0.5","credential_ref":"c","command":"whoami\x1b[31m"}`,
 		`{"action":"wmiexec","target":"10.0.0.5","credential_ref":"c","command":"` + strings.Repeat("a", 2049) + `"}`,
 		`{"action":"wmiexec","target":"10.0.0.5","credential_ref":"c","command":"whoami","share":"IPC$"}`,
-		`{"action":"wmiexec","target":"10.0.0.5","credential_ref":"c","command":"powershell -c echo {{RT_CRED_PASSWORD}}"}`,
-		`{"action":"wmiexec","target":"10.0.0.5","credential_ref":"c","auth_kind":"nthash","command":"cmd /c echo {{RT_CRED_NTHASH}}"}`,
+		`{"action":"wmiexec","target":"10.0.0.5","credential_ref":"c","command":"powershell -c echo {{PWNIX_CRED_PASSWORD}}"}`,
+		`{"action":"wmiexec","target":"10.0.0.5","credential_ref":"c","auth_kind":"nthash","command":"cmd /c echo {{PWNIX_CRED_NTHASH}}"}`,
 		`{"action":"wmiexec","target":"10.0.0.5","credential_ref":"c","command":"echo {{anything}}"}`,
 		`{"action":"wmiexec","target":"10.0.0.5","credential_ref":"c","command":"echo {x}"}`,
 		`{"action":"lookupsid","target":"10.0.0.5"}`,
@@ -736,7 +736,7 @@ func sanitizeCredentialArgsForTest(argv []string) []string {
 	out := make([]string, len(argv))
 	for i, arg := range argv {
 		s := arg
-		for _, token := range []string{"{{RT_CRED_USER}}", "{{RT_CRED_DOMAIN}}", "{{RT_CRED_PASSWORD}}", "{{RT_CRED_NTHASH}}"} {
+		for _, token := range []string{"{{PWNIX_CRED_USER}}", "{{PWNIX_CRED_DOMAIN}}", "{{PWNIX_CRED_PASSWORD}}", "{{PWNIX_CRED_NTHASH}}"} {
 			s = strings.ReplaceAll(s, token, "{{credential_ref}}")
 		}
 		out[i] = s
@@ -765,8 +765,8 @@ func TestImpacketActionAllowlistRejectsUnknown(t *testing.T) {
 		require.Error(t, err, raw)
 	}
 	for _, command := range []string{
-		"powershell -c echo {{RT_CRED_PASSWORD}}",
-		"cmd /c echo {{RT_CRED_NTHASH}}",
+		"powershell -c echo {{PWNIX_CRED_PASSWORD}}",
+		"cmd /c echo {{PWNIX_CRED_NTHASH}}",
 		"echo {{anything}}",
 	} {
 		_, err := buildImpacketActionArgs(m, map[string]any{
@@ -821,8 +821,8 @@ func TestBloodHoundCollectManifestAndBuildArgs(t *testing.T) {
 		"/usr/local/bin/bloodhound-collect",
 		"-d", "corp.example",
 		"-c", "Default",
-		"-u", "{{RT_CRED_USER}}@{{RT_CRED_DOMAIN}}",
-		"-p", "{{RT_CRED_PASSWORD}}",
+		"-u", "{{PWNIX_CRED_USER}}@{{PWNIX_CRED_DOMAIN}}",
+		"-p", "{{PWNIX_CRED_PASSWORD}}",
 		"-op", "/work/out/bh",
 	}, argv)
 	require.NotContains(t, argv, "--zip")
@@ -834,8 +834,8 @@ func TestBloodHoundCollectManifestAndBuildArgs(t *testing.T) {
 		"/usr/local/bin/bloodhound-collect",
 		"-d", "corp.example",
 		"-c", "All",
-		"-u", "{{RT_CRED_USER}}@{{RT_CRED_DOMAIN}}",
-		"-p", "{{RT_CRED_PASSWORD}}",
+		"-u", "{{PWNIX_CRED_USER}}@{{PWNIX_CRED_DOMAIN}}",
+		"-p", "{{PWNIX_CRED_PASSWORD}}",
 		"-op", "/work/out/bh",
 		"-dc", "dc01.corp.example",
 		"--zip",
@@ -872,7 +872,7 @@ func TestBloodHoundManifestRequiresDomainAndScopedDC(t *testing.T) {
 	require.NoError(t, Validate(m))
 	require.Equal(t, "apt-internal", m.Pack)
 	require.Equal(t, "apt", m.Class)
-	require.Equal(t, "rt-tools-apt:local", m.Image)
+	require.Equal(t, "pwnix-tools-apt:local", m.Image)
 	require.Equal(t, "high", m.Risk)
 	require.Equal(t, "ad_graph", m.ApprovalClass)
 	require.Equal(t, map[string]string{"_default": "ad_graph"}, m.ActionClasses)
@@ -931,8 +931,8 @@ func TestCertipyActionManifestAndBuildArgs(t *testing.T) {
 	const target = "10.20.30.40"
 	base := []string{
 		"/opt/venv/bin/certipy", "find",
-		"-u", "{{RT_CRED_USER}}@{{RT_CRED_DOMAIN}}",
-		"-p", "{{RT_CRED_PASSWORD}}",
+		"-u", "{{PWNIX_CRED_USER}}@{{PWNIX_CRED_DOMAIN}}",
+		"-p", "{{PWNIX_CRED_PASSWORD}}",
 		"-target", target,
 		"-dc-ip", target,
 		"-json", "-output", "/work/out/certipy",
@@ -1356,8 +1356,8 @@ func TestAPTWrappersMatchBuilderArgv(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, []string{
 		"/opt/venv/bin/certipy", "find",
-		"-u", "{{RT_CRED_USER}}@{{RT_CRED_DOMAIN}}",
-		"-p", "{{RT_CRED_PASSWORD}}",
+		"-u", "{{PWNIX_CRED_USER}}@{{PWNIX_CRED_DOMAIN}}",
+		"-p", "{{PWNIX_CRED_PASSWORD}}",
 		"-target", "10.20.30.40",
 		"-dc-ip", "10.20.30.40",
 		"-json", "-output", "/work/out/certipy",
@@ -1371,8 +1371,8 @@ func TestAPTWrappersMatchBuilderArgv(t *testing.T) {
 }
 
 func TestAPTWrappersPythonContractIntegration(t *testing.T) {
-	if os.Getenv("RT_APT_WRAPPER_INTEGRATION") != "1" {
-		t.Skip("set RT_APT_WRAPPER_INTEGRATION=1 to load pinned wrapper modules with python3")
+	if os.Getenv("PWNIX_APT_WRAPPER_INTEGRATION") != "1" {
+		t.Skip("set PWNIX_APT_WRAPPER_INTEGRATION=1 to load pinned wrapper modules with python3")
 	}
 	python, err := exec.LookPath("python3")
 	if err != nil {
@@ -1533,17 +1533,17 @@ func TestNetExecActionAllowlistAndArgv(t *testing.T) {
 	argv, err = m.BuildArgs([]byte(`{"protocol":"smb","targets":["10.0.0.5"],"action":"enum_users","credential_ref":"cred-1"}`))
 	require.NoError(t, err)
 	require.Contains(t, argv, "-u")
-	require.Contains(t, argv, "{{RT_CRED_USER}}")
+	require.Contains(t, argv, "{{PWNIX_CRED_USER}}")
 	require.Contains(t, argv, "-d")
-	require.Contains(t, argv, "{{RT_CRED_DOMAIN}}")
+	require.Contains(t, argv, "{{PWNIX_CRED_DOMAIN}}")
 	require.Contains(t, argv, "-p")
-	require.Contains(t, argv, "{{RT_CRED_PASSWORD}}")
+	require.Contains(t, argv, "{{PWNIX_CRED_PASSWORD}}")
 	require.Contains(t, argv, "--users")
 
 	argv, err = m.BuildArgs([]byte(`{"protocol":"smb","targets":["10.0.0.5"],"action":"enum_users","credential_ref":"cred-1","auth_kind":"nthash"}`))
 	require.NoError(t, err)
 	require.Contains(t, argv, "-H")
-	require.Contains(t, argv, "{{RT_CRED_NTHASH}}")
+	require.Contains(t, argv, "{{PWNIX_CRED_NTHASH}}")
 	require.NotContains(t, argv, "-p")
 
 	argv, err = m.BuildArgs([]byte(`{"protocol":"winrm","targets":["10.0.0.6"],"action":"winrm_exec","credential_ref":"cred-1","command":"whoami"}`))
@@ -1592,7 +1592,7 @@ func TestNetExecMSSQLNTHashSSHSingleLabelAndTargetCap(t *testing.T) {
 	argv, err := m.BuildArgs([]byte(`{"protocol":"mssql","targets":["10.0.0.7"],"action":"auth_check","credential_ref":"cred-1","auth_kind":"nthash"}`))
 	require.NoError(t, err)
 	require.Contains(t, argv, "-H")
-	require.Contains(t, argv, "{{RT_CRED_NTHASH}}")
+	require.Contains(t, argv, "{{PWNIX_CRED_NTHASH}}")
 	require.NotContains(t, argv, "-p")
 
 	_, err = m.BuildArgs([]byte(`{"protocol":"ssh","targets":["10.0.0.8"],"action":"auth_check","credential_ref":"cred-1","auth_kind":"nthash"}`))

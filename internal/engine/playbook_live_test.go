@@ -1,7 +1,7 @@
 package engine
 
 // Gated live lab suite for V2 U2 Task 13. It is skipped unless both
-// RT_LAB_APT_LIVE=1 and RT_LAB_APT_PLAYBOOKS=1 are set, so default CI never
+// PWNIX_LAB_APT_LIVE=1 and PWNIX_LAB_APT_PLAYBOOKS=1 are set, so default CI never
 // touches Docker or the lab.
 //
 // Fixture mode (default): the engine, playbooks catalog, vault, ATT&CK hooks,
@@ -10,7 +10,7 @@ package engine
 // closed without a sandbox. Live Samba AD reachability/credentials are
 // validated separately by scripts/lab-apt-validate.sh.
 //
-// RT_LAB_APT_REAL_DIND=1 additionally requires a reachable real dind endpoint
+// PWNIX_LAB_APT_REAL_DIND=1 additionally requires a reachable real dind endpoint
 // and the lab DC ports; it fails with "lab dependency unavailable" (never
 // skips) when they are absent. Real sandbox tool orchestration is not started
 // from this test: production rtw owns dind/rtnet provisioning, and mutating a
@@ -46,29 +46,29 @@ const labAPTDCIPDefault = "172.33.10.10"
 
 func skipUnlessLabPlaybookGated(t *testing.T) {
 	t.Helper()
-	if os.Getenv("RT_LAB_APT_LIVE") != "1" || os.Getenv("RT_LAB_APT_PLAYBOOKS") != "1" {
-		t.Skip("RT_LAB_APT_LIVE and RT_LAB_APT_PLAYBOOKS not set; live lab playbook suite not run")
+	if os.Getenv("PWNIX_LAB_APT_LIVE") != "1" || os.Getenv("PWNIX_LAB_APT_PLAYBOOKS") != "1" {
+		t.Skip("PWNIX_LAB_APT_LIVE and PWNIX_LAB_APT_PLAYBOOKS not set; live lab playbook suite not run")
 	}
 }
 
 func labAPTGatedEnv(t *testing.T) (dcIP, realm, domainName, password string) {
 	t.Helper()
-	if os.Getenv("RT_SAMBA_SEED_FIXTURES") != "1" {
-		t.Fatalf("lab dependency unavailable: RT_SAMBA_SEED_FIXTURES=1 is required for the gated suite")
+	if os.Getenv("PWNIX_SAMBA_SEED_FIXTURES") != "1" {
+		t.Fatalf("lab dependency unavailable: PWNIX_SAMBA_SEED_FIXTURES=1 is required for the gated suite")
 	}
-	password = os.Getenv("RT_SAMBA_USER_PASSWORD")
+	password = os.Getenv("PWNIX_SAMBA_USER_PASSWORD")
 	if strings.TrimSpace(password) == "" {
-		t.Fatalf("lab dependency unavailable: RT_SAMBA_USER_PASSWORD is required for the gated suite")
+		t.Fatalf("lab dependency unavailable: PWNIX_SAMBA_USER_PASSWORD is required for the gated suite")
 	}
-	realm = strings.TrimSpace(os.Getenv("RT_SAMBA_REALM"))
+	realm = strings.TrimSpace(os.Getenv("PWNIX_SAMBA_REALM"))
 	if realm == "" {
 		realm = "LAB.RT"
 	}
-	domainName = strings.TrimSpace(os.Getenv("RT_SAMBA_DOMAIN"))
+	domainName = strings.TrimSpace(os.Getenv("PWNIX_SAMBA_DOMAIN"))
 	if domainName == "" {
 		domainName = "LAB"
 	}
-	dcIP = strings.TrimSpace(os.Getenv("RT_LAB_APT_IP"))
+	dcIP = strings.TrimSpace(os.Getenv("PWNIX_LAB_APT_IP"))
 	if dcIP == "" {
 		dcIP = labAPTDCIPDefault
 	}
@@ -88,13 +88,13 @@ func requireLabDependency(t *testing.T, target string, ports ...string) {
 
 func requireRealDind(t *testing.T) {
 	t.Helper()
-	raw := strings.TrimSpace(os.Getenv("RT_DIND_HOST"))
+	raw := strings.TrimSpace(os.Getenv("PWNIX_DIND_HOST"))
 	if raw == "" {
 		raw = strings.TrimSpace(os.Getenv("DOCKER_HOST"))
 	}
 	raw = strings.TrimPrefix(strings.TrimPrefix(raw, "tcp://"), "http://")
 	if raw == "" {
-		t.Fatalf("lab dependency unavailable: RT_LAB_APT_REAL_DIND=1 requires RT_DIND_HOST or DOCKER_HOST")
+		t.Fatalf("lab dependency unavailable: PWNIX_LAB_APT_REAL_DIND=1 requires PWNIX_DIND_HOST or DOCKER_HOST")
 	}
 	conn, err := net.DialTimeout("tcp", raw, 2*time.Second)
 	if err != nil {
@@ -391,7 +391,7 @@ func (l *labPlaybookHarness) runAllowingCleanupError(t *testing.T) {
 func TestLabAPTPlaybookE2ELive(t *testing.T) {
 	skipUnlessLabPlaybookGated(t)
 	dcIP, realm, domainName, password := labAPTGatedEnv(t)
-	if os.Getenv("RT_LAB_APT_REAL_DIND") == "1" {
+	if os.Getenv("PWNIX_LAB_APT_REAL_DIND") == "1" {
 		requireRealDind(t)
 		requireLabDependency(t, dcIP, "88", "389", "445")
 		t.Logf("real dind mode selected; lab DC %s reachable", dcIP)

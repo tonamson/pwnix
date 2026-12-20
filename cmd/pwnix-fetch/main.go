@@ -1,5 +1,5 @@
 // Command rt-fetch is a fixed-argv HTTP(S) fetch wrapper for the
-// rt-sandbox-web container. It prints a single JSON object with status,
+// pwnix-sandbox-web container. It prints a single JSON object with status,
 // content type, body, and truncation flag. It exits non-zero only for invalid
 // arguments or transport/read failures; HTTP status codes >= 400 are still
 // printed and exit 0.

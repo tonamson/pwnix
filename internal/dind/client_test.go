@@ -131,7 +131,7 @@ func TestNewValidationAndDefaults(t *testing.T) {
 }
 
 func TestNewFromEnv(t *testing.T) {
-	t.Setenv("RT_DOCKER_HOST", "")
+	t.Setenv("PWNIX_DOCKER_HOST", "")
 
 	t.Setenv("DOCKER_HOST", "tcp://dind:2375")
 	c, err := NewFromEnv()
@@ -166,13 +166,13 @@ func TestNewFromEnv(t *testing.T) {
 	}
 
 	t.Setenv("DOCKER_HOST", "")
-	t.Setenv("RT_DOCKER_HOST", "tcp://rt-dind:2375")
+	t.Setenv("PWNIX_DOCKER_HOST", "tcp://rt-dind:2375")
 	c, err = NewFromEnv()
 	require.NoError(t, err)
 	require.Equal(t, "http://rt-dind:2375", c.baseURL)
 
 	t.Setenv("DOCKER_HOST", "")
-	t.Setenv("RT_DOCKER_HOST", "")
+	t.Setenv("PWNIX_DOCKER_HOST", "")
 	c, err = NewFromEnv()
 	require.NoError(t, err)
 	require.Equal(t, "http://dind:2375", c.baseURL)
@@ -263,12 +263,12 @@ func TestImageID(t *testing.T) {
 		c, rec := setupClient(t, func(w http.ResponseWriter, r *http.Request) {
 			jsonResponse(w, http.StatusOK, `{"Id":"sha256:deadbeef"}`)
 		})
-		id, err := c.ImageID(context.Background(), "rt-sandbox-web:local")
+		id, err := c.ImageID(context.Background(), "pwnix-sandbox-web:local")
 		require.NoError(t, err)
 		require.Equal(t, "sha256:deadbeef", id)
 		req := rec.single(t)
 		require.Equal(t, http.MethodGet, req.Method)
-		require.Equal(t, "/images/rt-sandbox-web:local/json", req.Path)
+		require.Equal(t, "/images/pwnix-sandbox-web:local/json", req.Path)
 	})
 
 	t.Run("not found", func(t *testing.T) {

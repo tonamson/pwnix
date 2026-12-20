@@ -538,7 +538,7 @@ func TestPhase3CleanupOnRunTerminalPaths(t *testing.T) {
 		// Seed an active service row belonging to this run.
 		require.NoError(t, h.st.CreateLabService(h.ctx, domain.LabService{
 			ID: "svc-run-clean", EngagementID: testEngagementID, RunID: run.ID, NodeID: "node-1",
-			ServiceName: "sliver", ImageRef: "rt-lab-sliver:local",
+			ServiceName: "sliver", ImageRef: "pwnix-lab-sliver:local",
 			Status: domain.LabServiceStatusRunning, Health: domain.LabServiceHealthHealthy,
 			CleanupState: domain.LabServiceCleanupStateNone, LabProfile: domain.LabProfileIsolated,
 			ContainerID: "ctr-run-clean", ApprovalID: "appr",
@@ -615,7 +615,7 @@ func TestInternalToolContextHooksPreviewAndApprovalFlow(t *testing.T) {
 		},
 		ApprovalPreviewContext: func(ctx context.Context, raw json.RawMessage, m policy.ToolMeta) (json.RawMessage, error) {
 			previewCalls++
-			return json.RawMessage(`{"service":"sliver","action":"start_listener","approval_class":"c2_listener","lab_profile":"lab-isolated","descriptor_digest":"` + strings.Repeat("c", 64) + `","image_ref":"rt-lab-sliver:local","resolved_policy":{"risk":"high"}}`), nil
+			return json.RawMessage(`{"service":"sliver","action":"start_listener","approval_class":"c2_listener","lab_profile":"lab-isolated","descriptor_digest":"` + strings.Repeat("c", 64) + `","image_ref":"pwnix-lab-sliver:local","resolved_policy":{"risk":"high"}}`), nil
 		},
 		Execute: func(ctx context.Context, req InternalToolRequest) (InternalToolResult, error) {
 			executeCalls++
@@ -642,7 +642,7 @@ func TestInternalToolContextHooksPreviewAndApprovalFlow(t *testing.T) {
 	require.Equal(t, "c2_listener", proposed["approval_class"])
 	require.Equal(t, "lab-isolated", proposed["lab_profile"])
 	require.Equal(t, strings.Repeat("c", 64), proposed["descriptor_digest"])
-	require.Equal(t, "rt-lab-sliver:local", proposed["image_ref"])
+	require.Equal(t, "pwnix-lab-sliver:local", proposed["image_ref"])
 	require.NotNil(t, proposed["resolved_policy"])
 	require.NotContains(t, approval.ProposedActionJSON, "supersecret")
 

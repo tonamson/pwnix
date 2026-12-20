@@ -207,7 +207,7 @@ def error_payload(message, secret):
 
 def main(argv):
     parser = argparse.ArgumentParser(
-        description="Fixed-contract WinRM PowerShell helper for rt-tools-apt"
+        description="Fixed-contract WinRM PowerShell helper for pwnix-tools-apt"
     )
     parser.add_argument("--host", required=True)
     parser.add_argument("--user", required=True)

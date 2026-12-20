@@ -141,9 +141,9 @@ func TestPrepareCredentialFilesEnvRedactorAndCertPair(t *testing.T) {
 	require.Contains(t, prepared.Files, "/work/.rt/cred.json")
 	require.Equal(t, ccacheSecret, prepared.Files["/work/.rt/ccache"])
 	require.Equal(t, "/work/.rt/ccache", prepared.Env["KRB5CCNAME"])
-	require.Equal(t, "ccache", prepared.Env["RT_CRED_KIND"])
-	require.Equal(t, "alice", prepared.Env["RT_CRED_USER"])
-	require.Equal(t, "CORP", prepared.Env["RT_CRED_DOMAIN"])
+	require.Equal(t, "ccache", prepared.Env["PWNIX_CRED_KIND"])
+	require.Equal(t, "alice", prepared.Env["PWNIX_CRED_USER"])
+	require.Equal(t, "CORP", prepared.Env["PWNIX_CRED_DOMAIN"])
 	for key, value := range prepared.Env {
 		require.NotContains(t, value, credTestPassword)
 		require.NotContains(t, value, string(ccacheSecret))

@@ -3,7 +3,7 @@
   "description": "Run one curated Metasploit auxiliary/scanner module against an in-scope lab target using strict allowlisted scalar options; the fixed wrapper generates a resource script without a shell, payload, listener or post-exploitation options.",
   "pack": "phase3",
   "class": "phase3",
-  "image": "rt-lab-tools:local",
+  "image": "pwnix-lab-tools:local",
   "binary": "/usr/local/bin/rt-msf",
   "argv_prefix": [
     "/usr/local/bin/rt-msf"

@@ -29,10 +29,10 @@ const (
 	LabSourceRoot = "/work/src"
 
 	// DefaultLabSourceMaxBytes is the default expanded source archive limit
-	// (64 MiB). RT_LAB_SOURCE_MAX_BYTES overrides it at process startup.
+	// (64 MiB). PWNIX_LAB_SOURCE_MAX_BYTES overrides it at process startup.
 	DefaultLabSourceMaxBytes int64 = 64 << 20
 	// MaxLabSourceMaxBytes is the documented upper bound for
-	// RT_LAB_SOURCE_MAX_BYTES and direct extraction limits (1 GiB). Values above
+	// PWNIX_LAB_SOURCE_MAX_BYTES and direct extraction limits (1 GiB). Values above
 	// this are rejected by config load and clamped by extraction helpers.
 	MaxLabSourceMaxBytes int64 = 1 << 30
 	// DefaultLabSourceMaxEntries bounds archive entries (5000).
@@ -40,7 +40,7 @@ const (
 	// DefaultLabSourceMaxDepth bounds path depth (32 segments).
 	DefaultLabSourceMaxDepth = 32
 	// EnvLabSourceMaxBytes configures the expanded source byte limit.
-	EnvLabSourceMaxBytes = "RT_LAB_SOURCE_MAX_BYTES"
+	EnvLabSourceMaxBytes = "PWNIX_LAB_SOURCE_MAX_BYTES"
 
 	labMaxServiceNameLen = 128
 	labMaxUsernameLen    = 128
@@ -256,7 +256,7 @@ func validateLabSourcePath(raw string) error {
 }
 
 // EffectiveLabSourceMaxBytes returns configured when positive, otherwise the
-// RT_LAB_SOURCE_MAX_BYTES environment override when it parses as a positive
+// PWNIX_LAB_SOURCE_MAX_BYTES environment override when it parses as a positive
 // integer, otherwise DefaultLabSourceMaxBytes.
 func EffectiveLabSourceMaxBytes(configured int64) int64 {
 	if configured > 0 {

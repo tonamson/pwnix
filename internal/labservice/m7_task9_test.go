@@ -44,7 +44,7 @@ func TestManagerAuxRunnerAvailabilityAndCleanupAll(t *testing.T) {
 	wine := newFakeLabRunner()
 	wine.name = "wine"
 	wine.available = false
-	wine.availReason = "rt-lab-wine:local skipped"
+	wine.availReason = "pwnix-lab-wine:local skipped"
 	qemu := newFakeLabRunner()
 	qemu.name = "qemu"
 	qemu.available = false
@@ -54,7 +54,7 @@ func TestManagerAuxRunnerAvailabilityAndCleanupAll(t *testing.T) {
 	for _, want := range []struct {
 		name, reason string
 	}{
-		{"wine", "rt-lab-wine:local skipped"},
+		{"wine", "pwnix-lab-wine:local skipped"},
 		{"qemu", labrunner.QEMUNotConfiguredReason},
 	} {
 		row, err := st.GetLabAvailability(ctx, domain.LabAvailabilityKindRunner, want.name)

@@ -546,7 +546,7 @@ func TestExecuteApprovalThenHTTPFetchSuccess(t *testing.T) {
 	var proposed map[string]any
 	require.NoError(t, json.Unmarshal([]byte(approval.ProposedActionJSON), &proposed))
 	require.Equal(t, "http_fetch", proposed["tool"])
-	require.Equal(t, "rt-sandbox-web:local", proposed["image"])
+	require.Equal(t, "pwnix-sandbox-web:local", proposed["image"])
 	require.Equal(t, "sha256:runtime-image", proposed["image_id"])
 	require.Equal(t, float64(2), proposed["scope_rule_count"])
 	argsMap, ok := proposed["args"].(map[string]any)
@@ -582,7 +582,7 @@ func TestExecuteApprovalThenHTTPFetchSuccess(t *testing.T) {
 	require.Empty(t, invocation.StderrArtifactID)
 	require.Zero(t, invocation.ExitCode)
 
-	require.Equal(t, []string{"rt-sandbox-web:local"}, h.sb.getImageRefs())
+	require.Equal(t, []string{"pwnix-sandbox-web:local"}, h.sb.getImageRefs())
 	require.Empty(t, h.sb.getNetworkCalls())
 	require.Empty(t, h.sb.getRunSpecs())
 	require.Empty(t, h.guard.getSnapshots())
@@ -679,7 +679,7 @@ func TestExecuteApprovalThenHTTPFetchSuccess(t *testing.T) {
 	require.Equal(t, testRunID, spec.RunID)
 	require.True(t, strings.HasPrefix(spec.ContainerName, "rt-tool-"))
 	require.Len(t, spec.ContainerName, len("rt-tool-")+12)
-	require.Equal(t, "rt-sandbox-web:local", spec.Image)
+	require.Equal(t, "pwnix-sandbox-web:local", spec.Image)
 	require.Equal(t, "rt-eng-eng-1", spec.NetworkName)
 	require.Equal(t, "http://eng-1:proxy-secret-eng-1@rtguard:8080", spec.ProxyURL)
 	require.Equal(t, []string{"/usr/local/bin/rt-fetch", "-X", "GET", "-url", "https://example.com/path", "-max-bytes", "512"}, spec.Cmd)
@@ -688,7 +688,7 @@ func TestExecuteApprovalThenHTTPFetchSuccess(t *testing.T) {
 	require.Equal(t, 30*time.Second, spec.Timeout)
 	require.Nil(t, spec.Files)
 
-	require.Equal(t, []string{"rt-sandbox-web:local", "rt-sandbox-web:local"}, h.sb.getImageRefs())
+	require.Equal(t, []string{"pwnix-sandbox-web:local", "pwnix-sandbox-web:local"}, h.sb.getImageRefs())
 
 	snapshots := h.guard.getSnapshots()
 	require.Len(t, snapshots, 1)
@@ -1137,7 +1137,7 @@ func TestExecutePocRunnerApprovalAndFileUpload(t *testing.T) {
 	require.Nil(t, spec.Env)
 	require.Len(t, spec.Files, 1)
 	require.Equal(t, script, spec.Files["/work/poc"])
-	require.Equal(t, "rt-sandbox-web:local", spec.Image)
+	require.Equal(t, "pwnix-sandbox-web:local", spec.Image)
 	require.Equal(t, "rt-eng-eng-1", spec.NetworkName)
 	require.Equal(t, "http://eng-1:proxy-secret-eng-1@rtguard:8080", spec.ProxyURL)
 
@@ -1568,12 +1568,12 @@ func TestExecuteCLIScanStagesInputArtifactAndUsesResearchProfile(t *testing.T) {
 			ensureRefs := h.sb.getEnsureImageRefs()
 			require.NotEmpty(t, ensureRefs)
 			for _, ref := range ensureRefs {
-				require.Equal(t, "rt-intel-tools:local", ref)
+				require.Equal(t, "pwnix-intel-tools:local", ref)
 			}
 			imageRefs := h.sb.getImageRefs()
 			require.NotEmpty(t, imageRefs)
 			for _, ref := range imageRefs {
-				require.Equal(t, "rt-intel-tools:local", ref)
+				require.Equal(t, "pwnix-intel-tools:local", ref)
 			}
 
 			specs := h.sb.getRunSpecs()
@@ -1742,7 +1742,7 @@ func TestExecuteEnsureToolImageFailureFailsBeforeApproval(t *testing.T) {
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "ensure image for tool osv_scanner")
 	require.Contains(t, err.Error(), "dind registry unreachable")
-	require.Equal(t, []string{"rt-intel-tools:local"}, h.sb.getEnsureImageRefs())
+	require.Equal(t, []string{"pwnix-intel-tools:local"}, h.sb.getEnsureImageRefs())
 	require.Empty(t, h.sb.getImageRefs())
 	approvals, err := h.records.ListApprovalsByRun(h.ctx, testRunID)
 	require.NoError(t, err)

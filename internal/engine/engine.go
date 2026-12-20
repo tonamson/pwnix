@@ -230,7 +230,7 @@ type Config struct {
 	// callbacks; nil falls back to a runtime implementing LabInteractionSource.
 	LabInteractions LabInteractionSource
 	// LabSourceMaxBytes bounds expanded lab source archive bytes. Zero uses
-	// RT_LAB_SOURCE_MAX_BYTES/default 64 MiB.
+	// PWNIX_LAB_SOURCE_MAX_BYTES/default 64 MiB.
 	LabSourceMaxBytes int64
 	// LabSourceMaxEntries bounds lab source archive entries. Zero uses 5000.
 	LabSourceMaxEntries int

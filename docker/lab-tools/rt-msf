@@ -4,4 +4,4 @@
 # allowlisted scalar fields only; no shell interpolation, payload, listener or
 # arbitrary module/option is accepted.
 set -eu
-exec python3 /opt/rt-lab-tools/rt_msf.py "$@"
+exec python3 /opt/pwnix-lab-tools/rt_msf.py "$@"

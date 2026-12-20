@@ -5,18 +5,18 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 export COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME:-pwnix}"
 
-DATA_DIR="${RT_HOST_DATA_DIR:-$ROOT/data}"
+DATA_DIR="${PWNIX_HOST_DATA_DIR:-${RT_HOST_DATA_DIR:-$ROOT/data}}"
 case "$DATA_DIR" in
   /*) ;;
   *) DATA_DIR="$ROOT/$DATA_DIR" ;;
 esac
-BACKUP_DIR="${RT_BACKUP_DIR:-$ROOT/backups}"
+BACKUP_DIR="${PWNIX_BACKUP_DIR:-${RT_BACKUP_DIR:-$ROOT/backups}}"
 
 usage() {
   cat <<'USAGE'
 Pwnix — host data backup/restore
 
-Usage: ./scripts/rt-backup.sh <backup|restore> [args]
+Usage: ./scripts/pwnix-backup.sh <backup|restore> [args]
 
 Commands:
   backup               Stop rtd/rtw briefly, archive DATA_DIR to ./backups/<timestamp>.tar.gz
@@ -24,8 +24,8 @@ Commands:
   restore <archive>    Stop rtd/rtw, move current data dir aside, extract archive into DATA_DIR
 
 Env:
-  RT_HOST_DATA_DIR     Host data dir (default: ./data)
-  RT_BACKUP_DIR        Backup destination (default: ./backups)
+  PWNIX_HOST_DATA_DIR     Host data dir (default: ./data)
+  PWNIX_BACKUP_DIR        Backup destination (default: ./backups)
 USAGE
 }
 
@@ -57,7 +57,7 @@ cmd_backup() {
   chmod 700 "$BACKUP_DIR"
   local stamp out tmp
   stamp="$(date -u +%Y%m%dT%H%M%SZ)"
-  out="$BACKUP_DIR/rt-data-$stamp.tar.gz"
+  out="$BACKUP_DIR/pwnix-data-$stamp.tar.gz"
   tmp="$out.partial"
   local running
   running="$(running_writers)"
@@ -88,7 +88,7 @@ cmd_backup() {
   trap - EXIT ERR
   echo "[rt-backup] wrote $out ($(du -h "$out" | cut -f1))"
   echo "[rt-backup] contains secrets (master.key, auth.token, DB, artifacts) — keep private"
-  echo "[rt-backup] restore: ./scripts/rt-backup.sh restore $out"
+  echo "[rt-backup] restore: ./scripts/pwnix-backup.sh restore $out"
 }
 
 cmd_restore() {
@@ -139,7 +139,7 @@ cmd_restore() {
   fi
   echo "[rt-backup] restored $archive into $DATA_DIR"
   if [ -z "$running" ]; then
-    echo "[rt-backup] start stack: ./scripts/rt-docker.sh up"
+    echo "[rt-backup] start stack: ./scripts/pwnix-docker.sh up"
   fi
 }
 

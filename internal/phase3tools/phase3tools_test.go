@@ -182,8 +182,8 @@ func seedService(t *testing.T, st *store.Store, id, serviceName, runID, status s
 	require.NoError(t, st.CreateLabService(context.Background(), domain.LabService{
 		ID: id, EngagementID: "eng-1", RunID: runID, NodeID: "node-1",
 		ServiceName: serviceName, ImageRef: map[string]string{
-			"sliver": "rt-lab-sliver:local", "chisel": "rt-lab-pivot:local", "ligolo-ng": "rt-lab-pivot:local",
-			"caldera": "rt-lab-caldera:local",
+			"sliver": "pwnix-lab-sliver:local", "chisel": "pwnix-lab-pivot:local", "ligolo-ng": "pwnix-lab-pivot:local",
+			"caldera": "pwnix-lab-caldera:local",
 		}[serviceName],
 		Status:          domain.LabServiceStatus(status),
 		Health:          domain.LabServiceHealthHealthy,
@@ -380,7 +380,7 @@ func TestPolicyMetaApprovalPreviewAndHashBinding(t *testing.T) {
 	require.Equal(t, "start_listener", preview["action"])
 	require.Equal(t, "c2_listener", preview["approval_class"])
 	require.Equal(t, "lab-isolated", preview["lab_profile"])
-	require.Equal(t, "rt-lab-sliver:local", preview["image_ref"])
+	require.Equal(t, "pwnix-lab-sliver:local", preview["image_ref"])
 	require.NotEmpty(t, preview["descriptor_digest"])
 	require.NotNil(t, preview["resolved_policy"])
 	require.NotContains(t, string(previewRaw), "password")
@@ -423,7 +423,7 @@ func TestStatusStopReconcileEnqueue(t *testing.T) {
 	require.Equal(t, "running", out["status"])
 	require.Equal(t, "healthy", out["health"])
 	require.Equal(t, "chisel", out["service_name"])
-	require.Equal(t, "rt-lab-pivot:local", out["image_ref"])
+	require.Equal(t, "pwnix-lab-pivot:local", out["image_ref"])
 
 	_, err = env.specs[ToolLabServiceStop].Execute(env.ctx, engine.InternalToolRequest{
 		EngagementID: "eng-1", RunID: "run-1", ToolName: ToolLabServiceStop,
@@ -552,7 +552,7 @@ func TestChiselPivotScopeAllowDenyExcludeAndAudit(t *testing.T) {
 	require.Equal(t, []any{"10.0.0.5:445"}, chiselPreview["forwards"])
 	require.Equal(t, float64(DefaultChiselListenPort), chiselPreview["listen_port"])
 	require.Equal(t, "pivot_tunnel", chiselPreview["approval_class"])
-	require.Equal(t, "rt-lab-pivot:local", chiselPreview["image_ref"])
+	require.Equal(t, "pwnix-lab-pivot:local", chiselPreview["image_ref"])
 	res, err := env.specs[ToolLabServiceAction].Execute(ctx, engine.InternalToolRequest{
 		EngagementID: "eng-1", RunID: "run-1", ToolName: ToolLabServiceAction,
 		CanonicalArgs: string(sanitized), ApprovalID: "appr-pivot-1",

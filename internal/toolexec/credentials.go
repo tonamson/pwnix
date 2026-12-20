@@ -20,11 +20,11 @@ import (
 )
 
 const (
-	credPlaceholderUser     = "{{RT_CRED_USER}}"
-	credPlaceholderDomain   = "{{RT_CRED_DOMAIN}}"
-	credPlaceholderPassword = "{{RT_CRED_PASSWORD}}"
-	credPlaceholderNTHash   = "{{RT_CRED_NTHASH}}"
-	proxyPlaceholderURL     = "{{RT_PROXY_URL}}"
+	credPlaceholderUser     = "{{PWNIX_CRED_USER}}"
+	credPlaceholderDomain   = "{{PWNIX_CRED_DOMAIN}}"
+	credPlaceholderPassword = "{{PWNIX_CRED_PASSWORD}}"
+	credPlaceholderNTHash   = "{{PWNIX_CRED_NTHASH}}"
+	proxyPlaceholderURL     = "{{PWNIX_PROXY_URL}}"
 
 	maxCredentialFiles      = 8
 	maxCredentialFileBytes  = 1 << 20

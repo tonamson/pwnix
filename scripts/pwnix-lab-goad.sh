@@ -3,38 +3,38 @@
 #
 # GOAD is NOT bundled, vendored, or added as a compose profile in this repo.
 # The operator clones a GOAD release/checkout, provisions its own VMs or Docker
-# provider on an ISOLATED lab network, and points RT_LAB_GOAD_DIR at it.
-# up/down are additionally gated by RT_LAB_GOAD_LIVE=1 and target a dedicated
+# provider on an ISOLATED lab network, and points PWNIX_LAB_GOAD_DIR at it.
+# up/down are additionally gated by PWNIX_LAB_GOAD_LIVE=1 and target a dedicated
 # compose project so they can never touch the pwnix dind/rtd/rtw stack.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
-GOAD_PROJECT="${RT_LAB_GOAD_PROJECT:-rt-lab-goad}"
+GOAD_PROJECT="${PWNIX_LAB_GOAD_PROJECT:-${RT_LAB_GOAD_PROJECT:-rt-lab-goad}}"
 
 usage() {
   cat <<'USAGE'
 Pwnix — external GOAD lab helper (no bundled GOAD)
 
-Usage: ./scripts/rt-lab-goad.sh <command>
+Usage: ./scripts/pwnix-lab-goad.sh <command>
 
 Commands:
-  up       Start the external GOAD compose project (requires RT_LAB_GOAD_LIVE=1)
-  down     Stop the external GOAD compose project (requires RT_LAB_GOAD_LIVE=1)
+  up       Start the external GOAD compose project (requires PWNIX_LAB_GOAD_LIVE=1)
+  down     Stop the external GOAD compose project (requires PWNIX_LAB_GOAD_LIVE=1)
   status   Show the external GOAD compose project status (read-only)
   help     Show this help
 
 Required:
-  RT_LAB_GOAD_DIR   Absolute path to an operator-supplied GOAD checkout that
+  PWNIX_LAB_GOAD_DIR   Absolute path to an operator-supplied GOAD checkout that
                     contains docker-compose.yml / docker-compose.yaml /
                     compose.yaml (checked in the root or ./docker). The path
                     must be a real directory, not a symlink, and never / or $HOME.
 
 Gates and scope:
-  RT_LAB_GOAD_LIVE=1  Required for up/down. Without it the script prints an
+  PWNIX_LAB_GOAD_LIVE=1  Required for up/down. Without it the script prints an
                       explicit SKIP and exits 0 for up/down.
-  RT_LAB_GOAD_PROJECT Dedicated compose project name (default rt-lab-goad).
+  PWNIX_LAB_GOAD_PROJECT Dedicated compose project name (default rt-lab-goad).
   The GOAD compose file must use an isolated lab subnet supplied by the
   operator (for example 172.34.10.0/24) that does not overlap pwnix
   lab-net (172.31.240.0/24), lab-apt-net (172.33.10.0/24), dind-net, or the
@@ -43,7 +43,7 @@ Gates and scope:
 Resources / warnings:
   GOAD can require 16-32 GB RAM and 100+ GB disk depending on the provider and
   domain count. Start it only on a dedicated lab host. This helper never runs a
-  global `docker compose down`; down targets only RT_LAB_GOAD_PROJECT.
+  global `docker compose down`; down targets only PWNIX_LAB_GOAD_PROJECT.
 USAGE
 }
 
@@ -53,24 +53,24 @@ fail() {
 }
 
 resolve_checkout() {
-  local dir="${RT_LAB_GOAD_DIR:-}"
+  local dir="${PWNIX_LAB_GOAD_DIR:-${RT_LAB_GOAD_DIR:-}}"
   if [ -z "$dir" ]; then
-    fail "RT_LAB_GOAD_DIR is required (operator-supplied GOAD checkout; GOAD is not bundled)"
+    fail "PWNIX_LAB_GOAD_DIR is required (operator-supplied GOAD checkout; GOAD is not bundled)"
   fi
   case "$dir" in
     /*) ;;
-    *) fail "RT_LAB_GOAD_DIR must be an absolute path: $dir" ;;
+    *) fail "PWNIX_LAB_GOAD_DIR must be an absolute path: $dir" ;;
   esac
   if [ -L "$dir" ]; then
-    fail "RT_LAB_GOAD_DIR must not be a symlink: $dir"
+    fail "PWNIX_LAB_GOAD_DIR must not be a symlink: $dir"
   fi
   if [ ! -d "$dir" ]; then
-    fail "RT_LAB_GOAD_DIR is not a directory: $dir"
+    fail "PWNIX_LAB_GOAD_DIR is not a directory: $dir"
   fi
   local resolved
   resolved="$(cd "$dir" && pwd -P)"
   if [ "$resolved" = "/" ] || [ "$resolved" = "$HOME" ]; then
-    fail "RT_LAB_GOAD_DIR is unsafe (refusing / or \$HOME): $resolved"
+    fail "PWNIX_LAB_GOAD_DIR is unsafe (refusing / or \$HOME): $resolved"
   fi
   local candidate
   for candidate in \
@@ -115,8 +115,8 @@ if [ "$1" = "status" ]; then
   exit 0
 fi
 
-if [ "${RT_LAB_GOAD_LIVE:-0}" != "1" ]; then
-  echo "[rt-lab-goad] SKIP: RT_LAB_GOAD_LIVE not set; external GOAD $1 not performed" >&2
+if [ "${PWNIX_LAB_GOAD_LIVE:-${RT_LAB_GOAD_LIVE:-0}}" != "1" ]; then
+  echo "[rt-lab-goad] SKIP: PWNIX_LAB_GOAD_LIVE not set; external GOAD $1 not performed" >&2
   exit 0
 fi
 

@@ -10,8 +10,8 @@ import (
 // Web phase 2 image constants. Base image digests are pinned and copied into
 // docker/web2-tools.Dockerfile; tests assert exact sync with the repo file.
 const (
-	defaultWeb2ToolsImage    = "rt-tools-web2:local"
-	defaultBrowserToolsImage = "rt-tools-browser:local"
+	defaultWeb2ToolsImage    = "pwnix-tools-web2:local"
+	defaultBrowserToolsImage = "pwnix-tools-browser:local"
 	web2ToolsBaseImageRef    = "alpine@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f"
 )
 
@@ -43,16 +43,16 @@ var web2ToolCapabilitySkips = []ToolCapabilitySkip{
 	{
 		ImageRef: defaultWeb2ToolsImage,
 		Tool:     "feroxbuster",
-		Reason:   "feroxbuster 2.14.0 Linux release binaries (x86_64/aarch64) are dynamically linked against glibc; on alpine:3.22 even with gcompat 1.1.0-r4 + libgcc 14.2.0-r6 it fails at startup with '__res_init: symbol not found' and upstream publishes no musl release asset; omitted from rt-tools-web2:local and manifests until a pinned static/musl build is verified",
+		Reason:   "feroxbuster 2.14.0 Linux release binaries (x86_64/aarch64) are dynamically linked against glibc; on alpine:3.22 even with gcompat 1.1.0-r4 + libgcc 14.2.0-r6 it fails at startup with '__res_init: symbol not found' and upstream publishes no musl release asset; omitted from pwnix-tools-web2:local and manifests until a pinned static/musl build is verified",
 	},
 	{
 		ImageRef: defaultBrowserToolsImage,
 		Tool:     "gowitness",
-		Reason:   "optional rt-tools-browser:local image skipped: no digest-pinned Chromium runtime + gowitness combination was verified with headless non-root hardened sandbox smoke; Chromium requires --no-sandbox which weakens the hardened sandbox; image not registered and gowitness manifest omitted",
+		Reason:   "optional pwnix-tools-browser:local image skipped: no digest-pinned Chromium runtime + gowitness combination was verified with headless non-root hardened sandbox smoke; Chromium requires --no-sandbox which weakens the hardened sandbox; image not registered and gowitness manifest omitted",
 	},
 }
 
-// Web2ToolVersions returns the pinned versions included in rt-tools-web2:local.
+// Web2ToolVersions returns the pinned versions included in pwnix-tools-web2:local.
 func Web2ToolVersions() map[string]string {
 	out := make(map[string]string, len(web2ToolVersions))
 	for name, version := range web2ToolVersions {
@@ -98,7 +98,7 @@ const web2ToolsDockerfile = `# Pinned Web phase 2 tool image built lazily inside
 #     "__res_init: symbol not found" and no musl release asset is published.
 #     Omitted from the image and manifests with the skip reason recorded in
 #     sandbox.SkippedToolCapabilities().
-#   - rt-tools-browser:local / gowitness: optional Chromium image skipped; no
+#   - pwnix-tools-browser:local / gowitness: optional Chromium image skipped; no
 #     digest-pinned Chromium runtime + gowitness combination could be verified
 #     with headless non-root hardened sandbox smoke; Chromium requires
 #     --no-sandbox which weakens the hardened sandbox; not registered and the
@@ -116,11 +116,11 @@ ARG TRUFFLEHOG_VERSION=3.100.2
 ARG WHATWEB_VERSION=0.6.4
 ARG NIKTO_VERSION=2.6.1
 
-LABEL org.opencontainers.image.title="rt-tools-web2" \
+LABEL org.opencontainers.image.title="pwnix-tools-web2" \
       org.opencontainers.image.description="Pinned Web phase 2 CLI tools (naabu, dalfox, interactsh-client, gobuster, amass, proxify, gitleaks, trufflehog, WhatWeb, nikto)" \
       org.opencontainers.image.version="naabu=${NAABU_VERSION},dalfox=${DALFOX_VERSION},interactsh=${INTERACTSH_VERSION},gobuster=${GOBUSTER_VERSION},amass=${AMASS_VERSION},proxify=${PROXIFY_VERSION},gitleaks=${GITLEAKS_VERSION},trufflehog=${TRUFFLEHOG_VERSION},whatweb=${WHATWEB_VERSION},nikto=${NIKTO_VERSION}" \
       org.opencontainers.image.licenses="MIT,Apache-2.0,AGPL-3.0,GPL-2.0,GPL-3.0-only" \
-      org.pwnix.license-notes="trufflehog AGPL-3.0 internal-only not redistributed by default; WhatWeb GPL-2.0 internal-only not redistributed; nikto GPL-3.0-only verified from upstream COPYING internal-only not redistributed; feroxbuster skipped (glibc-only binary; no musl release asset); rt-tools-browser:local skipped (Chromium not verified)" \
+      org.pwnix.license-notes="trufflehog AGPL-3.0 internal-only not redistributed by default; WhatWeb GPL-2.0 internal-only not redistributed; nikto GPL-3.0-only verified from upstream COPYING internal-only not redistributed; feroxbuster skipped (glibc-only binary; no musl release asset); pwnix-tools-browser:local skipped (Chromium not verified)" \
       org.opencontainers.image.source="https://github.com/projectdiscovery/naabu,https://github.com/hahwul/dalfox,https://github.com/projectdiscovery/interactsh,https://github.com/OJ/gobuster,https://github.com/owasp-amass/amass,https://github.com/projectdiscovery/proxify,https://github.com/gitleaks/gitleaks,https://github.com/trufflesecurity/trufflehog,https://github.com/urbanadventurer/WhatWeb,https://github.com/sullo/nikto"
 
 RUN set -eux; \
@@ -255,7 +255,7 @@ func web2ToolsToolImageSpec() ToolImageSpec {
 	}
 }
 
-// EnsureWeb2ToolsImage lazily builds/ensures rt-tools-web2:local via the
+// EnsureWeb2ToolsImage lazily builds/ensures pwnix-tools-web2:local via the
 // generic tool image registry.
 func (m *Manager) EnsureWeb2ToolsImage(ctx context.Context) error {
 	return m.EnsureToolImage(ctx, defaultWeb2ToolsImage)

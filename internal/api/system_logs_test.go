@@ -312,7 +312,7 @@ func TestSystemLogsExportHeadersRawAndAudit(t *testing.T) {
 		`{"ts":"2026-12-17T10:00:01Z","level":"WARN","msg":"second"}` + "\n"
 	writeTestLogFile(t, filepath.Join(logDir, "rtd.jsonl.1"), raw)
 	const fakeSecret = "sk-fake-system-secret-456"
-	t.Setenv("RT_TEST_PROVIDER_TOKEN", fakeSecret)
+	t.Setenv("PWNIX_TEST_PROVIDER_TOKEN", fakeSecret)
 
 	ts, st, token := newSystemLogsEnv(t, logDir, func() time.Time { return fixedNow })
 	resp, data := doJSON(t, http.MethodGet, ts.URL+"/api/v1/logs/system/export?file=rtd.jsonl.1", token, nil)

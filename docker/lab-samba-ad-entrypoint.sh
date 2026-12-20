@@ -3,35 +3,35 @@
 # only). Credentials come from environment variables; no secret is baked into
 # this image or script.
 #
-# Deterministic fixtures are opt-in: when RT_SAMBA_SEED_FIXTURES=1 the script
+# Deterministic fixtures are opt-in: when PWNIX_SAMBA_SEED_FIXTURES=1 the script
 # seeds svc_sql (with an MSSQL SPN), alice, bob, rt_operator and the
-# RT-Lab-Operators/RT-Lab-SQL groups. RT_SAMBA_USER_PASSWORD must be supplied;
+# RT-Lab-Operators/RT-Lab-SQL groups. PWNIX_SAMBA_USER_PASSWORD must be supplied;
 # the script fails the seed step instead of inventing a password.
 set -euo pipefail
 
-: "${RT_SAMBA_REALM:=LAB.RT}"
-: "${RT_SAMBA_DOMAIN:=LAB}"
-: "${RT_SAMBA_SEED_FIXTURES:=0}"
+: "${PWNIX_SAMBA_REALM:=LAB.RT}"
+: "${PWNIX_SAMBA_DOMAIN:=LAB}"
+: "${PWNIX_SAMBA_SEED_FIXTURES:=0}"
 # State dir override exists only for the seed idempotency self-test; production
 # containers use the Samba default.
-: "${RT_SAMBA_STATE_DIR:=/var/lib/samba}"
+: "${PWNIX_SAMBA_STATE_DIR:=/var/lib/samba}"
 
-if [ -z "${RT_SAMBA_ADMIN_PASSWORD:-}" ]; then
-  echo "lab-samba-ad: RT_SAMBA_ADMIN_PASSWORD must be set (lab-only credential)" >&2
+if [ -z "${PWNIX_SAMBA_ADMIN_PASSWORD:-}" ]; then
+  echo "lab-samba-ad: PWNIX_SAMBA_ADMIN_PASSWORD must be set (lab-only credential)" >&2
   exit 1
 fi
 
 seed_fixture_principals() {
-  if [ "${RT_SAMBA_SEED_FIXTURES}" != "1" ]; then
+  if [ "${PWNIX_SAMBA_SEED_FIXTURES}" != "1" ]; then
     return 0
   fi
-  if [ -z "${RT_SAMBA_USER_PASSWORD:-}" ]; then
-    echo "lab-samba-ad: RT_SAMBA_SEED_FIXTURES=1 requires RT_SAMBA_USER_PASSWORD (lab-only credential)" >&2
+  if [ -z "${PWNIX_SAMBA_USER_PASSWORD:-}" ]; then
+    echo "lab-samba-ad: PWNIX_SAMBA_SEED_FIXTURES=1 requires PWNIX_SAMBA_USER_PASSWORD (lab-only credential)" >&2
     exit 1
   fi
 
   local realm_lc spn
-  realm_lc="$(printf '%s' "${RT_SAMBA_REALM}" | tr '[:upper:]' '[:lower:]')"
+  realm_lc="$(printf '%s' "${PWNIX_SAMBA_REALM}" | tr '[:upper:]' '[:lower:]')"
   spn="MSSQLSvc/svc_sql.${realm_lc}:1433"
 
   user_exists() {
@@ -66,10 +66,10 @@ seed_fixture_principals() {
     samba-tool group addmembers "${group}" "${member}" >/dev/null
   }
 
-  create_user alice "${RT_SAMBA_USER_PASSWORD}"
-  create_user bob "${RT_SAMBA_USER_PASSWORD}"
-  create_user svc_sql "${RT_SAMBA_USER_PASSWORD}"
-  create_user rt_operator "${RT_SAMBA_ADMIN_PASSWORD}"
+  create_user alice "${PWNIX_SAMBA_USER_PASSWORD}"
+  create_user bob "${PWNIX_SAMBA_USER_PASSWORD}"
+  create_user svc_sql "${PWNIX_SAMBA_USER_PASSWORD}"
+  create_user rt_operator "${PWNIX_SAMBA_ADMIN_PASSWORD}"
 
   create_group "RT-Lab-Operators"
   create_group "RT-Lab-SQL"
@@ -86,15 +86,15 @@ seed_fixture_principals() {
   fi
 }
 
-if [ ! -f "${RT_SAMBA_STATE_DIR}/private/sam.ldb" ]; then
+if [ ! -f "${PWNIX_SAMBA_STATE_DIR}/private/sam.ldb" ]; then
   # The Debian samba package ships a standalone smb.conf; provision refuses
   # to overwrite it, so remove it before generating the AD DC config.
   rm -f /etc/samba/smb.conf
   samba-tool domain provision \
     --use-rfc2307 \
-    --realm="$RT_SAMBA_REALM" \
-    --domain="$RT_SAMBA_DOMAIN" \
-    --adminpass="$RT_SAMBA_ADMIN_PASSWORD" \
+    --realm="$PWNIX_SAMBA_REALM" \
+    --domain="$PWNIX_SAMBA_DOMAIN" \
+    --adminpass="$PWNIX_SAMBA_ADMIN_PASSWORD" \
     --dns-backend=SAMBA_INTERNAL \
     --server-role=dc \
     --option="dns forwarder=1.1.1.1" \

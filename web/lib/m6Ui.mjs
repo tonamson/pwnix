@@ -380,7 +380,7 @@ function isPrivateOrLoopbackIPv6(bytes) {
 function isLabHostnamePrivate(host) {
   const lower = host.toLowerCase();
   if (lower === 'localhost') return true;
-  if (!lower.includes('.')) return true; // Docker Compose/service name e.g. rt-oast
+  if (!lower.includes('.')) return true; // Docker Compose/service name e.g. pwnix-oast
   for (const suffix of LAB_HOSTNAME_SUFFIXES) {
     if (lower === suffix.slice(1) || lower.endsWith(suffix)) return true;
   }

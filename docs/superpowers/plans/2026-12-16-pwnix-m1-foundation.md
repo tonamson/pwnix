@@ -17,7 +17,7 @@ This plan implements **M1 only**. M2–M7 (engagement/scope, sandbox + rtguard +
 - **100% Docker:** host only needs Docker Engine + Compose. Never run host `go`, `node`, `npm`, or security tools. Every build/test command is `docker compose ...`.
 - **No host Docker socket:** never mount `/var/run/docker.sock` into any service. Sandbox orchestration in later milestones talks only to `dind` (`tcp://dind:2375`) over `dind-net`.
 - **Go toolchain:** Go 1.26 inside `gotool` / multi-stage build images; module name `pwnix`; `CGO_ENABLED=0`.
-- **Storage:** SQLite WAL via `modernc.org/sqlite`; timestamps stored as UTC text in layout `2006-01-02T15:04:05.000000000Z`; named volume `rt-data` at `/data` in runtime.
+- **Storage:** SQLite WAL via `modernc.org/sqlite`; timestamps stored as UTC text in layout `2006-01-02T15:04:05.000000000Z`; named volume `pwnix-data` at `/data` in runtime.
 - **Secrets:** API keys encrypted AES-256-GCM with `master.key` (0600); never returned raw by API or written to logs.
 - **Protocols:** exactly `anthropic_messages`, `openai_responses`, `openai_chat`.
 - **Auth:** local operator token in `auth.token` (0600); API accepts `Authorization: Bearer <token>` or `rt_token` HttpOnly cookie.
@@ -50,10 +50,10 @@ import (
 
 func TestLoadUsesEnvAndDefaults(t *testing.T) {
 	dir := t.TempDir()
-	t.Setenv("RT_DATA_DIR", filepath.Join(dir, "data"))
-	t.Setenv("RT_HTTP_ADDR", "")
-	t.Setenv("RT_LOG_LEVEL", "")
-	t.Setenv("RT_WORKER_ID", "w-test")
+	t.Setenv("PWNIX_DATA_DIR", filepath.Join(dir, "data"))
+	t.Setenv("PWNIX_HTTP_ADDR", "")
+	t.Setenv("PWNIX_LOG_LEVEL", "")
+	t.Setenv("PWNIX_WORKER_ID", "w-test")
 
 	cfg, err := Load()
 	require.NoError(t, err)
@@ -171,7 +171,7 @@ volumes:
   go-build:
   web-node-modules:
   npm-cache:
-  rt-data:
+  pwnix-data:
   dind-data:
 ```
 
@@ -217,7 +217,7 @@ type Config struct {
 }
 
 func Load() (Config, error) {
-	dataDir := strings.TrimSpace(os.Getenv("RT_DATA_DIR"))
+	dataDir := strings.TrimSpace(os.Getenv("PWNIX_DATA_DIR"))
 	if dataDir == "" {
 		home, err := os.UserHomeDir()
 		if err != nil {
@@ -234,9 +234,9 @@ func Load() (Config, error) {
 		DBPath:        filepath.Join(abs, "rt.db"),
 		MasterKeyPath: filepath.Join(abs, "master.key"),
 		AuthTokenPath: filepath.Join(abs, "auth.token"),
-		HTTPAddr:      envOr("RT_HTTP_ADDR", "127.0.0.1:8787"),
-		LogLevel:      envOr("RT_LOG_LEVEL", "info"),
-		WorkerID:      envOr("RT_WORKER_ID", defaultWorkerID()),
+		HTTPAddr:      envOr("PWNIX_HTTP_ADDR", "127.0.0.1:8787"),
+		LogLevel:      envOr("PWNIX_LOG_LEVEL", "info"),
+		WorkerID:      envOr("PWNIX_WORKER_ID", defaultWorkerID()),
 	}, nil
 }
 
@@ -4225,15 +4225,15 @@ EOF
 ### Task 13: Runtime images, `rtd`/`rtw` entrypoints, compose wiring, smoke test
 
 **Files:**
-- Create: `cmd/rtd/web.go`, `cmd/rtd/static_test.go`, `cmd/rtd/webdist/.keep`, `cmd/rtd/main.go`, `cmd/rtw/main.go`, `docker/rtd.Dockerfile`, `docker/rtw.Dockerfile`
+- Create: `cmd/pwnixd/web.go`, `cmd/pwnixd/static_test.go`, `cmd/pwnixd/webdist/.keep`, `cmd/pwnixd/main.go`, `cmd/pwnixw/main.go`, `docker/pwnixd.Dockerfile`, `docker/pwnixw.Dockerfile`
 - Modify: `compose.yaml`
 
 **Interfaces:**
-- Produces: `rtd` container serving `/api/*` via `api.Server` and Next static export embedded from `cmd/rtd/webdist` (`go:embed all:webdist`); `rtw` container skeleton logging ready and waiting for signals; compose services `rtd`, `rtw` on `control` (rtw also `dind-net`) sharing `rt-data`.
+- Produces: `rtd` container serving `/api/*` via `api.Server` and Next static export embedded from `cmd/pwnixd/webdist` (`go:embed all:webdist`); `rtw` container skeleton logging ready and waiting for signals; compose services `rtd`, `rtw` on `control` (rtw also `dind-net`) sharing `pwnix-data`.
 
 - [ ] **Step 1: Write failing static handler test**
 
-`cmd/rtd/static_test.go`:
+`cmd/pwnixd/static_test.go`:
 ```go
 package main
 
@@ -4271,12 +4271,12 @@ func TestStaticHandlerServesNextExport(t *testing.T) {
 
 - [ ] **Step 2: Run test to verify it fails**
 
-Run: `docker compose run --rm gotool go test ./cmd/rtd`
+Run: `docker compose run --rm gotool go test ./cmd/pwnixd`
 Expected: FAIL — undefined `newStaticHandler`.
 
 - [ ] **Step 3: Implement entrypoints, static handler, Dockerfiles, compose services**
 
-`cmd/rtd/web.go`:
+`cmd/pwnixd/web.go`:
 ```go
 package main
 
@@ -4312,9 +4312,9 @@ func newStaticHandler(webFS fs.FS) http.Handler {
 }
 ```
 
-`cmd/rtd/webdist/.keep`: empty file.
+`cmd/pwnixd/webdist/.keep`: empty file.
 
-`cmd/rtd/main.go`:
+`cmd/pwnixd/main.go`:
 ```go
 package main
 
@@ -4402,7 +4402,7 @@ func run(cfg config.Config, logger *slog.Logger) error {
 }
 ```
 
-`cmd/rtw/main.go`:
+`cmd/pwnixw/main.go`:
 ```go
 package main
 
@@ -4447,7 +4447,7 @@ func main() {
 }
 ```
 
-`docker/rtd.Dockerfile`:
+`docker/pwnixd.Dockerfile`:
 ```dockerfile
 FROM node:24-alpine AS web-build
 WORKDIR /web
@@ -4461,31 +4461,31 @@ WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
-COPY --from=web-build /web/out ./cmd/rtd/webdist
-RUN CGO_ENABLED=0 go build -trimpath -o /out/rtd ./cmd/rtd
+COPY --from=web-build /web/out ./cmd/pwnixd/webdist
+RUN CGO_ENABLED=0 go build -trimpath -o /out/pwnixd ./cmd/pwnixd
 
 FROM alpine:3.22
 RUN apk add --no-cache ca-certificates && adduser -D -u 65532 rt
-COPY --from=go-build /out/rtd /usr/local/bin/rtd
+COPY --from=go-build /out/pwnixd /usr/local/bin/pwnixd
 USER 65532:65532
 EXPOSE 8787
-ENTRYPOINT ["/usr/local/bin/rtd"]
+ENTRYPOINT ["/usr/local/bin/pwnixd"]
 ```
 
-`docker/rtw.Dockerfile`:
+`docker/pwnixw.Dockerfile`:
 ```dockerfile
 FROM golang:1.26-alpine AS go-build
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
-RUN CGO_ENABLED=0 go build -trimpath -o /out/rtw ./cmd/rtw
+RUN CGO_ENABLED=0 go build -trimpath -o /out/pwnixw ./cmd/pwnixw
 
 FROM alpine:3.22
 RUN apk add --no-cache ca-certificates && adduser -D -u 65532 rt
-COPY --from=go-build /out/rtw /usr/local/bin/rtw
+COPY --from=go-build /out/pwnixw /usr/local/bin/pwnixw
 USER 65532:65532
-ENTRYPOINT ["/usr/local/bin/rtw"]
+ENTRYPOINT ["/usr/local/bin/pwnixw"]
 ```
 
 Append `rtd` and `rtw` services to `compose.yaml` under `services:`:
@@ -4493,14 +4493,14 @@ Append `rtd` and `rtw` services to `compose.yaml` under `services:`:
   rtd:
     build:
       context: .
-      dockerfile: docker/rtd.Dockerfile
+      dockerfile: docker/pwnixd.Dockerfile
     environment:
-      RT_DATA_DIR: /data
-      RT_HTTP_ADDR: 0.0.0.0:8787
+      PWNIX_DATA_DIR: /data
+      PWNIX_HTTP_ADDR: 0.0.0.0:8787
     ports:
       - "127.0.0.1:8787:8787"
     volumes:
-      - rt-data:/data
+      - pwnix-data:/data
     networks: [control]
     healthcheck:
       test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8787/api/v1/health"]
@@ -4511,12 +4511,12 @@ Append `rtd` and `rtw` services to `compose.yaml` under `services:`:
   rtw:
     build:
       context: .
-      dockerfile: docker/rtw.Dockerfile
+      dockerfile: docker/pwnixw.Dockerfile
     environment:
-      RT_DATA_DIR: /data
+      PWNIX_DATA_DIR: /data
       DOCKER_HOST: tcp://dind:2375
     volumes:
-      - rt-data:/data
+      - pwnix-data:/data
     networks: [control, dind-net]
     depends_on:
       dind:

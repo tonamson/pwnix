@@ -13,7 +13,7 @@ import (
 )
 
 // APTSkippedManifests records APT/internals tools that are installed in the
-// pinned rt-tools-apt:local image but cannot be exposed through a Task 9
+// pinned pwnix-tools-apt:local image but cannot be exposed through a Task 9
 // manifest without inventing unsupported flags or an unsafe execution mode.
 // Each reason is verified against the pinned source/package noted in the
 // reason and must stay in sync with the Task 13 docs/tool-packs capability
@@ -29,7 +29,7 @@ var APTSkippedManifests = map[string]string{
 var ErrGatewayPortsRequired = errors.New("toolcatalog: gateway scan requires explicit ports")
 
 const (
-	aptImageRef = "rt-tools-apt:local"
+	aptImageRef = "pwnix-tools-apt:local"
 
 	nmapBinary            = "/usr/bin/nmap"
 	nmapMaxPortSpecLen    = 512
@@ -570,12 +570,12 @@ func aptOptionalInt(obj map[string]any, key string, minValue, maxValue, def int)
 }
 
 func impacketCredentialTarget(target, authKind string) ([]string, string) {
-	spec := "{{RT_CRED_DOMAIN}}/{{RT_CRED_USER}}@"
+	spec := "{{PWNIX_CRED_DOMAIN}}/{{PWNIX_CRED_USER}}@"
 	switch authKind {
 	case "password":
-		return nil, "{{RT_CRED_DOMAIN}}/{{RT_CRED_USER}}:{{RT_CRED_PASSWORD}}@" + target
+		return nil, "{{PWNIX_CRED_DOMAIN}}/{{PWNIX_CRED_USER}}:{{PWNIX_CRED_PASSWORD}}@" + target
 	case "nthash":
-		return []string{"-hashes", ":{{RT_CRED_NTHASH}}"}, spec + target
+		return []string{"-hashes", ":{{PWNIX_CRED_NTHASH}}"}, spec + target
 	case "ccache":
 		return []string{"-k", "-no-pass"}, spec + target
 	}
@@ -748,11 +748,11 @@ func buildImpacketActionArgs(m Manifest, obj map[string]any, _ ArgBuildContext) 
 		argv := []string{impacketGetSPN, "-dc-ip", target, "-request", "-outputfile", impacketSPNsPath}
 		switch authKind {
 		case "password":
-			argv = append(argv, domain+"/{{RT_CRED_USER}}:{{RT_CRED_PASSWORD}}")
+			argv = append(argv, domain+"/{{PWNIX_CRED_USER}}:{{PWNIX_CRED_PASSWORD}}")
 		case "nthash":
-			argv = append(argv, "-hashes", ":{{RT_CRED_NTHASH}}", domain+"/{{RT_CRED_USER}}")
+			argv = append(argv, "-hashes", ":{{PWNIX_CRED_NTHASH}}", domain+"/{{PWNIX_CRED_USER}}")
 		case "ccache":
-			argv = append(argv, "-k", "-no-pass", domain+"/{{RT_CRED_USER}}")
+			argv = append(argv, "-k", "-no-pass", domain+"/{{PWNIX_CRED_USER}}")
 		}
 		return argv, nil
 	case "smbclient_ls":
@@ -767,7 +767,7 @@ func buildImpacketActionArgs(m Manifest, obj map[string]any, _ ArgBuildContext) 
 		}
 		return []string{
 			impacketSMBList, "--target", target, "--share", share, "--path", pathValue,
-			"--user", "{{RT_CRED_USER}}", "--domain", "{{RT_CRED_DOMAIN}}",
+			"--user", "{{PWNIX_CRED_USER}}", "--domain", "{{PWNIX_CRED_DOMAIN}}",
 			"--cred-file", "/work/.rt/cred.json",
 		}, nil
 	case "wmiexec":
@@ -915,19 +915,19 @@ func buildNetExecActionArgs(m Manifest, obj map[string]any, _ ArgBuildContext) (
 		if hasUsername {
 			argv = append(argv, "-u", username)
 		} else {
-			argv = append(argv, "-u", "{{RT_CRED_USER}}")
+			argv = append(argv, "-u", "{{PWNIX_CRED_USER}}")
 		}
 		if protocol != "ssh" {
 			if hasDomain {
 				argv = append(argv, "-d", domain)
 			} else {
-				argv = append(argv, "-d", "{{RT_CRED_DOMAIN}}")
+				argv = append(argv, "-d", "{{PWNIX_CRED_DOMAIN}}")
 			}
 		}
 		if authKind == "nthash" {
-			argv = append(argv, "-H", "{{RT_CRED_NTHASH}}")
+			argv = append(argv, "-H", "{{PWNIX_CRED_NTHASH}}")
 		} else {
-			argv = append(argv, "-p", "{{RT_CRED_PASSWORD}}")
+			argv = append(argv, "-p", "{{PWNIX_CRED_PASSWORD}}")
 		}
 	}
 	if flag, ok := aptNetExecActionFlags[action]; ok {
@@ -991,8 +991,8 @@ func buildBloodHoundCollectArgs(m Manifest, obj map[string]any, _ ArgBuildContex
 		m.Binary,
 		"-d", domain,
 		"-c", collection,
-		"-u", "{{RT_CRED_USER}}@{{RT_CRED_DOMAIN}}",
-		"-p", "{{RT_CRED_PASSWORD}}",
+		"-u", "{{PWNIX_CRED_USER}}@{{PWNIX_CRED_DOMAIN}}",
+		"-p", "{{PWNIX_CRED_PASSWORD}}",
 		"-op", "/work/out/bh",
 	}
 	if hasDC {
@@ -1111,8 +1111,8 @@ func buildCertipyActionArgs(m Manifest, obj map[string]any, _ ArgBuildContext) (
 	}
 	argv := []string{
 		m.Binary, "find",
-		"-u", "{{RT_CRED_USER}}@{{RT_CRED_DOMAIN}}",
-		"-p", "{{RT_CRED_PASSWORD}}",
+		"-u", "{{PWNIX_CRED_USER}}@{{PWNIX_CRED_DOMAIN}}",
+		"-p", "{{PWNIX_CRED_PASSWORD}}",
 		"-target", target,
 		"-dc-ip", target,
 		"-json", "-output", "/work/out/certipy",
@@ -1301,8 +1301,8 @@ func buildWinRMPowerShellArgs(m Manifest, obj map[string]any, _ ArgBuildContext)
 	return []string{
 		m.Binary,
 		"--host", target,
-		"--user", "{{RT_CRED_USER}}",
-		"--password", "{{RT_CRED_PASSWORD}}",
+		"--user", "{{PWNIX_CRED_USER}}",
+		"--password", "{{PWNIX_CRED_PASSWORD}}",
 		"--port", "5985",
 		"--script-b64", encoded,
 	}, nil

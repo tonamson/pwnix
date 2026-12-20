@@ -3,7 +3,7 @@
   "description": "Scan a staged /work/input artifact (lockfile, SBOM, or source file loaded from an artifacts.Store artifact) with pinned vulnx (JSON output). Only package names/versions are sent to the vuln API; returns normalized package/advisory JSON stored as untrusted output.",
   "pack": "cve-research",
   "class": "intel",
-  "image": "rt-intel-tools:local",
+  "image": "pwnix-intel-tools:local",
   "binary": "/usr/local/bin/vulnx",
   "argv_prefix": [
     "/usr/local/bin/vulnx",
@@ -42,5 +42,5 @@
   "max_output_bytes": 262144,
   "requires_approval": true,
   "version": "1",
-  "checksum": "sha256:b6722027dc52324eff3b15d04b0ec1f972902ceda80715e7ec424252091e41f1"
+  "checksum": "sha256:89b7bc4a7dc4b8f1165643152a5e7517f2a4e0e02a623c7f193e7088b6a638c9"
 }

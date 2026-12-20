@@ -140,7 +140,7 @@ func decodeCVECurateJobPayload(raw []byte) (CVECurateJobPayload, error) {
 const EventKBPackRefresh = "kb_pack_refresh"
 
 // KBPackRefreshJobPayload is the payload of a "kb_pack_refresh" job. PackDir
-// must match the configured RT_KB_PACKS_DIR; arbitrary paths are rejected.
+// must match the configured PWNIX_KB_PACKS_DIR; arbitrary paths are rejected.
 type KBPackRefreshJobPayload struct {
 	PackDir string `json:"pack_dir,omitempty"`
 }

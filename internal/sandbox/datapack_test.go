@@ -31,8 +31,8 @@ func TestDataPackImageEmbeddedSyncAndPins(t *testing.T) {
 		"docker/payloads-index.py and internal/sandbox/datapack.go must stay in sync")
 
 	spec, ok := LookupToolImage(DataPackImageRef)
-	require.True(t, ok, "rt-data:local must be registered in the lazy tool image registry")
-	require.Equal(t, "rt-data:local", spec.ImageRef)
+	require.True(t, ok, "pwnix-data:local must be registered in the lazy tool image registry")
+	require.Equal(t, "pwnix-data:local", spec.ImageRef)
 	require.Equal(t, expectedDataPackBaseImage, spec.BaseImageRef)
 	require.Equal(t, dataPackDockerfile, spec.Dockerfile)
 	require.Equal(t, map[string][]byte{"payloads-index.py": []byte(dataPackIndexScript)}, spec.BuildFiles)
@@ -52,8 +52,8 @@ func TestDataPackImageEmbeddedSyncAndPins(t *testing.T) {
 		"4dbaf5eaac0a06963cb0ddc66b841d654f97adf2efed526598f0f7a4ab4f1b20",
 		"391e1a9b69b7cd84384470f4ab8cc044090261024988449a8f7f10fb75a072ec",
 		"sha256sum -c -",
-		"/opt/rt-data/manifest.json",
-		"/opt/rt-data/files/payloads/payloads-index.json",
+		"/opt/pwnix-data/manifest.json",
+		"/opt/pwnix-data/files/payloads/payloads-index.json",
 		"USER 65532:65532",
 		"python3=3.12.16-r0",
 		"sha256sum -c /tmp/out/payloads.sha256",
@@ -76,7 +76,7 @@ func TestDataPackImageEmbeddedSyncAndPins(t *testing.T) {
 func TestDataPackImageLazyBuildAndStartupUnaffected(t *testing.T) {
 	fe := newFakeEngine(t)
 	fe.markImage("rtguard:local")
-	fe.markImage("rt-sandbox-web:local")
+	fe.markImage("pwnix-sandbox-web:local")
 	m := NewManager(fe.client(t), t.TempDir())
 
 	require.NoError(t, m.EnsureImages(context.Background()))
@@ -120,7 +120,7 @@ func TestDataPackReadDataFileHardenedHelperAndCache(t *testing.T) {
 	require.Len(t, createReqs, 1)
 	body := decodeBodyMap(t, createReqs[0].Body)
 	require.Equal(t, DataPackImageRef, body["Image"])
-	require.Equal(t, []any{"/bin/cat", "/opt/rt-data/files/" + ds.Path}, body["Cmd"])
+	require.Equal(t, []any{"/bin/cat", "/opt/pwnix-data/files/" + ds.Path}, body["Cmd"])
 	require.Equal(t, "65532:65532", body["User"])
 	_, hasEnv := body["Env"]
 	require.False(t, hasEnv, "data helper must not receive env/secrets")
@@ -153,7 +153,7 @@ func TestDataPackReadDataFileHardenedHelperAndCache(t *testing.T) {
 	require.Equal(t, fixture, second)
 	require.Len(t, fe.requestsFor("container-create"), 1)
 	require.Len(t, fe.requestsFor("container-remove"), 1)
-	require.Empty(t, fe.requestsFor("image-build"), "present rt-data image must not be rebuilt")
+	require.Empty(t, fe.requestsFor("image-build"), "present pwnix-data image must not be rebuilt")
 }
 
 func TestDataPackReadDataFileRejectsUnknownIDsBeforeEngine(t *testing.T) {
@@ -297,8 +297,8 @@ func TestDataPackReadOnlyFileStagingCarries0444UIDGID65532(t *testing.T) {
 }
 
 func TestBuildDataImageInDind(t *testing.T) {
-	if os.Getenv("RT_DIND_IMAGE_BUILD") != "1" {
-		t.Skip("RT_DIND_IMAGE_BUILD=1 not set; skipping real dind rt-data:local build/staging smoke")
+	if os.Getenv("PWNIX_DIND_IMAGE_BUILD") != "1" {
+		t.Skip("PWNIX_DIND_IMAGE_BUILD=1 not set; skipping real dind pwnix-data:local build/staging smoke")
 	}
 	client := realDindClientForTest(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Minute)
@@ -309,27 +309,27 @@ func TestBuildDataImageInDind(t *testing.T) {
 	require.NoError(t, m.EnsureDataPackImage(ctx))
 	present, err := client.ImageInspect(ctx, DataPackImageRef)
 	require.NoError(t, err)
-	require.True(t, present, "rt-data:local must exist after EnsureDataPackImage")
+	require.True(t, present, "pwnix-data:local must exist after EnsureDataPackImage")
 
 	script := `set -eu
 id -u
 exec 2>&1
 if [ "$(id -u)" != "65532" ]; then echo bad-uid; exit 8; fi
-if touch /opt/rt-data/probe 2>/dev/null; then echo rootfs-writable; exit 7; fi
-test -s /opt/rt-data/manifest.json
-test -s /opt/rt-data/files/payloads/payloads-index.json
-test -s /opt/rt-data/licenses/SecLists-LICENSE.txt
-test -s /opt/rt-data/licenses/PayloadsAllTheThings-LICENSE.txt
-test "$(find /opt/rt-data/files -type f | wc -l)" -eq 57
-(cd /opt/rt-data/files && sha256sum -c /opt/rt-data/payloads.sha256)
-grep -q '"source_commit":"40ec65b3d4b2d48f7879791ef5066b4e481f42cb"' /opt/rt-data/files/payloads/payloads-index.json
-grep -q '"id":"dir-small"' /opt/rt-data/manifest.json
-echo rt-data-dind-smoke-ok
+if touch /opt/pwnix-data/probe 2>/dev/null; then echo rootfs-writable; exit 7; fi
+test -s /opt/pwnix-data/manifest.json
+test -s /opt/pwnix-data/files/payloads/payloads-index.json
+test -s /opt/pwnix-data/licenses/SecLists-LICENSE.txt
+test -s /opt/pwnix-data/licenses/PayloadsAllTheThings-LICENSE.txt
+test "$(find /opt/pwnix-data/files -type f | wc -l)" -eq 57
+(cd /opt/pwnix-data/files && sha256sum -c /opt/pwnix-data/payloads.sha256)
+grep -q '"source_commit":"40ec65b3d4b2d48f7879791ef5066b4e481f42cb"' /opt/pwnix-data/files/payloads/payloads-index.json
+grep -q '"id":"dir-small"' /opt/pwnix-data/manifest.json
+echo pwnix-data-dind-smoke-ok
 `
 	exitCode, output := runHardenedImageSmokeInDind(t, client, DataPackImageRef, script)
-	require.Equal(t, 0, exitCode, "hardened rt-data smoke failed: %s", output)
+	require.Equal(t, 0, exitCode, "hardened pwnix-data smoke failed: %s", output)
 	require.Contains(t, output, "65532")
-	require.Contains(t, output, "rt-data-dind-smoke-ok")
+	require.Contains(t, output, "pwnix-data-dind-smoke-ok")
 
 	for _, id := range []string{"dir-small", "dir-medium", "dns-small", "users-small", "passwords-small", "payloads-index"} {
 		ds, ok := toolcatalog.GetDataSet(id)

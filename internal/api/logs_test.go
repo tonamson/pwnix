@@ -286,7 +286,7 @@ func TestAuditExportJSONLHeadersAndAuditEvent(t *testing.T) {
 	ts, st, token := newM3EnvWithClock(t, nil, func() time.Time { return fixedNow })
 	seed := seedAuditEvents(t, st)
 	const fakeSecret = "sk-fake-provider-token-123"
-	t.Setenv("RT_TEST_PROVIDER_TOKEN", fakeSecret)
+	t.Setenv("PWNIX_TEST_PROVIDER_TOKEN", fakeSecret)
 
 	resp, data := doJSON(t, http.MethodGet, ts.URL+"/api/v1/logs/audit/export", token, nil)
 	require.Equal(t, http.StatusOK, resp.StatusCode, string(data))

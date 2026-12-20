@@ -4,7 +4,7 @@
 set -eu
 export HOME="${HOME:-/tmp}"
 export PYTHONUNBUFFERED=1
-rt_cloud_dir="${RT_CLOUD_DIR:-/run/rt-cloud}"
+rt_cloud_dir="${PWNIX_CLOUD_DIR:-/run/rt-cloud}"
 if [ -r "${rt_cloud_dir}/proxy-url" ]; then
   rt_proxy="$(cat "${rt_cloud_dir}/proxy-url")"
   if [ -n "$rt_proxy" ]; then

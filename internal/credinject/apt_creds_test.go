@@ -48,10 +48,10 @@ var probeSchema = json.RawMessage(`{
 
 func init() {
 	for name, argv := range map[string][]string{
-		probePasswordHigh: {"{{RT_CRED_USER}}", "{{RT_CRED_PASSWORD}}"},
-		probePasswordLow:  {"{{RT_CRED_USER}}", "{{RT_CRED_PASSWORD}}"},
-		probeHash:         {"{{RT_CRED_USER}}", "{{RT_CRED_NTHASH}}"},
-		probePrincipal:    {"{{RT_CRED_USER}}"},
+		probePasswordHigh: {"{{PWNIX_CRED_USER}}", "{{PWNIX_CRED_PASSWORD}}"},
+		probePasswordLow:  {"{{PWNIX_CRED_USER}}", "{{PWNIX_CRED_PASSWORD}}"},
+		probeHash:         {"{{PWNIX_CRED_USER}}", "{{PWNIX_CRED_NTHASH}}"},
+		probePrincipal:    {"{{PWNIX_CRED_USER}}"},
 	} {
 		argv := argv
 		if err := toolcatalog.RegisterArgBuilder(name, func(m toolcatalog.Manifest, _ map[string]any, _ toolcatalog.ArgBuildContext) ([]string, error) {
@@ -65,7 +65,7 @@ func init() {
 func probeManifest(name, risk, class string, requiresApproval bool) toolcatalog.Manifest {
 	return toolcatalog.Manifest{
 		Name: name, Description: "credential injection probe", Pack: "web-mvp",
-		Class: class, Image: "rt-tools-apt:local", Binary: "/usr/bin/probe",
+		Class: class, Image: "pwnix-tools-apt:local", Binary: "/usr/bin/probe",
 		ArgvPrefix: []string{"/usr/bin/probe"}, InputSchema: probeSchema,
 		Risk: risk, NetworkMode: "offline", OutputParser: "fetch-json", AllowedRoles: []string{"analyst"},
 		TimeoutMaxS: 30, MaxOutputBytes: 4096, RequiresApproval: requiresApproval,
@@ -210,8 +210,8 @@ func TestCredentialInjectionNeverLeaksPlaintext(t *testing.T) {
 	require.Contains(t, string(spec.CredentialFiles["/work/.rt/cred.json"]), credTestPassword)
 	require.Equal(t, "/work/.rt/cred.json", onlyCredentialFile(spec))
 	require.Equal(t, []string{"/usr/bin/probe", "alice", credTestPassword}, spec.Cmd)
-	require.Equal(t, "password", spec.Env["RT_CRED_KIND"])
-	require.Equal(t, "alice", spec.Env["RT_CRED_USER"])
+	require.Equal(t, "password", spec.Env["PWNIX_CRED_KIND"])
+	require.Equal(t, "alice", spec.Env["PWNIX_CRED_USER"])
 	for key, value := range spec.Env {
 		require.NotContains(t, value, credTestPassword, "env %s must not contain secret", key)
 	}
@@ -220,7 +220,7 @@ func TestCredentialInjectionNeverLeaksPlaintext(t *testing.T) {
 	require.NoError(t, err)
 	require.NotContains(t, storedInv.ArgsJSON, credTestPassword)
 	require.NotContains(t, storedInv.NormalizedArgvJSON, credTestPassword)
-	require.NotContains(t, storedInv.NormalizedArgvJSON, "{{RT_CRED_")
+	require.NotContains(t, storedInv.NormalizedArgvJSON, "{{PWNIX_CRED_")
 	require.Contains(t, storedInv.ArgsJSON, `"credential_ref":"cred-pw"`)
 
 	approval, err := f.st.GetApproval(f.ctx, storedInv.ApprovalID)
@@ -378,7 +378,7 @@ func TestHashOnlyCredentialFailsClosedForPasswordBuilder(t *testing.T) {
 	specs := f.sb.specsSnapshot()
 	require.Len(t, specs, 1)
 	require.Equal(t, []string{"/usr/bin/probe", "alice", hash}, specs[0].Cmd)
-	require.NotContains(t, specs[0].Env["RT_CRED_KIND"], hash)
+	require.NotContains(t, specs[0].Env["PWNIX_CRED_KIND"], hash)
 	stored, err := f.st.GetToolInvocation(f.ctx, res.Invocation.ID)
 	require.NoError(t, err)
 	require.NotContains(t, stored.NormalizedArgvJSON, hash)
@@ -403,7 +403,7 @@ func TestCredentialInjectionCcacheKeytabCertificateAndSecretUseCount(t *testing.
 	require.Len(t, specs, 1)
 	require.Equal(t, []byte("CCACHE-BYTES"), specs[0].CredentialFiles["/work/.rt/ccache"])
 	require.Equal(t, "/work/.rt/ccache", specs[0].Env["KRB5CCNAME"])
-	require.Equal(t, "ccache", specs[0].Env["RT_CRED_KIND"])
+	require.Equal(t, "ccache", specs[0].Env["PWNIX_CRED_KIND"])
 	uses, err := f.st.ListSecretUses(f.ctx, "cred-ccache")
 	require.NoError(t, err)
 	require.Len(t, uses, 1)

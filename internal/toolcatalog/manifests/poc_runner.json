@@ -3,7 +3,7 @@
   "description": "Run a stored proof-of-concept script artifact with python3 or bash in an ephemeral sandbox container; the sandbox injects the script at /work/poc.",
   "pack": "web-mvp",
   "class": "active",
-  "image": "rt-sandbox-web:local",
+  "image": "pwnix-sandbox-web:local",
   "binary": "/work/poc",
   "argv_prefix": [],
   "input_schema": {

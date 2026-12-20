@@ -438,15 +438,15 @@ func TestCaptureE2E(t *testing.T) {
 	require.NoError(t, err)
 	require.FileExists(t, filepath.Join(repoRoot, "go.mod"))
 	binPath := filepath.Join(t.TempDir(), "rtexport")
-	build := exec.CommandContext(ctx, "go", "build", "-o", binPath, "./cmd/rtexport")
+	build := exec.CommandContext(ctx, "go", "build", "-o", binPath, "./cmd/pwnixexport")
 	build.Dir = repoRoot
 	buildOut, err := build.CombinedOutput()
 	require.NoError(t, err, string(buildOut))
 
 	exportCmd := exec.CommandContext(ctx, binPath, "-out", "sft-e2e", "-format", "sft")
 	exportCmd.Env = append(os.Environ(),
-		"RT_DATA_DIR="+dataDir,
-		"RT_LLM_API_KEY="+e2eKnownSecret,
+		"PWNIX_DATA_DIR="+dataDir,
+		"PWNIX_LLM_API_KEY="+e2eKnownSecret,
 	)
 	var exportStdout, exportStderr bytes.Buffer
 	exportCmd.Stdout = &exportStdout

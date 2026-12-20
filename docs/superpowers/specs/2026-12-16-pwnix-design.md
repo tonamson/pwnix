@@ -34,7 +34,7 @@ Xây dựng harness cho AI Agent chuyên **săn tìm lỗ hổng bảo mật (bu
 | Môi trường | **100% Docker**: `gotool` container cho Go build/test, Node container cho Next build; host chỉ cần Docker Engine/Compose; không cài/dùng Go, Node, npm, tool red-team trên host; không mount host docker.sock; sandbox + rtguard chạy trong `dind` container riêng |
 | Frontend | Next.js App Router + TypeScript + Tailwind/shadcn + next-intl (EN/VI) |
 | Mô hình vận hành | Single-operator local (macOS/Linux) + Docker Compose |
-| Storage | SQLite WAL `modernc.org/sqlite` (pure Go), named Docker volume `rt-data` |
+| Storage | SQLite WAL `modernc.org/sqlite` (pure Go), named Docker volume `pwnix-data` |
 | Queue | Thử River (MPL-2.0) cho job queue; fallback queue SQLite nội bộ |
 | Sandbox | Docker container ephemeral mỗi tool call trong `dind` daemon + central scope-guard proxy + network policy |
 | Provider protocols | `anthropic_messages`, `openai_responses`, `openai_chat` |
@@ -69,7 +69,7 @@ Xây dựng harness cho AI Agent chuyên **săn tìm lỗ hổng bảo mật (bu
 
 ### 2.2 Giao tiếp & lưu trữ
 
-- `rtd` và `rtw` chạy trong container, dùng chung SQLite WAL `rt.db` trên named volume `rt-data` (mount tại `/data`); `rtguard` không ghi DB. Mọi đồng bộ control ↔ worker qua DB (queue, trạng thái run, cờ pause/stop, approvals, supervisor thread, curator settings); `rtw` relay policy snapshot xuống `rtguard` và ghi audit events nhận từ `rtguard` vào DB.
+- `rtd` và `rtw` chạy trong container, dùng chung SQLite WAL `rt.db` trên named volume `pwnix-data` (mount tại `/data`); `rtguard` không ghi DB. Mọi đồng bộ control ↔ worker qua DB (queue, trạng thái run, cờ pause/stop, approvals, supervisor thread, curator settings); `rtw` relay policy snapshot xuống `rtguard` và ghi audit events nhận từ `rtguard` vào DB.
 - Data dir trong container `/data` (named volume): `rt.db`, `artifacts/`, `kb/` (raw writeup/PoC text artifacts), `logs/`, `master.key` (0600). Compose networks: `control` (rtd ↔ rtw, chỉ publish API `127.0.0.1:8787` ra host) và `dind-net` (rtw ↔ dind API `tcp://dind:2375`, private). Không có bind mount binary/tool của host.
 - SSE cho UI: tail bảng `events` theo seq, reconnect với `Last-Event-ID` (bao gồm event của supervisor thread/graph snapshot).
 
@@ -103,7 +103,7 @@ docs/research/, docs/superpowers/specs/
 - `web`/`web-dev` container (`node:24-alpine`, pin digest) chạy `npm ci`, `npm run build`, `npm test`; production build multi-stage `docker/web.Dockerfile` sinh static export rồi copy vào image `rtd` (Go `embed.FS`). Không dùng Node/npm trên host.
 - `rtd`/`rtw`/`rtguard` là image multi-stage (`golang:1.26-alpine` build stage → runtime base tối giản non-root, binary tĩnh); build bằng `docker compose build`; không cài binary lên host.
 - Sandbox/tool images (`docker/sandbox`, `docker/rt-poc`, `rtguard`) được build/load **vào trong `dind`** (job `ensure-images` của `rtw` stream build context qua Docker Engine API hoặc load tar từ volume `dind-data`), không dùng Docker daemon host của operator để chạy tool; base image pin digest + checksum.
-- Runtime dùng bind mount host `./data` cho data dir app (SQLite `rt.db`, `master.key`, `auth.token`, artifacts; đã gitignore, mode 0600/0700) để operator backup/migrate máy trực tiếp qua `scripts/rt-backup.sh` (không bị xóa bởi `rt-docker.sh clean`), named volumes cho `dind-data`/cache; không bind mount thư mục nhạy cảm tùy ý của host vào container; project source chỉ bind mount trong dev service `gotool`/`web-dev`.
+- Runtime dùng bind mount host `./data` cho data dir app (SQLite `rt.db`, `master.key`, `auth.token`, artifacts; đã gitignore, mode 0600/0700) để operator backup/migrate máy trực tiếp qua `scripts/pwnix-backup.sh` (không bị xóa bởi `pwnix-docker.sh clean`), named volumes cho `dind-data`/cache; không bind mount thư mục nhạy cảm tùy ý của host vào container; project source chỉ bind mount trong dev service `gotool`/`web-dev`.
 - Workflow: `docker compose build`, `docker compose run --rm gotool go test ./...`, `docker compose up rtd rtw dind`; không bước nào gọi Go/Node/tool của host.
 
 ## 3. Domain model (SQLite)

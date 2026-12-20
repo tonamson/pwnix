@@ -503,7 +503,7 @@ func TestDindRuntimeSessionLifecycleAndSecretInjection(t *testing.T) {
 		Envs:   map[string]string{"FOO": "bar", "ALPHA": "1"},
 		Labels: map[string]string{"team": "red"},
 		SecretBindings: []runtime.SecretBinding{
-			{CredentialID: cred.ID, EnvVar: "RT_PW"},
+			{CredentialID: cred.ID, EnvVar: "PWNIX_PW"},
 		},
 	})
 	require.NoError(t, err)
@@ -516,7 +516,7 @@ func TestDindRuntimeSessionLifecycleAndSecretInjection(t *testing.T) {
 	require.Equal(t, "alpine:3.22", ref.ImageRef)
 	require.False(t, ref.Running)
 	require.True(t, ref.ExpiresAt.Equal(fixedNow.Add(runtime.DefaultTTL)))
-	require.Equal(t, []runtime.SecretBinding{{CredentialID: cred.ID, EnvVar: "RT_PW"}}, ref.SecretBindings)
+	require.Equal(t, []runtime.SecretBinding{{CredentialID: cred.ID, EnvVar: "PWNIX_PW"}}, ref.SecretBindings)
 
 	reqs := fake.recorded()
 	require.Len(t, reqs, 1)
@@ -525,7 +525,7 @@ func TestDindRuntimeSessionLifecycleAndSecretInjection(t *testing.T) {
 	require.Equal(t, "/containers/create", create.Path)
 	require.Equal(t, "application/json", create.ContentType)
 	createRaw := string(create.Body)
-	require.NotContains(t, createRaw, "RT_PW")
+	require.NotContains(t, createRaw, "PWNIX_PW")
 	require.NotContains(t, createRaw, `"pw"`)
 	require.NotContains(t, createRaw, "=pw")
 
@@ -588,7 +588,7 @@ func TestDindRuntimeSessionLifecycleAndSecretInjection(t *testing.T) {
 	require.Equal(t, "/containers/c-created/exec", execCreate.Path)
 	execBody := decodeJSONBody(t, execCreate.Body)
 	require.Equal(t, []any{"id"}, execBody["Cmd"])
-	require.Equal(t, []any{"RT_PW=pw"}, execBody["Env"])
+	require.Equal(t, []any{"PWNIX_PW=pw"}, execBody["Env"])
 	require.Equal(t, "/exec/ex-1/start", reqs[3].Path)
 	require.Equal(t, "/exec/ex-1/json", reqs[4].Path)
 
@@ -617,7 +617,7 @@ func TestDindRuntimeMissingSecretFailsClosed(t *testing.T) {
 		srv, fake := newRuntimeTestDindRecorder(t)
 		rt := &runtime.DindRuntime{Engine: newRuntimeDindEngine(t, srv), Vault: svc}
 		spec := validRuntimeSessionSpec(engID)
-		spec.SecretBindings = []runtime.SecretBinding{{CredentialID: "missing-credential", EnvVar: "RT_PW"}}
+		spec.SecretBindings = []runtime.SecretBinding{{CredentialID: "missing-credential", EnvVar: "PWNIX_PW"}}
 		_, err := rt.Create(ctx, spec)
 		require.ErrorIs(t, err, runtime.ErrSecretUnavailable)
 		requireNoRequests(t, fake)
@@ -643,7 +643,7 @@ func TestDindRuntimeMissingSecretFailsClosed(t *testing.T) {
 		srv, fake := newRuntimeTestDindRecorder(t)
 		rt := &runtime.DindRuntime{Engine: newRuntimeDindEngine(t, srv), Vault: svc}
 		spec := validRuntimeSessionSpec(engID)
-		spec.SecretBindings = []runtime.SecretBinding{{CredentialID: other.ID, EnvVar: "RT_PW"}}
+		spec.SecretBindings = []runtime.SecretBinding{{CredentialID: other.ID, EnvVar: "PWNIX_PW"}}
 		_, err := rt.Create(ctx, spec)
 		require.ErrorIs(t, err, runtime.ErrSecretUnavailable)
 		requireNoRequests(t, fake)
@@ -661,7 +661,7 @@ func TestDindRuntimeMissingSecretFailsClosed(t *testing.T) {
 		srv, fake := newRuntimeTestDindRecorder(t)
 		rt := &runtime.DindRuntime{Engine: newRuntimeDindEngine(t, srv), Vault: svc}
 		spec := validRuntimeSessionSpec(engID)
-		spec.SecretBindings = []runtime.SecretBinding{{CredentialID: cred.ID, EnvVar: "RT_PW"}}
+		spec.SecretBindings = []runtime.SecretBinding{{CredentialID: cred.ID, EnvVar: "PWNIX_PW"}}
 		_, err = rt.Create(ctx, spec)
 		require.ErrorIs(t, err, runtime.ErrSecretUnavailable)
 		requireNoRequests(t, fake)
@@ -671,7 +671,7 @@ func TestDindRuntimeMissingSecretFailsClosed(t *testing.T) {
 		srv, fake := newRuntimeTestDindRecorder(t)
 		rt := &runtime.DindRuntime{Engine: newRuntimeDindEngine(t, srv)}
 		spec := validRuntimeSessionSpec("eng-1")
-		spec.SecretBindings = []runtime.SecretBinding{{CredentialID: "cred-1", EnvVar: "RT_PW"}}
+		spec.SecretBindings = []runtime.SecretBinding{{CredentialID: "cred-1", EnvVar: "PWNIX_PW"}}
 		_, err := rt.Create(ctx, spec)
 		require.ErrorIs(t, err, runtime.ErrSecretUnavailable)
 		requireNoRequests(t, fake)
@@ -1031,7 +1031,7 @@ func TestDindRuntimeExecEnvAndSecretsNeverLeak(t *testing.T) {
 	rt.Redactor = redactor
 
 	spec := validRuntimeSessionSpec(engID)
-	spec.SecretBindings = []runtime.SecretBinding{{CredentialID: cred.ID, EnvVar: "RT_PW"}}
+	spec.SecretBindings = []runtime.SecretBinding{{CredentialID: cred.ID, EnvVar: "PWNIX_PW"}}
 	ref, err := rt.Create(ctx, spec)
 	require.NoError(t, err)
 	require.NoError(t, rt.Start(ctx, ref))
@@ -1046,11 +1046,11 @@ func TestDindRuntimeExecEnvAndSecretsNeverLeak(t *testing.T) {
 	execCreate := reqs[len(reqs)-3]
 	require.Equal(t, "/containers/c-created/exec", execCreate.Path)
 	execBody := decodeJSONBody(t, execCreate.Body)
-	require.Equal(t, []any{"NON_SECRET=1", "RT_PW=top-secret-pw"}, execBody["Env"])
+	require.Equal(t, []any{"NON_SECRET=1", "PWNIX_PW=top-secret-pw"}, execBody["Env"])
 	require.Equal(t, "[REDACTED]", redactor.RedactString("top-secret-pw"))
 
 	before := len(fake.recorded())
-	_, err = rt.Exec(ctx, ref, []string{"id"}, runtime.ExecOptions{Env: []string{"RT_PW=override"}})
+	_, err = rt.Exec(ctx, ref, []string{"id"}, runtime.ExecOptions{Env: []string{"PWNIX_PW=override"}})
 	require.Error(t, err)
 	require.NotContains(t, err.Error(), "top-secret-pw")
 	require.NotContains(t, err.Error(), "override")
@@ -1063,7 +1063,7 @@ func TestDindRuntimeExecEnvAndSecretsNeverLeak(t *testing.T) {
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "exec create failed")
 	require.NotContains(t, err.Error(), "top-secret-pw")
-	require.NotContains(t, err.Error(), "RT_PW")
+	require.NotContains(t, err.Error(), "PWNIX_PW")
 }
 
 func TestDindRuntimeLogsStopStatsAndUnsupported(t *testing.T) {
@@ -1372,21 +1372,21 @@ func TestDindRuntimeSpecValidationAndLabelSafety(t *testing.T) {
 			s.Networks = []runtime.NetworkAttachment{{SegmentID: "seg-a", Alias: "primary"}}
 		}, nil},
 		{"secret binding missing credential id", func(s *runtime.WorkloadSpec) {
-			s.SecretBindings = []runtime.SecretBinding{{EnvVar: "RT_PW"}}
+			s.SecretBindings = []runtime.SecretBinding{{EnvVar: "PWNIX_PW"}}
 		}, nil},
 		{"secret binding no target", func(s *runtime.WorkloadSpec) {
 			s.SecretBindings = []runtime.SecretBinding{{CredentialID: "cred-1"}}
 		}, nil},
 		{"secret binding mode without path", func(s *runtime.WorkloadSpec) {
-			s.SecretBindings = []runtime.SecretBinding{{CredentialID: "cred-1", EnvVar: "RT_PW", FileMode: 0o400}}
+			s.SecretBindings = []runtime.SecretBinding{{CredentialID: "cred-1", EnvVar: "PWNIX_PW", FileMode: 0o400}}
 		}, nil},
 		{"secret binding invalid env name", func(s *runtime.WorkloadSpec) {
 			s.SecretBindings = []runtime.SecretBinding{{CredentialID: "cred-1", EnvVar: "1BAD"}}
 		}, nil},
 		{"secret binding duplicate env", func(s *runtime.WorkloadSpec) {
 			s.SecretBindings = []runtime.SecretBinding{
-				{CredentialID: "cred-1", EnvVar: "RT_PW"},
-				{CredentialID: "cred-2", EnvVar: "RT_PW"},
+				{CredentialID: "cred-1", EnvVar: "PWNIX_PW"},
+				{CredentialID: "cred-2", EnvVar: "PWNIX_PW"},
 			}
 		}, nil},
 		{"secret binding duplicate file", func(s *runtime.WorkloadSpec) {
@@ -1396,8 +1396,8 @@ func TestDindRuntimeSpecValidationAndLabelSafety(t *testing.T) {
 			}
 		}, nil},
 		{"secret binding env collides with non-secret env", func(s *runtime.WorkloadSpec) {
-			s.Envs = map[string]string{"RT_PW": "plain"}
-			s.SecretBindings = []runtime.SecretBinding{{CredentialID: "cred-1", EnvVar: "RT_PW"}}
+			s.Envs = map[string]string{"PWNIX_PW": "plain"}
+			s.SecretBindings = []runtime.SecretBinding{{CredentialID: "cred-1", EnvVar: "PWNIX_PW"}}
 		}, nil},
 	}
 

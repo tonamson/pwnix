@@ -3,7 +3,7 @@
   "description": "Connect-mode TCP port and service scan with pinned Nmap 7.97 (no SYN/raw sockets or OS fingerprinting). Uses fixed allowlisted flags, an allowlisted timing/max-rate envelope and curated eight-script NSE allowlist only; explicit ports are required in gateway mode and XML output is normalized as untrusted data.",
   "pack": "apt-internal",
   "class": "apt",
-  "image": "rt-tools-apt:local",
+  "image": "pwnix-tools-apt:local",
   "binary": "/usr/bin/nmap",
   "argv_prefix": [
     "/usr/bin/nmap",
@@ -98,7 +98,7 @@
   "requires_approval": true,
   "uses_credentials": false,
   "version": "1",
-  "checksum": "sha256:ff45fc037ef63b64daadb5453550ffccaab0b29ff0b5a5d8a0014755f7c0e861",
+  "checksum": "sha256:3704ba8b6c29cf738bd46753b0d552a5ed902e08f5c0afb42a673bdaf2fdf5a0",
   "license": "Nmap Public Source License",
   "license_note": "Internal-only; NPSL; image not redistributed by default; license at /opt/rt/licenses/nmap",
   "gateway_protocols": [

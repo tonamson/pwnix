@@ -56,7 +56,7 @@ func TestWeb2ManifestsPresentAndSkipped(t *testing.T) {
 	for name, want := range present {
 		m := web2Manifest(t, name)
 		require.Equal(t, "web-phase2", m.Pack, name)
-		require.Equal(t, "rt-tools-web2:local", m.Image, name)
+		require.Equal(t, "pwnix-tools-web2:local", m.Image, name)
 		require.Equal(t, want.class, m.Class, name)
 		require.Equal(t, want.risk, m.Risk, name)
 		require.Equal(t, want.network, m.NetworkMode, name)
@@ -106,7 +106,7 @@ func TestWeb2ManifestsPresentAndSkipped(t *testing.T) {
 		require.NotEmpty(t, reason)
 	}
 	require.Contains(t, byName["feroxbuster_scan"], "glibc")
-	require.Contains(t, byName["gowitness_scan"], "rt-tools-browser")
+	require.Contains(t, byName["gowitness_scan"], "pwnix-tools-browser")
 	require.Contains(t, byName["gobuster_scan"], "JSON")
 	require.Contains(t, byName["dalfox_scan"], "HTTP_PROXY")
 	require.NotContains(t, byName["dalfox_scan"], "no url subcommand",
@@ -198,7 +198,7 @@ func TestNiktoBuildArgsStrictAndProxyPlaceholder(t *testing.T) {
 		"-nocheck",
 		"-maxtime", "120",
 		"-Pause", "1",
-		"-useproxy", "{{RT_PROXY_URL}}",
+		"-useproxy", "{{PWNIX_PROXY_URL}}",
 	}, argv)
 	require.NoError(t, ValidateCredentialPlaceholders(argv))
 
@@ -217,7 +217,7 @@ func TestNiktoBuildArgsStrictAndProxyPlaceholder(t *testing.T) {
 		{"control char", map[string]any{"url": "https://example.com/\x00"}},
 		{"newline", map[string]any{"url": "https://example.com/\nHost:evil"}},
 		{"space", map[string]any{"url": "https://example.com/a b"}},
-		{"brace placeholder", map[string]any{"url": "https://example.com/{{RT_PROXY_URL}}"}},
+		{"brace placeholder", map[string]any{"url": "https://example.com/{{PWNIX_PROXY_URL}}"}},
 		{"oversize url", map[string]any{"url": "https://example.com/" + strings.Repeat("a", 2048)}},
 		{"unknown field", map[string]any{"url": "https://example.com/", "headers": "X: y"}},
 		{"url wrong type", map[string]any{"url": 123}},

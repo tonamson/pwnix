@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Validate and index the pinned PayloadsAllTheThings subset for rt-data:local.
+"""Validate and index the pinned PayloadsAllTheThings subset for pwnix-data:local.
 
 This script is copied into the build context by datapack.go and run inside the
 Docker build. It verifies every allowlisted source file against its pinned
 SHA-256, copies it into the image tree, extracts bounded headings/snippets,
 writes payloads-index.json and payloads.sha256, and writes
-/opt/rt-data/manifest.json after the wordlists have been staged.
+/opt/pwnix-data/manifest.json after the wordlists have been staged.
 
 Standard library only. Deterministic output (sorted keys, compact JSON,
 fixed entry order).
@@ -31,7 +31,7 @@ MAX_HEADINGS = 16
 MAX_HEADING_CHARS = 120
 
 # (category, source path relative to PayloadsAllTheThings root, destination path
-# relative to /opt/rt-data/files/payloads, expected sha256 of the source file).
+# relative to /opt/pwnix-data/files/payloads, expected sha256 of the source file).
 ALLOWLIST = [
     ("xss", "XSS Injection/README.md", "xss/README.md", "c91931c0c75171cbad660b9eaf0483fe56013e9e98e9d229e25e9c25e9a49cdb"),
     ("xss", "XSS Injection/1 - XSS Filter Bypass.md", "xss/01-filter-bypass.md", "f8e40d7dbdff25eae40ab8fb8c2e9833c9c6a86d1e81c48536ac03b2254c7fb2"),
@@ -261,7 +261,7 @@ def main():
     parser.add_argument("--out", required=True)
     parser.add_argument("--commit", required=True)
     parser.add_argument("--expected-index-sha", required=True)
-    parser.add_argument("--root", required=True, help="rt-data root containing files/ for manifest.json")
+    parser.add_argument("--root", required=True, help="pwnix-data root containing files/ for manifest.json")
     args = parser.parse_args()
 
     if args.commit != PAYLOADS_COMMIT:
@@ -317,7 +317,7 @@ def main():
     write_file(os.path.join(args.out, "payloads-index.json"), index_bytes)
     checksum_lines.append("%s  payloads/payloads-index.json\n" % index_sha)
     checksum_path = os.path.join(args.out, "..", "..", "payloads.sha256")
-    # checksum file lives outside the files tree at /opt/rt-data/payloads.sha256
+    # checksum file lives outside the files tree at /opt/pwnix-data/payloads.sha256
     checksum_path = os.path.normpath(checksum_path)
     os.makedirs(os.path.dirname(checksum_path), mode=0o755, exist_ok=True)
     with open(checksum_path, "w", encoding="utf-8") as handle:

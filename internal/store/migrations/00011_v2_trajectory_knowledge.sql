@@ -3,7 +3,7 @@
 -- Artifact-reference columns (llm_calls.request/response/reasoning_artifact_id,
 -- trajectory_steps.content/reasoning_artifact_id, knowledge_items.content_artifact_id,
 -- dataset_exports.manifest_artifact_id) point at encrypted blobs stored under
--- RT_DATA_DIR/blobs/objects/<sha256>; U6 retention/backup/security covers them.
+-- PWNIX_DATA_DIR/blobs/objects/<sha256>; U6 retention/backup/security covers them.
 
 ALTER TABLE engagements ADD COLUMN trace_capture_mode TEXT NOT NULL DEFAULT 'off'
   CHECK (trace_capture_mode IN ('off','metadata','full'));

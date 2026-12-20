@@ -31,18 +31,18 @@ var (
 )
 
 var allowedCredentialPlaceholders = map[string]bool{
-	"{{RT_CRED_USER}}":     true,
-	"{{RT_CRED_DOMAIN}}":   true,
-	"{{RT_CRED_PASSWORD}}": true,
-	"{{RT_CRED_NTHASH}}":   true,
-	"{{RT_PROXY_URL}}":     true,
+	"{{PWNIX_CRED_USER}}":     true,
+	"{{PWNIX_CRED_DOMAIN}}":   true,
+	"{{PWNIX_CRED_PASSWORD}}": true,
+	"{{PWNIX_CRED_NTHASH}}":   true,
+	"{{PWNIX_PROXY_URL}}":     true,
 }
 
 var credentialPlaceholderTokens = []string{
-	"{{RT_CRED_USER}}",
-	"{{RT_CRED_DOMAIN}}",
-	"{{RT_CRED_PASSWORD}}",
-	"{{RT_CRED_NTHASH}}",
+	"{{PWNIX_CRED_USER}}",
+	"{{PWNIX_CRED_DOMAIN}}",
+	"{{PWNIX_CRED_PASSWORD}}",
+	"{{PWNIX_CRED_NTHASH}}",
 }
 
 // argvUsesCredentialPlaceholder reports whether any argv element contains an

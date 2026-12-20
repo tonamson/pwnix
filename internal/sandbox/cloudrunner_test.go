@@ -26,7 +26,7 @@ func cloudTestSpec() CloudToolRunSpec {
 		RunID:            "run-1",
 		ToolInvocationID: "inv-1",
 		ContainerName:    "rt-cloud-test",
-		Image:            "rt-cloud-tools:local",
+		Image:            "pwnix-cloud-tools:local",
 		CloudNetwork:     "rt-cloud-eng-1",
 		ProxyHosts:       []string{"sts.amazonaws.com", "*.s3.amazonaws.com"},
 		Cmd: []string{
@@ -121,7 +121,7 @@ func TestCloudRunToolPostsStartSecretsExactHeadersAndHardening(t *testing.T) {
 	createReqs := fe.requestsFor("container-create")
 	require.Len(t, createReqs, 1)
 	body := decodeBodyMap(t, createReqs[0].Body)
-	require.Equal(t, "rt-cloud-tools:local", body["Image"])
+	require.Equal(t, "pwnix-cloud-tools:local", body["Image"])
 	require.Equal(t, []any{"/usr/local/bin/rt-cloud-wait"}, body["Entrypoint"])
 	require.Equal(t, []any{
 		"/usr/local/bin/rt-prowler",
@@ -511,11 +511,11 @@ func TestCloudEnvProjectAndGuardProxyHelpers(t *testing.T) {
 }
 
 // TestCloudSecretInjectionRealDind is the guarded real-dind smoke for the
-// post-start secret injection contract. It is skipped unless RT_M7_LAB_SMOKE=1
+// post-start secret injection contract. It is skipped unless PWNIX_M7_LAB_SMOKE=1
 // and the cloud tools image is already built in dind.
 func TestCloudSecretInjectionRealDind(t *testing.T) {
-	if os.Getenv("RT_M7_LAB_SMOKE") != "1" {
-		t.Skip("reason: RT_M7_LAB_SMOKE not set; real dind cloud secret injection smoke skipped")
+	if os.Getenv("PWNIX_M7_LAB_SMOKE") != "1" {
+		t.Skip("reason: PWNIX_M7_LAB_SMOKE not set; real dind cloud secret injection smoke skipped")
 	}
 	client := realDindClientForTest(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
@@ -524,7 +524,7 @@ func TestCloudSecretInjectionRealDind(t *testing.T) {
 	present, err := client.ImageInspect(ctx, cloudToolsImage)
 	require.NoError(t, err)
 	if !present {
-		t.Skipf("reason: %s is not built in dind; run TestCloudToolsLiveBuild with RT_TOOLS_BUILD_LIVE=1 first", cloudToolsImage)
+		t.Skipf("reason: %s is not built in dind; run TestCloudToolsLiveBuild with PWNIX_TOOLS_BUILD_LIVE=1 first", cloudToolsImage)
 	}
 
 	pids := int64(64)
@@ -657,7 +657,7 @@ func runCloudWrapper(t *testing.T, repoPath, execPath string, args []string, clo
 	tmp := filepath.Join(t.TempDir(), "wrapper.sh")
 	require.NoError(t, os.WriteFile(tmp, []byte(wrapper), 0o755))
 	cmd := exec.Command("sh", append([]string{tmp}, args...)...)
-	cmd.Env = append(os.Environ(), "RT_CLOUD_DIR="+cloudDir)
+	cmd.Env = append(os.Environ(), "PWNIX_CLOUD_DIR="+cloudDir)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
@@ -743,7 +743,7 @@ func TestCloudWrappersTranslateContextAndKeepSecretsOutOfArgv(t *testing.T) {
 
 	t.Run("scoutsuite", func(t *testing.T) {
 		args := append(cloudContextArgs(), "--output-dir", "/work/out")
-		out, stderr, code := runCloudWrapper(t, "docker/cloud-scoutsuite/rt-cloud-scoutsuite", "/opt/rt-cloud/venv-scoutsuite/bin/scout", args, cloudDir)
+		out, stderr, code := runCloudWrapper(t, "docker/cloud-scoutsuite/pwnix-cloud-scoutsuite", "/opt/rt-cloud/venv-scoutsuite/bin/scout", args, cloudDir)
 		require.Equal(t, 0, code, stderr)
 		lines := strings.Split(strings.TrimSpace(out), "\n")
 		require.Equal(t, []string{
@@ -797,7 +797,7 @@ func TestCloudWrappersTranslateContextAndKeepSecretsOutOfArgv(t *testing.T) {
 			"docker/cloud-tools/rt-stratus",
 			"docker/cloud-tools/rt-cloud-enum",
 			"docker/cloud-tools/rt-cloud-wait",
-			"docker/cloud-scoutsuite/rt-cloud-scoutsuite",
+			"docker/cloud-scoutsuite/pwnix-cloud-scoutsuite",
 		} {
 			cmd := exec.Command("sh", "-n", filepath.Join("..", "..", filepath.FromSlash(rel)))
 			output, err := cmd.CombinedOutput()

@@ -75,8 +75,8 @@ func TestCloudToolsDockerfileSyncAndPins(t *testing.T) {
 	}
 
 	spec, ok := LookupToolImage(cloudToolsImage)
-	require.True(t, ok, "rt-cloud-tools:local must be registered in the lazy image registry")
-	require.Equal(t, "rt-cloud-tools:local", cloudToolsImage)
+	require.True(t, ok, "pwnix-cloud-tools:local must be registered in the lazy image registry")
+	require.Equal(t, "pwnix-cloud-tools:local", cloudToolsImage)
 	require.Equal(t, cloudToolsImage, spec.ImageRef)
 	require.Equal(t, cloudToolsBaseImageRef, spec.BaseImageRef)
 	require.Equal(t, cloudToolsDockerfile, spec.Dockerfile)
@@ -136,7 +136,7 @@ func TestCloudToolsDockerfileSyncAndPins(t *testing.T) {
 
 	// Labels/licenses/source/non-root/entrypoint/fixed wrappers.
 	for _, want := range []string{
-		`org.opencontainers.image.title="rt-cloud-tools"`,
+		`org.opencontainers.image.title="pwnix-cloud-tools"`,
 		`org.opencontainers.image.version="prowler=${PROWLER_VERSION},pacu=${PACU_VERSION},stratus-red-team=${STRATUS_VERSION},cloud_enum=${CLOUD_ENUM_VERSION}"`,
 		`org.opencontainers.image.licenses="Apache-2.0,BSD-3-Clause,MIT"`,
 		`org.pwnix.license-notes=`,
@@ -219,10 +219,10 @@ func TestM7CloudImageScoutsuiteDockerfileSyncAndPins(t *testing.T) {
 		require.Equal(t, cloudScoutsuiteBaseImageRef, fields[1])
 	}
 
-	require.Equal(t, "rt-cloud-scoutsuite:local", cloudScoutsuiteImage)
+	require.Equal(t, "pwnix-cloud-scoutsuite:local", cloudScoutsuiteImage)
 	require.NotEqual(t, cloudToolsImage, cloudScoutsuiteImage)
 	spec, ok := LookupToolImage(cloudScoutsuiteImage)
-	require.True(t, ok, "rt-cloud-scoutsuite:local must be registered in the lazy image registry")
+	require.True(t, ok, "pwnix-cloud-scoutsuite:local must be registered in the lazy image registry")
 	require.Equal(t, cloudScoutsuiteImage, spec.ImageRef)
 	require.Equal(t, cloudScoutsuiteBaseImageRef, spec.BaseImageRef)
 	require.Equal(t, cloudScoutsuiteDockerfile, spec.Dockerfile)
@@ -231,7 +231,7 @@ func TestM7CloudImageScoutsuiteDockerfileSyncAndPins(t *testing.T) {
 	require.Regexp(t, regexp.MustCompile(`^sha256:[0-9a-f]{64}$`), spec.Checksum)
 
 	expectedBuildFiles := []string{
-		"cloud-scoutsuite/rt-cloud-scoutsuite",
+		"cloud-scoutsuite/pwnix-cloud-scoutsuite",
 		"cloud-scoutsuite/rt-cloud-wait",
 		"cloud-scoutsuite/scoutsuite-requirements.txt",
 	}
@@ -248,13 +248,13 @@ func TestM7CloudImageScoutsuiteDockerfileSyncAndPins(t *testing.T) {
 		"ARG SCOUTSUITE_WHEEL_SHA256=450f06f55dccadcc447f2c926e5452f97af0f7ebd0a0961545ae40bf35a30e8a",
 		"ARG SCOUTSUITE_LICENSE_SHA256=ead06c5e9b243275923928f60659a759507ab7ce56abebdefbcf6fcd22dba96c",
 		"ScoutSuite-${SCOUTSUITE_VERSION}-py3-none-any.whl",
-		`org.opencontainers.image.title="rt-cloud-scoutsuite"`,
+		`org.opencontainers.image.title="pwnix-cloud-scoutsuite"`,
 		`org.opencontainers.image.version="ScoutSuite=${SCOUTSUITE_VERSION}"`,
 		`org.opencontainers.image.licenses="GPL-2.0-only"`,
 		"internal-only",
 		"not redistributed",
 		`ENTRYPOINT ["/usr/local/bin/rt-cloud-wait"]`,
-		"/usr/local/bin/rt-cloud-scoutsuite",
+		"/usr/local/bin/pwnix-cloud-scoutsuite",
 		"/usr/local/bin/rt-cloud-wait",
 		"adduser -D -u 65532 rt",
 		"WORKDIR /work",
@@ -267,7 +267,7 @@ func TestM7CloudImageScoutsuiteDockerfileSyncAndPins(t *testing.T) {
 	require.Contains(t, deps, "azure-identity==1.5.0")
 	require.Contains(t, deps, "google-cloud-kms==1.3.0")
 	require.NotContains(t, deps, "ScoutSuite==")
-	wrapper := string(spec.BuildFiles["cloud-scoutsuite/rt-cloud-scoutsuite"])
+	wrapper := string(spec.BuildFiles["cloud-scoutsuite/pwnix-cloud-scoutsuite"])
 	require.True(t, strings.HasPrefix(wrapper, "#!/bin/sh\n"))
 	require.Contains(t, wrapper, "exec /opt/rt-cloud/venv-scoutsuite/bin/scout")
 	require.NotContains(t, strings.ToLower(wrapper), "secret")
@@ -286,7 +286,7 @@ func TestM7CloudImageScoutsuiteDockerfileSyncAndPins(t *testing.T) {
 func TestCloudToolsLazyBuildAndFailureErrors(t *testing.T) {
 	fe := newFakeEngine(t)
 	fe.markImage("rtguard:local")
-	fe.markImage("rt-sandbox-web:local")
+	fe.markImage("pwnix-sandbox-web:local")
 	m := NewManager(fe.client(t), t.TempDir())
 
 	require.NoError(t, m.EnsureImages(context.Background()))
@@ -338,14 +338,14 @@ func TestCloudToolsLazyBuildAndFailureErrors(t *testing.T) {
 	require.Equal(t, cloudScoutsuiteDockerfile, string(scoutEntries["Dockerfile"].Data))
 
 	// Unknown/unregistered cloud images fail closed with a clear error.
-	err := m.EnsureToolImage(context.Background(), "rt-cloud-unknown:local")
+	err := m.EnsureToolImage(context.Background(), "pwnix-cloud-unknown:local")
 	require.Error(t, err)
 	require.Contains(t, strings.ToLower(err.Error()), "no lazy builder")
 
 	// Inspect failure is surfaced clearly and never falls back to a build.
 	feInspect := newFakeEngine(t)
 	feInspect.markImage("rtguard:local")
-	feInspect.markImage("rt-sandbox-web:local")
+	feInspect.markImage("pwnix-sandbox-web:local")
 	mInspect := NewManager(feInspect.client(t), t.TempDir())
 	feInspect.fail("image-inspect", http.StatusInternalServerError)
 	err = mInspect.EnsureCloudToolsImage(context.Background())
@@ -357,7 +357,7 @@ func TestCloudToolsLazyBuildAndFailureErrors(t *testing.T) {
 	// Base pull failure is surfaced clearly and does not attempt build.
 	fePull := newFakeEngine(t)
 	fePull.markImage("rtguard:local")
-	fePull.markImage("rt-sandbox-web:local")
+	fePull.markImage("pwnix-sandbox-web:local")
 	mPull := NewManager(fePull.client(t), t.TempDir())
 	fePull.fail("image-pull", http.StatusInternalServerError)
 	err = mPull.EnsureCloudToolsImage(context.Background())
@@ -370,7 +370,7 @@ func TestCloudToolsLazyBuildAndFailureErrors(t *testing.T) {
 	// Build failure is surfaced clearly; sibling image still builds.
 	feBuild := newFakeEngine(t)
 	feBuild.markImage("rtguard:local")
-	feBuild.markImage("rt-sandbox-web:local")
+	feBuild.markImage("pwnix-sandbox-web:local")
 	feBuild.markImage(cloudToolsBaseImageRef)
 	mBuild := NewManager(feBuild.client(t), t.TempDir())
 	feBuild.fail("image-build", http.StatusInternalServerError)
@@ -388,7 +388,7 @@ func TestCloudToolsLazyBuildAndFailureErrors(t *testing.T) {
 	// Post-build missing image fails closed.
 	feDrop := newFakeEngine(t)
 	feDrop.markImage("rtguard:local")
-	feDrop.markImage("rt-sandbox-web:local")
+	feDrop.markImage("pwnix-sandbox-web:local")
 	feDrop.markImage(cloudToolsBaseImageRef)
 	mDrop := NewManager(feDrop.client(t), t.TempDir())
 	feDrop.dropBuiltTag = cloudToolsImage
@@ -427,7 +427,7 @@ func TestCloudToolsCapabilityVersionsAndSkips(t *testing.T) {
 		require.False(t, registered, "skipped image %s must not be registered", skip.ImageRef)
 		fe := newFakeEngine(t)
 		fe.markImage("rtguard:local")
-		fe.markImage("rt-sandbox-web:local")
+		fe.markImage("pwnix-sandbox-web:local")
 		m := NewManager(fe.client(t), t.TempDir())
 		err := m.EnsureToolImage(context.Background(), skip.ImageRef)
 		require.Error(t, err)
@@ -534,9 +534,9 @@ func TestM7LabCloudComposeProfileConfig(t *testing.T) {
 		`docker network connect --alias lab-cloud "$DIND_CONTAINER" "$LAB_CLOUD_NETWORK"`,
 		`docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}'`,
 		"http://",
-		"RT_LAB_CLOUD_LIVE",
-		"RT_M7_LAB_SMOKE",
-		"RT_KEEP_LAB_CLOUD",
+		"PWNIX_LAB_CLOUD_LIVE",
+		"PWNIX_M7_LAB_SMOKE",
+		"PWNIX_KEEP_LAB_CLOUD",
 		"lab-cloud",
 		"--help",
 		"trap ",
@@ -589,36 +589,36 @@ func TestM7LabCloudSmokeScriptSyntaxHelpAndGates(t *testing.T) {
 	require.NoError(t, err, "script syntax check failed: %s", output)
 
 	help := exec.Command(shell, scriptPath, "--help")
-	help.Env = append(os.Environ(), "RT_LAB_CLOUD_LIVE=")
+	help.Env = append(os.Environ(), "PWNIX_LAB_CLOUD_LIVE=")
 	helpOut, err := help.CombinedOutput()
 	require.NoError(t, err, "--help failed: %s", helpOut)
 	helpText := string(helpOut)
 	require.Contains(t, helpText, "Usage:")
-	require.Contains(t, helpText, "RT_LAB_CLOUD_LIVE")
-	require.Contains(t, helpText, "RT_M7_LAB_SMOKE")
-	require.Contains(t, helpText, "RT_KEEP_LAB_CLOUD")
+	require.Contains(t, helpText, "PWNIX_LAB_CLOUD_LIVE")
+	require.Contains(t, helpText, "PWNIX_M7_LAB_SMOKE")
+	require.Contains(t, helpText, "PWNIX_KEEP_LAB_CLOUD")
 	require.Contains(t, helpText, "attach_lab_cloud_to_dind")
 
-	// Without RT_LAB_CLOUD_LIVE the script must skip with a printed reason,
+	// Without PWNIX_LAB_CLOUD_LIVE the script must skip with a printed reason,
 	// even when docker is unavailable (as inside the gotool container).
 	skipEnv := []string{
 		"PATH=/usr/bin:/bin",
 		"HOME=" + t.TempDir(),
-		"RT_LAB_CLOUD_LIVE=",
+		"PWNIX_LAB_CLOUD_LIVE=",
 	}
 	skip := exec.Command(shell, scriptPath)
 	skip.Env = skipEnv
 	skipOut, err := skip.CombinedOutput()
 	require.NoError(t, err, "disabled live smoke must skip cleanly: %s", skipOut)
 	require.Contains(t, strings.ToLower(string(skipOut)), "skip")
-	require.Contains(t, string(skipOut), "RT_LAB_CLOUD_LIVE")
+	require.Contains(t, string(skipOut), "PWNIX_LAB_CLOUD_LIVE")
 
 	// Enabled live smoke with missing docker/dind must fail clearly.
 	failCmd := exec.Command(shell, scriptPath)
 	failCmd.Env = []string{
 		"PATH=/usr/bin:/bin",
 		"HOME=" + t.TempDir(),
-		"RT_LAB_CLOUD_LIVE=1",
+		"PWNIX_LAB_CLOUD_LIVE=1",
 		"COMPOSE_PROJECT_NAME=pwnix",
 	}
 	failOut, err := failCmd.CombinedOutput()
@@ -627,8 +627,8 @@ func TestM7LabCloudSmokeScriptSyntaxHelpAndGates(t *testing.T) {
 }
 
 func TestCloudToolsLiveBuild(t *testing.T) {
-	if os.Getenv("RT_TOOLS_BUILD_LIVE") != "1" {
-		t.Skip("reason: RT_TOOLS_BUILD_LIVE not set; live dind build of rt-cloud-tools:local and rt-cloud-scoutsuite:local skipped")
+	if os.Getenv("PWNIX_TOOLS_BUILD_LIVE") != "1" {
+		t.Skip("reason: PWNIX_TOOLS_BUILD_LIVE not set; live dind build of pwnix-cloud-tools:local and pwnix-cloud-scoutsuite:local skipped")
 	}
 	client := realDindClientForTest(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Minute)
@@ -639,7 +639,7 @@ func TestCloudToolsLiveBuild(t *testing.T) {
 	require.NoError(t, m.EnsureCloudToolsImage(ctx))
 	present, err := client.ImageInspect(ctx, cloudToolsImage)
 	require.NoError(t, err)
-	require.True(t, present, "rt-cloud-tools:local must exist after EnsureCloudToolsImage")
+	require.True(t, present, "pwnix-cloud-tools:local must exist after EnsureCloudToolsImage")
 
 	script := `set -eu
 id -u
@@ -675,14 +675,14 @@ rt-cloud-enum --help >/dev/null
 
 	t.Run("scoutsuite", func(t *testing.T) {
 		if _, skipped := CloudToolSkipForImage(cloudScoutsuiteImage); skipped {
-			t.Skip("reason: rt-cloud-scoutsuite:local is documented as skipped in CloudToolCapabilitySkips")
+			t.Skip("reason: pwnix-cloud-scoutsuite:local is documented as skipped in CloudToolCapabilitySkips")
 		}
 		subCtx, subCancel := context.WithTimeout(context.Background(), 20*time.Minute)
 		defer subCancel()
 		require.NoError(t, m.EnsureCloudScoutsuiteImage(subCtx))
 		present, err := client.ImageInspect(subCtx, cloudScoutsuiteImage)
 		require.NoError(t, err)
-		require.True(t, present, "rt-cloud-scoutsuite:local must exist after EnsureCloudScoutsuiteImage")
+		require.True(t, present, "pwnix-cloud-scoutsuite:local must exist after EnsureCloudScoutsuiteImage")
 		scoutScript := `set -eu
 id -u
 exec 2>&1
@@ -692,8 +692,8 @@ if [ ! -d /work ] || [ "$(stat -c %u /work)" != "65532" ]; then echo bad-work; e
 if ! touch /tmp/.rt-smoke; then echo tmp-unwritable; exit 5; fi
 rm -f /tmp/.rt-smoke
 if [ ! -x /usr/local/bin/rt-cloud-wait ]; then echo no-wait-entrypoint; exit 3; fi
-if [ ! -x /usr/local/bin/rt-cloud-scoutsuite ]; then echo missing-wrapper; exit 2; fi
-rt-cloud-scoutsuite --help >/dev/null
+if [ ! -x /usr/local/bin/pwnix-cloud-scoutsuite ]; then echo missing-wrapper; exit 2; fi
+pwnix-cloud-scoutsuite --help >/dev/null
 `
 		scoutExit, scoutOut := runHardenedImageSmokeInDind(t, client, cloudScoutsuiteImage, scoutScript)
 		require.Equal(t, 0, scoutExit, "hardened ScoutSuite smoke failed: %s", scoutOut)
@@ -702,11 +702,11 @@ rt-cloud-scoutsuite --help >/dev/null
 }
 
 func TestM7LabCloudSmoke(t *testing.T) {
-	if os.Getenv("RT_M7_LAB_SMOKE") != "1" {
-		t.Skip("reason: RT_M7_LAB_SMOKE not set; live lab-cloud dind smoke skipped")
+	if os.Getenv("PWNIX_M7_LAB_SMOKE") != "1" {
+		t.Skip("reason: PWNIX_M7_LAB_SMOKE not set; live lab-cloud dind smoke skipped")
 	}
-	endpoint := strings.TrimSpace(os.Getenv("RT_LAB_CLOUD_ENDPOINT"))
-	require.NotEmpty(t, endpoint, "RT_M7_LAB_SMOKE=1 requires RT_LAB_CLOUD_ENDPOINT=http://<mock-ip>:4566")
+	endpoint := strings.TrimSpace(os.Getenv("PWNIX_LAB_CLOUD_ENDPOINT"))
+	require.NotEmpty(t, endpoint, "PWNIX_M7_LAB_SMOKE=1 requires PWNIX_LAB_CLOUD_ENDPOINT=http://<mock-ip>:4566")
 	require.Regexp(t, regexp.MustCompile(`^http://[0-9.]+:4566/?$`), endpoint)
 
 	client := realDindClientForTest(t)
@@ -755,7 +755,7 @@ func TestM7LabCloudSmoke(t *testing.T) {
 
 func realDindImageLabelsForTest(t *testing.T, imageRef string) map[string]string {
 	t.Helper()
-	host := strings.TrimSpace(os.Getenv("RT_DIND_HOST"))
+	host := strings.TrimSpace(os.Getenv("PWNIX_DIND_HOST"))
 	if host == "" {
 		host = strings.TrimSpace(os.Getenv("DOCKER_HOST"))
 	}
@@ -783,8 +783,8 @@ func realDindImageLabelsForTest(t *testing.T, imageRef string) map[string]string
 }
 
 func TestM7LabImageLiveBuild(t *testing.T) {
-	if os.Getenv("RT_TOOLS_BUILD_LIVE") != "1" {
-		t.Skip("reason: RT_TOOLS_BUILD_LIVE not set; live dind build and version/license label verification of Phase 3 lab images skipped")
+	if os.Getenv("PWNIX_TOOLS_BUILD_LIVE") != "1" {
+		t.Skip("reason: PWNIX_TOOLS_BUILD_LIVE not set; live dind build and version/license label verification of Phase 3 lab images skipped")
 	}
 	client := realDindClientForTest(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Minute)
@@ -800,7 +800,7 @@ func TestM7LabImageLiveBuild(t *testing.T) {
 		{
 			ref: LabToolsImage,
 			labels: map[string]string{
-				"org.opencontainers.image.title":    "rt-lab-tools",
+				"org.opencontainers.image.title":    "pwnix-lab-tools",
 				"org.opencontainers.image.version":  "atomic-red-team=" + phase3.AtomicPinnedCommit + ",metasploit=" + phase3.MetasploitPinnedVersion,
 				"org.opencontainers.image.licenses": "MIT,BSD-3-Clause",
 				"org.opencontainers.image.source":   "https://github.com/redcanaryco/atomic-red-team,https://github.com/rapid7/metasploit-framework",
@@ -813,10 +813,10 @@ if touch /usr/local/bin/rt-write-check 2>/dev/null; then echo rootfs-writable; e
 if [ ! -d /work ] || [ "$(stat -c %u /work)" != "65532" ]; then echo bad-work; exit 6; fi
 if ! touch /work/.rt-smoke; then echo work-unwritable; exit 5; fi
 rm -f /work/.rt-smoke
-if ! test -f /usr/share/licenses/rt-lab-tools/atomic-LICENSE.txt; then echo no-atomic-license; exit 4; fi
-if ! test -f /usr/share/licenses/rt-lab-tools/metasploit-LICENSE.txt; then echo no-msf-license; exit 3; fi
+if ! test -f /usr/share/licenses/pwnix-lab-tools/atomic-LICENSE.txt; then echo no-atomic-license; exit 4; fi
+if ! test -f /usr/share/licenses/pwnix-lab-tools/metasploit-LICENSE.txt; then echo no-msf-license; exit 3; fi
 if [ -e /usr/local/bin/rt-hashcat ]; then echo skipped-hashcat-present; exit 2; fi
-if command -v rt-responder >/dev/null 2>&1 || [ -e /usr/local/bin/rt-responder ] || [ -e /opt/responder ] || [ -e /usr/share/licenses/rt-lab-tools/responder-LICENSE.txt ]; then echo responder-present; exit 13; fi
+if command -v rt-responder >/dev/null 2>&1 || [ -e /usr/local/bin/rt-responder ] || [ -e /opt/responder ] || [ -e /usr/share/licenses/pwnix-lab-tools/responder-LICENSE.txt ]; then echo responder-present; exit 13; fi
 if rt-responder --interface eth0 2>/dev/null; then echo responder-invoked; exit 14; fi
 rt-atomic --version
 rt-msf --version | grep -q '6.5.15'
@@ -833,7 +833,7 @@ if rt-msf --module-id auxiliary/scanner/http/http_version --target http://10.0.0
 		{
 			ref: LabSliverImage,
 			labels: map[string]string{
-				"org.opencontainers.image.title":    "rt-lab-sliver",
+				"org.opencontainers.image.title":    "pwnix-lab-sliver",
 				"org.opencontainers.image.version":  "sliver=" + phase3.SliverPinnedVersion,
 				"org.opencontainers.image.licenses": "GPL-3.0",
 				"org.opencontainers.image.source":   "https://github.com/BishopFox/sliver",
@@ -846,7 +846,7 @@ if touch /usr/local/bin/rt-write-check 2>/dev/null; then echo rootfs-writable; e
 if [ ! -d /work ] || [ "$(stat -c %u /work)" != "65532" ]; then echo bad-work; exit 6; fi
 if ! touch /work/.rt-smoke; then echo work-unwritable; exit 5; fi
 rm -f /work/.rt-smoke
-if ! test -f /usr/share/licenses/rt-lab-sliver/sliver-LICENSE.txt; then echo no-license; exit 4; fi
+if ! test -f /usr/share/licenses/pwnix-lab-sliver/sliver-LICENSE.txt; then echo no-license; exit 4; fi
 if [ "$(awk -F: '$1=="rt" {print $6}' /etc/passwd)" != "/tmp" ]; then echo bad-home; exit 9; fi
 if [ "${HOME:-}" != "/tmp" ]; then echo bad-env-home; exit 10; fi
 sliver-server version | grep -q '1.6.0'
@@ -855,7 +855,7 @@ sliver-server version | grep -q '1.6.0'
 		{
 			ref: LabPivotImage,
 			labels: map[string]string{
-				"org.opencontainers.image.title":    "rt-lab-pivot",
+				"org.opencontainers.image.title":    "pwnix-lab-pivot",
 				"org.opencontainers.image.version":  "chisel=" + phase3.PivotChiselVersion + ",ligolo-ng=" + phase3.PivotLigoloVersion,
 				"org.opencontainers.image.licenses": "MIT,GPL-3.0",
 				"org.opencontainers.image.source":   "https://github.com/jpillora/chisel,https://github.com/nicocha30/ligolo-ng",
@@ -868,8 +868,8 @@ if touch /usr/local/bin/rt-write-check 2>/dev/null; then echo rootfs-writable; e
 if [ ! -d /work ] || [ "$(stat -c %u /work)" != "65532" ]; then echo bad-work; exit 6; fi
 if ! touch /work/.rt-smoke; then echo work-unwritable; exit 5; fi
 rm -f /work/.rt-smoke
-if ! test -f /usr/share/licenses/rt-lab-pivot/chisel-LICENSE.txt; then echo no-chisel-license; exit 4; fi
-if ! test -f /usr/share/licenses/rt-lab-pivot/ligolo-ng-LICENSE.txt; then echo no-ligolo-license; exit 3; fi
+if ! test -f /usr/share/licenses/pwnix-lab-pivot/chisel-LICENSE.txt; then echo no-chisel-license; exit 4; fi
+if ! test -f /usr/share/licenses/pwnix-lab-pivot/ligolo-ng-LICENSE.txt; then echo no-ligolo-license; exit 3; fi
 cd /tmp
 chisel --version | grep -qx '1.10.1'
 ligolo-proxy --version 2>&1 | grep -q 'Ligolo-ng 0.9.3'

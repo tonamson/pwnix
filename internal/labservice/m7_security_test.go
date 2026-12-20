@@ -39,7 +39,7 @@ func TestSecurityM7ServiceTTLAutoStopAndPersistedState(t *testing.T) {
 	runnerRow, err := st.GetLabAvailability(ctx, domain.LabAvailabilityKindRunner, fr.name)
 	require.NoError(t, err)
 	require.True(t, runnerRow.Available)
-	imageRow, err := st.GetLabAvailability(ctx, domain.LabAvailabilityKindImage, "rt-lab-sliver:local")
+	imageRow, err := st.GetLabAvailability(ctx, domain.LabAvailabilityKindImage, "pwnix-lab-sliver:local")
 	require.NoError(t, err)
 	require.True(t, imageRow.Available)
 

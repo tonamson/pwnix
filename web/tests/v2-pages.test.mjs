@@ -589,7 +589,7 @@ test('Playwright spec and config cover EN/VI pages, masks, approve/deny and cons
   assert.ok(spec.includes("msg.type() !== 'error'"));
   assert.ok(spec.includes('expect(errors).toEqual([])'));
   assert.ok(spec.includes('SKIP:'), 'truthful skip when static export missing');
-  assert.ok(spec.includes('RT_V2_SCREENSHOT_DIR'));
+  assert.ok(spec.includes('PWNIX_V2_SCREENSHOT_DIR'));
   assert.ok(playwrightConfig.includes("from '@playwright/test'"));
   assert.ok(playwrightConfig.includes('testMatch:'));
   assert.ok(playwrightConfig.includes('e2e/**/*.spec.ts'));

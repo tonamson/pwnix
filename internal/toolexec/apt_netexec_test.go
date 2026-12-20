@@ -46,14 +46,14 @@ func TestNetExecActionAllowlistAndArgv(t *testing.T) {
 	require.Equal(t, []string{
 		"/opt/venv/bin/nxc", "smb", "10.0.0.5",
 		"--timeout", "120", "--threads", "4", "--no-progress",
-		"-u", "alice", "-d", "corp.local", "-p", "{{RT_CRED_PASSWORD}}", "--users",
+		"-u", "alice", "-d", "corp.local", "-p", "{{PWNIX_CRED_PASSWORD}}", "--users",
 	}, argv)
 	require.NotContains(t, strings.Join(argv, " "), "Sup3rSecret")
 
 	// nthash selects -H and never emits -p.
 	argv = netexecArgs(t, `{"protocol":"smb","targets":["10.0.0.5"],"action":"enum_users","credential_ref":"cred-1","auth_kind":"nthash"}`)
 	require.Contains(t, argv, "-H")
-	require.Contains(t, argv, "{{RT_CRED_NTHASH}}")
+	require.Contains(t, argv, "{{PWNIX_CRED_NTHASH}}")
 	require.NotContains(t, argv, "-p")
 	require.NotContains(t, strings.Join(argv, " "), "31d6cfe0d16ae931b73c59d7e0c089c0")
 
@@ -180,7 +180,7 @@ func TestNetExecDestructiveCommandPolicyAndStoredArgv(t *testing.T) {
 	argv := netexecArgs(t, `{"protocol":"smb","targets":["10.0.0.5"],"action":"enum_users","credential_ref":"cred-1"}`)
 	stored := sanitizeStoredArgv(argv)
 	joined := strings.Join(stored, " ")
-	require.NotContains(t, joined, "{{RT_CRED_")
+	require.NotContains(t, joined, "{{PWNIX_CRED_")
 	require.NotContains(t, joined, "Sup3rSecret")
 	require.Contains(t, joined, credentialRefToken)
 }

@@ -1,7 +1,7 @@
 package sandbox
 
 // intelToolsBaseImageRef is the digest-pinned Alpine base used by the
-// rt-intel-tools image. Dockerfile copies of this digest must stay in sync
+// pwnix-intel-tools image. Dockerfile copies of this digest must stay in sync
 // with docker/intel-tools.Dockerfile (verified by tests).
 const intelToolsBaseImageRef = "alpine@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f"
 
@@ -29,7 +29,7 @@ ARG OSV_SCANNER_VERSION=2.8.0
 ARG TRIVY_VERSION=0.77.0
 ARG VULNX_VERSION=2.1.2
 
-LABEL org.opencontainers.image.title="rt-intel-tools" \
+LABEL org.opencontainers.image.title="pwnix-intel-tools" \
       org.opencontainers.image.description="Pinned CVE intelligence CLI tools (osv-scanner, trivy, vulnx)" \
       org.opencontainers.image.version="osv-scanner=${OSV_SCANNER_VERSION},trivy=${TRIVY_VERSION},vulnx=${VULNX_VERSION}" \
       org.opencontainers.image.licenses="Apache-2.0,MIT" \

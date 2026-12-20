@@ -44,7 +44,7 @@ Mục tiêu: lưu toàn bộ dữ liệu thực thi của LLM/harness (teacher) 
   - **RL JSONL/task spec:** task seed (engagement/lab/goal/tools), episode config, reward spec; dùng bởi RL environment.
   - **Raw JSONL.gz:** toàn bộ trajectory redacted để audit/nghiên cứu.
 - **Splits & chống leakage:** chia train/val/test theo engagement/lab/target/time; dedupe theo content_hash; manifest ghi hash/count/schema_version/filters; không trộn dữ liệu test vào train.
-- CLI `cmd/rtexport`: export dataset theo filter (thời gian/profile/engagement/lab/reward/role), format `sft|dpo|rl|raw`, ghi manifest + `dataset_exports`; output JSONL.gz (Parquet có thể convert ngoài).
+- CLI `cmd/pwnixexport`: export dataset theo filter (thời gian/profile/engagement/lab/reward/role), format `sft|dpo|rl|raw`, ghi manifest + `dataset_exports`; output JSONL.gz (Parquet có thể convert ngoài).
 
 ### 2.4 RL environment (`internal/rlenv`)
 - Harness là môi trường RL cho student:
@@ -74,8 +74,8 @@ Mục tiêu: lưu toàn bộ dữ liệu thực thi của LLM/harness (teacher) 
 
 ## 4. Config & vận hành
 
-- `RT_TRACE_CAPTURE`: `off|metadata|full` (default `off`; script/validation/lab set `full`); per-engagement override `trace_capture_mode`; `full` chỉ được bật cho lab hoặc production có operator opt-in.
-- `RT_TRACE_MAX_BLOB_BYTES` (default 2 MiB/field, truncate kèm flag), `RT_TRACE_SAMPLE_RATE` (0..1), `RT_DATASET_RETENTION_DAYS`, `RT_DATASET_DIR`.
+- `PWNIX_TRACE_CAPTURE`: `off|metadata|full` (default `off`; script/validation/lab set `full`); per-engagement override `trace_capture_mode`; `full` chỉ được bật cho lab hoặc production có operator opt-in.
+- `PWNIX_TRACE_MAX_BLOB_BYTES` (default 2 MiB/field, truncate kèm flag), `PWNIX_TRACE_SAMPLE_RATE` (0..1), `PWNIX_DATASET_RETENTION_DAYS`, `PWNIX_DATASET_DIR`.
 - Capture không được làm hỏng run: lỗi capture ghi log/event nhưng không chặn LLM call (best-effort) trừ khi bật strict mode cho lab; secret redaction phải luôn chạy trước khi ghi blob/DB.
 - Quyền truy cập dataset: chung auth operator; endpoint/API xuất dataset chỉ trả redacted artifacts; không trả plaintext secrets; audit mọi export.
 - Training scripts/eval nằm ngoài runtime harness (thư mục `training/` hoặc repo riêng); harness chỉ cung cấp dataset + rlenv API + eval hooks.

@@ -12,24 +12,24 @@ import (
 
 func TestLoadUsesEnvAndDefaults(t *testing.T) {
 	dir := t.TempDir()
-	t.Setenv("RT_DATA_DIR", filepath.Join(dir, "data"))
-	t.Setenv("RT_HTTP_ADDR", "")
-	t.Setenv("RT_LOG_LEVEL", "")
-	t.Setenv("RT_WORKER_ID", "w-test")
-	t.Setenv("RT_DOCKER_HOST", "")
-	t.Setenv("RT_ASSETS_DIR", "")
-	t.Setenv("RT_CVE_WATCH_TICK_SECONDS", "")
-	t.Setenv("RT_CURATOR_TICK_SECONDS", "")
-	t.Setenv("RT_KB_PACKS_DIR", "")
-	t.Setenv("RT_LOG_DIR", "")
-	t.Setenv("RT_LOG_MAX_MB", "")
-	t.Setenv("RT_LOG_MAX_FILES", "")
-	t.Setenv("RT_ALLOW_INSECURE_LAB_ENDPOINTS", "")
-	t.Setenv("RT_TRACE_CAPTURE", "")
-	t.Setenv("RT_DATASET_DIR", "")
-	t.Setenv("RT_TRAJECTORY_BLOB_DIR", "")
-	t.Setenv("RT_TRACE_MAX_BLOB_BYTES", "")
-	t.Setenv("RT_TRACE_SAMPLE_RATE", "")
+	t.Setenv("PWNIX_DATA_DIR", filepath.Join(dir, "data"))
+	t.Setenv("PWNIX_HTTP_ADDR", "")
+	t.Setenv("PWNIX_LOG_LEVEL", "")
+	t.Setenv("PWNIX_WORKER_ID", "w-test")
+	t.Setenv("PWNIX_DOCKER_HOST", "")
+	t.Setenv("PWNIX_ASSETS_DIR", "")
+	t.Setenv("PWNIX_CVE_WATCH_TICK_SECONDS", "")
+	t.Setenv("PWNIX_CURATOR_TICK_SECONDS", "")
+	t.Setenv("PWNIX_KB_PACKS_DIR", "")
+	t.Setenv("PWNIX_LOG_DIR", "")
+	t.Setenv("PWNIX_LOG_MAX_MB", "")
+	t.Setenv("PWNIX_LOG_MAX_FILES", "")
+	t.Setenv("PWNIX_ALLOW_INSECURE_LAB_ENDPOINTS", "")
+	t.Setenv("PWNIX_TRACE_CAPTURE", "")
+	t.Setenv("PWNIX_DATASET_DIR", "")
+	t.Setenv("PWNIX_TRAJECTORY_BLOB_DIR", "")
+	t.Setenv("PWNIX_TRACE_MAX_BLOB_BYTES", "")
+	t.Setenv("PWNIX_TRACE_SAMPLE_RATE", "")
 
 	cfg, err := Load()
 	require.NoError(t, err)
@@ -57,12 +57,12 @@ func TestLoadUsesEnvAndDefaults(t *testing.T) {
 
 func TestLoadDockerHostAndAssetsDirFromEnv(t *testing.T) {
 	dir := t.TempDir()
-	t.Setenv("RT_DATA_DIR", filepath.Join(dir, "data"))
-	t.Setenv("RT_DOCKER_HOST", "tcp://127.0.0.1:2375")
-	t.Setenv("RT_ASSETS_DIR", "/srv/rt-assets")
-	t.Setenv("RT_CVE_WATCH_TICK_SECONDS", "")
-	t.Setenv("RT_CURATOR_TICK_SECONDS", "")
-	t.Setenv("RT_KB_PACKS_DIR", "")
+	t.Setenv("PWNIX_DATA_DIR", filepath.Join(dir, "data"))
+	t.Setenv("PWNIX_DOCKER_HOST", "tcp://127.0.0.1:2375")
+	t.Setenv("PWNIX_ASSETS_DIR", "/srv/rt-assets")
+	t.Setenv("PWNIX_CVE_WATCH_TICK_SECONDS", "")
+	t.Setenv("PWNIX_CURATOR_TICK_SECONDS", "")
+	t.Setenv("PWNIX_KB_PACKS_DIR", "")
 
 	cfg, err := Load()
 	require.NoError(t, err)
@@ -72,15 +72,15 @@ func TestLoadDockerHostAndAssetsDirFromEnv(t *testing.T) {
 
 func TestLoadLogConfigFromEnv(t *testing.T) {
 	dir := t.TempDir()
-	t.Setenv("RT_DATA_DIR", filepath.Join(dir, "data"))
-	t.Setenv("RT_CVE_WATCH_TICK_SECONDS", "")
-	t.Setenv("RT_CURATOR_TICK_SECONDS", "")
-	t.Setenv("RT_KB_PACKS_DIR", "")
+	t.Setenv("PWNIX_DATA_DIR", filepath.Join(dir, "data"))
+	t.Setenv("PWNIX_CVE_WATCH_TICK_SECONDS", "")
+	t.Setenv("PWNIX_CURATOR_TICK_SECONDS", "")
+	t.Setenv("PWNIX_KB_PACKS_DIR", "")
 
 	customDir := filepath.Join(dir, "custom-logs")
-	t.Setenv("RT_LOG_DIR", customDir)
-	t.Setenv("RT_LOG_MAX_MB", "25")
-	t.Setenv("RT_LOG_MAX_FILES", "7")
+	t.Setenv("PWNIX_LOG_DIR", customDir)
+	t.Setenv("PWNIX_LOG_MAX_MB", "25")
+	t.Setenv("PWNIX_LOG_MAX_FILES", "7")
 	cfg, err := Load()
 	require.NoError(t, err)
 	require.Equal(t, customDir, cfg.LogDir)
@@ -88,15 +88,15 @@ func TestLoadLogConfigFromEnv(t *testing.T) {
 	require.Equal(t, 7, cfg.LogMaxFiles)
 
 	// Boundaries accepted.
-	t.Setenv("RT_LOG_MAX_MB", "1")
-	t.Setenv("RT_LOG_MAX_FILES", "1")
+	t.Setenv("PWNIX_LOG_MAX_MB", "1")
+	t.Setenv("PWNIX_LOG_MAX_FILES", "1")
 	cfg, err = Load()
 	require.NoError(t, err)
 	require.Equal(t, int64(1024*1024), cfg.LogMaxBytes)
 	require.Equal(t, 1, cfg.LogMaxFiles)
 
-	t.Setenv("RT_LOG_MAX_MB", "1000")
-	t.Setenv("RT_LOG_MAX_FILES", "50")
+	t.Setenv("PWNIX_LOG_MAX_MB", "1000")
+	t.Setenv("PWNIX_LOG_MAX_FILES", "50")
 	cfg, err = Load()
 	require.NoError(t, err)
 	require.Equal(t, int64(1000*1024*1024), cfg.LogMaxBytes)
@@ -106,20 +106,20 @@ func TestLoadLogConfigFromEnv(t *testing.T) {
 		key   string
 		value string
 	}{
-		{"RT_LOG_MAX_MB", "0"},
-		{"RT_LOG_MAX_MB", "-1"},
-		{"RT_LOG_MAX_MB", "1001"},
-		{"RT_LOG_MAX_MB", "abc"},
-		{"RT_LOG_MAX_MB", "9223372036854775808"},
-		{"RT_LOG_MAX_FILES", "0"},
-		{"RT_LOG_MAX_FILES", "-3"},
-		{"RT_LOG_MAX_FILES", "51"},
-		{"RT_LOG_MAX_FILES", "abc"},
+		{"PWNIX_LOG_MAX_MB", "0"},
+		{"PWNIX_LOG_MAX_MB", "-1"},
+		{"PWNIX_LOG_MAX_MB", "1001"},
+		{"PWNIX_LOG_MAX_MB", "abc"},
+		{"PWNIX_LOG_MAX_MB", "9223372036854775808"},
+		{"PWNIX_LOG_MAX_FILES", "0"},
+		{"PWNIX_LOG_MAX_FILES", "-3"},
+		{"PWNIX_LOG_MAX_FILES", "51"},
+		{"PWNIX_LOG_MAX_FILES", "abc"},
 	}
 	for _, tc := range invalid {
 		t.Run(tc.key+"="+tc.value, func(t *testing.T) {
-			t.Setenv("RT_LOG_MAX_MB", "10")
-			t.Setenv("RT_LOG_MAX_FILES", "5")
+			t.Setenv("PWNIX_LOG_MAX_MB", "10")
+			t.Setenv("PWNIX_LOG_MAX_FILES", "5")
 			t.Setenv(tc.key, tc.value)
 			_, err := Load()
 			require.Error(t, err)
@@ -127,11 +127,11 @@ func TestLoadLogConfigFromEnv(t *testing.T) {
 		})
 	}
 
-	// Relative RT_LOG_DIR is resolved to an absolute path.
+	// Relative PWNIX_LOG_DIR is resolved to an absolute path.
 	t.Run("relative dir", func(t *testing.T) {
-		t.Setenv("RT_LOG_MAX_MB", "")
-		t.Setenv("RT_LOG_MAX_FILES", "")
-		t.Setenv("RT_LOG_DIR", filepath.Join("relative", "logs"))
+		t.Setenv("PWNIX_LOG_MAX_MB", "")
+		t.Setenv("PWNIX_LOG_MAX_FILES", "")
+		t.Setenv("PWNIX_LOG_DIR", filepath.Join("relative", "logs"))
 		cfg, err := Load()
 		require.NoError(t, err)
 		require.True(t, filepath.IsAbs(cfg.LogDir))
@@ -141,110 +141,110 @@ func TestLoadLogConfigFromEnv(t *testing.T) {
 
 func TestLoadCuratorTickSecondsFromEnv(t *testing.T) {
 	dir := t.TempDir()
-	t.Setenv("RT_DATA_DIR", filepath.Join(dir, "data"))
-	t.Setenv("RT_CVE_WATCH_TICK_SECONDS", "")
+	t.Setenv("PWNIX_DATA_DIR", filepath.Join(dir, "data"))
+	t.Setenv("PWNIX_CVE_WATCH_TICK_SECONDS", "")
 
-	t.Setenv("RT_CURATOR_TICK_SECONDS", "30")
+	t.Setenv("PWNIX_CURATOR_TICK_SECONDS", "30")
 	cfg, err := Load()
 	require.NoError(t, err)
 	require.Equal(t, 30*time.Second, cfg.CuratorTickInterval)
 
-	t.Setenv("RT_CURATOR_TICK_SECONDS", "0")
+	t.Setenv("PWNIX_CURATOR_TICK_SECONDS", "0")
 	cfg, err = Load()
 	require.NoError(t, err)
 	require.Zero(t, cfg.CuratorTickInterval)
 
-	t.Setenv("RT_CURATOR_TICK_SECONDS", "-1")
+	t.Setenv("PWNIX_CURATOR_TICK_SECONDS", "-1")
 	_, err = Load()
 	require.Error(t, err)
-	require.Contains(t, err.Error(), "RT_CURATOR_TICK_SECONDS")
+	require.Contains(t, err.Error(), "PWNIX_CURATOR_TICK_SECONDS")
 
-	t.Setenv("RT_CURATOR_TICK_SECONDS", "abc")
+	t.Setenv("PWNIX_CURATOR_TICK_SECONDS", "abc")
 	_, err = Load()
 	require.Error(t, err)
 
-	t.Setenv("RT_CURATOR_TICK_SECONDS", "9223372036854775807")
+	t.Setenv("PWNIX_CURATOR_TICK_SECONDS", "9223372036854775807")
 	_, err = Load()
 	require.Error(t, err)
-	require.Contains(t, err.Error(), "RT_CURATOR_TICK_SECONDS")
+	require.Contains(t, err.Error(), "PWNIX_CURATOR_TICK_SECONDS")
 }
 
 func TestLoadCVEWatchTickSecondsFromEnv(t *testing.T) {
 	dir := t.TempDir()
-	t.Setenv("RT_DATA_DIR", filepath.Join(dir, "data"))
-	t.Setenv("RT_CURATOR_TICK_SECONDS", "")
-	t.Setenv("RT_KB_PACKS_DIR", "")
+	t.Setenv("PWNIX_DATA_DIR", filepath.Join(dir, "data"))
+	t.Setenv("PWNIX_CURATOR_TICK_SECONDS", "")
+	t.Setenv("PWNIX_KB_PACKS_DIR", "")
 
-	t.Setenv("RT_CVE_WATCH_TICK_SECONDS", "45")
+	t.Setenv("PWNIX_CVE_WATCH_TICK_SECONDS", "45")
 	cfg, err := Load()
 	require.NoError(t, err)
 	require.Equal(t, 45*time.Second, cfg.CVEWatchTickInterval)
 
-	t.Setenv("RT_CVE_WATCH_TICK_SECONDS", "0")
+	t.Setenv("PWNIX_CVE_WATCH_TICK_SECONDS", "0")
 	cfg, err = Load()
 	require.NoError(t, err)
 	require.Zero(t, cfg.CVEWatchTickInterval)
 
-	t.Setenv("RT_CVE_WATCH_TICK_SECONDS", "-5")
+	t.Setenv("PWNIX_CVE_WATCH_TICK_SECONDS", "-5")
 	_, err = Load()
 	require.Error(t, err)
-	require.Contains(t, err.Error(), "RT_CVE_WATCH_TICK_SECONDS")
+	require.Contains(t, err.Error(), "PWNIX_CVE_WATCH_TICK_SECONDS")
 
-	t.Setenv("RT_CVE_WATCH_TICK_SECONDS", "abc")
+	t.Setenv("PWNIX_CVE_WATCH_TICK_SECONDS", "abc")
 	_, err = Load()
 	require.Error(t, err)
 
-	t.Setenv("RT_CVE_WATCH_TICK_SECONDS", "9223372036854775807")
+	t.Setenv("PWNIX_CVE_WATCH_TICK_SECONDS", "9223372036854775807")
 	_, err = Load()
 	require.Error(t, err)
-	require.Contains(t, err.Error(), "RT_CVE_WATCH_TICK_SECONDS")
+	require.Contains(t, err.Error(), "PWNIX_CVE_WATCH_TICK_SECONDS")
 }
 
 func TestLoadAllowInsecureLabEndpointsFromEnv(t *testing.T) {
 	dir := t.TempDir()
-	t.Setenv("RT_DATA_DIR", filepath.Join(dir, "data"))
-	t.Setenv("RT_CVE_WATCH_TICK_SECONDS", "")
-	t.Setenv("RT_CURATOR_TICK_SECONDS", "")
-	t.Setenv("RT_KB_PACKS_DIR", "")
+	t.Setenv("PWNIX_DATA_DIR", filepath.Join(dir, "data"))
+	t.Setenv("PWNIX_CVE_WATCH_TICK_SECONDS", "")
+	t.Setenv("PWNIX_CURATOR_TICK_SECONDS", "")
+	t.Setenv("PWNIX_KB_PACKS_DIR", "")
 
 	// Default is off (deny insecure lab endpoints).
-	t.Setenv("RT_ALLOW_INSECURE_LAB_ENDPOINTS", "")
+	t.Setenv("PWNIX_ALLOW_INSECURE_LAB_ENDPOINTS", "")
 	cfg, err := Load()
 	require.NoError(t, err)
 	require.False(t, cfg.AllowInsecureLabEndpoints)
 
 	for _, raw := range []string{"1", "true", "TRUE"} {
-		t.Setenv("RT_ALLOW_INSECURE_LAB_ENDPOINTS", raw)
+		t.Setenv("PWNIX_ALLOW_INSECURE_LAB_ENDPOINTS", raw)
 		cfg, err = Load()
 		require.NoError(t, err, raw)
 		require.True(t, cfg.AllowInsecureLabEndpoints, raw)
 	}
 	for _, raw := range []string{"0", "false", "FALSE"} {
-		t.Setenv("RT_ALLOW_INSECURE_LAB_ENDPOINTS", raw)
+		t.Setenv("PWNIX_ALLOW_INSECURE_LAB_ENDPOINTS", raw)
 		cfg, err = Load()
 		require.NoError(t, err, raw)
 		require.False(t, cfg.AllowInsecureLabEndpoints, raw)
 	}
 	for _, raw := range []string{"yes", "on", "2", "abc"} {
-		t.Setenv("RT_ALLOW_INSECURE_LAB_ENDPOINTS", raw)
+		t.Setenv("PWNIX_ALLOW_INSECURE_LAB_ENDPOINTS", raw)
 		_, err = Load()
 		require.Error(t, err, raw)
-		require.Contains(t, err.Error(), "RT_ALLOW_INSECURE_LAB_ENDPOINTS")
+		require.Contains(t, err.Error(), "PWNIX_ALLOW_INSECURE_LAB_ENDPOINTS")
 	}
 }
 
 func TestConfigTraceDefaultsAndOverrides(t *testing.T) {
 	dir := t.TempDir()
 	dataDir := filepath.Join(dir, "data")
-	t.Setenv("RT_DATA_DIR", dataDir)
-	t.Setenv("RT_CVE_WATCH_TICK_SECONDS", "")
-	t.Setenv("RT_CURATOR_TICK_SECONDS", "")
-	t.Setenv("RT_KB_PACKS_DIR", "")
-	t.Setenv("RT_TRACE_CAPTURE", "")
-	t.Setenv("RT_DATASET_DIR", "")
-	t.Setenv("RT_TRAJECTORY_BLOB_DIR", "")
-	t.Setenv("RT_TRACE_MAX_BLOB_BYTES", "")
-	t.Setenv("RT_TRACE_SAMPLE_RATE", "")
+	t.Setenv("PWNIX_DATA_DIR", dataDir)
+	t.Setenv("PWNIX_CVE_WATCH_TICK_SECONDS", "")
+	t.Setenv("PWNIX_CURATOR_TICK_SECONDS", "")
+	t.Setenv("PWNIX_KB_PACKS_DIR", "")
+	t.Setenv("PWNIX_TRACE_CAPTURE", "")
+	t.Setenv("PWNIX_DATASET_DIR", "")
+	t.Setenv("PWNIX_TRAJECTORY_BLOB_DIR", "")
+	t.Setenv("PWNIX_TRACE_MAX_BLOB_BYTES", "")
+	t.Setenv("PWNIX_TRACE_SAMPLE_RATE", "")
 
 	cfg, err := Load()
 	require.NoError(t, err)
@@ -255,19 +255,19 @@ func TestConfigTraceDefaultsAndOverrides(t *testing.T) {
 	require.Equal(t, 1.0, cfg.TraceSampleRate)
 
 	for _, raw := range []string{"metadata", "full", "OFF", " Full "} {
-		t.Setenv("RT_TRACE_CAPTURE", raw)
+		t.Setenv("PWNIX_TRACE_CAPTURE", raw)
 		cfg, err = Load()
 		require.NoError(t, err, raw)
 		require.Equal(t, strings.ToLower(strings.TrimSpace(raw)), cfg.TraceCaptureMode)
 	}
-	t.Setenv("RT_TRACE_CAPTURE", "metadata")
+	t.Setenv("PWNIX_TRACE_CAPTURE", "metadata")
 
 	customDatasets := filepath.Join(dir, "custom-datasets")
 	customBlobs := filepath.Join(dir, "custom-blobs")
-	t.Setenv("RT_DATASET_DIR", customDatasets)
-	t.Setenv("RT_TRAJECTORY_BLOB_DIR", customBlobs)
-	t.Setenv("RT_TRACE_MAX_BLOB_BYTES", "12345")
-	t.Setenv("RT_TRACE_SAMPLE_RATE", "0.25")
+	t.Setenv("PWNIX_DATASET_DIR", customDatasets)
+	t.Setenv("PWNIX_TRAJECTORY_BLOB_DIR", customBlobs)
+	t.Setenv("PWNIX_TRACE_MAX_BLOB_BYTES", "12345")
+	t.Setenv("PWNIX_TRACE_SAMPLE_RATE", "0.25")
 	cfg, err = Load()
 	require.NoError(t, err)
 	require.Equal(t, "metadata", cfg.TraceCaptureMode)
@@ -278,16 +278,16 @@ func TestConfigTraceDefaultsAndOverrides(t *testing.T) {
 
 	// Boundaries accepted.
 	for _, rate := range []string{"0", "1", "1.0"} {
-		t.Setenv("RT_TRACE_SAMPLE_RATE", rate)
+		t.Setenv("PWNIX_TRACE_SAMPLE_RATE", rate)
 		cfg, err = Load()
 		require.NoError(t, err, rate)
 		require.Equal(t, map[string]float64{"0": 0, "1": 1, "1.0": 1}[rate], cfg.TraceSampleRate)
 	}
-	t.Setenv("RT_TRACE_SAMPLE_RATE", "")
+	t.Setenv("PWNIX_TRACE_SAMPLE_RATE", "")
 
 	// Relative overrides resolve to absolute paths.
-	t.Setenv("RT_DATASET_DIR", filepath.Join("relative", "datasets"))
-	t.Setenv("RT_TRAJECTORY_BLOB_DIR", filepath.Join("relative", "blobs"))
+	t.Setenv("PWNIX_DATASET_DIR", filepath.Join("relative", "datasets"))
+	t.Setenv("PWNIX_TRAJECTORY_BLOB_DIR", filepath.Join("relative", "blobs"))
 	cfg, err = Load()
 	require.NoError(t, err)
 	require.True(t, filepath.IsAbs(cfg.DatasetDir))
@@ -298,86 +298,86 @@ func TestConfigTraceDefaultsAndOverrides(t *testing.T) {
 
 func TestConfigTraceInvalidValues(t *testing.T) {
 	dir := t.TempDir()
-	t.Setenv("RT_DATA_DIR", filepath.Join(dir, "data"))
-	t.Setenv("RT_CVE_WATCH_TICK_SECONDS", "")
-	t.Setenv("RT_CURATOR_TICK_SECONDS", "")
-	t.Setenv("RT_KB_PACKS_DIR", "")
+	t.Setenv("PWNIX_DATA_DIR", filepath.Join(dir, "data"))
+	t.Setenv("PWNIX_CVE_WATCH_TICK_SECONDS", "")
+	t.Setenv("PWNIX_CURATOR_TICK_SECONDS", "")
+	t.Setenv("PWNIX_KB_PACKS_DIR", "")
 
 	resetTraceEnv := func() {
-		t.Setenv("RT_TRACE_CAPTURE", "")
-		t.Setenv("RT_DATASET_DIR", "")
-		t.Setenv("RT_TRAJECTORY_BLOB_DIR", "")
-		t.Setenv("RT_TRACE_MAX_BLOB_BYTES", "")
-		t.Setenv("RT_TRACE_SAMPLE_RATE", "")
+		t.Setenv("PWNIX_TRACE_CAPTURE", "")
+		t.Setenv("PWNIX_DATASET_DIR", "")
+		t.Setenv("PWNIX_TRAJECTORY_BLOB_DIR", "")
+		t.Setenv("PWNIX_TRACE_MAX_BLOB_BYTES", "")
+		t.Setenv("PWNIX_TRACE_SAMPLE_RATE", "")
 	}
 
 	for _, raw := range []string{"on", "none", "chat", "true", "0"} {
-		t.Run("RT_TRACE_CAPTURE="+raw, func(t *testing.T) {
+		t.Run("PWNIX_TRACE_CAPTURE="+raw, func(t *testing.T) {
 			resetTraceEnv()
-			t.Setenv("RT_TRACE_CAPTURE", raw)
+			t.Setenv("PWNIX_TRACE_CAPTURE", raw)
 			_, err := Load()
 			require.Error(t, err)
-			require.Contains(t, err.Error(), "RT_TRACE_CAPTURE")
+			require.Contains(t, err.Error(), "PWNIX_TRACE_CAPTURE")
 		})
 	}
 	for _, raw := range []string{"0", "-1", "abc", "1.5", "9223372036854775808"} {
-		t.Run("RT_TRACE_MAX_BLOB_BYTES="+raw, func(t *testing.T) {
+		t.Run("PWNIX_TRACE_MAX_BLOB_BYTES="+raw, func(t *testing.T) {
 			resetTraceEnv()
-			t.Setenv("RT_TRACE_MAX_BLOB_BYTES", raw)
+			t.Setenv("PWNIX_TRACE_MAX_BLOB_BYTES", raw)
 			_, err := Load()
 			require.Error(t, err)
-			require.Contains(t, err.Error(), "RT_TRACE_MAX_BLOB_BYTES")
+			require.Contains(t, err.Error(), "PWNIX_TRACE_MAX_BLOB_BYTES")
 		})
 	}
 	for _, raw := range []string{"-0.1", "1.1", "abc", "NaN", "Inf", "+Inf", "-Inf"} {
-		t.Run("RT_TRACE_SAMPLE_RATE="+raw, func(t *testing.T) {
+		t.Run("PWNIX_TRACE_SAMPLE_RATE="+raw, func(t *testing.T) {
 			resetTraceEnv()
-			t.Setenv("RT_TRACE_SAMPLE_RATE", raw)
+			t.Setenv("PWNIX_TRACE_SAMPLE_RATE", raw)
 			_, err := Load()
 			require.Error(t, err)
-			require.Contains(t, err.Error(), "RT_TRACE_SAMPLE_RATE")
+			require.Contains(t, err.Error(), "PWNIX_TRACE_SAMPLE_RATE")
 		})
 	}
 }
 
 func TestLabSourceConfig(t *testing.T) {
 	dir := t.TempDir()
-	t.Setenv("RT_DATA_DIR", filepath.Join(dir, "data"))
-	t.Setenv("RT_LAB_SOURCE_MAX_BYTES", "")
+	t.Setenv("PWNIX_DATA_DIR", filepath.Join(dir, "data"))
+	t.Setenv("PWNIX_LAB_SOURCE_MAX_BYTES", "")
 	cfg, err := Load()
 	require.NoError(t, err)
 	require.Equal(t, int64(64<<20), cfg.LabSourceMaxBytes)
 
-	t.Setenv("RT_LAB_SOURCE_MAX_BYTES", "1048576")
+	t.Setenv("PWNIX_LAB_SOURCE_MAX_BYTES", "1048576")
 	cfg, err = Load()
 	require.NoError(t, err)
 	require.Equal(t, int64(1048576), cfg.LabSourceMaxBytes)
 
-	t.Setenv("RT_LAB_SOURCE_MAX_BYTES", "1")
+	t.Setenv("PWNIX_LAB_SOURCE_MAX_BYTES", "1")
 	cfg, err = Load()
 	require.NoError(t, err)
 	require.Equal(t, int64(1), cfg.LabSourceMaxBytes)
 
-	t.Setenv("RT_LAB_SOURCE_MAX_BYTES", fmt.Sprintf("%d", MaxLabSourceMaxBytes))
+	t.Setenv("PWNIX_LAB_SOURCE_MAX_BYTES", fmt.Sprintf("%d", MaxLabSourceMaxBytes))
 	cfg, err = Load()
 	require.NoError(t, err)
 	require.Equal(t, MaxLabSourceMaxBytes, cfg.LabSourceMaxBytes)
 
 	for _, raw := range []string{"0", "-1", "abc", "1.5", "9223372036854775807", "9223372036854775808", fmt.Sprintf("%d", MaxLabSourceMaxBytes+1)} {
 		t.Run(raw, func(t *testing.T) {
-			t.Setenv("RT_LAB_SOURCE_MAX_BYTES", raw)
+			t.Setenv("PWNIX_LAB_SOURCE_MAX_BYTES", raw)
 			_, err := Load()
 			require.Error(t, err)
-			require.Contains(t, err.Error(), "RT_LAB_SOURCE_MAX_BYTES")
+			require.Contains(t, err.Error(), "PWNIX_LAB_SOURCE_MAX_BYTES")
 		})
 	}
 }
 
 func TestTelegramConfigDisabledByDefault(t *testing.T) {
 	dir := t.TempDir()
-	t.Setenv("RT_DATA_DIR", filepath.Join(dir, "data"))
-	t.Setenv("RT_V3_TELEGRAM_BOT_TOKEN", "")
-	t.Setenv("RT_V3_TELEGRAM_CHAT_ID", "")
+	t.Setenv("PWNIX_DATA_DIR", filepath.Join(dir, "data"))
+	t.Setenv("PWNIX_V3_TELEGRAM_BOT_TOKEN", "")
+	t.Setenv("PWNIX_V3_TELEGRAM_CHAT_ID", "")
 
 	cfg, err := Load()
 	require.NoError(t, err)
@@ -390,9 +390,9 @@ func TestTelegramConfigValidationAndNoSecretLeak(t *testing.T) {
 	dir := t.TempDir()
 	const token = "123456:SENTINEL_TOKEN_abc"
 	const chatID = "-1001234567890"
-	t.Setenv("RT_DATA_DIR", filepath.Join(dir, "data"))
-	t.Setenv("RT_V3_TELEGRAM_BOT_TOKEN", token)
-	t.Setenv("RT_V3_TELEGRAM_CHAT_ID", chatID)
+	t.Setenv("PWNIX_DATA_DIR", filepath.Join(dir, "data"))
+	t.Setenv("PWNIX_V3_TELEGRAM_BOT_TOKEN", token)
+	t.Setenv("PWNIX_V3_TELEGRAM_CHAT_ID", chatID)
 
 	cfg, err := Load()
 	require.NoError(t, err)
@@ -405,20 +405,20 @@ func TestTelegramConfigValidationAndNoSecretLeak(t *testing.T) {
 	require.NotContains(t, fmt.Sprintf("%+v", cfg), chatID)
 
 	t.Run("partial token only", func(t *testing.T) {
-		t.Setenv("RT_V3_TELEGRAM_BOT_TOKEN", token)
-		t.Setenv("RT_V3_TELEGRAM_CHAT_ID", "")
+		t.Setenv("PWNIX_V3_TELEGRAM_BOT_TOKEN", token)
+		t.Setenv("PWNIX_V3_TELEGRAM_CHAT_ID", "")
 		_, err := Load()
 		require.Error(t, err)
-		require.Contains(t, err.Error(), "RT_V3_TELEGRAM_CHAT_ID")
+		require.Contains(t, err.Error(), "PWNIX_V3_TELEGRAM_CHAT_ID")
 		require.NotContains(t, err.Error(), token)
 	})
 
 	t.Run("partial chat only", func(t *testing.T) {
-		t.Setenv("RT_V3_TELEGRAM_BOT_TOKEN", "")
-		t.Setenv("RT_V3_TELEGRAM_CHAT_ID", chatID)
+		t.Setenv("PWNIX_V3_TELEGRAM_BOT_TOKEN", "")
+		t.Setenv("PWNIX_V3_TELEGRAM_CHAT_ID", chatID)
 		_, err := Load()
 		require.Error(t, err)
-		require.Contains(t, err.Error(), "RT_V3_TELEGRAM_BOT_TOKEN")
+		require.Contains(t, err.Error(), "PWNIX_V3_TELEGRAM_BOT_TOKEN")
 		require.NotContains(t, err.Error(), chatID)
 	})
 
@@ -428,17 +428,17 @@ func TestTelegramConfigValidationAndNoSecretLeak(t *testing.T) {
 		chatID string
 		key    string
 	}{
-		{"token with whitespace", "123:bad token", chatID, "RT_V3_TELEGRAM_BOT_TOKEN"},
-		{"token with slash", "123/abc", chatID, "RT_V3_TELEGRAM_BOT_TOKEN"},
-		{"token with newline", "123:abc\ndef", chatID, "RT_V3_TELEGRAM_BOT_TOKEN"},
-		{"token too long", "1:" + strings.Repeat("a", 300), chatID, "RT_V3_TELEGRAM_BOT_TOKEN"},
-		{"chat with whitespace", token, "chat id", "RT_V3_TELEGRAM_CHAT_ID"},
-		{"chat with slash", token, "-100/123", "RT_V3_TELEGRAM_CHAT_ID"},
-		{"chat too long", token, strings.Repeat("9", 200), "RT_V3_TELEGRAM_CHAT_ID"},
+		{"token with whitespace", "123:bad token", chatID, "PWNIX_V3_TELEGRAM_BOT_TOKEN"},
+		{"token with slash", "123/abc", chatID, "PWNIX_V3_TELEGRAM_BOT_TOKEN"},
+		{"token with newline", "123:abc\ndef", chatID, "PWNIX_V3_TELEGRAM_BOT_TOKEN"},
+		{"token too long", "1:" + strings.Repeat("a", 300), chatID, "PWNIX_V3_TELEGRAM_BOT_TOKEN"},
+		{"chat with whitespace", token, "chat id", "PWNIX_V3_TELEGRAM_CHAT_ID"},
+		{"chat with slash", token, "-100/123", "PWNIX_V3_TELEGRAM_CHAT_ID"},
+		{"chat too long", token, strings.Repeat("9", 200), "PWNIX_V3_TELEGRAM_CHAT_ID"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			t.Setenv("RT_V3_TELEGRAM_BOT_TOKEN", tc.token)
-			t.Setenv("RT_V3_TELEGRAM_CHAT_ID", tc.chatID)
+			t.Setenv("PWNIX_V3_TELEGRAM_BOT_TOKEN", tc.token)
+			t.Setenv("PWNIX_V3_TELEGRAM_CHAT_ID", tc.chatID)
 			_, err := Load()
 			require.Error(t, err)
 			require.Contains(t, err.Error(), tc.key)

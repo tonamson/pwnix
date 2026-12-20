@@ -465,7 +465,7 @@ func (e *Engine) resolveSessionSecrets(ctx context.Context, s domain.Session, me
 			binding.FilePath = filePath
 			binding.FileMode = 0o400
 		} else {
-			binding.EnvVar = fmt.Sprintf("RT_SECRET_%d", i+1)
+			binding.EnvVar = fmt.Sprintf("PWNIX_SECRET_%d", i+1)
 		}
 		plain, err := e.Vault.Resolve(ctx, ref, s.EngagementID)
 		if err != nil {

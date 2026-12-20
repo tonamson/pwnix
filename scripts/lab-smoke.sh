@@ -10,8 +10,8 @@ cd "$ROOT"
 
 export COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME:-pwnix}"
 
-LAB_IP="${RT_LAB_IP:-172.31.240.10}"
-LAB_HOST_PORT="${RT_LAB_HOST_PORT:-3000}"
+LAB_IP="${PWNIX_LAB_IP:-${RT_LAB_IP:-172.31.240.10}}"
+LAB_HOST_PORT="${PWNIX_LAB_HOST_PORT:-${RT_LAB_HOST_PORT:-3000}}"
 LAB_HOST_URL="http://127.0.0.1:${LAB_HOST_PORT}"
 LAB_SANDBOX_URL="http://${LAB_IP}:3000"
 RTW_READY_TIMEOUT="${RTW_READY_TIMEOUT:-180}"
@@ -50,8 +50,8 @@ rtw_logs_since() {
 
 need_docker
 
-if [ -n "${RT_LAB_SUBNET:-}" ] || [ -n "${RT_LAB_IP:-}" ]; then
-  echo "[lab-smoke] NOTE: lab overrides active: subnet=${RT_LAB_SUBNET:-default} ip=${LAB_IP}"
+if [ -n "${PWNIX_LAB_SUBNET:-${RT_LAB_SUBNET:-}}" ] || [ -n "${PWNIX_LAB_IP:-${RT_LAB_IP:-}}" ]; then
+  echo "[lab-smoke] NOTE: lab overrides active: subnet=${PWNIX_LAB_SUBNET:-${RT_LAB_SUBNET:-default}} ip=${LAB_IP}"
 fi
 
 echo "== 1/6 start dind + rtw and wait for provisioning =="
@@ -97,8 +97,8 @@ images="$(compose exec -T dind docker images --format '{{.Repository}}:{{.Tag}}'
   || fail "could not list images inside dind"
 printf '%s\n' "$images"
 printf '%s\n' "$images" | grep -qx 'rtguard:local' || fail "image rtguard:local missing in dind"
-printf '%s\n' "$images" | grep -qx 'rt-sandbox-web:local' || fail "image rt-sandbox-web:local missing in dind"
-echo "[lab-smoke] PASS: rtguard:local and rt-sandbox-web:local present in dind"
+printf '%s\n' "$images" | grep -qx 'pwnix-sandbox-web:local' || fail "image pwnix-sandbox-web:local missing in dind"
+echo "[lab-smoke] PASS: rtguard:local and pwnix-sandbox-web:local present in dind"
 
 echo "== 4/6 start lab (profile lab) =="
 compose --profile lab up -d --wait lab || fail "docker compose --profile lab up -d --wait lab failed"

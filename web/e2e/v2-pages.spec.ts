@@ -22,7 +22,7 @@ if (!EXPORT_READY) {
   );
 }
 
-const SCREENSHOT_DIR = (process.env.RT_V2_SCREENSHOT_DIR ?? '').trim();
+const SCREENSHOT_DIR = ((process.env.PWNIX_V2_SCREENSHOT_DIR ?? process.env.RT_V2_SCREENSHOT_DIR) ?? '').trim();
 const MIME: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8',

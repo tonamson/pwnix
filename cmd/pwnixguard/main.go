@@ -14,14 +14,15 @@ import (
 	"syscall"
 	"time"
 
+	"pwnix/internal/envx"
 	"pwnix/internal/logging"
 	"pwnix/internal/rtguard"
 )
 
 const (
-	envAdminToken = "RT_GUARD_ADMIN_TOKEN"
-	envProxyAddr  = "RT_GUARD_PROXY_ADDR"
-	envAdminAddr  = "RT_GUARD_ADMIN_ADDR"
+	envAdminToken = "PWNIX_GUARD_ADMIN_TOKEN"
+	envProxyAddr  = "PWNIX_GUARD_PROXY_ADDR"
+	envAdminAddr  = "PWNIX_GUARD_ADMIN_ADDR"
 
 	defaultProxyAddr = ":8080"
 	defaultAdminAddr = ":18080"
@@ -31,10 +32,10 @@ const (
 )
 
 func main() {
-	logger := logging.New(os.Getenv("RT_LOG_LEVEL"), os.Stdout)
+	logger := logging.New(envx.Getenv("PWNIX_LOG_LEVEL"), os.Stdout)
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
-	if err := run(ctx, logger, os.Getenv); err != nil {
+	if err := run(ctx, logger, envx.Getenv); err != nil {
 		logger.Error("rtguard exited", "error", err)
 		os.Exit(1)
 	}

@@ -9,6 +9,8 @@ import (
 	"os/exec"
 	"regexp"
 	"strings"
+
+	"pwnix/internal/envx"
 )
 
 // ComposeCommand is one docker compose command produced by
@@ -29,7 +31,7 @@ type ComposeCommand struct {
 // caches are not destroyed); lab containers are recreated from scratch.
 //
 // The compose environment always pins COMPOSE_PROJECT_NAME and, when
-// configured, RT_LAB_SUBNET and RT_LAB_IP. No secret values are passed or
+// configured, PWNIX_LAB_SUBNET and PWNIX_LAB_IP. No secret values are passed or
 // logged.
 type ComposeLabResetter struct {
 	// ProjectName overrides COMPOSE_PROJECT_NAME (default env
@@ -39,9 +41,9 @@ type ComposeLabResetter struct {
 	ComposeFile string
 	// Dir optionally sets the working directory for docker compose.
 	Dir string
-	// Subnet overrides RT_LAB_SUBNET (default env RT_LAB_SUBNET).
+	// Subnet overrides PWNIX_LAB_SUBNET (default env PWNIX_LAB_SUBNET).
 	Subnet string
-	// LabIP overrides RT_LAB_IP (default env RT_LAB_IP).
+	// LabIP overrides PWNIX_LAB_IP (default env PWNIX_LAB_IP).
 	LabIP string
 	// RunCommand optionally replaces command execution (tests); nil uses
 	// exec.CommandContext("docker", "compose", ...).
@@ -92,8 +94,8 @@ func mergeComposeEnv(overrides map[string]string) []string {
 	base := os.Environ()
 	managed := map[string]bool{
 		"COMPOSE_PROJECT_NAME": true,
-		"RT_LAB_SUBNET":        true,
-		"RT_LAB_IP":            true,
+		"PWNIX_LAB_SUBNET":     true,
+		"PWNIX_LAB_IP":         true,
 	}
 	out := make([]string, 0, len(base)+len(overrides))
 	for _, entry := range base {
@@ -104,7 +106,7 @@ func mergeComposeEnv(overrides map[string]string) []string {
 		out = append(out, entry)
 	}
 	// Deterministic append order.
-	for _, key := range []string{"COMPOSE_PROJECT_NAME", "RT_LAB_SUBNET", "RT_LAB_IP"} {
+	for _, key := range []string{"COMPOSE_PROJECT_NAME", "PWNIX_LAB_SUBNET", "PWNIX_LAB_IP"} {
 		if value, ok := overrides[key]; ok && value != "" {
 			out = append(out, key+"="+value)
 		}
@@ -144,19 +146,19 @@ func (r *ComposeLabResetter) BuildResetCommands(spec ResetSpec) ([]ComposeComman
 		dir = strings.TrimSpace(r.Dir)
 	}
 	if subnet == "" {
-		subnet = strings.TrimSpace(os.Getenv("RT_LAB_SUBNET"))
+		subnet = strings.TrimSpace(envx.Getenv("PWNIX_LAB_SUBNET"))
 	}
 	if labIP == "" {
-		labIP = strings.TrimSpace(os.Getenv("RT_LAB_IP"))
+		labIP = strings.TrimSpace(envx.Getenv("PWNIX_LAB_IP"))
 	}
 	if subnet != "" {
 		if ip, _, err := net.ParseCIDR(subnet); err != nil || ip == nil {
-			return zero, errors.New("rlenv: RT_LAB_SUBNET must be a valid CIDR")
+			return zero, errors.New("rlenv: PWNIX_LAB_SUBNET must be a valid CIDR")
 		}
 	}
 	if labIP != "" {
 		if ip := net.ParseIP(labIP); ip == nil {
-			return zero, errors.New("rlenv: RT_LAB_IP must be a valid IP address")
+			return zero, errors.New("rlenv: PWNIX_LAB_IP must be a valid IP address")
 		}
 	}
 	if composeFile != "" && (strings.ContainsRune(composeFile, 0) || strings.ContainsAny(composeFile, "\r\n")) {
@@ -167,10 +169,10 @@ func (r *ComposeLabResetter) BuildResetCommands(spec ResetSpec) ([]ComposeComman
 	}
 	overrides := map[string]string{"COMPOSE_PROJECT_NAME": project}
 	if subnet != "" {
-		overrides["RT_LAB_SUBNET"] = subnet
+		overrides["PWNIX_LAB_SUBNET"] = subnet
 	}
 	if labIP != "" {
-		overrides["RT_LAB_IP"] = labIP
+		overrides["PWNIX_LAB_IP"] = labIP
 	}
 	env := mergeComposeEnv(overrides)
 	base := []string{"compose"}

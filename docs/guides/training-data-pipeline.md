@@ -1,7 +1,7 @@
 # Training Data Pipeline (V2 U7)
 
 This guide covers trajectory capture, the encrypted artifact/blob layout, reward
-labels, dataset export (`cmd/rtexport`), knowledge-lake ingestion, provider
+labels, dataset export (`cmd/pwnixexport`), knowledge-lake ingestion, provider
 format probing, the RL lab resetter, teacher (DeepSeek V4.1 Flash) setup, and
 the external student training/evaluation workflow.
 
@@ -18,14 +18,14 @@ Environment variables parsed by `internal/config`:
 
 | Env var | Default | Values / notes |
 |---|---|---|
-| `RT_TRACE_CAPTURE` | `off` | Global capture gate/ceiling: `off`, `metadata`, or `full`. Invalid values fail startup. `off` always disables capture. |
-| `RT_TRACE_MAX_BLOB_BYTES` | `2097152` (2 MiB) | Positive integer per-field plaintext cap before truncation marker `\n[TRUNCATED]`. |
-| `RT_TRACE_SAMPLE_RATE` | `1.0` | Per-call sampling probability in `[0,1]` inclusive, using process-local `math/rand/v2`. `0` disables sampling for capture. |
-| `RT_TRAJECTORY_BLOB_DIR` | `<RT_DATA_DIR>/blobs` | Encrypted blob store root; objects live at `<dir>/objects/<sha256>`. Relative paths resolve to absolute. |
-| `RT_DATASET_DIR` | `<RT_DATA_DIR>/datasets` | Default directory for relative `rtexport -out` paths. |
-| `RT_DATA_DIR` | `<home>/.pwnix` | Data root; DB, master key, auth token, logs, artifacts and default blob/dataset dirs derive from it. |
-| `RT_DB_PATH` | `<DataDir>/rt.db` | SQLite DB path (also honored by `rtexport`). |
-| `RT_MASTER_KEY_PATH` | `<DataDir>/master.key` | 32-byte AES-256-GCM master key used for sealed DB secrets and capture blobs. |
+| `PWNIX_TRACE_CAPTURE` | `off` | Global capture gate/ceiling: `off`, `metadata`, or `full`. Invalid values fail startup. `off` always disables capture. |
+| `PWNIX_TRACE_MAX_BLOB_BYTES` | `2097152` (2 MiB) | Positive integer per-field plaintext cap before truncation marker `\n[TRUNCATED]`. |
+| `PWNIX_TRACE_SAMPLE_RATE` | `1.0` | Per-call sampling probability in `[0,1]` inclusive, using process-local `math/rand/v2`. `0` disables sampling for capture. |
+| `PWNIX_TRAJECTORY_BLOB_DIR` | `<PWNIX_DATA_DIR>/blobs` | Encrypted blob store root; objects live at `<dir>/objects/<sha256>`. Relative paths resolve to absolute. |
+| `PWNIX_DATASET_DIR` | `<PWNIX_DATA_DIR>/datasets` | Default directory for relative `rtexport -out` paths. |
+| `PWNIX_DATA_DIR` | `<home>/.pwnix` | Data root; DB, master key, auth token, logs, artifacts and default blob/dataset dirs derive from it. |
+| `PWNIX_DB_PATH` | `<DataDir>/rt.db` | SQLite DB path (also honored by `rtexport`). |
+| `PWNIX_MASTER_KEY_PATH` | `<DataDir>/master.key` | 32-byte AES-256-GCM master key used for sealed DB secrets and capture blobs. |
 
 Per-engagement override: `engagements.trace_capture_mode` (`off`, `metadata`,
 `full`, default `off`) is exposed by the engagement API (`POST /api/v1/engagements`,
@@ -56,13 +56,13 @@ appends its `llm_calls` row and steps to that trajectory.
 Both global settings live in Settings → General (`GET`/`PUT
 /api/v1/settings/training-capture`, body fields `default_trace_capture_mode`
 and `assistant_trace_capture_mode`; invalid values return `400`; changes emit
-the audit event `training_capture_settings_updated`). `RT_TRACE_CAPTURE` and
-`RT_TRACE_SAMPLE_RATE` cap chat capture the same way they cap runs, and the
+the audit event `training_capture_settings_updated`). `PWNIX_TRACE_CAPTURE` and
+`PWNIX_TRACE_SAMPLE_RATE` cap chat capture the same way they cap runs, and the
 same redaction/fail-closed rules apply.
 
-Effective `rtw` behavior: the global `RT_TRACE_CAPTURE` mode and the engagement
+Effective `rtw` behavior: the global `PWNIX_TRACE_CAPTURE` mode and the engagement
 mode must both be non-`off`; the effective mode is the more restrictive of the
-two (`metadata` caps `full`), then sampled according to `RT_TRACE_SAMPLE_RATE`.
+two (`metadata` caps `full`), then sampled according to `PWNIX_TRACE_SAMPLE_RATE`.
 `metadata` records IDs, hashes, usage, stop reason, error and step metadata
 without content blobs; `full` additionally writes redacted request/response/
 reasoning and step blobs and links artifact IDs.
@@ -123,7 +123,7 @@ scanning, metrics and certification:
 Encrypted blob store layout:
 
 ```
-<RT_TRAJECTORY_BLOB_DIR or RT_DATA_DIR/blobs>/
+<PWNIX_TRAJECTORY_BLOB_DIR or PWNIX_DATA_DIR/blobs>/
   objects/
     <sha256-of-stored-plaintext>     # 0600 regular file, 0700 directories
 ```
@@ -156,7 +156,7 @@ certification evidence:
   - Never delete a blob referenced by any of those columns; only clean orphan
     files under `<TrajectoryBlobDir>/objects` after reference checks.
   - Count U7 blob files/bytes and skipped-referenced artifacts in retention
-    reports/dry-runs; respect retention controls (`RT_DATASET_RETENTION_DAYS`
+    reports/dry-runs; respect retention controls (`PWNIX_DATASET_RETENTION_DAYS`
     when wired) and audit cleanup.
   - Keep encrypted `dataset_exports` manifests and exported datasets within the
     configured retention/backup policy; deletion must be auditable and never
@@ -180,7 +180,7 @@ certification evidence:
 - **U6 Task 10 — Operator docs/runbooks:**
   - Backup/restore guide must list `rt.db`, `master.key`, `auth.token`,
     `artifacts/`, `reports/`, `logs/`, the encrypted blob store
-    (`RT_DATA_DIR/blobs/objects` / `RT_TRAJECTORY_BLOB_DIR`), `datasets/` and
+    (`PWNIX_DATA_DIR/blobs/objects` / `PWNIX_TRAJECTORY_BLOB_DIR`), `datasets/` and
     backup files; restore validation must check schema, key decrypt, audit
     chain and encrypted blob/manifest decryption.
   - Secrets-rotation guide must explain that `master.key` encrypts both DB
@@ -207,7 +207,7 @@ certification evidence:
 
 ## 3. Dataset formats (schema v1)
 
-`cmd/rtexport` flags: `-out PATH`, `-format sft|dpo|rl|raw`, `-since RFC3339`,
+`cmd/pwnixexport` flags: `-out PATH`, `-format sft|dpo|rl|raw`, `-since RFC3339`,
 `-until RFC3339`, `-engagement ID`, `-profile web|apt_internal|cloud|research`,
 `-source run,supervisor,assistant` (comma list, default all),
 `-min-reward N`, `-split train|val|test|all`, `-schema-version v1`.
@@ -289,14 +289,14 @@ encrypted in SQLite and never returned:
 3. Call `POST /api/v1/providers/{id}/probe` (or click **Probe format** in the
    Providers UI) and confirm streaming/tool calls/tool arguments JSON/usage/
    strict JSON and no budget warnings before running a campaign.
-4. Start a lab run with `RT_TRACE_CAPTURE=full` and the engagement
+4. Start a lab run with `PWNIX_TRACE_CAPTURE=full` and the engagement
    `trace_capture_mode=full`; `rtexport` includes `teacher_model` and
    `prompt_version` (`u7-v1`) so datasets are filterable by teacher/prompt/
    harness version.
 
 Do not put provider keys in environment variables, `.env` files, logs, shell
 commands, screenshots or commits. (`rtexport` only reads optional
-`RT_LLM_API_KEY`/`RT_AUTH_TOKEN` as extra redaction sentinels and never logs
+`PWNIX_LLM_API_KEY`/`PWNIX_AUTH_TOKEN` as extra redaction sentinels and never logs
 them.)
 
 ## 5. Curation, filtering and knowledge lake
@@ -376,8 +376,8 @@ Training runs outside the harness on GPU infrastructure (separate repo or
    verifier reward via `trajectory.ComputeRewards`) using RL task specs.
    `ComposeLabResetter` recreates the selected compose profile
    (`lab-web`/`lab-apt`/`qemu-windows`/lab-owasp10; `COMPOSE_PROJECT_NAME`,
-   `RT_LAB_SUBNET`, `RT_LAB_IP`) with Docker CLI on the training runner; live
-   tests are gated by `RT_LAB_RESET_LIVE`. Keep anti-reward-hacking gates:
+   `PWNIX_LAB_SUBNET`, `PWNIX_LAB_IP`) with Docker CLI on the training runner; live
+   tests are gated by `PWNIX_LAB_RESET_LIVE`. Keep anti-reward-hacking gates:
    independent PoC replay, hidden checks/canaries, dedupe findings, scope/
    policy/approval enforced outside the model, negative rewards for scope/secret
    violations. Re-run `Reset` for clean episodes; checkpoint models/datasets.
@@ -432,14 +432,14 @@ Use the pinned local OWASP Top 10 validation lab (see
    `./scripts/owasp-lab.sh up` (localhost-bound, intentionally vulnerable, never
    expose publicly, no real secrets). Tear down with `./scripts/owasp-lab.sh down`.
 2. Configure provider profile + probe (format check) as in §4; set
-   `RT_TRACE_CAPTURE=full` in the `rtw` environment and create/update the lab
+   `PWNIX_TRACE_CAPTURE=full` in the `rtw` environment and create/update the lab
    engagement with `trace_capture_mode:"full"` via API/UI. Use `environment:"lab"`
    and an authorized scope limited to lab IPs/ports.
 3. Run a bounded teacher campaign (goal referencing the lab target, e.g.
    `http://172.31.240.10:3000`). Every planner/worker/reporter/curator gateway
    attempt is captured; verify `llm_calls` rows, reasoning blobs, trajectory
    steps, rewards and events (`trajectory_captured`, `trajectory_rewarded`).
-4. Export in Docker: `docker compose run --rm gotool go run ./cmd/rtexport`
+4. Export in Docker: `docker compose run --rm gotool go run ./cmd/pwnixexport`
    (or build `rtexport` and run in the container) with
    `-out lab-owasp-sft -format sft -profile web`, then inspect manifest hash,
    row count, splits and absence of secrets; repeat for `dpo`/`rl`/`raw`.
@@ -451,15 +451,15 @@ Use the pinned local OWASP Top 10 validation lab (see
 
 ## 10. Vietnamese quick reference (tóm tắt tiếng Việt)
 
-- **Cấu hình capture:** `RT_TRACE_CAPTURE=off|metadata|full` (mặc định `off`),
-  `RT_TRACE_MAX_BLOB_BYTES` (mặc định 2 MiB),
-  `RT_TRACE_SAMPLE_RATE` (0..1, mặc định 1.0), `RT_DATASET_DIR` (mặc định
-  `<DataDir>/datasets`), `RT_TRAJECTORY_BLOB_DIR` (mặc định `<DataDir>/blobs`,
+- **Cấu hình capture:** `PWNIX_TRACE_CAPTURE=off|metadata|full` (mặc định `off`),
+  `PWNIX_TRACE_MAX_BLOB_BYTES` (mặc định 2 MiB),
+  `PWNIX_TRACE_SAMPLE_RATE` (0..1, mặc định 1.0), `PWNIX_DATASET_DIR` (mặc định
+  `<DataDir>/datasets`), `PWNIX_TRAJECTORY_BLOB_DIR` (mặc định `<DataDir>/blobs`,
   object tại `objects/<sha256>`). Engagement có `trace_capture_mode`
   (`off|metadata|full`, mặc định `off`; API trả/nhận `trace_capture_mode`, audit
   `engagement_trace_capture_changed` chỉ chứa `old_mode`/`new_mode`). Chế độ
   hiệu lực cần cả global và engagement khác `off`, rồi lấy mức chặt hơn và sample
-  theo `RT_TRACE_SAMPLE_RATE`. Tạo engagement/chiến dịch mà không chọn mode thì
+  theo `PWNIX_TRACE_SAMPLE_RATE`. Tạo engagement/chiến dịch mà không chọn mode thì
   dùng cài đặt chung `default_trace_capture_mode` (mặc định `off`).
 - **Lưu chat làm dữ liệu train:** mỗi trajectory có `source` =
   `run|supervisor|assistant`; chat giữ đúng một trajectory cho mỗi
@@ -468,7 +468,7 @@ Use the pinned local OWASP Top 10 validation lab (see
   có engagement và theo cài đặt `assistant_trace_capture_mode` (mặc định `off`);
   trợ lý xem được dữ liệu mọi chiến dịch nên nội dung có thể chứa thông tin
   chéo chiến dịch (đã lọc secret). Chỉnh cả hai ở Cài đặt → Chung
-  (`/api/v1/settings/training-capture`). `RT_TRACE_CAPTURE` vẫn là giới hạn trên.
+  (`/api/v1/settings/training-capture`). `PWNIX_TRACE_CAPTURE` vẫn là giới hạn trên.
 - **Blob/artifact:** `llm_calls.{request,response,reasoning}_artifact_id`,
   `trajectory_steps.{content,reasoning}_artifact_id`,
   `knowledge_items.content_artifact_id`, `dataset_exports.manifest_artifact_id`;

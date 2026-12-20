@@ -47,7 +47,7 @@ func TestWeb2ToolImageDockerfileSyncAndPins(t *testing.T) {
 	require.Len(t, froms, 1, "exactly one digest-pinned FROM is allowed")
 
 	spec, ok := LookupToolImage(defaultWeb2ToolsImage)
-	require.True(t, ok, "rt-tools-web2:local must be registered in the lazy image registry")
+	require.True(t, ok, "pwnix-tools-web2:local must be registered in the lazy image registry")
 	require.Equal(t, defaultWeb2ToolsImage, spec.ImageRef)
 	require.Equal(t, web2ToolsBaseImageRef, spec.BaseImageRef)
 	require.Equal(t, web2ToolsDockerfile, spec.Dockerfile)
@@ -146,7 +146,7 @@ func TestWeb2ToolImageDockerfileSyncAndPins(t *testing.T) {
 
 	// Metadata labels with versions and verified licenses/notes.
 	for _, want := range []string{
-		"org.opencontainers.image.title=\"rt-tools-web2\"",
+		"org.opencontainers.image.title=\"pwnix-tools-web2\"",
 		"naabu=${NAABU_VERSION}",
 		"dalfox=${DALFOX_VERSION}",
 		"interactsh=${INTERACTSH_VERSION}",
@@ -221,7 +221,7 @@ func TestWeb2ToolImageDockerfileSyncAndPins(t *testing.T) {
 	require.False(t, regexp.MustCompile(`(?i)(wget|install)[^\n]*feroxbuster`).MatchString(instructions),
 		"skipped feroxbuster must not be downloaded or installed by Dockerfile instructions")
 	require.Contains(t, df, "feroxbuster 2.14.0")
-	require.Contains(t, df, "rt-tools-browser:local / gowitness")
+	require.Contains(t, df, "pwnix-tools-browser:local / gowitness")
 }
 
 func TestWeb2ToolImageChecksumMatchesRepoDockerfile(t *testing.T) {
@@ -239,7 +239,7 @@ func TestWeb2ToolImageChecksumMatchesRepoDockerfile(t *testing.T) {
 func TestWeb2ToolImageLazyBuildAndFailureIsolation(t *testing.T) {
 	fe := newFakeEngine(t)
 	fe.markImage("rtguard:local")
-	fe.markImage("rt-sandbox-web:local")
+	fe.markImage("pwnix-sandbox-web:local")
 	m := NewManager(fe.client(t), t.TempDir())
 
 	// Startup builds only guard/sandbox; Web2/OAST/browser images stay lazy.
@@ -341,7 +341,7 @@ func TestWeb2ToolImageCapabilitiesAndSkips(t *testing.T) {
 	require.NotContains(t, versions, gowitness.Tool)
 
 	// Registered images vs skipped optional browser image.
-	for _, ref := range []string{"rt-intel-tools:local", defaultWeb2ToolsImage, defaultOASTImage} {
+	for _, ref := range []string{"pwnix-intel-tools:local", defaultWeb2ToolsImage, defaultOASTImage} {
 		_, ok := LookupToolImage(ref)
 		require.True(t, ok, "expected registered lazy tool image %q", ref)
 	}
@@ -357,7 +357,7 @@ func TestWeb2ToolImageCapabilitiesAndSkips(t *testing.T) {
 	// The skipped browser image fails closed and is never built.
 	fe := newFakeEngine(t)
 	fe.markImage("rtguard:local")
-	fe.markImage("rt-sandbox-web:local")
+	fe.markImage("pwnix-sandbox-web:local")
 	m := NewManager(fe.client(t), t.TempDir())
 	require.NoError(t, m.EnsureImages(context.Background()))
 	err = m.EnsureToolImage(context.Background(), defaultBrowserToolsImage)
@@ -371,10 +371,10 @@ func TestWeb2ToolImageCapabilitiesAndSkips(t *testing.T) {
 }
 
 // realDindClientForTest returns a client for the real dind engine used by
-// gated build tests. It is only called after the RT_DIND_IMAGE_BUILD gate.
+// gated build tests. It is only called after the PWNIX_DIND_IMAGE_BUILD gate.
 func realDindClientForTest(t *testing.T) *dind.Client {
 	t.Helper()
-	host := strings.TrimSpace(os.Getenv("RT_DIND_HOST"))
+	host := strings.TrimSpace(os.Getenv("PWNIX_DIND_HOST"))
 	if host == "" {
 		host = strings.TrimSpace(os.Getenv("DOCKER_HOST"))
 	}
@@ -429,8 +429,8 @@ func runHardenedImageSmokeInDind(t *testing.T, client *dind.Client, imageRef, sc
 }
 
 func TestWeb2ToolImageBuildInDind(t *testing.T) {
-	if os.Getenv("RT_DIND_IMAGE_BUILD") != "1" {
-		t.Skip("set RT_DIND_IMAGE_BUILD=1 and run from a container attached to dind-net (docker compose run --rm gotool-dind) to build and smoke-test rt-tools-web2:local in real dind")
+	if os.Getenv("PWNIX_DIND_IMAGE_BUILD") != "1" {
+		t.Skip("set PWNIX_DIND_IMAGE_BUILD=1 and run from a container attached to dind-net (docker compose run --rm gotool-dind) to build and smoke-test pwnix-tools-web2:local in real dind")
 	}
 	client := realDindClientForTest(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
@@ -441,7 +441,7 @@ func TestWeb2ToolImageBuildInDind(t *testing.T) {
 	require.NoError(t, m.EnsureWeb2ToolsImage(ctx))
 	present, err := client.ImageInspect(ctx, defaultWeb2ToolsImage)
 	require.NoError(t, err)
-	require.True(t, present, "rt-tools-web2:local must exist after EnsureWeb2ToolsImage")
+	require.True(t, present, "pwnix-tools-web2:local must exist after EnsureWeb2ToolsImage")
 
 	script := `set -eu
 id -u

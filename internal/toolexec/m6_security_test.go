@@ -103,7 +103,7 @@ func TestM6ManifestArgvInjectionCorpus(t *testing.T) {
 		"../../../../etc/passwd",
 		"/work/out/../../creds/secret",
 		strings.Repeat("A", 100000),
-		"{{RT_CRED_PASSWORD}}",
+		"{{PWNIX_CRED_PASSWORD}}",
 		"x' OR '1'='1",
 	}
 	for _, manifest := range m6PackManifests(t) {
@@ -534,7 +534,7 @@ func TestM6ManifestLicenseAndMetadata(t *testing.T) {
 
 	// LGPL is not a manifest-level license in M6 but is documented by the APT
 	// image license inventory; keep the note requirement honest.
-	aptImage, ok := sandbox.LookupToolImage("rt-tools-apt:local")
+	aptImage, ok := sandbox.LookupToolImage("pwnix-tools-apt:local")
 	require.True(t, ok)
 	require.Contains(t, strings.ToUpper(string(aptImage.Dockerfile)), "LGPL")
 

@@ -258,7 +258,7 @@ type Executor struct {
 	// internal lab networks. When nil, the sandbox runner is asserted to
 	// Phase3ToolRunner.
 	LabRunner Phase3ToolRunner
-	// WineRunner executes lab-windows ephemeral tools in the rt-lab-wine:local
+	// WineRunner executes lab-windows ephemeral tools in the pwnix-lab-wine:local
 	// container only. Nil fails closed for lab-windows execution.
 	WineRunner labrunner.Runner
 	// QEMURunner is the explicit notconfigured QEMU adapter seam. Nil uses the
@@ -267,7 +267,7 @@ type Executor struct {
 	// DataStager stages bounded curated dataset bytes for /work/data/<id>.
 	DataStager DataStager
 	// RTNetAdminToken is passed to the lazily provisioned rtnet container on
-	// the first gateway invocation (wired from cmd/rtw). It is never logged.
+	// the first gateway invocation (wired from cmd/pwnixw). It is never logged.
 	RTNetAdminToken string
 
 	mu              sync.Mutex

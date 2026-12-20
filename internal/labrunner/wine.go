@@ -14,10 +14,10 @@ import (
 const (
 	// WineImageRef is the canonical local Wine runner image built lazily in
 	// dind by the Task 8 sandbox image registry.
-	WineImageRef = "rt-lab-wine:local"
+	WineImageRef = "pwnix-lab-wine:local"
 	// WineImageEnv optionally overrides the Wine image reference in explicit
 	// dev/test configuration. It is validated as a local image ref.
-	WineImageEnv = "RT_LAB_WINE_IMAGE"
+	WineImageEnv = "PWNIX_LAB_WINE_IMAGE"
 )
 
 // WineRunner manages the lab-only Windows-native Wine container inside dind.
@@ -32,7 +32,7 @@ type WineRunner struct {
 
 // NewWineRunner creates a WineRunner. imageOverride is an optional validated
 // local image ref (from explicit dev/test configuration); empty uses the
-// canonical rt-lab-wine:local image.
+// canonical pwnix-lab-wine:local image.
 func NewWineRunner(engine *dind.Client, images *sandbox.Manager, imageOverride string) (*WineRunner, error) {
 	ref := strings.TrimSpace(imageOverride)
 	if ref == "" {
@@ -52,8 +52,8 @@ func NewWineRunner(engine *dind.Client, images *sandbox.Manager, imageOverride s
 	}, nil
 }
 
-// NewWineRunnerFromEnv reads RT_LAB_WINE_IMAGE (validated local image ref) and
-// constructs a WineRunner. Empty env uses rt-lab-wine:local.
+// NewWineRunnerFromEnv reads PWNIX_LAB_WINE_IMAGE (validated local image ref) and
+// constructs a WineRunner. Empty env uses pwnix-lab-wine:local.
 func NewWineRunnerFromEnv(engine *dind.Client, images *sandbox.Manager) (*WineRunner, error) {
 	return NewWineRunner(engine, images, os.Getenv(WineImageEnv))
 }

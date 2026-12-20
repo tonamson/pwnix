@@ -1,4 +1,4 @@
-# QEMU VM runner image (rt-qemu-runner:local) used by runtime.QEMURuntime and
+# QEMU VM runner image (pwnix-qemu-runner:local) used by runtime.QEMURuntime and
 # the compose qemu-windows profile. The runtime runs qemu-system-x86_64
 # directly (overriding ENTRYPOINT) and uses qemu-img in short-lived helper
 # containers against the shared /data volume. Base pinned by digest (Alpine

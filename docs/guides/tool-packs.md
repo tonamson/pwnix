@@ -25,7 +25,7 @@ See also:
 | APT/Internal CLI manifests | 7 | **6**: `nmap_scan`, `impacket_action`, `bloodhound_collect`, `certipy_action`, `kerbrute_enum`, `winrm_powershell` (`netexec_action` lands with Task 5; `evil_winrm_exec` omitted, see skip table) |
 | Web Phase 2 CLI manifests | 11 | **4**: `naabu_scan`, `nikto_scan`, `gitleaks_scan`, `trufflehog_scan` |
 | Internal tools | 2 | **2**: `interactsh_poll` (OAST control plane) and `payload_lookup` (local curated payloads) |
-| Pack images registered lazily | 4 pack images + `rtnet:local` | `rt-tools-apt:local`, `rt-tools-web2:local`, `rt-oast:local`, `rt-data:local` (plus `rtnet:local` in the L3 gateway guide); optional `rt-tools-browser:local` is **not** built/registered |
+| Pack images registered lazily | 4 pack images + `rtnet:local` | `pwnix-tools-apt:local`, `pwnix-tools-web2:local`, `pwnix-oast:local`, `pwnix-data:local` (plus `rtnet:local` in the L3 gateway guide); optional `pwnix-tools-browser:local` is **not** built/registered |
 | Curated datasets | 6 IDs | **6**: `dir-small`, `dir-medium`, `dns-small`, `users-small`, `passwords-small`, `payloads-index` |
 
 **Skip policy (exact):** *keep a manifest only if the pinned image build and
@@ -64,21 +64,21 @@ All shipped manifests carry `requires_approval: true`, mandatory
 
 | Tool / manifest | Pack | License | Verified manifest `license_note` | `attack_technique_ids` |
 |---|---|---|---|---|
-| `nmap_scan` | `apt-internal` | `Nmap Public Source License` | NPSL 0.95 (GPLv2-derived); internal-only, not redistributed by default; upstream NPSL notice bundled in rt-tools-apt:local at /usr/share/licenses/rt-tools-apt/nmap-NPSL.txt. The curated eight-script subset only is installed; vulners (requires API key) and vulscan (GPL-3.0 offline CSV not bundled) are excluded. | `T1046`, `T1595` |
-| `impacket_action` | `apt-internal` | `Apache-2.0 (modified)` | Upstream Impacket LICENSE is a slightly modified Apache Software License; internal-only, not redistributed; upstream Impacket LICENSE bundled in rt-tools-apt:local at /usr/share/licenses/rt-tools-apt/impacket-LICENSE.txt. | `T1003.006`, `T1558.003`, `T1021.002`, `T1047` |
+| `nmap_scan` | `apt-internal` | `Nmap Public Source License` | NPSL 0.95 (GPLv2-derived); internal-only, not redistributed by default; upstream NPSL notice bundled in pwnix-tools-apt:local at /usr/share/licenses/pwnix-tools-apt/nmap-NPSL.txt. The curated eight-script subset only is installed; vulners (requires API key) and vulscan (GPL-3.0 offline CSV not bundled) are excluded. | `T1046`, `T1595` |
+| `impacket_action` | `apt-internal` | `Apache-2.0 (modified)` | Upstream Impacket LICENSE is a slightly modified Apache Software License; internal-only, not redistributed; upstream Impacket LICENSE bundled in pwnix-tools-apt:local at /usr/share/licenses/pwnix-tools-apt/impacket-LICENSE.txt. | `T1003.006`, `T1558.003`, `T1021.002`, `T1047` |
 | `bloodhound_collect` | `apt-internal` | `MIT` | BloodHound.py MIT; internal-only; license at /opt/rt/licenses/bloodhound | `T1087.002`, `T1069.002`, `T1018`, `T1482` |
 | `certipy_action` | `apt-internal` | `MIT` | Certipy MIT; internal-only; license at /opt/rt/licenses/certipy | `T1649` |
 | `kerbrute_enum` | `apt-internal` | `Apache-2.0` | Kerbrute Apache-2.0; internal-only; license at /opt/rt/licenses/kerbrute. Actions: `userenum` and `passwordspray`. | `T1087.002` |
 | `winrm_powershell` | `apt-internal` | `MIT` | pywinrm MIT + RT wrapper; internal-only; license at /opt/rt/licenses | `T1021.006`, `T1059.001` |
-| `naabu_scan` | `web-phase2` | `MIT` | naabu 2.8.0 (projectdiscovery/naabu) MIT license; pinned musl release binary verified by SHA-256 and built into internal image rt-tools-web2:local; internal-only, not redistributed | `T1046` |
-| `nikto_scan` | `web-phase2` | `GPL-3.0-only` | nikto 2.6.1 (sullo/nikto) GPL-3.0-only verified from upstream COPYING; internal-only, not redistributed by default; pinned commit source built into rt-tools-web2:local | `T1190`, `T1595.002` |
-| `gitleaks_scan` | `web-phase2` | `MIT` | gitleaks 8.30.1 (gitleaks/gitleaks) MIT license; pinned release binary verified by SHA-256 and built into internal image rt-tools-web2:local; internal-only, not redistributed | `T1552.001` |
-| `trufflehog_scan` | `web-phase2` | `AGPL-3.0` | trufflehog 3.100.2 (trufflesecurity/trufflehog) AGPL-3.0; internal-only, not redistributed by default; pinned release binary verified by SHA-256 and built into internal image rt-tools-web2:local | `T1552.001` |
+| `naabu_scan` | `web-phase2` | `MIT` | naabu 2.8.0 (projectdiscovery/naabu) MIT license; pinned musl release binary verified by SHA-256 and built into internal image pwnix-tools-web2:local; internal-only, not redistributed | `T1046` |
+| `nikto_scan` | `web-phase2` | `GPL-3.0-only` | nikto 2.6.1 (sullo/nikto) GPL-3.0-only verified from upstream COPYING; internal-only, not redistributed by default; pinned commit source built into pwnix-tools-web2:local | `T1190`, `T1595.002` |
+| `gitleaks_scan` | `web-phase2` | `MIT` | gitleaks 8.30.1 (gitleaks/gitleaks) MIT license; pinned release binary verified by SHA-256 and built into internal image pwnix-tools-web2:local; internal-only, not redistributed | `T1552.001` |
+| `trufflehog_scan` | `web-phase2` | `AGPL-3.0` | trufflehog 3.100.2 (trufflesecurity/trufflehog) AGPL-3.0; internal-only, not redistributed by default; pinned release binary verified by SHA-256 and built into internal image pwnix-tools-web2:local | `T1552.001` |
 | `interactsh_poll` (internal tool) | `web-phase2` | `MIT` | interactsh 1.4.1 (projectdiscovery/interactsh) MIT license; OAST client runs in the rtw control plane only; operator token is DB-encrypted and never passed to sandboxes | `T1190` |
 | `payload_lookup` (internal tool) | `curated-data` | not set in tool metadata | Internal tool `InternalToolSpec` currently sets no `license`/`license_note` or `attack_technique_ids`; the curated `payloads-index` dataset and every citation carry `license:"MIT"` (PayloadsAllTheThings MIT). See "Known gaps and limitations" below. | none set (omitted) |
-| SecLists curated datasets (`rt-data:local`) | `curated-data` | `MIT` | SecLists commit `5f007371eecc99c4a2c335b806f78cf5fc03cf57`; upstream LICENSE bundled at `/opt/rt-data/licenses/SecLists-LICENSE.txt`; bounded subsets only; image labels record MIT | n/a |
-| PayloadsAllTheThings curated datasets (`rt-data:local`) | `curated-data` | `MIT` | PayloadsAllTheThings commit `40ec65b3d4b2d48f7879791ef5066b4e481f42cb`; upstream LICENSE bundled at `/opt/rt-data/licenses/PayloadsAllTheThings-LICENSE.txt`; bounded allowlisted docs/index only; image labels record MIT | n/a |
-| `rt-oast:local` (operator-only server image) | — | `MIT` | interactsh-server 1.4.1 (MIT) from pinned release; image is built lazily for operator runbook/smoke only, is never started at worker startup, and is never the internal OAST client used in a sandbox | n/a |
+| SecLists curated datasets (`pwnix-data:local`) | `curated-data` | `MIT` | SecLists commit `5f007371eecc99c4a2c335b806f78cf5fc03cf57`; upstream LICENSE bundled at `/opt/pwnix-data/licenses/SecLists-LICENSE.txt`; bounded subsets only; image labels record MIT | n/a |
+| PayloadsAllTheThings curated datasets (`pwnix-data:local`) | `curated-data` | `MIT` | PayloadsAllTheThings commit `40ec65b3d4b2d48f7879791ef5066b4e481f42cb`; upstream LICENSE bundled at `/opt/pwnix-data/licenses/PayloadsAllTheThings-LICENSE.txt`; bounded allowlisted docs/index only; image labels record MIT | n/a |
+| `pwnix-oast:local` (operator-only server image) | — | `MIT` | interactsh-server 1.4.1 (MIT) from pinned release; image is built lazily for operator runbook/smoke only, is never started at worker startup, and is never the internal OAST client used in a sandbox | n/a |
 
 ### Risk, approval, roles, network mode and runtime limits
 
@@ -105,9 +105,9 @@ material. All other shipped CLI manifests are credential-free.
 
 Each shipped CLI manifest's `checksum` is the real SHA-256 of its image
 Dockerfile: APT manifests
-`sha256:ff45fc037ef63b64daadb5453550ffccaab0b29ff0b5a5d8a0014755f7c0e861`;
+`sha256:3704ba8b6c29cf738bd46753b0d552a5ed902e08f5c0afb42a673bdaf2fdf5a0`;
 Web Phase 2 manifests
-`sha256:48815ea47e1ed02af6fac27dbf840506f87b197da2294944d14ab034940eeced`.
+`sha256:5b29b3ea4b269d0248a2133151fd3f4745dfeb65f18c117c77b24a7b0f0d5856`.
 
 ## Approval and action policy
 
@@ -268,19 +268,19 @@ stdout parser, and otherwise returns a sanitized snippet.
 - **Fixed argv per action** (all require `credential_ref`; credential
   placeholders are resolved only at execution):
   - `secretsdump`: `/usr/local/bin/impacket-secretsdump -dc-ip <target>
-    [-just-dc] {{RT_CRED_DOMAIN}}/{{RT_CRED_USER}}:{{RT_CRED_PASSWORD}}@<target>`.
+    [-just-dc] {{PWNIX_CRED_DOMAIN}}/{{PWNIX_CRED_USER}}:{{PWNIX_CRED_PASSWORD}}@<target>`.
   - `GetNPUsers`: `/usr/local/bin/impacket-GetNPUsers -request -dc-ip
-    <target> {{RT_CRED_DOMAIN}}/{{RT_CRED_USER}}:{{RT_CRED_PASSWORD}}@<target>`
+    <target> {{PWNIX_CRED_DOMAIN}}/{{PWNIX_CRED_USER}}:{{PWNIX_CRED_PASSWORD}}@<target>`
     (credential mode only).
   - `GetUserSPNs`: `/usr/local/bin/impacket-GetUserSPNs -request -dc-ip
-    <target> {{RT_CRED_DOMAIN}}/{{RT_CRED_USER}}:{{RT_CRED_PASSWORD}}@<target>`.
+    <target> {{PWNIX_CRED_DOMAIN}}/{{PWNIX_CRED_USER}}:{{PWNIX_CRED_PASSWORD}}@<target>`.
   - `smbclient_ls`: `/usr/local/bin/impacket-smbclient -inputfile
     /work/input/smbclient-ls.txt
-    {{RT_CRED_DOMAIN}}/{{RT_CRED_USER}}:{{RT_CRED_PASSWORD}}@<target>`, where
+    {{PWNIX_CRED_DOMAIN}}/{{PWNIX_CRED_USER}}:{{PWNIX_CRED_PASSWORD}}@<target>`, where
     the executor stages a read-only `0444` file containing
     `use <share>\nls\n`.
   - `wmiexec`: `/usr/local/bin/impacket-wmiexec
-    {{RT_CRED_DOMAIN}}/{{RT_CRED_USER}}:{{RT_CRED_PASSWORD}}@<target>
+    {{PWNIX_CRED_DOMAIN}}/{{PWNIX_CRED_USER}}:{{PWNIX_CRED_PASSWORD}}@<target>
     <command>` (command is one argv element).
 - **Parsers (per-action dispatch):** `impacket-secretsdump` (normalized
   principals/sections/counts with hashes, secrets and session keys masked
@@ -297,8 +297,8 @@ stdout parser, and otherwise returns a sanitized snippet.
   `collection` enum [`Default`, `All`] default `Default`, optional `zip` bool
   default `false`.
 - **Fixed argv / image wrapper:** `/usr/local/bin/bloodhound-collect -d
-  <domain> -c <Default|All> -u {{RT_CRED_USER}}@{{RT_CRED_DOMAIN}} -p
-  {{RT_CRED_PASSWORD}} -op /work/out/bh [-dc <dc>] [--zip]`. The pinned wrapper
+  <domain> -c <Default|All> -u {{PWNIX_CRED_USER}}@{{PWNIX_CRED_DOMAIN}} -p
+  {{PWNIX_CRED_PASSWORD}} -op /work/out/bh [-dc <dc>] [--zip]`. The pinned wrapper
   strips upstream `--zip`, validates the fixed output prefix/collection, and
   normalizes timestamped
   outputs to `/work/out/bh/<kind>.json` (default: users, groups, computers,
@@ -327,7 +327,7 @@ stdout parser, and otherwise returns a sanitized snippet.
   for `ca`, `req` or `account`, and `account` requires positional CRUD
   arguments, so those actions are rejected before a container starts. Fixed
   find/enum argv: `/opt/venv/bin/certipy find -u
-  {{RT_CRED_USER}}@{{RT_CRED_DOMAIN}} -p {{RT_CRED_PASSWORD}} -target <ipv4>
+  {{PWNIX_CRED_USER}}@{{PWNIX_CRED_DOMAIN}} -p {{PWNIX_CRED_PASSWORD}} -target <ipv4>
   -dc-ip <ipv4> -json -output /work/out/certipy [-vulnerable]`. The pinned
   image wrapper rewrites the fixed output prefix to a relative `certipy`
   prefix with cwd `/work/out`, producing `/work/out/certipy_Certipy.json`.
@@ -377,7 +377,7 @@ stdout parser, and otherwise returns a sanitized snippet.
   `credential_ref`, `script` (1–4096 bytes, no NUL) and optional `timeout_s`
   5–120 (default 120; the pinned helper runs at most 120s).
 - **Fixed argv:** `/opt/rt/bin/rt-winrm-ps.py --host <target> --user
-  {{RT_CRED_USER}} --password {{RT_CRED_PASSWORD}} --port 5985 --script-b64
+  {{PWNIX_CRED_USER}} --password {{PWNIX_CRED_PASSWORD}} --port 5985 --script-b64
   <base64(script)>`. Password material only; hash/ccache credentials fail
   closed.
 - **Parser:** `winrm-ps` parses the wrapper's strict JSON
@@ -409,7 +409,7 @@ stdout parser, and otherwise returns a sanitized snippet.
   max 2048 chars, no braces).
 - **Fixed argv:** `/usr/local/bin/nikto -host <url> -Format json -output
   /work/out/nikto.json -nointeractive -nocheck -maxtime 120 -Pause 1 -useproxy
-  {{RT_PROXY_URL}}`. `-nocheck` disables the startup update/telemetry check
+  {{PWNIX_PROXY_URL}}`. `-nocheck` disables the startup update/telemetry check
   verified to contact an external host; the proxy placeholder is resolved at
   execution time only and stored argv/approval show `<redacted>` with outputs
   redacted.
@@ -517,7 +517,7 @@ L3 gateway rules.
   output as untrusted data. Register output `callback_host`/`nonce` lets the
   agent build callback URLs. Audit events `oast_registered`/`oast_polled`
   contain no token/secret.
-- **Self-hosted server image:** `rt-oast:local` bundles pinned
+- **Self-hosted server image:** `pwnix-oast:local` bundles pinned
   `interactsh-server` 1.4.1 (MIT) with entrypoint
   `/usr/local/bin/interactsh-server` and default `CMD ["-h"]`; it is **not**
   auto-started or wired into compose startup. Operators run it manually for
@@ -568,7 +568,7 @@ Tool containers run non-root `65532:65532`, `--cap-drop=ALL`,
 `no-new-privileges`, read-only rootfs, tmpfs `/tmp` (`rw,noexec,nosuid,size=64m`),
 an anonymous `/work` volume (removed together with the container using
 `force=1&v=1` on every path), no host mounts/Docker socket, no secrets in the
-environment (`RT_GUARD_*`, `RT_RTNET_*`, provider/API keys and secret-like env
+environment (`PWNIX_GUARD_*`, `PWNIX_RTNET_*`, provider/API keys and secret-like env
 names are filtered), and proxy env only for proxy-mode tools. Gateway tools
 additionally have no proxy env, no caller-supplied DNS override (DNS is pinned
 to gateway `.2`), and no `NET_RAW`.
@@ -588,9 +588,9 @@ files are stored as untrusted artifacts with provenance
   never `creds_ref`/`cloud_creds_ref`). `uses_credentials:true` manifests
   require a `credential_ref` schema property; raw passwords/hashes/NThashes
   are never accepted as arguments.
-- The only allowlisted runtime placeholders are `{{RT_CRED_USER}}`,
-  `{{RT_CRED_DOMAIN}}`, `{{RT_CRED_PASSWORD}}`, `{{RT_CRED_NTHASH}}` and
-  `{{RT_PROXY_URL}}`; unknown `{{...}}` tokens are rejected. Builders emit
+- The only allowlisted runtime placeholders are `{{PWNIX_CRED_USER}}`,
+  `{{PWNIX_CRED_DOMAIN}}`, `{{PWNIX_CRED_PASSWORD}}`, `{{PWNIX_CRED_NTHASH}}` and
+  `{{PWNIX_PROXY_URL}}`; unknown `{{...}}` tokens are rejected. Builders emit
   placeholders; stored canonical args, normalized/stored argv, proposed
   actions, approvals, events, errors, artifacts, parser outputs and logs
   contain `<credential_ref>`/`<redacted>` or `[REDACTED]`, never the secret.
@@ -600,7 +600,7 @@ files are stored as untrusted artifacts with provenance
   runtime argv/credential files, requires every placeholder-used field,
   fails closed on empty/error material, and fails closed for hash-only material
   (`NTHash` without `Password`) when the runtime argv needs
-  `{{RT_CRED_PASSWORD}}`. Resolver error text is never propagated.
+  `{{PWNIX_CRED_PASSWORD}}`. Resolver error text is never propagated.
 - Resolver-provided files are bounded (≤8 files, ≤1 MiB each, ≤4 MiB total),
   staged at random `/work/creds/<24hex>` paths with mode `0400` uid/gid
   `65532` in the ephemeral container (removed with the container and anonymous
@@ -608,7 +608,7 @@ files are stored as untrusted artifacts with provenance
   redactor applied to stdout/stderr, collected files, parser inputs/results,
   artifacts, events and returned errors. Structural JSON keys and markers are
   protected from accidental corruption.
-- **Production M6 wiring:** `cmd/rtw/main.go` sets
+- **Production M6 wiring:** `cmd/pwnixw/main.go` sets
   `Executor.CredentialResolver = nil` intentionally. Therefore every
   credential-requiring action (`impacket_action` all actions,
   `bloodhound_collect`, `certipy_action`) fails closed with
@@ -620,7 +620,7 @@ files are stored as untrusted artifacts with provenance
   only by the `rtw` control plane; it is never sent to a sandbox, placed in
   tool args, approval hashes, audit payloads, logs or error strings.
 
-## Curated data (`rt-data:local`)
+## Curated data (`pwnix-data:local`)
 
 `toolcatalog/data.go` defines six fixed dataset IDs. All are pinned to real
 upstream commits and verified SHA-256 values; `ValidateDataCatalog` enforces
@@ -649,11 +649,11 @@ embedded copy in `internal/sandbox/datapack.go`):
   (`xss`, `sqli`, `ssrf`, `command-injection`, `file-inclusion`,
   `directory-traversal`, `ssti`, `graphql-api`) with 51 docs plus per-file
   SHA-256 verification; the index and all dataset files total 57 files
-  (~1.1 MiB) under `/opt/rt-data/files`, enforced ≤25 MiB at build. The first
+  (~1.1 MiB) under `/opt/pwnix-data/files`, enforced ≤25 MiB at build. The first
   build downloads the ~711 MB transient SecLists tarball; archives/build
   scratch are removed before the final stage. Upstream MIT LICENSE files are
-  bundled under `/opt/rt-data/licenses/`.
-- Image `rt-data:local` checksum:
+  bundled under `/opt/pwnix-data/licenses/`.
+- Image `pwnix-data:local` checksum:
   `sha256:d78c67ea683e328d80972728c2ab8489983637bd013d1e0f86ac1c5f20589038`
   (SHA-256 of the Dockerfile). It runs `USER 65532:65532`, files mode `0444`,
   directories `0555`, read-only-rootfs compatible.
@@ -669,8 +669,8 @@ record dataset IDs (`data_staged`); content is never placed in events/logs.
 this way.
 
 **Data helper:** `sandbox.Manager.ReadDataFile(ctx, datasetID)` validates the
-ID/path, lazily ensures `rt-data:local`, then runs a temporary container with
-fixed argv `["/bin/cat", "/opt/rt-data/files/<catalog path>"]`, user
+ID/path, lazily ensures `pwnix-data:local`, then runs a temporary container with
+fixed argv `["/bin/cat", "/opt/pwnix-data/files/<catalog path>"]`, user
 `65532:65532`, read-only rootfs, `network none`, `cap-drop ALL`,
 `no-new-privileges`, 64 MiB memory / 64 pids / 0.25 CPU, no env/mounts. It
 enforces `MaxBytes`, removes the helper with `force=1&v=1` on every path, and
@@ -695,11 +695,11 @@ tests and match manifests.
 
 | Image ref | Dockerfile checksum (real SHA-256) | Pinned tools/versions | Build files | Real verification status |
 |---|---|---|---|---|
-| `rt-tools-apt:local` | `sha256:ff45fc037ef63b64daadb5453550ffccaab0b29ff0b5a5d8a0014755f7c0e861` | nmap 7.97-r0 (+ `nmap-nselibs=7.97-r0`, eight curated NSE scripts); impacket 0.13.1; NetExec 1.5.1 (from pinned GitHub source tarball + oscrypto/pyNfsClient commits); certipy-ad 5.1.0; bloodhound 1.9.0; kerbrute 1.0.3 (amd64 official binary; arm64 built from pinned source with pinned Go 1.24.13-r0); evil-winrm 4.1 + 17 pinned gems; pywinrm 0.5.0 + requests-ntlm 1.3.0; Python 3.12.16 venv; Ruby 3.4.13-r0 | `apt-build-requirements.txt`, `apt-requirements.txt`, `apt-gems.txt`, `bloodhound-collect.py`, `certipy-wrapper.py`, `rt-winrm-ps.py`, `rt-impacket-smbclient-ls.py`, `rt-kerbrute-run.sh`, `rt-certipy-auth.py` | U2 Task 3 extended the canonical image in place; real-dind `TestAPTToolImagesBuildLive` **PASS** on `linux/arm64` (66.41s, unique temp tag; nmap 7.97, nxc 1.5.1, certipy v5.1.0, kerbrute `Version: dev`, evil-winrm v4.1, pywinrm 0.5.0) including 8 NSE/allowlist/licenses/helper smoke. Certipy 5.1.0 `auth` lacks `-stdout`/`-json`; `rt-certipy-auth.py` uses fixed `-pfx`/optional `-password`/`-dc-ip`/`-no-save`/`-no-hash` and sanitized JSON (plan amendment). U2 Task 7 adds build-time `certipy find -h` checks for `-json`/`-output`/`-target`/`-dc-ip`/`-vulnerable`. |
-| `rt-tools-web2:local` | `sha256:48815ea47e1ed02af6fac27dbf840506f87b197da2294944d14ab034940eeced` | naabu 2.8.0; dalfox 3.3.0; interactsh-client 1.4.1; gobuster 3.8.2; amass 5.1.3; proxify 0.0.16; gitleaks 8.30.1; trufflehog 3.100.2; WhatWeb 0.6.4 (commit `d279d93042d034f3fd29d5a893d44ccc0595d3f8`); nikto 2.6.1 (commit `d201dac320fc5187eac75e723dd07a716196ec5a`); Ruby/Perl pinned Alpine packages; 10 CLI tools (only 4 exposed by manifests) | Dockerfile only (embedded) | Task 7 host-Docker arm64 build + hardened runtime smoke **PASS** (all 10 tools versions/help/offline flags; naabu connect without libpcap); Task 10 real-dind `TestWeb2ToolImageBuildInDind` **PASS** (62.47s, rebuilt/reused with anonymous `/work` volume; `/work/out` ownership and gitleaks/nikto output writes verified). |
-| `rt-oast:local` | `sha256:5a626fcf21484743b8d25fa32ba2d2862db89b7dc56c75cb80eb219668344b86` | interactsh-server 1.4.1 (MIT) | Dockerfile only (embedded) | Task 7 host-Docker arm64 build (`rt-oast:verify`) + hardened runtime smoke **PASS** (`-version` 1.4.1, help exit 0, default run prints help and exits, uid 65532, read-only rootfs). Guarded real-dind `TestOASTImageBuildInDind` was not enabled/run (`RT_DIND_IMAGE_BUILD` unset). |
-| `rt-data:local` | `sha256:d78c67ea683e328d80972728c2ab8489983637bd013d1e0f86ac1c5f20589038` | SecLists + PayloadsAllTheThings pinned commits above; 57 dataset files | `payloads-index.py` | Task 8 real-dind build + hardened smoke **PASS** (initial ~207.5s; cached 0.79s): uid 65532, read-only rootfs, manifest, 57 files, `payloads.sha256`, licenses; `ReadDataFile` staged all 6 datasets matching catalog SHA-256. |
-| `rt-tools-browser:local` | — | (gowitness/Chromium) | — | **Not built, not registered, no Dockerfile.** See skipped table. |
+| `pwnix-tools-apt:local` | `sha256:3704ba8b6c29cf738bd46753b0d552a5ed902e08f5c0afb42a673bdaf2fdf5a0` | nmap 7.97-r0 (+ `nmap-nselibs=7.97-r0`, eight curated NSE scripts); impacket 0.13.1; NetExec 1.5.1 (from pinned GitHub source tarball + oscrypto/pyNfsClient commits); certipy-ad 5.1.0; bloodhound 1.9.0; kerbrute 1.0.3 (amd64 official binary; arm64 built from pinned source with pinned Go 1.24.13-r0); evil-winrm 4.1 + 17 pinned gems; pywinrm 0.5.0 + requests-ntlm 1.3.0; Python 3.12.16 venv; Ruby 3.4.13-r0 | `apt-build-requirements.txt`, `apt-requirements.txt`, `apt-gems.txt`, `bloodhound-collect.py`, `certipy-wrapper.py`, `rt-winrm-ps.py`, `rt-impacket-smbclient-ls.py`, `rt-kerbrute-run.sh`, `rt-certipy-auth.py` | U2 Task 3 extended the canonical image in place; real-dind `TestAPTToolImagesBuildLive` **PASS** on `linux/arm64` (66.41s, unique temp tag; nmap 7.97, nxc 1.5.1, certipy v5.1.0, kerbrute `Version: dev`, evil-winrm v4.1, pywinrm 0.5.0) including 8 NSE/allowlist/licenses/helper smoke. Certipy 5.1.0 `auth` lacks `-stdout`/`-json`; `rt-certipy-auth.py` uses fixed `-pfx`/optional `-password`/`-dc-ip`/`-no-save`/`-no-hash` and sanitized JSON (plan amendment). U2 Task 7 adds build-time `certipy find -h` checks for `-json`/`-output`/`-target`/`-dc-ip`/`-vulnerable`. |
+| `pwnix-tools-web2:local` | `sha256:5b29b3ea4b269d0248a2133151fd3f4745dfeb65f18c117c77b24a7b0f0d5856` | naabu 2.8.0; dalfox 3.3.0; interactsh-client 1.4.1; gobuster 3.8.2; amass 5.1.3; proxify 0.0.16; gitleaks 8.30.1; trufflehog 3.100.2; WhatWeb 0.6.4 (commit `d279d93042d034f3fd29d5a893d44ccc0595d3f8`); nikto 2.6.1 (commit `d201dac320fc5187eac75e723dd07a716196ec5a`); Ruby/Perl pinned Alpine packages; 10 CLI tools (only 4 exposed by manifests) | Dockerfile only (embedded) | Task 7 host-Docker arm64 build + hardened runtime smoke **PASS** (all 10 tools versions/help/offline flags; naabu connect without libpcap); Task 10 real-dind `TestWeb2ToolImageBuildInDind` **PASS** (62.47s, rebuilt/reused with anonymous `/work` volume; `/work/out` ownership and gitleaks/nikto output writes verified). |
+| `pwnix-oast:local` | `sha256:5a626fcf21484743b8d25fa32ba2d2862db89b7dc56c75cb80eb219668344b86` | interactsh-server 1.4.1 (MIT) | Dockerfile only (embedded) | Task 7 host-Docker arm64 build (`pwnix-oast:verify`) + hardened runtime smoke **PASS** (`-version` 1.4.1, help exit 0, default run prints help and exits, uid 65532, read-only rootfs). Guarded real-dind `TestOASTImageBuildInDind` was not enabled/run (`PWNIX_DIND_IMAGE_BUILD` unset). |
+| `pwnix-data:local` | `sha256:d78c67ea683e328d80972728c2ab8489983637bd013d1e0f86ac1c5f20589038` | SecLists + PayloadsAllTheThings pinned commits above; 57 dataset files | `payloads-index.py` | Task 8 real-dind build + hardened smoke **PASS** (initial ~207.5s; cached 0.79s): uid 65532, read-only rootfs, manifest, 57 files, `payloads.sha256`, licenses; `ReadDataFile` staged all 6 datasets matching catalog SHA-256. |
+| `pwnix-tools-browser:local` | — | (gowitness/Chromium) | — | **Not built, not registered, no Dockerfile.** See skipped table. |
 
 **Architecture note:** real Docker builds/tests were executed on
 `linux/arm64` (the host/dind architecture). amd64 binary/archive SHA-256
@@ -724,13 +724,13 @@ Docker socket) and set the explicit guard variable:
 
 ```sh
 COMPOSE_PROJECT_NAME=pwnix docker compose --profile dind run --rm \
-  -e RT_DIND_IMAGE_BUILD=1 gotool-dind \
+  -e PWNIX_DIND_IMAGE_BUILD=1 gotool-dind \
   sh -c 'go test ./internal/sandbox -run TestBuildToolImageInDind -count=1 -v'
 ```
 
 Equivalent guards: `TestWeb2ToolImageBuildInDind`,
 `TestOASTImageBuildInDind`, `TestBuildDataImageInDind` in
-`internal/sandbox`. Without `RT_DIND_IMAGE_BUILD=1` they print a clear `SKIP`.
+`internal/sandbox`. Without `PWNIX_DIND_IMAGE_BUILD=1` they print a clear `SKIP`.
 For a real-dind L3 smoke see the [L3 guide](l3-gateway.md). Do not use host
 `go`/`node`/`npm` or host Docker socket for tool runs; all normal verification
 goes through `gotool`/`gotool-dind` compose services.
@@ -747,15 +747,15 @@ are marked "(installed in image)".
 | Planned tool / manifest | Upstream license (from code/image comment/inventory) | Exact observed skip reason |
 |---|---|---|
 | `evil_winrm_exec` (evil-winrm 4.1; installed in APT image) | LGPL-3.0-only (image label; internal-only, not redistributed; upstream LICENSE bundled) | "omitted: pinned evil-winrm 4.1 has no non-interactive command flag (-x/--exec is not defined by its OptionParser; v4.1 only provides an interactive Readline PowerShell shell); safe non-interactive execution uses the separate winrm_powershell manifest instead" |
-| `feroxbuster_scan` (feroxbuster 2.14.0; **not** installed in image) | MIT (research inventory; no manifest) | "pinned feroxbuster 2.14.0 Linux release binaries (amd64/arm64) are glibc-only and fail on the pinned Alpine 3.22 base (__res_init symbol missing; no musl release asset); omitted from rt-tools-web2:local per Task 7; no manifest or parser" (`SkippedToolCapabilities`: same failure at startup with gcompat 1.1.0-r4 + libgcc 14.2.0-r6; no musl asset until a pinned static/musl build is verified) |
-| `gowitness_scan` (optional browser image; not built) | GPL-3.0 (research matrix/plan; no manifest; internal-only/not redistributed if ever built) | "optional rt-tools-browser:local image was not built/verified: no digest-pinned Chromium runtime + gowitness combination passed hardened non-root headless smoke (Chromium requires --no-sandbox); image not registered and no manifest or parser" |
+| `feroxbuster_scan` (feroxbuster 2.14.0; **not** installed in image) | MIT (research inventory; no manifest) | "pinned feroxbuster 2.14.0 Linux release binaries (amd64/arm64) are glibc-only and fail on the pinned Alpine 3.22 base (__res_init symbol missing; no musl release asset); omitted from pwnix-tools-web2:local per Task 7; no manifest or parser" (`SkippedToolCapabilities`: same failure at startup with gcompat 1.1.0-r4 + libgcc 14.2.0-r6; no musl asset until a pinned static/musl build is verified) |
+| `gowitness_scan` (optional browser image; not built) | GPL-3.0 (research matrix/plan; no manifest; internal-only/not redistributed if ever built) | "optional pwnix-tools-browser:local image was not built/verified: no digest-pinned Chromium runtime + gowitness combination passed hardened non-root headless smoke (Chromium requires --no-sandbox); image not registered and no manifest or parser" |
 | `gobuster_scan` (gobuster 3.8.2; installed in Web2 image) | Apache-2.0 | "pinned gobuster 3.8.2 dir mode has no JSON output format flag (verified help: no --format/json option; --format json is rejected as an undefined flag) so the required gobuster-json output contract cannot be implemented without faking flags/parsers; proxy env works but JSON output is unsupported" |
 | `dalfox_scan` (dalfox 3.3.0; installed in Web2 image) | MIT | "pinned dalfox 3.3.0 does not honor HTTP_PROXY/HTTPS_PROXY (verified smoke through a local proxy capture: env proxy ignored and only explicit --proxy flag works, but proxy must be injected env-only), and its reqwest HTTP client is built without proxy-from-environment support; manifest omitted" |
 | `whatweb_scan` (WhatWeb 0.6.4; installed in Web2 image) | GPL-2.0 (internal-only, not redistributed; image label/comment) | "pinned WhatWeb 0.6.4 ignores HTTP_PROXY/HTTPS_PROXY env (verified smoke and source: ExtendedHTTP only uses explicit --proxy host:port via $USE_PROXY) so required env-only proxy enforcement cannot be verified; manifest omitted" |
 | `amass_enum` (amass 5.1.3; installed in Web2 image) | Apache-2.0 | "pinned amass 5.1.3 `amass enum` is a client to a separate engine API on 127.0.0.1:4000; engine startup fails in network-isolated sandboxes (BGPtools DNS lookup) and the brief's flags (-json /work/out/amass.jsonl, -max-dns-queries) are not supported by v5.1.3 (no -json flag registered); manifest omitted" |
 | `proxify_capture` (proxify 0.0.16; installed in Web2 image) | MIT | "pinned proxify 0.0.16 is a long-running local HTTP/SOCKS proxy listener with no one-shot non-interactive replay/capture mode or input-request artifact flag; the input_artifact_id replay/capture contract cannot be implemented; manifest omitted" |
 
-`rt-tools-browser:local` / gowitness is also documented in
+`pwnix-tools-browser:local` / gowitness is also documented in
 `sandbox.SkippedToolCapabilities()`: no digest-pinned Chromium runtime +
 gowitness combination was verified with headless non-root hardened sandbox
 smoke; Chromium requires `--no-sandbox`, weakening the hardened sandbox; no
@@ -766,11 +766,11 @@ exists.
 
 - `payload_lookup` lacks `license`/`license_note`/`attack_technique_ids` in its
   `InternalToolSpec` (API omits them); curated data/citations carry MIT.
-- Final `rt-tools-apt:local` (with BloodHound/Certipy wrappers) was not rebuilt
+- Final `pwnix-tools-apt:local` (with BloodHound/Certipy wrappers) was not rebuilt
   and smoke-tested in real dind after Task 9 changed its Dockerfile/checksum;
   the earlier Task 6 image build/smoke passed on arm64. The optional guarded
   APT smoke was not run in Task 11 (guarded L3 smoke blocked earlier).
-- `rt-oast:local` was verified only via host Docker build + hardened runtime
+- `pwnix-oast:local` was verified only via host Docker build + hardened runtime
   smoke on arm64; the guarded real-dind build test was not enabled.
 - Real builds were verified on `linux/arm64`; amd64 binaries were hash-pinned
   but not executed under emulation.
@@ -827,15 +827,15 @@ conflicts with rtnet static `.2`). Gateway tools remain fail-closed; see
 # Always runs bash -n and docker compose config checks, then SKIP (exit 0):
 scripts/m6-lab-smoke.sh
 
-# Guarded live L3 smoke (requires RT_M6_LAB_SMOKE=1; reuses running dind,
+# Guarded live L3 smoke (requires PWNIX_M6_LAB_SMOKE=1; reuses running dind,
 # never stops other stacks; expected BLOCKED exit 2 on current dind):
-RT_M6_LAB_SMOKE=1 COMPOSE_PROJECT_NAME=pwnix scripts/m6-lab-smoke.sh
+PWNIX_M6_LAB_SMOKE=1 COMPOSE_PROJECT_NAME=pwnix scripts/m6-lab-smoke.sh
 
 # Optional APT image build/version smoke:
-RT_M6_APT_SMOKE=1 RT_M6_LAB_SMOKE=1 scripts/m6-lab-smoke.sh
+PWNIX_M6_APT_SMOKE=1 PWNIX_M6_LAB_SMOKE=1 scripts/m6-lab-smoke.sh
 ```
 
-With `RT_M6_LAB_SMOKE=1` it runs `TestL3GatewayLabSmoke` from `gotool-dind`,
+With `PWNIX_M6_LAB_SMOKE=1` it runs `TestL3GatewayLabSmoke` from `gotool-dind`,
 checks that the rtnet admin token is not leaked in output, inspects dind for
 leftover `rtnet`/`rt-tool-*/rt-lab-target-*` containers and `rt-l3-lab-smoke-*`
 networks, reports `BLOCKED` (exit 2) rather than passing when routing is
@@ -857,9 +857,9 @@ result.
 | Rate-limit/429/dropped traffic | Proxy-mode tools (nikto) use rtguard rate rules/settings; gateway tools use L3 packet/connection/DNS caps and drop excess packets/connections. Check `GET /api/v1/settings/rate-limits` and `effective-l3`; engagement overrides must be 0 (inherit) or ≤ current global (400 if above); lowering global defaults clamps effective caps and invalidates pending gateway approvals. |
 | `l3_gateway_unavailable` / `l3_gateway_policy_failed` | A disabled toggle (`l3_gateway_enabled=false`) returns `ErrDenied`/`ErrApprovalInvalid` with no event. `l3_gateway_unavailable` means missing NetGuard/NetAudit/AuditStore wiring or `EnsureNet`/`EnsureL3Network` failure; `l3_gateway_policy_failed` means full-snapshot rebuild/push/persist failure after compilation (e.g., missing/disabled stored compiled policy for another L3 engagement, fingerprint mismatch after scope/engagement L3 changes, or PushPolicy/nft apply error); compile-time policy denials emit no event. See [L3 guide](l3-gateway.md#operations-and-troubleshooting). Known dind routing limitation currently blocks live dataplane verification; no host/proxy fallback exists. |
 | `l3_audit_read_failed` | Audit cursor read, `/admin/audit` read, or transactional cursor commit failed; invocation is marked failed, artifacts retained, approval consumed, event `l3_audit_read_failed` emitted best-effort. Check rtnet admin connectivity/token/cursor table; retry requires a new approval. |
-| `data_stage_failed` / curated data missing | DataStager not configured, unknown/invalid dataset ID, data helper failed, or bytes exceed `MaxBytes`. Ensure `rt-data:local` builds and `ReadDataFile` succeeds; kerbrute stages direct `users-small`/`passwords-small` IDs. |
+| `data_stage_failed` / curated data missing | DataStager not configured, unknown/invalid dataset ID, data helper failed, or bytes exceed `MaxBytes`. Ensure `pwnix-data:local` builds and `ReadDataFile` succeeds; kerbrute stages direct `users-small`/`passwords-small` IDs. |
 | OAST PUT returns 400 `server_url host is not in the research allowlist` or tool status `oast_allowlist_denied` | Add the exact OAST server host to the CVE research allowlist (`IntelSettings.ResearchAllowlistJSON`; Settings → CVE Research allowlist or `PUT /api/v1/settings/cve-research`). OAST uses exact normalized host matching; include the host again if you override the built-in allowlist. |
-| OAST `oast_disabled` / `oast_unavailable` / token rejected | Enable OAST and set `server_url` (required when enabled); use `https://` for public hosts, `http://` only with `allow_private` for loopback/RFC1918/lab hosts; enter a non-whitespace token (write-only, preserved when omitted); check server reachability/TLS/timeout (15s, 1 MiB cap, no redirects). Disabled/unavailable/allowlist are reported as structured statuses without sandbox calls or token leakage. `rt-oast:local` is not auto-started — run it manually. |
-| `rt-oast:local` default container prints help and exits | Expected: image `CMD` is `-h` (never auto-started). Run it with explicit interactsh-server flags for the operator runbook; it is not used as the sandbox OAST client. |
+| OAST `oast_disabled` / `oast_unavailable` / token rejected | Enable OAST and set `server_url` (required when enabled); use `https://` for public hosts, `http://` only with `allow_private` for loopback/RFC1918/lab hosts; enter a non-whitespace token (write-only, preserved when omitted); check server reachability/TLS/timeout (15s, 1 MiB cap, no redirects). Disabled/unavailable/allowlist are reported as structured statuses without sandbox calls or token leakage. `pwnix-oast:local` is not auto-started — run it manually. |
+| `pwnix-oast:local` default container prints help and exits | Expected: image `CMD` is `-h` (never auto-started). Run it with explicit interactsh-server flags for the operator runbook; it is not used as the sandbox OAST client. |
 | Parser returns `malformed:true` snippet or collect-file error | The tool emitted malformed/oversize output or failed to produce the expected file; collected files are capped (8 files/4 MiB each/12 MiB total) and parsed strictly; secrets are redacted to `[REDACTED]`. Check tool exit code/artifacts; raw output is not passed through unredacted. |
 | Archive scan rejects input (`gitleaks_scan`/`trufflehog_scan`) | Input artifact must be a valid zip/tar/tar.gz ≤8 MiB compressed, ≤1000 entries, ≤2 MiB/file, ≤8 MiB total, with clean relative paths and no links/devices/duplicates. Re-export the archive. |

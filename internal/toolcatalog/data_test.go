@@ -72,7 +72,7 @@ func TestDataCatalogPinnedVerifiedChecksums(t *testing.T) {
 		"4dbaf5eaac0a06963cb0ddc66b841d654f97adf2efed526598f0f7a4ab4f1b20",
 		"391e1a9b69b7cd84384470f4ab8cc044090261024988449a8f7f10fb75a072ec",
 		"sha256sum -c -",
-		"/opt/rt-data/manifest.json",
+		"/opt/pwnix-data/manifest.json",
 		"USER 65532:65532",
 	} {
 		require.Contains(t, dockerfile, want)

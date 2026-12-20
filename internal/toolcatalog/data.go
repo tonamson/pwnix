@@ -56,7 +56,7 @@ const (
 )
 
 // dataSets is the fixed curated data catalog order with verified upstream
-// commits and SHA-256 checksums of the exact bounded files in rt-data:local.
+// commits and SHA-256 checksums of the exact bounded files in pwnix-data:local.
 var dataSets = []DataSet{
 	{
 		ID:           "dir-small",

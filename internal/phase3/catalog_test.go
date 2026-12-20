@@ -193,9 +193,9 @@ func TestRubeusCatalogAndCredentialFailClosed(t *testing.T) {
 	require.Equal(t, []string{
 		"/usr/local/bin/rt-rubeus", "--action", "asktgt",
 		"--domain", "corp.example", "--dc", "dc01.corp.example",
-		"--credential-ref", "cred-1", "--user", "{{RT_CRED_USER}}", "--password", "{{RT_CRED_PASSWORD}}",
+		"--credential-ref", "cred-1", "--user", "{{PWNIX_CRED_USER}}", "--password", "{{PWNIX_CRED_PASSWORD}}",
 	}, argv)
-	for _, token := range []string{"{{RT_CRED_USER}}", "{{RT_CRED_PASSWORD}}"} {
+	for _, token := range []string{"{{PWNIX_CRED_USER}}", "{{PWNIX_CRED_PASSWORD}}"} {
 		require.Contains(t, argv, token)
 	}
 

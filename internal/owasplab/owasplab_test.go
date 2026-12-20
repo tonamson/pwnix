@@ -392,7 +392,7 @@ func TestDocsGuideCoversMap(t *testing.T) {
 			t.Errorf("guide missing app %s / service %s", a.Name, a.Service)
 		}
 	}
-	for _, needle := range []string{"lab-owasp10", "scripts/owasp-lab.sh", "trace_capture_mode", "rtlabmap", "owasp-top10-lab.map.json", "RT_OWASP_WEBGOAT_IP", "RT_OWASP_WRONGSECRETS_IP"} {
+	for _, needle := range []string{"lab-owasp10", "scripts/owasp-lab.sh", "trace_capture_mode", "rtlabmap", "owasp-top10-lab.map.json", "PWNIX_OWASP_WEBGOAT_IP", "PWNIX_OWASP_WRONGSECRETS_IP"} {
 		if !strings.Contains(guide, needle) {
 			t.Errorf("guide missing required reference %q", needle)
 		}

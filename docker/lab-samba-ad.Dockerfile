@@ -1,5 +1,5 @@
 # Hybrid APT lab Samba AD DC (lab-apt profile, isolated lab-apt-net only).
-# No credentials are baked into this image: RT_SAMBA_ADMIN_PASSWORD is supplied
+# No credentials are baked into this image: PWNIX_SAMBA_ADMIN_PASSWORD is supplied
 # at runtime via compose/environment (lab-only default documented in
 # compose.yaml). Provisioning happens once in the entrypoint when sam.ldb is
 # missing; the domain is served in the foreground by `samba -i -M single`.

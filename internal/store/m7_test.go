@@ -300,7 +300,7 @@ func TestM7LabSettingsServicesActionsAvailability(t *testing.T) {
 
 	service := domain.LabService{
 		ID: "svc-1", EngagementID: "eng-lab", RunID: "run-1", NodeID: "node-1",
-		ServiceName: "sliver", ImageRef: "rt-lab-sliver:local",
+		ServiceName: "sliver", ImageRef: "pwnix-lab-sliver:local",
 		Status:          domain.LabServiceStatusCreating,
 		Health:          domain.LabServiceHealthUnknown,
 		CleanupState:    domain.LabServiceCleanupStateNone,
@@ -315,7 +315,7 @@ func TestM7LabSettingsServicesActionsAvailability(t *testing.T) {
 	minimal := service
 	minimal.ID = "svc-min"
 	minimal.ServiceName = "atomic"
-	minimal.ImageRef = "rt-lab-tools:local"
+	minimal.ImageRef = "pwnix-lab-tools:local"
 	minimal.RunID = "run-min"
 	minimal.Health = ""
 	minimal.CleanupState = ""
@@ -609,7 +609,7 @@ func TestRollbackLabServiceStopGuardedCAS(t *testing.T) {
 	now := time.Date(2026, 12, 19, 14, 0, 0, 0, time.UTC)
 	svc := domain.LabService{
 		ID: "svc-rollback", EngagementID: "eng-lab", RunID: "run-1", NodeID: "node-1",
-		ServiceName: "sliver", ImageRef: "rt-lab-sliver:local",
+		ServiceName: "sliver", ImageRef: "pwnix-lab-sliver:local",
 		Status: domain.LabServiceStatusRunning, Health: domain.LabServiceHealthHealthy,
 		CleanupState: domain.LabServiceCleanupStateNone, LabProfile: domain.LabProfileIsolated,
 		ContainerID: "ctr-1", ExpiresAt: now.Add(30 * time.Minute), CreatedAt: now, UpdatedAt: now,

@@ -95,7 +95,7 @@ func (h *assemblyHarness) seedLabServiceCleanup(id, name string, state domain.La
 	h.t.Helper()
 	require.NoError(h.t, h.st.CreateLabService(h.ctx, domain.LabService{
 		ID: id, EngagementID: h.engagementID, RunID: h.runID, NodeID: "node-cleanup",
-		ServiceName: name, ImageRef: "rt-lab-tools:local", Status: status,
+		ServiceName: name, ImageRef: "pwnix-lab-tools:local", Status: status,
 		Health: domain.LabServiceHealthUnknown, CleanupState: state,
 		LimitsJSON: []byte(`{}`), CleanupSpecJSON: []byte(`{"timeout_seconds":30}`),
 		MetadataJSON: []byte(`{}`), CreatedAt: at, UpdatedAt: at,

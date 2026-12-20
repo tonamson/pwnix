@@ -3,9 +3,8 @@ import {createServer, type Server} from 'node:http';
 import {existsSync, mkdirSync, readFileSync, statSync} from 'node:fs';
 import {extname, join, normalize, resolve} from 'node:path';
 
-const SMOKE_ENABLED =
-  typeof process.env.RT_WEB_BROWSER_SMOKE === 'string' &&
-  process.env.RT_WEB_BROWSER_SMOKE.trim() !== '';
+const SMOKE_RAW = process.env.PWNIX_WEB_BROWSER_SMOKE ?? process.env.RT_WEB_BROWSER_SMOKE;
+const SMOKE_ENABLED = typeof SMOKE_RAW === 'string' && SMOKE_RAW.trim() !== '';
 
 const OUT_DIR = resolve(process.cwd(), 'out');
 const EXPORT_READY =
@@ -15,10 +14,10 @@ const RUN_ENABLED = SMOKE_ENABLED || EXPORT_READY;
 
 if (!RUN_ENABLED) {
   console.log(
-    'SKIP: static export not found and RT_WEB_BROWSER_SMOKE is unset; skipping providers probe browser check.',
+    'SKIP: static export not found and PWNIX_WEB_BROWSER_SMOKE is unset; skipping providers probe browser check.',
   );
 }
-const SCREENSHOT_DIR = (process.env.RT_PROBE_SCREENSHOT_DIR ?? '').trim();
+const SCREENSHOT_DIR = ((process.env.PWNIX_PROBE_SCREENSHOT_DIR ?? process.env.RT_PROBE_SCREENSHOT_DIR) ?? '').trim();
 const MIME: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8',
@@ -108,7 +107,7 @@ const PROBE_REPORT = {
 test.describe('provider format probe UI', () => {
   test.skip(
     !RUN_ENABLED,
-    'static export not found and RT_WEB_BROWSER_SMOKE is unset; provider probe browser check skipped',
+    'static export not found and PWNIX_WEB_BROWSER_SMOKE is unset; provider probe browser check skipped',
   );
 
   test.beforeAll(async () => {

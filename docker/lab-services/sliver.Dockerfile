@@ -34,7 +34,7 @@ FROM alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34
 
 ARG SLIVER_VERSION=1.6.0
 
-LABEL org.opencontainers.image.title="rt-lab-sliver" \
+LABEL org.opencontainers.image.title="pwnix-lab-sliver" \
       org.opencontainers.image.description="Pinned Sliver C2 server (GPL-3.0 internal-only, not redistributed)" \
       org.opencontainers.image.version="sliver=${SLIVER_VERSION}" \
       org.opencontainers.image.licenses="GPL-3.0" \
@@ -45,17 +45,17 @@ RUN set -eux; \
     apk add --no-cache ca-certificates=20261020-r0; \
     addgroup -g 65532 rt; \
     adduser -D -u 65532 -G rt -H -h /tmp -s /sbin/nologin rt; \
-    mkdir -p /work /usr/share/licenses/rt-lab-sliver; \
+    mkdir -p /work /usr/share/licenses/pwnix-lab-sliver; \
     chown -R 65532:65532 /work; \
     chmod 0755 /work; \
     chmod 1777 /tmp
 
 COPY --from=builder /out/bin/sliver-server /usr/local/bin/sliver-server
-COPY --from=builder /out/licenses/ /usr/share/licenses/rt-lab-sliver/
+COPY --from=builder /out/licenses/ /usr/share/licenses/pwnix-lab-sliver/
 
 RUN set -eux; \
     chmod 0755 /usr/local/bin/sliver-server; \
-    chmod -R a+rX /usr/share/licenses/rt-lab-sliver; \
+    chmod -R a+rX /usr/share/licenses/pwnix-lab-sliver; \
     sliver-server version | grep -q "${SLIVER_VERSION}"; \
     rm -rf /work/.sliver
 
