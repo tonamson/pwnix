@@ -222,7 +222,60 @@ func TestRegistryBaseRedactorKnownSecretFailsClosed(t *testing.T) {
 	outDirect := reg.RedactExceptFor(eng.ID, evidence.PurposeReport, "x "+string(rawDirect)+" y", env.redactor.RedactString)
 	require.NotContains(t, outDirect, "registry-exact-only-secret-v5t3")
 	require.NotContains(t, outDirect, string(rawDirect))
+
+	// Pattern-shaped candidate containing a base-only exact operator secret is
+	// blocked when the caller exposes the base redactor object explicitly.
+	rawPatternSecret := []byte("DB_PASSWORD=" + baseOnlySecret)
+	_, err = env.svc.Capture(ctx, evidence.CaptureRequest{
+		EngagementID: eng.ID, Class: domain.SecretClassTargetEvidence,
+		Kind: domain.EvidenceKindEnvDump, Format: "env_dump",
+		Source: "target/env-with-base-secret", Data: rawPatternSecret,
+		RequestExemptionScopes: []string{"report"}, CapturedBy: "operator",
+	})
+	require.NoError(t, err)
+	reg.BaseRedactor = baseRedactor
+	outPatternSecret := reg.RedactExceptFor(eng.ID, evidence.PurposeReport, "x "+string(rawPatternSecret)+" y", baseRedactor.RedactString)
+	require.NotContains(t, outPatternSecret, baseOnlySecret)
+	require.NotContains(t, outPatternSecret, string(rawPatternSecret))
 	_ = cap
+}
+
+func TestRegistryPatternShapedTargetEvidenceRestores(t *testing.T) {
+	env := newV5EvidenceEnv(t)
+	ctx := env.ctx
+	eng := seedEngagement(t, env.st)
+	base := env.redactor.RedactString
+	cases := []struct {
+		name   string
+		kind   domain.EvidenceKind
+		format string
+		raw    string
+	}{
+		{"aws_key", domain.EvidenceKindOther, "other", "AKIAIOSFODNN7EXAMPLE"},
+		{"env_dump_password", domain.EvidenceKindEnvDump, "env_dump", "SYNTHETIC_DB_HOST=db.invalid\nSYNTHETIC_DB_PASSWORD=synthetic-env-password-sentinel"},
+		{"bearer_jwt", domain.EvidenceKindSessionToken, "generic_secret", "Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ0YXJnZXQifQ.sig"},
+		{"sk_key", domain.EvidenceKindCredential, "generic_secret", "sk-target1234567890abcdef"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			raw := []byte(tc.raw)
+			// Confirm the normal base redactor patterns would rewrite this
+			// target value; restoration must still win under report exemption.
+			require.NotEqual(t, string(raw), base(string(raw)))
+			cap, err := env.svc.Capture(ctx, evidence.CaptureRequest{
+				EngagementID: eng.ID, Class: domain.SecretClassTargetEvidence,
+				Kind: tc.kind, Format: tc.format,
+				Source: "target/" + tc.name, Data: raw,
+				RequestExemptionScopes: []string{"report"}, CapturedBy: "operator",
+			})
+			require.NoError(t, err)
+			require.NotEmpty(t, cap.ID)
+			text := "prefix " + string(raw) + " operator " + env.sentinels.OperatorSecret + " suffix"
+			out := env.svc.Registry.RedactExceptFor(eng.ID, evidence.PurposeReport, text, base)
+			require.Contains(t, out, string(raw), "pattern-shaped target evidence must restore under active report exemption")
+			require.NotContains(t, out, env.sentinels.OperatorSecret)
+		})
+	}
 }
 
 func TestEvidenceRestartReload(t *testing.T) {

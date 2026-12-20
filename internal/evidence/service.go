@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
@@ -991,13 +993,8 @@ func (s *Service) PromoteLabSeed(ctx context.Context, captureID, actor, reason s
 	if err != nil {
 		return zero, err
 	}
-	scopes := make([]string, 0, len(scopeMap))
-	for scope := range scopeMap {
-		scopes = append(scopes, scope)
-	}
-	sort.Strings(scopes)
 	reg := s.ensureRegistry()
-	if err := reg.AddForEngagement(promoted.EngagementID, promoted.ID, domain.SecretClassTargetEvidence, raw, scopes); err != nil {
+	if err := reg.AddForEngagementWithScopes(promoted.EngagementID, promoted.ID, domain.SecretClassTargetEvidence, raw, scopeMap); err != nil {
 		return zero, err
 	}
 	if err := s.appendCustody(ctx, *promoted, domain.EvidenceCustodyRetained, actor, promoted.ArtifactID, promoted.CiphertextSHA256, map[string]any{
@@ -1013,7 +1010,7 @@ func (s *Service) PromoteLabSeed(ctx context.Context, captureID, actor, reason s
 		"class": string(promoted.Class), "origin_class": string(promoted.OriginClass),
 		"artifact_id": promoted.ArtifactID, "plaintext_sha256": promoted.PlaintextSHA256,
 		"ciphertext_sha256": promoted.CiphertextSHA256, "origin_source": promoted.Source,
-		"exemption_count": len(scopes),
+		"exemption_count": len(scopeMap),
 	}); err != nil {
 		return zero, err
 	}
@@ -1206,6 +1203,180 @@ func (s *Service) RevokeExemption(ctx context.Context, args ...string) error {
 	return refreshErr
 }
 
+// purgeArtifactOutcome distinguishes detaching the artifact metadata row from
+// deleting the physical content-addressed file (which is shared when another
+// artifact metadata row references the same SHA256).
+type purgeArtifactOutcome struct {
+	Detached    bool
+	FileDeleted bool
+}
+
+type purgeCompletion struct {
+	ArtifactDetached    bool
+	ArtifactFileDeleted bool
+	RevokedCount        int
+}
+
+func (s *Service) artifactFileExistsForCapture(cap domain.EvidenceCapture) bool {
+	if s == nil || s.Artifacts == nil || strings.TrimSpace(s.Artifacts.Dir) == "" {
+		return false
+	}
+	hexSum := strings.TrimPrefix(cap.CiphertextSHA256, "sha256:")
+	if len(hexSum) != 64 {
+		return false
+	}
+	dir, err := filepath.Abs(s.Artifacts.Dir)
+	if err != nil {
+		return false
+	}
+	_, err = os.Stat(filepath.Join(dir, hexSum))
+	return err == nil
+}
+
+// purgeCaptureArtifact uses the reference-safe artifacts helper (never
+// RemoveArtifactFile) and reports truthfully whether the metadata row was
+// detached and whether the physical content-addressed file was actually
+// deleted. A shared/referenced file is retained and FileDeleted stays false.
+func (s *Service) purgeCaptureArtifact(ctx context.Context, cap domain.EvidenceCapture) (purgeArtifactOutcome, error) {
+	var out purgeArtifactOutcome
+	if strings.TrimSpace(cap.ArtifactID) == "" {
+		return out, nil
+	}
+	beforeFile := s.artifactFileExistsForCapture(cap)
+	_, beforeErr := s.Store.GetArtifact(ctx, cap.ArtifactID)
+	existedBefore := beforeErr == nil
+	if beforeErr != nil && !errors.Is(beforeErr, store.ErrNotFound) {
+		return out, beforeErr
+	}
+	deleted, err := s.Artifacts.DeleteIfUnreferenced(ctx, cap.ArtifactID)
+	if err != nil {
+		return out, fmt.Errorf("evidence: delete sealed artifact ciphertext: %w", err)
+	}
+	_, afterErr := s.Store.GetArtifact(ctx, cap.ArtifactID)
+	if afterErr != nil && !errors.Is(afterErr, store.ErrNotFound) {
+		return out, afterErr
+	}
+	out.Detached = errors.Is(afterErr, store.ErrNotFound)
+	afterFile := s.artifactFileExistsForCapture(cap)
+	if existedBefore {
+		if deleted {
+			out.FileDeleted = beforeFile && !afterFile
+		}
+	} else {
+		// Metadata was already detached (retry or prior partial purge): the
+		// content-addressed file was deleted iff it is no longer present.
+		out.FileDeleted = !afterFile
+	}
+	return out, nil
+}
+
+func (s *Service) derivePurgeCompletion(ctx context.Context, cap domain.EvidenceCapture) (purgeCompletion, error) {
+	artifact, err := s.purgeCaptureArtifact(ctx, cap)
+	if err != nil {
+		return purgeCompletion{}, err
+	}
+	out := purgeCompletion{
+		ArtifactDetached:    artifact.Detached,
+		ArtifactFileDeleted: artifact.FileDeleted,
+	}
+	exemptions, err := s.Store.ListEvidenceExemptions(ctx, cap.ID)
+	if err != nil {
+		return purgeCompletion{}, err
+	}
+	for _, ex := range exemptions {
+		if ex.RevokedAt.IsZero() {
+			continue
+		}
+		if !cap.PurgedAt.IsZero() && !ex.RevokedAt.UTC().Equal(cap.PurgedAt.UTC()) {
+			continue
+		}
+		out.RevokedCount++
+	}
+	return out, nil
+}
+
+// completePurge ensures the purged custody entry, purge access audit row and
+// counts-only purge event exist exactly once. It is idempotent and retryable:
+// if a purge failure occurs after the DB row was marked purged, a later Purge
+// call skips already-written entries and appends only missing ones.
+func (s *Service) completePurge(ctx context.Context, cap domain.EvidenceCapture, actor, reason string, outcome purgeCompletion) error {
+	reg := s.ensureRegistry()
+	reg.Retire(cap.ID)
+
+	revised := cap
+	revised.Custody = domain.CustodyPurged
+	revised.RawReadable = false
+
+	entries, err := s.Store.ListEvidenceCustodyEntries(ctx, cap.ID)
+	if err != nil {
+		return err
+	}
+	hasPurgedCustody := false
+	for _, entry := range entries {
+		if entry.Action == domain.EvidenceCustodyPurged {
+			hasPurgedCustody = true
+			break
+		}
+	}
+	if !hasPurgedCustody {
+		if err := s.appendCustody(ctx, revised, domain.EvidenceCustodyPurged, actor, cap.ArtifactID, cap.CiphertextSHA256, map[string]any{
+			"reason": s.safeReason(reason), "artifact_id": cap.ArtifactID,
+			"artifact_detached":     outcome.ArtifactDetached,
+			"artifact_file_deleted": outcome.ArtifactFileDeleted,
+			"artifact_deleted":      outcome.ArtifactFileDeleted,
+			"exemptions_revoked":    outcome.RevokedCount,
+		}); err != nil {
+			return err
+		}
+	}
+
+	logs, err := s.Store.ListEvidenceAccessLogs(ctx, cap.ID)
+	if err != nil {
+		return err
+	}
+	hasPurgeAudit := false
+	for _, l := range logs {
+		if l.Action == domain.EvidenceAccessPurge && l.Allowed {
+			hasPurgeAudit = true
+			break
+		}
+	}
+	if !hasPurgeAudit {
+		if err := s.recordEvidenceAccess(ctx, cap.ID, actor, domain.EvidenceAccessPurge, "purge", "", true, s.safeReason(reason), cap.PlaintextSHA256); err != nil {
+			return err
+		}
+	}
+
+	hasEvent, err := s.Store.EvidenceEventForCaptureExists(ctx, EventCryptoEvidencePurged, cap.ID)
+	if err != nil {
+		return err
+	}
+	if hasEvent {
+		return nil
+	}
+	held := func(v bool) int {
+		if v {
+			return 1
+		}
+		return 0
+	}
+	counts := map[string]any{
+		"captures_purged":        1,
+		"artifacts_detached":     held(outcome.ArtifactDetached),
+		"artifact_files_deleted": held(outcome.ArtifactFileDeleted),
+		// artifacts_deleted counts physical file removals only; shared or
+		// externally referenced files remain and are reported via
+		// artifacts_detached for metadata-row detachment.
+		"artifacts_deleted":  held(outcome.ArtifactFileDeleted),
+		"exemptions_revoked": outcome.RevokedCount,
+	}
+	return s.appendEvent(ctx, EventCryptoEvidencePurged, actor, cap.RunID, cap.NodeID, map[string]any{
+		"capture_id": cap.ID, "engagement_id": cap.EngagementID,
+		"artifact_id": cap.ArtifactID, "plaintext_sha256": cap.PlaintextSHA256,
+		"ciphertext_sha256": cap.CiphertextSHA256, "counts": counts,
+	})
+}
+
 // Purge deletes the sealed artifact ciphertext, clears raw readability, sets
 // purged_at, revokes exemptions (reporting the exact revoked count), keeps
 // metadata/hashes/custody/access audit, removes the registry entry, records
@@ -1215,9 +1386,16 @@ func (s *Service) RevokeExemption(ctx context.Context, args ...string) error {
 // (capture.FindingID) or by any active/non-purged crypto_wallet_findings row
 // (evidence_id). Artifact deletion uses the reference-safe artifacts helper
 // and never removes a content-addressed file still shared by another artifact
-// metadata row or referenced externally. Previously exported reports remain
-// outside purge control; metadata/hashes/custody and access audit are retained
-// metadata after purge.
+// metadata row or referenced externally; counts distinguish artifacts_detached
+// (metadata row removed) from artifact_files_deleted/artifacts_deleted
+// (physical file actually removed).
+//
+// Purge completion is idempotent/retryable: once the DB row is purged, a
+// retry (including one after a custody/access/event failure) appends only the
+// missing purged custody entry, purge access audit row and purge event and
+// succeeds once complete. Previously exported reports remain outside purge
+// control; metadata/hashes/custody and access audit are retained metadata
+// after purge.
 func (s *Service) Purge(ctx context.Context, captureID, actor, reason string) error {
 	if s == nil || s.Store == nil || s.Artifacts == nil {
 		return errors.New("evidence: service store/artifacts are not configured")
@@ -1242,10 +1420,11 @@ func (s *Service) Purge(ctx context.Context, captureID, actor, reason string) er
 		return err
 	}
 	if !cap.PurgedAt.IsZero() || cap.Custody == domain.CustodyPurged {
-		// Defense in depth: if the DB row was already purged, make sure no
-		// stale restorable registry entry remains.
-		s.ensureRegistry().Retire(cap.ID)
-		return fmt.Errorf("%w: capture %s", ErrEvidencePurged, cap.ID)
+		outcome, derr := s.derivePurgeCompletion(ctx, *cap)
+		if derr != nil {
+			return derr
+		}
+		return s.completePurge(ctx, *cap, actor, reason, outcome)
 	}
 	if strings.TrimSpace(cap.FindingID) != "" {
 		finding, ferr := s.Store.GetFinding(ctx, cap.FindingID)
@@ -1265,18 +1444,9 @@ func (s *Service) Purge(ctx context.Context, captureID, actor, reason string) er
 	}
 
 	now := s.nowUTC()
-	artifactDeleted := false
-	if strings.TrimSpace(cap.ArtifactID) != "" {
-		// DeleteIfUnreferenced only deletes the metadata row when no
-		// external/KB owner references it, and only removes the shared file
-		// when no other artifact metadata row uses the same content hash.
-		// Never call RemoveArtifactFile as a fallback (it could delete a file
-		// still shared by another artifact).
-		deleted, derr := s.Artifacts.DeleteIfUnreferenced(ctx, cap.ArtifactID)
-		if derr != nil {
-			return fmt.Errorf("evidence: delete sealed artifact ciphertext: %w", derr)
-		}
-		artifactDeleted = deleted
+	artifactOutcome, err := s.purgeCaptureArtifact(ctx, *cap)
+	if err != nil {
+		return err
 	}
 
 	// Retire the restorable in-memory registry entry before the DB purge and
@@ -1294,31 +1464,12 @@ func (s *Service) Purge(ctx context.Context, captureID, actor, reason string) er
 	revised.Custody = domain.CustodyPurged
 	revised.RawReadable = false
 	revised.PurgedAt = now
-	if err := s.appendCustody(ctx, revised, domain.EvidenceCustodyPurged, actor, cap.ArtifactID, cap.CiphertextSHA256, map[string]any{
-		"reason": s.safeReason(reason), "artifact_id": cap.ArtifactID,
-		"artifact_deleted": artifactDeleted,
-	}); err != nil {
-		return err
+	outcome := purgeCompletion{
+		ArtifactDetached:    artifactOutcome.Detached,
+		ArtifactFileDeleted: artifactOutcome.FileDeleted,
+		RevokedCount:        revokedCount,
 	}
-	if err := s.recordEvidenceAccess(ctx, cap.ID, actor, domain.EvidenceAccessPurge, "purge", "", true, s.safeReason(reason), cap.PlaintextSHA256); err != nil {
-		return err
-	}
-	counts := map[string]any{
-		"captures_purged":    1,
-		"artifacts_deleted":  0,
-		"exemptions_revoked": revokedCount,
-	}
-	if artifactDeleted {
-		counts["artifacts_deleted"] = 1
-	}
-	if err := s.appendEvent(ctx, EventCryptoEvidencePurged, actor, cap.RunID, cap.NodeID, map[string]any{
-		"capture_id": cap.ID, "engagement_id": cap.EngagementID,
-		"artifact_id": cap.ArtifactID, "plaintext_sha256": cap.PlaintextSHA256,
-		"ciphertext_sha256": cap.CiphertextSHA256, "counts": counts,
-	}); err != nil {
-		return err
-	}
-	return nil
+	return s.completePurge(ctx, revised, actor, reason, outcome)
 }
 
 // Reader returns a verified raw-reading helper bound to this service.

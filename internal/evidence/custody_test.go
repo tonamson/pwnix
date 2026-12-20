@@ -122,7 +122,23 @@ func TestEvidencePurge(t *testing.T) {
 	require.Len(t, events, 1)
 	require.NotContains(t, events[0].PayloadJSON, string(raw))
 	require.Contains(t, events[0].PayloadJSON, cap.ID)
+	require.Contains(t, events[0].PayloadJSON, `"exemptions_revoked":1`)
+	require.Contains(t, events[0].PayloadJSON, `"artifacts_detached":1`)
+	require.Contains(t, events[0].PayloadJSON, `"artifact_files_deleted":1`)
+	require.Contains(t, events[0].PayloadJSON, `"artifacts_deleted":1`)
 
-	// Second purge fails closed as already purged.
-	require.ErrorIs(t, env.svc.Purge(ctx, cap.ID, "op-1", "again"), evidence.ErrEvidencePurged)
+	// Purge completion is idempotent: a completed second purge succeeds and
+	// writes no duplicate custody/audit/event entries.
+	require.NoError(t, env.svc.Purge(ctx, cap.ID, "op-1", "again"))
+	events = v5Events(t, env.st, evidence.EventCryptoEvidencePurged)
+	require.Len(t, events, 1)
+	entries, err = env.st.ListEvidenceCustodyEntries(ctx, cap.ID)
+	require.NoError(t, err)
+	var purgedCustodyCount int
+	for _, e := range entries {
+		if e.Action == domain.EvidenceCustodyPurged {
+			purgedCustodyCount++
+		}
+	}
+	require.Equal(t, 1, purgedCustodyCount)
 }

@@ -58,6 +58,18 @@ func NewRedactor() *Redactor {
 	}
 }
 
+// RedactPatternsOnly applies only the built-in secret-shape patterns to s,
+// excluding any exact secrets registered via AddSecret. Callers can use it to
+// distinguish pattern-shaped target proof rewrites from exact operator-secret
+// redaction when inspecting a redactor callback's effect.
+func RedactPatternsOnly(s string) string {
+	if s == "" {
+		return ""
+	}
+	r := &Redactor{patterns: append([]redactionPattern(nil), defaultRedactionPatterns...)}
+	return r.RedactString(s)
+}
+
 // AddSecret registers an exact secret. Empty values are ignored.
 func (r *Redactor) AddSecret(secret string) {
 	if r == nil || secret == "" {

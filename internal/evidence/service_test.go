@@ -707,6 +707,21 @@ func TestPurgeSharedArtifactFileNotDeleted(t *testing.T) {
 	purged, err := env.st.GetEvidenceCapture(ctx, cap.ID)
 	require.NoError(t, err)
 	require.Equal(t, domain.CustodyPurged, purged.Custody)
+	events := v5Events(t, env.st, evidence.EventCryptoEvidencePurged)
+	require.Len(t, events, 1)
+	require.Contains(t, events[0].PayloadJSON, `"artifacts_detached":1`)
+	require.Contains(t, events[0].PayloadJSON, `"artifact_files_deleted":0`)
+	require.Contains(t, events[0].PayloadJSON, `"artifacts_deleted":0`)
+	custodyEntries, err := env.st.ListEvidenceCustodyEntries(ctx, cap.ID)
+	require.NoError(t, err)
+	var purgedMeta string
+	for _, e := range custodyEntries {
+		if e.Action == domain.EvidenceCustodyPurged {
+			purgedMeta = e.MetadataJSON
+		}
+	}
+	require.Contains(t, purgedMeta, `"artifact_detached":true`)
+	require.Contains(t, purgedMeta, `"artifact_file_deleted":false`)
 }
 
 func TestPurgeBlockedByActiveWalletFinding(t *testing.T) {
@@ -956,4 +971,185 @@ func TestCaptureFailureInjectionCleansUp(t *testing.T) {
 	require.NoError(t, err)
 	require.NotEmpty(t, cap.ID)
 	require.Len(t, v5FilesUnder(t, env.artifacts.Dir), 1)
+}
+
+func TestPromoteLabSeedPreservesExemptionExpiry(t *testing.T) {
+	env := newV5EvidenceEnv(t)
+	ctx := env.ctx
+	eng := seedEngagement(t, env.st)
+	raw := []byte(env.sentinels.LabSeed)
+	cap, err := env.svc.Capture(ctx, evidence.CaptureRequest{
+		EngagementID: eng.ID, Class: domain.SecretClassLabSeed,
+		Kind: domain.EvidenceKindCredential, Format: "generic_secret",
+		LabID: "lab-expiry-1", Source: "lab-target", Data: raw,
+	})
+	require.NoError(t, err)
+	require.NoError(t, env.st.CreateEvidenceExemption(ctx, domain.EvidenceExemption{
+		CaptureID: cap.ID, ArtifactID: cap.ArtifactID,
+		ContentSHA256: cap.PlaintextSHA256, Scope: domain.EvidenceScopeReport,
+		Reason: "pre-promotion expiring exemption", ApprovedBy: "op-1",
+		ApprovedAt: env.now, ExpiresAt: env.now.Add(time.Hour), CreatedAt: env.now,
+	}))
+	// Lab seed row must remain non-exempt before promotion (sync is bound to
+	// target_evidence class).
+	pre, err := env.st.GetEvidenceCapture(ctx, cap.ID)
+	require.NoError(t, err)
+	require.False(t, pre.Exempt)
+
+	promoted, err := env.svc.PromoteLabSeed(ctx, cap.ID, "op-1", "promote expiring lab seed")
+	require.NoError(t, err)
+	base := env.redactor.RedactString
+	text := "x " + string(raw) + " y"
+	require.Contains(t, env.svc.Registry.RedactExceptFor(eng.ID, evidence.PurposeReport, text, base), string(raw))
+	// Advance time past exemption expiry: registry must stop restoring without
+	// waiting for LoadExemptions (promotion did not lose the expiry timestamp).
+	env.now = env.now.Add(2 * time.Hour)
+	out := env.svc.Registry.RedactExceptFor(eng.ID, evidence.PurposeReport, text, base)
+	require.NotContains(t, out, string(raw))
+	_ = promoted
+}
+
+func TestExemptFlagRequiresMatchingBindingAndScope(t *testing.T) {
+	env := newV5EvidenceEnv(t)
+	ctx := env.ctx
+	eng := seedEngagement(t, env.st)
+	raw := []byte(env.sentinels.Flag)
+	cap, err := env.svc.Capture(ctx, evidence.CaptureRequest{
+		EngagementID: eng.ID, Class: domain.SecretClassTargetEvidence,
+		Kind: domain.EvidenceKindFlag, Format: "ctf_flag",
+		Source: "target/app", Data: raw, CapturedBy: "operator",
+	})
+	require.NoError(t, err)
+	getExempt := func() bool {
+		loaded, gerr := env.st.GetEvidenceCapture(ctx, cap.ID)
+		require.NoError(t, gerr)
+		return loaded.Exempt
+	}
+	require.False(t, getExempt())
+
+	// Wrong content hash row with allowed scope/artifact must not set exempt.
+	wrongHash := "sha256:" + strings.Repeat("e", 64)
+	require.NoError(t, env.st.CreateEvidenceExemption(ctx, domain.EvidenceExemption{
+		CaptureID: cap.ID, ArtifactID: cap.ArtifactID, ContentSHA256: wrongHash,
+		Scope: domain.EvidenceScopeReport, Reason: "wrong hash", ApprovedBy: "op-1",
+		ApprovedAt: env.now, CreatedAt: env.now,
+	}))
+	require.False(t, getExempt())
+	_, err = env.svc.OpenRaw(ctx, cap.ID, evidence.Actor{Kind: "operator", ID: "op-1"}, evidence.PurposeReport)
+	require.ErrorIs(t, err, evidence.ErrEvidenceHashMismatch)
+
+	// Wrong artifact row with allowed scope/matching hash must not set exempt.
+	require.NoError(t, env.st.CreateEvidenceExemption(ctx, domain.EvidenceExemption{
+		CaptureID: cap.ID, ArtifactID: "art-wrong", ContentSHA256: cap.PlaintextSHA256,
+		Scope: domain.EvidenceScopeUI, Reason: "wrong artifact", ApprovedBy: "op-1",
+		ApprovedAt: env.now, CreatedAt: env.now,
+	}))
+	require.False(t, getExempt())
+	_, err = env.svc.OpenRaw(ctx, cap.ID, evidence.Actor{Kind: "operator", ID: "op-1"}, evidence.PurposeUIReveal)
+	require.ErrorIs(t, err, evidence.ErrEvidenceHashMismatch)
+
+	// prompt scope row must never set exempt (prompt is not an allowed scope).
+	require.NoError(t, env.st.CreateEvidenceExemption(ctx, domain.EvidenceExemption{
+		CaptureID: cap.ID, ArtifactID: cap.ArtifactID, ContentSHA256: cap.PlaintextSHA256,
+		Scope: domain.EvidenceScopePrompt, Reason: "prompt row", ApprovedBy: "op-1",
+		ApprovedAt: env.now, CreatedAt: env.now,
+	}))
+	require.False(t, getExempt())
+	_, err = env.svc.OpenRaw(ctx, cap.ID, evidence.Actor{Kind: "operator", ID: "op-1"}, evidence.PurposeExport)
+	require.ErrorIs(t, err, evidence.ErrEvidenceScopeRequired)
+
+	// Valid matching exemption sets exempt=1 and gates OpenRaw on scope/hash.
+	require.NoError(t, env.st.CreateEvidenceExemption(ctx, domain.EvidenceExemption{
+		CaptureID: cap.ID, ArtifactID: cap.ArtifactID, ContentSHA256: cap.PlaintextSHA256,
+		Scope: domain.EvidenceScopeReport, Reason: "valid report", ApprovedBy: "op-1",
+		ApprovedAt: env.now, CreatedAt: env.now,
+	}))
+	require.True(t, getExempt())
+	got, err := env.svc.OpenRaw(ctx, cap.ID, evidence.Actor{Kind: "operator", ID: "op-1"}, evidence.PurposeReport)
+	require.NoError(t, err)
+	require.Equal(t, raw, got)
+	_, err = env.svc.OpenRaw(ctx, cap.ID, evidence.Actor{Kind: "operator", ID: "op-1"}, evidence.PurposeUIReveal)
+	require.ErrorIs(t, err, evidence.ErrEvidenceHashMismatch)
+}
+
+func TestPurgePostUpdateFailureRetryCompletes(t *testing.T) {
+	newPurgeEnv := func(t *testing.T) (*v5EvidenceEnv, domain.EvidenceCapture) {
+		t.Helper()
+		env := newV5EvidenceEnv(t)
+		eng := seedEngagement(t, env.st)
+		cap, err := env.svc.Capture(env.ctx, evidence.CaptureRequest{
+			EngagementID: eng.ID, Class: domain.SecretClassTargetEvidence,
+			Kind: domain.EvidenceKindFlag, Format: "ctf_flag",
+			Source: "target/app", Data: []byte(env.sentinels.Flag),
+			RequestExemptionScopes: []string{"report"}, CapturedBy: "operator",
+		})
+		require.NoError(t, err)
+		return env, cap
+	}
+	assertComplete := func(t *testing.T, env *v5EvidenceEnv, cap domain.EvidenceCapture) {
+		t.Helper()
+		entries, err := env.st.ListEvidenceCustodyEntries(env.ctx, cap.ID)
+		require.NoError(t, err)
+		var purgedCustody int
+		for _, e := range entries {
+			if e.Action == domain.EvidenceCustodyPurged {
+				purgedCustody++
+				require.Contains(t, e.MetadataJSON, `"artifact_detached":true`)
+				require.Contains(t, e.MetadataJSON, `"artifact_file_deleted":true`)
+			}
+		}
+		require.Equal(t, 1, purgedCustody)
+		logs, err := env.st.ListEvidenceAccessLogs(env.ctx, cap.ID)
+		require.NoError(t, err)
+		var purgeAudits int
+		for _, l := range logs {
+			if l.Action == domain.EvidenceAccessPurge && l.Allowed {
+				purgeAudits++
+			}
+		}
+		require.Equal(t, 1, purgeAudits)
+		events := v5Events(t, env.st, evidence.EventCryptoEvidencePurged)
+		require.Len(t, events, 1)
+		require.Contains(t, events[0].PayloadJSON, `"exemptions_revoked":1`)
+		require.Contains(t, events[0].PayloadJSON, `"artifacts_detached":1`)
+		require.Contains(t, events[0].PayloadJSON, `"artifact_files_deleted":1`)
+		require.Contains(t, events[0].PayloadJSON, `"artifacts_deleted":1`)
+		require.NotContains(t, env.svc.Registry.RedactExceptFor(cap.EngagementID, evidence.PurposeReport, "x "+env.sentinels.Flag+" y", env.redactor.RedactString), env.sentinels.Flag)
+	}
+
+	t.Run("event_failure_after_db_update", func(t *testing.T) {
+		env, cap := newPurgeEnv(t)
+		_, err := env.st.DB().ExecContext(env.ctx, `CREATE TRIGGER inject_fail_purge_event
+			BEFORE INSERT ON events WHEN NEW.kind = 'crypto_evidence_purged'
+			BEGIN SELECT RAISE(ABORT, 'injected purge event failure'); END`)
+		require.NoError(t, err)
+		err = env.svc.Purge(env.ctx, cap.ID, "op-1", "fail purge event")
+		require.Error(t, err)
+		purged, err := env.st.GetEvidenceCapture(env.ctx, cap.ID)
+		require.NoError(t, err)
+		require.Equal(t, domain.CustodyPurged, purged.Custody)
+		// Custody + audit were already written; event is missing.
+		require.Empty(t, v5Events(t, env.st, evidence.EventCryptoEvidencePurged))
+		_, err = env.st.DB().ExecContext(env.ctx, `DROP TRIGGER inject_fail_purge_event`)
+		require.NoError(t, err)
+		require.NoError(t, env.svc.Purge(env.ctx, cap.ID, "op-1", "retry purge event"))
+		assertComplete(t, env, cap)
+	})
+
+	t.Run("custody_failure_after_db_update", func(t *testing.T) {
+		env, cap := newPurgeEnv(t)
+		_, err := env.st.DB().ExecContext(env.ctx, `CREATE TRIGGER inject_fail_purge_custody
+			BEFORE INSERT ON evidence_custody_entries WHEN NEW.action = 'purged'
+			BEGIN SELECT RAISE(ABORT, 'injected purge custody failure'); END`)
+		require.NoError(t, err)
+		err = env.svc.Purge(env.ctx, cap.ID, "op-1", "fail purge custody")
+		require.Error(t, err)
+		purged, err := env.st.GetEvidenceCapture(env.ctx, cap.ID)
+		require.NoError(t, err)
+		require.Equal(t, domain.CustodyPurged, purged.Custody)
+		_, err = env.st.DB().ExecContext(env.ctx, `DROP TRIGGER inject_fail_purge_custody`)
+		require.NoError(t, err)
+		require.NoError(t, env.svc.Purge(env.ctx, cap.ID, "op-1", "retry purge custody"))
+		assertComplete(t, env, cap)
+	})
 }

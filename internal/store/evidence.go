@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -293,21 +294,26 @@ func (s *Store) UpdateEvidenceCapturePromotion(ctx context.Context, id, provenan
 
 // syncEvidenceExemptionFlagTx recomputes target_evidence.exempt from active
 // evidence_exemptions rows inside the caller's immediate transaction. A
-// capture is exempt only while at least one non-revoked, unexpired, approved
-// exemption exists.
+// target_evidence capture is exempt only while at least one non-revoked,
+// unexpired, approved exemption exists whose scope is an allowed raw-evidence
+// scope (not prompt), whose content_sha256 matches the capture plaintext hash,
+// and whose artifact_id strictly matches the capture artifact_id.
 func syncEvidenceExemptionFlagTx(ctx context.Context, conn *sql.Conn, captureID string, now time.Time) error {
 	var active int
 	err := conn.QueryRowContext(ctx,
 		`SELECT CASE WHEN EXISTS (
-			SELECT 1 FROM evidence_exemptions
-			WHERE capture_id=? AND revoked_at=''
-			  AND approved_at <= ?
-			  AND (expires_at='' OR expires_at > ?)
-		) AND EXISTS (
-			SELECT 1 FROM target_evidence
-			WHERE id=? AND purged_at='' AND custody_status <> 'purged'
+			SELECT 1 FROM evidence_exemptions e
+			JOIN target_evidence te ON te.id = e.capture_id
+			WHERE e.capture_id=? AND e.revoked_at=''
+			  AND e.approved_at <= ?
+			  AND (e.expires_at='' OR e.expires_at > ?)
+			  AND e.artifact_id <> '' AND e.artifact_id = te.artifact_id
+			  AND e.content_sha256 = te.plaintext_sha256
+			  AND e.scope IN ('evidence_ui','verifier','report','export')
+			  AND te.purged_at='' AND te.custody_status <> 'purged'
+			  AND te.secret_class='target_evidence'
 		) THEN 1 ELSE 0 END`,
-		captureID, formatTime(now), formatTime(now), captureID).Scan(&active)
+		captureID, formatTime(now), formatTime(now)).Scan(&active)
 	if err != nil {
 		return err
 	}
@@ -482,6 +488,35 @@ func (s *Store) EvidenceCaptureUsageByRun(ctx context.Context, engagementID, run
 		   AND purged_at='' AND custody_status <> 'purged'`,
 		engagementID, runID).Scan(&count, &sizeBytes)
 	return count, sizeBytes, err
+}
+
+// EvidenceEventForCaptureExists reports whether an event of kind already
+// exists whose JSON payload has capture_id == captureID. It is used to make
+// evidence purge completion idempotent/retryable without depending on event
+// append order or payload field ordering.
+func (s *Store) EvidenceEventForCaptureExists(ctx context.Context, kind, captureID string) (bool, error) {
+	if strings.TrimSpace(kind) == "" || strings.TrimSpace(captureID) == "" {
+		return false, nil
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT payload_json FROM events WHERE kind=?`, kind)
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var payload string
+		if err := rows.Scan(&payload); err != nil {
+			return false, err
+		}
+		var obj map[string]any
+		if err := json.Unmarshal([]byte(payload), &obj); err != nil {
+			continue
+		}
+		if id, ok := obj["capture_id"].(string); ok && id == captureID {
+			return true, nil
+		}
+	}
+	return false, rows.Err()
 }
 
 // RollbackEvidenceCaptureWrites removes all rows created by a failed V5
