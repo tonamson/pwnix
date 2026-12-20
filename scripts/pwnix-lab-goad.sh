@@ -17,7 +17,7 @@ usage() {
   cat <<'USAGE'
 Pwnix — external GOAD lab helper (no bundled GOAD)
 
-Usage: ./scripts/rt-lab-goad.sh <command>
+Usage: ./scripts/pwnix-lab-goad.sh <command>
 
 Commands:
   up       Start the external GOAD compose project (requires PWNIX_LAB_GOAD_LIVE=1)

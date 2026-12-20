@@ -43,9 +43,9 @@ Services (profile `lab-apt`):
 
 ```sh
 # Start/stop only the lab-apt services (waits for health)
-scripts/rt-lab-apt.sh up
-scripts/rt-lab-apt.sh status
-scripts/rt-lab-apt.sh down
+scripts/pwnix-lab-apt.sh up
+scripts/pwnix-lab-apt.sh status
+scripts/pwnix-lab-apt.sh down
 
 # Base smoke: syntax + compose always, live only with PWNIX_LAB_APT_LIVE=1
 scripts/lab-apt-smoke.sh
@@ -271,9 +271,9 @@ GOAD is never vendored or added as a compose profile. Clone/provision it
 separately and point `PWNIX_LAB_GOAD_DIR` at the checkout:
 
 ```sh
-PWNIX_LAB_GOAD_DIR=/srv/labs/GOAD scripts/rt-lab-goad.sh status
-PWNIX_LAB_GOAD_DIR=/srv/labs/GOAD PWNIX_LAB_GOAD_LIVE=1 scripts/rt-lab-goad.sh up
-PWNIX_LAB_GOAD_DIR=/srv/labs/GOAD PWNIX_LAB_GOAD_LIVE=1 scripts/rt-lab-goad.sh down
+PWNIX_LAB_GOAD_DIR=/srv/labs/GOAD scripts/pwnix-lab-goad.sh status
+PWNIX_LAB_GOAD_DIR=/srv/labs/GOAD PWNIX_LAB_GOAD_LIVE=1 scripts/pwnix-lab-goad.sh up
+PWNIX_LAB_GOAD_DIR=/srv/labs/GOAD PWNIX_LAB_GOAD_LIVE=1 scripts/pwnix-lab-goad.sh down
 ```
 
 - The path must be absolute, a real directory (not a symlink), never `/` or
@@ -289,16 +289,16 @@ PWNIX_LAB_GOAD_DIR=/srv/labs/GOAD PWNIX_LAB_GOAD_LIVE=1 scripts/rt-lab-goad.sh d
 ## QEMU Windows (U2 preflight, U3 provisioning)
 
 U2 only validates the compose contract and the operator-provided base image.
-U3 extends `scripts/rt-lab-windows.sh` with guest boot, WinRM enablement,
+U3 extends `scripts/pwnix-lab-windows.sh` with guest boot, WinRM enablement,
 hostname/domain join and snapshot reset.
 
 ```sh
 # 1. Provision the base image into the Docker volume (never a host path):
 #    docker volume create pwnix_rt-lab-vm-images
 #    copy windows.qcow2 and windows.qcow2.sha256 into the volume
-scripts/rt-lab-windows.sh validate
-PWNIX_LAB_WINDOWS_LIVE=1 scripts/rt-lab-windows.sh up
-PWNIX_LAB_WINDOWS_LIVE=1 scripts/rt-lab-windows.sh down
+scripts/pwnix-lab-windows.sh validate
+PWNIX_LAB_WINDOWS_LIVE=1 scripts/pwnix-lab-windows.sh up
+PWNIX_LAB_WINDOWS_LIVE=1 scripts/pwnix-lab-windows.sh down
 ```
 
 - Volume: `PWNIX_LAB_VM_VOLUME` (default
@@ -350,9 +350,9 @@ U2 does not boot the guest. U3 extends this script and the U1 QEMU runtime with:
 ## Cleanup and teardown
 
 ```sh
-scripts/rt-lab-apt.sh down          # samba-ad/member + lab-apt-net only
-scripts/rt-lab-goad.sh down         # only when PWNIX_LAB_GOAD_LIVE=1 was used
-PWNIX_LAB_WINDOWS_LIVE=1 scripts/rt-lab-windows.sh down
+scripts/pwnix-lab-apt.sh down          # samba-ad/member + lab-apt-net only
+scripts/pwnix-lab-goad.sh down         # only when PWNIX_LAB_GOAD_LIVE=1 was used
+PWNIX_LAB_WINDOWS_LIVE=1 scripts/pwnix-lab-windows.sh down
 ```
 
 `PWNIX_KEEP_LAB_APT=1` keeps the lab services for inspection; run the `down`
@@ -374,7 +374,7 @@ For a live validation, keep:
 - the `git rev-parse HEAD` under test.
 
 Do not attach `master.key`, `auth.token`, database files, credential plaintext,
-or command lines containing lab passwords. `scripts/rt-backup.sh backup` is for
+or command lines containing lab passwords. `scripts/pwnix-backup.sh backup` is for
 operator backup, not for sharing evidence; its archive contains secrets and
 must stay private.
 
@@ -397,7 +397,7 @@ must stay private.
 - `RESULT: SKIP (...); no pass claim` with exit `2`: an explicit gate was set
   but a prerequisite (env, Docker, seed password) is missing.
 - `container name is already in use`: a previous live run left services
-  behind. Run `scripts/rt-lab-apt.sh down`, then retry.
+  behind. Run `scripts/pwnix-lab-apt.sh down`, then retry.
 - `address already in use` / subnet overlap: change
   `PWNIX_LAB_APT_SUBNET` and `PWNIX_LAB_APT_IP` together.
 - `kinit` fails: verify the DC is healthy and the fixtures were seeded with the

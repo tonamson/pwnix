@@ -44,7 +44,7 @@ Out of scope:
 | Area | U6 already provides | This addendum adds |
 |---|---|---|
 | Image pinning | `internal/hardening` pin scanner/manifest, `scripts/verify-image-pins.sh` | Offline bundle/install that consumes the same manifest; no second pin list |
-| Backup/restore | `internal/backup`, `cmd/rtbackup`, `scripts/rt-backup.sh`, restore schema/key checks, drill | Scheduled/parameterized restore drills, WAL-under-write drill, artifact/vault/blob/evidence verification, DR runbook and evidence |
+| Backup/restore | `internal/backup`, `cmd/rtbackup`, `scripts/pwnix-backup.sh`, restore schema/key checks, drill | Scheduled/parameterized restore drills, WAL-under-write drill, artifact/vault/blob/evidence verification, DR runbook and evidence |
 | Retention | `internal/retention` policy/settings/job, dry-run | Retention verification against cited evidence/artifacts, purge/custody audit, restore-after-retention proof |
 | Metrics | `internal/metrics` snapshot + authenticated read-only dashboard API | Token-gated Prometheus exposition, alert rules, SLO evaluator, log-rotation checks; same snapshot source |
 | Soak/chaos/security | deterministic soak/chaos/security suite, optional gated scan | Container-level kill/restart/dind-outage drills, crash consistency, release-gated scan policy |
@@ -65,7 +65,7 @@ Out of scope:
 
 - Production uses the default control plane (`dind`, `rtd`, `rtw`) with pinned images. Lab, cloud-mock, APT, QEMU, e2e, dev and tool profiles are not part of the production default; starting a lab profile in production is an operator error and must be caught by preflight.
 - Bootstrap is deterministic and non-interactive where possible: validate required directories/permissions, load/create the operator token and master key through the existing `api.LoadOrCreateToken`/`secrets.LoadOrCreate` conventions, start dind/rtd/rtw with `--wait`, verify readiness, and print no secret values.
-- `scripts/rt-docker.sh` remains the primary helper. A thin `scripts/rt-bootstrap.sh` adds production checks and never duplicates build/up logic.
+- `scripts/pwnix-docker.sh` remains the primary helper. A thin `scripts/rt-bootstrap.sh` adds production checks and never duplicates build/up logic.
 - API URL/health: `PWNIX_HTTP_ADDR`, loopback binding, `GET /api/v1/health` (liveness) and `GET /api/v1/readyz` (dependency/schema readiness). Readiness replies contain a stable status and sanitized reason code only; no paths, DSNs, keys, worker IDs or table names.
 - `rtw` has no HTTP server today. Production readiness for the worker is a heartbeat file (`PWNIX_READY_PATH`, default `<DataDir>/rtw.ready`) updated on a bounded interval and removed on clean shutdown; compose healthcheck verifies freshness, not just existence.
 
@@ -201,7 +201,7 @@ Tests and scans must assert per class, not “no secrets anywhere”:
 
 ## 6. Backup, restore, DR and retention verification
 
-- Reuse U6 `internal/backup`/`rtbackup` archive, schema validation, key validation and `scripts/rt-backup.sh`. Production adds:
+- Reuse U6 `internal/backup`/`rtbackup` archive, schema validation, key validation and `scripts/pwnix-backup.sh`. Production adds:
   - a repeatable drill runner that creates a backup while SQLite/WAL is under write load, verifies the archive, restores to a disposable data dir/volume, opens the restored DB, validates counts, event chain, artifacts, vault, U7 blobs/datasets and ATEC ciphertext/decrypt;
   - an explicit artifact/vault/blob/dataset-manifest/evidence inventory check, not only table counts;
   - a DR drill that simulates loss of the data volume on a disposable compose project and restores from the archive before starting services;
@@ -212,7 +212,7 @@ Tests and scans must assert per class, not “no secrets anywhere”:
 
 ## 7. Key and secret rotation
 
-- Token rotation reuses U6 `scripts/rt-docker.sh rotate-token`; production verifies old token rejection, new token acceptance and audit.
+- Token rotation reuses U6 `scripts/pwnix-docker.sh rotate-token`; production verifies old token rejection, new token acceptance and audit.
 - Master-key rotation (`rtops rekey`) is an offline/stopped-stack operation:
   1. fresh backup with the old key;
   2. enumerate every sealed column and encrypted blob store via an explicit registry (fail if an unregistered sealed column exists);

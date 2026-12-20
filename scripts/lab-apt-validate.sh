@@ -37,8 +37,8 @@ usage() {
 Usage: scripts/lab-apt-validate.sh [--help]
 
 Always:
-  - bash -n on lab-apt-validate.sh, rt-lab-goad.sh, rt-lab-windows.sh,
-    rt-lab-apt.sh, lab-apt-smoke.sh;
+  - bash -n on lab-apt-validate.sh, pwnix-lab-goad.sh, pwnix-lab-windows.sh,
+    pwnix-lab-apt.sh, lab-apt-smoke.sh;
   - docker compose config (default + lab-apt + qemu-windows profiles);
   - profile isolation assertions (lab-apt/qemu-windows profile-gated,
     qemu-windows has network_mode none and is never on control/dind-net);
@@ -297,7 +297,7 @@ FAKE
 
 echo "[lab-apt-validate] always: bash syntax checks"
 syntax_before="$FAILS"
-for script in scripts/lab-apt-validate.sh scripts/rt-lab-goad.sh scripts/rt-lab-windows.sh scripts/rt-lab-apt.sh scripts/lab-apt-smoke.sh; do
+for script in scripts/lab-apt-validate.sh scripts/pwnix-lab-goad.sh scripts/pwnix-lab-windows.sh scripts/pwnix-lab-apt.sh scripts/lab-apt-smoke.sh; do
   if ! bash -n "$script"; then
     fail "bash -n ${script}"
   fi
@@ -382,16 +382,16 @@ pass_if_clean "$config_before" "profile isolation, qemu network_mode and seed de
 
 echo "[lab-apt-validate] always: external lab helpers refuse unsafe defaults"
 helpers_before="$FAILS"
-if PWNIX_LAB_GOAD_DIR= bash scripts/rt-lab-goad.sh status >"${TMP_DIR}/goad.out" 2>&1; then
-  fail "rt-lab-goad.sh status must refuse a missing PWNIX_LAB_GOAD_DIR"
+if PWNIX_LAB_GOAD_DIR= bash scripts/pwnix-lab-goad.sh status >"${TMP_DIR}/goad.out" 2>&1; then
+  fail "pwnix-lab-goad.sh status must refuse a missing PWNIX_LAB_GOAD_DIR"
 elif ! grep -q 'PWNIX_LAB_GOAD_DIR' "${TMP_DIR}/goad.out"; then
-  fail "rt-lab-goad.sh refusal must name PWNIX_LAB_GOAD_DIR"
+  fail "pwnix-lab-goad.sh refusal must name PWNIX_LAB_GOAD_DIR"
 fi
 if PWNIX_LAB_WINDOWS_LIVE= PWNIX_LAB_VM_VOLUME="${COMPOSE_PROJECT_NAME}-lab-validate-absent-$$" \
-  bash scripts/rt-lab-windows.sh validate >"${TMP_DIR}/windows.out" 2>&1; then
-  fail "rt-lab-windows.sh validate must fail closed when windows.qcow2 is absent"
+  bash scripts/pwnix-lab-windows.sh validate >"${TMP_DIR}/windows.out" 2>&1; then
+  fail "pwnix-lab-windows.sh validate must fail closed when windows.qcow2 is absent"
 elif ! grep -Eqi 'windows\.qcow2|volume' "${TMP_DIR}/windows.out"; then
-  fail "rt-lab-windows.sh validate refusal must explain the missing image volume"
+  fail "pwnix-lab-windows.sh validate refusal must explain the missing image volume"
 fi
 pass_if_clean "$helpers_before" "GOAD checkout and QEMU Windows volume preflights fail closed"
 

@@ -24,7 +24,7 @@ usage() {
   cat <<'USAGE'
 Pwnix — QEMU Windows lab preflight (U2) / provisioning scaffolding (U3)
 
-Usage: ./scripts/rt-lab-windows.sh <command>
+Usage: ./scripts/pwnix-lab-windows.sh <command>
 
 Commands:
   validate  Check the qemu-windows compose contract and the operator-provided

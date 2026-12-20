@@ -16,7 +16,7 @@ usage() {
   cat <<USAGE
 Pwnix — OWASP Juice Shop lab target helper
 
-Usage: ./scripts/rt-lab.sh <command>
+Usage: ./scripts/pwnix-lab.sh <command>
 
 Commands:
   up | lab-up           Start the lab service (profile "lab") and wait healthy

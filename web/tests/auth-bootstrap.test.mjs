@@ -51,7 +51,7 @@ test('manual operator token UI is gone from shell, topbar and settings', () => {
   assert.ok(!topbar.includes("tNav('token')"));
   assert.ok(!general.includes('useToken'));
   assert.ok(!general.includes('auth.token'));
-  assert.ok(!general.includes('rt-docker.sh token'));
+  assert.ok(!general.includes('pwnix-docker.sh token'));
 });
 
 test('data pages fall back to a generic API-unavailable state', () => {

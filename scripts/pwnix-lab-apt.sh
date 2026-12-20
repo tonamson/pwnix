@@ -21,7 +21,7 @@ usage() {
   cat <<USAGE
 Pwnix — hybrid APT lab helper (Samba AD DC + Linux member)
 
-Usage: ./scripts/rt-lab-apt.sh <command>
+Usage: ./scripts/pwnix-lab-apt.sh <command>
 
 Commands:
   up | lab-up           Build/start samba-ad and member (profile "lab-apt") and wait healthy

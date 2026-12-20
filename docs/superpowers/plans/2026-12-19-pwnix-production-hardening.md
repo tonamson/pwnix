@@ -40,7 +40,7 @@
 
 **Files:**
 - Create: `internal/ops/doc.go`, `internal/ops/contract_test.go`, `docs/superpowers/reports/${REPORT_DATE}-production-hardening-baseline.md` (computed at execution).
-- Read/record: U6 plan + actual `internal/hardening`, `internal/backup`, `cmd/rtbackup`, `internal/retention`, `internal/metrics`, `scripts/rt-backup.sh`, `scripts/verify-image-pins.sh`, `docs/guides/operator-runbook.md`; U4 `internal/report`, U7 `internal/trajectory`/`internal/knowledge`/`cmd/pwnixexport`, V3 campaign/report gate files, V4/V5 files if present.
+- Read/record: U6 plan + actual `internal/hardening`, `internal/backup`, `cmd/rtbackup`, `internal/retention`, `internal/metrics`, `scripts/pwnix-backup.sh`, `scripts/verify-image-pins.sh`, `docs/guides/operator-runbook.md`; U4 `internal/report`, U7 `internal/trajectory`/`internal/knowledge`/`cmd/pwnixexport`, V3 campaign/report gate files, V4/V5 files if present.
 - Modify this plan only where actual names differ; every change is listed in the baseline report.
 
 **Interfaces:**
@@ -138,7 +138,7 @@ type ReadyReport struct { OK bool; Reason string; SchemaVersion int64 }
 - `GET /api/v1/version` returns `{"version","commit","date"}` only; build via `-ldflags -X pwnix/internal/buildinfo.*`.
 - `rtw` writes `<ReadyPath>` atomically every 15s with `{worker_id, started_at, heartbeat_at, version}`; removes it on clean shutdown; compose healthcheck requires freshness (`find -mmin -2`), not mere existence.
 - `PWNIX_DEPLOYMENT_MODE`, `PWNIX_SINGLE_OPERATOR_ACK`, `PWNIX_TLS_TERMINATED`, `PWNIX_READY_PATH`, `PWNIX_SHUTDOWN_TIMEOUT` (45s), `PWNIX_HTTP_SHUTDOWN_TIMEOUT` (10s) validated by `config.Load`.
-- `scripts/rt-bootstrap.sh --mode production|local [--no-build] [--json]`: validates compose config, file modes/volume, calls `ops-config-check.sh`, `rt-docker.sh deploy`/`up`, waits readiness, prints URL and `./scripts/rt-docker.sh token` hint; never prints token/master key.
+- `scripts/rt-bootstrap.sh --mode production|local [--no-build] [--json]`: validates compose config, file modes/volume, calls `ops-config-check.sh`, `pwnix-docker.sh deploy`/`up`, waits readiness, prints URL and `./scripts/pwnix-docker.sh token` hint; never prints token/master key.
 - `cmd/rtops config-check --mode production --json` exits 0/2/3 with sanitized checks.
 
 **Steps:**
@@ -297,7 +297,7 @@ func PlanMigrations(ctx context.Context, db *sql.DB) (MigrationPlan, error)
 Preflight checks: config production validation; data/DB/log dirs writable; token/master key readable + mode 0600; DB integrity quick check; schema version vs embedded goose version; pending migrations; active runs/jobs; backup age; disk free; U6 pinned-image verification result if available; no lab profile markers.
 - `rtops preflight --json` exit 0/2/3.
 - `rtops migrate-plan --json` read-only; unknown/newer schema → exit 3.
-- `scripts/rt-upgrade.sh`: `preflight --require-backup-fresh` → U6 `scripts/rt-backup.sh create` with passphrase file → stop `rtw` → `rtops` migrate in one container → start/verify readiness/integrity → on failure `scripts/rt-rollback.sh`.
+- `scripts/rt-upgrade.sh`: `preflight --require-backup-fresh` → U6 `scripts/pwnix-backup.sh create` with passphrase file → stop `rtw` → `rtops` migrate in one container → start/verify readiness/integrity → on failure `scripts/rt-rollback.sh`.
 - `scripts/rt-rollback.sh`: stop services, U6 restore, start, verify DB/schema/chain/evidence, record backup hash. No down migrations.
 - Do not modify U6 backup scripts/format.
 
@@ -338,7 +338,7 @@ docker compose run --rm gotool sh -c 'go run ./cmd/rtops preflight --json'
 ./scripts/rt-upgrade.sh --help
 ./scripts/rt-rollback.sh --help
 # Disposable stack upgrade/rollback drill (no real data):
-COMPOSE_PROJECT_NAME=rt-ops-upgrade-test ./scripts/rt-docker.sh fresh
+COMPOSE_PROJECT_NAME=rt-ops-upgrade-test ./scripts/pwnix-docker.sh fresh
 COMPOSE_PROJECT_NAME=rt-ops-upgrade-test ./scripts/rt-upgrade.sh --backup-passphrase-file "$PWD/.superpowers/test-backup.pass" --confirm
 COMPOSE_PROJECT_NAME=rt-ops-upgrade-test ./scripts/rt-rollback.sh --backup-passphrase-file "$PWD/.superpowers/test-backup.pass" --confirm
 ```
@@ -413,7 +413,7 @@ Use U6 backup APIs; do not reimplement archive parsing. Add a `DrillReport` JSON
 docker compose run --rm gotool go test ./internal/ops -run 'TestBackupDrill|TestDRDrill' -count=1
 ./scripts/ops-backup-drill.sh --help
 ./scripts/ops-dr.sh --help
-COMPOSE_PROJECT_NAME=rt-ops-dr-test ./scripts/rt-docker.sh fresh
+COMPOSE_PROJECT_NAME=rt-ops-dr-test ./scripts/pwnix-docker.sh fresh
 COMPOSE_PROJECT_NAME=rt-ops-dr-test ./scripts/ops-backup-drill.sh --passphrase-file "$PWD/.superpowers/test-backup.pass" --confirm
 COMPOSE_PROJECT_NAME=rt-ops-dr-test ./scripts/ops-dr.sh --passphrase-file "$PWD/.superpowers/test-backup.pass" --confirm
 ```
@@ -568,7 +568,7 @@ git commit -m "feat(ops): add authorized target evidence capture and custody"
 
 **Files:**
 - Create: `internal/ops/rekey.go`, `internal/ops/sealed_registry.go`, tests; `cmd/rtops/rekey.go`; `scripts/rt-rotate-keys.sh`; extend `docs/guides/evidence-custody.md`/U6 secrets rotation docs.
-- Modify: `cmd/rtops/main.go`, `scripts/rt-docker.sh` only if linking token rotation (reuse U6).
+- Modify: `cmd/rtops/main.go`, `scripts/pwnix-docker.sh` only if linking token rotation (reuse U6).
 
 **Interfaces:**
 ```go
@@ -583,7 +583,7 @@ func Rekey(ctx context.Context, opts RekeyOptions) (RekeyReport, error)
 - Registry must enumerate every master-key-sealed column and blob store; if any sealed-looking column/blob is unregistered, fail closed. Task 1 records the actual list (providers, intel, cloud credentials, vault, Telegram, partner/Tor if present, ATEC evidence, U7 blobs/dataset manifests).
 - Rekey only with services stopped; fresh U6 backup first; decrypt old → encrypt new; write temp, verify, atomic replace; re-encrypt evidence artifacts (new ciphertext artifact, update evidence row artifact/hash metadata, delete old only after verify) and U7 blobs; update `master.key` 0600; audit; restore drill with new key.
 - Any failure: restore backup/old key, no mixed-key state. `DryRun` reports counts only.
-- Token rotation remains U6 `rt-docker.sh rotate-token`; script verifies old token 401/new token 200. Backup passphrase rotation creates a new archive + restore verify; old archive retention explicit.
+- Token rotation remains U6 `pwnix-docker.sh rotate-token`; script verifies old token 401/new token 200. Backup passphrase rotation creates a new archive + restore verify; old archive retention explicit.
 
 **Steps:**
 - [ ] **Step 1: Failing tests**
@@ -616,9 +616,9 @@ No values in logs/errors. Use temp files and fsync/rename. Verify every register
 ```bash
 docker compose run --rm gotool go test ./internal/ops -count=1
 ./scripts/rt-rotate-keys.sh --help
-COMPOSE_PROJECT_NAME=rt-ops-rekey-test ./scripts/rt-docker.sh fresh
+COMPOSE_PROJECT_NAME=rt-ops-rekey-test ./scripts/pwnix-docker.sh fresh
 COMPOSE_PROJECT_NAME=rt-ops-rekey-test ./scripts/rt-rotate-keys.sh --master-key --confirm
-COMPOSE_PROJECT_NAME=rt-ops-rekey-test ./scripts/rt-docker.sh up
+COMPOSE_PROJECT_NAME=rt-ops-rekey-test ./scripts/pwnix-docker.sh up
 ```
 
 - [ ] **Step 5: Commit**

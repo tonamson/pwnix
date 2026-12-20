@@ -14,7 +14,7 @@ set -eu
 SELF_DIR="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "${SELF_DIR}/.." && pwd)"
 SELF="${SELF_DIR}/$(basename "$0")"
-PWNIX_LAB_APT_SCRIPT="${SELF_DIR}/rt-lab-apt.sh"
+PWNIX_LAB_APT_SCRIPT="${SELF_DIR}/pwnix-lab-apt.sh"
 cd "$ROOT"
 
 export COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME:-pwnix}"
@@ -25,7 +25,7 @@ usage() {
 Usage: scripts/lab-apt-smoke.sh [--help]
 
 Checks:
-  1. bash/sh syntax check of this script and scripts/rt-lab-apt.sh (always).
+  1. bash/sh syntax check of this script and scripts/pwnix-lab-apt.sh (always).
   2. `docker compose config` for default and
      `--profile lab-apt --profile qemu-windows` when docker compose is
      available; default compose stays dind/rtd/rtw.

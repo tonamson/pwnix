@@ -209,7 +209,7 @@ This plan implements the M2 core required for safe, scope-guarded, rate-limited 
 
 **Files:**
 - Modify: `compose.yaml`: add `lab` service (profile `lab`, OWASP Juice Shop pinned image, `networks: lab-net` with static IP `172.31.240.10`, ports `127.0.0.1:3000:3000`); add `lab-net` with ipam subnet `172.31.240.0/24`; add `lab-net` to `dind` service networks; add `rtw` env `PWNIX_DOCKER_HOST=tcp://dind:2375`, `PWNIX_ASSETS_DIR=/opt/rt-assets` (already DOCKER_HOST exists).
-- Create: `scripts/rt-lab.sh` (or extend `scripts/rt-docker.sh`) for `lab-up`, `lab-down`, `lab-status`; create `scripts/lab-smoke.sh`.
+- Create: `scripts/pwnix-lab.sh` (or extend `scripts/pwnix-docker.sh`) for `lab-up`, `lab-down`, `lab-status`; create `scripts/lab-smoke.sh`.
 - Modify: `cmd/pwnixw/main.go`: on startup create dind client, `sandbox.NewManager`, ensure images, ensure guard (admin token generated from crypto/rand, pass to guard container + write to local memory), log ready; keep signal wait; exit non-zero on provisioning error.
 - Create: `internal/sandbox/guardclient.go` with `AdminClient{BaseURL, Token}` methods `Health(ctx)`, `PushPolicy(ctx, snapshot)`, `AuditSince(ctx, seq)`; tests with httptest.
 - Create integration verification script/commands: start `docker compose up -d --wait dind rtw`, assert rtw logs ready and `docker compose exec dind docker ps` shows guard container; start lab (`--profile lab`) and assert `curl 127.0.0.1:3000` reachable; verify guard admin reachable at http://dind:18080 from rtw For real end-to-end tool call to lab, leave to M3 worker loop; but M2 acceptance requires at least manager provisioning tested live.

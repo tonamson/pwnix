@@ -16,7 +16,7 @@ usage() {
   cat <<'USAGE'
 Pwnix — host data backup/restore
 
-Usage: ./scripts/rt-backup.sh <backup|restore> [args]
+Usage: ./scripts/pwnix-backup.sh <backup|restore> [args]
 
 Commands:
   backup               Stop rtd/rtw briefly, archive DATA_DIR to ./backups/<timestamp>.tar.gz
@@ -88,7 +88,7 @@ cmd_backup() {
   trap - EXIT ERR
   echo "[rt-backup] wrote $out ($(du -h "$out" | cut -f1))"
   echo "[rt-backup] contains secrets (master.key, auth.token, DB, artifacts) — keep private"
-  echo "[rt-backup] restore: ./scripts/rt-backup.sh restore $out"
+  echo "[rt-backup] restore: ./scripts/pwnix-backup.sh restore $out"
 }
 
 cmd_restore() {
@@ -139,7 +139,7 @@ cmd_restore() {
   fi
   echo "[rt-backup] restored $archive into $DATA_DIR"
   if [ -z "$running" ]; then
-    echo "[rt-backup] start stack: ./scripts/rt-docker.sh up"
+    echo "[rt-backup] start stack: ./scripts/pwnix-docker.sh up"
   fi
 }
 

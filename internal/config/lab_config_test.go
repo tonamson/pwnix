@@ -187,14 +187,14 @@ func TestLabConfigValidationHelpersGateAndKeepIsolation(t *testing.T) {
 	}
 
 	validate := read("lab-apt-validate.sh")
-	goad := read("rt-lab-goad.sh")
-	windows := read("rt-lab-windows.sh")
+	goad := read("pwnix-lab-goad.sh")
+	windows := read("pwnix-lab-windows.sh")
 	smoke := read("lab-apt-smoke.sh")
 
 	for name, body := range map[string]string{
 		"lab-apt-validate.sh": validate,
-		"rt-lab-goad.sh":      goad,
-		"rt-lab-windows.sh":   windows,
+		"pwnix-lab-goad.sh":      goad,
+		"pwnix-lab-windows.sh":   windows,
 		"lab-apt-smoke.sh":    smoke,
 	} {
 		require.True(t, strings.HasPrefix(body, "#!/usr/bin/env bash"), "%s must be a bash script", name)

@@ -48,7 +48,7 @@
 | `cmd/pwnixw/main.go`, `cmd/pwnixd/main.go`, `internal/config/config.go` | Wiring, reconcile loop, config |
 | `web/app/[locale]/{topology,vault,findings,policy}/page.tsx`, `web/components/{TopologyClient,VaultClient,FindingsClient,PolicyClient,ApprovalsClient}.tsx`, `web/messages/{en,vi}.json` | V2 U1 UI pages (masked vault/loot, topology/assets, findings, policy v2/approvals approve/deny), EN/VI parity |
 | `web/tests/v2-pages.test.mjs`, `web/tests/i18n.test.mjs`, `web/e2e/v2-pages.spec.ts` | UI source/i18n tests + Playwright browser verification |
-| `docker/qemu-runner.Dockerfile`, `docker/lab-samba-ad.Dockerfile`, `docker/lab-apt-member.Dockerfile`, `compose.yaml`, `scripts/rt-lab-apt.sh`, `scripts/lab-apt-smoke.sh` | Hybrid lab-apt + QEMU profile |
+| `docker/qemu-runner.Dockerfile`, `docker/lab-samba-ad.Dockerfile`, `docker/lab-apt-member.Dockerfile`, `compose.yaml`, `scripts/pwnix-lab-apt.sh`, `scripts/lab-apt-smoke.sh` | Hybrid lab-apt + QEMU profile |
 
 ---
 
@@ -626,7 +626,7 @@ func TestApprovalsAPIRequestDecideConsumeReplay(t *testing.T) {
 ### Task 15: Hybrid lab-apt + QEMU profile + rtw/rtd wiring + config + single rtnet AdminClient
 
 **Files:**
-- Create: `docker/lab-samba-ad.Dockerfile`, `docker/lab-samba-ad-entrypoint.sh`, `docker/lab-apt-member.Dockerfile`, `scripts/rt-lab-apt.sh`, `scripts/lab-apt-smoke.sh`, `internal/engine/reconcile.go`, `internal/engine/reconcile_test.go`, `internal/rtnet/client.go`, `internal/rtnet/client_test.go`
+- Create: `docker/lab-samba-ad.Dockerfile`, `docker/lab-samba-ad-entrypoint.sh`, `docker/lab-apt-member.Dockerfile`, `scripts/pwnix-lab-apt.sh`, `scripts/lab-apt-smoke.sh`, `internal/engine/reconcile.go`, `internal/engine/reconcile_test.go`, `internal/rtnet/client.go`, `internal/rtnet/client_test.go`
 - Modify: `compose.yaml`, `internal/config/config.go`, `internal/config/config_test.go`, `cmd/pwnixd/main.go`, `cmd/pwnixw/main.go`, `cmd/pwnixw/main_test.go`
 - Test: `internal/config/config_v2_test.go`, `cmd/pwnixw/main_test.go` additions, `internal/engine/reconcile_test.go`, `internal/rtnet/client_test.go`
 
@@ -637,7 +637,7 @@ func TestApprovalsAPIRequestDecideConsumeReplay(t *testing.T) {
 - **Base image provisioning note:** `runtime.QEMURuntime.Create` validates host `ImageDir/<ref>` but helper/runner containers read `/data/<ref>` from the named `DataVolume` (compose `rt-lab-vm-images:/data`); Task 15 wiring/config must provision matching base qcow2 images into that DataVolume or real helpers fail with a missing backing file. Also QEMU Reset requires a prior Snapshot and a stopped/quiesced runner (see Task 6 notes).
 - `docker/lab-samba-ad.Dockerfile`: `FROM debian:bookworm-slim`, `apt-get install -y --no-install-recommends samba samba-dsdb-modules samba-vfs-modules ldap-utils krb5-user`, copy entrypoint; entrypoint (bash) if `/var/lib/samba/private/sam.ldb` missing runs `samba-tool domain provision --use-rfc2307 --realm="$PWNIX_SAMBA_REALM" --domain="$PWNIX_SAMBA_DOMAIN" --adminpass="$PWNIX_SAMBA_ADMIN_PASSWORD" --dns-backend=SAMBA_INTERNAL --server-role=dc --option="dns forwarder=1.1.1.1"` then `exec samba -i -M single`; no secrets baked in file.
 - `docker/lab-apt-member.Dockerfile`: `FROM alpine:3.22`, `apk add --no-cache samba-client openldap-clients krb5`, entrypoint sleep.
-- `scripts/rt-lab-apt.sh` (`up|down|status|help`, `COMPOSE_PROJECT_NAME` pinned, respects `PWNIX_LAB_APT_SUBNET`/`PWNIX_LAB_APT_IP`).
+- `scripts/pwnix-lab-apt.sh` (`up|down|status|help`, `COMPOSE_PROJECT_NAME` pinned, respects `PWNIX_LAB_APT_SUBNET`/`PWNIX_LAB_APT_IP`).
 - `scripts/lab-apt-smoke.sh`: syntax/compose config checks always; with `PWNIX_LAB_APT_LIVE=1` runs `docker compose --profile lab-apt up -d --wait`, verifies via `member` container `ldapsearch -x -H ldap://<ip> -s base namingContexts` contains `DC=lab,DC=rt`, `nc -z <ip> 88/389/445`; cleanup unless `PWNIX_KEEP_LAB_APT=1`.
 - Wiring:
   - `cmd/pwnixd/main.go`: build `vault.Service`, `verify.Service{MinLabReplays: cfg.MinLabReplays}`, `approval.Service`, `policy.CapTracker`, pass `Vault`, `Verify`, `Approvals`, `Caps` in `api.Deps` (wired in Task 14); rtd stays without dind/runtime; verify `rtw ready` preservation not in rtd.
@@ -646,10 +646,10 @@ func TestApprovalsAPIRequestDecideConsumeReplay(t *testing.T) {
   - `cmd/pwnixw/main_test.go`: add tests for config defaults/wiring helper (including rtnet client endpoint health failure fail-closed) and keep existing generateAdminToken test.
 - [ ] **Step 1: Write failing tests** (`config_v2_test.go` env parsing; `internal/engine/reconcile_test.go` orphan cleanup; `internal/rtnet/client_test.go` AdminClient; `scripts` checks) → FAIL.
 - [ ] **Step 2: Run failing:** `docker compose run --rm gotool go test ./internal/config ./internal/engine ./internal/rtnet -run 'TestConfigV2|TestReconcileOrphans|TestAdminClient' -count=1` → FAIL.
-- [ ] **Step 3: Implement** config, compose services, Dockerfiles/scripts, single rtnet AdminClient (`Health`/`PushPolicy`/`AuditSince`, `/admin/health`), reconcile helper + rtw/rtd wiring; verify `bash -n scripts/rt-lab-apt.sh scripts/lab-apt-smoke.sh` and `docker compose --profile lab-apt --profile qemu-windows config >/dev/null` (qemu profile config valid without running). No host commands.
+- [ ] **Step 3: Implement** config, compose services, Dockerfiles/scripts, single rtnet AdminClient (`Health`/`PushPolicy`/`AuditSince`, `/admin/health`), reconcile helper + rtw/rtd wiring; verify `bash -n scripts/pwnix-lab-apt.sh scripts/lab-apt-smoke.sh` and `docker compose --profile lab-apt --profile qemu-windows config >/dev/null` (qemu profile config valid without running). No host commands.
 - [ ] **Step 4: Run focused + full tests/vet/gofmt + compose config in Docker.**
-  - Verify: `docker compose run --rm gotool go test ./internal/config ./internal/engine ./internal/rtnet -count=1 && docker compose run --rm gotool go test ./... -count=1 && docker compose run --rm gotool go vet ./... && docker compose run --rm gotool gofmt -l . && docker compose run --rm gotool sh -lc 'bash -n scripts/rt-lab-apt.sh scripts/lab-apt-smoke.sh' && docker compose --profile lab-apt --profile qemu-windows config >/dev/null` (Dockerfile build validation: `docker compose build rtw rtd` inside Docker-capable environment, record result; do not fake success).
-- [ ] **Step 5: Commit** `git add internal/config internal/engine/reconcile.go internal/engine/reconcile_test.go internal/rtnet/client.go internal/rtnet/client_test.go cmd/pwnixd/main.go cmd/pwnixw/main.go cmd/pwnixw/main_test.go compose.yaml docker/lab-samba-ad.Dockerfile docker/lab-samba-ad-entrypoint.sh docker/lab-apt-member.Dockerfile docker/qemu-runner.Dockerfile scripts/rt-lab-apt.sh scripts/lab-apt-smoke.sh && git commit -m "feat(v2): add hybrid lab-apt, QEMU profile, rtnet client and runtime wiring"`
+  - Verify: `docker compose run --rm gotool go test ./internal/config ./internal/engine ./internal/rtnet -count=1 && docker compose run --rm gotool go test ./... -count=1 && docker compose run --rm gotool go vet ./... && docker compose run --rm gotool gofmt -l . && docker compose run --rm gotool sh -lc 'bash -n scripts/pwnix-lab-apt.sh scripts/lab-apt-smoke.sh' && docker compose --profile lab-apt --profile qemu-windows config >/dev/null` (Dockerfile build validation: `docker compose build rtw rtd` inside Docker-capable environment, record result; do not fake success).
+- [ ] **Step 5: Commit** `git add internal/config internal/engine/reconcile.go internal/engine/reconcile_test.go internal/rtnet/client.go internal/rtnet/client_test.go cmd/pwnixd/main.go cmd/pwnixw/main.go cmd/pwnixw/main_test.go compose.yaml docker/lab-samba-ad.Dockerfile docker/lab-samba-ad-entrypoint.sh docker/lab-apt-member.Dockerfile docker/qemu-runner.Dockerfile scripts/pwnix-lab-apt.sh scripts/lab-apt-smoke.sh && git commit -m "feat(v2): add hybrid lab-apt, QEMU profile, rtnet client and runtime wiring"`
 
 ---
 

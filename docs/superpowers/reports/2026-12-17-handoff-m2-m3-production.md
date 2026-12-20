@@ -49,7 +49,7 @@ Binding design decisions for M2/M3: `docs/superpowers/specs/2026-12-17-pwnix-m2-
 - Brief: extract with `scripts/task-brief docs/superpowers/plans/2026-12-17-pwnix-m3-engine-ui.md 8`.
 - Lab already exists in working tree:
   - `compose.yaml` (NOTE: see discrepancy below about `docker-compose.yaml`), service `lab` under profile `lab` (OWASP Juice Shop digest-pinned, `127.0.0.1:3000:3000`, static IP on `lab-net`), `dind` attached to `lab-net`.
-  - Scripts `scripts/rt-lab.sh` (up/down/status) and `scripts/lab-smoke.sh` (provisioning + lab + inner network connectivity).
+  - Scripts `scripts/pwnix-lab.sh` (up/down/status) and `scripts/lab-smoke.sh` (provisioning + lab + inner network connectivity).
   - Live M2 smoke passed with subnet overrides because host already has `viags-new-demo_internal` on `172.31.0.0/16`: use
     `PWNIX_LAB_SUBNET=172.32.42.0/24 PWNIX_LAB_IP=172.32.42.10` for stack/lab commands on this machine.
 - Validation contract (read addendum section 3): configure local OpenAI-compatible provider profile, active engagement + scope `172.32.42.10` port 3000, risk_based policy, temporary high rate rule, post Supervisor chat goal `http://172.32.42.10:3000`, auto-approve pending approvals via API polling, wait for completion, independently reproduce findings, write honest report `docs/superpowers/reports/2026-12-17-llm-validation-report.md`.
@@ -62,7 +62,7 @@ Binding design decisions for M2/M3: `docs/superpowers/specs/2026-12-17-pwnix-m2-
 - No M2/M3 commits were made (system git policy was "only commit when explicitly requested"). If the user asks to commit, commit the working tree on a branch (current `main` is at `0b7a16d`).
 - `.commandcode/taste/taste.md` is modified by the harness; do not edit/revert it.
 - `.superpowers/` is gitignored scratch and contains all SDD ledgers, task briefs, reports, review diffs. Do not delete; preserve for audit/continuation.
-- Scripts `scripts/rt-docker.sh`, `scripts/rt-lab.sh`, `scripts/lab-smoke.sh` exist; `scripts/rt-docker.sh` can build/deploy/clean (and was not committed).
+- Scripts `scripts/pwnix-docker.sh`, `scripts/pwnix-lab.sh`, `scripts/lab-smoke.sh` exist; `scripts/pwnix-docker.sh` can build/deploy/clean (and was not committed).
 - Never commit secrets; never write provider/API keys into docs/logs/events.
 
 ## 5. How to continue with superpowers workflow

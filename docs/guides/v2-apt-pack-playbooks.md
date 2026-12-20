@@ -549,7 +549,7 @@ checkout and `PWNIX_LAB_GOAD_LIVE=1` gates `up`/`down` in a dedicated
 added.
 
 QEMU Windows U2 scope is preflight only:
-`scripts/rt-lab-windows.sh validate` checks the `qemu-windows` compose contract
+`scripts/pwnix-lab-windows.sh validate` checks the `qemu-windows` compose contract
 (profile-gated, `network_mode: none`, not on `control`/`dind-net`) and the
 operator-provided `windows.qcow2` + `windows.qcow2.sha256` inside the Docker
 volume (the exact `windows.qcow2` entry is computed and compared; metadata is
@@ -574,7 +574,7 @@ boot/WinRM/domain join/snapshot reset are U3 work.
 | `PWNIX_LAB_GOAD_LIVE` | unset | Gates GOAD `up`/`down` |
 | `PWNIX_LAB_WINDOWS_LIVE` | unset | Gates QEMU Windows `up`/`down` |
 | `PWNIX_KB_PACKS_DIR` | unset | Absolute offline KB pack directory |
-| `PWNIX_HOST_DATA_DIR` | `./data` | Host bind for `rtd`/`rtw` `/data`; contains `rt.db`, `master.key`, artifacts and auth token. Keep private and include in backups (`scripts/rt-backup.sh`) |
+| `PWNIX_HOST_DATA_DIR` | `./data` | Host bind for `rtd`/`rtw` `/data`; contains `rt.db`, `master.key`, artifacts and auth token. Keep private and include in backups (`scripts/pwnix-backup.sh`) |
 
 ## Fail-closed error contract
 
