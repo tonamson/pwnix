@@ -101,12 +101,12 @@ bloodhound:/usr/local/bin/bloodhound-collect -d <domain> -c <Default|All>
            [-dc <hostname>] [--zip]
 certipy:   /opt/venv/bin/certipy find   (find and enum_ca share this fixed invocation) -u user@domain -p password -target <ipv4> -dc-ip <ipv4>
            -json -output /work/out/certipy [-vulnerable]
-           auth: /opt/rt/bin/rt-certipy-auth.py --target <ipv4> --pfx /work/.rt/cert.pfx
+           auth: /opt/rt/bin/pwnix-certipy-auth.py --target <ipv4> --pfx /work/.rt/cert.pfx
                  --cred-file /work/.rt/cred.json --json
-kerbrute:  /opt/rt/bin/rt-kerbrute-run.sh <userenum|passwordspray> --domain <domain> --dc <host|ip>
+kerbrute:  /opt/rt/bin/pwnix-kerbrute-run.sh <userenum|passwordspray> --domain <domain> --dc <host|ip>
            --rate <1-50> --users /work/data/users-small
            [--passwords /work/data/passwords-small]
-winrm:     /opt/rt/bin/rt-winrm-ps.py --host <host|ip> --user {{PWNIX_CRED_USER}}
+winrm:     /opt/rt/bin/pwnix-winrm-ps.py --host <host|ip> --user {{PWNIX_CRED_USER}}
            --password {{PWNIX_CRED_PASSWORD}} --port 5985 --script-b64 <base64 script>
 ```
 
@@ -545,7 +545,7 @@ visibility.
 
 GOAD is external: `PWNIX_LAB_GOAD_DIR` must point at an operator-supplied
 checkout and `PWNIX_LAB_GOAD_LIVE=1` gates `up`/`down` in a dedicated
-`rt-lab-goad` compose project. Nothing is bundled and no compose profile is
+`pwnix-lab-goad` compose project. Nothing is bundled and no compose profile is
 added.
 
 QEMU Windows U2 scope is preflight only:
@@ -570,7 +570,7 @@ boot/WinRM/domain join/snapshot reset are U3 work.
 | `PWNIX_SAMBA_SEED_FIXTURES` | `0` | Seeds lab fixtures; requires `PWNIX_SAMBA_USER_PASSWORD` |
 | `PWNIX_SAMBA_USER_PASSWORD` | unset | Lab-only fixture password (never baked/defaulted) |
 | `PWNIX_SAMBA_ADMIN_PASSWORD` | unset | Lab-only Administrator password; required for live startup |
-| `PWNIX_LAB_GOAD_DIR` | unset | Operator-supplied GOAD checkout for `rt-lab-goad` |
+| `PWNIX_LAB_GOAD_DIR` | unset | Operator-supplied GOAD checkout for `pwnix-lab-goad` |
 | `PWNIX_LAB_GOAD_LIVE` | unset | Gates GOAD `up`/`down` |
 | `PWNIX_LAB_WINDOWS_LIVE` | unset | Gates QEMU Windows `up`/`down` |
 | `PWNIX_KB_PACKS_DIR` | unset | Absolute offline KB pack directory |

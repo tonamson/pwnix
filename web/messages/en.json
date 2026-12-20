@@ -1401,7 +1401,7 @@
     "runnerWine": "Wine runner",
     "runnerQemu": "QEMU runner",
     "imagesTitle": "Image build status",
-    "imagesHint": "Saved build status for the lab images (rt-lab-*). Images with no status are treated as unavailable.",
+    "imagesHint": "Saved build status for the lab images (pwnix-lab-*). Images with no status are treated as unavailable.",
     "imageAvailable": "Built",
     "imageUnavailable": "Unavailable",
     "reason": "Reason",

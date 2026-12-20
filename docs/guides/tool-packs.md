@@ -105,7 +105,7 @@ material. All other shipped CLI manifests are credential-free.
 
 Each shipped CLI manifest's `checksum` is the real SHA-256 of its image
 Dockerfile: APT manifests
-`sha256:3704ba8b6c29cf738bd46753b0d552a5ed902e08f5c0afb42a673bdaf2fdf5a0`;
+`sha256:7e5df405a1e02272f945883565b4092d0a75ffadf2e4302c73bc71ef7565e6b1`;
 Web Phase 2 manifests
 `sha256:5b29b3ea4b269d0248a2133151fd3f4745dfeb65f18c117c77b24a7b0f0d5856`.
 
@@ -331,7 +331,7 @@ stdout parser, and otherwise returns a sanitized snippet.
   -dc-ip <ipv4> -json -output /work/out/certipy [-vulnerable]`. The pinned
   image wrapper rewrites the fixed output prefix to a relative `certipy`
   prefix with cwd `/work/out`, producing `/work/out/certipy_Certipy.json`.
-  `auth` uses the fixed `/opt/rt/bin/rt-certipy-auth.py --target <ipv4> --pfx
+  `auth` uses the fixed `/opt/rt/bin/pwnix-certipy-auth.py --target <ipv4> --pfx
   /work/.rt/cert.pfx --cred-file /work/.rt/cred.json --json` helper.
 - **Collect / artifacts:** find/enum collect only
   `/work/out/certipy_Certipy.json`; auth collects no file. Raw Certipy JSON is
@@ -358,7 +358,7 @@ stdout parser, and otherwise returns a sanitized snippet.
 - **Wordlist invariants:** `userenum` defaults to `users-small` and rejects
   password lists; `passwordspray` requires an explicit `users-small` and
   `passwords-small` list.
-- **Fixed argv:** `/opt/rt/bin/rt-kerbrute-run.sh <action> --domain <domain>
+- **Fixed argv:** `/opt/rt/bin/pwnix-kerbrute-run.sh <action> --domain <domain>
   --dc <dc> --rate <rate> --users /work/data/users-small` plus
   `--passwords /work/data/passwords-small` for passwordspray. The wrapper fixes
   `--threads 1` and derives `--delay` from the rate; the builder never passes
@@ -376,7 +376,7 @@ stdout parser, and otherwise returns a sanitized snippet.
 - **Schema:** required `target` (IPv4 or DNS hostname; IPv6 rejected),
   `credential_ref`, `script` (1–4096 bytes, no NUL) and optional `timeout_s`
   5–120 (default 120; the pinned helper runs at most 120s).
-- **Fixed argv:** `/opt/rt/bin/rt-winrm-ps.py --host <target> --user
+- **Fixed argv:** `/opt/rt/bin/pwnix-winrm-ps.py --host <target> --user
   {{PWNIX_CRED_USER}} --password {{PWNIX_CRED_PASSWORD}} --port 5985 --script-b64
   <base64(script)>`. Password material only; hash/ccache credentials fail
   closed.
@@ -695,7 +695,7 @@ tests and match manifests.
 
 | Image ref | Dockerfile checksum (real SHA-256) | Pinned tools/versions | Build files | Real verification status |
 |---|---|---|---|---|
-| `pwnix-tools-apt:local` | `sha256:3704ba8b6c29cf738bd46753b0d552a5ed902e08f5c0afb42a673bdaf2fdf5a0` | nmap 7.97-r0 (+ `nmap-nselibs=7.97-r0`, eight curated NSE scripts); impacket 0.13.1; NetExec 1.5.1 (from pinned GitHub source tarball + oscrypto/pyNfsClient commits); certipy-ad 5.1.0; bloodhound 1.9.0; kerbrute 1.0.3 (amd64 official binary; arm64 built from pinned source with pinned Go 1.24.13-r0); evil-winrm 4.1 + 17 pinned gems; pywinrm 0.5.0 + requests-ntlm 1.3.0; Python 3.12.16 venv; Ruby 3.4.13-r0 | `apt-build-requirements.txt`, `apt-requirements.txt`, `apt-gems.txt`, `bloodhound-collect.py`, `certipy-wrapper.py`, `rt-winrm-ps.py`, `rt-impacket-smbclient-ls.py`, `rt-kerbrute-run.sh`, `rt-certipy-auth.py` | U2 Task 3 extended the canonical image in place; real-dind `TestAPTToolImagesBuildLive` **PASS** on `linux/arm64` (66.41s, unique temp tag; nmap 7.97, nxc 1.5.1, certipy v5.1.0, kerbrute `Version: dev`, evil-winrm v4.1, pywinrm 0.5.0) including 8 NSE/allowlist/licenses/helper smoke. Certipy 5.1.0 `auth` lacks `-stdout`/`-json`; `rt-certipy-auth.py` uses fixed `-pfx`/optional `-password`/`-dc-ip`/`-no-save`/`-no-hash` and sanitized JSON (plan amendment). U2 Task 7 adds build-time `certipy find -h` checks for `-json`/`-output`/`-target`/`-dc-ip`/`-vulnerable`. |
+| `pwnix-tools-apt:local` | `sha256:7e5df405a1e02272f945883565b4092d0a75ffadf2e4302c73bc71ef7565e6b1` | nmap 7.97-r0 (+ `nmap-nselibs=7.97-r0`, eight curated NSE scripts); impacket 0.13.1; NetExec 1.5.1 (from pinned GitHub source tarball + oscrypto/pyNfsClient commits); certipy-ad 5.1.0; bloodhound 1.9.0; kerbrute 1.0.3 (amd64 official binary; arm64 built from pinned source with pinned Go 1.24.13-r0); evil-winrm 4.1 + 17 pinned gems; pywinrm 0.5.0 + requests-ntlm 1.3.0; Python 3.12.16 venv; Ruby 3.4.13-r0 | `apt-build-requirements.txt`, `apt-requirements.txt`, `apt-gems.txt`, `bloodhound-collect.py`, `certipy-wrapper.py`, `pwnix-winrm-ps.py`, `pwnix-impacket-smbclient-ls.py`, `pwnix-kerbrute-run.sh`, `pwnix-certipy-auth.py` | U2 Task 3 extended the canonical image in place; real-dind `TestAPTToolImagesBuildLive` **PASS** on `linux/arm64` (66.41s, unique temp tag; nmap 7.97, nxc 1.5.1, certipy v5.1.0, kerbrute `Version: dev`, evil-winrm v4.1, pywinrm 0.5.0) including 8 NSE/allowlist/licenses/helper smoke. Certipy 5.1.0 `auth` lacks `-stdout`/`-json`; `pwnix-certipy-auth.py` uses fixed `-pfx`/optional `-password`/`-dc-ip`/`-no-save`/`-no-hash` and sanitized JSON (plan amendment). U2 Task 7 adds build-time `certipy find -h` checks for `-json`/`-output`/`-target`/`-dc-ip`/`-vulnerable`. |
 | `pwnix-tools-web2:local` | `sha256:5b29b3ea4b269d0248a2133151fd3f4745dfeb65f18c117c77b24a7b0f0d5856` | naabu 2.8.0; dalfox 3.3.0; interactsh-client 1.4.1; gobuster 3.8.2; amass 5.1.3; proxify 0.0.16; gitleaks 8.30.1; trufflehog 3.100.2; WhatWeb 0.6.4 (commit `d279d93042d034f3fd29d5a893d44ccc0595d3f8`); nikto 2.6.1 (commit `d201dac320fc5187eac75e723dd07a716196ec5a`); Ruby/Perl pinned Alpine packages; 10 CLI tools (only 4 exposed by manifests) | Dockerfile only (embedded) | Task 7 host-Docker arm64 build + hardened runtime smoke **PASS** (all 10 tools versions/help/offline flags; naabu connect without libpcap); Task 10 real-dind `TestWeb2ToolImageBuildInDind` **PASS** (62.47s, rebuilt/reused with anonymous `/work` volume; `/work/out` ownership and gitleaks/nikto output writes verified). |
 | `pwnix-oast:local` | `sha256:5a626fcf21484743b8d25fa32ba2d2862db89b7dc56c75cb80eb219668344b86` | interactsh-server 1.4.1 (MIT) | Dockerfile only (embedded) | Task 7 host-Docker arm64 build (`pwnix-oast:verify`) + hardened runtime smoke **PASS** (`-version` 1.4.1, help exit 0, default run prints help and exits, uid 65532, read-only rootfs). Guarded real-dind `TestOASTImageBuildInDind` was not enabled/run (`PWNIX_DIND_IMAGE_BUILD` unset). |
 | `pwnix-data:local` | `sha256:d78c67ea683e328d80972728c2ab8489983637bd013d1e0f86ac1c5f20589038` | SecLists + PayloadsAllTheThings pinned commits above; 57 dataset files | `payloads-index.py` | Task 8 real-dind build + hardened smoke **PASS** (initial ~207.5s; cached 0.79s): uid 65532, read-only rootfs, manifest, 57 files, `payloads.sha256`, licenses; `ReadDataFile` staged all 6 datasets matching catalog SHA-256. |
@@ -837,7 +837,7 @@ PWNIX_M6_APT_SMOKE=1 PWNIX_M6_LAB_SMOKE=1 scripts/m6-lab-smoke.sh
 
 With `PWNIX_M6_LAB_SMOKE=1` it runs `TestL3GatewayLabSmoke` from `gotool-dind`,
 checks that the rtnet admin token is not leaked in output, inspects dind for
-leftover `rtnet`/`rt-tool-*/rt-lab-target-*` containers and `rt-l3-lab-smoke-*`
+leftover `rtnet`/`rt-tool-*/pwnix-lab-target-*` containers and `rt-l3-lab-smoke-*`
 networks, reports `BLOCKED` (exit 2) rather than passing when routing is
 unavailable, and never attacks external hosts. Only the raw L3 probe plus
 cleanup is live-covered; engine gateway approval flow, DNS cap, rtguard proxy,

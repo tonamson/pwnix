@@ -28,7 +28,7 @@ dind engine (inside Docker-in-Docker)
   `FROM alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f`
   with pinned `nftables=1.1.3-r0` and `ca-certificates` (not version-pinned;
   Alpine resolves it at build) and `COPY rtnet /usr/local/bin/pwnixnet`. The
-  binary is built by `docker/pwnixw.Dockerfile` into `/opt/rt-assets/pwnixnet`.
+  binary is built by `docker/pwnixw.Dockerfile` into `/opt/pwnix-assets/pwnixnet`.
   `docker/pwnixnet.Dockerfile` must stay byte-equal to the embedded template in
   `internal/sandbox/netguard.go` (sync test).
 - **Lazy provisioning**: `cmd/pwnixw` wires the admin client/token but never
@@ -36,7 +36,7 @@ dind engine (inside Docker-in-Docker)
   builds it). `Manager.EnsureNet(ctx, adminToken)` is called on the first
   gateway invocation (before approval/container): it resolves the dind host
   IP, ensures the egress network, builds/ensures `rtnet:local` from the
-  embedded Dockerfile + `/opt/rt-assets/pwnixnet` asset (mode 0755), starts a
+  embedded Dockerfile + `/opt/pwnix-assets/pwnixnet` asset (mode 0755), starts a
   container named `rtnet` on `rt-egress` with:
   - `CapAdd:["NET_ADMIN"]`, `CapDrop:["ALL"]`,
     `no-new-privileges`, `Sysctls{"net.ipv4.ip_forward":"1"}`,
@@ -437,7 +437,7 @@ renumber existing migrations.
   that pinned Alpine 3.22 base); `ca-certificates` is installed without an
   explicit version pin (follows the Alpine repository for that base).
 - The image is intentionally runtime-only (no Go build stage); the binary is
-  supplied as `/opt/rt-assets/pwnixnet` from `rtw`'s image build and copied into
+  supplied as `/opt/pwnix-assets/pwnixnet` from `rtw`'s image build and copied into
   the dind build context.
 - Verified behavior: Task 3/11 real-dind work built/starts `rtnet`, passed
   bearer `/admin/health`, accepted a policy push through the fail-closed
@@ -484,7 +484,7 @@ renumber existing migrations.
   === RUN   TestL3GatewayLabSmoke
       executor_l3_test.go:2241: L3 gateway capability unavailable: allowed flow to 172.29.0.10:3000 failed via rtnet (exit=1 stdout="" stderr="wget: can't connect to remote host (172.29.0.10): Network unreachable\n"); endpoint gateway routing/nftables not supported by this dind
   --- FAIL: TestL3GatewayLabSmoke (2.08s)
-  [m6-lab-smoke] cleanup verified: no rt-tool-/rt-lab-target- containers remain in dind
+  [m6-lab-smoke] cleanup verified: no rt-tool-/pwnix-lab-target- containers remain in dind
   [m6-lab-smoke] BLOCKED: this dind cannot route L3-gateway traffic (known Task 3 limitation).
   EXIT=2
   ```
@@ -519,7 +519,7 @@ verified.
 
 | Symptom | Cause / checks / action |
 |---|---|
-| `l3_gateway_unavailable` event or denied before approval | A disabled toggle (`l3_gateway_enabled` false) denies before approval/container creation with `ErrDenied` (or `ErrApprovalInvalid` when an approval ID was supplied) and emits **no** `l3_gateway_unavailable` event. The `l3_gateway_unavailable` event is emitted only when `NetGuard`/`NetAudit`/`AuditStore` are not configured; `EnsureNet` failed (rtnet image build failure, `/opt/rt-assets/pwnixnet` missing in rtw image, admin port/token conflict, `/admin/health` timeout); or `EnsureL3Network` failed (rtnet container not running, L3 subnet range exhausted, network name/labels conflict, collision-scan inspect error). Check `cmd/pwnixw` wiring (single `rtnet.AdminClient`, generated token, manager runner), dind logs/network list, and manager admin URL/port. |
+| `l3_gateway_unavailable` event or denied before approval | A disabled toggle (`l3_gateway_enabled` false) denies before approval/container creation with `ErrDenied` (or `ErrApprovalInvalid` when an approval ID was supplied) and emits **no** `l3_gateway_unavailable` event. The `l3_gateway_unavailable` event is emitted only when `NetGuard`/`NetAudit`/`AuditStore` are not configured; `EnsureNet` failed (rtnet image build failure, `/opt/pwnix-assets/pwnixnet` missing in rtw image, admin port/token conflict, `/admin/health` timeout); or `EnsureL3Network` failed (rtnet container not running, L3 subnet range exhausted, network name/labels conflict, collision-scan inspect error). Check `cmd/pwnixw` wiring (single `rtnet.AdminClient`, generated token, manager runner), dind logs/network list, and manager admin URL/port. |
 | `l3_gateway_policy_failed` | Emitted only when the full-snapshot push (`pushL3Snapshot`) fails after compilation: listing L3 networks/conflicting network info failed, another active L3 engagement's stored compiled policy is missing/corrupt/disabled/fingerprint-mismatched, snapshot validation failed, rtnet `PushPolicy`/nft apply failed, or post-push persistence/invalidation failed. Compile-time policy denials (invalid/empty ports or target, insufficient scope rules, exclude fail-closed, no allow rules, >64 allow/DNS rules, invalid L3 caps) fail earlier in `compileGatewayPlan` with `ErrScopeDenied`/`ErrDenied` and emit no `l3_gateway_policy_failed` event. Inspect the bounded event reason; verify stored policies and engagement L3 fields were not changed since another engagement's last successful run. |
 | `l3_audit_read_failed` | Cursor read, `/admin/audit` read or transactional cursor commit failed. Invocation is failed with artifacts retained and approval consumed; check admin URL/token/connectivity and `rtnet_audit_cursors`; request a new approval to retry. Do not expect silent audit drop. |
 | DNS REFUSED/SERVFAIL or DNS rate-limited | QNAME not in `DNSAllow`, resolved IP outside allow CIDRs/blocked as dangerous, source not in segment CIDR (when no unique engagement mapping exists), no policy snapshot, or DNS token bucket exhausted (default 60/min burst 10). Verify domain/wildcard scope rules + explicit ports and rebuild via a new invocation. |

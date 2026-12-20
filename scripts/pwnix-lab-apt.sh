@@ -2,7 +2,7 @@
 # Operator helper for the isolated hybrid APT lab (compose profile "lab-apt":
 # Samba AD DC + Alpine member on lab-apt-net). Never uses a global
 # `docker compose down`: only the lab-apt services are stopped/removed and the
-# lab-apt network is cleaned up best-effort. The named rt-lab-vm-images volume
+# lab-apt network is cleaned up best-effort. The named pwnix-lab-vm-images volume
 # and the rest of the stack (including dind/rtd/rtw) are never touched.
 set -euo pipefail
 
@@ -49,25 +49,25 @@ USAGE
 
 require_seed_env() {
   if [ -z "${PWNIX_SAMBA_ADMIN_PASSWORD:-${RT_SAMBA_ADMIN_PASSWORD:-}}" ]; then
-    echo "[rt-lab-apt] PWNIX_SAMBA_ADMIN_PASSWORD is required (no baked-in default)" >&2
+    echo "[pwnix-lab-apt] PWNIX_SAMBA_ADMIN_PASSWORD is required (no baked-in default)" >&2
     exit 2
   fi
   if [ "${PWNIX_SAMBA_SEED_FIXTURES:-${RT_SAMBA_SEED_FIXTURES:-0}}" != "1" ]; then
     return 0
   fi
   if [ -z "${PWNIX_SAMBA_USER_PASSWORD:-${RT_SAMBA_USER_PASSWORD:-}}" ]; then
-    echo "[rt-lab-apt] PWNIX_SAMBA_SEED_FIXTURES=1 requires PWNIX_SAMBA_USER_PASSWORD" >&2
+    echo "[pwnix-lab-apt] PWNIX_SAMBA_SEED_FIXTURES=1 requires PWNIX_SAMBA_USER_PASSWORD" >&2
     exit 2
   fi
 }
 
 need_docker() {
   if ! command -v docker >/dev/null 2>&1; then
-    echo "[rt-lab-apt] docker not found on PATH" >&2
+    echo "[pwnix-lab-apt] docker not found on PATH" >&2
     exit 1
   fi
   if ! docker info >/dev/null 2>&1; then
-    echo "[rt-lab-apt] Docker daemon is not running (start Docker Desktop / dockerd)" >&2
+    echo "[pwnix-lab-apt] Docker daemon is not running (start Docker Desktop / dockerd)" >&2
     exit 1
   fi
 }
@@ -79,18 +79,18 @@ compose() {
 cmd_up() {
   need_docker
   require_seed_env
-  echo "[rt-lab-apt] starting lab-apt services (samba-ad, member) on ${LAB_APT_IP}..."
+  echo "[pwnix-lab-apt] starting lab-apt services (samba-ad, member) on ${LAB_APT_IP}..."
   compose up -d --wait "$LAB_APT_SERVICE" "$MEMBER_SERVICE"
-  echo "[rt-lab-apt] lab-apt is up (samba-ad=${LAB_APT_IP})"
+  echo "[pwnix-lab-apt] lab-apt is up (samba-ad=${LAB_APT_IP})"
 }
 
 cmd_down() {
   need_docker
-  echo "[rt-lab-apt] stopping lab-apt services only..."
+  echo "[pwnix-lab-apt] stopping lab-apt services only..."
   compose stop "$LAB_APT_SERVICE" "$MEMBER_SERVICE" >/dev/null 2>&1 || true
   compose rm -f "$LAB_APT_SERVICE" "$MEMBER_SERVICE" >/dev/null 2>&1 || true
   docker network rm "${COMPOSE_PROJECT_NAME}_lab-apt-net" >/dev/null 2>&1 || true
-  echo "[rt-lab-apt] lab-apt stopped (no global compose down; volumes untouched)"
+  echo "[pwnix-lab-apt] lab-apt stopped (no global compose down; volumes untouched)"
 }
 
 cmd_status() {
@@ -111,7 +111,7 @@ case "$command" in
   status|lab-status) cmd_status ;;
   help|-h|--help) usage ;;
   *)
-    echo "[rt-lab-apt] unknown command: $command" >&2
+    echo "[pwnix-lab-apt] unknown command: $command" >&2
     usage >&2
     exit 2
     ;;

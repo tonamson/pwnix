@@ -51,7 +51,7 @@ Task 8 forced-rebuilt the tools/sliver images after the final fix commit):
 
 | Image | Contents / labels | Local dind image ID / size | Live verification |
 |---|---|---|---|
-| `pwnix-lab-tools:local` | Atomic Red Team pinned commit `a0e3f9bc69fed2fd711bd1f1aa87a40c33482fe6`; Metasploit Framework `6.5.15` (204 runtime gems from pinned `Gemfile.lock`; internal-only); wrappers `/usr/local/bin/rt-atomic`, `/usr/local/bin/rt-msf`; no Responder/hashcat | `sha256:511c95c0cf2f295372f37d87d48f9cafa58e8424a9895d7d225cffb333f627c5` (`1,179,965,233` bytes) | Task 8 live forced rebuild + hardened smoke PASS 147.38s (version/help/license/atomic-discovery/rejection, `rt-responder` absent, Python loopback/metadata rejections under uid 65532) |
+| `pwnix-lab-tools:local` | Atomic Red Team pinned commit `a0e3f9bc69fed2fd711bd1f1aa87a40c33482fe6`; Metasploit Framework `6.5.15` (204 runtime gems from pinned `Gemfile.lock`; internal-only); wrappers `/usr/local/bin/pwnix-atomic`, `/usr/local/bin/pwnix-msf`; no Responder/hashcat | `sha256:511c95c0cf2f295372f37d87d48f9cafa58e8424a9895d7d225cffb333f627c5` (`1,179,965,233` bytes) | Task 8 live forced rebuild + hardened smoke PASS 147.38s (version/help/license/atomic-discovery/rejection, `rt-responder` absent, Python loopback/metadata rejections under uid 65532) |
 | `pwnix-lab-sliver:local` | Sliver `1.6.0` (GPL-3.0 internal-only); `/usr/local/bin/sliver-server`; passwd home `/tmp`, `ENV HOME=/tmp` | `sha256:7e75a115f8290936faf926f93f92426fb606acd84edaadb3f12ba1d723c93ef8` (`370,419,230` bytes) | Task 8 live rebuild + hardened daemon smoke PASS (`sliver-server daemon` stayed alive ~20.76s beyond first-run extraction under uid 65532, read-only rootfs, tmpfs `/tmp` 768m, `/work` 256m, cap-drop ALL, 1GiB memory) |
 | `pwnix-lab-pivot:local` | chisel `1.10.1` (MIT); ligolo-ng `0.9.3` proxy/agent (GPL-3.0 internal-only); no TUN/privileged baseline | `sha256:e92cafe09b59614fb75d71e745f8d099f1819cb97fe6518b53d411a34e8aa439` (`64,934,191` bytes) | Task 8 live rebuild/version smoke PASS |
 
@@ -219,7 +219,7 @@ Descriptor names, action names, version, license and unavailable reason are
 validated on startup (`ValidateDescriptors`, panics on invalid built-ins).
 
 Service resource naming is deterministic per engagement/service/ID
-(`rt-lab-<engagement>-<service>-<id>-net` or `-seg0`/`-seg1`/`-l2`, plus a
+(`pwnix-lab-<engagement>-<service>-<id>-net` or `-seg0`/`-seg1`/`-l2`, plus a
 `-work` volume), labelled for orphan reconcile; service containers use hardened
 settings (uid `65532:65532`, read-only rootfs, `labrunner.DefaultTmpfs()`
 tmpfs `/tmp` `rw,noexec,nosuid,nodev,size=768m` + `/work`
@@ -362,8 +362,8 @@ Both shipped manifests require global lab profile + engagement
 against engagement allow/exclude rules (exclude wins; loopback, link-local,
 metadata, unspecified and shell/control chars rejected) before approval,
 `lab_only:true`, image allowlist + skip metadata, runner/image availability,
-hardened internal lab network (`rt-lab-ephem-iso-<engagement>` or
-`rt-lab-ephem-win-<engagement>`, internal bridge, masquerade false, gateway
+hardened internal lab network (`pwnix-lab-ephem-iso-<engagement>` or
+`pwnix-lab-ephem-win-<engagement>`, internal bridge, masquerade false, gateway
 mode none, no host ports/mounts/socket/privileged), size/temp caps and strict
 parser/redaction. No arbitrary flags/modules/options; strict secret-like arg
 rejection; credentialed Phase 3 actions fail closed because no credential
@@ -371,8 +371,8 @@ resolver is wired in M7 baseline (`ErrCredentialResolverUnavailable`).
 
 | Manifest | License / version | Image / profile / network | Approval / risk | Exact schema / allowlist | Parser & output |
 |---|---|---|---|---|---|
-| `metasploit_run` | BSD-3-Clause; Metasploit Framework 6.5.15 internal-only | `pwnix-lab-tools:local`; `lab-isolated`; `lab_isolated` | `exploit` / high; roles `exploit`; timeout ≤300s; max output 256 KiB | required `module_id` enum (5 curated auxiliary scanners: `auxiliary/scanner/http/http_version`, `auxiliary/scanner/smb/smb_version`, `auxiliary/scanner/ssh/ssh_version`, `auxiliary/scanner/ftp/ftp_version`, `auxiliary/scanner/portscan/tcp`), required `target` (1..255 validated host/URL), optional `options` strict subset `PORTS`/`RPORT`/`SSL`/`THREADS` 1..16/`TIMEOUT` 1..60/`VERBOSE`, `timeout_s` 1..300 | Fixed wrapper `/usr/local/bin/rt-msf` generates a resource script (no shell/payload/listener/post-ex), runs msfconsole, emits JSON; `metasploit-json` parser (bounded 4 MiB, redacts tickets/hashes/passwords/keys) |
-| `atomic_run` | MIT; Atomic Red Team pinned commit `a0e3f9bc69fed2fd711bd1f1aa87a40c33482fe6` | `linux`: `pwnix-lab-tools:local`, `lab-isolated`, `lab_isolated`; `windows_wine`: resolves `pwnix-lab-wine:local`, `lab-windows`, `lab_windows` (skipped → fail closed) | `exploit` / high; roles `exploit`; timeout ≤300s; max output 256 KiB | required `technique_id` enum (`T1016`,`T1033`,`T1049`,`T1057`,`T1082`,`T1083` pinned atomic test GUIDs), required `target_profile` enum (`linux`,`windows_wine`), optional `timeout_s` 1..300 | Fixed wrapper `/usr/local/bin/rt-atomic` runs only pinned test GUID YAML executor command; `atomic-json` parser |
+| `metasploit_run` | BSD-3-Clause; Metasploit Framework 6.5.15 internal-only | `pwnix-lab-tools:local`; `lab-isolated`; `lab_isolated` | `exploit` / high; roles `exploit`; timeout ≤300s; max output 256 KiB | required `module_id` enum (5 curated auxiliary scanners: `auxiliary/scanner/http/http_version`, `auxiliary/scanner/smb/smb_version`, `auxiliary/scanner/ssh/ssh_version`, `auxiliary/scanner/ftp/ftp_version`, `auxiliary/scanner/portscan/tcp`), required `target` (1..255 validated host/URL), optional `options` strict subset `PORTS`/`RPORT`/`SSL`/`THREADS` 1..16/`TIMEOUT` 1..60/`VERBOSE`, `timeout_s` 1..300 | Fixed wrapper `/usr/local/bin/pwnix-msf` generates a resource script (no shell/payload/listener/post-ex), runs msfconsole, emits JSON; `metasploit-json` parser (bounded 4 MiB, redacts tickets/hashes/passwords/keys) |
+| `atomic_run` | MIT; Atomic Red Team pinned commit `a0e3f9bc69fed2fd711bd1f1aa87a40c33482fe6` | `linux`: `pwnix-lab-tools:local`, `lab-isolated`, `lab_isolated`; `windows_wine`: resolves `pwnix-lab-wine:local`, `lab-windows`, `lab_windows` (skipped → fail closed) | `exploit` / high; roles `exploit`; timeout ≤300s; max output 256 KiB | required `technique_id` enum (`T1016`,`T1033`,`T1049`,`T1057`,`T1082`,`T1083` pinned atomic test GUIDs), required `target_profile` enum (`linux`,`windows_wine`), optional `timeout_s` 1..300 | Fixed wrapper `/usr/local/bin/pwnix-atomic` runs only pinned test GUID YAML executor command; `atomic-json` parser |
 
 Skipped ephemeral manifests: `hashcat_crack` (MIT, no verified pinned
 CPU-only build), `rubeus_action` (BSD-3-Clause, Rubeus 1.6.4 source-only/no
@@ -571,7 +571,7 @@ names:
   images (still skipped until verified); Responder/chisel/ligolo descriptors
   extend with U3 capability policy (`NET_RAW`/`NET_ADMIN` lab-only) and cleanup
   orchestrator attestation. Canonical image names `pwnix-cloud-tools:local`,
-  `pwnix-cloud-scoutsuite:local` (kept separate/optional), and `rt-lab-*` are
+  `pwnix-cloud-scoutsuite:local` (kept separate/optional), and `pwnix-lab-*` are
   preserved and never duplicated. U3 adaptation tests must keep existing M7
   security tests green, validate M7 manifests with U3
   `ActionPolicyForManifest`/`credential_ref`, deny stale table reads, and

@@ -24,7 +24,7 @@ cd "$ROOT"
 export COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME:-pwnix}"
 LAB_APT_IP="${PWNIX_LAB_APT_IP:-${RT_LAB_APT_IP:-172.33.10.10}}"
 SAMBA_SERVICES=(samba-ad member)
-TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/rt-lab-apt-validate.XXXXXX")"
+TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/pwnix-lab-apt-validate.XXXXXX")"
 FAILS=0
 BLOCKING_SKIPS=0
 CLEANUP_LAB=0
