@@ -67,9 +67,9 @@ func TestResourceLimitsAndAllowlists(t *testing.T) {
 	}
 
 	require.Error(t, ValidateNetworkAttachment(NetworkAttachment{Name: "control", Profile: NetworkProfileIsolated, Internal: true}))
-	require.Error(t, ValidateNetworkAttachment(NetworkAttachment{Name: "rt-lab-x", Profile: NetworkProfileIsolated, Internal: false}))
-	require.Error(t, ValidateNetworkAttachment(NetworkAttachment{Name: "rt-lab-x", Profile: "host", Internal: true}))
-	require.NoError(t, ValidateNetworkAttachment(NetworkAttachment{Name: "rt-lab-x", Profile: NetworkProfileIsolatedL2, Internal: true}))
+	require.Error(t, ValidateNetworkAttachment(NetworkAttachment{Name: "pwnix-lab-x", Profile: NetworkProfileIsolated, Internal: false}))
+	require.Error(t, ValidateNetworkAttachment(NetworkAttachment{Name: "pwnix-lab-x", Profile: "host", Internal: true}))
+	require.NoError(t, ValidateNetworkAttachment(NetworkAttachment{Name: "pwnix-lab-x", Profile: NetworkProfileIsolatedL2, Internal: true}))
 }
 
 func TestImageRefValidation(t *testing.T) {
@@ -99,9 +99,9 @@ func TestQEMUAdapterNotConfigured(t *testing.T) {
 	}{
 		{"ensure_image", func() error { _, err := q.EnsureImage(ctx, "pwnix-lab-qemu:local"); return err }()},
 		{"network_ensure", func() error { _, err := q.NetworkEnsure(ctx, NetworkSpec{}); return err }()},
-		{"network_remove", q.NetworkRemove(ctx, "rt-lab-x")},
+		{"network_remove", q.NetworkRemove(ctx, "pwnix-lab-x")},
 		{"volume_ensure", func() error { _, err := q.VolumeEnsure(ctx, VolumeSpec{}); return err }()},
-		{"volume_remove", q.VolumeRemove(ctx, "rt-lab-x")},
+		{"volume_remove", q.VolumeRemove(ctx, "pwnix-lab-x")},
 		{"create_container", func() error { _, err := q.CreateContainer(ctx, ContainerSpec{}); return err }()},
 		{"start_container", q.StartContainer(ctx, "c")},
 		{"stop_container", q.StopContainer(ctx, "c", time.Second)},
@@ -167,20 +167,20 @@ func TestWineRunnerAvailabilityAndHardening(t *testing.T) {
 	// Wrong image and non-isolated network are rejected.
 	_, err = wineDefault.CreateContainer(ctx, ContainerSpec{
 		EngagementID: "eng1", ServiceName: "rubeus", Image: "pwnix-lab-sliver:local",
-		Networks:       []NetworkAttachment{{Name: "rt-lab-eng1-win-net", Profile: NetworkProfileIsolated, Internal: true}},
+		Networks:       []NetworkAttachment{{Name: "pwnix-lab-eng1-win-net", Profile: NetworkProfileIsolated, Internal: true}},
 		ReadOnlyRootfs: true,
 	})
 	require.Error(t, err)
 	require.True(t, IsRunnerUnavailable(err))
 	_, err = wineDefault.CreateContainer(ctx, ContainerSpec{
 		EngagementID: "eng1", ServiceName: "rubeus", Image: WineImageRef,
-		Networks:       []NetworkAttachment{{Name: "rt-lab-eng1-win-l2", Profile: NetworkProfileIsolatedL2, Internal: true}},
+		Networks:       []NetworkAttachment{{Name: "pwnix-lab-eng1-win-l2", Profile: NetworkProfileIsolatedL2, Internal: true}},
 		ReadOnlyRootfs: true,
 	})
 	require.Error(t, err)
 	_, err = wineDefault.CreateContainer(ctx, ContainerSpec{
 		EngagementID: "eng1", ServiceName: "rubeus", Image: WineImageRef,
-		Networks:       []NetworkAttachment{{Name: "rt-lab-eng1-win-net", Profile: NetworkProfileIsolated, Internal: false}},
+		Networks:       []NetworkAttachment{{Name: "pwnix-lab-eng1-win-net", Profile: NetworkProfileIsolated, Internal: false}},
 		ReadOnlyRootfs: true,
 	})
 	require.Error(t, err)
@@ -188,7 +188,7 @@ func TestWineRunnerAvailabilityAndHardening(t *testing.T) {
 	cid, err := wineDefault.CreateContainer(ctx, ContainerSpec{
 		EngagementID: "eng1", ServiceName: "rubeus", Image: WineImageRef,
 		Cmd:            []string{"/usr/local/bin/rt-rubeus"},
-		Networks:       []NetworkAttachment{{Name: "rt-lab-eng1-win-net", Profile: NetworkProfileIsolated, Internal: true}},
+		Networks:       []NetworkAttachment{{Name: "pwnix-lab-eng1-win-net", Profile: NetworkProfileIsolated, Internal: true}},
 		ReadOnlyRootfs: true,
 	})
 	require.NoError(t, err)
@@ -198,7 +198,7 @@ func TestWineRunnerAvailabilityAndHardening(t *testing.T) {
 	require.Equal(t, SandboxUser, body["User"])
 	hc := bodyMap(t, body["HostConfig"])
 	require.Equal(t, true, hc["ReadonlyRootfs"])
-	require.Equal(t, "rt-lab-eng1-win-net", hc["NetworkMode"])
+	require.Equal(t, "pwnix-lab-eng1-win-net", hc["NetworkMode"])
 	require.NotContains(t, hc, "CapAdd")
 	require.Equal(t, []string{"ALL"}, stringSlice(hc["CapDrop"]))
 	labels := bodyMap(t, body["Labels"])
@@ -245,7 +245,7 @@ func TestWineRunnerRunEphemeralEnforcesImageNetworkAndOverride(t *testing.T) {
 	wine, err := NewWineRunner(client, nil, "")
 	require.NoError(t, err)
 	_, err = wine.NetworkEnsure(ctx, NetworkSpec{
-		Name: "rt-lab-eng1-win-net", EngagementID: "eng1", Profile: NetworkProfileIsolated,
+		Name: "pwnix-lab-eng1-win-net", EngagementID: "eng1", Profile: NetworkProfileIsolated,
 	})
 	require.NoError(t, err)
 
@@ -253,7 +253,7 @@ func TestWineRunnerRunEphemeralEnforcesImageNetworkAndOverride(t *testing.T) {
 	createsBefore := len(engine.containerCreates)
 	_, err = wine.RunEphemeral(ctx, EphemeralSpec{
 		EngagementID: "eng1", ServiceName: "rubeus", Image: "pwnix-lab-sliver:local",
-		Cmd: []string{"/usr/local/bin/rt-rubeus"}, NetworkName: "rt-lab-eng1-win-net",
+		Cmd: []string{"/usr/local/bin/rt-rubeus"}, NetworkName: "pwnix-lab-eng1-win-net",
 	})
 	require.Error(t, err)
 	require.True(t, IsRunnerUnavailable(err))
@@ -262,16 +262,16 @@ func TestWineRunnerRunEphemeralEnforcesImageNetworkAndOverride(t *testing.T) {
 	// Missing/non-internal network is rejected.
 	_, err = wine.RunEphemeral(ctx, EphemeralSpec{
 		EngagementID: "eng1", ServiceName: "rubeus", Image: WineImageRef,
-		Cmd: []string{"/usr/local/bin/rt-rubeus"}, NetworkName: "rt-lab-eng1-missing-net",
+		Cmd: []string{"/usr/local/bin/rt-rubeus"}, NetworkName: "pwnix-lab-eng1-missing-net",
 	})
 	require.Error(t, err)
-	engine.networks["rt-lab-eng1-public-net"] = &fakeLabNetwork{
-		ID: "net-public", Name: "rt-lab-eng1-public-net", Internal: false,
+	engine.networks["pwnix-lab-eng1-public-net"] = &fakeLabNetwork{
+		ID: "net-public", Name: "pwnix-lab-eng1-public-net", Internal: false,
 		Labels: map[string]string{labelEngagement: "eng1", labelProfile: NetworkProfileIsolated},
 	}
 	_, err = wine.RunEphemeral(ctx, EphemeralSpec{
 		EngagementID: "eng1", ServiceName: "rubeus", Image: WineImageRef,
-		Cmd: []string{"/usr/local/bin/rt-rubeus"}, NetworkName: "rt-lab-eng1-public-net",
+		Cmd: []string{"/usr/local/bin/rt-rubeus"}, NetworkName: "pwnix-lab-eng1-public-net",
 	})
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "internal")
@@ -285,7 +285,7 @@ func TestWineRunnerRunEphemeralEnforcesImageNetworkAndOverride(t *testing.T) {
 	engine.nextLogs = "wine ok\n"
 	res, err := wine.RunEphemeral(ctx, EphemeralSpec{
 		EngagementID: "eng1", RunID: "run-win", ServiceName: "rubeus", Image: WineImageRef,
-		Cmd: []string{"/usr/local/bin/rt-rubeus"}, NetworkName: "rt-lab-eng1-win-net",
+		Cmd: []string{"/usr/local/bin/rt-rubeus"}, NetworkName: "pwnix-lab-eng1-win-net",
 		Timeout: 5 * time.Second, CollectFiles: []string{"/work/out/out.json"},
 	})
 	require.NoError(t, err)
@@ -297,7 +297,7 @@ func TestWineRunnerRunEphemeralEnforcesImageNetworkAndOverride(t *testing.T) {
 	body := engine.containerCreates[len(engine.containerCreates)-1]
 	require.Equal(t, WineImageRef, body["Image"])
 	hc := bodyMap(t, body["HostConfig"])
-	require.Equal(t, "rt-lab-eng1-win-net", hc["NetworkMode"])
+	require.Equal(t, "pwnix-lab-eng1-win-net", hc["NetworkMode"])
 	require.Equal(t, true, hc["ReadonlyRootfs"])
 	require.Equal(t, SandboxUser, body["User"])
 
@@ -309,13 +309,13 @@ func TestWineRunnerRunEphemeralEnforcesImageNetworkAndOverride(t *testing.T) {
 	require.NoError(t, err)
 	_, err = overrideWine.RunEphemeral(ctx, EphemeralSpec{
 		EngagementID: "eng1", ServiceName: "rubeus", Image: WineImageRef,
-		Cmd: []string{"/usr/local/bin/rt-rubeus"}, NetworkName: "rt-lab-eng1-win-net",
+		Cmd: []string{"/usr/local/bin/rt-rubeus"}, NetworkName: "pwnix-lab-eng1-win-net",
 	})
 	require.Error(t, err)
 	require.True(t, IsRunnerUnavailable(err))
 	res, err = overrideWine.RunEphemeral(ctx, EphemeralSpec{
 		EngagementID: "eng1", ServiceName: "rubeus", Image: overrideRef,
-		Cmd: []string{"/usr/local/bin/rt-rubeus"}, NetworkName: "rt-lab-eng1-win-net",
+		Cmd: []string{"/usr/local/bin/rt-rubeus"}, NetworkName: "pwnix-lab-eng1-win-net",
 		Timeout: 5 * time.Second,
 	})
 	require.NoError(t, err)

@@ -43,7 +43,7 @@ func TestLoadUsesEnvAndDefaults(t *testing.T) {
 	require.Equal(t, "info", cfg.LogLevel)
 	require.Equal(t, "w-test", cfg.WorkerID)
 	require.Equal(t, "tcp://dind:2375", cfg.DockerHost)
-	require.Equal(t, "/opt/rt-assets", cfg.AssetsDir)
+	require.Equal(t, "/opt/pwnix-assets", cfg.AssetsDir)
 	require.Equal(t, 300*time.Second, cfg.CVEWatchTickInterval)
 	require.Equal(t, 60*time.Second, cfg.CuratorTickInterval)
 	require.Empty(t, cfg.KBPacksDir)

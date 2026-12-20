@@ -247,7 +247,7 @@ type PacuAction struct {
 func pacuAction(action, module string, mutating bool) PacuAction {
 	return PacuAction{
 		Action:   action,
-		Argv:     []string{"--module", module, "--session", "rt-cloud"},
+		Argv:     []string{"--module", module, "--session", "pwnix-cloud"},
 		Mutating: mutating,
 	}
 }

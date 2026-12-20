@@ -61,7 +61,7 @@ func TestDindRuntimeEnsureLabNetworkCreatesAndVerifiesInternalNetwork(t *testing
 
 	name, err := rt.EnsureLabNetwork(context.Background(), "eng-1", "lab-1")
 	require.NoError(t, err)
-	require.True(t, strings.HasPrefix(name, "rt-labnet-eng-1-lab-1-"))
+	require.True(t, strings.HasPrefix(name, "pwnix-labnet-eng-1-lab-1-"))
 	require.Equal(t, 1, creates)
 	require.Equal(t, name, createName)
 	require.Equal(t, true, createReq["Internal"])

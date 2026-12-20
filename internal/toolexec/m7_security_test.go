@@ -312,7 +312,7 @@ func TestSecurityM7CloudEnumOnlyDeclaredHostAllowlist(t *testing.T) {
 	require.Len(t, specs, 1)
 	declared := cloudtools.ResearchCloudStorageHosts()
 	require.Equal(t, declared, specs[0].ProxyHosts)
-	require.Equal(t, []string{"/run/rt-cloud/proxy-url"}, cloudSecretPaths(specs[0].SecretFiles))
+	require.Equal(t, []string{"/run/pwnix-cloud/proxy-url"}, cloudSecretPaths(specs[0].SecretFiles))
 
 	snapshots := ch.guard.getSnapshots()
 	require.NotEmpty(t, snapshots)

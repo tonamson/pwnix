@@ -671,7 +671,7 @@ func TestContainerPutFileArchiveHeadersAndValidation(t *testing.T) {
 		data     []byte
 		mode     int64
 	}{
-		{"credential mode 0400", "credentials", []byte("[rt-cloud]\naws_access_key_id = AKIA1234567890123456\n"), 0o400},
+		{"credential mode 0400", "credentials", []byte("[pwnix-cloud]\naws_access_key_id = AKIA1234567890123456\n"), 0o400},
 		{"data mode 0444", "data.json", []byte(`{"ok":true}`), 0o444},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -790,7 +790,7 @@ func TestContainerPutFileArchiveHeadersAndValidation(t *testing.T) {
 	})
 
 	t.Run("tmpfs destinations rejected before PUT", func(t *testing.T) {
-		for _, dest := range []string{"/tmp", "/tmp/sub", "/run", "/run/rt-cloud"} {
+		for _, dest := range []string{"/tmp", "/tmp/sub", "/run", "/run/pwnix-cloud"} {
 			t.Run(dest, func(t *testing.T) {
 				c, rec := setupClient(t, func(w http.ResponseWriter, r *http.Request) {
 					switch {

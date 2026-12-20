@@ -99,7 +99,7 @@ func (d *m7E2EDind) handle(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("OK"))
 	case strings.HasPrefix(path, "/images/") && strings.HasSuffix(path, "/json") && method == http.MethodGet:
-		d.writeJSON(w, http.StatusOK, map[string]any{"Id": "sha256:rt-cloud-e2e-image"})
+		d.writeJSON(w, http.StatusOK, map[string]any{"Id": "sha256:pwnix-cloud-e2e-image"})
 	case strings.HasPrefix(path, "/networks/") && strings.HasSuffix(path, "/connect") && method == http.MethodPost:
 		d.ops = append(d.ops, "network-connect")
 		d.writeJSON(w, http.StatusOK, map[string]any{})
@@ -538,7 +538,7 @@ func TestM7CloudE2EThroughEngineSandboxParserArtifactsAndEvents(t *testing.T) {
 	require.Equal(t, "https://sts.amazonaws.com", proposed["endpoint"])
 	require.Equal(t, cloudbroker.SecretMasked, proposed["credential_masked"])
 	require.Equal(t, cloudbroker.SecretMasked, proposed["secret_masked"])
-	require.Equal(t, []any{"/usr/local/bin/rt-prowler", "--provider", "aws", "--account-id", "123456789012", "--account-ref", e.account.ID, "--region", "us-east-1", "--endpoint", "https://sts.amazonaws.com", "--profile", "rt-cloud", "--output=json", "--services", "s3"}, proposed["argv"])
+	require.Equal(t, []any{"/usr/local/bin/pwnix-prowler", "--provider", "aws", "--account-id", "123456789012", "--account-ref", e.account.ID, "--region", "us-east-1", "--endpoint", "https://sts.amazonaws.com", "--profile", "pwnix-cloud", "--output=json", "--services", "s3"}, proposed["argv"])
 	m7AssertNoSecretsInString(t, "approval proposal", approval.ProposedActionJSON, []string{m7E2EAccessKey, m7E2ESecretKey, m7E2EProxyBase})
 	m7AssertNoSecretsInString(t, "approval description", approval.Description, []string{m7E2EAccessKey, m7E2ESecretKey, m7E2EProxyBase})
 
@@ -594,17 +594,17 @@ func TestM7CloudE2EThroughEngineSandboxParserArtifactsAndEvents(t *testing.T) {
 	var createBody map[string]any
 	require.NoError(t, json.Unmarshal(creates[0].Body, &createBody))
 	require.Equal(t, "pwnix-cloud-tools:local", createBody["Image"])
-	require.Equal(t, []any{"/usr/local/bin/rt-cloud-wait"}, createBody["Entrypoint"])
+	require.Equal(t, []any{"/usr/local/bin/pwnix-cloud-wait"}, createBody["Entrypoint"])
 	require.Equal(t, "65532:65532", createBody["User"])
 	cmd, ok := createBody["Cmd"].([]any)
 	require.True(t, ok)
-	require.Equal(t, "/usr/local/bin/rt-prowler", cmd[0])
+	require.Equal(t, "/usr/local/bin/pwnix-prowler", cmd[0])
 	hc, ok := createBody["HostConfig"].(map[string]any)
 	require.True(t, ok)
 	require.Equal(t, true, hc["ReadonlyRootfs"])
 	require.Equal(t, []any{"ALL"}, hc["CapDrop"])
 	require.Equal(t, []any{"no-new-privileges"}, hc["SecurityOpt"])
-	require.Equal(t, "rt-cloud-"+testEngagementID, hc["NetworkMode"])
+	require.Equal(t, "pwnix-cloud-"+testEngagementID, hc["NetworkMode"])
 	_, hasPorts := hc["PortBindings"]
 	require.False(t, hasPorts)
 	_, hasBinds := hc["Binds"]
@@ -778,7 +778,7 @@ func TestM7CloudE2ELabCloudDoubleOptIn(t *testing.T) {
 	require.NoError(t, json.Unmarshal(creates[0].Body, &createBody))
 	cmd, ok := createBody["Cmd"].([]any)
 	require.True(t, ok)
-	require.Equal(t, "/usr/local/bin/rt-pacu", cmd[0])
+	require.Equal(t, "/usr/local/bin/pwnix-pacu", cmd[0])
 	require.Len(t, archives, 2)
 	for _, archive := range archives {
 		for _, hdr := range m7ReadArchiveEntries(t, archive.Tar) {

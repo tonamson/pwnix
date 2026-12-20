@@ -254,7 +254,7 @@ func TestCertipyAuthRequiresCertificateMaterialFailClosed(t *testing.T) {
 	argv, err := m.BuildArgs(json.RawMessage(`{"action":"auth","target":"10.0.0.5","credential_ref":"cred-cert","auth_kind":"certificate"}`))
 	require.NoError(t, err)
 	require.Equal(t, []string{
-		"/opt/rt/bin/rt-certipy-auth.py",
+		"/opt/rt/bin/pwnix-certipy-auth.py",
 		"--target", "10.0.0.5",
 		"--pfx", "/work/.rt/cert.pfx",
 		"--cred-file", "/work/.rt/cred.json",

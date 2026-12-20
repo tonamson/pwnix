@@ -160,7 +160,7 @@ func TestWinRMExecRequiresCredsAndScriptSize(t *testing.T) {
 	script := "whoami"
 	encoded := base64.StdEncoding.EncodeToString([]byte(script))
 	wantArgv := []string{
-		"/opt/rt/bin/rt-winrm-ps.py",
+		"/opt/rt/bin/pwnix-winrm-ps.py",
 		"--host", "10.20.30.40",
 		"--user", "{{PWNIX_CRED_USER}}",
 		"--password", "{{PWNIX_CRED_PASSWORD}}",

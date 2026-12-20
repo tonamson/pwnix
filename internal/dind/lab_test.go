@@ -45,14 +45,14 @@ func TestLabContainerInspectJSON(t *testing.T) {
 	t.Run("ok", func(t *testing.T) {
 		c, rec := setupClient(t, func(w http.ResponseWriter, r *http.Request) {
 			jsonResponse(w, http.StatusOK, `{
-				"Id":"cid-1","Name":"/rt-lab-x",
+				"Id":"cid-1","Name":"/pwnix-lab-x",
 				"Config":{"Image":"pwnix-lab-sliver:local","Labels":{"rt.m7.engagement":"eng-1"}},
 				"State":{"Status":"running","Running":true,"ExitCode":0,"Health":{"Status":"starting"}}}`)
 		})
 		info, err := c.ContainerInspect(context.Background(), "cid-1")
 		require.NoError(t, err)
 		require.Equal(t, "cid-1", info.ID)
-		require.Equal(t, "rt-lab-x", info.Name)
+		require.Equal(t, "pwnix-lab-x", info.Name)
 		require.Equal(t, "pwnix-lab-sliver:local", info.Image)
 		require.Equal(t, "running", info.Status)
 		require.True(t, info.Running)
@@ -160,16 +160,16 @@ func TestLabContainerListFiltersAndJSON(t *testing.T) {
 
 func TestLabVolumeCreateJSON(t *testing.T) {
 	c, rec := setupClient(t, func(w http.ResponseWriter, r *http.Request) {
-		jsonResponse(w, http.StatusCreated, `{"Name":"rt-lab-vol","Driver":"local","Labels":{"a":"b"}}`)
+		jsonResponse(w, http.StatusCreated, `{"Name":"pwnix-lab-vol","Driver":"local","Labels":{"a":"b"}}`)
 	})
-	require.NoError(t, c.VolumeCreate(context.Background(), "rt-lab-vol", map[string]string{"a": "b"}))
+	require.NoError(t, c.VolumeCreate(context.Background(), "pwnix-lab-vol", map[string]string{"a": "b"}))
 	req := rec.single(t)
 	require.Equal(t, http.MethodPost, req.Method)
 	require.Equal(t, "/volumes/create", req.Path)
 	require.Equal(t, "application/json", req.ContentType)
 	var body map[string]any
 	require.NoError(t, json.Unmarshal(req.Body, &body))
-	require.Equal(t, "rt-lab-vol", body["Name"])
+	require.Equal(t, "pwnix-lab-vol", body["Name"])
 	require.Equal(t, "local", body["Driver"])
 	require.Equal(t, map[string]any{"a": "b"}, body["Labels"])
 }
@@ -178,23 +178,23 @@ func TestLabVolumeCreateConflictIsIdempotent(t *testing.T) {
 	c, _ := setupClient(t, func(w http.ResponseWriter, r *http.Request) {
 		jsonResponse(w, http.StatusConflict, `{"message":"volume already exists"}`)
 	})
-	require.NoError(t, c.VolumeCreate(context.Background(), "rt-lab-vol", nil))
+	require.NoError(t, c.VolumeCreate(context.Background(), "pwnix-lab-vol", nil))
 }
 
 func TestLabVolumeInspectJSONAnd404(t *testing.T) {
 	t.Run("found", func(t *testing.T) {
 		c, rec := setupClient(t, func(w http.ResponseWriter, r *http.Request) {
-			jsonResponse(w, http.StatusOK, `{"Name":"rt-lab-vol","Driver":"local","Labels":{"a":"b"}}`)
+			jsonResponse(w, http.StatusOK, `{"Name":"pwnix-lab-vol","Driver":"local","Labels":{"a":"b"}}`)
 		})
-		info, found, err := c.VolumeInspect(context.Background(), "rt-lab-vol")
+		info, found, err := c.VolumeInspect(context.Background(), "pwnix-lab-vol")
 		require.NoError(t, err)
 		require.True(t, found)
-		require.Equal(t, "rt-lab-vol", info.Name)
+		require.Equal(t, "pwnix-lab-vol", info.Name)
 		require.Equal(t, "local", info.Driver)
 		require.Equal(t, map[string]string{"a": "b"}, info.Labels)
 		req := rec.single(t)
 		require.Equal(t, http.MethodGet, req.Method)
-		require.Equal(t, "/volumes/rt-lab-vol", req.Path)
+		require.Equal(t, "/volumes/pwnix-lab-vol", req.Path)
 	})
 
 	t.Run("404 is not found", func(t *testing.T) {
@@ -228,7 +228,7 @@ func TestLabVolumeInspectJSONAnd404(t *testing.T) {
 func TestLabVolumeListFiltersAndJSON(t *testing.T) {
 	c, rec := setupClient(t, func(w http.ResponseWriter, r *http.Request) {
 		jsonResponse(w, http.StatusOK, `{"Volumes":[
-			{"Name":"rt-lab-vol","Driver":"local","Labels":{"a":"b"}},
+			{"Name":"pwnix-lab-vol","Driver":"local","Labels":{"a":"b"}},
 			{"Name":"anon"}]}`)
 	})
 	filters := map[string][]string{"label": {"a=b"}}
@@ -261,7 +261,7 @@ func TestLabVolumeRemoveForceAndIdempotency(t *testing.T) {
 			c, rec := setupClient(t, func(w http.ResponseWriter, r *http.Request) {
 				w.WriteHeader(tc.status)
 			})
-			err := c.VolumeRemove(context.Background(), "rt-lab-vol", tc.force)
+			err := c.VolumeRemove(context.Background(), "pwnix-lab-vol", tc.force)
 			if tc.wantErr {
 				require.Error(t, err)
 			} else {
@@ -269,7 +269,7 @@ func TestLabVolumeRemoveForceAndIdempotency(t *testing.T) {
 			}
 			req := rec.single(t)
 			require.Equal(t, http.MethodDelete, req.Method)
-			require.Equal(t, "/volumes/rt-lab-vol", req.Path)
+			require.Equal(t, "/volumes/pwnix-lab-vol", req.Path)
 			if tc.force {
 				require.Equal(t, "1", req.Query.Get("force"))
 			} else {
@@ -301,7 +301,7 @@ func TestLabAPIErrorBodyIsBounded(t *testing.T) {
 		w.WriteHeader(http.StatusInternalServerError)
 		_, _ = io.WriteString(w, huge)
 	})
-	_, _, err := c.VolumeInspect(context.Background(), "rt-lab-vol")
+	_, _, err := c.VolumeInspect(context.Background(), "pwnix-lab-vol")
 	require.Error(t, err)
 	var apiErr *APIError
 	require.ErrorAs(t, err, &apiErr)

@@ -88,7 +88,7 @@ func (f *fakeCloudRunner) EnsureCloudNetwork(_ context.Context, engagementID, pr
 		return sandbox.NetworkInfo{}, f.networkErr
 	}
 	return sandbox.NetworkInfo{
-		Name:     "rt-cloud-" + engagementID,
+		Name:     "pwnix-cloud-" + engagementID,
 		ProxyURL: "http://cloud_" + engagementID + ":" + proxySecret + "@rtguard:8080",
 	}, nil
 }
@@ -409,13 +409,13 @@ func TestM7CloudApprovalPreviewAndHashBinding(t *testing.T) {
 	argv, ok := proposed["argv"].([]any)
 	require.True(t, ok)
 	require.Equal(t, []any{
-		"/usr/local/bin/rt-prowler",
+		"/usr/local/bin/pwnix-prowler",
 		"--provider", "aws",
 		"--account-id", "123456789012",
 		"--account-ref", "acct-1",
 		"--region", "us-east-1",
 		"--endpoint", "https://sts.amazonaws.com",
-		"--profile", "rt-cloud",
+		"--profile", "pwnix-cloud",
 		"--output=json",
 		"--services", "s3",
 	}, argv)
@@ -456,7 +456,7 @@ func TestM7CloudApprovalPreviewAndHashBinding(t *testing.T) {
 		Effective:           effective,
 		CanonicalArgs:       `{"cloud_account_id":"acct-1","credential_ref":"` + ch.cred.ID + `","region":"us-east-1","services":["s3"]}`,
 		ArgsObj:             argsObj,
-		Argv:                []string{"/usr/local/bin/rt-prowler", "--provider", "aws"},
+		Argv:                []string{"/usr/local/bin/pwnix-prowler", "--provider", "aws"},
 		ImageRef:            "pwnix-cloud-tools:local",
 		ImageDigest:         "sha256:runtime-image",
 		Preview:             preview,
@@ -518,11 +518,13 @@ func TestM7CloudApprovalPreviewAndHashBinding(t *testing.T) {
 		},
 		"credential_version":    func(in *cloudApprovalBindingInput) { in.CredentialVersion = "2" },
 		"credential_updated_at": func(in *cloudApprovalBindingInput) { in.CredentialUpdatedAt = "2026-12-18T00:00:00Z" },
-		"argv":                  func(in *cloudApprovalBindingInput) { in.Argv = []string{"/usr/local/bin/rt-prowler", "--output=json"} },
-		"image_ref":             func(in *cloudApprovalBindingInput) { in.ImageRef = "pwnix-cloud-scoutsuite:local" },
-		"image_digest":          func(in *cloudApprovalBindingInput) { in.ImageDigest = "sha256:other" },
-		"rate_policy":           func(in *cloudApprovalBindingInput) { in.RatePolicy.Burst = 21 },
-		"proxy_hosts":           func(in *cloudApprovalBindingInput) { in.ProxyHosts = []string{"iam.amazonaws.com"} },
+		"argv": func(in *cloudApprovalBindingInput) {
+			in.Argv = []string{"/usr/local/bin/pwnix-prowler", "--output=json"}
+		},
+		"image_ref":    func(in *cloudApprovalBindingInput) { in.ImageRef = "pwnix-cloud-scoutsuite:local" },
+		"image_digest": func(in *cloudApprovalBindingInput) { in.ImageDigest = "sha256:other" },
+		"rate_policy":  func(in *cloudApprovalBindingInput) { in.RatePolicy.Burst = 21 },
+		"proxy_hosts":  func(in *cloudApprovalBindingInput) { in.ProxyHosts = []string{"iam.amazonaws.com"} },
 	}
 	for name, mutate := range mutators {
 		t.Run("hash/"+name, func(t *testing.T) {
@@ -659,24 +661,24 @@ func TestM7CloudApprovalFlowSingleUseAndPostStartInjection(t *testing.T) {
 	require.Equal(t, testRunID, spec.RunID)
 	require.Equal(t, res.Invocation.ID, spec.ToolInvocationID)
 	require.Equal(t, "pwnix-cloud-tools:local", spec.Image)
-	require.Equal(t, "rt-cloud-"+testEngagementID, spec.CloudNetwork)
+	require.Equal(t, "pwnix-cloud-"+testEngagementID, spec.CloudNetwork)
 	require.Equal(t, []string{"sts.amazonaws.com"}, spec.ProxyHosts)
 	require.Equal(t, []string{"/work/out"}, spec.CollectFiles)
 	require.Equal(t, []string{
-		"/usr/local/bin/rt-prowler",
+		"/usr/local/bin/pwnix-prowler",
 		"--provider", "aws",
 		"--account-id", "123456789012",
 		"--account-ref", "acct-1",
 		"--region", "us-east-1",
 		"--endpoint", "https://sts.amazonaws.com",
-		"--profile", "rt-cloud",
+		"--profile", "pwnix-cloud",
 		"--output=json",
 		"--services", "s3",
 	}, spec.Cmd)
 	require.Equal(t, map[string]string{
-		"AWS_SHARED_CREDENTIALS_FILE": "/run/rt-cloud/credentials",
-		"AWS_CONFIG_FILE":             "/run/rt-cloud/config",
-		"AWS_PROFILE":                 "rt-cloud",
+		"AWS_SHARED_CREDENTIALS_FILE": "/run/pwnix-cloud/credentials",
+		"AWS_CONFIG_FILE":             "/run/pwnix-cloud/config",
+		"AWS_PROFILE":                 "pwnix-cloud",
 		"AWS_EC2_METADATA_DISABLED":   "true",
 	}, spec.Env)
 	for _, v := range spec.Env {
@@ -697,14 +699,14 @@ func TestM7CloudApprovalFlowSingleUseAndPostStartInjection(t *testing.T) {
 		require.Equal(t, sandbox.SandboxFileGID, f.GID)
 		require.Contains(t, []int64{sandbox.CredentialFileMode, sandbox.ReadOnlyFileMode}, f.Mode)
 	}
-	credFile, ok := byPath["/run/rt-cloud/credentials"]
+	credFile, ok := byPath["/run/pwnix-cloud/credentials"]
 	require.True(t, ok)
 	require.Contains(t, string(credFile.Data), cloudTestSecretKey)
 	require.Equal(t, int64(0o400), credFile.Mode)
-	configFile, ok := byPath["/run/rt-cloud/config"]
+	configFile, ok := byPath["/run/pwnix-cloud/config"]
 	require.True(t, ok)
 	require.Equal(t, int64(0o400), configFile.Mode)
-	proxyFile, ok := byPath["/run/rt-cloud/proxy-url"]
+	proxyFile, ok := byPath["/run/pwnix-cloud/proxy-url"]
 	require.True(t, ok)
 	require.Equal(t, int64(0o400), proxyFile.Mode)
 	require.Contains(t, string(proxyFile.Data), "cloud_"+testEngagementID+":")
@@ -1048,7 +1050,7 @@ func TestM7CloudOSINTFlowAndGuardIsolation(t *testing.T) {
 	require.NoError(t, json.Unmarshal([]byte(are.Approval.ProposedActionJSON), &proposed))
 	require.Equal(t, "cloud_osint", proposed["class"])
 	require.Equal(t, "research", proposed["network_mode"])
-	require.Equal(t, []any{"/usr/local/bin/rt-cloud-enum", "--keyword", "acme-corp", "--output=json"}, proposed["argv"])
+	require.Equal(t, []any{"/usr/local/bin/pwnix-cloud-enum", "--keyword", "acme-corp", "--output=json"}, proposed["argv"])
 	require.Equal(t, "cloud_read", proposed["approval_class"])
 	require.NotContains(t, proposed, "credential_masked")
 	require.Contains(t, proposed, "cloud_rate_policy")
@@ -1092,9 +1094,9 @@ func TestM7CloudOSINTFlowAndGuardIsolation(t *testing.T) {
 	spec := specs[0]
 	require.Empty(t, spec.Env)
 	require.Equal(t, cloudtoolsResearchHosts(), spec.ProxyHosts)
-	require.Equal(t, []string{"/usr/local/bin/rt-cloud-enum", "--keyword", "acme-corp", "--output=json"}, spec.Cmd)
+	require.Equal(t, []string{"/usr/local/bin/pwnix-cloud-enum", "--keyword", "acme-corp", "--output=json"}, spec.Cmd)
 	require.Len(t, spec.SecretFiles, 1)
-	require.Equal(t, "/run/rt-cloud/proxy-url", spec.SecretFiles[0].Path)
+	require.Equal(t, "/run/pwnix-cloud/proxy-url", spec.SecretFiles[0].Path)
 	require.Contains(t, string(spec.SecretFiles[0].Data), "cloud_osint_"+testEngagementID+":")
 	require.Equal(t, sandbox.GuardProxyURL(rtguard.CloudOSINTPrincipal(testEngagementID), osintGuard.ProxySecret), string(spec.SecretFiles[0].Data))
 	require.Empty(t, ch.eventsByKind(t, "cloud_credential_used"))
@@ -1336,7 +1338,7 @@ func (f *fakePhase3LabRunner) EnsureLabNetwork(_ context.Context, engagementID, 
 	if f.networkErr != nil {
 		return sandbox.NetworkInfo{}, f.networkErr
 	}
-	return sandbox.NetworkInfo{Name: "rt-lab-ephem-" + profile + "-" + engagementID}, nil
+	return sandbox.NetworkInfo{Name: "pwnix-lab-ephem-" + profile + "-" + engagementID}, nil
 }
 
 func (f *fakePhase3LabRunner) RunLabTool(_ context.Context, spec sandbox.LabToolRunSpec) (sandbox.ToolRunResult, error) {
@@ -1425,7 +1427,7 @@ func TestM7Phase3MetasploitApprovalPreviewRunAndRedaction(t *testing.T) {
 	require.NotNil(t, proposed["sandbox_limits"])
 	argv, ok := proposed["argv"].([]any)
 	require.True(t, ok)
-	require.Equal(t, "/usr/local/bin/rt-msf", argv[0])
+	require.Equal(t, "/usr/local/bin/pwnix-msf", argv[0])
 	_, _, _, runs := ph.runner.snapshot()
 	require.Equal(t, 0, runs, "no lab container before approval")
 
@@ -1452,7 +1454,7 @@ func TestM7Phase3MetasploitApprovalPreviewRunAndRedaction(t *testing.T) {
 	require.Equal(t, "lab-isolated", spec.Profile)
 	require.Equal(t, "/work/out", spec.CollectFiles[0])
 	require.Equal(t, []string{
-		"/usr/local/bin/rt-msf", "--module-id", "auxiliary/scanner/http/http_version",
+		"/usr/local/bin/pwnix-msf", "--module-id", "auxiliary/scanner/http/http_version",
 		"--target", "example.com",
 	}, spec.Cmd)
 	require.NotNil(t, spec.Limits)
@@ -1566,7 +1568,7 @@ func TestM7Phase3AtomicLinuxAndWindowsWineFailClosed(t *testing.T) {
 		require.NotContains(t, res.Output, "notleaked")
 		_, _, specs, runs := ph.runner.snapshot()
 		require.Equal(t, 1, runs)
-		require.Equal(t, []string{"/usr/local/bin/rt-atomic", "--technique-id", "T1082", "--target-profile", "linux"}, specs[0].Cmd)
+		require.Equal(t, []string{"/usr/local/bin/pwnix-atomic", "--technique-id", "T1082", "--target-profile", "linux"}, specs[0].Cmd)
 	})
 	t.Run("atomic windows_wine skipped image fails closed before approval/container", func(t *testing.T) {
 		ph := newPhase3Harness(t)

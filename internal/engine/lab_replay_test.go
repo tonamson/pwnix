@@ -180,7 +180,7 @@ func (f *fakeLabRuntime) EnsureLabNetwork(_ context.Context, engagementID, labID
 	if f.networkName != "" {
 		return f.networkName, nil
 	}
-	return "rt-labnet-" + engagementID + "-" + labID, nil
+	return "pwnix-labnet-" + engagementID + "-" + labID, nil
 }
 
 func (f *fakeLabRuntime) VerifyLabVictimBrowser(context.Context, campaign.LabSpec) error {
@@ -487,7 +487,7 @@ func TestLabReplayStartStopHappyPathAndRuntimeIsolation(t *testing.T) {
 	require.NoError(t, json.Unmarshal([]byte(ready.RuntimeRefsJSON), &refs))
 	require.Equal(t, true, refs["internal_network"])
 	require.Equal(t, false, refs["external_egress"])
-	require.Contains(t, refs["network"], "rt-labnet-")
+	require.Contains(t, refs["network"], "pwnix-labnet-")
 	require.NotEmpty(t, env.events("campaign_lab_ready"))
 
 	// Stop cleans up the runtime workload and records status.

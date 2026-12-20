@@ -1195,10 +1195,10 @@ func TestPutArchiveFilesHeadersAndValidation(t *testing.T) {
 			w.WriteHeader(http.StatusOK)
 		})
 		files := []ArchiveFile{
-			{Path: "credentials", Data: []byte("[rt-cloud]\naws_access_key_id = AKIA1234567890123456\n"), Mode: 0o400, UID: 65532, GID: 65532},
+			{Path: "credentials", Data: []byte("[pwnix-cloud]\naws_access_key_id = AKIA1234567890123456\n"), Mode: 0o400, UID: 65532, GID: 65532},
 			{Path: "data.json", Data: []byte(`{"ok":true}`), Mode: 0o444, UID: 65532, GID: 65532},
 		}
-		require.NoError(t, c.PutArchiveFiles(context.Background(), "cid-1", "/run/rt-cloud", files))
+		require.NoError(t, c.PutArchiveFiles(context.Background(), "cid-1", "/run/pwnix-cloud", files))
 		var req recordedRequest
 		for _, r := range rec.all() {
 			if r.Method == http.MethodPut {
@@ -1207,7 +1207,7 @@ func TestPutArchiveFilesHeadersAndValidation(t *testing.T) {
 		}
 		require.Equal(t, http.MethodPut, req.Method)
 		require.Equal(t, "/containers/cid-1/archive", req.Path)
-		require.Equal(t, "/run/rt-cloud", req.Query.Get("path"))
+		require.Equal(t, "/run/pwnix-cloud", req.Query.Get("path"))
 		require.Equal(t, "application/x-tar", req.ContentType)
 
 		tr := tar.NewReader(bytes.NewReader(req.Body))
@@ -1234,19 +1234,19 @@ func TestPutArchiveFilesHeadersAndValidation(t *testing.T) {
 		dir         string
 		files       []ArchiveFile
 	}{
-		"empty container":  {"", "/run/rt-cloud", []ArchiveFile{{Path: "a", Data: []byte("x"), Mode: 0o400}}},
-		"empty files":      {"cid-1", "/run/rt-cloud", nil},
-		"relative dir":     {"cid-1", "run/rt-cloud", []ArchiveFile{{Path: "a", Data: []byte("x"), Mode: 0o400}}},
+		"empty container":  {"", "/run/pwnix-cloud", []ArchiveFile{{Path: "a", Data: []byte("x"), Mode: 0o400}}},
+		"empty files":      {"cid-1", "/run/pwnix-cloud", nil},
+		"relative dir":     {"cid-1", "run/pwnix-cloud", []ArchiveFile{{Path: "a", Data: []byte("x"), Mode: 0o400}}},
 		"root dir":         {"cid-1", "/", []ArchiveFile{{Path: "a", Data: []byte("x"), Mode: 0o400}}},
 		"traversal dir":    {"cid-1", "/run/../etc", []ArchiveFile{{Path: "a", Data: []byte("x"), Mode: 0o400}}},
-		"absolute path":    {"cid-1", "/run/rt-cloud", []ArchiveFile{{Path: "/a", Data: []byte("x"), Mode: 0o400}}},
-		"traversal path":   {"cid-1", "/run/rt-cloud", []ArchiveFile{{Path: "../a", Data: []byte("x"), Mode: 0o400}}},
-		"nested traversal": {"cid-1", "/run/rt-cloud", []ArchiveFile{{Path: "a/../b", Data: []byte("x"), Mode: 0o400}}},
-		"backslash path":   {"cid-1", "/run/rt-cloud", []ArchiveFile{{Path: `a\b`, Data: []byte("x"), Mode: 0o400}}},
-		"duplicate path":   {"cid-1", "/run/rt-cloud", []ArchiveFile{{Path: "a", Data: []byte("x"), Mode: 0o400}, {Path: "a", Data: []byte("y"), Mode: 0o400}}},
-		"zero mode":        {"cid-1", "/run/rt-cloud", []ArchiveFile{{Path: "a", Data: []byte("x"), Mode: 0}}},
-		"negative uid":     {"cid-1", "/run/rt-cloud", []ArchiveFile{{Path: "a", Data: []byte("x"), Mode: 0o400, UID: -1}}},
-		"oversized file":   {"cid-1", "/run/rt-cloud", []ArchiveFile{{Path: "a", Data: bytes.Repeat([]byte("x"), maxArchiveFileBytes+1), Mode: 0o400}}},
+		"absolute path":    {"cid-1", "/run/pwnix-cloud", []ArchiveFile{{Path: "/a", Data: []byte("x"), Mode: 0o400}}},
+		"traversal path":   {"cid-1", "/run/pwnix-cloud", []ArchiveFile{{Path: "../a", Data: []byte("x"), Mode: 0o400}}},
+		"nested traversal": {"cid-1", "/run/pwnix-cloud", []ArchiveFile{{Path: "a/../b", Data: []byte("x"), Mode: 0o400}}},
+		"backslash path":   {"cid-1", "/run/pwnix-cloud", []ArchiveFile{{Path: `a\b`, Data: []byte("x"), Mode: 0o400}}},
+		"duplicate path":   {"cid-1", "/run/pwnix-cloud", []ArchiveFile{{Path: "a", Data: []byte("x"), Mode: 0o400}, {Path: "a", Data: []byte("y"), Mode: 0o400}}},
+		"zero mode":        {"cid-1", "/run/pwnix-cloud", []ArchiveFile{{Path: "a", Data: []byte("x"), Mode: 0}}},
+		"negative uid":     {"cid-1", "/run/pwnix-cloud", []ArchiveFile{{Path: "a", Data: []byte("x"), Mode: 0o400, UID: -1}}},
+		"oversized file":   {"cid-1", "/run/pwnix-cloud", []ArchiveFile{{Path: "a", Data: bytes.Repeat([]byte("x"), maxArchiveFileBytes+1), Mode: 0o400}}},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -1265,7 +1265,7 @@ func TestPutArchiveFilesHeadersAndValidation(t *testing.T) {
 			}
 			jsonResponse(w, http.StatusInternalServerError, `{"message":"archive failed"}`)
 		})
-		err := c.PutArchiveFiles(context.Background(), "cid-1", "/run/rt-cloud", []ArchiveFile{{Path: "a", Data: []byte("x"), Mode: 0o400}})
+		err := c.PutArchiveFiles(context.Background(), "cid-1", "/run/pwnix-cloud", []ArchiveFile{{Path: "a", Data: []byte("x"), Mode: 0o400}})
 		require.Error(t, err)
 		var apiErr *APIError
 		require.ErrorAs(t, err, &apiErr)
@@ -1281,7 +1281,7 @@ func TestPutArchiveFilesHeadersAndValidation(t *testing.T) {
 			t.Errorf("unexpected request after stopped-container check: %s %s", r.Method, r.URL.Path)
 			w.WriteHeader(http.StatusOK)
 		})
-		err := c.PutArchiveFiles(context.Background(), "cid-1", "/run/rt-cloud", []ArchiveFile{{Path: "a", Data: []byte("x"), Mode: 0o400}})
+		err := c.PutArchiveFiles(context.Background(), "cid-1", "/run/pwnix-cloud", []ArchiveFile{{Path: "a", Data: []byte("x"), Mode: 0o400}})
 		require.Error(t, err)
 		require.Contains(t, err.Error(), "must be running")
 		var puts int
@@ -1297,7 +1297,7 @@ func TestPutArchiveFilesHeadersAndValidation(t *testing.T) {
 		c, rec := setupClient(t, func(w http.ResponseWriter, r *http.Request) {
 			jsonResponse(w, http.StatusNotFound, `{"message":"No such container"}`)
 		})
-		err := c.PutArchiveFiles(context.Background(), "cid-1", "/run/rt-cloud", []ArchiveFile{{Path: "a", Data: []byte("x"), Mode: 0o400}})
+		err := c.PutArchiveFiles(context.Background(), "cid-1", "/run/pwnix-cloud", []ArchiveFile{{Path: "a", Data: []byte("x"), Mode: 0o400}})
 		require.Error(t, err)
 		require.Len(t, rec.all(), 1, "only the inspect request is made")
 	})

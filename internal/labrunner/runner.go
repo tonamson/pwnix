@@ -54,7 +54,7 @@ const (
 	NetworkProfileIsolated   = "isolated"
 	NetworkProfileIsolatedL2 = "isolated_l2"
 
-	DefaultNetworkPrefix = "rt-lab-"
+	DefaultNetworkPrefix = "pwnix-lab-"
 	DefaultLogLimitBytes = int64(1 << 20)
 )
 

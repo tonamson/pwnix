@@ -241,8 +241,8 @@ func TestLabServiceJobEnqueueDispatchAndFailureRecording(t *testing.T) {
 	// Reconcile job removes orphans.
 	fr.orphans = labrunner.OrphanSet{
 		Containers: []string{"orphan-ctr"},
-		Networks:   []string{"rt-lab-orphan-net"},
-		Volumes:    []string{"rt-lab-orphan-vol"},
+		Networks:   []string{"pwnix-lab-orphan-net"},
+		Volumes:    []string{"pwnix-lab-orphan-vol"},
 	}
 	// Seed a service row so the maintenance engagement has lab services; already exists.
 	reconcileJobID, err := h.eng.EnqueueLabServiceReconcile(h.ctx, testEngagementID, "operator-1")
@@ -253,8 +253,8 @@ func TestLabServiceJobEnqueueDispatchAndFailureRecording(t *testing.T) {
 	require.NoError(t, h.eng.HandleJob(h.ctx, *recJob))
 	require.NoError(t, h.q.Complete(h.ctx, recJob.ID, "worker-1"))
 	require.Contains(t, fr.calls, "remove_container:orphan-ctr")
-	require.Contains(t, fr.calls, "network_remove:rt-lab-orphan-net")
-	require.Contains(t, fr.calls, "volume_remove:rt-lab-orphan-vol")
+	require.Contains(t, fr.calls, "network_remove:pwnix-lab-orphan-net")
+	require.Contains(t, fr.calls, "volume_remove:pwnix-lab-orphan-vol")
 
 	// Invalid enqueue input fails closed.
 	_, err = h.eng.EnqueueLabServiceStop(h.ctx, "", serviceID, "op")
@@ -552,10 +552,10 @@ func TestPhase3CleanupOnRunTerminalPaths(t *testing.T) {
 		require.Contains(t, fr.calls, "remove_container:ctr-run-clean")
 		foundNet, foundVol := false, false
 		for _, call := range fr.calls {
-			if strings.HasPrefix(call, "network_remove:rt-lab-eng-1-sliver-") {
+			if strings.HasPrefix(call, "network_remove:pwnix-lab-eng-1-sliver-") {
 				foundNet = true
 			}
-			if strings.HasPrefix(call, "volume_remove:rt-lab-eng-1-sliver-") {
+			if strings.HasPrefix(call, "volume_remove:pwnix-lab-eng-1-sliver-") {
 				foundVol = true
 			}
 		}
