@@ -1,6 +1,6 @@
 # Pwnix V5 — Maximum-Damage Impact Proof for Private Keys, Flags & Crypto Wallet Sweep Implementation Plan
 
-> **Status (2026-12-21):** Base `main@622b614` has V4 **COMPLETE / ACCEPTED 16/16 / CLOSED**. V5 Task 1 baseline gate **ACCEPTED/merged** (`16bb269` + `e2f7476`, docs sync `d1fb57a`). Task 2 migration/domain/store **ACCEPTED/merged** (`dca1a03` + fix `4cda3d0`, docs sync `eaa05bf`; migration `00026_v5_crypto_impact.sql`; mapping `docs/superpowers/reports/2026-12-20-pwnix-v5-task2-schema-mapping.md`). Task 3 evidence service/registry/custody/raw reader **ACCEPTED/merged** (`3fbb220` + fixes `2f2ddec`/`c66d07d`/`a47373f`, docs sync `87fab27`). Task 4 key/seed/keystore/flag discovery + V4/Frida sources **ACCEPTED/merged** (`f4cce99` + fix `26d477c`; reviewer APPROVED session `ses_d6b0cde59ffeQGy1QdzciwjuiC`, 2026-12-21; pinned go-ethereum v1.17.11, solana-go v1.27.0, btcd v0.24.2, btcutil v1.1.6, go-bip39 v1.1.0, go-bip32 v1.0.0, base58 v1.3.1). Latest applied migration `00026_v5_crypto_impact.sql`; next free `00027`. Final counts after Task 4 merge: **299 total / 127 done / 172 remaining** (V5 4/14). **Tasks 5–14 remaining.**
+> **Status (2026-12-21):** Base `main@622b614` has V4 **COMPLETE / ACCEPTED 16/16 / CLOSED**. V5 Task 1 baseline gate **ACCEPTED/merged** (`16bb269` + `e2f7476`, docs sync `d1fb57a`). Task 2 migration/domain/store **ACCEPTED/merged** (`dca1a03` + fix `4cda3d0`, docs sync `eaa05bf`; migration `00026_v5_crypto_impact.sql`; mapping `docs/superpowers/reports/2026-12-20-pwnix-v5-task2-schema-mapping.md`). Task 3 evidence service/registry/custody/raw reader **ACCEPTED/merged** (`3fbb220` + fixes `2f2ddec`/`c66d07d`/`a47373f`, docs sync `87fab27`). Task 4 key/seed/keystore/flag discovery **ACCEPTED/merged** (`f4cce99` + fix `26d477c`, docs sync `724b015`). Task 5 EVM/Solana/Bitcoin inspection adapters + RPC factory **ACCEPTED/merged** (`e0845a7` + fixes `44edd9d`/`108aa9e`; reviewer APPROVED session `ses_d6ae60784ffejCq9ZnEzJBg8pG`, 2026-12-21). Latest applied migration `00026_v5_crypto_impact.sql`; next free `00027`. Final counts after Task 5 merge: **299 total / 128 done / 171 remaining** (V5 5/14). **Tasks 6–14 remaining.**
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers/subagent-driven-development (recommended) or superpowers/executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
@@ -298,6 +298,8 @@ Add: `TestArtifactZipSafeExtractAndScan` (path traversal/symlink/oversize reject
 
 ### Task 5: EVM, Solana and Bitcoin wallet inspection adapters
 
+**Status: DONE & reviewer APPROVED — merged on `main` `e0845a7` + fixes `44edd9d`/`108aa9e` (reviewer session `ses_d6ae60784ffejCq9ZnEzJBg8pG`, 2026-12-21); no migration edits (`00026` latest, next free `00027`). Review-fix commits unioned discovered Solana SPL accounts with allowlist and validated owner/program (Token-2022/unknown skips), hardened EVM ABI string decoding against overflow/panic, added Solana rent-exempt reserve field/query, added BasicAuth injection with context-error sanitization/redaction tests.**
+
 **Files:**
 - Create: `internal/impactproof/contracts.go`, `internal/impactproof/contracts_test.go` (inspection contract only)
 - Create: `internal/cryptoproof/evm/{client.go,inspect.go,address.go,capabilities.go}`, `internal/cryptoproof/evm/*_test.go`
@@ -339,7 +341,7 @@ type JSONRPC interface { Call(ctx context.Context, method string, params any, ou
 - EVM `Inspect` returns native/tokens/owner/allowance/log truncation; Solana returns SOL/SPL/decimals/rent; Bitcoin returns UTXOs/fee estimate/chain. `DeriveAddress`; `ValidateAddress`; `Capabilities`.
 
 **Steps:**
-- [ ] **Step 1: Write failing tests** with fake JSON-RPC/bitcoind servers:
+- [x] **Step 1: Write failing tests** with fake JSON-RPC/bitcoind servers:
 ```go
 func TestEVMInspectNativeAndTokens(t *testing.T) {
     srv := newFakeEVMRPC(t, fakeEVMState{Native: "1000000000000000000", Tokens: map[string]fakeToken{"0xAAA": {Balance: "500", Decimals: 6, Symbol: "USDT"}, "0xBBB": {Balance: "0", Decimals: 18, Symbol: "ZERO"}}})
@@ -361,10 +363,10 @@ func TestSolanaInspectSPLAndToken2022Skip(t *testing.T) {
 func TestBitcoinInspectUTXOsAndNoTokenAssets(t *testing.T) { /* fake bitcoind listunspent/estimatesmartfee/getblockchaininfo; assert UTXO sum and no token enumeration */ }
 ```
 Add: `TestEVMAddressChecksumAndChainIDMismatch`, `TestEVMNoMainnetDefault`, `TestSolanaAddressValidation`, `TestBitcoinNetworkMismatch`, `TestRPCTimeoutNoDirectDial`, `TestEVMUnknownTokenStandardSkip`, `TestInspectionIncompleteOnPartialRPC`.
-- [ ] **Step 2: Run failing:** `docker compose run --rm gotool sh -c 'go test ./internal/cryptoproof/evm ./internal/cryptoproof/solana ./internal/cryptoproof/bitcoin ./internal/cryptoproof -run "TestEVM|TestSolana|TestBitcoin|TestRPC" -count=1'` → FAIL.
-- [ ] **Step 3: Implement** JSON-RPC clients with timeouts, max response size, retry bounds, no redirects to non-configured hosts; EVM `eth_chainId` verification (31337 lab; configured testnet; 1 only mainnet-enabled), balances/tokens/logs bounds/owner/allowance; Solana genesis check, token accounts, Token-2022 skip; Bitcoin `getblockchaininfo` chain check, `listunspent`, fee estimate; address validation/derivation; capability records; `RPCFactory` uses endpoint refs and injectable `HTTPClient`/transport (M11 Tor later) with no direct `http.Get`.
-- [ ] **Step 4: Verify:** `docker compose run --rm gotool sh -c 'go test ./internal/cryptoproof/... ./internal/impactproof -count=1 && go vet ./... && test -z "$(gofmt -l .)"'` → PASS.
-- [ ] **Step 5: Commit:** `git add internal/cryptoproof && git commit -m "feat(v5): add evm solana and bitcoin wallet inspection adapters"`.
+- [x] **Step 2: Run failing:** `docker compose run --rm gotool sh -c 'go test ./internal/cryptoproof/evm ./internal/cryptoproof/solana ./internal/cryptoproof/bitcoin ./internal/cryptoproof -run "TestEVM|TestSolana|TestBitcoin|TestRPC" -count=1'` → FAIL.
+- [x] **Step 3: Implement** JSON-RPC clients with timeouts, max response size, retry bounds, no redirects to non-configured hosts; EVM `eth_chainId` verification (31337 lab; configured testnet; 1 only mainnet-enabled), balances/tokens/logs bounds/owner/allowance; Solana genesis check, token accounts, Token-2022 skip; Bitcoin `getblockchaininfo` chain check, `listunspent`, fee estimate; address validation/derivation; capability records; `RPCFactory` uses endpoint refs and injectable `HTTPClient`/transport (M11 Tor later) with no direct `http.Get`.
+- [x] **Step 4: Verify:** `docker compose run --rm gotool sh -c 'go test ./internal/cryptoproof/... ./internal/impactproof -count=1 && go vet ./... && test -z "$(gofmt -l .)"'` → PASS.
+- [x] **Step 5: Commit:** `git add internal/cryptoproof && git commit -m "feat(v5): add evm solana and bitcoin wallet inspection adapters"`.
 
 ---
 
