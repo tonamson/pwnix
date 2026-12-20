@@ -1,6 +1,6 @@
 # Pwnix V5 — Maximum-Damage Impact Proof for Private Keys, Flags & Crypto Wallet Sweep Implementation Plan
 
-> **Status (2026-12-21):** Base `main@622b614` has V4 **COMPLETE / ACCEPTED 16/16 / CLOSED**. V5 Task 1 baseline gate **ACCEPTED/merged** (`16bb269` + `e2f7476`, docs sync `d1fb57a`). Task 2 migration/domain/store **ACCEPTED/merged** (`dca1a03` + fix `4cda3d0`, docs sync `eaa05bf`; migration `00026_v5_crypto_impact.sql`; mapping `docs/superpowers/reports/2026-12-20-pwnix-v5-task2-schema-mapping.md`). Task 3 authorized target evidence service/registry/custody/raw reader **ACCEPTED/merged** (`3fbb220` + fixes `2f2ddec`/`c66d07d`/`a47373f`; reviewer APPROVED session `ses_d6b648baaffeBU68gwr75JG0Io`, 2026-12-21). Latest applied migration `00026_v5_crypto_impact.sql`; next free `00027`. Final counts after Task 3 merge: **299 total / 126 done / 173 remaining** (V5 3/14). **Tasks 4–14 remaining.**
+> **Status (2026-12-21):** Base `main@622b614` has V4 **COMPLETE / ACCEPTED 16/16 / CLOSED**. V5 Task 1 baseline gate **ACCEPTED/merged** (`16bb269` + `e2f7476`, docs sync `d1fb57a`). Task 2 migration/domain/store **ACCEPTED/merged** (`dca1a03` + fix `4cda3d0`, docs sync `eaa05bf`; migration `00026_v5_crypto_impact.sql`; mapping `docs/superpowers/reports/2026-12-20-pwnix-v5-task2-schema-mapping.md`). Task 3 evidence service/registry/custody/raw reader **ACCEPTED/merged** (`3fbb220` + fixes `2f2ddec`/`c66d07d`/`a47373f`, docs sync `87fab27`). Task 4 key/seed/keystore/flag discovery + V4/Frida sources **ACCEPTED/merged** (`f4cce99` + fix `26d477c`; reviewer APPROVED session `ses_d6b0cde59ffeQGy1QdzciwjuiC`, 2026-12-21; pinned go-ethereum v1.17.11, solana-go v1.27.0, btcd v0.24.2, btcutil v1.1.6, go-bip39 v1.1.0, go-bip32 v1.0.0, base58 v1.3.1). Latest applied migration `00026_v5_crypto_impact.sql`; next free `00027`. Final counts after Task 4 merge: **299 total / 127 done / 172 remaining** (V5 4/14). **Tasks 5–14 remaining.**
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers/subagent-driven-development (recommended) or superpowers/executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
@@ -242,6 +242,8 @@ Add: `TestEvidenceDumpSessionMessageKinds` (DB/source/env dump, session/auth tok
 
 ### Task 4: Key, seed, keystore and flag discovery with V4/Frida sources
 
+**Status: DONE & reviewer APPROVED — merged on `main` `f4cce99` + fix `26d477c` (reviewer session `ses_d6b0cde59ffeQGy1QdzciwjuiC`, 2026-12-21); no migration edits (`00026` latest, next free `00027`). Review-fix commit hardened archive bomb/encrypted/declared-total rejection tests, per-engagement persisted fingerprint salt (override must match or fail closed), V4 artifact source_ref identity preservation, lab context forcing `SecretClassLabSeed`, and bounded BIP39/wallet.dat scanning.**
+
 **Files:**
 - Create: `internal/cryptoproof/scan.go`, `internal/cryptoproof/keys.go`, `internal/cryptoproof/keystore.go`, `internal/cryptoproof/detect.go`, `internal/cryptoproof/artifactsource.go`, `internal/cryptoproof/frida.go`
 - Create: `internal/cryptoproof/scan_test.go`, `internal/cryptoproof/keys_test.go`, `internal/cryptoproof/keystore_test.go`, `internal/cryptoproof/artifactsource_test.go`, `internal/cryptoproof/frida_test.go`
@@ -264,7 +266,7 @@ type ArtifactRef struct { ID, SourceKind, SourceRef, Path, MediaType string }
 - `Detector` interface `Detect(data []byte, hint string) []Candidate`; exact formats from spec §7.1; candidate `Format/Chain/Address/DerivationPath/Masked/RawBytes/Confidence`.
 
 **Steps:**
-- [ ] **Step 1: Write failing tests**:
+- [x] **Step 1: Write failing tests**:
 ```go
 func TestKeyDiscoveryAllFormatsAndEvidence(t *testing.T) {
     svc, st := newEvidenceService(t); eng := seedEngagement(t, st); sc := &cryptoproof.Scanner{Evidence: svc}
@@ -287,10 +289,10 @@ func TestKeystoreDecryptOnlyWithSameTargetPassword(t *testing.T) {
 }
 ```
 Add: `TestArtifactZipSafeExtractAndScan` (path traversal/symlink/oversize rejected; config inside zip found), `TestFridaMemoryBoundedAndNoOperatorSecrets` (fake memory; only approved PID/session; operator sentinel rejected), `TestDedupeByFingerprintAndSource` (same key twice => one finding, two sources), `TestInvalidKeyChecksumRejected`, `TestNoRawKeyInScanOutput`.
-- [ ] **Step 2: Run failing:** `docker compose run --rm gotool sh -c 'go test ./internal/cryptoproof -run "TestKeyDiscovery|TestKeystore|TestArtifact|TestFrida|TestDedupe|TestInvalidKey" -count=1'` → FAIL.
-- [ ] **Step 3: Implement** detectors for EVM hex/keystore JSON/BIP39/BIP32/WIF/Solana JSON+secret/flag; BIP39 checksum with `go-bip39`; address derivation via go-ethereum/solana-go/btcsuite; keystore decrypt only with provided same-target password (scrypt bounds); safe ZIP/APK extraction (limits 8 MiB default, 5,000 entries, depth 32, no absolute/`..`/symlink/device/zip bomb); V4 `ArtifactSource` adapter using verified symbols; Frida bounded memory/clipboard adapter; capture every validated candidate via `evidence.Capture` (class target evidence; lab seed if lab context); dedupe by fingerprint+source; return masked previews only.
-- [ ] **Step 4: Verify:** `docker compose run --rm gotool sh -c 'go test ./internal/cryptoproof ./internal/evidence ./internal/domain -count=1 && go vet ./... && test -z "$(gofmt -l .)"'` → PASS.
-- [ ] **Step 5: Commit:** `git add internal/cryptoproof internal/evidence && git commit -m "feat(v5): add key, seed, keystore and flag discovery with evidence capture"`.
+- [x] **Step 2: Run failing:** `docker compose run --rm gotool sh -c 'go test ./internal/cryptoproof -run "TestKeyDiscovery|TestKeystore|TestArtifact|TestFrida|TestDedupe|TestInvalidKey" -count=1'` → FAIL.
+- [x] **Step 3: Implement** detectors for EVM hex/keystore JSON/BIP39/BIP32/WIF/Solana JSON+secret/flag; BIP39 checksum with `go-bip39`; address derivation via go-ethereum/solana-go/btcsuite; keystore decrypt only with provided same-target password (scrypt bounds); safe ZIP/APK extraction (limits 8 MiB default, 5,000 entries, depth 32, no absolute/`..`/symlink/device/zip bomb); V4 `ArtifactSource` adapter using verified symbols; Frida bounded memory/clipboard adapter; capture every validated candidate via `evidence.Capture` (class target evidence; lab seed if lab context); dedupe by fingerprint+source; return masked previews only.
+- [x] **Step 4: Verify:** `docker compose run --rm gotool sh -c 'go test ./internal/cryptoproof ./internal/evidence ./internal/domain -count=1 && go vet ./... && test -z "$(gofmt -l .)"'` → PASS.
+- [x] **Step 5: Commit:** `git add internal/cryptoproof internal/evidence && git commit -m "feat(v5): add key, seed, keystore and flag discovery with evidence capture"`.
 
 ---
 
