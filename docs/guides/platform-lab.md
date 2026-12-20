@@ -234,7 +234,8 @@ impact proof).
 - Approval classes: `rea_static` (medium), `mobile_dynamic` (high),
   `frida_instrument` (high), `mitm_capture` (high), `desktop_dynamic` (high),
   `iap_replay` (medium/high by action), `live_promotion` (critical, step-up),
-  `evidence_purge` (high).
+  `evidence_purge` (high; documented policy/approval class only — no purge API
+  route or approval binding is wired yet).
 - Missing capability is always an explicit `capability_skip` with the exact
   provider/status/reason, visible in API, UI, coverage, events and reports.
   Screenshots/client claims never satisfy a platform impact goal
@@ -247,12 +248,17 @@ for the static/API baseline tier.
 
 | Profile | Service(s) | Notes |
 |---|---|---|
-| `dev` | `gotool`, `rtd`, `rtw` (project services) | Go tests/CLI; `rtw` attached to `lab-v4-iap` and `lab-v4-xenforo` internal networks for live replay |
-| `dind` | `dind`, `gotool-dind` | Real Docker-in-Docker image build/smoke (REA live gate) |
+| unprofiled (default) | `dind`, `rtd`, `rtw` | Default services selected with no profile (`docker compose config --services` lists these three). `rtw` is attached to `control`, `dind-net`, and `lab-v4-iap` (not `lab-v4-xenforo`); `rtd` is on `control`; `dind` is on `dind-net` and `lab-net`. |
+| `dev` | `gotool`, `web` | Go tests/CLI and web shell. `gotool` is attached to `control`, `lab-v4-iap`, and `lab-v4-xenforo` (can reach both lab fixtures over internal networks); `web` is on `control`. |
+| `dind` | `gotool-dind` | Real Docker-in-Docker test runner on `control` and `dind-net` (reaches `tcp://dind:2375`); the unprofiled `dind` service provides the daemon. |
 | `lab-v4-android` | `mobile-lab` | Internal-only network, no host ports, read-only, no privileged mode, no device passthrough |
 | `lab-v4-iap` | `lab-iap` | Loopback-only publish `127.0.0.1:${PWNIX_IAP_HOST_PORT:-18090}:8080`; internal network disables masquerade; no real payment provider |
 | `lab-v4-xenforo` | `lab-xenforo` | Internal-only `lab-v4-xenforo` network with **no** published host ports; intentionally vulnerable lab fixture |
 | `lab-v4-xenforo-apk` | `lab-xenforo-apk` | Build-only Android WebView fixture; `PWNIX_V4_ANDROID_LIVE=1` opts into the Android SDK lane |
+
+Network attachment summary: `gotool` (`dev`) joins `control`, `lab-v4-iap`,
+and `lab-v4-xenforo`; `rtw` (unprofiled default) joins `control`, `dind-net`,
+and `lab-v4-iap` only. `gotool-dind` (`dind`) joins `control` and `dind-net`.
 
 Run from the repository root. Worktrees use their own Compose project name
 (derived from the directory); do not reuse the main stack's `pwnix` project.

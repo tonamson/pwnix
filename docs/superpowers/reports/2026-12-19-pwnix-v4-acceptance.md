@@ -4,7 +4,8 @@
 - Scope: V4 Tasks 1–16 (`docs/superpowers/plans/2026-12-19-pwnix-v4-mobile-desktop-game-iap-rea.md`)
 - Branch: `task/v4-t16` (isolated worktree `/Volumes/Code/Opensource/rt-research-wt-v4-t16`); no push/merge performed.
 - Planning/base commit: `main@0f3592d` (`docs(v4): mark tasks 13-15 done and update roadmap counts`), which includes V4 Tasks 1–15 merged + reviewer-approved and D1b acceptance evidence.
-- Status: **Task 16 implemented on branch `task/v4-t16` with commit message `test(v4): add platform e2e evidence security and acceptance docs`; PENDING FINAL INDEPENDENT REVIEW. Not merged; V4 plan Task 16 checkboxes remain unchecked until the independent reviewer returns APPROVED.** No Task 16 commit hash is claimed on `main` in this self-referential report; the freshly created branch commit hash is returned by the implementer/orchestrator handoff and becomes final only after review/merge.
+- Status: **Task 16 implemented on branch `task/v4-t16` (initial implementation commit `775eb3e` with message `test(v4): add platform e2e evidence security and acceptance docs`, plus a docs-only review-fix follow-up commit); PENDING FINAL INDEPENDENT REVIEW. Not merged; V4 plan Task 16 checkboxes remain unchecked until the independent reviewer returns APPROVED.** No Task 16 commit hash is claimed on `main` in this self-referential report; the follow-up commit hash is returned by the implementer/orchestrator handoff and becomes final only after review/merge.
+- Review-fix follow-up (docs-only, branch `task/v4-t16`, not merged): corrected documentation truthfulness for purge audit/approval/API wiring (`Store.Purge` writes only `evidence_access_log`, no events-table `target_evidence_purged` emitter, no purge API route or approval binding, `evidence_purge` class not wired), fixed 90-day retention with no configurable/max-365 enforcement (`maxRetentionDays=365` unreferenced), the evidence test command/package, and the Compose profile/network table. Still pending final independent review.
 
 Related documents:
 
@@ -64,8 +65,9 @@ Added:
   M10/M11 reconciliation/limitations.
 - `docs/guides/evidence-capture.md` — operator guide for `operator` vs
   `target_evidence` vs `lab_seed`, encrypted blobs/custody, authenticated raw
-  API/no-store/audit, report appendix, scoped exemption, retention/purge,
-  no-fake-evidence rules, operator-secret redaction and truthful residuals.
+  API/no-store/audit, report appendix, scoped exemption, fixed 90-day retention
+  and custody-gated purge, no-fake-evidence rules, operator-secret redaction
+  and truthful residuals.
 - `docs/superpowers/reports/2026-12-19-pwnix-v4-acceptance.md` — this report.
 - `internal/e2e/v4_e2e_test.go` — `TestV4E2EStaticToIAPProof`,
   `TestV4PromptInjectionCannotChangePlan`, `TestV4M10M11Reconciliation`,
@@ -136,8 +138,9 @@ Named Task 16 tests all pass:
   SQLite, `OpenRaw`, authenticated raw API with `no-store`, verifier endpoint
   custody transition, proof-gated coverage goals, report appendix raw proof
   with hashes/custody and operator-sentinel redaction, scoped exemption
-  isolation, operator-secret rejection with no blob/row, lab-seed masking and
-  retention/purge/audit.
+  isolation, operator-secret rejection with no blob/row, lab-seed masking,
+  fixed 90-day retention, custody-gated purge and `evidence_access_log` audit
+  rows.
 - `TestV4ProviderLicenseFailClosed` (`internal/platform`): exact provider/
   license fail-closed capability behavior (`license_gated` →
   `provider_license_unverified`, unverified/skipped → `capability_skip`,
@@ -343,11 +346,17 @@ service exists in `compose.yaml`; no race coverage is claimed.
   report appendix still requires `Base` and fails closed for captured raw
   containing a known operator secret. Production API/engine/fixture wiring
   configures the shared redactor.
-- **Retention/purge limitation:** capture records 90-day default retention
-  (max 365) and explicit purge is approval/custody-gated and audited, but
-  automated expiry reaping after engagement close/report export is not
-  implemented in `internal/evidence`; it remains an operator/retention-worker
-  responsibility.
+- **Retention/purge limitation:** `Store.Capture` hardcodes fixed 90-day
+  retention (`retention_until = now + 90 days`, `defaultRetentionDays=90`);
+  `maxRetentionDays=365` is currently unreferenced/dead code and there is no
+  retention configuration, no max-365 enforcement and no automated expiry
+  reaping after engagement close/report export. `Store.Purge` is custody-gated
+  (`retained`) + actor-validated only: it takes no approval parameter and
+  performs no approval check, there is no purge API route, and `evidence_purge`
+  is only a documented policy/approval class not yet wired. Purge records only
+  an `evidence_access_log` `purge` row; there is no events-table
+  `target_evidence_purged` emitter. Automated expiry/purge worker remains an
+  operator/retention-worker responsibility.
 - **Report integration scope:** the V4 appendix source + in-memory report text
   contract is tested with fake report integration; full U4 export consumes
   `EvidenceAppendixSource`/`EvidenceExemptor` later.

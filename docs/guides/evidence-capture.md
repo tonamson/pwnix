@@ -100,10 +100,14 @@ Classification rules enforced by the store/binder/API:
    raw target proof inline with hashes/custody/provenance for the report
    appendix, using the scoped exemption for that engagement only.
 10. **Retain / purge.** Capture records `retention_until = now + 90 days`
-    (default 90, maximum 365). Purge is explicit and requires reaching the
-    linear custody state `retained`; it erases ciphertext and `storage_ref`/
-    `key_version` while retaining metadata, hashes and audit with
-    `custody=purged`.
+    (currently fixed at 90 days; there is no retention configuration or
+    max-365 enforcement yet — `maxRetentionDays=365` is currently
+    unreferenced). Purge is explicit and requires reaching the linear custody
+    state `retained`; `Store.Purge` validates only custody state and actor (no
+    approval parameter/check, no purge API route, and the `evidence_purge`
+    approval class is not yet wired). It erases ciphertext and `storage_ref`/
+    `key_version` while retaining metadata, hashes and an
+    `evidence_access_log` `purge` row with `custody=purged`.
 
 ### Custody state machine
 
@@ -131,16 +135,15 @@ primary operator token has full access.
 | `POST /api/v1/evidence/{id}/verify` | Verifier check and custody update | Requires `evidence:verify`; verifier identity is the authenticated principal (client-supplied `verifier_id` is rejected by strict JSON decode); reads/validates raw, transitions custody and audits `target_evidence_verified`. |
 | `GET /api/v1/campaigns/{id}/impact-proofs` | Proof rows and linked masked evidence metadata | Redacted proof metadata and linked masked evidence; no raw proof values. |
 
-Access is audited in two places:
-
-- `evidence_access_log` rows (`capture`, `raw_read`, `verify`,
-  `report_include`, `retain`, `purge`) keyed by evidence ID with actor/action/
-  request hash/time.
-- Audit events (`target_evidence_captured`, `target_evidence_read`,
-  `target_evidence_read_denied`, `target_evidence_verified`,
-  `target_evidence_verify_rejected`, `target_evidence_purged`) carry IDs,
-  hashes, sizes, kinds/classes, custody and actor/error code only — never
-  plaintext.
+Access is audited in `evidence_access_log` rows (`capture`, `raw_read`,
+`verify`, `report_include`, `retain`, `purge`) keyed by evidence ID with
+actor/action/request hash/time. API/engine callers additionally emit
+events-table audit events (`target_evidence_captured`,
+`target_evidence_read`, `target_evidence_read_denied`,
+`target_evidence_verified`, `target_evidence_verify_rejected`) carrying IDs,
+hashes, sizes, kinds/classes, custody and actor/error code only — never
+plaintext. **Purge is recorded only in `evidence_access_log`; there is no
+events-table `target_evidence_purged` emitter** (see §9 residual).
 
 UI behaviour (`web/components/EvidenceViewer.tsx`):
 
@@ -239,21 +242,24 @@ The appendix is bounded (8 MiB / 1024 items) and fails closed on overflow.
 
 ## 7. Retention, purge and deletion
 
-- Capture records `retention_until` (default 90 days after capture; maximum
-  365). Automated expiry reaping after engagement close/report export is owned
-  by the API/retention worker and is **not** performed by `Store.Capture` or
-  `Purge` automatically — operators/workers must schedule explicit purge.
-- `Store.Purge(ctx, id, actor)` (or an operator service call where wired) is
+- Capture records `retention_until = now + 90 days`. Retention is currently
+  fixed at 90 days: there is no retention configuration or max-365 enforcement
+  (`maxRetentionDays=365` is unreferenced), and automated expiry reaping after
+  engagement close/report export is not performed by `Store.Capture` or
+  `Purge` — operators/workers must schedule explicit purge.
+- `Store.Purge(ctx, id, actor)` is custody-gated and actor-validated only:
   allowed only from `retained` custody; early purge returns
-  `target_evidence_purge_refused`. A missing/blank/wildcard actor returns
-  `target_evidence_unauthorized`.
+  `target_evidence_purge_refused`; a missing/blank/wildcard actor returns
+  `target_evidence_unauthorized`. It takes no approval parameter and performs
+  no approval check; there is no purge API route and `evidence_purge` is only a
+  documented policy/approval class not yet wired to a purge endpoint.
 - On success: ciphertext blob is removed, `storage_ref` and `key_version` are
   cleared, the row remains with `custody=purged` and unchanged
-  plaintext/ciphertext hashes/size, a `purge` access-log row and audit event
-  are retained, and the store's configured `Exemptor.Remove(id)` removes the
-  scoped exemption so reports fail closed.
-- If blob removal or audit insertion fails, the purge transaction rolls back,
-  custody remains `retained` and ciphertext stays intact for retry.
+  plaintext/ciphertext hashes/size, a `purge` row in `evidence_access_log` is
+  retained (no events-table purge event is emitted), and the store's configured
+  `Exemptor.Remove(id)` removes the scoped exemption so reports fail closed.
+- If blob removal or access-log audit insertion fails, the purge transaction
+  rolls back, custody remains `retained` and ciphertext stays intact for retry.
 - No bulk export of evidence is exposed without explicit operator action and
   retention acknowledgment; report export must preserve the same access
   control and retention.
@@ -278,9 +284,9 @@ The appendix is bounded (8 MiB / 1024 items) and fails closed on overflow.
 Key tests:
 
 ```sh
-go test ./internal/evidence -run 'TestV4|TestAppendix|TestPurge|TestExemptor' -count=1
+go test ./internal/evidence -run 'TestV4TargetEvidenceRetainedAndReadable|TestAppendix|TestPurge|TestExemptor' -count=1
 go test ./internal/api -run 'TestV4NoOperatorSecretLeak|TestV4NoFakeEvidence|TestEvidenceRaw' -count=1
-go test ./internal/e2e -run 'TestV4TargetEvidence|TestV4E2EStaticToIAPProof' -count=1
+go test ./internal/e2e -run 'TestV4E2EStaticToIAPProof' -count=1
 ```
 
 - `TestV4TargetEvidenceRetainedAndReadable` (evidence package) captures raw
@@ -288,7 +294,8 @@ go test ./internal/e2e -run 'TestV4TargetEvidence|TestV4E2EStaticToIAPProof' -co
   blobs/permissions/no plaintext in SQLite, `OpenRaw`, authenticated raw API
   with `no-store`, verifier custody transition, proof-gated goal verification,
   report appendix raw proof and operator-secret redaction, scoped exemption
-  isolation, lab-seed masking and retention/purge/audit.
+  isolation, lab-seed masking, fixed 90-day retention, custody-gated purge and
+  `evidence_access_log` audit rows.
 - `TestV4NoOperatorSecretLeak` sweeps operator sentinels across DB/WAL,
   artifacts/evidence files, events, API responses, Telegram, report text and
   UI source.
@@ -308,10 +315,18 @@ go test ./internal/e2e -run 'TestV4TargetEvidence|TestV4E2EStaticToIAPProof' -co
   unavailable; the report appendix still requires `Base` and fails closed if a
   previously captured raw value contains a known operator secret. Production
   wiring must configure the shared redactor (API/engine/lab fixture do).
-- **Automated retention reaping is not implemented by this store:** capture
-  records retention dates and explicit purge is audited, but scheduled expiry
-  after engagement close/report export belongs to the API/retention worker
-  (future hardening/retention task). Operators must purge explicitly.
+- **Fixed 90-day retention, no configuration or expiry reaper:** `Store.Capture`
+  hardcodes `now + 90 days` (`defaultRetentionDays=90`); `maxRetentionDays=365`
+  is currently unreferenced/dead code. There is no retention configuration, no
+  max-365 enforcement and no automated expiry/purge worker after engagement
+  close/report export (future hardening/retention task). Operators must purge
+  explicitly.
+- **Purge audit/approval/API wiring is incomplete:** `Store.Purge` is
+  custody-gated (`retained`) + actor-validated only; it takes no approval
+  parameter and performs no approval check, there is no purge API route, and
+  `evidence_purge` is only a documented policy/approval class (not yet wired).
+  Purge records only an `evidence_access_log` `purge` row; it does not emit an
+  events-table `target_evidence_purged` event (no such emitter exists).
 - **Report integration is the V4 appendix source + in-memory report text:**
   full report export/U4 integration consumes `EvidenceAppendixSource`/
   `EvidenceExemptor` when U4 lands; `TestV4TargetEvidenceRetainedAndReadable`
