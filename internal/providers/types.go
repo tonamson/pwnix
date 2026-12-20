@@ -18,6 +18,7 @@ const (
 )
 
 type ContentPart struct {
+	ImageURL   string `json:"image_url,omitempty"`
 	Type       string `json:"type"`
 	Text       string `json:"text,omitempty"`
 	ToolCallID string `json:"tool_call_id,omitempty"`

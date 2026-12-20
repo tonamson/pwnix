@@ -74,7 +74,7 @@ const SECONDARY_LINK_CLASS =
 
 function DashboardSkeleton({label}: {label: string}) {
   return (
-    <div className="space-y-6" aria-busy="true">
+    <div className="@container/dashboard space-y-6" aria-busy="true">
       <p role="status" className="sr-only">
         {label}
       </p>
@@ -82,13 +82,13 @@ function DashboardSkeleton({label}: {label: string}) {
         <Skeleton className="h-8 w-48" />
         <Skeleton className="h-4 w-80 max-w-full" />
       </div>
-      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+      <div className="dashboard-metrics grid grid-cols-2 gap-px @min-[56rem]/dashboard:grid-cols-4">
         {Array.from({length: 4}).map((_, index) => (
           <Skeleton key={index} className="h-28" />
         ))}
       </div>
-      <div className="grid gap-6 lg:grid-cols-3">
-        <div className="space-y-4 lg:col-span-2">
+      <div className="grid gap-6 @min-[58rem]/dashboard:grid-cols-3">
+        <div className="space-y-4 @min-[58rem]/dashboard:col-span-2">
           <Skeleton className="h-12" />
           <Skeleton className="h-64" />
         </div>
@@ -325,7 +325,7 @@ export default function DashboardClient() {
 
   if (!token) {
     return (
-      <div className="space-y-6">
+      <div className="@container/dashboard space-y-6">
         <header className="space-y-1">
           <h1 className="text-2xl font-semibold tracking-tight text-text">{t('title')}</h1>
           <p className="text-sm text-muted">{t('subtitle')}</p>
@@ -337,7 +337,7 @@ export default function DashboardClient() {
 
   if (error) {
     return (
-      <div className="space-y-6">
+      <div className="@container/dashboard space-y-6">
         <header className="space-y-1">
           <h1 className="text-2xl font-semibold tracking-tight text-text">{t('title')}</h1>
           <p className="text-sm text-muted">{t('subtitle')}</p>
@@ -353,9 +353,9 @@ export default function DashboardClient() {
   }
 
   return (
-    <div className="space-y-6">
+    <div className="@container/dashboard space-y-6">
       <header className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-        <div className="space-y-1">
+        <div className="space-y-2">
           <h1 className="text-2xl font-semibold tracking-tight text-text">{t('title')}</h1>
           <p className="text-sm text-muted">{t('subtitle')}</p>
         </div>
@@ -367,7 +367,7 @@ export default function DashboardClient() {
       </h2>
       <section
         aria-labelledby="dashboard-summary-heading"
-        className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4"
+        className="dashboard-metrics grid grid-cols-2 gap-px @min-[56rem]/dashboard:grid-cols-4"
       >
         <StatCard
           label={t('statActiveEngagements')}
@@ -396,9 +396,9 @@ export default function DashboardClient() {
         />
       </section>
 
-      <div className="grid gap-6 lg:grid-cols-3">
+      <div className="grid gap-6 @min-[58rem]/dashboard:grid-cols-3">
         <section
-          className="min-w-0 lg:col-span-2"
+          className="min-w-0 @min-[58rem]/dashboard:col-span-2"
           aria-labelledby="dashboard-recent-runs-heading"
         >
           <Card>
@@ -413,7 +413,7 @@ export default function DashboardClient() {
                 </Link>
               </div>
             </CardHeader>
-            <CardContent>
+            <CardContent className="@container">
               {runsError ? (
                 <ErrorState
                   className="mb-4"
@@ -426,6 +426,7 @@ export default function DashboardClient() {
 
               {engagements.length === 0 && !runsError ? (
                 <EmptyState
+                  icon={<span aria-hidden="true" className="block h-24 w-28 bg-[url('/brand/flight.svg')] bg-contain bg-center bg-no-repeat" />}
                   title={t('noEngagementsTitle')}
                   description={t('noEngagementsDescription')}
                   action={
@@ -451,10 +452,10 @@ export default function DashboardClient() {
                     <TableRow>
                       <TableHead>{t('colStatus')}</TableHead>
                       <TableHead>{t('colGoal')}</TableHead>
-                      <TableHead>{t('colEngagement')}</TableHead>
-                      <TableHead>{t('colOrigin')}</TableHead>
-                      <TableHead>{t('colCreated')}</TableHead>
-                      <TableHead>
+                      <TableHead className="hidden @2xl:table-cell">{t('colEngagement')}</TableHead>
+                      <TableHead className="hidden @3xl:table-cell">{t('colOrigin')}</TableHead>
+                      <TableHead className="hidden @lg:table-cell">{t('colCreated')}</TableHead>
+                      <TableHead className="hidden @4xl:table-cell">
                         <span className="sr-only">{t('colAction')}</span>
                       </TableHead>
                     </TableRow>
@@ -471,7 +472,7 @@ export default function DashboardClient() {
                           <TableCell>
                             <Badge tone={statusTone(run.status)}>{statusLabel}</Badge>
                           </TableCell>
-                          <TableCell className="min-w-[12rem] max-w-md">
+                          <TableCell className="max-w-md wrap-anywhere">
                             <Link
                               href={{
                                 pathname: '/runs',
@@ -482,17 +483,22 @@ export default function DashboardClient() {
                             >
                               {goalText}
                             </Link>
+                            <div className="mt-1 text-xs leading-relaxed text-muted @3xl:hidden">
+                              <span className="@2xl:hidden">{engagementName} · </span>
+                              {originLabel(run.origin)}
+                              <span className="block @lg:hidden">{formatDateTimeLocal(run.created_at, locale)}</span>
+                            </div>
                           </TableCell>
-                          <TableCell className="max-w-[12rem] truncate">
+                          <TableCell className="hidden max-w-[12rem] truncate @2xl:table-cell">
                             {engagementName}
                           </TableCell>
-                          <TableCell>
+                          <TableCell className="hidden @3xl:table-cell">
                             <Badge tone="neutral">{originLabel(run.origin)}</Badge>
                           </TableCell>
-                          <TableCell className="whitespace-nowrap text-muted">
+                          <TableCell className="hidden whitespace-nowrap text-muted @lg:table-cell">
                             {formatDateTimeLocal(run.created_at, locale)}
                           </TableCell>
-                          <TableCell className="whitespace-nowrap">
+                          <TableCell className="hidden whitespace-nowrap @4xl:table-cell">
                             <Link
                               href={{
                                 pathname: '/runs',
@@ -520,7 +526,7 @@ export default function DashboardClient() {
               <CardHeader>
                 <CardTitle id="dashboard-quick-actions-heading">{t('quickActionsTitle')}</CardTitle>
               </CardHeader>
-              <CardContent className="space-y-2 pt-0">
+              <CardContent className="divide-y divide-border pt-0">
                 <QuickActionLink
                   href="/engagements"
                   title={t('quickNewEngagement')}
@@ -606,10 +612,13 @@ function QuickActionLink({
   return (
     <Link
       href={href}
-      className="flex flex-col gap-0.5 rounded-card border border-border bg-surface px-3 py-2.5 transition-colors hover:border-primary/40 hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-surface"
+      className="group grid grid-cols-[1fr_auto] items-center gap-x-3 gap-y-1 py-3 transition-colors hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-surface"
     >
-      <span className="text-sm font-medium text-primary">{title}</span>
-      <span className="text-xs text-muted">{description}</span>
+      <span className="text-sm font-semibold">{title}</span>
+      <svg aria-hidden="true" className="row-span-2 size-4 text-muted transition-transform group-hover:text-primary motion-safe:group-hover:translate-x-0.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5">
+        <path d="M2 8h12m-5-5 5 5-5 5" />
+      </svg>
+      <span className="text-xs leading-relaxed text-muted">{description}</span>
     </Link>
   );
 }

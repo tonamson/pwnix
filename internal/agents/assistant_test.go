@@ -936,3 +936,20 @@ func TestAssistantPromptHasNoToolData(t *testing.T) {
 	assert.NotContains(t, prompt, "nonce1")
 	assert.NotContains(t, prompt, "tool_result")
 }
+
+func TestAssistantImageContext(t *testing.T) {
+	var history []domain.AssistantMessage
+	for i := 0; i < 4; i++ {
+		history = append(history, domain.AssistantMessage{Role: "operator", ContentJSON: fmt.Sprintf(`{"text":"photo %d","images":["data:image/png;base64,AAAA"]}`, i)})
+	}
+	history = append(history, domain.AssistantMessage{Role: "assistant", ContentJSON: `{"text":"reply","images":["ignored"]}`})
+	got := buildAssistantMessages(AssistantRequest{Messages: history})
+	require.Len(t, got, 6)
+	require.Equal(t, "photo 0", got[1].Content[0].Text)
+	require.Len(t, got[1].Content, 1)
+	require.Len(t, got[5].Content, 1)
+	for _, m := range got[2:5] {
+		require.Len(t, m.Content, 2)
+		require.Equal(t, "data:image/png;base64,AAAA", m.Content[1].ImageURL)
+	}
+}

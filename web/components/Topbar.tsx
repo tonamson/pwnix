@@ -1,7 +1,7 @@
 'use client';
 
 import {useLocale, useTranslations} from 'next-intl';
-import {usePathname} from '@/i18n/navigation';
+import {Link, usePathname} from '@/i18n/navigation';
 import {routing} from '@/i18n/routing';
 import {buildLocaleCookie, buildLocalePath} from '@/lib/locale.mjs';
 import ThemeToggle from './ThemeToggle';
@@ -76,13 +76,13 @@ export default function Topbar({
 
   return (
     <header className="sticky top-0 z-30 border-b border-border bg-surface">
-      <div className="flex h-16 items-center justify-between gap-3 px-4 sm:px-6 lg:px-8">
+      <div className="flex h-16 items-center justify-between gap-3 px-4 sm:px-6 lg:pr-8">
         <div className="flex min-w-0 items-center gap-2">
           <button
             type="button"
             onClick={onOpenMenu}
             aria-label={tNav('openMenu')}
-            aria-controls={menuOpen ? 'app-sidebar-mobile' : undefined}
+            aria-haspopup="dialog"
             aria-expanded={menuOpen}
             className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-card border border-border bg-surface text-text transition-colors hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring lg:hidden"
           >
@@ -99,12 +99,13 @@ export default function Topbar({
             </svg>
           </button>
 
-          <nav aria-label={tShell('breadcrumb')} className="min-w-0">
-            <ol className="flex min-w-0 items-center gap-1.5 text-sm">
+          <Link href="/" className="pwnix-logo" aria-label={tShell('appName')} />
+          <nav aria-label={tShell('breadcrumb')} className="ml-4 hidden min-w-0 border-l border-border pl-6 sm:block">
+            <ol className="flex min-w-0 items-center gap-3 text-sm">
               {groupLabel && groupLabel !== itemLabel ? (
                 <>
-                  <li className="hidden shrink-0 text-muted sm:block">{groupLabel}</li>
-                  <li aria-hidden="true" className="hidden shrink-0 text-muted sm:block">
+                  <li className="hidden shrink-0 font-mono text-xs text-muted sm:block">{groupLabel}</li>
+                  <li aria-hidden="true" className="hidden shrink-0 font-mono text-xs text-muted sm:block">
                     /
                   </li>
                 </>

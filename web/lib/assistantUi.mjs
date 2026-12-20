@@ -264,6 +264,10 @@ export function parseAssistantContent(value) {
   return {
     text,
     citations,
+    ...(Array.isArray(record.images) ? {
+      images: record.images.slice(0, 3).filter((src) =>
+        typeof src === 'string' && /^data:image\/(?:jpeg|png);base64,[A-Za-z0-9+/]+=*$/.test(src)),
+    } : {}),
     truncated: record.truncated === true,
     invalid: typeof record.text !== 'string',
   };

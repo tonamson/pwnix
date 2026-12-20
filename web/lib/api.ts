@@ -442,7 +442,7 @@ export function listAssistantMessages(
 
 export function postAssistantMessage(
   threadId: string,
-  input: {text: string; context?: Record<string, string>},
+  input: {text: string; images?: string[]; context?: Record<string, string>},
 ): Promise<AssistantPostResponse> {
   return apiFetch<AssistantPostResponse>(
     apiPaths.assistantThreadMessages(threadId),

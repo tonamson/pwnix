@@ -1,116 +1,43 @@
-/* Scoped Tactical Telemetry / Industrial CRT styling for the CVE Curator and
-   CVE Library screens. Overrides design tokens only inside `.harness` so the
-   rest of the app keeps its existing theme. */
+/* Keep the telemetry layout, inheriting the same light and dark tokens as the console. */
 .harness {
-  --bg: #0a0a0a;
-  --surface: #111214;
-  --surface-2: #141414;
-  --border: #2a2a2a;
-  --text: #eaeaea;
-  --muted: #9a9a9a;
-  --primary: #ff2a2a;
-  --primary-foreground: #0a0a0a;
-  --ring: #ff2a2a;
-  --danger: #ff2a2a;
-  --danger-foreground: #0a0a0a;
-  --success: #4af626;
-  --warning: #eaeaea;
-  --radius: 0px;
-  --radius-card: 0px;
-  color-scheme: dark;
-  accent-color: #ff2a2a;
-  background: #0a0a0a;
-  color: #eaeaea;
-  border: 1px solid #2a2a2a;
-  padding: clamp(0.75rem, 2vw, 1.5rem);
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
   font-variant-numeric: tabular-nums;
 }
 
-.harness :global(.rounded-card),
-.harness :global(.rounded-full),
-.harness :global(.rounded) {
-  border-radius: 0;
-}
-
-.harness :global(.shadow-sm) {
-  box-shadow: none;
-}
-
-/* Info/danger badges use a 15% tint in the shared Badge component. On these
-   dark surfaces a 10% tint is needed for the 4.5:1 text contrast target. */
-.harness :global([class~="bg-primary/15"]),
-.harness :global([class~="bg-danger/15"]) {
-  background-color: rgba(255, 42, 42, 0.1);
-}
-
-.harness :global(header) {
-  border-bottom: 1px solid #2a2a2a;
-  padding-bottom: 1rem;
-}
-
-.harness :global(input),
-.harness :global(select),
-.harness :global(textarea) {
-  border-radius: 0;
-  background-color: #0a0a0a;
-  border-color: #2a2a2a;
-  font-family: inherit;
-  font-variant-numeric: tabular-nums;
-}
-
-.harness :global(input:focus-visible),
-.harness :global(select:focus-visible),
-.harness :global(textarea:focus-visible),
-.harness :global(button:focus-visible),
-.harness :global(a:focus-visible),
-.harness :global(summary:focus-visible) {
-  outline: 2px solid #ff2a2a;
+.harness :global(:focus-visible) {
+  outline: 2px solid var(--ring);
   outline-offset: 2px;
 }
 
-.harness :global(button) {
-  border-radius: 0;
-  text-transform: uppercase;
-  letter-spacing: 0.08em;
-}
-
-/* Tailwind's primary/danger buttons use hover:brightness-110. Brightening the
-   fill would also change the text pair; keep the tested AA colors stable. */
-.harness :global(button:hover) {
-  filter: none;
-}
-
-.harness :global(a) {
-  color: #eaeaea;
-  text-decoration-color: #ff2a2a;
-}
-
-.harness :global(a:hover) {
-  color: #ff2a2a;
+.harness :global(header) {
+  border-bottom: 1px solid var(--border);
+  padding-bottom: 1rem;
 }
 
 .harness :global(details) {
-  border: 1px solid #2a2a2a;
-  border-radius: 0;
-  background: #0a0a0a;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
 }
 
 .harness :global(summary) {
   cursor: pointer;
   padding: 0.65rem 0.75rem;
-  color: #eaeaea;
+  color: var(--text);
   font-size: 0.7rem;
   letter-spacing: 0.12em;
   text-transform: uppercase;
 }
 
 .harness :global(summary:hover) {
-  color: #ff2a2a;
+  color: var(--primary);
+}
+
+.marker, .microLabel, .data {
+  font-family: var(--font-mono);
 }
 
 .marker {
-  color: #9a9a9a;
+  color: var(--muted);
   font-size: 0.66rem;
   letter-spacing: 0.14em;
   text-transform: uppercase;
@@ -118,16 +45,16 @@
 
 .marker::before {
   content: "[ ";
-  color: #ff2a2a;
+  color: var(--primary);
 }
 
 .marker::after {
   content: " ]";
-  color: #ff2a2a;
+  color: var(--primary);
 }
 
 .microLabel {
-  color: #9a9a9a;
+  color: var(--muted);
   font-size: 0.65rem;
   letter-spacing: 0.12em;
   text-transform: uppercase;
@@ -139,26 +66,26 @@
 }
 
 .verified {
-  color: #4af626;
+  color: var(--success);
 }
 
 .readoutGrid {
   display: grid;
   gap: 1px;
-  border: 1px solid #2a2a2a;
-  background: #2a2a2a;
+  border: 1px solid var(--border);
+  background: var(--border);
 }
 
 .readoutCell {
-  background: #0a0a0a;
+  background: var(--surface);
   padding: 0.6rem 0.7rem;
 }
 
 .notice {
-  border: 1px solid #2a2a2a;
-  background: #0a0a0a;
+  border: 1px solid var(--border);
+  background: var(--surface);
   padding: 0.6rem 0.75rem;
-  color: #9a9a9a;
+  color: var(--muted);
   font-size: 0.75rem;
 }
 

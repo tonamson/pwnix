@@ -16,7 +16,7 @@ export const TableHeader = forwardRef<HTMLTableSectionElement, HTMLAttributes<HT
     return (
       <thead
         ref={ref}
-        className={cn('bg-surface-2 text-xs uppercase tracking-wide text-muted', className)}
+        className={cn('bg-surface-2 font-mono text-[0.6875rem] uppercase tracking-wider text-muted', className)}
         {...rest}
       />
     );
@@ -34,7 +34,7 @@ export const TableRow = forwardRef<HTMLTableRowElement, HTMLAttributes<HTMLTable
     return (
       <tr
         ref={ref}
-        className={cn('transition-colors hover:bg-surface-2/50', className)}
+        className={cn('transition-colors hover:bg-primary/5', className)}
         {...rest}
       />
     );
@@ -47,7 +47,7 @@ export const TableHead = forwardRef<HTMLTableCellElement, ThHTMLAttributes<HTMLT
       <th
         ref={ref}
         scope="col"
-        className={cn('whitespace-nowrap px-3 py-2 font-medium text-muted', className)}
+        className={cn('whitespace-nowrap px-3 py-3 font-medium text-muted', className)}
         {...rest}
       />
     );
@@ -56,13 +56,13 @@ export const TableHead = forwardRef<HTMLTableCellElement, ThHTMLAttributes<HTMLT
 
 export const TableCell = forwardRef<HTMLTableCellElement, TdHTMLAttributes<HTMLTableCellElement>>(
   function TableCell({className, ...rest}, ref) {
-    return <td ref={ref} className={cn('px-3 py-2 align-top text-text', className)} {...rest} />;
+    return <td ref={ref} className={cn('px-3 py-3 align-top text-text', className)} {...rest} />;
   },
 );
 
 export const TableCaption = forwardRef<HTMLTableCaptionElement, HTMLAttributes<HTMLTableCaptionElement>>(
   function TableCaption({className, ...rest}, ref) {
-    return <caption ref={ref} className={cn('px-3 py-2 text-left text-xs text-muted', className)} {...rest} />;
+    return <caption ref={ref} className={cn('px-3 py-3 text-left text-xs text-muted', className)} {...rest} />;
   },
 );
 

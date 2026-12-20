@@ -1,44 +1,46 @@
 @import "tailwindcss";
 
-/* Design tokens. Dark is the default theme; light overrides via
-   [data-theme="light"] set on <html> (see public/theme-init.js + lib/theme.ts). */
+/* Pwnix — use Flame for actions, keep risk colors independent. */
 :root,
 [data-theme="dark"] {
   color-scheme: dark;
-  --bg: #0b1020;
-  --surface: #121a2e;
-  --surface-2: #1b2439;
-  --border: #2a3550;
-  --text: #e6ecff;
-  --muted: #a3afcd;
-  --primary: #7db3ff;
-  --primary-foreground: #07101f;
-  --success: #34d399;
-  --warning: #fbbf24;
-  --danger: #f87171;
-  --danger-foreground: #1f0808;
-  --ring: #93c5fd;
-  --overlay: rgba(2, 6, 23, 0.72);
+  --bg: #0e0e10;
+  --surface: #18181b;
+  --surface-2: #232326;
+  --border: #353538;
+  --text: #faf6ef;
+  --muted: #b1afad;
+  --primary: #ff542e;
+  --primary-foreground: #0e0e10;
+  --success: #62d3a5;
+  --warning: #f8bf58;
+  --danger: #ff8092;
+  --danger-foreground: #24090f;
+  --ring: #ff967e;
+  --overlay: rgb(5 5 6 / 76%);
   --radius: 0.625rem;
+  --rail-width: 5.5rem;
+  --chat-width: min(100%, clamp(36rem, 42vw, 54rem));
+  --brand-logo: url('/brand/pwnix-dark.svg');
 }
 
 [data-theme="light"] {
   color-scheme: light;
-  --bg: #f5f7fb;
+  --bg: #f1eee8;
   --surface: #ffffff;
-  --surface-2: #eef1f7;
-  --border: #d5dbe7;
-  --text: #111827;
-  --muted: #4b5563;
-  --primary: #1d4ed8;
+  --surface-2: #f6f4f0;
+  --border: #d9d6d1;
+  --text: #1b1919;
+  --muted: #5c5956;
+  --primary: #c33311;
   --primary-foreground: #ffffff;
-  --success: #047857;
-  --warning: #b45309;
-  --danger: #b91c1c;
+  --success: #056443;
+  --warning: #874407;
+  --danger: #ac1635;
   --danger-foreground: #ffffff;
-  --ring: #2563eb;
-  --overlay: rgba(15, 23, 42, 0.48);
-  --radius: 0.625rem;
+  --ring: #b22a0b;
+  --overlay: rgb(27 25 25 / 48%);
+  --brand-logo: url('/brand/pwnix-light.svg');
 }
 
 @theme inline {
@@ -56,8 +58,9 @@
   --color-danger-foreground: var(--danger-foreground);
   --color-ring: var(--ring);
   --radius-card: var(--radius);
-  --font-sans: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
-  --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  --font-display: "Space Grotesk Variable", "Be Vietnam Pro", sans-serif;
+  --font-sans: "Be Vietnam Pro", system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 }
 
 @layer base {
@@ -74,10 +77,154 @@
     -webkit-font-smoothing: antialiased;
   }
 
+  ::selection {
+    background: var(--primary);
+    color: var(--primary-foreground);
+  }
+
+  :is(button:enabled, summary) { cursor: pointer; }
+  :is(input, select, textarea) { accent-color: var(--primary); }
+  :is(button, input, select, textarea) { min-width: 0; }
+
   :focus-visible {
     outline: 2px solid var(--ring);
     outline-offset: 2px;
   }
+}
+
+@layer components {
+  .pwnix-logo {
+    display: block;
+    width: clamp(5rem, 25vw, 8.5rem);
+    max-width: 100%;
+    aspect-ratio: 530 / 116;
+    background: var(--brand-logo) no-repeat left center / contain;
+  }
+
+  .pwnix-rail {
+    position: fixed;
+    inset: calc(4rem + 1px) auto 0 0;
+    z-index: 30;
+    width: var(--rail-width);
+    flex-direction: column;
+    border-right: 1px solid var(--border);
+    background: var(--surface);
+  }
+
+  .rail-item {
+    display: flex;
+    flex: none;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 0.45rem;
+    min-height: 4rem;
+    border-radius: var(--radius);
+    color: var(--muted);
+    font-size: 0.6875rem;
+    font-weight: 500;
+    line-height: 1.2;
+    text-align: center;
+    transition: color 150ms, background-color 150ms;
+  }
+
+  .rail-item svg {
+    width: 1.3rem;
+    height: 1.3rem;
+  }
+
+  .rail-item:hover {
+    color: var(--text);
+    background-color: var(--surface-2);
+  }
+
+  .rail-item:is([aria-current="page"], [data-selected="true"]) {
+    color: var(--primary-foreground);
+    background: var(--primary);
+    font-weight: 600;
+  }
+
+  .brand-stripes {
+    display: inline-block;
+    width: 1.05rem;
+    height: 0.8rem;
+    transform: skewX(-21deg);
+    background: repeating-linear-gradient(90deg, var(--primary) 0 3px, transparent 3px 6px);
+  }
+
+  .dashboard-metrics {
+    background: var(--border);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    overflow: hidden;
+  }
+
+  .connection-panel {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(12rem, 38%);
+    align-items: center;
+    isolation: isolate;
+    overflow: hidden;
+    position: relative;
+    padding: clamp(1.5rem, 4vw, 5rem);
+    border-radius: var(--radius);
+    border: 1px solid var(--border);
+    background: var(--surface);
+  }
+
+  .connection-panel::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    background: radial-gradient(var(--muted) 0.85px, transparent 1px) 0 0 / 16px 16px;
+    mask-image: linear-gradient(90deg, transparent 20%, #000);
+    opacity: 0.32;
+  }
+
+  .connection-panel::after {
+    content: "";
+    justify-self: center;
+    width: min(100%, 23rem);
+    aspect-ratio: 452 / 420;
+    background: url('/brand/flight.svg') no-repeat center / contain;
+  }
+
+  @media (width < 40rem) {
+    .connection-panel {
+      grid-template-columns: 1fr;
+      gap: 1.5rem;
+    }
+    .connection-panel::after {
+      grid-row: 1;
+      justify-self: start;
+      width: 8rem;
+    }
+  }
+}
+
+/* Page-level typography takes precedence over the individual heading utilities. */
+#main-content h1 {
+  font-family: var(--font-display);
+  font-size: clamp(1.65rem, 1.25rem + 0.8vw, 2.25rem);
+  line-height: 1.2;
+  font-weight: 700;
+  letter-spacing: -0.04em;
+  text-wrap: balance;
+}
+
+#main-content header > p {
+  line-height: 1.6;
+  text-wrap: pretty;
+}
+
+.dashboard-metrics > div {
+  border: none;
+  border-radius: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .rail-item { transition: none; }
 }
 
 /* --- Status screens (loading / error / not-found): red-team recon vibe --- */
@@ -228,4 +375,86 @@
   .rt-code::before,
   .rt-code::after,
   .rt-panel::after { animation: none; }
+}
+
+/* A modeless side panel keeps the workspace usable. Expanded chat owns the viewport. */
+.chat-panel {
+  position: fixed;
+  inset: 0 0 0 auto;
+  margin: 0;
+  z-index: 45;
+  width: var(--chat-width);
+  max-width: none;
+  height: 100vh;
+  height: 100dvh;
+  max-height: none;
+  padding: 0;
+  border: 0;
+  border-left: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: -1rem 0 3rem rgb(0 0 0 / 16%);
+  overflow: hidden;
+}
+
+@media (width >= 85rem) {
+  .pwnix-workspace:has(> .chat-panel[open]:not(:modal)) {
+    padding-right: var(--chat-width);
+  }
+}
+
+.chat-panel[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+.chat-panel:modal {
+  width: 100%;
+  border: 0;
+}
+
+body:has(.chat-panel:modal) {
+  overflow: hidden;
+}
+
+.chat-history {
+  flex: 0 0 100%;
+  min-width: 0;
+  overflow-y: auto;
+  padding: 1rem;
+  border-right: 1px solid var(--border);
+  background: var(--bg);
+}
+
+.chat-body {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+}
+
+.chat-history + .chat-body {
+  display: none;
+}
+
+@media (width >= 48rem) {
+  .chat-panel[data-expanded="true"] .chat-history { flex-basis: clamp(16rem, 22vw, 23rem); }
+  .chat-panel[data-expanded="true"] .chat-history + .chat-body { display: flex; }
+}
+
+.chat-composer {
+  flex-shrink: 0;
+  margin: 0.75rem 1rem max(1rem, env(safe-area-inset-bottom));
+  padding: 0.625rem;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  border-radius: 1rem;
+}
+
+.chat-composer:focus-within {
+  border-color: var(--primary);
+}
+
+.chat-composer textarea:focus-visible {
+  box-shadow: none;
 }

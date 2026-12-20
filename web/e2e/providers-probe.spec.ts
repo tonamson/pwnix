@@ -172,6 +172,10 @@ test.describe('provider format probe UI', () => {
     await page.route('**/api/v1/**', async (route) => {
       const request = route.request();
       const url = new URL(request.url());
+      if (request.method() === 'POST' && url.pathname === '/api/v1/auth/bootstrap') {
+        // Keep the session seeded by this test, including the disconnected case.
+        return route.fulfill({status: 204});
+      }
       if (request.method() === 'GET' && url.pathname === '/api/v1/providers') {
         await route.fulfill({
           status: 200,

@@ -174,6 +174,11 @@ type AssistantThread struct {
 	UpdatedAt   time.Time
 }
 
+type AssistantOperatorContent struct {
+	Text   string   `json:"text"`
+	Images []string `json:"images,omitempty"`
+}
+
 type AssistantMessage struct {
 	ID            string
 	ThreadID      string

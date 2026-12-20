@@ -550,3 +550,25 @@ func TestEngagementRecordHelpersParity(t *testing.T) {
 	_, err = srv.activateEngagementRecord(ctx, "missing")
 	require.ErrorIs(t, err, store.ErrNotFound)
 }
+
+func TestAssistantImageMessage(t *testing.T) {
+	fake := &fakeRunController{jobID: "job-image"}
+	ts, st, token := newM3Env(t, fake)
+	threadID := createAssistantThreadAPI(t, ts, token, "", nil)["id"].(string)
+	url := ts.URL + "/api/v1/assistant/threads/" + threadID + "/messages"
+	const png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+	for _, bad := range [][]string{{"https://example.com/image.png"}, {"data:image/svg+xml;base64,AA=="}, {"data:image/png;base64,AAAA"}, {png, png, png, png}} {
+		resp, _ := doJSON(t, http.MethodPost, url, token, map[string]any{"text": "Photo", "images": bad})
+		require.Equal(t, http.StatusBadRequest, resp.StatusCode)
+	}
+	resp, data := doJSON(t, http.MethodPost, url, token, map[string]any{"text": "Photo", "images": []string{png}})
+	require.Equal(t, http.StatusAccepted, resp.StatusCode, string(data))
+	messages, _, err := st.ListAssistantMessages(context.Background(), threadID, 10, nil)
+	require.NoError(t, err)
+	require.Len(t, messages, 1)
+	var body domain.AssistantOperatorContent
+	require.NoError(t, json.Unmarshal([]byte(messages[0].ContentJSON), &body))
+	require.Equal(t, []string{png}, body.Images)
+	require.Equal(t, "Photo", body.Text)
+	require.NotContains(t, fmt.Sprint(latestEvent(t, st, "assistant_message")), "iVBOR")
+}

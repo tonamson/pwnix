@@ -437,6 +437,7 @@ export type AssistantCitation = {
 };
 
 export type AssistantParsedContent = {
+  images?: string[];
   text: string;
   citations: AssistantCitation[];
   truncated: boolean;

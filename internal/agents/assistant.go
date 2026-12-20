@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"unicode"
@@ -620,18 +621,33 @@ func buildAssistantMessages(req AssistantRequest) []providers.Message {
 	if len(history) > assistantHistoryLimit {
 		history = history[len(history)-assistantHistoryLimit:]
 	}
-	for _, message := range history {
-		text := assistantMessageText(message.ContentJSON)
+	// Bound visual context independently from text for long conversations.
+	imageTurns := 0
+	for i := len(history) - 1; i >= 0; i-- {
+		message := history[i]
+		var body domain.AssistantOperatorContent
+		if json.Unmarshal([]byte(message.ContentJSON), &body) != nil {
+			continue
+		}
+		text := strings.TrimSpace(body.Text)
 		if text == "" {
 			continue
 		}
 		switch message.Role {
 		case "operator":
-			messages = append(messages, userMessage(text))
+			msg := userMessage(text)
+			if len(body.Images) > 0 && imageTurns < 3 {
+				imageTurns++
+				for _, src := range body.Images {
+					msg.Content = append(msg.Content, providers.ContentPart{Type: "image", ImageURL: src})
+				}
+			}
+			messages = append(messages, msg)
 		case "assistant":
 			messages = append(messages, assistantTextMessage(text))
 		}
 	}
+	slices.Reverse(messages[1:])
 	return messages
 }
 
@@ -677,20 +693,6 @@ func capAssistantContextValue(value string) string {
 	value = sanitizeExtractionText(value)
 	capped, _ := capRunes(value, assistantContextValueRunes)
 	return capped
-}
-
-func assistantMessageText(contentJSON string) string {
-	trimmed := strings.TrimSpace(contentJSON)
-	if trimmed == "" {
-		return ""
-	}
-	var payload struct {
-		Text string `json:"text"`
-	}
-	if err := json.Unmarshal([]byte(trimmed), &payload); err != nil {
-		return ""
-	}
-	return strings.TrimSpace(payload.Text)
 }
 
 type assistantContent struct {

@@ -220,6 +220,7 @@ func (s *Server) listAssistantMessages(w http.ResponseWriter, r *http.Request) {
 }
 
 type postAssistantMessageRequest struct {
+	Images  []string        `json:"images,omitempty"`
 	Text    string          `json:"text"`
 	Context json.RawMessage `json:"context"`
 }
@@ -238,6 +239,10 @@ func (s *Server) postAssistantMessage(w http.ResponseWriter, r *http.Request) {
 			msg = "request body is required"
 		}
 		writeError(w, http.StatusBadRequest, "bad_request", msg)
+		return
+	}
+	if err := validateAssistantImages(req.Images); err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
 		return
 	}
 	text, err := domain.ValidateAssistantText(req.Text)
@@ -260,7 +265,7 @@ func (s *Server) postAssistantMessage(w http.ResponseWriter, r *http.Request) {
 	if !s.requireEngine(w) {
 		return
 	}
-	content, err := json.Marshal(map[string]string{"text": text})
+	content, err := json.Marshal(domain.AssistantOperatorContent{Text: text, Images: req.Images})
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal_error", "failed to encode message content")
 		return

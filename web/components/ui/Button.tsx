@@ -15,7 +15,7 @@ export interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
 const VARIANT_CLASS: Record<ButtonVariant, string> = {
   primary:
     'border border-transparent bg-primary text-primary-foreground hover:brightness-110',
-  secondary: 'border border-border bg-surface-2 text-text hover:bg-surface-2/80',
+  secondary: 'border border-border bg-surface text-text hover:border-muted hover:bg-surface-2',
   ghost: 'border border-transparent bg-transparent text-text hover:bg-surface-2',
   danger: 'border border-transparent bg-danger text-danger-foreground hover:brightness-110',
 };
@@ -70,7 +70,7 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button
       disabled={disabled || loading}
       aria-busy={loading || undefined}
       className={cn(
-        'inline-flex items-center justify-center gap-2 rounded-card font-medium transition-colors',
+        'inline-flex items-center justify-center gap-2 rounded-md font-semibold transition-[background-color,border-color,filter,transform] active:translate-y-px motion-reduce:transition-none',
         'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-bg',
         'disabled:pointer-events-none disabled:opacity-50',
         VARIANT_CLASS[variant],

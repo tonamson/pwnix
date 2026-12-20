@@ -1,6 +1,6 @@
 'use client';
 
-import {useState, type ReactNode} from 'react';
+import {useEffect, useState, type ReactNode} from 'react';
 import {useTranslations} from 'next-intl';
 import Sidebar from './Sidebar';
 import Topbar from './Topbar';
@@ -10,8 +10,19 @@ export default function AppShell({children}: {children: ReactNode}) {
   const t = useTranslations('Shell');
   const [sidebarOpen, setSidebarOpen] = useState(false);
 
+  useEffect(() => {
+    function openDirectory(event: KeyboardEvent) {
+      if (!(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== 'k') return;
+      if (document.querySelector('[aria-modal="true"]')) return;
+      event.preventDefault();
+      setSidebarOpen(true);
+    }
+    document.addEventListener('keydown', openDirectory);
+    return () => document.removeEventListener('keydown', openDirectory);
+  }, []);
+
   return (
-    <div className="min-h-screen bg-bg text-text">
+    <div className="pwnix-workspace flex min-h-dvh flex-col bg-bg text-text">
       <a
         href="#main-content"
         onClick={() => {
@@ -22,20 +33,19 @@ export default function AppShell({children}: {children: ReactNode}) {
         {t('skipToContent')}
       </a>
 
-      <Sidebar mobileOpen={sidebarOpen} onClose={() => setSidebarOpen(false)} />
+      <Topbar menuOpen={sidebarOpen} onOpenMenu={() => setSidebarOpen(true)} />
+      <Sidebar open={sidebarOpen} onOpen={() => setSidebarOpen(true)} onClose={() => setSidebarOpen(false)} />
 
-      <div className="flex min-h-screen flex-col lg:pl-64">
-        <Topbar menuOpen={sidebarOpen} onOpenMenu={() => setSidebarOpen(true)} />
-
+      <div className="flex min-w-0 flex-1 flex-col lg:pl-[var(--rail-width)]">
         <main
           id="main-content"
           tabIndex={-1}
-          className="mx-auto w-full max-w-7xl flex-1 px-4 py-6 focus-visible:outline-none sm:px-6 lg:px-8"
+          className="w-full min-w-0 flex-1 px-4 py-6 focus-visible:outline-none sm:px-6 lg:px-8"
         >
           {children}
         </main>
 
-        <footer className="border-t border-border px-4 py-4 text-xs text-muted sm:px-6 lg:px-8">
+        <footer className="border-t border-border px-4 py-5 pr-32 font-mono text-xs text-muted sm:pl-6 lg:pl-8">
           {t('footer')}
         </footer>
       </div>

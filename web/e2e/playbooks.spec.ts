@@ -189,6 +189,10 @@ async function mockApi(page: Page) {
   await page.route('**/api/v1/**', async (route: Route) => {
     const request = route.request();
     const url = new URL(request.url());
+    if (request.method() === 'POST' && url.pathname === '/api/v1/auth/bootstrap') {
+      // Keep the session seeded by this test, including the disconnected case.
+      return route.fulfill({status: 204});
+    }
     const path = url.pathname;
     if (request.method() === 'POST' && path.endsWith('/playbook-runs')) {
       await route.fulfill({

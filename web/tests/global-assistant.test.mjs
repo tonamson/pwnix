@@ -1113,8 +1113,15 @@ test('GlobalAssistant and AssistantActionCard source follow the safety contract'
   assert.ok(globalAssistant.includes('sendEpoch'), 'thread creation is bound to the send epoch');
   assert.ok(globalAssistant.includes('assistantTextLength(text) > MAX_MESSAGE_LENGTH'));
   assert.ok(globalAssistant.includes('getAssistantThread(storedId)'));
-  assert.ok(globalAssistant.includes('disabled={loadingThreads || sending}'));
-  assert.ok(globalAssistant.includes('supports-[height:100dvh]:max-h-[calc(100dvh-1rem)]'));
+  assert.ok(globalAssistant.includes('const locked = loadingThreads || sending || encoding'));
+  assert.ok(globalAssistant.includes('disabled={locked}'));
+  assert.ok(globalAssistant.includes('panel.showModal()'));
+  assert.ok(globalAssistant.includes('panel.show()'));
+  assert.ok(globalAssistant.includes('handleThreadChange(thread.id)'));
+  assert.ok(globalAssistant.includes('addChatImages'));
+  for (const key of ['contextLabel', 'panelSubtitle', 'inputHint', 'assistantNote', 'suggestionsLabel']) {
+    assert.ok(!globalAssistant.includes(`t('${key}')`));
+  }
   assert.ok(!globalAssistant.includes('dangerouslySetInnerHTML'));
   assert.ok(!globalAssistant.includes('setToken('));
   assert.ok(!globalAssistant.includes('Authorization'));

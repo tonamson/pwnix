@@ -169,7 +169,7 @@ test('table wrappers contain absolute children and dashboard grid items can shri
   const table = read('ui/Table.tsx');
   assert.ok(table.includes('relative w-full overflow-x-auto'), 'table scroll wrapper is positioned');
   const dashboard = read('DashboardClient.tsx');
-  assert.ok(dashboard.includes('min-w-0 lg:col-span-2'));
+  assert.ok(dashboard.includes('min-w-0 @min-[58rem]/dashboard:col-span-2'));
   assert.ok(dashboard.includes('min-w-0 space-y-6'));
 });
 

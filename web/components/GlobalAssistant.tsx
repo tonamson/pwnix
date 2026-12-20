@@ -14,7 +14,6 @@ import {
   postAssistantMessage,
 } from '@/lib/api';
 import {
-  assistantContextLabelKey,
   detectAssistantContext,
 } from '@/lib/assistantContext.mjs';
 import {
@@ -28,6 +27,7 @@ import {
   isActiveAssistantThread,
   isCurrentAssistantRequest,
 } from '@/lib/assistantUi.mjs';
+import {addChatImages, MAX_CHAT_IMAGES} from '@/lib/chatImages';
 import {formatDateTimeLocal, humanizeEnum} from '@/lib/format';
 import {errorMessage} from '@/lib/run';
 import {subscribeSSE} from '@/lib/sse';
@@ -71,11 +71,10 @@ function threadTitle(thread: AssistantThread): string {
   return title || thread.id;
 }
 
-async function fetchAssistantThreads(): Promise<AssistantThread[]> {
-  const body = await apiFetch<ListResponse<AssistantThread>>(
-    apiPaths.assistantThreads({limit:30}),
+async function threadPage(before?: string) {
+  return apiFetch<ListResponse<AssistantThread> & {next_before?: string | null}>(
+    apiPaths.assistantThreads({limit: 30, before}),
   );
-  return Array.isArray(body?.data) ? body.data : [];
 }
 
 export default function GlobalAssistant() {
@@ -85,6 +84,13 @@ export default function GlobalAssistant() {
   const {token, ready} = useToken();
 
   const [open, setOpen] = useState(false);
+  const [expanded, setExpanded] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [cursor, setCursor] = useState<string | null>(null);
+  const [images, setImages] = useState<string[]>([]);
+  const [encoding, setEncoding] = useState(false);
+  const fileRef = useRef<HTMLInputElement>(null);
+  const dialogRef = useRef<HTMLDialogElement>(null);
   const [threads, setThreads] = useState<AssistantThread[]>([]);
   const [activeThread, setActiveThread] = useState<AssistantThread | null>(null);
   const [messages, setMessages] = useState<AssistantMessage[]>([]);
@@ -98,10 +104,6 @@ export default function GlobalAssistant() {
   const [liveState, setLiveState] = useState<LiveState>('idle');
   const [liveError, setLiveError] = useState('');
   const [reloadKey, setReloadKey] = useState(0);
-  const [context, setContext] = useState(() =>
-    detectAssistantContext({pathname, search: '', locale}),
-  );
-
   const launcherRef = useRef<HTMLButtonElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
@@ -112,23 +114,39 @@ export default function GlobalAssistant() {
 
   const orderedActions = useMemo(() => orderAssistantActions(actions), [actions]);
   const pendingCount = useMemo(() => assistantPendingCount(actions), [actions]);
-  const contextLabelKey = assistantContextLabelKey(context.pageKey);
-  const contextText = contextLabelKey
-    ? t(contextLabelKey)
-    : context.pagePath || context.pageKey || t('contextLabel');
+  async function attach(files: File[]) {
+    if (!files.length || encoding || sending || !ready || !token || loadingThreads) return;
+    setEncoding(true);
+    setSendError('');
+    try {
+      setImages(await addChatImages(images, files));
+    } catch (err) {
+      setSendError(t(err instanceof Error && err.message === 'tooManyImages' ? 'tooManyImages' : 'invalidImage'));
+    } finally {
+      setEncoding(false);
+      textareaRef.current?.focus();
+    }
+  }
 
-  function updateContext(): ReturnType<typeof detectAssistantContext> {
-    const search = typeof window === 'undefined' ? '' : window.location.search;
-    const currentPath =
-      typeof window !== 'undefined' && window.location.pathname
-        ? window.location.pathname
-        : pathname;
-    const detected = detectAssistantContext({pathname: currentPath, search, locale});
-    setContext(detected);
-    return detected;
+  async function moreThreads() {
+    if (!cursor || loadingThreads) return;
+    setLoadingThreads(true);
+    try {
+      const page = await threadPage(cursor);
+      setCursor(page.next_before ?? null);
+      setThreads((current) => [
+        ...current, ...page.data.filter((item) => !current.some(({id}) => id === item.id)),
+      ]);
+    } catch (err) {
+      setHistoryOpen(false);
+      setError(errorMessage(err));
+    } finally {
+      setLoadingThreads(false);
+    }
   }
 
   function closePanel() {
+    setHistoryOpen(false);
     setOpen(false);
     window.setTimeout(() => launcherRef.current?.focus(), 0);
   }
@@ -148,7 +166,11 @@ export default function GlobalAssistant() {
     ) {
       return;
     }
-    setMessages(messageList);
+    setMessages((current) => {
+      const pending = current.filter((message) => message.id.startsWith('optimistic-'));
+      return pending.length ? [...messageList, ...pending] : messageList;
+    });
+    if (messageList.at(-1)?.role === 'assistant') setSending(false);
     setActions(actionList);
     setLiveError('');
   }
@@ -156,13 +178,13 @@ export default function GlobalAssistant() {
   useEffect(() => {
     if (!open || !ready || !token) return;
     if (threadsLoadedRef.current) return;
-    threadsLoadedRef.current = true;
     let cancelled = false;
     setLoadingThreads(true);
     setError('');
     void (async () => {
       try {
-        const list = await fetchAssistantThreads();
+        const page = await threadPage();
+        const list = page.data ?? [];
         if (cancelled) return;
         const storedId = readStoredThreadId();
         let stored = storedId ? list.find((thread) => thread.id === storedId) : undefined;
@@ -180,6 +202,8 @@ export default function GlobalAssistant() {
           }
         }
         if (cancelled) return;
+        threadsLoadedRef.current = true;
+        setCursor(page.next_before ?? null);
         setThreads(threadList);
         const selected = stored ?? threadList[0] ?? null;
         activeThreadIdRef.current = selected?.id ?? '';
@@ -203,6 +227,9 @@ export default function GlobalAssistant() {
   useEffect(() => {
     if (!ready || token) return;
     threadsLoadedRef.current = false;
+    setImages([]);
+    setInput('');
+    setCursor(null);
     setThreads([]);
     setActiveThread(null);
     setMessages([]);
@@ -265,19 +292,6 @@ export default function GlobalAssistant() {
   }, [activeThread?.id, open, ready, token, reloadKey]);
 
   useEffect(() => {
-    if (!open) return;
-    updateContext();
-    const onFocus = () => updateContext();
-    const onPopState = () => updateContext();
-    window.addEventListener('focus', onFocus);
-    window.addEventListener('popstate', onPopState);
-    return () => {
-      window.removeEventListener('focus', onFocus);
-      window.removeEventListener('popstate', onPopState);
-    };
-  }, [open, pathname, locale]);
-
-  useEffect(() => {
     if (!open || !ready || !token || !activeThread?.id) return;
     const threadId = activeThread.id;
     let cancelled = false;
@@ -302,10 +316,10 @@ export default function GlobalAssistant() {
           conversationRequestRef.current = requestId;
           void (async () => {
             try {
-              const [messageList, actionList, threadList] = await Promise.all([
+              const [messageList, actionList, page] = await Promise.all([
                 listAssistantMessages(threadId, {limit: 100}),
                 listAssistantActions(threadId, {limit: 20}),
-                fetchAssistantThreads(),
+                threadPage(),
               ]);
               if (
                 cancelled ||
@@ -320,8 +334,9 @@ export default function GlobalAssistant() {
               }
               setMessages(messageList);
               setActions(actionList);
-              setThreads(threadList);
-              const refreshed = threadList.find((thread) => thread.id === threadId);
+              setCursor(page.next_before ?? null);
+              setThreads(page.data);
+              const refreshed = page.data.find((thread) => thread.id === threadId);
               if (refreshed) {
                 activeThreadIdRef.current = refreshed.id;
                 setActiveThread(refreshed);
@@ -336,9 +351,8 @@ export default function GlobalAssistant() {
           })();
         }, 300);
       },
-      onError: (err) => {
+      onError: () => {
         if (cancelled) return;
-        setLiveError(err.message);
         setLiveState('reconnecting');
       },
     });
@@ -359,21 +373,35 @@ export default function GlobalAssistant() {
   }, [sending, t]);
 
   useEffect(() => {
-    if (!open) return;
-    const timer = window.setTimeout(() => textareaRef.current?.focus(), 0);
-    return () => window.clearTimeout(timer);
-  }, [open]);
+    const panel = dialogRef.current;
+    if (!open || !panel) return;
+    const mobile = window.matchMedia('(max-width: 639px)');
+    function show() {
+      if (!panel) return;
+      panel.close();
+      if (expanded || mobile.matches) panel.showModal();
+      else panel.show();
+      textareaRef.current?.focus({preventScroll: true});
+    }
+    show();
+    mobile.addEventListener('change', show);
+    return () => {
+      mobile.removeEventListener('change', show);
+      panel.close();
+    };
+  }, [open, expanded]);
 
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape') return;
+      if (event.key !== 'Escape' || event.defaultPrevented) return;
       event.preventDefault();
-      closePanel();
+      if (historyOpen) setHistoryOpen(false);
+      else closePanel();
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [open]);
+  }, [open, historyOpen]);
 
   useEffect(() => {
     const element = listRef.current;
@@ -388,6 +416,8 @@ export default function GlobalAssistant() {
   }, [input, open]);
 
   function handleNewChat() {
+    setHistoryOpen(false);
+    setImages([]);
     conversationRequestRef.current += 1;
     activeThreadIdRef.current = '';
     writeStoredThreadId(null);
@@ -403,6 +433,12 @@ export default function GlobalAssistant() {
   }
 
   function handleThreadChange(threadId: string) {
+    setHistoryOpen(false);
+    if (threadId === activeThread?.id) return;
+    setImages([]);
+    setInput('');
+    setLiveError('');
+    setLiveState('idle');
     if (!threadId) {
       handleNewChat();
       return;
@@ -425,10 +461,10 @@ export default function GlobalAssistant() {
     const requestId = conversationRequestRef.current + 1;
     conversationRequestRef.current = requestId;
     try {
-      const [messageList, actionList, threadList] = await Promise.all([
+      const [messageList, actionList, page] = await Promise.all([
         listAssistantMessages(threadId, {limit: 100}),
         listAssistantActions(threadId, {limit: 20}),
-        fetchAssistantThreads(),
+        threadPage(),
       ]);
       if (
         !isCurrentAssistantRequest(
@@ -442,8 +478,9 @@ export default function GlobalAssistant() {
       }
       setMessages(messageList);
       setActions(actionList);
-      setThreads(threadList);
-      const refreshed = threadList.find((thread) => thread.id === threadId);
+      setCursor(page.next_before ?? null);
+      setThreads(page.data);
+      const refreshed = page.data.find((thread) => thread.id === threadId);
       if (refreshed) {
         activeThreadIdRef.current = refreshed.id;
         setActiveThread(refreshed);
@@ -455,8 +492,8 @@ export default function GlobalAssistant() {
 
   async function sendMessage(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (sending) return;
-    const text = input.trim();
+    if (sending || encoding || loadingThreads || !ready || !token) return;
+    const text = input.trim() || (images.length ? t('imageOnly') : '');
     if (text === '') return;
     if (assistantTextLength(text) > MAX_MESSAGE_LENGTH) {
       setSendError(
@@ -464,10 +501,11 @@ export default function GlobalAssistant() {
       );
       return;
     }
-    const detected = updateContext();
+    const detected = detectAssistantContext({pathname: window.location.pathname || pathname, search: window.location.search, locale});
     setSending(true);
     setSendError('');
     setInput('');
+    setImages([]);
     let thread = activeThread;
     if (!thread) {
       const sendEpoch = conversationRequestRef.current;
@@ -482,7 +520,8 @@ export default function GlobalAssistant() {
         writeStoredThreadId(thread.id);
         setThreads((current) => [thread as AssistantThread, ...current]);
       } catch (err) {
-        setInput(text);
+        setImages(images);
+        setInput(input);
         setSending(false);
         setSendError(errorMessage(err));
         return;
@@ -490,10 +529,12 @@ export default function GlobalAssistant() {
     }
     const sendThreadId = thread.id;
     const optimistic = optimisticAssistantMessage({threadId: sendThreadId, text});
+    optimistic.content_json = {text, images};
     setMessages((current) => [...current, optimistic]);
     try {
       const response = await postAssistantMessage(sendThreadId, {
         text,
+        images: images.length ? images : undefined,
         context: detected.context,
       });
       if (!isActiveAssistantThread(sendThreadId, activeThreadIdRef.current)) return;
@@ -507,7 +548,8 @@ export default function GlobalAssistant() {
     } catch (err) {
       if (!isActiveAssistantThread(sendThreadId, activeThreadIdRef.current)) return;
       setMessages((current) => current.filter((message) => message.id !== optimistic.id));
-      setInput(text);
+      setImages(images);
+      setInput(input);
       setSending(false);
       setSendError(errorMessage(err));
     }
@@ -518,7 +560,8 @@ export default function GlobalAssistant() {
     setReloadKey((value) => value + 1);
   }
 
-  const showEmptyState = messages.length === 0 && !loadingMessages;
+  const locked = loadingThreads || sending || encoding;
+  const disabled = !ready || !token || locked;
 
   return (
     <>
@@ -528,8 +571,9 @@ export default function GlobalAssistant() {
         aria-expanded={open}
         aria-controls="global-assistant-panel"
         aria-haspopup="dialog"
-        onClick={() => setOpen((value) => !value)}
-        className="fixed bottom-[max(1rem,env(safe-area-inset-bottom))] right-4 z-50 inline-flex items-center gap-2 rounded-full border border-border bg-surface px-4 py-2 text-sm font-medium text-text shadow-lg transition-colors hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        hidden={open}
+        onClick={() => setOpen(true)}
+        className="fixed bottom-[max(1rem,env(safe-area-inset-bottom))] right-4 z-40 inline-flex [&[hidden]]:hidden items-center gap-2 rounded-card border border-primary/40 bg-surface px-4 py-2.5 text-sm font-medium text-text shadow-lg transition-colors hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
       >
         <svg
           aria-hidden="true"
@@ -539,7 +583,7 @@ export default function GlobalAssistant() {
           strokeWidth="1.8"
           strokeLinecap="round"
           strokeLinejoin="round"
-          className="h-4 w-4"
+          className="h-4 w-4 text-primary"
         >
           <path d="M21 12a8 8 0 0 1-8 8H7l-4 3v-6a9 9 0 1 1 18-5z" />
           <path d="M8 10h.01M12 10h.01M16 10h.01" />
@@ -548,313 +592,295 @@ export default function GlobalAssistant() {
       </button>
 
       {open ? (
-        <section
+        <dialog
+          ref={dialogRef}
           id="global-assistant-panel"
           role="dialog"
           aria-labelledby="global-assistant-title"
           aria-busy={loadingThreads || loadingMessages || undefined}
-          className="fixed inset-x-2 bottom-2 z-50 flex max-h-[calc(100vh-1rem)] flex-col overflow-hidden rounded-card border border-border bg-surface shadow-xl supports-[height:100dvh]:max-h-[calc(100dvh-1rem)] sm:inset-x-auto sm:bottom-4 sm:right-4 sm:max-h-[min(40rem,calc(100vh-2rem))] sm:w-[min(28rem,calc(100vw-2rem))]"
+          className="chat-panel"
+          data-expanded={expanded}
+          onCancel={(event) => { event.preventDefault(); closePanel(); }}
+          onDragOver={(event) => event.preventDefault()}
+          onDrop={(event) => {
+            event.preventDefault();
+            void attach(Array.from(event.dataTransfer.files));
+          }}
         >
-          <header className="space-y-2 border-b border-border p-3">
-            <div className="flex items-start justify-between gap-2">
-              <div className="min-w-0 space-y-0.5">
-                <h2 id="global-assistant-title" className="text-sm font-semibold text-text">
-                  {t('panelTitle')}
-                </h2>
-                <p className="text-xs text-muted">{t('panelSubtitle')}</p>
-              </div>
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                aria-label={t('close')}
-                onClick={closePanel}
-              >
-                ✕
-              </Button>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-1.5">
-              <span
-                className="inline-flex max-w-full items-center gap-1 rounded-full border border-border bg-surface-2 px-2 py-0.5 text-xs text-muted"
-                title={`${t('contextHint')} ${t('untrustedContext')}`}
-              >
-                <span className="font-medium text-text">{t('contextLabel')}:</span>
-                <span className="truncate">{contextText}</span>
-              </span>
-              {liveState === 'live' ? <Badge tone="success">{t('liveConnected')}</Badge> : null}
-              {liveState === 'reconnecting' ? (
-                <Badge tone="warning">{t('liveReconnecting')}</Badge>
-              ) : null}
-            </div>
-            <p className="text-[11px] text-muted">{t('untrustedContext')}</p>
-
-            <div className="flex flex-wrap items-center gap-1.5">
-              <label htmlFor="global-assistant-thread" className="sr-only">
-                {t('threadPickerLabel')}
-              </label>
-              <select
-                id="global-assistant-thread"
-                value={activeThread?.id ?? ''}
-                onChange={(event) => handleThreadChange(event.target.value)}
-                disabled={loadingThreads || sending}
-                className="h-8 min-w-0 flex-1 rounded-card border border-border bg-surface px-2 text-xs text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-              >
-                <option value="">{loadingThreads ? t('loadingThreads') : t('newChat')}</option>
-                {threads.map((thread) => (
-                  <option key={thread.id} value={thread.id}>
-                    {threadTitle(thread)}
-                  </option>
-                ))}
-              </select>
-              <Button
-                type="button"
-                variant="secondary"
-                size="sm"
-                disabled={loadingThreads || sending}
-                onClick={handleNewChat}
-              >
-                {t('newChat')}
-              </Button>
-            </div>
+          <header className="flex shrink-0 items-center gap-1 border-b border-border px-3 py-3 sm:px-5">
+            <span className="brand-stripes mr-1 shrink-0" aria-hidden="true" />
+            <h2 id="global-assistant-title" className="mr-auto truncate font-display text-lg font-bold">
+              {t('panelTitle')}
+            </h2>
+            {liveState === 'reconnecting' && <span className="size-2 rounded-full bg-warning" title={t('liveReconnecting')} />}
+            <Button variant="ghost" size="sm" aria-label={t('history')} title={t('history')}
+              aria-expanded={historyOpen} onClick={() => setHistoryOpen(!historyOpen)}>
+              <svg className="size-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
+                <path d="M3 4v6h6M3.5 10a9 9 0 1 1 1 7M12 7v6l3 2" />
+              </svg>
+              <span className="hidden sm:inline">{t('history')}</span>
+            </Button>
+            <Button variant="ghost" size="sm" disabled={locked} onClick={handleNewChat} title={t('newChat')} aria-label={t('newChat')}>
+              <svg className="size-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><path d="M12 4v16M4 12h16" /></svg>
+            </Button>
+            <Button variant="ghost" size="sm" className="hidden sm:inline-flex" aria-label={t(expanded ? 'restore' : 'expand')}
+              title={t(expanded ? 'restore' : 'expand')} onClick={() => setExpanded(!expanded)}>
+              <svg className="size-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
+                <path d={expanded ? 'M9 3v6H3m12-6v6h6M3 15h6v6m6 0v-6h6' : 'M3 9V3h6m6 0h6v6M3 15v6h6m6 0h6v-6'} />
+              </svg>
+            </Button>
+            <Button variant="ghost" size="sm" aria-label={t('close')} onClick={closePanel}>
+              <svg className="size-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true"><path d="m5 5 14 14M5 19 19 5" /></svg>
+            </Button>
           </header>
 
-          <div ref={listRef} className="min-h-0 flex-1 space-y-3 overflow-y-auto p-3">
-            {error ? (
-              <div
-                role="alert"
-                className="rounded-card border border-danger/40 bg-danger/10 px-3 py-2 text-sm text-danger"
-              >
-                <p className="m-0 font-medium">{t('errorTitle')}</p>
-                <p className="m-0 mt-1 break-words">{error}</p>
-                <Button type="button" size="sm" className="mt-2" onClick={retryAll}>
-                  {t('retry')}
+          <div className="flex min-h-0 flex-1">
+            {historyOpen && (
+              <nav aria-label={t('threads')} className="chat-history">
+                <Button className="mb-4 w-full" variant="secondary" disabled={locked} onClick={handleNewChat}>
+                  {t('newChat')}
                 </Button>
-              </div>
-            ) : null}
-
-            {!ready ? (
-              <div className="space-y-2" aria-busy="true">
-                <p role="status" className="sr-only">
-                  {t('loading')}
-                </p>
-                <Skeleton className="h-12" />
-                <Skeleton className="h-16" />
-              </div>
-            ) : !token ? (
-              <div role="status" className="space-y-2 rounded-card border border-border p-3 text-sm">
-                <p className="m-0 font-medium text-text">{t('noToken')}</p>
-                <p className="m-0 text-muted">{t('apiUnavailable')}</p>
-                <Button type="button" size="sm" onClick={() => void bootstrapToken()}>
-                  {t('retry')}
-                </Button>
-              </div>
-            ) : loadingThreads && threads.length === 0 ? (
-              <div className="space-y-2" aria-busy="true">
-                <p role="status" className="sr-only">
-                  {t('loadingThreads')}
-                </p>
-                <Skeleton className="h-12" />
-                <Skeleton className="h-16" />
-              </div>
-            ) : null}
-
-            {liveError ? (
-              <p role="status" className="m-0 text-xs text-warning">
-                {liveError}
-              </p>
-            ) : null}
-
-            {ready && token && showEmptyState ? (
-              <div className="space-y-2 rounded-card border border-border bg-surface-2/40 p-3">
-                <h3 className="m-0 text-sm font-semibold text-text">{t('emptyTitle')}</h3>
-                <p className="m-0 text-sm text-muted">{t('emptyBody')}</p>
-                {context.suggestionKeys.length > 0 ? (
-                  <div className="space-y-1.5">
-                    <p className="m-0 text-xs font-medium text-muted">{t('suggestionsLabel')}</p>
-                    <div className="flex flex-wrap gap-1.5">
-                      {context.suggestionKeys.map((key) => (
-                        <Button
-                          key={key}
-                          type="button"
-                          variant="secondary"
-                          size="sm"
-                          onClick={() => {
-                            setInput(t(`suggestions.${key}`));
-                            textareaRef.current?.focus();
-                          }}
-                        >
-                          {t(`suggestions.${key}`)}
-                        </Button>
-                      ))}
-                    </div>
+                {!threads.length && <p className="text-sm text-muted">{t(loadingThreads ? 'loadingThreads' : 'noHistory')}</p>}
+                {threads.map((thread) => (
+                  <button key={thread.id} type="button" disabled={locked}
+                    aria-current={activeThread?.id === thread.id ? 'true' : undefined}
+                    onClick={() => handleThreadChange(thread.id)}
+                    className="block w-full rounded-md p-3 text-left hover:bg-surface-2 aria-[current=true]:bg-primary/10">
+                    <span className="block truncate text-sm font-medium">{threadTitle(thread)}</span>
+                    <time className="font-mono text-xs text-muted">{formatDateTimeLocal(thread.updated_at, locale)}</time>
+                  </button>
+                ))}
+                {cursor && <Button variant="ghost" disabled={locked} onClick={() => void moreThreads()}>{t('moreHistory')}</Button>}
+              </nav>
+            )}
+            <div className="chat-body">
+              <div ref={listRef} className="min-h-0 flex-1 space-y-4 overflow-y-auto px-4 py-5 sm:px-6">
+                {error ? (
+                  <div
+                    role="alert"
+                    className="rounded-card border border-danger/40 bg-danger/10 px-3 py-2 text-sm text-danger"
+                  >
+                    <p className="m-0 font-medium">{t('errorTitle')}</p>
+                    <p className="m-0 mt-1 break-words">{error}</p>
+                    <Button type="button" size="sm" className="mt-2" onClick={retryAll}>
+                      {t('retry')}
+                    </Button>
                   </div>
                 ) : null}
-              </div>
-            ) : null}
 
-            {loadingMessages && messages.length === 0 ? (
-              <div className="space-y-2" aria-busy="true">
-                <Skeleton className="h-14" />
-                <Skeleton className="h-20" />
-              </div>
-            ) : null}
+                {!ready ? (
+                  <div className="space-y-2" aria-busy="true">
+                    <p role="status" className="sr-only">
+                      {t('loading')}
+                    </p>
+                    <Skeleton className="h-12" />
+                    <Skeleton className="h-16" />
+                  </div>
+                ) : !token ? (
+                  <div role="status" className="space-y-2 rounded-card border border-border p-3 text-sm">
+                    <p className="m-0 font-medium text-text">{t('noToken')}</p>
+                    <p className="m-0 text-muted">{t('apiUnavailable')}</p>
+                    <Button type="button" size="sm" onClick={() => void bootstrapToken()}>
+                      {t('retry')}
+                    </Button>
+                  </div>
+                ) : loadingThreads && threads.length === 0 ? (
+                  <div className="space-y-2" aria-busy="true">
+                    <p role="status" className="sr-only">
+                      {t('loadingThreads')}
+                    </p>
+                    <Skeleton className="h-12" />
+                    <Skeleton className="h-16" />
+                  </div>
+                ) : null}
 
-            {messages.length > 0 ? (
-              <div
-                role="log"
-                aria-label={t('messageListLabel')}
-                aria-live="polite"
-                className="flex flex-col gap-2"
-              >
-                {messages.map((message) => {
-                  const content = parseAssistantContent(message.content_json);
-                  const isOperator = message.role === 'operator';
-                  const isAssistant = message.role === 'assistant';
-                  const isPending = message.id.startsWith('optimistic-');
-                  const roleLabel = isOperator
-                    ? t('roleOperator')
-                    : isAssistant
-                      ? t('roleAssistant')
-                      : message.role === 'system'
-                        ? t('roleSystem')
-                        : humanizeEnum(message.role);
-                  return (
-                    <article
-                      key={message.id}
-                      aria-busy={isPending || undefined}
-                      className={[
-                        'rounded-card border p-3',
-                        isOperator ? 'border-primary/30 bg-primary/10' : 'border-border bg-surface',
-                        isPending ? 'opacity-70' : '',
-                      ].join(' ')}
-                    >
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <strong className="text-xs text-text">{roleLabel}</strong>
-                          {isAssistant ? <Badge tone="info">AI</Badge> : null}
-                          {isPending ? <Badge tone="neutral">{t('sending')}</Badge> : null}
-                        </div>
-                        <span className="text-xs text-muted">
-                          {formatDateTimeLocal(message.created_at, locale)}
-                        </span>
-                      </div>
-                      {content.text !== '' ? (
-                        <SafeMarkdown
-                          markdown={content.text}
-                          headingBase={3}
-                          className="mt-1.5 text-sm"
-                        />
-                      ) : content.invalid ? (
-                        <p className="m-0 mt-1.5 text-sm text-warning">{t('errorTitle')}</p>
-                      ) : (
-                        <p className="m-0 mt-1.5 text-sm text-muted">—</p>
-                      )}
-                      {isAssistant ? (
-                        <p className="m-0 mt-1 text-[11px] text-muted">{t('assistantNote')}</p>
-                      ) : null}
-                      {content.citations.length > 0 ? (
-                        <nav
-                          aria-label={t('citationsLabel')}
-                          className="mt-2 flex flex-wrap items-center gap-1.5"
+                {liveError ? (
+                  <p role="status" className="m-0 text-xs text-warning">
+                    {liveError}
+                  </p>
+                ) : null}
+
+                {loadingMessages && messages.length === 0 ? (
+                  <div className="space-y-2" aria-busy="true">
+                    <Skeleton className="h-14" />
+                    <Skeleton className="h-20" />
+                  </div>
+                ) : null}
+
+                {messages.length > 0 ? (
+                  <div
+                    role="log"
+                    aria-label={t('messageListLabel')}
+                    aria-live="polite"
+                    className="flex flex-col gap-6"
+                  >
+                    {messages.map((message) => {
+                      const content = parseAssistantContent(message.content_json);
+                      const isOperator = message.role === 'operator';
+                      const isAssistant = message.role === 'assistant';
+                      const isPending = message.id.startsWith('optimistic-');
+                      const roleLabel = isOperator
+                        ? t('roleOperator')
+                        : isAssistant
+                          ? t('roleAssistant')
+                          : message.role === 'system'
+                            ? t('roleSystem')
+                            : humanizeEnum(message.role);
+                      return (
+                        <article
+                          key={message.id}
+                          aria-busy={isPending || undefined}
+                          className={[
+                            'min-w-0 wrap-anywhere',
+                            isOperator ? 'ml-auto max-w-[92%] rounded-xl bg-surface-2 p-4' : 'w-full',
+                            isPending ? 'opacity-70' : '',
+                          ].join(' ')}
                         >
-                          <span className="text-xs font-medium text-muted">
-                            {t('citationsLabel')}:
-                          </span>
-                          {content.citations.map((citation) => (
-                            <Link
-                              key={`${message.id}-${citation.href}`}
-                              href={citation.href}
-                              className="inline-flex max-w-full items-center break-all rounded-full border border-border bg-surface-2 px-2 py-0.5 text-xs font-medium text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <strong className="text-xs text-text">{roleLabel}</strong>
+                              {isAssistant ? <Badge tone="info">AI</Badge> : null}
+                              {isPending ? <Badge tone="neutral">{t('sending')}</Badge> : null}
+                            </div>
+                            <span className="text-xs text-muted">
+                              {formatDateTimeLocal(message.created_at, locale)}
+                            </span>
+                          </div>
+                          {isOperator && content.images?.length ? (
+                            <div className="mt-3 flex flex-wrap gap-2">
+                              {content.images.map((src, i) => (
+                                <img key={i} src={src} alt={t('photo')} className="max-h-72 max-w-full rounded-md object-contain" />
+                              ))}
+                            </div>
+                          ) : null}
+                          {content.text !== '' ? (
+                            <SafeMarkdown
+                              markdown={content.text}
+                              headingBase={3}
+                              className="mt-1.5 text-sm"
+                            />
+                          ) : content.invalid ? (
+                            <p className="m-0 mt-1.5 text-sm text-warning">{t('errorTitle')}</p>
+                          ) : (
+                            <p className="m-0 mt-1.5 text-sm text-muted">—</p>
+                          )}
+                          {content.citations.length > 0 ? (
+                            <nav
+                              aria-label={t('citationsLabel')}
+                              className="mt-2 flex flex-wrap items-center gap-1.5"
                             >
-                              {citation.label}
-                            </Link>
-                          ))}
-                        </nav>
+                              <span className="text-xs font-medium text-muted">
+                                {t('citationsLabel')}:
+                              </span>
+                              {content.citations.map((citation) => (
+                                <Link
+                                  key={`${message.id}-${citation.href}`}
+                                  href={citation.href}
+                                  className="inline-flex max-w-full items-center break-all rounded-full border border-border bg-surface-2 px-2 py-0.5 text-xs font-medium text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                                >
+                                  {citation.label}
+                                </Link>
+                              ))}
+                            </nav>
+                          ) : null}
+                        </article>
+                      );
+                    })}
+                  </div>
+                ) : null}
+
+                {sending ? (
+                  <p role="status" className="m-0 text-xs text-muted">
+                    {t('sending')}
+                  </p>
+                ) : null}
+
+                {orderedActions.length > 0 ? (
+                  <section className="space-y-2 border-t border-border pt-2" aria-label={t('actionTrayLabel')}>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h3 className="m-0 text-xs font-semibold text-text">{t('actionTrayLabel')}</h3>
+                      {pendingCount > 0 ? (
+                        <Badge tone="warning">{t('actionPendingCount', {count: pendingCount})}</Badge>
                       ) : null}
-                    </article>
-                  );
-                })}
+                    </div>
+                    {orderedActions.map((action) => (
+                      <AssistantActionCard
+                        key={action.id}
+                        action={action}
+                        threadId={activeThread?.id ?? action.thread_id}
+                        onChanged={() => void refreshAfterAction()}
+                      />
+                    ))}
+                  </section>
+                ) : null}
               </div>
-            ) : null}
 
-            {sending ? (
-              <p role="status" className="m-0 text-xs text-muted">
-                {t('sending')}
-              </p>
-            ) : null}
-
-            {orderedActions.length > 0 ? (
-              <section className="space-y-2 border-t border-border pt-2" aria-label={t('actionTrayLabel')}>
-                <div className="flex flex-wrap items-center gap-2">
-                  <h3 className="m-0 text-xs font-semibold text-text">{t('actionTrayLabel')}</h3>
-                  {pendingCount > 0 ? (
-                    <Badge tone="warning">{t('actionPendingCount', {count: pendingCount})}</Badge>
-                  ) : null}
-                </div>
-                {orderedActions.map((action) => (
-                  <AssistantActionCard
-                    key={action.id}
-                    action={action}
-                    threadId={activeThread?.id ?? action.thread_id}
-                    onChanged={() => void refreshAfterAction()}
+              <form onSubmit={sendMessage} className="chat-composer">
+                {images.length > 0 && (
+                  <div className="mb-2 flex flex-wrap gap-3">
+                    {images.map((src, i) => (
+                      <div className="relative" key={i}>
+                        <img src={src} alt={t('photo')} className="size-16 rounded-md object-cover" />
+                        <button type="button" aria-label={t('removeImage')} disabled={encoding}
+                          className="absolute -top-1 -right-1 size-6 rounded-full border border-border bg-surface"
+                          onClick={() => setImages(images.filter((_, index) => index !== i))}>×</button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+                <input type="file" ref={fileRef} accept="image/png,image/jpeg,image/webp" multiple hidden
+                  onChange={(event) => {
+                    void attach(Array.from(event.target.files ?? []));
+                    event.target.value = '';
+                  }} />
+                <div className="flex items-end gap-2">
+                  <Button type="button" variant="ghost" className="px-2" title={t('attach')} aria-label={t('attach')}
+                    disabled={disabled || images.length >= MAX_CHAT_IMAGES} onClick={() => fileRef.current?.click()}>
+                    <svg className="size-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
+                      <rect x="3" y="3" width="18" height="18" rx="3" /><circle cx="9" cy="9" r="1.5" />
+                      <path d="m4 18 5-5 3 3 5-6 4 5" />
+                    </svg>
+                  </Button>
+                  <Textarea ref={textareaRef} id="global-assistant-input" aria-label={t('inputLabel')}
+                    value={input} rows={1} placeholder={t('placeholder')} disabled={disabled}
+                    onChange={(event) => setInput(event.target.value)}
+                    onPaste={(event) => {
+                      const files = Array.from(event.clipboardData.files);
+                      if (files.length) {
+                        event.preventDefault();
+                        void attach(files);
+                      }
+                    }}
+                    onKeyDown={(event) => {
+                      if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+                        event.preventDefault();
+                        event.currentTarget.form?.requestSubmit();
+                      }
+                    }}
+                    className="min-h-10 flex-1 resize-none border-0 bg-transparent px-1 py-2.5 text-base sm:text-sm"
                   />
-                ))}
-              </section>
-            ) : null}
-          </div>
-
-          <form onSubmit={sendMessage} className="space-y-1.5 border-t border-border p-3">
-            <label htmlFor="global-assistant-input" className="sr-only">
-              {t('inputLabel')}
-            </label>
-            <Textarea
-              ref={textareaRef}
-              id="global-assistant-input"
-              value={input}
-              rows={1}
-              placeholder={t('placeholder')}
-              disabled={!ready || !token || sending}
-              onChange={(event) => setInput(event.target.value)}
-              onKeyDown={(event) => {
-                if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
-                  event.preventDefault();
-                  event.currentTarget.form?.requestSubmit();
-                }
-              }}
-              className="min-h-10 resize-none py-2"
-            />
-            <div className="flex flex-wrap items-center justify-between gap-1.5">
-              <div className="space-y-0.5">
-                <p className="m-0 text-[11px] text-muted">{t('inputHint')}</p>
-                <p className="m-0 text-[11px] text-muted">
-                  {t('characterCount', {count: assistantTextLength(input), max: MAX_MESSAGE_LENGTH})}
-                </p>
-              </div>
-              <Button
-                type="submit"
-                size="sm"
-                loading={sending}
-                disabled={!ready || !token || sending || input.trim() === ''}
-              >
-                {sending ? t('sending') : t('send')}
-              </Button>
+                  <Button type="submit" loading={sending || encoding} aria-label={t('send')} title={t('send')}
+                    disabled={disabled || (!input.trim() && !images.length)} className="size-10 shrink-0 px-0">
+                    {!sending && !encoding && <svg className="size-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><path d="M12 21V4m-7 7 7-7 7 7" /></svg>}
+                  </Button>
+                </div>
+                {sendError ? (
+                  <div role="alert" className="rounded-card border border-danger/40 bg-danger/10 px-2 py-1.5 text-xs text-danger">
+                    <span className="font-medium">{t('sendError')}: </span>
+                    <span className="break-words">{sendError}</span>
+                    <button
+                      type="button"
+                      className="ml-2 font-medium underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                      onClick={() => textareaRef.current?.focus()}
+                    >
+                      {t('retry')}
+                    </button>
+                  </div>
+                ) : null}
+              </form>
             </div>
-            {sendError ? (
-              <div role="alert" className="rounded-card border border-danger/40 bg-danger/10 px-2 py-1.5 text-xs text-danger">
-                <span className="font-medium">{t('sendError')}: </span>
-                <span className="break-words">{sendError}</span>
-                <button
-                  type="button"
-                  className="ml-2 font-medium underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                  onClick={() => textareaRef.current?.focus()}
-                >
-                  {t('retry')}
-                </button>
-              </div>
-            ) : null}
-          </form>
-        </section>
+          </div>
+        </dialog>
       ) : null}
     </>
   );

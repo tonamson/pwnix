@@ -61,14 +61,8 @@ func buildResponsesRequest(req Request) responsesRequest {
 				out.Input = append(out.Input, map[string]any{"role": "assistant", "content": strings.Join(texts, "\n")})
 			}
 		default:
-			var texts []string
-			for _, part := range m.Content {
-				if part.Type == "text" {
-					texts = append(texts, part.Text)
-				}
-			}
-			if len(texts) > 0 {
-				out.Input = append(out.Input, map[string]any{"role": string(m.Role), "content": strings.Join(texts, "\n")})
+			if content := openAIContent(m, true); content != nil {
+				out.Input = append(out.Input, map[string]any{"role": string(m.Role), "content": content})
 			}
 		}
 	}

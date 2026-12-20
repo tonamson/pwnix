@@ -8,7 +8,7 @@ export const Card = forwardRef<HTMLDivElement, HTMLAttributes<HTMLDivElement>>(f
   return (
     <div
       ref={ref}
-      className={cn('rounded-card border border-border bg-surface shadow-sm', className)}
+      className={cn('min-w-0 rounded-card border border-border bg-surface', className)}
       {...rest}
     />
   );
@@ -38,7 +38,7 @@ export const CardTitle = forwardRef<HTMLHeadingElement, CardTitleProps>(
     return (
       <Tag
         ref={ref}
-        className={cn('text-base font-semibold text-text', className)}
+        className={cn('text-base font-semibold tracking-tight text-text', className)}
         {...rest}
       />
     );

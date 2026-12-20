@@ -129,6 +129,10 @@ test.describe('M6 UI browser smoke', () => {
     await page.route('**/api/v1/**', async (route) => {
       const request = route.request();
       const url = new URL(request.url());
+      if (request.method() === 'POST' && url.pathname === '/api/v1/auth/bootstrap') {
+        // Keep the session seeded by this test, including the disconnected case.
+        return route.fulfill({status: 204});
+      }
       const rawBody = request.postData();
       let body = null;
       if (rawBody) {
@@ -334,6 +338,87 @@ test.describe('M6 UI browser smoke', () => {
     updated_at: '2026-12-18T10:00:00Z',
     updated_by: 'system',
   };
+
+  test('Pwnix uses the available width and exposes searchable desktop and mobile navigation', async ({page}) => {
+    const errors = trackErrors(page);
+    await mockApi(page, async () => ({body: {data: []}}));
+    await page.setViewportSize({width: 1920, height: 900});
+    await gotoOperator(page, '/vi');
+    await expect(page).toHaveTitle('Pwnix');
+    await expect(page.getByRole('link', {name: 'Pwnix'})).toBeVisible();
+    await expect(page.locator('link[rel=icon][type="image/svg+xml"]')).toHaveCount(1);
+    const rail = page.locator('#app-sidebar-desktop');
+    await expect(rail).toHaveCSS('width', '88px');
+    await expect(page.locator('main')).toHaveCSS('width', '1832px');
+    await page.keyboard.press('Control+k');
+    const search = page.getByRole('searchbox');
+    await expect(search).toBeFocused();
+    await search.fill('thu vien');
+    await expect(page.getByRole('dialog').getByRole('link')).toHaveCount(1);
+    await expect(page.getByRole('dialog').getByRole('link')).toHaveText('Thư viện CVE');
+    await page.keyboard.press('Escape');
+    await expect(search).toBeHidden();
+    await page.setViewportSize({width: 375, height: 812});
+    await expect(rail).toBeHidden();
+    await expect(page.locator('main')).toHaveCSS('width', '375px');
+    const menu = page.getByRole('button', {name: 'Mở menu điều hướng'});
+    await menu.click();
+    await expect(search).toHaveValue('');
+    await search.fill('khongkhop');
+    await expect(page.getByRole('status')).toHaveText('Không có trang phù hợp.');
+    await page.keyboard.press('Escape');
+    await expect(menu).toBeFocused();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(375);
+    expect(errors, errors.join('\n')).toEqual([]);
+  });
+
+  test('Pwnix chat expands, resumes a conversation, and sends the attached image with text', async ({page}) => {
+    const errors = trackErrors(page);
+    const threads = ['Notes', 'Old review'].map((title, i) => ({
+      id: 't' + i, title, updated_at: '2026-01-12T09:00:00Z',
+    }));
+    const requests = await mockApi(page, async ({path, method, body}) => {
+      if (path === '/api/v1/assistant/threads') return {body: {data: threads}};
+      if (path.endsWith('/messages')) {
+        const message = {
+          id: 'm1', role: 'operator', thread_id: path.split('/')[5],
+          content_json: body ?? {text: path.includes('/t1/') ? 'Previous question' : 'First question'},
+          created_at: threads[0].updated_at,
+        };
+        return method === 'POST' ? {body: {message: {...message, id: 'm2'}}} : {body: {data: [message]}};
+      }
+      return {body: {data: []}};
+    });
+    await page.route('**/api/v1/assistant/threads/*/events*', (route) =>
+      route.fulfill({contentType: 'text/event-stream', body: ': connected\n\n'}));
+    await page.setViewportSize({width: 1440, height: 900});
+    await gotoOperator(page, '/en');
+    await page.getByRole('button', {name: 'Ask AI'}).click();
+    const panel = page.locator('#global-assistant-panel');
+    await expect(panel).toHaveCSS('height', '900px');
+    await expect(panel).toContainText('First question');
+    await expect(panel).not.toContainText('Current page');
+    await panel.getByRole('button', {name: 'Full screen'}).click();
+    await expect(panel).toHaveCSS('width', '1440px');
+    await panel.getByRole('button', {name: 'History'}).click();
+    await panel.getByRole('button', {name: /Old review/}).click();
+    await expect(panel).toContainText('Previous question');
+    await panel.locator('input[type=file]').setInputFiles(join(OUT_DIR, 'apple-icon.png'));
+    await expect(panel.getByRole('button', {name: 'Remove image'})).toBeVisible();
+    await panel.locator('textarea').fill('Describe the logo');
+    await panel.getByRole('button', {name: 'Send', exact: true}).click();
+    await expect(panel.locator('article img')).toBeVisible();
+    await expect.poll(() => requests.filter((r) => r.method === 'POST' && r.path.endsWith('/messages')).length).toBe(1);
+    const sent = requests.find((r) => r.method === 'POST' && r.path.endsWith('/messages'));
+    expect(sent.path).toBe('/api/v1/assistant/threads/t1/messages');
+    expect(sent.body.text).toBe('Describe the logo');
+    expect(sent.body.images[0]).toMatch(/^data:image\/png;base64,/);
+    await panel.getByRole('button', {name: 'Restore panel'}).click();
+    await expect(panel).not.toHaveCSS('width', '1440px');
+    await page.keyboard.press('Escape');
+    await expect(panel).toBeHidden();
+    expect(errors).toEqual([]);
+  });
 
   test('Tools page shows all metadata, safe text, OAST settings form and no test button', async ({
     page,

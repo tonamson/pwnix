@@ -35,7 +35,7 @@ type chatStreamOptions struct {
 
 type chatMessage struct {
 	Role       string         `json:"role"`
-	Content    string         `json:"content,omitempty"`
+	Content    any            `json:"content,omitempty"`
 	ToolCalls  []chatToolCall `json:"tool_calls,omitempty"`
 	ToolCallID string         `json:"tool_call_id,omitempty"`
 }
@@ -92,13 +92,7 @@ func buildChatRequest(req Request) chatRequest {
 			cm.Content = strings.Join(texts, "\n")
 			out.Messages = append(out.Messages, cm)
 		default:
-			var texts []string
-			for _, part := range m.Content {
-				if part.Type == "text" {
-					texts = append(texts, part.Text)
-				}
-			}
-			out.Messages = append(out.Messages, chatMessage{Role: string(m.Role), Content: strings.Join(texts, "\n")})
+			out.Messages = append(out.Messages, chatMessage{Role: string(m.Role), Content: openAIContent(m, false)})
 		}
 	}
 	for _, t := range req.Tools {

@@ -7,9 +7,18 @@ import {routing} from '@/i18n/routing';
 import {ToastProvider} from '@/components/ui';
 import AppShell from '@/components/AppShell';
 import LocaleSync from '@/components/LocaleSync';
+import '@fontsource/be-vietnam-pro/400.css';
+import '@fontsource/be-vietnam-pro/500.css';
+import '@fontsource/be-vietnam-pro/600.css';
+import '@fontsource/ibm-plex-mono/500.css';
+import '@fontsource-variable/space-grotesk';
 import '../globals.css';
 
-export const metadata: Metadata = { title: 'RT Research' };
+export const metadata: Metadata = {
+  title: 'Pwnix',
+  applicationName: 'Pwnix',
+  description: 'AI agent harness for bug bounty teams.',
+};
 
 export function generateStaticParams() {
   return routing.locales.map((locale) => ({locale}));

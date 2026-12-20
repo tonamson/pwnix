@@ -33,14 +33,15 @@ type anthropicMessage struct {
 }
 
 type anthropicBlock struct {
-	Type      string          `json:"type"`
-	Text      string          `json:"text,omitempty"`
-	ID        string          `json:"id,omitempty"`
-	Name      string          `json:"name,omitempty"`
-	Input     json.RawMessage `json:"input,omitempty"`
-	ToolUseID string          `json:"tool_use_id,omitempty"`
-	Content   string          `json:"content,omitempty"`
-	IsError   bool            `json:"is_error,omitempty"`
+	Source    map[string]string `json:"source,omitempty"`
+	Type      string            `json:"type"`
+	Text      string            `json:"text,omitempty"`
+	ID        string            `json:"id,omitempty"`
+	Name      string            `json:"name,omitempty"`
+	Input     json.RawMessage   `json:"input,omitempty"`
+	ToolUseID string            `json:"tool_use_id,omitempty"`
+	Content   string            `json:"content,omitempty"`
+	IsError   bool              `json:"is_error,omitempty"`
 }
 
 type anthropicTool struct {
@@ -64,6 +65,14 @@ func buildAnthropicRequest(req Request) anthropicRequest {
 			switch part.Type {
 			case "text":
 				am.Content = append(am.Content, anthropicBlock{Type: "text", Text: part.Text})
+			case "image":
+				prefix, data, ok := strings.Cut(part.ImageURL, ",")
+				if ok && m.Role == RoleUser {
+					media := strings.TrimSuffix(strings.TrimPrefix(prefix, "data:"), ";base64")
+					am.Content = append(am.Content, anthropicBlock{Type: "image", Source: map[string]string{
+						"type": "base64", "media_type": media, "data": data,
+					}})
+				}
 			case "tool_call":
 				input := json.RawMessage(part.Arguments)
 				if !json.Valid(input) {

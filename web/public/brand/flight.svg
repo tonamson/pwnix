@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 452 420">
+  <defs><path id="phoenix" fill-rule="evenodd" d="M0 0L143 29L192 7L244 22L278 73L272 85L320 106L292 165L284 134L258 129L218 192L135 211L108 288H36L81 159L12 174L72 109L9 115L92 70L42 63Z M177 55L248 81L207 91Z M162 122L145 170L191 156L217 122Z"/></defs>
+  <g fill="none" stroke="#FF542E" stroke-width="1.6">
+    <use href="#phoenix" x="8" y="8" opacity="0.73"/>
+    <use href="#phoenix" x="16" y="16" opacity="0.69"/>
+    <use href="#phoenix" x="24" y="24" opacity="0.64"/>
+    <use href="#phoenix" x="32" y="32" opacity="0.60"/>
+    <use href="#phoenix" x="40" y="40" opacity="0.56"/>
+    <use href="#phoenix" x="48" y="48" opacity="0.52"/>
+    <use href="#phoenix" x="56" y="56" opacity="0.47"/>
+    <use href="#phoenix" x="64" y="64" opacity="0.43"/>
+    <use href="#phoenix" x="72" y="72" opacity="0.39"/>
+    <use href="#phoenix" x="80" y="80" opacity="0.34"/>
+    <use href="#phoenix" x="88" y="88" opacity="0.30"/>
+    <use href="#phoenix" x="96" y="96" opacity="0.26"/>
+    <use href="#phoenix" x="104" y="104" opacity="0.21"/>
+    <use href="#phoenix" x="112" y="112" opacity="0.17"/>
+    <use href="#phoenix" x="120" y="120" opacity="0.13"/>
+    <use href="#phoenix" x="128" y="128" opacity="0.09"/>
+  </g>
+  <use href="#phoenix" fill="#FF542E"/>
+</svg>

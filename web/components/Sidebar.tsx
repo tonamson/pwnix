@@ -1,9 +1,9 @@
 'use client';
 
-import {useEffect, useId, useRef} from 'react';
+import {useId, useRef, useState} from 'react';
 import {useTranslations} from 'next-intl';
 import {Link, usePathname} from '@/i18n/navigation';
-import {cn} from '@/lib/cn';
+import {Input, Modal} from '@/components/ui';
 
 export type NavIconName =
   | 'dashboard'
@@ -125,9 +125,10 @@ export interface ActiveNavMatch {
 }
 
 export function matchNavItem(pathname: string): ActiveNavMatch | null {
+  const active = activeNavHref(pathname);
   for (const group of NAV_GROUPS) {
     for (const item of group.items) {
-      if (isNavItemActive(pathname, item)) return {group, item};
+      if (item.href === active) return {group, item};
     }
   }
   return null;
@@ -266,220 +267,133 @@ function NavIcon({name}: {name: NavIconName}) {
   }
 }
 
-const FOCUSABLE_SELECTOR =
-  'a[href], button:not([disabled]), textarea:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])';
+const SHORTCUTS = ['dashboard', 'engagements', 'runs', 'findings', 'approvals', 'reports', 'settings'];
+const RAIL_ITEMS = NAV_GROUPS.flatMap((group) => group.items)
+  .filter((item) => SHORTCUTS.includes(item.labelKey));
+const SHORT_LABELS: Record<string, string> = {
+  dashboard: 'overviewShort',
+  engagements: 'engagementsShort',
+};
 
-function SidebarNav({
-  pathname,
-  onNavigate,
-  idPrefix,
-}: {
-  pathname: string;
-  onNavigate?: () => void;
-  idPrefix: string;
-}) {
+function normalizeSearch(value: string) {
+  return value.toLowerCase().normalize('NFD').replace(/\p{M}/gu, '').replaceAll('đ', 'd').trim();
+}
+
+function Directory({active, onClose}: {active: string; onClose: () => void}) {
   const t = useTranslations('Nav');
-  const activeHref = activeNavHref(pathname);
+  const id = useId();
+  const search = useRef<HTMLInputElement>(null);
+  const [query, setQuery] = useState('');
+  const filter = normalizeSearch(query);
+  const groups = NAV_GROUPS.map((group) => ({
+    ...group,
+    items: group.items.filter((item) =>
+      normalizeSearch(`${t(item.labelKey)} ${t(group.key)} ${item.href}`).includes(filter),
+    ),
+  })).filter((group) => group.items.length);
+
   return (
-    <nav aria-label={t('navigation')} className="flex-1 overflow-y-auto px-3 py-4">
-      <div className="space-y-6">
-        {NAV_GROUPS.map((group) => {
-          const headingId = `${idPrefix}-${group.key}`;
+    <Modal
+      open
+      onClose={onClose}
+      title={t('navigation')}
+      closeLabel={t('closeMenu')}
+      initialFocusRef={search}
+      size="lg"
+    >
+      <Input
+        ref={search}
+        type="search"
+        placeholder={t('findPage')}
+        aria-label={t('findPage')}
+        value={query}
+        onChange={(event) => setQuery(event.target.value)}
+        onKeyDown={(event) => {
+          if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
+            document.getElementById(id)?.querySelector('a')?.click();
+          }
+        }}
+      />
+      <nav id={id} aria-label={t('navigation')} className="mt-4 max-h-[55dvh] space-y-4 overflow-y-auto">
+        {!groups.length && <p role="status" className="py-4 text-muted">{t('noPages')}</p>}
+        {groups.map((group) => {
+          const headingId = `${id}-${group.key}`;
           return (
             <div key={group.key} role="group" aria-labelledby={headingId}>
-              <span
-                id={headingId}
-                className="mb-2 block px-3 text-[0.6875rem] font-semibold uppercase tracking-wider text-muted"
-              >
+              <span id={headingId} className="mb-1 block font-mono text-xs uppercase tracking-wider text-muted">
                 {t(group.key)}
               </span>
-              <ul className="space-y-1">
-                {group.items.map((item) => {
-                  const active = isNavItemActive(pathname, item) && item.href === activeHref;
-                  return (
-                    <li key={item.href}>
-                      <Link
-                        href={item.href}
-                        onClick={onNavigate}
-                        aria-current={active ? 'page' : undefined}
-                        className={cn(
-                          'flex items-center gap-3 rounded-card px-3 py-2 text-sm font-medium transition-colors',
-                          'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
-                          active
-                            ? 'bg-primary/15 text-primary'
-                            : 'text-muted hover:bg-surface-2 hover:text-text',
-                        )}
-                      >
-                        <NavIcon name={item.icon} />
-                        <span className="truncate">{t(item.labelKey)}</span>
-                      </Link>
-                    </li>
-                  );
-                })}
-              </ul>
+              <div className="grid gap-1 sm:grid-cols-2">
+                {group.items.map((item) => (
+                  <Link
+                    key={item.href}
+                    href={item.href}
+                    onClick={onClose}
+                    aria-current={active === item.href ? 'page' : undefined}
+                    className="flex min-h-11 items-center gap-3 rounded-md px-3 hover:bg-surface-2 focus-visible:-outline-offset-2 aria-[current=page]:bg-primary/10 aria-[current=page]:text-primary"
+                  >
+                    <NavIcon name={item.icon} />
+                    {t(item.labelKey)}
+                  </Link>
+                ))}
+              </div>
             </div>
           );
         })}
-      </div>
-    </nav>
-  );
-}
-
-function Brand({onNavigate}: {onNavigate?: () => void}) {
-  const t = useTranslations('Shell');
-  return (
-    <Link
-      href="/"
-      onClick={onNavigate}
-      className="flex items-center gap-3 rounded-card px-1 py-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-    >
-      <span
-        aria-hidden="true"
-        className="flex h-9 w-9 shrink-0 items-center justify-center rounded-card bg-primary text-sm font-bold text-primary-foreground"
-      >
-        RT
-      </span>
-      <span className="text-sm font-semibold tracking-tight text-text">{t('appName')}</span>
-    </Link>
+      </nav>
+    </Modal>
   );
 }
 
 export default function Sidebar({
-  mobileOpen,
+  open,
+  onOpen,
   onClose,
 }: {
-  mobileOpen: boolean;
+  open: boolean;
+  onOpen: () => void;
   onClose: () => void;
 }) {
-  const tNav = useTranslations('Nav');
-  const tShell = useTranslations('Shell');
-  const pathname = usePathname() ?? '/';
-  const idPrefix = useId();
-  const panelRef = useRef<HTMLDivElement>(null);
-  const onCloseRef = useRef(onClose);
-  onCloseRef.current = onClose;
-
-  useEffect(() => {
-    if (!mobileOpen) return;
-    const previouslyFocused = document.activeElement as HTMLElement | null;
-    const panel = panelRef.current;
-    const firstFocusable = panel?.querySelector<HTMLElement>(FOCUSABLE_SELECTOR);
-    firstFocusable?.focus();
-
-    const previousOverflow = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
-
-    function handleKeyDown(event: KeyboardEvent) {
-      if (event.key === 'Escape') {
-        event.preventDefault();
-        onCloseRef.current();
-        return;
-      }
-      if (event.key !== 'Tab' || !panelRef.current) return;
-      const focusable = Array.from(
-        panelRef.current.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR),
-      ).filter((el) => el.getClientRects().length > 0 || el === document.activeElement);
-      if (focusable.length === 0) {
-        event.preventDefault();
-        panelRef.current.focus();
-        return;
-      }
-      const first = focusable[0];
-      const last = focusable[focusable.length - 1];
-      if (event.shiftKey && document.activeElement === first) {
-        event.preventDefault();
-        last.focus();
-      } else if (!event.shiftKey && document.activeElement === last) {
-        event.preventDefault();
-        first.focus();
-      }
-    }
-
-    document.addEventListener('keydown', handleKeyDown, true);
-    return () => {
-      document.removeEventListener('keydown', handleKeyDown, true);
-      document.body.style.overflow = previousOverflow;
-      if (previouslyFocused && typeof previouslyFocused.focus === 'function') {
-        previouslyFocused.focus();
-      }
-    };
-  }, [mobileOpen]);
-
-  useEffect(() => {
-    if (!mobileOpen) return;
-    let mq: MediaQueryList;
-    try {
-      mq = window.matchMedia('(min-width: 1024px)');
-    } catch {
-      return;
-    }
-    const onChange = (event: MediaQueryListEvent) => {
-      if (event.matches) onCloseRef.current();
-    };
-    mq.addEventListener?.('change', onChange);
-    return () => mq.removeEventListener?.('change', onChange);
-  }, [mobileOpen]);
+  const t = useTranslations('Nav');
+  const active = activeNavHref(usePathname() ?? '/');
+  const inDirectory = !RAIL_ITEMS.some((item) => item.href === active);
 
   return (
     <>
-      <aside
-        id="app-sidebar-desktop"
-        className="fixed inset-y-0 left-0 z-40 hidden w-64 flex-col border-r border-border bg-surface lg:flex"
-      >
-        <div className="flex h-16 items-center border-b border-border px-4">
-          <Brand />
-        </div>
-        <SidebarNav pathname={pathname} idPrefix={`${idPrefix}-desktop`} />
-        <div className="border-t border-border px-4 py-3 text-xs text-muted">
-          {tShell('footer')}
-        </div>
-      </aside>
-
-      {mobileOpen ? (
-        <div className="fixed inset-0 z-50 lg:hidden">
-          <div
-            className="absolute inset-0"
-            style={{backgroundColor: 'var(--overlay)'}}
-            aria-hidden="true"
-            onClick={onClose}
-          />
-          <div
-            id="app-sidebar-mobile"
-            ref={panelRef}
-            role="dialog"
-            aria-modal="true"
-            aria-label={tNav('navigation')}
-            tabIndex={-1}
-            className="absolute inset-y-0 left-0 flex w-72 max-w-[85vw] flex-col border-r border-border bg-surface shadow-xl focus-visible:outline-none"
+      <aside id="app-sidebar-desktop" className="pwnix-rail hidden lg:flex">
+        <nav aria-label={t('navigation')} className="flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto px-2 py-4">
+          <button
+            type="button"
+            aria-haspopup="dialog"
+            aria-expanded={open}
+            aria-keyshortcuts="Control+k Meta+k"
+            title={`${t('openMenu')} (Ctrl / ⌘ K)`}
+            className="rail-item mb-2 border border-border bg-surface-2"
+            data-selected={inDirectory || open}
+            aria-label={t('allPages')}
+            onClick={onOpen}
           >
-            <div className="flex h-16 items-center justify-between border-b border-border px-4">
-              <Brand onNavigate={onClose} />
-              <button
-                type="button"
-                onClick={onClose}
-                aria-label={tNav('closeMenu')}
-                className="inline-flex h-9 w-9 items-center justify-center rounded-card text-muted transition-colors hover:bg-surface-2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-              >
-                <svg
-                  className="h-5 w-5"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth={2}
-                  strokeLinecap="round"
-                  aria-hidden="true"
-                >
-                  <path d="M6 6l12 12M18 6L6 18" />
-                </svg>
-              </button>
-            </div>
-            <SidebarNav pathname={pathname} onNavigate={onClose} idPrefix={`${idPrefix}-mobile`} />
-            <div className="border-t border-border px-4 py-3 text-xs text-muted">
-              {tShell('footer')}
-            </div>
-          </div>
-        </div>
-      ) : null}
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
+              <circle cx="10" cy="10" r="6.5" />
+              <path d="m15 15 6 6" />
+            </svg>
+            {t('allPages')}
+          </button>
+          {RAIL_ITEMS.map((item) => (
+            <Link
+              key={item.href}
+              href={item.href}
+              title={t(item.labelKey)}
+              aria-current={active === item.href ? 'page' : undefined}
+              className={item.labelKey === 'settings' ? 'rail-item mt-auto' : 'rail-item'}
+            >
+              <NavIcon name={item.icon} />
+              {t(SHORT_LABELS[item.labelKey] ?? item.labelKey)}
+            </Link>
+          ))}
+        </nav>
+      </aside>
+      {open && <Directory active={active} onClose={onClose} />}
     </>
   );
 }

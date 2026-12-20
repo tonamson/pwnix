@@ -476,6 +476,10 @@ async function mockApi(page: Page, options: MockOptions = {}): Promise<MockState
     const request = route.request();
     const method = request.method();
     const url = new URL(request.url());
+    if (request.method() === 'POST' && url.pathname === '/api/v1/auth/bootstrap') {
+      // Keep the session seeded by this test, including the disconnected case.
+      return route.fulfill({status: 204});
+    }
     const path = url.pathname;
     const body = method === 'GET' || method === 'DELETE' ? null : requestBody(route);
     state.requests.push({method, path: `${path}${url.search}`, body});

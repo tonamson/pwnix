@@ -4,7 +4,7 @@ import {forwardRef, type InputHTMLAttributes, type SelectHTMLAttributes, type Te
 import {cn} from '@/lib/cn';
 
 const FIELD_BASE =
-  'w-full rounded-card border border-border bg-surface px-3 text-sm text-text placeholder:text-muted ' +
+  'w-full rounded-md border border-border bg-bg hover:border-muted focus-visible:border-primary px-3 text-sm text-text placeholder:text-muted ' +
   'transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ' +
   'disabled:cursor-not-allowed disabled:opacity-50 aria-[invalid=true]:border-danger';
 
