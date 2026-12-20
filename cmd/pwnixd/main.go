@@ -29,6 +29,7 @@ import (
 	"pwnix/internal/kb"
 	"pwnix/internal/knowledge"
 	"pwnix/internal/logging"
+	"pwnix/internal/platformapp"
 	"pwnix/internal/playbooks"
 	"pwnix/internal/policy"
 	"pwnix/internal/providers"
@@ -235,11 +236,15 @@ func buildAPIDeps(cfg config.Config, st *store.Store, sealer *secrets.Sealer, to
 		AutoVerifyEnqueuer: runEngine,
 		// rtd enqueues lab_service_stop jobs on the same SQLite queue that rtw
 		// claims from; it never touches dind or lab runners.
-		LabCommander: runEngine,
-		Vault:        vaultSvc,
-		Verify:       verifySvc,
-		Approvals:    approvalSvc,
-		Caps:         capTracker,
-		LogDir:       logDir,
+		LabCommander:      runEngine,
+		Vault:             vaultSvc,
+		Verify:            verifySvc,
+		Approvals:         approvalSvc,
+		Caps:              capTracker,
+		LogDir:            logDir,
+		PlatformArtifacts: &platformapp.ArtifactService{Store: st, Artifacts: artStore},
+		PlatformTargets:   &platformapp.TargetService{Store: st},
+		Profiles:          &platformapp.ProfileRegistry{},
+		EvidenceStore:     evidenceStore,
 	}, nil
 }

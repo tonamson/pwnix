@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -15,11 +16,14 @@ import (
 	"pwnix/internal/distill"
 	"pwnix/internal/domain"
 	"pwnix/internal/engine"
+	"pwnix/internal/evidence"
 	"pwnix/internal/kb"
 	"pwnix/internal/oast"
+	"pwnix/internal/platformapp"
 	"pwnix/internal/playbooks"
 	"pwnix/internal/policy"
 	"pwnix/internal/providers"
+	"pwnix/internal/reaadapter"
 	"pwnix/internal/secrets"
 	"pwnix/internal/store"
 	"pwnix/internal/vault"
@@ -104,12 +108,24 @@ type Deps struct {
 	// Playbooks backs the U2 playbook catalog/run routes. Nil fails closed
 	// with 503 for catalog reads and run creation.
 	Playbooks *playbooks.Service
+
+	// V4 platform/evidence operator APIs. Nil optional services fail closed
+	// or are derived from Store/Artifacts/Sealer where safe.
+	PlatformArtifacts   *platformapp.ArtifactService
+	PlatformTargets     *platformapp.TargetService
+	Profiles            *platformapp.ProfileRegistry
+	EvidenceStore       *evidence.Store
+	REAAdapter          reaadapter.Adapter
+	CapabilityProber    CapabilityProber
+	ToolProfileVerifier ToolProfileVerifier
+	MITMSessionManager  MITMSessionManager
 }
 
 type Server struct {
 	deps   Deps
 	router chi.Router
 	oast   *oast.Service
+	v4Mu   sync.Mutex
 }
 
 func New(deps Deps) *Server {
@@ -118,6 +134,15 @@ func New(deps Deps) *Server {
 	}
 	if deps.KB == nil && deps.Store != nil {
 		deps.KB = kb.NewService(deps.Store, deps.Artifacts, deps.Now)
+	}
+	if deps.PlatformArtifacts == nil && deps.Store != nil && deps.Artifacts != nil {
+		deps.PlatformArtifacts = &platformapp.ArtifactService{Store: deps.Store, Artifacts: deps.Artifacts}
+	}
+	if deps.PlatformTargets == nil && deps.Store != nil {
+		deps.PlatformTargets = &platformapp.TargetService{Store: deps.Store}
+	}
+	if deps.Profiles == nil {
+		deps.Profiles = &platformapp.ProfileRegistry{}
 	}
 	s := &Server{deps: deps, oast: oast.NewService(deps.Store, deps.Sealer)}
 	r := chi.NewRouter()
@@ -282,6 +307,58 @@ func New(deps Deps) *Server {
 		pr.Route("/api/v1/settings/cve-auto-verify", func(pr chi.Router) {
 			pr.Get("/", s.getAutoVerifySettings)
 			pr.Put("/", s.updateAutoVerifySettings)
+		})
+		pr.Route("/api/v1/settings/rea", func(pr chi.Router) {
+			pr.Get("/", s.getREASettings)
+			pr.Put("/", s.updateREASettings)
+			pr.Post("/{provider_id}/probe", s.postREAProviderProbe)
+		})
+		pr.Route("/api/v1/settings/capabilities", func(pr chi.Router) {
+			pr.Get("/", s.listCapabilities)
+			pr.Post("/{name}/probe", s.postCapabilityProbe)
+		})
+		pr.Route("/api/v1/settings/tool-profiles", func(pr chi.Router) {
+			pr.Get("/", s.listToolProfiles)
+			pr.Post("/{name}/verify", s.postToolProfileVerify)
+		})
+		pr.Route("/api/v1/app-artifacts", func(pr chi.Router) {
+			pr.Post("/", s.postAppArtifact)
+			pr.Get("/{id}", s.getAppArtifact)
+		})
+		pr.Route("/api/v1/rea-analyses", func(pr chi.Router) {
+			pr.Get("/{id}", s.getREAAnalysis)
+		})
+		pr.Route("/api/v1/evidence", func(pr chi.Router) {
+			pr.Get("/{id}", s.getEvidence)
+			pr.Get("/{id}/raw", s.getEvidenceRaw)
+			pr.Post("/{id}/verify", s.postEvidenceVerify)
+		})
+		pr.Route("/api/v1/mitm-sessions", func(pr chi.Router) {
+			pr.Post("/{id}/stop", s.postMITMStop)
+		})
+		pr.Route("/api/v1/iap", func(pr chi.Router) {
+			pr.Get("/fixtures", s.listIAPFixtures)
+			pr.Get("/fixtures/{id}/ledger", s.getIAPFixtureLedger)
+			pr.Post("/fixtures/{id}/reset", s.postIAPFixtureReset)
+		})
+		pr.Route("/api/v1/campaigns", func(pr chi.Router) {
+			pr.Route("/{id}", func(pr chi.Router) {
+				pr.Get("/app-targets", s.listAppTargets)
+				pr.Post("/app-targets", s.postAppTarget)
+				pr.Post("/devices", s.postDevice)
+				pr.Post("/app-authorizations", s.postAppAuthorization)
+				pr.Get("/rea-analyses", s.listREAAnalyses)
+				pr.Post("/rea-analyses", s.postREAAnalysis)
+				pr.Get("/labs", s.listPlatformLabs)
+				pr.Post("/labs", s.postPlatformLab)
+				pr.Post("/labs/{lab_id}/start", s.postPlatformLabAction("start"))
+				pr.Post("/labs/{lab_id}/stop", s.postPlatformLabAction("stop"))
+				pr.Post("/labs/{lab_id}/replay", s.postPlatformLabAction("replay"))
+				pr.Get("/mitm-sessions", s.listMITMSessions)
+				pr.Post("/mitm-sessions", s.postMITMSession)
+				pr.Get("/evidence", s.listEvidence)
+				pr.Get("/impact-proofs", s.listImpactProofs)
+			})
 		})
 		pr.Route("/api/v1/cve-auto-verify", func(pr chi.Router) {
 			pr.Post("/research", s.requestAutoVerifyResearch)

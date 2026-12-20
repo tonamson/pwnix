@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/hex"
@@ -11,12 +12,27 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 )
 
 const authCookieName = "rt_token"
 
+// authPrincipal is the authenticated operator identity and permission set
+// attached to a request by Auth.Middleware. The primary operator token has
+// all permissions; additive scoped tokens grant an explicit subset (for
+// example a token without evidence_raw:read).
+type authPrincipal struct {
+	actor string
+	perms map[string]struct{}
+	all   bool
+}
+
+type authPrincipalKey struct{}
+
 type Auth struct {
-	token string
+	token  string
+	mu     sync.RWMutex
+	scoped map[string]authPrincipal
 }
 
 func LoadOrCreateToken(path string) (string, error) {
@@ -46,22 +62,130 @@ func LoadOrCreateToken(path string) (string, error) {
 	return tok, nil
 }
 
-func NewAuth(token string) *Auth { return &Auth{token: token} }
+func NewAuth(token string) *Auth {
+	return &Auth{token: token, scoped: map[string]authPrincipal{}}
+}
+
+// AddScopedToken registers an additional bearer token with an explicit
+// permission subset. The token never grants permissions beyond those listed;
+// the primary operator token always has full access.
+func (a *Auth) AddScopedToken(token string, permissions ...string) error {
+	return a.AddScopedTokenFor(token, "operator", permissions...)
+}
+
+// AddScopedTokenFor is AddScopedToken with an explicit audit actor name.
+func (a *Auth) AddScopedTokenFor(token, actor string, permissions ...string) error {
+	if a == nil {
+		return errors.New("auth is not configured")
+	}
+	token = strings.TrimSpace(token)
+	if len(token) < 8 || token != strings.TrimSpace(token) || strings.ContainsAny(token, " \t\r\n") {
+		return errors.New("scoped token is invalid")
+	}
+	if subtle.ConstantTimeCompare([]byte(token), []byte(a.token)) == 1 {
+		return errors.New("scoped token must differ from the primary token")
+	}
+	actor = strings.TrimSpace(actor)
+	if actor == "" {
+		actor = "operator"
+	}
+	if len(actor) > 128 {
+		return errors.New("scoped token actor is invalid")
+	}
+	for _, r := range actor {
+		if r < 0x20 || r == 0x7f {
+			return errors.New("scoped token actor is invalid")
+		}
+	}
+	perms := make(map[string]struct{}, len(permissions))
+	for _, p := range permissions {
+		p = strings.TrimSpace(p)
+		if p != "" {
+			perms[p] = struct{}{}
+		}
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.scoped == nil {
+		a.scoped = map[string]authPrincipal{}
+	}
+	if _, exists := a.scoped[token]; exists {
+		return errors.New("scoped token already registered")
+	}
+	a.scoped[token] = authPrincipal{actor: actor, perms: perms}
+	return nil
+}
+
+func (a *Auth) authenticate(presented string, allowScoped bool) (authPrincipal, bool) {
+	if a == nil || presented == "" {
+		return authPrincipal{}, false
+	}
+	if subtle.ConstantTimeCompare([]byte(presented), []byte(a.token)) == 1 {
+		return authPrincipal{actor: "operator", all: true}, true
+	}
+	if !allowScoped {
+		return authPrincipal{}, false
+	}
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	var matched authPrincipal
+	found := false
+	for token, principal := range a.scoped {
+		if subtle.ConstantTimeCompare([]byte(presented), []byte(token)) == 1 {
+			matched = authPrincipal{actor: principal.actor, perms: make(map[string]struct{}, len(principal.perms))}
+			for p := range principal.perms {
+				matched.perms[p] = struct{}{}
+			}
+			found = true
+		}
+	}
+	return matched, found
+}
+
+func authPrincipalFromRequest(r *http.Request) (authPrincipal, bool) {
+	if r == nil {
+		return authPrincipal{}, false
+	}
+	p, ok := r.Context().Value(authPrincipalKey{}).(authPrincipal)
+	return p, ok
+}
+
+func requestHasPermission(r *http.Request, permission string) bool {
+	p, ok := authPrincipalFromRequest(r)
+	if !ok {
+		return false
+	}
+	if p.all {
+		return true
+	}
+	_, allowed := p.perms[permission]
+	return allowed
+}
+
+func requestActor(r *http.Request) string {
+	if p, ok := authPrincipalFromRequest(r); ok && strings.TrimSpace(p.actor) != "" {
+		return p.actor
+	}
+	return "operator"
+}
 
 func (a *Auth) Middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		presented := ""
+		allowScoped := false
 		if h := r.Header.Get("Authorization"); strings.HasPrefix(h, "Bearer ") {
 			presented = strings.TrimPrefix(h, "Bearer ")
+			allowScoped = true
 		}
 		if c, err := r.Cookie(authCookieName); err == nil && presented == "" {
 			presented = c.Value
 		}
-		if subtle.ConstantTimeCompare([]byte(presented), []byte(a.token)) != 1 {
+		principal, ok := a.authenticate(presented, allowScoped)
+		if !ok {
 			writeError(w, http.StatusUnauthorized, "unauthorized", "invalid or missing token")
 			return
 		}
-		next.ServeHTTP(w, r)
+		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), authPrincipalKey{}, principal)))
 	})
 }
 
