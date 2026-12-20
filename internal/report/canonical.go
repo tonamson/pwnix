@@ -66,7 +66,8 @@ type Document struct {
 	Provenance              ProvenanceInfo       `json:"provenance"`
 	Warnings                []string             `json:"warnings"`
 
-	ground *Ledger
+	ground   *Ledger
+	redactor *vault.Redactor
 }
 
 type ProvenanceInfo struct {
@@ -1078,6 +1079,7 @@ func BuildDocument(ctx context.Context, deps Deps, opts BuildDocumentOptions) (*
 	}
 	doc.InputHash = hash
 	doc.ground = ledger
+	doc.redactor = red
 
 	// Final fail-closed redaction scan on every serialized field.
 	raw, err := json.Marshal(doc)

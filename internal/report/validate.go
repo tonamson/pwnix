@@ -13,6 +13,7 @@ import (
 
 	"pwnix/internal/domain"
 	"pwnix/internal/store"
+	"pwnix/internal/vault"
 )
 
 // LedgerRunRef is the stored ground truth for one run included in an
@@ -1437,9 +1438,18 @@ func validateNarrative(v *validator, s string) {
 // characters and size). It mirrors the narrative rules enforced by
 // ValidateModel so callers can discard an unsafe narrative without failing
 // deterministic report generation.
-func ValidateNarrative(narrative string) []error {
+func ValidateNarrative(narrative string, args ...any) []error {
 	v := &validator{}
 	validateNarrative(v, narrative)
+	if len(args) >= 3 {
+		if doc, ok := args[0].(*Document); ok {
+			if ledger, ok := args[1].(*Ledger); ok {
+				if redactor, ok := args[2].(*vault.Redactor); ok {
+					v.errs = append(v.errs, validateNarrativeGrounded(narrative, doc, ledger, redactor)...)
+				}
+			}
+		}
+	}
 	return v.errs
 }
 
