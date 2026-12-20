@@ -48,7 +48,7 @@ func TestLoadUsesEnvAndDefaults(t *testing.T) {
 	require.Equal(t, 60*time.Second, cfg.CuratorTickInterval)
 	require.Empty(t, cfg.KBPacksDir)
 	require.False(t, cfg.AllowInsecureLabEndpoints)
-	require.Equal(t, "off", cfg.TraceCaptureMode)
+	require.Equal(t, "full", cfg.TraceCaptureMode) // capture is always-on by default
 	require.Equal(t, filepath.Join(dir, "data", "datasets"), cfg.DatasetDir)
 	require.Equal(t, filepath.Join(dir, "data", "blobs"), cfg.TrajectoryBlobDir)
 	require.Equal(t, int64(2<<20), cfg.TraceMaxBlobBytes)
@@ -248,7 +248,7 @@ func TestConfigTraceDefaultsAndOverrides(t *testing.T) {
 
 	cfg, err := Load()
 	require.NoError(t, err)
-	require.Equal(t, "off", cfg.TraceCaptureMode)
+	require.Equal(t, "full", cfg.TraceCaptureMode) // always-on default
 	require.Equal(t, filepath.Join(dataDir, "datasets"), cfg.DatasetDir)
 	require.Equal(t, filepath.Join(dataDir, "blobs"), cfg.TrajectoryBlobDir)
 	require.Equal(t, int64(2<<20), cfg.TraceMaxBlobBytes)

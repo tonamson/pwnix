@@ -10,117 +10,12 @@ import {
   CardContent,
   CardHeader,
   CardTitle,
-  Select,
   Skeleton,
 } from '@/components/ui';
-import {API_BASE, getHealth, getTrainingCaptureSettings, updateTrainingCaptureSettings} from '@/lib/api';
+import {API_BASE, getHealth} from '@/lib/api';
 import {formatDateTimeLocal, humanizeEnum, statusTone} from '@/lib/format';
 import {errorMessage} from '@/lib/run';
-import type {Health, TraceCaptureMode, TrainingCaptureSettings} from '@/lib/types';
-
-const TRACE_CAPTURE_MODES: TraceCaptureMode[] = ['off', 'metadata', 'full'];
-
-type TrainingCaptureField = keyof TrainingCaptureSettings;
-
-function TrainingCaptureCard() {
-  const t = useTranslations('SettingsGeneral');
-  const [settings, setSettings] = useState<TrainingCaptureSettings | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [saving, setSaving] = useState<TrainingCaptureField | null>(null);
-  const [saved, setSaved] = useState(false);
-
-  useEffect(() => {
-    const controller = new AbortController();
-    getTrainingCaptureSettings({signal: controller.signal})
-      .then((result) => {
-        if (!controller.signal.aborted) setSettings(result);
-      })
-      .catch((err: unknown) => {
-        if (controller.signal.aborted) return;
-        setError(errorMessage(err));
-      });
-    return () => controller.abort();
-  }, []);
-
-  async function change(field: TrainingCaptureField, value: TraceCaptureMode) {
-    setSaving(field);
-    setSaved(false);
-    setError(null);
-    try {
-      setSettings(await updateTrainingCaptureSettings({[field]: value}));
-      setSaved(true);
-    } catch (err: unknown) {
-      setError(errorMessage(err));
-    } finally {
-      setSaving(null);
-    }
-  }
-
-  const fields: {field: TrainingCaptureField; label: string; hint: string}[] = [
-    {
-      field: 'default_trace_capture_mode',
-      label: t('trainingDefaultLabel'),
-      hint: t('trainingDefaultHint'),
-    },
-    {
-      field: 'assistant_trace_capture_mode',
-      label: t('trainingAssistantLabel'),
-      hint: t('trainingAssistantHint'),
-    },
-  ];
-
-  return (
-    <Card>
-      <CardHeader>
-        <div className="space-y-1">
-          <CardTitle as="h3">{t('trainingTitle')}</CardTitle>
-          <p className="text-xs text-muted">{t('trainingDescription')}</p>
-        </div>
-      </CardHeader>
-      <CardContent className="space-y-4">
-        {settings === null && error === null ? (
-          <Skeleton className="h-10 w-full" />
-        ) : null}
-        {settings
-          ? fields.map(({field, label, hint}) => (
-              <div key={field} className="space-y-1">
-                <label htmlFor={`training-${field}`} className="block text-sm font-medium text-text">
-                  {label}
-                </label>
-                <Select
-                  id={`training-${field}`}
-                  value={settings[field]}
-                  disabled={saving !== null}
-                  aria-describedby={`training-${field}-hint`}
-                  onChange={(event) => void change(field, event.target.value as TraceCaptureMode)}
-                >
-                  {TRACE_CAPTURE_MODES.map((mode) => (
-                    <option key={mode} value={mode}>
-                      {t(`traceMode_${mode}`)}
-                    </option>
-                  ))}
-                </Select>
-                <p id={`training-${field}-hint`} className="text-xs text-muted">
-                  {hint}
-                </p>
-              </div>
-            ))
-          : null}
-        <p className="text-xs text-muted">{t('trainingServerCeiling')}</p>
-        {error ? (
-          <p role="alert" className="break-words text-sm text-danger">
-            {error}
-          </p>
-        ) : null}
-        {saved ? (
-          <p role="status" className="text-xs text-muted">
-            {t('trainingSaved')}
-          </p>
-        ) : null}
-      </CardContent>
-    </Card>
-  );
-}
+import type {Health} from '@/lib/types';
 
 type HealthState =
   | {kind: 'loading'}
@@ -233,8 +128,6 @@ export default function GeneralClient() {
             <p className="text-xs text-muted">{t('apiBaseHint')}</p>
           </CardContent>
         </Card>
-
-        <TrainingCaptureCard />
       </div>
 
       <section aria-labelledby="settings-general-quick-links" className="space-y-3">

@@ -467,11 +467,12 @@ func TestCaptureServiceOffModeAndModeResolver(t *testing.T) {
 		require.Equal(t, 0, captureCountRows(t, h.st, "llm_calls"))
 	})
 
-	t.Run("empty callback mode maps to off", func(t *testing.T) {
+	t.Run("empty callback mode maps to full (always-on)", func(t *testing.T) {
 		h := newCaptureHarness(t, domain.TraceCaptureFull)
 		h.svc.Mode = func(context.Context, string) domain.TraceCaptureMode { return "" }
 		require.NoError(t, h.svc.CaptureCall(ctx, fullCaptureRecord(h.runID)))
-		require.Equal(t, 0, captureCountRows(t, h.st, "trajectories"))
+		require.Equal(t, 1, captureCountRows(t, h.st, "trajectories"))
+		require.Equal(t, 1, captureCountRows(t, h.st, "llm_calls"))
 	})
 
 	t.Run("invalid callback mode fails closed", func(t *testing.T) {

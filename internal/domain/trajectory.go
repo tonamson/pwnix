@@ -25,7 +25,9 @@ const (
 )
 
 // TraceCaptureMode controls how much of an LLM call is persisted for training.
-// The zero value normalizes to off: capture is always an explicit opt-in.
+// The zero value normalizes to full: every harness/agent chat is captured for
+// training by default (no UI opt-in). Operators can still set an explicit
+// off/metadata override, and the PWNIX_TRACE_CAPTURE server ceiling applies.
 type TraceCaptureMode string
 
 const (
@@ -42,11 +44,12 @@ func (m TraceCaptureMode) Valid() bool {
 	return false
 }
 
-// Effective normalizes the zero value to off. Non-zero values are returned
-// unchanged for Valid to check.
+// Effective normalizes the zero value to full: capture is always-on unless an
+// operator sets an explicit off/metadata override. Non-zero values are
+// returned unchanged for Valid to check.
 func (m TraceCaptureMode) Effective() TraceCaptureMode {
 	if m == "" {
-		return TraceCaptureOff
+		return TraceCaptureFull
 	}
 	return m
 }

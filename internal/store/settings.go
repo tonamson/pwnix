@@ -47,12 +47,12 @@ func (s *Store) DeleteSetting(ctx context.Context, key string) error {
 
 // TraceCaptureModeSetting reads a global trace capture mode setting
 // (domain.DefaultTraceCaptureModeSetting / AssistantTraceCaptureModeSetting).
-// Missing keys default to off; a stored value that is not a valid mode is an
-// error so capture fails closed instead of guessing.
+// Missing keys default to full (capture is always-on); a stored value that is
+// not a valid mode is an error so capture fails closed instead of guessing.
 func (s *Store) TraceCaptureModeSetting(ctx context.Context, key string) (domain.TraceCaptureMode, error) {
 	raw, err := s.GetSetting(ctx, key)
 	if errors.Is(err, ErrNotFound) {
-		return domain.TraceCaptureOff, nil
+		return domain.TraceCaptureFull, nil
 	}
 	if err != nil {
 		return "", err

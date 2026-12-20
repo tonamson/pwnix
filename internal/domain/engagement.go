@@ -39,7 +39,8 @@ type Engagement struct {
 	Profile     EngagementProfile `json:"profile,omitempty"`
 	Environment Environment       `json:"environment,omitempty"`
 	// TraceCaptureMode is the V2 U7 per-engagement capture override. Its zero
-	// value is treated as off by Validate and normalized by the store.
+	// value normalizes to full (capture is always-on); operators can still set
+	// an explicit off/metadata override.
 	TraceCaptureMode TraceCaptureMode `json:"trace_capture_mode,omitempty"`
 }
 

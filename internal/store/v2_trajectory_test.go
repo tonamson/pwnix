@@ -18,10 +18,10 @@ func TestTrajectoryCaptureRoundTripAndFTS(t *testing.T) {
 	engID := seedV2Engagement(t, st)
 	now := time.Date(2026, 12, 18, 9, 30, 0, 0, time.UTC)
 
-	// Engagement capture mode defaults to off and persists an explicit value.
+	// Engagement capture mode defaults to full (always-on) and persists an explicit value.
 	eng, err := st.GetEngagement(ctx, engID)
 	require.NoError(t, err)
-	require.Equal(t, domain.TraceCaptureOff, eng.TraceCaptureMode)
+	require.Equal(t, domain.TraceCaptureFull, eng.TraceCaptureMode)
 
 	tr := domain.Trajectory{
 		ID: "tr-1", EngagementID: engID, RunID: "run-1", ThreadID: "thread-1",
