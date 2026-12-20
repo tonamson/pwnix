@@ -170,9 +170,10 @@ type Indicator struct {
 }
 
 var (
-	cvss31Pattern = regexp.MustCompile(`^CVSS:3\.1/AV:[NALP]/AC:[LH]/PR:[NLH]/UI:[NR]/S:[CU]/C:[HLN]/I:[HLN]/A:[HLN]$`)
-	cweIDPattern  = regexp.MustCompile(`^CWE-[0-9]+$`)
-	cveIDPattern  = regexp.MustCompile(`^CVE-[0-9]{4}-[0-9]{4,}$`)
+	cvss31Pattern             = regexp.MustCompile(`^CVSS:3\.1/AV:[NALP]/AC:[LH]/PR:[NLH]/UI:[NR]/S:[CU]/C:[HLN]/I:[HLN]/A:[HLN]$`)
+	eventHandlerAssignPattern = regexp.MustCompile(`(?i)\b(on(?:error|load|click|mouseover|mouseout|focus|blur|submit|change|input|keydown|keyup|keypress|scroll|resize|toggle|animationend|begin|abort|canplay|dblclick|drag|drop|wheel))\s*=\s*`)
+	cweIDPattern              = regexp.MustCompile(`^CWE-[0-9]+$`)
+	cveIDPattern              = regexp.MustCompile(`^CVE-[0-9]{4}-[0-9]{4,}$`)
 )
 
 // neutralizeUntrustedText keeps untrusted stored prose as readable text while
@@ -186,7 +187,8 @@ func neutralizeUntrustedText(s string) string {
 		"javascript:", "javascript&#58;", "JavaScript:", "JavaScript&#58;", "JAVASCRIPT:", "JAVASCRIPT&#58;",
 		"data:", "data&#58;", "Data:", "Data&#58;", "DATA:", "DATA&#58;",
 	)
-	return replacer.Replace(s)
+	s = replacer.Replace(s)
+	return eventHandlerAssignPattern.ReplaceAllString(s, "${1}&#61;")
 }
 
 func redactAndSanitizeInline(s string, max int, r *vault.Redactor) string {

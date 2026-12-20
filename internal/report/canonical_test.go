@@ -10,6 +10,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"pwnix/internal/artifacts"
 	"pwnix/internal/domain"
 	"pwnix/internal/store"
 	"pwnix/internal/vault"
@@ -19,6 +20,7 @@ import (
 type canonicalFixture struct {
 	ctx   context.Context
 	st    *store.Store
+	arts  *artifacts.Store
 	engID string
 	runID string
 	now   time.Time
@@ -44,11 +46,12 @@ func newCanonicalFixture(t *testing.T, minReplays int) *canonicalFixture {
 		ID: runID, EngagementID: engID, Goal: "assess", Origin: domain.OriginAPI,
 		Status: domain.RunCompleted, CreatedAt: now,
 	}))
+	arts := &artifacts.Store{Records: st, Dir: filepath.Join(t.TempDir(), "artifacts"), Now: func() time.Time { return now }}
 	ver := &verify.Service{Store: st, Now: func() time.Time { return now }, MinLabReplays: minReplays}
 	red := vault.NewRedactor()
 	red.AddSecret("Sup3rSecret!")
-	return &canonicalFixture{ctx: ctx, st: st, engID: engID, runID: runID, now: now, ver: ver, red: red,
-		deps: Deps{Store: st, Verify: ver, Redactor: red, Now: func() time.Time { return now }}}
+	return &canonicalFixture{ctx: ctx, st: st, arts: arts, engID: engID, runID: runID, now: now, ver: ver, red: red,
+		deps: Deps{Store: st, Artifacts: arts, Verify: ver, Redactor: red, Now: func() time.Time { return now }}}
 }
 
 func (f *canonicalFixture) seedFinding(t *testing.T, id, title string, status domain.FindingStatus, policy string) domain.Finding {
