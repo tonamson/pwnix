@@ -4,6 +4,8 @@ import (
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -14,7 +16,8 @@ import (
 var ErrInvalidCiphertext = errors.New("invalid ciphertext")
 
 type Sealer struct {
-	aead cipher.AEAD
+	aead       cipher.AEAD
+	keyVersion string
 }
 
 func New(key []byte) (*Sealer, error) {
@@ -29,7 +32,27 @@ func New(key []byte) (*Sealer, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Sealer{aead: aead}, nil
+	return &Sealer{aead: aead, keyVersion: deriveKeyVersion(key)}, nil
+}
+
+// deriveKeyVersion returns a stable, non-reversible fingerprint for a sealing
+// key so persisted ciphertext metadata can record which key encrypted it
+// without exposing the key itself. The domain-separated hash is derived from a
+// full 256-bit random key and reveals no key material.
+func deriveKeyVersion(key []byte) string {
+	h := sha256.New()
+	h.Write([]byte("pwnix-secrets-key-version:"))
+	h.Write(key)
+	return "kv-" + hex.EncodeToString(h.Sum(nil)[:16])
+}
+
+// KeyVersion returns the stable version identifier for the sealer key. It is
+// safe to persist in evidence metadata and cleared when ciphertext is purged.
+func (s *Sealer) KeyVersion() string {
+	if s == nil {
+		return ""
+	}
+	return s.keyVersion
 }
 
 func LoadOrCreate(path string) (*Sealer, error) {
