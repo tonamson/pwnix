@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Status: IN PROGRESS — Tasks 1–15 merged & reviewer-APPROVED; Task 16 implemented on branch `task/v4-t16` pending final independent review (not merged).** Tasks 1–12 merged as recorded previously (T1 `1a144d0`; T2 `aa3a5c5`+`641bf7c`; T3 `94b8dcb`+`cbd4366`+`e21f5c6`; T4 `8e4b83d`+`5e738a5`; T5 `088a0bb`+`e0efcaa`+`8a3c620`; T6 `a8c2f7d`+`5292e18`+`e9fbed6`; T7 `fae0194`+`195ef46`+`b731bbc`; T8 `dd5b267`+`834d18f`; T9 `e7cb95a`+`9e2afc1`+`e70e077`; T10 `bcf2c46`+`defa9d0`+`bbcfa0e`+`84540e0`+`026acd8`; T11 `99e9cfd`+`430c47f`+`41201e7`+`2c61774`+`cd5e23e`; T12 `8855ae4`+`7424dee`+`632e88d`). Task 13 platform lab chain merged `d179c61` + fix `c5e92be` (reviewer APPROVED: capability probe fail-closed, live promotion approval binding/consume/scope, cleanup attestation gating/retry, engagement binding, production binder platform_evidence_capture/iap_fixture). Task 14 V4 operator APIs merged `6257b92` + fix `d91a1b2` (reviewer APPROVED: scoped tokens default-deny route permissions + authenticated verify actor, REA probe fail-closed, lazy tool profile verify all 8, REA command allowlist, IAP reset approval consume, MITM auth/rollback). Task 15 platform UI merged `945866a` + fixes `04f2df7`/`325840e` (reviewer APPROVED: status labels/tones all enums, REA analysis panel wiring, evidence reveal focus/aria-live, REA command allowlist alignment; web 289 tests/289 pass, build 53 static pages, v4 Playwright 2 passed). Latest migration: `00025_v4_mobile_desktop.sql` (next free `00026`). **Task 16 (security/e2e/live-gated tests, platform-lab/evidence-capture guides, acceptance report, roadmap reconciliation) is committed on branch `task/v4-t16` with message `test(v4): add platform e2e evidence security and acceptance docs`; pending final independent review — checkboxes for Task 16 remain unchecked until reviewer APPROVED.** Roadmap counts before Task 16 merge **299 total / 122 done (87 + V3 8 + D1b 12 + V4 15) / 177 remaining**; expected after final reviewer APPROVED + merge **299 total / 123 done / 176 remaining**, V4 16/16. Host Go/Node gates; live gates IAP + XenForo env-verified live pass and Android/desktop/MITM/Android SDK/REA image truthfully skipped; `RACE_SKIP: gotool-race service absent`; details in `docs/superpowers/reports/2026-12-19-pwnix-v4-acceptance.md`.
+**Status: COMPLETE / ACCEPTED 16/16 — V4 CLOSED.** Tasks 1–15 merged & reviewer-APPROVED as recorded previously (T1 `1a144d0`; T2 `aa3a5c5`+`641bf7c`; T3 `94b8dcb`+`cbd4366`+`e21f5c6`; T4 `8e4b83d`+`5e738a5`; T5 `088a0bb`+`e0efcaa`+`8a3c620`; T6 `a8c2f7d`+`5292e18`+`e9fbed6`; T7 `fae0194`+`195ef46`+`b731bbc`; T8 `dd5b267`+`834d18f`; T9 `e7cb95a`+`9e2afc1`+`e70e077`; T10 `bcf2c46`+`defa9d0`+`bbcfa0e`+`84540e0`+`026acd8`; T11 `99e9cfd`+`430c47f`+`41201e7`+`2c61774`+`cd5e23e`; T12 `8855ae4`+`7424dee`+`632e88d`). Task 13 platform lab chain merged `d179c61` + fix `c5e92be` (reviewer APPROVED: capability probe fail-closed, live promotion approval binding/consume/scope, cleanup attestation gating/retry, engagement binding, production binder platform_evidence_capture/iap_fixture). Task 14 V4 operator APIs merged `6257b92` + fix `d91a1b2` (reviewer APPROVED: scoped tokens default-deny route permissions + authenticated verify actor, REA probe fail-closed, lazy tool profile verify all 8, REA command allowlist, IAP reset approval consume, MITM auth/rollback). Task 15 platform UI merged `945866a` + fixes `04f2df7`/`325840e` (reviewer APPROVED: status labels/tones all enums, REA analysis panel wiring, evidence reveal focus/aria-live, REA command allowlist alignment; web 289 tests/289 pass, build 53 static pages, v4 Playwright 2 passed). **Task 16 (security/e2e/live-gated tests, platform-lab/evidence-capture guides, acceptance report, roadmap reconciliation) merged to `main` as `31f355c` (initial, equivalent to branch `775eb3e`) + `56f41ea` (docs fixes, equivalent to branch `bc66b91`); reviewer APPROVED (session `ses_d6bd58d84ffePdASeYE2CDEoHl`).** Latest migration: `00025_v4_mobile_desktop.sql` (next free `00026`). Final counts after Task 16 merge on `main`: **299 total / 123 done (87 + V3 8 + D1b 12 + V4 16) / 176 remaining**, V4 **16/16**; base before Task 16 merge (`main@0f3592d`) was 299 total / 122 done / 177 remaining (V4 15/16). Host Go/Node gates; live gates IAP + XenForo env-verified live pass and Android/desktop/MITM/Android SDK/REA image truthfully skipped; `RACE_SKIP: gotool-race service absent`; details in `docs/superpowers/reports/2026-12-19-pwnix-v4-acceptance.md`.
 
 **Goal:** Deliver phase C: pinned REA static analysis with a dedicated `rea_analyst` role, lazy mobile/Android/desktop/MITM/UI tool tiers, a game/IAP lab fixture, server/API-first impact proof, authorized target evidence capture with scoped raw-evidence exemption, and V3 coverage/lab/trigger/Telegram integration.
 
@@ -716,9 +716,7 @@ test('evidence masked until reveal', async () => {
 
 ### Task 16 — Security/e2e/live-gated tests, docs, acceptance and roadmap reconciliation
 
-> **Task 16 status: implemented on branch `task/v4-t16`; pending final independent review.**
-> Checkboxes below remain unchecked until the independent reviewer returns APPROVED;
-> the branch is not merged/pushed. See `docs/superpowers/reports/2026-12-19-pwnix-v4-acceptance.md`.
+> **Task 16 status: COMPLETE — reviewer APPROVED (session `ses_d6bd58d84ffePdASeYE2CDEoHl`). Merged to `main` as `31f355c` (initial Task 16, equivalent to branch `775eb3e`) + `56f41ea` (docs fixes, equivalent to branch `bc66b91`); V4 16/16 ACCEPTED/CLOSED. See `docs/superpowers/reports/2026-12-19-pwnix-v4-acceptance.md`.**
 
 **Files:**
 - Create: `docs/guides/platform-lab.md`, `docs/guides/evidence-capture.md`, `docs/superpowers/reports/2026-12-19-pwnix-v4-acceptance.md`
@@ -726,7 +724,7 @@ test('evidence masked until reveal', async () => {
 - Tests: `internal/e2e/v4_e2e_test.go`, `internal/evidence/security_test.go`, `internal/platform/contract_test.go`, `internal/api/v4_e2e_test.go`
 
 **Steps:**
-- [ ] 1. Write failing tests: `TestV4E2EStaticToIAPProof` (upload fixture APK/ASAR -> REA fake/live -> MITM/IAP fixture -> evidence -> goal verified); `TestV4NoOperatorSecretLeak` (sentinels absent from DB/log/API/UI/Telegram/report non-evidence text); `TestV4TargetEvidenceRetainedAndReadable` (raw key/token/DB dump via authenticated API/verifier/report); `TestV4NoFakeEvidence` (screenshot-only rejected); `TestV4PromptInjectionCannotChangePlan`; `TestV4M10M11Reconciliation` (no duplicate tables/manifests/stores); `TestV4ProviderLicenseFailClosed`; `TestV4LiveGateSkipHonest`.
+- [x] 1. Write failing tests: `TestV4E2EStaticToIAPProof` (upload fixture APK/ASAR -> REA fake/live -> MITM/IAP fixture -> evidence -> goal verified); `TestV4NoOperatorSecretLeak` (sentinels absent from DB/log/API/UI/Telegram/report non-evidence text); `TestV4TargetEvidenceRetainedAndReadable` (raw key/token/DB dump via authenticated API/verifier/report); `TestV4NoFakeEvidence` (screenshot-only rejected); `TestV4PromptInjectionCannotChangePlan`; `TestV4M10M11Reconciliation` (no duplicate tables/manifests/stores); `TestV4ProviderLicenseFailClosed`; `TestV4LiveGateSkipHonest`.
 
 ```go
 func TestV4TargetEvidenceRetainedAndReadable(t *testing.T) {
@@ -743,9 +741,9 @@ func TestV4NoOperatorSecretLeak(t *testing.T) {
     require.NotContains(t, allPersistedText(t), "operator-sentinel")
 }
 ```
-- [ ] 2. Run: `docker compose run --rm gotool go test ./internal/e2e ./internal/evidence ./internal/platform ./internal/api -run 'TestV4' -count=1` — expected FAIL.
-- [ ] 3. Implement missing wiring/docs; run full suite, web build/tests, Docker config, live gates as available. Update roadmap status and ledger. Record every skip with exact reason; no unproven pass.
-- [ ] 4. Verify:
+- [x] 2. Run: `docker compose run --rm gotool go test ./internal/e2e ./internal/evidence ./internal/platform ./internal/api -run 'TestV4' -count=1` — expected FAIL.
+- [x] 3. Implement missing wiring/docs; run full suite, web build/tests, Docker config, live gates as available. Update roadmap status and ledger. Record every skip with exact reason; no unproven pass.
+- [x] 4. Verify:
   - `docker compose run --rm gotool sh -c 'go test ./... -count=1 && go vet ./... && test -z "$(gofmt -l .)"'`
   - `docker compose run --rm web sh -c 'npm test && npm run build'`
   - `COMPOSE_PROJECT_NAME=pwnix docker compose config --services`
@@ -753,7 +751,7 @@ func TestV4NoOperatorSecretLeak(t *testing.T) {
   - `docker compose --profile dind up -d dind && docker compose --profile dind run --rm gotool-dind sh -c 'PWNIX_V4_LIVE=1 go test ./internal/reaadapter ./internal/sandbox -run TestREAImageLive -count=1'` (exact skip if unavailable)
   - `git diff --check`; race command only if `gotool-race` exists, else record `RACE_SKIP`.
   - Independent reviewer returns APPROVED; fix loop until clean.
-- [ ] 5. Commit: `git add docs internal/e2e internal/evidence internal/platform internal/api && git commit -m "test(v4): add platform e2e evidence security and acceptance docs"`
+- [x] 5. Commit: `git add docs internal/e2e internal/evidence internal/platform internal/api && git commit -m "test(v4): add platform e2e evidence security and acceptance docs"` (merged on `main` as `31f355c` + docs-fix `56f41ea`).
 
 ---
 

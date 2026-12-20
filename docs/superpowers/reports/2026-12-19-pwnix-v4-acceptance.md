@@ -4,8 +4,8 @@
 - Scope: V4 Tasks 1–16 (`docs/superpowers/plans/2026-12-19-pwnix-v4-mobile-desktop-game-iap-rea.md`)
 - Branch: `task/v4-t16` (isolated worktree `/Volumes/Code/Opensource/rt-research-wt-v4-t16`); no push/merge performed.
 - Planning/base commit: `main@0f3592d` (`docs(v4): mark tasks 13-15 done and update roadmap counts`), which includes V4 Tasks 1–15 merged + reviewer-approved and D1b acceptance evidence.
-- Status: **Task 16 implemented on branch `task/v4-t16` (initial implementation commit `775eb3e` with message `test(v4): add platform e2e evidence security and acceptance docs`, plus a docs-only review-fix follow-up commit); PENDING FINAL INDEPENDENT REVIEW. Not merged; V4 plan Task 16 checkboxes remain unchecked until the independent reviewer returns APPROVED.** No Task 16 commit hash is claimed on `main` in this self-referential report; the follow-up commit hash is returned by the implementer/orchestrator handoff and becomes final only after review/merge.
-- Review-fix follow-up (docs-only, branch `task/v4-t16`, not merged): corrected documentation truthfulness for purge audit/approval/API wiring (`Store.Purge` writes only `evidence_access_log`, no events-table `target_evidence_purged` emitter, no purge API route or approval binding, `evidence_purge` class not wired), fixed 90-day retention with no configurable/max-365 enforcement (`maxRetentionDays=365` unreferenced), the evidence test command/package, and the Compose profile/network table. Still pending final independent review.
+- Status: **ACCEPTED 16/16 / CLOSED — final independent reviewer verdict APPROVED (session `ses_d6bd58d84ffePdASeYE2CDEoHl`, 2026-12-20).** Task 16 initial commit merged to `main` as `31f355c` (equivalent to branch `775eb3e`, `test(v4): add platform e2e evidence security and acceptance docs`) plus docs fixes merged as `56f41ea` (equivalent to branch `bc66b91`, `docs(v4): correct evidence purge retention and compose documentation`). Base before Task 16 merge: `main@0f3592d` (299 total / 122 done / 177 remaining, V4 15/16); final merged `main`: **299 total / 123 done (87 + V3 8 + D1b 12 + V4 16) / 176 remaining**, V4 **16/16**.
+- Review-fix follow-up (docs-only, merged to `main` as `56f41ea`; branch equivalent `bc66b91`): corrected documentation truthfulness for purge audit/approval/API wiring (`Store.Purge` writes only `evidence_access_log`, no events-table `target_evidence_purged` emitter, no purge API route or approval binding, `evidence_purge` class not wired), fixed 90-day retention with no configurable/max-365 enforcement (`maxRetentionDays=365` unreferenced), the evidence test command/package, and the Compose profile/network table. Final independent reviewer verdict APPROVED.
 
 Related documents:
 
@@ -19,11 +19,11 @@ Related documents:
 
 | Question | Answer |
 |---|---|
-| Is Task 16 implemented? | **Yes on branch `task/v4-t16`; pending final independent review.** Added the four required test files and named tests, both operator guides, this acceptance report, roadmap/V4 plan status reconciliation, and minimal web test reconciliation for the stale V4 roadmap assertion. No production Go behavior changes were needed. |
+| Is Task 16 implemented? | **Yes — ACCEPTED 16/16 and merged to `main` as `31f355c` (initial Task 16, equivalent to branch `775eb3e`) + `56f41ea` (docs fixes, equivalent to branch `bc66b91`); final independent reviewer verdict APPROVED (session `ses_d6bd58d84ffePdASeYE2CDEoHl`, 2026-12-20).** Added the four required test files and named tests, both operator guides, this acceptance report, roadmap/V4 plan status reconciliation, and minimal web test reconciliation for the stale V4 roadmap assertion. No production Go behavior changes were needed. |
 | Are all gates green? | **Yes for Go/static/web/compose gates on the recorded host/Docker environment** (see §5), with the single tolerated pre-existing tsc error `e2e/v2-pages.spec.ts:466` and pre-existing conditional built-export web skip. |
-| Is V4 accepted/closed? | **Not yet.** Tasks 1–15 are merged and reviewer-approved; Task 16 is pending final independent review. Merge/acceptance must wait for the reviewer verdict. |
-| Base counts before Task 16 merge | **299 total / 122 done (87 + V3 8 + D1b 12 + V4 15) / 177 remaining**; V4 15/16. |
-| Expected counts after reviewer APPROVED + merge | **299 total / 123 done / 176 remaining**; V4 **16/16** (conditional on review/merge; not yet claimed on `main`). |
+| Is V4 accepted/closed? | **Yes — ACCEPTED 16/16 / CLOSED.** Tasks 1–15 are merged and reviewer-approved; Task 16 is merged and reviewer-approved; V4 is 16/16 on `main`. |
+| Base counts before Task 16 merge | **299 total / 122 done (87 + V3 8 + D1b 12 + V4 15) / 177 remaining**; V4 15/16 at `main@0f3592d`. |
+| Final counts after Task 16 merge on `main` | **299 total / 123 done (87 + V3 8 + D1b 12 + V4 16) / 176 remaining**; V4 **16/16**. |
 | Was a live provider/browser/device/dind build used? | **No live provider, public network, browser, device/emulator or dind image build was used.** Automated tests use fake REA executors/runner, in-memory/local loopback `httptest` fixtures and temporary stores. Live fixture checks were env-gated: loopback IAP and internal-network XenForo live checks passed; Android/desktop/MITM/Android SDK/REA-image gates were truthfully skipped with exact reasons (§6). |
 | Was Docker used? | Docker CLI/daemon (`Docker version 29.10.1`, server `29.10.1`) was used for Compose config validation and two opt-in live fixture checks (`lab-iap`, `lab-xenforo`). Full Go/web gates ran on host Go/Node as recorded. No Docker gate claim is made for the Go/web commands. |
 | Was `-race` run? | **RACE_SKIP: gotool-race service absent** — `compose.yaml` has no `gotool-race` service; no race coverage claimed. |
@@ -50,9 +50,10 @@ Actual commit hashes from git history / reconciled roadmap and V4 plan:
 | T13 platform lab chain/exploit/verifier/triggers | `d179c61`, fix `c5e92be` |
 | T14 V4 operator APIs/settings/evidence/IAP routes | `6257b92`, fix `d91a1b2` |
 | T15 Settings/platform UI, panels, EN/VI, evidence viewer | `945866a`, fixes `04f2df7`, `325840e` |
+| T16 security/e2e/live-gated tests, docs, acceptance, reconciliation | `31f355c` (initial, equivalent to branch `775eb3e`) + `56f41ea` (docs fixes, equivalent to branch `bc66b91`); reviewer APPROVED session `ses_d6bd58d84ffePdASeYE2CDEoHl` |
 | Docs progress marks | `28753af`, `a8836ab`, `df8e82f`, `f385cf2`, `3a66a69`, `0f3592d` |
 
-Per the reconciled plan/roadmap, Tasks 1–15 were merged with reviewer APPROVED after fix loops (Task 13–15 details in plan header; Task 1–12 recorded in the plan status line and git history). Task 16 is not merged and has no reviewer verdict yet.
+Per the reconciled plan/roadmap, Tasks 1–15 were merged with reviewer APPROVED after fix loops (Task 13–15 details in plan header; Task 1–12 recorded in the plan status line and git history). Task 16 is merged and reviewer APPROVED (session `ses_d6bd58d84ffePdASeYE2CDEoHl`, 2026-12-20), with final independent reviewer verdict APPROVED; V4 is ACCEPTED 16/16 / CLOSED.
 
 ## 3. Files added/changed in Task 16
 
@@ -80,20 +81,21 @@ Added:
 Modified:
 
 - `docs/superpowers/plans/2026-12-17-pwnix-master-delivery-roadmap.md` — V4 §7b
-  status/order/counts: Tasks 1–15 merged/approved with actual hashes, Task 16
-  implemented on branch pending final independent review (not merged), base
-  122 done/177 remaining, conditional after-merge 123 done/176 remaining,
-  migration 00025 latest/00026 next, truthful live-gate summary. No other
-  milestone section altered.
+  status/order/counts: COMPLETE / ACCEPTED 16/16 — V4 CLOSED; Tasks 1–16 merged
+  with actual hashes and reviewer APPROVED (Task 16 `31f355c` + `56f41ea`);
+  base before Task 16 merge 122 done/177 remaining, final merged main 123
+  done/176 remaining, V4 16/16; migration 00025 latest/00026 next, truthful
+  live-gate summary. No other milestone section altered.
 - `docs/superpowers/plans/2026-12-19-pwnix-v4-mobile-desktop-game-iap-rea.md` —
-  status header + Task 16 status note (implemented on branch, pending final
-  independent review); Task 16 checkboxes intentionally left unchecked.
+  status header COMPLETE / ACCEPTED 16/16 — V4 CLOSED with final counts and
+  Task 16 merged main commits `31f355c`/`56f41ea`; Task 16 status note updated
+  to reviewer APPROVED and all Task 16 checkboxes marked `[x]`.
 - `web/tests/cve-auto-verify-e2e.test.mjs` — updated the stale D1b roadmap
   contract assertion that required the removed phrase `Tasks 13–16 remaining`;
-  it now asserts the truthful Tasks 1–15 merged/approved + Task 16 pending final
-  review status and scopes the stale pending-review check to the D1b roadmap
-  section so the D1b section remains free of stale wording. No product behavior
-  change.
+  it now asserts the truthful V4 COMPLETE/ACCEPTED 16/16 status, Task 16 merged
+  commits and final 123 done/176 remaining counts, and scopes the stale-status
+  check to the D1b roadmap section so the D1b section remains free of stale
+  wording. No product behavior change.
 
 No production Go/YAML/SQL/UI-source behavior was changed in Task 16. No
 `.superpowers` ledger files were staged/committed.
@@ -328,10 +330,11 @@ service exists in `compose.yaml`; no race coverage is claimed.
 - Base before Task 16 merge (`main@0f3592d`, includes V4 Tasks 1–15 merged):
   **299 total / 122 done (87 + V3 8 + D1b 12 + V4 15) / 177 remaining**;
   V4 15/16.
-- Expected after Task 16 final independent review APPROVED and merge:
-  **299 total / 123 done / 176 remaining**; V4 **16/16**. These post-merge
-  numbers are conditional and intentionally not written as completed on
-  `main`; V4 plan Task 16 checkboxes remain unchecked pending reviewer verdict.
+- Final merged `main` after Task 16 (`31f355c` + `56f41ea`) and final
+  independent reviewer APPROVED (session `ses_d6bd58d84ffePdASeYE2CDEoHl`,
+  2026-12-20): **299 total / 123 done (87 + V3 8 + D1b 12 + V4 16) / 176
+  remaining**; V4 **16/16 ACCEPTED / CLOSED**. V4 plan Task 16 checkboxes are
+  marked `[x]`.
 
 ## 8. Truthful residuals and limitations
 
@@ -395,7 +398,4 @@ service exists in `compose.yaml`; no race coverage is claimed.
   `docker compose run gotool/web`; Docker was used for compose config checks
   and the IAP/XenForo live checks only. `RACE_SKIP` because no `gotool-race`
   service exists.
-- **Pending final independent review:** Task 16 is not accepted/merged yet.
-  Reviewer APPROVED is required before checking Task 16 boxes, merging, and
-  recording final 16/16 status; this report should be updated with the reviewer
-  verdict and final merge commit when that happens.
+- **Final independent review:** verdict **APPROVED** (session `ses_d6bd58d84ffePdASeYE2CDEoHl`, 2026-12-20); Task 16 is merged on `main` as `31f355c` + `56f41ea` (branch `775eb3e` + `bc66b91`, patch-identical), V4 is **ACCEPTED 16/16 / CLOSED**. The truthful residuals above (Task 1 baseline gaps, Task 5 nil-redactor limitation, fixed 90-day retention/no reaper, purge audit/approval/API wiring gaps, MITM/Android/desktop/XenForo/IAP/REA live skips and limits, host gates and `RACE_SKIP`) remain recorded and are not waived by acceptance.
