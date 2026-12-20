@@ -52,11 +52,12 @@ func TestEngagementNormalizeAndValidate(t *testing.T) {
 	normalized := zero.Normalize()
 	require.Equal(t, EngagementProfileWeb, normalized.Profile)
 	require.Equal(t, EnvironmentProduction, normalized.Environment)
+	require.Equal(t, TestBlackbox, normalized.TestType)
 	require.Equal(t, EngagementProfile(""), zero.Profile, "Normalize must not mutate the receiver")
 	require.NoError(t, zero.Validate(), "zero values are valid through normalization")
 	require.NoError(t, normalized.Validate())
 
-	e := Engagement{Profile: EngagementProfileResearch, Environment: EnvironmentLab}
+	e := Engagement{Profile: EngagementProfileResearch, Environment: EnvironmentLab, TestType: TestBlackbox}
 	require.Equal(t, e, e.Normalize())
 	require.NoError(t, e.Validate())
 

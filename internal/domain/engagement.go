@@ -41,6 +41,38 @@ type Engagement struct {
 	// TraceCaptureMode is the V2 U7 per-engagement capture override. Its zero
 	// value is treated as off by Validate and normalized by the store.
 	TraceCaptureMode TraceCaptureMode `json:"trace_capture_mode,omitempty"`
+	// TestType records the testing style chosen at creation: blackbox (external
+	// target only) or whitebox (source handed over). Zero value is blackbox.
+	TestType TestType `json:"test_type,omitempty"`
+	// SourceRef is the git repo URL / source path handed over for a whitebox
+	// test. Empty for blackbox.
+	SourceRef string `json:"source_ref,omitempty"`
+}
+
+// TestType is the testing style for an engagement.
+type TestType string
+
+const (
+	TestBlackbox TestType = "blackbox"
+	TestWhitebox TestType = "whitebox"
+)
+
+// Effective returns the test type, defaulting the zero value to blackbox.
+func (t TestType) Effective() TestType {
+	if t == "" {
+		return TestBlackbox
+	}
+	return t
+}
+
+// Valid reports whether the effective test type is a known value.
+func (t TestType) Valid() bool {
+	switch t.Effective() {
+	case TestBlackbox, TestWhitebox:
+		return true
+	default:
+		return false
+	}
 }
 
 // Normalize fills the zero Profile/Environment with their documented defaults
@@ -48,6 +80,7 @@ type Engagement struct {
 func (e Engagement) Normalize() Engagement {
 	e.Profile = e.Profile.Effective()
 	e.Environment = e.Environment.Effective()
+	e.TestType = e.TestType.Effective()
 	return e
 }
 
@@ -61,6 +94,9 @@ func (e Engagement) Validate() error {
 	}
 	if m := e.TraceCaptureMode.Effective(); !m.Valid() {
 		return fmt.Errorf("unknown engagement trace capture mode %q", m)
+	}
+	if !e.TestType.Valid() {
+		return fmt.Errorf("unknown engagement test type %q", e.TestType)
 	}
 	return nil
 }
