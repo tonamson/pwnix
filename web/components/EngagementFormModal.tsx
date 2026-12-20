@@ -5,7 +5,11 @@ import {useTranslations} from 'next-intl';
 import {Button, Input, Modal, Textarea} from '@/components/ui';
 import type {Engagement, EngagementInput} from '@/lib/types';
 
+type TestType = 'blackbox' | 'whitebox';
+
 type EngagementFormValues = {
+  testType: TestType;
+  target: string;
   name: string;
   client: string;
   contract_ref: string;
@@ -18,6 +22,8 @@ type EngagementFormValues = {
 type FieldErrors = Partial<Record<keyof EngagementFormValues, string>>;
 
 const EMPTY_FORM: EngagementFormValues = {
+  testType: 'blackbox',
+  target: '',
   name: '',
   client: '',
   contract_ref: '',
@@ -35,7 +41,12 @@ function displayDateForInput(value: string): string {
 }
 
 function engagementToForm(engagement: Engagement): EngagementFormValues {
+  const testType: TestType = engagement.test_type === 'whitebox' ? 'whitebox' : 'blackbox';
   return {
+    testType,
+    // In edit mode the blackbox target lives in scope rules (edited elsewhere),
+    // so only whitebox shows its source here.
+    target: testType === 'whitebox' ? engagement.source_ref ?? '' : '',
     name: engagement.name,
     client: engagement.client,
     contract_ref: engagement.contract_ref,
@@ -51,6 +62,22 @@ function isValidRFC3339(value: string): boolean {
   return !Number.isNaN(Date.parse(value));
 }
 
+// deriveName makes a readable engagement name from the target: the host for a
+// URL, the repo/last path segment otherwise.
+function deriveName(target: string): string {
+  const trimmed = target.trim();
+  if (trimmed === '') return '';
+  try {
+    const url = new URL(trimmed.includes('://') ? trimmed : `https://${trimmed}`);
+    const host = url.hostname;
+    const last = url.pathname.split('/').filter(Boolean).pop();
+    return last ? `${host}/${last}` : host;
+  } catch {
+    const seg = trimmed.replace(/\.git$/, '').split(/[\\/]/).filter(Boolean).pop();
+    return seg ?? trimmed;
+  }
+}
+
 export type EngagementFormModalProps = {
   open: boolean;
   mode: 'create' | 'edit';
@@ -58,7 +85,8 @@ export type EngagementFormModalProps = {
   submitting?: boolean;
   serverError?: string;
   onClose: () => void;
-  onSubmit: (input: EngagementInput) => void;
+  // scopeTarget is the blackbox target to auto-add as a scope rule (create only).
+  onSubmit: (input: EngagementInput, scopeTarget?: string) => void;
 };
 
 export default function EngagementFormModal({
@@ -73,7 +101,7 @@ export default function EngagementFormModal({
   const t = useTranslations('Engagements');
   const baseId = useId();
   const formId = `${baseId}-form`;
-  const nameInputRef = useRef<HTMLInputElement>(null);
+  const targetInputRef = useRef<HTMLInputElement>(null);
   const [form, setForm] = useState<EngagementFormValues>(EMPTY_FORM);
   const [errors, setErrors] = useState<FieldErrors>({});
 
@@ -100,11 +128,11 @@ export default function EngagementFormModal({
   function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const nextErrors: FieldErrors = {};
-    const name = form.name.trim();
+    const target = form.target.trim();
     const validFrom = form.valid_from.trim();
     const validTo = form.valid_to.trim();
 
-    if (name === '') nextErrors.name = t('nameRequired');
+    if (target === '') nextErrors.target = t('targetRequired');
     if (validFrom !== '' && !isValidRFC3339(validFrom)) {
       nextErrors.valid_from = t('validFromInvalid');
     }
@@ -119,15 +147,23 @@ export default function EngagementFormModal({
     setErrors(nextErrors);
     if (Object.keys(nextErrors).length > 0) return;
 
-    onSubmit({
-      name,
-      client: form.client.trim(),
-      contract_ref: form.contract_ref.trim(),
-      authorized_by: form.authorized_by.trim(),
-      valid_from: validFrom,
-      valid_to: validTo,
-      notes: form.notes.trim(),
-    });
+    const name = form.name.trim() || deriveName(target);
+    const isWhitebox = form.testType === 'whitebox';
+    onSubmit(
+      {
+        name,
+        client: form.client.trim(),
+        contract_ref: form.contract_ref.trim(),
+        authorized_by: form.authorized_by.trim(),
+        valid_from: validFrom,
+        valid_to: validTo,
+        notes: form.notes.trim(),
+        test_type: form.testType,
+        source_ref: isWhitebox ? target : '',
+      },
+      // Blackbox target becomes a scope rule on create; whitebox stores source only.
+      mode === 'create' && !isWhitebox ? target : undefined,
+    );
   }
 
   function fieldError(field: keyof EngagementFormValues) {
@@ -140,6 +176,26 @@ export default function EngagementFormModal({
     );
   }
 
+  const isWhitebox = form.testType === 'whitebox';
+  const typeButton = (type: TestType, label: string, hint: string) => {
+    const active = form.testType === type;
+    return (
+      <button
+        type="button"
+        aria-pressed={active}
+        onClick={() => update('testType', type)}
+        className={`flex-1 rounded-card border px-3 py-2 text-left transition ${
+          active
+            ? 'border-primary bg-primary/10 text-fg'
+            : 'border-border bg-surface text-muted hover:border-primary/50'
+        }`}
+      >
+        <span className="block text-sm font-medium">{label}</span>
+        <span className="block text-xs text-muted">{hint}</span>
+      </button>
+    );
+  };
+
   return (
     <Modal
       open={open}
@@ -147,7 +203,7 @@ export default function EngagementFormModal({
       title={mode === 'create' ? t('createTitle') : t('editTitle')}
       closeLabel={t('close')}
       size="lg"
-      initialFocusRef={nameInputRef}
+      initialFocusRef={targetInputRef}
       footer={
         <>
           <Button variant="secondary" onClick={onClose} disabled={submitting}>
@@ -159,7 +215,7 @@ export default function EngagementFormModal({
         </>
       }
     >
-      <form id={formId} onSubmit={handleSubmit} noValidate className="space-y-3">
+      <form id={formId} onSubmit={handleSubmit} noValidate className="space-y-4">
         {serverError ? (
           <div
             role="alert"
@@ -169,104 +225,132 @@ export default function EngagementFormModal({
           </div>
         ) : null}
 
+        <fieldset className="space-y-1">
+          <legend className="text-xs font-medium text-muted">{t('testType')}</legend>
+          <div className="flex gap-2">
+            {typeButton('blackbox', t('blackbox'), t('blackboxHint'))}
+            {typeButton('whitebox', t('whitebox'), t('whiteboxHint'))}
+          </div>
+        </fieldset>
+
         <div className="space-y-1">
-          <label htmlFor={`${baseId}-name`} className="text-xs font-medium text-muted">
-            {t('name')}
+          <label htmlFor={`${baseId}-target`} className="text-sm font-medium text-fg">
+            {isWhitebox ? t('targetWhiteboxLabel') : t('targetBlackboxLabel')}
           </label>
           <Input
-            ref={nameInputRef}
+            ref={targetInputRef}
+            id={`${baseId}-target`}
+            value={form.target}
+            onChange={(event) => update('target', event.target.value)}
+            placeholder={isWhitebox ? t('targetWhiteboxPlaceholder') : t('targetBlackboxPlaceholder')}
+            aria-invalid={errors.target ? true : undefined}
+            aria-describedby={errors.target ? `${baseId}-target-error` : undefined}
+          />
+          {fieldError('target')}
+        </div>
+
+        <div className="space-y-1">
+          <label htmlFor={`${baseId}-name`} className="text-xs font-medium text-muted">
+            {t('nameOptional')}
+          </label>
+          <Input
             id={`${baseId}-name`}
             value={form.name}
             onChange={(event) => update('name', event.target.value)}
-            aria-invalid={errors.name ? true : undefined}
-            aria-describedby={errors.name ? `${baseId}-name-error` : undefined}
-          />
-          {fieldError('name')}
-        </div>
-
-        <div className="grid gap-3 sm:grid-cols-2">
-          <div className="space-y-1">
-            <label htmlFor={`${baseId}-client`} className="text-xs font-medium text-muted">
-              {t('client')}
-            </label>
-            <Input
-              id={`${baseId}-client`}
-              value={form.client}
-              onChange={(event) => update('client', event.target.value)}
-            />
-          </div>
-          <div className="space-y-1">
-            <label htmlFor={`${baseId}-contract`} className="text-xs font-medium text-muted">
-              {t('contractRef')}
-            </label>
-            <Input
-              id={`${baseId}-contract`}
-              value={form.contract_ref}
-              onChange={(event) => update('contract_ref', event.target.value)}
-            />
-          </div>
-        </div>
-
-        <div className="space-y-1">
-          <label htmlFor={`${baseId}-authorized`} className="text-xs font-medium text-muted">
-            {t('authorizedBy')}
-          </label>
-          <Input
-            id={`${baseId}-authorized`}
-            value={form.authorized_by}
-            onChange={(event) => update('authorized_by', event.target.value)}
+            placeholder={deriveName(form.target) || undefined}
           />
         </div>
 
-        <div className="grid gap-3 sm:grid-cols-2">
-          <div className="space-y-1">
-            <label htmlFor={`${baseId}-from`} className="text-xs font-medium text-muted">
-              {t('validFrom')}
-            </label>
-            <Input
-              id={`${baseId}-from`}
-              value={form.valid_from}
-              onChange={(event) => update('valid_from', event.target.value)}
-              placeholder="2026-12-17T00:00:00Z"
-              aria-invalid={errors.valid_from ? true : undefined}
-              aria-describedby={
-                errors.valid_from
-                  ? `${baseId}-valid_from-error ${baseId}-dates-hint`
-                  : `${baseId}-dates-hint`
-              }
-            />
-            {fieldError('valid_from')}
-          </div>
-          <div className="space-y-1">
-            <label htmlFor={`${baseId}-to`} className="text-xs font-medium text-muted">
-              {t('validTo')}
-            </label>
-            <Input
-              id={`${baseId}-to`}
-              value={form.valid_to}
-              onChange={(event) => update('valid_to', event.target.value)}
-              placeholder="2026-12-31T23:59:59Z"
-              aria-invalid={errors.valid_to ? true : undefined}
-              aria-describedby={errors.valid_to ? `${baseId}-valid_to-error` : undefined}
-            />
-            {fieldError('valid_to')}
-          </div>
-        </div>
-        <p id={`${baseId}-dates-hint`} className="text-xs text-muted">
-          {t('datesHint')}
-        </p>
+        <details className="rounded-card border border-border bg-surface px-3 py-2">
+          <summary className="cursor-pointer text-xs font-medium text-muted">
+            {t('advancedLegend')}
+          </summary>
+          <div className="mt-3 space-y-3">
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div className="space-y-1">
+                <label htmlFor={`${baseId}-client`} className="text-xs font-medium text-muted">
+                  {t('client')}
+                </label>
+                <Input
+                  id={`${baseId}-client`}
+                  value={form.client}
+                  onChange={(event) => update('client', event.target.value)}
+                />
+              </div>
+              <div className="space-y-1">
+                <label htmlFor={`${baseId}-contract`} className="text-xs font-medium text-muted">
+                  {t('contractRef')}
+                </label>
+                <Input
+                  id={`${baseId}-contract`}
+                  value={form.contract_ref}
+                  onChange={(event) => update('contract_ref', event.target.value)}
+                />
+              </div>
+            </div>
 
-        <div className="space-y-1">
-          <label htmlFor={`${baseId}-notes`} className="text-xs font-medium text-muted">
-            {t('notes')}
-          </label>
-          <Textarea
-            id={`${baseId}-notes`}
-            value={form.notes}
-            onChange={(event) => update('notes', event.target.value)}
-            rows={3}
-          />
-        </div>
+            <div className="space-y-1">
+              <label htmlFor={`${baseId}-authorized`} className="text-xs font-medium text-muted">
+                {t('authorizedBy')}
+              </label>
+              <Input
+                id={`${baseId}-authorized`}
+                value={form.authorized_by}
+                onChange={(event) => update('authorized_by', event.target.value)}
+              />
+            </div>
+
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div className="space-y-1">
+                <label htmlFor={`${baseId}-from`} className="text-xs font-medium text-muted">
+                  {t('validFrom')}
+                </label>
+                <Input
+                  id={`${baseId}-from`}
+                  value={form.valid_from}
+                  onChange={(event) => update('valid_from', event.target.value)}
+                  placeholder="2026-12-17T00:00:00Z"
+                  aria-invalid={errors.valid_from ? true : undefined}
+                  aria-describedby={
+                    errors.valid_from
+                      ? `${baseId}-valid_from-error ${baseId}-dates-hint`
+                      : `${baseId}-dates-hint`
+                  }
+                />
+                {fieldError('valid_from')}
+              </div>
+              <div className="space-y-1">
+                <label htmlFor={`${baseId}-to`} className="text-xs font-medium text-muted">
+                  {t('validTo')}
+                </label>
+                <Input
+                  id={`${baseId}-to`}
+                  value={form.valid_to}
+                  onChange={(event) => update('valid_to', event.target.value)}
+                  placeholder="2026-12-31T23:59:59Z"
+                  aria-invalid={errors.valid_to ? true : undefined}
+                  aria-describedby={errors.valid_to ? `${baseId}-valid_to-error` : undefined}
+                />
+                {fieldError('valid_to')}
+              </div>
+            </div>
+            <p id={`${baseId}-dates-hint`} className="text-xs text-muted">
+              {t('datesHint')}
+            </p>
+
+            <div className="space-y-1">
+              <label htmlFor={`${baseId}-notes`} className="text-xs font-medium text-muted">
+                {t('notes')}
+              </label>
+              <Textarea
+                id={`${baseId}-notes`}
+                value={form.notes}
+                onChange={(event) => update('notes', event.target.value)}
+                rows={3}
+              />
+            </div>
+          </div>
+        </details>
       </form>
     </Modal>
   );
