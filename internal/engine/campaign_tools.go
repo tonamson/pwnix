@@ -1376,6 +1376,11 @@ func (e *Engine) StartCampaignPlan(ctx context.Context, plan domain.CampaignPlan
 		"plan_id":       plan.ID,
 		"run_id":        run.ID,
 		"content_hash":  computedHash,
+		"iteration":     plan.Iteration,
+		"kind":          string(plan.Kind),
+	}
+	if parentRunID := e.campaignFollowupParentRunID(ctx, plan); parentRunID != "" {
+		payload["parent_run_id"] = parentRunID
 	}
 	if err := e.appendEvent(ctx, &run.ID, "", eventCampaignPlanStarted, domain.EventActorSystem, "campaign", payload); err != nil {
 		return "", e.sanitizeCampaignError(err)

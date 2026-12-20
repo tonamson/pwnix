@@ -738,24 +738,29 @@ func (e *Engine) pickSerialNode(ctx context.Context, runID string, nodes []domai
 }
 
 func (e *Engine) executeNode(ctx context.Context, run *domain.Run, node *domain.Node) error {
+	var err error
 	switch node.Type {
 	case domain.NodePlan:
-		return e.executePlannerNode(ctx, run, node)
+		err = e.executePlannerNode(ctx, run, node)
 	case domain.NodeAgent:
-		return e.executeWorkerNode(ctx, run, node)
+		err = e.executeWorkerNode(ctx, run, node)
 	case domain.NodeReport:
-		return e.executeReportNode(ctx, run, node)
+		err = e.executeReportNode(ctx, run, node)
 	case domain.NodeVerification:
-		return e.executeVerificationNode(ctx, run, node)
+		err = e.executeVerificationNode(ctx, run, node)
 	case domain.NodeCleanup:
-		return e.executeCleanupNode(ctx, run, node)
+		err = e.executeCleanupNode(ctx, run, node)
 	case domain.NodeSession, domain.NodeVM, domain.NodeExperiment, domain.NodeReportRender:
-		return e.executeHandlerNode(ctx, run, node)
+		err = e.executeHandlerNode(ctx, run, node)
 	case domain.NodeTool, domain.NodeApprovalGate:
-		return e.failNode(ctx, run, node.ID, fmt.Errorf("engine: node type %q is not supported by the M3 scheduler", node.Type))
+		err = e.failNode(ctx, run, node.ID, fmt.Errorf("engine: node type %q is not supported by the M3 scheduler", node.Type))
 	default:
-		return e.failNode(ctx, run, node.ID, fmt.Errorf("engine: unknown node type %q", node.Type))
+		err = e.failNode(ctx, run, node.ID, fmt.Errorf("engine: unknown node type %q", node.Type))
 	}
+	if err == nil && e != nil && run != nil && node != nil && e.Store != nil {
+		e.notifyCampaignReviewAfterTerminal(ctx, run.EngagementID, run.ID)
+	}
+	return err
 }
 
 func (e *Engine) createReportNode(ctx context.Context, run *domain.Run) error {

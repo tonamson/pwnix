@@ -1198,6 +1198,9 @@ func (s *Store) ConfirmCampaignPlan(ctx context.Context, in CampaignPlanConfirmI
 			"approved_at":    formatTime(confirmed.ApprovedAt),
 			"campaign_state": string(state.State),
 		}
+		if parentRunID := campaignReasonStringField(confirmed.ReasonJSON, "parent_run_id"); parentRunID != "" {
+			payload["parent_run_id"] = parentRunID
+		}
 		if err := s.appendCampaignEventTx(ctx, conn, "campaign_plan_approved", domain.EventActorOperator, confirmActorOperator, payload, now); err != nil {
 			return err
 		}
@@ -1226,6 +1229,19 @@ func (s *Store) revertClaimedCampaignPlan(ctx context.Context, original domain.C
 		}
 		return nil
 	})
+}
+
+func campaignReasonStringField(raw, field string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || trimmed[0] != '{' {
+		return ""
+	}
+	var obj map[string]any
+	if err := json.Unmarshal([]byte(trimmed), &obj); err != nil {
+		return ""
+	}
+	value, _ := obj[field].(string)
+	return strings.TrimSpace(value)
 }
 
 // WaiveCampaignReport stores an explicit operator report waiver for a campaign

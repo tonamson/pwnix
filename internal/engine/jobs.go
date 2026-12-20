@@ -36,6 +36,7 @@ const (
 	JobKindSessionOp           = "session_op"
 	JobKindCampaignLabReplay   = "campaign_lab_replay"
 	JobKindREAAnalysis         = "rea_analysis"
+	JobKindCampaignReview      = "campaign_review"
 )
 
 // LabServiceJobPayload is the payload shared by Phase 3 lab service queue
@@ -414,6 +415,12 @@ func (e *Engine) dispatchJob(ctx context.Context, job queue.Job) error {
 			return fmt.Errorf("engine: decode rea_analysis job payload: %w", err)
 		}
 		return e.handleREAAnalysis(ctx, p)
+	case JobKindCampaignReview:
+		p, err := decodeCampaignReviewJobPayload(job.Payload)
+		if err != nil {
+			return err
+		}
+		return e.executeCampaignReview(ctx, p)
 	default:
 		return fmt.Errorf("engine: unknown job kind %q", job.Kind)
 	}

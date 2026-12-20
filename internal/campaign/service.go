@@ -712,13 +712,49 @@ func (s *Service) ProposePlan(ctx context.Context, engagementID string, in PlanI
 			maxIteration = plan.Iteration
 		}
 	}
+	iteration := maxIteration + 1
+	if in.Kind == domain.CampaignPlanFollowup {
+		parentRunID := ""
+		if state.CurrentPlanID != "" {
+			if activePlan, perr := st.GetCampaignPlan(ctx, state.CurrentPlanID); perr == nil && strings.TrimSpace(activePlan.RunID) != "" {
+				parentRunID = strings.TrimSpace(activePlan.RunID)
+			}
+		}
+		if parentRunID == "" {
+			for i := len(plans) - 1; i >= 0; i-- {
+				if rid := strings.TrimSpace(plans[i].RunID); rid != "" {
+					parentRunID = rid
+					break
+				}
+			}
+		}
+		var reasonObj map[string]any
+		dec := json.NewDecoder(strings.NewReader(reasonJSON))
+		dec.UseNumber()
+		if derr := dec.Decode(&reasonObj); derr != nil {
+			return domain.CampaignPlan{}, fmt.Errorf("campaign reason_json: %w", derr)
+		}
+		if parentRunID != "" {
+			if _, exists := reasonObj["parent_run_id"]; !exists {
+				reasonObj["parent_run_id"] = parentRunID
+			}
+		}
+		if _, exists := reasonObj["iteration"]; !exists {
+			reasonObj["iteration"] = iteration
+		}
+		reasonBytes, rerr := policy.CanonicalApprovalJSON(reasonObj)
+		if rerr != nil {
+			return domain.CampaignPlan{}, fmt.Errorf("campaign reason_json: %w", rerr)
+		}
+		reasonJSON = string(reasonBytes)
+	}
 	planID := strings.TrimSpace(s.newID())
 	if planID == "" {
 		return domain.CampaignPlan{}, errors.New("campaign: id generator returned an empty plan id")
 	}
 	plan := domain.CampaignPlan{
 		ID: planID, EngagementID: engagementID, BriefID: briefID,
-		Iteration: maxIteration + 1, RunID: runID, Kind: in.Kind,
+		Iteration: iteration, RunID: runID, Kind: in.Kind,
 		Status: domain.CampaignPlanProposed, PlanJSON: planJSON, ReasonJSON: reasonJSON,
 		ContentHash: contentHash, CreatedAt: s.now(),
 	}
