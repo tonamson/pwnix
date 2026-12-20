@@ -16,11 +16,11 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
-	"rtresearch/internal/domain"
-	"rtresearch/internal/secrets"
-	"rtresearch/internal/store"
-	"rtresearch/internal/trajectory"
-	"rtresearch/internal/vault"
+	"pwnix/internal/domain"
+	"pwnix/internal/secrets"
+	"pwnix/internal/store"
+	"pwnix/internal/trajectory"
+	"pwnix/internal/vault"
 )
 
 type assemblyHarness struct {

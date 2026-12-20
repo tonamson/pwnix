@@ -8,9 +8,9 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"rtresearch/internal/domain"
-	"rtresearch/internal/policy"
-	"rtresearch/internal/toolcatalog"
+	"pwnix/internal/domain"
+	"pwnix/internal/policy"
+	"pwnix/internal/toolcatalog"
 )
 
 func baseBinding() Binding {

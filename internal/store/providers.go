@@ -7,7 +7,7 @@ import (
 	"errors"
 	"fmt"
 
-	"rtresearch/internal/domain"
+	"pwnix/internal/domain"
 )
 
 var ErrNotFound = errors.New("not found")

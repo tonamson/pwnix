@@ -8,9 +8,9 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"rtresearch/internal/domain"
-	"rtresearch/internal/phase3"
-	"rtresearch/internal/policy"
+	"pwnix/internal/domain"
+	"pwnix/internal/phase3"
+	"pwnix/internal/policy"
 )
 
 func TestM7Phase3Phase3ManifestCoverageAndSkips(t *testing.T) {

@@ -10,7 +10,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"rtresearch/internal/domain"
+	"pwnix/internal/domain"
 )
 
 // Knowledge lake persistence (V2 U7). knowledge_items stores metadata and

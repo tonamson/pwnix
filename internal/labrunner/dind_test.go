@@ -16,8 +16,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"rtresearch/internal/dind"
-	"rtresearch/internal/sandbox"
+	"pwnix/internal/dind"
+	"pwnix/internal/sandbox"
 )
 
 type fakeLabDind struct {
@@ -441,7 +441,7 @@ func TestDindRunnerHardenedContainerLifecycle(t *testing.T) {
 
 	_, err = runner.NetworkEnsure(ctx, NetworkSpec{Name: "control", EngagementID: "eng1", Profile: NetworkProfileIsolated})
 	require.Error(t, err)
-	_, err = runner.NetworkEnsure(ctx, NetworkSpec{Name: "rt-research-eng2", EngagementID: "eng1", Profile: NetworkProfileIsolated})
+	_, err = runner.NetworkEnsure(ctx, NetworkSpec{Name: "pwnix-eng2", EngagementID: "eng1", Profile: NetworkProfileIsolated})
 	require.Error(t, err)
 	_, err = runner.NetworkEnsure(ctx, NetworkSpec{Name: "rt-lab-eng1-bad", EngagementID: "eng1", Profile: "host"})
 	require.Error(t, err)

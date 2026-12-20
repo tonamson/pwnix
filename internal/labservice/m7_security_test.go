@@ -8,8 +8,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"rtresearch/internal/domain"
-	"rtresearch/internal/labrunner"
+	"pwnix/internal/domain"
+	"pwnix/internal/labrunner"
 )
 
 func TestSecurityM7ServiceTTLAutoStopAndPersistedState(t *testing.T) {

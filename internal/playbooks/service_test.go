@@ -12,8 +12,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"rtresearch/internal/domain"
-	"rtresearch/internal/store"
+	"pwnix/internal/domain"
+	"pwnix/internal/store"
 )
 
 func newPlaybookService(t *testing.T) (*Service, *store.Store, time.Time) {

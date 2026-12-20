@@ -19,9 +19,9 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"rtresearch/internal/domain"
-	"rtresearch/internal/sandbox"
-	"rtresearch/internal/toolcatalog"
+	"pwnix/internal/domain"
+	"pwnix/internal/sandbox"
+	"pwnix/internal/toolcatalog"
 )
 
 // m6PackManifests lists the manifests added by the M6 APT/Web2 packs.

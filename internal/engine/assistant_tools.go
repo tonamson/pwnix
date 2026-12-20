@@ -12,10 +12,10 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"rtresearch/internal/agents"
-	"rtresearch/internal/domain"
-	"rtresearch/internal/store"
-	"rtresearch/internal/vault"
+	"pwnix/internal/agents"
+	"pwnix/internal/domain"
+	"pwnix/internal/store"
+	"pwnix/internal/vault"
 )
 
 const (

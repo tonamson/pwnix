@@ -10,8 +10,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"rtresearch/internal/domain"
-	"rtresearch/internal/providers"
+	"pwnix/internal/domain"
+	"pwnix/internal/providers"
 )
 
 type recordingCapturer struct {

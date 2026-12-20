@@ -6,7 +6,7 @@ import (
 	"strconv"
 	"strings"
 
-	"rtresearch/internal/phase3"
+	"pwnix/internal/phase3"
 )
 
 const (

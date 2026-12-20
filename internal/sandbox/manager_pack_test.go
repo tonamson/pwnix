@@ -12,7 +12,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"rtresearch/internal/dind"
+	"pwnix/internal/dind"
 )
 
 func packTarBytes(t *testing.T, entries []packedTarHeader) []byte {

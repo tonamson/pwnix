@@ -1,4 +1,4 @@
-module rtresearch
+module pwnix
 
 go 1.26.0
 

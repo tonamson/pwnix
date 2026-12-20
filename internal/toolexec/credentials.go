@@ -16,7 +16,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"rtresearch/internal/intel"
+	"pwnix/internal/intel"
 )
 
 const (

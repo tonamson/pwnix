@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
-	"rtresearch/internal/domain"
+	"pwnix/internal/domain"
 )
 
 // rawJSONOrFallback returns raw as a json.RawMessage when it contains valid

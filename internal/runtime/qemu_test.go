@@ -18,9 +18,9 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"rtresearch/internal/dind"
-	"rtresearch/internal/domain"
-	"rtresearch/internal/runtime"
+	"pwnix/internal/dind"
+	"pwnix/internal/domain"
+	"pwnix/internal/runtime"
 )
 
 // --- QEMU fake dind server -------------------------------------------------

@@ -12,14 +12,14 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"rtresearch/internal/agents"
-	"rtresearch/internal/approval"
-	"rtresearch/internal/domain"
-	"rtresearch/internal/gateway"
-	"rtresearch/internal/policy"
-	"rtresearch/internal/providers"
-	"rtresearch/internal/store"
-	"rtresearch/internal/toolexec"
+	"pwnix/internal/agents"
+	"pwnix/internal/approval"
+	"pwnix/internal/domain"
+	"pwnix/internal/gateway"
+	"pwnix/internal/policy"
+	"pwnix/internal/providers"
+	"pwnix/internal/store"
+	"pwnix/internal/toolexec"
 )
 
 func newCapsHarness(t *testing.T) *harness {

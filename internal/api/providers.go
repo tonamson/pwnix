@@ -16,10 +16,10 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
-	"rtresearch/internal/domain"
-	"rtresearch/internal/providers"
-	"rtresearch/internal/store"
-	"rtresearch/internal/vault"
+	"pwnix/internal/domain"
+	"pwnix/internal/providers"
+	"pwnix/internal/store"
+	"pwnix/internal/vault"
 )
 
 type providerRequest struct {

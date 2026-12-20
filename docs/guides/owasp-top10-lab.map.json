@@ -102,25 +102,25 @@
         {
           "name": "httpx",
           "status": "planned",
-          "source": "docs/superpowers/plans/2026-12-18-rt-research-m8-recon-readiness.md",
+          "source": "docs/superpowers/plans/2026-12-18-pwnix-m8-recon-readiness.md",
           "note": "PLANNED M8 manifest: HTTP probe/status/title/tech detection via proxy; requires approval."
         },
         {
           "name": "katana",
           "status": "planned",
-          "source": "docs/superpowers/plans/2026-12-18-rt-research-m8-recon-readiness.md",
+          "source": "docs/superpowers/plans/2026-12-18-pwnix-m8-recon-readiness.md",
           "note": "PLANNED M8 manifest: bounded crawl/spider via proxy to enumerate admin/API routes."
         },
         {
           "name": "ffuf",
           "status": "planned",
-          "source": "docs/superpowers/plans/2026-12-18-rt-research-m8-recon-readiness.md",
+          "source": "docs/superpowers/plans/2026-12-18-pwnix-m8-recon-readiness.md",
           "note": "PLANNED M8 manifest: curated wordlist path/parameter fuzzing via proxy; high risk approval."
         },
         {
           "name": "nuclei",
           "status": "planned",
-          "source": "docs/superpowers/plans/2026-12-18-rt-research-m8-recon-readiness.md",
+          "source": "docs/superpowers/plans/2026-12-18-pwnix-m8-recon-readiness.md",
           "note": "PLANNED M8 manifest: curated template groups (takeover/exposures/misconfig/cves); code/file/headless/javascript/interactsh disabled."
         }
       ],
@@ -207,13 +207,13 @@
         {
           "name": "httpx",
           "status": "planned",
-          "source": "docs/superpowers/plans/2026-12-18-rt-research-m8-recon-readiness.md",
+          "source": "docs/superpowers/plans/2026-12-18-pwnix-m8-recon-readiness.md",
           "note": "PLANNED M8: probe TLS/tech metadata with httpx -tls-grab option."
         },
         {
           "name": "nuclei",
           "status": "planned",
-          "source": "docs/superpowers/plans/2026-12-18-rt-research-m8-recon-readiness.md",
+          "source": "docs/superpowers/plans/2026-12-18-pwnix-m8-recon-readiness.md",
           "note": "PLANNED M8: curated exposure/misconfig templates only; crypto-specific checks depend on curated allowlist."
         }
       ],
@@ -294,25 +294,25 @@
         {
           "name": "sqlmap",
           "status": "planned",
-          "source": "docs/superpowers/plans/2026-12-18-rt-research-m8-recon-readiness.md",
+          "source": "docs/superpowers/plans/2026-12-18-pwnix-m8-recon-readiness.md",
           "note": "PLANNED M8: detection-only fixed flags via proxy; no dump/os-shell/file-read/write/eval/tamper flags."
         },
         {
           "name": "nuclei",
           "status": "planned",
-          "source": "docs/superpowers/plans/2026-12-18-rt-research-m8-recon-readiness.md",
+          "source": "docs/superpowers/plans/2026-12-18-pwnix-m8-recon-readiness.md",
           "note": "PLANNED M8: curated template groups only; no arbitrary templates."
         },
         {
           "name": "ffuf",
           "status": "planned",
-          "source": "docs/superpowers/plans/2026-12-18-rt-research-m8-recon-readiness.md",
+          "source": "docs/superpowers/plans/2026-12-18-pwnix-m8-recon-readiness.md",
           "note": "PLANNED M8: bounded content/parameter fuzzing with curated wordlists via proxy."
         },
         {
           "name": "katana",
           "status": "planned",
-          "source": "docs/superpowers/plans/2026-12-18-rt-research-m8-recon-readiness.md",
+          "source": "docs/superpowers/plans/2026-12-18-pwnix-m8-recon-readiness.md",
           "note": "PLANNED M8: crawl endpoints/forms/JS routes via proxy before manual/poc testing."
         }
       ],
@@ -387,13 +387,13 @@
         {
           "name": "katana",
           "status": "planned",
-          "source": "docs/superpowers/plans/2026-12-18-rt-research-m8-recon-readiness.md",
+          "source": "docs/superpowers/plans/2026-12-18-pwnix-m8-recon-readiness.md",
           "note": "PLANNED M8: crawl stateful business-flow routes/forms to inform manual PoC design."
         },
         {
           "name": "ffuf",
           "status": "planned",
-          "source": "docs/superpowers/plans/2026-12-18-rt-research-m8-recon-readiness.md",
+          "source": "docs/superpowers/plans/2026-12-18-pwnix-m8-recon-readiness.md",
           "note": "PLANNED M8: bounded discovery of undocumented workflow endpoints; high risk approval."
         }
       ],
@@ -478,19 +478,19 @@
         {
           "name": "nuclei",
           "status": "planned",
-          "source": "docs/superpowers/plans/2026-12-18-rt-research-m8-recon-readiness.md",
+          "source": "docs/superpowers/plans/2026-12-18-pwnix-m8-recon-readiness.md",
           "note": "PLANNED M8: curated misconfig/exposures template group."
         },
         {
           "name": "httpx",
           "status": "planned",
-          "source": "docs/superpowers/plans/2026-12-18-rt-research-m8-recon-readiness.md",
+          "source": "docs/superpowers/plans/2026-12-18-pwnix-m8-recon-readiness.md",
           "note": "PLANNED M8: status/title/tech/TLS probing via proxy."
         },
         {
           "name": "ffuf",
           "status": "planned",
-          "source": "docs/superpowers/plans/2026-12-18-rt-research-m8-recon-readiness.md",
+          "source": "docs/superpowers/plans/2026-12-18-pwnix-m8-recon-readiness.md",
           "note": "PLANNED M8: bounded content discovery with curated wordlist."
         }
       ],
@@ -593,13 +593,13 @@
         {
           "name": "nuclei",
           "status": "planned",
-          "source": "docs/superpowers/plans/2026-12-18-rt-research-m8-recon-readiness.md",
+          "source": "docs/superpowers/plans/2026-12-18-pwnix-m8-recon-readiness.md",
           "note": "PLANNED M8: curated cves template group; no arbitrary templates or code/file/headless protocols."
         },
         {
           "name": "httpx",
           "status": "planned",
-          "source": "docs/superpowers/plans/2026-12-18-rt-research-m8-recon-readiness.md",
+          "source": "docs/superpowers/plans/2026-12-18-pwnix-m8-recon-readiness.md",
           "note": "PLANNED M8: technology/version fingerprinting via proxy."
         }
       ],
@@ -678,25 +678,25 @@
         {
           "name": "ffuf",
           "status": "planned",
-          "source": "docs/superpowers/plans/2026-12-18-rt-research-m8-recon-readiness.md",
+          "source": "docs/superpowers/plans/2026-12-18-pwnix-m8-recon-readiness.md",
           "note": "PLANNED M8: bounded auth route/user enumeration with curated lists via proxy; respect rate caps."
         },
         {
           "name": "katana",
           "status": "planned",
-          "source": "docs/superpowers/plans/2026-12-18-rt-research-m8-recon-readiness.md",
+          "source": "docs/superpowers/plans/2026-12-18-pwnix-m8-recon-readiness.md",
           "note": "PLANNED M8: crawl login/register/2FA/reset routes."
         },
         {
           "name": "nuclei",
           "status": "planned",
-          "source": "docs/superpowers/plans/2026-12-18-rt-research-m8-recon-readiness.md",
+          "source": "docs/superpowers/plans/2026-12-18-pwnix-m8-recon-readiness.md",
           "note": "PLANNED M8: curated exposure/misconfig templates (no auth brute-force templates)."
         },
         {
           "name": "sqlmap",
           "status": "planned",
-          "source": "docs/superpowers/plans/2026-12-18-rt-research-m8-recon-readiness.md",
+          "source": "docs/superpowers/plans/2026-12-18-pwnix-m8-recon-readiness.md",
           "note": "PLANNED M8: detection-only SQLi on login-like parameters; no dumping or OS/file flags."
         }
       ],
@@ -781,13 +781,13 @@
         {
           "name": "nuclei",
           "status": "planned",
-          "source": "docs/superpowers/plans/2026-12-18-rt-research-m8-recon-readiness.md",
+          "source": "docs/superpowers/plans/2026-12-18-pwnix-m8-recon-readiness.md",
           "note": "PLANNED M8: curated exposures/misconfig templates only."
         },
         {
           "name": "ffuf",
           "status": "planned",
-          "source": "docs/superpowers/plans/2026-12-18-rt-research-m8-recon-readiness.md",
+          "source": "docs/superpowers/plans/2026-12-18-pwnix-m8-recon-readiness.md",
           "note": "PLANNED M8: bounded discovery of exposed CI/artifact paths."
         }
       ],
@@ -859,13 +859,13 @@
         {
           "name": "nuclei",
           "status": "planned",
-          "source": "docs/superpowers/plans/2026-12-18-rt-research-m8-recon-readiness.md",
+          "source": "docs/superpowers/plans/2026-12-18-pwnix-m8-recon-readiness.md",
           "note": "PLANNED M8: curated exposures templates (metrics/log/actuator discovery)."
         },
         {
           "name": "httpx",
           "status": "planned",
-          "source": "docs/superpowers/plans/2026-12-18-rt-research-m8-recon-readiness.md",
+          "source": "docs/superpowers/plans/2026-12-18-pwnix-m8-recon-readiness.md",
           "note": "PLANNED M8: status/title/tech probing via proxy."
         }
       ],
@@ -949,13 +949,13 @@
         {
           "name": "nuclei",
           "status": "planned",
-          "source": "docs/superpowers/plans/2026-12-18-rt-research-m8-recon-readiness.md",
+          "source": "docs/superpowers/plans/2026-12-18-pwnix-m8-recon-readiness.md",
           "note": "PLANNED M8: curated templates with interactsh disabled; OAST confirmation uses existing interactsh_poll."
         },
         {
           "name": "ffuf",
           "status": "planned",
-          "source": "docs/superpowers/plans/2026-12-18-rt-research-m8-recon-readiness.md",
+          "source": "docs/superpowers/plans/2026-12-18-pwnix-m8-recon-readiness.md",
           "note": "PLANNED M8: bounded discovery of URL-fetch parameters via proxy."
         }
       ],
@@ -1091,7 +1091,7 @@
           "tools": ["knowledge.Service", "rtexport", "rlenv"],
           "status": "planned",
           "evidence": "knowledge_items + knowledge_items_fts rows and content_artifact_id blobs; dataset_exports row with manifest_artifact_id; exported JSONL.gz + manifest SHA-256/splits; no secrets.",
-          "training_capture": "U7 T6 knowledge lake service, T7 cmd/rtexport, T8 rlenv, T9 wiring/docs are PLANNED (read existing FTS schema/store T2 and design docs/superpowers/plans/2026-12-17-rt-research-v2-u7-trajectory-knowledge-distillation.md before relying on them)."
+          "training_capture": "U7 T6 knowledge lake service, T7 cmd/rtexport, T8 rlenv, T9 wiring/docs are PLANNED (read existing FTS schema/store T2 and design docs/superpowers/plans/2026-12-17-pwnix-v2-u7-trajectory-knowledge-distillation.md before relying on them)."
         }
       ]
     },

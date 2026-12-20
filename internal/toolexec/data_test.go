@@ -10,9 +10,9 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"rtresearch/internal/domain"
-	"rtresearch/internal/sandbox"
-	"rtresearch/internal/toolcatalog"
+	"pwnix/internal/domain"
+	"pwnix/internal/sandbox"
+	"pwnix/internal/toolcatalog"
 )
 
 var registerCollectFilesTestSeq atomic.Int64

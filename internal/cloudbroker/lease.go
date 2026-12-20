@@ -9,7 +9,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"rtresearch/internal/domain"
+	"pwnix/internal/domain"
 )
 
 const (

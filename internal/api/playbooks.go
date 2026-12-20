@@ -9,12 +9,12 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
-	"rtresearch/internal/domain"
-	"rtresearch/internal/engine"
-	"rtresearch/internal/inteltools"
-	"rtresearch/internal/playbooks"
-	"rtresearch/internal/policy"
-	"rtresearch/internal/store"
+	"pwnix/internal/domain"
+	"pwnix/internal/engine"
+	"pwnix/internal/inteltools"
+	"pwnix/internal/playbooks"
+	"pwnix/internal/policy"
+	"pwnix/internal/store"
 )
 
 const (

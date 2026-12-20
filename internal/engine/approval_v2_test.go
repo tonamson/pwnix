@@ -10,12 +10,12 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"rtresearch/internal/agents"
-	"rtresearch/internal/approval"
-	"rtresearch/internal/domain"
-	"rtresearch/internal/gateway"
-	"rtresearch/internal/providers"
-	"rtresearch/internal/toolexec"
+	"pwnix/internal/agents"
+	"pwnix/internal/approval"
+	"pwnix/internal/domain"
+	"pwnix/internal/gateway"
+	"pwnix/internal/providers"
+	"pwnix/internal/toolexec"
 )
 
 func TestApprovalDoesNotBlockIndependentNode(t *testing.T) {

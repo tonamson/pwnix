@@ -8,7 +8,7 @@ import (
 	"strconv"
 	"strings"
 
-	"rtresearch/internal/domain"
+	"pwnix/internal/domain"
 )
 
 // Target is a normalized HTTP(S) target used for scope checks.

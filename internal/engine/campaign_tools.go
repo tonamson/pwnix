@@ -13,11 +13,11 @@ import (
 
 	"github.com/google/uuid"
 
-	"rtresearch/internal/agents"
-	"rtresearch/internal/campaign"
-	"rtresearch/internal/domain"
-	"rtresearch/internal/policy"
-	"rtresearch/internal/store"
+	"pwnix/internal/agents"
+	"pwnix/internal/campaign"
+	"pwnix/internal/domain"
+	"pwnix/internal/policy"
+	"pwnix/internal/store"
 )
 
 // Campaign orchestration tool/gate limits (V3 Task 8).

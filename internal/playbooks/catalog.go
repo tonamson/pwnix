@@ -9,7 +9,7 @@ import (
 )
 
 // CatalogSource is the provenance source recorded for embedded catalog rows.
-const CatalogSource = "rt-research-embedded"
+const CatalogSource = "pwnix-embedded"
 
 //go:embed catalog/*.json
 var catalogFS embed.FS

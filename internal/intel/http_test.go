@@ -578,7 +578,7 @@ func TestRequestHeaderInjectionRejected(t *testing.T) {
 
 	var out map[string]any
 	badUA := localTestClient()
-	badUA.UserAgent = "rt-research\r\nX-Injected: 1"
+	badUA.UserAgent = "pwnix\r\nX-Injected: 1"
 	err := badUA.GetJSON(context.Background(), srv.URL, []string{"127.0.0.1"}, &out)
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "User-Agent")

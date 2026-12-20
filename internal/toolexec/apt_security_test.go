@@ -20,11 +20,11 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"rtresearch/internal/approvalhash"
-	"rtresearch/internal/domain"
-	"rtresearch/internal/sandbox"
-	"rtresearch/internal/store"
-	"rtresearch/internal/toolcatalog"
+	"pwnix/internal/approvalhash"
+	"pwnix/internal/domain"
+	"pwnix/internal/sandbox"
+	"pwnix/internal/store"
+	"pwnix/internal/toolcatalog"
 )
 
 func aptSecurityManifests(t *testing.T) []toolcatalog.Manifest {

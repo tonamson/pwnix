@@ -14,8 +14,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"rtresearch/internal/domain"
-	"rtresearch/internal/policy"
+	"pwnix/internal/domain"
+	"pwnix/internal/policy"
 )
 
 var aptPresentManifests = []string{

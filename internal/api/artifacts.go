@@ -9,8 +9,8 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
-	"rtresearch/internal/domain"
-	"rtresearch/internal/store"
+	"pwnix/internal/domain"
+	"pwnix/internal/store"
 )
 
 // maxArtifactContentBytes caps the bytes served by the artifact content

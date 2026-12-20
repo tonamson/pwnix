@@ -28,9 +28,9 @@ import (
 	"time"
 	"unicode"
 
-	"rtresearch/internal/dind"
-	"rtresearch/internal/rtguard"
-	"rtresearch/internal/store"
+	"pwnix/internal/dind"
+	"pwnix/internal/rtguard"
+	"pwnix/internal/store"
 )
 
 const (

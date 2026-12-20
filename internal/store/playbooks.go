@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"rtresearch/internal/domain"
+	"pwnix/internal/domain"
 )
 
 // Playbook catalog and playbook-run persistence (V2 U2 Task 10). Defaults are

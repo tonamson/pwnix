@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"rtresearch/internal/domain"
+	"pwnix/internal/domain"
 )
 
 // Cleanup action persistence (V2 U1 Task 10). Missing rows map to

@@ -6,9 +6,9 @@ import (
 	"fmt"
 	"strings"
 
-	"rtresearch/internal/domain"
-	"rtresearch/internal/policy"
-	"rtresearch/internal/toolcatalog"
+	"pwnix/internal/domain"
+	"pwnix/internal/policy"
+	"pwnix/internal/toolcatalog"
 )
 
 // ErrCapReached reports that the V2 blast-radius cap precheck rejected a tool

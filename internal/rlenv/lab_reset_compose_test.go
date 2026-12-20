@@ -10,7 +10,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"rtresearch/internal/rlenv"
+	"pwnix/internal/rlenv"
 )
 
 func TestComposeResetterBuildCommandsForLabProfiles(t *testing.T) {

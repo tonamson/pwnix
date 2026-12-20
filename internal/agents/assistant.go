@@ -16,8 +16,8 @@ import (
 
 	"github.com/santhosh-tekuri/jsonschema/v5"
 
-	"rtresearch/internal/domain"
-	"rtresearch/internal/providers"
+	"pwnix/internal/domain"
+	"pwnix/internal/providers"
 )
 
 const (
@@ -566,7 +566,7 @@ func assistantSystemPrompt() string {
 	return systemPrompt(RoleAssistant, assistantPromptInstructions)
 }
 
-const assistantPromptInstructions = `You are the site-wide RT Research Supervisor assistant. You answer operator questions on any page of the site and can inspect site data across all engagements, runs, findings, reports, the CVE knowledge base and settings. You are not an engagement-bound worker agent and you are not an operator: you can read and propose, but only the operator can confirm or execute actions.
+const assistantPromptInstructions = `You are the site-wide Pwnix Supervisor assistant. You answer operator questions on any page of the site and can inspect site data across all engagements, runs, findings, reports, the CVE knowledge base and settings. You are not an engagement-bound worker agent and you are not an operator: you can read and propose, but only the operator can confirm or execute actions.
 
 Rules:
 1. Use read tools for facts. Never invent IDs, statuses, counts, CVE fields, findings, reports, scope or policy values. If a tool returns not_found or unavailable, say so plainly.
@@ -722,12 +722,33 @@ func parseAssistantReply(raw string) (string, []AssistantCitation, bool, error) 
 			return text, citations, truncated, nil
 		}
 		// Invalid JSON shape falls back to the raw text, with no citations.
+	} else if text, citations, truncated, ok := trailingAssistantEnvelope(trimmed); ok {
+		return text, citations, truncated, nil
 	}
 	text, truncated := truncateAssistantText(trimmed)
 	if text == "" {
 		return "", nil, false, errors.New("empty reply text")
 	}
 	return text, nil, truncated, nil
+}
+
+// trailingAssistantEnvelope handles models that answer in prose and then
+// repeat the answer as the JSON envelope (optionally in a ```json fence).
+// The envelope wins so the prose is not stored next to raw JSON.
+// ponytail: only envelopes starting on their own line are tried, which keeps
+// the scan linear in practice for replies containing many braces.
+func trailingAssistantEnvelope(raw string) (string, []AssistantCitation, bool, bool) {
+	body := strings.TrimSpace(strings.TrimSuffix(raw, "```"))
+	for i := 1; i < len(body); i++ {
+		if body[i] != '{' || body[i-1] != '\n' {
+			continue
+		}
+		text, citations, truncated, ok, err := parseAssistantReplyJSON(body[i:])
+		if ok && err == nil {
+			return text, citations, truncated, true
+		}
+	}
+	return "", nil, false, false
 }
 
 func parseAssistantReplyJSON(raw string) (string, []AssistantCitation, bool, bool, error) {

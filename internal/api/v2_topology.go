@@ -10,8 +10,8 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 
-	"rtresearch/internal/domain"
-	"rtresearch/internal/store"
+	"pwnix/internal/domain"
+	"pwnix/internal/store"
 )
 
 type assetCreateRequest struct {

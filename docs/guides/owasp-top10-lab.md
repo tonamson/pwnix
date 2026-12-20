@@ -1,7 +1,7 @@
 # OWASP Top 10 Validation Lab + AI-Queryable Chain Map
 
 Hướng dẫn vận hành **validation lab** OWASP Top 10 2021 (compose profile
-`lab-owasp10`) để kiểm chứng các luồng production của RT Research và thu thập
+`lab-owasp10`) để kiểm chứng các luồng production của Pwnix và thu thập
 dữ liệu huấn luyện model riêng tư (private training capture).
 
 > **Phạm vi / Scope:** Đây là **validation lab only**, hoàn toàn tách biệt với
@@ -176,7 +176,7 @@ Ghi chú trạng thái tool tại baseline `1458ace` (2026-12-18):
   `tech_to_cve`, `cve_search`, `cve_fresh`, `cve_enrich`, `advisory_search`,
   `web_search`, `web_fetch`, `kb_search`, `kb_get`, `kb_poc_get`,
   `kb_tech_lookup`, `kb_recent`, `kb_related`.
-- **PLANNED M8 recon pack** (`docs/superpowers/plans/2026-12-18-rt-research-m8-recon-readiness.md`):
+- **PLANNED M8 recon pack** (`docs/superpowers/plans/2026-12-18-pwnix-m8-recon-readiness.md`):
   `subfinder`, `dnsx`, `httpx`, `katana`, `gau`, `ffuf`, `nuclei`, `sqlmap`,
   `dns_axfr`, `pcap_analyze` (capability-gated), internal `osint_lookup`.
   Chưa có trong `/api/v1/tools` tại baseline — **không claim là existing**.
@@ -213,7 +213,7 @@ Ghi chú trạng thái tool tại baseline `1458ace` (2026-12-18):
   `graph.mmd`, `manifest.json`, `poc/`, `evidence/`) là **EXISTING**.
 - Báo cáo 4 profile (bug bounty/client red team/APT/writeup), HTML/JSON export
   và **ATT&CK Navigator layer** (`report.BuildAttackNavigatorLayer`) là
-  **PLANNED U4** (`docs/superpowers/plans/2026-12-17-rt-research-v2-u4-universal-report-poc-engine.md`).
+  **PLANNED U4** (`docs/superpowers/plans/2026-12-17-pwnix-v2-u4-universal-report-poc-engine.md`).
   M9 ATT&CK coverage measurement cũng **PLANNED** (M9 plan/spec chưa có
   trong tree baseline `1458ace`; kiểm tra commit thực tế trước khi dùng và
   không claim route/coverage đã tồn tại).
@@ -329,8 +329,8 @@ mã hóa at-rest để train model cybersecurity chuyên biệt từ teacher
 
 ### Trạng thái thành phần (U7)
 
-Plan: `docs/superpowers/plans/2026-12-17-rt-research-v2-u7-trajectory-knowledge-distillation.md`,
-spec: `docs/superpowers/specs/2026-12-17-rt-research-training-knowledge-addendum.md`.
+Plan: `docs/superpowers/plans/2026-12-17-pwnix-v2-u7-trajectory-knowledge-distillation.md`,
+spec: `docs/superpowers/specs/2026-12-17-pwnix-training-knowledge-addendum.md`.
 
 | Thành phần | Trạng thái baseline | Chi tiết |
 |---|---|---|
@@ -512,7 +512,7 @@ export RT_OWASP_WRONGSECRETS_HOST_PORT=13102
   `RT_LAB_SUBNET`, `RT_LAB_IP`, `RT_LAB_PORT`, `RT_LAB_HOST_PORT` cho Juice
   Shop (nếu override IP lab-net, set cả 3 biến `RT_OWASP_*_IP` khi dùng
   `owasp-lab.sh`/`compose --profile lab-owasp10`).
-- Khi chạy isolated test trên máy đã có stack `rt-research` khác, dùng
+- Khi chạy isolated test trên máy đã có stack `pwnix` khác, dùng
   project name riêng (ví dụ `COMPOSE_PROJECT_NAME=rt-research-owasp-lab-test`)
   kèm toàn bộ override subnet/IP/port ở trên để không đụng network/port của
   stack đang chạy.
@@ -537,12 +537,12 @@ export RT_OWASP_WRONGSECRETS_HOST_PORT=13102
 
 ```bash
 ./scripts/owasp-lab.sh down
-docker ps -a --format '{{.Names}}' | grep -E '^rt-research-(lab|lab-webgoat|lab-wrongsecrets)' || echo 'no lab containers'
+docker ps -a --format '{{.Names}}' | grep -E '^pwnix-(lab|lab-webgoat|lab-wrongsecrets)' || echo 'no lab containers'
 # Kiểm tra không còn container lab của project test (nếu dùng project name riêng)
 docker ps -a --format '{{.Names}}' | grep 'owasp-lab' || true
 # Nếu dùng project name riêng cho test cô lập (không có dind attach), sau khi
 # down có thể xóa network còn sót của project test đó:
-docker network rm rt-research-owasp-lab-test_lab-net
+docker network rm pwnix-owasp-lab-test_lab-net
 # Kiểm tra: docker network ls | grep owasp-lab-test
 ```
 
@@ -551,10 +551,10 @@ docker network rm rt-research-owasp-lab-test_lab-net
   `owasp-lab.sh down` chỉ stop/rm 3 container lab; 3 service không khai báo
   volume riêng nên không có lab volume cần xóa. Network `<project>_lab-net`
   không bị `down` xóa (vì không chạy global compose down). Với project chính
-  `rt-research`, `lab-net` dùng chung với `dind` — **không** xóa thủ công
-  `rt-research_lab-net` khi `dind`/`rtd`/`rtw` còn chạy. Chỉ xóa
+  `pwnix`, `lab-net` dùng chung với `dind` — **không** xóa thủ công
+  `pwnix_lab-net` khi `dind`/`rtd`/`rtw` còn chạy. Chỉ xóa
   `<project>_lab-net` thủ công (ví dụ
-  `docker network rm rt-research-owasp-lab-test_lab-net`) khi đó là project
+  `docker network rm pwnix-owasp-lab-test_lab-net`) khi đó là project
   test cô lập không còn container `dind` nào attach.
 - Nếu cần giải phóng disk sau khi test xong, xóa **chỉ** image test đã pull
   (không đụng image/volume của stack khác). Ví dụ với các digest đã pin:

@@ -6,11 +6,11 @@ import (
 	"errors"
 	"fmt"
 
-	"rtresearch/internal/datatools"
-	"rtresearch/internal/domain"
-	"rtresearch/internal/intel"
-	"rtresearch/internal/policy"
-	"rtresearch/internal/toolcatalog"
+	"pwnix/internal/datatools"
+	"pwnix/internal/domain"
+	"pwnix/internal/intel"
+	"pwnix/internal/policy"
+	"pwnix/internal/toolcatalog"
 )
 
 // payload_lookup metadata: curated-data pack, kb class, low risk, local

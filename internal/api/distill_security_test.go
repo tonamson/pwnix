@@ -14,15 +14,15 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"rtresearch/internal/agents"
-	"rtresearch/internal/distill"
-	"rtresearch/internal/domain"
-	"rtresearch/internal/gateway"
-	"rtresearch/internal/kb"
-	"rtresearch/internal/secrets"
-	"rtresearch/internal/store"
-	"rtresearch/internal/trajectory"
-	"rtresearch/internal/vault"
+	"pwnix/internal/agents"
+	"pwnix/internal/distill"
+	"pwnix/internal/domain"
+	"pwnix/internal/gateway"
+	"pwnix/internal/kb"
+	"pwnix/internal/secrets"
+	"pwnix/internal/store"
+	"pwnix/internal/trajectory"
+	"pwnix/internal/vault"
 )
 
 func distillSecurityRawRequest(t *testing.T, method, url, token string, body []byte, cookie *http.Cookie) (*http.Response, []byte) {

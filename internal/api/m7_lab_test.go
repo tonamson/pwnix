@@ -15,10 +15,10 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"rtresearch/internal/domain"
-	"rtresearch/internal/labservice"
-	"rtresearch/internal/phase3"
-	"rtresearch/internal/store"
+	"pwnix/internal/domain"
+	"pwnix/internal/labservice"
+	"pwnix/internal/phase3"
+	"pwnix/internal/store"
 )
 
 var m7LabTestNow = time.Date(2026, 12, 19, 4, 5, 6, 0, time.UTC)

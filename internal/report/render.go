@@ -123,7 +123,7 @@ type labels struct {
 func labelsFor(lang string) labels {
 	if lang == "vi" {
 		return labels{
-			reportTitle:       "Báo cáo RT Research",
+			reportTitle:       "Báo cáo Pwnix",
 			runID:             "Mã run",
 			engagementID:      "Mã engagement",
 			status:            "Trạng thái",
@@ -237,7 +237,7 @@ func labelsFor(lang string) labels {
 		}
 	}
 	return labels{
-		reportTitle:       "RT Research Report",
+		reportTitle:       "Pwnix Report",
 		runID:             "Run ID",
 		engagementID:      "Engagement ID",
 		status:            "Status",

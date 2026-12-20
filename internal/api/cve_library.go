@@ -12,10 +12,10 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
-	"rtresearch/internal/distill"
-	"rtresearch/internal/domain"
-	"rtresearch/internal/kb"
-	"rtresearch/internal/store"
+	"pwnix/internal/distill"
+	"pwnix/internal/domain"
+	"pwnix/internal/kb"
+	"pwnix/internal/store"
 )
 
 const (

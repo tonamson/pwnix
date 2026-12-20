@@ -18,7 +18,7 @@ import (
 	"fmt"
 	"time"
 
-	"rtresearch/internal/domain"
+	"pwnix/internal/domain"
 )
 
 // WorkloadKind identifies what a workload is used for.

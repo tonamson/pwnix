@@ -11,9 +11,9 @@ import (
 
 	"github.com/google/uuid"
 
-	"rtresearch/internal/agents"
-	"rtresearch/internal/domain"
-	"rtresearch/internal/store"
+	"pwnix/internal/agents"
+	"pwnix/internal/domain"
+	"pwnix/internal/store"
 )
 
 // ErrEngagementNotAuthorized is returned by StartRun when the engagement

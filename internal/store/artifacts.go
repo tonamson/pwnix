@@ -6,7 +6,7 @@ import (
 	"errors"
 	"strings"
 
-	"rtresearch/internal/domain"
+	"pwnix/internal/domain"
 )
 
 const artifactCols = `id, run_id, path, media_type, size, sha256, provenance, trust, created_at`

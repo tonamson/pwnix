@@ -14,11 +14,11 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"rtresearch/internal/curator"
-	"rtresearch/internal/domain"
-	"rtresearch/internal/kb"
-	"rtresearch/internal/secrets"
-	"rtresearch/internal/store"
+	"pwnix/internal/curator"
+	"pwnix/internal/domain"
+	"pwnix/internal/kb"
+	"pwnix/internal/secrets"
+	"pwnix/internal/store"
 )
 
 type fakeKBRefreshEnqueuer struct {

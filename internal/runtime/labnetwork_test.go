@@ -12,7 +12,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"rtresearch/internal/runtime"
+	"pwnix/internal/runtime"
 )
 
 func TestDindRuntimeEnsureLabNetworkCreatesAndVerifiesInternalNetwork(t *testing.T) {

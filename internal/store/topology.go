@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"time"
 
-	"rtresearch/internal/domain"
+	"pwnix/internal/domain"
 )
 
 // Topology persistence (V2 U1). The store normalizes empty JSON columns and

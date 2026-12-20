@@ -10,7 +10,7 @@ import (
 	"strconv"
 	"strings"
 
-	"rtresearch/internal/toolcatalog"
+	"pwnix/internal/toolcatalog"
 )
 
 const (

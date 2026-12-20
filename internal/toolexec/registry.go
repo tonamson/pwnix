@@ -9,8 +9,8 @@ import (
 	"strings"
 	"sync"
 
-	"rtresearch/internal/intel"
-	"rtresearch/internal/sandbox"
+	"pwnix/internal/intel"
+	"pwnix/internal/sandbox"
 )
 
 const (

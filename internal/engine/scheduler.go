@@ -13,10 +13,10 @@ import (
 
 	"github.com/google/uuid"
 
-	"rtresearch/internal/agents"
-	"rtresearch/internal/domain"
-	"rtresearch/internal/report"
-	"rtresearch/internal/store"
+	"pwnix/internal/agents"
+	"pwnix/internal/domain"
+	"pwnix/internal/report"
+	"pwnix/internal/store"
 )
 
 const replanTimeLayout = "2006-01-02T15:04:05.000000000Z"

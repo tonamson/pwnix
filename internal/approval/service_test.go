@@ -13,12 +13,12 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
-	"rtresearch/internal/approval"
-	"rtresearch/internal/approvalhash"
-	"rtresearch/internal/domain"
-	"rtresearch/internal/policy"
-	"rtresearch/internal/store"
-	"rtresearch/internal/toolcatalog"
+	"pwnix/internal/approval"
+	"pwnix/internal/approvalhash"
+	"pwnix/internal/domain"
+	"pwnix/internal/policy"
+	"pwnix/internal/store"
+	"pwnix/internal/toolcatalog"
 )
 
 var approvalTestNow = time.Date(2026, 12, 19, 10, 0, 0, 0, time.UTC)

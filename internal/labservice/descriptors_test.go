@@ -8,9 +8,9 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"rtresearch/internal/domain"
-	"rtresearch/internal/labrunner"
-	"rtresearch/internal/phase3"
+	"pwnix/internal/domain"
+	"pwnix/internal/labrunner"
+	"pwnix/internal/phase3"
 )
 
 func TestPhase3DescriptorsStrictInventory(t *testing.T) {

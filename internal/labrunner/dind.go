@@ -12,8 +12,8 @@ import (
 	"strings"
 	"time"
 
-	"rtresearch/internal/dind"
-	"rtresearch/internal/sandbox"
+	"pwnix/internal/dind"
+	"pwnix/internal/sandbox"
 )
 
 const (

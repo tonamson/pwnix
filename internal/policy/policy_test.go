@@ -6,8 +6,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"rtresearch/internal/domain"
-	"rtresearch/internal/policy"
+	"pwnix/internal/domain"
+	"pwnix/internal/policy"
 )
 
 var testNow = time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)

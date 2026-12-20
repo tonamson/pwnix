@@ -13,8 +13,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"rtresearch/internal/ratelimit"
-	"rtresearch/internal/rtguard"
+	"pwnix/internal/ratelimit"
+	"pwnix/internal/rtguard"
 )
 
 type adminClientRequest struct {

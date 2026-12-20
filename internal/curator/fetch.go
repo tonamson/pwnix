@@ -9,9 +9,9 @@ import (
 	"strings"
 	"time"
 
-	"rtresearch/internal/artifacts"
-	"rtresearch/internal/domain"
-	"rtresearch/internal/intel"
+	"pwnix/internal/artifacts"
+	"pwnix/internal/domain"
+	"pwnix/internal/intel"
 )
 
 // fetchedSource is a successfully fetched, text-extracted, untrusted source

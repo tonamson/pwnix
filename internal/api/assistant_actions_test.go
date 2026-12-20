@@ -18,17 +18,17 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
-	"rtresearch/internal/approval"
-	"rtresearch/internal/artifacts"
-	"rtresearch/internal/domain"
-	"rtresearch/internal/engine"
-	"rtresearch/internal/playbooks"
-	"rtresearch/internal/policy"
-	"rtresearch/internal/queue"
-	"rtresearch/internal/secrets"
-	"rtresearch/internal/store"
-	"rtresearch/internal/vault"
-	"rtresearch/internal/verify"
+	"pwnix/internal/approval"
+	"pwnix/internal/artifacts"
+	"pwnix/internal/domain"
+	"pwnix/internal/engine"
+	"pwnix/internal/playbooks"
+	"pwnix/internal/policy"
+	"pwnix/internal/queue"
+	"pwnix/internal/secrets"
+	"pwnix/internal/store"
+	"pwnix/internal/vault"
+	"pwnix/internal/verify"
 )
 
 func assistantTestThread(t *testing.T, st *store.Store) string {

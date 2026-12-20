@@ -11,8 +11,8 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"rtresearch/internal/domain"
-	"rtresearch/internal/providers"
+	"pwnix/internal/domain"
+	"pwnix/internal/providers"
 )
 
 // Internal Supervisor orchestration tool names. These are validated in code

@@ -17,13 +17,13 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"rtresearch/internal/api"
-	"rtresearch/internal/config"
-	"rtresearch/internal/domain"
-	"rtresearch/internal/engine"
-	"rtresearch/internal/queue"
-	"rtresearch/internal/secrets"
-	"rtresearch/internal/store"
+	"pwnix/internal/api"
+	"pwnix/internal/config"
+	"pwnix/internal/domain"
+	"pwnix/internal/engine"
+	"pwnix/internal/queue"
+	"pwnix/internal/secrets"
+	"pwnix/internal/store"
 )
 
 func buildTestAPIDeps(t *testing.T, cfg config.Config, st *store.Store, sealer *secrets.Sealer, token string) api.Deps {

@@ -11,9 +11,9 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
-	"rtresearch/internal/domain"
-	"rtresearch/internal/store"
-	"rtresearch/internal/vault"
+	"pwnix/internal/domain"
+	"pwnix/internal/store"
+	"pwnix/internal/vault"
 )
 
 func artifactRowCount(t *testing.T, st *store.Store) int {

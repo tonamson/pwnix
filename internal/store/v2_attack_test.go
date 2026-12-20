@@ -8,7 +8,7 @@ import (
 	"github.com/pressly/goose/v3"
 	"github.com/stretchr/testify/require"
 
-	"rtresearch/internal/domain"
+	"pwnix/internal/domain"
 )
 
 // V2 U1 Task 10: attack timeline, persistence, cleanup, case links and

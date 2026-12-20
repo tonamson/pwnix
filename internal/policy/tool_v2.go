@@ -5,7 +5,7 @@ import (
 	"strings"
 	"time"
 
-	"rtresearch/internal/domain"
+	"pwnix/internal/domain"
 )
 
 // ToolV2Context is the tool-level input to the V2 policy adapter. It carries

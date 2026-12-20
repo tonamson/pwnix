@@ -9,9 +9,9 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
-	"rtresearch/internal/approval"
-	"rtresearch/internal/domain"
-	"rtresearch/internal/store"
+	"pwnix/internal/approval"
+	"pwnix/internal/domain"
+	"pwnix/internal/store"
 )
 
 type approvalResponse struct {

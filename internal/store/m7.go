@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"rtresearch/internal/domain"
+	"pwnix/internal/domain"
 )
 
 var (

@@ -6,7 +6,7 @@ import (
 	"errors"
 	"time"
 
-	"rtresearch/internal/domain"
+	"pwnix/internal/domain"
 )
 
 const toolInvocationCols = `id, run_id, node_id, tool_name, args_json, normalized_argv_json, status, container_id, exit_code, stdout_artifact_id, stderr_artifact_id, duration_ms, scope_check_json, risk, approval_id, rate_limit_snapshot_json, created_at, updated_at`

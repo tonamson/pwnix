@@ -11,12 +11,12 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"rtresearch/internal/agents"
-	"rtresearch/internal/domain"
-	"rtresearch/internal/gateway"
-	"rtresearch/internal/providers"
-	"rtresearch/internal/store"
-	"rtresearch/internal/toolexec"
+	"pwnix/internal/agents"
+	"pwnix/internal/domain"
+	"pwnix/internal/gateway"
+	"pwnix/internal/providers"
+	"pwnix/internal/store"
+	"pwnix/internal/toolexec"
 )
 
 func waitUntil(t *testing.T, what string, cond func() bool) {

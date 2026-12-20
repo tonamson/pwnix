@@ -191,7 +191,7 @@ func runMain(args []string, getenv func(string) string, stderr, stdout io.Writer
 	timeoutFlag := fs.String("timeout", "", "poll timeout override in seconds or Go duration (e.g. 1800 or 30m)")
 	keepFlag := fs.Bool("keep-rate-rule", false, "keep the temporary rate limit rule after the run")
 	fs.Usage = func() {
-		fmt.Fprintf(stderr, "Usage: rtval [flags]\n\nDrives an OWASP lab + local LLM validation run against the RT Research API.\nConfiguration is read from RT_* environment variables; secrets are never printed.\n\nFlags:\n")
+		fmt.Fprintf(stderr, "Usage: rtval [flags]\n\nDrives an OWASP lab + local LLM validation run against the Pwnix API.\nConfiguration is read from RT_* environment variables; secrets are never printed.\n\nFlags:\n")
 		fs.PrintDefaults()
 	}
 	if err := fs.Parse(args); err != nil {

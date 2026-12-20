@@ -7,10 +7,10 @@ import (
 	"fmt"
 	"strings"
 
-	"rtresearch/internal/agents"
-	"rtresearch/internal/domain"
-	"rtresearch/internal/providers"
-	"rtresearch/internal/store"
+	"pwnix/internal/agents"
+	"pwnix/internal/domain"
+	"pwnix/internal/providers"
+	"pwnix/internal/store"
 )
 
 // ValidateSettings applies the documented settings ranges and provider/model

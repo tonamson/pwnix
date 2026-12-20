@@ -21,9 +21,9 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"rtresearch/internal/l3policy"
-	"rtresearch/internal/rtnet"
-	"rtresearch/internal/store"
+	"pwnix/internal/l3policy"
+	"pwnix/internal/rtnet"
+	"pwnix/internal/store"
 )
 
 func contractSnapshot() rtnet.PolicySnapshot {

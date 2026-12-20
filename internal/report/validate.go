@@ -11,8 +11,8 @@ import (
 	"strings"
 	"unicode"
 
-	"rtresearch/internal/domain"
-	"rtresearch/internal/store"
+	"pwnix/internal/domain"
+	"pwnix/internal/store"
 )
 
 // LedgerRunRef is the stored ground truth for one run included in an

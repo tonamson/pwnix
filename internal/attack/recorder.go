@@ -18,10 +18,10 @@ import (
 
 	"github.com/google/uuid"
 
-	"rtresearch/internal/domain"
-	"rtresearch/internal/inteltools"
-	"rtresearch/internal/playbooks"
-	"rtresearch/internal/store"
+	"pwnix/internal/domain"
+	"pwnix/internal/inteltools"
+	"pwnix/internal/playbooks"
+	"pwnix/internal/store"
 )
 
 // Valid outcome values recorded on an ATT&CK step.

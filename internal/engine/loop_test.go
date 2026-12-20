@@ -11,11 +11,11 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"rtresearch/internal/agents"
-	"rtresearch/internal/domain"
-	"rtresearch/internal/gateway"
-	"rtresearch/internal/providers"
-	"rtresearch/internal/queue"
+	"pwnix/internal/agents"
+	"pwnix/internal/domain"
+	"pwnix/internal/gateway"
+	"pwnix/internal/providers"
+	"pwnix/internal/queue"
 )
 
 func discardLogger() *slog.Logger {

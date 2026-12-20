@@ -12,14 +12,14 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"rtresearch/internal/agents"
-	"rtresearch/internal/campaign"
-	"rtresearch/internal/domain"
-	"rtresearch/internal/oast"
-	"rtresearch/internal/oasttools"
-	"rtresearch/internal/policy"
-	"rtresearch/internal/store"
-	"rtresearch/internal/vault"
+	"pwnix/internal/agents"
+	"pwnix/internal/campaign"
+	"pwnix/internal/domain"
+	"pwnix/internal/oast"
+	"pwnix/internal/oasttools"
+	"pwnix/internal/policy"
+	"pwnix/internal/store"
+	"pwnix/internal/vault"
 )
 
 func TestEmitCampaignTriggerValidatesRedactsAndDedupes(t *testing.T) {

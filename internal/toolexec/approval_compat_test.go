@@ -5,8 +5,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"rtresearch/internal/approval"
-	"rtresearch/internal/domain"
+	"pwnix/internal/approval"
+	"pwnix/internal/domain"
 )
 
 func TestExecutorStoredApprovalHashConsumesWithSharedService(t *testing.T) {

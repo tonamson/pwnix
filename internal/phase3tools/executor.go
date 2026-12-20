@@ -14,17 +14,17 @@ import (
 	"strings"
 	"time"
 
-	"rtresearch/internal/approvalhash"
-	"rtresearch/internal/artifacts"
-	"rtresearch/internal/domain"
-	"rtresearch/internal/engine"
-	"rtresearch/internal/intel"
-	"rtresearch/internal/labservice"
-	"rtresearch/internal/phase3"
-	"rtresearch/internal/policy"
-	"rtresearch/internal/scope"
-	"rtresearch/internal/store"
-	"rtresearch/internal/toolcatalog"
+	"pwnix/internal/approvalhash"
+	"pwnix/internal/artifacts"
+	"pwnix/internal/domain"
+	"pwnix/internal/engine"
+	"pwnix/internal/intel"
+	"pwnix/internal/labservice"
+	"pwnix/internal/phase3"
+	"pwnix/internal/policy"
+	"pwnix/internal/scope"
+	"pwnix/internal/store"
+	"pwnix/internal/toolcatalog"
 )
 
 // Tool names registered in the M6 shared internal-tool registry.

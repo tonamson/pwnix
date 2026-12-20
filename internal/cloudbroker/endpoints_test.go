@@ -9,8 +9,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"rtresearch/internal/domain"
-	"rtresearch/internal/store"
+	"pwnix/internal/domain"
+	"pwnix/internal/store"
 )
 
 func upsertCloudSettings(t *testing.T, st *store.Store, allowlist string, labCloud, insecure bool) {

@@ -9,13 +9,13 @@ import (
 
 	"github.com/google/uuid"
 
-	"rtresearch/internal/agents"
-	"rtresearch/internal/attack"
-	"rtresearch/internal/domain"
-	"rtresearch/internal/playbooks"
-	"rtresearch/internal/providers"
-	"rtresearch/internal/store"
-	"rtresearch/internal/toolcatalog"
+	"pwnix/internal/agents"
+	"pwnix/internal/attack"
+	"pwnix/internal/domain"
+	"pwnix/internal/playbooks"
+	"pwnix/internal/providers"
+	"pwnix/internal/store"
+	"pwnix/internal/toolcatalog"
 )
 
 // compiledPlanApply carries the deterministic compiled-plan wiring into

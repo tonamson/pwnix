@@ -11,8 +11,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"rtresearch/internal/phase3"
-	"rtresearch/internal/toolcatalog"
+	"pwnix/internal/phase3"
+	"pwnix/internal/toolcatalog"
 )
 
 func labAssertPinnedFrom(t *testing.T, instructions, baseRef string) {

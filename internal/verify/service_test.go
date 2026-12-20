@@ -12,9 +12,9 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
-	"rtresearch/internal/domain"
-	"rtresearch/internal/store"
-	"rtresearch/internal/verify"
+	"pwnix/internal/domain"
+	"pwnix/internal/store"
+	"pwnix/internal/verify"
 )
 
 func newVerifyStore(t *testing.T) *store.Store {

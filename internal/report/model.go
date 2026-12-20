@@ -9,7 +9,7 @@ import (
 	"fmt"
 	"time"
 
-	"rtresearch/internal/domain"
+	"pwnix/internal/domain"
 )
 
 // ModelVersion is the schema version of the structured report model.

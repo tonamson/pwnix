@@ -7,7 +7,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"rtresearch/internal/gateway"
+	"pwnix/internal/gateway"
 )
 
 func TestValidWorkerRoleIncludesSpecialistRoles(t *testing.T) {

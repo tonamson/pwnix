@@ -12,10 +12,10 @@ import (
 
 	"github.com/google/uuid"
 
-	"rtresearch/internal/agents"
-	"rtresearch/internal/domain"
-	"rtresearch/internal/playbooks"
-	"rtresearch/internal/store"
+	"pwnix/internal/agents"
+	"pwnix/internal/domain"
+	"pwnix/internal/playbooks"
+	"pwnix/internal/store"
 )
 
 // Action proposal tools. They validate enough to reject obviously invalid

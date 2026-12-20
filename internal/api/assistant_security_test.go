@@ -13,9 +13,9 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
-	"rtresearch/internal/domain"
-	"rtresearch/internal/playbooks"
-	"rtresearch/internal/store"
+	"pwnix/internal/domain"
+	"pwnix/internal/playbooks"
+	"pwnix/internal/store"
 )
 
 // Task 9 API security tests. They exercise the only mutation path (operator

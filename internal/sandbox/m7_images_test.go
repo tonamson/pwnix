@@ -19,8 +19,8 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.yaml.in/yaml/v3"
 
-	"rtresearch/internal/dind"
-	"rtresearch/internal/phase3"
+	"pwnix/internal/dind"
+	"pwnix/internal/phase3"
 )
 
 func m7RepoFile(t *testing.T, rel string) []byte {

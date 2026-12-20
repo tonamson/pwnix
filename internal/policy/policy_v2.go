@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"rtresearch/internal/domain"
+	"pwnix/internal/domain"
 )
 
 // V2 campaign decisions. DecisionDeny is shared with the legacy DecisionKind

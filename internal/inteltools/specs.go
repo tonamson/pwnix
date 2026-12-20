@@ -22,10 +22,10 @@ import (
 
 	"github.com/santhosh-tekuri/jsonschema/v5"
 
-	"rtresearch/internal/domain"
-	"rtresearch/internal/intel"
-	"rtresearch/internal/policy"
-	"rtresearch/internal/providers"
+	"pwnix/internal/domain"
+	"pwnix/internal/intel"
+	"pwnix/internal/policy"
+	"pwnix/internal/providers"
 )
 
 const (

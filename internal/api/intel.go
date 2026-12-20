@@ -17,10 +17,10 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 
-	"rtresearch/internal/domain"
-	"rtresearch/internal/engine"
-	"rtresearch/internal/intel"
-	"rtresearch/internal/store"
+	"pwnix/internal/domain"
+	"pwnix/internal/engine"
+	"pwnix/internal/intel"
+	"pwnix/internal/store"
 )
 
 // IntelConnectivityTester tests a configured intel/search provider without

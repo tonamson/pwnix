@@ -21,10 +21,10 @@ import (
 
 	"github.com/google/uuid"
 
-	"rtresearch/internal/domain"
-	"rtresearch/internal/store"
-	"rtresearch/internal/trajectory"
-	"rtresearch/internal/vault"
+	"pwnix/internal/domain"
+	"pwnix/internal/store"
+	"pwnix/internal/trajectory"
+	"pwnix/internal/vault"
 )
 
 const (

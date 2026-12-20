@@ -8,14 +8,14 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"rtresearch/internal/approvalhash"
-	"rtresearch/internal/cloudbroker"
-	"rtresearch/internal/cloudtools"
-	"rtresearch/internal/domain"
-	"rtresearch/internal/policy"
-	"rtresearch/internal/rtguard"
-	"rtresearch/internal/sandbox"
-	"rtresearch/internal/toolcatalog"
+	"pwnix/internal/approvalhash"
+	"pwnix/internal/cloudbroker"
+	"pwnix/internal/cloudtools"
+	"pwnix/internal/domain"
+	"pwnix/internal/policy"
+	"pwnix/internal/rtguard"
+	"pwnix/internal/sandbox"
+	"pwnix/internal/toolcatalog"
 )
 
 func m7CloudArgsMap(t *testing.T, raw json.RawMessage) map[string]any {

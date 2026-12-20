@@ -14,9 +14,9 @@ import (
 
 	"github.com/google/uuid"
 
-	"rtresearch/internal/domain"
-	"rtresearch/internal/secrets"
-	"rtresearch/internal/store"
+	"pwnix/internal/domain"
+	"pwnix/internal/secrets"
+	"pwnix/internal/store"
 )
 
 // Broker sentinel errors. Callers and tests match them with errors.Is; error

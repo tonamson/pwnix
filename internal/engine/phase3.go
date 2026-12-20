@@ -8,9 +8,9 @@ import (
 	"strings"
 	"time"
 
-	"rtresearch/internal/domain"
-	"rtresearch/internal/inteltools"
-	"rtresearch/internal/labservice"
+	"pwnix/internal/domain"
+	"pwnix/internal/inteltools"
+	"pwnix/internal/labservice"
 )
 
 // LabServiceStartToolName is the registered internal tool that owns

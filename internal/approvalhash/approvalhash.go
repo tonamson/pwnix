@@ -12,9 +12,9 @@ import (
 	"fmt"
 	"io"
 
-	"rtresearch/internal/domain"
-	"rtresearch/internal/policy"
-	"rtresearch/internal/toolcatalog"
+	"pwnix/internal/domain"
+	"pwnix/internal/policy"
+	"pwnix/internal/toolcatalog"
 )
 
 // DomainSeparator is the shared policy canonical approval hash domain

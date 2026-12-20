@@ -10,10 +10,10 @@ import (
 	"strconv"
 	"strings"
 
-	"rtresearch/internal/domain"
-	"rtresearch/internal/sandbox"
-	"rtresearch/internal/toolcatalog"
-	"rtresearch/internal/vault"
+	"pwnix/internal/domain"
+	"pwnix/internal/sandbox"
+	"pwnix/internal/toolcatalog"
+	"pwnix/internal/vault"
 )
 
 var credentialRefIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$`)

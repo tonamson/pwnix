@@ -11,14 +11,14 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
-	"rtresearch/internal/approval"
-	"rtresearch/internal/artifacts"
-	"rtresearch/internal/domain"
-	"rtresearch/internal/policy"
-	"rtresearch/internal/secrets"
-	"rtresearch/internal/store"
-	"rtresearch/internal/vault"
-	"rtresearch/internal/verify"
+	"pwnix/internal/approval"
+	"pwnix/internal/artifacts"
+	"pwnix/internal/domain"
+	"pwnix/internal/policy"
+	"pwnix/internal/secrets"
+	"pwnix/internal/store"
+	"pwnix/internal/vault"
+	"pwnix/internal/verify"
 )
 
 // newM2Env wires a test server with a real SQLite store and an artifact store.

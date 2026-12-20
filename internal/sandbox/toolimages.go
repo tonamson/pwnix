@@ -12,7 +12,7 @@ import (
 	"strings"
 	"sync"
 
-	"rtresearch/internal/dind"
+	"pwnix/internal/dind"
 )
 
 // ToolImageSpec describes a lazily built tool image inside dind. Dockerfile is

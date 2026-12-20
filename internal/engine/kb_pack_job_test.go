@@ -10,9 +10,9 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"rtresearch/internal/curator"
-	"rtresearch/internal/queue"
-	"rtresearch/internal/store"
+	"pwnix/internal/curator"
+	"pwnix/internal/queue"
+	"pwnix/internal/store"
 )
 
 func TestKBPackRefreshJobRegistrationAndHandler(t *testing.T) {

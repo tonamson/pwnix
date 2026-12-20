@@ -6,9 +6,9 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"rtresearch/internal/phase3"
-	"rtresearch/internal/sandbox"
-	"rtresearch/internal/toolcatalog"
+	"pwnix/internal/phase3"
+	"pwnix/internal/sandbox"
+	"pwnix/internal/toolcatalog"
 )
 
 // TestDescriptorImageAvailabilitySyncWithLabToolsRegistry ensures every image

@@ -20,24 +20,24 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
-	"rtresearch/internal/agents"
-	"rtresearch/internal/approval"
-	"rtresearch/internal/artifacts"
-	"rtresearch/internal/attack"
-	"rtresearch/internal/curator"
-	"rtresearch/internal/domain"
-	"rtresearch/internal/gateway"
-	"rtresearch/internal/kb"
-	"rtresearch/internal/l3policy"
-	"rtresearch/internal/playbooks"
-	"rtresearch/internal/policy"
-	"rtresearch/internal/providers"
-	"rtresearch/internal/rtnet"
-	"rtresearch/internal/sandbox"
-	"rtresearch/internal/secrets"
-	"rtresearch/internal/store"
-	"rtresearch/internal/toolexec"
-	"rtresearch/internal/vault"
+	"pwnix/internal/agents"
+	"pwnix/internal/approval"
+	"pwnix/internal/artifacts"
+	"pwnix/internal/attack"
+	"pwnix/internal/curator"
+	"pwnix/internal/domain"
+	"pwnix/internal/gateway"
+	"pwnix/internal/kb"
+	"pwnix/internal/l3policy"
+	"pwnix/internal/playbooks"
+	"pwnix/internal/policy"
+	"pwnix/internal/providers"
+	"pwnix/internal/rtnet"
+	"pwnix/internal/sandbox"
+	"pwnix/internal/secrets"
+	"pwnix/internal/store"
+	"pwnix/internal/toolexec"
+	"pwnix/internal/vault"
 )
 
 // --- fake runtime ---------------------------------------------------------
@@ -59,7 +59,7 @@ func (f *e2eSandbox) EnsureEngagementNetwork(context.Context, string, string) (s
 	return sandbox.NetworkInfo{Name: "rt-egress", ProxyURL: "http://rtguard:8080"}, nil
 }
 func (f *e2eSandbox) EnsureResearchNetwork(context.Context, string, string) (sandbox.NetworkInfo, error) {
-	return sandbox.NetworkInfo{Name: "rt-research", ProxyURL: "http://rtguard:8080"}, nil
+	return sandbox.NetworkInfo{Name: "pwnix", ProxyURL: "http://rtguard:8080"}, nil
 }
 func (f *e2eSandbox) EnsureOfflineNetwork(_ context.Context, engagementID string) (sandbox.NetworkInfo, error) {
 	return sandbox.NetworkInfo{Name: "rt-offline-" + engagementID}, nil

@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"strings"
 
-	"rtresearch/internal/providers"
+	"pwnix/internal/providers"
 )
 
 // Tool call outcome statuses returned by the runtime tool-execution callback.

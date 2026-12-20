@@ -13,9 +13,9 @@ import (
 	"sort"
 	"strings"
 
-	"rtresearch/internal/domain"
-	"rtresearch/internal/store"
-	"rtresearch/internal/vault"
+	"pwnix/internal/domain"
+	"pwnix/internal/store"
+	"pwnix/internal/vault"
 )
 
 // Coverage extractor (V3 Task 3).

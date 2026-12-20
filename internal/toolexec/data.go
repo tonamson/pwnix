@@ -6,7 +6,7 @@ import (
 	"strings"
 	"sync"
 
-	"rtresearch/internal/toolcatalog"
+	"pwnix/internal/toolcatalog"
 )
 
 const maxStagedDatasetsPerRun = 2

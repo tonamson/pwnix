@@ -12,12 +12,12 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"rtresearch/internal/agents"
-	"rtresearch/internal/domain"
-	"rtresearch/internal/gateway"
-	"rtresearch/internal/providers"
-	"rtresearch/internal/store"
-	"rtresearch/internal/vault"
+	"pwnix/internal/agents"
+	"pwnix/internal/domain"
+	"pwnix/internal/gateway"
+	"pwnix/internal/providers"
+	"pwnix/internal/store"
+	"pwnix/internal/vault"
 )
 
 // Task 9 security fixtures. These are deliberately fake values used only to

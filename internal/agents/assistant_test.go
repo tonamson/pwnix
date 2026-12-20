@@ -11,9 +11,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"rtresearch/internal/domain"
-	"rtresearch/internal/gateway"
-	"rtresearch/internal/providers"
+	"pwnix/internal/domain"
+	"pwnix/internal/gateway"
+	"pwnix/internal/providers"
 )
 
 type assistantToolStub struct {
@@ -281,7 +281,7 @@ func TestAssistantNoToolFinalReply(t *testing.T) {
 	assert.Equal(t, "profile-model", call.Req.Model)
 	assert.Equal(t, assistantMaxTokens, call.Req.MaxTokens)
 	require.Len(t, call.Req.Tools, 50)
-	assert.Contains(t, call.Req.System, "site-wide RT Research Supervisor assistant")
+	assert.Contains(t, call.Req.System, "site-wide Pwnix Supervisor assistant")
 	assert.Contains(t, call.Req.System, "There is no confirm tool")
 	assert.Contains(t, call.Req.System, "pending action")
 	assert.Contains(t, call.Req.System, "Never ask the operator to type a confirmation")
@@ -622,6 +622,27 @@ func TestAssistantReplyParsing(t *testing.T) {
 		assert.Empty(t, citations)
 	})
 
+	t.Run("prose followed by the JSON envelope keeps only the envelope", func(t *testing.T) {
+		for _, raw := range []string{
+			"Chào bạn! Mình là trợ lý.\n\n{\"text\":\"Chào bạn! Mình là trợ lý.\",\"citations\":[{\"label\":\"Runs\",\"href\":\"/runs\"}]}",
+			"Chào bạn! Mình là trợ lý.\n```json\n{\"text\":\"Chào bạn! Mình là trợ lý.\",\"citations\":[{\"label\":\"Runs\",\"href\":\"/runs\"}]}\n```",
+		} {
+			text, citations, _, err := parseAssistantReply(raw)
+			require.NoError(t, err)
+			assert.Equal(t, "Chào bạn! Mình là trợ lý.", text)
+			require.Len(t, citations, 1)
+			assert.Equal(t, "/runs", citations[0].Href)
+		}
+	})
+
+	t.Run("prose with inline braces stays plain text", func(t *testing.T) {
+		raw := "Use a filter like {\"severity\":\"high\"} here.\n{not json}"
+		text, citations, _, err := parseAssistantReply(raw)
+		require.NoError(t, err)
+		assert.Equal(t, raw, text)
+		assert.Empty(t, citations)
+	})
+
 	t.Run("invalid citations are dropped", func(t *testing.T) {
 		raw := `{"text":"hello","citations":[` +
 			`{"label":"Run","href":"/runs?id=1"},` +
@@ -918,8 +939,8 @@ func TestAssistantTruncationInReplyContent(t *testing.T) {
 
 func TestAssistantPromptHasNoToolData(t *testing.T) {
 	prompt := assistantSystemPrompt()
-	assert.True(t, strings.HasPrefix(prompt, "You are the assistant agent of the RT Research harness"))
-	assert.Contains(t, prompt, "You are the site-wide RT Research Supervisor assistant")
+	assert.True(t, strings.HasPrefix(prompt, "You are the assistant agent of the Pwnix harness"))
+	assert.Contains(t, prompt, "You are the site-wide Pwnix Supervisor assistant")
 	assert.Contains(t, prompt, "Read tools are read-only")
 	assert.Contains(t, prompt, "Never ask the operator to type a confirmation")
 	assert.Contains(t, prompt, "Only the action card's Confirm button executes a proposal")

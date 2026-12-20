@@ -12,9 +12,9 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"rtresearch/internal/domain"
-	"rtresearch/internal/store"
-	"rtresearch/internal/vault"
+	"pwnix/internal/domain"
+	"pwnix/internal/store"
+	"pwnix/internal/vault"
 )
 
 var coverageTestNow = time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)

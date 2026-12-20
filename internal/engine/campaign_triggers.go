@@ -13,12 +13,12 @@ import (
 
 	"github.com/google/uuid"
 
-	"rtresearch/internal/campaign"
-	"rtresearch/internal/domain"
-	"rtresearch/internal/oast"
-	"rtresearch/internal/oasttools"
-	"rtresearch/internal/store"
-	"rtresearch/internal/vault"
+	"pwnix/internal/campaign"
+	"pwnix/internal/domain"
+	"pwnix/internal/oast"
+	"pwnix/internal/oasttools"
+	"pwnix/internal/store"
+	"pwnix/internal/vault"
 )
 
 // EventCampaignTrigger is the hash-chained audit event emitted once for each

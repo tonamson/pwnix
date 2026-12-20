@@ -7,9 +7,9 @@ import (
 	"strings"
 	"time"
 
-	"rtresearch/internal/domain"
-	"rtresearch/internal/labrunner"
-	"rtresearch/internal/store"
+	"pwnix/internal/domain"
+	"pwnix/internal/labrunner"
+	"pwnix/internal/store"
 )
 
 func nextServiceHealth(info labrunner.ContainerInfo) domain.LabServiceHealth {

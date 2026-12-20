@@ -14,13 +14,13 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"rtresearch/internal/artifacts"
-	"rtresearch/internal/attackkb"
-	"rtresearch/internal/distill"
-	"rtresearch/internal/domain"
-	"rtresearch/internal/knowledge"
-	"rtresearch/internal/secrets"
-	"rtresearch/internal/store"
+	"pwnix/internal/artifacts"
+	"pwnix/internal/attackkb"
+	"pwnix/internal/distill"
+	"pwnix/internal/domain"
+	"pwnix/internal/knowledge"
+	"pwnix/internal/secrets"
+	"pwnix/internal/store"
 )
 
 type fakeDistillCompileCall struct {

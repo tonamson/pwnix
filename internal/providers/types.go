@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 
-	"rtresearch/internal/domain"
+	"pwnix/internal/domain"
 )
 
 type Role string

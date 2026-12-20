@@ -8,10 +8,10 @@ import (
 	"sync"
 	"unicode/utf8"
 
-	"rtresearch/internal/agents"
-	"rtresearch/internal/datatools"
-	"rtresearch/internal/oasttools"
-	"rtresearch/internal/toolcatalog"
+	"pwnix/internal/agents"
+	"pwnix/internal/datatools"
+	"pwnix/internal/oasttools"
+	"pwnix/internal/toolcatalog"
 )
 
 var (

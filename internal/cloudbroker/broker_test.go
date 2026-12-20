@@ -14,9 +14,9 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"rtresearch/internal/domain"
-	"rtresearch/internal/secrets"
-	"rtresearch/internal/store"
+	"pwnix/internal/domain"
+	"pwnix/internal/secrets"
+	"pwnix/internal/store"
 )
 
 const testMasterKey = "0123456789abcdef0123456789abcdef"
@@ -278,7 +278,7 @@ func TestBrokerCredentialSchemasStrictValidation(t *testing.T) {
 		},
 		{
 			name: "aws role arn", accountID: awsAcct.ID, credType: CredentialTypeAWSRoleARN,
-			secretJSON: json.RawMessage(`{"role_arn":"arn:aws:iam::111122223333:role/rt-research-lab","external_id":"rt-ext-id-123"}`),
+			secretJSON: json.RawMessage(`{"role_arn":"arn:aws:iam::111122223333:role/pwnix-lab","external_id":"rt-ext-id-123"}`),
 		},
 		{
 			name: "azure client secret", accountID: azureAcct.ID, credType: CredentialTypeAzureClientSecret,

@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"strings"
 
-	"rtresearch/internal/dind"
+	"pwnix/internal/dind"
 )
 
 const labNetworkPrefix = "rt-labnet-"

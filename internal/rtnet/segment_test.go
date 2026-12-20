@@ -13,7 +13,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"rtresearch/internal/rtnet"
+	"pwnix/internal/rtnet"
 )
 
 func segmentRate() rtnet.RatePolicy {

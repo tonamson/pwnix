@@ -9,7 +9,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"rtresearch/internal/domain"
+	"pwnix/internal/domain"
 )
 
 const supervisorThreadCols = `id, engagement_id, title, created_at, updated_at`

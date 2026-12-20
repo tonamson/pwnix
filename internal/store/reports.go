@@ -4,7 +4,7 @@ import (
 	"context"
 	"strings"
 
-	"rtresearch/internal/domain"
+	"pwnix/internal/domain"
 )
 
 const reportCaseItemCols = `c.id, c.run_id, c.kind, c.trust, c.status, c.title, c.content_json,

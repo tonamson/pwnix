@@ -13,14 +13,14 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"rtresearch/internal/agents"
-	"rtresearch/internal/domain"
-	"rtresearch/internal/intel"
-	"rtresearch/internal/labrunner"
-	"rtresearch/internal/labservice"
-	"rtresearch/internal/policy"
-	"rtresearch/internal/queue"
-	"rtresearch/internal/toolexec"
+	"pwnix/internal/agents"
+	"pwnix/internal/domain"
+	"pwnix/internal/intel"
+	"pwnix/internal/labrunner"
+	"pwnix/internal/labservice"
+	"pwnix/internal/policy"
+	"pwnix/internal/queue"
+	"pwnix/internal/toolexec"
 )
 
 type engineFakeLabRunner struct {

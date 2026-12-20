@@ -10,9 +10,9 @@ import (
 	"os"
 	"strings"
 
-	"rtresearch/internal/curator"
-	"rtresearch/internal/domain"
-	"rtresearch/internal/kb"
+	"pwnix/internal/curator"
+	"pwnix/internal/domain"
+	"pwnix/internal/kb"
 )
 
 const (

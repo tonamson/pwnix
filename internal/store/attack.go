@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"rtresearch/internal/domain"
+	"pwnix/internal/domain"
 )
 
 // ATT&CK timeline and persistence persistence (V2 U1 Task 10).

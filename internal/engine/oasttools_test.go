@@ -12,14 +12,14 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"rtresearch/internal/agents"
-	"rtresearch/internal/domain"
-	"rtresearch/internal/oast"
-	"rtresearch/internal/oasttools"
-	"rtresearch/internal/policy"
-	"rtresearch/internal/secrets"
-	"rtresearch/internal/store"
-	"rtresearch/internal/toolexec"
+	"pwnix/internal/agents"
+	"pwnix/internal/domain"
+	"pwnix/internal/oast"
+	"pwnix/internal/oasttools"
+	"pwnix/internal/policy"
+	"pwnix/internal/secrets"
+	"pwnix/internal/store"
+	"pwnix/internal/toolexec"
 )
 
 func newOASTFakeServer(t *testing.T, token string) *httptest.Server {

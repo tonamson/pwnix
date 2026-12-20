@@ -8,8 +8,8 @@ import (
 	"fmt"
 	"strings"
 
-	"rtresearch/internal/dind"
-	"rtresearch/internal/domain"
+	"pwnix/internal/dind"
+	"pwnix/internal/domain"
 )
 
 var (

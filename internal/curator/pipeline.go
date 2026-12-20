@@ -15,14 +15,14 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"rtresearch/internal/agents"
-	"rtresearch/internal/artifacts"
-	"rtresearch/internal/domain"
-	"rtresearch/internal/intel"
-	"rtresearch/internal/kb"
-	"rtresearch/internal/providers"
-	"rtresearch/internal/secrets"
-	"rtresearch/internal/store"
+	"pwnix/internal/agents"
+	"pwnix/internal/artifacts"
+	"pwnix/internal/domain"
+	"pwnix/internal/intel"
+	"pwnix/internal/kb"
+	"pwnix/internal/providers"
+	"pwnix/internal/secrets"
+	"pwnix/internal/store"
 )
 
 const (

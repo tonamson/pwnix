@@ -7,7 +7,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"rtresearch/internal/attackkb"
+	"pwnix/internal/attackkb"
 )
 
 func TestSupervisorKnowledgeToolsDelegateReadOnly(t *testing.T) {

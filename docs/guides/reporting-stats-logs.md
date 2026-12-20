@@ -489,7 +489,7 @@ handlers composed with `io.MultiWriter(os.Stdout, RotatingWriter)`:
 
 | Environment variable | Default | Validation | Meaning |
 |---|---|---|---|
-| `RT_LOG_DIR` | `<RT_DATA_DIR>/logs` (default data dir `~/.rt-research`, container `/data/logs`) | trimmed; relative resolved absolute | Directory for rotating system logs. |
+| `RT_LOG_DIR` | `<RT_DATA_DIR>/logs` (default data dir `~/.pwnix`, container `/data/logs`) | trimmed; relative resolved absolute | Directory for rotating system logs. |
 | `RT_LOG_MAX_MB` | `10` | integer 1..1000 | Max active log file size in MiB before rotation. |
 | `RT_LOG_MAX_FILES` | `5` | integer 1..50 | Total files kept including active (`rtd.jsonl`, `rtd.jsonl.1`..`rtd.jsonl.(N-1)`). |
 

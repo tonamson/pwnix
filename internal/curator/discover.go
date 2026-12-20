@@ -15,9 +15,9 @@ import (
 	"strings"
 	"time"
 
-	"rtresearch/internal/domain"
-	"rtresearch/internal/intel"
-	"rtresearch/internal/store"
+	"pwnix/internal/domain"
+	"pwnix/internal/intel"
+	"pwnix/internal/store"
 )
 
 // Canonical discovery cursor/source names persisted in kb_cursors.

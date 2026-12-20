@@ -7,8 +7,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"rtresearch/internal/agents"
-	"rtresearch/internal/policy"
+	"pwnix/internal/agents"
+	"pwnix/internal/policy"
 )
 
 func TestAttackKBSpecsSchemasAndRoles(t *testing.T) {

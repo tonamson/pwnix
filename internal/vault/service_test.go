@@ -13,9 +13,9 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
-	"rtresearch/internal/domain"
-	"rtresearch/internal/secrets"
-	"rtresearch/internal/store"
+	"pwnix/internal/domain"
+	"pwnix/internal/secrets"
+	"pwnix/internal/store"
 )
 
 func newVaultHarness(t *testing.T) (*store.Store, *secrets.Sealer, string) {

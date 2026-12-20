@@ -21,9 +21,9 @@ import (
 
 	"github.com/google/uuid"
 
-	"rtresearch/internal/domain"
-	"rtresearch/internal/playbooks"
-	"rtresearch/internal/store"
+	"pwnix/internal/domain"
+	"pwnix/internal/playbooks"
+	"pwnix/internal/store"
 )
 
 // Offline KB pack ingest: operator-supplied, strict-JSON APT TTP/detection/

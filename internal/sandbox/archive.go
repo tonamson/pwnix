@@ -9,7 +9,7 @@ import (
 	"path"
 	"strings"
 
-	"rtresearch/internal/dind"
+	"pwnix/internal/dind"
 )
 
 const (

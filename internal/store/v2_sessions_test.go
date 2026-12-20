@@ -10,7 +10,7 @@ import (
 	"github.com/pressly/goose/v3"
 	"github.com/stretchr/testify/require"
 
-	"rtresearch/internal/domain"
+	"pwnix/internal/domain"
 )
 
 // V2 U1 Task 3: session and session action store tests.

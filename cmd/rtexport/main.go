@@ -4,7 +4,7 @@
 // of the manifest in the capture blob store.
 //
 // Environment:
-//   - RT_DATA_DIR: root data directory (default ~/.rt-research). When unset
+//   - RT_DATA_DIR: root data directory (default ~/.pwnix, or ~/.rt-research if only that exists). When unset
 //     and RT_DB_PATH is set, the data dir defaults to the DB file's parent.
 //   - RT_DB_PATH: SQLite database path (default <DataDir>/rt.db).
 //   - RT_MASTER_KEY_PATH: AES-256-GCM master key path (default
@@ -49,12 +49,13 @@ import (
 
 	"github.com/google/uuid"
 
-	"rtresearch/internal/domain"
-	"rtresearch/internal/providers"
-	"rtresearch/internal/secrets"
-	"rtresearch/internal/store"
-	"rtresearch/internal/trajectory"
-	"rtresearch/internal/vault"
+	"pwnix/internal/config"
+	"pwnix/internal/domain"
+	"pwnix/internal/providers"
+	"pwnix/internal/secrets"
+	"pwnix/internal/store"
+	"pwnix/internal/trajectory"
+	"pwnix/internal/vault"
 )
 
 const (
@@ -307,7 +308,7 @@ func buildOptions(getenv func(string) string, in flagInput) (exportOptions, erro
 			if err != nil {
 				return exportOptions{}, errors.New("resolve home directory")
 			}
-			dataDirRaw = filepath.Join(home, ".rt-research")
+			dataDirRaw = config.DefaultDataDir(home)
 		}
 		abs, err := filepath.Abs(dataDirRaw)
 		if err != nil {

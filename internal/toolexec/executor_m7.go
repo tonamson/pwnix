@@ -15,19 +15,19 @@ import (
 
 	"github.com/google/uuid"
 
-	"rtresearch/internal/approvalhash"
-	"rtresearch/internal/artifacts"
-	"rtresearch/internal/cloudbroker"
-	"rtresearch/internal/domain"
-	"rtresearch/internal/labrunner"
-	"rtresearch/internal/labservice"
-	"rtresearch/internal/phase3"
-	"rtresearch/internal/policy"
-	"rtresearch/internal/ratelimit"
-	"rtresearch/internal/rtguard"
-	"rtresearch/internal/sandbox"
-	"rtresearch/internal/scope"
-	"rtresearch/internal/toolcatalog"
+	"pwnix/internal/approvalhash"
+	"pwnix/internal/artifacts"
+	"pwnix/internal/cloudbroker"
+	"pwnix/internal/domain"
+	"pwnix/internal/labrunner"
+	"pwnix/internal/labservice"
+	"pwnix/internal/phase3"
+	"pwnix/internal/policy"
+	"pwnix/internal/ratelimit"
+	"pwnix/internal/rtguard"
+	"pwnix/internal/sandbox"
+	"pwnix/internal/scope"
+	"pwnix/internal/toolcatalog"
 )
 
 // CloudBroker resolves non-secret cloud scope previews and runtime credential

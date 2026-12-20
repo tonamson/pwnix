@@ -13,7 +13,7 @@ services.
 - No helper runs a global `docker compose down`. Only the profile services and
   their network are stopped/removed by the lab scripts.
 - Do not run the live flows on a shared Docker daemon that also hosts
-  unrelated `rt-research-*` workloads unless you have verified the subnet and
+  unrelated `pwnix-*` workloads unless you have verified the subnet and
   container names. The scripts pin `COMPOSE_PROJECT_NAME=rt-research` by
   default, matching the main stack.
 - Lab credentials are lab-only. Do not reuse them outside the lab and do not
@@ -279,7 +279,7 @@ RT_LAB_GOAD_DIR=/srv/labs/GOAD RT_LAB_GOAD_LIVE=1 scripts/rt-lab-goad.sh down
 - The path must be absolute, a real directory (not a symlink), never `/` or
   `$HOME`, and contain a compose file in the root or `./docker`.
 - `up`/`down` use the dedicated project `RT_LAB_GOAD_PROJECT` (default
-  `rt-lab-goad`) and never touch the rt-research compose project.
+  `rt-lab-goad`) and never touch the pwnix compose project.
 - Supply an isolated subnet (for example `172.34.10.0/24`) that does not
   overlap `lab-net` (`172.31.240.0/24`), `lab-apt-net` (`172.33.10.0/24`),
   `dind-net`, or the host LAN. The repo does not create that network.
@@ -294,7 +294,7 @@ hostname/domain join and snapshot reset.
 
 ```sh
 # 1. Provision the base image into the Docker volume (never a host path):
-#    docker volume create rt-research_rt-lab-vm-images
+#    docker volume create pwnix_rt-lab-vm-images
 #    copy windows.qcow2 and windows.qcow2.sha256 into the volume
 scripts/rt-lab-windows.sh validate
 RT_LAB_WINDOWS_LIVE=1 scripts/rt-lab-windows.sh up

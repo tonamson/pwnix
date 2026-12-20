@@ -8,7 +8,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"rtresearch/internal/phase3"
+	"pwnix/internal/phase3"
 )
 
 func labTestSpec() LabToolRunSpec {

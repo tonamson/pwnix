@@ -16,13 +16,13 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
-	"rtresearch/internal/artifacts"
-	"rtresearch/internal/campaign"
-	"rtresearch/internal/domain"
-	"rtresearch/internal/queue"
-	"rtresearch/internal/runtime"
-	"rtresearch/internal/store"
-	"rtresearch/internal/vault"
+	"pwnix/internal/artifacts"
+	"pwnix/internal/campaign"
+	"pwnix/internal/domain"
+	"pwnix/internal/queue"
+	"pwnix/internal/runtime"
+	"pwnix/internal/store"
+	"pwnix/internal/vault"
 )
 
 const labTestSecret = "LabS3cret!"

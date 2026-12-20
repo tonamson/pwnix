@@ -12,8 +12,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"rtresearch/internal/domain"
-	"rtresearch/internal/intel"
+	"pwnix/internal/domain"
+	"pwnix/internal/intel"
 )
 
 func TestBuiltInSpecsMetadata(t *testing.T) {

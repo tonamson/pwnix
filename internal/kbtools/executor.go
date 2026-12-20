@@ -10,10 +10,10 @@ import (
 	"strings"
 	"time"
 
-	"rtresearch/internal/domain"
-	"rtresearch/internal/intel"
-	"rtresearch/internal/inteltools"
-	"rtresearch/internal/kb"
+	"pwnix/internal/domain"
+	"pwnix/internal/intel"
+	"pwnix/internal/inteltools"
+	"pwnix/internal/kb"
 )
 
 // Request is one validated KB tool invocation dispatched by the engine.

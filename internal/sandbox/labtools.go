@@ -6,7 +6,7 @@ import (
 	"encoding/hex"
 	"fmt"
 
-	"rtresearch/internal/phase3"
+	"pwnix/internal/phase3"
 )
 
 // Canonical Phase 3 lab image refs. Images that could not be reproducibly

@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"rtresearch/internal/queue"
+	"pwnix/internal/queue"
 )
 
 const (

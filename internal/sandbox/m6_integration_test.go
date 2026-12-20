@@ -22,11 +22,11 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"rtresearch/internal/domain"
-	"rtresearch/internal/ratelimit"
-	"rtresearch/internal/rtguard"
-	"rtresearch/internal/rtnet"
-	"rtresearch/internal/store"
+	"pwnix/internal/domain"
+	"pwnix/internal/ratelimit"
+	"pwnix/internal/rtguard"
+	"pwnix/internal/rtnet"
+	"pwnix/internal/store"
 )
 
 // TestM6IntegrationDindNetworkListAllocationCollision verifies the L3 subnet

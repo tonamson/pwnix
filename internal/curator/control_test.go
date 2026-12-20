@@ -9,10 +9,10 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"rtresearch/internal/domain"
-	"rtresearch/internal/gateway"
-	"rtresearch/internal/intel"
-	"rtresearch/internal/store"
+	"pwnix/internal/domain"
+	"pwnix/internal/gateway"
+	"pwnix/internal/intel"
+	"pwnix/internal/store"
 )
 
 func TestPipelineHonorsOperatorPauseAndResume(t *testing.T) {

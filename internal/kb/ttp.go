@@ -9,8 +9,8 @@ import (
 	"strings"
 	"time"
 
-	"rtresearch/internal/domain"
-	"rtresearch/internal/store"
+	"pwnix/internal/domain"
+	"pwnix/internal/store"
 )
 
 // U2 KB pack read surface. TTP/detection/playbook content is reference data and

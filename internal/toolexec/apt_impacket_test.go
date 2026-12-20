@@ -11,12 +11,12 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"rtresearch/internal/domain"
-	"rtresearch/internal/rtnet"
-	"rtresearch/internal/sandbox"
-	"rtresearch/internal/secrets"
-	"rtresearch/internal/toolcatalog"
-	"rtresearch/internal/vault"
+	"pwnix/internal/domain"
+	"pwnix/internal/rtnet"
+	"pwnix/internal/sandbox"
+	"pwnix/internal/secrets"
+	"pwnix/internal/toolcatalog"
+	"pwnix/internal/vault"
 )
 
 // impacketTestPreparer is a minimal CredentialPreparer because internal/

@@ -15,17 +15,17 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"rtresearch/internal/approvalhash"
-	"rtresearch/internal/cloudbroker"
-	"rtresearch/internal/domain"
-	"rtresearch/internal/labrunner"
-	"rtresearch/internal/labservice"
-	"rtresearch/internal/phase3"
-	"rtresearch/internal/policy"
-	"rtresearch/internal/rtguard"
-	"rtresearch/internal/sandbox"
-	"rtresearch/internal/secrets"
-	"rtresearch/internal/toolcatalog"
+	"pwnix/internal/approvalhash"
+	"pwnix/internal/cloudbroker"
+	"pwnix/internal/domain"
+	"pwnix/internal/labrunner"
+	"pwnix/internal/labservice"
+	"pwnix/internal/phase3"
+	"pwnix/internal/policy"
+	"pwnix/internal/rtguard"
+	"pwnix/internal/sandbox"
+	"pwnix/internal/secrets"
+	"pwnix/internal/toolcatalog"
 )
 
 const (

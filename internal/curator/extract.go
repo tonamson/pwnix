@@ -4,7 +4,7 @@
 // fetched content as untrusted data.
 package curator
 
-import "rtresearch/internal/agents"
+import "pwnix/internal/agents"
 
 // ValidateExtraction sanitizes and normalizes an extraction produced by the
 // curator agent, enforcing the length/list caps, trimming whitespace and

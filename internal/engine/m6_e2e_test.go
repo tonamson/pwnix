@@ -19,15 +19,15 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"rtresearch/internal/agents"
-	"rtresearch/internal/artifacts"
-	"rtresearch/internal/domain"
-	"rtresearch/internal/gateway"
-	"rtresearch/internal/providers"
-	"rtresearch/internal/rtnet"
-	"rtresearch/internal/sandbox"
-	"rtresearch/internal/store"
-	"rtresearch/internal/toolexec"
+	"pwnix/internal/agents"
+	"pwnix/internal/artifacts"
+	"pwnix/internal/domain"
+	"pwnix/internal/gateway"
+	"pwnix/internal/providers"
+	"pwnix/internal/rtnet"
+	"pwnix/internal/sandbox"
+	"pwnix/internal/store"
+	"pwnix/internal/toolexec"
 )
 
 type m6FakeSandbox struct {
@@ -52,7 +52,7 @@ func (f *m6FakeSandbox) EnsureEngagementNetwork(_ context.Context, engagementID,
 }
 
 func (f *m6FakeSandbox) EnsureResearchNetwork(_ context.Context, engagementID, _ string) (sandbox.NetworkInfo, error) {
-	return sandbox.NetworkInfo{Name: "rt-research-" + engagementID, ProxyURL: "http://research-" + engagementID + ":8080"}, nil
+	return sandbox.NetworkInfo{Name: "pwnix-" + engagementID, ProxyURL: "http://research-" + engagementID + ":8080"}, nil
 }
 
 func (f *m6FakeSandbox) EnsureOfflineNetwork(_ context.Context, engagementID string) (sandbox.NetworkInfo, error) {

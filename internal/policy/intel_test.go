@@ -5,9 +5,9 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"rtresearch/internal/domain"
-	"rtresearch/internal/inteltools"
-	"rtresearch/internal/policy"
+	"pwnix/internal/domain"
+	"pwnix/internal/inteltools"
+	"pwnix/internal/policy"
 )
 
 func intelMeta(t *testing.T, name string) policy.ToolMeta {

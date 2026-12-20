@@ -10,9 +10,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"rtresearch/internal/agents"
-	"rtresearch/internal/attackkb"
-	"rtresearch/internal/gateway"
+	"pwnix/internal/agents"
+	"pwnix/internal/attackkb"
+	"pwnix/internal/gateway"
 )
 
 type digestAttackKB struct {

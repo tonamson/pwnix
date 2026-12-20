@@ -9,7 +9,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"rtresearch/internal/domain"
+	"pwnix/internal/domain"
 )
 
 func TestM2MigrationSchemaIndexesAndSeed(t *testing.T) {

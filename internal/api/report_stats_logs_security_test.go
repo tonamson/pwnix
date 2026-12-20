@@ -13,14 +13,14 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"rtresearch/internal/artifacts"
-	"rtresearch/internal/domain"
-	"rtresearch/internal/policy"
-	"rtresearch/internal/rtguard"
-	"rtresearch/internal/sandbox"
-	"rtresearch/internal/scope"
-	"rtresearch/internal/store"
-	"rtresearch/internal/toolexec"
+	"pwnix/internal/artifacts"
+	"pwnix/internal/domain"
+	"pwnix/internal/policy"
+	"pwnix/internal/rtguard"
+	"pwnix/internal/sandbox"
+	"pwnix/internal/scope"
+	"pwnix/internal/store"
+	"pwnix/internal/toolexec"
 )
 
 const (
@@ -475,7 +475,7 @@ func (s *m5SecSandbox) EnsureEngagementNetwork(context.Context, string, string) 
 }
 
 func (s *m5SecSandbox) EnsureResearchNetwork(context.Context, string, string) (sandbox.NetworkInfo, error) {
-	return sandbox.NetworkInfo{Name: "rt-research-sec", ProxyURL: "http://proxy.local"}, nil
+	return sandbox.NetworkInfo{Name: "pwnix-sec", ProxyURL: "http://proxy.local"}, nil
 }
 
 func (s *m5SecSandbox) EnsureOfflineNetwork(context.Context, string) (sandbox.NetworkInfo, error) {

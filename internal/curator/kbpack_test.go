@@ -12,9 +12,9 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"rtresearch/internal/domain"
-	"rtresearch/internal/playbooks"
-	"rtresearch/internal/store"
+	"pwnix/internal/domain"
+	"pwnix/internal/playbooks"
+	"pwnix/internal/store"
 )
 
 func newPackTestStore(t *testing.T) *store.Store {

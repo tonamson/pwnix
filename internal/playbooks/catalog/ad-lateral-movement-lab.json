@@ -5,7 +5,7 @@
   "description": "Authorized lab lateral-movement validation with WinRM, WMI, PowerShell and read-only SMB share access.",
   "environment": "lab",
   "license": "Apache-2.0",
-  "license_note": "RT Research embedded playbook. Tool licenses apply: NetExec BSD-2-Clause, Impacket Apache-2.0 (modified; internal-only), Evil-WinRM LGPL-3.0-only, pywinrm MIT.",
+  "license_note": "Pwnix embedded playbook. Tool licenses apply: NetExec BSD-2-Clause, Impacket Apache-2.0 (modified; internal-only), Evil-WinRM LGPL-3.0-only, pywinrm MIT.",
   "params": [
     {
       "name": "domain",

@@ -15,8 +15,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
-	"rtresearch/internal/domain"
-	"rtresearch/internal/store"
+	"pwnix/internal/domain"
+	"pwnix/internal/store"
 )
 
 func createAssistantThreadAPI(t *testing.T, ts *httptest.Server, token, title string, assistantContext map[string]string) map[string]any {

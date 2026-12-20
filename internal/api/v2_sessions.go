@@ -15,11 +15,11 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 
-	"rtresearch/internal/domain"
-	"rtresearch/internal/engine"
-	"rtresearch/internal/policy"
-	"rtresearch/internal/store"
-	"rtresearch/internal/vault"
+	"pwnix/internal/domain"
+	"pwnix/internal/engine"
+	"pwnix/internal/policy"
+	"pwnix/internal/store"
+	"pwnix/internal/vault"
 )
 
 const (

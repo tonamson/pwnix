@@ -7,8 +7,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"rtresearch/internal/approvalhash"
-	"rtresearch/internal/toolcatalog"
+	"pwnix/internal/approvalhash"
+	"pwnix/internal/toolcatalog"
 )
 
 func cloudHashBuildContext() toolcatalog.ArgBuildContext {

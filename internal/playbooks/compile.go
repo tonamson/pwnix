@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"strings"
 
-	"rtresearch/internal/agents"
+	"pwnix/internal/agents"
 )
 
 // CompiledPlaybook is the deterministic engine plan plus the per-node ATT&CK

@@ -9,13 +9,13 @@ import (
 	"sync"
 	"time"
 
-	"rtresearch/internal/agents"
-	"rtresearch/internal/artifacts"
-	"rtresearch/internal/domain"
-	"rtresearch/internal/kb"
-	"rtresearch/internal/secrets"
-	"rtresearch/internal/store"
-	"rtresearch/internal/vault"
+	"pwnix/internal/agents"
+	"pwnix/internal/artifacts"
+	"pwnix/internal/domain"
+	"pwnix/internal/kb"
+	"pwnix/internal/secrets"
+	"pwnix/internal/store"
+	"pwnix/internal/vault"
 )
 
 // Distiller pipeline sentinels. API handlers map these with errors.Is; the

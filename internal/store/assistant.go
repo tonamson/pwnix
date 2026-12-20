@@ -12,7 +12,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"rtresearch/internal/domain"
+	"pwnix/internal/domain"
 )
 
 // Global site assistant persistence and the proposal/confirm state machine.

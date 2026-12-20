@@ -7,7 +7,7 @@ import (
 	"errors"
 	"fmt"
 
-	"rtresearch/internal/domain"
+	"pwnix/internal/domain"
 )
 
 const engagementCols = `id, name, client, contract_ref, authorized_by, notes, valid_from, valid_to, status, created_at, updated_at, profile, environment, trace_capture_mode`

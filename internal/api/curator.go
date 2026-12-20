@@ -16,10 +16,10 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
-	"rtresearch/internal/curator"
-	"rtresearch/internal/domain"
-	"rtresearch/internal/engine"
-	"rtresearch/internal/store"
+	"pwnix/internal/curator"
+	"pwnix/internal/domain"
+	"pwnix/internal/engine"
+	"pwnix/internal/store"
 )
 
 const (

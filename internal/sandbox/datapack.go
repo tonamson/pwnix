@@ -11,8 +11,8 @@ import (
 	"time"
 	"unicode"
 
-	"rtresearch/internal/dind"
-	"rtresearch/internal/toolcatalog"
+	"pwnix/internal/dind"
+	"pwnix/internal/toolcatalog"
 )
 
 const (

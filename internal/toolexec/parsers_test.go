@@ -9,7 +9,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"rtresearch/internal/sandbox"
+	"pwnix/internal/sandbox"
 )
 
 func sandboxResult(exitCode int, stdout, stderr string) sandbox.ToolRunResult {

@@ -15,14 +15,14 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
-	"rtresearch/internal/agents"
-	"rtresearch/internal/domain"
-	"rtresearch/internal/gateway"
-	"rtresearch/internal/intel"
-	"rtresearch/internal/inteltools"
-	"rtresearch/internal/policy"
-	"rtresearch/internal/providers"
-	"rtresearch/internal/toolexec"
+	"pwnix/internal/agents"
+	"pwnix/internal/domain"
+	"pwnix/internal/gateway"
+	"pwnix/internal/intel"
+	"pwnix/internal/inteltools"
+	"pwnix/internal/policy"
+	"pwnix/internal/providers"
+	"pwnix/internal/toolexec"
 )
 
 type fakeInternalTools struct {

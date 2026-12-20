@@ -15,11 +15,11 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
-	"rtresearch/internal/domain"
-	"rtresearch/internal/engine"
-	"rtresearch/internal/intel"
-	"rtresearch/internal/secrets"
-	"rtresearch/internal/store"
+	"pwnix/internal/domain"
+	"pwnix/internal/engine"
+	"pwnix/internal/intel"
+	"pwnix/internal/secrets"
+	"pwnix/internal/store"
 )
 
 type fakeIntelConnectionTester struct {

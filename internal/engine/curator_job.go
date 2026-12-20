@@ -13,9 +13,9 @@ import (
 	"time"
 	"unicode"
 
-	"rtresearch/internal/curator"
-	"rtresearch/internal/domain"
-	"rtresearch/internal/store"
+	"pwnix/internal/curator"
+	"pwnix/internal/domain"
+	"pwnix/internal/store"
 )
 
 // EventCVECurateRun is emitted after every cve_curate job attempt with a

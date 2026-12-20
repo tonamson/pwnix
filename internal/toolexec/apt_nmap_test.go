@@ -13,11 +13,11 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"rtresearch/internal/domain"
-	"rtresearch/internal/policy"
-	"rtresearch/internal/sandbox"
-	"rtresearch/internal/toolcatalog"
-	"rtresearch/internal/vault"
+	"pwnix/internal/domain"
+	"pwnix/internal/policy"
+	"pwnix/internal/sandbox"
+	"pwnix/internal/toolcatalog"
+	"pwnix/internal/vault"
 )
 
 func TestParseNmapXMLFixture(t *testing.T) {

@@ -23,7 +23,7 @@ Environment variables parsed by `internal/config`:
 | `RT_TRACE_SAMPLE_RATE` | `1.0` | Per-call sampling probability in `[0,1]` inclusive, using process-local `math/rand/v2`. `0` disables sampling for capture. |
 | `RT_TRAJECTORY_BLOB_DIR` | `<RT_DATA_DIR>/blobs` | Encrypted blob store root; objects live at `<dir>/objects/<sha256>`. Relative paths resolve to absolute. |
 | `RT_DATASET_DIR` | `<RT_DATA_DIR>/datasets` | Default directory for relative `rtexport -out` paths. |
-| `RT_DATA_DIR` | `<home>/.rt-research` | Data root; DB, master key, auth token, logs, artifacts and default blob/dataset dirs derive from it. |
+| `RT_DATA_DIR` | `<home>/.pwnix` | Data root; DB, master key, auth token, logs, artifacts and default blob/dataset dirs derive from it. |
 | `RT_DB_PATH` | `<DataDir>/rt.db` | SQLite DB path (also honored by `rtexport`). |
 | `RT_MASTER_KEY_PATH` | `<DataDir>/master.key` | 32-byte AES-256-GCM master key used for sealed DB secrets and capture blobs. |
 

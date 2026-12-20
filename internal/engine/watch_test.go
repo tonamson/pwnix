@@ -12,12 +12,12 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"rtresearch/internal/agents"
-	"rtresearch/internal/domain"
-	"rtresearch/internal/gateway"
-	"rtresearch/internal/intel"
-	"rtresearch/internal/queue"
-	"rtresearch/internal/store"
+	"pwnix/internal/agents"
+	"pwnix/internal/domain"
+	"pwnix/internal/gateway"
+	"pwnix/internal/intel"
+	"pwnix/internal/queue"
+	"pwnix/internal/store"
 )
 
 type fakeWatchIntel struct {

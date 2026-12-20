@@ -7,7 +7,7 @@ import (
 	"errors"
 	"fmt"
 
-	"rtresearch/internal/intel"
+	"pwnix/internal/intel"
 )
 
 // Request is one validated internal tool invocation dispatched by the engine.

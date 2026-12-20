@@ -5,7 +5,7 @@ import (
 	"database/sql"
 	"errors"
 
-	"rtresearch/internal/domain"
+	"pwnix/internal/domain"
 )
 
 const checkpointCols = `id, run_id, seq, state_json, created_at`

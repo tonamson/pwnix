@@ -15,9 +15,9 @@ import (
 
 	"github.com/google/uuid"
 
-	"rtresearch/internal/domain"
-	"rtresearch/internal/providers"
-	"rtresearch/internal/store"
+	"pwnix/internal/domain"
+	"pwnix/internal/providers"
+	"pwnix/internal/store"
 )
 
 // Reward computation (V2 U7 Task 5).

@@ -13,11 +13,11 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"rtresearch/internal/agents"
-	"rtresearch/internal/distill"
-	"rtresearch/internal/domain"
-	"rtresearch/internal/queue"
-	"rtresearch/internal/store"
+	"pwnix/internal/agents"
+	"pwnix/internal/distill"
+	"pwnix/internal/domain"
+	"pwnix/internal/queue"
+	"pwnix/internal/store"
 )
 
 type fakeDistillCall struct {

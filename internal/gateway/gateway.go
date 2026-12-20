@@ -9,9 +9,9 @@ import (
 	"strings"
 	"time"
 
-	"rtresearch/internal/domain"
-	"rtresearch/internal/providers"
-	"rtresearch/internal/store"
+	"pwnix/internal/domain"
+	"pwnix/internal/providers"
+	"pwnix/internal/store"
 )
 
 const (

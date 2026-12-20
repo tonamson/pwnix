@@ -9,14 +9,14 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"rtresearch/internal/agents"
-	"rtresearch/internal/domain"
-	"rtresearch/internal/gateway"
-	"rtresearch/internal/playbooks"
-	"rtresearch/internal/policy"
-	"rtresearch/internal/providers"
-	"rtresearch/internal/store"
-	"rtresearch/internal/toolexec"
+	"pwnix/internal/agents"
+	"pwnix/internal/domain"
+	"pwnix/internal/gateway"
+	"pwnix/internal/playbooks"
+	"pwnix/internal/policy"
+	"pwnix/internal/providers"
+	"pwnix/internal/store"
+	"pwnix/internal/toolexec"
 )
 
 func capsToolTurns(h *harness, t *testing.T, calls []providers.ToolCall, beforeCall func(n int)) {

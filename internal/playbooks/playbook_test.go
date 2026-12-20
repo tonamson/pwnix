@@ -9,7 +9,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"rtresearch/internal/toolcatalog"
+	"pwnix/internal/toolcatalog"
 )
 
 func baseTechnique() PlaybookTechnique {

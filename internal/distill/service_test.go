@@ -15,16 +15,16 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"rtresearch/internal/agents"
-	"rtresearch/internal/artifacts"
-	"rtresearch/internal/domain"
-	"rtresearch/internal/gateway"
-	"rtresearch/internal/kb"
-	"rtresearch/internal/knowledge"
-	"rtresearch/internal/secrets"
-	"rtresearch/internal/store"
-	"rtresearch/internal/trajectory"
-	"rtresearch/internal/vault"
+	"pwnix/internal/agents"
+	"pwnix/internal/artifacts"
+	"pwnix/internal/domain"
+	"pwnix/internal/gateway"
+	"pwnix/internal/kb"
+	"pwnix/internal/knowledge"
+	"pwnix/internal/secrets"
+	"pwnix/internal/store"
+	"pwnix/internal/trajectory"
+	"pwnix/internal/vault"
 )
 
 const compileTestProviderKey = "sk-live-compile-secret-1234567890"

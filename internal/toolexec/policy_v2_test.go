@@ -11,10 +11,10 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"rtresearch/internal/approval"
-	"rtresearch/internal/domain"
-	"rtresearch/internal/sandbox"
-	"rtresearch/internal/toolcatalog"
+	"pwnix/internal/approval"
+	"pwnix/internal/domain"
+	"pwnix/internal/sandbox"
+	"pwnix/internal/toolcatalog"
 )
 
 func policyV2TestManifest(t *testing.T, name string, actionClasses map[string]string, risk string) toolcatalog.Manifest {

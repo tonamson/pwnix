@@ -4,8 +4,8 @@ The global AI assistant is a floating **Ask AI** panel available on every authen
 
 - Backend: `internal/agents/assistant.go`, `internal/engine/assistant_*.go`, `internal/api/assistant*.go`, `internal/store/assistant*.go`
 - Frontend: `web/components/GlobalAssistant.tsx`, `web/components/AssistantActionCard.tsx`
-- Spec: `docs/superpowers/specs/2026-12-19-rt-research-global-site-assistant-addendum.md`
-- Plan: `docs/superpowers/plans/2026-12-19-rt-research-global-site-assistant.md`
+- Spec: `docs/superpowers/specs/2026-12-19-pwnix-global-site-assistant-addendum.md`
+- Plan: `docs/superpowers/plans/2026-12-19-pwnix-global-site-assistant.md`
 
 ## 1. Operator experience
 
@@ -148,7 +148,7 @@ Action summaries are capped at 64 fields / 16 KiB. Payloads are typed, canonical
 
 ## 9. Verification commands
 
-Run from the repository root. Docker Compose derives the isolated worktree project name from the directory (`rt-research-wt-ga-t9`); do not reuse the main stack's `rt-research` project.
+Run from the repository root. Docker Compose derives the isolated worktree project name from the directory (`pwnix-wt-ga-t9`); do not reuse the main stack's `pwnix` project.
 
 ```bash
 docker compose run --rm gotool sh -c \

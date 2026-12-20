@@ -16,14 +16,14 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"rtresearch/internal/approvalhash"
-	"rtresearch/internal/artifacts"
-	"rtresearch/internal/dind"
-	"rtresearch/internal/domain"
-	"rtresearch/internal/rtnet"
-	"rtresearch/internal/sandbox"
-	"rtresearch/internal/store"
-	"rtresearch/internal/toolcatalog"
+	"pwnix/internal/approvalhash"
+	"pwnix/internal/artifacts"
+	"pwnix/internal/dind"
+	"pwnix/internal/domain"
+	"pwnix/internal/rtnet"
+	"pwnix/internal/sandbox"
+	"pwnix/internal/store"
+	"pwnix/internal/toolcatalog"
 )
 
 const gatewayTestToolName = "gateway_test_probe"

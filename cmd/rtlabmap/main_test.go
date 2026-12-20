@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"rtresearch/internal/owasplab"
+	"pwnix/internal/owasplab"
 )
 
 const cliHelperArgsEnv = "RTLABMAP_CLI_HELPER_ARGS"

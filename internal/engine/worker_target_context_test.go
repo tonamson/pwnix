@@ -8,12 +8,12 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"rtresearch/internal/agents"
-	"rtresearch/internal/approval"
-	"rtresearch/internal/domain"
-	"rtresearch/internal/policy"
-	"rtresearch/internal/providers"
-	"rtresearch/internal/toolexec"
+	"pwnix/internal/agents"
+	"pwnix/internal/approval"
+	"pwnix/internal/domain"
+	"pwnix/internal/policy"
+	"pwnix/internal/providers"
+	"pwnix/internal/toolexec"
 )
 
 func seedToolCallTopology(t *testing.T, h *harness) {

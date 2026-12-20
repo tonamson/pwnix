@@ -13,9 +13,9 @@ import (
 	"time"
 	"unicode"
 
-	"rtresearch/internal/artifacts"
-	"rtresearch/internal/domain"
-	"rtresearch/internal/store"
+	"pwnix/internal/artifacts"
+	"pwnix/internal/domain"
+	"pwnix/internal/store"
 )
 
 // Deps are the dependencies for building grounded reports.

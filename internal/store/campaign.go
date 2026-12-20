@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"rtresearch/internal/domain"
+	"pwnix/internal/domain"
 )
 
 // Campaign Concierge store CRUD (V3 Task 1).

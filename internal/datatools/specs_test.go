@@ -8,7 +8,7 @@ import (
 	"github.com/santhosh-tekuri/jsonschema/v5"
 	"github.com/stretchr/testify/require"
 
-	"rtresearch/internal/intel"
+	"pwnix/internal/intel"
 )
 
 func TestPayloadLookupSchemaStrict(t *testing.T) {

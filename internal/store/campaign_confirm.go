@@ -14,8 +14,8 @@ import (
 
 	"github.com/google/uuid"
 
-	"rtresearch/internal/domain"
-	"rtresearch/internal/scope"
+	"pwnix/internal/domain"
+	"pwnix/internal/scope"
 )
 
 // Campaign Concierge transactional confirmations, authorization writes,

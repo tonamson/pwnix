@@ -17,7 +17,7 @@ import (
 	"strings"
 	"time"
 
-	"rtresearch/internal/dind"
+	"pwnix/internal/dind"
 )
 
 const (

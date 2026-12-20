@@ -10,10 +10,10 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"rtresearch/internal/domain"
-	"rtresearch/internal/policy"
-	"rtresearch/internal/store"
-	"rtresearch/internal/vault"
+	"pwnix/internal/domain"
+	"pwnix/internal/policy"
+	"pwnix/internal/store"
+	"pwnix/internal/vault"
 )
 
 // CampaignReview is the deterministic safe summary returned to the

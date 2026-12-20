@@ -21,17 +21,17 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"rtresearch/internal/agents"
-	"rtresearch/internal/domain"
-	"rtresearch/internal/engine"
-	"rtresearch/internal/gateway"
-	"rtresearch/internal/providers"
-	"rtresearch/internal/queue"
-	"rtresearch/internal/secrets"
-	"rtresearch/internal/store"
-	"rtresearch/internal/toolexec"
-	"rtresearch/internal/trajectory"
-	"rtresearch/internal/vault"
+	"pwnix/internal/agents"
+	"pwnix/internal/domain"
+	"pwnix/internal/engine"
+	"pwnix/internal/gateway"
+	"pwnix/internal/providers"
+	"pwnix/internal/queue"
+	"pwnix/internal/secrets"
+	"pwnix/internal/store"
+	"pwnix/internal/toolexec"
+	"pwnix/internal/trajectory"
+	"pwnix/internal/vault"
 )
 
 const (

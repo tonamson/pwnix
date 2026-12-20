@@ -16,10 +16,10 @@ import (
 
 	"github.com/google/uuid"
 
-	"rtresearch/internal/agents"
-	"rtresearch/internal/distill"
-	"rtresearch/internal/domain"
-	"rtresearch/internal/store"
+	"pwnix/internal/agents"
+	"pwnix/internal/distill"
+	"pwnix/internal/domain"
+	"pwnix/internal/store"
 )
 
 // EventCVEDistillRun is emitted after every cve_distill job attempt with a

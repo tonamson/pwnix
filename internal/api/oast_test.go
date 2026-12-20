@@ -11,10 +11,10 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"rtresearch/internal/domain"
-	"rtresearch/internal/oast"
-	"rtresearch/internal/secrets"
-	"rtresearch/internal/store"
+	"pwnix/internal/domain"
+	"pwnix/internal/oast"
+	"pwnix/internal/secrets"
+	"pwnix/internal/store"
 )
 
 func seedOASTAllowlist(t *testing.T, st *store.Store, hosts ...string) {

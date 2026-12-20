@@ -9,7 +9,7 @@ import (
 	"strconv"
 	"strings"
 
-	"rtresearch/internal/domain"
+	"pwnix/internal/domain"
 )
 
 // ErrEmptyQuery is returned when the input query is empty or nothing remains

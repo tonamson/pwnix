@@ -9,7 +9,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"rtresearch/internal/intel"
+	"pwnix/internal/intel"
 )
 
 type fixedRedactor struct {

@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"time"
 
-	"rtresearch/internal/domain"
+	"pwnix/internal/domain"
 )
 
 // Usage grouping dimensions accepted by UsageBreakdown.

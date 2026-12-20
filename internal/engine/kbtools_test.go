@@ -15,13 +15,13 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"rtresearch/internal/agents"
-	"rtresearch/internal/artifacts"
-	"rtresearch/internal/domain"
-	"rtresearch/internal/kb"
-	"rtresearch/internal/kbtools"
-	"rtresearch/internal/policy"
-	"rtresearch/internal/toolexec"
+	"pwnix/internal/agents"
+	"pwnix/internal/artifacts"
+	"pwnix/internal/domain"
+	"pwnix/internal/kb"
+	"pwnix/internal/kbtools"
+	"pwnix/internal/policy"
+	"pwnix/internal/toolexec"
 )
 
 type fakeKBExecutor struct {

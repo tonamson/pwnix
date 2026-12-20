@@ -10,14 +10,14 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"rtresearch/internal/agents"
-	"rtresearch/internal/attackkb"
-	"rtresearch/internal/distill"
-	"rtresearch/internal/domain"
-	"rtresearch/internal/kbtools"
-	"rtresearch/internal/knowledge"
-	"rtresearch/internal/providers"
-	"rtresearch/internal/toolcatalog"
+	"pwnix/internal/agents"
+	"pwnix/internal/attackkb"
+	"pwnix/internal/distill"
+	"pwnix/internal/domain"
+	"pwnix/internal/kbtools"
+	"pwnix/internal/knowledge"
+	"pwnix/internal/providers"
+	"pwnix/internal/toolcatalog"
 )
 
 func TestKnowledgeToolsRoleVisibilityAndSupervisorNoExecution(t *testing.T) {

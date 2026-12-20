@@ -17,9 +17,9 @@ import (
 
 	"github.com/google/uuid"
 
-	"rtresearch/internal/domain"
-	"rtresearch/internal/store"
-	"rtresearch/internal/vault"
+	"pwnix/internal/domain"
+	"pwnix/internal/store"
+	"pwnix/internal/vault"
 )
 
 // Campaign trigger notifications (V3 Task 6).
@@ -520,7 +520,7 @@ func notifyRenderTriggerMessage(trig domain.CampaignTrigger, engagementName stri
 		{"link", link},
 	}
 	var b strings.Builder
-	b.WriteString("[RT Research] Campaign trigger")
+	b.WriteString("[Pwnix] Campaign trigger")
 	for _, field := range fields {
 		b.WriteByte('\n')
 		b.WriteString(field[0])

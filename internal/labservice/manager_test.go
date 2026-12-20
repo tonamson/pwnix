@@ -13,10 +13,10 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"rtresearch/internal/domain"
-	"rtresearch/internal/labrunner"
-	"rtresearch/internal/phase3"
-	"rtresearch/internal/store"
+	"pwnix/internal/domain"
+	"pwnix/internal/labrunner"
+	"pwnix/internal/phase3"
+	"pwnix/internal/store"
 )
 
 type fakeClock struct{ t time.Time }

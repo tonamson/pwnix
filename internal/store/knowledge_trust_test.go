@@ -7,7 +7,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"rtresearch/internal/domain"
+	"pwnix/internal/domain"
 )
 
 func knowledgeTrustTestItem(id, visibility string, trust domain.KnowledgeTrust, content string) domain.KnowledgeItem {

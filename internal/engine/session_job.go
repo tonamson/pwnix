@@ -12,11 +12,11 @@ import (
 
 	"github.com/google/uuid"
 
-	"rtresearch/internal/domain"
-	"rtresearch/internal/policy"
-	"rtresearch/internal/runtime"
-	"rtresearch/internal/store"
-	"rtresearch/internal/vault"
+	"pwnix/internal/domain"
+	"pwnix/internal/policy"
+	"pwnix/internal/runtime"
+	"pwnix/internal/store"
+	"pwnix/internal/vault"
 )
 
 // Session operation identifiers. U1 owns exactly these seven base operations;

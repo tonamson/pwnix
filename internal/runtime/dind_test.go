@@ -20,12 +20,12 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"rtresearch/internal/dind"
-	"rtresearch/internal/domain"
-	"rtresearch/internal/runtime"
-	"rtresearch/internal/secrets"
-	"rtresearch/internal/store"
-	"rtresearch/internal/vault"
+	"pwnix/internal/dind"
+	"pwnix/internal/domain"
+	"pwnix/internal/runtime"
+	"pwnix/internal/secrets"
+	"pwnix/internal/store"
+	"pwnix/internal/vault"
 )
 
 // --- Fake dind server ------------------------------------------------------

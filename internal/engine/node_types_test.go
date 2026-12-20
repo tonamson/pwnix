@@ -11,10 +11,10 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
-	"rtresearch/internal/agents"
-	"rtresearch/internal/domain"
-	"rtresearch/internal/policy"
-	"rtresearch/internal/verify"
+	"pwnix/internal/agents"
+	"pwnix/internal/domain"
+	"pwnix/internal/policy"
+	"pwnix/internal/verify"
 )
 
 func TestNodeTypeValidNewAndExisting(t *testing.T) {

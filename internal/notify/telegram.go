@@ -26,7 +26,7 @@ const (
 	telegramDialTimeout      = 10 * time.Second
 	telegramMaxResponseBytes = 64 * 1024
 	telegramMaxErrorBytes    = 400
-	telegramUserAgent        = "rt-research-notify/1.0"
+	telegramUserAgent        = "pwnix-notify/1.0"
 )
 
 var (

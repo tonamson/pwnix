@@ -12,11 +12,11 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
-	"rtresearch/internal/domain"
-	"rtresearch/internal/engine"
-	"rtresearch/internal/playbooks"
-	"rtresearch/internal/policy"
-	"rtresearch/internal/secrets"
+	"pwnix/internal/domain"
+	"pwnix/internal/engine"
+	"pwnix/internal/playbooks"
+	"pwnix/internal/policy"
+	"pwnix/internal/secrets"
 )
 
 func listPlaybookRows(t *testing.T, env *v2TestEnv) []map[string]any {

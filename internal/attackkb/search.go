@@ -12,9 +12,9 @@ import (
 	"strings"
 	"time"
 
-	"rtresearch/internal/agents"
-	"rtresearch/internal/domain"
-	"rtresearch/internal/store"
+	"pwnix/internal/agents"
+	"pwnix/internal/domain"
+	"pwnix/internal/store"
 )
 
 // SearchQuery is the bounded attack corpus search request. Free text fields

@@ -10,9 +10,9 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"rtresearch/internal/domain"
-	"rtresearch/internal/store"
-	"rtresearch/internal/trajectory"
+	"pwnix/internal/domain"
+	"pwnix/internal/store"
+	"pwnix/internal/trajectory"
 )
 
 func rewardsByMetric(t *testing.T, rewards []domain.TrajectoryReward) map[string]domain.TrajectoryReward {

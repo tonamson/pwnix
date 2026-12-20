@@ -9,7 +9,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"rtresearch/internal/agents"
+	"pwnix/internal/agents"
 )
 
 func validExtraction() agents.CuratorExtraction {

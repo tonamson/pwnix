@@ -13,9 +13,9 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"rtresearch/internal/domain"
-	"rtresearch/internal/knowledge"
-	"rtresearch/internal/store"
+	"pwnix/internal/domain"
+	"pwnix/internal/knowledge"
+	"pwnix/internal/store"
 )
 
 const (

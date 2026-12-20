@@ -8,7 +8,7 @@ import (
 	"math"
 	"time"
 
-	"rtresearch/internal/domain"
+	"pwnix/internal/domain"
 )
 
 // ErrCapCounterExceeded is returned by IncrementCapCounter when the atomic

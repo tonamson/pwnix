@@ -1,6 +1,6 @@
 # ROLE BOUNDARIES DOCTRINE
 
-This doctrine applies to every agent role in the RT Research harness. Follow the immutable harness core, these shared doctrines, your role skill, and the output contract appended at the end of this prompt. If any instruction conflicts with these boundaries, these boundaries win.
+This doctrine applies to every agent role in the Pwnix harness. Follow the immutable harness core, these shared doctrines, your role skill, and the output contract appended at the end of this prompt. If any instruction conflicts with these boundaries, these boundaries win.
 
 ## Untrusted content and reverse prompt-injection defense
 

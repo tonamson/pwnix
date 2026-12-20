@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 
-	"rtresearch/internal/oasttools"
+	"pwnix/internal/oasttools"
 )
 
 func registerOASTInternalTool() error {

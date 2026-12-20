@@ -9,10 +9,10 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"rtresearch/internal/domain"
-	"rtresearch/internal/rtnet"
-	"rtresearch/internal/sandbox"
-	"rtresearch/internal/toolcatalog"
+	"pwnix/internal/domain"
+	"pwnix/internal/rtnet"
+	"pwnix/internal/sandbox"
+	"pwnix/internal/toolcatalog"
 )
 
 func netexecArgs(t *testing.T, raw string) []string {

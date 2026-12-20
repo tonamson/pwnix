@@ -14,12 +14,12 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"rtresearch/internal/artifacts"
-	"rtresearch/internal/domain"
-	"rtresearch/internal/engine"
-	"rtresearch/internal/queue"
-	"rtresearch/internal/secrets"
-	"rtresearch/internal/store"
+	"pwnix/internal/artifacts"
+	"pwnix/internal/domain"
+	"pwnix/internal/engine"
+	"pwnix/internal/queue"
+	"pwnix/internal/secrets"
+	"pwnix/internal/store"
 )
 
 func newCuratorAPIEnv(t *testing.T, nowFn func() time.Time) (*httptest.Server, *store.Store, *artifacts.Store, string, *engine.Engine) {

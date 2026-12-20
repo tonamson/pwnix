@@ -11,9 +11,9 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"rtresearch/internal/agents"
-	"rtresearch/internal/domain"
-	"rtresearch/internal/vault"
+	"pwnix/internal/agents"
+	"pwnix/internal/domain"
+	"pwnix/internal/vault"
 )
 
 func newAssistantTools(t *testing.T, h *harness) *assistantTools {

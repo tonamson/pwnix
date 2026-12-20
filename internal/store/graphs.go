@@ -5,7 +5,7 @@ import (
 	"database/sql"
 	"errors"
 
-	"rtresearch/internal/domain"
+	"pwnix/internal/domain"
 )
 
 const graphSnapshotCols = `id, run_id, seq, label, nodes_json, edges_json, artifact_id, created_at`

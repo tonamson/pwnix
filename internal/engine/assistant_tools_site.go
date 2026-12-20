@@ -8,11 +8,11 @@ import (
 	"strings"
 	"time"
 
-	"rtresearch/internal/agents"
-	"rtresearch/internal/domain"
-	"rtresearch/internal/report"
-	"rtresearch/internal/store"
-	"rtresearch/internal/toolcatalog"
+	"pwnix/internal/agents"
+	"pwnix/internal/domain"
+	"pwnix/internal/report"
+	"pwnix/internal/store"
+	"pwnix/internal/toolcatalog"
 )
 
 type assistantEngagementSummary struct {

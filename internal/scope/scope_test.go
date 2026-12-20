@@ -5,8 +5,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"rtresearch/internal/domain"
-	"rtresearch/internal/scope"
+	"pwnix/internal/domain"
+	"pwnix/internal/scope"
 )
 
 func mustCompile(t *testing.T, rules ...domain.ScopeRule) *scope.Matcher {

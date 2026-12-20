@@ -8,8 +8,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"rtresearch/internal/dind"
-	"rtresearch/internal/sandbox"
+	"pwnix/internal/dind"
+	"pwnix/internal/sandbox"
 )
 
 var (

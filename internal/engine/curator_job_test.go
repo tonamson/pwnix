@@ -12,9 +12,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"rtresearch/internal/curator"
-	"rtresearch/internal/domain"
-	"rtresearch/internal/queue"
+	"pwnix/internal/curator"
+	"pwnix/internal/domain"
+	"pwnix/internal/queue"
 )
 
 func seedCurateRun(t *testing.T, st interface {

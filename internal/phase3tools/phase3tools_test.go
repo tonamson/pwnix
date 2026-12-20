@@ -11,13 +11,13 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"rtresearch/internal/artifacts"
-	"rtresearch/internal/domain"
-	"rtresearch/internal/engine"
-	"rtresearch/internal/labrunner"
-	"rtresearch/internal/labservice"
-	"rtresearch/internal/policy"
-	"rtresearch/internal/store"
+	"pwnix/internal/artifacts"
+	"pwnix/internal/domain"
+	"pwnix/internal/engine"
+	"pwnix/internal/labrunner"
+	"pwnix/internal/labservice"
+	"pwnix/internal/policy"
+	"pwnix/internal/store"
 )
 
 type fakeRunner struct {

@@ -9,8 +9,8 @@ import (
 	"strings"
 	"unicode"
 
-	"rtresearch/internal/cloudtools"
-	"rtresearch/internal/intel"
+	"pwnix/internal/cloudtools"
+	"pwnix/internal/intel"
 )
 
 const (

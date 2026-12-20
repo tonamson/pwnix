@@ -14,9 +14,9 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
-	"rtresearch/internal/domain"
-	"rtresearch/internal/policy"
-	"rtresearch/internal/store"
+	"pwnix/internal/domain"
+	"pwnix/internal/policy"
+	"pwnix/internal/store"
 )
 
 func newCapsStore(t *testing.T) *store.Store {

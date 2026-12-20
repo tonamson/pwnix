@@ -10,7 +10,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"rtresearch/internal/domain"
+	"pwnix/internal/domain"
 )
 
 const curatorSettingsCols = `enabled, interval_minutes, initial_backfill_days, pending_recheck_days,

@@ -9,7 +9,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"rtresearch/internal/domain"
+	"pwnix/internal/domain"
 )
 
 func seedStoreTTP(t *testing.T, st *Store, mutate func(*domain.KB_TTP)) domain.KB_TTP {

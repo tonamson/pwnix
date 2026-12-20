@@ -23,7 +23,7 @@ const (
 	defaultMaxBytes     int64 = 2 << 20 // 2 MiB
 	defaultMaxRedirects       = 3
 	defaultTimeout            = 20 * time.Second
-	defaultUserAgent          = "rt-research-intel/1.0"
+	defaultUserAgent          = "pwnix-intel/1.0"
 	maxErrorSnippet           = 500
 	rawErrorReadLimit         = 1024
 )

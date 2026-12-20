@@ -11,7 +11,7 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
-	"rtresearch/internal/domain"
+	"pwnix/internal/domain"
 )
 
 const (

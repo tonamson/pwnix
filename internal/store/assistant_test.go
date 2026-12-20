@@ -9,7 +9,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"rtresearch/internal/domain"
+	"pwnix/internal/domain"
 )
 
 const assistantTestSummary = `{"complete":true,"target":{"kind":"engagement","label":"Acme"},"fields":[],"consequences":[]}`

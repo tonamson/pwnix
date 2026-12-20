@@ -15,8 +15,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"rtresearch/internal/dind"
-	"rtresearch/internal/toolcatalog"
+	"pwnix/internal/dind"
+	"pwnix/internal/toolcatalog"
 )
 
 func dockerfileInstructions(df string) string {

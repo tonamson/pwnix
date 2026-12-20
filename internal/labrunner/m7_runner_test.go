@@ -11,9 +11,9 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"rtresearch/internal/dind"
-	"rtresearch/internal/phase3"
-	"rtresearch/internal/sandbox"
+	"pwnix/internal/dind"
+	"pwnix/internal/phase3"
+	"pwnix/internal/sandbox"
 )
 
 func TestSecurityM7RunnerUnavailableFailClosed(t *testing.T) {

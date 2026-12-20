@@ -14,7 +14,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"rtresearch/internal/domain"
+	"pwnix/internal/domain"
 )
 
 // U2 KB TTP and detection-rule persistence with FTS5 search. Trust is

@@ -10,9 +10,9 @@ import (
 	"strings"
 	"time"
 
-	"rtresearch/internal/domain"
-	"rtresearch/internal/intel"
-	"rtresearch/internal/store"
+	"pwnix/internal/domain"
+	"pwnix/internal/intel"
+	"pwnix/internal/store"
 )
 
 // Request is one validated attack corpus tool invocation.

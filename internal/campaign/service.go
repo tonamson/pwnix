@@ -13,9 +13,9 @@ import (
 
 	"github.com/google/uuid"
 
-	"rtresearch/internal/domain"
-	"rtresearch/internal/policy"
-	"rtresearch/internal/store"
+	"pwnix/internal/domain"
+	"pwnix/internal/policy"
+	"pwnix/internal/store"
 )
 
 // ErrPlanExecutorUnavailable is returned when a plan confirmation needs an

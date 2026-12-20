@@ -5,7 +5,7 @@ import (
 	"regexp"
 	"strings"
 
-	"rtresearch/internal/vault"
+	"pwnix/internal/vault"
 )
 
 // ErrRedactorRequired is returned by SanitizeForCapture when no redactor is

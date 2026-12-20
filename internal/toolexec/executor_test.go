@@ -14,11 +14,11 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"rtresearch/internal/artifacts"
-	"rtresearch/internal/domain"
-	"rtresearch/internal/rtguard"
-	"rtresearch/internal/sandbox"
-	"rtresearch/internal/store"
+	"pwnix/internal/artifacts"
+	"pwnix/internal/domain"
+	"pwnix/internal/rtguard"
+	"pwnix/internal/sandbox"
+	"pwnix/internal/store"
 )
 
 var (
@@ -124,7 +124,7 @@ func (f *fakeSandbox) EnsureResearchNetwork(_ context.Context, engagementID, pro
 		return sandbox.NetworkInfo{}, f.networkErr
 	}
 	return sandbox.NetworkInfo{
-		Name:     "rt-research-" + engagementID,
+		Name:     "pwnix-" + engagementID,
 		ProxyURL: "http://research_" + engagementID + ":" + proxySecret + "@rtguard:8080",
 	}, nil
 }
@@ -1584,7 +1584,7 @@ func TestExecuteCLIScanStagesInputArtifactAndUsesResearchProfile(t *testing.T) {
 			require.False(t, spec.Offline)
 			require.Equal(t, "http://research_"+testEngagementID+":", spec.ProxyURL[:len("http://research_"+testEngagementID+":")])
 			require.Contains(t, spec.ProxyURL, "@rtguard:8080")
-			require.Equal(t, "rt-research-"+testEngagementID, spec.NetworkName)
+			require.Equal(t, "pwnix-"+testEngagementID, spec.NetworkName)
 
 			// Target network is untouched; research network/credentials are distinct.
 			require.Empty(t, h.sb.getNetworkCalls())

@@ -1,7 +1,7 @@
 package policy
 
 import (
-	"rtresearch/internal/domain"
+	"pwnix/internal/domain"
 )
 
 // EffectiveCloudRate validates and returns the effective cloud egress budget.

@@ -12,8 +12,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"rtresearch/internal/secrets"
-	"rtresearch/internal/trajectory"
+	"pwnix/internal/secrets"
+	"pwnix/internal/trajectory"
 )
 
 func testSealer(t *testing.T, fill byte) *secrets.Sealer {

@@ -7,7 +7,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"rtresearch/internal/providers"
+	"pwnix/internal/providers"
 )
 
 const maxSummaryRunes = 300

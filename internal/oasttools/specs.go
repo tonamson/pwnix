@@ -8,9 +8,9 @@ import (
 	"io"
 	"regexp"
 
-	"rtresearch/internal/domain"
-	"rtresearch/internal/intel"
-	"rtresearch/internal/policy"
+	"pwnix/internal/domain"
+	"pwnix/internal/intel"
+	"pwnix/internal/policy"
 )
 
 const (

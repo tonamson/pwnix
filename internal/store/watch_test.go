@@ -6,7 +6,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
-	"rtresearch/internal/domain"
+	"pwnix/internal/domain"
 )
 
 func TestSettingsRoundTripAndDelete(t *testing.T) {

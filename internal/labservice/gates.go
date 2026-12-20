@@ -3,7 +3,7 @@ package labservice
 import (
 	"fmt"
 
-	"rtresearch/internal/domain"
+	"pwnix/internal/domain"
 )
 
 var canonicalLabProfileOrder = []domain.LabProfile{

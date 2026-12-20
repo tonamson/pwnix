@@ -8,7 +8,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 
-	"rtresearch/internal/domain"
+	"pwnix/internal/domain"
 )
 
 func (s *Server) requireVerify(w http.ResponseWriter) bool {

@@ -12,13 +12,13 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"rtresearch/internal/agents"
-	"rtresearch/internal/campaign"
-	"rtresearch/internal/domain"
-	"rtresearch/internal/gateway"
-	"rtresearch/internal/providers"
-	"rtresearch/internal/store"
-	"rtresearch/internal/vault"
+	"pwnix/internal/agents"
+	"pwnix/internal/campaign"
+	"pwnix/internal/domain"
+	"pwnix/internal/gateway"
+	"pwnix/internal/providers"
+	"pwnix/internal/store"
+	"pwnix/internal/vault"
 )
 
 var campaignToolHashPattern = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)

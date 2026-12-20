@@ -6,10 +6,10 @@ import (
 	"strings"
 	"time"
 
-	"rtresearch/internal/domain"
-	"rtresearch/internal/store"
-	"rtresearch/internal/toolexec"
-	"rtresearch/internal/vault"
+	"pwnix/internal/domain"
+	"pwnix/internal/store"
+	"pwnix/internal/toolexec"
+	"pwnix/internal/vault"
 )
 
 // Injector is the M6 CredentialResolver and U2 CredentialPreparer backed by

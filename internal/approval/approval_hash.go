@@ -10,7 +10,7 @@ import (
 	"reflect"
 	"strings"
 
-	"rtresearch/internal/policy"
+	"pwnix/internal/policy"
 )
 
 // InvocationHashDomainSeparator prefixes every U2 invocation approval hash

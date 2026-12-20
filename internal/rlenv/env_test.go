@@ -15,11 +15,11 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
-	"rtresearch/internal/domain"
-	"rtresearch/internal/rlenv"
-	"rtresearch/internal/store"
-	"rtresearch/internal/toolexec"
-	"rtresearch/internal/trajectory"
+	"pwnix/internal/domain"
+	"pwnix/internal/rlenv"
+	"pwnix/internal/store"
+	"pwnix/internal/toolexec"
+	"pwnix/internal/trajectory"
 )
 
 const defaultAllowRules = `[{"id":"allow-http-fetch","tool":"http_fetch","decision":"auto_allow"}]`

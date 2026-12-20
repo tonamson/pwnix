@@ -14,11 +14,11 @@ import (
 
 	"github.com/google/uuid"
 
-	"rtresearch/internal/domain"
-	"rtresearch/internal/intel"
-	"rtresearch/internal/inteltools"
-	"rtresearch/internal/report"
-	"rtresearch/internal/store"
+	"pwnix/internal/domain"
+	"pwnix/internal/intel"
+	"pwnix/internal/inteltools"
+	"pwnix/internal/report"
+	"pwnix/internal/store"
 )
 
 // CVE watch event kinds. Events are engagement-scoped (ActorID is the

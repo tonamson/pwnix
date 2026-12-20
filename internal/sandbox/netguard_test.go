@@ -16,8 +16,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"rtresearch/internal/dind"
-	"rtresearch/internal/rtnet"
+	"pwnix/internal/dind"
+	"pwnix/internal/rtnet"
 )
 
 func newNetGuardTestManager(t *testing.T, fe *fakeEngine) *Manager {

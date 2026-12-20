@@ -6,7 +6,7 @@ import (
 	"errors"
 	"time"
 
-	"rtresearch/internal/domain"
+	"pwnix/internal/domain"
 )
 
 const runCols = `id, engagement_id, goal, origin, status, pause_requested, stop_requested, checkpoint_id, budget_tokens, model_routing, error, created_at, started_at, ended_at, execution_owner, execution_lease_expires_at`

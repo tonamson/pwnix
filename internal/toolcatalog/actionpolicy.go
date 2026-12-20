@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"strings"
 
-	"rtresearch/internal/policy"
+	"pwnix/internal/policy"
 )
 
 // ResolvedActionPolicy is the resolved per-invocation policy for a manifest

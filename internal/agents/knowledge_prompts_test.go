@@ -9,7 +9,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"rtresearch/internal/providers"
+	"pwnix/internal/providers"
 )
 
 func TestWorkerPromptIncludesKnowledgeCorpusGuidance(t *testing.T) {

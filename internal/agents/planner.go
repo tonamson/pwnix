@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"strings"
 
-	"rtresearch/internal/providers"
+	"pwnix/internal/providers"
 )
 
 // PlannerRequest is the input to one Planner turn.

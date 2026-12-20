@@ -18,7 +18,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"rtresearch/internal/rtnet"
+	"pwnix/internal/rtnet"
 )
 
 type fakeResolver struct {

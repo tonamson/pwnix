@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"time"
 
-	"rtresearch/internal/domain"
+	"pwnix/internal/domain"
 )
 
 // insertCaseItemTx inserts one case item inside tx.

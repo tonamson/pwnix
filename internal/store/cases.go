@@ -6,7 +6,7 @@ import (
 	"errors"
 	"time"
 
-	"rtresearch/internal/domain"
+	"pwnix/internal/domain"
 )
 
 const caseItemCols = `id, run_id, kind, trust, status, title, content_json, provenance_agent, provenance_node, provenance_source, artifact_refs_json, created_at, updated_at`

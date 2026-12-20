@@ -6,8 +6,8 @@ import (
 	"log/slog"
 	"strings"
 
-	"rtresearch/internal/agents"
-	"rtresearch/internal/attackkb"
+	"pwnix/internal/agents"
+	"pwnix/internal/attackkb"
 )
 
 const (

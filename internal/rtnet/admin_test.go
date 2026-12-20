@@ -16,7 +16,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"rtresearch/internal/rtnet"
+	"pwnix/internal/rtnet"
 )
 
 const testAdminToken = "rtnet-admin-secret"

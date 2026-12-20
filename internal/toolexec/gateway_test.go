@@ -6,7 +6,7 @@ import (
 	"errors"
 	"net"
 	"net/http/httptest"
-	"rtresearch/internal/toolcatalog"
+	"pwnix/internal/toolcatalog"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -14,11 +14,11 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"rtresearch/internal/domain"
-	"rtresearch/internal/l3policy"
-	"rtresearch/internal/rtnet"
-	"rtresearch/internal/sandbox"
-	"rtresearch/internal/store"
+	"pwnix/internal/domain"
+	"pwnix/internal/l3policy"
+	"pwnix/internal/rtnet"
+	"pwnix/internal/sandbox"
+	"pwnix/internal/store"
 )
 
 type gatewayTestAdmin struct {

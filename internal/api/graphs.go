@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"time"
 
-	"rtresearch/internal/domain"
+	"pwnix/internal/domain"
 )
 
 type nodeResponse struct {

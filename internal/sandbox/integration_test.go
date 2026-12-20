@@ -10,7 +10,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"rtresearch/internal/dind"
+	"pwnix/internal/dind"
 )
 
 // TestLiveRunToolUploadsFile exercises RunTool against a real dind engine.

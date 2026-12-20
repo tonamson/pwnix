@@ -8,7 +8,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"rtresearch/internal/domain"
+	"pwnix/internal/domain"
 )
 
 // probeTimeout bounds a provider connectivity probe so a stuck upstream cannot

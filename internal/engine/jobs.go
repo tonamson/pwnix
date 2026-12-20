@@ -12,11 +12,11 @@ import (
 
 	"github.com/google/uuid"
 
-	"rtresearch/internal/agents"
-	"rtresearch/internal/attackkb"
-	"rtresearch/internal/domain"
-	"rtresearch/internal/queue"
-	"rtresearch/internal/store"
+	"pwnix/internal/agents"
+	"pwnix/internal/attackkb"
+	"pwnix/internal/domain"
+	"pwnix/internal/queue"
+	"pwnix/internal/store"
 )
 
 // Queue job kinds handled by the engine.

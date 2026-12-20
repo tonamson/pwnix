@@ -3,8 +3,8 @@ package labservice
 import (
 	"fmt"
 
-	"rtresearch/internal/domain"
-	"rtresearch/internal/labrunner"
+	"pwnix/internal/domain"
+	"pwnix/internal/labrunner"
 )
 
 const PackPhase3 = "phase3"

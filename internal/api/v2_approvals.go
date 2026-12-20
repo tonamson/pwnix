@@ -12,10 +12,10 @@ import (
 	"strings"
 	"time"
 
-	"rtresearch/internal/approval"
-	"rtresearch/internal/domain"
-	"rtresearch/internal/policy"
-	"rtresearch/internal/store"
+	"pwnix/internal/approval"
+	"pwnix/internal/domain"
+	"pwnix/internal/policy"
+	"pwnix/internal/store"
 )
 
 type approvalCreateRequest struct {

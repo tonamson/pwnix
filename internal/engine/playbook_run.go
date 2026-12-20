@@ -9,10 +9,10 @@ import (
 
 	"github.com/google/uuid"
 
-	"rtresearch/internal/agents"
-	"rtresearch/internal/domain"
-	"rtresearch/internal/playbooks"
-	"rtresearch/internal/policy"
+	"pwnix/internal/agents"
+	"pwnix/internal/domain"
+	"pwnix/internal/playbooks"
+	"pwnix/internal/policy"
 )
 
 // ErrPlaybookEnvironmentMismatch is returned when a playbook's declared

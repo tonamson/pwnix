@@ -7,7 +7,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
-	"rtresearch/internal/domain"
+	"pwnix/internal/domain"
 )
 
 func seedFilterEvents(t *testing.T, st *Store) (base time.Time, events []domain.Event) {

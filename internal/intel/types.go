@@ -1,5 +1,5 @@
 // Package intel implements the safe CVE/web research HTTP client and the
-// source adapters used by the rt-research intel service.
+// source adapters used by the pwnix intel service.
 //
 // All outbound requests go through Client, which enforces HTTPS, a host
 // allowlist, resolved-IP SSRF checks (including DNS-rebinding protection),

@@ -18,16 +18,16 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"rtresearch/internal/artifacts"
-	"rtresearch/internal/cloudbroker"
-	"rtresearch/internal/domain"
-	"rtresearch/internal/engine"
-	"rtresearch/internal/labrunner"
-	"rtresearch/internal/labservice"
-	"rtresearch/internal/queue"
-	"rtresearch/internal/secrets"
-	"rtresearch/internal/store"
-	"rtresearch/internal/toolcatalog"
+	"pwnix/internal/artifacts"
+	"pwnix/internal/cloudbroker"
+	"pwnix/internal/domain"
+	"pwnix/internal/engine"
+	"pwnix/internal/labrunner"
+	"pwnix/internal/labservice"
+	"pwnix/internal/queue"
+	"pwnix/internal/secrets"
+	"pwnix/internal/store"
+	"pwnix/internal/toolcatalog"
 )
 
 type m7SecEnv struct {

@@ -8,7 +8,7 @@ import (
 	"net/http"
 	"strings"
 
-	"rtresearch/internal/domain"
+	"pwnix/internal/domain"
 )
 
 type anthropicAdapter struct{}

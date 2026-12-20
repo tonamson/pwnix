@@ -13,7 +13,7 @@ import (
 	"strings"
 	"time"
 
-	"rtresearch/internal/sandbox"
+	"pwnix/internal/sandbox"
 )
 
 // Runtime resource defaults and bounds shared by M7 runners and descriptors.

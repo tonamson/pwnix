@@ -1,4 +1,4 @@
-# RT Research — LLM Validation Report (OWASP Juice Shop Lab)
+# Pwnix — LLM Validation Report (OWASP Juice Shop Lab)
 
 Ngày: 2026-12-17
 Harness code: `main` tại commit `b6e385e` (Task 8 tooling `8ad085d`/`f26f63d`; budget fixes `639a973`/`b6e385e`)

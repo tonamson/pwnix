@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"rtresearch/internal/domain"
+	"pwnix/internal/domain"
 )
 
 const eventCols = `seq, run_id, ts, kind, actor_type, actor_id, node_id, payload_json, prev_hash, hash`

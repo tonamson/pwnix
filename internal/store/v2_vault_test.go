@@ -9,8 +9,8 @@ import (
 	"github.com/pressly/goose/v3"
 	"github.com/stretchr/testify/require"
 
-	"rtresearch/internal/domain"
-	"rtresearch/internal/secrets"
+	"pwnix/internal/domain"
+	"pwnix/internal/secrets"
 )
 
 func TestVaultCredentialStoreRoundTripAndValidation(t *testing.T) {

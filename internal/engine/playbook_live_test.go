@@ -32,14 +32,14 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
-	"rtresearch/internal/agents"
-	"rtresearch/internal/artifacts"
-	"rtresearch/internal/domain"
-	"rtresearch/internal/gateway"
-	"rtresearch/internal/providers"
-	"rtresearch/internal/secrets"
-	"rtresearch/internal/toolexec"
-	"rtresearch/internal/vault"
+	"pwnix/internal/agents"
+	"pwnix/internal/artifacts"
+	"pwnix/internal/domain"
+	"pwnix/internal/gateway"
+	"pwnix/internal/providers"
+	"pwnix/internal/secrets"
+	"pwnix/internal/toolexec"
+	"pwnix/internal/vault"
 )
 
 const labAPTDCIPDefault = "172.33.10.10"

@@ -14,7 +14,7 @@ import (
 	"strings"
 	"time"
 
-	"rtresearch/internal/dind"
+	"pwnix/internal/dind"
 )
 
 // ProviderQEMU is the WorkloadRef.Provider value reported by QEMURuntime.

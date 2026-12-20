@@ -9,9 +9,9 @@ import (
 	"strings"
 	"time"
 
-	"rtresearch/internal/domain"
-	"rtresearch/internal/labrunner"
-	"rtresearch/internal/notify"
+	"pwnix/internal/domain"
+	"pwnix/internal/labrunner"
+	"pwnix/internal/notify"
 )
 
 // DefaultTraceMaxBlobBytes is the default per-field plaintext capture blob
@@ -162,6 +162,19 @@ func (c Config) GoString() string { return c.String() }
 // DefaultLabWineImage is the canonical local Wine runner image ref.
 const DefaultLabWineImage = "rt-lab-wine:local"
 
+// DefaultDataDir is ~/.pwnix. Installs from before the rename keep using
+// ~/.rt-research until ~/.pwnix exists, so existing data is never orphaned.
+func DefaultDataDir(home string) string {
+	current := filepath.Join(home, ".pwnix")
+	legacy := filepath.Join(home, ".rt-research")
+	if _, err := os.Stat(current); os.IsNotExist(err) {
+		if info, err := os.Stat(legacy); err == nil && info.IsDir() {
+			return legacy
+		}
+	}
+	return current
+}
+
 func Load() (Config, error) {
 	dataDir := strings.TrimSpace(os.Getenv("RT_DATA_DIR"))
 	if dataDir == "" {
@@ -169,7 +182,7 @@ func Load() (Config, error) {
 		if err != nil {
 			return Config{}, fmt.Errorf("resolve home dir: %w", err)
 		}
-		dataDir = filepath.Join(home, ".rt-research")
+		dataDir = DefaultDataDir(home)
 	}
 	abs, err := filepath.Abs(dataDir)
 	if err != nil {

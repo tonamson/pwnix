@@ -8,7 +8,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"rtresearch/internal/domain"
+	"pwnix/internal/domain"
 )
 
 func scopeRule(typ domain.ScopeRuleType, value string) domain.ScopeRule {

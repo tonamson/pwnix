@@ -5,7 +5,7 @@ import (
 	"strings"
 	"time"
 
-	"rtresearch/internal/domain"
+	"pwnix/internal/domain"
 )
 
 // ToolClass identifies how a tool interacts with the target and external

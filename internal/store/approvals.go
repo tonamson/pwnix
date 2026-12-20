@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"rtresearch/internal/domain"
+	"pwnix/internal/domain"
 )
 
 // Shared approval workflow sentinels (V2 U1 Task 7). Callers match them with

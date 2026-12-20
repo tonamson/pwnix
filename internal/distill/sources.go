@@ -13,10 +13,10 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"rtresearch/internal/agents"
-	"rtresearch/internal/domain"
-	"rtresearch/internal/kb"
-	"rtresearch/internal/store"
+	"pwnix/internal/agents"
+	"pwnix/internal/domain"
+	"pwnix/internal/kb"
+	"pwnix/internal/store"
 )
 
 // Source bundle caps from the distiller spec (§4.3). The bundle is assembled

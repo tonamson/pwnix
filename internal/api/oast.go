@@ -4,7 +4,7 @@ import (
 	"errors"
 	"net/http"
 
-	"rtresearch/internal/oast"
+	"pwnix/internal/oast"
 )
 
 type oastSettingsUpdateRequest struct {

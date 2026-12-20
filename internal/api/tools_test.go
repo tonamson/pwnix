@@ -10,10 +10,10 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"rtresearch/internal/domain"
-	"rtresearch/internal/engine"
-	"rtresearch/internal/intel"
-	"rtresearch/internal/policy"
+	"pwnix/internal/domain"
+	"pwnix/internal/engine"
+	"pwnix/internal/intel"
+	"pwnix/internal/policy"
 )
 
 func TestToolsRoutesRequireAuth(t *testing.T) {

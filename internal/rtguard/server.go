@@ -26,9 +26,9 @@ import (
 	"sync"
 	"time"
 
-	"rtresearch/internal/domain"
-	"rtresearch/internal/ratelimit"
-	"rtresearch/internal/scope"
+	"pwnix/internal/domain"
+	"pwnix/internal/ratelimit"
+	"pwnix/internal/scope"
 )
 
 const (

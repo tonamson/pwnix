@@ -11,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	"rtresearch/internal/domain"
+	"pwnix/internal/domain"
 )
 
 // Canonical finding/evidence/PoC persistence (V2 U1 Task 9).

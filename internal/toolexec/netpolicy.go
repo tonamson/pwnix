@@ -16,12 +16,12 @@ import (
 	"strconv"
 	"strings"
 
-	"rtresearch/internal/domain"
-	"rtresearch/internal/l3policy"
-	"rtresearch/internal/rtnet"
-	"rtresearch/internal/sandbox"
-	"rtresearch/internal/store"
-	"rtresearch/internal/toolcatalog"
+	"pwnix/internal/domain"
+	"pwnix/internal/l3policy"
+	"pwnix/internal/rtnet"
+	"pwnix/internal/sandbox"
+	"pwnix/internal/store"
+	"pwnix/internal/toolcatalog"
 )
 
 const maxGatewayAllowRules = 64

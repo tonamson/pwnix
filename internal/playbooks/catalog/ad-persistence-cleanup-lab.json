@@ -5,7 +5,7 @@
   "description": "Lab-only persistence validation for scheduled tasks, local accounts and registry Run keys, with mandatory cleanup attestation.",
   "environment": "lab",
   "license": "Apache-2.0",
-  "license_note": "RT Research embedded playbook. Tool licenses apply: pywinrm MIT, Evil-WinRM LGPL-3.0-only.",
+  "license_note": "Pwnix embedded playbook. Tool licenses apply: pywinrm MIT, Evil-WinRM LGPL-3.0-only.",
   "params": [
     {
       "name": "domain",

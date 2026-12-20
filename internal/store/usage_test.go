@@ -7,7 +7,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
-	"rtresearch/internal/domain"
+	"pwnix/internal/domain"
 )
 
 func TestInsertAndAggregateUsage(t *testing.T) {

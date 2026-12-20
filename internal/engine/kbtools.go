@@ -5,8 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 
-	"rtresearch/internal/domain"
-	"rtresearch/internal/intel"
+	"pwnix/internal/domain"
+	"pwnix/internal/intel"
 )
 
 const (

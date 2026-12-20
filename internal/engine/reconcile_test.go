@@ -13,9 +13,9 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"rtresearch/internal/domain"
-	"rtresearch/internal/runtime"
-	"rtresearch/internal/store"
+	"pwnix/internal/domain"
+	"pwnix/internal/runtime"
+	"pwnix/internal/store"
 )
 
 type reconcileFakeRuntime struct {

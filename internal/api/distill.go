@@ -14,11 +14,11 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 
-	"rtresearch/internal/attackkb"
-	"rtresearch/internal/distill"
-	"rtresearch/internal/domain"
-	"rtresearch/internal/intel"
-	"rtresearch/internal/store"
+	"pwnix/internal/attackkb"
+	"pwnix/internal/distill"
+	"pwnix/internal/domain"
+	"pwnix/internal/intel"
+	"pwnix/internal/store"
 )
 
 const (

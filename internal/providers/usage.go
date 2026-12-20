@@ -1,6 +1,6 @@
 package providers
 
-import "rtresearch/internal/domain"
+import "pwnix/internal/domain"
 
 func WithTotal(protocol domain.Protocol, u Usage) Usage {
 	if protocol == domain.ProtocolAnthropicMessages {

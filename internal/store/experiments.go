@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"rtresearch/internal/domain"
+	"pwnix/internal/domain"
 )
 
 // Case link and experiment persistence (V2 U1 Task 10). Both endpoints of a

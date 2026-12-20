@@ -11,10 +11,10 @@ import (
 	"strings"
 	"time"
 
-	"rtresearch/internal/dind"
-	"rtresearch/internal/domain"
-	"rtresearch/internal/store"
-	"rtresearch/internal/vault"
+	"pwnix/internal/dind"
+	"pwnix/internal/domain"
+	"pwnix/internal/store"
+	"pwnix/internal/vault"
 )
 
 // ProviderDind is the WorkloadRef.Provider value reported by DindRuntime.

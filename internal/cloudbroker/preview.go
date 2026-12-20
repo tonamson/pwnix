@@ -7,8 +7,8 @@ import (
 	"strings"
 	"time"
 
-	"rtresearch/internal/domain"
-	"rtresearch/internal/store"
+	"pwnix/internal/domain"
+	"pwnix/internal/store"
 )
 
 // PreviewInput is the non-secret request to validate a cloud credential scope.

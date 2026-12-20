@@ -16,7 +16,7 @@ import (
 
 	"github.com/santhosh-tekuri/jsonschema/v5"
 
-	"rtresearch/internal/providers"
+	"pwnix/internal/providers"
 )
 
 const (

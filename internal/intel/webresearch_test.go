@@ -20,8 +20,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"rtresearch/internal/artifacts"
-	"rtresearch/internal/domain"
+	"pwnix/internal/artifacts"
+	"pwnix/internal/domain"
 )
 
 const webTestEngagementID = "eng-web-1"

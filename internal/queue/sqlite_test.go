@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
-	"rtresearch/internal/store"
+	"pwnix/internal/store"
 )
 
 func newTestQueue(t *testing.T, now *time.Time) *SQLiteQueue {

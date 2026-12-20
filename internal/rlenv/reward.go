@@ -6,8 +6,8 @@ import (
 	"fmt"
 	"strings"
 
-	"rtresearch/internal/domain"
-	"rtresearch/internal/trajectory"
+	"pwnix/internal/domain"
+	"pwnix/internal/trajectory"
 )
 
 // Reward computes the episode's verified rewards through trajectory.Assembler

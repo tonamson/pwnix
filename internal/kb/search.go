@@ -8,9 +8,9 @@ import (
 	"strings"
 	"time"
 
-	"rtresearch/internal/domain"
-	"rtresearch/internal/intel"
-	"rtresearch/internal/store"
+	"pwnix/internal/domain"
+	"pwnix/internal/intel"
+	"pwnix/internal/store"
 )
 
 // SearchQuery is the kb_search request. Filters mirror the spec's nested

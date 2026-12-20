@@ -5,7 +5,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"rtresearch/internal/vault"
+	"pwnix/internal/vault"
 )
 
 func TestCredentialRequirementsHashOnlyAndPasswordOnly(t *testing.T) {

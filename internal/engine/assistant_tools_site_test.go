@@ -8,8 +8,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"rtresearch/internal/domain"
-	"rtresearch/internal/playbooks"
+	"pwnix/internal/domain"
+	"pwnix/internal/playbooks"
 )
 
 func TestAssistantToolsSiteFiltersAndReaders(t *testing.T) {

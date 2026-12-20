@@ -10,9 +10,9 @@ import (
 	"sort"
 	"strings"
 
-	"rtresearch/internal/domain"
-	"rtresearch/internal/policy"
-	"rtresearch/internal/store"
+	"pwnix/internal/domain"
+	"pwnix/internal/policy"
+	"pwnix/internal/store"
 )
 
 // Deterministic convergence audit (V3 Task 3, spec §5.4).

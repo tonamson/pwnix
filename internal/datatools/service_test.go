@@ -12,7 +12,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"rtresearch/internal/toolcatalog"
+	"pwnix/internal/toolcatalog"
 )
 
 const fixtureCommit = "40ec65b3d4b2d48f7879791ef5066b4e481f42cb"

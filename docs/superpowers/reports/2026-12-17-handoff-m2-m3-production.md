@@ -1,4 +1,4 @@
-# RT Research - Handoff Report: M2/M3 In Progress to Production
+# Pwnix - Handoff Report: M2/M3 In Progress to Production
 
 Date: 2026-12-17
 Repo: `/Volumes/Code/Opensource/rt-research`
@@ -18,20 +18,20 @@ Original goal: complete the whole project to production:
 
 | Milestone | State | Evidence / location |
 |---|---|---|
-| M1 foundation (13 tasks) | Complete, reviewed, committed and merged to `main` at `0b7a16d` | `docs/superpowers/plans/2026-12-16-rt-research-m1-foundation.md` |
-| M2 scope/sandbox/tools (9 tasks) | **All 9 tasks complete, reviewed clean**, in working tree (uncommitted) | `docs/superpowers/plans/2026-12-17-rt-research-m2-scope-sandbox-tools.md`; ledger `.superpowers/sdd/2026-12-17-rt-research-m2-scope-sandbox-tools/progress.md` |
-| M3 engine/UI (8 tasks) | **Tasks 1-6 complete, reviewed clean/approved**, in working tree (uncommitted). Task 7 brief extracted, **not started**. Task 8 not started. | `docs/superpowers/plans/2026-12-17-rt-research-m3-engine-ui.md`; ledger `.superpowers/sdd/2026-12-17-rt-research-m3-engine-ui/progress.md` |
-| UI redesign plan | Not written yet | Acceptance criteria in `docs/superpowers/specs/2026-12-17-rt-research-m2-m3-delivery-addendum.md` section 4 and base spec section 9 |
-| M2b CVE Research + M4-M7 | Not planned in detail yet (only roadmap in addendum section 1) | Base spec `docs/superpowers/specs/2026-12-16-rt-research-design.md` sections 6.6/6.7/13 |
+| M1 foundation (13 tasks) | Complete, reviewed, committed and merged to `main` at `0b7a16d` | `docs/superpowers/plans/2026-12-16-pwnix-m1-foundation.md` |
+| M2 scope/sandbox/tools (9 tasks) | **All 9 tasks complete, reviewed clean**, in working tree (uncommitted) | `docs/superpowers/plans/2026-12-17-pwnix-m2-scope-sandbox-tools.md`; ledger `.superpowers/sdd/2026-12-17-pwnix-m2-scope-sandbox-tools/progress.md` |
+| M3 engine/UI (8 tasks) | **Tasks 1-6 complete, reviewed clean/approved**, in working tree (uncommitted). Task 7 brief extracted, **not started**. Task 8 not started. | `docs/superpowers/plans/2026-12-17-pwnix-m3-engine-ui.md`; ledger `.superpowers/sdd/2026-12-17-pwnix-m3-engine-ui/progress.md` |
+| UI redesign plan | Not written yet | Acceptance criteria in `docs/superpowers/specs/2026-12-17-pwnix-m2-m3-delivery-addendum.md` section 4 and base spec section 9 |
+| M2b CVE Research + M4-M7 | Not planned in detail yet (only roadmap in addendum section 1) | Base spec `docs/superpowers/specs/2026-12-16-pwnix-design.md` sections 6.6/6.7/13 |
 
-Binding design decisions for M2/M3: `docs/superpowers/specs/2026-12-17-rt-research-m2-m3-delivery-addendum.md`.
+Binding design decisions for M2/M3: `docs/superpowers/specs/2026-12-17-pwnix-m2-m3-delivery-addendum.md`.
 
 ## 3. Immediate next work (M3 Task 7 then Task 8)
 
 ### M3 Task 7 - rtw worker loop + dind provisioning + fake-LLM end-to-end integration
 
-- Brief (already extracted): `.superpowers/sdd/2026-12-17-rt-research-m3-engine-ui/task-7-brief.md`
-- Plan section: `docs/superpowers/plans/2026-12-17-rt-research-m3-engine-ui.md` Task 7.
+- Brief (already extracted): `.superpowers/sdd/2026-12-17-pwnix-m3-engine-ui/task-7-brief.md`
+- Plan section: `docs/superpowers/plans/2026-12-17-pwnix-m3-engine-ui.md` Task 7.
 - Current `cmd/rtw/main.go` already does M2 provisioning:
   - loads config/logging/store/master.key;
   - creates `dind.Client` (`dind.New(cfg.DockerHost, nil)`);
@@ -46,7 +46,7 @@ Binding design decisions for M2/M3: `docs/superpowers/specs/2026-12-17-rt-resear
 
 ### M3 Task 8 - OWASP lab + real local LLM validation
 
-- Brief: extract with `scripts/task-brief docs/superpowers/plans/2026-12-17-rt-research-m3-engine-ui.md 8`.
+- Brief: extract with `scripts/task-brief docs/superpowers/plans/2026-12-17-pwnix-m3-engine-ui.md 8`.
 - Lab already exists in working tree:
   - `compose.yaml` (NOTE: see discrepancy below about `docker-compose.yaml`), service `lab` under profile `lab` (OWASP Juice Shop digest-pinned, `127.0.0.1:3000:3000`, static IP on `lab-net`), `dind` attached to `lab-net`.
   - Scripts `scripts/rt-lab.sh` (up/down/status) and `scripts/lab-smoke.sh` (provisioning + lab + inner network connectivity).
@@ -69,7 +69,7 @@ Binding design decisions for M2/M3: `docs/superpowers/specs/2026-12-17-rt-resear
 
 - Skill templates/scripts: `/Users/tonamson/.agents/skills/subagent-driven-development/` (`scripts/task-brief`, `scripts/sdd-workspace`, `scripts/review-package`, `implementer-prompt.md`, `task-reviewer-prompt.md`, `re-review-prompt.md`) and `/Users/tonamson/.agents/skills/requesting-code-review/code-reviewer.md`. Also `/Users/tonamson/.agents/skills/writing-plans/` for new plans.
 - Because M2/M3 are uncommitted, `review-package` (git commit range) is not directly usable; previous tasks generated review diffs manually with `git diff --no-index /dev/null <untracked file>` + `git diff HEAD -- <tracked file>` into `.superpowers/sdd/<plan>/review-task-N.diff`. Continue that pattern, or ask user to commit milestone first.
-- Environment: Docker Desktop running. Existing other-project containers (`nd-*`) are on the host; don't interfere. Compose project name for this repo is `rt-research` (scripts pin `COMPOSE_PROJECT_NAME`).
+- Environment: Docker Desktop running. Existing other-project containers (`nd-*`) are on the host; don't interfere. Compose project name for this repo is `pwnix` (scripts pin `COMPOSE_PROJECT_NAME`).
 - Docker-only constraint: never run host go/node/npm. Commands:
   - Go tests: `docker compose run --rm gotool go test ./... -count=1` (last full run green through Task 6; re-run before/after changes).
   - Go vet/format: `docker compose run --rm gotool go vet ./...`; `docker compose run --rm gotool gofmt -l .`
@@ -103,8 +103,8 @@ M3 Tasks 1-6:
 ## 7. Known deferred minors / follow-ups (from ledgers)
 
 Read full lists in:
-- `.superpowers/sdd/2026-12-17-rt-research-m2-scope-sandbox-tools/progress.md`
-- `.superpowers/sdd/2026-12-17-rt-research-m3-engine-ui/progress.md`
+- `.superpowers/sdd/2026-12-17-pwnix-m2-scope-sandbox-tools/progress.md`
+- `.superpowers/sdd/2026-12-17-pwnix-m3-engine-ui/progress.md`
 
 Highlights:
 - M2: base image digest pinning deferred to M2 hardening; M2 `README`/operator docs deferred; retry orchestration mostly done in M3 gateway; M2b CVE Research not implemented; M4-M7 not implemented.

@@ -8,7 +8,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"rtresearch/internal/domain"
+	"pwnix/internal/domain"
 )
 
 func TestListReportCaseItemsFiltersProvenanceKindAndEngagement(t *testing.T) {

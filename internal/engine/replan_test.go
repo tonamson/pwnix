@@ -7,9 +7,9 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"rtresearch/internal/agents"
-	"rtresearch/internal/domain"
-	"rtresearch/internal/store"
+	"pwnix/internal/agents"
+	"pwnix/internal/domain"
+	"pwnix/internal/store"
 )
 
 func seedReplanTestRun(t *testing.T, h *harness, runID string, rawNodes []domain.Node, edges []domain.NodeEdge) *domain.Run {

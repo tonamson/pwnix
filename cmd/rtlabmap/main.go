@@ -12,7 +12,7 @@ import (
 	"os"
 	"strings"
 
-	"rtresearch/internal/owasplab"
+	"pwnix/internal/owasplab"
 )
 
 const usageText = `Usage: rtlabmap <command|flag> [args] [--json]

@@ -9,7 +9,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"rtresearch/internal/domain"
+	"pwnix/internal/domain"
 )
 
 // Session persistence (V2 U1). The store normalizes empty JSON columns and

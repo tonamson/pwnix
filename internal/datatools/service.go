@@ -14,8 +14,8 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"rtresearch/internal/intel"
-	"rtresearch/internal/toolcatalog"
+	"pwnix/internal/intel"
+	"pwnix/internal/toolcatalog"
 )
 
 const (

@@ -9,8 +9,8 @@ import (
 	"strings"
 	"time"
 
-	"rtresearch/internal/dind"
-	"rtresearch/internal/phase3"
+	"pwnix/internal/dind"
+	"pwnix/internal/phase3"
 )
 
 const (

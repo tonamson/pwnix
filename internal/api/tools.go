@@ -4,9 +4,9 @@ import (
 	"encoding/json"
 	"net/http"
 
-	"rtresearch/internal/engine"
-	"rtresearch/internal/policy"
-	"rtresearch/internal/toolcatalog"
+	"pwnix/internal/engine"
+	"pwnix/internal/policy"
+	"pwnix/internal/toolcatalog"
 )
 
 type toolManifestResponse struct {

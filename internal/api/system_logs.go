@@ -17,7 +17,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"rtresearch/internal/domain"
+	"pwnix/internal/domain"
 )
 
 const (

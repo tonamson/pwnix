@@ -9,7 +9,7 @@ import (
 	"sort"
 	"strings"
 
-	"rtresearch/internal/toolcatalog"
+	"pwnix/internal/toolcatalog"
 )
 
 const (

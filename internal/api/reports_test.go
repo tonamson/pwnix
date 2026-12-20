@@ -11,10 +11,10 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"rtresearch/internal/artifacts"
-	"rtresearch/internal/domain"
-	"rtresearch/internal/report"
-	"rtresearch/internal/store"
+	"pwnix/internal/artifacts"
+	"pwnix/internal/domain"
+	"pwnix/internal/report"
+	"pwnix/internal/store"
 )
 
 const apiReportSecret = "sk-ant-API-REPORT-SECRET-DO-NOT-EMIT"

@@ -17,11 +17,11 @@ import (
 	"unicode"
 
 	"github.com/stretchr/testify/require"
-	"rtresearch/internal/artifacts"
-	"rtresearch/internal/domain"
-	"rtresearch/internal/logging"
-	"rtresearch/internal/secrets"
-	"rtresearch/internal/store"
+	"pwnix/internal/artifacts"
+	"pwnix/internal/domain"
+	"pwnix/internal/logging"
+	"pwnix/internal/secrets"
+	"pwnix/internal/store"
 )
 
 func newSystemLogsEnv(t *testing.T, logDir string, now func() time.Time) (*httptest.Server, *store.Store, string) {

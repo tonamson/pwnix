@@ -10,11 +10,11 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"rtresearch/internal/agents"
-	"rtresearch/internal/datatools"
-	"rtresearch/internal/domain"
-	"rtresearch/internal/policy"
-	"rtresearch/internal/toolexec"
+	"pwnix/internal/agents"
+	"pwnix/internal/datatools"
+	"pwnix/internal/domain"
+	"pwnix/internal/policy"
+	"pwnix/internal/toolexec"
 )
 
 const datatoolsFixtureCommit = "40ec65b3d4b2d48f7879791ef5066b4e481f42cb"

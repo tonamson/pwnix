@@ -9,7 +9,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"rtresearch/internal/domain"
+	"pwnix/internal/domain"
 )
 
 func seedKBTestTTP(t *testing.T, svc *Service, trust domain.PlaybookTrust) domain.KB_TTP {

@@ -14,15 +14,15 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"rtresearch/internal/agents"
-	"rtresearch/internal/approval"
-	"rtresearch/internal/attackkb"
-	"rtresearch/internal/domain"
-	"rtresearch/internal/intel"
-	"rtresearch/internal/inteltools"
-	"rtresearch/internal/kbtools"
-	"rtresearch/internal/policy"
-	"rtresearch/internal/toolexec"
+	"pwnix/internal/agents"
+	"pwnix/internal/approval"
+	"pwnix/internal/attackkb"
+	"pwnix/internal/domain"
+	"pwnix/internal/intel"
+	"pwnix/internal/inteltools"
+	"pwnix/internal/kbtools"
+	"pwnix/internal/policy"
+	"pwnix/internal/toolexec"
 )
 
 var internalToolTestSeq atomic.Int64

@@ -14,10 +14,10 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"rtresearch/internal/domain"
-	"rtresearch/internal/providers"
-	"rtresearch/internal/secrets"
-	"rtresearch/internal/store"
+	"pwnix/internal/domain"
+	"pwnix/internal/providers"
+	"pwnix/internal/secrets"
+	"pwnix/internal/store"
 )
 
 func decodeProviderResponse(t *testing.T, data []byte) providerResponse {

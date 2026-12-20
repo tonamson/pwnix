@@ -1,4 +1,4 @@
-// Package agents implements the LLM-backed agent roles of the RT Research
+// Package agents implements the LLM-backed agent roles of the Pwnix
 // harness: Supervisor, Planner, worker agents (recon/analyst/exploit/verifier
 // plus the lab_replay/rea_analyst specialist roles) and Reporter. All model
 // calls go through the provider gateway. Untrusted
@@ -21,10 +21,10 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"rtresearch/internal/domain"
-	"rtresearch/internal/gateway"
-	"rtresearch/internal/providers"
-	"rtresearch/internal/store"
+	"pwnix/internal/domain"
+	"pwnix/internal/gateway"
+	"pwnix/internal/providers"
+	"pwnix/internal/store"
 )
 
 // Agent role names used for prompts and usage attribution.
@@ -231,7 +231,7 @@ func sanitizeUntrusted(content string) string {
 
 // roleCorePrompt returns the immutable harness identity line for a role.
 func roleCorePrompt(role string) string {
-	return fmt.Sprintf("You are the %s agent of the RT Research harness, an authorized security testing platform.", role)
+	return fmt.Sprintf("You are the %s agent of the Pwnix harness, an authorized security testing platform.", role)
 }
 
 // systemPrompt builds a role system prompt for roles without embedded skills

@@ -17,7 +17,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"rtresearch/internal/dind"
+	"pwnix/internal/dind"
 )
 
 func cloudTestSpec() CloudToolRunSpec {

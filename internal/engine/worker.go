@@ -10,17 +10,17 @@ import (
 
 	"github.com/google/uuid"
 
-	"rtresearch/internal/agents"
-	"rtresearch/internal/approval"
-	"rtresearch/internal/approvalhash"
-	"rtresearch/internal/domain"
-	"rtresearch/internal/intel"
-	"rtresearch/internal/inteltools"
-	"rtresearch/internal/policy"
-	"rtresearch/internal/providers"
-	"rtresearch/internal/store"
-	"rtresearch/internal/toolcatalog"
-	"rtresearch/internal/toolexec"
+	"pwnix/internal/agents"
+	"pwnix/internal/approval"
+	"pwnix/internal/approvalhash"
+	"pwnix/internal/domain"
+	"pwnix/internal/intel"
+	"pwnix/internal/inteltools"
+	"pwnix/internal/policy"
+	"pwnix/internal/providers"
+	"pwnix/internal/store"
+	"pwnix/internal/toolcatalog"
+	"pwnix/internal/toolexec"
 )
 
 const maxInternalToolOutputBytes = inteltools.MaxOutputBytes

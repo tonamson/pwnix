@@ -9,7 +9,7 @@ import (
 	"strconv"
 	"strings"
 
-	"rtresearch/internal/domain"
+	"pwnix/internal/domain"
 )
 
 const maxEndpointLen = 2048

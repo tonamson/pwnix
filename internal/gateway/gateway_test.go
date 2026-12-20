@@ -13,9 +13,9 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"rtresearch/internal/domain"
-	"rtresearch/internal/providers"
-	"rtresearch/internal/store"
+	"pwnix/internal/domain"
+	"pwnix/internal/providers"
+	"pwnix/internal/store"
 )
 
 type adapterStep struct {

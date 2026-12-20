@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"rtresearch/internal/store"
+	"pwnix/internal/store"
 )
 
 const (

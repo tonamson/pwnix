@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"time"
 
-	"rtresearch/internal/domain"
+	"pwnix/internal/domain"
 )
 
 const intelSettingsCols = `enabled_sources_json, cache_ttl_sec, fresh_since_days, auto_web_research, watch_interval_hours, research_allowlist_json, default_quota_per_minute, updated_at`

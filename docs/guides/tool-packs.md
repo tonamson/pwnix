@@ -163,7 +163,7 @@ IDs and gateway protocols.
 
 The canonical invocation hash is
 `approvalhash.Compute(Binding)` — hex SHA-256 over
-`"rtresearch.approval.v1\x00"` plus canonical JSON (sorted keys, no HTML
+`"pwnix.approval.v1\x00"` plus canonical JSON (sorted keys, no HTML
 escaping, no insignificant whitespace) binding: engagement ID, tool name,
 canonical validated args, effective policy fields, image ref, image digest,
 network mode, L3 policy JSON (gateway only; empty otherwise), credential

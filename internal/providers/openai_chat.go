@@ -10,7 +10,7 @@ import (
 	"sort"
 	"strings"
 
-	"rtresearch/internal/domain"
+	"pwnix/internal/domain"
 )
 
 type openaiChatAdapter struct{}

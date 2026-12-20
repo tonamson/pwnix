@@ -15,9 +15,9 @@ import (
 	"unicode"
 
 	"github.com/go-chi/chi/v5"
-	"rtresearch/internal/domain"
-	"rtresearch/internal/report"
-	"rtresearch/internal/store"
+	"pwnix/internal/domain"
+	"pwnix/internal/report"
+	"pwnix/internal/store"
 )
 
 const (

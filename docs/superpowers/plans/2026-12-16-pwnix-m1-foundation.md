@@ -115,7 +115,7 @@ WORKDIR /src
 
 `go.mod`:
 ```
-module rtresearch
+module pwnix
 
 go 1.26
 ```
@@ -699,7 +699,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
-	"rtresearch/internal/domain"
+	"pwnix/internal/domain"
 )
 
 func newTestStore(t *testing.T) *Store {
@@ -754,7 +754,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
-	"rtresearch/internal/domain"
+	"pwnix/internal/domain"
 )
 
 func TestInsertAndAggregateUsage(t *testing.T) {
@@ -891,7 +891,7 @@ import (
 	"errors"
 	"fmt"
 
-	"rtresearch/internal/domain"
+	"pwnix/internal/domain"
 )
 
 var ErrNotFound = errors.New("not found")
@@ -1002,7 +1002,7 @@ import (
 	"context"
 	"time"
 
-	"rtresearch/internal/domain"
+	"pwnix/internal/domain"
 )
 
 type UsageFilter struct {
@@ -1118,7 +1118,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
-	"rtresearch/internal/store"
+	"pwnix/internal/store"
 )
 
 func newTestQueue(t *testing.T, now *time.Time) *SQLiteQueue {
@@ -1401,7 +1401,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
-	"rtresearch/internal/domain"
+	"pwnix/internal/domain"
 )
 
 func TestWithTotalPerProtocol(t *testing.T) {
@@ -1458,7 +1458,7 @@ import (
 	"encoding/json"
 	"fmt"
 
-	"rtresearch/internal/domain"
+	"pwnix/internal/domain"
 )
 
 type Role string
@@ -1619,7 +1619,7 @@ func ReadSSE(r io.Reader, emit func(SSEEvent) error) error {
 ```go
 package providers
 
-import "rtresearch/internal/domain"
+import "pwnix/internal/domain"
 
 func WithTotal(protocol domain.Protocol, u Usage) Usage {
 	if protocol == domain.ProtocolAnthropicMessages {
@@ -1689,7 +1689,7 @@ import (
 	"net/http"
 	"strings"
 
-	"rtresearch/internal/domain"
+	"pwnix/internal/domain"
 )
 
 const maxErrorBody = 4096
@@ -1787,7 +1787,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
-	"rtresearch/internal/domain"
+	"pwnix/internal/domain"
 )
 
 func TestAnthropicAdapterStreamsTextToolAndUsage(t *testing.T) {
@@ -1911,7 +1911,7 @@ import (
 	"net/http"
 	"strings"
 
-	"rtresearch/internal/domain"
+	"pwnix/internal/domain"
 )
 
 type anthropicAdapter struct{}
@@ -2163,7 +2163,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
-	"rtresearch/internal/domain"
+	"pwnix/internal/domain"
 )
 
 func TestOpenAIResponsesAdapterStreamsTextToolAndUsage(t *testing.T) {
@@ -2255,7 +2255,7 @@ import (
 	"net/http"
 	"strings"
 
-	"rtresearch/internal/domain"
+	"pwnix/internal/domain"
 )
 
 type openaiResponsesAdapter struct{}
@@ -2510,7 +2510,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
-	"rtresearch/internal/domain"
+	"pwnix/internal/domain"
 )
 
 func TestOpenAIChatAdapterStreamsTextToolAndUsage(t *testing.T) {
@@ -2602,7 +2602,7 @@ import (
 	"sort"
 	"strings"
 
-	"rtresearch/internal/domain"
+	"pwnix/internal/domain"
 )
 
 type openaiChatAdapter struct{}
@@ -2890,7 +2890,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
-	"rtresearch/internal/domain"
+	"pwnix/internal/domain"
 )
 
 type fakeAdapter struct {
@@ -2951,7 +2951,7 @@ import (
 	"fmt"
 	"strings"
 
-	"rtresearch/internal/domain"
+	"pwnix/internal/domain"
 )
 
 type Registry struct {
@@ -3065,10 +3065,10 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
-	"rtresearch/internal/domain"
-	"rtresearch/internal/providers"
-	"rtresearch/internal/secrets"
-	"rtresearch/internal/store"
+	"pwnix/internal/domain"
+	"pwnix/internal/providers"
+	"pwnix/internal/secrets"
+	"pwnix/internal/store"
 )
 
 type fakeTester struct {
@@ -3363,10 +3363,10 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
-	"rtresearch/internal/domain"
-	"rtresearch/internal/providers"
-	"rtresearch/internal/secrets"
-	"rtresearch/internal/store"
+	"pwnix/internal/domain"
+	"pwnix/internal/providers"
+	"pwnix/internal/secrets"
+	"pwnix/internal/store"
 )
 
 type Tester interface {
@@ -3433,9 +3433,9 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
-	"rtresearch/internal/domain"
-	"rtresearch/internal/providers"
-	"rtresearch/internal/store"
+	"pwnix/internal/domain"
+	"pwnix/internal/providers"
+	"pwnix/internal/store"
 )
 
 type providerRequest struct {
@@ -3755,7 +3755,7 @@ import (
 	"net/http"
 	"time"
 
-	"rtresearch/internal/store"
+	"pwnix/internal/store"
 )
 
 func (s *Server) usageStats(w http.ResponseWriter, r *http.Request) {
@@ -4331,12 +4331,12 @@ import (
 	"syscall"
 	"time"
 
-	"rtresearch/internal/api"
-	"rtresearch/internal/config"
-	"rtresearch/internal/logging"
-	"rtresearch/internal/providers"
-	"rtresearch/internal/secrets"
-	"rtresearch/internal/store"
+	"pwnix/internal/api"
+	"pwnix/internal/config"
+	"pwnix/internal/logging"
+	"pwnix/internal/providers"
+	"pwnix/internal/secrets"
+	"pwnix/internal/store"
 )
 
 //go:embed all:webdist
@@ -4413,10 +4413,10 @@ import (
 	"os/signal"
 	"syscall"
 
-	"rtresearch/internal/config"
-	"rtresearch/internal/logging"
-	"rtresearch/internal/secrets"
-	"rtresearch/internal/store"
+	"pwnix/internal/config"
+	"pwnix/internal/logging"
+	"pwnix/internal/secrets"
+	"pwnix/internal/store"
 )
 
 func main() {

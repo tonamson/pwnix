@@ -8,11 +8,11 @@ import (
 	"fmt"
 	"io"
 
-	"rtresearch/internal/domain"
-	"rtresearch/internal/engine"
-	"rtresearch/internal/intel"
-	"rtresearch/internal/labservice"
-	"rtresearch/internal/policy"
+	"pwnix/internal/domain"
+	"pwnix/internal/engine"
+	"pwnix/internal/intel"
+	"pwnix/internal/labservice"
+	"pwnix/internal/policy"
 )
 
 type LabServiceStartArgs struct {

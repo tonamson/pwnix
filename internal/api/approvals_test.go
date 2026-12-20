@@ -9,8 +9,8 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
-	"rtresearch/internal/domain"
-	"rtresearch/internal/store"
+	"pwnix/internal/domain"
+	"pwnix/internal/store"
 )
 
 func seedTestApproval(t *testing.T, st *store.Store, mutate func(*domain.Approval)) domain.Approval {

@@ -5,7 +5,7 @@ import (
 	"strings"
 	"sync"
 
-	"rtresearch/internal/policy"
+	"pwnix/internal/policy"
 )
 
 // U2 APT manifest additive field domains.

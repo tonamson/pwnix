@@ -11,7 +11,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"rtresearch/internal/domain"
+	"pwnix/internal/domain"
 )
 
 // CVE auto-research/verification persistence (D1b Task 1). All SQL is

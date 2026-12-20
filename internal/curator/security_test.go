@@ -20,13 +20,13 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"rtresearch/internal/agents"
-	"rtresearch/internal/domain"
-	"rtresearch/internal/gateway"
-	"rtresearch/internal/intel"
-	"rtresearch/internal/kbtools"
-	"rtresearch/internal/policy"
-	"rtresearch/internal/providers"
+	"pwnix/internal/agents"
+	"pwnix/internal/domain"
+	"pwnix/internal/gateway"
+	"pwnix/internal/intel"
+	"pwnix/internal/kbtools"
+	"pwnix/internal/policy"
+	"pwnix/internal/providers"
 )
 
 func TestCuratorSecurityPromptInjectionAndPolicyIsolation(t *testing.T) {
@@ -551,12 +551,12 @@ func TestCuratorSecurityUntrustedFetchSanitizationCapsSSRFAndAllowlist(t *testin
 
 func TestCuratorSecurityNoExecOrSandboxDependency(t *testing.T) {
 	forbidden := map[string]bool{
-		"os/exec":                      true,
-		"syscall":                      true,
-		"runtime/cgo":                  true,
-		"rtresearch/internal/sandbox":  true,
-		"rtresearch/internal/toolexec": true,
-		"rtresearch/internal/engine":   true,
+		"os/exec":                 true,
+		"syscall":                 true,
+		"runtime/cgo":             true,
+		"pwnix/internal/sandbox":  true,
+		"pwnix/internal/toolexec": true,
+		"pwnix/internal/engine":   true,
 	}
 	dirs := []string{".", filepath.Join("..", "kb"), filepath.Join("..", "kbtools")}
 	parsed := 0

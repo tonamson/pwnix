@@ -14,8 +14,8 @@ import (
 	"strings"
 	"time"
 
-	"rtresearch/internal/domain"
-	"rtresearch/internal/store"
+	"pwnix/internal/domain"
+	"pwnix/internal/store"
 )
 
 // ExportManifestSchemaVersion is the schema version of the ZIP export

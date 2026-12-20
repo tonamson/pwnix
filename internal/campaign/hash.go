@@ -14,9 +14,9 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"rtresearch/internal/domain"
-	"rtresearch/internal/policy"
-	"rtresearch/internal/scope"
+	"pwnix/internal/domain"
+	"pwnix/internal/policy"
+	"pwnix/internal/scope"
 )
 
 // CampaignHashDomainSeparator prefixes every canonical campaign hash preimage:

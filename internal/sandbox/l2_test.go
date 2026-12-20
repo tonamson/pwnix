@@ -11,8 +11,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"rtresearch/internal/dind"
-	"rtresearch/internal/domain"
+	"pwnix/internal/dind"
+	"pwnix/internal/domain"
 )
 
 func TestEnsureL2SegmentLabOnly(t *testing.T) {

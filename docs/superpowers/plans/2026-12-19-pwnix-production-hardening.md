@@ -135,7 +135,7 @@ func CheckReadiness(ctx context.Context, deps ReadinessDeps) (ReadyReport, error
 type ReadyReport struct { OK bool; Reason string; SchemaVersion int64 }
 ```
 - `GET /api/v1/health` stays liveness 200. `GET /api/v1/readyz` returns 200 `{"status":"ok"}` or 503 `{"status":"unavailable","reason":"db_unavailable|schema_mismatch|data_dir_unwritable|key_unreadable"}`; no paths/DSNs/table names.
-- `GET /api/v1/version` returns `{"version","commit","date"}` only; build via `-ldflags -X rtresearch/internal/buildinfo.*`.
+- `GET /api/v1/version` returns `{"version","commit","date"}` only; build via `-ldflags -X pwnix/internal/buildinfo.*`.
 - `rtw` writes `<ReadyPath>` atomically every 15s with `{worker_id, started_at, heartbeat_at, version}`; removes it on clean shutdown; compose healthcheck requires freshness (`find -mmin -2`), not mere existence.
 - `RT_DEPLOYMENT_MODE`, `RT_SINGLE_OPERATOR_ACK`, `RT_TLS_TERMINATED`, `RT_READY_PATH`, `RT_SHUTDOWN_TIMEOUT` (45s), `RT_HTTP_SHUTDOWN_TIMEOUT` (10s) validated by `config.Load`.
 - `scripts/rt-bootstrap.sh --mode production|local [--no-build] [--json]`: validates compose config, file modes/volume, calls `ops-config-check.sh`, `rt-docker.sh deploy`/`up`, waits readiness, prints URL and `./scripts/rt-docker.sh token` hint; never prints token/master key.

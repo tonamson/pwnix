@@ -10,7 +10,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"rtresearch/internal/phase3"
+	"pwnix/internal/phase3"
 )
 
 // assertNoHostEscapeFields verifies a docker create body carries no host

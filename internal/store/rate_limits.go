@@ -5,7 +5,7 @@ import (
 	"database/sql"
 	"errors"
 
-	"rtresearch/internal/domain"
+	"pwnix/internal/domain"
 )
 
 const rateLimitSettingsCols = `default_requests_per_minute, default_burst, default_max_concurrent, default_dns_queries_per_minute, default_max_requests_per_run_per_domain, default_l3_packets_per_second, default_l3_packet_burst, default_l3_connections_per_minute, default_l3_connection_burst, default_l3_max_concurrent, default_l3_dns_queries_per_minute, default_l3_dns_burst, updated_at, updated_by`

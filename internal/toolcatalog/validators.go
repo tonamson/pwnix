@@ -9,7 +9,7 @@ import (
 	"strings"
 	"unicode"
 
-	"rtresearch/internal/domain"
+	"pwnix/internal/domain"
 )
 
 const (

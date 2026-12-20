@@ -405,7 +405,7 @@ default egress `eth0`, admin port 18081):
 ## Approval, hash and expiry
 
 Gateway approval hashes use the canonical `internal/approvalhash`
-(domain-separated `rtresearch.approval.v1\x00` + canonical JSON). The binding
+(domain-separated `pwnix.approval.v1\x00` + canonical JSON). The binding
 includes engagement ID, tool name, validated args, effective policy, image
 ref/digest, network mode `gateway`, canonical L3 policy JSON (including
 effective caps/resolved IPs/matched rule IDs), credential scope, account

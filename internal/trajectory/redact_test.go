@@ -8,8 +8,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"rtresearch/internal/trajectory"
-	"rtresearch/internal/vault"
+	"pwnix/internal/trajectory"
+	"pwnix/internal/vault"
 )
 
 func TestSanitizeForCaptureRedactsSecrets(t *testing.T) {

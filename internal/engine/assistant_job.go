@@ -15,8 +15,8 @@ import (
 
 	"github.com/google/uuid"
 
-	"rtresearch/internal/agents"
-	"rtresearch/internal/domain"
+	"pwnix/internal/agents"
+	"pwnix/internal/domain"
 )
 
 const (

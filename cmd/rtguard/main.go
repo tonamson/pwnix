@@ -14,8 +14,8 @@ import (
 	"syscall"
 	"time"
 
-	"rtresearch/internal/logging"
-	"rtresearch/internal/rtguard"
+	"pwnix/internal/logging"
+	"pwnix/internal/rtguard"
 )
 
 const (

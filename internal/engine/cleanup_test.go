@@ -11,9 +11,9 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
-	"rtresearch/internal/agents"
-	"rtresearch/internal/domain"
-	"rtresearch/internal/runtime"
+	"pwnix/internal/agents"
+	"pwnix/internal/domain"
+	"pwnix/internal/runtime"
 )
 
 const cleanupTestSecret = "Sup3rSecret!"

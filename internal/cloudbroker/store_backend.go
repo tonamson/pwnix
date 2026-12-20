@@ -6,9 +6,9 @@ import (
 	"errors"
 	"time"
 
-	"rtresearch/internal/domain"
-	"rtresearch/internal/secrets"
-	"rtresearch/internal/store"
+	"pwnix/internal/domain"
+	"pwnix/internal/secrets"
+	"pwnix/internal/store"
 )
 
 // CredentialMetadata is the non-secret credential view used by PreviewScope.

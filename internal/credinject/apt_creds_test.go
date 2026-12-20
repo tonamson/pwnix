@@ -14,14 +14,14 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"rtresearch/internal/artifacts"
-	"rtresearch/internal/domain"
-	"rtresearch/internal/rtguard"
-	"rtresearch/internal/sandbox"
-	"rtresearch/internal/store"
-	"rtresearch/internal/toolcatalog"
-	"rtresearch/internal/toolexec"
-	"rtresearch/internal/vault"
+	"pwnix/internal/artifacts"
+	"pwnix/internal/domain"
+	"pwnix/internal/rtguard"
+	"pwnix/internal/sandbox"
+	"pwnix/internal/store"
+	"pwnix/internal/toolcatalog"
+	"pwnix/internal/toolexec"
+	"pwnix/internal/vault"
 )
 
 const (
@@ -102,7 +102,7 @@ func (s *captureSandbox) EnsureEngagementNetwork(_ context.Context, id, _ string
 }
 
 func (s *captureSandbox) EnsureResearchNetwork(_ context.Context, id, _ string) (sandbox.NetworkInfo, error) {
-	return sandbox.NetworkInfo{Name: "rt-research-" + id, ProxyURL: "http://guard:8080"}, nil
+	return sandbox.NetworkInfo{Name: "pwnix-" + id, ProxyURL: "http://guard:8080"}, nil
 }
 
 func (s *captureSandbox) EnsureOfflineNetwork(_ context.Context, id string) (sandbox.NetworkInfo, error) {

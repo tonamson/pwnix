@@ -7,8 +7,8 @@ import (
 	"os"
 	"strings"
 
-	"rtresearch/internal/dind"
-	"rtresearch/internal/sandbox"
+	"pwnix/internal/dind"
+	"pwnix/internal/sandbox"
 )
 
 const (

@@ -20,15 +20,15 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"rtresearch/internal/artifacts"
-	"rtresearch/internal/cloudbroker"
-	"rtresearch/internal/dind"
-	"rtresearch/internal/domain"
-	"rtresearch/internal/providers"
-	"rtresearch/internal/rtguard"
-	"rtresearch/internal/sandbox"
-	"rtresearch/internal/secrets"
-	"rtresearch/internal/toolexec"
+	"pwnix/internal/artifacts"
+	"pwnix/internal/cloudbroker"
+	"pwnix/internal/dind"
+	"pwnix/internal/domain"
+	"pwnix/internal/providers"
+	"pwnix/internal/rtguard"
+	"pwnix/internal/sandbox"
+	"pwnix/internal/secrets"
+	"pwnix/internal/toolexec"
 )
 
 const (

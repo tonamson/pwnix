@@ -11,7 +11,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"rtresearch/internal/domain"
+	"pwnix/internal/domain"
 )
 
 // CVE knowledge distiller persistence (V2 D1). Docs and ideas are written

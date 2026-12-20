@@ -9,8 +9,8 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
-	"rtresearch/internal/domain"
-	"rtresearch/internal/inteltools"
+	"pwnix/internal/domain"
+	"pwnix/internal/inteltools"
 )
 
 const (

@@ -20,8 +20,8 @@ import (
 	"syscall"
 	"time"
 
-	"rtresearch/internal/logging"
-	"rtresearch/internal/rtnet"
+	"pwnix/internal/logging"
+	"pwnix/internal/rtnet"
 )
 
 const (

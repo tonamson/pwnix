@@ -8,7 +8,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"rtresearch/internal/policy"
+	"pwnix/internal/policy"
 )
 
 func baseApprovalHashFields(extraReverse bool) policy.ApprovalHashFields {

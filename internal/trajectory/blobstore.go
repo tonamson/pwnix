@@ -11,7 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"rtresearch/internal/secrets"
+	"pwnix/internal/secrets"
 )
 
 const (

@@ -5,8 +5,8 @@ import (
 	"errors"
 	"fmt"
 
-	"rtresearch/internal/toolcatalog"
-	"rtresearch/internal/toolexec"
+	"pwnix/internal/toolcatalog"
+	"pwnix/internal/toolexec"
 )
 
 // DataFileReader reads one allowlisted curated dataset by ID. It is satisfied

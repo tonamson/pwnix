@@ -15,7 +15,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"rtresearch/internal/rtguard"
+	"pwnix/internal/rtguard"
 )
 
 func connectStatus(t *testing.T, proxyURL, user, pass, host, port string) int {

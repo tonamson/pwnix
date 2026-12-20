@@ -22,9 +22,9 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"rtresearch/internal/domain"
-	"rtresearch/internal/ratelimit"
-	"rtresearch/internal/rtguard"
+	"pwnix/internal/domain"
+	"pwnix/internal/ratelimit"
+	"pwnix/internal/rtguard"
 )
 
 const testAdminToken = "admin-token-test"

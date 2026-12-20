@@ -10,7 +10,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
-	"rtresearch/internal/domain"
+	"pwnix/internal/domain"
 )
 
 func TestOpenAIChatAdapterStreamsTextToolAndUsage(t *testing.T) {

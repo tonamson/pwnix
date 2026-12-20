@@ -7,8 +7,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"rtresearch/internal/domain"
-	"rtresearch/internal/vault"
+	"pwnix/internal/domain"
+	"pwnix/internal/vault"
 )
 
 func TestLootAPIRawDBSecretScanAndCrossEngagement(t *testing.T) {

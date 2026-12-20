@@ -12,7 +12,7 @@ import (
 
 	"github.com/santhosh-tekuri/jsonschema/v5"
 
-	"rtresearch/internal/policy"
+	"pwnix/internal/policy"
 )
 
 const (

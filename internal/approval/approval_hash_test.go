@@ -8,8 +8,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"rtresearch/internal/approval"
-	"rtresearch/internal/policy"
+	"pwnix/internal/approval"
+	"pwnix/internal/policy"
 )
 
 func TestComputeInvocationHashDeterministicDomainSeparatedAndCanonical(t *testing.T) {

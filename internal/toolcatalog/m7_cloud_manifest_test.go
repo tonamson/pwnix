@@ -8,7 +8,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"rtresearch/internal/cloudtools"
+	"pwnix/internal/cloudtools"
 )
 
 func m7CloudManifestNames() []string {

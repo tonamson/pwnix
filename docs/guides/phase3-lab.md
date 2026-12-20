@@ -613,7 +613,7 @@ fake-dind/fake-runner/real-store tests. Default script run:
 [lab-cloud-smoke] SKIP: RT_LAB_CLOUD_LIVE not set; live lab-cloud smoke skipped (syntax/compose checks ran)
 ```
 
-Task 12 final Docker-only verification (worktree; shared cached `rt-research`
+Task 12 final Docker-only verification (worktree; shared cached `pwnix`
 volumes; stack services untouched):
 
 ```

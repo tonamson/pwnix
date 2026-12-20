@@ -12,8 +12,8 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"rtresearch/internal/domain"
-	"rtresearch/internal/toolexec"
+	"pwnix/internal/domain"
+	"pwnix/internal/toolexec"
 )
 
 // PrepareInput and Prepared are aliases of the toolexec contract so the

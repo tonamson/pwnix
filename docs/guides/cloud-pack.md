@@ -1,7 +1,7 @@
 # Cloud Pack Guide (Prowler, ScoutSuite, Pacu, Stratus Red Team, cloud_enum)
 
 The M7 Cloud pack adds opt-in cloud security assessment, adversary emulation
-and public cloud-storage OSINT to rt-research. It is **default-denied**: all
+and public cloud-storage OSINT to pwnix. It is **default-denied**: all
 cloud tools require global settings, an engagement `cloud_enabled` opt-in,
 per-invocation approval, and (for Pacu/Stratus) the `lab-cloud` profile. Cloud
 credentials are write-only inputs encrypted at rest, never placed in argv/env
@@ -490,7 +490,7 @@ Historical Task 5 live dind build (linux/arm64; `gotool-dind`,
 ```
 
 Task 12 final Docker-only verification (from worktree, shared cached
-`rt-research` project volumes; no stack services were restarted):
+`pwnix` project volumes; no stack services were restarted):
 
 ```
 COMPOSE_PROJECT_NAME=rt-research docker compose run --rm gotool sh -c \

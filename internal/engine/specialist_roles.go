@@ -9,12 +9,12 @@ import (
 	"net/url"
 	"strings"
 
-	"rtresearch/internal/agents"
-	"rtresearch/internal/domain"
-	"rtresearch/internal/policy"
-	"rtresearch/internal/providers"
-	"rtresearch/internal/scope"
-	"rtresearch/internal/toolcatalog"
+	"pwnix/internal/agents"
+	"pwnix/internal/domain"
+	"pwnix/internal/policy"
+	"pwnix/internal/providers"
+	"pwnix/internal/scope"
+	"pwnix/internal/toolcatalog"
 )
 
 // Structured specialist role policy error codes. Callers can inspect

@@ -18,13 +18,13 @@ import (
 
 	"github.com/google/uuid"
 
-	"rtresearch/internal/agents"
-	"rtresearch/internal/artifacts"
-	"rtresearch/internal/campaign"
-	"rtresearch/internal/domain"
-	"rtresearch/internal/runtime"
-	"rtresearch/internal/store"
-	"rtresearch/internal/vault"
+	"pwnix/internal/agents"
+	"pwnix/internal/artifacts"
+	"pwnix/internal/campaign"
+	"pwnix/internal/domain"
+	"pwnix/internal/runtime"
+	"pwnix/internal/store"
+	"pwnix/internal/vault"
 )
 
 // RuntimeProvider is the runtime provider abstraction consumed by the lab

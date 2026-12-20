@@ -12,10 +12,10 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
-	"rtresearch/internal/domain"
-	"rtresearch/internal/labservice"
-	"rtresearch/internal/phase3"
-	"rtresearch/internal/store"
+	"pwnix/internal/domain"
+	"pwnix/internal/labservice"
+	"pwnix/internal/phase3"
+	"pwnix/internal/store"
 )
 
 // M7 Phase 3 lab operator API: global lab settings with persisted availability

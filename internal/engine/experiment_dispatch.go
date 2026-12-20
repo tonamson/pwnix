@@ -7,7 +7,7 @@ import (
 	"strings"
 	"sync"
 
-	"rtresearch/internal/domain"
+	"pwnix/internal/domain"
 )
 
 // ExperimentKindHandler executes one experiment kind (U3 atomic, U5
