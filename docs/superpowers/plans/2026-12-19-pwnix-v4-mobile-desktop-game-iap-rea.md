@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Status: IN PROGRESS — Tasks 1–12 merged & reviewer-APPROVED.** Tasks 1–8 merged (see commits: Task 1 `1a144d0`; Task 2 `aa3a5c5`+`641bf7c`; Task 3 `94b8dcb`+`cbd4366`/`e21f5c6`; Task 4 `8e4b83d`+`5e738a5`; Task 5 `088a0bb`+`e0efcaa`/`8a3c620`; Task 6 `a8c2f7d`+`5292e18`/`e9fbed6`; Task 7 `fae0194`+`195ef46`/`b731bbc`; Task 8 `dd5b267`+`834d18f`). Task 9 scoped MITM capture merged `e7cb95a` + fixes `9e2afc1`/`e70e077` (reviewer APPROVED after 2 fix loops: addon scope parity, sanitizer/evidence handoff, runtime/readiness/approval binding/network lifecycle, gotool python). Task 10 IAP lab merged `bcf2c46` + fixes `defa9d0`/`bbcfa0e`/`84540e0`/`026acd8` + rebase commits `0f41bdc`/`739f09a` included? (Task 10 commits: `bcf2c46`, `defa9d0`, `bbcfa0e`, `84540e0`, `026acd8`; reviewer APPROVED after 4 fix loops: lab-game-iap policy, real approval/capability/binder gates, self-contained lazy image, host-side rtw replay against internal lab-iap with platform evidence store + canonical proof sha/rollback, clock-safe tests, fixture isolation/reset, compose reachability). Task 11 XenForo fixture merged `99e9cfd` + fixes `430c47f`/`41201e7`/`2c61774` (reviewer APPROVED after 3 fix loops: internal-only network+gotool reachability, per-source binder policy w/ mobile_dynamic+lab-xenforo, WebView network security config + shouldInterceptRequest, race-safe reset, simulation labels/capability skip; live gotool/container egress verified). Task 12 V4 impact goals/proof-gated coverage merged `8855ae4` + fix `7424dee` (reviewer APPROVED: unforgeable covp markers, hardened ImpactProof, non-proof kind/source normalization, verified-custody requirement). Latest migration: `00025_v4_mobile_desktop.sql` (next free `00026`). **Tasks 13–16 remaining.** Roadmap counts **299 total / 119 done (87 + V3 8 + D1b 12 + V4 12) / 180 remaining**; V4 12/16. Host Go/Node gates; RACE_SKIP no gotool-race; live dind/Android/desktop/MITM/XenForo/IAP gates truthful skips or explicit env passes as recorded.
+**Status: IN PROGRESS — Tasks 1–15 merged & reviewer-APPROVED; Task 16 in flight.** Tasks 1–12 merged as recorded previously. Task 13 platform lab chain merged `d179c61` + fix `c5e92be` (reviewer APPROVED: capability probe fail-closed, live promotion approval binding/consume/scope, cleanup attestation gating/retry, engagement binding, production binder platform_evidence_capture/iap_fixture). Task 14 V4 operator APIs merged `6257b92` + fix `d91a1b2` (reviewer APPROVED: scoped tokens default-deny route permissions + authenticated verify actor, REA probe fail-closed, lazy tool profile verify all 8, REA command allowlist, IAP reset approval consume, MITM auth/rollback). Task 15 platform UI merged `945866a` + fixes `04f2df7`/`325840e` (reviewer APPROVED: status labels/tones all enums, REA analysis panel wiring, evidence reveal focus/aria-live, REA command allowlist alignment; web 289 tests/289 pass, build 53 static pages, v4 Playwright 2 passed). Latest migration: `00025_v4_mobile_desktop.sql` (next free `00026`). **Task 16 (security/e2e/live-gated tests, docs, acceptance, roadmap reconciliation, final review) remaining.** Roadmap counts **299 total / 122 done (87 + V3 8 + D1b 12 + V4 15) / 177 remaining**; V4 15/16.
 
 **Goal:** Deliver phase C: pinned REA static analysis with a dedicated `rea_analyst` role, lazy mobile/Android/desktop/MITM/UI tool tiers, a game/IAP lab fixture, server/API-first impact proof, authorized target evidence capture with scoped raw-evidence exemption, and V3 coverage/lab/trigger/Telegram integration.
 
@@ -618,7 +618,7 @@ type ChainResult struct { Status string; EvidenceIDs []string; ImpactProofIDs []
 Errors: `lab_replay_unavailable`, `live_promotion_denied`, `evidence_proof_required`, `approval_required`, `capability_skip`.
 
 **Steps:**
-- [ ] 1. Write failing tests: `TestPlatformChainRequiresExploitAndVerifier` (one role pass => not verified); `TestPlatformChainTargetProof` (raw ledger/session evidence + proof row); `TestLivePromotionRequiresLabPassOwnerConfirm` (denied otherwise); `TestPlatformLabTriggerRedacted` (Telegram payload has evidence ID, no raw key/token); `TestPlatformLabCapabilitySkip` (no device/MITM => skipped, cleanup still runs); `TestPlatformLabCleanupAudit`.
+- [x] 1. Write failing tests: `TestPlatformChainRequiresExploitAndVerifier` (one role pass => not verified); `TestPlatformChainTargetProof` (raw ledger/session evidence + proof row); `TestLivePromotionRequiresLabPassOwnerConfirm` (denied otherwise); `TestPlatformLabTriggerRedacted` (Telegram payload has evidence ID, no raw key/token); `TestPlatformLabCapabilitySkip` (no device/MITM => skipped, cleanup still runs); `TestPlatformLabCleanupAudit`.
 
 ```go
 func TestPlatformChainRequiresExploitAndVerifier(t *testing.T) {
@@ -633,10 +633,10 @@ func TestLivePromotionRequiresLabPassOwnerConfirm(t *testing.T) {
     require.Equal(t, "live_promotion_denied", platform.Code(err))
 }
 ```
-- [ ] 2. Run: `docker compose run --rm gotool go test ./internal/campaign ./internal/engine -run 'TestPlatform' -count=1` — expected FAIL.
-- [ ] 3. Implement platform lab spec/handler, V3 lab replay dispatch by `LabKind`, exploit→verifier sequencing, impact proof validation, live promotion gate (verified lab + owner confirm + OPSEC + scope/approval/caps), trigger events through V3 notify (summary only), cleanup/audit, and register `platform_evidence_capture`/`platform_impact_proof`/`platform_lab_plan` role tools with approval/scope gates. Reuse V3 jobs; no second runner.
-- [ ] 4. Verify: `docker compose run --rm gotool go test ./internal/campaign ./internal/engine ./internal/notify -run 'TestPlatform|TestNotification' -count=1`; full gates.
-- [ ] 5. Commit: `git add internal/campaign/platform_lab.go internal/campaign/platform_lab_test.go internal/engine internal/notify && git commit -m "feat(v4): add platform lab chain and verified trigger promotion"`
+- [x] 2. Run: `docker compose run --rm gotool go test ./internal/campaign ./internal/engine -run 'TestPlatform' -count=1` — expected FAIL.
+- [x] 3. Implement platform lab spec/handler, V3 lab replay dispatch by `LabKind`, exploit→verifier sequencing, impact proof validation, live promotion gate (verified lab + owner confirm + OPSEC + scope/approval/caps), trigger events through V3 notify (summary only), cleanup/audit, and register `platform_evidence_capture`/`platform_impact_proof`/`platform_lab_plan` role tools with approval/scope gates. Reuse V3 jobs; no second runner.
+- [x] 4. Verify: `docker compose run --rm gotool go test ./internal/campaign ./internal/engine ./internal/notify -run 'TestPlatform|TestNotification' -count=1`; full gates.
+- [x] 5. Commit: `git add internal/campaign/platform_lab.go internal/campaign/platform_lab_test.go internal/engine internal/notify && git commit -m "feat(v4): add platform lab chain and verified trigger promotion"`
 
 ---
 
@@ -658,7 +658,7 @@ func (s *Server) getIAPLedger / postIAPReset
 All routes require operator auth; engagement ownership checked; unknown IDs 404; capability/version failures mapped to typed codes; no secrets in responses.
 
 **Steps:**
-- [ ] 1. Write failing tests: `TestAppArtifactUploadAuthAndOwnership`; `TestAppArtifactUploadTooLarge` (413); `TestEvidenceRawRequiresPermission` (403, no plaintext in error); `TestEvidenceRawAuditAndNoStore` (200 raw, `Cache-Control: no-store`, audit row); `TestREAAnalysisEnqueueAndProviderUnavailable` (202/409); `TestCapabilityProbeRoute`; `TestPlatformLabCreateUsesV3Actions`; `TestIAPLedgerAndReset`; `TestV4RoutesNoSecrets` (response body lacks sentinels).
+- [x] 1. Write failing tests: `TestAppArtifactUploadAuthAndOwnership`; `TestAppArtifactUploadTooLarge` (413); `TestEvidenceRawRequiresPermission` (403, no plaintext in error); `TestEvidenceRawAuditAndNoStore` (200 raw, `Cache-Control: no-store`, audit row); `TestREAAnalysisEnqueueAndProviderUnavailable` (202/409); `TestCapabilityProbeRoute`; `TestPlatformLabCreateUsesV3Actions`; `TestIAPLedgerAndReset`; `TestV4RoutesNoSecrets` (response body lacks sentinels).
 
 ```go
 func TestEvidenceRawRequiresPermission(t *testing.T) {
@@ -674,10 +674,10 @@ func TestEvidenceRawAuditAndNoStore(t *testing.T) {
     require.True(t, auditHas(t, "target_evidence_read", rec.ID))
 }
 ```
-- [ ] 2. Run: `docker compose run --rm gotool go test ./internal/api -run 'TestV4|TestAppArtifact|TestEvidence|TestIAP' -count=1` — expected FAIL.
-- [ ] 3. Implement handlers/service wiring, multipart cap, ownership, permissions, audit, idempotent job enqueue, error mapping, commercial-provider acknowledgment (no license upload; unacknowledged commercial provider stays `license_gated`), and register routes additively. Do not duplicate V3 lab action routes; `POST /labs` creates, V3 start/stop/replay operate.
-- [ ] 4. Verify: `docker compose run --rm gotool go test ./internal/api -count=1`; full gates.
-- [ ] 5. Commit: `git add internal/api && git commit -m "feat(v4): expose platform evidence and lab APIs"`
+- [x] 2. Run: `docker compose run --rm gotool go test ./internal/api -run 'TestV4|TestAppArtifact|TestEvidence|TestIAP' -count=1` — expected FAIL.
+- [x] 3. Implement handlers/service wiring, multipart cap, ownership, permissions, audit, idempotent job enqueue, error mapping, commercial-provider acknowledgment (no license upload; unacknowledged commercial provider stays `license_gated`), and register routes additively. Do not duplicate V3 lab action routes; `POST /labs` creates, V3 start/stop/replay operate.
+- [x] 4. Verify: `docker compose run --rm gotool go test ./internal/api -count=1`; full gates.
+- [x] 5. Commit: `git add internal/api && git commit -m "feat(v4): expose platform evidence and lab APIs"`
 
 ---
 
@@ -696,7 +696,7 @@ type EvidenceRow = {id: string; kind: string; secret_class: string; masked_previ
 UI behavior: masked evidence by default; reveal calls `/raw` only after explicit click; no localStorage/query persistence; copy/download audited; statuses from API only; EN/VI keys parity; reveal/audit test.
 
 **Steps:**
-- [ ] 1. Write failing tests: `TestV4SettingsTabAndApi` (fetch mocks, capability rows render honest reasons); `TestV4EvidenceMaskedByDefault` (raw sentinel absent from DOM before reveal); `TestV4EvidenceRevealAudited` (click calls raw endpoint, shows value, no localStorage); `TestV4I18nParity` (EN/VI keys equal); `TestV4ArtifactUploadErrors` (413/415 messages).
+- [x] 1. Write failing tests: `TestV4SettingsTabAndApi` (fetch mocks, capability rows render honest reasons); `TestV4EvidenceMaskedByDefault` (raw sentinel absent from DOM before reveal); `TestV4EvidenceRevealAudited` (click calls raw endpoint, shows value, no localStorage); `TestV4I18nParity` (EN/VI keys equal); `TestV4ArtifactUploadErrors` (413/415 messages).
 
 ```js
 test('evidence masked until reveal', async () => {
@@ -707,10 +707,10 @@ test('evidence masked until reveal', async () => {
   expect(localStorage.getItem('ev-1')).toBeNull()
 })
 ```
-- [ ] 2. Run: `docker compose run --rm web sh -c 'npm test -- v4-platform v4-i18n'` — expected FAIL.
-- [ ] 3. Implement settings tab/components, campaign panels wired to Task 14 APIs, evidence viewer, IAP ledger/proof, lab/MITM status, error/loading/empty states, EN/VI copy and event labels. No raw evidence in non-evidence components.
-- [ ] 4. Verify: `docker compose run --rm web sh -c 'npm test && npm run build'`; `docker compose --profile e2e run --rm web-e2e sh -c 'npm ci && PWNIX_WEB_BROWSER_SMOKE=1 npm run test:browser'` (live gated).
-- [ ] 5. Commit: `git add web && git commit -m "feat(v4): add platform settings evidence and IAP UI"`
+- [x] 2. Run: `docker compose run --rm web sh -c 'npm test -- v4-platform v4-i18n'` — expected FAIL.
+- [x] 3. Implement settings tab/components, campaign panels wired to Task 14 APIs, evidence viewer, IAP ledger/proof, lab/MITM status, error/loading/empty states, EN/VI copy and event labels. No raw evidence in non-evidence components.
+- [x] 4. Verify: `docker compose run --rm web sh -c 'npm test && npm run build'`; `docker compose --profile e2e run --rm web-e2e sh -c 'npm ci && PWNIX_WEB_BROWSER_SMOKE=1 npm run test:browser'` (live gated).
+- [x] 5. Commit: `git add web && git commit -m "feat(v4): add platform settings evidence and IAP UI"`
 
 ---
 
