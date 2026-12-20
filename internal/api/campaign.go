@@ -496,10 +496,12 @@ func (s *Server) getCampaign(w http.ResponseWriter, r *http.Request) {
 	detail["scope_proposals"] = scopeViews
 	detail["scope_rules"] = ruleViews
 	detail["coverage_summary"] = coverageSummary
+	detail["coverage"] = coverageSummary
 	detail["convergence"] = s.campaignRedactJSONValue(state.ConvergenceJSON)
 	detail["waiver"] = map[string]any{"recorded": waiverOK, "incomplete": waiverOK}
 	detail["labs"] = labViews
 	detail["recent_triggers"] = triggerViews
+	detail["triggers"] = triggerViews
 	writeJSON(w, http.StatusOK, detail)
 }
 

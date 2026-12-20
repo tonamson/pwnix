@@ -119,6 +119,26 @@ func TestCampaignReviewTransitionsConvergedOnlyAfterAuditPass(t *testing.T) {
 	require.Equal(t, "converged", events[1]["transitioned_to"])
 	require.Equal(t, float64(0), events[1]["gap_count"])
 	require.NotContains(t, rawEvents[0].PayloadJSON, "Sup3rSecret!")
+
+	// A new unresolved gap after convergence reopens the campaign to iterating.
+	gap, err := env.cov.AddCandidate(env.ctx, campaign.CoverageCandidate{
+		EngagementID: eng.ID, Kind: domain.CoverageEndpoint, DedupeKey: "GET:/admin", Title: "GET /admin",
+	})
+	require.NoError(t, err)
+	_, err = env.eng.EnqueueCampaignReview(env.ctx, eng.ID, run.ID)
+	require.NoError(t, err)
+	env.drainEngineQueue(t)
+	state, err = env.st.GetCampaignState(env.ctx, eng.ID)
+	require.NoError(t, err)
+	require.Equal(t, domain.CampaignIterating, state.State)
+	events = campaignReviewEventPayloads(t, env)
+	require.Len(t, events, 3)
+	require.Equal(t, false, events[2]["audit_passed"])
+	require.Equal(t, "iterating", events[2]["state"])
+	require.Equal(t, "iterating", events[2]["transitioned_to"])
+	require.Equal(t, "converged", events[2]["previous_state"])
+	require.Equal(t, 1, len(events[2]["gap_kinds"].([]any)))
+	_ = gap
 	require.NoError(t, env.st.VerifyEventChain(env.ctx))
 }
 

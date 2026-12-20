@@ -259,6 +259,11 @@ func (e *Engine) executeCampaignReview(ctx context.Context, payload CampaignRevi
 	if state.State == domain.CampaignIterating && audit.Passed {
 		state.State = domain.CampaignConverged
 		transitionedTo = string(domain.CampaignConverged)
+	} else if state.State == domain.CampaignConverged && !audit.Passed {
+		// A new unresolved coverage/impact gap reopens the campaign loop until
+		// it is resolved or an audited operator waiver/report decision is made.
+		state.State = domain.CampaignIterating
+		transitionedTo = string(domain.CampaignIterating)
 	}
 	state.UpdatedAt = e.now()
 	if err := state.Validate(); err != nil {
