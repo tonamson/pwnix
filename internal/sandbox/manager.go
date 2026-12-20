@@ -740,6 +740,15 @@ func singleFileTar(name string, data []byte) ([]byte, error) {
 // ImageID resolves the runtime Docker image ID (e.g. "sha256:...") for
 // imageRef from the engine. It binds approvals to the exact sandbox image
 // content.
+// SandboxImageRef returns the configured sandbox image reference used by
+// report/PoC package preview and replay wiring.
+func (m *Manager) SandboxImageRef() string {
+	if m == nil {
+		return defaultSandboxImage
+	}
+	return m.sandboxImage()
+}
+
 func (m *Manager) ImageID(ctx context.Context, imageRef string) (string, error) {
 	engine, err := m.requireEngine()
 	if err != nil {

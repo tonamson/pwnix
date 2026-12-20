@@ -55,7 +55,7 @@ var sanitizePatterns = []sanitizePattern{
 
 var (
 	piiEmailPattern = regexp.MustCompile(`[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}`)
-	piiPhonePattern = regexp.MustCompile(`(?:\+?\d{1,3}[ \-]?)?(?:\(?\d{3}\)?[ \-]?)\d{3}[ \-]?\d{4}`)
+	piiPhonePattern = regexp.MustCompile(`(?:\+?\d{1,3}[ .-])?(?:\(\d{3}\)[ .-]?|\d{3}[ .-])\d{3}[ .-]\d{4}`)
 )
 
 func sanitizeText(data []byte, redactor *vault.Redactor, opts SanitizeOptions) (SanitizeResult, error) {
@@ -103,3 +103,22 @@ func sanitizeText(data []byte, redactor *vault.Redactor, opts SanitizeOptions) (
 func Sanitize(data []byte, redactor *vault.Redactor, opts SanitizeOptions) (SanitizeResult, error) {
 	return sanitizeText(data, redactor, opts)
 }
+
+// Service/approval/replay sentinel errors.
+var (
+	ErrApprovalRequired       = errors.New("poc: approval required")
+	ErrApprovalHashMismatch   = errors.New("poc: approval hash mismatch")
+	ErrApprovalExpired        = errors.New("poc: approval expired")
+	ErrApprovalConsumed       = errors.New("poc: approval already consumed")
+	ErrApprovalInvalid        = errors.New("poc: approval invalid")
+	ErrArgsContainSecret      = errors.New("poc: arguments contain a secret or invalid value")
+	ErrInvalidMode            = errors.New("poc: invalid replay mode")
+	ErrInvalidInterpreter     = errors.New("poc: interpreter does not match package language")
+	ErrTargetRequired         = errors.New("poc: in_scope_target requires an absolute http/https target")
+	ErrScopeDenied            = errors.New("poc: target is outside engagement scope")
+	ErrEngagementUnauthorized = errors.New("poc: engagement is not active or authorization window is invalid")
+	ErrUnsupportedTargetMode  = errors.New("poc: unsupported target mode for interpreter")
+	ErrInterpreterUnavailable = errors.New("poc: interpreter unavailable in sandbox image")
+	ErrProxySecretUnavailable = errors.New("poc: engagement proxy secret unavailable")
+	ErrReplayRequestRequired  = errors.New("poc: replay_request_id is required")
+)
