@@ -53,14 +53,22 @@ const (
 	// RoleCVEResearcher is the prompt/usage attribution role for automated CVE
 	// research. It is intentionally not a worker role and never receives tools.
 	RoleCVEResearcher = "cve_researcher"
+	// RoleCVEVerifier is the prompt/usage attribution role for independent CVE
+	// verification. It is intentionally not a worker role and never receives
+	// tools.
+	RoleCVEVerifier = "cve_verifier"
 )
 
 // CVEResearchPromptVersion / CVEResearchSchemaVersion identify the fixed
-// cve_researcher prompt and strict JSON schema. They are intentionally
-// separate from PromptSchemaVersion so existing agents keep their version.
+// cve_researcher prompt and strict JSON schema. CVEVerifyPromptVersion /
+// CVEVerifySchemaVersion identify the fixed cve_verifier prompt and schema.
+// They are intentionally separate from PromptSchemaVersion so existing agents
+// keep their version.
 const (
 	CVEResearchPromptVersion = "cve_research_v1"
 	CVEResearchSchemaVersion = "cve_research_v1"
+	CVEVerifyPromptVersion   = "cve_verify_v1"
+	CVEVerifySchemaVersion   = "cve_verify_v1"
 )
 
 // DistillPromptVersion is the prompt/schema version for the CVE knowledge
