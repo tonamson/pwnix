@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"archive/zip"
 	"bytes"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -234,4 +235,12 @@ func TestExtractLabSourceArchiveEntryCountDepthAndZipBomb(t *testing.T) {
 		"a.txt": strings.Repeat("x", 16),
 	})), 0, 0)
 	require.NoError(t, err)
+
+	// Huge caller limits are clamped to the documented maximum instead of
+	// overflowing archive input/expansion arithmetic.
+	out, err = ExtractLabSourceArchive(t.TempDir(), bytes.NewReader(zipBytes(t, map[string]string{
+		"a.txt": "ok",
+	})), math.MaxInt64, 100)
+	require.NoError(t, err)
+	require.FileExists(t, filepath.Join(out.Dir, "a.txt"))
 }

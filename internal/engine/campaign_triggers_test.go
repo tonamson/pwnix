@@ -1,9 +1,11 @@
 package engine
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"sync"
 	"testing"
 	"time"
@@ -31,7 +33,7 @@ func TestEmitCampaignTriggerValidatesRedactsAndDedupes(t *testing.T) {
 		NodeID:       "node-1",
 		DedupeKey:    "lab:lab-1:milestone-1",
 		PayloadRedactedJSON: `{"milestone":"admin_to_rce","detail":"secret ` + labTestSecret + `","password":"inline-secret",` +
-			`"token":"tok-secret"}`,
+			`"token":"tok-secret","payload":"payload-secret","request_payload":"request-payload-secret"}`,
 	}
 	id, err := env.eng.EmitCampaignTrigger(env.ctx, trig)
 	require.NoError(t, err)
@@ -43,6 +45,8 @@ func TestEmitCampaignTriggerValidatesRedactsAndDedupes(t *testing.T) {
 	require.NotContains(t, stored.PayloadRedactedJSON, labTestSecret)
 	require.NotContains(t, stored.PayloadRedactedJSON, "inline-secret")
 	require.NotContains(t, stored.PayloadRedactedJSON, "tok-secret")
+	require.NotContains(t, stored.PayloadRedactedJSON, "payload-secret")
+	require.NotContains(t, stored.PayloadRedactedJSON, "request-payload-secret")
 	require.Contains(t, stored.PayloadRedactedJSON, vault.RedactionMarker)
 	require.NotEmpty(t, stored.NotifiedAt)
 	require.Equal(t, 1, env.sender.Calls())
@@ -91,6 +95,28 @@ func TestEmitCampaignTriggerValidatesRedactsAndDedupes(t *testing.T) {
 	legacyTrigs, err := legacy.store.ListCampaignTriggersByEngagement(legacy.ctx, "missing-eng")
 	require.NoError(t, err)
 	require.Empty(t, legacyTrigs)
+
+	// A legacy engagement without campaign state is rejected by the direct
+	// emitter (the live OAST hook skips legacy engagements before calling it).
+	legacyCtx := context.Background()
+	st2, err := store.Open(legacyCtx, filepath.Join(t.TempDir(), "legacy-trigger.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = st2.Close() })
+	now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	require.NoError(t, st2.CreateEngagement(legacyCtx, domain.Engagement{
+		ID: "legacy-eng", Name: "Legacy", Status: domain.EngagementActive,
+		CreatedAt: now, UpdatedAt: now,
+	}))
+	legacyEng := New(Config{Store: st2, Now: func() time.Time { return now }, Redactor: vault.NewRedactor()})
+	_, err = legacyEng.EmitCampaignTrigger(legacyCtx, domain.CampaignTrigger{
+		EngagementID: "legacy-eng", Phase: domain.TriggerPhaseLive,
+		Kind: domain.TriggerVictimTrigger, DedupeKey: "live:legacy", PayloadRedactedJSON: `{}`,
+	})
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "campaign state")
+	legacyTriggers, err := st2.ListCampaignTriggersByEngagement(legacyCtx, "legacy-eng")
+	require.NoError(t, err)
+	require.Empty(t, legacyTriggers)
 
 	// Live OAST hook skips legacy engagements without campaign state: verify
 	// directly through the hook helper (the full worker path is covered below).

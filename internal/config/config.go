@@ -122,13 +122,18 @@ type Config struct {
 	TelegramBotToken string
 	TelegramChatID   string
 	// LabSourceMaxBytes bounds expanded bytes extracted from an untrusted lab
-	// source archive. Override with RT_LAB_SOURCE_MAX_BYTES (positive integer,
-	// default 64 MiB). Invalid values fail config load closed.
+	// source archive. Override with RT_LAB_SOURCE_MAX_BYTES (positive integer
+	// 1..1 GiB, default 64 MiB). Invalid or out-of-range values fail config
+	// load closed.
 	LabSourceMaxBytes int64
 }
 
 // DefaultLabSourceMaxBytes is the default expanded lab source archive limit.
 const DefaultLabSourceMaxBytes int64 = 64 << 20
+
+// MaxLabSourceMaxBytes is the documented upper bound for
+// RT_LAB_SOURCE_MAX_BYTES (1 GiB), preventing archive input limit overflow.
+const MaxLabSourceMaxBytes int64 = 1 << 30
 
 // TelegramConfigured reports whether both minimal Telegram adapter values are
 // present. False means notifications are disabled and callers wire a nil
@@ -286,7 +291,7 @@ func Load() (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
-	labSourceMaxBytes, err := envIntRange("RT_LAB_SOURCE_MAX_BYTES", DefaultLabSourceMaxBytes, 1, math.MaxInt64)
+	labSourceMaxBytes, err := envIntRange("RT_LAB_SOURCE_MAX_BYTES", DefaultLabSourceMaxBytes, 1, MaxLabSourceMaxBytes)
 	if err != nil {
 		return Config{}, err
 	}

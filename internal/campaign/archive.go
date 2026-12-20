@@ -42,6 +42,9 @@ func ExtractLabSourceArchive(dstDir string, r io.Reader, maxBytes int64, maxEntr
 	if maxBytes <= 0 {
 		maxBytes = EffectiveLabSourceMaxBytes(0)
 	}
+	if maxBytes > MaxLabSourceMaxBytes {
+		maxBytes = MaxLabSourceMaxBytes
+	}
 	if maxEntries <= 0 {
 		maxEntries = DefaultLabSourceMaxEntries
 	}

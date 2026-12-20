@@ -358,7 +358,12 @@ func TestLabSourceConfig(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, int64(1), cfg.LabSourceMaxBytes)
 
-	for _, raw := range []string{"0", "-1", "abc", "1.5", "9223372036854775808"} {
+	t.Setenv("RT_LAB_SOURCE_MAX_BYTES", fmt.Sprintf("%d", MaxLabSourceMaxBytes))
+	cfg, err = Load()
+	require.NoError(t, err)
+	require.Equal(t, MaxLabSourceMaxBytes, cfg.LabSourceMaxBytes)
+
+	for _, raw := range []string{"0", "-1", "abc", "1.5", "9223372036854775807", "9223372036854775808", fmt.Sprintf("%d", MaxLabSourceMaxBytes+1)} {
 		t.Run(raw, func(t *testing.T) {
 			t.Setenv("RT_LAB_SOURCE_MAX_BYTES", raw)
 			_, err := Load()

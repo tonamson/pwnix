@@ -11,6 +11,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -38,11 +39,13 @@ const (
 	LabErrorVictimBrowserUnavailable     = "lab_victim_browser_unavailable"
 	LabErrorVictimInteractionUnavailable = "lab_victim_interaction_unavailable"
 	LabErrorVictimInteractionMissing     = "lab_victim_interaction_missing"
+	LabErrorSeedCredentialUnavailable    = "lab_seed_credential_unavailable"
 )
 
 var (
 	// ErrLabRuntimeUnavailable reports a missing/unconfigured runtime provider,
-	// unavailable allowlisted lab image, or failed runtime lifecycle operation.
+	// unavailable allowlisted lab image, missing required capability (verified
+	// internal network or source upload) or failed runtime lifecycle operation.
 	ErrLabRuntimeUnavailable = errors.New(LabErrorRuntimeUnavailable)
 	// ErrLabVictimBrowserUnavailable reports that a lab requiring victim
 	// browser automation has no verified victim-browser capability.
@@ -53,6 +56,9 @@ var (
 	// ErrLabVictimInteractionMissing reports that replay observed no actual
 	// victim interaction callback; no trigger is fabricated.
 	ErrLabVictimInteractionMissing = errors.New(LabErrorVictimInteractionMissing)
+	// ErrLabSeedCredentialUnavailable reports missing/invalid/unowned/inactive
+	// vault credentials referenced by LabSpec.SeedAccounts.
+	ErrLabSeedCredentialUnavailable = errors.New(LabErrorSeedCredentialUnavailable)
 )
 
 // Lab event kinds recorded on the hash-chained audit log.
@@ -74,7 +80,6 @@ const DefaultLabBaseImage = "rt-lab-tools:local"
 
 const (
 	labSourceUploadRoot = "/work/src"
-	labNetworkPrefix    = "rt-labnet-"
 	labCleanupTimeout   = 15 * time.Second
 )
 
@@ -128,10 +133,20 @@ type LabVictimBrowserProvider interface {
 	VerifyLabVictimBrowser(ctx context.Context, spec campaign.LabSpec) error
 }
 
-// LabNetworkProvider optionally prepares a dedicated internal lab network
-// (no external egress) and returns its runtime network segment ID.
+// LabNetworkProvider prepares a dedicated verified internal lab network (no
+// external egress) and returns its runtime network segment ID. Lab replay
+// fails closed with lab_runtime_unavailable when a runtime does not implement
+// this capability or cannot verify/create the isolated network.
 type LabNetworkProvider interface {
 	EnsureLabNetwork(ctx context.Context, engagementID, labID string) (string, error)
+}
+
+// LabSourceUploader uploads one regular source file into an existing directory
+// inside a running lab workload. DindRuntime implements this method via
+// PutFile; lab replay uses runtime.Exec to create parent directories first and
+// fails closed when the capability is absent.
+type LabSourceUploader interface {
+	PutFile(ctx context.Context, ref runtime.WorkloadRef, destDir, filename string, data []byte, mode int64) error
 }
 
 // LabService holds lab replay dependencies. Zero-value optional fields
@@ -296,11 +311,33 @@ func (e *Engine) EnqueueCampaignLab(ctx context.Context, payload LabReplayPayloa
 	if err != nil {
 		return "", fmt.Errorf("engine: encode campaign_lab_replay job payload: %w", err)
 	}
+	type campaignLabAtomicEnqueuer interface {
+		EnqueueIfAbsent(ctx context.Context, kind string, payload []byte, runAt time.Time, same func([]byte) bool) (string, bool, error)
+	}
+	if atomicQ, ok := e.Queue.(campaignLabAtomicEnqueuer); ok {
+		id, _, qerr := atomicQ.EnqueueIfAbsent(ctx, JobKindCampaignLabReplay, raw, e.now(), sameCampaignLabPayload(payload))
+		if qerr != nil {
+			return "", fmt.Errorf("engine: enqueue campaign_lab_replay job: %w", qerr)
+		}
+		return id, nil
+	}
 	id, err := e.Queue.Enqueue(ctx, JobKindCampaignLabReplay, raw, e.now())
 	if err != nil {
 		return "", fmt.Errorf("engine: enqueue campaign_lab_replay job: %w", err)
 	}
 	return id, nil
+}
+
+func sameCampaignLabPayload(want LabReplayPayload) func([]byte) bool {
+	return func(raw []byte) bool {
+		var p LabReplayPayload
+		if err := json.Unmarshal(raw, &p); err != nil {
+			return false
+		}
+		return strings.TrimSpace(p.EngagementID) == strings.TrimSpace(want.EngagementID) &&
+			strings.TrimSpace(p.LabID) == strings.TrimSpace(want.LabID) &&
+			strings.EqualFold(strings.TrimSpace(p.Action), strings.TrimSpace(want.Action))
+	}
 }
 
 func validLabAction(action string) bool {
@@ -432,17 +469,40 @@ func resolveLabPlan(ctx context.Context, st *store.Store, lab domain.CampaignLab
 	return *plan, nil
 }
 
+func labCredentialUnavailable(reason string) error {
+	return fmt.Errorf("%w: %w: %s", ErrLabRuntimeUnavailable, ErrLabSeedCredentialUnavailable, reason)
+}
+
 func validateLabSeedCredentials(ctx context.Context, svc *LabService, lab domain.CampaignLab, spec campaign.LabSpec) error {
-	if svc.Vault == nil || svc.Vault.Store == nil {
+	if len(spec.SeedAccounts) == 0 {
 		return nil
 	}
+	if svc.Vault == nil || svc.Vault.Store == nil || svc.Vault.Sealer == nil {
+		return labCredentialUnavailable("vault is not configured for seeded lab accounts")
+	}
+	now := svc.now()
 	for i, seed := range spec.SeedAccounts {
 		cred, err := svc.Vault.Store.GetCredential(ctx, seed.CredentialRef)
 		if err != nil || cred == nil {
-			return fmt.Errorf("engine: lab seed_accounts[%d] credential is unavailable", i)
+			return labCredentialUnavailable(fmt.Sprintf("seed_accounts[%d] credential is missing or unavailable", i))
 		}
-		if cred.EngagementID != lab.EngagementID || cred.Status != domain.CredentialStatusActive {
-			return fmt.Errorf("engine: lab seed_accounts[%d] credential is unavailable", i)
+		if cred.EngagementID != lab.EngagementID {
+			return labCredentialUnavailable(fmt.Sprintf("seed_accounts[%d] credential does not belong to this engagement", i))
+		}
+		if cred.Status != domain.CredentialStatusActive {
+			return labCredentialUnavailable(fmt.Sprintf("seed_accounts[%d] credential is not active", i))
+		}
+		if !cred.ValidUntil.IsZero() && now.After(cred.ValidUntil) {
+			return labCredentialUnavailable(fmt.Sprintf("seed_accounts[%d] credential is expired", i))
+		}
+		// Resolve through the vault service so ownership, status, expiry and
+		// decryptability are all verified without persisting plaintext.
+		plaintext, rerr := svc.Vault.Resolve(ctx, seed.CredentialRef, lab.EngagementID)
+		if rerr != nil || len(plaintext) == 0 {
+			return labCredentialUnavailable(fmt.Sprintf("seed_accounts[%d] credential cannot be resolved", i))
+		}
+		for j := range plaintext {
+			plaintext[j] = 0
 		}
 	}
 	return nil
@@ -715,17 +775,24 @@ func (e *Engine) startLabWorkload(ctx context.Context, svc *LabService, lab doma
 	}
 	defer cleanupSource()
 
-	networkName := labNetworkName(lab.EngagementID, lab.ID)
-	if np, ok := svc.Runtime.(LabNetworkProvider); ok {
-		got, nerr := np.EnsureLabNetwork(ctx, lab.EngagementID, lab.ID)
-		if nerr != nil {
-			msg := svc.redactor().RedactString(nerr.Error())
-			return lab, runtime.WorkloadRef{}, fmt.Errorf("%w: prepare lab network: %s", ErrLabRuntimeUnavailable, msg)
-		}
-		if strings.TrimSpace(got) != "" {
-			networkName = strings.TrimSpace(got)
+	if sourceDir != "" {
+		if _, ok := svc.Runtime.(LabSourceUploader); !ok {
+			return lab, runtime.WorkloadRef{}, fmt.Errorf("%w: runtime lacks lab source upload capability", ErrLabRuntimeUnavailable)
 		}
 	}
+	networkProvider, ok := svc.Runtime.(LabNetworkProvider)
+	if !ok {
+		return lab, runtime.WorkloadRef{}, fmt.Errorf("%w: runtime lacks verified internal lab network capability", ErrLabRuntimeUnavailable)
+	}
+	networkName, nerr := networkProvider.EnsureLabNetwork(ctx, lab.EngagementID, lab.ID)
+	if nerr != nil {
+		msg := svc.redactor().RedactString(nerr.Error())
+		return lab, runtime.WorkloadRef{}, fmt.Errorf("%w: prepare verified internal lab network: %s", ErrLabRuntimeUnavailable, msg)
+	}
+	if err := validateLabNetworkSegment(networkName); err != nil {
+		return lab, runtime.WorkloadRef{}, fmt.Errorf("%w: %s", ErrLabRuntimeUnavailable, err.Error())
+	}
+	networkName = strings.TrimSpace(networkName)
 	limits := runtime.ResourceLimits{
 		MemoryBytes: 512 << 20,
 		NanoCPUs:    500_000_000,
@@ -823,27 +890,26 @@ func resolveLabBaseImage(svc *LabService) (string, error) {
 	return image, nil
 }
 
-func labNetworkName(engagementID, labID string) string {
-	sanitize := func(s string) string {
-		var b strings.Builder
-		for _, r := range strings.ToLower(s) {
-			switch {
-			case r >= 'a' && r <= 'z', r >= '0' && r <= '9':
-				b.WriteRune(r)
-			case r == '-', r == '_':
-				b.WriteRune('-')
-			}
-			if b.Len() >= 24 {
-				break
-			}
-		}
-		out := strings.Trim(b.String(), "-")
-		if out == "" {
-			return "lab"
-		}
-		return out
+func validateLabNetworkSegment(name string) error {
+	if name == "" || strings.TrimSpace(name) != name {
+		return errors.New("verified internal lab network segment is missing or malformed")
 	}
-	return labNetworkPrefix + sanitize(engagementID) + "-" + sanitize(labID)
+	if len(name) > 128 {
+		return errors.New("verified internal lab network segment is too long")
+	}
+	for _, r := range name {
+		if r < 0x20 || r == 0x7f {
+			return errors.New("verified internal lab network segment contains a control character")
+		}
+	}
+	if strings.ContainsAny(name, " \t\r\n/\\") {
+		return errors.New("verified internal lab network segment contains invalid characters")
+	}
+	switch strings.ToLower(name) {
+	case "none", "host", "bridge", "default", "nat":
+		return errors.New("verified internal lab network segment must not be a default/host network")
+	}
+	return nil
 }
 
 func (e *Engine) stageLabSource(ctx context.Context, svc *LabService, lab domain.CampaignLab, plan domain.CampaignPlan, spec campaign.LabSpec, action string) (string, int, int64, func(), error) {
@@ -891,16 +957,20 @@ func (e *Engine) stageLabSource(ctx context.Context, svc *LabService, lab domain
 	return out.Dir, out.Files, out.Bytes, cleanup, nil
 }
 
-type labFileUploader interface {
-	PutFile(ctx context.Context, ref runtime.WorkloadRef, destDir, filename string, data []byte, mode int64) error
+type labSourceFile struct {
+	rel      string
+	destDir  string
+	filename string
+	data     []byte
 }
 
 func uploadLabSource(ctx context.Context, svc *LabService, ref runtime.WorkloadRef, sourceDir string) error {
-	uploader, ok := svc.Runtime.(labFileUploader)
+	uploader, ok := svc.Runtime.(LabSourceUploader)
 	if !ok {
-		return nil // provider handles source via its own template; host staging is cleaned up
+		return fmt.Errorf("%w: runtime lacks lab source upload capability", ErrLabRuntimeUnavailable)
 	}
-	var uploadErr error
+	var files []labSourceFile
+	dirSet := map[string]struct{}{labSourceUploadRoot: {}}
 	err := filepath.WalkDir(sourceDir, func(p string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
@@ -917,23 +987,49 @@ func uploadLabSource(ctx context.Context, svc *LabService, ref runtime.WorkloadR
 		}
 		rel = filepath.ToSlash(rel)
 		dest := path.Join(labSourceUploadRoot, rel)
+		destDir := path.Dir(dest)
+		filename := path.Base(dest)
+		if !strings.HasPrefix(destDir, labSourceUploadRoot) || strings.Contains(destDir, "..") ||
+			!strings.HasPrefix(dest, labSourceUploadRoot+"/") || strings.Contains(rel, "..") {
+			return fmt.Errorf("engine: extracted lab source path %q is unsafe", rel)
+		}
 		data, err := os.ReadFile(p)
 		if err != nil {
 			return err
 		}
-		destDir := path.Dir(dest)
-		filename := path.Base(dest)
-		if uerr := uploader.PutFile(ctx, ref, destDir, filename, data, 0o444); uerr != nil {
-			uploadErr = fmt.Errorf("engine: upload lab source %q: %s", rel, svc.redactor().RedactString(uerr.Error()))
-			return uploadErr
-		}
+		files = append(files, labSourceFile{rel: rel, destDir: destDir, filename: filename, data: data})
+		dirSet[destDir] = struct{}{}
 		return nil
 	})
 	if err != nil {
-		if uploadErr != nil {
-			return uploadErr
+		return fmt.Errorf("engine: stage lab source upload: %s", svc.redactor().RedactString(err.Error()))
+	}
+	dirs := make([]string, 0, len(dirSet))
+	for dir := range dirSet {
+		dirs = append(dirs, dir)
+	}
+	sort.Strings(dirs)
+	for _, dir := range dirs {
+		res, execErr := svc.Runtime.Exec(ctx, ref, []string{"mkdir", "-p", dir}, runtime.ExecOptions{
+			Timeout:  30 * time.Second,
+			MaxBytes: 4096,
+		})
+		if execErr != nil {
+			return fmt.Errorf("%w: create lab source directory %q: %s", ErrLabRuntimeUnavailable, dir, svc.redactor().RedactString(execErr.Error()))
 		}
-		return fmt.Errorf("engine: upload lab source: %s", svc.redactor().RedactString(err.Error()))
+		if res.ExitCode != 0 {
+			detail := svc.redactor().RedactString(strings.TrimSpace(string(res.Stderr)))
+			if detail == "" {
+				detail = "mkdir failed"
+			}
+			return fmt.Errorf("%w: create lab source directory %q failed (exit %d): %s", ErrLabRuntimeUnavailable, dir, res.ExitCode, detail)
+		}
+	}
+	sort.Slice(files, func(i, j int) bool { return files[i].rel < files[j].rel })
+	for _, f := range files {
+		if uerr := uploader.PutFile(ctx, ref, f.destDir, f.filename, f.data, 0o444); uerr != nil {
+			return fmt.Errorf("%w: upload lab source %q: %s", ErrLabRuntimeUnavailable, f.rel, svc.redactor().RedactString(uerr.Error()))
+		}
 	}
 	return nil
 }

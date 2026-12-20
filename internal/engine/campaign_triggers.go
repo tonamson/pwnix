@@ -58,6 +58,12 @@ func (e *Engine) EmitCampaignTrigger(ctx context.Context, trig domain.CampaignTr
 		}
 		return "", fmt.Errorf("engine: load engagement for campaign trigger: %w", err)
 	}
+	if _, err := e.Store.GetCampaignState(ctx, prepared.EngagementID); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return "", fmt.Errorf("engine: campaign trigger requires campaign state for engagement %q", prepared.EngagementID)
+		}
+		return "", fmt.Errorf("engine: load campaign state for campaign trigger: %w", err)
+	}
 	existing, err := e.Store.GetCampaignTriggerByDedupe(ctx, prepared.EngagementID, prepared.DedupeKey)
 	if err == nil {
 		return existing.ID, nil
@@ -294,13 +300,14 @@ func triggerSensitiveKey(key string) bool {
 	case "token", "secret", "password", "passwd", "pwd", "authorization",
 		"proxy-authorization", "cookie", "set-cookie", "api_key", "apikey",
 		"api-key", "private_key", "privatekey", "credential", "credentials",
-		"bot_token", "raw_request", "raw_response", "raw_payload", "exploit",
-		"exploit_code", "request_body", "response_body":
+		"bot_token", "raw_request", "raw_response", "raw_payload", "payload",
+		"exploit", "exploit_code", "request_body", "response_body":
 		return true
 	}
 	for _, suffix := range []string{
 		"_token", "-token", "_secret", "-secret", "_password", "-password",
 		"_passwd", "_pwd", "_api_key", "-api-key", "_apikey", "_credential",
+		"_payload", "-payload",
 	} {
 		if strings.HasSuffix(l, suffix) {
 			return true

@@ -145,4 +145,9 @@ func TestEffectiveLabSourceMaxBytesDefaultAndEnv(t *testing.T) {
 	require.Equal(t, DefaultLabSourceMaxBytes, EffectiveLabSourceMaxBytes(0))
 	t.Setenv(EnvLabSourceMaxBytes, "-1")
 	require.Equal(t, DefaultLabSourceMaxBytes, EffectiveLabSourceMaxBytes(0))
+
+	// Limits are clamped to the documented safe maximum (1 GiB).
+	require.Equal(t, MaxLabSourceMaxBytes, EffectiveLabSourceMaxBytes(MaxLabSourceMaxBytes+1))
+	t.Setenv(EnvLabSourceMaxBytes, "9223372036854775807")
+	require.Equal(t, MaxLabSourceMaxBytes, EffectiveLabSourceMaxBytes(0))
 }

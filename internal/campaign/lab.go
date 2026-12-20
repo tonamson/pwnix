@@ -31,6 +31,10 @@ const (
 	// DefaultLabSourceMaxBytes is the default expanded source archive limit
 	// (64 MiB). RT_LAB_SOURCE_MAX_BYTES overrides it at process startup.
 	DefaultLabSourceMaxBytes int64 = 64 << 20
+	// MaxLabSourceMaxBytes is the documented upper bound for
+	// RT_LAB_SOURCE_MAX_BYTES and direct extraction limits (1 GiB). Values above
+	// this are rejected by config load and clamped by extraction helpers.
+	MaxLabSourceMaxBytes int64 = 1 << 30
 	// DefaultLabSourceMaxEntries bounds archive entries (5000).
 	DefaultLabSourceMaxEntries = 5000
 	// DefaultLabSourceMaxDepth bounds path depth (32 segments).
@@ -256,10 +260,16 @@ func validateLabSourcePath(raw string) error {
 // integer, otherwise DefaultLabSourceMaxBytes.
 func EffectiveLabSourceMaxBytes(configured int64) int64 {
 	if configured > 0 {
+		if configured > MaxLabSourceMaxBytes {
+			return MaxLabSourceMaxBytes
+		}
 		return configured
 	}
 	if raw := strings.TrimSpace(os.Getenv(EnvLabSourceMaxBytes)); raw != "" {
 		if v, err := strconv.ParseInt(raw, 10, 64); err == nil && v > 0 {
+			if v > MaxLabSourceMaxBytes {
+				return MaxLabSourceMaxBytes
+			}
 			return v
 		}
 	}
