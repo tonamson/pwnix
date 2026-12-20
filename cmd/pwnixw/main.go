@@ -24,6 +24,7 @@ import (
 	"pwnix/internal/artifacts"
 	"pwnix/internal/attack"
 	"pwnix/internal/attackkb"
+	"pwnix/internal/campaign"
 	"pwnix/internal/cloudbroker"
 	"pwnix/internal/config"
 	"pwnix/internal/credinject"
@@ -43,6 +44,7 @@ import (
 	"pwnix/internal/labrunner"
 	"pwnix/internal/labservice"
 	"pwnix/internal/logging"
+	"pwnix/internal/notify"
 	"pwnix/internal/oast"
 	"pwnix/internal/phase3tools"
 	"pwnix/internal/playbooks"
@@ -478,6 +480,24 @@ func run() error {
 		REAAnalyzer:         reaAnalyzer,
 		EvidenceStore:       evidenceStore,
 	}, v2Wiring)
+	campaignSvc := campaign.NewService(st)
+	campaignSvc.Now = time.Now
+	campaignSvc.Executor = eng
+	coverageSvc := campaign.NewCoverageService(st, redactor)
+	coverageSvc.Now = time.Now
+	labSvc := &engine.LabService{
+		Store: st, Artifacts: artStore, Redactor: redactor, Now: time.Now, Vault: vaultSvc,
+	}
+	eng.CampaignService = campaignSvc
+	eng.CoverageService = coverageSvc
+	eng.LabService = labSvc
+	eng.LabSourceMaxBytes = cfg.LabSourceMaxBytes
+	if cfg.TelegramConfigured() {
+		eng.Notifier = &campaign.NotifyService{
+			Store: st, Redactor: redactor, Now: time.Now,
+			Sender: notify.NewTelegramSender(cfg.TelegramBotToken, cfg.TelegramChatID, nil),
+		}
+	}
 	phase3Exec.Jobs = eng
 
 	runtime = &workerRuntime{

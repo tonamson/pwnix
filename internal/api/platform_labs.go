@@ -582,8 +582,13 @@ func (s *Server) postPlatformLabAction(action string) http.HandlerFunc {
 			writeError(w, http.StatusBadRequest, "bad_request", err.Error())
 			return
 		}
-		enq, ok := s.deps.Engine.(CampaignLabEnqueuer)
-		if !ok || s.deps.Engine == nil {
+		enq := s.deps.CampaignLabEnqueuer
+		if enq == nil {
+			if candidate, ok := s.deps.Engine.(CampaignLabEnqueuer); ok {
+				enq = candidate
+			}
+		}
+		if enq == nil {
 			writeError(w, http.StatusServiceUnavailable, "unavailable", "platform lab enqueuer is not configured")
 			return
 		}
@@ -591,7 +596,9 @@ func (s *Server) postPlatformLabAction(action string) http.HandlerFunc {
 			EngagementID: engagementID, LabID: lab.ID,
 			PlanID: strings.TrimSpace(req.PlanID), Action: action,
 		}
+		platformSpec := false
 		if spec, perr := campaign.ParsePlatformLabSpec(lab.SpecJSON); perr == nil {
+			platformSpec = true
 			canonical, merr := campaign.MarshalPlatformLabSpec(spec)
 			if merr != nil {
 				writeV4Err(w, platform.Wrap(platform.CodeLabReplayUnavailable, merr, "invalid platform lab spec"), "platform lab not found")
@@ -599,6 +606,42 @@ func (s *Server) postPlatformLabAction(action string) http.HandlerFunc {
 			}
 			payload.LabKind = spec.Kind
 			payload.PlatformSpecJSON = canonical
+		}
+		// V3 lab replay requires an approved/running plan and a ready lab. V4
+		// platform labs keep their own chain preconditions inside the engine.
+		if action == "replay" && !platformSpec {
+			switch lab.Status {
+			case domain.LabReady, domain.LabRunning, domain.LabVerified:
+			default:
+				writeError(w, http.StatusConflict, "campaign_conflict", "campaign lab replay requires a ready lab")
+				return
+			}
+			planID := strings.TrimSpace(lab.PlanID)
+			if requested := strings.TrimSpace(req.PlanID); requested != "" {
+				if planID != "" && planID != requested {
+					writeError(w, http.StatusConflict, "campaign_conflict", "campaign lab plan_id does not match the stored lab plan")
+					return
+				}
+				planID = requested
+			}
+			if planID == "" {
+				writeError(w, http.StatusConflict, "campaign_conflict", "campaign lab replay requires an approved plan")
+				return
+			}
+			plan, perr := s.deps.Store.GetCampaignPlan(r.Context(), planID)
+			if errors.Is(perr, store.ErrNotFound) {
+				writeError(w, http.StatusConflict, "campaign_conflict", "campaign lab replay requires an approved plan")
+				return
+			}
+			if perr != nil {
+				writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+				return
+			}
+			if plan.EngagementID != engagementID || (plan.Status != domain.CampaignPlanApproved && plan.Status != domain.CampaignPlanRunning) {
+				writeError(w, http.StatusConflict, "campaign_conflict", "campaign lab replay requires an approved plan")
+				return
+			}
+			payload.PlanID = planID
 		}
 		jobID, err := enq.EnqueueCampaignLab(r.Context(), payload)
 		if err != nil {
