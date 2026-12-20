@@ -580,3 +580,54 @@ func TestGateConfigHashAndInvalidInput(t *testing.T) {
 	_, err = EvaluateGate(invalid)
 	require.Error(t, err)
 }
+
+func TestGateContentHashAlwaysRecomputed(t *testing.T) {
+	t.Run("mutually consistent stale hash with minimal snapshot", func(t *testing.T) {
+		in := newGateFixture()
+		stale := strings.Repeat("f", 64)
+		require.NotEqual(t, in.Doc.ContentHash, stale)
+		in.Doc.ContentHash = stale
+		in.ResearchRun.DocContentHash = stale
+		in.Verification.DocContentHash = stale
+		res, err := EvaluateGate(in)
+		require.NoError(t, err)
+		require.False(t, res.Passed)
+		require.Contains(t, res.Reasons, "doc_hash_mismatch")
+	})
+
+	t.Run("malformed snapshot with matching stored hashes", func(t *testing.T) {
+		in := newGateFixture()
+		in.Doc.DocJSON = "{not-json"
+		res, err := EvaluateGate(in)
+		require.NoError(t, err)
+		require.False(t, res.Passed)
+		require.Contains(t, res.Reasons, "doc_hash_mismatch")
+	})
+
+	t.Run("empty snapshot with matching stored hashes", func(t *testing.T) {
+		in := newGateFixture()
+		in.Doc.DocJSON = ""
+		res, err := EvaluateGate(in)
+		require.NoError(t, err)
+		require.False(t, res.Passed)
+		require.Contains(t, res.Reasons, "doc_hash_mismatch")
+	})
+
+	t.Run("mutated document metadata with matching stored hashes", func(t *testing.T) {
+		in := newGateFixture()
+		in.Doc.Model = "tampered-model"
+		res, err := EvaluateGate(in)
+		require.NoError(t, err)
+		require.False(t, res.Passed)
+		require.Contains(t, res.Reasons, "doc_hash_mismatch")
+	})
+
+	t.Run("mutated snapshot payload with matching stored hashes", func(t *testing.T) {
+		in := newGateFixture()
+		in.Doc.DocJSON = `{"schema_version":"1","cve_id":"CVE-2026-9001","title":"Tampered snapshot"}`
+		res, err := EvaluateGate(in)
+		require.NoError(t, err)
+		require.False(t, res.Passed)
+		require.Contains(t, res.Reasons, "doc_hash_mismatch")
+	})
+}

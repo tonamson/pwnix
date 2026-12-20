@@ -14,6 +14,7 @@ import (
 
 	"pwnix/internal/agents"
 	"pwnix/internal/domain"
+	"pwnix/internal/gateway"
 	"pwnix/internal/intel"
 	"pwnix/internal/store"
 	"pwnix/internal/trajectory"
@@ -1059,4 +1060,173 @@ func TestVerifyServiceUnavailableAndInvalidInputs(t *testing.T) {
 	_, err = h.svc.Verify(h.ctx, missingCVE, VerifyOptions{})
 	require.ErrorIs(t, err, ErrVerificationNotReady)
 	require.Equal(t, 1, h.gw.callCount())
+}
+
+func TestVerifyIndependenceComputedFromBoundResearchRun(t *testing.T) {
+	t.Run("run and verifier same model cannot pass distinct-model policy", func(t *testing.T) {
+		h := newResearchHarness(t)
+		cveID := "CVE-2026-8130"
+		fix := researchForVerify(t, h, cveID, "cres_indep_run_a_1")
+		st, err := h.st.GetAutoVerifySettings(h.ctx)
+		require.NoError(t, err)
+		st.Enabled = false
+		st.ResearchModel = "model-b"
+		st.VerifierModel = "model-a"
+		st.VerifierIndependenceRequired = domain.VerifierIndependencePolicyDistinctModel
+		st.UpdatedAt = h.nowFn()
+		st.UpdatedBy = "operator"
+		require.NoError(t, h.st.UpsertAutoVerifySettings(h.ctx, *st))
+		setVerificationGateway(t, h, validVerificationOutput(t, fix.doc, fix.bundle, fix.claims))
+		promoter := &fakeAIPromoter{}
+		h.svc.Promoter = promoter
+		verID := "ver_" + uuid.NewString()
+
+		result, err := h.svc.Verify(h.ctx, cveID, VerifyOptions{VerificationID: verID})
+		require.NoError(t, err)
+		require.False(t, result.GatePassed)
+		require.False(t, result.Promoted)
+		require.Contains(t, result.Reasons, "independence_policy_unsatisfied")
+		require.Zero(t, promoter.callCount())
+		row, gerr := h.st.GetVerification(h.ctx, verID)
+		require.NoError(t, gerr)
+		require.Equal(t, domain.VerifierIndependenceSameModelSeparateCall, row.Independence)
+		require.False(t, row.GatePassed)
+		require.False(t, row.Promoted)
+		require.Contains(t, row.GateReasonsJSON, "independence_policy_unsatisfied")
+		require.Equal(t, domain.AutoVerifyStageRejected, h.stateFor(cveID).Stage)
+		require.Equal(t, domain.KnowledgeTrustDerived, h.docFor(cveID).Trust)
+	})
+
+	t.Run("run independence distinct model passes despite current settings same model", func(t *testing.T) {
+		h := newResearchHarness(t)
+		cveID := "CVE-2026-8131"
+		fix := researchForVerify(t, h, cveID, "cres_indep_run_b_1")
+		st, err := h.st.GetAutoVerifySettings(h.ctx)
+		require.NoError(t, err)
+		st.Enabled = false
+		st.ResearchModel = "model-b"
+		st.VerifierModel = ""
+		st.VerifierIndependenceRequired = domain.VerifierIndependencePolicyDistinctModel
+		st.UpdatedAt = h.nowFn()
+		st.UpdatedBy = "operator"
+		require.NoError(t, h.st.UpsertAutoVerifySettings(h.ctx, *st))
+		setVerificationGateway(t, h, validVerificationOutput(t, fix.doc, fix.bundle, fix.claims))
+		promoter := &fakeAIPromoter{}
+		h.svc.Promoter = promoter
+		verID := "ver_" + uuid.NewString()
+
+		result, err := h.svc.Verify(h.ctx, cveID, VerifyOptions{VerificationID: verID})
+		require.NoError(t, err)
+		require.True(t, result.GatePassed)
+		require.True(t, result.Promoted)
+		require.Equal(t, 1, promoter.callCount())
+		row, gerr := h.st.GetVerification(h.ctx, verID)
+		require.NoError(t, gerr)
+		require.Equal(t, domain.VerifierIndependenceDistinctModel, row.Independence)
+		require.True(t, row.GatePassed)
+		require.True(t, row.Promoted)
+		require.Equal(t, domain.AutoVerifyStageVerifiedAI, h.stateFor(cveID).Stage)
+		require.Equal(t, "model-b", h.gw.callAt(1).Req.Model)
+	})
+}
+
+func TestVerifyPromoterFailureBookkeepingSurvivesCanceledContext(t *testing.T) {
+	h := newResearchHarness(t)
+	cveID := "CVE-2026-8132"
+	fix := researchForVerify(t, h, cveID, "cres_cancel_promo_fail_1")
+	setVerificationGateway(t, h, validVerificationOutput(t, fix.doc, fix.bundle, fix.claims))
+	cancelCtx, cancel := context.WithCancel(h.ctx)
+	defer cancel()
+	promoter := &fakeAIPromoter{}
+	promoter.fn = func(ctx context.Context, in domain.VerifiedPromotion) (domain.DistillDoc, error) {
+		cancel()
+		return domain.DistillDoc{}, errors.New("promotion failed after cancellation with " + researchTestAPIKey)
+	}
+	h.svc.Promoter = promoter
+	verID := "ver_" + uuid.NewString()
+
+	result, err := h.svc.Verify(cancelCtx, cveID, VerifyOptions{VerificationID: verID})
+	require.ErrorIs(t, err, ErrPromotionPending)
+	require.True(t, result.GatePassed)
+	require.False(t, result.Promoted)
+	require.Equal(t, 1, promoter.callCount())
+	row, gerr := h.st.GetVerification(h.ctx, verID)
+	require.NoError(t, gerr)
+	require.True(t, row.GatePassed)
+	require.False(t, row.Promoted)
+	require.NotEmpty(t, row.PromotionError)
+	require.NotContains(t, row.PromotionError, researchTestAPIKey)
+	require.Equal(t, domain.AutoVerifyStagePromotionPending, h.stateFor(cveID).Stage)
+	require.Len(t, h.eventPayloadsForKind("cve_verify_run"), 1)
+}
+
+func TestVerifyMarkPromotedFailureBookkeepingSurvivesCanceledContext(t *testing.T) {
+	h := newResearchHarness(t)
+	cveID := "CVE-2026-8133"
+	fix := researchForVerify(t, h, cveID, "cres_cancel_mark_fail_1")
+	setVerificationGateway(t, h, validVerificationOutput(t, fix.doc, fix.bundle, fix.claims))
+	cancelCtx, cancel := context.WithCancel(h.ctx)
+	defer cancel()
+	promoter := &fakeAIPromoter{}
+	promoter.fn = func(ctx context.Context, in domain.VerifiedPromotion) (domain.DistillDoc, error) {
+		cancel()
+		return domain.DistillDoc{}, nil
+	}
+	h.svc.Promoter = promoter
+	verID := "ver_" + uuid.NewString()
+	_, err := h.st.DB().Exec(`CREATE TRIGGER fail_mark_promoted_cancel
+		BEFORE UPDATE ON cve_verifications WHEN NEW.promoted = 1
+		BEGIN SELECT RAISE(ABORT, 'forced mark promoted failure'); END`)
+	require.NoError(t, err)
+
+	result, err := h.svc.Verify(cancelCtx, cveID, VerifyOptions{VerificationID: verID})
+	require.ErrorIs(t, err, ErrPromotionPending)
+	require.True(t, result.GatePassed)
+	require.False(t, result.Promoted)
+	row, gerr := h.st.GetVerification(h.ctx, verID)
+	require.NoError(t, gerr)
+	require.False(t, row.Promoted)
+	require.NotEmpty(t, row.PromotionError)
+	require.Equal(t, domain.AutoVerifyStagePromotionPending, h.stateFor(cveID).Stage)
+	require.Len(t, h.eventPayloadsForKind("cve_verify_run"), 1)
+}
+
+func TestVerifyGateFailBookkeepingSurvivesCanceledContext(t *testing.T) {
+	h := newResearchHarness(t)
+	cveID := "CVE-2026-8134"
+	fix := researchForVerify(t, h, cveID, "cres_cancel_gate_fail_1")
+	verOut := validVerificationOutput(t, fix.doc, fix.bundle, fix.claims)
+	verOut.Verdict = "rejected"
+	raw, err := json.Marshal(verOut)
+	require.NoError(t, err)
+	cancelCtx, cancel := context.WithCancel(h.ctx)
+	defer cancel()
+	h.gw.setFn(func(ctx context.Context, req gateway.CallRequest) (gateway.CallResult, error) {
+		usageID, uerr := h.st.InsertUsage(ctx, domain.UsageRecord{
+			RunID:             req.RunID,
+			AgentRole:         req.AgentRole,
+			ProviderProfileID: req.Profile.ID,
+			Protocol:          req.Profile.Protocol,
+			Model:             req.Req.Model,
+			InputTokens:       13,
+			OutputTokens:      8,
+			TotalTokens:       21,
+			CreatedAt:         h.nowFn(),
+		})
+		if uerr != nil {
+			return gateway.CallResult{}, uerr
+		}
+		cancel()
+		return gateway.CallResult{Text: string(raw), UsageRecordID: usageID, StopReason: "stop"}, nil
+	})
+	verID := "ver_" + uuid.NewString()
+	result, err := h.svc.Verify(cancelCtx, cveID, VerifyOptions{VerificationID: verID})
+	require.NoError(t, err)
+	require.False(t, result.GatePassed)
+	require.Equal(t, domain.VerificationVerdictRejected, result.Verdict)
+	row, gerr := h.st.GetVerification(h.ctx, verID)
+	require.NoError(t, gerr)
+	require.False(t, row.GatePassed)
+	require.Equal(t, domain.AutoVerifyStageRejected, h.stateFor(cveID).Stage)
+	require.Len(t, h.eventPayloadsForKind("cve_verify_run"), 1)
 }

@@ -578,6 +578,16 @@ func (s *Service) safeVerifyErrorText(creds providers.Credentials, err error) st
 	return text
 }
 
+// verifyWriteContext detaches terminal verification bookkeeping from caller
+// cancellation with a short timeout so a canceled job cannot leave promoted
+// flags, promotion errors, state or events partially written.
+func verifyWriteContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+}
+
 func (s *Service) recordVerificationFailure(ctx context.Context, cveID string, existing *domain.AutoVerifyState, doc *domain.DistillDoc, run *domain.ResearchRun, verificationID string, eff EffectiveAutoVerifyConfig, gateCfg GateConfig, creds providers.Credentials, cause error, warnings []domain.AutoWarning, usageIDs []int64, attempts int, now time.Time) (VerifyResult, string, error) {
 	warnings = normalizeResearchWarnings(warnings)
 	usageIDs = normalizeUsageRecordIDs(usageIDs)
@@ -627,12 +637,8 @@ func (s *Service) recordVerificationFailure(ctx context.Context, cveID string, e
 		UpdatedAt:                 now,
 		CompletedAt:               now,
 	}
-	writeCtx := ctx
-	if ctx.Err() != nil {
-		var cancel context.CancelFunc
-		writeCtx, cancel = context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-		defer cancel()
-	}
+	writeCtx, cancelWrite := verifyWriteContext(ctx)
+	defer cancelWrite()
 	if err := s.Store.CreateVerification(writeCtx, verification); err != nil {
 		return VerifyResult{}, safe, fmt.Errorf("cveauto: record verification error: %w", err)
 	}
@@ -777,7 +783,9 @@ func docVerificationProvenanceID(raw string) string {
 }
 
 func (s *Service) markPromotionSkipped(ctx context.Context, v *domain.Verification, doc *domain.DistillDoc, existing *domain.AutoVerifyState, now time.Time, code string, warnings []domain.AutoWarning, bindingMatched bool) (VerifyResult, error) {
-	if err := s.Store.MarkVerificationPromoted(ctx, v.ID, false, code, now); err != nil {
+	writeCtx, cancelWrite := verifyWriteContext(ctx)
+	defer cancelWrite()
+	if err := s.Store.MarkVerificationPromoted(writeCtx, v.ID, false, code, now); err != nil {
 		return VerifyResult{}, fmt.Errorf("cveauto: mark verification skipped: %w", err)
 	}
 	stage := domain.AutoVerifyStageVerificationPassed
@@ -788,7 +796,7 @@ func (s *Service) markPromotionSkipped(ctx context.Context, v *domain.Verificati
 	if bindingMatched {
 		docForState = doc
 	}
-	_ = s.upsertVerifyState(ctx, v.CVEID, existing, stage, docForState, nil, v.ID, code, &warnings, now)
+	_ = s.upsertVerifyState(writeCtx, v.CVEID, existing, stage, docForState, nil, v.ID, code, &warnings, now)
 	result := VerifyResult{}
 	fillVerifyResultFromVerification(&result, v)
 	result.Warnings = warnings
@@ -805,6 +813,8 @@ func (s *Service) retryPromotionLocked(ctx context.Context, v *domain.Verificati
 	warnings := normalizeResearchWarnings(parseWarnings(v.WarningsJSON))
 	result.Warnings = warnings
 	now := s.nowUTC()
+	writeCtx, cancelWrite := verifyWriteContext(ctx)
+	defer cancelWrite()
 
 	var existing *domain.AutoVerifyState
 	if st, err := s.Store.GetAutoVerifyState(ctx, v.CVEID); err == nil && st != nil {
@@ -829,12 +839,12 @@ func (s *Service) retryPromotionLocked(ctx context.Context, v *domain.Verificati
 	if doc.EffectiveTrust() == domain.KnowledgeTrustVerified {
 		if doc.EffectiveVerifiedBy() == domain.VerifiedByAIVerifier &&
 			docVerificationProvenanceID(doc.ProvenanceJSON) == v.ID {
-			if err := s.Store.MarkVerificationPromoted(ctx, v.ID, true, "", now); err != nil {
+			if err := s.Store.MarkVerificationPromoted(writeCtx, v.ID, true, "", now); err != nil {
 				safe := s.safeVerifyErrorText(providers.Credentials{}, err)
-				_ = s.upsertVerifyState(ctx, v.CVEID, existing, domain.AutoVerifyStagePromotionPending, doc, nil, v.ID, "promotion_mark_failed", &warnings, now)
+				_ = s.upsertVerifyState(writeCtx, v.CVEID, existing, domain.AutoVerifyStagePromotionPending, doc, nil, v.ID, "promotion_mark_failed", &warnings, now)
 				return result, fmt.Errorf("%w: %s", ErrPromotionPending, safe)
 			}
-			if err := s.upsertVerifyState(ctx, v.CVEID, existing, domain.AutoVerifyStageVerifiedAI, doc, nil, v.ID, "", &warnings, now); err != nil {
+			if err := s.upsertVerifyState(writeCtx, v.CVEID, existing, domain.AutoVerifyStageVerifiedAI, doc, nil, v.ID, "", &warnings, now); err != nil {
 				return result, errors.New(s.safeVerifyErrorText(providers.Credentials{}, err))
 			}
 			result.Promoted = true
@@ -850,8 +860,8 @@ func (s *Service) retryPromotionLocked(ctx context.Context, v *domain.Verificati
 	}
 
 	if s.Promoter == nil {
-		_ = s.Store.MarkVerificationPromoted(ctx, v.ID, false, "promoter_unavailable", now)
-		_ = s.upsertVerifyState(ctx, v.CVEID, existing, domain.AutoVerifyStagePromotionPending, doc, nil, v.ID, "promoter_unavailable", &warnings, now)
+		_ = s.Store.MarkVerificationPromoted(writeCtx, v.ID, false, "promoter_unavailable", now)
+		_ = s.upsertVerifyState(writeCtx, v.CVEID, existing, domain.AutoVerifyStagePromotionPending, doc, nil, v.ID, "promoter_unavailable", &warnings, now)
 		result.Promoted = false
 		result.GatePassed = true
 		return result, fmt.Errorf("%w: promoter unavailable", ErrAutoVerifyUnavailable)
@@ -875,21 +885,21 @@ func (s *Service) retryPromotionLocked(ctx context.Context, v *domain.Verificati
 	}
 	if _, err := s.Promoter.PromoteAIVerified(ctx, promo); err != nil {
 		safe := s.safeVerifyErrorText(providers.Credentials{}, err)
-		_ = s.Store.MarkVerificationPromoted(ctx, v.ID, false, safe, now)
-		_ = s.upsertVerifyState(ctx, v.CVEID, existing, domain.AutoVerifyStagePromotionPending, doc, nil, v.ID, "promotion_pending", &warnings, now)
+		_ = s.Store.MarkVerificationPromoted(writeCtx, v.ID, false, safe, now)
+		_ = s.upsertVerifyState(writeCtx, v.CVEID, existing, domain.AutoVerifyStagePromotionPending, doc, nil, v.ID, "promotion_pending", &warnings, now)
 		result.Promoted = false
 		result.GatePassed = true
 		return result, fmt.Errorf("%w: %s", ErrPromotionPending, safe)
 	}
-	if err := s.Store.MarkVerificationPromoted(ctx, v.ID, true, "", now); err != nil {
+	if err := s.Store.MarkVerificationPromoted(writeCtx, v.ID, true, "", now); err != nil {
 		safe := s.safeVerifyErrorText(providers.Credentials{}, err)
-		_ = s.Store.MarkVerificationPromoted(ctx, v.ID, false, "promotion_mark_failed", now)
-		_ = s.upsertVerifyState(ctx, v.CVEID, existing, domain.AutoVerifyStagePromotionPending, doc, nil, v.ID, "promotion_mark_failed", &warnings, now)
+		_ = s.Store.MarkVerificationPromoted(writeCtx, v.ID, false, "promotion_mark_failed", now)
+		_ = s.upsertVerifyState(writeCtx, v.CVEID, existing, domain.AutoVerifyStagePromotionPending, doc, nil, v.ID, "promotion_mark_failed", &warnings, now)
 		result.Promoted = false
 		result.GatePassed = true
 		return result, fmt.Errorf("%w: %s", ErrPromotionPending, safe)
 	}
-	if err := s.upsertVerifyState(ctx, v.CVEID, existing, domain.AutoVerifyStageVerifiedAI, doc, nil, v.ID, "", &warnings, now); err != nil {
+	if err := s.upsertVerifyState(writeCtx, v.CVEID, existing, domain.AutoVerifyStageVerifiedAI, doc, nil, v.ID, "", &warnings, now); err != nil {
 		return result, errors.New(s.safeVerifyErrorText(providers.Credentials{}, err))
 	}
 	result.Promoted = true
@@ -982,7 +992,7 @@ func (s *Service) Verify(ctx context.Context, cveID string, opts VerifyOptions) 
 		return result, fmt.Errorf("%w: load settings", ErrAutoVerifyUnavailable)
 	}
 	settings := domain.NormalizeAutoVerifySettings(*settingsPtr)
-	eff, err := s.ResolveSettings(ctx, settings)
+	eff, err := s.resolveSettingsForVerify(ctx, settings)
 	if err != nil {
 		return result, err
 	}
@@ -1052,6 +1062,12 @@ func (s *Service) Verify(ctx context.Context, cveID string, opts VerifyOptions) 
 		return result, fmt.Errorf("%w: matching completed research run unavailable", ErrEvidenceStale)
 	}
 	result.EvidenceManifestHash = run.EvidenceManifestHash
+	// Verifier independence is a property of the actual bound research run
+	// versus the effective verifier model, never just current settings.
+	eff.Independence = domain.ComputeVerifierIndependence(
+		run.ResearchProviderProfileID, run.ResearchModel,
+		eff.VerifierProviderProfileID, eff.VerifierModel,
+	)
 	if opts.Expected != nil {
 		b := *opts.Expected
 		if b.EvidenceManifestHash != run.EvidenceManifestHash || b.DocID != doc.ID ||
@@ -1268,7 +1284,9 @@ func (s *Service) Verify(ctx context.Context, cveID string, opts VerifyOptions) 
 		UpdatedAt:                 gateNow,
 		CompletedAt:               gateNow,
 	}
-	if err := s.Store.CreateVerification(ctx, verification); err != nil {
+	writeCtx, cancelWrite := verifyWriteContext(ctx)
+	defer cancelWrite()
+	if err := s.Store.CreateVerification(writeCtx, verification); err != nil {
 		return result, errors.New(s.safeVerifyErrorText(creds, fmt.Errorf("cveauto: record verification: %w", err)))
 	}
 
@@ -1315,31 +1333,31 @@ func (s *Service) Verify(ctx context.Context, cveID string, opts VerifyOptions) 
 		if verdict == domain.VerificationVerdictInconclusive {
 			stage = domain.AutoVerifyStageInconclusive
 		}
-		if err := s.upsertVerifyState(ctx, cveID, existingState, stage, doc, run, verificationID, "", &allWarnings, gateNow); err != nil {
+		if err := s.upsertVerifyState(writeCtx, cveID, existingState, stage, doc, run, verificationID, "", &allWarnings, gateNow); err != nil {
 			return result, errors.New(s.safeVerifyErrorText(creds, fmt.Errorf("cveauto: record verify state: %w", err)))
 		}
-		if err := s.emitVerifyRunEvent(ctx, eventPayload, verificationID, gateNow); err != nil {
+		if err := s.emitVerifyRunEvent(writeCtx, eventPayload, verificationID, gateNow); err != nil {
 			return result, errors.New(s.safeVerifyErrorText(creds, fmt.Errorf("cveauto: append verify event: %w", err)))
 		}
 		return result, nil
 	}
 
 	if !gateCfg.AutoPromote {
-		if err := s.upsertVerifyState(ctx, cveID, existingState, domain.AutoVerifyStageVerificationPassed, doc, run, verificationID, "", &allWarnings, gateNow); err != nil {
+		if err := s.upsertVerifyState(writeCtx, cveID, existingState, domain.AutoVerifyStageVerificationPassed, doc, run, verificationID, "", &allWarnings, gateNow); err != nil {
 			return result, errors.New(s.safeVerifyErrorText(creds, fmt.Errorf("cveauto: record verify state: %w", err)))
 		}
-		if err := s.emitVerifyRunEvent(ctx, eventPayload, verificationID, gateNow); err != nil {
+		if err := s.emitVerifyRunEvent(writeCtx, eventPayload, verificationID, gateNow); err != nil {
 			return result, errors.New(s.safeVerifyErrorText(creds, fmt.Errorf("cveauto: append verify event: %w", err)))
 		}
 		return result, nil
 	}
 
 	if s.Promoter == nil {
-		if err := s.Store.MarkVerificationPromoted(ctx, verificationID, false, "promoter_unavailable", gateNow); err != nil {
+		if err := s.Store.MarkVerificationPromoted(writeCtx, verificationID, false, "promoter_unavailable", gateNow); err != nil {
 			return result, errors.New(s.safeVerifyErrorText(creds, fmt.Errorf("cveauto: mark verification unavailable: %w", err)))
 		}
-		_ = s.upsertVerifyState(ctx, cveID, existingState, domain.AutoVerifyStagePromotionPending, doc, run, verificationID, "promoter_unavailable", &allWarnings, gateNow)
-		_ = s.emitVerifyRunEvent(ctx, eventPayload, verificationID, gateNow)
+		_ = s.upsertVerifyState(writeCtx, cveID, existingState, domain.AutoVerifyStagePromotionPending, doc, run, verificationID, "promoter_unavailable", &allWarnings, gateNow)
+		_ = s.emitVerifyRunEvent(writeCtx, eventPayload, verificationID, gateNow)
 		return result, fmt.Errorf("%w: promoter unavailable", ErrAutoVerifyUnavailable)
 	}
 
@@ -1361,26 +1379,26 @@ func (s *Service) Verify(ctx context.Context, cveID string, opts VerifyOptions) 
 	}
 	if _, err := s.Promoter.PromoteAIVerified(ctx, promo); err != nil {
 		safe := s.safeVerifyErrorText(creds, err)
-		if merr := s.Store.MarkVerificationPromoted(ctx, verificationID, false, safe, gateNow); merr != nil {
+		if merr := s.Store.MarkVerificationPromoted(writeCtx, verificationID, false, safe, gateNow); merr != nil {
 			return result, errors.New(s.safeVerifyErrorText(creds, fmt.Errorf("cveauto: record promotion failure: %w", merr)))
 		}
-		_ = s.upsertVerifyState(ctx, cveID, existingState, domain.AutoVerifyStagePromotionPending, doc, run, verificationID, "promotion_pending", &allWarnings, gateNow)
-		_ = s.emitVerifyRunEvent(ctx, eventPayload, verificationID, gateNow)
+		_ = s.upsertVerifyState(writeCtx, cveID, existingState, domain.AutoVerifyStagePromotionPending, doc, run, verificationID, "promotion_pending", &allWarnings, gateNow)
+		_ = s.emitVerifyRunEvent(writeCtx, eventPayload, verificationID, gateNow)
 		return result, fmt.Errorf("%w: %s", ErrPromotionPending, safe)
 	}
-	if err := s.Store.MarkVerificationPromoted(ctx, verificationID, true, "", gateNow); err != nil {
+	if err := s.Store.MarkVerificationPromoted(writeCtx, verificationID, true, "", gateNow); err != nil {
 		safe := s.safeVerifyErrorText(creds, fmt.Errorf("cveauto: mark verification promoted: %w", err))
-		_ = s.Store.MarkVerificationPromoted(ctx, verificationID, false, "promotion_mark_failed", gateNow)
-		_ = s.upsertVerifyState(ctx, cveID, existingState, domain.AutoVerifyStagePromotionPending, doc, run, verificationID, "promotion_mark_failed", &allWarnings, gateNow)
-		_ = s.emitVerifyRunEvent(ctx, eventPayload, verificationID, gateNow)
+		_ = s.Store.MarkVerificationPromoted(writeCtx, verificationID, false, "promotion_mark_failed", gateNow)
+		_ = s.upsertVerifyState(writeCtx, cveID, existingState, domain.AutoVerifyStagePromotionPending, doc, run, verificationID, "promotion_mark_failed", &allWarnings, gateNow)
+		_ = s.emitVerifyRunEvent(writeCtx, eventPayload, verificationID, gateNow)
 		return result, fmt.Errorf("%w: %s", ErrPromotionPending, safe)
 	}
-	if err := s.upsertVerifyState(ctx, cveID, existingState, domain.AutoVerifyStageVerifiedAI, doc, run, verificationID, "", &allWarnings, gateNow); err != nil {
+	if err := s.upsertVerifyState(writeCtx, cveID, existingState, domain.AutoVerifyStageVerifiedAI, doc, run, verificationID, "", &allWarnings, gateNow); err != nil {
 		return result, errors.New(s.safeVerifyErrorText(creds, fmt.Errorf("cveauto: record verify state: %w", err)))
 	}
 	result.Promoted = true
 	eventPayload.Promoted = true
-	if err := s.emitVerifyRunEvent(ctx, eventPayload, verificationID, gateNow); err != nil {
+	if err := s.emitVerifyRunEvent(writeCtx, eventPayload, verificationID, gateNow); err != nil {
 		return result, errors.New(s.safeVerifyErrorText(creds, fmt.Errorf("cveauto: append verify event: %w", err)))
 	}
 	return result, nil

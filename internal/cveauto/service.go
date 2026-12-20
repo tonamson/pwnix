@@ -121,8 +121,18 @@ func (s *Service) ValidateSettings(ctx context.Context, st domain.AutoVerifySett
 
 // ResolveSettings validates settings and returns the effective research and
 // verifier configuration. Blank verifier profile/model fields inherit the
-// research values.
+// research values. Independence policy is validated against the configured
+// models here for settings/validation callers; Verify recomputes it from the
+// bound research run before applying the gate policy.
 func (s *Service) ResolveSettings(ctx context.Context, st domain.AutoVerifySettings) (EffectiveAutoVerifyConfig, error) {
+	return s.resolveSettings(ctx, st, true)
+}
+
+func (s *Service) resolveSettingsForVerify(ctx context.Context, st domain.AutoVerifySettings) (EffectiveAutoVerifyConfig, error) {
+	return s.resolveSettings(ctx, st, false)
+}
+
+func (s *Service) resolveSettings(ctx context.Context, st domain.AutoVerifySettings, enforceIndependence bool) (EffectiveAutoVerifyConfig, error) {
 	var cfg EffectiveAutoVerifyConfig
 	if s == nil || s.Store == nil {
 		return cfg, ErrAutoVerifyUnavailable
@@ -171,7 +181,7 @@ func (s *Service) ResolveSettings(ctx context.Context, st domain.AutoVerifySetti
 	if !policy.Valid() {
 		return cfg, fmt.Errorf("%w: verifier_independence_required %q is invalid", ErrInvalidSettings, policy)
 	}
-	if !independence.Satisfies(policy) {
+	if enforceIndependence && !independence.Satisfies(policy) {
 		return cfg, fmt.Errorf("%w: verifier_independence_required %q is not satisfied (computed %q)", ErrInvalidSettings, policy, independence)
 	}
 	cfg = EffectiveAutoVerifyConfig{

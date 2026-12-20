@@ -280,17 +280,8 @@ func EvaluateGate(in GateInput) (GateResult, error) {
 	}
 	if !isLowerHexSHA256(doc.ContentHash) || !isLowerHexSHA256(doc.SourceHash) {
 		addReason("doc_hash_mismatch")
-	} else if docJSON := strings.TrimSpace(doc.DocJSON); docJSON != "" && docJSON != "{}" {
-		// Full document snapshots produced by research publishing must match
-		// the canonical content hash. Minimal/no-snapshot fixtures are still
-		// bound through the research run and verifier hash checks below.
-		var out agents.DistillerOutput
-		if err := json.Unmarshal([]byte(docJSON), &out); err == nil &&
-			strings.TrimSpace(out.CVEID) != "" && strings.TrimSpace(out.Title) != "" {
-			if recomputed := attackkb.ContentHashForDoc(doc); recomputed == "" || recomputed != doc.ContentHash {
-				addReason("doc_hash_mismatch")
-			}
-		}
+	} else if recomputed := attackkb.ContentHashForDoc(doc); recomputed == "" || recomputed != doc.ContentHash {
+		addReason("doc_hash_mismatch")
 	}
 	for _, idea := range ideas {
 		if idea.DocID != "" && idea.DocID != doc.ID {
