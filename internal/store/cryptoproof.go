@@ -542,6 +542,22 @@ func (s *Store) GetCryptoWalletFinding(ctx context.Context, id string) (*domain.
 	return &f, nil
 }
 
+// CountActiveCryptoWalletFindingsByEvidenceID reports how many non-purged
+// wallet findings still reference an evidence capture. Purge of the referenced
+// capture is blocked while any active wallet finding points at it.
+func (s *Store) CountActiveCryptoWalletFindingsByEvidenceID(ctx context.Context, evidenceID string) (int, error) {
+	var n int
+	if strings.TrimSpace(evidenceID) == "" {
+		return 0, nil
+	}
+	if err := s.db.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM crypto_wallet_findings WHERE evidence_id=? AND purged_at=''`,
+		evidenceID).Scan(&n); err != nil {
+		return 0, err
+	}
+	return n, nil
+}
+
 func (s *Store) ListCryptoWalletFindings(ctx context.Context, engagementID string) ([]domain.CryptoWalletFinding, error) {
 	rows, err := s.db.QueryContext(ctx,
 		`SELECT `+cryptoWalletFindingCols+` FROM crypto_wallet_findings WHERE engagement_id=? ORDER BY created_at, id`,

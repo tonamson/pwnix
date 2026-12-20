@@ -67,7 +67,10 @@ func (s *Store) normalizeEvidenceCaptureForCreate(c domain.EvidenceCapture) doma
 		c.AccessPolicy = "masked"
 		c.Exempt = false
 	case domain.SecretClassTargetEvidence:
-		c.Exempt = true
+		// The exempt flag tracks explicit active scoped exemptions only; it is
+		// synced when evidence_exemptions rows are created/revoked or the
+		// capture is purged/promoted.
+		c.Exempt = false
 	}
 	if c.CapturedAt.IsZero() {
 		c.CapturedAt = s.nowUTC()
@@ -198,11 +201,20 @@ func (s *Store) ListEvidenceCaptures(ctx context.Context, engagementID string) (
 // transaction while metadata, hashes, custody chain and access audit are
 // retained.
 func (s *Store) UpdateEvidenceCapturePurge(ctx context.Context, id string, purgedAt ...time.Time) error {
+	_, err := s.UpdateEvidenceCapturePurgeCounted(ctx, id, purgedAt...)
+	return err
+}
+
+// UpdateEvidenceCapturePurgeCounted performs the same transactional purge
+// update as UpdateEvidenceCapturePurge and returns the number of exemptions
+// revoked by this purge so callers can report truthful audit counts.
+func (s *Store) UpdateEvidenceCapturePurgeCounted(ctx context.Context, id string, purgedAt ...time.Time) (int, error) {
 	now := s.nowUTC()
 	if len(purgedAt) > 0 && !purgedAt[0].IsZero() {
 		now = purgedAt[0].UTC()
 	}
-	return s.WithImmediateTx(ctx, func(conn *sql.Conn) error {
+	revoked := 0
+	err := s.WithImmediateTx(ctx, func(conn *sql.Conn) error {
 		res, err := conn.ExecContext(ctx,
 			`UPDATE target_evidence SET raw_readable=0, purged_at=?, custody_status='purged',
 				storage_ref='', key_version='', vault_ref='', exempt=0, updated_at=? WHERE id=?`,
@@ -213,13 +225,21 @@ func (s *Store) UpdateEvidenceCapturePurge(ctx context.Context, id string, purge
 		if n, _ := res.RowsAffected(); n == 0 {
 			return ErrNotFound
 		}
-		if _, err := conn.ExecContext(ctx,
+		exRes, err := conn.ExecContext(ctx,
 			`UPDATE evidence_exemptions SET revoked_at=? WHERE capture_id=? AND revoked_at=''`,
-			formatTime(now), id); err != nil {
+			formatTime(now), id)
+		if err != nil {
 			return mapConstraintErr(err)
+		}
+		if n, _ := exRes.RowsAffected(); n > 0 {
+			revoked = int(n)
 		}
 		return nil
 	})
+	if err != nil {
+		return 0, err
+	}
+	return revoked, nil
 }
 
 // UpdateEvidenceCapturePromotion promotes a masked lab_seed capture to
@@ -259,11 +279,40 @@ func (s *Store) UpdateEvidenceCapturePromotion(ctx context.Context, id, provenan
 		}
 		_, err = conn.ExecContext(ctx,
 			`UPDATE target_evidence SET secret_class='target_evidence', origin_class='lab_seed',
-				raw_readable=1, exempt=1, access_policy='evidence_raw:read',
+				raw_readable=1, exempt=0, access_policy='evidence_raw:read',
 				provenance_json=?, updated_at=? WHERE id=?`,
 			provenanceJSON, formatTime(now), id)
-		return mapConstraintErr(err)
+		if err != nil {
+			return mapConstraintErr(err)
+		}
+		// Promotion itself is not an exemption: exempt remains 0 unless an
+		// explicit active evidence_exemptions row already exists.
+		return syncEvidenceExemptionFlagTx(ctx, conn, id, now)
 	})
+}
+
+// syncEvidenceExemptionFlagTx recomputes target_evidence.exempt from active
+// evidence_exemptions rows inside the caller's immediate transaction. A
+// capture is exempt only while at least one non-revoked, unexpired, approved
+// exemption exists.
+func syncEvidenceExemptionFlagTx(ctx context.Context, conn *sql.Conn, captureID string, now time.Time) error {
+	var active int
+	err := conn.QueryRowContext(ctx,
+		`SELECT CASE WHEN EXISTS (
+			SELECT 1 FROM evidence_exemptions
+			WHERE capture_id=? AND revoked_at=''
+			  AND approved_at <= ?
+			  AND (expires_at='' OR expires_at > ?)
+		) AND EXISTS (
+			SELECT 1 FROM target_evidence
+			WHERE id=? AND purged_at='' AND custody_status <> 'purged'
+		) THEN 1 ELSE 0 END`,
+		captureID, formatTime(now), formatTime(now), captureID).Scan(&active)
+	if err != nil {
+		return err
+	}
+	_, err = conn.ExecContext(ctx, `UPDATE target_evidence SET exempt=? WHERE id=?`, active, captureID)
+	return mapConstraintErr(err)
 }
 
 // --- Exemptions ---
@@ -309,12 +358,20 @@ func (s *Store) CreateEvidenceExemption(ctx context.Context, ex domain.EvidenceE
 	if err := ex.Validate(); err != nil {
 		return err
 	}
-	_, err := s.db.ExecContext(ctx, `INSERT INTO evidence_exemptions (`+evidenceExemptionCols+`)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
-		ex.ID, ex.CaptureID, ex.ArtifactID, ex.ContentSHA256, ex.Scope, ex.Reason,
-		ex.ApprovedBy, formatTime(ex.ApprovedAt), formatOptionalTime(ex.ExpiresAt),
-		formatOptionalTime(ex.RevokedAt), formatTime(ex.CreatedAt))
-	return mapConstraintErr(err)
+	activeAt := now
+	if ex.ApprovedAt.After(activeAt) {
+		activeAt = ex.ApprovedAt
+	}
+	return s.WithImmediateTx(ctx, func(conn *sql.Conn) error {
+		if _, err := conn.ExecContext(ctx, `INSERT INTO evidence_exemptions (`+evidenceExemptionCols+`)
+			VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
+			ex.ID, ex.CaptureID, ex.ArtifactID, ex.ContentSHA256, ex.Scope, ex.Reason,
+			ex.ApprovedBy, formatTime(ex.ApprovedAt), formatOptionalTime(ex.ExpiresAt),
+			formatOptionalTime(ex.RevokedAt), formatTime(ex.CreatedAt)); err != nil {
+			return mapConstraintErr(err)
+		}
+		return syncEvidenceExemptionFlagTx(ctx, conn, ex.CaptureID, activeAt)
+	})
 }
 
 // GetActiveEvidenceExemption returns the active exemption matching capture,
@@ -328,14 +385,18 @@ func (s *Store) GetActiveEvidenceExemption(ctx context.Context, captureID, scope
 	ex, err := scanEvidenceExemption(s.db.QueryRowContext(ctx,
 		`SELECT `+evidenceExemptionCols+` FROM evidence_exemptions
 		 WHERE capture_id=? AND scope=? AND content_sha256=? AND revoked_at=''
+		   AND evidence_exemptions.artifact_id <> ''
+		   AND approved_at <= ?
 		   AND (expires_at='' OR expires_at > ?)
 		   AND EXISTS (
 		     SELECT 1 FROM target_evidence te
 		     WHERE te.id = evidence_exemptions.capture_id
 		       AND te.purged_at = '' AND te.custody_status <> 'purged'
+		       AND te.artifact_id <> ''
+		       AND te.artifact_id = evidence_exemptions.artifact_id
 		   )
 		 ORDER BY created_at DESC, id DESC LIMIT 1`,
-		captureID, scope, contentSHA256, formatTime(now)))
+		captureID, scope, contentSHA256, formatTime(now), formatTime(now)))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -348,15 +409,28 @@ func (s *Store) GetActiveEvidenceExemption(ctx context.Context, captureID, scope
 	return &ex, nil
 }
 
+// GetEvidenceExemption returns one exemption row by ID or ErrNotFound.
+func (s *Store) GetEvidenceExemption(ctx context.Context, id string) (*domain.EvidenceExemption, error) {
+	ex, err := scanEvidenceExemption(s.db.QueryRowContext(ctx,
+		`SELECT `+evidenceExemptionCols+` FROM evidence_exemptions WHERE id=?`, id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &ex, nil
+}
+
 func (s *Store) RevokeEvidenceExemption(ctx context.Context, id string, revokedAt ...time.Time) error {
 	now := s.nowUTC()
 	if len(revokedAt) > 0 && !revokedAt[0].IsZero() {
 		now = revokedAt[0].UTC()
 	}
 	return s.WithImmediateTx(ctx, func(conn *sql.Conn) error {
-		var current string
+		var current, captureID string
 		err := conn.QueryRowContext(ctx,
-			`SELECT revoked_at FROM evidence_exemptions WHERE id=?`, id).Scan(&current)
+			`SELECT revoked_at, capture_id FROM evidence_exemptions WHERE id=?`, id).Scan(&current, &captureID)
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrNotFound
 		}
@@ -366,9 +440,11 @@ func (s *Store) RevokeEvidenceExemption(ctx context.Context, id string, revokedA
 		if current != "" {
 			return fmt.Errorf("%w: evidence exemption %s is already revoked", ErrConflict, id)
 		}
-		_, err = conn.ExecContext(ctx,
-			`UPDATE evidence_exemptions SET revoked_at=? WHERE id=?`, formatTime(now), id)
-		return mapConstraintErr(err)
+		if _, err := conn.ExecContext(ctx,
+			`UPDATE evidence_exemptions SET revoked_at=? WHERE id=?`, formatTime(now), id); err != nil {
+			return mapConstraintErr(err)
+		}
+		return syncEvidenceExemptionFlagTx(ctx, conn, captureID, now)
 	})
 }
 
@@ -394,6 +470,54 @@ func (s *Store) ListEvidenceExemptions(ctx context.Context, captureID string) ([
 		out = append(out, ex)
 	}
 	return out, rows.Err()
+}
+
+// EvidenceCaptureUsageByRun reports the number and total plaintext size of
+// non-purged captures for one engagement/run pair. It is used to enforce
+// per-run capture count and byte quotas before any capture side effects.
+func (s *Store) EvidenceCaptureUsageByRun(ctx context.Context, engagementID, runID string) (count int, sizeBytes int64, err error) {
+	err = s.db.QueryRowContext(ctx,
+		`SELECT COUNT(*), COALESCE(SUM(size_bytes),0) FROM target_evidence
+		 WHERE engagement_id=? AND run_id=?
+		   AND purged_at='' AND custody_status <> 'purged'`,
+		engagementID, runID).Scan(&count, &sizeBytes)
+	return count, sizeBytes, err
+}
+
+// RollbackEvidenceCaptureWrites removes all rows created by a failed V5
+// Capture attempt: the optional verify evidence metadata row, capture access
+// audit rows, custody entries, exemptions and the capture row itself. It is
+// used only for compensating an in-process capture that never completed.
+func (s *Store) RollbackEvidenceCaptureWrites(ctx context.Context, captureID, verifyEvidenceID string) error {
+	if s == nil || s.db == nil {
+		return nil
+	}
+	return s.WithImmediateTx(ctx, func(conn *sql.Conn) error {
+		if strings.TrimSpace(verifyEvidenceID) != "" {
+			if _, err := conn.ExecContext(ctx, `DELETE FROM evidence WHERE id=?`, verifyEvidenceID); err != nil {
+				return err
+			}
+		}
+		if strings.TrimSpace(captureID) == "" {
+			return nil
+		}
+		if _, err := conn.ExecContext(ctx,
+			`DELETE FROM evidence_access_log WHERE evidence_id=? OR capture_id=?`, captureID, captureID); err != nil {
+			return err
+		}
+		if _, err := conn.ExecContext(ctx,
+			`DELETE FROM evidence_custody_entries WHERE capture_id=?`, captureID); err != nil {
+			return err
+		}
+		if _, err := conn.ExecContext(ctx,
+			`DELETE FROM evidence_exemptions WHERE capture_id=?`, captureID); err != nil {
+			return err
+		}
+		if _, err := conn.ExecContext(ctx, `DELETE FROM target_evidence WHERE id=?`, captureID); err != nil {
+			return err
+		}
+		return nil
+	})
 }
 
 // --- Custody ledger ---

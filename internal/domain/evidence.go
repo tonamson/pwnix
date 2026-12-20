@@ -499,7 +499,7 @@ func (e EvidenceExemption) Validate() error {
 	if err := v4ValidateRequiredID("evidence exemption capture_id", e.CaptureID); err != nil {
 		return err
 	}
-	if err := v4ValidateOptionalID("evidence exemption artifact_id", e.ArtifactID); err != nil {
+	if err := v4ValidateRequiredID("evidence exemption artifact_id", e.ArtifactID); err != nil {
 		return err
 	}
 	if err := v4ValidateSHA256Ref("evidence exemption content_sha256", e.ContentSHA256); err != nil {

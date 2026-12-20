@@ -106,7 +106,7 @@ func BuildManifest(ctx context.Context, st *store.Store, engagementID string, no
 				if ex.ContentSHA256 != cap.PlaintextSHA256 {
 					continue
 				}
-				if ex.ArtifactID != "" && ex.ArtifactID != cap.ArtifactID {
+				if ex.ArtifactID == "" || ex.ArtifactID != cap.ArtifactID {
 					continue
 				}
 				scopes[ex.Scope] = struct{}{}

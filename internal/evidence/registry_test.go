@@ -1,8 +1,11 @@
 package evidence_test
 
 import (
+	"bytes"
 	"context"
+	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -10,6 +13,8 @@ import (
 
 	"pwnix/internal/domain"
 	"pwnix/internal/evidence"
+	"pwnix/internal/secrets"
+	"pwnix/internal/vault"
 )
 
 func TestRegistryRestoresOnlyTargetEvidence(t *testing.T) {
@@ -30,7 +35,7 @@ func TestRegistryRestoresOnlyTargetEvidence(t *testing.T) {
 	seedCap, err := env.svc.Capture(ctx, evidence.CaptureRequest{
 		EngagementID: eng.ID, Class: domain.SecretClassLabSeed,
 		Kind: domain.EvidenceKindCredential, Format: "generic_secret",
-		Source: "lab-seed", Data: labRaw, CapturedBy: "operator",
+		LabID: "lab-seed", Source: "lab-seed", Data: labRaw, CapturedBy: "operator",
 	})
 	require.NoError(t, err)
 	require.NotEqual(t, targetCap.ID, seedCap.ID)
@@ -42,19 +47,19 @@ func TestRegistryRestoresOnlyTargetEvidence(t *testing.T) {
 	require.False(t, reg.Has("op-direct"))
 
 	text := "prefix " + string(targetRaw) + " middle " + string(labRaw) + " operator " + string(operatorRaw) + " suffix"
-	base := func(s string) string {
-		redacted := env.redactor.RedactString(s)
-		// Exercise restoration after base redaction: base explicitly redacts
-		// the target evidence value too, and the registry must restore it only
-		// because a valid active exemption exists.
-		redacted = strings.ReplaceAll(redacted, string(targetRaw), "[BASE-REDACTED]")
-		return redacted
-	}
-	except := reg.RedactExcept(text, base)
+	base := env.redactor.RedactString
+	except := reg.RedactExceptFor(eng.ID, evidence.PurposeReport, text, base)
 	require.Contains(t, except, string(targetRaw))
 	require.NotContains(t, except, string(labRaw))
 	require.NotContains(t, except, string(operatorRaw))
 	require.NotContains(t, except, env.sentinels.OperatorSecret)
+
+	// The plan-compat unscoped signature has no engagement/purpose context and
+	// is fail-closed: it never restores target evidence.
+	unscoped := reg.RedactExcept(text, base)
+	require.NotContains(t, unscoped, string(targetRaw))
+	require.NotContains(t, unscoped, string(labRaw))
+	require.NotContains(t, unscoped, string(operatorRaw))
 
 	all := reg.RedactAll(text, base)
 	require.NotContains(t, all, string(targetRaw))
@@ -72,10 +77,152 @@ func TestRegistryRestoresOnlyTargetEvidence(t *testing.T) {
 		}
 	}
 	require.NoError(t, reg.LoadExemptions(ctx))
-	afterRevoke := reg.RedactExcept(text, base)
+	afterRevoke := reg.RedactExceptFor(eng.ID, evidence.PurposeReport, text, base)
 	require.NotContains(t, afterRevoke, string(targetRaw))
 	require.NotContains(t, afterRevoke, string(labRaw))
 	require.NotContains(t, afterRevoke, string(operatorRaw))
+}
+
+func TestRegistryEngagementIsolationPurposeAndImmediateRevoke(t *testing.T) {
+	env := newV5EvidenceEnv(t)
+	ctx := env.ctx
+	engA := seedEngagement(t, env.st)
+	now := time.Date(2026, 12, 21, 9, 0, 0, 0, time.UTC)
+	engB := domain.Engagement{
+		ID: "eng-v5t3-b", Name: "second engagement", Client: "owner",
+		AuthorizedBy: "owner", Status: domain.EngagementDraft,
+		CreatedAt: now, UpdatedAt: now,
+	}
+	require.NoError(t, env.st.CreateEngagement(ctx, engB))
+
+	rawA := []byte(env.sentinels.Flag)
+	rawB := []byte(env.sentinels.SessionToken)
+	capA, err := env.svc.Capture(ctx, evidence.CaptureRequest{
+		EngagementID: engA.ID, Class: domain.SecretClassTargetEvidence,
+		Kind: domain.EvidenceKindFlag, Format: "ctf_flag",
+		Source: "target/a", Data: rawA,
+		RequestExemptionScopes: []string{"report"}, CapturedBy: "operator",
+	})
+	require.NoError(t, err)
+	capB, err := env.svc.Capture(ctx, evidence.CaptureRequest{
+		EngagementID: engB.ID, Class: domain.SecretClassTargetEvidence,
+		Kind: domain.EvidenceKindSessionToken, Format: "generic_secret",
+		Source: "target/b", Data: rawB,
+		RequestExemptionScopes: []string{"report"}, CapturedBy: "operator",
+	})
+	require.NoError(t, err)
+
+	reg := env.svc.Registry
+	base := env.redactor.RedactString
+	text := "A=" + string(rawA) + " B=" + string(rawB)
+
+	gotA := reg.RedactExceptFor(engA.ID, evidence.PurposeReport, text, base)
+	require.Contains(t, gotA, string(rawA))
+	require.NotContains(t, gotA, string(rawB), "foreign engagement value must not leak into engA report")
+
+	gotB := reg.RedactExceptFor(engB.ID, evidence.PurposeReport, text, base)
+	require.Contains(t, gotB, string(rawB))
+	require.NotContains(t, gotB, string(rawA), "foreign engagement value must not leak into engB report")
+
+	// Wrong surface: capA only has report scope, not evidence_ui.
+	wrongSurface := reg.RedactExceptFor(engA.ID, evidence.PurposeUIReveal, text, base)
+	require.NotContains(t, wrongSurface, string(rawA))
+
+	// Wrong/unknown engagement never restores.
+	unknown := reg.RedactExceptFor("eng-unknown", evidence.PurposeReport, text, base)
+	require.NotContains(t, unknown, string(rawA))
+	require.NotContains(t, unknown, string(rawB))
+
+	// Immediate revocation through Service.RevokeExemption removes registry
+	// restoration without waiting for a reload, and audit/event are recorded.
+	exA, err := env.st.ListEvidenceExemptions(ctx, capA.ID)
+	require.NoError(t, err)
+	require.Len(t, exA, 1)
+	require.NoError(t, env.svc.RevokeExemption(ctx, exA[0].ID, "op-revoker", "immediate revoke"))
+	afterRevoke := reg.RedactExceptFor(engA.ID, evidence.PurposeReport, text, base)
+	require.NotContains(t, afterRevoke, string(rawA))
+	// engB still restores for its own engagement while engA does not.
+	afterRevokeB := reg.RedactExceptFor(engB.ID, evidence.PurposeReport, text, base)
+	require.Contains(t, afterRevokeB, string(rawB))
+	require.NotContains(t, afterRevokeB, string(rawA))
+
+	logs, err := env.st.ListEvidenceAccessLogs(ctx, capA.ID)
+	require.NoError(t, err)
+	var revokeAudit bool
+	for _, l := range logs {
+		if l.V5Action == "exemption_revoke" && l.Allowed {
+			revokeAudit = true
+		}
+	}
+	require.True(t, revokeAudit)
+	var revokeEvent bool
+	for _, ev := range v5Events(t, env.st, evidence.EventCryptoCustodyUpdated) {
+		if strings.Contains(ev.PayloadJSON, "exemption_revoke") && strings.Contains(ev.PayloadJSON, exA[0].ID) {
+			revokeEvent = true
+		}
+	}
+	require.True(t, revokeEvent)
+
+	// Expiry stops restoration immediately without reload.
+	expiringCap, err := env.svc.Capture(ctx, evidence.CaptureRequest{
+		EngagementID: engB.ID, Class: domain.SecretClassTargetEvidence,
+		Kind: domain.EvidenceKindFlag, Format: "ctf_flag",
+		Source: "target/expiring", Data: []byte("flag{expiring_registry_scope}"), CapturedBy: "operator",
+	})
+	require.NoError(t, err)
+	_, err = env.svc.GrantExemption(ctx, expiringCap.ID, domain.EvidenceScopeReport, "op-1", "short-lived", env.now.Add(time.Hour))
+	require.NoError(t, err)
+	expText := "x flag{expiring_registry_scope} y"
+	require.Contains(t, reg.RedactExceptFor(engB.ID, evidence.PurposeReport, expText, base), "flag{expiring_registry_scope}")
+	env.now = env.now.Add(2 * time.Hour)
+	require.NotContains(t, reg.RedactExceptFor(engB.ID, evidence.PurposeReport, expText, base), "flag{expiring_registry_scope}")
+	_ = capB
+}
+
+func TestRegistryBaseRedactorKnownSecretFailsClosed(t *testing.T) {
+	env := newV5EvidenceEnv(t)
+	ctx := env.ctx
+	eng := seedEngagement(t, env.st)
+	baseOnlySecret := "BASE_ONLY_OPERATOR_SECRET_V5_T3_9f3c2a"
+	baseRedactor := vault.NewRedactor()
+	baseRedactor.AddSecret(baseOnlySecret)
+
+	targetRaw := []byte("target proof containing " + baseOnlySecret + " tail")
+	cap, err := env.svc.Capture(ctx, evidence.CaptureRequest{
+		EngagementID: eng.ID, Class: domain.SecretClassTargetEvidence,
+		Kind: domain.EvidenceKindOther, Format: "other",
+		Source: "target/config", Data: targetRaw,
+		RequestExemptionScopes: []string{"report"}, CapturedBy: "operator",
+	})
+	require.NoError(t, err)
+
+	reg := env.svc.Registry
+	text := "prefix " + string(targetRaw) + " suffix"
+	out := reg.RedactExceptFor(eng.ID, evidence.PurposeReport, text, baseRedactor.RedactString)
+	require.NotContains(t, out, baseOnlySecret)
+	require.NotContains(t, out, string(targetRaw))
+	require.Contains(t, out, vault.RedactionMarker)
+
+	// Registry exact secret (without caller base knowing it) also fails closed.
+	env.redactor.AddSecret("registry-exact-only-secret-v5t3")
+	raw2 := []byte("target proof with registry-exact-only-secret-v5t3 inside")
+	cap2, err := env.svc.Capture(ctx, evidence.CaptureRequest{
+		EngagementID: eng.ID, Class: domain.SecretClassTargetEvidence,
+		Kind: domain.EvidenceKindOther, Format: "other",
+		Source: "target/config2", Data: raw2,
+		RequestExemptionScopes: []string{"report"}, CapturedBy: "operator",
+	})
+	// Capture itself rejects registry-known operator secrets.
+	require.ErrorIs(t, err, evidence.ErrOperatorSecretInTarget)
+	require.Empty(t, cap2.ID)
+	// Direct registry Add of a value containing a registry exact secret is
+	// never restored even if manually registered.
+	rawDirect := []byte("direct registry proof registry-exact-only-secret-v5t3 end")
+	require.NoError(t, reg.AddForEngagement(eng.ID, "cap-direct-op", domain.SecretClassTargetEvidence, rawDirect, []string{"report"}))
+	outDirect := reg.RedactExceptFor(eng.ID, evidence.PurposeReport, "x "+string(rawDirect)+" y", env.redactor.RedactString)
+	require.NotContains(t, outDirect, "registry-exact-only-secret-v5t3")
+	require.NotContains(t, outDirect, string(rawDirect))
+	_ = cap
 }
 
 func TestEvidenceRestartReload(t *testing.T) {
@@ -102,12 +249,13 @@ func TestEvidenceRestartReload(t *testing.T) {
 	seedCap, err := env.svc.Capture(ctx, evidence.CaptureRequest{
 		EngagementID: eng.ID, Class: domain.SecretClassLabSeed,
 		Kind: domain.EvidenceKindCredential, Format: "generic_secret",
-		Source: "lab-seed", Data: labRaw, CapturedBy: "operator",
+		LabID: "lab-seed", Source: "lab-seed", Data: labRaw, CapturedBy: "operator",
 	})
 	require.NoError(t, err)
 
 	// Simulate restart: fresh Service/Registry over the same SQLite DB,
-	// artifact directory and sealer key. No plaintext is persisted in SQLite.
+	// artifact directory and sealer key with explicit runtime deps (no global
+	// runtime hint). No plaintext is persisted in SQLite.
 	require.False(t, v5DBContainsRaw(t, env.st, env.dbPath, targetRaw))
 	require.False(t, v5DBContainsRaw(t, env.st, env.dbPath, unexemptRaw))
 	require.False(t, v5DBContainsRaw(t, env.st, env.dbPath, labRaw))
@@ -124,12 +272,13 @@ func TestEvidenceRestartReload(t *testing.T) {
 	require.NoError(t, freshSvc.Registry.LoadExemptions(ctx))
 
 	text := "target " + string(targetRaw) + " unexempt " + string(unexemptRaw) + " lab " + string(labRaw) + " operator " + env.sentinels.OperatorSecret
-	except := freshSvc.Registry.RedactExcept(text, env.redactor.RedactString)
+	base := env.redactor.RedactString
+	except := freshSvc.Registry.RedactExceptFor(eng.ID, evidence.PurposeReport, text, base)
 	require.Contains(t, except, string(targetRaw))
 	require.NotContains(t, except, string(unexemptRaw))
 	require.NotContains(t, except, string(labRaw))
 	require.NotContains(t, except, env.sentinels.OperatorSecret)
-	all := freshSvc.Registry.RedactAll(text, env.redactor.RedactString)
+	all := freshSvc.Registry.RedactAll(text, base)
 	require.NotContains(t, all, string(targetRaw))
 	require.NotContains(t, all, string(unexemptRaw))
 	require.NotContains(t, all, string(labRaw))
@@ -144,17 +293,133 @@ func TestEvidenceRestartReload(t *testing.T) {
 	require.ErrorIs(t, err, evidence.ErrLabSeedNotPromoted)
 
 	// Base redactor still redacts operator secrets and a nil base fails closed.
-	require.NotContains(t, freshSvc.Registry.RedactExcept("x "+env.sentinels.OperatorSecret+" y", env.redactor.RedactString), env.sentinels.OperatorSecret)
+	require.NotContains(t, freshSvc.Registry.RedactExceptFor(eng.ID, evidence.PurposeReport, "x "+env.sentinels.OperatorSecret+" y", base), env.sentinels.OperatorSecret)
 	require.NotEmpty(t, freshSvc.Registry.RedactAll("x "+env.sentinels.OperatorSecret+" y", nil))
 	require.NotContains(t, freshSvc.Registry.RedactAll("x "+env.sentinels.OperatorSecret+" y", nil), env.sentinels.OperatorSecret)
 
-	// A bare NewRegistry(st, redactor) can still reload from the remembered
-	// in-process runtime wiring without the caller restating artifacts/sealer.
+	// A bare NewRegistry(st, redactor) has no explicit Artifacts/Sealer/Loader
+	// runtime wiring and must fail closed on reload and never restore.
 	bareReg := evidence.NewRegistry(env.st, env.redactor)
-	require.NoError(t, bareReg.LoadExemptions(ctx))
-	require.Contains(t, bareReg.RedactExcept("x "+string(targetRaw), env.redactor.RedactString), string(targetRaw))
+	err = bareReg.LoadExemptions(ctx)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "Artifacts")
+	require.NotContains(t, bareReg.RedactExceptFor(eng.ID, evidence.PurposeReport, "x "+string(targetRaw), base), string(targetRaw))
+	require.NotContains(t, bareReg.RedactAll("x "+string(targetRaw), base), string(targetRaw))
 
 	// A registry without store/loader fails closed on reload.
 	emptyReg := evidence.NewRegistry(nil, env.redactor)
 	require.Error(t, emptyReg.LoadExemptions(context.Background()))
+}
+
+func TestEvidenceReloadFailureDegradesFailClosed(t *testing.T) {
+	env := newV5EvidenceEnv(t)
+	ctx := env.ctx
+	eng := seedEngagement(t, env.st)
+	targetRaw := []byte(env.sentinels.Flag)
+	labRaw := []byte(env.sentinels.LabSeed)
+	capTarget, err := env.svc.Capture(ctx, evidence.CaptureRequest{
+		EngagementID: eng.ID, Class: domain.SecretClassTargetEvidence,
+		Kind: domain.EvidenceKindFlag, Format: "ctf_flag",
+		Source: "target/app", Data: targetRaw,
+		RequestExemptionScopes: []string{"report"}, CapturedBy: "operator",
+	})
+	require.NoError(t, err)
+	capSeed, err := env.svc.Capture(ctx, evidence.CaptureRequest{
+		EngagementID: eng.ID, Class: domain.SecretClassLabSeed,
+		Kind: domain.EvidenceKindCredential, Format: "generic_secret",
+		LabID: "lab-seed", Source: "lab-seed", Data: labRaw, CapturedBy: "operator",
+	})
+	require.NoError(t, err)
+
+	base := env.redactor.RedactString
+	freshReg := evidence.NewRegistry(env.st, env.redactor)
+	freshReg.Artifacts = env.artifacts
+	freshReg.Sealer = env.sealer
+	freshReg.Now = env.nowFn
+	require.NoError(t, freshReg.LoadExemptions(ctx))
+	text := "target " + string(targetRaw) + " lab " + string(labRaw)
+	require.Contains(t, freshReg.RedactExceptFor(eng.ID, evidence.PurposeReport, text, base), string(targetRaw))
+
+	// Revoke the DB exemption, then force a reload failure (wrong sealer).
+	// The old registry entry with the old active scope must NOT remain
+	// restorable on error: reload clears/degrade state fail-closed.
+	exemptions, err := env.st.ListEvidenceExemptions(ctx, capTarget.ID)
+	require.NoError(t, err)
+	for _, ex := range exemptions {
+		require.NoError(t, env.st.RevokeEvidenceExemption(ctx, ex.ID, env.now.Add(time.Minute)))
+	}
+	wrongSealer, err := secrets.New(bytes.Repeat([]byte{0x99}, 32))
+	require.NoError(t, err)
+	freshReg.Sealer = wrongSealer
+	err = freshReg.LoadExemptions(ctx)
+	require.Error(t, err)
+	require.False(t, freshReg.Has(capTarget.ID))
+	afterFail := freshReg.RedactExceptFor(eng.ID, evidence.PurposeReport, text, base)
+	require.NotContains(t, afterFail, string(targetRaw))
+	require.NotContains(t, afterFail, string(labRaw))
+	require.NotContains(t, freshReg.RedactAll(text, base), string(labRaw))
+
+	// Lab seed decrypt failure must not silently drop redaction: fail closed,
+	// return error, and keep both lab seed and target values unrecoverable.
+	freshReg2 := evidence.NewRegistry(env.st, env.redactor)
+	freshReg2.Artifacts = env.artifacts
+	freshReg2.Sealer = env.sealer
+	freshReg2.Now = env.nowFn
+	// Restore target exemption so only lab seed decrypt fails.
+	_, err = env.svc.GrantExemption(ctx, capTarget.ID, domain.EvidenceScopeReport, "op-1", "reload grant", env.now.Add(time.Hour))
+	require.NoError(t, err)
+	require.NoError(t, freshReg2.LoadExemptions(ctx))
+	// Remove the lab seed artifact file to induce lab-seed decrypt failure.
+	_, rec, err := env.artifacts.Read(ctx, capSeed.ArtifactID, 1<<20)
+	require.NoError(t, err)
+	require.NoError(t, os.Remove(rec.Path))
+	err = freshReg2.LoadExemptions(ctx)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "lab seed")
+	require.False(t, freshReg2.Has(capTarget.ID))
+	require.NotContains(t, freshReg2.RedactAll("x "+string(labRaw)+" y", base), string(labRaw))
+	require.NotContains(t, freshReg2.RedactExceptFor(eng.ID, evidence.PurposeReport, "x "+string(targetRaw)+" y", base), string(targetRaw))
+	require.NotContains(t, freshReg2.RedactAll("x "+string(targetRaw)+" y", base), string(targetRaw))
+	_ = capTarget
+}
+
+func TestRegistryConcurrentReloadAndRedaction(t *testing.T) {
+	env := newV5EvidenceEnv(t)
+	ctx := env.ctx
+	eng := seedEngagement(t, env.st)
+	raw := []byte(env.sentinels.Flag)
+	cap, err := env.svc.Capture(ctx, evidence.CaptureRequest{
+		EngagementID: eng.ID, Class: domain.SecretClassTargetEvidence,
+		Kind: domain.EvidenceKindFlag, Format: "ctf_flag",
+		Source: "target/app", Data: raw,
+		RequestExemptionScopes: []string{"report"}, CapturedBy: "operator",
+	})
+	require.NoError(t, err)
+	reg := env.svc.Registry
+	base := env.redactor.RedactString
+	var wg sync.WaitGroup
+	errs := make(chan error, 32)
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if err := reg.LoadExemptions(ctx); err != nil {
+				errs <- err
+			}
+		}()
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			out := reg.RedactExceptFor(eng.ID, evidence.PurposeReport, "x "+string(raw)+" y", base)
+			if !strings.Contains(out, string(raw)) {
+				errs <- context.DeadlineExceeded
+			}
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		require.NoError(t, err)
+	}
+	require.True(t, reg.Has(cap.ID))
 }

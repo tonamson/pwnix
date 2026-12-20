@@ -188,7 +188,7 @@ func TestEvidenceStoreUniquenessCustodyExemptionAccess(t *testing.T) {
 	require.Equal(t, "vault://cred/cap-1", got.VaultRef)
 	require.True(t, got.RawReadable)
 	require.Equal(t, domain.CustodyCaptured, got.Custody)
-	require.True(t, got.Exempt)
+	require.False(t, got.Exempt, "exempt flag tracks active exemptions, none created yet")
 	require.Equal(t, "evidence_raw:read", got.AccessPolicy)
 	require.True(t, now.Equal(got.CapturedAt))
 
@@ -229,7 +229,7 @@ func TestEvidenceStoreUniquenessCustodyExemptionAccess(t *testing.T) {
 		ID: "cap-promoted", EngagementID: eng.ID,
 		Class: domain.SecretClassTargetEvidence, OriginClass: domain.SecretClassLabSeed,
 		Kind: domain.EvidenceKindCredential, Format: "generic_secret",
-		Source: "lab-target", LabID: "lab-1",
+		Source: "lab-target", LabID: "lab-1", ArtifactID: "art-1",
 		PlaintextSHA256: hashA, CiphertextSHA256: hashB,
 		SizeBytes: 8, RawReadable: true,
 		ProvenanceJSON: `{"promoted_from_lab_seed":true,"lab_id":"lab-1"}`,
@@ -374,7 +374,7 @@ func TestEvidenceStoreUniquenessCustodyExemptionAccess(t *testing.T) {
 	// already purged even if the exemption itself was not revoked by the purge
 	// call. Simulate a pre-existing purged capture directly in SQL.
 	exPromo := domain.EvidenceExemption{
-		ID: "ex-promo", CaptureID: promoted.ID, ContentSHA256: hashA,
+		ID: "ex-promo", CaptureID: promoted.ID, ArtifactID: "art-1", ContentSHA256: hashA,
 		Scope: domain.EvidenceScopeReport, Reason: "report", ApprovedBy: "op-1",
 		ApprovedAt: now, CreatedAt: now,
 	}
@@ -439,7 +439,7 @@ func TestEvidenceCapturePromotionStore(t *testing.T) {
 	require.Equal(t, domain.SecretClassTargetEvidence, got.Class)
 	require.Equal(t, domain.SecretClassLabSeed, got.OriginClass)
 	require.True(t, got.RawReadable)
-	require.True(t, got.Exempt)
+	require.False(t, got.Exempt, "promotion alone must not set exempt=1 without an exemption row")
 	require.Equal(t, "evidence_raw:read", got.AccessPolicy)
 	require.JSONEq(t, prov, got.ProvenanceJSON)
 	require.Equal(t, hashA, got.PlaintextSHA256)

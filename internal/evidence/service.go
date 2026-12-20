@@ -27,7 +27,10 @@ import (
 // V5 authorized target evidence service constants and event kinds.
 const (
 	SealedEvidenceMediaType = "application/vnd.pwnix.evidence+sealed"
+	minEvidenceCaptureBytes = int64(1 << 10)
 	maxEvidenceCaptureBytes = int64(8 << 20)
+	defaultMaxRunBytes      = int64(256 << 20)
+	defaultMaxRunCaptures   = 200
 
 	EventCryptoEvidenceCaptured = "crypto_evidence_captured"
 	EventCryptoEvidenceRevealed = "crypto_evidence_revealed"
@@ -49,6 +52,16 @@ type Service struct {
 	Registry  *Registry
 	Now       func() time.Time
 	NewID     func() string
+
+	// Additive V5 quota limits. Zero selects defaults: MaxItemBytes 8 MiB,
+	// MaxRunBytes 256 MiB and MaxRunCaptures 200.
+	MaxItemBytes   int64
+	MaxRunBytes    int64
+	MaxRunCaptures int
+
+	// captureMu serializes quota accounting and capture side effects so
+	// concurrent captures cannot exceed per-run caps or race cleanup.
+	captureMu sync.Mutex
 }
 
 // CaptureRequest is the caller-supplied input for capturing one authorized
@@ -113,9 +126,40 @@ func (s *Service) ensureRegistry() *Registry {
 	}
 	reg := s.Registry
 	registryInitMu.Unlock()
-	rememberStoreRuntime(s.Store, s.Artifacts, s.Sealer, s.Now)
-	reg.bindRuntime(s.Store, s.Artifacts, s.Sealer, s.Redactor, s.Now)
+	nowFn := s.Now
+	if nowFn == nil {
+		nowFn = s.nowUTC
+	}
+	reg.bindRuntime(s.Store, s.Artifacts, s.Sealer, s.Redactor, nowFn)
 	return reg
+}
+
+func (s *Service) maxItemLimit() (int64, error) {
+	if s == nil || s.MaxItemBytes == 0 {
+		return maxEvidenceCaptureBytes, nil
+	}
+	if s.MaxItemBytes < minEvidenceCaptureBytes || s.MaxItemBytes > maxEvidenceCaptureBytes {
+		return 0, fmt.Errorf("evidence: MaxItemBytes %d is outside allowed range [%d, %d]", s.MaxItemBytes, minEvidenceCaptureBytes, maxEvidenceCaptureBytes)
+	}
+	return s.MaxItemBytes, nil
+}
+
+func (s *Service) runLimits() (int64, int, error) {
+	maxBytes := s.MaxRunBytes
+	if maxBytes == 0 {
+		maxBytes = defaultMaxRunBytes
+	}
+	if maxBytes < 0 {
+		return 0, 0, fmt.Errorf("evidence: MaxRunBytes %d must be positive", maxBytes)
+	}
+	maxCaptures := s.MaxRunCaptures
+	if maxCaptures == 0 {
+		maxCaptures = defaultMaxRunCaptures
+	}
+	if maxCaptures < 0 {
+		return 0, 0, fmt.Errorf("evidence: MaxRunCaptures %d must be positive", maxCaptures)
+	}
+	return maxBytes, maxCaptures, nil
 }
 
 func maskedPreview(kind domain.EvidenceKind, data []byte) string {
@@ -249,10 +293,149 @@ func decryptCaptureArtifact(ctx context.Context, art *artifacts.Store, sealer *s
 	return plaintext, nil
 }
 
+type captureMetadataField struct {
+	name  string
+	value string
+}
+
+func (s *Service) captureMetadataFields(in CaptureRequest, format string, kind domain.EvidenceKind, provenance string) []captureMetadataField {
+	return []captureMetadataField{
+		{"engagement_id", in.EngagementID},
+		{"run_id", in.RunID},
+		{"node_id", in.NodeID},
+		{"finding_id", in.FindingID},
+		{"lab_id", in.LabID},
+		{"operation_id", in.OperationID},
+		{"kind", string(kind)},
+		{"format", format},
+		{"chain", in.Chain},
+		{"address", in.Address},
+		{"source", in.Source},
+		{"source_ref", in.SourceRef},
+		{"provenance_json", provenance},
+		{"captured_by", in.CapturedBy},
+	}
+}
+
+func (s *Service) secretHashes(value string, fallback []byte) []string {
+	hashes := make([]string, 0, 2)
+	seen := map[string]struct{}{}
+	if s.Redactor != nil {
+		for _, span := range s.Redactor.ExactSecretSpans(value) {
+			if span[0] < 0 || span[1] > len(value) || span[1] <= span[0] {
+				continue
+			}
+			h := sha256Ref([]byte(value[span[0]:span[1]]))
+			if _, ok := seen[h]; !ok {
+				seen[h] = struct{}{}
+				hashes = append(hashes, h)
+			}
+		}
+	}
+	if len(hashes) == 0 && len(fallback) > 0 {
+		h := sha256Ref(fallback)
+		seen[h] = struct{}{}
+		hashes = append(hashes, h)
+	}
+	sort.Strings(hashes)
+	return hashes
+}
+
+// rejectOperatorSecret audits a secret detection (hashes/field names only,
+// never raw values) and returns the fail-closed denial error.
+func (s *Service) rejectOperatorSecret(ctx context.Context, in CaptureRequest, capturedBy, format string, kind domain.EvidenceKind, field string, fieldValue string, fallback []byte, metadataFields []string) error {
+	hashes := s.secretHashes(fieldValue, fallback)
+	payload := map[string]any{
+		"engagement_id": in.EngagementID,
+		"secret_type":   "operator_secret",
+		"secret_hash":   hashes[0],
+		"secret_hashes": hashes,
+		"class":         string(in.Class),
+		"kind":          string(kind),
+		"format":        format,
+	}
+	if field != "" && field != "data" {
+		payload["metadata_field"] = field
+	}
+	if len(metadataFields) > 0 {
+		payload["metadata_fields"] = metadataFields
+	}
+	eventErr := s.appendEvent(ctx, EventOperatorSecretInTarget, capturedBy, in.RunID, in.NodeID, payload)
+	denial := fmt.Errorf("%w: operator secret detected in target evidence; rotate the affected secret", ErrOperatorSecretInTarget)
+	if eventErr != nil {
+		return errors.Join(denial, eventErr)
+	}
+	return denial
+}
+
+func (s *Service) loadActiveCaptureScopes(ctx context.Context, cap domain.EvidenceCapture, now time.Time) (map[string]time.Time, error) {
+	scopes := map[string]time.Time{}
+	exemptions, err := s.Store.ListEvidenceExemptions(ctx, cap.ID)
+	if err != nil {
+		return nil, err
+	}
+	for _, ex := range exemptions {
+		if !ex.RevokedAt.IsZero() || !ex.ActiveAt(now) || !isAllowedExemptionScope(ex.Scope) {
+			continue
+		}
+		if ex.ContentSHA256 != cap.PlaintextSHA256 {
+			continue
+		}
+		if ex.ArtifactID == "" || ex.ArtifactID != cap.ArtifactID {
+			continue
+		}
+		if !ex.ExpiresAt.IsZero() && !now.Before(ex.ExpiresAt) {
+			continue
+		}
+		if ex.ExpiresAt.IsZero() {
+			scopes[ex.Scope] = time.Time{}
+		} else {
+			scopes[ex.Scope] = ex.ExpiresAt.UTC()
+		}
+	}
+	return scopes, nil
+}
+
+func (s *Service) refreshRegistryScopes(ctx context.Context, reg *Registry, cap domain.EvidenceCapture, now time.Time) error {
+	if reg == nil {
+		return nil
+	}
+	scopes, err := s.loadActiveCaptureScopes(ctx, cap, now)
+	if err != nil {
+		reg.clearEntryScopes(cap.ID)
+		return err
+	}
+	reg.setEntryScopes(cap.ID, scopes)
+	return nil
+}
+
+// cleanupFailedCapture compensates an in-process capture that failed before
+// completing: drop the registry entry, roll back DB rows created for the
+// capture, and remove the sealed artifact through the reference-safe helper.
+func (s *Service) cleanupFailedCapture(ctx context.Context, captureID, artifactID, verifyEvidenceID string, reg *Registry) error {
+	var errs []error
+	if reg != nil && captureID != "" {
+		reg.Remove(captureID)
+	}
+	if s.Store != nil && (captureID != "" || verifyEvidenceID != "") {
+		if err := s.Store.RollbackEvidenceCaptureWrites(ctx, captureID, verifyEvidenceID); err != nil {
+			errs = append(errs, fmt.Errorf("evidence: rollback failed capture rows: %w", err))
+		}
+	}
+	if s.Artifacts != nil && artifactID != "" {
+		if _, err := s.Artifacts.DeleteIfUnreferenced(ctx, artifactID); err != nil {
+			errs = append(errs, fmt.Errorf("evidence: rollback failed capture artifact: %w", err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
 // Capture validates, operator-secret scans, seals, persists, audits and
 // registers one authorized target proof value. SecretClassOperator is always
 // rejected before any artifact or row is created. Lab seeds are captured
-// masked and are not raw-readable until promoted.
+// masked and are not raw-readable until promoted. All input validation,
+// metadata/data operator-secret scanning and quota checks run before any
+// artifact/row side effect; later failures are compensated.
 func (s *Service) Capture(ctx context.Context, in CaptureRequest) (domain.EvidenceCapture, error) {
 	var zero domain.EvidenceCapture
 	if s == nil || s.Store == nil || s.Artifacts == nil || s.Sealer == nil || s.Verify == nil {
@@ -262,6 +445,14 @@ func (s *Service) Capture(ctx context.Context, in CaptureRequest) (domain.Eviden
 		ctx = context.Background()
 	}
 	if err := ctx.Err(); err != nil {
+		return zero, err
+	}
+	maxItem, err := s.maxItemLimit()
+	if err != nil {
+		return zero, err
+	}
+	maxRunBytes, maxRunCaptures, err := s.runLimits()
+	if err != nil {
 		return zero, err
 	}
 	if in.Class == domain.SecretClassOperator {
@@ -283,8 +474,8 @@ func (s *Service) Capture(ctx context.Context, in CaptureRequest) (domain.Eviden
 	if len(in.Data) == 0 {
 		return zero, errors.New("evidence: capture data is required")
 	}
-	if int64(len(in.Data)) > maxEvidenceCaptureBytes {
-		return zero, fmt.Errorf("evidence_too_large: capture is %d bytes, limit is %d", len(in.Data), maxEvidenceCaptureBytes)
+	if int64(len(in.Data)) > maxItem {
+		return zero, fmt.Errorf("evidence_too_large: capture is %d bytes, limit is %d", len(in.Data), maxItem)
 	}
 	if strings.TrimSpace(in.EngagementID) == "" {
 		return zero, fmt.Errorf("%w: engagement_id is required", ErrEvidenceScopeRequired)
@@ -356,57 +547,54 @@ func (s *Service) Capture(ctx context.Context, in CaptureRequest) (domain.Eviden
 		SizeBytes:        int64(len(in.Data)), MaskedPreview: preview,
 		RawReadable: rawReadable, ProvenanceJSON: provenance,
 		Custody: domain.CustodyCaptured, AccessPolicy: policy,
-		Exempt:         in.Class == domain.SecretClassTargetEvidence,
+		Exempt:         false,
 		RetentionUntil: retentionUntil, CapturedBy: capturedBy,
 		CapturedAt: now, CreatedAt: now, UpdatedAt: now,
 	}
 	if err := preflight.Validate(); err != nil {
 		return zero, err
 	}
-	if in.Class == domain.SecretClassLabSeed {
-		// Lab seeds carry origin_class=lab_seed and must stay masked/non-exempt.
-		preflight.Exempt = false
-		if err := preflight.Validate(); err != nil {
-			return zero, err
+
+	// Operator-secret scan over every persisted text metadata field before
+	// any artifact/row side effects. Only hashes/field names are audited.
+	metadataFields := s.captureMetadataFields(in, format, kind, provenance)
+	var offendingFields []string
+	for _, field := range metadataFields {
+		if field.value != "" && s.Redactor.ContainsExactSecret(field.value) {
+			offendingFields = append(offendingFields, field.name)
 		}
 	}
+	if len(offendingFields) > 0 {
+		first := metadataFields[0]
+		for _, field := range metadataFields {
+			if field.name == offendingFields[0] {
+				first = field
+				break
+			}
+		}
+		return zero, s.rejectOperatorSecret(ctx, in, capturedBy, format, kind, first.name, first.value, []byte(first.value), offendingFields)
+	}
 
-	// Operator-secret scan runs before sealing. Only a security event with
-	// secret hash/type is written; no artifact/evidence row and no raw value.
+	// Operator-secret scan over target data runs before sealing too.
 	rawString := string(in.Data)
 	if s.Redactor.ContainsExactSecret(rawString) {
-		hashes := make([]string, 0, 2)
-		seen := map[string]struct{}{}
-		for _, span := range s.Redactor.ExactSecretSpans(rawString) {
-			if span[0] < 0 || span[1] > len(rawString) || span[1] <= span[0] {
-				continue
-			}
-			h := sha256Ref([]byte(rawString[span[0]:span[1]]))
-			if _, ok := seen[h]; !ok {
-				seen[h] = struct{}{}
-				hashes = append(hashes, h)
-			}
-		}
-		if len(hashes) == 0 {
-			// Fallback: hash the full payload (never store the value itself).
-			hashes = append(hashes, sha256Ref(in.Data))
-		}
-		sort.Strings(hashes)
-		payload := map[string]any{
-			"engagement_id": in.EngagementID,
-			"secret_type":   "operator_secret",
-			"secret_hash":   hashes[0],
-			"secret_hashes": hashes,
-			"class":         string(in.Class),
-			"kind":          string(kind),
-			"format":        format,
-		}
-		eventErr := s.appendEvent(ctx, EventOperatorSecretInTarget, capturedBy, in.RunID, in.NodeID, payload)
-		denial := fmt.Errorf("%w: operator secret detected in target bytes; rotate the affected secret", ErrOperatorSecretInTarget)
-		if eventErr != nil {
-			return zero, errors.Join(denial, eventErr)
-		}
-		return zero, denial
+		return zero, s.rejectOperatorSecret(ctx, in, capturedBy, format, kind, "data", rawString, in.Data, nil)
+	}
+
+	s.captureMu.Lock()
+	defer s.captureMu.Unlock()
+
+	// Per-run quota checks are evaluated against persisted non-purged captures
+	// before any side effect and serialized by captureMu.
+	usedCount, usedBytes, err := s.Store.EvidenceCaptureUsageByRun(ctx, in.EngagementID, in.RunID)
+	if err != nil {
+		return zero, fmt.Errorf("evidence: query run capture usage: %w", err)
+	}
+	if usedCount+1 > maxRunCaptures {
+		return zero, fmt.Errorf("evidence_quota_exceeded: run capture count %d exceeds limit %d", usedCount+1, maxRunCaptures)
+	}
+	if usedBytes+int64(len(in.Data)) > maxRunBytes {
+		return zero, fmt.Errorf("evidence_quota_exceeded: run capture bytes %d exceeds limit %d", usedBytes+int64(len(in.Data)), maxRunBytes)
 	}
 
 	plain := append([]byte(nil), in.Data...)
@@ -423,12 +611,16 @@ func (s *Service) Capture(ctx context.Context, in CaptureRequest) (domain.Eviden
 	if err != nil {
 		return zero, fmt.Errorf("evidence: store sealed artifact: %w", err)
 	}
-	cleanupArtifact := func() {
-		_, _ = s.Artifacts.DeleteIfUnreferenced(context.Background(), artifact.ID)
-		rec, gerr := s.Store.GetArtifact(context.Background(), artifact.ID)
-		if gerr == nil {
-			_ = s.Artifacts.RemoveArtifactFile(*rec)
+
+	var reg *Registry
+	verifyEvidenceID := ""
+	fail := func(cause error) (domain.EvidenceCapture, error) {
+		cleanupCtx := context.Background()
+		cleanupErr := s.cleanupFailedCapture(cleanupCtx, capID, artifact.ID, verifyEvidenceID, reg)
+		if cleanupErr != nil {
+			return zero, errors.Join(cause, cleanupErr)
 		}
+		return zero, cause
 	}
 
 	cap := preflight
@@ -437,18 +629,16 @@ func (s *Service) Capture(ctx context.Context, in CaptureRequest) (domain.Eviden
 	cap.StorageRef = "artifact:" + artifact.ID
 	cap.PlaintextSHA256 = plainRef
 	cap.CiphertextSHA256 = cipherRef
-	cap.Exempt = cap.Class == domain.SecretClassTargetEvidence
+	cap.Exempt = false
 	if cap.Class == domain.SecretClassLabSeed {
 		cap.AccessPolicy = "masked"
 		cap.Exempt = false
 	}
 	if err := cap.Validate(); err != nil {
-		cleanupArtifact()
-		return zero, err
+		return fail(err)
 	}
 	if err := s.Store.CreateEvidenceCapture(ctx, cap); err != nil {
-		cleanupArtifact()
-		return zero, err
+		return fail(err)
 	}
 	for _, scope := range scopes {
 		ex := domain.EvidenceExemption{
@@ -463,14 +653,14 @@ func (s *Service) Capture(ctx context.Context, in CaptureRequest) (domain.Eviden
 			CreatedAt:     now,
 		}
 		if err := s.Store.CreateEvidenceExemption(ctx, ex); err != nil {
-			return zero, err
+			return fail(err)
 		}
 	}
 
-	reg := s.ensureRegistry()
+	reg = s.ensureRegistry()
 	if cap.Class == domain.SecretClassTargetEvidence {
-		if err := reg.Add(cap.ID, cap.Class, in.Data, scopes); err != nil {
-			return zero, err
+		if err := reg.AddForEngagement(cap.EngagementID, cap.ID, cap.Class, in.Data, scopes); err != nil {
+			return fail(err)
 		}
 	} else {
 		reg.AddMasked(cap.ID, in.Data)
@@ -480,12 +670,12 @@ func (s *Service) Capture(ctx context.Context, in CaptureRequest) (domain.Eviden
 		"class": string(cap.Class), "origin_class": string(cap.OriginClass),
 		"kind": string(cap.Kind), "format": cap.Format, "source": cap.Source,
 	}); err != nil {
-		return zero, err
+		return fail(err)
 	}
 	if err := s.appendCustody(ctx, cap, domain.EvidenceCustodySealed, capturedBy, cap.ArtifactID, cap.CiphertextSHA256, map[string]any{
 		"media_type": cap.MediaType, "key_version": cap.KeyVersion,
 	}); err != nil {
-		return zero, err
+		return fail(err)
 	}
 
 	evidenceProv := map[string]any{
@@ -505,9 +695,9 @@ func (s *Service) Capture(ctx context.Context, in CaptureRequest) (domain.Eviden
 	}
 	evidenceProvJSON, err := json.Marshal(evidenceProv)
 	if err != nil {
-		return zero, fmt.Errorf("evidence: encode evidence provenance: %w", err)
+		return fail(fmt.Errorf("evidence: encode evidence provenance: %w", err))
 	}
-	if _, err := s.Verify.AddEvidence(ctx, domain.Evidence{
+	addedEvidence, err := s.Verify.AddEvidence(ctx, domain.Evidence{
 		EngagementID:   cap.EngagementID,
 		RunID:          cap.RunID,
 		FindingID:      cap.FindingID,
@@ -518,9 +708,11 @@ func (s *Service) Capture(ctx context.Context, in CaptureRequest) (domain.Eviden
 		ProvenanceJSON: string(evidenceProvJSON),
 		Trust:          domain.EvidenceTrustDerived,
 		CreatedAt:      now,
-	}); err != nil {
-		return zero, fmt.Errorf("evidence: add evidence metadata: %w", err)
+	})
+	if err != nil {
+		return fail(fmt.Errorf("evidence: add evidence metadata: %w", err))
 	}
+	verifyEvidenceID = addedEvidence.ID
 
 	eventPayload := map[string]any{
 		"capture_id":        cap.ID,
@@ -533,7 +725,7 @@ func (s *Service) Capture(ctx context.Context, in CaptureRequest) (domain.Eviden
 		"custody_count":     2,
 	}
 	if err := s.appendEvent(ctx, EventCryptoEvidenceCaptured, capturedBy, cap.RunID, cap.NodeID, eventPayload); err != nil {
-		return zero, err
+		return fail(err)
 	}
 	if loaded, err := s.Store.GetEvidenceCapture(ctx, cap.ID); err == nil {
 		return *loaded, nil
@@ -610,7 +802,7 @@ func (s *Service) OpenRaw(ctx context.Context, captureID string, actor Actor, pu
 				}
 				if row.ContentSHA256 == cap.PlaintextSHA256 {
 					sameContent = true
-					if row.ArtifactID != "" && row.ArtifactID != cap.ArtifactID {
+					if row.ArtifactID == "" || row.ArtifactID != cap.ArtifactID {
 						artifactMismatch = true
 					}
 					if !row.RevokedAt.IsZero() {
@@ -636,7 +828,7 @@ func (s *Service) OpenRaw(ctx context.Context, captureID string, actor Actor, pu
 		}
 		return auditDeny(reason, fmt.Errorf("%w: capture %s requires an active %s exemption", ErrEvidenceScopeRequired, cap.ID, scope))
 	}
-	if ex.ArtifactID != "" && ex.ArtifactID != cap.ArtifactID {
+	if ex.ArtifactID == "" || ex.ArtifactID != cap.ArtifactID {
 		return auditDeny("exemption_artifact_mismatch", fmt.Errorf("%w: exemption artifact binding does not match capture %s", ErrEvidenceHashMismatch, cap.ID))
 	}
 	plaintext, err := decryptCaptureArtifact(ctx, s.Artifacts, s.Sealer, *cap)
@@ -668,12 +860,60 @@ func (s *Service) OpenRaw(ctx context.Context, captureID string, actor Actor, pu
 	return plaintext, nil
 }
 
+func hasExplicitLabProvenance(cap domain.EvidenceCapture) bool {
+	if strings.TrimSpace(cap.LabID) != "" {
+		return true
+	}
+	raw := strings.TrimSpace(cap.ProvenanceJSON)
+	if raw == "" {
+		return false
+	}
+	var obj map[string]any
+	dec := json.NewDecoder(strings.NewReader(raw))
+	dec.UseNumber()
+	if err := dec.Decode(&obj); err != nil {
+		return false
+	}
+	for _, key := range []string{"lab_id", "lab_source", "lab_replay"} {
+		value, ok := obj[key]
+		if !ok {
+			continue
+		}
+		switch tv := value.(type) {
+		case string:
+			if strings.TrimSpace(tv) != "" {
+				return true
+			}
+		case bool:
+			if tv {
+				return true
+			}
+		case json.Number:
+			if tv.String() != "" && tv.String() != "0" {
+				return true
+			}
+		case map[string]any:
+			if len(tv) > 0 {
+				return true
+			}
+		case []any:
+			if len(tv) > 0 {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // PromoteLabSeed promotes a masked lab_seed capture to target_evidence while
-// preserving origin_class=lab_seed. Promotion records the operator action and
-// provenance marker, decrypts the sealed artifact for the registry (masked
-// lab seeds are never registered), appends a custody promotion entry and
-// emits an audit event. Promotion itself is the operator approval for the
-// class change; raw access still requires an explicit scoped exemption.
+// preserving origin_class=lab_seed. Promotion requires non-empty lab_id or an
+// explicit lab provenance marker (lab_id/lab_source/lab_replay) in
+// provenance_json; Source alone is not lab provenance. Promotion records the
+// operator action and provenance marker, decrypts the sealed artifact for the
+// registry, appends a custody promotion entry and emits audit events.
+// Promotion itself is the operator approval for the class change; raw access
+// still requires an explicit scoped exemption (exempt remains false until
+// GrantExemption).
 func (s *Service) PromoteLabSeed(ctx context.Context, captureID, actor, reason string) (domain.EvidenceCapture, error) {
 	var zero domain.EvidenceCapture
 	if s == nil || s.Store == nil || s.Artifacts == nil || s.Sealer == nil {
@@ -707,8 +947,8 @@ func (s *Service) PromoteLabSeed(ctx context.Context, captureID, actor, reason s
 	if cap.Class != domain.SecretClassLabSeed || cap.OriginClass != domain.SecretClassLabSeed {
 		return zero, fmt.Errorf("evidence: capture %s is not an unpromoted lab_seed capture (class=%s origin=%s)", cap.ID, cap.Class, cap.OriginClass)
 	}
-	if strings.TrimSpace(cap.Source) == "" && strings.TrimSpace(cap.LabID) == "" {
-		return zero, errors.New("evidence: lab seed promotion requires lab provenance")
+	if !hasExplicitLabProvenance(*cap) {
+		return zero, fmt.Errorf("%w: lab seed promotion requires non-empty lab_id or lab provenance marker (lab_id/lab_source/lab_replay)", ErrEvidenceScopeRequired)
 	}
 	provObj := map[string]any{}
 	if strings.TrimSpace(cap.ProvenanceJSON) != "" {
@@ -747,28 +987,17 @@ func (s *Service) PromoteLabSeed(ctx context.Context, captureID, actor, reason s
 	if err := promoted.Validate(); err != nil {
 		return zero, err
 	}
-	scopes := make([]string, 0, 2)
-	seen := map[string]struct{}{}
-	if exemptions, lerr := s.Store.ListEvidenceExemptions(ctx, promoted.ID); lerr == nil {
-		for _, ex := range exemptions {
-			if !ex.ActiveAt(now) || !isAllowedExemptionScope(ex.Scope) {
-				continue
-			}
-			if ex.ContentSHA256 != promoted.PlaintextSHA256 {
-				continue
-			}
-			if ex.ArtifactID != "" && ex.ArtifactID != promoted.ArtifactID {
-				continue
-			}
-			if _, ok := seen[ex.Scope]; !ok {
-				seen[ex.Scope] = struct{}{}
-				scopes = append(scopes, ex.Scope)
-			}
-		}
+	scopeMap, err := s.loadActiveCaptureScopes(ctx, *promoted, now)
+	if err != nil {
+		return zero, err
+	}
+	scopes := make([]string, 0, len(scopeMap))
+	for scope := range scopeMap {
+		scopes = append(scopes, scope)
 	}
 	sort.Strings(scopes)
 	reg := s.ensureRegistry()
-	if err := reg.Add(promoted.ID, domain.SecretClassTargetEvidence, raw, scopes); err != nil {
+	if err := reg.AddForEngagement(promoted.EngagementID, promoted.ID, domain.SecretClassTargetEvidence, raw, scopes); err != nil {
 		return zero, err
 	}
 	if err := s.appendCustody(ctx, *promoted, domain.EvidenceCustodyRetained, actor, promoted.ArtifactID, promoted.CiphertextSHA256, map[string]any{
@@ -800,7 +1029,9 @@ func (s *Service) PromoteLabSeed(ctx context.Context, captureID, actor, reason s
 
 // GrantExemption creates an explicit operator-approved scoped exemption for
 // target evidence (never for unpromoted lab seeds or prompt scope), updates
-// the registry, and audits the grant.
+// the registry and exemption flag, and audits the grant. If either the audit
+// row or the grant event fails, the grant is revoked/compensated and the error
+// is returned fail-closed.
 func (s *Service) GrantExemption(ctx context.Context, captureID, scope, actor, reason string, expiresAt time.Time) (domain.EvidenceExemption, error) {
 	var zero domain.EvidenceExemption
 	if s == nil || s.Store == nil {
@@ -808,6 +1039,9 @@ func (s *Service) GrantExemption(ctx context.Context, captureID, scope, actor, r
 	}
 	if ctx == nil {
 		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return zero, err
 	}
 	if err := validateActor(actor); err != nil {
 		return zero, err
@@ -834,6 +1068,9 @@ func (s *Service) GrantExemption(ctx context.Context, captureID, scope, actor, r
 	if cap.Class != domain.SecretClassTargetEvidence {
 		return zero, fmt.Errorf("%w: capture %s is not target evidence", ErrEvidenceScopeRequired, cap.ID)
 	}
+	if strings.TrimSpace(cap.ArtifactID) == "" {
+		return zero, fmt.Errorf("%w: capture %s has no artifact binding", ErrEvidenceHashMismatch, cap.ID)
+	}
 	now := s.nowUTC()
 	ex := domain.EvidenceExemption{
 		ID:            "ex_" + uuid.NewString(),
@@ -854,22 +1091,133 @@ func (s *Service) GrantExemption(ctx context.Context, captureID, scope, actor, r
 	}
 	reg := s.ensureRegistry()
 	reg.setExemptionScope(cap.ID, scope, ex.ExpiresAt)
-	if err := s.recordEvidenceAccess(ctx, cap.ID, actor, domain.EvidenceAccessRetain, "exemption_grant", "", true, "exemption granted: "+scope, cap.PlaintextSHA256); err != nil {
-		return zero, err
+	compensate := func(cause error) (domain.EvidenceExemption, error) {
+		compCtx := context.Background()
+		compErr := s.Store.RevokeEvidenceExemption(compCtx, ex.ID, s.nowUTC())
+		refreshErr := s.refreshRegistryScopes(compCtx, reg, *cap, s.nowUTC())
+		if compErr != nil {
+			reg.clearEntryScopes(cap.ID)
+		}
+		if compErr != nil || refreshErr != nil {
+			return zero, errors.Join(cause,
+				fmt.Errorf("evidence: compensate failed exemption grant: revoke=%v refresh=%v", compErr, refreshErr))
+		}
+		return zero, cause
 	}
-	_ = s.appendEvent(ctx, EventCryptoCustodyUpdated, actor, cap.RunID, cap.NodeID, map[string]any{
+	if err := s.recordEvidenceAccess(ctx, cap.ID, actor, domain.EvidenceAccessRetain, "exemption_grant", "", true, "exemption granted: "+scope, cap.PlaintextSHA256); err != nil {
+		return compensate(err)
+	}
+	if err := s.appendEvent(ctx, EventCryptoCustodyUpdated, actor, cap.RunID, cap.NodeID, map[string]any{
 		"capture_id": cap.ID, "engagement_id": cap.EngagementID,
 		"action": "exemption_grant", "scope": scope,
 		"plaintext_sha256": cap.PlaintextSHA256, "exemption_id": ex.ID,
-	})
+	}); err != nil {
+		return compensate(err)
+	}
 	return ex, nil
 }
 
+// RevokeExemption revokes an exemption, immediately refreshes the registry
+// scopes (so revoked scopes stop restoring without waiting for a reload),
+// appends an access audit row and emits an exemption_revoke event. It accepts
+// either (exemptionID, actor, reason) or (captureID, exemptionID|scope, actor,
+// reason) so callers may revoke by exemption ID or by capture+scope. Revocation
+// is fail-closed: once the DB row is revoked, event/audit failures are returned
+// without restoring access.
+func (s *Service) RevokeExemption(ctx context.Context, args ...string) error {
+	if s == nil || s.Store == nil {
+		return errors.New("evidence: store is not configured")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	var exemptionID, actor, reason string
+	switch len(args) {
+	case 3:
+		exemptionID, actor, reason = args[0], args[1], args[2]
+	case 4:
+		captureID, selector, actorArg, reasonArg := args[0], args[1], args[2], args[3]
+		actor, reason = actorArg, reasonArg
+		if ex, err := s.Store.GetEvidenceExemption(ctx, selector); err == nil && ex.CaptureID == captureID {
+			exemptionID = selector
+		} else {
+			// Treat selector as an exemption scope within captureID.
+			rows, lerr := s.Store.ListEvidenceExemptions(ctx, captureID)
+			if lerr != nil {
+				return lerr
+			}
+			for _, row := range rows {
+				if row.Scope == selector && row.RevokedAt.IsZero() {
+					exemptionID = row.ID
+					break
+				}
+			}
+			if exemptionID == "" {
+				return fmt.Errorf("evidence: no active %q exemption found for capture %s", selector, captureID)
+			}
+		}
+	default:
+		return errors.New("evidence: revoke requires (exemption_id, actor, reason) or (capture_id, exemption_id_or_scope, actor, reason)")
+	}
+	if err := validateActor(actor); err != nil {
+		return err
+	}
+	if strings.TrimSpace(reason) == "" {
+		return errors.New("evidence: exemption revocation requires a reason")
+	}
+	exemptionID = strings.TrimSpace(exemptionID)
+	if exemptionID == "" {
+		return errors.New("evidence: exemption id is required")
+	}
+	ex, err := s.Store.GetEvidenceExemption(ctx, exemptionID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return fmt.Errorf("evidence: exemption %q was not found: %w", exemptionID, err)
+		}
+		return err
+	}
+	cap, err := s.Store.GetEvidenceCapture(ctx, ex.CaptureID)
+	if err != nil {
+		return err
+	}
+	now := s.nowUTC()
+	reg := s.ensureRegistry()
+	if err := s.Store.RevokeEvidenceExemption(ctx, ex.ID, now); err != nil {
+		if errors.Is(err, store.ErrConflict) || errors.Is(err, store.ErrNotFound) {
+			_ = s.refreshRegistryScopes(ctx, reg, *cap, now)
+		}
+		return err
+	}
+	refreshErr := s.refreshRegistryScopes(ctx, reg, *cap, now)
+	if err := s.recordEvidenceAccess(ctx, cap.ID, actor, domain.EvidenceAccessRetain, "exemption_revoke", "", true, "exemption revoked: "+ex.Scope, cap.PlaintextSHA256); err != nil {
+		return errors.Join(err, refreshErr)
+	}
+	if err := s.appendEvent(ctx, EventCryptoCustodyUpdated, actor, cap.RunID, cap.NodeID, map[string]any{
+		"capture_id": cap.ID, "engagement_id": cap.EngagementID,
+		"action": "exemption_revoke", "scope": ex.Scope,
+		"plaintext_sha256": cap.PlaintextSHA256, "exemption_id": ex.ID,
+		"reason": s.safeReason(reason),
+	}); err != nil {
+		return errors.Join(err, refreshErr)
+	}
+	return refreshErr
+}
+
 // Purge deletes the sealed artifact ciphertext, clears raw readability, sets
-// purged_at, revokes exemptions, keeps metadata/hashes/custody/access audit,
-// removes the registry entry, records custody 'purged' and appends a counts-
-// only event. Captures referenced by an open finding cannot be purged until
-// the finding is rejected/closed.
+// purged_at, revokes exemptions (reporting the exact revoked count), keeps
+// metadata/hashes/custody/access audit, removes the registry entry, records
+// custody 'purged' and appends a counts-only event.
+//
+// Purge is refused while the capture is referenced by a non-rejected finding
+// (capture.FindingID) or by any active/non-purged crypto_wallet_findings row
+// (evidence_id). Artifact deletion uses the reference-safe artifacts helper
+// and never removes a content-addressed file still shared by another artifact
+// metadata row or referenced externally. Previously exported reports remain
+// outside purge control; metadata/hashes/custody and access audit are retained
+// metadata after purge.
 func (s *Service) Purge(ctx context.Context, captureID, actor, reason string) error {
 	if s == nil || s.Store == nil || s.Artifacts == nil {
 		return errors.New("evidence: service store/artifacts are not configured")
@@ -894,6 +1242,9 @@ func (s *Service) Purge(ctx context.Context, captureID, actor, reason string) er
 		return err
 	}
 	if !cap.PurgedAt.IsZero() || cap.Custody == domain.CustodyPurged {
+		// Defense in depth: if the DB row was already purged, make sure no
+		// stale restorable registry entry remains.
+		s.ensureRegistry().Retire(cap.ID)
 		return fmt.Errorf("%w: capture %s", ErrEvidencePurged, cap.ID)
 	}
 	if strings.TrimSpace(cap.FindingID) != "" {
@@ -905,45 +1256,40 @@ func (s *Service) Purge(ctx context.Context, captureID, actor, reason string) er
 			return ferr
 		}
 	}
+	walletRefs, err := s.Store.CountActiveCryptoWalletFindingsByEvidenceID(ctx, cap.ID)
+	if err != nil {
+		return err
+	}
+	if walletRefs > 0 {
+		return fmt.Errorf("evidence: purge refused: capture %s is referenced by %d active crypto wallet finding(s)", cap.ID, walletRefs)
+	}
+
+	now := s.nowUTC()
 	artifactDeleted := false
 	if strings.TrimSpace(cap.ArtifactID) != "" {
+		// DeleteIfUnreferenced only deletes the metadata row when no
+		// external/KB owner references it, and only removes the shared file
+		// when no other artifact metadata row uses the same content hash.
+		// Never call RemoveArtifactFile as a fallback (it could delete a file
+		// still shared by another artifact).
 		deleted, derr := s.Artifacts.DeleteIfUnreferenced(ctx, cap.ArtifactID)
 		if derr != nil {
 			return fmt.Errorf("evidence: delete sealed artifact ciphertext: %w", derr)
 		}
 		artifactDeleted = deleted
-		if !deleted {
-			rec, gerr := s.Store.GetArtifact(ctx, cap.ArtifactID)
-			if gerr == nil {
-				if rerr := s.Artifacts.RemoveArtifactFile(*rec); rerr != nil {
-					return fmt.Errorf("evidence: remove sealed artifact file: %w", rerr)
-				}
-			} else if !errors.Is(gerr, store.ErrNotFound) {
-				return gerr
-			}
-		}
 	}
-	now := s.nowUTC()
-	if err := s.Store.UpdateEvidenceCapturePurge(ctx, cap.ID, now); err != nil {
+
+	// Retire the restorable in-memory registry entry before the DB purge and
+	// keep it non-restorable on failure/retry while retaining the raw value in
+	// the forbidden-only masked set (so redaction still hides it). A failed
+	// purge never leaves a stale restorable registry entry.
+	reg := s.ensureRegistry()
+	reg.Retire(cap.ID)
+
+	revokedCount, err := s.Store.UpdateEvidenceCapturePurgeCounted(ctx, cap.ID, now)
+	if err != nil {
 		return err
 	}
-	revokedCount := 0
-	if exemptions, lerr := s.Store.ListEvidenceExemptions(ctx, cap.ID); lerr == nil {
-		for _, ex := range exemptions {
-			if !ex.RevokedAt.IsZero() {
-				continue
-			}
-			if rerr := s.Store.RevokeEvidenceExemption(ctx, ex.ID, now); rerr != nil {
-				if errors.Is(rerr, store.ErrConflict) || errors.Is(rerr, store.ErrNotFound) {
-					continue
-				}
-				return rerr
-			}
-			revokedCount++
-		}
-	}
-	reg := s.ensureRegistry()
-	reg.Remove(cap.ID)
 	revised := *cap
 	revised.Custody = domain.CustodyPurged
 	revised.RawReadable = false
