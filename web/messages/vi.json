@@ -398,6 +398,14 @@
   },
   "RateLimits": {
     "title": "Giới hạn tốc độ",
+    "defaultsIntro": "Các mục này quyết định Pwnix gửi lưu lượng nhẹ nhàng đến mức nào để không làm quá tải mục tiêu hay trông giống một cuộc tấn công. Giá trị mặc định an toàn cho hầu hết mục tiêu. Chỉ tăng lên với hệ thống bạn sở hữu và chắc chắn chịu được.",
+    "defaultRequestsPerMinuteHelp": "Số yêu cầu Pwnix gửi mỗi phút. Càng thấp càng nhẹ với mục tiêu.",
+    "defaultBurstHelp": "Lượng yêu cầu tăng đột biến ngắn được phép thêm vào tốc độ mỗi phút.",
+    "defaultMaxConcurrentHelp": "Số yêu cầu chạy cùng lúc. Thấp nghĩa là làm từng việc một.",
+    "defaultDNSQueriesPerMinuteHelp": "Số lần tra cứu tên miền mỗi phút. Thường để mặc định là ổn.",
+    "defaultMaxRequestsPerRunPerDomainHelp": "Giới hạn tổng số yêu cầu đến một tên miền trong một lần chạy, để quét không vượt tầm kiểm soát.",
+    "advancedSummary": "Nâng cao: giới hạn mức gói tin (L3)",
+    "advancedHint": "Giới hạn mạng mức thấp cho các chiến dịch dùng cổng L3. Hầu hết người dùng không cần chỉnh.",
     "loading": "Đang tải...",
     "empty": "Chưa có quy tắc giới hạn tốc độ.",
     "defaultsTitle": "Giới hạn mặc định",
@@ -470,6 +478,7 @@
   },
   "CveResearch": {
     "title": "Nghiên cứu CVE tự động",
+    "curatorPlainIntro": "CVE là một lỗ hổng bảo mật đã được công bố công khai trong phần mềm. Pwnix có thể kiểm tra các nguồn tin cậy theo lịch và lưu một thư viện lỗ hổng cục bộ, để các bài kiểm thử biết cần tìm gì mà bạn không phải tự tra cứu.",
     "subtitle": "Bật/tắt tự động nghiên cứu CVE, chọn chu kỳ quét, lưu rồi bấm Quét ngay. Nguồn dữ liệu và nhà cung cấp là tuỳ chọn, nằm trong mục Nâng cao.",
     "loading": "Đang tải...",
     "refresh": "Làm mới",
@@ -1367,6 +1376,9 @@
   },
   "CloudLab": {
     "title": "Cài đặt cloud và thông tin đăng nhập",
+    "settingsPlainIntro": "Quyết định những dịch vụ cloud mà Pwnix được phép truy cập trong khi kiểm thử. Thêm các tên máy chủ bạn muốn cho phép với từng nhà cung cấp bên dưới. Giới hạn tốc độ và thời gian hết hạn phiên đã được đặt sẵn an toàn và nằm trong mục Nâng cao.",
+    "advancedSummary": "Nâng cao: giới hạn tốc độ và thời gian hết hạn phiên",
+    "advancedHint": "Tốc độ chạy các yêu cầu cloud và thời gian thông tin đăng nhập tạm thời còn hiệu lực. Giá trị mặc định an toàn cho hầu hết bài kiểm thử.",
     "subtitle": "Chọn endpoint cloud mà công cụ được phép truy cập, thêm tài khoản cloud cho từng chiến dịch và lưu thông tin đăng nhập.",
     "refresh": "Làm mới",
     "loading": "Đang tải cài đặt cloud...",
@@ -1494,6 +1506,9 @@
   },
   "Lab": {
     "title": "Cài đặt và dịch vụ lab",
+    "settingsPlainIntro": "Lab là một mục tiêu luyện tập an toàn do bạn tự chạy để thử nghiệm các công cụ. Bật các hồ sơ lab và dịch vụ bạn muốn bên dưới rồi xác nhận. Không có gì chạy cho đến khi bạn bật.",
+    "advancedAvailabilitySummary": "Nâng cao: trạng thái runner và image",
+    "advancedAvailabilityHint": "Trạng thái mức thấp của các container, image và runner phía sau lab. Chỉ xem ở đây khi một lab không khởi động được.",
     "subtitle": "Bật hồ sơ lab và dịch vụ, kiểm tra runner và image đã sẵn sàng chưa, và dừng các dịch vụ lab đang chạy.",
     "refresh": "Làm mới",
     "loading": "Đang tải cài đặt lab...",
