@@ -222,6 +222,7 @@ export type ApiPaths = {
   labServiceStop: (engagementId: string, serviceId: string) => string;
   labServiceActions: (engagementId: string, serviceId: string) => string;
   oastSettings: () => string;
+  trainingCaptureSettings: () => string;
   cveResearchSettings: () => string;
   cveResearchCuratorSettings: () => string;
   cveResearchProviders: () => string;

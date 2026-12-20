@@ -959,6 +959,13 @@ export type OastSettingsInput = {
 
 // Acronym-preserving aliases for callers that prefer uppercase naming.
 export type OASTSettings = OastSettings;
+
+export type TraceCaptureMode = 'off' | 'metadata' | 'full';
+
+export type TrainingCaptureSettings = {
+  default_trace_capture_mode: TraceCaptureMode;
+  assistant_trace_capture_mode: TraceCaptureMode;
+};
 export type OASTSettingsInput = OastSettingsInput;
 
 export type Artifact = {

@@ -1502,7 +1502,18 @@
     "linkStats": "Usage stats",
     "linkStatsDesc": "Inspect token usage by model and agent role.",
     "healthDegraded": "Unstable",
-    "healthUnhealthy": "Down"
+    "healthUnhealthy": "Down",
+    "trainingTitle": "AI training data",
+    "trainingDescription": "Choose which AI conversations are saved as training data so you can fine-tune (LoRA) the agents later. Saved content is redacted first: known secrets, API keys and credentials are removed before anything is written.",
+    "trainingDefaultLabel": "Default for new campaigns",
+    "trainingDefaultHint": "Applied when a campaign or engagement is created without its own setting. It covers the campaign's runs and its Supervisor chat (brainstorming, plans and tool calls). You can still change it per campaign.",
+    "trainingAssistantLabel": "Site-wide AI assistant chat",
+    "trainingAssistantHint": "Saves conversations with the AI assistant. The assistant can see data from every campaign, so its chats may include details from all of them (after redaction).",
+    "trainingServerCeiling": "The server setting RT_TRACE_CAPTURE is the upper limit: if it is off, nothing is saved; if it is metadata, only metadata is saved.",
+    "trainingSaved": "Saved.",
+    "traceMode_off": "Off — save nothing",
+    "traceMode_metadata": "Metadata only — models, tokens and timing, no content",
+    "traceMode_full": "Full — conversation content (redacted) for training"
   },
   "Tools": {
     "title": "Tool catalog",
