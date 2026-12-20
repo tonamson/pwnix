@@ -1,0 +1,2 @@
+# Synthetic Bitcoin WIF test vector (public test data; no real funds)
+BITCOIN_WIF=5HueCGU8rMjxEXxiPuD5BDku4MkFqeZyd4dZ1jvhTVqvbTLvyTJ

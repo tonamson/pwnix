@@ -1,0 +1,2 @@
+# Synthetic BIP39 test mnemonic (public BIP39 test vector; no real funds)
+MNEMONIC=abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about

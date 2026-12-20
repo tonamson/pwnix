@@ -87,6 +87,7 @@ type CaptureRequest struct {
 	RequestExemptionScopes []string
 	RetentionDays          int
 	CapturedBy             string
+	KeyFingerprint         string
 }
 
 var registryInitMu sync.Mutex
@@ -550,7 +551,8 @@ func (s *Service) Capture(ctx context.Context, in CaptureRequest) (domain.Eviden
 		PlaintextSHA256:  "sha256:" + strings.Repeat("a", 64),
 		CiphertextSHA256: "sha256:" + strings.Repeat("b", 64),
 		SizeBytes:        int64(len(in.Data)), MaskedPreview: preview,
-		RawReadable: rawReadable, ProvenanceJSON: provenance,
+		KeyFingerprint: strings.TrimSpace(in.KeyFingerprint),
+		RawReadable:    rawReadable, ProvenanceJSON: provenance,
 		Custody: domain.CustodyCaptured, AccessPolicy: policy,
 		Exempt:         false,
 		RetentionUntil: retentionUntil, CapturedBy: capturedBy,
