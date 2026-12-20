@@ -350,6 +350,10 @@ func TestCveAutoEvidenceStoreUpsertAndExpiredCleanup(t *testing.T) {
 func TestCveAutoResearchRunStore(t *testing.T) {
 	ctx := context.Background()
 	st := newTestStore(t)
+	// Deterministic clock: runs created without an explicit CreatedAt (the
+	// minimal run below) must stamp a fixed time, not real wall-clock, or the
+	// "newest first" ordering assertion breaks once real time passes autoStoreTime.
+	st.now = autoStoreTime
 	seedDistillCVE(t, st, "CVE-2026-3001", domain.KBStatusReady)
 	seedDistillCVE(t, st, "CVE-2026-3002", domain.KBStatusReady)
 
