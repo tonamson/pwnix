@@ -65,6 +65,15 @@ func (e *Error) Error() string {
 	return e.Code
 }
 
+// ErrorCode implements the coded-error interface consumed by platform.Code so
+// Task 1 contract errors interoperate with the canonical V4 platform package.
+func (e *Error) ErrorCode() string {
+	if e == nil {
+		return ""
+	}
+	return e.Code
+}
+
 // Code returns the stable contract error code from err, or "" when err is nil
 // or not a v4contract error. It mirrors platform.Code for Task 1 callers.
 func Code(err error) string {

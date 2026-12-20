@@ -196,6 +196,16 @@ func (k EvidenceKind) Valid() bool {
 		EvidenceKindArtifact, EvidenceKindTranscript, EvidenceKindScreenshot,
 		EvidenceKindCrash, EvidenceKindPOCRun, EvidenceKindLog:
 		return true
+	// V4 authorized target evidence kinds share the canonical EvidenceKind
+	// vocabulary additively; the legacy evidence table CHECK still restricts
+	// legacy finding evidence rows to the original nine values.
+	case EvidenceKindPrivateKey, EvidenceKindSeedPhrase, EvidenceKindKeystore,
+		EvidenceKindFlag, EvidenceKindDBDump, EvidenceKindSourceDump,
+		EvidenceKindEnvDump, EvidenceKindSessionToken, EvidenceKindAuthToken,
+		EvidenceKindPrivateMessage, EvidenceKindUserData, EvidenceKindCryptoBalance,
+		EvidenceKindTxProof, EvidenceKindReceipt, EvidenceKindLedgerState,
+		EvidenceKindOther:
+		return true
 	}
 	return false
 }
