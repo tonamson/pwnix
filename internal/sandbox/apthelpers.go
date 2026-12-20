@@ -1,7 +1,7 @@
 package sandbox
 
 // The helper scripts are fixed-argv wrappers copied into /opt/rt/bin/ by the
-// canonical rt-tools-apt:local Dockerfile. Keep these embedded constants
+// canonical pwnix-tools-apt:local Dockerfile. Keep these embedded constants
 // byte-for-byte identical to the docker/rt-* files; TestAPTHelperFilesMatchEmbeddedAndPinnedImage
 // and the M6 apttools embedded-sync test enforce the equality.
 //
@@ -232,7 +232,7 @@ def error_payload(message, secret):
 
 def main(argv):
     parser = argparse.ArgumentParser(
-        description="Fixed-contract WinRM PowerShell helper for rt-tools-apt"
+        description="Fixed-contract WinRM PowerShell helper for pwnix-tools-apt"
     )
     parser.add_argument("--host", required=True)
     parser.add_argument("--user", required=True)
@@ -490,7 +490,7 @@ def list_share(target, share, path, user, domain, credentials):
 
 def main(argv):
     parser = argparse.ArgumentParser(
-        description="List-only Impacket SMB helper for rt-tools-apt"
+        description="List-only Impacket SMB helper for pwnix-tools-apt"
     )
     parser.add_argument("--target", required=True)
     parser.add_argument("--share", required=True)
@@ -1063,7 +1063,7 @@ def run_certipy(binary, target, pfx, cert_password):
 
 def main(argv):
     parser = argparse.ArgumentParser(
-        description="Fixed-contract Certipy certificate-auth helper for rt-tools-apt"
+        description="Fixed-contract Certipy certificate-auth helper for pwnix-tools-apt"
     )
     parser.add_argument("--target", required=True)
     parser.add_argument("--pfx", required=True)

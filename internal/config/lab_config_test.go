@@ -21,7 +21,7 @@ func TestLoadLabConfigDefaults(t *testing.T) {
 	cfg, err := Load()
 	require.NoError(t, err)
 	require.Equal(t, 60*time.Second, cfg.LabReconcileInterval)
-	require.Equal(t, "rt-lab-wine:local", cfg.LabWineImage)
+	require.Equal(t, "pwnix-lab-wine:local", cfg.LabWineImage)
 	require.Equal(t, "", cfg.LabQEMUImage)
 }
 
@@ -30,13 +30,13 @@ func TestLoadLabConfigEnvOverridesAndValidation(t *testing.T) {
 	t.Setenv("PWNIX_DATA_DIR", filepath.Join(dir, "data"))
 
 	t.Setenv("PWNIX_LAB_RECONCILE_SECONDS", "15")
-	t.Setenv("PWNIX_LAB_WINE_IMAGE", "rt-lab-wine-dev:local")
-	t.Setenv("PWNIX_LAB_QEMU_IMAGE", "rt-lab-qemu:local")
+	t.Setenv("PWNIX_LAB_WINE_IMAGE", "pwnix-lab-wine-dev:local")
+	t.Setenv("PWNIX_LAB_QEMU_IMAGE", "pwnix-lab-qemu:local")
 	cfg, err := Load()
 	require.NoError(t, err)
 	require.Equal(t, 15*time.Second, cfg.LabReconcileInterval)
-	require.Equal(t, "rt-lab-wine-dev:local", cfg.LabWineImage)
-	require.Equal(t, "rt-lab-qemu:local", cfg.LabQEMUImage)
+	require.Equal(t, "pwnix-lab-wine-dev:local", cfg.LabWineImage)
+	require.Equal(t, "pwnix-lab-qemu:local", cfg.LabQEMUImage)
 
 	// Zero reconcile interval is allowed (disables periodic scheduling).
 	t.Setenv("PWNIX_LAB_RECONCILE_SECONDS", "0")
@@ -50,16 +50,16 @@ func TestLoadLabConfigEnvOverridesAndValidation(t *testing.T) {
 	}{
 		{"PWNIX_LAB_RECONCILE_SECONDS", "-1"},
 		{"PWNIX_LAB_RECONCILE_SECONDS", "abc"},
-		{"PWNIX_LAB_WINE_IMAGE", "docker.io/rt-lab-wine:local"},
-		{"PWNIX_LAB_WINE_IMAGE", "rt-lab-wine"},
-		{"PWNIX_LAB_WINE_IMAGE", "rt-lab-wine:local:extra"},
-		{"PWNIX_LAB_WINE_IMAGE", "rt-lab-wine:local..x"},
+		{"PWNIX_LAB_WINE_IMAGE", "docker.io/pwnix-lab-wine:local"},
+		{"PWNIX_LAB_WINE_IMAGE", "pwnix-lab-wine"},
+		{"PWNIX_LAB_WINE_IMAGE", "pwnix-lab-wine:local:extra"},
+		{"PWNIX_LAB_WINE_IMAGE", "pwnix-lab-wine:local..x"},
 		{"PWNIX_LAB_WINE_IMAGE", "PWNIX_LAB-wine:local"},
 		{"PWNIX_LAB_WINE_IMAGE", "rt-Lab-wine:local"},
-		{"PWNIX_LAB_WINE_IMAGE", "rt-lab-wine:bad/tag"},
-		{"PWNIX_LAB_QEMU_IMAGE", "http://rt-lab-qemu:local"},
-		{"PWNIX_LAB_QEMU_IMAGE", "rt-lab-qemu:local:extra"},
-		{"PWNIX_LAB_QEMU_IMAGE", "rt-lab-qemu"},
+		{"PWNIX_LAB_WINE_IMAGE", "pwnix-lab-wine:bad/tag"},
+		{"PWNIX_LAB_QEMU_IMAGE", "http://pwnix-lab-qemu:local"},
+		{"PWNIX_LAB_QEMU_IMAGE", "pwnix-lab-qemu:local:extra"},
+		{"PWNIX_LAB_QEMU_IMAGE", "pwnix-lab-qemu"},
 	} {
 		t.Run(tc.key+"="+tc.val, func(t *testing.T) {
 			t.Setenv("PWNIX_LAB_RECONCILE_SECONDS", "60")
@@ -192,10 +192,10 @@ func TestLabConfigValidationHelpersGateAndKeepIsolation(t *testing.T) {
 	smoke := read("lab-apt-smoke.sh")
 
 	for name, body := range map[string]string{
-		"lab-apt-validate.sh": validate,
-		"pwnix-lab-goad.sh":      goad,
-		"pwnix-lab-windows.sh":   windows,
-		"lab-apt-smoke.sh":    smoke,
+		"lab-apt-validate.sh":  validate,
+		"pwnix-lab-goad.sh":    goad,
+		"pwnix-lab-windows.sh": windows,
+		"lab-apt-smoke.sh":     smoke,
 	} {
 		require.True(t, strings.HasPrefix(body, "#!/usr/bin/env bash"), "%s must be a bash script", name)
 		require.NotRegexp(t, regexp.MustCompile(`(?m)^\s*docker compose down\b`), body,

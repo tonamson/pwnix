@@ -17,7 +17,7 @@ This plan implements **M1 only**. M2–M7 (engagement/scope, sandbox + rtguard +
 - **100% Docker:** host only needs Docker Engine + Compose. Never run host `go`, `node`, `npm`, or security tools. Every build/test command is `docker compose ...`.
 - **No host Docker socket:** never mount `/var/run/docker.sock` into any service. Sandbox orchestration in later milestones talks only to `dind` (`tcp://dind:2375`) over `dind-net`.
 - **Go toolchain:** Go 1.26 inside `gotool` / multi-stage build images; module name `pwnix`; `CGO_ENABLED=0`.
-- **Storage:** SQLite WAL via `modernc.org/sqlite`; timestamps stored as UTC text in layout `2006-01-02T15:04:05.000000000Z`; named volume `rt-data` at `/data` in runtime.
+- **Storage:** SQLite WAL via `modernc.org/sqlite`; timestamps stored as UTC text in layout `2006-01-02T15:04:05.000000000Z`; named volume `pwnix-data` at `/data` in runtime.
 - **Secrets:** API keys encrypted AES-256-GCM with `master.key` (0600); never returned raw by API or written to logs.
 - **Protocols:** exactly `anthropic_messages`, `openai_responses`, `openai_chat`.
 - **Auth:** local operator token in `auth.token` (0600); API accepts `Authorization: Bearer <token>` or `rt_token` HttpOnly cookie.
@@ -171,7 +171,7 @@ volumes:
   go-build:
   web-node-modules:
   npm-cache:
-  rt-data:
+  pwnix-data:
   dind-data:
 ```
 
@@ -4229,7 +4229,7 @@ EOF
 - Modify: `compose.yaml`
 
 **Interfaces:**
-- Produces: `rtd` container serving `/api/*` via `api.Server` and Next static export embedded from `cmd/pwnixd/webdist` (`go:embed all:webdist`); `rtw` container skeleton logging ready and waiting for signals; compose services `rtd`, `rtw` on `control` (rtw also `dind-net`) sharing `rt-data`.
+- Produces: `rtd` container serving `/api/*` via `api.Server` and Next static export embedded from `cmd/pwnixd/webdist` (`go:embed all:webdist`); `rtw` container skeleton logging ready and waiting for signals; compose services `rtd`, `rtw` on `control` (rtw also `dind-net`) sharing `pwnix-data`.
 
 - [ ] **Step 1: Write failing static handler test**
 
@@ -4500,7 +4500,7 @@ Append `rtd` and `rtw` services to `compose.yaml` under `services:`:
     ports:
       - "127.0.0.1:8787:8787"
     volumes:
-      - rt-data:/data
+      - pwnix-data:/data
     networks: [control]
     healthcheck:
       test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8787/api/v1/health"]
@@ -4516,7 +4516,7 @@ Append `rtd` and `rtw` services to `compose.yaml` under `services:`:
       PWNIX_DATA_DIR: /data
       DOCKER_HOST: tcp://dind:2375
     volumes:
-      - rt-data:/data
+      - pwnix-data:/data
     networks: [control, dind-net]
     depends_on:
       dind:

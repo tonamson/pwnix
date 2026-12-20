@@ -83,7 +83,7 @@ FROM alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34
 ARG ATOMIC_COMMIT=a0e3f9bc69fed2fd711bd1f1aa87a40c33482fe6
 ARG MSF_VERSION=6.5.15
 
-LABEL org.opencontainers.image.title="rt-lab-tools" \
+LABEL org.opencontainers.image.title="pwnix-lab-tools" \
       org.opencontainers.image.description="Pinned Phase 3 ephemeral lab tools (Atomic Red Team curated Linux subset, Metasploit Framework 6.5.15 internal-only; hashcat and Responder omitted until verified)" \
       org.opencontainers.image.version="atomic-red-team=${ATOMIC_COMMIT},metasploit=${MSF_VERSION}" \
       org.opencontainers.image.licenses="MIT,BSD-3-Clause" \
@@ -117,33 +117,33 @@ RUN set -eux; \
       libgcc=14.2.0-r6; \
     addgroup -g 65532 rt; \
     adduser -D -u 65532 -G rt -H -h /tmp -s /sbin/nologin rt; \
-    mkdir -p /work /work/out /opt/rt-lab-tools /usr/share/licenses/rt-lab-tools; \
+    mkdir -p /work /work/out /opt/pwnix-lab-tools /usr/share/licenses/pwnix-lab-tools; \
     chown -R 65532:65532 /work; \
     chmod 0755 /work; \
     chmod 1777 /tmp
 
 COPY --from=builder /out/atomic-red-team /opt/atomic-red-team
-COPY --from=builder /out/licenses/ /usr/share/licenses/rt-lab-tools/
+COPY --from=builder /out/licenses/ /usr/share/licenses/pwnix-lab-tools/
 COPY --from=msf-builder /opt/metasploit /opt/metasploit
 COPY --from=msf-builder /opt/msf-bundle /opt/msf-bundle
-COPY --from=msf-builder /out/licenses/metasploit-LICENSE.txt /usr/share/licenses/rt-lab-tools/metasploit-LICENSE.txt
+COPY --from=msf-builder /out/licenses/metasploit-LICENSE.txt /usr/share/licenses/pwnix-lab-tools/metasploit-LICENSE.txt
 COPY lab-tools/rt-atomic /usr/local/bin/rt-atomic
-COPY lab-tools/rt-atomic.py /opt/rt-lab-tools/rt_atomic.py
+COPY lab-tools/rt-atomic.py /opt/pwnix-lab-tools/rt_atomic.py
 COPY lab-tools/rt-msf /usr/local/bin/rt-msf
-COPY lab-tools/rt-msf.py /opt/rt-lab-tools/rt_msf.py
+COPY lab-tools/rt-msf.py /opt/pwnix-lab-tools/rt_msf.py
 
 RUN set -eux; \
     chmod 0755 /usr/local/bin/rt-atomic /usr/local/bin/rt-msf; \
-    chmod 0644 /opt/rt-lab-tools/rt_atomic.py /opt/rt-lab-tools/rt_msf.py; \
-    chmod -R a+rX /opt/atomic-red-team /opt/rt-lab-tools /usr/share/licenses/rt-lab-tools; \
+    chmod 0644 /opt/pwnix-lab-tools/rt_atomic.py /opt/pwnix-lab-tools/rt_msf.py; \
+    chmod -R a+rX /opt/atomic-red-team /opt/pwnix-lab-tools /usr/share/licenses/pwnix-lab-tools; \
     chmod 0644 /opt/metasploit/.bundle/config; \
-    python3 -m py_compile /opt/rt-lab-tools/rt_atomic.py /opt/rt-lab-tools/rt_msf.py; \
+    python3 -m py_compile /opt/pwnix-lab-tools/rt_atomic.py /opt/pwnix-lab-tools/rt_msf.py; \
     python3 -c 'import yaml; print("lab-tools-python-ok")'; \
     rt-atomic --version; \
     rt-msf --version | grep -q "${MSF_VERSION}"; \
     rt-msf --help >/dev/null; \
     rt-atomic --technique-id T1082 --target-profile linux | grep -q '"technique_id":"T1082"'; \
-    rm -rf /opt/rt-lab-tools/__pycache__ /tmp/.cache /tmp/.config /tmp/rt-msf-home
+    rm -rf /opt/pwnix-lab-tools/__pycache__ /tmp/.cache /tmp/.config /tmp/rt-msf-home
 
 WORKDIR /work
 ENV HOME=/tmp PYTHONDONTWRITEBYTECODE=1

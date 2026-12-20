@@ -593,7 +593,7 @@ func TestM7CloudE2EThroughEngineSandboxParserArtifactsAndEvents(t *testing.T) {
 	require.Len(t, creates, 1)
 	var createBody map[string]any
 	require.NoError(t, json.Unmarshal(creates[0].Body, &createBody))
-	require.Equal(t, "rt-cloud-tools:local", createBody["Image"])
+	require.Equal(t, "pwnix-cloud-tools:local", createBody["Image"])
 	require.Equal(t, []any{"/usr/local/bin/rt-cloud-wait"}, createBody["Entrypoint"])
 	require.Equal(t, "65532:65532", createBody["User"])
 	cmd, ok := createBody["Cmd"].([]any)

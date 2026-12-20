@@ -73,12 +73,12 @@ func TestResourceLimitsAndAllowlists(t *testing.T) {
 }
 
 func TestImageRefValidation(t *testing.T) {
-	require.NoError(t, ValidateLocalImageRef("rt-lab-wine:local"))
-	require.NoError(t, ValidateImageRef("rt-lab-sliver:local"))
+	require.NoError(t, ValidateLocalImageRef("pwnix-lab-wine:local"))
+	require.NoError(t, ValidateImageRef("pwnix-lab-sliver:local"))
 	for _, ref := range []string{
-		"", " docker.io/rt-lab-wine:local", "rt-lab-wine", "rt-lab-wine:", ":local",
-		"rt-lab-wine:local\n", "rt-lab-wine:local/extra", "PWNIX_LAB-wine:local",
-		"rt-lab-wine:local:extra", "rt-lab-wine:local..x",
+		"", " docker.io/pwnix-lab-wine:local", "pwnix-lab-wine", "pwnix-lab-wine:", ":local",
+		"pwnix-lab-wine:local\n", "pwnix-lab-wine:local/extra", "PWNIX_LAB-wine:local",
+		"pwnix-lab-wine:local:extra", "pwnix-lab-wine:local..x",
 	} {
 		require.Error(t, ValidateLocalImageRef(ref), "local ref should reject %q", ref)
 	}
@@ -97,7 +97,7 @@ func TestQEMUAdapterNotConfigured(t *testing.T) {
 		name string
 		err  error
 	}{
-		{"ensure_image", func() error { _, err := q.EnsureImage(ctx, "rt-lab-qemu:local"); return err }()},
+		{"ensure_image", func() error { _, err := q.EnsureImage(ctx, "pwnix-lab-qemu:local"); return err }()},
 		{"network_ensure", func() error { _, err := q.NetworkEnsure(ctx, NetworkSpec{}); return err }()},
 		{"network_remove", q.NetworkRemove(ctx, "rt-lab-x")},
 		{"volume_ensure", func() error { _, err := q.VolumeEnsure(ctx, VolumeSpec{}); return err }()},
@@ -123,24 +123,24 @@ func TestWineRunnerAvailabilityAndHardening(t *testing.T) {
 	engine, client := newFakeLabDind(t)
 
 	// Env override validation: remote/invalid refs rejected; default is local.
-	_, err := NewWineRunner(client, nil, "docker.io/rt-lab-wine:local")
+	_, err := NewWineRunner(client, nil, "docker.io/pwnix-lab-wine:local")
 	require.Error(t, err)
-	_, err = NewWineRunner(client, nil, "rt-lab-wine")
+	_, err = NewWineRunner(client, nil, "pwnix-lab-wine")
 	require.Error(t, err)
 	t.Setenv(WineImageEnv, "ghcr.io/abc/wine:local")
 	_, err = NewWineRunnerFromEnv(client, nil)
 	require.Error(t, err)
-	t.Setenv(WineImageEnv, "rt-lab-wine-override:local")
+	t.Setenv(WineImageEnv, "pwnix-lab-wine-override:local")
 	wineOverride, err := NewWineRunnerFromEnv(client, nil)
 	require.NoError(t, err)
-	require.Equal(t, "rt-lab-wine-override:local", wineOverride.ImageRef)
+	require.Equal(t, "pwnix-lab-wine-override:local", wineOverride.ImageRef)
 	t.Setenv(WineImageEnv, "")
 	wineEnvDefault, err := NewWineRunnerFromEnv(client, nil)
 	require.NoError(t, err)
 	require.Equal(t, WineImageRef, wineEnvDefault.ImageRef)
 
 	// Missing/unregistered image fails closed with clear ErrRunnerUnavailable.
-	unregistered := "rt-lab-wine-unregistered:local"
+	unregistered := "pwnix-lab-wine-unregistered:local"
 	wine, err := NewWineRunner(client, sandbox.NewManager(client, ""), unregistered)
 	require.NoError(t, err)
 	require.Equal(t, "wine", wine.Name())
@@ -166,7 +166,7 @@ func TestWineRunnerAvailabilityAndHardening(t *testing.T) {
 
 	// Wrong image and non-isolated network are rejected.
 	_, err = wineDefault.CreateContainer(ctx, ContainerSpec{
-		EngagementID: "eng1", ServiceName: "rubeus", Image: "rt-lab-sliver:local",
+		EngagementID: "eng1", ServiceName: "rubeus", Image: "pwnix-lab-sliver:local",
 		Networks:       []NetworkAttachment{{Name: "rt-lab-eng1-win-net", Profile: NetworkProfileIsolated, Internal: true}},
 		ReadOnlyRootfs: true,
 	})
@@ -205,7 +205,7 @@ func TestWineRunnerAvailabilityAndHardening(t *testing.T) {
 	require.Equal(t, "rubeus", labels[labelService])
 
 	// Lazy Wine image build uses the sandbox image registry/mgr hook.
-	lazyRef := "rt-lab-wine-lazy-test:local"
+	lazyRef := "pwnix-lab-wine-lazy-test:local"
 	if _, ok := sandbox.LookupToolImage(lazyRef); !ok {
 		require.NoError(t, sandbox.RegisterToolImage(sandbox.ToolImageSpec{
 			ImageRef: lazyRef, BaseImageRef: "alpine:3.22",
@@ -221,7 +221,7 @@ func TestWineRunnerAvailabilityAndHardening(t *testing.T) {
 	require.Contains(t, engine.imageBuilds, lazyRef)
 
 	// Build failure is unavailable, never fake success.
-	failRef := "rt-lab-wine-build-fail-test:local"
+	failRef := "pwnix-lab-wine-build-fail-test:local"
 	if _, ok := sandbox.LookupToolImage(failRef); !ok {
 		require.NoError(t, sandbox.RegisterToolImage(sandbox.ToolImageSpec{
 			ImageRef: failRef, BaseImageRef: "alpine:3.22",
@@ -252,7 +252,7 @@ func TestWineRunnerRunEphemeralEnforcesImageNetworkAndOverride(t *testing.T) {
 	// Wrong image fails closed before creating a container.
 	createsBefore := len(engine.containerCreates)
 	_, err = wine.RunEphemeral(ctx, EphemeralSpec{
-		EngagementID: "eng1", ServiceName: "rubeus", Image: "rt-lab-sliver:local",
+		EngagementID: "eng1", ServiceName: "rubeus", Image: "pwnix-lab-sliver:local",
 		Cmd: []string{"/usr/local/bin/rt-rubeus"}, NetworkName: "rt-lab-eng1-win-net",
 	})
 	require.Error(t, err)
@@ -303,7 +303,7 @@ func TestWineRunnerRunEphemeralEnforcesImageNetworkAndOverride(t *testing.T) {
 
 	// Image override semantics: an override WineRunner serves only its
 	// configured override ref and fails closed for the canonical ref.
-	const overrideRef = "rt-lab-wine-override-test:local"
+	const overrideRef = "pwnix-lab-wine-override-test:local"
 	engine.images[overrideRef] = true
 	overrideWine, err := NewWineRunner(client, nil, overrideRef)
 	require.NoError(t, err)

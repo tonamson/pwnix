@@ -813,8 +813,8 @@ func TestAPTParserRegistryDuplicateFailClosed(t *testing.T) {
 }
 
 func TestAPTManifestImageRegistryChecksum(t *testing.T) {
-	spec, ok := sandbox.LookupToolImage("rt-tools-apt:local")
-	require.True(t, ok, "rt-tools-apt:local must be registered in the lazy tool image registry")
+	spec, ok := sandbox.LookupToolImage("pwnix-tools-apt:local")
+	require.True(t, ok, "pwnix-tools-apt:local must be registered in the lazy tool image registry")
 	for _, name := range []string{"nmap_scan", "netexec_action", "impacket_action", "bloodhound_collect", "certipy_action", "kerbrute_enum", "winrm_powershell"} {
 		m, ok := toolcatalog.Get(name)
 		require.True(t, ok, name)

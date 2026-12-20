@@ -773,7 +773,7 @@ func buildToolExecutor(
 		// tools fail closed with credential_unavailable before sandbox
 		// execution until V2 U1 vault integration supplies the resolver.
 		CredentialResolver: nil,
-		// Curated datasets are staged read-only from rt-data:local via the
+		// Curated datasets are staged read-only from pwnix-data:local via the
 		// validated catalog reader (Task 8).
 		DataStager: datatools.Stager{Reader: manager},
 	}

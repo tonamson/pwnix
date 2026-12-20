@@ -909,12 +909,12 @@ func TestLabReplaySeedCredentialValidation(t *testing.T) {
 
 // TestLabReplayLiveRuntimeGated documents the gated live runtime/browser
 // prerequisite honestly. The repository's sandbox intentionally skips the
-// optional rt-tools-browser:local image (no verified digest-pinned Chromium
+// optional pwnix-tools-browser:local image (no verified digest-pinned Chromium
 // runtime), so live victim-browser replay cannot pass in this environment;
 // deterministic tests above use a fake runtime and never fake success.
 func TestLabReplayLiveRuntimeGated(t *testing.T) {
 	if os.Getenv("PWNIX_V3_LIVE_LAB_TEST") != "1" {
-		t.Skip("gated live lab replay test skipped: PWNIX_V3_LIVE_LAB_TEST is not set; requires dind + allowlisted lab runtime + verified victim browser image (rt-tools-browser:local is unavailable/skipped)")
+		t.Skip("gated live lab replay test skipped: PWNIX_V3_LIVE_LAB_TEST is not set; requires dind + allowlisted lab runtime + verified victim browser image (pwnix-tools-browser:local is unavailable/skipped)")
 	}
 	t.Skip("live lab fixture is not provisioned in this environment (no verified victim browser image or dind lab template); refusing to fake success")
 }

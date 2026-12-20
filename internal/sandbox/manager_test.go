@@ -943,7 +943,7 @@ func validToolSpec() ToolRunSpec {
 		EngagementID:  "eng-1",
 		RunID:         "run-1",
 		ContainerName: "rt-tool-test",
-		Image:         "rt-sandbox-web:local",
+		Image:         "pwnix-sandbox-web:local",
 		NetworkName:   "rt-eng-12345678-123",
 		ProxyURL:      "http://eng-1:secret@rtguard:8080",
 		Cmd:           []string{"/usr/local/bin/pwnix-fetch", "-X", "GET", "-url", "http://example.com"},
@@ -957,8 +957,8 @@ func TestNewManagerDefaults(t *testing.T) {
 	require.Nil(t, m.Engine)
 	require.Equal(t, "/assets", m.AssetsDir)
 	require.Equal(t, "rtguard:local", m.GuardImage)
-	require.Equal(t, "rt-sandbox-web:local", m.SandboxImage)
-	require.Equal(t, "rt-intel-tools:local", m.IntelToolsImage)
+	require.Equal(t, "pwnix-sandbox-web:local", m.SandboxImage)
+	require.Equal(t, "pwnix-intel-tools:local", m.IntelToolsImage)
 	require.Equal(t, "rtguard", m.GuardName)
 	require.Empty(t, m.GuardAdminURL)
 	require.Equal(t, 18080, m.GuardAdminPort)
@@ -990,8 +990,8 @@ func TestEnsureImagesBuildsMissingImages(t *testing.T) {
 
 	require.True(t, fe.imagePresent("alpine:3.22"))
 	require.True(t, fe.imagePresent("rtguard:local"))
-	require.True(t, fe.imagePresent("rt-sandbox-web:local"))
-	require.False(t, fe.imagePresent("rt-intel-tools:local"), "optional intel tools image must not be built at startup")
+	require.True(t, fe.imagePresent("pwnix-sandbox-web:local"))
+	require.False(t, fe.imagePresent("pwnix-intel-tools:local"), "optional intel tools image must not be built at startup")
 	require.False(t, fe.imagePresent(intelToolsBaseImageRef))
 
 	// 2 initial presence checks + 1 base check.
@@ -1015,7 +1015,7 @@ func TestEnsureImagesBuildsMissingImages(t *testing.T) {
 	builds := fe.buildCalls()
 	require.Len(t, builds, 2)
 	require.Equal(t, "rtguard:local", builds[0].Tag)
-	require.Equal(t, "rt-sandbox-web:local", builds[1].Tag)
+	require.Equal(t, "pwnix-sandbox-web:local", builds[1].Tag)
 	for i := range builds {
 		require.Equal(t, "application/x-tar", builds[i].ContentType)
 		require.Equal(t, int64(len(builds[i].Tar)), builds[i].ContentLength)
@@ -1123,7 +1123,7 @@ func TestBuildToolEnvStripsSensitiveKeys(t *testing.T) {
 func TestEnsureImagesSkipsPresentImages(t *testing.T) {
 	fe := newFakeEngine(t)
 	fe.markImage("rtguard:local")
-	fe.markImage("rt-sandbox-web:local")
+	fe.markImage("pwnix-sandbox-web:local")
 	m := NewManager(fe.client(t), filepath.Join(t.TempDir(), "missing-assets"))
 
 	require.NoError(t, m.EnsureImages(context.Background()))
@@ -1135,21 +1135,21 @@ func TestEnsureImagesSkipsPresentImages(t *testing.T) {
 func TestEnsureIntelToolsImageIsLazyAndNonFatalAtStartup(t *testing.T) {
 	fe := newFakeEngine(t)
 	fe.markImage("rtguard:local")
-	fe.markImage("rt-sandbox-web:local")
+	fe.markImage("pwnix-sandbox-web:local")
 	fe.markImage(intelToolsBaseImageRef)
 	m := NewManager(fe.client(t), filepath.Join(t.TempDir(), "missing-assets"))
 
 	// Startup succeeds without the optional image and never builds it.
 	require.NoError(t, m.EnsureImages(context.Background()))
-	require.False(t, fe.imagePresent("rt-intel-tools:local"))
+	require.False(t, fe.imagePresent("pwnix-intel-tools:local"))
 	require.Empty(t, fe.pullCalls())
 	require.Empty(t, fe.buildCalls())
 
 	// First actual CLI intel tool use builds the image on demand.
-	require.NoError(t, m.EnsureToolImage(context.Background(), "rt-intel-tools:local"))
-	require.True(t, fe.imagePresent("rt-intel-tools:local"))
+	require.NoError(t, m.EnsureToolImage(context.Background(), "pwnix-intel-tools:local"))
+	require.True(t, fe.imagePresent("pwnix-intel-tools:local"))
 	require.Len(t, fe.buildCalls(), 1)
-	require.Equal(t, "rt-intel-tools:local", fe.buildCalls()[0].Tag)
+	require.Equal(t, "pwnix-intel-tools:local", fe.buildCalls()[0].Tag)
 	intelEntries := tarEntriesMap(t, fe.buildCalls()[0].Tar)
 	require.ElementsMatch(t, []string{"Dockerfile"}, tarEntryNames(intelEntries))
 	intelDockerfile := string(intelEntries["Dockerfile"].Data)
@@ -1174,12 +1174,12 @@ func TestEnsureToolImageFailureDoesNotBreakStartup(t *testing.T) {
 	t.Run("startup ignores intel build failure until tool use", func(t *testing.T) {
 		fe := newFakeEngine(t)
 		fe.markImage("rtguard:local")
-		fe.markImage("rt-sandbox-web:local")
+		fe.markImage("pwnix-sandbox-web:local")
 		fe.fail("image-pull", http.StatusInternalServerError)
 		m := NewManager(fe.client(t), filepath.Join(t.TempDir(), "missing-assets"))
 
 		require.NoError(t, m.EnsureImages(context.Background()), "worker startup must not depend on optional intel image")
-		require.False(t, fe.imagePresent("rt-intel-tools:local"))
+		require.False(t, fe.imagePresent("pwnix-intel-tools:local"))
 		require.Empty(t, fe.buildCalls())
 
 		err := m.EnsureIntelToolsImage(context.Background())
@@ -1191,11 +1191,11 @@ func TestEnsureToolImageFailureDoesNotBreakStartup(t *testing.T) {
 	t.Run("pull intel base error", func(t *testing.T) {
 		fe := newFakeEngine(t)
 		fe.markImage("rtguard:local")
-		fe.markImage("rt-sandbox-web:local")
+		fe.markImage("pwnix-sandbox-web:local")
 		fe.fail("image-pull", http.StatusInternalServerError)
 		m := NewManager(fe.client(t), t.TempDir())
 		require.NoError(t, m.EnsureImages(context.Background()))
-		err := m.EnsureToolImage(context.Background(), "rt-intel-tools:local")
+		err := m.EnsureToolImage(context.Background(), "pwnix-intel-tools:local")
 		require.Error(t, err)
 		require.Contains(t, err.Error(), "pull base image")
 	})
@@ -1203,12 +1203,12 @@ func TestEnsureToolImageFailureDoesNotBreakStartup(t *testing.T) {
 	t.Run("build error", func(t *testing.T) {
 		fe := newFakeEngine(t)
 		fe.markImage("rtguard:local")
-		fe.markImage("rt-sandbox-web:local")
+		fe.markImage("pwnix-sandbox-web:local")
 		fe.markImage(intelToolsBaseImageRef)
 		fe.fail("image-build", http.StatusInternalServerError)
 		m := NewManager(fe.client(t), t.TempDir())
 		require.NoError(t, m.EnsureImages(context.Background()))
-		err := m.EnsureToolImage(context.Background(), "rt-intel-tools:local")
+		err := m.EnsureToolImage(context.Background(), "pwnix-intel-tools:local")
 		require.Error(t, err)
 		require.Contains(t, err.Error(), "build failed")
 	})
@@ -1216,12 +1216,12 @@ func TestEnsureToolImageFailureDoesNotBreakStartup(t *testing.T) {
 	t.Run("image missing after successful build", func(t *testing.T) {
 		fe := newFakeEngine(t)
 		fe.markImage("rtguard:local")
-		fe.markImage("rt-sandbox-web:local")
+		fe.markImage("pwnix-sandbox-web:local")
 		fe.markImage(intelToolsBaseImageRef)
-		fe.dropBuiltTag = "rt-intel-tools:local"
+		fe.dropBuiltTag = "pwnix-intel-tools:local"
 		m := NewManager(fe.client(t), t.TempDir())
 		require.NoError(t, m.EnsureImages(context.Background()))
-		err := m.EnsureToolImage(context.Background(), "rt-intel-tools:local")
+		err := m.EnsureToolImage(context.Background(), "pwnix-intel-tools:local")
 		require.Error(t, err)
 		require.Contains(t, err.Error(), "image missing after build")
 	})
@@ -1237,9 +1237,9 @@ func TestEnsureToolImageFailureDoesNotBreakStartup(t *testing.T) {
 
 	t.Run("existing image is a no-op", func(t *testing.T) {
 		fe := newFakeEngine(t)
-		fe.markImage("rt-intel-tools:local")
+		fe.markImage("pwnix-intel-tools:local")
 		m := NewManager(fe.client(t), t.TempDir())
-		require.NoError(t, m.EnsureToolImage(context.Background(), "rt-intel-tools:local"))
+		require.NoError(t, m.EnsureToolImage(context.Background(), "pwnix-intel-tools:local"))
 		require.Empty(t, fe.pullCalls())
 		require.Empty(t, fe.buildCalls())
 	})
@@ -1994,7 +1994,7 @@ func TestRunToolHappyPath(t *testing.T) {
 		EngagementID:  "eng-1",
 		RunID:         "run-1",
 		ContainerName: "rt-tool-demo",
-		Image:         "rt-sandbox-web:local",
+		Image:         "pwnix-sandbox-web:local",
 		NetworkName:   "rt-eng-12345678-123",
 		ProxyURL:      proxyURL,
 		Cmd:           []string{"/usr/local/bin/pwnix-fetch", "-X", "GET", "-url", "http://example.com"},
@@ -2039,7 +2039,7 @@ func TestRunToolHappyPath(t *testing.T) {
 	require.Equal(t, "rt-tool-demo", req.Query.Get("name"))
 	require.Equal(t, "application/json", req.ContentType)
 	body := decodeBodyMap(t, req.Body)
-	require.Equal(t, "rt-sandbox-web:local", body["Image"])
+	require.Equal(t, "pwnix-sandbox-web:local", body["Image"])
 	require.Equal(t, []any{"/usr/local/bin/pwnix-fetch", "-X", "GET", "-url", "http://example.com"}, body["Cmd"])
 	require.Equal(t, "65532:65532", body["User"])
 	_, hasExposed := body["ExposedPorts"]

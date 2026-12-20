@@ -70,7 +70,7 @@ FROM alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34
 ARG CHISEL_VERSION=1.10.1
 ARG LIGOLO_VERSION=0.9.3
 
-LABEL org.opencontainers.image.title="rt-lab-pivot" \
+LABEL org.opencontainers.image.title="pwnix-lab-pivot" \
       org.opencontainers.image.description="Pinned Phase 3 pivot tooling (chisel MIT, ligolo-ng GPL-3.0 internal-only; no TUN/privileged baseline)" \
       org.opencontainers.image.version="chisel=${CHISEL_VERSION},ligolo-ng=${LIGOLO_VERSION}" \
       org.opencontainers.image.licenses="MIT,GPL-3.0" \
@@ -81,7 +81,7 @@ RUN set -eux; \
     apk add --no-cache ca-certificates=20261020-r0; \
     addgroup -g 65532 rt; \
     adduser -D -u 65532 -G rt -H -h /tmp -s /sbin/nologin rt; \
-    mkdir -p /work /work/out /usr/share/licenses/rt-lab-pivot; \
+    mkdir -p /work /work/out /usr/share/licenses/pwnix-lab-pivot; \
     chown -R 65532:65532 /work; \
     chmod 0755 /work; \
     chmod 1777 /tmp
@@ -89,11 +89,11 @@ RUN set -eux; \
 COPY --from=builder /out/bin/chisel /usr/local/bin/chisel
 COPY --from=builder /out/bin/ligolo-proxy /usr/local/bin/ligolo-proxy
 COPY --from=builder /out/bin/ligolo-agent /usr/local/bin/ligolo-agent
-COPY --from=builder /out/licenses/ /usr/share/licenses/rt-lab-pivot/
+COPY --from=builder /out/licenses/ /usr/share/licenses/pwnix-lab-pivot/
 
 RUN set -eux; \
     chmod 0755 /usr/local/bin/chisel /usr/local/bin/ligolo-proxy /usr/local/bin/ligolo-agent; \
-    chmod -R a+rX /usr/share/licenses/rt-lab-pivot; \
+    chmod -R a+rX /usr/share/licenses/pwnix-lab-pivot; \
     cd /tmp; \
     chisel --version | grep -qx "${CHISEL_VERSION}"; \
     ligolo-proxy --version 2>&1 | grep -q "Ligolo-ng ${LIGOLO_VERSION}"; \

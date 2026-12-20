@@ -65,7 +65,7 @@ func TestSecurityM7RunnerUnavailableFailClosed(t *testing.T) {
 		phase3.ImageCaldera,
 		phase3.ImageMythic,
 		phase3.ImageEmpire,
-		"rt-lab-unknown:local",
+		"pwnix-lab-unknown:local",
 	} {
 		_, err := lazyRunner.EnsureImage(ctx, ref)
 		require.Error(t, err, ref)
@@ -99,7 +99,7 @@ func TestSecurityM7RunnerUnavailableFailClosed(t *testing.T) {
 	require.False(t, avail.Available)
 	require.Contains(t, avail.Reason, "qemu runtime not installed")
 	for _, call := range []func() error{
-		func() error { _, err := qemu.EnsureImage(ctx, "rt-lab-qemu:local"); return err },
+		func() error { _, err := qemu.EnsureImage(ctx, "pwnix-lab-qemu:local"); return err },
 		func() error { _, err := qemu.CreateContainer(ctx, ContainerSpec{}); return err },
 		func() error { _, err := qemu.RunEphemeral(ctx, EphemeralSpec{}); return err },
 		func() error { _, err := qemu.ListOrphans(ctx, "eng1"); return err },
@@ -273,7 +273,7 @@ func TestSecurityM7RunnerHardeningIsolatedL2AndBounds(t *testing.T) {
 	// RunEphemeral fails closed on missing image / bad network / unsafe collect
 	// path before container creation.
 	missing := EphemeralSpec{
-		EngagementID: "eng1", Image: "rt-lab-missing:local", Cmd: []string{"/bin/true"},
+		EngagementID: "eng1", Image: "pwnix-lab-missing:local", Cmd: []string{"/bin/true"},
 		NetworkName: l2.Name,
 	}
 	_, err = runner.RunEphemeral(ctx, missing)
@@ -354,7 +354,7 @@ func TestM7RunnerLiveSmoke(t *testing.T) {
 	if err := client.Ping(ctx); err != nil {
 		t.Fatalf("PWNIX_M7_LAB_SMOKE=1 but dind is unreachable at %s: %v", os.Getenv("DOCKER_HOST"), err)
 	}
-	for _, image := range []string{"rt-cloud-tools:local", phase3.ImageLabTools} {
+	for _, image := range []string{"pwnix-cloud-tools:local", phase3.ImageLabTools} {
 		present, err := client.ImageInspect(ctx, image)
 		require.NoError(t, err)
 		require.True(t, present, "PWNIX_M7_LAB_SMOKE=1 requires %s built in dind; run PWNIX_TOOLS_BUILD_LIVE=1 live builds first", image)
@@ -364,7 +364,7 @@ func TestM7RunnerLiveSmoke(t *testing.T) {
 		pids := int64(64)
 		name := "rt-m7-secret-smoke-" + strings.ReplaceAll(time.Now().UTC().Format("20060102150405.000000000"), ".", "")
 		id, err := client.ContainerCreate(ctx, name, dind.ContainerSpec{
-			Image:          "rt-cloud-tools:local",
+			Image:          "pwnix-cloud-tools:local",
 			Entrypoint:     []string{"/usr/local/bin/rt-cloud-wait"},
 			Cmd:            []string{"/bin/sh", "-c", `stat -c '%a %u %g' /run/rt-cloud/credentials`},
 			User:           "65532:65532",
@@ -482,7 +482,7 @@ func TestM7RunnerLiveSmoke(t *testing.T) {
 // canonical images are missing in dind.
 func TestM7RunnerLiveBuildPrereqs(t *testing.T) {
 	if os.Getenv("PWNIX_TOOLS_BUILD_LIVE") != "1" {
-		t.Skip("reason: PWNIX_TOOLS_BUILD_LIVE not set; live dind build verification (rt-cloud-tools, rt-cloud-scoutsuite, rt-lab-tools, rt-lab-sliver, rt-lab-pivot) skipped; covered by sandbox TestCloudToolsLiveBuild and TestM7LabImageLiveBuild")
+		t.Skip("reason: PWNIX_TOOLS_BUILD_LIVE not set; live dind build verification (pwnix-cloud-tools, pwnix-cloud-scoutsuite, pwnix-lab-tools, pwnix-lab-sliver, pwnix-lab-pivot) skipped; covered by sandbox TestCloudToolsLiveBuild and TestM7LabImageLiveBuild")
 	}
 	client := realLabDindClientForTest(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
@@ -491,8 +491,8 @@ func TestM7RunnerLiveBuildPrereqs(t *testing.T) {
 		t.Fatalf("PWNIX_TOOLS_BUILD_LIVE=1 but dind is unreachable: %v", err)
 	}
 	for _, ref := range []string{
-		"rt-cloud-tools:local",
-		"rt-cloud-scoutsuite:local",
+		"pwnix-cloud-tools:local",
+		"pwnix-cloud-scoutsuite:local",
 		phase3.ImageLabTools,
 		phase3.ImageSliver,
 		phase3.ImagePivot,

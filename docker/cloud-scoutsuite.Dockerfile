@@ -1,7 +1,7 @@
-# Pinned separate ScoutSuite image (rt-cloud-scoutsuite:local) built lazily
+# Pinned separate ScoutSuite image (pwnix-cloud-scoutsuite:local) built lazily
 # inside dind by the sandbox manager. ScoutSuite is GPL-2.0-only: this image is
 # internal-only and is NOT redistributed by default. It is intentionally kept
-# out of rt-cloud-tools:local so GPL ScoutSuite is never mixed into that image.
+# out of pwnix-cloud-tools:local so GPL ScoutSuite is never mixed into that image.
 # The base image is pinned by digest; ScoutSuite 5.14.0 wheel and dependency
 # closure are pinned by SHA-256 and verified at build time.
 FROM alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f AS builder
@@ -24,7 +24,7 @@ RUN set -eux; \
 COPY cloud-scoutsuite/scoutsuite-requirements.txt /tmp/build/scoutsuite-requirements.txt
 
 RUN set -eux; \
-    mkdir -p /opt/rt-cloud /usr/share/licenses/rt-cloud-tools; \
+    mkdir -p /opt/rt-cloud /usr/share/licenses/pwnix-cloud-tools; \
     python3 -m venv /opt/rt-cloud/venv-scoutsuite; \
     /opt/rt-cloud/venv-scoutsuite/bin/pip install --disable-pip-version-check --no-cache-dir --no-deps --require-hashes -r /tmp/build/scoutsuite-requirements.txt; \
     wget -qO "/tmp/ScoutSuite-${SCOUTSUITE_VERSION}-py3-none-any.whl" "https://files.pythonhosted.org/packages/a6/06/b5b16e4f58888999cc291032ad4a853573d8e3f470272e82ca990b3f65dc/ScoutSuite-${SCOUTSUITE_VERSION}-py3-none-any.whl"; \
@@ -32,7 +32,7 @@ RUN set -eux; \
     /opt/rt-cloud/venv-scoutsuite/bin/pip install --disable-pip-version-check --no-cache-dir --no-deps "/tmp/ScoutSuite-${SCOUTSUITE_VERSION}-py3-none-any.whl"; \
     wget -qO /tmp/scoutsuite-LICENSE "https://raw.githubusercontent.com/nccgroup/ScoutSuite/${SCOUTSUITE_VERSION}/LICENSE"; \
     echo "${SCOUTSUITE_LICENSE_SHA256}  /tmp/scoutsuite-LICENSE" | sha256sum -c -; \
-    cp /tmp/scoutsuite-LICENSE /usr/share/licenses/rt-cloud-tools/scoutsuite-LICENSE.txt; \
+    cp /tmp/scoutsuite-LICENSE /usr/share/licenses/pwnix-cloud-tools/scoutsuite-LICENSE.txt; \
     rm -rf /tmp/build /tmp/ScoutSuite-${SCOUTSUITE_VERSION}-py3-none-any.whl /tmp/scoutsuite-LICENSE; \
     /opt/rt-cloud/venv-scoutsuite/bin/scout --help >/dev/null
 
@@ -40,11 +40,11 @@ FROM alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34
 
 ARG SCOUTSUITE_VERSION=5.14.0
 
-LABEL org.opencontainers.image.title="rt-cloud-scoutsuite" \
+LABEL org.opencontainers.image.title="pwnix-cloud-scoutsuite" \
       org.opencontainers.image.description="Pinned ScoutSuite (GPL-2.0-only; internal-only, not redistributed; separate optional cloud image)" \
       org.opencontainers.image.version="ScoutSuite=${SCOUTSUITE_VERSION}" \
       org.opencontainers.image.licenses="GPL-2.0-only" \
-      org.pwnix.license-notes="ScoutSuite GPL-2.0-only internal-only not redistributed by default; separate image never mixed into rt-cloud-tools:local; no credentials baked" \
+      org.pwnix.license-notes="ScoutSuite GPL-2.0-only internal-only not redistributed by default; separate image never mixed into pwnix-cloud-tools:local; no credentials baked" \
       org.opencontainers.image.source="https://github.com/nccgroup/ScoutSuite"
 
 RUN set -eux; \
@@ -62,13 +62,13 @@ RUN set -eux; \
     chmod 1777 /tmp
 
 COPY --from=builder /opt/rt-cloud /opt/rt-cloud
-COPY --from=builder /usr/share/licenses/rt-cloud-tools /usr/share/licenses/rt-cloud-tools
-COPY cloud-scoutsuite/rt-cloud-scoutsuite /usr/local/bin/rt-cloud-scoutsuite
+COPY --from=builder /usr/share/licenses/pwnix-cloud-tools /usr/share/licenses/pwnix-cloud-tools
+COPY cloud-scoutsuite/pwnix-cloud-scoutsuite /usr/local/bin/pwnix-cloud-scoutsuite
 COPY cloud-scoutsuite/rt-cloud-wait /usr/local/bin/rt-cloud-wait
 RUN set -eux; \
-    chmod 0755 /usr/local/bin/rt-cloud-scoutsuite /usr/local/bin/rt-cloud-wait; \
-    chmod -R a+rX /opt/rt-cloud /usr/share/licenses/rt-cloud-tools; \
-    rt-cloud-scoutsuite --help >/dev/null; \
+    chmod 0755 /usr/local/bin/pwnix-cloud-scoutsuite /usr/local/bin/rt-cloud-wait; \
+    chmod -R a+rX /opt/rt-cloud /usr/share/licenses/pwnix-cloud-tools; \
+    pwnix-cloud-scoutsuite --help >/dev/null; \
     rm -rf /tmp/.cache /tmp/cache/*
 
 WORKDIR /work

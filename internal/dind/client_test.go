@@ -263,12 +263,12 @@ func TestImageID(t *testing.T) {
 		c, rec := setupClient(t, func(w http.ResponseWriter, r *http.Request) {
 			jsonResponse(w, http.StatusOK, `{"Id":"sha256:deadbeef"}`)
 		})
-		id, err := c.ImageID(context.Background(), "rt-sandbox-web:local")
+		id, err := c.ImageID(context.Background(), "pwnix-sandbox-web:local")
 		require.NoError(t, err)
 		require.Equal(t, "sha256:deadbeef", id)
 		req := rec.single(t)
 		require.Equal(t, http.MethodGet, req.Method)
-		require.Equal(t, "/images/rt-sandbox-web:local/json", req.Path)
+		require.Equal(t, "/images/pwnix-sandbox-web:local/json", req.Path)
 	})
 
 	t.Run("not found", func(t *testing.T) {

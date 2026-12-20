@@ -3,7 +3,7 @@
   "description": "Run one curated Pacu AWS module action with fixed wrapper argv and broker-injected credential files in the lab-cloud profile; read actions are cloud_read/medium and mutating actions are cloud_write/high requiring step-up approval.",
   "pack": "cloud",
   "class": "cloud",
-  "image": "rt-cloud-tools:local",
+  "image": "pwnix-cloud-tools:local",
   "binary": "/usr/local/bin/rt-pacu",
   "argv_prefix": [
     "/usr/local/bin/rt-pacu"

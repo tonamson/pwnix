@@ -103,7 +103,7 @@ PWNIX_APT_IMAGE_LIVE=1 COMPOSE_PROJECT_NAME=pwnix \
   go test ./internal/sandbox -run TestAPTToolImagesBuildLive -count=1
 ```
 
-It builds `rt-tools-apt:local` into dind, asserts UID 65532, the pinned Nmap
+It builds `pwnix-tools-apt:local` into dind, asserts UID 65532, the pinned Nmap
 7.97 and eight NSE scripts, NetExec 1.5.1, Certipy 5.1.0 auth flags, evil-winrm
 4.1, helper `--help`/syntax, the US-ASCII license inventory, and the absence of
 secret echo in helper error JSON. Without `PWNIX_APT_IMAGE_LIVE=1` it logs
@@ -357,7 +357,7 @@ PWNIX_LAB_WINDOWS_LIVE=1 scripts/pwnix-lab-windows.sh down
 
 `PWNIX_KEEP_LAB_APT=1` keeps the lab services for inspection; run the `down`
 command explicitly afterwards. These helpers do not remove `dind-data`,
-`rt-data`, the operator VM-image volume or any main-stack service. If a dind
+`pwnix-data`, the operator VM-image volume or any main-stack service. If a dind
 attachment was made by `lab-apt-validate.sh`, it is detached even when keeping
 the lab. Never use `docker compose down -v` on the main project as lab cleanup.
 

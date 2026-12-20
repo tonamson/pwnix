@@ -60,11 +60,11 @@ const (
 )
 
 var cloudWrapperBinaries = map[string]bool{
-	"/usr/local/bin/rt-prowler":          true,
-	"/usr/local/bin/rt-pacu":             true,
-	"/usr/local/bin/rt-stratus":          true,
-	"/usr/local/bin/rt-cloud-enum":       true,
-	"/usr/local/bin/rt-cloud-scoutsuite": true,
+	"/usr/local/bin/rt-prowler":             true,
+	"/usr/local/bin/rt-pacu":                true,
+	"/usr/local/bin/rt-stratus":             true,
+	"/usr/local/bin/rt-cloud-enum":          true,
+	"/usr/local/bin/pwnix-cloud-scoutsuite": true,
 }
 
 var cloudEnvAllowed = map[string]func(string) bool{

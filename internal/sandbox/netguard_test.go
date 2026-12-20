@@ -498,7 +498,7 @@ func TestRunToolGatewayHardeningAndDNS(t *testing.T) {
 		EngagementID:  "eng-1",
 		RunID:         "run-1",
 		ContainerName: "rt-tool-gw",
-		Image:         "rt-sandbox-web:local",
+		Image:         "pwnix-sandbox-web:local",
 		NetworkName:   "rt-l3-eng-1",
 		Cmd:           []string{"/bin/true"},
 		Env: map[string]string{

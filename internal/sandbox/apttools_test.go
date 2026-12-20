@@ -19,7 +19,7 @@ import (
 )
 
 const (
-	aptToolsExpectedImageRef  = "rt-tools-apt:local"
+	aptToolsExpectedImageRef  = "pwnix-tools-apt:local"
 	aptToolsExpectedBaseImage = "alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f"
 )
 
@@ -42,7 +42,7 @@ func readRepoFile(t *testing.T, parts ...string) string {
 
 func TestAPTToolImageEmbeddedSyncAndSpec(t *testing.T) {
 	spec, ok := LookupToolImage(aptToolsExpectedImageRef)
-	require.True(t, ok, "rt-tools-apt:local must be registered in the lazy tool image registry")
+	require.True(t, ok, "pwnix-tools-apt:local must be registered in the lazy tool image registry")
 	require.Equal(t, aptToolsExpectedImageRef, spec.ImageRef)
 	require.Equal(t, aptToolsExpectedBaseImage, spec.BaseImageRef)
 	require.Equal(t, aptToolsBaseImageRef, spec.BaseImageRef)
@@ -127,7 +127,7 @@ func TestAPTToolImageEmbeddedSyncAndSpec(t *testing.T) {
 
 	// Labels carry version and final license notices.
 	for _, want := range []string{
-		`org.opencontainers.image.title="rt-tools-apt"`,
+		`org.opencontainers.image.title="pwnix-tools-apt"`,
 		`nmap=7.97-r0`,
 		`impacket=0.13.1`,
 		`netexec=1.5.1`,
@@ -344,7 +344,7 @@ func TestAPTToolImageLazyBuildAndStartupUnaffected(t *testing.T) {
 
 	fe := newFakeEngine(t)
 	fe.markImage("rtguard:local")
-	fe.markImage("rt-sandbox-web:local")
+	fe.markImage("pwnix-sandbox-web:local")
 	fe.markImage(aptToolsBaseImageRef)
 	m := NewManager(fe.client(t), filepath.Join(t.TempDir(), "missing-assets"))
 
@@ -386,7 +386,7 @@ func TestAPTToolImageLazyBuildAndStartupUnaffected(t *testing.T) {
 	// present.
 	fe2 := newFakeEngine(t)
 	fe2.markImage("rtguard:local")
-	fe2.markImage("rt-sandbox-web:local")
+	fe2.markImage("pwnix-sandbox-web:local")
 	fe2.markImage(aptToolsBaseImageRef)
 	fe2.fail("image-build", http.StatusInternalServerError)
 	m2 := NewManager(fe2.client(t), t.TempDir())
@@ -400,7 +400,7 @@ func TestAPTToolImageLazyBuildAndStartupUnaffected(t *testing.T) {
 func TestAPTToolImageBasePullAndInspectFailure(t *testing.T) {
 	fe := newFakeEngine(t)
 	fe.markImage("rtguard:local")
-	fe.markImage("rt-sandbox-web:local")
+	fe.markImage("pwnix-sandbox-web:local")
 	m := NewManager(fe.client(t), t.TempDir())
 	require.NoError(t, m.EnsureImages(context.Background()))
 	require.NoError(t, m.EnsureToolImage(context.Background(), aptToolsExpectedImageRef))
@@ -420,7 +420,7 @@ func TestAPTToolImageBasePullAndInspectFailure(t *testing.T) {
 }
 
 // TestBuildToolImageInDind is the guarded real-dind verification for Task 6:
-// it lazily builds rt-tools-apt:local in dind, then runs version/import/path
+// it lazily builds pwnix-tools-apt:local in dind, then runs version/import/path
 // smoke inside a hardened non-root read-only-rootfs container with writable
 // tmpfs /tmp and no network. Skipped unless PWNIX_DIND_IMAGE_BUILD=1.
 func TestBuildToolImageInDind(t *testing.T) {
@@ -474,7 +474,7 @@ if touch /etc/rt-readonly-probe 2>/dev/null; then exit 1; fi
 echo apt-dind-smoke-ok`, paths)
 
 	pids := int64(256)
-	name := fmt.Sprintf("rt-tools-apt-smoke-%d", time.Now().UnixNano())
+	name := fmt.Sprintf("pwnix-tools-apt-smoke-%d", time.Now().UnixNano())
 	id, err := client.ContainerCreate(ctx, name, dind.ContainerSpec{
 		Image:          aptToolsExpectedImageRef,
 		Cmd:            []string{"/bin/sh", "-c", smoke},

@@ -98,7 +98,7 @@ services:
       PWNIX_RECONCILE_INTERVAL: "${PWNIX_RECONCILE_INTERVAL:-${RT_RECONCILE_INTERVAL:-60s}}"
       PWNIX_MIN_LAB_REPLAYS: "${PWNIX_MIN_LAB_REPLAYS:-${RT_MIN_LAB_REPLAYS:-1}}"
       PWNIX_QEMU_IMAGE_DIR: "${PWNIX_QEMU_IMAGE_DIR:-${RT_QEMU_IMAGE_DIR:-/data/vm-images}}"
-      PWNIX_QEMU_RUNNER_IMAGE: "${PWNIX_QEMU_RUNNER_IMAGE:-${RT_QEMU_RUNNER_IMAGE:-rt-qemu-runner:local}}"
+      PWNIX_QEMU_RUNNER_IMAGE: "${PWNIX_QEMU_RUNNER_IMAGE:-${RT_QEMU_RUNNER_IMAGE:-pwnix-qemu-runner:local}}"
       PWNIX_QEMU_DATA_VOLUME: "${PWNIX_QEMU_DATA_VOLUME:-${RT_QEMU_DATA_VOLUME:-rt-lab-vm-images}}"
       PWNIX_KB_PACKS_DIR: "${PWNIX_KB_PACKS_DIR:-${RT_KB_PACKS_DIR:-}}"
     ports:
@@ -129,7 +129,7 @@ services:
       PWNIX_RECONCILE_INTERVAL: "${PWNIX_RECONCILE_INTERVAL:-${RT_RECONCILE_INTERVAL:-60s}}"
       PWNIX_MIN_LAB_REPLAYS: "${PWNIX_MIN_LAB_REPLAYS:-${RT_MIN_LAB_REPLAYS:-1}}"
       PWNIX_QEMU_IMAGE_DIR: "${PWNIX_QEMU_IMAGE_DIR:-${RT_QEMU_IMAGE_DIR:-/data/vm-images}}"
-      PWNIX_QEMU_RUNNER_IMAGE: "${PWNIX_QEMU_RUNNER_IMAGE:-${RT_QEMU_RUNNER_IMAGE:-rt-qemu-runner:local}}"
+      PWNIX_QEMU_RUNNER_IMAGE: "${PWNIX_QEMU_RUNNER_IMAGE:-${RT_QEMU_RUNNER_IMAGE:-pwnix-qemu-runner:local}}"
       PWNIX_QEMU_DATA_VOLUME: "${PWNIX_QEMU_DATA_VOLUME:-${RT_QEMU_DATA_VOLUME:-rt-lab-vm-images}}"
       PWNIX_KB_PACKS_DIR: "${PWNIX_KB_PACKS_DIR:-${RT_KB_PACKS_DIR:-}}"
     volumes:
@@ -324,9 +324,9 @@ services:
   # stopped/quiesced runner. Never attached to control or dind-net.
   #
   # NOTE: this compose service builds a host-daemon image named
-  # <project>-qemu-windows; it does NOT create rt-qemu-runner:local inside
+  # <project>-qemu-windows; it does NOT create pwnix-qemu-runner:local inside
   # dind. runtime.QEMURuntime talks to dind and launches helper/runner
-  # containers from PWNIX_QEMU_RUNNER_IMAGE (default rt-qemu-runner:local), so
+  # containers from PWNIX_QEMU_RUNNER_IMAGE (default pwnix-qemu-runner:local), so
   # operators must separately build/load that image into dind. Likewise the
   # rt-lab-vm-images volume below is on the host daemon while the runtime's
   # PWNIX_QEMU_DATA_VOLUME (default rt-lab-vm-images) is resolved in dind.

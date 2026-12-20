@@ -65,7 +65,7 @@ func init() {
 func probeManifest(name, risk, class string, requiresApproval bool) toolcatalog.Manifest {
 	return toolcatalog.Manifest{
 		Name: name, Description: "credential injection probe", Pack: "web-mvp",
-		Class: class, Image: "rt-tools-apt:local", Binary: "/usr/bin/probe",
+		Class: class, Image: "pwnix-tools-apt:local", Binary: "/usr/bin/probe",
 		ArgvPrefix: []string{"/usr/bin/probe"}, InputSchema: probeSchema,
 		Risk: risk, NetworkMode: "offline", OutputParser: "fetch-json", AllowedRoles: []string{"analyst"},
 		TimeoutMaxS: 30, MaxOutputBytes: 4096, RequiresApproval: requiresApproval,

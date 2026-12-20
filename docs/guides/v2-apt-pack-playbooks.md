@@ -37,7 +37,7 @@ names or a new image registry.
 | M6 surface | U2 change | Compatibility rule |
 |---|---|---|
 | Manifest names | `netexec_action` added; the existing six APT manifests extended in place | Existing names, roles and parser names are never renamed |
-| Images | All `apt-internal` manifests use the canonical `rt-tools-apt:local` | Unknown/new APT image names are rejected by catalog validation |
+| Images | All `apt-internal` manifests use the canonical `pwnix-tools-apt:local` | Unknown/new APT image names are rejected by catalog validation |
 | Image pin | Dockerfile checksum bound into every manifest (`sha256:ff45fc03…e861`) | Image or Dockerfile edits require refreshing the checksum and live build test |
 | Registries/argv | New per-tool fixed builders; no shell execution | Unknown fields, literal flags and unsupported actions fail before approval |
 | Schemas | Strict `additionalProperties:false`; action/protocol conditionals where needed | Existing M6 schemas remain accepted by the legacy executor path |
@@ -563,7 +563,7 @@ boot/WinRM/domain join/snapshot reset are U3 work.
 
 | Flag | Default | Effect |
 |---|---|---|
-| `PWNIX_APT_IMAGE_LIVE` | unset | Gated real-dind build/smoke of `rt-tools-apt:local` (`TestAPTToolImagesBuildLive`); never fakes a build |
+| `PWNIX_APT_IMAGE_LIVE` | unset | Gated real-dind build/smoke of `pwnix-tools-apt:local` (`TestAPTToolImagesBuildLive`); never fakes a build |
 | `PWNIX_LAB_APT_LIVE` | unset | Enables live Samba AD lab checks/playbook E2E |
 | `PWNIX_LAB_APT_PLAYBOOKS` | unset | Second gate for the live playbook suite; requires `PWNIX_LAB_APT_LIVE=1` |
 | `PWNIX_LAB_APT_REAL_DIND` | unset | Requires real dind+DC reachability (fails `lab dependency unavailable`, never skips) |
@@ -598,7 +598,7 @@ boot/WinRM/domain join/snapshot reset are U3 work.
 |---|---|---|
 | Nmap | Nmap Public Source License (NPSL) | Internal-only; image not redistributed by default; notice at `/opt/rt/licenses/nmap` |
 | NetExec | BSD-2-Clause | Bundled notice |
-| Impacket | Apache-2.0 (modified) / Fortra internal-only terms | Not redistributed; LICENSE bundled in the image at `/usr/share/licenses/rt-tools-apt/impacket-LICENSE.txt` |
+| Impacket | Apache-2.0 (modified) / Fortra internal-only terms | Not redistributed; LICENSE bundled in the image at `/usr/share/licenses/pwnix-tools-apt/impacket-LICENSE.txt` |
 | BloodHound.py | MIT | Notice at `/opt/rt/licenses/bloodhound` |
 | Certipy | MIT | Notice at `/opt/rt/licenses/certipy` |
 | Kerbrute | Apache-2.0 | Notice at `/opt/rt/licenses/kerbrute` |

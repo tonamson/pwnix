@@ -25,13 +25,13 @@ import (
 
 // Canonical Phase 3 image names (M6/M7 baseline contract).
 const (
-	ImageLabTools = "rt-lab-tools:local"
-	ImageLabWine  = "rt-lab-wine:local"
-	ImageSliver   = "rt-lab-sliver:local"
-	ImageCaldera  = "rt-lab-caldera:local"
-	ImageMythic   = "rt-lab-mythic:local"
-	ImageEmpire   = "rt-lab-empire:local"
-	ImagePivot    = "rt-lab-pivot:local"
+	ImageLabTools = "pwnix-lab-tools:local"
+	ImageLabWine  = "pwnix-lab-wine:local"
+	ImageSliver   = "pwnix-lab-sliver:local"
+	ImageCaldera  = "pwnix-lab-caldera:local"
+	ImageMythic   = "pwnix-lab-mythic:local"
+	ImageEmpire   = "pwnix-lab-empire:local"
+	ImagePivot    = "pwnix-lab-pivot:local"
 )
 
 // Pinned upstream revisions recorded in Dockerfile ARGs and image labels.
@@ -623,9 +623,9 @@ const ResponderUnavailableReason = "responder omitted: upstream Responder.py exi
 // Unavailable image reasons shared by sandbox image skip metadata and
 // labservice descriptors so skipped services fail closed with matching text.
 const (
-	CalderaUnavailableReason = "rt-lab-caldera:local skipped: the pinned Apache Caldera 5.0.0 archive excludes required git submodules (plugins/stockpile, sandcat assets) and its unpinned pip dependency/submodule closure was not verified for a hardened single image in the M7 baseline; descriptor remains optional/unavailable and fails closed"
-	MythicUnavailableReason  = "rt-lab-mythic:local skipped: Mythic v3.4 requires a multi-container Postgres/RabbitMQ/Hasura stack and full installer flow; no single digest-pinned hardened image could be verified in the M7 baseline; optional descriptor remains unavailable and fails closed"
-	EmpireUnavailableReason  = "rt-lab-empire:local skipped: BC-SECURITY/Empire 7.1.0 build requires an unpinned multi-GB PowerShell/Mono/JDK/runtime installer closure that could not be verified reproducibly in the M7 baseline; optional descriptor remains unavailable and fails closed"
+	CalderaUnavailableReason = "pwnix-lab-caldera:local skipped: the pinned Apache Caldera 5.0.0 archive excludes required git submodules (plugins/stockpile, sandcat assets) and its unpinned pip dependency/submodule closure was not verified for a hardened single image in the M7 baseline; descriptor remains optional/unavailable and fails closed"
+	MythicUnavailableReason  = "pwnix-lab-mythic:local skipped: Mythic v3.4 requires a multi-container Postgres/RabbitMQ/Hasura stack and full installer flow; no single digest-pinned hardened image could be verified in the M7 baseline; optional descriptor remains unavailable and fails closed"
+	EmpireUnavailableReason  = "pwnix-lab-empire:local skipped: BC-SECURITY/Empire 7.1.0 build requires an unpinned multi-GB PowerShell/Mono/JDK/runtime installer closure that could not be verified reproducibly in the M7 baseline; optional descriptor remains unavailable and fails closed"
 )
 
 // HashcatMode maps a curated mode ID to a hashcat numeric mode.
@@ -988,12 +988,12 @@ var skippedManifests = []SkippedManifest{
 	{
 		Name:     "rubeus_action",
 		ImageRef: ImageLabWine,
-		Reason:   "rubeus_action omitted: GhostPack/Rubeus 1.6.4 publishes only source archives (no prebuilt Rubeus.exe binary or upstream checksum), and the requested rt-lab-wine:local runtime could not be verified on the arm64 dind baseline; no manifest/wrapper/image registration until verified",
+		Reason:   "rubeus_action omitted: GhostPack/Rubeus 1.6.4 publishes only source archives (no prebuilt Rubeus.exe binary or upstream checksum), and the requested pwnix-lab-wine:local runtime could not be verified on the arm64 dind baseline; no manifest/wrapper/image registration until verified",
 	},
 	{
 		Name:     "mimikatz_action",
 		ImageRef: ImageLabWine,
-		Reason:   "mimikatz_action omitted: rt-lab-wine:local could not be verified on the arm64 dind baseline (Mimikatz 2.2.0-20220919 trunk ships x64/Win32 PE binaries only; no verified arm64/x86_64 Wine runtime smoke passed); no manifest/wrapper/image registration until verified",
+		Reason:   "mimikatz_action omitted: pwnix-lab-wine:local could not be verified on the arm64 dind baseline (Mimikatz 2.2.0-20220919 trunk ships x64/Win32 PE binaries only; no verified arm64/x86_64 Wine runtime smoke passed); no manifest/wrapper/image registration until verified",
 	},
 }
 

@@ -36,7 +36,7 @@ func TestOASTImageDockerfileSyncAndPins(t *testing.T) {
 	require.Len(t, regexp.MustCompile(`(?m)^FROM\s+`).FindAllString(instructions, -1), 1)
 
 	spec, ok := LookupToolImage(defaultOASTImage)
-	require.True(t, ok, "rt-oast:local must be registered in the lazy image registry")
+	require.True(t, ok, "pwnix-oast:local must be registered in the lazy image registry")
 	require.Equal(t, defaultOASTImage, spec.ImageRef)
 	require.Equal(t, oastBaseImageRef, spec.BaseImageRef)
 	require.Equal(t, oastDockerfile, spec.Dockerfile)
@@ -65,7 +65,7 @@ func TestOASTImageDockerfileSyncAndPins(t *testing.T) {
 	require.NotContains(t, lowerInstructions, ":latest")
 
 	for _, want := range []string{
-		"org.opencontainers.image.title=\"rt-oast\"",
+		"org.opencontainers.image.title=\"pwnix-oast\"",
 		"org.opencontainers.image.version=\"interactsh-server=${INTERACTSH_VERSION}\"",
 		"org.opencontainers.image.licenses=\"MIT\"",
 		"adduser -D -u 65532 rt",
@@ -90,7 +90,7 @@ func TestOASTImageDockerfileSyncAndPins(t *testing.T) {
 func TestOASTImageLazyBuildAndFailureIsolation(t *testing.T) {
 	fe := newFakeEngine(t)
 	fe.markImage("rtguard:local")
-	fe.markImage("rt-sandbox-web:local")
+	fe.markImage("pwnix-sandbox-web:local")
 	fe.markImage(web2ToolsBaseImageRef)
 	m := NewManager(fe.client(t), t.TempDir())
 
@@ -133,7 +133,7 @@ func TestOASTImageLazyBuildAndFailureIsolation(t *testing.T) {
 
 func TestOASTImageBuildInDind(t *testing.T) {
 	if os.Getenv("PWNIX_DIND_IMAGE_BUILD") != "1" {
-		t.Skip("set PWNIX_DIND_IMAGE_BUILD=1 and run from a container attached to dind-net (docker compose run --rm gotool-dind) to build and smoke-test rt-oast:local in real dind")
+		t.Skip("set PWNIX_DIND_IMAGE_BUILD=1 and run from a container attached to dind-net (docker compose run --rm gotool-dind) to build and smoke-test pwnix-oast:local in real dind")
 	}
 	client := realDindClientForTest(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
@@ -144,7 +144,7 @@ func TestOASTImageBuildInDind(t *testing.T) {
 	require.NoError(t, m.EnsureOASTImage(ctx))
 	present, err := client.ImageInspect(ctx, defaultOASTImage)
 	require.NoError(t, err)
-	require.True(t, present, "rt-oast:local must exist after EnsureOASTImage")
+	require.True(t, present, "pwnix-oast:local must exist after EnsureOASTImage")
 
 	// Hardened smoke only runs version/help; it must not leave the server
 	// running or contact the network.

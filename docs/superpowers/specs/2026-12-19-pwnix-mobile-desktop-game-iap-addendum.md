@@ -130,7 +130,7 @@ Rules:
 - Package: `rea-agents` **7.1.0** (MIT), CLI `rea`, MCP name `io.github.morluto/rea`.
 - Node engine requirement: `^22.23.4 || ^24.22.1 || >=26.12.1`. V4 image uses **Node 24.22.1**, which satisfies the range; the adapter validates `rea --version --json` and `supported_runtime.satisfied=true` before any analysis.
 - Pin record: exact npm integrity (`sha512-hUVnKHWF5V2E6S8qFzNsCb80Zy4agVynuv1+4ZzHV0Wt8vVZx2M3OESjrOKORLi5fPYysCnWhAoz4mh+obBkFg==`), package version, Node version, base image digest and built image digest. The implementation task records the verified base/built image digest; a mismatch, empty value or `latest` is rejected by `ValidatePins`.
-- Image: `rt-tools-rea:local`, base `node:24.22.1-bookworm-slim@sha256:<verified-at-implementation>`, install `rea-agents@7.1.0` with scripts disabled except the verified package lifecycle required for the CLI; optional Frida package is not installed in the base image.
+- Image: `pwnix-tools-rea:local`, base `node:24.22.1-bookworm-slim@sha256:<verified-at-implementation>`, install `rea-agents@7.1.0` with scripts disabled except the verified package lifecycle required for the CLI; optional Frida package is not installed in the base image.
 - Isolation: the adapter runs inside the sandbox/dind boundary with a read-only artifact mount, no host Docker socket, no host MCP process, no host home directory, no operator env, no vault mount, no Telegram token, no outbound network by default. MCP mode is stdio inside the same container; a host MCP server is never a dependency.
 - Commands used by the adapter (fixed argv, no shell):
   - `rea --version --json`
@@ -281,7 +281,7 @@ Classification rules:
 
 - Owner-provided mock game server with SQLite/Postgres-style ledger, seeded test accounts, SKUs (consumable, non-consumable, subscription), prices, currencies, receipts and promo codes.
 - Mock payment sandbox verifies signed test receipts with a lab-only key; no real provider endpoint. A receipt is single-use by design in the secure variant and intentionally flawed in the vulnerable variant.
-- Deterministic reset endpoint and seed data; fixture image `rt-lab-iap:local`; no external network.
+- Deterministic reset endpoint and seed data; fixture image `pwnix-lab-iap:local`; no external network.
 - Ledger proof records `before_json`, `after_json`, `proof_sha256`, order/receipt/entitlement rows and the server query used. Screenshots are supplementary only.
 - XenForo-style web/APK fixture: owner-built forum web app with login, posting, report-to-admin and admin back-office, plus an Android WebView client. It exercises stored XSS, session/ATO, IDOR, admin takeover and mobile WebView/deeplink paths. It is a fixture, not a third-party target.
 

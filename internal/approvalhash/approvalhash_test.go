@@ -23,7 +23,7 @@ func baseBinding() Binding {
 			LabProfile: "lab-isolated", LabOnly: true, NetworkMode: "gateway",
 			RequiresApproval: true,
 		},
-		ImageRef:        "rt-tools-apt:local",
+		ImageRef:        "pwnix-tools-apt:local",
 		ImageDigest:     "sha256:abc",
 		NetworkMode:     "gateway",
 		L3PolicyJSON:    json.RawMessage(`{"version":1,"engagements":{"eng-1":{"cidr":"172.30.1.0/24"}}}`),

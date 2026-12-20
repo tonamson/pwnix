@@ -109,7 +109,7 @@ func seedLabService(t *testing.T, st *store.Store, svc domain.LabService) domain
 		svc.ServiceName = "sliver"
 	}
 	if svc.ImageRef == "" {
-		svc.ImageRef = "rt-lab-sliver:local"
+		svc.ImageRef = "pwnix-lab-sliver:local"
 	}
 	if svc.Status == "" {
 		svc.Status = domain.LabServiceStatusRunning
@@ -243,10 +243,10 @@ func TestM7LabSettingsDefaultsCatalogAndFailClosedAvailability(t *testing.T) {
 	require.Equal(t, true, sliver["lab_only"])
 	require.Equal(t, "c2_listener", sliver["approval_class"])
 	require.Equal(t, "high", sliver["risk"])
-	require.Equal(t, "rt-lab-sliver:local", sliver["image"])
+	require.Equal(t, "pwnix-lab-sliver:local", sliver["image"])
 	require.Equal(t, false, sliver["availability"])
 	require.Contains(t, sliver["availability_reason"], "availability unknown")
-	require.Contains(t, sliver["availability_reason"], "rt-lab-sliver:local")
+	require.Contains(t, sliver["availability_reason"], "pwnix-lab-sliver:local")
 	require.ElementsMatch(t, []string{"start_listener", "stop_listener", "list_sessions"}, labActionNames(t, sliver))
 
 	responder := labDescriptorByName(t, data, "responder")
@@ -280,7 +280,7 @@ func TestM7LabSettingsDefaultsCatalogAndFailClosedAvailability(t *testing.T) {
 	}
 	// Image build status always includes descriptor images + skipped wine
 	// image even when no availability rows exist.
-	for _, name := range []string{"rt-lab-sliver:local", "rt-lab-tools:local", "rt-lab-pivot:local", "rt-lab-wine:local"} {
+	for _, name := range []string{"pwnix-lab-sliver:local", "pwnix-lab-tools:local", "pwnix-lab-pivot:local", "pwnix-lab-wine:local"} {
 		row := labAvailabilityByName(t, data, "image_build_status", name)
 		require.Equal(t, false, row["available"], name)
 		require.Contains(t, row["reason"], "availability unknown", name)
@@ -302,12 +302,12 @@ func TestM7LabSettingsDefaultsCatalogAndFailClosedAvailability(t *testing.T) {
 
 	// Persisted availability overlays override missing rows while descriptor
 	// unavailable reasons and fail-closed privileged/runner rules still win.
-	seedLabAvailability(t, env.Store, domain.LabAvailabilityKindRunner, "wine", false, "rt-lab-wine:local skipped: exact wine reason")
+	seedLabAvailability(t, env.Store, domain.LabAvailabilityKindRunner, "wine", false, "pwnix-lab-wine:local skipped: exact wine reason")
 	seedLabAvailability(t, env.Store, domain.LabAvailabilityKindRunner, "qemu", false, "qemu runtime not installed")
 	seedLabAvailability(t, env.Store, domain.LabAvailabilityKindRunner, "dind", true, "")
-	seedLabAvailability(t, env.Store, domain.LabAvailabilityKindImage, "rt-lab-sliver:local", true, "")
-	seedLabAvailability(t, env.Store, domain.LabAvailabilityKindImage, "rt-lab-pivot:local", true, "")
-	seedLabAvailability(t, env.Store, domain.LabAvailabilityKindImage, "rt-lab-custom:local", false, "custom image unavailable")
+	seedLabAvailability(t, env.Store, domain.LabAvailabilityKindImage, "pwnix-lab-sliver:local", true, "")
+	seedLabAvailability(t, env.Store, domain.LabAvailabilityKindImage, "pwnix-lab-pivot:local", true, "")
+	seedLabAvailability(t, env.Store, domain.LabAvailabilityKindImage, "pwnix-lab-custom:local", false, "custom image unavailable")
 
 	resp, data = doJSON(t, http.MethodGet, base, env.Token, nil)
 	require.Equal(t, http.StatusOK, resp.StatusCode, string(data))
@@ -319,8 +319,8 @@ func TestM7LabSettingsDefaultsCatalogAndFailClosedAvailability(t *testing.T) {
 	require.Equal(t, true, chisel["availability"])
 	require.Equal(t, "", chisel["availability_reason"])
 	// Descriptor-specific unavailability still wins over an available image
-	// row (rt-lab-tools is available for Metasploit/Atomic but Responder is not).
-	seedLabAvailability(t, env.Store, domain.LabAvailabilityKindImage, "rt-lab-tools:local", true, "")
+	// row (pwnix-lab-tools is available for Metasploit/Atomic but Responder is not).
+	seedLabAvailability(t, env.Store, domain.LabAvailabilityKindImage, "pwnix-lab-tools:local", true, "")
 	resp, data = doJSON(t, http.MethodGet, base, env.Token, nil)
 	require.Equal(t, http.StatusOK, resp.StatusCode, string(data))
 	require.Equal(t, false, labDescriptorByName(t, data, "responder")["availability"])
@@ -331,7 +331,7 @@ func TestM7LabSettingsDefaultsCatalogAndFailClosedAvailability(t *testing.T) {
 
 	wine := labAvailabilityByName(t, data, "runner_availability", "wine")
 	require.Equal(t, false, wine["available"])
-	require.Equal(t, "rt-lab-wine:local skipped: exact wine reason", wine["reason"])
+	require.Equal(t, "pwnix-lab-wine:local skipped: exact wine reason", wine["reason"])
 	qemu := labAvailabilityByName(t, data, "runner_availability", "qemu")
 	require.Equal(t, false, qemu["available"])
 	require.Equal(t, "qemu runtime not installed", qemu["reason"])
@@ -339,13 +339,13 @@ func TestM7LabSettingsDefaultsCatalogAndFailClosedAvailability(t *testing.T) {
 	require.Equal(t, true, dind["available"])
 	require.Equal(t, "", dind["reason"])
 
-	sliverImage := labAvailabilityByName(t, data, "image_build_status", "rt-lab-sliver:local")
+	sliverImage := labAvailabilityByName(t, data, "image_build_status", "pwnix-lab-sliver:local")
 	require.Equal(t, true, sliverImage["available"])
 	require.Equal(t, "", sliverImage["reason"])
-	customImage := labAvailabilityByName(t, data, "image_build_status", "rt-lab-custom:local")
+	customImage := labAvailabilityByName(t, data, "image_build_status", "pwnix-lab-custom:local")
 	require.Equal(t, false, customImage["available"])
 	require.Equal(t, "custom image unavailable", customImage["reason"])
-	wineImage := labAvailabilityByName(t, data, "image_build_status", "rt-lab-wine:local")
+	wineImage := labAvailabilityByName(t, data, "image_build_status", "pwnix-lab-wine:local")
 	require.Equal(t, false, wineImage["available"])
 	require.Contains(t, wineImage["reason"], "availability unknown")
 
@@ -492,20 +492,20 @@ func TestM7LabServicesListOwnershipAndMetadata(t *testing.T) {
 	expires := m7LabTestNow.Add(30 * time.Minute)
 	seedLabService(t, env.Store, domain.LabService{
 		ID: "svc-running", EngagementID: engagementID, RunID: "run-1", NodeID: "node-1",
-		ServiceName: "sliver", ImageRef: "rt-lab-sliver:local",
+		ServiceName: "sliver", ImageRef: "pwnix-lab-sliver:local",
 		Status: domain.LabServiceStatusRunning, Health: domain.LabServiceHealthHealthy,
 		CleanupState: domain.LabServiceCleanupStateNone, ContainerID: "container-running",
 		LastError: "none", ExpiresAt: expires,
 	})
 	seedLabService(t, env.Store, domain.LabService{
 		ID: "svc-stopping", EngagementID: engagementID, RunID: "run-2", NodeID: "node-2",
-		ServiceName: "chisel", ImageRef: "rt-lab-pivot:local", LabProfile: domain.LabProfileIsolated,
+		ServiceName: "chisel", ImageRef: "pwnix-lab-pivot:local", LabProfile: domain.LabProfileIsolated,
 		Status: domain.LabServiceStatusStopping, Health: domain.LabServiceHealthUnhealthy,
 		CleanupState: domain.LabServiceCleanupStateRequested, ContainerID: "container-stopping",
 	})
 	seedLabService(t, env.Store, domain.LabService{
 		ID: "svc-other", EngagementID: otherEngagementID, RunID: "run-3",
-		ServiceName: "sliver", ImageRef: "rt-lab-sliver:local",
+		ServiceName: "sliver", ImageRef: "pwnix-lab-sliver:local",
 		Status: domain.LabServiceStatusRunning, Health: domain.LabServiceHealthUnknown,
 		CleanupState: domain.LabServiceCleanupStateNone,
 	})
@@ -533,7 +533,7 @@ func TestM7LabServicesListOwnershipAndMetadata(t *testing.T) {
 	require.Equal(t, "container-running", running["container_id"])
 	require.Equal(t, engagementID, running["engagement_id"])
 	require.Equal(t, "run-1", running["run_id"])
-	require.Equal(t, "rt-lab-sliver:local", running["image_ref"])
+	require.Equal(t, "pwnix-lab-sliver:local", running["image_ref"])
 	labels, ok := running["labels"].(map[string]any)
 	require.True(t, ok)
 	require.Equal(t, "svc-running", labels["service_id"])
@@ -572,25 +572,25 @@ func TestM7LabStopTransitionsEnqueuesAndAudits(t *testing.T) {
 
 	seedLabService(t, env.Store, domain.LabService{
 		ID: "svc-running", EngagementID: engagementID, RunID: "run-paused",
-		ServiceName: "sliver", ImageRef: "rt-lab-sliver:local",
+		ServiceName: "sliver", ImageRef: "pwnix-lab-sliver:local",
 		Status: domain.LabServiceStatusRunning, Health: domain.LabServiceHealthHealthy,
 		CleanupState: domain.LabServiceCleanupStateNone,
 	})
 	seedLabService(t, env.Store, domain.LabService{
 		ID: "svc-creating", EngagementID: engagementID, RunID: "run-stopped",
-		ServiceName: "chisel", ImageRef: "rt-lab-pivot:local",
+		ServiceName: "chisel", ImageRef: "pwnix-lab-pivot:local",
 		Status: domain.LabServiceStatusCreating, Health: domain.LabServiceHealthUnknown,
 		CleanupState: domain.LabServiceCleanupStateNone,
 	})
 	seedLabService(t, env.Store, domain.LabService{
 		ID: "svc-stopped", EngagementID: engagementID, RunID: "run-paused",
-		ServiceName: "sliver", ImageRef: "rt-lab-sliver:local",
+		ServiceName: "sliver", ImageRef: "pwnix-lab-sliver:local",
 		Status: domain.LabServiceStatusStopped, Health: domain.LabServiceHealthUnknown,
 		CleanupState: domain.LabServiceCleanupStateDone,
 	})
 	seedLabService(t, env.Store, domain.LabService{
 		ID: "svc-other", EngagementID: otherEngagementID, RunID: "run-1",
-		ServiceName: "sliver", ImageRef: "rt-lab-sliver:local",
+		ServiceName: "sliver", ImageRef: "pwnix-lab-sliver:local",
 		Status: domain.LabServiceStatusRunning, Health: domain.LabServiceHealthHealthy,
 		CleanupState: domain.LabServiceCleanupStateNone,
 	})
@@ -655,7 +655,7 @@ func TestM7LabStopTransitionsEnqueuesAndAudits(t *testing.T) {
 	// fails closed with 503; never audits a successful stop.
 	seedLabService(t, env.Store, domain.LabService{
 		ID: "svc-enqueue-fail", EngagementID: engagementID, RunID: "run-paused",
-		ServiceName: "sliver", ImageRef: "rt-lab-sliver:local",
+		ServiceName: "sliver", ImageRef: "pwnix-lab-sliver:local",
 		Status: domain.LabServiceStatusRunning, Health: domain.LabServiceHealthHealthy,
 		CleanupState: domain.LabServiceCleanupStateNone,
 	})
@@ -712,7 +712,7 @@ func TestM7LabStopFailsClosedWithoutCommander(t *testing.T) {
 	engagementID := env.createEngagement(t, "No commander")
 	seedLabService(t, env.Store, domain.LabService{
 		ID: "svc-1", EngagementID: engagementID, RunID: "run-1",
-		ServiceName: "sliver", ImageRef: "rt-lab-sliver:local",
+		ServiceName: "sliver", ImageRef: "pwnix-lab-sliver:local",
 		Status: domain.LabServiceStatusRunning, Health: domain.LabServiceHealthHealthy,
 		CleanupState: domain.LabServiceCleanupStateNone,
 	})
@@ -733,19 +733,19 @@ func TestM7LabServiceActionsMetadata(t *testing.T) {
 	otherEngagementID := env.createEngagement(t, "Other lab actions")
 	seedLabService(t, env.Store, domain.LabService{
 		ID: "svc-sliver", EngagementID: engagementID, RunID: "run-1",
-		ServiceName: "sliver", ImageRef: "rt-lab-sliver:local",
+		ServiceName: "sliver", ImageRef: "pwnix-lab-sliver:local",
 		Status: domain.LabServiceStatusRunning, Health: domain.LabServiceHealthHealthy,
 		CleanupState: domain.LabServiceCleanupStateNone,
 	})
 	seedLabService(t, env.Store, domain.LabService{
 		ID: "svc-unknown", EngagementID: engagementID, RunID: "run-1",
-		ServiceName: "unknownsvc", ImageRef: "rt-lab-sliver:local",
+		ServiceName: "unknownsvc", ImageRef: "pwnix-lab-sliver:local",
 		Status: domain.LabServiceStatusRunning, Health: domain.LabServiceHealthHealthy,
 		CleanupState: domain.LabServiceCleanupStateNone,
 	})
 	seedLabService(t, env.Store, domain.LabService{
 		ID: "svc-other", EngagementID: otherEngagementID, RunID: "run-2",
-		ServiceName: "sliver", ImageRef: "rt-lab-sliver:local",
+		ServiceName: "sliver", ImageRef: "pwnix-lab-sliver:local",
 		Status: domain.LabServiceStatusRunning, Health: domain.LabServiceHealthHealthy,
 		CleanupState: domain.LabServiceCleanupStateNone,
 	})
@@ -817,7 +817,7 @@ func TestM7LabRequestLogsRedactBodiesAndTokens(t *testing.T) {
 	engagementID := env.createEngagement(t, "Lab logs")
 	seedLabService(t, env.Store, domain.LabService{
 		ID: "svc-log", EngagementID: engagementID, RunID: "run-1",
-		ServiceName: "sliver", ImageRef: "rt-lab-sliver:local",
+		ServiceName: "sliver", ImageRef: "pwnix-lab-sliver:local",
 		Status: domain.LabServiceStatusRunning, Health: domain.LabServiceHealthHealthy,
 		CleanupState: domain.LabServiceCleanupStateNone,
 	})
@@ -862,7 +862,7 @@ func TestM7LabListPaginationCapsAndValidation(t *testing.T) {
 	for i, id := range []string{"svc-page-a", "svc-page-b", "svc-page-c"} {
 		seedLabService(t, env.Store, domain.LabService{
 			ID: id, EngagementID: engagementID, RunID: "run-page",
-			ServiceName: "sliver", ImageRef: "rt-lab-sliver:local",
+			ServiceName: "sliver", ImageRef: "pwnix-lab-sliver:local",
 			Status: domain.LabServiceStatusRunning, Health: domain.LabServiceHealthHealthy,
 			CleanupState: domain.LabServiceCleanupStateNone,
 			CreatedAt:    m7LabTestNow.Add(time.Duration(i) * time.Minute),

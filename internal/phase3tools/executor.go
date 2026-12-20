@@ -680,7 +680,7 @@ func normalizeForwardTarget(target string) (string, error) {
 
 const (
 	// ChiselServerURL is the fixed loopback server address inside the
-	// rt-lab-pivot service container used by the recorded client argv contract.
+	// pwnix-lab-pivot service container used by the recorded client argv contract.
 	ChiselServerURL = "http://127.0.0.1:8080"
 	// DefaultChiselListenPort is used when start_tunnel omits listen_port.
 	DefaultChiselListenPort = 18080

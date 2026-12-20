@@ -196,7 +196,7 @@ test.describe('M6 UI browser smoke', () => {
     description: 'Gateway-mode nmap connect scan',
     pack: 'apt-internal',
     class: 'apt',
-    image: 'rt-tools-apt:local',
+    image: 'pwnix-tools-apt:local',
     risk: 'high',
     network_mode: 'gateway',
     input_schema: {
@@ -266,7 +266,7 @@ test.describe('M6 UI browser smoke', () => {
       '--',
       '172.31.240.10',
     ],
-    image: 'rt-tools-apt:local',
+    image: 'pwnix-tools-apt:local',
     image_id: 'sha256:' + 'a'.repeat(64),
     scope_rule_count: 4,
     network_mode: 'gateway',
@@ -694,7 +694,7 @@ test.describe('M6 UI browser smoke', () => {
     await expect(aside).toContainText('/usr/bin/nmap');
     await expect(aside).toContainText('-sT');
     await expect(aside).toContainText('172.31.240.10');
-    await expect(aside).toContainText('rt-tools-apt:local');
+    await expect(aside).toContainText('pwnix-tools-apt:local');
     await expect(aside).toContainText('sha256:' + 'a'.repeat(64));
     await expect(aside).toContainText('Effective risk');
     await expect(aside).toContainText('Effective approval class');

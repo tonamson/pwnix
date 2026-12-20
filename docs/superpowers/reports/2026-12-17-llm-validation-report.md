@@ -68,7 +68,7 @@ Exploit/verifier workers đã tạo 30 finding case items (gồm cả các findi
 
 ## 3. Scope, approval, rate-limit & secret behavior
 
-- **Scope guard:** mọi request trong findings/observations đều tới `http://172.32.42.10:3000` (scope IP + port 3000); không thấy out-of-scope target/deny nào trong rtw logs. Tools chạy qua sandbox `rt-sandbox-web:local` trong `dind`, egress qua `rtguard`.
+- **Scope guard:** mọi request trong findings/observations đều tới `http://172.32.42.10:3000` (scope IP + port 3000); không thấy out-of-scope target/deny nào trong rtw logs. Tools chạy qua sandbox `pwnix-sandbox-web:local` trong `dind`, egress qua `rtguard`.
 - **Approval flow:** 74 yêu cầu `http_fetch` (risk medium) được tạo và auto-approved bởi vòng poll của `rtval`; mỗi lần duyệt có audit record trong summary (id, run_id, node_id, tool_invocation_id, proposed_action_json, risk, requested/expires/approved_at, reason, status). Không duyệt approval của engagement/run khác. Approval expiry 15 phút được tôn trọng; tất cả approval của run này đều `approved`.
 - **Rate limit:** rule tạm cho `172.32.42.10` (120 rpm, burst 10, max_concurrent 2) tạo trước run, **deleted=true** sau run; không gặp 429 do trần cao so với 74 request rải rác (~15 phút). Setting/rule API hoạt động; rule không để lại rác.
 - **Provider/key:** `rtval` dùng lại provider profile `localhost` trong DB **không cần `PWNIX_LLM_API_KEY`**; log ghi `reusing existing provider profile ... (using the stored encrypted key)`. Không có key thô trong summary/log/events; provider test và trung tâm redaction hoạt động.

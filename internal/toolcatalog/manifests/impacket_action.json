@@ -3,7 +3,7 @@
   "description": "Allowlisted Impacket 0.13.1 actions over fixed argv: secretsdump hash/secret extraction, GetNPUsers AS-REP enumeration, GetUserSPNs Kerberoasting, smbclient share listing, wmiexec single-command execution, and lookupsid SID enumeration. Excludes psexec/smbexec/atexec/dcomexec/ntlmrelayx, arbitrary flags, hive/file reads, and shell execution; extracted hashes are stored in the encrypted vault and every secret is redacted from output and artifacts.",
   "pack": "apt-internal",
   "class": "apt",
-  "image": "rt-tools-apt:local",
+  "image": "pwnix-tools-apt:local",
   "binary": "/usr/local/bin/impacket-secretsdump",
   "argv_prefix": [
     "/usr/local/bin/impacket-secretsdump"
@@ -218,9 +218,9 @@
   "max_output_bytes": 4194304,
   "requires_approval": true,
   "version": "1",
-  "checksum": "sha256:ff45fc037ef63b64daadb5453550ffccaab0b29ff0b5a5d8a0014755f7c0e861",
+  "checksum": "sha256:3704ba8b6c29cf738bd46753b0d552a5ed902e08f5c0afb42a673bdaf2fdf5a0",
   "license": "Apache-2.0 (modified)",
-  "license_note": "Upstream Impacket LICENSE is a slightly modified Apache Software License; internal-only, not redistributed; upstream Impacket LICENSE bundled in rt-tools-apt:local at /usr/share/licenses/rt-tools-apt/impacket-LICENSE.txt.",
+  "license_note": "Upstream Impacket LICENSE is a slightly modified Apache Software License; internal-only, not redistributed; upstream Impacket LICENSE bundled in pwnix-tools-apt:local at /usr/share/licenses/pwnix-tools-apt/impacket-LICENSE.txt.",
   "uses_credentials": true,
   "data_inputs": [
     "users-small"

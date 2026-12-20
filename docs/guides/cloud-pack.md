@@ -26,11 +26,11 @@ pack):
 
 | Manifest | Tool / image | Verified version | License | Status |
 |---|---|---|---|---|
-| `prowler_scan` | Prowler in `rt-cloud-tools:local` | 5.55.0 | Apache-2.0 | Shipped; lazy image |
-| `scoutsuite_scan` | ScoutSuite in separate `rt-cloud-scoutsuite:local` | 5.14.0 | GPL-2.0-only | Shipped; optional separate internal-only image |
-| `pacu_action` | Pacu in `rt-cloud-tools:local` | 1.7.0 | BSD-3-Clause | Shipped; `lab-cloud` only |
-| `stratus_run` | Stratus Red Team in `rt-cloud-tools:local` | 2.39.0 | Apache-2.0 | Shipped; `lab-cloud` only |
-| `cloud_enum_scan` | cloud_enum in `rt-cloud-tools:local` | 0.9 (commit `21af4f9b0899bebb8f0b6dd4c0839eec33d2bb19`) | MIT | Shipped; credential-free OSINT |
+| `prowler_scan` | Prowler in `pwnix-cloud-tools:local` | 5.55.0 | Apache-2.0 | Shipped; lazy image |
+| `scoutsuite_scan` | ScoutSuite in separate `pwnix-cloud-scoutsuite:local` | 5.14.0 | GPL-2.0-only | Shipped; optional separate internal-only image |
+| `pacu_action` | Pacu in `pwnix-cloud-tools:local` | 1.7.0 | BSD-3-Clause | Shipped; `lab-cloud` only |
+| `stratus_run` | Stratus Red Team in `pwnix-cloud-tools:local` | 2.39.0 | Apache-2.0 | Shipped; `lab-cloud` only |
+| `cloud_enum_scan` | cloud_enum in `pwnix-cloud-tools:local` | 0.9 (commit `21af4f9b0899bebb8f0b6dd4c0839eec33d2bb19`) | MIT | Shipped; credential-free OSINT |
 
 **Skip policy (exact):** keep a manifest/image only when the pinned Dockerfile
 build and tool help/version smoke are verified in dind; otherwise remove the
@@ -39,27 +39,27 @@ reason, and fail closed. For the Cloud pack the machine-readable skip list
 `sandbox.CloudToolCapabilitySkips()` is empty because every planned tool was
 pinned and built. Unknown/unregistered image refs still fail closed with "no
 lazy builder registered"; no tool ever falls back to a host binary.
-`rt-cloud-scoutsuite:local` is a separate image because ScoutSuite is
-GPL-2.0-only; it is never mixed into `rt-cloud-tools:local` (tests assert no
+`pwnix-cloud-scoutsuite:local` is a separate image because ScoutSuite is
+GPL-2.0-only; it is never mixed into `pwnix-cloud-tools:local` (tests assert no
 ScoutSuite venv/wrapper/license in the permissive image).
 
 Verified image state:
 
-- `rt-cloud-tools:local` contains Prowler 5.55.0, Pacu 1.7.0, Stratus Red Team
+- `pwnix-cloud-tools:local` contains Prowler 5.55.0, Pacu 1.7.0, Stratus Red Team
   2.39.0 and cloud_enum 0.9; image labels record
   `prowler=5.55.0,pacu=1.7.0,stratus-red-team=2.39.0,cloud_enum=0.9` and
   licenses `Apache-2.0,BSD-3-Clause,MIT`. Local dind image observed at M7
   Task 12: `sha256:31db63b8d99d3b844c01f8e7d631cbc52469fda58dfd8f904bdde9cb31bc929e`
   (`2,643,788,551` bytes; built in Task 5, linux/arm64). Upstream
   license/notice files are bundled under
-  `/usr/share/licenses/rt-cloud-tools/`; no ScoutSuite and no credentials are
+  `/usr/share/licenses/pwnix-cloud-tools/`; no ScoutSuite and no credentials are
   baked in.
-- `rt-cloud-scoutsuite:local` contains ScoutSuite 5.14.0; label licenses
+- `pwnix-cloud-scoutsuite:local` contains ScoutSuite 5.14.0; label licenses
   `GPL-2.0-only`; local dind image observed at M7 Task 12:
   `sha256:ae0a4d851c92cd690a40ceabdc996df770a92d5265fc8dbc86677d3bfbbbd14c`
   (`1,893,277,361` bytes; built in Task 5, linux/arm64).
 - **Truthful verification limitation:** Task 4 later updated the repo wrappers
-  (`docker/cloud-tools/rt-*`, `docker/cloud-scoutsuite/rt-cloud-scoutsuite`)
+  (`docker/cloud-tools/rt-*`, `docker/cloud-scoutsuite/pwnix-cloud-scoutsuite`)
   to require/translate the fixed cloud context flags and to read the
   post-start `/run/rt-cloud/proxy-url` file. The images currently present in
   the shared dind were built at 2026-12-18T12:40Z / 12:50Z (before that wrapper
@@ -234,11 +234,11 @@ prefix `--provider <p> --account-id <provider-account-id> --account-ref
 
 | Manifest | Class / risk / approval | Network & lab | Roles | Image / timeout / max output | Exact input surface | License |
 |---|---|---|---|---|---|---|
-| `prowler_scan` | `cloud` / `medium` / `cloud_read` | `cloud`; no lab-cloud | recon, analyst, exploit, verifier | `rt-cloud-tools:local`; 1800s; 1 MiB | required `cloud_account_id`, `credential_ref`; optional `services[]` (max 30, curated 30-service enum), `checks[]` (max 50, `^[a-z0-9_-]{1,64}$`, no leading hyphen), `severity` enum (`critical/high/medium/low/informational`), `region` (strict AWS/Azure region pattern), `timeout_s` 1..1800 | Apache-2.0 |
-| `scoutsuite_scan` | `cloud` / `medium` / `cloud_read` | `cloud`; no lab-cloud | recon, analyst, exploit, verifier | separate `rt-cloud-scoutsuite:local`; 1800s; 1 MiB | required `cloud_account_id`, `credential_ref`; optional `region` (strict pattern), `timeout_s` 1..1800; writes reports under `/work/out` (collected-file parser) | GPL-2.0-only |
-| `pacu_action` | `cloud` / `medium` default (`high` for mutating) / `cloud_read` default (`cloud_write` for mutating) | `cloud_lab`; `lab-cloud`; `lab_only:true` | exploit | `rt-cloud-tools:local`; 900s; 512 KiB | required `cloud_account_id`, `credential_ref`, `action`; optional `region`, `timeout_s` 1..900; action enum below; fixed argv `--module <module> --session rt-cloud` after context flags | BSD-3-Clause |
-| `stratus_run` | `cloud` / `high` / `cloud_write` | `cloud_lab`; `lab-cloud`; `lab_only:true` | exploit | `rt-cloud-tools:local`; 900s; 512 KiB | required `cloud_account_id`, `credential_ref`, `technique_id`; optional `region`, `timeout_s` 1..900; fixed `--technique <id> --detonate --cleanup`; provider of technique must match account provider | Apache-2.0 |
-| `cloud_enum_scan` | `cloud_osint` / `medium` / `cloud_read` | `research`; CloudOSINT guard principal; credential-free | recon, analyst | `rt-cloud-tools:local`; 300s; 512 KiB | required `keyword` matching `^[a-z0-9][a-z0-9-]{1,62}$`; optional `timeout_s` 1..300; no credential/account/region fields | MIT |
+| `prowler_scan` | `cloud` / `medium` / `cloud_read` | `cloud`; no lab-cloud | recon, analyst, exploit, verifier | `pwnix-cloud-tools:local`; 1800s; 1 MiB | required `cloud_account_id`, `credential_ref`; optional `services[]` (max 30, curated 30-service enum), `checks[]` (max 50, `^[a-z0-9_-]{1,64}$`, no leading hyphen), `severity` enum (`critical/high/medium/low/informational`), `region` (strict AWS/Azure region pattern), `timeout_s` 1..1800 | Apache-2.0 |
+| `scoutsuite_scan` | `cloud` / `medium` / `cloud_read` | `cloud`; no lab-cloud | recon, analyst, exploit, verifier | separate `pwnix-cloud-scoutsuite:local`; 1800s; 1 MiB | required `cloud_account_id`, `credential_ref`; optional `region` (strict pattern), `timeout_s` 1..1800; writes reports under `/work/out` (collected-file parser) | GPL-2.0-only |
+| `pacu_action` | `cloud` / `medium` default (`high` for mutating) / `cloud_read` default (`cloud_write` for mutating) | `cloud_lab`; `lab-cloud`; `lab_only:true` | exploit | `pwnix-cloud-tools:local`; 900s; 512 KiB | required `cloud_account_id`, `credential_ref`, `action`; optional `region`, `timeout_s` 1..900; action enum below; fixed argv `--module <module> --session rt-cloud` after context flags | BSD-3-Clause |
+| `stratus_run` | `cloud` / `high` / `cloud_write` | `cloud_lab`; `lab-cloud`; `lab_only:true` | exploit | `pwnix-cloud-tools:local`; 900s; 512 KiB | required `cloud_account_id`, `credential_ref`, `technique_id`; optional `region`, `timeout_s` 1..900; fixed `--technique <id> --detonate --cleanup`; provider of technique must match account provider | Apache-2.0 |
+| `cloud_enum_scan` | `cloud_osint` / `medium` / `cloud_read` | `research`; CloudOSINT guard principal; credential-free | recon, analyst | `pwnix-cloud-tools:local`; 300s; 512 KiB | required `keyword` matching `^[a-z0-9][a-z0-9-]{1,62}$`; optional `timeout_s` 1..300; no credential/account/region fields | MIT |
 
 Pacu action allowlist (11 actions):
 
@@ -273,8 +273,8 @@ Endpoints, credential injection and redaction:
 - All cloud tool manifests use `sandbox_limits` defaults `512 MiB` memory,
   `0.5` CPU, `256` pids (schema bounds `32..2048`; executor default `256`,
   clamp above `1024` to `1024`; memory `64MiB..4GiB`, CPU `0.05..2.0`).
-- Prowler/ScoutSuite/Pacu/Stratus run in `rt-cloud-tools:local` or the separate
-  `rt-cloud-scoutsuite:local`, entrypoint `/usr/local/bin/rt-cloud-wait`, fixed
+- Prowler/ScoutSuite/Pacu/Stratus run in `pwnix-cloud-tools:local` or the separate
+  `pwnix-cloud-scoutsuite:local`, entrypoint `/usr/local/bin/rt-cloud-wait`, fixed
   wrapper argv, uid/gid `65532:65532`, read-only rootfs, `cap-drop ALL`,
   `no-new-privileges`, tmpfs `/run/rt-cloud`
   (`rw,noexec,nosuid,size=1m,mode=0700,uid=65532`) and `/tmp`
@@ -415,21 +415,21 @@ Base image for both cloud images:
 | Tool (manifest) | Upstream | Version / pin | License | Verified upstream license / source checksums | Verified status |
 |---|---|---|---|---|---|
 | Prowler (`prowler_scan`) | `prowler-cloud/prowler` | `5.55.0`; uv `0.13.7` musl aarch64 `2d3ec076a0c4c0e8250bb6418c44080828b544f1a3be0b6e46adf9fb6923de45`, x86_64 `287491da03f2a785c70fa75b13e1f849918c2f2b5415fe84876b8214eeb792f9` | Apache-2.0 | source tarball SHA-256 `c9a6a21e46b395b60e3b605ffd9b18bf211ad214ee01510a70a78ce941330645`; LICENSE SHA-256 `a0666bd9911fb4b653372b3721c500fdbd097ed1ca83466adb07e7ae7afb82e0`; deps locked by upstream `uv.lock` via `uv sync --locked` | Built/verified in dind arm64 Task 5 (`rt-prowler --version` → `Prowler 5.55.0`); wrapper post-update live rebuild skipped |
-| ScoutSuite (`scoutsuite_scan`) | `nccgroup/ScoutSuite` | `5.14.0`; 133 hash-pinned deps; separate image `rt-cloud-scoutsuite:local` | GPL-2.0-only | wheel SHA-256 `450f06f55dccadcc447f2c926e5452f97af0f7ebd0a0961545ae40bf35a30e8a`; LICENSE SHA-256 `ead06c5e9b243275923928f60659a759507ab7ce56abebdefbcf6fcd22dba96c`; internal-only, not redistributed | Built/verified in dind arm64 Task 5 (`rt-cloud-scoutsuite --help`); wrapper post-update live rebuild skipped |
+| ScoutSuite (`scoutsuite_scan`) | `nccgroup/ScoutSuite` | `5.14.0`; 133 hash-pinned deps; separate image `pwnix-cloud-scoutsuite:local` | GPL-2.0-only | wheel SHA-256 `450f06f55dccadcc447f2c926e5452f97af0f7ebd0a0961545ae40bf35a30e8a`; LICENSE SHA-256 `ead06c5e9b243275923928f60659a759507ab7ce56abebdefbcf6fcd22dba96c`; internal-only, not redistributed | Built/verified in dind arm64 Task 5 (`pwnix-cloud-scoutsuite --help`); wrapper post-update live rebuild skipped |
 | Pacu (`pacu_action`) | `RhinoSecurityLabs/pacu` | `1.7.0` (tag `v1.7.0`, commit `65164930718c8c2fe7461dcaaf8de7f8d209178b`); 48 hash-pinned deps | BSD-3-Clause | wheel SHA-256 `9dd3ca62b93210137db9b26329194ee8e3abe577caa2a1717536d5eb3772a054`; LICENSE SHA-256 `00af8974d58dfdca2b81fbcd0f70f20ba1eeacd4682387010590aa0b435888a3` | Built/verified in dind arm64 Task 5 (`rt-pacu --version` → `Pacu 1.7.0`); wrapper post-update live rebuild skipped |
 | Stratus Red Team (`stratus_run`) | `DataDog/stratus-red-team` | `2.39.0`; linux arm64 binary SHA-256 `44ecf2c4e406c7dbe0e760de1731807cc71acc12a26bfa670bf2596a884faac5`, x86_64 `c353f5d5618a9e833945e1ad6b6bb30f499776c3d5264db2bb9867bc18fabb51` | Apache-2.0 | LICENSE SHA-256 `c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4`; NOTICE SHA-256 `455ab77504bd1c56f58821302e27456f78b039d0e0d3d4562312bca3889351df` | Built/verified in dind arm64 Task 5 (`stratus version` exit 0, `--help` passed; upstream v2.39.0 prints an empty version string due GoReleaser `main.BuildVersion`/`cmd.BuildVersion` mismatch — version proven by pinned tarball SHA-256 and image label); wrapper post-update live rebuild skipped |
 | cloud_enum (`cloud_enum_scan`) | `initstring/cloud_enum` | `0.9` commit `21af4f9b0899bebb8f0b6dd4c0839eec33d2bb19`; 7 hash-pinned deps | MIT | source tarball SHA-256 `24b6706145b306a55cc6a3112bf784ee7034605e66e6078e45a0ee514d03cb77`; LICENSE SHA-256 `ce07201090d440496a837a6e5a22a1eb59a83ec7463be8f87a7c19273e395d15` | Built/verified in dind arm64 Task 5 (`rt-cloud-enum --help`); wrapper post-update live rebuild skipped |
 
-**Skipped tools:** none. All four tools in `rt-cloud-tools:local` and the
+**Skipped tools:** none. All four tools in `pwnix-cloud-tools:local` and the
 optional separate ScoutSuite image were pinned, built and smoke-verified in
 dind on linux/arm64. x86_64 pins/checksums are present for uv, Stratus and the
 hash-locked Python requirement lists, but no x86_64 image build was run in
 this environment. Unknown image refs fail closed.
 
 GPL/internal-only notes: ScoutSuite is **GPL-2.0-only** and lives only in the
-separate optional `rt-cloud-scoutsuite:local` image, marked internal-only/not
-redistributed; never merge it into `rt-cloud-tools:local`. The permissive
-image (`rt-cloud-tools:local`) is also labeled internal-only in build notes.
+separate optional `pwnix-cloud-scoutsuite:local` image, marked internal-only/not
+redistributed; never merge it into `pwnix-cloud-tools:local`. The permissive
+image (`pwnix-cloud-tools:local`) is also labeled internal-only in build notes.
 Stratus Red Team is Apache-2.0 with its upstream NOTICE bundled.
 
 ## Tests and no-live-cloud rule
@@ -472,7 +472,7 @@ Stratus Red Team is Apache-2.0 with its upstream NOTICE bundled.
 |---|---|---|
 | `cloud credential unavailable` / `cloud_credential_denied` / 404 on credential | Credential revoked, wrong engagement, disabled account, provider/type mismatch, empty secret, or missing `credential_ref` (stored credentials have no expiry; only the resolved lease has a TTL). Responses never reveal which secret detail is wrong. | Check masked credential list `status`/`credential_type`/`cloud_account_id`, account `enabled` and `provider`, engagement `cloud_enabled`, and re-create/revoke credentials as needed. Inspect audit events `cloud_credential_denied` (reason codes only). |
 | `cloud endpoint denied` / `cloud_endpoint_denied` | Endpoint host not in provider allowlist, explicit empty provider allowlist, invalid scheme/path/userinfo, non-public/HTTP endpoint without all lab-cloud opt-ins, or numeric host alias (`127.1`, `0x7f.1`, `0177.0.0.1`). | Add exact host/wildcard to `endpoint_allowlist`; use HTTPS public endpoint unless intentionally in isolated lab-cloud with `PWNIX_ALLOW_INSECURE_LAB_ENDPOINTS=1` + global flags + explicit allowlist + engagement `lab-cloud`. Remember saved empty list denies all; omit provider key to use defaults. |
-| `cloud_image_unavailable` / `ensure cloud tool image` / `no lazy builder registered` | Image absent and not registered, dind unavailable, or image skipped/unknown. | Use only `rt-cloud-tools:local` / `rt-cloud-scoutsuite:local`; ensure dind is reachable from rtw; run guarded live build/smoke to rebuild. For the post-Task-4 wrapper mismatch, rebuild both cloud images before live execution. |
+| `cloud_image_unavailable` / `ensure cloud tool image` / `no lazy builder registered` | Image absent and not registered, dind unavailable, or image skipped/unknown. | Use only `pwnix-cloud-tools:local` / `pwnix-cloud-scoutsuite:local`; ensure dind is reachable from rtw; run guarded live build/smoke to rebuild. For the post-Task-4 wrapper mismatch, rebuild both cloud images before live execution. |
 | `lab_cloud_profile_required` / `lab_cloud_disabled` / `lab_profile_not_enabled_globally` | Pacu/Stratus called without full double opt-in; HTTP endpoint missing deployment flag; global lab settings missing `lab-cloud`. | Set global `lab_settings.allowed_lab_profiles` to include `lab-cloud` via Settings → Lab (confirm), set `cloud_settings.lab_cloud_enabled=true`, engagement policy `cloud_enabled=true` and `lab_profiles` includes `lab-cloud`; for app-access set the full opt-in set at Settings → Cloud. |
 | `rate_limit` validation error, 429 from guard, or approval invalid after editing settings | `cloud_rate_limit_json` bounds: rpm 1..600, burst 1..100, max_concurrent 1..16; changing effective rate policy is bound into the approval hash so existing pending approvals become invalid. | Save valid values, restart/retry invocation to get a fresh approval preview; rate policy is also enforced per engagement/principal by rtguard (`cloud_` vs `cloud_osint_` buckets are isolated). |
 | `cloud_scope_denied` / endpoint `http://` rejected | Request used an unallowlisted/private/metadata endpoint, wrong provider/account/region, or engagement policy lacks `cloud_enabled`/tool allowlist. | Check `allowed_packs_tools`, engagement cloud opt-in, account region list, explicit endpoint allowlist, and events (`reason` field). Tool args cannot override account/provider/endpoint. |
@@ -534,7 +534,7 @@ printed explicit skips (exact text in the
 
 ```
 reason: PWNIX_M7_LAB_SMOKE not set; real dind cloud secret injection smoke skipped
-reason: PWNIX_TOOLS_BUILD_LIVE not set; live dind build of rt-cloud-tools:local and rt-cloud-scoutsuite:local skipped
+reason: PWNIX_TOOLS_BUILD_LIVE not set; live dind build of pwnix-cloud-tools:local and pwnix-cloud-scoutsuite:local skipped
 reason: PWNIX_M7_LAB_SMOKE not set; live lab-cloud dind smoke skipped
 ```
 

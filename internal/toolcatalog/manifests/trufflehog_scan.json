@@ -3,7 +3,7 @@
   "description": "Run pinned trufflehog 3.100.2 offline against a bounded source archive extracted read-only to /work/input. Fixed flags only with verification and update checks disabled; emits JSONL findings on stdout.",
   "pack": "web-phase2",
   "class": "passive",
-  "image": "rt-tools-web2:local",
+  "image": "pwnix-tools-web2:local",
   "binary": "/usr/local/bin/trufflehog",
   "argv_prefix": [
     "/usr/local/bin/trufflehog",
@@ -35,9 +35,9 @@
   "max_output_bytes": 262144,
   "requires_approval": true,
   "version": "1",
-  "checksum": "sha256:48815ea47e1ed02af6fac27dbf840506f87b197da2294944d14ab034940eeced",
+  "checksum": "sha256:5b29b3ea4b269d0248a2133151fd3f4745dfeb65f18c117c77b24a7b0f0d5856",
   "license": "AGPL-3.0",
-  "license_note": "trufflehog 3.100.2 (trufflesecurity/trufflehog) AGPL-3.0; internal-only, not redistributed by default; pinned release binary verified by SHA-256 and built into internal image rt-tools-web2:local",
+  "license_note": "trufflehog 3.100.2 (trufflesecurity/trufflehog) AGPL-3.0; internal-only, not redistributed by default; pinned release binary verified by SHA-256 and built into internal image pwnix-tools-web2:local",
   "approval_class": "scan",
   "action_classes": {
     "_default": "scan"

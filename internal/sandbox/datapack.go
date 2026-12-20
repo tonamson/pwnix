@@ -18,7 +18,7 @@ import (
 const (
 	// DataPackImageRef is the lazy pinned curated-data image read by the
 	// sandbox manager to stage allowlisted datasets.
-	DataPackImageRef = "rt-data:local"
+	DataPackImageRef = "pwnix-data:local"
 
 	// dataPackBaseImageRef must stay in sync with the FROM lines in
 	// docker/data-pack.Dockerfile (verified by tests).
@@ -30,18 +30,18 @@ const (
 	dataPackHelperPidsLimit   = int64(64)
 	// maxDataPackCacheBytes bounds the in-memory dataset cache (32 MiB).
 	maxDataPackCacheBytes = int64(32 << 20)
-	dataPackFilesRoot     = "/opt/rt-data/files/"
+	dataPackFilesRoot     = "/opt/pwnix-data/files/"
 )
 
 // dataPackDockerfile is the embedded build-context Dockerfile for
-// rt-data:local. It must stay byte-equal to docker/data-pack.Dockerfile
+// pwnix-data:local. It must stay byte-equal to docker/data-pack.Dockerfile
 // (verified by tests).
 const dataPackDockerfile = `# Pinned curated data image built lazily inside dind by the sandbox manager.
 # The base image is pinned by digest and both upstream sources are pinned to
 # exact commits whose downloaded tarballs are SHA-256 verified at build time.
 #
 # Sources and licenses (both MIT, upstream LICENSE files copied into the
-# image at /opt/rt-data/licenses):
+# image at /opt/pwnix-data/licenses):
 #   - SecLists (https://github.com/danielmiessler/SecLists)
 #     commit 5f007371eecc99c4a2c335b806f78cf5fc03cf57
 #     curated bounded subsets:
@@ -59,11 +59,11 @@ const dataPackDockerfile = `# Pinned curated data image built lazily inside dind
 #     source_commit/license + bounded headings/snippets).
 #
 # Total dataset files are <=25 MiB, all exported paths are under
-# /opt/rt-data/files/<dataset path> and readable by non-root uid 65532 on a
+# /opt/pwnix-data/files/<dataset path> and readable by non-root uid 65532 on a
 # read-only rootfs. The final stage adds no extra network tooling or scripts
 # beyond the digest-pinned Alpine base (whose BusyBox includes wget/nc/sh);
 # the sandbox data helper runs with network none, fixed argv
-# ["/bin/cat", "/opt/rt-data/files/<path>"] and container hardening.
+# ["/bin/cat", "/opt/pwnix-data/files/<path>"] and container hardening.
 FROM alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f AS builder
 
 ENV PYTHONDONTWRITEBYTECODE=1
@@ -129,27 +129,27 @@ RUN set -eux; \
 
 FROM alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f
 
-LABEL org.opencontainers.image.title="rt-data" \
+LABEL org.opencontainers.image.title="pwnix-data" \
       org.opencontainers.image.description="Pinned bounded curated data (SecLists wordlists + PayloadsAllTheThings subset/index)" \
       org.opencontainers.image.version="seclists=5f007371eecc99c4a2c335b806f78cf5fc03cf57,payloads=40ec65b3d4b2d48f7879791ef5066b4e481f42cb" \
       org.opencontainers.image.licenses="MIT" \
       org.opencontainers.image.source="https://github.com/danielmiessler/SecLists,https://github.com/swisskyrepo/PayloadsAllTheThings" \
-      rt.rt-data.seclists.commit="5f007371eecc99c4a2c335b806f78cf5fc03cf57" \
-      rt.rt-data.seclists.license="MIT" \
-      rt.rt-data.payloads.commit="40ec65b3d4b2d48f7879791ef5066b4e481f42cb" \
-      rt.rt-data.payloads.license="MIT"
+      rt.pwnix-data.seclists.commit="5f007371eecc99c4a2c335b806f78cf5fc03cf57" \
+      rt.pwnix-data.seclists.license="MIT" \
+      rt.pwnix-data.payloads.commit="40ec65b3d4b2d48f7879791ef5066b4e481f42cb" \
+      rt.pwnix-data.payloads.license="MIT"
 
 RUN addgroup -g 65532 rt && adduser -D -u 65532 -G rt -H -h /tmp -s /sbin/nologin rt
 
-COPY --from=builder /tmp/out /opt/rt-data
+COPY --from=builder /tmp/out /opt/pwnix-data
 
 RUN set -eu; \
-    chmod 0555 /opt/rt-data; \
-    test -s /opt/rt-data/manifest.json; \
-    test -s /opt/rt-data/files/payloads/payloads-index.json; \
-    test -s /opt/rt-data/files/seclists/dir-small.txt; \
-    test -z "$(find /opt/rt-data -type f ! -perm 0444 -print -quit)"; \
-    test -z "$(find /opt/rt-data -type d ! -perm 0555 -print -quit)"
+    chmod 0555 /opt/pwnix-data; \
+    test -s /opt/pwnix-data/manifest.json; \
+    test -s /opt/pwnix-data/files/payloads/payloads-index.json; \
+    test -s /opt/pwnix-data/files/seclists/dir-small.txt; \
+    test -z "$(find /opt/pwnix-data -type f ! -perm 0444 -print -quit)"; \
+    test -z "$(find /opt/pwnix-data -type d ! -perm 0555 -print -quit)"
 
 WORKDIR /
 USER 65532:65532
@@ -159,13 +159,13 @@ USER 65532:65532
 // copied into the build context as payloads-index.py. It must stay byte-equal
 // to docker/payloads-index.py (verified by tests).
 const dataPackIndexScript = `#!/usr/bin/env python3
-"""Validate and index the pinned PayloadsAllTheThings subset for rt-data:local.
+"""Validate and index the pinned PayloadsAllTheThings subset for pwnix-data:local.
 
 This script is copied into the build context by datapack.go and run inside the
 Docker build. It verifies every allowlisted source file against its pinned
 SHA-256, copies it into the image tree, extracts bounded headings/snippets,
 writes payloads-index.json and payloads.sha256, and writes
-/opt/rt-data/manifest.json after the wordlists have been staged.
+/opt/pwnix-data/manifest.json after the wordlists have been staged.
 
 Standard library only. Deterministic output (sorted keys, compact JSON,
 fixed entry order).
@@ -191,7 +191,7 @@ MAX_HEADINGS = 16
 MAX_HEADING_CHARS = 120
 
 # (category, source path relative to PayloadsAllTheThings root, destination path
-# relative to /opt/rt-data/files/payloads, expected sha256 of the source file).
+# relative to /opt/pwnix-data/files/payloads, expected sha256 of the source file).
 ALLOWLIST = [
     ("xss", "XSS Injection/README.md", "xss/README.md", "c91931c0c75171cbad660b9eaf0483fe56013e9e98e9d229e25e9c25e9a49cdb"),
     ("xss", "XSS Injection/1 - XSS Filter Bypass.md", "xss/01-filter-bypass.md", "f8e40d7dbdff25eae40ab8fb8c2e9833c9c6a86d1e81c48536ac03b2254c7fb2"),
@@ -421,7 +421,7 @@ def main():
     parser.add_argument("--out", required=True)
     parser.add_argument("--commit", required=True)
     parser.add_argument("--expected-index-sha", required=True)
-    parser.add_argument("--root", required=True, help="rt-data root containing files/ for manifest.json")
+    parser.add_argument("--root", required=True, help="pwnix-data root containing files/ for manifest.json")
     args = parser.parse_args()
 
     if args.commit != PAYLOADS_COMMIT:
@@ -477,7 +477,7 @@ def main():
     write_file(os.path.join(args.out, "payloads-index.json"), index_bytes)
     checksum_lines.append("%s  payloads/payloads-index.json\n" % index_sha)
     checksum_path = os.path.join(args.out, "..", "..", "payloads.sha256")
-    # checksum file lives outside the files tree at /opt/rt-data/payloads.sha256
+    # checksum file lives outside the files tree at /opt/pwnix-data/payloads.sha256
     checksum_path = os.path.normpath(checksum_path)
     os.makedirs(os.path.dirname(checksum_path), mode=0o755, exist_ok=True)
     with open(checksum_path, "w", encoding="utf-8") as handle:
@@ -532,7 +532,7 @@ func init() {
 	}
 }
 
-// EnsureDataPackImage lazily builds/ensures rt-data:local via the generic tool
+// EnsureDataPackImage lazily builds/ensures pwnix-data:local via the generic tool
 // image registry.
 func (m *Manager) EnsureDataPackImage(ctx context.Context) error {
 	return m.EnsureToolImage(ctx, DataPackImageRef)
@@ -588,8 +588,8 @@ func (m *Manager) cacheDataFile(id string, data []byte) {
 	m.dataCacheBytes += int64(len(data))
 }
 
-// ReadDataFile lazily ensures rt-data:local, runs a temporary hardened helper
-// container with fixed argv ["/bin/cat", "/opt/rt-data/files/<catalog path>"]
+// ReadDataFile lazily ensures pwnix-data:local, runs a temporary hardened helper
+// container with fixed argv ["/bin/cat", "/opt/pwnix-data/files/<catalog path>"]
 // (network none, non-root 65532, cap-drop ALL, read-only rootfs, pids/memory
 // limits), enforces the catalog MaxBytes bound, always removes the helper
 // container, and serves repeated reads from a bounded (<=32 MiB) in-memory

@@ -445,10 +445,10 @@ func TestStartServiceDefaultDenyAndGates(t *testing.T) {
 	assertDeniedNoResources(err, "runner down")
 	fr.available = true
 	fr.availReason = ""
-	fr.imageStatus["rt-lab-sliver:local"] = labrunner.ImageStatus{Available: false, Reason: "image missing"}
+	fr.imageStatus["pwnix-lab-sliver:local"] = labrunner.ImageStatus{Available: false, Reason: "image missing"}
 	_, err = m.StartService(ctx, input)
 	assertDeniedNoResources(err, "image missing")
-	delete(fr.imageStatus, "rt-lab-sliver:local")
+	delete(fr.imageStatus, "pwnix-lab-sliver:local")
 
 	// Privileged network service always fails closed and never creates anything.
 	beforeCalls := len(fr.calls)
@@ -520,7 +520,7 @@ func TestStartServiceLifecycleHardenedAndStop(t *testing.T) {
 	require.Equal(t, domain.LabServiceHealthHealthy, row.Health)
 	require.Equal(t, domain.LabServiceCleanupStateNone, row.CleanupState)
 	require.Equal(t, domain.LabProfileIsolated, row.LabProfile)
-	require.Equal(t, "rt-lab-sliver:local", row.ImageRef)
+	require.Equal(t, "pwnix-lab-sliver:local", row.ImageRef)
 	require.Equal(t, "appr-1", row.ApprovalID)
 	require.Equal(t, clk.t.Add(30*time.Minute), row.ExpiresAt)
 	require.NotEmpty(t, row.ContainerID)
@@ -549,7 +549,7 @@ func TestStartServiceLifecycleHardenedAndStop(t *testing.T) {
 	ctr := fr.containers[row.ContainerID]
 	require.NotNil(t, ctr)
 	spec := ctr.Spec
-	require.Equal(t, "rt-lab-sliver:local", spec.Image)
+	require.Equal(t, "pwnix-lab-sliver:local", spec.Image)
 	require.Equal(t, "eng-1", spec.EngagementID)
 	require.Equal(t, "run-1", spec.RunID)
 	require.Equal(t, "node-1", spec.NodeID)
@@ -589,7 +589,7 @@ func TestStartServiceLifecycleHardenedAndStop(t *testing.T) {
 	av, err := st.GetLabAvailability(ctx, domain.LabAvailabilityKindRunner, "fake-runner")
 	require.NoError(t, err)
 	require.True(t, av.Available)
-	imgAv, err := st.GetLabAvailability(ctx, domain.LabAvailabilityKindImage, "rt-lab-sliver:local")
+	imgAv, err := st.GetLabAvailability(ctx, domain.LabAvailabilityKindImage, "pwnix-lab-sliver:local")
 	require.NoError(t, err)
 	require.True(t, imgAv.Available)
 
@@ -1017,25 +1017,25 @@ func TestUpdateAvailabilityPersisted(t *testing.T) {
 	// Unavailable runner/image status with clear reasons is persisted; no fake success.
 	fr.available = false
 	fr.availReason = "dind unreachable"
-	fr.imageStatus["rt-lab-sliver:local"] = labrunner.ImageStatus{Available: false, Reason: "image pull denied"}
+	fr.imageStatus["pwnix-lab-sliver:local"] = labrunner.ImageStatus{Available: false, Reason: "image pull denied"}
 	require.NoError(t, m.UpdateAvailability(ctx))
 	runnerAv, err = st.GetLabAvailability(ctx, domain.LabAvailabilityKindRunner, "fake-runner")
 	require.NoError(t, err)
 	require.False(t, runnerAv.Available)
 	require.Contains(t, runnerAv.Reason, "dind unreachable")
-	imgAv, err := st.GetLabAvailability(ctx, domain.LabAvailabilityKindImage, "rt-lab-sliver:local")
+	imgAv, err := st.GetLabAvailability(ctx, domain.LabAvailabilityKindImage, "pwnix-lab-sliver:local")
 	require.NoError(t, err)
 	require.False(t, imgAv.Available)
 	require.Contains(t, imgAv.Reason, "image pull denied")
-	otherImg, err := st.GetLabAvailability(ctx, domain.LabAvailabilityKindImage, "rt-lab-pivot:local")
+	otherImg, err := st.GetLabAvailability(ctx, domain.LabAvailabilityKindImage, "pwnix-lab-pivot:local")
 	require.NoError(t, err)
 	require.True(t, otherImg.Available)
 
 	// EnsureImage error persists unavailable reason.
 	fr.imageStatus = map[string]labrunner.ImageStatus{}
-	fr.ensureErr["rt-lab-caldera:local"] = errors.New("ensure failed")
+	fr.ensureErr["pwnix-lab-caldera:local"] = errors.New("ensure failed")
 	require.NoError(t, m.UpdateAvailability(ctx))
-	imgAv, err = st.GetLabAvailability(ctx, domain.LabAvailabilityKindImage, "rt-lab-caldera:local")
+	imgAv, err = st.GetLabAvailability(ctx, domain.LabAvailabilityKindImage, "pwnix-lab-caldera:local")
 	require.NoError(t, err)
 	require.False(t, imgAv.Available)
 	require.Contains(t, imgAv.Reason, "ensure failed")
@@ -1085,7 +1085,7 @@ func TestStartServiceHealthPolling(t *testing.T) {
 
 	// A healthcheck stuck in "starting" times out within the bound.
 	cid, err := fr.CreateContainer(ctx, labrunner.ContainerSpec{
-		EngagementID: "eng-1", ServiceName: "sliver", Image: "rt-lab-sliver:local",
+		EngagementID: "eng-1", ServiceName: "sliver", Image: "pwnix-lab-sliver:local",
 		Networks:       []labrunner.NetworkAttachment{{Name: "rt-lab-eng-1-sliver-net", Profile: labrunner.NetworkProfileIsolated, Internal: true}},
 		ReadOnlyRootfs: true,
 	})

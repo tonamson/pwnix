@@ -26,7 +26,7 @@ func cloudTestSpec() CloudToolRunSpec {
 		RunID:            "run-1",
 		ToolInvocationID: "inv-1",
 		ContainerName:    "rt-cloud-test",
-		Image:            "rt-cloud-tools:local",
+		Image:            "pwnix-cloud-tools:local",
 		CloudNetwork:     "rt-cloud-eng-1",
 		ProxyHosts:       []string{"sts.amazonaws.com", "*.s3.amazonaws.com"},
 		Cmd: []string{
@@ -121,7 +121,7 @@ func TestCloudRunToolPostsStartSecretsExactHeadersAndHardening(t *testing.T) {
 	createReqs := fe.requestsFor("container-create")
 	require.Len(t, createReqs, 1)
 	body := decodeBodyMap(t, createReqs[0].Body)
-	require.Equal(t, "rt-cloud-tools:local", body["Image"])
+	require.Equal(t, "pwnix-cloud-tools:local", body["Image"])
 	require.Equal(t, []any{"/usr/local/bin/rt-cloud-wait"}, body["Entrypoint"])
 	require.Equal(t, []any{
 		"/usr/local/bin/rt-prowler",
@@ -743,7 +743,7 @@ func TestCloudWrappersTranslateContextAndKeepSecretsOutOfArgv(t *testing.T) {
 
 	t.Run("scoutsuite", func(t *testing.T) {
 		args := append(cloudContextArgs(), "--output-dir", "/work/out")
-		out, stderr, code := runCloudWrapper(t, "docker/cloud-scoutsuite/rt-cloud-scoutsuite", "/opt/rt-cloud/venv-scoutsuite/bin/scout", args, cloudDir)
+		out, stderr, code := runCloudWrapper(t, "docker/cloud-scoutsuite/pwnix-cloud-scoutsuite", "/opt/rt-cloud/venv-scoutsuite/bin/scout", args, cloudDir)
 		require.Equal(t, 0, code, stderr)
 		lines := strings.Split(strings.TrimSpace(out), "\n")
 		require.Equal(t, []string{
@@ -797,7 +797,7 @@ func TestCloudWrappersTranslateContextAndKeepSecretsOutOfArgv(t *testing.T) {
 			"docker/cloud-tools/rt-stratus",
 			"docker/cloud-tools/rt-cloud-enum",
 			"docker/cloud-tools/rt-cloud-wait",
-			"docker/cloud-scoutsuite/rt-cloud-scoutsuite",
+			"docker/cloud-scoutsuite/pwnix-cloud-scoutsuite",
 		} {
 			cmd := exec.Command("sh", "-n", filepath.Join("..", "..", filepath.FromSlash(rel)))
 			output, err := cmd.CombinedOutput()

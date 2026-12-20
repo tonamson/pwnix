@@ -21,7 +21,7 @@ const (
 	cloudToolCloudEnum  = "cloud_enum_scan"
 
 	cloudProwlerBinary    = "/usr/local/bin/rt-prowler"
-	cloudScoutsuiteBinary = "/usr/local/bin/rt-cloud-scoutsuite"
+	cloudScoutsuiteBinary = "/usr/local/bin/pwnix-cloud-scoutsuite"
 	cloudPacuBinary       = "/usr/local/bin/rt-pacu"
 	cloudStratusBinary    = "/usr/local/bin/rt-stratus"
 	cloudEnumBinary       = "/usr/local/bin/rt-cloud-enum"

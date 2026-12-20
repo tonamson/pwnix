@@ -90,7 +90,7 @@ func TestValidateServerURL(t *testing.T) {
 		{"http://[::1]:8080", true, "http://[::1]:8080"},
 		{"http://oast.local:8080", true, "http://oast.local:8080"},
 		{"http://oast.example.test", true, "http://oast.example.test"},
-		{"http://rt-oast:8080", true, "http://rt-oast:8080"},
+		{"http://pwnix-oast:8080", true, "http://pwnix-oast:8080"},
 		{"https://127.0.0.1:8443", true, "https://127.0.0.1:8443"},
 		{"https://localhost:8443", true, "https://localhost:8443"},
 		{"https://[64:ff9b::808:808]", false, "https://[64:ff9b::808:808]"},

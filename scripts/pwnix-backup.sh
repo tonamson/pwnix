@@ -57,7 +57,7 @@ cmd_backup() {
   chmod 700 "$BACKUP_DIR"
   local stamp out tmp
   stamp="$(date -u +%Y%m%dT%H%M%SZ)"
-  out="$BACKUP_DIR/rt-data-$stamp.tar.gz"
+  out="$BACKUP_DIR/pwnix-data-$stamp.tar.gz"
   tmp="$out.partial"
   local running
   running="$(running_writers)"

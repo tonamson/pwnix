@@ -166,7 +166,7 @@ func TestM6SecurityEffectiveL3AndApprovalsNoSecrets(t *testing.T) {
 	// Approval with a gateway L3 proposed action is returned verbatim (no
 	// secrets are introduced by the API) and does not echo the bearer token.
 	l3Proposal := `{"tool":"nmap_scan","normalized_argv":["/usr/bin/nmap","-sT","172.31.240.10"],` +
-		`"image":"rt-tools-apt:local","image_id":"sha256:abc","network_mode":"gateway","risk":"high",` +
+		`"image":"pwnix-tools-apt:local","image_id":"sha256:abc","network_mode":"gateway","risk":"high",` +
 		`"approval_class":"recon","l3_policy":{"gateway":true,"allow":[{"ip":"172.31.240.10","port":"3000","protocol":"tcp"}],` +
 		`"rate":{"packets_per_second":100,"packet_burst":200,"connections_per_minute":60,"connection_burst":10,"max_concurrent":2,"dns_queries_per_minute":60,"dns_burst":10}},` +
 		`"effective_l3_caps":{"packets_per_second":100,"packet_burst":200,"connections_per_minute":60,"connection_burst":10,"max_concurrent":2,"dns_queries_per_minute":60,"dns_burst":10}}`

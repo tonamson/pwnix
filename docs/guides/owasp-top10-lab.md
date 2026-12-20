@@ -62,7 +62,7 @@ flowchart TB
     DIND["dind (docker:29-dind)<br/>lab-net + dind-net"]
     GUARD["rtguard proxy<br/>(scope/rate/allowlist)"]
     L3["rtnet L3 gateway<br/>(gateway tools: nmap/naabu; planned dnsx/dns_axfr)"]
-    SBX["ephemeral sandbox containers<br/>rt-sandbox-web / rt-tools-*<br/>on rt-egress"]
+    SBX["ephemeral sandbox containers<br/>pwnix-sandbox-web / rt-tools-*<br/>on rt-egress"]
   end
 
   subgraph CTRL["Control plane (EXISTING)"]
@@ -290,7 +290,7 @@ export PWNIX_LLM_MODEL=cmd/deepseek/deepseek-v4.1-flash
 ```bash
 # rtd phục vụ static UI + API trên localhost
 open http://127.0.0.1:8787        # lần đầu redirect /en/providers
-# Operator auth token nằm trong volume rt-data; chỉ đọc local, không paste vào log/issue:
+# Operator auth token nằm trong volume pwnix-data; chỉ đọc local, không paste vào log/issue:
 TOKEN="$(docker compose exec -T rtd cat /data/auth.token | tr -d '[:space:]')"
 curl -sS http://127.0.0.1:8787/api/v1/health
 curl -sS -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8787/api/v1/tools
@@ -359,7 +359,7 @@ spec: `docs/superpowers/specs/2026-12-17-pwnix-training-knowledge-addendum.md`.
     khi cần tạo profile mới. Không commit/echo/print key; không đặt key trong
     docs, compose, `.env` tracked, log, summary, dataset.
 - **Blob layout & redaction:** mọi blob nằm tại
-  `PWNIX_DATA_DIR/blobs/objects/<sha256>` (trong compose `rt-data:/data`), file
+  `PWNIX_DATA_DIR/blobs/objects/<sha256>` (trong compose `pwnix-data:/data`), file
   `0600`/dir `0700`, header `RTENC1`; DB chỉ giữ metadata + artifact refs.
   Redaction chạy **trước** mọi write; nil redactor → skip/fail closed. Email,
   Cookie/Set-Cookie, Authorization, password= bị scrub; IPv4 target được giữ
@@ -380,7 +380,7 @@ spec: `docs/superpowers/specs/2026-12-17-pwnix-training-knowledge-addendum.md`.
 1. `trace_capture_mode=full` được set cho engagement (khi T9 land).
 2. `llm_calls` có đủ role/supervisor/planner/worker/reporter attempts + usage/stop reason/artifact IDs; reasoning blob nếu provider trả reasoning.
 3. `trajectory_steps` có content/reasoning artifact refs; event `trajectory_captured` xuất hiện một lần.
-4. Blob files dưới `rt-data` có header `RTENC1`; không tìm thấy plaintext secret/provider key trong DB/blob (dùng test secret scan pattern, không grep key thật).
+4. Blob files dưới `pwnix-data` có header `RTENC1`; không tìm thấy plaintext secret/provider key trong DB/blob (dùng test secret scan pattern, không grep key thật).
 5. Khi T6/T7 land: knowledge FTS search + `rtexport` output JSONL.gz parse được, manifest sha256/row_count/splits khớp, không có secret.
 
 ---
@@ -547,7 +547,7 @@ docker network rm pwnix-owasp-lab-test_lab-net
 ```
 
 - **Không** chạy `docker compose down -v` toàn cục khi còn stack: lệnh đó có
-  thể xóa `rt-data`/`dind-data`/volume của stack khác (mất dữ liệu). Script
+  thể xóa `pwnix-data`/`dind-data`/volume của stack khác (mất dữ liệu). Script
   `owasp-lab.sh down` chỉ stop/rm 3 container lab; 3 service không khai báo
   volume riêng nên không có lab volume cần xóa. Network `<project>_lab-net`
   không bị `down` xóa (vì không chạy global compose down). Với project chính

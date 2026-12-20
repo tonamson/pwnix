@@ -381,7 +381,7 @@ func TestM7CloudApprovalPreviewAndHashBinding(t *testing.T) {
 	var proposed map[string]any
 	require.NoError(t, json.Unmarshal([]byte(approval.ProposedActionJSON), &proposed))
 	require.Equal(t, "prowler_scan", proposed["tool"])
-	require.Equal(t, "rt-cloud-tools:local", proposed["image"])
+	require.Equal(t, "pwnix-cloud-tools:local", proposed["image"])
 	require.Equal(t, "sha256:runtime-image", proposed["image_id"])
 	require.Equal(t, "cloud", proposed["network_mode"])
 	require.Equal(t, "cloud_read", proposed["approval_class"])
@@ -398,7 +398,7 @@ func TestM7CloudApprovalPreviewAndHashBinding(t *testing.T) {
 	require.Equal(t, true, proposed["secret_set"])
 	require.NotEmpty(t, ch.sb.getEnsureImageRefs())
 	for _, ref := range ch.sb.getEnsureImageRefs() {
-		require.Equal(t, "rt-cloud-tools:local", ref)
+		require.Equal(t, "pwnix-cloud-tools:local", ref)
 	}
 	rate, ok := proposed["cloud_rate_policy"].(map[string]any)
 	require.True(t, ok)
@@ -457,7 +457,7 @@ func TestM7CloudApprovalPreviewAndHashBinding(t *testing.T) {
 		CanonicalArgs:       `{"cloud_account_id":"acct-1","credential_ref":"` + ch.cred.ID + `","region":"us-east-1","services":["s3"]}`,
 		ArgsObj:             argsObj,
 		Argv:                []string{"/usr/local/bin/rt-prowler", "--provider", "aws"},
-		ImageRef:            "rt-cloud-tools:local",
+		ImageRef:            "pwnix-cloud-tools:local",
 		ImageDigest:         "sha256:runtime-image",
 		Preview:             preview,
 		CredentialVersion:   "1",
@@ -519,7 +519,7 @@ func TestM7CloudApprovalPreviewAndHashBinding(t *testing.T) {
 		"credential_version":    func(in *cloudApprovalBindingInput) { in.CredentialVersion = "2" },
 		"credential_updated_at": func(in *cloudApprovalBindingInput) { in.CredentialUpdatedAt = "2026-12-18T00:00:00Z" },
 		"argv":                  func(in *cloudApprovalBindingInput) { in.Argv = []string{"/usr/local/bin/rt-prowler", "--output=json"} },
-		"image_ref":             func(in *cloudApprovalBindingInput) { in.ImageRef = "rt-cloud-scoutsuite:local" },
+		"image_ref":             func(in *cloudApprovalBindingInput) { in.ImageRef = "pwnix-cloud-scoutsuite:local" },
 		"image_digest":          func(in *cloudApprovalBindingInput) { in.ImageDigest = "sha256:other" },
 		"rate_policy":           func(in *cloudApprovalBindingInput) { in.RatePolicy.Burst = 21 },
 		"proxy_hosts":           func(in *cloudApprovalBindingInput) { in.ProxyHosts = []string{"iam.amazonaws.com"} },
@@ -658,7 +658,7 @@ func TestM7CloudApprovalFlowSingleUseAndPostStartInjection(t *testing.T) {
 	require.Equal(t, testEngagementID, spec.EngagementID)
 	require.Equal(t, testRunID, spec.RunID)
 	require.Equal(t, res.Invocation.ID, spec.ToolInvocationID)
-	require.Equal(t, "rt-cloud-tools:local", spec.Image)
+	require.Equal(t, "pwnix-cloud-tools:local", spec.Image)
 	require.Equal(t, "rt-cloud-"+testEngagementID, spec.CloudNetwork)
 	require.Equal(t, []string{"sts.amazonaws.com"}, spec.ProxyHosts)
 	require.Equal(t, []string{"/work/out"}, spec.CollectFiles)
@@ -1417,7 +1417,7 @@ func TestM7Phase3MetasploitApprovalPreviewRunAndRedaction(t *testing.T) {
 	var proposed map[string]any
 	require.NoError(t, json.Unmarshal([]byte(approval.ProposedActionJSON), &proposed))
 	require.Equal(t, "metasploit_run", proposed["tool"])
-	require.Equal(t, "rt-lab-tools:local", proposed["image"])
+	require.Equal(t, "pwnix-lab-tools:local", proposed["image"])
 	require.Equal(t, "lab_isolated", proposed["network_mode"])
 	require.Equal(t, "lab-isolated", proposed["lab_profile"])
 	require.Equal(t, true, proposed["lab_only"])
@@ -1448,7 +1448,7 @@ func TestM7Phase3MetasploitApprovalPreviewRunAndRedaction(t *testing.T) {
 	require.Equal(t, []string{"lab-isolated"}, profiles)
 	require.Len(t, specs, 1)
 	spec := specs[0]
-	require.Equal(t, "rt-lab-tools:local", spec.Image)
+	require.Equal(t, "pwnix-lab-tools:local", spec.Image)
 	require.Equal(t, "lab-isolated", spec.Profile)
 	require.Equal(t, "/work/out", spec.CollectFiles[0])
 	require.Equal(t, []string{
@@ -1557,7 +1557,7 @@ func TestM7Phase3AtomicLinuxAndWindowsWineFailClosed(t *testing.T) {
 		are := ph.requireApproval(ph.request("", "atomic_run", args))
 		var proposed map[string]any
 		require.NoError(t, json.Unmarshal([]byte(are.Approval.ProposedActionJSON), &proposed))
-		require.Equal(t, "rt-lab-tools:local", proposed["image"])
+		require.Equal(t, "pwnix-lab-tools:local", proposed["image"])
 		require.Equal(t, "lab_isolated", proposed["network_mode"])
 		ph.approve(are.ApprovalID)
 		res, err := ph.ex.Execute(ph.ctx, ph.request(are.ApprovalID, "atomic_run", args))
@@ -1576,7 +1576,7 @@ func TestM7Phase3AtomicLinuxAndWindowsWineFailClosed(t *testing.T) {
 		require.ErrorIs(t, err, ErrDenied)
 		require.True(t, labservice.IsServiceUnavailable(err))
 		require.True(t, labrunner.IsRunnerUnavailable(err))
-		require.Contains(t, err.Error(), "rt-lab-wine")
+		require.Contains(t, err.Error(), "pwnix-lab-wine")
 		require.Contains(t, strings.ToLower(err.Error()), "skipped")
 		approvals, _ := ph.records.ListApprovalsByRun(ph.ctx, testRunID)
 		require.Empty(t, approvals)
@@ -1591,7 +1591,7 @@ func TestM7Phase3QEMUNotConfiguredAndCredentialResolverFailClosed(t *testing.T) 
 		base, ok := toolcatalog.Get("metasploit_run")
 		require.True(t, ok)
 		m := base
-		m.Image = "rt-lab-qemu:local"
+		m.Image = "pwnix-lab-qemu:local"
 		ph.policy.LabProfiles = []string{"lab-isolated", "lab-windows"}
 		req := ph.request("", "metasploit_run", map[string]any{
 			"module_id": "auxiliary/scanner/http/http_version", "target": "example.com",

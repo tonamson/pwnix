@@ -42,7 +42,7 @@ Examples:
   ./scripts/pwnix-docker.sh clean --yes
   ./scripts/pwnix-docker.sh test
   ./scripts/pwnix-docker.sh backup
-  ./scripts/pwnix-docker.sh restore backups/rt-data-20261219T080000Z.tar.gz
+  ./scripts/pwnix-docker.sh restore backups/pwnix-data-20261219T080000Z.tar.gz
 USAGE
 }
 

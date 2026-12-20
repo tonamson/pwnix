@@ -89,7 +89,7 @@ func TestListTools(t *testing.T) {
 	fetch, ok := byName["http_fetch"]
 	require.True(t, ok)
 	require.Equal(t, "web-mvp", fetch["pack"])
-	require.Equal(t, "rt-sandbox-web:local", fetch["image"])
+	require.Equal(t, "pwnix-sandbox-web:local", fetch["image"])
 	require.Equal(t, "active", fetch["class"])
 	require.Equal(t, "medium", fetch["risk"])
 	require.Equal(t, "proxy", fetch["network_mode"])
@@ -116,7 +116,7 @@ func TestListTools(t *testing.T) {
 	poc, ok := byName["poc_runner"]
 	require.True(t, ok)
 	require.Equal(t, "high", poc["risk"])
-	require.Equal(t, "rt-sandbox-web:local", poc["image"])
+	require.Equal(t, "pwnix-sandbox-web:local", poc["image"])
 	require.Equal(t, "proxy", poc["network_mode"])
 	require.Equal(t, true, poc["requires_approval"])
 	require.ElementsMatch(t, []any{"exploit", "verifier"}, poc["allowed_roles"])
@@ -207,7 +207,7 @@ func TestListTools(t *testing.T) {
 		require.Equal(t, "intel", tool["class"])
 		require.Equal(t, "medium", tool["risk"])
 		require.Equal(t, "research", tool["network_mode"])
-		require.Equal(t, "rt-intel-tools:local", tool["image"])
+		require.Equal(t, "pwnix-intel-tools:local", tool["image"])
 		require.Equal(t, true, tool["requires_approval"])
 		require.NotEmpty(t, tool["description"])
 		require.NotEmpty(t, tool["allowed_roles"])

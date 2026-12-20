@@ -35,8 +35,8 @@ import (
 
 const (
 	defaultGuardImage      = "rtguard:local"
-	defaultSandboxImage    = "rt-sandbox-web:local"
-	defaultIntelToolsImage = "rt-intel-tools:local"
+	defaultSandboxImage    = "pwnix-sandbox-web:local"
+	defaultIntelToolsImage = "pwnix-intel-tools:local"
 	defaultGuardName       = "rtguard"
 	defaultGuardAdminPort  = 18080
 

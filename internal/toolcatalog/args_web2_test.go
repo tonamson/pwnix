@@ -56,7 +56,7 @@ func TestWeb2ManifestsPresentAndSkipped(t *testing.T) {
 	for name, want := range present {
 		m := web2Manifest(t, name)
 		require.Equal(t, "web-phase2", m.Pack, name)
-		require.Equal(t, "rt-tools-web2:local", m.Image, name)
+		require.Equal(t, "pwnix-tools-web2:local", m.Image, name)
 		require.Equal(t, want.class, m.Class, name)
 		require.Equal(t, want.risk, m.Risk, name)
 		require.Equal(t, want.network, m.NetworkMode, name)
@@ -106,7 +106,7 @@ func TestWeb2ManifestsPresentAndSkipped(t *testing.T) {
 		require.NotEmpty(t, reason)
 	}
 	require.Contains(t, byName["feroxbuster_scan"], "glibc")
-	require.Contains(t, byName["gowitness_scan"], "rt-tools-browser")
+	require.Contains(t, byName["gowitness_scan"], "pwnix-tools-browser")
 	require.Contains(t, byName["gobuster_scan"], "JSON")
 	require.Contains(t, byName["dalfox_scan"], "HTTP_PROXY")
 	require.NotContains(t, byName["dalfox_scan"], "no url subcommand",

@@ -34,7 +34,7 @@ Xây dựng harness cho AI Agent chuyên **săn tìm lỗ hổng bảo mật (bu
 | Môi trường | **100% Docker**: `gotool` container cho Go build/test, Node container cho Next build; host chỉ cần Docker Engine/Compose; không cài/dùng Go, Node, npm, tool red-team trên host; không mount host docker.sock; sandbox + rtguard chạy trong `dind` container riêng |
 | Frontend | Next.js App Router + TypeScript + Tailwind/shadcn + next-intl (EN/VI) |
 | Mô hình vận hành | Single-operator local (macOS/Linux) + Docker Compose |
-| Storage | SQLite WAL `modernc.org/sqlite` (pure Go), named Docker volume `rt-data` |
+| Storage | SQLite WAL `modernc.org/sqlite` (pure Go), named Docker volume `pwnix-data` |
 | Queue | Thử River (MPL-2.0) cho job queue; fallback queue SQLite nội bộ |
 | Sandbox | Docker container ephemeral mỗi tool call trong `dind` daemon + central scope-guard proxy + network policy |
 | Provider protocols | `anthropic_messages`, `openai_responses`, `openai_chat` |
@@ -69,7 +69,7 @@ Xây dựng harness cho AI Agent chuyên **săn tìm lỗ hổng bảo mật (bu
 
 ### 2.2 Giao tiếp & lưu trữ
 
-- `rtd` và `rtw` chạy trong container, dùng chung SQLite WAL `rt.db` trên named volume `rt-data` (mount tại `/data`); `rtguard` không ghi DB. Mọi đồng bộ control ↔ worker qua DB (queue, trạng thái run, cờ pause/stop, approvals, supervisor thread, curator settings); `rtw` relay policy snapshot xuống `rtguard` và ghi audit events nhận từ `rtguard` vào DB.
+- `rtd` và `rtw` chạy trong container, dùng chung SQLite WAL `rt.db` trên named volume `pwnix-data` (mount tại `/data`); `rtguard` không ghi DB. Mọi đồng bộ control ↔ worker qua DB (queue, trạng thái run, cờ pause/stop, approvals, supervisor thread, curator settings); `rtw` relay policy snapshot xuống `rtguard` và ghi audit events nhận từ `rtguard` vào DB.
 - Data dir trong container `/data` (named volume): `rt.db`, `artifacts/`, `kb/` (raw writeup/PoC text artifacts), `logs/`, `master.key` (0600). Compose networks: `control` (rtd ↔ rtw, chỉ publish API `127.0.0.1:8787` ra host) và `dind-net` (rtw ↔ dind API `tcp://dind:2375`, private). Không có bind mount binary/tool của host.
 - SSE cho UI: tail bảng `events` theo seq, reconnect với `Last-Event-ID` (bao gồm event của supervisor thread/graph snapshot).
 

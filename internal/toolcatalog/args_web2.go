@@ -17,8 +17,8 @@ const (
 	web2TrufflehogBinary = "/usr/local/bin/trufflehog"
 
 	// Web2ToolsImageChecksum is the sha256 of docker/web2-tools.Dockerfile
-	// (verified against internal/sandbox Web2ToolVersions/rt-tools-web2:local).
-	Web2ToolsImageChecksum = "sha256:48815ea47e1ed02af6fac27dbf840506f87b197da2294944d14ab034940eeced"
+	// (verified against internal/sandbox Web2ToolVersions/pwnix-tools-web2:local).
+	Web2ToolsImageChecksum = "sha256:5b29b3ea4b269d0248a2133151fd3f4745dfeb65f18c117c77b24a7b0f0d5856"
 )
 
 // Web2SkippedManifest records one Web phase 2 tool that intentionally has no
@@ -32,11 +32,11 @@ type Web2SkippedManifest struct {
 var web2SkippedManifests = []Web2SkippedManifest{
 	{
 		Name:   "feroxbuster_scan",
-		Reason: "pinned feroxbuster 2.14.0 Linux release binaries (amd64/arm64) are glibc-only and fail on the pinned Alpine 3.22 base (__res_init symbol missing; no musl release asset); omitted from rt-tools-web2:local per Task 7; no manifest or parser",
+		Reason: "pinned feroxbuster 2.14.0 Linux release binaries (amd64/arm64) are glibc-only and fail on the pinned Alpine 3.22 base (__res_init symbol missing; no musl release asset); omitted from pwnix-tools-web2:local per Task 7; no manifest or parser",
 	},
 	{
 		Name:   "gowitness_scan",
-		Reason: "optional rt-tools-browser:local image was not built/verified: no digest-pinned Chromium runtime + gowitness combination passed hardened non-root headless smoke (Chromium requires --no-sandbox); image not registered and no manifest or parser",
+		Reason: "optional pwnix-tools-browser:local image was not built/verified: no digest-pinned Chromium runtime + gowitness combination passed hardened non-root headless smoke (Chromium requires --no-sandbox); image not registered and no manifest or parser",
 	},
 	{
 		Name:   "gobuster_scan",

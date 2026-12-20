@@ -33,7 +33,7 @@ func policyV2TestManifest(t *testing.T, name string, actionClasses map[string]st
 		Description:        "U2 policy v2 test tool",
 		Pack:               "apt-internal",
 		Class:              "apt",
-		Image:              "rt-tools-apt:local",
+		Image:              "pwnix-tools-apt:local",
 		Binary:             "/usr/local/bin/policy-v2-probe",
 		ArgvPrefix:         []string{"/usr/local/bin/policy-v2-probe"},
 		InputSchema:        schema,
@@ -347,7 +347,7 @@ func TestPolicyV2LegacyManifestRegression(t *testing.T) {
 	manifest := toolcatalog.Manifest{
 		Name:        fmt.Sprintf("policy_v2_legacy_probe_%d", policyV2ToolSeq),
 		Description: "legacy non action_classes manifest",
-		Pack:        "web-mvp", Class: "internal", Image: "rt-sandbox-web:local",
+		Pack:        "web-mvp", Class: "internal", Image: "pwnix-sandbox-web:local",
 		Binary: "/usr/bin/legacy-probe", ArgvPrefix: []string{"/usr/bin/legacy-probe"},
 		InputSchema: json.RawMessage(`{"type":"object","additionalProperties":false,"properties":{"target":{"type":"string"}},"required":["target"]}`),
 		Risk:        "low", NetworkMode: "proxy", OutputParser: "pack_m6_echo_parser",
@@ -374,7 +374,7 @@ func TestPolicyV2LegacyManifestRegression(t *testing.T) {
 	v2Manifest := toolcatalog.Manifest{
 		Name:        fmt.Sprintf("policy_v2_force_legacy_probe_%d", policyV2ToolSeq),
 		Description: "action_classes manifest forced onto legacy evaluation",
-		Pack:        "web-mvp", Class: "internal", Image: "rt-sandbox-web:local",
+		Pack:        "web-mvp", Class: "internal", Image: "pwnix-sandbox-web:local",
 		Binary: "/usr/bin/force-legacy-probe", ArgvPrefix: []string{"/usr/bin/force-legacy-probe"},
 		InputSchema: json.RawMessage(`{"type":"object","additionalProperties":false,"properties":{"target":{"type":"string"}},"required":["target"]}`),
 		Risk:        "low", NetworkMode: "proxy", OutputParser: "pack_m6_echo_parser",

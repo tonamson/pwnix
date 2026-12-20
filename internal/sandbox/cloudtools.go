@@ -7,12 +7,12 @@ import (
 	"fmt"
 )
 
-// Canonical lazy cloud tool image refs. rt-cloud-tools holds the four pinned
+// Canonical lazy cloud tool image refs. pwnix-cloud-tools holds the four pinned
 // cloud CLI tools; GPL ScoutSuite is intentionally isolated in its own separate
-// image and is never mixed into rt-cloud-tools:local.
+// image and is never mixed into pwnix-cloud-tools:local.
 const (
-	cloudToolsImage      = "rt-cloud-tools:local"
-	cloudScoutsuiteImage = "rt-cloud-scoutsuite:local"
+	cloudToolsImage      = "pwnix-cloud-tools:local"
+	cloudScoutsuiteImage = "pwnix-cloud-scoutsuite:local"
 
 	// cloudToolsBaseImageRef is the digest-pinned Alpine base used by both
 	// cloud images; Dockerfile copies must stay in sync (verified by tests).
@@ -87,7 +87,7 @@ func CloudToolSkipForImage(imageRef string) (ToolCapabilitySkip, bool) {
 }
 
 // cloudToolsDockerfile is the embedded build context Dockerfile for
-// rt-cloud-tools:local: Prowler 5.55.0 (Apache-2.0), Pacu 1.7.0 (BSD-3-Clause),
+// pwnix-cloud-tools:local: Prowler 5.55.0 (Apache-2.0), Pacu 1.7.0 (BSD-3-Clause),
 // Stratus Red Team 2.39.0 (Apache-2.0), cloud_enum 0.9 commit 21af4f9... (MIT).
 // The base image is digest-pinned, tools are pinned by version/commit +
 // SHA-256 verified at build time, Dockerfile copies stay in sync with the repo
@@ -145,7 +145,7 @@ COPY cloud-tools/pacu-requirements.txt /tmp/build/pacu-requirements.txt
 COPY cloud-tools/cloud-enum-requirements.txt /tmp/build/cloud-enum-requirements.txt
 
 RUN set -eux; \
-    mkdir -p /opt/rt-cloud /usr/share/licenses/rt-cloud-tools /tmp/build; \
+    mkdir -p /opt/rt-cloud /usr/share/licenses/pwnix-cloud-tools /tmp/build; \
     arch="$(uname -m)"; \
     case "$arch" in \
       x86_64) uv_arch="x86_64"; uv_sha="287491da03f2a785c70fa75b13e1f849918c2f2b5415fe84876b8214eeb792f9"; \
@@ -167,7 +167,7 @@ RUN set -eux; \
     mkdir -p /opt/prowler-src; \
     tar -xzf /tmp/prowler.tar.gz -C /opt/prowler-src --strip-components=1; \
     echo "${PROWLER_LICENSE_SHA256}  /opt/prowler-src/LICENSE" | sha256sum -c -; \
-    cp /opt/prowler-src/LICENSE /usr/share/licenses/rt-cloud-tools/prowler-LICENSE.txt; \
+    cp /opt/prowler-src/LICENSE /usr/share/licenses/pwnix-cloud-tools/prowler-LICENSE.txt; \
     cd /opt/prowler-src; \
     UV_PROJECT_ENVIRONMENT=/opt/rt-cloud/venv-prowler UV_PYTHON=/usr/bin/python3 UV_NO_CACHE=1 UV_CACHE_DIR=/tmp/uv-cache \
       uv sync --locked --no-dev --no-editable --python /usr/bin/python3; \
@@ -180,7 +180,7 @@ RUN set -eux; \
     /opt/rt-cloud/venv-pacu/bin/pip install --disable-pip-version-check --no-cache-dir --no-deps "/tmp/pacu-${PACU_VERSION}-py3-none-any.whl"; \
     wget -qO /tmp/pacu-LICENSE "https://raw.githubusercontent.com/RhinoSecurityLabs/pacu/v${PACU_VERSION}/LICENSE"; \
     echo "${PACU_LICENSE_SHA256}  /tmp/pacu-LICENSE" | sha256sum -c -; \
-    cp /tmp/pacu-LICENSE /usr/share/licenses/rt-cloud-tools/pacu-LICENSE.txt; \
+    cp /tmp/pacu-LICENSE /usr/share/licenses/pwnix-cloud-tools/pacu-LICENSE.txt; \
     python3 -m venv /opt/rt-cloud/venv-cloud-enum; \
     /opt/rt-cloud/venv-cloud-enum/bin/pip install --disable-pip-version-check --no-cache-dir --no-deps --require-hashes -r /tmp/build/cloud-enum-requirements.txt; \
     wget -qO /tmp/cloud-enum.tar.gz "https://github.com/initstring/cloud_enum/archive/${CLOUD_ENUM_COMMIT}.tar.gz"; \
@@ -188,7 +188,7 @@ RUN set -eux; \
     mkdir -p /opt/cloud-enum; \
     tar -xzf /tmp/cloud-enum.tar.gz -C /opt/cloud-enum --strip-components=1; \
     echo "${CLOUD_ENUM_LICENSE_SHA256}  /opt/cloud-enum/LICENSE" | sha256sum -c -; \
-    cp /opt/cloud-enum/LICENSE /usr/share/licenses/rt-cloud-tools/cloud_enum-LICENSE.txt; \
+    cp /opt/cloud-enum/LICENSE /usr/share/licenses/pwnix-cloud-tools/cloud_enum-LICENSE.txt; \
     wget -qO /tmp/stratus.tar.gz "https://github.com/DataDog/stratus-red-team/releases/download/v${STRATUS_VERSION}/stratus-red-team_Linux_${stratus_arch}.tar.gz"; \
     echo "${stratus_sha}  /tmp/stratus.tar.gz" | sha256sum -c -; \
     tar -xzf /tmp/stratus.tar.gz -C /tmp; \
@@ -197,10 +197,10 @@ RUN set -eux; \
     install -m 0755 "${stratus_bin}" /usr/local/bin/stratus; \
     wget -qO /tmp/stratus-LICENSE "https://raw.githubusercontent.com/DataDog/stratus-red-team/v${STRATUS_VERSION}/LICENSE"; \
     echo "${STRATUS_LICENSE_SHA256}  /tmp/stratus-LICENSE" | sha256sum -c -; \
-    cp /tmp/stratus-LICENSE /usr/share/licenses/rt-cloud-tools/stratus-LICENSE.txt; \
+    cp /tmp/stratus-LICENSE /usr/share/licenses/pwnix-cloud-tools/stratus-LICENSE.txt; \
     wget -qO /tmp/stratus-NOTICE "https://raw.githubusercontent.com/DataDog/stratus-red-team/v${STRATUS_VERSION}/NOTICE"; \
     echo "${STRATUS_NOTICE_SHA256}  /tmp/stratus-NOTICE" | sha256sum -c -; \
-    cp /tmp/stratus-NOTICE /usr/share/licenses/rt-cloud-tools/stratus-NOTICE.txt; \
+    cp /tmp/stratus-NOTICE /usr/share/licenses/pwnix-cloud-tools/stratus-NOTICE.txt; \
     rm -rf /tmp/build /tmp/pacu.whl /tmp/pacu-LICENSE /tmp/cloud-enum.tar.gz /tmp/stratus.tar.gz /tmp/stratus-LICENSE /tmp/stratus-NOTICE /tmp/uv-cache; \
     /opt/rt-cloud/venv-prowler/bin/prowler --version; \
     HOME=/tmp /opt/rt-cloud/venv-pacu/bin/pacu --version; \
@@ -213,7 +213,7 @@ ARG PACU_VERSION=1.7.0
 ARG STRATUS_VERSION=2.39.0
 ARG CLOUD_ENUM_VERSION=0.9
 
-LABEL org.opencontainers.image.title="rt-cloud-tools" \
+LABEL org.opencontainers.image.title="pwnix-cloud-tools" \
       org.opencontainers.image.description="Pinned cloud CLI tools (Prowler, Pacu, Stratus Red Team, cloud_enum)" \
       org.opencontainers.image.version="prowler=${PROWLER_VERSION},pacu=${PACU_VERSION},stratus-red-team=${STRATUS_VERSION},cloud_enum=${CLOUD_ENUM_VERSION}" \
       org.opencontainers.image.licenses="Apache-2.0,BSD-3-Clause,MIT" \
@@ -237,7 +237,7 @@ RUN set -eux; \
 COPY --from=builder /opt/rt-cloud /opt/rt-cloud
 COPY --from=builder /opt/cloud-enum /opt/cloud-enum
 COPY --from=builder /usr/local/bin/stratus /usr/local/bin/stratus
-COPY --from=builder /usr/share/licenses/rt-cloud-tools /usr/share/licenses/rt-cloud-tools
+COPY --from=builder /usr/share/licenses/pwnix-cloud-tools /usr/share/licenses/pwnix-cloud-tools
 COPY cloud-tools/rt-prowler /usr/local/bin/rt-prowler
 COPY cloud-tools/rt-pacu /usr/local/bin/rt-pacu
 COPY cloud-tools/rt-stratus /usr/local/bin/rt-stratus
@@ -245,7 +245,7 @@ COPY cloud-tools/rt-cloud-enum /usr/local/bin/rt-cloud-enum
 COPY cloud-tools/rt-cloud-wait /usr/local/bin/rt-cloud-wait
 RUN set -eux; \
     chmod 0755 /usr/local/bin/rt-prowler /usr/local/bin/rt-pacu /usr/local/bin/rt-stratus /usr/local/bin/rt-cloud-enum /usr/local/bin/rt-cloud-wait; \
-    chmod -R a+rX /opt/rt-cloud /opt/cloud-enum /usr/share/licenses/rt-cloud-tools; \
+    chmod -R a+rX /opt/rt-cloud /opt/cloud-enum /usr/share/licenses/pwnix-cloud-tools; \
     rt-prowler --version; \
     rt-pacu --version; \
     rt-stratus version; \
@@ -626,10 +626,10 @@ urllib3==2.8.1 \
     --hash=sha256:12e17a1ecf5a4b92c85b50e43c624b039033bf0ffadb98f77cd8e53fa57b0435 \
     --hash=sha256:e7d3300530d62cdca7358781619e2d9ec169098e948ec0a2c5bef45b652f6b95
 `
-const cloudScoutsuiteDockerfile = `# Pinned separate ScoutSuite image (rt-cloud-scoutsuite:local) built lazily
+const cloudScoutsuiteDockerfile = `# Pinned separate ScoutSuite image (pwnix-cloud-scoutsuite:local) built lazily
 # inside dind by the sandbox manager. ScoutSuite is GPL-2.0-only: this image is
 # internal-only and is NOT redistributed by default. It is intentionally kept
-# out of rt-cloud-tools:local so GPL ScoutSuite is never mixed into that image.
+# out of pwnix-cloud-tools:local so GPL ScoutSuite is never mixed into that image.
 # The base image is pinned by digest; ScoutSuite 5.14.0 wheel and dependency
 # closure are pinned by SHA-256 and verified at build time.
 FROM alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f AS builder
@@ -652,7 +652,7 @@ RUN set -eux; \
 COPY cloud-scoutsuite/scoutsuite-requirements.txt /tmp/build/scoutsuite-requirements.txt
 
 RUN set -eux; \
-    mkdir -p /opt/rt-cloud /usr/share/licenses/rt-cloud-tools; \
+    mkdir -p /opt/rt-cloud /usr/share/licenses/pwnix-cloud-tools; \
     python3 -m venv /opt/rt-cloud/venv-scoutsuite; \
     /opt/rt-cloud/venv-scoutsuite/bin/pip install --disable-pip-version-check --no-cache-dir --no-deps --require-hashes -r /tmp/build/scoutsuite-requirements.txt; \
     wget -qO "/tmp/ScoutSuite-${SCOUTSUITE_VERSION}-py3-none-any.whl" "https://files.pythonhosted.org/packages/a6/06/b5b16e4f58888999cc291032ad4a853573d8e3f470272e82ca990b3f65dc/ScoutSuite-${SCOUTSUITE_VERSION}-py3-none-any.whl"; \
@@ -660,7 +660,7 @@ RUN set -eux; \
     /opt/rt-cloud/venv-scoutsuite/bin/pip install --disable-pip-version-check --no-cache-dir --no-deps "/tmp/ScoutSuite-${SCOUTSUITE_VERSION}-py3-none-any.whl"; \
     wget -qO /tmp/scoutsuite-LICENSE "https://raw.githubusercontent.com/nccgroup/ScoutSuite/${SCOUTSUITE_VERSION}/LICENSE"; \
     echo "${SCOUTSUITE_LICENSE_SHA256}  /tmp/scoutsuite-LICENSE" | sha256sum -c -; \
-    cp /tmp/scoutsuite-LICENSE /usr/share/licenses/rt-cloud-tools/scoutsuite-LICENSE.txt; \
+    cp /tmp/scoutsuite-LICENSE /usr/share/licenses/pwnix-cloud-tools/scoutsuite-LICENSE.txt; \
     rm -rf /tmp/build /tmp/ScoutSuite-${SCOUTSUITE_VERSION}-py3-none-any.whl /tmp/scoutsuite-LICENSE; \
     /opt/rt-cloud/venv-scoutsuite/bin/scout --help >/dev/null
 
@@ -668,11 +668,11 @@ FROM alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34
 
 ARG SCOUTSUITE_VERSION=5.14.0
 
-LABEL org.opencontainers.image.title="rt-cloud-scoutsuite" \
+LABEL org.opencontainers.image.title="pwnix-cloud-scoutsuite" \
       org.opencontainers.image.description="Pinned ScoutSuite (GPL-2.0-only; internal-only, not redistributed; separate optional cloud image)" \
       org.opencontainers.image.version="ScoutSuite=${SCOUTSUITE_VERSION}" \
       org.opencontainers.image.licenses="GPL-2.0-only" \
-      org.pwnix.license-notes="ScoutSuite GPL-2.0-only internal-only not redistributed by default; separate image never mixed into rt-cloud-tools:local; no credentials baked" \
+      org.pwnix.license-notes="ScoutSuite GPL-2.0-only internal-only not redistributed by default; separate image never mixed into pwnix-cloud-tools:local; no credentials baked" \
       org.opencontainers.image.source="https://github.com/nccgroup/ScoutSuite"
 
 RUN set -eux; \
@@ -690,13 +690,13 @@ RUN set -eux; \
     chmod 1777 /tmp
 
 COPY --from=builder /opt/rt-cloud /opt/rt-cloud
-COPY --from=builder /usr/share/licenses/rt-cloud-tools /usr/share/licenses/rt-cloud-tools
-COPY cloud-scoutsuite/rt-cloud-scoutsuite /usr/local/bin/rt-cloud-scoutsuite
+COPY --from=builder /usr/share/licenses/pwnix-cloud-tools /usr/share/licenses/pwnix-cloud-tools
+COPY cloud-scoutsuite/pwnix-cloud-scoutsuite /usr/local/bin/pwnix-cloud-scoutsuite
 COPY cloud-scoutsuite/rt-cloud-wait /usr/local/bin/rt-cloud-wait
 RUN set -eux; \
-    chmod 0755 /usr/local/bin/rt-cloud-scoutsuite /usr/local/bin/rt-cloud-wait; \
-    chmod -R a+rX /opt/rt-cloud /usr/share/licenses/rt-cloud-tools; \
-    rt-cloud-scoutsuite --help >/dev/null; \
+    chmod 0755 /usr/local/bin/pwnix-cloud-scoutsuite /usr/local/bin/rt-cloud-wait; \
+    chmod -R a+rX /opt/rt-cloud /usr/share/licenses/pwnix-cloud-tools; \
+    pwnix-cloud-scoutsuite --help >/dev/null; \
     rm -rf /tmp/.cache /tmp/cache/*
 
 WORKDIR /work
@@ -727,11 +727,11 @@ case "${1:-}" in
     ;;
 esac
 if [ "$#" -lt 13 ]; then
-  echo "rt-cloud-scoutsuite: missing fixed cloud context flags" >&2
+  echo "pwnix-cloud-scoutsuite: missing fixed cloud context flags" >&2
   exit 64
 fi
 if [ "$1" != "--provider" ] || [ "$3" != "--account-id" ] || [ "$5" != "--account-ref" ] || [ "$7" != "--region" ] || [ "$9" != "--endpoint" ] || [ "${11}" != "--profile" ] || [ "${12}" != "rt-cloud" ] || [ "${13}" != "--output=json" ]; then
-  echo "rt-cloud-scoutsuite: invalid fixed cloud context flags" >&2
+  echo "pwnix-cloud-scoutsuite: invalid fixed cloud context flags" >&2
   exit 64
 fi
 rt_provider="$2"
@@ -739,11 +739,11 @@ rt_account_id="$4"
 rt_account_ref="$6"
 rt_region="$8"
 rt_endpoint="${10}"
-case "$rt_provider" in aws|azure|gcp) ;; *) echo "rt-cloud-scoutsuite: unsupported provider" >&2; exit 64 ;; esac
-case "$rt_account_id" in ""|*[!A-Za-z0-9._:-]*) echo "rt-cloud-scoutsuite: invalid account id" >&2; exit 64 ;; esac
-case "$rt_account_ref" in ""|*[!A-Za-z0-9._:-]*) echo "rt-cloud-scoutsuite: invalid account ref" >&2; exit 64 ;; esac
-case "$rt_region" in ""|*[!A-Za-z0-9._:-]*) echo "rt-cloud-scoutsuite: invalid region" >&2; exit 64 ;; esac
-case "$rt_endpoint" in ""|*[!A-Za-z0-9._:/~-]*) echo "rt-cloud-scoutsuite: invalid endpoint" >&2; exit 64 ;; esac
+case "$rt_provider" in aws|azure|gcp) ;; *) echo "pwnix-cloud-scoutsuite: unsupported provider" >&2; exit 64 ;; esac
+case "$rt_account_id" in ""|*[!A-Za-z0-9._:-]*) echo "pwnix-cloud-scoutsuite: invalid account id" >&2; exit 64 ;; esac
+case "$rt_account_ref" in ""|*[!A-Za-z0-9._:-]*) echo "pwnix-cloud-scoutsuite: invalid account ref" >&2; exit 64 ;; esac
+case "$rt_region" in ""|*[!A-Za-z0-9._:-]*) echo "pwnix-cloud-scoutsuite: invalid region" >&2; exit 64 ;; esac
+case "$rt_endpoint" in ""|*[!A-Za-z0-9._:/~-]*) echo "pwnix-cloud-scoutsuite: invalid endpoint" >&2; exit 64 ;; esac
 shift 13
 if [ "$rt_provider" = "aws" ]; then
   export AWS_ENDPOINT_URL="$rt_endpoint"
@@ -1218,7 +1218,7 @@ func cloudScoutsuiteToolImageSpec() ToolImageSpec {
 		BaseImageRef: cloudScoutsuiteBaseImageRef,
 		Dockerfile:   cloudScoutsuiteDockerfile,
 		BuildFiles: map[string][]byte{
-			"cloud-scoutsuite/rt-cloud-scoutsuite":         []byte(cloudScoutsuiteWrapper),
+			"cloud-scoutsuite/pwnix-cloud-scoutsuite":      []byte(cloudScoutsuiteWrapper),
 			"cloud-scoutsuite/rt-cloud-wait":               []byte(cloudScoutsuiteWaitScript),
 			"cloud-scoutsuite/scoutsuite-requirements.txt": []byte(cloudScoutsuiteRequirements),
 		},
@@ -1226,14 +1226,14 @@ func cloudScoutsuiteToolImageSpec() ToolImageSpec {
 	}
 }
 
-// EnsureCloudToolsImage lazily builds/ensures rt-cloud-tools:local via the
+// EnsureCloudToolsImage lazily builds/ensures pwnix-cloud-tools:local via the
 // generic lazy tool image registry.
 func (m *Manager) EnsureCloudToolsImage(ctx context.Context) error {
 	return m.EnsureToolImage(ctx, cloudToolsImage)
 }
 
 // EnsureCloudScoutsuiteImage lazily builds/ensures the optional separate
-// rt-cloud-scoutsuite:local image via the generic lazy tool image registry.
+// pwnix-cloud-scoutsuite:local image via the generic lazy tool image registry.
 func (m *Manager) EnsureCloudScoutsuiteImage(ctx context.Context) error {
 	return m.EnsureToolImage(ctx, cloudScoutsuiteImage)
 }

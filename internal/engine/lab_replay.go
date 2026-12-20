@@ -76,7 +76,7 @@ const (
 
 // DefaultLabBaseImage is the only allowlisted internal lab base image. Source
 // code is mounted/uploaded into /work/src and never executed on the host.
-const DefaultLabBaseImage = "rt-lab-tools:local"
+const DefaultLabBaseImage = "pwnix-lab-tools:local"
 
 const (
 	labSourceUploadRoot = "/work/src"

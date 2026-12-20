@@ -3,7 +3,7 @@
   "description": "Detonate one curated Stratus Red Team cloud adversary-emulation technique and always request cleanup; lab-cloud only, cloud_write step-up, emits cleanup status JSON.",
   "pack": "cloud",
   "class": "cloud",
-  "image": "rt-cloud-tools:local",
+  "image": "pwnix-cloud-tools:local",
   "binary": "/usr/local/bin/rt-stratus",
   "argv_prefix": [
     "/usr/local/bin/rt-stratus"

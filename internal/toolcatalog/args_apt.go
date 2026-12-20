@@ -13,7 +13,7 @@ import (
 )
 
 // APTSkippedManifests records APT/internals tools that are installed in the
-// pinned rt-tools-apt:local image but cannot be exposed through a Task 9
+// pinned pwnix-tools-apt:local image but cannot be exposed through a Task 9
 // manifest without inventing unsupported flags or an unsafe execution mode.
 // Each reason is verified against the pinned source/package noted in the
 // reason and must stay in sync with the Task 13 docs/tool-packs capability
@@ -29,7 +29,7 @@ var APTSkippedManifests = map[string]string{
 var ErrGatewayPortsRequired = errors.New("toolcatalog: gateway scan requires explicit ports")
 
 const (
-	aptImageRef = "rt-tools-apt:local"
+	aptImageRef = "pwnix-tools-apt:local"
 
 	nmapBinary            = "/usr/bin/nmap"
 	nmapMaxPortSpecLen    = 512

@@ -3,7 +3,7 @@
   "description": "Run pinned cloud_enum public-resource OSINT for one strict keyword; credential-free and restricted to the declared public cloud-storage host allowlist over research egress.",
   "pack": "cloud",
   "class": "cloud_osint",
-  "image": "rt-cloud-tools:local",
+  "image": "pwnix-cloud-tools:local",
   "binary": "/usr/local/bin/rt-cloud-enum",
   "argv_prefix": [
     "/usr/local/bin/rt-cloud-enum"

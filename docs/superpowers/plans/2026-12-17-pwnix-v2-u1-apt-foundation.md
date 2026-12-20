@@ -298,7 +298,7 @@ func TestQEMURejectsTraversalAndBuildsArgs(t *testing.T) {
     ctx := context.Background()
     fake, _ := newRuntimeTestDind(t) // helper defined in internal/runtime/dind_test.go
     engine, err := dind.New(fake.URL, fake.Client()); require.NoError(t, err)
-    rt := &runtime.QEMURuntime{Engine: engine, ImageDir: t.TempDir(), RunnerImage: "rt-qemu-runner:local", DataVolume: "rt-vm-data"}
+    rt := &runtime.QEMURuntime{Engine: engine, ImageDir: t.TempDir(), RunnerImage: "pwnix-qemu-runner:local", DataVolume: "rt-vm-data"}
     _, err = rt.Create(ctx, runtime.WorkloadSpec{EngagementID: "eng-1", Kind: runtime.KindVM, ImageRef: "../etc/passwd"})
     require.ErrorIs(t, err, runtime.ErrImageMissing)
     args := rt.BuildQEMUArgs("overlay.qcow2", runtime.ResourceLimits{MemoryBytes: 4 << 30, NanoCPUs: 2})

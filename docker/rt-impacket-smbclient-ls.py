@@ -216,7 +216,7 @@ def list_share(target, share, path, user, domain, credentials):
 
 def main(argv):
     parser = argparse.ArgumentParser(
-        description="List-only Impacket SMB helper for rt-tools-apt"
+        description="List-only Impacket SMB helper for pwnix-tools-apt"
     )
     parser.add_argument("--target", required=True)
     parser.add_argument("--share", required=True)

@@ -36,7 +36,7 @@
 | `internal/store/v4_platform.go`, `v4_evidence.go` | Store CRUD/state transitions |
 | `internal/platform/{errors.go,capabilities.go}` | Canonical error codes and capability contract |
 | `internal/reaadapter/{pins.go,adapter.go,cli.go,mcp.go,doctor.go,evidence.go,adapter_test.go}` | Pinned REA adapter, provider probes, bounded evidence import |
-| `docker/rea-tools.Dockerfile` | `rt-tools-rea:local` Node 24.22.1 + REA 7.1.0 |
+| `docker/rea-tools.Dockerfile` | `pwnix-tools-rea:local` Node 24.22.1 + REA 7.1.0 |
 | `internal/platformapp/{artifacts.go,targets.go,profiles.go,*_test.go}` | App artifact/target/lab profile services |
 | `internal/evidence/{store.go,exempt.go,custody.go,appendix.go,*_test.go}` | Encrypted target evidence, scoped exemption, custody, report appendix |
 | `internal/agents/agents.go`, `planner.go`, `worker.go`, `skills/rea_analyst.md` | Role registration, skill, routing, policy |
@@ -81,14 +81,14 @@ type Pins struct { REAVersion, NodeVersion, ImageRef string }
 ```
 
 **Steps:**
-- [ ] 1. Write failing test `TestV4BaselineContract`: open a temp SQLite store via the existing test helper; assert `CheckV3` returns nil; assert `agents.ValidWorkerRole("rea_analyst")` is true; assert `ValidatePins(Pins{REAVersion:"7.1.0", NodeVersion:"24.22.1", ImageRef:"rt-tools-rea:local"})` nil and `Pins{REAVersion:"latest"}` returns `rea_version_unverified`; assert V3 tables exist.
+- [ ] 1. Write failing test `TestV4BaselineContract`: open a temp SQLite store via the existing test helper; assert `CheckV3` returns nil; assert `agents.ValidWorkerRole("rea_analyst")` is true; assert `ValidatePins(Pins{REAVersion:"7.1.0", NodeVersion:"24.22.1", ImageRef:"pwnix-tools-rea:local"})` nil and `Pins{REAVersion:"latest"}` returns `rea_version_unverified`; assert V3 tables exist.
 
 ```go
 func TestV4BaselineContract(t *testing.T) {
     st := newTestStore(t)
     require.NoError(t, v4contract.CheckV3(context.Background(), st))
     require.True(t, agents.ValidWorkerRole("rea_analyst"))
-    require.NoError(t, v4contract.ValidatePins(v4contract.Pins{REAVersion: "7.1.0", NodeVersion: "24.22.1", ImageRef: "rt-tools-rea:local"}))
+    require.NoError(t, v4contract.ValidatePins(v4contract.Pins{REAVersion: "7.1.0", NodeVersion: "24.22.1", ImageRef: "pwnix-tools-rea:local"}))
     require.Equal(t, "rea_version_unverified", platform.Code(v4contract.ValidatePins(v4contract.Pins{REAVersion: "latest"})))
 }
 ```
@@ -164,7 +164,7 @@ func TestTargetEvidenceRoundTrip(t *testing.T) {
 **Interfaces:**
 ```go
 type Pins struct { Version, NPMIntegrity, NodeVersion, ImageRef, ImageDigest string }
-var REAPins = Pins{Version:"7.1.0", NPMIntegrity:"sha512-hUVnKHWF5V2E6S8qFzNsCb80Zy4agVynuv1+4ZzHV0Wt8vVZx2M3OESjrOKORLi5fPYysCnWhAoz4mh+obBkFg==", NodeVersion:"24.22.1", ImageRef:"rt-tools-rea:local"} // ImageDigest recorded by the verified build; ValidatePins rejects empty
+var REAPins = Pins{Version:"7.1.0", NPMIntegrity:"sha512-hUVnKHWF5V2E6S8qFzNsCb80Zy4agVynuv1+4ZzHV0Wt8vVZx2M3OESjrOKORLi5fPYysCnWhAoz4mh+obBkFg==", NodeVersion:"24.22.1", ImageRef:"pwnix-tools-rea:local"} // ImageDigest recorded by the verified build; ValidatePins rejects empty
 func ValidatePins(Pins) error
 type Adapter interface {
     Doctor(ctx context.Context) (DoctorReport, error)
@@ -181,7 +181,7 @@ type DoctorReport struct { Version, NodeVersion string; SupportedRuntime bool; P
 Errors: `rea_provider_unavailable`, `rea_version_unverified`, `rea_node_unsupported`, `rea_integrity_mismatch`, `rea_evidence_too_large`, `capability_probe_failed`.
 
 **Steps:**
-- [ ] 1. Write failing tests: `TestREAPins` (exact 7.1.0/24.22.1, integrity sha512 regex, `latest` rejected); `TestREAVersionMismatch` (fake doctor returns 7.0.0 => `rea_version_unverified`); `TestREANodeUnsupported` (`supported_runtime.satisfied=false` => `rea_node_unsupported`); `TestREANoHostMCPServer` (adapter argv contains no host MCP/URL/secret; MCP adapter uses in-container stdio only); `TestREAEvidenceBounded` (8 MiB/5k facts/depth 64 => truncation or `rea_evidence_too_large`); `TestREAImageLazy` (`EnsureImages` does not build `rt-tools-rea:local`); `TestREAMCPStdioIsolated` (MCP request/response stays in container; no host config/env).
+- [ ] 1. Write failing tests: `TestREAPins` (exact 7.1.0/24.22.1, integrity sha512 regex, `latest` rejected); `TestREAVersionMismatch` (fake doctor returns 7.0.0 => `rea_version_unverified`); `TestREANodeUnsupported` (`supported_runtime.satisfied=false` => `rea_node_unsupported`); `TestREANoHostMCPServer` (adapter argv contains no host MCP/URL/secret; MCP adapter uses in-container stdio only); `TestREAEvidenceBounded` (8 MiB/5k facts/depth 64 => truncation or `rea_evidence_too_large`); `TestREAImageLazy` (`EnsureImages` does not build `pwnix-tools-rea:local`); `TestREAMCPStdioIsolated` (MCP request/response stays in container; no host config/env).
 
 ```go
 func TestREAVersionMismatch(t *testing.T) {

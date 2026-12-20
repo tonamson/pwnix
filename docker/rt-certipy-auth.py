@@ -221,7 +221,7 @@ def run_certipy(binary, target, pfx, cert_password):
 
 def main(argv):
     parser = argparse.ArgumentParser(
-        description="Fixed-contract Certipy certificate-auth helper for rt-tools-apt"
+        description="Fixed-contract Certipy certificate-auth helper for pwnix-tools-apt"
     )
     parser.add_argument("--target", required=True)
     parser.add_argument("--pfx", required=True)

@@ -130,7 +130,7 @@ func TestRtwConfigDefaultsUsedByV2Wiring(t *testing.T) {
 	qemuRT, ok := wiring.Runtimes[runtimepkg.ProviderQEMU].(*runtimepkg.QEMURuntime)
 	require.True(t, ok)
 	require.Equal(t, filepath.Join(cfg.DataDir, "vm-images"), qemuRT.ImageDir)
-	require.Equal(t, "rt-qemu-runner:local", qemuRT.RunnerImage)
+	require.Equal(t, "pwnix-qemu-runner:local", qemuRT.RunnerImage)
 	require.Equal(t, "rt-lab-vm-images", qemuRT.DataVolume)
 	eng := newWorkerEngine(cfg, engine.Config{Store: st, WorkerID: "rtw-defaults"}, wiring)
 	require.Equal(t, 4, eng.MaxConcurrentNodes)
@@ -218,7 +218,7 @@ func TestRtwV2WiringRuntimeEngineAndVerifyConfig(t *testing.T) {
 		ReconcileInterval:  20 * time.Second,
 		MinLabReplays:      3,
 		QEMUImageDir:       filepath.Join(dir, "custom-vm-images"),
-		QEMURunnerImage:    "rt-qemu-runner:test",
+		QEMURunnerImage:    "pwnix-qemu-runner:test",
 		QEMUDataVolume:     "rt-lab-vm-images-test",
 	}
 	wiring, err := buildV2Wiring(st, engineClient, vaultSvc, redactor, cfg)
@@ -248,7 +248,7 @@ func TestRtwV2WiringRuntimeEngineAndVerifyConfig(t *testing.T) {
 	require.True(t, ok, "qemu runtime must be wired")
 	require.Same(t, engineClient, qemuRT.Engine)
 	require.Equal(t, filepath.Join(dir, "custom-vm-images"), qemuRT.ImageDir)
-	require.Equal(t, "rt-qemu-runner:test", qemuRT.RunnerImage)
+	require.Equal(t, "pwnix-qemu-runner:test", qemuRT.RunnerImage)
 	require.Equal(t, "rt-lab-vm-images-test", qemuRT.DataVolume)
 	require.NotNil(t, qemuRT.Now)
 
@@ -282,7 +282,7 @@ func TestRtwV2WiringRuntimeEngineAndVerifyConfig(t *testing.T) {
 	require.Equal(t, config.DefaultQEMURunnerImage, defaultQEMU.RunnerImage)
 	require.Equal(t, config.DefaultQEMUDataVolume, defaultQEMU.DataVolume)
 	require.Equal(t, "rt-lab-vm-images", defaultQEMU.DataVolume)
-	require.Equal(t, "rt-qemu-runner:local", defaultQEMU.RunnerImage)
+	require.Equal(t, "pwnix-qemu-runner:local", defaultQEMU.RunnerImage)
 
 	// Missing dependencies fail closed at construction.
 	_, err = buildV2Wiring(nil, engineClient, vaultSvc, redactor, cfg)
@@ -592,7 +592,7 @@ func TestRtwLabMaintenanceReconcileAvailabilityAndShutdownCleanup(t *testing.T) 
 	// Expired running service is stopped by the TTL sweep.
 	require.NoError(t, st.CreateLabService(ctx, domain.LabService{
 		ID: "svc-expired", EngagementID: "eng-lab", RunID: "run-expired", NodeID: "node-1",
-		ServiceName: "sliver", ImageRef: "rt-lab-sliver:local",
+		ServiceName: "sliver", ImageRef: "pwnix-lab-sliver:local",
 		Status: domain.LabServiceStatusRunning, Health: domain.LabServiceHealthHealthy,
 		CleanupState: domain.LabServiceCleanupStateNone, LabProfile: domain.LabProfileIsolated,
 		ContainerID: "ctr-expired", ApprovalID: "appr-expired",
@@ -603,7 +603,7 @@ func TestRtwLabMaintenanceReconcileAvailabilityAndShutdownCleanup(t *testing.T) 
 	fr.missing["ctr-missing"] = true
 	require.NoError(t, st.CreateLabService(ctx, domain.LabService{
 		ID: "svc-missing", EngagementID: "eng-lab", RunID: "run-missing", NodeID: "node-1",
-		ServiceName: "chisel", ImageRef: "rt-lab-pivot:local",
+		ServiceName: "chisel", ImageRef: "pwnix-lab-pivot:local",
 		Status: domain.LabServiceStatusRunning, Health: domain.LabServiceHealthHealthy,
 		CleanupState: domain.LabServiceCleanupStateNone, LabProfile: domain.LabProfileIsolated,
 		ContainerID: "ctr-missing", ApprovalID: "appr-missing",
@@ -648,7 +648,7 @@ func TestRtwLabMaintenanceReconcileAvailabilityAndShutdownCleanup(t *testing.T) 
 	runnerRow, err := st.GetLabAvailability(ctx, domain.LabAvailabilityKindRunner, "rtw-fake")
 	require.NoError(t, err)
 	require.True(t, runnerRow.Available)
-	for _, ref := range []string{"rt-lab-sliver:local", "rt-lab-pivot:local", "rt-lab-tools:local"} {
+	for _, ref := range []string{"pwnix-lab-sliver:local", "pwnix-lab-pivot:local", "pwnix-lab-tools:local"} {
 		imageRow, err := st.GetLabAvailability(ctx, domain.LabAvailabilityKindImage, ref)
 		require.NoError(t, err, ref)
 		require.True(t, imageRow.Available, ref)
@@ -668,7 +668,7 @@ func TestRtwLabMaintenanceReconcileAvailabilityAndShutdownCleanup(t *testing.T) 
 	fr.imageReady = true
 	require.NoError(t, st.CreateLabService(ctx, domain.LabService{
 		ID: "svc-live", EngagementID: "eng-lab", RunID: "run-live", NodeID: "node-1",
-		ServiceName: "sliver", ImageRef: "rt-lab-sliver:local",
+		ServiceName: "sliver", ImageRef: "pwnix-lab-sliver:local",
 		Status: domain.LabServiceStatusRunning, Health: domain.LabServiceHealthHealthy,
 		CleanupState: domain.LabServiceCleanupStateNone, LabProfile: domain.LabProfileIsolated,
 		ContainerID: "ctr-live", ApprovalID: "appr-live",
@@ -731,7 +731,7 @@ func TestRtwLabMaintenanceRecoversStuckStopAndZeroExpiryCreatingRows(t *testing.
 	// Row left stopping/requested when stop enqueue failed/was lost.
 	require.NoError(t, st.CreateLabService(ctx, domain.LabService{
 		ID: "svc-stuck-stop", EngagementID: "eng-recover", RunID: "run-stuck", NodeID: "node-1",
-		ServiceName: "sliver", ImageRef: "rt-lab-sliver:local",
+		ServiceName: "sliver", ImageRef: "pwnix-lab-sliver:local",
 		Status: domain.LabServiceStatusStopping, Health: domain.LabServiceHealthHealthy,
 		CleanupState: domain.LabServiceCleanupStateRequested, LabProfile: domain.LabProfileIsolated,
 		ContainerID: "ctr-stuck-stop", ApprovalID: "appr-stuck-stop",
@@ -741,7 +741,7 @@ func TestRtwLabMaintenanceRecoversStuckStopAndZeroExpiryCreatingRows(t *testing.
 	// Creating row with zero expires_at older than its start timeout grace.
 	require.NoError(t, st.CreateLabService(ctx, domain.LabService{
 		ID: "svc-zero-expiry", EngagementID: "eng-recover", RunID: "run-zero", NodeID: "node-1",
-		ServiceName: "sliver", ImageRef: "rt-lab-sliver:local",
+		ServiceName: "sliver", ImageRef: "pwnix-lab-sliver:local",
 		Status: domain.LabServiceStatusCreating, Health: domain.LabServiceHealthUnknown,
 		CleanupState: domain.LabServiceCleanupStateNone, LabProfile: domain.LabProfileIsolated,
 		ContainerID: "ctr-zero-expiry", ApprovalID: "appr-zero-expiry",

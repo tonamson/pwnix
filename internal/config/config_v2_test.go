@@ -31,7 +31,7 @@ func TestConfigV2Defaults(t *testing.T) {
 	require.Empty(t, cfg.KBPacksDir)
 	require.Equal(t, 1, cfg.MinLabReplays)
 	require.Equal(t, filepath.Join(cfg.DataDir, "vm-images"), cfg.QEMUImageDir)
-	require.Equal(t, "rt-qemu-runner:local", cfg.QEMURunnerImage)
+	require.Equal(t, "pwnix-qemu-runner:local", cfg.QEMURunnerImage)
 	require.Equal(t, "rt-lab-vm-images", cfg.QEMUDataVolume)
 }
 
@@ -53,12 +53,12 @@ func TestConfigV2Overrides(t *testing.T) {
 
 	qemuImages := filepath.Join(t.TempDir(), "qemu-images")
 	t.Setenv("PWNIX_QEMU_IMAGE_DIR", qemuImages)
-	t.Setenv("PWNIX_QEMU_RUNNER_IMAGE", "rt-qemu-runner-dev:local")
+	t.Setenv("PWNIX_QEMU_RUNNER_IMAGE", "pwnix-qemu-runner-dev:local")
 	t.Setenv("PWNIX_QEMU_DATA_VOLUME", "rt-lab-vm-images-dev")
 	cfg, err = Load()
 	require.NoError(t, err)
 	require.Equal(t, qemuImages, cfg.QEMUImageDir)
-	require.Equal(t, "rt-qemu-runner-dev:local", cfg.QEMURunnerImage)
+	require.Equal(t, "pwnix-qemu-runner-dev:local", cfg.QEMURunnerImage)
 	require.Equal(t, "rt-lab-vm-images-dev", cfg.QEMUDataVolume)
 	t.Setenv("PWNIX_QEMU_IMAGE_DIR", "")
 	t.Setenv("PWNIX_QEMU_RUNNER_IMAGE", "")
@@ -102,7 +102,7 @@ func TestConfigV2InvalidValues(t *testing.T) {
 		{"PWNIX_MIN_LAB_REPLAYS", "abc"},
 		{"PWNIX_MIN_LAB_REPLAYS", "2.5"},
 		{"PWNIX_QEMU_RUNNER_IMAGE", "http://bad:local"},
-		{"PWNIX_QEMU_RUNNER_IMAGE", "rt-qemu-runner"},
+		{"PWNIX_QEMU_RUNNER_IMAGE", "pwnix-qemu-runner"},
 		{"PWNIX_QEMU_DATA_VOLUME", "../escape"},
 		{"PWNIX_QEMU_DATA_VOLUME", "-bad"},
 		{"PWNIX_QEMU_DATA_VOLUME", "bad/name"},

@@ -133,7 +133,7 @@ func packBaseManifest(t *testing.T, name, networkMode, class, risk, outputParser
 		Description:      "pack runtime plumbing test tool",
 		Pack:             "web-mvp",
 		Class:            class,
-		Image:            "rt-tools-web2:local",
+		Image:            "pwnix-tools-web2:local",
 		Binary:           "/usr/bin/packprobe",
 		ArgvPrefix:       []string{"/usr/bin/packprobe"},
 		InputSchema:      schema,

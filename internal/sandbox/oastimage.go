@@ -10,14 +10,14 @@ import (
 // Self-hosted OAST server image constants. The base image digest is pinned and
 // copied into docker/oast.Dockerfile; tests assert exact sync.
 const (
-	defaultOASTImage = "rt-oast:local"
+	defaultOASTImage = "pwnix-oast:local"
 	oastBaseImageRef = "alpine@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f"
 )
 
 // oastDockerfile is the embedded build context for the self-hosted interactsh
 // server image used by operator runbooks/smoke only. It is built lazily via
 // EnsureOASTImage and is never started at worker startup.
-const oastDockerfile = `# Self-hosted interactsh OAST server image (rt-oast:local) built lazily inside
+const oastDockerfile = `# Self-hosted interactsh OAST server image (pwnix-oast:local) built lazily inside
 # dind by the sandbox manager for operator runbook/smoke use only. It is not
 # started at worker startup and never used as an internal OAST client in a
 # sandbox. The base image is digest-pinned and interactsh-server v1.4.1 (MIT)
@@ -26,7 +26,7 @@ FROM alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34
 
 ARG INTERACTSH_VERSION=1.4.1
 
-LABEL org.opencontainers.image.title="rt-oast" \
+LABEL org.opencontainers.image.title="pwnix-oast" \
       org.opencontainers.image.description="Pinned self-hosted interactsh OAST server (MIT; operator runbook only, not started at worker startup)" \
       org.opencontainers.image.version="interactsh-server=${INTERACTSH_VERSION}" \
       org.opencontainers.image.licenses="MIT" \
@@ -79,7 +79,7 @@ func oastToolImageSpec() ToolImageSpec {
 	}
 }
 
-// EnsureOASTImage lazily builds/ensures rt-oast:local via the generic tool
+// EnsureOASTImage lazily builds/ensures pwnix-oast:local via the generic tool
 // image registry.
 func (m *Manager) EnsureOASTImage(ctx context.Context) error {
 	return m.EnsureToolImage(ctx, defaultOASTImage)

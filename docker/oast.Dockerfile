@@ -1,4 +1,4 @@
-# Self-hosted interactsh OAST server image (rt-oast:local) built lazily inside
+# Self-hosted interactsh OAST server image (pwnix-oast:local) built lazily inside
 # dind by the sandbox manager for operator runbook/smoke use only. It is not
 # started at worker startup and never used as an internal OAST client in a
 # sandbox. The base image is digest-pinned and interactsh-server v1.4.1 (MIT)
@@ -7,7 +7,7 @@ FROM alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34
 
 ARG INTERACTSH_VERSION=1.4.1
 
-LABEL org.opencontainers.image.title="rt-oast" \
+LABEL org.opencontainers.image.title="pwnix-oast" \
       org.opencontainers.image.description="Pinned self-hosted interactsh OAST server (MIT; operator runbook only, not started at worker startup)" \
       org.opencontainers.image.version="interactsh-server=${INTERACTSH_VERSION}" \
       org.opencontainers.image.licenses="MIT" \

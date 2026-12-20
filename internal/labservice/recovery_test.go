@@ -77,7 +77,7 @@ func TestCleanupExpiredReapsStaleZeroExpiryCreatingRow(t *testing.T) {
 	seed := func(id string, updatedAt time.Time) domain.LabService {
 		svc := domain.LabService{
 			ID: id, EngagementID: "eng-1", RunID: "run-zero", NodeID: "node-1",
-			ServiceName: "sliver", ImageRef: "rt-lab-sliver:local",
+			ServiceName: "sliver", ImageRef: "pwnix-lab-sliver:local",
 			Status: domain.LabServiceStatusCreating, Health: domain.LabServiceHealthUnknown,
 			CleanupState: domain.LabServiceCleanupStateNone, LabProfile: domain.LabProfileIsolated,
 			ContainerID: "ctr-" + id, ApprovalID: "appr-" + id,

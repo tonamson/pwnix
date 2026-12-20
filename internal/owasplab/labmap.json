@@ -2,7 +2,7 @@
   "version": "1",
   "generated": "2026-12-18",
   "scope": "Local OWASP Top 10 2021 production-validation lab (compose profile lab-owasp10). Validation lab only: separate from M9/M10/M11 assigned-target modes; local authorized targets on 127.0.0.1/lab-net; never expose publicly; tear down after tests; no real secrets.",
-  "note": "EXISTING = present at baseline commit 1458ace (20 embedded sandbox manifests plus registered internal tools: payload_lookup, interactsh_poll, intel and kb tools; M5 report/graph). PLANNED = named in committed plans docs/superpowers/plans/*.md and must be re-verified at execution (M8 recon pack adds nuclei, sqlmap, ffuf, httpx, katana, subfinder, gau, dnsx, dns_axfr, pcap_analyze and osint_lookup; U7 adds trace_capture_mode API wiring, knowledge lake service, cmd/rtexport and rlenv; U4 adds universal report profiles and ATT&CK Navigator layer; M9 adds ATT&CK coverage measurement). ATT&CK technique IDs are generic editorial mappings only: verify them against the harness ATT&CK mapping/M9 coverage and do not present them as verified techniques. Lab challenge names/paths were spot-checked against Juice Shop v20.5.0 /api/Challenges, pinned WebGoat image lesson menu and WrongSecrets /api/challenges on 2026-12-18; always confirm the exact UI text/version in the running lab. Chain steps use harness component/API identifiers in tools when no single agent tool name applies.",
+  "note": "EXISTING = present at baseline commit 1458ace (20 embedded sandbox manifests plus registered internal tools: payload_lookup, interactsh_poll, intel and kb tools; M5 report/graph). PLANNED = named in committed plans docs/superpowers/plans/*.md and must be re-verified at execution (M8 recon pack adds nuclei, sqlmap, ffuf, httpx, katana, subfinder, gau, dnsx, dns_axfr, pcap_analyze and osint_lookup; U7 adds trace_capture_mode API wiring, knowledge lake service, cmd/pwnixexport and rlenv; U4 adds universal report profiles and ATT&CK Navigator layer; M9 adds ATT&CK coverage measurement). ATT&CK technique IDs are generic editorial mappings only: verify them against the harness ATT&CK mapping/M9 coverage and do not present them as verified techniques. Lab challenge names/paths were spot-checked against Juice Shop v20.5.0 /api/Challenges, pinned WebGoat image lesson menu and WrongSecrets /api/challenges on 2026-12-18; always confirm the exact UI text/version in the running lab. Chain steps use harness component/API identifiers in tools when no single agent tool name applies.",
   "apps": [
     {
       "name": "juice-shop",
@@ -1087,11 +1087,11 @@
           "order": 10,
           "stage": "training",
           "role": "rtexport|knowledge",
-          "action": "PLANNED U7: knowledge lake service ingests redacted items into FTS5; cmd/rtexport assembles trajectories/rewards and exports SFT/DPO/RL/raw JSONL.gz + manifest; rlenv provides reset/step/reward RL environment; reward labels derive from verified findings/cleanup/scope/report.",
+          "action": "PLANNED U7: knowledge lake service ingests redacted items into FTS5; cmd/pwnixexport assembles trajectories/rewards and exports SFT/DPO/RL/raw JSONL.gz + manifest; rlenv provides reset/step/reward RL environment; reward labels derive from verified findings/cleanup/scope/report.",
           "tools": ["knowledge.Service", "rtexport", "rlenv"],
           "status": "planned",
           "evidence": "knowledge_items + knowledge_items_fts rows and content_artifact_id blobs; dataset_exports row with manifest_artifact_id; exported JSONL.gz + manifest SHA-256/splits; no secrets.",
-          "training_capture": "U7 T6 knowledge lake service, T7 cmd/rtexport, T8 rlenv, T9 wiring/docs are PLANNED (read existing FTS schema/store T2 and design docs/superpowers/plans/2026-12-17-pwnix-v2-u7-trajectory-knowledge-distillation.md before relying on them)."
+          "training_capture": "U7 T6 knowledge lake service, T7 cmd/pwnixexport, T8 rlenv, T9 wiring/docs are PLANNED (read existing FTS schema/store T2 and design docs/superpowers/plans/2026-12-17-pwnix-v2-u7-trajectory-knowledge-distillation.md before relying on them)."
         }
       ]
     },
@@ -1258,7 +1258,7 @@
           "order": 5,
           "stage": "dataset-export",
           "role": "rtexport",
-          "action": "PLANNED U7 Task 7: cmd/rtexport assembles trajectories/rewards (verified findings/cleanup/scope/report), applies filters/split, writes SFT/DPO/RL/raw JSONL.gz + manifest and stores manifest encrypted via dataset_exports.manifest_artifact_id; double-checks redaction.",
+          "action": "PLANNED U7 Task 7: cmd/pwnixexport assembles trajectories/rewards (verified findings/cleanup/scope/report), applies filters/split, writes SFT/DPO/RL/raw JSONL.gz + manifest and stores manifest encrypted via dataset_exports.manifest_artifact_id; double-checks redaction.",
           "tools": ["rtexport"],
           "status": "planned",
           "evidence": "JSONL.gz rows parse and match manifest sha256/row_count/splits; dataset_exports row with manifest_artifact_id; output bytes contain no secret/API key; deterministic ordering.",

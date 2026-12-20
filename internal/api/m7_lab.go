@@ -281,14 +281,15 @@ func buildLabSettingsPayload(settings *domain.LabSettings, rows []domain.LabAvai
 	}
 
 	// Image build status covers every descriptor image, the known skipped
-	// wine runner image, and any persisted rt-lab-* image rows. Missing rows
-	// fail closed unknown.
+	// wine runner image, and any persisted pwnix-lab-* image rows (the legacy
+	// rt-lab-* prefix is still honored for rows written before the rename).
+	// Missing rows fail closed unknown.
 	imageNames := map[string]bool{phase3.ImageLabWine: true}
 	for _, ref := range labservice.DescriptorImageRefs() {
 		imageNames[ref] = true
 	}
 	for name := range imageRows {
-		if strings.HasPrefix(name, "rt-lab-") {
+		if strings.HasPrefix(name, "pwnix-lab-") || strings.HasPrefix(name, "rt-lab-") {
 			imageNames[name] = true
 		}
 	}

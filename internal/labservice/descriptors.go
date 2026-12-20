@@ -244,7 +244,7 @@ func cloneDescriptor(d ServiceDescriptor) ServiceDescriptor {
 var phase3Descriptors = []ServiceDescriptor{
 	{
 		Name: "sliver", Title: "Sliver C2 Server", Pack: PackPhase3,
-		Image: "rt-lab-sliver:local", Version: "1.6.0", License: "GPL-3.0",
+		Image: "pwnix-lab-sliver:local", Version: "1.6.0", License: "GPL-3.0",
 		LabProfile: domain.LabProfileIsolated, LabOnly: true, ProductionAllowable: false,
 		ApprovalClass: "c2_listener", NetworkProfile: NetworkProfileIsolated,
 		ResourceLimits: ResourceLimits{
@@ -264,7 +264,7 @@ var phase3Descriptors = []ServiceDescriptor{
 	},
 	{
 		Name: "caldera", Title: "MITRE Caldera C2", Pack: PackPhase3,
-		Image: "rt-lab-caldera:local", Version: "5.0.0", License: "Apache-2.0",
+		Image: "pwnix-lab-caldera:local", Version: "5.0.0", License: "Apache-2.0",
 		UnavailableReason: phase3.CalderaUnavailableReason,
 		LabProfile:        domain.LabProfileIsolated, LabOnly: true, ProductionAllowable: false,
 		ApprovalClass: "c2_listener", NetworkProfile: NetworkProfileIsolated,
@@ -287,7 +287,7 @@ var phase3Descriptors = []ServiceDescriptor{
 	},
 	{
 		Name: "mythic", Title: "Mythic C2", Pack: PackPhase3,
-		Image: "rt-lab-mythic:local", Version: "3.4", License: "BSD-3-Clause",
+		Image: "pwnix-lab-mythic:local", Version: "3.4", License: "BSD-3-Clause",
 		UnavailableReason: phase3.MythicUnavailableReason,
 		LabProfile:        domain.LabProfileIsolated, LabOnly: true, ProductionAllowable: false,
 		ApprovalClass: "c2_listener", NetworkProfile: NetworkProfileIsolated,
@@ -306,7 +306,7 @@ var phase3Descriptors = []ServiceDescriptor{
 	},
 	{
 		Name: "empire", Title: "PowerShell Empire C2", Pack: PackPhase3,
-		Image: "rt-lab-empire:local", Version: "7.1.0", License: "BSD-3-Clause",
+		Image: "pwnix-lab-empire:local", Version: "7.1.0", License: "BSD-3-Clause",
 		UnavailableReason: phase3.EmpireUnavailableReason,
 		LabProfile:        domain.LabProfileIsolated, LabOnly: true, ProductionAllowable: false,
 		ApprovalClass: "c2_listener", NetworkProfile: NetworkProfileIsolated,
@@ -325,7 +325,7 @@ var phase3Descriptors = []ServiceDescriptor{
 	},
 	{
 		Name: "responder", Title: "Responder LLMNR/NBT-NS Poisoner", Pack: PackPhase3,
-		Image: "rt-lab-tools:local", Version: "3.2.2.0", License: "GPL-3.0-only",
+		Image: "pwnix-lab-tools:local", Version: "3.2.2.0", License: "GPL-3.0-only",
 		UnavailableReason: phase3.ResponderUnavailableReason,
 		LabProfile:        domain.LabProfileIsolated, LabOnly: true, ProductionAllowable: false,
 		ApprovalClass: "l2_poisoning", NetworkProfile: NetworkProfileIsolatedL2,
@@ -347,7 +347,7 @@ var phase3Descriptors = []ServiceDescriptor{
 	},
 	{
 		Name: "chisel", Title: "Chisel Pivot Tunnel", Pack: PackPhase3,
-		Image: "rt-lab-pivot:local", Version: "1.10.1", License: "MIT",
+		Image: "pwnix-lab-pivot:local", Version: "1.10.1", License: "MIT",
 		LabProfile: domain.LabProfileIsolated, LabOnly: true, ProductionAllowable: false,
 		ApprovalClass: "pivot_tunnel", NetworkProfile: NetworkProfileMulti,
 		ResourceLimits: ResourceLimits{
@@ -367,7 +367,7 @@ var phase3Descriptors = []ServiceDescriptor{
 	},
 	{
 		Name: "ligolo-ng", Title: "Ligolo-ng Pivot Agent (privileged network required)", Pack: PackPhase3,
-		Image: "rt-lab-pivot:local", Version: "0.9.3", License: "GPL-3.0",
+		Image: "pwnix-lab-pivot:local", Version: "0.9.3", License: "GPL-3.0",
 		LabProfile: domain.LabProfileIsolated, LabOnly: true, ProductionAllowable: false,
 		ApprovalClass: "pivot_tunnel", NetworkProfile: NetworkProfileMulti,
 		RequiresPrivilegedNetwork: true,

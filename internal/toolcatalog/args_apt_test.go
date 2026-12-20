@@ -71,7 +71,7 @@ func aptManifestArgs(t *testing.T, name string) json.RawMessage {
 
 func TestAPTManifestsValidAndMetadata(t *testing.T) {
 	expectedChecksum := aptDockerfileChecksum(t)
-	require.Equal(t, expectedChecksum, "sha256:ff45fc037ef63b64daadb5453550ffccaab0b29ff0b5a5d8a0014755f7c0e861",
+	require.Equal(t, expectedChecksum, "sha256:3704ba8b6c29cf738bd46753b0d552a5ed902e08f5c0afb42a673bdaf2fdf5a0",
 		"apt-tools.Dockerfile changed; update APT manifest checksums and tool image metadata")
 
 	expectedRoles := map[string][]string{
@@ -468,7 +468,7 @@ func TestNmapManifestSupersetMetadata(t *testing.T) {
 	require.NoError(t, Validate(m))
 	require.Equal(t, "apt-internal", m.Pack)
 	require.Equal(t, "apt", m.Class)
-	require.Equal(t, "rt-tools-apt:local", m.Image)
+	require.Equal(t, "pwnix-tools-apt:local", m.Image)
 	require.Equal(t, "high", m.Risk)
 	require.Equal(t, "recon", m.ApprovalClass)
 	require.Equal(t, map[string]string{"_default": "recon"}, m.ActionClasses)
@@ -492,7 +492,7 @@ func TestNmapManifestSupersetMetadata(t *testing.T) {
 	for _, candidate := range List() {
 		if candidate.Name == m.Name {
 			count++
-			require.Equal(t, "rt-tools-apt:local", candidate.Image)
+			require.Equal(t, "pwnix-tools-apt:local", candidate.Image)
 		}
 	}
 	require.Equal(t, 1, count, "nmap_scan must exist exactly once (M6 file edited in place)")
@@ -872,7 +872,7 @@ func TestBloodHoundManifestRequiresDomainAndScopedDC(t *testing.T) {
 	require.NoError(t, Validate(m))
 	require.Equal(t, "apt-internal", m.Pack)
 	require.Equal(t, "apt", m.Class)
-	require.Equal(t, "rt-tools-apt:local", m.Image)
+	require.Equal(t, "pwnix-tools-apt:local", m.Image)
 	require.Equal(t, "high", m.Risk)
 	require.Equal(t, "ad_graph", m.ApprovalClass)
 	require.Equal(t, map[string]string{"_default": "ad_graph"}, m.ActionClasses)

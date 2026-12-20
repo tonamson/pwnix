@@ -641,7 +641,7 @@ test('OWASP phase 2 live evidence and report screenshots', async ({page}) => {
 docker compose up -d --wait dind rtd rtw
 ./scripts/owasp-lab.sh up
 PWNIX_OWASP_ACCEPTANCE=1 docker compose --profile e2e run --rm \
-  -v rt-data:/data:ro -v "$PWD/.superpowers/validation/owasp-phase2/screenshots:/evidence" \
+  -v pwnix-data:/data:ro -v "$PWD/.superpowers/validation/owasp-phase2/screenshots:/evidence" \
   -e PWNIX_OWASP_ACCEPTANCE=1 -e PWNIX_API_URL=http://rtd:8787 -e PWNIX_TOKEN_FILE=/data/auth.token -e PWNIX_EVIDENCE_DIR=/evidence \
   web-e2e
 ./scripts/owasp-lab.sh down

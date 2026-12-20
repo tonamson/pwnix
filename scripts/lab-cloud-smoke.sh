@@ -179,7 +179,7 @@ if [ "${PWNIX_M7_LAB_SMOKE:-${RT_M7_LAB_SMOKE:-0}}" = "1" ]; then
       -e PWNIX_M7_LAB_SMOKE=1 \
       -e PWNIX_LAB_CLOUD_ENDPOINT="$ENDPOINT" \
       gotool-dind go test ./internal/sandbox ./internal/labrunner -run 'TestM7LabCloudSmoke|TestM7RunnerLiveSmoke' -count=1 -v; then
-    fail "Go dind smokes TestM7LabCloudSmoke/TestM7RunnerLiveSmoke failed (requires PWNIX_TOOLS_BUILD_LIVE=1 built rt-cloud-tools:local and rt-lab-tools:local images in dind)"
+    fail "Go dind smokes TestM7LabCloudSmoke/TestM7RunnerLiveSmoke failed (requires PWNIX_TOOLS_BUILD_LIVE=1 built pwnix-cloud-tools:local and pwnix-lab-tools:local images in dind)"
   fi
 else
   echo "[lab-cloud-smoke] SKIP: PWNIX_M7_LAB_SMOKE not set; Go dind smokes (secret injection visibility/mode, service lifecycle, lab-cloud reachability) skipped"

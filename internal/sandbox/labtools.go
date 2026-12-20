@@ -10,8 +10,8 @@ import (
 )
 
 // Canonical Phase 3 lab image refs. Images that could not be reproducibly
-// pinned and verified (rt-lab-wine:local, rt-lab-caldera:local,
-// rt-lab-mythic:local, rt-lab-empire:local) are omitted from lazy
+// pinned and verified (pwnix-lab-wine:local, pwnix-lab-caldera:local,
+// pwnix-lab-mythic:local, pwnix-lab-empire:local) are omitted from lazy
 // registration and recorded in LabImageCapabilitySkips; EnsureToolImage fails
 // closed with "no lazy builder registered" for them.
 const (
@@ -37,7 +37,7 @@ var labImageCapabilitySkips = []ToolCapabilitySkip{
 	{
 		ImageRef: phase3.ImageLabWine,
 		Tool:     "wine-rubeus-mimikatz-atomic-wine",
-		Reason:   "rt-lab-wine:local skipped: GhostPack/Rubeus 1.6.4 publishes only source archives (no prebuilt Rubeus.exe binary/checksum), and a verified Wine runtime able to execute the x64 Mimikatz 2.2.0 trunk PE binaries could not be built/smoke-tested on the arm64 dind baseline; no Dockerfile, lazy registration, rubeus_action or mimikatz_action manifest until verified",
+		Reason:   "pwnix-lab-wine:local skipped: GhostPack/Rubeus 1.6.4 publishes only source archives (no prebuilt Rubeus.exe binary/checksum), and a verified Wine runtime able to execute the x64 Mimikatz 2.2.0 trunk PE binaries could not be built/smoke-tested on the arm64 dind baseline; no Dockerfile, lazy registration, rubeus_action or mimikatz_action manifest until verified",
 	},
 	{
 		ImageRef: phase3.ImageCaldera,
@@ -136,7 +136,7 @@ func LabImageSkipFor(imageRef string) (ToolCapabilitySkip, bool) {
 	return ToolCapabilitySkip{}, false
 }
 
-// labToolsDockerfile is the embedded Dockerfile for rt-lab-tools:local:
+// labToolsDockerfile is the embedded Dockerfile for pwnix-lab-tools:local:
 // Atomic Red Team (MIT) pinned commit and Metasploit Framework 6.5.15
 // (BSD-3-Clause) source build with SHA-256 verified archives. hashcat and
 // Responder are omitted until a pinned, hardened-runtime-compatible build is
@@ -227,7 +227,7 @@ FROM alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34
 ARG ATOMIC_COMMIT=a0e3f9bc69fed2fd711bd1f1aa87a40c33482fe6
 ARG MSF_VERSION=6.5.15
 
-LABEL org.opencontainers.image.title="rt-lab-tools" \
+LABEL org.opencontainers.image.title="pwnix-lab-tools" \
       org.opencontainers.image.description="Pinned Phase 3 ephemeral lab tools (Atomic Red Team curated Linux subset, Metasploit Framework 6.5.15 internal-only; hashcat and Responder omitted until verified)" \
       org.opencontainers.image.version="atomic-red-team=${ATOMIC_COMMIT},metasploit=${MSF_VERSION}" \
       org.opencontainers.image.licenses="MIT,BSD-3-Clause" \
@@ -261,33 +261,33 @@ RUN set -eux; \
       libgcc=14.2.0-r6; \
     addgroup -g 65532 rt; \
     adduser -D -u 65532 -G rt -H -h /tmp -s /sbin/nologin rt; \
-    mkdir -p /work /work/out /opt/rt-lab-tools /usr/share/licenses/rt-lab-tools; \
+    mkdir -p /work /work/out /opt/pwnix-lab-tools /usr/share/licenses/pwnix-lab-tools; \
     chown -R 65532:65532 /work; \
     chmod 0755 /work; \
     chmod 1777 /tmp
 
 COPY --from=builder /out/atomic-red-team /opt/atomic-red-team
-COPY --from=builder /out/licenses/ /usr/share/licenses/rt-lab-tools/
+COPY --from=builder /out/licenses/ /usr/share/licenses/pwnix-lab-tools/
 COPY --from=msf-builder /opt/metasploit /opt/metasploit
 COPY --from=msf-builder /opt/msf-bundle /opt/msf-bundle
-COPY --from=msf-builder /out/licenses/metasploit-LICENSE.txt /usr/share/licenses/rt-lab-tools/metasploit-LICENSE.txt
+COPY --from=msf-builder /out/licenses/metasploit-LICENSE.txt /usr/share/licenses/pwnix-lab-tools/metasploit-LICENSE.txt
 COPY lab-tools/rt-atomic /usr/local/bin/rt-atomic
-COPY lab-tools/rt-atomic.py /opt/rt-lab-tools/rt_atomic.py
+COPY lab-tools/rt-atomic.py /opt/pwnix-lab-tools/rt_atomic.py
 COPY lab-tools/rt-msf /usr/local/bin/rt-msf
-COPY lab-tools/rt-msf.py /opt/rt-lab-tools/rt_msf.py
+COPY lab-tools/rt-msf.py /opt/pwnix-lab-tools/rt_msf.py
 
 RUN set -eux; \
     chmod 0755 /usr/local/bin/rt-atomic /usr/local/bin/rt-msf; \
-    chmod 0644 /opt/rt-lab-tools/rt_atomic.py /opt/rt-lab-tools/rt_msf.py; \
-    chmod -R a+rX /opt/atomic-red-team /opt/rt-lab-tools /usr/share/licenses/rt-lab-tools; \
+    chmod 0644 /opt/pwnix-lab-tools/rt_atomic.py /opt/pwnix-lab-tools/rt_msf.py; \
+    chmod -R a+rX /opt/atomic-red-team /opt/pwnix-lab-tools /usr/share/licenses/pwnix-lab-tools; \
     chmod 0644 /opt/metasploit/.bundle/config; \
-    python3 -m py_compile /opt/rt-lab-tools/rt_atomic.py /opt/rt-lab-tools/rt_msf.py; \
+    python3 -m py_compile /opt/pwnix-lab-tools/rt_atomic.py /opt/pwnix-lab-tools/rt_msf.py; \
     python3 -c 'import yaml; print("lab-tools-python-ok")'; \
     rt-atomic --version; \
     rt-msf --version | grep -q "${MSF_VERSION}"; \
     rt-msf --help >/dev/null; \
     rt-atomic --technique-id T1082 --target-profile linux | grep -q '"technique_id":"T1082"'; \
-    rm -rf /opt/rt-lab-tools/__pycache__ /tmp/.cache /tmp/.config /tmp/rt-msf-home
+    rm -rf /opt/pwnix-lab-tools/__pycache__ /tmp/.cache /tmp/.config /tmp/rt-msf-home
 
 WORKDIR /work
 ENV HOME=/tmp PYTHONDONTWRITEBYTECODE=1
@@ -301,7 +301,7 @@ const labToolsAtomicWrapper = `#!/bin/sh
 # technique IDs and the pinned executor command are executed; no arbitrary
 # flags, shell fragments or input overrides are accepted.
 set -eu
-exec python3 /opt/rt-lab-tools/rt_atomic.py "$@"
+exec python3 /opt/pwnix-lab-tools/rt_atomic.py "$@"
 `
 
 const labToolsAtomicHelper = `#!/usr/bin/env python3
@@ -482,7 +482,7 @@ const labToolsMSFWrapper = `#!/bin/sh
 # allowlisted scalar fields only; no shell interpolation, payload, listener or
 # arbitrary module/option is accepted.
 set -eu
-exec python3 /opt/rt-lab-tools/rt_msf.py "$@"
+exec python3 /opt/pwnix-lab-tools/rt_msf.py "$@"
 `
 
 const labToolsMSFHelper = `#!/usr/bin/env python3
@@ -810,7 +810,7 @@ FROM alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34
 
 ARG SLIVER_VERSION=1.6.0
 
-LABEL org.opencontainers.image.title="rt-lab-sliver" \
+LABEL org.opencontainers.image.title="pwnix-lab-sliver" \
       org.opencontainers.image.description="Pinned Sliver C2 server (GPL-3.0 internal-only, not redistributed)" \
       org.opencontainers.image.version="sliver=${SLIVER_VERSION}" \
       org.opencontainers.image.licenses="GPL-3.0" \
@@ -821,17 +821,17 @@ RUN set -eux; \
     apk add --no-cache ca-certificates=20261020-r0; \
     addgroup -g 65532 rt; \
     adduser -D -u 65532 -G rt -H -h /tmp -s /sbin/nologin rt; \
-    mkdir -p /work /usr/share/licenses/rt-lab-sliver; \
+    mkdir -p /work /usr/share/licenses/pwnix-lab-sliver; \
     chown -R 65532:65532 /work; \
     chmod 0755 /work; \
     chmod 1777 /tmp
 
 COPY --from=builder /out/bin/sliver-server /usr/local/bin/sliver-server
-COPY --from=builder /out/licenses/ /usr/share/licenses/rt-lab-sliver/
+COPY --from=builder /out/licenses/ /usr/share/licenses/pwnix-lab-sliver/
 
 RUN set -eux; \
     chmod 0755 /usr/local/bin/sliver-server; \
-    chmod -R a+rX /usr/share/licenses/rt-lab-sliver; \
+    chmod -R a+rX /usr/share/licenses/pwnix-lab-sliver; \
     sliver-server version | grep -q "${SLIVER_VERSION}"; \
     rm -rf /work/.sliver
 
@@ -914,7 +914,7 @@ FROM alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34
 ARG CHISEL_VERSION=1.10.1
 ARG LIGOLO_VERSION=0.9.3
 
-LABEL org.opencontainers.image.title="rt-lab-pivot" \
+LABEL org.opencontainers.image.title="pwnix-lab-pivot" \
       org.opencontainers.image.description="Pinned Phase 3 pivot tooling (chisel MIT, ligolo-ng GPL-3.0 internal-only; no TUN/privileged baseline)" \
       org.opencontainers.image.version="chisel=${CHISEL_VERSION},ligolo-ng=${LIGOLO_VERSION}" \
       org.opencontainers.image.licenses="MIT,GPL-3.0" \
@@ -925,7 +925,7 @@ RUN set -eux; \
     apk add --no-cache ca-certificates=20261020-r0; \
     addgroup -g 65532 rt; \
     adduser -D -u 65532 -G rt -H -h /tmp -s /sbin/nologin rt; \
-    mkdir -p /work /work/out /usr/share/licenses/rt-lab-pivot; \
+    mkdir -p /work /work/out /usr/share/licenses/pwnix-lab-pivot; \
     chown -R 65532:65532 /work; \
     chmod 0755 /work; \
     chmod 1777 /tmp
@@ -933,11 +933,11 @@ RUN set -eux; \
 COPY --from=builder /out/bin/chisel /usr/local/bin/chisel
 COPY --from=builder /out/bin/ligolo-proxy /usr/local/bin/ligolo-proxy
 COPY --from=builder /out/bin/ligolo-agent /usr/local/bin/ligolo-agent
-COPY --from=builder /out/licenses/ /usr/share/licenses/rt-lab-pivot/
+COPY --from=builder /out/licenses/ /usr/share/licenses/pwnix-lab-pivot/
 
 RUN set -eux; \
     chmod 0755 /usr/local/bin/chisel /usr/local/bin/ligolo-proxy /usr/local/bin/ligolo-agent; \
-    chmod -R a+rX /usr/share/licenses/rt-lab-pivot; \
+    chmod -R a+rX /usr/share/licenses/pwnix-lab-pivot; \
     cd /tmp; \
     chisel --version | grep -qx "${CHISEL_VERSION}"; \
     ligolo-proxy --version 2>&1 | grep -q "Ligolo-ng ${LIGOLO_VERSION}"; \
@@ -986,17 +986,17 @@ func labPivotToolImageSpec() ToolImageSpec {
 	}
 }
 
-// EnsureLabToolsImage lazily builds/ensures rt-lab-tools:local.
+// EnsureLabToolsImage lazily builds/ensures pwnix-lab-tools:local.
 func (m *Manager) EnsureLabToolsImage(ctx context.Context) error {
 	return m.EnsureToolImage(ctx, LabToolsImage)
 }
 
-// EnsureLabSliverImage lazily builds/ensures rt-lab-sliver:local.
+// EnsureLabSliverImage lazily builds/ensures pwnix-lab-sliver:local.
 func (m *Manager) EnsureLabSliverImage(ctx context.Context) error {
 	return m.EnsureToolImage(ctx, LabSliverImage)
 }
 
-// EnsureLabPivotImage lazily builds/ensures rt-lab-pivot:local.
+// EnsureLabPivotImage lazily builds/ensures pwnix-lab-pivot:local.
 func (m *Manager) EnsureLabPivotImage(ctx context.Context) error {
 	return m.EnsureToolImage(ctx, LabPivotImage)
 }

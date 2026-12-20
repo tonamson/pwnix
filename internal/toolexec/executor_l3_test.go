@@ -75,7 +75,7 @@ func gatewayTestManifest(withPorts bool) toolcatalog.Manifest {
 		Description:      "gateway test probe",
 		Pack:             "web-mvp",
 		Class:            "active",
-		Image:            "rt-tools-web2:local",
+		Image:            "pwnix-tools-web2:local",
 		Binary:           "/usr/bin/gwprobe",
 		ArgvPrefix:       []string{"/usr/bin/gwprobe"},
 		InputSchema:      schema,
@@ -465,7 +465,7 @@ func TestGatewayDomainResolutionAndAllowRules(t *testing.T) {
 	require.Equal(t, "gateway", proposed["network_mode"])
 	require.Equal(t, "high", proposed["risk"])
 	require.Equal(t, "scan", proposed["approval_class"])
-	require.Equal(t, "rt-tools-web2:local", proposed["image"])
+	require.Equal(t, "pwnix-tools-web2:local", proposed["image"])
 	require.Equal(t, "sha256:runtime-image", proposed["image_id"])
 	require.Equal(t, []any{"10.1.2.3", "203.0.113.9"}, proposed["resolved_ips"])
 	require.Equal(t, []any{"rule-domain-1"}, proposed["matched_scope_rule_ids"])

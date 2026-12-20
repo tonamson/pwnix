@@ -3,7 +3,7 @@
   "description": "Run pinned ProjectDiscovery naabu 2.8.0 in TCP connect mode through the L3 gateway against validated IP/CIDR targets and explicit ports. Fixed rate/concurrency flags only; no SYN/raw sockets, no update checks, no proxy; returns bounded JSONL port results.",
   "pack": "web-phase2",
   "class": "active",
-  "image": "rt-tools-web2:local",
+  "image": "pwnix-tools-web2:local",
   "binary": "/usr/local/bin/naabu",
   "argv_prefix": [
     "/usr/local/bin/naabu",
@@ -63,9 +63,9 @@
   "max_output_bytes": 262144,
   "requires_approval": true,
   "version": "1",
-  "checksum": "sha256:48815ea47e1ed02af6fac27dbf840506f87b197da2294944d14ab034940eeced",
+  "checksum": "sha256:5b29b3ea4b269d0248a2133151fd3f4745dfeb65f18c117c77b24a7b0f0d5856",
   "license": "MIT",
-  "license_note": "naabu 2.8.0 (projectdiscovery/naabu) MIT license; pinned musl release binary verified by SHA-256 and built into internal image rt-tools-web2:local; internal-only, not redistributed",
+  "license_note": "naabu 2.8.0 (projectdiscovery/naabu) MIT license; pinned musl release binary verified by SHA-256 and built into internal image pwnix-tools-web2:local; internal-only, not redistributed",
   "approval_class": "scan",
   "action_classes": {
     "_default": "scan"

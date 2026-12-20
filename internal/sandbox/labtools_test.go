@@ -49,8 +49,8 @@ func TestLabToolsImageSyncAndPins(t *testing.T) {
 	labAssertPinnedFrom(t, instructions, labToolsBaseImageRef)
 
 	spec, ok := LookupToolImage(LabToolsImage)
-	require.True(t, ok, "rt-lab-tools:local must be registered in the lazy image registry")
-	require.Equal(t, "rt-lab-tools:local", LabToolsImage)
+	require.True(t, ok, "pwnix-lab-tools:local must be registered in the lazy image registry")
+	require.Equal(t, "pwnix-lab-tools:local", LabToolsImage)
 	require.Equal(t, LabToolsImage, spec.ImageRef)
 	require.Equal(t, labToolsBaseImageRef, spec.BaseImageRef)
 	require.Equal(t, labToolsDockerfile, spec.Dockerfile)
@@ -73,7 +73,7 @@ func TestLabToolsImageSyncAndPins(t *testing.T) {
 		"ARG MSF_LICENSE_SHA256=" + phase3.MetasploitLicenseSHA256,
 		"redcanaryco/atomic-red-team/archive/${ATOMIC_COMMIT}.tar.gz",
 		"rapid7/metasploit-framework/archive/refs/tags/${MSF_VERSION}.tar.gz",
-		`org.opencontainers.image.title="rt-lab-tools"`,
+		`org.opencontainers.image.title="pwnix-lab-tools"`,
 		`org.opencontainers.image.version="atomic-red-team=${ATOMIC_COMMIT},metasploit=${MSF_VERSION}"`,
 		`org.opencontainers.image.licenses="MIT,BSD-3-Clause"`,
 		"internal-only, not redistributed",
@@ -83,11 +83,11 @@ func TestLabToolsImageSyncAndPins(t *testing.T) {
 		"USER 65532:65532",
 		"/usr/local/bin/rt-atomic",
 		"/usr/local/bin/rt-msf",
-		"/opt/rt-lab-tools/rt_atomic.py",
-		"/opt/rt-lab-tools/rt_msf.py",
+		"/opt/pwnix-lab-tools/rt_atomic.py",
+		"/opt/pwnix-lab-tools/rt_msf.py",
 		"/opt/metasploit",
 		"/opt/msf-bundle",
-		"/usr/share/licenses/rt-lab-tools",
+		"/usr/share/licenses/pwnix-lab-tools",
 	} {
 		require.Contains(t, instructions, want)
 	}
@@ -95,7 +95,7 @@ func TestLabToolsImageSyncAndPins(t *testing.T) {
 		"hashcat=", "rt-hashcat", "/opt/hashcat", "hashcat-",
 	} {
 		require.NotContains(t, strings.ToLower(instructions), forbidden,
-			"unverified artifact %q must be omitted from rt-lab-tools:local", forbidden)
+			"unverified artifact %q must be omitted from pwnix-lab-tools:local", forbidden)
 	}
 	// Responder is omitted: no wrapper, payload, license copy, args or
 	// registry metadata pointing at an unavailable runtime.
@@ -106,14 +106,14 @@ func TestLabToolsImageSyncAndPins(t *testing.T) {
 		"GPL-3.0-only", "py3-aioquic", "py3-netifaces",
 	} {
 		require.NotContains(t, instructions, forbidden,
-			"omitted Responder artifact %q must not be present in rt-lab-tools:local", forbidden)
+			"omitted Responder artifact %q must not be present in pwnix-lab-tools:local", forbidden)
 	}
 	require.NotContains(t, spec.BuildFiles, "lab-tools/rt-responder")
 	labAssertNoPlaceholdersOrSecrets(t, labToolsDockerfile, instructions)
 
 	atomicWrapper := string(spec.BuildFiles["lab-tools/rt-atomic"])
 	require.True(t, strings.HasPrefix(atomicWrapper, "#!/bin/sh\n"))
-	require.Contains(t, atomicWrapper, "exec python3 /opt/rt-lab-tools/rt_atomic.py")
+	require.Contains(t, atomicWrapper, "exec python3 /opt/pwnix-lab-tools/rt_atomic.py")
 	helper := string(spec.BuildFiles["lab-tools/rt-atomic.py"])
 	require.Contains(t, helper, phase3.AtomicPinnedCommit)
 	require.Contains(t, helper, "ALLOWLIST")
@@ -125,7 +125,7 @@ func TestLabToolsImageSyncAndPins(t *testing.T) {
 	}
 	msfWrapper := string(spec.BuildFiles["lab-tools/rt-msf"])
 	require.True(t, strings.HasPrefix(msfWrapper, "#!/bin/sh\n"))
-	require.Contains(t, msfWrapper, "exec python3 /opt/rt-lab-tools/rt_msf.py")
+	require.Contains(t, msfWrapper, "exec python3 /opt/pwnix-lab-tools/rt_msf.py")
 	msfHelper := string(spec.BuildFiles["lab-tools/rt-msf.py"])
 	require.Contains(t, msfHelper, phase3.MetasploitPinnedVersion)
 	require.Contains(t, msfHelper, "ALLOWLIST")
@@ -152,8 +152,8 @@ func TestLabSliverImageSyncAndPins(t *testing.T) {
 	labAssertPinnedFrom(t, instructions, labSliverBaseImageRef)
 
 	spec, ok := LookupToolImage(LabSliverImage)
-	require.True(t, ok, "rt-lab-sliver:local must be registered")
-	require.Equal(t, "rt-lab-sliver:local", LabSliverImage)
+	require.True(t, ok, "pwnix-lab-sliver:local must be registered")
+	require.Equal(t, "pwnix-lab-sliver:local", LabSliverImage)
 	require.Equal(t, LabSliverImage, spec.ImageRef)
 	require.Equal(t, labSliverBaseImageRef, spec.BaseImageRef)
 	require.Equal(t, labSliverDockerfile, spec.Dockerfile)
@@ -167,7 +167,7 @@ func TestLabSliverImageSyncAndPins(t *testing.T) {
 		"ARG SLIVER_LINUX_ARM64_SHA256=" + phase3.SliverLinuxArm64SHA256,
 		"ARG SLIVER_LICENSE_SHA256=" + phase3.SliverLicenseSHA256,
 		"releases/download/v${SLIVER_VERSION}/sliver-server_linux-${sliver_arch}",
-		`org.opencontainers.image.title="rt-lab-sliver"`,
+		`org.opencontainers.image.title="pwnix-lab-sliver"`,
 		`org.opencontainers.image.version="sliver=${SLIVER_VERSION}"`,
 		`org.opencontainers.image.licenses="GPL-3.0"`,
 		"internal-only, not redistributed",
@@ -192,8 +192,8 @@ func TestLabPivotImageSyncAndPins(t *testing.T) {
 	labAssertPinnedFrom(t, instructions, labPivotBaseImageRef)
 
 	spec, ok := LookupToolImage(LabPivotImage)
-	require.True(t, ok, "rt-lab-pivot:local must be registered")
-	require.Equal(t, "rt-lab-pivot:local", LabPivotImage)
+	require.True(t, ok, "pwnix-lab-pivot:local must be registered")
+	require.Equal(t, "pwnix-lab-pivot:local", LabPivotImage)
 	require.Equal(t, LabPivotImage, spec.ImageRef)
 	require.Equal(t, labPivotBaseImageRef, spec.BaseImageRef)
 	require.Equal(t, labPivotDockerfile, spec.Dockerfile)
@@ -208,7 +208,7 @@ func TestLabPivotImageSyncAndPins(t *testing.T) {
 		phase3.PivotChiselLinuxArm64SHA,
 		"ligolo-ng_proxy",
 		"ligolo-ng_agent",
-		`org.opencontainers.image.title="rt-lab-pivot"`,
+		`org.opencontainers.image.title="pwnix-lab-pivot"`,
 		`org.opencontainers.image.version="chisel=${CHISEL_VERSION},ligolo-ng=${LIGOLO_VERSION}"`,
 		`org.opencontainers.image.licenses="MIT,GPL-3.0"`,
 		"internal-only, not redistributed",
@@ -238,7 +238,7 @@ func TestLabToolImagesLazyBuildAndFailureErrors(t *testing.T) {
 		t.Run(imageRef, func(t *testing.T) {
 			fe := newFakeEngine(t)
 			fe.markImage("rtguard:local")
-			fe.markImage("rt-sandbox-web:local")
+			fe.markImage("pwnix-sandbox-web:local")
 			m := NewManager(fe.client(t), t.TempDir())
 
 			// EnsureImages never lazily builds lab images.
@@ -277,7 +277,7 @@ func TestLabToolImagesLazyBuildAndFailureErrors(t *testing.T) {
 	// Inspect failure is surfaced and never falls back to build.
 	feInspect := newFakeEngine(t)
 	feInspect.markImage("rtguard:local")
-	feInspect.markImage("rt-sandbox-web:local")
+	feInspect.markImage("pwnix-sandbox-web:local")
 	mInspect := NewManager(feInspect.client(t), t.TempDir())
 	feInspect.fail("image-inspect", http.StatusInternalServerError)
 	err := mInspect.EnsureLabToolsImage(context.Background())
@@ -288,7 +288,7 @@ func TestLabToolImagesLazyBuildAndFailureErrors(t *testing.T) {
 	// Base pull failure is surfaced clearly.
 	fePull := newFakeEngine(t)
 	fePull.markImage("rtguard:local")
-	fePull.markImage("rt-sandbox-web:local")
+	fePull.markImage("pwnix-sandbox-web:local")
 	mPull := NewManager(fePull.client(t), t.TempDir())
 	fePull.fail("image-pull", http.StatusInternalServerError)
 	err = mPull.EnsureLabPivotImage(context.Background())
@@ -300,7 +300,7 @@ func TestLabToolImagesLazyBuildAndFailureErrors(t *testing.T) {
 	// Build failure is surfaced clearly and leaves image absent.
 	feBuild := newFakeEngine(t)
 	feBuild.markImage("rtguard:local")
-	feBuild.markImage("rt-sandbox-web:local")
+	feBuild.markImage("pwnix-sandbox-web:local")
 	feBuild.markImage(labSliverBaseImageRef)
 	mBuild := NewManager(feBuild.client(t), t.TempDir())
 	feBuild.fail("image-build", http.StatusInternalServerError)
@@ -312,7 +312,7 @@ func TestLabToolImagesLazyBuildAndFailureErrors(t *testing.T) {
 	// Post-build missing image fails closed.
 	feDrop := newFakeEngine(t)
 	feDrop.markImage("rtguard:local")
-	feDrop.markImage("rt-sandbox-web:local")
+	feDrop.markImage("pwnix-sandbox-web:local")
 	feDrop.markImage(labToolsBaseImageRef)
 	mDrop := NewManager(feDrop.client(t), t.TempDir())
 	feDrop.dropBuiltTag = LabToolsImage
@@ -362,7 +362,7 @@ func TestLabToolCapabilitiesAndSkips(t *testing.T) {
 		require.False(t, registered, "skipped image %s must not be registered", skip.ImageRef)
 		fe := newFakeEngine(t)
 		fe.markImage("rtguard:local")
-		fe.markImage("rt-sandbox-web:local")
+		fe.markImage("pwnix-sandbox-web:local")
 		m := NewManager(fe.client(t), t.TempDir())
 		err := m.EnsureToolImage(context.Background(), skip.ImageRef)
 		require.Error(t, err)
@@ -372,7 +372,7 @@ func TestLabToolCapabilitiesAndSkips(t *testing.T) {
 		require.Contains(t, byImage, ref)
 	}
 	if _, skipped := LabImageSkipFor(phase3.ImageLabWine); !skipped {
-		t.Fatal("rt-lab-wine skip entry missing")
+		t.Fatal("pwnix-lab-wine skip entry missing")
 	}
 	imageSkips[0].Reason = "tampered"
 	require.NotEqual(t, "tampered", LabImageCapabilitySkips()[0].Reason)

@@ -63,7 +63,7 @@ type Config struct {
 	LabReconcileInterval time.Duration
 	// LabWineImage is the local Wine runner image reference. Override with
 	// PWNIX_LAB_WINE_IMAGE only for explicit dev/test configuration; validated as
-	// a local image ref (default rt-lab-wine:local).
+	// a local image ref (default pwnix-lab-wine:local).
 	LabWineImage string
 	// LabQEMUImage is an optional local QEMU runner image reference validated
 	// when PWNIX_LAB_QEMU_IMAGE is set. Empty means the baseline notconfigured
@@ -109,7 +109,7 @@ type Config struct {
 	QEMUImageDir string
 	// QEMURunnerImage is the local QEMU runner/helper image used by
 	// runtime.QEMURuntime. Override with PWNIX_QEMU_RUNNER_IMAGE (default
-	// PWNIX_LAB_QEMU_IMAGE when set, otherwise rt-qemu-runner:local).
+	// PWNIX_LAB_QEMU_IMAGE when set, otherwise pwnix-qemu-runner:local).
 	QEMURunnerImage string
 	// QEMUDataVolume is the dind named volume mounted at /data for QEMU
 	// helpers/runners. Override with PWNIX_QEMU_DATA_VOLUME (default
@@ -161,7 +161,7 @@ func (c Config) String() string {
 func (c Config) GoString() string { return c.String() }
 
 // DefaultLabWineImage is the canonical local Wine runner image ref.
-const DefaultLabWineImage = "rt-lab-wine:local"
+const DefaultLabWineImage = "pwnix-lab-wine:local"
 
 // DefaultDataDir is ~/.pwnix. Installs from before the rename keep using
 // ~/.rt-research until ~/.pwnix exists, so existing data is never orphaned.
@@ -348,7 +348,7 @@ func Load() (Config, error) {
 }
 
 // DefaultQEMURunnerImage is the canonical local QEMU runner/helper image ref.
-const DefaultQEMURunnerImage = "rt-qemu-runner:local"
+const DefaultQEMURunnerImage = "pwnix-qemu-runner:local"
 
 // DefaultQEMUDataVolume is the dind named volume mounted at /data for QEMU
 // base images and per-VM overlays (matches compose rt-lab-vm-images).

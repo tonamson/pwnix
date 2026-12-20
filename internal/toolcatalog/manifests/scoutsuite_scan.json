@@ -3,10 +3,10 @@
   "description": "Run pinned ScoutSuite multi-cloud security audit with fixed wrapper argv and broker-injected credential files; writes JSON reports to /work/out for collected-file parsing. Uses the separate GPL-2.0-only image.",
   "pack": "cloud",
   "class": "cloud",
-  "image": "rt-cloud-scoutsuite:local",
-  "binary": "/usr/local/bin/rt-cloud-scoutsuite",
+  "image": "pwnix-cloud-scoutsuite:local",
+  "binary": "/usr/local/bin/pwnix-cloud-scoutsuite",
   "argv_prefix": [
-    "/usr/local/bin/rt-cloud-scoutsuite"
+    "/usr/local/bin/pwnix-cloud-scoutsuite"
   ],
   "input_schema": {
     "type": "object",

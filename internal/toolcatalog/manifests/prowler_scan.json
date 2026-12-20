@@ -3,7 +3,7 @@
   "description": "Run pinned Prowler cloud security/compliance checks with fixed wrapper argv and broker-injected credential files (JSON output). Only curated services and strict check IDs are accepted.",
   "pack": "cloud",
   "class": "cloud",
-  "image": "rt-cloud-tools:local",
+  "image": "pwnix-cloud-tools:local",
   "binary": "/usr/local/bin/rt-prowler",
   "argv_prefix": [
     "/usr/local/bin/rt-prowler"

@@ -97,8 +97,8 @@ images="$(compose exec -T dind docker images --format '{{.Repository}}:{{.Tag}}'
   || fail "could not list images inside dind"
 printf '%s\n' "$images"
 printf '%s\n' "$images" | grep -qx 'rtguard:local' || fail "image rtguard:local missing in dind"
-printf '%s\n' "$images" | grep -qx 'rt-sandbox-web:local' || fail "image rt-sandbox-web:local missing in dind"
-echo "[lab-smoke] PASS: rtguard:local and rt-sandbox-web:local present in dind"
+printf '%s\n' "$images" | grep -qx 'pwnix-sandbox-web:local' || fail "image pwnix-sandbox-web:local missing in dind"
+echo "[lab-smoke] PASS: rtguard:local and pwnix-sandbox-web:local present in dind"
 
 echo "== 4/6 start lab (profile lab) =="
 compose --profile lab up -d --wait lab || fail "docker compose --profile lab up -d --wait lab failed"
