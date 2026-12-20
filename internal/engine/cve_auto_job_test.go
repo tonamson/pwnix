@@ -3,7 +3,9 @@ package engine
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -14,10 +16,14 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"pwnix/internal/agents"
+	"pwnix/internal/artifacts"
+	"pwnix/internal/attackkb"
 	"pwnix/internal/cveauto"
 	"pwnix/internal/domain"
+	"pwnix/internal/gateway"
 	"pwnix/internal/queue"
 	"pwnix/internal/store"
+	"pwnix/internal/vault"
 )
 
 type fakeCVEResearchCall struct {
@@ -658,6 +664,620 @@ func TestExecuteCVEResearchVerifyJobsAndEvents(t *testing.T) {
 	assert.Contains(t, sm["reason_codes"], "verified")
 }
 
+type failingCVEJobPromoter struct {
+	err error
+}
+
+func (p *failingCVEJobPromoter) PromoteAIVerified(ctx context.Context, in domain.VerifiedPromotion) (domain.DistillDoc, error) {
+	return domain.DistillDoc{}, p.err
+}
+
+type realCVEVerifyFixture struct {
+	h       *harness
+	svc     *cveauto.Service
+	cveID   string
+	docID   string
+	runID   string
+	binding *cveauto.VerificationBinding
+}
+
+func setupRealCVEVerifyFixture(t *testing.T, cveID string) *realCVEVerifyFixture {
+	t.Helper()
+	h := newHarness(t)
+	seedAutoCandidate(t, h, cveID)
+	seedAutoVerifySettings(t, h, nil)
+	now := *h.now
+	require.NoError(t, h.st.CreateProviderProfile(h.ctx, domain.ProviderProfile{
+		ID: "profile-1", Name: "Provider 1", Protocol: domain.ProtocolOpenAIChat,
+		BaseURL: "https://provider.example.test/v1", DefaultModel: "research-model",
+		Models: []string{"research-model"}, Status: "active", CreatedAt: now, UpdatedAt: now,
+	}))
+	arts := &artifacts.Store{
+		Records: h.st, Dir: filepath.Join(t.TempDir(), "artifacts"),
+		Now: func() time.Time { return *h.now },
+	}
+	text := []byte("Authoritative NVD advisory for " + cveID + ": an HTTP parameter reaches a shell sink.")
+	art, err := arts.PutOrReuse(h.ctx, "run-cve-verify", "cve_auto:"+cveID+":nvd:1", "untrusted", "application/json", text)
+	require.NoError(t, err)
+	manifest := hash64("b")
+	evidenceID := "ev_" + uuid.NewString()
+	evidenceURL := "https://nvd.nist.gov/vuln/detail/" + cveID
+	require.NoError(t, h.st.UpsertAutoEvidence(h.ctx, domain.AutoEvidence{
+		ID: evidenceID, CVEID: cveID, SourceKey: "nvd", URL: evidenceURL, URLHash: hash64("1"),
+		Title: "NVD record " + cveID, MediaType: "application/json", ArtifactID: art.ID,
+		RawSHA256: art.SHA256, TextSHA256: art.SHA256, TextBytes: len(text),
+		Truncated: false, Stale: false, HTTPStatus: 200, LicenseNote: "",
+		WarningsJSON: "[]", ProvenanceJSON: "{}",
+		FetchedAt: now.Add(-time.Hour), ExpiresAt: now.Add(24 * time.Hour),
+		CreatedAt: now, UpdatedAt: now,
+	}))
+	citation := agents.DistillerCitation{
+		Title: "NVD record " + cveID, URL: evidenceURL, ArtifactID: art.ID, SHA256: art.SHA256,
+	}
+	claims := []agents.ResearchClaim{{
+		ClaimID: "clm_root_cause", Target: "root_cause",
+		Statement:   "The request parameter reaches a shell sink without validation.",
+		EvidenceIDs: []string{evidenceID}, Citations: []agents.DistillerCitation{citation}, Confidence: 0.9,
+	}}
+	claimsRaw, err := json.Marshal(claims)
+	require.NoError(t, err)
+	out := agents.DistillerOutput{
+		SchemaVersion: "1", CVEID: cveID, Title: "Command injection " + cveID,
+		VulnClass: "command_injection", CWE: []string{"CWE-78"}, CAPEC: []string{"CAPEC-88"},
+		RootCause:         "The request parameter reaches a shell sink without validation.",
+		AffectedComponent: "Example Server /api/run", Preconditions: []string{"Network access"},
+		AttackPrimitive: "Command injection", DataFlow: "HTTP parameter to shell command",
+		ExploitationMethodology: []string{"Identify the forwarding endpoint."},
+		Constraints:             []string{"Handler reachable."}, FailureModes: []string{"Parameter escaped."},
+		Detection: "Unexpected shell process creation.", Remediation: "Upgrade and avoid shell invocation.",
+		References: []agents.DistillerReference{{Title: citation.Title, URL: citation.URL, ArtifactID: citation.ArtifactID, SHA256: citation.SHA256}},
+		Confidence: 0.82, UnresolvedGaps: []string{"No public exploit reviewed."},
+		AttackIdeas: []agents.DistillerIdea{}, FutureTargetHypotheses: []string{"Other CGI handlers."},
+	}
+	outRaw, err := json.Marshal(out)
+	require.NoError(t, err)
+	docID := "kdoc_" + cveID
+	knowledgeID := "ki_" + cveID
+	_, err = h.st.DB().ExecContext(h.ctx, `INSERT INTO knowledge_items
+		(id, kind, title, trust, created_at, updated_at, visibility) VALUES (?,?,?,?,?,?,?)`,
+		knowledgeID, "kb_cve", "Item "+cveID, "derived",
+		now.UTC().Format(cveAutoSQLTimeLayout), now.UTC().Format(cveAutoSQLTimeLayout), "provisional")
+	require.NoError(t, err)
+	doc := domain.DistillDoc{
+		ID: docID, CVEID: cveID, Status: domain.DistillStatusReady, Version: 1,
+		SourceHash: manifest, Model: "research-model",
+		PromptVersion: domain.AutoVerifyResearchPromptVersion, SchemaVersion: domain.DistillSchemaVersion,
+		ProviderProfileID: "profile-1", Trust: domain.KnowledgeTrustDerived,
+		KnowledgeItemID: knowledgeID,
+		Title:           out.Title, VulnClass: out.VulnClass, RootCause: out.RootCause,
+		AffectedComponent: out.AffectedComponent, AttackPrimitive: out.AttackPrimitive,
+		DataFlow: out.DataFlow, Detection: out.Detection, Remediation: out.Remediation,
+		Confidence: out.Confidence, DocJSON: string(outRaw),
+		CreatedAt: now, UpdatedAt: now, CompletedAt: now,
+	}
+	doc.ContentHash = attackkb.ContentHashForDoc(doc)
+	require.NotEmpty(t, doc.ContentHash)
+	require.NoError(t, h.st.PublishDistillDoc(h.ctx, doc, nil))
+	runID := "cres_" + uuid.NewString()
+	require.NoError(t, h.st.CreateResearchRun(h.ctx, domain.ResearchRun{
+		ID: runID, CVEID: cveID, Trigger: domain.DistillTriggerAuto,
+		Status: domain.ResearchRunCompleted, RequestedBy: "cve_auto",
+		ResearchProviderProfileID: "profile-1", ResearchModel: "research-model",
+		ResearchPromptVersion: domain.AutoVerifyResearchPromptVersion,
+		ResearchSchemaVersion: agents.CVEResearchSchemaVersion,
+		PromptSHA256:          agents.CVEResearchPromptHash(), SkillHashesJSON: "[]",
+		EvidenceManifestHash: manifest, EvidenceIDsJSON: `["` + evidenceID + `"]`,
+		DocID: docID, DocVersion: 1, DocContentHash: doc.ContentHash,
+		ClaimsJSON: string(claimsRaw), WarningsJSON: "[]", UsageRecordIDsJSON: "[]",
+		CreatedAt: now, StartedAt: now, CompletedAt: now, UpdatedAt: now,
+	}))
+	verOut := agents.VerificationOutput{
+		SchemaVersion: agents.CVEVerifySchemaVersion, CVEID: cveID,
+		DocContentHash: doc.ContentHash, EvidenceManifestHash: manifest,
+		Verdict: "verified", Confidence: 0.95,
+		Claims: []agents.VerificationClaim{{
+			ClaimID: "clm_root_cause", Verdict: "supported",
+			Explanation: "The supplied evidence supports the claim.",
+			EvidenceIDs: []string{evidenceID},
+			Citations:   []agents.DistillerCitation{citation}, Confidence: 0.9,
+		}},
+		Contradictions: []string{}, Hallucinations: []string{},
+		CitationErrors: []string{}, CatalogErrors: []string{}, Notes: []string{},
+	}
+	verRaw, err := json.Marshal(verOut)
+	require.NoError(t, err)
+	gw := &fakeGateway{script: func(req gateway.CallRequest, index int) (gateway.CallResult, error) {
+		return gateway.CallResult{Text: string(verRaw), StopReason: "stop"}, nil
+	}}
+	set := agents.NewSet(gw)
+	set.Now = func() time.Time { return *h.now }
+	set.Nonce = func() string { return "nonce-real-cve-verify" }
+	svc := &cveauto.Service{
+		Store: h.st, Artifacts: arts, Agents: set,
+		Redactor: vault.NewRedactor(), Now: func() time.Time { return *h.now },
+	}
+	h.eng.CVEVerify = svc
+	return &realCVEVerifyFixture{
+		h: h, svc: svc, cveID: cveID, docID: docID, runID: runID,
+		binding: &cveauto.VerificationBinding{
+			DocID: docID, DocVersion: 1,
+			DocContentHash: doc.ContentHash, EvidenceManifestHash: manifest,
+		},
+	}
+}
+
+func countCVEVerifyEventsForID(t *testing.T, st *store.Store, verificationID string) int {
+	t.Helper()
+	rows, err := st.DB().Query(`SELECT payload_json FROM events WHERE kind=?`, EventCVEVerifyRun)
+	require.NoError(t, err)
+	defer rows.Close()
+	count := 0
+	for rows.Next() {
+		var raw string
+		require.NoError(t, rows.Scan(&raw))
+		var payload cveVerifyEventPayload
+		if json.Unmarshal([]byte(raw), &payload) == nil && payload.VerificationID == verificationID {
+			count++
+		}
+	}
+	require.NoError(t, rows.Err())
+	return count
+}
+
+func TestCVEVerifyRealServicePromotionFailureEmitsSingleEvent(t *testing.T) {
+	t.Run("promoter failure", func(t *testing.T) {
+		fx := setupRealCVEVerifyFixture(t, "CVE-2025-9901")
+		fx.svc.Promoter = &failingCVEJobPromoter{err: errors.New("promoter unavailable for test")}
+		verID := "ver_" + uuid.NewString()
+		_, created, err := fx.h.eng.EnqueueCVEVerify(fx.h.ctx, fx.cveID, "manual", verID, fx.binding, false)
+		require.NoError(t, err)
+		require.True(t, created)
+		job := fx.h.claimJob("worker-cve")
+		err = fx.h.eng.HandleJob(fx.h.ctx, *job)
+		require.Error(t, err)
+		require.ErrorIs(t, err, cveauto.ErrPromotionPending)
+		assert.Equal(t, 1, countCVEVerifyEventsForID(t, fx.h.st, verID))
+		st, serr := fx.h.st.GetAutoVerifyState(fx.h.ctx, fx.cveID)
+		require.NoError(t, serr)
+		assert.Equal(t, domain.AutoVerifyStagePromotionPending, st.Stage)
+		assert.Equal(t, "promotion_pending", st.LastError)
+		assert.False(t, st.NextRetryAt.IsZero())
+	})
+	t.Run("nil promoter", func(t *testing.T) {
+		fx := setupRealCVEVerifyFixture(t, "CVE-2025-9902")
+		verID := "ver_" + uuid.NewString()
+		_, created, err := fx.h.eng.EnqueueCVEVerify(fx.h.ctx, fx.cveID, "manual", verID, fx.binding, false)
+		require.NoError(t, err)
+		require.True(t, created)
+		job := fx.h.claimJob("worker-cve")
+		err = fx.h.eng.HandleJob(fx.h.ctx, *job)
+		require.Error(t, err)
+		require.ErrorIs(t, err, cveauto.ErrAutoVerifyUnavailable)
+		assert.Equal(t, 1, countCVEVerifyEventsForID(t, fx.h.st, verID))
+		st, serr := fx.h.st.GetAutoVerifyState(fx.h.ctx, fx.cveID)
+		require.NoError(t, serr)
+		assert.Equal(t, domain.AutoVerifyStagePromotionPending, st.Stage)
+		assert.Equal(t, "promoter_unavailable", st.LastError)
+		assert.False(t, st.NextRetryAt.IsZero())
+	})
+}
+
+func TestCVEResearchVerifyVerifiedDocSkips(t *testing.T) {
+	hashA, hashB := hash64("a"), hash64("b")
+
+	t.Run("research operator verified skip", func(t *testing.T) {
+		h := newHarness(t)
+		cveID := "CVE-2025-9501"
+		seedAutoCandidate(t, h, cveID)
+		seedAutoReadyDoc(t, h, cveID, "verified", "operator", hashA, hashB)
+		h.eng.CVEResearch = &fakeCVEResearchRunner{fn: func(ctx context.Context, cveID string, opts cveauto.ResearchOptions) (cveauto.ResearchResult, error) {
+			return cveauto.ResearchResult{
+				CVEID: cveID, RunID: opts.RunID, DocID: "kdoc_" + cveID, DocVersion: 1,
+				DocContentHash: hashA, EvidenceManifestHash: hashB,
+				Status: domain.DistillStatusReady, Skipped: true, Reason: "verified",
+			}, nil
+		}}
+		h.eng.CVEVerify = &fakeCVEVerifyRunner{}
+		_, _, err := h.eng.EnqueueCVEResearch(h.ctx, cveID, "manual", "cres_"+uuid.NewString(), false)
+		require.NoError(t, err)
+		job := h.claimJob("worker-cve")
+		require.NoError(t, h.eng.HandleJob(h.ctx, *job))
+		st, err := h.st.GetAutoVerifyState(h.ctx, cveID)
+		require.NoError(t, err)
+		assert.Equal(t, domain.AutoVerifyStageVerificationPassed, st.Stage)
+		assert.NotEqual(t, domain.AutoVerifyStageInconclusive, st.Stage)
+		assert.NotEqual(t, domain.AutoVerifyStageVerifiedAI, st.Stage)
+		vjobs, err := h.st.ListActiveJobsByKind(h.ctx, JobKindCVEVerify)
+		require.NoError(t, err)
+		assert.Empty(t, vjobs)
+		evs, err := h.st.ListEventsFiltered(h.ctx, store.EventFilter{Kind: EventCVEResearchRun, Limit: 20})
+		require.NoError(t, err)
+		require.Len(t, evs, 1)
+		payload := decodeEventMap(t, evs[0].PayloadJSON)
+		assert.Contains(t, payload["reason_codes"], "verified_operator")
+	})
+
+	t.Run("research ai verified skip", func(t *testing.T) {
+		h := newHarness(t)
+		cveID := "CVE-2025-9502"
+		seedAutoCandidate(t, h, cveID)
+		seedAutoReadyDoc(t, h, cveID, "verified", "ai_verifier", hashA, hashB)
+		h.eng.CVEResearch = &fakeCVEResearchRunner{fn: func(ctx context.Context, cveID string, opts cveauto.ResearchOptions) (cveauto.ResearchResult, error) {
+			return cveauto.ResearchResult{
+				CVEID: cveID, RunID: opts.RunID, DocID: "kdoc_" + cveID, DocVersion: 1,
+				DocContentHash: hashA, EvidenceManifestHash: hashB,
+				Status: domain.DistillStatusReady, Skipped: true, Reason: "verified",
+			}, nil
+		}}
+		h.eng.CVEVerify = &fakeCVEVerifyRunner{}
+		_, _, err := h.eng.EnqueueCVEResearch(h.ctx, cveID, "manual", "cres_"+uuid.NewString(), false)
+		require.NoError(t, err)
+		job := h.claimJob("worker-cve")
+		require.NoError(t, h.eng.HandleJob(h.ctx, *job))
+		st, err := h.st.GetAutoVerifyState(h.ctx, cveID)
+		require.NoError(t, err)
+		assert.Equal(t, domain.AutoVerifyStageVerifiedAI, st.Stage)
+		evs, err := h.st.ListEventsFiltered(h.ctx, store.EventFilter{Kind: EventCVEResearchRun, Limit: 20})
+		require.NoError(t, err)
+		require.Len(t, evs, 1)
+		payload := decodeEventMap(t, evs[0].PayloadJSON)
+		assert.Contains(t, payload["reason_codes"], "verified_ai")
+	})
+
+	t.Run("verify operator verified skip", func(t *testing.T) {
+		h := newHarness(t)
+		cveID := "CVE-2025-9503"
+		seedAutoCandidate(t, h, cveID)
+		seedAutoReadyDoc(t, h, cveID, "verified", "operator", hashA, hashB)
+		verify := &fakeCVEVerifyRunner{verifyFn: func(ctx context.Context, cveID string, opts cveauto.VerifyOptions) (cveauto.VerifyResult, error) {
+			return cveauto.VerifyResult{
+				CVEID: cveID, VerificationID: opts.VerificationID,
+				Skipped: true, Reasons: []string{"verified_operator"},
+			}, nil
+		}}
+		h.eng.CVEVerify = verify
+		verID := "ver_" + uuid.NewString()
+		_, _, err := h.eng.EnqueueCVEVerify(h.ctx, cveID, "manual", verID, &cveauto.VerificationBinding{
+			DocID: "kdoc_" + cveID, DocVersion: 1, DocContentHash: hashA, EvidenceManifestHash: hashB,
+		}, false)
+		require.NoError(t, err)
+		job := h.claimJob("worker-cve")
+		require.NoError(t, h.eng.HandleJob(h.ctx, *job))
+		st, err := h.st.GetAutoVerifyState(h.ctx, cveID)
+		require.NoError(t, err)
+		assert.Equal(t, domain.AutoVerifyStageVerificationPassed, st.Stage)
+		assert.NotEqual(t, domain.AutoVerifyStageInconclusive, st.Stage)
+		assert.NotEqual(t, domain.AutoVerifyStageVerifiedAI, st.Stage)
+		vevs, err := h.st.ListEventsFiltered(h.ctx, store.EventFilter{Kind: EventCVEVerifyRun, Limit: 20})
+		require.NoError(t, err)
+		require.Len(t, vevs, 1)
+		ev := decodeEventMap(t, vevs[0].PayloadJSON)
+		assert.Equal(t, "verified", ev["verdict"])
+		assert.Equal(t, true, ev["gate_passed"])
+		assert.Equal(t, false, ev["promoted"])
+		assert.Contains(t, ev["reason_codes"], "verified_operator")
+	})
+
+	t.Run("verify ai verified skip and race promotion", func(t *testing.T) {
+		h := newHarness(t)
+		cveID := "CVE-2025-9504"
+		seedAutoCandidate(t, h, cveID)
+		seedAutoReadyDoc(t, h, cveID, "derived", "", hashA, hashB)
+		verify := &fakeCVEVerifyRunner{verifyFn: func(ctx context.Context, cveID string, opts cveauto.VerifyOptions) (cveauto.VerifyResult, error) {
+			// Simulate another worker promoting the doc concurrently while this
+			// verifier attempt was in flight; service returns Skipped with empty
+			// verdict.
+			_, uerr := h.st.DB().ExecContext(ctx, `UPDATE cve_distill_docs
+				SET trust='verified', verified_by='ai_verifier', verified_at=?
+				WHERE cve_id=?`, h.now.UTC().Format(cveAutoSQLTimeLayout), cveID)
+			require.NoError(t, uerr)
+			return cveauto.VerifyResult{CVEID: cveID, VerificationID: opts.VerificationID, Skipped: true}, nil
+		}}
+		h.eng.CVEVerify = verify
+		verID := "ver_" + uuid.NewString()
+		_, _, err := h.eng.EnqueueCVEVerify(h.ctx, cveID, "manual", verID, &cveauto.VerificationBinding{
+			DocID: "kdoc_" + cveID, DocVersion: 1, DocContentHash: hashA, EvidenceManifestHash: hashB,
+		}, false)
+		require.NoError(t, err)
+		job := h.claimJob("worker-cve")
+		require.NoError(t, h.eng.HandleJob(h.ctx, *job))
+		st, err := h.st.GetAutoVerifyState(h.ctx, cveID)
+		require.NoError(t, err)
+		assert.Equal(t, domain.AutoVerifyStageVerifiedAI, st.Stage)
+		assert.NotEqual(t, domain.AutoVerifyStageInconclusive, st.Stage)
+		vevs, err := h.st.ListEventsFiltered(h.ctx, store.EventFilter{Kind: EventCVEVerifyRun, Limit: 20})
+		require.NoError(t, err)
+		require.Len(t, vevs, 1)
+		ev := decodeEventMap(t, vevs[0].PayloadJSON)
+		assert.Equal(t, "verified", ev["verdict"])
+		assert.Equal(t, true, ev["gate_passed"])
+		assert.Equal(t, true, ev["promoted"])
+		assert.Contains(t, ev["reason_codes"], "verified_ai")
+	})
+}
+
+func TestCVEResearchRecheckReopensTerminalStates(t *testing.T) {
+	hashA, hashB := hash64("a"), hash64("b")
+	for i, stage := range []domain.AutoVerifyStage{
+		domain.AutoVerifyStageRejected, domain.AutoVerifyStageInconclusive, domain.AutoVerifyStageVerificationPassed,
+	} {
+		t.Run(string(stage), func(t *testing.T) {
+			h := newHarness(t)
+			cveID := fmt.Sprintf("CVE-2025-960%d", i+1)
+			seedAutoCandidate(t, h, cveID)
+			seedAutoState(t, h, domain.AutoVerifyState{
+				CVEID: cveID, Stage: stage, Attempts: 2, LastError: "prior",
+				WarningCodesJSON: `["timeout"]`, WarningCount: 1,
+			})
+			research := &fakeCVEResearchRunner{fn: func(ctx context.Context, cveID string, opts cveauto.ResearchOptions) (cveauto.ResearchResult, error) {
+				return cveauto.ResearchResult{
+					CVEID: cveID, RunID: opts.RunID, DocID: "kdoc_" + cveID, DocVersion: 1,
+					DocContentHash: hashA, EvidenceManifestHash: hashB,
+					Status: domain.DistillStatusReady, Skipped: true, Reason: "research_cache",
+				}, nil
+			}}
+			h.eng.CVEResearch = research
+			h.eng.CVEVerify = &fakeCVEVerifyRunner{}
+			runID := "cres_" + uuid.NewString()
+			payload, err := json.Marshal(CVEResearchJobPayload{CVEID: cveID, Trigger: "recheck", RunID: runID})
+			require.NoError(t, err)
+			require.NoError(t, h.eng.HandleJob(h.ctx, queue.Job{
+				ID: "j-recheck", Kind: JobKindCVEResearch, LeaseOwner: "w", Payload: payload,
+			}))
+			calls := research.snapshot()
+			require.Len(t, calls, 1)
+			assert.True(t, calls[0].Opts.Force, "recheck must bypass research cache/force")
+			vjobs, err := h.st.ListActiveJobsByKind(h.ctx, JobKindCVEVerify)
+			require.NoError(t, err)
+			require.Len(t, vjobs, 1, "recheck must revisit terminal states by enqueueing verify")
+			var vp CVEVerifyJobPayload
+			require.NoError(t, json.Unmarshal(vjobs[0].Payload, &vp))
+			assert.True(t, vp.Force)
+			assert.Equal(t, "recheck", vp.Trigger)
+			st, err := h.st.GetAutoVerifyState(h.ctx, cveID)
+			require.NoError(t, err)
+			assert.Equal(t, domain.AutoVerifyStageVerifyQueued, st.Stage)
+		})
+	}
+
+	t.Run("verify recheck passes force", func(t *testing.T) {
+		h := newHarness(t)
+		cveID := "CVE-2025-9610"
+		seedAutoCandidate(t, h, cveID)
+		seedAutoState(t, h, domain.AutoVerifyState{
+			CVEID: cveID, Stage: domain.AutoVerifyStageRejected, Attempts: 1,
+		})
+		verify := &fakeCVEVerifyRunner{verifyFn: func(ctx context.Context, cveID string, opts cveauto.VerifyOptions) (cveauto.VerifyResult, error) {
+			return cveauto.VerifyResult{
+				CVEID: cveID, VerificationID: opts.VerificationID,
+				Verdict: domain.VerificationVerdictRejected, GatePassed: false,
+			}, nil
+		}}
+		h.eng.CVEVerify = verify
+		payload, err := json.Marshal(CVEVerifyJobPayload{CVEID: cveID, Trigger: "recheck"})
+		require.NoError(t, err)
+		require.NoError(t, h.eng.HandleJob(h.ctx, queue.Job{
+			ID: "j-vrecheck", Kind: JobKindCVEVerify, LeaseOwner: "w", Payload: payload,
+		}))
+		calls := verify.verifySnapshot()
+		require.Len(t, calls, 1)
+		assert.True(t, calls[0].Opts.Force, "recheck must force Verify")
+	})
+}
+
+func TestCVEVerifyCrossCVEPromotionRetryRejected(t *testing.T) {
+	h := newHarness(t)
+	seedAutoCandidate(t, h, "CVE-2025-9651")
+	seedAutoCandidate(t, h, "CVE-2025-9652")
+	verID := "ver_" + uuid.NewString()
+	seedAutoVerification(t, h, verID, "CVE-2025-9652", "kdoc_CVE-2025-9652", true, false)
+	seedAutoState(t, h, domain.AutoVerifyState{
+		CVEID: "CVE-2025-9651", Stage: domain.AutoVerifyStagePromotionPending,
+		Attempts: 1, LastVerificationID: verID, LastError: "promotion_pending",
+	})
+	before, err := h.st.GetAutoVerifyState(h.ctx, "CVE-2025-9651")
+	require.NoError(t, err)
+	verify := &fakeCVEVerifyRunner{}
+	h.eng.CVEVerify = verify
+	payload, err := json.Marshal(CVEVerifyJobPayload{
+		CVEID: "CVE-2025-9651", Trigger: "auto", VerificationID: verID,
+	})
+	require.NoError(t, err)
+	err = h.eng.HandleJob(h.ctx, queue.Job{
+		ID: "j-cross", Kind: JobKindCVEVerify, LeaseOwner: "w", Payload: payload,
+	})
+	require.Error(t, err)
+	require.ErrorIs(t, err, cveauto.ErrVerificationBindingMismatch)
+	assert.Empty(t, verify.verifySnapshot())
+	assert.Empty(t, verify.retrySnapshot())
+	after, err := h.st.GetAutoVerifyState(h.ctx, "CVE-2025-9651")
+	require.NoError(t, err)
+	assert.Equal(t, before.Stage, after.Stage)
+	assert.Equal(t, before.Attempts, after.Attempts)
+	assert.Equal(t, before.LastVerificationID, after.LastVerificationID)
+	assert.Equal(t, before.LastError, after.LastError)
+	assert.Equal(t, before.UpdatedAt, after.UpdatedAt)
+
+	// Non-promotion path with a cross-CVE verification id also fails closed
+	// without mutating state or invoking the verifier.
+	h2 := newHarness(t)
+	seedAutoCandidate(t, h2, "CVE-2025-9653")
+	seedAutoCandidate(t, h2, "CVE-2025-9654")
+	ver2 := "ver_" + uuid.NewString()
+	seedAutoVerification(t, h2, ver2, "CVE-2025-9654", "kdoc_CVE-2025-9654", true, false)
+	seedAutoState(t, h2, domain.AutoVerifyState{
+		CVEID: "CVE-2025-9653", Stage: domain.AutoVerifyStageVerifyQueued, LastVerificationID: ver2,
+	})
+	before2, err := h2.st.GetAutoVerifyState(h2.ctx, "CVE-2025-9653")
+	require.NoError(t, err)
+	verify2 := &fakeCVEVerifyRunner{}
+	h2.eng.CVEVerify = verify2
+	payload2, err := json.Marshal(CVEVerifyJobPayload{
+		CVEID: "CVE-2025-9653", Trigger: "auto", VerificationID: ver2,
+	})
+	require.NoError(t, err)
+	err = h2.eng.HandleJob(h2.ctx, queue.Job{
+		ID: "j-cross2", Kind: JobKindCVEVerify, LeaseOwner: "w", Payload: payload2,
+	})
+	require.Error(t, err)
+	require.ErrorIs(t, err, cveauto.ErrVerificationBindingMismatch)
+	assert.Empty(t, verify2.verifySnapshot())
+	assert.Empty(t, verify2.retrySnapshot())
+	after2, err := h2.st.GetAutoVerifyState(h2.ctx, "CVE-2025-9653")
+	require.NoError(t, err)
+	assert.Equal(t, before2.Stage, after2.Stage)
+	assert.Equal(t, before2.LastVerificationID, after2.LastVerificationID)
+}
+
+func TestCVEResearchBackoffProgressionAndManualBatchBudgetOverage(t *testing.T) {
+	t.Run("failure backoff scales with attempts", func(t *testing.T) {
+		h := newHarness(t)
+		cveID := "CVE-2025-9751"
+		seedAutoCandidate(t, h, cveID)
+		seedAutoState(t, h, domain.AutoVerifyState{
+			CVEID: cveID, Stage: domain.AutoVerifyStageResearchFailed, Attempts: 1,
+			WarningCodesJSON: `[]`, WarningCount: 0,
+		})
+		h.eng.CVEResearch = &fakeCVEResearchRunner{fn: func(ctx context.Context, cveID string, opts cveauto.ResearchOptions) (cveauto.ResearchResult, error) {
+			return cveauto.ResearchResult{
+				CVEID: cveID, RunID: opts.RunID,
+				Warnings: []domain.AutoWarning{{Code: domain.AutoWarningTimeout}},
+			}, errors.New("research transport failure")
+		}}
+		_, _, err := h.eng.EnqueueCVEResearch(h.ctx, cveID, "auto", "cres_"+uuid.NewString(), false)
+		require.NoError(t, err)
+		job := h.claimJob("worker-cve")
+		err = h.eng.HandleJob(h.ctx, *job)
+		require.Error(t, err)
+		st, serr := h.st.GetAutoVerifyState(h.ctx, cveID)
+		require.NoError(t, serr)
+		assert.Equal(t, domain.AutoVerifyStageResearchFailed, st.Stage)
+		assert.Equal(t, 2, st.Attempts)
+		assert.Equal(t, "research_failed", st.LastError)
+		assert.Equal(t, h.now.Add(30*time.Minute), st.NextRetryAt)
+		assert.Equal(t, `["timeout"]`, st.WarningCodesJSON)
+		assert.Equal(t, 1, st.WarningCount)
+	})
+
+	t.Run("manual batch bypasses exhausted budget and records anchor overage", func(t *testing.T) {
+		h := newHarness(t)
+		h.eng.CVEResearch = &fakeCVEResearchRunner{}
+		cveID := "CVE-2025-9752"
+		seedAutoCandidate(t, h, cveID)
+		seedAutoVerifySettings(t, h, func(s *domain.AutoVerifySettings) {
+			s.Enabled = false
+			s.TokenBudgetPerRun = 10
+			s.LastRunAt = h.now.Add(-time.Hour)
+		})
+		_, err := h.st.InsertUsage(h.ctx, domain.UsageRecord{
+			RunID: "cres_budget", AgentRole: agents.RoleCVEResearcher,
+			ProviderProfileID: "profile-1", Model: "research-model",
+			InputTokens: 1000, OutputTokens: 100, TotalTokens: 1100,
+			CreatedAt: h.now.Add(-30 * time.Minute),
+		})
+		require.NoError(t, err)
+		batchID, enqueued, skipped, err := h.eng.EnqueueCVEResearchBatch(h.ctx, []string{cveID}, "batch", 1, false)
+		require.NoError(t, err)
+		assert.NotEmpty(t, batchID)
+		assert.Equal(t, 1, enqueued)
+		assert.Zero(t, skipped)
+		active, err := h.st.ListActiveJobsByKind(h.ctx, JobKindCVEResearch)
+		require.NoError(t, err)
+		require.Len(t, active, 1)
+		settings, err := h.st.GetAutoVerifySettings(h.ctx)
+		require.NoError(t, err)
+		assert.Equal(t, *h.now, settings.LastRunAt, "manual overage advances the budget anchor")
+	})
+}
+
+func TestCVEStateRacesDoNotClobberTerminalStates(t *testing.T) {
+	hashA, hashB := hash64("a"), hash64("b")
+
+	t.Run("research completion preserves concurrent verified_ai state", func(t *testing.T) {
+		h := newHarness(t)
+		cveID := "CVE-2025-9701"
+		seedAutoCandidate(t, h, cveID)
+		h.eng.CVEVerify = &fakeCVEVerifyRunner{}
+		h.eng.CVEResearch = &fakeCVEResearchRunner{fn: func(ctx context.Context, cveID string, opts cveauto.ResearchOptions) (cveauto.ResearchResult, error) {
+			now := *h.now
+			require.NoError(t, h.st.UpsertAutoVerifyState(ctx, domain.AutoVerifyState{
+				CVEID: cveID, Stage: domain.AutoVerifyStageVerifiedAI, Attempts: 3,
+				LastVerificationID: "ver_" + uuid.NewString(), WarningCodesJSON: "[]", WarningCount: 0,
+				CreatedAt: now, UpdatedAt: now,
+			}))
+			return cveauto.ResearchResult{
+				CVEID: cveID, RunID: opts.RunID, DocID: "kdoc_" + cveID, DocVersion: 1,
+				DocContentHash: hashA, EvidenceManifestHash: hashB, Status: domain.DistillStatusReady,
+			}, nil
+		}}
+		_, _, err := h.eng.EnqueueCVEResearch(h.ctx, cveID, "manual", "cres_"+uuid.NewString(), false)
+		require.NoError(t, err)
+		job := h.claimJob("worker-cve")
+		require.NoError(t, h.eng.HandleJob(h.ctx, *job))
+		st, err := h.st.GetAutoVerifyState(h.ctx, cveID)
+		require.NoError(t, err)
+		assert.Equal(t, domain.AutoVerifyStageVerifiedAI, st.Stage)
+		assert.Equal(t, 3, st.Attempts)
+	})
+
+	t.Run("mark running aborts on protected terminal state", func(t *testing.T) {
+		h := newHarness(t)
+		cveID := "CVE-2025-9702"
+		seedAutoCandidate(t, h, cveID)
+		seedAutoState(t, h, domain.AutoVerifyState{
+			CVEID: cveID, Stage: domain.AutoVerifyStageRejected, Attempts: 2,
+			WarningCodesJSON: `["timeout"]`, WarningCount: 1,
+		})
+		research := &fakeCVEResearchRunner{}
+		h.eng.CVEResearch = research
+		payload, err := json.Marshal(CVEResearchJobPayload{
+			CVEID: cveID, Trigger: "manual", RunID: "cres_" + uuid.NewString(),
+		})
+		require.NoError(t, err)
+		err = h.eng.HandleJob(h.ctx, queue.Job{
+			ID: "j-race-run", Kind: JobKindCVEResearch, LeaseOwner: "w", Payload: payload,
+		})
+		require.Error(t, err)
+		require.ErrorIs(t, err, errCVEStateConflict)
+		assert.Empty(t, research.snapshot(), "must abort before invoking research")
+		st, err := h.st.GetAutoVerifyState(h.ctx, cveID)
+		require.NoError(t, err)
+		assert.Equal(t, domain.AutoVerifyStageRejected, st.Stage)
+		assert.Equal(t, 2, st.Attempts)
+		assert.Equal(t, `["timeout"]`, st.WarningCodesJSON)
+	})
+
+	t.Run("verify completion preserves concurrent terminal verification", func(t *testing.T) {
+		h := newHarness(t)
+		cveID := "CVE-2025-9703"
+		seedAutoCandidate(t, h, cveID)
+		otherVer := "ver_" + uuid.NewString()
+		verify := &fakeCVEVerifyRunner{verifyFn: func(ctx context.Context, cveID string, opts cveauto.VerifyOptions) (cveauto.VerifyResult, error) {
+			now := *h.now
+			require.NoError(t, h.st.UpsertAutoVerifyState(ctx, domain.AutoVerifyState{
+				CVEID: cveID, Stage: domain.AutoVerifyStageVerifiedAI, Attempts: 5,
+				LastVerificationID: otherVer, WarningCodesJSON: "[]", WarningCount: 0,
+				CreatedAt: now, UpdatedAt: now,
+			}))
+			return cveauto.VerifyResult{
+				CVEID: cveID, VerificationID: opts.VerificationID,
+				Verdict: domain.VerificationVerdictRejected, GatePassed: false,
+			}, nil
+		}}
+		h.eng.CVEVerify = verify
+		verID := "ver_" + uuid.NewString()
+		_, _, err := h.eng.EnqueueCVEVerify(h.ctx, cveID, "manual", verID, nil, false)
+		require.NoError(t, err)
+		job := h.claimJob("worker-cve")
+		require.NoError(t, h.eng.HandleJob(h.ctx, *job))
+		st, err := h.st.GetAutoVerifyState(h.ctx, cveID)
+		require.NoError(t, err)
+		assert.Equal(t, domain.AutoVerifyStageVerifiedAI, st.Stage)
+		assert.Equal(t, otherVer, st.LastVerificationID)
+		assert.Equal(t, 5, st.Attempts)
+	})
+}
+
 func TestCVEResearchPromotionRetryAndAbandonedRepair(t *testing.T) {
 	h := newHarness(t)
 	seedAutoCandidate(t, h, "CVE-2025-1601")
@@ -753,6 +1373,7 @@ func TestCVEResearchPromotionRetryAndAbandonedRepair(t *testing.T) {
 
 	// Abandoned research_running state/run repair without enqueuing a repair job.
 	hRepair := newHarness(t)
+	hRepair.eng.CVEResearch = &fakeCVEResearchRunner{}
 	now := *hRepair.now
 	seedAutoCandidate(t, hRepair, "CVE-2025-1603")
 	oldRunID := "cres_" + uuid.NewString()
@@ -804,6 +1425,7 @@ func TestCVEResearchPromotionRetryAndAbandonedRepair(t *testing.T) {
 
 	// Verify_running with no active job is requeued safely after backoff.
 	hVR := newHarness(t)
+	hVR.eng.CVEResearch = &fakeCVEResearchRunner{}
 	seedAutoCandidate(t, hVR, "CVE-2025-1605")
 	seedAutoReadyDoc(t, hVR, "CVE-2025-1605", "derived", "", hash64("a"), hash64("b"))
 	seedAutoState(t, hVR, domain.AutoVerifyState{
@@ -835,6 +1457,8 @@ func TestCVEJobsNilServiceFailClosed(t *testing.T) {
 		ID: "j-nil-verify", Kind: JobKindCVEVerify, LeaseOwner: "w",
 		Payload: []byte(`{"cve_id":"CVE-2025-1701","trigger":"auto"}`),
 	})
+	require.ErrorIs(t, err, cveauto.ErrAutoVerifyUnavailable)
+	_, err = h.eng.ScheduleCVEResearch(h.ctx)
 	require.ErrorIs(t, err, cveauto.ErrAutoVerifyUnavailable)
 
 	// Strict dispatch decoding rejects unknown/trailing/partial payloads.

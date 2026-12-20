@@ -415,6 +415,10 @@ func (e *Engine) EnqueueCVEResearchBatch(ctx context.Context, cveIDs []string, t
 // verification_id). verification_id may be empty for current-doc scheduler /
 // manual verification; binding may be nil for the same current-doc target.
 func (e *Engine) EnqueueCVEVerify(ctx context.Context, cveID, trigger, verificationID string, binding *cveauto.VerificationBinding, force bool) (string, bool, error) {
+	return e.enqueueCVEVerify(ctx, cveID, trigger, verificationID, binding, force, nil)
+}
+
+func (e *Engine) enqueueCVEVerify(ctx context.Context, cveID, trigger, verificationID string, binding *cveauto.VerificationBinding, force bool, stateGuard func(*domain.AutoVerifyState) bool) (string, bool, error) {
 	if e == nil || e.Queue == nil {
 		return "", false, errors.New("engine: queue is not configured")
 	}
@@ -480,7 +484,28 @@ func (e *Engine) EnqueueCVEVerify(ctx context.Context, cveID, trigger, verificat
 				DocContentHash: p.DocContentHash, EvidenceManifestHash: p.EvidenceManifestHash,
 			}
 		}
-		if err := e.markCVEStateQueued(ctx, p.CVEID, domain.AutoVerifyStageVerifyQueued, "", p.VerificationID, b, now); err != nil {
+		if stateGuard != nil {
+			// Internal pipeline enqueue: only mark verify_queued while the
+			// state is still a research completion stage; a concurrent worker
+			// may already have advanced it to verify_running/terminal.
+			if _, serr := e.casAutoState(ctx, p.CVEID, now, stateGuard, func(st *domain.AutoVerifyState) {
+				st.Stage = domain.AutoVerifyStageVerifyQueued
+				st.LastError = ""
+				st.NextRetryAt = time.Time{}
+				st.LastAttemptedAt = now
+				if p.VerificationID != "" {
+					st.LastVerificationID = p.VerificationID
+				}
+				if b != nil {
+					st.DocID = b.DocID
+					st.DocVersion = b.DocVersion
+					st.DocContentHash = b.DocContentHash
+					st.EvidenceManifestHash = b.EvidenceManifestHash
+				}
+			}); serr != nil {
+				return jobID, true, serr
+			}
+		} else if err := e.markCVEStateQueued(ctx, p.CVEID, domain.AutoVerifyStageVerifyQueued, "", p.VerificationID, b, now); err != nil {
 			return jobID, true, err
 		}
 	}
@@ -656,71 +681,91 @@ func (e *Engine) markCVEStateQueued(ctx context.Context, cveID string, stage dom
 	})
 }
 
-func (e *Engine) markCVEStateRunning(ctx context.Context, cveID string, queued, running domain.AutoVerifyStage, runID, verificationID string, binding *cveauto.VerificationBinding, now time.Time) error {
+var errCVEStateConflict = errors.New("engine: cve auto state transition conflict")
+
+func cveAutoTerminalVerificationStage(stage domain.AutoVerifyStage) bool {
+	switch stage {
+	case domain.AutoVerifyStageVerifiedAI, domain.AutoVerifyStageRejected,
+		domain.AutoVerifyStageInconclusive, domain.AutoVerifyStageVerificationPassed:
+		return true
+	}
+	return false
+}
+
+func cveAutoProtectedStateStage(stage domain.AutoVerifyStage) bool {
+	if cveAutoTerminalVerificationStage(stage) {
+		return true
+	}
+	return stage == domain.AutoVerifyStagePromotionPending
+}
+
+func (e *Engine) casAutoState(ctx context.Context, cveID string, now time.Time, allow func(*domain.AutoVerifyState) bool, mutate func(*domain.AutoVerifyState)) (bool, error) {
+	existing, err := e.loadAutoState(ctx, cveID)
+	if err != nil {
+		return false, err
+	}
+	if existing == nil {
+		var blank domain.AutoVerifyState
+		if allow != nil && !allow(&blank) {
+			return false, nil
+		}
+		if mutate == nil {
+			return false, errors.New("engine: auto verify state mutation is required")
+		}
+		return true, e.updateAutoState(ctx, cveID, nil, now, mutate)
+	}
+	if allow != nil && !allow(existing) {
+		return false, nil
+	}
+	patch := *existing
+	if mutate == nil {
+		return false, errors.New("engine: auto verify state mutation is required")
+	}
+	mutate(&patch)
+	if patch.Stage == "" || !patch.Stage.Valid() {
+		return false, fmt.Errorf("engine: invalid auto verify target stage %q", patch.Stage)
+	}
+	patch.CVEID = cveID
+	nowUTC := now.UTC()
+	if patch.CreatedAt.IsZero() {
+		patch.CreatedAt = nowUTC
+	} else {
+		patch.CreatedAt = patch.CreatedAt.UTC()
+	}
+	if nowUTC.Before(patch.CreatedAt) {
+		nowUTC = patch.CreatedAt
+	}
+	patch.UpdatedAt = nowUTC
+	if !patch.NextRetryAt.IsZero() {
+		patch.NextRetryAt = patch.NextRetryAt.UTC()
+		if patch.NextRetryAt.Before(patch.CreatedAt) {
+			patch.NextRetryAt = patch.CreatedAt
+		}
+	}
+	if !patch.LastAttemptedAt.IsZero() {
+		patch.LastAttemptedAt = patch.LastAttemptedAt.UTC()
+		if patch.LastAttemptedAt.Before(patch.CreatedAt) {
+			patch.LastAttemptedAt = patch.CreatedAt
+		}
+	}
+	if patch.Attempts < 0 {
+		patch.Attempts = 0
+	}
+	normalizeAutoStateWarningFields(&patch)
+	ok, terr := e.Store.TransitionAutoVerifyState(ctx, cveID, []domain.AutoVerifyStage{existing.Stage}, patch.Stage, patch)
+	if terr != nil {
+		return false, fmt.Errorf("engine: transition auto verify state %s: %w", cveID, terr)
+	}
+	return ok, nil
+}
+
+func (e *Engine) markCVEStateRunning(ctx context.Context, cveID string, queued, running domain.AutoVerifyStage, runID, verificationID string, binding *cveauto.VerificationBinding, now time.Time, allowReopenFlag ...bool) error {
+	allowReopen := len(allowReopenFlag) > 0 && allowReopenFlag[0]
 	existing, err := e.loadAutoState(ctx, cveID)
 	if err != nil {
 		return err
 	}
-	if existing == nil {
-		return e.updateAutoState(ctx, cveID, nil, now, func(st *domain.AutoVerifyState) {
-			st.Stage = running
-			st.LastError = ""
-			st.LastAttemptedAt = now
-			if runID != "" {
-				st.LastResearchRunID = runID
-			}
-			if verificationID != "" {
-				st.LastVerificationID = verificationID
-			}
-			if binding != nil {
-				st.DocID = binding.DocID
-				st.DocVersion = binding.DocVersion
-				st.DocContentHash = binding.DocContentHash
-				st.EvidenceManifestHash = binding.EvidenceManifestHash
-			}
-		})
-	}
-	if existing.Stage == running && running == domain.AutoVerifyStageVerifyRunning {
-		// Already running; keep attempt counters untouched.
-		return nil
-	}
-	if existing.Stage == queued {
-		patch := *existing
-		patch.CVEID = cveID
-		patch.Stage = running
-		patch.LastError = ""
-		patch.UpdatedAt = now
-		patch.LastAttemptedAt = now
-		if runID != "" {
-			patch.LastResearchRunID = runID
-		}
-		if verificationID != "" {
-			patch.LastVerificationID = verificationID
-		}
-		if binding != nil {
-			patch.DocID = binding.DocID
-			patch.DocVersion = binding.DocVersion
-			patch.DocContentHash = binding.DocContentHash
-			patch.EvidenceManifestHash = binding.EvidenceManifestHash
-		}
-		normalizeAutoStateWarningFields(&patch)
-		ok, terr := e.Store.TransitionAutoVerifyState(ctx, cveID, []domain.AutoVerifyStage{queued}, running, patch)
-		if terr != nil {
-			return fmt.Errorf("engine: transition auto verify state %s: %w", cveID, terr)
-		}
-		if ok {
-			return nil
-		}
-		// A concurrent update won the CAS. Reload and continue in running
-		// state only when it is not already terminal/running.
-		if fresh, lerr := e.loadAutoState(ctx, cveID); lerr == nil && fresh != nil {
-			if fresh.Stage == running {
-				return nil
-			}
-			existing = fresh
-		}
-	}
-	return e.updateAutoState(ctx, cveID, existing, now, func(st *domain.AutoVerifyState) {
+	applyRunning := func(st *domain.AutoVerifyState) {
 		st.Stage = running
 		st.LastError = ""
 		st.LastAttemptedAt = now
@@ -736,7 +781,98 @@ func (e *Engine) markCVEStateRunning(ctx context.Context, cveID string, queued, 
 			st.DocContentHash = binding.DocContentHash
 			st.EvidenceManifestHash = binding.EvidenceManifestHash
 		}
-	})
+	}
+	if existing == nil {
+		return e.updateAutoState(ctx, cveID, nil, now, applyRunning)
+	}
+	if existing.Stage == running && (running == domain.AutoVerifyStageVerifyRunning || running == domain.AutoVerifyStageResearchRunning) {
+		// Already running; keep attempt counters untouched.
+		return nil
+	}
+	allowed := !cveAutoProtectedStateStage(existing.Stage) || existing.Stage == queued
+	if allowReopen && cveAutoProtectedStateStage(existing.Stage) && existing.Stage != domain.AutoVerifyStagePromotionPending {
+		allowed = true
+	}
+	if running == domain.AutoVerifyStageVerifyRunning && existing.Stage == domain.AutoVerifyStagePromotionPending {
+		allowed = true
+	}
+	// Never let one job kind overwrite the other kind's active/queued stage.
+	if running == domain.AutoVerifyStageResearchRunning &&
+		(existing.Stage == domain.AutoVerifyStageVerifyQueued || existing.Stage == domain.AutoVerifyStageVerifyRunning) {
+		allowed = false
+	}
+	if running == domain.AutoVerifyStageVerifyRunning && existing.Stage == domain.AutoVerifyStageResearchRunning {
+		allowed = false
+	}
+	if !allowed {
+		return fmt.Errorf("%w: %s is %s", errCVEStateConflict, cveID, existing.Stage)
+	}
+	fromStage := existing.Stage
+	ok, terr := e.casAutoState(ctx, cveID, now, func(cur *domain.AutoVerifyState) bool {
+		return cur != nil && cur.Stage == fromStage
+	}, applyRunning)
+	if terr != nil {
+		return terr
+	}
+	if ok {
+		return nil
+	}
+	// CAS lost: reload and abort when another worker advanced the state to a
+	// terminal/advanced stage; never fall through to an unconditional write.
+	fresh, lerr := e.loadAutoState(ctx, cveID)
+	if lerr != nil {
+		return lerr
+	}
+	if fresh == nil {
+		return fmt.Errorf("%w: %s state disappeared", errCVEStateConflict, cveID)
+	}
+	if fresh.Stage == running {
+		return nil
+	}
+	return fmt.Errorf("%w: %s advanced to %s", errCVEStateConflict, cveID, fresh.Stage)
+}
+
+func (e *Engine) loadVerifiedDoc(ctx context.Context, cveID, docID string) (*domain.DistillDoc, error) {
+	if strings.TrimSpace(docID) != "" {
+		if doc, err := e.Store.GetDistillDocByID(ctx, docID); err == nil && doc != nil {
+			return doc, nil
+		} else if err != nil && !errors.Is(err, store.ErrNotFound) {
+			return nil, fmt.Errorf("engine: load distill doc %s: %w", docID, err)
+		}
+	}
+	doc, err := e.Store.GetDistillDocByCVE(ctx, cveID)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("engine: load distill doc for %s: %w", cveID, err)
+	}
+	return doc, nil
+}
+
+func cveAutoStageForVerifiedDoc(doc *domain.DistillDoc) domain.AutoVerifyStage {
+	if doc != nil && doc.EffectiveTrust() == domain.KnowledgeTrustVerified &&
+		doc.EffectiveVerifiedBy() == domain.VerifiedByAIVerifier {
+		return domain.AutoVerifyStageVerifiedAI
+	}
+	// The state stage enum has no verified_operator value; a terminal
+	// verification_passed stage records the non-AI verified skip while the
+	// document's verified_by column remains the authoritative operator marker.
+	return domain.AutoVerifyStageVerificationPassed
+}
+
+func cveAutoVerifiedReason(doc *domain.DistillDoc) string {
+	if doc == nil {
+		return "verified"
+	}
+	switch doc.EffectiveVerifiedBy() {
+	case domain.VerifiedByAIVerifier:
+		return "verified_ai"
+	case domain.VerifiedByOperator:
+		return "verified_operator"
+	default:
+		return "verified"
+	}
 }
 
 func cveAutoBackoff(attempts int) time.Duration {
@@ -863,6 +999,7 @@ func (e *Engine) executeCVEResearch(ctx context.Context, payload CVEResearchJobP
 		return fmt.Errorf("engine: cve research %s: %w", p.CVEID, cveauto.ErrAutoVerifyUnavailable)
 	}
 	now := e.now().UTC()
+	force := p.Force || strings.EqualFold(p.Trigger, string(domain.DistillTriggerRecheck))
 	runID := p.RunID
 	if runID == "" {
 		runID = "cres_" + uuid.NewString()
@@ -880,13 +1017,13 @@ func (e *Engine) executeCVEResearch(ctx context.Context, payload CVEResearchJobP
 	if err := e.ensureCVEResearchRun(ctx, p, runID, now); err != nil {
 		return err
 	}
-	if err := e.markCVEStateRunning(ctx, p.CVEID, domain.AutoVerifyStageResearchQueued, domain.AutoVerifyStageResearchRunning, runID, "", nil, now); err != nil {
+	if err := e.markCVEStateRunning(ctx, p.CVEID, domain.AutoVerifyStageResearchQueued, domain.AutoVerifyStageResearchRunning, runID, "", nil, now, force); err != nil {
 		return err
 	}
 	result, runErr := e.CVEResearch.Research(ctx, p.CVEID, cveauto.ResearchOptions{
 		Trigger: domain.DistillTrigger(p.Trigger),
 		RunID:   runID,
-		Force:   p.Force,
+		Force:   force,
 	})
 	if result.CVEID == "" {
 		result.CVEID = p.CVEID
@@ -951,11 +1088,18 @@ func (e *Engine) executeCVEResearch(ctx context.Context, payload CVEResearchJobP
 		if uerr := e.persistCVEResearchRun(ctx, run); uerr != nil {
 			slog.Default().Warn("cve_research run accounting failed", "cve_id", p.CVEID, "run_id", runID, "error", uerr)
 		}
-		currentState, _ := e.loadAutoState(ctx, p.CVEID)
-		if currentState == nil {
-			currentState = stateAfterRun
-		}
-		if suerr := e.updateAutoState(ctx, p.CVEID, currentState, now, func(st *domain.AutoVerifyState) {
+		if _, suerr := e.casAutoState(ctx, p.CVEID, now, func(cur *domain.AutoVerifyState) bool {
+			if cur == nil {
+				return true
+			}
+			switch cur.Stage {
+			case domain.AutoVerifyStageResearchQueued, domain.AutoVerifyStageResearchRunning:
+				return true
+			case domain.AutoVerifyStageResearchFailed, domain.AutoVerifyStageNeedsReview:
+				return cur.LastResearchRunID == "" || cur.LastResearchRunID == runID
+			}
+			return false
+		}, func(st *domain.AutoVerifyState) {
 			st.Stage = stage
 			st.Attempts = attempts
 			st.LastError = reason
@@ -996,7 +1140,16 @@ func (e *Engine) executeCVEResearch(ctx context.Context, payload CVEResearchJobP
 	}
 
 	// Success or cache/verified skip.
-	verifiedSkip := result.Skipped && strings.EqualFold(strings.TrimSpace(result.Reason), "verified")
+	verifiedReason := strings.ToLower(strings.TrimSpace(result.Reason))
+	verifiedSkip := result.Skipped && (verifiedReason == "verified" || verifiedReason == "verified_ai" || verifiedReason == "verified_operator")
+	var verifiedDoc *domain.DistillDoc
+	if verifiedSkip {
+		if doc, derr := e.loadVerifiedDoc(ctx, p.CVEID, result.DocID); derr != nil {
+			return derr
+		} else {
+			verifiedDoc = doc
+		}
+	}
 	run, err := e.loadOrNewCVEResearchRun(ctx, p, runID, now)
 	if err != nil {
 		return err
@@ -1032,7 +1185,7 @@ func (e *Engine) executeCVEResearch(ctx context.Context, payload CVEResearchJobP
 	verificationID := ""
 	enqueuedVerify := false
 	skipVerify := verifiedSkip
-	if !verifiedSkip && result.Skipped && !p.Force && beforeState != nil {
+	if !verifiedSkip && !force && result.Skipped && beforeState != nil {
 		switch beforeState.Stage {
 		case domain.AutoVerifyStageVerifiedAI, domain.AutoVerifyStageRejected,
 			domain.AutoVerifyStageInconclusive, domain.AutoVerifyStageVerificationPassed:
@@ -1046,11 +1199,17 @@ func (e *Engine) executeCVEResearch(ctx context.Context, payload CVEResearchJobP
 			cveAutoSHA256Pattern.MatchString(result.DocContentHash) &&
 			cveAutoSHA256Pattern.MatchString(result.EvidenceManifestHash)
 		if !bindingComplete {
-			currentState, _ := e.loadAutoState(ctx, p.CVEID)
-			if currentState == nil {
-				currentState = stateAfterRun
-			}
-			_ = e.updateAutoState(ctx, p.CVEID, currentState, now, func(st *domain.AutoVerifyState) {
+			_, _ = e.casAutoState(ctx, p.CVEID, now, func(cur *domain.AutoVerifyState) bool {
+				if cur == nil {
+					return true
+				}
+				switch cur.Stage {
+				case domain.AutoVerifyStageResearchQueued, domain.AutoVerifyStageResearchRunning,
+					domain.AutoVerifyStageResearchReady:
+					return true
+				}
+				return false
+			}, func(st *domain.AutoVerifyState) {
 				st.Stage = domain.AutoVerifyStageNeedsReview
 				st.Attempts = attempts
 				st.LastError = "verification_binding_invalid"
@@ -1068,13 +1227,29 @@ func (e *Engine) executeCVEResearch(ctx context.Context, payload CVEResearchJobP
 				DocContentHash:       result.DocContentHash,
 				EvidenceManifestHash: result.EvidenceManifestHash,
 			}
-			_, _, qerr := e.EnqueueCVEVerify(ctx, p.CVEID, p.Trigger, verificationID, binding, p.Force)
-			if qerr != nil {
-				currentState, _ := e.loadAutoState(ctx, p.CVEID)
-				if currentState == nil {
-					currentState = stateAfterRun
+			_, _, qerr := e.enqueueCVEVerify(ctx, p.CVEID, p.Trigger, verificationID, binding, force, func(cur *domain.AutoVerifyState) bool {
+				if cur == nil {
+					return true
 				}
-				_ = e.updateAutoState(ctx, p.CVEID, currentState, now, func(st *domain.AutoVerifyState) {
+				switch cur.Stage {
+				case domain.AutoVerifyStageResearchQueued, domain.AutoVerifyStageResearchRunning,
+					domain.AutoVerifyStageResearchReady:
+					return true
+				}
+				return false
+			})
+			if qerr != nil {
+				_, _ = e.casAutoState(ctx, p.CVEID, now, func(cur *domain.AutoVerifyState) bool {
+					if cur == nil {
+						return true
+					}
+					switch cur.Stage {
+					case domain.AutoVerifyStageResearchQueued, domain.AutoVerifyStageResearchRunning,
+						domain.AutoVerifyStageResearchReady:
+						return true
+					}
+					return false
+				}, func(st *domain.AutoVerifyState) {
 					st.Stage = domain.AutoVerifyStageNeedsReview
 					st.Attempts = attempts
 					st.LastError = "verify_enqueue_failed"
@@ -1092,14 +1267,28 @@ func (e *Engine) executeCVEResearch(ctx context.Context, payload CVEResearchJobP
 	}
 
 	if stageErr == nil {
-		currentState, _ := e.loadAutoState(ctx, p.CVEID)
-		if currentState == nil {
-			currentState = stateAfterRun
-		}
-		if serr := e.updateAutoState(ctx, p.CVEID, currentState, now, func(st *domain.AutoVerifyState) {
+		// Only advance a state that is still a research completion stage; a
+		// concurrent worker may already have moved it to verify_running /
+		// verified_ai / rejected, which must never be clobbered.
+		if _, serr := e.casAutoState(ctx, p.CVEID, now, func(cur *domain.AutoVerifyState) bool {
+			if cur == nil {
+				return true
+			}
+			switch cur.Stage {
+			case domain.AutoVerifyStageResearchQueued, domain.AutoVerifyStageResearchRunning,
+				domain.AutoVerifyStageResearchReady:
+				return true
+			case domain.AutoVerifyStageVerifyQueued:
+				// EnqueueCVEVerify above may have moved our own state to
+				// verify_queued for this exact verification id; never touch a
+				// different worker's queued/running/terminal verify state.
+				return enqueuedVerify && verificationID != "" && cur.LastVerificationID == verificationID
+			}
+			return false
+		}, func(st *domain.AutoVerifyState) {
 			switch {
 			case verifiedSkip:
-				st.Stage = domain.AutoVerifyStageVerifiedAI
+				st.Stage = cveAutoStageForVerifiedDoc(verifiedDoc)
 				st.LastError = ""
 				st.NextRetryAt = time.Time{}
 			case enqueuedVerify:
@@ -1142,7 +1331,7 @@ func (e *Engine) executeCVEResearch(ctx context.Context, payload CVEResearchJobP
 		reasonCodes = append(reasonCodes, result.Reason)
 	}
 	if verifiedSkip {
-		reasonCodes = append(reasonCodes, "verified")
+		reasonCodes = append(reasonCodes, "verified", cveAutoVerifiedReason(verifiedDoc))
 	}
 	status := string(domain.ResearchRunCompleted)
 	ev := cveResearchEventPayload{
@@ -1315,7 +1504,11 @@ func (e *Engine) verifyRunEventAlreadyRecorded(ctx context.Context, payload cveV
 		if err := json.Unmarshal([]byte(raw), &existing); err != nil {
 			continue
 		}
-		if existing.VerificationID != payload.VerificationID ||
+		// Event ownership is keyed by the verification outcome identity, not
+		// free-form reason/warning code lists: the real cveauto service emits
+		// its event with gate reasons while the engine error path may add
+		// promotion_pending/promoter_unavailable, which must not duplicate it.
+		if payload.VerificationID == "" || existing.VerificationID != payload.VerificationID ||
 			existing.CVEID != payload.CVEID ||
 			existing.DocID != payload.DocID ||
 			existing.DocVersion != payload.DocVersion ||
@@ -1323,50 +1516,12 @@ func (e *Engine) verifyRunEventAlreadyRecorded(ctx context.Context, payload cveV
 			existing.EvidenceManifestHash != payload.EvidenceManifestHash ||
 			existing.Verdict != payload.Verdict ||
 			existing.GatePassed != payload.GatePassed ||
-			existing.Promoted != payload.Promoted ||
-			existing.ClaimsTotal != payload.ClaimsTotal ||
-			existing.ClaimsSupported != payload.ClaimsSupported ||
-			existing.ClaimsUnsupported != payload.ClaimsUnsupported ||
-			existing.ClaimsContradicted != payload.ClaimsContradicted ||
-			existing.ClaimsUnclear != payload.ClaimsUnclear ||
-			existing.VerifierConfidence != payload.VerifierConfidence ||
-			existing.VerifierScore != payload.VerifierScore ||
-			existing.WarningCount != payload.WarningCount {
+			existing.Promoted != payload.Promoted {
 			continue
 		}
-		if equalCodeSlices(existing.ReasonCodes, payload.ReasonCodes) &&
-			equalCodeSlices(existing.WarningCodes, payload.WarningCodes) {
-			return true
-		}
+		return true
 	}
 	return false
-}
-
-func equalCodeSlices(a, b []string) bool {
-	norm := func(in []string) []string {
-		out := make([]string, 0, len(in))
-		seen := map[string]bool{}
-		for _, raw := range in {
-			code := strings.ToLower(strings.TrimSpace(raw))
-			if code == "" || seen[code] {
-				continue
-			}
-			seen[code] = true
-			out = append(out, code)
-		}
-		sort.Strings(out)
-		return out
-	}
-	na, nb := norm(a), norm(b)
-	if len(na) != len(nb) {
-		return false
-	}
-	for i := range na {
-		if na[i] != nb[i] {
-			return false
-		}
-	}
-	return true
 }
 
 func (e *Engine) appendCVEVerifyRunEvent(ctx context.Context, payload cveVerifyEventPayload) error {
@@ -1438,8 +1593,10 @@ func (e *Engine) executeCVEVerify(ctx context.Context, payload CVEVerifyJobPaylo
 	}
 
 	verificationID := strings.TrimSpace(p.VerificationID)
+	forceVerify := p.Force || strings.EqualFold(p.Trigger, string(domain.DistillTriggerRecheck))
 	retryPromotion := false
 	var modeErr error
+	var existingVerification *domain.Verification
 	if beforeState != nil && beforeState.Stage == domain.AutoVerifyStagePromotionPending {
 		id := verificationID
 		if id == "" {
@@ -1449,24 +1606,53 @@ func (e *Engine) executeCVEVerify(ctx context.Context, payload CVEVerifyJobPaylo
 			modeErr = errors.New("promotion retry requires verification_id")
 		} else {
 			verificationID = id
-			retryPromotion = true
+			v, verr := e.Store.GetVerification(ctx, id)
+			switch {
+			case verr == nil && v != nil:
+				if !strings.EqualFold(v.CVEID, p.CVEID) {
+					return fmt.Errorf("engine: cve verify %s: verification %s belongs to another CVE: %w",
+						p.CVEID, id, cveauto.ErrVerificationBindingMismatch)
+				}
+				existingVerification = v
+				retryPromotion = true
+			case verr == nil && v == nil:
+				retryPromotion = true
+			case errors.Is(verr, store.ErrNotFound):
+				retryPromotion = true
+			default:
+				return fmt.Errorf("engine: load verification %s: %w", id, verr)
+			}
 		}
 	}
 	if modeErr == nil && !retryPromotion && verificationID != "" {
 		v, verr := e.Store.GetVerification(ctx, verificationID)
-		if verr == nil && v != nil && v.GatePassed && !v.Promoted {
-			retryPromotion = true
+		if verr == nil && v != nil {
+			if !strings.EqualFold(v.CVEID, p.CVEID) {
+				return fmt.Errorf("engine: cve verify %s: verification %s belongs to another CVE: %w",
+					p.CVEID, verificationID, cveauto.ErrVerificationBindingMismatch)
+			}
+			existingVerification = v
+			if v.GatePassed && !v.Promoted {
+				retryPromotion = true
+			}
 		} else if verr != nil && !errors.Is(verr, store.ErrNotFound) {
 			return fmt.Errorf("engine: load verification %s: %w", verificationID, verr)
 		}
 	}
 	if modeErr != nil {
-		// Fail closed without a model call; record stable state and error event.
-		currentState, _ := e.loadAutoState(ctx, p.CVEID)
-		if currentState == nil {
-			currentState = beforeState
-		}
-		_ = e.updateAutoState(ctx, p.CVEID, currentState, now, func(st *domain.AutoVerifyState) {
+		// Fail closed without a model call; record stable state and error event
+		// only when the state is still one of ours (CAS).
+		_, _ = e.casAutoState(ctx, p.CVEID, now, func(cur *domain.AutoVerifyState) bool {
+			if cur == nil {
+				return true
+			}
+			switch cur.Stage {
+			case domain.AutoVerifyStageVerifyQueued, domain.AutoVerifyStageVerifyRunning,
+				domain.AutoVerifyStageResearchReady, domain.AutoVerifyStagePromotionPending:
+				return true
+			}
+			return false
+		}, func(st *domain.AutoVerifyState) {
 			st.Stage = domain.AutoVerifyStagePromotionPending
 			st.Attempts = beforeAttempts
 			st.LastError = "promotion_pending"
@@ -1486,10 +1672,11 @@ func (e *Engine) executeCVEVerify(ctx context.Context, payload CVEVerifyJobPaylo
 		}
 		return fmt.Errorf("engine: cve verify %s: %w", p.CVEID, modeErr)
 	}
+	_ = existingVerification
 
 	// Mark the verify attempt running (CAS verify_queued -> verify_running) with
 	// stable warning codes/count only.
-	if err := e.markCVEStateRunning(ctx, p.CVEID, domain.AutoVerifyStageVerifyQueued, domain.AutoVerifyStageVerifyRunning, "", verificationID, binding, now); err != nil {
+	if err := e.markCVEStateRunning(ctx, p.CVEID, domain.AutoVerifyStageVerifyQueued, domain.AutoVerifyStageVerifyRunning, "", verificationID, binding, now, forceVerify); err != nil {
 		return err
 	}
 	// Capture state before invocation for restore/attempt accounting.
@@ -1504,7 +1691,7 @@ func (e *Engine) executeCVEVerify(ctx context.Context, payload CVEVerifyJobPaylo
 			Trigger:        domain.DistillTrigger(p.Trigger),
 			VerificationID: verificationID,
 			Expected:       binding,
-			Force:          p.Force,
+			Force:          forceVerify,
 		}
 		result, verifyErr = e.CVEVerify.Verify(ctx, p.CVEID, opts)
 	}
@@ -1571,6 +1758,30 @@ func (e *Engine) executeCVEVerify(ctx context.Context, payload CVEVerifyJobPaylo
 	if verdict == "" && storedVerification != nil {
 		verdict = storedVerification.Verdict
 	}
+	var verifiedDoc *domain.DistillDoc
+	verifiedSkipOutcome := false
+	if verifyErr == nil && result.Skipped {
+		reasonVerified := false
+		for _, reason := range result.Reasons {
+			switch strings.ToLower(strings.TrimSpace(reason)) {
+			case "verified", "verified_ai", "verified_operator":
+				reasonVerified = true
+			}
+		}
+		if !verdict.Valid() || reasonVerified {
+			doc, derr := e.loadVerifiedDoc(ctx, p.CVEID, docID)
+			if derr != nil {
+				return derr
+			}
+			if doc != nil && doc.EffectiveTrust() == domain.KnowledgeTrustVerified {
+				verifiedDoc = doc
+				verifiedSkipOutcome = true
+			}
+		}
+	}
+	if verifiedSkipOutcome {
+		verdict = domain.VerificationVerdictVerified
+	}
 	if !verdict.Valid() {
 		if verifyErr != nil {
 			verdict = domain.VerificationVerdictError
@@ -1584,6 +1795,10 @@ func (e *Engine) executeCVEVerify(ctx context.Context, payload CVEVerifyJobPaylo
 	score := result.Score
 	gatePassed := result.GatePassed
 	promoted := result.Promoted
+	if verifiedSkipOutcome {
+		gatePassed = true
+		promoted = verifiedDoc.EffectiveVerifiedBy() == domain.VerifiedByAIVerifier
+	}
 	claimsTotal, claimsSupported, claimsUnsupported, claimsContradicted, claimsUnclear := 0, 0, 0, 0, 0
 	if storedVerification != nil {
 		if confidence == 0 {
@@ -1620,6 +1835,22 @@ func (e *Engine) executeCVEVerify(ctx context.Context, payload CVEVerifyJobPaylo
 	baseWarnings := eventWarnings
 	if baseWarnings == nil {
 		baseWarnings = []domain.AutoWarning{}
+	}
+	allowVerifyStateWrite := func(cur *domain.AutoVerifyState) bool {
+		if cur == nil {
+			return true
+		}
+		if cur.Stage == domain.AutoVerifyStageVerifiedAI {
+			return verificationID != "" && cur.LastVerificationID == verificationID
+		}
+		if cveAutoTerminalVerificationStage(cur.Stage) || cur.Stage == domain.AutoVerifyStageNeedsReview ||
+			cur.Stage == domain.AutoVerifyStageStale || cur.Stage == domain.AutoVerifyStageBlocked {
+			if verificationID == "" {
+				return cur.LastVerificationID == ""
+			}
+			return cur.LastVerificationID == "" || cur.LastVerificationID == verificationID
+		}
+		return true
 	}
 
 	if verifyErr != nil {
@@ -1659,11 +1890,7 @@ func (e *Engine) executeCVEVerify(ctx context.Context, payload CVEVerifyJobPaylo
 			stage = domain.AutoVerifyStageStale
 			reason = "verification_not_ready"
 		}
-		currentState, _ := e.loadAutoState(ctx, p.CVEID)
-		if currentState == nil {
-			currentState = preState
-		}
-		if suerr := e.updateAutoState(ctx, p.CVEID, currentState, now, func(st *domain.AutoVerifyState) {
+		if _, suerr := e.casAutoState(ctx, p.CVEID, now, allowVerifyStateWrite, func(st *domain.AutoVerifyState) {
 			st.Stage = stage
 			st.Attempts = attempts
 			st.LastError = reason
@@ -1716,7 +1943,12 @@ func (e *Engine) executeCVEVerify(ctx context.Context, payload CVEVerifyJobPaylo
 	// Success result: derive terminal stage from server result fields only.
 	stage := domain.AutoVerifyStageVerificationPassed
 	reasonCodes := append([]string{}, result.Reasons...)
+	if verifiedSkipOutcome {
+		reasonCodes = append(reasonCodes, cveAutoVerifiedReason(verifiedDoc))
+	}
 	switch {
+	case verifiedSkipOutcome:
+		stage = cveAutoStageForVerifiedDoc(verifiedDoc)
 	case promoted:
 		stage = domain.AutoVerifyStageVerifiedAI
 	case gatePassed:
@@ -1758,11 +1990,7 @@ func (e *Engine) executeCVEVerify(ctx context.Context, payload CVEVerifyJobPaylo
 	}
 	if stage == domain.AutoVerifyStageNeedsReview {
 		// Error-verdict success results still carry a retry backoff.
-		currentState, _ := e.loadAutoState(ctx, p.CVEID)
-		if currentState == nil {
-			currentState = preState
-		}
-		if suerr := e.updateAutoState(ctx, p.CVEID, currentState, now, func(st *domain.AutoVerifyState) {
+		if _, suerr := e.casAutoState(ctx, p.CVEID, now, allowVerifyStateWrite, func(st *domain.AutoVerifyState) {
 			st.Stage = stage
 			st.Attempts = attempts
 			st.LastError = "verifier_verdict_not_verified"
@@ -1787,11 +2015,7 @@ func (e *Engine) executeCVEVerify(ctx context.Context, payload CVEVerifyJobPaylo
 			slog.Default().Warn("cve_verify state update failed", "cve_id", p.CVEID, "error", suerr)
 		}
 	} else {
-		currentState, _ := e.loadAutoState(ctx, p.CVEID)
-		if currentState == nil {
-			currentState = preState
-		}
-		if suerr := e.updateAutoState(ctx, p.CVEID, currentState, now, func(st *domain.AutoVerifyState) {
+		if _, suerr := e.casAutoState(ctx, p.CVEID, now, allowVerifyStateWrite, func(st *domain.AutoVerifyState) {
 			st.Stage = stage
 			st.Attempts = attempts
 			st.LastError = ""

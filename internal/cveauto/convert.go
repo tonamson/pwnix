@@ -192,6 +192,28 @@ func canonicalResearchTools(in []string) []string {
 	return out
 }
 
+// ResearchCatalogHashes returns the canonical hashes of the configured
+// ATT&CK technique and probe-tool catalogs used in research provenance/cache
+// keys. Scheduler staleness checks compare persisted provenance hashes with
+// this current value; it never performs network I/O.
+func (s *Service) ResearchCatalogHashes(ctx context.Context) (string, string, error) {
+	if s == nil {
+		return "", "", ErrAutoVerifyUnavailable
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	techniques, probeTools, err := s.loadResearchCatalogs(ctx)
+	if err != nil {
+		return "", "", err
+	}
+	hashes, err := computeResearchCatalogHashes(techniques, probeTools)
+	if err != nil {
+		return "", "", err
+	}
+	return hashes.TechniqueCatalogHash, hashes.ProbeToolsHash, nil
+}
+
 func computeResearchCatalogHashes(techniques []agents.DistillerTechnique, probeTools []string) (researchCatalogHashesProvenance, error) {
 	techRaw, err := json.Marshal(canonicalResearchTechniques(techniques))
 	if err != nil {

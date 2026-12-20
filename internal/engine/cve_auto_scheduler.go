@@ -307,7 +307,7 @@ func (e *Engine) scheduleCVEResearch(ctx context.Context, logger *slog.Logger) (
 		return 0, err
 	}
 	if e.CVEResearch == nil {
-		return 0, nil
+		return 0, cveauto.ErrAutoVerifyUnavailable
 	}
 	settingsPtr, err := e.Store.GetAutoVerifySettings(ctx)
 	if err != nil {
@@ -354,7 +354,18 @@ func (e *Engine) scheduleCVEResearch(ctx context.Context, logger *slog.Logger) (
 	if maxAttempts <= 0 {
 		maxAttempts = cveAutoDefaultMaxAttempts
 	}
-	selected, err := e.collectCVEResearchCandidates(ctx, now, batchSize, maxAttempts, activeCVEs)
+	catalog := cveAutoCatalogHashes{}
+	if hasher, ok := e.CVEResearch.(interface {
+		ResearchCatalogHashes(ctx context.Context) (string, string, error)
+	}); ok {
+		techniqueHash, probeHash, herr := hasher.ResearchCatalogHashes(ctx)
+		if herr != nil {
+			logger.Warn("cve auto research catalog hashes unavailable; catalog staleness check skipped", "error", herr)
+		} else if techniqueHash != "" || probeHash != "" {
+			catalog = cveAutoCatalogHashes{technique: techniqueHash, probe: probeHash, ok: true}
+		}
+	}
+	selected, err := e.collectCVEResearchCandidates(ctx, now, batchSize, maxAttempts, activeCVEs, &settings, catalog)
 	if err != nil {
 		return 0, err
 	}
@@ -505,7 +516,7 @@ func (e *Engine) scheduleCVEResearch(ctx context.Context, logger *slog.Logger) (
 	return enqueued, nil
 }
 
-func (e *Engine) collectCVEResearchCandidates(ctx context.Context, now time.Time, limit, maxAttempts int, activeCVEs map[string]bool) ([]cveAutoScheduleCandidate, error) {
+func (e *Engine) collectCVEResearchCandidates(ctx context.Context, now time.Time, limit, maxAttempts int, activeCVEs map[string]bool, settings *domain.AutoVerifySettings, catalog cveAutoCatalogHashes) ([]cveAutoScheduleCandidate, error) {
 	selected := make([]cveAutoScheduleCandidate, 0, limit)
 	cursor := domain.AutoResearchCursor{}
 	for len(selected) < limit {
@@ -564,11 +575,25 @@ func (e *Engine) collectCVEResearchCandidates(ctx context.Context, now time.Time
 					CVEID: cveID, Action: "research", Stage: stage,
 				})
 			case "verify":
-				if e.CVEVerify == nil || st == nil {
-					continue
-				}
 				if doc == nil || doc.Status != domain.DistillStatusReady ||
 					doc.EffectiveTrust() != domain.KnowledgeTrustDerived {
+					continue
+				}
+				needsResearch, nerr := e.cveAutoDocNeedsResearch(ctx, settings, doc, now, catalog)
+				if nerr != nil {
+					return nil, nerr
+				}
+				if needsResearch {
+					stage := domain.AutoVerifyStageStale
+					if st != nil {
+						stage = st.Stage
+					}
+					selected = append(selected, cveAutoScheduleCandidate{
+						CVEID: cveID, Action: "research", Stage: stage,
+					})
+					continue
+				}
+				if e.CVEVerify == nil || st == nil {
 					continue
 				}
 				selected = append(selected, cveAutoScheduleCandidate{
@@ -606,7 +631,291 @@ func (e *Engine) collectCVEResearchCandidates(ctx context.Context, now time.Time
 		}
 		cursor = next
 	}
+
+	// Terminal verification outcomes are excluded from the primary candidate
+	// query; reopen them only when their evidence or research configuration
+	// changed since the recorded research (never for unchanged terminal work).
+	if len(selected) < limit {
+		reopenCursor := domain.AutoResearchCursor{}
+		for len(selected) < limit {
+			cands, next, hasMore, err := e.Store.ListAutoResearchReopenCandidateStates(ctx, now, reopenCursor, cveAutoCandidatePageLimit)
+			if err != nil {
+				return nil, fmt.Errorf("engine: list reopen auto research candidates: %w", err)
+			}
+			if len(cands) == 0 {
+				break
+			}
+			for _, cand := range cands {
+				if len(selected) >= limit {
+					break
+				}
+				cveID := strings.ToUpper(strings.TrimSpace(cand.CVEID))
+				if cveID == "" || activeCVEs[cveID] {
+					continue
+				}
+				doc, derr := e.Store.GetDistillDocByCVE(ctx, cveID)
+				if derr != nil && !errors.Is(derr, store.ErrNotFound) {
+					return nil, fmt.Errorf("engine: load distill doc %s: %w", cveID, derr)
+				}
+				if doc == nil || doc.Status != domain.DistillStatusReady ||
+					doc.EffectiveTrust() != domain.KnowledgeTrustDerived {
+					continue
+				}
+				st, serr := e.loadAutoState(ctx, cveID)
+				if serr != nil {
+					return nil, serr
+				}
+				if st == nil || !cveAutoTerminalVerificationStage(st.Stage) {
+					continue
+				}
+				if !st.NextRetryAt.IsZero() && now.Before(st.NextRetryAt) {
+					continue
+				}
+				needsResearch, nerr := e.cveAutoDocNeedsResearch(ctx, settings, doc, now, catalog)
+				if nerr != nil {
+					return nil, nerr
+				}
+				if !needsResearch {
+					continue
+				}
+				selected = append(selected, cveAutoScheduleCandidate{
+					CVEID: cveID, Action: "research", Stage: st.Stage,
+				})
+			}
+			if !hasMore || !next.Valid {
+				break
+			}
+			reopenCursor = next
+		}
+	}
 	return selected, nil
+}
+
+type cveAutoCatalogHashes struct {
+	technique string
+	probe     string
+	ok        bool
+}
+
+type cveResearchProvenance struct {
+	ResearchRunID         string   `json:"research_run_id"`
+	EvidenceManifestHash  string   `json:"evidence_manifest_hash"`
+	ResearchSchemaVersion string   `json:"research_schema_version"`
+	PromptSHA256          string   `json:"prompt_sha256"`
+	SkillHashes           []string `json:"skill_hashes"`
+	SourceHashes          []struct {
+		SourceKey  string `json:"source_key"`
+		URLHash    string `json:"url_hash"`
+		RawSHA256  string `json:"raw_sha256"`
+		TextSHA256 string `json:"text_sha256"`
+	} `json:"source_hashes"`
+	CatalogHashes struct {
+		TechniqueCatalogHash string `json:"technique_catalog_hash"`
+		ProbeToolsHash       string `json:"probe_tools_hash"`
+	} `json:"catalog_hashes"`
+}
+
+type cveDocProvenanceEnvelope struct {
+	AutoVerify struct {
+		Research *cveResearchProvenance `json:"research"`
+	} `json:"auto_verify"`
+}
+
+func parseCVEResearchProvenance(raw string) (*cveResearchProvenance, bool) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || trimmed[0] != '{' {
+		return nil, false
+	}
+	var env cveDocProvenanceEnvelope
+	if err := json.Unmarshal([]byte(trimmed), &env); err != nil || env.AutoVerify.Research == nil {
+		return nil, false
+	}
+	return env.AutoVerify.Research, true
+}
+
+func (e *Engine) cveAutoDocNeedsResearch(ctx context.Context, settings *domain.AutoVerifySettings, doc *domain.DistillDoc, now time.Time, catalog cveAutoCatalogHashes) (bool, error) {
+	if doc == nil || settings == nil {
+		return false, nil
+	}
+	if doc.EffectiveTrust() == domain.KnowledgeTrustVerified {
+		return false, nil
+	}
+	if provider := strings.TrimSpace(settings.ResearchProviderProfileID); provider != "" &&
+		strings.TrimSpace(doc.ProviderProfileID) != "" &&
+		strings.TrimSpace(doc.ProviderProfileID) != provider {
+		return true, nil
+	}
+	if model := strings.TrimSpace(settings.ResearchModel); model != "" &&
+		strings.TrimSpace(doc.Model) != "" &&
+		strings.TrimSpace(doc.Model) != model {
+		return true, nil
+	}
+	if pv := strings.TrimSpace(doc.PromptVersion); pv != "" &&
+		pv != settings.ResearchPromptVersion {
+		return true, nil
+	}
+	if strings.TrimSpace(doc.SchemaVersion) != "" &&
+		strings.TrimSpace(doc.SchemaVersion) != domain.DistillSchemaVersion {
+		return true, nil
+	}
+	prov, provOK := parseCVEResearchProvenance(doc.ProvenanceJSON)
+
+	runs, _, err := e.Store.ListResearchRuns(ctx, "", doc.CVEID, string(domain.ResearchRunCompleted), 20, 0)
+	if err != nil {
+		return false, fmt.Errorf("engine: list research runs for staleness %s: %w", doc.CVEID, err)
+	}
+	var run *domain.ResearchRun
+	for i := range runs {
+		r := runs[i]
+		if r.Status != domain.ResearchRunCompleted || r.DocID != doc.ID ||
+			r.DocVersion != doc.Version || r.DocContentHash != doc.ContentHash {
+			continue
+		}
+		if strings.TrimSpace(doc.SourceHash) != "" && r.EvidenceManifestHash != doc.SourceHash {
+			continue
+		}
+		run = &r
+		break
+	}
+	if run == nil && !provOK {
+		// Legacy/synthetic derived docs without research provenance: only a
+		// present-but-expired evidence cache is a deterministic staleness
+		// signal; absent rows leave normal verify flow untouched.
+		rows, rerr := e.Store.ListAutoEvidenceByCVE(ctx, doc.CVEID)
+		if rerr != nil {
+			return false, fmt.Errorf("engine: list auto evidence for staleness %s: %w", doc.CVEID, rerr)
+		}
+		if len(rows) == 0 {
+			return false, nil
+		}
+		ttl := time.Duration(settings.EvidenceTTLHours) * time.Hour
+		if ttl <= 0 {
+			ttl = time.Duration(domain.AutoVerifyDefaultEvidenceTTLHours) * time.Hour
+		}
+		for _, row := range rows {
+			if row.Stale || row.ExpiresAt.IsZero() || !now.Before(row.ExpiresAt) {
+				continue
+			}
+			if !row.FetchedAt.IsZero() && !now.Before(row.FetchedAt.Add(ttl)) {
+				continue
+			}
+			if policy, ok := cveauto.SourcePolicyFor(row.SourceKey); ok && policy.Primary {
+				return false, nil
+			}
+		}
+		return true, nil
+	}
+	if run != nil {
+		if provider := strings.TrimSpace(settings.ResearchProviderProfileID); provider != "" &&
+			strings.TrimSpace(run.ResearchProviderProfileID) != "" &&
+			strings.TrimSpace(run.ResearchProviderProfileID) != provider {
+			return true, nil
+		}
+		if model := strings.TrimSpace(settings.ResearchModel); model != "" &&
+			strings.TrimSpace(run.ResearchModel) != "" &&
+			strings.TrimSpace(run.ResearchModel) != model {
+			return true, nil
+		}
+		if rp := strings.TrimSpace(run.ResearchPromptVersion); rp != "" &&
+			rp != strings.TrimSpace(settings.ResearchPromptVersion) {
+			return true, nil
+		}
+		if rs := strings.TrimSpace(run.ResearchSchemaVersion); rs != "" && rs != agents.CVEResearchSchemaVersion {
+			return true, nil
+		}
+		if hash := strings.TrimSpace(run.PromptSHA256); hash != "" && hash != agents.CVEResearchPromptHash() {
+			return true, nil
+		}
+		if trimmed := strings.TrimSpace(run.SkillHashesJSON); trimmed != "" && trimmed != "[]" {
+			return true, nil
+		}
+		if doc.SourceHash != "" && run.EvidenceManifestHash != doc.SourceHash {
+			return true, nil
+		}
+	}
+	if provOK {
+		if (prov.EvidenceManifestHash != "" && prov.EvidenceManifestHash != doc.SourceHash) ||
+			(prov.ResearchSchemaVersion != "" && prov.ResearchSchemaVersion != agents.CVEResearchSchemaVersion) ||
+			(prov.PromptSHA256 != "" && prov.PromptSHA256 != agents.CVEResearchPromptHash()) ||
+			len(prov.SkillHashes) != 0 {
+			return true, nil
+		}
+		if catalog.ok {
+			if prov.CatalogHashes.TechniqueCatalogHash == "" || prov.CatalogHashes.ProbeToolsHash == "" {
+				return true, nil
+			}
+			if prov.CatalogHashes.TechniqueCatalogHash != catalog.technique ||
+				prov.CatalogHashes.ProbeToolsHash != catalog.probe {
+				return true, nil
+			}
+		}
+	}
+
+	rows, err := e.Store.ListAutoEvidenceByCVE(ctx, doc.CVEID)
+	if err != nil {
+		return false, fmt.Errorf("engine: list auto evidence for staleness %s: %w", doc.CVEID, err)
+	}
+	if len(rows) == 0 {
+		return true, nil
+	}
+	byID := make(map[string]domain.AutoEvidence, len(rows))
+	byURLHash := make(map[string]domain.AutoEvidence, len(rows))
+	for _, row := range rows {
+		byID[row.ID] = row
+		byURLHash[row.URLHash] = row
+	}
+	ttl := time.Duration(settings.EvidenceTTLHours) * time.Hour
+	if ttl <= 0 {
+		ttl = time.Duration(domain.AutoVerifyDefaultEvidenceTTLHours) * time.Hour
+	}
+	fresh := func(row domain.AutoEvidence) bool {
+		if row.Stale || row.ExpiresAt.IsZero() || !now.Before(row.ExpiresAt) {
+			return false
+		}
+		if !row.FetchedAt.IsZero() && !now.Before(row.FetchedAt.Add(ttl)) {
+			return false
+		}
+		return true
+	}
+	if run != nil {
+		var ids []string
+		if trimmed := strings.TrimSpace(run.EvidenceIDsJSON); trimmed != "" && trimmed != "[]" {
+			if err := json.Unmarshal([]byte(trimmed), &ids); err != nil {
+				return true, nil
+			}
+		}
+		for _, id := range ids {
+			row, ok := byID[strings.TrimSpace(id)]
+			if !ok || !fresh(row) {
+				return true, nil
+			}
+		}
+	}
+	if provOK && len(prov.SourceHashes) > 0 {
+		for _, sh := range prov.SourceHashes {
+			row, ok := byURLHash[strings.TrimSpace(sh.URLHash)]
+			if !ok || !fresh(row) {
+				return true, nil
+			}
+			if sh.RawSHA256 != "" && row.RawSHA256 != sh.RawSHA256 {
+				return true, nil
+			}
+			if sh.TextSHA256 != "" && row.TextSHA256 != sh.TextSHA256 {
+				return true, nil
+			}
+		}
+	}
+	primaryFresh := false
+	for _, row := range rows {
+		if policy, ok := cveauto.SourcePolicyFor(row.SourceKey); ok && policy.Primary && fresh(row) {
+			primaryFresh = true
+			break
+		}
+	}
+	if !primaryFresh {
+		return true, nil
+	}
+	return false, nil
 }
 
 func (e *Engine) cveAutoBudgetSnapshot(ctx context.Context, settings *domain.AutoVerifySettings) (int64, int64, error) {

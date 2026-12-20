@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"sync"
 	"testing"
@@ -482,6 +483,237 @@ func TestScheduleCVEResearchPrefetchBatch(t *testing.T) {
 	unknownState, err := h.st.GetAutoVerifyState(h.ctx, "CVE-2025-5004")
 	require.ErrorIs(t, err, store.ErrNotFound)
 	_ = unknownState
+}
+
+type staleDocFixtureOptions struct {
+	Stage       domain.AutoVerifyStage
+	ExpiresAt   time.Time
+	Trust       string
+	VerifiedBy  string
+	TechniqueID string
+	ProbeTools  []string
+}
+
+func seedStaleDocFixture(t *testing.T, h *harness, cveID string, opts staleDocFixtureOptions) *cveauto.Service {
+	t.Helper()
+	if opts.Stage == "" {
+		opts.Stage = domain.AutoVerifyStageRejected
+	}
+	if opts.Trust == "" {
+		opts.Trust = "derived"
+	}
+	if opts.ExpiresAt.IsZero() {
+		opts.ExpiresAt = h.now.Add(24 * time.Hour)
+	}
+	if opts.TechniqueID == "" {
+		opts.TechniqueID = "T1190"
+	}
+	if opts.ProbeTools == nil {
+		opts.ProbeTools = []string{"nmap"}
+	}
+	svc := &cveauto.Service{
+		Techniques: func(context.Context) ([]agents.DistillerTechnique, error) {
+			return []agents.DistillerTechnique{{ID: opts.TechniqueID, Name: "Exploit " + opts.TechniqueID}}, nil
+		},
+		ProbeTools: func() []string { return append([]string(nil), opts.ProbeTools...) },
+	}
+	techHash, probeHash, err := svc.ResearchCatalogHashes(h.ctx)
+	require.NoError(t, err)
+
+	now := *h.now
+	seedAutoCandidate(t, h, cveID)
+	seedAutoReadyDoc(t, h, cveID, opts.Trust, opts.VerifiedBy, hash64("b"), hash64("c"))
+	artID := "art_" + uuid.NewString()
+	require.NoError(t, h.st.CreateArtifact(h.ctx, domain.Artifact{
+		ID: artID, RunID: "", Path: "", MediaType: "application/json", Size: 10,
+		SHA256: hash64("d"), Provenance: "", Trust: "untrusted", CreatedAt: now,
+	}))
+	urlHash := hash64("1")
+	rawSHA, textSHA := hash64("e"), hash64("f")
+	runID := "cres_" + uuid.NewString()
+	evidenceID := "ev_" + uuid.NewString()
+	require.NoError(t, h.st.UpsertAutoEvidence(h.ctx, domain.AutoEvidence{
+		ID: evidenceID, CVEID: cveID, SourceKey: "nvd",
+		URL: "https://nvd.nist.gov/vuln/detail/" + cveID, URLHash: urlHash,
+		Title: "NVD record " + cveID, MediaType: "application/json", ArtifactID: artID,
+		RawSHA256: rawSHA, TextSHA256: textSHA, TextBytes: 10,
+		Truncated: false, Stale: false, HTTPStatus: 200, LicenseNote: "",
+		WarningsJSON: "[]", ProvenanceJSON: "{}",
+		FetchedAt: now.Add(-2 * time.Hour), ExpiresAt: opts.ExpiresAt,
+		CreatedAt: now.Add(-2 * time.Hour), UpdatedAt: now.Add(-2 * time.Hour),
+	}))
+	prov, err := json.Marshal(map[string]any{
+		"auto_verify": map[string]any{
+			"research": map[string]any{
+				"research_run_id":         runID,
+				"evidence_manifest_hash":  hash64("b"),
+				"research_schema_version": agents.CVEResearchSchemaVersion,
+				"prompt_sha256":           agents.CVEResearchPromptHash(),
+				"skill_hashes":            []string{},
+				"source_hashes": []map[string]string{{
+					"source_key": "nvd", "url_hash": urlHash,
+					"raw_sha256": rawSHA, "text_sha256": textSHA,
+				}},
+				"catalog_hashes": map[string]string{
+					"technique_catalog_hash": techHash,
+					"probe_tools_hash":       probeHash,
+				},
+			},
+		},
+	})
+	require.NoError(t, err)
+	_, err = h.st.DB().ExecContext(h.ctx, `UPDATE cve_distill_docs SET provenance_json=? WHERE cve_id=?`, string(prov), cveID)
+	require.NoError(t, err)
+	require.NoError(t, h.st.CreateResearchRun(h.ctx, domain.ResearchRun{
+		ID: runID, CVEID: cveID, Trigger: domain.DistillTriggerAuto,
+		Status: domain.ResearchRunCompleted, RequestedBy: "cve_auto",
+		ResearchProviderProfileID: "profile-1", ResearchModel: "research-model",
+		ResearchPromptVersion: domain.AutoVerifyResearchPromptVersion,
+		ResearchSchemaVersion: agents.CVEResearchSchemaVersion,
+		PromptSHA256:          agents.CVEResearchPromptHash(), SkillHashesJSON: "[]",
+		EvidenceManifestHash: hash64("b"), EvidenceIDsJSON: `["` + evidenceID + `"]`,
+		DocID: "kdoc_" + cveID, DocVersion: 1, DocContentHash: hash64("c"),
+		ClaimsJSON: "[]", WarningsJSON: "[]", UsageRecordIDsJSON: "[]",
+		CreatedAt: now.Add(-2 * time.Hour), StartedAt: now.Add(-2 * time.Hour),
+		CompletedAt: now.Add(-2 * time.Hour), UpdatedAt: now.Add(-2 * time.Hour),
+	}))
+	seedAutoState(t, h, domain.AutoVerifyState{
+		CVEID: cveID, Stage: opts.Stage, Attempts: 1,
+		WarningCodesJSON: "[]", WarningCount: 0,
+		CreatedAt: now.Add(-4 * time.Hour), UpdatedAt: now.Add(-3 * time.Hour),
+		LastAttemptedAt: now.Add(-3 * time.Hour),
+	})
+	return svc
+}
+
+func TestScheduleCVEResearchStalenessReopensTerminalDocs(t *testing.T) {
+	t.Run("expired evidence reopens terminal outcome stages", func(t *testing.T) {
+		for i, stage := range []domain.AutoVerifyStage{
+			domain.AutoVerifyStageRejected, domain.AutoVerifyStageInconclusive,
+			domain.AutoVerifyStageVerificationPassed,
+		} {
+			h := newHarness(t)
+			seedAutoVerifySettings(t, h, func(s *domain.AutoVerifySettings) { s.BatchSize = 10 })
+			cveID := fmt.Sprintf("CVE-2025-980%d", i+1)
+			svc := seedStaleDocFixture(t, h, cveID, staleDocFixtureOptions{
+				Stage: stage, ExpiresAt: h.now.Add(-time.Hour),
+			})
+			h.eng.CVEResearch = svc
+			h.eng.CVEVerify = &fakeCVEVerifyRunner{}
+			n, err := h.eng.ScheduleCVEResearch(h.ctx)
+			require.NoError(t, err)
+			assert.Equal(t, 1, n, "stage %s must reopen after evidence expiry", stage)
+			jobs, err := h.st.ListActiveJobsByKind(h.ctx, JobKindCVEResearch)
+			require.NoError(t, err)
+			require.Len(t, jobs, 1)
+			var p CVEResearchJobPayload
+			require.NoError(t, json.Unmarshal(jobs[0].Payload, &p))
+			assert.Equal(t, cveID, p.CVEID)
+			assert.Equal(t, "auto", p.Trigger)
+		}
+	})
+
+	t.Run("fresh evidence unchanged terminal remains excluded", func(t *testing.T) {
+		h := newHarness(t)
+		seedAutoVerifySettings(t, h, nil)
+		svc := seedStaleDocFixture(t, h, "CVE-2025-9811", staleDocFixtureOptions{
+			Stage: domain.AutoVerifyStageRejected,
+		})
+		h.eng.CVEResearch = svc
+		h.eng.CVEVerify = &fakeCVEVerifyRunner{}
+		n, err := h.eng.ScheduleCVEResearch(h.ctx)
+		require.NoError(t, err)
+		assert.Zero(t, n)
+		jobs, err := h.st.ListActiveJobsByKind(h.ctx, JobKindCVEResearch)
+		require.NoError(t, err)
+		assert.Empty(t, jobs)
+	})
+
+	t.Run("verified doc never auto recompiled even when stale", func(t *testing.T) {
+		for _, by := range []string{"operator", "ai_verifier"} {
+			h := newHarness(t)
+			seedAutoVerifySettings(t, h, nil)
+			svc := seedStaleDocFixture(t, h, "CVE-2025-9812", staleDocFixtureOptions{
+				Stage: domain.AutoVerifyStageRejected, Trust: "verified", VerifiedBy: by,
+				ExpiresAt: h.now.Add(-time.Hour),
+			})
+			h.eng.CVEResearch = svc
+			h.eng.CVEVerify = &fakeCVEVerifyRunner{}
+			n, err := h.eng.ScheduleCVEResearch(h.ctx)
+			require.NoError(t, err)
+			assert.Zero(t, n, "verified_by=%s must never auto-recompile", by)
+		}
+	})
+
+	t.Run("config model change reopens rejected doc", func(t *testing.T) {
+		h := newHarness(t)
+		seedAutoVerifySettings(t, h, func(s *domain.AutoVerifySettings) { s.BatchSize = 10 })
+		svc := seedStaleDocFixture(t, h, "CVE-2025-9813", staleDocFixtureOptions{
+			Stage: domain.AutoVerifyStageRejected,
+		})
+		h.eng.CVEResearch = svc
+		h.eng.CVEVerify = &fakeCVEVerifyRunner{}
+		// Fresh evidence/provenance but a changed research model config.
+		seedAutoVerifySettings(t, h, func(s *domain.AutoVerifySettings) {
+			s.BatchSize = 10
+			s.ResearchModel = "new-research-model"
+		})
+		n, err := h.eng.ScheduleCVEResearch(h.ctx)
+		require.NoError(t, err)
+		assert.Equal(t, 1, n)
+	})
+
+	t.Run("catalog change reopens inconclusive doc", func(t *testing.T) {
+		h := newHarness(t)
+		seedAutoVerifySettings(t, h, func(s *domain.AutoVerifySettings) { s.BatchSize = 10 })
+		svc := seedStaleDocFixture(t, h, "CVE-2025-9814", staleDocFixtureOptions{
+			Stage: domain.AutoVerifyStageInconclusive, TechniqueID: "T1190",
+		})
+		h.eng.CVEResearch = svc
+		h.eng.CVEVerify = &fakeCVEVerifyRunner{}
+		// Current catalog differs from the persisted provenance catalog hash.
+		svc.Techniques = func(context.Context) ([]agents.DistillerTechnique, error) {
+			return []agents.DistillerTechnique{{ID: "T1059", Name: "Command Execution"}}, nil
+		}
+		n, err := h.eng.ScheduleCVEResearch(h.ctx)
+		require.NoError(t, err)
+		assert.Equal(t, 1, n)
+	})
+
+	t.Run("shorter evidence TTL reopens rejected doc", func(t *testing.T) {
+		h := newHarness(t)
+		seedAutoVerifySettings(t, h, func(s *domain.AutoVerifySettings) {
+			s.BatchSize = 10
+			s.EvidenceTTLHours = 1
+		})
+		svc := seedStaleDocFixture(t, h, "CVE-2025-9815", staleDocFixtureOptions{
+			Stage: domain.AutoVerifyStageRejected,
+		})
+		h.eng.CVEResearch = svc
+		h.eng.CVEVerify = &fakeCVEVerifyRunner{}
+		n, err := h.eng.ScheduleCVEResearch(h.ctx)
+		require.NoError(t, err)
+		assert.Equal(t, 1, n, "evidence older than current TTL setting must refresh")
+	})
+
+	t.Run("derived verify stage with expired evidence re-researches not verifies", func(t *testing.T) {
+		h := newHarness(t)
+		seedAutoVerifySettings(t, h, func(s *domain.AutoVerifySettings) { s.BatchSize = 10 })
+		svc := seedStaleDocFixture(t, h, "CVE-2025-9816", staleDocFixtureOptions{
+			Stage: domain.AutoVerifyStageResearchReady, ExpiresAt: h.now.Add(-time.Hour),
+		})
+		h.eng.CVEResearch = svc
+		h.eng.CVEVerify = &fakeCVEVerifyRunner{}
+		n, err := h.eng.ScheduleCVEResearch(h.ctx)
+		require.NoError(t, err)
+		assert.Equal(t, 1, n)
+		rjobs, err := h.st.ListActiveJobsByKind(h.ctx, JobKindCVEResearch)
+		require.NoError(t, err)
+		require.Len(t, rjobs, 1)
+		vjobs, err := h.st.ListActiveJobsByKind(h.ctx, JobKindCVEVerify)
+		require.NoError(t, err)
+		assert.Empty(t, vjobs)
+	})
 }
 
 func TestCuratorCompletionTriggersCVEResearch(t *testing.T) {

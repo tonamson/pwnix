@@ -1069,6 +1069,83 @@ func (s *Store) ListAutoResearchCandidateCVEs(ctx context.Context, now time.Time
 	return out, cursor, hasMore, nil
 }
 
+// ListAutoResearchReopenCandidateStates returns terminal verification-outcome
+// states (rejected/inconclusive/verification_passed) in the same fair keyset
+// order over (COALESCE(last_attempted_at,”), cve_id). The scheduler applies a
+// deterministic evidence/config staleness check before reopening any of them.
+func (s *Store) ListAutoResearchReopenCandidateStates(ctx context.Context, now time.Time, after domain.AutoResearchCursor, limit int) ([]domain.AutoResearchCandidate, domain.AutoResearchCursor, bool, error) {
+	if limit <= 0 {
+		limit = autoCandidateDefaultLimit
+	}
+	if limit > autoCandidateMaxLimit {
+		limit = autoCandidateMaxLimit
+	}
+	nowUTC := now.UTC()
+	query := `SELECT c.cve_id, COALESCE(s.last_attempted_at,''), s.stage
+		FROM kb_cves c
+		JOIN cve_auto_states s ON s.cve_id=c.cve_id
+		JOIN cve_distill_docs d ON d.cve_id=c.cve_id
+		WHERE c.status='ready'
+		  AND d.status='ready'
+		  AND (d.trust IS NULL OR d.trust<>'verified')
+		  AND s.stage IN ('rejected','inconclusive','verification_passed')
+		  AND NOT EXISTS (
+			SELECT 1 FROM jobs j
+			WHERE j.kind IN ('cve_research','cve_verify')
+			  AND j.status IN ('queued','leased')
+			  AND CASE WHEN json_valid(CAST(j.payload AS TEXT))
+			           THEN UPPER(CAST(json_extract(CAST(j.payload AS TEXT),'$.cve_id') AS TEXT))
+			      END = c.cve_id
+		  )
+		  AND (s.next_retry_at='' OR s.next_retry_at<=?)`
+	args := []any{formatTime(nowUTC)}
+	if after.Valid {
+		key := ""
+		if !after.LastAttemptedAt.IsZero() {
+			key = formatTime(after.LastAttemptedAt.UTC())
+		}
+		query += ` AND (COALESCE(s.last_attempted_at,'') > ? OR (COALESCE(s.last_attempted_at,'') = ? AND c.cve_id > ?))`
+		args = append(args, key, key, after.CVEID)
+	}
+	query += ` ORDER BY COALESCE(s.last_attempted_at,'') ASC, c.cve_id ASC LIMIT ?`
+	args = append(args, limit+1)
+	rows, err := s.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, domain.AutoResearchCursor{}, false, err
+	}
+	defer rows.Close()
+	out := []domain.AutoResearchCandidate{}
+	for rows.Next() {
+		var cveID, lastKey, stage string
+		if err := rows.Scan(&cveID, &lastKey, &stage); err != nil {
+			return nil, domain.AutoResearchCursor{}, false, err
+		}
+		stg := domain.AutoVerifyStage(stage)
+		if !stg.Valid() {
+			continue
+		}
+		out = append(out, domain.AutoResearchCandidate{
+			CVEID: cveID, Action: "research", Stage: stg,
+			LastAttemptedAt: parseTime(lastKey),
+		})
+	}
+	if err := rows.Err(); err != nil {
+		return nil, domain.AutoResearchCursor{}, false, err
+	}
+	hasMore := len(out) > limit
+	if hasMore {
+		out = out[:limit]
+	}
+	cursor := domain.AutoResearchCursor{}
+	if len(out) > 0 {
+		last := out[len(out)-1]
+		cursor = domain.AutoResearchCursor{
+			LastAttemptedAt: last.LastAttemptedAt, CVEID: last.CVEID, Valid: true,
+		}
+	}
+	return out, cursor, hasMore, nil
+}
+
 // CountAutoVerifyStages returns counts for every valid stage (zeros included).
 func (s *Store) CountAutoVerifyStages(ctx context.Context) (map[domain.AutoVerifyStage]int, error) {
 	out := map[domain.AutoVerifyStage]int{
