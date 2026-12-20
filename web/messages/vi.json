@@ -2998,7 +2998,9 @@
     },
     "roleOperator": "Người vận hành",
     "roleAssistant": "Trợ lý",
-    "messageListLabel": "Cuộc trò chuyện với trợ lý"
+    "messageListLabel": "Cuộc trò chuyện với trợ lý",
+    "loadOlder": "Tải tin nhắn cũ hơn",
+    "loadingOlder": "Đang tải tin nhắn cũ"
   },
   "ChatFeedback": {
     "groupLabel": "Đánh giá câu trả lời này",

@@ -2998,7 +2998,9 @@
     },
     "roleOperator": "Operator",
     "roleAssistant": "Assistant",
-    "messageListLabel": "Assistant conversation"
+    "messageListLabel": "Assistant conversation",
+    "loadOlder": "Load older messages",
+    "loadingOlder": "Loading older messages"
   },
   "ChatFeedback": {
     "groupLabel": "Rate this reply",
