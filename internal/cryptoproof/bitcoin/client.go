@@ -1,0 +1,191 @@
+// Package bitcoin implements the Bitcoin wallet inspection adapter (UTXO sum,
+// chain verification, fee estimate and WIF/address validation).
+package bitcoin
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"strings"
+	"time"
+
+	"pwnix/internal/cryptoproof"
+	"pwnix/internal/impactproof"
+)
+
+const (
+	defaultMaxCalls    = 200
+	maxInspectionCalls = 1000
+	keyFormatWIF       = "bitcoin_wif"
+)
+
+// Config configures the Bitcoin inspection adapter. ExpectedChain is one of
+// regtest, test/testnet3/testnet4 or main. Network is optional and, when set,
+// selects the effective network used by ValidateAddress/DeriveAddress;
+// otherwise it is derived from ExpectedChain (default lab_local/regtest).
+type Config struct {
+	RPC              string
+	ExpectedChain    string
+	Network          impactproof.Network
+	MainnetEnabled   bool
+	HTTPClient       *http.Client
+	EndpointProvider cryptoproof.EndpointProvider
+	RPCClient        cryptoproof.JSONRPC
+	Timeout          time.Duration
+	MaxCalls         int
+	Now              func() time.Time
+}
+
+// Adapter implements impactproof.Inspector for Bitcoin.
+type Adapter struct {
+	cfg       Config
+	endpoints cryptoproof.EndpointProvider
+	network   impactproof.Network
+}
+
+var _ impactproof.Inspector = (*Adapter)(nil)
+
+func New(cfg Config) (*Adapter, error) {
+	if cfg.RPCClient == nil && cfg.EndpointProvider == nil && cfg.RPC == "" {
+		return nil, fmt.Errorf("bitcoin: %w: rpc endpoint is required", cryptoproof.ErrRPCNotConfigured)
+	}
+	if cfg.Network != "" && !cfg.Network.Valid() {
+		return nil, fmt.Errorf("bitcoin: unknown configured network %q", cfg.Network)
+	}
+	effective := cfg.Network
+	if cfg.ExpectedChain != "" {
+		normalized := normalizeBitcoinChain(cfg.ExpectedChain)
+		if normalized == "" {
+			return nil, fmt.Errorf("bitcoin: unknown expected chain %q", cfg.ExpectedChain)
+		}
+		chainNetwork := networkForBitcoinChain(normalized)
+		if effective != "" && effective != chainNetwork {
+			return nil, fmt.Errorf("bitcoin: configured network %s does not match expected chain %q", effective, cfg.ExpectedChain)
+		}
+		if effective == "" {
+			effective = chainNetwork
+		}
+	}
+	if effective == "" {
+		effective = impactproof.NetworkLabLocal
+	}
+	cfg.ExpectedChain = strings.TrimSpace(cfg.ExpectedChain)
+	var endpoints cryptoproof.EndpointProvider
+	if cfg.EndpointProvider != nil {
+		endpoints = cfg.EndpointProvider
+	} else if cfg.RPC != "" {
+		endpoints = cryptoproof.StaticEndpointProvider{Endpoint: cryptoproof.Endpoint{
+			URL:           cfg.RPC,
+			ExpectedChain: cfg.ExpectedChain,
+			Ref:           "config",
+		}}
+	}
+	return &Adapter{cfg: cfg, endpoints: endpoints, network: effective}, nil
+}
+
+func normalizeBitcoinChain(chain string) string {
+	switch strings.ToLower(strings.TrimSpace(chain)) {
+	case "regtest":
+		return "regtest"
+	case "test", "testnet", "testnet3", "testnet4":
+		return "test"
+	case "main", "mainnet":
+		return "main"
+	default:
+		return ""
+	}
+}
+
+func networkForBitcoinChain(normalized string) impactproof.Network {
+	switch normalized {
+	case "regtest":
+		return impactproof.NetworkLabLocal
+	case "test":
+		return impactproof.NetworkTestnet
+	case "main":
+		return impactproof.NetworkMainnet
+	default:
+		return ""
+	}
+}
+
+func (a *Adapter) Chain() impactproof.Chain { return impactproof.ChainBitcoin }
+
+func (a *Adapter) Networks() []impactproof.Network {
+	return []impactproof.Network{
+		impactproof.NetworkLabLocal,
+		impactproof.NetworkTestnet,
+		impactproof.NetworkMainnet,
+	}
+}
+
+func (a *Adapter) nowUTC() time.Time {
+	if a != nil && a.cfg.Now != nil {
+		return a.cfg.Now().UTC()
+	}
+	return time.Now().UTC()
+}
+
+func (a *Adapter) resolveMaxCalls(requested int) (int, error) {
+	maxCalls := requested
+	if maxCalls == 0 && a != nil && a.cfg.MaxCalls > 0 {
+		maxCalls = a.cfg.MaxCalls
+	}
+	if maxCalls == 0 {
+		maxCalls = defaultMaxCalls
+	}
+	if maxCalls < 0 {
+		return 0, fmt.Errorf("bitcoin: max_calls must be non-negative")
+	}
+	if maxCalls > maxInspectionCalls {
+		return 0, fmt.Errorf("bitcoin: max_calls %d exceeds maximum %d", maxCalls, maxInspectionCalls)
+	}
+	return maxCalls, nil
+}
+
+func (a *Adapter) openRPC(ctx context.Context, req impactproof.InspectRequest) (cryptoproof.JSONRPC, func(), error) {
+	if a.cfg.RPCClient != nil {
+		return a.cfg.RPCClient, func() {}, nil
+	}
+	factory := &cryptoproof.Factory{Endpoints: a.endpoints, HTTPClient: a.cfg.HTTPClient, Now: a.cfg.Now}
+	rpc, err := factory.Client(cryptoproof.WithEngagementID(ctx, req.EngagementID), impactproof.ChainBitcoin, req.Network, cryptoproof.EndpointExecution)
+	if err != nil {
+		return nil, nil, err
+	}
+	return rpc, func() { _ = rpc.Close() }, nil
+}
+
+func (a *Adapter) endpointRef(rpc cryptoproof.JSONRPC) string {
+	ref := cryptoproof.EndpointRef(rpc)
+	if ref == "" {
+		ref = "configured"
+	}
+	return ref
+}
+
+func (a *Adapter) expectedChainFor(network impactproof.Network) (string, error) {
+	var expected string
+	switch network {
+	case impactproof.NetworkLabLocal:
+		expected = "regtest"
+	case impactproof.NetworkTestnet:
+		expected = "test"
+	case impactproof.NetworkMainnet:
+		if !a.cfg.MainnetEnabled {
+			return "", fmt.Errorf("bitcoin: mainnet is disabled by default; explicit enablement required")
+		}
+		expected = "main"
+	default:
+		return "", fmt.Errorf("bitcoin: unknown network %q", network)
+	}
+	if a.cfg.Network != "" && a.cfg.Network != network {
+		return "", fmt.Errorf("bitcoin: configured network %s does not match requested network %s", a.cfg.Network, network)
+	}
+	if a.cfg.ExpectedChain != "" {
+		normalized := normalizeBitcoinChain(a.cfg.ExpectedChain)
+		if normalized == "" || normalized != expected {
+			return "", fmt.Errorf("bitcoin: configured expected chain %q does not match requested network %s", a.cfg.ExpectedChain, network)
+		}
+	}
+	return expected, nil
+}
