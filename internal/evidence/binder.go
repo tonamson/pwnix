@@ -76,6 +76,9 @@ var captureApprovalPolicies = map[string]captureApprovalPolicy{
 			"platform_evidence_capture": true,
 			"iap_replay":                true,
 		},
+		labProfile: "lab-game-iap",
+		// Lab IAP proposals carry the lab-game-iap profile; when present it
+		// must match, while engine-generated/manual proposals may omit it.
 		requireExplicitClass: true,
 	},
 }
