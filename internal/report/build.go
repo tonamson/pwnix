@@ -16,12 +16,18 @@ import (
 	"pwnix/internal/artifacts"
 	"pwnix/internal/domain"
 	"pwnix/internal/store"
+	"pwnix/internal/vault"
+	"pwnix/internal/verify"
 )
 
-// Deps are the dependencies for building grounded reports.
+// Deps are the dependencies for building grounded reports. Verify and
+// Redactor are required for the U4 canonical/profile report paths and remain
+// optional for legacy M5 builders/exporters.
 type Deps struct {
 	Store     *store.Store
 	Artifacts *artifacts.Store
+	Verify    *verify.Service
+	Redactor  *vault.Redactor
 	Now       func() time.Time
 }
 

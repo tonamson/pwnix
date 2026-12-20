@@ -202,6 +202,10 @@ type ActionRecord struct {
 	ATTACKTechniques  []string  `json:"attack_techniques"`
 	Cleanup           string    `json:"cleanup"`
 	DetectionGuidance string    `json:"detection_guidance"`
+	// U4 additive grounding fields for persistence rows derived from U1
+	// attack_steps/persistence_items. Empty for legacy M5 actions.
+	AttackStepID string `json:"attack_step_id,omitempty"`
+	SourceID     string `json:"source_id,omitempty"`
 }
 
 // Citation is a grounded reference to a stored KB source, KB PoC, CVE entry

@@ -66,6 +66,26 @@ type Ledger struct {
 	VerifiedCases    map[string]bool
 	UnverifiedCases  map[string]bool
 	RejectedCases    map[string]bool
+	Doc              *DocumentGround
+}
+
+// DocumentGround holds canonical U4 grounding metadata added by
+// BuildDocument. Legacy M5 ledgers leave it nil.
+type DocumentGround struct {
+	Findings        map[string]DocumentFinding
+	Evidence        map[string]domain.Evidence
+	EvidenceRefs    map[string]EvidenceRef
+	POCs            map[string]POCRef
+	AttackSteps     map[string]AttackStep
+	Cleanup         map[string]CleanupRecord
+	Persistence     map[string]bool
+	Indicators      map[string]bool
+	Environment     string
+	URLs            map[string]bool
+	FindingVerified map[string]bool
+	RequiredReplays map[string]int
+	PassingReplays  map[string]int
+	POCGated        map[string]bool
 }
 
 func newLedger() *Ledger {
@@ -155,6 +175,47 @@ func (l *Ledger) normalize() {
 	}
 	if l.RejectedCases == nil {
 		l.RejectedCases = map[string]bool{}
+	}
+	if l.Doc != nil {
+		if l.Doc.Findings == nil {
+			l.Doc.Findings = map[string]DocumentFinding{}
+		}
+		if l.Doc.Evidence == nil {
+			l.Doc.Evidence = map[string]domain.Evidence{}
+		}
+		if l.Doc.EvidenceRefs == nil {
+			l.Doc.EvidenceRefs = map[string]EvidenceRef{}
+		}
+		if l.Doc.POCs == nil {
+			l.Doc.POCs = map[string]POCRef{}
+		}
+		if l.Doc.AttackSteps == nil {
+			l.Doc.AttackSteps = map[string]AttackStep{}
+		}
+		if l.Doc.Cleanup == nil {
+			l.Doc.Cleanup = map[string]CleanupRecord{}
+		}
+		if l.Doc.Persistence == nil {
+			l.Doc.Persistence = map[string]bool{}
+		}
+		if l.Doc.Indicators == nil {
+			l.Doc.Indicators = map[string]bool{}
+		}
+		if l.Doc.URLs == nil {
+			l.Doc.URLs = map[string]bool{}
+		}
+		if l.Doc.FindingVerified == nil {
+			l.Doc.FindingVerified = map[string]bool{}
+		}
+		if l.Doc.RequiredReplays == nil {
+			l.Doc.RequiredReplays = map[string]int{}
+		}
+		if l.Doc.PassingReplays == nil {
+			l.Doc.PassingReplays = map[string]int{}
+		}
+		if l.Doc.POCGated == nil {
+			l.Doc.POCGated = map[string]bool{}
+		}
 	}
 }
 
