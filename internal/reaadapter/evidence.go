@@ -14,6 +14,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"pwnix/internal/domain"
 	"pwnix/internal/platform"
 )
 
@@ -43,6 +44,9 @@ type ImportResult struct {
 	Limitations  []string
 	Redactions   int
 	EvidenceIDs  []string
+	// RawProofs is the bounded side channel of raw proof values captured
+	// before redaction. Never serialized into EvidenceJSON or Facts.
+	RawProofs []RawProof
 }
 
 type evidenceEnvelope struct {
@@ -123,6 +127,10 @@ func ImportEvidence(raw []byte, opts ImportOptions) (ImportResult, error) {
 	if err != nil {
 		return ImportResult{}, err
 	}
+	rawProofs, err := collectRawProofs(decoded)
+	if err != nil {
+		return ImportResult{}, err
+	}
 
 	// Bound the top-level facts array deterministically before extracting it.
 	if root, ok := content.(map[string]any); ok {
@@ -198,6 +206,7 @@ func ImportEvidence(raw []byte, opts ImportOptions) (ImportResult, error) {
 		Limitations:  limitations,
 		Redactions:   state.redactions,
 		EvidenceIDs:  evidenceIDs,
+		RawProofs:    rawProofs,
 	}, nil
 }
 
@@ -217,6 +226,13 @@ func normalizeValue(v any, depth int, state *normalizeState) (any, error) {
 			keys = keys[:MaxEvidenceKeysPerObject]
 			state.truncatedKeys = true
 		}
+		proofKindHint := ""
+		if kind, ok := value["kind"].(string); ok {
+			proofKindHint = kind
+		} else if typ, ok := value["type"].(string); ok {
+			proofKindHint = typ
+		}
+		_, valueHasProofContext := rawProofKindFromContext(proofKindHint, "")
 		out := make(map[string]any, len(keys))
 		for _, key := range keys {
 			if containsPromptInjection(key) {
@@ -227,7 +243,7 @@ func normalizeValue(v any, depth int, state *normalizeState) (any, error) {
 				state.truncatedStrings = true
 			}
 			rawChild := value[key]
-			if isSensitiveKey(key) {
+			if isSensitiveKey(key) || (key == "value" && valueHasProofContext) {
 				replacement, counted := redactSensitiveValue(rawChild)
 				state.redactions += counted
 				out[normalizedKey] = replacement
@@ -298,17 +314,20 @@ func normalizeKey(key string) string {
 var sensitiveKeyExact = map[string]struct{}{
 	"password": {}, "passwd": {}, "pwd": {}, "secret": {}, "token": {},
 	"accesstoken": {}, "refreshtoken": {}, "idtoken": {}, "authtoken": {}, "sessiontoken": {},
-	"apikey": {}, "xapikey": {}, "privatekey": {}, "secretkey": {}, "accesskey": {}, "accesskeyid": {},
+	"apikey": {}, "xapikey": {}, "privatekey": {}, "privkey": {}, "secretkey": {}, "accesskey": {}, "accesskeyid": {},
 	"awssecretaccesskey": {}, "awsaccesskeyid": {}, "clientsecret": {},
-	"seed": {}, "seedphrase": {}, "mnemonic": {}, "authorization": {},
-	"cookie": {}, "setcookie": {}, "credential": {}, "credentials": {},
+	"seed": {}, "seedphrase": {}, "mnemonic": {}, "recoveryphrase": {}, "keystore": {}, "flag": {},
+	"authorization": {}, "passcode": {}, "masterkey": {}, "keymaterial": {}, "signingkey": {},
+	"cookie": {}, "cookievalue": {}, "setcookie": {}, "credential": {}, "credentials": {},
+	"session": {}, "jwt": {}, "bearer": {}, "passphrase": {}, "pem": {}, "sessionid": {}, "csrftoken": {}, "xsrf": {},
 }
 
 var sensitiveKeySuffixes = []string{
 	"password", "passwd", "secret", "secretkey", "accesskey", "accesskeyid",
 	"accesstoken", "refreshtoken", "idtoken", "authtoken", "sessiontoken", "token",
 	"apikey", "xapikey", "privatekey", "clientsecret", "awssecretaccesskey",
-	"awsaccesskeyid", "seedphrase", "mnemonic", "cookie",
+	"awsaccesskeyid", "seedphrase", "mnemonic", "cookie", "credential", "authorization",
+	"passcode", "masterkey", "keymaterial", "passphrase",
 }
 
 func isSensitiveKey(key string) bool {
@@ -322,6 +341,293 @@ func isSensitiveKey(key string) bool {
 		}
 	}
 	return false
+}
+
+// --- Bounded raw-proof side channel (collected before model redaction) ---
+
+var rawSecretPatternKinds = []string{
+	"private_key", "auth_token", "auth_token", "auth_token",
+	"auth_token", "auth_token", "auth_token",
+}
+
+type rawProofCollector struct {
+	items      []RawProof
+	seen       map[string]struct{}
+	totalBytes int64
+}
+
+func collectRawProofs(decoded any) ([]RawProof, error) {
+	c := &rawProofCollector{seen: map[string]struct{}{}}
+	if err := c.walk(decoded, "root", "", "", false, 1); err != nil {
+		return nil, err
+	}
+	if c.items == nil {
+		return []RawProof{}, nil
+	}
+	return c.items, nil
+}
+
+func (c *rawProofCollector) add(raw, kindHint, key, source, secretClass string, evidenceID, confidence string) error {
+	if raw == "" || strings.TrimSpace(raw) == "" || isRawProofPlaceholder(raw) {
+		return nil
+	}
+	if secretClass == "" {
+		secretClass = string(domain.SecretClassTargetEvidence)
+	}
+	dedupe := secretClass + "\x00" + raw
+	if _, exists := c.seen[dedupe]; exists {
+		return nil
+	}
+	if len(c.items) >= MaxRawProofItems {
+		return platform.Errorf(platform.CodeREAEvidenceTooLarge, "REA raw proof side channel exceeds %d items", MaxRawProofItems)
+	}
+	if len(raw) > MaxRawProofValueBytes {
+		return platform.Errorf(platform.CodeREAEvidenceTooLarge, "REA raw proof value exceeds %d byte limit", MaxRawProofValueBytes)
+	}
+	if c.totalBytes+int64(len(raw)) > MaxRawProofTotalBytes {
+		return platform.Errorf(platform.CodeREAEvidenceTooLarge, "REA raw proof side channel exceeds %d byte total limit", MaxRawProofTotalBytes)
+	}
+	kind, ok := classifyRawProofKind(kindHint)
+	if !ok {
+		kind = string(domain.EvidenceKindOther)
+	}
+	c.seen[dedupe] = struct{}{}
+	c.totalBytes += int64(len(raw))
+	c.items = append(c.items, RawProof{
+		Kind:              kind,
+		Key:               key,
+		Source:            source,
+		Value:             raw,
+		Encoding:          "utf-8",
+		EvidenceID:        evidenceID,
+		Confidence:        confidence,
+		SecretClass:       secretClass,
+		RedactedInSummary: true,
+	})
+	return nil
+}
+
+func isRawProofPlaceholder(s string) bool {
+	trimmed := strings.TrimSpace(s)
+	if trimmed == "" || trimmed == evidenceRedactionMark {
+		return true
+	}
+	lower := strings.ToLower(trimmed)
+	return strings.HasPrefix(lower, "[redacted") || strings.HasPrefix(lower, "[masked") || strings.HasPrefix(lower, "[truncated")
+}
+
+func rawClassFromMap(m map[string]any) (string, bool) {
+	for _, field := range []string{"secret_class", "secretClass", "classification"} {
+		raw, ok := m[field].(string)
+		if !ok {
+			continue
+		}
+		norm := normalizeKey(raw)
+		switch {
+		case norm == "operator" || strings.Contains(norm, "secretclassoperator"):
+			return "operator", true
+		case norm == "labseed" || strings.Contains(norm, "secretclasslabseed"):
+			return "lab_seed", true
+		case strings.Contains(norm, "targetevidence") || strings.Contains(norm, "secretclasstargetevidence"):
+			return "target_evidence", true
+		}
+	}
+	return "", false
+}
+
+func rawMapString(m map[string]any, keys ...string) string {
+	for _, key := range keys {
+		if s, ok := m[key].(string); ok && strings.TrimSpace(s) != "" {
+			return strings.TrimSpace(s)
+		}
+	}
+	return ""
+}
+
+func rawValueString(v any) (string, bool) {
+	switch value := v.(type) {
+	case nil:
+		return "", false
+	case string:
+		return value, true
+	case json.Number:
+		return value.String(), true
+	case bool:
+		return strconv.FormatBool(value), true
+	default:
+		data, err := json.Marshal(value)
+		if err != nil {
+			return "", false
+		}
+		return string(data), true
+	}
+}
+
+func rawValueLikeKey(key string) bool {
+	switch normalizeKey(key) {
+	case "value", "raw", "rawvalue", "excerpt", "text", "content", "body":
+		return true
+	}
+	return false
+}
+
+func rawProofKindFromContext(kindHint, localHint string) (string, bool) {
+	norm := normalizeKey(strings.TrimSpace(kindHint))
+	if kind, ok := classifyRawProofKind(norm); ok {
+		return kind, true
+	}
+	combined := normalizeKey(kindHint + " " + localHint)
+	return classifyRawProofKind(combined)
+}
+
+func classifyRawProofKind(hint string) (string, bool) {
+	norm := normalizeKey(hint)
+	if norm == "" || strings.Contains(norm, "publickey") {
+		return "", false
+	}
+	switch {
+	case strings.Contains(norm, "privatekey"), strings.Contains(norm, "signingkey"),
+		strings.Contains(norm, "masterkey"), strings.Contains(norm, "keymaterial"),
+		strings.Contains(norm, "pemprivate"), strings.Contains(norm, "privatepem"), norm == "pem":
+		return string(domain.EvidenceKindPrivateKey), true
+	case strings.Contains(norm, "seedphrase"), strings.Contains(norm, "mnemonic"),
+		strings.Contains(norm, "recoveryphrase"), strings.Contains(norm, "seed"):
+		return string(domain.EvidenceKindSeedPhrase), true
+	case strings.Contains(norm, "keystore"), strings.Contains(norm, "p12"),
+		strings.Contains(norm, "pfx"), strings.Contains(norm, "jks"):
+		return string(domain.EvidenceKindKeystore), true
+	case strings.Contains(norm, "flag"):
+		return string(domain.EvidenceKindFlag), true
+	case strings.Contains(norm, "dbdump"), strings.Contains(norm, "databasedump"),
+		strings.Contains(norm, "sqldump"), strings.Contains(norm, "dumpdatabase"):
+		return string(domain.EvidenceKindDBDump), true
+	case strings.Contains(norm, "sourcedump"), strings.Contains(norm, "sourcearchive"),
+		strings.Contains(norm, "sourcecode"):
+		return string(domain.EvidenceKindSourceDump), true
+	case strings.Contains(norm, "envdump"), strings.Contains(norm, "environmentdump"),
+		strings.Contains(norm, "dotenv"), strings.Contains(norm, "envfile"):
+		return string(domain.EvidenceKindEnvDump), true
+	case strings.Contains(norm, "sessiontoken"), strings.Contains(norm, "sessioncookie"),
+		strings.Contains(norm, "sessionid"), strings.Contains(norm, "cookie"),
+		strings.Contains(norm, "csrftoken"), strings.Contains(norm, "xsrf"):
+		return string(domain.EvidenceKindSessionToken), true
+	case strings.Contains(norm, "privatemessage"), strings.Contains(norm, "chatmessage"):
+		return string(domain.EvidenceKindPrivateMessage), true
+	case strings.Contains(norm, "userdata"), strings.Contains(norm, "pii"),
+		strings.Contains(norm, "userprofile"), strings.Contains(norm, "accountdata"):
+		return string(domain.EvidenceKindUserData), true
+	case strings.Contains(norm, "cryptobalance"), strings.Contains(norm, "walletbalance"),
+		strings.Contains(norm, "balance"):
+		return string(domain.EvidenceKindCryptoBalance), true
+	case strings.Contains(norm, "txproof"), strings.Contains(norm, "transactionproof"),
+		strings.Contains(norm, "transactionhash"), strings.Contains(norm, "txhash"):
+		return string(domain.EvidenceKindTxProof), true
+	case strings.Contains(norm, "receipt"):
+		return string(domain.EvidenceKindReceipt), true
+	case strings.Contains(norm, "ledgerstate"), strings.Contains(norm, "ledger"):
+		return string(domain.EvidenceKindLedgerState), true
+	case strings.Contains(norm, "authtoken"), strings.Contains(norm, "accesstoken"),
+		strings.Contains(norm, "refreshtoken"), strings.Contains(norm, "idtoken"),
+		strings.Contains(norm, "bearertoken"), strings.Contains(norm, "jwt"),
+		strings.Contains(norm, "apikey"), strings.Contains(norm, "credential"),
+		strings.Contains(norm, "password"), strings.Contains(norm, "passwd"),
+		strings.Contains(norm, "passcode"), strings.Contains(norm, "passphrase"),
+		strings.Contains(norm, "authorization"), strings.Contains(norm, "secret"),
+		strings.Contains(norm, "accesskey"), strings.Contains(norm, "clientsecret"),
+		strings.Contains(norm, "awssecret"), strings.Contains(norm, "bearer"),
+		strings.Contains(norm, "session") && strings.Contains(norm, "token"):
+		return string(domain.EvidenceKindAuthToken), true
+	case norm == "key" || norm == "token" || norm == "credential" || norm == "credentials":
+		return string(domain.EvidenceKindAuthToken), true
+	}
+	return "", false
+}
+
+func (c *rawProofCollector) walk(v any, path, parentHint, parentClass string, parentExplicit bool, depth int) error {
+	if depth > MaxEvidenceDepth {
+		return nil
+	}
+	switch value := v.(type) {
+	case map[string]any:
+		class, explicit := rawClassFromMap(value)
+		if !explicit {
+			class, explicit = parentClass, parentExplicit
+		}
+		kindHint := rawMapString(value, "kind", "type")
+		keyField := rawMapString(value, "key", "subject", "name")
+		evidenceID := rawMapString(value, "evidence_id")
+		confidence := rawMapString(value, "confidence")
+		parts := []string{parentHint}
+		for _, field := range []string{"key", "subject", "summary", "description", "title", "name", "observation_id", "id", "evidence_id"} {
+			if s, ok := value[field].(string); ok && strings.TrimSpace(s) != "" {
+				parts = append(parts, s)
+			}
+		}
+		localHint := strings.TrimSpace(strings.Join(parts, " "))
+		keys := make([]string, 0, len(value))
+		for key := range value {
+			keys = append(keys, key)
+		}
+		sort.Strings(keys)
+		for _, key := range keys {
+			switch key {
+			case "secret_class", "secretClass", "classification":
+				continue
+			}
+			child := value[key]
+			childPath := path + "." + key
+			if isSensitiveKey(key) {
+				raw, ok := rawValueString(child)
+				if !ok {
+					continue
+				}
+				proofKey := key
+				if keyField != "" {
+					proofKey = keyField + ":" + key
+				}
+				kindHintForKey := key + " " + kindHint + " " + localHint
+				if err := c.add(raw, kindHintForKey, proofKey, childPath, class, evidenceID, confidence); err != nil {
+					return err
+				}
+				continue
+			}
+			switch typed := child.(type) {
+			case string:
+				capturedWhole := false
+				if rawValueLikeKey(key) {
+					if _, ok := rawProofKindFromContext(kindHint, localHint); ok && !isRawProofPlaceholder(typed) {
+						if err := c.add(typed, kindHint+" "+localHint+" "+key, keyField, childPath, class, evidenceID, confidence); err != nil {
+							return err
+						}
+						capturedWhole = true
+					}
+				}
+				if !capturedWhole {
+					for i, pattern := range secretPatterns {
+						if i >= len(rawSecretPatternKinds) {
+							break
+						}
+						for _, match := range pattern.FindAllString(typed, -1) {
+							if err := c.add(match, rawSecretPatternKinds[i]+" "+localHint+" "+key, keyField, childPath, class, evidenceID, confidence); err != nil {
+								return err
+							}
+						}
+					}
+				}
+			default:
+				if err := c.walk(child, childPath, localHint, class, explicit, depth+1); err != nil {
+					return err
+				}
+			}
+		}
+	case []any:
+		for i, item := range value {
+			if err := c.walk(item, fmt.Sprintf("%s[%d]", path, i), parentHint, parentClass, parentExplicit, depth+1); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 func redactSensitiveValue(v any) (any, int) {

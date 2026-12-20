@@ -456,11 +456,20 @@ func init() {
 // --- built-in intel/kb adapters -------------------------------------------
 
 type internalToolExecutorSet struct {
+	engine        *Engine
 	intel         inteltools.Executor
 	kb            kbtools.Executor
 	attack        attackkb.Executor
 	payloadLookup *datatools.Service
 	oast          *oast.Service
+}
+
+func internalToolEngine(ctx context.Context) *Engine {
+	if ctx == nil {
+		return nil
+	}
+	set, _ := ctx.Value(internalToolExecutorKey{}).(internalToolExecutorSet)
+	return set.engine
 }
 
 type internalToolExecutorKey struct{}
@@ -477,6 +486,7 @@ func withInternalToolExecutors(ctx context.Context, e *Engine) context.Context {
 		return ctx
 	}
 	return context.WithValue(ctx, internalToolExecutorKey{}, internalToolExecutorSet{
+		engine:        e,
 		intel:         e.InternalTools,
 		kb:            e.KBTools,
 		attack:        e.AttackKB,

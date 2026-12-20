@@ -71,6 +71,7 @@ var validApprovalClasses = approvalClassSet{
 	"pivot_tunnel":      true,
 	"research":          true,
 	"kb":                true,
+	"rea_static":        true,
 }
 
 // dangerousApprovalClasses always require explicit per-invocation approval

@@ -19,7 +19,6 @@ import (
 	"pwnix/internal/domain"
 	"pwnix/internal/evidence"
 	"pwnix/internal/platform"
-	"pwnix/internal/providers"
 	"pwnix/internal/reaadapter"
 	"pwnix/internal/store"
 	"pwnix/internal/vault"
@@ -63,26 +62,6 @@ type REAAnalyzer interface {
 }
 
 var _ REAAnalyzer = (*reaadapter.CLIAdapter)(nil)
-
-func reaAnalystRoleToolSpecs() []providers.ToolSpec {
-	return []providers.ToolSpec{
-		{
-			Name:        "rea_analyze_artifact",
-			Description: "Analyze an owner-authorized app artifact with the pinned offline REA adapter (approval rea_static; offline artifact only).",
-			InputSchema: json.RawMessage(`{"type":"object","additionalProperties":false,"required":["artifact_id"],"properties":{"artifact_id":{"type":"string","minLength":1,"maxLength":128},"target_kind":{"type":"string","enum":["mobile_android","mobile_ios","desktop_electron","desktop_native","game_iap"]}}}`),
-		},
-		{
-			Name:        "rea_query_evidence",
-			Description: "Query REA evidence metadata and bounded scoped excerpts (read-only; raw target proof remains in the encrypted evidence pipeline).",
-			InputSchema: json.RawMessage(`{"type":"object","additionalProperties":false,"properties":{"analysis_id":{"type":"string","minLength":1,"maxLength":128},"evidence_id":{"type":"string","minLength":1,"maxLength":128},"limit":{"type":"integer","minimum":1,"maximum":100}}}`),
-		},
-		{
-			Name:        "app_capability_status",
-			Description: "Read persisted V4 platform capability status and honest skip/license reasons (read-only).",
-			InputSchema: json.RawMessage(`{"type":"object","additionalProperties":false,"properties":{"capability":{"type":"string","minLength":1,"maxLength":64}}}`),
-		},
-	}
-}
 
 func decodeREAAnalysisJobPayload(raw []byte) (REAAnalysisPayload, error) {
 	var p REAAnalysisPayload
@@ -187,15 +166,25 @@ func (e *Engine) reaOperatorRedactors() []*vault.Redactor {
 	if e == nil {
 		return nil
 	}
-	out := make([]*vault.Redactor, 0, 3)
-	if e.Redactor != nil {
-		out = append(out, e.Redactor)
+	out := make([]*vault.Redactor, 0, 4)
+	seen := map[*vault.Redactor]struct{}{}
+	add := func(r *vault.Redactor) {
+		if r == nil {
+			return
+		}
+		if _, ok := seen[r]; ok {
+			return
+		}
+		seen[r] = struct{}{}
+		out = append(out, r)
 	}
-	if e.Vault != nil && e.Vault.Redactor != nil {
-		out = append(out, e.Vault.Redactor)
+	add(e.effectiveRedactor())
+	add(e.Redactor)
+	if e.Vault != nil {
+		add(e.Vault.Redactor)
 	}
-	if e.LabService != nil && e.LabService.Redactor != nil {
-		out = append(out, e.LabService.Redactor)
+	if e.LabService != nil {
+		add(e.LabService.Redactor)
 	}
 	return out
 }
@@ -248,7 +237,7 @@ func reaWorkArtifactPath(filename string) (string, error) {
 	return cleaned, nil
 }
 
-func buildREAAnalysisRequest(analysis *domain.REAAnalysis, payload REAAnalysisPayload, params reaRequestParams, artifactPath string) reaadapter.Request {
+func buildREAAnalysisRequest(analysis *domain.REAAnalysis, payload REAAnalysisPayload, params reaRequestParams, artifactPath, artifactSourcePath string) reaadapter.Request {
 	command := strings.TrimSpace(params.Command)
 	if command == "" {
 		command = reaCommandForTargetKind(payload.TargetKind)
@@ -265,12 +254,14 @@ func buildREAAnalysisRequest(analysis *domain.REAAnalysis, payload REAAnalysisPa
 		}
 	}
 	return reaadapter.Request{
-		AnalysisID:   analysis.ID,
-		ArtifactPath: artifactPath,
-		TargetKind:   payload.TargetKind,
-		Command:      command,
-		MaxBytes:     maxBytes,
-		Timeout:      timeout,
+		AnalysisID:         analysis.ID,
+		ArtifactPath:       artifactPath,
+		TargetKind:         payload.TargetKind,
+		Command:            command,
+		MaxBytes:           maxBytes,
+		Timeout:            timeout,
+		EngagementID:       analysis.EngagementID,
+		ArtifactSourcePath: artifactSourcePath,
 	}
 }
 
@@ -348,45 +339,44 @@ func (e *Engine) requireREACapabilityAvailable(ctx context.Context) error {
 	return platform.CapabilityUnavailableError(platform.CapREAProvider, capability.Status, capability.Reason)
 }
 
-func (e *Engine) reaCaptureBindings(ctx context.Context, analysis *domain.REAAnalysis, payload REAAnalysisPayload, params reaRequestParams) (scopeRef, approvalID, findingID string) {
-	scopeRef = sanitizeREABinding(params.ScopeRef, "", 256)
-	if scopeRef == "" {
-		if brief, err := e.Store.GetLatestApprovedCampaignBrief(ctx, analysis.EngagementID); err == nil && brief != nil {
-			scopeRef = sanitizeREABinding(brief.ID, "", 256)
+func validateREACaptureBindingValue(field, value string, max int, required bool) (string, error) {
+	if value == "" {
+		if required {
+			return "", platform.Errorf(platform.CodeTargetEvidenceScopeDenied, "target evidence requires %s binding", field)
+		}
+		return "", nil
+	}
+	if strings.TrimSpace(value) != value || len(value) > max || !utf8.ValidString(value) || strings.Contains(value, "*") {
+		return "", platform.Errorf(platform.CodeTargetEvidenceScopeDenied, "target evidence %s binding is invalid", field)
+	}
+	for _, r := range value {
+		if r < 0x20 || r == 0x7f {
+			return "", platform.Errorf(platform.CodeTargetEvidenceScopeDenied, "target evidence %s binding contains a control character", field)
 		}
 	}
-	if scopeRef == "" {
-		scopeRef = sanitizeREABinding("engagement:"+analysis.EngagementID, analysis.EngagementID, 256)
-	}
-	approvalID = sanitizeREABinding(params.ApprovalID, "", 256)
-	if approvalID == "" && strings.TrimSpace(payload.RunID) != "" {
-		if approvals, err := e.Store.ListApprovalsByRun(ctx, strings.TrimSpace(payload.RunID)); err == nil {
-			for _, apr := range approvals {
-				if apr.Status == domain.ApprovalApproved {
-					approvalID = sanitizeREABinding(apr.ID, "", 256)
-					break
-				}
-			}
-		}
-	}
-	if approvalID == "" {
-		approvalID = sanitizeREABinding(reaAnalysisCaptureSource+":"+analysis.ID, analysis.ID, 256)
-	}
-	findingID = sanitizeREABinding(params.FindingID, "", 128)
-	return scopeRef, approvalID, findingID
+	return value, nil
 }
 
-func sanitizeREABinding(value, fallback string, max int) string {
-	v := strings.TrimSpace(value)
-	if v == "" || len(v) > max || strings.Contains(v, "*") || !utf8.ValidString(v) {
-		return fallback
+// reaCaptureBindings validates explicit scope_ref/approval_id/finding_id
+// bindings from the analysis request. Synthetic fallbacks are never allowed:
+// missing or malformed bindings fail closed with target_evidence_scope_denied.
+func (e *Engine) reaCaptureBindings(ctx context.Context, analysis *domain.REAAnalysis, payload REAAnalysisPayload, params reaRequestParams) (scopeRef, approvalID, findingID string, err error) {
+	_ = ctx
+	_ = analysis
+	_ = payload
+	scopeRef, err = validateREACaptureBindingValue("scope_ref", params.ScopeRef, 256, true)
+	if err != nil {
+		return "", "", "", err
 	}
-	for _, r := range v {
-		if r < 0x20 || r == 0x7f {
-			return fallback
-		}
+	approvalID, err = validateREACaptureBindingValue("approval_id", params.ApprovalID, 256, true)
+	if err != nil {
+		return "", "", "", err
 	}
-	return v
+	findingID, err = validateREACaptureBindingValue("finding_id", params.FindingID, 128, false)
+	if err != nil {
+		return "", "", "", err
+	}
+	return scopeRef, approvalID, findingID, nil
 }
 
 func (e *Engine) appendREAAnalysisEvent(ctx context.Context, payload REAAnalysisPayload, kind string, body map[string]any) error {
@@ -425,10 +415,7 @@ func reaSafeErrorText(red *vault.Redactor, text string, maxBytes int) string {
 			b.WriteRune(r)
 		}
 	}
-	redacted := red.RedactString(b.String())
-	for _, re := range []*regexp.Regexp{reaPEMPrivateKeyRE, reaJWTRE, reaBearerRE, reaAWSKeyRE, reaFlagRE} {
-		redacted = re.ReplaceAllString(redacted, "[REDACTED]")
-	}
+	redacted := redactREAProofShapes(red, b.String())
 	redacted = strings.TrimSpace(redacted)
 	if maxBytes <= 0 {
 		return redacted
@@ -462,6 +449,7 @@ func (e *Engine) failREAAnalysisWithError(parent context.Context, analysis *doma
 	}
 	persistCtx, cancel := reaPersistenceContext(parent)
 	defer cancel()
+	e.clearREAJobOutputs(persistCtx, analysis.ID)
 	_ = e.Store.UpdateREAAnalysisStatus(persistCtx, analysis.ID, domain.REAAnalysisFailed, code, detail)
 	_ = e.appendREAAnalysisEvent(persistCtx, payload, "rea_analysis_failed", map[string]any{
 		"engagement_id": payload.EngagementID,
@@ -481,6 +469,7 @@ func (e *Engine) cancelREAAnalysis(parent context.Context, analysis *domain.REAA
 	}
 	persistCtx, cancel := reaPersistenceContext(parent)
 	defer cancel()
+	e.clearREAJobOutputs(persistCtx, analysis.ID)
 	_ = e.Store.UpdateREAAnalysisStatus(persistCtx, analysis.ID, domain.REAAnalysisFailed, reaAnalysisCanceledCode, "analysis canceled")
 	_ = e.appendREAAnalysisEvent(persistCtx, payload, "rea_analysis_failed", map[string]any{
 		"engagement_id": payload.EngagementID,
@@ -492,6 +481,153 @@ func (e *Engine) cancelREAAnalysis(parent context.Context, analysis *domain.REAA
 		"error_code":    reaAnalysisCanceledCode,
 	})
 	return cause
+}
+
+type reaJobCheckpoint struct {
+	Version              int      `json:"version"`
+	Stage                string   `json:"stage"` // capturing|ready
+	CapturedEvidenceIDs  []string `json:"captured_evidence_ids,omitempty"`
+	EvidenceArtifactID   string   `json:"evidence_artifact_id,omitempty"`
+	CoverageItemIDs      []string `json:"coverage_item_ids,omitempty"`
+	FinalProviderID      string   `json:"final_provider_id,omitempty"`
+	FinalEvidenceIDs     []string `json:"final_evidence_ids,omitempty"`
+	FinalLimitations     []string `json:"final_limitations,omitempty"`
+	FinalCoverageJSON    string   `json:"final_coverage_json,omitempty"`
+	FinalFactCount       int      `json:"final_fact_count,omitempty"`
+	FinalHypothesisCount int      `json:"final_hypothesis_count,omitempty"`
+	FinalCapturedCount   int      `json:"final_captured_count,omitempty"`
+}
+
+type reaJobRollback struct {
+	e           *Engine
+	evidenceIDs []string
+	coverageIDs []string
+	artifactID  string
+}
+
+func (r *reaJobRollback) rollback(parent context.Context) {
+	if r == nil || r.e == nil {
+		return
+	}
+	ctx, cancel := reaPersistenceContext(parent)
+	defer cancel()
+	if r.artifactID != "" && r.e.Artifacts != nil {
+		_, _ = r.e.Artifacts.DeleteIfUnreferenced(ctx, r.artifactID)
+	}
+	for i := len(r.coverageIDs) - 1; i >= 0; i-- {
+		_ = r.e.Store.DeleteCampaignCoverageItem(ctx, r.coverageIDs[i])
+	}
+	if evStore := r.e.reaEvidenceStore(); evStore != nil {
+		for i := len(r.evidenceIDs) - 1; i >= 0; i-- {
+			_ = evStore.DeleteCapture(ctx, r.evidenceIDs[i])
+		}
+	}
+}
+
+func (r *reaJobRollback) saveCheckpoint(ctx context.Context, analysis *domain.REAAnalysis, stage string) error {
+	cp := reaJobCheckpoint{
+		Version:             1,
+		Stage:               stage,
+		CapturedEvidenceIDs: append([]string(nil), r.evidenceIDs...),
+		EvidenceArtifactID:  r.artifactID,
+		CoverageItemIDs:     append([]string(nil), r.coverageIDs...),
+	}
+	return r.e.saveREACheckpoint(ctx, analysis, cp)
+}
+
+func (e *Engine) saveREACheckpoint(ctx context.Context, analysis *domain.REAAnalysis, cp reaJobCheckpoint) error {
+	raw, err := json.Marshal(map[string]any{"rea_job_checkpoint": cp})
+	if err != nil {
+		return err
+	}
+	current, err := e.Store.GetREAAnalysis(ctx, analysis.ID)
+	if err != nil {
+		return err
+	}
+	if current.Status != domain.REAAnalysisRunning {
+		return fmt.Errorf("engine: cannot checkpoint rea analysis %q in status %s", analysis.ID, current.Status)
+	}
+	current.CoverageJSON = string(raw)
+	if err := e.Store.UpdateREAAnalysis(ctx, *current); err != nil {
+		return err
+	}
+	analysis.CoverageJSON = string(raw)
+	return nil
+}
+
+func parseREACheckpoint(raw string) (reaJobCheckpoint, bool) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || trimmed == "{}" {
+		return reaJobCheckpoint{}, false
+	}
+	var wrapper map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(trimmed), &wrapper); err != nil {
+		return reaJobCheckpoint{}, false
+	}
+	nested, ok := wrapper["rea_job_checkpoint"]
+	if !ok {
+		return reaJobCheckpoint{}, false
+	}
+	var cp reaJobCheckpoint
+	if err := json.Unmarshal(nested, &cp); err != nil {
+		return reaJobCheckpoint{}, false
+	}
+	if cp.Version != 1 || (cp.Stage != "capturing" && cp.Stage != "ready") {
+		return reaJobCheckpoint{}, false
+	}
+	return cp, true
+}
+
+func (e *Engine) clearREAJobOutputs(ctx context.Context, analysisID string) {
+	if e == nil || e.Store == nil {
+		return
+	}
+	current, err := e.Store.GetREAAnalysis(ctx, analysisID)
+	if err != nil || current == nil {
+		return
+	}
+	if current.Status != domain.REAAnalysisRunning && current.Status != domain.REAAnalysisQueued {
+		return
+	}
+	current.CoverageJSON = "{}"
+	current.EvidenceIDs = []string{}
+	current.EvidenceArtifactID = ""
+	current.Limitations = []string{}
+	_ = e.Store.UpdateREAAnalysis(ctx, *current)
+}
+
+func (e *Engine) finishREAJobCheckpoint(ctx context.Context, analysis *domain.REAAnalysis, payload REAAnalysisPayload, cp reaJobCheckpoint) error {
+	if strings.TrimSpace(cp.FinalCoverageJSON) == "" || !json.Valid([]byte(cp.FinalCoverageJSON)) {
+		return platform.NewError(platform.CodeTargetEvidenceRedactionFailed, "rea analysis checkpoint has no valid final coverage summary")
+	}
+	updated := *analysis
+	updated.Status = domain.REAAnalysisCompleted
+	updated.ProviderID = cp.FinalProviderID
+	updated.EvidenceArtifactID = cp.EvidenceArtifactID
+	updated.EvidenceIDs = append([]string(nil), cp.FinalEvidenceIDs...)
+	updated.Limitations = append([]string(nil), cp.FinalLimitations...)
+	updated.CoverageJSON = cp.FinalCoverageJSON
+	updated.ErrorCode = ""
+	updated.ErrorDetail = ""
+	if err := e.Store.UpdateREAAnalysis(ctx, updated); err != nil {
+		if ctx.Err() != nil {
+			return e.cancelREAAnalysis(ctx, analysis, payload, ctx.Err())
+		}
+		return e.failREAAnalysisWithError(ctx, analysis, payload, err)
+	}
+	return e.appendREAAnalysisEvent(ctx, payload, "rea_analysis_completed", map[string]any{
+		"engagement_id":           analysis.EngagementID,
+		"analysis_id":             analysis.ID,
+		"artifact_id":             analysis.ArtifactID,
+		"provider_id":             cp.FinalProviderID,
+		"target_kind":             string(analysis.TargetKind),
+		"status":                  string(domain.REAAnalysisCompleted),
+		"fact_count":              cp.FinalFactCount,
+		"limitation_count":        len(cp.FinalLimitations),
+		"evidence_count":          len(cp.FinalEvidenceIDs),
+		"captured_evidence_count": cp.FinalCapturedCount,
+		"hypothesis_count":        cp.FinalHypothesisCount,
+	})
 }
 
 func (e *Engine) handleREAAnalysis(ctx context.Context, payload REAAnalysisPayload) error {
@@ -529,15 +665,25 @@ func (e *Engine) handleREAAnalysis(ctx context.Context, payload REAAnalysisPaylo
 	}
 
 	params := parseREAAnalysisRequestParams(analysis.RequestJSON)
-	if p.RunID == "" {
-		if v, idErr := normalizeREAPayloadID("run_id", params.RunID, false); idErr == nil {
-			p.RunID = v
+	if p.RunID == "" && params.RunID != "" {
+		if strings.TrimSpace(params.RunID) != params.RunID {
+			return platform.Errorf(platform.CodeTargetEvidenceScopeDenied, "run_id binding is malformed")
 		}
+		v, idErr := normalizeREAPayloadID("run_id", params.RunID, false)
+		if idErr != nil {
+			return platform.Errorf(platform.CodeTargetEvidenceScopeDenied, "run_id binding is malformed")
+		}
+		p.RunID = v
 	}
-	if p.NodeID == "" {
-		if v, idErr := normalizeREAPayloadID("node_id", params.NodeID, false); idErr == nil {
-			p.NodeID = v
+	if p.NodeID == "" && params.NodeID != "" {
+		if strings.TrimSpace(params.NodeID) != params.NodeID {
+			return platform.Errorf(platform.CodeTargetEvidenceScopeDenied, "node_id binding is malformed")
 		}
+		v, idErr := normalizeREAPayloadID("node_id", params.NodeID, false)
+		if idErr != nil {
+			return platform.Errorf(platform.CodeTargetEvidenceScopeDenied, "node_id binding is malformed")
+		}
+		p.NodeID = v
 	}
 
 	switch analysis.Status {
@@ -559,11 +705,41 @@ func (e *Engine) handleREAAnalysis(ctx context.Context, payload REAAnalysisPaylo
 		}
 		analysis.Status = domain.REAAnalysisRunning
 	case domain.REAAnalysisRunning:
-		// Continue an interrupted run; the store prevents duplicate terminal writes.
+		// Idempotent retry by analysis ID: a ready checkpoint is finalized
+		// without rerunning the adapter, and stale capturing checkpoints are
+		// rolled back before retrying so no evidence/artifact/coverage rows
+		// are duplicated.
+		if cp, ok := parseREACheckpoint(analysis.CoverageJSON); ok {
+			if cp.Stage == "ready" {
+				return e.finishREAJobCheckpoint(ctx, analysis, p, cp)
+			}
+			stale := &reaJobRollback{e: e, evidenceIDs: cp.CapturedEvidenceIDs, coverageIDs: cp.CoverageItemIDs, artifactID: cp.EvidenceArtifactID}
+			stale.rollback(ctx)
+			e.clearREAJobOutputs(ctx, analysis.ID)
+			analysis.CoverageJSON = "{}"
+			analysis.EvidenceIDs = []string{}
+			analysis.EvidenceArtifactID = ""
+			analysis.Limitations = []string{}
+		} else if strings.TrimSpace(analysis.CoverageJSON) != "" && analysis.CoverageJSON != "{}" {
+			e.clearREAJobOutputs(ctx, analysis.ID)
+			analysis.CoverageJSON = "{}"
+			analysis.EvidenceIDs = []string{}
+			analysis.EvidenceArtifactID = ""
+			analysis.Limitations = []string{}
+		}
 	default:
 		return fmt.Errorf("engine: rea analysis %q has invalid status %q", analysis.ID, analysis.Status)
 	}
 
+	rb := &reaJobRollback{e: e}
+	fail := func(cause error) error {
+		rb.rollback(ctx)
+		return e.failREAAnalysisWithError(ctx, analysis, p, cause)
+	}
+	cancel := func(cause error) error {
+		rb.rollback(ctx)
+		return e.cancelREAAnalysis(ctx, analysis, p, cause)
+	}
 	if err := e.appendREAAnalysisEvent(ctx, p, "rea_analysis_started", map[string]any{
 		"engagement_id": p.EngagementID,
 		"analysis_id":   analysis.ID,
@@ -573,13 +749,10 @@ func (e *Engine) handleREAAnalysis(ctx context.Context, payload REAAnalysisPaylo
 		"run_id":        p.RunID,
 		"node_id":       p.NodeID,
 	}); err != nil {
-		return e.failREAAnalysisWithError(ctx, analysis, p, err)
-	}
-	fail := func(cause error) error {
-		return e.failREAAnalysisWithError(ctx, analysis, p, cause)
+		return fail(err)
 	}
 	if err := ctx.Err(); err != nil {
-		return e.cancelREAAnalysis(ctx, analysis, p, err)
+		return cancel(err)
 	}
 
 	app, err := e.Store.GetAppArtifact(ctx, p.ArtifactID)
@@ -625,22 +798,22 @@ func (e *Engine) handleREAAnalysis(ctx context.Context, payload REAAnalysisPaylo
 	}
 	analysis.ProviderID = provider.ID
 
-	req := buildREAAnalysisRequest(analysis, p, params, artifactPath)
+	req := buildREAAnalysisRequest(analysis, p, params, artifactPath, backing.Path)
 	if _, err := reaadapter.NewCLIAdapter(nil).Argv(req); err != nil {
 		return fail(err)
 	}
 	if err := ctx.Err(); err != nil {
-		return e.cancelREAAnalysis(ctx, analysis, p, err)
+		return cancel(err)
 	}
 	result, err := e.REAAnalyzer.Analyze(ctx, req)
 	if err != nil {
 		if ctx.Err() != nil {
-			return e.cancelREAAnalysis(ctx, analysis, p, ctx.Err())
+			return cancel(ctx.Err())
 		}
 		return fail(err)
 	}
 	if err := ctx.Err(); err != nil {
-		return e.cancelREAAnalysis(ctx, analysis, p, err)
+		return cancel(err)
 	}
 
 	var limitations []string
@@ -661,6 +834,7 @@ func (e *Engine) handleREAAnalysis(ctx context.Context, payload REAAnalysisPaylo
 		Limitations:  result.Limitations,
 		Redactions:   result.Redactions,
 		EvidenceIDs:  result.EvidenceIDs,
+		RawProofs:    result.RawProofs,
 	}, e.reaOperatorRedactors())
 	if err != nil {
 		return fail(err)
@@ -672,12 +846,12 @@ func (e *Engine) handleREAAnalysis(ctx context.Context, payload REAAnalysisPaylo
 		if evStore == nil {
 			return fail(platform.NewError(platform.CodeTargetEvidenceRedactionFailed, "evidence store is not configured"))
 		}
-		scopeRef, approvalID, findingID := e.reaCaptureBindings(ctx, analysis, p, params)
+		scopeRef, approvalID, findingID, bindErr := e.reaCaptureBindings(ctx, analysis, p, params)
+		if bindErr != nil {
+			return fail(bindErr)
+		}
 		var totalBytes int64
 		for _, candidate := range candidates {
-			if err := ctx.Err(); err != nil {
-				return e.cancelREAAnalysis(ctx, analysis, p, err)
-			}
 			size := int64(len(candidate.Raw))
 			if size > reaadapter.MaxEvidenceBytes {
 				return fail(platform.Errorf(platform.CodeREAEvidenceTooLarge, "target proof candidate exceeds %d byte limit", reaadapter.MaxEvidenceBytes))
@@ -685,6 +859,29 @@ func (e *Engine) handleREAAnalysis(ctx context.Context, payload REAAnalysisPaylo
 			totalBytes += size
 			if totalBytes > reaadapter.MaxEvidenceBytes {
 				return fail(platform.Errorf(platform.CodeREAEvidenceTooLarge, "target proof evidence exceeds %d byte limit", reaadapter.MaxEvidenceBytes))
+			}
+		}
+		binder := &evidence.ScopeCaptureBinder{Store: e.Store, Now: e.now}
+		template := evidence.Capture{
+			EngagementID:  analysis.EngagementID,
+			RunID:         p.RunID,
+			NodeID:        p.NodeID,
+			FindingID:     findingID,
+			ArtifactID:    app.ID,
+			CaptureSource: reaAnalysisCaptureSource,
+			ScopeRef:      scopeRef,
+			ApprovalID:    approvalID,
+			Class:         candidates[0].Class,
+			Kind:          candidates[0].Kind,
+			Encoding:      "raw",
+			Raw:           candidates[0].Raw,
+		}
+		if bindErr := binder.ValidateCaptureBinding(ctx, template); bindErr != nil {
+			return fail(bindErr)
+		}
+		for _, candidate := range candidates {
+			if err := ctx.Err(); err != nil {
+				return cancel(err)
 			}
 			ev, capErr := evStore.Capture(ctx, evidence.Capture{
 				EngagementID:  analysis.EngagementID,
@@ -702,11 +899,18 @@ func (e *Engine) handleREAAnalysis(ctx context.Context, payload REAAnalysisPaylo
 			})
 			if capErr != nil {
 				if ctx.Err() != nil {
-					return e.cancelREAAnalysis(ctx, analysis, p, ctx.Err())
+					return cancel(ctx.Err())
 				}
 				return fail(capErr)
 			}
 			capturedIDs = append(capturedIDs, ev.ID)
+			rb.evidenceIDs = append(rb.evidenceIDs, ev.ID)
+			if cpErr := rb.saveCheckpoint(ctx, analysis, "capturing"); cpErr != nil {
+				if ctx.Err() != nil {
+					return cancel(ctx.Err())
+				}
+				return fail(cpErr)
+			}
 			if evErr := e.appendREAAnalysisEvent(ctx, p, "target_evidence_captured", map[string]any{
 				"engagement_id":     analysis.EngagementID,
 				"analysis_id":       analysis.ID,
@@ -728,17 +932,24 @@ func (e *Engine) handleREAAnalysis(ctx context.Context, payload REAAnalysisPaylo
 	red := e.effectiveRedactor()
 	evidenceIDs := mergeREAEvidenceIDs(result.EvidenceIDs, capturedIDs, red, &limitations)
 	if err := ctx.Err(); err != nil {
-		return e.cancelREAAnalysis(ctx, analysis, p, err)
+		return cancel(err)
 	}
 	evidenceArtifactID := ""
 	if len(result.EvidenceJSON) > 0 {
 		if e.Artifacts != nil {
-			sanitized := sanitizeREAEvidenceJSON(result.EvidenceJSON, candidates, red)
+			sanitized, sanErr := sanitizeREAEvidenceJSON(result.EvidenceJSON, candidates, red)
+			if sanErr != nil {
+				return fail(sanErr)
+			}
 			rec, putErr := e.Artifacts.Put(ctx, p.RunID, "rea_analysis:"+analysis.ID, domain.ArtifactUntrusted, "application/json", sanitized)
 			if putErr != nil {
 				return fail(putErr)
 			}
 			evidenceArtifactID = rec.ID
+			rb.artifactID = rec.ID
+			if cpErr := rb.saveCheckpoint(ctx, analysis, "capturing"); cpErr != nil {
+				return fail(cpErr)
+			}
 		} else {
 			limitations = append(limitations, "evidence summary artifact store unavailable; summary not persisted")
 		}
@@ -751,11 +962,15 @@ func (e *Engine) handleREAAnalysis(ctx context.Context, payload REAAnalysisPaylo
 	}
 
 	if err := ctx.Err(); err != nil {
-		return e.cancelREAAnalysis(ctx, analysis, p, err)
+		return cancel(err)
 	}
-	hypotheses, err := e.createREACoverageHypotheses(ctx, analysis, p, facts, evidenceIDs, len(result.Facts), len(limitations))
+	hypotheses, createdCoverageIDs, err := e.createREACoverageHypotheses(ctx, analysis, p, facts, evidenceIDs, len(result.Facts), len(limitations))
+	rb.coverageIDs = append(rb.coverageIDs, createdCoverageIDs...)
 	if err != nil {
 		return fail(err)
+	}
+	if cpErr := rb.saveCheckpoint(ctx, analysis, "capturing"); cpErr != nil {
+		return fail(cpErr)
 	}
 	coverageJSON, err := marshalREACoverageJSON(&reaAnalysisCoverage{
 		AnalysisID:      analysis.ID,
@@ -775,6 +990,29 @@ func (e *Engine) handleREAAnalysis(ctx context.Context, payload REAAnalysisPaylo
 		return fail(err)
 	}
 
+	// Persist a ready checkpoint before the terminal status update so a crash
+	// between these writes resumes completion without rerunning the adapter or
+	// duplicating evidence/artifacts/coverage.
+	ready := reaJobCheckpoint{
+		Version:              1,
+		Stage:                "ready",
+		CapturedEvidenceIDs:  append([]string(nil), rb.evidenceIDs...),
+		EvidenceArtifactID:   evidenceArtifactID,
+		CoverageItemIDs:      append([]string(nil), rb.coverageIDs...),
+		FinalProviderID:      provider.ID,
+		FinalEvidenceIDs:     append([]string(nil), evidenceIDs...),
+		FinalLimitations:     append([]string(nil), limitations...),
+		FinalCoverageJSON:    coverageJSON,
+		FinalFactCount:       len(result.Facts),
+		FinalHypothesisCount: len(hypotheses),
+		FinalCapturedCount:   len(capturedIDs),
+	}
+	if cpErr := e.saveREACheckpoint(ctx, analysis, ready); cpErr != nil {
+		if ctx.Err() != nil {
+			return cancel(ctx.Err())
+		}
+		return fail(cpErr)
+	}
 	updated := *analysis
 	updated.Status = domain.REAAnalysisCompleted
 	updated.ProviderID = provider.ID
@@ -786,7 +1024,7 @@ func (e *Engine) handleREAAnalysis(ctx context.Context, payload REAAnalysisPaylo
 	updated.ErrorDetail = ""
 	if err := e.Store.UpdateREAAnalysis(ctx, updated); err != nil {
 		if ctx.Err() != nil {
-			return e.cancelREAAnalysis(ctx, analysis, p, ctx.Err())
+			return cancel(ctx.Err())
 		}
 		return fail(err)
 	}
@@ -811,12 +1049,28 @@ func (e *Engine) handleREAAnalysis(ctx context.Context, payload REAAnalysisPaylo
 // --- Bounded proof extraction and capture helpers ---
 
 var (
-	reaPEMPrivateKeyRE = regexp.MustCompile(`(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----`)
-	reaJWTRE           = regexp.MustCompile(`eyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}`)
-	reaBearerRE        = regexp.MustCompile(`(?i)bearer\s+[A-Za-z0-9._~+/=-]{8,}`)
-	reaAWSKeyRE        = regexp.MustCompile(`AKIA[0-9A-Z]{16}`)
-	reaFlagRE          = regexp.MustCompile(`(?i)(?:flag|ctf)\{[^}\r\n]{1,512}\}`)
+	reaPEMPrivateKeyRE       = regexp.MustCompile(`(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----`)
+	reaJWTRE                 = regexp.MustCompile(`eyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}`)
+	reaBearerRE              = regexp.MustCompile(`(?i)bearer\s+[A-Za-z0-9._~+/=-]{8,}`)
+	reaBasicAuthRE           = regexp.MustCompile(`(?i)\bbasic\s+[A-Za-z0-9+/=]{8,}`)
+	reaAWSKeyRE              = regexp.MustCompile(`AKIA[0-9A-Z]{16}`)
+	reaFlagRE                = regexp.MustCompile(`(?i)(?:flag|ctf)\{[^}\r\n]{1,512}\}`)
+	reaSensitiveAssignmentRE = regexp.MustCompile(`(?i)["']?(?:authorization|passcode|masterkey|keymaterial|signingkey|privatekey|password|passwd|pwd|secret|token|api[_-]?key|credential)["']?\s*[:=]\s*(?:"[^"]*"|'[^']*'|[^\s,;]+)`)
 )
+
+func redactREAProofShapes(red *vault.Redactor, text string) string {
+	if red == nil {
+		red = vault.NewRedactor()
+	}
+	text = red.RedactString(text)
+	for _, re := range []*regexp.Regexp{
+		reaPEMPrivateKeyRE, reaJWTRE, reaBearerRE, reaBasicAuthRE,
+		reaAWSKeyRE, reaFlagRE, reaSensitiveAssignmentRE,
+	} {
+		text = re.ReplaceAllString(text, "[REDACTED]")
+	}
+	return text
+}
 
 type reaProofCandidate struct {
 	Raw    []byte
@@ -906,8 +1160,8 @@ func classifyREAProofHintNorm(hintNorm string) (domain.EvidenceKind, bool) {
 	}
 	switch {
 	case strings.Contains(hintNorm, "privatekey"), strings.Contains(hintNorm, "signingkey"),
-		strings.Contains(hintNorm, "keymaterial") && strings.Contains(hintNorm, "private"),
-		strings.Contains(hintNorm, "pemprivate"), strings.Contains(hintNorm, "privatepem"):
+		strings.Contains(hintNorm, "masterkey"), strings.Contains(hintNorm, "keymaterial"),
+		strings.Contains(hintNorm, "pemprivate"), strings.Contains(hintNorm, "privatepem"), hintNorm == "pem":
 		return domain.EvidenceKindPrivateKey, true
 	case strings.Contains(hintNorm, "seedphrase"), strings.Contains(hintNorm, "mnemonic"),
 		strings.Contains(hintNorm, "recoveryphrase"), strings.Contains(hintNorm, "seed"):
@@ -953,9 +1207,11 @@ func classifyREAProofHintNorm(hintNorm string) (domain.EvidenceKind, bool) {
 		strings.Contains(hintNorm, "passphrase"), strings.Contains(hintNorm, "secret"),
 		strings.Contains(hintNorm, "accesskey"), strings.Contains(hintNorm, "clientsecret"),
 		strings.Contains(hintNorm, "awssecret"), strings.Contains(hintNorm, "bearer"),
+		strings.Contains(hintNorm, "authorization"), strings.Contains(hintNorm, "passcode"),
 		strings.Contains(hintNorm, "session") && strings.Contains(hintNorm, "token"):
 		return domain.EvidenceKindAuthToken, true
-	case hintNorm == "key" || hintNorm == "apikey" || hintNorm == "token" || hintNorm == "secret":
+	case hintNorm == "key" || hintNorm == "apikey" || hintNorm == "token" || hintNorm == "secret" ||
+		hintNorm == "credential" || hintNorm == "credentials":
 		return domain.EvidenceKindAuthToken, true
 	}
 	return "", false
@@ -967,8 +1223,60 @@ func reaShapeProofKind(raw string) (domain.EvidenceKind, bool) {
 		return domain.EvidenceKindPrivateKey, true
 	case reaFlagRE.MatchString(raw):
 		return domain.EvidenceKindFlag, true
-	case reaJWTRE.MatchString(raw), reaBearerRE.MatchString(raw), reaAWSKeyRE.MatchString(raw):
+	case reaJWTRE.MatchString(raw), reaBearerRE.MatchString(raw), reaBasicAuthRE.MatchString(raw), reaAWSKeyRE.MatchString(raw):
 		return domain.EvidenceKindAuthToken, true
+	}
+	return "", false
+}
+
+func reaRawProofKind(raw string) domain.EvidenceKind {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case string(domain.EvidenceKindPrivateKey), "key", "pem", "privatekey":
+		return domain.EvidenceKindPrivateKey
+	case string(domain.EvidenceKindSeedPhrase), "seed", "mnemonic":
+		return domain.EvidenceKindSeedPhrase
+	case string(domain.EvidenceKindKeystore):
+		return domain.EvidenceKindKeystore
+	case string(domain.EvidenceKindFlag):
+		return domain.EvidenceKindFlag
+	case string(domain.EvidenceKindDBDump), "database", "dbdump":
+		return domain.EvidenceKindDBDump
+	case string(domain.EvidenceKindSourceDump):
+		return domain.EvidenceKindSourceDump
+	case string(domain.EvidenceKindEnvDump):
+		return domain.EvidenceKindEnvDump
+	case string(domain.EvidenceKindSessionToken), "session", "cookie":
+		return domain.EvidenceKindSessionToken
+	case string(domain.EvidenceKindAuthToken), "token", "credential", "password", "authorization", "passcode":
+		return domain.EvidenceKindAuthToken
+	case string(domain.EvidenceKindPrivateMessage), "message":
+		return domain.EvidenceKindPrivateMessage
+	case string(domain.EvidenceKindUserData):
+		return domain.EvidenceKindUserData
+	case string(domain.EvidenceKindCryptoBalance), "balance":
+		return domain.EvidenceKindCryptoBalance
+	case string(domain.EvidenceKindTxProof):
+		return domain.EvidenceKindTxProof
+	case string(domain.EvidenceKindReceipt):
+		return domain.EvidenceKindReceipt
+	case string(domain.EvidenceKindLedgerState), "ledger":
+		return domain.EvidenceKindLedgerState
+	default:
+		if kind, ok := classifyREAProofKind("", raw, ""); ok {
+			return kind
+		}
+		return domain.EvidenceKindOther
+	}
+}
+
+func reaRawProofClass(raw string) (domain.SecretClass, bool) {
+	switch reaNorm(raw) {
+	case "operator", "secretclassoperator":
+		return domain.SecretClassOperator, true
+	case "labseed", "secretclasslabseed":
+		return domain.SecretClassLabSeed, true
+	case "targetevidence", "secretclasstargetevidence":
+		return domain.SecretClassTargetEvidence, true
 	}
 	return "", false
 }
@@ -1016,7 +1324,7 @@ func isREAValueLikeJSONKey(key string) bool {
 func extractREAProofCandidates(result reaadapter.Result, redactors []*vault.Redactor) ([]reaProofCandidate, error) {
 	var out []reaProofCandidate
 	seen := make(map[string]struct{})
-	add := func(raw, kindHint, hint string, class domain.SecretClass, explicit bool, source string) error {
+	add := func(raw, kindHint, hint string, class domain.SecretClass, explicit, force bool, source string) error {
 		if raw == "" || strings.TrimSpace(raw) == "" || isREARedactedPlaceholder(raw) {
 			return nil
 		}
@@ -1027,13 +1335,19 @@ func extractREAProofCandidates(result reaadapter.Result, redactors []*vault.Reda
 			return platform.NewError(platform.CodeOperatorSecretDetected, "REA evidence marked SecretClassOperator is never captured as target evidence")
 		}
 		for _, red := range redactors {
-			if red != nil && (red.HasExactSecret(raw) || red.HasExactSecret(strings.TrimSpace(raw))) {
+			if red != nil && (red.ContainsExactSecret(raw) || red.ContainsExactSecret(strings.TrimSpace(raw))) {
 				return platform.NewError(platform.CodeOperatorSecretDetected, "REA evidence matches a protected operator secret")
 			}
 		}
+		// Dedupe before enforcing the bounded candidate count so repeated
+		// occurrences of the same secret never trip rea_evidence_too_large.
+		key := string(class) + "\x00" + raw
+		if _, exists := seen[key]; exists {
+			return nil
+		}
 		kind, ok := classifyREAProofKind(kindHint, hint, raw)
 		if !ok {
-			if !explicit {
+			if !force && !explicit {
 				return nil
 			}
 			kind = domain.EvidenceKindOther
@@ -1041,23 +1355,42 @@ func extractREAProofCandidates(result reaadapter.Result, redactors []*vault.Reda
 		if len(out) >= reaAnalysisMaxProofCandidates {
 			return platform.Errorf(platform.CodeREAEvidenceTooLarge, "REA target proof candidates exceed %d", reaAnalysisMaxProofCandidates)
 		}
-		key := string(class) + "\x00" + string(raw)
-		if _, exists := seen[key]; exists {
-			return nil
-		}
 		seen[key] = struct{}{}
 		out = append(out, reaProofCandidate{Raw: []byte(raw), Kind: kind, Class: class, Source: source})
 		return nil
 	}
 
+	// 1. Preferred source: bounded raw-proof side channel from the real adapter
+	// (captured before model-facing redaction). Missing explicit class defaults
+	// to target_evidence; explicit operator/lab_seed classes are preserved.
+	for _, rp := range result.RawProofs {
+		class, explicit := reaRawProofClass(rp.SecretClass)
+		kind := reaRawProofKind(rp.Kind)
+		kindHint := strings.TrimSpace(rp.Kind)
+		if kindHint == "" {
+			kindHint = string(kind)
+		}
+		hint := strings.Join([]string{rp.Key, rp.Source, rp.EvidenceID, string(kind)}, " ")
+		source := strings.TrimSpace(rp.Source)
+		if source == "" {
+			source = strings.TrimSpace(rp.Key)
+		}
+		if err := add(rp.Value, kindHint, hint, class, explicit, true, source); err != nil {
+			return nil, err
+		}
+	}
+
+	// 2. Fallback/additional source: raw Facts/EvidenceJSON (fake adapters or
+	// adapter results that were not redacted). Real adapters redact these, so
+	// only the side channel carries raw values in production.
 	for _, fact := range result.Facts {
 		class, explicit := explicitREAClass(fact.Kind, fact.Key)
 		hint := strings.Join([]string{fact.Key, fact.Summary, fact.ID, fact.EvidenceID}, " ")
-		if err := add(fact.Value, fact.Kind, hint, class, explicit, fact.ID); err != nil {
+		if err := add(fact.Value, fact.Kind, hint, class, explicit, explicit, fact.ID); err != nil {
 			return nil, err
 		}
 		if err := scanREAProofShapes(fact.Summary, func(raw, kindHint, shapeHint string, shapeClass domain.SecretClass, shapeExplicit bool, source string) error {
-			return add(raw, fact.Kind, hint, class, explicit, fact.ID)
+			return add(raw, kindHint, hint, class, explicit, explicit, fact.ID)
 		}); err != nil {
 			return nil, err
 		}
@@ -1066,7 +1399,9 @@ func extractREAProofCandidates(result reaadapter.Result, redactors []*vault.Reda
 	if len(result.EvidenceJSON) > 0 {
 		root, ok := decodeREAJSONValue(result.EvidenceJSON)
 		if !ok {
-			if err := scanREAProofShapes(string(result.EvidenceJSON), add); err != nil {
+			if err := scanREAProofShapes(string(result.EvidenceJSON), func(raw, kindHint, hint string, class domain.SecretClass, explicit bool, source string) error {
+				return add(raw, kindHint, hint, class, explicit, explicit, source)
+			}); err != nil {
 				return nil, err
 			}
 		} else {
@@ -1106,6 +1441,20 @@ func extractREAProofCandidates(result reaadapter.Result, redactors []*vault.Reda
 						case "secret_class", "secretClass", "classification":
 							continue
 						}
+						if isREASensitiveJSONKey(key) {
+							if s, ok := child.(string); ok {
+								if err := add(s, kindHint, localHint+" "+key, class, explicit, true, key); err != nil {
+									return err
+								}
+							} else if child != nil {
+								if encoded, mErr := json.Marshal(child); mErr == nil {
+									if err := add(string(encoded), kindHint, localHint+" "+key, class, explicit, true, key); err != nil {
+										return err
+									}
+								}
+							}
+							continue
+						}
 						s, isString := child.(string)
 						if isString {
 							if isREARedactedPlaceholder(s) {
@@ -1119,8 +1468,8 @@ func extractREAProofCandidates(result reaadapter.Result, redactors []*vault.Reda
 							if _, ok := reaShapeProofKind(s); ok {
 								shape = true
 							}
-							if isREASensitiveJSONKey(key) || (isREAValueLikeJSONKey(key) && (proofHint || shape || explicit)) || shape {
-								if err := add(s, kindHint, localHint+" "+key, class, explicit, key); err != nil {
+							if (isREAValueLikeJSONKey(key) && (proofHint || shape || explicit)) || shape {
+								if err := add(s, kindHint, localHint+" "+key, class, explicit, explicit, key); err != nil {
 									return err
 								}
 							}
@@ -1162,9 +1511,20 @@ func decodeREAJSONValue(raw []byte) (any, bool) {
 }
 
 func scanREAProofShapes(text string, add func(raw, kindHint, hint string, class domain.SecretClass, explicit bool, source string) error) error {
-	for _, re := range []*regexp.Regexp{reaPEMPrivateKeyRE, reaFlagRE, reaJWTRE, reaBearerRE, reaAWSKeyRE} {
-		for _, match := range re.FindAllString(text, -1) {
-			if err := add(match, "", "", domain.SecretClassTargetEvidence, false, "evidence_scan"); err != nil {
+	specs := []struct {
+		re   *regexp.Regexp
+		kind string
+	}{
+		{reaPEMPrivateKeyRE, string(domain.EvidenceKindPrivateKey)},
+		{reaFlagRE, string(domain.EvidenceKindFlag)},
+		{reaJWTRE, string(domain.EvidenceKindAuthToken)},
+		{reaBearerRE, string(domain.EvidenceKindAuthToken)},
+		{reaBasicAuthRE, string(domain.EvidenceKindAuthToken)},
+		{reaAWSKeyRE, string(domain.EvidenceKindAuthToken)},
+	}
+	for _, spec := range specs {
+		for _, match := range spec.re.FindAllString(text, -1) {
+			if err := add(match, spec.kind, "", domain.SecretClassTargetEvidence, false, "evidence_scan"); err != nil {
 				return err
 			}
 		}
@@ -1201,10 +1561,7 @@ func redactREAText(red *vault.Redactor, text string, candidates []reaProofCandid
 		red = vault.NewRedactor()
 	}
 	text = replaceREAProofStrings(text, candidates)
-	text = red.RedactString(text)
-	for _, re := range []*regexp.Regexp{reaPEMPrivateKeyRE, reaJWTRE, reaBearerRE, reaAWSKeyRE, reaFlagRE} {
-		text = re.ReplaceAllString(text, "[REDACTED]")
-	}
+	text = redactREAProofShapes(red, text)
 	var b strings.Builder
 	for _, r := range strings.ToValidUTF8(text, " ") {
 		switch {
@@ -1278,10 +1635,12 @@ func mergeREAEvidenceIDs(input, captured []string, red *vault.Redactor, limitati
 		seen[id] = struct{}{}
 		out = append(out, id)
 	}
-	for _, id := range input {
+	// Prioritize locally captured evidence IDs so a large adapter evidence-ID
+	// list can never truncate away the encrypted target proof references.
+	for _, id := range captured {
 		appendID(id)
 	}
-	for _, id := range captured {
+	for _, id := range input {
 		appendID(id)
 	}
 	if truncated {
@@ -1293,52 +1652,65 @@ func mergeREAEvidenceIDs(input, captured []string, red *vault.Redactor, limitati
 	return out
 }
 
-func sanitizeREAEvidenceJSON(data []byte, candidates []reaProofCandidate, red *vault.Redactor) []byte {
+func sanitizeREAEvidenceJSON(data []byte, candidates []reaProofCandidate, red *vault.Redactor) ([]byte, error) {
 	if red == nil {
 		red = vault.NewRedactor()
 	}
-	if root, ok := decodeREAJSONValue(data); ok {
-		cleaned := redactREAJSONValue(root, candidates)
-		if out, err := json.Marshal(cleaned); err == nil {
-			return red.RedactBytes(out)
-		}
+	root, ok := decodeREAJSONValue(data)
+	if !ok {
+		return nil, platform.NewError(platform.CodeTargetEvidenceRedactionFailed, "REA evidence summary is not valid JSON; refusing to persist unsanitized summary")
 	}
-	text := replaceREAProofStrings(string(data), candidates)
+	cleaned, ok := redactREAJSONValue(root, candidates)
+	if !ok {
+		return nil, platform.NewError(platform.CodeTargetEvidenceRedactionFailed, "REA evidence summary contains an unsanitizable sensitive value")
+	}
+	out, err := json.Marshal(cleaned)
+	if err != nil {
+		return nil, platform.Wrap(platform.CodeTargetEvidenceRedactionFailed, err, "encode sanitized REA summary")
+	}
+	out = red.RedactBytes(out)
 	for _, cand := range candidates {
-		raw := string(cand.Raw)
-		if raw == "" {
-			continue
-		}
-		if escaped, err := json.Marshal(raw); err == nil {
-			esc := strings.Trim(string(escaped), `"`)
-			if esc != "" && esc != raw {
-				text = strings.ReplaceAll(text, esc, reaProofMarker(cand.Class))
-			}
+		if len(cand.Raw) > 0 && bytes.Contains(out, cand.Raw) {
+			return nil, platform.NewError(platform.CodeTargetEvidenceRedactionFailed, "REA evidence summary still contains a captured raw proof value")
 		}
 	}
-	text = red.RedactString(text)
-	return []byte(text)
+	return out, nil
 }
 
-func redactREAJSONValue(v any, candidates []reaProofCandidate) any {
+func redactREAJSONValue(v any, candidates []reaProofCandidate) (any, bool) {
 	switch value := v.(type) {
 	case string:
-		return replaceREAProofStrings(value, candidates)
+		return replaceREAProofStrings(value, candidates), true
 	case map[string]any:
 		out := make(map[string]any, len(value))
 		for k, item := range value {
 			key := replaceREAProofStrings(k, candidates)
-			out[key] = redactREAJSONValue(item, candidates)
+			if isREASensitiveJSONKey(k) {
+				// Fail closed: every sensitive-key value is masked in the
+				// summary artifact regardless of whether a candidate was
+				// classified from it.
+				out[key] = "[REDACTED]"
+				continue
+			}
+			cleaned, ok := redactREAJSONValue(item, candidates)
+			if !ok {
+				return nil, false
+			}
+			out[key] = cleaned
 		}
-		return out
+		return out, true
 	case []any:
 		out := make([]any, len(value))
 		for i, item := range value {
-			out[i] = redactREAJSONValue(item, candidates)
+			cleaned, ok := redactREAJSONValue(item, candidates)
+			if !ok {
+				return nil, false
+			}
+			out[i] = cleaned
 		}
-		return out
+		return out, true
 	default:
-		return v
+		return v, true
 	}
 }
 
@@ -1407,17 +1779,24 @@ func reaFactKindSlug(raw string) string {
 	return norm
 }
 
-func (e *Engine) createREACoverageHypotheses(ctx context.Context, analysis *domain.REAAnalysis, payload REAAnalysisPayload, facts []reaadapter.Fact, evidenceIDs []string, factCount, limitationCount int) ([]reaCoverageHypothesis, error) {
+func (e *Engine) createREACoverageHypotheses(ctx context.Context, analysis *domain.REAAnalysis, payload REAAnalysisPayload, facts []reaadapter.Fact, evidenceIDs []string, factCount, limitationCount int) ([]reaCoverageHypothesis, []string, error) {
 	cov := e.effectiveCoverageService()
 	if cov == nil {
-		return nil, errors.New("engine: coverage service is not configured")
+		return nil, nil, errors.New("engine: coverage service is not configured")
 	}
 	refs := evidenceIDs
 	if len(refs) > 200 {
 		refs = refs[:200]
 	}
 	out := make([]reaCoverageHypothesis, 0, 1+reaAnalysisMaxStoredHypotheses)
+	createdIDs := make([]string, 0, 1+reaAnalysisMaxStoredHypotheses)
 	add := func(dedupeKey, title string, metadata map[string]any) error {
+		created := false
+		if _, getErr := e.Store.GetCampaignCoverageItemByDedupe(ctx, analysis.EngagementID, domain.CoverageHypothesis, dedupeKey); errors.Is(getErr, store.ErrNotFound) {
+			created = true
+		} else if getErr != nil {
+			return getErr
+		}
 		item, err := cov.AddCandidate(ctx, campaign.CoverageCandidate{
 			EngagementID: analysis.EngagementID,
 			RunID:        payload.RunID,
@@ -1431,6 +1810,9 @@ func (e *Engine) createREACoverageHypotheses(ctx context.Context, analysis *doma
 		})
 		if err != nil {
 			return err
+		}
+		if created && item.ID != "" {
+			createdIDs = append(createdIDs, item.ID)
 		}
 		out = append(out, reaCoverageHypothesis{
 			ID: item.ID, Kind: string(item.Kind), DedupeKey: item.DedupeKey, Status: string(item.Status),
@@ -1448,7 +1830,7 @@ func (e *Engine) createREACoverageHypotheses(ctx context.Context, analysis *doma
 		"evidence_count":   len(evidenceIDs),
 	}
 	if err := add("rea_analysis:"+analysis.ID, "REA static analysis "+string(analysis.TargetKind), baseMeta); err != nil {
-		return nil, err
+		return out, createdIDs, err
 	}
 	counts := map[string]int{}
 	for _, fact := range facts {
@@ -1473,10 +1855,10 @@ func (e *Engine) createREACoverageHypotheses(ctx context.Context, analysis *doma
 			"fact_count":  counts[slug],
 		}
 		if err := add("rea_fact:"+analysis.ID+":"+slug, "REA "+slug+" lead", meta); err != nil {
-			return nil, err
+			return out, createdIDs, err
 		}
 	}
-	return out, nil
+	return out, createdIDs, nil
 }
 
 func marshalREACoverageJSON(c *reaAnalysisCoverage) (string, error) {

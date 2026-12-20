@@ -544,6 +544,24 @@ func (s *Store) UpdateCampaignCoverageItem(ctx context.Context, item domain.Camp
 	return nil
 }
 
+// DeleteCampaignCoverageItem removes one coverage item by id. It is used to
+// roll back coverage candidates created by a failed/canceled engine job before
+// the job reaches a terminal analysis state.
+func (s *Store) DeleteCampaignCoverageItem(ctx context.Context, id string) error {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return fmt.Errorf("campaign coverage id is required")
+	}
+	res, err := s.db.ExecContext(ctx, `DELETE FROM campaign_coverage_items WHERE id=?`, id)
+	if err != nil {
+		return mapConstraintErr(err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
 func (s *Store) CountCampaignCoverageItems(ctx context.Context, engagementID string) (int, error) {
 	var count int
 	if err := s.db.QueryRowContext(ctx,

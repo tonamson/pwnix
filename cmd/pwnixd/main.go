@@ -25,6 +25,7 @@ import (
 	"pwnix/internal/cveauto"
 	"pwnix/internal/distill"
 	"pwnix/internal/engine"
+	"pwnix/internal/evidence"
 	"pwnix/internal/kb"
 	"pwnix/internal/knowledge"
 	"pwnix/internal/logging"
@@ -32,6 +33,7 @@ import (
 	"pwnix/internal/policy"
 	"pwnix/internal/providers"
 	"pwnix/internal/queue"
+	"pwnix/internal/reaadapter"
 	"pwnix/internal/secrets"
 	"pwnix/internal/store"
 	"pwnix/internal/vault"
@@ -169,19 +171,30 @@ func buildAPIDeps(cfg config.Config, st *store.Store, sealer *secrets.Sealer, to
 		Artifacts: artStore,
 		Now:       time.Now,
 	}
+	evidenceStore := &evidence.Store{
+		Records:         st,
+		Sealer:          sealer,
+		Dir:             filepath.Join(cfg.DataDir, "evidence"),
+		OperatorSecrets: redactor,
+		Base:            redactor,
+		Binder:          evidence.NewScopeCaptureBinder(st),
+		Exempt:          evidence.NewExemptor(redactor),
+	}
 	runEngine := engine.New(engine.Config{
-		Store:       st,
-		Queue:       queue.NewSQLite(st.DB()),
-		WorkerID:    "rtd",
-		Artifacts:   artStore,
-		Vault:       vaultSvc,
-		Redactor:    redactor,
-		Verify:      verifySvc,
-		Approvals:   approvalSvc,
-		Caps:        capTracker,
-		Playbooks:   playbookSvc,
-		CVEResearch: cveAutoSvc,
-		CVEVerify:   cveAutoSvc,
+		Store:         st,
+		Queue:         queue.NewSQLite(st.DB()),
+		WorkerID:      "rtd",
+		Artifacts:     artStore,
+		Vault:         vaultSvc,
+		Redactor:      redactor,
+		Verify:        verifySvc,
+		Approvals:     approvalSvc,
+		Caps:          capTracker,
+		Playbooks:     playbookSvc,
+		CVEResearch:   cveAutoSvc,
+		CVEVerify:     cveAutoSvc,
+		REAAnalyzer:   reaadapter.NewCLI(nil),
+		EvidenceStore: evidenceStore,
 	})
 	logDir := strings.TrimSpace(cfg.LogDir)
 	if logDir == "" && strings.TrimSpace(cfg.DataDir) != "" {

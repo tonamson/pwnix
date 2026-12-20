@@ -95,20 +95,17 @@ func toolSpecsForRole(role string) []providers.ToolSpec {
 	}
 	specs = append(specs, InternalToolSpecsForRole(role)...)
 	if role == agents.RoleREAAnalyst {
-		// V4 role dispatch: expose the narrow offline REA tool surface
-		// (rea_analyze_artifact, rea_query_evidence, app_capability_status)
-		// without duplicating any manifest/internal-tool registration.
-		seen := make(map[string]struct{}, len(specs))
+		// V4 role dispatch: enforce the hard deny-list on every model-visible
+		// spec (manifests + registered internal tools) so live/exploit/shell/
+		// payment/evidence-capture tools are never exposed to rea_analyst.
+		filtered := specs[:0]
 		for _, spec := range specs {
-			seen[spec.Name] = struct{}{}
-		}
-		for _, spec := range reaAnalystRoleToolSpecs() {
-			if _, exists := seen[spec.Name]; exists {
+			if reaAnalystToolDenied(spec.Name) {
 				continue
 			}
-			seen[spec.Name] = struct{}{}
-			specs = append(specs, spec)
+			filtered = append(filtered, spec)
 		}
+		specs = filtered
 	}
 	return specs
 }

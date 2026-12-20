@@ -106,23 +106,24 @@ func (r *Redactor) Clone() *Redactor {
 	return clone
 }
 
-// HasExactSecret reports whether s contains a registered exact secret (for
-// example a vault/provider/Telegram operator secret). Pattern-only matches are
-// intentionally excluded so target-evidence values that merely look like a
-// secret shape are not misclassified as operator secrets.
+// HasExactSecret is an additive alias for ContainsExactSecret retained for
+// callers that adopted the earlier method name. Both delegate to the same
+// exact-secret matcher (pattern-only matches are excluded).
 func (r *Redactor) HasExactSecret(s string) bool {
-	if r == nil || s == "" {
-		return false
+	return r.ContainsExactSecret(s)
+}
+
+// CloneMergedExact returns an independent copy of r with all exact secrets
+// from other added. Patterns and existing exact secrets are preserved.
+func (r *Redactor) CloneMergedExact(other *Redactor) *Redactor {
+	clone := r.Clone()
+	if other == nil {
+		return clone
 	}
-	r.mu.RLock()
-	ordered := append([]string(nil), r.ordered...)
-	r.mu.RUnlock()
-	for _, secret := range ordered {
-		if secret != "" && strings.Contains(s, secret) {
-			return true
-		}
+	for _, secret := range other.exactSecrets() {
+		clone.AddSecret(secret)
 	}
-	return false
+	return clone
 }
 
 // RedactString replaces exact secrets and pattern matches with

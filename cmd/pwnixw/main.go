@@ -446,6 +446,8 @@ func run() error {
 		logger.Error("build v2 runtime wiring", "error", err)
 		return err
 	}
+	evidenceStore := buildEvidenceStore(cfg.DataDir, st, sealer, redactor)
+	reaAnalyzer := buildREASandboxAnalyzer(manager)
 	eng := newWorkerEngine(cfg, engine.Config{
 		Store:               st,
 		Queue:               q,
@@ -472,6 +474,8 @@ func run() error {
 		Attack:              attackRecorder,
 		ExperimentKinds:     engine.NewExperimentNodeDispatcher(),
 		LogDir:              cfg.LogDir,
+		REAAnalyzer:         reaAnalyzer,
+		EvidenceStore:       evidenceStore,
 	}, v2Wiring)
 	phase3Exec.Jobs = eng
 

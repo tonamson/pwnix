@@ -310,6 +310,7 @@ func (a *CLIAdapter) Analyze(ctx context.Context, req Request) (Result, error) {
 	}
 	runCtx, cancel := context.WithTimeout(ctx, timeoutFor(req))
 	defer cancel()
+	runCtx = WithRequest(runCtx, req)
 	report, err := probeDoctor(runCtx, a.exec, a.pins)
 	if err != nil {
 		return Result{}, err
@@ -338,6 +339,7 @@ func (a *CLIAdapter) Analyze(ctx context.Context, req Request) (Result, error) {
 		Limitations:  imported.Limitations,
 		Redactions:   imported.Redactions,
 		EvidenceIDs:  imported.EvidenceIDs,
+		RawProofs:    imported.RawProofs,
 	}, nil
 }
 

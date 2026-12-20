@@ -66,6 +66,7 @@ type reaJobTestOptions struct {
 	providerStatus  domain.REAProviderStatus
 	providerVersion string
 	requestJSON     string
+	analyzer        REAAnalyzer
 }
 
 type reaJobTestEnv struct {
@@ -117,6 +118,24 @@ func newREAJobTestEnvWithOptions(t *testing.T, result reaadapter.Result, opts re
 	app, err := ingest.Ingest(ctx, "eng-1", "fixture.apk", "mobile_android",
 		bytes.NewReader([]byte("PK\x03\x04rea-fixture-apk-bytes")), "owner authorized")
 	require.NoError(t, err)
+	require.NoError(t, st.AddScopeRule(ctx, domain.ScopeRule{
+		ID: "brief-1", EngagementID: "eng-1", Type: domain.ScopeDomain,
+		Value: "example.com", Note: "owner-approved scope", CreatedAt: now,
+	}))
+	proposal, err := json.Marshal(map[string]any{
+		"tool":           reaToolAnalyzeArtifact,
+		"approval_class": "rea_static",
+		"artifact_id":    app.ID,
+		"scope_ref":      "brief-1",
+	})
+	require.NoError(t, err)
+	require.NoError(t, st.CreateApproval(ctx, domain.Approval{
+		ID: "apr-1", EngagementID: "eng-1", ApprovalKind: domain.ApprovalKindToolInvocation,
+		Risk: "medium", Description: "rea_static artifact analysis",
+		ProposedActionJSON: string(proposal), InvocationHash: "rea-static-test-hash",
+		Status: domain.ApprovalApproved, RequestedAt: now, ExpiresAt: now.Add(time.Hour),
+		DecidedAt: now,
+	}))
 
 	var provider domain.REAProvider
 	if !opts.noProvider {
@@ -140,16 +159,16 @@ func newREAJobTestEnvWithOptions(t *testing.T, result reaadapter.Result, opts re
 	}
 
 	var adapter *reaJobTestAnalyzer
-	if !opts.noAdapter {
-		adapter = &reaJobTestAnalyzer{result: result}
-	}
-	red := vault.NewRedactor()
 	var analyzer REAAnalyzer
-	if adapter != nil {
+	if opts.analyzer != nil {
+		analyzer = opts.analyzer
+	} else if !opts.noAdapter {
+		adapter = &reaJobTestAnalyzer{result: result}
 		analyzer = adapter
 	}
+	red := vault.NewRedactor()
 	cfg := Config{
-		Store: st, Agents: agents.NewSet(&fakeGateway{}), Tools: &fakeTools{},
+		Store: st, Queue: queue.NewSQLite(st.DB()), Agents: agents.NewSet(&fakeGateway{}), Tools: &fakeTools{},
 		Router: &fakeRouter{}, Now: func() time.Time { return now }, WorkerID: "test-worker",
 		REAAnalyzer: analyzer, EvidenceStore: ev, Redactor: red,
 	}

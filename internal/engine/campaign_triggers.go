@@ -151,18 +151,43 @@ func (e *Engine) campaignNotifier() campaign.Notifier {
 }
 
 func (e *Engine) effectiveRedactor() *vault.Redactor {
+	var base *vault.Redactor
 	if e != nil {
-		if e.Redactor != nil {
-			return e.Redactor
-		}
-		if e.LabService != nil && e.LabService.Redactor != nil {
-			return e.LabService.Redactor
-		}
-		if ns, ok := e.Notifier.(*campaign.NotifyService); ok && ns != nil && ns.Redactor != nil {
-			return ns.Redactor
+		switch {
+		case e.Redactor != nil:
+			base = e.Redactor
+		case e.LabService != nil && e.LabService.Redactor != nil:
+			base = e.LabService.Redactor
+		default:
+			if ns, ok := e.Notifier.(*campaign.NotifyService); ok && ns != nil && ns.Redactor != nil {
+				base = ns.Redactor
+			}
 		}
 	}
-	return vault.NewRedactor()
+	if base == nil {
+		base = vault.NewRedactor()
+	}
+	if e == nil {
+		return base
+	}
+	// Merge exact operator secrets from Vault.Redactor (and any distinct
+	// service redactors) so summary/fact/limitation/error redaction boundaries
+	// never silently drop Vault-registered secrets.
+	merged := base
+	others := make([]*vault.Redactor, 0, 3)
+	if e.Vault != nil && e.Vault.Redactor != nil && e.Vault.Redactor != merged {
+		others = append(others, e.Vault.Redactor)
+	}
+	if e.LabService != nil && e.LabService.Redactor != nil && e.LabService.Redactor != merged {
+		others = append(others, e.LabService.Redactor)
+	}
+	if ns, ok := e.Notifier.(*campaign.NotifyService); ok && ns != nil && ns.Redactor != nil && ns.Redactor != merged {
+		others = append(others, ns.Redactor)
+	}
+	for _, other := range others {
+		merged = merged.CloneMergedExact(other)
+	}
+	return merged
 }
 
 func (e *Engine) prepareCampaignTrigger(trig domain.CampaignTrigger, red *vault.Redactor) (domain.CampaignTrigger, error) {
