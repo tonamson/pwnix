@@ -3,6 +3,7 @@ package campaign
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -383,4 +384,98 @@ func TestConvergenceAuditMissingApprovedBriefFailsClosed(t *testing.T) {
 	require.NotEmpty(t, audit.AuditHash)
 	_, err = cs.ConvergenceAudit(ctx, "missing")
 	require.ErrorIs(t, err, store.ErrNotFound)
+}
+
+func TestConvergenceAuditRejectsMalformedWaiverFailClosed(t *testing.T) {
+	cs, st := newCoverageService(t)
+	ctx := context.Background()
+	eng := seedActiveCampaignWithApprovedBrief(t, st, []string{"account_takeover_admin"})
+	goal, err := cs.AddCandidate(ctx, CoverageCandidate{
+		EngagementID: eng.ID, Kind: domain.CoverageImpactGoal, DedupeKey: "account_takeover_admin", Title: "admin ATO",
+	})
+	require.NoError(t, err)
+	require.NoError(t, cs.UpdateStatus(ctx, eng.ID, goal.ID, domain.CoverageSkipped, string(domain.SkipCapabilityUnavailable), "", "engine", nil, nil))
+
+	for _, tc := range invalidWaiverCases(t) {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := st.DB().ExecContext(ctx, `UPDATE campaign_states SET waiver_json=? WHERE engagement_id=?`, tc.raw, eng.ID)
+			require.NoError(t, err)
+			require.False(t, hasRecordedWaiver(tc.raw))
+			audit, err := cs.ConvergenceAudit(ctx, eng.ID)
+			require.NoError(t, err)
+			require.False(t, audit.Passed)
+			require.Contains(t, convergenceGapKinds(audit), "impact_goal_capability_skip_unwaived")
+		})
+	}
+}
+
+func TestConvergenceAuditBlocksInProgressLabReplay(t *testing.T) {
+	cs, st := newCoverageService(t)
+	ctx := context.Background()
+	eng := seedActiveCampaignWithApprovedBrief(t, st, []string{"account_takeover_admin"})
+	goal, err := cs.AddCandidate(ctx, CoverageCandidate{
+		EngagementID: eng.ID, Kind: domain.CoverageImpactGoal, DedupeKey: "account_takeover_admin", Title: "admin ATO",
+	})
+	require.NoError(t, err)
+	require.NoError(t, cs.UpdateStatus(ctx, eng.ID, goal.ID, domain.CoverageVerified, "", "", "verifier", nil, nil))
+
+	lab := domain.CampaignLab{
+		ID: "lab-replay-1", EngagementID: eng.ID, Status: domain.LabBuilding,
+		SpecJSON: `{"source":"lab.zip"}`, CreatedAt: coverageTestNow, UpdatedAt: coverageTestNow,
+	}
+	require.NoError(t, st.CreateCampaignLab(ctx, lab))
+	audit, err := cs.ConvergenceAudit(ctx, eng.ID)
+	require.NoError(t, err)
+	require.False(t, audit.Passed)
+	require.Contains(t, convergenceGapKinds(audit), "pending_replay")
+
+	storedLab, err := st.GetCampaignLab(ctx, lab.ID)
+	require.NoError(t, err)
+	storedLab.Status = domain.LabRunning
+	storedLab.UpdatedAt = coverageTestNow.Add(time.Minute)
+	require.NoError(t, st.UpdateCampaignLab(ctx, *storedLab))
+	audit, err = cs.ConvergenceAudit(ctx, eng.ID)
+	require.NoError(t, err)
+	require.False(t, audit.Passed)
+	require.Contains(t, convergenceGapKinds(audit), "pending_replay")
+
+	storedLab.Status = domain.LabStopped
+	storedLab.UpdatedAt = coverageTestNow.Add(2 * time.Minute)
+	require.NoError(t, st.UpdateCampaignLab(ctx, *storedLab))
+	audit, err = cs.ConvergenceAudit(ctx, eng.ID)
+	require.NoError(t, err)
+	require.True(t, audit.Passed)
+	require.Empty(t, audit.Gaps)
+}
+
+func TestConvergenceAuditProposedBriefDoesNotWithdrawRequiredGoal(t *testing.T) {
+	cs, st := newCoverageService(t)
+	ctx := context.Background()
+	eng := seedActiveCampaignWithApprovedBrief(t, st, []string{"account_takeover_admin"})
+	goal, err := cs.AddCandidate(ctx, CoverageCandidate{
+		EngagementID: eng.ID, Kind: domain.CoverageImpactGoal, DedupeKey: "account_takeover_admin", Title: "admin ATO",
+	})
+	require.NoError(t, err)
+
+	svc := NewService(st)
+	svc.Now = func() time.Time { return coverageTestNow.Add(time.Hour) }
+	seq := 0
+	svc.NewID = func() string {
+		seq++
+		return fmt.Sprintf("proposed-brief-%d", seq)
+	}
+	proposed, err := svc.ProposeBrief(ctx, eng.ID, coverageBriefInput([]string{"rce_code_execution"}))
+	require.NoError(t, err)
+	require.Equal(t, 2, proposed.Version)
+	require.Equal(t, domain.CampaignBriefProposed, proposed.Status)
+
+	audit, err := cs.ConvergenceAudit(ctx, eng.ID)
+	require.NoError(t, err)
+	require.False(t, audit.Passed, "a proposed (unapproved) brief must not withdraw required approved-brief items")
+	require.Contains(t, convergenceGapKinds(audit), "impact_goal_open")
+	byItem := map[string]ConvergenceGap{}
+	for _, gap := range audit.Gaps {
+		byItem[gap.ItemID] = gap
+	}
+	require.Equal(t, "impact_goal_open", byItem[goal.ID].Kind)
 }

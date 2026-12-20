@@ -456,6 +456,57 @@ func TestValidImpactGoalLadderConstants(t *testing.T) {
 	require.False(t, ValidImpactGoal("bogus"))
 }
 
+func TestExtractionHostileTypesNoPanicAndOverCapBounded(t *testing.T) {
+	cs, st := newCoverageService(t)
+	ctx := context.Background()
+	eng := seedCampaignEngagement(t, st)
+
+	cyclic := map[string]any{"value": "asset-cyclic"}
+	cyclic["self"] = cyclic
+
+	endpoints := make([]any, 0, 620)
+	for i := 0; i < 550; i++ {
+		endpoints = append(endpoints, fmt.Sprintf("http://10.0.0.6/hostile-%d", i))
+	}
+	endpoints = append(endpoints,
+		nil, 42, []any{"nested"},
+		map[string]any{"url": []string{"bad"}, "fields": map[string]any{"a": 1}},
+		map[string]any{"url": 99},
+		map[string]any{"url": "http://10.0.0.6/ok", "fields": []any{map[string]any{"x": 1}, 7, nil, "fieldname"}},
+	)
+	hostile := map[string]any{
+		"endpoints":        endpoints,
+		"inputs":           map[string]any{"bad": "shape"},
+		"params":           []any{map[string]any{"name": []int{1, 2}}, 7, map[string]any{"name": "p1"}},
+		"assets":           []any{cyclic, map[string]any{"value": "asset-chan", "bad": make(chan int)}, func() {}},
+		"recon_leads":      []any{map[string]any{"bad": func() {}}, "lead text", 99},
+		"chain_candidates": []any{[]int{1, 2}, "chain text", map[string]any{"title": "chain", "impact_goal": "rce_code_execution"}},
+		"impact_goals":     []any{"bogus_goal", map[string]any{"goal": []string{"bad"}}, "account_takeover_admin", 42},
+	}
+	items, err := cs.ExtractFromToolInvocation(ctx, eng.ID, "run-hostile", "n1",
+		domain.ToolInvocation{ID: "inv-hostile", RunID: "run-hostile", NodeID: "n1", ToolName: "hostile"}, hostile)
+	require.NoError(t, err)
+	require.NotEmpty(t, items)
+	require.LessOrEqual(t, len(items), MaxCoverageItemsPerRun)
+	for _, item := range items {
+		require.Equal(t, domain.CoverageUntested, item.Status)
+		require.True(t, item.Kind.Valid())
+		require.LessOrEqual(t, len(item.MetadataJSON), MaxCoverageMetadataBytes)
+		require.True(t, json.Valid([]byte(item.MetadataJSON)))
+	}
+
+	// Invalid top-level normalized inputs fail closed without panicking.
+	_, err = cs.ExtractFromToolInvocation(ctx, eng.ID, "run-hostile-2", "n1",
+		domain.ToolInvocation{ID: "inv-hostile-2"}, "not-json")
+	require.Error(t, err)
+	_, err = cs.ExtractFromToolInvocation(ctx, eng.ID, "run-hostile-3", "n1",
+		domain.ToolInvocation{ID: "inv-hostile-3"}, `{"endpoints":[]} {}`)
+	require.Error(t, err)
+	_, err = cs.ExtractFromToolInvocation(ctx, eng.ID, "run-hostile-4", "n1",
+		domain.ToolInvocation{ID: "inv-hostile-4"}, func() {})
+	require.Error(t, err)
+}
+
 func TestCoverageErrorsAreTyped(t *testing.T) {
 	cs, st := newCoverageService(t)
 	ctx := context.Background()

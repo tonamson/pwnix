@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"rtresearch/internal/domain"
 	"rtresearch/internal/policy"
@@ -49,20 +51,94 @@ func isTerminalRunStatus(status domain.RunStatus) bool {
 	}
 }
 
-// hasRecordedWaiver reports whether campaign_states.waiver_json holds a
-// non-empty owner waiver object (e.g. written by WaiveReport).
+// hasRecordedWaiver validates campaign_states.waiver_json against the exact
+// documented operator waiver schema written by store.WaiveCampaignReport:
+// {"reason": >=10 runes, "waived_at": RFC3339, "waived_by": "operator",
+// "incomplete": true, "state": "iterating"|"blocked"|"converged", plus
+// optional convergence_audit_hash/gaps copied from convergence_json}. Any
+// malformed, trailing, missing, extra-unknown or non-operator document fails
+// closed.
 func hasRecordedWaiver(raw string) bool {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" || trimmed == "{}" {
 		return false
 	}
 	dec := json.NewDecoder(strings.NewReader(trimmed))
-	dec.UseNumber()
-	var obj map[string]any
-	if err := dec.Decode(&obj); err != nil {
+	var fields map[string]json.RawMessage
+	if err := dec.Decode(&fields); err != nil {
 		return false
 	}
-	return len(obj) > 0
+	if fields == nil {
+		return false
+	}
+	var trailing any
+	if err := dec.Decode(&trailing); !errors.Is(err, io.EOF) {
+		return false
+	}
+	allowed := map[string]bool{
+		"reason": true, "waived_at": true, "waived_by": true,
+		"incomplete": true, "state": true,
+		"convergence_audit_hash": true, "gaps": true,
+	}
+	for key := range fields {
+		if !allowed[key] {
+			return false
+		}
+	}
+	for _, key := range []string{"reason", "waived_at", "waived_by", "incomplete", "state"} {
+		if _, ok := fields[key]; !ok {
+			return false
+		}
+	}
+	var reason string
+	if err := json.Unmarshal(fields["reason"], &reason); err != nil {
+		return false
+	}
+	reason = strings.TrimSpace(reason)
+	if utf8.RuneCountInString(reason) < 10 || len(reason) > 8192 {
+		return false
+	}
+	var waivedBy string
+	if err := json.Unmarshal(fields["waived_by"], &waivedBy); err != nil || waivedBy != "operator" {
+		return false
+	}
+	var incomplete bool
+	if err := json.Unmarshal(fields["incomplete"], &incomplete); err != nil || !incomplete {
+		return false
+	}
+	var waivedAt string
+	if err := json.Unmarshal(fields["waived_at"], &waivedAt); err != nil {
+		return false
+	}
+	if waivedAt == "" || waivedAt != strings.TrimSpace(waivedAt) {
+		return false
+	}
+	parsedAt, err := time.Parse(time.RFC3339Nano, waivedAt)
+	if err != nil || parsedAt.IsZero() {
+		return false
+	}
+	var state string
+	if err := json.Unmarshal(fields["state"], &state); err != nil {
+		return false
+	}
+	switch domain.CampaignStatus(state) {
+	case domain.CampaignIterating, domain.CampaignBlocked, domain.CampaignConverged:
+	default:
+		return false
+	}
+	if rawHash, ok := fields["convergence_audit_hash"]; ok {
+		var hash string
+		if err := json.Unmarshal(rawHash, &hash); err != nil || strings.TrimSpace(hash) == "" {
+			return false
+		}
+	}
+	if rawGaps, ok := fields["gaps"]; ok {
+		var gaps []any
+		if err := json.Unmarshal(rawGaps, &gaps); err != nil {
+			return false
+		}
+	}
+	return true
 }
 
 func decodeCapsObject(p *domain.EngagementPolicy, red *vault.Redactor) map[string]any {
