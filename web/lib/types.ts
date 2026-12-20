@@ -1359,6 +1359,9 @@ export type DistillDoc = {
   provider_profile_id?: string;
   provider_name?: string;
   trust?: DistillTrust | string;
+  verified_by?: string;
+  verified_at?: string | null;
+  latest_verification?: VerificationSummary | null;
   license_note?: string;
   content_hash?: string;
   knowledge_item_id?: string;
@@ -1424,6 +1427,9 @@ export type AttackIdea = {
   attack_technique_ids?: string[];
   confidence?: number;
   trust?: DistillTrust | string;
+  verified_by?: string;
+  verified_at?: string | null;
+  latest_verification?: VerificationSummary | null;
   content_hash?: string;
   knowledge_item_id?: string;
   provenance?: DistillProvenance | string;
@@ -1464,6 +1470,9 @@ export type DistillDocResponse = {
   stale?: boolean;
   untrusted?: boolean;
   trust?: DistillTrust | string;
+  verified_by?: string;
+  verified_at?: string | null;
+  latest_verification?: VerificationSummary | null;
 };
 
 export type DistillDocSummary = {
@@ -1479,6 +1488,9 @@ export type DistillDocSummary = {
   model?: string;
   prompt_version?: string;
   trust?: string;
+  verified_by?: string;
+  verified_at?: string | null;
+  latest_verification?: VerificationSummary | null;
   confidence?: number;
   source_hash?: string;
   content_hash?: string;
@@ -1639,6 +1651,330 @@ export type DistillDocsResponse = {
 export type DistillPromoteResponse = {
   trust: string;
   doc?: DistillDoc;
+  verified_by?: string;
+  verified_at?: string | null;
+  latest_verification?: VerificationSummary | null;
+};
+
+// ---------------------------------------------------------------------------
+// Automated CVE research and independent verification
+// ---------------------------------------------------------------------------
+
+export type AutoVerifyWarning = {
+  code: string;
+  source_key?: string;
+  detail?: string;
+};
+
+export type VerificationSummary = {
+  kind: string;
+  id: string;
+  cve_id: string;
+  research_run_id?: string;
+  doc_id: string;
+  doc_version: number;
+  doc_content_hash: string;
+  evidence_manifest_hash: string;
+  verifier_provider_profile_id: string;
+  verifier_model: string;
+  verifier_prompt_version: string;
+  verifier_schema_version: string;
+  prompt_sha256: string;
+  prompt_hash?: string;
+  skill_hashes: string[];
+  independence: string;
+  verdict: string;
+  gate_passed: boolean;
+  promoted: boolean;
+  gate_policy_version?: string;
+  gate_config_hash?: string;
+  reason_codes: string[];
+  verifier_confidence: number;
+  verifier_score: number;
+  confidence: number;
+  score: number;
+  claims_total: number;
+  claims_supported: number;
+  claims_unsupported: number;
+  claims_contradicted: number;
+  claims_unclear: number;
+  usage_record_ids?: number[];
+  tokens_input?: number;
+  tokens_output?: number;
+  attempts?: number;
+  warnings: AutoVerifyWarning[];
+  warning_codes: string[];
+  warning_count: number;
+  error: string;
+  promotion_error?: string;
+  created_at?: string | null;
+  updated_at?: string | null;
+  completed_at?: string | null;
+  promoted_at?: string | null;
+};
+
+export type AutoVerifyStatusCounts = {
+  verified_ai: number;
+  verified_operator: number;
+  derived: number;
+  rejected: number;
+  inconclusive: number;
+  needs_review: number;
+  pending: number;
+  promotion_pending: number;
+  stale: number;
+  queue_active: number;
+};
+
+export type AutoVerifyResearchRunCounts = {
+  queued: number;
+  running: number;
+  completed: number;
+  failed: number;
+  needs_review: number;
+  total: number;
+};
+
+export type AutoVerifyVerificationRunCounts = {
+  total: number;
+  verified: number;
+  rejected: number;
+  inconclusive: number;
+  error: number;
+  gate_passed: number;
+  promoted: number;
+};
+
+export type AutoVerifyRunCounts = {
+  research: AutoVerifyResearchRunCounts;
+  verify: AutoVerifyVerificationRunCounts;
+  queued: number;
+  running: number;
+  completed: number;
+  failed: number;
+  needs_review: number;
+  total: number;
+};
+
+export type AutoVerifyRun = {
+  kind?: string;
+  id: string;
+  cve_id: string;
+  batch_id?: string;
+  trigger?: string;
+  status?: string;
+  requested_by?: string;
+  research_provider_profile_id?: string;
+  research_model?: string;
+  research_prompt_version?: string;
+  research_schema_version?: string;
+  prompt_sha256?: string;
+  prompt_hash?: string;
+  skill_hashes?: string[];
+  evidence_manifest_hash?: string;
+  doc_id?: string;
+  doc_version?: number;
+  doc_content_hash?: string;
+  claim_count?: number;
+  evidence_count?: number;
+  verifier_provider_profile_id?: string;
+  verifier_model?: string;
+  verifier_prompt_version?: string;
+  verifier_schema_version?: string;
+  independence?: string;
+  verdict?: string;
+  gate_passed?: boolean;
+  promoted?: boolean;
+  gate_policy_version?: string;
+  gate_config_hash?: string;
+  reason_codes?: string[];
+  verifier_confidence?: number;
+  verifier_score?: number;
+  confidence?: number;
+  score?: number;
+  claims_total?: number;
+  claims_supported?: number;
+  claims_unsupported?: number;
+  claims_contradicted?: number;
+  claims_unclear?: number;
+  usage_record_ids?: number[];
+  tokens_input?: number;
+  tokens_output?: number;
+  attempts?: number;
+  warnings?: AutoVerifyWarning[];
+  warning_codes?: string[];
+  warning_count?: number;
+  error?: string;
+  promotion_error?: string;
+  started_at?: string | null;
+  completed_at?: string | null;
+  created_at?: string | null;
+  updated_at?: string | null;
+  promoted_at?: string | null;
+};
+
+export type AutoVerifySettings = {
+  enabled: boolean;
+  auto_promote: boolean;
+  research_provider_profile_id: string;
+  research_provider_name: string;
+  research_model: string;
+  research_models: string[];
+  verifier_provider_profile_id: string;
+  verifier_provider_name: string;
+  verifier_model: string;
+  verifier_models: string[];
+  research_prompt_version?: string;
+  verify_prompt_version?: string;
+  max_output_tokens: number;
+  token_budget_per_run: number;
+  max_backlog: number;
+  batch_size: number;
+  max_attempts: number;
+  min_verifier_confidence: number;
+  min_verifier_score: number;
+  max_unsupported_claims: number;
+  max_contradictions: number;
+  verifier_independence_required: string;
+  effective_verifier_provider_profile_id?: string;
+  effective_verifier_model?: string;
+  effective_independence?: string;
+  evidence_ttl_hours: number;
+  paused: boolean;
+  last_run_at?: string | null;
+  status: AutoVerifyStatusCounts;
+  verified_ai: number;
+  verified_operator: number;
+  derived: number;
+  rejected: number;
+  inconclusive: number;
+  needs_review: number;
+  pending: number;
+  promotion_pending: number;
+  stale: number;
+  queue_active: number;
+  updated_at?: string;
+  updated_by?: string;
+};
+
+export type AutoVerifySettingsInput = Partial<{
+  enabled: boolean;
+  auto_promote: boolean;
+  research_provider_profile_id: string;
+  research_model: string;
+  verifier_provider_profile_id: string;
+  verifier_model: string;
+  research_prompt_version: string;
+  verify_prompt_version: string;
+  max_output_tokens: number;
+  token_budget_per_run: number;
+  max_backlog: number;
+  batch_size: number;
+  max_attempts: number;
+  min_verifier_confidence: number;
+  min_verifier_score: number;
+  max_unsupported_claims: number;
+  max_contradictions: number;
+  verifier_independence_required: string;
+  evidence_ttl_hours: number;
+}>;
+
+export type AutoVerifyStatus = {
+  enabled: boolean;
+  paused: boolean;
+  status: AutoVerifyStatusCounts;
+  verified_ai: number;
+  verified_operator: number;
+  derived: number;
+  rejected: number;
+  inconclusive: number;
+  needs_review: number;
+  pending: number;
+  promotion_pending: number;
+  stale: number;
+  queue_active: number;
+  runs: AutoVerifyRunCounts;
+  last_research?: AutoVerifyRun | null;
+  last_verification?: VerificationSummary | null;
+  last_run_at?: string | null;
+  updated_at?: string;
+  updated_by?: string;
+};
+
+export type AutoVerifyResearchResponse = {
+  run_id: string;
+  job_id: string;
+  cve_id: string;
+  status: string;
+};
+
+export type AutoVerifyBatchResponse = {
+  batch_id: string;
+  run_id?: string;
+  enqueued: number;
+  skipped: number;
+  cve_ids: string[];
+};
+
+export type AutoVerifyControlResponse = {
+  paused: boolean;
+  status: string;
+};
+
+export type AutoVerifyRunsResponse = {
+  kind: string;
+  data: AutoVerifyRun[];
+  total: number;
+  limit: number;
+  offset: number;
+};
+
+export type AutoVerifyCVEState = {
+  cve_id: string;
+  stage: string;
+  attempts: number;
+  next_retry_at?: string | null;
+  last_error?: string;
+  last_research_run_id?: string;
+  last_verification_id?: string;
+  doc_id?: string;
+  doc_version: number;
+  doc_content_hash?: string;
+  evidence_manifest_hash?: string;
+  warning_codes: string[];
+  warning_count: number;
+  last_attempted_at?: string | null;
+  created_at?: string | null;
+  updated_at?: string | null;
+};
+
+export type AutoVerifyEvidence = {
+  id: string;
+  cve_id: string;
+  source_key: string;
+  url: string;
+  title: string;
+  media_type?: string;
+  artifact_id: string;
+  raw_sha256: string;
+  text_sha256: string;
+  text_bytes: number;
+  truncated: boolean;
+  stale: boolean;
+  http_status?: number;
+  warnings: AutoVerifyWarning[];
+  warning_codes: string[];
+  fetched_at?: string | null;
+  expires_at?: string | null;
+  updated_at?: string | null;
+};
+
+export type AutoVerifyCVEResponse = {
+  cve_id: string;
+  state: AutoVerifyCVEState;
+  latest_research?: AutoVerifyRun | null;
+  latest_verification?: VerificationSummary | null;
+  evidence: AutoVerifyEvidence[];
 };
 
 // ---------------------------------------------------------------------------

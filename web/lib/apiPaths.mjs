@@ -242,6 +242,25 @@ export const apiPaths = {
     })}`,
   distillIdea: (id) => `/api/v1/cve-distill/ideas/${encodeId(id)}`,
 
+  // Automated CVE research and independent verification.
+  autoVerifySettings: () => '/api/v1/settings/cve-auto-verify',
+  autoVerifyResearch: () => '/api/v1/cve-auto-verify/research',
+  autoVerifyBatch: () => '/api/v1/cve-auto-verify/batch',
+  autoVerifyPause: () => '/api/v1/cve-auto-verify/pause',
+  autoVerifyResume: () => '/api/v1/cve-auto-verify/resume',
+  autoVerifyStatus: () => '/api/v1/cve-auto-verify/status',
+  autoVerifyRuns: (params = {}) =>
+    `/api/v1/cve-auto-verify/runs${queryString({
+      kind: params.kind,
+      batch_id: params.batch_id,
+      cve_id: params.cve_id,
+      status: params.status,
+      limit: params.limit,
+      offset: params.offset,
+    })}`,
+  autoVerifyRun: (id) => `/api/v1/cve-auto-verify/runs/${encodeId(id)}`,
+  autoVerifyCVE: (cveId) => `/api/v1/cve-auto-verify/cves/${encodeId(cveId)}`,
+
   // Knowledge base search, entries, PoC text view and maintenance.
   kbSearch: (params = {}) =>
     `/api/v1/kb/search${queryString({

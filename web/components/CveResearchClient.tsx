@@ -21,6 +21,7 @@ import {
   useToast,
 } from '@/components/ui';
 import ApiUnavailable from '@/components/ApiUnavailable';
+import CveAutoVerifySettingsCard from '@/components/CveAutoVerifySettingsCard';
 import DistillerSettingsCard from '@/components/DistillerSettingsCard';
 import {
   createIntelProvider,
@@ -990,6 +991,7 @@ export default function CveResearchClient() {
       {header}
 
       <DistillerSettingsCard />
+      <CveAutoVerifySettingsCard />
 
       {loadError ? (
         <ErrorState

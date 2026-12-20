@@ -97,3 +97,42 @@ test('V2 V1 namespaces are present in both locales with independent copy', () =>
     assert.notEqual(en.Approvals[key], vi.Approvals[key], `Approvals.${key} translated`);
   }
 });
+
+test('auto-verify settings and verification provenance copy have EN/VI parity', () => {
+  const en = JSON.parse(readFileSync(new URL('../messages/en.json', import.meta.url), 'utf8'));
+  const vi = JSON.parse(readFileSync(new URL('../messages/vi.json', import.meta.url), 'utf8'));
+  assert.ok(en.CveResearch.autoVerify, 'en.CveResearch.autoVerify exists');
+  assert.ok(vi.CveResearch.autoVerify, 'vi.CveResearch.autoVerify exists');
+  assert.deepEqual(
+    flatten(vi.CveResearch.autoVerify).sort(),
+    flatten(en.CveResearch.autoVerify).sort(),
+    'CveResearch.autoVerify key parity',
+  );
+  for (const key of [
+    'title',
+    'enabled',
+    'sameAsResearch',
+    'save',
+    'runNow',
+    'statusVerifiedAI',
+    'statusVerifiedOperator',
+    'advancedSummary',
+  ]) {
+    assert.ok(en.CveResearch.autoVerify[key], `en CveResearch.autoVerify.${key} exists`);
+    assert.ok(vi.CveResearch.autoVerify[key], `vi CveResearch.autoVerify.${key} exists`);
+    assert.notEqual(
+      vi.CveResearch.autoVerify[key],
+      en.CveResearch.autoVerify[key],
+      `CveResearch.autoVerify.${key} has independent VI copy`,
+    );
+  }
+  for (const key of ['trustVerifiedAI', 'trustVerifiedOperator', 'aiCheckLine', 'verificationProvenance']) {
+    assert.ok(en.CveLibrary.distiller[key], `en CveLibrary.distiller.${key} exists`);
+    assert.ok(vi.CveLibrary.distiller[key], `vi CveLibrary.distiller.${key} exists`);
+    assert.notEqual(
+      vi.CveLibrary.distiller[key],
+      en.CveLibrary.distiller[key],
+      `CveLibrary.distiller.${key} has independent VI copy`,
+    );
+  }
+});

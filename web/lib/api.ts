@@ -3,6 +3,7 @@ import {apiPaths} from '@/lib/apiPaths.mjs';
 import {ApiError, parseErrorEnvelope} from '@/lib/apiErrors.mjs';
 import type {ApiErrorDetails} from '@/lib/apiErrors.mjs';
 import type {
+  AutoVerifyRunsQuery,
   CuratorRunsQuery,
   DistillDocsQuery,
   DistillIdeasQuery,
@@ -35,6 +36,15 @@ import type {
   ChatFeedbackRating,
   AttackStep,
   AuditExportResponse,
+  AutoVerifyBatchResponse,
+  AutoVerifyControlResponse,
+  AutoVerifyCVEResponse,
+  AutoVerifyResearchResponse,
+  AutoVerifyRun,
+  AutoVerifyRunsResponse,
+  AutoVerifySettings,
+  AutoVerifySettingsInput,
+  AutoVerifyStatus,
   CampaignPolicy,
   CampaignPolicyInput,
   CaseItem,
@@ -141,6 +151,7 @@ import type {
 export {getToken, setToken};
 export {apiPaths};
 export type {
+  AutoVerifyRunsQuery,
   CuratorRunsQuery,
   DistillDocsQuery,
   DistillIdeasQuery,
@@ -1311,6 +1322,95 @@ export function promoteDistillDoc(
 
 export async function deleteDistillDoc(cveID: string): Promise<void> {
   await apiFetch<null>(apiPaths.distillDoc(cveID), {method: 'DELETE'});
+}
+
+// ---------------------------------------------------------------------------
+// Automated CVE research and independent verification
+// ---------------------------------------------------------------------------
+
+export function getAutoVerifySettings(
+  options: ApiRequestOptions = {},
+): Promise<AutoVerifySettings> {
+  return apiFetch<AutoVerifySettings>(apiPaths.autoVerifySettings(), {
+    signal: options.signal,
+  });
+}
+
+export function updateAutoVerifySettings(
+  input: AutoVerifySettingsInput,
+): Promise<AutoVerifySettings> {
+  return apiFetch<AutoVerifySettings>(
+    apiPaths.autoVerifySettings(),
+    jsonInit('PUT', input),
+  );
+}
+
+export function startAutoVerifyResearch(input: {
+  cve_id: string;
+  force?: boolean;
+}): Promise<AutoVerifyResearchResponse> {
+  return apiFetch<AutoVerifyResearchResponse>(
+    apiPaths.autoVerifyResearch(),
+    jsonInit('POST', input),
+  );
+}
+
+export function batchAutoVerify(input: {
+  cve_ids?: string[];
+  limit?: number;
+  force?: boolean;
+}): Promise<AutoVerifyBatchResponse> {
+  return apiFetch<AutoVerifyBatchResponse>(
+    apiPaths.autoVerifyBatch(),
+    jsonInit('POST', input),
+  );
+}
+
+export function pauseAutoVerify(): Promise<AutoVerifyControlResponse> {
+  return apiFetch<AutoVerifyControlResponse>(apiPaths.autoVerifyPause(), {
+    method: 'POST',
+  });
+}
+
+export function resumeAutoVerify(): Promise<AutoVerifyControlResponse> {
+  return apiFetch<AutoVerifyControlResponse>(apiPaths.autoVerifyResume(), {
+    method: 'POST',
+  });
+}
+
+export function getAutoVerifyStatus(
+  options: ApiRequestOptions = {},
+): Promise<AutoVerifyStatus> {
+  return apiFetch<AutoVerifyStatus>(apiPaths.autoVerifyStatus(), {
+    signal: options.signal,
+  });
+}
+
+export function listAutoVerifyRuns(
+  params: AutoVerifyRunsQuery = {},
+  options: ApiRequestOptions = {},
+): Promise<AutoVerifyRunsResponse> {
+  return apiFetch<AutoVerifyRunsResponse>(apiPaths.autoVerifyRuns(params), {
+    signal: options.signal,
+  });
+}
+
+export function getAutoVerifyRun(
+  id: string,
+  options: ApiRequestOptions = {},
+): Promise<AutoVerifyRun> {
+  return apiFetch<AutoVerifyRun>(apiPaths.autoVerifyRun(id), {
+    signal: options.signal,
+  });
+}
+
+export function getAutoVerifyCVE(
+  cveId: string,
+  options: ApiRequestOptions = {},
+): Promise<AutoVerifyCVEResponse> {
+  return apiFetch<AutoVerifyCVEResponse>(apiPaths.autoVerifyCVE(cveId), {
+    signal: options.signal,
+  });
 }
 
 // ---------------------------------------------------------------------------

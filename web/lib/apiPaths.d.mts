@@ -141,6 +141,15 @@ export type DistillIdeasQuery = {
   offset?: number | string;
 };
 
+export type AutoVerifyRunsQuery = {
+  kind?: string;
+  batch_id?: string;
+  cve_id?: string;
+  status?: string;
+  limit?: number | string;
+  offset?: number | string;
+};
+
 export type ApiPaths = {
   health: () => string;
   providers: () => string;
@@ -250,6 +259,15 @@ export type ApiPaths = {
   distillPromote: (cveID: string) => string;
   distillIdeas: (params?: DistillIdeasQuery) => string;
   distillIdea: (id: string) => string;
+  autoVerifySettings: () => string;
+  autoVerifyResearch: () => string;
+  autoVerifyBatch: () => string;
+  autoVerifyPause: () => string;
+  autoVerifyResume: () => string;
+  autoVerifyStatus: () => string;
+  autoVerifyRuns: (params?: AutoVerifyRunsQuery) => string;
+  autoVerifyRun: (id: string) => string;
+  autoVerifyCVE: (cveId: string) => string;
   kbSearch: (params?: KBSearchQuery) => string;
   kbStats: () => string;
   kbRebuildFTS: () => string;

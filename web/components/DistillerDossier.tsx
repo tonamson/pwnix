@@ -45,6 +45,7 @@ import type {
   DistillProbe,
   DistillProvenance,
   DistillReference,
+  VerificationSummary,
 } from '@/lib/types';
 import distill from './distillHarness.module.css';
 
@@ -183,6 +184,64 @@ function trustTone(trust: string | undefined): Tone {
   return 'neutral';
 }
 
+function trustBadgeLabel(
+  trust: string | undefined,
+  verifiedBy: string | undefined,
+  t: (key: string) => string,
+): string {
+  if (trust === 'verified') {
+    const by = (verifiedBy || 'operator').trim();
+    if (by === 'ai_verifier') return t('distiller.trustVerifiedAI');
+    if (by === 'operator') return t('distiller.trustVerifiedOperator');
+  }
+  return trustLabel(trust, t);
+}
+
+function verifiedByLabel(
+  verifiedBy: string | undefined,
+  t: (key: string) => string,
+): string {
+  const by = (verifiedBy || '').trim();
+  if (by === 'ai_verifier') return t('distiller.verifiedByAI');
+  if (by === 'operator') return t('distiller.verifiedByOperator');
+  return by ? humanizeEnum(by) : t('distiller.none');
+}
+
+function independenceLabel(
+  independence: string | undefined,
+  t: (key: string) => string,
+): string {
+  switch ((independence || '').trim()) {
+    case 'distinct_provider':
+      return t('distiller.independenceDistinctProvider');
+    case 'distinct_model':
+      return t('distiller.independenceDistinctModel');
+    case 'same_model_separate_call':
+      return t('distiller.independenceSameModel');
+    default:
+      return independence ? humanizeEnum(independence) : t('distiller.none');
+  }
+}
+
+function shortHash(value: unknown): string {
+  if (typeof value !== 'string') return '';
+  const trimmed = value.trim();
+  if (!trimmed) return '';
+  return trimmed.length <= 12 ? trimmed : `${trimmed.slice(0, 12)}...`;
+}
+
+function boundedText(value: unknown, max = 240): string {
+  if (typeof value !== 'string') return '';
+  const trimmed = value.trim();
+  if (trimmed.length <= max) return trimmed;
+  return `${trimmed.slice(0, max)}...`;
+}
+
+function stringField(record: Record<string, unknown>, ...parts: string[]): string {
+  const value = record[parts.join('_')];
+  return typeof value === 'string' ? value.trim() : '';
+}
+
 function riskLabel(
   risk: string | undefined,
   t: (key: string) => string,
@@ -308,6 +367,10 @@ function IdeaCard({idea, locale}: {idea: AttackIdea; locale: string}) {
     attackIds.push(...stringList(record.attack_techniques_text));
   }
   const trust = idea.trust || 'derived';
+  const ideaTrustLabel =
+    trust === 'verified'
+      ? trustBadgeLabel(trust, idea.verified_by || 'operator', t)
+      : trustLabel(trust, t);
 
   return (
     <li className={distill.idea}>
@@ -317,7 +380,7 @@ function IdeaCard({idea, locale}: {idea: AttackIdea; locale: string}) {
             <h3 className="break-words text-sm font-semibold text-text">{idea.title}</h3>
             <div className="flex flex-wrap items-center gap-1.5">
               <Badge tone="neutral">{idea.pattern_type}</Badge>
-              <Badge tone={trustTone(trust)}>{trustLabel(trust, t)}</Badge>
+              <Badge tone={trustTone(trust)}>{ideaTrustLabel}</Badge>
               <span className={distill.microLabel}>
                 {t('distiller.ideaConfidence')}:{' '}
                 {formatNumber(idea.confidence, locale)}
@@ -716,6 +779,47 @@ export default function DistillerDossier({cveID}: {cveID: string}) {
             : '';
   const needsCompile = stale || status === 'needs_review' || status === 'failed';
   const canPromote = status === 'ready' && trust === 'derived';
+  const storedVerifiedBy = (doc.verified_by ?? data.verified_by ?? '').trim();
+  const verifiedBy = storedVerifiedBy;
+  const effectiveVerifiedBy =
+    trust === 'verified' ? verifiedBy || 'operator' : verifiedBy;
+  const verifiedAtRaw = doc.verified_at ?? data.verified_at ?? '';
+  const verifiedAt =
+    typeof verifiedAtRaw === 'string' &&
+    verifiedAtRaw.trim() !== '' &&
+    !verifiedAtRaw.startsWith('0001-01-01')
+      ? verifiedAtRaw
+      : '';
+  const latestVerification: VerificationSummary | null =
+    data.latest_verification ?? doc.latest_verification ?? null;
+  const latestVerdict = (latestVerification?.verdict || '').trim().toLowerCase();
+  const showDerivedAiCheck =
+    trust === 'derived' &&
+    (latestVerdict === 'rejected' ||
+      latestVerdict === 'inconclusive' ||
+      latestVerdict === 'error');
+  const aiCheckVerdictLabel =
+    latestVerdict === 'rejected'
+      ? t('distiller.aiCheckRejected')
+      : latestVerdict === 'inconclusive'
+        ? t('distiller.aiCheckInconclusive')
+        : latestVerdict === 'error'
+          ? t('distiller.aiCheckError')
+          : '';
+  const aiCheckReasons = Array.isArray(latestVerification?.reason_codes)
+    ? latestVerification.reason_codes
+    : [];
+  const aiCheckError = boundedText(latestVerification?.error);
+  const verificationRecord = latestVerification
+    ? (latestVerification as unknown as Record<string, unknown>)
+    : {};
+  const verifierProfile = stringField(
+    verificationRecord,
+    'verifier',
+    'provider',
+    'profile',
+    'id',
+  );
 
   return shell(
     <>
@@ -732,9 +836,19 @@ export default function DistillerDossier({cveID}: {cveID: string}) {
 
           <div className={distill.statusRow}>
             <Badge tone={statusTone(status)}>{statusLabel(status, t)}</Badge>
-            <Badge tone={trustTone(trust)}>
-              {t('distiller.trustLabel')}: {trustLabel(trust, t)}
-            </Badge>
+            <span className="inline-flex items-center gap-1.5">
+              <span className={distill.microLabel}>
+                {t('distiller.trustLabel')}
+              </span>
+              <Badge tone={trustTone(trust)}>
+                {trustBadgeLabel(trust, effectiveVerifiedBy, t)}
+              </Badge>
+            </span>
+            {showDerivedAiCheck ? (
+              <Badge tone={latestVerdict === 'inconclusive' ? 'warning' : 'danger'}>
+                {t('distiller.aiCheckLine', {verdict: aiCheckVerdictLabel})}
+              </Badge>
+            ) : null}
             {data.untrusted !== false ? (
               <Badge tone="warning">{t('distiller.untrustedBadge')}</Badge>
             ) : null}
@@ -745,6 +859,34 @@ export default function DistillerDossier({cveID}: {cveID: string}) {
               {t('distiller.confidence')}: {formatNumber(doc.confidence, locale)}
             </span>
           </div>
+
+          {showDerivedAiCheck ? (
+            <div className={distill.attention} data-testid="distiller-ai-check">
+              <p>{t('distiller.aiCheckOverrideHint')}</p>
+              {aiCheckReasons.length > 0 ? (
+                <div className="space-y-1">
+                  <span className={distill.microLabel}>
+                    {t('distiller.aiCheckReasons')}
+                  </span>
+                  <ul className={distill.chipList}>
+                    {aiCheckReasons.slice(0, 12).map((code, index) => (
+                      <li key={`${code}-${index}`} className={distill.chip}>
+                        {code}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              ) : null}
+              {aiCheckError ? (
+                <p className="break-words text-xs text-danger">
+                  <span className={distill.microLabel}>
+                    {t('distiller.aiCheckErrorLabel')}:
+                  </span>{' '}
+                  {aiCheckError}
+                </p>
+              ) : null}
+            </div>
+          ) : null}
 
           {queuedRun && (status === 'pending' || status === 'running' || stale) ? (
             <p role="status" className={distill.notice}>
@@ -984,6 +1126,274 @@ export default function DistillerDossier({cveID}: {cveID: string}) {
           <pre className={distill.rawPre}>
             <code>{JSON.stringify(data, null, 2)}</code>
           </pre>
+        </div>
+      </details>
+
+      <details className={distill.raw} data-testid="distiller-verification">
+        <summary>{t('distiller.verificationProvenance')}</summary>
+        <div className="space-y-3 p-3 pt-0">
+          <p className={distill.notice}>
+            {t('distiller.verificationProvenanceHint')}
+          </p>
+          <dl className={distill.provenanceGrid}>
+            <div className={distill.provenanceCell}>
+              <dt className={distill.microLabel}>{t('distiller.verifiedBy')}</dt>
+              <dd className="break-words text-text">
+                {trust === 'verified' || effectiveVerifiedBy
+                  ? verifiedByLabel(effectiveVerifiedBy, t)
+                  : t('distiller.none')}
+              </dd>
+            </div>
+            <div className={distill.provenanceCell}>
+              <dt className={distill.microLabel}>{t('distiller.verifiedAt')}</dt>
+              <dd className="break-words text-text">
+                {verifiedAt
+                  ? formatDateTimeLocal(verifiedAt, locale)
+                  : t('distiller.none')}
+              </dd>
+            </div>
+            {latestVerification ? (
+              <>
+                <div className={distill.provenanceCell}>
+                  <dt className={distill.microLabel}>
+                    {t('distiller.verificationId')}
+                  </dt>
+                  <dd className="break-words text-text">
+                    {latestVerification.id || t('distiller.none')}
+                  </dd>
+                </div>
+                <div className={distill.provenanceCell}>
+                  <dt className={distill.microLabel}>
+                    {t('distiller.verificationVerdict')}
+                  </dt>
+                  <dd className="break-words text-text">
+                    {latestVerification.verdict
+                      ? humanizeEnum(latestVerification.verdict)
+                      : t('distiller.none')}
+                  </dd>
+                </div>
+                <div className={distill.provenanceCell}>
+                  <dt className={distill.microLabel}>
+                    {t('distiller.verificationGate')}
+                  </dt>
+                  <dd className="break-words text-text">
+                    {latestVerification.gate_passed
+                      ? t('distiller.verificationGatePassed')
+                      : t('distiller.verificationGateFailed')}{' '}
+                    <span className={distill.microLabel}>
+                      {latestVerification.promoted
+                        ? t('distiller.verificationPromoted')
+                        : t('distiller.verificationNotPromoted')}
+                    </span>
+                  </dd>
+                </div>
+                <div className={distill.provenanceCell}>
+                  <dt className={distill.microLabel}>
+                    {t('distiller.gatePolicyVersion')}
+                  </dt>
+                  <dd className="break-words text-text">
+                    {latestVerification.gate_policy_version || t('distiller.none')}
+                  </dd>
+                </div>
+                <div className={distill.provenanceCell}>
+                  <dt className={distill.microLabel}>
+                    {t('distiller.verifierProfile')}
+                  </dt>
+                  <dd className="break-words text-text">
+                    {verifierProfile || t('distiller.none')}
+                  </dd>
+                </div>
+                <div className={distill.provenanceCell}>
+                  <dt className={distill.microLabel}>
+                    {t('distiller.verifierModel')}
+                  </dt>
+                  <dd className="break-words text-text">
+                    {latestVerification.verifier_model || t('distiller.none')}
+                  </dd>
+                </div>
+                <div className={distill.provenanceCell}>
+                  <dt className={distill.microLabel}>
+                    {t('distiller.verifierPromptVersion')}
+                  </dt>
+                  <dd className="break-words text-text">
+                    {latestVerification.verifier_prompt_version || t('distiller.none')}
+                  </dd>
+                </div>
+                <div className={distill.provenanceCell}>
+                  <dt className={distill.microLabel}>
+                    {t('distiller.verifierSchemaVersion')}
+                  </dt>
+                  <dd className="break-words text-text">
+                    {latestVerification.verifier_schema_version || t('distiller.none')}
+                  </dd>
+                </div>
+                <div className={distill.provenanceCell}>
+                  <dt className={distill.microLabel}>
+                    {t('distiller.promptHash')}
+                  </dt>
+                  <dd className={distill.hash}>
+                    {shortHash(
+                      latestVerification.prompt_sha256 ||
+                        latestVerification.prompt_hash,
+                    ) || t('distiller.none')}
+                  </dd>
+                </div>
+                <div className={distill.provenanceCell}>
+                  <dt className={distill.microLabel}>
+                    {t('distiller.evidenceManifestHash')}
+                  </dt>
+                  <dd className={distill.hash}>
+                    {shortHash(latestVerification.evidence_manifest_hash) ||
+                      t('distiller.none')}
+                  </dd>
+                </div>
+                <div className={distill.provenanceCell}>
+                  <dt className={distill.microLabel}>
+                    {t('distiller.independence')}
+                  </dt>
+                  <dd className="break-words text-text">
+                    {independenceLabel(latestVerification.independence, t)}
+                  </dd>
+                </div>
+                <div className={distill.provenanceCell}>
+                  <dt className={distill.microLabel}>
+                    {t('distiller.verifierConfidence')}
+                  </dt>
+                  <dd className={`${distill.data} text-text`}>
+                    {formatNumber(
+                      latestVerification.verifier_confidence ??
+                        latestVerification.confidence,
+                      locale,
+                    )}
+                  </dd>
+                </div>
+                <div className={distill.provenanceCell}>
+                  <dt className={distill.microLabel}>
+                    {t('distiller.verifierScore')}
+                  </dt>
+                  <dd className={`${distill.data} text-text`}>
+                    {formatNumber(
+                      latestVerification.verifier_score ??
+                        latestVerification.score,
+                      locale,
+                    )}
+                  </dd>
+                </div>
+                <div className={distill.provenanceCell}>
+                  <dt className={distill.microLabel}>
+                    {t('distiller.claimsTotal')}
+                  </dt>
+                  <dd className="break-words text-text">
+                    {t('distiller.claimsBreakdown', {
+                      supported: latestVerification.claims_supported ?? 0,
+                      unsupported: latestVerification.claims_unsupported ?? 0,
+                      contradicted: latestVerification.claims_contradicted ?? 0,
+                      unclear: latestVerification.claims_unclear ?? 0,
+                      total: latestVerification.claims_total ?? 0,
+                    })}
+                  </dd>
+                </div>
+                <div className="sm:col-span-2">
+                  <dt className={distill.microLabel}>
+                    {t('distiller.skillHashes')}
+                  </dt>
+                  <dd>
+                    {Array.isArray(latestVerification.skill_hashes) &&
+                    latestVerification.skill_hashes.length > 0 ? (
+                      <ul className={`${distill.chipList} flex-col`}>
+                        {latestVerification.skill_hashes.map((hash, index) => (
+                          <li key={`${hash}-${index}`} className={distill.hash}>
+                            {shortHash(hash)}
+                          </li>
+                        ))}
+                      </ul>
+                    ) : (
+                      <span className="text-text">{t('distiller.none')}</span>
+                    )}
+                  </dd>
+                </div>
+              </>
+            ) : (
+              <div className="sm:col-span-2">
+                <p className={distill.notice}>
+                  {t('distiller.verificationNoRecord')}
+                </p>
+              </div>
+            )}
+          </dl>
+
+          {latestVerification ? (
+            <>
+              <div className="space-y-1">
+                <h3 className={distill.microLabel}>
+                  {t('distiller.reasonCodes')}
+                </h3>
+                {Array.isArray(latestVerification.reason_codes) &&
+                latestVerification.reason_codes.length > 0 ? (
+                  <ul className={distill.chipList}>
+                    {latestVerification.reason_codes.slice(0, 20).map((code, index) => (
+                      <li key={`${code}-${index}`} className={distill.chip}>
+                        {code}
+                      </li>
+                    ))}
+                  </ul>
+                ) : (
+                  <p className="text-xs text-muted">{t('distiller.none')}</p>
+                )}
+              </div>
+              <div className="space-y-1">
+                <h3 className={distill.microLabel}>
+                  {t('distiller.verificationWarnings')}
+                </h3>
+                {Array.isArray(latestVerification.warnings) &&
+                latestVerification.warnings.length > 0 ? (
+                  <ul className="space-y-1 text-xs text-text">
+                    {latestVerification.warnings.slice(0, 20).map((warning, index) => (
+                      <li key={`${warning.code}-${index}`} className="break-words">
+                        <span className={distill.chip}>{warning.code}</span>
+                        {warning.source_key ? (
+                          <span className="ml-2 text-muted">
+                            {t('distiller.warningSource')}: {warning.source_key}
+                          </span>
+                        ) : null}
+                        {warning.detail ? (
+                          <span className="block text-muted">
+                            {boundedText(warning.detail)}
+                          </span>
+                        ) : null}
+                      </li>
+                    ))}
+                  </ul>
+                ) : Array.isArray(latestVerification.warning_codes) &&
+                  latestVerification.warning_codes.length > 0 ? (
+                  <ul className={distill.chipList}>
+                    {latestVerification.warning_codes.slice(0, 20).map((code, index) => (
+                      <li key={`${code}-${index}`} className={distill.chip}>
+                        {code}
+                      </li>
+                    ))}
+                  </ul>
+                ) : (
+                  <p className="text-xs text-muted">
+                    {t('distiller.verificationNoWarnings')}
+                  </p>
+                )}
+              </div>
+              {latestVerification.error ? (
+                <p className="break-words text-xs text-danger">
+                  <span className={distill.microLabel}>
+                    {t('distiller.aiCheckErrorLabel')}:
+                  </span>{' '}
+                  {boundedText(latestVerification.error)}
+                </p>
+              ) : null}
+              {latestVerification.promotion_error ? (
+                <p className="break-words text-xs text-danger">
+                  {boundedText(latestVerification.promotion_error)}
+                </p>
+              ) : null}
+            </>
+          ) : null}
         </div>
       </details>
     </>,
