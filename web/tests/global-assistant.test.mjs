@@ -773,17 +773,11 @@ test('assistant labels, result links and event parsing stay safe', () => {
 const REQUIRED_TOP_LEVEL = [
   'launcherLabel',
   'panelTitle',
-  'panelSubtitle',
   'close',
   'newChat',
   'threads',
-  'threadPickerLabel',
   'emptyTitle',
   'emptyBody',
-  'contextLabel',
-  'contextHint',
-  'untrustedContext',
-  'suggestionsLabel',
   'inputLabel',
   'placeholder',
   'send',
@@ -793,14 +787,12 @@ const REQUIRED_TOP_LEVEL = [
   'errorTitle',
   'retry',
   'sendError',
-  'liveConnected',
   'liveReconnecting',
   'liveOffline',
   'citationsLabel',
   'noToken',
   'apiUnavailable',
   'characterCount',
-  'assistantNote',
   'actionTrayLabel',
   'actionPendingCount',
   'reviewAction',
@@ -1121,7 +1113,15 @@ test('GlobalAssistant and AssistantActionCard source follow the safety contract'
   assert.ok(globalAssistant.includes('addChatImages'));
   for (const key of ['contextLabel', 'panelSubtitle', 'inputHint', 'assistantNote', 'suggestionsLabel']) {
     assert.ok(!globalAssistant.includes(`t('${key}')`));
+    assert.equal(en.Assistant[key], undefined, `unused Assistant.${key} stays removed`);
   }
+  // Chat bubbles show only the time; the sender is an accessible name, not a visible label.
+  assert.ok(!globalAssistant.includes('<strong className="text-xs text-text">{roleLabel}</strong>'));
+  assert.ok(globalAssistant.includes("aria-label={t(isOperator ? 'roleOperator' : 'roleAssistant')}"));
+  assert.ok(globalAssistant.includes('<time dateTime={message.created_at}'));
+  // The launcher is an icon-only logo button with an accessible name.
+  assert.ok(globalAssistant.includes("aria-label={t('launcherLabel')}"));
+  assert.doesNotMatch(globalAssistant, />\s*\{t\('launcherLabel'\)\}\s*</, 'launcher has no visible text label');
   assert.ok(!globalAssistant.includes('dangerouslySetInnerHTML'));
   assert.ok(!globalAssistant.includes('setToken('));
   assert.ok(!globalAssistant.includes('Authorization'));

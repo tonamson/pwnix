@@ -28,7 +28,7 @@ import {
   isCurrentAssistantRequest,
 } from '@/lib/assistantUi.mjs';
 import {addChatImages, MAX_CHAT_IMAGES} from '@/lib/chatImages';
-import {formatDateTimeLocal, humanizeEnum} from '@/lib/format';
+import {formatDateTimeLocal} from '@/lib/format';
 import {errorMessage} from '@/lib/run';
 import {subscribeSSE} from '@/lib/sse';
 import {bootstrapToken, useToken} from '@/lib/token';
@@ -69,6 +69,19 @@ function writeStoredThreadId(threadId: string | null): void {
 function threadTitle(thread: AssistantThread): string {
   const title = typeof thread.title === 'string' ? thread.title.trim() : '';
   return title || thread.id;
+}
+
+// Pwnix brand mark (public/brand/pwnix-*.svg) used as the assistant logo.
+function AssistantLogo({className}: {className?: string}) {
+  return (
+    <svg aria-hidden="true" viewBox="0 0 128 116" fill="currentColor" className={className}>
+      <path
+        fillRule="evenodd"
+        clipRule="evenodd"
+        d="M0 0L57.2 11.6L76.8 2.8L97.6 8.8L111.2 29.2L108.8 34L128 42.4L116.8 66L113.6 53.6L103.2 51.6L87.2 76.8L54 84.4L43.2 115.2H14.4L32.4 63.6L4.8 69.6L28.8 43.6L3.6 46L36.8 28L16.8 25.2L0 0ZM70.8 22L99.2 32.4L82.8 36.4L70.8 22ZM64.8 48.8L58 68L76.4 62.4L86.8 48.8H64.8Z"
+      />
+    </svg>
+  );
 }
 
 async function threadPage(before?: string) {
@@ -571,24 +584,13 @@ export default function GlobalAssistant() {
         aria-expanded={open}
         aria-controls="global-assistant-panel"
         aria-haspopup="dialog"
+        aria-label={t('launcherLabel')}
+        title={t('launcherLabel')}
         hidden={open}
         onClick={() => setOpen(true)}
-        className="fixed bottom-[max(1rem,env(safe-area-inset-bottom))] right-4 z-40 inline-flex [&[hidden]]:hidden items-center gap-2 rounded-card border border-primary/40 bg-surface px-4 py-2.5 text-sm font-medium text-text shadow-lg transition-colors hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        className="fixed bottom-[max(1rem,env(safe-area-inset-bottom))] right-4 z-40 inline-flex [&[hidden]]:hidden size-14 items-center justify-center rounded-full border border-border bg-surface text-primary shadow-lg transition hover:-translate-y-0.5 hover:border-primary/60 hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
       >
-        <svg
-          aria-hidden="true"
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="1.8"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          className="h-4 w-4 text-primary"
-        >
-          <path d="M21 12a8 8 0 0 1-8 8H7l-4 3v-6a9 9 0 1 1 18-5z" />
-          <path d="M8 10h.01M12 10h.01M16 10h.01" />
-        </svg>
-        {t('launcherLabel')}
+        <AssistantLogo className="size-7" />
       </button>
 
       {open ? (
@@ -608,7 +610,7 @@ export default function GlobalAssistant() {
           }}
         >
           <header className="flex shrink-0 items-center gap-1 border-b border-border px-3 py-3 sm:px-5">
-            <span className="brand-stripes mr-1 shrink-0" aria-hidden="true" />
+            <AssistantLogo className="mr-1.5 size-6 shrink-0 text-primary" />
             <h2 id="global-assistant-title" className="mr-auto truncate font-display text-lg font-bold">
               {t('panelTitle')}
             </h2>
@@ -707,82 +709,76 @@ export default function GlobalAssistant() {
                   </div>
                 ) : null}
 
+                {ready && token && !loadingThreads && !loadingMessages && !sending && !error && messages.length === 0 ? (
+                  <div className="flex h-full flex-col items-center justify-center gap-3 px-6 text-center">
+                    <span className="grid size-14 place-items-center rounded-full bg-primary/10 text-primary">
+                      <AssistantLogo className="size-7" />
+                    </span>
+                    <p className="m-0 font-display text-base font-semibold text-text">{t('emptyTitle')}</p>
+                    <p className="m-0 max-w-xs text-sm text-muted">{t('emptyBody')}</p>
+                  </div>
+                ) : null}
+
                 {messages.length > 0 ? (
                   <div
                     role="log"
                     aria-label={t('messageListLabel')}
                     aria-live="polite"
-                    className="flex flex-col gap-6"
+                    className="flex flex-col gap-4"
                   >
                     {messages.map((message) => {
                       const content = parseAssistantContent(message.content_json);
                       const isOperator = message.role === 'operator';
-                      const isAssistant = message.role === 'assistant';
                       const isPending = message.id.startsWith('optimistic-');
-                      const roleLabel = isOperator
-                        ? t('roleOperator')
-                        : isAssistant
-                          ? t('roleAssistant')
-                          : message.role === 'system'
-                            ? t('roleSystem')
-                            : humanizeEnum(message.role);
                       return (
                         <article
                           key={message.id}
+                          aria-label={t(isOperator ? 'roleOperator' : 'roleAssistant')}
                           aria-busy={isPending || undefined}
-                          className={[
-                            'min-w-0 wrap-anywhere',
-                            isOperator ? 'ml-auto max-w-[92%] rounded-xl bg-surface-2 p-4' : 'w-full',
-                            isPending ? 'opacity-70' : '',
-                          ].join(' ')}
+                          className={`flex min-w-0 flex-col gap-1 ${isOperator ? 'items-end' : 'items-start'} ${isPending ? 'opacity-70' : ''}`}
                         >
-                          <div className="flex flex-wrap items-center justify-between gap-2">
-                            <div className="flex flex-wrap items-center gap-1.5">
-                              <strong className="text-xs text-text">{roleLabel}</strong>
-                              {isAssistant ? <Badge tone="info">AI</Badge> : null}
-                              {isPending ? <Badge tone="neutral">{t('sending')}</Badge> : null}
-                            </div>
-                            <span className="text-xs text-muted">
-                              {formatDateTimeLocal(message.created_at, locale)}
-                            </span>
+                          <div
+                            className={`min-w-0 max-w-[88%] wrap-anywhere rounded-2xl px-4 py-2.5 ${
+                              isOperator
+                                ? 'rounded-br-md bg-primary/10 text-text'
+                                : 'rounded-bl-md border border-border bg-surface-2'
+                            }`}
+                          >
+                            {content.images?.length ? (
+                              <div className="mb-2 flex flex-wrap gap-2">
+                                {content.images.map((src, i) => (
+                                  <img key={i} src={src} alt={t('photo')} className="max-h-72 max-w-full rounded-md object-contain" />
+                                ))}
+                              </div>
+                            ) : null}
+                            {content.text !== '' ? (
+                              <SafeMarkdown markdown={content.text} headingBase={3} className="text-sm" />
+                            ) : (
+                              <p className={`m-0 text-sm ${content.invalid ? 'text-warning' : 'text-muted'}`}>
+                                {content.invalid ? t('errorTitle') : '—'}
+                              </p>
+                            )}
+                            {content.citations.length > 0 ? (
+                              <nav
+                                aria-label={t('citationsLabel')}
+                                className="mt-2 flex flex-wrap items-center gap-1.5 border-t border-border pt-2"
+                              >
+                                <span className="text-xs font-medium text-muted">{t('citationsLabel')}:</span>
+                                {content.citations.map((citation) => (
+                                  <Link
+                                    key={`${message.id}-${citation.href}`}
+                                    href={citation.href}
+                                    className="inline-flex max-w-full items-center break-all rounded-full border border-border bg-surface px-2 py-0.5 text-xs font-medium text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                                  >
+                                    {citation.label}
+                                  </Link>
+                                ))}
+                              </nav>
+                            ) : null}
                           </div>
-                          {isOperator && content.images?.length ? (
-                            <div className="mt-3 flex flex-wrap gap-2">
-                              {content.images.map((src, i) => (
-                                <img key={i} src={src} alt={t('photo')} className="max-h-72 max-w-full rounded-md object-contain" />
-                              ))}
-                            </div>
-                          ) : null}
-                          {content.text !== '' ? (
-                            <SafeMarkdown
-                              markdown={content.text}
-                              headingBase={3}
-                              className="mt-1.5 text-sm"
-                            />
-                          ) : content.invalid ? (
-                            <p className="m-0 mt-1.5 text-sm text-warning">{t('errorTitle')}</p>
-                          ) : (
-                            <p className="m-0 mt-1.5 text-sm text-muted">—</p>
-                          )}
-                          {content.citations.length > 0 ? (
-                            <nav
-                              aria-label={t('citationsLabel')}
-                              className="mt-2 flex flex-wrap items-center gap-1.5"
-                            >
-                              <span className="text-xs font-medium text-muted">
-                                {t('citationsLabel')}:
-                              </span>
-                              {content.citations.map((citation) => (
-                                <Link
-                                  key={`${message.id}-${citation.href}`}
-                                  href={citation.href}
-                                  className="inline-flex max-w-full items-center break-all rounded-full border border-border bg-surface-2 px-2 py-0.5 text-xs font-medium text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                                >
-                                  {citation.label}
-                                </Link>
-                              ))}
-                            </nav>
-                          ) : null}
+                          <time dateTime={message.created_at} className="px-1 text-[11px] text-muted">
+                            {isPending ? t('sending') : formatDateTimeLocal(message.created_at, locale)}
+                          </time>
                         </article>
                       );
                     })}
@@ -790,8 +786,11 @@ export default function GlobalAssistant() {
                 ) : null}
 
                 {sending ? (
-                  <p role="status" className="m-0 text-xs text-muted">
-                    {t('sending')}
+                  <p role="status" className="m-0 inline-flex items-center gap-1 rounded-2xl rounded-bl-md border border-border bg-surface-2 px-4 py-3">
+                    <span className="sr-only">{t('sending')}</span>
+                    {[0, 150, 300].map((delay) => (
+                      <span key={delay} aria-hidden="true" className="size-1.5 animate-bounce rounded-full bg-muted" style={{animationDelay: `${delay}ms`}} />
+                    ))}
                   </p>
                 ) : null}
 

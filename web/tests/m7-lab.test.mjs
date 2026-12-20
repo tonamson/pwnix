@@ -519,7 +519,7 @@ test('Lab message keys exist in EN and VI with matching placeholders', () => {
   }
   assert.match(en.Lab.securityWarning, /denied by default/i);
   assert.match(en.Lab.disabledByDefault, /disabled by default/i);
-  assert.match(en.Lab.settingsHint, /missing rows fail closed unavailable/i);
+  assert.match(en.Lab.settingsHint, /treated as unavailable/i);
   assert.match(en.Lab.stopConfirmDescription, /\{service\}/);
   assert.match(en.Lab.stopRequestedDescription, /\{jobId\}/);
 });

@@ -1,4 +1,4 @@
-// Shared TypeScript types matching the rt-research API responses. Fields that
+// Shared TypeScript types matching the pwnix API responses. Fields that
 // carry arbitrary JSON from the backend stay `unknown` so callers must narrow
 // them safely before rendering.
 

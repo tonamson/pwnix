@@ -92,7 +92,7 @@ test('apiPaths builds the effective L3 rate endpoint with encoded engagement_id'
 test('RateLimitsClient exposes the L3 Gateway Rate Caps form with seven fields and warning', () => {
   assert.ok(rateLimits.includes("t('l3Title')"), 'L3 card title uses translation key');
   assert.ok(rateLimits.includes("useTranslations('RateLimits')"), 'rate limits translations loaded');
-  assert.equal(en.RateLimits.l3Title, 'L3 Gateway Rate Caps');
+  assert.equal(en.RateLimits.l3Title, 'L3 gateway limits');
   assert.ok(rateLimits.includes("t('l3Warning')"), 'warning about clamping and approvals present');
   assert.ok(rateLimits.includes("t('l3LimitsHint')"), 'range help present');
   assert.ok(rateLimits.includes("t('saveL3Defaults')"), 'save L3 defaults action present');
@@ -157,7 +157,7 @@ test('L3 message keys exist in both EN and VI locales with non-empty values', ()
       assert.ok(vi[section][key].trim().length > 0, `vi.${section}.${key} non-empty`);
     }
   }
-  assert.match(en.RateLimits.l3Warning, /clamp/i);
+  assert.match(en.RateLimits.l3Warning, /lowers any engagement limit/i);
   assert.match(en.RateLimits.l3Warning, /approval/i);
   assert.match(en.Engagements.l3OverridesHint, /0/);
 });

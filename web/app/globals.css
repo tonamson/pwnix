@@ -152,13 +152,6 @@
     background: repeating-linear-gradient(90deg, var(--primary) 0 3px, transparent 3px 6px);
   }
 
-  .dashboard-metrics {
-    background: var(--border);
-    border: 1px solid var(--border);
-    border-radius: var(--radius);
-    overflow: hidden;
-  }
-
   .connection-panel {
     display: grid;
     grid-template-columns: minmax(0, 1fr) minmax(12rem, 38%);
@@ -216,11 +209,6 @@
 #main-content header > p {
   line-height: 1.6;
   text-wrap: pretty;
-}
-
-.dashboard-metrics > div {
-  border: none;
-  border-radius: 0;
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -1,5 +1,5 @@
 {
-  "name": "rt-research-web",
+  "name": "pwnix-web",
   "private": true,
   "scripts": {
     "dev": "next dev -p 3000",

@@ -802,7 +802,7 @@ test('M6 message keys exist in EN and VI with matching placeholders', () => {
   assert.match(en.Tools.oastAllowPrivateWarning, /metadata/i);
   assert.match(en.Tools.oastTokenHint, /write-only|never displayed/i);
   assert.match(en.RateLimits.l3EffectiveRule, /invalidates pending/i);
-  assert.match(en.Engagements.l3InvalidateApprovalsWarning, /invalidates pending/i);
+  assert.match(en.Engagements.l3InvalidateApprovalsWarning, /(invalidates|cancels) pending/i);
 });
 
 test('M6 browser smoke infrastructure is pinned and wired', () => {
