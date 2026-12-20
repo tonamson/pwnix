@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Status: IN PROGRESS — Tasks 1–2 merged.** Task 1 baseline/contract gate (`1a144d0`, reviewer APPROVED). Task 2 migration `00025_v4_mobile_desktop.sql`, domain/store and canonical platform errors merged at `aa3a5c5` plus review-fix commit `641bf7c` (reviewer APPROVED after fix loop: V4-only target evidence kinds, validated-artifact binding with FK, REAProvider pin validation fail-closed, creation/terminal state invariants; `go test ./internal/domain ./internal/store ./internal/platform ./internal/v4contract -count=1` PASS). Tasks 3–16 remaining (Task 3/4 in flight).
+**Status: IN PROGRESS — Tasks 1–2 merged.** Task 1 baseline/contract gate (`1a144d0`, reviewer APPROVED). Task 2 migration `00025_v4_mobile_desktop.sql`, domain/store and canonical platform errors merged at `aa3a5c5` plus review-fix commit `641bf7c` (reviewer APPROVED after fix loop: V4-only target evidence kinds, validated-artifact binding with FK, REAProvider pin validation fail-closed, creation/terminal state invariants; `go test ./internal/domain ./internal/store ./internal/platform ./internal/v4contract -count=1` PASS). Task 3 pinned REA adapter/lazy image merged at `94b8dcb` plus fix commits `cbd4366` + `e21f5c6` (reviewer APPROVED after two fix loops: real REA 7.1.0 complete-delivery CLI/MCP fail-closed/real evidence schema/redaction/CDP validation/provenance-label image verification + pinned procps + full analyze smoke/dind live skip honest; additive dind ImageMetadata deviation; `go test ./internal/reaadapter ./internal/sandbox ./internal/toolcatalog ./internal/dind -count=1` PASS). Task 4 app artifacts/targets/lazy profiles merged at `8e4b83d` plus fix commit `5e738a5` (reviewer APPROVED after fix loop: atomic validated ingest, detached cleanup, duplicate backing validation, streaming artifacts.PutReader + store.CreateValidatedAppArtifact deviations; `go test ./internal/platformapp ./internal/store ./internal/domain ./internal/artifacts -count=1` PASS). Tasks 5–16 remaining (Task 5 in flight).
 
 **Goal:** Deliver phase C: pinned REA static analysis with a dedicated `rea_analyst` role, lazy mobile/Android/desktop/MITM/UI tool tiers, a game/IAP lab fixture, server/API-first impact proof, authorized target evidence capture with scoped raw-evidence exemption, and V3 coverage/lab/trigger/Telegram integration.
 
@@ -183,7 +183,7 @@ type DoctorReport struct { Version, NodeVersion string; SupportedRuntime bool; P
 Errors: `rea_provider_unavailable`, `rea_version_unverified`, `rea_node_unsupported`, `rea_integrity_mismatch`, `rea_evidence_too_large`, `capability_probe_failed`.
 
 **Steps:**
-- [ ] 1. Write failing tests: `TestREAPins` (exact 7.1.0/24.22.1, integrity sha512 regex, `latest` rejected); `TestREAVersionMismatch` (fake doctor returns 7.0.0 => `rea_version_unverified`); `TestREANodeUnsupported` (`supported_runtime.satisfied=false` => `rea_node_unsupported`); `TestREANoHostMCPServer` (adapter argv contains no host MCP/URL/secret; MCP adapter uses in-container stdio only); `TestREAEvidenceBounded` (8 MiB/5k facts/depth 64 => truncation or `rea_evidence_too_large`); `TestREAImageLazy` (`EnsureImages` does not build `pwnix-tools-rea:local`); `TestREAMCPStdioIsolated` (MCP request/response stays in container; no host config/env).
+- [x] 1. Write failing tests: `TestREAPins` (exact 7.1.0/24.22.1, integrity sha512 regex, `latest` rejected); `TestREAVersionMismatch` (fake doctor returns 7.0.0 => `rea_version_unverified`); `TestREANodeUnsupported` (`supported_runtime.satisfied=false` => `rea_node_unsupported`); `TestREANoHostMCPServer` (adapter argv contains no host MCP/URL/secret; MCP adapter uses in-container stdio only); `TestREAEvidenceBounded` (8 MiB/5k facts/depth 64 => truncation or `rea_evidence_too_large`); `TestREAImageLazy` (`EnsureImages` does not build `pwnix-tools-rea:local`); `TestREAMCPStdioIsolated` (MCP request/response stays in container; no host config/env).
 
 ```go
 func TestREAVersionMismatch(t *testing.T) {
@@ -199,10 +199,10 @@ func TestREANoHostMCPServer(t *testing.T) {
     require.NotContains(t, strings.Join(argv, " "), "TELEGRAM")
 }
 ```
-- [ ] 2. Run: `docker compose run --rm gotool go test ./internal/reaadapter ./internal/sandbox -run 'TestREA' -count=1` — expected FAIL.
-- [ ] 3. Implement pins from `npm view rea-agents@7.1.0 dist.integrity engines version` and the verified image digest; `docker/rea-tools.Dockerfile` (Node 24.22.1 slim digest, `npm install -g rea-agents@7.1.0 --ignore-scripts --omit=optional`, `rea --version --json` check, no host mounts); CLI adapter with fixed argv, read-only artifact mount, no network; MCP stdio adapter launched only inside the same container; doctor/provider matrix; bounded/nonce-wrapped evidence import; `RegisterToolImage` lazy spec with checksum. Commercial providers never bundled.
-- [ ] 4. Verify: `docker compose --profile dind up -d dind && docker compose --profile dind run --rm gotool-dind sh -c 'PWNIX_V4_LIVE=1 go test ./internal/sandbox -run TestREAImageLive -count=1'` (live gated; record exact skip if unavailable); `docker compose run --rm gotool go test ./internal/reaadapter ./internal/sandbox -count=1`; full gates.
-- [ ] 5. Commit: `git add internal/reaadapter internal/sandbox docker/rea-tools.Dockerfile && git commit -m "feat(v4): add pinned REA adapter and lazy provider image"`
+- [x] 2. Run: `docker compose run --rm gotool go test ./internal/reaadapter ./internal/sandbox -run 'TestREA' -count=1` — expected FAIL.
+- [x] 3. Implement pins from `npm view rea-agents@7.1.0 dist.integrity engines version` and the verified image digest; `docker/rea-tools.Dockerfile` (Node 24.22.1 slim digest, `npm install -g rea-agents@7.1.0 --ignore-scripts --omit=optional`, `rea --version --json` check, no host mounts); CLI adapter with fixed argv, read-only artifact mount, no network; MCP stdio adapter launched only inside the same container; doctor/provider matrix; bounded/nonce-wrapped evidence import; `RegisterToolImage` lazy spec with checksum. Commercial providers never bundled.
+- [x] 4. Verify: `docker compose --profile dind up -d dind && docker compose --profile dind run --rm gotool-dind sh -c 'PWNIX_V4_LIVE=1 go test ./internal/sandbox -run TestREAImageLive -count=1'` (live gated; record exact skip if unavailable); `docker compose run --rm gotool go test ./internal/reaadapter ./internal/sandbox -count=1`; full gates.
+- [x] 5. Commit: `git add internal/reaadapter internal/sandbox docker/rea-tools.Dockerfile && git commit -m "feat(v4): add pinned REA adapter and lazy provider image"`
 
 ---
 
@@ -227,7 +227,7 @@ type LabProfile struct { Name, TargetKind, ImageRef, Network, Cleanup string; Re
 Profiles: `lab-android-emulator`, `lab-android-device`, `lab-ios-static`, `lab-electron`, `lab-windows-qemu`, `lab-linux-native`, `lab-game-iap`, `lab-xenforo`.
 
 **Steps:**
-- [ ] 1. Write failing tests: `TestAppArtifactIngestAPK` (magic/zip, sha256 recorded, bytes via artifacts store, status validated); `TestAppArtifactRejectsWrongType` (`app_artifact_invalid`); `TestAppArtifactTooLarge` (`app_artifact_too_large`); `TestPlatformTargetRequiresAuthorization` (`device_not_authorized`); `TestLabProfilesAreLazy` (registry entries declare images/capabilities but no pull at init); `TestUnsupportedTargetKind`.
+- [x] 1. Write failing tests: `TestAppArtifactIngestAPK` (magic/zip, sha256 recorded, bytes via artifacts store, status validated); `TestAppArtifactRejectsWrongType` (`app_artifact_invalid`); `TestAppArtifactTooLarge` (`app_artifact_too_large`); `TestPlatformTargetRequiresAuthorization` (`device_not_authorized`); `TestLabProfilesAreLazy` (registry entries declare images/capabilities but no pull at init); `TestUnsupportedTargetKind`.
 
 ```go
 func TestAppArtifactIngestAPK(t *testing.T) {
@@ -242,10 +242,10 @@ func TestAppArtifactTooLarge(t *testing.T) {
     require.Equal(t, "app_artifact_too_large", platform.Code(err))
 }
 ```
-- [ ] 2. Run: `docker compose run --rm gotool go test ./internal/platformapp -count=1` — expected FAIL.
-- [ ] 3. Implement streamed hash+size cap (2 GiB), type detection by magic/extension, safe filename, artifact metadata; target validation against engagement/authorization; static profile registry with exact images/capabilities/approval classes. No execution of uploaded artifacts.
-- [ ] 4. Verify: `docker compose run --rm gotool go test ./internal/platformapp ./internal/store -count=1`; full gates.
-- [ ] 5. Commit: `git add internal/platformapp && git commit -m "feat(v4): add app artifact targets and lazy lab profiles"`
+- [x] 2. Run: `docker compose run --rm gotool go test ./internal/platformapp -count=1` — expected FAIL.
+- [x] 3. Implement streamed hash+size cap (2 GiB), type detection by magic/extension, safe filename, artifact metadata; target validation against engagement/authorization; static profile registry with exact images/capabilities/approval classes. No execution of uploaded artifacts.
+- [x] 4. Verify: `docker compose run --rm gotool go test ./internal/platformapp ./internal/store -count=1`; full gates.
+- [x] 5. Commit: `git add internal/platformapp && git commit -m "feat(v4): add app artifact targets and lazy lab profiles"`
 
 ---
 
