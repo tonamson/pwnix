@@ -24,6 +24,20 @@ var (
 
 const approvalCols = `id, run_id, node_id, tool_invocation_id, description, risk, proposed_action_json, invocation_hash, status, reason, requested_at, expires_at, decided_at, engagement_id, approval_kind, session_id, session_action_id, plan_node_ids_json, blast_radius_json, cleanup_plan_json, consumed_at, consumed_ref`
 
+// legacyImpactConfirmationMarker keeps the V5 impact_confirmation approval
+// kind compatible with the legacy approvals.approval_kind CHECK constraint
+// without a schema migration: it is persisted as session_action with this
+// reserved session_action_id marker and mapped back to impact_confirmation on
+// every read. Real session_action rows never use this reserved marker.
+const legacyImpactConfirmationMarker = "__pwnix_v5_impact_confirmation__"
+
+func approvalStorageKind(a domain.Approval) (kind, sessionActionID string) {
+	if a.ApprovalKind == domain.ApprovalKindImpactConfirmation {
+		return string(domain.ApprovalKindSessionAction), legacyImpactConfirmationMarker
+	}
+	return string(a.ApprovalKind), a.SessionActionID
+}
+
 func aliasedApprovalCols(alias string) string {
 	parts := strings.Split(approvalCols, ", ")
 	for i := range parts {
@@ -39,11 +53,18 @@ func (s *Store) insertApproval(ctx context.Context, a domain.Approval) error {
 	if !a.ApprovalKind.Valid() {
 		return fmt.Errorf("%w: invalid approval kind %q", ErrApprovalInvalid, a.ApprovalKind)
 	}
+	if a.ApprovalKind == domain.ApprovalKindImpactConfirmation && strings.TrimSpace(a.SessionActionID) != "" {
+		return fmt.Errorf("%w: impact_confirmation approval must not set session_action_id", ErrApprovalInvalid)
+	}
+	if a.ApprovalKind == domain.ApprovalKindSessionAction && a.SessionActionID == legacyImpactConfirmationMarker {
+		return fmt.Errorf("%w: reserved session_action_id marker", ErrApprovalInvalid)
+	}
+	storedKind, storedSessionActionID := approvalStorageKind(a)
 	_, err := s.db.ExecContext(ctx, `INSERT INTO approvals (`+approvalCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		a.ID, a.RunID, a.NodeID, a.ToolInvocationID, a.Description, a.Risk, a.ProposedActionJSON,
 		a.InvocationHash, string(a.Status), a.Reason,
 		formatTime(a.RequestedAt), formatTime(a.ExpiresAt), formatTime(a.DecidedAt),
-		a.EngagementID, string(a.ApprovalKind), a.SessionID, a.SessionActionID,
+		a.EngagementID, storedKind, a.SessionID, storedSessionActionID,
 		a.PlanNodeIDsJSON, a.BlastRadiusJSON, a.CleanupPlanJSON,
 		formatTimeOrEmpty(a.ConsumedAt), a.ConsumedRef)
 	return mapConstraintErr(err)
@@ -104,7 +125,12 @@ func scanApproval(sc interface{ Scan(...any) error }) (domain.Approval, error) {
 		return a, err
 	}
 	a.Status = domain.ApprovalStatus(status)
-	a.ApprovalKind = domain.ApprovalKind(approvalKind)
+	if approvalKind == string(domain.ApprovalKindSessionAction) && a.SessionActionID == legacyImpactConfirmationMarker {
+		a.ApprovalKind = domain.ApprovalKindImpactConfirmation
+		a.SessionActionID = ""
+	} else {
+		a.ApprovalKind = domain.ApprovalKind(approvalKind)
+	}
 	a.RequestedAt = parseTime(requestedAt)
 	a.ExpiresAt = parseTime(expiresAt)
 	a.DecidedAt = parseTime(decidedAt)

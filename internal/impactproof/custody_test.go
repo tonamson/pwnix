@@ -1,0 +1,116 @@
+package impactproof_test
+
+import (
+	"encoding/hex"
+	"encoding/json"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+
+	"pwnix/internal/domain"
+	"pwnix/internal/evidence"
+	"pwnix/internal/impactproof"
+)
+
+func TestCustodyHashChainExemption(t *testing.T) {
+	env := newApprovalEnv(t)
+	lab := env.seedLabProof()
+	captureID := lab.finding.EvidenceID
+	require.NotEmpty(t, captureID)
+
+	// Capture created captured+sealed custody entries and a verifier exemption.
+	entries, err := env.svc.ReadCustody(env.ctx, captureID)
+	require.NoError(t, err)
+	require.Len(t, entries, 2)
+	require.Equal(t, domain.EvidenceCustodyCaptured, entries[0].Action)
+	require.Equal(t, domain.EvidenceCustodySealed, entries[1].Action)
+	require.Equal(t, domain.GenesisCustodyHash, entries[0].HashPrev)
+	require.Equal(t, entries[0].Hash, entries[1].HashPrev)
+	require.NoError(t, env.svc.VerifyCustody(env.ctx, captureID))
+	require.NoError(t, env.svc.VerifyCustodyExemptions(env.ctx, lab.proof.ID))
+
+	// Verifier exemption exists; report exemption is missing and fails closed.
+	require.NoError(t, env.svc.RequireEvidenceExemption(env.ctx, captureID, domain.EvidenceScopeVerifier))
+	err = env.svc.RequireEvidenceExemption(env.ctx, captureID, domain.EvidenceScopeReport)
+	require.ErrorIs(t, err, impactproof.ErrCustodyExemptionRequired)
+	require.ErrorIs(t, err, evidence.ErrEvidenceScopeRequired)
+	err = env.svc.RequireEvidenceExemption(env.ctx, captureID, domain.EvidenceScopePrompt)
+	require.ErrorIs(t, err, impactproof.ErrCustodyExemptionRequired)
+
+	// Grant report exemption -> passes; revoke -> fails closed immediately.
+	ex, err := env.ev.GrantExemption(env.ctx, captureID, domain.EvidenceScopeReport, "operator", "test report access", env.now.Add(time.Hour))
+	require.NoError(t, err)
+	require.NoError(t, env.svc.RequireEvidenceExemption(env.ctx, captureID, domain.EvidenceScopeReport))
+	require.NoError(t, env.ev.RevokeExemption(env.ctx, ex.ID, "operator", "test revoke"))
+	err = env.svc.RequireEvidenceExemption(env.ctx, captureID, domain.EvidenceScopeReport)
+	require.ErrorIs(t, err, impactproof.ErrCustodyExemptionRequired)
+
+	// A capture with no requested exemption fails closed for raw/verifier/report.
+	raw2 := sha256Bytes("pwnix-v5-t8-custody-no-exemption")
+	noExemptCapture, err := env.ev.Capture(env.ctx, evidence.CaptureRequest{
+		EngagementID: env.eng.ID, Class: domain.SecretClassTargetEvidence,
+		Kind: domain.EvidenceKindPrivateKey, Format: string(domain.KeyFormatEVMPrivateKey),
+		Chain: string(domain.ChainEVM), Address: env.from, Source: "test.config",
+		SourceRef: "test/no-exemption", Data: raw2, ProvenanceJSON: json.RawMessage(`{"test":"custody"}`),
+		CapturedBy: "operator", KeyFingerprint: strings.TrimPrefix(sha256Ref(raw2), "sha256:"),
+	})
+	require.NoError(t, err)
+	for _, scope := range []string{domain.EvidenceScopeVerifier, domain.EvidenceScopeReport, domain.EvidenceScopeUI} {
+		err = env.svc.RequireEvidenceExemption(env.ctx, noExemptCapture.ID, scope)
+		require.ErrorIs(t, err, impactproof.ErrCustodyExemptionRequired, scope)
+	}
+
+	// Append a signed custody lifecycle entry linked to proof/transfer; raw
+	// key values never enter metadata.
+	err = env.svc.AppendCustodyEntry(env.ctx, lab.proof.ID, captureID, domain.EvidenceCustodySigned,
+		"tr_custody_test", "approval-tool-1", map[string]any{
+			"plan_id":      lab.plan.ID,
+			"intent_hash":  lab.plan.IntentHash,
+			"plan_hash":    lab.plan.PlanHash,
+			"signing_mode": "test",
+		})
+	require.NoError(t, err)
+	entries, err = env.svc.ReadCustody(env.ctx, captureID)
+	require.NoError(t, err)
+	require.Len(t, entries, 3)
+	require.Equal(t, domain.EvidenceCustodySigned, entries[2].Action)
+	require.Equal(t, entries[1].Hash, entries[2].HashPrev)
+	require.Contains(t, entries[2].MetadataJSON, lab.proof.ID)
+	require.Contains(t, entries[2].MetadataJSON, "tr_custody_test")
+	require.NotContains(t, entries[2].MetadataJSON, string(env.rawKey))
+	require.NotContains(t, entries[2].MetadataJSON, hex.EncodeToString(env.rawKey))
+
+	// Disallowed metadata fields/actions fail closed.
+	err = env.svc.AppendCustodyEntry(env.ctx, lab.proof.ID, captureID, domain.EvidenceCustodyRetained,
+		"", "", map[string]any{"private_key": "sentinel"})
+	require.ErrorIs(t, err, impactproof.ErrCustodyInvalid)
+	err = env.svc.AppendCustodyEntry(env.ctx, lab.proof.ID, captureID, domain.EvidenceCustodyAction("not_a_custody_action"),
+		"", "", nil)
+	require.ErrorIs(t, err, impactproof.ErrCustodyInvalid)
+
+	// crypto_custody_updated audit event uses IDs/hashes only.
+	evs := requireEventKind(t, env.st, "crypto_custody_updated")
+	foundCustody := false
+	for _, ev := range evs {
+		if strings.Contains(ev.PayloadJSON, captureID) {
+			require.NotContains(t, ev.PayloadJSON, string(env.rawKey))
+			require.NotContains(t, ev.PayloadJSON, hex.EncodeToString(env.rawKey))
+			if strings.Contains(ev.PayloadJSON, `"signed"`) {
+				foundCustody = true
+				require.Contains(t, ev.PayloadJSON, "custody_hash")
+			}
+		}
+	}
+	require.True(t, foundCustody, "expected crypto_custody_updated event for signed custody entry")
+
+	// Tampering with any custody link breaks verification fail-closed.
+	_, err = env.st.DB().ExecContext(env.ctx, `UPDATE evidence_custody_entries SET hash=? WHERE id=?`,
+		strings.Repeat("f", 64), entries[1].ID)
+	require.NoError(t, err)
+	err = env.svc.VerifyCustody(env.ctx, captureID)
+	require.ErrorIs(t, err, impactproof.ErrCustodyInvalid)
+	_, err = env.svc.ReadCustody(env.ctx, captureID)
+	require.ErrorIs(t, err, impactproof.ErrCustodyInvalid)
+}

@@ -418,7 +418,7 @@ func parseCampaignRuleScope(scopeRaw, constraintsRaw json.RawMessage) (campaignR
 // can add classes but never remove the seven mandatory high-impact classes.
 func parseStepUpClasses(raw string) (map[string]bool, error) {
 	set := make(map[string]bool)
-	for _, class := range domain.DefaultStepUpClasses() {
+	for _, class := range DefaultStepUpClasses() {
 		set[class] = true
 	}
 	trimmed := strings.TrimSpace(raw)

@@ -25,6 +25,17 @@ const (
 	ClassPhase3        ToolClass = "phase3"
 	ClassWindowsNative ToolClass = "windows_native"
 	ClassIntrusive     ToolClass = "intrusive"
+	// V5 crypto impact proof classes (additive): crypto_discovery is read-only
+	// low/medium; crypto_transfer is critical and always requires step-up.
+	ClassCryptoDiscovery ToolClass = "crypto_discovery"
+	ClassCryptoTransfer  ToolClass = "crypto_transfer"
+)
+
+// V5 crypto approval classes. crypto_transfer is dangerous and a default
+// step-up class; crypto_discovery is read-only and never dangerous.
+const (
+	ApprovalClassCryptoDiscovery = "crypto_discovery"
+	ApprovalClassCryptoTransfer  = "crypto_transfer"
 )
 
 // PackCVEResearch is the pack name for the built-in CVE/web research tool
@@ -51,6 +62,8 @@ const (
 	PackDesktop     = "desktop"
 	PackV4Platform  = "v4-platform"
 	PackGameIAP     = "game_iap"
+	// PackCrypto is the V5 crypto impact proof pack.
+	PackCrypto = "crypto"
 )
 
 type approvalClassSet map[string]bool
@@ -85,6 +98,9 @@ var validApprovalClasses = approvalClassSet{
 	"iap_replay":       true,
 	"live_promotion":   true,
 	"evidence_purge":   true,
+	// V5 crypto approval classes (additive).
+	ApprovalClassCryptoDiscovery: true,
+	ApprovalClassCryptoTransfer:  true,
 }
 
 // dangerousApprovalClasses always require explicit per-invocation approval
@@ -110,6 +126,8 @@ var dangerousApprovalClasses = approvalClassSet{
 	"iap_replay":       true,
 	"live_promotion":   true,
 	"evidence_purge":   true,
+	// V5 crypto transfer always requires explicit step-up approval.
+	ApprovalClassCryptoTransfer: true,
 }
 
 // ValidApprovalClass reports whether name is one of the allowlisted manifest
@@ -234,6 +252,9 @@ func Evaluate(engagement domain.Engagement, p domain.EngagementPolicy, tool Tool
 		return Decision{Kind: DecisionDeny, Reason: "critical-risk tool requires a known approval class"}
 	}
 
+	if tool.Class == ClassCryptoTransfer || tool.ApprovalClass == ApprovalClassCryptoTransfer {
+		return Decision{Kind: DecisionRequireApproval, Reason: "crypto transfer requires explicit step-up approval"}
+	}
 	if risk == "critical" {
 		return Decision{Kind: DecisionRequireApproval, Reason: "critical-risk tools require approval"}
 	}
@@ -269,7 +290,7 @@ func evaluateRiskBased(p domain.EngagementPolicy, tool ToolMeta, risk string) De
 		return Decision{Kind: DecisionRequireApproval, Reason: fmt.Sprintf("%s-risk tools require approval under risk_based policy", risk)}
 	case "low":
 		switch tool.Class {
-		case ClassInternal, ClassKB:
+		case ClassInternal, ClassKB, ClassCryptoDiscovery:
 			return Decision{Kind: DecisionAllow, Reason: fmt.Sprintf("low-risk %s tool allowed under risk_based policy", tool.Class)}
 		case ClassPassive:
 			if len(p.PassiveSourcesEnabled) > 0 {
@@ -290,7 +311,8 @@ func evaluateRiskBased(p domain.EngagementPolicy, tool ToolMeta, risk string) De
 			return Decision{Kind: DecisionRequireApproval, Reason: "intel tools require approval under risk_based policy"}
 		case ClassAPT:
 			return Decision{Kind: DecisionRequireApproval, Reason: "apt tools require approval"}
-		case ClassCloud, ClassCloudOSINT, ClassPhase3, ClassWindowsNative, ClassIntrusive:
+		case ClassCloud, ClassCloudOSINT, ClassPhase3, ClassWindowsNative, ClassIntrusive,
+			ClassCryptoTransfer:
 			return Decision{Kind: DecisionRequireApproval, Reason: fmt.Sprintf("%s tools require approval under risk_based policy", tool.Class)}
 		default:
 			return Decision{Kind: DecisionDeny, Reason: fmt.Sprintf("tool class %q is not permitted under risk_based policy", tool.Class)}

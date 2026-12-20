@@ -34,13 +34,17 @@ const (
 	ApprovalKindPocReplay      ApprovalKind = "poc_replay"
 	ApprovalKindResearchAction ApprovalKind = "research_action"
 	ApprovalKindReportExport   ApprovalKind = "report_export"
+	// ApprovalKindImpactConfirmation was absent on main@622b614; V5 owns the
+	// shared impact_confirmation kind and M9 reuses this exact constant.
+	ApprovalKindImpactConfirmation ApprovalKind = "impact_confirmation"
 )
 
 func (k ApprovalKind) Valid() bool {
 	switch k {
 	case ApprovalKindToolInvocation, ApprovalKindSessionAction, ApprovalKindBatch,
 		ApprovalKindPhase, ApprovalKindCloudAction, ApprovalKindServiceAction,
-		ApprovalKindPocReplay, ApprovalKindResearchAction, ApprovalKindReportExport:
+		ApprovalKindPocReplay, ApprovalKindResearchAction, ApprovalKindReportExport,
+		ApprovalKindImpactConfirmation:
 		return true
 	}
 	return false
