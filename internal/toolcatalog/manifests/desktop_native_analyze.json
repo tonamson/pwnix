@@ -1,0 +1,53 @@
+{
+  "name": "desktop_native_analyze",
+  "description": "Analyze an authorized desktop native binary offline through the pinned REA 7.1.0 provider in pwnix-tools-rea:local (inspect-artifact). The Go NativeReport adapter dispatches across allowlisted REA/Ghidra/objdump/Rizin providers and returns capability_skip when unavailable.",
+  "pack": "desktop",
+  "class": "passive",
+  "image": "pwnix-tools-rea:local",
+  "binary": "/usr/local/bin/rea",
+  "argv_prefix": [
+    "/usr/local/bin/rea",
+    "inspect-artifact"
+  ],
+  "input_schema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "input_artifact_id": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 128,
+        "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$"
+      }
+    },
+    "required": [
+      "input_artifact_id"
+    ]
+  },
+  "risk": "medium",
+  "network_mode": "offline",
+  "output_parser": "desktop-native-json",
+  "allowed_roles": [
+    "recon",
+    "analyst"
+  ],
+  "timeout_max_s": 300,
+  "max_output_bytes": 1048576,
+  "requires_approval": true,
+  "version": "1",
+  "checksum": "sha256:8319a8e4d4ee15b4a4bc112be4a7fd6376487b0159c50d4514bf7f8ba0ffe48b",
+  "license": "MIT",
+  "license_note": "rea-agents 7.1.0 (MIT); optional Ghidra (Apache-2.0), GNU objdump/binutils (GPL-3.0, internal-only) and Rizin (LGPL-3.0, internal-only) providers are allowlisted; no commercial providers bundled; pinned image pwnix-tools-rea:local; internal-only",
+  "approval_class": "rea_static",
+  "action_classes": {
+    "_default": "rea_static"
+  },
+  "requires_capabilities": [
+    "rea_provider"
+  ],
+  "sandbox_limits": {
+    "memory_bytes": 536870912,
+    "nano_cpus": 0.5,
+    "pids_limit": 256
+  }
+}

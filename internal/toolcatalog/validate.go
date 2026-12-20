@@ -116,7 +116,7 @@ type inputSchemaInfo struct {
 func isNewPack(pack string) bool {
 	switch pack {
 	case policy.PackAPTInternal, policy.PackWebPhase2, policy.PackCuratedData,
-		policy.PackCloud, policy.PackPhase3, policy.PackMobile:
+		policy.PackCloud, policy.PackPhase3, policy.PackMobile, policy.PackDesktop:
 		return true
 	}
 	return false

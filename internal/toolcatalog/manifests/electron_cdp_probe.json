@@ -1,0 +1,64 @@
+{
+  "name": "electron_cdp_probe",
+  "description": "Probe a lab-launched Electron/CEF app over a loopback-only CDP HTTP endpoint using the pinned helper in pwnix-desktop-tools:local. Rejects non-loopback hosts, credentials, redirects and oversized responses; no browser or renderer is launched and no host execution occurs.",
+  "pack": "desktop",
+  "class": "active",
+  "image": "pwnix-desktop-tools:local",
+  "binary": "/usr/local/bin/pwnix-desktop-cdp",
+  "argv_prefix": [
+    "/usr/local/bin/pwnix-desktop-cdp"
+  ],
+  "input_schema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "endpoint": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 256,
+        "pattern": "^(https?)://(127\\.0\\.0\\.1|localhost|\\[::1\\]):[0-9]{1,5}$"
+      },
+      "target_id": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 128,
+        "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+      },
+      "max_bytes": {
+        "type": "integer",
+        "minimum": 1024,
+        "maximum": 8388608,
+        "default": 1048576
+      }
+    },
+    "required": [
+      "endpoint"
+    ]
+  },
+  "risk": "high",
+  "network_mode": "local",
+  "output_parser": "desktop-cdp-json",
+  "allowed_roles": [
+    "analyst",
+    "exploit"
+  ],
+  "timeout_max_s": 60,
+  "max_output_bytes": 1048576,
+  "requires_approval": true,
+  "version": "1",
+  "checksum": "sha256:4a6e9d628d67c57961a66fb239db54dca034ecb6086e350c6e8ba57ed4c725b9",
+  "license": "MIT,BSD-3-Clause",
+  "license_note": "Node.js 24.22.1 and @electron/asar 4.3.4 MIT; optional Chromium (BSD-3-Clause) reused from pinned Playwright image mcr.microsoft.com/playwright:v1.66.1-noble@sha256:6e51ecafc37cbc4a35e851b5610767561f89e7f0de7d2e91032b74a24f854199; loopback-only CDP listing, no browser launch; internal-only",
+  "approval_class": "desktop_dynamic",
+  "action_classes": {
+    "_default": "desktop_dynamic"
+  },
+  "requires_capabilities": [
+    "desktop_lab"
+  ],
+  "sandbox_limits": {
+    "memory_bytes": 536870912,
+    "nano_cpus": 0.5,
+    "pids_limit": 256
+  }
+}

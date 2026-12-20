@@ -1,0 +1,53 @@
+{
+  "name": "electron_asar_inspect",
+  "description": "Inspect an authorized Electron ASAR archive read-only through the pinned @electron/asar CLI in pwnix-desktop-tools:local. Lists archive files offline; the Go ASAR adapter parses headers safely without launching Node or Electron.",
+  "pack": "desktop",
+  "class": "passive",
+  "image": "pwnix-desktop-tools:local",
+  "binary": "/usr/local/bin/asar",
+  "argv_prefix": [
+    "/usr/local/bin/asar",
+    "list"
+  ],
+  "input_schema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "input_artifact_id": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 128,
+        "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$"
+      }
+    },
+    "required": [
+      "input_artifact_id"
+    ]
+  },
+  "risk": "medium",
+  "network_mode": "offline",
+  "output_parser": "desktop-asar-json",
+  "allowed_roles": [
+    "recon",
+    "analyst"
+  ],
+  "timeout_max_s": 120,
+  "max_output_bytes": 262144,
+  "requires_approval": true,
+  "version": "1",
+  "checksum": "sha256:4a6e9d628d67c57961a66fb239db54dca034ecb6086e350c6e8ba57ed4c725b9",
+  "license": "MIT",
+  "license_note": "@electron/asar 4.3.4 (electron/asar) MIT; Node.js 24.22.1; pinned image pwnix-desktop-tools:local; internal-only; no host execution or host mounts",
+  "approval_class": "rea_static",
+  "action_classes": {
+    "_default": "rea_static"
+  },
+  "requires_capabilities": [
+    "rea_provider"
+  ],
+  "sandbox_limits": {
+    "memory_bytes": 536870912,
+    "nano_cpus": 0.5,
+    "pids_limit": 256
+  }
+}
