@@ -74,14 +74,15 @@ var validApprovalClasses = approvalClassSet{
 	"pivot_tunnel":      true,
 	"research":          true,
 	"kb":                true,
-	"rea_static":        true,
-	"mobile_dynamic":    true,
-	"frida_instrument":  true,
-	"mitm_capture":      true,
-	"desktop_dynamic":   true,
-	"iap_replay":        true,
-	"live_promotion":    true,
-	"evidence_purge":    true,
+	// V4 platform approval classes (additive; see V4 addendum section 15).
+	"rea_static":       true,
+	"mobile_dynamic":   true,
+	"frida_instrument": true,
+	"mitm_capture":     true,
+	"desktop_dynamic":  true,
+	"iap_replay":       true,
+	"live_promotion":   true,
+	"evidence_purge":   true,
 }
 
 // dangerousApprovalClasses always require explicit per-invocation approval
@@ -99,12 +100,14 @@ var dangerousApprovalClasses = approvalClassSet{
 	"destructive":       true,
 	"l2_poisoning":      true,
 	"pivot_tunnel":      true,
-	"mobile_dynamic":    true,
-	"frida_instrument":  true,
-	"mitm_capture":      true,
-	"desktop_dynamic":   true,
-	"live_promotion":    true,
-	"evidence_purge":    true,
+	// V4 dynamic/live approval classes always require explicit approval.
+	"mobile_dynamic":   true,
+	"frida_instrument": true,
+	"mitm_capture":     true,
+	"desktop_dynamic":  true,
+	"iap_replay":       true,
+	"live_promotion":   true,
+	"evidence_purge":   true,
 }
 
 // ValidApprovalClass reports whether name is one of the allowlisted manifest

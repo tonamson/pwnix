@@ -1,0 +1,71 @@
+{
+  "name": "mitm_capture",
+  "description": "Start or stop the pinned lab MITM capture session inside the isolated lab network (pwnix-mitm:local). Requires the mitm_proxy capability, a mitm_capture approval and an in-scope target; out-of-scope hosts are denied before capture, operator secrets are redacted from report views and raw target proof is captured as encrypted target evidence.",
+  "pack": "v4-platform",
+  "class": "active",
+  "image": "pwnix-mitm:local",
+  "binary": "/usr/local/bin/mitmdump",
+  "argv_prefix": [
+    "/usr/local/bin/mitmdump"
+  ],
+  "input_schema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "action": {
+        "type": "string",
+        "enum": [
+          "start",
+          "stop"
+        ]
+      },
+      "engagement_id": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 128
+      },
+      "session_id": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 128
+      },
+      "target_url": {
+        "type": "string",
+        "format": "uri",
+        "pattern": "(?i)^https?://",
+        "maxLength": 2048
+      }
+    },
+    "required": [
+      "action",
+      "engagement_id"
+    ]
+  },
+  "risk": "high",
+  "network_mode": "lab_isolated",
+  "output_parser": "mitm-json",
+  "allowed_roles": [
+    "exploit",
+    "analyst"
+  ],
+  "requires_capabilities": [
+    "mitm_proxy"
+  ],
+  "requires_approval": true,
+  "approval_class": "mitm_capture",
+  "action_classes": {
+    "start": "mitm_capture",
+    "stop": "mitm_capture"
+  },
+  "timeout_max_s": 300,
+  "max_output_bytes": 262144,
+  "sandbox_limits": {
+    "memory_bytes": 536870912,
+    "nano_cpus": 0.5,
+    "pids_limit": 256
+  },
+  "license": "MIT",
+  "license_note": "mitmproxy 12.3.2 (MIT) on python:3.12-slim-bookworm (digest pinned in docker/mitm/Dockerfile); docker/mitm/addon.py is internal-only Pwnix code; no commercial tools and no host mounts.",
+  "version": "1",
+  "checksum": "sha256:ac4c07660cd86722cc24a5d622157cc20e4b050536b8391bb33ce3b7f5b15868"
+}
