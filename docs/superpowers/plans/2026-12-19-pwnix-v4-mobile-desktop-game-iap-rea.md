@@ -2,6 +2,8 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
+**Status: IN PROGRESS — Task 1 merged (`1a144d0`, independent reviewer APPROVED).** Task 1 baseline/contract gate (`internal/v4contract`, baseline report) is on `main`; baseline latest migration `00024_engagement_test_type.sql`, next free `00025`; V3 Tasks 9–13 absence documented as reconciliation gaps. Tasks 2–16 NOT STARTED.
+
 **Goal:** Deliver phase C: pinned REA static analysis with a dedicated `rea_analyst` role, lazy mobile/Android/desktop/MITM/UI tool tiers, a game/IAP lab fixture, server/API-first impact proof, authorized target evidence capture with scoped raw-evidence exemption, and V3 coverage/lab/trigger/Telegram integration.
 
 **Architecture:** Extend the post-V3 campaign stack. New `internal/platform` capability/error contract, `internal/reaadapter` (REA 7.1.0/Node 24.22.1 in an isolated image), `internal/platformapp` (artifacts/targets/profiles), `internal/evidence` (SecretClass, encrypted blobs, scoped exemption, custody), `internal/mobiletools`, `internal/desktoptools`, `internal/mitm`, `internal/iaplab`, plus `docker/` images and tool manifests. V3 `campaign_*`, coverage, `lab_replay`, triggers and skills remain the only campaign/replay/notifier/skill systems. Migration `000NN_v4_mobile_desktop.sql` is renumbered at execution.
@@ -81,7 +83,7 @@ type Pins struct { REAVersion, NodeVersion, ImageRef string }
 ```
 
 **Steps:**
-- [ ] 1. Write failing test `TestV4BaselineContract`: open a temp SQLite store via the existing test helper; assert `CheckV3` returns nil; assert `agents.ValidWorkerRole("rea_analyst")` is true; assert `ValidatePins(Pins{REAVersion:"7.1.0", NodeVersion:"24.22.1", ImageRef:"pwnix-tools-rea:local"})` nil and `Pins{REAVersion:"latest"}` returns `rea_version_unverified`; assert V3 tables exist.
+- [x] 1. Write failing test `TestV4BaselineContract`: open a temp SQLite store via the existing test helper; assert `CheckV3` returns nil; assert `agents.ValidWorkerRole("rea_analyst")` is true; assert `ValidatePins(Pins{REAVersion:"7.1.0", NodeVersion:"24.22.1", ImageRef:"pwnix-tools-rea:local"})` nil and `Pins{REAVersion:"latest"}` returns `rea_version_unverified`; assert V3 tables exist.
 
 ```go
 func TestV4BaselineContract(t *testing.T) {
@@ -92,10 +94,10 @@ func TestV4BaselineContract(t *testing.T) {
     require.Equal(t, "rea_version_unverified", platform.Code(v4contract.ValidatePins(v4contract.Pins{REAVersion: "latest"})))
 }
 ```
-- [ ] 2. Run: `docker compose run --rm gotool go test ./internal/v4contract -run TestV4BaselineContract -count=1` — expected FAIL (package/test missing).
-- [ ] 3. Implement `Baseline`, table queries through `sqlite_master`, role/skill checks via V3 accessors, pin validation, and the report with the reconciliation matrix (V3 symbols, M10/M11 consumption points, migration renumber, route/UI tab inventory). If V3 has not landed, fail with `v3_contract_missing: <symbol>` and stop; do not scaffold around it.
-- [ ] 4. Verify: `docker compose run --rm gotool go test ./internal/v4contract ./internal/agents ./internal/campaign ./internal/store -count=1`; `git diff --check`.
-- [ ] 5. Commit: `git add internal/v4contract docs/superpowers/reports/2026-12-19-pwnix-v4-baseline-contract.md && git commit -m "feat(v4): add baseline contract gate and reconciliation matrix"`
+- [x] 2. Run: `docker compose run --rm gotool go test ./internal/v4contract -run TestV4BaselineContract -count=1` — expected FAIL (package/test missing).
+- [x] 3. Implement `Baseline`, table queries through `sqlite_master`, role/skill checks via V3 accessors, pin validation, and the report with the reconciliation matrix (V3 symbols, M10/M11 consumption points, migration renumber, route/UI tab inventory). If V3 has not landed, fail with `v3_contract_missing: <symbol>` and stop; do not scaffold around it.
+- [x] 4. Verify: `docker compose run --rm gotool go test ./internal/v4contract ./internal/agents ./internal/campaign ./internal/store -count=1`; `git diff --check`.
+- [x] 5. Commit: `git add internal/v4contract docs/superpowers/reports/2026-12-19-pwnix-v4-baseline-contract.md && git commit -m "feat(v4): add baseline contract gate and reconciliation matrix"`
 
 ---
 
