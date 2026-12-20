@@ -92,7 +92,7 @@ fi
 case "${PWNIX_VALIDATION_OUT:-${RT_VALIDATION_OUT}}" in
   /*)
     case "${PWNIX_VALIDATION_OUT:-${RT_VALIDATION_OUT}}" in
-      "$ROOT"/*) PWNIX_VALIDATION_OUT="${RT_VALIDATION_OUT#"$ROOT"/}" ;;
+      "$ROOT"/*) PWNIX_VALIDATION_OUT="${PWNIX_VALIDATION_OUT:-${RT_VALIDATION_OUT}}"; PWNIX_VALIDATION_OUT="${PWNIX_VALIDATION_OUT#"$ROOT"/}" ;;
       *) fail "PWNIX_VALIDATION_OUT must be relative to the repo or under ${ROOT} so the gotool container can write it" ;;
     esac
     ;;

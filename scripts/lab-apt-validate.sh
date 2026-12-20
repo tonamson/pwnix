@@ -211,7 +211,7 @@ run_seed_idempotency_check() {
   cat >"$dir/bin/samba-tool" <<'FAKE'
 #!/usr/bin/env bash
 set -euo pipefail
-state="${RT_SAMBA_FAKE_STATE:?}"
+state="${PWNIX_SAMBA_FAKE_STATE:?}"
 cmd="${1:-}"
 shift || true
 case "$cmd" in
