@@ -67,5 +67,5 @@
   "license": "MIT",
   "license_note": "mitmproxy 12.3.2 (MIT) wheel SHA-256 pinned on python:3.12-slim-bookworm (digest pinned in docker/mitm/Dockerfile); docker/mitm/addon.py is internal-only Pwnix code; transitive pip/apt dependencies are resolved from the pinned base image at build time (not individually hash-pinned); no commercial tools and no host mounts.",
   "version": "1",
-  "checksum": "sha256:ab46c70afb036db72a8b0586db04d538a9758a1bc66431ca1e4fcd76872c01ea"
+  "checksum": "sha256:895d1c2da7de3948416618dce7700209b1281edffde7795e6a46ef267ceeced1"
 }

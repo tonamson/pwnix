@@ -40,6 +40,12 @@ func TestMITMToolsDockerfileSyncPinsAndLazyImage(t *testing.T) {
 	require.Contains(t, df, "chmod 0444 /opt/pwnix/mitm/addon.py")
 	require.Contains(t, df, "USER 65532:65532")
 	require.Contains(t, df, "not individually hash-pinned")
+	require.Contains(t, df, "/work/pwnix-mitm/conf")
+	require.Contains(t, df, "/work/pwnix-mitm/ca")
+	require.Contains(t, df, "chmod 0750 /work/pwnix-mitm/conf")
+	require.Contains(t, df, "chmod 0700 /work/pwnix-mitm/ca")
+	require.Contains(t, df, "confdir=/work/pwnix-mitm/conf")
+	require.Contains(t, df, "cadir=/work/pwnix-mitm/ca")
 
 	labels := MITMToolsProvenanceLabels()
 	require.Equal(t, "mitm", labels["org.pwnix.mitm.tool"])

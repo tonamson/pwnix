@@ -96,7 +96,7 @@ func approvedMITMApproval(id, engagementID string) *domain.Approval {
 		ApprovalKind:       domain.ApprovalKindToolInvocation,
 		Status:             domain.ApprovalApproved,
 		Risk:               "high",
-		ProposedActionJSON: `{"tool":"mitm_capture","approval_class":"mitm_capture"}`,
+		ProposedActionJSON: `{"tool":"mitm_capture","approval_class":"mitm_capture","target_host":"app.example"}`,
 		RequestedAt:        mitmFixedNow.Add(-time.Minute),
 		DecidedAt:          mitmFixedNow.Add(-30 * time.Second),
 		ExpiresAt:          mitmFixedNow.Add(time.Hour),
@@ -340,6 +340,10 @@ func TestMITMProxyLabOnlyAndPinnedImage(t *testing.T) {
 		{"default network", func(p *Proxy) { p.Network = "default" }},
 		{"non-lab network", func(p *Proxy) { p.Network = "corp-net" }},
 		{"host gateway listen", func(p *Proxy) { p.Listen = "host.docker.internal:8080" }},
+		{"missing scope rules", func(p *Proxy) { p.ScopeRules = nil }},
+		{"invalid scope rules", func(p *Proxy) {
+			p.ScopeRules = []domain.ScopeRule{{ID: "bad", Type: domain.ScopeRuleType("bogus"), Value: "x"}}
+		}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -375,7 +379,7 @@ func TestMITMApprovalRequired(t *testing.T) {
 		{"other engagement", &fakeApprovalSource{approvals: map[string]*domain.Approval{"apr-mitm": approvedMITMApproval("apr-mitm", "eng-2")}}, "apr-mitm"},
 		{"wrong approval class", &fakeApprovalSource{approvals: map[string]*domain.Approval{"apr-mitm": func() *domain.Approval {
 			a := baseApproved()
-			a.ProposedActionJSON = `{"approval_class":"exploit"}`
+			a.ProposedActionJSON = `{"approval_class":"exploit","target_host":"app.example"}`
 			return a
 		}()}}, "apr-mitm"},
 		{"missing approval class", &fakeApprovalSource{approvals: map[string]*domain.Approval{"apr-mitm": func() *domain.Approval { a := baseApproved(); a.ProposedActionJSON = `{}`; return a }()}}, "apr-mitm"},
@@ -404,6 +408,7 @@ type fakeConsumingApprovalSource struct {
 	*fakeApprovalSource
 	mu       sync.Mutex
 	consumed int
+	lastHash string
 	fail     error
 }
 
@@ -416,41 +421,197 @@ func (f *fakeConsumingApprovalSource) ConsumeApproval(ctx context.Context, id, a
 	if approvalHash == "" {
 		return nil, errors.New("missing hash")
 	}
-	f.consumed++
-	a, err := f.GetApproval(ctx, id)
-	if err != nil {
-		return nil, err
+	a, ok := f.approvals[id]
+	if !ok {
+		return nil, store.ErrNotFound
 	}
-	a.ConsumedAt = now
-	return a, nil
+	if !a.ConsumedAt.IsZero() {
+		return nil, errors.New("already consumed")
+	}
+	if a.InvocationHash != approvalHash {
+		return nil, errors.New("hash mismatch")
+	}
+	f.consumed++
+	f.lastHash = approvalHash
+	cp := *a
+	cp.ConsumedAt = now
+	cp.ConsumedRef = ref
+	f.approvals[id] = &cp
+	return &cp, nil
 }
 
 func TestMITMApprovalConsumeFailureAndPersistentConsume(t *testing.T) {
 	ctx := context.Background()
+	session := Session{ID: "mitm-consume-1", EngagementID: "eng-1", TargetURL: "https://app.example/a", ApprovalID: "apr-mitm"}
+	expectedHash, err := MITMInvocationHash(session)
+	require.NoError(t, err)
 
 	failingApprovals := fakeApprovals()
-	failingApprovals.approvals["apr-mitm"].InvocationHash = "hash-1"
+	failingApprovals.approvals["apr-mitm"].InvocationHash = expectedHash
 	failing := &fakeConsumingApprovalSource{
 		fakeApprovalSource: failingApprovals,
 		fail:               errors.New("consume failed"),
 	}
 	p, rt, _ := newRunnableProxy(t)
 	p.Approvals = failing
-	_, err := p.Start(ctx, Session{EngagementID: "eng-1", TargetURL: "https://app.example/a", ApprovalID: "apr-mitm"})
+	_, err = p.Start(ctx, session)
 	require.Error(t, err)
 	require.Equal(t, platform.CodeApprovalRequired, platform.Code(err))
 	require.Empty(t, rt.startSpecs())
 
 	approvals := fakeApprovals()
-	approvals.approvals["apr-mitm"].InvocationHash = "hash-1"
+	approvals.approvals["apr-mitm"].InvocationHash = expectedHash
 	consuming := &fakeConsumingApprovalSource{fakeApprovalSource: approvals}
 	p2, rt2, _ := newRunnableProxy(t)
 	p2.Approvals = consuming
-	sess, err := p2.Start(ctx, Session{EngagementID: "eng-1", TargetURL: "https://app.example/a", ApprovalID: "apr-mitm"})
+	sess, err := p2.Start(ctx, session)
 	require.NoError(t, err)
 	require.Equal(t, 1, consuming.consumed)
+	require.Equal(t, expectedHash, consuming.lastHash)
 	require.Len(t, rt2.startSpecs(), 1)
 	require.NoError(t, p2.Stop(ctx, sess.ID))
+}
+
+func TestMITMApprovalTargetSessionAndHashBinding(t *testing.T) {
+	ctx := context.Background()
+
+	// Approval bound to a different target host is denied.
+	p, rt, _ := newRunnableProxy(t)
+	otherHost := approvedMITMApproval("apr-other", "eng-1")
+	otherHost.ProposedActionJSON = `{"approval_class":"mitm_capture","target_host":"other.example"}`
+	p.Approvals = &fakeApprovalSource{approvals: map[string]*domain.Approval{"apr-other": otherHost}}
+	_, err := p.Start(ctx, Session{ID: "s-target", EngagementID: "eng-1", TargetURL: "https://app.example/a", ApprovalID: "apr-other"})
+	require.Equal(t, platform.CodeApprovalRequired, platform.Code(err))
+	require.Empty(t, rt.startSpecs())
+
+	// URL target binding enforces exact normalized target path.
+	exactURL := approvedMITMApproval("apr-url", "eng-1")
+	exactURL.ProposedActionJSON = `{"approval_class":"mitm_capture","target_url":"https://app.example/a"}`
+	pURL, rtURL, _ := newRunnableProxy(t)
+	pURL.Approvals = &fakeApprovalSource{approvals: map[string]*domain.Approval{"apr-url": exactURL}}
+	_, err = pURL.Start(ctx, Session{ID: "s-url-1", EngagementID: "eng-1", TargetURL: "https://app.example/b", ApprovalID: "apr-url"})
+	require.Equal(t, platform.CodeApprovalRequired, platform.Code(err))
+	require.Empty(t, rtURL.startSpecs())
+	// Matching target URL is allowed.
+	sess, err := pURL.Start(ctx, Session{ID: "s-url-1", EngagementID: "eng-1", TargetURL: "https://app.example/a", ApprovalID: "apr-url"})
+	require.NoError(t, err)
+	require.Equal(t, "s-url-1", sess.ID)
+	require.NoError(t, pURL.Stop(ctx, sess.ID))
+
+	// Proposal session_id binding prevents using an approval for another session.
+	boundSession := approvedMITMApproval("apr-session", "eng-1")
+	boundSession.ProposedActionJSON = `{"approval_class":"mitm_capture","target_host":"app.example","session_id":"mitm-s1"}`
+	pSession, rtSession, _ := newRunnableProxy(t)
+	pSession.Approvals = &fakeApprovalSource{approvals: map[string]*domain.Approval{"apr-session": boundSession}}
+	_, err = pSession.Start(ctx, Session{ID: "mitm-s2", EngagementID: "eng-1", TargetURL: "https://app.example/a", ApprovalID: "apr-session"})
+	require.Equal(t, platform.CodeApprovalRequired, platform.Code(err))
+	require.Empty(t, rtSession.startSpecs())
+	sess2, err := pSession.Start(ctx, Session{ID: "mitm-s1", EngagementID: "eng-1", TargetURL: "https://app.example/a", ApprovalID: "apr-session"})
+	require.NoError(t, err)
+	require.NoError(t, pSession.Stop(ctx, sess2.ID))
+
+	// Approval invocation hash must match the computed session binding; a
+	// consumer-backed approval without a hash fails closed.
+	session := Session{ID: "mitm-hash-1", EngagementID: "eng-1", TargetURL: "https://app.example/a",
+		TargetID: "target-1", AppArtifactID: "artifact-1", ApprovalID: "apr-hash"}
+	expectedHash, err := MITMInvocationHash(session)
+	require.NoError(t, err)
+	hashApproval := approvedMITMApproval("apr-hash", "eng-1")
+	hashApproval.InvocationHash = expectedHash
+	hashApproval.ProposedActionJSON = `{"approval_class":"mitm_capture","target_url":"https://app.example/a","session_id":"mitm-hash-1","target_id":"target-1","app_artifact_id":"artifact-1","invocation_hash":"` + expectedHash + `"}`
+	approvals := &fakeApprovalSource{approvals: map[string]*domain.Approval{"apr-hash": hashApproval}}
+	pHash, rtHash, _ := newRunnableProxy(t)
+	pHash.Approvals = approvals
+	sess3, err := pHash.Start(ctx, session)
+	require.NoError(t, err)
+	require.Len(t, rtHash.startSpecs(), 1)
+	require.NoError(t, pHash.Stop(ctx, sess3.ID))
+
+	// A different session/target computes a different hash and is denied.
+	otherSession := session
+	otherSession.ID = "mitm-hash-2"
+	pDiff, rtDiff, _ := newRunnableProxy(t)
+	pDiff.Approvals = &fakeApprovalSource{approvals: map[string]*domain.Approval{"apr-hash": hashApproval}}
+	_, err = pDiff.Start(ctx, otherSession)
+	require.Equal(t, platform.CodeApprovalRequired, platform.Code(err))
+	require.Empty(t, rtDiff.startSpecs())
+
+	// Proposal invocation_hash mismatch is denied.
+	badProposalHash := approvedMITMApproval("apr-badhash", "eng-1")
+	badProposalHash.InvocationHash = expectedHash
+	badProposalHash.ProposedActionJSON = `{"approval_class":"mitm_capture","target_url":"https://app.example/a","session_id":"mitm-hash-1","invocation_hash":"deadbeef"}`
+	pBad, rtBad, _ := newRunnableProxy(t)
+	pBad.Approvals = &fakeApprovalSource{approvals: map[string]*domain.Approval{"apr-badhash": badProposalHash}}
+	_, err = pBad.Start(ctx, Session{ID: "mitm-hash-1", EngagementID: "eng-1", TargetURL: "https://app.example/a", ApprovalID: "apr-badhash"})
+	require.Equal(t, platform.CodeApprovalRequired, platform.Code(err))
+	require.Empty(t, rtBad.startSpecs())
+
+	// Consumer-backed approval without a stored hash fails closed.
+	noHashApproval := approvedMITMApproval("apr-nohash", "eng-1")
+	consumingNoHash := &fakeConsumingApprovalSource{fakeApprovalSource: &fakeApprovalSource{approvals: map[string]*domain.Approval{"apr-nohash": noHashApproval}}}
+	pNoHash, rtNoHash, _ := newRunnableProxy(t)
+	pNoHash.Approvals = consumingNoHash
+	_, err = pNoHash.Start(ctx, Session{ID: "s-nohash", EngagementID: "eng-1", TargetURL: "https://app.example/a", ApprovalID: "apr-nohash"})
+	require.Equal(t, platform.CodeApprovalRequired, platform.Code(err))
+	require.Empty(t, rtNoHash.startSpecs())
+	require.Zero(t, consumingNoHash.consumed)
+
+	// Nested toolexec-style args target/session fields are parsed and bound.
+	nestedApproval := approvedMITMApproval("apr-nested", "eng-1")
+	nestedApproval.ProposedActionJSON = `{"tool":"mitm_capture","approval_class":"mitm_capture","args":{"action":"start","engagement_id":"eng-1","target_url":"https://app.example/a","session_id":"mitm-nested"}}`
+	pNested, _, _ := newRunnableProxy(t)
+	pNested.Approvals = &fakeApprovalSource{approvals: map[string]*domain.Approval{"apr-nested": nestedApproval}}
+	_, err = pNested.Start(ctx, Session{ID: "mitm-other", EngagementID: "eng-1", TargetURL: "https://app.example/a", ApprovalID: "apr-nested"})
+	require.Equal(t, platform.CodeApprovalRequired, platform.Code(err))
+	nestedSess, err := pNested.Start(ctx, Session{ID: "mitm-nested", EngagementID: "eng-1", TargetURL: "https://app.example/a", ApprovalID: "apr-nested"})
+	require.NoError(t, err)
+	require.NoError(t, pNested.Stop(ctx, nestedSess.ID))
+
+	// Persistent consume rejects reuse across a new Proxy instance/restart.
+	sharedApprovals := &fakeConsumingApprovalSource{fakeApprovalSource: &fakeApprovalSource{approvals: map[string]*domain.Approval{"apr-hash": hashApproval}}}
+	pFirst, _, _ := newRunnableProxy(t)
+	pFirst.Approvals = sharedApprovals
+	firstSess, err := pFirst.Start(ctx, session)
+	require.NoError(t, err)
+	require.NoError(t, pFirst.Stop(ctx, firstSess.ID))
+	pRestart, rtRestart, _ := newRunnableProxy(t)
+	pRestart.Approvals = sharedApprovals
+	_, err = pRestart.Start(ctx, session)
+	require.Equal(t, platform.CodeApprovalRequired, platform.Code(err))
+	require.Empty(t, rtRestart.startSpecs())
+}
+
+type failingDestroyCAStore struct {
+	*MemoryCAStore
+	fail bool
+}
+
+func (s *failingDestroyCAStore) Destroy(ctx context.Context, engagementID string) error {
+	if s.fail {
+		return errors.New("CA destroy failed")
+	}
+	return s.MemoryCAStore.Destroy(ctx, engagementID)
+}
+
+func TestMITMStopCADestroyFailureRetainsSessionForRetry(t *testing.T) {
+	ctx := context.Background()
+	p, rt, _ := newRunnableProxy(t)
+	certs := &failingDestroyCAStore{MemoryCAStore: NewMemoryCAStore()}
+	p.CAs = certs
+	sess, err := p.Start(ctx, Session{ID: "mitm-ca-fail", EngagementID: "eng-1", TargetURL: "https://app.example/a", ApprovalID: "apr-mitm"})
+	require.NoError(t, err)
+	certs.fail = true
+	err = p.Stop(ctx, sess.ID)
+	require.Error(t, err)
+	require.Equal(t, platform.CodeMITMProxyUnavailable, platform.Code(err))
+	require.True(t, p.HasSession(sess.ID), "session must remain for retry")
+	require.True(t, certs.Active("eng-1"), "CA must remain active after failed destroy")
+	require.Equal(t, []string{sess.ID}, rt.stopCalls())
+	certs.fail = false
+	require.NoError(t, p.Stop(ctx, sess.ID))
+	require.False(t, p.HasSession(sess.ID))
+	require.False(t, certs.Active("eng-1"))
+	require.Equal(t, []string{sess.ID, sess.ID}, rt.stopCalls())
 }
 
 func TestMITMStartStopCleanupAndIdempotent(t *testing.T) {
@@ -652,6 +813,12 @@ func TestMITMDockerAndAddonStatic(t *testing.T) {
 	require.Contains(t, df, "body_size_limit=32768")
 	require.Contains(t, df, "stream_large_bodies=32768")
 	require.Contains(t, df, "not individually hash-pinned")
+	require.Contains(t, df, "confdir=/work/pwnix-mitm/conf")
+	require.Contains(t, df, "cadir=/work/pwnix-mitm/ca")
+	require.Contains(t, df, "chmod 0750 /work/pwnix-mitm/conf")
+	require.Contains(t, df, "chmod 0700 /work/pwnix-mitm/ca")
+	require.NotContains(t, df, "/tmp/pwnix-mitm-conf")
+	require.NotContains(t, df, "/tmp/pwnix-mitm-ca")
 	require.Contains(t, df, `org.pwnix.mitm.dockerfile_sha256="sha256:`)
 	require.Contains(t, df, `org.pwnix.mitm.wheel_sha256="96b1f0e549b3a27b16256c47a2c6ffb9f016912f15ebbe1170c373a0fa967291"`)
 	lowerDF := strings.ToLower(df)
@@ -674,6 +841,11 @@ func TestMITMDockerAndAddonStatic(t *testing.T) {
 	require.Contains(t, addon, "_bound_ws_payload")
 	require.Contains(t, addon, "os.replace")
 	require.Contains(t, addon, "content-length")
+	require.Contains(t, addon, "def running")
+	require.Contains(t, addon, "READY_FILE")
+	require.Contains(t, addon, "_write_ready_file")
+	require.Contains(t, addon, "_fail_closed")
+	require.Contains(t, addon, "os._exit(2)")
 	require.NotContains(t, lowerDF, "latest")
 
 	for _, needle := range []string{
@@ -701,6 +873,7 @@ func TestMITMCapabilitySkipFromStore(t *testing.T) {
 	rt := &fakeMITMRuntime{}
 	p := &Proxy{
 		ImageRef: "pwnix-mitm:local", Network: "lab-v4-mitm", Scope: mustMatcher(t, rules),
+		ScopeRules:   rules,
 		Capabilities: st, Approvals: fakeApprovals(), Runtime: rt, CAs: NewMemoryCAStore(),
 		Now: func() time.Time { return mitmFixedNow },
 	}

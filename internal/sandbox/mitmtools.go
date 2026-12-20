@@ -16,7 +16,7 @@ const (
 	MITMToolsBaseImageRef = "python@sha256:632b142d1919e68b62ff253ce73cec78dc0ea7ae7809f096f50e36311ac3d0b2"
 	MITMProxyVersion      = "12.3.2"
 	MITMWheelSHA256       = "96b1f0e549b3a27b16256c47a2c6ffb9f016912f15ebbe1170c373a0fa967291"
-	MITMAddonSHA256       = "sha256:82b93d7b8493b5464238a626e30f94ffca32e648a2348465e18867b8a5cd0493"
+	MITMAddonSHA256       = "sha256:da33e17d6d088ec3b44215f284859e4ccb66e4a0632737ce8f77f94a8d007e1d"
 	MITMBaseImageDigest   = "sha256:632b142d1919e68b62ff253ce73cec78dc0ea7ae7809f096f50e36311ac3d0b2"
 )
 
@@ -41,7 +41,7 @@ const mitmDockerfile = `# Pinned lab MITM capture image (pwnix-mitm:local) built
 #     PyPI wheel mitmproxy-12.3.2-py3-none-any.whl sha256:
 #     96b1f0e549b3a27b16256c47a2c6ffb9f016912f15ebbe1170c373a0fa967291
 #   - addon.py sha256:
-#     sha256:82b93d7b8493b5464238a626e30f94ffca32e648a2348465e18867b8a5cd0493
+#     sha256:da33e17d6d088ec3b44215f284859e4ccb66e4a0632737ce8f77f94a8d007e1d
 #   - Limitation (documented truthfully): the mitmproxy wheel and addon are
 #     SHA-256 pinned and the base image is digest pinned, but transitive Python
 #     dependencies resolved by pip and the ca-certificates/passwd apt packages
@@ -58,8 +58,8 @@ LABEL org.opencontainers.image.title="pwnix-mitm" \
       org.pwnix.mitm.version="12.3.2" \
       org.pwnix.mitm.wheel_sha256="96b1f0e549b3a27b16256c47a2c6ffb9f016912f15ebbe1170c373a0fa967291" \
       org.pwnix.mitm.base_digest="sha256:632b142d1919e68b62ff253ce73cec78dc0ea7ae7809f096f50e36311ac3d0b2" \
-      org.pwnix.mitm.addon_sha256="sha256:82b93d7b8493b5464238a626e30f94ffca32e648a2348465e18867b8a5cd0493" \
-      org.pwnix.mitm.dockerfile_sha256="sha256:670db2adf058a388f085dda929ef8ce34d3c96974e4a18256676e88ee475cf50"
+      org.pwnix.mitm.addon_sha256="sha256:da33e17d6d088ec3b44215f284859e4ccb66e4a0632737ce8f77f94a8d007e1d" \
+      org.pwnix.mitm.dockerfile_sha256="sha256:3ddf2fa67f41c62ae3a1c561e5105a908e277609f4082d57fba5f9b1e9855214"
 
 ARG MITMPROXY_VERSION=12.3.2
 ARG MITMPROXY_WHEEL_SHA256=96b1f0e549b3a27b16256c47a2c6ffb9f016912f15ebbe1170c373a0fa967291
@@ -95,10 +95,12 @@ RUN set -eu; \
 RUN set -eu; \
     groupadd --gid 65532 rt; \
     useradd --uid 65532 --gid 65532 --no-create-home --home-dir /tmp --shell /usr/sbin/nologin rt; \
-    mkdir -p /opt/pwnix/mitm /etc/pwnix-mitm /work/out/mitm /tmp/pwnix-mitm-conf /tmp/pwnix-mitm-ca; \
-    chown -R 65532:65532 /work/out /tmp/pwnix-mitm-conf /tmp/pwnix-mitm-ca; \
+    mkdir -p /opt/pwnix/mitm /etc/pwnix-mitm /work/out/mitm /work/pwnix-mitm/conf /work/pwnix-mitm/ca; \
+    chown -R 65532:65532 /work/out /work/pwnix-mitm; \
     chmod 0555 /opt/pwnix/mitm /etc/pwnix-mitm; \
-    chmod 0755 /work /work/out /work/out/mitm /tmp/pwnix-mitm-conf /tmp/pwnix-mitm-ca; \
+    chmod 0755 /work /work/out /work/out/mitm /work/pwnix-mitm; \
+    chmod 0750 /work/pwnix-mitm/conf; \
+    chmod 0700 /work/pwnix-mitm/ca; \
     chmod 1777 /tmp; \
     rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/* /root/.cache
 
@@ -113,7 +115,7 @@ USER 65532:65532
 # stream_large_bodies bound buffered request/response bodies before the addon
 # reads them.
 ENTRYPOINT ["mitmdump"]
-CMD ["--quiet", "--listen-host", "0.0.0.0", "--listen-port", "8080", "--set", "confdir=/tmp/pwnix-mitm-conf", "--set", "cadir=/tmp/pwnix-mitm-ca", "--set", "body_size_limit=32768", "--set", "stream_large_bodies=32768", "--scripts", "/opt/pwnix/mitm/addon.py"]
+CMD ["--quiet", "--listen-host", "0.0.0.0", "--listen-port", "8080", "--set", "confdir=/work/pwnix-mitm/conf", "--set", "cadir=/work/pwnix-mitm/ca", "--set", "body_size_limit=32768", "--set", "stream_large_bodies=32768", "--scripts", "/opt/pwnix/mitm/addon.py"]
 `
 
 // mitmAddonPy is the embedded scoped capture addon baked read-only into the
@@ -141,6 +143,7 @@ import hashlib
 import ipaddress
 import json
 import os
+import sys
 import time
 from urllib.parse import unquote, urlsplit
 
@@ -152,6 +155,7 @@ DEFAULT_MAX_BYTES = 8 * 1024 * 1024
 DEFAULT_MAX_BODY_BYTES = 32 * 1024
 DEFAULT_MAX_WS_FRAMES = 256
 DEFAULT_MAX_WS_FRAME_BYTES = 16 * 1024
+READY_FILE = "ready.json"
 MAX_HEADERS = 64
 MAX_HEADER_VALUE = 4096
 MAX_RECORDS = 1024
@@ -498,6 +502,7 @@ class PwnixMITMAddon:
         self.flow_index = {}
         self.scope = None
         self.ca_ref = ""
+        self.ca_fingerprint = ""
         self.engagement_id = ""
         self.capture_dir = DEFAULT_CAPTURE_DIR
         self.max_bytes = DEFAULT_MAX_BYTES
@@ -517,6 +522,53 @@ class PwnixMITMAddon:
             # per-engagement config/CA is missing, malformed or mismatched.
             self.enabled = False
         return self.enabled
+
+    @staticmethod
+    def _fail_closed():
+        try:
+            sys.stderr.write("pwnix-mitm: addon configuration/CA/scope readiness failed; exiting\n")
+            sys.stderr.flush()
+        except Exception:
+            pass
+        os._exit(2)
+
+    def _write_ready_file(self):
+        payload = {
+            "ready": True,
+            "engagement_id": self.engagement_id,
+            "ca_ref": self.ca_ref,
+            "ca_fingerprint_sha256": self.ca_fingerprint,
+            "max_bytes": self.max_bytes,
+            "max_body_bytes": self.max_body_bytes,
+            "max_ws_frames": self.max_ws_frames,
+            "max_ws_frame_bytes": self.max_ws_frame_bytes,
+            "pid": os.getpid(),
+        }
+        path = _safe_capture_path(self.capture_dir, READY_FILE)
+        tmp_path = path + ".tmp"
+        fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                json.dump(payload, fh, separators=(",", ":"), ensure_ascii=True)
+                fh.flush()
+                os.fsync(fh.fileno())
+            os.replace(tmp_path, path)
+        except Exception:
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+            raise
+
+    def running(self):
+        # Config/CA/scope failures terminate the proxy process instead of
+        # silently disabling capture while the runtime reports running.
+        if not self._ensure_loaded():
+            self._fail_closed()
+        try:
+            self._write_ready_file()
+        except Exception:
+            self._fail_closed()
 
     def _limitation(self, message):
         if message not in self.limitations and len(self.limitations) < 256:
@@ -542,6 +594,7 @@ class PwnixMITMAddon:
         if actual_fp != expected_fp:
             raise RuntimeError("per-engagement CA fingerprint mismatch")
         self.ca_ref = ca_ref
+        self.ca_fingerprint = expected_fp
         self.capture_dir = _safe_capture_dir(str(config.get("capture_dir") or DEFAULT_CAPTURE_DIR))
         self.max_bytes = self._positive_int(config.get("max_bytes"), DEFAULT_MAX_BYTES)
         body_bytes = self._positive_int(config.get("max_body_bytes"), DEFAULT_MAX_BODY_BYTES)

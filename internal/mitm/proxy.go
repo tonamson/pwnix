@@ -27,6 +27,7 @@ import (
 
 	"pwnix/internal/domain"
 	"pwnix/internal/platform"
+	"pwnix/internal/policy"
 	"pwnix/internal/scope"
 )
 
@@ -44,6 +45,8 @@ const (
 	ConfigPath = "/etc/pwnix-mitm/config.json"
 
 	MITMApprovalClass = "mitm_capture"
+
+	mitmCleanupTimeout = 10 * time.Second
 
 	SessionStatusStarting = "starting"
 	SessionStatusRunning  = "running"
@@ -242,24 +245,258 @@ type ApprovalConsumer interface {
 	ConsumeApproval(ctx context.Context, id, approvalHash, actorKind, ref string, now time.Time) (*domain.Approval, error)
 }
 
-func approvalClassFromProposed(raw string) (string, error) {
+type approvalProposal struct {
+	class          string
+	targetURL      string
+	targetHost     string
+	targetPort     int
+	sessionID      string
+	targetID       string
+	appArtifactID  string
+	invocationHash string
+}
+
+func mapStringField(value map[string]any, keys ...string) string {
+	for _, key := range keys {
+		if raw, ok := value[key]; ok {
+			if s, ok := raw.(string); ok && strings.TrimSpace(s) != "" {
+				return strings.TrimSpace(s)
+			}
+		}
+	}
+	return ""
+}
+
+func mapIntField(value map[string]any, keys ...string) int {
+	for _, key := range keys {
+		raw, ok := value[key]
+		if !ok {
+			continue
+		}
+		switch typed := raw.(type) {
+		case float64:
+			if typed == float64(int(typed)) && typed >= 1 && typed <= 65535 {
+				return int(typed)
+			}
+		case int:
+			if typed >= 1 && typed <= 65535 {
+				return typed
+			}
+		case string:
+			var n int
+			if _, err := fmt.Sscanf(strings.TrimSpace(typed), "%d", &n); err == nil && n >= 1 && n <= 65535 {
+				return n
+			}
+		}
+	}
+	return 0
+}
+
+func parseApprovalProposal(raw string) (approvalProposal, error) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
-		return "", fmt.Errorf("missing proposed action")
+		return approvalProposal{}, fmt.Errorf("missing proposed action")
 	}
 	var value map[string]any
 	if err := json.Unmarshal([]byte(trimmed), &value); err != nil {
-		return "", err
+		return approvalProposal{}, err
 	}
-	if class, ok := value["approval_class"].(string); ok && strings.TrimSpace(class) != "" {
-		return class, nil
+	prop := approvalProposal{
+		class:          mapStringField(value, "approval_class"),
+		targetURL:      mapStringField(value, "target_url"),
+		targetHost:     mapStringField(value, "target_host", "host"),
+		targetPort:     mapIntField(value, "target_port", "port"),
+		sessionID:      mapStringField(value, "session_id", "session_action_id"),
+		targetID:       mapStringField(value, "target_id"),
+		appArtifactID:  mapStringField(value, "app_artifact_id"),
+		invocationHash: mapStringField(value, "invocation_hash"),
 	}
-	if policy, ok := value["effective_policy"].(map[string]any); ok {
-		if class, ok := policy["approval_class"].(string); ok && strings.TrimSpace(class) != "" {
-			return class, nil
+	if prop.targetURL == "" || prop.sessionID == "" || prop.targetPort == 0 {
+		if rawArgs, exists := value["args"]; exists {
+			if args, ok := rawArgs.(map[string]any); ok {
+				if prop.targetURL == "" {
+					prop.targetURL = mapStringField(args, "target_url")
+				}
+				if prop.targetHost == "" {
+					prop.targetHost = mapStringField(args, "target_host", "host")
+				}
+				if prop.targetPort == 0 {
+					prop.targetPort = mapIntField(args, "target_port", "port")
+				}
+				if prop.sessionID == "" {
+					prop.sessionID = mapStringField(args, "session_id", "session_action_id")
+				}
+				if prop.targetID == "" {
+					prop.targetID = mapStringField(args, "target_id")
+				}
+				if prop.appArtifactID == "" {
+					prop.appArtifactID = mapStringField(args, "app_artifact_id")
+				}
+				if prop.invocationHash == "" {
+					prop.invocationHash = mapStringField(args, "invocation_hash")
+				}
+			}
 		}
 	}
-	return "", fmt.Errorf("missing approval class")
+	if prop.class == "" {
+		if effective, ok := value["effective_policy"].(map[string]any); ok {
+			prop.class = mapStringField(effective, "approval_class")
+		}
+	}
+	if prop.class == "" {
+		return approvalProposal{}, fmt.Errorf("missing approval class")
+	}
+	if prop.targetURL == "" && prop.targetHost == "" {
+		return approvalProposal{}, fmt.Errorf("approval is not bound to a target")
+	}
+	return prop, nil
+}
+
+func approvalClassFromProposed(raw string) (string, error) {
+	prop, err := parseApprovalProposal(raw)
+	if err != nil {
+		return "", err
+	}
+	return prop.class, nil
+}
+
+type canonicalTarget struct {
+	scheme string
+	host   string
+	port   int
+	path   string
+}
+
+func canonicalizeApprovalTarget(raw string) (canonicalTarget, error) {
+	if raw == "" || strings.TrimSpace(raw) != raw || strings.ContainsAny(raw, "\x00\r\n") {
+		return canonicalTarget{}, fmt.Errorf("invalid target")
+	}
+	parsed, err := scope.ParseTarget(normalizeScopeURL(raw))
+	if err != nil {
+		return canonicalTarget{}, fmt.Errorf("invalid target")
+	}
+	path := parsed.Path
+	if path == "" {
+		path = "/"
+	}
+	return canonicalTarget{scheme: parsed.Scheme, host: parsed.Host, port: parsed.Port, path: path}, nil
+}
+
+func normalizeApprovalHost(raw string) (string, int, error) {
+	value := strings.TrimSpace(raw)
+	if value == "" || strings.ContainsAny(value, "/\\?#@ \t\r\n\x00") {
+		return "", 0, fmt.Errorf("invalid approval target host")
+	}
+	port := 0
+	if strings.HasPrefix(value, "[") {
+		// IPv6 literal, optionally bracketed with :port.
+		if strings.Contains(value, "]:") {
+			host, portText, err := net.SplitHostPort(value)
+			if err != nil {
+				return "", 0, fmt.Errorf("invalid approval target host")
+			}
+			if n, err := net.LookupPort("tcp", portText); err != nil || n < 1 || n > 65535 {
+				return "", 0, fmt.Errorf("invalid approval target port")
+			} else {
+				port = n
+			}
+			value = host
+		} else {
+			value = strings.TrimSuffix(strings.TrimPrefix(value, "["), "]")
+		}
+	} else if strings.Count(value, ":") == 1 {
+		host, portText, err := net.SplitHostPort(value)
+		if err == nil {
+			n, err := net.LookupPort("tcp", portText)
+			if err != nil || n < 1 || n > 65535 {
+				return "", 0, fmt.Errorf("invalid approval target port")
+			}
+			value = host
+			port = n
+		}
+	}
+	value = strings.ToLower(strings.TrimRight(value, "."))
+	if ip := net.ParseIP(value); ip != nil {
+		value = ip.String()
+	}
+	if value == "" {
+		return "", 0, fmt.Errorf("invalid approval target host")
+	}
+	return value, port, nil
+}
+
+// MITMInvocationHash computes the canonical approval invocation hash binding
+// one MITM session to its engagement, canonical target URL, target/artifact
+// IDs and session ID. Approvals must store this hash (or it is verified
+// against Approved.ProposedActionJSON["invocation_hash"]).
+func MITMInvocationHash(s Session) (string, error) {
+	if strings.TrimSpace(s.EngagementID) == "" || s.EngagementID != strings.TrimSpace(s.EngagementID) {
+		return "", platform.Errorf(platform.CodeApprovalRequired, "mitm_capture approval requires an engagement binding")
+	}
+	if strings.TrimSpace(s.ID) == "" || s.ID != strings.TrimSpace(s.ID) {
+		return "", platform.Errorf(platform.CodeApprovalRequired, "mitm_capture approval requires a session binding")
+	}
+	target, err := canonicalizeApprovalTarget(s.TargetURL)
+	if err != nil {
+		return "", platform.Errorf(platform.CodeApprovalRequired, "mitm_capture approval target is invalid")
+	}
+	payload := map[string]any{
+		"approval_class":  MITMApprovalClass,
+		"engagement_id":   s.EngagementID,
+		"target_url":      fmt.Sprintf("%s://%s:%d%s", target.scheme, target.host, target.port, target.path),
+		"target_id":       s.TargetID,
+		"app_artifact_id": s.AppArtifactID,
+		"session_id":      s.ID,
+	}
+	hash, err := policy.CanonicalApprovalHash(MITMApprovalClass, payload)
+	if err != nil {
+		return "", platform.Errorf(platform.CodeApprovalRequired, "mitm_capture approval hash could not be computed")
+	}
+	return hash, nil
+}
+
+// ComputeMITMApprovalHash is an alias for MITMInvocationHash.
+func ComputeMITMApprovalHash(s Session) (string, error) { return MITMInvocationHash(s) }
+
+func proposalMatchesSession(prop approvalProposal, s Session) error {
+	sessionTarget, err := canonicalizeApprovalTarget(s.TargetURL)
+	if err != nil {
+		return platform.Errorf(platform.CodeApprovalRequired, "mitm_capture session target is invalid")
+	}
+	if prop.targetURL != "" {
+		approvalTarget, err := canonicalizeApprovalTarget(prop.targetURL)
+		if err != nil {
+			return platform.Errorf(platform.CodeApprovalRequired, "approval target is invalid")
+		}
+		if approvalTarget != sessionTarget {
+			return platform.Errorf(platform.CodeApprovalRequired, "approval target does not match the session target")
+		}
+	}
+	if prop.targetHost != "" {
+		host, port, err := normalizeApprovalHost(prop.targetHost)
+		if err != nil {
+			return platform.Errorf(platform.CodeApprovalRequired, "approval target host is invalid")
+		}
+		if prop.targetPort > 0 {
+			port = prop.targetPort
+		}
+		if host != sessionTarget.host {
+			return platform.Errorf(platform.CodeApprovalRequired, "approval target host does not match the session target")
+		}
+		if port > 0 && port != sessionTarget.port {
+			return platform.Errorf(platform.CodeApprovalRequired, "approval target port does not match the session target")
+		}
+	}
+	if prop.sessionID != "" && prop.sessionID != s.ID {
+		return platform.Errorf(platform.CodeApprovalRequired, "approval session binding does not match the session")
+	}
+	if prop.targetID != "" && prop.targetID != s.TargetID {
+		return platform.Errorf(platform.CodeApprovalRequired, "approval target id does not match the session")
+	}
+	if prop.appArtifactID != "" && prop.appArtifactID != s.AppArtifactID {
+		return platform.Errorf(platform.CodeApprovalRequired, "approval artifact binding does not match the session")
+	}
+	return nil
 }
 
 func isNilValue(v any) bool {
@@ -275,45 +512,79 @@ func isNilValue(v any) bool {
 	}
 }
 
-func loadValidApproval(ctx context.Context, source ApprovalLookup, approvalID, engagementID string, now time.Time) (*domain.Approval, error) {
+func loadValidApproval(ctx context.Context, source ApprovalLookup, approvalID, engagementID string, now time.Time) (*domain.Approval, approvalProposal, error) {
+	var zero approvalProposal
 	if approvalID == "" || strings.TrimSpace(approvalID) != approvalID {
-		return nil, platform.Errorf(platform.CodeApprovalRequired, "mitm_capture requires an approved approval id")
+		return nil, zero, platform.Errorf(platform.CodeApprovalRequired, "mitm_capture requires an approved approval id")
 	}
 	if engagementID == "" || strings.TrimSpace(engagementID) != engagementID {
-		return nil, platform.Errorf(platform.CodeApprovalRequired, "mitm_capture requires an engagement binding")
+		return nil, zero, platform.Errorf(platform.CodeApprovalRequired, "mitm_capture requires an engagement binding")
 	}
 	if isNilValue(source) {
-		return nil, platform.Errorf(platform.CodeApprovalRequired, "approval lookup is not configured for mitm_capture")
+		return nil, zero, platform.Errorf(platform.CodeApprovalRequired, "approval lookup is not configured for mitm_capture")
 	}
 	approval, err := source.GetApproval(ctx, approvalID)
 	if err != nil || approval == nil {
-		return nil, platform.Errorf(platform.CodeApprovalRequired, "mitm_capture approval is missing or unavailable")
+		return nil, zero, platform.Errorf(platform.CodeApprovalRequired, "mitm_capture approval is missing or unavailable")
 	}
 	if approval.EngagementID != engagementID {
-		return nil, platform.Errorf(platform.CodeApprovalRequired, "approval does not belong to the engagement")
+		return nil, zero, platform.Errorf(platform.CodeApprovalRequired, "approval does not belong to the engagement")
 	}
 	if approval.Status != domain.ApprovalApproved {
-		return nil, platform.Errorf(platform.CodeApprovalRequired, "mitm_capture approval is not approved")
+		return nil, zero, platform.Errorf(platform.CodeApprovalRequired, "mitm_capture approval is not approved")
 	}
 	if !approval.ConsumedAt.IsZero() {
-		return nil, platform.Errorf(platform.CodeApprovalRequired, "mitm_capture approval was already consumed")
+		return nil, zero, platform.Errorf(platform.CodeApprovalRequired, "mitm_capture approval was already consumed")
 	}
 	if approval.ExpiresAt.IsZero() || !now.Before(approval.ExpiresAt) {
-		return nil, platform.Errorf(platform.CodeApprovalRequired, "mitm_capture approval is expired")
+		return nil, zero, platform.Errorf(platform.CodeApprovalRequired, "mitm_capture approval is expired")
 	}
-	class, err := approvalClassFromProposed(approval.ProposedActionJSON)
-	if err != nil || class != MITMApprovalClass {
-		return nil, platform.Errorf(platform.CodeApprovalRequired, "approval class is not mitm_capture")
+	prop, err := parseApprovalProposal(approval.ProposedActionJSON)
+	if err != nil || prop.class != MITMApprovalClass {
+		return nil, zero, platform.Errorf(platform.CodeApprovalRequired, "approval class or target binding is invalid")
 	}
-	return approval, nil
+	return approval, prop, nil
+}
+
+func validateApprovalForSession(ctx context.Context, source ApprovalLookup, approvalID string, s Session, now time.Time) (*domain.Approval, string, error) {
+	approval, prop, err := loadValidApproval(ctx, source, approvalID, s.EngagementID, now)
+	if err != nil {
+		return nil, "", err
+	}
+	if err := proposalMatchesSession(prop, s); err != nil {
+		return nil, "", err
+	}
+	expectedHash, err := MITMInvocationHash(s)
+	if err != nil {
+		return nil, "", err
+	}
+	if prop.invocationHash != "" && prop.invocationHash != expectedHash {
+		return nil, "", platform.Errorf(platform.CodeApprovalRequired, "approval proposed invocation hash does not match the session")
+	}
+	if approval.InvocationHash != "" && approval.InvocationHash != expectedHash {
+		return nil, "", platform.Errorf(platform.CodeApprovalRequired, "approval invocation hash does not match the session")
+	}
+	if _, consumerBacked := source.(ApprovalConsumer); consumerBacked {
+		if approval.InvocationHash == "" {
+			return nil, "", platform.Errorf(platform.CodeApprovalRequired, "consumer-backed approval is missing its invocation hash")
+		}
+	}
+	return approval, expectedHash, nil
 }
 
 // RequireApproval validates that approvalID refers to an approved, unexpired,
-// unconsumed U1 approval for engagementID whose approval class is
-// mitm_capture. Any missing/foreign/expired/wrong-class approval fails closed
-// with approval_required.
+// unconsumed U1 approval for engagementID whose approval class is mitm_capture
+// and whose proposed action carries a target binding. Session-bound target/
+// session/hash validation is performed by Start/RequireApprovalForSession.
 func RequireApproval(ctx context.Context, source ApprovalLookup, approvalID, engagementID string, now time.Time) error {
-	_, err := loadValidApproval(ctx, source, approvalID, engagementID, now)
+	_, _, err := loadValidApproval(ctx, source, approvalID, engagementID, now)
+	return err
+}
+
+// RequireApprovalForSession validates a mitm_capture approval against a
+// concrete session target, session ID and canonical invocation hash.
+func RequireApprovalForSession(ctx context.Context, source ApprovalLookup, approvalID string, s Session, now time.Time) error {
+	_, _, err := validateApprovalForSession(ctx, source, approvalID, s, now)
 	return err
 }
 
@@ -536,7 +807,20 @@ func (p *Proxy) validateConfig() (string, error) {
 	if err != nil {
 		return "", platform.Wrap(platform.CodeMITMProxyUnavailable, err, "MITM proxy listen address is invalid")
 	}
+	if err := p.validateScopeRules(); err != nil {
+		return "", err
+	}
 	return listen, nil
+}
+
+func (p *Proxy) validateScopeRules() error {
+	if p == nil || len(p.ScopeRules) == 0 {
+		return platform.Errorf(platform.CodeMITMProxyUnavailable, "MITM proxy scope rules are not configured for the addon")
+	}
+	if _, err := scope.Compile(p.ScopeRules); err != nil {
+		return platform.Errorf(platform.CodeMITMProxyUnavailable, "MITM proxy scope rules are invalid")
+	}
+	return nil
 }
 
 func (p *Proxy) requireCapability(ctx context.Context) error {
@@ -586,11 +870,6 @@ func (p *Proxy) Start(ctx context.Context, s Session) (Session, error) {
 	if err := p.requireCapability(ctx); err != nil {
 		return Session{}, err
 	}
-	now := p.now()
-	approval, err := loadValidApproval(ctx, p.Approvals, s.ApprovalID, s.EngagementID, now)
-	if err != nil {
-		return Session{}, err
-	}
 	if isNilValue(p.Runtime) {
 		return Session{}, platform.Errorf(platform.CodeMITMProxyUnavailable, "lab MITM proxy runtime is not configured")
 	}
@@ -602,6 +881,11 @@ func (p *Proxy) Start(ctx context.Context, s Session) (Session, error) {
 	}
 	if s.Profile == "" {
 		s.Profile = "lab-mitm"
+	}
+	now := p.now()
+	approval, expectedApprovalHash, err := validateApprovalForSession(ctx, p.Approvals, s.ApprovalID, s, now)
+	if err != nil {
+		return Session{}, err
 	}
 
 	p.mu.Lock()
@@ -619,10 +903,14 @@ func (p *Proxy) Start(ctx context.Context, s Session) (Session, error) {
 		return Session{}, platform.Errorf(platform.CodeApprovalRequired,
 			"mitm_capture approval was already used for another session")
 	}
+	if _, consumerBacked := p.Approvals.(ApprovalConsumer); consumerBacked && approval.InvocationHash == "" {
+		return Session{}, platform.Errorf(platform.CodeApprovalRequired,
+			"consumer-backed approval is missing its invocation hash")
+	}
 	p.usedApprovals[s.ApprovalID] = struct{}{}
 	approvalConsumed := false
-	if consumer, ok := p.Approvals.(ApprovalConsumer); ok && approval.InvocationHash != "" {
-		if _, err := consumer.ConsumeApproval(ctx, approval.ID, approval.InvocationHash, "mitm_capture", s.ID, now); err != nil {
+	if consumer, ok := p.Approvals.(ApprovalConsumer); ok {
+		if _, err := consumer.ConsumeApproval(ctx, approval.ID, expectedApprovalHash, "mitm_capture", s.ID, now); err != nil {
 			delete(p.usedApprovals, s.ApprovalID)
 			return Session{}, platform.Errorf(platform.CodeApprovalRequired, "mitm_capture approval could not be consumed")
 		}
@@ -691,8 +979,10 @@ func (p *Proxy) Stop(ctx context.Context, id string) error {
 	}
 	session.Status = SessionStatusStopping
 	p.sessions[id] = session
+	cleanupCtx, cancelCleanup := context.WithTimeout(context.WithoutCancel(ctx), mitmCleanupTimeout)
+	defer cancelCleanup()
 	if p.Runtime != nil {
-		if err := p.Runtime.Stop(ctx, id); err != nil {
+		if err := p.Runtime.Stop(cleanupCtx, id); err != nil {
 			// Keep the session and per-engagement CA intact so the caller can
 			// retry Stop; cleanup failures are never silently swallowed.
 			session.Status = SessionStatusRunning
@@ -700,13 +990,27 @@ func (p *Proxy) Stop(ctx context.Context, id string) error {
 			return platform.Errorf(platform.CodeMITMProxyUnavailable, "lab MITM proxy runtime failed to stop")
 		}
 	}
-	delete(p.sessions, id)
-	if !p.hasEngagementSessionLocked(session.EngagementID) && p.CAs != nil {
-		if err := p.CAs.Destroy(ctx, session.EngagementID); err != nil {
+	if !p.hasOtherEngagementSessionLocked(id, session.EngagementID) && p.CAs != nil {
+		if err := p.CAs.Destroy(cleanupCtx, session.EngagementID); err != nil {
+			// Restore the session so Stop can be retried and the active CA is
+			// never orphaned after a failed destroy.
+			session.Status = SessionStatusRunning
+			p.sessions[id] = session
 			return platform.Errorf(platform.CodeMITMProxyUnavailable, "per-engagement CA cleanup failed")
 		}
 	}
+	delete(p.sessions, id)
 	return nil
+}
+
+func (p *Proxy) hasOtherEngagementSessionLocked(excludeID, engagementID string) bool {
+	for id, session := range p.sessions {
+		if id == excludeID || session.EngagementID != engagementID {
+			continue
+		}
+		return true
+	}
+	return false
 }
 
 func (p *Proxy) hasEngagementSessionLocked(engagementID string) bool {

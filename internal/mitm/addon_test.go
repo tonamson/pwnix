@@ -282,6 +282,7 @@ spec.loader.exec_module(mod)
 mod.WORK_OUT = data["work_out"]
 addon = mod.PwnixMITMAddon(data["config_path"])
 loaded = addon._ensure_loaded()
+addon.running()
 result = {
     "loaded": loaded,
     "max_bytes": addon.max_bytes,
@@ -289,6 +290,7 @@ result = {
     "max_ws_frames": addon.max_ws_frames,
     "max_ws_frame_bytes": addon.max_ws_frame_bytes,
     "ca_ref": addon.ca_ref,
+    "ca_fingerprint": addon.ca_fingerprint,
 }
 class NoRead:
     headers = {"content-length": "999999"}
@@ -338,6 +340,7 @@ print(json.dumps(result))
 		MaxWSFrames      int    `json:"max_ws_frames"`
 		MaxWSFrameBytes  int    `json:"max_ws_frame_bytes"`
 		CARef            string `json:"ca_ref"`
+		CAFingerprint    string `json:"ca_fingerprint"`
 		LargeBody        []any  `json:"large_body"`
 		WSBinary         []any  `json:"ws_binary"`
 		WSBinaryValidB64 bool   `json:"ws_binary_valid_b64"`
@@ -352,10 +355,26 @@ print(json.dumps(result))
 	require.LessOrEqual(t, got.MaxWSFrames, 1024)
 	require.LessOrEqual(t, got.MaxWSFrameBytes, 2048)
 	require.Equal(t, ca.Ref, got.CARef)
+	require.Equal(t, ca.FingerprintSHA256, got.CAFingerprint)
 	require.Equal(t, []any{"", true}, got.LargeBody)
 	require.Equal(t, true, got.WSBinary[1])
 	require.True(t, got.WSBinaryValidB64)
 	require.True(t, got.EscapeRejected)
+	readyPath := filepath.Join(got.CaptureDir, "ready.json")
+	readyData, err := os.ReadFile(readyPath)
+	require.NoError(t, err)
+	var ready struct {
+		Ready         bool   `json:"ready"`
+		EngagementID  string `json:"engagement_id"`
+		CARef         string `json:"ca_ref"`
+		CAFingerprint string `json:"ca_fingerprint_sha256"`
+	}
+	require.NoError(t, json.Unmarshal(readyData, &ready))
+	require.True(t, ready.Ready)
+	require.Equal(t, "eng-addon", ready.EngagementID)
+	require.Equal(t, ca.Ref, ready.CARef)
+	require.Equal(t, ca.FingerprintSHA256, ready.CAFingerprint)
+
 	harPath := filepath.Join(got.CaptureDir, "capture.har")
 	harData, err := os.ReadFile(harPath)
 	require.NoError(t, err)
@@ -367,6 +386,42 @@ print(json.dumps(result))
 	require.Equal(t, ca.Ref, parsed.CARef)
 	require.Len(t, parsed.HTTP, 1)
 	require.Contains(t, strings.Join(parsed.Limitations, " "), "static_test_limit")
+}
+
+func TestAddonRunningFailsClosedOnInvalidConfig(t *testing.T) {
+	python, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("python3 unavailable in test environment; addon fail-closed checks require python3")
+	}
+	addonPath, err := filepath.Abs(filepath.Join("..", "..", "docker", "mitm", "addon.py"))
+	require.NoError(t, err)
+	temp := t.TempDir()
+	configPath := filepath.Join(temp, "bad-config.json")
+	secret := "secret-engagement-sentinel"
+	require.NoError(t, os.WriteFile(configPath, []byte(`{"engagement_id":"`+secret+`","ca_ref":""}`), 0o600))
+	script := `
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("pwnix_mitm_addon", sys.argv[1])
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+addon = mod.PwnixMITMAddon(sys.argv[2])
+addon.running()
+print("unexpected")
+`
+	cmd := exec.Command(python, "-c", script, addonPath, configPath)
+	cmd.Env = append(os.Environ(), "PYTHONDONTWRITEBYTECODE=1")
+	output, err := cmd.CombinedOutput()
+	require.Error(t, err, "invalid addon config must terminate the process")
+	require.Contains(t, string(output), "readiness failed")
+	require.NotContains(t, string(output), secret)
+	require.NotContains(t, string(output), "unexpected")
+}
+
+func TestGotoolImageProvidesPython3ForAddonTests(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("..", "..", "docker", "gotool.Dockerfile"))
+	require.NoError(t, err)
+	require.Contains(t, string(data), "python3")
+	require.Contains(t, string(data), "apk add --no-cache")
 }
 
 func mustJSON(t *testing.T, v any) []byte {

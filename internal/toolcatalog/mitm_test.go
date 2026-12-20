@@ -52,6 +52,8 @@ func TestMITMCaptureManifestSchemaArgBuilderAndNewPackEnforcement(t *testing.T) 
 	require.Contains(t, argv, "--quiet")
 	require.Contains(t, argv, "body_size_limit=32768")
 	require.Contains(t, argv, "stream_large_bodies=32768")
+	require.Contains(t, argv, "confdir=/work/pwnix-mitm/conf")
+	require.Contains(t, argv, "cadir=/work/pwnix-mitm/ca")
 	require.Contains(t, argv, "/opt/pwnix/mitm/addon.py")
 	require.NotContains(t, strings.Join(argv, " "), "latest")
 

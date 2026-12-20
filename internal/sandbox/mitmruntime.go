@@ -1,6 +1,8 @@
 package sandbox
 
 import (
+	"archive/tar"
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"crypto/tls"
@@ -11,24 +13,30 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"path"
 	"strings"
 	"sync"
 	"time"
 
 	"pwnix/internal/dind"
 	"pwnix/internal/mitm"
+	"pwnix/internal/scope"
 )
 
 const (
 	mitmContainerCADir      = "/work/pwnix-mitm/ca"
 	mitmContainerConfDir    = "/work/pwnix-mitm/conf"
+	mitmContainerWorkRoot   = "/work/pwnix-mitm"
 	mitmContainerConfigDir  = "/etc/pwnix-mitm"
 	mitmContainerConfigFile = mitmContainerConfigDir + "/config.json"
 	mitmContainerCACertFile = mitmContainerConfigDir + "/ca-cert.pem"
 	mitmContainerCaptureDir = "/work/out/mitm"
+	mitmReadinessPath       = mitmContainerCaptureDir + "/ready.json"
 	mitmMaxBodyBytes        = 32 << 10
 	mitmMaxWSFrames         = 256
 	mitmMaxWSFrameBytes     = 16 << 10
+	mitmDefaultReadyTimeout = 2 * time.Second
+	mitmReadyPollInterval   = 20 * time.Millisecond
 )
 
 type mitmSessionState struct {
@@ -36,16 +44,81 @@ type mitmSessionState struct {
 	caFingerprint string
 	caRef         string
 	engagementID  string
+	network       string
+	networkOwned  bool
+}
+
+type mitmArchiveEntry struct {
+	Name string
+	Dir  bool
+	Data []byte
+	Mode int64
+	UID  int
+	GID  int
+}
+
+func buildMITMArchive(entries []mitmArchiveEntry) ([]byte, error) {
+	if len(entries) == 0 {
+		return nil, errors.New("sandbox: mitm archive requires entries")
+	}
+	var buf bytes.Buffer
+	tw := tar.NewWriter(&buf)
+	for _, entry := range entries {
+		name := strings.TrimSpace(entry.Name)
+		if name == "" || name != entry.Name || strings.HasPrefix(name, "/") ||
+			strings.Contains(name, "\\") || strings.ContainsRune(name, '\x00') ||
+			path.Clean(name) != name || name == "." || name == ".." ||
+			strings.HasPrefix(name, "../") || strings.Contains(name, "/../") {
+			return nil, errors.New("sandbox: mitm archive entry name is invalid")
+		}
+		if entry.Mode <= 0 || entry.Mode&^int64(0o7777) != 0 {
+			return nil, errors.New("sandbox: mitm archive entry mode is invalid")
+		}
+		if entry.UID < 0 || entry.GID < 0 {
+			return nil, errors.New("sandbox: mitm archive entry uid/gid is invalid")
+		}
+		hdr := &tar.Header{
+			Name: name,
+			Mode: entry.Mode,
+			Uid:  entry.UID,
+			Gid:  entry.GID,
+		}
+		if entry.Dir {
+			hdr.Typeflag = tar.TypeDir
+			hdr.Name = name + "/"
+			hdr.Size = 0
+		} else {
+			if len(entry.Data) > 1<<20 {
+				return nil, errors.New("sandbox: mitm archive file exceeds size limit")
+			}
+			hdr.Typeflag = tar.TypeReg
+			hdr.Size = int64(len(entry.Data))
+		}
+		if err := tw.WriteHeader(hdr); err != nil {
+			return nil, fmt.Errorf("sandbox: write mitm archive header: %w", err)
+		}
+		if !entry.Dir {
+			if _, err := tw.Write(entry.Data); err != nil {
+				return nil, fmt.Errorf("sandbox: write mitm archive file: %w", err)
+			}
+		}
+	}
+	if err := tw.Close(); err != nil {
+		return nil, fmt.Errorf("sandbox: close mitm archive: %w", err)
+	}
+	return buf.Bytes(), nil
 }
 
 // MITMRuntime is the concrete lab runtime adapter for pinned pwnix-mitm:local
 // containers. It verifies and installs the per-engagement CA certificate/key
 // into the mitmdump cadir, writes the fixed addon config plus CA cert, launches
-// the container only on an internal lab network and tears the container and
-// its anonymous /work volume down on Stop.
+// the container only on an internal lab network, verifies addon readiness and
+// tears the container, its anonymous /work volume and runtime-owned internal
+// network down on Stop.
 type MITMRuntime struct {
-	Manager *Manager
-	Now     func() time.Time
+	Manager          *Manager
+	Now              func() time.Time
+	ReadinessTimeout time.Duration
 
 	mu       sync.Mutex
 	sessions map[string]mitmSessionState
@@ -62,6 +135,13 @@ func (r *MITMRuntime) now() time.Time {
 		return r.Now().UTC()
 	}
 	return time.Now().UTC()
+}
+
+func (r *MITMRuntime) readinessTimeout() time.Duration {
+	if r != nil && r.ReadinessTimeout > 0 {
+		return r.ReadinessTimeout
+	}
+	return mitmDefaultReadyTimeout
 }
 
 // SessionCAFingerprint returns the verified active CA fingerprint for a
@@ -111,20 +191,21 @@ func verifyMITMCertificatePair(certPEM, keyPEM []byte, ref, fingerprint string, 
 	return nil
 }
 
-func ensureMITMInternalNetwork(ctx context.Context, engine *dind.Client, name, engagementID string) error {
+func ensureMITMInternalNetwork(ctx context.Context, engine *dind.Client, name, engagementID string) (bool, error) {
 	if name == "" || strings.TrimSpace(name) != name || len(name) > 128 ||
 		!strings.HasPrefix(strings.ToLower(name), "lab-") {
-		return errors.New("sandbox: mitm requires an isolated lab-* network")
+		return false, errors.New("sandbox: mitm requires an isolated lab-* network")
 	}
 	info, found, err := engine.NetworkInspectInfo(ctx, name)
 	if err != nil {
-		return fmt.Errorf("sandbox: inspect mitm lab network: %w", err)
+		return false, fmt.Errorf("sandbox: inspect mitm lab network: %w", err)
 	}
 	if found {
 		if !info.Internal {
-			return errors.New("sandbox: mitm lab network is not internal")
+			return false, errors.New("sandbox: mitm lab network is not internal")
 		}
-		return nil
+		owned := info.Labels["rt.mitm.lab"] == "true" && info.Labels["rt.engagement"] == engagementID
+		return owned, nil
 	}
 	_, err = engine.NetworkCreateWithOptions(ctx, dind.NetworkCreateOptions{
 		Name:     name,
@@ -141,7 +222,39 @@ func ensureMITMInternalNetwork(ctx context.Context, engine *dind.Client, name, e
 		},
 	})
 	if err != nil {
-		return fmt.Errorf("sandbox: create mitm lab network: %w", err)
+		return false, fmt.Errorf("sandbox: create mitm lab network: %w", err)
+	}
+	return true, nil
+}
+
+func (r *MITMRuntime) networkInUse(excludeSessionID, network string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for id, state := range r.sessions {
+		if id != excludeSessionID && state.network == network {
+			return true
+		}
+	}
+	return false
+}
+
+func (r *MITMRuntime) cleanupOwnedNetwork(ctx context.Context, network string, excludeSessionID string) error {
+	if r.networkInUse(excludeSessionID, network) {
+		return nil
+	}
+	engine, err := r.Manager.requireEngine()
+	if err != nil {
+		return err
+	}
+	_, found, err := engine.NetworkInspectInfo(ctx, network)
+	if err != nil {
+		return fmt.Errorf("sandbox: inspect mitm lab network for cleanup: %w", err)
+	}
+	if !found {
+		return nil
+	}
+	if err := engine.NetworkRemove(ctx, network); err != nil {
+		return fmt.Errorf("sandbox: remove mitm lab network: %w", err)
 	}
 	return nil
 }
@@ -191,6 +304,47 @@ func buildMITMContainerConfig(spec mitm.RuntimeSpec) ([]byte, error) {
 	return encoded, nil
 }
 
+func (r *MITMRuntime) waitMITMReady(ctx context.Context, engine *dind.Client, containerID string, spec mitm.RuntimeSpec) error {
+	deadline := time.Now().Add(r.readinessTimeout())
+	for {
+		running, err := engine.ContainerRunning(ctx, containerID)
+		if err != nil {
+			return errors.New("sandbox: inspect mitm container readiness")
+		}
+		if !running {
+			return errors.New("sandbox: mitm addon/container exited before readiness")
+		}
+		if archive, err := engine.CopyFromContainer(ctx, containerID, mitmReadinessPath); err == nil {
+			data, extractErr := extractCollectedTar(archive, mitmReadinessPath)
+			if extractErr != nil {
+				return errors.New("sandbox: mitm addon readiness file is invalid")
+			}
+			var ready struct {
+				Ready         bool   `json:"ready"`
+				EngagementID  string `json:"engagement_id"`
+				CARef         string `json:"ca_ref"`
+				CAFingerprint string `json:"ca_fingerprint_sha256"`
+			}
+			if err := json.Unmarshal(data, &ready); err != nil {
+				return errors.New("sandbox: mitm addon readiness file is malformed")
+			}
+			if !ready.Ready || ready.EngagementID != spec.EngagementID ||
+				ready.CARef != spec.CARef || ready.CAFingerprint != spec.CAFingerprint {
+				return errors.New("sandbox: mitm addon readiness did not verify the per-engagement CA/session")
+			}
+			return nil
+		}
+		if time.Now().After(deadline) {
+			return errors.New("sandbox: mitm addon readiness timed out")
+		}
+		select {
+		case <-ctx.Done():
+			return errors.New("sandbox: mitm addon readiness canceled")
+		case <-time.After(mitmReadyPollInterval):
+		}
+	}
+}
+
 func (r *MITMRuntime) Start(ctx context.Context, spec mitm.RuntimeSpec) error {
 	if r == nil || r.Manager == nil {
 		return errors.New("sandbox: mitm runtime manager is not configured")
@@ -212,6 +366,9 @@ func (r *MITMRuntime) Start(ctx context.Context, spec mitm.RuntimeSpec) error {
 	if len(spec.ScopeRules) == 0 {
 		return errors.New("sandbox: mitm requires at least one scope allow rule")
 	}
+	if _, err := scope.Compile(spec.ScopeRules); err != nil {
+		return errors.New("sandbox: mitm scope rules are invalid")
+	}
 	if spec.MaxBytes <= 0 {
 		spec.MaxBytes = mitm.DefaultMaxBytes
 	}
@@ -225,11 +382,17 @@ func (r *MITMRuntime) Start(ctx context.Context, spec mitm.RuntimeSpec) error {
 	if err != nil {
 		return err
 	}
-	if err := ensureMITMInternalNetwork(ctx, engine, spec.Network, spec.EngagementID); err != nil {
+	networkOwned, err := ensureMITMInternalNetwork(ctx, engine, spec.Network, spec.EngagementID)
+	if err != nil {
 		return err
 	}
 	// Lazily build/pull the pinned image and verify its provenance labels.
 	if err := r.Manager.EnsureMITMToolsImage(ctx); err != nil {
+		if networkOwned && !r.networkInUse("", spec.Network) {
+			cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
+			_ = r.cleanupOwnedNetwork(cleanupCtx, spec.Network, "")
+			cancel()
+		}
 		return err
 	}
 	configBytes, err := buildMITMContainerConfig(spec)
@@ -266,12 +429,22 @@ func (r *MITMRuntime) Start(ctx context.Context, spec mitm.RuntimeSpec) error {
 	}
 	id, err := engine.ContainerCreate(ctx, containerName, containerSpec)
 	if err != nil {
+		if networkOwned && !r.networkInUse("", spec.Network) {
+			cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
+			_ = r.cleanupOwnedNetwork(cleanupCtx, spec.Network, "")
+			cancel()
+		}
 		return fmt.Errorf("sandbox: create mitm container: %w", err)
 	}
 	cleanup := func() error {
 		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
 		defer cancel()
-		return engine.ContainerRemoveWithVolumes(cleanupCtx, id, true, true)
+		removeErr := engine.ContainerRemoveWithVolumes(cleanupCtx, id, true, true)
+		var netErr error
+		if networkOwned && !r.networkInUse("", spec.Network) {
+			netErr = r.cleanupOwnedNetwork(cleanupCtx, spec.Network, "")
+		}
+		return errors.Join(removeErr, netErr)
 	}
 	fail := func(startErr error) error {
 		if cleanupErr := cleanup(); cleanupErr != nil {
@@ -279,34 +452,39 @@ func (r *MITMRuntime) Start(ctx context.Context, spec mitm.RuntimeSpec) error {
 		}
 		return startErr
 	}
-	upload := func(dir, name string, data []byte, mode int64, uid, gid int) error {
-		tarBytes, err := BuildSingleFileTar(name, data, mode, uid, gid)
-		if err != nil {
-			return err
-		}
-		return engine.ContainerPutArchive(ctx, id, dir, tarBytes)
+	// Explicitly create directories with fixed ownership/permissions in the
+	// archive rather than relying on Docker/volume creation of parents.
+	etcArchive, err := buildMITMArchive([]mitmArchiveEntry{
+		{Name: "pwnix-mitm", Dir: true, Mode: 0o555, UID: 0, GID: 0},
+		{Name: "pwnix-mitm/config.json", Data: configBytes, Mode: 0o444, UID: 0, GID: 0},
+		{Name: "pwnix-mitm/ca-cert.pem", Data: spec.CACertificatePEM, Mode: 0o444, UID: 0, GID: 0},
+	})
+	if err != nil {
+		return fail(err)
 	}
-	// Fixed addon config and CA cert (public) in the baked read-only config
-	// directory; per-engagement CA cert+key in the mitmdump cadir on the work
-	// volume with 0400 owner 65532.
-	if err := upload(mitmContainerConfigDir, "config.json", configBytes, 0o444, 0, 0); err != nil {
-		return fail(fmt.Errorf("sandbox: upload mitm config: %w", err))
+	if err := engine.ContainerPutArchive(ctx, id, "/etc", etcArchive); err != nil {
+		return fail(fmt.Errorf("sandbox: upload mitm config dir: %w", err))
 	}
-	if err := upload(mitmContainerConfigDir, "ca-cert.pem", spec.CACertificatePEM, 0o444, 0, 0); err != nil {
-		return fail(fmt.Errorf("sandbox: upload mitm CA certificate: %w", err))
+	workArchive, err := buildMITMArchive([]mitmArchiveEntry{
+		{Name: "pwnix-mitm", Dir: true, Mode: 0o755, UID: SandboxFileUID, GID: SandboxFileGID},
+		{Name: "pwnix-mitm/conf", Dir: true, Mode: 0o750, UID: SandboxFileUID, GID: SandboxFileGID},
+		{Name: "pwnix-mitm/ca", Dir: true, Mode: 0o700, UID: SandboxFileUID, GID: SandboxFileGID},
+		{Name: "pwnix-mitm/ca/mitmproxy-ca.pem", Data: caBundle, Mode: 0o400, UID: SandboxFileUID, GID: SandboxFileGID},
+		{Name: "pwnix-mitm/ca/mitmproxy-ca-cert.pem", Data: spec.CACertificatePEM, Mode: 0o444, UID: SandboxFileUID, GID: SandboxFileGID},
+		{Name: "out", Dir: true, Mode: 0o755, UID: SandboxFileUID, GID: SandboxFileGID},
+		{Name: "out/mitm", Dir: true, Mode: 0o750, UID: SandboxFileUID, GID: SandboxFileGID},
+	})
+	if err != nil {
+		return fail(err)
 	}
-	if err := upload(mitmContainerCADir, "mitmproxy-ca.pem", caBundle, 0o400, SandboxFileUID, SandboxFileGID); err != nil {
-		return fail(fmt.Errorf("sandbox: upload mitm CA key bundle: %w", err))
-	}
-	if err := upload(mitmContainerCADir, "mitmproxy-ca-cert.pem", spec.CACertificatePEM, 0o444, SandboxFileUID, SandboxFileGID); err != nil {
-		return fail(fmt.Errorf("sandbox: upload mitm CA cert: %w", err))
+	if err := engine.ContainerPutArchive(ctx, id, "/work", workArchive); err != nil {
+		return fail(fmt.Errorf("sandbox: upload mitm work dirs/CA: %w", err))
 	}
 	if err := engine.ContainerStart(ctx, id); err != nil {
 		return fail(fmt.Errorf("sandbox: start mitm container: %w", err))
 	}
-	running, err := engine.ContainerRunning(ctx, id)
-	if err != nil || !running {
-		return fail(errors.New("sandbox: mitm container did not stay running"))
+	if err := r.waitMITMReady(ctx, engine, id, spec); err != nil {
+		return fail(err)
 	}
 	r.mu.Lock()
 	if r.sessions == nil {
@@ -317,6 +495,8 @@ func (r *MITMRuntime) Start(ctx context.Context, spec mitm.RuntimeSpec) error {
 		caFingerprint: spec.CAFingerprint,
 		caRef:         spec.CARef,
 		engagementID:  spec.EngagementID,
+		network:       spec.Network,
+		networkOwned:  networkOwned,
 	}
 	r.mu.Unlock()
 	return nil
@@ -347,6 +527,11 @@ func (r *MITMRuntime) Stop(ctx context.Context, sessionID string) error {
 	defer cancel()
 	if err := engine.ContainerRemoveWithVolumes(cleanupCtx, state.containerID, true, true); err != nil {
 		return fmt.Errorf("sandbox: remove mitm container: %w", err)
+	}
+	if state.networkOwned && !r.networkInUse(sessionID, state.network) {
+		if err := r.cleanupOwnedNetwork(cleanupCtx, state.network, sessionID); err != nil {
+			return err
+		}
 	}
 	r.mu.Lock()
 	delete(r.sessions, sessionID)
