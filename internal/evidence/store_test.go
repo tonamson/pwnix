@@ -801,8 +801,19 @@ func TestCustodyTransitionAuditFailureRollsBack(t *testing.T) {
 	logs, err = env.records.ListEvidenceAccessLog(env.ctx, ev.ID)
 	require.NoError(t, err)
 	require.Len(t, logs, 2)
-	require.Equal(t, domain.EvidenceAccessVerify, logs[1].Action)
-	require.Equal(t, "verifier-1", logs[1].Actor)
+	var foundVerify bool
+	var foundCapture bool
+	for _, entry := range logs {
+		switch entry.Action {
+		case domain.EvidenceAccessVerify:
+			foundVerify = true
+			require.Equal(t, "verifier-1", entry.Actor)
+		case domain.EvidenceAccessCapture:
+			foundCapture = true
+		}
+	}
+	require.True(t, foundVerify, "verify audit row must be present")
+	require.True(t, foundCapture, "capture audit row must remain")
 }
 
 func TestPurgeAuditFailureRollsBackStateAndKeepsBlob(t *testing.T) {
