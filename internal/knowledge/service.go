@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -537,6 +538,257 @@ func (s *Service) UpdateTrust(ctx context.Context, id string, trust domain.Knowl
 		return item, fmt.Errorf("knowledge: append trust event: %w", err)
 	}
 	return item, nil
+}
+
+// TrustProvenancePatch is the bounded provenance written alongside a lake
+// trust promotion or idempotent verified-provenance repair. VerifiedBy is
+// operator or ai_verifier; VerificationID is required only for ai_verifier and
+// is a ver_* token. Notes and content never enter provenance.
+type TrustProvenancePatch struct {
+	VerifiedBy     domain.VerifiedBy
+	VerificationID string
+	VerifiedAt     time.Time
+}
+
+var knowledgeVerificationIDRe = regexp.MustCompile(`^ver_[A-Za-z0-9_-]{1,120}$`)
+
+type knowledgeTrustChangedProvenancePayload struct {
+	ID             string                `json:"id"`
+	From           domain.KnowledgeTrust `json:"from"`
+	To             domain.KnowledgeTrust `json:"to"`
+	VerifiedBy     string                `json:"verified_by,omitempty"`
+	VerificationID string                `json:"verification_id,omitempty"`
+}
+
+func validateTrustProvenancePatch(trust domain.KnowledgeTrust, patch TrustProvenancePatch, now time.Time) (domain.VerifiedBy, string, time.Time, error) {
+	target := trust.Effective()
+	if target != domain.KnowledgeTrustVerified {
+		if patch.VerifiedBy != "" || patch.VerificationID != "" || !patch.VerifiedAt.IsZero() {
+			return "", "", time.Time{}, errors.New("knowledge: trust provenance is only valid for verified trust")
+		}
+		return "", "", time.Time{}, nil
+	}
+	switch patch.VerifiedBy {
+	case domain.VerifiedByOperator:
+		if strings.TrimSpace(patch.VerificationID) != "" {
+			return "", "", time.Time{}, errors.New("knowledge: operator provenance must not carry a verification id")
+		}
+	case domain.VerifiedByAIVerifier:
+		id := strings.TrimSpace(patch.VerificationID)
+		if !knowledgeVerificationIDRe.MatchString(id) {
+			return "", "", time.Time{}, errors.New("knowledge: ai_verifier provenance requires a ver_* verification id")
+		}
+		patch.VerificationID = id
+	default:
+		return "", "", time.Time{}, fmt.Errorf("knowledge: invalid trust provenance verified_by %q", patch.VerifiedBy)
+	}
+	verifiedAt := patch.VerifiedAt
+	if verifiedAt.IsZero() {
+		verifiedAt = now
+	}
+	return patch.VerifiedBy, patch.VerificationID, verifiedAt.UTC(), nil
+}
+
+func sanitizeMergedTrustProvenance(redactor *vault.Redactor, raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || trimmed[0] != '{' || !json.Valid([]byte(trimmed)) {
+		return "", errors.New("knowledge: provenance_json must be a JSON object")
+	}
+	if len(trimmed) > maxProvenanceJSONBytes {
+		return "", fmt.Errorf("knowledge: provenance_json exceeds %d bytes", maxProvenanceJSONBytes)
+	}
+	if redactor == nil {
+		// D1's read/promote-only rtd wiring has no model-output redactor; the
+		// trust provenance patch contains only fixed enum/timestamp/value fields
+		// and preserves already-sanitized lake metadata. Model-output paths
+		// still require a non-nil redactor before reaching this merge.
+		return trimmed, nil
+	}
+	return sanitizeProvenance(redactor, trimmed)
+}
+
+func mergeTrustProvenance(redactor *vault.Redactor, existing string, verifiedBy domain.VerifiedBy, verificationID string, verifiedAt time.Time) (string, error) {
+	if verifiedBy == "" {
+		return sanitizeMergedTrustProvenance(redactor, existing)
+	}
+	base := map[string]json.RawMessage{}
+	trimmed := strings.TrimSpace(existing)
+	if trimmed != "" {
+		if trimmed[0] != '{' || !json.Valid([]byte(trimmed)) {
+			return "", errors.New("knowledge: existing provenance_json is not a JSON object")
+		}
+		if err := json.Unmarshal([]byte(trimmed), &base); err != nil {
+			return "", errors.New("knowledge: existing provenance_json is not a JSON object")
+		}
+	}
+	set := func(key string, value any) error {
+		raw, err := json.Marshal(value)
+		if err != nil {
+			return err
+		}
+		base[key] = raw
+		return nil
+	}
+	if err := set("verified_by", string(verifiedBy)); err != nil {
+		return "", err
+	}
+	if err := set("verified_at", verifiedAt.UTC().Format(time.RFC3339Nano)); err != nil {
+		return "", err
+	}
+	if verifiedBy == domain.VerifiedByAIVerifier {
+		if err := set("verification_id", verificationID); err != nil {
+			return "", err
+		}
+	} else {
+		delete(base, "verification_id")
+	}
+	raw, err := json.Marshal(base)
+	if err != nil {
+		return "", fmt.Errorf("knowledge: encode provenance: %w", err)
+	}
+	return sanitizeMergedTrustProvenance(redactor, string(raw))
+}
+
+func trustProvenancePatchPresent(raw string, verifiedBy domain.VerifiedBy, verificationID string) bool {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || trimmed[0] != '{' {
+		return false
+	}
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(trimmed), &obj); err != nil {
+		return false
+	}
+	var gotBy string
+	if value, ok := obj["verified_by"]; !ok || json.Unmarshal(value, &gotBy) != nil || gotBy != string(verifiedBy) {
+		return false
+	}
+	var gotAt string
+	if value, ok := obj["verified_at"]; !ok || json.Unmarshal(value, &gotAt) != nil || strings.TrimSpace(gotAt) == "" {
+		return false
+	}
+	var gotID string
+	if value, ok := obj["verification_id"]; ok {
+		if err := json.Unmarshal(value, &gotID); err != nil {
+			return false
+		}
+	}
+	if verifiedBy == domain.VerifiedByAIVerifier {
+		return gotID == verificationID
+	}
+	return gotID == ""
+}
+
+// UpdateTrustWithProvenance promotes one knowledge item's trust monotonically
+// like UpdateTrust, additionally merging the bounded verified_by/verified_at
+// (and ai_verifier verification_id) provenance patch into provenance_json and
+// the FTS provenance metadata in one immediate store transaction. The
+// knowledge_item_trust_changed event contains only id/from/to/verified_by and
+// optional verification_id; the note and content never enter events.
+func (s *Service) UpdateTrustWithProvenance(ctx context.Context, id string, trust domain.KnowledgeTrust, note string, patch TrustProvenancePatch) (domain.KnowledgeItem, error) {
+	var zero domain.KnowledgeItem
+	if s == nil || s.Store == nil {
+		return zero, errors.New("knowledge: store is required")
+	}
+	if err := checkKnowledgeContext(ctx); err != nil {
+		return zero, err
+	}
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return zero, store.ErrNotFound
+	}
+	target := trust.Effective()
+	if !target.Valid() {
+		return zero, fmt.Errorf("knowledge: unknown trust %q", trust)
+	}
+	note = strings.TrimSpace(note)
+	if note == "" {
+		return zero, errors.New("knowledge: trust promotion note is required")
+	}
+	if utf8.RuneCountInString(note) > knowledgeMaxTrustNote {
+		return zero, fmt.Errorf("knowledge: trust note exceeds %d characters", knowledgeMaxTrustNote)
+	}
+	now := s.nowUTC()
+	verifiedBy, verificationID, verifiedAt, err := validateTrustProvenancePatch(target, patch, now)
+	if err != nil {
+		return zero, err
+	}
+	previous, err := s.Store.GetKnowledgeItem(ctx, id)
+	if err != nil {
+		return zero, fmt.Errorf("knowledge: update trust: %w", err)
+	}
+	merged, err := mergeTrustProvenance(s.Redactor, previous.ProvenanceJSON, verifiedBy, verificationID, verifiedAt)
+	if err != nil {
+		return zero, fmt.Errorf("knowledge: merge provenance: %w", err)
+	}
+	item, err := s.Store.UpdateKnowledgeItemTrustWithProvenance(ctx, id, target, merged, now)
+	if err != nil {
+		return zero, fmt.Errorf("knowledge: update trust: %w", err)
+	}
+	payload, err := json.Marshal(knowledgeTrustChangedProvenancePayload{
+		ID:             item.ID,
+		From:           previous.Trust,
+		To:             target,
+		VerifiedBy:     string(verifiedBy),
+		VerificationID: verificationID,
+	})
+	if err != nil {
+		return item, fmt.Errorf("knowledge: encode trust event: %w", err)
+	}
+	ev := domain.Event{
+		Ts:          now,
+		Kind:        eventKindKnowledgeItemTrustChanged,
+		ActorType:   domain.EventActorSystem,
+		ActorID:     eventActorIDKnowledge,
+		PayloadJSON: string(payload),
+	}
+	if _, err := s.Store.AppendEvent(ctx, ev); err != nil {
+		return item, fmt.Errorf("knowledge: append trust event: %w", err)
+	}
+	return item, nil
+}
+
+// EnsureVerifiedProvenance repairs provenance on an already verified lake row
+// (for example a retry/legacy row with missing verified_by/verification_id) in
+// place without changing trust and without appending a duplicate
+// knowledge_item_trust_changed event. When the requested bounded patch is
+// already present the row is returned unchanged; derived/untrusted rows are
+// rejected so repair can never downgrade or promote trust.
+func (s *Service) EnsureVerifiedProvenance(ctx context.Context, id string, patch TrustProvenancePatch) (domain.KnowledgeItem, error) {
+	var zero domain.KnowledgeItem
+	if s == nil || s.Store == nil {
+		return zero, errors.New("knowledge: store is required")
+	}
+	if err := checkKnowledgeContext(ctx); err != nil {
+		return zero, err
+	}
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return zero, store.ErrNotFound
+	}
+	now := s.nowUTC()
+	verifiedBy, verificationID, verifiedAt, err := validateTrustProvenancePatch(domain.KnowledgeTrustVerified, patch, now)
+	if err != nil {
+		return zero, err
+	}
+	item, err := s.Store.GetKnowledgeItem(ctx, id)
+	if err != nil {
+		return zero, fmt.Errorf("knowledge: ensure provenance: %w", err)
+	}
+	if item.Trust != domain.KnowledgeTrustVerified {
+		return zero, fmt.Errorf("%w: knowledge item %s trust is %s, not verified", store.ErrConflict, id, item.Trust)
+	}
+	if trustProvenancePatchPresent(item.ProvenanceJSON, verifiedBy, verificationID) {
+		return *item, nil
+	}
+	merged, err := mergeTrustProvenance(s.Redactor, item.ProvenanceJSON, verifiedBy, verificationID, verifiedAt)
+	if err != nil {
+		return zero, fmt.Errorf("knowledge: merge provenance: %w", err)
+	}
+	updated, err := s.Store.UpdateKnowledgeItemProvenance(ctx, id, merged, now)
+	if err != nil {
+		return zero, fmt.Errorf("knowledge: ensure provenance: %w", err)
+	}
+	return updated, nil
 }
 
 // Get returns the item metadata and its decrypted, redacted content blob. It

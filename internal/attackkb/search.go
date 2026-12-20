@@ -68,6 +68,8 @@ type Provenance struct {
 	SchemaVersion     string `json:"schema_version,omitempty"`
 	SourceHash        string `json:"source_hash,omitempty"`
 	ContentHash       string `json:"content_hash,omitempty"`
+	VerifiedBy        string `json:"verified_by,omitempty"`
+	VerifiedAt        string `json:"verified_at,omitempty"`
 }
 
 // Item is one compact attack idea.
@@ -91,6 +93,8 @@ type Item struct {
 	Confidence         float64    `json:"confidence"`
 	Applicability      string     `json:"applicability"`
 	Trust              string     `json:"trust"`
+	VerifiedBy         string     `json:"verified_by,omitempty"`
+	VerifiedAt         string     `json:"verified_at,omitempty"`
 	Citations          []Citation `json:"citations"`
 	Provenance         Provenance `json:"provenance"`
 	ContentHash        string     `json:"content_hash"`
@@ -112,6 +116,8 @@ type Doc struct {
 	SchemaVersion           string          `json:"schema_version,omitempty"`
 	ProviderProfileID       string          `json:"provider_profile_id,omitempty"`
 	Trust                   string          `json:"trust"`
+	VerifiedBy              string          `json:"verified_by,omitempty"`
+	VerifiedAt              string          `json:"verified_at,omitempty"`
 	LicenseNote             string          `json:"license_note,omitempty"`
 	ContentHash             string          `json:"content_hash"`
 	RootCause               string          `json:"root_cause,omitempty"`
@@ -346,6 +352,14 @@ func (d *Default) itemFromHit(hit domain.AttackIdeaHit) Item {
 		ContentHash: hit.DocContentHash,
 	}
 	fillProvenance(&prov, hit.DocProvenanceJSON)
+	if hit.Idea.EffectiveTrust() == domain.KnowledgeTrustVerified {
+		if prov.VerifiedBy == "" {
+			prov.VerifiedBy = string(hit.Idea.EffectiveVerifiedBy())
+		}
+		if prov.VerifiedAt == "" {
+			prov.VerifiedAt = formatTime(hit.Idea.VerifiedAt)
+		}
+	}
 	item := d.itemFromIdea(hit.Idea, prov)
 	item.Applicability = hit.Applicability
 	item.Score = hit.Score
@@ -354,6 +368,11 @@ func (d *Default) itemFromHit(hit domain.AttackIdeaHit) Item {
 
 func (d *Default) itemFromIdea(idea domain.AttackIdea, prov Provenance) Item {
 	trust := string(idea.EffectiveTrust())
+	verifiedBy, verifiedAt := "", ""
+	if idea.EffectiveTrust() == domain.KnowledgeTrustVerified {
+		verifiedBy = string(idea.EffectiveVerifiedBy())
+		verifiedAt = formatTime(idea.VerifiedAt)
+	}
 	return Item{
 		ID:                 idea.ID,
 		DocID:              idea.DocID,
@@ -374,6 +393,8 @@ func (d *Default) itemFromIdea(idea domain.AttackIdea, prov Provenance) Item {
 		Confidence:         idea.Confidence,
 		Applicability:      domain.DistillApplicability(idea.Confidence, 0, false),
 		Trust:              trust,
+		VerifiedBy:         verifiedBy,
+		VerifiedAt:         verifiedAt,
 		Citations:          d.citations(idea.CitationsJSON),
 		Provenance:         prov,
 		ContentHash:        idea.ContentHash,
@@ -388,6 +409,10 @@ func (d *Default) provenanceFromDoc(doc domain.DistillDoc, version int) Provenan
 		ContentHash: doc.ContentHash,
 	}
 	fillProvenance(&prov, doc.ProvenanceJSON)
+	if doc.EffectiveTrust() == domain.KnowledgeTrustVerified {
+		prov.VerifiedBy = string(doc.EffectiveVerifiedBy())
+		prov.VerifiedAt = formatTime(doc.VerifiedAt)
+	}
 	return prov
 }
 
@@ -402,6 +427,12 @@ func fillProvenance(prov *Provenance, raw string) {
 		SchemaVersion     string `json:"schema_version"`
 		SourceHash        string `json:"source_hash"`
 		ContentHash       string `json:"content_hash"`
+		VerifiedBy        string `json:"verified_by"`
+		VerifiedAt        string `json:"verified_at"`
+		Verification      struct {
+			VerifiedBy string `json:"verified_by"`
+			VerifiedAt string `json:"verified_at"`
+		} `json:"verification"`
 	}
 	if err := json.Unmarshal([]byte(raw), &fields); err != nil {
 		return
@@ -424,6 +455,22 @@ func fillProvenance(prov *Provenance, raw string) {
 	if prov.ContentHash == "" {
 		prov.ContentHash = fields.ContentHash
 	}
+	if prov.VerifiedBy == "" {
+		switch {
+		case fields.VerifiedBy != "":
+			prov.VerifiedBy = fields.VerifiedBy
+		case fields.Verification.VerifiedBy != "":
+			prov.VerifiedBy = fields.Verification.VerifiedBy
+		}
+	}
+	if prov.VerifiedAt == "" {
+		switch {
+		case fields.VerifiedAt != "":
+			prov.VerifiedAt = fields.VerifiedAt
+		case fields.Verification.VerifiedAt != "":
+			prov.VerifiedAt = fields.Verification.VerifiedAt
+		}
+	}
 }
 
 func (d *Default) docFromDomain(doc domain.DistillDoc) *Doc {
@@ -434,6 +481,11 @@ func (d *Default) docFromDomain(doc domain.DistillDoc) *Doc {
 		if !json.Valid(docJSON) {
 			docJSON = nil
 		}
+	}
+	verifiedBy, verifiedAt := "", ""
+	if doc.EffectiveTrust() == domain.KnowledgeTrustVerified {
+		verifiedBy = string(doc.EffectiveVerifiedBy())
+		verifiedAt = formatTime(doc.VerifiedAt)
 	}
 	return &Doc{
 		ID:                      doc.ID,
@@ -448,6 +500,8 @@ func (d *Default) docFromDomain(doc domain.DistillDoc) *Doc {
 		SchemaVersion:           d.redact(doc.SchemaVersion),
 		ProviderProfileID:       d.redact(doc.ProviderProfileID),
 		Trust:                   string(doc.EffectiveTrust()),
+		VerifiedBy:              verifiedBy,
+		VerifiedAt:              verifiedAt,
 		LicenseNote:             d.redact(doc.LicenseNote),
 		ContentHash:             doc.ContentHash,
 		RootCause:               d.redact(doc.RootCause),

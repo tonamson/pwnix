@@ -111,3 +111,58 @@ func TestKnowledgeVisibilitySearchDeleteAndTrustStore(t *testing.T) {
 	require.NoError(t, st.PublishKnowledgeItems(ctx, nil))
 	require.ErrorContains(t, st.PublishKnowledgeItems(ctx, []string{" "}), "id is required")
 }
+
+func TestKnowledgeTrustProvenanceStore(t *testing.T) {
+	ctx := context.Background()
+	st := newTestStore(t)
+	now := time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC)
+	require.NoError(t, st.CreateKnowledgeItem(ctx, knowledgeTrustTestItem(
+		"k-prov-ai", domain.KnowledgeVisibilityPublished, domain.KnowledgeTrustDerived, "provenance marker")))
+
+	provAI := `{"source":"nvd","verified_by":"ai_verifier","verification_id":"ver_12345678-1234-1234-1234-123456789012","verified_at":"2026-12-20T10:00:00Z"}`
+	got, err := st.UpdateKnowledgeItemTrustWithProvenance(ctx, "k-prov-ai", domain.KnowledgeTrustVerified, provAI, now)
+	require.NoError(t, err)
+	require.Equal(t, domain.KnowledgeTrustVerified, got.Trust)
+	require.Equal(t, provAI, got.ProvenanceJSON)
+	require.True(t, got.UpdatedAt.Equal(now))
+	require.Equal(t, 1, knowledgeTrustFTSCount(t, st, "k-prov-ai"))
+
+	var ftsProv string
+	require.NoError(t, st.DB().QueryRow(`SELECT provenance_json FROM knowledge_items_fts
+		WHERE rowid=(SELECT rowid FROM knowledge_items WHERE id=?)`, "k-prov-ai").Scan(&ftsProv))
+	require.Equal(t, provAI, ftsProv, "FTS provenance metadata must stay in sync with knowledge_items")
+
+	// Monotonic rank checks, missing rows and malformed provenance fail
+	// without mutating the existing row.
+	_, err = st.UpdateKnowledgeItemTrustWithProvenance(ctx, "k-prov-ai", domain.KnowledgeTrustVerified, provAI, now)
+	require.ErrorIs(t, err, ErrConflict)
+	_, err = st.UpdateKnowledgeItemTrustWithProvenance(ctx, "k-prov-ai", domain.KnowledgeTrustDerived, provAI, now)
+	require.ErrorIs(t, err, ErrConflict)
+	_, err = st.UpdateKnowledgeItemTrustWithProvenance(ctx, "missing", domain.KnowledgeTrustVerified, provAI, now)
+	require.ErrorIs(t, err, ErrNotFound)
+	_, err = st.UpdateKnowledgeItemTrustWithProvenance(ctx, "k-prov-ai", domain.KnowledgeTrustVerified, `[]`, now)
+	require.Error(t, err)
+
+	// Provenance-only repair leaves trust untouched and updates FTS metadata.
+	provOperator := `{"source":"nvd","verified_by":"operator","verified_at":"2026-12-20T10:05:00Z"}`
+	repaired, err := st.UpdateKnowledgeItemProvenance(ctx, "k-prov-ai", provOperator, now.Add(5*time.Minute))
+	require.NoError(t, err)
+	require.Equal(t, domain.KnowledgeTrustVerified, repaired.Trust)
+	require.Equal(t, provOperator, repaired.ProvenanceJSON)
+	require.NoError(t, st.DB().QueryRow(`SELECT provenance_json FROM knowledge_items_fts
+		WHERE rowid=(SELECT rowid FROM knowledge_items WHERE id=?)`, "k-prov-ai").Scan(&ftsProv))
+	require.Equal(t, provOperator, ftsProv)
+	_, err = st.UpdateKnowledgeItemProvenance(ctx, "k-prov-ai", `{not-json`, now)
+	require.Error(t, err)
+	_, err = st.UpdateKnowledgeItemProvenance(ctx, "missing", provOperator, now)
+	require.ErrorIs(t, err, ErrNotFound)
+
+	// The legacy UpdateKnowledgeItemTrust method remains compatible and does
+	// not rewrite provenance.
+	require.NoError(t, st.CreateKnowledgeItem(ctx, knowledgeTrustTestItem(
+		"k-prov-legacy", domain.KnowledgeVisibilityPublished, domain.KnowledgeTrustDerived, "legacy marker")))
+	legacy, err := st.UpdateKnowledgeItemTrust(ctx, "k-prov-legacy", domain.KnowledgeTrustVerified, now)
+	require.NoError(t, err)
+	require.Equal(t, domain.KnowledgeTrustVerified, legacy.Trust)
+	require.Equal(t, `{"source":"test"}`, legacy.ProvenanceJSON)
+}

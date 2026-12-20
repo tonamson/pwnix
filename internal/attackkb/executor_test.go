@@ -351,6 +351,8 @@ func TestAttackKBGetIntegrity(t *testing.T) {
 	require.Equal(t, ideaID, idea.Idea.ID)
 	require.Equal(t, docID, idea.Idea.DocID)
 	require.Equal(t, "derived", idea.Idea.Trust)
+	require.Empty(t, idea.Idea.VerifiedBy)
+	require.Empty(t, idea.Provenance.VerifiedBy)
 	require.Equal(t, 1, idea.Version)
 	require.NotEmpty(t, idea.ContentHash)
 	require.NotNil(t, idea.Provenance)
@@ -373,6 +375,8 @@ func TestAttackKBGetIntegrity(t *testing.T) {
 	require.Nil(t, doc.Idea)
 	require.Len(t, doc.Ideas, 1)
 	require.Equal(t, ideaID, doc.Ideas[0].ID)
+	require.Empty(t, doc.Doc.VerifiedBy)
+	require.Empty(t, doc.Doc.Provenance.VerifiedBy)
 	require.NotEmpty(t, doc.ContentHash)
 
 	out, err := ex.Execute(ctx, Request{

@@ -50,6 +50,16 @@ func (s *Service) acquireCVELock(ctx context.Context, cveID string) (func(), err
 	return reg.acquire(ctx, key)
 }
 
+// markCVELockHeld attaches the shared Distiller lock marker to ctx after
+// acquireCVELock succeeds so nested D1 promotion calls on the same Service do
+// not attempt to re-acquire the same per-CVE lock.
+func (s *Service) markCVELockHeld(ctx context.Context, cveID string) context.Context {
+	if s != nil && s.Distiller != nil {
+		return s.Distiller.WithCVELockHeld(ctx, cveID)
+	}
+	return ctx
+}
+
 func (r *cveLockRegistry) acquire(ctx context.Context, key string) (func(), error) {
 	r.mu.Lock()
 	lock := r.entries[key]

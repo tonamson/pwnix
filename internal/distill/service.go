@@ -74,6 +74,32 @@ func (s *Service) acquireCompileLock(ctx context.Context, cveID string) (func(),
 	return reg.acquire(ctx, cveID)
 }
 
+type cveLockHeldContextKey struct{}
+
+type cveLockHeldMarker struct {
+	svc   *Service
+	cveID string
+}
+
+// WithCVELockHeld returns a context marked as already holding this service's
+// per-CVE lock for cveID. Its only intended caller is the shared-lock owner
+// (for example cveauto Verify/RetryPromotion) so a nested promotion call does
+// not self-deadlock on the same lock.
+func (s *Service) WithCVELockHeld(ctx context.Context, cveID string) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, cveLockHeldContextKey{}, cveLockHeldMarker{svc: s, cveID: normalizeDistillCVE(cveID)})
+}
+
+func cveLockHeldByContext(ctx context.Context, s *Service, cveID string) bool {
+	if ctx == nil || s == nil {
+		return false
+	}
+	marker, ok := ctx.Value(cveLockHeldContextKey{}).(cveLockHeldMarker)
+	return ok && marker.svc == s && marker.cveID == cveID
+}
+
 // AcquireCVELock acquires the shared in-process per-CVE lock used by D1
 // Compile, PromoteTrust and DeleteDoc. Automated research callers use the same
 // registry on a shared Service instance so research, verification and D1

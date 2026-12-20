@@ -207,6 +207,10 @@ func TestDistillSecurityTrustNoteBoundsAndDeleteCleanupAbort(t *testing.T) {
 	resp, data = promote("CVE-2026-2001", strings.Repeat("é", 10))
 	require.Equal(t, http.StatusOK, resp.StatusCode, string(data))
 	require.Equal(t, "verified", decodeObject(t, data)["trust"])
+	promotedDoc, err := env.store.GetDistillDocByCVE(context.Background(), "CVE-2026-2001")
+	require.NoError(t, err)
+	require.Equal(t, string(domain.VerifiedByOperator), promotedDoc.VerifiedBy)
+	require.False(t, promotedDoc.VerifiedAt.IsZero())
 	resp, data = promote("CVE-2026-2001", "verified by lab replay on the target")
 	require.Equal(t, http.StatusConflict, resp.StatusCode, string(data))
 	// 500 multibyte runes (1000 bytes) must survive the full API, distiller and
@@ -219,6 +223,8 @@ func TestDistillSecurityTrustNoteBoundsAndDeleteCleanupAbort(t *testing.T) {
 	for _, event := range events {
 		require.NotContains(t, event.PayloadJSON, strings.Repeat("é", 10))
 		require.NotContains(t, event.PayloadJSON, "sk-")
+		require.Contains(t, event.PayloadJSON, `"verified_by":"operator"`)
+		require.NotContains(t, event.PayloadJSON, "verification_id")
 	}
 
 	// Delete aborts when the distiller cannot complete lake cleanup: no DB,

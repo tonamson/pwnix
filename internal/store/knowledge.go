@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -358,6 +359,145 @@ func (s *Store) UpdateKnowledgeItemTrust(ctx context.Context, id string, trust d
 		return zero, err
 	}
 	return current, nil
+}
+
+func validateStoredKnowledgeProvenance(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || trimmed[0] != '{' || !json.Valid([]byte(trimmed)) {
+		return "", fmt.Errorf("%w: knowledge provenance_json must be a JSON object", ErrConflict)
+	}
+	if len(trimmed) > 64*1024 {
+		return "", fmt.Errorf("%w: knowledge provenance_json exceeds 64 KiB", ErrConflict)
+	}
+	return trimmed, nil
+}
+
+func (s *Store) updateKnowledgeItemFTSEProvenanceTx(ctx context.Context, conn *sql.Conn, id, provenanceJSON string) error {
+	// knowledge_items_fts is service-managed (no triggers): keep the FTS
+	// provenance metadata column in sync in the same transaction as the row.
+	if _, err := conn.ExecContext(ctx, `UPDATE knowledge_items_fts SET provenance_json=?
+		WHERE rowid = (SELECT rowid FROM knowledge_items WHERE id=?)`, provenanceJSON, id); err != nil {
+		return err
+	}
+	return nil
+}
+
+// UpdateKnowledgeItemTrustWithProvenance atomically advances one lake row's
+// trust monotonically (untrusted -> derived -> verified) together with its
+// bounded provenance JSON and FTS provenance metadata. Equal/lower targets,
+// unknown targets, malformed provenance and missing rows fail closed without
+// mutating the row. The caller is responsible for validating/sanitizing the
+// provenance JSON before passing it here.
+func (s *Store) UpdateKnowledgeItemTrustWithProvenance(ctx context.Context, id string, trust domain.KnowledgeTrust, provenanceJSON string, updatedAt time.Time) (domain.KnowledgeItem, error) {
+	var zero domain.KnowledgeItem
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return zero, ErrNotFound
+	}
+	target := trust.Effective()
+	if !target.Valid() {
+		return zero, fmt.Errorf("%w: invalid knowledge trust %q", ErrConflict, trust)
+	}
+	provenance, err := validateStoredKnowledgeProvenance(provenanceJSON)
+	if err != nil {
+		return zero, err
+	}
+	if updatedAt.IsZero() {
+		updatedAt = s.nowUTC()
+	}
+	updatedAt = updatedAt.UTC()
+	var out domain.KnowledgeItem
+	err = s.WithImmediateTx(ctx, func(conn *sql.Conn) error {
+		current, err := scanKnowledgeItem(conn.QueryRowContext(ctx,
+			`SELECT `+knowledgeItemCols+` FROM knowledge_items WHERE id=?`, id))
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+		if target.Rank() <= current.Trust.Rank() {
+			return fmt.Errorf("%w: knowledge item %s trust %s cannot move to %s",
+				ErrConflict, id, current.Trust, target)
+		}
+		res, err := conn.ExecContext(ctx, `UPDATE knowledge_items SET trust=?, provenance_json=?, updated_at=? WHERE id=?`,
+			string(target), provenance, formatTime(updatedAt), id)
+		if err != nil {
+			return err
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if n != 1 {
+			return fmt.Errorf("%w: knowledge item %s", ErrConflict, id)
+		}
+		if err := s.updateKnowledgeItemFTSEProvenanceTx(ctx, conn, id, provenance); err != nil {
+			return err
+		}
+		current.Trust = target
+		current.ProvenanceJSON = provenance
+		current.UpdatedAt = updatedAt
+		out = current
+		return nil
+	})
+	if err != nil {
+		return zero, err
+	}
+	return out, nil
+}
+
+// UpdateKnowledgeItemProvenance updates only one lake row's provenance JSON
+// and FTS provenance metadata (trust, content and visibility are unchanged).
+// It backs idempotent verified-provenance repair without trust events.
+func (s *Store) UpdateKnowledgeItemProvenance(ctx context.Context, id, provenanceJSON string, updatedAt time.Time) (domain.KnowledgeItem, error) {
+	var zero domain.KnowledgeItem
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return zero, ErrNotFound
+	}
+	provenance, err := validateStoredKnowledgeProvenance(provenanceJSON)
+	if err != nil {
+		return zero, err
+	}
+	if updatedAt.IsZero() {
+		updatedAt = s.nowUTC()
+	}
+	updatedAt = updatedAt.UTC()
+	var out domain.KnowledgeItem
+	err = s.WithImmediateTx(ctx, func(conn *sql.Conn) error {
+		current, err := scanKnowledgeItem(conn.QueryRowContext(ctx,
+			`SELECT `+knowledgeItemCols+` FROM knowledge_items WHERE id=?`, id))
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+		res, err := conn.ExecContext(ctx, `UPDATE knowledge_items SET provenance_json=?, updated_at=? WHERE id=?`,
+			provenance, formatTime(updatedAt), id)
+		if err != nil {
+			return err
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if n != 1 {
+			return fmt.Errorf("%w: knowledge item %s", ErrConflict, id)
+		}
+		if err := s.updateKnowledgeItemFTSEProvenanceTx(ctx, conn, id, provenance); err != nil {
+			return err
+		}
+		current.ProvenanceJSON = provenance
+		current.UpdatedAt = updatedAt
+		out = current
+		return nil
+	})
+	if err != nil {
+		return zero, err
+	}
+	return out, nil
 }
 
 // RebuildKnowledgeFTS clears and repopulates the FTS index from

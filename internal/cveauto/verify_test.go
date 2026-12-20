@@ -872,7 +872,7 @@ func TestVerifyVerifiedDocSkipsWithoutModelCall(t *testing.T) {
 	result, err := h.svc.Verify(h.ctx, cveID, VerifyOptions{VerificationID: "ver_" + uuid.NewString()})
 	require.NoError(t, err)
 	require.True(t, result.Skipped)
-	require.Contains(t, result.Reasons, "verified")
+	require.Contains(t, result.Reasons, "verified_operator", "operator promotion records operator provenance")
 	require.Equal(t, fix.doc.ID, result.DocID)
 	require.Equal(t, fix.doc.Version, result.DocVersion)
 	require.Equal(t, fix.doc.ContentHash, result.DocContentHash)

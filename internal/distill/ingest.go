@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -29,6 +30,8 @@ const (
 type LakeIngestor struct {
 	Knowledge *knowledge.Service
 	Now       func() time.Time
+
+	promoteMu sync.Mutex
 }
 
 func (s *LakeIngestor) nowUTC() time.Time {
@@ -222,12 +225,135 @@ func (s *LakeIngestor) SweepProvisionalOrphans(ctx context.Context, olderThan ti
 	return deleted, errors.Join(errs...)
 }
 
+// LakePromotion carries the bounded verification provenance written to each
+// promoted lake row. VerifiedBy is operator or ai_verifier; VerificationID is
+// set only for ai_verifier; VerifiedAt defaults to the ingestor clock when zero.
+type LakePromotion struct {
+	VerifiedBy     domain.VerifiedBy
+	VerificationID string
+	VerifiedAt     time.Time
+}
+
 // PromoteLakeTrust promotes the linked document/idea rows from derived to
-// verified. Every linked row must already be published (provisional rows are
-// not promotable); already verified rows are left unchanged so retries are
-// safe. The note is required by knowledge.Service.UpdateTrust and is never
-// written to the audit event.
+// verified using the D1-compatible operator provenance wrapper around
+// PromoteLakeTrustWithProvenance.
 func (s *LakeIngestor) PromoteLakeTrust(ctx context.Context, doc domain.DistillDoc, ideas []domain.AttackIdea, note string) error {
+	return s.PromoteLakeTrustWithProvenance(ctx, doc, ideas, note, LakePromotion{VerifiedBy: domain.VerifiedByOperator})
+}
+
+func validLakeVerificationID(id string) bool {
+	if len(id) <= len("ver_") || len(id) > 128 || !strings.HasPrefix(id, "ver_") {
+		return false
+	}
+	for _, r := range id[len("ver_"):] {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_' {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+func validateLakePromotion(promo LakePromotion, now time.Time) (LakePromotion, error) {
+	promo.VerificationID = strings.TrimSpace(promo.VerificationID)
+	switch promo.VerifiedBy {
+	case domain.VerifiedByOperator:
+		if promo.VerificationID != "" {
+			return LakePromotion{}, errors.New("distill: operator lake provenance must not carry a verification id")
+		}
+	case domain.VerifiedByAIVerifier:
+		if !validLakeVerificationID(promo.VerificationID) {
+			return LakePromotion{}, errors.New("distill: ai_verifier lake provenance requires a ver_* verification id")
+		}
+	default:
+		return LakePromotion{}, fmt.Errorf("distill: lake provenance verified_by %q is invalid", promo.VerifiedBy)
+	}
+	if promo.VerifiedAt.IsZero() {
+		promo.VerifiedAt = now
+	}
+	promo.VerifiedAt = promo.VerifiedAt.UTC()
+	return promo, nil
+}
+
+type lakeProvenanceFields struct {
+	hasVerifiedBy   bool
+	verifiedBy      string
+	hasVerification bool
+	verificationID  string
+	hasVerifiedAt   bool
+	verifiedAt      string
+}
+
+func readLakeProvenanceFields(raw string) (lakeProvenanceFields, error) {
+	var fields lakeProvenanceFields
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || trimmed == "{}" {
+		return fields, nil
+	}
+	if trimmed[0] != '{' || !json.Valid([]byte(trimmed)) {
+		return fields, errors.New("distill: lake item provenance is not a JSON object")
+	}
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(trimmed), &obj); err != nil {
+		return fields, errors.New("distill: lake item provenance is not a JSON object")
+	}
+	if value, ok := obj["verified_by"]; ok {
+		fields.hasVerifiedBy = true
+		if err := json.Unmarshal(value, &fields.verifiedBy); err != nil {
+			return fields, errors.New("distill: lake item verified_by provenance is invalid")
+		}
+	}
+	if value, ok := obj["verification_id"]; ok {
+		fields.hasVerification = true
+		if err := json.Unmarshal(value, &fields.verificationID); err != nil {
+			return fields, errors.New("distill: lake item verification_id provenance is invalid")
+		}
+	}
+	if value, ok := obj["verified_at"]; ok {
+		fields.hasVerifiedAt = true
+		if err := json.Unmarshal(value, &fields.verifiedAt); err != nil {
+			return fields, errors.New("distill: lake item verified_at provenance is invalid")
+		}
+	}
+	return fields, nil
+}
+
+func lakeProvenanceMatches(fields lakeProvenanceFields, promo LakePromotion) bool {
+	if !fields.hasVerifiedBy || fields.verifiedBy != string(promo.VerifiedBy) {
+		return false
+	}
+	if !fields.hasVerifiedAt || strings.TrimSpace(fields.verifiedAt) == "" {
+		return false
+	}
+	if promo.VerifiedBy == domain.VerifiedByAIVerifier {
+		return fields.hasVerification && fields.verificationID == promo.VerificationID
+	}
+	return !fields.hasVerification || fields.verificationID == ""
+}
+
+func lakeProvenanceConflicts(fields lakeProvenanceFields, promo LakePromotion) bool {
+	if fields.hasVerifiedBy && fields.verifiedBy != "" && fields.verifiedBy != string(promo.VerifiedBy) {
+		return true
+	}
+	if fields.hasVerification && fields.verificationID != "" {
+		if promo.VerifiedBy == domain.VerifiedByAIVerifier {
+			return fields.verificationID != promo.VerificationID
+		}
+		return true
+	}
+	return false
+}
+
+// PromoteLakeTrustWithProvenance promotes the linked document/idea rows from
+// derived to verified. Every linked row must already be published (provisional
+// rows are not promotable). Each row update is atomic in the lake store and
+// merges the bounded operator/ai provenance patch into provenance_json while
+// keeping FTS provenance metadata consistent. Already verified rows with
+// matching provenance are skipped without an event; already verified rows with
+// missing provenance are repaired idempotently without a duplicate trust event
+// and without overwriting conflicting provenance. The note is required and is
+// never written to audit events or provenance.
+func (s *LakeIngestor) PromoteLakeTrustWithProvenance(ctx context.Context, doc domain.DistillDoc, ideas []domain.AttackIdea, note string, promo LakePromotion) error {
 	if err := s.check(); err != nil {
 		return err
 	}
@@ -237,6 +363,16 @@ func (s *LakeIngestor) PromoteLakeTrust(ctx context.Context, doc domain.DistillD
 	if strings.TrimSpace(note) == "" {
 		return errors.New("distill: promotion note is required")
 	}
+	now := s.nowUTC()
+	promo, err := validateLakePromotion(promo, now)
+	if err != nil {
+		return err
+	}
+	// Serialize whole promotion/repair validation and row updates so two
+	// concurrent promotions (for example operator vs AI on paths that hold
+	// different outer locks) cannot leave a mixed-provenance corpus.
+	s.promoteMu.Lock()
+	defer s.promoteMu.Unlock()
 	ids := make([]string, 0, len(ideas)+1)
 	if id := strings.TrimSpace(doc.KnowledgeItemID); id != "" {
 		ids = append(ids, id)
@@ -251,9 +387,14 @@ func (s *LakeIngestor) PromoteLakeTrust(ctx context.Context, doc domain.DistillD
 		return nil
 	}
 
-	// Validate the whole set before mutating anything: a missing or still
-	// provisional row must not produce a partially promoted corpus.
-	items := make([]domain.KnowledgeItem, 0, len(ids))
+	// Validate the whole set before mutating anything: a missing, still
+	// provisional or conflicting row must not produce a partially promoted
+	// corpus.
+	type lakeAction struct {
+		item   domain.KnowledgeItem
+		update bool // false means repair provenance in place
+	}
+	actions := make([]lakeAction, 0, len(ids))
 	for _, id := range ids {
 		item, err := s.Knowledge.Store.GetKnowledgeItem(ctx, id)
 		if err != nil {
@@ -262,15 +403,37 @@ func (s *LakeIngestor) PromoteLakeTrust(ctx context.Context, doc domain.DistillD
 		if item.Visibility != domain.KnowledgeVisibilityPublished {
 			return fmt.Errorf("distill: lake item %s is not published", id)
 		}
-		items = append(items, *item)
-	}
-	var errs []error
-	for _, item := range items {
 		if item.Trust == domain.KnowledgeTrustVerified {
+			fields, err := readLakeProvenanceFields(item.ProvenanceJSON)
+			if err != nil {
+				return fmt.Errorf("distill: lake item %s provenance: %w", id, err)
+			}
+			if lakeProvenanceMatches(fields, promo) {
+				continue
+			}
+			if lakeProvenanceConflicts(fields, promo) {
+				return fmt.Errorf("distill: lake item %s has conflicting verified provenance", id)
+			}
+			actions = append(actions, lakeAction{item: *item})
 			continue
 		}
-		if _, err := s.Knowledge.UpdateTrust(ctx, item.ID, domain.KnowledgeTrustVerified, note); err != nil {
-			errs = append(errs, fmt.Errorf("distill: promote lake item %s: %w", item.ID, err))
+		actions = append(actions, lakeAction{item: *item, update: true})
+	}
+	patch := knowledge.TrustProvenancePatch{
+		VerifiedBy:     promo.VerifiedBy,
+		VerificationID: promo.VerificationID,
+		VerifiedAt:     promo.VerifiedAt,
+	}
+	var errs []error
+	for _, action := range actions {
+		if action.update {
+			if _, err := s.Knowledge.UpdateTrustWithProvenance(ctx, action.item.ID, domain.KnowledgeTrustVerified, note, patch); err != nil {
+				errs = append(errs, fmt.Errorf("distill: promote lake item %s: %w", action.item.ID, err))
+			}
+			continue
+		}
+		if _, err := s.Knowledge.EnsureVerifiedProvenance(ctx, action.item.ID, patch); err != nil {
+			errs = append(errs, fmt.Errorf("distill: repair lake item %s provenance: %w", action.item.ID, err))
 		}
 	}
 	return errors.Join(errs...)

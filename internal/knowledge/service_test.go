@@ -891,3 +891,173 @@ func TestKnowledgeUpdateTrustNoteRuneBounds(t *testing.T) {
 	require.Equal(t, 1, trustEvents)
 	require.NoError(t, h.st.VerifyEventChain(ctx))
 }
+
+func knowledgeTrustEventCount(t *testing.T, st *store.Store) int {
+	t.Helper()
+	var n int
+	require.NoError(t, st.DB().QueryRow(`SELECT COUNT(*) FROM events WHERE kind='knowledge_item_trust_changed'`).Scan(&n))
+	return n
+}
+
+func TestKnowledgeTrustProvenanceUpdateAndEnsure(t *testing.T) {
+	ctx := context.Background()
+	h := newKnowledgeHarness(t)
+	verID := "ver_12345678-1234-1234-1234-123456789012"
+
+	ingest := func(title string) domain.KnowledgeItem {
+		item, err := h.svc.Ingest(ctx, knowledge.IngestInput{
+			Kind:           domain.KnowledgeKindTechniqueNote,
+			Title:          title,
+			Content:        []byte(title + " content"),
+			ProvenanceJSON: `{"source":"nvd","cve_id":"CVE-2026-1500"}`,
+			LicenseNote:    "MIT",
+			Trust:          domain.KnowledgeTrustDerived,
+			SourceRef:      "test/" + title,
+			Version:        1,
+			Visibility:     domain.KnowledgeVisibilityPublished,
+		})
+		require.NoError(t, err)
+		return item
+	}
+
+	operatorItem := ingest("operator provenance provenance")
+	operatorPromoted, err := h.svc.UpdateTrustWithProvenance(ctx, operatorItem.ID, domain.KnowledgeTrustVerified,
+		"operator reviewed the evidence", knowledge.TrustProvenancePatch{
+			VerifiedBy: domain.VerifiedByOperator,
+			VerifiedAt: h.now,
+		})
+	require.NoError(t, err)
+	require.Equal(t, domain.KnowledgeTrustVerified, operatorPromoted.Trust)
+	var prov map[string]any
+	require.NoError(t, json.Unmarshal([]byte(operatorPromoted.ProvenanceJSON), &prov))
+	require.Equal(t, "nvd", prov["source"])
+	require.Equal(t, "CVE-2026-1500", prov["cve_id"])
+	require.Equal(t, "operator", prov["verified_by"])
+	require.NotEmpty(t, prov["verified_at"])
+	_, hasVerificationID := prov["verification_id"]
+	require.False(t, hasVerificationID, "operator provenance carries no verification id")
+
+	events, err := h.st.ListEvents(ctx, nil, 0, 100)
+	require.NoError(t, err)
+	var operatorEvent map[string]any
+	for _, ev := range events {
+		if ev.Kind == "knowledge_item_trust_changed" {
+			require.NoError(t, json.Unmarshal([]byte(ev.PayloadJSON), &operatorEvent))
+			require.Equal(t, operatorItem.ID, operatorEvent["id"])
+			require.Equal(t, "derived", operatorEvent["from"])
+			require.Equal(t, "verified", operatorEvent["to"])
+			require.Equal(t, "operator", operatorEvent["verified_by"])
+			require.NotContains(t, ev.PayloadJSON, "operator reviewed the evidence")
+			_, hasEventVerificationID := operatorEvent["verification_id"]
+			require.False(t, hasEventVerificationID)
+		}
+	}
+	require.NotNil(t, operatorEvent)
+	require.Equal(t, 1, knowledgeTrustEventCount(t, h.st))
+
+	aiItem := ingest("ai provenance provenance")
+	aiPromoted, err := h.svc.UpdateTrustWithProvenance(ctx, aiItem.ID, domain.KnowledgeTrustVerified,
+		"internal ai verifier note", knowledge.TrustProvenancePatch{
+			VerifiedBy:     domain.VerifiedByAIVerifier,
+			VerificationID: verID,
+			VerifiedAt:     h.now,
+		})
+	require.NoError(t, err)
+	require.NoError(t, json.Unmarshal([]byte(aiPromoted.ProvenanceJSON), &prov))
+	require.Equal(t, "ai_verifier", prov["verified_by"])
+	require.Equal(t, verID, prov["verification_id"])
+	require.NotEmpty(t, prov["verified_at"])
+	events, err = h.st.ListEvents(ctx, nil, 0, 100)
+	require.NoError(t, err)
+	var aiEvent map[string]any
+	for _, ev := range events {
+		if ev.Kind != "knowledge_item_trust_changed" {
+			continue
+		}
+		var p map[string]any
+		require.NoError(t, json.Unmarshal([]byte(ev.PayloadJSON), &p))
+		if p["id"] == aiItem.ID {
+			aiEvent = p
+			require.NotContains(t, ev.PayloadJSON, "internal ai verifier note")
+		}
+	}
+	require.NotNil(t, aiEvent)
+	require.Equal(t, "ai_verifier", aiEvent["verified_by"])
+	require.Equal(t, verID, aiEvent["verification_id"])
+	require.Equal(t, 2, knowledgeTrustEventCount(t, h.st))
+
+	// Invalid patches fail closed before mutating trust.
+	_, err = h.svc.UpdateTrustWithProvenance(ctx, operatorItem.ID, domain.KnowledgeTrustVerified,
+		"bad verification id", knowledge.TrustProvenancePatch{
+			VerifiedBy:     domain.VerifiedByAIVerifier,
+			VerificationID: "not-a-verification-id",
+			VerifiedAt:     h.now,
+		})
+	require.Error(t, err)
+	_, err = h.svc.UpdateTrustWithProvenance(ctx, aiItem.ID, domain.KnowledgeTrustVerified,
+		"operator patch with verification id", knowledge.TrustProvenancePatch{
+			VerifiedBy:     domain.VerifiedByOperator,
+			VerificationID: verID,
+			VerifiedAt:     h.now,
+		})
+	require.Error(t, err)
+	_, err = h.svc.UpdateTrustWithProvenance(ctx, aiItem.ID, domain.KnowledgeTrustVerified,
+		strings.Repeat("é", 501), knowledge.TrustProvenancePatch{
+			VerifiedBy:     domain.VerifiedByAIVerifier,
+			VerificationID: verID,
+			VerifiedAt:     h.now,
+		})
+	require.Error(t, err)
+
+	// Repair on an already verified row whose legacy provenance lacks the
+	// verification fields: provenance is updated, trust stays verified and no
+	// duplicate trust event is written.
+	legacyItem := ingest("legacy provenance provenance")
+	legacyPromoted, err := h.svc.UpdateTrustWithProvenance(ctx, legacyItem.ID, domain.KnowledgeTrustVerified,
+		"operator verified legacy row", knowledge.TrustProvenancePatch{
+			VerifiedBy: domain.VerifiedByOperator,
+			VerifiedAt: h.now,
+		})
+	require.NoError(t, err)
+	require.Equal(t, domain.KnowledgeTrustVerified, legacyPromoted.Trust)
+	_, err = h.st.UpdateKnowledgeItemProvenance(ctx, legacyItem.ID, `{"source":"legacy"}`, h.now)
+	require.NoError(t, err)
+	eventsBefore := knowledgeTrustEventCount(t, h.st)
+	repaired, err := h.svc.EnsureVerifiedProvenance(ctx, legacyItem.ID, knowledge.TrustProvenancePatch{
+		VerifiedBy:     domain.VerifiedByAIVerifier,
+		VerificationID: verID,
+		VerifiedAt:     h.now.Add(time.Minute),
+	})
+	require.NoError(t, err)
+	require.Equal(t, domain.KnowledgeTrustVerified, repaired.Trust)
+	require.NoError(t, json.Unmarshal([]byte(repaired.ProvenanceJSON), &prov))
+	require.Equal(t, "legacy", prov["source"])
+	require.Equal(t, "ai_verifier", prov["verified_by"])
+	require.Equal(t, verID, prov["verification_id"])
+	require.NotEmpty(t, prov["verified_at"])
+	require.Equal(t, eventsBefore, knowledgeTrustEventCount(t, h.st), "repair must not append a duplicate trust event")
+
+	// A second Ensure with the same patch is an idempotent no-op.
+	again, err := h.svc.EnsureVerifiedProvenance(ctx, legacyItem.ID, knowledge.TrustProvenancePatch{
+		VerifiedBy:     domain.VerifiedByAIVerifier,
+		VerificationID: verID,
+		VerifiedAt:     h.now.Add(2 * time.Hour),
+	})
+	require.NoError(t, err)
+	require.Equal(t, repaired.ProvenanceJSON, again.ProvenanceJSON, "already-present patch must not rewrite verified_at")
+	require.Equal(t, eventsBefore, knowledgeTrustEventCount(t, h.st))
+
+	// Ensure never downgrades or modifies a derived row.
+	derived := ingest("still derived provenance")
+	_, err = h.svc.EnsureVerifiedProvenance(ctx, derived.ID, knowledge.TrustProvenancePatch{
+		VerifiedBy: domain.VerifiedByOperator,
+		VerifiedAt: h.now,
+	})
+	require.Error(t, err)
+	unchanged, err := h.st.GetKnowledgeItem(ctx, derived.ID)
+	require.NoError(t, err)
+	require.Equal(t, domain.KnowledgeTrustDerived, unchanged.Trust)
+	require.NotContains(t, unchanged.ProvenanceJSON, "verified_by")
+
+	require.NoError(t, h.st.VerifyEventChain(ctx))
+}

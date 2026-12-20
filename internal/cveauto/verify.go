@@ -951,6 +951,7 @@ func (s *Service) RetryPromotion(ctx context.Context, verificationID string) (Ve
 		return result, err
 	}
 	defer release()
+	ctx = s.markCVELockHeld(ctx, v.CVEID)
 	return s.retryPromotionLocked(ctx, v)
 }
 
@@ -1002,6 +1003,7 @@ func (s *Service) Verify(ctx context.Context, cveID string, opts VerifyOptions) 
 		return result, err
 	}
 	defer release()
+	ctx = s.markCVELockHeld(ctx, cveID)
 
 	now := s.nowUTC()
 	var existingState *domain.AutoVerifyState

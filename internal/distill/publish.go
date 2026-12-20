@@ -104,13 +104,16 @@ type distillIdeaHashPayload struct {
 }
 
 type distillTrustEventPayload struct {
-	CVEID            string   `json:"cve_id"`
-	DocID            string   `json:"doc_id"`
-	Version          int      `json:"version"`
-	ContentHash      string   `json:"content_hash"`
-	KnowledgeItemIDs []string `json:"knowledge_item_ids"`
-	From             string   `json:"from"`
-	To               string   `json:"to"`
+	CVEID                string   `json:"cve_id"`
+	DocID                string   `json:"doc_id"`
+	Version              int      `json:"version"`
+	ContentHash          string   `json:"content_hash"`
+	KnowledgeItemIDs     []string `json:"knowledge_item_ids"`
+	From                 string   `json:"from"`
+	To                   string   `json:"to"`
+	VerifiedBy           string   `json:"verified_by,omitempty"`
+	VerificationID       string   `json:"verification_id,omitempty"`
+	EvidenceManifestHash string   `json:"evidence_manifest_hash,omitempty"`
 }
 
 type distillDeletedEventPayload struct {
@@ -600,112 +603,15 @@ func (s *Service) cleanupSupersededLakeItems(previous *domain.DistillDoc) {
 }
 
 // PromoteTrust moves a ready document, its ideas and their lake rows to
-// verified. Trust is monotonic; staging requires a 10-500 character note.
+// verified using explicit operator provenance. Trust is monotonic; staging
+// requires a 10-500 character note. It delegates to PromoteVerified so manual
+// operator promotion and AI verification share one promotion transaction.
 func (s *Service) PromoteTrust(ctx context.Context, cveID, note string) (domain.DistillDoc, error) {
-	var zero domain.DistillDoc
-	if s == nil || s.Store == nil || s.Lake == nil {
-		return zero, ErrDistillerUnavailable
-	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	cveID = normalizeDistillCVE(cveID)
-	if !distillCVEPattern.MatchString(cveID) {
-		return zero, fmt.Errorf("%w: %s", ErrDistillCVENotFound, cveID)
-	}
-	note = strings.TrimSpace(note)
-	if runes := len([]rune(note)); runes < distillMinPromoteNote || runes > distillMaxPromoteNote {
-		return zero, fmt.Errorf("distill: promotion note must be between %d and %d characters", distillMinPromoteNote, distillMaxPromoteNote)
-	}
-	release, err := s.acquireCompileLock(ctx, cveID)
-	if err != nil {
-		return zero, err
-	}
-	defer release()
-	doc, err := s.Store.GetDistillDocByCVE(ctx, cveID)
-	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			return zero, fmt.Errorf("%w: %w", ErrDistillCVENotFound, err)
-		}
-		return zero, err
-	}
-	if doc.Status != domain.DistillStatusReady {
-		return *doc, fmt.Errorf("distill: promotion requires a ready document (status %s)", doc.Status)
-	}
-	if doc.EffectiveTrust() == domain.KnowledgeTrustVerified {
-		return *doc, fmt.Errorf("distill: document %s is already verified", doc.CVEID)
-	}
-	if doc.EffectiveTrust() != domain.KnowledgeTrustDerived {
-		return *doc, fmt.Errorf("distill: promotion requires derived trust (current %s)", doc.EffectiveTrust())
-	}
-	if err := s.Lake.PromoteLakeTrust(ctx, *doc, doc.Ideas, note); err != nil {
-		return *doc, err
-	}
-	now := s.nowUTC()
-	if err := s.promoteTrustAtomic(ctx, doc, now); err != nil {
-		return *doc, err
-	}
-	doc.Trust = domain.KnowledgeTrustVerified
-	doc.UpdatedAt = now
-	for idx := range doc.Ideas {
-		doc.Ideas[idx].Trust = domain.KnowledgeTrustVerified
-		doc.Ideas[idx].UpdatedAt = now
-	}
-	return *doc, nil
-}
-
-func (s *Service) promoteTrustAtomic(ctx context.Context, doc *domain.DistillDoc, now time.Time) error {
-	// The corpus store exposes state/publish but not a trust-only update; this
-	// immediate transaction promotes the doc, its ideas and the audit event
-	// together without touching content, version, visibility or FTS text.
-	err := s.Store.WithImmediateTx(ctx, func(conn *sql.Conn) error {
-		formatted := now.Format(distillSQLTimeLayout)
-		res, err := conn.ExecContext(ctx, `UPDATE cve_distill_docs SET trust=?, updated_at=?
-			WHERE id=? AND version=? AND content_hash=? AND status=? AND trust=?`,
-			string(domain.KnowledgeTrustVerified), formatted, doc.ID, doc.Version, doc.ContentHash,
-			string(domain.DistillStatusReady), string(domain.KnowledgeTrustDerived))
-		if err != nil {
-			return fmt.Errorf("distill: promote document trust: %w", err)
-		}
-		n, err := res.RowsAffected()
-		if err != nil {
-			return err
-		}
-		if n != 1 {
-			return fmt.Errorf("%w: document changed before promotion", ErrDistillPublishConflict)
-		}
-		if _, err := conn.ExecContext(ctx, `UPDATE cve_attack_ideas SET trust=?, updated_at=?
-			WHERE doc_id=? AND trust=?`, string(domain.KnowledgeTrustVerified), formatted,
-			doc.ID, string(domain.KnowledgeTrustDerived)); err != nil {
-			return fmt.Errorf("distill: promote idea trust: %w", err)
-		}
-		raw, err := json.Marshal(distillTrustEventPayload{
-			CVEID:            doc.CVEID,
-			DocID:            doc.ID,
-			Version:          doc.Version,
-			ContentHash:      doc.ContentHash,
-			KnowledgeItemIDs: docKnowledgeItemIDs(*doc),
-			From:             string(domain.KnowledgeTrustDerived),
-			To:               string(domain.KnowledgeTrustVerified),
-		})
-		if err != nil {
-			return fmt.Errorf("distill: encode trust audit event: %w", err)
-		}
-		if _, err := s.Store.AppendEventTx(ctx, conn, domain.Event{
-			Ts:          now,
-			Kind:        distillTrustPromotedEvt,
-			ActorType:   domain.EventActorSystem,
-			ActorID:     "distiller",
-			PayloadJSON: string(raw),
-		}); err != nil {
-			return fmt.Errorf("distill: append trust audit event: %w", err)
-		}
-		return nil
+	return s.PromoteVerified(ctx, domain.VerifiedPromotion{
+		CVEID:      cveID,
+		VerifiedBy: domain.VerifiedByOperator,
+		Note:       note,
 	})
-	if err != nil {
-		return fmt.Errorf("distill: promote trust: %w", err)
-	}
-	return nil
 }
 
 // DeleteDoc removes the corpus document, ideas, FTS rows and lake items. The
