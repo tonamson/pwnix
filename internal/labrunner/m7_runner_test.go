@@ -26,7 +26,7 @@ func TestSecurityM7RunnerUnavailableFailClosed(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, avail.Available)
 	require.Contains(t, avail.Reason, "dind engine is not configured")
-	_, err = nilRunner.NetworkEnsure(ctx, NetworkSpec{Name: "rt-lab-eng1-net", EngagementID: "eng1", Profile: NetworkProfileIsolated})
+	_, err = nilRunner.NetworkEnsure(ctx, NetworkSpec{Name: "pwnix-lab-eng1-net", EngagementID: "eng1", Profile: NetworkProfileIsolated})
 	require.Error(t, err)
 	require.True(t, IsRunnerUnavailable(err))
 	_, err = nilRunner.CreateContainer(ctx, ContainerSpec{})
@@ -85,7 +85,7 @@ func TestSecurityM7RunnerUnavailableFailClosed(t *testing.T) {
 	require.Contains(t, avail.Reason, phase3.ImageLabWine)
 	_, err = wine.CreateContainer(ctx, ContainerSpec{
 		EngagementID: "eng1", ServiceName: "rubeus", Image: phase3.ImageLabWine,
-		Networks:       []NetworkAttachment{{Name: "rt-lab-eng1-win-net", Profile: NetworkProfileIsolated, Internal: true}},
+		Networks:       []NetworkAttachment{{Name: "pwnix-lab-eng1-win-net", Profile: NetworkProfileIsolated, Internal: true}},
 		ReadOnlyRootfs: true,
 	})
 	require.Error(t, err)
@@ -118,7 +118,7 @@ func TestSecurityM7RunnerHardeningIsolatedL2AndBounds(t *testing.T) {
 
 	// isolated_l2: internal bridge, no IP masquerade, no fallback gateway.
 	l2, err := runner.NetworkEnsure(ctx, NetworkSpec{
-		Name: "rt-lab-eng1-svc-l2", EngagementID: "eng1",
+		Name: "pwnix-lab-eng1-svc-l2", EngagementID: "eng1",
 		Profile: NetworkProfileIsolatedL2,
 		Labels:  map[string]string{labelService: "responder"},
 	})
@@ -149,9 +149,9 @@ func TestSecurityM7RunnerHardeningIsolatedL2AndBounds(t *testing.T) {
 	beforeNetCreates := len(engine.networkCreates)
 	for _, spec := range []NetworkSpec{
 		{Name: "host", EngagementID: "eng1", Profile: NetworkProfileIsolated},
-		{Name: "rt-lab-eng1-x", EngagementID: "eng1", Profile: "host"},
+		{Name: "pwnix-lab-eng1-x", EngagementID: "eng1", Profile: "host"},
 		{Name: "rt-egress-eng1", EngagementID: "eng1", Profile: NetworkProfileIsolated},
-		{Name: "rt-lab-eng1-bad", EngagementID: "", Profile: NetworkProfileIsolated},
+		{Name: "pwnix-lab-eng1-bad", EngagementID: "", Profile: NetworkProfileIsolated},
 	} {
 		_, err := runner.NetworkEnsure(ctx, spec)
 		require.Error(t, err, spec.Name)
@@ -304,20 +304,20 @@ func TestSecurityM7RunnerHardeningIsolatedL2AndBounds(t *testing.T) {
 	beforeWineCreates := len(engine.containerCreates)
 	_, err = wine.CreateContainer(ctx, ContainerSpec{
 		EngagementID: "eng1", ServiceName: "rubeus", Image: phase3.ImageLabTools,
-		Networks:       []NetworkAttachment{{Name: "rt-lab-eng1-win-net", Profile: NetworkProfileIsolated, Internal: true}},
+		Networks:       []NetworkAttachment{{Name: "pwnix-lab-eng1-win-net", Profile: NetworkProfileIsolated, Internal: true}},
 		ReadOnlyRootfs: true,
 	})
 	require.Error(t, err)
 	require.True(t, IsRunnerUnavailable(err))
 	_, err = wine.CreateContainer(ctx, ContainerSpec{
 		EngagementID: "eng1", ServiceName: "rubeus", Image: phase3.ImageLabWine,
-		Networks:       []NetworkAttachment{{Name: "rt-lab-eng1-win-l2", Profile: NetworkProfileIsolatedL2, Internal: true}},
+		Networks:       []NetworkAttachment{{Name: "pwnix-lab-eng1-win-l2", Profile: NetworkProfileIsolatedL2, Internal: true}},
 		ReadOnlyRootfs: true,
 	})
 	require.Error(t, err)
 	_, err = wine.RunEphemeral(ctx, EphemeralSpec{
 		EngagementID: "eng1", Image: phase3.ImageLabTools, Cmd: []string{"/bin/true"},
-		NetworkName: "rt-lab-eng1-win-net",
+		NetworkName: "pwnix-lab-eng1-win-net",
 	})
 	require.Error(t, err)
 	require.True(t, IsRunnerUnavailable(err))
@@ -365,8 +365,8 @@ func TestM7RunnerLiveSmoke(t *testing.T) {
 		name := "rt-m7-secret-smoke-" + strings.ReplaceAll(time.Now().UTC().Format("20060102150405.000000000"), ".", "")
 		id, err := client.ContainerCreate(ctx, name, dind.ContainerSpec{
 			Image:          "pwnix-cloud-tools:local",
-			Entrypoint:     []string{"/usr/local/bin/rt-cloud-wait"},
-			Cmd:            []string{"/bin/sh", "-c", `stat -c '%a %u %g' /run/rt-cloud/credentials`},
+			Entrypoint:     []string{"/usr/local/bin/pwnix-cloud-wait"},
+			Cmd:            []string{"/bin/sh", "-c", `stat -c '%a %u %g' /run/pwnix-cloud/credentials`},
 			User:           "65532:65532",
 			WorkingDir:     "/work",
 			ReadOnlyRootfs: true,
@@ -391,7 +391,7 @@ func TestM7RunnerLiveSmoke(t *testing.T) {
 		require.NoError(t, client.ContainerStart(ctx, id))
 		_, err = client.CopyFromContainer(ctx, id, sandbox.CloudRunDir+"/credentials")
 		require.Error(t, err, "secret file must not exist before post-start upload")
-		dummySecret := []byte("[rt-cloud]\naws_access_key_id = AKIAIOSFODNN7EXAMPLE\naws_secret_access_key = dummy-smoke-secret-value\n")
+		dummySecret := []byte("[pwnix-cloud]\naws_access_key_id = AKIAIOSFODNN7EXAMPLE\naws_secret_access_key = dummy-smoke-secret-value\n")
 		require.NoError(t, client.PutArchiveFiles(ctx, id, sandbox.CloudRunDir, []dind.ArchiveFile{{
 			Path: "credentials", Data: dummySecret,
 			Mode: sandbox.CredentialFileMode, UID: sandbox.SandboxFileUID, GID: sandbox.SandboxFileGID,
@@ -415,8 +415,8 @@ func TestM7RunnerLiveSmoke(t *testing.T) {
 		runner := NewDindRunner(client, nil)
 		stamp := strings.ReplaceAll(time.Now().UTC().Format("150405.000000000"), ".", "")
 		engID := "smoke-" + stamp
-		netName := "rt-lab-" + engID + "-svc-net"
-		volName := "rt-lab-" + engID + "-svc-work"
+		netName := "pwnix-lab-" + engID + "-svc-net"
+		volName := "pwnix-lab-" + engID + "-svc-work"
 		netInfo, err := runner.NetworkEnsure(ctx, NetworkSpec{
 			Name: netName, EngagementID: engID, Profile: NetworkProfileIsolated,
 			Labels: map[string]string{labelService: "atomic"},

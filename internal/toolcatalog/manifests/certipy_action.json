@@ -1,6 +1,6 @@
 {
   "name": "certipy_action",
-  "description": "Enumerate Active Directory Certificate Services with pinned Certipy 5.1.0 using fixed JSON-only argv: find/enum_ca discovery against an explicit IPv4 DC and PFX certificate authentication through the fixed rt-certipy-auth.py helper. Only bounded sanitized JSON is parsed; PFX/private-key/ccache/NT-hash material is never collected or emitted, and certificate authentication fails closed without staged certificate material.",
+  "description": "Enumerate Active Directory Certificate Services with pinned Certipy 5.1.0 using fixed JSON-only argv: find/enum_ca discovery against an explicit IPv4 DC and PFX certificate authentication through the fixed pwnix-certipy-auth.py helper. Only bounded sanitized JSON is parsed; PFX/private-key/ccache/NT-hash material is never collected or emitted, and certificate authentication fails closed without staged certificate material.",
   "pack": "apt-internal",
   "class": "apt",
   "image": "pwnix-tools-apt:local",
@@ -73,7 +73,7 @@
   "max_output_bytes": 1048576,
   "requires_approval": true,
   "version": "1",
-  "checksum": "sha256:3704ba8b6c29cf738bd46753b0d552a5ed902e08f5c0afb42a673bdaf2fdf5a0",
+  "checksum": "sha256:7e5df405a1e02272f945883565b4092d0a75ffadf2e4302c73bc71ef7565e6b1",
   "license": "MIT",
   "license_note": "Certipy MIT; internal-only; license at /opt/rt/licenses/certipy",
   "uses_credentials": true,

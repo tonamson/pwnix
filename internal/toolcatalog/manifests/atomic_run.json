@@ -4,9 +4,9 @@
   "pack": "phase3",
   "class": "phase3",
   "image": "pwnix-lab-tools:local",
-  "binary": "/usr/local/bin/rt-atomic",
+  "binary": "/usr/local/bin/pwnix-atomic",
   "argv_prefix": [
-    "/usr/local/bin/rt-atomic"
+    "/usr/local/bin/pwnix-atomic"
   ],
   "input_schema": {
     "type": "object",

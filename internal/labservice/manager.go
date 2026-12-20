@@ -168,7 +168,7 @@ func resourceBase(engagementID, serviceName, serviceID string) string {
 	if id == "" {
 		id = "svc"
 	}
-	return "rt-lab-" + sanitizePart(engagementID, 20) + "-" + sanitizePart(serviceName, 20) + "-" + id
+	return "pwnix-lab-" + sanitizePart(engagementID, 20) + "-" + sanitizePart(serviceName, 20) + "-" + id
 }
 
 func sanitizePart(s string, max int) string {

@@ -25,41 +25,41 @@ func cloudTestSpec() CloudToolRunSpec {
 		EngagementID:     "eng-1",
 		RunID:            "run-1",
 		ToolInvocationID: "inv-1",
-		ContainerName:    "rt-cloud-test",
+		ContainerName:    "pwnix-cloud-test",
 		Image:            "pwnix-cloud-tools:local",
-		CloudNetwork:     "rt-cloud-eng-1",
+		CloudNetwork:     "pwnix-cloud-eng-1",
 		ProxyHosts:       []string{"sts.amazonaws.com", "*.s3.amazonaws.com"},
 		Cmd: []string{
-			"/usr/local/bin/rt-prowler",
+			"/usr/local/bin/pwnix-prowler",
 			"--provider", "aws",
 			"--account-id", "123456789012",
 			"--account-ref", "acct_abc123",
 			"--region", "us-east-1",
 			"--endpoint", "https://sts.amazonaws.com",
-			"--profile", "rt-cloud",
+			"--profile", "pwnix-cloud",
 			"--output=json",
 		},
 		SecretFiles: []CloudSecretFile{
 			{
-				Path: "/run/rt-cloud/credentials",
-				Data: []byte("[rt-cloud]\naws_access_key_id = AKIAIOSFODNN7EXAMPLE\naws_secret_access_key = supersecretvalue\n"),
+				Path: "/run/pwnix-cloud/credentials",
+				Data: []byte("[pwnix-cloud]\naws_access_key_id = AKIAIOSFODNN7EXAMPLE\naws_secret_access_key = supersecretvalue\n"),
 				Mode: CredentialFileMode, UID: SandboxFileUID, GID: SandboxFileGID,
 			},
 			{
-				Path: "/run/rt-cloud/config",
-				Data: []byte("[profile rt-cloud]\nregion = us-east-1\n"),
+				Path: "/run/pwnix-cloud/config",
+				Data: []byte("[profile pwnix-cloud]\nregion = us-east-1\n"),
 				Mode: CredentialFileMode, UID: SandboxFileUID, GID: SandboxFileGID,
 			},
 			{
-				Path: "/run/rt-cloud/data.json",
+				Path: "/run/pwnix-cloud/data.json",
 				Data: []byte(`{"provider":"aws"}`),
 				Mode: ReadOnlyFileMode, UID: SandboxFileUID, GID: SandboxFileGID,
 			},
 		},
 		Env: map[string]string{
-			"AWS_SHARED_CREDENTIALS_FILE": "/run/rt-cloud/credentials",
-			"AWS_CONFIG_FILE":             "/run/rt-cloud/config",
-			"AWS_PROFILE":                 "rt-cloud",
+			"AWS_SHARED_CREDENTIALS_FILE": "/run/pwnix-cloud/credentials",
+			"AWS_CONFIG_FILE":             "/run/pwnix-cloud/config",
+			"AWS_PROFILE":                 "pwnix-cloud",
 			"AWS_EC2_METADATA_DISABLED":   "true",
 		},
 		MaxOutputBytes: 4096,
@@ -101,7 +101,7 @@ func TestCloudRunToolPostsStartSecretsExactHeadersAndHardening(t *testing.T) {
 	fe := newFakeEngine(t)
 	var logs bytes.Buffer
 	logs.Write(fakeLogFrame(1, "stdout supersecretvalue AKIAIOSFODNN7EXAMPLE\n"))
-	logs.Write(fakeLogFrame(2, "stderr [rt-cloud]\naws_secret_access_key = supersecretvalue\n"))
+	logs.Write(fakeLogFrame(2, "stderr [pwnix-cloud]\naws_secret_access_key = supersecretvalue\n"))
 	fe.setLogsBody(logs.Bytes())
 
 	m := NewManager(fe.client(t), t.TempDir())
@@ -122,23 +122,23 @@ func TestCloudRunToolPostsStartSecretsExactHeadersAndHardening(t *testing.T) {
 	require.Len(t, createReqs, 1)
 	body := decodeBodyMap(t, createReqs[0].Body)
 	require.Equal(t, "pwnix-cloud-tools:local", body["Image"])
-	require.Equal(t, []any{"/usr/local/bin/rt-cloud-wait"}, body["Entrypoint"])
+	require.Equal(t, []any{"/usr/local/bin/pwnix-cloud-wait"}, body["Entrypoint"])
 	require.Equal(t, []any{
-		"/usr/local/bin/rt-prowler",
+		"/usr/local/bin/pwnix-prowler",
 		"--provider", "aws",
 		"--account-id", "123456789012",
 		"--account-ref", "acct_abc123",
 		"--region", "us-east-1",
 		"--endpoint", "https://sts.amazonaws.com",
-		"--profile", "rt-cloud",
+		"--profile", "pwnix-cloud",
 		"--output=json",
 	}, body["Cmd"])
 	require.Equal(t, "65532:65532", body["User"])
 	require.Equal(t, map[string]string{
-		"AWS_CONFIG_FILE":             "/run/rt-cloud/config",
+		"AWS_CONFIG_FILE":             "/run/pwnix-cloud/config",
 		"AWS_EC2_METADATA_DISABLED":   "true",
-		"AWS_PROFILE":                 "rt-cloud",
-		"AWS_SHARED_CREDENTIALS_FILE": "/run/rt-cloud/credentials",
+		"AWS_PROFILE":                 "pwnix-cloud",
+		"AWS_SHARED_CREDENTIALS_FILE": "/run/pwnix-cloud/credentials",
 	}, envMap(t, body["Env"]))
 	require.NotContains(t, string(createReqs[0].Body), "supersecretvalue")
 	require.NotContains(t, string(createReqs[0].Body), "AKIAIOSFODNN7EXAMPLE")
@@ -147,8 +147,8 @@ func TestCloudRunToolPostsStartSecretsExactHeadersAndHardening(t *testing.T) {
 	require.Equal(t, []any{"ALL"}, hc["CapDrop"])
 	require.Equal(t, []any{"no-new-privileges"}, hc["SecurityOpt"])
 	require.Equal(t, map[string]any{
-		"/run/rt-cloud": "rw,noexec,nosuid,size=1m,mode=0700,uid=65532",
-		"/tmp":          "rw,noexec,nosuid,size=64m",
+		"/run/pwnix-cloud": "rw,noexec,nosuid,size=1m,mode=0700,uid=65532",
+		"/tmp":             "rw,noexec,nosuid,size=64m",
 	}, hc["Tmpfs"])
 	require.Equal(t, []any{
 		map[string]any{"Type": "volume", "Target": "/work"},
@@ -160,7 +160,7 @@ func TestCloudRunToolPostsStartSecretsExactHeadersAndHardening(t *testing.T) {
 	require.Equal(t, float64(536870912), hc["Memory"])
 	require.Equal(t, float64(256), hc["PidsLimit"])
 	require.Equal(t, float64(500000000), hc["NanoCpus"])
-	require.Equal(t, "rt-cloud-eng-1", hc["NetworkMode"])
+	require.Equal(t, "pwnix-cloud-eng-1", hc["NetworkMode"])
 	require.Equal(t, false, hc["AutoRemove"])
 
 	// No archive upload before container start.
@@ -181,7 +181,7 @@ func TestCloudRunToolPostsStartSecretsExactHeadersAndHardening(t *testing.T) {
 	require.True(t, view.VolumesRemoved)
 	require.Len(t, view.ArchiveCalls, 2)
 	for _, call := range view.ArchiveCalls {
-		require.Equal(t, "/run/rt-cloud", call.Path)
+		require.Equal(t, "/run/pwnix-cloud", call.Path)
 	}
 	first := readCloudTar(t, view.ArchiveCalls[0].Tar)
 	require.Len(t, first, 3)
@@ -221,7 +221,7 @@ func TestCloudRunToolLimitsClampAndDefaults(t *testing.T) {
 		NanoCPUs:    4.0,
 		PidsLimit:   2048,
 	}
-	spec.ContainerName = "rt-cloud-clamp"
+	spec.ContainerName = "pwnix-cloud-clamp"
 	_, err := m.RunCloudTool(context.Background(), spec)
 	require.NoError(t, err)
 	body := decodeBodyMap(t, fe.requestsFor("container-create")[0].Body)
@@ -250,9 +250,9 @@ func TestCloudRunToolValidationFailures(t *testing.T) {
 		"control arg":           func(s *CloudToolRunSpec) { s.Cmd = append(s.Cmd, "bad\narg") },
 		"bad proxy host":        func(s *CloudToolRunSpec) { s.ProxyHosts = []string{"evil host"} },
 		"secret outside dir":    func(s *CloudToolRunSpec) { s.SecretFiles[0].Path = "/etc/passwd" },
-		"secret nested dir":     func(s *CloudToolRunSpec) { s.SecretFiles[0].Path = "/run/rt-cloud/sub/credentials" },
-		"secret traversal":      func(s *CloudToolRunSpec) { s.SecretFiles[0].Path = "/run/rt-cloud/../credentials" },
-		"secret ready marker":   func(s *CloudToolRunSpec) { s.SecretFiles[0].Path = "/run/rt-cloud/.ready" },
+		"secret nested dir":     func(s *CloudToolRunSpec) { s.SecretFiles[0].Path = "/run/pwnix-cloud/sub/credentials" },
+		"secret traversal":      func(s *CloudToolRunSpec) { s.SecretFiles[0].Path = "/run/pwnix-cloud/../credentials" },
+		"secret ready marker":   func(s *CloudToolRunSpec) { s.SecretFiles[0].Path = "/run/pwnix-cloud/.ready" },
 		"duplicate secret": func(s *CloudToolRunSpec) {
 			s.SecretFiles = append(s.SecretFiles, s.SecretFiles[0])
 		},
@@ -262,7 +262,7 @@ func TestCloudRunToolValidationFailures(t *testing.T) {
 		},
 		"oversized secret": func(s *CloudToolRunSpec) {
 			s.SecretFiles = []CloudSecretFile{{
-				Path: "/run/rt-cloud/credentials", Data: bytes.Repeat([]byte("x"), maxCloudSecretFileBytes+1),
+				Path: "/run/pwnix-cloud/credentials", Data: bytes.Repeat([]byte("x"), maxCloudSecretFileBytes+1),
 				Mode: CredentialFileMode, UID: SandboxFileUID, GID: SandboxFileGID,
 			}}
 		},
@@ -531,7 +531,7 @@ func TestCloudSecretInjectionRealDind(t *testing.T) {
 	spec := dind.ContainerSpec{
 		Image:          cloudToolsImage,
 		Entrypoint:     []string{cloudWaitEntrypoint},
-		Cmd:            []string{"/bin/sh", "-c", `stat -c '%a %u %g' /run/rt-cloud/credentials`},
+		Cmd:            []string{"/bin/sh", "-c", `stat -c '%a %u %g' /run/pwnix-cloud/credentials`},
 		User:           fmt.Sprintf("%d:%d", cloudFileUID, cloudFileGID),
 		WorkingDir:     workMountTarget,
 		ReadOnlyRootfs: true,
@@ -544,7 +544,7 @@ func TestCloudSecretInjectionRealDind(t *testing.T) {
 		NetworkMode:    "none",
 		AutoRemove:     false,
 	}
-	name := fmt.Sprintf("rt-cloud-secret-smoke-%d", time.Now().UnixNano())
+	name := fmt.Sprintf("pwnix-cloud-secret-smoke-%d", time.Now().UnixNano())
 	id, err := client.ContainerCreate(ctx, name, spec)
 	require.NoError(t, err)
 	t.Cleanup(func() {
@@ -558,7 +558,7 @@ func TestCloudSecretInjectionRealDind(t *testing.T) {
 	_, err = client.CopyFromContainer(ctx, id, CloudRunDir+"/credentials")
 	require.Error(t, err, "secret file must not exist before the post-start upload")
 
-	secret := []byte("[rt-cloud]\naws_access_key_id = AKIAIOSFODNN7EXAMPLE\naws_secret_access_key = supersecretvalue\n")
+	secret := []byte("[pwnix-cloud]\naws_access_key_id = AKIAIOSFODNN7EXAMPLE\naws_secret_access_key = supersecretvalue\n")
 	require.NoError(t, client.PutArchiveFiles(ctx, id, CloudRunDir, []dind.ArchiveFile{{
 		Path: "credentials", Data: secret, Mode: CredentialFileMode, UID: SandboxFileUID, GID: SandboxFileGID,
 	}}))
@@ -586,12 +586,12 @@ func TestEnsureCloudNetworkIsolatedAndHardened(t *testing.T) {
 
 	info, err := m.EnsureCloudNetwork(context.Background(), engagementID, secret)
 	require.NoError(t, err)
-	require.Equal(t, "rt-cloud-12345678-123", info.Name)
+	require.Equal(t, "pwnix-cloud-12345678-123", info.Name)
 	require.Equal(t, "http://cloud_"+engagementID+":"+secret+"@rtguard:8080", info.ProxyURL)
 	fe.requireBefore(t, "network-inspect", "network-create")
 	fe.requireBefore(t, "network-create", "network-connect")
 	createBody := decodeBodyMap(t, fe.requestsFor("network-create")[0].Body)
-	require.Equal(t, "rt-cloud-12345678-123", createBody["Name"])
+	require.Equal(t, "pwnix-cloud-12345678-123", createBody["Name"])
 	require.Equal(t, true, createBody["Internal"])
 	require.Equal(t, map[string]any{
 		"rt.m7.cloud":   "true",
@@ -681,7 +681,7 @@ func cloudContextArgs() []string {
 		"--account-ref", "acct_abc123",
 		"--region", "us-east-1",
 		"--endpoint", "https://sts.amazonaws.com",
-		"--profile", "rt-cloud",
+		"--profile", "pwnix-cloud",
 		"--output=json",
 	}
 }
@@ -693,13 +693,13 @@ func TestCloudWrappersTranslateContextAndKeepSecretsOutOfArgv(t *testing.T) {
 
 	t.Run("prowler", func(t *testing.T) {
 		args := append(cloudContextArgs(), "--services", "s3")
-		out, stderr, code := runCloudWrapper(t, "docker/cloud-tools/rt-prowler", "/opt/rt-cloud/venv-prowler/bin/prowler", args, cloudDir)
+		out, stderr, code := runCloudWrapper(t, "docker/cloud-tools/pwnix-prowler", "/opt/pwnix-cloud/venv-prowler/bin/prowler", args, cloudDir)
 		require.Equal(t, 0, code, stderr)
 		lines := strings.Split(strings.TrimSpace(out), "\n")
 		require.Equal(t, []string{
 			"ARG=aws",
 			"ARG=--region", "ARG=us-east-1",
-			"ARG=--profile", "ARG=rt-cloud",
+			"ARG=--profile", "ARG=pwnix-cloud",
 			"ARG=-M", "ARG=json-ocsf",
 			"ARG=-o", "ARG=/work/out",
 			"ARG=--services", "ARG=s3",
@@ -714,28 +714,28 @@ func TestCloudWrappersTranslateContextAndKeepSecretsOutOfArgv(t *testing.T) {
 	})
 
 	t.Run("pacu", func(t *testing.T) {
-		args := append(cloudContextArgs(), "--module", "whoami", "--session", "rt-cloud")
-		out, stderr, code := runCloudWrapper(t, "docker/cloud-tools/rt-pacu", "/opt/rt-cloud/venv-pacu/bin/pacu", args, cloudDir)
+		args := append(cloudContextArgs(), "--module", "whoami", "--session", "pwnix-cloud")
+		out, stderr, code := runCloudWrapper(t, "docker/cloud-tools/pwnix-pacu", "/opt/pwnix-cloud/venv-pacu/bin/pacu", args, cloudDir)
 		require.Equal(t, 0, code, stderr)
-		require.Contains(t, out, "ARG=--module\nARG=whoami\nARG=--session\nARG=rt-cloud\n")
+		require.Contains(t, out, "ARG=--module\nARG=whoami\nARG=--session\nARG=pwnix-cloud\n")
 		require.NotContains(t, out, "ARG=--provider")
 		require.NotContains(t, out, "ARG=--account-id")
 		require.Contains(t, out, "ENV_AWS_DEFAULT_REGION=us-east-1\n")
 		require.Contains(t, out, "ENV_AWS_ENDPOINT_URL=https://sts.amazonaws.com\n")
-		require.Contains(t, out, "ENV_AWS_PROFILE=rt-cloud\n")
+		require.Contains(t, out, "ENV_AWS_PROFILE=pwnix-cloud\n")
 	})
 
 	t.Run("pacu rejects non-aws", func(t *testing.T) {
 		args := cloudContextArgs()
 		args[1] = "gcp"
-		_, stderr, code := runCloudWrapper(t, "docker/cloud-tools/rt-pacu", "/opt/rt-cloud/venv-pacu/bin/pacu", args, cloudDir)
+		_, stderr, code := runCloudWrapper(t, "docker/cloud-tools/pwnix-pacu", "/opt/pwnix-cloud/venv-pacu/bin/pacu", args, cloudDir)
 		require.Equal(t, 64, code)
 		require.Contains(t, stderr, "unsupported provider")
 	})
 
 	t.Run("stratus", func(t *testing.T) {
 		args := append(cloudContextArgs(), "--technique", "aws.defense-evasion.cloudtrail-stop", "--detonate", "--cleanup")
-		out, stderr, code := runCloudWrapper(t, "docker/cloud-tools/rt-stratus", "/usr/local/bin/stratus", args, cloudDir)
+		out, stderr, code := runCloudWrapper(t, "docker/cloud-tools/pwnix-stratus", "/usr/local/bin/stratus", args, cloudDir)
 		require.Equal(t, 0, code, stderr)
 		require.Contains(t, out, "ARG=--technique\nARG=aws.defense-evasion.cloudtrail-stop\nARG=--detonate\nARG=--cleanup\n")
 		require.Contains(t, out, "ENV_AWS_ENDPOINT_URL=https://sts.amazonaws.com\n")
@@ -743,13 +743,13 @@ func TestCloudWrappersTranslateContextAndKeepSecretsOutOfArgv(t *testing.T) {
 
 	t.Run("scoutsuite", func(t *testing.T) {
 		args := append(cloudContextArgs(), "--output-dir", "/work/out")
-		out, stderr, code := runCloudWrapper(t, "docker/cloud-scoutsuite/pwnix-cloud-scoutsuite", "/opt/rt-cloud/venv-scoutsuite/bin/scout", args, cloudDir)
+		out, stderr, code := runCloudWrapper(t, "docker/cloud-scoutsuite/pwnix-cloud-scoutsuite", "/opt/pwnix-cloud/venv-scoutsuite/bin/scout", args, cloudDir)
 		require.Equal(t, 0, code, stderr)
 		lines := strings.Split(strings.TrimSpace(out), "\n")
 		require.Equal(t, []string{
 			"ARG=aws",
 			"ARG=--region", "ARG=us-east-1",
-			"ARG=--profile", "ARG=rt-cloud",
+			"ARG=--profile", "ARG=pwnix-cloud",
 			"ARG=--output-dir", "ARG=/work/out",
 			"ENV_AWS_ENDPOINT_URL=https://sts.amazonaws.com",
 			"ENV_AWS_DEFAULT_REGION=",
@@ -760,7 +760,7 @@ func TestCloudWrappersTranslateContextAndKeepSecretsOutOfArgv(t *testing.T) {
 	})
 
 	t.Run("cloud_enum", func(t *testing.T) {
-		out, stderr, code := runCloudWrapper(t, "docker/cloud-tools/rt-cloud-enum", "/opt/rt-cloud/venv-cloud-enum/bin/python", []string{"--keyword", "acme-corp", "--output=json"}, cloudDir)
+		out, stderr, code := runCloudWrapper(t, "docker/cloud-tools/pwnix-cloud-enum", "/opt/pwnix-cloud/venv-cloud-enum/bin/python", []string{"--keyword", "acme-corp", "--output=json"}, cloudDir)
 		require.Equal(t, 0, code, stderr)
 		require.Contains(t, out, "ARG=--keyword\nARG=acme-corp\nARG=--output=json\n")
 		require.Contains(t, out, "ENV_HTTP_PROXY="+proxyURL)
@@ -770,33 +770,33 @@ func TestCloudWrappersTranslateContextAndKeepSecretsOutOfArgv(t *testing.T) {
 		// Valid prefix but shell metacharacter in endpoint/provider/order.
 		cases := [][]string{
 			{"--provider", "aws"},
-			{"--provider", "aws", "--account-id", "123456789012", "--account-ref", "acct", "--region", "us-east-1", "--endpoint", "https://sts.amazonaws.com;rm", "--profile", "rt-cloud", "--output=json"},
-			{"--provider", "aws;id", "--account-id", "123456789012", "--account-ref", "acct", "--region", "us-east-1", "--endpoint", "https://sts.amazonaws.com", "--profile", "rt-cloud", "--output=json"},
-			{"--provider", "aws", "--account-id", "123 456", "--account-ref", "acct", "--region", "us-east-1", "--endpoint", "https://sts.amazonaws.com", "--profile", "rt-cloud", "--output=json"},
+			{"--provider", "aws", "--account-id", "123456789012", "--account-ref", "acct", "--region", "us-east-1", "--endpoint", "https://sts.amazonaws.com;rm", "--profile", "pwnix-cloud", "--output=json"},
+			{"--provider", "aws;id", "--account-id", "123456789012", "--account-ref", "acct", "--region", "us-east-1", "--endpoint", "https://sts.amazonaws.com", "--profile", "pwnix-cloud", "--output=json"},
+			{"--provider", "aws", "--account-id", "123 456", "--account-ref", "acct", "--region", "us-east-1", "--endpoint", "https://sts.amazonaws.com", "--profile", "pwnix-cloud", "--output=json"},
 			{"--provider", "aws", "--account-id", "123", "--account-ref", "acct", "--region", "us-east-1", "--endpoint", "https://sts.amazonaws.com", "--profile", "other", "--output=json"},
 		}
 		for _, args := range cases {
-			_, _, code := runCloudWrapper(t, "docker/cloud-tools/rt-prowler", "/opt/rt-cloud/venv-prowler/bin/prowler", args, cloudDir)
+			_, _, code := runCloudWrapper(t, "docker/cloud-tools/pwnix-prowler", "/opt/pwnix-cloud/venv-prowler/bin/prowler", args, cloudDir)
 			require.Equal(t, 64, code, "args=%v", args)
 		}
 	})
 
 	t.Run("version and help passthrough", func(t *testing.T) {
-		out, stderr, code := runCloudWrapper(t, "docker/cloud-tools/rt-prowler", "/opt/rt-cloud/venv-prowler/bin/prowler", []string{"--version"}, cloudDir)
+		out, stderr, code := runCloudWrapper(t, "docker/cloud-tools/pwnix-prowler", "/opt/pwnix-cloud/venv-prowler/bin/prowler", []string{"--version"}, cloudDir)
 		require.Equal(t, 0, code, stderr)
 		require.Contains(t, out, "ARG=--version\n")
-		out, stderr, code = runCloudWrapper(t, "docker/cloud-tools/rt-stratus", "/usr/local/bin/stratus", []string{"--help"}, cloudDir)
+		out, stderr, code = runCloudWrapper(t, "docker/cloud-tools/pwnix-stratus", "/usr/local/bin/stratus", []string{"--help"}, cloudDir)
 		require.Equal(t, 0, code, stderr)
 		require.Contains(t, out, "ARG=--help\n")
 	})
 
 	t.Run("wrappers remain valid sh syntax", func(t *testing.T) {
 		for _, rel := range []string{
-			"docker/cloud-tools/rt-prowler",
-			"docker/cloud-tools/rt-pacu",
-			"docker/cloud-tools/rt-stratus",
-			"docker/cloud-tools/rt-cloud-enum",
-			"docker/cloud-tools/rt-cloud-wait",
+			"docker/cloud-tools/pwnix-prowler",
+			"docker/cloud-tools/pwnix-pacu",
+			"docker/cloud-tools/pwnix-stratus",
+			"docker/cloud-tools/pwnix-cloud-enum",
+			"docker/cloud-tools/pwnix-cloud-wait",
 			"docker/cloud-scoutsuite/pwnix-cloud-scoutsuite",
 		} {
 			cmd := exec.Command("sh", "-n", filepath.Join("..", "..", filepath.FromSlash(rel)))

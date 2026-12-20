@@ -11,7 +11,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
-GOAD_PROJECT="${PWNIX_LAB_GOAD_PROJECT:-${RT_LAB_GOAD_PROJECT:-rt-lab-goad}}"
+GOAD_PROJECT="${PWNIX_LAB_GOAD_PROJECT:-${RT_LAB_GOAD_PROJECT:-pwnix-lab-goad}}"
 
 usage() {
   cat <<'USAGE'
@@ -34,7 +34,7 @@ Required:
 Gates and scope:
   PWNIX_LAB_GOAD_LIVE=1  Required for up/down. Without it the script prints an
                       explicit SKIP and exits 0 for up/down.
-  PWNIX_LAB_GOAD_PROJECT Dedicated compose project name (default rt-lab-goad).
+  PWNIX_LAB_GOAD_PROJECT Dedicated compose project name (default pwnix-lab-goad).
   The GOAD compose file must use an isolated lab subnet supplied by the
   operator (for example 172.34.10.0/24) that does not overlap pwnix
   lab-net (172.31.240.0/24), lab-apt-net (172.33.10.0/24), dind-net, or the
@@ -48,7 +48,7 @@ USAGE
 }
 
 fail() {
-  echo "[rt-lab-goad] $*" >&2
+  echo "[pwnix-lab-goad] $*" >&2
   exit 2
 }
 
@@ -97,7 +97,7 @@ case "${1:-}" in
   ""|-h|--help|help) usage ;;
   up|down|status) ;;
   *)
-    echo "[rt-lab-goad] unknown command: $1" >&2
+    echo "[pwnix-lab-goad] unknown command: $1" >&2
     usage >&2
     exit 2
     ;;
@@ -116,19 +116,19 @@ if [ "$1" = "status" ]; then
 fi
 
 if [ "${PWNIX_LAB_GOAD_LIVE:-${RT_LAB_GOAD_LIVE:-0}}" != "1" ]; then
-  echo "[rt-lab-goad] SKIP: PWNIX_LAB_GOAD_LIVE not set; external GOAD $1 not performed" >&2
+  echo "[pwnix-lab-goad] SKIP: PWNIX_LAB_GOAD_LIVE not set; external GOAD $1 not performed" >&2
   exit 0
 fi
 
 case "$1" in
   up)
-    echo "[rt-lab-goad] starting external GOAD project ${GOAD_PROJECT} (isolated operator network only)"
+    echo "[pwnix-lab-goad] starting external GOAD project ${GOAD_PROJECT} (isolated operator network only)"
     docker compose -p "$GOAD_PROJECT" -f "$compose_file" up -d
-    echo "[rt-lab-goad] GOAD start requested; verify its subnet does not overlap pwnix lab networks"
+    echo "[pwnix-lab-goad] GOAD start requested; verify its subnet does not overlap pwnix lab networks"
     ;;
   down)
-    echo "[rt-lab-goad] stopping external GOAD project ${GOAD_PROJECT} only"
+    echo "[pwnix-lab-goad] stopping external GOAD project ${GOAD_PROJECT} only"
     docker compose -p "$GOAD_PROJECT" -f "$compose_file" down
-    echo "[rt-lab-goad] GOAD stopped (compose volumes preserved; remove them manually if desired)"
+    echo "[pwnix-lab-goad] GOAD stopped (compose volumes preserved; remove them manually if desired)"
     ;;
 esac

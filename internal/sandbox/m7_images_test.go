@@ -85,11 +85,11 @@ func TestCloudToolsDockerfileSyncAndPins(t *testing.T) {
 	require.Regexp(t, regexp.MustCompile(`^sha256:[0-9a-f]{64}$`), spec.Checksum)
 
 	expectedBuildFiles := []string{
-		"cloud-tools/rt-prowler",
-		"cloud-tools/rt-pacu",
-		"cloud-tools/rt-stratus",
-		"cloud-tools/rt-cloud-enum",
-		"cloud-tools/rt-cloud-wait",
+		"cloud-tools/pwnix-prowler",
+		"cloud-tools/pwnix-pacu",
+		"cloud-tools/pwnix-stratus",
+		"cloud-tools/pwnix-cloud-enum",
+		"cloud-tools/pwnix-cloud-wait",
 		"cloud-tools/pacu-requirements.txt",
 		"cloud-tools/cloud-enum-requirements.txt",
 	}
@@ -144,12 +144,12 @@ func TestCloudToolsDockerfileSyncAndPins(t *testing.T) {
 		"adduser -D -u 65532 rt",
 		"WORKDIR /work",
 		"USER 65532:65532",
-		`ENTRYPOINT ["/usr/local/bin/rt-cloud-wait"]`,
-		"/usr/local/bin/rt-cloud-wait",
-		"/usr/local/bin/rt-prowler",
-		"/usr/local/bin/rt-pacu",
-		"/usr/local/bin/rt-stratus",
-		"/usr/local/bin/rt-cloud-enum",
+		`ENTRYPOINT ["/usr/local/bin/pwnix-cloud-wait"]`,
+		"/usr/local/bin/pwnix-cloud-wait",
+		"/usr/local/bin/pwnix-prowler",
+		"/usr/local/bin/pwnix-pacu",
+		"/usr/local/bin/pwnix-stratus",
+		"/usr/local/bin/pwnix-cloud-enum",
 	} {
 		require.Contains(t, instructions, want)
 	}
@@ -174,12 +174,12 @@ func TestCloudToolsDockerfileSyncAndPins(t *testing.T) {
 	}
 
 	// Wrappers use fixed installed paths, no secret flags, and the waiting
-	// entrypoint only execs after /run/rt-cloud/.ready exists.
+	// entrypoint only execs after /run/pwnix-cloud/.ready exists.
 	wrappers := map[string]string{
-		"cloud-tools/rt-prowler":    "/opt/rt-cloud/venv-prowler/bin/prowler",
-		"cloud-tools/rt-pacu":       "/opt/rt-cloud/venv-pacu/bin/pacu",
-		"cloud-tools/rt-stratus":    "/usr/local/bin/stratus",
-		"cloud-tools/rt-cloud-enum": "/opt/rt-cloud/venv-cloud-enum/bin/python",
+		"cloud-tools/pwnix-prowler":    "/opt/pwnix-cloud/venv-prowler/bin/prowler",
+		"cloud-tools/pwnix-pacu":       "/opt/pwnix-cloud/venv-pacu/bin/pacu",
+		"cloud-tools/pwnix-stratus":    "/usr/local/bin/stratus",
+		"cloud-tools/pwnix-cloud-enum": "/opt/pwnix-cloud/venv-cloud-enum/bin/python",
 	}
 	for name, execPath := range wrappers {
 		wrapper := string(spec.BuildFiles[name])
@@ -188,9 +188,9 @@ func TestCloudToolsDockerfileSyncAndPins(t *testing.T) {
 		require.NotContains(t, strings.ToLower(wrapper), "secret")
 		require.NotContains(t, strings.ToLower(wrapper), "password")
 	}
-	wait := string(spec.BuildFiles["cloud-tools/rt-cloud-wait"])
+	wait := string(spec.BuildFiles["cloud-tools/pwnix-cloud-wait"])
 	require.True(t, strings.HasPrefix(wait, "#!/bin/sh\n"))
-	require.Contains(t, wait, "/run/rt-cloud/.ready")
+	require.Contains(t, wait, "/run/pwnix-cloud/.ready")
 	require.Contains(t, wait, `exec "$@"`)
 	require.Contains(t, wait, "timeout")
 }
@@ -232,15 +232,15 @@ func TestM7CloudImageScoutsuiteDockerfileSyncAndPins(t *testing.T) {
 
 	expectedBuildFiles := []string{
 		"cloud-scoutsuite/pwnix-cloud-scoutsuite",
-		"cloud-scoutsuite/rt-cloud-wait",
+		"cloud-scoutsuite/pwnix-cloud-wait",
 		"cloud-scoutsuite/scoutsuite-requirements.txt",
 	}
 	require.ElementsMatch(t, expectedBuildFiles, mapKeys(spec.BuildFiles))
 	for _, name := range expectedBuildFiles {
 		require.Equal(t, string(m7RepoFile(t, "docker/"+name)), string(spec.BuildFiles[name]), "embedded %s must match repo file", name)
 	}
-	wait := string(spec.BuildFiles["cloud-scoutsuite/rt-cloud-wait"])
-	require.Equal(t, string(m7RepoFile(t, "docker/cloud-tools/rt-cloud-wait")), wait,
+	wait := string(spec.BuildFiles["cloud-scoutsuite/pwnix-cloud-wait"])
+	require.Equal(t, string(m7RepoFile(t, "docker/cloud-tools/pwnix-cloud-wait")), wait,
 		"scoutsuite waiting entrypoint must match cloud-tools waiting entrypoint")
 
 	for _, want := range []string{
@@ -253,9 +253,9 @@ func TestM7CloudImageScoutsuiteDockerfileSyncAndPins(t *testing.T) {
 		`org.opencontainers.image.licenses="GPL-2.0-only"`,
 		"internal-only",
 		"not redistributed",
-		`ENTRYPOINT ["/usr/local/bin/rt-cloud-wait"]`,
+		`ENTRYPOINT ["/usr/local/bin/pwnix-cloud-wait"]`,
 		"/usr/local/bin/pwnix-cloud-scoutsuite",
-		"/usr/local/bin/rt-cloud-wait",
+		"/usr/local/bin/pwnix-cloud-wait",
 		"adduser -D -u 65532 rt",
 		"WORKDIR /work",
 		"USER 65532:65532",
@@ -269,7 +269,7 @@ func TestM7CloudImageScoutsuiteDockerfileSyncAndPins(t *testing.T) {
 	require.NotContains(t, deps, "ScoutSuite==")
 	wrapper := string(spec.BuildFiles["cloud-scoutsuite/pwnix-cloud-scoutsuite"])
 	require.True(t, strings.HasPrefix(wrapper, "#!/bin/sh\n"))
-	require.Contains(t, wrapper, "exec /opt/rt-cloud/venv-scoutsuite/bin/scout")
+	require.Contains(t, wrapper, "exec /opt/pwnix-cloud/venv-scoutsuite/bin/scout")
 	require.NotContains(t, strings.ToLower(wrapper), "secret")
 
 	lower := strings.ToLower(cloudScoutsuiteDockerfile)
@@ -649,18 +649,18 @@ if touch /usr/local/bin/rt-write-check 2>/dev/null; then echo rootfs-writable; e
 if [ ! -d /work ] || [ "$(stat -c %u /work)" != "65532" ]; then echo bad-work; exit 6; fi
 if ! touch /tmp/.rt-smoke; then echo tmp-unwritable; exit 5; fi
 rm -f /tmp/.rt-smoke
-if [ -e /run/rt-cloud/.ready ]; then echo unexpected-ready; exit 4; fi
-if [ ! -x /usr/local/bin/rt-cloud-wait ]; then echo no-wait-entrypoint; exit 3; fi
-for f in /usr/local/bin/rt-prowler /usr/local/bin/rt-pacu /usr/local/bin/rt-stratus /usr/local/bin/rt-cloud-enum; do
+if [ -e /run/pwnix-cloud/.ready ]; then echo unexpected-ready; exit 4; fi
+if [ ! -x /usr/local/bin/pwnix-cloud-wait ]; then echo no-wait-entrypoint; exit 3; fi
+for f in /usr/local/bin/pwnix-prowler /usr/local/bin/pwnix-pacu /usr/local/bin/pwnix-stratus /usr/local/bin/pwnix-cloud-enum; do
   if [ ! -x "$f" ]; then echo "missing-wrapper:$f"; exit 2; fi
 done
-if [ -d /opt/rt-cloud/venv-scoutsuite ] || command -v scout >/dev/null 2>&1; then echo scoutsuite-mixed; exit 9; fi
+if [ -d /opt/pwnix-cloud/venv-scoutsuite ] || command -v scout >/dev/null 2>&1; then echo scoutsuite-mixed; exit 9; fi
 if [ -e /root/.aws ] || [ -e /home/rt/.aws ]; then echo creds-baked; exit 10; fi
-rt-prowler --version
-rt-pacu --version
-rt-stratus version
-rt-stratus --help >/dev/null
-rt-cloud-enum --help >/dev/null
+pwnix-prowler --version
+pwnix-pacu --version
+pwnix-stratus version
+pwnix-stratus --help >/dev/null
+pwnix-cloud-enum --help >/dev/null
 `
 	exitCode, output := runHardenedImageSmokeInDind(t, client, cloudToolsImage, script)
 	require.Equal(t, 0, exitCode, "hardened cloud-tools smoke failed: %s", output)
@@ -691,7 +691,7 @@ if touch /usr/local/bin/rt-write-check 2>/dev/null; then echo rootfs-writable; e
 if [ ! -d /work ] || [ "$(stat -c %u /work)" != "65532" ]; then echo bad-work; exit 6; fi
 if ! touch /tmp/.rt-smoke; then echo tmp-unwritable; exit 5; fi
 rm -f /tmp/.rt-smoke
-if [ ! -x /usr/local/bin/rt-cloud-wait ]; then echo no-wait-entrypoint; exit 3; fi
+if [ ! -x /usr/local/bin/pwnix-cloud-wait ]; then echo no-wait-entrypoint; exit 3; fi
 if [ ! -x /usr/local/bin/pwnix-cloud-scoutsuite ]; then echo missing-wrapper; exit 2; fi
 pwnix-cloud-scoutsuite --help >/dev/null
 `
@@ -735,7 +735,7 @@ func TestM7LabCloudSmoke(t *testing.T) {
 		NetworkMode:    "host",
 		AutoRemove:     false,
 	}
-	name := fmt.Sprintf("rt-lab-cloud-smoke-%d", time.Now().UnixNano())
+	name := fmt.Sprintf("pwnix-lab-cloud-smoke-%d", time.Now().UnixNano())
 	id, err := client.ContainerCreate(ctx, name, spec)
 	require.NoError(t, err)
 	t.Cleanup(func() {
@@ -750,7 +750,7 @@ func TestM7LabCloudSmoke(t *testing.T) {
 	require.NoError(t, logsErr)
 	output := string(stdout) + string(stderr)
 	require.Equal(t, 0, exitCode, "lab-cloud endpoint smoke failed: %s", output)
-	require.Contains(t, output, "rt-lab-cloud-mock")
+	require.Contains(t, output, "pwnix-lab-cloud-mock")
 }
 
 func realDindImageLabelsForTest(t *testing.T, imageRef string) map[string]string {
@@ -818,16 +818,16 @@ if ! test -f /usr/share/licenses/pwnix-lab-tools/metasploit-LICENSE.txt; then ec
 if [ -e /usr/local/bin/rt-hashcat ]; then echo skipped-hashcat-present; exit 2; fi
 if command -v rt-responder >/dev/null 2>&1 || [ -e /usr/local/bin/rt-responder ] || [ -e /opt/responder ] || [ -e /usr/share/licenses/pwnix-lab-tools/responder-LICENSE.txt ]; then echo responder-present; exit 13; fi
 if rt-responder --interface eth0 2>/dev/null; then echo responder-invoked; exit 14; fi
-rt-atomic --version
-rt-msf --version | grep -q '6.5.15'
-rt-msf --help >/dev/null
-rt-atomic --technique-id T1082 --target-profile linux | grep -q '"technique_id":"T1082"'
-if rt-atomic --technique-id T1059.001 --target-profile linux 2>/dev/null; then echo accepted-bad-technique; exit 10; fi
-if rt-msf --module-id exploit/multi/handler --target 10.0.0.5 2>/dev/null; then echo accepted-bad-module; exit 11; fi
-if rt-msf --module-id auxiliary/scanner/http/http_version --target 127.0.0.1 2>/dev/null; then echo accepted-loopback; exit 15; fi
-if rt-msf --module-id auxiliary/scanner/http/http_version --target 169.254.169.254 2>/dev/null; then echo accepted-metadata; exit 16; fi
-if rt-msf --module-id auxiliary/scanner/http/http_version --target ::1 2>/dev/null; then echo accepted-ipv6-loopback; exit 17; fi
-if rt-msf --module-id auxiliary/scanner/http/http_version --target http://10.0.0.5:99999/ 2>/dev/null; then echo accepted-bad-port; exit 18; fi
+pwnix-atomic --version
+pwnix-msf --version | grep -q '6.5.15'
+pwnix-msf --help >/dev/null
+pwnix-atomic --technique-id T1082 --target-profile linux | grep -q '"technique_id":"T1082"'
+if pwnix-atomic --technique-id T1059.001 --target-profile linux 2>/dev/null; then echo accepted-bad-technique; exit 10; fi
+if pwnix-msf --module-id exploit/multi/handler --target 10.0.0.5 2>/dev/null; then echo accepted-bad-module; exit 11; fi
+if pwnix-msf --module-id auxiliary/scanner/http/http_version --target 127.0.0.1 2>/dev/null; then echo accepted-loopback; exit 15; fi
+if pwnix-msf --module-id auxiliary/scanner/http/http_version --target 169.254.169.254 2>/dev/null; then echo accepted-metadata; exit 16; fi
+if pwnix-msf --module-id auxiliary/scanner/http/http_version --target ::1 2>/dev/null; then echo accepted-ipv6-loopback; exit 17; fi
+if pwnix-msf --module-id auxiliary/scanner/http/http_version --target http://10.0.0.5:99999/ 2>/dev/null; then echo accepted-bad-port; exit 18; fi
 `,
 		},
 		{

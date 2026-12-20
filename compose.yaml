@@ -34,7 +34,7 @@ services:
       PWNIX_DIND_HOST: tcp://dind:2375
       PWNIX_DIND_INTEGRATION: "1"
       PWNIX_M6_LAB_SMOKE: "1"
-      PWNIX_ASSETS_DIR: /opt/rt-assets
+      PWNIX_ASSETS_DIR: /opt/pwnix-assets
     volumes:
       - .:/src
       - go-mod:/go/pkg/mod
@@ -99,7 +99,7 @@ services:
       PWNIX_MIN_LAB_REPLAYS: "${PWNIX_MIN_LAB_REPLAYS:-${RT_MIN_LAB_REPLAYS:-1}}"
       PWNIX_QEMU_IMAGE_DIR: "${PWNIX_QEMU_IMAGE_DIR:-${RT_QEMU_IMAGE_DIR:-/data/vm-images}}"
       PWNIX_QEMU_RUNNER_IMAGE: "${PWNIX_QEMU_RUNNER_IMAGE:-${RT_QEMU_RUNNER_IMAGE:-pwnix-qemu-runner:local}}"
-      PWNIX_QEMU_DATA_VOLUME: "${PWNIX_QEMU_DATA_VOLUME:-${RT_QEMU_DATA_VOLUME:-rt-lab-vm-images}}"
+      PWNIX_QEMU_DATA_VOLUME: "${PWNIX_QEMU_DATA_VOLUME:-${RT_QEMU_DATA_VOLUME:-pwnix-lab-vm-images}}"
       PWNIX_KB_PACKS_DIR: "${PWNIX_KB_PACKS_DIR:-${RT_KB_PACKS_DIR:-}}"
     ports:
       - "127.0.0.1:8787:8787"
@@ -122,7 +122,7 @@ services:
       PWNIX_DATA_DIR: /data
       DOCKER_HOST: tcp://dind:2375
       PWNIX_DOCKER_HOST: tcp://dind:2375
-      PWNIX_ASSETS_DIR: /opt/rt-assets
+      PWNIX_ASSETS_DIR: /opt/pwnix-assets
       # V2 runtime tuning/QEMU envs pass through with config.Load() defaults.
       PWNIX_MAX_CONCURRENT_NODES: "${PWNIX_MAX_CONCURRENT_NODES:-${RT_MAX_CONCURRENT_NODES:-4}}"
       PWNIX_SESSION_TTL: "${PWNIX_SESSION_TTL:-${RT_SESSION_TTL:-60m}}"
@@ -130,7 +130,7 @@ services:
       PWNIX_MIN_LAB_REPLAYS: "${PWNIX_MIN_LAB_REPLAYS:-${RT_MIN_LAB_REPLAYS:-1}}"
       PWNIX_QEMU_IMAGE_DIR: "${PWNIX_QEMU_IMAGE_DIR:-${RT_QEMU_IMAGE_DIR:-/data/vm-images}}"
       PWNIX_QEMU_RUNNER_IMAGE: "${PWNIX_QEMU_RUNNER_IMAGE:-${RT_QEMU_RUNNER_IMAGE:-pwnix-qemu-runner:local}}"
-      PWNIX_QEMU_DATA_VOLUME: "${PWNIX_QEMU_DATA_VOLUME:-${RT_QEMU_DATA_VOLUME:-rt-lab-vm-images}}"
+      PWNIX_QEMU_DATA_VOLUME: "${PWNIX_QEMU_DATA_VOLUME:-${RT_QEMU_DATA_VOLUME:-pwnix-lab-vm-images}}"
       PWNIX_KB_PACKS_DIR: "${PWNIX_KB_PACKS_DIR:-${RT_KB_PACKS_DIR:-}}"
     volumes:
       - ${PWNIX_HOST_DATA_DIR:-${RT_HOST_DATA_DIR:-./data}}:/data
@@ -252,7 +252,7 @@ services:
       - -c
       - |
         mkdir -p /www
-        printf '{"service":"rt-lab-cloud-mock","ok":true}\n' > /www/index.html
+        printf '{"service":"pwnix-lab-cloud-mock","ok":true}\n' > /www/index.html
         exec httpd -f -p 4566 -h /www
     expose:
       - "4566"
@@ -318,7 +318,7 @@ services:
   # <DataDir>/vm-images/<ref> (or PWNIX_QEMU_IMAGE_DIR when wired) on the rtw
   # filesystem AND the qemu-img/qemu-system-x86_64 helpers read /data/<ref>
   # from dind's named DataVolume matching PWNIX_QEMU_DATA_VOLUME (default
-  # rt-lab-vm-images). Operators must provision the same base qcow2 into both
+  # pwnix-lab-vm-images). Operators must provision the same base qcow2 into both
   # locations before creating a VM; otherwise real helpers fail closed with a
   # missing backing file. QEMU Reset also requires a prior Snapshot and a
   # stopped/quiesced runner. Never attached to control or dind-net.
@@ -328,8 +328,8 @@ services:
   # dind. runtime.QEMURuntime talks to dind and launches helper/runner
   # containers from PWNIX_QEMU_RUNNER_IMAGE (default pwnix-qemu-runner:local), so
   # operators must separately build/load that image into dind. Likewise the
-  # rt-lab-vm-images volume below is on the host daemon while the runtime's
-  # PWNIX_QEMU_DATA_VOLUME (default rt-lab-vm-images) is resolved in dind.
+  # pwnix-lab-vm-images volume below is on the host daemon while the runtime's
+  # PWNIX_QEMU_DATA_VOLUME (default pwnix-lab-vm-images) is resolved in dind.
   qemu-windows:
     build:
       context: .
@@ -341,7 +341,7 @@ services:
     # (otherwise only the first token would be interpreted as the script).
     entrypoint: []
     volumes:
-      - rt-lab-vm-images:/data
+      - pwnix-lab-vm-images:/data
     command: qemu-system-x86_64 -m 4096 -smp 2 -drive file=/data/windows.qcow2,if=virtio -nographic -no-reboot
 
 networks:
@@ -363,4 +363,4 @@ volumes:
   web-node-modules:
   npm-cache:
   dind-data:
-  rt-lab-vm-images:
+  pwnix-lab-vm-images:

@@ -3,7 +3,7 @@
 # flags are translated to provider environment configuration; credential file
 # paths come from the standard environment variables supplied by the sandbox.
 set -eu
-rt_cloud_dir="${PWNIX_CLOUD_DIR:-/run/rt-cloud}"
+rt_cloud_dir="${PWNIX_CLOUD_DIR:-/run/pwnix-cloud}"
 if [ -r "${rt_cloud_dir}/proxy-url" ]; then
   rt_proxy="$(cat "${rt_cloud_dir}/proxy-url")"
   if [ -n "$rt_proxy" ]; then
@@ -19,11 +19,11 @@ case "${1:-}" in
     ;;
 esac
 if [ "$#" -lt 13 ]; then
-  echo "rt-stratus: missing fixed cloud context flags" >&2
+  echo "pwnix-stratus: missing fixed cloud context flags" >&2
   exit 64
 fi
-if [ "$1" != "--provider" ] || [ "$3" != "--account-id" ] || [ "$5" != "--account-ref" ] || [ "$7" != "--region" ] || [ "$9" != "--endpoint" ] || [ "${11}" != "--profile" ] || [ "${12}" != "rt-cloud" ] || [ "${13}" != "--output=json" ]; then
-  echo "rt-stratus: invalid fixed cloud context flags" >&2
+if [ "$1" != "--provider" ] || [ "$3" != "--account-id" ] || [ "$5" != "--account-ref" ] || [ "$7" != "--region" ] || [ "$9" != "--endpoint" ] || [ "${11}" != "--profile" ] || [ "${12}" != "pwnix-cloud" ] || [ "${13}" != "--output=json" ]; then
+  echo "pwnix-stratus: invalid fixed cloud context flags" >&2
   exit 64
 fi
 rt_provider="$2"
@@ -31,16 +31,16 @@ rt_account_id="$4"
 rt_account_ref="$6"
 rt_region="$8"
 rt_endpoint="${10}"
-case "$rt_provider" in aws|azure|gcp) ;; *) echo "rt-stratus: unsupported provider" >&2; exit 64 ;; esac
-case "$rt_account_id" in ""|*[!A-Za-z0-9._:-]*) echo "rt-stratus: invalid account id" >&2; exit 64 ;; esac
-case "$rt_account_ref" in ""|*[!A-Za-z0-9._:-]*) echo "rt-stratus: invalid account ref" >&2; exit 64 ;; esac
-case "$rt_region" in ""|*[!A-Za-z0-9._:-]*) echo "rt-stratus: invalid region" >&2; exit 64 ;; esac
-case "$rt_endpoint" in ""|*[!A-Za-z0-9._:/~-]*) echo "rt-stratus: invalid endpoint" >&2; exit 64 ;; esac
+case "$rt_provider" in aws|azure|gcp) ;; *) echo "pwnix-stratus: unsupported provider" >&2; exit 64 ;; esac
+case "$rt_account_id" in ""|*[!A-Za-z0-9._:-]*) echo "pwnix-stratus: invalid account id" >&2; exit 64 ;; esac
+case "$rt_account_ref" in ""|*[!A-Za-z0-9._:-]*) echo "pwnix-stratus: invalid account ref" >&2; exit 64 ;; esac
+case "$rt_region" in ""|*[!A-Za-z0-9._:-]*) echo "pwnix-stratus: invalid region" >&2; exit 64 ;; esac
+case "$rt_endpoint" in ""|*[!A-Za-z0-9._:/~-]*) echo "pwnix-stratus: invalid endpoint" >&2; exit 64 ;; esac
 shift 13
 if [ "$rt_provider" = "aws" ]; then
   export AWS_DEFAULT_REGION="$rt_region"
   export AWS_REGION="$rt_region"
-  export AWS_PROFILE=rt-cloud
+  export AWS_PROFILE=pwnix-cloud
   export AWS_ENDPOINT_URL="$rt_endpoint"
 fi
 exec /usr/local/bin/stratus "$@"

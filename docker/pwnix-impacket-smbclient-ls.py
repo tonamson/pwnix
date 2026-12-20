@@ -4,7 +4,7 @@
 The impacket_action smbclient_ls builder always invokes this file with fixed
 flags:
 
-  rt-impacket-smbclient-ls.py --target <ip> --share <name> --path <path> \
+  pwnix-impacket-smbclient-ls.py --target <ip> --share <name> --path <path> \
       --user <user> --domain <domain> --cred-file /work/.rt/cred.json
 
 Only SMBConnection.listPath is called. There is no get, put, delete, recurse,

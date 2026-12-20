@@ -524,7 +524,7 @@ func TestStartServiceLifecycleHardenedAndStop(t *testing.T) {
 	require.Equal(t, "appr-1", row.ApprovalID)
 	require.Equal(t, clk.t.Add(30*time.Minute), row.ExpiresAt)
 	require.NotEmpty(t, row.ContainerID)
-	require.Contains(t, row.NetworkName, "rt-lab-eng-1-sliver-")
+	require.Contains(t, row.NetworkName, "pwnix-lab-eng-1-sliver-")
 
 	// Limits/cleanup spec persisted and validated.
 	var limits map[string]any
@@ -699,7 +699,7 @@ func TestStartFailureCleanupRetryAndEscalation(t *testing.T) {
 	fr.failStart = errors.New("boom start 2")
 	// Deterministic network name includes service id, so inject failure based
 	// on prefix through a wrapper runner around the fake for the next call.
-	wrapped := &failingRemoveRunner{fakeLabRunner: fr, networkPrefix: "rt-lab-eng-1-sliver-"}
+	wrapped := &failingRemoveRunner{fakeLabRunner: fr, networkPrefix: "pwnix-lab-eng-1-sliver-"}
 	m2 := &Manager{Store: st, Runner: wrapped, Now: clk.Now}
 	_, err = m2.StartService(ctx, StartInput{EngagementID: "eng-1", RunID: "run-b", ServiceName: "sliver", ApprovalID: "appr-b"})
 	require.Error(t, err)
@@ -1086,7 +1086,7 @@ func TestStartServiceHealthPolling(t *testing.T) {
 	// A healthcheck stuck in "starting" times out within the bound.
 	cid, err := fr.CreateContainer(ctx, labrunner.ContainerSpec{
 		EngagementID: "eng-1", ServiceName: "sliver", Image: "pwnix-lab-sliver:local",
-		Networks:       []labrunner.NetworkAttachment{{Name: "rt-lab-eng-1-sliver-net", Profile: labrunner.NetworkProfileIsolated, Internal: true}},
+		Networks:       []labrunner.NetworkAttachment{{Name: "pwnix-lab-eng-1-sliver-net", Profile: labrunner.NetworkProfileIsolated, Internal: true}},
 		ReadOnlyRootfs: true,
 	})
 	require.NoError(t, err)

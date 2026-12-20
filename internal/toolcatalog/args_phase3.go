@@ -16,10 +16,10 @@ const (
 	phase3ToolRubeus     = "rubeus_action"
 	phase3ToolMimikatz   = "mimikatz_action"
 
-	phase3MSFBinary        = "/usr/local/bin/rt-msf"
+	phase3MSFBinary        = "/usr/local/bin/pwnix-msf"
 	phase3HashcatBinary    = "/usr/local/bin/rt-hashcat"
-	phase3AtomicLinuxBin   = "/usr/local/bin/rt-atomic"
-	phase3AtomicWineBin    = "/usr/local/bin/rt-atomic-wine"
+	phase3AtomicLinuxBin   = "/usr/local/bin/pwnix-atomic"
+	phase3AtomicWineBin    = "/usr/local/bin/pwnix-atomic-wine"
 	phase3RubeusBinary     = "/usr/local/bin/rt-rubeus"
 	phase3MimikatzBinary   = "/usr/local/bin/rt-mimikatz"
 	phase3HashInputPath    = "/work/input/hash.txt"

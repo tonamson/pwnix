@@ -4,7 +4,7 @@
 The winrm_powershell manifest builder always invokes this file with the same
 fixed flags:
 
-  rt-winrm-ps.py --host <ip> --user <user> --password <password> \
+  pwnix-winrm-ps.py --host <ip> --user <user> --password <password> \
       --port 5985 --script-b64 <base64(script)>
 
 The password is only present in the runtime argv produced by toolexec

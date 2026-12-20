@@ -19,10 +19,10 @@ import (
 )
 
 var aptHelperRepoFiles = map[string]string{
-	"rt-winrm-ps.py":              "aptHelperWinRMPS",
-	"rt-impacket-smbclient-ls.py": "aptHelperImpacketSMBCLIENTLS",
-	"rt-kerbrute-run.sh":          "aptHelperKerbruteRun",
-	"rt-certipy-auth.py":          "aptHelperCertipyAuth",
+	"pwnix-winrm-ps.py":              "aptHelperWinRMPS",
+	"pwnix-impacket-smbclient-ls.py": "aptHelperImpacketSMBCLIENTLS",
+	"pwnix-kerbrute-run.sh":          "aptHelperKerbruteRun",
+	"pwnix-certipy-auth.py":          "aptHelperCertipyAuth",
 }
 
 func TestAPTHelperFilesMatchEmbeddedAndPinnedImage(t *testing.T) {
@@ -39,10 +39,10 @@ func TestAPTHelperFilesMatchEmbeddedAndPinnedImage(t *testing.T) {
 	// Every helper repository file must be byte-identical to its embedded
 	// constant and to the build-context entry used by the lazy dind build.
 	embedded := map[string]string{
-		"rt-winrm-ps.py":              aptHelperWinRMPS,
-		"rt-impacket-smbclient-ls.py": aptHelperImpacketSMBCLIENTLS,
-		"rt-kerbrute-run.sh":          aptHelperKerbruteRun,
-		"rt-certipy-auth.py":          aptHelperCertipyAuth,
+		"pwnix-winrm-ps.py":              aptHelperWinRMPS,
+		"pwnix-impacket-smbclient-ls.py": aptHelperImpacketSMBCLIENTLS,
+		"pwnix-kerbrute-run.sh":          aptHelperKerbruteRun,
+		"pwnix-certipy-auth.py":          aptHelperCertipyAuth,
 	}
 	for name, constant := range embedded {
 		repo := readRepoFile(t, "docker", name)
@@ -192,12 +192,12 @@ func TestEnsureToolImageRoutesAPTImage(t *testing.T) {
 	spec, ok := LookupToolImage("pwnix-tools-apt:local")
 	require.True(t, ok)
 	require.Equal(t, "pwnix-tools-apt:local", spec.ImageRef)
-	require.Contains(t, spec.Dockerfile, "rt-winrm-ps.py")
-	require.Contains(t, spec.Dockerfile, "rt-impacket-smbclient-ls.py")
-	require.Contains(t, spec.Dockerfile, "rt-kerbrute-run.sh")
-	require.Contains(t, spec.Dockerfile, "rt-certipy-auth.py")
+	require.Contains(t, spec.Dockerfile, "pwnix-winrm-ps.py")
+	require.Contains(t, spec.Dockerfile, "pwnix-impacket-smbclient-ls.py")
+	require.Contains(t, spec.Dockerfile, "pwnix-kerbrute-run.sh")
+	require.Contains(t, spec.Dockerfile, "pwnix-certipy-auth.py")
 	for _, name := range []string{
-		"rt-winrm-ps.py", "rt-impacket-smbclient-ls.py", "rt-kerbrute-run.sh", "rt-certipy-auth.py",
+		"pwnix-winrm-ps.py", "pwnix-impacket-smbclient-ls.py", "pwnix-kerbrute-run.sh", "pwnix-certipy-auth.py",
 	} {
 		require.Contains(t, spec.BuildFiles, name)
 	}
@@ -281,23 +281,23 @@ certipy auth -h 2>&1 | grep -q -- "-password"
 certipy auth -h 2>&1 | grep -q -- "-dc-ip"
 certipy auth -h 2>&1 | grep -q -- "-no-save"
 certipy auth -h 2>&1 | grep -q -- "-no-hash"
-/opt/rt/bin/rt-winrm-ps.py --help >/dev/null
-/opt/rt/bin/rt-impacket-smbclient-ls.py --help >/dev/null
-/opt/rt/bin/rt-kerbrute-run.sh --help >/dev/null
-/opt/rt/bin/rt-certipy-auth.py --help >/dev/null
-sh -n /opt/rt/bin/rt-kerbrute-run.sh
-python3 -c 'import ast; paths=("/opt/rt/bin/rt-winrm-ps.py","/opt/rt/bin/rt-impacket-smbclient-ls.py","/opt/rt/bin/rt-certipy-auth.py"); [ast.parse(open(p, encoding="utf-8").read()) for p in paths]; print("apt-u2-helpers-ok")'
-if /opt/rt/bin/rt-winrm-ps.py --host 127.0.0.1 --user u --password 'Sup3rSecret!' --script-b64 '!!!' >/tmp/rt-winrm-error.json; then exit 1; fi
+/opt/rt/bin/pwnix-winrm-ps.py --help >/dev/null
+/opt/rt/bin/pwnix-impacket-smbclient-ls.py --help >/dev/null
+/opt/rt/bin/pwnix-kerbrute-run.sh --help >/dev/null
+/opt/rt/bin/pwnix-certipy-auth.py --help >/dev/null
+sh -n /opt/rt/bin/pwnix-kerbrute-run.sh
+python3 -c 'import ast; paths=("/opt/rt/bin/pwnix-winrm-ps.py","/opt/rt/bin/pwnix-impacket-smbclient-ls.py","/opt/rt/bin/pwnix-certipy-auth.py"); [ast.parse(open(p, encoding="utf-8").read()) for p in paths]; print("apt-u2-helpers-ok")'
+if /opt/rt/bin/pwnix-winrm-ps.py --host 127.0.0.1 --user u --password 'Sup3rSecret!' --script-b64 '!!!' >/tmp/rt-winrm-error.json; then exit 1; fi
 grep -q '"error"' /tmp/rt-winrm-error.json
 if grep -q 'Sup3rSecret!' /tmp/rt-winrm-error.json; then exit 1; fi
-if /opt/rt/bin/rt-impacket-smbclient-ls.py --target 127.0.0.1 --share IPC$ --path "" --user u --domain D --cred-file /work/.rt/cred.json >/tmp/rt-smb-error.json; then exit 1; fi
+if /opt/rt/bin/pwnix-impacket-smbclient-ls.py --target 127.0.0.1 --share IPC$ --path "" --user u --domain D --cred-file /work/.rt/cred.json >/tmp/rt-smb-error.json; then exit 1; fi
 grep -q '"error"' /tmp/rt-smb-error.json
-if /opt/rt/bin/rt-certipy-auth.py --target 127.0.0.1 --pfx /work/.rt/cert.pfx --cred-file /work/.rt/cred.json --json >/tmp/rt-certipy-error.json; then exit 1; fi
-grep -q '"error"' /tmp/rt-certipy-error.json
-if /opt/rt/bin/rt-kerbrute-run.sh userenum --domain lab.rt --dc 127.0.0.1 --rate 1 --users /etc/passwd >/tmp/rt-kerbrute-error.json 2>&1; then exit 1; fi
+if /opt/rt/bin/pwnix-certipy-auth.py --target 127.0.0.1 --pfx /work/.rt/cert.pfx --cred-file /work/.rt/cred.json --json >/tmp/pwnix-certipy-error.json; then exit 1; fi
+grep -q '"error"' /tmp/pwnix-certipy-error.json
+if /opt/rt/bin/pwnix-kerbrute-run.sh userenum --domain lab.rt --dc 127.0.0.1 --rate 1 --users /etc/passwd >/tmp/rt-kerbrute-error.json 2>&1; then exit 1; fi
 python3 - <<'PY'
 import runpy
-g = runpy.run_path("/opt/rt/bin/rt-winrm-ps.py")
+g = runpy.run_path("/opt/rt/bin/pwnix-winrm-ps.py")
 xml = '#< CLIXML\n<Objs Version="1.1.0.1" xmlns="http://schemas.microsoft.com/powershell/2004/04"><S S="Error">first line</S><S S="Error">second line</S></Objs>'
 out = g["sanitize_text"](xml)
 assert "first line" in out and "second line" in out and "Objs" not in out, out
@@ -326,7 +326,7 @@ STUB
 chmod 0755 /work/data/bin/kerbrute
 echo alice > /work/data/users.txt
 { echo '--output=/work/out/pwned'; echo '--user-as-pass'; printf 'Sup3rSecret\tTail\n'; } > /work/data/passwords.txt
-PATH=/work/data/bin:$PATH /opt/rt/bin/rt-kerbrute-run.sh passwordspray --domain lab.rt --dc 10.10.0.5 --rate 50 --users /work/data/users.txt --passwords /work/data/passwords.txt > /work/out/kerbrute.stdout 2>/work/out/kerbrute.stderr
+PATH=/work/data/bin:$PATH /opt/rt/bin/pwnix-kerbrute-run.sh passwordspray --domain lab.rt --dc 10.10.0.5 --rate 50 --users /work/data/users.txt --passwords /work/data/passwords.txt > /work/out/kerbrute.stdout 2>/work/out/kerbrute.stderr
 test ! -e /work/out/pwned
 test "$(grep -c '^--$' /work/out/kerbrute-argv.txt)" -eq 3
 test "$(grep -c '^--output=/work/out/pwned$' /work/out/kerbrute-argv.txt)" -eq 1
@@ -349,7 +349,7 @@ STUB
 chmod 0755 /work/stub/certipy
 echo 'dummy-pfx' > /work/.rt/cert.pfx
 echo '{"kind":"certificate","cert_password":"PfxPass!"}' > /work/.rt/cred.json
-if PATH=/work/stub:$PATH CERTIPY_STUB_MODE=fail /opt/rt/bin/rt-certipy-auth.py --target 10.10.0.5 --pfx /work/.rt/cert.pfx --cred-file /work/.rt/cred.json --json > /work/out/certipy-fail.json; then exit 1; fi
+if PATH=/work/stub:$PATH CERTIPY_STUB_MODE=fail /opt/rt/bin/pwnix-certipy-auth.py --target 10.10.0.5 --pfx /work/.rt/cert.pfx --cred-file /work/.rt/cred.json --json > /work/out/certipy-fail.json; then exit 1; fi
 grep -q 'Authentication failed' /work/out/certipy-fail.json
 if grep -q '0123456789abcdef' /work/out/certipy-fail.json; then exit 1; fi
 if grep -q 'aad3b435b51404ee' /work/out/certipy-fail.json; then exit 1; fi
@@ -360,7 +360,7 @@ grep -q -- '-password' /work/out/certipy-args.txt
 grep -q -- 'PfxPass!' /work/out/certipy-args.txt
 : > /work/out/certipy-args.txt
 echo '{"kind":"certificate"}' > /work/.rt/cred.json
-PATH=/work/stub:$PATH CERTIPY_STUB_MODE=success /opt/rt/bin/rt-certipy-auth.py --target 10.10.0.5 --pfx /work/.rt/cert.pfx --cred-file /work/.rt/cred.json --json > /work/out/certipy-ok.json
+PATH=/work/stub:$PATH CERTIPY_STUB_MODE=success /opt/rt/bin/pwnix-certipy-auth.py --target 10.10.0.5 --pfx /work/.rt/cert.pfx --cred-file /work/.rt/cred.json --json > /work/out/certipy-ok.json
 grep -q '"status": "success"' /work/out/certipy-ok.json
 if grep -q -- '-password' /work/out/certipy-args.txt; then exit 1; fi
 grep -q -- '-no-save' /work/out/certipy-args.txt

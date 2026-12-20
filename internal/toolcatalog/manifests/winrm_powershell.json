@@ -1,12 +1,12 @@
 {
   "name": "winrm_powershell",
-  "description": "Non-interactive PowerShell execution over WinRM/HTTP (port 5985 only) through the fixed rt-winrm-ps.py pywinrm wrapper. Scripts are validated, base64-encoded by the builder, and never shell-interpolated; only password credential material is accepted and hash-only material fails closed.",
+  "description": "Non-interactive PowerShell execution over WinRM/HTTP (port 5985 only) through the fixed pwnix-winrm-ps.py pywinrm wrapper. Scripts are validated, base64-encoded by the builder, and never shell-interpolated; only password credential material is accepted and hash-only material fails closed.",
   "pack": "apt-internal",
   "class": "apt",
   "image": "pwnix-tools-apt:local",
-  "binary": "/opt/rt/bin/rt-winrm-ps.py",
+  "binary": "/opt/rt/bin/pwnix-winrm-ps.py",
   "argv_prefix": [
-    "/opt/rt/bin/rt-winrm-ps.py"
+    "/opt/rt/bin/pwnix-winrm-ps.py"
   ],
   "input_schema": {
     "type": "object",
@@ -54,7 +54,7 @@
   "max_output_bytes": 1048576,
   "requires_approval": true,
   "version": "1",
-  "checksum": "sha256:3704ba8b6c29cf738bd46753b0d552a5ed902e08f5c0afb42a673bdaf2fdf5a0",
+  "checksum": "sha256:7e5df405a1e02272f945883565b4092d0a75ffadf2e4302c73bc71ef7565e6b1",
   "license": "MIT",
   "license_note": "pywinrm MIT + RT wrapper; internal-only; license at /opt/rt/licenses",
   "gateway_protocols": [

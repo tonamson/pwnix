@@ -26,16 +26,16 @@ import (
 const (
 	// CloudRunDir is the ephemeral tmpfs mount where post-start credential and
 	// proxy files are injected into cloud tool containers.
-	CloudRunDir = "/run/rt-cloud"
+	CloudRunDir = "/run/pwnix-cloud"
 	// CloudReadyFile is the post-start readiness marker consumed by the
-	// rt-cloud-wait entrypoint before it execs the fixed wrapper argv.
+	// pwnix-cloud-wait entrypoint before it execs the fixed wrapper argv.
 	CloudReadyFile = CloudRunDir + "/.ready"
 	// CloudProxyURLFile is the post-start tmpfs file holding the rtguard proxy
 	// URL so the proxy credential never appears in container create env/argv.
 	CloudProxyURLFile = CloudRunDir + "/proxy-url"
 
-	cloudWaitEntrypoint = "/usr/local/bin/rt-cloud-wait"
-	cloudNetworkPrefix  = "rt-cloud-"
+	cloudWaitEntrypoint = "/usr/local/bin/pwnix-cloud-wait"
+	cloudNetworkPrefix  = "pwnix-cloud-"
 	cloudRunTmpfs       = "rw,noexec,nosuid,size=1m,mode=0700,uid=65532"
 	cloudTmpTmpfs       = "rw,noexec,nosuid,size=64m"
 	cloudFileUID        = 65532
@@ -60,17 +60,17 @@ const (
 )
 
 var cloudWrapperBinaries = map[string]bool{
-	"/usr/local/bin/rt-prowler":             true,
-	"/usr/local/bin/rt-pacu":                true,
-	"/usr/local/bin/rt-stratus":             true,
-	"/usr/local/bin/rt-cloud-enum":          true,
+	"/usr/local/bin/pwnix-prowler":          true,
+	"/usr/local/bin/pwnix-pacu":             true,
+	"/usr/local/bin/pwnix-stratus":          true,
+	"/usr/local/bin/pwnix-cloud-enum":       true,
 	"/usr/local/bin/pwnix-cloud-scoutsuite": true,
 }
 
 var cloudEnvAllowed = map[string]func(string) bool{
 	"AWS_SHARED_CREDENTIALS_FILE": func(v string) bool { return v == CloudRunDir+"/credentials" },
 	"AWS_CONFIG_FILE":             func(v string) bool { return v == CloudRunDir+"/config" },
-	"AWS_PROFILE":                 func(v string) bool { return v == "rt-cloud" },
+	"AWS_PROFILE":                 func(v string) bool { return v == "pwnix-cloud" },
 	"AWS_EC2_METADATA_DISABLED":   func(v string) bool { return v == "true" },
 	"AZURE_CONFIG_DIR":            func(v string) bool { return v == CloudRunDir },
 	"GOOGLE_APPLICATION_CREDENTIALS": func(v string) bool {
@@ -109,7 +109,7 @@ type EffectiveLimits struct {
 }
 
 // CloudSecretFile is a runtime-only file injected into a running cloud tool
-// container under /run/rt-cloud after the container has started.
+// container under /run/pwnix-cloud after the container has started.
 type CloudSecretFile struct {
 	Path string
 	Data []byte
@@ -145,7 +145,7 @@ type CloudToolRunSpec struct {
 }
 
 // RunCloudTool creates a hardened cloud tool container, starts it with the
-// rt-cloud-wait entrypoint, uploads secret files into the /run/rt-cloud tmpfs
+// pwnix-cloud-wait entrypoint, uploads secret files into the /run/pwnix-cloud tmpfs
 // only AFTER the container is running, uploads the .ready marker, waits for
 // exit with a bounded timeout, captures bounded logs, and always force-removes
 // the container and its volumes. Secret file bytes and outputs are redacted
@@ -547,7 +547,7 @@ func generateCloudContainerName() (string, error) {
 	if _, err := rand.Read(b[:]); err != nil {
 		return "", fmt.Errorf("generate cloud container name: %w", err)
 	}
-	return "rt-cloud-" + hex.EncodeToString(b[:]), nil
+	return "pwnix-cloud-" + hex.EncodeToString(b[:]), nil
 }
 
 func cloudSecretTokens(files []CloudSecretFile) []string {

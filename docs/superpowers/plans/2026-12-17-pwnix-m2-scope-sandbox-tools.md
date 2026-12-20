@@ -108,8 +108,8 @@ This plan implements the M2 core required for safe, scope-guarded, rate-limited 
 **Files:**
 - Create: `internal/dind/client.go`, `internal/dind/client_test.go`
 - Create: `internal/sandbox/manager.go`, `internal/sandbox/manager_test.go`
-- Modify: `internal/config/config.go` (`DockerHost` from `PWNIX_DOCKER_HOST` default `tcp://dind:2375`; `AssetsDir` from `PWNIX_ASSETS_DIR` default `/opt/rt-assets`)
-- Modify: `docker/pwnixw.Dockerfile` (build stage builds `cmd/pwnixw`, `cmd/pwnixguard`, `cmd/pwnix-fetch`; runtime image copies binaries to `/usr/local/bin/pwnixw` and assets to `/opt/rt-assets/pwnixguard`, `/opt/rt-assets/pwnix-fetch`; keeps `ca-certificates`, non-root 65532, `/data` ownership)
+- Modify: `internal/config/config.go` (`DockerHost` from `PWNIX_DOCKER_HOST` default `tcp://dind:2375`; `AssetsDir` from `PWNIX_ASSETS_DIR` default `/opt/pwnix-assets`)
+- Modify: `docker/pwnixw.Dockerfile` (build stage builds `cmd/pwnixw`, `cmd/pwnixguard`, `cmd/pwnix-fetch`; runtime image copies binaries to `/usr/local/bin/pwnixw` and assets to `/opt/pwnix-assets/pwnixguard`, `/opt/pwnix-assets/pwnix-fetch`; keeps `ca-certificates`, non-root 65532, `/data` ownership)
 
 **Interfaces (dind):**
 - `New(baseURL string, hc *http.Client) (*Client, error)`; `NewFromEnv() (*Client, error)` (tcp:// only).
@@ -208,7 +208,7 @@ This plan implements the M2 core required for safe, scope-guarded, rate-limited 
 ### Task 9: Lab compose + rtw provisioning wiring + real smoke
 
 **Files:**
-- Modify: `compose.yaml`: add `lab` service (profile `lab`, OWASP Juice Shop pinned image, `networks: lab-net` with static IP `172.31.240.10`, ports `127.0.0.1:3000:3000`); add `lab-net` with ipam subnet `172.31.240.0/24`; add `lab-net` to `dind` service networks; add `rtw` env `PWNIX_DOCKER_HOST=tcp://dind:2375`, `PWNIX_ASSETS_DIR=/opt/rt-assets` (already DOCKER_HOST exists).
+- Modify: `compose.yaml`: add `lab` service (profile `lab`, OWASP Juice Shop pinned image, `networks: lab-net` with static IP `172.31.240.10`, ports `127.0.0.1:3000:3000`); add `lab-net` with ipam subnet `172.31.240.0/24`; add `lab-net` to `dind` service networks; add `rtw` env `PWNIX_DOCKER_HOST=tcp://dind:2375`, `PWNIX_ASSETS_DIR=/opt/pwnix-assets` (already DOCKER_HOST exists).
 - Create: `scripts/pwnix-lab.sh` (or extend `scripts/pwnix-docker.sh`) for `lab-up`, `lab-down`, `lab-status`; create `scripts/lab-smoke.sh`.
 - Modify: `cmd/pwnixw/main.go`: on startup create dind client, `sandbox.NewManager`, ensure images, ensure guard (admin token generated from crypto/rand, pass to guard container + write to local memory), log ready; keep signal wait; exit non-zero on provisioning error.
 - Create: `internal/sandbox/guardclient.go` with `AdminClient{BaseURL, Token}` methods `Health(ctx)`, `PushPolicy(ctx, snapshot)`, `AuditSince(ctx, seq)`; tests with httptest.

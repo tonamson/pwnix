@@ -279,7 +279,7 @@ PWNIX_LAB_GOAD_DIR=/srv/labs/GOAD PWNIX_LAB_GOAD_LIVE=1 scripts/pwnix-lab-goad.s
 - The path must be absolute, a real directory (not a symlink), never `/` or
   `$HOME`, and contain a compose file in the root or `./docker`.
 - `up`/`down` use the dedicated project `PWNIX_LAB_GOAD_PROJECT` (default
-  `rt-lab-goad`) and never touch the pwnix compose project.
+  `pwnix-lab-goad`) and never touch the pwnix compose project.
 - Supply an isolated subnet (for example `172.34.10.0/24`) that does not
   overlap `lab-net` (`172.31.240.0/24`), `lab-apt-net` (`172.33.10.0/24`),
   `dind-net`, or the host LAN. The repo does not create that network.
@@ -294,7 +294,7 @@ hostname/domain join and snapshot reset.
 
 ```sh
 # 1. Provision the base image into the Docker volume (never a host path):
-#    docker volume create pwnix_rt-lab-vm-images
+#    docker volume create pwnix_pwnix-lab-vm-images
 #    copy windows.qcow2 and windows.qcow2.sha256 into the volume
 scripts/pwnix-lab-windows.sh validate
 PWNIX_LAB_WINDOWS_LIVE=1 scripts/pwnix-lab-windows.sh up
@@ -302,7 +302,7 @@ PWNIX_LAB_WINDOWS_LIVE=1 scripts/pwnix-lab-windows.sh down
 ```
 
 - Volume: `PWNIX_LAB_VM_VOLUME` (default
-  `<COMPOSE_PROJECT_NAME>_rt-lab-vm-images`).
+  `<COMPOSE_PROJECT_NAME>_pwnix-lab-vm-images`).
 - Required files: `windows.qcow2` plus `windows.qcow2.sha256` with an explicit
   `windows.qcow2` entry; the helper computes the image digest and compares it
   to that entry (a checksum line for any other filename is rejected). Optional

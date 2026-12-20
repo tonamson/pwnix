@@ -30,26 +30,26 @@ func TestReconcileRemovesOrphansWithRetry(t *testing.T) {
 
 	// Untracked orphans for eng-1 and unrelated eng-2 resources.
 	fr.containers["ctr-orphan"] = &fakeCtr{Spec: labrunner.ContainerSpec{EngagementID: "eng-1", ServiceName: "orphan"}}
-	fr.networks["rt-lab-eng-1-orphan-net"] = fakeNet{EngagementID: "eng-1", Profile: labrunner.NetworkProfileIsolated}
-	fr.volumes["rt-lab-eng-1-orphan-work"] = fakeVol{EngagementID: "eng-1"}
-	fr.networkRemoveFailures["rt-lab-eng-1-orphan-net"] = 1
+	fr.networks["pwnix-lab-eng-1-orphan-net"] = fakeNet{EngagementID: "eng-1", Profile: labrunner.NetworkProfileIsolated}
+	fr.volumes["pwnix-lab-eng-1-orphan-work"] = fakeVol{EngagementID: "eng-1"}
+	fr.networkRemoveFailures["pwnix-lab-eng-1-orphan-net"] = 1
 	fr.containers["ctr-eng2"] = &fakeCtr{Spec: labrunner.ContainerSpec{EngagementID: "eng-2", ServiceName: "other"}}
-	fr.networks["rt-lab-eng-2-other-net"] = fakeNet{EngagementID: "eng-2", Profile: labrunner.NetworkProfileIsolated}
-	fr.volumes["rt-lab-eng-2-other-work"] = fakeVol{EngagementID: "eng-2"}
+	fr.networks["pwnix-lab-eng-2-other-net"] = fakeNet{EngagementID: "eng-2", Profile: labrunner.NetworkProfileIsolated}
+	fr.volumes["pwnix-lab-eng-2-other-work"] = fakeVol{EngagementID: "eng-2"}
 
 	require.NoError(t, m.Reconcile(ctx, "eng-1"))
 	require.NotContains(t, fr.containers, "ctr-orphan")
-	require.NotContains(t, fr.networks, "rt-lab-eng-1-orphan-net")
-	require.NotContains(t, fr.volumes, "rt-lab-eng-1-orphan-work")
-	require.Equal(t, 2, fr.networkRemoveAttempts["rt-lab-eng-1-orphan-net"])
+	require.NotContains(t, fr.networks, "pwnix-lab-eng-1-orphan-net")
+	require.NotContains(t, fr.volumes, "pwnix-lab-eng-1-orphan-work")
+	require.Equal(t, 2, fr.networkRemoveAttempts["pwnix-lab-eng-1-orphan-net"])
 
 	// Active service resources and other engagements are untouched.
 	require.Contains(t, fr.containers, active.ContainerID)
 	require.Contains(t, fr.networks, activeNet)
 	require.Contains(t, fr.volumes, activeVol)
 	require.Contains(t, fr.containers, "ctr-eng2")
-	require.Contains(t, fr.networks, "rt-lab-eng-2-other-net")
-	require.Contains(t, fr.volumes, "rt-lab-eng-2-other-work")
+	require.Contains(t, fr.networks, "pwnix-lab-eng-2-other-net")
+	require.Contains(t, fr.volumes, "pwnix-lab-eng-2-other-work")
 
 	removedEvents := eventsByKind(t, st, "lab_orphan_removed")
 	require.NotEmpty(t, removedEvents)
@@ -76,14 +76,14 @@ func TestReconcileOrphanRemovalFailureReturnsError(t *testing.T) {
 	enableAllLab(t, st, clk.t)
 	active, err := m.StartService(ctx, StartInput{EngagementID: "eng-1", RunID: "run-1", ServiceName: "sliver", ApprovalID: "a1"})
 	require.NoError(t, err)
-	fr.volumes["rt-lab-eng-1-stuck-work"] = fakeVol{EngagementID: "eng-1"}
-	fr.volumeRemoveFailures["rt-lab-eng-1-stuck-work"] = 2
+	fr.volumes["pwnix-lab-eng-1-stuck-work"] = fakeVol{EngagementID: "eng-1"}
+	fr.volumeRemoveFailures["pwnix-lab-eng-1-stuck-work"] = 2
 
 	err = m.Reconcile(ctx, "eng-1")
 	require.Error(t, err)
-	require.Contains(t, err.Error(), "rt-lab-eng-1-stuck-work")
-	require.Contains(t, fr.volumes, "rt-lab-eng-1-stuck-work")
-	require.Equal(t, 2, fr.volumeRemoveAttempts["rt-lab-eng-1-stuck-work"])
+	require.Contains(t, err.Error(), "pwnix-lab-eng-1-stuck-work")
+	require.Contains(t, fr.volumes, "pwnix-lab-eng-1-stuck-work")
+	require.Equal(t, 2, fr.volumeRemoveAttempts["pwnix-lab-eng-1-stuck-work"])
 	// Active service untouched.
 	require.Contains(t, fr.containers, active.ContainerID)
 	require.Contains(t, fr.networks, active.NetworkName)

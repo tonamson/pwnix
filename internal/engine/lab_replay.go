@@ -935,7 +935,7 @@ func (e *Engine) stageLabSource(ctx context.Context, svc *LabService, lab domain
 	if int64(len(data)) > readLimit {
 		return "", 0, 0, noop, fmt.Errorf("engine: lab source artifact exceeds %d byte limit", readLimit)
 	}
-	tmpDir, err := os.MkdirTemp("", "rt-lab-source-*")
+	tmpDir, err := os.MkdirTemp("", "pwnix-lab-source-*")
 	if err != nil {
 		return "", 0, 0, noop, fmt.Errorf("engine: create lab source staging dir: %w", err)
 	}

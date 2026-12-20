@@ -168,7 +168,7 @@ export PWNIX_LAB_CLOUD_ENDPOINT="$ENDPOINT"
 
 body="$(docker exec "$DIND_CONTAINER" wget -qO- --timeout=5 "${ENDPOINT}/" 2>/dev/null || true)"
 case "$body" in
-  *rt-lab-cloud-mock*) ;;
+  *pwnix-lab-cloud-mock*) ;;
   *) fail "dind could not reach lab-cloud mock at ${ENDPOINT}/ (dummy creds, attached network ${LAB_CLOUD_NETWORK})" ;;
 esac
 echo "[lab-cloud-smoke] PASS: dind reached lab-cloud mock at ${ENDPOINT}/"

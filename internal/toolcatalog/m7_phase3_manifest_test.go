@@ -41,8 +41,8 @@ func TestM7Phase3AtomicRunManifestExact(t *testing.T) {
 	require.Equal(t, "phase3", m.Pack)
 	require.Equal(t, "phase3", m.Class)
 	require.Equal(t, "pwnix-lab-tools:local", m.Image)
-	require.Equal(t, "/usr/local/bin/rt-atomic", m.Binary)
-	require.Equal(t, []string{"/usr/local/bin/rt-atomic"}, m.ArgvPrefix)
+	require.Equal(t, "/usr/local/bin/pwnix-atomic", m.Binary)
+	require.Equal(t, []string{"/usr/local/bin/pwnix-atomic"}, m.ArgvPrefix)
 	require.Equal(t, "high", m.Risk)
 	require.Equal(t, "exploit", m.ApprovalClass)
 	require.Equal(t, "lab-isolated", m.LabProfile)
@@ -98,10 +98,10 @@ func TestM7Phase3AtomicRunManifestExact(t *testing.T) {
 	// Exact argv for both profiles.
 	argv, err := m.BuildArgs(json.RawMessage(`{"technique_id":"T1082","target_profile":"linux","timeout_s":30}`))
 	require.NoError(t, err)
-	require.Equal(t, []string{"/usr/local/bin/rt-atomic", "--technique-id", "T1082", "--target-profile", "linux"}, argv)
+	require.Equal(t, []string{"/usr/local/bin/pwnix-atomic", "--technique-id", "T1082", "--target-profile", "linux"}, argv)
 	argv, err = m.BuildArgs(json.RawMessage(`{"technique_id":"T1082","target_profile":"windows_wine"}`))
 	require.NoError(t, err)
-	require.Equal(t, []string{"/usr/local/bin/rt-atomic-wine", "--technique-id", "T1082", "--target-profile", "windows_wine"}, argv)
+	require.Equal(t, []string{"/usr/local/bin/pwnix-atomic-wine", "--technique-id", "T1082", "--target-profile", "windows_wine"}, argv)
 
 	// Rejections: unknown technique/profile, extra field/flags, secret values, timeout bounds.
 	for _, args := range []string{
@@ -127,7 +127,7 @@ func TestM7Phase3OptionalManifestContracts(t *testing.T) {
 		roles                                   []string
 	}{
 		"metasploit_run": {
-			image: "pwnix-lab-tools:local", binary: "/usr/local/bin/rt-msf",
+			image: "pwnix-lab-tools:local", binary: "/usr/local/bin/pwnix-msf",
 			license: "BSD-3-Clause", licenseContains: "rapid7/metasploit-framework",
 			class: "phase3", risk: "high", approval: "exploit",
 			network: "lab_isolated", labProfile: "lab-isolated", roles: []string{"exploit"},
@@ -189,7 +189,7 @@ func TestM7Phase3ArgBuildersFixedArgvAndRejections(t *testing.T) {
 		})
 		require.NoError(t, err)
 		require.Equal(t, []string{
-			"/usr/local/bin/rt-msf", "--module-id", "auxiliary/scanner/http/http_version",
+			"/usr/local/bin/pwnix-msf", "--module-id", "auxiliary/scanner/http/http_version",
 			"--target", "10.0.0.5",
 			"--option", "RPORT=8080", "--option", "SSL=true", "--option", "VERBOSE=false",
 		}, argv)
@@ -358,8 +358,8 @@ func TestM7Phase3MetasploitManifestExact(t *testing.T) {
 	require.Equal(t, "phase3", m.Pack)
 	require.Equal(t, "phase3", m.Class)
 	require.Equal(t, "pwnix-lab-tools:local", m.Image)
-	require.Equal(t, "/usr/local/bin/rt-msf", m.Binary)
-	require.Equal(t, []string{"/usr/local/bin/rt-msf"}, m.ArgvPrefix)
+	require.Equal(t, "/usr/local/bin/pwnix-msf", m.Binary)
+	require.Equal(t, []string{"/usr/local/bin/pwnix-msf"}, m.ArgvPrefix)
 	require.Equal(t, "high", m.Risk)
 	require.Equal(t, "exploit", m.ApprovalClass)
 	require.Equal(t, "lab-isolated", m.LabProfile)
@@ -404,7 +404,7 @@ func TestM7Phase3MetasploitManifestExact(t *testing.T) {
 	argv, err := m.BuildArgs(json.RawMessage(`{"module_id":"auxiliary/scanner/http/http_version","target":"10.0.0.5","options":{"RPORT":8080,"SSL":true,"VERBOSE":false},"timeout_s":60}`))
 	require.NoError(t, err)
 	require.Equal(t, []string{
-		"/usr/local/bin/rt-msf", "--module-id", "auxiliary/scanner/http/http_version",
+		"/usr/local/bin/pwnix-msf", "--module-id", "auxiliary/scanner/http/http_version",
 		"--target", "10.0.0.5",
 		"--option", "RPORT=8080", "--option", "SSL=true", "--option", "VERBOSE=false",
 	}, argv)

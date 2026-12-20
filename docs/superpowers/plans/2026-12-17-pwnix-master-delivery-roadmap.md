@@ -192,7 +192,7 @@ Vai trò: Bản đồ điều phối toàn bộ công việc còn lại. Mỗi m
 - Scope: đổi compose project name, network prefix `rt-research-`, image labels `org.rtresearch.*`, scripts `rt-*.sh` sang `pwnix` (env vars `RT_*` và repo path/GitHub repo name `rt-research` xét riêng).
 - Lưu ý volumes: đổi compose project name tạo named volumes mới (vd `dind-data`), phải migrate hoặc xoá volumes cũ; host bind mount `./data` không bị ảnh hưởng.
 - Đã làm (merge `4c43b94`): compose project default `pwnix`, network prefix `pwnix-`, image labels `org.pwnix.*` (Dockerfile + bản nhúng trong `internal/sandbox`), recompute pinned tool-image checksums, cập nhật tests/guides.
-- Giữ lại (rename sâu hơn, xét riêng): tên file `rt-*.sh`, binary `rtd/rtw/rtguard`, env vars `RT_*`, image tags `rt-tools-*`/`rt-lab-*`, repo path/GitHub name `rt-research`.
+- Giữ lại (rename sâu hơn, xét riêng): tên file `rt-*.sh`, binary `rtd/rtw/rtguard`, env vars `RT_*`, image tags `rt-tools-*`/`pwnix-lab-*`, repo path/GitHub name `rt-research`.
 - Status: DONE cho Docker identifiers; deeper `rt-*` rename (env/binary/filenames) CHƯA làm.
 
 > **Nhánh chưa merge:** branch chưa merge vào `main` phải thay import `rtresearch/` → `pwnix/` và đặt `module pwnix` sau khi rebase lên `main`. Hiện tại `git branch --no-merged main` rỗng — không còn nhánh tồn đọng (`v3-integration` và các worktree-agent branch đều ở hoặc sau `main`).

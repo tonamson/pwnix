@@ -1401,7 +1401,7 @@
     "runnerWine": "Runner Wine",
     "runnerQemu": "Runner QEMU",
     "imagesTitle": "Tình trạng build image",
-    "imagesHint": "Trạng thái build đã lưu của các image lab (rt-lab-*). Image chưa có trạng thái sẽ coi là không sẵn có.",
+    "imagesHint": "Trạng thái build đã lưu của các image lab (pwnix-lab-*). Image chưa có trạng thái sẽ coi là không sẵn có.",
     "imageAvailable": "Đã build",
     "imageUnavailable": "Không sẵn có",
     "reason": "Lý do",

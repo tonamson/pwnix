@@ -7,7 +7,7 @@
 # join and snapshot reset through the U1 QEMU runtime.
 #
 # The base image is operator-supplied: put windows.qcow2 and
-# windows.qcow2.sha256 into the compose volume <project>_rt-lab-vm-images
+# windows.qcow2.sha256 into the compose volume <project>_pwnix-lab-vm-images
 # (PWNIX_LAB_VM_VOLUME overrides). This script never accepts a host filesystem
 # path, never redistributes Windows, and never runs a global compose down.
 set -euo pipefail
@@ -17,7 +17,7 @@ cd "$ROOT"
 
 export COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME:-pwnix}"
 WINDOWS_SERVICE="qemu-windows"
-WINDOWS_VOLUME="${RT_LAB_VM_VOLUME:-${COMPOSE_PROJECT_NAME}_rt-lab-vm-images}"
+WINDOWS_VOLUME="${RT_LAB_VM_VOLUME:-${COMPOSE_PROJECT_NAME}_pwnix-lab-vm-images}"
 PREFLIGHT_IMAGE="${PWNIX_LAB_WINDOWS_PREFLIGHT_IMAGE:-${RT_LAB_WINDOWS_PREFLIGHT_IMAGE:-alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f}}"
 
 usage() {
@@ -41,7 +41,7 @@ Required volume contents:
 
 Environment:
   PWNIX_LAB_WINDOWS_LIVE=1       gate for up/down (unset => SKIP exit 0)
-  PWNIX_LAB_VM_VOLUME            Docker volume name (default <project>_rt-lab-vm-images)
+  PWNIX_LAB_VM_VOLUME            Docker volume name (default <project>_pwnix-lab-vm-images)
   PWNIX_LAB_WINDOWS_PREFLIGHT_IMAGE  small helper image for checksumming
                                   (default alpine:3.22; must already be local
                                   or pullable on the lab host)
@@ -62,12 +62,12 @@ USAGE
 }
 
 fail() {
-  echo "[rt-lab-windows] FAIL: $*" >&2
+  echo "[pwnix-lab-windows] FAIL: $*" >&2
   exit 1
 }
 
 pass() {
-  echo "[rt-lab-windows] PASS: $*"
+  echo "[pwnix-lab-windows] PASS: $*"
 }
 
 need_docker() {
@@ -107,7 +107,7 @@ assert_compose_contract() {
 
 verify_image_volume() {
   if ! docker volume inspect "$WINDOWS_VOLUME" >/dev/null 2>&1; then
-    echo "[rt-lab-windows] FAIL: Docker volume ${WINDOWS_VOLUME} is absent; provision windows.qcow2 + windows.qcow2.sha256" >&2
+    echo "[pwnix-lab-windows] FAIL: Docker volume ${WINDOWS_VOLUME} is absent; provision windows.qcow2 + windows.qcow2.sha256" >&2
     exit 2
   fi
 
@@ -132,8 +132,8 @@ verify_image_volume() {
   ' 2>&1)"; then
     fail "windows.qcow2 preflight failed: ${checksum_out}"
   fi
-  echo "[rt-lab-windows] PASS: windows.qcow2 checksum verified in volume ${WINDOWS_VOLUME}"
-  printf '%s\n' "$checksum_out" | sed 's/^/[rt-lab-windows] /'
+  echo "[pwnix-lab-windows] PASS: windows.qcow2 checksum verified in volume ${WINDOWS_VOLUME}"
+  printf '%s\n' "$checksum_out" | sed 's/^/[pwnix-lab-windows] /'
 }
 
 cmd_validate() {
@@ -145,9 +145,9 @@ cmd_validate() {
   pass "qemu-windows compose contract (profile-gated, network_mode none, no control/dind-net)"
 
   if [ -e /dev/kvm ]; then
-    echo "[rt-lab-windows] INFO: host exposes /dev/kvm; U3 must wire the KVM device. U2 skeleton uses TCG."
+    echo "[pwnix-lab-windows] INFO: host exposes /dev/kvm; U3 must wire the KVM device. U2 skeleton uses TCG."
   else
-    echo "[rt-lab-windows] INFO: /dev/kvm absent; QEMU runs TCG (slow, long boot times)."
+    echo "[pwnix-lab-windows] INFO: /dev/kvm absent; QEMU runs TCG (slow, long boot times)."
   fi
 
   verify_image_volume
@@ -156,25 +156,25 @@ cmd_validate() {
 cmd_up() {
   need_docker
   if [ "${PWNIX_LAB_WINDOWS_LIVE:-${RT_LAB_WINDOWS_LIVE:-0}}" != "1" ]; then
-    echo "[rt-lab-windows] SKIP: PWNIX_LAB_WINDOWS_LIVE not set; qemu-windows not started" >&2
+    echo "[pwnix-lab-windows] SKIP: PWNIX_LAB_WINDOWS_LIVE not set; qemu-windows not started" >&2
     exit 0
   fi
   assert_compose_contract
   verify_image_volume
-  echo "[rt-lab-windows] starting qemu-windows (U3 guest/WinRM provisioning is not implemented in U2)"
+  echo "[pwnix-lab-windows] starting qemu-windows (U3 guest/WinRM provisioning is not implemented in U2)"
   compose --profile qemu-windows up -d "$WINDOWS_SERVICE"
-  echo "[rt-lab-windows] qemu-windows start requested; TCG boot is slow and WinRM is not enabled by U2"
+  echo "[pwnix-lab-windows] qemu-windows start requested; TCG boot is slow and WinRM is not enabled by U2"
 }
 
 cmd_down() {
   need_docker
   if [ "${PWNIX_LAB_WINDOWS_LIVE:-${RT_LAB_WINDOWS_LIVE:-0}}" != "1" ]; then
-    echo "[rt-lab-windows] SKIP: PWNIX_LAB_WINDOWS_LIVE not set; qemu-windows not stopped" >&2
+    echo "[pwnix-lab-windows] SKIP: PWNIX_LAB_WINDOWS_LIVE not set; qemu-windows not stopped" >&2
     exit 0
   fi
   compose --profile qemu-windows stop "$WINDOWS_SERVICE" >/dev/null 2>&1 || true
   compose --profile qemu-windows rm -f "$WINDOWS_SERVICE" >/dev/null 2>&1 || true
-  echo "[rt-lab-windows] qemu-windows stopped (volume ${WINDOWS_VOLUME} preserved)"
+  echo "[pwnix-lab-windows] qemu-windows stopped (volume ${WINDOWS_VOLUME} preserved)"
 }
 
 case "${1:-}" in
@@ -183,7 +183,7 @@ case "${1:-}" in
   up) cmd_up ;;
   down) cmd_down ;;
   *)
-    echo "[rt-lab-windows] unknown command: $1" >&2
+    echo "[pwnix-lab-windows] unknown command: $1" >&2
     usage >&2
     exit 2
     ;;

@@ -43,15 +43,15 @@ const (
 	// lookupsid.py is installed by the pinned Impacket wheel in the apt image;
 	// the image does not add a /usr/local/bin/impacket-lookupsid symlink.
 	impacketLookupSID     = "/opt/venv/bin/lookupsid.py"
-	impacketSMBList       = "/opt/rt/bin/rt-impacket-smbclient-ls.py"
+	impacketSMBList       = "/opt/rt/bin/pwnix-impacket-smbclient-ls.py"
 	impacketSPNsPath      = "/work/out/spns.txt"
 	impacketUsersFile     = "/work/data/users-small"
 	bloodhoundBinary      = "/usr/local/bin/bloodhound-collect"
 	certipyBinary         = "/opt/venv/bin/certipy"
-	certipyAuthHelper     = "/opt/rt/bin/rt-certipy-auth.py"
+	certipyAuthHelper     = "/opt/rt/bin/pwnix-certipy-auth.py"
 	kerbruteBinary        = "/usr/local/bin/kerbrute"
-	kerbruteWrapperBinary = "/opt/rt/bin/rt-kerbrute-run.sh"
-	winrmPSBinary         = "/opt/rt/bin/rt-winrm-ps.py"
+	kerbruteWrapperBinary = "/opt/rt/bin/pwnix-kerbrute-run.sh"
+	winrmPSBinary         = "/opt/rt/bin/pwnix-winrm-ps.py"
 	netexecBinary         = "/opt/venv/bin/nxc"
 )
 

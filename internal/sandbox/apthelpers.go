@@ -29,7 +29,7 @@ const aptHelperWinRMPS = `#!/opt/venv/bin/python3
 The winrm_powershell manifest builder always invokes this file with the same
 fixed flags:
 
-  rt-winrm-ps.py --host <ip> --user <user> --password <password> \
+  pwnix-winrm-ps.py --host <ip> --user <user> --password <password> \
       --port 5985 --script-b64 <base64(script)>
 
 The password is only present in the runtime argv produced by toolexec
@@ -278,7 +278,7 @@ const aptHelperImpacketSMBCLIENTLS = `#!/opt/venv/bin/python3
 The impacket_action smbclient_ls builder always invokes this file with fixed
 flags:
 
-  rt-impacket-smbclient-ls.py --target <ip> --share <name> --path <path> \
+  pwnix-impacket-smbclient-ls.py --target <ip> --share <name> --path <path> \
       --user <user> --domain <domain> --cred-file /work/.rt/cred.json
 
 Only SMBConnection.listPath is called. There is no get, put, delete, recurse,
@@ -537,9 +537,9 @@ const aptHelperKerbruteRun = `#!/bin/sh
 # The kerbrute_enum builder always invokes this file with the same fixed
 # arguments:
 #
-#   rt-kerbrute-run.sh userenum --domain <fqdn> --dc <host> --rate <1..50> \
+#   pwnix-kerbrute-run.sh userenum --domain <fqdn> --dc <host> --rate <1..50> \
 #       --users /work/data/<id>
-#   rt-kerbrute-run.sh passwordspray --domain <fqdn> --dc <host> --rate <1..50> \
+#   pwnix-kerbrute-run.sh passwordspray --domain <fqdn> --dc <host> --rate <1..50> \
 #       --users /work/data/<id> --passwords /work/data/<id>
 #
 # The subcommand, flags, threads, and delay are fixed. Wordlists must be
@@ -560,8 +560,8 @@ tmpdir=""
 usage() {
     cat <<'EOF'
 Usage:
-  rt-kerbrute-run.sh userenum --domain <fqdn> --dc <host> --rate <1..50> --users /work/data/<id>
-  rt-kerbrute-run.sh passwordspray --domain <fqdn> --dc <host> --rate <1..50> --users /work/data/<id> [--passwords /work/data/<id>]
+  pwnix-kerbrute-run.sh userenum --domain <fqdn> --dc <host> --rate <1..50> --users /work/data/<id>
+  pwnix-kerbrute-run.sh passwordspray --domain <fqdn> --dc <host> --rate <1..50> --users /work/data/<id> [--passwords /work/data/<id>]
 
 Fixed internal invocation:
   kerbrute <subcommand> --domain <fqdn> --dc <host> --threads 1 --delay <ms>
@@ -845,7 +845,7 @@ const aptHelperCertipyAuth = `#!/opt/venv/bin/python3
 
 The certipy_action auth builder always invokes this file with fixed flags:
 
-  rt-certipy-auth.py --target <ip> --pfx /work/.rt/cert.pfx \
+  pwnix-certipy-auth.py --target <ip> --pfx /work/.rt/cert.pfx \
       --cred-file /work/.rt/cred.json --json
 
 The PFX password is optional and is read only from the staged credential JSON;
@@ -1034,7 +1034,7 @@ def run_certipy(binary, target, pfx, cert_password):
         args.extend(["-password", cert_password])
     args.extend(["-dc-ip", target, "-no-save", "-no-hash"])
 
-    tempdir = tempfile.mkdtemp(prefix="rt-certipy-", dir="/tmp")
+    tempdir = tempfile.mkdtemp(prefix="pwnix-certipy-", dir="/tmp")
     env = os.environ.copy()
     env["HOME"] = tempdir
     env["TMPDIR"] = tempdir
@@ -1112,9 +1112,9 @@ if __name__ == "__main__":
 // requirements file is introduced.
 func aptHelperBuildFiles() map[string][]byte {
 	return map[string][]byte{
-		"rt-winrm-ps.py":              []byte(aptHelperWinRMPS),
-		"rt-impacket-smbclient-ls.py": []byte(aptHelperImpacketSMBCLIENTLS),
-		"rt-kerbrute-run.sh":          []byte(aptHelperKerbruteRun),
-		"rt-certipy-auth.py":          []byte(aptHelperCertipyAuth),
+		"pwnix-winrm-ps.py":              []byte(aptHelperWinRMPS),
+		"pwnix-impacket-smbclient-ls.py": []byte(aptHelperImpacketSMBCLIENTLS),
+		"pwnix-kerbrute-run.sh":          []byte(aptHelperKerbruteRun),
+		"pwnix-certipy-auth.py":          []byte(aptHelperCertipyAuth),
 	}
 }

@@ -588,24 +588,24 @@ func TestResolveLeaseAWSValidSingleUseAndCountingSealer(t *testing.T) {
 
 	require.Len(t, lease.SecretFiles, 2)
 	for _, f := range lease.SecretFiles {
-		require.True(t, strings.HasPrefix(f.Path, "/run/rt-cloud/"), f.Path)
+		require.True(t, strings.HasPrefix(f.Path, "/run/pwnix-cloud/"), f.Path)
 		require.Equal(t, int64(0o400), f.Mode)
 		require.NotEmpty(t, f.Data)
 		require.NotContains(t, f.Path, "..")
 	}
-	credFile := fileByPath(t, lease.SecretFiles, "/run/rt-cloud/credentials")
-	require.Contains(t, string(credFile.Data), "[rt-cloud]")
+	credFile := fileByPath(t, lease.SecretFiles, "/run/pwnix-cloud/credentials")
+	require.Contains(t, string(credFile.Data), "[pwnix-cloud]")
 	require.Contains(t, string(credFile.Data), "aws_access_key_id = "+testAWSAccessKeyID)
 	require.Contains(t, string(credFile.Data), "aws_secret_access_key = "+testAWSSecretKey)
-	configFile := fileByPath(t, lease.SecretFiles, "/run/rt-cloud/config")
-	require.Contains(t, string(configFile.Data), "[profile rt-cloud]")
+	configFile := fileByPath(t, lease.SecretFiles, "/run/pwnix-cloud/config")
+	require.Contains(t, string(configFile.Data), "[profile pwnix-cloud]")
 	require.Contains(t, string(configFile.Data), "region = us-west-2")
 	require.NotContains(t, string(configFile.Data), testAWSSecretKey)
 
 	require.Equal(t, map[string]string{
-		"AWS_SHARED_CREDENTIALS_FILE": "/run/rt-cloud/credentials",
-		"AWS_CONFIG_FILE":             "/run/rt-cloud/config",
-		"AWS_PROFILE":                 "rt-cloud",
+		"AWS_SHARED_CREDENTIALS_FILE": "/run/pwnix-cloud/credentials",
+		"AWS_CONFIG_FILE":             "/run/pwnix-cloud/config",
+		"AWS_PROFILE":                 "pwnix-cloud",
 		"AWS_EC2_METADATA_DISABLED":   "true",
 	}, lease.Env)
 	require.Contains(t, lease.RedactTokens, testAWSAccessKeyID)
@@ -662,20 +662,20 @@ func TestResolveLeaseAzureAndGCPSecretFiles(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, domain.CloudProviderAzure, lease.Provider)
 	require.Equal(t, "https://management.azure.com", lease.Endpoint)
-	require.Equal(t, map[string]string{"AZURE_CONFIG_DIR": "/run/rt-cloud"}, lease.Env)
+	require.Equal(t, map[string]string{"AZURE_CONFIG_DIR": "/run/pwnix-cloud"}, lease.Env)
 	require.Contains(t, lease.RedactTokens, "azure-client-secret-value")
 	require.Len(t, lease.SecretFiles, 2)
 	for _, f := range lease.SecretFiles {
 		require.Equal(t, int64(0o400), f.Mode)
-		require.True(t, strings.HasPrefix(f.Path, "/run/rt-cloud/"))
+		require.True(t, strings.HasPrefix(f.Path, "/run/pwnix-cloud/"))
 	}
-	azCreds := fileByPath(t, lease.SecretFiles, "/run/rt-cloud/credentials")
+	azCreds := fileByPath(t, lease.SecretFiles, "/run/pwnix-cloud/credentials")
 	var decoded map[string]string
 	require.NoError(t, json.Unmarshal(azCreds.Data, &decoded))
 	require.Equal(t, map[string]string{
 		"tenant_id": "tenant-1", "client_id": "client-1", "client_secret": "azure-client-secret-value",
 	}, decoded)
-	azConfig := fileByPath(t, lease.SecretFiles, "/run/rt-cloud/config")
+	azConfig := fileByPath(t, lease.SecretFiles, "/run/pwnix-cloud/config")
 	require.Contains(t, string(azConfig.Data), `"provider":"azure"`)
 	require.NotContains(t, string(azConfig.Data), "azure-client-secret-value")
 
@@ -695,17 +695,17 @@ func TestResolveLeaseAzureAndGCPSecretFiles(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, domain.CloudProviderGCP, lease.Provider)
 	require.Equal(t, map[string]string{
-		"GOOGLE_APPLICATION_CREDENTIALS": "/run/rt-cloud/gcp.json",
+		"GOOGLE_APPLICATION_CREDENTIALS": "/run/pwnix-cloud/gcp.json",
 		"GOOGLE_CLOUD_PROJECT":           "proj-1",
 	}, lease.Env)
 	require.Contains(t, lease.RedactTokens, "-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASC\n-----END PRIVATE KEY-----\n")
 	require.Contains(t, lease.RedactTokens, "keyid-1")
-	gcpFile := fileByPath(t, lease.SecretFiles, "/run/rt-cloud/gcp.json")
+	gcpFile := fileByPath(t, lease.SecretFiles, "/run/pwnix-cloud/gcp.json")
 	var gcpDecoded map[string]any
 	require.NoError(t, json.Unmarshal(gcpFile.Data, &gcpDecoded))
 	require.Equal(t, "service_account", gcpDecoded["type"])
 	require.Equal(t, "proj-1", gcpDecoded["project_id"])
-	gcpConfig := fileByPath(t, lease.SecretFiles, "/run/rt-cloud/config")
+	gcpConfig := fileByPath(t, lease.SecretFiles, "/run/pwnix-cloud/config")
 	require.Contains(t, string(gcpConfig.Data), `"provider":"gcp"`)
 	require.NotContains(t, string(gcpConfig.Data), "PRIVATE KEY")
 
@@ -722,7 +722,7 @@ func TestResolveLeaseAzureAndGCPSecretFiles(t *testing.T) {
 		Endpoint: "https://management.azure.com",
 	})
 	require.NoError(t, err)
-	fedFile := fileByPath(t, lease.SecretFiles, "/run/rt-cloud/credentials")
+	fedFile := fileByPath(t, lease.SecretFiles, "/run/pwnix-cloud/credentials")
 	var fedDecoded map[string]string
 	require.NoError(t, json.Unmarshal(fedFile.Data, &fedDecoded))
 	require.Equal(t, "federated.jwt.value", fedDecoded["federated_token"])

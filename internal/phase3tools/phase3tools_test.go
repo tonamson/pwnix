@@ -717,10 +717,10 @@ func TestLigoloActionAndCleanupFailClosed(t *testing.T) {
 	require.Contains(t, env.runner.calls, "remove_container:ctr-svc-clean")
 	foundVol, foundNet := false, false
 	for _, c := range env.runner.calls {
-		if strings.HasPrefix(c, "volume_remove:rt-lab-eng-1-chisel-") {
+		if strings.HasPrefix(c, "volume_remove:pwnix-lab-eng-1-chisel-") {
 			foundVol = true
 		}
-		if strings.HasPrefix(c, "network_remove:rt-lab-eng-1-chisel-") {
+		if strings.HasPrefix(c, "network_remove:pwnix-lab-eng-1-chisel-") {
 			foundNet = true
 		}
 	}

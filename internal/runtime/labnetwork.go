@@ -10,7 +10,7 @@ import (
 	"pwnix/internal/dind"
 )
 
-const labNetworkPrefix = "rt-labnet-"
+const labNetworkPrefix = "pwnix-labnet-"
 
 // EnsureLabNetwork creates or verifies a dedicated internal campaign lab
 // network inside dind. Existing networks are accepted only when Docker reports

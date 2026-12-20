@@ -271,23 +271,23 @@ COPY --from=builder /out/licenses/ /usr/share/licenses/pwnix-lab-tools/
 COPY --from=msf-builder /opt/metasploit /opt/metasploit
 COPY --from=msf-builder /opt/msf-bundle /opt/msf-bundle
 COPY --from=msf-builder /out/licenses/metasploit-LICENSE.txt /usr/share/licenses/pwnix-lab-tools/metasploit-LICENSE.txt
-COPY lab-tools/rt-atomic /usr/local/bin/rt-atomic
-COPY lab-tools/rt-atomic.py /opt/pwnix-lab-tools/rt_atomic.py
-COPY lab-tools/rt-msf /usr/local/bin/rt-msf
-COPY lab-tools/rt-msf.py /opt/pwnix-lab-tools/rt_msf.py
+COPY lab-tools/pwnix-atomic /usr/local/bin/pwnix-atomic
+COPY lab-tools/pwnix-atomic.py /opt/pwnix-lab-tools/rt_atomic.py
+COPY lab-tools/pwnix-msf /usr/local/bin/pwnix-msf
+COPY lab-tools/pwnix-msf.py /opt/pwnix-lab-tools/rt_msf.py
 
 RUN set -eux; \
-    chmod 0755 /usr/local/bin/rt-atomic /usr/local/bin/rt-msf; \
+    chmod 0755 /usr/local/bin/pwnix-atomic /usr/local/bin/pwnix-msf; \
     chmod 0644 /opt/pwnix-lab-tools/rt_atomic.py /opt/pwnix-lab-tools/rt_msf.py; \
     chmod -R a+rX /opt/atomic-red-team /opt/pwnix-lab-tools /usr/share/licenses/pwnix-lab-tools; \
     chmod 0644 /opt/metasploit/.bundle/config; \
     python3 -m py_compile /opt/pwnix-lab-tools/rt_atomic.py /opt/pwnix-lab-tools/rt_msf.py; \
     python3 -c 'import yaml; print("lab-tools-python-ok")'; \
-    rt-atomic --version; \
-    rt-msf --version | grep -q "${MSF_VERSION}"; \
-    rt-msf --help >/dev/null; \
-    rt-atomic --technique-id T1082 --target-profile linux | grep -q '"technique_id":"T1082"'; \
-    rm -rf /opt/pwnix-lab-tools/__pycache__ /tmp/.cache /tmp/.config /tmp/rt-msf-home
+    pwnix-atomic --version; \
+    pwnix-msf --version | grep -q "${MSF_VERSION}"; \
+    pwnix-msf --help >/dev/null; \
+    pwnix-atomic --technique-id T1082 --target-profile linux | grep -q '"technique_id":"T1082"'; \
+    rm -rf /opt/pwnix-lab-tools/__pycache__ /tmp/.cache /tmp/.config /tmp/pwnix-msf-home
 
 WORKDIR /work
 ENV HOME=/tmp PYTHONDONTWRITEBYTECODE=1
@@ -330,17 +330,17 @@ ALLOWLIST = {
     "T1083": ("361fe49d-0c19-46ec-a483-ccb92d38e88e", "Identifying Network Shares - Linux", "sh"),
 }
 
-USAGE = "usage: rt-atomic --technique-id <ID> --target-profile linux"
+USAGE = "usage: pwnix-atomic --technique-id <ID> --target-profile linux"
 
 
 def fail(message, code=64):
-    print("rt-atomic: " + message, file=sys.stderr)
+    print("pwnix-atomic: " + message, file=sys.stderr)
     sys.exit(code)
 
 
 def parse_args(argv):
     if argv == ["--version"]:
-        print("rt-atomic 1.0 atomic-red-team=" + PINNED_COMMIT)
+        print("pwnix-atomic 1.0 atomic-red-team=" + PINNED_COMMIT)
         sys.exit(0)
     if argv in (["--help"], ["-h"]):
         print(USAGE)
@@ -502,7 +502,7 @@ import sys
 import urllib.parse
 
 MSF_ROOT = "/opt/metasploit"
-USAGE = "usage: rt-msf --module-id <ID> --target <host|url> [--option KEY=VALUE ...]"
+USAGE = "usage: pwnix-msf --module-id <ID> --target <host|url> [--option KEY=VALUE ...]"
 
 # module_id -> {option: (kind, min, max/pattern)}
 ALLOWLIST = {
@@ -545,7 +545,7 @@ MAX_OPTIONS = 16
 
 
 def fail(message, code=64):
-    print("rt-msf: " + message, file=sys.stderr)
+    print("pwnix-msf: " + message, file=sys.stderr)
     sys.exit(code)
 
 
@@ -566,7 +566,7 @@ def run_msfconsole(extra_args, env):
 
 
 def base_env():
-    home = "/tmp/rt-msf-home"
+    home = "/tmp/pwnix-msf-home"
     os.makedirs(home, exist_ok=True)
     env = {
         "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
@@ -724,7 +724,7 @@ def parse_args(argv):
 
 def main():
     module_id, target, host, options = parse_args(sys.argv[1:])
-    workdir = "/tmp/rt-msf"
+    workdir = "/tmp/pwnix-msf"
     os.makedirs(workdir, exist_ok=True)
     rc_path = os.path.join(workdir, "msf.rc")
     lines = ["use " + module_id, "set RHOSTS " + host]
@@ -957,10 +957,10 @@ func labToolsToolImageSpec() ToolImageSpec {
 		BaseImageRef: labToolsBaseImageRef,
 		Dockerfile:   labToolsDockerfile,
 		BuildFiles: map[string][]byte{
-			"lab-tools/rt-atomic":    []byte(labToolsAtomicWrapper),
-			"lab-tools/rt-atomic.py": []byte(labToolsAtomicHelper),
-			"lab-tools/rt-msf":       []byte(labToolsMSFWrapper),
-			"lab-tools/rt-msf.py":    []byte(labToolsMSFHelper),
+			"lab-tools/pwnix-atomic":    []byte(labToolsAtomicWrapper),
+			"lab-tools/pwnix-atomic.py": []byte(labToolsAtomicHelper),
+			"lab-tools/pwnix-msf":       []byte(labToolsMSFWrapper),
+			"lab-tools/pwnix-msf.py":    []byte(labToolsMSFHelper),
 		},
 		Checksum: "sha256:" + hex.EncodeToString(sum[:]),
 	}

@@ -24,17 +24,17 @@ ALLOWLIST = {
     "T1083": ("361fe49d-0c19-46ec-a483-ccb92d38e88e", "Identifying Network Shares - Linux", "sh"),
 }
 
-USAGE = "usage: rt-atomic --technique-id <ID> --target-profile linux"
+USAGE = "usage: pwnix-atomic --technique-id <ID> --target-profile linux"
 
 
 def fail(message, code=64):
-    print("rt-atomic: " + message, file=sys.stderr)
+    print("pwnix-atomic: " + message, file=sys.stderr)
     sys.exit(code)
 
 
 def parse_args(argv):
     if argv == ["--version"]:
-        print("rt-atomic 1.0 atomic-red-team=" + PINNED_COMMIT)
+        print("pwnix-atomic 1.0 atomic-red-team=" + PINNED_COMMIT)
         sys.exit(0)
     if argv in (["--help"], ["-h"]):
         print(USAGE)

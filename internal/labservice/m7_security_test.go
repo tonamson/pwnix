@@ -147,8 +147,8 @@ func TestSecurityM7OrphanReconcilePreservesActiveAndRefreshesAvailability(t *tes
 
 	// Untracked engine-labelled resources for the same engagement.
 	fr.containers["orphan-ctr-1"] = &fakeCtr{Spec: labrunner.ContainerSpec{EngagementID: "eng-1"}}
-	fr.networks["rt-lab-orphan-net-1"] = fakeNet{EngagementID: "eng-1"}
-	fr.volumes["rt-lab-orphan-vol-1"] = fakeVol{EngagementID: "eng-1"}
+	fr.networks["pwnix-lab-orphan-net-1"] = fakeNet{EngagementID: "eng-1"}
+	fr.volumes["pwnix-lab-orphan-vol-1"] = fakeVol{EngagementID: "eng-1"}
 
 	require.NoError(t, m.Reconcile(ctx, "eng-1"))
 	require.Contains(t, fr.containers, active.ContainerID, "active service container must be preserved")
@@ -159,11 +159,11 @@ func TestSecurityM7OrphanReconcilePreservesActiveAndRefreshesAvailability(t *tes
 		require.Contains(t, fr.volumes, v, "active service volume %s must be preserved", v)
 	}
 	require.NotContains(t, fr.containers, "orphan-ctr-1")
-	require.NotContains(t, fr.networks, "rt-lab-orphan-net-1")
-	require.NotContains(t, fr.volumes, "rt-lab-orphan-vol-1")
+	require.NotContains(t, fr.networks, "pwnix-lab-orphan-net-1")
+	require.NotContains(t, fr.volumes, "pwnix-lab-orphan-vol-1")
 	require.Contains(t, fr.calls, "remove_container:orphan-ctr-1")
-	require.Contains(t, fr.calls, "network_remove:rt-lab-orphan-net-1")
-	require.Contains(t, fr.calls, "volume_remove:rt-lab-orphan-vol-1")
+	require.Contains(t, fr.calls, "network_remove:pwnix-lab-orphan-net-1")
+	require.Contains(t, fr.calls, "volume_remove:pwnix-lab-orphan-vol-1")
 
 	orphanEvents := eventsByKind(t, st, "lab_orphan_removed")
 	require.Len(t, orphanEvents, 3)

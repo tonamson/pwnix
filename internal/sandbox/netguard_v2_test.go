@@ -95,7 +95,7 @@ func TestEnsureNetRequiresTokenAndReturnsGuardEndpoint(t *testing.T) {
 	require.Equal(t, endpoint.ContainerID, m.RtNetContainerID)
 	require.Equal(t, endpoint.ContainerID, m.RTNetContainerID)
 
-	// rtnet image is built from the embedded /opt/rt-assets/rtnet binary.
+	// rtnet image is built from the embedded /opt/pwnix-assets/rtnet binary.
 	rtnetBuilds := 0
 	for _, build := range fe.buildCalls() {
 		if build.Tag == "rtnet:local" {

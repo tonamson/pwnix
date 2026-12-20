@@ -400,7 +400,7 @@ func TestDindRunnerHardenedContainerLifecycle(t *testing.T) {
 
 	// Network labels/internal isolation and L2 no-masquerade/no-gateway.
 	isolatedSpec := NetworkSpec{
-		Name: "rt-lab-eng1-sliver-net", EngagementID: "eng1", Profile: NetworkProfileIsolated,
+		Name: "pwnix-lab-eng1-sliver-net", EngagementID: "eng1", Profile: NetworkProfileIsolated,
 		Labels: map[string]string{labelService: "sliver"},
 	}
 	iso, err := runner.NetworkEnsure(ctx, isolatedSpec)
@@ -425,7 +425,7 @@ func TestDindRunnerHardenedContainerLifecycle(t *testing.T) {
 	require.Len(t, engine.networkCreates, 1)
 
 	l2, err := runner.NetworkEnsure(ctx, NetworkSpec{
-		Name: "rt-lab-eng1-responder-l2", EngagementID: "eng1", Profile: NetworkProfileIsolatedL2,
+		Name: "pwnix-lab-eng1-responder-l2", EngagementID: "eng1", Profile: NetworkProfileIsolatedL2,
 		Labels: map[string]string{labelService: "responder"},
 	})
 	require.NoError(t, err)
@@ -443,22 +443,22 @@ func TestDindRunnerHardenedContainerLifecycle(t *testing.T) {
 	require.Error(t, err)
 	_, err = runner.NetworkEnsure(ctx, NetworkSpec{Name: "pwnix-eng2", EngagementID: "eng1", Profile: NetworkProfileIsolated})
 	require.Error(t, err)
-	_, err = runner.NetworkEnsure(ctx, NetworkSpec{Name: "rt-lab-eng1-bad", EngagementID: "eng1", Profile: "host"})
+	_, err = runner.NetworkEnsure(ctx, NetworkSpec{Name: "pwnix-lab-eng1-bad", EngagementID: "eng1", Profile: "host"})
 	require.Error(t, err)
 
 	// Volume labels/idempotent ensure/remove.
 	vol, err := runner.VolumeEnsure(ctx, VolumeSpec{
-		Name: "rt-lab-eng1-sliver-work", EngagementID: "eng1",
+		Name: "pwnix-lab-eng1-sliver-work", EngagementID: "eng1",
 		Labels: map[string]string{labelService: "sliver"},
 	})
 	require.NoError(t, err)
-	require.Equal(t, "rt-lab-eng1-sliver-work", vol)
+	require.Equal(t, "pwnix-lab-eng1-sliver-work", vol)
 	require.Len(t, engine.volumeCreates, 1)
 	volBody := engine.volumeCreates[0]
 	volLabels := bodyMap(t, volBody["Labels"])
 	require.Equal(t, "eng1", volLabels[labelEngagement])
 	require.Equal(t, "sliver", volLabels[labelService])
-	_, err = runner.VolumeEnsure(ctx, VolumeSpec{Name: "rt-lab-eng1-sliver-work", EngagementID: "eng1"})
+	_, err = runner.VolumeEnsure(ctx, VolumeSpec{Name: "pwnix-lab-eng1-sliver-work", EngagementID: "eng1"})
 	require.NoError(t, err)
 	require.Len(t, engine.volumeCreates, 1)
 
@@ -578,7 +578,7 @@ func TestDindRunnerRejectsUnsafeInputs(t *testing.T) {
 	runner := NewDindRunner(client, nil)
 	base := ContainerSpec{
 		EngagementID: "eng1", ServiceName: "sliver", Image: "pwnix-lab-sliver:local",
-		Networks:       []NetworkAttachment{{Name: "rt-lab-eng1-sliver-net", Profile: NetworkProfileIsolated, Internal: true}},
+		Networks:       []NetworkAttachment{{Name: "pwnix-lab-eng1-sliver-net", Profile: NetworkProfileIsolated, Internal: true}},
 		ReadOnlyRootfs: true,
 	}
 	{
@@ -602,13 +602,13 @@ func TestDindRunnerRejectsUnsafeInputs(t *testing.T) {
 	}
 	{
 		spec := base
-		spec.Networks = []NetworkAttachment{{Name: "rt-lab-eng1-sliver-net", Profile: NetworkProfileIsolated, Internal: false}}
+		spec.Networks = []NetworkAttachment{{Name: "pwnix-lab-eng1-sliver-net", Profile: NetworkProfileIsolated, Internal: false}}
 		_, err := runner.CreateContainer(ctx, spec)
 		require.Error(t, err)
 	}
 	{
 		spec := base
-		spec.Networks = []NetworkAttachment{{Name: "rt-lab-eng1-sliver-net", Profile: "host", Internal: true}}
+		spec.Networks = []NetworkAttachment{{Name: "pwnix-lab-eng1-sliver-net", Profile: "host", Internal: true}}
 		_, err := runner.CreateContainer(ctx, spec)
 		require.Error(t, err)
 	}
@@ -632,24 +632,24 @@ func TestDindRunnerListOrphansAndEphemeral(t *testing.T) {
 	runner := NewDindRunner(client, nil)
 
 	// Resources for two engagements.
-	_, err := runner.NetworkEnsure(ctx, NetworkSpec{Name: "rt-lab-eng1-a-net", EngagementID: "eng1", Profile: NetworkProfileIsolated})
+	_, err := runner.NetworkEnsure(ctx, NetworkSpec{Name: "pwnix-lab-eng1-a-net", EngagementID: "eng1", Profile: NetworkProfileIsolated})
 	require.NoError(t, err)
-	_, err = runner.NetworkEnsure(ctx, NetworkSpec{Name: "rt-lab-eng2-b-net", EngagementID: "eng2", Profile: NetworkProfileIsolated})
+	_, err = runner.NetworkEnsure(ctx, NetworkSpec{Name: "pwnix-lab-eng2-b-net", EngagementID: "eng2", Profile: NetworkProfileIsolated})
 	require.NoError(t, err)
-	_, err = runner.VolumeEnsure(ctx, VolumeSpec{Name: "rt-lab-eng1-a-work", EngagementID: "eng1"})
+	_, err = runner.VolumeEnsure(ctx, VolumeSpec{Name: "pwnix-lab-eng1-a-work", EngagementID: "eng1"})
 	require.NoError(t, err)
-	_, err = runner.VolumeEnsure(ctx, VolumeSpec{Name: "rt-lab-eng2-b-work", EngagementID: "eng2"})
+	_, err = runner.VolumeEnsure(ctx, VolumeSpec{Name: "pwnix-lab-eng2-b-work", EngagementID: "eng2"})
 	require.NoError(t, err)
 	engine.images["pwnix-lab-sliver:local"] = true
 	cid1, err := runner.CreateContainer(ctx, ContainerSpec{
 		EngagementID: "eng1", ServiceName: "sliver", Image: "pwnix-lab-sliver:local",
-		Networks:       []NetworkAttachment{{Name: "rt-lab-eng1-a-net", Profile: NetworkProfileIsolated, Internal: true}},
+		Networks:       []NetworkAttachment{{Name: "pwnix-lab-eng1-a-net", Profile: NetworkProfileIsolated, Internal: true}},
 		ReadOnlyRootfs: true,
 	})
 	require.NoError(t, err)
 	_, err = runner.CreateContainer(ctx, ContainerSpec{
 		EngagementID: "eng2", ServiceName: "sliver", Image: "pwnix-lab-sliver:local",
-		Networks:       []NetworkAttachment{{Name: "rt-lab-eng2-b-net", Profile: NetworkProfileIsolated, Internal: true}},
+		Networks:       []NetworkAttachment{{Name: "pwnix-lab-eng2-b-net", Profile: NetworkProfileIsolated, Internal: true}},
 		ReadOnlyRootfs: true,
 	})
 	require.NoError(t, err)
@@ -657,13 +657,13 @@ func TestDindRunnerListOrphansAndEphemeral(t *testing.T) {
 	orphans, err := runner.ListOrphans(ctx, "eng1")
 	require.NoError(t, err)
 	require.Equal(t, []string{cid1}, orphans.Containers)
-	require.Equal(t, []string{"rt-lab-eng1-a-net"}, orphans.Networks)
-	require.Equal(t, []string{"rt-lab-eng1-a-work"}, orphans.Volumes)
+	require.Equal(t, []string{"pwnix-lab-eng1-a-net"}, orphans.Networks)
+	require.Equal(t, []string{"pwnix-lab-eng1-a-work"}, orphans.Volumes)
 	orphans2, err := runner.ListOrphans(ctx, "eng2")
 	require.NoError(t, err)
 	require.Len(t, orphans2.Containers, 1)
-	require.Equal(t, []string{"rt-lab-eng2-b-net"}, orphans2.Networks)
-	require.Equal(t, []string{"rt-lab-eng2-b-work"}, orphans2.Volumes)
+	require.Equal(t, []string{"pwnix-lab-eng2-b-net"}, orphans2.Networks)
+	require.Equal(t, []string{"pwnix-lab-eng2-b-work"}, orphans2.Volumes)
 
 	// Ephemeral run executes, captures bounded logs and removes container.
 	engine.images["pwnix-lab-tools:local"] = true
@@ -672,7 +672,7 @@ func TestDindRunnerListOrphansAndEphemeral(t *testing.T) {
 	res, err := runner.RunEphemeral(ctx, EphemeralSpec{
 		EngagementID: "eng1", RunID: "run-1", NodeID: "node-1", ServiceName: "atomic",
 		Image: "pwnix-lab-tools:local", Cmd: []string{"echo", "hi"},
-		NetworkName: "rt-lab-eng1-a-net", Timeout: 5 * time.Second,
+		NetworkName: "pwnix-lab-eng1-a-net", Timeout: 5 * time.Second,
 	})
 	require.NoError(t, err)
 	require.Equal(t, 0, res.ExitCode)
@@ -690,7 +690,7 @@ func TestDindRunnerListOrphansAndEphemeral(t *testing.T) {
 	collectBefore := len(engine.containerCreates)
 	res, err = runner.RunEphemeral(ctx, EphemeralSpec{
 		EngagementID: "eng1", ServiceName: "atomic", Image: "pwnix-lab-tools:local",
-		Cmd: []string{"echo", "hi"}, NetworkName: "rt-lab-eng1-a-net",
+		Cmd: []string{"echo", "hi"}, NetworkName: "pwnix-lab-eng1-a-net",
 		Timeout: 5 * time.Second, CollectFiles: []string{"/work/out/report.json"},
 	})
 	require.NoError(t, err)
@@ -700,7 +700,7 @@ func TestDindRunnerListOrphansAndEphemeral(t *testing.T) {
 	require.Len(t, engine.containers, beforeCount, "ephemeral container must be removed after collection")
 	_, err = runner.RunEphemeral(ctx, EphemeralSpec{
 		EngagementID: "eng1", ServiceName: "atomic", Image: "pwnix-lab-tools:local",
-		Cmd: []string{"echo", "hi"}, NetworkName: "rt-lab-eng1-a-net",
+		Cmd: []string{"echo", "hi"}, NetworkName: "pwnix-lab-eng1-a-net",
 		CollectFiles: []string{"/etc/passwd"},
 	})
 	require.Error(t, err)
@@ -710,15 +710,15 @@ func TestDindRunnerListOrphansAndEphemeral(t *testing.T) {
 	engine.failStart = true
 	_, err = runner.RunEphemeral(ctx, EphemeralSpec{
 		EngagementID: "eng1", ServiceName: "atomic", Image: "pwnix-lab-tools:local",
-		Cmd: []string{"echo", "hi"}, NetworkName: "rt-lab-eng1-a-net",
+		Cmd: []string{"echo", "hi"}, NetworkName: "pwnix-lab-eng1-a-net",
 	})
 	require.Error(t, err)
 	require.Len(t, engine.containers, beforeCount, "failed ephemeral container must be removed")
 
 	// Orphan cleanup via runner remove APIs.
 	require.NoError(t, runner.RemoveContainer(ctx, cid1, true))
-	require.NoError(t, runner.NetworkRemove(ctx, "rt-lab-eng1-a-net"))
-	require.NoError(t, runner.VolumeRemove(ctx, "rt-lab-eng1-a-work"))
+	require.NoError(t, runner.NetworkRemove(ctx, "pwnix-lab-eng1-a-net"))
+	require.NoError(t, runner.VolumeRemove(ctx, "pwnix-lab-eng1-a-work"))
 	remaining, err := runner.ListOrphans(ctx, "eng1")
 	require.NoError(t, err)
 	require.Empty(t, remaining.Containers)

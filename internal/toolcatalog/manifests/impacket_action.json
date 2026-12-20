@@ -218,7 +218,7 @@
   "max_output_bytes": 4194304,
   "requires_approval": true,
   "version": "1",
-  "checksum": "sha256:3704ba8b6c29cf738bd46753b0d552a5ed902e08f5c0afb42a673bdaf2fdf5a0",
+  "checksum": "sha256:7e5df405a1e02272f945883565b4092d0a75ffadf2e4302c73bc71ef7565e6b1",
   "license": "Apache-2.0 (modified)",
   "license_note": "Upstream Impacket LICENSE is a slightly modified Apache Software License; internal-only, not redistributed; upstream Impacket LICENSE bundled in pwnix-tools-apt:local at /usr/share/licenses/pwnix-tools-apt/impacket-LICENSE.txt.",
   "uses_credentials": true,

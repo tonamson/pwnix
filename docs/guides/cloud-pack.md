@@ -61,7 +61,7 @@ Verified image state:
 - **Truthful verification limitation:** Task 4 later updated the repo wrappers
   (`docker/cloud-tools/rt-*`, `docker/cloud-scoutsuite/pwnix-cloud-scoutsuite`)
   to require/translate the fixed cloud context flags and to read the
-  post-start `/run/rt-cloud/proxy-url` file. The images currently present in
+  post-start `/run/pwnix-cloud/proxy-url` file. The images currently present in
   the shared dind were built at 2026-12-18T12:40Z / 12:50Z (before that wrapper
   update); inspecting them shows the pinned versions/licenses and old wrappers
   (no `proxy-url`/`--account-ref` handling). Embedded copy sync tests pass, but
@@ -229,14 +229,14 @@ or arbitrary argv. `credential_ref` and `cloud_account_id` are ID strings only;
 raw key material is rejected and redacted. Fixed-argv builders are registered
 through the M6 registry and wrappers validate/translate the fixed cloud context
 prefix `--provider <p> --account-id <provider-account-id> --account-ref
-<cloud_account_id> --region <r> --endpoint <e> --profile rt-cloud
+<cloud_account_id> --region <r> --endpoint <e> --profile pwnix-cloud
 --output=json`.
 
 | Manifest | Class / risk / approval | Network & lab | Roles | Image / timeout / max output | Exact input surface | License |
 |---|---|---|---|---|---|---|
 | `prowler_scan` | `cloud` / `medium` / `cloud_read` | `cloud`; no lab-cloud | recon, analyst, exploit, verifier | `pwnix-cloud-tools:local`; 1800s; 1 MiB | required `cloud_account_id`, `credential_ref`; optional `services[]` (max 30, curated 30-service enum), `checks[]` (max 50, `^[a-z0-9_-]{1,64}$`, no leading hyphen), `severity` enum (`critical/high/medium/low/informational`), `region` (strict AWS/Azure region pattern), `timeout_s` 1..1800 | Apache-2.0 |
 | `scoutsuite_scan` | `cloud` / `medium` / `cloud_read` | `cloud`; no lab-cloud | recon, analyst, exploit, verifier | separate `pwnix-cloud-scoutsuite:local`; 1800s; 1 MiB | required `cloud_account_id`, `credential_ref`; optional `region` (strict pattern), `timeout_s` 1..1800; writes reports under `/work/out` (collected-file parser) | GPL-2.0-only |
-| `pacu_action` | `cloud` / `medium` default (`high` for mutating) / `cloud_read` default (`cloud_write` for mutating) | `cloud_lab`; `lab-cloud`; `lab_only:true` | exploit | `pwnix-cloud-tools:local`; 900s; 512 KiB | required `cloud_account_id`, `credential_ref`, `action`; optional `region`, `timeout_s` 1..900; action enum below; fixed argv `--module <module> --session rt-cloud` after context flags | BSD-3-Clause |
+| `pacu_action` | `cloud` / `medium` default (`high` for mutating) / `cloud_read` default (`cloud_write` for mutating) | `cloud_lab`; `lab-cloud`; `lab_only:true` | exploit | `pwnix-cloud-tools:local`; 900s; 512 KiB | required `cloud_account_id`, `credential_ref`, `action`; optional `region`, `timeout_s` 1..900; action enum below; fixed argv `--module <module> --session pwnix-cloud` after context flags | BSD-3-Clause |
 | `stratus_run` | `cloud` / `high` / `cloud_write` | `cloud_lab`; `lab-cloud`; `lab_only:true` | exploit | `pwnix-cloud-tools:local`; 900s; 512 KiB | required `cloud_account_id`, `credential_ref`, `technique_id`; optional `region`, `timeout_s` 1..900; fixed `--technique <id> --detonate --cleanup`; provider of technique must match account provider | Apache-2.0 |
 | `cloud_enum_scan` | `cloud_osint` / `medium` / `cloud_read` | `research`; CloudOSINT guard principal; credential-free | recon, analyst | `pwnix-cloud-tools:local`; 300s; 512 KiB | required `keyword` matching `^[a-z0-9][a-z0-9-]{1,62}$`; optional `timeout_s` 1..300; no credential/account/region fields | MIT |
 
@@ -274,30 +274,30 @@ Endpoints, credential injection and redaction:
   `0.5` CPU, `256` pids (schema bounds `32..2048`; executor default `256`,
   clamp above `1024` to `1024`; memory `64MiB..4GiB`, CPU `0.05..2.0`).
 - Prowler/ScoutSuite/Pacu/Stratus run in `pwnix-cloud-tools:local` or the separate
-  `pwnix-cloud-scoutsuite:local`, entrypoint `/usr/local/bin/rt-cloud-wait`, fixed
+  `pwnix-cloud-scoutsuite:local`, entrypoint `/usr/local/bin/pwnix-cloud-wait`, fixed
   wrapper argv, uid/gid `65532:65532`, read-only rootfs, `cap-drop ALL`,
-  `no-new-privileges`, tmpfs `/run/rt-cloud`
+  `no-new-privileges`, tmpfs `/run/pwnix-cloud`
   (`rw,noexec,nosuid,size=1m,mode=0700,uid=65532`) and `/tmp`
   (`rw,noexec,nosuid,size=64m`), anonymous writable `/work` volume (removed
   with the container), no published ports/host socket/bind mounts/privileged
   mode. The container joins only the internal per-engagement cloud network
-  `rt-cloud-<engagement>` with `rtguard` attached under alias `rtguard`.
+  `pwnix-cloud-<engagement>` with `rtguard` attached under alias `rtguard`.
 - Credentials/proxy material are uploaded **only after** `StartContainer`
   using a bounded tar archive (`PutArchiveFiles`) with header uid/gid `65532`
   and mode `0400` for credential/config files or `0444` for read-only data
   (bounded: max 16 files, 256 KiB each, 512 KiB total). After upload a `0400`
   `.ready` marker is added and the waiting entrypoint execs the wrapper. The
-  proxy URL is itself injected post-start at `/run/rt-cloud/proxy-url` (`0400`)
+  proxy URL is itself injected post-start at `/run/pwnix-cloud/proxy-url` (`0400`)
   so the rtguard proxy credential never appears in container create env/argv.
   Files live only in the tmpfs and disappear with the container; lease buffers
   are zeroed after use.
 - Provider credential files/env (non-secret env allowlist enforced): AWS writes
-  `/run/rt-cloud/credentials` (`[rt-cloud]`) and `/run/rt-cloud/config`
-  (`[profile rt-cloud]`), env `AWS_SHARED_CREDENTIALS_FILE`,
-  `AWS_CONFIG_FILE`, `AWS_PROFILE=rt-cloud`,
-  `AWS_EC2_METADATA_DISABLED=true`; Azure writes `/run/rt-cloud/credentials`
-  and `/run/rt-cloud/config` JSON, env `AZURE_CONFIG_DIR=/run/rt-cloud`; GCP
-  writes `/run/rt-cloud/gcp.json` and `/run/rt-cloud/config`, env
+  `/run/pwnix-cloud/credentials` (`[pwnix-cloud]`) and `/run/pwnix-cloud/config`
+  (`[profile pwnix-cloud]`), env `AWS_SHARED_CREDENTIALS_FILE`,
+  `AWS_CONFIG_FILE`, `AWS_PROFILE=pwnix-cloud`,
+  `AWS_EC2_METADATA_DISABLED=true`; Azure writes `/run/pwnix-cloud/credentials`
+  and `/run/pwnix-cloud/config` JSON, env `AZURE_CONFIG_DIR=/run/pwnix-cloud`; GCP
+  writes `/run/pwnix-cloud/gcp.json` and `/run/pwnix-cloud/config`, env
   `GOOGLE_APPLICATION_CREDENTIALS` and `GOOGLE_CLOUD_PROJECT`.
 - Egress guard: provider tools use rtguard principal `cloud_<engagement>` with
   a single scope rule for the resolved endpoint host/IP and port; `cloud_enum`
@@ -337,7 +337,7 @@ the opt-in `lab-cloud` compose profile:
 
 - Service `lab-cloud` uses digest-pinned
   `alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f`,
-  serves `{"service":"rt-lab-cloud-mock","ok":true}` via `httpd` on internal
+  serves `{"service":"pwnix-lab-cloud-mock","ok":true}` via `httpd` on internal
   port `4566` (`expose: ["4566"]`, **no published host ports**), healthchecked
   with `wget`.
 - It attaches only to `lab-cloud-net`, declared `internal: true`. It is never
@@ -414,11 +414,11 @@ Base image for both cloud images:
 
 | Tool (manifest) | Upstream | Version / pin | License | Verified upstream license / source checksums | Verified status |
 |---|---|---|---|---|---|
-| Prowler (`prowler_scan`) | `prowler-cloud/prowler` | `5.55.0`; uv `0.13.7` musl aarch64 `2d3ec076a0c4c0e8250bb6418c44080828b544f1a3be0b6e46adf9fb6923de45`, x86_64 `287491da03f2a785c70fa75b13e1f849918c2f2b5415fe84876b8214eeb792f9` | Apache-2.0 | source tarball SHA-256 `c9a6a21e46b395b60e3b605ffd9b18bf211ad214ee01510a70a78ce941330645`; LICENSE SHA-256 `a0666bd9911fb4b653372b3721c500fdbd097ed1ca83466adb07e7ae7afb82e0`; deps locked by upstream `uv.lock` via `uv sync --locked` | Built/verified in dind arm64 Task 5 (`rt-prowler --version` → `Prowler 5.55.0`); wrapper post-update live rebuild skipped |
+| Prowler (`prowler_scan`) | `prowler-cloud/prowler` | `5.55.0`; uv `0.13.7` musl aarch64 `2d3ec076a0c4c0e8250bb6418c44080828b544f1a3be0b6e46adf9fb6923de45`, x86_64 `287491da03f2a785c70fa75b13e1f849918c2f2b5415fe84876b8214eeb792f9` | Apache-2.0 | source tarball SHA-256 `c9a6a21e46b395b60e3b605ffd9b18bf211ad214ee01510a70a78ce941330645`; LICENSE SHA-256 `a0666bd9911fb4b653372b3721c500fdbd097ed1ca83466adb07e7ae7afb82e0`; deps locked by upstream `uv.lock` via `uv sync --locked` | Built/verified in dind arm64 Task 5 (`pwnix-prowler --version` → `Prowler 5.55.0`); wrapper post-update live rebuild skipped |
 | ScoutSuite (`scoutsuite_scan`) | `nccgroup/ScoutSuite` | `5.14.0`; 133 hash-pinned deps; separate image `pwnix-cloud-scoutsuite:local` | GPL-2.0-only | wheel SHA-256 `450f06f55dccadcc447f2c926e5452f97af0f7ebd0a0961545ae40bf35a30e8a`; LICENSE SHA-256 `ead06c5e9b243275923928f60659a759507ab7ce56abebdefbcf6fcd22dba96c`; internal-only, not redistributed | Built/verified in dind arm64 Task 5 (`pwnix-cloud-scoutsuite --help`); wrapper post-update live rebuild skipped |
-| Pacu (`pacu_action`) | `RhinoSecurityLabs/pacu` | `1.7.0` (tag `v1.7.0`, commit `65164930718c8c2fe7461dcaaf8de7f8d209178b`); 48 hash-pinned deps | BSD-3-Clause | wheel SHA-256 `9dd3ca62b93210137db9b26329194ee8e3abe577caa2a1717536d5eb3772a054`; LICENSE SHA-256 `00af8974d58dfdca2b81fbcd0f70f20ba1eeacd4682387010590aa0b435888a3` | Built/verified in dind arm64 Task 5 (`rt-pacu --version` → `Pacu 1.7.0`); wrapper post-update live rebuild skipped |
+| Pacu (`pacu_action`) | `RhinoSecurityLabs/pacu` | `1.7.0` (tag `v1.7.0`, commit `65164930718c8c2fe7461dcaaf8de7f8d209178b`); 48 hash-pinned deps | BSD-3-Clause | wheel SHA-256 `9dd3ca62b93210137db9b26329194ee8e3abe577caa2a1717536d5eb3772a054`; LICENSE SHA-256 `00af8974d58dfdca2b81fbcd0f70f20ba1eeacd4682387010590aa0b435888a3` | Built/verified in dind arm64 Task 5 (`pwnix-pacu --version` → `Pacu 1.7.0`); wrapper post-update live rebuild skipped |
 | Stratus Red Team (`stratus_run`) | `DataDog/stratus-red-team` | `2.39.0`; linux arm64 binary SHA-256 `44ecf2c4e406c7dbe0e760de1731807cc71acc12a26bfa670bf2596a884faac5`, x86_64 `c353f5d5618a9e833945e1ad6b6bb30f499776c3d5264db2bb9867bc18fabb51` | Apache-2.0 | LICENSE SHA-256 `c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4`; NOTICE SHA-256 `455ab77504bd1c56f58821302e27456f78b039d0e0d3d4562312bca3889351df` | Built/verified in dind arm64 Task 5 (`stratus version` exit 0, `--help` passed; upstream v2.39.0 prints an empty version string due GoReleaser `main.BuildVersion`/`cmd.BuildVersion` mismatch — version proven by pinned tarball SHA-256 and image label); wrapper post-update live rebuild skipped |
-| cloud_enum (`cloud_enum_scan`) | `initstring/cloud_enum` | `0.9` commit `21af4f9b0899bebb8f0b6dd4c0839eec33d2bb19`; 7 hash-pinned deps | MIT | source tarball SHA-256 `24b6706145b306a55cc6a3112bf784ee7034605e66e6078e45a0ee514d03cb77`; LICENSE SHA-256 `ce07201090d440496a837a6e5a22a1eb59a83ec7463be8f87a7c19273e395d15` | Built/verified in dind arm64 Task 5 (`rt-cloud-enum --help`); wrapper post-update live rebuild skipped |
+| cloud_enum (`cloud_enum_scan`) | `initstring/cloud_enum` | `0.9` commit `21af4f9b0899bebb8f0b6dd4c0839eec33d2bb19`; 7 hash-pinned deps | MIT | source tarball SHA-256 `24b6706145b306a55cc6a3112bf784ee7034605e66e6078e45a0ee514d03cb77`; LICENSE SHA-256 `ce07201090d440496a837a6e5a22a1eb59a83ec7463be8f87a7c19273e395d15` | Built/verified in dind arm64 Task 5 (`pwnix-cloud-enum --help`); wrapper post-update live rebuild skipped |
 
 **Skipped tools:** none. All four tools in `pwnix-cloud-tools:local` and the
 optional separate ScoutSuite image were pinned, built and smoke-verified in

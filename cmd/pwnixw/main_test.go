@@ -131,7 +131,7 @@ func TestRtwConfigDefaultsUsedByV2Wiring(t *testing.T) {
 	require.True(t, ok)
 	require.Equal(t, filepath.Join(cfg.DataDir, "vm-images"), qemuRT.ImageDir)
 	require.Equal(t, "pwnix-qemu-runner:local", qemuRT.RunnerImage)
-	require.Equal(t, "rt-lab-vm-images", qemuRT.DataVolume)
+	require.Equal(t, "pwnix-lab-vm-images", qemuRT.DataVolume)
 	eng := newWorkerEngine(cfg, engine.Config{Store: st, WorkerID: "rtw-defaults"}, wiring)
 	require.Equal(t, 4, eng.MaxConcurrentNodes)
 	require.Equal(t, 60*time.Minute, eng.SessionTTL)
@@ -219,7 +219,7 @@ func TestRtwV2WiringRuntimeEngineAndVerifyConfig(t *testing.T) {
 		MinLabReplays:      3,
 		QEMUImageDir:       filepath.Join(dir, "custom-vm-images"),
 		QEMURunnerImage:    "pwnix-qemu-runner:test",
-		QEMUDataVolume:     "rt-lab-vm-images-test",
+		QEMUDataVolume:     "pwnix-lab-vm-images-test",
 	}
 	wiring, err := buildV2Wiring(st, engineClient, vaultSvc, redactor, cfg)
 	require.NoError(t, err)
@@ -249,7 +249,7 @@ func TestRtwV2WiringRuntimeEngineAndVerifyConfig(t *testing.T) {
 	require.Same(t, engineClient, qemuRT.Engine)
 	require.Equal(t, filepath.Join(dir, "custom-vm-images"), qemuRT.ImageDir)
 	require.Equal(t, "pwnix-qemu-runner:test", qemuRT.RunnerImage)
-	require.Equal(t, "rt-lab-vm-images-test", qemuRT.DataVolume)
+	require.Equal(t, "pwnix-lab-vm-images-test", qemuRT.DataVolume)
 	require.NotNil(t, qemuRT.Now)
 
 	require.NotNil(t, wiring.Cleanup)
@@ -273,7 +273,7 @@ func TestRtwV2WiringRuntimeEngineAndVerifyConfig(t *testing.T) {
 
 	// Empty QEMU config fields fall back to defaults derived from DataDir and
 	// config constants so the runtime validates host images under
-	// <DataDir>/vm-images and uses the compose volume name rt-lab-vm-images.
+	// <DataDir>/vm-images and uses the compose volume name pwnix-lab-vm-images.
 	defaultWiring, err := buildV2Wiring(st, engineClient, vaultSvc, redactor, config.Config{DataDir: dir, MinLabReplays: 1})
 	require.NoError(t, err)
 	defaultQEMU, ok := defaultWiring.Runtimes[runtimepkg.ProviderQEMU].(*runtimepkg.QEMURuntime)
@@ -281,7 +281,7 @@ func TestRtwV2WiringRuntimeEngineAndVerifyConfig(t *testing.T) {
 	require.Equal(t, filepath.Join(dir, "vm-images"), defaultQEMU.ImageDir)
 	require.Equal(t, config.DefaultQEMURunnerImage, defaultQEMU.RunnerImage)
 	require.Equal(t, config.DefaultQEMUDataVolume, defaultQEMU.DataVolume)
-	require.Equal(t, "rt-lab-vm-images", defaultQEMU.DataVolume)
+	require.Equal(t, "pwnix-lab-vm-images", defaultQEMU.DataVolume)
 	require.Equal(t, "pwnix-qemu-runner:local", defaultQEMU.RunnerImage)
 
 	// Missing dependencies fail closed at construction.
@@ -612,8 +612,8 @@ func TestRtwLabMaintenanceReconcileAvailabilityAndShutdownCleanup(t *testing.T) 
 	}))
 	fr.orphans = labrunner.OrphanSet{
 		Containers: []string{"orphan-ctr"},
-		Networks:   []string{"rt-lab-orphan-net"},
-		Volumes:    []string{"rt-lab-orphan-vol"},
+		Networks:   []string{"pwnix-lab-orphan-net"},
+		Volumes:    []string{"pwnix-lab-orphan-vol"},
 	}
 
 	require.NoError(t, runLabMaintenanceOnce(ctx, st, mgr))
@@ -630,7 +630,7 @@ func TestRtwLabMaintenanceReconcileAvailabilityAndShutdownCleanup(t *testing.T) 
 	require.Equal(t, domain.LabServiceCleanupStateDone, missing.CleanupState)
 	for _, want := range []string{
 		"remove_container:ctr-missing", "remove_container:orphan-ctr",
-		"network_remove:rt-lab-orphan-net", "volume_remove:rt-lab-orphan-vol",
+		"network_remove:pwnix-lab-orphan-net", "volume_remove:pwnix-lab-orphan-vol",
 	} {
 		require.Contains(t, fr.calls, want)
 	}

@@ -4,9 +4,9 @@
   "pack": "cloud",
   "class": "cloud_osint",
   "image": "pwnix-cloud-tools:local",
-  "binary": "/usr/local/bin/rt-cloud-enum",
+  "binary": "/usr/local/bin/pwnix-cloud-enum",
   "argv_prefix": [
-    "/usr/local/bin/rt-cloud-enum"
+    "/usr/local/bin/pwnix-cloud-enum"
   ],
   "input_schema": {
     "type": "object",

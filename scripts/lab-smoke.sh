@@ -15,7 +15,7 @@ LAB_HOST_PORT="${PWNIX_LAB_HOST_PORT:-${RT_LAB_HOST_PORT:-3000}}"
 LAB_HOST_URL="http://127.0.0.1:${LAB_HOST_PORT}"
 LAB_SANDBOX_URL="http://${LAB_IP}:3000"
 RTW_READY_TIMEOUT="${RTW_READY_TIMEOUT:-180}"
-TMP_CONTAINER="rt-lab-smoke-$$"
+TMP_CONTAINER="pwnix-lab-smoke-$$"
 
 need_docker() {
   if ! command -v docker >/dev/null 2>&1; then

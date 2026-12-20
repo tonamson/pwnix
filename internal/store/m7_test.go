@@ -365,7 +365,7 @@ func TestM7LabSettingsServicesActionsAvailability(t *testing.T) {
 	updated := service
 	updated.Health = domain.LabServiceHealthHealthy
 	updated.ContainerID = "container-123"
-	updated.NetworkName = "rt-lab-eng"
+	updated.NetworkName = "pwnix-lab-eng"
 	updated.ApprovalID = "appr-1"
 	updated.UpdatedAt = now.Add(time.Minute)
 	require.NoError(t, st.UpdateLabService(ctx, updated))
@@ -373,7 +373,7 @@ func TestM7LabSettingsServicesActionsAvailability(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, domain.LabServiceHealthHealthy, gotSvc.Health)
 	require.Equal(t, "container-123", gotSvc.ContainerID)
-	require.Equal(t, "rt-lab-eng", gotSvc.NetworkName)
+	require.Equal(t, "pwnix-lab-eng", gotSvc.NetworkName)
 
 	// Atomic stop transitions only creating/running.
 	require.NoError(t, st.RequestLabServiceStop(ctx, "svc-1", now.Add(2*time.Minute)))

@@ -113,7 +113,7 @@ type Config struct {
 	QEMURunnerImage string
 	// QEMUDataVolume is the dind named volume mounted at /data for QEMU
 	// helpers/runners. Override with PWNIX_QEMU_DATA_VOLUME (default
-	// rt-lab-vm-images).
+	// pwnix-lab-vm-images).
 	QEMUDataVolume string
 	// TelegramBotToken and TelegramChatID configure the optional minimal
 	// pre-U8 campaign trigger Telegram adapter. Override with
@@ -318,7 +318,7 @@ func Load() (Config, error) {
 		LogLevel:                  envOr("PWNIX_LOG_LEVEL", "info"),
 		WorkerID:                  envOr("PWNIX_WORKER_ID", defaultWorkerID()),
 		DockerHost:                envOr("PWNIX_DOCKER_HOST", "tcp://dind:2375"),
-		AssetsDir:                 envOr("PWNIX_ASSETS_DIR", "/opt/rt-assets"),
+		AssetsDir:                 envOr("PWNIX_ASSETS_DIR", "/opt/pwnix-assets"),
 		CVEWatchTickInterval:      watchTick,
 		CuratorTickInterval:       curatorTick,
 		KBPacksDir:                kbPacksDir,
@@ -351,8 +351,8 @@ func Load() (Config, error) {
 const DefaultQEMURunnerImage = "pwnix-qemu-runner:local"
 
 // DefaultQEMUDataVolume is the dind named volume mounted at /data for QEMU
-// base images and per-VM overlays (matches compose rt-lab-vm-images).
-const DefaultQEMUDataVolume = "rt-lab-vm-images"
+// base images and per-VM overlays (matches compose pwnix-lab-vm-images).
+const DefaultQEMUDataVolume = "pwnix-lab-vm-images"
 
 func validateQEMUDataVolume(name string) error {
 	if name == "" || len(name) > 255 || name == "." || name == ".." || strings.Contains(name, "..") {

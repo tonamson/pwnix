@@ -13,7 +13,7 @@ import (
 )
 
 const (
-	leaseDir        = "/run/rt-cloud"
+	leaseDir        = "/run/pwnix-cloud"
 	credentialsPath = leaseDir + "/credentials"
 	configPath      = leaseDir + "/config"
 	gcpJSONPath     = leaseDir + "/gcp.json"
@@ -36,7 +36,7 @@ type ResolveInput struct {
 }
 
 // SecretFile is one ephemeral runtime credential/config file to be injected
-// into a cloud tool container under /run/rt-cloud with mode 0400.
+// into a cloud tool container under /run/pwnix-cloud with mode 0400.
 type SecretFile struct {
 	Path string `json:"path"`
 	Data []byte `json:"-"`
@@ -117,7 +117,7 @@ func buildLeaseMaterial(provider domain.CloudProvider, credentialType string, va
 	switch provider {
 	case domain.CloudProviderAWS:
 		var creds strings.Builder
-		creds.WriteString("[rt-cloud]\n")
+		creds.WriteString("[pwnix-cloud]\n")
 		switch credentialType {
 		case CredentialTypeAWSAccessKey, CredentialTypeAWSSessionToken:
 			accessKeyID := values["access_key_id"]
@@ -148,14 +148,14 @@ func buildLeaseMaterial(provider domain.CloudProvider, credentialType string, va
 		addFile(credentialsPath, []byte(creds.String()))
 
 		var cfg strings.Builder
-		cfg.WriteString("[profile rt-cloud]\n")
+		cfg.WriteString("[profile pwnix-cloud]\n")
 		fmt.Fprintf(&cfg, "region = %s\n", region)
 		cfg.WriteString("output = json\n")
 		addFile(configPath, []byte(cfg.String()))
 
 		env["AWS_SHARED_CREDENTIALS_FILE"] = credentialsPath
 		env["AWS_CONFIG_FILE"] = configPath
-		env["AWS_PROFILE"] = "rt-cloud"
+		env["AWS_PROFILE"] = "pwnix-cloud"
 		env["AWS_EC2_METADATA_DISABLED"] = "true"
 
 	case domain.CloudProviderAzure:

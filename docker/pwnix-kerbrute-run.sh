@@ -4,9 +4,9 @@
 # The kerbrute_enum builder always invokes this file with the same fixed
 # arguments:
 #
-#   rt-kerbrute-run.sh userenum --domain <fqdn> --dc <host> --rate <1..50> \
+#   pwnix-kerbrute-run.sh userenum --domain <fqdn> --dc <host> --rate <1..50> \
 #       --users /work/data/<id>
-#   rt-kerbrute-run.sh passwordspray --domain <fqdn> --dc <host> --rate <1..50> \
+#   pwnix-kerbrute-run.sh passwordspray --domain <fqdn> --dc <host> --rate <1..50> \
 #       --users /work/data/<id> --passwords /work/data/<id>
 #
 # The subcommand, flags, threads, and delay are fixed. Wordlists must be
@@ -27,8 +27,8 @@ tmpdir=""
 usage() {
     cat <<'EOF'
 Usage:
-  rt-kerbrute-run.sh userenum --domain <fqdn> --dc <host> --rate <1..50> --users /work/data/<id>
-  rt-kerbrute-run.sh passwordspray --domain <fqdn> --dc <host> --rate <1..50> --users /work/data/<id> [--passwords /work/data/<id>]
+  pwnix-kerbrute-run.sh userenum --domain <fqdn> --dc <host> --rate <1..50> --users /work/data/<id>
+  pwnix-kerbrute-run.sh passwordspray --domain <fqdn> --dc <host> --rate <1..50> --users /work/data/<id> [--passwords /work/data/<id>]
 
 Fixed internal invocation:
   kerbrute <subcommand> --domain <fqdn> --dc <host> --threads 1 --delay <ms>

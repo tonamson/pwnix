@@ -1001,7 +1001,7 @@ func TestAPTImpacketSmbclientReadOnlyInputStaging(t *testing.T) {
 	argv, err := m.BuildArgs(raw)
 	require.NoError(t, err)
 	require.Equal(t, []string{
-		"/opt/rt/bin/rt-impacket-smbclient-ls.py", "--target", "10.20.30.40",
+		"/opt/rt/bin/pwnix-impacket-smbclient-ls.py", "--target", "10.20.30.40",
 		"--share", "C$", "--path", "finance", "--user", "{{PWNIX_CRED_USER}}",
 		"--domain", "{{PWNIX_CRED_DOMAIN}}", "--cred-file", "/work/.rt/cred.json",
 	}, argv)

@@ -160,7 +160,7 @@ set -e
 if [ "$container_rc" -ne 0 ]; then
   fail "could not inspect dind for leftover containers (exit ${container_rc}): $(cat "$inspect_err")"
 fi
-leftovers="$(printf '%s\n' "$container_out" | grep -E '^(rtnet|rt-tool-|rt-lab-target-)' || true)"
+leftovers="$(printf '%s\n' "$container_out" | grep -E '^(rtnet|rt-tool-|pwnix-lab-target-)' || true)"
 if [ -n "$leftovers" ]; then
   fail "smoke left containers behind in dind: ${leftovers}"
 fi
@@ -177,7 +177,7 @@ network_leftovers="$(printf '%s\n' "$network_out" | grep -E '^rt-l3-lab-smoke-' 
 if [ -n "$network_leftovers" ]; then
   fail "smoke left L3 networks behind in dind: ${network_leftovers}"
 fi
-echo "[m6-lab-smoke] cleanup verified: no rtnet/rt-tool-/rt-lab-target- containers and no rt-l3-lab-smoke-* networks remain in dind"
+echo "[m6-lab-smoke] cleanup verified: no rtnet/rt-tool-/pwnix-lab-target- containers and no rt-l3-lab-smoke-* networks remain in dind"
 
 if [ "$smoke_rc" -ne 0 ]; then
   if grep -qE "L3 gateway capability unavailable|Network unreachable|endpoint gateway routing/nftables not supported" "$tmp_out"; then

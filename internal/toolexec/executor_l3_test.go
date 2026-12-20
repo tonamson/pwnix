@@ -2139,10 +2139,10 @@ func TestL3GatewayLabSmoke(t *testing.T) {
 	defer cancel()
 	require.NoError(t, client.Ping(ctx), "L3 gateway lab smoke requires reachable dind at %s (attach gotool-dind to dind-net)", host)
 
-	// Locate /opt/rt-assets/rtnet or build it inside this Docker test container.
+	// Locate /opt/pwnix-assets/rtnet or build it inside this Docker test container.
 	assetsDir := strings.TrimSpace(os.Getenv("PWNIX_ASSETS_DIR"))
 	if assetsDir == "" {
-		assetsDir = "/opt/rt-assets"
+		assetsDir = "/opt/pwnix-assets"
 	}
 	assetPath := filepath.Join(assetsDir, "rtnet")
 	if _, statErr := os.Stat(assetPath); statErr != nil {
@@ -2306,7 +2306,7 @@ func labAttachTargetToEgress(ctx context.Context, client *dind.Client, egressNet
 			return "", err
 		}
 	}
-	name := fmt.Sprintf("rt-lab-target-%d", time.Now().UnixNano())
+	name := fmt.Sprintf("pwnix-lab-target-%d", time.Now().UnixNano())
 	id, err := client.ContainerCreate(ctx, name, dind.ContainerSpec{
 		Image:           image,
 		NetworkMode:     egressNetwork,

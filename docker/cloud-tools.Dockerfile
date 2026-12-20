@@ -15,7 +15,7 @@
 #     (initstring/cloud_enum, MIT; source tarball + pinned dependencies)
 #
 # No credentials are baked into this image. Credentials are injected at
-# runtime into /run/rt-cloud; /usr/local/bin/rt-cloud-wait waits for the
+# runtime into /run/pwnix-cloud; /usr/local/bin/pwnix-cloud-wait waits for the
 # post-start .ready marker before execing the fixed wrapper argv.
 FROM alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f AS builder
 
@@ -51,7 +51,7 @@ COPY cloud-tools/pacu-requirements.txt /tmp/build/pacu-requirements.txt
 COPY cloud-tools/cloud-enum-requirements.txt /tmp/build/cloud-enum-requirements.txt
 
 RUN set -eux; \
-    mkdir -p /opt/rt-cloud /usr/share/licenses/pwnix-cloud-tools /tmp/build; \
+    mkdir -p /opt/pwnix-cloud /usr/share/licenses/pwnix-cloud-tools /tmp/build; \
     arch="$(uname -m)"; \
     case "$arch" in \
       x86_64) uv_arch="x86_64"; uv_sha="287491da03f2a785c70fa75b13e1f849918c2f2b5415fe84876b8214eeb792f9"; \
@@ -75,20 +75,20 @@ RUN set -eux; \
     echo "${PROWLER_LICENSE_SHA256}  /opt/prowler-src/LICENSE" | sha256sum -c -; \
     cp /opt/prowler-src/LICENSE /usr/share/licenses/pwnix-cloud-tools/prowler-LICENSE.txt; \
     cd /opt/prowler-src; \
-    UV_PROJECT_ENVIRONMENT=/opt/rt-cloud/venv-prowler UV_PYTHON=/usr/bin/python3 UV_NO_CACHE=1 UV_CACHE_DIR=/tmp/uv-cache \
+    UV_PROJECT_ENVIRONMENT=/opt/pwnix-cloud/venv-prowler UV_PYTHON=/usr/bin/python3 UV_NO_CACHE=1 UV_CACHE_DIR=/tmp/uv-cache \
       uv sync --locked --no-dev --no-editable --python /usr/bin/python3; \
     cd /; \
     rm -rf /opt/prowler-src /tmp/uv-cache /tmp/prowler.tar.gz; \
-    python3 -m venv /opt/rt-cloud/venv-pacu; \
-    /opt/rt-cloud/venv-pacu/bin/pip install --disable-pip-version-check --no-cache-dir --no-deps --require-hashes -r /tmp/build/pacu-requirements.txt; \
+    python3 -m venv /opt/pwnix-cloud/venv-pacu; \
+    /opt/pwnix-cloud/venv-pacu/bin/pip install --disable-pip-version-check --no-cache-dir --no-deps --require-hashes -r /tmp/build/pacu-requirements.txt; \
     wget -qO "/tmp/pacu-${PACU_VERSION}-py3-none-any.whl" "https://files.pythonhosted.org/packages/ee/8a/bc161b7911f7515801d4caa05b6ee43a5c8519182b4f462f752145c54aeb/pacu-${PACU_VERSION}-py3-none-any.whl"; \
     echo "${PACU_WHEEL_SHA256}  /tmp/pacu-${PACU_VERSION}-py3-none-any.whl" | sha256sum -c -; \
-    /opt/rt-cloud/venv-pacu/bin/pip install --disable-pip-version-check --no-cache-dir --no-deps "/tmp/pacu-${PACU_VERSION}-py3-none-any.whl"; \
+    /opt/pwnix-cloud/venv-pacu/bin/pip install --disable-pip-version-check --no-cache-dir --no-deps "/tmp/pacu-${PACU_VERSION}-py3-none-any.whl"; \
     wget -qO /tmp/pacu-LICENSE "https://raw.githubusercontent.com/RhinoSecurityLabs/pacu/v${PACU_VERSION}/LICENSE"; \
     echo "${PACU_LICENSE_SHA256}  /tmp/pacu-LICENSE" | sha256sum -c -; \
     cp /tmp/pacu-LICENSE /usr/share/licenses/pwnix-cloud-tools/pacu-LICENSE.txt; \
-    python3 -m venv /opt/rt-cloud/venv-cloud-enum; \
-    /opt/rt-cloud/venv-cloud-enum/bin/pip install --disable-pip-version-check --no-cache-dir --no-deps --require-hashes -r /tmp/build/cloud-enum-requirements.txt; \
+    python3 -m venv /opt/pwnix-cloud/venv-cloud-enum; \
+    /opt/pwnix-cloud/venv-cloud-enum/bin/pip install --disable-pip-version-check --no-cache-dir --no-deps --require-hashes -r /tmp/build/cloud-enum-requirements.txt; \
     wget -qO /tmp/cloud-enum.tar.gz "https://github.com/initstring/cloud_enum/archive/${CLOUD_ENUM_COMMIT}.tar.gz"; \
     echo "${CLOUD_ENUM_SHA256}  /tmp/cloud-enum.tar.gz" | sha256sum -c -; \
     mkdir -p /opt/cloud-enum; \
@@ -108,8 +108,8 @@ RUN set -eux; \
     echo "${STRATUS_NOTICE_SHA256}  /tmp/stratus-NOTICE" | sha256sum -c -; \
     cp /tmp/stratus-NOTICE /usr/share/licenses/pwnix-cloud-tools/stratus-NOTICE.txt; \
     rm -rf /tmp/build /tmp/pacu.whl /tmp/pacu-LICENSE /tmp/cloud-enum.tar.gz /tmp/stratus.tar.gz /tmp/stratus-LICENSE /tmp/stratus-NOTICE /tmp/uv-cache; \
-    /opt/rt-cloud/venv-prowler/bin/prowler --version; \
-    HOME=/tmp /opt/rt-cloud/venv-pacu/bin/pacu --version; \
+    /opt/pwnix-cloud/venv-prowler/bin/prowler --version; \
+    HOME=/tmp /opt/pwnix-cloud/venv-pacu/bin/pacu --version; \
     /usr/local/bin/stratus version
 
 FROM alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f AS final
@@ -140,26 +140,26 @@ RUN set -eux; \
     chmod 0755 /tmp/cache; \
     chmod 1777 /tmp
 
-COPY --from=builder /opt/rt-cloud /opt/rt-cloud
+COPY --from=builder /opt/pwnix-cloud /opt/pwnix-cloud
 COPY --from=builder /opt/cloud-enum /opt/cloud-enum
 COPY --from=builder /usr/local/bin/stratus /usr/local/bin/stratus
 COPY --from=builder /usr/share/licenses/pwnix-cloud-tools /usr/share/licenses/pwnix-cloud-tools
-COPY cloud-tools/rt-prowler /usr/local/bin/rt-prowler
-COPY cloud-tools/rt-pacu /usr/local/bin/rt-pacu
-COPY cloud-tools/rt-stratus /usr/local/bin/rt-stratus
-COPY cloud-tools/rt-cloud-enum /usr/local/bin/rt-cloud-enum
-COPY cloud-tools/rt-cloud-wait /usr/local/bin/rt-cloud-wait
+COPY cloud-tools/pwnix-prowler /usr/local/bin/pwnix-prowler
+COPY cloud-tools/pwnix-pacu /usr/local/bin/pwnix-pacu
+COPY cloud-tools/pwnix-stratus /usr/local/bin/pwnix-stratus
+COPY cloud-tools/pwnix-cloud-enum /usr/local/bin/pwnix-cloud-enum
+COPY cloud-tools/pwnix-cloud-wait /usr/local/bin/pwnix-cloud-wait
 RUN set -eux; \
-    chmod 0755 /usr/local/bin/rt-prowler /usr/local/bin/rt-pacu /usr/local/bin/rt-stratus /usr/local/bin/rt-cloud-enum /usr/local/bin/rt-cloud-wait; \
-    chmod -R a+rX /opt/rt-cloud /opt/cloud-enum /usr/share/licenses/pwnix-cloud-tools; \
-    rt-prowler --version; \
-    rt-pacu --version; \
-    rt-stratus version; \
-    rt-stratus --help >/dev/null; \
-    rt-cloud-enum --help >/dev/null; \
+    chmod 0755 /usr/local/bin/pwnix-prowler /usr/local/bin/pwnix-pacu /usr/local/bin/pwnix-stratus /usr/local/bin/pwnix-cloud-enum /usr/local/bin/pwnix-cloud-wait; \
+    chmod -R a+rX /opt/pwnix-cloud /opt/cloud-enum /usr/share/licenses/pwnix-cloud-tools; \
+    pwnix-prowler --version; \
+    pwnix-pacu --version; \
+    pwnix-stratus version; \
+    pwnix-stratus --help >/dev/null; \
+    pwnix-cloud-enum --help >/dev/null; \
     rm -rf /tmp/.local /tmp/.cache /tmp/.config /tmp/.prowler /tmp/pacu* /tmp/cache/*
 
 WORKDIR /work
 ENV HOME=/tmp XDG_CACHE_HOME=/tmp/cache PYTHONDONTWRITEBYTECODE=1
 USER 65532:65532
-ENTRYPOINT ["/usr/local/bin/rt-cloud-wait"]
+ENTRYPOINT ["/usr/local/bin/pwnix-cloud-wait"]

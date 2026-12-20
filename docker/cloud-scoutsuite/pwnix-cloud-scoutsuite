@@ -5,7 +5,7 @@
 set -eu
 export HOME="${HOME:-/tmp}"
 export PYTHONUNBUFFERED=1
-rt_cloud_dir="${PWNIX_CLOUD_DIR:-/run/rt-cloud}"
+rt_cloud_dir="${PWNIX_CLOUD_DIR:-/run/pwnix-cloud}"
 if [ -r "${rt_cloud_dir}/proxy-url" ]; then
   rt_proxy="$(cat "${rt_cloud_dir}/proxy-url")"
   if [ -n "$rt_proxy" ]; then
@@ -17,14 +17,14 @@ if [ -r "${rt_cloud_dir}/proxy-url" ]; then
 fi
 case "${1:-}" in
   --version|--help|-h|version)
-    exec /opt/rt-cloud/venv-scoutsuite/bin/scout "$@"
+    exec /opt/pwnix-cloud/venv-scoutsuite/bin/scout "$@"
     ;;
 esac
 if [ "$#" -lt 13 ]; then
   echo "pwnix-cloud-scoutsuite: missing fixed cloud context flags" >&2
   exit 64
 fi
-if [ "$1" != "--provider" ] || [ "$3" != "--account-id" ] || [ "$5" != "--account-ref" ] || [ "$7" != "--region" ] || [ "$9" != "--endpoint" ] || [ "${11}" != "--profile" ] || [ "${12}" != "rt-cloud" ] || [ "${13}" != "--output=json" ]; then
+if [ "$1" != "--provider" ] || [ "$3" != "--account-id" ] || [ "$5" != "--account-ref" ] || [ "$7" != "--region" ] || [ "$9" != "--endpoint" ] || [ "${11}" != "--profile" ] || [ "${12}" != "pwnix-cloud" ] || [ "${13}" != "--output=json" ]; then
   echo "pwnix-cloud-scoutsuite: invalid fixed cloud context flags" >&2
   exit 64
 fi
@@ -42,5 +42,5 @@ shift 13
 if [ "$rt_provider" = "aws" ]; then
   export AWS_ENDPOINT_URL="$rt_endpoint"
 fi
-set -- "$rt_provider" --region "$rt_region" --profile rt-cloud "$@"
-exec /opt/rt-cloud/venv-scoutsuite/bin/scout "$@"
+set -- "$rt_provider" --region "$rt_region" --profile pwnix-cloud "$@"
+exec /opt/pwnix-cloud/venv-scoutsuite/bin/scout "$@"
