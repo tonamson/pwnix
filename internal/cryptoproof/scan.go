@@ -230,21 +230,28 @@ func inferSourceKind(in ScanRequest) domain.KeySourceKind {
 }
 
 func (s *Scanner) loadOrCreateSalt(ctx context.Context, st *store.Store, engagementID string, now time.Time) ([]byte, error) {
+	var override []byte
 	if len(s.Salt) > 0 {
 		if len(s.Salt) != 32 {
 			return nil, errors.New("cryptoproof: configured fingerprint salt must be exactly 32 bytes")
 		}
-		return append([]byte(nil), s.Salt...), nil
+		override = s.Salt
 	}
 	cfg, err := st.GetCryptoProofConfig(ctx, engagementID)
 	if err == nil {
 		if len(cfg.FingerprintSalt) != 32 {
 			return nil, errors.New("cryptoproof: stored fingerprint salt is invalid")
 		}
+		if len(override) > 0 && !bytes.Equal(override, cfg.FingerprintSalt) {
+			return nil, errors.New("cryptoproof: configured fingerprint salt does not match persisted engagement salt")
+		}
 		return append([]byte(nil), cfg.FingerprintSalt...), nil
 	}
 	if !errors.Is(err, store.ErrNotFound) {
 		return nil, err
+	}
+	if len(override) > 0 {
+		return nil, errors.New("cryptoproof: fingerprint salt override requires an existing persisted engagement salt")
 	}
 	salt := make([]byte, 32)
 	if _, err := rand.Read(salt); err != nil {
@@ -281,13 +288,15 @@ func (s *Scanner) newScanRun(ctx context.Context, st *store.Store, in ScanReques
 		return nil, fmt.Errorf("%w: operator-class secrets are never captured", evidence.ErrOperatorClassNotCapturable)
 	}
 	sourceKind := inferSourceKind(in)
+	labContext := strings.TrimSpace(in.LabID) != "" || sourceKind == domain.SourceLab
 	class := in.Class
-	if class == "" {
-		if strings.TrimSpace(in.LabID) != "" || sourceKind == domain.SourceLab {
-			class = domain.SecretClassLabSeed
-		} else {
-			class = domain.SecretClassTargetEvidence
-		}
+	if labContext {
+		// Lab provenance always stays SecretClassLabSeed (masked, never raw
+		// readable) until an explicit operator evidence promotion; a caller
+		// cannot opt lab-origin material into target evidence.
+		class = domain.SecretClassLabSeed
+	} else if class == "" {
+		class = domain.SecretClassTargetEvidence
 	}
 	source := strings.TrimSpace(in.Source)
 	if source == "" {
@@ -919,7 +928,7 @@ func (r *scanRun) scanArchive(data []byte, archivePath string, depth int) error 
 		closeErr := rc.Close()
 		if readErr != nil {
 			zeroBytes(content)
-			return fmt.Errorf("cryptoproof: read archive entry: %w", readErr)
+			return fmt.Errorf("cryptoproof: archive entry size limit or corrupt compressed stream: %w", readErr)
 		}
 		if closeErr != nil {
 			zeroBytes(content)
@@ -1036,7 +1045,10 @@ func applyArtifactRef(in ScanRequest, ref ArtifactRef) ScanRequest {
 	if strings.TrimSpace(in.Path) == "" {
 		in.Path = ref.Path
 	}
-	if strings.TrimSpace(in.SourceRef) == "" && strings.TrimSpace(ref.SourceRef) != "" && strings.TrimSpace(ref.Path) == "" {
+	if strings.TrimSpace(in.SourceRef) == "" && strings.TrimSpace(ref.SourceRef) != "" {
+		// Preserve the source artifact identity even when the ref also carries
+		// a display path; otherwise same-named artifacts would share a
+		// source_ref and dedupe into a single finding/capture.
 		in.SourceRef = ref.SourceRef
 	}
 	return in

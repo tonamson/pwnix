@@ -394,6 +394,124 @@ func TestNoRawKeyInScanOutput(t *testing.T) {
 	require.NotContains(t, err.Error(), strings.Repeat("A", 32))
 }
 
+func TestFingerprintSaltOverrideCannotBypassEngagementIsolation(t *testing.T) {
+	env := newTestEnv(t)
+	eng1 := seedEngagement(t, env.st)
+	eng2 := seedEngagementWithID(t, env.st, "eng-v5t4-salt-second")
+	sc := &cryptoproof.Scanner{Evidence: env.svc, Now: env.nowFn}
+	ctx := context.Background()
+	data := fixtureBytes(t, "keys/evm_hex.txt")
+
+	res1, err := sc.ScanBytes(ctx, cryptoproof.ScanRequest{EngagementID: eng1.ID, Source: "config-a", Data: data})
+	require.NoError(t, err)
+	require.Len(t, res1.Findings, 1)
+	cfg1, err := env.st.GetCryptoProofConfig(ctx, eng1.ID)
+	require.NoError(t, err)
+	require.Len(t, cfg1.FingerprintSalt, 32)
+
+	// Matching override against the persisted engagement salt is allowed and
+	// yields the same fingerprint.
+	scMatch := &cryptoproof.Scanner{Evidence: env.svc, Now: env.nowFn, Salt: append([]byte(nil), cfg1.FingerprintSalt...)}
+	resMatch, err := scMatch.ScanBytes(ctx, cryptoproof.ScanRequest{EngagementID: eng1.ID, Source: "config-b", Data: data})
+	require.NoError(t, err)
+	require.Len(t, resMatch.Findings, 1)
+	require.Equal(t, res1.Findings[0].KeyFingerprint, resMatch.Findings[0].KeyFingerprint)
+
+	// Mismatching override on an existing engagement fails closed with no new
+	// finding, capture or config mutation.
+	capturesBefore, err := env.st.ListEvidenceCaptures(ctx, eng1.ID)
+	require.NoError(t, err)
+	findingsBefore, err := env.st.ListCryptoWalletFindings(ctx, eng1.ID)
+	require.NoError(t, err)
+	wrong := bytes.Repeat([]byte{0x42}, 32)
+	scWrong := &cryptoproof.Scanner{Evidence: env.svc, Now: env.nowFn, Salt: wrong}
+	resWrong, err := scWrong.ScanBytes(ctx, cryptoproof.ScanRequest{EngagementID: eng1.ID, Source: "config-c", Data: data})
+	require.Error(t, err)
+	require.Contains(t, strings.ToLower(err.Error()), "salt")
+	require.Empty(t, resWrong.Findings)
+	require.Empty(t, resWrong.Captures)
+	capturesAfter, err := env.st.ListEvidenceCaptures(ctx, eng1.ID)
+	require.NoError(t, err)
+	require.Len(t, capturesAfter, len(capturesBefore))
+	findingsAfter, err := env.st.ListCryptoWalletFindings(ctx, eng1.ID)
+	require.NoError(t, err)
+	require.Len(t, findingsAfter, len(findingsBefore))
+	cfg1After, err := env.st.GetCryptoProofConfig(ctx, eng1.ID)
+	require.NoError(t, err)
+	require.Equal(t, cfg1.FingerprintSalt, cfg1After.FingerprintSalt)
+
+	// A caller-supplied salt cannot create/bypass the salt for a fresh
+	// engagement.
+	scBypass := &cryptoproof.Scanner{Evidence: env.svc, Now: env.nowFn, Salt: append([]byte(nil), cfg1.FingerprintSalt...)}
+	resBypass, err := scBypass.ScanBytes(ctx, cryptoproof.ScanRequest{EngagementID: eng2.ID, Source: "config-a", Data: data})
+	require.Error(t, err)
+	require.Contains(t, strings.ToLower(err.Error()), "salt")
+	require.Empty(t, resBypass.Findings)
+	require.Empty(t, resBypass.Captures)
+	_, err = env.st.GetCryptoProofConfig(ctx, eng2.ID)
+	require.ErrorIs(t, err, store.ErrNotFound)
+
+	// Without an override, the second engagement gets its own persisted salt
+	// and distinct fingerprint for the same raw key.
+	res2, err := sc.ScanBytes(ctx, cryptoproof.ScanRequest{EngagementID: eng2.ID, Source: "config-a", Data: data})
+	require.NoError(t, err)
+	require.Len(t, res2.Findings, 1)
+	cfg2, err := env.st.GetCryptoProofConfig(ctx, eng2.ID)
+	require.NoError(t, err)
+	require.Len(t, cfg2.FingerprintSalt, 32)
+	require.NotEqual(t, cfg1.FingerprintSalt, cfg2.FingerprintSalt)
+	require.NotEqual(t, res1.Findings[0].KeyFingerprint, res2.Findings[0].KeyFingerprint)
+}
+
+func TestLabContextForcesLabSeedClass(t *testing.T) {
+	env := newTestEnv(t)
+	eng := seedEngagement(t, env.st)
+	sc := &cryptoproof.Scanner{Evidence: env.svc, Now: env.nowFn}
+	ctx := context.Background()
+	data := fixtureBytes(t, "keys/flag.txt")
+
+	// LabID lab context forces lab_seed even if caller requests target_evidence.
+	res, err := sc.ScanBytes(ctx, cryptoproof.ScanRequest{
+		EngagementID: eng.ID, Source: "lab-a", LabID: "lab-1",
+		Class: domain.SecretClassTargetEvidence, Data: data,
+	})
+	require.NoError(t, err)
+	require.Len(t, res.Findings, 1)
+	cap1, err := env.st.GetEvidenceCapture(ctx, res.Findings[0].EvidenceID)
+	require.NoError(t, err)
+	require.Equal(t, domain.SecretClassLabSeed, cap1.Class)
+	require.Equal(t, domain.SecretClassLabSeed, cap1.OriginClass)
+	require.False(t, cap1.RawReadable)
+	exemptions, err := env.st.ListEvidenceExemptions(ctx, cap1.ID)
+	require.NoError(t, err)
+	require.Empty(t, exemptions)
+
+	// SourceLab context (even without LabID) also forces lab_seed.
+	res2, err := sc.ScanBytes(ctx, cryptoproof.ScanRequest{
+		EngagementID: eng.ID, Source: "lab-b", SourceKind: domain.SourceLab,
+		Class: domain.SecretClassTargetEvidence, Data: data,
+	})
+	require.NoError(t, err)
+	require.Len(t, res2.Findings, 1)
+	cap2, err := env.st.GetEvidenceCapture(ctx, res2.Findings[0].EvidenceID)
+	require.NoError(t, err)
+	require.Equal(t, domain.SecretClassLabSeed, cap2.Class)
+	require.Equal(t, domain.SecretClassLabSeed, cap2.OriginClass)
+	require.False(t, cap2.RawReadable)
+
+	// Non-lab explicit target_evidence works as target evidence.
+	res3, err := sc.ScanBytes(ctx, cryptoproof.ScanRequest{
+		EngagementID: eng.ID, Source: "target-a", Class: domain.SecretClassTargetEvidence, Data: data,
+	})
+	require.NoError(t, err)
+	require.Len(t, res3.Findings, 1)
+	cap3, err := env.st.GetEvidenceCapture(ctx, res3.Findings[0].EvidenceID)
+	require.NoError(t, err)
+	require.Equal(t, domain.SecretClassTargetEvidence, cap3.Class)
+	require.Equal(t, domain.SecretClassTargetEvidence, cap3.OriginClass)
+	require.True(t, cap3.RawReadable)
+}
+
 func TestRunMetadataAndLabSeedClass(t *testing.T) {
 	env := newTestEnv(t)
 	eng := seedEngagement(t, env.st)

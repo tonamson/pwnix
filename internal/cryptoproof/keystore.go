@@ -330,9 +330,24 @@ type walletDatMetadata struct {
 
 type walletDatDetector struct{}
 
+func walletDatHasEncryptionMarker(data []byte) bool {
+	for i := 0; i+4 <= len(data); i++ {
+		if (data[i] == 'm' || data[i] == 'M') &&
+			(data[i+1] == 'k' || data[i+1] == 'K') &&
+			(data[i+2] == 'e' || data[i+2] == 'E') &&
+			(data[i+3] == 'y' || data[i+3] == 'Y') {
+			return true
+		}
+	}
+	return false
+}
+
 func (walletDatDetector) Detect(data []byte, hint string) []Candidate {
 	var out []Candidate
 	searchOffset := 0
+	var originalSHA string
+	var encrypted bool
+	prepared := false
 	for len(out) < maxCandidatesPerDetector {
 		idx := bytes.Index(data[searchOffset:], walletDatMagic)
 		if idx < 0 {
@@ -347,10 +362,13 @@ func (walletDatDetector) Detect(data []byte, hint string) []Candidate {
 		if version == 0 || version > 64 {
 			continue
 		}
-		// Bitcoin Core stores encrypted master-key metadata ("mkey"); without a
-		// verified BDB wallet parser no key extraction is attempted either way.
-		encrypted := bytes.Contains(data, []byte("mkey")) || bytes.Contains(data, []byte("MKEY"))
-		originalSHA := sha256HexBytes(data)
+		if !prepared {
+			// Hash and encryption-marker scan are computed at most once per
+			// input regardless of how many magic occurrences are crafted.
+			originalSHA = sha256HexBytes(data)
+			encrypted = walletDatHasEncryptionMarker(data)
+			prepared = true
+		}
 		meta := walletDatMetadata{
 			Format:          "bitcoin_wallet_dat",
 			OriginalSHA256:  originalSHA,

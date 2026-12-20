@@ -101,10 +101,16 @@ func (evmPrivateKeyDetector) Detect(data []byte, hint string) []Candidate {
 
 // --- BIP39 mnemonic ---
 
+const (
+	maxBIP39WordRunWords = 25
+	maxBIP39Runs         = maxCandidatesPerDetector * 4
+)
+
 type lowerWordRun struct {
-	words []string
-	start int
-	end   int
+	words    []string
+	start    int
+	end      int
+	overflow bool
 }
 
 var (
@@ -139,18 +145,16 @@ func scanBIP39Runs(data []byte) []lowerWordRun {
 	var cur lowerWordRun
 	haveCur := false
 	flush := func() {
-		if haveCur && len(cur.words) > 0 {
+		if haveCur && !cur.overflow && len(cur.words) > 0 && len(runs) < maxBIP39Runs {
 			runs = append(runs, cur)
-			if len(runs) >= maxCandidatesPerDetector*4 {
-				cur = lowerWordRun{}
-				haveCur = false
-				return
-			}
 		}
 		cur = lowerWordRun{}
 		haveCur = false
 	}
 	for i := 0; i < len(data); {
+		if len(runs) >= maxBIP39Runs {
+			return runs
+		}
 		if data[i] < 'a' || data[i] > 'z' {
 			i++
 			continue
@@ -183,11 +187,12 @@ func scanBIP39Runs(data []byte) []lowerWordRun {
 		if !haveCur {
 			cur = lowerWordRun{start: start}
 			haveCur = true
-			if len(runs) >= maxCandidatesPerDetector*4 {
-				return runs
-			}
 		}
-		cur.words = append(cur.words, word)
+		if len(cur.words) < maxBIP39WordRunWords {
+			cur.words = append(cur.words, word)
+		} else {
+			cur.overflow = true
+		}
 		cur.end = i
 	}
 	flush()

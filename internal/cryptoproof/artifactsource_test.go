@@ -3,7 +3,9 @@ package cryptoproof_test
 import (
 	"archive/zip"
 	"bytes"
+	"compress/flate"
 	"context"
+	"hash/crc32"
 	"os"
 	"strings"
 	"testing"
@@ -19,9 +21,10 @@ import (
 )
 
 type zipEntrySpec struct {
-	name string
-	data []byte
-	mode os.FileMode
+	name  string
+	data  []byte
+	mode  os.FileMode
+	flags uint16
 }
 
 func makeZipBytes(t *testing.T, entries []zipEntrySpec) []byte {
@@ -29,7 +32,7 @@ func makeZipBytes(t *testing.T, entries []zipEntrySpec) []byte {
 	var buf bytes.Buffer
 	zw := zip.NewWriter(&buf)
 	for _, e := range entries {
-		hdr := &zip.FileHeader{Name: e.name, Method: zip.Deflate}
+		hdr := &zip.FileHeader{Name: e.name, Method: zip.Deflate, Flags: e.flags}
 		hdr.Modified = time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
 		if e.mode != 0 {
 			hdr.SetMode(e.mode)
@@ -39,6 +42,36 @@ func makeZipBytes(t *testing.T, entries []zipEntrySpec) []byte {
 		_, err = w.Write(e.data)
 		require.NoError(t, err)
 	}
+	require.NoError(t, zw.Close())
+	return buf.Bytes()
+}
+
+// makeLyingZipBomb creates a raw Deflate entry whose central/local headers
+// declare a small UncompressedSize64 while the compressed stream expands to a
+// much larger payload.
+func makeLyingZipBomb(t *testing.T, declared uint64, actual int) []byte {
+	t.Helper()
+	original := bytes.Repeat([]byte("A"), actual)
+	var compressed bytes.Buffer
+	fw, err := flate.NewWriter(&compressed, flate.BestCompression)
+	require.NoError(t, err)
+	_, err = fw.Write(original)
+	require.NoError(t, err)
+	require.NoError(t, fw.Close())
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	header := &zip.FileHeader{
+		Name:               "bomb.txt",
+		Method:             zip.Deflate,
+		Modified:           time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC),
+		CompressedSize64:   uint64(compressed.Len()),
+		UncompressedSize64: declared,
+		CRC32:              crc32.ChecksumIEEE(original),
+	}
+	w, err := zw.CreateRaw(header)
+	require.NoError(t, err)
+	_, err = w.Write(compressed.Bytes())
+	require.NoError(t, err)
 	require.NoError(t, zw.Close())
 	return buf.Bytes()
 }
@@ -99,9 +132,42 @@ func TestArtifactZipSafeExtractAndScan(t *testing.T) {
 		reject(t, makeZipBytes(t, []zipEntrySpec{{name: "/etc/passwd", data: []byte("root")}}), nil, "absolute")
 		reject(t, makeZipBytes(t, []zipEntrySpec{{name: "link.txt", data: []byte("../escape"), mode: os.ModeSymlink | 0o777}}), nil, "symlink")
 		reject(t, makeZipBytes(t, []zipEntrySpec{{name: "dev.txt", data: []byte("x"), mode: os.ModeDevice | 0o600}}), nil, "device")
+		reject(t, makeZipBytes(t, []zipEntrySpec{{name: "secret.txt", data: []byte("flag{v5_t4_encrypted_entry}"), flags: 0x1}}), nil, "encrypted")
 
 		big := makeZipBytes(t, []zipEntrySpec{{name: "big.txt", data: bytes.Repeat([]byte("A"), 2048)}})
 		reject(t, big, func(sc *cryptoproof.Scanner) { sc.ArchiveMaxEntryBytes = 512 }, "limit")
+
+		// Declared-total overflow across entries is rejected before reading.
+		twoSmall := makeZipBytes(t, []zipEntrySpec{
+			{name: "a.txt", data: []byte("aa")},
+			{name: "b.txt", data: []byte("bb")},
+		})
+		reject(t, twoSmall, func(sc *cryptoproof.Scanner) { sc.ArchiveMaxTotalBytes = 3 }, "total size limit")
+
+		// Lying-header zip bomb: declared 16 bytes, actual Deflate stream is
+		// 4096 bytes; it must be rejected within the configured entry limit.
+		bomb := makeLyingZipBomb(t, 16, 4096)
+		zr, zerr := zip.NewReader(bytes.NewReader(bomb), int64(len(bomb)))
+		require.NoError(t, zerr)
+		require.Len(t, zr.File, 1)
+		require.Equal(t, uint64(16), zr.File[0].UncompressedSize64)
+		reject(t, bomb, func(sc *cryptoproof.Scanner) { sc.ArchiveMaxEntryBytes = 512 }, "limit")
+
+		// Runtime extracted-total accounting across nested archives: outer and
+		// inner declared totals are individually below the cap, but cumulative
+		// extracted bytes exceed it.
+		innerPayload := makeZipBytes(t, []zipEntrySpec{{name: "payload.txt", data: bytes.Repeat([]byte("B"), 600)}})
+		outerTwoNested := makeZipBytes(t, []zipEntrySpec{
+			{name: "a/one.zip", data: innerPayload},
+			{name: "b/two.zip", data: innerPayload},
+		})
+		innerLen := int64(len(innerPayload))
+		maxTotal := int64(600)
+		if 2*innerLen > maxTotal {
+			maxTotal = 2 * innerLen
+		}
+		maxTotal += 10
+		reject(t, outerTwoNested, func(sc *cryptoproof.Scanner) { sc.ArchiveMaxTotalBytes = maxTotal }, "total size limit")
 
 		many := makeZipBytes(t, []zipEntrySpec{
 			{name: "a.txt", data: []byte("a")},
@@ -207,6 +273,64 @@ func TestArtifactZipSafeExtractAndScan(t *testing.T) {
 		_, err = src.Open(ctx, appZIP.ID)
 		require.Error(t, err)
 	})
+}
+
+func TestV4ArtifactSourcePreservesArtifactIdentityForSameKey(t *testing.T) {
+	ctx := context.Background()
+	env := newTestEnv(t)
+	eng := seedEngagement(t, env.st)
+	artSvc := &platformapp.ArtifactService{Store: env.st, Artifacts: env.artifacts}
+	keyLine := "EVM_PRIVATE_KEY=0x4c0883a69102937d6231471b5dbb6204fe5129617082792ae468d01a3f362318\n"
+	zip1 := makeZipBytes(t, []zipEntrySpec{
+		{name: "README.txt", data: []byte("artifact-one")},
+		{name: "config/app.env", data: []byte(keyLine)},
+	})
+	zip2 := makeZipBytes(t, []zipEntrySpec{
+		{name: "README.txt", data: []byte("artifact-two")},
+		{name: "config/app.env", data: []byte(keyLine)},
+	})
+	app1, err := artSvc.Ingest(ctx, eng.ID, "same.zip", string(domain.AppTargetDesktopElectron), bytes.NewReader(zip1), "authorized synthetic V5 Task 4 identity fixture")
+	require.NoError(t, err)
+	app2, err := artSvc.Ingest(ctx, eng.ID, "same.zip", string(domain.AppTargetDesktopElectron), bytes.NewReader(zip2), "authorized synthetic V5 Task 4 identity fixture")
+	require.NoError(t, err)
+	require.NotEqual(t, app1.ID, app2.ID)
+	require.NotEqual(t, app1.ArtifactID, app2.ArtifactID)
+
+	src := cryptoproof.NewV4ArtifactSource(env.st, env.artifacts, artSvc)
+	refs, err := src.List(ctx, eng.ID)
+	require.NoError(t, err)
+	require.Len(t, refs, 2)
+	require.Equal(t, refs[0].Path, refs[1].Path)
+	require.NotEqual(t, refs[0].SourceRef, refs[1].SourceRef)
+
+	sc := &cryptoproof.Scanner{Evidence: env.svc, Now: env.nowFn, ArtifactSource: src}
+	res1, err := sc.ScanArtifact(ctx, cryptoproof.ScanRequest{EngagementID: eng.ID, ArtifactID: app1.ID})
+	require.NoError(t, err)
+	require.Len(t, res1.Findings, 1)
+	res2, err := sc.ScanArtifact(ctx, cryptoproof.ScanRequest{EngagementID: eng.ID, ArtifactID: app2.ID})
+	require.NoError(t, err)
+	require.Len(t, res2.Findings, 1)
+	f1, f2 := res1.Findings[0], res2.Findings[0]
+	require.Equal(t, domain.KeyFormatEVMPrivateKey, f1.Format)
+	require.Equal(t, f1.Format, f2.Format)
+	require.Equal(t, f1.KeyFingerprint, f2.KeyFingerprint)
+	require.NotEqual(t, f1.ID, f2.ID)
+	require.NotEqual(t, f1.EvidenceID, f2.EvidenceID)
+	require.NotEqual(t, f1.SourceRef, f2.SourceRef)
+	require.Equal(t, app1.ID, f1.ArtifactID)
+	require.Equal(t, app2.ID, f2.ArtifactID)
+	require.Contains(t, f1.SourceRef, app1.ArtifactID)
+	require.Contains(t, f2.SourceRef, app2.ArtifactID)
+	require.Equal(t, f1.Path, f2.Path)
+	require.Contains(t, f1.ProvenanceJSON, app1.ID)
+	require.Contains(t, f2.ProvenanceJSON, app2.ID)
+
+	findings, err := env.st.ListCryptoWalletFindings(ctx, eng.ID)
+	require.NoError(t, err)
+	require.Len(t, findings, 2)
+	captures, err := env.st.ListEvidenceCaptures(ctx, eng.ID)
+	require.NoError(t, err)
+	require.Len(t, captures, 2)
 }
 
 func (e *testEnv) nowUTC() time.Time {
