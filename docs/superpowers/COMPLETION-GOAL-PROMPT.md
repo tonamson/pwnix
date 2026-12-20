@@ -30,8 +30,19 @@ ALREADY MERGED (do NOT redo; reconcile status only):
   in-cluster service DNS (rtguard, rtnet, dind, service names rtd/rtw), tool-wrapper
   filenames (docker/*/rt-*), program-internal id strings, GitHub repo + local dir path.
   Plan snippets already use the new names — if one still shows an old name, use the new one.
-- Chat training capture & feedback: migrations 00022/00023 applied. Latest migration on
-  main is 00023 → the NEXT free number is 00024 (assign at execution; never edit applied ones).
+- Chat training capture & feedback: migrations 00022/00023 applied. AI training capture is
+  now ALWAYS-ON (default full, UI toggle removed); operators may still lower it to off/metadata
+  via env PWNIX_TRACE_CAPTURE or the settings API. Redaction safety floor (vault.Redactor,
+  trajectory.SanitizeForCapture) unchanged — never weaken. Global assistant chat history is
+  paginated (cursor: limit+before / next_before).
+- Simple campaign form + test_type: migration 00024 applied (engagements.test_type
+  blackbox|whitebox + source_ref). Create form asks "what to test": blackbox target (auto scope
+  rule) or whitebox source_ref (git URL/path); advanced fields collapsed. AI tool
+  propose_create_engagement carries test_type/source_ref. Latest migration on main is now
+  00024 → the NEXT free number is 00025 (assign at execution; never edit applied ones).
+- Settings end-user simplification: rate-limits/cve-research/cloud/lab pages lead with
+  plain-language defaults; low-level knobs moved behind Advanced <details>. No capability removed.
+- Brand loading effects + skeletons: shared ui/Spinner + ui/Skeleton primitives on brand tokens.
 - V3 Campaign Concierge: code merged (migration 00020, internal/campaign/*). Reconcile its
   13 tasks against reviewer evidence and the roadmap counts before marking CLOSED.
 
@@ -51,8 +62,8 @@ BEFORE STARTING ANY PLAN
    snippet still says rtresearch, treat it as pwnix.
 
 INVARIANTS (apply to every task)
-- Migrations: latest applied on main is 00023 (chat feedback); the NEXT free number is
-  00024. Assign the next free number AT EXECUTION, never edit an already-applied
+- Migrations: latest applied on main is 00024 (engagement test_type); the NEXT free number is
+  00025. Assign the next free number AT EXECUTION, never edit an already-applied
   migration, keep goose Up/Down, and respect internal/store/migrations_guard_test.go.
 - Canonical storage is English (docs/superpowers/specs/2026-12-19-pwnix-english-canonical-
   storage-policy.md): persist canonical content in English only; render Vietnamese on
