@@ -563,6 +563,7 @@ func BuildDocument(ctx context.Context, deps Deps, opts BuildDocumentOptions) (*
 				Title:    redactAndSanitizeInline(p.Title, MaxTitleRunes, red),
 				Language: sanitizeInline(string(p.Language), 60), SHA256: sha, Trust: trust,
 				ReplayRequirement: ReplayRequirement,
+				Entrypoint:        sanitizeInline(p.Entrypoint, 120),
 			}
 			pocRef = &pr
 			ledger.Doc.POCs[p.ID] = pr
@@ -631,6 +632,18 @@ func BuildDocument(ctx context.Context, deps Deps, opts BuildDocumentOptions) (*
 				}
 			}
 		}
+		reproSteps := []string{}
+		for _, st := range mapStringList(meta, "reproduction_steps", "steps", "repro_steps") {
+			if v := redactAndSanitizeInline(st, MaxExcerptRunes, red); v != "" {
+				reproSteps = append(reproSteps, v)
+			}
+			if len(reproSteps) >= MaxStepsPerFinding {
+				break
+			}
+		}
+		if len(reproSteps) == 0 && pocRef != nil {
+			reproSteps = append(reproSteps, redactAndSanitizeInline("Run the verified PoC "+pocRef.ID+" for finding "+f.ID+" in the clean-state lab and verify the expected check", MaxExcerptRunes, red))
+		}
 		df := DocumentFinding{
 			ID: f.ID, Canonical: true, SourceID: f.ID, SourceKind: "finding",
 			Title: title, Severity: string(f.Severity), CVSSVector: cvssVector, CVSSScore: cvssScore,
@@ -644,7 +657,7 @@ func BuildDocument(ctx context.Context, deps Deps, opts BuildDocumentOptions) (*
 			VerificationStatus: string(f.Status), Confidence: strconv.FormatFloat(f.Confidence, 'f', 2, 64),
 			ProvenanceAgent: redactAndSanitizeInline(f.ProvenanceAgent, 80, red),
 			ProvenanceNode:  redactAndSanitizeInline(f.ProvenanceNode, 120, red),
-			Evidence:        evidenceRefs, POC: pocRef, ReproductionSteps: []string{},
+			Evidence:        evidenceRefs, POC: pocRef, ReproductionSteps: reproSteps,
 			Verification: verification, AppendixReason: appendixReason,
 		}
 		canonicalByID[f.ID] = df

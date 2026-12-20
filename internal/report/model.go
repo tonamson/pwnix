@@ -246,6 +246,8 @@ type POCRef struct {
 	ReplayRequirement string `json:"replay_requirement"`
 	CaseItemID        string `json:"case_item_id,omitempty"`
 	InvocationID      string `json:"invocation_id,omitempty"`
+	// Entrypoint is the additive U4 packaged PoC entrypoint filename.
+	Entrypoint string `json:"entrypoint,omitempty"`
 }
 
 // GraphSection is the clean presentation graph plus Mermaid source.

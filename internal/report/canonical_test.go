@@ -36,7 +36,7 @@ func newCanonicalFixture(t *testing.T, minReplays int) *canonicalFixture {
 	now := time.Date(2026, 12, 21, 9, 0, 0, 0, time.UTC)
 	engID := "eng-u4"
 	require.NoError(t, st.CreateEngagement(ctx, domain.Engagement{
-		ID: engID, Name: "U4 Engagement", Client: "Acme", Status: domain.EngagementActive,
+		ID: engID, Name: "U4 Engagement", Client: "Acme", Status: domain.EngagementActive, Environment: domain.EnvironmentLab,
 		ValidFrom: now.Add(-time.Hour), ValidTo: now.Add(24 * time.Hour), CreatedAt: now, UpdatedAt: now,
 	}))
 	runID := "run-u4"
