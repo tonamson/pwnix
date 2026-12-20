@@ -1,6 +1,6 @@
 # Pwnix V5 — Maximum-Damage Impact Proof for Private Keys, Flags & Crypto Wallet Sweep Implementation Plan
 
-> **Status (2026-12-21):** Base `main@622b614` has V4 **COMPLETE / ACCEPTED 16/16 / CLOSED**. V5 Task 1 baseline gate **ACCEPTED/merged** (`16bb269` + `e2f7476`, docs sync `d1fb57a`). Task 2 migration/domain/store **ACCEPTED/merged** (`dca1a03` + fix `4cda3d0`, docs sync `eaa05bf`; migration `00026_v5_crypto_impact.sql`; mapping `docs/superpowers/reports/2026-12-20-pwnix-v5-task2-schema-mapping.md`). Task 3 evidence service/registry/custody/raw reader **ACCEPTED/merged** (`3fbb220` + fixes `2f2ddec`/`c66d07d`/`a47373f`, docs sync `87fab27`). Task 4 key/seed/keystore/flag discovery **ACCEPTED/merged** (`f4cce99` + fix `26d477c`, docs sync `724b015`). Task 5 EVM/Solana/Bitcoin inspection adapters + RPC factory **ACCEPTED/merged** (`e0845a7` + fixes `44edd9d`/`108aa9e`; reviewer APPROVED session `ses_d6ae60784ffejCq9ZnEzJBg8pG`, 2026-12-21). Latest applied migration `00026_v5_crypto_impact.sql`; next free `00027`. Final counts after Task 5 merge: **299 total / 128 done / 171 remaining** (V5 5/14). **Tasks 6–14 remaining.**
+> **Status (2026-12-21):** Base `main@622b614` has V4 **COMPLETE / ACCEPTED 16/16 / CLOSED**. V5 Tasks 1–5 **ACCEPTED/merged** (Task 1 `16bb269`+`e2f7476`; Task 2 `dca1a03`+`4cda3d0` migration `00026_v5_crypto_impact.sql`; Task 3 `3fbb220`+ fixes `2f2ddec`/`c66d07d`/`a47373f`; Task 4 `f4cce99`+`26d477c`; Task 5 `e0845a7`+ fixes `44edd9d`/`108aa9e`). Task 6 lazy crypto lab chains/fixture/compose/config **ACCEPTED/merged** (`8097010`; reviewer APPROVED session `ses_d6aa2402affeus9ITQ4U0vy7go`, 2026-12-21; gated nested-dind EVM/Solana/Bitcoin provision/scan/inspect PASS, Hardhat capability_unavailable skip; full all-token sweep/verify deferred to Task 7). Latest applied migration `00026_v5_crypto_impact.sql`; next free `00027`. Final counts after Task 6 merge: **299 total / 129 done / 170 remaining** (V5 6/14). **Tasks 7–14 remaining.**
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers/subagent-driven-development (recommended) or superpowers/executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
@@ -372,6 +372,8 @@ Add: `TestEVMAddressChecksumAndChainIDMismatch`, `TestEVMNoMainnetDefault`, `Tes
 
 ### Task 6: Lazy lab chains, fixture target and gated local proofs
 
+**Status: DONE & reviewer APPROVED — merged on `main` `8097010` (reviewer session `ses_d6aa2402affeus9ITQ4U0vy7go`, 2026-12-21); no migration edits (`00026` latest, next free `00027`). Real digest-pinned images (Foundry v1.4.1, Solana v1.18.26, Bitcoin Core v28.0, fixture bases), isolated `crypto-lab-net` compose profiles, nested-dind provisioners with non-root/read-only/cap-drop/resource caps/no mounts or host ports, fixture target scanning + Task 5 inspection gated tests; full sweep/sign/broadcast/verifier assertions belong to Task 7. Non-blocking notes: smoke script profile wording, config image overrides not yet consumed by lab constants, hardening fields asserted via compose YAML/tests; recorded for later cleanup.**
+
 **Files:**
 - Create: `internal/cryptoproof/lab/{evm.go,solana.go,bitcoin.go,fixture.go,lab_test.go}`
 - Create: `docker/crypto-lab-target.Dockerfile`, `docker/crypto-lab-target/main.go` or static fixture, `scripts/v5-crypto-lab-smoke.sh`
@@ -391,7 +393,7 @@ func EVMSpec(tokenCount int) LabSpec; func SolanaSpec(mintCount int) LabSpec; fu
 - Fixture target exposes `/config.json`/`/debug.log` containing a generated test private key/seed and token addresses; the scanner must find it and capture as evidence.
 
 **Steps:**
-- [ ] **Step 1: Write failing tests**:
+- [x] **Step 1: Write failing tests**:
 ```go
 func TestLabSpecsNeverMainnetAndImagesPinned(t *testing.T) {
     for _, spec := range []lab.LabSpec{lab.EVMSpec(3), lab.SolanaSpec(2), lab.BitcoinSpec(3)} {
@@ -408,10 +410,10 @@ func TestLabEVMEndToEndSweepFixture(t *testing.T) {
 }
 ```
 Add gated `TestLabSolanaEndToEndSweep`, `TestLabBitcoinEndToEndSweep`, `TestLabHardhatCompatibility` (optional), `TestLabMissingImageSkip` (unavailable image => exact capability skip, no fake), `TestLabIsolationNoEgress` (network internal/no host mount), `TestLabCleanup`.
-- [ ] **Step 2: Run failing:** `docker compose run --rm gotool sh -c 'go test ./internal/cryptoproof/lab -run "TestLabSpecs|TestLabMissing" -count=1'` → FAIL; then gated `PWNIX_CRYPTO_LAB=1 docker compose run --rm gotool-dind sh -c 'go test ./internal/cryptoproof/lab -run "TestLabEVM|TestLabSolana|TestLabBitcoin" -count=1 -v'` → FAIL.
-- [ ] **Step 3: Implement** provisioners with fixed argv/no shell, internal network, resource caps, non-root, no host mounts/socket; EVM Anvil (chain 31337) + deploy 3 ERC20/test mint; Solana `solana-test-validator --reset` + airdrop + 2 SPL mints; Bitcoin `bitcoind -regtest` + wallet/blocks/UTXOs; fixture target writes generated test key/seed into config/log; execute inside `gotool-dind`; add compose profiles with digest-pinned images (resolve/verify at execution; never guess), lazy build/pull; implement skip paths; cleanup/attestation.
-- [ ] **Step 4: Verify:** default `docker compose run --rm gotool sh -c 'go test ./internal/cryptoproof/lab -count=1'` → PASS with exact skips; gated Docker command above → PASS or recorded skip with reason; `docker compose run --rm gotool sh -c 'go vet ./... && test -z "$(gofmt -l .)"'`.
-- [ ] **Step 5: Commit:** `git add internal/cryptoproof/lab docker/crypto-lab-target.Dockerfile docker/crypto-lab-target scripts/v5-crypto-lab-smoke.sh compose.yaml internal/config/config.go internal/config/config_test.go && git commit -m "feat(v5): add lazy crypto lab chains and fixture target"`.
+- [x] **Step 2: Run failing:** `docker compose run --rm gotool sh -c 'go test ./internal/cryptoproof/lab -run "TestLabSpecs|TestLabMissing" -count=1'` → FAIL; then gated `PWNIX_CRYPTO_LAB=1 docker compose run --rm gotool-dind sh -c 'go test ./internal/cryptoproof/lab -run "TestLabEVM|TestLabSolana|TestLabBitcoin" -count=1 -v'` → FAIL.
+- [x] **Step 3: Implement** provisioners with fixed argv/no shell, internal network, resource caps, non-root, no host mounts/socket; EVM Anvil (chain 31337) + deploy 3 ERC20/test mint; Solana `solana-test-validator --reset` + airdrop + 2 SPL mints; Bitcoin `bitcoind -regtest` + wallet/blocks/UTXOs; fixture target writes generated test key/seed into config/log; execute inside `gotool-dind`; add compose profiles with digest-pinned images (resolve/verify at execution; never guess), lazy build/pull; implement skip paths; cleanup/attestation.
+- [x] **Step 4: Verify:** default `docker compose run --rm gotool sh -c 'go test ./internal/cryptoproof/lab -count=1'` → PASS with exact skips; gated Docker command above → PASS or recorded skip with reason; `docker compose run --rm gotool sh -c 'go vet ./... && test -z "$(gofmt -l .)"'`.
+- [x] **Step 5: Commit:** `git add internal/cryptoproof/lab docker/crypto-lab-target.Dockerfile docker/crypto-lab-target scripts/v5-crypto-lab-smoke.sh compose.yaml internal/config/config.go internal/config/config_test.go && git commit -m "feat(v5): add lazy crypto lab chains and fixture target"`.
 
 ---
 
