@@ -89,6 +89,7 @@ type exportOptions struct {
 	UntilFilter   string
 	EngagementID  string
 	Profile       domain.EngagementProfile
+	Sources       []domain.TrajectorySource
 	MinReward     *float64
 	Split         string
 	SchemaVersion string
@@ -106,6 +107,7 @@ type exportFilters struct {
 	Until        string   `json:"until,omitempty"`
 	EngagementID string   `json:"engagement_id,omitempty"`
 	Profile      string   `json:"profile,omitempty"`
+	Sources      []string `json:"sources"`
 	MinReward    *float64 `json:"min_reward,omitempty"`
 	Split        string   `json:"split"`
 }
@@ -157,6 +159,7 @@ func runMain(args []string, env func(string) string, writers ...io.Writer) int {
 	until := fs.String("until", "", "include trajectories created at/before this RFC3339 time")
 	engagement := fs.String("engagement", "", "filter by engagement id")
 	profile := fs.String("profile", "", "filter by engagement profile: web|apt_internal|cloud|research")
+	source := fs.String("source", "", "comma list of trajectory sources: run,supervisor,assistant (default all)")
 	minReward := fs.String("min-reward", "", "include trajectories with total reward >= value")
 	split := fs.String("split", splitAll, "filter/display split: train|val|test|all")
 	schemaVersion := fs.String("schema-version", schemaVersionV1, "dataset schema version (only v1 supported)")
@@ -177,7 +180,7 @@ func runMain(args []string, env func(string) string, writers ...io.Writer) int {
 
 	opts, err := buildOptions(env, flagInput{
 		Out: *out, Format: *format, Since: *since, Until: *until,
-		Engagement: *engagement, Profile: *profile, MinReward: *minReward,
+		Engagement: *engagement, Profile: *profile, Source: *source, MinReward: *minReward,
 		Split: *split, SchemaVersion: *schemaVersion,
 	})
 	if err != nil {
@@ -209,9 +212,38 @@ type flagInput struct {
 	Until         string
 	Engagement    string
 	Profile       string
+	Source        string
 	MinReward     string
 	Split         string
 	SchemaVersion string
+}
+
+// allTrajectorySources is the default -source set, in canonical order.
+var allTrajectorySources = []domain.TrajectorySource{
+	domain.TrajectorySourceRun, domain.TrajectorySourceSupervisor, domain.TrajectorySourceAssistant,
+}
+
+// parseSources validates the -source comma list; empty means all sources.
+// The result is deduplicated and in canonical order.
+func parseSources(raw string) ([]domain.TrajectorySource, error) {
+	if strings.TrimSpace(raw) == "" {
+		return allTrajectorySources, nil
+	}
+	want := map[domain.TrajectorySource]bool{}
+	for _, part := range strings.Split(raw, ",") {
+		src := domain.TrajectorySource(strings.ToLower(strings.TrimSpace(part)))
+		if !src.Valid() {
+			return nil, errors.New("invalid -source: must be a comma list of run,supervisor,assistant")
+		}
+		want[src] = true
+	}
+	var out []domain.TrajectorySource
+	for _, src := range allTrajectorySources {
+		if want[src] {
+			out = append(out, src)
+		}
+	}
+	return out, nil
 }
 
 func envValue(getenv func(string) string, key string) string {
@@ -256,6 +288,11 @@ func buildOptions(getenv func(string) string, in flagInput) (exportOptions, erro
 		if !profile.Valid() {
 			return exportOptions{}, errors.New("invalid -profile: must be one of web|apt_internal|cloud|research")
 		}
+	}
+
+	sources, err := parseSources(in.Source)
+	if err != nil {
+		return exportOptions{}, err
 	}
 
 	var sincePtr, untilPtr *time.Time
@@ -370,6 +407,7 @@ func buildOptions(getenv func(string) string, in flagInput) (exportOptions, erro
 		UntilFilter:   untilFilter,
 		EngagementID:  strings.TrimSpace(in.Engagement),
 		Profile:       profile,
+		Sources:       sources,
 		MinReward:     minRewardPtr,
 		Split:         split,
 		SchemaVersion: schemaVersionV1,
@@ -506,6 +544,7 @@ func runExport(ctx context.Context, opts exportOptions) (exportSummary, error) {
 		Until:        opts.UntilFilter,
 		EngagementID: opts.EngagementID,
 		Profile:      string(opts.Profile),
+		Sources:      sourceStrings(opts.Sources),
 		MinReward:    opts.MinReward,
 		Split:        opts.Split,
 	}
@@ -946,7 +985,7 @@ func loadTrajectoryRecords(ctx context.Context, st *store.Store, opts exportOpti
 		if !trajectoryMatches(*tr, opts) {
 			continue
 		}
-		split := splitForEngagement(tr.EngagementID)
+		split := splitForTrajectory(*tr)
 		if opts.Split != splitAll && split != opts.Split {
 			continue
 		}
@@ -985,7 +1024,30 @@ func loadTrajectoryRecords(ctx context.Context, st *store.Store, opts exportOpti
 	return out, nil
 }
 
+func sourceStrings(sources []domain.TrajectorySource) []string {
+	if len(sources) == 0 {
+		sources = allTrajectorySources
+	}
+	out := make([]string, len(sources))
+	for i, src := range sources {
+		out[i] = string(src)
+	}
+	return out
+}
+
 func trajectoryMatches(tr domain.Trajectory, opts exportOptions) bool {
+	if len(opts.Sources) > 0 {
+		ok := false
+		for _, src := range opts.Sources {
+			if tr.Source.Effective() == src {
+				ok = true
+				break
+			}
+		}
+		if !ok {
+			return false
+		}
+	}
 	if opts.EngagementID != "" && tr.EngagementID != opts.EngagementID {
 		return false
 	}
@@ -1024,6 +1086,16 @@ func totalReward(rewards []domain.TrajectoryReward, tr domain.Trajectory) float6
 		}
 	}
 	return 0
+}
+
+// splitForTrajectory keys the split on the engagement so every trajectory of
+// an engagement (runs and its Supervisor chat) lands in one split. Assistant
+// chats have no engagement and split per thread instead.
+func splitForTrajectory(tr domain.Trajectory) string {
+	if tr.EngagementID == "" && tr.Source.Effective() == domain.TrajectorySourceAssistant {
+		return splitForEngagement("assistant:" + tr.ThreadID)
+	}
+	return splitForEngagement(tr.EngagementID)
 }
 
 // splitForEngagement deterministically assigns an 80/10/10 train/val/test
@@ -1820,6 +1892,7 @@ func (e *exportEngine) rewardMetrics(rewards []domain.TrajectoryReward) ([]rlRew
 
 type rawTrajectory struct {
 	ID                string    `json:"id"`
+	Source            string    `json:"source"`
 	EngagementID      string    `json:"engagement_id"`
 	RunID             string    `json:"run_id,omitempty"`
 	ThreadID          string    `json:"thread_id,omitempty"`
@@ -1881,6 +1954,7 @@ func (e *exportEngine) buildRawRow(rec trajectoryRecord) (rawRow, error) {
 	var err error
 	rtr := rawTrajectory{
 		ID:                rec.tr.ID,
+		Source:            string(rec.tr.Source.Effective()),
 		EngagementID:      rec.tr.EngagementID,
 		EngagementProfile: string(profile),
 		Environment:       string(env),
@@ -2000,6 +2074,7 @@ func (e *exportEngine) metadataFor(rec trajectoryRecord, knowledge []knowledgeEn
 	}
 	md := map[string]any{
 		"trajectory_id": trajectoryID,
+		"source":        string(rec.tr.Source.Effective()),
 		"engagement_id": engagementID,
 		"split":         rec.split,
 		"reward_total":  rec.total,
@@ -2020,6 +2095,9 @@ func (e *exportEngine) metadataFor(rec trajectoryRecord, knowledge []knowledgeEn
 		return nil
 	}
 	if err := addClean("run_id", rec.tr.RunID); err != nil {
+		return nil, err
+	}
+	if err := addClean("thread_id", rec.tr.ThreadID); err != nil {
 		return nil, err
 	}
 	if err := addClean("harness_version", rec.tr.HarnessVersion); err != nil {

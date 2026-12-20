@@ -566,6 +566,11 @@ func TestExecuteSupervisorTurnCreatesRun(t *testing.T) {
 		require.Equal(t, agents.RoleSupervisor, call.AgentRole)
 		require.Equal(t, "profile-1", call.Profile.ID)
 		require.Equal(t, "fake-model", call.Req.Model)
+		// Run-less Supervisor chat is attributed for trajectory capture.
+		require.Empty(t, call.RunID)
+		require.Equal(t, domain.TrajectorySourceSupervisor, call.ThreadSource)
+		require.Equal(t, "thread-1", call.ThreadID)
+		require.NotEmpty(t, call.EngagementID)
 	}
 	first := gwCalls[0]
 	var toolNames []string

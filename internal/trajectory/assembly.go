@@ -56,6 +56,10 @@ const (
 
 const trajectoryRowCols = `id, engagement_id, run_id, thread_id, profile, environment, teacher_model, prompt_version, harness_version, status, outcome, reward_json, created_at, updated_at`
 
+// trajectorySelectCols reads every trajectory source: engagement_id is NULL
+// for assistant chat trajectories (migration 00022).
+const trajectorySelectCols = `id, COALESCE(engagement_id, ''), run_id, thread_id, profile, environment, teacher_model, prompt_version, harness_version, status, outcome, reward_json, created_at, updated_at, source`
+
 // Assembler builds and refreshes one trajectory per run from durable store
 // facts. Now (UTC) is injectable for deterministic tests.
 type Assembler struct {
@@ -224,12 +228,13 @@ func withImmediateTx(ctx context.Context, db *sql.DB, fn func(conn *sql.Conn) er
 
 func scanTrajectoryRow(sc interface{ Scan(...any) error }) (domain.Trajectory, error) {
 	var t domain.Trajectory
-	var profile, environment, createdAt, updatedAt string
+	var profile, environment, createdAt, updatedAt, source string
 	if err := sc.Scan(&t.ID, &t.EngagementID, &t.RunID, &t.ThreadID, &profile, &environment,
 		&t.TeacherModel, &t.PromptVersion, &t.HarnessVersion, &t.Status, &t.Outcome,
-		&t.RewardJSON, &createdAt, &updatedAt); err != nil {
+		&t.RewardJSON, &createdAt, &updatedAt, &source); err != nil {
 		return t, err
 	}
+	t.Source = domain.TrajectorySource(source).Effective()
 	t.Profile = domain.EngagementProfile(profile).Effective()
 	if !t.Profile.Valid() {
 		return domain.Trajectory{}, fmt.Errorf("stored trajectory %s has invalid profile %q", t.ID, profile)
@@ -244,7 +249,7 @@ func scanTrajectoryRow(sc interface{ Scan(...any) error }) (domain.Trajectory, e
 }
 
 func getTrajectoryByRunConn(ctx context.Context, conn *sql.Conn, runID string) (*domain.Trajectory, error) {
-	row := conn.QueryRowContext(ctx, `SELECT `+trajectoryRowCols+` FROM trajectories WHERE run_id=? ORDER BY created_at, id LIMIT 1`, runID)
+	row := conn.QueryRowContext(ctx, `SELECT `+trajectorySelectCols+` FROM trajectories WHERE source='run' AND run_id=? ORDER BY created_at, id LIMIT 1`, runID)
 	t, err := scanTrajectoryRow(row)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
@@ -256,7 +261,7 @@ func getTrajectoryByRunConn(ctx context.Context, conn *sql.Conn, runID string) (
 }
 
 func getTrajectoryByIDConn(ctx context.Context, conn *sql.Conn, id string) (*domain.Trajectory, error) {
-	row := conn.QueryRowContext(ctx, `SELECT `+trajectoryRowCols+` FROM trajectories WHERE id=?`, id)
+	row := conn.QueryRowContext(ctx, `SELECT `+trajectorySelectCols+` FROM trajectories WHERE id=?`, id)
 	t, err := scanTrajectoryRow(row)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, store.ErrNotFound

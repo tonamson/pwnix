@@ -255,6 +255,10 @@ func New(deps Deps) *Server {
 			pr.Delete("/providers/{id}", s.deleteIntelProvider)
 			pr.Post("/providers/{id}/test", s.testIntelProvider)
 		})
+		pr.Route("/api/v1/settings/training-capture", func(pr chi.Router) {
+			pr.Get("/", s.getTrainingCaptureSettings)
+			pr.Put("/", s.updateTrainingCaptureSettings)
+		})
 		pr.Route("/api/v1/settings/oast", func(pr chi.Router) {
 			pr.Get("/", s.getOASTSettings)
 			pr.Put("/", s.updateOASTSettings)

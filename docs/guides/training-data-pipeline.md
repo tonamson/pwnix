@@ -33,8 +33,32 @@ Per-engagement override: `engagements.trace_capture_mode` (`off`, `metadata`,
 values return `400 bad_request`. Changing the mode appends the operator audit
 event `engagement_trace_capture_changed` with only the engagement ID and
 `old_mode`/`new_mode` enum values (no names, notes, secrets or content).
-Omitting the field defaults to `off` (an update without it resets the mode to
-`off`).
+On create, omitting the field applies the global setting
+`default_trace_capture_mode` (default `off`; also used by assistant
+engagement-create proposals and `campaign.Service.CreateDraft`). An update
+without the field resets the mode to `off`.
+
+### Chat capture (Supervisor and global assistant)
+
+Run-less chat calls are captured too (migration `00022`): every trajectory has
+`source` = `run` | `supervisor` | `assistant`. Chat sources keep exactly one
+trajectory per `(source, thread_id)`, where `thread_id` is
+`supervisor_threads.id` or `assistant_threads.id`; each LLM call of the thread
+appends its `llm_calls` row and steps to that trajectory.
+
+- **Supervisor** (campaign chat: brainstorm, brief/plan proposals, tool calls)
+  uses the campaign engagement's `trace_capture_mode`, exactly like its runs.
+- **Assistant** (site-wide chat) has no engagement (`engagement_id` is NULL) and
+  uses the global setting `assistant_trace_capture_mode` (default `off`). The
+  assistant reads data from every campaign, so enabling it can put
+  cross-campaign details (after redaction) into training data.
+
+Both global settings live in Settings → General (`GET`/`PUT
+/api/v1/settings/training-capture`, body fields `default_trace_capture_mode`
+and `assistant_trace_capture_mode`; invalid values return `400`; changes emit
+the audit event `training_capture_settings_updated`). `RT_TRACE_CAPTURE` and
+`RT_TRACE_SAMPLE_RATE` cap chat capture the same way they cap runs, and the
+same redaction/fail-closed rules apply.
 
 Effective `rtw` behavior: the global `RT_TRACE_CAPTURE` mode and the engagement
 mode must both be non-`off`; the effective mode is the more restrictive of the
@@ -185,6 +209,7 @@ certification evidence:
 
 `cmd/rtexport` flags: `-out PATH`, `-format sft|dpo|rl|raw`, `-since RFC3339`,
 `-until RFC3339`, `-engagement ID`, `-profile web|apt_internal|cloud|research`,
+`-source run,supervisor,assistant` (comma list, default all),
 `-min-reward N`, `-split train|val|test|all`, `-schema-version v1`.
 Output files are `<out>.jsonl.gz` and `<out>.manifest.json`. The manifest
 records `schema_version`, `kind`, `filters`, `row_count`, `sha256` of the gzip
@@ -192,7 +217,12 @@ bytes, `created_at`, and `splits`; a `dataset_exports` row stores metadata and
 `manifest_artifact_id` (encrypted manifest blob). Splits are deterministic
 80/10/10 (`train`/`val`/`test`) from SHA-256 of the engagement ID so all
 trajectories of an engagement stay in one split and test data never leaks into
-train. Probe calls (`kind='probe'`) are always excluded.
+train. Assistant chats have no engagement and split by thread instead
+(`assistant:<thread_id>`); Supervisor chats follow their engagement. The
+selected sources are recorded in `filters.sources`; SFT/raw rows carry
+`metadata.source` (raw: `trajectory.source`) and `thread_id` when set. Chat
+rows use the same SFT message format as runs; RL rows for chats have an empty
+goal. Probe calls (`kind='probe'`) are always excluded.
 
 Before loading rows the exporter best-effort assembles trajectories/rewards for
 runs with chat capture data (`Assembler.AssembleRun` + `ComputeRewards` when
@@ -429,7 +459,16 @@ Use the pinned local OWASP Top 10 validation lab (see
   (`off|metadata|full`, mặc định `off`; API trả/nhận `trace_capture_mode`, audit
   `engagement_trace_capture_changed` chỉ chứa `old_mode`/`new_mode`). Chế độ
   hiệu lực cần cả global và engagement khác `off`, rồi lấy mức chặt hơn và sample
-  theo `RT_TRACE_SAMPLE_RATE`.
+  theo `RT_TRACE_SAMPLE_RATE`. Tạo engagement/chiến dịch mà không chọn mode thì
+  dùng cài đặt chung `default_trace_capture_mode` (mặc định `off`).
+- **Lưu chat làm dữ liệu train:** mỗi trajectory có `source` =
+  `run|supervisor|assistant`; chat giữ đúng một trajectory cho mỗi
+  `(source, thread_id)`. Chat Supervisor trong chiến dịch (brainstorm, kế hoạch,
+  gọi tool) theo `trace_capture_mode` của engagement. Trợ lý AI toàn trang không
+  có engagement và theo cài đặt `assistant_trace_capture_mode` (mặc định `off`);
+  trợ lý xem được dữ liệu mọi chiến dịch nên nội dung có thể chứa thông tin
+  chéo chiến dịch (đã lọc secret). Chỉnh cả hai ở Cài đặt → Chung
+  (`/api/v1/settings/training-capture`). `RT_TRACE_CAPTURE` vẫn là giới hạn trên.
 - **Blob/artifact:** `llm_calls.{request,response,reasoning}_artifact_id`,
   `trajectory_steps.{content,reasoning}_artifact_id`,
   `knowledge_items.content_artifact_id`, `dataset_exports.manifest_artifact_id`;
@@ -448,7 +487,9 @@ Use the pinned local OWASP Top 10 validation lab (see
   không để key trong env/log/commit; probe trước khi chạy.
 - **Dataset:** `rtexport` xuất `sft|dpo|rl|raw` dạng `<out>.jsonl.gz` +
   `<out>.manifest.json` (sha256, row_count, filters, splits 80/10/10 theo
-  engagement ID); manifest được lưu mã hoá qua `manifest_artifact_id`; trước khi
+  engagement ID, chat trợ lý chia theo thread); lọc nguồn bằng
+  `-source run,supervisor,assistant` (mặc định tất cả, ghi vào
+  `filters.sources`); manifest được lưu mã hoá qua `manifest_artifact_id`; trước khi
   xuất sẽ assemble trajectory/reward còn thiếu/lỗi thời (idempotent, giữ
   reward operator đã sửa); redaction double-check, không chứa secret/PII.
 - **Huấn luyện/eval:** train ngoài harness (GPU): LoRA/QLoRA SFT → DPO →

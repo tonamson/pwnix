@@ -1315,3 +1315,19 @@ func TestFollowupAllowedFromIterating(t *testing.T) {
 	require.Equal(t, domain.CampaignIterating, stt.State)
 	require.Equal(t, plan.ID, stt.CurrentPlanID)
 }
+
+func TestCreateDraftAppliesDefaultTraceCaptureMode(t *testing.T) {
+	ctx := context.Background()
+	svc, st := newCampaignService(t)
+	eng, _, err := svc.CreateDraft(ctx, "default off", "")
+	require.NoError(t, err)
+	require.Equal(t, domain.TraceCaptureOff, eng.TraceCaptureMode)
+
+	require.NoError(t, st.PutSetting(ctx, domain.DefaultTraceCaptureModeSetting, "full", time.Now()))
+	eng, _, err = svc.CreateDraft(ctx, "default full", "")
+	require.NoError(t, err)
+	require.Equal(t, domain.TraceCaptureFull, eng.TraceCaptureMode)
+	stored, err := st.GetEngagement(ctx, eng.ID)
+	require.NoError(t, err)
+	require.Equal(t, domain.TraceCaptureFull, stored.TraceCaptureMode)
+}

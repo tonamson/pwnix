@@ -132,6 +132,7 @@ import type {
   SystemLogsResponse,
   Tool,
   Topology,
+  TrainingCaptureSettings,
   UsageBreakdownResponse,
   UsageStats,
 } from '@/lib/types';
@@ -905,6 +906,22 @@ export function updateOASTSettings(input: OastSettingsInput): Promise<OastSettin
 
 export const getOastSettings = getOASTSettings;
 export const updateOastSettings = updateOASTSettings;
+
+// ---------------------------------------------------------------------------
+// Training-data capture settings
+// ---------------------------------------------------------------------------
+
+export function getTrainingCaptureSettings(
+  options: ApiRequestOptions = {},
+): Promise<TrainingCaptureSettings> {
+  return apiFetch<TrainingCaptureSettings>(apiPaths.trainingCaptureSettings(), {signal: options.signal});
+}
+
+export function updateTrainingCaptureSettings(
+  input: Partial<TrainingCaptureSettings>,
+): Promise<TrainingCaptureSettings> {
+  return apiFetch<TrainingCaptureSettings>(apiPaths.trainingCaptureSettings(), jsonInit('PUT', input));
+}
 
 // ---------------------------------------------------------------------------
 // Cloud settings, accounts and credentials

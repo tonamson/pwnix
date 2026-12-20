@@ -31,10 +31,16 @@ type CallRequest struct {
 	NodeID        string
 	AgentRole     string
 	PromptVersion string
-	MaxAttempts   int
-	Now           func() time.Time
-	Sleep         func(context.Context, time.Duration) error
-	Jitter        func(time.Duration) time.Duration
+	// Chat attribution for calls without a run: ThreadSource is supervisor or
+	// assistant, ThreadID the chat thread, EngagementID the supervisor's
+	// engagement (empty for the assistant). Ignored when RunID is set.
+	ThreadSource domain.TrajectorySource
+	ThreadID     string
+	EngagementID string
+	MaxAttempts  int
+	Now          func() time.Time
+	Sleep        func(context.Context, time.Duration) error
+	Jitter       func(time.Duration) time.Duration
 }
 
 // CallCapture is one provider attempt observed by the gateway for trajectory
@@ -42,6 +48,9 @@ type CallRequest struct {
 // must redact and persist it best-effort.
 type CallCapture struct {
 	RunID              string
+	ThreadSource       domain.TrajectorySource
+	ThreadID           string
+	EngagementID       string
 	NodeID             string
 	AgentRole          string
 	PromptVersion      string
@@ -439,6 +448,9 @@ func (c *Client) captureAttempt(ctx context.Context, req CallRequest, attempt in
 	}
 	rec := CallCapture{
 		RunID:              req.RunID,
+		ThreadSource:       req.ThreadSource,
+		ThreadID:           req.ThreadID,
+		EngagementID:       req.EngagementID,
 		NodeID:             req.NodeID,
 		AgentRole:          req.AgentRole,
 		PromptVersion:      req.PromptVersion,

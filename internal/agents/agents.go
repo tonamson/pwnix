@@ -104,6 +104,11 @@ type CallContext struct {
 	// PromptVersion optionally overrides the global PromptSchemaVersion for
 	// prompt/capture attribution. When empty, PromptSchemaVersion is used.
 	PromptVersion string
+	// ThreadSource/ThreadID/EngagementID attribute run-less chat calls
+	// (Supervisor, assistant) for trajectory capture.
+	ThreadSource domain.TrajectorySource
+	ThreadID     string
+	EngagementID string
 }
 
 // Set holds shared agent dependencies. Store is reserved for callers/runtime
@@ -346,6 +351,9 @@ func (s *Set) callModel(ctx context.Context, cc CallContext, system string, mess
 		NodeID:        cc.NodeID,
 		AgentRole:     cc.AgentRole,
 		PromptVersion: promptVersion,
+		ThreadSource:  cc.ThreadSource,
+		ThreadID:      cc.ThreadID,
+		EngagementID:  cc.EngagementID,
 		MaxAttempts:   cc.MaxAttempts,
 	}
 	return s.Gateway.Call(ctx, req)

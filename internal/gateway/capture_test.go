@@ -301,3 +301,30 @@ func TestGatewayCapturesCommittedStreamError(t *testing.T) {
 	require.Equal(t, "plan", rec.ReasoningText)
 	require.True(t, rec.ReasoningAvailable)
 }
+
+func TestGatewayCaptureCarriesChatThreadAttribution(t *testing.T) {
+	protocol := domain.ProtocolOpenAIChat
+	adapter := &fakeAdapter{protocol: protocol, steps: []adapterStep{{events: []providers.StreamEvent{
+		{Type: providers.EventTextDelta, Text: "ok"},
+		{Type: providers.EventDone, StopReason: "stop"},
+	}}}}
+	client := testClient(protocol, adapter, nil)
+	recs := &recordingCapturer{}
+	client.Capturer = recs
+
+	_, err := client.Call(context.Background(), CallRequest{
+		Profile:      testProfile(protocol),
+		Req:          providers.Request{Model: "gpt-test", Messages: []providers.Message{{Role: providers.RoleUser, Content: []providers.ContentPart{{Type: "text", Text: "hi"}}}}},
+		AgentRole:    "supervisor",
+		ThreadSource: domain.TrajectorySourceSupervisor,
+		ThreadID:     "thread-9",
+		EngagementID: "eng-9",
+	})
+	require.NoError(t, err)
+	require.Len(t, recs.recs, 1)
+	rec := recs.recs[0]
+	require.Empty(t, rec.RunID)
+	require.Equal(t, domain.TrajectorySourceSupervisor, rec.ThreadSource)
+	require.Equal(t, "thread-9", rec.ThreadID)
+	require.Equal(t, "eng-9", rec.EngagementID)
+}

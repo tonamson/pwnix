@@ -174,6 +174,9 @@ export const apiPaths = {
   // OAST / Interactsh settings (token is write-only and never returned).
   oastSettings: () => '/api/v1/settings/oast',
 
+  // Global training-data capture settings (Settings → General).
+  trainingCaptureSettings: () => '/api/v1/settings/training-capture',
+
   // CVE research settings and intel providers.
   cveResearchSettings: () => '/api/v1/settings/cve-research',
   cveResearchCuratorSettings: () => '/api/v1/settings/cve-research/curator',

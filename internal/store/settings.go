@@ -4,7 +4,10 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"time"
+
+	"pwnix/internal/domain"
 )
 
 // GetSetting returns the raw value stored for key in the generic settings
@@ -40,4 +43,23 @@ func (s *Store) DeleteSetting(ctx context.Context, key string) error {
 		return ErrNotFound
 	}
 	return nil
+}
+
+// TraceCaptureModeSetting reads a global trace capture mode setting
+// (domain.DefaultTraceCaptureModeSetting / AssistantTraceCaptureModeSetting).
+// Missing keys default to off; a stored value that is not a valid mode is an
+// error so capture fails closed instead of guessing.
+func (s *Store) TraceCaptureModeSetting(ctx context.Context, key string) (domain.TraceCaptureMode, error) {
+	raw, err := s.GetSetting(ctx, key)
+	if errors.Is(err, ErrNotFound) {
+		return domain.TraceCaptureOff, nil
+	}
+	if err != nil {
+		return "", err
+	}
+	mode := domain.TraceCaptureMode(raw).Effective()
+	if !mode.Valid() {
+		return "", fmt.Errorf("setting %s has invalid trace capture mode %q", key, raw)
+	}
+	return mode, nil
 }
