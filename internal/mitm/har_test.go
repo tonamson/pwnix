@@ -1,6 +1,7 @@
 package mitm
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
@@ -105,13 +106,31 @@ func TestParseHARMalformedAndOversize(t *testing.T) {
 
 func TestParseHARFieldAndRecordBounds(t *testing.T) {
 	hugeHeader := strings.Repeat("h", MaxHeaderValueBytes+500)
-	manyHeaders := map[string]string{}
+	var headerParts []string
+	// Put the oversized header first so it is deterministically within the
+	// per-record header limit regardless of map iteration order.
+	headerParts = append(headerParts, fmt.Sprintf(`{"name":"X-Huge","value":%q}`, hugeHeader))
 	for i := 0; i < MaxHeadersPerRecord+20; i++ {
-		manyHeaders[fmt.Sprintf("X-H-%03d", i)] = "v"
+		headerParts = append(headerParts, fmt.Sprintf(`{"name":"X-H-%03d","value":"v"}`, i))
 	}
-	manyHeaders["X-Huge"] = hugeHeader
 	hugeBody := strings.Repeat("b", MaxBodyBytes+1024)
-	entry := harEntryJSON("POST", "https://app.example/api/upload", "HTTP/2", manyHeaders, map[string]string{"Content-Type": "text/plain"}, hugeBody, hugeBody)
+	entry := fmt.Sprintf(`{
+		"startedDateTime":"2026-12-20T12:00:00Z",
+		"time":12.5,
+		"request":{
+			"method":"POST",
+			"url":"https://app.example/api/upload",
+			"httpVersion":"HTTP/2",
+			"headers":[%s],
+			"postData":{"mimeType":"text/plain","text":%q}
+		},
+		"response":{
+			"status":200,
+			"httpVersion":"HTTP/2",
+			"headers":[{"name":"Content-Type","value":"text/plain"}],
+			"content":{"size":%d,"mimeType":"text/plain","text":%q}
+		}
+	}`, strings.Join(headerParts, ","), hugeBody, len(hugeBody), hugeBody)
 	c, err := ParseHAR([]byte(harDocument(entry)), 4<<20)
 	require.NoError(t, err)
 	require.Len(t, c.HTTP, 1)
@@ -122,17 +141,16 @@ func TestParseHARFieldAndRecordBounds(t *testing.T) {
 	require.LessOrEqual(t, len(rec.ReqHeaders), MaxHeadersPerRecord)
 	require.True(t, rec.RespBodyTruncated)
 	require.True(t, rec.ReqBodyTruncated)
-	truncatedHeader := false
+	require.Contains(t, rec.ReqHeaders, "X-Huge")
+	require.Len(t, rec.ReqHeaders["X-Huge"], 1)
+	require.Len(t, rec.ReqHeaders["X-Huge"][0], MaxHeaderValueBytes)
+	require.Equal(t, MaxHeaderValueBytes, len(rec.ReqHeaders["X-Huge"][0]))
 	for name, values := range rec.ReqHeaders {
 		require.LessOrEqual(t, len(name), MaxHeaderNameBytes)
 		for _, value := range values {
 			require.LessOrEqual(t, len(value), MaxHeaderValueBytes)
-			if strings.HasPrefix(name, "X-Huge") || strings.HasPrefix(name, "X-HUGE") || len(value) == MaxHeaderValueBytes {
-				truncatedHeader = true
-			}
 		}
 	}
-	require.True(t, truncatedHeader, "oversized header value must be truncated")
 	require.NotEmpty(t, c.Limitations)
 	require.Contains(t, strings.ToLower(strings.Join(c.Limitations, " ")), "truncated")
 
@@ -182,4 +200,66 @@ func TestParseHARWebSocketAndBounds(t *testing.T) {
 	}
 	require.Contains(t, strings.ToLower(strings.Join(c.Limitations, " ")), "ws")
 	require.Contains(t, strings.ToLower(strings.Join(c.Limitations, " ")), "truncated")
+}
+
+func TestParseHARAddonMetadata(t *testing.T) {
+	doc := `{"log":{"version":"1.2","pwnix":{
+		"engagement_id":"eng-1",
+		"ca_ref":"ca_0123456789abcdef",
+		"limitations":["capture_limit","scope_filtered: 1 record dropped"]
+	},"entries":[]}}`
+	c, err := ParseHAR([]byte(doc), 1<<20)
+	require.NoError(t, err)
+	require.Equal(t, "eng-1", c.EngagementID)
+	require.Equal(t, "ca_0123456789abcdef", c.CARef)
+	require.Contains(t, c.Limitations, "capture_limit")
+	require.Contains(t, c.Limitations, "scope_filtered: 1 record dropped")
+
+	// Metadata limitations are bounded.
+	var many []string
+	for i := 0; i < MaxLimitations+10; i++ {
+		many = append(many, fmt.Sprintf("limit-%d", i))
+	}
+	raw, err := json.Marshal(map[string]any{"log": map[string]any{
+		"version": "1.2",
+		"pwnix":   map[string]any{"engagement_id": "eng-1", "limitations": many},
+		"entries": []any{},
+	}})
+	require.NoError(t, err)
+	bounded, err := ParseHAR(raw, 1<<20)
+	require.NoError(t, err)
+	require.Len(t, bounded.Limitations, MaxLimitations)
+
+	// Control characters in metadata fail closed as untrusted.
+	bad := strings.Replace(doc, `"eng-1"`, `"eng-1\ninjected"`, 1)
+	_, err = ParseHAR([]byte(bad), 1<<20)
+	require.Equal(t, platform.CodeMITMCaptureUntrusted, platform.Code(err))
+}
+
+func TestParseHARCredentialURLErrorDoesNotLeak(t *testing.T) {
+	credURL := "https://user:supersecret@out-of-scope.example/%zz?token=querytoken"
+	entry := fmt.Sprintf(`{"request":{"method":"GET","url":%q},"response":{"status":200}}`, credURL)
+	_, err := ParseHAR([]byte(harDocument(entry)), 1<<20)
+	require.Error(t, err)
+	require.Equal(t, platform.CodeMITMCaptureUntrusted, platform.Code(err))
+	for _, secret := range []string{"user", "supersecret", "querytoken", "%zz", "out-of-scope.example"} {
+		require.NotContains(t, err.Error(), secret)
+	}
+
+	proxy := &Proxy{Scope: mustMatcher(t, mitmTestRules())}
+	err = proxy.CheckURL("https://user:supersecret@out-of-scope.example/%zz?token=querytoken")
+	require.Error(t, err)
+	require.Equal(t, platform.CodeScopeDenied, platform.Code(err))
+	for _, secret := range []string{"user", "supersecret", "querytoken", "%zz", "out-of-scope.example"} {
+		require.NotContains(t, err.Error(), secret)
+	}
+	_, err = proxy.Start(t.Context(), Session{
+		EngagementID: "eng-1",
+		TargetURL:    "https://user:supersecret@out-of-scope.example/path?token=querytoken",
+	})
+	require.Error(t, err)
+	require.Equal(t, platform.CodeScopeDenied, platform.Code(err))
+	for _, secret := range []string{"user", "supersecret", "querytoken", "out-of-scope.example"} {
+		require.NotContains(t, err.Error(), secret)
+	}
 }

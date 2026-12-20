@@ -1,9 +1,12 @@
 # Pinned lab MITM capture image (pwnix-mitm:local) built lazily inside dind
 # by the sandbox manager. The image runs mitmproxy on an isolated lab network
 # only: no host networking, no host mounts, no Docker socket, no operator
-# environment and no direct host egress. The scope allowlist, per-engagement CA
-# fingerprint verification, bounded HAR/JSONL/WebSocket capture and gRPC
-# metadata-only handling are enforced by the baked read-only addon.py.
+# environment and no direct host egress. The scope allowlist (aligned with the
+# Go scope.Matcher semantics), per-engagement CA fingerprint verification,
+# bounded HAR/JSONL/WebSocket capture, metadata-only gRPC handling and atomic
+# bounded output are enforced by the baked read-only addon.py. Raw capture is
+# staged as untrusted bounded data with no operator secrets and is sanitized /
+# handed to encrypted evidence storage before report use.
 #
 # Pin verification (2026-12-20):
 #   - Base image: python:3.12-slim-bookworm
@@ -13,7 +16,12 @@
 #     PyPI wheel mitmproxy-12.3.2-py3-none-any.whl sha256:
 #     96b1f0e549b3a27b16256c47a2c6ffb9f016912f15ebbe1170c373a0fa967291
 #   - addon.py sha256:
-#     sha256:7b4a8b7e957f96fa858cbea8e6609fe173520a9beeff0650c4b2e86b62b01017
+#     sha256:82b93d7b8493b5464238a626e30f94ffca32e648a2348465e18867b8a5cd0493
+#   - Limitation (documented truthfully): the mitmproxy wheel and addon are
+#     SHA-256 pinned and the base image is digest pinned, but transitive Python
+#     dependencies resolved by pip and the ca-certificates/passwd apt packages
+#     are installed from the pinned base image's configured indexes at build
+#     time and are not individually hash-pinned in this Dockerfile.
 FROM python:3.12-slim-bookworm@sha256:632b142d1919e68b62ff253ce73cec78dc0ea7ae7809f096f50e36311ac3d0b2
 
 LABEL org.opencontainers.image.title="pwnix-mitm" \
@@ -21,10 +29,12 @@ LABEL org.opencontainers.image.title="pwnix-mitm" \
       org.opencontainers.image.version="mitmproxy=12.3.2" \
       org.opencontainers.image.licenses="MIT" \
       org.pwnix.mitm.tool="mitm" \
+      org.pwnix.mitm.image="mitm" \
       org.pwnix.mitm.version="12.3.2" \
       org.pwnix.mitm.wheel_sha256="96b1f0e549b3a27b16256c47a2c6ffb9f016912f15ebbe1170c373a0fa967291" \
       org.pwnix.mitm.base_digest="sha256:632b142d1919e68b62ff253ce73cec78dc0ea7ae7809f096f50e36311ac3d0b2" \
-      org.pwnix.mitm.addon_sha256="sha256:7b4a8b7e957f96fa858cbea8e6609fe173520a9beeff0650c4b2e86b62b01017"
+      org.pwnix.mitm.addon_sha256="sha256:82b93d7b8493b5464238a626e30f94ffca32e648a2348465e18867b8a5cd0493" \
+      org.pwnix.mitm.dockerfile_sha256="sha256:670db2adf058a388f085dda929ef8ce34d3c96974e4a18256676e88ee475cf50"
 
 ARG MITMPROXY_VERSION=12.3.2
 ARG MITMPROXY_WHEEL_SHA256=96b1f0e549b3a27b16256c47a2c6ffb9f016912f15ebbe1170c373a0fa967291
@@ -41,9 +51,9 @@ RUN set -eu; \
     rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/*
 
 # Download the exact mitmproxy wheel, verify its SHA-256 digest, install it and
-# verify the pinned CLI version reports 12.3.2. No dynamic package resolution
-# for the mitmproxy wheel itself; dependencies are installed from the pinned
-# base image's Python index at build time.
+# verify the pinned CLI version reports 12.3.2. Transitive Python dependencies
+# are resolved from the pinned base image index at build time (documented
+# limitation above); the mitmproxy wheel itself is hash verified.
 RUN set -eu; \
     work="$(mktemp -d)"; \
     trap 'rm -rf "$work"' EXIT; \
@@ -73,4 +83,9 @@ RUN chmod 0444 /opt/pwnix/mitm/addon.py
 WORKDIR /work/out
 USER 65532:65532
 
-ENTRYPOINT ["mitmdump", "--quiet", "--listen-host", "0.0.0.0", "--listen-port", "8080", "--set", "confdir=/tmp/pwnix-mitm-conf", "--set", "cadir=/tmp/pwnix-mitm-ca", "--scripts", "/opt/pwnix/mitm/addon.py"]
+# The sandbox runtime overrides Cmd with the same fixed argv shape using the
+# per-engagement CA directory injected under /work. body_size_limit and
+# stream_large_bodies bound buffered request/response bodies before the addon
+# reads them.
+ENTRYPOINT ["mitmdump"]
+CMD ["--quiet", "--listen-host", "0.0.0.0", "--listen-port", "8080", "--set", "confdir=/tmp/pwnix-mitm-conf", "--set", "cadir=/tmp/pwnix-mitm-ca", "--set", "body_size_limit=32768", "--set", "stream_large_bodies=32768", "--scripts", "/opt/pwnix/mitm/addon.py"]

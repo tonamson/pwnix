@@ -144,6 +144,7 @@ func TestTargetTokenRetainedAsEvidence(t *testing.T) {
 	}
 	handoff := EvidenceHandoff{
 		Store: env.st,
+		Scope: mustMatcher(t, mitmTestRules()),
 		Binding: EvidenceBinding{
 			EngagementID: "eng-1", RunID: "run-1", NodeID: "node-1",
 			ScopeRef: "brief-1", ApprovalID: "apr-mitm", CaptureSource: "mitm_capture",
@@ -261,7 +262,12 @@ func TestSanitizeForReportScopedProofAndFailClosed(t *testing.T) {
 			URL:    "https://app.example/api/redeem?receipt=" + proof,
 			ReqHeaders: map[string][]string{
 				"X-Session-Token": {"plain-session-secret-value"},
+				"X-Auth":          {"plain-x-auth-secret"},
+				"X-Access-Key":    {"plain-access-key-secret"},
+				"X-Private-Key":   {"plain-private-key-secret"},
+				"X-Custom-Token":  {"plain-custom-token-secret"},
 				"Cookie":          {"sid=plain-cookie-secret"},
+				"X-Author":        {"alice-author"},
 				"X-Trace":         {"operator telegram-operator-sentinel"},
 			},
 			ReqBody:  "receipt=" + proof + " operator telegram-operator-sentinel foreign " + foreign,
@@ -290,9 +296,19 @@ func TestSanitizeForReportScopedProofAndFailClosed(t *testing.T) {
 	require.Equal(t, proof, clean.GRPC[0].RequestMetadata["x-receipt"][0])
 	require.Contains(t, text, vault.RedactionMarker)
 	// Sensitive headers are never part of the report summary view.
-	require.NotContains(t, strings.Join(clean.HTTP[0].ReqHeaders["X-Session-Token"], " "), "plain-session-secret-value")
-	require.NotContains(t, strings.Join(clean.HTTP[0].ReqHeaders["Cookie"], " "), "plain-cookie-secret")
-	require.Equal(t, []string{vault.RedactionMarker}, clean.HTTP[0].ReqHeaders["X-Session-Token"])
+	for header, secret := range map[string]string{
+		"X-Session-Token": "plain-session-secret-value",
+		"X-Auth":          "plain-x-auth-secret",
+		"X-Access-Key":    "plain-access-key-secret",
+		"X-Private-Key":   "plain-private-key-secret",
+		"X-Custom-Token":  "plain-custom-token-secret",
+		"Cookie":          "plain-cookie-secret",
+	} {
+		require.NotContains(t, strings.Join(clean.HTTP[0].ReqHeaders[header], " "), secret, header)
+		require.Equal(t, []string{vault.RedactionMarker}, clean.HTTP[0].ReqHeaders[header], header)
+	}
+	// Author is not a credential token word and stays a benign field.
+	require.Equal(t, []string{"alice-author"}, clean.HTTP[0].ReqHeaders["X-Author"])
 	// The input capture is not mutated.
 	require.Contains(t, c.HTTP[0].ReqBody, "telegram-operator-sentinel")
 
@@ -309,14 +325,40 @@ func TestSanitizeForReportScopedProofAndFailClosed(t *testing.T) {
 	require.Equal(t, platform.CodeTargetEvidenceRedactionFailed, platform.Code(err))
 }
 
+func TestSanitizeCaptureForStorageStagesUntrustedMaskedCapture(t *testing.T) {
+	base := vault.NewRedactor()
+	base.AddSecret("operator-storage-sentinel")
+	c := Capture{
+		EngagementID: "eng-1",
+		HTTP: []HTTPRecord{{
+			URL:        "https://app.example/api?token=query-secret",
+			ReqHeaders: map[string][]string{"X-Auth": {"header-secret"}, "X-Author": {"alice-author"}},
+			ReqBody:    "operator-storage-sentinel token=body-token-secret",
+		}},
+	}
+	clean, err := SanitizeCaptureForStorage(c, base)
+	require.NoError(t, err)
+	require.Equal(t, []string{vault.RedactionMarker}, clean.HTTP[0].ReqHeaders["X-Auth"])
+	require.Equal(t, []string{"alice-author"}, clean.HTTP[0].ReqHeaders["X-Author"])
+	encoded, err := json.Marshal(clean)
+	require.NoError(t, err)
+	for _, leaked := range []string{"header-secret", "operator-storage-sentinel", "body-token-secret", "query-secret"} {
+		require.NotContains(t, string(encoded), leaked)
+	}
+	_, err = SanitizeCaptureForStorage(c, nil)
+	require.Equal(t, platform.CodeTargetEvidenceRedactionFailed, platform.Code(err))
+}
+
 func TestCaptureProofHandoffRejectsOperatorSecretAndBadBinding(t *testing.T) {
 	env := newMITMEvidenceEnv(t)
 	ctx := env.ctx
 	env.base.AddSecret("operator-sentinel-1234")
+	scope := mustMatcher(t, mitmTestRules())
 
-	c := Capture{HTTP: []HTTPRecord{{ReqHeaders: map[string][]string{"Authorization": {"Bearer operator-sentinel-1234"}}}}}
+	c := Capture{EngagementID: "eng-1", HTTP: []HTTPRecord{{URL: "https://app.example/api", ReqHeaders: map[string][]string{"Authorization": {"Bearer operator-sentinel-1234"}}}}}
 	handoff := EvidenceHandoff{
 		Store: env.st,
+		Scope: scope,
 		Binding: EvidenceBinding{
 			EngagementID: "eng-1", ScopeRef: "brief-1", ApprovalID: "apr-mitm", CaptureSource: "mitm_capture",
 		},
@@ -327,17 +369,24 @@ func TestCaptureProofHandoffRejectsOperatorSecretAndBadBinding(t *testing.T) {
 	require.Empty(t, c.EvidenceIDs)
 
 	// Missing binding is rejected before any capture.
-	badBinding := EvidenceHandoff{Store: env.st, Binding: EvidenceBinding{EngagementID: "eng-1"}}
-	c2 := Capture{HTTP: []HTTPRecord{{ReqHeaders: map[string][]string{"Authorization": {"Bearer target-token"}}}}}
+	badBinding := EvidenceHandoff{
+		Store: env.st,
+		Scope: scope,
+		Binding: EvidenceBinding{
+			EngagementID: "eng-1",
+		},
+	}
+	c2 := Capture{EngagementID: "eng-1", HTTP: []HTTPRecord{{URL: "https://app.example/api", ReqHeaders: map[string][]string{"Authorization": {"Bearer target-token"}}}}}
 	_, err = badBinding.CaptureTargetProofs(ctx, &c2)
 	require.Error(t, err)
 	require.Equal(t, platform.CodeTargetEvidenceScopeDenied, platform.Code(err))
 	require.Empty(t, c2.EvidenceIDs)
 
 	// No proof values leaves the capture untouched.
-	c3 := Capture{HTTP: []HTTPRecord{{Method: "GET", URL: "https://app.example/health"}}}
+	c3 := Capture{EngagementID: "eng-1", HTTP: []HTTPRecord{{Method: "GET", URL: "https://app.example/health"}}}
 	ids, err := EvidenceHandoff{
 		Store: env.st,
+		Scope: scope,
 		Binding: EvidenceBinding{
 			EngagementID: "eng-1", ScopeRef: "brief-1", ApprovalID: "apr-mitm", CaptureSource: "mitm_capture",
 		},
@@ -345,4 +394,149 @@ func TestCaptureProofHandoffRejectsOperatorSecretAndBadBinding(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, ids)
 	require.Empty(t, c3.EvidenceIDs)
+}
+
+func TestCaptureTargetProofsScopeEngagementAndIdempotency(t *testing.T) {
+	env := newMITMEvidenceEnv(t)
+	ctx := env.ctx
+	scope := mustMatcher(t, mitmTestRules())
+	binding := EvidenceBinding{
+		EngagementID: "eng-1", ScopeRef: "brief-1", ApprovalID: "apr-mitm", CaptureSource: "mitm_capture",
+	}
+
+	// Out-of-scope capture records are rejected before any evidence capture.
+	outOfScope := Capture{
+		EngagementID: "eng-1",
+		HTTP: []HTTPRecord{{
+			URL:        "https://out-of-scope.example/api",
+			ReqHeaders: map[string][]string{"Authorization": {"Bearer target-out-token"}},
+		}},
+	}
+	_, err := (EvidenceHandoff{Store: env.st, Scope: scope, Binding: binding}).CaptureTargetProofs(ctx, &outOfScope)
+	require.Error(t, err)
+	require.Equal(t, platform.CodeScopeDenied, platform.Code(err))
+	require.Empty(t, outOfScope.EvidenceIDs)
+	records, err := env.records.ListTargetEvidence(ctx, "eng-1")
+	require.NoError(t, err)
+	require.Empty(t, records)
+
+	// Missing scope fails closed.
+	_, err = (EvidenceHandoff{Store: env.st, Binding: binding}).CaptureTargetProofs(ctx, &outOfScope)
+	require.Equal(t, platform.CodeScopeDenied, platform.Code(err))
+
+	// Engagement mismatch between capture and evidence binding is rejected.
+	mismatch := Capture{
+		EngagementID: "eng-2",
+		HTTP:         []HTTPRecord{{URL: "https://app.example/api", ReqHeaders: map[string][]string{"Authorization": {"Bearer target-token"}}}},
+	}
+	_, err = (EvidenceHandoff{Store: env.st, Scope: scope, Binding: binding}).CaptureTargetProofs(ctx, &mismatch)
+	require.Equal(t, platform.CodeTargetEvidenceScopeDenied, platform.Code(err))
+	require.Empty(t, mismatch.EvidenceIDs)
+
+	// Author-like JSON keys are not credential false positives; token/session/
+	// receipt keys are captured; a repeated call is idempotent.
+	c := Capture{
+		EngagementID: "eng-1",
+		HTTP: []HTTPRecord{{
+			URL: "https://app.example/api/profile",
+			ReqHeaders: map[string][]string{
+				"X-Auth":   {"x-auth-header-token-77"},
+				"X-Author": {"not-a-token-author"},
+			},
+			RespBody: `{"author":"alice-author","author_name":"bob","access_token":"access-token-55","session_token":"session-token-66","receipt_id":"receipt-44","receipt_secret":"receipt-secret-88"}`,
+		}},
+	}
+	handoff := EvidenceHandoff{Store: env.st, Scope: scope, Binding: binding}
+	firstIDs, err := handoff.CaptureTargetProofs(ctx, &c)
+	require.NoError(t, err)
+	require.NotEmpty(t, firstIDs)
+	require.Equal(t, firstIDs, c.EvidenceIDs)
+	rows, err := env.records.ListTargetEvidence(ctx, "eng-1")
+	require.NoError(t, err)
+	require.Len(t, rows, len(firstIDs))
+	var capturedValues []string
+	for _, ev := range rows {
+		rc, _, err := env.st.OpenRaw(ctx, ev.ID, "verifier")
+		require.NoError(t, err)
+		raw, err := io.ReadAll(rc)
+		require.NoError(t, err)
+		require.NoError(t, rc.Close())
+		capturedValues = append(capturedValues, string(raw))
+	}
+	joined := strings.Join(capturedValues, "\n")
+	require.Contains(t, joined, "x-auth-header-token-77")
+	require.Contains(t, joined, "access-token-55")
+	require.Contains(t, joined, "session-token-66")
+	require.Contains(t, joined, "receipt-44")
+	require.Contains(t, joined, "receipt-secret-88")
+	require.NotContains(t, joined, "alice-author")
+	require.NotContains(t, joined, "bob")
+	require.NotContains(t, joined, "not-a-token-author")
+
+	secondIDs, err := handoff.CaptureTargetProofs(ctx, &c)
+	require.NoError(t, err)
+	require.Empty(t, secondIDs)
+	require.Equal(t, firstIDs, c.EvidenceIDs)
+	rowsAfter, err := env.records.ListTargetEvidence(ctx, "eng-1")
+	require.NoError(t, err)
+	require.Len(t, rowsAfter, len(firstIDs), "repeated handoff must not duplicate evidence")
+
+	// X-Auth token is masked in report summary even with a scoped exemption,
+	// while the raw value remains readable from encrypted evidence.
+	require.NoError(t, env.exempt.AddScoped("eng-1", firstIDs[0], []byte("x-auth-header-token-77")))
+	clean, err := SanitizeForReport(c, env.base, env.exempt)
+	require.NoError(t, err)
+	require.Equal(t, []string{vault.RedactionMarker}, clean.HTTP[0].ReqHeaders["X-Auth"])
+	cleanJSON, err := json.Marshal(clean)
+	require.NoError(t, err)
+	require.NotContains(t, string(cleanJSON), "x-auth-header-token-77")
+}
+
+func TestCaptureTargetProofsLimitAndRollback(t *testing.T) {
+	env := newMITMEvidenceEnv(t)
+	ctx := env.ctx
+	scope := mustMatcher(t, mitmTestRules())
+	binding := EvidenceBinding{
+		EngagementID: "eng-1", ScopeRef: "brief-1", ApprovalID: "apr-mitm", CaptureSource: "mitm_capture",
+	}
+
+	// At the MaxEvidenceIDs limit, no captureOne call is made (no orphan row).
+	atLimit := Capture{
+		EngagementID: "eng-1",
+		EvidenceIDs:  make([]string, MaxEvidenceIDs),
+		HTTP: []HTTPRecord{{
+			URL:        "https://app.example/api",
+			ReqHeaders: map[string][]string{"Authorization": {"Bearer target-limit-token"}},
+		}},
+	}
+	for i := range atLimit.EvidenceIDs {
+		atLimit.EvidenceIDs[i] = "opaque-existing-id"
+	}
+	_, err := (EvidenceHandoff{Store: env.st, Scope: scope, Binding: binding}).CaptureTargetProofs(ctx, &atLimit)
+	require.Equal(t, platform.CodeTargetEvidenceTooLarge, platform.Code(err))
+	require.Len(t, atLimit.EvidenceIDs, MaxEvidenceIDs)
+	rows, err := env.records.ListTargetEvidence(ctx, "eng-1")
+	require.NoError(t, err)
+	require.Empty(t, rows, "limit rejection must not create orphan evidence")
+
+	// A later failure rolls back earlier captures from the same call and
+	// leaves the capture EvidenceIDs unchanged.
+	env.base.AddSecret("operator-secret-rollback-2")
+	rollbackCapture := Capture{
+		EngagementID: "eng-1",
+		HTTP: []HTTPRecord{{
+			URL: "https://app.example/api",
+			ReqHeaders: map[string][]string{
+				"Authorization": {"Bearer target-first-token"},
+				"X-Leak-Token":  {"operator-secret-rollback-2"},
+			},
+		}},
+	}
+	_, err = (EvidenceHandoff{Store: env.st, Scope: scope, Binding: binding}).CaptureTargetProofs(ctx, &rollbackCapture)
+	require.Error(t, err)
+	require.Equal(t, platform.CodeOperatorSecretDetected, platform.Code(err))
+	require.Empty(t, rollbackCapture.EvidenceIDs)
+	rows, err = env.records.ListTargetEvidence(ctx, "eng-1")
+	require.NoError(t, err)
+	require.Empty(t, rows, "earlier captures must be rolled back on later failure")
 }

@@ -236,6 +236,12 @@ type ApprovalLookup interface {
 	GetApproval(ctx context.Context, id string) (*domain.Approval, error)
 }
 
+// ApprovalConsumer is optionally implemented by a persistent approval store
+// (for example *store.Store) to atomically consume a single-use approval.
+type ApprovalConsumer interface {
+	ConsumeApproval(ctx context.Context, id, approvalHash, actorKind, ref string, now time.Time) (*domain.Approval, error)
+}
+
 func approvalClassFromProposed(raw string) (string, error) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
@@ -269,41 +275,46 @@ func isNilValue(v any) bool {
 	}
 }
 
+func loadValidApproval(ctx context.Context, source ApprovalLookup, approvalID, engagementID string, now time.Time) (*domain.Approval, error) {
+	if approvalID == "" || strings.TrimSpace(approvalID) != approvalID {
+		return nil, platform.Errorf(platform.CodeApprovalRequired, "mitm_capture requires an approved approval id")
+	}
+	if engagementID == "" || strings.TrimSpace(engagementID) != engagementID {
+		return nil, platform.Errorf(platform.CodeApprovalRequired, "mitm_capture requires an engagement binding")
+	}
+	if isNilValue(source) {
+		return nil, platform.Errorf(platform.CodeApprovalRequired, "approval lookup is not configured for mitm_capture")
+	}
+	approval, err := source.GetApproval(ctx, approvalID)
+	if err != nil || approval == nil {
+		return nil, platform.Errorf(platform.CodeApprovalRequired, "mitm_capture approval is missing or unavailable")
+	}
+	if approval.EngagementID != engagementID {
+		return nil, platform.Errorf(platform.CodeApprovalRequired, "approval does not belong to the engagement")
+	}
+	if approval.Status != domain.ApprovalApproved {
+		return nil, platform.Errorf(platform.CodeApprovalRequired, "mitm_capture approval is not approved")
+	}
+	if !approval.ConsumedAt.IsZero() {
+		return nil, platform.Errorf(platform.CodeApprovalRequired, "mitm_capture approval was already consumed")
+	}
+	if approval.ExpiresAt.IsZero() || !now.Before(approval.ExpiresAt) {
+		return nil, platform.Errorf(platform.CodeApprovalRequired, "mitm_capture approval is expired")
+	}
+	class, err := approvalClassFromProposed(approval.ProposedActionJSON)
+	if err != nil || class != MITMApprovalClass {
+		return nil, platform.Errorf(platform.CodeApprovalRequired, "approval class is not mitm_capture")
+	}
+	return approval, nil
+}
+
 // RequireApproval validates that approvalID refers to an approved, unexpired,
 // unconsumed U1 approval for engagementID whose approval class is
 // mitm_capture. Any missing/foreign/expired/wrong-class approval fails closed
 // with approval_required.
 func RequireApproval(ctx context.Context, source ApprovalLookup, approvalID, engagementID string, now time.Time) error {
-	if approvalID == "" || strings.TrimSpace(approvalID) != approvalID {
-		return platform.Errorf(platform.CodeApprovalRequired, "mitm_capture requires an approved approval id")
-	}
-	if engagementID == "" || strings.TrimSpace(engagementID) != engagementID {
-		return platform.Errorf(platform.CodeApprovalRequired, "mitm_capture requires an engagement binding")
-	}
-	if isNilValue(source) {
-		return platform.Errorf(platform.CodeApprovalRequired, "approval lookup is not configured for mitm_capture")
-	}
-	approval, err := source.GetApproval(ctx, approvalID)
-	if err != nil || approval == nil {
-		return platform.Errorf(platform.CodeApprovalRequired, "mitm_capture approval is missing or unavailable")
-	}
-	if approval.EngagementID != engagementID {
-		return platform.Errorf(platform.CodeApprovalRequired, "approval does not belong to the engagement")
-	}
-	if approval.Status != domain.ApprovalApproved {
-		return platform.Errorf(platform.CodeApprovalRequired, "mitm_capture approval is not approved")
-	}
-	if !approval.ConsumedAt.IsZero() {
-		return platform.Errorf(platform.CodeApprovalRequired, "mitm_capture approval was already consumed")
-	}
-	if approval.ExpiresAt.IsZero() || !now.Before(approval.ExpiresAt) {
-		return platform.Errorf(platform.CodeApprovalRequired, "mitm_capture approval is expired")
-	}
-	class, err := approvalClassFromProposed(approval.ProposedActionJSON)
-	if err != nil || class != MITMApprovalClass {
-		return platform.Errorf(platform.CodeApprovalRequired, "approval class is not mitm_capture")
-	}
-	return nil
+	_, err := loadValidApproval(ctx, source, approvalID, engagementID, now)
+	return err
 }
 
 // ValidateApproval is an alias for RequireApproval.
@@ -356,8 +367,9 @@ type Proxy struct {
 	CAs          CAStore
 	Now          func() time.Time
 
-	mu       sync.Mutex
-	sessions map[string]Session
+	mu            sync.Mutex
+	sessions      map[string]Session
+	usedApprovals map[string]struct{}
 }
 
 func (p *Proxy) now() time.Time {
@@ -393,7 +405,8 @@ func normalizeScopeURL(raw string) string {
 }
 
 // CheckURL verifies a URL host/port against the compiled scope allowlist before
-// any request or capture. A nil/empty scope fails closed.
+// any request or capture. A nil/empty scope fails closed. Error details are
+// deliberately generic and never echo raw URLs/userinfo/query credentials.
 func (p *Proxy) CheckURL(raw string) error {
 	if p == nil || p.Scope == nil {
 		return scopeDenied("scope is not configured; proxy traffic is denied")
@@ -403,27 +416,20 @@ func (p *Proxy) CheckURL(raw string) error {
 	}
 	res := p.Scope.CheckURL(normalizeScopeURL(raw))
 	if !res.Allowed {
-		reason := strings.TrimSpace(res.Reason)
-		if reason == "" {
-			reason = "host is outside the approved scope"
-		}
-		return scopeDenied(reason)
+		return scopeDenied("target URL is outside the approved scope")
 	}
 	return nil
 }
 
-// CheckHost verifies a host/port against the scope allowlist.
+// CheckHost verifies a host/port against the scope allowlist. Error details
+// never echo raw host values or credentials.
 func (p *Proxy) CheckHost(host string, port int) error {
 	if p == nil || p.Scope == nil {
 		return scopeDenied("scope is not configured; proxy traffic is denied")
 	}
 	res := p.Scope.CheckHost(host, port)
 	if !res.Allowed {
-		reason := strings.TrimSpace(res.Reason)
-		if reason == "" {
-			reason = "host is outside the approved scope"
-		}
-		return scopeDenied(reason)
+		return scopeDenied("host is outside the approved scope")
 	}
 	return nil
 }
@@ -460,10 +466,10 @@ func validateLabNetwork(network string) error {
 	lower := strings.ToLower(network)
 	switch lower {
 	case "host", "bridge", "default", "none":
-		return fmt.Errorf("network %q is not an isolated lab network", network)
+		return fmt.Errorf("network is not an isolated lab network")
 	}
 	if !strings.HasPrefix(lower, "lab-") {
-		return fmt.Errorf("network %q must be an isolated lab-* network", network)
+		return fmt.Errorf("network must be an isolated lab-* network")
 	}
 	for _, r := range network {
 		if r <= 0x20 || r == 0x7f || r == '/' || r == '\\' {
@@ -581,7 +587,8 @@ func (p *Proxy) Start(ctx context.Context, s Session) (Session, error) {
 		return Session{}, err
 	}
 	now := p.now()
-	if err := RequireApproval(ctx, p.Approvals, s.ApprovalID, s.EngagementID, now); err != nil {
+	approval, err := loadValidApproval(ctx, p.Approvals, s.ApprovalID, s.EngagementID, now)
+	if err != nil {
 		return Session{}, err
 	}
 	if isNilValue(p.Runtime) {
@@ -602,14 +609,33 @@ func (p *Proxy) Start(ctx context.Context, s Session) (Session, error) {
 	if p.sessions == nil {
 		p.sessions = map[string]Session{}
 	}
+	if p.usedApprovals == nil {
+		p.usedApprovals = map[string]struct{}{}
+	}
 	if _, exists := p.sessions[s.ID]; exists {
 		return Session{}, platform.Errorf(platform.CodeMITMProxyUnavailable, "mitm session is already active")
+	}
+	if _, used := p.usedApprovals[s.ApprovalID]; used {
+		return Session{}, platform.Errorf(platform.CodeApprovalRequired,
+			"mitm_capture approval was already used for another session")
+	}
+	p.usedApprovals[s.ApprovalID] = struct{}{}
+	approvalConsumed := false
+	if consumer, ok := p.Approvals.(ApprovalConsumer); ok && approval.InvocationHash != "" {
+		if _, err := consumer.ConsumeApproval(ctx, approval.ID, approval.InvocationHash, "mitm_capture", s.ID, now); err != nil {
+			delete(p.usedApprovals, s.ApprovalID)
+			return Session{}, platform.Errorf(platform.CodeApprovalRequired, "mitm_capture approval could not be consumed")
+		}
+		approvalConsumed = true
 	}
 	if p.CAs == nil {
 		p.CAs = NewMemoryCAStore()
 	}
 	ca, err := p.CAs.Ensure(ctx, s.EngagementID)
 	if err != nil {
+		if !approvalConsumed {
+			delete(p.usedApprovals, s.ApprovalID)
+		}
 		return Session{}, platform.Errorf(platform.CodeMITMProxyUnavailable, "per-engagement CA generation failed")
 	}
 	s.CARef = ca.Ref
@@ -635,6 +661,9 @@ func (p *Proxy) Start(ctx context.Context, s Session) (Session, error) {
 	if err := p.Runtime.Start(ctx, spec); err != nil {
 		if !p.hasEngagementSessionLocked(s.EngagementID) {
 			_ = p.CAs.Destroy(ctx, s.EngagementID)
+		}
+		if !approvalConsumed {
+			delete(p.usedApprovals, s.ApprovalID)
 		}
 		return Session{}, platform.Errorf(platform.CodeMITMProxyUnavailable, "lab MITM proxy runtime failed to start")
 	}
@@ -662,24 +691,20 @@ func (p *Proxy) Stop(ctx context.Context, id string) error {
 	}
 	session.Status = SessionStatusStopping
 	p.sessions[id] = session
-	var runtimeErr error
 	if p.Runtime != nil {
 		if err := p.Runtime.Stop(ctx, id); err != nil {
-			runtimeErr = err
+			// Keep the session and per-engagement CA intact so the caller can
+			// retry Stop; cleanup failures are never silently swallowed.
+			session.Status = SessionStatusRunning
+			p.sessions[id] = session
+			return platform.Errorf(platform.CodeMITMProxyUnavailable, "lab MITM proxy runtime failed to stop")
 		}
 	}
 	delete(p.sessions, id)
-	var caErr error
 	if !p.hasEngagementSessionLocked(session.EngagementID) && p.CAs != nil {
 		if err := p.CAs.Destroy(ctx, session.EngagementID); err != nil {
-			caErr = err
+			return platform.Errorf(platform.CodeMITMProxyUnavailable, "per-engagement CA cleanup failed")
 		}
-	}
-	if runtimeErr != nil {
-		return platform.Errorf(platform.CodeMITMProxyUnavailable, "lab MITM proxy runtime failed to stop")
-	}
-	if caErr != nil {
-		return platform.Errorf(platform.CodeMITMProxyUnavailable, "per-engagement CA cleanup failed")
 	}
 	return nil
 }
@@ -744,6 +769,7 @@ func captureURLPort(raw string) int {
 func (p *Proxy) FilterCapture(c Capture) (Capture, error) {
 	out := Capture{
 		EngagementID: c.EngagementID,
+		CARef:        c.CARef,
 		Limitations:  copyLimitations(c.Limitations),
 		EvidenceIDs:  append([]string(nil), c.EvidenceIDs...),
 	}

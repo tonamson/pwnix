@@ -49,6 +49,7 @@ const (
 	PackPhase3      = "phase3"
 	PackMobile      = "mobile"
 	PackDesktop     = "desktop"
+	PackV4Platform  = "v4-platform"
 )
 
 type approvalClassSet map[string]bool

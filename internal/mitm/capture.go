@@ -10,7 +10,10 @@ package mitm
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"sort"
 	"strings"
 	"unicode/utf8"
@@ -18,6 +21,8 @@ import (
 	"pwnix/internal/domain"
 	"pwnix/internal/evidence"
 	"pwnix/internal/platform"
+	"pwnix/internal/scope"
+	"pwnix/internal/store"
 	"pwnix/internal/vault"
 )
 
@@ -47,6 +52,7 @@ const (
 // links target proof values captured through the V4 evidence store.
 type Capture struct {
 	EngagementID string       `json:"engagement_id,omitempty"`
+	CARef        string       `json:"ca_ref,omitempty"`
 	HTTP         []HTTPRecord `json:"http,omitempty"`
 	WS           []WSFrame    `json:"ws,omitempty"`
 	GRPC         []GRPCall    `json:"grpc,omitempty"`
@@ -182,25 +188,108 @@ func copyGRPCCall(in GRPCall) GRPCall {
 	return in
 }
 
+// tokenizeName lowercases a header/key name and splits it on separators and
+// camelCase boundaries so credential words are matched on word boundaries
+// ("author" is not "auth").
+func tokenizeName(raw string) []string {
+	var tokens []string
+	var cur []rune
+	var prev rune
+	flush := func() {
+		if len(cur) > 0 {
+			tokens = append(tokens, strings.ToLower(string(cur)))
+			cur = cur[:0]
+		}
+	}
+	for _, r := range raw {
+		isAlnum := (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9')
+		if !isAlnum {
+			flush()
+			prev = r
+			continue
+		}
+		if r >= 'A' && r <= 'Z' && ((prev >= 'a' && prev <= 'z') || (prev >= '0' && prev <= '9')) {
+			flush()
+		}
+		cur = append(cur, r)
+		prev = r
+	}
+	flush()
+	return tokens
+}
+
+func hasCredentialTokenWord(tokens []string) bool {
+	for _, token := range tokens {
+		switch token {
+		case "token", "tokens", "secret", "secrets", "password", "passwd", "pwd",
+			"cookie", "cookies", "authorization", "authorisation", "credential",
+			"credentials", "auth", "apikey", "jwt", "bearer":
+			return true
+		}
+	}
+	for i := 0; i+1 < len(tokens); i++ {
+		a, b := tokens[i], tokens[i+1]
+		if b != "key" && b != "keys" {
+			continue
+		}
+		switch a {
+		case "api", "private", "access", "secret", "client", "signing", "master":
+			return true
+		}
+	}
+	return false
+}
+
 // isSensitiveHeader reports whether a header carries credentials/session
 // material that must never appear in a report summary view, even when a base
-// pattern would not recognize the raw value.
+// pattern would not recognize the raw value. Matching is case-insensitive and
+// normalized on word boundaries (X-Auth and X-Access-Key are sensitive;
+// X-Author is not).
 func isSensitiveHeader(name string) bool {
 	lower := strings.ToLower(strings.TrimSpace(name))
+	if lower == "" {
+		return false
+	}
 	switch lower {
 	case "authorization", "proxy-authorization", "cookie", "set-cookie",
-		"x-api-key", "x-auth-token", "x-session-token", "x-access-token",
-		"x-refresh-token", "x-csrf-token", "x-xsrf-token",
-		"x-amz-security-token", "x-goog-api-key", "x-firebase-auth":
+		"www-authenticate", "proxy-authenticate", "x-auth", "x-key":
 		return true
 	}
-	return strings.Contains(lower, "token") ||
-		strings.Contains(lower, "secret") ||
-		strings.Contains(lower, "password") ||
-		strings.Contains(lower, "api-key") ||
-		strings.Contains(lower, "apikey") ||
-		strings.Contains(lower, "cookie") ||
-		strings.Contains(lower, "authorization")
+	if strings.HasPrefix(lower, "x-auth-") || strings.HasPrefix(lower, "x-access-") ||
+		strings.HasPrefix(lower, "x-private-") || strings.HasPrefix(lower, "x-secret-") ||
+		strings.HasPrefix(lower, "x-api-") {
+		return true
+	}
+	return hasCredentialTokenWord(tokenizeName(lower))
+}
+
+func jsonProofKind(key string) (domain.EvidenceKind, bool) {
+	tokens := tokenizeName(key)
+	has := func(word string) bool {
+		for _, t := range tokens {
+			if t == word {
+				return true
+			}
+		}
+		return false
+	}
+	if has("receipt") || has("receipts") {
+		return domain.EvidenceKindReceipt, true
+	}
+	if has("session") || has("cookie") || has("cookies") {
+		return domain.EvidenceKindSessionToken, true
+	}
+	if has("token") || has("tokens") || has("auth") || has("authorization") ||
+		has("apikey") || has("jwt") || has("bearer") {
+		return domain.EvidenceKindAuthToken, true
+	}
+	for i := 0; i+1 < len(tokens); i++ {
+		a, b := tokens[i], tokens[i+1]
+		if (a == "api" || a == "private" || a == "access" || a == "secret" || a == "client") && (b == "key" || b == "secret") {
+			return domain.EvidenceKindAuthToken, true
+		}
+	}
+	return "", false
 }
 
 // SanitizeForReport returns a sanitized copy of a capture for non-evidence
@@ -277,6 +366,7 @@ func SanitizeForReport(c Capture, base *vault.Redactor, exempt evidence.Exemptor
 
 	clean := Capture{
 		EngagementID: c.EngagementID,
+		CARef:        text(c.CARef),
 		Limitations:  make([]string, 0, len(c.Limitations)),
 		EvidenceIDs:  append([]string(nil), c.EvidenceIDs...),
 	}
@@ -332,6 +422,18 @@ func SanitizeForReport(c Capture, base *vault.Redactor, exempt evidence.Exemptor
 	return clean, nil
 }
 
+// SanitizeCaptureForStorage stages a bounded raw capture artifact for storage
+// as untrusted data: base operator/system secrets are redacted and credential
+// headers are masked unconditionally, without scoped exemptions. Callers must
+// hand off raw target proof values to the encrypted evidence store first.
+func SanitizeCaptureForStorage(c Capture, base *vault.Redactor) (Capture, error) {
+	if base == nil {
+		return Capture{}, platform.Errorf(platform.CodeTargetEvidenceRedactionFailed,
+			"storage sanitization requires a base redactor")
+	}
+	return SanitizeForReport(c, base, nil)
+}
+
 // EvidenceBinding binds MITM target-proof handoff to an engagement, report
 // scope and U1 approval. Missing bindings fail closed in evidence.Store.
 type EvidenceBinding struct {
@@ -347,9 +449,12 @@ type EvidenceBinding struct {
 
 // EvidenceHandoff captures raw target proof values found in a MITM capture as
 // encrypted SecretClassTargetEvidence records via the Task 5 evidence store.
+// Scope is required and enforces the same allowlist as Proxy.FilterCapture so
+// out-of-scope records are never captured as evidence.
 type EvidenceHandoff struct {
 	Store   *evidence.Store
 	Binding EvidenceBinding
+	Scope   *scope.Matcher
 }
 
 type proofCandidate struct {
@@ -379,9 +484,11 @@ func (h EvidenceHandoff) captureOne(ctx context.Context, candidate proofCandidat
 }
 
 func headerProofKind(name string) domain.EvidenceKind {
-	lower := strings.ToLower(name)
-	if strings.Contains(lower, "cookie") || strings.Contains(lower, "session") {
-		return domain.EvidenceKindSessionToken
+	tokens := tokenizeName(name)
+	for _, token := range tokens {
+		if token == "cookie" || token == "cookies" || token == "session" {
+			return domain.EvidenceKindSessionToken
+		}
 	}
 	return domain.EvidenceKindAuthToken
 }
@@ -431,17 +538,10 @@ func collectJSONProofs(body string, out *[]proofCandidate) {
 			}
 			sort.Strings(keys)
 			for _, key := range keys {
-				lower := strings.ToLower(key)
 				child := typed[key]
 				if s, ok := child.(string); ok && strings.TrimSpace(s) != "" {
-					switch {
-					case strings.Contains(lower, "receipt"):
-						*out = append(*out, proofCandidate{raw: s, kind: domain.EvidenceKindReceipt})
-					case strings.Contains(lower, "session"):
-						*out = append(*out, proofCandidate{raw: s, kind: domain.EvidenceKindSessionToken})
-					case strings.Contains(lower, "token") || strings.Contains(lower, "auth") ||
-						strings.Contains(lower, "apikey") || strings.Contains(lower, "api_key"):
-						*out = append(*out, proofCandidate{raw: s, kind: domain.EvidenceKindAuthToken})
+					if kind, sensitive := jsonProofKind(key); sensitive {
+						*out = append(*out, proofCandidate{raw: s, kind: kind})
 					}
 				}
 				walk(child, depth+1)
@@ -455,11 +555,19 @@ func collectJSONProofs(body string, out *[]proofCandidate) {
 	walk(value, 0)
 }
 
-// CaptureTargetProofs scans the capture for Authorization/Cookie/session/auth
-// tokens and receipt values, captures each unique raw value through the Task 5
-// evidence store (encrypted target evidence), appends the evidence IDs to c
-// and returns the newly added IDs. On any capture failure the capture's
-// EvidenceIDs is left unchanged and the typed error is returned.
+func rawEvidenceKey(kind domain.EvidenceKind, raw []byte) string {
+	sum := sha256.Sum256(raw)
+	return string(kind) + "\x00sha256:" + hex.EncodeToString(sum[:])
+}
+
+// CaptureTargetProofs scope-filters the capture, scans it for credential
+// headers and token/session/receipt JSON values, and captures each unique raw
+// value through the Task 5 evidence store (encrypted target evidence). The
+// capture's EvidenceIDs is mutated only after every new capture succeeds; on
+// any failure earlier captures from this call are rolled back with the
+// evidence store's DeleteCapture helper and the typed error is returned.
+// Repeated calls are idempotent: existing evidence IDs are matched by
+// kind+plaintext SHA-256 so duplicate evidence is not created.
 func (h EvidenceHandoff) CaptureTargetProofs(ctx context.Context, c *Capture) ([]string, error) {
 	if c == nil {
 		return nil, platform.Errorf(platform.CodeTargetEvidenceMissing, "capture is required for evidence handoff")
@@ -467,17 +575,28 @@ func (h EvidenceHandoff) CaptureTargetProofs(ctx context.Context, c *Capture) ([
 	if h.Store == nil {
 		return nil, platform.Errorf(platform.CodeTargetEvidenceMissing, "evidence store is not configured")
 	}
+	if h.Scope == nil {
+		return nil, platform.Errorf(platform.CodeScopeDenied, "mitm evidence handoff requires a scope matcher")
+	}
+	if h.Binding.EngagementID == "" || c.EngagementID == "" || c.EngagementID != h.Binding.EngagementID {
+		return nil, platform.Errorf(platform.CodeTargetEvidenceScopeDenied,
+			"capture engagement does not match the evidence binding")
+	}
+	filtered, err := (&Proxy{Scope: h.Scope}).FilterCapture(*c)
+	if err != nil {
+		return nil, err
+	}
 	var candidates []proofCandidate
-	for _, rec := range c.HTTP {
+	for _, rec := range filtered.HTTP {
 		collectHeaderProofs(rec.ReqHeaders, &candidates)
 		collectHeaderProofs(rec.RespHeaders, &candidates)
 		collectJSONProofs(rec.ReqBody, &candidates)
 		collectJSONProofs(rec.RespBody, &candidates)
 	}
-	for _, frame := range c.WS {
+	for _, frame := range filtered.WS {
 		collectJSONProofs(frame.Payload, &candidates)
 	}
-	for _, call := range c.GRPC {
+	for _, call := range filtered.GRPC {
 		collectHeaderProofs(call.RequestMetadata, &candidates)
 		collectHeaderProofs(call.ResponseMetadata, &candidates)
 	}
@@ -485,38 +604,52 @@ func (h EvidenceHandoff) CaptureTargetProofs(ctx context.Context, c *Capture) ([
 		return nil, nil
 	}
 
-	seen := map[string]struct{}{}
+	// Seed idempotency from the evidence already referenced by this capture.
+	seenProof := map[string]struct{}{}
 	for _, id := range c.EvidenceIDs {
-		seen["id:"+id] = struct{}{}
-	}
-	var added []string
-	for _, candidate := range candidates {
-		key := string(candidate.kind) + "\x00" + candidate.raw
-		if _, duplicate := seen[key]; duplicate {
-			continue
-		}
-		seen[key] = struct{}{}
-		ev, err := h.captureOne(ctx, candidate)
+		ev, err := h.Store.Records.GetTargetEvidence(ctx, id)
 		if err != nil {
+			if errors.Is(err, store.ErrNotFound) {
+				// Preserve opaque pre-existing IDs for the limit count; do not
+				// create duplicate evidence for them.
+				continue
+			}
 			return nil, err
 		}
-		if _, exists := seen["id:"+ev.ID]; exists {
+		if ev.EngagementID != h.Binding.EngagementID {
+			return nil, platform.Errorf(platform.CodeTargetEvidenceScopeDenied,
+				"capture references evidence from another engagement")
+		}
+		seenProof[string(ev.Kind)+"\x00"+ev.PlaintextSHA256] = struct{}{}
+	}
+
+	var captured []string
+	rollback := func() {
+		for i := len(captured) - 1; i >= 0; i-- {
+			_ = h.Store.DeleteCapture(ctx, captured[i])
+		}
+		captured = nil
+	}
+	for _, candidate := range candidates {
+		key := rawEvidenceKey(candidate.kind, []byte(candidate.raw))
+		if _, duplicate := seenProof[key]; duplicate {
 			continue
 		}
-		if len(c.EvidenceIDs) >= MaxEvidenceIDs {
-			if len(added) == 0 {
-				return nil, platform.Errorf(platform.CodeTargetEvidenceTooLarge, "capture evidence id limit %d exceeded", MaxEvidenceIDs)
-			}
-			limSeen := map[string]struct{}{}
-			for _, msg := range c.Limitations {
-				limSeen[msg] = struct{}{}
-			}
-			appendLimitation(&c.Limitations, limSeen, "evidence_ids_truncated")
-			break
+		if len(c.EvidenceIDs)+len(captured) >= MaxEvidenceIDs {
+			rollback()
+			return nil, platform.Errorf(platform.CodeTargetEvidenceTooLarge,
+				"capture evidence id limit %d exceeded", MaxEvidenceIDs)
 		}
-		seen["id:"+ev.ID] = struct{}{}
-		c.EvidenceIDs = append(c.EvidenceIDs, ev.ID)
-		added = append(added, ev.ID)
+		ev, err := h.captureOne(ctx, candidate)
+		if err != nil {
+			rollback()
+			return nil, err
+		}
+		seenProof[key] = struct{}{}
+		captured = append(captured, ev.ID)
 	}
-	return added, nil
+	if len(captured) > 0 {
+		c.EvidenceIDs = append(c.EvidenceIDs, captured...)
+	}
+	return captured, nil
 }

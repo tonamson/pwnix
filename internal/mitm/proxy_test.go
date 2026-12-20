@@ -105,8 +105,11 @@ func approvedMITMApproval(id, engagementID string) *domain.Approval {
 
 func fakeApprovals() *fakeApprovalSource {
 	return &fakeApprovalSource{approvals: map[string]*domain.Approval{
-		"apr-mitm": approvedMITMApproval("apr-mitm", "eng-1"),
-		"apr-eng2": approvedMITMApproval("apr-eng2", "eng-2"),
+		"apr-mitm":   approvedMITMApproval("apr-mitm", "eng-1"),
+		"apr-mitm-2": approvedMITMApproval("apr-mitm-2", "eng-1"),
+		"apr-mitm-3": approvedMITMApproval("apr-mitm-3", "eng-1"),
+		"apr-eng2":   approvedMITMApproval("apr-eng2", "eng-2"),
+		"apr-eng2-2": approvedMITMApproval("apr-eng2-2", "eng-2"),
 	}}
 }
 
@@ -397,6 +400,59 @@ func TestMITMApprovalRequired(t *testing.T) {
 	require.Equal(t, "mitm_capture", MITMApprovalClass)
 }
 
+type fakeConsumingApprovalSource struct {
+	*fakeApprovalSource
+	mu       sync.Mutex
+	consumed int
+	fail     error
+}
+
+func (f *fakeConsumingApprovalSource) ConsumeApproval(ctx context.Context, id, approvalHash, actorKind, ref string, now time.Time) (*domain.Approval, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.fail != nil {
+		return nil, f.fail
+	}
+	if approvalHash == "" {
+		return nil, errors.New("missing hash")
+	}
+	f.consumed++
+	a, err := f.GetApproval(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	a.ConsumedAt = now
+	return a, nil
+}
+
+func TestMITMApprovalConsumeFailureAndPersistentConsume(t *testing.T) {
+	ctx := context.Background()
+
+	failingApprovals := fakeApprovals()
+	failingApprovals.approvals["apr-mitm"].InvocationHash = "hash-1"
+	failing := &fakeConsumingApprovalSource{
+		fakeApprovalSource: failingApprovals,
+		fail:               errors.New("consume failed"),
+	}
+	p, rt, _ := newRunnableProxy(t)
+	p.Approvals = failing
+	_, err := p.Start(ctx, Session{EngagementID: "eng-1", TargetURL: "https://app.example/a", ApprovalID: "apr-mitm"})
+	require.Error(t, err)
+	require.Equal(t, platform.CodeApprovalRequired, platform.Code(err))
+	require.Empty(t, rt.startSpecs())
+
+	approvals := fakeApprovals()
+	approvals.approvals["apr-mitm"].InvocationHash = "hash-1"
+	consuming := &fakeConsumingApprovalSource{fakeApprovalSource: approvals}
+	p2, rt2, _ := newRunnableProxy(t)
+	p2.Approvals = consuming
+	sess, err := p2.Start(ctx, Session{EngagementID: "eng-1", TargetURL: "https://app.example/a", ApprovalID: "apr-mitm"})
+	require.NoError(t, err)
+	require.Equal(t, 1, consuming.consumed)
+	require.Len(t, rt2.startSpecs(), 1)
+	require.NoError(t, p2.Stop(ctx, sess.ID))
+}
+
 func TestMITMStartStopCleanupAndIdempotent(t *testing.T) {
 	ctx := context.Background()
 	p, rt, certs := newRunnableProxy(t)
@@ -437,11 +493,48 @@ func TestMITMStartStopCleanupAndIdempotent(t *testing.T) {
 	require.NoError(t, p.Stop(ctx, "missing-session"), "stopping unknown session is idempotent")
 	require.False(t, p.HasSession(sess.ID))
 	// A restarted session gets a newly generated CA because cleanup destroyed it.
-	restarted, err := p.Start(ctx, Session{EngagementID: "eng-1", TargetURL: "https://app.example/api/me", ApprovalID: "apr-mitm"})
+	restarted, err := p.Start(ctx, Session{EngagementID: "eng-1", TargetURL: "https://app.example/api/me", ApprovalID: "apr-mitm-2"})
 	require.NoError(t, err)
 	require.NotEqual(t, sess.CARef, restarted.CARef)
 	require.NoError(t, p.Stop(ctx, restarted.ID))
 	require.False(t, certs.Active("eng-1"))
+}
+
+func TestMITMApprovalReuseRejectedAndStopFailureKeepsSession(t *testing.T) {
+	ctx := context.Background()
+	p, rt, certs := newRunnableProxy(t)
+
+	first, err := p.Start(ctx, Session{EngagementID: "eng-1", TargetURL: "https://app.example/a", ApprovalID: "apr-mitm"})
+	require.NoError(t, err)
+	// Reusing the same approval for another session fails closed even after
+	// the first session is stopped.
+	_, err = p.Start(ctx, Session{EngagementID: "eng-1", TargetURL: "https://app.example/b", ApprovalID: "apr-mitm"})
+	require.Error(t, err)
+	require.Equal(t, platform.CodeApprovalRequired, platform.Code(err))
+
+	// Stop failure keeps the session and its per-engagement CA for retry.
+	rt.stopErr = errors.New("runtime stop failed")
+	err = p.Stop(ctx, first.ID)
+	require.Error(t, err)
+	require.Equal(t, platform.CodeMITMProxyUnavailable, platform.Code(err))
+	require.True(t, p.HasSession(first.ID))
+	require.True(t, certs.Active("eng-1"))
+	require.Equal(t, []string{first.ID}, rt.stopCalls())
+
+	rt.stopErr = nil
+	require.NoError(t, p.Stop(ctx, first.ID))
+	require.False(t, p.HasSession(first.ID))
+	require.False(t, certs.Active("eng-1"))
+	require.Equal(t, []string{first.ID, first.ID}, rt.stopCalls())
+
+	// The consumed approval remains single-use after the session stopped.
+	_, err = p.Start(ctx, Session{EngagementID: "eng-1", TargetURL: "https://app.example/b", ApprovalID: "apr-mitm"})
+	require.Error(t, err)
+	require.Equal(t, platform.CodeApprovalRequired, platform.Code(err))
+	// A fresh approval can start a new session.
+	second, err := p.Start(ctx, Session{EngagementID: "eng-1", TargetURL: "https://app.example/b", ApprovalID: "apr-mitm-2"})
+	require.NoError(t, err)
+	require.NoError(t, p.Stop(ctx, second.ID))
 }
 
 func TestMITMRejectDuplicateSessionAndRuntimeFailureCleanup(t *testing.T) {
@@ -458,7 +551,7 @@ func TestMITMRejectDuplicateSessionAndRuntimeFailureCleanup(t *testing.T) {
 
 	// Runtime start failure releases the CA and does not leave an active session.
 	rt.startErr = errors.New("docker runtime unavailable")
-	_, err = p.Start(ctx, Session{EngagementID: "eng-1", TargetURL: "https://app.example/a", ApprovalID: "apr-mitm"})
+	_, err = p.Start(ctx, Session{EngagementID: "eng-1", TargetURL: "https://app.example/a", ApprovalID: "apr-mitm-2"})
 	require.Error(t, err)
 	require.Equal(t, platform.CodeMITMProxyUnavailable, platform.Code(err))
 	require.False(t, certs.Active("eng-1"))
@@ -469,13 +562,14 @@ func TestMITMPerEngagementCA(t *testing.T) {
 	ctx := context.Background()
 	p, rt, certs := newRunnableProxy(t)
 	p.Approvals = &fakeApprovalSource{approvals: map[string]*domain.Approval{
-		"apr-mitm": approvedMITMApproval("apr-mitm", "eng-1"),
-		"apr-eng2": approvedMITMApproval("apr-eng2", "eng-2"),
+		"apr-mitm":   approvedMITMApproval("apr-mitm", "eng-1"),
+		"apr-mitm-2": approvedMITMApproval("apr-mitm-2", "eng-1"),
+		"apr-eng2":   approvedMITMApproval("apr-eng2", "eng-2"),
 	}}
 
 	s1, err := p.Start(ctx, Session{EngagementID: "eng-1", TargetURL: "https://app.example/a", ApprovalID: "apr-mitm"})
 	require.NoError(t, err)
-	s2, err := p.Start(ctx, Session{EngagementID: "eng-1", TargetURL: "https://app.example/b", ApprovalID: "apr-mitm"})
+	s2, err := p.Start(ctx, Session{EngagementID: "eng-1", TargetURL: "https://app.example/b", ApprovalID: "apr-mitm-2"})
 	require.NoError(t, err)
 	s3, err := p.Start(ctx, Session{EngagementID: "eng-2", TargetURL: "https://app.example/a", ApprovalID: "apr-eng2"})
 	require.NoError(t, err)
@@ -555,6 +649,11 @@ func TestMITMDockerAndAddonStatic(t *testing.T) {
 	require.Contains(t, df, "COPY addon.py /opt/pwnix/mitm/addon.py")
 	require.Contains(t, df, "chmod 0444 /opt/pwnix/mitm/addon.py")
 	require.Contains(t, df, "USER 65532:65532")
+	require.Contains(t, df, "body_size_limit=32768")
+	require.Contains(t, df, "stream_large_bodies=32768")
+	require.Contains(t, df, "not individually hash-pinned")
+	require.Contains(t, df, `org.pwnix.mitm.dockerfile_sha256="sha256:`)
+	require.Contains(t, df, `org.pwnix.mitm.wheel_sha256="96b1f0e549b3a27b16256c47a2c6ffb9f016912f15ebbe1170c373a0fa967291"`)
 	lowerDF := strings.ToLower(df)
 	require.NotContains(t, lowerDF, ":latest")
 	require.NotContains(t, lowerDF, "host.docker.internal")
@@ -567,6 +666,15 @@ func TestMITMDockerAndAddonStatic(t *testing.T) {
 	addonSum := sha256.Sum256(addonBytes)
 	addonChecksum := "sha256:" + hex.EncodeToString(addonSum[:])
 	require.Contains(t, df, `org.pwnix.mitm.addon_sha256="`+addonChecksum+`"`)
+	require.Contains(t, addon, "_safe_capture_dir")
+	require.Contains(t, addon, "os.path.commonpath")
+	require.Contains(t, addon, "unquote")
+	require.Contains(t, addon, "_decode_and_normalize_path")
+	require.Contains(t, addon, "_bounded_body_text")
+	require.Contains(t, addon, "_bound_ws_payload")
+	require.Contains(t, addon, "os.replace")
+	require.Contains(t, addon, "content-length")
+	require.NotContains(t, lowerDF, "latest")
 
 	for _, needle := range []string{
 		"http_connect", "request", "response", "websocket_message",
@@ -598,6 +706,17 @@ func TestMITMCapabilitySkipFromStore(t *testing.T) {
 	}
 	_, err = p.Start(ctx, Session{EngagementID: "eng-1", TargetURL: "https://app.example/", ApprovalID: "apr-mitm"})
 	require.Equal(t, platform.CodeMITMProxyUnavailable, platform.Code(err), err)
+	require.Empty(t, rt.startSpecs())
+
+	// A persisted skipped row yields capability_skip (not a fake pass and not
+	// a runtime start).
+	require.NoError(t, st.UpsertCapability(ctx, domain.Capability{
+		Name: "mitm_proxy", Status: domain.CapabilitySkipped, Reason: "lab network disabled",
+		DetailJSON: "{}", UpdatedAt: mitmFixedNow,
+	}))
+	_, err = p.Start(ctx, Session{EngagementID: "eng-1", TargetURL: "https://app.example/", ApprovalID: "apr-mitm"})
+	require.Equal(t, platform.CodeCapabilitySkip, platform.Code(err), err)
+	require.Contains(t, err.Error(), "lab network disabled")
 	require.Empty(t, rt.startSpecs())
 }
 

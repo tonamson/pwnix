@@ -21,6 +21,13 @@ type harRoot struct {
 type harLog struct {
 	Version string          `json:"version"`
 	Entries json.RawMessage `json:"entries"`
+	Pwnix   *harPwnix       `json:"pwnix"`
+}
+
+type harPwnix struct {
+	EngagementID string   `json:"engagement_id"`
+	CARef        string   `json:"ca_ref"`
+	Limitations  []string `json:"limitations"`
 }
 
 type harEntry struct {
@@ -107,6 +114,27 @@ func ParseHAR(data []byte, maxBytes int64) (Capture, error) {
 
 	var cap Capture
 	limSeen := map[string]struct{}{}
+	if root.Log.Pwnix != nil {
+		engagementID, ok := boundedHARMetadata(root.Log.Pwnix.EngagementID, 256)
+		if !ok {
+			return Capture{}, platform.Errorf(platform.CodeMITMCaptureUntrusted, "HAR log engagement metadata is invalid")
+		}
+		caRef, ok := boundedHARMetadata(root.Log.Pwnix.CARef, 256)
+		if !ok {
+			return Capture{}, platform.Errorf(platform.CodeMITMCaptureUntrusted, "HAR log CA metadata is invalid")
+		}
+		cap.EngagementID = engagementID
+		cap.CARef = caRef
+		for _, limitation := range root.Log.Pwnix.Limitations {
+			safe, ok := boundedHARMetadata(limitation, MaxLimitationBytes)
+			if !ok {
+				return Capture{}, platform.Errorf(platform.CodeMITMCaptureUntrusted, "HAR log metadata limitations are invalid")
+			}
+			if safe != "" {
+				appendLimitation(&cap.Limitations, limSeen, safe)
+			}
+		}
+	}
 	var wsFrames []WSFrame
 	httpLimited := false
 	grpcLimited := false
@@ -121,7 +149,7 @@ func ParseHAR(data []byte, maxBytes int64) (Capture, error) {
 			return Capture{}, platform.Errorf(platform.CodeMITMCaptureUntrusted, "HAR entry method is invalid")
 		}
 		if err := validateCaptureURL(entryURL, true); err != nil {
-			return Capture{}, platform.Errorf(platform.CodeMITMCaptureUntrusted, "HAR entry url is invalid: %v", err)
+			return Capture{}, platform.Errorf(platform.CodeMITMCaptureUntrusted, "HAR entry url is invalid")
 		}
 		if *entry.Response.Status < 0 || *entry.Response.Status > 999 {
 			return Capture{}, platform.Errorf(platform.CodeMITMCaptureUntrusted, "HAR entry response status is invalid")
@@ -281,13 +309,27 @@ func ParseHAR(data []byte, maxBytes int64) (Capture, error) {
 	return cap, nil
 }
 
+func boundedHARMetadata(raw string, max int) (string, bool) {
+	if len(raw) > max || !utf8.ValidString(raw) {
+		return "", false
+	}
+	for _, r := range raw {
+		if r < 0x20 || r == 0x7f {
+			return "", false
+		}
+	}
+	return raw, true
+}
+
+// validateCaptureURL validates a capture URL without echoing the raw URL or
+// its userinfo/query values in returned errors.
 func validateCaptureURL(raw string, allowWebSocket bool) error {
 	if raw == "" || strings.TrimSpace(raw) != raw || strings.ContainsAny(raw, "\x00\r\n") {
-		return fmt.Errorf("empty or malformed url")
+		return fmt.Errorf("malformed URL")
 	}
 	u, err := url.Parse(raw)
 	if err != nil {
-		return err
+		return fmt.Errorf("malformed URL")
 	}
 	scheme := strings.ToLower(u.Scheme)
 	allowed := scheme == "http" || scheme == "https"
@@ -295,15 +337,15 @@ func validateCaptureURL(raw string, allowWebSocket bool) error {
 		allowed = true
 	}
 	if !allowed {
-		return fmt.Errorf("unsupported scheme %q", u.Scheme)
+		return fmt.Errorf("unsupported URL scheme")
 	}
 	if u.Host == "" || u.Hostname() == "" {
-		return fmt.Errorf("missing host")
+		return fmt.Errorf("missing URL host")
 	}
 	if port := u.Port(); port != "" {
 		for _, r := range port {
 			if r < '0' || r > '9' {
-				return fmt.Errorf("invalid port")
+				return fmt.Errorf("invalid URL port")
 			}
 		}
 	}
@@ -353,7 +395,7 @@ func decodeHARBody(text, encoding, truncLabel string, limitations *[]string, see
 		}
 		data = decoded
 	default:
-		return "", false, fmt.Errorf("unsupported content encoding %q", encoding)
+		return "", false, fmt.Errorf("unsupported content encoding")
 	}
 	if len(data) > MaxBodyBytes {
 		cut := MaxBodyBytes
