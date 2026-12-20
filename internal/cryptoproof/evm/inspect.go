@@ -203,9 +203,9 @@ func (a *Adapter) Inspect(ctx context.Context, req impactproof.InspectRequest) (
 	}
 	discovered := map[string]string{}
 	walletTopic := "0x" + strings.Repeat("0", 24) + strings.ToLower(strings.TrimPrefix(address, "0x"))
-	for start := fromBlock; start <= toBlock; start += logChunkSize {
+	for start := fromBlock; start <= toBlock; {
 		end := start + logChunkSize - 1
-		if end > toBlock {
+		if end < start || end > toBlock {
 			end = toBlock
 		}
 		chunkFrom := hexQuantity(start)
@@ -254,6 +254,10 @@ func (a *Adapter) Inspect(ctx context.Context, req impactproof.InspectRequest) (
 				}
 			}
 		}
+		if end == toBlock {
+			break
+		}
+		start = end + 1
 	}
 	discoveredKeys := make([]string, 0, len(discovered))
 	for key := range discovered {
@@ -413,7 +417,7 @@ func resolveLogRange(from, to, latest int64) (int64, int64, bool, error) {
 		return 0, 0, false, fmt.Errorf("evm: from_block %d exceeds to_block %d", from, to)
 	}
 	truncated := false
-	if to-from+1 > maxLogRange {
+	if to-from >= maxLogRange {
 		from = to - maxLogRange + 1
 		if from < 0 {
 			from = 0
@@ -514,6 +518,8 @@ func decodeAddressWord(raw string) (string, bool) {
 	return addr.Hex(), true
 }
 
+const maxABIStringBytes = 256
+
 func decodeABIString(raw string) (string, error) {
 	s := strings.TrimSpace(raw)
 	if !strings.HasPrefix(s, "0x") && !strings.HasPrefix(s, "0X") {
@@ -533,26 +539,33 @@ func decodeABIString(raw string) (string, error) {
 	if len(data) < 64 {
 		return "", fmt.Errorf("evm: malformed ABI string")
 	}
+	dataLen := int64(len(data))
 	offset := new(big.Int).SetBytes(data[:32])
-	if !offset.IsInt64() || offset.Int64() < 0 {
+	if !offset.IsInt64() || offset.Sign() < 0 {
 		return "", fmt.Errorf("evm: malformed ABI string offset")
 	}
-	off := int(offset.Int64())
-	if off < 0 || off+32 > len(data) {
+	off := offset.Int64()
+	// Overflow-safe bounds: off must leave 32 bytes for the length word.
+	if off > dataLen-32 {
 		return "", fmt.Errorf("evm: ABI string offset out of bounds")
 	}
 	length := new(big.Int).SetBytes(data[off : off+32])
-	if !length.IsInt64() || length.Int64() < 0 {
+	if !length.IsInt64() || length.Sign() < 0 {
 		return "", fmt.Errorf("evm: malformed ABI string length")
 	}
-	n := int(length.Int64())
-	if n < 0 || off+32+n > len(data) {
+	n := length.Int64()
+	if n > maxABIStringBytes {
+		return "", fmt.Errorf("evm: ABI string length exceeds cap")
+	}
+	start := off + 32
+	if n > dataLen-start {
 		return "", fmt.Errorf("evm: ABI string out of bounds")
 	}
 	if n == 0 {
 		return "", nil
 	}
-	return sanitizeSymbol(string(data[off+32 : off+32+n]))
+	end := start + n
+	return sanitizeSymbol(string(data[start:end]))
 }
 
 func sanitizeSymbol(s string) (string, error) {

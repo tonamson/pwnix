@@ -3,6 +3,7 @@ package cryptoproof_test
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -258,6 +259,69 @@ func TestRPCTimeoutNoDirectDial(t *testing.T) {
 	require.NoError(t, err)
 	err = rpcBig.Call(context.Background(), "eth_chainId", nil, &out)
 	require.Error(t, err)
+}
+
+func TestRPCFactoryBasicAuthAndRedaction(t *testing.T) {
+	var gotAuth string
+	var transportCalls atomic.Int32
+	transport := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		transportCalls.Add(1)
+		gotAuth = req.Header.Get("Authorization")
+		return jsonRPCResponseForRequest(req, "0x1"), nil
+	})
+	expectedAuth := "Basic " + base64.StdEncoding.EncodeToString([]byte("rpcuser:s3cr3t-pass"))
+	authCalls := 0
+	rpc, err := (&cryptoproof.Factory{
+		Endpoints:  &testEndpointProvider{endpoint: cryptoproof.Endpoint{URL: "https://bitcoind.example.test", Ref: "btc-main"}},
+		HTTPClient: &http.Client{Transport: transport},
+		BasicAuth: func(context.Context) (string, string, error) {
+			authCalls++
+			return "rpcuser", "s3cr3t-pass", nil
+		},
+	}).Client(context.Background(), impactproof.ChainBitcoin, impactproof.NetworkMainnet, cryptoproof.EndpointExecution)
+	require.NoError(t, err)
+	var out string
+	require.NoError(t, rpc.Call(context.Background(), "getblockcount", nil, &out))
+	require.Equal(t, expectedAuth, gotAuth)
+	require.Equal(t, 1, authCalls)
+	require.Equal(t, int32(1), transportCalls.Load())
+
+	// A failing credential provider never leaks its error text and does not
+	// dial the endpoint.
+	var failCalls atomic.Int32
+	rpcAuthFail, err := (&cryptoproof.Factory{
+		Endpoints: &testEndpointProvider{endpoint: cryptoproof.Endpoint{URL: "https://bitcoind.example.test", Ref: "btc-auth-fail"}},
+		HTTPClient: &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+			failCalls.Add(1)
+			return nil, errors.New("should not be called")
+		})},
+		BasicAuth: func(context.Context) (string, string, error) {
+			return "", "", errors.New("vault failed with s3cr3t-pass")
+		},
+	}).Client(context.Background(), impactproof.ChainBitcoin, impactproof.NetworkMainnet, cryptoproof.EndpointExecution)
+	require.NoError(t, err)
+	err = rpcAuthFail.Call(context.Background(), "getblockcount", nil, &out)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "basic auth unavailable")
+	require.NotContains(t, err.Error(), "s3cr3t-pass")
+	require.Equal(t, int32(0), failCalls.Load())
+
+	// Transport errors with Basic Auth active never echo URL credentials.
+	rpcTransportFail, err := (&cryptoproof.Factory{
+		Endpoints: &testEndpointProvider{endpoint: cryptoproof.Endpoint{URL: "https://bitcoind.example.test/secret-path", Ref: "btc-transport-fail"}},
+		HTTPClient: &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+			return nil, errors.New("dial https://rpcuser:s3cr3t-pass@bitcoind.example.test/secret-path failed")
+		})},
+		BasicAuth: func(context.Context) (string, string, error) {
+			return "rpcuser", "s3cr3t-pass", nil
+		},
+	}).Client(context.Background(), impactproof.ChainBitcoin, impactproof.NetworkMainnet, cryptoproof.EndpointExecution)
+	require.NoError(t, err)
+	err = rpcTransportFail.Call(context.Background(), "getblockcount", nil, &out)
+	require.Error(t, err)
+	require.NotContains(t, err.Error(), "s3cr3t-pass")
+	require.NotContains(t, err.Error(), "secret-path")
+	require.Contains(t, err.Error(), "btc-transport-fail")
 }
 
 func TestRPCCallBudgetDigest(t *testing.T) {

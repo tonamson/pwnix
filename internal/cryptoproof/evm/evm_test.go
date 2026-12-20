@@ -34,6 +34,7 @@ type fakeToken struct {
 	balance   string
 	decimals  int
 	symbol    string
+	symbolRaw string
 	owner     string
 	allowance string
 	revert    bool
@@ -157,6 +158,10 @@ func newFakeEVM(t *testing.T, state *fakeEVMState) (*httptest.Server, *fakeEVMSt
 			case selDecimals:
 				writeResult("0x" + hex.EncodeToString(common.LeftPadBytes(big.NewInt(int64(token.decimals)).Bytes(), 32)))
 			case selSymbol:
+				if token.symbolRaw != "" {
+					writeResult(token.symbolRaw)
+					return
+				}
 				writeResult("0x" + hex.EncodeToString(abiString(token.symbol)))
 			case selOwner:
 				owner := common.HexToAddress(token.owner)
@@ -495,6 +500,46 @@ func TestEVMInspectOwnerAndAllowance(t *testing.T) {
 	require.Len(t, snap.Tokens, 1)
 	require.Equal(t, owner, snap.Tokens[0].Owner)
 	require.Equal(t, "12345", snap.Tokens[0].AllowanceAtomic)
+}
+
+func TestEVMMalformedSymbolNoPanic(t *testing.T) {
+	token := checksumAddress(t, "0x0000000000000000000000000000000000000d10")
+	_, wallet := testWallet(t)
+	maxInt64Word := "7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+	negOneWord := strings.Repeat("f", 64)
+	offset32Word := "0x0000000000000000000000000000000000000000000000000000000000000020"
+	lengthMaxInt64Word := "0x" + maxInt64Word
+	length257Word := "0x0000000000000000000000000000000000000000000000000000000000000101"
+	cases := map[string]string{
+		"offset_max_int64":   "0x" + maxInt64Word + strings.Repeat("0", 64),
+		"offset_uint256_max": "0x" + negOneWord + strings.Repeat("0", 64),
+		"offset_beyond_data": "0x0000000000000000000000000000000000000000000000000000000000000040" + strings.Repeat("0", 64),
+		"length_max_int64":   offset32Word + strings.TrimPrefix(lengthMaxInt64Word, "0x"),
+		"length_over_cap":    offset32Word + strings.TrimPrefix(length257Word, "0x") + strings.Repeat("00", 300),
+		"length_beyond_data": offset32Word + strings.TrimPrefix("0x0000000000000000000000000000000000000000000000000000000000000020", "0x"),
+	}
+	for name, symbolRaw := range cases {
+		t.Run(name, func(t *testing.T) {
+			state := &fakeEVMState{
+				chainID: 31337, native: "1", blockNumber: 10,
+				tokens: map[string]fakeToken{
+					strings.ToLower(token): {balance: "1", decimals: 6, symbolRaw: symbolRaw},
+				},
+			}
+			srv, _ := newFakeEVM(t, state)
+			defer srv.Close()
+			ad, err := evm.New(evm.Config{RPC: srv.URL, ChainID: 31337})
+			require.NoError(t, err)
+			snap, err := ad.Inspect(context.Background(), impactproof.InspectRequest{
+				EngagementID: "eng-1", Chain: impactproof.ChainEVM, Network: impactproof.NetworkLabLocal,
+				Address: wallet, TokenAllowlist: []string{token}, MaxCalls: 50, Deadline: time.Now().Add(time.Minute),
+			})
+			require.NoError(t, err, "malformed token response must not crash inspection")
+			require.Empty(t, snap.Tokens)
+			require.NotEmpty(t, snap.Skipped)
+			require.Equal(t, "skipped:unsupported_token_standard", snap.Skipped[0].Reason)
+		})
+	}
 }
 
 func TestEVMLogScanBoundsAndTruncation(t *testing.T) {

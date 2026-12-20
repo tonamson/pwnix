@@ -2,7 +2,9 @@ package bitcoin_test
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -21,15 +23,17 @@ import (
 )
 
 type fakeBitcoinState struct {
-	mu          sync.Mutex
-	chain       string
-	blockCount  int64
-	listunspent string
-	feeResult   string
-	feeError    bool
-	failMethod  string
-	calls       map[string]int
-	methodOrder []string
+	mu                    sync.Mutex
+	chain                 string
+	blockCount            int64
+	listunspent           string
+	feeResult             string
+	feeError              bool
+	expectedAuthorization string
+	observedAuths         []string
+	failMethod            string
+	calls                 map[string]int
+	methodOrder           []string
 }
 
 func newFakeBitcoin(t *testing.T, state *fakeBitcoinState) (*httptest.Server, *fakeBitcoinState) {
@@ -47,6 +51,16 @@ func newFakeBitcoin(t *testing.T, state *fakeBitcoinState) (*httptest.Server, *f
 		state.blockCount = 810000
 	}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if state.expectedAuthorization != "" {
+			auth := r.Header.Get("Authorization")
+			state.mu.Lock()
+			state.observedAuths = append(state.observedAuths, auth)
+			state.mu.Unlock()
+			if auth != state.expectedAuthorization {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+		}
 		var req struct {
 			JSONRPC string            `json:"jsonrpc"`
 			ID      json.RawMessage   `json:"id"`
@@ -381,6 +395,88 @@ func TestBitcoinCapabilitiesAndFeeConversion(t *testing.T) {
 	})
 	require.NoError(t, err)
 	require.Equal(t, "1.234", snap.FeeRateSatPerVB)
+}
+
+type observingRoundTripper struct {
+	mu      sync.Mutex
+	base    http.RoundTripper
+	gotAuth string
+	calls   int
+}
+
+func (rt *observingRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	rt.mu.Lock()
+	rt.gotAuth = req.Header.Get("Authorization")
+	rt.calls++
+	base := rt.base
+	rt.mu.Unlock()
+	return base.RoundTrip(req)
+}
+
+func TestBitcoinBasicAuthViaInjectedTransport(t *testing.T) {
+	fx := newBitcoinFixture(t)
+	expectedAuth := "Basic " + base64.StdEncoding.EncodeToString([]byte("btcuser:btc-secret-pass"))
+	state := &fakeBitcoinState{chain: "regtest", blockCount: 10, listunspent: "[]", expectedAuthorization: expectedAuth}
+	srv, state := newFakeBitcoin(t, state)
+	defer srv.Close()
+	rt := &observingRoundTripper{base: srv.Client().Transport}
+	ad, err := bitcoin.New(bitcoin.Config{
+		RPC: srv.URL, ExpectedChain: "regtest",
+		HTTPClient: &http.Client{Transport: rt},
+		BasicAuth: func(context.Context) (string, string, error) {
+			return "btcuser", "btc-secret-pass", nil
+		},
+	})
+	require.NoError(t, err)
+	snap, err := ad.Inspect(context.Background(), impactproof.InspectRequest{
+		EngagementID: "eng-1", Chain: impactproof.ChainBitcoin, Network: impactproof.NetworkLabLocal,
+		Address: fx.address, MaxCalls: 20, Deadline: time.Now().Add(time.Minute),
+	})
+	require.NoError(t, err)
+	require.NoError(t, snap.Validate())
+	rt.mu.Lock()
+	gotAuth, calls := rt.gotAuth, rt.calls
+	rt.mu.Unlock()
+	require.Equal(t, expectedAuth, gotAuth)
+	require.Greater(t, calls, 0)
+	require.Greater(t, state.calls["getblockchaininfo"], 0)
+	rawSnap, err := json.Marshal(snap)
+	require.NoError(t, err)
+	require.NotContains(t, string(rawSnap), "btc-secret-pass")
+	require.NotContains(t, string(rawSnap), "btcuser")
+	state.mu.Lock()
+	observed := append([]string(nil), state.observedAuths...)
+	state.mu.Unlock()
+	require.NotEmpty(t, observed)
+	for _, auth := range observed {
+		require.Equal(t, expectedAuth, auth)
+	}
+
+	// Auth provider failure is sanitized and fails before any HTTP request.
+	state.mu.Lock()
+	state.calls = map[string]int{}
+	state.observedAuths = nil
+	state.mu.Unlock()
+	badAd, err := bitcoin.New(bitcoin.Config{
+		RPC: srv.URL, ExpectedChain: "regtest",
+		HTTPClient: &http.Client{Transport: rt},
+		BasicAuth: func(context.Context) (string, string, error) {
+			return "", "", errors.New("vault failed btc-secret-pass https://btcuser:btc-secret-pass@example")
+		},
+	})
+	require.NoError(t, err)
+	badSnap, err := badAd.Inspect(context.Background(), impactproof.InspectRequest{
+		EngagementID: "eng-1", Chain: impactproof.ChainBitcoin, Network: impactproof.NetworkLabLocal,
+		Address: fx.address, MaxCalls: 20, Deadline: time.Now().Add(time.Minute),
+	})
+	require.Error(t, err)
+	require.Equal(t, impactproof.WalletSnapshot{}, badSnap)
+	require.Contains(t, err.Error(), "basic auth unavailable")
+	require.NotContains(t, err.Error(), "btc-secret-pass")
+	require.NotContains(t, err.Error(), "btcuser")
+	state.mu.Lock()
+	require.Empty(t, state.observedAuths)
+	state.mu.Unlock()
 }
 
 func TestBitcoinScientificNotationAmountsAndFee(t *testing.T) {

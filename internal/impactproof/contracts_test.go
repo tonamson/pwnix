@@ -97,16 +97,17 @@ func TestInspectionContractsValidation(t *testing.T) {
 	require.Error(t, req.Validate())
 
 	snap := impactproof.WalletSnapshot{
-		Chain:             impactproof.ChainEVM,
-		Network:           impactproof.NetworkLabLocal,
-		Address:           "0x0000000000000000000000000000000000000aAa",
-		NativeAtomic:      "1000000000000000000",
-		Tokens:            []impactproof.TokenBalance{token},
-		Skipped:           []impactproof.CapabilitySkip{{Capability: "evm_token", Reason: "skipped:unsupported_token_standard"}},
-		BlockHeight:       "100",
-		CapturedAt:        now,
-		RawResponseSHA256: testSHA("a"),
-		RPCRef:            "rpc-ref-1",
+		Chain:                   impactproof.ChainEVM,
+		Network:                 impactproof.NetworkLabLocal,
+		Address:                 "0x0000000000000000000000000000000000000aAa",
+		NativeAtomic:            "1000000000000000000",
+		Tokens:                  []impactproof.TokenBalance{token},
+		Skipped:                 []impactproof.CapabilitySkip{{Capability: "evm_token", Reason: "skipped:unsupported_token_standard"}},
+		BlockHeight:             "100",
+		CapturedAt:              now,
+		RawResponseSHA256:       testSHA("a"),
+		RPCRef:                  "rpc-ref-1",
+		RentExemptReserveAtomic: "2039280",
 	}
 	require.NoError(t, snap.Validate())
 	snap.RawResponseSHA256 = "sha256:bad"
@@ -130,6 +131,12 @@ func TestInspectionContractsValidation(t *testing.T) {
 	snap.FeeRateSatPerVB = "-1"
 	require.Error(t, snap.Validate())
 	snap.FeeRateSatPerVB = "1.5"
+	require.NoError(t, snap.Validate())
+	snap.RentExemptReserveAtomic = "-1"
+	require.Error(t, snap.Validate())
+	snap.RentExemptReserveAtomic = "not-atomic"
+	require.Error(t, snap.Validate())
+	snap.RentExemptReserveAtomic = "2039280"
 	require.NoError(t, snap.Validate())
 
 	cap := impactproof.Capability{Name: "rpc", Status: "available"}

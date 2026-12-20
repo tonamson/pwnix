@@ -236,18 +236,22 @@ func (s CapabilitySkip) Validate() error {
 // non-secret endpoint reference, never a raw endpoint URL. RawResponseSHA256 is
 // "sha256:" plus the hex digest of the canonical aggregated RPC responses.
 // FeeRateSatPerVB is an optional Bitcoin fee estimate in sat/vB.
+// RentExemptReserveAtomic is an optional Solana token-account rent-exempt
+// reserve minimum in lamports (from getMinimumBalanceForRentExemption(165));
+// sweep planning must preserve it when closing/creating token accounts.
 type WalletSnapshot struct {
-	Chain             Chain            `json:"chain"`
-	Network           Network          `json:"network"`
-	Address           string           `json:"address"`
-	NativeAtomic      string           `json:"native_atomic"`
-	Tokens            []TokenBalance   `json:"tokens"`
-	Skipped           []CapabilitySkip `json:"skipped,omitempty"`
-	BlockHeight       string           `json:"block_height"`
-	CapturedAt        time.Time        `json:"captured_at"`
-	RawResponseSHA256 string           `json:"raw_response_sha256"`
-	RPCRef            string           `json:"rpc_ref,omitempty"`
-	FeeRateSatPerVB   string           `json:"fee_rate_sat_per_vb,omitempty"`
+	Chain                   Chain            `json:"chain"`
+	Network                 Network          `json:"network"`
+	Address                 string           `json:"address"`
+	NativeAtomic            string           `json:"native_atomic"`
+	Tokens                  []TokenBalance   `json:"tokens"`
+	Skipped                 []CapabilitySkip `json:"skipped,omitempty"`
+	BlockHeight             string           `json:"block_height"`
+	CapturedAt              time.Time        `json:"captured_at"`
+	RawResponseSHA256       string           `json:"raw_response_sha256"`
+	RPCRef                  string           `json:"rpc_ref,omitempty"`
+	FeeRateSatPerVB         string           `json:"fee_rate_sat_per_vb,omitempty"`
+	RentExemptReserveAtomic string           `json:"rent_exempt_reserve_atomic,omitempty"`
 }
 
 func (s WalletSnapshot) Validate() error {
@@ -290,6 +294,9 @@ func (s WalletSnapshot) Validate() error {
 	}
 	if s.FeeRateSatPerVB != "" && !feeRateRegexp.MatchString(s.FeeRateSatPerVB) {
 		return fmt.Errorf("impactproof: snapshot fee_rate_sat_per_vb must be a non-negative decimal string")
+	}
+	if err := validateAtomic("snapshot rent_exempt_reserve_atomic", s.RentExemptReserveAtomic, false); err != nil {
+		return err
 	}
 	return nil
 }

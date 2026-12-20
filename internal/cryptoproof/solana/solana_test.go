@@ -26,17 +26,20 @@ const (
 )
 
 type fakeSolanaState struct {
-	mu             sync.Mutex
-	genesis        string
-	slot           uint64
-	sol            uint64
-	splAccounts    []map[string]any
-	token2022Accts []map[string]any
-	mintDecimals   map[string]int
-	tokenQueryErr  string
-	failMethod     string
-	calls          map[string]int
-	methodOrder    []string
+	mu                 sync.Mutex
+	genesis            string
+	slot               uint64
+	sol                uint64
+	splAccounts        []map[string]any
+	token2022Accts     []map[string]any
+	mintFilterAccounts map[string][]map[string]any
+	mintDecimals       map[string]int
+	rentExempt         uint64
+	rentError          bool
+	tokenQueryErr      string
+	failMethod         string
+	calls              map[string]int
+	methodOrder        []string
 }
 
 func splAccount(pubkey, mint, owner, amount string, decimals int, state string, program string) map[string]any {
@@ -74,6 +77,9 @@ func newFakeSolana(t *testing.T, state *fakeSolanaState) (*httptest.Server, *fak
 	if state.calls == nil {
 		state.calls = map[string]int{}
 	}
+	if state.rentExempt == 0 {
+		state.rentExempt = 2039280
+	}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			JSONRPC string            `json:"jsonrpc"`
@@ -109,6 +115,12 @@ func newFakeSolana(t *testing.T, state *fakeSolanaState) (*httptest.Server, *fak
 				"context": map[string]any{"slot": state.slot},
 				"value":   state.sol,
 			})
+		case "getMinimumBalanceForRentExemption":
+			if state.rentError {
+				writeError(-32601, "method not found")
+				return
+			}
+			writeResult(state.rentExempt)
 		case "getAccountInfo":
 			mint := ""
 			if len(req.Params) > 0 {
@@ -140,11 +152,21 @@ func newFakeSolana(t *testing.T, state *fakeSolanaState) (*httptest.Server, *fak
 				return
 			}
 			programID := ""
+			mintFilter := ""
 			if len(req.Params) >= 2 {
 				var filter map[string]any
 				if err := json.Unmarshal(req.Params[1], &filter); err == nil {
 					programID, _ = filter["programId"].(string)
+					mintFilter, _ = filter["mint"].(string)
 				}
+			}
+			if mintFilter != "" {
+				accounts := state.mintFilterAccounts[mintFilter]
+				if accounts == nil {
+					accounts = []map[string]any{}
+				}
+				writeResult(map[string]any{"context": map[string]any{"slot": state.slot}, "value": accounts})
+				return
 			}
 			switch programID {
 			case splTokenProgram:
@@ -207,6 +229,7 @@ func TestSolanaInspectSPLAndToken2022Skip(t *testing.T) {
 	require.Equal(t, impactproof.NetworkLabLocal, snap.Network)
 	require.Equal(t, address, snap.Address)
 	require.Equal(t, "2000000000", snap.NativeAtomic)
+	require.Equal(t, "2039280", snap.RentExemptReserveAtomic)
 	require.Equal(t, "4242", snap.BlockHeight)
 	require.Equal(t, now, snap.CapturedAt)
 	require.Regexp(t, `^sha256:[0-9a-f]{64}$`, snap.RawResponseSHA256)
@@ -336,6 +359,76 @@ func TestSolanaAddressValidation(t *testing.T) {
 	require.Error(t, err)
 }
 
+func TestSolanaAllowlistUnionAndRentExemptReserve(t *testing.T) {
+	address, _, _, _, _ := solanaKeyFixture(t, 21)
+	allowHeld, _, _, _, _ := solanaKeyFixture(t, 22)
+	allowZero, _, _, _, _ := solanaKeyFixture(t, 23)
+	state := &fakeSolanaState{
+		genesis: "test-genesis", slot: 50, sol: 1_000_000,
+		splAccounts: []map[string]any{
+			splAccount("DiscAcct1111111111111111111111111111111111", "MintDisc", address, "100", 6, "initialized", splTokenProgram),
+			splAccount("ExtraAcct111111111111111111111111111111111", "MintExtra", address, "77", 6, "initialized", splTokenProgram),
+			splAccount("FrozenAcct1111111111111111111111111111111111", "FrozenMint", address, "9", 6, "frozen", splTokenProgram),
+		},
+		mintFilterAccounts: map[string][]map[string]any{
+			allowHeld: {splAccount("AllowHeldAcct111111111111111111111111111", allowHeld, address, "44", 8, "initialized", splTokenProgram)},
+		},
+		mintDecimals: map[string]int{allowZero: 9},
+	}
+	srv, state := newFakeSolana(t, state)
+	defer srv.Close()
+	ad, err := solana.New(solana.Config{RPC: srv.URL, ExpectedGenesis: "test-genesis"})
+	require.NoError(t, err)
+	req := impactproof.InspectRequest{
+		EngagementID: "eng-1", Chain: impactproof.ChainSolana, Network: impactproof.NetworkLabLocal,
+		Address:        address,
+		TokenAllowlist: []string{"MintDisc", allowHeld, allowZero, "not-a-valid-mint"},
+		MaxCalls:       30, Deadline: time.Now().Add(time.Minute),
+	}
+	snap, err := ad.Inspect(context.Background(), req)
+	require.NoError(t, err)
+	require.NoError(t, snap.Validate())
+	type tokInfo struct {
+		balance  string
+		decimals int
+	}
+	got := map[string]tokInfo{}
+	for _, tok := range snap.Tokens {
+		got[tok.AssetID] = tokInfo{balance: tok.BalanceAtomic, decimals: tok.Decimals}
+	}
+	require.Equal(t, map[string]tokInfo{
+		"MintDisc":  {balance: "100", decimals: 6},
+		"MintExtra": {balance: "77", decimals: 6},
+		allowHeld:   {balance: "44", decimals: 8},
+		allowZero:   {balance: "0", decimals: 9},
+	}, got, "discovered accounts plus allowlist mints form a union")
+	require.Equal(t, "2039280", snap.RentExemptReserveAtomic)
+	require.Equal(t, 1, state.calls["getMinimumBalanceForRentExemption"])
+	require.Equal(t, 1, state.calls["getAccountInfo"])
+	require.GreaterOrEqual(t, state.calls["getTokenAccountsByOwner"], 4)
+	reasons := map[string]string{}
+	for _, skip := range snap.Skipped {
+		reasons[skip.Capability] = skip.Reason
+	}
+	require.Equal(t, "skipped:token_account_frozen", reasons["solana_token_account"])
+	require.Equal(t, "skipped:invalid_token_address", reasons["solana_token_allowlist"])
+
+	// Rent-exemption query failure yields an honest capability skip and empty
+	// reserve rather than failing the whole balance snapshot.
+	state.rentError = true
+	snap2, err := ad.Inspect(context.Background(), req)
+	require.NoError(t, err)
+	require.NoError(t, snap2.Validate())
+	require.Empty(t, snap2.RentExemptReserveAtomic)
+	foundRentSkip := false
+	for _, skip := range snap2.Skipped {
+		if skip.Capability == "solana_rent_exempt" && skip.Reason == "capability_unavailable:rent_exempt_query_failed" {
+			foundRentSkip = true
+		}
+	}
+	require.True(t, foundRentSkip)
+}
+
 func TestSolanaGatesIncompleteFrozenAndCapabilities(t *testing.T) {
 	capsAd, err := solana.New(solana.Config{RPC: "http://127.0.0.1:8899", ExpectedGenesis: "test-genesis"})
 	require.NoError(t, err)
@@ -394,7 +487,8 @@ func TestSolanaGatesIncompleteFrozenAndCapabilities(t *testing.T) {
 	require.Error(t, err)
 	require.Equal(t, callsBefore, state.calls["getGenesisHash"])
 
-	// Frozen accounts and allowlist filtering are honest skips.
+	// Frozen accounts are honest skips; the allowlist never filters out
+	// discovered SPL accounts (spec §8.5 union semantics).
 	state2 := &fakeSolanaState{
 		genesis: "test-genesis", slot: 1, sol: 7,
 		splAccounts: []map[string]any{
@@ -412,10 +506,15 @@ func TestSolanaGatesIncompleteFrozenAndCapabilities(t *testing.T) {
 		Address: address, TokenAllowlist: []string{"MintKeep"}, MaxCalls: 20, Deadline: time.Now().Add(time.Minute),
 	})
 	require.NoError(t, err)
-	require.Len(t, snap.Tokens, 1)
-	require.Equal(t, "MintKeep", snap.Tokens[0].AssetID)
+	require.NoError(t, snap.Validate())
+	balances := map[string]string{}
+	for _, tok := range snap.Tokens {
+		balances[tok.AssetID] = tok.BalanceAtomic
+	}
+	require.Equal(t, map[string]string{"MintKeep": "20", "MintDrop": "30"}, balances, "discovered non-allowlisted token must be retained")
 	require.NotEmpty(t, snap.Skipped)
 	require.Equal(t, "skipped:token_account_frozen", snap.Skipped[0].Reason)
+	require.Equal(t, "2039280", snap.RentExemptReserveAtomic)
 
 	// Partial RPC failure returns inspection_incomplete with no snapshot.
 	state2.failMethod = "getBalance"

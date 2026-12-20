@@ -146,13 +146,19 @@ func EngagementIDFromContext(ctx context.Context) string {
 	return id
 }
 
+// BasicAuthFunc resolves HTTP Basic credentials at request time. Credentials
+// are attached only via the Authorization header and never placed in URLs,
+// endpoint refs, snapshots, logs or error messages.
+type BasicAuthFunc func(ctx context.Context) (username, password string, err error)
+
 // Factory creates JSON-RPC clients only from resolved endpoints and injected
 // HTTP clients/transports. It never uses package-level HTTP helpers or default
-// client shortcuts.
+// client shortcuts. BasicAuth is optional and used for bitcoind RPC auth.
 type Factory struct {
 	Endpoints  EndpointProvider
 	HTTPClient *http.Client
 	Now        func() time.Time
+	BasicAuth  BasicAuthFunc
 }
 
 type rpcTransportError struct {
@@ -195,9 +201,10 @@ func (f *Factory) Client(ctx context.Context, chain impactproof.Chain, network i
 		return nil, fmt.Errorf("%w: endpoint %s: %v", ErrRPCNotConfigured, ref, err)
 	}
 	return &httpJSONRPC{
-		url:    endpoint.URL,
-		ref:    ref,
-		client: f.httpClient(),
+		url:       endpoint.URL,
+		ref:       ref,
+		client:    f.httpClient(),
+		basicAuth: f.BasicAuth,
 	}, nil
 }
 
@@ -303,11 +310,12 @@ func (f *Factory) httpClient() *http.Client {
 }
 
 type httpJSONRPC struct {
-	url    string
-	ref    string
-	client *http.Client
-	nextID atomic.Int64
-	closed atomic.Bool
+	url       string
+	ref       string
+	client    *http.Client
+	basicAuth BasicAuthFunc
+	nextID    atomic.Int64
+	closed    atomic.Bool
 }
 
 func (c *httpJSONRPC) EndpointRef() string {
@@ -369,6 +377,18 @@ func (c *httpJSONRPC) Call(ctx context.Context, method string, params any, out a
 	if err != nil {
 		return fmt.Errorf("cryptoproof: encode rpc %s request for %s", method, c.ref)
 	}
+	var authUser, authPass string
+	if c.basicAuth != nil {
+		user, pass, authErr := c.basicAuth(ctx)
+		if authErr != nil {
+			if errors.Is(authErr, context.DeadlineExceeded) || errors.Is(authErr, context.Canceled) {
+				return authErr
+			}
+			// Never include provider error text: it may contain credentials.
+			return fmt.Errorf("cryptoproof: rpc %s basic auth unavailable for %s", method, c.ref)
+		}
+		authUser, authPass = user, pass
+	}
 	attempts := 1
 	if isIdempotentReadMethod(method) {
 		attempts += maxRPCReadRetries
@@ -387,7 +407,7 @@ func (c *httpJSONRPC) Call(ctx context.Context, method string, params any, out a
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		raw, status, doErr := c.doOnce(ctx, method, payload)
+		raw, status, doErr := c.doOnce(ctx, method, payload, authUser, authPass)
 		if doErr != nil {
 			if errors.Is(doErr, context.DeadlineExceeded) || errors.Is(doErr, context.Canceled) {
 				return doErr
@@ -429,7 +449,7 @@ func (c *httpJSONRPC) Call(ctx context.Context, method string, params any, out a
 	return fmt.Errorf("cryptoproof: rpc %s failed for %s", method, c.ref)
 }
 
-func (c *httpJSONRPC) doOnce(ctx context.Context, method string, payload []byte) ([]byte, int, error) {
+func (c *httpJSONRPC) doOnce(ctx context.Context, method string, payload []byte, authUser, authPass string) ([]byte, int, error) {
 	callCtx := ctx
 	cancel := func() {}
 	if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) > DefaultRPCCallTimeout {
@@ -442,6 +462,9 @@ func (c *httpJSONRPC) doOnce(ctx context.Context, method string, payload []byte)
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
+	if authUser != "" || authPass != "" {
+		req.SetBasicAuth(authUser, authPass)
+	}
 	resp, err := c.client.Do(req)
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) {

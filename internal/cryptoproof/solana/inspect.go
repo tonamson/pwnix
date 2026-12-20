@@ -28,6 +28,10 @@ const (
 	reasonFrozen        = "skipped:token_account_frozen"
 	reasonUninitialized = "skipped:token_account_uninitialized"
 	reasonAccountState  = "skipped:token_account_state_unsupported"
+
+	reasonInvalidTokenAddress = "skipped:invalid_token_address"
+	reasonMintNotFound        = "skipped:mint_not_found"
+	reasonRentUnavailable     = "capability_unavailable:rent_exempt_query_failed"
 )
 
 type skipCollector struct {
@@ -127,9 +131,11 @@ type parsedAccountData struct {
 }
 
 // Inspect performs a bounded read-only Solana inspection. It verifies the
-// configured genesis hash before reading balances, queries SPL Token accounts,
-// records Token-2022/frozen accounts as honest skips and returns
-// impactproof.ErrInspectionIncomplete on partial RPC failures.
+// configured genesis hash before reading balances, queries all SPL Token
+// accounts union configured allowlist mints, records Token-2022/frozen
+// accounts as honest skips, records the token-account rent-exempt reserve from
+// getMinimumBalanceForRentExemption(165) (capability skip/empty on failure),
+// and returns impactproof.ErrInspectionIncomplete on partial RPC failures.
 func (a *Adapter) Inspect(ctx context.Context, req impactproof.InspectRequest) (impactproof.WalletSnapshot, error) {
 	var zero impactproof.WalletSnapshot
 	if a == nil {
@@ -185,16 +191,21 @@ func (a *Adapter) Inspect(ctx context.Context, req impactproof.InspectRequest) (
 		return zero, incompleteErr(err)
 	}
 
-	allowlist := map[string]bool{}
-	for _, mint := range req.TokenAllowlist {
-		if trimmed := strings.TrimSpace(mint); trimmed != "" {
-			allowlist[trimmed] = true
+	allowSeen := map[string]bool{}
+	allowMints := make([]string, 0, len(req.TokenAllowlist)+len(a.cfg.TokenAllowlist))
+	addAllow := func(raw string) {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" || allowSeen[trimmed] {
+			return
 		}
+		allowSeen[trimmed] = true
+		allowMints = append(allowMints, trimmed)
+	}
+	for _, mint := range req.TokenAllowlist {
+		addAllow(mint)
 	}
 	for _, mint := range a.cfg.TokenAllowlist {
-		if trimmed := strings.TrimSpace(mint); trimmed != "" {
-			allowlist[trimmed] = true
-		}
+		addAllow(mint)
 	}
 
 	var splResult tokenAccountsResult
@@ -207,8 +218,11 @@ func (a *Adapter) Inspect(ctx context.Context, req impactproof.InspectRequest) (
 	}
 
 	skips := &skipCollector{}
-	tokens, err := a.processSPLAccounts(inspectCtx, budget, splResult.Value, allowlist, skips)
-	if err != nil {
+	set := newTokenSet()
+	// Spec §8.5: token candidates are EVERY SPL account returned by
+	// getTokenAccountsByOwner, unioned with the operator allowlist. Never
+	// filter discovered accounts by the allowlist.
+	if err := a.processSPLAccounts(inspectCtx, budget, splResult.Value, skips, set); err != nil {
 		return zero, err
 	}
 
@@ -224,17 +238,35 @@ func (a *Adapter) Inspect(ctx context.Context, req impactproof.InspectRequest) (
 		skips.add("solana_token2022", reasonToken2022)
 	}
 
+	if err := a.inspectAllowlistMints(inspectCtx, budget, req.Address, allowMints, skips, set); err != nil {
+		return zero, err
+	}
+
+	rentExemptReserve := ""
+	var rentExempt flexUint64
+	if err := budget.Call(inspectCtx, "getMinimumBalanceForRentExemption", []any{165}, &rentExempt); err != nil {
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, cryptoproof.ErrMaxCallsExceeded) {
+			return zero, incompleteErr(err)
+		}
+		// Rent reserve is auxiliary to balance discovery: record an honest
+		// capability skip/empty value on failure rather than fabricating it.
+		skips.add("solana_rent_exempt", reasonRentUnavailable)
+	} else {
+		rentExemptReserve = strconv.FormatUint(uint64(rentExempt), 10)
+	}
+
 	snap := impactproof.WalletSnapshot{
-		Chain:             impactproof.ChainSolana,
-		Network:           req.Network,
-		Address:           req.Address,
-		NativeAtomic:      strconv.FormatUint(uint64(balanceResult.Value), 10),
-		Tokens:            tokens,
-		Skipped:           skips.list(),
-		BlockHeight:       strconv.FormatUint(uint64(slot), 10),
-		CapturedAt:        a.nowUTC(),
-		RawResponseSHA256: budget.Digest(),
-		RPCRef:            a.endpointRef(rpc),
+		Chain:                   impactproof.ChainSolana,
+		Network:                 req.Network,
+		Address:                 req.Address,
+		NativeAtomic:            strconv.FormatUint(uint64(balanceResult.Value), 10),
+		Tokens:                  set.tokens(),
+		Skipped:                 skips.list(),
+		BlockHeight:             strconv.FormatUint(uint64(slot), 10),
+		CapturedAt:              a.nowUTC(),
+		RawResponseSHA256:       budget.Digest(),
+		RPCRef:                  a.endpointRef(rpc),
+		RentExemptReserveAtomic: rentExemptReserve,
 	}
 	if err := snap.Validate(); err != nil {
 		return zero, err
@@ -247,15 +279,99 @@ type tokenAccum struct {
 	balance *big.Int
 }
 
-func (a *Adapter) processSPLAccounts(ctx context.Context, budget *cryptoproof.CallBudget, entries []tokenAccountEntry, allowlist map[string]bool, skips *skipCollector) ([]impactproof.TokenBalance, error) {
-	accums := make([]tokenAccum, 0, len(entries))
-	index := map[string]int{}
-	decimalsCache := map[string]int{}
+type tokenSet struct {
+	accums    []tokenAccum
+	index     map[string]int
+	seenMints map[string]bool
+	decimals  map[string]int
+}
 
+func newTokenSet() *tokenSet {
+	return &tokenSet{
+		index:     map[string]int{},
+		seenMints: map[string]bool{},
+		decimals:  map[string]int{},
+	}
+}
+
+func (s *tokenSet) add(mint string, decimals int, amount *big.Int) {
+	if idx, exists := s.index[mint]; exists {
+		s.accums[idx].balance.Add(s.accums[idx].balance, amount)
+		return
+	}
+	s.index[mint] = len(s.accums)
+	s.accums = append(s.accums, tokenAccum{
+		token: impactproof.TokenBalance{
+			AssetKind: impactproof.AssetSPL,
+			AssetID:   mint,
+			Decimals:  decimals,
+		},
+		balance: new(big.Int).Set(amount),
+	})
+}
+
+func (s *tokenSet) tokens() []impactproof.TokenBalance {
+	tokens := make([]impactproof.TokenBalance, 0, len(s.accums))
+	for _, acc := range s.accums {
+		acc.token.BalanceAtomic = acc.balance.String()
+		tokens = append(tokens, acc.token)
+	}
+	return tokens
+}
+
+func (a *Adapter) inspectAllowlistMints(ctx context.Context, budget *cryptoproof.CallBudget, owner string, mints []string, skips *skipCollector, set *tokenSet) error {
+	for _, mint := range mints {
+		if set.seenMints[mint] {
+			continue
+		}
+		if err := validateSolanaAddress(mint); err != nil {
+			skips.add("solana_token_allowlist", reasonInvalidTokenAddress)
+			set.seenMints[mint] = true
+			continue
+		}
+		var result tokenAccountsResult
+		if err := budget.Call(ctx, "getTokenAccountsByOwner", []any{
+			owner,
+			map[string]any{"mint": mint},
+			map[string]any{"encoding": "jsonParsed"},
+		}, &result); err != nil {
+			return incompleteErr(err)
+		}
+		if len(result.Value) > 0 {
+			if err := a.processSPLAccounts(ctx, budget, result.Value, skips, set); err != nil {
+				return err
+			}
+			if !set.seenMints[mint] {
+				skips.add("solana_token_allowlist", reasonMintNotFound)
+				set.seenMints[mint] = true
+			}
+			continue
+		}
+		// Allowlist mint with no token account for the owner: include the
+		// zero-balance candidate when the mint exists, else record a skip.
+		set.seenMints[mint] = true
+		decimals, found, err := a.fetchMintDecimals(ctx, budget, mint)
+		if err != nil {
+			return err
+		}
+		if !found {
+			skips.add("solana_token_allowlist", reasonMintNotFound)
+			continue
+		}
+		if decimals < 0 || decimals > 36 {
+			return incompleteErr(fmt.Errorf("solana: mint decimals out of range"))
+		}
+		set.decimals[mint] = decimals
+		set.add(mint, decimals, big.NewInt(0))
+	}
+	return nil
+}
+
+func (a *Adapter) processSPLAccounts(ctx context.Context, budget *cryptoproof.CallBudget, entries []tokenAccountEntry, skips *skipCollector, set *tokenSet) error {
 	for _, entry := range entries {
 		data := bytes.TrimSpace(entry.Account.Data)
 		if len(data) == 0 {
-			return nil, incompleteErr(fmt.Errorf("solana: token account is missing data"))
+			return incompleteErr(fmt.Errorf("solana: token account is missing data"))
 		}
 		var mint, amount, state string
 		decimals := 0
@@ -263,65 +379,70 @@ func (a *Adapter) processSPLAccounts(ctx context.Context, budget *cryptoproof.Ca
 		case '{':
 			var parsed parsedAccountData
 			if err := json.Unmarshal(data, &parsed); err != nil {
-				return nil, incompleteErr(fmt.Errorf("solana: token account jsonParsed data is malformed"))
+				return incompleteErr(fmt.Errorf("solana: token account jsonParsed data is malformed"))
 			}
 			if parsed.Parsed.Type != "" && parsed.Parsed.Type != "account" {
-				return nil, incompleteErr(fmt.Errorf("solana: unexpected parsed token account type"))
+				return incompleteErr(fmt.Errorf("solana: unexpected parsed token account type"))
 			}
 			info := parsed.Parsed.Info
 			if strings.TrimSpace(info.Mint) == "" {
-				return nil, incompleteErr(fmt.Errorf("solana: token account is missing mint"))
+				return incompleteErr(fmt.Errorf("solana: token account is missing mint"))
 			}
 			if strings.TrimSpace(info.TokenAmount.Amount) == "" {
-				return nil, incompleteErr(fmt.Errorf("solana: token account is missing amount"))
+				return incompleteErr(fmt.Errorf("solana: token account is missing amount"))
 			}
 			mint = info.Mint
 			amount = info.TokenAmount.Amount
 			decimals = info.TokenAmount.Decimals
 			state = info.State
 			if decimals < 0 || decimals > 36 {
-				return nil, incompleteErr(fmt.Errorf("solana: token account decimals out of range"))
+				return incompleteErr(fmt.Errorf("solana: token account decimals out of range"))
 			}
 		case '[':
 			var arr []string
 			if err := json.Unmarshal(data, &arr); err != nil || len(arr) < 1 {
-				return nil, incompleteErr(fmt.Errorf("solana: base64 token account data is malformed"))
+				return incompleteErr(fmt.Errorf("solana: base64 token account data is malformed"))
 			}
 			raw, err := base64.StdEncoding.DecodeString(arr[0])
 			if err != nil || len(raw) != 165 {
-				return nil, incompleteErr(fmt.Errorf("solana: base64 token account data has invalid length"))
+				return incompleteErr(fmt.Errorf("solana: base64 token account data has invalid length"))
 			}
 			mint = base58.Encode(raw[0:32])
 			amount = strconv.FormatUint(binary.LittleEndian.Uint64(raw[64:72]), 10)
 			switch raw[108] {
 			case 0:
-				skips.add("solana_token_account", reasonUninitialized)
-				continue
+				state = "uninitialized"
 			case 1:
 				state = "initialized"
-			case 2:
-				skips.add("solana_token_account", reasonFrozen)
-				continue
-			default:
-				skips.add("solana_token_account", reasonAccountState)
-				continue
-			}
-			dec, ok := decimalsCache[mint]
-			if !ok {
-				dec, err = a.fetchMintDecimals(ctx, budget, mint)
-				if err != nil {
-					return nil, err
+				dec, ok := set.decimals[mint]
+				if !ok {
+					var found bool
+					dec, found, err = a.fetchMintDecimals(ctx, budget, mint)
+					if err != nil {
+						return err
+					}
+					if !found {
+						return incompleteErr(fmt.Errorf("solana: mint account %s not found", mint))
+					}
+					set.decimals[mint] = dec
 				}
-				decimalsCache[mint] = dec
-			}
-			decimals = dec
-			if decimals < 0 || decimals > 36 {
-				return nil, incompleteErr(fmt.Errorf("solana: mint decimals out of range"))
+				decimals = dec
+				if decimals < 0 || decimals > 36 {
+					return incompleteErr(fmt.Errorf("solana: mint decimals out of range"))
+				}
+			case 2:
+				state = "frozen"
+			default:
+				state = "unsupported"
 			}
 		default:
-			return nil, incompleteErr(fmt.Errorf("solana: unrecognized token account data encoding"))
+			return incompleteErr(fmt.Errorf("solana: unrecognized token account data encoding"))
 		}
 
+		if mint == "" {
+			return incompleteErr(fmt.Errorf("solana: token account is missing mint"))
+		}
+		set.seenMints[mint] = true
 		if state == "frozen" {
 			skips.add("solana_token_account", reasonFrozen)
 			continue
@@ -334,38 +455,17 @@ func (a *Adapter) processSPLAccounts(ctx context.Context, budget *cryptoproof.Ca
 			skips.add("solana_token_account", reasonAccountState)
 			continue
 		}
-		if len(allowlist) > 0 && !allowlist[mint] {
-			continue
-		}
 		normalized, err := normalizeAtomic(amount)
 		if err != nil {
-			return nil, incompleteErr(fmt.Errorf("solana: token account amount is invalid"))
+			return incompleteErr(fmt.Errorf("solana: token account amount is invalid"))
 		}
 		n, ok := new(big.Int).SetString(normalized, 10)
 		if !ok {
-			return nil, incompleteErr(fmt.Errorf("solana: token account amount is invalid"))
+			return incompleteErr(fmt.Errorf("solana: token account amount is invalid"))
 		}
-		if idx, exists := index[mint]; exists {
-			accums[idx].balance.Add(accums[idx].balance, n)
-			continue
-		}
-		index[mint] = len(accums)
-		accums = append(accums, tokenAccum{
-			token: impactproof.TokenBalance{
-				AssetKind: impactproof.AssetSPL,
-				AssetID:   mint,
-				Decimals:  decimals,
-			},
-			balance: n,
-		})
+		set.add(mint, decimals, n)
 	}
-
-	tokens := make([]impactproof.TokenBalance, 0, len(accums))
-	for _, acc := range accums {
-		acc.token.BalanceAtomic = acc.balance.String()
-		tokens = append(tokens, acc.token)
-	}
-	return tokens, nil
+	return nil
 }
 
 func normalizeAtomic(s string) (string, error) {
@@ -384,7 +484,7 @@ func normalizeAtomic(s string) (string, error) {
 	return n.String(), nil
 }
 
-func (a *Adapter) fetchMintDecimals(ctx context.Context, budget *cryptoproof.CallBudget, mint string) (int, error) {
+func (a *Adapter) fetchMintDecimals(ctx context.Context, budget *cryptoproof.CallBudget, mint string) (int, bool, error) {
 	var result struct {
 		Value *struct {
 			Data json.RawMessage `json:"data"`
@@ -394,14 +494,14 @@ func (a *Adapter) fetchMintDecimals(ctx context.Context, budget *cryptoproof.Cal
 		mint,
 		map[string]any{"encoding": "jsonParsed"},
 	}, &result); err != nil {
-		return 0, incompleteErr(err)
+		return 0, false, incompleteErr(err)
 	}
 	if result.Value == nil {
-		return 0, incompleteErr(fmt.Errorf("solana: mint account %s not found", mint))
+		return 0, false, nil
 	}
 	data := bytes.TrimSpace(result.Value.Data)
 	if len(data) == 0 {
-		return 0, incompleteErr(fmt.Errorf("solana: mint account data is empty"))
+		return 0, false, incompleteErr(fmt.Errorf("solana: mint account data is empty"))
 	}
 	switch data[0] {
 	case '{':
@@ -413,20 +513,20 @@ func (a *Adapter) fetchMintDecimals(ctx context.Context, budget *cryptoproof.Cal
 			} `json:"parsed"`
 		}
 		if err := json.Unmarshal(data, &parsed); err != nil {
-			return 0, incompleteErr(fmt.Errorf("solana: mint account data is malformed"))
+			return 0, false, incompleteErr(fmt.Errorf("solana: mint account data is malformed"))
 		}
-		return parsed.Parsed.Info.Decimals, nil
+		return parsed.Parsed.Info.Decimals, true, nil
 	case '[':
 		var arr []string
 		if err := json.Unmarshal(data, &arr); err != nil || len(arr) < 1 {
-			return 0, incompleteErr(fmt.Errorf("solana: mint base64 data is malformed"))
+			return 0, false, incompleteErr(fmt.Errorf("solana: mint base64 data is malformed"))
 		}
 		raw, err := base64.StdEncoding.DecodeString(arr[0])
 		if err != nil || len(raw) < 82 {
-			return 0, incompleteErr(fmt.Errorf("solana: mint base64 data has invalid length"))
+			return 0, false, incompleteErr(fmt.Errorf("solana: mint base64 data has invalid length"))
 		}
-		return int(raw[44]), nil
+		return int(raw[44]), true, nil
 	default:
-		return 0, incompleteErr(fmt.Errorf("solana: unrecognized mint account data encoding"))
+		return 0, false, incompleteErr(fmt.Errorf("solana: unrecognized mint account data encoding"))
 	}
 }

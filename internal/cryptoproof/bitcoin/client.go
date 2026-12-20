@@ -23,11 +23,15 @@ const (
 // regtest, test/testnet3/testnet4 or main. Network is optional and, when set,
 // selects the effective network used by ValidateAddress/DeriveAddress;
 // otherwise it is derived from ExpectedChain (default lab_local/regtest).
+// BasicAuth injects HTTP Basic credentials for bitcoind RPC; credentials are
+// sent only in the Authorization header (use HTTPS for non-lab networks) and
+// never in URLs, snapshots or errors.
 type Config struct {
 	RPC              string
 	ExpectedChain    string
 	Network          impactproof.Network
 	MainnetEnabled   bool
+	BasicAuth        cryptoproof.BasicAuthFunc
 	HTTPClient       *http.Client
 	EndpointProvider cryptoproof.EndpointProvider
 	RPCClient        cryptoproof.JSONRPC
@@ -147,7 +151,7 @@ func (a *Adapter) openRPC(ctx context.Context, req impactproof.InspectRequest) (
 	if a.cfg.RPCClient != nil {
 		return a.cfg.RPCClient, func() {}, nil
 	}
-	factory := &cryptoproof.Factory{Endpoints: a.endpoints, HTTPClient: a.cfg.HTTPClient, Now: a.cfg.Now}
+	factory := &cryptoproof.Factory{Endpoints: a.endpoints, HTTPClient: a.cfg.HTTPClient, Now: a.cfg.Now, BasicAuth: a.cfg.BasicAuth}
 	rpc, err := factory.Client(cryptoproof.WithEngagementID(ctx, req.EngagementID), impactproof.ChainBitcoin, req.Network, cryptoproof.EndpointExecution)
 	if err != nil {
 		return nil, nil, err
