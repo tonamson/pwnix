@@ -406,6 +406,54 @@ services:
       retries: 10
       start_period: 5s
 
+  # Optional V4 owner-built XenForo-style web fixture (spec sections 6.4/8.3).
+  # LAB ONLY, deliberately vulnerable; never a third-party target. Opt-in
+  # profile only, isolated internal network, loopback-only published port
+  # 127.0.0.1:18091 -> 8080, non-root/read-only runtime, tmpfs for the SQLite
+  # lab database, no host mounts, no privileged mode and no third-party egress.
+  lab-xenforo:
+    image: pwnix-lab-xenforo:local
+    build:
+      context: .
+      dockerfile: docker/lab-xenforo/Dockerfile
+    profiles: ["lab-v4-xenforo"]
+    ports:
+      - "127.0.0.1:18091:8080"
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=64m
+    security_opt:
+      - "no-new-privileges:true"
+    cap_drop:
+      - ALL
+    networks: [lab-v4-xenforo]
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/healthz"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 5s
+
+  # Optional V4 Android WebView client fixture (static-only lane by default).
+  # Build-only profile: no host ports, no networks, no host mounts and no
+  # privileged mode. PWNIX_ANDROID_LIVE defaults to 0 (SDK build skipped);
+  # opt in with PWNIX_V4_ANDROID_LIVE=1.
+  lab-xenforo-apk:
+    image: pwnix-lab-xenforo-apk:local
+    build:
+      context: .
+      dockerfile: docker/lab-xenforo-apk/Dockerfile
+      args:
+        PWNIX_ANDROID_LIVE: "${PWNIX_V4_ANDROID_LIVE:-0}"
+    profiles: ["lab-v4-xenforo-apk"]
+    network_mode: none
+    command: ["/bin/true"]
+    read_only: true
+    security_opt:
+      - "no-new-privileges:true"
+    cap_drop:
+      - ALL
+
 networks:
   control: {}
   dind-net: {}
@@ -427,6 +475,8 @@ networks:
     driver: bridge
     driver_opts:
       com.docker.network.bridge.enable_ip_masquerade: "false"
+  lab-v4-xenforo:
+    internal: true
 
 volumes:
   go-mod:
