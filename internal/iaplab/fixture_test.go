@@ -174,6 +174,28 @@ func TestIAPNoRealProvider(t *testing.T) {
 	}
 }
 
+func TestIAPFixtureBaseURLValidation(t *testing.T) {
+	for _, raw := range []string{
+		"http://127.0.0.1:18090",
+		"http://localhost:18090/",
+		"http://lab-iap:8080",
+		"http://172.18.0.5:8080",
+		"http://10.20.30.40:18090",
+		"http://192.168.50.6:18090",
+	} {
+		_, err := validateFixtureBaseURL(raw)
+		require.NoError(t, err, raw)
+	}
+	for _, raw := range []string{
+		"", "http://lab-iap", "http://lab-iap:8080/path",
+		"http://lab-iap:8080?x=1", "http://user:pass@lab-iap:8080", "http://8.8.8.8:8080",
+		"http://203.0.113.9:8080",
+	} {
+		_, err := validateFixtureBaseURL(raw)
+		require.Error(t, err, raw)
+	}
+}
+
 func TestIAPHTTPEndpoints(t *testing.T) {
 	ctx := context.Background()
 	f := newFixture(t, PaymentModeVulnerable)
@@ -468,14 +490,23 @@ func TestIAPManifestSchemaLazyChecksum(t *testing.T) {
 	require.NotContains(t, gotoolNets, "dind-net")
 	dindRaw, ok := services["dind"].(map[string]any)
 	require.True(t, ok)
-	require.Contains(t, yamlStringList(dindRaw["networks"]), "lab-v4-iap",
-		"dind must share the isolated lab-v4-iap network with lab-iap")
+	require.NotContains(t, yamlStringList(dindRaw["networks"]), "lab-v4-iap",
+		"inner dind tool containers must not rely on unreachable lab-v4-iap routing")
 	require.NotContains(t, yamlStringList(dindRaw["networks"]), "lab-v4-iap-loopback")
+	// Host-side replay runs in the trusted rtw worker, which shares the
+	// internal lab-v4-iap network with lab-iap; rtw must remain unprivileged
+	// and never join the loopback publish network.
 	rtwRaw, ok := services["rtw"].(map[string]any)
 	require.True(t, ok)
-	require.Contains(t, yamlStringList(rtwRaw["networks"]), "lab-v4-iap")
+	require.NotEqual(t, true, rtwRaw["privileged"], "rtw must not be privileged")
+	require.NotEqual(t, "host", rtwRaw["network_mode"])
+	rtwNets := yamlStringList(rtwRaw["networks"])
+	require.Contains(t, rtwNets, "control")
+	require.Contains(t, rtwNets, "dind-net")
+	require.Contains(t, rtwNets, "lab-v4-iap")
+	require.NotContains(t, rtwNets, "lab-v4-iap-loopback")
 	rtwEnv, _ := rtwRaw["environment"].(map[string]any)
-	require.Contains(t, rtwEnv["PWNIX_IAP_ENDPOINT"], "lab-iap:8080")
+	require.Equal(t, "${PWNIX_IAP_ENDPOINT:-http://lab-iap:8080}", rtwEnv["PWNIX_IAP_ENDPOINT"])
 	networks, ok := doc["networks"].(map[string]any)
 	require.True(t, ok)
 	rawNet, ok := networks["lab-v4-iap"].(map[string]any)

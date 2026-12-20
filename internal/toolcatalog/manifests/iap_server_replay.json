@@ -1,6 +1,6 @@
 {
   "name": "iap_server_replay",
-  "description": "Replay one game/IAP server action (purchase or receipt_verify) against the lab-only pwnix-lab-iap fixture, proving server-side ledger and entitlement state changes. Fixture only; no real payment provider, no external network and no real charges. Truthful limitation: promo codes and refunds are not modeled by this fixture.",
+  "description": "Replay one game/IAP server action (purchase or receipt_verify) against the lab-only pwnix-lab-iap fixture, proving server-side ledger and entitlement state changes. Executed host-side by the worker executor against the configured isolated lab-iap endpoint (PWNIX_IAP_ENDPOINT or Executor.IAPEndpoint), with policy/approval/scope binding and encrypted Task 5 proof evidence capture. Fixture only; no real payment provider, no external network and no real charges. Truthful limitation: promo codes and refunds are not modeled by this fixture.",
   "pack": "game_iap",
   "class": "active",
   "image": "pwnix-lab-iap:local",

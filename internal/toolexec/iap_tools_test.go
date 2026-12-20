@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"encoding/json"
 	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -13,7 +15,6 @@ import (
 	"pwnix/internal/evidence"
 	"pwnix/internal/iaplab"
 	"pwnix/internal/platform"
-	"pwnix/internal/sandbox"
 	"pwnix/internal/secrets"
 	"pwnix/internal/toolcatalog"
 )
@@ -227,58 +228,35 @@ func TestIAPManifestPreflightAndExecution(t *testing.T) {
 		require.Contains(t, approval.ProposedActionJSON, `"scope_ref":"`+scopeID+`"`)
 		h.approve(are.ApprovalID)
 
-		// Simulate the sandboxed proof-only replay CLI against the real local
-		// HTTP fixture (no local ephemeral evidence store/approval auto-provision).
-		proof, err := iaplab.ExecuteHTTPReplay(h.ctx, fixture.URL(), iaplab.Replay{
-			FixtureID: fixture.ID, AccountID: "acct-1", SKU: "coins-100",
-			Receipt: "rcpt-1", Action: iaplab.ReplayActionReceiptVerify,
-		})
-		require.NoError(t, err)
-		simulatedCLI, err := json.Marshal(map[string]any{
-			"fixture_id": fixture.ID, "account_id": "acct-1", "sku": "coins-100",
-			"action": "receipt_verify", "before": proof.Before, "after": proof.After,
-			"sha256": proof.SHA256, "evidence_ids": []string{},
-			"order_id": proof.OrderID, "receipt_id": proof.ReceiptID,
-			"summary": proof.Summary, "query": proof.Query,
-			"approval_id": are.ApprovalID, "scope_ref": scopeID, "artifact_id": appID,
-		})
-		require.NoError(t, err)
-		h.sb.setRunResult(sandbox.ToolRunResult{ContainerID: "cid-iap", ExitCode: 0, Stdout: simulatedCLI})
 		req.ApprovalID = are.ApprovalID
 		res, err := h.ex.Execute(h.ctx, req)
 		require.NoError(t, err)
 		require.Equal(t, domain.InvocationDone, res.Invocation.Status)
 		require.Contains(t, res.Output, `"parser":"iap-replay-json"`)
 		require.Contains(t, res.Output, `"sha256":"sha256:`)
-
-		specs := h.sb.getRunSpecs()
-		require.Len(t, specs, 1)
-		spec := specs[0]
-		require.Equal(t, "pwnix-lab-iap:local", spec.Image)
-		require.True(t, spec.Offline, "IAP lab tool must run on an isolated offline lab network")
-		require.Equal(t, "rt-offline-"+testEngagementID, spec.NetworkName)
-		require.Contains(t, h.sb.offlineNetworkCalls, testEngagementID)
-		manifest, ok := toolcatalog.Get("iap_server_replay")
-		require.True(t, ok)
-		wantArgv, err := manifest.BuildArgs(req.Args)
-		require.NoError(t, err)
-		require.Equal(t, append(append([]string{}, wantArgv...), "--endpoint", fixture.URL()), spec.Cmd)
-		require.Equal(t, fixture.URL(), spec.Env["PWNIX_IAP_ENDPOINT"])
-		require.Equal(t, fixture.URL(), spec.Env["PWNIX_V4_IAP_URL"])
-		require.Equal(t, are.ApprovalID, spec.Env["PWNIX_IAP_APPROVAL_ID"])
-		require.Equal(t, appID, spec.Env["PWNIX_IAP_ARTIFACT_ID"])
-		require.Equal(t, scopeID, spec.Env["PWNIX_IAP_SCOPE_REF"])
-		require.Equal(t, "1", spec.Env["PWNIX_IAP_PROOF_ONLY"])
-		require.NotContains(t, spec.Env, "PWNIX_IAP_PROVISION_LAB_DEFAULTS")
-		require.NotContains(t, spec.Env, "PWNIX_IAP_DATA_DIR")
+		require.NotContains(t, res.Output, "balance_after")
+		require.NotContains(t, res.Output, "rcpt-1")
+		require.Empty(t, h.sb.getRunSpecs(), "host-side replay must not launch an unreachable sandbox container")
 		require.Empty(t, skipEvents(t, h))
+
+		entries, err := fixture.Ledger(h.ctx, "acct-1")
+		require.NoError(t, err)
+		require.Len(t, entries, 1, "host-side replay must reach the configured fixture endpoint")
 
 		var normalized struct {
 			EvidenceIDs []string `json:"evidence_ids"`
 		}
 		require.NoError(t, json.Unmarshal([]byte(res.Output), &normalized))
 		require.NotEmpty(t, normalized.EvidenceIDs)
-		// Close the fixture and simulate sandbox removal; evidence remains
+		// The stdout artifact is the sanitized proof shape (no raw ledger
+		// state, receipt token or internal SQL query).
+		stdoutRaw, _, err := h.art.Read(h.ctx, res.Invocation.StdoutArtifactID, 1<<20)
+		require.NoError(t, err)
+		require.NotContains(t, string(stdoutRaw), "balance_after")
+		require.NotContains(t, string(stdoutRaw), "iap_ledger_entries")
+		require.NotContains(t, string(stdoutRaw), `"query"`)
+		require.NotContains(t, string(stdoutRaw), "rcpt-1")
+		// Close the fixture (simulating target cleanup); evidence remains
 		// retrievable from the host Task 5 encrypted evidence store.
 		require.NoError(t, fixture.Close())
 		rawTypes := map[domain.EvidenceKind]bool{}
@@ -295,10 +273,187 @@ func TestIAPManifestPreflightAndExecution(t *testing.T) {
 			require.Equal(t, domain.SecretClassTargetEvidence, ev.SecretClass)
 			require.Equal(t, appID, ev.ArtifactID)
 			rawTypes[ev.Kind] = true
+			if ev.Kind == domain.EvidenceKindReceipt {
+				require.Equal(t, "rcpt-1", string(raw))
+			}
 		}
 		require.True(t, rawTypes[domain.EvidenceKindReceipt])
 		require.True(t, rawTypes[domain.EvidenceKindLedgerState])
-		// Tool output/stdout artifact is the sanitized proof, not raw ledger proof.
-		require.NotContains(t, res.Output, "balance_after")
 	})
+}
+
+func TestIAPEvidenceCaptureRejectsForgedSHAAndRollsBackMidFailure(t *testing.T) {
+	setup := func(t *testing.T, maxCampaignBytes int64) (*harness, *iaplab.Fixture, map[string]any, domain.ToolInvocation, string) {
+		t.Helper()
+		h := newHarness(t)
+		seedIAPCapability(t, h, domain.CapabilityAvailable, "")
+		appID, scopeID := seedIAPArtifactAndScope(t, h)
+		evStore := newIAPEvidenceStore(t, h)
+		if maxCampaignBytes > 0 {
+			evStore.MaxCampaignBytes = maxCampaignBytes
+		}
+		h.ex.EvidenceStore = evStore
+		now := h.clock.Now().UTC()
+		require.NoError(t, h.records.CreateRun(h.ctx, domain.Run{
+			ID: testRunID, EngagementID: testEngagementID, Goal: "iap replay",
+			Origin: domain.OriginAPI, Status: domain.RunRunning,
+			ModelRoutingJSON: "{}", CreatedAt: now, StartedAt: now,
+		}))
+		fixture, err := iaplab.NewFixture(h.ctx, iaplab.Config{PaymentMode: iaplab.PaymentModeVulnerable})
+		require.NoError(t, err)
+		h.ex.IAPEndpoint = fixture.URL()
+		args := map[string]any{
+			"fixture_id": fixture.ID, "account_id": "acct-1", "sku": "coins-100",
+			"action": "receipt_verify", "receipt": "rcpt-1",
+			"artifact_id": appID, "scope_ref": scopeID,
+		}
+		req := h.iapRequest(args)
+		are := h.requireApproval(req)
+		h.approve(are.ApprovalID)
+		inv := domain.ToolInvocation{
+			ID: "inv-iap-capture", RunID: testRunID, NodeID: testNodeID,
+			ToolName: "iap_server_replay", ApprovalID: are.ApprovalID,
+			Status: domain.InvocationRunning,
+		}
+		return h, fixture, args, inv, are.ApprovalID
+	}
+	buildProof := func(t *testing.T, h *harness, fixture *iaplab.Fixture, args map[string]any, approvalID string) iapProofOutput {
+		t.Helper()
+		proof, err := iaplab.ExecuteHTTPReplay(h.ctx, fixture.URL(), iaplab.Replay{
+			FixtureID: fixture.ID, AccountID: "acct-1", SKU: "coins-100",
+			Receipt: "rcpt-1", Action: iaplab.ReplayActionReceiptVerify,
+		})
+		require.NoError(t, err)
+		return iapProofOutput{
+			FixtureID: fixture.ID, AccountID: "acct-1", SKU: "coins-100",
+			Action: "receipt_verify", Before: proof.Before, After: proof.After,
+			SHA256: proof.SHA256, EvidenceIDs: []string{}, OrderID: proof.OrderID,
+			ReceiptID: proof.ReceiptID, Summary: proof.Summary, Query: proof.Query,
+			ApprovalID: approvalID, ScopeRef: args["scope_ref"].(string), ArtifactID: args["artifact_id"].(string),
+		}
+	}
+
+	t.Run("forged or mismatched sha256 rejected without evidence or artifacts", func(t *testing.T) {
+		for _, mutate := range []struct {
+			name string
+			edit func(*iapProofOutput)
+		}{
+			{name: "all-zero digest", edit: func(p *iapProofOutput) { p.SHA256 = "sha256:" + strings.Repeat("0", 64) }},
+			{name: "tampered before/after state", edit: func(p *iapProofOutput) {
+				p.After = json.RawMessage(`{"tampered":true}`)
+			}},
+		} {
+			t.Run(mutate.name, func(t *testing.T) {
+				h, fixture, args, inv, approvalID := setup(t, 0)
+				defer func() { require.NoError(t, fixture.Close()) }()
+				proof := buildProof(t, h, fixture, args, approvalID)
+				mutate.edit(&proof)
+				raw, err := json.Marshal(proof)
+				require.NoError(t, err)
+				req := h.iapRequest(args)
+				_, err = h.ex.captureIAPProofEvidence(h.ctx, req, args, inv, raw)
+				require.Error(t, err)
+				require.Equal(t, platform.CodeEvidenceProofRequired, platform.Code(err), err)
+				require.Contains(t, err.Error(), "sha256")
+				evs, err := h.records.ListTargetEvidence(h.ctx, testEngagementID)
+				require.NoError(t, err)
+				require.Empty(t, evs)
+				arts, err := h.records.ListArtifactsByRun(h.ctx, testRunID)
+				require.NoError(t, err)
+				require.Empty(t, arts)
+			})
+		}
+	})
+
+	t.Run("binding mismatch rejected without evidence or artifacts", func(t *testing.T) {
+		h, fixture, args, inv, approvalID := setup(t, 0)
+		defer func() { require.NoError(t, fixture.Close()) }()
+		proof := buildProof(t, h, fixture, args, approvalID)
+		proof.ScopeRef = "scope-other"
+		raw, err := json.Marshal(proof)
+		require.NoError(t, err)
+		req := h.iapRequest(args)
+		_, err = h.ex.captureIAPProofEvidence(h.ctx, req, args, inv, raw)
+		require.Error(t, err)
+		require.Equal(t, platform.CodeEvidenceProofRequired, platform.Code(err), err)
+		require.Contains(t, err.Error(), "scope_ref")
+		evs, err := h.records.ListTargetEvidence(h.ctx, testEngagementID)
+		require.NoError(t, err)
+		require.Empty(t, evs)
+	})
+
+	t.Run("mid-capture failure rolls back prior evidence and leaves no raw artifact", func(t *testing.T) {
+		// Receipt capture (6 bytes) succeeds; ledger before state exceeds the
+		// 32-byte campaign cap and fails, triggering rollback of the receipt.
+		h, fixture, args, _, _ := setup(t, 32)
+		defer func() { require.NoError(t, fixture.Close()) }()
+		req := h.iapRequest(args)
+		are := h.requireApproval(req)
+		h.approve(are.ApprovalID)
+		req.ApprovalID = are.ApprovalID
+		res, err := h.ex.Execute(h.ctx, req)
+		require.Error(t, err)
+		require.Equal(t, platform.CodeTargetEvidenceTooLarge, platform.Code(err), err)
+		require.Contains(t, err.Error(), "exceeds limit")
+		require.Equal(t, domain.InvocationFailed, res.Invocation.Status)
+		require.Empty(t, res.Artifacts)
+		require.Empty(t, res.Invocation.StdoutArtifactID)
+		require.NotContains(t, res.Output, "balance_after")
+		require.NotContains(t, res.Output, "ledger")
+		require.NotContains(t, res.Output, `"before"`)
+		evs, err := h.records.ListTargetEvidence(h.ctx, testEngagementID)
+		require.NoError(t, err)
+		require.Empty(t, evs, "partial evidence captures must be rolled back")
+		arts, err := h.records.ListArtifactsByRun(h.ctx, testRunID)
+		require.NoError(t, err)
+		require.Empty(t, arts, "failed capture must not persist a raw stdout artifact")
+		stored, err := h.records.GetToolInvocation(h.ctx, res.Invocation.ID)
+		require.NoError(t, err)
+		require.Equal(t, domain.InvocationFailed, stored.Status)
+		require.Empty(t, stored.StdoutArtifactID)
+		blobDir := filepath.Join(h.ex.EvidenceStore.Dir, "blobs")
+		entries, err := os.ReadDir(blobDir)
+		if err == nil {
+			require.Empty(t, entries, "rollback must remove encrypted blobs")
+		}
+	})
+}
+
+func TestIAPEndpointValidationAndHealthProbe(t *testing.T) {
+	valid := map[string]string{
+		"http://127.0.0.1:18090":    "http://127.0.0.1:18090",
+		"http://lab-iap:8080/":      "http://lab-iap:8080",
+		"http://172.18.0.5:8080":    "http://172.18.0.5:8080",
+		"http://10.20.30.40:18090":  "http://10.20.30.40:18090",
+		"http://192.168.50.6:18090": "http://192.168.50.6:18090",
+	}
+	for raw, want := range valid {
+		got, err := validateIAPEndpointURL(raw)
+		require.NoError(t, err, raw)
+		require.Equal(t, want, got)
+	}
+	for _, raw := range []string{
+		"", "https://lab-iap:8080", "http://lab-iap", "http://lab-iap:8080/path",
+		"http://lab-iap:8080?x=1", "http://user:pass@lab-iap:8080", "http://8.8.8.8:8080",
+		"http://203.0.113.9:8080",
+	} {
+		_, err := validateIAPEndpointURL(raw)
+		require.Error(t, err, raw)
+	}
+
+	h := newHarness(t)
+	fixture, err := iaplab.NewFixture(h.ctx, iaplab.Config{PaymentMode: iaplab.PaymentModeVulnerable})
+	require.NoError(t, err)
+	defer func() { require.NoError(t, fixture.Close()) }()
+	require.NoError(t, probeIAPEndpoint(h.ctx, fixture.URL(), fixture.ID))
+	require.Error(t, probeIAPEndpoint(h.ctx, fixture.URL(), "iap-other"))
+
+	t.Setenv(iapEndpointEnv, fixture.URL())
+	endpoint, err := h.ex.resolveIAPEndpoint()
+	require.NoError(t, err)
+	require.Equal(t, fixture.URL(), endpoint)
+	h.ex.IAPEndpoint = "http://lab-iap:8080"
+	endpoint, err = h.ex.resolveIAPEndpoint()
+	require.NoError(t, err)
+	require.Equal(t, "http://lab-iap:8080", endpoint)
 }

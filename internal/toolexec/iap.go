@@ -2,6 +2,8 @@ package toolexec
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,10 +16,13 @@ import (
 	"strings"
 	"time"
 
+	"pwnix/internal/artifacts"
 	"pwnix/internal/domain"
 	"pwnix/internal/evidence"
+	"pwnix/internal/iaplab"
 	"pwnix/internal/platform"
 	"pwnix/internal/policy"
+	"pwnix/internal/sandbox"
 	"pwnix/internal/store"
 	"pwnix/internal/toolcatalog"
 )
@@ -105,41 +110,6 @@ func validateIAPEndpointURL(raw string) (string, error) {
 		}
 	}
 	return "", fmt.Errorf("iap endpoint host %q is not loopback, lab-iap or RFC1918 lab-private", host)
-}
-
-func (e *Executor) iapEndpointExtraHosts(ctx context.Context, endpoint string) ([]string, error) {
-	parsed, err := url.Parse(endpoint)
-	if err != nil {
-		return nil, err
-	}
-	host := strings.ToLower(parsed.Hostname())
-	if host == "" || host == "localhost" || net.ParseIP(host) != nil {
-		return nil, nil
-	}
-	var addrs []net.IP
-	if e.Resolver != nil {
-		resolved, err := e.Resolver.LookupIPAddr(ctx, host)
-		if err != nil {
-			return nil, err
-		}
-		for _, addr := range resolved {
-			addrs = append(addrs, addr.IP)
-		}
-	} else {
-		addrs, err = net.LookupIP(host)
-		if err != nil {
-			return nil, err
-		}
-	}
-	for _, ip := range addrs {
-		v4 := ip.To4()
-		if v4 != nil && (v4[0] == 10 ||
-			(v4[0] == 172 && v4[1] >= 16 && v4[1] <= 31) ||
-			(v4[0] == 192 && v4[1] == 168) || v4[0] == 127) {
-			return []string{host + ":" + v4.String()}, nil
-		}
-	}
-	return nil, fmt.Errorf("iap endpoint host %q did not resolve to a lab-private IPv4 address", host)
 }
 
 func (e *Executor) resolveIAPEndpoint() (string, error) {
@@ -361,6 +331,35 @@ func (e *Executor) preflightIAPManifest(ctx context.Context, req ExecuteRequest,
 	return env, nil
 }
 
+type iapProofHashInput struct {
+	FixtureID string          `json:"fixture_id"`
+	AccountID string          `json:"account_id"`
+	SKU       string          `json:"sku"`
+	Action    string          `json:"action"`
+	Before    json.RawMessage `json:"before"`
+	After     json.RawMessage `json:"after"`
+	OrderID   string          `json:"order_id"`
+	ReceiptID string          `json:"receipt_id"`
+	Query     string          `json:"query"`
+}
+
+func verifyIAPProofSHA256(proof iapProofOutput) error {
+	raw, err := json.Marshal(iapProofHashInput{
+		FixtureID: proof.FixtureID, AccountID: proof.AccountID, SKU: proof.SKU, Action: proof.Action,
+		Before: proof.Before, After: proof.After, OrderID: proof.OrderID,
+		ReceiptID: proof.ReceiptID, Query: proof.Query,
+	})
+	if err != nil {
+		return err
+	}
+	sum := sha256.Sum256(raw)
+	expected := "sha256:" + hex.EncodeToString(sum[:])
+	if expected != proof.SHA256 {
+		return errors.New("iap proof sha256 does not match canonical before/after/order/receipt/query state")
+	}
+	return nil
+}
+
 type iapProofOutput struct {
 	FixtureID   string          `json:"fixture_id"`
 	AccountID   string          `json:"account_id"`
@@ -373,7 +372,7 @@ type iapProofOutput struct {
 	OrderID     string          `json:"order_id"`
 	ReceiptID   string          `json:"receipt_id"`
 	Summary     string          `json:"summary"`
-	Query       string          `json:"query"`
+	Query       string          `json:"query,omitempty"`
 	ApprovalID  string          `json:"approval_id"`
 	ScopeRef    string          `json:"scope_ref"`
 	ArtifactID  string          `json:"artifact_id"`
@@ -448,6 +447,9 @@ func (e *Executor) captureIAPProofEvidence(
 	if !validJSONObject(proof.Before) || !validJSONObject(proof.After) {
 		return nil, platform.Wrap(platform.CodeEvidenceProofRequired, ErrDenied, "iap proof before/after ledger state is missing")
 	}
+	if err := verifyIAPProofSHA256(proof); err != nil {
+		return nil, platform.Wrap(platform.CodeEvidenceProofRequired, ErrDenied, err.Error())
+	}
 
 	binder := evidence.NewScopeCaptureBinder(e.Store)
 	binder.Now = e.now
@@ -490,6 +492,20 @@ func (e *Executor) captureIAPProofEvidence(
 	}{domain.EvidenceKindLedgerState, "iap_fixture:proof_record", proofRecord})
 
 	evidenceIDs := make([]string, 0, len(captureList))
+	rollback := func(cause error) ([]byte, error) {
+		cleanupCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		var rollbackErr error
+		for i := len(evidenceIDs) - 1; i >= 0; i-- {
+			if derr := e.EvidenceStore.DeleteCapture(cleanupCtx, evidenceIDs[i]); derr != nil {
+				rollbackErr = errors.Join(rollbackErr, derr)
+			}
+		}
+		if rollbackErr != nil {
+			cause = errors.Join(cause, fmt.Errorf("rollback iap evidence captures: %w", rollbackErr))
+		}
+		return nil, cause
+	}
 	for _, item := range captureList {
 		capture := evidence.Capture{
 			EngagementID: req.Engagement.ID, RunID: req.RunID, NodeID: req.NodeID,
@@ -499,11 +515,11 @@ func (e *Executor) captureIAPProofEvidence(
 			Encoding: "utf-8", Raw: item.raw,
 		}
 		if err := binder.ValidateCaptureBinding(ctx, capture); err != nil {
-			return nil, err
+			return rollback(err)
 		}
 		ev, err := e.EvidenceStore.Capture(ctx, capture)
 		if err != nil {
-			return nil, err
+			return rollback(err)
 		}
 		evidenceIDs = append(evidenceIDs, ev.ID)
 	}
@@ -511,12 +527,165 @@ func (e *Executor) captureIAPProofEvidence(
 		FixtureID: proof.FixtureID, AccountID: proof.AccountID, SKU: proof.SKU, Action: proof.Action,
 		Before: json.RawMessage(`{}`), After: json.RawMessage(`{}`),
 		SHA256: proof.SHA256, EvidenceIDs: evidenceIDs, OrderID: proof.OrderID,
-		ReceiptID: proof.ReceiptID, Summary: proof.Summary, Query: proof.Query,
+		ReceiptID: proof.ReceiptID, Summary: proof.Summary,
 		ApprovalID: proof.ApprovalID, ScopeRef: proof.ScopeRef, ArtifactID: proof.ArtifactID,
+		// Query is retained in the encrypted proof_record evidence, not in the
+		// model-facing sanitized stdout (it names internal ledger columns).
 	}
 	encoded, err := json.Marshal(sanitized)
 	if err != nil {
-		return nil, err
+		return rollback(err)
 	}
 	return encoded, nil
+}
+
+func iapStringArg(argsObj map[string]any, key string) string {
+	value, _ := argsObj[key].(string)
+	return value
+}
+
+// executeIAPHostReplay performs iap_server_replay in the trusted worker host
+// process (rtw shares the isolated lab-v4-iap network) instead of an inner
+// dind container, so the configured fixture endpoint is actually reachable and
+// Task 5 evidence is persisted directly into the platform encrypted store.
+func (e *Executor) executeIAPHostReplay(
+	ctx context.Context,
+	req ExecuteRequest,
+	manifest toolcatalog.Manifest,
+	inv domain.ToolInvocation,
+	argsObj map[string]any,
+	iapEnv map[string]string,
+) (ExecuteResult, error) {
+	endpoint := strings.TrimSpace(iapEnv[iapEndpointEnv])
+	redactor := newRunRedactor()
+	fail := func(err error) (ExecuteResult, error) {
+		failedInv, updErr := e.markFailed(ctx, inv)
+		if updErr != nil {
+			err = errors.Join(err, updErr)
+		}
+		err = redactError(err, redactor)
+		return ExecuteResult{
+			Invocation: failedInv,
+			Output:     artifacts.SanitizeSnippet([]byte(err.Error()), snippetMaxChars),
+			Artifacts:  []domain.Artifact{},
+		}, err
+	}
+	inv.Status = domain.InvocationRunning
+	inv.UpdatedAt = e.now()
+	if err := e.Store.UpdateToolInvocation(ctx, inv); err != nil {
+		return fail(err)
+	}
+	if err := e.incrementCaps(ctx, req, manifest, argsObj, &inv); err != nil {
+		return fail(err)
+	}
+	action := iapStringArg(argsObj, "action")
+	quantity := 0
+	if raw, ok := argsObj["quantity"]; ok {
+		parsed, err := toolcatalog.JSONIntValue(raw)
+		if err != nil {
+			return fail(err)
+		}
+		quantity = parsed
+	}
+	priceCents := int64(0)
+	priceProvided := false
+	if raw, ok := argsObj["price_cents"]; ok {
+		parsed, err := toolcatalog.JSONIntValue(raw)
+		if err != nil {
+			return fail(err)
+		}
+		priceCents = int64(parsed)
+		priceProvided = true
+	}
+	sku := iapStringArg(argsObj, "sku")
+	if action == iaplab.ReplayActionPurchase && !priceProvided {
+		skus, err := iaplab.RemoteCatalog(ctx, endpoint)
+		if err != nil {
+			return fail(err)
+		}
+		found := false
+		for _, catalogSKU := range skus {
+			if catalogSKU.SKU == sku {
+				priceCents = catalogSKU.PriceCents
+				found = true
+				break
+			}
+		}
+		if !found {
+			return fail(fmt.Errorf("sku %q is not in fixture catalog", sku))
+		}
+	}
+	started := e.now()
+	proof, err := iaplab.ExecuteHTTPReplay(ctx, endpoint, iaplab.Replay{
+		FixtureID:  iapStringArg(argsObj, "fixture_id"),
+		AccountID:  iapStringArg(argsObj, "account_id"),
+		SKU:        sku,
+		Quantity:   quantity,
+		PriceCents: priceCents,
+		Receipt:    iapStringArg(argsObj, "receipt"),
+		Action:     action,
+	})
+	if err != nil {
+		return fail(err)
+	}
+	rawProof, err := json.Marshal(iapProofOutput{
+		FixtureID:   iapStringArg(argsObj, "fixture_id"),
+		AccountID:   iapStringArg(argsObj, "account_id"),
+		SKU:         sku,
+		Action:      action,
+		Before:      proof.Before,
+		After:       proof.After,
+		SHA256:      proof.SHA256,
+		EvidenceIDs: []string{},
+		OrderID:     proof.OrderID,
+		ReceiptID:   proof.ReceiptID,
+		Summary:     proof.Summary,
+		Query:       proof.Query,
+		ApprovalID:  iapEnv["PWNIX_IAP_APPROVAL_ID"],
+		ScopeRef:    iapStringArg(argsObj, "scope_ref"),
+		ArtifactID:  iapStringArg(argsObj, "artifact_id"),
+	})
+	if err != nil {
+		return fail(err)
+	}
+	sanitized, err := e.captureIAPProofEvidence(ctx, req, argsObj, inv, rawProof)
+	if err != nil {
+		return fail(err)
+	}
+	duration := e.now().Sub(started)
+	result := sandbox.ToolRunResult{
+		ContainerID: "host-iap-replay",
+		ExitCode:    0,
+		Stdout:      sanitized,
+		Duration:    duration,
+	}
+	inv.ContainerID = result.ContainerID
+	inv.ExitCode = 0
+	inv.DurationMS = int(duration / time.Millisecond)
+	if inv.DurationMS < 0 {
+		inv.DurationMS = 0
+	}
+	inv.Status = domain.InvocationDone
+	redactedResult := redactToolRunResult(result, redactor)
+	created, artErr := e.attachRunArtifacts(ctx, &inv, manifest.Name, redactedResult, redactor)
+	if artErr != nil {
+		return fail(artErr)
+	}
+	output, extra, formatErr := e.formatOutputWithRedactor(ctx, inv.RunID, manifest.Name, argsObj, redactedResult, &inv, redactor)
+	if formatErr != nil {
+		for _, art := range created {
+			_, _ = e.Artifacts.DeleteIfUnreferenced(ctx, art.ID)
+		}
+		inv.StdoutArtifactID = ""
+		inv.StderrArtifactID = ""
+		return fail(formatErr)
+	}
+	created = append(created, extra...)
+	output = redactString(redactor, output)
+	inv.UpdatedAt = e.now()
+	if err := e.Store.UpdateToolInvocation(ctx, inv); err != nil {
+		return ExecuteResult{Invocation: inv, Output: output, Artifacts: nonNilArtifacts(created)},
+			redactError(fmt.Errorf("toolexec: update invocation: %w", err), redactor)
+	}
+	return ExecuteResult{Invocation: inv, Output: output, Artifacts: nonNilArtifacts(created)}, nil
 }

@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -430,7 +431,14 @@ func validateFixtureBaseURL(raw string) (string, error) {
 	switch host {
 	case "127.0.0.1", "localhost", "::1", "lab-iap":
 	default:
-		return "", fmt.Errorf("iap fixture base URL host %q must be loopback or the internal lab-iap service", host)
+		if ip := net.ParseIP(host); ip != nil {
+			if v4 := ip.To4(); v4 != nil && (v4[0] == 10 ||
+				(v4[0] == 172 && v4[1] >= 16 && v4[1] <= 31) ||
+				(v4[0] == 192 && v4[1] == 168)) {
+				break
+			}
+		}
+		return "", fmt.Errorf("iap fixture base URL host %q must be loopback, lab-iap or an RFC1918 lab-private address", host)
 	}
 	if parsed.Port() == "" {
 		return "", errors.New("iap fixture base URL requires an explicit port")

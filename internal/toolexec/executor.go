@@ -274,12 +274,12 @@ type Executor struct {
 	// CapabilitySource resolves persisted V4 capability_registry rows for
 	// desktop manifest preflight (nil falls back to Store).
 	CapabilitySource platform.CapabilitySource
-	// IAPEndpoint optionally configures the operator/lab-profile endpoint for
-	// iap_server_replay; empty reads PWNIX_IAP_ENDPOINT and fails closed when
-	// unset/unreachable (no hardcoded sandbox-unreachable default).
+	// IAPEndpoint optionally configures the isolated lab profile endpoint for
+	// host-side iap_server_replay; empty reads PWNIX_IAP_ENDPOINT and fails
+	// closed when unset/unreachable (no hardcoded container-unreachable default).
 	IAPEndpoint string
-	// EvidenceStore captures authorized target proof for IAP host-side Task 5
-	// evidence persistence after sandbox cleanup.
+	// EvidenceStore captures authorized target proof for host-side IAP replay
+	// directly into the encrypted Task 5 store.
 	EvidenceStore *evidence.Store
 	// DesktopLab verifies a lab-launched Electron/CEF CDP namespace for
 	// electron_cdp_probe (nil fails closed with capability_skip).
@@ -811,6 +811,7 @@ func (e *Executor) Execute(ctx context.Context, req ExecuteRequest) (ExecuteResu
 			iapEnv = map[string]string{}
 		}
 		iapEnv["PWNIX_IAP_APPROVAL_ID"] = approvalIDForIAP
+		return e.executeIAPHostReplay(ctx, req, manifest, inv, argsObj, iapEnv)
 	}
 
 	prep, err := e.prepareRun(ctx, manifest, argsObj, argv, credentialRef, req.Engagement.ID, inv, req.SessionID)
@@ -965,19 +966,6 @@ func (e *Executor) Execute(ctx context.Context, req ExecuteRequest) (ExecuteResu
 		}
 		return ExecuteResult{Invocation: failedInv}, err
 	}
-	var iapExtraHosts []string
-	if isIAPManifest(manifest) {
-		endpoint := strings.TrimSpace(iapEnv[iapEndpointEnv])
-		if endpoint != "" {
-			runtimeArgv = append(runtimeArgv, "--endpoint", endpoint)
-			hosts, hostErr := e.iapEndpointExtraHosts(ctx, endpoint)
-			if hostErr != nil {
-				return failPrepared(platform.Wrap(platform.CodeCapabilitySkip, ErrDenied,
-					"iap endpoint is not resolvable from the isolated sandbox network: "+hostErr.Error()))
-			}
-			iapExtraHosts = hosts
-		}
-	}
 	credentialFiles := cloneByteMap(prep.credentialFiles)
 	if !prep.credentialPrepared {
 		substituted, subErr := substituteCredentialFileData(prep.credentialFiles, prep.credential, network.ProxyURL)
@@ -1010,15 +998,10 @@ func (e *Executor) Execute(ctx context.Context, req ExecuteRequest) (ExecuteResu
 		}
 		return ExecuteResult{Invocation: failedInv}, err
 	}
-	if runtimeEnv == nil && (len(mobileEnv) > 0 || len(iapEnv) > 0) {
-		runtimeEnv = make(map[string]string, len(mobileEnv)+len(iapEnv))
+	if runtimeEnv == nil && len(mobileEnv) > 0 {
+		runtimeEnv = make(map[string]string, len(mobileEnv))
 	}
 	for key, value := range mobileEnv {
-		if _, exists := runtimeEnv[key]; !exists {
-			runtimeEnv[key] = value
-		}
-	}
-	for key, value := range iapEnv {
 		if _, exists := runtimeEnv[key]; !exists {
 			runtimeEnv[key] = value
 		}
@@ -1078,19 +1061,9 @@ func (e *Executor) Execute(ctx context.Context, req ExecuteRequest) (ExecuteResu
 		PidsLimit:       limits.PidsLimit,
 		Offline:         offline,
 		Gateway:         gatewayMode,
-		ExtraHosts:      iapExtraHosts,
 	}
 	started := e.now()
 	result, runErr := e.Sandbox.RunTool(ctx, spec)
-	if isIAPManifest(manifest) && runErr == nil && result.ExitCode == 0 {
-		sanitized, captureErr := e.captureIAPProofEvidence(ctx, req, argsObj, inv, result.Stdout)
-		if captureErr != nil {
-			result.CollectedFiles = nil
-			runErr = captureErr
-		} else {
-			result.Stdout = sanitized
-		}
-	}
 	if manifest.Name == "apk_static" && runErr == nil {
 		if collectErr := validateMobileStaticCollectedFiles(argsObj, result.CollectedFiles); collectErr != nil {
 			result.CollectedFiles = nil

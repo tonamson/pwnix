@@ -7,11 +7,8 @@ import (
 )
 
 const (
-	iapServerReplayTool = "iap_server_replay"
-	iapLabBinary        = "/usr/local/bin/pwnix-lab-iap"
-	// IAPLabEndpoint is the fixed internal lab-iap service endpoint used by the
-	// iap_server_replay tool on the isolated lab network.
-	IAPLabEndpoint        = "http://lab-iap:8080"
+	iapServerReplayTool   = "iap_server_replay"
+	iapLabBinary          = "/usr/local/bin/pwnix-lab-iap"
 	iapReplayActionBuy    = "purchase"
 	iapReplayActionVerify = "receipt_verify"
 	iapMaxQuantityAbs     = 1000

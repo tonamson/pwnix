@@ -485,10 +485,11 @@ func (r *Replay) captureProofEvidence(ctx context.Context, f *Fixture, beforeRaw
 }
 
 // ExecuteHTTPReplay performs the proof-only remote replay transport used by
-// the sandboxed iap_server_replay CLI when Task 5 evidence capture and U1
-// approval/capability/scope validation are performed by the host toolexec
-// executor. It never opens or writes a local evidence store and returns a
-// Proof with empty EvidenceIDs for host-side encrypted evidence capture.
+// the host toolexec executor's trusted host-side iap_server_replay path (and
+// optional standalone proof-only CLI) when Task 5 evidence capture and U1
+// approval/capability/scope validation are performed by the host. It never
+// opens or writes a local evidence store and returns a Proof with empty
+// EvidenceIDs for host-side encrypted evidence capture.
 func ExecuteHTTPReplay(ctx context.Context, endpoint string, r Replay) (Proof, error) {
 	action, quantity, err := validateReplayInput(&r)
 	if err != nil {
