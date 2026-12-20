@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Status: IN PROGRESS — Tasks 1–8 merged & reviewer-APPROVED.** Task 1 baseline/contract gate `1a144d0` (reviewer APPROVED; `internal/v4contract` + baseline report). Task 2 migration `00025_v4_mobile_desktop.sql`, domain/store + `internal/platform` merged `aa3a5c5` + fix `641bf7c` (reviewer APPROVED after fix loop). Task 3 pinned REA adapter/lazy image merged `94b8dcb` + fixes `cbd4366`/`e21f5c6` (reviewer APPROVED after two fix loops: real REA 7.1.0 CLI/MCP/evidence schema, provenance labels, pinned procps). Task 4 app artifacts/targets/lazy profiles merged `8e4b83d` + fix `5e738a5` (reviewer APPROVED after fix loop: atomic ingest, streaming PutReader, detached cleanup, duplicate backing validation). Task 5 encrypted target evidence/scoped exemption merged `088a0bb` + fixes `e0efcaa`/`8a3c620` (reviewer APPROVED after fix loops: exact operator-secret spans, forbidden-first exemptor, symlink-safe blobs, transactional custody/audit/purge). Task 6 REA analyst runtime/engine job merged `a8c2f7d` + fixes `5292e18`/`e9fbed6` (reviewer APPROVED after fix loops: raw-proof side channel, strict ScopeCaptureBinder approval/scope/node/artifact + approved briefs, sensitive-key fail-closed summary, captured ID priority, registered REA tools/deny specs, pwnixw/pwnixd wiring, redactor merge, dedupe-before-cap, partial rollback/idempotency). Task 7 Android dynamic profiles merged `fae0194` + fixes `195ef46`/`b731bbc` (reviewer APPROVED after 3 fix loops: executor mobile preflight/device/package/capability/serial/endpoint binding, raw static staging, embedded golden Frida scripts + test APK, image RequiredLabels, max-bytes/action wrappers, lab-v4-android compose, pinned adb skip + IAP sku). Task 8 desktop tools merged `dd5b267` + fix `834d18f` (reviewer APPROVED: raw_input_path staging end-to-end, desktop parsers, /work/input path validation, CDP pre-resolve loopback, capability/DesktopLab preflight, verified tarball install; additive Task 6/7 conflicts resolved). Tasks 9–16 remaining (Task 9 in flight); host Go/Node gates used truthfully; latest migration `00025_v4_mobile_desktop.sql` → next free `00026`; live dind/Android/desktop/MITM gates truthful skips; `RACE_SKIP` no gotool-race.
+**Status: IN PROGRESS — Tasks 1–12 merged & reviewer-APPROVED.** Tasks 1–8 merged (see commits: Task 1 `1a144d0`; Task 2 `aa3a5c5`+`641bf7c`; Task 3 `94b8dcb`+`cbd4366`/`e21f5c6`; Task 4 `8e4b83d`+`5e738a5`; Task 5 `088a0bb`+`e0efcaa`/`8a3c620`; Task 6 `a8c2f7d`+`5292e18`/`e9fbed6`; Task 7 `fae0194`+`195ef46`/`b731bbc`; Task 8 `dd5b267`+`834d18f`). Task 9 scoped MITM capture merged `e7cb95a` + fixes `9e2afc1`/`e70e077` (reviewer APPROVED after 2 fix loops: addon scope parity, sanitizer/evidence handoff, runtime/readiness/approval binding/network lifecycle, gotool python). Task 10 IAP lab merged `bcf2c46` + fixes `defa9d0`/`bbcfa0e`/`84540e0`/`026acd8` + rebase commits `0f41bdc`/`739f09a` included? (Task 10 commits: `bcf2c46`, `defa9d0`, `bbcfa0e`, `84540e0`, `026acd8`; reviewer APPROVED after 4 fix loops: lab-game-iap policy, real approval/capability/binder gates, self-contained lazy image, host-side rtw replay against internal lab-iap with platform evidence store + canonical proof sha/rollback, clock-safe tests, fixture isolation/reset, compose reachability). Task 11 XenForo fixture merged `99e9cfd` + fixes `430c47f`/`41201e7`/`2c61774` (reviewer APPROVED after 3 fix loops: internal-only network+gotool reachability, per-source binder policy w/ mobile_dynamic+lab-xenforo, WebView network security config + shouldInterceptRequest, race-safe reset, simulation labels/capability skip; live gotool/container egress verified). Task 12 V4 impact goals/proof-gated coverage merged `8855ae4` + fix `7424dee` (reviewer APPROVED: unforgeable covp markers, hardened ImpactProof, non-proof kind/source normalization, verified-custody requirement). Latest migration: `00025_v4_mobile_desktop.sql` (next free `00026`). **Tasks 13–16 remaining.** Roadmap counts **299 total / 119 done (87 + V3 8 + D1b 12 + V4 12) / 180 remaining**; V4 12/16. Host Go/Node gates; RACE_SKIP no gotool-race; live dind/Android/desktop/MITM/XenForo/IAP gates truthful skips or explicit env passes as recorded.
 
 **Goal:** Deliver phase C: pinned REA static analysis with a dedicated `rea_analyst` role, lazy mobile/Android/desktop/MITM/UI tool tiers, a game/IAP lab fixture, server/API-first impact proof, authorized target evidence capture with scoped raw-evidence exemption, and V3 coverage/lab/trigger/Telegram integration.
 
@@ -443,7 +443,7 @@ func SanitizeForReport(c Capture, base *vault.Redactor, exempt evidence.Exemptor
 Errors: `mitm_proxy_unavailable`, `mitm_capture_untrusted`, `scope_denied`, `target_evidence_too_large`.
 
 **Steps:**
-- [ ] 1. Write failing tests: `TestMITMScopeDenied` (out-of-scope host not captured, `scope_denied`); `TestHAROperatorSecretRedacted` (Telegram/bridge sentinel absent); `TestTargetTokenRetainedAsEvidence` (session/auth token raw via evidence store, masked summary); `TestWSFramesBounded`; `TestGRPCMetadataOnly`; `TestMITMCapabilitySkip`.
+- [x] 1. Write failing tests: `TestMITMScopeDenied` (out-of-scope host not captured, `scope_denied`); `TestHAROperatorSecretRedacted` (Telegram/bridge sentinel absent); `TestTargetTokenRetainedAsEvidence` (session/auth token raw via evidence store, masked summary); `TestWSFramesBounded`; `TestGRPCMetadataOnly`; `TestMITMCapabilitySkip`.
 
 ```go
 func TestTargetTokenRetainedAsEvidence(t *testing.T) {
@@ -462,10 +462,10 @@ func TestMITMScopeDenied(t *testing.T) {
     require.Equal(t, "scope_denied", platform.Code(err))
 }
 ```
-- [ ] 2. Run: `docker compose run --rm gotool go test ./internal/mitm -run 'TestMITM|TestHAR|TestWS|TestGRPC' -count=1` — expected FAIL.
-- [ ] 3. Implement mitmproxy addon with per-engagement CA, scope allowlist before capture, bounded HAR/JSONL/WS capture, HTTP/2/gRPC metadata, sanitizer for non-evidence report views, target-proof handoff to Task 5. Proxy runs in lab network; no direct host egress; approval `mitm_capture`.
-- [ ] 4. Verify: `docker compose run --rm gotool go test ./internal/mitm -count=1`; gated `PWNIX_V4_MITM_LIVE=1` against the XenForo fixture; full gates.
-- [ ] 5. Commit: `git add internal/mitm docker/mitm internal/toolcatalog/manifests/mitm_capture.json && git commit -m "feat(v4): add scoped MITM capture and API replay adapter"`
+- [x] 2. Run: `docker compose run --rm gotool go test ./internal/mitm -run 'TestMITM|TestHAR|TestWS|TestGRPC' -count=1` — expected FAIL.
+- [x] 3. Implement mitmproxy addon with per-engagement CA, scope allowlist before capture, bounded HAR/JSONL/WS capture, HTTP/2/gRPC metadata, sanitizer for non-evidence report views, target-proof handoff to Task 5. Proxy runs in lab network; no direct host egress; approval `mitm_capture`.
+- [x] 4. Verify: `docker compose run --rm gotool go test ./internal/mitm -count=1`; gated `PWNIX_V4_MITM_LIVE=1` against the XenForo fixture; full gates.
+- [x] 5. Commit: `git add internal/mitm docker/mitm internal/toolcatalog/manifests/mitm_capture.json && git commit -m "feat(v4): add scoped MITM capture and API replay adapter"`
 
 ---
 
@@ -488,7 +488,7 @@ type Proof struct { Before, After json.RawMessage; SHA256 string; EvidenceIDs []
 HTTP fixture endpoints: `GET /api/catalog`, `POST /api/purchase`, `POST /api/receipt/verify`, `GET /api/entitlements`, `GET /api/ledger`, `POST /api/reset`, `GET /healthz`. No external network.
 
 **Steps:**
-- [ ] 1. Write failing tests: `TestIAPReceiptReplay` (same receipt accepted twice => ledger delta; proof before/after); `TestIAPPriceQuantityTamper` (negative quantity/price 0 => persisted total/ledger mismatch); `TestIAPCurrencySKUSwap`; `TestIAPDoubleSpendRace` (concurrent requests => over-credit, server-side ledger); `TestIAPGrantIDOR` (other account entitlement); `TestIAPResetDeterministic`; `TestIAPNoRealProvider` (fixture env must not contain live provider URL/key).
+- [x] 1. Write failing tests: `TestIAPReceiptReplay` (same receipt accepted twice => ledger delta; proof before/after); `TestIAPPriceQuantityTamper` (negative quantity/price 0 => persisted total/ledger mismatch); `TestIAPCurrencySKUSwap`; `TestIAPDoubleSpendRace` (concurrent requests => over-credit, server-side ledger); `TestIAPGrantIDOR` (other account entitlement); `TestIAPResetDeterministic`; `TestIAPNoRealProvider` (fixture env must not contain live provider URL/key).
 
 ```go
 func TestIAPReceiptReplay(t *testing.T) {
@@ -505,10 +505,10 @@ func TestIAPNoRealProvider(t *testing.T) {
     require.NotContains(t, strings.Join(os.Environ(), " "), "APPLE_SHARED_SECRET")
 }
 ```
-- [ ] 2. Run: `docker compose run --rm gotool go test ./internal/iaplab -count=1` — expected FAIL.
-- [ ] 3. Implement Go fixture server with SQLite ledger, seeded accounts/SKUs, mock receipt signing/verification, vulnerable/secure modes, deterministic reset, bounded rate, no external egress; replay client records before/after, hashes, order/receipt IDs; raw receipt/token/ledger values captured as target evidence. Manifest is lab-only, approval `iap_replay`, required capability `iap_fixture`.
-- [ ] 4. Verify: `docker compose run --rm gotool go test ./internal/iaplab -count=1`; `docker compose --profile lab-v4-iap up -d lab-iap` gated live; `docker compose run --rm --env PWNIX_V4_IAP_LIVE=1 gotool go test ./internal/iaplab -run TestIAPLive -count=1`; full gates.
-- [ ] 5. Commit: `git add internal/iaplab docker/lab-iap internal/toolcatalog/manifests/iap_server_replay.json && git commit -m "feat(v4): add game IAP ledger fixture and replay proofs"`
+- [x] 2. Run: `docker compose run --rm gotool go test ./internal/iaplab -count=1` — expected FAIL.
+- [x] 3. Implement Go fixture server with SQLite ledger, seeded accounts/SKUs, mock receipt signing/verification, vulnerable/secure modes, deterministic reset, bounded rate, no external egress; replay client records before/after, hashes, order/receipt IDs; raw receipt/token/ledger values captured as target evidence. Manifest is lab-only, approval `iap_replay`, required capability `iap_fixture`.
+- [x] 4. Verify: `docker compose run --rm gotool go test ./internal/iaplab -count=1`; `docker compose --profile lab-v4-iap up -d lab-iap` gated live; `docker compose run --rm --env PWNIX_V4_IAP_LIVE=1 gotool go test ./internal/iaplab -run TestIAPLive -count=1`; full gates.
+- [x] 5. Commit: `git add internal/iaplab docker/lab-iap internal/toolcatalog/manifests/iap_server_replay.json && git commit -m "feat(v4): add game IAP ledger fixture and replay proofs"`
 
 ---
 
@@ -528,7 +528,7 @@ func WebViewAPKPath() (string, bool) // built fixture path, false when Android S
 Fixture endpoints: `/login`, `/register`, `/forum/{id}`, `/thread/{id}`, `/post`, `/report`, `/admin`, `/admin/user/{id}`, `/healthz`.
 
 **Steps:**
-- [ ] 1. Write failing tests: `TestXenForoStoredXSS` (post payload executes in owner-controlled admin bot, server persists raw payload); `TestXenForoSessionATO` (predictable/fixated session or token leak -> victim session raw evidence); `TestXenForoAdminTakeover` (admin action persisted); `TestXenForoAPKWebView` (APK asset exists and manifest has WebView/deeplink; static only when SDK lane absent); `TestXenForoNoThirdParty` (no external host).
+- [x] 1. Write failing tests: `TestXenForoStoredXSS` (post payload executes in owner-controlled admin bot, server persists raw payload); `TestXenForoSessionATO` (predictable/fixated session or token leak -> victim session raw evidence); `TestXenForoAdminTakeover` (admin action persisted); `TestXenForoAPKWebView` (APK asset exists and manifest has WebView/deeplink; static only when SDK lane absent); `TestXenForoNoThirdParty` (no external host).
 
 ```go
 func TestXenForoStoredXSS(t *testing.T) {
@@ -542,10 +542,10 @@ func TestXenForoNoThirdParty(t *testing.T) {
     require.False(t, strings.Contains(f.PageSource(), "http://") && !strings.Contains(f.PageSource(), f.BaseURL))
 }
 ```
-- [ ] 2. Run: `docker compose run --rm gotool go test ./internal/labfixtures -run TestXenForo -count=1` — expected FAIL.
-- [ ] 3. Implement owner-built forum web app with seeded users/admin, stored-XSS post/report flow, admin bot, session/token endpoints, deterministic reset; Android WebView client source built from pinned Android SDK in the gated Docker stage. All target raw proof (session token, DB rows, payload) captured via Task 5; no third-party target.
-- [ ] 4. Verify: `docker compose --profile lab-v4-xenforo up -d lab-xenforo && docker compose run --rm --env PWNIX_V4_LIVE=1 gotool go test ./internal/labfixtures -run TestXenForoLive -count=1`; APK gated `PWNIX_V4_ANDROID_LIVE=1`; full gates.
-- [ ] 5. Commit: `git add docker/lab-xenforo docker/lab-xenforo-apk internal/labfixtures compose.yaml && git commit -m "feat(v4): add XenForo web and WebView APK fixture"`
+- [x] 2. Run: `docker compose run --rm gotool go test ./internal/labfixtures -run TestXenForo -count=1` — expected FAIL.
+- [x] 3. Implement owner-built forum web app with seeded users/admin, stored-XSS post/report flow, admin bot, session/token endpoints, deterministic reset; Android WebView client source built from pinned Android SDK in the gated Docker stage. All target raw proof (session token, DB rows, payload) captured via Task 5; no third-party target.
+- [x] 4. Verify: `docker compose --profile lab-v4-xenforo up -d lab-xenforo && docker compose run --rm --env PWNIX_V4_LIVE=1 gotool go test ./internal/labfixtures -run TestXenForoLive -count=1`; APK gated `PWNIX_V4_ANDROID_LIVE=1`; full gates.
+- [x] 5. Commit: `git add docker/lab-xenforo docker/lab-xenforo-apk internal/labfixtures compose.yaml && git commit -m "feat(v4): add XenForo web and WebView APK fixture"`
 
 ---
 
@@ -579,7 +579,7 @@ func (c *CoverageService) RequireProof(ctx context.Context, engagementID, goal s
 Mapping: `player_data_breach`/`source_db_env_exfil` -> `data_exfil_db_source_env`; `admin_backoffice_takeover`/`ato_admin` -> `account_takeover_admin`; `server_rce` -> `rce_code_execution`; `ato_user` -> `account_takeover_user`; `privilege_escalation` -> `privilege_escalation`; business goals -> `business_impact` with anchor.
 
 **Steps:**
-- [ ] 1. Write failing tests: `TestV4ImpactGoalValidation` (nine exact IDs; unknown rejected); `TestV4ImpactGoalMapping` (anchors exact; business dimension); `TestCoverageRequiresTargetEvidence` (screenshot-only => `evidence_proof_required`); `TestConvergenceBlocksUnprovenGoal`; `TestCapabilitySkipCoverage` (`skipped` with reason); `TestAppendixRawTargetProof` (report text contains raw PEM/token; operator sentinel redacted).
+- [x] 1. Write failing tests: `TestV4ImpactGoalValidation` (nine exact IDs; unknown rejected); `TestV4ImpactGoalMapping` (anchors exact; business dimension); `TestCoverageRequiresTargetEvidence` (screenshot-only => `evidence_proof_required`); `TestConvergenceBlocksUnprovenGoal`; `TestCapabilitySkipCoverage` (`skipped` with reason); `TestAppendixRawTargetProof` (report text contains raw PEM/token; operator sentinel redacted).
 
 ```go
 func TestCoverageRequiresTargetEvidence(t *testing.T) {
@@ -592,10 +592,10 @@ func TestV4ImpactGoalMapping(t *testing.T) {
     require.Equal(t, "business_impact", string(domain.GoalCurrencyOrItemMinting.Anchor()))
 }
 ```
-- [ ] 2. Run: `docker compose run --rm gotool go test ./internal/domain ./internal/campaign ./internal/evidence -run 'TestV4Impact|TestCoverage|TestAppendix' -count=1` — expected FAIL.
-- [ ] 3. Implement goal enum/mapping/evidence requirements; add platform goals to V3 coverage items without changing V3 ladder; convergence rules; impact-proof validation (`before/after`, `proof_sha256`, evidence IDs, verifier); report appendix integration through `EvidenceExemptor`; skill doctrine updates.
-- [ ] 4. Verify: `docker compose run --rm gotool go test ./internal/domain ./internal/campaign ./internal/evidence -count=1`; full gates.
-- [ ] 5. Commit: `git add internal/domain/v4_impact.go internal/domain/v4_impact_test.go internal/campaign internal/evidence && git commit -m "feat(v4): add platform impact goals and proof-gated coverage"`
+- [x] 2. Run: `docker compose run --rm gotool go test ./internal/domain ./internal/campaign ./internal/evidence -run 'TestV4Impact|TestCoverage|TestAppendix' -count=1` — expected FAIL.
+- [x] 3. Implement goal enum/mapping/evidence requirements; add platform goals to V3 coverage items without changing V3 ladder; convergence rules; impact-proof validation (`before/after`, `proof_sha256`, evidence IDs, verifier); report appendix integration through `EvidenceExemptor`; skill doctrine updates.
+- [x] 4. Verify: `docker compose run --rm gotool go test ./internal/domain ./internal/campaign ./internal/evidence -count=1`; full gates.
+- [x] 5. Commit: `git add internal/domain/v4_impact.go internal/domain/v4_impact_test.go internal/campaign internal/evidence && git commit -m "feat(v4): add platform impact goals and proof-gated coverage"`
 
 ---
 
