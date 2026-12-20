@@ -215,7 +215,11 @@ func (s *Service) CreateDraft(ctx context.Context, name, notes string) (domain.E
 		CreatedAt: now, UpdatedAt: now,
 	}
 	eng = eng.Normalize()
-	eng.TraceCaptureMode = eng.TraceCaptureMode.Effective()
+	defaultMode, err := st.TraceCaptureModeSetting(ctx, domain.DefaultTraceCaptureModeSetting)
+	if err != nil {
+		return domain.Engagement{}, domain.SupervisorThread{}, err
+	}
+	eng.TraceCaptureMode = defaultMode
 	thread := domain.SupervisorThread{
 		ID: threadID, EngagementID: engID, Title: name,
 		CreatedAt: now, UpdatedAt: now,

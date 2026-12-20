@@ -51,6 +51,42 @@ func (m TraceCaptureMode) Effective() TraceCaptureMode {
 	return m
 }
 
+// Global settings keys (generic settings table) for training capture.
+// DefaultTraceCaptureModeSetting seeds trace_capture_mode on engagements and
+// campaigns created without an explicit mode; AssistantTraceCaptureModeSetting
+// gates capture of the site-wide assistant chat, which has no engagement.
+const (
+	DefaultTraceCaptureModeSetting   = "default_trace_capture_mode"
+	AssistantTraceCaptureModeSetting = "assistant_trace_capture_mode"
+)
+
+// TrajectorySource identifies what produced a trajectory. Chat sources keep
+// exactly one trajectory per (source, thread_id); thread_id is the
+// supervisor_threads.id / assistant_threads.id.
+type TrajectorySource string
+
+const (
+	TrajectorySourceRun        TrajectorySource = "run"
+	TrajectorySourceSupervisor TrajectorySource = "supervisor"
+	TrajectorySourceAssistant  TrajectorySource = "assistant"
+)
+
+func (s TrajectorySource) Valid() bool {
+	switch s {
+	case TrajectorySourceRun, TrajectorySourceSupervisor, TrajectorySourceAssistant:
+		return true
+	}
+	return false
+}
+
+// Effective normalizes the zero value to run (pre-00022 rows).
+func (s TrajectorySource) Effective() TrajectorySource {
+	if s == "" {
+		return TrajectorySourceRun
+	}
+	return s
+}
+
 // LLMCallKind distinguishes trajectory-bearing chat calls from provider
 // format-probe calls, which are excluded from trajectories and datasets.
 type LLMCallKind string
@@ -164,7 +200,10 @@ func (k DatasetKind) Valid() bool {
 // snapshot the engagement at capture time; their zero values normalize to
 // web/production like Engagement.
 type Trajectory struct {
-	ID             string            `json:"id"`
+	ID string `json:"id"`
+	// Source is run|supervisor|assistant; zero normalizes to run.
+	Source TrajectorySource `json:"source"`
+	// EngagementID is empty only for assistant trajectories (stored NULL).
 	EngagementID   string            `json:"engagement_id"`
 	RunID          string            `json:"run_id"`
 	ThreadID       string            `json:"thread_id"`
@@ -184,8 +223,19 @@ func (t Trajectory) Validate() error {
 	if err := validateTrajectoryID("trajectory id", t.ID); err != nil {
 		return err
 	}
-	if err := validateTrajectoryID("trajectory engagement_id", t.EngagementID); err != nil {
+	source := t.Source.Effective()
+	if !source.Valid() {
+		return fmt.Errorf("unknown trajectory source %q", t.Source)
+	}
+	if source == TrajectorySourceAssistant {
+		if t.EngagementID != "" {
+			return fmt.Errorf("assistant trajectory must not have an engagement_id")
+		}
+	} else if err := validateTrajectoryID("trajectory engagement_id", t.EngagementID); err != nil {
 		return err
+	}
+	if source != TrajectorySourceRun && t.ThreadID == "" {
+		return fmt.Errorf("%s trajectory requires thread_id", source)
 	}
 	if t.RunID != "" {
 		if err := validateTrajectoryID("trajectory run_id", t.RunID); err != nil {

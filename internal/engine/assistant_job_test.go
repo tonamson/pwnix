@@ -151,6 +151,9 @@ func TestAssistantTurnJobDispatchPersistsReplyAndSanitizedEvent(t *testing.T) {
 		require.Empty(t, call.RunID)
 		require.Empty(t, call.NodeID)
 		require.Equal(t, 8192, call.Req.MaxTokens)
+		require.Equal(t, domain.TrajectorySourceAssistant, call.ThreadSource)
+		require.Equal(t, "th-turn", call.ThreadID)
+		require.Empty(t, call.EngagementID)
 	}
 	require.Contains(t, callText(calls[0]), "What is the site overview?")
 	outputs := assistantJobToolOutputs(calls[1])

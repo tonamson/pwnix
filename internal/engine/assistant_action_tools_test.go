@@ -688,3 +688,26 @@ func TestAssistantActionProposalPlaybookParamKeysAreNotTrimmed(t *testing.T) {
 	require.True(t, isErr, payload)
 	require.Equal(t, "invalid_argument", payload["error"])
 }
+
+func TestAssistantCreateEngagementProposalUsesDefaultTraceCaptureMode(t *testing.T) {
+	h := newHarness(t)
+	h.seedAll(0)
+	seedAssistantActionThread(t, h)
+	tools := newAssistantTools(t, h)
+	require.NoError(t, h.st.PutSetting(h.ctx, domain.DefaultTraceCaptureModeSetting, "metadata", *h.now))
+
+	for _, tc := range []struct {
+		args map[string]any
+		want domain.TraceCaptureMode
+	}{
+		{map[string]any{"name": "Defaulted"}, domain.TraceCaptureMetadata},
+		{map[string]any{"name": "Explicit", "trace_capture_mode": "full"}, domain.TraceCaptureFull},
+	} {
+		payload, isErr := invokeAssistantTool(t, tools, "propose_create_engagement", assistantArgs(t, tc.args))
+		require.False(t, isErr, payload)
+		action := assistantActionByID(t, h, payload["action_id"].(string))
+		var create domain.AssistantEngagementCreatePayload
+		require.NoError(t, json.Unmarshal([]byte(action.PayloadJSON), &create))
+		require.Equal(t, tc.want, create.TraceCaptureMode)
+	}
+}

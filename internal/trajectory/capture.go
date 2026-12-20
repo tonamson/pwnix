@@ -40,6 +40,10 @@ type CaptureService struct {
 	Redactor *vault.Redactor
 	Now      func() time.Time
 	Mode     func(ctx context.Context, engagementID string) domain.TraceCaptureMode
+	// AssistantMode resolves the capture mode for the site-wide assistant
+	// chat (no engagement). When nil the assistant_trace_capture_mode
+	// setting is read directly (default off).
+	AssistantMode func(ctx context.Context) domain.TraceCaptureMode
 
 	// mu serializes trajectory get-or-create, step sequencing and writes so
 	// concurrent captures for the same run share one trajectory and event.
@@ -82,6 +86,8 @@ type captureAssistantPayload struct {
 type trajectoryCapturedPayload struct {
 	TrajectoryID string `json:"trajectory_id"`
 	EngagementID string `json:"engagement_id"`
+	Source       string `json:"source,omitempty"`
+	ThreadID     string `json:"thread_id,omitempty"`
 }
 
 type captureStep struct {
@@ -121,26 +127,92 @@ func (s *CaptureService) nowUTC() time.Time {
 	return time.Now().UTC()
 }
 
-// CaptureCall implements gateway.Capturer. It resolves the run's engagement
-// and capture mode, redacts every request/response/reasoning field with
-// SanitizeForCapture before writes, and stores metadata or full encrypted
-// blobs depending on the mode.
+// captureTarget is where one call is recorded: a run trajectory, or the
+// single chat trajectory of a (source, thread_id) pair.
+type captureTarget struct {
+	source     domain.TrajectorySource
+	run        *domain.Run
+	engagement *domain.Engagement // nil for the assistant
+	threadID   string
+	mode       domain.TraceCaptureMode
+}
+
+func (t captureTarget) runID() string {
+	if t.run == nil {
+		return ""
+	}
+	return t.run.ID
+}
+
+func (t captureTarget) engagementID() string {
+	if t.engagement == nil {
+		return ""
+	}
+	return t.engagement.ID
+}
+
+// resolveTarget picks the trajectory and capture mode for rec. Calls with a
+// RunID behave exactly as before; run-less Supervisor chat uses its
+// engagement's mode and the assistant uses the global assistant setting.
+func (s *CaptureService) resolveTarget(ctx context.Context, rec gateway.CallCapture) (captureTarget, error) {
+	if rec.RunID != "" || rec.ThreadSource == "" {
+		run, err := s.Store.GetRun(ctx, rec.RunID)
+		if err != nil {
+			return captureTarget{}, fmt.Errorf("trajectory: capture lookup run: %w", err)
+		}
+		engagement, err := s.Store.GetEngagement(ctx, run.EngagementID)
+		if err != nil {
+			return captureTarget{}, fmt.Errorf("trajectory: capture lookup engagement: %w", err)
+		}
+		return captureTarget{source: domain.TrajectorySourceRun, run: run, engagement: engagement, mode: s.engagementMode(ctx, engagement)}, nil
+	}
+	if strings.TrimSpace(rec.ThreadID) == "" {
+		return captureTarget{}, errors.New("trajectory: capture chat thread id is required")
+	}
+	switch rec.ThreadSource {
+	case domain.TrajectorySourceSupervisor:
+		engagement, err := s.Store.GetEngagement(ctx, rec.EngagementID)
+		if err != nil {
+			return captureTarget{}, fmt.Errorf("trajectory: capture lookup engagement: %w", err)
+		}
+		return captureTarget{source: rec.ThreadSource, engagement: engagement, threadID: rec.ThreadID, mode: s.engagementMode(ctx, engagement)}, nil
+	case domain.TrajectorySourceAssistant:
+		var mode domain.TraceCaptureMode
+		if s.AssistantMode != nil {
+			mode = s.AssistantMode(ctx)
+		} else {
+			m, err := s.Store.TraceCaptureModeSetting(ctx, domain.AssistantTraceCaptureModeSetting)
+			if err != nil {
+				return captureTarget{}, fmt.Errorf("trajectory: capture assistant mode: %w", err)
+			}
+			mode = m
+		}
+		return captureTarget{source: rec.ThreadSource, threadID: rec.ThreadID, mode: mode.Effective()}, nil
+	default:
+		return captureTarget{}, fmt.Errorf("trajectory: capture unknown thread source %q", rec.ThreadSource)
+	}
+}
+
+func (s *CaptureService) engagementMode(ctx context.Context, engagement *domain.Engagement) domain.TraceCaptureMode {
+	if s.Mode != nil {
+		return s.Mode(ctx, engagement.ID).Effective()
+	}
+	return engagement.TraceCaptureMode.Effective()
+}
+
+// CaptureCall implements gateway.Capturer. It resolves the target trajectory
+// (run, Supervisor chat or assistant chat) and capture mode, redacts every
+// request/response/reasoning field with SanitizeForCapture before writes, and
+// stores metadata or full encrypted blobs depending on the mode.
 func (s *CaptureService) CaptureCall(ctx context.Context, rec gateway.CallCapture) error {
 	if s == nil || s.Store == nil {
 		return errors.New("trajectory: capture store is required")
 	}
-	run, err := s.Store.GetRun(ctx, rec.RunID)
+	target, err := s.resolveTarget(ctx, rec)
 	if err != nil {
-		return fmt.Errorf("trajectory: capture lookup run: %w", err)
+		return err
 	}
-	engagement, err := s.Store.GetEngagement(ctx, run.EngagementID)
-	if err != nil {
-		return fmt.Errorf("trajectory: capture lookup engagement: %w", err)
-	}
-	mode := engagement.TraceCaptureMode.Effective()
-	if s.Mode != nil {
-		mode = s.Mode(ctx, engagement.ID).Effective()
-	}
+	mode := target.mode
 	if !mode.Valid() {
 		return fmt.Errorf("trajectory: capture unknown mode %q", mode)
 	}
@@ -170,7 +242,7 @@ func (s *CaptureService) CaptureCall(ctx context.Context, rec gateway.CallCaptur
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	trajectory, err := s.getOrCreateTrajectory(ctx, engagement, run, prepared, now)
+	trajectory, err := s.getOrCreateTrajectory(ctx, target, prepared, now)
 	if err != nil {
 		return err
 	}
@@ -235,10 +307,10 @@ func (s *CaptureService) CaptureCall(ctx context.Context, rec gateway.CallCaptur
 	call := domain.LLMCall{
 		ID:                  uuid.NewString(),
 		TrajectoryID:        trajectory.ID,
-		RunID:               run.ID,
+		RunID:               target.runID(),
 		NodeID:              prepared.nodeID,
-		ThreadID:            "",
-		EngagementID:        engagement.ID,
+		ThreadID:            target.threadID,
+		EngagementID:        target.engagementID(),
 		AgentRole:           prepared.agentRole,
 		ProviderProfileID:   prepared.providerProfileID,
 		Protocol:            prepared.protocol,
@@ -285,21 +357,31 @@ func (s *CaptureService) CaptureCall(ctx context.Context, rec gateway.CallCaptur
 	return nil
 }
 
-func (s *CaptureService) getOrCreateTrajectory(ctx context.Context, engagement *domain.Engagement, run *domain.Run, prepared *preparedCapture, now time.Time) (*domain.Trajectory, error) {
-	existing, err := s.Store.ListTrajectoriesByRun(ctx, run.ID)
-	if err != nil {
-		return nil, fmt.Errorf("trajectory: capture list trajectories: %w", err)
-	}
-	if len(existing) > 0 {
-		tr := existing[0]
-		return &tr, nil
+func (s *CaptureService) getOrCreateTrajectory(ctx context.Context, target captureTarget, prepared *preparedCapture, now time.Time) (*domain.Trajectory, error) {
+	if target.run != nil {
+		existing, err := s.Store.ListTrajectoriesByRun(ctx, target.run.ID)
+		if err != nil {
+			return nil, fmt.Errorf("trajectory: capture list trajectories: %w", err)
+		}
+		if len(existing) > 0 {
+			tr := existing[0]
+			return &tr, nil
+		}
+	} else {
+		existing, err := s.Store.GetChatTrajectory(ctx, target.source, target.threadID)
+		if err == nil {
+			return existing, nil
+		}
+		if !errors.Is(err, store.ErrNotFound) {
+			return nil, fmt.Errorf("trajectory: capture get chat trajectory: %w", err)
+		}
 	}
 	trajectory := domain.Trajectory{
 		ID:            uuid.NewString(),
-		EngagementID:  engagement.ID,
-		RunID:         run.ID,
-		Profile:       engagement.Profile,
-		Environment:   engagement.Environment,
+		Source:        target.source,
+		EngagementID:  target.engagementID(),
+		RunID:         target.runID(),
+		ThreadID:      target.threadID,
 		TeacherModel:  prepared.model,
 		PromptVersion: prepared.promptVersion,
 		Status:        "active",
@@ -307,19 +389,29 @@ func (s *CaptureService) getOrCreateTrajectory(ctx context.Context, engagement *
 		CreatedAt:     now,
 		UpdatedAt:     now,
 	}
+	if target.engagement != nil {
+		trajectory.Profile = target.engagement.Profile
+		trajectory.Environment = target.engagement.Environment
+	}
 	if err := s.Store.CreateTrajectory(ctx, trajectory); err != nil {
 		return nil, fmt.Errorf("trajectory: capture create trajectory: %w", err)
 	}
-	payload, err := json.Marshal(trajectoryCapturedPayload{
-		TrajectoryID: trajectory.ID,
-		EngagementID: engagement.ID,
-	})
+	captured := trajectoryCapturedPayload{TrajectoryID: trajectory.ID, EngagementID: trajectory.EngagementID}
+	if target.run == nil {
+		captured.Source = string(trajectory.Source)
+		captured.ThreadID = trajectory.ThreadID
+	}
+	payload, err := json.Marshal(captured)
 	if err != nil {
 		return nil, fmt.Errorf("trajectory: capture encode event: %w", err)
 	}
-	runID := run.ID
+	var runID *string
+	if target.run != nil {
+		id := target.run.ID
+		runID = &id
+	}
 	if _, err := s.Store.AppendEvent(ctx, domain.Event{
-		RunID:       &runID,
+		RunID:       runID,
 		Ts:          now,
 		Kind:        eventKindTrajectoryCaptured,
 		ActorType:   domain.EventActorSystem,

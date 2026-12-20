@@ -147,7 +147,14 @@ func (s *Server) createEngagementRecord(ctx context.Context, req engagementReque
 	if err != nil {
 		return nil, badRequestErr(err.Error())
 	}
-	mode, err := validateTraceCaptureMode(req.TraceCaptureMode)
+	requested := req.TraceCaptureMode
+	if requested == "" {
+		// No explicit mode: apply the global default_trace_capture_mode.
+		if requested, err = s.deps.Store.TraceCaptureModeSetting(ctx, domain.DefaultTraceCaptureModeSetting); err != nil {
+			return nil, err
+		}
+	}
+	mode, err := validateTraceCaptureMode(requested)
 	if err != nil {
 		return nil, badRequestErr(err.Error())
 	}

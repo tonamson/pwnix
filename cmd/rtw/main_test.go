@@ -777,3 +777,19 @@ func TestRtwLabMaintenanceRecoversStuckStopAndZeroExpiryCreatingRows(t *testing.
 	require.Equal(t, 1, countCalls("stop_container:ctr-zero-expiry"))
 	require.Equal(t, 1, countCalls("remove_container:ctr-zero-expiry"))
 }
+
+func TestAssistantCaptureModeResolverAppliesServerCeiling(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "rt.db"))
+	require.NoError(t, err)
+	defer st.Close()
+	always := func() float64 { return 0 }
+
+	full := assistantCaptureModeResolver(st, domain.TraceCaptureFull, 1, always)
+	require.Equal(t, domain.TraceCaptureOff, full(ctx), "unset setting defaults to off")
+	require.NoError(t, st.PutSetting(ctx, domain.AssistantTraceCaptureModeSetting, "full", time.Now()))
+	require.Equal(t, domain.TraceCaptureFull, full(ctx))
+	require.Equal(t, domain.TraceCaptureMetadata, assistantCaptureModeResolver(st, domain.TraceCaptureMetadata, 1, always)(ctx))
+	require.Equal(t, domain.TraceCaptureOff, assistantCaptureModeResolver(st, domain.TraceCaptureOff, 1, always)(ctx))
+	require.Equal(t, domain.TraceCaptureOff, assistantCaptureModeResolver(st, domain.TraceCaptureFull, 0.5, func() float64 { return 0.9 })(ctx))
+}

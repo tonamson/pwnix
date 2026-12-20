@@ -348,6 +348,7 @@ func run() error {
 		Now:      time.Now,
 		Mode:     captureModeResolver(st, domain.TraceCaptureMode(cfg.TraceCaptureMode), cfg.TraceSampleRate, nil),
 	}
+	captureSvc.AssistantMode = assistantCaptureModeResolver(st, domain.TraceCaptureMode(cfg.TraceCaptureMode), cfg.TraceSampleRate, nil)
 	gwClient := gateway.New(providers.NewRegistry(), st)
 	gwClient.Capturer = captureSvc
 	agentSet := agents.NewSet(gwClient)
@@ -585,6 +586,35 @@ func captureModeResolver(st *store.Store, global domain.TraceCaptureMode, sample
 			return domain.TraceCaptureOff
 		}
 		mode := engMode
+		if globalMode == domain.TraceCaptureMetadata {
+			mode = domain.TraceCaptureMetadata
+		}
+		if sampleRate < 1 && sample() >= sampleRate {
+			return domain.TraceCaptureOff
+		}
+		return mode
+	}
+}
+
+// assistantCaptureModeResolver applies the same RT_TRACE_CAPTURE_MODE ceiling
+// and sample rate as captureModeResolver to the global
+// assistant_trace_capture_mode setting (the assistant has no engagement).
+func assistantCaptureModeResolver(st *store.Store, global domain.TraceCaptureMode, sampleRate float64, sample func() float64) func(context.Context) domain.TraceCaptureMode {
+	globalMode := global.Effective()
+	if !globalMode.Valid() || globalMode == domain.TraceCaptureOff || st == nil || sampleRate <= 0 {
+		return func(context.Context) domain.TraceCaptureMode { return domain.TraceCaptureOff }
+	}
+	if sample == nil {
+		sample = mathrand.Float64
+	}
+	return func(ctx context.Context) domain.TraceCaptureMode {
+		if ctx == nil || ctx.Err() != nil {
+			return domain.TraceCaptureOff
+		}
+		mode, err := st.TraceCaptureModeSetting(ctx, domain.AssistantTraceCaptureModeSetting)
+		if err != nil || mode == domain.TraceCaptureOff {
+			return domain.TraceCaptureOff
+		}
 		if globalMode == domain.TraceCaptureMetadata {
 			mode = domain.TraceCaptureMetadata
 		}

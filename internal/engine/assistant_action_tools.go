@@ -363,7 +363,16 @@ func (t *assistantTools) proposeCreateEngagement(ctx context.Context, raw json.R
 	if err != nil {
 		return t.proposalError("invalid_argument", ""), nil
 	}
-	trace, err := proposalTraceMode(args.TraceCaptureMode)
+	requestedTrace := args.TraceCaptureMode
+	if requestedTrace == "" {
+		// Resolve the global default now so the proposal shows exactly
+		// the mode that approving it will create.
+		requestedTrace, err = t.engine.Store.TraceCaptureModeSetting(ctx, domain.DefaultTraceCaptureModeSetting)
+		if err != nil {
+			return t.proposalError("internal_error", ""), nil
+		}
+	}
+	trace, err := proposalTraceMode(requestedTrace)
 	if err != nil {
 		return t.proposalError("invalid_argument", ""), nil
 	}

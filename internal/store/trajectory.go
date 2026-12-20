@@ -16,7 +16,7 @@ import (
 // normalizes JSON columns, enum defaults and zero timestamps before validating
 // with the domain rules. Missing rows map to ErrNotFound.
 
-const trajectoryCols = `id, engagement_id, run_id, thread_id, profile, environment, teacher_model, prompt_version, harness_version, status, outcome, reward_json, created_at, updated_at`
+const trajectoryCols = `id, engagement_id, run_id, thread_id, profile, environment, teacher_model, prompt_version, harness_version, status, outcome, reward_json, created_at, updated_at, source`
 
 const llmCallCols = `id, trajectory_id, run_id, node_id, thread_id, engagement_id, agent_role, provider_profile_id, protocol, model, prompt_version, harness_version, attempt, request_hash, request_artifact_id, response_artifact_id, reasoning_artifact_id, tools_hash, sampling_params_json, usage_json, stop_reason, error, latency_ms, reasoning_available, kind, created_at`
 
@@ -27,6 +27,7 @@ const trajectoryRewardCols = `id, trajectory_id, source, metric, value, weight, 
 const datasetExportCols = `id, name, kind, filter_json, schema_version, manifest_artifact_id, row_count, hash, created_at`
 
 func normalizeTrajectory(t domain.Trajectory) domain.Trajectory {
+	t.Source = t.Source.Effective()
 	t.Profile = t.Profile.Effective()
 	t.Environment = t.Environment.Effective()
 	if strings.TrimSpace(t.RewardJSON) == "" {
@@ -86,21 +87,29 @@ func (s *Store) CreateTrajectory(ctx context.Context, t domain.Trajectory) error
 	if err := t.Validate(); err != nil {
 		return err
 	}
-	_, err := s.db.ExecContext(ctx, `INSERT INTO trajectories (`+trajectoryCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-		t.ID, t.EngagementID, t.RunID, t.ThreadID, string(t.Profile), string(t.Environment),
+	// Assistant trajectories have no engagement: store NULL for the FK.
+	var engagementID any = t.EngagementID
+	if t.EngagementID == "" {
+		engagementID = nil
+	}
+	_, err := s.db.ExecContext(ctx, `INSERT INTO trajectories (`+trajectoryCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		t.ID, engagementID, t.RunID, t.ThreadID, string(t.Profile), string(t.Environment),
 		t.TeacherModel, t.PromptVersion, t.HarnessVersion, t.Status, t.Outcome, t.RewardJSON,
-		formatTime(t.CreatedAt), formatTime(t.UpdatedAt))
+		formatTime(t.CreatedAt), formatTime(t.UpdatedAt), string(t.Source))
 	return mapConstraintErr(err)
 }
 
 func scanTrajectory(sc scanner) (domain.Trajectory, error) {
 	var t domain.Trajectory
-	var profile, environment, createdAt, updatedAt string
-	if err := sc.Scan(&t.ID, &t.EngagementID, &t.RunID, &t.ThreadID, &profile, &environment,
+	var profile, environment, createdAt, updatedAt, source string
+	var engagementID sql.NullString
+	if err := sc.Scan(&t.ID, &engagementID, &t.RunID, &t.ThreadID, &profile, &environment,
 		&t.TeacherModel, &t.PromptVersion, &t.HarnessVersion, &t.Status, &t.Outcome,
-		&t.RewardJSON, &createdAt, &updatedAt); err != nil {
+		&t.RewardJSON, &createdAt, &updatedAt, &source); err != nil {
 		return t, err
 	}
+	t.EngagementID = engagementID.String
+	t.Source = domain.TrajectorySource(source).Effective()
 	t.Profile = domain.EngagementProfile(profile).Effective()
 	if !t.Profile.Valid() {
 		return domain.Trajectory{}, fmt.Errorf("stored trajectory %s has invalid profile %q", t.ID, profile)
@@ -126,7 +135,7 @@ func (s *Store) GetTrajectory(ctx context.Context, id string) (*domain.Trajector
 }
 
 func (s *Store) ListTrajectoriesByRun(ctx context.Context, runID string) ([]domain.Trajectory, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT `+trajectoryCols+` FROM trajectories WHERE run_id=? ORDER BY created_at, id`, runID)
+	rows, err := s.db.QueryContext(ctx, `SELECT `+trajectoryCols+` FROM trajectories WHERE source='run' AND run_id=? ORDER BY created_at, id`, runID)
 	if err != nil {
 		return nil, err
 	}
@@ -140,6 +149,19 @@ func (s *Store) ListTrajectoriesByRun(ctx context.Context, runID string) ([]doma
 		out = append(out, t)
 	}
 	return out, rows.Err()
+}
+
+// GetChatTrajectory returns the single trajectory for a chat (source,
+// thread_id) pair. Missing rows map to ErrNotFound.
+func (s *Store) GetChatTrajectory(ctx context.Context, source domain.TrajectorySource, threadID string) (*domain.Trajectory, error) {
+	t, err := scanTrajectory(s.db.QueryRowContext(ctx, `SELECT `+trajectoryCols+` FROM trajectories WHERE source=? AND thread_id=? ORDER BY created_at, id LIMIT 1`, string(source), threadID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &t, nil
 }
 
 // UpdateTrajectoryOutcome sets the run-derived status/outcome of a trajectory.

@@ -581,8 +581,12 @@ func (e *Engine) ExecuteSupervisorTurn(ctx context.Context, threadID, messageID 
 	if e.Agents == nil {
 		return errors.New("engine: agents are not configured")
 	}
-	var call agents.CallContext
-	call.AgentRole = agents.RoleSupervisor
+	call := agents.CallContext{
+		AgentRole:    agents.RoleSupervisor,
+		ThreadSource: domain.TrajectorySourceSupervisor,
+		ThreadID:     thread.ID,
+		EngagementID: thread.EngagementID,
+	}
 	if eng.Authorized(e.now()) || allowDraft {
 		if e.Router == nil {
 			return errors.New("engine: router is not configured")

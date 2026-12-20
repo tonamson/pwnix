@@ -162,9 +162,11 @@ func (e *Engine) ExecuteAssistantTurn(ctx context.Context, threadID, messageID s
 	}
 	req := agents.AssistantRequest{
 		Call: agents.CallContext{
-			Profile: route.Profile,
-			Creds:   route.Creds,
-			Model:   route.Model,
+			Profile:      route.Profile,
+			Creds:        route.Creds,
+			Model:        route.Model,
+			ThreadSource: domain.TrajectorySourceAssistant,
+			ThreadID:     thread.ID,
 		},
 		Thread:      *thread,
 		Messages:    history,
