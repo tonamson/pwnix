@@ -215,6 +215,55 @@
   .rail-item { transition: none; }
 }
 
+/* --- Skeleton placeholder: flame-tinted shimmer sweep --- */
+.pwnix-skeleton {
+  position: relative;
+  overflow: hidden;
+  background-color: var(--surface-2);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .pwnix-skeleton::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    transform: translateX(-100%);
+    background: linear-gradient(
+      90deg,
+      transparent,
+      color-mix(in srgb, var(--primary) 9%, var(--surface)) 45%,
+      color-mix(in srgb, var(--primary) 14%, var(--surface)) 55%,
+      transparent
+    );
+    animation: pwnix-shimmer 1.6s ease-in-out infinite;
+  }
+}
+
+@keyframes pwnix-shimmer {
+  100% { transform: translateX(100%); }
+}
+
+/* --- Inline loading dots --- */
+.pwnix-dot {
+  width: 0.375rem;
+  height: 0.375rem;
+  border-radius: 9999px;
+  background: var(--primary);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .pwnix-dot {
+    animation: pwnix-dot-bounce 1s ease-in-out infinite;
+  }
+  .pwnix-dot:nth-child(2) { animation-delay: 0.15s; }
+  .pwnix-dot:nth-child(3) { animation-delay: 0.3s; }
+}
+
+@keyframes pwnix-dot-bounce {
+  0%, 80%, 100% { opacity: 0.35; transform: translateY(0); }
+  40% { opacity: 1; transform: translateY(-0.25rem); }
+}
+
 /* --- Status screens (loading / error / not-found): red-team recon vibe --- */
 @keyframes rt-sweep {
   to { transform: rotate(360deg); }
