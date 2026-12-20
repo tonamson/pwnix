@@ -1,0 +1,963 @@
+'use client';
+
+import {useCallback, useEffect, useState} from 'react';
+import type {FormEvent} from 'react';
+import {useLocale, useTranslations} from 'next-intl';
+import {Link} from '@/i18n/navigation';
+import {
+  ApiError,
+  confirmCampaignBrief,
+  confirmCampaignPlan,
+  confirmCampaignScopeProposal,
+  createCampaign,
+  getCampaign,
+  listCampaignBriefs,
+  listCampaignPlans,
+  listCampaigns,
+  waiveCampaignReport,
+} from '@/lib/api';
+import {formatDateTimeLocal, humanizeEnum, statusTone} from '@/lib/format';
+import {errorMessage} from '@/lib/run';
+import {useToken} from '@/lib/token';
+import type {
+  CampaignBrief,
+  CampaignDetail,
+  CampaignPlan,
+  CampaignScopeProposal,
+  CampaignSummary,
+} from '@/lib/types';
+import {
+  Badge,
+  Button,
+  Card,
+  CardContent,
+  CardHeader,
+  CardTitle,
+  EmptyState,
+  ErrorState,
+  Input,
+  Skeleton,
+  Textarea,
+  useToast,
+} from '@/components/ui';
+import ApiUnavailable from '@/components/ApiUnavailable';
+import CampaignSkillsPanel from '@/components/CampaignSkillsPanel';
+import CoveragePanel from '@/components/CoveragePanel';
+import EvidenceViewer from '@/components/EvidenceViewer';
+import LabReplayPanel from '@/components/LabReplayPanel';
+import SupervisorChat from '@/components/SupervisorChat';
+import TriggerPanel from '@/components/TriggerPanel';
+
+// Evidence semantics surface: target proof values (SecretClassTargetEvidence)
+// are revealed only through the authenticated EvidenceViewer below; operator
+// secrets (SecretClassOperator) are never rendered; lab seeds
+// (SecretClassLabSeed) stay masked unless promoted as target proof.
+const EVIDENCE_CLASSES = [
+  'SecretClassOperator',
+  'SecretClassTargetEvidence',
+  'SecretClassLabSeed',
+] as const;
+
+type CampaignChatProps = {
+  mode?: 'list' | 'new';
+  initialEngagementId?: string | null;
+};
+
+function asRecord(value: unknown): Record<string, unknown> | null {
+  if (value !== null && typeof value === 'object' && !Array.isArray(value)) {
+    return value as Record<string, unknown>;
+  }
+  return null;
+}
+
+function pretty(value: unknown): string {
+  try {
+    return JSON.stringify(value, null, 2) ?? '';
+  } catch {
+    return '';
+  }
+}
+
+function briefField(brief: CampaignBrief, key: string): string {
+  const record = asRecord(brief.brief);
+  if (!record) return '';
+  const value = record[key];
+  if (typeof value === 'string') return value;
+  if (Array.isArray(value)) return value.map((item) => (typeof item === 'string' ? item : pretty(item))).join(', ');
+  if (value !== null && value !== undefined) return pretty(value);
+  return '';
+}
+
+function planGoalText(plan: CampaignPlan): string {
+  const reason = asRecord(plan.reason);
+  const direct = asRecord(plan.plan);
+  for (const record of [reason, direct]) {
+    if (!record) continue;
+    for (const key of ['goal_summary', 'goal', 'objective', 'summary', 'title']) {
+      const value = record[key];
+      if (typeof value === 'string' && value.trim() !== '') return value;
+    }
+  }
+  return '';
+}
+
+function readQueryEngagementId(): string | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const value = new URLSearchParams(window.location.search).get('engagement_id');
+    return value && value.trim() !== '' ? value.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
+function convergenceSummary(value: unknown): {passed: boolean; gaps: number; hash: string} | null {
+  const record = asRecord(value);
+  if (!record || Object.keys(record).length === 0) return null;
+  return {
+    passed: record.passed === true,
+    gaps: Array.isArray(record.gaps) ? record.gaps.length : 0,
+    hash: typeof record.audit_hash === 'string' ? record.audit_hash : '',
+  };
+}
+
+export default function CampaignChat({mode = 'list', initialEngagementId = null}: CampaignChatProps) {
+  const t = useTranslations('campaign');
+  const locale = useLocale();
+  const {toast} = useToast();
+  const {token, ready} = useToken();
+
+  const [campaigns, setCampaigns] = useState<CampaignSummary[]>([]);
+  const [listLoading, setListLoading] = useState(mode !== 'new');
+  const [listError, setListError] = useState('');
+  const [selectedId, setSelectedId] = useState<string | null>(
+    mode === 'new' ? null : initialEngagementId || null,
+  );
+  const [detail, setDetail] = useState<CampaignDetail | null>(null);
+  const [briefs, setBriefs] = useState<CampaignBrief[]>([]);
+  const [plans, setPlans] = useState<CampaignPlan[]>([]);
+  const [detailLoading, setDetailLoading] = useState(false);
+  const [detailError, setDetailError] = useState('');
+  const [tick, setTick] = useState(0);
+
+  // New campaign draft form (no contract/scope/policy wizard fields).
+  const [name, setName] = useState('');
+  const [notes, setNotes] = useState('');
+  const [creating, setCreating] = useState(false);
+  const [createError, setCreateError] = useState('');
+
+  // Operator confirmation inputs.
+  const [briefConfirmText, setBriefConfirmText] = useState('');
+  const [planConfirmText, setPlanConfirmText] = useState('');
+  const [scopeConfirmText, setScopeConfirmText] = useState<Record<string, string>>({});
+  const [actionBusy, setActionBusy] = useState('');
+  const [actionError, setActionError] = useState('');
+  const [waiverReason, setWaiverReason] = useState('');
+  const [waiverBusy, setWaiverBusy] = useState(false);
+  const [waiverError, setWaiverError] = useState('');
+
+  const refresh = useCallback(() => setTick((value) => value + 1), []);
+
+  useEffect(() => {
+    if (mode === 'new') return;
+    const sync = () => {
+      const queryId = readQueryEngagementId();
+      if (queryId) setSelectedId(queryId);
+    };
+    sync();
+    if (!initialEngagementId) sync();
+    window.addEventListener('popstate', sync);
+    return () => window.removeEventListener('popstate', sync);
+  }, [initialEngagementId, mode]);
+
+  const selectCampaign = useCallback((nextId: string | null) => {
+    setSelectedId(nextId);
+    setDetail(null);
+    setActionError('');
+    setBriefConfirmText('');
+    setPlanConfirmText('');
+    setScopeConfirmText({});
+    setWaiverReason('');
+    setWaiverError('');
+    if (typeof window !== 'undefined') {
+      const params = new URLSearchParams(window.location.search);
+      if (nextId) params.set('engagement_id', nextId);
+      else params.delete('engagement_id');
+      const query = params.toString();
+      const next = `${window.location.pathname}${query ? `?${query}` : ''}`;
+      window.history.replaceState(null, '', next);
+    }
+  }, []);
+
+  const loadList = useCallback(
+    async (signal?: AbortSignal) => {
+      if (mode === 'new') return;
+      if (!token) {
+        setCampaigns([]);
+        setListLoading(false);
+        setListError('');
+        return;
+      }
+      setListLoading(true);
+      try {
+        const list = await listCampaigns({signal});
+        if (signal?.aborted) return;
+        setCampaigns(Array.isArray(list) ? list : []);
+        setListError('');
+      } catch (err) {
+        if (signal?.aborted) return;
+        if ((err as {name?: string})?.name === 'AbortError') return;
+        setListError(errorMessage(err));
+      } finally {
+        if (!signal?.aborted) setListLoading(false);
+      }
+    },
+    [mode, token],
+  );
+
+  useEffect(() => {
+    if (!ready) return;
+    const controller = new AbortController();
+    void loadList(controller.signal);
+    return () => controller.abort();
+  }, [ready, loadList, tick]);
+
+  const loadDetail = useCallback(
+    async (engagementId: string, signal?: AbortSignal) => {
+      if (!token) return;
+      setDetailLoading(true);
+      try {
+        const [campaignDetail, briefList, planList] = await Promise.all([
+          getCampaign(engagementId, {signal}),
+          listCampaignBriefs(engagementId, {signal}),
+          listCampaignPlans(engagementId, {signal}),
+        ]);
+        if (signal?.aborted) return;
+        setDetail(campaignDetail);
+        setBriefs(Array.isArray(briefList) ? briefList : []);
+        setPlans(Array.isArray(planList) ? planList : []);
+        setDetailError('');
+      } catch (err) {
+        if (signal?.aborted) return;
+        if ((err as {name?: string})?.name === 'AbortError') return;
+        setDetailError(errorMessage(err));
+      } finally {
+        if (!signal?.aborted) setDetailLoading(false);
+      }
+    },
+    [token],
+  );
+
+  useEffect(() => {
+    if (!ready || !token || !selectedId) return;
+    const controller = new AbortController();
+    void loadDetail(selectedId, controller.signal);
+    return () => controller.abort();
+  }, [ready, token, selectedId, loadDetail, tick]);
+
+  async function handleCreateDraft(event: FormEvent) {
+    event.preventDefault();
+    if (!token) return;
+    setCreating(true);
+    setCreateError('');
+    try {
+      const created = await createCampaign({name: name.trim(), notes: notes.trim()});
+      setDetail(null);
+      setSelectedId(created.engagement_id);
+      toast({title: t('created'), tone: 'success'});
+      setTick((value) => value + 1);
+    } catch (err) {
+      setCreateError(errorMessage(err));
+    } finally {
+      setCreating(false);
+    }
+  }
+
+  function conflictAwareError(err: unknown): string {
+    if (err instanceof ApiError && err.status === 409) {
+      return t('conflict', {message: err.message});
+    }
+    return errorMessage(err);
+  }
+
+  async function handleConfirmBrief(brief: CampaignBrief) {
+    if (!selectedId || !token) return;
+    const text = briefConfirmText.trim();
+    if (!text) {
+      setActionError(t('confirmationRequired'));
+      return;
+    }
+    setActionBusy(`brief:${brief.id}`);
+    setActionError('');
+    try {
+      await confirmCampaignBrief(selectedId, brief.version, {
+        confirmation_text: text,
+        target_snapshot_hash: brief.target_snapshot_hash,
+      });
+      setBriefConfirmText('');
+      toast({title: t('approved'), tone: 'success'});
+      refresh();
+    } catch (err) {
+      setActionError(conflictAwareError(err));
+    } finally {
+      setActionBusy('');
+    }
+  }
+
+  async function handleConfirmPlan(plan: CampaignPlan) {
+    if (!selectedId || !token) return;
+    if (planConfirmText.trim() === '') {
+      setActionError(t('planConfirmRequired'));
+      return;
+    }
+    setActionBusy(`plan:${plan.id}`);
+    setActionError('');
+    try {
+      await confirmCampaignPlan(selectedId, plan.id, {content_hash: plan.content_hash});
+      setPlanConfirmText('');
+      toast({title: t('approved'), tone: 'success'});
+      refresh();
+    } catch (err) {
+      setActionError(conflictAwareError(err));
+    } finally {
+      setActionBusy('');
+    }
+  }
+
+  async function handleConfirmScope(proposal: CampaignScopeProposal) {
+    if (!selectedId || !token) return;
+    if ((scopeConfirmText[proposal.id] ?? '').trim() === '') {
+      setActionError(t('scopeConfirmRequired'));
+      return;
+    }
+    setActionBusy(`scope:${proposal.id}`);
+    setActionError('');
+    try {
+      await confirmCampaignScopeProposal(selectedId, proposal.id, {
+        attestation: proposal.attestation_text,
+      });
+      setScopeConfirmText((current) => ({...current, [proposal.id]: ''}));
+      toast({title: t('approved'), tone: 'success'});
+      refresh();
+    } catch (err) {
+      setActionError(conflictAwareError(err));
+    } finally {
+      setActionBusy('');
+    }
+  }
+
+  async function handleWaiver(event: FormEvent) {
+    event.preventDefault();
+    if (!selectedId || !token) return;
+    const reason = waiverReason.trim();
+    if (reason.length < 10) {
+      setWaiverError(t('waiverReasonRequired'));
+      return;
+    }
+    setWaiverBusy(true);
+    setWaiverError('');
+    try {
+      await waiveCampaignReport(selectedId, {reason});
+      setWaiverReason('');
+      toast({title: t('waiverRecorded'), tone: 'success'});
+      refresh();
+    } catch (err) {
+      setWaiverError(conflictAwareError(err));
+    } finally {
+      setWaiverBusy(false);
+    }
+  }
+
+  const latestBrief = detail?.latest_brief ?? detail?.approved_brief ?? null;
+  const latestPlan = detail?.latest_plan ?? detail?.approved_plan ?? null;
+  const scopeProposals = detail?.scope_proposals ?? [];
+  const pendingScopeProposals = scopeProposals.filter((proposal) => proposal.status === 'proposed');
+  const convergence = convergenceSummary(detail?.convergence);
+  const waiverRecorded = Boolean(detail?.waiver_recorded ?? detail?.waiver?.recorded);
+
+  const newCampaignForm = (
+    <Card>
+      <CardHeader>
+        <CardTitle as="h2">{t('newCampaignTitle')}</CardTitle>
+        <p className="text-xs text-muted">{t('newCampaignHint')}</p>
+      </CardHeader>
+      <CardContent>
+        <form className="space-y-3" onSubmit={handleCreateDraft}>
+          <label className="block space-y-1 text-xs text-muted">
+            <span>{t('nameLabel')}</span>
+            <Input
+              value={name}
+              placeholder={t('namePlaceholder')}
+              onChange={(event) => setName(event.target.value)}
+              disabled={creating}
+            />
+          </label>
+          <label className="block space-y-1 text-xs text-muted">
+            <span>{t('notesLabel')}</span>
+            <Textarea
+              rows={3}
+              value={notes}
+              placeholder={t('notesPlaceholder')}
+              onChange={(event) => setNotes(event.target.value)}
+              disabled={creating}
+            />
+          </label>
+          {createError ? (
+            <p role="alert" className="text-xs text-danger">
+              {createError}
+            </p>
+          ) : null}
+          <div className="flex flex-wrap items-center gap-2">
+            <Button type="submit" loading={creating} disabled={!token || creating}>
+              {creating ? t('creating') : t('create')}
+            </Button>
+            <Link
+              href="/campaigns"
+              className="text-sm font-medium text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              {t('backToList')}
+            </Link>
+          </div>
+        </form>
+      </CardContent>
+    </Card>
+  );
+
+  const header = (
+    <header className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+      <div className="space-y-1">
+        <h1 className="text-2xl font-semibold tracking-tight text-text">{t('title')}</h1>
+        <p className="text-sm text-muted">{t('subtitle')}</p>
+      </div>
+      <div className="flex flex-wrap items-center gap-2">
+        {mode === 'new' ? (
+          <Link
+            href="/campaigns"
+            className="text-sm font-medium text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            {t('backToList')}
+          </Link>
+        ) : (
+          <Link
+            href="/campaigns/new"
+            className="inline-flex items-center rounded-card bg-primary px-3 py-1.5 text-sm font-medium text-primary-foreground hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            {t('newCampaign')}
+          </Link>
+        )}
+      </div>
+    </header>
+  );
+
+  if (mode === 'new' && !selectedId) {
+    return (
+      <div className="space-y-6">
+        {header}
+        {!ready ? (
+          <div aria-busy="true" className="space-y-2">
+            <p role="status" className="sr-only">
+              {t('loading')}
+            </p>
+            <Skeleton className="h-36" />
+          </div>
+        ) : !token ? (
+          <ApiUnavailable />
+        ) : (
+          newCampaignForm
+        )}
+      </div>
+    );
+  }
+
+  if (mode === 'list' && !selectedId) {
+    return (
+      <div className="space-y-6">
+        {header}
+        {!ready ? (
+          <div aria-busy="true" className="space-y-2">
+            <p role="status" className="sr-only">
+              {t('loading')}
+            </p>
+            <Skeleton className="h-28" />
+          </div>
+        ) : !token ? (
+          <ApiUnavailable />
+        ) : (
+          <Card>
+            <CardHeader>
+              <CardTitle as="h2">{t('selectCampaign')}</CardTitle>
+              <p className="text-xs text-muted">{t('selectHint')}</p>
+            </CardHeader>
+            <CardContent className="space-y-3">
+              {listError ? (
+                <ErrorState title={t('loadError')} message={listError} onRetry={refresh} />
+              ) : listLoading && campaigns.length === 0 ? (
+                <div aria-busy="true" className="space-y-2">
+                  <p role="status" className="sr-only">
+                    {t('loading')}
+                  </p>
+                  <Skeleton className="h-20" />
+                </div>
+              ) : campaigns.length === 0 ? (
+                <EmptyState title={t('empty')} description={t('emptyHint')} />
+              ) : (
+                <label className="block space-y-1 text-xs text-muted">
+                  <span>{t('selectCampaign')}</span>
+                  <select
+                    className="w-full rounded-card border border-border bg-surface px-2 py-1.5 text-sm text-text"
+                    value=""
+                    onChange={(event) => {
+                      if (event.target.value) selectCampaign(event.target.value);
+                    }}
+                  >
+                    <option value="">{t('noSelection')}</option>
+                    {campaigns.map((item) => (
+                      <option key={item.engagement_id} value={item.engagement_id}>
+                        {item.name} — {humanizeEnum(item.state)} ({item.engagement_id})
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
+              <div className="flex flex-wrap items-center gap-2">
+                <Link
+                  href="/campaigns/new"
+                  className="inline-flex items-center rounded-card bg-primary px-3 py-1.5 text-sm font-medium text-primary-foreground hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                >
+                  {t('newCampaign')}
+                </Link>
+                <Button size="sm" variant="secondary" onClick={refresh} disabled={!token}>
+                  {t('refresh')}
+                </Button>
+              </div>
+            </CardContent>
+          </Card>
+        )}
+      </div>
+    );
+  }
+
+  if (!selectedId) {
+    return (
+      <div className="space-y-6">
+        {header}
+        {newCampaignForm}
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-6">
+      {header}
+
+      {mode === 'list' ? (
+        <Card>
+          <CardContent className="flex flex-wrap items-center gap-3 py-3">
+            <label className="flex min-w-0 flex-1 flex-col gap-1 text-xs text-muted sm:flex-row sm:items-center sm:gap-2">
+              <span className="shrink-0">{t('selectCampaign')}</span>
+              <select
+                className="min-w-0 flex-1 rounded-card border border-border bg-surface px-2 py-1.5 text-sm text-text"
+                value={selectedId}
+                onChange={(event) => selectCampaign(event.target.value || null)}
+              >
+                {campaigns.map((item) => (
+                  <option key={item.engagement_id} value={item.engagement_id}>
+                    {item.name} — {humanizeEnum(item.state)} ({item.engagement_id})
+                  </option>
+                ))}
+                {!campaigns.some((item) => item.engagement_id === selectedId) ? (
+                  <option value={selectedId}>{selectedId}</option>
+                ) : null}
+              </select>
+            </label>
+            <Button size="sm" variant="secondary" onClick={refresh} disabled={!token}>
+              {t('refresh')}
+            </Button>
+          </CardContent>
+        </Card>
+      ) : null}
+
+      {!token ? (
+        <ApiUnavailable />
+      ) : detailError && !detail ? (
+        <ErrorState title={t('loadError')} message={detailError} onRetry={refresh} />
+      ) : detailLoading && !detail ? (
+        <div aria-busy="true" className="space-y-2">
+          <p role="status" className="sr-only">
+            {t('loading')}
+          </p>
+          <Skeleton className="h-28" />
+          <Skeleton className="h-44" />
+        </div>
+      ) : detail ? (
+        <>
+          <Card>
+            <CardHeader>
+              <div className="flex flex-wrap items-center gap-2">
+                <CardTitle as="h2">{detail.name || detail.engagement_id}</CardTitle>
+                <Badge tone={statusTone(detail.state)}>{humanizeEnum(detail.state)}</Badge>
+                {detail.incomplete ? <Badge tone="warning">{t('waiverIncomplete')}</Badge> : null}
+              </div>
+              <p className="break-all font-mono text-[11px] text-muted">{detail.engagement_id}</p>
+            </CardHeader>
+            <CardContent>
+              <dl className="grid gap-2 text-xs sm:grid-cols-3">
+                <div>
+                  <dt className="text-muted">{t('state')}</dt>
+                  <dd className="text-text">{humanizeEnum(detail.state)}</dd>
+                </div>
+                <div>
+                  <dt className="text-muted">{t('engagementStatus')}</dt>
+                  <dd className="text-text">{humanizeEnum(detail.engagement_status)}</dd>
+                </div>
+                <div>
+                  <dt className="text-muted">{t('authorizedBy')}</dt>
+                  <dd className="text-text">{detail.authorized_by || '—'}</dd>
+                </div>
+                <div>
+                  <dt className="text-muted">{t('updated')}</dt>
+                  <dd className="text-text">{formatDateTimeLocal(detail.updated_at, locale)}</dd>
+                </div>
+                {detail.notes ? (
+                  <div className="sm:col-span-2">
+                    <dt className="text-muted">{t('notesLabel')}</dt>
+                    <dd className="whitespace-pre-wrap break-words text-text">{detail.notes}</dd>
+                  </div>
+                ) : null}
+              </dl>
+            </CardContent>
+          </Card>
+
+          {actionError ? (
+            <p role="alert" className="rounded-card border border-danger/40 bg-danger/10 p-3 text-sm text-danger">
+              {actionError}
+            </p>
+          ) : null}
+
+          {latestBrief ? (
+            <Card>
+              <CardHeader>
+                <div className="flex flex-wrap items-center gap-2">
+                  <CardTitle as="h3">{t('briefTitle')}</CardTitle>
+                  <Badge tone="neutral">{t('briefVersion', {version: latestBrief.version})}</Badge>
+                  <Badge tone={statusTone(latestBrief.status)}>
+                    {t('briefStatus', {status: humanizeEnum(latestBrief.status)})}
+                  </Badge>
+                </div>
+              </CardHeader>
+              <CardContent className="space-y-3 text-sm">
+                <div className="space-y-1">
+                  <div className="text-xs text-muted">{t('briefObjective')}</div>
+                  <div className="whitespace-pre-wrap break-words text-text">
+                    {briefField(latestBrief, 'objective') || '—'}
+                  </div>
+                </div>
+                <div className="grid gap-2 text-xs sm:grid-cols-2">
+                  <div>
+                    <div className="text-muted">{t('briefTargets')}</div>
+                    <pre className="mt-1 overflow-x-auto whitespace-pre-wrap break-words rounded-card border border-border bg-surface-2 p-2 font-mono text-[11px]">
+                      {briefField(latestBrief, 'targets') || '[]'}
+                    </pre>
+                  </div>
+                  <div>
+                    <div className="text-muted">{t('briefScope')}</div>
+                    <pre className="mt-1 overflow-x-auto whitespace-pre-wrap break-words rounded-card border border-border bg-surface-2 p-2 font-mono text-[11px]">
+                      {briefField(latestBrief, 'scope') || pretty(latestBrief.scope)}
+                    </pre>
+                  </div>
+                  <div>
+                    <div className="text-muted">{t('briefImpactGoals')}</div>
+                    <div className="mt-1 flex flex-wrap gap-1">
+                      {(latestBrief.impact_goals ?? []).map((goal) => (
+                        <Badge key={goal} tone="info">
+                          {humanizeEnum(goal)}
+                        </Badge>
+                      ))}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-muted">{t('briefLabSpec')}</div>
+                    <pre className="mt-1 overflow-x-auto whitespace-pre-wrap break-words rounded-card border border-border bg-surface-2 p-2 font-mono text-[11px]">
+                      {briefField(latestBrief, 'lab_spec') || '{}'}
+                    </pre>
+                  </div>
+                </div>
+                <div className="break-all font-mono text-[11px] text-muted">
+                  {t('targetSnapshotHash')}: {latestBrief.target_snapshot_hash}
+                </div>
+                {latestBrief.status === 'proposed' ? (
+                  <div className="space-y-2 rounded-card border border-border bg-surface-2/30 p-3">
+                    <label className="block space-y-1 text-xs text-muted">
+                      <span>{t('confirmationText')}</span>
+                      <Textarea
+                        rows={2}
+                        value={briefConfirmText}
+                        placeholder={t('confirmationTextPlaceholder')}
+                        onChange={(event) => setBriefConfirmText(event.target.value)}
+                        disabled={actionBusy !== ''}
+                      />
+                    </label>
+                    <p className="text-[11px] text-muted">{t('confirmationRequired')}</p>
+                    <Button
+                      size="sm"
+                      loading={actionBusy === `brief:${latestBrief.id}`}
+                      disabled={!token || actionBusy !== '' || briefConfirmText.trim() === ''}
+                      onClick={() => void handleConfirmBrief(latestBrief)}
+                    >
+                      {t('confirmBrief')}
+                    </Button>
+                  </div>
+                ) : null}
+                <details>
+                  <summary className="cursor-pointer text-xs text-muted hover:text-text">
+                    {t('briefDetails')}
+                  </summary>
+                  <pre className="mt-2 overflow-x-auto whitespace-pre-wrap break-words rounded-card border border-border bg-surface-2 p-2 font-mono text-[11px]">
+                    {pretty(latestBrief.brief)}
+                  </pre>
+                </details>
+              </CardContent>
+            </Card>
+          ) : null}
+
+          {latestPlan ? (
+            <Card>
+              <CardHeader>
+                <div className="flex flex-wrap items-center gap-2">
+                  <CardTitle as="h3">{t('planTitle')}</CardTitle>
+                  <Badge tone="neutral">{t('planIteration', {iteration: latestPlan.iteration})}</Badge>
+                  <Badge tone={statusTone(latestPlan.status)}>
+                    {t('planStatus', {status: humanizeEnum(latestPlan.status)})}
+                  </Badge>
+                  <Badge tone="info">{t('planKind', {kind: humanizeEnum(latestPlan.kind)})}</Badge>
+                </div>
+              </CardHeader>
+              <CardContent className="space-y-3 text-sm">
+                <div className="space-y-1">
+                  <div className="text-xs text-muted">{t('planGoal')}</div>
+                  <div className="whitespace-pre-wrap break-words text-text">{planGoalText(latestPlan) || '—'}</div>
+                </div>
+                <div className="grid gap-2 text-xs sm:grid-cols-2">
+                  <div>
+                    <div className="text-muted">{t('planDetails')}</div>
+                    <pre className="mt-1 overflow-x-auto whitespace-pre-wrap break-words rounded-card border border-border bg-surface-2 p-2 font-mono text-[11px]">
+                      {pretty(latestPlan.plan)}
+                    </pre>
+                  </div>
+                  <div>
+                    <div className="text-muted">{t('planReason')}</div>
+                    <pre className="mt-1 overflow-x-auto whitespace-pre-wrap break-words rounded-card border border-border bg-surface-2 p-2 font-mono text-[11px]">
+                      {pretty(latestPlan.reason)}
+                    </pre>
+                  </div>
+                </div>
+                <div className="break-all font-mono text-[11px] text-muted">
+                  {t('planContentHash')}: {latestPlan.content_hash}
+                  {latestPlan.run_id ? ` · ${t('runId')}: ${latestPlan.run_id}` : ''}
+                </div>
+                {latestPlan.status === 'proposed' ? (
+                  <div className="space-y-2 rounded-card border border-border bg-surface-2/30 p-3">
+                    <label className="block space-y-1 text-xs text-muted">
+                      <span>{t('planConfirmLabel')}</span>
+                      <Textarea
+                        rows={2}
+                        value={planConfirmText}
+                        placeholder={t('planConfirmPlaceholder')}
+                        onChange={(event) => setPlanConfirmText(event.target.value)}
+                        disabled={actionBusy !== ''}
+                      />
+                    </label>
+                    <p className="text-[11px] text-muted">{t('planConfirmRequired')}</p>
+                    <Button
+                      size="sm"
+                      loading={actionBusy === `plan:${latestPlan.id}`}
+                      disabled={!token || actionBusy !== '' || planConfirmText.trim() === ''}
+                      onClick={() => void handleConfirmPlan(latestPlan)}
+                    >
+                      {t('confirmPlan')}
+                    </Button>
+                  </div>
+                ) : null}
+              </CardContent>
+            </Card>
+          ) : null}
+
+          {pendingScopeProposals.length > 0 ? (
+            <Card>
+              <CardHeader>
+                <CardTitle as="h3">{t('scopeTitle')}</CardTitle>
+              </CardHeader>
+              <CardContent className="space-y-3">
+                {pendingScopeProposals.map((proposal) => (
+                  <div key={proposal.id} className="space-y-2 rounded-card border border-border bg-surface-2/30 p-3 text-sm">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Badge tone="warning">{humanizeEnum(proposal.status)}</Badge>
+                      <span className="break-all font-mono text-[11px] text-muted">{proposal.id}</span>
+                    </div>
+                    <div>
+                      <div className="text-xs text-muted">{t('scopeDelta')}</div>
+                      <pre className="mt-1 overflow-x-auto whitespace-pre-wrap break-words rounded-card border border-border bg-surface-2 p-2 font-mono text-[11px]">
+                        {pretty(proposal.delta)}
+                      </pre>
+                    </div>
+                    <div>
+                      <div className="text-xs text-muted">{t('scopeAttestation')}</div>
+                      <div className="whitespace-pre-wrap break-words text-text">{proposal.attestation_text}</div>
+                    </div>
+                    <label className="block space-y-1 text-xs text-muted">
+                      <span>{t('scopeConfirmLabel')}</span>
+                      <Textarea
+                        rows={2}
+                        value={scopeConfirmText[proposal.id] ?? ''}
+                        placeholder={t('scopeConfirmPlaceholder')}
+                        onChange={(event) =>
+                          setScopeConfirmText((current) => ({...current, [proposal.id]: event.target.value}))
+                        }
+                        disabled={actionBusy !== ''}
+                      />
+                    </label>
+                    <p className="text-[11px] text-muted">{t('scopeConfirmRequired')}</p>
+                    <Button
+                      size="sm"
+                      loading={actionBusy === `scope:${proposal.id}`}
+                      disabled={!token || actionBusy !== '' || (scopeConfirmText[proposal.id] ?? '').trim() === ''}
+                      onClick={() => void handleConfirmScope(proposal)}
+                    >
+                      {t('confirmScope')}
+                    </Button>
+                  </div>
+                ))}
+              </CardContent>
+            </Card>
+          ) : null}
+
+          <Card>
+            <CardHeader>
+              <CardTitle as="h3">{t('convergenceTitle')}</CardTitle>
+            </CardHeader>
+            <CardContent className="space-y-3 text-sm">
+              <div className="flex flex-wrap items-center gap-2">
+                <Badge tone={statusTone(detail.state)}>{humanizeEnum(detail.state)}</Badge>
+                {convergence ? (
+                  <Badge tone={convergence.passed ? 'success' : 'warning'}>
+                    {convergence.passed ? t('convergencePassed') : t('convergenceFailed')}
+                  </Badge>
+                ) : null}
+                {convergence ? (
+                  <span className="text-xs text-muted">{t('convergenceGaps', {count: convergence.gaps})}</span>
+                ) : null}
+                {waiverRecorded ? <Badge tone="warning">{t('waiverIncomplete')}</Badge> : null}
+              </div>
+              {convergence?.hash ? (
+                <div className="break-all font-mono text-[11px] text-muted">
+                  {t('convergenceAudit')}: {convergence.hash}
+                </div>
+              ) : null}
+              {waiverRecorded ? (
+                <p className="text-xs text-muted">{t('waiverIncomplete')}</p>
+              ) : (
+                <form className="space-y-2 rounded-card border border-border bg-surface-2/30 p-3" onSubmit={handleWaiver}>
+                  <div className="text-xs font-medium text-text">{t('waiverTitle')}</div>
+                  <p className="text-[11px] text-muted">{t('waiverHint')}</p>
+                  <label className="block space-y-1 text-xs text-muted">
+                    <span>{t('waiverReason')}</span>
+                    <Textarea
+                      rows={2}
+                      value={waiverReason}
+                      placeholder={t('waiverReasonPlaceholder')}
+                      onChange={(event) => setWaiverReason(event.target.value)}
+                      disabled={waiverBusy}
+                    />
+                  </label>
+                  {waiverError ? (
+                    <p role="alert" className="text-xs text-danger">
+                      {waiverError}
+                    </p>
+                  ) : null}
+                  <Button
+                    type="submit"
+                    size="sm"
+                    loading={waiverBusy}
+                    disabled={!token || waiverBusy || waiverReason.trim().length < 10}
+                  >
+                    {waiverBusy ? t('waiverSubmitting') : t('waiverSubmit')}
+                  </Button>
+                </form>
+              )}
+            </CardContent>
+          </Card>
+
+          <CoveragePanel engagementId={selectedId} />
+          <LabReplayPanel engagementId={selectedId} />
+          <TriggerPanel engagementId={selectedId} />
+
+          <Card>
+            <CardHeader>
+              <CardTitle as="h3">{t('chatTitle')}</CardTitle>
+              <p className="text-xs text-muted">{t('chatHint')}</p>
+            </CardHeader>
+            <CardContent>
+              <SupervisorChat engagementId={selectedId} />
+            </CardContent>
+          </Card>
+
+          <Card>
+            <CardHeader>
+              <CardTitle as="h3">{t('evidenceTitle')}</CardTitle>
+              <p className="text-xs text-muted">{t('evidenceHint')}</p>
+            </CardHeader>
+            <CardContent className="space-y-3">
+              <div data-testid="evidenceReveal" className="rounded-card border border-border bg-surface-2/30 p-3 text-xs">
+                <div className="font-medium text-text">{t('evidenceReveal')}</div>
+                <p className="mt-1 text-muted">{t('evidenceMaskedNote')}</p>
+                <div className="mt-2 flex flex-wrap gap-1">
+                  {EVIDENCE_CLASSES.map((secretClass) => (
+                    <Badge key={secretClass} tone="neutral">
+                      {secretClass}
+                    </Badge>
+                  ))}
+                </div>
+              </div>
+              <EvidenceViewer engagementId={selectedId} />
+            </CardContent>
+          </Card>
+
+          <Card>
+            <CardHeader>
+              <CardTitle as="h3">{t('detailsTitle')}</CardTitle>
+            </CardHeader>
+            <CardContent className="space-y-2 text-xs">
+              <details>
+                <summary className="cursor-pointer text-muted hover:text-text">
+                  {t('briefTitle')} ({briefs.length})
+                </summary>
+                <ul className="mt-2 space-y-1">
+                  {briefs.map((brief) => (
+                    <li key={brief.id} className="break-all font-mono text-[11px]">
+                      {t('briefVersion', {version: brief.version})} · {humanizeEnum(brief.status)} · {brief.content_hash}
+                    </li>
+                  ))}
+                </ul>
+              </details>
+              <details>
+                <summary className="cursor-pointer text-muted hover:text-text">
+                  {t('planTitle')} ({plans.length})
+                </summary>
+                <ul className="mt-2 space-y-1">
+                  {plans.map((plan) => (
+                    <li key={plan.id} className="break-all font-mono text-[11px]">
+                      {t('planIteration', {iteration: plan.iteration})} · {humanizeEnum(plan.kind)} ·{' '}
+                      {humanizeEnum(plan.status)} {plan.run_id ? `· ${plan.run_id}` : ''}
+                    </li>
+                  ))}
+                </ul>
+              </details>
+            </CardContent>
+          </Card>
+
+          <CampaignSkillsPanel />
+        </>
+      ) : null}
+    </div>
+  );
+}

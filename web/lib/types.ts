@@ -2960,3 +2960,233 @@ export type IAPFixtureResetResponse = {
   reset: boolean;
   status: string;
 };
+
+// V3 Campaign Concierge views. Persisted data is canonical English; UI copy is
+// localized separately. JSON fields stay `unknown` so callers narrow safely.
+export type CampaignBrief = {
+  id: string;
+  engagement_id: string;
+  version: number;
+  status: string;
+  brief: unknown;
+  brief_json: string;
+  scope: unknown;
+  scope_json: string;
+  impact_goals: string[];
+  impact_goals_json?: string;
+  target_snapshot_hash: string;
+  confirmation_text?: string;
+  content_hash: string;
+  created_by?: string;
+  approved_by?: string;
+  approved_at?: string;
+  created_at?: string;
+};
+
+export type CampaignPlan = {
+  id: string;
+  engagement_id: string;
+  brief_id: string;
+  iteration: number;
+  run_id: string;
+  kind: string;
+  status: string;
+  plan: unknown;
+  plan_json: string;
+  reason: unknown;
+  reason_json: string;
+  content_hash: string;
+  approved_by?: string;
+  approved_at?: string;
+  created_at?: string;
+};
+
+export type CampaignScopeProposal = {
+  id: string;
+  engagement_id: string;
+  status: string;
+  delta: unknown;
+  delta_json: string;
+  attestation_text: string;
+  created_at?: string;
+  approved_at?: string;
+  approved_by?: string;
+};
+
+export type CampaignCoverageItem = {
+  id: string;
+  engagement_id: string;
+  run_id?: string;
+  node_id?: string;
+  kind: string;
+  dedupe_key: string;
+  title: string;
+  status: string;
+  source: string;
+  reason?: string;
+  evidence_refs?: string[];
+  finding_ids?: string[];
+  metadata?: unknown;
+  metadata_json?: string;
+  created_at?: string;
+  updated_at?: string;
+};
+
+export type CampaignCoverageSummary = {
+  total: number;
+  by_status: Record<string, number>;
+  by_kind: Record<string, number>;
+};
+
+export type CampaignCoverageResponse = {
+  data: CampaignCoverageItem[];
+  summary?: CampaignCoverageSummary;
+  filters?: {kind?: string; status?: string; run_id?: string};
+};
+
+export type CampaignLab = {
+  id: string;
+  engagement_id: string;
+  plan_id?: string;
+  source_artifact_id?: string;
+  status: string;
+  spec: unknown;
+  spec_json?: string;
+  credentials_refs_masked?: string[];
+  runtime_refs?: unknown;
+  evidence_refs?: unknown;
+  created_at?: string;
+  updated_at?: string;
+};
+
+export type CampaignTrigger = {
+  id: string;
+  engagement_id: string;
+  phase: string;
+  kind: string;
+  run_id?: string;
+  node_id?: string;
+  lab_id?: string;
+  dedupe_key?: string;
+  payload: unknown;
+  payload_redacted_json?: string;
+  created_at?: string;
+  notified: boolean;
+  notified_at?: string;
+  notify_error?: string;
+};
+
+export type CampaignSummary = {
+  engagement_id: string;
+  name: string;
+  engagement_status: string;
+  state: string;
+  current_brief_id?: string;
+  current_plan_id?: string;
+  latest_brief?: CampaignBrief | null;
+  approved_brief?: CampaignBrief | null;
+  latest_plan?: CampaignPlan | null;
+  approved_plan?: CampaignPlan | null;
+  waiver_recorded?: boolean;
+  incomplete?: boolean;
+  updated_at?: string;
+};
+
+export type CampaignDetail = CampaignSummary & {
+  authorized_by?: string;
+  contract_ref?: string;
+  notes?: string;
+  briefs_count?: number;
+  plans_count?: number;
+  scope_proposals?: CampaignScopeProposal[];
+  scope_rules?: Array<{id: string; type: string; value: string; ports?: string; note?: string}>;
+  coverage_summary?: CampaignCoverageSummary;
+  convergence?: unknown;
+  waiver?: {recorded: boolean; incomplete: boolean};
+  labs?: CampaignLab[];
+  recent_triggers?: CampaignTrigger[];
+};
+
+export type CampaignIteration = {
+  iteration: number;
+  plan_id: string;
+  brief_id?: string;
+  kind: string;
+  status: string;
+  plan_status?: string;
+  run_id?: string;
+  content_hash?: string;
+  plan?: unknown;
+  reason?: unknown;
+  approved_by?: string;
+  approved_at?: string;
+  created_at?: string;
+  run_status?: string;
+  goal?: string;
+  run_created_at?: string;
+  run_ended_at?: string;
+};
+
+export type CampaignSkill = {
+  name: string;
+  role: string;
+  version: string;
+  hash: string;
+  content: string;
+  read_only: boolean;
+};
+
+export type CampaignSkillsResponse = {
+  read_only: boolean;
+  prompt_schema_version?: string;
+  data: CampaignSkill[];
+};
+
+export type CampaignCreateInput = {
+  name?: string;
+  notes?: string;
+};
+
+export type CampaignCreateResponse = {
+  engagement_id: string;
+  thread_id: string;
+  state: string;
+};
+
+export type CampaignBriefConfirmInput = {
+  confirmation_text: string;
+  target_snapshot_hash: string;
+  scope_proposal_ids?: string[];
+};
+
+export type CampaignPlanConfirmInput = {
+  content_hash: string;
+};
+
+export type CampaignScopeConfirmInput = {
+  attestation?: string;
+};
+
+export type CampaignWaiverInput = {
+  reason: string;
+};
+
+export type CampaignConfirmResponse = {
+  engagement_id: string;
+  state: string;
+  brief_id?: string;
+  version?: number;
+  status?: string;
+  target_snapshot_hash?: string;
+  content_hash?: string;
+  plan_id?: string;
+  kind?: string;
+  iteration?: number;
+  run_id?: string;
+  approved_by?: string;
+  approved_at?: string;
+  proposal_id?: string;
+  waived?: boolean;
+  waiver_recorded?: boolean;
+  incomplete?: boolean;
+};
