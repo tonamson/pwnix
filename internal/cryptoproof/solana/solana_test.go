@@ -429,6 +429,74 @@ func TestSolanaAllowlistUnionAndRentExemptReserve(t *testing.T) {
 	require.True(t, foundRentSkip)
 }
 
+func TestSolanaAllowlistToken2022Skip(t *testing.T) {
+	address, _, _, _, _ := solanaKeyFixture(t, 31)
+	mintT22, _, _, _, _ := solanaKeyFixture(t, 32)
+	mintT22Base64, _, _, _, _ := solanaKeyFixture(t, 33)
+	mintSPL, _, _, _, _ := solanaKeyFixture(t, 34)
+	mintUnknown, _, _, _, _ := solanaKeyFixture(t, 35)
+	mintT22Parsed, _, _, _, _ := solanaKeyFixture(t, 36)
+
+	base64Entry := func(pubkey, mintAddr, ownerProgram string, amount uint64) map[string]any {
+		mintBytes, err := base58.Decode(mintAddr)
+		require.NoError(t, err)
+		raw := make([]byte, 165)
+		copy(raw[0:32], mintBytes)
+		binary.LittleEndian.PutUint64(raw[64:72], amount)
+		raw[108] = 1
+		return map[string]any{
+			"pubkey": pubkey,
+			"account": map[string]any{
+				"data":       []string{base64.StdEncoding.EncodeToString(raw), "base64"},
+				"executable": false,
+				"lamports":   2039280,
+				"owner":      ownerProgram,
+				"rentEpoch":  0,
+				"space":      165,
+			},
+		}
+	}
+	noOwnerT22 := splAccount("NoOwnerT22Acct1111111111111111111111111111", mintT22Parsed, address, "3", 6, "initialized", "")
+	noOwnerT22Account := noOwnerT22["account"].(map[string]any)
+	noOwnerT22Data := noOwnerT22Account["data"].(map[string]any)
+	noOwnerT22Data["program"] = "spl-token-2022"
+
+	state := &fakeSolanaState{
+		genesis: "test-genesis", slot: 5, sol: 100,
+		mintFilterAccounts: map[string][]map[string]any{
+			mintT22:       {splAccount("T22Acct111111111111111111111111111111111111", mintT22, address, "5", 6, "initialized", token2022Program)},
+			mintT22Base64: {base64Entry("T22Base64Acct11111111111111111111111111111", mintT22Base64, token2022Program, 7)},
+			mintT22Parsed: {noOwnerT22},
+			mintSPL:       {splAccount("SPLAllowAcct11111111111111111111111111111", mintSPL, address, "44", 8, "initialized", splTokenProgram)},
+			mintUnknown:   {splAccount("UnknownAcct11111111111111111111111111111111", mintUnknown, address, "9", 6, "initialized", "UnknownProgram111111111111111111111111111111")},
+		},
+		mintDecimals: map[string]int{},
+	}
+	srv, state := newFakeSolana(t, state)
+	defer srv.Close()
+	ad, err := solana.New(solana.Config{RPC: srv.URL, ExpectedGenesis: "test-genesis"})
+	require.NoError(t, err)
+	snap, err := ad.Inspect(context.Background(), impactproof.InspectRequest{
+		EngagementID: "eng-1", Chain: impactproof.ChainSolana, Network: impactproof.NetworkLabLocal,
+		Address: address, TokenAllowlist: []string{mintT22, mintT22Base64, mintT22Parsed, mintSPL, mintUnknown},
+		MaxCalls: 30, Deadline: time.Now().Add(time.Minute),
+	})
+	require.NoError(t, err)
+	require.NoError(t, snap.Validate())
+	require.Len(t, snap.Tokens, 1)
+	require.Equal(t, mintSPL, snap.Tokens[0].AssetID)
+	require.Equal(t, "44", snap.Tokens[0].BalanceAtomic)
+	require.Equal(t, 8, snap.Tokens[0].Decimals)
+	tokenReasons := map[string]string{}
+	for _, skip := range snap.Skipped {
+		require.NoError(t, skip.Validate())
+		tokenReasons[skip.Capability] = skip.Reason
+	}
+	require.Equal(t, "skipped:token2022_unsupported", tokenReasons["solana_token2022"])
+	require.Equal(t, "skipped:token_program_unsupported", tokenReasons["solana_token_account"])
+	require.Equal(t, 0, state.calls["getAccountInfo"], "Token-2022/unsupported allowlist accounts are skipped before mint lookups")
+}
+
 func TestSolanaGatesIncompleteFrozenAndCapabilities(t *testing.T) {
 	capsAd, err := solana.New(solana.Config{RPC: "http://127.0.0.1:8899", ExpectedGenesis: "test-genesis"})
 	require.NoError(t, err)

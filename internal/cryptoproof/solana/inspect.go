@@ -32,6 +32,7 @@ const (
 	reasonInvalidTokenAddress = "skipped:invalid_token_address"
 	reasonMintNotFound        = "skipped:mint_not_found"
 	reasonRentUnavailable     = "capability_unavailable:rent_exempt_query_failed"
+	reasonUnsupportedProgram  = "skipped:token_program_unsupported"
 )
 
 type skipCollector struct {
@@ -367,9 +368,62 @@ func (a *Adapter) inspectAllowlistMints(ctx context.Context, budget *cryptoproof
 	return nil
 }
 
+func parsedProgramID(program string) string {
+	switch strings.ToLower(strings.TrimSpace(program)) {
+	case "spl-token":
+		return SPLTokenProgramID
+	case "spl-token-2022":
+		return Token2022ProgramID
+	default:
+		return ""
+	}
+}
+
+func extractMintFromAccountData(data json.RawMessage) string {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 {
+		return ""
+	}
+	switch trimmed[0] {
+	case '{':
+		var parsed parsedAccountData
+		if err := json.Unmarshal(trimmed, &parsed); err != nil {
+			return ""
+		}
+		return strings.TrimSpace(parsed.Parsed.Info.Mint)
+	case '[':
+		var arr []string
+		if err := json.Unmarshal(trimmed, &arr); err != nil || len(arr) < 1 {
+			return ""
+		}
+		raw, err := base64.StdEncoding.DecodeString(arr[0])
+		if err != nil || len(raw) < 32 {
+			return ""
+		}
+		return base58.Encode(raw[:32])
+	default:
+		return ""
+	}
+}
+
 func (a *Adapter) processSPLAccounts(ctx context.Context, budget *cryptoproof.CallBudget, entries []tokenAccountEntry, skips *skipCollector, set *tokenSet) error {
 	for _, entry := range entries {
 		data := bytes.TrimSpace(entry.Account.Data)
+		ownerProgram := strings.TrimSpace(entry.Account.Owner)
+		if ownerProgram == Token2022ProgramID {
+			skips.add("solana_token2022", reasonToken2022)
+			if mint := extractMintFromAccountData(entry.Account.Data); mint != "" {
+				set.seenMints[mint] = true
+			}
+			continue
+		}
+		if ownerProgram != "" && ownerProgram != SPLTokenProgramID {
+			skips.add("solana_token_account", reasonUnsupportedProgram)
+			if mint := extractMintFromAccountData(entry.Account.Data); mint != "" {
+				set.seenMints[mint] = true
+			}
+			continue
+		}
 		if len(data) == 0 {
 			return incompleteErr(fmt.Errorf("solana: token account is missing data"))
 		}
@@ -388,6 +442,23 @@ func (a *Adapter) processSPLAccounts(ctx context.Context, budget *cryptoproof.Ca
 			if strings.TrimSpace(info.Mint) == "" {
 				return incompleteErr(fmt.Errorf("solana: token account is missing mint"))
 			}
+			if parsed.Program != "" {
+				programID := parsedProgramID(parsed.Program)
+				if programID == Token2022ProgramID {
+					skips.add("solana_token2022", reasonToken2022)
+					set.seenMints[info.Mint] = true
+					continue
+				}
+				if programID != SPLTokenProgramID {
+					skips.add("solana_token_account", reasonUnsupportedProgram)
+					set.seenMints[info.Mint] = true
+					continue
+				}
+			} else if ownerProgram == "" {
+				skips.add("solana_token_account", reasonUnsupportedProgram)
+				set.seenMints[info.Mint] = true
+				continue
+			}
 			if strings.TrimSpace(info.TokenAmount.Amount) == "" {
 				return incompleteErr(fmt.Errorf("solana: token account is missing amount"))
 			}
@@ -399,6 +470,13 @@ func (a *Adapter) processSPLAccounts(ctx context.Context, budget *cryptoproof.Ca
 				return incompleteErr(fmt.Errorf("solana: token account decimals out of range"))
 			}
 		case '[':
+			if ownerProgram != SPLTokenProgramID {
+				skips.add("solana_token_account", reasonUnsupportedProgram)
+				if mint := extractMintFromAccountData(data); mint != "" {
+					set.seenMints[mint] = true
+				}
+				continue
+			}
 			var arr []string
 			if err := json.Unmarshal(data, &arr); err != nil || len(arr) < 1 {
 				return incompleteErr(fmt.Errorf("solana: base64 token account data is malformed"))

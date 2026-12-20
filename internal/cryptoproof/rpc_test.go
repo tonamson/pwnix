@@ -306,6 +306,39 @@ func TestRPCFactoryBasicAuthAndRedaction(t *testing.T) {
 	require.NotContains(t, err.Error(), "s3cr3t-pass")
 	require.Equal(t, int32(0), failCalls.Load())
 
+	// Provider errors wrapping context sentinels return the canonical sentinel
+	// and never leak secret-bearing provider error text or URLs.
+	for _, tc := range []struct {
+		name     string
+		sentinel error
+	}{
+		{name: "canceled", sentinel: context.Canceled},
+		{name: "deadline", sentinel: context.DeadlineExceeded},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var called atomic.Int32
+			rpcCtxFail, err := (&cryptoproof.Factory{
+				Endpoints: &testEndpointProvider{endpoint: cryptoproof.Endpoint{URL: "https://bitcoind.example.test", Ref: "btc-ctx-fail"}},
+				HTTPClient: &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+					called.Add(1)
+					return nil, errors.New("should not be called")
+				})},
+				BasicAuth: func(context.Context) (string, string, error) {
+					return "", "", fmt.Errorf("vault https://rpcuser:s3cr3t-pass@vault.example.test failed: %w", tc.sentinel)
+				},
+			}).Client(context.Background(), impactproof.ChainBitcoin, impactproof.NetworkMainnet, cryptoproof.EndpointExecution)
+			require.NoError(t, err)
+			err = rpcCtxFail.Call(context.Background(), "getblockcount", nil, &out)
+			require.Error(t, err)
+			require.ErrorIs(t, err, tc.sentinel)
+			require.Equal(t, tc.sentinel, err)
+			require.NotContains(t, err.Error(), "s3cr3t-pass")
+			require.NotContains(t, err.Error(), "rpcuser")
+			require.NotContains(t, err.Error(), "vault.example.test")
+			require.Equal(t, int32(0), called.Load())
+		})
+	}
+
 	// Transport errors with Basic Auth active never echo URL credentials.
 	rpcTransportFail, err := (&cryptoproof.Factory{
 		Endpoints: &testEndpointProvider{endpoint: cryptoproof.Endpoint{URL: "https://bitcoind.example.test/secret-path", Ref: "btc-transport-fail"}},

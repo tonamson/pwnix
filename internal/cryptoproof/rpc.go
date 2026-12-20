@@ -381,10 +381,14 @@ func (c *httpJSONRPC) Call(ctx context.Context, method string, params any, out a
 	if c.basicAuth != nil {
 		user, pass, authErr := c.basicAuth(ctx)
 		if authErr != nil {
-			if errors.Is(authErr, context.DeadlineExceeded) || errors.Is(authErr, context.Canceled) {
-				return authErr
+			// Never include provider error text: it may wrap credentials or a
+			// URL. Map wrapped context errors to the canonical sentinels.
+			if errors.Is(authErr, context.DeadlineExceeded) {
+				return context.DeadlineExceeded
 			}
-			// Never include provider error text: it may contain credentials.
+			if errors.Is(authErr, context.Canceled) {
+				return context.Canceled
+			}
 			return fmt.Errorf("cryptoproof: rpc %s basic auth unavailable for %s", method, c.ref)
 		}
 		authUser, authPass = user, pass
