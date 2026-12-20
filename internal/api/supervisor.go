@@ -11,6 +11,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 	"pwnix/internal/domain"
+	"pwnix/internal/store"
 )
 
 type supervisorThreadResponse struct {
@@ -39,6 +40,8 @@ type supervisorMessageResponse struct {
 	AgentRunID    string          `json:"agent_run_id"`
 	UsageRecordID string          `json:"usage_record_id"`
 	CreatedAt     time.Time       `json:"created_at"`
+	// FeedbackRating is the operator rating (1, -1) or 0 when unrated.
+	FeedbackRating int `json:"feedback_rating"`
 }
 
 func supervisorMessageResponseFrom(m domain.SupervisorMessage) supervisorMessageResponse {
@@ -150,9 +153,12 @@ func (s *Server) listSupervisorMessages(w http.ResponseWriter, r *http.Request) 
 		writeStoreErr(w, err, "supervisor thread not found")
 		return
 	}
+	ratings := s.chatFeedbackRatings(r.Context(), store.ChatSourceSupervisor, threadID)
 	out := make([]supervisorMessageResponse, 0, len(messages))
 	for _, m := range messages {
-		out = append(out, supervisorMessageResponseFrom(m))
+		resp := supervisorMessageResponseFrom(m)
+		resp.FeedbackRating = ratings[m.ID]
+		out = append(out, resp)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"data": out})
 }

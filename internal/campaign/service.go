@@ -434,7 +434,7 @@ func (s *Service) ConfirmBrief(ctx context.Context, engagementID string, version
 	if err != nil {
 		return domain.CampaignBrief{}, err
 	}
-	return st.ConfirmCampaignBrief(ctx, store.CampaignBriefConfirmInput{
+	brief, err := st.ConfirmCampaignBrief(ctx, store.CampaignBriefConfirmInput{
 		EngagementID:       strings.TrimSpace(engagementID),
 		Version:            version,
 		ConfirmationText:   confirmationText,
@@ -444,6 +444,19 @@ func (s *Service) ConfirmBrief(ctx context.Context, engagementID string, version
 		NewID:              s.newIDFn(),
 		VerifyStored:       verifyStoredBrief,
 	})
+	if err == nil {
+		syncCampaignChatRewards(ctx, st, engagementID)
+	}
+	return brief, err
+}
+
+// syncCampaignChatRewards refreshes supervisor chat trajectory rewards after
+// an operator confirmation. Best-effort: confirmation already committed and
+// rtexport re-syncs before export, so errors are ignored.
+func syncCampaignChatRewards(ctx context.Context, st *store.Store, engagementID string) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	_ = st.SyncEngagementChatRewards(ctx, strings.TrimSpace(engagementID))
 }
 
 // ProposeScopeUpdate validates and persists a proposed scope delta only. The
@@ -537,12 +550,16 @@ func (s *Service) ConfirmScopeProposal(ctx context.Context, engagementID, propos
 	if err != nil {
 		return err
 	}
-	return st.ConfirmCampaignScopeProposal(ctx, store.CampaignScopeConfirmInput{
+	err = st.ConfirmCampaignScopeProposal(ctx, store.CampaignScopeConfirmInput{
 		EngagementID: strings.TrimSpace(engagementID),
 		ProposalID:   strings.TrimSpace(proposalID),
 		Now:          s.now(),
 		NewID:        s.newIDFn(),
 	})
+	if err == nil {
+		syncCampaignChatRewards(ctx, st, engagementID)
+	}
+	return err
 }
 
 // ProposePlan validates and persists a proposed initial, update or follow-up
@@ -753,6 +770,7 @@ func (s *Service) ConfirmPlan(ctx context.Context, engagementID, planID, content
 	if err != nil {
 		return "", err
 	}
+	syncCampaignChatRewards(ctx, st, engagementID)
 	return confirmed.RunID, nil
 }
 

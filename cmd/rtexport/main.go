@@ -462,6 +462,10 @@ func runExport(ctx context.Context, opts exportOptions) (exportSummary, error) {
 	// records; existing/corrected reward rows are preserved unless missing or
 	// stale relative to newer chat captures.
 	assembleTrajectoriesBeforeExport(ctx, st, opts)
+	// Chat trajectories (supervisor/assistant threads) derive rewards from
+	// operator feedback, action outcomes and campaign confirmations.
+	// Best-effort and idempotent, like assembly above.
+	_ = st.SyncAllChatRewards(ctx)
 
 	knowledge, err := loadKnowledgeItems(ctx, st)
 	if err != nil {
@@ -1615,8 +1619,15 @@ func (e *exportEngine) buildDPORows(records []trajectoryRecord) ([]rowWithSplit,
 	return rows, nil
 }
 
+// dpoGroupKey pairs trajectories of the same engagement and profile. Chat
+// trajectories (no run) are grouped apart from run trajectories so a chat
+// reply is only ever compared with another chat reply.
 func dpoGroupKey(rec trajectoryRecord) string {
-	return rec.tr.EngagementID + "\x00" + string(rec.tr.Profile.Effective())
+	key := rec.tr.EngagementID + "\x00" + string(rec.tr.Profile.Effective())
+	if rec.tr.RunID == "" {
+		key += "\x00chat"
+	}
+	return key
 }
 
 func (e *exportEngine) buildDPORow(chosen, rejected trajectoryRecord) (dpoRow, error) {

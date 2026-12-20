@@ -149,6 +149,9 @@ func (s *Server) confirmAssistantAction(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusServiceUnavailable, "unavailable", "playbook service is not configured")
 		return
 	}
+	// Action outcomes are chat reward facts; sync after the handler finishes
+	// (best-effort, never affects the response).
+	defer s.syncChatRewards(r.Context(), action.ThreadID)
 	claimed, err := s.deps.Store.ClaimAssistantAction(r.Context(), id, payloadHash, now)
 	if err != nil {
 		s.writeAssistantActionClaimErr(w, r.Context(), id, err)
@@ -235,6 +238,7 @@ func (s *Server) rejectAssistantAction(w http.ResponseWriter, r *http.Request) {
 		rejected.ExecutedAt = now
 	}
 	s.recordAssistantActionStatus(r.Context(), *rejected, domain.AssistantActionRejected)
+	s.syncChatRewards(r.Context(), rejected.ThreadID)
 	s.recordOperatorAuditEventContext(r.Context(), assistantActionRejectedEvent, map[string]any{
 		"thread_id":     rejected.ThreadID,
 		"action_id":     rejected.ID,

@@ -48,6 +48,8 @@ export const apiPaths = {
   supervisorThreads: () => '/api/v1/supervisor/threads',
   supervisorThreadMessages: (id) =>
     `/api/v1/supervisor/threads/${encodeId(id)}/messages`,
+  supervisorMessageFeedback: (threadId, messageId) =>
+    `/api/v1/supervisor/threads/${encodeId(threadId)}/messages/${encodeId(messageId)}/feedback`,
   supervisorThreadEvents: (id) =>
     `/api/v1/supervisor/threads/${encodeId(id)}/events`,
 
@@ -63,6 +65,8 @@ export const apiPaths = {
       limit: params.limit,
       before: params.before,
     })}`,
+  assistantMessageFeedback: (threadId, messageId) =>
+    `/api/v1/assistant/threads/${encodeId(threadId)}/messages/${encodeId(messageId)}/feedback`,
   assistantThreadEvents: (id) =>
     `/api/v1/assistant/threads/${encodeId(id)}/events`,
   assistantThreadActions: (id, params = {}) =>

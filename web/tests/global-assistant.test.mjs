@@ -1168,3 +1168,48 @@ test('GlobalAssistant and AssistantActionCard source follow the safety contract'
   assert.ok(existsSync(new URL('../app/[locale]/settings/tools/page.tsx', import.meta.url)));
   assert.ok(!existsSync(new URL('../app/[locale]/tools/page.tsx', import.meta.url)));
 });
+
+test('chat feedback thumbs: api paths, shared component contract and EN/VI copy', () => {
+  assert.equal(
+    apiPaths.assistantMessageFeedback('th 1', 'm/1'),
+    '/api/v1/assistant/threads/th%201/messages/m%2F1/feedback',
+  );
+  assert.equal(
+    apiPaths.supervisorMessageFeedback('th', 'm'),
+    '/api/v1/supervisor/threads/th/messages/m/feedback',
+  );
+
+  const api = read('../lib/api.ts');
+  assert.ok(api.includes('export async function setChatMessageFeedback('));
+  assert.ok(api.includes("method: 'DELETE'"), 'rating 0 clears via DELETE');
+  assert.ok(api.includes("jsonInit('PUT', {rating})"));
+
+  const feedback = read('../components/MessageFeedback.tsx');
+  assert.ok(feedback.includes("useTranslations('ChatFeedback')"));
+  assert.ok(feedback.includes('aria-pressed={pressed}'), 'buttons expose toggle state');
+  assert.ok(feedback.includes('aria-label={label}'), 'icon-only buttons have accessible names');
+  assert.ok(feedback.includes('role="group"'));
+  assert.ok(feedback.includes('setOverride(next)'), 'optimistic update before the request');
+  assert.ok(feedback.includes('setOverride(previous)'), 'rolls back on error');
+  assert.ok(feedback.includes("previous === value ? 0 : value"), 'pressing the active thumb clears it');
+  assert.ok(feedback.includes('role="alert"'), 'save errors are announced');
+
+  const assistant = read('../components/GlobalAssistant.tsx');
+  assert.ok(assistant.includes("import MessageFeedback from '@/components/MessageFeedback'"));
+  assert.ok(assistant.includes('kind="assistant"'));
+  assert.ok(assistant.includes("message.role === 'assistant' && !isPending"), 'only real assistant replies are rateable');
+  assert.ok(assistant.includes('rating={message.feedback_rating}'));
+
+  const supervisor = read('../components/SupervisorChat.tsx');
+  assert.ok(supervisor.includes("import MessageFeedback from '@/components/MessageFeedback'"));
+  assert.ok(supervisor.includes('kind="supervisor"'));
+  assert.ok(supervisor.includes("message.role === 'supervisor' && !isPending"));
+  assert.ok(supervisor.includes('rating={message.feedback_rating}'));
+
+  const en = readJSON('../messages/en.json').ChatFeedback;
+  const vi = readJSON('../messages/vi.json').ChatFeedback;
+  const keys = ['groupLabel', 'saveError', 'thumbsDown', 'thumbsUp'];
+  assert.deepEqual(Object.keys(en).sort(), keys);
+  assert.deepEqual(Object.keys(vi).sort(), keys);
+  for (const key of keys) assert.notEqual(en[key], vi[key], `ChatFeedback.${key} is translated`);
+});

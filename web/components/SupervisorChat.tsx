@@ -29,6 +29,7 @@ import {
   Textarea,
 } from '@/components/ui';
 import ApiUnavailable from '@/components/ApiUnavailable';
+import MessageFeedback from '@/components/MessageFeedback';
 
 type SupervisorChatProps = {
   engagementId: string;
@@ -484,6 +485,16 @@ export default function SupervisorChat({engagementId}: SupervisorChatProps) {
                       ))}
                       {content.text === '' && content.cards.length === 0 ? (
                         <div className="mt-1.5 text-sm text-muted">—</div>
+                      ) : null}
+                      {message.role === 'supervisor' && !isPending ? (
+                        <div className="mt-1.5 -ml-1">
+                          <MessageFeedback
+                            kind="supervisor"
+                            threadId={message.thread_id}
+                            messageId={message.id}
+                            rating={message.feedback_rating}
+                          />
+                        </div>
                       ) : null}
                     </article>
                   );

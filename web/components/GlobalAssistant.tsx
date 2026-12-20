@@ -39,6 +39,7 @@ import type {
   ListResponse,
 } from '@/lib/types';
 import AssistantActionCard from '@/components/AssistantActionCard';
+import MessageFeedback from '@/components/MessageFeedback';
 import SafeMarkdown from '@/components/SafeMarkdown';
 import {Badge, Button, Skeleton, Textarea} from '@/components/ui';
 
@@ -779,6 +780,14 @@ export default function GlobalAssistant() {
                           <time dateTime={message.created_at} className="px-1 text-[11px] text-muted">
                             {isPending ? t('sending') : formatDateTimeLocal(message.created_at, locale)}
                           </time>
+                          {message.role === 'assistant' && !isPending ? (
+                            <MessageFeedback
+                              kind="assistant"
+                              threadId={message.thread_id}
+                              messageId={message.id}
+                              rating={message.feedback_rating}
+                            />
+                          ) : null}
                         </article>
                       );
                     })}

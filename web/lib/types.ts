@@ -387,6 +387,8 @@ export type SupervisorMessage = {
   agent_run_id: string;
   usage_record_id: string;
   created_at: string;
+  /** Operator rating: 1 (thumbs up), -1 (thumbs down) or 0/absent when unrated. */
+  feedback_rating?: ChatFeedbackRating;
 };
 
 export type PostSupervisorMessageResponse = {
@@ -429,7 +431,11 @@ export type AssistantMessage = {
   context_json: AssistantContext | unknown;
   usage_record_id: string;
   created_at: string;
+  /** Operator rating: 1 (thumbs up), -1 (thumbs down) or 0/absent when unrated. */
+  feedback_rating?: ChatFeedbackRating;
 };
+
+export type ChatFeedbackRating = -1 | 0 | 1;
 
 export type AssistantCitation = {
   label: string;
