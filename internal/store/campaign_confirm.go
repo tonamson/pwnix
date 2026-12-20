@@ -1130,7 +1130,9 @@ func (s *Store) ConfirmCampaignPlan(ctx context.Context, in CampaignPlanConfirmI
 			return err
 		}
 		if planNow.Status != domain.CampaignPlanApproved || planNow.ApprovedBy != confirmActorOperator ||
-			formatTime(planNow.ApprovedAt) != formatTime(confirmed.ApprovedAt) || planNow.RunID != original.RunID {
+			formatTime(planNow.ApprovedAt) != formatTime(confirmed.ApprovedAt) ||
+			(planNow.RunID != original.RunID &&
+				!(confirmed.Kind != domain.CampaignPlanUpdate && runID != "" && planNow.RunID == runID)) {
 			return fmt.Errorf("%w: campaign plan confirmation claim changed concurrently", ErrConflict)
 		}
 		switch confirmed.Kind {

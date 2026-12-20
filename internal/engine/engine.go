@@ -213,6 +213,10 @@ type Config struct {
 	// CampaignService exposes campaign orchestration lookups (V3 Task 7/8).
 	// Nil keeps legacy behavior for engagements without campaign state.
 	CampaignService *campaign.Service
+	// CoverageService reads the campaign coverage ledger/review/convergence
+	// audit for supervisor tools and report gates. Nil constructs a
+	// zero-value-safe service from Store/Redactor.
+	CoverageService *campaign.CoverageService
 	// LabService holds lab replay dependencies (runtime, artifacts, notifier,
 	// redactor). Nil constructs a zero-value-safe service from Engine fields.
 	LabService *LabService
@@ -296,6 +300,8 @@ type Engine struct {
 	WorkerRoleContexts WorkerRoleContextProvider
 	// CampaignService exposes campaign orchestration lookups.
 	CampaignService *campaign.Service
+	// CoverageService reads campaign coverage/review/convergence state.
+	CoverageService *campaign.CoverageService
 	// LabService holds lab replay dependencies.
 	LabService *LabService
 	// LabRuntime is the runtime provider used by lab replay jobs.
@@ -394,6 +400,7 @@ func New(cfg Config) *Engine {
 		SessionOpHandlers:   cfg.SessionOpHandlers,
 		WorkerRoleContexts:  cfg.WorkerRoleContexts,
 		CampaignService:     cfg.CampaignService,
+		CoverageService:     cfg.CoverageService,
 		LabService:          cfg.LabService,
 		LabRuntime:          cfg.LabRuntime,
 		Notifier:            cfg.Notifier,

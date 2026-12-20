@@ -1052,6 +1052,12 @@ type fakeSupervisorTools struct {
 	cleanupCalls         []proposeCleanupCall
 	knowledgeSearchCalls []json.RawMessage
 	knowledgeGetCalls    []knowledgeGetCall
+	briefCalls           []campaignBriefCall
+	scopeCalls           []campaignScopeCall
+	campaignPlanCalls    []campaignPlanCall
+	planUpdateCalls      []planUpdateCall
+	reviewCalls          []string
+	convergenceCalls     []string
 
 	startRunID         string
 	statusRes          string
@@ -1062,6 +1068,12 @@ type fakeSupervisorTools struct {
 	playbookRunID      string
 	knowledgeSearchRes string
 	knowledgeGetRes    string
+	briefRes           string
+	scopeRes           string
+	campaignPlanRes    string
+	planUpdateRes      string
+	reviewRes          string
+	convergenceRes     string
 	startErr           error
 	statusErr          error
 	graphErr           error
@@ -1073,6 +1085,31 @@ type fakeSupervisorTools struct {
 	findingsErr        error
 	cleanupErr         error
 	knowledgeErr       error
+	campaignErr        error
+}
+
+type campaignBriefCall struct {
+	engagementID string
+	briefJSON    string
+}
+
+type campaignScopeCall struct {
+	engagementID string
+	deltaJSON    string
+	attestation  string
+}
+
+type campaignPlanCall struct {
+	engagementID string
+	planJSON     string
+	reasonJSON   string
+}
+
+type planUpdateCall struct {
+	engagementID string
+	runID        string
+	updateJSON   string
+	reasonJSON   string
 }
 
 func (f *fakeSupervisorTools) StartRunPlan(ctx context.Context, engagementID, goal, modelRouting string) (string, error) {
@@ -1149,10 +1186,78 @@ func (f *fakeSupervisorTools) GetKnowledgeAttack(ctx context.Context, id string,
 	return f.knowledgeGetRes, f.knowledgeErr
 }
 
+func (f *fakeSupervisorTools) UpdateCampaignBrief(ctx context.Context, engagementID, briefJSON string) (string, error) {
+	f.briefCalls = append(f.briefCalls, campaignBriefCall{engagementID: engagementID, briefJSON: briefJSON})
+	if f.campaignErr != nil {
+		return "", f.campaignErr
+	}
+	if f.briefRes != "" {
+		return f.briefRes, nil
+	}
+	return `{"status":"proposed"}`, nil
+}
+
+func (f *fakeSupervisorTools) ProposeScopeUpdate(ctx context.Context, engagementID, deltaJSON, attestation string) (string, error) {
+	f.scopeCalls = append(f.scopeCalls, campaignScopeCall{engagementID: engagementID, deltaJSON: deltaJSON, attestation: attestation})
+	if f.campaignErr != nil {
+		return "", f.campaignErr
+	}
+	if f.scopeRes != "" {
+		return f.scopeRes, nil
+	}
+	return `{"status":"proposed"}`, nil
+}
+
+func (f *fakeSupervisorTools) ProposeCampaignPlan(ctx context.Context, engagementID, planJSON, reasonJSON string) (string, error) {
+	f.campaignPlanCalls = append(f.campaignPlanCalls, campaignPlanCall{engagementID: engagementID, planJSON: planJSON, reasonJSON: reasonJSON})
+	if f.campaignErr != nil {
+		return "", f.campaignErr
+	}
+	if f.campaignPlanRes != "" {
+		return f.campaignPlanRes, nil
+	}
+	return `{"status":"proposed"}`, nil
+}
+
+func (f *fakeSupervisorTools) ProposePlanUpdate(ctx context.Context, engagementID, runID, updateJSON, reasonJSON string) (string, error) {
+	f.planUpdateCalls = append(f.planUpdateCalls, planUpdateCall{engagementID: engagementID, runID: runID, updateJSON: updateJSON, reasonJSON: reasonJSON})
+	if f.campaignErr != nil {
+		return "", f.campaignErr
+	}
+	if f.planUpdateRes != "" {
+		return f.planUpdateRes, nil
+	}
+	return `{"status":"proposed"}`, nil
+}
+
+func (f *fakeSupervisorTools) ReviewCampaignProgress(ctx context.Context, engagementID string) (string, error) {
+	f.reviewCalls = append(f.reviewCalls, engagementID)
+	if f.campaignErr != nil {
+		return "", f.campaignErr
+	}
+	if f.reviewRes != "" {
+		return f.reviewRes, nil
+	}
+	return `{"state":"draft"}`, nil
+}
+
+func (f *fakeSupervisorTools) CampaignConvergenceAudit(ctx context.Context, engagementID string) (string, error) {
+	f.convergenceCalls = append(f.convergenceCalls, engagementID)
+	if f.campaignErr != nil {
+		return "", f.campaignErr
+	}
+	if f.convergenceRes != "" {
+		return f.convergenceRes, nil
+	}
+	return `{"passed":false,"gaps":[]}`, nil
+}
+
 func (f *fakeSupervisorTools) totalCalls() int {
 	return len(f.startCalls) + len(f.statusCalls) + len(f.graphCalls) + len(f.caseCalls) + len(f.reportCalls) + len(f.controlCalls) +
 		len(f.runPlaybookCalls) + len(f.topologyCalls) + len(f.findingsCalls) + len(f.cleanupCalls) +
-		len(f.knowledgeSearchCalls) + len(f.knowledgeGetCalls)
+		len(f.knowledgeSearchCalls) + len(f.knowledgeGetCalls) +
+		len(f.briefCalls) + len(f.scopeCalls) + len(f.campaignPlanCalls) + len(f.planUpdateCalls) +
+		len(f.reviewCalls) + len(f.convergenceCalls)
 }
 
 func activeEngagement(now time.Time) domain.Engagement {
@@ -1236,7 +1341,7 @@ func TestSupervisorToolCallAndResponse(t *testing.T) {
 	assert.Equal(t, "run-1", first.RunID)
 	assert.Equal(t, "profile-model", first.Req.Model)
 	assert.Equal(t, supervisorMaxTokens, first.Req.MaxTokens)
-	require.Len(t, first.Req.Tools, 12)
+	require.Len(t, first.Req.Tools, 18)
 	var toolNames []string
 	for _, spec := range first.Req.Tools {
 		toolNames = append(toolNames, spec.Name)
@@ -1248,6 +1353,8 @@ func TestSupervisorToolCallAndResponse(t *testing.T) {
 		ToolListCaseItems, ToolRequestReport, ToolProposeRunControl,
 		ToolRunPlaybook, ToolGetTopology, ToolListFindings, ToolProposeCleanup,
 		ToolKnowledgeAttackSearch, ToolKnowledgeAttackGet,
+		ToolUpdateCampaignBrief, ToolProposeScopeUpdate, ToolProposeCampaignPlan,
+		ToolProposePlanUpdate, ToolReviewCampaignProgress, ToolCampaignConvergenceAudit,
 	}, toolNames)
 
 	system := first.Req.System
@@ -1290,7 +1397,7 @@ func TestSupervisorToolCallAndResponse(t *testing.T) {
 	assert.Equal(t, 1, strings.Count(rawTextMessage(first.Req.Messages), "UNTRUSTED_SUPERVISOR_CASE"))
 
 	second := gw.calls[1]
-	require.Len(t, second.Req.Tools, 12)
+	require.Len(t, second.Req.Tools, 18)
 	require.GreaterOrEqual(t, len(second.Req.Messages), 6)
 	assistant := second.Req.Messages[4]
 	require.Equal(t, providers.RoleAssistant, assistant.Role)
@@ -1312,7 +1419,7 @@ func TestSupervisorToolCallAndResponse(t *testing.T) {
 
 func TestSupervisorToolSpecs(t *testing.T) {
 	specs := SupervisorToolSpecs()
-	require.Len(t, specs, 12)
+	require.Len(t, specs, 18)
 	specs[0].Name = "mutated"
 	specs[0].InputSchema[0] = 'X'
 	again := SupervisorToolSpecs()

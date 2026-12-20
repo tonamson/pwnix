@@ -568,12 +568,22 @@ func (e *Engine) ExecuteSupervisorTurn(ctx context.Context, threadID, messageID 
 	if err != nil {
 		return err
 	}
+	campaignSummary, err := e.supervisorCampaignSummary(ctx, thread.EngagementID)
+	if err != nil {
+		return err
+	}
+	allowDraft := false
+	if strings.TrimSpace(campaignSummary) != "" && eng.Status == domain.EngagementDraft {
+		if state, serr := e.Store.GetCampaignState(ctx, thread.EngagementID); serr == nil && state.State == domain.CampaignDraft {
+			allowDraft = true
+		}
+	}
 	if e.Agents == nil {
 		return errors.New("engine: agents are not configured")
 	}
 	var call agents.CallContext
 	call.AgentRole = agents.RoleSupervisor
-	if eng.Authorized(e.now()) {
+	if eng.Authorized(e.now()) || allowDraft {
 		if e.Router == nil {
 			return errors.New("engine: router is not configured")
 		}
@@ -591,6 +601,8 @@ func (e *Engine) ExecuteSupervisorTurn(ctx context.Context, threadID, messageID 
 		Engagement:      *eng,
 		Policy:          policy,
 		ScopeSummary:    scopeSummary,
+		CampaignSummary: campaignSummary,
+		AllowDraft:      allowDraft,
 		Messages:        messages,
 		UntrustedDigest: digest,
 		Tools:           &supervisorTools{engine: e, threadID: thread.ID, engagementID: thread.EngagementID},
@@ -705,6 +717,14 @@ func (t *supervisorTools) StartRunPlan(ctx context.Context, engagementID, goal, 
 	if engagementID != t.engagementID {
 		return "", t.deny(ctx, nil, agents.ToolStartRunPlan, "engagement_id does not match this thread's engagement")
 	}
+	state, err := t.engine.Store.GetCampaignState(ctx, engagementID)
+	if err == nil {
+		return t.startCampaignRunPlan(ctx, engagementID, state)
+	}
+	if !errors.Is(err, store.ErrNotFound) {
+		return "", err
+	}
+	// Legacy engagements without campaign state keep the existing behavior.
 	eng, err := t.engine.Store.GetEngagement(ctx, t.engagementID)
 	if err != nil {
 		return "", err
@@ -803,6 +823,14 @@ func (t *supervisorTools) RequestReport(ctx context.Context, runID string) error
 	if err != nil {
 		return err
 	}
+	state, err := t.engine.Store.GetCampaignState(ctx, run.EngagementID)
+	if err == nil {
+		return t.requestCampaignReport(ctx, run, state)
+	}
+	if !errors.Is(err, store.ErrNotFound) {
+		return err
+	}
+	// Legacy engagements without campaign state keep the existing report path.
 	if isTerminalRun(run.Status) {
 		return fmt.Errorf("%w: run %s is %s and cannot create a report", store.ErrConflict, run.ID, run.Status)
 	}

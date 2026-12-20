@@ -32,6 +32,16 @@ const (
 	// touch the sandbox/network or change scope/approvals.
 	ToolKnowledgeAttackSearch = "knowledge_attack_search"
 	ToolKnowledgeAttackGet    = "knowledge_attack_get"
+	// Campaign orchestration proposal/read-only tools. They persist pending
+	// proposals or deterministic summaries only; operator-authenticated API
+	// confirmation is always required and the LLM can never approve, confirm,
+	// expand scope or set policy/credentials.
+	ToolUpdateCampaignBrief      = "update_campaign_brief"
+	ToolProposeScopeUpdate       = "propose_scope_update"
+	ToolProposeCampaignPlan      = "propose_campaign_plan"
+	ToolProposePlanUpdate        = "propose_plan_update"
+	ToolReviewCampaignProgress   = "review_campaign_progress"
+	ToolCampaignConvergenceAudit = "campaign_convergence_audit"
 )
 
 var supervisorToolSpecs = []providers.ToolSpec{
@@ -95,6 +105,36 @@ var supervisorToolSpecs = []providers.ToolSpec{
 		Description: "Read one attack idea (idea_*) or full CVE distill document (kdoc_*) from the local read-only corpus, optionally with the owning document. Unknown/non-ready entries return not_found; integrity failures fail closed. Reference only: never executes, approves, changes scope or touches the sandbox/network.",
 		InputSchema: json.RawMessage(`{"type":"object","additionalProperties":false,"properties":{"id":{"type":"string","minLength":1,"maxLength":128,"pattern":"^(idea|kdoc)_[A-Za-z0-9-]{8,64}$"},"include_doc":{"type":"boolean"}},"required":["id"]}`),
 	},
+	{
+		Name:        ToolUpdateCampaignBrief,
+		Description: "Proposal-only: persist a new proposed Campaign Brief version (name, objective, targets, scope delta, impact goals, optional lab spec/constraints) for operator confirmation. Never activates the engagement, applies scope, sets policy or confirms anything; no run starts.",
+		InputSchema: json.RawMessage(`{"type":"object","additionalProperties":false,"required":["engagement_id","brief_json"],"properties":{"engagement_id":{"type":"string","minLength":1,"maxLength":128},"brief_json":{"type":"string","minLength":1,"maxLength":65536}}}`),
+	},
+	{
+		Name:        ToolProposeScopeUpdate,
+		Description: "Proposal-only: persist a proposed scope add/remove delta and owner attestation text for operator confirmation. Never applies scope rules, changes policy or expands authorization; unknown/foreign rules fail closed.",
+		InputSchema: json.RawMessage(`{"type":"object","additionalProperties":false,"required":["engagement_id","delta_json","attestation"],"properties":{"engagement_id":{"type":"string","minLength":1,"maxLength":128},"delta_json":{"type":"string","minLength":1,"maxLength":65536},"attestation":{"type":"string","minLength":1,"maxLength":8192}}}`),
+	},
+	{
+		Name:        ToolProposeCampaignPlan,
+		Description: "Proposal-only: persist a proposed initial or follow-up campaign plan with its reason JSON for operator confirmation. Never starts a run or approves the plan; plan content and reason are strictly validated.",
+		InputSchema: json.RawMessage(`{"type":"object","additionalProperties":false,"required":["engagement_id","plan_json","reason_json"],"properties":{"engagement_id":{"type":"string","minLength":1,"maxLength":128},"plan_json":{"type":"string","minLength":1,"maxLength":65536},"reason_json":{"type":"string","minLength":1,"maxLength":65536}}}`),
+	},
+	{
+		Name:        ToolProposePlanUpdate,
+		Description: "Proposal-only: persist a pending-only plan update (add new nodes and/or cancel pending nodes) for the active iterating campaign run. Running, completed or unknown nodes are rejected; operator confirmation is required and the engine applies it later.",
+		InputSchema: json.RawMessage(`{"type":"object","additionalProperties":false,"required":["engagement_id","run_id","update_json","reason_json"],"properties":{"engagement_id":{"type":"string","minLength":1,"maxLength":128},"run_id":{"type":"string","minLength":1,"maxLength":128},"update_json":{"type":"string","minLength":1,"maxLength":65536},"reason_json":{"type":"string","minLength":1,"maxLength":65536}}}`),
+	},
+	{
+		Name:        ToolReviewCampaignProgress,
+		Description: "Read-only: return a deterministic Campaign Review summary (state, findings verification counts, coverage counts by status, open lead/chain/impact-goal IDs, caps status). Never mutates state, coverage, scope or runs.",
+		InputSchema: json.RawMessage(`{"type":"object","additionalProperties":false,"required":["engagement_id"],"properties":{"engagement_id":{"type":"string","minLength":1,"maxLength":128}}}`),
+	},
+	{
+		Name:        ToolCampaignConvergenceAudit,
+		Description: "Read-only: run the deterministic convergence audit and return passed, safe gap codes/IDs and audit_hash. Never transitions state or approves a report; operator waiver/report authorization remains an authenticated API action.",
+		InputSchema: json.RawMessage(`{"type":"object","additionalProperties":false,"required":["engagement_id"],"properties":{"engagement_id":{"type":"string","minLength":1,"maxLength":128}}}`),
+	},
 }
 
 // SupervisorToolSpecs returns a copy of the internal orchestration tool specs.
@@ -128,15 +168,34 @@ type SupervisorTools interface {
 	// corpus.
 	SearchKnowledgeAttacks(ctx context.Context, args json.RawMessage) (string, error)
 	GetKnowledgeAttack(ctx context.Context, id string, includeDoc bool) (string, error)
+	// Campaign orchestration proposal/read-only tools. All mutations persist
+	// pending proposals only (never operator confirmations/approvals, scope
+	// application, policy changes or run starts).
+	UpdateCampaignBrief(ctx context.Context, engagementID string, briefJSON string) (string, error)
+	ProposeScopeUpdate(ctx context.Context, engagementID, deltaJSON, attestation string) (string, error)
+	ProposeCampaignPlan(ctx context.Context, engagementID, planJSON, reasonJSON string) (string, error)
+	ProposePlanUpdate(ctx context.Context, engagementID, runID, updateJSON, reasonJSON string) (string, error)
+	ReviewCampaignProgress(ctx context.Context, engagementID string) (string, error)
+	CampaignConvergenceAudit(ctx context.Context, engagementID string) (string, error)
 }
 
 // SupervisorRequest is the input to one Supervisor chat turn.
 type SupervisorRequest struct {
-	Call            CallContext
-	Thread          domain.SupervisorThread
-	Engagement      domain.Engagement
-	Policy          domain.EngagementPolicy
-	ScopeSummary    string
+	Call         CallContext
+	Thread       domain.SupervisorThread
+	Engagement   domain.Engagement
+	Policy       domain.EngagementPolicy
+	ScopeSummary string
+	// CampaignSummary is a bounded, harness-generated campaign state summary
+	// (state, approved brief/plan IDs/versions/hashes and coverage counts; no
+	// raw untrusted brief/plan JSON or secrets). Engine builds it from the
+	// store; agents never fetch campaign data directly.
+	CampaignSummary string
+	// AllowDraft permits chat/proposal turns for a draft campaign engagement
+	// that is intentionally not yet operator-authorized/active. The engine
+	// only sets it when a draft campaign_states row and draft engagement exist;
+	// tool handlers still enforce campaign/plan gates fail-closed.
+	AllowDraft      bool
 	Messages        []domain.SupervisorMessage
 	UntrustedDigest string
 	Tools           SupervisorTools
@@ -199,6 +258,9 @@ func buildSupervisorContextMessage(req SupervisorRequest, nonce string) provider
 	fmt.Fprintf(&b, "Status: %s\n", string(eng.Status))
 	fmt.Fprintf(&b, "Authorization window: %s\n", formatAuthorizationWindow(eng))
 	fmt.Fprintf(&b, "Scope summary: %s\n", orNone(req.ScopeSummary))
+	if strings.TrimSpace(req.CampaignSummary) != "" {
+		fmt.Fprintf(&b, "Campaign state summary (trusted harness data): %s\n", req.CampaignSummary)
+	}
 	pol := req.Policy
 	fmt.Fprintf(&b, "Policy:\n- Approval mode: %s\n- Passive sources enabled: %s\n- Allowed packs/tools: %s\n- Max rate per minute: %d\n- Auto web research: %t\n- CVE watch enabled: %t\n- Default budget tokens: %d\n",
 		orNone(string(pol.ApprovalMode)),
@@ -309,6 +371,93 @@ type knowledgeAttackSearchArgs struct {
 type knowledgeAttackGetArgs struct {
 	ID         string `json:"id"`
 	IncludeDoc bool   `json:"include_doc,omitempty"`
+}
+
+type campaignBriefToolArgs struct {
+	EngagementID string `json:"engagement_id"`
+	BriefJSON    string `json:"brief_json"`
+}
+
+type proposeScopeToolArgs struct {
+	EngagementID string `json:"engagement_id"`
+	DeltaJSON    string `json:"delta_json"`
+	Attestation  string `json:"attestation"`
+}
+
+type proposeCampaignPlanToolArgs struct {
+	EngagementID string `json:"engagement_id"`
+	PlanJSON     string `json:"plan_json"`
+	ReasonJSON   string `json:"reason_json"`
+}
+
+type proposePlanUpdateToolArgs struct {
+	EngagementID string `json:"engagement_id"`
+	RunID        string `json:"run_id"`
+	UpdateJSON   string `json:"update_json"`
+	ReasonJSON   string `json:"reason_json"`
+}
+
+const (
+	maxSupervisorCampaignRawArgs     = 256 * 1024
+	maxSupervisorCampaignIDLen       = 128
+	maxSupervisorCampaignJSONBytes   = 64 * 1024
+	maxSupervisorCampaignAttestation = 8192
+)
+
+func parseCampaignSupervisorArgs(raw string, out any) error {
+	if len(raw) > maxSupervisorCampaignRawArgs {
+		return fmt.Errorf("arguments exceed %d bytes", maxSupervisorCampaignRawArgs)
+	}
+	return parseStrictJSON(raw, out)
+}
+
+func validateSupervisorCampaignID(field, value string) (string, error) {
+	trimmed := strings.TrimSpace(value)
+	if trimmed == "" {
+		return "", fmt.Errorf("%s is required", field)
+	}
+	if len(trimmed) > maxSupervisorCampaignIDLen {
+		return "", fmt.Errorf("%s exceeds %d bytes", field, maxSupervisorCampaignIDLen)
+	}
+	for _, r := range trimmed {
+		if r < 0x20 || r == 0x7f {
+			return "", fmt.Errorf("%s contains a control character", field)
+		}
+	}
+	return trimmed, nil
+}
+
+func validateSupervisorCampaignJSONString(field, value string) (string, error) {
+	if !utf8.ValidString(value) {
+		return "", fmt.Errorf("%s is not valid UTF-8", field)
+	}
+	trimmed := strings.TrimSpace(value)
+	if trimmed == "" {
+		return "", fmt.Errorf("%s is required", field)
+	}
+	if len(value) > maxSupervisorCampaignJSONBytes {
+		return "", fmt.Errorf("%s exceeds %d bytes", field, maxSupervisorCampaignJSONBytes)
+	}
+	return trimmed, nil
+}
+
+func validateSupervisorCampaignAttestation(value string) (string, error) {
+	if !utf8.ValidString(value) {
+		return "", errors.New("attestation is not valid UTF-8")
+	}
+	trimmed := strings.TrimSpace(value)
+	if trimmed == "" {
+		return "", errors.New("attestation is required")
+	}
+	if len(value) > maxSupervisorCampaignAttestation {
+		return "", fmt.Errorf("attestation exceeds %d bytes", maxSupervisorCampaignAttestation)
+	}
+	for _, r := range trimmed {
+		if (r < 0x20 && r != '\t' && r != '\n' && r != '\r') || r == 0x7f {
+			return "", errors.New("attestation contains a control character")
+		}
+	}
+	return trimmed, nil
 }
 
 var (
@@ -704,6 +853,182 @@ func invokeSupervisorTool(ctx context.Context, tools SupervisorTools, req Superv
 			return toolErrorResult("knowledge_attack_get failed: " + err.Error()), true
 		}
 		return WrapUntrusted(nonce, "tool_result", output), false
+
+	case ToolUpdateCampaignBrief:
+		var args campaignBriefToolArgs
+		if err := parseCampaignSupervisorArgs(call.Arguments, &args); err != nil {
+			return toolErrorResult("invalid arguments for update_campaign_brief: " + err.Error()), true
+		}
+		engagementID, err := validateSupervisorCampaignID("engagement_id", args.EngagementID)
+		if err != nil {
+			return toolErrorResult("invalid arguments for update_campaign_brief: " + err.Error()), true
+		}
+		if req.Engagement.ID != "" && engagementID != req.Engagement.ID {
+			return toolErrorResult("update_campaign_brief: engagement_id does not match the current engagement"), true
+		}
+		briefJSON, err := validateSupervisorCampaignJSONString("brief_json", args.BriefJSON)
+		if err != nil {
+			return toolErrorResult("invalid arguments for update_campaign_brief: " + err.Error()), true
+		}
+		if tools == nil {
+			return toolErrorResult("update_campaign_brief is unavailable"), true
+		}
+		output, err := tools.UpdateCampaignBrief(ctx, engagementID, briefJSON)
+		if err != nil {
+			return toolErrorResult("update_campaign_brief failed: " + err.Error()), true
+		}
+		if strings.TrimSpace(output) == "" {
+			return toolErrorResult("update_campaign_brief returned an empty summary"), true
+		}
+		return output, false
+
+	case ToolProposeScopeUpdate:
+		var args proposeScopeToolArgs
+		if err := parseCampaignSupervisorArgs(call.Arguments, &args); err != nil {
+			return toolErrorResult("invalid arguments for propose_scope_update: " + err.Error()), true
+		}
+		engagementID, err := validateSupervisorCampaignID("engagement_id", args.EngagementID)
+		if err != nil {
+			return toolErrorResult("invalid arguments for propose_scope_update: " + err.Error()), true
+		}
+		if req.Engagement.ID != "" && engagementID != req.Engagement.ID {
+			return toolErrorResult("propose_scope_update: engagement_id does not match the current engagement"), true
+		}
+		deltaJSON, err := validateSupervisorCampaignJSONString("delta_json", args.DeltaJSON)
+		if err != nil {
+			return toolErrorResult("invalid arguments for propose_scope_update: " + err.Error()), true
+		}
+		attestation, err := validateSupervisorCampaignAttestation(args.Attestation)
+		if err != nil {
+			return toolErrorResult("invalid arguments for propose_scope_update: " + err.Error()), true
+		}
+		if tools == nil {
+			return toolErrorResult("propose_scope_update is unavailable"), true
+		}
+		output, err := tools.ProposeScopeUpdate(ctx, engagementID, deltaJSON, attestation)
+		if err != nil {
+			return toolErrorResult("propose_scope_update failed: " + err.Error()), true
+		}
+		if strings.TrimSpace(output) == "" {
+			return toolErrorResult("propose_scope_update returned an empty summary"), true
+		}
+		return output, false
+
+	case ToolProposeCampaignPlan:
+		var args proposeCampaignPlanToolArgs
+		if err := parseCampaignSupervisorArgs(call.Arguments, &args); err != nil {
+			return toolErrorResult("invalid arguments for propose_campaign_plan: " + err.Error()), true
+		}
+		engagementID, err := validateSupervisorCampaignID("engagement_id", args.EngagementID)
+		if err != nil {
+			return toolErrorResult("invalid arguments for propose_campaign_plan: " + err.Error()), true
+		}
+		if req.Engagement.ID != "" && engagementID != req.Engagement.ID {
+			return toolErrorResult("propose_campaign_plan: engagement_id does not match the current engagement"), true
+		}
+		planJSON, err := validateSupervisorCampaignJSONString("plan_json", args.PlanJSON)
+		if err != nil {
+			return toolErrorResult("invalid arguments for propose_campaign_plan: " + err.Error()), true
+		}
+		reasonJSON, err := validateSupervisorCampaignJSONString("reason_json", args.ReasonJSON)
+		if err != nil {
+			return toolErrorResult("invalid arguments for propose_campaign_plan: " + err.Error()), true
+		}
+		if tools == nil {
+			return toolErrorResult("propose_campaign_plan is unavailable"), true
+		}
+		output, err := tools.ProposeCampaignPlan(ctx, engagementID, planJSON, reasonJSON)
+		if err != nil {
+			return toolErrorResult("propose_campaign_plan failed: " + err.Error()), true
+		}
+		if strings.TrimSpace(output) == "" {
+			return toolErrorResult("propose_campaign_plan returned an empty summary"), true
+		}
+		return output, false
+
+	case ToolProposePlanUpdate:
+		var args proposePlanUpdateToolArgs
+		if err := parseCampaignSupervisorArgs(call.Arguments, &args); err != nil {
+			return toolErrorResult("invalid arguments for propose_plan_update: " + err.Error()), true
+		}
+		engagementID, err := validateSupervisorCampaignID("engagement_id", args.EngagementID)
+		if err != nil {
+			return toolErrorResult("invalid arguments for propose_plan_update: " + err.Error()), true
+		}
+		if req.Engagement.ID != "" && engagementID != req.Engagement.ID {
+			return toolErrorResult("propose_plan_update: engagement_id does not match the current engagement"), true
+		}
+		runID, err := validateSupervisorCampaignID("run_id", args.RunID)
+		if err != nil {
+			return toolErrorResult("invalid arguments for propose_plan_update: " + err.Error()), true
+		}
+		updateJSON, err := validateSupervisorCampaignJSONString("update_json", args.UpdateJSON)
+		if err != nil {
+			return toolErrorResult("invalid arguments for propose_plan_update: " + err.Error()), true
+		}
+		reasonJSON, err := validateSupervisorCampaignJSONString("reason_json", args.ReasonJSON)
+		if err != nil {
+			return toolErrorResult("invalid arguments for propose_plan_update: " + err.Error()), true
+		}
+		if tools == nil {
+			return toolErrorResult("propose_plan_update is unavailable"), true
+		}
+		output, err := tools.ProposePlanUpdate(ctx, engagementID, runID, updateJSON, reasonJSON)
+		if err != nil {
+			return toolErrorResult("propose_plan_update failed: " + err.Error()), true
+		}
+		if strings.TrimSpace(output) == "" {
+			return toolErrorResult("propose_plan_update returned an empty summary"), true
+		}
+		return output, false
+
+	case ToolReviewCampaignProgress:
+		var args engagementIDArgs
+		if err := parseCampaignSupervisorArgs(call.Arguments, &args); err != nil {
+			return toolErrorResult("invalid arguments for review_campaign_progress: " + err.Error()), true
+		}
+		engagementID, err := validateSupervisorCampaignID("engagement_id", args.EngagementID)
+		if err != nil {
+			return toolErrorResult("invalid arguments for review_campaign_progress: " + err.Error()), true
+		}
+		if req.Engagement.ID != "" && engagementID != req.Engagement.ID {
+			return toolErrorResult("review_campaign_progress: engagement_id does not match the current engagement"), true
+		}
+		if tools == nil {
+			return toolErrorResult("review_campaign_progress is unavailable"), true
+		}
+		output, err := tools.ReviewCampaignProgress(ctx, engagementID)
+		if err != nil {
+			return toolErrorResult("review_campaign_progress failed: " + err.Error()), true
+		}
+		if strings.TrimSpace(output) == "" {
+			return toolErrorResult("review_campaign_progress returned an empty summary"), true
+		}
+		return output, false
+
+	case ToolCampaignConvergenceAudit:
+		var args engagementIDArgs
+		if err := parseCampaignSupervisorArgs(call.Arguments, &args); err != nil {
+			return toolErrorResult("invalid arguments for campaign_convergence_audit: " + err.Error()), true
+		}
+		engagementID, err := validateSupervisorCampaignID("engagement_id", args.EngagementID)
+		if err != nil {
+			return toolErrorResult("invalid arguments for campaign_convergence_audit: " + err.Error()), true
+		}
+		if req.Engagement.ID != "" && engagementID != req.Engagement.ID {
+			return toolErrorResult("campaign_convergence_audit: engagement_id does not match the current engagement"), true
+		}
+		if tools == nil {
+			return toolErrorResult("campaign_convergence_audit is unavailable"), true
+		}
+		output, err := tools.CampaignConvergenceAudit(ctx, engagementID)
+		if err != nil {
+			return toolErrorResult("campaign_convergence_audit failed: " + err.Error()), true
+		}
+		if strings.TrimSpace(output) == "" {
+			return toolErrorResult("campaign_convergence_audit returned an empty summary"), true
+		}
+		return output, false
 	}
 
 	return toolErrorResult(fmt.Sprintf("tool %q is not available; only internal orchestration tools are allowed", sanitizeToken(call.Name, "unknown"))), true
@@ -725,7 +1050,7 @@ func (s *Set) SupervisorRespond(ctx context.Context, req SupervisorRequest) (Sup
 		return reply, errors.New("agents: set is nil")
 	}
 	now := s.now()
-	if !req.Engagement.Authorized(now) {
+	if !req.Engagement.Authorized(now) && !req.AllowDraft {
 		text := authorizationRefusal(req.Engagement, now)
 		reply.Text = text
 		reply.ContentJSON = textContentJSON(text)
