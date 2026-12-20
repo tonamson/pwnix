@@ -25,7 +25,7 @@ var (
 	eventHandlerPattern = regexp.MustCompile(`(?i)<[^>]*\son[a-z]+\s*=`)
 	secretPatterns      = []*regexp.Regexp{
 		regexp.MustCompile(`(?i)bearer\s+[A-Za-z0-9._~+/=-]{8,}`),
-		regexp.MustCompile(`(?i)\b(authorization|cookie|set-cookie)\s*:\s*[^\s,;]{4,}`),
+		regexp.MustCompile(`(?i)\b(authorization|cookie|set-cookie)\s*:\s*[^\s,;<\[]{4,}`),
 		regexp.MustCompile(`sk-[A-Za-z0-9_-]{8,}`),
 		regexp.MustCompile(`AKIA[0-9A-Z]{16}`),
 		regexp.MustCompile(`ghp_[A-Za-z0-9]{20,}`),
