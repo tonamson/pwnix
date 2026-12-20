@@ -176,6 +176,18 @@ Vai trò: Bản đồ điều phối toàn bộ công việc còn lại. Mỗi m
 - **Deliverables:** UI/UX audit report with evidence (screenshots before/after, per-page findings grounded in real backend/harness contracts), prioritized fixes, redesign implementation, browser verification (Playwright) EN/VI, regression tests (bug nào cũng có test), docs/runbook updates; independent review + Docker verification + evidence theo chuẩn trên.
 - **Status:** NOT STARTED — spec/plan ready (13 task, `docs/superpowers/specs/2026-12-19-pwnix-ui-ux-clean-clear-overhaul-design.md` / `docs/superpowers/plans/2026-12-19-pwnix-ui-ux-overhaul.md`); trigger sau M11 + OWASP Phase 2 pass.
 
+### 15. Chat training capture & feedback (migrations 00022/00023)
+- Scope: trajectory chat sources + chat feedback capture phục vụ training.
+- Migration: `00022_trajectory_chat_sources.sql` + `00023_chat_feedback.sql` (reserved; số gán khi execute — trên `main` latest applied là `00021_cve_auto_verify.sql`, các số 00021–00023 đã taken).
+- Status: IN PROGRESS.
+
+### 16. Docker identifier rename rt-research → pwnix (compose project, network prefix, image labels, scripts)
+- Scope: đổi compose project name, network prefix `rt-research-`, image labels `org.rtresearch.*`, scripts `rt-*.sh` sang `pwnix` (env vars `RT_*` và repo path/GitHub repo name `rt-research` xét riêng).
+- Lưu ý volumes: đổi compose project name tạo named volumes mới (vd `dind-data`), phải migrate hoặc xoá volumes cũ; host bind mount `./data` không bị ảnh hưởng.
+- Status: NOT STARTED.
+
+> **Nhánh chưa merge:** branch chưa merge vào `main` phải thay import `rtresearch/` → `pwnix/` và đặt `module pwnix` sau khi rebase lên `main`. Hiện tại `git branch --no-merged main` rỗng — không còn nhánh tồn đọng (`v3-integration` và các worktree-agent branch đều ở hoặc sau `main`).
+
 ## Cập nhật tiến độ
 
 Mỗi khi xong 1 task/milestone: cập nhật ledger tương ứng trong `.superpowers/sdd/<plan-basename>/progress.md` và mục tương ứng ở đây (nếu cần). Không xoá lịch sử; mọi commit trên `main`, push `origin main` sau full Docker verification; không stage `.commandcode/taste/taste.md` hoặc `.superpowers/`.

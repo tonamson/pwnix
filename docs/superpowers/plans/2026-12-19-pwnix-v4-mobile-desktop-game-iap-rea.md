@@ -68,7 +68,7 @@
 package v4contract
 
 type Baseline struct {
-    LatestMigration string   // actual applied max, e.g. "00021_v3_campaign.sql"
+    LatestMigration string   // actual applied max, e.g. "00021_cve_auto_verify.sql" (00021–00023 reserved; V4 number assigned at execution)
     V4Migration     string   // "000NN_v4_mobile_desktop.sql" before renumber
     Tables          []string // campaign_states, campaign_briefs, campaign_plans, campaign_coverage_items, campaign_labs, campaign_triggers
     Roles           []string // recon, analyst, exploit, verifier, lab_replay, rea_analyst
