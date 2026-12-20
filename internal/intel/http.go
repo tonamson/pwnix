@@ -82,6 +82,10 @@ type Client struct {
 	// AllowPrivateHosts permits these hosts to resolve to private/loopback/
 	// link-local/metadata IPs. Test-only; keep empty in production.
 	AllowPrivateHosts []string
+	// AllowedPorts, when non-empty, restricts requests to the listed effective
+	// ports (default 443 for https, 80 for http) on the initial request and
+	// every redirect hop. Nil/empty preserves existing behavior.
+	AllowedPorts []int
 }
 
 // HTTPError is returned for non-2xx HTTP responses. Body is a sanitized
@@ -364,6 +368,13 @@ func (c *Client) resolveTarget(ctx context.Context, u *url.URL, allowHosts []str
 		p, err := strconv.Atoi(portStr)
 		if err != nil || p < 1 || p > 65535 {
 			return nil, fmt.Errorf("%w: invalid port", ErrBlocked)
+		}
+	}
+	if len(c.AllowedPorts) > 0 {
+		port := effectivePort(u)
+		p, err := strconv.Atoi(port)
+		if err != nil || !portInList(p, c.AllowedPorts) {
+			return nil, fmt.Errorf("%w: port %s not allowed", ErrBlocked, port)
 		}
 	}
 	if !hostAllowed(host, allowHosts) {
@@ -765,6 +776,15 @@ func truncateUTF8(s string, max int) string {
 		b = b[:len(b)-1]
 	}
 	return string(b)
+}
+
+func portInList(port int, allowed []int) bool {
+	for _, p := range allowed {
+		if p == port {
+			return true
+		}
+	}
+	return false
 }
 
 func effectivePort(u *url.URL) string {

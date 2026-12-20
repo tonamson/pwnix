@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -702,4 +703,110 @@ func TestDecodeErrorRedactsSecrets(t *testing.T) {
 	require.ErrorIs(t, err, ErrInvalidJSON)
 	require.NotContains(t, err.Error(), secret)
 	require.Contains(t, err.Error(), "[REDACTED]")
+}
+
+func TestAllowedPortsGuard(t *testing.T) {
+	t.Run("AllowedPorts 443 rejects initial non-443 URL", func(t *testing.T) {
+		res := &fakeResolver{ips: map[string][]net.IPAddr{
+			"allowed.example": {{IP: net.ParseIP("93.184.216.34")}},
+		}}
+		cl := &Client{Resolver: res, AllowedPorts: []int{443}}
+		var out map[string]any
+		err := cl.GetJSON(context.Background(), "https://allowed.example:8443/x", []string{"allowed.example"}, &out)
+		require.ErrorIs(t, err, ErrBlocked)
+		require.Contains(t, err.Error(), "port")
+		require.Equal(t, 0, res.callCount("allowed.example"), "port check must run before resolve/dial")
+	})
+
+	t.Run("AllowedPorts 443 rejects explicit non-443 redirect target", func(t *testing.T) {
+		// resolveTarget is invoked for every hop; verify a non-443 redirect
+		// target is rejected by the port guard directly as well.
+		res := &fakeResolver{ips: map[string][]net.IPAddr{
+			"allowed.example": {{IP: net.ParseIP("93.184.216.34")}},
+		}}
+		cl := &Client{Resolver: res, AllowedPorts: []int{443}}
+		target, err := url.Parse("https://allowed.example:9443/final")
+		require.NoError(t, err)
+		_, err = cl.resolveTarget(context.Background(), target, []string{"allowed.example"})
+		require.ErrorIs(t, err, ErrBlocked)
+		require.Contains(t, err.Error(), "port")
+		require.Equal(t, 0, res.callCount("allowed.example"))
+	})
+
+	t.Run("AllowedPorts blocks non-allowed redirect hop", func(t *testing.T) {
+		var destHits int
+		dest := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			destHits++
+			_, _ = w.Write([]byte(`{"ok":true}`))
+		}))
+		defer dest.Close()
+		front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, dest.URL+"/final", http.StatusFound)
+		}))
+		defer front.Close()
+		fu, err := url.Parse(front.URL)
+		require.NoError(t, err)
+		frontPort, err := strconv.Atoi(fu.Port())
+		require.NoError(t, err)
+
+		cl := localTestClient()
+		cl.AllowedPorts = []int{frontPort}
+		var out map[string]any
+		err = cl.GetJSON(context.Background(), front.URL+"/start", []string{"127.0.0.1"}, &out)
+		require.ErrorIs(t, err, ErrBlocked)
+		require.Contains(t, err.Error(), "port")
+		require.Equal(t, 0, destHits, "redirect target on a disallowed port must not be requested")
+	})
+
+	t.Run("AllowedPorts allows matching redirect port", func(t *testing.T) {
+		dest := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = w.Write([]byte(`{"dest":true}`))
+		}))
+		defer dest.Close()
+		front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, dest.URL+"/ok", http.StatusFound)
+		}))
+		defer front.Close()
+		du, err := url.Parse(dest.URL)
+		require.NoError(t, err)
+		fu, err := url.Parse(front.URL)
+		require.NoError(t, err)
+		if du.Port() != fu.Port() {
+			t.Skip("httptest servers received different ports")
+		}
+		port, err := strconv.Atoi(du.Port())
+		require.NoError(t, err)
+		cl := localTestClient()
+		cl.AllowedPorts = []int{port}
+		var out map[string]any
+		require.NoError(t, cl.GetJSON(context.Background(), front.URL+"/start", []string{"127.0.0.1"}, &out))
+		require.Equal(t, true, out["dest"])
+	})
+
+	t.Run("nil AllowedPorts preserves existing behavior", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = w.Write([]byte(`{"ok":true}`))
+		}))
+		defer srv.Close()
+		cl := localTestClient()
+		require.Nil(t, cl.AllowedPorts)
+		var out map[string]any
+		require.NoError(t, cl.GetJSON(context.Background(), srv.URL, []string{"127.0.0.1"}, &out))
+		cl.AllowedPorts = []int{}
+		require.NoError(t, cl.GetJSON(context.Background(), srv.URL, []string{"127.0.0.1"}, &out))
+	})
+
+	t.Run("default effective port 443 allowed", func(t *testing.T) {
+		res := &fakeResolver{ips: map[string][]net.IPAddr{
+			"allowed.example": {{IP: net.ParseIP("127.0.0.1")}},
+		}}
+		cl := &Client{Resolver: res, AllowedPorts: []int{443}}
+		target, err := url.Parse("https://allowed.example/x")
+		require.NoError(t, err)
+		_, err = cl.resolveTarget(context.Background(), target, []string{"allowed.example"})
+		// Port guard passes; private-IP guard rejects loopback next.
+		require.ErrorIs(t, err, ErrBlocked)
+		require.NotContains(t, err.Error(), "port")
+		require.Contains(t, err.Error(), "private/loopback")
+	})
 }
