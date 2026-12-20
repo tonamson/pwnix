@@ -65,7 +65,7 @@
 | `web/components/EvidenceValue.tsx`, `EvidencePanel.tsx` | Reveal/copy/download/conceal, provenance/hash/custody | 4 |
 | `web/tests/evidence.test.mjs`, `web/tests/evidence-no-blanket-mask.test.mjs` | Policy matrix + repo guard | 4 |
 | `web/tests/browser/evidence-access.spec.mjs` | Target proof readable; operator secret absent; lab seed masked | 4, 12 |
-| `web/components/DashboardClient.tsx` | Action queue; remove vanity/duplicate quick actions | 5 |
+| `web/components/DashboardClient.tsx` | Action queue; remove vanity/duplicate quick actions | 5 _(partly done ahead 2026-12-20, commit `142ce42`: §8.1 action-queue rewrite, stat cards/quick actions removed; verify against this plan's criteria and restyle in Task 3)_ |
 | `web/components/EngagementsClient.tsx`, `EngagementDetail.tsx`, `EngagementFormModal.tsx`, `ScopePolicyPanel.tsx` | Authorization-first list/detail, legacy jargon containment | 5 |
 | `web/components/TopologyClient.tsx`, `VaultClient.tsx` | Target graph + credentials/loot evidence separation | 5 |
 | `web/components/CampaignChat.tsx`, `CoveragePanel.tsx`, `LabReplayPanel.tsx`, `CampaignSkillsViewer.tsx` (V3 files; actual names verified Task 1) | Campaign concierge/cards/coverage/labs/triggers | 5 |

@@ -4,7 +4,7 @@
 
 **Goal:** Add the production-operations layer missing from U6 — bootstrap/readiness, graceful lease drain, upgrade/rollback, repeatable backup/DR drills, ATEC evidence custody, key rotation, observability/SLOs, capacity/chaos drills, release/SBOM policy, offline operation, integrity verification — without duplicating U6 pinning, backup, retention or metrics schemas.
 
-**Architecture:** Reuse U6 `internal/hardening`, `internal/backup`/`cmd/rtbackup`, `internal/retention`, `internal/metrics` and their scripts. Add a thin `internal/ops` orchestration package + `cmd/rtops` CLI, a generic `internal/evidence` classification/custody package wired into U4 reports, U7 capture, `cmd/pwnixexport` and M11 partner flags, and production bootstrap/readiness/drain hooks in `internal/config`, `internal/api`, `internal/queue`, `internal/engine`, `cmd/pwnixd`, `cmd/pwnixw`. No new database schema unless Task 1 proves it unavoidable; ATEC uses existing `evidence`, `artifacts`, `events` and `settings`.
+**Architecture:** Reuse U6 `internal/hardening`, `internal/backup`/`cmd/pwnixbackup`, `internal/retention`, `internal/metrics` and their scripts. Add a thin `internal/ops` orchestration package + `cmd/pwnixops` CLI, a generic `internal/evidence` classification/custody package wired into U4 reports, U7 capture, `cmd/pwnixexport` and M11 partner flags, and production bootstrap/readiness/drain hooks in `internal/config`, `internal/api`, `internal/queue`, `internal/engine`, `cmd/pwnixd`, `cmd/pwnixw`. No new database schema unless Task 1 proves it unavoidable; ATEC uses existing `evidence`, `artifacts`, `events` and `settings`.
 
 **Tech Stack:** Go 1.26, chi, SQLite/WAL (modernc), goose, Docker Compose, Next.js UI, Bash, Prometheus/OpenMetrics text format.
 
@@ -22,13 +22,13 @@
 ## File Structure
 
 - `internal/ops/` — preflight, readiness/config checks, drills, integrity, retention verification, SLO, capacity, release/SBOM, rekey, offline validation. Thin orchestration over U6 packages; no duplicate storage.
-- `cmd/rtops/` — operator CLI (`config-check`, `preflight`, `migrate-plan`, `db-verify`, `backup-drill`, `dr-drill`, `rekey`, `slo-check`, `capacity`, `verify-integrity`, `verify-retention`, `purge-evidence`, `release-check`, `offline-bundle`).
+- `cmd/pwnixops/` — operator CLI (`config-check`, `preflight`, `migrate-plan`, `db-verify`, `backup-drill`, `dr-drill`, `rekey`, `slo-check`, `capacity`, `verify-integrity`, `verify-retention`, `purge-evidence`, `release-check`, `offline-bundle`).
 - `internal/evidence/` — `SecretClass`, target evidence capture/open/list/purge, encrypted envelope, provenance/custody/retention, exemption registry.
 - `internal/queue/sqlite.go`, `internal/engine/loop.go`, `cmd/pwnixw/main.go`, `cmd/pwnixd/main.go` — drain/readiness/config hooks.
 - `internal/api/readiness.go`, `internal/api/evidence.go`, `internal/api/metrics.go`, `internal/api/version.go` — authenticated/readiness routes.
 - `internal/config/production.go` — deployment mode/production validation.
 - `internal/trajectory/capture.go`, `internal/report/*`, `cmd/pwnixexport/main.go` — ATEC exemption/report/dataset integration.
-- `scripts/rt-bootstrap.sh`, `scripts/ops-config-check.sh`, `scripts/ops-backup-drill.sh`, `scripts/ops-dr.sh`, `scripts/ops-integrity.sh`, `scripts/ops-chaos.sh`, `scripts/ops-capacity-bench.sh`, `scripts/ops-release-check.sh`, `scripts/ops-sbom.sh`, `scripts/rt-upgrade.sh`, `scripts/rt-rollback.sh`, `scripts/offline-bundle.sh`, `scripts/offline-install.sh` — operator entry points; strict mode, no operator secrets in argv/logs; target evidence goes through the evidence service.
+- `scripts/pwnix-bootstrap.sh`, `scripts/ops-config-check.sh`, `scripts/ops-backup-drill.sh`, `scripts/ops-dr.sh`, `scripts/ops-integrity.sh`, `scripts/ops-chaos.sh`, `scripts/ops-capacity-bench.sh`, `scripts/ops-release-check.sh`, `scripts/ops-sbom.sh`, `scripts/pwnix-upgrade.sh`, `scripts/pwnix-rollback.sh`, `scripts/offline-bundle.sh`, `scripts/offline-install.sh` — operator entry points; strict mode, no operator secrets in argv/logs; target evidence goes through the evidence service.
 - `ops/prometheus/`, `ops/slo/`, `ops/budgets/`, `ops/release-policy.json` — versioned operational config.
 - `compose.yaml`, `compose.offline.yaml` — readiness/stop grace/offline overrides only.
 - `docs/guides/production-readiness.md`, `upgrade-rollback.md`, `disaster-recovery.md`, `evidence-custody.md`, `observability.md`, `release-checklist.md`, `security-disclosure.md`, `deployment-boundaries.md`, `offline-airgap.md` — runbooks; extend U6 docs with links.
@@ -40,7 +40,8 @@
 
 **Files:**
 - Create: `internal/ops/doc.go`, `internal/ops/contract_test.go`, `docs/superpowers/reports/${REPORT_DATE}-production-hardening-baseline.md` (computed at execution).
-- Read/record: U6 plan + actual `internal/hardening`, `internal/backup`, `cmd/rtbackup`, `internal/retention`, `internal/metrics`, `scripts/pwnix-backup.sh`, `scripts/verify-image-pins.sh`, `docs/guides/operator-runbook.md`; U4 `internal/report`, U7 `internal/trajectory`/`internal/knowledge`/`cmd/pwnixexport`, V3 campaign/report gate files, V4/V5 files if present.
+- Read/record: U6 plan + actual `internal/hardening`, `internal/backup`, `cmd/pwnixbackup`, `internal/retention`, `internal/metrics`, `scripts/pwnix-backup.sh`, `scripts/verify-image-pins.sh`, `docs/guides/operator-runbook.md`; U4 `internal/report`, U7 `internal/trajectory`/`internal/knowledge`/`cmd/pwnixexport`, V3 campaign/report gate files, V4/V5 files if present.
+- **Baseline changed (2026-12-20):** `internal/trajectory/capture.go` and `cmd/pwnixexport` now also capture CHAT trajectories (migrations `00022_trajectory_chat_sources.sql`, `00023_chat_feedback.sql`): `trajectories.source` ∈ {run,supervisor,assistant}, `engagement_id` NULLable for assistant rows, `pwnixexport --source` filter, and feedback-derived rewards. The ATEC exemptor wiring into `capture.go`/`sanitize`/`pwnixexport` must account for chat-source trajectories (incl. NULL engagement) and must not weaken chat redaction. Re-read these files before editing.
 - Modify this plan only where actual names differ; every change is listed in the baseline report.
 
 **Interfaces:**
@@ -90,9 +91,9 @@ docker compose run --rm gotool sh -c 'PWNIX_BASELINE_REPORT=docs/superpowers/rep
 
 ```bash
 ls internal/store/migrations
-rg -n 'func |type |const ' internal/backup internal/retention internal/metrics internal/hardening cmd/rtbackup 2>/dev/null
+rg -n 'func |type |const ' internal/backup internal/retention internal/metrics internal/hardening cmd/pwnixbackup 2>/dev/null
 rg -n 'Route\("/api/v1|Get\("/api/v1|Post\("/api/v1' internal/api/server.go internal/api/*.go
-rg -n 'flag\.|StringVar|BoolVar|IntVar|DurationVar' cmd/pwnixexport/main.go cmd/rtbackup/main.go 2>/dev/null
+rg -n 'flag\.|StringVar|BoolVar|IntVar|DurationVar' cmd/pwnixexport/main.go cmd/pwnixbackup/main.go 2>/dev/null
 docker compose config --services
 ```
 
@@ -111,7 +112,7 @@ git commit -m "docs(ops): record production hardening baseline and contracts"
 ### Task 2: Production config validation, bootstrap, health/readiness and version
 
 **Files:**
-- Create: `internal/config/production.go`, `internal/config/production_test.go`, `internal/api/readiness.go`, `internal/api/version.go`, tests; `internal/ops/readiness.go`, `internal/ops/readiness_test.go`; `cmd/rtops/main.go` (minimal dispatch), `cmd/rtops/main_test.go`; `scripts/rt-bootstrap.sh`, `scripts/ops-config-check.sh`, `internal/ops/scripts_contract_test.go`; `internal/buildinfo/buildinfo.go` (version/commit/date).
+- Create: `internal/config/production.go`, `internal/config/production_test.go`, `internal/api/readiness.go`, `internal/api/version.go`, tests; `internal/ops/readiness.go`, `internal/ops/readiness_test.go`; `cmd/pwnixops/main.go` (minimal dispatch), `cmd/pwnixops/main_test.go`; `scripts/pwnix-bootstrap.sh`, `scripts/ops-config-check.sh`, `internal/ops/scripts_contract_test.go`; `internal/buildinfo/buildinfo.go` (version/commit/date).
 - Modify: `internal/config/config.go`, `cmd/pwnixd/main.go`, `cmd/pwnixw/main.go`, `internal/api/server.go`, `compose.yaml`, Dockerfiles only if buildinfo/rtops binary is needed in rtd/rtw images.
 
 **Interfaces:**
@@ -138,8 +139,8 @@ type ReadyReport struct { OK bool; Reason string; SchemaVersion int64 }
 - `GET /api/v1/version` returns `{"version","commit","date"}` only; build via `-ldflags -X pwnix/internal/buildinfo.*`.
 - `rtw` writes `<ReadyPath>` atomically every 15s with `{worker_id, started_at, heartbeat_at, version}`; removes it on clean shutdown; compose healthcheck requires freshness (`find -mmin -2`), not mere existence.
 - `PWNIX_DEPLOYMENT_MODE`, `PWNIX_SINGLE_OPERATOR_ACK`, `PWNIX_TLS_TERMINATED`, `PWNIX_READY_PATH`, `PWNIX_SHUTDOWN_TIMEOUT` (45s), `PWNIX_HTTP_SHUTDOWN_TIMEOUT` (10s) validated by `config.Load`.
-- `scripts/rt-bootstrap.sh --mode production|local [--no-build] [--json]`: validates compose config, file modes/volume, calls `ops-config-check.sh`, `pwnix-docker.sh deploy`/`up`, waits readiness, prints URL and `./scripts/pwnix-docker.sh token` hint; never prints token/master key.
-- `cmd/rtops config-check --mode production --json` exits 0/2/3 with sanitized checks.
+- `scripts/pwnix-bootstrap.sh --mode production|local [--no-build] [--json]`: validates compose config, file modes/volume, calls `ops-config-check.sh`, `pwnix-docker.sh deploy`/`up`, waits readiness, prints URL and `./scripts/pwnix-docker.sh token` hint; never prints token/master key.
+- `cmd/pwnixops config-check --mode production --json` exits 0/2/3 with sanitized checks.
 
 **Steps:**
 - [ ] **Step 1: Failing tests**
@@ -189,17 +190,17 @@ Keep `local` behavior unchanged. Production checks must be additive and fail clo
 - [ ] **Step 5: Verify**
 
 ```bash
-docker compose run --rm gotool go test ./internal/config ./internal/api ./internal/ops ./cmd/rtops -count=1
+docker compose run --rm gotool go test ./internal/config ./internal/api ./internal/ops ./cmd/pwnixops -count=1
 docker compose config --services
 ./scripts/ops-config-check.sh --mode local --json
-COMPOSE_PROJECT_NAME=rt-ops-bootstrap-test ./scripts/rt-bootstrap.sh --mode local --no-build
+COMPOSE_PROJECT_NAME=rt-ops-bootstrap-test ./scripts/pwnix-bootstrap.sh --mode local --no-build
 docker compose build rtd rtw
 ```
 
 - [ ] **Step 6: Commit**
 
 ```bash
-git add internal/config internal/api internal/ops cmd/rtops scripts/rt-bootstrap.sh scripts/ops-config-check.sh internal/buildinfo compose.yaml cmd/pwnixd cmd/pwnixw docker
+git add internal/config internal/api internal/ops cmd/pwnixops scripts/pwnix-bootstrap.sh scripts/ops-config-check.sh internal/buildinfo compose.yaml cmd/pwnixd cmd/pwnixw docker
 git commit -m "feat(ops): add production config validation, readiness and bootstrap"
 ```
 
@@ -282,8 +283,8 @@ git commit -m "feat(ops): drain worker leases on graceful shutdown"
 ### Task 4: Upgrade preflight, migration plan and restore-based rollback
 
 **Files:**
-- Create: `internal/ops/preflight.go`, `internal/ops/migration.go`, tests; `cmd/rtops/preflight.go`, `cmd/rtops/migrate.go`; `scripts/rt-upgrade.sh`, `scripts/rt-rollback.sh`; `docs/guides/upgrade-rollback.md`; `internal/ops/scripts_contract_test.go` additions.
-- Modify: `cmd/rtops/main.go`, maybe `internal/store/store.go` add read-only inspect helper (no migration side effect).
+- Create: `internal/ops/preflight.go`, `internal/ops/migration.go`, tests; `cmd/pwnixops/preflight.go`, `cmd/pwnixops/migrate.go`; `scripts/pwnix-upgrade.sh`, `scripts/pwnix-rollback.sh`; `docs/guides/upgrade-rollback.md`; `internal/ops/scripts_contract_test.go` additions.
+- Modify: `cmd/pwnixops/main.go`, maybe `internal/store/store.go` add read-only inspect helper (no migration side effect).
 
 **Interfaces:**
 ```go
@@ -297,8 +298,8 @@ func PlanMigrations(ctx context.Context, db *sql.DB) (MigrationPlan, error)
 Preflight checks: config production validation; data/DB/log dirs writable; token/master key readable + mode 0600; DB integrity quick check; schema version vs embedded goose version; pending migrations; active runs/jobs; backup age; disk free; U6 pinned-image verification result if available; no lab profile markers.
 - `rtops preflight --json` exit 0/2/3.
 - `rtops migrate-plan --json` read-only; unknown/newer schema → exit 3.
-- `scripts/rt-upgrade.sh`: `preflight --require-backup-fresh` → U6 `scripts/pwnix-backup.sh create` with passphrase file → stop `rtw` → `rtops` migrate in one container → start/verify readiness/integrity → on failure `scripts/rt-rollback.sh`.
-- `scripts/rt-rollback.sh`: stop services, U6 restore, start, verify DB/schema/chain/evidence, record backup hash. No down migrations.
+- `scripts/pwnix-upgrade.sh`: `preflight --require-backup-fresh` → U6 `scripts/pwnix-backup.sh create` with passphrase file → stop `rtw` → `rtops` migrate in one container → start/verify readiness/integrity → on failure `scripts/pwnix-rollback.sh`.
+- `scripts/pwnix-rollback.sh`: stop services, U6 restore, start, verify DB/schema/chain/evidence, record backup hash. No down migrations.
 - Do not modify U6 backup scripts/format.
 
 **Steps:**
@@ -323,7 +324,7 @@ func TestMigrationPlanNoUnknownWhenSchemaMatches(t *testing.T) {
 - [ ] **Step 2: Run failing tests**
 
 ```bash
-docker compose run --rm gotool go test ./internal/ops ./cmd/rtops -run 'TestPreflight|TestMigrationPlan' -count=1
+docker compose run --rm gotool go test ./internal/ops ./cmd/pwnixops -run 'TestPreflight|TestMigrationPlan' -count=1
 ```
 
 - [ ] **Step 3: Implement read-only inspection, upgrade/rollback scripts and runbook**
@@ -333,20 +334,20 @@ Readiness/integrity must use a raw DB connection (`sql.Open` + goose version que
 - [ ] **Step 4: Verify**
 
 ```bash
-docker compose run --rm gotool go test ./internal/ops ./cmd/rtops -count=1
-docker compose run --rm gotool sh -c 'go run ./cmd/rtops preflight --json'
-./scripts/rt-upgrade.sh --help
-./scripts/rt-rollback.sh --help
+docker compose run --rm gotool go test ./internal/ops ./cmd/pwnixops -count=1
+docker compose run --rm gotool sh -c 'go run ./cmd/pwnixops preflight --json'
+./scripts/pwnix-upgrade.sh --help
+./scripts/pwnix-rollback.sh --help
 # Disposable stack upgrade/rollback drill (no real data):
 COMPOSE_PROJECT_NAME=rt-ops-upgrade-test ./scripts/pwnix-docker.sh fresh
-COMPOSE_PROJECT_NAME=rt-ops-upgrade-test ./scripts/rt-upgrade.sh --backup-passphrase-file "$PWD/.superpowers/test-backup.pass" --confirm
-COMPOSE_PROJECT_NAME=rt-ops-upgrade-test ./scripts/rt-rollback.sh --backup-passphrase-file "$PWD/.superpowers/test-backup.pass" --confirm
+COMPOSE_PROJECT_NAME=rt-ops-upgrade-test ./scripts/pwnix-upgrade.sh --backup-passphrase-file "$PWD/.superpowers/test-backup.pass" --confirm
+COMPOSE_PROJECT_NAME=rt-ops-upgrade-test ./scripts/pwnix-rollback.sh --backup-passphrase-file "$PWD/.superpowers/test-backup.pass" --confirm
 ```
 
 - [ ] **Step 5: Commit**
 
 ```bash
-git add internal/ops cmd/rtops scripts/rt-upgrade.sh scripts/rt-rollback.sh docs/guides/upgrade-rollback.md
+git add internal/ops cmd/pwnixops scripts/pwnix-upgrade.sh scripts/pwnix-rollback.sh docs/guides/upgrade-rollback.md
 git commit -m "feat(ops): add upgrade preflight, migration plan and rollback"
 ```
 
@@ -355,8 +356,8 @@ git commit -m "feat(ops): add upgrade preflight, migration plan and rollback"
 ### Task 5: Backup/restore/DR drill automation with WAL, artifacts, vault, blobs and evidence
 
 **Files:**
-- Create: `internal/ops/drill.go`, `internal/ops/drill_test.go`, `cmd/rtops/drill.go`; `scripts/ops-backup-drill.sh`, `scripts/ops-dr.sh`; `docs/guides/disaster-recovery.md`; script contract tests.
-- Modify: `cmd/rtops/main.go`; wire U6 `internal/backup` APIs (Task 1 records exact names).
+- Create: `internal/ops/drill.go`, `internal/ops/drill_test.go`, `cmd/pwnixops/drill.go`; `scripts/ops-backup-drill.sh`, `scripts/ops-dr.sh`; `docs/guides/disaster-recovery.md`; script contract tests.
+- Modify: `cmd/pwnixops/main.go`; wire U6 `internal/backup` APIs (Task 1 records exact names).
 
 **Interfaces:**
 ```go
@@ -421,7 +422,7 @@ COMPOSE_PROJECT_NAME=rt-ops-dr-test ./scripts/ops-dr.sh --passphrase-file "$PWD/
 - [ ] **Step 5: Commit**
 
 ```bash
-git add internal/ops cmd/rtops scripts/ops-backup-drill.sh scripts/ops-dr.sh docs/guides/disaster-recovery.md
+git add internal/ops cmd/pwnixops scripts/ops-backup-drill.sh scripts/ops-dr.sh docs/guides/disaster-recovery.md
 git commit -m "feat(ops): add backup restore and disaster recovery drills"
 ```
 
@@ -567,8 +568,8 @@ git commit -m "feat(ops): add authorized target evidence capture and custody"
 ### Task 7: Master-key/token/backup-passphrase rotation with evidence re-encryption
 
 **Files:**
-- Create: `internal/ops/rekey.go`, `internal/ops/sealed_registry.go`, tests; `cmd/rtops/rekey.go`; `scripts/rt-rotate-keys.sh`; extend `docs/guides/evidence-custody.md`/U6 secrets rotation docs.
-- Modify: `cmd/rtops/main.go`, `scripts/pwnix-docker.sh` only if linking token rotation (reuse U6).
+- Create: `internal/ops/rekey.go`, `internal/ops/sealed_registry.go`, tests; `cmd/pwnixops/rekey.go`; `scripts/rt-rotate-keys.sh`; extend `docs/guides/evidence-custody.md`/U6 secrets rotation docs.
+- Modify: `cmd/pwnixops/main.go`, `scripts/pwnix-docker.sh` only if linking token rotation (reuse U6).
 
 **Interfaces:**
 ```go
@@ -624,7 +625,7 @@ COMPOSE_PROJECT_NAME=rt-ops-rekey-test ./scripts/pwnix-docker.sh up
 - [ ] **Step 5: Commit**
 
 ```bash
-git add internal/ops cmd/rtops scripts/rt-rotate-keys.sh docs/guides
+git add internal/ops cmd/pwnixops scripts/rt-rotate-keys.sh docs/guides
 git commit -m "feat(ops): add key and secret rotation with evidence rekey"
 ```
 
@@ -633,8 +634,8 @@ git commit -m "feat(ops): add key and secret rotation with evidence rekey"
 ### Task 8: Prometheus exposition, alerts, SLOs, log rotation and resource budgets
 
 **Files:**
-- Create: `internal/metrics/prometheus.go`, tests; `internal/api/metrics.go`, tests; `ops/prometheus/production.rules.yml`, `ops/slo/production.json`, `ops/budgets/production.json`; `internal/ops/slo.go`, `alerts.go`, `logs.go`, tests; `cmd/rtops/observability.go`; `scripts/ops-check-alerts.sh`; `docs/guides/observability.md`.
-- Modify: `internal/api/server.go`, `cmd/rtops/main.go`, `internal/metrics/*` only additively (same snapshot source).
+- Create: `internal/metrics/prometheus.go`, tests; `internal/api/metrics.go`, tests; `ops/prometheus/production.rules.yml`, `ops/slo/production.json`, `ops/budgets/production.json`; `internal/ops/slo.go`, `alerts.go`, `logs.go`, tests; `cmd/pwnixops/observability.go`; `scripts/ops-check-alerts.sh`; `docs/guides/observability.md`.
+- Modify: `internal/api/server.go`, `cmd/pwnixops/main.go`, `internal/metrics/*` only additively (same snapshot source).
 
 **Interfaces:**
 - `GET /api/v1/metrics/prometheus` (operator auth, `Cache-Control: no-store`, `text/plain; version=0.0.4`). Generate from the U6 snapshot; include `rt_build_info`, uptime, DB/WAL bytes, disk free, backup age/result, retention last result, queue depth/oldest/expired leases, active runs/jobs, oldest approval, chain_ok, artifact/blob/evidence bytes, capture mode, provider health, rate-limit denials, dind reachability.
@@ -680,13 +681,13 @@ docker compose up -d --wait rtd
 TOKEN_FILE="$(docker compose exec -T rtd cat /data/auth.token)"
 curl -fsS -H "Authorization: Bearer ${TOKEN_FILE}" http://127.0.0.1:8787/api/v1/metrics/prometheus | head
 ./scripts/ops-check-alerts.sh
-docker compose run --rm gotool sh -c 'go run ./cmd/rtops slo check --window 1h --json'
+docker compose run --rm gotool sh -c 'go run ./cmd/pwnixops slo check --window 1h --json'
 ```
 
 - [ ] **Step 5: Commit**
 
 ```bash
-git add internal/metrics internal/api internal/ops cmd/rtops ops scripts/ops-check-alerts.sh docs/guides/observability.md
+git add internal/metrics internal/api internal/ops cmd/pwnixops ops scripts/ops-check-alerts.sh docs/guides/observability.md
 git commit -m "feat(ops): add metrics alerts slo and log verification"
 ```
 
@@ -695,8 +696,8 @@ git commit -m "feat(ops): add metrics alerts slo and log verification"
 ### Task 9: Capacity/load/performance benchmarks and resource budgets
 
 **Files:**
-- Create: `internal/ops/capacity.go`, `capacity_test.go`; `cmd/rtops/capacity.go`; `ops/budgets/production.json` (shared with Task 8); `scripts/ops-capacity-bench.sh`; `docs/guides/production-readiness.md` section.
-- Modify: `cmd/rtops/main.go`.
+- Create: `internal/ops/capacity.go`, `capacity_test.go`; `cmd/pwnixops/capacity.go`; `ops/budgets/production.json` (shared with Task 8); `scripts/ops-capacity-bench.sh`; `docs/guides/production-readiness.md` section.
+- Modify: `cmd/pwnixops/main.go`.
 
 **Interfaces:**
 ```go
@@ -746,13 +747,13 @@ Keep runtime bounded and cleanup temp dirs. Write JSON to stdout/file; include a
 ```bash
 docker compose run --rm gotool go test ./internal/ops -run 'TestCapacity' -count=1
 ./scripts/ops-capacity-bench.sh --profile quick --json
-docker compose run --rm gotool sh -c 'go run ./cmd/rtops capacity --profile quick --enforce --json'
+docker compose run --rm gotool sh -c 'go run ./cmd/pwnixops capacity --profile quick --enforce --json'
 ```
 
 - [ ] **Step 5: Commit**
 
 ```bash
-git add internal/ops cmd/rtops ops/budgets scripts/ops-capacity-bench.sh docs/guides/production-readiness.md
+git add internal/ops cmd/pwnixops ops/budgets scripts/ops-capacity-bench.sh docs/guides/production-readiness.md
 git commit -m "feat(ops): add capacity benchmarks and resource budgets"
 ```
 
@@ -762,7 +763,7 @@ git commit -m "feat(ops): add capacity benchmarks and resource budgets"
 
 **Files:**
 - Create: `internal/ops/chaos.go`, `chaos_test.go`; `scripts/ops-chaos.sh`; `docs/guides/production-readiness.md` drill section.
-- Modify: `cmd/rtops/main.go` only if a `chaos` subcommand is useful (script may be enough).
+- Modify: `cmd/pwnixops/main.go` only if a `chaos` subcommand is useful (script may be enough).
 
 **Interfaces:**
 - `ops-chaos.sh <drain|kill-worker|restart-dind|disk-full|sqlite-lock|backup-under-write|all> --confirm --json`.
@@ -814,8 +815,8 @@ git commit -m "feat(ops): add crash and failure injection drills"
 ### Task 11: Dependency/vulnerability/SBOM policy and release checklist
 
 **Files:**
-- Create: `internal/ops/release.go`, `sbom.go`, tests; `cmd/rtops/release.go`; `ops/release-policy.json`; `scripts/ops-release-check.sh`, `scripts/ops-sbom.sh`; `docs/guides/release-checklist.md`; `internal/ops/scripts_contract_test.go` additions.
-- Modify: `cmd/rtops/main.go`, Dockerfiles for buildinfo ldflags if not done in Task 2.
+- Create: `internal/ops/release.go`, `sbom.go`, tests; `cmd/pwnixops/release.go`; `ops/release-policy.json`; `scripts/ops-release-check.sh`, `scripts/ops-sbom.sh`; `docs/guides/release-checklist.md`; `internal/ops/scripts_contract_test.go` additions.
+- Modify: `cmd/pwnixops/main.go`, Dockerfiles for buildinfo ldflags if not done in Task 2.
 
 **Interfaces:**
 ```go
@@ -860,13 +861,13 @@ Read the U6 pin manifest instead of a new list. Do not embed secrets; SBOM inclu
 docker compose run --rm gotool go test ./internal/ops -run 'TestRelease|TestSBOM' -count=1
 ./scripts/ops-sbom.sh --json
 ./scripts/ops-release-check.sh --help
-docker compose run --rm gotool sh -c 'go run ./cmd/rtops release-check --version dev --commit "$(git rev-parse --short HEAD)" --json'
+docker compose run --rm gotool sh -c 'go run ./cmd/pwnixops release-check --version dev --commit "$(git rev-parse --short HEAD)" --json'
 ```
 
 - [ ] **Step 5: Commit**
 
 ```bash
-git add internal/ops cmd/rtops ops/release-policy.json scripts/ops-release-check.sh scripts/ops-sbom.sh docs/guides/release-checklist.md docker
+git add internal/ops cmd/pwnixops ops/release-policy.json scripts/ops-release-check.sh scripts/ops-sbom.sh docs/guides/release-checklist.md docker
 git commit -m "feat(ops): add sbom and release readiness policy"
 ```
 
@@ -876,7 +877,7 @@ git commit -m "feat(ops): add sbom and release readiness policy"
 
 **Files:**
 - Create: `docs/guides/security-disclosure.md`, `docs/guides/deployment-boundaries.md`, `docs/guides/offline-airgap.md`, `compose.offline.yaml`; `scripts/offline-bundle.sh`, `scripts/offline-install.sh`; `internal/ops/offline.go`, tests; `internal/ops/scripts_contract_test.go` additions.
-- Modify: U6 `docs/guides/incident-safety-sop.md`/`operator-runbook.md` with links (not duplicate); `cmd/rtops` if offline manifest validation needed.
+- Modify: U6 `docs/guides/incident-safety-sop.md`/`operator-runbook.md` with links (not duplicate); `cmd/pwnixops` if offline manifest validation needed.
 - Tabletop: add a documented scenario template under `ops/tabletop/`; no live target.
 
 **Interfaces:**
@@ -939,8 +940,8 @@ git commit -m "feat(ops): add incident disclosure boundaries and offline operati
 ### Task 13: Data integrity, audit chain, retention/evidence purge verification
 
 **Files:**
-- Create: `internal/ops/integrity.go`, `retention_verify.go`, tests; `cmd/rtops/integrity.go`; `internal/engine/integrity_job.go`, tests; `scripts/ops-integrity.sh`; extend `docs/guides/production-readiness.md`.
-- Modify: `internal/config/config.go` (`PWNIX_INTEGRITY_TICK_SECONDS`, default 86400; 0 disables), `cmd/pwnixw/main.go` scheduler wiring, `cmd/rtops/main.go`, `internal/ops/scripts_contract_test.go`.
+- Create: `internal/ops/integrity.go`, `retention_verify.go`, tests; `cmd/pwnixops/integrity.go`; `internal/engine/integrity_job.go`, tests; `scripts/ops-integrity.sh`; extend `docs/guides/production-readiness.md`.
+- Modify: `internal/config/config.go` (`PWNIX_INTEGRITY_TICK_SECONDS`, default 86400; 0 disables), `cmd/pwnixw/main.go` scheduler wiring, `cmd/pwnixops/main.go`, `internal/ops/scripts_contract_test.go`.
 
 **Interfaces:**
 ```go
@@ -994,16 +995,16 @@ Sanitize errors (IDs only, no paths/content). Bound hash walks; report truncatio
 - [ ] **Step 4: Verify**
 
 ```bash
-docker compose run --rm gotool go test ./internal/ops ./internal/engine ./cmd/rtops -count=1
+docker compose run --rm gotool go test ./internal/ops ./internal/engine ./cmd/pwnixops -count=1
 ./scripts/ops-integrity.sh --json
-docker compose run --rm gotool sh -c 'go run ./cmd/rtops verify-retention --json'
-docker compose run --rm gotool sh -c 'go run ./cmd/rtops verify-integrity --json'
+docker compose run --rm gotool sh -c 'go run ./cmd/pwnixops verify-retention --json'
+docker compose run --rm gotool sh -c 'go run ./cmd/pwnixops verify-integrity --json'
 ```
 
 - [ ] **Step 5: Commit**
 
 ```bash
-git add internal/ops cmd/rtops internal/engine internal/config cmd/pwnixw scripts/ops-integrity.sh docs/guides/production-readiness.md
+git add internal/ops cmd/pwnixops internal/engine internal/config cmd/pwnixw scripts/ops-integrity.sh docs/guides/production-readiness.md
 git commit -m "feat(ops): add integrity audit and retention verification"
 ```
 

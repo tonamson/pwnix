@@ -14,13 +14,32 @@ time, in order, with real gates and honest status — never claim work that did 
 
 SOURCE OF TRUTH
 - Master roadmap: docs/superpowers/plans/2026-12-17-pwnix-master-delivery-roadmap.md
-  Execution order (skip what is already merged on main):
-  V3 (reconcile) → V4 → V5 → U3 → U4 → U5 → U8 → U6 → Production Hardening →
-  M8 → M9 → M10 → M11 → OWASP Top 10 Validation Lab Phase 2 → UI/UX Clean & Clear Overhaul.
+  (see its "RECONCILE (2026-12-20)" note for what is already merged).
+  Execution order (skip/reconcile what is already merged on main):
+  V3 (reconcile only — code merged) → V4 → V5 → U3 → U4 → U5 → U8 → U6 →
+  Production Hardening → M8 → M9 → M10 → M11 → OWASP Top 10 Validation Lab Phase 2 →
+  UI/UX Clean & Clear Overhaul.
 - Each item names its own plan file under docs/superpowers/plans/. Read that plan and
   its spec/addendum before touching code. Follow the plan's own task list and gates.
-- Also finish the in-progress item: Chat training capture & feedback (migrations
-  00022/00023) if not yet merged.
+
+ALREADY MERGED (do NOT redo; reconcile status only):
+- Rebrand → Pwnix complete: Go module `pwnix`; binaries `pwnixd/pwnixw/pwnixguard/
+  pwnixnet/pwnixexport/pwnixval/pwnixlabmap/pwnix-fetch`; scripts `pwnix-*.sh`; env vars
+  `PWNIX_*` with legacy `RT_*` fallback (internal/envx); internal image tags `pwnix-*`;
+  compose project `pwnix`, network prefix `pwnix-`, labels `org.pwnix.*`. KEPT on purpose:
+  in-cluster service DNS (rtguard, rtnet, dind, service names rtd/rtw), tool-wrapper
+  filenames (docker/*/rt-*), program-internal id strings, GitHub repo + local dir path.
+  Plan snippets already use the new names — if one still shows an old name, use the new one.
+- Chat training capture & feedback: migrations 00022/00023 applied. Latest migration on
+  main is 00023 → the NEXT free number is 00024 (assign at execution; never edit applied ones).
+- V3 Campaign Concierge: code merged (migration 00020, internal/campaign/*). Reconcile its
+  13 tasks against reviewer evidence and the roadmap counts before marking CLOSED.
+
+PARTIALLY DONE (finish the rest, don't restart):
+- D1b CVE auto-research/verification (plan 2026-12-20-cve-auto-research-verification.md):
+  Task 1 merged (migration 00021, cveauto domain/store, commit 0d8ff12). Do Tasks 2+.
+- UI/UX Overhaul: Dashboard §8.1 action-queue rewrite already landed (commit 142ce42);
+  verify it against the plan's criteria and restyle in the plan's visual task, don't redo §8.1.
 
 BEFORE STARTING ANY PLAN
 1. Reconcile status first: for the next item, check what is ALREADY on main (git log,
@@ -32,16 +51,17 @@ BEFORE STARTING ANY PLAN
    snippet still says rtresearch, treat it as pwnix.
 
 INVARIANTS (apply to every task)
-- Migrations: latest applied on main is the max 000NN present; 00022 and 00023 are
-  reserved for chat capture/feedback. Assign the next free number AT EXECUTION, never
-  edit an already-applied migration, keep goose Up/Down, and respect
-  internal/store/migrations_guard_test.go.
+- Migrations: latest applied on main is 00023 (chat feedback); the NEXT free number is
+  00024. Assign the next free number AT EXECUTION, never edit an already-applied
+  migration, keep goose Up/Down, and respect internal/store/migrations_guard_test.go.
 - Canonical storage is English (docs/superpowers/specs/2026-12-19-pwnix-english-canonical-
   storage-policy.md): persist canonical content in English only; render Vietnamese on
   demand. UI message strings stay bilingual with en/vi key parity (web/tests/i18n.test.mjs).
-- DO NOT touch Docker identifiers — compose project `rt-research`, network prefix
-  `rt-research-`, image labels `org.rtresearch.*`, scripts rt-*.sh, env vars RT_*. These
-  are roadmap item 16 (deferred), out of scope unless a task is explicitly that rename.
+- Naming is already Pwnix (item 16 DONE). Use `pwnix`/`PWNIX_*` names: binaries `pwnix*`,
+  scripts `pwnix-*.sh`, env `PWNIX_*` (via internal/envx, which still honors legacy `RT_*`).
+  Do NOT reintroduce `rt-research`/`RT_*`/`rtd`-style names. Leave the intentionally-kept
+  identifiers alone (service DNS rtguard/rtnet/dind, tool-wrapper filenames, program-internal
+  id strings, repo/dir path) unless a task is explicitly that deeper rename.
 - Security tooling is authorized lab/pentest work; keep the existing safety gates
   (approval/risk policy, scope checks, fail-closed, redaction) — never weaken them.
 
@@ -85,9 +105,11 @@ CADENCE & PARALLELISM (spawn agents in parallel wherever work is independent)
   so parallel branches don't collide.
 - After each plan completes and is merged, re-read the roadmap, reconcile counts, and
   report: what merged (hashes), what ran in parallel, what gates passed/skipped, what is next.
-- Stop and ask the operator before: the Docker identifier rename (item 16), any
-  destructive data/volume action, or any real-world egress/purchase a plan marks as
-  operator-only.
+- Stop and ask the operator before: any destructive data/volume action (e.g. renaming the
+  compose project again, which orphans named volumes), the GitHub repo / local dir rename,
+  or any real-world egress/purchase a plan marks as operator-only.
 
-START: reconcile V3 against main, then proceed to the next unstarted roadmap item.
+START: reconcile V3 against main (close its task/count status), then proceed in order to
+the next unstarted work — D1b CVE auto-verify Tasks 2+, then V4, V5, U3, U4, U5, U8, U6,
+Production Hardening, M8–M11, OWASP Phase 2, UI/UX Overhaul.
 ```
