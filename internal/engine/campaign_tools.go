@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"sort"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -673,6 +674,10 @@ func (t *supervisorTools) ProposePlanUpdate(ctx context.Context, engagementID, r
 }
 
 // ReviewCampaignProgress returns the deterministic Campaign Review summary.
+// The projection is explicit and safe: it never exposes the raw
+// CampaignState convergence_json/waiver_json (which can contain operator
+// waiver text/secrets) and only includes IDs, counts, sanitized caps status
+// and the state enum string.
 func (t *supervisorTools) ReviewCampaignProgress(ctx context.Context, engagementID string) (string, error) {
 	_, _, err := t.requireCampaignReadAccess(ctx, agents.ToolReviewCampaignProgress, engagementID)
 	if err != nil {
@@ -686,11 +691,60 @@ func (t *supervisorTools) ReviewCampaignProgress(ctx context.Context, engagement
 	if err != nil {
 		return "", t.sanitizeCampaignError(err)
 	}
-	out, err := marshalCampaignSummary(review)
+	caps := review.CapsStatus
+	if len(strings.TrimSpace(string(caps))) == 0 {
+		caps = json.RawMessage(`{}`)
+	}
+	if red := t.engine.effectiveRedactor(); red != nil {
+		if sanitized := red.RedactString(string(caps)); json.Valid([]byte(sanitized)) {
+			caps = json.RawMessage(sanitized)
+		} else {
+			caps = json.RawMessage(`{}`)
+		}
+	}
+	coverage := make(map[string]int, len(review.CoverageByStatus))
+	for status, count := range review.CoverageByStatus {
+		coverage[status] = count
+	}
+	summary := campaignReviewToolSummary{
+		EngagementID:       review.EngagementID,
+		State:              string(review.State.State),
+		FindingsVerified:   review.FindingsVerified,
+		FindingsUnverified: review.FindingsUnverified,
+		CoverageByStatus:   coverage,
+		OpenLeadIDs:        sortedCampaignIDs(review.OpenLeadIDs),
+		OpenChainIDs:       sortedCampaignIDs(review.OpenChainIDs),
+		OpenImpactGoalIDs:  sortedCampaignIDs(review.OpenImpactGoalIDs),
+		CapsStatus:         caps,
+		GeneratedAt:        review.GeneratedAt,
+	}
+	out, err := marshalCampaignSummary(summary)
 	if err != nil {
 		return "", t.sanitizeCampaignError(err)
 	}
 	return out, nil
+}
+
+type campaignReviewToolSummary struct {
+	EngagementID       string          `json:"engagement_id"`
+	State              string          `json:"state"`
+	FindingsVerified   int             `json:"findings_verified"`
+	FindingsUnverified int             `json:"findings_unverified"`
+	CoverageByStatus   map[string]int  `json:"coverage_by_status"`
+	OpenLeadIDs        []string        `json:"open_lead_ids"`
+	OpenChainIDs       []string        `json:"open_chain_ids"`
+	OpenImpactGoalIDs  []string        `json:"open_impact_goal_ids"`
+	CapsStatus         json.RawMessage `json:"caps_status"`
+	GeneratedAt        time.Time       `json:"generated_at"`
+}
+
+func sortedCampaignIDs(in []string) []string {
+	out := append([]string(nil), in...)
+	if out == nil {
+		out = []string{}
+	}
+	sort.Strings(out)
+	return out
 }
 
 type campaignConvergenceToolSummary struct {
@@ -1110,6 +1164,18 @@ func campaignPlanGoal(plan domain.CampaignPlan) string {
 	return truncateRunes(goal, 2000)
 }
 
+func campaignJSONObjectsEqual(a, b string) bool {
+	ca, errA := policy.CanonicalApprovalJSON(json.RawMessage(strings.TrimSpace(a)))
+	if errA != nil {
+		return false
+	}
+	cb, errB := policy.CanonicalApprovalJSON(json.RawMessage(strings.TrimSpace(b)))
+	if errB != nil {
+		return false
+	}
+	return string(ca) == string(cb)
+}
+
 func (e *Engine) findCampaignPlanStartedRun(ctx context.Context, planID string) (string, bool, error) {
 	if e == nil || e.Store == nil || planID == "" {
 		return "", false, nil
@@ -1139,7 +1205,10 @@ func (e *Engine) findCampaignPlanStartedRun(ctx context.Context, planID string) 
 // a normal engine run for an approved initial/follow-up campaign plan using
 // the plan's derived goal, links the stored plan/runs and records a safe
 // campaign_plan_started event. It is idempotent per plan ID: repeated calls
-// return the already created run without enqueuing another run job.
+// return the already created run without enqueuing another run job. When a
+// stored plan row exists, the stored row is authoritative: caller-supplied
+// plan JSON/hash/brief/reason/kind/status mismatches fail closed and all goal,
+// brief integrity and linkage checks use the stored row.
 func (e *Engine) StartCampaignPlan(ctx context.Context, plan domain.CampaignPlan) (string, error) {
 	if e == nil || e.Store == nil {
 		return "", errors.New("engine: store is not configured")
@@ -1154,18 +1223,94 @@ func (e *Engine) StartCampaignPlan(ctx context.Context, plan domain.CampaignPlan
 	if plan.EngagementID == "" {
 		return "", errors.New("engine: campaign plan engagement_id is required")
 	}
+
+	stored, storedErr := e.Store.GetCampaignPlan(ctx, plan.ID)
+	if storedErr != nil && !errors.Is(storedErr, store.ErrNotFound) {
+		return "", storedErr
+	}
+	var computedHash string
+	if storedErr == nil {
+		if stored.EngagementID != plan.EngagementID {
+			return "", fmt.Errorf("%w: campaign plan belongs to another engagement", ErrCampaignPlanIntegrity)
+		}
+		if err := verifyStoredCampaignPlanIntegrity(stored); err != nil {
+			return "", fmt.Errorf("%w: stored campaign plan invalid: %v", ErrCampaignPlanIntegrity, err)
+		}
+		// Caller-supplied fields must be absent or match the stored row; the
+		// stored row is then used exclusively for goal/brief/run decisions.
+		if callerPlanJSON := strings.TrimSpace(plan.PlanJSON); callerPlanJSON != "" {
+			callerHash, err := campaign.PlanContentHash(json.RawMessage(callerPlanJSON))
+			if err != nil {
+				return "", fmt.Errorf("%w: invalid campaign plan JSON: %v", ErrCampaignPlanIntegrity, err)
+			}
+			if callerHash != stored.ContentHash {
+				return "", fmt.Errorf("%w: caller campaign plan JSON does not match stored plan content hash", ErrCampaignPlanIntegrity)
+			}
+		}
+		if callerHash := strings.TrimSpace(plan.ContentHash); callerHash != "" && callerHash != stored.ContentHash {
+			return "", fmt.Errorf("%w: caller campaign plan content hash does not match stored plan", ErrCampaignPlanIntegrity)
+		}
+		if plan.BriefID != "" && plan.BriefID != stored.BriefID {
+			return "", fmt.Errorf("%w: caller campaign plan brief_id does not match stored plan", ErrCampaignPlanIntegrity)
+		}
+		if plan.Kind != "" && plan.Kind != stored.Kind {
+			return "", fmt.Errorf("%w: caller campaign plan kind does not match stored plan", ErrCampaignPlanIntegrity)
+		}
+		if plan.Status != "" && plan.Status != stored.Status {
+			return "", fmt.Errorf("%w: caller campaign plan status does not match stored plan", ErrCampaignPlanIntegrity)
+		}
+		if callerReason := strings.TrimSpace(plan.ReasonJSON); callerReason != "" && !campaignJSONObjectsEqual(callerReason, stored.ReasonJSON) {
+			return "", fmt.Errorf("%w: caller campaign plan reason_json does not match stored plan", ErrCampaignPlanIntegrity)
+		}
+		plan = *stored
+		computedHash = stored.ContentHash
+	} else {
+		if plan.Kind != domain.CampaignPlanInitial && plan.Kind != domain.CampaignPlanFollowup {
+			return "", fmt.Errorf("%w: campaign plan kind %q cannot start a run", ErrCampaignPlanIntegrity, plan.Kind)
+		}
+		if plan.Status != "" && plan.Status != domain.CampaignPlanApproved {
+			return "", fmt.Errorf("%w: campaign plan status must be approved (got %q)", ErrCampaignPlanIntegrity, plan.Status)
+		}
+		planHash, err := campaign.PlanContentHash(json.RawMessage(plan.PlanJSON))
+		if err != nil {
+			return "", fmt.Errorf("%w: %v", ErrCampaignPlanIntegrity, err)
+		}
+		if supplied := strings.TrimSpace(plan.ContentHash); supplied != "" && supplied != planHash {
+			return "", fmt.Errorf("%w: campaign plan content hash mismatch", ErrCampaignPlanIntegrity)
+		}
+		computedHash = planHash
+	}
 	if plan.Kind != domain.CampaignPlanInitial && plan.Kind != domain.CampaignPlanFollowup {
 		return "", fmt.Errorf("%w: campaign plan kind %q cannot start a run", ErrCampaignPlanIntegrity, plan.Kind)
 	}
 	if plan.Status != "" && plan.Status != domain.CampaignPlanApproved {
 		return "", fmt.Errorf("%w: campaign plan status must be approved (got %q)", ErrCampaignPlanIntegrity, plan.Status)
 	}
-	computedHash, err := campaign.PlanContentHash(json.RawMessage(plan.PlanJSON))
-	if err != nil {
-		return "", fmt.Errorf("%w: %v", ErrCampaignPlanIntegrity, err)
+
+	// Verify the authoritative plan's brief integrity before any idempotent
+	// linked-run return or new run start.
+	if plan.BriefID == "" {
+		return "", fmt.Errorf("%w: campaign plan brief_id is required", ErrCampaignPlanIntegrity)
 	}
-	if strings.TrimSpace(plan.ContentHash) != "" && strings.TrimSpace(plan.ContentHash) != computedHash {
-		return "", fmt.Errorf("%w: campaign plan content hash mismatch", ErrCampaignPlanIntegrity)
+	brief, err := e.Store.GetCampaignBrief(ctx, plan.BriefID)
+	if err != nil {
+		return "", fmt.Errorf("%w: campaign brief is unavailable", ErrCampaignPlanIntegrity)
+	}
+	if brief.EngagementID != plan.EngagementID {
+		return "", fmt.Errorf("%w: campaign brief belongs to another engagement", ErrCampaignPlanIntegrity)
+	}
+	if err := verifyStoredCampaignBriefIntegrity(brief); err != nil {
+		return "", fmt.Errorf("%w: campaign brief invalid: %v", ErrCampaignPlanIntegrity, err)
+	}
+	latestBrief, err := e.Store.GetLatestApprovedCampaignBrief(ctx, plan.EngagementID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return "", fmt.Errorf("%w: approved campaign brief is required", ErrCampaignPlanIntegrity)
+		}
+		return "", err
+	}
+	if latestBrief.ID != brief.ID {
+		return "", fmt.Errorf("%w: campaign plan does not reference the latest approved brief", ErrCampaignPlanIntegrity)
 	}
 
 	if plan.RunID != "" {
@@ -1179,28 +1324,6 @@ func (e *Engine) StartCampaignPlan(ctx context.Context, plan domain.CampaignPlan
 		return run.ID, nil
 	}
 
-	if stored, err := e.Store.GetCampaignPlan(ctx, plan.ID); err == nil {
-		if stored.EngagementID != plan.EngagementID {
-			return "", fmt.Errorf("%w: campaign plan belongs to another engagement", ErrCampaignPlanIntegrity)
-		}
-		if strings.TrimSpace(stored.RunID) != "" {
-			run, rerr := e.Store.GetRun(ctx, stored.RunID)
-			if rerr != nil || run.EngagementID != plan.EngagementID {
-				return "", fmt.Errorf("%w: linked run %s is unavailable", ErrCampaignPlanAlreadyStarted, stored.RunID)
-			}
-			return run.ID, nil
-		}
-		if stored.Status != domain.CampaignPlanApproved {
-			return "", fmt.Errorf("%w: stored campaign plan is not approved (got %s)", ErrCampaignPlanIntegrity, stored.Status)
-		}
-		if err := verifyStoredCampaignPlanIntegrity(stored); err != nil {
-			return "", fmt.Errorf("%w: %v", ErrCampaignPlanIntegrity, err)
-		}
-		computedHash = stored.ContentHash
-	} else if !errors.Is(err, store.ErrNotFound) {
-		return "", err
-	}
-
 	if existingRunID, ok, err := e.findCampaignPlanStartedRun(ctx, plan.ID); err != nil {
 		return "", err
 	} else if ok {
@@ -1209,9 +1332,12 @@ func (e *Engine) StartCampaignPlan(ctx context.Context, plan domain.CampaignPlan
 			return "", fmt.Errorf("%w: recorded run %s is unavailable", ErrCampaignPlanAlreadyStarted, existingRunID)
 		}
 		// Repair a missing stored plan link if the plan row exists.
-		if stored, serr := e.Store.GetCampaignPlan(ctx, plan.ID); serr == nil && strings.TrimSpace(stored.RunID) == "" {
-			stored.RunID = run.ID
-			if uerr := e.Store.UpdateCampaignPlan(ctx, *stored); uerr != nil {
+		if storedNow, serr := e.Store.GetCampaignPlan(ctx, plan.ID); serr == nil && strings.TrimSpace(storedNow.RunID) == "" {
+			if storedNow.EngagementID != plan.EngagementID {
+				return "", fmt.Errorf("%w: campaign plan belongs to another engagement", ErrCampaignPlanIntegrity)
+			}
+			storedNow.RunID = run.ID
+			if uerr := e.Store.UpdateCampaignPlan(ctx, *storedNow); uerr != nil {
 				return "", e.sanitizeCampaignError(uerr)
 			}
 		}
@@ -1224,18 +1350,6 @@ func (e *Engine) StartCampaignPlan(ctx context.Context, plan domain.CampaignPlan
 	}
 	if !eng.Authorized(e.now()) {
 		return "", fmt.Errorf("%w: engagement %q", ErrEngagementNotAuthorized, plan.EngagementID)
-	}
-	if plan.BriefID != "" {
-		brief, err := e.Store.GetCampaignBrief(ctx, plan.BriefID)
-		if err != nil {
-			return "", fmt.Errorf("%w: campaign brief is unavailable", ErrCampaignPlanIntegrity)
-		}
-		if brief.EngagementID != plan.EngagementID {
-			return "", fmt.Errorf("%w: campaign brief belongs to another engagement", ErrCampaignPlanIntegrity)
-		}
-		if err := verifyStoredCampaignBriefIntegrity(brief); err != nil {
-			return "", fmt.Errorf("%w: %v", ErrCampaignPlanIntegrity, err)
-		}
 	}
 
 	goal := campaignPlanGoal(plan)
@@ -1463,6 +1577,13 @@ func (t *supervisorTools) startCampaignRunPlan(ctx context.Context, engagementID
 			"reason":        "draft_campaign",
 		})
 	}
+	if state.State != domain.CampaignIterating && !state.State.CanTransitionTo(domain.CampaignIterating) {
+		return "", campaignGateError(ErrCampaignPlanRequired, map[string]any{
+			"engagement_id": engagementID,
+			"state":         string(state.State),
+			"reason":        "invalid_state_transition",
+		})
+	}
 	brief, err := t.engine.Store.GetLatestApprovedCampaignBrief(ctx, engagementID)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
@@ -1684,10 +1805,10 @@ func (t *supervisorTools) requestCampaignReport(ctx context.Context, run *domain
 		"incomplete":             incomplete,
 		"gaps":                   gaps,
 	}
-	if err := t.engine.appendEvent(ctx, &run.ID, "", eventCampaignReportAuthorized, domain.EventActorSystem, "campaign", payload); err != nil {
+	if _, err := t.engine.EnqueueReport(ctx, run.ID); err != nil {
 		return t.sanitizeCampaignError(err)
 	}
-	if _, err := t.engine.EnqueueReport(ctx, run.ID); err != nil {
+	if err := t.engine.appendEvent(ctx, &run.ID, "", eventCampaignReportAuthorized, domain.EventActorSystem, "campaign", payload); err != nil {
 		return t.sanitizeCampaignError(err)
 	}
 	return nil

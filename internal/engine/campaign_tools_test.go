@@ -1248,3 +1248,183 @@ func TestCampaignToolsNoSecretsInSupervisorOutputs(t *testing.T) {
 		require.NotContains(t, ev.PayloadJSON, "approved plan goal")
 	}
 }
+
+func TestReviewCampaignProgressSafeProjection(t *testing.T) {
+	env := newCampaignToolsEnv(t)
+	const secret = "Sup3rStateSecret!"
+	env.red.AddSecret(secret)
+	eng, _ := env.seedDraft(t)
+	state, err := env.st.GetCampaignState(env.ctx, eng.ID)
+	require.NoError(t, err)
+	state.WaiverJSON = `{"reason":"owner waiver ` + secret + `","waived_at":"2026-12-20T12:00:00Z","waived_by":"operator","incomplete":true,"state":"iterating"}`
+	state.ConvergenceJSON = `{"audit_hash":"sha256:` + strings.Repeat("a", 64) + `","gaps":[{"kind":"impact_goal_open","reason":"` + secret + `"}]}`
+	require.NoError(t, env.st.UpdateCampaignState(env.ctx, *state))
+
+	out, err := env.tools(eng.ID).ReviewCampaignProgress(env.ctx, eng.ID)
+	require.NoError(t, err)
+	require.NotContains(t, out, secret)
+	require.NotContains(t, out, "waiver_json")
+	require.NotContains(t, out, "convergence_json")
+	require.NotContains(t, strings.ToLower(out), "waived_at")
+	var summary map[string]any
+	require.NoError(t, json.Unmarshal([]byte(out), &summary))
+	require.Equal(t, eng.ID, summary["engagement_id"])
+	stateVal, ok := summary["state"].(string)
+	require.True(t, ok, "state must be projected as a string, got %T", summary["state"])
+	require.Equal(t, "draft", stateVal)
+	for _, key := range []string{
+		"engagement_id", "state", "findings_verified", "findings_unverified",
+		"coverage_by_status", "open_lead_ids", "open_chain_ids",
+		"open_impact_goal_ids", "caps_status", "generated_at",
+	} {
+		require.Contains(t, summary, key)
+	}
+}
+
+func TestStartCampaignPlanBindsStoredPlanRow(t *testing.T) {
+	t.Run("caller plan json hash mismatch rejected", func(t *testing.T) {
+		env := newCampaignToolsEnv(t)
+		eng, brief := env.seedPlanned(t)
+		plan := env.seedApprovedUnstartedPlan(t, eng.ID, brief.ID, "approved plan goal")
+		caller := plan
+		caller.PlanJSON = `{"steps":["tampered"],"objective":"tampered"}`
+		caller.ContentHash, _ = campaign.PlanContentHash(json.RawMessage(caller.PlanJSON))
+		_, err := env.eng.StartCampaignPlan(env.ctx, caller)
+		require.Error(t, err)
+		require.ErrorIs(t, err, ErrCampaignPlanIntegrity)
+		runs, _ := env.st.ListRunsByEngagement(env.ctx, eng.ID)
+		require.Empty(t, runs)
+		require.Zero(t, jobKindCounts(t, env.harness)[JobKindRun])
+		got, _ := env.st.GetCampaignPlan(env.ctx, plan.ID)
+		require.Empty(t, got.RunID)
+	})
+
+	t.Run("tampered stored plan rejected before linked-run return", func(t *testing.T) {
+		env := newCampaignToolsEnv(t)
+		run, _, initial, _ := env.seedCampaignWithRun(t, "account_takeover_admin")
+		_, err := env.st.DB().ExecContext(env.ctx, `UPDATE campaign_plans SET plan_json=? WHERE id=?`,
+			`{"steps":["tampered"]}`, initial.ID)
+		require.NoError(t, err)
+		_, err = env.eng.StartCampaignPlan(env.ctx, initial)
+		require.Error(t, err)
+		require.ErrorIs(t, err, ErrCampaignPlanIntegrity)
+		runs, _ := env.st.ListRunsByEngagement(env.ctx, run.EngagementID)
+		require.Len(t, runs, 1)
+		require.Equal(t, run.ID, runs[0].ID)
+	})
+
+	t.Run("caller brief mismatch rejected", func(t *testing.T) {
+		env := newCampaignToolsEnv(t)
+		eng, brief := env.seedPlanned(t)
+		plan := env.seedApprovedUnstartedPlan(t, eng.ID, brief.ID, "approved plan goal")
+		caller := plan
+		caller.BriefID = "other-brief"
+		_, err := env.eng.StartCampaignPlan(env.ctx, caller)
+		require.Error(t, err)
+		require.ErrorIs(t, err, ErrCampaignPlanIntegrity)
+		runs, _ := env.st.ListRunsByEngagement(env.ctx, eng.ID)
+		require.Empty(t, runs)
+	})
+
+	t.Run("omitted caller brief uses stored brief and stored reason goal", func(t *testing.T) {
+		env := newCampaignToolsEnv(t)
+		eng, brief := env.seedPlanned(t)
+		plan := env.seedApprovedUnstartedPlan(t, eng.ID, brief.ID, "stored plan goal")
+		caller := plan
+		caller.BriefID = ""
+		caller.ContentHash = ""
+		caller.ReasonJSON = ""
+		runID, err := env.eng.StartCampaignPlan(env.ctx, caller)
+		require.NoError(t, err)
+		require.NotEmpty(t, runID)
+		run, err := env.st.GetRun(env.ctx, runID)
+		require.NoError(t, err)
+		require.Equal(t, "stored plan goal", run.Goal)
+		got, err := env.st.GetCampaignPlan(env.ctx, plan.ID)
+		require.NoError(t, err)
+		require.Equal(t, runID, got.RunID)
+	})
+
+	t.Run("omitted caller brief still verifies stored brief integrity", func(t *testing.T) {
+		env := newCampaignToolsEnv(t)
+		eng, brief := env.seedPlanned(t)
+		plan := env.seedApprovedUnstartedPlan(t, eng.ID, brief.ID, "stored plan goal")
+		_, err := env.st.DB().ExecContext(env.ctx, `UPDATE campaign_briefs SET status='proposed' WHERE id=?`, brief.ID)
+		require.NoError(t, err)
+		caller := plan
+		caller.BriefID = ""
+		_, err = env.eng.StartCampaignPlan(env.ctx, caller)
+		require.Error(t, err)
+		require.ErrorIs(t, err, ErrCampaignPlanIntegrity)
+		runs, _ := env.st.ListRunsByEngagement(env.ctx, eng.ID)
+		require.Empty(t, runs)
+	})
+
+	t.Run("stored plan with empty brief rejected even when caller omits brief", func(t *testing.T) {
+		env := newCampaignToolsEnv(t)
+		eng, _ := env.seedPlanned(t)
+		planJSON := campaignToolPlanJSON()
+		hash, err := campaign.PlanContentHash(json.RawMessage(planJSON))
+		require.NoError(t, err)
+		plan := domain.CampaignPlan{
+			ID: uuid.NewString(), EngagementID: eng.ID, Iteration: 1,
+			Kind: domain.CampaignPlanInitial, Status: domain.CampaignPlanApproved,
+			PlanJSON: planJSON, ReasonJSON: `{"goal_summary":"no brief plan"}`,
+			ContentHash: hash, ApprovedBy: "operator", ApprovedAt: *env.now, CreatedAt: *env.now,
+		}
+		require.NoError(t, env.st.CreateCampaignPlan(env.ctx, plan))
+		caller := plan
+		caller.BriefID = ""
+		_, err = env.eng.StartCampaignPlan(env.ctx, caller)
+		require.Error(t, err)
+		require.ErrorIs(t, err, ErrCampaignPlanIntegrity)
+		runs, _ := env.st.ListRunsByEngagement(env.ctx, eng.ID)
+		require.Empty(t, runs)
+	})
+}
+
+func TestStartRunPlanCampaignNonTransitionableStatePrefight(t *testing.T) {
+	env := newCampaignToolsEnv(t)
+	eng, brief := env.seedPlanned(t)
+	plan := env.seedApprovedUnstartedPlan(t, eng.ID, brief.ID, "approved plan goal")
+	env.setState(t, eng.ID, domain.CampaignReporting)
+	_, err := env.tools(eng.ID).StartRunPlan(env.ctx, eng.ID, "goal", "")
+	require.Error(t, err)
+	require.ErrorIs(t, err, ErrCampaignPlanRequired)
+	require.Contains(t, err.Error(), "invalid_state_transition")
+	runs, err := env.st.ListRunsByEngagement(env.ctx, eng.ID)
+	require.NoError(t, err)
+	require.Empty(t, runs)
+	require.Zero(t, jobKindCounts(t, env.harness)[JobKindRun])
+	require.Empty(t, env.eventsByKind(t, eventCampaignPlanStarted))
+	got, err := env.st.GetCampaignPlan(env.ctx, plan.ID)
+	require.NoError(t, err)
+	require.Empty(t, got.RunID)
+}
+
+func TestRequestReportCampaignQueueFailureConsistency(t *testing.T) {
+	env := newCampaignToolsEnv(t)
+	eng, _ := env.seedPlanned(t, "account_takeover_admin")
+	env.setState(t, eng.ID, domain.CampaignIterating)
+	run := env.seedCompletedCampaignRun(t, eng.ID)
+	item, err := env.cov.AddCandidate(env.ctx, campaign.CoverageCandidate{
+		EngagementID: eng.ID, Kind: domain.CoverageImpactGoal,
+		DedupeKey: "account_takeover_admin", Title: "admin ATO",
+	})
+	require.NoError(t, err)
+	require.NoError(t, env.cov.UpdateStatus(env.ctx, eng.ID, item.ID, domain.CoverageVerified, "", "", "verifier", nil, nil))
+	env.setState(t, eng.ID, domain.CampaignConverged)
+
+	env.eng.Queue = &failingQueue{err: errors.New("queue unavailable")}
+	err = env.tools(eng.ID).RequestReport(env.ctx, run.ID)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "queue unavailable")
+	require.Empty(t, env.eventsByKind(t, eventCampaignReportAuthorized))
+	require.Zero(t, jobKindCounts(t, env.harness)[JobKindReport])
+
+	env.eng.Queue = env.harness.q
+	require.NoError(t, env.tools(eng.ID).RequestReport(env.ctx, run.ID))
+	require.Len(t, env.eventsByKind(t, eventCampaignReportAuthorized), 1)
+	require.Equal(t, 1, jobKindCounts(t, env.harness)[JobKindReport])
+	require.NoError(t, env.st.VerifyEventChain(env.ctx))
+}
