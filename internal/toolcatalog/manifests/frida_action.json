@@ -71,7 +71,7 @@
   },
   "version": "1",
   "requires_approval": true,
-  "checksum": "sha256:b7f04867b6819743dc330225297f11b2adbb319ffa2d9082240ab5ff44202392",
+  "checksum": "sha256:bac6536558007315be4eae8440122128d78b6a5904486bc43d14d56956869284",
   "license": "LGPL-2.1-or-later",
   "license_note": "Frida 17.31.1 and frida-tools 14.13.2 wxWindows/LGPL-2.1-or-later; in-repo curated Frida scripts MIT, license-audited and embedded only by allowlisted ID.",
   "approval_class": "mobile_dynamic",

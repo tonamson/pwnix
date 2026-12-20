@@ -91,6 +91,8 @@ env:
 - launchApp
 - tapOn:
     id: "store"
+- tapOn:
+    id: "sku-${PWNIX_MOBILE_SKU}"
 - assertVisible:
     id: "purchase"
 YAML
@@ -136,9 +138,12 @@ case "$flow" in
   *) echo "pwnix-ui-flow: flow not allowlisted" >&2; exit 64 ;;
 esac
 case "$sku" in *[!A-Za-z0-9._-]*) echo "pwnix-ui-flow: invalid sku" >&2; exit 64 ;; esac
+if [ "$flow" = "iap-purchase-smoke" ] && [ -z "$sku" ]; then echo "pwnix-ui-flow: sku required for iap-purchase-smoke" >&2; exit 64; fi
+if [ "$flow" != "iap-purchase-smoke" ] && [ -n "$sku" ]; then echo "pwnix-ui-flow: sku only allowlisted for iap-purchase-smoke" >&2; exit 64; fi
 case "$deeplink" in *[!A-Za-z0-9._~/?=\&%-]*) echo "pwnix-ui-flow: invalid deeplink" >&2; exit 64 ;; esac
 export PWNIX_MOBILE_PACKAGE="$package"
 export PWNIX_MOBILE_SKU="$sku"
+export TEST_SKU="$sku"
 export PWNIX_MOBILE_DEEPLINK="$deeplink"
 export ANDROID_SERIAL="$serial"
 exec /opt/maestro/bin/maestro --device "$serial" test "$flow_file"

@@ -8,8 +8,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net"
 	"path"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"pwnix/internal/domain"
@@ -43,12 +45,17 @@ const (
 	maxLogcatLines     = 2000
 	maxPackageIDLen    = 255
 	maxSerialLen       = 128
+	maxDeviceIDLen     = 128
+	maxArtifactIDLen   = 128
+	maxEndpointLen     = 512
 	maxAppPathLen      = 512
 )
 
 var (
 	androidPackagePattern = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z0-9_]+)+$`)
 	androidSerialPattern  = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$`)
+	androidDevicePattern  = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$`)
+	mobileArtifactPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
 	allowedAppPathPrefix  = []string{"files/", "shared_prefs/", "databases/", "cache/", "no_backup/"}
 )
 
@@ -63,13 +70,13 @@ var androidActionOrder = []Action{
 }
 
 var androidActionAllowedArgs = map[Action]map[string]bool{
-	ADBPackageInfo:     map[string]bool{"serial": true, "package_id": true},
-	ADBLogcatTail:      map[string]bool{"serial": true, "max_lines": true},
-	ADBInstall:         map[string]bool{"serial": true, "package_id": true},
-	ADBUninstall:       map[string]bool{"serial": true, "package_id": true},
-	ADBUIAutomatorDump: map[string]bool{"serial": true},
-	ADBPullAppFile:     map[string]bool{"serial": true, "package_id": true, "path": true},
-	ADBScreenshot:      map[string]bool{"serial": true},
+	ADBPackageInfo:     map[string]bool{"device_id": true, "serial": true, "package_id": true},
+	ADBLogcatTail:      map[string]bool{"device_id": true, "serial": true, "package_id": true, "max_lines": true},
+	ADBInstall:         map[string]bool{"device_id": true, "serial": true, "package_id": true, "test_artifact_id": true},
+	ADBUninstall:       map[string]bool{"device_id": true, "serial": true, "package_id": true},
+	ADBUIAutomatorDump: map[string]bool{"device_id": true, "serial": true, "package_id": true},
+	ADBPullAppFile:     map[string]bool{"device_id": true, "serial": true, "package_id": true, "path": true},
+	ADBScreenshot:      map[string]bool{"device_id": true, "serial": true, "package_id": true},
 }
 
 // AndroidActions returns the fixed allowlisted ADB action names in stable
@@ -148,6 +155,52 @@ func validateAndroidSerial(raw string) (string, error) {
 	return raw, nil
 }
 
+func validateAndroidDeviceID(raw string) (string, error) {
+	if raw == "" || len(raw) > maxDeviceIDLen || !androidDevicePattern.MatchString(raw) {
+		return "", denied("device_id %q is not a safe mobile device identifier", raw)
+	}
+	return raw, nil
+}
+
+func validateMobileArtifactID(raw string) (string, error) {
+	if raw == "" || len(raw) > maxArtifactIDLen || !mobileArtifactPattern.MatchString(raw) || strings.Contains(raw, "..") {
+		return "", denied("artifact id %q is not a safe artifact identifier", raw)
+	}
+	return raw, nil
+}
+
+// ValidateAndroidSerial validates a user-supplied ADB serial binding value.
+func ValidateAndroidSerial(raw string) (string, error) { return validateAndroidSerial(raw) }
+
+// ValidateAndroidPackageID validates a user-supplied Android package binding.
+func ValidateAndroidPackageID(raw string) (string, error) { return validateAndroidPackageID(raw) }
+
+// ValidateAndroidDeviceID validates a user-supplied mobile_devices row ID.
+func ValidateAndroidDeviceID(raw string) (string, error) { return validateAndroidDeviceID(raw) }
+
+// ValidateMobileArtifactID validates an artifact ID used as a mobile input.
+func ValidateMobileArtifactID(raw string) (string, error) { return validateMobileArtifactID(raw) }
+
+// ValidateAndroidDeviceEndpoint validates a device row endpoint as host:port
+// without scheme/path/query/userinfo/whitespace or shell metacharacters.
+func ValidateAndroidDeviceEndpoint(raw string) (string, error) {
+	if raw == "" || raw != strings.TrimSpace(raw) || len(raw) > maxEndpointLen {
+		return "", platform.Errorf(platform.CodeDeviceNotAuthorized, "mobile device endpoint is missing or invalid")
+	}
+	if strings.ContainsAny(raw, " \t\r\n\x00/\\?@#") {
+		return "", platform.Errorf(platform.CodeDeviceNotAuthorized, "mobile device endpoint must be host:port only")
+	}
+	host, port, err := net.SplitHostPort(raw)
+	if err != nil || strings.TrimSpace(host) == "" || port == "" {
+		return "", platform.Errorf(platform.CodeDeviceNotAuthorized, "mobile device endpoint must be host:port")
+	}
+	n, err := strconv.Atoi(port)
+	if err != nil || n < 1 || n > 65535 {
+		return "", platform.Errorf(platform.CodeDeviceNotAuthorized, "mobile device endpoint port is invalid")
+	}
+	return raw, nil
+}
+
 func validateAppSandboxPath(raw string) (string, error) {
 	if raw == "" || len(raw) > maxAppPathLen {
 		return "", denied("path must be a bounded relative app-sandbox path")
@@ -193,6 +246,15 @@ func ResolveAndroidAction(name Action, args map[string]any) ([]string, error) {
 	if err := rejectUnknownArgs(args, allowed); err != nil {
 		return nil, err
 	}
+	if raw, present := args["device_id"]; present {
+		value, ok := raw.(string)
+		if !ok {
+			return nil, denied("device_id must be a string")
+		}
+		if _, err := validateAndroidDeviceID(value); err != nil {
+			return nil, err
+		}
+	}
 	serial, err := requireStringArg(args, "serial")
 	if err != nil {
 		return nil, err
@@ -201,13 +263,13 @@ func ResolveAndroidAction(name Action, args map[string]any) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
+	pkg, err := packageArg(args)
+	if err != nil {
+		return nil, err
+	}
 	base := []string{ADBBinary, "-s", serial}
 	switch name {
 	case ADBPackageInfo:
-		pkg, err := packageArg(args)
-		if err != nil {
-			return nil, err
-		}
 		return append(base, "shell", "dumpsys", "package", pkg), nil
 	case ADBLogcatTail:
 		lines := defaultLogcatLines
@@ -221,23 +283,19 @@ func ResolveAndroidAction(name Action, args map[string]any) ([]string, error) {
 		}
 		return append(base, "logcat", "-d", "-t", fmt.Sprintf("%d", lines)), nil
 	case ADBInstall:
-		if _, err := packageArg(args); err != nil {
+		artifactID, err := requireStringArg(args, "test_artifact_id")
+		if err != nil {
+			return nil, err
+		}
+		if _, err := validateMobileArtifactID(artifactID); err != nil {
 			return nil, err
 		}
 		return append(base, "install", "-r", "/work/input/test.apk"), nil
 	case ADBUninstall:
-		pkg, err := packageArg(args)
-		if err != nil {
-			return nil, err
-		}
 		return append(base, "uninstall", pkg), nil
 	case ADBUIAutomatorDump:
 		return append(base, "shell", "uiautomator", "dump", "/sdcard/window_dump.xml"), nil
 	case ADBPullAppFile:
-		pkg, err := packageArg(args)
-		if err != nil {
-			return nil, err
-		}
 		rawPath, err := requireStringArg(args, "path")
 		if err != nil {
 			return nil, err
@@ -325,6 +383,10 @@ func RequireAuthorizedMobileDevice(ctx context.Context, source DeviceSource, eng
 	if strings.TrimSpace(device.AuthorizedBy) == "" || strings.TrimSpace(device.AuthorizationNote) == "" {
 		return nil, platform.Errorf(platform.CodeDeviceNotAuthorized,
 			"mobile device %q is missing operator authorization metadata", deviceID)
+	}
+	if _, err := ValidateAndroidDeviceEndpoint(device.Endpoint); err != nil {
+		return nil, platform.Errorf(platform.CodeDeviceNotAuthorized,
+			"mobile device %q endpoint is missing or invalid", deviceID)
 	}
 	return device, nil
 }

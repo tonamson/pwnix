@@ -55,9 +55,18 @@ func ResolveUIFlow(flow UIFlow, args map[string]any) ([]string, error) {
 		args = map[string]any{}
 	}
 	if err := rejectUnknownArgs(args, map[string]bool{
-		"serial": true, "package_id": true, "sku": true, "deeplink": true,
+		"device_id": true, "serial": true, "package_id": true, "sku": true, "deeplink": true,
 	}); err != nil {
 		return nil, err
+	}
+	if _, present := args["device_id"]; present {
+		value, err := requireStringArg(args, "device_id")
+		if err != nil {
+			return nil, err
+		}
+		if _, err := validateAndroidDeviceID(value); err != nil {
+			return nil, err
+		}
 	}
 	serial, err := requireStringArg(args, "serial")
 	if err != nil {
@@ -72,11 +81,15 @@ func ResolveUIFlow(flow UIFlow, args map[string]any) ([]string, error) {
 	}
 	argv := []string{UIFlowBinary, "--flow", string(flow), "--serial", serial, "--package", pkg}
 
-	if raw, ok := args["sku"]; ok {
+	skuRaw, skuPresent := args["sku"]
+	if flow == UIIAPPurchase && !skuPresent {
+		return nil, denied("sku is required for flow %s", UIIAPPurchase)
+	}
+	if skuPresent {
 		if flow != UIIAPPurchase {
 			return nil, denied("sku is only allowlisted for flow %s", UIIAPPurchase)
 		}
-		sku, ok := raw.(string)
+		sku, ok := skuRaw.(string)
 		if !ok || !uiSKUPattern.MatchString(sku) || strings.Contains(sku, "..") {
 			return nil, denied("sku is not an allowlisted test SKU")
 		}

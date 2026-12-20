@@ -71,7 +71,7 @@ func buildADBActionArgs(m Manifest, obj map[string]any, _ ArgBuildContext) ([]st
 	}
 	argv, err := mobiletools.ResolveAndroidAction(
 		mobiletools.Action(action),
-		copyMobileArgs(obj, "serial", "package_id", "path", "max_lines"),
+		copyMobileArgs(obj, "device_id", "serial", "package_id", "path", "max_lines", "test_artifact_id"),
 	)
 	return checkMobileBuilderArgv(m, argv, err)
 }
@@ -83,7 +83,7 @@ func buildFridaActionArgs(m Manifest, obj map[string]any, _ ArgBuildContext) ([]
 	}
 	argv, err := mobiletools.ResolveFridaAction(
 		mobiletools.FridaScript(scriptID),
-		copyMobileArgs(obj, "serial", "package_id", "duration_s"),
+		copyMobileArgs(obj, "device_id", "serial", "package_id", "duration_s"),
 	)
 	return checkMobileBuilderArgv(m, argv, err)
 }
@@ -93,7 +93,7 @@ func buildObjectionActionArgs(m Manifest, obj map[string]any, _ ArgBuildContext)
 	if !ok || action == "" {
 		return nil, fmt.Errorf("action must be a non-empty string")
 	}
-	argv, err := mobiletools.ResolveObjectionAction(action, copyMobileArgs(obj, "serial", "package_id"))
+	argv, err := mobiletools.ResolveObjectionAction(action, copyMobileArgs(obj, "device_id", "serial", "package_id"))
 	return checkMobileBuilderArgv(m, argv, err)
 }
 
@@ -104,7 +104,7 @@ func buildAndroidUIActionArgs(m Manifest, obj map[string]any, _ ArgBuildContext)
 	}
 	argv, err := mobiletools.ResolveUIFlow(
 		mobiletools.UIFlow(flow),
-		copyMobileArgs(obj, "serial", "package_id", "sku", "deeplink"),
+		copyMobileArgs(obj, "device_id", "serial", "package_id", "sku", "deeplink"),
 	)
 	return checkMobileBuilderArgv(m, argv, err)
 }

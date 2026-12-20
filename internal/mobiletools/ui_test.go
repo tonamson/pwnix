@@ -16,13 +16,19 @@ func TestUIFlowValidation(t *testing.T) {
 	}, want)
 	require.Equal(t, want, UIFlows())
 
-	base := map[string]any{"serial": "SERIAL", "package_id": "com.example.app"}
+	base := map[string]any{"device_id": "dev-1", "serial": "SERIAL", "package_id": "com.example.app"}
 	for _, flow := range want {
-		argv, err := ResolveUIFlow(flow, base)
-		require.NoError(t, err, flow)
-		require.Equal(t, []string{
+		args := map[string]any{"device_id": "dev-1", "serial": "SERIAL", "package_id": "com.example.app"}
+		expected := []string{
 			UIFlowBinary, "--flow", string(flow), "--serial", "SERIAL", "--package", "com.example.app",
-		}, argv, flow)
+		}
+		if flow == UIIAPPurchase {
+			args["sku"] = "coins_100"
+			expected = append(expected, "--sku", "coins_100")
+		}
+		argv, err := ResolveUIFlow(flow, args)
+		require.NoError(t, err, flow)
+		require.Equal(t, expected, argv, flow)
 		require.NotContains(t, strings.Join(argv, " "), ";")
 	}
 

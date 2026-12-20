@@ -12,7 +12,9 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"go.yaml.in/yaml/v3"
 
+	"pwnix/internal/platform"
 	"pwnix/internal/policy"
 	"pwnix/internal/toolcatalog"
 )
@@ -85,6 +87,9 @@ func TestAndroidManifestSchema(t *testing.T) {
 		require.ElementsMatch(t, want.caps, m.RequiresCapabilities, name)
 		require.Equal(t, "1", m.Version, name)
 		require.Regexp(t, checksumRe, m.Checksum, name)
+		imageSpec, ok := LookupToolImage(want.image)
+		require.True(t, ok, name)
+		require.Equal(t, imageSpec.Checksum, m.Checksum, "%s checksum must match its lazy image Dockerfile checksum", name)
 		require.NotEmpty(t, m.License, name)
 		require.NotEmpty(t, m.LicenseNote, name)
 		require.NotNil(t, m.SandboxLimits, name)
@@ -162,6 +167,28 @@ func TestAndroidManifestSchema(t *testing.T) {
 	_, err = adb.BuildArgs(json.RawMessage(`{"action":"pull_app_file","device_id":"dev-1","serial":"SERIAL","package_id":"com.example.app","path":"files/../../etc/passwd"}`))
 	require.Error(t, err)
 
+	// install_test_package requires a bounded test APK artifact id; package_id
+	// is schema-required for every dynamic ADB action and device_id is never
+	// dropped by the builder (preflight consumes it).
+	installArgs, err := adb.BuildArgs(json.RawMessage(`{"action":"install_test_package","device_id":"dev-1","serial":"SERIAL","package_id":"com.example.app","test_artifact_id":"art-test-apk"}`))
+	require.NoError(t, err)
+	require.Equal(t, []string{"/opt/android/platform-tools/adb", "-s", "SERIAL", "install", "-r", "/work/input/test.apk"}, installArgs)
+	_, err = adb.BuildArgs(json.RawMessage(`{"action":"install_test_package","device_id":"dev-1","serial":"SERIAL","package_id":"com.example.app"}`))
+	require.Error(t, err)
+	_, err = adb.BuildArgs(json.RawMessage(`{"action":"package_info","device_id":"dev-1","serial":"SERIAL"}`))
+	require.Error(t, err, "package_id must be required for adb_action")
+	var adbSchema map[string]any
+	require.NoError(t, json.Unmarshal(adb.InputSchema, &adbSchema))
+	adbProps := adbSchema["properties"].(map[string]any)
+	require.Contains(t, adbProps, "test_artifact_id")
+	require.Contains(t, adbSchema["required"], "device_id")
+	require.Contains(t, adbSchema["required"], "serial")
+	require.Contains(t, adbSchema["required"], "package_id")
+	require.Contains(t, adbSchema["allOf"], map[string]any{
+		"if":   map[string]any{"properties": map[string]any{"action": map[string]any{"const": "install_test_package"}}, "required": []any{"action"}},
+		"then": map[string]any{"required": []any{"test_artifact_id"}},
+	})
+
 	frida, ok := toolcatalog.Get("frida_action")
 	require.True(t, ok)
 	fridaArgs, err := frida.BuildArgs(json.RawMessage(`{"device_id":"dev-1","serial":"SERIAL","package_id":"com.example.app","script_id":"ssl-pinning-bypass","duration_s":10}`))
@@ -192,6 +219,13 @@ func TestAndroidManifestSchema(t *testing.T) {
 	}, uiArgs)
 	_, err = ui.BuildArgs(json.RawMessage(`{"device_id":"dev-1","serial":"SERIAL","package_id":"com.example.app","flow":"login-smoke","js":"alert(1)"}`))
 	require.Error(t, err)
+	iapArgs, err := ui.BuildArgs(json.RawMessage(`{"device_id":"dev-1","serial":"SERIAL","package_id":"com.example.app","flow":"iap-purchase-smoke","sku":"coins_100"}`))
+	require.NoError(t, err)
+	require.Equal(t, []string{
+		"/opt/rt-mobile/bin/pwnix-ui-flow", "--flow", "iap-purchase-smoke", "--serial", "SERIAL", "--package", "com.example.app", "--sku", "coins_100",
+	}, iapArgs)
+	_, err = ui.BuildArgs(json.RawMessage(`{"device_id":"dev-1","serial":"SERIAL","package_id":"com.example.app","flow":"iap-purchase-smoke"}`))
+	require.Error(t, err, "iap-purchase-smoke requires sku")
 
 	for _, name := range []string{"apk_static", "ipa_static"} {
 		m, ok := toolcatalog.Get(name)
@@ -216,57 +250,48 @@ func TestAndroidNoPrivilegedDefault(t *testing.T) {
 	composePath := filepath.Join("..", "..", "compose.yaml")
 	data, err := os.ReadFile(composePath)
 	require.NoError(t, err)
-	text := string(data)
+	var doc map[string]any
+	require.NoError(t, yaml.Unmarshal(data, &doc))
+	services, ok := doc["services"].(map[string]any)
+	require.True(t, ok, "compose.yaml must define services")
+	rawService, ok := services["mobile-lab"]
+	require.True(t, ok, "compose.yaml must define the opt-in mobile-lab service for the lab-v4-android profile")
+	mobile, ok := rawService.(map[string]any)
+	require.True(t, ok, "mobile-lab service must be a mapping")
 
-	// Parse compose services at indentation level 2 and assert no mobile/lab-v4-
-	// android service enables privileged mode; the only privileged service is
-	// the explicit opt-in dind profile which must never join the Android lab.
-	lines := strings.Split(text, "\n")
-	inServices := false
-	services := map[string]string{}
-	current := ""
-	for _, line := range lines {
-		trimmed := strings.TrimSpace(line)
-		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
-			if current != "" {
-				services[current] += line + "\n"
-			}
-			continue
+	profiles := stringList(mobile["profiles"])
+	require.Equal(t, []string{"lab-v4-android"}, profiles)
+	require.NotContains(t, mobile, "privileged")
+	require.NotEqual(t, true, mobile["privileged"], "mobile-lab must not be privileged")
+	require.NotContains(t, mobile, "volumes", "mobile-lab must not mount host paths")
+	require.NotContains(t, mobile, "devices", "mobile-lab must not pass through host devices")
+	require.NotContains(t, mobile, "ports", "mobile-lab must not publish host ports")
+	require.NotEqual(t, "host", mobile["network_mode"], "mobile-lab must not use host networking")
+	require.Equal(t, "pwnix-mobile-lab:local", mobile["image"])
+
+	netNames := stringList(mobile["networks"])
+	require.Equal(t, []string{"lab-v4-android"}, netNames)
+	require.NotContains(t, netNames, "control")
+	require.NotContains(t, netNames, "dind-net")
+	networks, ok := doc["networks"].(map[string]any)
+	require.True(t, ok)
+	rawNet, ok := networks["lab-v4-android"].(map[string]any)
+	require.True(t, ok, "lab-v4-android must be defined")
+	require.Equal(t, true, rawNet["internal"], "Android lab network must be internal-only")
+
+	// Only the pre-existing explicit dind service may be privileged, and it
+	// must never join the Android lab profile/network.
+	for name, raw := range services {
+		svc, ok := raw.(map[string]any)
+		require.True(t, ok, name)
+		if svc["privileged"] == true {
+			require.Equal(t, "dind", name, "only dind may be privileged, not %q", name)
 		}
-		if !strings.HasPrefix(line, " ") {
-			inServices = strings.TrimRight(line, " \t") == "services:"
-			current = ""
-			continue
-		}
-		if inServices && strings.HasPrefix(line, "  ") && !strings.HasPrefix(line, "    ") && strings.HasSuffix(strings.TrimSpace(line), ":") {
-			current = strings.TrimSuffix(strings.TrimSpace(line), ":")
-			if _, exists := services[current]; !exists {
-				services[current] = ""
-			}
-			continue
-		}
-		if inServices && current != "" {
-			services[current] += line + "\n"
-		}
-	}
-	require.Contains(t, services, "dind", "compose.yaml must retain the explicit dind service")
-	for name, block := range services {
-		lower := strings.ToLower(block)
-		mobileRelated := strings.Contains(lower, "lab-v4-android") ||
-			strings.Contains(lower, "mobile-lab") ||
-			strings.Contains(lower, "android-tools") ||
-			strings.Contains(lower, "mobile_lab")
-		if mobileRelated {
-			require.NotContains(t, lower, "privileged: true", "mobile compose service %q must not be privileged", name)
-			require.NotContains(t, lower, "network_mode: host", "mobile compose service %q must not use host networking", name)
-		}
-		if strings.Contains(lower, "privileged: true") {
-			require.Equal(t, "dind", name, "only the explicit dind profile may be privileged, not %q", name)
-			require.NotContains(t, lower, "lab-v4-android", "dind must not join the Android lab profile")
+		if name == "dind" {
+			require.NotContains(t, stringList(svc["profiles"]), "lab-v4-android")
+			require.NotContains(t, stringList(svc["networks"]), "lab-v4-android")
 		}
 	}
-	require.Contains(t, services["dind"], "privileged: true")
-	require.NotContains(t, services["dind"], "lab-v4-android")
 
 	// Dockerfiles themselves declare no privileged mode, host networking or
 	// host Docker socket mount, and default to non-root.
@@ -298,8 +323,16 @@ func TestAndroidToolsImageEmbeddedSyncAndPins(t *testing.T) {
 	require.Equal(t, "sha256:"+hex.EncodeToString(sum[:]), spec.Checksum)
 	require.True(t, toolImageChecksumPattern(spec.Checksum))
 	require.Empty(t, spec.BuildFiles)
+	labels := AndroidToolsProvenanceLabels()
+	require.Equal(t, labels, spec.RequiredLabels)
+	require.Equal(t, "android-tools", labels["org.pwnix.mobile.image"])
+	require.Equal(t, strings.TrimPrefix(AndroidToolsBaseImageRef, "debian@"), labels["org.pwnix.mobile.base_digest"])
+	require.Equal(t, "17.31.1", labels["org.pwnix.mobile.frida"])
 
 	df := repoDockerfile
+	for key, value := range labels {
+		require.Contains(t, df, key+"=\""+value+"\"", "Dockerfile must embed provenance label %s", key)
+	}
 	require.Contains(t, df, "FROM debian:bookworm-slim@"+strings.TrimPrefix(AndroidToolsBaseImageRef, "debian@"))
 	require.Contains(t, df, "ARG PLATFORM_TOOLS_VERSION=37.0.4")
 	require.Contains(t, df, "platform-tools_r${PLATFORM_TOOLS_VERSION}-linux.zip")
@@ -353,8 +386,16 @@ func TestMobileLabImageEmbeddedSyncAndPins(t *testing.T) {
 	require.Equal(t, "sha256:"+hex.EncodeToString(sum[:]), spec.Checksum)
 	require.True(t, toolImageChecksumPattern(spec.Checksum))
 	require.Empty(t, spec.BuildFiles)
+	labels := MobileLabProvenanceLabels()
+	require.Equal(t, labels, spec.RequiredLabels)
+	require.Equal(t, "mobile-lab", labels["org.pwnix.mobile.image"])
+	require.Equal(t, strings.TrimPrefix(MobileLabBaseImageRef, "node@"), labels["org.pwnix.mobile.base_digest"])
+	require.Equal(t, "24.22.1", labels["org.pwnix.mobile.node"])
 
 	df := repoDockerfile
+	for key, value := range labels {
+		require.Contains(t, df, key+"=\""+value+"\"", "Dockerfile must embed provenance label %s", key)
+	}
 	require.Contains(t, df, "FROM node:24.22.1-bookworm-slim@sha256:"+strings.TrimPrefix(MobileLabBaseImageRef, "node@sha256:"))
 	require.Contains(t, df, "ARG APPIUM_VERSION=4.1.0")
 	require.Contains(t, df, `"appium@${APPIUM_VERSION}"`)
@@ -401,7 +442,9 @@ func TestAndroidImagesLazy(t *testing.T) {
 		require.NotEqual(t, MobileLabBaseImageRef, pull.FromImage)
 	}
 
-	// First authorized use lazily pulls the pinned base and builds each image.
+	// First authorized use lazily pulls the pinned base and builds each image;
+	// the fresh build must carry the pinned provenance labels or it fails closed.
+	fe.setImageLabels(AndroidToolsImageRef, AndroidToolsProvenanceLabels())
 	require.NoError(t, m.EnsureAndroidToolsImage(context.Background()))
 	require.True(t, fe.imagePresent(AndroidToolsImageRef))
 	builds := fe.buildCalls()
@@ -418,6 +461,7 @@ func TestAndroidImagesLazy(t *testing.T) {
 	}
 	require.True(t, pulledAndroidBase, "missing digest-pinned Debian base must be pulled before first Android tools build")
 
+	fe.setImageLabels(MobileLabImageRef, MobileLabProvenanceLabels())
 	require.NoError(t, m.EnsureMobileLabImage(context.Background()))
 	require.True(t, fe.imagePresent(MobileLabImageRef))
 	builds = fe.buildCalls()
@@ -438,4 +482,157 @@ func TestAndroidImagesLazy(t *testing.T) {
 	require.NoError(t, m.EnsureAndroidToolsImage(context.Background()))
 	require.NoError(t, m.EnsureMobileLabImage(context.Background()))
 	require.Len(t, fe.buildCalls(), startupBuilds+2)
+}
+
+func TestAndroidToolsImageProvenanceVerified(t *testing.T) {
+	freshID := "sha256:" + strings.Repeat("e", 64)
+	validLabels := AndroidToolsProvenanceLabels()
+	wrongFrida := AndroidToolsProvenanceLabels()
+	wrongFrida["org.pwnix.mobile.frida"] = "16.0.0"
+	wrongBase := AndroidToolsProvenanceLabels()
+	wrongBase["org.pwnix.mobile.base_digest"] = "sha256:" + strings.Repeat("f", 64)
+
+	// Existing tag with valid provenance labels is accepted without rebuilding.
+	fe := newFakeEngine(t)
+	fe.markImage("rtguard:local")
+	fe.markImage("pwnix-sandbox-web:local")
+	fe.setImageID(AndroidToolsImageRef, freshID)
+	fe.setImageLabels(AndroidToolsImageRef, validLabels)
+	fe.markImage(AndroidToolsImageRef)
+	m := NewManager(fe.client(t), t.TempDir())
+	require.NoError(t, m.EnsureImages(context.Background()))
+	require.NoError(t, m.EnsureAndroidToolsImage(context.Background()))
+	for _, build := range fe.buildCalls() {
+		require.NotEqual(t, AndroidToolsImageRef, build.Tag)
+	}
+
+	// Existing tag missing provenance labels fails closed.
+	feMissing := newFakeEngine(t)
+	feMissing.markImage("rtguard:local")
+	feMissing.markImage("pwnix-sandbox-web:local")
+	feMissing.markImage(AndroidToolsImageRef)
+	mMissing := NewManager(feMissing.client(t), t.TempDir())
+	require.NoError(t, mMissing.EnsureImages(context.Background()))
+	err := mMissing.EnsureAndroidToolsImage(context.Background())
+	require.Equal(t, "rea_integrity_mismatch", platform.Code(err), err)
+	require.Contains(t, err.Error(), "provenance label")
+
+	// Existing tag with stale/wrong version or base digest labels is rejected.
+	for name, labels := range map[string]map[string]string{"frida": wrongFrida, "base": wrongBase} {
+		feWrong := newFakeEngine(t)
+		feWrong.markImage("rtguard:local")
+		feWrong.markImage("pwnix-sandbox-web:local")
+		feWrong.setImageID(AndroidToolsImageRef, freshID)
+		feWrong.setImageLabels(AndroidToolsImageRef, labels)
+		feWrong.markImage(AndroidToolsImageRef)
+		mWrong := NewManager(feWrong.client(t), t.TempDir())
+		require.NoError(t, mWrong.EnsureImages(context.Background()))
+		err := mWrong.EnsureAndroidToolsImage(context.Background())
+		require.Error(t, err, name)
+		require.Equal(t, "rea_integrity_mismatch", platform.Code(err), "%s: %v", name, err)
+	}
+
+	// A fresh lazy build with missing or wrong labels fails closed after build.
+	for name, labels := range map[string]map[string]string{"missing": nil, "wrong": wrongFrida, "base": wrongBase} {
+		feFresh := newFakeEngine(t)
+		feFresh.markImage("rtguard:local")
+		feFresh.markImage("pwnix-sandbox-web:local")
+		feFresh.setImageID(AndroidToolsImageRef, freshID)
+		if labels != nil {
+			feFresh.setImageLabels(AndroidToolsImageRef, labels)
+		}
+		mFresh := NewManager(feFresh.client(t), t.TempDir())
+		require.NoError(t, mFresh.EnsureImages(context.Background()))
+		err := mFresh.EnsureAndroidToolsImage(context.Background())
+		require.Error(t, err, name)
+		require.Equal(t, "rea_integrity_mismatch", platform.Code(err), "%s: %v", name, err)
+		require.True(t, feFresh.imagePresent(AndroidToolsImageRef))
+	}
+}
+
+func TestMobileLabImageProvenanceVerified(t *testing.T) {
+	freshID := "sha256:" + strings.Repeat("9", 64)
+	// Valid existing labels are accepted; a fresh build with missing or wrong
+	// labels fails closed.
+	fe := newFakeEngine(t)
+	fe.markImage("rtguard:local")
+	fe.markImage("pwnix-sandbox-web:local")
+	fe.setImageID(MobileLabImageRef, freshID)
+	fe.setImageLabels(MobileLabImageRef, MobileLabProvenanceLabels())
+	fe.markImage(MobileLabImageRef)
+	m := NewManager(fe.client(t), t.TempDir())
+	require.NoError(t, m.EnsureImages(context.Background()))
+	require.NoError(t, m.EnsureMobileLabImage(context.Background()))
+	for _, build := range fe.buildCalls() {
+		require.NotEqual(t, MobileLabImageRef, build.Tag)
+	}
+
+	wrong := MobileLabProvenanceLabels()
+	wrong["org.pwnix.mobile.node"] = "22.24.0"
+	for name, labels := range map[string]map[string]string{"missing": nil, "wrong": wrong} {
+		feExisting := newFakeEngine(t)
+		feExisting.markImage("rtguard:local")
+		feExisting.markImage("pwnix-sandbox-web:local")
+		feExisting.setImageID(MobileLabImageRef, freshID)
+		if labels != nil {
+			feExisting.setImageLabels(MobileLabImageRef, labels)
+		}
+		feExisting.markImage(MobileLabImageRef)
+		mExisting := NewManager(feExisting.client(t), t.TempDir())
+		require.NoError(t, mExisting.EnsureImages(context.Background()))
+		errExisting := mExisting.EnsureMobileLabImage(context.Background())
+		require.Error(t, errExisting, "existing %s", name)
+		require.Equal(t, "rea_integrity_mismatch", platform.Code(errExisting), "existing %s: %v", name, errExisting)
+
+		feFresh := newFakeEngine(t)
+		feFresh.markImage("rtguard:local")
+		feFresh.markImage("pwnix-sandbox-web:local")
+		feFresh.setImageID(MobileLabImageRef, freshID)
+		if labels != nil {
+			feFresh.setImageLabels(MobileLabImageRef, labels)
+		}
+		mFresh := NewManager(feFresh.client(t), t.TempDir())
+		require.NoError(t, mFresh.EnsureImages(context.Background()))
+		errFresh := mFresh.EnsureMobileLabImage(context.Background())
+		require.Error(t, errFresh, name)
+		require.Equal(t, "rea_integrity_mismatch", platform.Code(errFresh), "%s: %v", name, errFresh)
+	}
+}
+
+func TestAndroidStaticWrapperContracts(t *testing.T) {
+	df := androidToolsDockerfile
+	// max-bytes must be enforced with truncation/limitation for text actions and
+	// stable error for an oversized decompile archive.
+	for _, want := range []string{
+		`emit_bounded()`, `wc -c < "$tmp"`, `head -c "$max_bytes"`, `static_output_limit_exceeded`,
+		`static_output_truncated`, `[ "$max_bytes" -ge 1024 ]`,
+		`manifest) emit_bounded /opt/android/aapt2/aapt2 dump badging "$input"`,
+		`components) emit_bounded /opt/android/aapt2/aapt2 dump xmltree --file AndroidManifest.xml "$input"`,
+		`permissions) emit_bounded /opt/android/aapt2/aapt2 dump permissions "$input"`,
+		`certificates) emit_bounded /usr/bin/keytool -printcert -jarfile "$input"`,
+		`/opt/jadx/bin/jadx --no-res -d "$tmp" "$input"`,
+		`limitation":"decompile archive exceeds max_bytes"`,
+		`strings) emit_bounded /usr/bin/strings "$input"`,
+		`ipa_plist.py`, `run_plist`, `run_urlschemes`, `run_entitlements`, `run_frameworks`,
+		`profile.get("Entitlements", {})`, `CFBundleURLTypes`,
+		`entitlements_unavailable`, `plist_not_xml`,
+		`plist) emit_bounded run_plist`, `entitlements) emit_bounded run_entitlements`,
+		`urlschemes) emit_bounded run_urlschemes`, `frameworks) emit_bounded run_frameworks`,
+	} {
+		require.Contains(t, df, want)
+	}
+	// The old collapsed action semantics (entitlements dumping Info.plist) must
+	// be gone, and pure plist/entitlements actions must not both be one branch.
+	require.NotContains(t, df, "plist|entitlements) unzip -p")
+	require.NotContains(t, df, "manifest|components|permissions|certificates) exec")
+
+	lab := mobileLabDockerfile
+	for _, want := range []string{
+		`id: "sku-${PWNIX_MOBILE_SKU}"`,
+		`export TEST_SKU="$sku"`,
+		`sku required for iap-purchase-smoke`,
+		`sku only allowlisted for iap-purchase-smoke`,
+	} {
+		require.Contains(t, lab, want)
+	}
 }

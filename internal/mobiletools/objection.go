@@ -3,7 +3,7 @@ package mobiletools
 import "strings"
 
 // ObjectionBinary is the fixed wrapper baked into the lazy
-// pwnix-android-tools:local image. The-wrapper accepts only the allowlisted
+// pwnix-android-tools:local image. The wrapper accepts only the allowlisted
 // action IDs below and emits fixed objection commands; no arbitrary command is
 // accepted.
 const ObjectionBinary = "/opt/rt-mobile/bin/objection-action"
@@ -52,9 +52,18 @@ func ResolveObjectionAction(action string, args map[string]any) ([]string, error
 		args = map[string]any{}
 	}
 	if err := rejectUnknownArgs(args, map[string]bool{
-		"serial": true, "package_id": true,
+		"device_id": true, "serial": true, "package_id": true,
 	}); err != nil {
 		return nil, err
+	}
+	if _, present := args["device_id"]; present {
+		value, err := requireStringArg(args, "device_id")
+		if err != nil {
+			return nil, err
+		}
+		if _, err := validateAndroidDeviceID(value); err != nil {
+			return nil, err
+		}
 	}
 	serial, err := requireStringArg(args, "serial")
 	if err != nil {

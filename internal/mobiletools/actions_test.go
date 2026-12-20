@@ -58,7 +58,7 @@ func TestADBActionFixedArgv(t *testing.T) {
 	base := []string{ADBBinary, "-s", "SERIAL"}
 
 	argv, err := ResolveAndroidAction(ADBPullAppFile, map[string]any{
-		"package_id": "com.example.app", "path": "files/save.json", "serial": "SERIAL",
+		"device_id": "dev-1", "package_id": "com.example.app", "path": "files/save.json", "serial": "SERIAL",
 	})
 	require.NoError(t, err)
 	require.Equal(t, append(append([]string{}, base...), "exec-out", "run-as", "com.example.app", "cat", "files/save.json"), argv)
@@ -68,19 +68,19 @@ func TestADBActionFixedArgv(t *testing.T) {
 	require.NotContains(t, joined, "sh -c")
 
 	argv, err = ResolveAndroidAction(ADBPackageInfo, map[string]any{
-		"package_id": "com.example.app", "serial": "SERIAL",
+		"device_id": "dev-1", "package_id": "com.example.app", "serial": "SERIAL",
 	})
 	require.NoError(t, err)
 	require.Equal(t, append(append([]string{}, base...), "shell", "dumpsys", "package", "com.example.app"), argv)
 
-	argv, err = ResolveAndroidAction(ADBLogcatTail, map[string]any{"serial": "SERIAL", "max_lines": 50})
+	argv, err = ResolveAndroidAction(ADBLogcatTail, map[string]any{"serial": "SERIAL", "package_id": "com.example.app", "max_lines": 50})
 	require.NoError(t, err)
 	require.Equal(t, append(append([]string{}, base...), "logcat", "-d", "-t", "50"), argv)
-	argv, err = ResolveAndroidAction(ADBLogcatTail, map[string]any{"serial": "SERIAL"})
+	argv, err = ResolveAndroidAction(ADBLogcatTail, map[string]any{"serial": "SERIAL", "package_id": "com.example.app"})
 	require.NoError(t, err)
 	require.Equal(t, append(append([]string{}, base...), "logcat", "-d", "-t", "200"), argv)
 
-	argv, err = ResolveAndroidAction(ADBInstall, map[string]any{"package_id": "com.example.app", "serial": "SERIAL"})
+	argv, err = ResolveAndroidAction(ADBInstall, map[string]any{"package_id": "com.example.app", "serial": "SERIAL", "test_artifact_id": "art-test-apk"})
 	require.NoError(t, err)
 	require.Equal(t, append(append([]string{}, base...), "install", "-r", "/work/input/test.apk"), argv)
 
@@ -88,11 +88,11 @@ func TestADBActionFixedArgv(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, append(append([]string{}, base...), "uninstall", "com.example.app"), argv)
 
-	argv, err = ResolveAndroidAction(ADBUIAutomatorDump, map[string]any{"serial": "SERIAL"})
+	argv, err = ResolveAndroidAction(ADBUIAutomatorDump, map[string]any{"serial": "SERIAL", "package_id": "com.example.app"})
 	require.NoError(t, err)
 	require.Equal(t, append(append([]string{}, base...), "shell", "uiautomator", "dump", "/sdcard/window_dump.xml"), argv)
 
-	argv, err = ResolveAndroidAction(ADBScreenshot, map[string]any{"serial": "SERIAL"})
+	argv, err = ResolveAndroidAction(ADBScreenshot, map[string]any{"serial": "SERIAL", "package_id": "com.example.app"})
 	require.NoError(t, err)
 	require.Equal(t, append(append([]string{}, base...), "exec-out", "screencap", "-p"), argv)
 
@@ -131,16 +131,34 @@ func TestADBActionFixedArgv(t *testing.T) {
 		require.Equal(t, platform.CodeFridaScriptDenied, platform.Code(err), "args %#v", args)
 	}
 
-	// logcat bounds and unknown args.
+	// logcat bounds and missing/unknown args; install requires a safe test APK
+	// artifact id; arbitrary device_id is rejected but valid device_id is kept
+	// as metadata outside argv.
 	for _, args := range []map[string]any{
-		{"serial": "SERIAL", "max_lines": 0},
-		{"serial": "SERIAL", "max_lines": 2001},
-		{"serial": "SERIAL", "max_lines": "50"},
-		{"serial": "SERIAL", "max_lines": 50, "package_id": "com.example.app"},
+		{"serial": "SERIAL", "package_id": "com.example.app", "max_lines": 0},
+		{"serial": "SERIAL", "package_id": "com.example.app", "max_lines": 2001},
+		{"serial": "SERIAL", "package_id": "com.example.app", "max_lines": "50"},
+		{"serial": "SERIAL", "max_lines": 50},
+		{"serial": "SERIAL", "package_id": "com.example.app", "max_lines": 50, "unknown": true},
+		{"serial": "SERIAL", "package_id": "com.example.app", "max_lines": 50, "device_id": "dev;id"},
 	} {
 		_, err := ResolveAndroidAction(ADBLogcatTail, args)
 		require.Error(t, err, "args %#v", args)
 	}
+	for _, args := range []map[string]any{
+		{"serial": "SERIAL", "package_id": "com.example.app"},
+		{"serial": "SERIAL", "package_id": "com.example.app", "test_artifact_id": "../evil"},
+		{"serial": "SERIAL", "package_id": "com.example.app", "test_artifact_id": "art;id"},
+	} {
+		_, err := ResolveAndroidAction(ADBInstall, args)
+		require.Error(t, err, "args %#v", args)
+	}
+	argv, err = ResolveAndroidAction(ADBLogcatTail, map[string]any{
+		"device_id": "dev-1", "serial": "SERIAL", "package_id": "com.example.app", "max_lines": 50,
+	})
+	require.NoError(t, err)
+	require.Equal(t, append(append([]string{}, base...), "logcat", "-d", "-t", "50"), argv)
+	require.NotContains(t, strings.Join(argv, " "), "dev-1")
 }
 
 func TestAndroidCapabilitySkip(t *testing.T) {
@@ -287,12 +305,11 @@ func TestAndroidLiveSmoke(t *testing.T) {
 		t.Skipf("PWNIX_V4_ANDROID_LIVE=1 but live Android smoke skipped: missing required env (endpoint_set=%t serial_set=%t package_set=%t)",
 			endpoint != "", serial != "", pkg != "")
 	}
-	adbPath := "adb"
-	if _, err := os.Stat(ADBBinary); err == nil {
-		adbPath = ADBBinary
-	} else if _, err := exec.LookPath("adb"); err != nil {
-		t.Skipf("PWNIX_V4_ANDROID_LIVE=1 but adb binary is unavailable (%s absent, adb not in PATH: %v); live Android smoke skipped (no fake pass)", ADBBinary, err)
+	info, err := os.Stat(ADBBinary)
+	if err != nil || info.IsDir() || info.Mode()&0o111 == 0 {
+		t.Skipf("PWNIX_V4_ANDROID_LIVE=1 but pinned adb binary %s is unavailable (stat_err=%v); live Android smoke skipped (no host PATH fallback, no fake pass)", ADBBinary, err)
 	}
+	adbPath := ADBBinary
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	connect := exec.CommandContext(ctx, adbPath, "connect", endpoint)

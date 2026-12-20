@@ -404,6 +404,9 @@ func (e *Executor) Execute(ctx context.Context, req ExecuteRequest) (ExecuteResu
 	if err != nil {
 		return ExecuteResult{}, fmt.Errorf("%w: invalid sandbox limits for %s: %v", ErrDenied, manifest.Name, err)
 	}
+	if err := e.preflightMobileManifest(ctx, req, manifest, argsObj); err != nil {
+		return ExecuteResult{}, err
+	}
 	storedArgv := sanitizeStoredArgv(argv)
 	argvJSON, err := marshalJSONNoEscape(storedArgv)
 	if err != nil {
@@ -1866,6 +1869,24 @@ func (e *Executor) prepareRun(
 			return nil, err
 		}
 		prep.files = files
+	case isMobileStaticManifest(manifest.Name):
+		readOnly, err := e.prepareMobileStaticInput(ctx, manifest, argsObj)
+		if err != nil {
+			return nil, err
+		}
+		prep.readOnlyFiles = readOnly
+	case manifest.Name == "frida_action":
+		readOnly, err := e.prepareFridaScriptInput(argsObj)
+		if err != nil {
+			return nil, err
+		}
+		prep.readOnlyFiles = readOnly
+	case manifest.Name == "adb_action" && mobileActionIsInstall(argsObj):
+		readOnly, err := e.prepareMobileTestAPKInput(ctx, argsObj)
+		if err != nil {
+			return nil, err
+		}
+		prep.readOnlyFiles = readOnly
 	case isSourceArchiveScanTool(manifest.Name) ||
 		(strings.EqualFold(strings.TrimSpace(manifest.NetworkMode), "offline") && hasNonEmptyStringArg(argsObj, "input_artifact_id")):
 		readOnly, err := e.prepareSourceArchiveInput(ctx, argsObj)

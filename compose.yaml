@@ -344,6 +344,21 @@ services:
       - pwnix-lab-vm-images:/data
     command: qemu-system-x86_64 -m 4096 -smp 2 -drive file=/data/windows.qcow2,if=virtio -nographic -no-reboot
 
+  # Optional V4 Android mobile lab profile (spec section 6.4). Opt-in only,
+  # isolated internal network, no host ports, no privileged mode, no host
+  # mounts and no device passthrough. The image is built lazily in dind by the
+  # sandbox manager; this compose service is for explicit operator lab runs.
+  mobile-lab:
+    image: pwnix-mobile-lab:local
+    profiles: ["lab-v4-android"]
+    command: ["sh", "-c", "sleep infinity"]
+    read_only: true
+    security_opt:
+      - "no-new-privileges:true"
+    cap_drop:
+      - ALL
+    networks: [lab-v4-android]
+
 networks:
   control: {}
   dind-net: {}
@@ -357,6 +372,8 @@ networks:
     ipam:
       config:
         - subnet: "${PWNIX_LAB_APT_SUBNET:-${RT_LAB_APT_SUBNET:-172.33.10.0/24}}"
+  lab-v4-android:
+    internal: true
 
 volumes:
   go-mod:

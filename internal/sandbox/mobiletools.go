@@ -147,7 +147,10 @@ RUN set -eu; \
     rm -rf /tmp/pip-* /root/.cache
 
 # Fixed-argv wrappers and license notes. No wrapper uses eval, shell-expanded
-# agent text or arbitrary script/command arguments.
+# agent text or arbitrary script/command arguments. Static actions enforce the
+# caller max-bytes bound; decompile emits a stable static_output_limit_exceeded
+# error instead of an oversized archive, while text actions truncate with an
+# explicit limitation marker on stderr.
 RUN set -eu; \
     mkdir -p /opt/rt-mobile/bin /opt/rt-mobile/flows /opt/rt/licenses /work/input /work/out; \
     cat > /opt/rt-mobile/bin/apk-static <<'SH'
@@ -163,14 +166,75 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 case "$max_bytes" in ''|*[!0-9]*) echo "apk-static: invalid max-bytes" >&2; exit 64 ;; esac
+[ "$max_bytes" -ge 1024 ] || { echo "apk-static: max-bytes below minimum" >&2; exit 64; }
 [ "$input" = "/work/input/app.apk" ] || { echo "apk-static: fixed input only" >&2; exit 64; }
+emit_bounded() {
+  tmp="$(mktemp /tmp/pwnix-apk-static.XXXXXX)"
+  rc=0
+  "$@" > "$tmp" 2>&1 || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    head -c "$max_bytes" "$tmp"
+    rm -f "$tmp"
+    exit "$rc"
+  fi
+  size="$(wc -c < "$tmp")"
+  if [ "$size" -gt "$max_bytes" ]; then
+    head -c "$max_bytes" "$tmp"
+    printf '\n{"limitation":"static_output_truncated","code":"static_output_limit_exceeded","max_bytes":%s}\n' "$max_bytes" >&2
+  else
+    cat "$tmp"
+  fi
+  rm -f "$tmp"
+}
 case "$action" in
-  manifest|components|permissions|certificates) exec /opt/android/aapt2/aapt2 dump badging "$input" ;;
-  decompile) tmp="$(mktemp -d /tmp/pwnix-jadx.XXXXXX)"; trap 'rm -rf "$tmp"' EXIT; /opt/jadx/bin/jadx --no-res -d "$tmp" "$input" >/dev/null; tar -czf /work/out/jadx.tar.gz -C "$tmp" . ;;
-  strings) exec /usr/bin/strings "$input" ;;
+  manifest) emit_bounded /opt/android/aapt2/aapt2 dump badging "$input" ;;
+  components) emit_bounded /opt/android/aapt2/aapt2 dump xmltree --file AndroidManifest.xml "$input" ;;
+  permissions) emit_bounded /opt/android/aapt2/aapt2 dump permissions "$input" ;;
+  certificates) emit_bounded /usr/bin/keytool -printcert -jarfile "$input" ;;
+  decompile)
+    tmp="$(mktemp -d /tmp/pwnix-jadx.XXXXXX)"
+    trap 'rm -rf "$tmp" /work/out/jadx.tar.gz' EXIT
+    /opt/jadx/bin/jadx --no-res -d "$tmp" "$input" >/dev/null
+    tar -czf /work/out/jadx.tar.gz -C "$tmp" .
+    size="$(wc -c < /work/out/jadx.tar.gz)"
+    if [ "$size" -gt "$max_bytes" ]; then
+      rm -f /work/out/jadx.tar.gz
+      printf '{"error":"static_output_limit_exceeded","limitation":"decompile archive exceeds max_bytes","max_bytes":%s}\n' "$max_bytes" >&2
+      exit 65
+    fi
+    rm -rf "$tmp"
+    trap - EXIT
+    ;;
+  strings) emit_bounded /usr/bin/strings "$input" ;;
   *) echo "apk-static: action not allowlisted" >&2; exit 64 ;;
 esac
 SH
+    cat > /opt/rt-mobile/bin/ipa_plist.py <<'PY'
+import json
+import plistlib
+import sys
+
+mode = sys.argv[1]
+data = sys.stdin.buffer.read()
+if mode == "plist":
+    print(json.dumps(plistlib.loads(data), default=str, sort_keys=True))
+elif mode == "urlschemes":
+    info = plistlib.loads(data)
+    print(json.dumps(info.get("CFBundleURLTypes", []), default=str, sort_keys=True))
+elif mode == "entitlements":
+    start = data.find(b"<?xml")
+    end = data.rfind(b"</plist>")
+    if start < 0 or end < 0:
+        print(json.dumps({"limitation": "entitlements_unavailable", "code": "plist_not_xml", "reason": "provisioning profile has no parseable XML plist"}, sort_keys=True))
+    else:
+        try:
+            profile = plistlib.loads(data[start:end + 8])
+            print(json.dumps(profile.get("Entitlements", {}), default=str, sort_keys=True))
+        except Exception as exc:
+            print(json.dumps({"limitation": "entitlements_unavailable", "code": "plist_parse_failed", "reason": str(exc)}, sort_keys=True))
+else:
+    raise SystemExit(64)
+PY
     cat > /opt/rt-mobile/bin/ipa-static <<'SH'
 #!/bin/sh
 set -eu
@@ -184,12 +248,39 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 case "$max_bytes" in ''|*[!0-9]*) echo "ipa-static: invalid max-bytes" >&2; exit 64 ;; esac
+[ "$max_bytes" -ge 1024 ] || { echo "ipa-static: max-bytes below minimum" >&2; exit 64; }
 [ "$input" = "/work/input/app.ipa" ] || { echo "ipa-static: fixed input only" >&2; exit 64; }
+run_plist() { unzip -p "$input" 'Payload/*.app/Info.plist' | /opt/rt-mobile/venv/bin/python /opt/rt-mobile/bin/ipa_plist.py plist; }
+run_urlschemes() { unzip -p "$input" 'Payload/*.app/Info.plist' | /opt/rt-mobile/venv/bin/python /opt/rt-mobile/bin/ipa_plist.py urlschemes; }
+run_entitlements() { unzip -p "$input" 'Payload/*.app/embedded.mobileprovision' | /opt/rt-mobile/venv/bin/python /opt/rt-mobile/bin/ipa_plist.py entitlements; }
+run_frameworks() { unzip -l "$input" | grep -E 'Payload/[^/]+\.app/Frameworks/' || true; }
+run_provisioning() { unzip -p "$input" 'Payload/*.app/embedded.mobileprovision'; }
+run_strings() { unzip -p "$input" 'Payload/*.app/*' | strings; }
+emit_bounded() {
+  tmp="$(mktemp /tmp/pwnix-ipa-out.XXXXXX)"
+  rc=0
+  "$@" > "$tmp" 2>&1 || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    head -c "$max_bytes" "$tmp"
+    rm -f "$tmp"
+    exit "$rc"
+  fi
+  size="$(wc -c < "$tmp")"
+  if [ "$size" -gt "$max_bytes" ]; then
+    head -c "$max_bytes" "$tmp"
+    printf '\n{"limitation":"static_output_truncated","code":"static_output_limit_exceeded","max_bytes":%s}\n' "$max_bytes" >&2
+  else
+    cat "$tmp"
+  fi
+  rm -f "$tmp"
+}
 case "$action" in
-  plist|entitlements) unzip -p "$input" 'Payload/*.app/Info.plist' ;;
-  urlschemes|frameworks) unzip -l "$input" ;;
-  provisioning) unzip -p "$input" 'Payload/*.app/embedded.mobileprovision' ;;
-  strings) unzip -p "$input" 'Payload/*.app/*' | strings ;;
+  plist) emit_bounded run_plist ;;
+  entitlements) emit_bounded run_entitlements ;;
+  urlschemes) emit_bounded run_urlschemes ;;
+  frameworks) emit_bounded run_frameworks ;;
+  provisioning) emit_bounded run_provisioning ;;
+  strings) emit_bounded run_strings ;;
   *) echo "ipa-static: action not allowlisted" >&2; exit 64 ;;
 esac
 SH
@@ -217,7 +308,7 @@ esac
 export ANDROID_SERIAL="$serial"
 exec /opt/rt-mobile/venv/bin/objection -g "$package" explore -c "$fixed_cmd"
 SH
-    chmod 0755 /opt/rt-mobile/bin/apk-static /opt/rt-mobile/bin/ipa-static /opt/rt-mobile/bin/objection-action; \
+    chmod 0755 /opt/rt-mobile/bin/apk-static /opt/rt-mobile/bin/ipa-static /opt/rt-mobile/bin/objection-action /opt/rt-mobile/bin/ipa_plist.py; \
     cat > /opt/rt/licenses/pwnix-android-tools-LICENSES.txt <<'TXT'
 Android SDK Platform Tools: Apache-2.0
 aapt2: Apache-2.0
@@ -242,6 +333,8 @@ RUN set -eu; \
     test -x /opt/rt-mobile/bin/apk-static; \
     test -x /opt/rt-mobile/bin/ipa-static; \
     test -x /opt/rt-mobile/bin/objection-action; \
+    test -x /opt/rt-mobile/bin/ipa_plist.py; \
+    command -v keytool >/dev/null; \
     test -x /usr/local/bin/frida
 
 # Non-root runtime matching the sandbox hardened uid/gid 65532.
@@ -356,6 +449,8 @@ env:
 - launchApp
 - tapOn:
     id: "store"
+- tapOn:
+    id: "sku-${PWNIX_MOBILE_SKU}"
 - assertVisible:
     id: "purchase"
 YAML
@@ -401,9 +496,12 @@ case "$flow" in
   *) echo "pwnix-ui-flow: flow not allowlisted" >&2; exit 64 ;;
 esac
 case "$sku" in *[!A-Za-z0-9._-]*) echo "pwnix-ui-flow: invalid sku" >&2; exit 64 ;; esac
+if [ "$flow" = "iap-purchase-smoke" ] && [ -z "$sku" ]; then echo "pwnix-ui-flow: sku required for iap-purchase-smoke" >&2; exit 64; fi
+if [ "$flow" != "iap-purchase-smoke" ] && [ -n "$sku" ]; then echo "pwnix-ui-flow: sku only allowlisted for iap-purchase-smoke" >&2; exit 64; fi
 case "$deeplink" in *[!A-Za-z0-9._~/?=\&%-]*) echo "pwnix-ui-flow: invalid deeplink" >&2; exit 64 ;; esac
 export PWNIX_MOBILE_PACKAGE="$package"
 export PWNIX_MOBILE_SKU="$sku"
+export TEST_SKU="$sku"
 export PWNIX_MOBILE_DEEPLINK="$deeplink"
 export ANDROID_SERIAL="$serial"
 exec /opt/maestro/bin/maestro --device "$serial" test "$flow_file"
@@ -450,21 +548,53 @@ func mobileLabChecksum() string {
 	return "sha256:" + hex.EncodeToString(sum[:])
 }
 
+// AndroidToolsProvenanceLabels returns the required reproducible provenance
+// labels embedded in docker/android-tools.Dockerfile. Runtime verification
+// rejects stale or mislabeled existing tags and fresh builds whose labels do
+// not match these pinned version/base-digest values.
+func AndroidToolsProvenanceLabels() map[string]string {
+	return map[string]string{
+		"org.pwnix.mobile.image":          "android-tools",
+		"org.pwnix.mobile.base_digest":    "sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c",
+		"org.pwnix.mobile.platform_tools": "37.0.4",
+		"org.pwnix.mobile.aapt2":          "8.7.3-12006047",
+		"org.pwnix.mobile.apktool":        "3.0.3",
+		"org.pwnix.mobile.jadx":           "1.5.7",
+		"org.pwnix.mobile.frida":          "17.31.1",
+		"org.pwnix.mobile.uiautomator2":   "3.15.0",
+		"org.pwnix.mobile.objection":      "1.12.5",
+	}
+}
+
+// MobileLabProvenanceLabels returns the required reproducible provenance
+// labels embedded in docker/mobile-lab.Dockerfile.
+func MobileLabProvenanceLabels() map[string]string {
+	return map[string]string{
+		"org.pwnix.mobile.image":       "mobile-lab",
+		"org.pwnix.mobile.base_digest": "sha256:be8204d4bd327363357f532187b752ff62759c31bedf98e9e18fc08c9cbd605c",
+		"org.pwnix.mobile.node":        "24.22.1",
+		"org.pwnix.mobile.appium":      "4.1.0",
+		"org.pwnix.mobile.maestro":     "2.14.0",
+	}
+}
+
 func androidToolsImageSpec() ToolImageSpec {
 	return ToolImageSpec{
-		ImageRef:     AndroidToolsImageRef,
-		BaseImageRef: AndroidToolsBaseImageRef,
-		Dockerfile:   androidToolsDockerfile,
-		Checksum:     androidToolsChecksum(),
+		ImageRef:       AndroidToolsImageRef,
+		BaseImageRef:   AndroidToolsBaseImageRef,
+		Dockerfile:     androidToolsDockerfile,
+		Checksum:       androidToolsChecksum(),
+		RequiredLabels: AndroidToolsProvenanceLabels(),
 	}
 }
 
 func mobileLabImageSpec() ToolImageSpec {
 	return ToolImageSpec{
-		ImageRef:     MobileLabImageRef,
-		BaseImageRef: MobileLabBaseImageRef,
-		Dockerfile:   mobileLabDockerfile,
-		Checksum:     mobileLabChecksum(),
+		ImageRef:       MobileLabImageRef,
+		BaseImageRef:   MobileLabBaseImageRef,
+		Dockerfile:     mobileLabDockerfile,
+		Checksum:       mobileLabChecksum(),
+		RequiredLabels: MobileLabProvenanceLabels(),
 	}
 }
 

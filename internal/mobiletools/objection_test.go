@@ -21,7 +21,7 @@ func TestObjectionCatalog(t *testing.T) {
 	require.Contains(t, strings.ToLower(note), "objection")
 	require.Contains(t, strings.ToLower(note), "no arbitrary command")
 
-	base := map[string]any{"serial": "SERIAL", "package_id": "com.example.app"}
+	base := map[string]any{"device_id": "dev-1", "serial": "SERIAL", "package_id": "com.example.app"}
 	for _, action := range ObjectionActions() {
 		argv, err := ResolveObjectionAction(action, base)
 		require.NoError(t, err, action)
@@ -46,6 +46,7 @@ func TestObjectionCatalog(t *testing.T) {
 		"bad serial":      {action: "env_info", args: map[string]any{"serial": "SERIAL;rm -rf /", "package_id": "com.example.app"}},
 		"bad package":     {action: "env_info", args: map[string]any{"serial": "SERIAL", "package_id": "com.example.app;id"}},
 		"missing package": {action: "env_info", args: map[string]any{"serial": "SERIAL"}},
+		"bad device id":   {action: "env_info", args: map[string]any{"device_id": "dev;id", "serial": "SERIAL", "package_id": "com.example.app"}},
 	} {
 		_, err := ResolveObjectionAction(tc.action, tc.args)
 		require.Error(t, err, name)

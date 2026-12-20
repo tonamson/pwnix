@@ -1,6 +1,6 @@
 {
   "name": "adb_action",
-  "description": "Run fixed allowlisted ADB actions against an operator-authorized Android device row using separate argv elements; arbitrary shell, device wipe, contacts/SMS/call-log collection and arbitrary paths are denied.",
+  "description": "Run fixed allowlisted ADB actions against an operator-authorized Android device row and authorized package using separate argv elements; arbitrary shell, device wipe, contacts/SMS/call-log collection, unauthorized test APKs and arbitrary paths are denied.",
   "pack": "mobile",
   "class": "intrusive",
   "image": "pwnix-android-tools:local",
@@ -53,12 +53,38 @@
         "minimum": 1,
         "maximum": 2000,
         "default": 200
+      },
+      "test_artifact_id": {
+        "type": "string",
+        "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$",
+        "minLength": 1,
+        "maxLength": 128
       }
     },
     "required": [
       "device_id",
       "serial",
+      "package_id",
       "action"
+    ],
+    "allOf": [
+      {
+        "if": {
+          "properties": {
+            "action": {
+              "const": "install_test_package"
+            }
+          },
+          "required": [
+            "action"
+          ]
+        },
+        "then": {
+          "required": [
+            "test_artifact_id"
+          ]
+        }
+      }
     ]
   },
   "risk": "high",
@@ -77,7 +103,7 @@
   },
   "version": "1",
   "requires_approval": true,
-  "checksum": "sha256:b7f04867b6819743dc330225297f11b2adbb319ffa2d9082240ab5ff44202392",
+  "checksum": "sha256:bac6536558007315be4eae8440122128d78b6a5904486bc43d14d56956869284",
   "license": "Apache-2.0",
   "license_note": "Android platform-tools adb Apache-2.0; in-repo fixed argv wrapper MIT; fixed allowlisted actions only; no arbitrary shell, device wipe, contacts/SMS/call log or arbitrary path.",
   "approval_class": "mobile_dynamic",
