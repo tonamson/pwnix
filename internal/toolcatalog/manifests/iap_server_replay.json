@@ -1,0 +1,113 @@
+{
+  "name": "iap_server_replay",
+  "description": "Replay one game/IAP server action (purchase or receipt_verify) against the lab-only pwnix-lab-iap fixture, proving server-side ledger and entitlement state changes. Fixture only; no real payment provider, no external network and no real charges.",
+  "pack": "game_iap",
+  "class": "active",
+  "image": "pwnix-lab-iap:local",
+  "binary": "/usr/local/bin/pwnix-lab-iap",
+  "argv_prefix": [
+    "/usr/local/bin/pwnix-lab-iap"
+  ],
+  "input_schema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "fixture_id": {
+        "type": "string",
+        "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$",
+        "minLength": 1,
+        "maxLength": 128
+      },
+      "account_id": {
+        "type": "string",
+        "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$",
+        "minLength": 1,
+        "maxLength": 128
+      },
+      "sku": {
+        "type": "string",
+        "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$",
+        "minLength": 1,
+        "maxLength": 128
+      },
+      "action": {
+        "type": "string",
+        "enum": [
+          "purchase",
+          "receipt_verify"
+        ]
+      },
+      "quantity": {
+        "type": "integer",
+        "minimum": -1000,
+        "maximum": 1000,
+        "default": 1
+      },
+      "price_cents": {
+        "type": "integer",
+        "minimum": -1000000000,
+        "maximum": 1000000000
+      },
+      "receipt": {
+        "type": "string",
+        "pattern": "^[A-Za-z0-9._~-]+$",
+        "minLength": 1,
+        "maxLength": 4096
+      }
+    },
+    "required": [
+      "fixture_id",
+      "account_id",
+      "sku",
+      "action"
+    ],
+    "allOf": [
+      {
+        "if": {
+          "properties": {
+            "action": {
+              "const": "receipt_verify"
+            }
+          },
+          "required": [
+            "action"
+          ]
+        },
+        "then": {
+          "required": [
+            "receipt"
+          ]
+        }
+      }
+    ]
+  },
+  "risk": "high",
+  "network_mode": "lab_isolated",
+  "output_parser": "iap-replay-json",
+  "allowed_roles": [
+    "exploit",
+    "verifier"
+  ],
+  "timeout_max_s": 60,
+  "max_output_bytes": 1048576,
+  "requires_approval": true,
+  "version": "1",
+  "checksum": "sha256:a98414c6d15290b0c4b4de7b550e748843fcbdbc4ca7af988f01a324932f4f12",
+  "license": "MIT",
+  "license_note": "In-repo pwnix-lab-iap fixture server and Go replay harness MIT; lab-only mock payment provider with local HMAC receipt signing; no real payment-provider endpoints, credentials or external network egress; encrypted target evidence handled through the V4 evidence store.",
+  "approval_class": "iap_replay",
+  "action_classes": {
+    "purchase": "iap_replay",
+    "receipt_verify": "iap_replay"
+  },
+  "lab_only": true,
+  "lab_profile": "lab-game-iap",
+  "requires_capabilities": [
+    "iap_fixture"
+  ],
+  "sandbox_limits": {
+    "memory_bytes": 536870912,
+    "nano_cpus": 0.5,
+    "pids_limit": 256
+  }
+}

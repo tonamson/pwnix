@@ -99,6 +99,7 @@ var (
 		"lab-cloud":    true,
 		"lab-isolated": true,
 		"lab-windows":  true,
+		"lab-game-iap": true,
 	}
 	validGatewayProtocols = map[string]bool{
 		"tcp": true,
@@ -118,7 +119,7 @@ func isNewPack(pack string) bool {
 	switch pack {
 	case policy.PackAPTInternal, policy.PackWebPhase2, policy.PackCuratedData,
 		policy.PackCloud, policy.PackPhase3, policy.PackMobile, policy.PackDesktop,
-		policy.PackV4Platform:
+		policy.PackV4Platform, policy.PackGameIAP:
 		return true
 	}
 	return false
@@ -290,7 +291,7 @@ func validateManifestPolicy(m Manifest, info inputSchemaInfo) error {
 		}
 	}
 	if m.LabProfile != "" && !validLabProfiles[m.LabProfile] {
-		return fmt.Errorf("lab_profile must be empty or one of lab-cloud, lab-isolated, lab-windows; got %q", m.LabProfile)
+		return fmt.Errorf("lab_profile must be empty or one of lab-cloud, lab-isolated, lab-windows, lab-game-iap; got %q", m.LabProfile)
 	}
 	if m.LabOnly && m.LabProfile == "" {
 		return fmt.Errorf("lab_only requires a non-empty lab_profile")

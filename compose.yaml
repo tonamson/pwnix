@@ -359,6 +359,41 @@ services:
       - ALL
     networks: [lab-v4-android]
 
+  # Optional V4 game/IAP lab fixture (spec sections 6.4 and 8.3). Opt-in only,
+  # internal-only isolated network, non-root read-only filesystem, no host
+  # mounts, no published host ports, no privileged mode, no external egress and
+  # no real payment-provider endpoint or credential. The gated live test uses
+  # PWNIX_V4_IAP_URL for an explicitly exposed lab endpoint.
+  lab-iap:
+    build:
+      context: .
+      dockerfile: docker/lab-iap/Dockerfile
+    image: pwnix-lab-iap:local
+    profiles: ["lab-v4-iap"]
+    environment:
+      PWNIX_IAP_ADDR: "0.0.0.0:8080"
+      PWNIX_IAP_PAYMENT_MODE: "${PWNIX_IAP_PAYMENT_MODE:-vulnerable}"
+      PWNIX_IAP_DATA_DIR: "/tmp/pwnix-lab-iap"
+      PWNIX_IAP_FIXTURE_ID: "iap-lab-1"
+      PWNIX_IAP_ENGAGEMENT_ID: "eng-iap-lab"
+      PWNIX_IAP_MOCK_PROVIDER: "local-mock"
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - "no-new-privileges:true"
+    cap_drop:
+      - ALL
+    expose:
+      - "8080"
+    networks: [lab-v4-iap]
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/pwnix-lab-iap", "--healthcheck"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 5s
+
 networks:
   control: {}
   dind-net: {}
@@ -373,6 +408,8 @@ networks:
       config:
         - subnet: "${PWNIX_LAB_APT_SUBNET:-${RT_LAB_APT_SUBNET:-172.33.10.0/24}}"
   lab-v4-android:
+    internal: true
+  lab-v4-iap:
     internal: true
 
 volumes:
