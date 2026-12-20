@@ -46,7 +46,7 @@
   "max_output_bytes": 1048576,
   "requires_approval": true,
   "version": "1",
-  "checksum": "sha256:4a6e9d628d67c57961a66fb239db54dca034ecb6086e350c6e8ba57ed4c725b9",
+  "checksum": "sha256:7fb90c05ce19b231c27a3e1f0eb4e590797ca4cdac0a5b01f3dccd6efa611982",
   "license": "MIT,BSD-3-Clause",
   "license_note": "Node.js 24.22.1 and @electron/asar 4.3.4 MIT; optional Chromium (BSD-3-Clause) reused from pinned Playwright image mcr.microsoft.com/playwright:v1.66.1-noble@sha256:6e51ecafc37cbc4a35e851b5610767561f89e7f0de7d2e91032b74a24f854199; loopback-only CDP listing, no browser launch; internal-only",
   "approval_class": "desktop_dynamic",

@@ -40,7 +40,25 @@ var (
 	cdpTargetIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$`)
 	errCDPRedirect     = errors.New("CDP redirect rejected")
 	errCDPNonLoopback  = errors.New("CDP connection is not loopback")
+	errCDPResolve      = errors.New("CDP hostname resolution failed")
 )
+
+// CDPResolver resolves candidate IP addresses for loopback validation before
+// any dial. net.DefaultResolver satisfies it; tests inject fakes.
+type CDPResolver interface {
+	LookupIPAddr(ctx context.Context, host string) ([]net.IPAddr, error)
+}
+
+// CDPDialFunc dials one already-validated loopback IP target. The default uses
+// net.Dialer; tests inject a recording/failing dialer.
+type CDPDialFunc func(ctx context.Context, network, addr string) (net.Conn, error)
+
+// CDPProbeOptions injects the resolver and dialer for tests/callers. Zero
+// values use net.DefaultResolver and a bounded net.Dialer.
+type CDPProbeOptions struct {
+	Resolver CDPResolver
+	Dial     CDPDialFunc
+}
 
 // Page is one bounded, sanitized CDP target/page record. Query strings,
 // fragments, userinfo, WebSocket debugger URLs and control characters are
@@ -73,6 +91,12 @@ type cdpTargetWire struct {
 // oversized/non-JSON responses fail closed with desktop_lab_unavailable. It
 // never launches a browser or executes renderer code.
 func ProbeCDP(ctx context.Context, endpoint string, targetID string, maxBytes int64) (CDPReport, error) {
+	return ProbeCDPWithOptions(ctx, endpoint, targetID, maxBytes, CDPProbeOptions{})
+}
+
+// ProbeCDPWithOptions is ProbeCDP with an injectable resolver/dialer for
+// deterministic loopback-resolution preflight tests.
+func ProbeCDPWithOptions(ctx context.Context, endpoint string, targetID string, maxBytes int64, opts CDPProbeOptions) (CDPReport, error) {
 	probeURL, err := validateLoopbackCDPEndpoint(endpoint)
 	if err != nil {
 		return CDPReport{}, err
@@ -104,14 +128,17 @@ func ProbeCDP(ctx context.Context, endpoint string, targetID string, maxBytes in
 	}
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("User-Agent", "pwnix-desktop-cdp-probe/1")
-	client := loopbackCDPClient()
+	client := loopbackCDPClient(opts.Resolver, opts.Dial)
 	resp, err := client.Do(req)
 	if err != nil {
 		if errors.Is(err, errCDPRedirect) {
 			return CDPReport{}, platform.NewError(platform.CodeDesktopLabUnavailable, "CDP probe rejected an HTTP redirect")
 		}
 		if errors.Is(err, errCDPNonLoopback) {
-			return CDPReport{}, platform.NewError(platform.CodeDesktopLabUnavailable, "CDP probe connection resolved outside loopback")
+			return CDPReport{}, platform.NewError(platform.CodeDesktopLabUnavailable, "CDP endpoint host resolved outside loopback")
+		}
+		if errors.Is(err, errCDPResolve) {
+			return CDPReport{}, platform.NewError(platform.CodeDesktopLabUnavailable, "CDP endpoint host could not be resolved to a loopback address")
 		}
 		if reqCtx.Err() != nil {
 			return CDPReport{}, platform.NewError(platform.CodeDesktopLabUnavailable, "CDP probe timed out or was canceled")
@@ -266,21 +293,18 @@ func rawHostForDial(host string) string {
 	return host
 }
 
-func loopbackCDPClient() *http.Client {
-	dialer := &net.Dialer{Timeout: 3 * time.Second, KeepAlive: 5 * time.Second}
+func loopbackCDPClient(resolver CDPResolver, dial CDPDialFunc) *http.Client {
+	if resolver == nil {
+		resolver = net.DefaultResolver
+	}
+	if dial == nil {
+		dialer := &net.Dialer{Timeout: 3 * time.Second, KeepAlive: 5 * time.Second}
+		dial = dialer.DialContext
+	}
 	transport := &http.Transport{
 		Proxy: nil,
 		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-			conn, err := dialer.DialContext(ctx, network, addr)
-			if err != nil {
-				return nil, err
-			}
-			tcp, ok := conn.RemoteAddr().(*net.TCPAddr)
-			if !ok || tcp == nil || !tcp.IP.IsLoopback() {
-				_ = conn.Close()
-				return nil, errCDPNonLoopback
-			}
-			return conn, nil
+			return dialLoopbackCDP(ctx, network, addr, resolver, dial)
 		},
 		TLSHandshakeTimeout:   3 * time.Second,
 		ResponseHeaderTimeout: defaultCDPTimeout,
@@ -294,6 +318,71 @@ func loopbackCDPClient() *http.Client {
 			return errCDPRedirect
 		},
 	}
+}
+
+// dialLoopbackCDP resolves every candidate address before any connect. A
+// poisoned hosts/DNS answer resolving "localhost" to a non-loopback address is
+// rejected without dialing; only validated loopback IP literals are dialed.
+func dialLoopbackCDP(ctx context.Context, network, addr string, resolver CDPResolver, dial CDPDialFunc) (net.Conn, error) {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil || host == "" || port == "" {
+		return nil, errCDPResolve
+	}
+	candidates := make([]net.IP, 0, 4)
+	if literal := net.ParseIP(strings.Trim(host, "[]")); literal != nil {
+		candidates = append(candidates, literal)
+	} else {
+		if resolver == nil {
+			return nil, errCDPResolve
+		}
+		addrs, lookupErr := resolver.LookupIPAddr(ctx, host)
+		if lookupErr != nil || len(addrs) == 0 {
+			if lookupErr == nil {
+				lookupErr = errors.New("no addresses returned")
+			}
+			return nil, fmt.Errorf("%w: %v", errCDPResolve, lookupErr)
+		}
+		for _, resolved := range addrs {
+			if resolved.IP == nil {
+				return nil, errCDPNonLoopback
+			}
+			candidates = append(candidates, resolved.IP)
+		}
+	}
+	// Validate ALL candidate IPs before dialing the first one.
+	for _, ip := range candidates {
+		if !isLoopbackIP(ip) {
+			return nil, errCDPNonLoopback
+		}
+	}
+	if dial == nil {
+		return nil, errCDPResolve
+	}
+	var lastErr error
+	for _, ip := range candidates {
+		target := net.JoinHostPort(ip.String(), port)
+		conn, dialErr := dial(ctx, network, target)
+		if dialErr != nil {
+			lastErr = dialErr
+			continue
+		}
+		if tcp, ok := conn.RemoteAddr().(*net.TCPAddr); !ok || tcp == nil || !isLoopbackIP(tcp.IP) {
+			_ = conn.Close()
+			return nil, errCDPNonLoopback
+		}
+		return conn, nil
+	}
+	if lastErr == nil {
+		lastErr = errCDPResolve
+	}
+	return nil, lastErr
+}
+
+func isLoopbackIP(ip net.IP) bool {
+	if ip == nil {
+		return false
+	}
+	return ip.IsLoopback()
 }
 
 func sanitizeCDPText(raw string, maxBytes int, redactor *vault.Redactor) string {

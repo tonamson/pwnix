@@ -24,6 +24,7 @@
       "input_artifact_id"
     ]
   },
+  "raw_input_path": "/work/input/artifact.asar",
   "risk": "medium",
   "network_mode": "offline",
   "output_parser": "desktop-asar-json",
@@ -35,7 +36,7 @@
   "max_output_bytes": 262144,
   "requires_approval": true,
   "version": "1",
-  "checksum": "sha256:4a6e9d628d67c57961a66fb239db54dca034ecb6086e350c6e8ba57ed4c725b9",
+  "checksum": "sha256:7fb90c05ce19b231c27a3e1f0eb4e590797ca4cdac0a5b01f3dccd6efa611982",
   "license": "MIT",
   "license_note": "@electron/asar 4.3.4 (electron/asar) MIT; Node.js 24.22.1; pinned image pwnix-desktop-tools:local; internal-only; no host execution or host mounts",
   "approval_class": "rea_static",

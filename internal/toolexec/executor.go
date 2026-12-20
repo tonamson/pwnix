@@ -29,6 +29,7 @@ import (
 	"pwnix/internal/intel"
 	"pwnix/internal/l3policy"
 	"pwnix/internal/labrunner"
+	"pwnix/internal/platform"
 	"pwnix/internal/policy"
 	"pwnix/internal/ratelimit"
 	"pwnix/internal/rtguard"
@@ -51,8 +52,11 @@ const (
 	snippetMaxChars       = 2000
 	maxScriptArtifactSize = 1 << 20
 	maxScanArtifactSize   = 8 << 20
-	defaultToolTimeout    = 30 * time.Second
-	workInputFile         = "/work/input"
+	// maxRawInputArtifactBytes bounds raw (non-extracted) desktop input
+	// staging for asar/native artifacts, mirroring the 128 MiB lab input cap.
+	maxRawInputArtifactBytes = 128 << 20
+	defaultToolTimeout       = 30 * time.Second
+	workInputFile            = "/work/input"
 	// Separate defaults for the research egress principal so research tools
 	// never consume target-domain rate-limit buckets.
 	researchDefaultRPM        = 120
@@ -266,6 +270,12 @@ type Executor struct {
 	QEMURunner labrunner.Runner
 	// DataStager stages bounded curated dataset bytes for /work/data/<id>.
 	DataStager DataStager
+	// CapabilitySource resolves persisted V4 capability_registry rows for
+	// desktop manifest preflight (nil falls back to Store).
+	CapabilitySource platform.CapabilitySource
+	// DesktopLab verifies a lab-launched Electron/CEF CDP namespace for
+	// electron_cdp_probe (nil fails closed with capability_skip).
+	DesktopLab DesktopLabNamespaceVerifier
 	// RTNetAdminToken is passed to the lazily provisioned rtnet container on
 	// the first gateway invocation (wired from cmd/pwnixw). It is never logged.
 	RTNetAdminToken string
@@ -406,6 +416,9 @@ func (e *Executor) Execute(ctx context.Context, req ExecuteRequest) (ExecuteResu
 	}
 	mobileEnv, err := e.preflightMobileManifest(ctx, req, manifest, argsObj)
 	if err != nil {
+		return ExecuteResult{}, err
+	}
+	if err := e.preflightDesktopCapabilities(ctx, req, manifest, argsObj); err != nil {
 		return ExecuteResult{}, err
 	}
 	storedArgv := sanitizeStoredArgv(argv)
@@ -1867,6 +1880,12 @@ func (e *Executor) prepareRun(
 	}
 	prep := &runPreparation{timeout: timeout}
 	switch {
+	case manifest.RawInputPath != "":
+		readOnly, err := e.prepareRawInput(ctx, argsObj, manifest.RawInputPath)
+		if err != nil {
+			return nil, err
+		}
+		prep.readOnlyFiles = readOnly
 	case manifest.Name == "poc_runner":
 		artifactID, ok := argsObj["script_artifact_id"].(string)
 		if !ok || strings.TrimSpace(artifactID) == "" {
@@ -2032,6 +2051,58 @@ func isSourceArchiveScanTool(name string) bool {
 func hasNonEmptyStringArg(argsObj map[string]any, key string) bool {
 	value, ok := argsObj[key].(string)
 	return ok && strings.TrimSpace(value) != ""
+}
+
+// validateRawInputDestination enforces the toolcatalog raw_input_path
+// contract defensively before staging bytes: one fixed safe filename directly
+// under /work/input with no traversal, drive, backslash or control characters.
+func validateRawInputDestination(raw string) (string, error) {
+	if raw == "" || raw != strings.TrimSpace(raw) || len(raw) > 255 || strings.ContainsAny(raw, "\x00\r\n\\:") {
+		return "", errors.New("toolexec: raw input path must be a clean /work/input/<filename> path")
+	}
+	cleaned := path.Clean(raw)
+	if cleaned != raw || !strings.HasPrefix(cleaned, workInputFile+"/") || strings.Contains(cleaned, "..") {
+		return "", errors.New("toolexec: raw input path must be a clean /work/input/<filename> path without traversal")
+	}
+	filename := strings.TrimPrefix(cleaned, workInputFile+"/")
+	if filename == "" || strings.Contains(filename, "/") {
+		return "", errors.New("toolexec: raw input path must name one fixed file directly under /work/input")
+	}
+	for _, r := range filename {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '.', r == '_', r == '-':
+		default:
+			return "", fmt.Errorf("toolexec: raw input filename contains unsupported character %q", r)
+		}
+	}
+	return cleaned, nil
+}
+
+// prepareRawInput stages one bounded raw input_artifact_id byte-for-byte to the
+// manifest-declared fixed read-only path without archive extraction.
+func (e *Executor) prepareRawInput(ctx context.Context, argsObj map[string]any, rawPath string) (map[string][]byte, error) {
+	destination, err := validateRawInputDestination(rawPath)
+	if err != nil {
+		return nil, err
+	}
+	artifactID, ok := argsObj["input_artifact_id"].(string)
+	if !ok || strings.TrimSpace(artifactID) == "" || artifactID != strings.TrimSpace(artifactID) {
+		return nil, errors.New("toolexec: input_artifact_id is required")
+	}
+	data, rec, err := e.Artifacts.Read(ctx, artifactID, maxRawInputArtifactBytes)
+	if err != nil {
+		return nil, fmt.Errorf("toolexec: load raw input artifact %q: %w", artifactID, err)
+	}
+	if rec == nil {
+		return nil, fmt.Errorf("toolexec: raw input artifact %q metadata is missing", artifactID)
+	}
+	if rec.Size <= 0 || len(data) == 0 {
+		return nil, fmt.Errorf("toolexec: input artifact %q is empty", artifactID)
+	}
+	if rec.Size > maxRawInputArtifactBytes || int64(len(data)) != rec.Size {
+		return nil, fmt.Errorf("toolexec: input artifact %q exceeds %d bytes", artifactID, maxRawInputArtifactBytes)
+	}
+	return map[string][]byte{destination: data}, nil
 }
 
 func (e *Executor) prepareSourceArchiveInput(ctx context.Context, argsObj map[string]any) (map[string][]byte, error) {

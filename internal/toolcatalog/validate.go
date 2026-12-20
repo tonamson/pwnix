@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"path"
 	"regexp"
 	"strconv"
 	"strings"
@@ -353,6 +354,9 @@ func validateManifestPolicy(m Manifest, info inputSchemaInfo) error {
 			return err
 		}
 	}
+	if err := validateRawInputPath(m.RawInputPath, info); err != nil {
+		return err
+	}
 	if err := validateActionClasses(m, info); err != nil {
 		return err
 	}
@@ -367,6 +371,35 @@ func validateManifestPolicy(m Manifest, info inputSchemaInfo) error {
 	}
 	if err := validateAPTManifest(m, info); err != nil {
 		return err
+	}
+	return nil
+}
+
+func validateRawInputPath(raw string, info inputSchemaInfo) error {
+	if raw == "" {
+		return nil
+	}
+	if raw != strings.TrimSpace(raw) || len(raw) > 255 || strings.ContainsAny(raw, "\x00\r\n\\:") {
+		return fmt.Errorf("raw_input_path must be a clean /work/input/<filename> path")
+	}
+	cleaned := path.Clean(raw)
+	if cleaned != raw || !strings.HasPrefix(cleaned, workInputPath+"/") || strings.Contains(cleaned, "..") {
+		return fmt.Errorf("raw_input_path must be a clean /work/input/<filename> path without traversal")
+	}
+	filename := strings.TrimPrefix(cleaned, workInputPath+"/")
+	if filename == "" || strings.Contains(filename, "/") {
+		return fmt.Errorf("raw_input_path must name one fixed file directly under /work/input")
+	}
+	for _, r := range filename {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9',
+			r == '.', r == '_', r == '-':
+		default:
+			return fmt.Errorf("raw_input_path filename contains unsupported character %q", r)
+		}
+	}
+	if _, ok := info.property("input_artifact_id"); !ok {
+		return fmt.Errorf("raw_input_path requires an input_artifact_id schema property")
 	}
 	return nil
 }

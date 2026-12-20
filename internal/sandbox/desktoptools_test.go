@@ -2,6 +2,7 @@ package sandbox
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"os"
@@ -36,13 +37,23 @@ func TestDesktopDockerfileSyncAndPins(t *testing.T) {
 	require.Equal(t, 1, strings.Count(instructions, "FROM "), "exactly one digest-pinned FROM is required")
 	require.Contains(t, df, "ARG ASAR_VERSION=4.3.4")
 	require.Contains(t, df, "ARG ASAR_NPM_INTEGRITY="+DesktopToolsAsarNPMIntegrity)
-	require.Contains(t, df, `npm install -g "@electron/asar@${ASAR_VERSION}" --ignore-scripts --omit=optional`)
+	require.Contains(t, df, `npm install -g "$tarball" --ignore-scripts --omit=optional`)
+	require.NotContains(t, df, `npm install -g "@electron/asar@${ASAR_VERSION}"`)
 	require.Contains(t, df, "--ignore-scripts")
 	require.Contains(t, df, "--omit=optional")
 	require.Contains(t, df, "asar --version")
 	require.Contains(t, df, "process.versions.node")
 	require.Contains(t, df, "USER 65532:65532")
 	require.Contains(t, df, "pwnix-desktop-cdp")
+	require.Contains(t, df, "loopback pre-resolution")
+	require.Contains(t, df, "node:dns")
+	helperMatch := regexp.MustCompile(`printf '%s' '([A-Za-z0-9+/=]+)' \| base64 -d`).FindStringSubmatch(df)
+	require.Len(t, helperMatch, 2, "embedded CDP helper base64 not found")
+	helpDecoded, err := base64.StdEncoding.DecodeString(helperMatch[1])
+	require.NoError(t, err)
+	require.Contains(t, string(helpDecoded), "dns.lookup")
+	require.Contains(t, string(helpDecoded), "isLoopbackAddress")
+	require.Contains(t, string(helpDecoded), "non-loopback resolution rejected")
 	require.Contains(t, df, DesktopToolsBrowserImageRef)
 
 	labels := DesktopToolsProvenanceLabels()
@@ -159,6 +170,7 @@ func TestDesktopManifestSchema(t *testing.T) {
 		risk         string
 		roles        []string
 		capabilities []string
+		rawInputPath string
 		args         string
 		argv         []string
 	}
@@ -171,6 +183,7 @@ func TestDesktopManifestSchema(t *testing.T) {
 			risk:         "medium",
 			roles:        []string{"recon", "analyst"},
 			capabilities: []string{"rea_provider"},
+			rawInputPath: "/work/input/artifact.asar",
 			args:         `{"input_artifact_id":"artifact-1"}`,
 			argv:         []string{"/usr/local/bin/asar", "list", "/work/input/artifact.asar"},
 		},
@@ -193,6 +206,7 @@ func TestDesktopManifestSchema(t *testing.T) {
 			risk:         "medium",
 			roles:        []string{"recon", "analyst"},
 			capabilities: []string{"rea_provider"},
+			rawInputPath: "/work/input/artifact.bin",
 			args:         `{"input_artifact_id":"artifact-1"}`,
 			argv:         []string{"/usr/local/bin/rea", "inspect-artifact", "/work/input/artifact.bin", "--detail", "complete", "--no-retain", "--json"},
 		},
@@ -213,6 +227,7 @@ func TestDesktopManifestSchema(t *testing.T) {
 			require.Equal(t, want.risk, m.Risk)
 			require.ElementsMatch(t, want.roles, m.AllowedRoles)
 			require.ElementsMatch(t, want.capabilities, m.RequiresCapabilities)
+			require.Equal(t, want.rawInputPath, m.RawInputPath)
 			require.True(t, m.RequiresApproval)
 			require.NotEmpty(t, m.License)
 			require.NotEmpty(t, m.LicenseNote)

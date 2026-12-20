@@ -110,7 +110,11 @@ type Manifest struct {
 	// never be extracted as a destination). Empty preserves the Task 9 default.
 	GatewayTargetArgs []string `json:"gateway_target_args,omitempty"`
 	DataInputs        []string `json:"data_inputs,omitempty"`
-	GatewayProtocols  []string `json:"gateway_protocols,omitempty"`
+	// RawInputPath, when set, declares the fixed read-only sandbox path for a
+	// raw input_artifact_id staged byte-for-byte without archive extraction
+	// (V4 desktop ASAR/native tools). It must be /work/input/<filename>.
+	RawInputPath     string   `json:"raw_input_path,omitempty"`
+	GatewayProtocols []string `json:"gateway_protocols,omitempty"`
 	// GatewayPorts declares the exact fixed destination ports a gateway
 	// manifest needs. It is mutually exclusive with gateway_ports_by_arg and
 	// with a caller-supplied "ports" schema property.

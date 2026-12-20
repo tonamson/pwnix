@@ -173,24 +173,26 @@ func validateNativeArtifactPath(raw string) (string, error) {
 			return "", platform.NewError(platform.CodeAppArtifactInvalid, "native artifact path contains control characters")
 		}
 	}
+	if strings.ContainsAny(value, ":\\") {
+		return "", platform.NewError(platform.CodeAppArtifactInvalid, "native artifact path must not contain a drive marker or backslash")
+	}
 	lower := strings.ToLower(value)
 	for _, blocked := range []string{"host.docker.internal", "gateway.docker.internal", "telegram_bot_token"} {
 		if strings.Contains(lower, blocked) {
 			return "", platform.NewError(platform.CodeAppArtifactInvalid, "native artifact path references a host or secret endpoint")
 		}
 	}
-	cleaned := stdpath.Clean(value)
-	if cleaned != value || !strings.HasPrefix(cleaned, "/") || cleaned == "/" {
-		return "", platform.NewError(platform.CodeAppArtifactInvalid, "native artifact path must be a clean absolute path")
+	if strings.Contains(value, "..") {
+		return "", platform.NewError(platform.CodeAppArtifactInvalid, "native artifact path must not traverse outside the artifact mount")
 	}
-	for _, segment := range strings.Split(cleaned, "/") {
-		if segment == ".." {
-			return "", platform.NewError(platform.CodeAppArtifactInvalid, "native artifact path must not traverse parent directories")
-		}
+	mount := reaadapter.ArtifactMountPath
+	cleaned := stdpath.Clean(value)
+	if cleaned != value || !strings.HasPrefix(cleaned, mount+"/") || len(cleaned) <= len(mount)+1 {
+		return "", platform.Errorf(platform.CodeAppArtifactInvalid,
+			"native artifact path must be a clean path under %s", mount)
 	}
 	return cleaned, nil
 }
-
 func (a *NativeAnalyzer) maxBytes() int64 {
 	if a == nil || a.opts.MaxBytes <= 0 {
 		return DefaultNativeMaxBytes

@@ -140,14 +140,34 @@ func TestDesktopNativeProviderFallback(t *testing.T) {
 		require.Contains(t, strings.ToLower(err.Error()), "license")
 	})
 
-	t.Run("path traversal rejected before execution", func(t *testing.T) {
-		exec := &fakeNativeExec{handler: func(argv []string) ([]byte, []byte, error) {
-			t.Fatalf("executor must not be called for unsafe paths: %v", argv)
-			return nil, nil, nil
-		}}
-		_, err := NativeReportWith(ctx, "/work/input/../etc/passwd", "objdump", NativeOptions{Exec: exec})
-		require.Equal(t, platform.CodeAppArtifactInvalid, platform.Code(err), err)
-		require.Empty(t, exec.recorded())
+	t.Run("path outside artifact mount rejected before execution", func(t *testing.T) {
+		for _, unsafePath := range []string{
+			"/etc/passwd",
+			"/proc/self/environ",
+			"/work/input",
+			"/work/input/",
+			"/work/input/../etc/passwd",
+			"/work/input/a\x00b",
+			"/work/input/app\n.exe",
+			"relative/app.exe",
+			`C:\Windows\System32\app.exe`,
+			`/work/input/dir\app.exe`,
+			"/work/input/dir/../../etc/passwd",
+		} {
+			exec := &fakeNativeExec{handler: func(argv []string) ([]byte, []byte, error) {
+				t.Fatalf("executor must not be called for unsafe path %q: %v", unsafePath, argv)
+				return nil, nil, nil
+			}}
+			_, err := NativeReportWith(ctx, unsafePath, "objdump", NativeOptions{Exec: exec})
+			require.Error(t, err, unsafePath)
+			require.Equal(t, platform.CodeAppArtifactInvalid, platform.Code(err), unsafePath)
+			require.Empty(t, exec.recorded(), unsafePath)
+		}
+		for _, safePath := range []string{"/work/input/app.exe", "/work/input/nested/app.bin"} {
+			cleaned, err := validateNativeArtifactPath(safePath)
+			require.NoError(t, err, safePath)
+			require.Equal(t, safePath, cleaned)
+		}
 	})
 }
 

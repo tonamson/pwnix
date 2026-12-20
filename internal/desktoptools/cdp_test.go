@@ -3,8 +3,11 @@ package desktoptools
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -78,6 +81,104 @@ func TestCDPLoopbackOnly(t *testing.T) {
 
 	_, err = ProbeCDP(ctx, srv.URL, "bad target id!", 1<<20)
 	require.Equal(t, platform.CodeDesktopLabUnavailable, platform.Code(err), err)
+}
+
+type fakeCDPResolver struct {
+	addrs []net.IPAddr
+	err   error
+	calls int
+}
+
+func (f *fakeCDPResolver) LookupIPAddr(context.Context, string) ([]net.IPAddr, error) {
+	f.calls++
+	return f.addrs, f.err
+}
+
+func TestCDPLoopbackResolutionPreflight(t *testing.T) {
+	ctx := context.Background()
+
+	cases := []struct {
+		name     string
+		resolver *fakeCDPResolver
+	}{
+		{
+			name:     "hostname resolves non-loopback",
+			resolver: &fakeCDPResolver{addrs: []net.IPAddr{{IP: net.ParseIP("10.0.0.5")}}},
+		},
+		{
+			name: "mixed loopback and non-loopback rejects all before dial",
+			resolver: &fakeCDPResolver{addrs: []net.IPAddr{
+				{IP: net.ParseIP("127.0.0.1")},
+				{IP: net.ParseIP("10.0.0.5")},
+			}},
+		},
+		{
+			name:     "resolver error fails closed",
+			resolver: &fakeCDPResolver{err: errors.New("resolver poisoned")},
+		},
+		{
+			name:     "empty resolution fails closed",
+			resolver: &fakeCDPResolver{addrs: []net.IPAddr{}},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dialCalls := 0
+			dial := func(context.Context, string, string) (net.Conn, error) {
+				dialCalls++
+				t.Fatalf("dial must not be called when loopback preflight fails")
+				return nil, nil
+			}
+			rep, err := ProbeCDPWithOptions(ctx, "http://localhost:9222", "", 1<<20, CDPProbeOptions{
+				Resolver: tc.resolver,
+				Dial:     dial,
+			})
+			require.Error(t, err)
+			require.Equal(t, platform.CodeDesktopLabUnavailable, platform.Code(err), err)
+			require.Empty(t, rep.Targets)
+			require.Equal(t, 0, dialCalls)
+		})
+	}
+
+	t.Run("validated loopback resolution dials IP literal", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`[{"id":"target-1","type":"page","title":"ok","url":"http://127.0.0.1:3000/"}]`))
+		}))
+		defer srv.Close()
+		parsed, err := url.Parse(srv.URL)
+		require.NoError(t, err)
+		port := parsed.Port()
+		require.NotEmpty(t, port)
+
+		dialer := &net.Dialer{Timeout: 2 * time.Second}
+		var dialed []string
+		dial := func(ctx context.Context, network, addr string) (net.Conn, error) {
+			dialed = append(dialed, addr)
+			return dialer.DialContext(ctx, network, addr)
+		}
+		resolver := &fakeCDPResolver{addrs: []net.IPAddr{{IP: net.ParseIP("127.0.0.1")}}}
+		rep, err := ProbeCDPWithOptions(ctx, "http://localhost:"+port, "", 1<<20, CDPProbeOptions{
+			Resolver: resolver,
+			Dial:     dial,
+		})
+		require.NoError(t, err)
+		require.Equal(t, []string{"target-1"}, rep.Targets)
+		require.Equal(t, 1, resolver.calls)
+		require.Equal(t, []string{"127.0.0.1:" + port}, dialed)
+
+		// Literal loopback endpoints bypass resolver lookup entirely.
+		literalResolver := &fakeCDPResolver{err: errors.New("must not resolve literal loopback")}
+		dialed = nil
+		rep, err = ProbeCDPWithOptions(ctx, srv.URL, "", 1<<20, CDPProbeOptions{
+			Resolver: literalResolver,
+			Dial:     dial,
+		})
+		require.NoError(t, err)
+		require.Equal(t, []string{"target-1"}, rep.Targets)
+		require.Equal(t, 0, literalResolver.calls)
+		require.Equal(t, []string{"127.0.0.1:" + port}, dialed)
+	})
 }
 
 func TestCDPRejectsRedirectsAndOversize(t *testing.T) {

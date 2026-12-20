@@ -24,6 +24,7 @@
       "input_artifact_id"
     ]
   },
+  "raw_input_path": "/work/input/artifact.bin",
   "risk": "medium",
   "network_mode": "offline",
   "output_parser": "desktop-native-json",
