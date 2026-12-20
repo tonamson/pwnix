@@ -65,7 +65,14 @@ INVARIANTS (apply to every task)
 - Security tooling is authorized lab/pentest work; keep the existing safety gates
   (approval/risk policy, scope checks, fail-closed, redaction) — never weaken them.
 
-PER-TASK LOOP (use the superpowers:executing-plans and test-driven-development skills)
+RUN IT THE SUPERPOWERS WAY: start by invoking superpowers:using-superpowers, then drive
+each plan with superpowers:subagent-driven-development (fan out independent tasks to
+subagents) — fall back to superpowers:executing-plans only for a plan whose tasks are not
+parallelizable. Use superpowers:using-git-worktrees for isolation, test-driven-development
+per task, and requesting-code-review before every merge. Each plan file also names its own
+REQUIRED sub-skill — honor it.
+
+PER-TASK LOOP (superpowers:subagent-driven-development + test-driven-development)
 1. Work in an isolated git worktree branched from latest main.
 2. Write the failing test first, then the minimum code to pass it (the plan usually
    specifies the test and expected-FAIL step).
@@ -95,7 +102,8 @@ CADENCE & PARALLELISM (spawn agents in parallel wherever work is independent)
     web/components/GeneralClient.tsx), or needs another task's output → run in sequence.
   - Across plans: if the next plan's early tasks are fully independent of the current
     plan's unfinished tasks, start them in parallel too; only the final merge is ordered.
-  Use superpowers:dispatching-parallel-agents. Give each agent a narrow scope, its own
+  Use superpowers:subagent-driven-development to orchestrate and superpowers:dispatching-parallel-agents
+  to launch the wave. Give each agent a narrow scope, its own
   worktree, and the exact files it owns, so two agents never edit the same file. Each agent
   self-tests and requests its own review; the orchestrator merges them one at a time
   (rebase, resolve, gate, push) in a stable order.
