@@ -257,11 +257,25 @@ const (
 	TriggerVictimTrigger  TriggerKind = "victim_trigger"
 	TriggerChainMilestone TriggerKind = "chain_milestone"
 	TriggerLabInteraction TriggerKind = "lab_interaction"
+
+	// V4 additive platform lab/trigger event kinds (spec section 13.4).
+	TriggerPlatformLabCreated      TriggerKind = "platform_lab_created"
+	TriggerPlatformLabStarted      TriggerKind = "platform_lab_started"
+	TriggerPlatformLabReplayPassed TriggerKind = "platform_lab_replay_passed"
+	TriggerPlatformLabReplayFailed TriggerKind = "platform_lab_replay_failed"
+	TriggerPlatformLabCleanup      TriggerKind = "platform_lab_cleanup"
+	TriggerImpactGoalVerified      TriggerKind = "impact_goal_verified"
+	TriggerLivePromotionGranted    TriggerKind = "live_promotion_granted"
+	TriggerLivePromotionDenied     TriggerKind = "live_promotion_denied"
 )
 
 func (k TriggerKind) Valid() bool {
 	switch k {
-	case TriggerVictimTrigger, TriggerChainMilestone, TriggerLabInteraction:
+	case TriggerVictimTrigger, TriggerChainMilestone, TriggerLabInteraction,
+		TriggerPlatformLabCreated, TriggerPlatformLabStarted,
+		TriggerPlatformLabReplayPassed, TriggerPlatformLabReplayFailed,
+		TriggerPlatformLabCleanup, TriggerImpactGoalVerified,
+		TriggerLivePromotionGranted, TriggerLivePromotionDenied:
 		return true
 	}
 	return false

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path"
@@ -22,6 +23,7 @@ import (
 	"pwnix/internal/artifacts"
 	"pwnix/internal/campaign"
 	"pwnix/internal/domain"
+	"pwnix/internal/platform"
 	"pwnix/internal/runtime"
 	"pwnix/internal/store"
 	"pwnix/internal/vault"
@@ -84,11 +86,64 @@ const (
 )
 
 // LabReplayPayload is the queue payload for campaign_lab_replay jobs.
+// V4 adds LabKind/PlatformSpecJSON additively; V3 V3 lab payloads leave both
+// empty and keep their existing behavior.
 type LabReplayPayload struct {
-	EngagementID string `json:"engagement_id"`
-	LabID        string `json:"lab_id"`
-	PlanID       string `json:"plan_id,omitempty"`
-	Action       string `json:"action"`
+	EngagementID     string `json:"engagement_id"`
+	LabID            string `json:"lab_id"`
+	PlanID           string `json:"plan_id,omitempty"`
+	Action           string `json:"action"`
+	LabKind          string `json:"lab_kind,omitempty"`
+	PlatformSpecJSON string `json:"platform_spec_json,omitempty"`
+}
+
+// CampaignLabReplayPayload is an additive alias for LabReplayPayload kept for
+// plan/API callers that use the descriptive name. V3's actual payload type is
+// LabReplayPayload (reconciled in the V4 baseline contract).
+type CampaignLabReplayPayload = LabReplayPayload
+
+func normalizePlatformLabReplayPayload(payload LabReplayPayload) (LabReplayPayload, error) {
+	payload.LabKind = strings.TrimSpace(payload.LabKind)
+	if payload.LabKind != "" && !campaign.ValidPlatformLabKind(payload.LabKind) {
+		return payload, platform.Errorf(platform.CodeLabReplayUnavailable, "unsupported platform lab kind %q", payload.LabKind)
+	}
+	raw := strings.TrimSpace(payload.PlatformSpecJSON)
+	if raw != "" {
+		spec, err := campaign.ParsePlatformLabSpec(raw)
+		if err != nil {
+			return payload, platform.Wrap(platform.CodeLabReplayUnavailable, err, "invalid platform spec_json")
+		}
+		if payload.LabKind == "" {
+			payload.LabKind = spec.Kind
+		}
+		if payload.LabKind != spec.Kind {
+			return payload, platform.Errorf(platform.CodeLabReplayUnavailable,
+				"lab_kind %q does not match platform spec kind %q", payload.LabKind, spec.Kind)
+		}
+		canonical, err := campaign.MarshalPlatformLabSpec(spec)
+		if err != nil {
+			return payload, platform.Wrap(platform.CodeLabReplayUnavailable, err, "invalid platform spec_json")
+		}
+		payload.PlatformSpecJSON = canonical
+	}
+	return payload, nil
+}
+
+func decodeLabReplayJobPayload(raw []byte) (LabReplayPayload, error) {
+	var p LabReplayPayload
+	dec := json.NewDecoder(strings.NewReader(string(raw)))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&p); err != nil {
+		return LabReplayPayload{}, err
+	}
+	var trailing any
+	if err := dec.Decode(&trailing); err != io.EOF {
+		if err == nil {
+			return LabReplayPayload{}, errors.New("unexpected trailing JSON")
+		}
+		return LabReplayPayload{}, fmt.Errorf("unexpected trailing data: %w", err)
+	}
+	return normalizePlatformLabReplayPayload(p)
 }
 
 // LabInteraction is one actual victim/lab interaction callback observed by
@@ -300,12 +355,32 @@ func (e *Engine) EnqueueCampaignLab(ctx context.Context, payload LabReplayPayloa
 	if !validLabAction(payload.Action) {
 		return "", fmt.Errorf("engine: invalid campaign lab action %q", payload.Action)
 	}
+	var err error
+	payload, err = normalizePlatformLabReplayPayload(payload)
+	if err != nil {
+		return "", err
+	}
 	lab, err := e.Store.GetCampaignLab(ctx, payload.LabID)
 	if err != nil {
 		return "", fmt.Errorf("engine: load campaign lab for enqueue: %w", err)
 	}
 	if lab.EngagementID != payload.EngagementID {
 		return "", fmt.Errorf("engine: campaign lab %q does not belong to engagement %q", payload.LabID, payload.EngagementID)
+	}
+	if payload.LabKind != "" || payload.PlatformSpecJSON != "" {
+		spec, specErr := campaign.ParsePlatformLabSpec(lab.SpecJSON)
+		if specErr != nil {
+			return "", platform.Wrap(platform.CodeLabReplayUnavailable, specErr, "campaign lab has no valid platform spec")
+		}
+		if payload.LabKind != "" && spec.Kind != payload.LabKind {
+			return "", platform.Errorf(platform.CodeLabReplayUnavailable, "campaign lab kind %q does not match payload lab_kind %q", spec.Kind, payload.LabKind)
+		}
+		if payload.PlatformSpecJSON != "" {
+			canonical, mErr := campaign.MarshalPlatformLabSpec(spec)
+			if mErr != nil || canonical != payload.PlatformSpecJSON {
+				return "", platform.Errorf(platform.CodeLabReplayUnavailable, "campaign lab spec does not match payload platform_spec_json")
+			}
+		}
 	}
 	raw, err := json.Marshal(payload)
 	if err != nil {
@@ -336,7 +411,9 @@ func sameCampaignLabPayload(want LabReplayPayload) func([]byte) bool {
 		}
 		return strings.TrimSpace(p.EngagementID) == strings.TrimSpace(want.EngagementID) &&
 			strings.TrimSpace(p.LabID) == strings.TrimSpace(want.LabID) &&
-			strings.EqualFold(strings.TrimSpace(p.Action), strings.TrimSpace(want.Action))
+			strings.EqualFold(strings.TrimSpace(p.Action), strings.TrimSpace(want.Action)) &&
+			strings.TrimSpace(p.LabKind) == strings.TrimSpace(want.LabKind) &&
+			strings.TrimSpace(p.PlatformSpecJSON) == strings.TrimSpace(want.PlatformSpecJSON)
 	}
 }
 
@@ -373,6 +450,11 @@ func (e *Engine) ExecuteLabReplay(ctx context.Context, payload LabReplayPayload)
 	if !validLabAction(payload.Action) {
 		return fmt.Errorf("engine: invalid campaign lab action %q", payload.Action)
 	}
+	var nerr error
+	payload, nerr = normalizePlatformLabReplayPayload(payload)
+	if nerr != nil {
+		return nerr
+	}
 	labPtr, err := svc.Store.GetCampaignLab(ctx, payload.LabID)
 	if err != nil {
 		return fmt.Errorf("engine: load campaign lab %q: %w", payload.LabID, err)
@@ -386,6 +468,9 @@ func (e *Engine) ExecuteLabReplay(ctx context.Context, payload LabReplayPayload)
 		return fmt.Errorf("engine: load engagement %q for lab: %w", lab.EngagementID, err)
 	}
 	eng := *engPtr
+	if payload.LabKind != "" || payload.PlatformSpecJSON != "" || isPlatformLabSpec(lab.SpecJSON) {
+		return e.executePlatformLabReplay(ctx, svc, lab, eng, payload)
+	}
 	if payload.Action == "stop" {
 		return e.executeLabStop(ctx, svc, lab, eng, payload)
 	}

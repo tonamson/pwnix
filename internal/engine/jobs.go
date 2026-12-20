@@ -403,8 +403,8 @@ func (e *Engine) dispatchJob(ctx context.Context, job queue.Job) error {
 		}
 		return e.ExecuteSessionOp(ctx, p)
 	case JobKindCampaignLabReplay:
-		var p LabReplayPayload
-		if err := json.Unmarshal(job.Payload, &p); err != nil {
+		p, err := decodeLabReplayJobPayload(job.Payload)
+		if err != nil {
 			return fmt.Errorf("engine: decode campaign_lab_replay job payload: %w", err)
 		}
 		return e.ExecuteLabReplay(ctx, p)

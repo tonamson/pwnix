@@ -252,6 +252,20 @@ type Config struct {
 	EvidenceStore *evidence.Store
 	// Evidence is an additive compatibility alias for EvidenceStore.
 	Evidence *evidence.Store
+	// PlatformLabs optionally supplies a configured V4 platform lab chain
+	// handler for campaign_lab_replay platform dispatch. Nil constructs one
+	// from Store/Evidence/Notifier/Redactor/Now/PlatformRunner.
+	PlatformLabs *campaign.PlatformChainHandler
+	// PlatformRunner executes deterministic V4 platform lab steps when no
+	// explicit PlatformLabs handler is configured. Nil fails closed with
+	// lab_replay_unavailable.
+	PlatformRunner campaign.PlatformStepRunner
+	// PlatformCleaner cleans platform lab fixtures after replay/stop.
+	PlatformCleaner campaign.PlatformLabCleaner
+	// PlatformToolBackend optionally performs server-side target evidence
+	// capture for the platform_evidence_capture internal tool. Nil fails closed
+	// with lab_replay_unavailable after approval/scope gates pass.
+	PlatformToolBackend PlatformToolBackend
 }
 
 // Engine is the durable run engine.
@@ -344,6 +358,15 @@ type Engine struct {
 	EvidenceStore *evidence.Store
 	// Evidence is an additive compatibility alias for EvidenceStore.
 	Evidence *evidence.Store
+	// PlatformLabs supplies a configured V4 platform lab chain handler.
+	PlatformLabs *campaign.PlatformChainHandler
+	// PlatformRunner executes deterministic V4 platform lab steps.
+	PlatformRunner campaign.PlatformStepRunner
+	// PlatformCleaner cleans platform lab fixtures after replay/stop.
+	PlatformCleaner campaign.PlatformLabCleaner
+	// PlatformToolBackend performs server-side target evidence capture for
+	// platform_evidence_capture when configured.
+	PlatformToolBackend PlatformToolBackend
 
 	// stateMu serializes run/node durable state transitions (checkpoints,
 	// pause/stop/fail/finalize and control mutations) while parallel node
@@ -448,6 +471,10 @@ func New(cfg Config) *Engine {
 		REAAnalyzer:         cfg.REAAnalyzer,
 		EvidenceStore:       cfg.EvidenceStore,
 		Evidence:            cfg.Evidence,
+		PlatformLabs:        cfg.PlatformLabs,
+		PlatformRunner:      cfg.PlatformRunner,
+		PlatformCleaner:     cfg.PlatformCleaner,
+		PlatformToolBackend: cfg.PlatformToolBackend,
 	}
 	if e.Caps == nil {
 		e.Caps = cfg.CapTracker

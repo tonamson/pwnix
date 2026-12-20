@@ -114,6 +114,40 @@ func (s *NotifyService) NotifyTrigger(ctx context.Context, trig domain.CampaignT
 	return err
 }
 
+// PersistableTriggerKind maps additive V4 platform trigger kinds onto the
+// fixed V3 campaign_triggers CHECK enum. The original event kind is preserved
+// in the redacted payload as "event_kind" so existing V3 storage, notifier and
+// Telegram delivery remain compatible without a schema migration.
+func PersistableTriggerKind(kind domain.TriggerKind) (domain.TriggerKind, bool) {
+	switch kind {
+	case domain.TriggerPlatformLabCreated, domain.TriggerPlatformLabStarted,
+		domain.TriggerPlatformLabReplayPassed, domain.TriggerPlatformLabReplayFailed,
+		domain.TriggerPlatformLabCleanup, domain.TriggerImpactGoalVerified,
+		domain.TriggerLivePromotionGranted, domain.TriggerLivePromotionDenied:
+		return domain.TriggerChainMilestone, true
+	}
+	return kind, false
+}
+
+func injectTriggerEventKind(raw, eventKind string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		trimmed = "{}"
+	}
+	var obj map[string]any
+	if err := json.Unmarshal([]byte(trimmed), &obj); err != nil || obj == nil {
+		return raw
+	}
+	if _, exists := obj["event_kind"]; !exists {
+		obj["event_kind"] = eventKind
+	}
+	out, err := json.Marshal(obj)
+	if err != nil {
+		return raw
+	}
+	return string(out)
+}
+
 // Enqueue redacts, validates and persists trig with (engagement_id,
 // dedupe_key) idempotency, then performs one bounded delivery attempt for a
 // newly persisted trigger. Duplicate calls return the existing trigger ID and
@@ -329,6 +363,10 @@ func (s *NotifyService) prepareTrigger(trig domain.CampaignTrigger, red *vault.R
 	trig.LabID = notifyRedactString(red, trig.LabID)
 	trig.NotifiedAt = time.Time{}
 	trig.NotifyError = ""
+	if persisted, mapped := PersistableTriggerKind(trig.Kind); mapped {
+		trig.PayloadRedactedJSON = injectTriggerEventKind(trig.PayloadRedactedJSON, string(trig.Kind))
+		trig.Kind = persisted
+	}
 
 	payload, err := notifyRedactPayload(trig, red)
 	if err != nil {
@@ -518,6 +556,15 @@ func notifyRenderTriggerMessage(trig domain.CampaignTrigger, engagementName stri
 		{"milestone", milestone},
 		{"timestamp", timestamp},
 		{"link", link},
+	}
+	// V4 platform summaries may carry safe evidence IDs and proof hashes only
+	// (never raw target evidence). They are optional so existing V3 messages
+	// remain byte-identical.
+	if evidenceID := notifyInline(red, notifyPayloadString(payload, "evidence_id", "evidence_ref"), 128); evidenceID != "" {
+		fields = append(fields, [2]string{"evidence", evidenceID})
+	}
+	if proofHash := notifyInline(red, notifyPayloadString(payload, "proof_sha256", "evidence_sha256"), 128); proofHash != "" {
+		fields = append(fields, [2]string{"proof", proofHash})
 	}
 	var b strings.Builder
 	b.WriteString("[Pwnix] Campaign trigger")

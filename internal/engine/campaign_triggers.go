@@ -204,6 +204,12 @@ func (e *Engine) prepareCampaignTrigger(trig domain.CampaignTrigger, red *vault.
 	if !trig.Kind.Valid() {
 		return domain.CampaignTrigger{}, fmt.Errorf("engine: campaign trigger kind %q is invalid", trig.Kind)
 	}
+	eventKind := trig.Kind
+	platformEvent := false
+	if persisted, mapped := campaign.PersistableTriggerKind(eventKind); mapped {
+		trig.Kind = persisted
+		platformEvent = true
+	}
 	trig.ID = strings.TrimSpace(trig.ID)
 	if trig.ID == "" {
 		trig.ID = uuid.NewString()
@@ -263,8 +269,17 @@ func (e *Engine) prepareCampaignTrigger(trig domain.CampaignTrigger, red *vault.
 	if _, exists := clean["timestamp"]; !exists {
 		clean["timestamp"] = trig.CreatedAt.UTC().Format(time.RFC3339)
 	}
+	if platformEvent {
+		if _, exists := clean["event_kind"]; !exists {
+			clean["event_kind"] = string(eventKind)
+		}
+	}
 	if s, _ := clean["milestone"].(string); strings.TrimSpace(s) == "" {
-		clean["milestone"] = string(trig.Kind)
+		if platformEvent {
+			clean["milestone"] = string(eventKind)
+		} else {
+			clean["milestone"] = string(trig.Kind)
+		}
 	}
 	out, err := json.Marshal(clean)
 	if err != nil {
