@@ -24,6 +24,7 @@ const (
 	ClassCloudOSINT    ToolClass = "cloud_osint"
 	ClassPhase3        ToolClass = "phase3"
 	ClassWindowsNative ToolClass = "windows_native"
+	ClassIntrusive     ToolClass = "intrusive"
 )
 
 // PackCVEResearch is the pack name for the built-in CVE/web research tool
@@ -46,6 +47,7 @@ const (
 	PackCuratedData = "curated-data"
 	PackCloud       = "cloud"
 	PackPhase3      = "phase3"
+	PackMobile      = "mobile"
 )
 
 type approvalClassSet map[string]bool
@@ -72,6 +74,13 @@ var validApprovalClasses = approvalClassSet{
 	"research":          true,
 	"kb":                true,
 	"rea_static":        true,
+	"mobile_dynamic":    true,
+	"frida_instrument":  true,
+	"mitm_capture":      true,
+	"desktop_dynamic":   true,
+	"iap_replay":        true,
+	"live_promotion":    true,
+	"evidence_purge":    true,
 }
 
 // dangerousApprovalClasses always require explicit per-invocation approval
@@ -89,6 +98,12 @@ var dangerousApprovalClasses = approvalClassSet{
 	"destructive":       true,
 	"l2_poisoning":      true,
 	"pivot_tunnel":      true,
+	"mobile_dynamic":    true,
+	"frida_instrument":  true,
+	"mitm_capture":      true,
+	"desktop_dynamic":   true,
+	"live_promotion":    true,
+	"evidence_purge":    true,
 }
 
 // ValidApprovalClass reports whether name is one of the allowlisted manifest
@@ -269,7 +284,7 @@ func evaluateRiskBased(p domain.EngagementPolicy, tool ToolMeta, risk string) De
 			return Decision{Kind: DecisionRequireApproval, Reason: "intel tools require approval under risk_based policy"}
 		case ClassAPT:
 			return Decision{Kind: DecisionRequireApproval, Reason: "apt tools require approval"}
-		case ClassCloud, ClassCloudOSINT, ClassPhase3, ClassWindowsNative:
+		case ClassCloud, ClassCloudOSINT, ClassPhase3, ClassWindowsNative, ClassIntrusive:
 			return Decision{Kind: DecisionRequireApproval, Reason: fmt.Sprintf("%s tools require approval under risk_based policy", tool.Class)}
 		default:
 			return Decision{Kind: DecisionDeny, Reason: fmt.Sprintf("tool class %q is not permitted under risk_based policy", tool.Class)}

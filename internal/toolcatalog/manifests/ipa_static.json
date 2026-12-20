@@ -1,0 +1,75 @@
+{
+  "pack": "mobile",
+  "risk": "medium",
+  "requires_approval": true,
+  "version": "1",
+  "timeout_max_s": 300,
+  "max_output_bytes": 4194304,
+  "allowed_roles": [
+    "recon",
+    "analyst"
+  ],
+  "network_mode": "offline",
+  "sandbox_limits": {
+    "memory_bytes": 1073741824,
+    "nano_cpus": 0.5,
+    "pids_limit": 256
+  },
+  "name": "ipa_static",
+  "description": "Statically inspect an authorized IPA artifact with pinned archive/Java tooling using fixed allowlisted actions; never executes the IPA and accepts no arbitrary flags or paths.",
+  "class": "passive",
+  "image": "pwnix-android-tools:local",
+  "binary": "/opt/rt-mobile/bin/ipa_static",
+  "argv_prefix": [
+    "/opt/rt-mobile/bin/ipa_static"
+  ],
+  "input_schema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "input_artifact_id": {
+        "type": "string",
+        "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$",
+        "minLength": 1,
+        "maxLength": 128
+      },
+      "action": {
+        "type": "string",
+        "enum": [
+          "plist",
+          "entitlements",
+          "urlschemes",
+          "frameworks",
+          "provisioning",
+          "strings"
+        ]
+      },
+      "max_bytes": {
+        "type": "integer",
+        "minimum": 1024,
+        "maximum": 4194304,
+        "default": 4194304
+      }
+    },
+    "required": [
+      "input_artifact_id",
+      "action"
+    ]
+  },
+  "output_parser": "ipa-static-json",
+  "checksum": "sha256:b7f04867b6819743dc330225297f11b2adbb319ffa2d9082240ab5ff44202392",
+  "license": "Apache-2.0",
+  "license_note": "aapt2 Apache-2.0; apktool Apache-2.0; JADX Apache-2.0; tshark GPL-2.0; in-repo fixed wrapper MIT; image also contains Frida (LGPL-2.1-or-later), uiautomator2 (MIT) and objection (GPL-3.0 internal-only)",
+  "approval_class": "rea_static",
+  "action_classes": {
+    "plist": "rea_static",
+    "entitlements": "rea_static",
+    "urlschemes": "rea_static",
+    "frameworks": "rea_static",
+    "provisioning": "rea_static",
+    "strings": "rea_static"
+  },
+  "requires_capabilities": [
+    "rea_provider"
+  ]
+}

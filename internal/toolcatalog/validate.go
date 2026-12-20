@@ -54,6 +54,7 @@ var (
 		"cloud_osint":    true,
 		"phase3":         true,
 		"windows_native": true,
+		"intrusive":      true,
 	}
 	validRisks = map[string]bool{
 		"low":      true,
@@ -115,7 +116,7 @@ type inputSchemaInfo struct {
 func isNewPack(pack string) bool {
 	switch pack {
 	case policy.PackAPTInternal, policy.PackWebPhase2, policy.PackCuratedData,
-		policy.PackCloud, policy.PackPhase3:
+		policy.PackCloud, policy.PackPhase3, policy.PackMobile:
 		return true
 	}
 	return false

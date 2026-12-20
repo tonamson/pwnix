@@ -5,6 +5,7 @@ import (
 	"strings"
 	"sync"
 
+	"pwnix/internal/platform"
 	"pwnix/internal/policy"
 )
 
@@ -232,7 +233,7 @@ func validateCapabilityList(caps []string) error {
 		if capability == "" || capability != strings.TrimSpace(capability) {
 			return fmt.Errorf("requires_capabilities contains an empty or malformed capability")
 		}
-		if !validRequiredCapabilities[capability] {
+		if !validRequiredCapabilities[capability] && !platform.KnownCapability(platform.CapabilityName(capability)) {
 			return fmt.Errorf("requires_capabilities contains unknown capability %q", capability)
 		}
 		if seen[capability] {

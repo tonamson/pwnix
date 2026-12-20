@@ -1,0 +1,87 @@
+{
+  "name": "android_ui_action",
+  "description": "Run one fixed allowlisted Android UI automation flow against an authorized package through the mobile-lab wrapper; arbitrary scripts, JavaScript, shell commands and unlisted flow IDs are denied.",
+  "pack": "mobile",
+  "class": "intrusive",
+  "image": "pwnix-mobile-lab:local",
+  "binary": "/opt/rt-mobile/bin/pwnix-ui-flow",
+  "argv_prefix": [
+    "/opt/rt-mobile/bin/pwnix-ui-flow"
+  ],
+  "input_schema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "device_id": {
+        "type": "string",
+        "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+        "minLength": 1,
+        "maxLength": 128
+      },
+      "serial": {
+        "type": "string",
+        "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+        "minLength": 1,
+        "maxLength": 128
+      },
+      "package_id": {
+        "type": "string",
+        "pattern": "^[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z0-9_]+)+$",
+        "minLength": 3,
+        "maxLength": 255
+      },
+      "flow": {
+        "type": "string",
+        "enum": [
+          "login-smoke",
+          "iap-purchase-smoke",
+          "webview-stored-xss",
+          "deeplink-admin"
+        ]
+      },
+      "sku": {
+        "type": "string",
+        "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$",
+        "maxLength": 128
+      },
+      "deeplink": {
+        "type": "string",
+        "pattern": "^[a-z][a-z0-9+.-]{0,31}://[A-Za-z0-9._~/?=&%-]{1,512}$",
+        "maxLength": 512
+      }
+    },
+    "required": [
+      "device_id",
+      "serial",
+      "package_id",
+      "flow"
+    ]
+  },
+  "risk": "high",
+  "network_mode": "local",
+  "output_parser": "ui-flow-json",
+  "timeout_max_s": 120,
+  "max_output_bytes": 1048576,
+  "allowed_roles": [
+    "exploit",
+    "verifier"
+  ],
+  "sandbox_limits": {
+    "memory_bytes": 536870912,
+    "nano_cpus": 0.5,
+    "pids_limit": 256
+  },
+  "version": "1",
+  "requires_approval": true,
+  "checksum": "sha256:dc2c632aede559959d793e906d9fa5bf039d80aea64bc407e0073c3be67bc82d",
+  "license": "Apache-2.0",
+  "license_note": "Node.js 24.22.1 MIT; Appium 4.1.0 Apache-2.0; appium-uiautomator2-driver 10.8.8 Apache-2.0; Maestro CLI 2.14.0 Apache-2.0; in-repo fixed UI flow wrapper and YAML flows MIT; no arbitrary JS/shell.",
+  "approval_class": "mobile_dynamic",
+  "action_classes": {
+    "_default": "mobile_dynamic"
+  },
+  "requires_capabilities": [
+    "android_device",
+    "ui_automation"
+  ]
+}

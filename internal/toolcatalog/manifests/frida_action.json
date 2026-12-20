@@ -1,0 +1,85 @@
+{
+  "name": "frida_action",
+  "description": "Run one curated embedded license-audited Frida script by allowlisted ID against an authorized Android package; arbitrary script text, script paths and extra flags are denied.",
+  "pack": "mobile",
+  "class": "intrusive",
+  "image": "pwnix-android-tools:local",
+  "binary": "/usr/local/bin/frida",
+  "argv_prefix": [
+    "/usr/local/bin/frida"
+  ],
+  "input_schema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "device_id": {
+        "type": "string",
+        "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+        "minLength": 1,
+        "maxLength": 128
+      },
+      "serial": {
+        "type": "string",
+        "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+        "minLength": 1,
+        "maxLength": 128
+      },
+      "package_id": {
+        "type": "string",
+        "pattern": "^[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z0-9_]+)+$",
+        "minLength": 3,
+        "maxLength": 255
+      },
+      "script_id": {
+        "type": "string",
+        "enum": [
+          "ssl-pinning-bypass",
+          "root-detection-bypass",
+          "java-class-enum",
+          "objc-class-enum",
+          "il2cpp-metadata-enum",
+          "attestation-probe"
+        ]
+      },
+      "duration_s": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 60,
+        "default": 10
+      }
+    },
+    "required": [
+      "device_id",
+      "serial",
+      "package_id",
+      "script_id"
+    ]
+  },
+  "risk": "high",
+  "network_mode": "local",
+  "output_parser": "frida-jsonl",
+  "timeout_max_s": 120,
+  "max_output_bytes": 1048576,
+  "allowed_roles": [
+    "exploit",
+    "verifier"
+  ],
+  "sandbox_limits": {
+    "memory_bytes": 536870912,
+    "nano_cpus": 0.5,
+    "pids_limit": 256
+  },
+  "version": "1",
+  "requires_approval": true,
+  "checksum": "sha256:b7f04867b6819743dc330225297f11b2adbb319ffa2d9082240ab5ff44202392",
+  "license": "LGPL-2.1-or-later",
+  "license_note": "Frida 17.31.1 and frida-tools 14.13.2 wxWindows/LGPL-2.1-or-later; in-repo curated Frida scripts MIT, license-audited and embedded only by allowlisted ID.",
+  "approval_class": "mobile_dynamic",
+  "action_classes": {
+    "_default": "mobile_dynamic"
+  },
+  "requires_capabilities": [
+    "android_device",
+    "frida_instrument"
+  ]
+}

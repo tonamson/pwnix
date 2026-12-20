@@ -1,0 +1,80 @@
+{
+  "name": "objection_action",
+  "description": "Run one fixed allowlisted objection action against an authorized Android package through the internal-only fixed wrapper; arbitrary commands and flags are denied.",
+  "pack": "mobile",
+  "class": "intrusive",
+  "image": "pwnix-android-tools:local",
+  "binary": "/opt/rt-mobile/bin/objection-action",
+  "argv_prefix": [
+    "/opt/rt-mobile/bin/objection-action"
+  ],
+  "input_schema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "device_id": {
+        "type": "string",
+        "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+        "minLength": 1,
+        "maxLength": 128
+      },
+      "serial": {
+        "type": "string",
+        "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+        "minLength": 1,
+        "maxLength": 128
+      },
+      "package_id": {
+        "type": "string",
+        "pattern": "^[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z0-9_]+)+$",
+        "minLength": 3,
+        "maxLength": 255
+      },
+      "action": {
+        "type": "string",
+        "enum": [
+          "env_info",
+          "activity_list",
+          "ssl_pinning_bypass",
+          "root_detection_bypass"
+        ]
+      }
+    },
+    "required": [
+      "device_id",
+      "serial",
+      "package_id",
+      "action"
+    ]
+  },
+  "risk": "high",
+  "network_mode": "local",
+  "output_parser": "objection-text",
+  "timeout_max_s": 120,
+  "max_output_bytes": 1048576,
+  "allowed_roles": [
+    "exploit",
+    "verifier"
+  ],
+  "sandbox_limits": {
+    "memory_bytes": 536870912,
+    "nano_cpus": 0.5,
+    "pids_limit": 256
+  },
+  "version": "1",
+  "requires_approval": true,
+  "checksum": "sha256:b7f04867b6819743dc330225297f11b2adbb319ffa2d9082240ab5ff44202392",
+  "license": "GPL-3.0",
+  "license_note": "objection 1.12.5 GPL-3.0 internal-only (not redistributed without source compliance); in-repo fixed wrapper MIT; fixed allowlisted actions only, no arbitrary command.",
+  "approval_class": "mobile_dynamic",
+  "action_classes": {
+    "env_info": "mobile_dynamic",
+    "activity_list": "mobile_dynamic",
+    "ssl_pinning_bypass": "mobile_dynamic",
+    "root_detection_bypass": "mobile_dynamic"
+  },
+  "requires_capabilities": [
+    "android_device",
+    "frida_instrument"
+  ]
+}

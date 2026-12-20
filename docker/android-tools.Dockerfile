@@ -1,0 +1,236 @@
+# Pinned Android static/dynamic tool image (pwnix-android-tools:local) built
+# lazily inside dind by the sandbox manager on first authorized use. No host
+# mounts, no host Docker socket, no privileged mode and no host networking are
+# configured in this image. The base image is digest-pinned and every release
+# download is SHA-256 verified at build time; apt and Python packages are
+# pinned to exact versions.
+#
+# Pin verification (2026-12-20):
+#   - Base: debian:bookworm-slim index digest
+#     sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c
+#   - Android SDK Platform Tools r37.0.4 linux zip
+#     sha256:dc3b78d8707b2163a510bc6a4715315e7735df71282d5112544fceeb96ad9ec8
+#   - aapt2 8.7.3-12006047 linux jar
+#     sha256:028916a040b58f34c9c89984e1bc48f8da6581662014f2b66391860def8b9c36
+#   - apktool 3.0.3 jar
+#     sha256:dbf930b076c6b9be08d57c449cacefc3bdd6b71ebd59b3066fc0e1f5b14f9423
+#   - JADX 1.5.7 zip
+#     sha256:1755e4242ade71a077438723689f404079592ec7764a3a0572f98fef94ebcbf3
+#   - Frida 17.31.1 python package + frida-tools 14.13.2
+#   - uiautomator2 3.15.0 (Python)
+#   - objection 1.12.5 (GPL-3.0; internal-only, not redistributed)
+#   - tshark 4.0.17 (Debian bookworm pinned package)
+#
+# Licenses: Android platform-tools/aapt2/apktool/JADX are Apache-2.0;
+# Frida/frida-tools are wxWindows/LGPL-2.1-or-later; tshark is GPL-2.0;
+# uiautomator2 is MIT; objection is GPL-3.0 internal-only; in-repo wrappers
+# under /opt/rt-mobile/bin are MIT. License notes are bundled at
+# /opt/rt/licenses/pwnix-android-tools-LICENSES.txt.
+FROM debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c
+
+LABEL org.opencontainers.image.title="pwnix-android-tools" \
+      org.opencontainers.image.description="Pinned Android static/dynamic tooling with fixed-argv wrappers (no host mounts, non-root)" \
+      org.opencontainers.image.version="platform-tools=37.0.4,aapt2=8.7.3-12006047,apktool=3.0.3,jadx=1.5.7,frida=17.31.1,frida-tools=14.13.2,uiautomator2=3.15.0,objection=1.12.5,tshark=4.0.17" \
+      org.opencontainers.image.licenses="Apache-2.0,LGPL-2.1-or-later,GPL-2.0,GPL-3.0,MIT" \
+      org.pwnix.mobile.image="android-tools" \
+      org.pwnix.mobile.base_digest="sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c" \
+      org.pwnix.mobile.platform_tools="37.0.4" \
+      org.pwnix.mobile.aapt2="8.7.3-12006047" \
+      org.pwnix.mobile.apktool="3.0.3" \
+      org.pwnix.mobile.jadx="1.5.7" \
+      org.pwnix.mobile.frida="17.31.1" \
+      org.pwnix.mobile.uiautomator2="3.15.0" \
+      org.pwnix.mobile.objection="1.12.5"
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    HOME=/tmp \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PIP_NO_CACHE_DIR=1 \
+    PIP_DISABLE_PIP_VERSION_CHECK=1
+
+ARG PLATFORM_TOOLS_VERSION=37.0.4
+ARG PLATFORM_TOOLS_SHA256=dc3b78d8707b2163a510bc6a4715315e7735df71282d5112544fceeb96ad9ec8
+ARG AAPT2_VERSION=8.7.3-12006047
+ARG AAPT2_SHA256=028916a040b58f34c9c89984e1bc48f8da6581662014f2b66391860def8b9c36
+ARG APKTOOL_VERSION=3.0.3
+ARG APKTOOL_SHA256=dbf930b076c6b9be08d57c449cacefc3bdd6b71ebd59b3066fc0e1f5b14f9423
+ARG JADX_VERSION=1.5.7
+ARG JADX_SHA256=1755e4242ade71a077438723689f404079592ec7764a3a0572f98fef94ebcbf3
+ARG FRIDA_VERSION=17.31.1
+ARG FRIDA_TOOLS_VERSION=14.13.2
+ARG UIAUTOMATOR2_VERSION=3.15.0
+ARG OBJECTION_VERSION=1.12.5
+
+RUN set -eu; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends \
+      ca-certificates=20250419~deb12u2 \
+      curl=7.88.1-10+deb12u15 \
+      unzip=6.0-28+deb12u1 \
+      tar=1.34+dfsg-1.2+deb12u1 \
+      binutils=2.40-2 \
+      openjdk-17-jre-headless=17.0.21.1+2-1~deb12u1 \
+      tshark=4.0.17-0+deb12u3 \
+      python3=3.11.2-1+b1 \
+      python3-venv=3.11.2-1+b1 \
+      python3-pip=23.0.1+dfsg-1; \
+    rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/*
+
+# Pinned Android SDK Platform Tools (adb) extracted to /opt/android/platform-tools.
+RUN set -eu; \
+    mkdir -p /opt/android; \
+    curl -fsSL -o /tmp/platform-tools.zip "https://dl.google.com/android/repository/platform-tools_r${PLATFORM_TOOLS_VERSION}-linux.zip"; \
+    echo "${PLATFORM_TOOLS_SHA256}  /tmp/platform-tools.zip" | sha256sum -c -; \
+    unzip -q /tmp/platform-tools.zip -d /opt/android; \
+    chmod 0755 /opt/android/platform-tools/adb; \
+    rm -f /tmp/platform-tools.zip
+
+# Pinned aapt2 artifact from the pinned Google Maven version.
+RUN set -eu; \
+    mkdir -p /opt/android/aapt2; \
+    curl -fsSL -o /tmp/aapt2.jar "https://dl.google.com/dl/android/maven2/com/android/tools/build/aapt2/${AAPT2_VERSION}/aapt2-${AAPT2_VERSION}-linux.jar"; \
+    echo "${AAPT2_SHA256}  /tmp/aapt2.jar" | sha256sum -c -; \
+    unzip -p /tmp/aapt2.jar aapt2 > /opt/android/aapt2/aapt2; \
+    chmod 0755 /opt/android/aapt2/aapt2; \
+    rm -f /tmp/aapt2.jar
+
+# Pinned apktool jar.
+RUN set -eu; \
+    mkdir -p /opt/apktool; \
+    curl -fsSL -o /opt/apktool/apktool.jar "https://github.com/iBotPeaches/Apktool/releases/download/v${APKTOOL_VERSION}/apktool_${APKTOOL_VERSION}.jar"; \
+    echo "${APKTOOL_SHA256}  /opt/apktool/apktool.jar" | sha256sum -c -; \
+    chmod 0644 /opt/apktool/apktool.jar
+
+# Pinned JADX decompiler release.
+RUN set -eu; \
+    mkdir -p /opt/jadx; \
+    curl -fsSL -o /tmp/jadx.zip "https://github.com/skylot/jadx/releases/download/v${JADX_VERSION}/jadx-${JADX_VERSION}.zip"; \
+    echo "${JADX_SHA256}  /tmp/jadx.zip" | sha256sum -c -; \
+    unzip -q /tmp/jadx.zip -d /opt/jadx; \
+    chmod 0755 /opt/jadx/bin/jadx; \
+    ln -sf /opt/jadx/bin/jadx /usr/local/bin/jadx; \
+    rm -f /tmp/jadx.zip
+
+# Pinned Python tooling in an isolated virtualenv: Frida 17.31.1 tools,
+# uiautomator2 and objection (GPL-3.0 internal-only).
+RUN set -eu; \
+    python3 -m venv /opt/rt-mobile/venv; \
+    /opt/rt-mobile/venv/bin/pip install --no-cache-dir --disable-pip-version-check \
+      "frida==${FRIDA_VERSION}" \
+      "frida-tools==${FRIDA_TOOLS_VERSION}" \
+      "uiautomator2==${UIAUTOMATOR2_VERSION}" \
+      "objection==${OBJECTION_VERSION}"; \
+    ln -sf /opt/rt-mobile/venv/bin/frida /usr/local/bin/frida; \
+    rm -rf /tmp/pip-* /root/.cache
+
+# Fixed-argv wrappers and license notes. No wrapper uses eval, shell-expanded
+# agent text or arbitrary script/command arguments.
+RUN set -eu; \
+    mkdir -p /opt/rt-mobile/bin /opt/rt-mobile/flows /opt/rt/licenses /work/input /work/out; \
+    cat > /opt/rt-mobile/bin/apk-static <<'SH'
+#!/bin/sh
+set -eu
+action=""; input=""; max_bytes=""
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --action) action="$2"; shift 2 ;;
+    --input) input="$2"; shift 2 ;;
+    --max-bytes) max_bytes="$2"; shift 2 ;;
+    *) echo "apk-static: unsupported argument" >&2; exit 64 ;;
+  esac
+done
+case "$max_bytes" in ''|*[!0-9]*) echo "apk-static: invalid max-bytes" >&2; exit 64 ;; esac
+[ "$input" = "/work/input/app.apk" ] || { echo "apk-static: fixed input only" >&2; exit 64; }
+case "$action" in
+  manifest|components|permissions|certificates) exec /opt/android/aapt2/aapt2 dump badging "$input" ;;
+  decompile) tmp="$(mktemp -d /tmp/pwnix-jadx.XXXXXX)"; trap 'rm -rf "$tmp"' EXIT; /opt/jadx/bin/jadx --no-res -d "$tmp" "$input" >/dev/null; tar -czf /work/out/jadx.tar.gz -C "$tmp" . ;;
+  strings) exec /usr/bin/strings "$input" ;;
+  *) echo "apk-static: action not allowlisted" >&2; exit 64 ;;
+esac
+SH
+    cat > /opt/rt-mobile/bin/ipa-static <<'SH'
+#!/bin/sh
+set -eu
+action=""; input=""; max_bytes=""
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --action) action="$2"; shift 2 ;;
+    --input) input="$2"; shift 2 ;;
+    --max-bytes) max_bytes="$2"; shift 2 ;;
+    *) echo "ipa-static: unsupported argument" >&2; exit 64 ;;
+  esac
+done
+case "$max_bytes" in ''|*[!0-9]*) echo "ipa-static: invalid max-bytes" >&2; exit 64 ;; esac
+[ "$input" = "/work/input/app.ipa" ] || { echo "ipa-static: fixed input only" >&2; exit 64; }
+case "$action" in
+  plist|entitlements) unzip -p "$input" 'Payload/*.app/Info.plist' ;;
+  urlschemes|frameworks) unzip -l "$input" ;;
+  provisioning) unzip -p "$input" 'Payload/*.app/embedded.mobileprovision' ;;
+  strings) unzip -p "$input" 'Payload/*.app/*' | strings ;;
+  *) echo "ipa-static: action not allowlisted" >&2; exit 64 ;;
+esac
+SH
+    cat > /opt/rt-mobile/bin/objection-action <<'SH'
+#!/bin/sh
+set -eu
+action=""; serial=""; package=""
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --action) action="$2"; shift 2 ;;
+    --serial) serial="$2"; shift 2 ;;
+    --package) package="$2"; shift 2 ;;
+    *) echo "objection-action: unsupported argument" >&2; exit 64 ;;
+  esac
+done
+case "$serial" in ''|*[!A-Za-z0-9._:-]*) echo "objection-action: invalid serial" >&2; exit 64 ;; esac
+case "$package" in ''|*[!A-Za-z0-9._]*) echo "objection-action: invalid package" >&2; exit 64 ;; esac
+case "$action" in
+  env_info) fixed_cmd="env info" ;;
+  activity_list) fixed_cmd="android hooking list activities" ;;
+  ssl_pinning_bypass) fixed_cmd="android sslpinning disable" ;;
+  root_detection_bypass) fixed_cmd="android root disable" ;;
+  *) echo "objection-action: action not allowlisted" >&2; exit 64 ;;
+esac
+export ANDROID_SERIAL="$serial"
+exec /opt/rt-mobile/venv/bin/objection -g "$package" explore -c "$fixed_cmd"
+SH
+    chmod 0755 /opt/rt-mobile/bin/apk-static /opt/rt-mobile/bin/ipa-static /opt/rt-mobile/bin/objection-action; \
+    cat > /opt/rt/licenses/pwnix-android-tools-LICENSES.txt <<'TXT'
+Android SDK Platform Tools: Apache-2.0
+aapt2: Apache-2.0
+apktool: Apache-2.0
+JADX: Apache-2.0
+tshark: GPL-2.0
+Frida and frida-tools: wxWindows/LGPL-2.1-or-later
+uiautomator2: MIT
+objection: GPL-3.0 (internal-only; not redistributed without source compliance)
+In-repo fixed wrappers under /opt/rt-mobile/bin: MIT
+TXT
+    chmod 0644 /opt/rt/licenses/pwnix-android-tools-LICENSES.txt
+
+# Build-time smoke checks for every pinned component and fixed wrapper.
+RUN set -eu; \
+    /opt/android/platform-tools/adb version; \
+    /opt/android/aapt2/aapt2 version; \
+    java -jar /opt/apktool/apktool.jar --version; \
+    /opt/jadx/bin/jadx --version; \
+    tshark --version | head -n 1; \
+    /opt/rt-mobile/venv/bin/python -c 'import frida, uiautomator2, objection; print(frida.__version__)'; \
+    test -x /opt/rt-mobile/bin/apk-static; \
+    test -x /opt/rt-mobile/bin/ipa-static; \
+    test -x /opt/rt-mobile/bin/objection-action; \
+    test -x /usr/local/bin/frida
+
+# Non-root runtime matching the sandbox hardened uid/gid 65532.
+RUN set -eu; \
+    groupadd --gid 65532 rt; \
+    useradd --uid 65532 --gid 65532 --no-create-home --home-dir /tmp --shell /usr/sbin/nologin rt; \
+    chown -R 65532:65532 /work /opt/rt-mobile; \
+    chmod 0555 /work/input; \
+    chmod 0755 /work /work/out /opt/rt-mobile; \
+    chmod 1777 /tmp; \
+    chmod -R a+rX /opt/android /opt/apktool /opt/jadx /usr/local/bin/frida; \
+    rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/* /root/.cache
+
+WORKDIR /work
+USER 65532:65532
