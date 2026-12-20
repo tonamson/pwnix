@@ -39,7 +39,8 @@ const distillDocCols = `id, cve_id, status, version, source_hash, model, prompt_
 	attack_primitive, data_flow, exploitation_methodology_json, methodology_text,
 	constraints_json, failure_modes_json, detection, remediation, references_json,
 	future_target_hypotheses_json, unresolved_gaps_json, sources_json, provenance_json, doc_json,
-	confidence, attempts, last_error, last_run_id, created_at, updated_at, completed_at`
+	confidence, attempts, last_error, last_run_id, created_at, updated_at, completed_at,
+	verified_by, verified_at`
 
 const distillIdeaCols = `id, doc_id, cve_id, vuln_class, title, pattern_type,
 	applies_when_json, applies_when_text, target_clues_json, target_clues_text,
@@ -48,7 +49,7 @@ const distillIdeaCols = `id, doc_id, cve_id, vuln_class, title, pattern_type,
 	tools_csv, tools_text, cwe_json, cwe_csv, cwe_text, capec_json, capec_csv, capec_text,
 	attack_technique_ids_json, attack_technique_ids_csv, attack_techniques_text,
 	confidence, trust, content_hash, knowledge_item_id, provenance_json,
-	created_at, updated_at`
+	created_at, updated_at, verified_by, verified_at`
 
 const distillRunCols = `id, trigger, status, requested_by, model, prompt_version, cve_ids_json,
 	docs_compiled, docs_skipped, docs_failed, tokens_input, tokens_output, error, started_at,
@@ -64,6 +65,10 @@ func normalizeDistillDoc(d domain.DistillDoc, now time.Time) domain.DistillDoc {
 	}
 	if d.Trust == "" {
 		d.Trust = domain.KnowledgeTrustDerived
+	}
+	if d.EffectiveTrust() != domain.KnowledgeTrustVerified {
+		d.VerifiedBy = ""
+		d.VerifiedAt = time.Time{}
 	}
 	if strings.TrimSpace(d.SchemaVersion) == "" {
 		d.SchemaVersion = domain.DistillSchemaVersion
@@ -94,6 +99,9 @@ func normalizeDistillDoc(d domain.DistillDoc, now time.Time) domain.DistillDoc {
 	if !d.CompletedAt.IsZero() {
 		d.CompletedAt = d.CompletedAt.UTC()
 	}
+	if !d.VerifiedAt.IsZero() {
+		d.VerifiedAt = d.VerifiedAt.UTC()
+	}
 	return d
 }
 
@@ -108,6 +116,13 @@ func normalizeAttackIdea(i domain.AttackIdea, doc domain.DistillDoc, now time.Ti
 	}
 	if i.Trust == "" {
 		i.Trust = domain.KnowledgeTrustDerived
+	}
+	if i.EffectiveTrust() != domain.KnowledgeTrustVerified {
+		i.VerifiedBy = ""
+		i.VerifiedAt = time.Time{}
+	}
+	if !i.VerifiedAt.IsZero() {
+		i.VerifiedAt = i.VerifiedAt.UTC()
 	}
 	i.AppliesWhenJSON = defaultJSON(i.AppliesWhenJSON, "[]")
 	i.TargetCluesJSON = defaultJSON(i.TargetCluesJSON, "[]")
@@ -299,7 +314,7 @@ func (s *Store) UpdateDistillSettingsLastRun(ctx context.Context, at time.Time) 
 func scanDistillDoc(sc scanner) (domain.DistillDoc, error) {
 	var d domain.DistillDoc
 	var status, trust string
-	var created, updated, completed string
+	var created, updated, completed, verifiedAt string
 	if err := sc.Scan(&d.ID, &d.CVEID, &status, &d.Version, &d.SourceHash, &d.Model,
 		&d.PromptVersion, &d.SchemaVersion, &d.ProviderProfileID, &trust, &d.LicenseNote,
 		&d.ContentHash, &d.KnowledgeItemID, &d.Title, &d.VulnClass, &d.CWEJSON, &d.CAPECJSON,
@@ -308,7 +323,7 @@ func scanDistillDoc(sc scanner) (domain.DistillDoc, error) {
 		&d.FailureModesJSON, &d.Detection, &d.Remediation, &d.ReferencesJSON,
 		&d.FutureTargetHypothesesJSON, &d.UnresolvedGapsJSON, &d.SourcesJSON,
 		&d.ProvenanceJSON, &d.DocJSON, &d.Confidence, &d.Attempts, &d.LastError,
-		&d.LastRunID, &created, &updated, &completed); err != nil {
+		&d.LastRunID, &created, &updated, &completed, &d.VerifiedBy, &verifiedAt); err != nil {
 		return d, err
 	}
 	d.Status = domain.DistillStatus(status)
@@ -322,12 +337,13 @@ func scanDistillDoc(sc scanner) (domain.DistillDoc, error) {
 	d.CreatedAt = parseTime(created)
 	d.UpdatedAt = parseTime(updated)
 	d.CompletedAt = parseTime(completed)
+	d.VerifiedAt = parseTime(verifiedAt)
 	return d, nil
 }
 
 func scanAttackIdea(sc scanner) (domain.AttackIdea, error) {
 	var i domain.AttackIdea
-	var trust, created, updated string
+	var trust, created, updated, verifiedAt string
 	if err := sc.Scan(&i.ID, &i.DocID, &i.CVEID, &i.VulnClass, &i.Title, &i.PatternType,
 		&i.AppliesWhenJSON, &i.AppliesWhenText, &i.TargetCluesJSON, &i.TargetCluesText,
 		&i.SourceCodeSignalsJSON, &i.SourceCodeSignalsText, &i.GrepHeuristicsJSON,
@@ -335,7 +351,7 @@ func scanAttackIdea(sc scanner) (domain.AttackIdea, error) {
 		&i.ToolsJSON, &i.ToolsCSV, &i.ToolsText, &i.CWEJSON, &i.CWECSV, &i.CWEText, &i.CAPECJSON,
 		&i.CAPECCSV, &i.CAPECText, &i.AttackTechniqueIDsJSON, &i.AttackTechniqueIDsCSV,
 		&i.AttackTechniquesText, &i.Confidence, &trust, &i.ContentHash,
-		&i.KnowledgeItemID, &i.ProvenanceJSON, &created, &updated); err != nil {
+		&i.KnowledgeItemID, &i.ProvenanceJSON, &created, &updated, &i.VerifiedBy, &verifiedAt); err != nil {
 		return i, err
 	}
 	i.Trust = domain.KnowledgeTrust(trust).Effective()
@@ -344,6 +360,7 @@ func scanAttackIdea(sc scanner) (domain.AttackIdea, error) {
 	}
 	i.CreatedAt = parseTime(created)
 	i.UpdatedAt = parseTime(updated)
+	i.VerifiedAt = parseTime(verifiedAt)
 	return i, nil
 }
 
@@ -524,6 +541,8 @@ func distillDocStateOnly(d domain.DistillDoc) domain.DistillDoc {
 	d.ProviderProfileID = ""
 	d.SchemaVersion = domain.DistillSchemaVersion
 	d.Trust = domain.KnowledgeTrustDerived
+	d.VerifiedBy = ""
+	d.VerifiedAt = time.Time{}
 	d.LicenseNote = ""
 	d.ContentHash = ""
 	d.Title = ""
@@ -736,7 +755,7 @@ func (s *Store) PublishDistillDoc(ctx context.Context, doc domain.DistillDoc, id
 			constraints_json=?, failure_modes_json=?, detection=?, remediation=?, references_json=?,
 			future_target_hypotheses_json=?, unresolved_gaps_json=?, sources_json=?,
 			provenance_json=?, doc_json=?, confidence=?, attempts=?, last_error=?, last_run_id=?,
-			created_at=?, updated_at=?, completed_at=? WHERE id=?`,
+			created_at=?, updated_at=?, completed_at=?, verified_by=?, verified_at=? WHERE id=?`,
 			doc.ID, string(doc.Status), doc.Version, doc.SourceHash, doc.Model, doc.PromptVersion,
 			doc.SchemaVersion, doc.ProviderProfileID, string(doc.Trust), doc.LicenseNote,
 			doc.ContentHash, doc.KnowledgeItemID, doc.Title, doc.VulnClass, doc.CWEJSON,
@@ -746,7 +765,7 @@ func (s *Store) PublishDistillDoc(ctx context.Context, doc domain.DistillDoc, id
 			doc.ReferencesJSON, doc.FutureTargetHypothesesJSON, doc.UnresolvedGapsJSON,
 			doc.SourcesJSON, doc.ProvenanceJSON, doc.DocJSON, doc.Confidence, doc.Attempts,
 			doc.LastError, doc.LastRunID, formatTime(doc.CreatedAt), formatTime(doc.UpdatedAt),
-			formatTime(doc.CompletedAt), existingID)
+			formatTime(doc.CompletedAt), doc.VerifiedBy, formatOptionalTime(doc.VerifiedAt), existingID)
 		if err != nil {
 			return mapConstraintErr(err)
 		}
@@ -764,7 +783,7 @@ func (s *Store) PublishDistillDoc(ctx context.Context, doc domain.DistillDoc, id
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO cve_distill_docs (`+distillDocCols+`)
-			VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 			doc.ID, doc.CVEID, string(doc.Status), doc.Version, doc.SourceHash, doc.Model,
 			doc.PromptVersion, doc.SchemaVersion, doc.ProviderProfileID, string(doc.Trust),
 			doc.LicenseNote, doc.ContentHash, doc.KnowledgeItemID, doc.Title, doc.VulnClass,
@@ -774,7 +793,7 @@ func (s *Store) PublishDistillDoc(ctx context.Context, doc domain.DistillDoc, id
 			doc.ReferencesJSON, doc.FutureTargetHypothesesJSON, doc.UnresolvedGapsJSON,
 			doc.SourcesJSON, doc.ProvenanceJSON, doc.DocJSON, doc.Confidence, doc.Attempts,
 			doc.LastError, doc.LastRunID, formatTime(doc.CreatedAt), formatTime(doc.UpdatedAt),
-			formatTime(doc.CompletedAt)); err != nil {
+			formatTime(doc.CompletedAt), doc.VerifiedBy, formatOptionalTime(doc.VerifiedAt)); err != nil {
 			return mapConstraintErr(err)
 		}
 	}
@@ -783,7 +802,7 @@ func (s *Store) PublishDistillDoc(ctx context.Context, doc domain.DistillDoc, id
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO cve_attack_ideas (`+distillIdeaCols+`)
-			VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 			idea.ID, idea.DocID, idea.CVEID, idea.VulnClass, idea.Title, idea.PatternType,
 			idea.AppliesWhenJSON, idea.AppliesWhenText, idea.TargetCluesJSON, idea.TargetCluesText,
 			idea.SourceCodeSignalsJSON, idea.SourceCodeSignalsText, idea.GrepHeuristicsJSON,
@@ -793,7 +812,7 @@ func (s *Store) PublishDistillDoc(ctx context.Context, doc domain.DistillDoc, id
 			idea.AttackTechniqueIDsJSON, idea.AttackTechniqueIDsCSV, idea.AttackTechniquesText,
 			idea.Confidence, string(idea.Trust), idea.ContentHash,
 			idea.KnowledgeItemID, idea.ProvenanceJSON, formatTime(idea.CreatedAt),
-			formatTime(idea.UpdatedAt)); err != nil {
+			formatTime(idea.UpdatedAt), idea.VerifiedBy, formatOptionalTime(idea.VerifiedAt)); err != nil {
 			return mapConstraintErr(err)
 		}
 	}
@@ -1278,7 +1297,7 @@ func scanAttackIdeaWithExtras(sc scanner) (domain.AttackIdeaHit, error) {
 	// the same Scan call, so this duplicates the column list with the trailing
 	// doc fields.
 	var i domain.AttackIdea
-	var trust, created, updated string
+	var trust, created, updated, verifiedAt string
 	var rank float64
 	if err := sc.Scan(&i.ID, &i.DocID, &i.CVEID, &i.VulnClass, &i.Title, &i.PatternType,
 		&i.AppliesWhenJSON, &i.AppliesWhenText, &i.TargetCluesJSON, &i.TargetCluesText,
@@ -1287,7 +1306,7 @@ func scanAttackIdeaWithExtras(sc scanner) (domain.AttackIdeaHit, error) {
 		&i.ToolsJSON, &i.ToolsCSV, &i.ToolsText, &i.CWEJSON, &i.CWECSV, &i.CWEText, &i.CAPECJSON,
 		&i.CAPECCSV, &i.CAPECText, &i.AttackTechniqueIDsJSON, &i.AttackTechniqueIDsCSV,
 		&i.AttackTechniquesText, &i.Confidence, &trust, &i.ContentHash,
-		&i.KnowledgeItemID, &i.ProvenanceJSON, &created, &updated,
+		&i.KnowledgeItemID, &i.ProvenanceJSON, &created, &updated, &i.VerifiedBy, &verifiedAt,
 		&hit.DocVersion, &hit.DocProvenanceJSON, &hit.DocContentHash, &rank); err != nil {
 		return hit, err
 	}
@@ -1297,6 +1316,7 @@ func scanAttackIdeaWithExtras(sc scanner) (domain.AttackIdeaHit, error) {
 	}
 	i.CreatedAt = parseTime(created)
 	i.UpdatedAt = parseTime(updated)
+	i.VerifiedAt = parseTime(verifiedAt)
 	hit.Idea = i
 	hit.Score = -rank
 	hit.Applicability = domain.DistillApplicability(i.Confidence, 0, false)

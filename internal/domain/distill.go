@@ -221,6 +221,8 @@ type DistillDoc struct {
 	SchemaVersion               string         `json:"schema_version"`
 	ProviderProfileID           string         `json:"provider_profile_id"`
 	Trust                       KnowledgeTrust `json:"trust"`
+	VerifiedBy                  string         `json:"verified_by"`
+	VerifiedAt                  time.Time      `json:"verified_at"`
 	LicenseNote                 string         `json:"license_note"`
 	ContentHash                 string         `json:"content_hash"`
 	KnowledgeItemID             string         `json:"knowledge_item_id"`
@@ -299,6 +301,9 @@ func (d DistillDoc) Validate() error {
 	}
 	if !d.EffectiveTrust().Valid() {
 		return fmt.Errorf("distill doc trust %q is invalid", d.Trust)
+	}
+	if err := validateVerifiedProvenance("distill doc", d.Trust, d.VerifiedBy, d.VerifiedAt); err != nil {
+		return err
 	}
 	if err := validateDistillString("distill doc license_note", d.LicenseNote, distillMaxLicenseLen); err != nil {
 		return err
@@ -430,6 +435,8 @@ type AttackIdea struct {
 	AttackTechniquesText   string         `json:"attack_techniques_text"`
 	Confidence             float64        `json:"confidence"`
 	Trust                  KnowledgeTrust `json:"trust"`
+	VerifiedBy             string         `json:"verified_by"`
+	VerifiedAt             time.Time      `json:"verified_at"`
 	ContentHash            string         `json:"content_hash"`
 	KnowledgeItemID        string         `json:"knowledge_item_id"`
 	ProvenanceJSON         string         `json:"provenance_json"`
@@ -563,6 +570,9 @@ func (i AttackIdea) Validate() error {
 	}
 	if !i.EffectiveTrust().Valid() {
 		return fmt.Errorf("attack idea trust %q is invalid", i.Trust)
+	}
+	if err := validateVerifiedProvenance("attack idea", i.Trust, i.VerifiedBy, i.VerifiedAt); err != nil {
+		return err
 	}
 	if err := validateOptionalSHA256("attack idea content_hash", i.ContentHash); err != nil {
 		return err

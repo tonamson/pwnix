@@ -3,6 +3,8 @@ package store
 import (
 	"context"
 	"database/sql"
+	"fmt"
+	"io/fs"
 	"path/filepath"
 	"testing"
 	"time"
@@ -10,6 +12,33 @@ import (
 	"github.com/pressly/goose/v3"
 	"github.com/stretchr/testify/require"
 )
+
+// embeddedLatestMigrationVersion returns the maximum embedded migration
+// version for current-tree assertions. Explicit historical boundaries (such as
+// 19/18 predecessor checks and V3's 19 boundaries) stay literal.
+func embeddedLatestMigrationVersion(t *testing.T) int64 {
+	t.Helper()
+	entries, err := fs.ReadDir(migrationsFS, "migrations")
+	require.NoError(t, err)
+	var latest int64
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		match := migrationFilenamePattern.FindStringSubmatch(entry.Name())
+		if match == nil {
+			continue
+		}
+		var version int64
+		_, err := fmt.Sscanf(match[1], "%d", &version)
+		require.NoError(t, err, entry.Name())
+		if version > latest {
+			latest = version
+		}
+	}
+	require.Greater(t, latest, int64(19), "embedded migrations must include D1 00018 and 00019")
+	return latest
+}
 
 func assistantMigrationVersion(t *testing.T, db *sql.DB) int64 {
 	t.Helper()
@@ -62,7 +91,7 @@ func TestAssistantMigrationUpDownUp(t *testing.T) {
 	}
 
 	require.NoError(t, goose.UpContext(ctx, db, "migrations"))
-	require.Equal(t, int64(20), assistantMigrationVersion(t, db))
+	require.Equal(t, embeddedLatestMigrationVersion(t), assistantMigrationVersion(t, db))
 	require.True(t, tableExists(t, db, "assistant_actions"))
 }
 
@@ -145,7 +174,7 @@ func TestAssistantOpenUsesCurrentMigrationTree(t *testing.T) {
 	st, err := Open(ctx, filepath.Join(t.TempDir(), "rt.db"))
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, st.Close()) })
-	require.Equal(t, int64(20), assistantMigrationVersion(t, st.DB()))
+	require.Equal(t, embeddedLatestMigrationVersion(t), assistantMigrationVersion(t, st.DB()))
 	require.NoError(t, verifyRequiredMigrationPredecessor(ctx, st.DB(), 19, 18))
 }
 

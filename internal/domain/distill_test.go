@@ -320,3 +320,39 @@ func TestDistillApplicability(t *testing.T) {
 	require.Equal(t, "medium", DistillApplicability(0.3, 1, false))
 	require.Equal(t, "low", DistillApplicability(0.2, 0, false))
 }
+
+func TestDistillVerifiedByFieldValidation(t *testing.T) {
+	doc := validDistillDoc()
+	require.Empty(t, doc.VerifiedBy, "legacy zero-value verified fields remain allowed")
+	require.Zero(t, doc.VerifiedAt)
+	require.NoError(t, doc.Validate())
+
+	doc.VerifiedBy = "operator"
+	require.ErrorContains(t, doc.Validate(), "verified_by", "derived doc cannot carry verified_by")
+	doc.Trust = KnowledgeTrustVerified
+	require.NoError(t, doc.Validate())
+	doc.VerifiedBy = "ai_verifier"
+	require.NoError(t, doc.Validate())
+	doc.VerifiedBy = "model"
+	require.ErrorContains(t, doc.Validate(), "verified_by")
+	doc.VerifiedBy = "ai_verifier"
+	doc.VerifiedAt = time.Date(2026, 12, 20, 12, 0, 0, 0, time.FixedZone("ICT", 7*3600))
+	require.ErrorContains(t, doc.Validate(), "verified_at")
+	doc.VerifiedAt = time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	require.NoError(t, doc.Validate())
+
+	idea := validAttackIdea()
+	require.Empty(t, idea.VerifiedBy)
+	require.NoError(t, idea.Validate())
+	idea.VerifiedBy = "operator"
+	require.ErrorContains(t, idea.Validate(), "verified_by")
+	idea.Trust = KnowledgeTrustVerified
+	require.NoError(t, idea.Validate())
+	idea.VerifiedBy = "root"
+	require.ErrorContains(t, idea.Validate(), "verified_by")
+	idea.VerifiedBy = "operator"
+	idea.VerifiedAt = time.Date(2026, 12, 20, 12, 0, 0, 0, time.FixedZone("ICT", 7*3600))
+	require.ErrorContains(t, idea.Validate(), "verified_at")
+	idea.VerifiedAt = time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	require.NoError(t, idea.Validate())
+}

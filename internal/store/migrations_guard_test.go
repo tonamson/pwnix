@@ -25,7 +25,8 @@ func TestMigrationSequenceRejectsGap(t *testing.T) {
 
 func TestMigrationSequenceAcceptsContiguousMigrations(t *testing.T) {
 	files := fstest.MapFS{}
-	for i := 1; i <= 19; i++ {
+	latest := int(embeddedLatestMigrationVersion(t))
+	for i := 1; i <= latest; i++ {
 		files[fmt.Sprintf("migrations/%05d_migration.sql", i)] = &fstest.MapFile{}
 	}
 	require.NoError(t, validateMigrationSequence(files, "migrations"))
@@ -68,7 +69,7 @@ func TestOpenRejects19Without18(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "rt.db")
 	st, err := Open(ctx, path)
 	require.NoError(t, err)
-	require.Equal(t, int64(20), assistantMigrationVersion(t, st.DB()))
+	require.Equal(t, embeddedLatestMigrationVersion(t), assistantMigrationVersion(t, st.DB()))
 	require.NoError(t, st.Close())
 
 	db, err := sql.Open("sqlite", fmt.Sprintf("file:%s?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)", path))

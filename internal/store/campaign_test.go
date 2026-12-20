@@ -719,7 +719,7 @@ func TestCampaignMigrationUpDownUp(t *testing.T) {
 	require.NoError(t, err)
 
 	require.NoError(t, goose.UpContext(ctx, db, "migrations"))
-	require.Equal(t, int64(20), assistantMigrationVersion(t, db))
+	require.Equal(t, embeddedLatestMigrationVersion(t), assistantMigrationVersion(t, db))
 	for _, table := range campaignV3Tables() {
 		require.True(t, tableExists(t, db, table), "missing table %s", table)
 	}
@@ -872,7 +872,7 @@ func TestCampaignMigrationUpDownUp(t *testing.T) {
 	require.True(t, tableExists(t, db, "cve_distill_docs"))
 
 	require.NoError(t, goose.UpContext(ctx, db, "migrations"))
-	require.Equal(t, int64(20), assistantMigrationVersion(t, db))
+	require.Equal(t, embeddedLatestMigrationVersion(t), assistantMigrationVersion(t, db))
 	for _, table := range campaignV3Tables() {
 		require.True(t, tableExists(t, db, table), "table %s should be recreated", table)
 	}
