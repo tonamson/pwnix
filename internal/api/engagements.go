@@ -307,6 +307,8 @@ func engagementRequestFromDomain(e domain.Engagement) engagementRequest {
 		Profile:          e.Profile.Effective(),
 		Environment:      e.Environment.Effective(),
 		TraceCaptureMode: e.TraceCaptureMode.Effective(),
+		TestType:         e.TestType.Effective(),
+		SourceRef:        e.SourceRef,
 	}
 }
 
@@ -330,6 +332,10 @@ func (s *Server) updateEngagementRecordFromCurrent(ctx context.Context, existing
 	if err != nil {
 		return nil, badRequestErr(err.Error())
 	}
+	testType := req.TestType.Effective()
+	if !testType.Valid() {
+		return nil, badRequestErr(fmt.Sprintf("unknown engagement test type %q", req.TestType))
+	}
 	oldMode := existing.TraceCaptureMode.Effective()
 	existing.Name = strings.TrimSpace(req.Name)
 	existing.Client = strings.TrimSpace(req.Client)
@@ -341,6 +347,8 @@ func (s *Server) updateEngagementRecordFromCurrent(ctx context.Context, existing
 	existing.Profile = profile
 	existing.Environment = env
 	existing.TraceCaptureMode = mode
+	existing.TestType = testType
+	existing.SourceRef = strings.TrimSpace(req.SourceRef)
 	existing.UpdatedAt = s.deps.Now().UTC()
 	if err := s.deps.Store.UpdateEngagement(ctx, *existing); err != nil {
 		return nil, err

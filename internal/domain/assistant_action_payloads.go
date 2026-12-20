@@ -24,6 +24,8 @@ type AssistantEngagementCreatePayload struct {
 	Profile          EngagementProfile `json:"profile,omitempty"`
 	Environment      Environment       `json:"environment,omitempty"`
 	TraceCaptureMode TraceCaptureMode  `json:"trace_capture_mode,omitempty"`
+	TestType         TestType          `json:"test_type,omitempty"`
+	SourceRef        string            `json:"source_ref,omitempty"`
 }
 
 type AssistantEngagementUpdatePayload struct {
