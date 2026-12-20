@@ -1008,6 +1008,7 @@ export default function CveResearchClient() {
             <CardHeader>
               <p className={harness.marker}>{t('curatorSectionMarker')}</p>
               <CardTitle as="h3">{t('curatorTitle')}</CardTitle>
+              <p className="text-sm text-muted">{t('curatorPlainIntro')}</p>
               <p className="text-xs text-muted">{t('curatorHint')}</p>
               {curatorUpdatedAt ? (
                 <p className="text-xs text-muted">
