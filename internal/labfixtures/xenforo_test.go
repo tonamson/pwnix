@@ -528,6 +528,9 @@ func TestXenForoAPKWebView(t *testing.T) {
 	require.Contains(t, string(gradle), "compileSdk 35")
 	require.Contains(t, string(gradle), "buildToolsVersion '35.0.0'")
 	require.Contains(t, string(gradle), "com.pwnix.lab.xenforo")
+	require.Contains(t, string(gradle), "res.srcDirs = ['res']")
+	require.Regexp(t, regexp.MustCompile(`(?s)sourceSets\s*\{\s*main\s*\{.*manifest\.srcFile\s+'AndroidManifest\.xml'.*java\.srcDirs\s*=\s*\['\.'\].*res\.srcDirs\s*=\s*\['res'\]`), string(gradle),
+		"build.gradle sourceSets.main must wire root res directory so network_security_config.xml is packaged")
 
 	apkDockerfile, err := os.ReadFile(filepath.Join(root, "docker", "lab-xenforo-apk", "Dockerfile"))
 	require.NoError(t, err)
@@ -535,6 +538,7 @@ func TestXenForoAPKWebView(t *testing.T) {
 	require.Contains(t, apkDF, "PWNIX_ANDROID_LIVE")
 	require.Contains(t, apkDF, "USER 65532:65532")
 	require.Contains(t, apkDF, "network_security_config.xml")
+	require.Contains(t, apkDF, "res.srcDirs = ['res']")
 	require.Contains(t, apkDF, "shouldInterceptRequest")
 	require.NotContains(t, apkDF, ":latest")
 	require.Regexp(t, regexp.MustCompile(`(?m)^FROM\s+\S+@sha256:[0-9a-f]{64}`), apkDF)
@@ -548,6 +552,7 @@ func TestXenForoAPKWebView(t *testing.T) {
 	require.Contains(t, strings.ToLower(string(readme)), "static-only")
 	require.Contains(t, string(readme), "PWNIX_V4_ANDROID_LIVE")
 	require.Contains(t, string(readme), "network_security_config")
+	require.Contains(t, string(readme), "res.srcDirs")
 	require.Contains(t, string(readme), "shouldInterceptRequest")
 	require.Contains(t, string(readme), "10.0.2.2")
 	require.Contains(t, strings.ToLower(string(readme)), "simulation")
@@ -1089,14 +1094,8 @@ func TestXenForoComposeIsolation(t *testing.T) {
 	securityOpt := composeStringList(t, lab, "security_opt")
 	require.Contains(t, securityOpt, "no-new-privileges:true")
 
-	portsRaw, ok := lab["ports"].([]any)
-	require.True(t, ok, "lab-xenforo must publish only a loopback port")
-	require.Len(t, portsRaw, 1)
-	port, ok := portsRaw[0].(string)
-	require.True(t, ok)
-	require.Equal(t, "127.0.0.1:18091:8080", port)
-	require.NotContains(t, port, "0.0.0.0")
-	require.True(t, strings.HasPrefix(port, "127.0.0.1:"))
+	require.NotContains(t, lab, "ports", "lab-xenforo must not publish host ports")
+	require.NotContains(t, lab, "expose", "lab-xenforo must stay internal-only without exposed port wiring")
 
 	build, ok := lab["build"].(map[string]any)
 	require.True(t, ok)
@@ -1128,30 +1127,25 @@ func TestXenForoComposeIsolation(t *testing.T) {
 	require.True(t, ok)
 	require.Equal(t, "${PWNIX_V4_ANDROID_LIVE:-0}", args["PWNIX_ANDROID_LIVE"])
 
-	// Actual reachable live design: lab-v4-xenforo remains internal for
-	// fixture/gotool traffic; lab-xenforo attaches to a loopback-only bridge
-	// with masquerade disabled so Docker publishes 127.0.0.1:18091 without
-	// internet NAT egress. gotool joins the internal network to probe
-	// http://lab-xenforo:8080.
-	require.ElementsMatch(t, []string{"lab-v4-xenforo", "lab-v4-xenforo-loopback"}, composeStringList(t, lab, "networks"))
+	// Honest isolation: lab-v4-xenforo is the single internal-only network for
+	// fixture/gotool traffic. No host ports, loopback bridge or extra network
+	// path exists; the gated live test runs from gotool on this network and
+	// probes http://lab-xenforo:8080.
+	require.Equal(t, []string{"lab-v4-xenforo"}, composeStringList(t, lab, "networks"))
 	require.False(t, containsString(composeStringList(t, lab, "networks"), "control"))
 	require.False(t, containsString(composeStringList(t, lab, "networks"), "dind-net"))
-	loopbackNet, ok := networks["lab-v4-xenforo-loopback"].(map[string]any)
-	require.True(t, ok, "lab-v4-xenforo-loopback network must be defined for reachable loopback publishing")
-	require.Equal(t, "bridge", loopbackNet["driver"])
-	driverOpts, ok := loopbackNet["driver_opts"].(map[string]any)
-	require.True(t, ok)
-	require.Equal(t, "false", driverOpts["com.docker.network.bridge.enable_ip_masquerade"])
+	_, hasLoopbackNet := networks["lab-v4-xenforo-loopback"]
+	require.False(t, hasLoopbackNet, "internal-only lab design must not define an extra loopback bridge/network")
 
 	rawGoTool, ok := services["gotool"]
 	require.True(t, ok, "gotool service must exist for the gated live command")
 	goTool, ok := rawGoTool.(map[string]any)
 	require.True(t, ok)
-	require.Contains(t, composeStringList(t, goTool, "networks"), "lab-v4-xenforo", "gotool must join lab-v4-xenforo to reach http://lab-xenforo:8080")
-	require.NotContains(t, composeStringList(t, goTool, "networks"), "lab-v4-xenforo-loopback", "gotool must not join the loopback publish bridge")
+	require.Contains(t, composeNetworkNames(t, goTool, "networks"), "lab-v4-xenforo", "gotool must join lab-v4-xenforo to reach http://lab-xenforo:8080")
 
-	// Only dind may ever be privileged; lab profile services never use host
-	// networking, host mounts or non-loopback published ports.
+	// Only gotool and the fixture itself may attach the internal lab network;
+	// the fixture has no published host ports and no extra bridge/network path.
+	labAttached := []string{}
 	for name, raw := range services {
 		svc, ok := raw.(map[string]any)
 		require.True(t, ok, name)
@@ -1162,10 +1156,12 @@ func TestXenForoComposeIsolation(t *testing.T) {
 			require.NotEqual(t, "host", svc["network_mode"], name)
 			require.NotContains(t, svc, "volumes", name)
 		}
-		if name != "lab-xenforo" {
-			require.NotContains(t, composeNetworkNames(t, svc, "networks"), "lab-v4-xenforo-loopback", "only lab-xenforo may attach the loopback publish bridge")
+		if containsString(composeNetworkNames(t, svc, "networks"), "lab-v4-xenforo") {
+			labAttached = append(labAttached, name)
 		}
+		require.NotContains(t, composeNetworkNames(t, svc, "networks"), "lab-v4-xenforo-loopback")
 	}
+	require.ElementsMatch(t, []string{"gotool", "lab-xenforo"}, labAttached, "only gotool and lab-xenforo may attach the internal lab network")
 	for name, raw := range services {
 		svc, ok := raw.(map[string]any)
 		if !ok {
@@ -1182,6 +1178,7 @@ func TestXenForoComposeIsolation(t *testing.T) {
 			}
 			require.False(t, strings.HasPrefix(port, "0.0.0.0:"), "service %s must not publish on 0.0.0.0", name)
 			require.NotRegexp(t, `^\d+:\d+$`, port, "service %s must bind published ports to loopback explicitly", name)
+			require.NotContains(t, port, "18091", "lab-xenforo must not publish a host port")
 		}
 	}
 
@@ -1239,10 +1236,10 @@ func TestXenForoLive(t *testing.T) {
 		}
 		candidates = []string{explicit}
 	} else {
-		// Probe order mirrors the reachable compose design: gotool reaches the
-		// fixture over the internal lab network by service name; host Go reaches
-		// it over the loopback-only published bridge. Never probe third-party.
-		candidates = []string{"http://lab-xenforo:8080", "http://127.0.0.1:18091"}
+		// The fixture is internal-only with no host port published; run the
+		// gated live test from gotool attached to lab-v4-xenforo. Host Go skips
+		// honestly unless the operator supplies an explicit lab-only URL.
+		candidates = []string{"http://lab-xenforo:8080"}
 	}
 	var f *XenForo
 	var failures []string
@@ -1258,7 +1255,8 @@ func TestXenForoLive(t *testing.T) {
 		failures = append(failures, fmt.Sprintf("%s: %v", baseURL, err))
 	}
 	if f == nil {
-		t.Skipf("lab-xenforo live fixture unreachable (tried %s)", strings.Join(failures, "; "))
+		t.Skipf("lab-xenforo live fixture unreachable (tried %s); no host port is published, run from gotool on internal lab-v4-xenforo network: docker compose --profile dev --profile lab-v4-xenforo run --rm --env PWNIX_V4_LIVE=1 gotool go test ./internal/labfixtures -run TestXenForoLive -count=1 -v",
+			strings.Join(failures, "; "))
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()

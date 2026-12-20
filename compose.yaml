@@ -408,11 +408,11 @@ services:
 
   # Optional V4 owner-built XenForo-style web fixture (spec sections 6.4/8.3).
   # LAB ONLY, deliberately vulnerable; never a third-party target. Opt-in
-  # profile only: internal-only lab-v4-xenforo network for fixture traffic
-  # (gotool joins it to probe http://lab-xenforo:8080) plus a loopback-only
-  # publish bridge with IP masquerade disabled for the gated live host probe
-  # 127.0.0.1:18091 -> 8080. Non-root/read-only runtime, tmpfs for the SQLite
-  # lab database, no host mounts, no privileged mode and no third-party egress.
+  # profile only: internal-only lab-v4-xenforo network with NO published host
+  # ports and no extra bridge (so there is no third-party egress path).
+  # Execution and the gated live test run from gotool attached to the internal
+  # network, probing http://lab-xenforo:8080. Non-root/read-only runtime,
+  # tmpfs for the SQLite lab database, no host mounts, no privileged mode.
   # The admin bot is deterministic server-side simulation only (never real
   # browser/WebView victim execution; real execution fails closed with
   # capability_skip); see docker/lab-xenforo/README.md.
@@ -422,10 +422,6 @@ services:
       context: .
       dockerfile: docker/lab-xenforo/Dockerfile
     profiles: ["lab-v4-xenforo"]
-    ports:
-      - "127.0.0.1:18091:8080"
-    expose:
-      - "8080"
     read_only: true
     tmpfs:
       - /tmp:rw,noexec,nosuid,nodev,size=64m
@@ -433,7 +429,7 @@ services:
       - "no-new-privileges:true"
     cap_drop:
       - ALL
-    networks: [lab-v4-xenforo, lab-v4-xenforo-loopback]
+    networks: [lab-v4-xenforo]
     healthcheck:
       test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/healthz"]
       interval: 5s
@@ -484,15 +480,6 @@ networks:
       com.docker.network.bridge.enable_ip_masquerade: "false"
   lab-v4-xenforo:
     internal: true
-  # Loopback-publish bridge for lab-xenforo only. Docker suppresses published
-  # ports on internal:true networks, so the fixture attaches here solely for
-  # 127.0.0.1:18091 while lab-v4-xenforo remains the isolated internal lab
-  # network. IP masquerade is disabled so this bridge has no internet NAT
-  # egress. gotool attaches only to the internal network, not this bridge.
-  lab-v4-xenforo-loopback:
-    driver: bridge
-    driver_opts:
-      com.docker.network.bridge.enable_ip_masquerade: "false"
 
 volumes:
   go-mod:

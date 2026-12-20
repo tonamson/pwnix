@@ -35,20 +35,26 @@ execution is unavailable in this owner-built fixture and fails closed with
 `capability_skip` (`RealAdminBotVisit`). See `XenForoManifest()` and
 `MaskedProofSummary`.
 
-## Isolation and isolated networks
+## Isolation and internal-only network
 
 Compose profile `lab-v4-xenforo` (service `lab-xenforo`) attaches the fixture
-to:
+only to the `lab-v4-xenforo` network (`internal: true`). There is **no**
+published host port, no loopback bridge and no extra network path, so the
+fixture has no third-party egress path (not even via a loopback publish
+bridge). `gotool` joins `lab-v4-xenforo` so the gated live test runs from the
+internal network and probes `http://lab-xenforo:8080`:
 
-- `lab-v4-xenforo` (internal-only; `gotool` joins this network so the gated
-  live command can probe `http://lab-xenforo:8080`); and
-- `lab-v4-xenforo-loopback` (bridge with IP masquerade disabled, used only
-  for the loopback-published port `127.0.0.1:18091:8080`, because Docker
-  suppresses published ports on `internal: true` networks).
+```sh
+docker compose --profile lab-v4-xenforo up -d --wait lab-xenforo
+docker compose --profile dev --profile lab-v4-xenforo run --rm \
+  --env PWNIX_V4_LIVE=1 gotool go test ./internal/labfixtures -run TestXenForoLive -count=1 -v
+```
 
-No host mounts, no privileged mode, non-root read-only runtime, tmpfs SQLite
-database, and no third-party egress. The Android WebView client fixture lives
-in `docker/lab-xenforo-apk`.
+Host Go has no published loopback port to reach `http://127.0.0.1:18091`; it
+honestly skips unless an operator supplies an explicit `PWNIX_XENFORO_URL`
+reachable from that context. No host mounts, no privileged mode, non-root
+read-only runtime, tmpfs SQLite database, and no third-party egress. The
+Android WebView client fixture lives in `docker/lab-xenforo-apk`.
 
 ## Evidence capture approval binding
 

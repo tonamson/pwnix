@@ -18,7 +18,9 @@ target. It has no real credentials, analytics, ads, or third-party endpoints.
   (`shouldInterceptRequest` returns 403 for non-allowlisted hosts, blocking
   external script/img/fetch egress), deeplink handling.
 - `settings.gradle` / `build.gradle`: pinned Android Gradle Plugin `8.7.3`,
-  `compileSdk 35`, `buildToolsVersion '35.0.0'`, `minSdk 24`.
+  `compileSdk 35`, `buildToolsVersion '35.0.0'`, `minSdk 24`; the Android
+  source set wires `res.srcDirs = ['res']` so
+  `res/xml/network_security_config.xml` is included in the APK build.
 
 ## Execution-mode truthfulness
 

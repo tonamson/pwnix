@@ -28,6 +28,7 @@ RUN set -eu; \
     test -f /opt/pwnix/lab-xenforo-apk/AndroidManifest.xml; \
     test -f /opt/pwnix/lab-xenforo-apk/MainActivity.java; \
     test -f /opt/pwnix/lab-xenforo-apk/res/xml/network_security_config.xml; \
+    grep -qF "res.srcDirs = ['res']" /opt/pwnix/lab-xenforo-apk/build.gradle; \
     grep -q 'android.webkit.WebView' /opt/pwnix/lab-xenforo-apk/MainActivity.java; \
     grep -q 'shouldInterceptRequest' /opt/pwnix/lab-xenforo-apk/MainActivity.java; \
     grep -q 'networkSecurityConfig' /opt/pwnix/lab-xenforo-apk/AndroidManifest.xml; \
