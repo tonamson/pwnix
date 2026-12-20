@@ -377,3 +377,393 @@ type Inspector interface {
 	Inspect(context.Context, InspectRequest) (WalletSnapshot, error)
 	Capabilities() []Capability
 }
+
+// --- Task 7 sweep/sign/broadcast/receipt/verifier contracts (additive) ---
+
+var (
+	// ErrTxConflict is returned on double-spend, changed signed bytes or a
+	// conflicting tx hash. No broadcast occurs on conflict.
+	ErrTxConflict = errors.New("impactproof: crypto_tx_conflict")
+	// ErrIntentMismatch is returned when a plan/intent/signed payload does
+	// not match the canonical intent or approved destination/asset/amount.
+	ErrIntentMismatch = errors.New("impactproof: crypto_intent_mismatch")
+	// ErrFeeCapExceeded is returned when a fee policy or actual fee exceeds a
+	// configured cap.
+	ErrFeeCapExceeded = errors.New("impactproof: crypto_fee_cap_exceeded")
+	// ErrNonceConflict is returned when an EVM nonce or chain nonce slot is
+	// already active for another transfer.
+	ErrNonceConflict = errors.New("impactproof: crypto_nonce_conflict")
+	// ErrSimulationFailed is returned when chain simulation fails; adapters
+	// normally record a per-asset skip instead of aborting the whole sweep.
+	ErrSimulationFailed = errors.New("impactproof: crypto_simulation_failed")
+	// ErrVerifierRequired is returned when no independent verifier mode is
+	// available for the requested network.
+	ErrVerifierRequired = errors.New("impactproof: crypto_verifier_required")
+	// ErrReceiptNotFound is returned when the chain has no receipt yet.
+	ErrReceiptNotFound = errors.New("impactproof: receipt_not_found")
+	// ErrBlockhashExpired is returned when a Solana recent blockhash is no
+	// longer valid; the same intent may be re-signed as a new attempt.
+	ErrBlockhashExpired = errors.New("impactproof: blockhash_expired")
+	// ErrDryRun is returned when a dry-run/sign-only payload is broadcast.
+	ErrDryRun = errors.New("impactproof: dry_run")
+	// ErrDryRunBroadcast aliases ErrDryRun for callers using the longer name.
+	ErrDryRunBroadcast = ErrDryRun
+	// ErrArbitraryCall is returned when a decoder sees any call other than a
+	// native transfer, fungible-token transfer, Solana ATA create/close or
+	// Bitcoin UTXO spend.
+	ErrArbitraryCall = errors.New("impactproof: arbitrary_call_rejected")
+)
+
+// Transfer status constants match domain.AssetTransferStatus values. They are
+// untyped strings so comparisons against TransferState.Status remain direct.
+const (
+	TransferPlanned   = "planned"
+	TransferSigned    = "signed"
+	TransferBroadcast = "broadcast"
+	TransferConfirmed = "confirmed"
+	TransferFailed    = "failed"
+	TransferSkipped   = "skipped"
+	TransferReverted  = "reverted"
+)
+
+// Verification mode constants match domain.TxVerificationMode values.
+const (
+	VerificationModeIndependentRPC = "independent_rpc"
+	VerificationModeSharedNode     = "shared_node"
+	VerificationModeDecodeOnly     = "decode_only"
+)
+
+// FeePolicy is the chain-agnostic fee cap and reserve policy bound into the
+// canonical transfer intent. MaxFeeAtomic and MaxPriorityFeeAtomic are per
+// gas-unit (EVM) or per-signature (Solana) caps; MaxTotalFeeAtomic bounds the
+// sum across the plan; MaxFeePercent defaults to 10 when zero; MaxSatPerVbyte
+// defaults to 50 when zero. No USD conversion is used.
+type FeePolicy struct {
+	MaxFeeAtomic         string `json:"max_fee_atomic,omitempty"`
+	MaxPriorityFeeAtomic string `json:"max_priority_fee_atomic,omitempty"`
+	MaxTotalFeeAtomic    string `json:"max_total_fee_atomic,omitempty"`
+	MaxFeePercent        int    `json:"max_fee_percent"`
+	MaxSatPerVbyte       int    `json:"max_sat_per_vbyte"`
+	ReserveAtomic        string `json:"reserve_atomic,omitempty"`
+}
+
+// AssetAmount is one transferable asset in a canonical transfer intent.
+type AssetAmount struct {
+	AssetKind    AssetKind `json:"asset_kind"`
+	AssetID      string    `json:"asset_id"`
+	AmountAtomic string    `json:"amount_atomic"`
+	Decimals     int       `json:"decimals"`
+}
+
+// PlanItem is one planned asset sweep entry (including truthful skips).
+type PlanItem struct {
+	AssetKind           AssetKind `json:"asset_kind"`
+	AssetID             string    `json:"asset_id"`
+	Symbol              string    `json:"symbol,omitempty"`
+	Decimals            int       `json:"decimals"`
+	AmountAtomic        string    `json:"amount_atomic"`
+	BalanceBeforeAtomic string    `json:"balance_before_atomic"`
+	Transferable        bool      `json:"transferable"`
+	SkipReason          string    `json:"skip_reason,omitempty"`
+}
+
+// TransferIntent is the canonical hash-bound transfer intent. Approvals bind
+// IntentHash; transient nonce/blockhash values are not part of the intent.
+type TransferIntent struct {
+	EngagementID        string        `json:"engagement_id"`
+	ProofRunID          string        `json:"proof_run_id"`
+	Chain               Chain         `json:"chain"`
+	Network             Network       `json:"network"`
+	FromAddress         string        `json:"from_address"`
+	ToAddress           string        `json:"to_address"`
+	Assets              []AssetAmount `json:"assets"`
+	NativeReserveAtomic string        `json:"native_reserve_atomic"`
+	FeePolicy           FeePolicy     `json:"fee_policy"`
+	TokenScopeHash      string        `json:"token_scope_hash"`
+	CreatedAt           time.Time     `json:"created_at"`
+}
+
+// PlanRequest is the Executor.Plan input.
+type PlanRequest struct {
+	EngagementID   string         `json:"engagement_id"`
+	ProofRunID     string         `json:"proof_run_id"`
+	Chain          Chain          `json:"chain"`
+	Network        Network        `json:"network"`
+	From           string         `json:"from"`
+	To             string         `json:"to"`
+	Snapshot       WalletSnapshot `json:"snapshot"`
+	FeePolicy      FeePolicy      `json:"fee_policy"`
+	TokenAllowlist []string       `json:"token_allowlist,omitempty"`
+	DryRun         bool           `json:"dry_run"`
+}
+
+// SweepRequest is the chain-adapter PlanSweep input.
+type SweepRequest struct {
+	PlanID       string         `json:"plan_id"`
+	Intent       TransferIntent `json:"intent"`
+	Snapshot     WalletSnapshot `json:"snapshot"`
+	Destination  string         `json:"destination"`
+	FeePolicy    FeePolicy      `json:"fee_policy"`
+	MaxTransfers int            `json:"max_transfers"`
+	DryRun       bool           `json:"dry_run"`
+}
+
+// SweepPlan is the persisted chain-agnostic plan returned by PlanSweep and
+// Executor.Plan.
+type SweepPlan struct {
+	ID          string     `json:"id"`
+	ProofRunID  string     `json:"proof_run_id"`
+	Chain       Chain      `json:"chain"`
+	Network     Network    `json:"network"`
+	FromAddress string     `json:"from_address"`
+	ToAddress   string     `json:"to_address"`
+	Items       []PlanItem `json:"items"`
+	IntentHash  string     `json:"intent_hash"`
+	PlanHash    string     `json:"plan_hash"`
+	FeePolicy   FeePolicy  `json:"fee_policy"`
+	DryRun      bool       `json:"dry_run"`
+}
+
+// SignedTransaction carries signed raw transaction bytes and never private
+// key material.
+type SignedTransaction struct {
+	Raw              []byte `json:"raw"`
+	Hash             string `json:"hash"`
+	NonceOrBlockhash string `json:"nonce_or_blockhash"`
+	FeeAtomic        string `json:"fee_atomic"`
+	IntentHash       string `json:"intent_hash"`
+}
+
+// TxHash is a chain transaction hash/signature/txid.
+type TxHash string
+
+// TxReceipt is a validated on-chain receipt. Status is "success" or
+// "reverted"; adapters reject missing block number/hash/status/confirmations.
+type TxReceipt struct {
+	TxHash            TxHash `json:"tx_hash"`
+	BlockNumber       int64  `json:"block_number"`
+	BlockHash         string `json:"block_hash"`
+	Confirmations     int    `json:"confirmations"`
+	Status            string `json:"status"`
+	FeeAtomic         string `json:"fee_atomic,omitempty"`
+	RawResponseSHA256 string `json:"raw_response_sha256"`
+}
+
+// TransferState is the Executor-visible per-asset transfer state.
+type TransferState struct {
+	TransferID          string `json:"transfer_id"`
+	Status              string `json:"status"`
+	TxHash              string `json:"tx_hash"`
+	RawSignedArtifactID string `json:"raw_signed_artifact_id"`
+	Confirmations       int    `json:"confirmations"`
+	SkipReason          string `json:"skip_reason,omitempty"`
+}
+
+// VerificationResult is the Executor.Verify result for a proof run.
+type VerificationResult struct {
+	ProofRunID string `json:"proof_run_id"`
+	TransferID string `json:"transfer_id"`
+	Status     string `json:"status"`
+	Mode       string `json:"mode"`
+	Reason     string `json:"reason,omitempty"`
+	Verified   bool   `json:"verified"`
+}
+
+// Sweeper is the state-changing half of the chain adapter contract.
+type Sweeper interface {
+	PlanSweep(context.Context, SweepRequest) (SweepPlan, error)
+	Sign(context.Context, SweepPlan, KeyMaterial) (SignedTransaction, error)
+	Broadcast(context.Context, SignedTransaction) (TxHash, error)
+	Receipt(context.Context, TxHash) (TxReceipt, error)
+}
+
+// ChainAdapter is the complete V5 chain adapter contract.
+type ChainAdapter interface {
+	Inspector
+	Sweeper
+}
+
+// DecodedTransaction is the independent local decode of a signed raw
+// transaction, used by signing validation and the verifier.
+type DecodedTransaction struct {
+	Chain            Chain     `json:"chain"`
+	Hash             string    `json:"hash"`
+	From             string    `json:"from"`
+	To               string    `json:"to"`
+	Destination      string    `json:"destination"`
+	AssetKind        AssetKind `json:"asset_kind"`
+	AssetID          string    `json:"asset_id"`
+	AmountAtomic     string    `json:"amount_atomic"`
+	FeeAtomic        string    `json:"fee_atomic,omitempty"`
+	NonceOrBlockhash string    `json:"nonce_or_blockhash,omitempty"`
+	Method           string    `json:"method"`
+}
+
+// VerifyTransactionRequest asks the adapter to fetch the tx receipt and
+// before/after balance observations from its verifier RPC (or the shared lab
+// node only when labelled shared_node).
+type VerifyTransactionRequest struct {
+	EngagementID string    `json:"engagement_id"`
+	Chain        Chain     `json:"chain"`
+	Network      Network   `json:"network"`
+	FromAddress  string    `json:"from_address"`
+	ToAddress    string    `json:"to_address"`
+	AssetKind    AssetKind `json:"asset_kind"`
+	AssetID      string    `json:"asset_id"`
+	AmountAtomic string    `json:"amount_atomic"`
+	TxHash       string    `json:"tx_hash"`
+	Raw          []byte    `json:"-"`
+}
+
+// BalanceObservation is a post-tx balance read from the verifier RPC.
+type BalanceObservation struct {
+	Address       string    `json:"address"`
+	AssetKind     AssetKind `json:"asset_kind"`
+	AssetID       string    `json:"asset_id"`
+	BalanceAtomic string    `json:"balance_atomic"`
+}
+
+// OnChainVerification is the verifier RPC's receipt and after-balance view.
+type OnChainVerification struct {
+	Receipt           TxReceipt            `json:"receipt"`
+	AfterBalances     []BalanceObservation `json:"after_balances"`
+	RawResponseSHA256 string               `json:"raw_response_sha256"`
+}
+
+// TransactionVerifier is implemented additively by chain adapters that can
+// independently decode signed raw transactions and fetch on-chain evidence
+// through a verifier RPC. The verifier mode is one of the verification mode
+// constants above.
+type TransactionVerifier interface {
+	DecodeRawTransaction(ctx context.Context, network Network, raw []byte) (DecodedTransaction, error)
+	VerifyTransaction(ctx context.Context, req VerifyTransactionRequest) (OnChainVerification, error)
+	VerifierMode(ctx context.Context, network Network) string
+}
+
+// Validate checks a TxReceipt's schema, rejecting zero/default fabricated
+// receipts (block 0, missing block hash/status/fee/confirmations, bad digest).
+func (r TxReceipt) Validate() error {
+	if strings.TrimSpace(string(r.TxHash)) == "" || len(r.TxHash) > 256 {
+		return fmt.Errorf("impactproof: receipt tx_hash is required")
+	}
+	if r.BlockNumber <= 0 {
+		return fmt.Errorf("impactproof: receipt block_number must be positive")
+	}
+	if strings.TrimSpace(r.BlockHash) == "" || r.BlockHash != strings.TrimSpace(r.BlockHash) || len(r.BlockHash) > 256 {
+		return fmt.Errorf("impactproof: receipt block_hash is required")
+	}
+	for _, c := range r.BlockHash {
+		if c < 0x20 || c == 0x7f {
+			return fmt.Errorf("impactproof: receipt block_hash contains control characters")
+		}
+	}
+	if r.Status != "success" && r.Status != "reverted" {
+		return fmt.Errorf("impactproof: receipt status must be success or reverted, got %q", r.Status)
+	}
+	if r.Confirmations <= 0 {
+		return fmt.Errorf("impactproof: receipt confirmations must be positive")
+	}
+	if r.FeeAtomic != "" {
+		if err := validateAtomic("receipt fee_atomic", r.FeeAtomic, false); err != nil {
+			return err
+		}
+	}
+	if !sha256RefPattern.MatchString(r.RawResponseSHA256) {
+		return fmt.Errorf("impactproof: receipt raw_response_sha256 must be sha256:<64 lowercase hex>")
+	}
+	return nil
+}
+
+// Validate checks intent invariants and canonical atomic amounts.
+func (ti TransferIntent) Validate() error {
+	if strings.TrimSpace(ti.EngagementID) == "" || len(ti.EngagementID) > 128 {
+		return fmt.Errorf("impactproof: intent engagement_id is required")
+	}
+	if strings.TrimSpace(ti.ProofRunID) == "" || len(ti.ProofRunID) > 128 {
+		return fmt.Errorf("impactproof: intent proof_run_id is required")
+	}
+	if err := ti.Chain.Validate(); err != nil {
+		return err
+	}
+	if err := ti.Network.Validate(); err != nil {
+		return err
+	}
+	if strings.TrimSpace(ti.FromAddress) == "" || len(ti.FromAddress) > 256 {
+		return fmt.Errorf("impactproof: intent from_address is required")
+	}
+	if strings.TrimSpace(ti.ToAddress) == "" || len(ti.ToAddress) > 256 {
+		return fmt.Errorf("impactproof: intent to_address is required")
+	}
+	if len(ti.Assets) > 1024 {
+		return fmt.Errorf("impactproof: intent assets exceed maximum length")
+	}
+	for i, asset := range ti.Assets {
+		if err := asset.Validate(); err != nil {
+			return fmt.Errorf("impactproof: intent asset %d: %w", i, err)
+		}
+	}
+	if err := validateAtomic("intent native_reserve_atomic", ti.NativeReserveAtomic, false); err != nil {
+		return err
+	}
+	if _, err := NormalizeFeePolicy(ti.FeePolicy); err != nil {
+		return err
+	}
+	if ti.TokenScopeHash != "" && !sha256RefPattern.MatchString(ti.TokenScopeHash) {
+		return fmt.Errorf("impactproof: intent token_scope_hash must be sha256:<64 lowercase hex>")
+	}
+	if ti.CreatedAt.IsZero() {
+		return fmt.Errorf("impactproof: intent created_at is required")
+	}
+	if _, offset := ti.CreatedAt.Zone(); offset != 0 {
+		return fmt.Errorf("impactproof: intent created_at must be UTC")
+	}
+	return nil
+}
+
+// Validate checks one asset amount.
+func (a AssetAmount) Validate() error {
+	if err := a.AssetKind.Validate(); err != nil {
+		return err
+	}
+	if a.AssetKind != AssetNative && a.AssetKind != AssetBTCUTXO && strings.TrimSpace(a.AssetID) == "" {
+		return fmt.Errorf("impactproof: asset amount %s requires asset_id", a.AssetKind)
+	}
+	if len(a.AssetID) > 256 {
+		return fmt.Errorf("impactproof: asset_id exceeds maximum length")
+	}
+	if err := validateAtomic("asset amount_atomic", a.AmountAtomic, true); err != nil {
+		return err
+	}
+	if err := validateDecimals("asset decimals", a.Decimals); err != nil {
+		return err
+	}
+	return nil
+}
+
+// adapterContext carries engagement/network context into adapter Broadcast
+// and Receipt calls whose method signatures only carry the signed tx/hash.
+type adapterContextKey struct{}
+
+// AdapterContext is non-secret routing context for adapter sweep calls.
+type AdapterContext struct {
+	EngagementID string
+	Chain        Chain
+	Network      Network
+}
+
+// WithAdapterContext attaches non-secret routing context.
+func WithAdapterContext(ctx context.Context, ac AdapterContext) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, adapterContextKey{}, ac)
+}
+
+// AdapterContextFromContext extracts the routing context when present.
+func AdapterContextFromContext(ctx context.Context) (AdapterContext, bool) {
+	if ctx == nil {
+		return AdapterContext{}, false
+	}
+	ac, ok := ctx.Value(adapterContextKey{}).(AdapterContext)
+	return ac, ok
+}

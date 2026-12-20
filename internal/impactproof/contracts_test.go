@@ -183,3 +183,116 @@ func TestInspectorContractAndErrors(t *testing.T) {
 	require.Error(t, impactproof.ErrChainUnsupported)
 	require.Error(t, impactproof.ErrInspectionIncomplete)
 }
+
+type fakeSweeperAdapter struct {
+	fakeInspector
+}
+
+func (fakeSweeperAdapter) PlanSweep(context.Context, impactproof.SweepRequest) (impactproof.SweepPlan, error) {
+	return impactproof.SweepPlan{}, nil
+}
+func (fakeSweeperAdapter) Sign(context.Context, impactproof.SweepPlan, impactproof.KeyMaterial) (impactproof.SignedTransaction, error) {
+	return impactproof.SignedTransaction{}, nil
+}
+func (fakeSweeperAdapter) Broadcast(context.Context, impactproof.SignedTransaction) (impactproof.TxHash, error) {
+	return "", nil
+}
+func (fakeSweeperAdapter) Receipt(context.Context, impactproof.TxHash) (impactproof.TxReceipt, error) {
+	return impactproof.TxReceipt{}, nil
+}
+
+func TestSweepContractsValidation(t *testing.T) {
+	var adapter impactproof.ChainAdapter = fakeSweeperAdapter{}
+	require.Equal(t, impactproof.ChainEVM, adapter.Chain())
+	require.Equal(t, "planned", impactproof.TransferPlanned)
+	require.Equal(t, "signed", impactproof.TransferSigned)
+	require.Equal(t, "broadcast", impactproof.TransferBroadcast)
+	require.Equal(t, "confirmed", impactproof.TransferConfirmed)
+	require.Equal(t, "failed", impactproof.TransferFailed)
+	require.Equal(t, "skipped", impactproof.TransferSkipped)
+	require.Equal(t, "reverted", impactproof.TransferReverted)
+	for _, sentinel := range []error{
+		impactproof.ErrTxConflict, impactproof.ErrIntentMismatch, impactproof.ErrFeeCapExceeded,
+		impactproof.ErrNonceConflict, impactproof.ErrSimulationFailed, impactproof.ErrVerifierRequired,
+		impactproof.ErrReceiptNotFound, impactproof.ErrBlockhashExpired, impactproof.ErrDryRun,
+		impactproof.ErrDryRunBroadcast, impactproof.ErrArbitraryCall,
+	} {
+		require.Error(t, sentinel)
+	}
+	require.ErrorIs(t, impactproof.ErrDryRunBroadcast, impactproof.ErrDryRun)
+
+	ctx := impactproof.WithAdapterContext(context.Background(), impactproof.AdapterContext{
+		EngagementID: "eng-1", Chain: impactproof.ChainEVM, Network: impactproof.NetworkLabLocal,
+	})
+	ac, ok := impactproof.AdapterContextFromContext(ctx)
+	require.True(t, ok)
+	require.Equal(t, "eng-1", ac.EngagementID)
+	require.Equal(t, impactproof.ChainEVM, ac.Chain)
+
+	validReceipt := impactproof.TxReceipt{
+		TxHash: "0xabc", BlockNumber: 10, BlockHash: "0xbh", Confirmations: 1,
+		Status: "success", FeeAtomic: "21000", RawResponseSHA256: testSHA("a"),
+	}
+	require.NoError(t, validReceipt.Validate())
+	bad := validReceipt
+	require.Error(t, (impactproof.TxReceipt{}).Validate())
+	bad.BlockNumber = 0
+	require.Error(t, bad.Validate())
+	bad = validReceipt
+	bad.BlockHash = ""
+	require.Error(t, bad.Validate())
+	bad = validReceipt
+	bad.Status = "unknown"
+	require.Error(t, bad.Validate())
+	bad = validReceipt
+	bad.Confirmations = 0
+	require.Error(t, bad.Validate())
+	bad = validReceipt
+	bad.RawResponseSHA256 = "sha256:bad"
+	require.Error(t, bad.Validate())
+	bad = validReceipt
+	bad.FeeAtomic = "1.5"
+	require.Error(t, bad.Validate())
+
+	now := time.Date(2026, 12, 21, 10, 0, 0, 0, time.UTC)
+	intent := impactproof.TransferIntent{
+		EngagementID: "eng-1", ProofRunID: "proof-1",
+		Chain: impactproof.ChainEVM, Network: impactproof.NetworkLabLocal,
+		FromAddress: "0xfrom", ToAddress: "0xto",
+		Assets:              []impactproof.AssetAmount{{AssetKind: impactproof.AssetNative, AmountAtomic: "100", Decimals: 18}},
+		NativeReserveAtomic: "0",
+		FeePolicy:           impactproof.FeePolicy{MaxTotalFeeAtomic: "10", MaxFeePercent: 10, MaxSatPerVbyte: 50},
+		TokenScopeHash:      testSHA("b"), CreatedAt: now,
+	}
+	require.NoError(t, intent.Validate())
+	badIntent := intent
+	badIntent.EngagementID = ""
+	require.Error(t, badIntent.Validate())
+	badIntent = intent
+	badIntent.Chain = impactproof.Chain("cosmos")
+	require.Error(t, badIntent.Validate())
+	badIntent = intent
+	badIntent.CreatedAt = now.In(time.FixedZone("x", 60))
+	require.Error(t, badIntent.Validate())
+	badIntent = intent
+	badIntent.Assets = []impactproof.AssetAmount{{AssetKind: impactproof.AssetERC20, AssetID: "", AmountAtomic: "1"}}
+	require.Error(t, badIntent.Validate())
+	badIntent = intent
+	badIntent.FeePolicy.MaxFeePercent = 101
+	require.Error(t, badIntent.Validate())
+	badIntent = intent
+	badIntent.TokenScopeHash = "bad"
+	require.Error(t, badIntent.Validate())
+
+	asset := impactproof.AssetAmount{AssetKind: impactproof.AssetNative, AmountAtomic: "0", Decimals: 18}
+	require.NoError(t, asset.Validate())
+	asset.AmountAtomic = "-1"
+	require.Error(t, asset.Validate())
+	asset = impactproof.AssetAmount{AssetKind: impactproof.AssetERC20, AssetID: "0xt", AmountAtomic: "1", Decimals: 6}
+	require.NoError(t, asset.Validate())
+	asset.AssetID = ""
+	require.Error(t, asset.Validate())
+	asset.AssetID = "0xt"
+	asset.Decimals = 37
+	require.Error(t, asset.Validate())
+}

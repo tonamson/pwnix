@@ -34,18 +34,25 @@ type Config struct {
 	HTTPClient       *http.Client
 	EndpointProvider cryptoproof.EndpointProvider
 	RPCClient        cryptoproof.JSONRPC
-	Timeout          time.Duration
-	MaxCalls         int
-	Now              func() time.Time
+	// Additive Task 7 verifier RPC configuration (distinct endpoint for
+	// independent_rpc mode; absent on lab_local falls back to shared_node).
+	VerifierEndpointProvider cryptoproof.EndpointProvider
+	VerifierRPC              string
+	VerifierRPCClient        cryptoproof.JSONRPC
+	Timeout                  time.Duration
+	MaxCalls                 int
+	Now                      func() time.Time
 }
 
-// Adapter implements impactproof.Inspector for EVM chains.
+// Adapter implements impactproof.ChainAdapter for EVM chains.
 type Adapter struct {
 	cfg       Config
 	endpoints cryptoproof.EndpointProvider
 }
 
 var _ impactproof.Inspector = (*Adapter)(nil)
+var _ impactproof.ChainAdapter = (*Adapter)(nil)
+var _ impactproof.TransactionVerifier = (*Adapter)(nil)
 
 // New validates the configuration and returns an EVM adapter. No default
 // public RPC or mainnet endpoint is ever supplied.

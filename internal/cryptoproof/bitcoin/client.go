@@ -35,12 +35,17 @@ type Config struct {
 	HTTPClient       *http.Client
 	EndpointProvider cryptoproof.EndpointProvider
 	RPCClient        cryptoproof.JSONRPC
-	Timeout          time.Duration
-	MaxCalls         int
-	Now              func() time.Time
+	// Additive Task 7 verifier RPC and fee-rate configuration.
+	VerifierEndpointProvider cryptoproof.EndpointProvider
+	VerifierRPC              string
+	VerifierRPCClient        cryptoproof.JSONRPC
+	FeeRateSatPerVB          string
+	Timeout                  time.Duration
+	MaxCalls                 int
+	Now                      func() time.Time
 }
 
-// Adapter implements impactproof.Inspector for Bitcoin.
+// Adapter implements impactproof.ChainAdapter for Bitcoin.
 type Adapter struct {
 	cfg       Config
 	endpoints cryptoproof.EndpointProvider
@@ -48,6 +53,8 @@ type Adapter struct {
 }
 
 var _ impactproof.Inspector = (*Adapter)(nil)
+var _ impactproof.ChainAdapter = (*Adapter)(nil)
+var _ impactproof.TransactionVerifier = (*Adapter)(nil)
 
 func New(cfg Config) (*Adapter, error) {
 	if cfg.RPCClient == nil && cfg.EndpointProvider == nil && cfg.RPC == "" {

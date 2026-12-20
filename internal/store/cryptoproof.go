@@ -690,6 +690,27 @@ func (s *Store) UpdateCryptoSweepPlan(ctx context.Context, p domain.CryptoSweepP
 	return nil
 }
 
+// ListCryptoSweepPlansByProofRun lists plans for one proof run in creation
+// order (V5 Task 7 additive query helper; no schema change).
+func (s *Store) ListCryptoSweepPlansByProofRun(ctx context.Context, proofRunID string) ([]domain.CryptoSweepPlan, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT `+cryptoSweepPlanCols+` FROM crypto_sweep_plans WHERE proof_run_id=? ORDER BY created_at, id`,
+		proofRunID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []domain.CryptoSweepPlan{}
+	for rows.Next() {
+		p, err := scanCryptoSweepPlan(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
 const cryptoSweepPlanItemCols = `id, plan_id, asset_kind, asset_id, symbol, decimals,
 	amount_atomic, balance_before_atomic, transferable, skip_reason, created_at`
 
@@ -927,6 +948,41 @@ func (s *Store) ListCryptoTransfersByPlan(ctx context.Context, planID string) ([
 		out = append(out, t)
 	}
 	return out, rows.Err()
+}
+
+// ListCryptoTransfersByProofRun lists transfers for one proof run in creation
+// order (V5 Task 7 additive query helper; no schema change).
+func (s *Store) ListCryptoTransfersByProofRun(ctx context.Context, proofRunID string) ([]domain.CryptoAssetTransfer, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT `+cryptoAssetTransferCols+` FROM crypto_asset_transfers WHERE proof_run_id=? ORDER BY created_at, id`,
+		proofRunID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []domain.CryptoAssetTransfer{}
+	for rows.Next() {
+		t, err := scanCryptoAssetTransfer(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, t)
+	}
+	return out, rows.Err()
+}
+
+// GetCryptoTransferByIdempotencyKey returns the transfer reserved for an
+// idempotency key (V5 Task 7 additive idempotent execute helper).
+func (s *Store) GetCryptoTransferByIdempotencyKey(ctx context.Context, idempotencyKey string) (*domain.CryptoAssetTransfer, error) {
+	t, err := scanCryptoAssetTransfer(s.db.QueryRowContext(ctx,
+		`SELECT `+cryptoAssetTransferCols+` FROM crypto_asset_transfers WHERE idempotency_key=?`, idempotencyKey))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &t, nil
 }
 
 // --- Tx evidence ---

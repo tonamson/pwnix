@@ -29,18 +29,24 @@ type Config struct {
 	HTTPClient       *http.Client
 	EndpointProvider cryptoproof.EndpointProvider
 	RPCClient        cryptoproof.JSONRPC
-	Timeout          time.Duration
-	MaxCalls         int
-	Now              func() time.Time
+	// Additive Task 7 verifier RPC configuration.
+	VerifierEndpointProvider cryptoproof.EndpointProvider
+	VerifierRPC              string
+	VerifierRPCClient        cryptoproof.JSONRPC
+	Timeout                  time.Duration
+	MaxCalls                 int
+	Now                      func() time.Time
 }
 
-// Adapter implements impactproof.Inspector for Solana.
+// Adapter implements impactproof.ChainAdapter for Solana.
 type Adapter struct {
 	cfg       Config
 	endpoints cryptoproof.EndpointProvider
 }
 
 var _ impactproof.Inspector = (*Adapter)(nil)
+var _ impactproof.ChainAdapter = (*Adapter)(nil)
+var _ impactproof.TransactionVerifier = (*Adapter)(nil)
 
 func New(cfg Config) (*Adapter, error) {
 	cfg.ExpectedGenesis = strings.TrimSpace(cfg.ExpectedGenesis)
